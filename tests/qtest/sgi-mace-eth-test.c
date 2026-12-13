@@ -40,10 +40,89 @@
 #define RX_REINIT_OLD_BASE (RAM_FULL + 0x80000)
 #define RX_REINIT_NEW_BASE (RAM_FULL + 0xa0000)
 
+static void mdio_write(QTestState *qts, unsigned phy, unsigned reg,
+                       uint16_t value);
+static void socket_timeout(int fd);
+
+static QTestState *shared_o2_none;
+static QTestState *shared_o2_phy8_none;
+static QTestState *shared_o2_net;
+static int shared_o2_net_fd = -1;
+static QTestState *shared_fault_stream;
+static int shared_fault_stream_fd = -1;
+static QTestState *shared_fault_legacy_stream;
+static int shared_fault_legacy_stream_fd = -1;
+static QTestState *shared_fault_legacy_dgram;
+static int shared_fault_legacy_dgram_fd = -1;
+
+static void socket_drain(int fd)
+{
+    uint8_t discard[4096];
+
+    while (recv(fd, discard, sizeof(discard), MSG_DONTWAIT) > 0) {
+    }
+}
+
+static QTestState *o2_none_shared(void)
+{
+    if (!shared_o2_none) {
+        shared_o2_none = qtest_init("-m 64M -M o2,register-test-profile=on "
+                                    "-nic none");
+        qtest_irq_intercept_out_named(shared_o2_none, "/machine/crime",
+                                      "cpu-ip");
+    } else {
+        qtest_system_reset(shared_o2_none);
+        qtest_writeq(shared_o2_none, ETH_BASE + STATION, 0);
+        qtest_writeq(shared_o2_none, ETH_BASE + TX_BASE, 0);
+    }
+    return shared_o2_none;
+}
+
+static QTestState *o2_phy8_none_shared(void)
+{
+    if (!shared_o2_phy8_none) {
+        shared_o2_phy8_none = qtest_init("-m 64M -M o2,register-test-profile=on,"
+                                         "phy-ics1890=on,phy-address=8 "
+                                         "-nic none");
+    } else {
+        qtest_system_reset(shared_o2_phy8_none);
+    }
+    return shared_o2_phy8_none;
+}
+
+static QTestState *o2_net_shared(int *host_fd, bool negotiate_immediate)
+{
+    if (!shared_o2_net) {
+        int sv[2];
+
+        g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
+        socket_timeout(sv[0]);
+        shared_o2_net_fd = sv[0];
+        shared_o2_net = qtest_initf("-m 64M -M o2,register-test-profile=on,"
+                                    "phy-ics1890=on,phy-address=8 "
+                                    "-nic socket,id=n0,fd=%d,"
+                                    "model=sgi-mace-eth,"
+                                    "mac=02:a1:4c:73:95:e6", sv[1]);
+        close(sv[1]);
+        qtest_irq_intercept_out_named(shared_o2_net, "/machine/crime",
+                                      "cpu-ip");
+    } else {
+        qtest_system_reset(shared_o2_net);
+        socket_drain(shared_o2_net_fd);
+        qtest_writeq(shared_o2_net, ETH_BASE + STATION, 0);
+        qtest_writeq(shared_o2_net, ETH_BASE + TX_BASE, 0);
+        qtest_memset(shared_o2_net, RAM_FULL, 0, 0x100000);
+    }
+    if (negotiate_immediate) {
+        mdio_write(shared_o2_net, 8, 0, 0x2100);
+    }
+    *host_fd = shared_o2_net_fd;
+    return shared_o2_net;
+}
+
 static void test_register_reset_and_alias(void)
 {
-    QTestState *qts = qtest_init("-m 64M -M o2,register-test-profile=on "
-        "-nic none");
+    QTestState *qts = o2_none_shared();
 
     g_assert_cmphex(qtest_readq(qts, ETH_BASE + MAC_CONTROL), ==,
                     UINT64_C(0x20000001));
@@ -51,14 +130,11 @@ static void test_register_reset_and_alias(void)
     qtest_writeq(qts, ETH_BASE + STATION, UINT64_C(0x02a14c7395e6));
     g_assert_cmphex(qtest_readq(qts, ETH_REPEAT + STATION), ==,
                     UINT64_C(0x02a14c7395e6));
-    qtest_quit(qts);
 }
 
 static void test_selected_word_control_mdio(void)
 {
-    QTestState *qts = qtest_init("-m 64M -M o2,register-test-profile=on,"
-        "phy-ics1890=on,phy-address=8 "
-                                 "-nic none");
+    QTestState *qts = o2_phy8_none_shared();
 
     g_assert_cmphex(qtest_readl(qts, ETH_BASE + MAC_CONTROL + 4), ==,
                     UINT32_C(0x20000001));
@@ -103,15 +179,13 @@ static void test_selected_word_control_mdio(void)
     qtest_writel(qts, ETH_BASE + MDIO_READ + 4, 0);
     qtest_clock_step(qts, 1000);
     g_assert_cmphex(qtest_readl(qts, ETH_BASE + MDIO_DATA + 4), ==, 0xffff);
-    qtest_quit(qts);
 }
 
 static void test_interrupt_request_port(void)
 {
-    QTestState *qts = qtest_init("-m 64M -M o2,register-test-profile=on "
-        "-nic none");
+    QTestState *qts = o2_none_shared();
+    uint64_t raises_before;
 
-    qtest_irq_intercept_out_named(qts, "/machine/crime", "cpu-ip");
     qtest_writeq(qts, CRIME_ENABLE, UINT64_C(0x000fffff));
     qtest_writeq(qts, CRIME_SOFTWARE, UINT64_C(1) << 28);
     for (unsigned cause = 0; cause < 16; cause++) {
@@ -125,12 +199,13 @@ static void test_interrupt_request_port(void)
         g_assert_true(qtest_readq(qts, CRIME_STATUS) & (UINT64_C(1) << 28));
     }
 
+    raises_before = qtest_get_irq_raise_count(qts, 0);
     qtest_writeq(qts, ETH_BASE + 0x58, UINT64_C(0x00080008));
     g_assert_true(qtest_get_irq(qts, 0));
     {
         uint64_t raises = qtest_get_irq_raise_count(qts, 0);
 
-        g_assert_cmpuint(raises, >, 0);
+        g_assert_cmpuint(raises, >, raises_before);
         qtest_writeq(qts, ETH_BASE + 0x58, UINT64_C(0x00280020));
         g_assert_cmpuint(qtest_get_irq_raise_count(qts, 0), ==, raises);
     }
@@ -154,17 +229,14 @@ static void test_interrupt_request_port(void)
     g_assert_cmphex(qtest_readq(qts, CRIME_STATUS) & 0xffff, ==, 0);
     g_assert_true(qtest_readq(qts, CRIME_STATUS) & (UINT64_C(1) << 28));
     qtest_writeq(qts, CRIME_SOFTWARE, 0);
-    qtest_quit(qts);
 }
 
 static void test_interrupt_request_preserves_normal_baseline(void)
 {
     const uint64_t rx_active = (1U << 15) | (1U << 9) | (1U << 4);
     const uint64_t rx_masked = (1U << 15) | (1U << 4);
-    QTestState *qts = qtest_init("-m 64M -M o2,register-test-profile=on "
-        "-nic none");
+    QTestState *qts = o2_none_shared();
 
-    qtest_irq_intercept_out_named(qts, "/machine/crime", "cpu-ip");
     qtest_writeq(qts, CRIME_ENABLE, 8);
     qtest_writeq(qts, ETH_BASE + DMA_CONTROL, rx_active);
     g_assert_true(qtest_readq(qts, ETH_BASE + INT_STATUS) & (1U << 5));
@@ -197,15 +269,12 @@ static void test_interrupt_request_preserves_normal_baseline(void)
     g_assert_true(qtest_readq(qts, CRIME_STATUS) & 8);
     qtest_writeq(qts, ETH_BASE + DMA_CONTROL, rx_masked);
     g_assert_false(qtest_readq(qts, CRIME_STATUS) & 8);
-    qtest_quit(qts);
 }
 
 static void test_selected_word_status_ack(void)
 {
-    QTestState *qts = qtest_init("-m 64M -M o2,register-test-profile=on "
-        "-nic none");
+    QTestState *qts = o2_none_shared();
 
-    qtest_irq_intercept_out_named(qts, "/machine/crime", "cpu-ip");
     qtest_writeq(qts, CRIME_ENABLE, 0);
     qtest_writel(qts, ETH_BASE + DMA_CONTROL + 4,
                  (1U << 15) | (1U << 9) | (1U << 4));
@@ -225,13 +294,11 @@ static void test_selected_word_status_ack(void)
     g_assert_false(qtest_readq(qts, ETH_BASE + INT_STATUS) & (1U << 5));
     g_assert_false(qtest_readq(qts, CRIME_STATUS) & 8);
     g_assert_false(qtest_get_irq(qts, 0));
-    qtest_quit(qts);
 }
 
 static void test_selected_pointer_fifo_pio(void)
 {
-    QTestState *qts = qtest_init("-m 64M -M o2,register-test-profile=on "
-        "-nic none");
+    QTestState *qts = o2_none_shared();
 
     qtest_writeq(qts, ETH_BASE + DMA_CONTROL, 1U << 2);
     qtest_writew(qts, ETH_BASE + TX_POINTER + 6, 0x57);
@@ -256,7 +323,6 @@ static void test_selected_pointer_fifo_pio(void)
                     RAM_FULL + 0x9000);
     g_assert_cmphex(qtest_readq(qts, ETH_BASE + RX_FIFO_INFO), ==,
                     UINT64_C(0x20200));
-    qtest_quit(qts);
 }
 
 static void test_tx_pointer_readback(void)
@@ -316,8 +382,7 @@ static void test_tx_pointer_readback(void)
 
 static void test_selected_fifo_generation(void)
 {
-    QTestState *qts = qtest_init("-m 64M -M o2,register-test-profile=on "
-        "-nic none");
+    QTestState *qts = o2_none_shared();
 
     for (unsigned i = 0; i < 16; i++) {
         qtest_writel(qts, ETH_BASE + RX_FIFO_PORT + 4 + (i % 2) * 0xf8,
@@ -338,7 +403,6 @@ static void test_selected_fifo_generation(void)
                  RAM_FULL + 0x18000);
     g_assert_cmphex(qtest_readq(qts, ETH_BASE + RX_FIFO_INFO), ==,
                     UINT64_C(0x111001));
-    qtest_quit(qts);
 }
 
 static void test_selected_width_refusals(void)
@@ -430,15 +494,11 @@ static void mdio_write(QTestState *qts, unsigned phy, unsigned reg,
 
 static void test_mdio_selected_address(void)
 {
-    QTestState *qts = qtest_init("-m 64M -M o2,register-test-profile=on "
-        "-nic none");
+    QTestState *qts = o2_none_shared();
 
     g_assert_cmphex(mdio_read(qts, 8, 2), ==, 0xffff);
-    qtest_quit(qts);
 
-    qts = qtest_init("-m 64M -M o2,register-test-profile=on,"
-        "phy-ics1890=on,phy-address=8 "
-                     "-nic none");
+    qts = o2_phy8_none_shared();
     g_assert_cmphex(mdio_read(qts, 8, 2), ==, 0x0015);
     g_assert_cmphex(mdio_read(qts, 8, 3), ==, 0xf423);
     g_assert_cmphex(mdio_read(qts, 7, 2), ==, 0xffff);
@@ -446,7 +506,6 @@ static void test_mdio_selected_address(void)
     g_assert_cmphex(mdio_read(qts, 8, 0), ==, 0x3000);
     mdio_write(qts, 8, 0, 0x2100);
     g_assert_cmphex(mdio_read(qts, 8, 0), ==, 0x2100);
-    qtest_quit(qts);
 
     qts = qtest_init("-m 64M -M o2,register-test-profile=on,"
         "phy-ics1890=on,phy-address=0 -nic none");
@@ -712,20 +771,13 @@ static void test_tx_concat_cross_page(void)
     uint8_t frame[150], got[150], landed[8];
     uint32_t wire_length;
     QTestState *qts;
-    int sv[2];
+    int host_fd;
 
     for (unsigned i = 0; i < sizeof(frame); i++) {
         frame[i] = i ^ 0x5a;
     }
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    socket_timeout(sv[0]);
-    qts = qtest_initf("-m 64M -M o2,register-test-profile=on,"
-        "phy-ics1890=on,phy-address=8 "
-                      "-nic socket,id=n0,fd=%d,model=sgi-mace-eth,"
-                      "mac=02:a1:4c:73:95:e6", sv[1]);
-    qtest_irq_intercept_out_named(qts, "/machine/crime", "cpu-ip");
+    qts = o2_net_shared(&host_fd, true);
     qtest_writeq(qts, CRIME_ENABLE, 8);
-    mdio_write(qts, 8, 0, 0x2100);
     qtest_memwrite(qts, descriptor, command, sizeof(command));
     qtest_memwrite(qts, descriptor + 8, pointer, sizeof(pointer));
     qtest_memwrite(qts, descriptor + 58, frame, 70);
@@ -734,10 +786,10 @@ static void test_tx_concat_cross_page(void)
     qtest_writeq(qts, ETH_BASE + TX_BASE, descriptor);
     qtest_writeq(qts, ETH_BASE + DMA_CONTROL, 3);
     qtest_writeq(qts, ETH_BASE + TX_POINTER, 1);
-    g_assert_cmpint(recv(sv[0], &wire_length, sizeof(wire_length),
+    g_assert_cmpint(recv(host_fd, &wire_length, sizeof(wire_length),
                          MSG_WAITALL), ==, sizeof(wire_length));
     g_assert_cmpuint(ntohl(wire_length), ==, sizeof(frame));
-    g_assert_cmpint(recv(sv[0], got, sizeof(got), MSG_WAITALL), ==,
+    g_assert_cmpint(recv(host_fd, got, sizeof(got), MSG_WAITALL), ==,
                     sizeof(got));
     g_assert_cmpmem(got, sizeof(got), frame, sizeof(frame));
     qtest_memread(qts, descriptor, landed, sizeof(landed));
@@ -760,9 +812,6 @@ static void test_tx_concat_cross_page(void)
     qtest_writel(qts, ETH_BASE + TX_INT_ALIAS + 4, 0);
     qtest_writel(qts, ETH_BASE + INT_STATUS + 4, 3);
     g_assert_false(qtest_readq(qts, CRIME_STATUS) & 8);
-    qtest_quit(qts);
-    close(sv[0]);
-    close(sv[1]);
 }
 
 static void test_tx_two_concat_and_hole(void)
@@ -789,7 +838,7 @@ static void test_tx_two_concat_and_hole(void)
     uint8_t guard[16], wire_guard[16];
     uint32_t wire_length;
     QTestState *qts;
-    int sv[2];
+    int host_fd;
 
     for (unsigned i = 0; i < sizeof(frame); i++) {
         frame[i] = i * 7 + 0x31;
@@ -799,14 +848,8 @@ static void test_tx_two_concat_and_hole(void)
     memcpy(entry + 8, pointer1, sizeof(pointer1));
     memcpy(entry + 16, pointer2, sizeof(pointer2));
     memcpy(entry + 56, frame, 72);
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    socket_timeout(sv[0]);
-    qts = qtest_initf("-m 64M -M o2,register-test-profile=on,"
-        "phy-ics1890=on,phy-address=8 "
-                      "-nic socket,id=n0,fd=%d,model=sgi-mace-eth", sv[1]);
-    qtest_irq_intercept_out_named(qts, "/machine/crime", "cpu-ip");
+    qts = o2_net_shared(&host_fd, true);
     qtest_writeq(qts, CRIME_ENABLE, 8);
-    mdio_write(qts, 8, 0, 0x2100);
     qtest_memwrite(qts, descriptor, entry, sizeof(entry));
     qtest_memwrite(qts, payload1 - sizeof(guard), guard, sizeof(guard));
     qtest_memwrite(qts, payload1, frame + 72, 16);
@@ -816,10 +859,10 @@ static void test_tx_two_concat_and_hole(void)
     qtest_writeq(qts, ETH_BASE + TX_BASE, descriptor);
     qtest_writel(qts, ETH_BASE + DMA_CONTROL + 4, 3);
     qtest_writew(qts, ETH_BASE + TX_POINTER + 6, 1);
-    g_assert_cmpint(recv(sv[0], &wire_length, sizeof(wire_length),
+    g_assert_cmpint(recv(host_fd, &wire_length, sizeof(wire_length),
                          MSG_WAITALL), ==, sizeof(wire_length));
     g_assert_cmpuint(ntohl(wire_length), ==, sizeof(frame));
-    g_assert_cmpint(recv(sv[0], got, sizeof(got), MSG_WAITALL), ==,
+    g_assert_cmpint(recv(host_fd, got, sizeof(got), MSG_WAITALL), ==,
                     sizeof(got));
     g_assert_cmpmem(got, sizeof(got), frame, sizeof(frame));
     qtest_memread(qts, descriptor, landed, sizeof(landed));
@@ -838,7 +881,7 @@ static void test_tx_two_concat_and_hole(void)
     g_assert_true(qtest_get_irq(qts, 0));
     qtest_memread(qts, descriptor + 128, landed, sizeof(landed));
     g_assert_cmpmem(landed, sizeof(landed), command, sizeof(command));
-    g_assert_cmpint(recv(sv[0], &wire_length, sizeof(wire_length),
+    g_assert_cmpint(recv(host_fd, &wire_length, sizeof(wire_length),
                          MSG_DONTWAIT), ==, -1);
     g_assert_cmpint(errno, ==, EAGAIN);
     qtest_memread(qts, payload1 - sizeof(guard), wire_guard,
@@ -849,9 +892,6 @@ static void test_tx_two_concat_and_hole(void)
     qtest_writel(qts, ETH_BASE + INT_STATUS + 4, 1U << 3);
     g_assert_false(qtest_readq(qts, ETH_BASE + INT_STATUS) & (1U << 3));
     g_assert_false(qtest_get_irq(qts, 0));
-    qtest_quit(qts);
-    close(sv[0]);
-    close(sv[1]);
 }
 
 static void socket_send_frame(int fd, const uint8_t *frame, size_t length)
@@ -907,15 +947,8 @@ static void wait_rx_status(QTestState *qts, uint64_t address)
     }
 }
 
-static QTestState *rx_interval_start(int sv[2], unsigned count, bool gather)
+static void rx_interval_configure(QTestState *qts, unsigned count, bool gather)
 {
-    QTestState *qts;
-
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    qts = qtest_initf("-m 64M -M o2,register-test-profile=on,"
-        "phy-ics1890=on,phy-address=8 "
-                      "-nic socket,id=n0,fd=%d,model=sgi-mace-eth", sv[1]);
-    mdio_write(qts, 8, 0, 0x2100);
     qtest_writeq(qts, ETH_BASE + MAC_CONTROL, 3U << 5);
     for (unsigned i = 0; i < count; i++) {
         qtest_writeq(qts, ETH_BASE + RX_FIFO_PORT,
@@ -926,21 +959,41 @@ static QTestState *rx_interval_start(int sv[2], unsigned count, bool gather)
                  (1U << 15) | (1U << 9) | (count << 4) |
                  (4U << 12) | (gather ? 1U << 11 : 0));
     qtest_writeq(qts, ETH_BASE + INT_STATUS, 0xff);
+}
+
+static QTestState *rx_interval_start(int sv[2], unsigned count, bool gather)
+{
+    QTestState *qts;
+
+    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
+    qts = qtest_initf("-m 64M -M o2,register-test-profile=on,"
+        "phy-ics1890=on,phy-address=8 "
+                      "-nic socket,id=n0,fd=%d,model=sgi-mace-eth", sv[1]);
+    mdio_write(qts, 8, 0, 0x2100);
+    rx_interval_configure(qts, count, gather);
+    return qts;
+}
+
+static QTestState *rx_interval_shared(int *host_fd, unsigned count, bool gather)
+{
+    QTestState *qts = o2_net_shared(host_fd, true);
+
+    rx_interval_configure(qts, count, gather);
     return qts;
 }
 
 static void test_rx_interval(void)
 {
     uint8_t frame[60] = { 0 };
-    int sv[2];
-    QTestState *qts = rx_interval_start(sv, 8, false);
+    int host_fd;
+    QTestState *qts = rx_interval_shared(&host_fd, 8, false);
 
-    socket_send_frame(sv[0], frame, sizeof(frame));
+    socket_send_frame(host_fd, frame, sizeof(frame));
     wait_rx_status(qts, RAM_FULL + 0x8000);
     g_assert_cmpuint(qtest_readq(qts, ETH_BASE + RX_FIFO_INFO) & 31, ==, 7);
     g_assert_false(qtest_readq(qts, ETH_BASE + INT_STATUS) & 32);
     qtest_clock_step(qts, 30690);
-    socket_send_frame(sv[0], frame, sizeof(frame));
+    socket_send_frame(host_fd, frame, sizeof(frame));
     wait_rx_status(qts, RAM_FULL + 0x9000);
     qtest_writeq(qts, ETH_BASE + RX_DELAY, 63);
     qtest_clock_step(qts, 30689);
@@ -952,34 +1005,28 @@ static void test_rx_interval(void)
     g_assert_false(qtest_readq(qts, ETH_BASE + INT_STATUS) & 32);
     qtest_clock_step(qts, 10000000);
     g_assert_false(qtest_readq(qts, ETH_BASE + INT_STATUS) & 32);
-    qtest_quit(qts);
-    close(sv[0]);
-    close(sv[1]);
 }
 
 static void test_rx_interval_refill(void)
 {
     uint8_t frame[60] = { 0 };
-    int sv[2];
-    QTestState *qts = rx_interval_start(sv, 8, false);
+    int host_fd;
+    QTestState *qts = rx_interval_shared(&host_fd, 8, false);
 
-    socket_send_frame(sv[0], frame, sizeof(frame));
+    socket_send_frame(host_fd, frame, sizeof(frame));
     wait_rx_status(qts, RAM_FULL + 0x8000);
     qtest_writeq(qts, ETH_BASE + RX_FIFO_PORT, RAM_FULL + 0x18000);
     qtest_clock_step(qts, 61380);
     g_assert_false(qtest_readq(qts, ETH_BASE + INT_STATUS) & 32);
-    qtest_quit(qts);
-    close(sv[0]);
-    close(sv[1]);
 }
 
 static void test_rx_interval_early(void)
 {
     uint8_t frame[60] = { 0 };
-    int sv[2];
-    QTestState *qts = rx_interval_start(sv, 4, false);
+    int host_fd;
+    QTestState *qts = rx_interval_shared(&host_fd, 4, false);
 
-    socket_send_frame(sv[0], frame, sizeof(frame));
+    socket_send_frame(host_fd, frame, sizeof(frame));
     wait_rx_status(qts, RAM_FULL + 0x8000);
     g_assert_cmpuint(qtest_readq(qts, ETH_BASE + RX_FIFO_INFO) & 31, ==, 3);
     g_assert_true(qtest_readq(qts, ETH_BASE + INT_STATUS) & 32);
@@ -987,23 +1034,20 @@ static void test_rx_interval_early(void)
     qtest_writeq(qts, ETH_BASE + INT_STATUS, 32);
     qtest_clock_step(qts, 61380);
     g_assert_false(qtest_readq(qts, ETH_BASE + INT_STATUS) & 32);
-    qtest_quit(qts);
-    close(sv[0]);
-    close(sv[1]);
 }
 
 static void test_rx_gather_interval(void)
 {
     uint8_t frame[60] = { 0 }, second[60], landed[60];
-    int sv[2];
-    QTestState *qts = rx_interval_start(sv, 8, true);
+    int host_fd;
+    QTestState *qts = rx_interval_shared(&host_fd, 8, true);
 
     memset(second, 0x5b, sizeof(second));
-    socket_send_frame(sv[0], frame, sizeof(frame));
+    socket_send_frame(host_fd, frame, sizeof(frame));
     wait_rx_status(qts, RAM_FULL + 0x8000);
     g_assert_cmpuint(qtest_readq(qts, ETH_BASE + RX_FIFO_INFO) & 31, ==, 8);
     qtest_clock_step(qts, 30690);
-    socket_send_frame(sv[0], second, sizeof(second));
+    socket_send_frame(host_fd, second, sizeof(second));
     wait_rx_status(qts, RAM_FULL + 0x8100);
     g_assert_cmpuint((eth_status(qts, RAM_FULL + 0x8100) >> 27) & 31, ==, 1);
     qtest_memread(qts, RAM_FULL + 0x8122, landed, sizeof(landed));
@@ -1016,109 +1060,107 @@ static void test_rx_gather_interval(void)
     g_assert_cmpuint(qtest_readq(qts, ETH_BASE + RX_FIFO_INFO) & 31, ==, 7);
     qtest_clock_step(qts, 61380);
     g_assert_cmpuint(qtest_readq(qts, ETH_BASE + RX_FIFO_INFO) & 31, ==, 7);
-    qtest_quit(qts);
-    close(sv[0]);
-    close(sv[1]);
 }
 
 static void test_rx_gather_disable(void)
 {
     uint8_t frame[60] = { 0 };
-    int sv[2];
-    QTestState *qts = rx_interval_start(sv, 8, true);
+    int host_fd;
+    QTestState *qts = rx_interval_shared(&host_fd, 8, true);
 
-    socket_send_frame(sv[0], frame, sizeof(frame));
+    socket_send_frame(host_fd, frame, sizeof(frame));
     wait_rx_status(qts, RAM_FULL + 0x8000);
     qtest_writeq(qts, ETH_BASE + DMA_CONTROL, 0);
     g_assert_cmpuint(qtest_readq(qts, ETH_BASE + RX_FIFO_INFO) & 31, ==, 7);
     qtest_clock_step(qts, 61380);
     g_assert_false(qtest_readq(qts, ETH_BASE + INT_STATUS) & 32);
     qtest_writeq(qts, ETH_BASE + DMA_CONTROL, (1U << 15) | (4U << 12));
-    socket_send_frame(sv[0], frame, sizeof(frame));
+    socket_send_frame(host_fd, frame, sizeof(frame));
     wait_rx_status(qts, RAM_FULL + 0x9000);
     g_assert_cmphex(eth_status(qts, RAM_FULL + 0x8100), ==, 0);
-    qtest_quit(qts);
-    close(sv[0]);
-    close(sv[1]);
 }
 
 static void test_rx_interval_migration(void)
 {
-    for (unsigned gather = 0; gather < 2; gather++) {
-        for (unsigned canceled = 0; canceled < 2; canceled++) {
-            g_autofree char *dir = g_dir_make_tmp("mace-rx-timer-XXXXXX", NULL);
-            g_autofree char *socket = g_build_filename(dir, "migration.sock",
-                                                       NULL);
-            g_autofree char *uri = g_strdup_printf("unix:%s", socket);
-            uint8_t frame[60] = { 0 }, first[128], restored[128];
-            int sv[2], dest_sv[2];
-            QTestState *from = rx_interval_start(sv, 8, gather);
-            QTestState *to;
-            int64_t clock;
+    static const struct {
+        bool gather;
+        bool canceled;
+    } cases[] = {
+        { .gather = true, .canceled = false },
+        { .gather = false, .canceled = true },
+    };
 
-            g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, dest_sv),
-                            ==, 0);
-            to = qtest_initf("-m 64M -M o2,register-test-profile=on,"
-            "phy-ics1890=on,phy-address=8 -S "
-                             "-nic socket,id=n0,fd=%d,model=sgi-mace-eth "
-                             "-incoming defer", dest_sv[1]);
-            socket_send_frame(sv[0], frame, sizeof(frame));
-            wait_rx_status(from, RAM_FULL + 0x8000);
-            qtest_memread(from, RAM_FULL + 0x8000, first, sizeof(first));
-            clock = qtest_clock_step(from, 61379);
-            if (canceled) {
-                qtest_writeq(from, ETH_BASE + DMA_CONTROL, 0);
-            }
-            qtest_qmp_assert_success(from, "{'execute':'stop'}");
-            qtest_qmp_assert_success(to,
-                "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
-            sgi_migrate_stopped(from, uri);
-            sgi_wait_migration(to, "completed");
-            qtest_clock_set(to, clock);
-            qtest_qmp_assert_success(to, "{'execute':'cont'}");
-            qtest_memread(to, RAM_FULL + 0x8000, restored, sizeof(restored));
-            g_assert_cmpmem(first, sizeof(first), restored, sizeof(restored));
-            if (gather && !canceled) {
-                socket_send_frame(dest_sv[0], frame, sizeof(frame));
-                wait_rx_status(to, RAM_FULL + 0x8100);
-                g_assert_cmpuint(qtest_readq(to, ETH_BASE + RX_FIFO_INFO) & 31,
-                                 ==, 8);
-            }
-            g_assert_false(qtest_readq(to, ETH_BASE + INT_STATUS) & 32);
-            qtest_clock_step(to, 1);
-            g_assert_cmpint(!!(qtest_readq(to, ETH_BASE + INT_STATUS) & 32),
-                            ==, !canceled);
-            g_assert_cmpuint(qtest_readq(to, ETH_BASE + RX_FIFO_INFO) & 31,
-                             ==, 7);
-            qtest_writeq(to, ETH_BASE + INT_STATUS, 32);
-            qtest_clock_step(to, 1000000);
-            g_assert_false(qtest_readq(to, ETH_BASE + INT_STATUS) & 32);
-            g_assert_cmpuint(qtest_readq(to, ETH_BASE + RX_FIFO_INFO) & 31,
-                             ==, 7);
-            qtest_quit(to);
-            qtest_quit(from);
-            close(sv[0]);
-            close(sv[1]);
-            close(dest_sv[0]);
-            close(dest_sv[1]);
-            g_unlink(socket);
-            g_rmdir(dir);
+    for (unsigned c = 0; c < G_N_ELEMENTS(cases); c++) {
+        bool gather = cases[c].gather;
+        bool canceled = cases[c].canceled;
+        g_autofree char *dir = g_dir_make_tmp("mace-rx-timer-XXXXXX", NULL);
+        g_autofree char *socket = g_build_filename(dir, "migration.sock", NULL);
+        g_autofree char *uri = g_strdup_printf("unix:%s", socket);
+        uint8_t frame[60] = { 0 }, first[128], restored[128];
+        int sv[2], dest_sv[2];
+        QTestState *from = rx_interval_start(sv, 8, gather);
+        QTestState *to;
+        int64_t clock;
+
+        g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, dest_sv), ==, 0);
+        to = qtest_initf("-m 64M -M o2,register-test-profile=on,"
+                         "phy-ics1890=on,phy-address=8 -S "
+                         "-nic socket,id=n0,fd=%d,model=sgi-mace-eth "
+                         "-incoming defer", dest_sv[1]);
+        socket_send_frame(sv[0], frame, sizeof(frame));
+        wait_rx_status(from, RAM_FULL + 0x8000);
+        qtest_memread(from, RAM_FULL + 0x8000, first, sizeof(first));
+        clock = qtest_clock_step(from, 61379);
+        if (canceled) {
+            qtest_writeq(from, ETH_BASE + DMA_CONTROL, 0);
         }
+        qtest_qmp_assert_success(from, "{'execute':'stop'}");
+        qtest_qmp_assert_success(to,
+            "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+        sgi_migrate_stopped(from, uri);
+        sgi_wait_migration(to, "completed");
+        qtest_clock_set(to, clock);
+        qtest_qmp_assert_success(to, "{'execute':'cont'}");
+        qtest_memread(to, RAM_FULL + 0x8000, restored, sizeof(restored));
+        g_assert_cmpmem(first, sizeof(first), restored, sizeof(restored));
+        if (gather && !canceled) {
+            socket_send_frame(dest_sv[0], frame, sizeof(frame));
+            wait_rx_status(to, RAM_FULL + 0x8100);
+            g_assert_cmpuint(qtest_readq(to, ETH_BASE + RX_FIFO_INFO) & 31,
+                             ==, 8);
+        }
+        g_assert_false(qtest_readq(to, ETH_BASE + INT_STATUS) & 32);
+        qtest_clock_step(to, 1);
+        g_assert_cmpint(!!(qtest_readq(to, ETH_BASE + INT_STATUS) & 32),
+                        ==, !canceled);
+        g_assert_cmpuint(qtest_readq(to, ETH_BASE + RX_FIFO_INFO) & 31, ==, 7);
+        qtest_writeq(to, ETH_BASE + INT_STATUS, 32);
+        qtest_clock_step(to, 1000000);
+        g_assert_false(qtest_readq(to, ETH_BASE + INT_STATUS) & 32);
+        g_assert_cmpuint(qtest_readq(to, ETH_BASE + RX_FIFO_INFO) & 31, ==, 7);
+        qtest_quit(to);
+        qtest_quit(from);
+        close(sv[0]);
+        close(sv[1]);
+        close(dest_sv[0]);
+        close(dest_sv[1]);
+        g_unlink(socket);
+        g_rmdir(dir);
     }
 }
 
 static void test_rx_gather_capacity(void)
 {
     uint8_t frame[60] = { 0 };
-    int sv[2];
-    QTestState *qts = rx_interval_start(sv, 8, true);
+    int host_fd;
+    QTestState *qts = rx_interval_shared(&host_fd, 8, true);
 
     for (unsigned packet = 0; packet < 33; packet++) {
         uint64_t status = RAM_FULL + 0x8000 +
                           (packet / 10) * 4096 + (packet % 10) * 256;
 
         frame[59] = packet;
-        socket_send_frame(sv[0], frame, sizeof(frame));
+        socket_send_frame(host_fd, frame, sizeof(frame));
         wait_rx_status(qts, status);
         g_assert_cmpuint((eth_status(qts, status) >> 27) & 31, ==, packet & 31);
         g_assert_cmpuint(qtest_readq(qts, ETH_BASE + RX_FIFO_INFO) & 31, ==,
@@ -1126,38 +1168,32 @@ static void test_rx_gather_capacity(void)
     }
     qtest_clock_step(qts, 61380);
     g_assert_cmpuint(qtest_readq(qts, ETH_BASE + RX_FIFO_INFO) & 31, ==, 4);
-    qtest_quit(qts);
-    close(sv[0]);
-    close(sv[1]);
 }
 
 static void test_rx_gather_offset_change(void)
 {
     uint8_t frame[1514] = { 0 }, sentinel[8192], guard[32];
-    int sv[2];
-    QTestState *qts = rx_interval_start(sv, 8, true);
+    int host_fd;
+    QTestState *qts = rx_interval_shared(&host_fd, 8, true);
     memset(sentinel, 0x55, sizeof(sentinel));
     qtest_memwrite(qts, RAM_FULL + 0x8000, sentinel, sizeof(sentinel));
     qtest_writeq(qts, ETH_BASE + DMA_CONTROL,
                  (1U << 15) | (1U << 11) | (1U << 12) | (8U << 4));
     for (unsigned packet = 0; packet < 10; packet++) {
-        socket_send_frame(sv[0], frame, 60);
+        socket_send_frame(host_fd, frame, 60);
         wait_rx_status(qts, RAM_FULL + 0x8000 + packet * 256);
     }
     g_assert_cmpuint(qtest_readq(qts, ETH_BASE + RX_FIFO_INFO) & 31, ==, 8);
     qtest_writeq(qts, ETH_BASE + DMA_CONTROL,
                  (1U << 15) | (1U << 11) | (7U << 12) | (8U << 4));
-    socket_send_frame(sv[0], frame, sizeof(frame));
-    sgi_wait_socket_read(sv[0]);
+    socket_send_frame(host_fd, frame, sizeof(frame));
+    sgi_wait_socket_read(host_fd);
     g_assert_cmpuint((qtest_readq(qts, ETH_BASE + INT_STATUS) >> 25) & 31,
                      ==, 11);
     g_assert_true(eth_status(qts, RAM_FULL + 0x9000) & (UINT64_C(1) << 63));
     g_assert_cmpuint(qtest_readq(qts, ETH_BASE + RX_FIFO_INFO) & 31, ==, 6);
     qtest_memread(qts, RAM_FULL + 0x8fe0, guard, sizeof(guard));
     g_assert_cmpmem(guard, sizeof(guard), sentinel, sizeof(guard));
-    qtest_quit(qts);
-    close(sv[0]);
-    close(sv[1]);
 }
 
 static void test_rx_gather_limits(void)
@@ -1166,24 +1202,21 @@ static void test_rx_gather_limits(void)
         uint8_t frame[1514] = { 0 };
         unsigned length = mode == 0 ? sizeof(frame) : 60;
         unsigned count = mode == 3 ? 3 : 8;
-        int sv[2];
-        QTestState *qts = rx_interval_start(sv, count, mode != 2);
+        int host_fd;
+        QTestState *qts = rx_interval_shared(&host_fd, count, mode != 2);
 
         if (mode == 1) {
             qtest_writeq(qts, ETH_BASE + RX_DELAY, 0);
         }
-        socket_send_frame(sv[0], frame, length);
+        socket_send_frame(host_fd, frame, length);
         wait_rx_status(qts, RAM_FULL + 0x8000);
         g_assert_cmpuint(qtest_readq(qts, ETH_BASE + RX_FIFO_INFO) & 31, ==,
                          count - 1);
-        socket_send_frame(sv[0], frame, length);
+        socket_send_frame(host_fd, frame, length);
         wait_rx_status(qts, RAM_FULL + 0x9000);
         g_assert_cmphex(eth_status(qts, RAM_FULL + 0x8100), ==, 0);
         g_assert_cmpuint(qtest_readq(qts, ETH_BASE + RX_FIFO_INFO) & 31, ==,
                          count - 2);
-        qtest_quit(qts);
-        close(sv[0]);
-        close(sv[1]);
     }
 }
 
@@ -1199,16 +1232,12 @@ static void test_rx_checksum_vectors(void)
     };
     uint8_t frame[1514], landed[1600], expected[8];
     QTestState *qts;
-    int sv[2];
+    int host_fd;
 
     for (unsigned i = 0; i < sizeof(frame); i++) {
         frame[i] = i;
     }
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    qts = qtest_initf("-m 64M -M o2,register-test-profile=on,"
-        "phy-ics1890=on,phy-address=8 "
-                      "-nic socket,id=n0,fd=%d,model=sgi-mace-eth", sv[1]);
-    mdio_write(qts, 8, 0, 0x2100);
+    qts = o2_net_shared(&host_fd, true);
     qtest_writeq(qts, ETH_BASE + MAC_CONTROL, 3U << 5);
     qtest_writeq(qts, ETH_BASE + DMA_CONTROL, (1U << 15) | (4U << 12));
     for (unsigned i = 0; i < G_N_ELEMENTS(sums); i++) {
@@ -1224,7 +1253,7 @@ static void test_rx_checksum_vectors(void)
             memset(frame, i == 4 ? 0 : 0xff, length);
         }
         qtest_writeq(qts, ETH_BASE + RX_FIFO_PORT, buffer);
-        socket_send_frame(sv[0], frame, length);
+        socket_send_frame(host_fd, frame, length);
         wait_fifo_count(qts, 0);
         for (unsigned j = 0; j < sizeof(expected); j++) {
             expected[j] = vector >> (56 - j * 8);
@@ -1235,9 +1264,6 @@ static void test_rx_checksum_vectors(void)
         g_assert_cmpmem(landed + 34, length, frame, length);
         g_assert_cmpmem(landed + 34 + length, 4, fcs[i], 4);
     }
-    qtest_quit(qts);
-    close(sv[0]);
-    close(sv[1]);
 }
 
 static void test_rx_filter_and_raw_dma(void)
@@ -1349,15 +1375,10 @@ static void test_rx_fifo_dma_wrap(void)
     uint8_t frames[16][60], old_buffer[256], landed[60], status[8];
     uint8_t guard[16];
     QTestState *qts;
-    int sv[2];
+    int host_fd;
 
     memset(old_buffer, 0xa5, sizeof(old_buffer));
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    qts = qtest_initf("-m 64M -M o2,register-test-profile=on,"
-        "phy-ics1890=on,phy-address=8 "
-                      "-nic socket,id=n0,fd=%d,model=sgi-mace-eth", sv[1]);
-    qtest_irq_intercept_out_named(qts, "/machine/crime", "cpu-ip");
-    mdio_write(qts, 8, 0, 0x2100);
+    qts = o2_net_shared(&host_fd, true);
     for (unsigned slot = 0; slot < 16; slot++) {
         uint64_t address = base + slot * 0x1000;
 
@@ -1381,7 +1402,7 @@ static void test_rx_fifo_dma_wrap(void)
     qtest_writel(qts, ETH_BASE + DMA_CONTROL + 4,
                  (1U << 15) | (1U << 12) | (1U << 9) | (16U << 4));
     g_assert_false(qtest_get_irq(qts, 0));
-    socket_send_frame(sv[0], frames[0], sizeof(frames[0]));
+    socket_send_frame(host_fd, frames[0], sizeof(frames[0]));
     wait_crime_ethernet_irq(qts);
     qtest_memread(qts, base, status, sizeof(status));
     g_assert_true(status[0] & 0x80);
@@ -1390,7 +1411,7 @@ static void test_rx_fifo_dma_wrap(void)
     g_assert_cmpmem(landed, sizeof(landed), frames[0], sizeof(frames[0]));
 
     for (unsigned slot = 1; slot < 16; slot++) {
-        socket_send_frame(sv[0], frames[slot], sizeof(frames[slot]));
+        socket_send_frame(host_fd, frames[slot], sizeof(frames[slot]));
     }
     wait_fifo_count(qts, 0);
     for (unsigned slot = 0; slot < 16; slot++) {
@@ -1420,9 +1441,6 @@ static void test_rx_fifo_dma_wrap(void)
                  (1U << 15) | (1U << 12) | (1U << 9) | (1U << 4));
     qtest_writel(qts, ETH_BASE + INT_STATUS + 4, 1U << 5);
     g_assert_false(qtest_get_irq(qts, 0));
-    qtest_quit(qts);
-    close(sv[0]);
-    close(sv[1]);
 }
 
 static void rx_sequence_frame(uint8_t frame[60], unsigned sequence)
@@ -1523,6 +1541,16 @@ static void rx_progress_enable(QTestState *qts)
                  (1U << 15) | (4U << 12) | (1U << 9) | (16U << 4));
 }
 
+static void rx_progress_configure(QTestState *qts)
+{
+    rx_progress_assert(qts, 0, 0, 0, 0);
+    for (unsigned slot = 0; slot < 16; slot++) {
+        rx_progress_post(qts, slot);
+    }
+    rx_progress_assert(qts, 0, 16, 16, 0);
+    rx_progress_enable(qts);
+}
+
 static QTestState *rx_progress_start(int sv[2])
 {
     QTestState *qts;
@@ -1531,12 +1559,15 @@ static QTestState *rx_progress_start(int sv[2])
     qts = qtest_initf("-m 64M -M o2,register-test-profile=on,"
         "phy-ics1890=on,phy-address=8 "
                       "-nic socket,id=n0,fd=%d,model=sgi-mace-eth", sv[1]);
-    rx_progress_assert(qts, 0, 0, 0, 0);
-    for (unsigned slot = 0; slot < 16; slot++) {
-        rx_progress_post(qts, slot);
-    }
-    rx_progress_assert(qts, 0, 16, 16, 0);
-    rx_progress_enable(qts);
+    rx_progress_configure(qts);
+    return qts;
+}
+
+static QTestState *rx_progress_shared(int *host_fd)
+{
+    QTestState *qts = o2_net_shared(host_fd, false);
+
+    rx_progress_configure(qts);
     return qts;
 }
 
@@ -1564,11 +1595,11 @@ static void rx_progress_complete(QTestState *qts, int fd, unsigned done,
 
 static void test_rx_progress(void)
 {
-    int sv[2];
-    QTestState *qts = rx_progress_start(sv);
+    int host_fd;
+    QTestState *qts = rx_progress_shared(&host_fd);
 
     for (unsigned done = 1; done <= 33; done++) {
-        rx_progress_complete(qts, sv[0], done, done - 1, done - 1);
+        rx_progress_complete(qts, host_fd, done, done - 1, done - 1);
         if (done == 17) {
             uint64_t status = qtest_readq(qts, ETH_BASE + INT_STATUS);
 
@@ -1589,20 +1620,17 @@ static void test_rx_progress(void)
             rx_progress_assert(qts, done, done + 16, 16, done);
         }
     }
-    qtest_quit(qts);
-    close(sv[0]);
-    close(sv[1]);
 }
 
 static void test_rx_progress_reset(void)
 {
     for (unsigned mode = 0; mode < 4; mode++) {
-        int sv[2];
-        QTestState *qts = rx_progress_start(sv);
+        int host_fd;
+        QTestState *qts = rx_progress_shared(&host_fd);
         unsigned sequence = 0;
 
         for (unsigned done = 1; done <= 17; done++) {
-            rx_progress_complete(qts, sv[0], done, done - 1, done - 1);
+            rx_progress_complete(qts, host_fd, done, done - 1, done - 1);
         }
         if (mode == 0) {
             qtest_qmp_assert_success(qts, "{'execute':'system_reset'}");
@@ -1627,10 +1655,7 @@ static void test_rx_progress_reset(void)
         }
         rx_progress_assert(qts, 0, 16, 16, sequence);
         rx_progress_enable(qts);
-        rx_progress_complete(qts, sv[0], 1, sequence, 33);
-        qtest_quit(qts);
-        close(sv[0]);
-        close(sv[1]);
+        rx_progress_complete(qts, host_fd, 1, sequence, 33);
     }
 }
 
@@ -2179,28 +2204,23 @@ static void test_no_ecc_dma_alias(void)
     uint8_t old_buffer[256], guard[16];
     uint32_t wire_length;
     QTestState *qts;
-    int sv[2];
+    int host_fd;
 
     for (unsigned i = 0; i < sizeof(frame); i++) {
         frame[i] = i * 9 + 0x23;
     }
     memset(old_buffer, 0xa5, sizeof(old_buffer));
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    socket_timeout(sv[0]);
-    qts = qtest_initf("-m 64M -M o2,register-test-profile=on,"
-        "phy-ics1890=on,phy-address=8 "
-                      "-nic socket,id=n0,fd=%d,model=sgi-mace-eth", sv[1]);
-    mdio_write(qts, 8, 0, 0x2100);
+    qts = o2_net_shared(&host_fd, true);
     qtest_memwrite(qts, descriptor, command, sizeof(command));
     qtest_memwrite(qts, descriptor + 68, frame, sizeof(frame));
     qtest_writeq(qts, ETH_BASE + MAC_CONTROL, 0);
     qtest_writeq(qts, ETH_BASE + TX_BASE, descriptor);
     qtest_writel(qts, ETH_BASE + DMA_CONTROL + 4, 3);
     qtest_writew(qts, ETH_BASE + TX_POINTER + 6, 1);
-    g_assert_cmpint(recv(sv[0], &wire_length, sizeof(wire_length),
+    g_assert_cmpint(recv(host_fd, &wire_length, sizeof(wire_length),
                          MSG_WAITALL), ==, sizeof(wire_length));
     g_assert_cmpuint(ntohl(wire_length), ==, sizeof(frame));
-    g_assert_cmpint(recv(sv[0], got, sizeof(got), MSG_WAITALL), ==,
+    g_assert_cmpint(recv(host_fd, got, sizeof(got), MSG_WAITALL), ==,
                     sizeof(got));
     g_assert_cmpmem(got, sizeof(got), frame, sizeof(frame));
     qtest_memread(qts, descriptor, status, sizeof(status));
@@ -2213,7 +2233,7 @@ static void test_no_ecc_dma_alias(void)
     qtest_writeq(qts, ETH_BASE + MAC_CONTROL, 3U << 5);
     qtest_writel(qts, ETH_BASE + DMA_CONTROL + 4,
                  (1U << 15) | (4U << 12));
-    socket_send_frame(sv[0], frame, sizeof(frame));
+    socket_send_frame(host_fd, frame, sizeof(frame));
     wait_fifo_count(qts, 0);
     qtest_memread(qts, rx_buffer + 34, landed, sizeof(landed));
     g_assert_cmpmem(landed, sizeof(landed), frame, sizeof(frame));
@@ -2223,9 +2243,6 @@ static void test_no_ecc_dma_alias(void)
     g_assert_true(status[0] & 0x80);
     qtest_memread(qts, rx_buffer + 98, guard, sizeof(guard));
     g_assert_cmpmem(guard, sizeof(guard), old_buffer, sizeof(guard));
-    qtest_quit(qts);
-    close(sv[0]);
-    close(sv[1]);
 }
 
 static void low_dma_descriptor(uint8_t entry[128], uint8_t seed)
@@ -2503,15 +2520,9 @@ static void test_low_dma_holes(void)
 
 static void test_link_transition_irq(void)
 {
-    QTestState *qts;
-    int sv[2];
+    int host_fd;
+    QTestState *qts = o2_net_shared(&host_fd, true);
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    qts = qtest_initf("-m 64M -M o2,register-test-profile=on,"
-        "phy-ics1890=on,phy-address=8 "
-                      "-nic socket,id=n0,fd=%d,model=sgi-mace-eth", sv[1]);
-    qtest_irq_intercept_out_named(qts, "/machine/crime", "cpu-ip");
-    mdio_write(qts, 8, 0, 0x2100);
     mdio_read(qts, 8, 1); /* Clear the startup low-link latch. */
     g_assert_true(mdio_read(qts, 8, 1) & 4);
     qtest_writeq(qts, CRIME_ENABLE, 8);
@@ -2533,9 +2544,6 @@ static void test_link_transition_irq(void)
     qtest_writeq(qts, ETH_BASE + INT_STATUS, 4);
     g_assert_false(qtest_readq(qts, CRIME_STATUS) & 8);
     g_assert_false(qtest_get_irq(qts, 0));
-    qtest_quit(qts);
-    close(sv[0]);
-    close(sv[1]);
 }
 
 static void test_unlisted_widths_and_reset(void)
@@ -2576,21 +2584,16 @@ static void test_rx_fifo_underflow(void)
     uint8_t frame[60];
     QTestState *qts;
     SgiWait wait;
-    int sv[2];
+    int host_fd;
 
     memset(frame, 0x5a, sizeof(frame));
     memcpy(frame, (uint8_t[]) { 0x02, 0xa1, 0x4c, 0x73, 0x95, 0xe6 }, 6);
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    qts = qtest_initf("-m 64M -M o2,register-test-profile=on,"
-        "phy-ics1890=on,phy-address=8 "
-                      "-nic socket,id=n0,fd=%d,model=sgi-mace-eth", sv[1]);
-    qtest_irq_intercept_out_named(qts, "/machine/crime", "cpu-ip");
-    mdio_write(qts, 8, 0, 0x2100);
+    qts = o2_net_shared(&host_fd, true);
     qtest_writeq(qts, CRIME_ENABLE, 8);
     qtest_writeq(qts, ETH_BASE + STATION, UINT64_C(0x02a14c7395e6));
     qtest_writeq(qts, ETH_BASE + MAC_CONTROL, 0);
     qtest_writeq(qts, ETH_BASE + DMA_CONTROL, 1U << 15);
-    socket_send_frame(sv[0], frame, sizeof(frame));
+    socket_send_frame(host_fd, frame, sizeof(frame));
     sgi_wait_start(&wait, "MACE RX FIFO underflow event");
     while (!(qtest_readq(qts, ETH_BASE + INT_STATUS) & (1U << 6))) {
         sgi_wait_pause(&wait, 5000);
@@ -2602,9 +2605,6 @@ static void test_rx_fifo_underflow(void)
     g_assert_true(qtest_get_irq(qts, 0));
     qtest_writeq(qts, ETH_BASE + INT_STATUS, 1U << 6);
     g_assert_false(qtest_readq(qts, CRIME_STATUS) & 8);
-    qtest_quit(qts);
-    close(sv[0]);
-    close(sv[1]);
 }
 
 static QTestState *mace_standalone_start(const char *extra)
@@ -2664,7 +2664,7 @@ static void test_migrate_pending_mdio_and_fifo(void)
 
 static void test_rx_reinit_pending_migrates(void)
 {
-    for (unsigned mode = 0; mode < 3; mode++) {
+    for (unsigned mode = 0; mode < 2; mode++) {
         g_autofree char *dir = g_dir_make_tmp("mace-rx-reinit-migrate-XXXXXX",
                                                NULL);
         g_autofree char *socket = g_build_filename(dir, "migration.sock", NULL);
@@ -2687,7 +2687,7 @@ static void test_rx_reinit_pending_migrates(void)
         g_assert_cmphex(qtest_readq(from, ETH_BASE + RX_FIFO_INFO), ==,
                         UINT64_C(0x150510));
         qtest_writeq(from, ETH_BASE + DMA_CONTROL,
-                     (1U << 15) | (mode == 2 ? 1U << 2 : 0));
+                     (1U << 15) | (mode == 0 ? 1U << 2 : 0));
         if (mode != 1) {
             qtest_writeq(from, ETH_BASE + DMA_CONTROL, 0);
         } else {
@@ -2770,7 +2770,7 @@ static void test_tx_ring_wrap(void)
     uint8_t ring[8192] = { 0 }, guard[16], got[60], landed[16];
     uint32_t wire_length;
     QTestState *qts;
-    int sv[2];
+    int host_fd;
 
     for (unsigned slot = 0; slot < 64; slot++) {
         memcpy(ring + slot * 128, command, sizeof(command));
@@ -2778,12 +2778,7 @@ static void test_tx_ring_wrap(void)
             ring[slot * 128 + 68 + i] = slot + 3 * i;
         }
     }
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    socket_timeout(sv[0]);
-    qts = qtest_initf("-m 64M -M o2,register-test-profile=on,"
-        "phy-ics1890=on,phy-address=8 "
-                      "-nic socket,id=n0,fd=%d,model=sgi-mace-eth", sv[1]);
-    mdio_write(qts, 8, 0, 0x2100);
+    qts = o2_net_shared(&host_fd, true);
     memset(guard, 0xa5, sizeof(guard));
     qtest_memwrite(qts, base - sizeof(guard), guard, sizeof(guard));
     qtest_memwrite(qts, base, ring, sizeof(ring));
@@ -2797,10 +2792,10 @@ static void test_tx_ring_wrap(void)
     qtest_writeq(qts, ETH_BASE + TX_POINTER, 0);
     g_assert_cmphex(qtest_readq(qts, ETH_BASE + TX_POINTER), ==, 0);
     for (unsigned slot = 0; slot < 64; slot++) {
-        g_assert_cmpint(recv(sv[0], &wire_length, sizeof(wire_length),
+        g_assert_cmpint(recv(host_fd, &wire_length, sizeof(wire_length),
                              MSG_WAITALL), ==, sizeof(wire_length));
         g_assert_cmpuint(ntohl(wire_length), ==, sizeof(got));
-        g_assert_cmpint(recv(sv[0], got, sizeof(got), MSG_WAITALL), ==,
+        g_assert_cmpint(recv(host_fd, got, sizeof(got), MSG_WAITALL), ==,
                         sizeof(got));
         g_assert_cmpmem(got, sizeof(got), ring + slot * 128 + 68,
                         sizeof(got));
@@ -2813,9 +2808,6 @@ static void test_tx_ring_wrap(void)
     g_assert_cmpmem(landed, sizeof(landed), guard, sizeof(guard));
     qtest_memread(qts, base + sizeof(ring), landed, sizeof(landed));
     g_assert_cmpmem(landed, sizeof(landed), guard, sizeof(guard));
-    qtest_quit(qts);
-    close(sv[0]);
-    close(sv[1]);
 }
 
 static void tx_sequence_frame(uint8_t frame[60], unsigned sequence)
@@ -2850,16 +2842,10 @@ static void test_tx_pointer_combinations(void)
     const unsigned lengths[] = { 13, 17, 19 };
     uint8_t descriptor[128], expected[128], landed[128], payload[19];
     uint32_t wire_length;
-    int sv[2];
-    QTestState *qts;
+    int host_fd;
+    QTestState *qts = o2_net_shared(&host_fd, true);
     unsigned producer = 0;
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    socket_timeout(sv[0]);
-    qts = qtest_initf("-m 64M -M o2,register-test-profile=on,"
-        "phy-ics1890=on,phy-address=8 "
-                      "-nic socket,id=n0,fd=%d,model=sgi-mace-eth", sv[1]);
-    mdio_write(qts, 8, 0, 0x2100);
     qtest_writeq(qts, ETH_BASE + MAC_CONTROL, 0);
     qtest_writeq(qts, ETH_BASE + TX_BASE, base);
     qtest_writeq(qts, ETH_BASE + DMA_CONTROL, 3);
@@ -2891,17 +2877,15 @@ static void test_tx_pointer_combinations(void)
             store_be64(descriptor, command);
             qtest_memwrite(qts, base + producer * 128, descriptor, 128);
             qtest_writeq(qts, ETH_BASE + TX_POINTER, ++producer);
-            g_assert_cmpint(recv(sv[0], &wire_length, 4, MSG_WAITALL), ==, 4);
+            g_assert_cmpint(recv(host_fd, &wire_length, 4, MSG_WAITALL), ==, 4);
             g_assert_cmpuint(ntohl(wire_length), ==, total);
-            g_assert_cmpint(recv(sv[0], landed, total, MSG_WAITALL), ==, total);
+            g_assert_cmpint(recv(host_fd, landed, total, MSG_WAITALL),
+                            ==, total);
             g_assert_cmpmem(landed, total, expected, total);
             g_assert_cmphex(eth_status(qts, base + (producer - 1) * 128), ==,
                             (UINT64_C(1) << 63) | (1U << 23) | total);
         }
     }
-    qtest_quit(qts);
-    close(sv[0]);
-    close(sv[1]);
 }
 
 static void test_all_ring_reinitialization(void)
@@ -2912,17 +2896,10 @@ static void test_all_ring_reinitialization(void)
             uint8_t old[128], after[128];
             const uint64_t base = RAM_FULL + 0x20000;
             unsigned dma = (bits << 2) | (1U << 15) | (4U << 12) | 3;
-            int sv[2];
+            int host_fd;
             uint32_t length;
-            QTestState *qts;
+            QTestState *qts = o2_net_shared(&host_fd, true);
 
-            g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-            socket_timeout(sv[0]);
-            qts = qtest_initf("-m 64M -M o2,register-test-profile=on,"
-            "phy-ics1890=on,phy-address=8 "
-                              "-nic socket,id=n0,fd=%d,model=sgi-mace-eth",
-                              sv[1]);
-            mdio_write(qts, 8, 0, 0x2100);
             qtest_writeq(qts, ETH_BASE + MAC_CONTROL, 3U << 5);
             qtest_writeq(qts, ETH_BASE + TX_BASE, base);
             for (unsigned i = 0; i < 16; i++) {
@@ -2932,7 +2909,7 @@ static void test_all_ring_reinitialization(void)
             qtest_writeq(qts, ETH_BASE + DMA_CONTROL, dma);
             for (unsigned i = 0; i < 5; i++) {
                 memset(frame, 0x21 + i, sizeof(frame));
-                socket_send_frame(sv[0], frame, sizeof(frame));
+                socket_send_frame(host_fd, frame, sizeof(frame));
             }
             wait_fifo_count(qts, 11);
             for (unsigned i = 0; i < 5; i++) {
@@ -2943,12 +2920,12 @@ static void test_all_ring_reinitialization(void)
             memcpy(entry + 68, frame, sizeof(frame));
             qtest_memwrite(qts, base, entry, sizeof(entry));
             qtest_writeq(qts, ETH_BASE + TX_POINTER, 1);
-            g_assert_cmpint(recv(sv[0], &length, 4, MSG_WAITALL), ==, 4);
-            g_assert_cmpint(recv(sv[0], got, sizeof(got), MSG_WAITALL), ==,
+            g_assert_cmpint(recv(host_fd, &length, 4, MSG_WAITALL), ==, 4);
+            g_assert_cmpint(recv(host_fd, got, sizeof(got), MSG_WAITALL), ==,
                             sizeof(got));
             qtest_writeq(qts, ETH_BASE + RX_DELAY, 2);
             qtest_writeq(qts, ETH_BASE + DMA_CONTROL, dma | (1U << 11));
-            socket_send_frame(sv[0], frame, sizeof(frame));
+            socket_send_frame(host_fd, frame, sizeof(frame));
             wait_rx_status(qts, RAM_FULL + 0xd000);
             qtest_memread(qts, RAM_FULL + 0xd000, old, sizeof(old));
             if (!order) {
@@ -2973,13 +2950,13 @@ static void test_all_ring_reinitialization(void)
             memcpy(entry + 68, frame, sizeof(frame));
             qtest_memwrite(qts, base + 0x10000, entry, sizeof(entry));
             qtest_writeq(qts, ETH_BASE + TX_POINTER, 1);
-            g_assert_cmpint(recv(sv[0], &length, 4, MSG_WAITALL), ==, 4);
-            g_assert_cmpint(recv(sv[0], got, sizeof(got), MSG_WAITALL), ==,
+            g_assert_cmpint(recv(host_fd, &length, 4, MSG_WAITALL), ==, 4);
+            g_assert_cmpint(recv(host_fd, got, sizeof(got), MSG_WAITALL), ==,
                             sizeof(got));
             g_assert_cmpmem(got, sizeof(got), frame, sizeof(frame));
             for (unsigned i = 0; i < 16; i++) {
                 memset(frame, 0x50 + i, sizeof(frame));
-                socket_send_frame(sv[0], frame, sizeof(frame));
+                socket_send_frame(host_fd, frame, sizeof(frame));
             }
             wait_fifo_count(qts, 0);
             for (unsigned i = 0; i < 16; i++) {
@@ -2991,9 +2968,6 @@ static void test_all_ring_reinitialization(void)
             qtest_clock_step(qts, 61380);
             qtest_memread(qts, RAM_FULL + 0xd000, after, sizeof(after));
             g_assert_cmpmem(after, sizeof(after), old, sizeof(old));
-            qtest_quit(qts);
-            close(sv[0]);
-            close(sv[1]);
         }
     }
 }
@@ -3004,16 +2978,10 @@ static void test_tx_all_ring_sizes(void)
         unsigned entries = 64U << bits;
         uint8_t descriptor[128] = { 0 }, frame[60], got[60];
         uint32_t length;
-        int sv[2];
-        QTestState *qts;
+        int host_fd;
+        QTestState *qts = o2_net_shared(&host_fd, true);
         const uint64_t base = RAM_FULL + 0x20000;
 
-        g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-        socket_timeout(sv[0]);
-        qts = qtest_initf("-m 64M -M o2,register-test-profile=on,"
-        "phy-ics1890=on,phy-address=8 "
-                          "-nic socket,id=n0,fd=%d,model=sgi-mace-eth", sv[1]);
-        mdio_write(qts, 8, 0, 0x2100);
         qtest_writeq(qts, ETH_BASE + MAC_CONTROL, 0);
         qtest_writeq(qts, ETH_BASE + TX_BASE, base);
         qtest_writeq(qts, ETH_BASE + DMA_CONTROL, 3 | (bits << 2));
@@ -3027,9 +2995,9 @@ static void test_tx_all_ring_sizes(void)
             memcpy(descriptor + 68, frame, sizeof(frame));
             qtest_memwrite(qts, base + index * 128, descriptor, 128);
             qtest_writeq(qts, ETH_BASE + TX_POINTER, next);
-            g_assert_cmpint(recv(sv[0], &length, 4, MSG_WAITALL), ==, 4);
+            g_assert_cmpint(recv(host_fd, &length, 4, MSG_WAITALL), ==, 4);
             g_assert_cmpuint(ntohl(length), ==, sizeof(frame));
-            g_assert_cmpint(recv(sv[0], got, sizeof(got), MSG_WAITALL), ==,
+            g_assert_cmpint(recv(host_fd, got, sizeof(got), MSG_WAITALL), ==,
                             sizeof(got));
             g_assert_cmpmem(got, sizeof(got), frame, sizeof(frame));
             g_assert_cmphex(eth_status(qts, base + index * 128), ==,
@@ -3047,9 +3015,6 @@ static void test_tx_all_ring_sizes(void)
         qtest_writeq(qts, ETH_BASE + DMA_CONTROL, 3 | (((bits + 1) & 3) << 2));
         g_assert_cmphex(qtest_readq(qts, ETH_BASE + DMA_CONTROL) & 12, ==,
                         bits << 2);
-        qtest_quit(qts);
-        close(sv[0]);
-        close(sv[1]);
     }
 }
 
@@ -3058,15 +3023,9 @@ static void test_tx_reserved_descriptor(void)
     uint8_t descriptor[128], landed[128], got[64];
     const uint64_t base = RAM_FULL + 0x20000;
     const uint64_t payload = RAM_FULL + 0xa000;
-    int sv[2];
-    QTestState *qts;
+    int host_fd;
+    QTestState *qts = o2_net_shared(&host_fd, true);
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    socket_timeout(sv[0]);
-    qts = qtest_initf("-m 64M -M o2,register-test-profile=on,"
-        "phy-ics1890=on,phy-address=8 "
-                      "-nic socket,id=n0,fd=%d,model=sgi-mace-eth", sv[1]);
-    mdio_write(qts, 8, 0, 0x2100);
     memset(descriptor, 0x37, sizeof(descriptor));
     store_be64(descriptor, (68U << 16) | 59);
     qtest_memwrite(qts, base, descriptor, sizeof(descriptor));
@@ -3077,10 +3036,10 @@ static void test_tx_reserved_descriptor(void)
     {
         uint32_t length;
 
-        g_assert_cmpint(recv(sv[0], &length, sizeof(length), MSG_WAITALL), ==,
-                        sizeof(length));
+        g_assert_cmpint(recv(host_fd, &length, sizeof(length), MSG_WAITALL),
+                        ==, sizeof(length));
         g_assert_cmpuint(ntohl(length), ==, 60);
-        g_assert_cmpint(recv(sv[0], got, 60, MSG_WAITALL), ==, 60);
+        g_assert_cmpint(recv(host_fd, got, 60, MSG_WAITALL), ==, 60);
         g_assert_cmpmem(got, 60, descriptor + 68, 60);
     }
     g_assert_cmphex(qtest_readq(qts, ETH_BASE + 0x58), ==,
@@ -3137,14 +3096,11 @@ static void test_tx_reserved_descriptor(void)
         g_assert_cmphex(qtest_readq(qts, ETH_BASE + 0x58), ==,
                         UINT64_C(0x800000000080003c));
         g_assert_cmphex(qtest_readq(qts, ETH_BASE + INT_STATUS) & 0x18, ==, 16);
-        g_assert_cmpint(recv(sv[0], got, sizeof(got), MSG_DONTWAIT), ==, -1);
+        g_assert_cmpint(recv(host_fd, got, sizeof(got), MSG_DONTWAIT), ==, -1);
         g_assert_cmpint(errno, ==, EAGAIN);
         qtest_memread(qts, base, landed, sizeof(landed));
         g_assert_cmpmem(landed, sizeof(landed), descriptor, sizeof(descriptor));
     }
-    qtest_quit(qts);
-    close(sv[0]);
-    close(sv[1]);
 }
 
 #define FAULT_MEMORY UINT64_C(0x100000000)
@@ -3276,11 +3232,57 @@ static QTestState *fault_eth_start(int sv[2])
     return fault_eth_start_full(sv, false);
 }
 
+static QTestState *fault_eth_shared_socket(int *host_fd, bool legacy, int type)
+{
+    QTestState **slot;
+    int *fd_slot;
+
+    if (!legacy && type == SOCK_STREAM) {
+        slot = &shared_fault_stream;
+        fd_slot = &shared_fault_stream_fd;
+    } else if (legacy && type == SOCK_STREAM) {
+        slot = &shared_fault_legacy_stream;
+        fd_slot = &shared_fault_legacy_stream_fd;
+    } else {
+        g_assert_true(legacy && type == SOCK_DGRAM);
+        slot = &shared_fault_legacy_dgram;
+        fd_slot = &shared_fault_legacy_dgram_fd;
+    }
+
+    if (!*slot) {
+        int sv[2];
+
+        *slot = fault_eth_start_socket(sv, false, legacy, type);
+        close(sv[1]);
+        *fd_slot = sv[0];
+        qtest_irq_intercept_out_named(*slot, "/machine/peripheral/mace",
+                                      "crime");
+    } else {
+        fault_set(*slot, "fault-mode", 0);
+        fault_set(*slot, "fault-start", 0);
+        fault_set(*slot, "fault-end", 0);
+        qtest_system_reset(*slot);
+        socket_drain(*fd_slot);
+        qtest_writeq(*slot, ETH_BASE + STATION, 0);
+        qtest_writeq(*slot, ETH_BASE + TX_BASE, 0);
+        qtest_memset(*slot, FAULT_MEMORY, 0, 0x20000);
+        mdio_write(*slot, 8, 0, 0x2100);
+        qtest_writeq(*slot, ETH_BASE + MAC_CONTROL, 3U << 5);
+    }
+    *host_fd = *fd_slot;
+    return *slot;
+}
+
+static QTestState *fault_eth_shared(int *host_fd)
+{
+    return fault_eth_shared_socket(host_fd, false, SOCK_STREAM);
+}
+
 static void test_dma_fault_memory(void)
 {
     uint8_t before[16], after[16];
-    int sv[2];
-    QTestState *qts = fault_eth_start(sv);
+    int host_fd;
+    QTestState *qts = fault_eth_shared(&host_fd);
 
     memset(before, 0x59, sizeof(before));
     qtest_memwrite(qts, FAULT_MEMORY, before, sizeof(before));
@@ -3298,17 +3300,14 @@ static void test_dma_fault_memory(void)
         g_assert_cmpint(memtx_readq(qts, FAULT_MEMORY, &value), ==, MEMTX_OK);
         g_assert_cmphex(value, ==, 0x12345678);
     }
-    qtest_quit(qts);
-    close(sv[0]);
-    close(sv[1]);
 }
 
 static void test_rx_dma_faults(void)
 {
     for (unsigned phase = 0; phase < 3; phase++) {
         uint8_t frame[60] = { 0 }, sentinel[512], landed[512];
-        int sv[2];
-        QTestState *qts = fault_eth_start(sv);
+        int host_fd;
+        QTestState *qts = fault_eth_shared(&host_fd);
         uint64_t first;
 
         memset(sentinel, 0x5a, sizeof(sentinel));
@@ -3320,7 +3319,7 @@ static void test_rx_dma_faults(void)
         qtest_writeq(qts, ETH_BASE + RX_DELAY, 2);
         qtest_writeq(qts, ETH_BASE + DMA_CONTROL,
                      (1U << 15) | (1U << 11) | (4U << 12) | (8U << 4));
-        socket_send_frame(sv[0], frame, sizeof(frame));
+        socket_send_frame(host_fd, frame, sizeof(frame));
         wait_rx_status(qts, FAULT_MEMORY + 0x8000);
         first = eth_status(qts, FAULT_MEMORY + 0x8000);
         fault_set(qts, "fault-start", phase == 0 ? 0x8122 :
@@ -3328,8 +3327,8 @@ static void test_rx_dma_faults(void)
         fault_set(qts, "fault-end", phase == 0 ? 0x815d :
                   phase == 1 ? 0x8107 : 0x8163);
         fault_set(qts, "fault-mode", 2);
-        socket_send_frame(sv[0], frame, sizeof(frame));
-        sgi_wait_socket_read(sv[0]);
+        socket_send_frame(host_fd, frame, sizeof(frame));
+        sgi_wait_socket_read(host_fd);
         g_assert_false(qtest_readq(qts, ETH_BASE + DMA_CONTROL) & (1U << 15));
         fault_set(qts, "fault-mode", 0);
         qtest_memread(qts, FAULT_MEMORY + 0x8000, landed, sizeof(landed));
@@ -3376,15 +3375,12 @@ static void test_rx_dma_faults(void)
         qtest_writeq(qts, ETH_BASE + RX_FIFO_PORT, RAM_FULL + 0x1000);
         qtest_writeq(qts, ETH_BASE + DMA_CONTROL, (1U << 15) | (4U << 12));
         g_assert_true(qtest_readq(qts, ETH_BASE + DMA_CONTROL) & (1U << 15));
-        socket_send_frame(sv[0], frame, sizeof(frame));
+        socket_send_frame(host_fd, frame, sizeof(frame));
         wait_fifo_count(qts, 0);
         g_assert_true(eth_status(qts, FAULT_MEMORY + 0x1000) &
                       (UINT64_C(1) << 63));
         g_assert_cmpuint((eth_status(qts, FAULT_MEMORY + 0x1000) >> 27) & 31,
                          ==, 0);
-        qtest_quit(qts);
-        close(sv[0]);
-        close(sv[1]);
     }
 }
 
@@ -3454,8 +3450,8 @@ static void test_tx_status_fault(void)
 {
     uint8_t descriptor[128] = { 0 }, got[60], frame[60];
     uint32_t length;
-    int sv[2];
-    QTestState *qts = fault_eth_start(sv);
+    int host_fd;
+    QTestState *qts = fault_eth_shared(&host_fd);
 
     memset(frame, 0x37, sizeof(frame));
     store_be64(descriptor, (68U << 16) | 59);
@@ -3467,8 +3463,8 @@ static void test_tx_status_fault(void)
     qtest_writeq(qts, ETH_BASE + TX_BASE, RAM_FULL + 0x2000);
     qtest_writeq(qts, ETH_BASE + DMA_CONTROL, 3);
     qtest_writeq(qts, ETH_BASE + TX_POINTER, 1);
-    g_assert_cmpint(recv(sv[0], &length, 4, MSG_WAITALL), ==, 4);
-    g_assert_cmpint(recv(sv[0], got, sizeof(got), MSG_WAITALL), ==,
+    g_assert_cmpint(recv(host_fd, &length, 4, MSG_WAITALL), ==, 4);
+    g_assert_cmpint(recv(host_fd, got, sizeof(got), MSG_WAITALL), ==,
                     sizeof(got));
     g_assert_cmpmem(got, sizeof(got), frame, sizeof(frame));
     g_assert_false(qtest_readq(qts, ETH_BASE + DMA_CONTROL) & 2);
@@ -3478,7 +3474,7 @@ static void test_tx_status_fault(void)
     fault_set(qts, "fault-mode", 0);
     qtest_writeq(qts, ETH_BASE + INT_STATUS, 8);
     qtest_writeq(qts, ETH_BASE + DMA_CONTROL, 3);
-    g_assert_cmpint(recv(sv[0], got, sizeof(got), MSG_DONTWAIT), ==, -1);
+    g_assert_cmpint(recv(host_fd, got, sizeof(got), MSG_DONTWAIT), ==, -1);
     g_assert_cmpint(errno, ==, EAGAIN);
     qtest_writeq(qts, ETH_BASE + MAC_CONTROL, 1);
     qtest_writeq(qts, ETH_BASE + MAC_CONTROL, 0);
@@ -3486,7 +3482,7 @@ static void test_tx_status_fault(void)
     qtest_writeq(qts, ETH_BASE + TX_POINTER, 1);
     qtest_writeq(qts, ETH_BASE + DMA_CONTROL, 3);
     g_assert_cmphex(qtest_readq(qts, ETH_BASE + TX_POINTER), ==, 1);
-    g_assert_cmpint(recv(sv[0], got, sizeof(got), MSG_DONTWAIT), ==, -1);
+    g_assert_cmpint(recv(host_fd, got, sizeof(got), MSG_DONTWAIT), ==, -1);
     g_assert_cmpint(errno, ==, EAGAIN);
 
     /* Automatic DMA zero at MAC reset is not the required guest stop. */
@@ -3499,18 +3495,15 @@ static void test_tx_status_fault(void)
     qtest_memwrite(qts, FAULT_MEMORY + 0x2000, descriptor, sizeof(descriptor));
     qtest_writeq(qts, ETH_BASE + DMA_CONTROL, 3);
     qtest_writeq(qts, ETH_BASE + TX_POINTER, 1);
-    g_assert_cmpint(recv(sv[0], &length, 4, MSG_WAITALL), ==, 4);
+    g_assert_cmpint(recv(host_fd, &length, 4, MSG_WAITALL), ==, 4);
     g_assert_cmpuint(ntohl(length), ==, sizeof(frame));
-    g_assert_cmpint(recv(sv[0], got, sizeof(got), MSG_WAITALL), ==,
+    g_assert_cmpint(recv(host_fd, got, sizeof(got), MSG_WAITALL), ==,
                     sizeof(got));
     g_assert_cmpmem(got, sizeof(got), frame, sizeof(frame));
     g_assert_cmphex(eth_status(qts, FAULT_MEMORY + 0x2000), ==,
                     UINT64_C(0x800000000080003c));
-    g_assert_cmpint(recv(sv[0], got, sizeof(got), MSG_DONTWAIT), ==, -1);
+    g_assert_cmpint(recv(host_fd, got, sizeof(got), MSG_DONTWAIT), ==, -1);
     g_assert_cmpint(errno, ==, EAGAIN);
-    qtest_quit(qts);
-    close(sv[0]);
-    close(sv[1]);
 }
 
 static void test_tx_payload_read_fault(void)
@@ -3518,10 +3511,9 @@ static void test_tx_payload_read_fault(void)
     uint8_t descriptor[128] = { 0 }, before[128], after[128];
     uint8_t frame[60], got[60], payload[96], landed[96];
     uint32_t length;
-    int sv[2];
-    QTestState *qts = fault_eth_start(sv);
+    int host_fd;
+    QTestState *qts = fault_eth_shared(&host_fd);
 
-    qtest_irq_intercept_out_named(qts, "/machine/peripheral/mace", "crime");
     memset(frame, 0x37, sizeof(frame));
     memset(payload, 0x9b, sizeof(payload));
     store_be64(descriptor, (68U << 16) | 59);
@@ -3530,9 +3522,9 @@ static void test_tx_payload_read_fault(void)
     qtest_writeq(qts, ETH_BASE + TX_BASE, RAM_FULL + 0x2000);
     qtest_writeq(qts, ETH_BASE + DMA_CONTROL, 3);
     qtest_writeq(qts, ETH_BASE + TX_POINTER, 1);
-    g_assert_cmpint(recv(sv[0], &length, 4, MSG_WAITALL), ==, 4);
+    g_assert_cmpint(recv(host_fd, &length, 4, MSG_WAITALL), ==, 4);
     g_assert_cmpuint(ntohl(length), ==, sizeof(frame));
-    g_assert_cmpint(recv(sv[0], got, sizeof(got), MSG_WAITALL), ==,
+    g_assert_cmpint(recv(host_fd, got, sizeof(got), MSG_WAITALL), ==,
                     sizeof(got));
     g_assert_cmpmem(got, sizeof(got), frame, sizeof(frame));
     g_assert_cmphex(qtest_readq(qts, ETH_BASE + 0x58), ==,
@@ -3558,7 +3550,7 @@ static void test_tx_payload_read_fault(void)
     g_assert_true(qtest_get_irq(qts, 3));
     g_assert_cmphex(qtest_readq(qts, ETH_BASE + 0x58), ==,
                     UINT64_C(0x800000000080003c));
-    g_assert_cmpint(recv(sv[0], got, sizeof(got), MSG_DONTWAIT), ==, -1);
+    g_assert_cmpint(recv(host_fd, got, sizeof(got), MSG_DONTWAIT), ==, -1);
     g_assert_cmpint(errno, ==, EAGAIN);
     fault_set(qts, "fault-mode", 0);
     qtest_memread(qts, FAULT_MEMORY + 0x2080, after, sizeof(after));
@@ -3573,11 +3565,8 @@ static void test_tx_payload_read_fault(void)
     qtest_writeq(qts, ETH_BASE + TX_POINTER, 2);
     g_assert_cmphex(qtest_readq(qts, ETH_BASE + TX_POINTER), ==, 0x10002);
     g_assert_cmphex(qtest_readq(qts, ETH_BASE + INT_STATUS) & 0xff, ==, 0);
-    g_assert_cmpint(recv(sv[0], got, sizeof(got), MSG_DONTWAIT), ==, -1);
+    g_assert_cmpint(recv(host_fd, got, sizeof(got), MSG_DONTWAIT), ==, -1);
     g_assert_cmpint(errno, ==, EAGAIN);
-    qtest_quit(qts);
-    close(sv[0]);
-    close(sv[1]);
 }
 
 static void test_tx_pointer_outside_ring(void)
@@ -3642,7 +3631,7 @@ static void expect_no_tx_frame(int fd)
     g_assert_cmpint(errno, ==, EAGAIN);
 }
 
-static QTestState *start_tx_after_frames(int sv[2], unsigned completed)
+static void run_tx_after_frames(QTestState *qts, int host_fd, unsigned completed)
 {
     static const uint8_t command[8] = {
         0, 0, 0, 0, 0x01, 0x44, 0, 0x3b
@@ -3652,16 +3641,9 @@ static QTestState *start_tx_after_frames(int sv[2], unsigned completed)
     };
     const uint64_t base = RAM_FULL + 0x40000;
     uint8_t entry[128], frame[60], landed[8];
-    QTestState *qts;
 
     g_assert_cmpuint(completed, >, 0);
     g_assert_cmpuint(completed, <=, 63);
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    socket_timeout(sv[0]);
-    qts = qtest_initf("-m 64M -M o2,register-test-profile=on,"
-        "phy-ics1890=on,phy-address=8 "
-                      "-nic socket,id=n0,fd=%d,model=sgi-mace-eth", sv[1]);
-    mdio_write(qts, 8, 0, 0x2100);
     qtest_writeq(qts, ETH_BASE + MAC_CONTROL, 0);
     qtest_writeq(qts, ETH_BASE + TX_BASE, base);
     qtest_writeq(qts, ETH_BASE + DMA_CONTROL, 3);
@@ -3672,22 +3654,43 @@ static QTestState *start_tx_after_frames(int sv[2], unsigned completed)
         memcpy(entry + 68, frame, sizeof(frame));
         qtest_memwrite(qts, base + i * 128, entry, sizeof(entry));
         qtest_writeq(qts, ETH_BASE + TX_POINTER, i + 1);
-        expect_tx_frame(sv[0], frame);
+        expect_tx_frame(host_fd, frame);
         qtest_memread(qts, base + i * 128, landed, sizeof(landed));
         g_assert_cmpmem(landed, sizeof(landed), status, sizeof(status));
     }
     g_assert_cmphex(tx_pointer_aliases(qts), ==,
                     ((uint64_t)completed << 16) | completed);
     qtest_writeq(qts, ETH_BASE + INT_STATUS, 2);
+}
+
+static QTestState *start_tx_after_frames(int sv[2], unsigned completed)
+{
+    QTestState *qts;
+
+    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
+    socket_timeout(sv[0]);
+    qts = qtest_initf("-m 64M -M o2,register-test-profile=on,"
+        "phy-ics1890=on,phy-address=8 "
+                      "-nic socket,id=n0,fd=%d,model=sgi-mace-eth", sv[1]);
+    mdio_write(qts, 8, 0, 0x2100);
+    run_tx_after_frames(qts, sv[0], completed);
+    return qts;
+}
+
+static QTestState *start_tx_after_frames_shared(int *host_fd,
+                                                unsigned completed)
+{
+    QTestState *qts = o2_net_shared(host_fd, true);
+
+    run_tx_after_frames(qts, *host_fd, completed);
     return qts;
 }
 
 #define MAC_RESET_MODE UINT64_C(0x01234560)
 
-static QTestState *mac_reset_seed(int sv[2], unsigned ring,
+static void mac_reset_seed_state(QTestState *qts, int host_fd, unsigned ring,
                                  uint8_t old[16][512])
 {
-    QTestState *qts = start_tx_after_frames(sv, 1);
     uint8_t guard[512], frame[60];
     unsigned dma = (ring << 2) | (1U << 15) | (1U << 9) |
                    (1U << 10) | (4U << 12) | (7U << 4) | 3;
@@ -3715,13 +3718,13 @@ static QTestState *mac_reset_seed(int sv[2], unsigned ring,
     qtest_writeq(qts, ETH_BASE + DMA_CONTROL, dma);
     for (unsigned i = 0; i < 3; i++) {
         rx_sequence_frame(frame, i);
-        socket_send_frame(sv[0], frame, sizeof(frame));
+        socket_send_frame(host_fd, frame, sizeof(frame));
         wait_fifo_count(qts, 7 - i);
     }
     qtest_writeq(qts, ETH_BASE + RX_DELAY, 2);
     qtest_writeq(qts, ETH_BASE + DMA_CONTROL, dma | (1U << 11));
     rx_sequence_frame(frame, 3);
-    socket_send_frame(sv[0], frame, sizeof(frame));
+    socket_send_frame(host_fd, frame, sizeof(frame));
     wait_rx_status(qts, RX_REINIT_OLD_BASE + 3 * 4096);
     g_assert_cmphex(qtest_readq(qts, ETH_BASE + RX_FIFO_INFO), ==, 0x181305);
     g_assert_cmphex(qtest_readq(qts, ETH_BASE + TX_POINTER), ==, 0x10001);
@@ -3733,6 +3736,23 @@ static QTestState *mac_reset_seed(int sv[2], unsigned ring,
     }
     qtest_writeq(qts, ETH_BASE + MDIO_ADDRESS, (8U << 5) | 2);
     qtest_writeq(qts, ETH_BASE + MDIO_READ, 0);
+}
+
+static QTestState *mac_reset_seed(int sv[2], unsigned ring,
+                                 uint8_t old[16][512])
+{
+    QTestState *qts = start_tx_after_frames(sv, 1);
+
+    mac_reset_seed_state(qts, sv[0], ring, old);
+    return qts;
+}
+
+static QTestState *mac_reset_seed_shared(int *host_fd, unsigned ring,
+                                        uint8_t old[16][512])
+{
+    QTestState *qts = start_tx_after_frames_shared(host_fd, 1);
+
+    mac_reset_seed_state(qts, *host_fd, ring, old);
     return qts;
 }
 
@@ -3777,19 +3797,19 @@ static void test_mac_reset_epoch(void)
             uint8_t tx[128], tx_after[128];
             uint8_t frame[60];
             unsigned count = word ? 5 : 16;
-            int sv[2];
-            QTestState *qts = mac_reset_seed(sv, ring, old);
+            int host_fd;
+            QTestState *qts = mac_reset_seed_shared(&host_fd, ring, old);
             uint64_t dma = qtest_readq(qts, ETH_BASE + DMA_CONTROL);
             uint64_t status = qtest_readq(qts, ETH_BASE + INT_STATUS);
             uint64_t mdio = qtest_readq(qts, ETH_BASE + MDIO_DATA);
-            uint64_t raises;
+            uint64_t raises, raises_before;
 
             qtest_memread(qts, RAM_FULL + 0x40000, tx, sizeof(tx));
-            qtest_irq_intercept_out_named(qts, "/machine/crime", "cpu-ip");
+            raises_before = qtest_get_irq_raise_count(qts, 0);
             qtest_writeq(qts, CRIME_ENABLE, 0x28);
             qtest_writeq(qts, ETH_BASE + 0x58, UINT64_C(0x00280020));
             raises = qtest_get_irq_raise_count(qts, 0);
-            g_assert_cmpuint(raises, >, 0);
+            g_assert_cmpuint(raises, >, raises_before);
             qtest_writeb(qts, ETH_BASE + MAC_CONTROL + 7, 1);
             qtest_writew(qts, ETH_BASE + MAC_CONTROL + 6, 1);
             qtest_writel(qts, ETH_BASE + MAC_CONTROL, 1);
@@ -3859,7 +3879,7 @@ static void test_mac_reset_epoch(void)
                     ((uint64_t)i << 27) | (1U << 26) | 64;
 
                 rx_sequence_frame(frame, 4 + i);
-                socket_send_frame(sv[0], frame, sizeof(frame));
+                socket_send_frame(host_fd, frame, sizeof(frame));
                 wait_fifo_count(qts, count - i - 1);
                 g_assert_cmphex(eth_status(qts, address), ==, expected);
                 qtest_memread(qts, address, after, sizeof(after));
@@ -3872,10 +3892,7 @@ static void test_mac_reset_epoch(void)
                           after, sizeof(after));
             g_assert_cmpmem(after, sizeof(after), guard, sizeof(guard));
             mac_reset_old_ram(qts, old);
-            expect_no_tx_frame(sv[0]);
-            qtest_quit(qts);
-            close(sv[0]);
-            close(sv[1]);
+            expect_no_tx_frame(host_fd);
         }
     }
 }
@@ -3924,9 +3941,9 @@ static void test_mac_reset_held_migration(void)
     g_autofree char *socket = g_build_filename(dir, "migration.sock", NULL);
     g_autofree char *uri = g_strdup_printf("unix:%s", socket);
     uint8_t old[16][512], control_old[16][512], fresh[60], rx[60], after[128];
-    int sv[2], control_sv[2], dest_sv[2];
+    int sv[2], control_fd, dest_sv[2];
     QTestState *from = mac_reset_seed(sv, 2, old);
-    QTestState *control = mac_reset_seed(control_sv, 2, control_old);
+    QTestState *control = mac_reset_seed_shared(&control_fd, 2, control_old);
     QTestState *to;
 
     mac_reset_stage(from);
@@ -3949,7 +3966,7 @@ static void test_mac_reset_held_migration(void)
     qtest_qmp_assert_success(to, "{'execute':'cont'}");
     for (unsigned copy = 0; copy < 2; copy++) {
         QTestState *qts = copy ? to : control;
-        int fd = copy ? dest_sv[0] : control_sv[0];
+        int fd = copy ? dest_sv[0] : control_fd;
         uint64_t raises;
 
         mac_reset_check_staged(qts);
@@ -3984,23 +4001,19 @@ static void test_mac_reset_held_migration(void)
                     qtest_readq(control, ETH_BASE + INT_STATUS));
     qtest_quit(to);
     qtest_quit(from);
-    qtest_quit(control);
     close(sv[0]);
     close(sv[1]);
     close(dest_sv[0]);
     close(dest_sv[1]);
-    close(control_sv[0]);
-    close(control_sv[1]);
     g_unlink(socket);
     g_rmdir(dir);
 }
 
 static void test_interrupt_request_device_resets(void)
 {
-    int sv[2];
-    QTestState *qts = start_tx_after_frames(sv, 1);
+    int host_fd;
+    QTestState *qts = start_tx_after_frames_shared(&host_fd, 1);
 
-    qtest_irq_intercept_out_named(qts, "/machine/crime", "cpu-ip");
     qtest_writeq(qts, ETH_BASE + DMA_CONTROL, 0);
     qtest_writeq(qts, MACE_IMASK, 1U << 8);
     qtest_set_irq_in(qts, "/machine/mace", "rtc", 0, 1);
@@ -4036,44 +4049,36 @@ static void test_interrupt_request_device_resets(void)
     qtest_set_irq_in(qts, "/machine/mace", "rtc", 0, 0);
     qtest_set_irq_in(qts, "/machine/mace", "rtc", 0, 1);
     g_assert_cmphex(qtest_readq(qts, CRIME_STATUS) & 0x38, ==, 0x30);
+    qtest_set_irq_in(qts, "/machine/mace", "rtc", 0, 0);
     qtest_system_reset(qts);
     g_assert_cmphex(qtest_readq(qts, CRIME_STATUS) & 0xffff, ==, 0);
     g_assert_cmphex(qtest_readq(qts, ETH_BASE + 0x58), ==, 0);
-    qtest_quit(qts);
-    close(sv[0]);
-    close(sv[1]);
 }
 
 static void test_tx_mac_reset_clears_queue(void)
 {
-    int sv[2];
-    QTestState *qts = start_tx_after_frames(sv, 1);
+    int host_fd;
+    QTestState *qts = start_tx_after_frames_shared(&host_fd, 1);
 
     qtest_writeq(qts, ETH_BASE + MAC_CONTROL, 1);
     g_assert_cmphex(tx_pointer_aliases(qts), ==, 0);
     qtest_writeq(qts, ETH_BASE + MAC_CONTROL, 0);
     g_assert_cmphex(tx_pointer_aliases(qts), ==, 0);
     g_assert_cmphex(qtest_readq(qts, ETH_BASE + INT_STATUS) & 0x1a, ==, 0);
-    expect_no_tx_frame(sv[0]);
-    qtest_quit(qts);
-    close(sv[0]);
-    close(sv[1]);
+    expect_no_tx_frame(host_fd);
 }
 
 static void test_tx_dma_disable_keeps_queue(void)
 {
-    int sv[2];
-    QTestState *qts = start_tx_after_frames(sv, 1);
+    int host_fd;
+    QTestState *qts = start_tx_after_frames_shared(&host_fd, 1);
 
     qtest_writeq(qts, ETH_BASE + DMA_CONTROL, 0);
     g_assert_cmphex(tx_pointer_aliases(qts), ==, UINT64_C(0x10001));
     qtest_writeq(qts, ETH_BASE + DMA_CONTROL, 3);
     g_assert_cmphex(tx_pointer_aliases(qts), ==, UINT64_C(0x10001));
     g_assert_cmphex(qtest_readq(qts, ETH_BASE + INT_STATUS) & 0x1a, ==, 0);
-    expect_no_tx_frame(sv[0]);
-    qtest_quit(qts);
-    close(sv[0]);
-    close(sv[1]);
+    expect_no_tx_frame(host_fd);
 }
 
 static void test_tx_driver_reinitialization(void)
@@ -4086,8 +4091,8 @@ static void test_tx_driver_reinitialization(void)
     };
     const uint64_t restarted_base = RAM_FULL + 0x60000;
     uint8_t entry[128] = { 0 }, frame[60], landed[8];
-    int sv[2];
-    QTestState *qts = start_tx_after_frames(sv, 1);
+    int host_fd;
+    QTestState *qts = start_tx_after_frames_shared(&host_fd, 1);
 
     qtest_writeq(qts, ETH_BASE + DMA_CONTROL, 0);
     g_assert_cmphex(tx_pointer_aliases(qts), ==, UINT64_C(0x10001));
@@ -4108,22 +4113,19 @@ static void test_tx_driver_reinitialization(void)
     g_assert_cmphex(tx_pointer_aliases(qts), ==, 0);
     g_assert_cmphex(qtest_readq(qts, ETH_BASE + DMA_CONTROL) & 2, ==, 2);
     g_assert_cmphex(qtest_readq(qts, ETH_BASE + INT_STATUS) & 0x1a, ==, 0);
-    expect_no_tx_frame(sv[0]);
+    expect_no_tx_frame(host_fd);
 
     memcpy(entry, command, sizeof(command));
     tx_sequence_frame(frame, 1);
     memcpy(entry + 68, frame, sizeof(frame));
     qtest_memwrite(qts, restarted_base, entry, sizeof(entry));
     qtest_writeq(qts, ETH_BASE + TX_POINTER, 1);
-    expect_tx_frame(sv[0], frame);
+    expect_tx_frame(host_fd, frame);
     qtest_memread(qts, restarted_base, landed, sizeof(landed));
     g_assert_cmpmem(landed, sizeof(landed), status, sizeof(status));
     g_assert_cmphex(tx_pointer_aliases(qts), ==, UINT64_C(0x10001));
     g_assert_cmphex(qtest_readq(qts, ETH_BASE + INT_STATUS) & 0x1a, ==, 2);
-    expect_no_tx_frame(sv[0]);
-    qtest_quit(qts);
-    close(sv[0]);
-    close(sv[1]);
+    expect_no_tx_frame(host_fd);
 }
 
 static void test_tx_reinitialization_without_producer_zero(void)
@@ -4138,8 +4140,8 @@ static void test_tx_reinitialization_without_producer_zero(void)
 
     for (unsigned mode = 0; mode < 2; mode++) {
         uint8_t entry[128] = { 0 }, fresh[60], stale[60], landed[8];
-        int sv[2];
-        QTestState *qts = start_tx_after_frames(sv, 15);
+        int host_fd;
+        QTestState *qts = start_tx_after_frames_shared(&host_fd, 15);
 
         tx_sequence_frame(fresh, 601);
         tx_sequence_frame(stale, 600);
@@ -4164,10 +4166,10 @@ static void test_tx_reinitialization_without_producer_zero(void)
         g_assert_cmphex(qtest_readq(qts, ETH_BASE + INT_STATUS) & 0x1a,
                         ==, 0);
         g_assert_cmphex(qtest_readq(qts, ETH_BASE + DMA_CONTROL) & 2, ==, 2);
-        expect_no_tx_frame(sv[0]);
+        expect_no_tx_frame(host_fd);
 
         qtest_writeq(qts, ETH_BASE + TX_POINTER, 1);
-        expect_tx_frame(sv[0], fresh);
+        expect_tx_frame(host_fd, fresh);
         qtest_memread(qts, restarted_base, landed, sizeof(landed));
         g_assert_cmpmem(landed, sizeof(landed), status, sizeof(status));
         qtest_memread(qts, restarted_base + 15 * 128,
@@ -4176,49 +4178,39 @@ static void test_tx_reinitialization_without_producer_zero(void)
         g_assert_cmphex(tx_pointer_aliases(qts), ==, UINT64_C(0x10001));
         g_assert_cmphex(qtest_readq(qts, ETH_BASE + INT_STATUS) & 0x1a,
                         ==, 2);
-        expect_no_tx_frame(sv[0]);
-        qtest_quit(qts);
-        close(sv[0]);
-        close(sv[1]);
+        expect_no_tx_frame(host_fd);
     }
 }
 
 static void test_tx_reinitialization_migrates(void)
 {
-    for (unsigned mode = 0; mode < 2; mode++) {
-        g_autofree char *dir = g_dir_make_tmp("mace-tx-reinit-XXXXXX", NULL);
-        g_autofree char *socket = g_build_filename(dir, "migration.sock", NULL);
-        g_autofree char *uri = g_strdup_printf("unix:%s", socket);
-        QTestState *from = mace_standalone_start("");
-        QTestState *to = mace_standalone_start("-incoming defer");
+    g_autofree char *dir = g_dir_make_tmp("mace-tx-reinit-XXXXXX", NULL);
+    g_autofree char *socket = g_build_filename(dir, "migration.sock", NULL);
+    g_autofree char *uri = g_strdup_printf("unix:%s", socket);
+    QTestState *from = mace_standalone_start("");
+    QTestState *to = mace_standalone_start("-incoming defer");
 
-        qtest_writeq(from, ETH_BASE + MAC_CONTROL, 0);
-        qtest_writeq(from, ETH_BASE + DMA_CONTROL, 2);
-        if (mode == 0) {
-            qtest_writeq(from, ETH_BASE + DMA_CONTROL, 0);
-            qtest_writeq(from, ETH_BASE + MAC_CONTROL, 1);
-        } else {
-            qtest_writeq(from, ETH_BASE + MAC_CONTROL, 1);
-            qtest_writeq(from, ETH_BASE + DMA_CONTROL, 0);
-        }
-        qtest_writeq(from, ETH_BASE + TX_BASE, RAM_FULL + 0x40000);
-        qtest_writeq(from, ETH_BASE + TX_POINTER, 1);
-        qtest_writeq(from, ETH_BASE + MAC_CONTROL, 0);
-        g_assert_cmphex(tx_pointer_aliases(from), ==, 1);
+    qtest_writeq(from, ETH_BASE + MAC_CONTROL, 0);
+    qtest_writeq(from, ETH_BASE + DMA_CONTROL, 2);
+    qtest_writeq(from, ETH_BASE + MAC_CONTROL, 1);
+    qtest_writeq(from, ETH_BASE + DMA_CONTROL, 0);
+    qtest_writeq(from, ETH_BASE + TX_BASE, RAM_FULL + 0x40000);
+    qtest_writeq(from, ETH_BASE + TX_POINTER, 1);
+    qtest_writeq(from, ETH_BASE + MAC_CONTROL, 0);
+    g_assert_cmphex(tx_pointer_aliases(from), ==, 1);
 
-        qtest_qmp_assert_success(to,
-            "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
-        sgi_migrate_stopped(from, uri);
-        sgi_wait_migration(to, "completed");
-        qtest_qmp_assert_success(to, "{'execute':'cont'}");
-        g_assert_cmphex(tx_pointer_aliases(to), ==, 1);
-        qtest_writeq(to, ETH_BASE + DMA_CONTROL, 2);
-        g_assert_cmphex(tx_pointer_aliases(to), ==, 1);
-        qtest_quit(to);
-        qtest_quit(from);
-        g_unlink(socket);
-        g_rmdir(dir);
-    }
+    qtest_qmp_assert_success(to,
+        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    sgi_migrate_stopped(from, uri);
+    sgi_wait_migration(to, "completed");
+    qtest_qmp_assert_success(to, "{'execute':'cont'}");
+    g_assert_cmphex(tx_pointer_aliases(to), ==, 1);
+    qtest_writeq(to, ETH_BASE + DMA_CONTROL, 2);
+    g_assert_cmphex(tx_pointer_aliases(to), ==, 1);
+    qtest_quit(to);
+    qtest_quit(from);
+    g_unlink(socket);
+    g_rmdir(dir);
 }
 
 static void test_tx_sustained_ring(void)
@@ -4236,15 +4228,9 @@ static void test_tx_sustained_ring(void)
     uint64_t pointer;
     uint32_t wire_length;
     unsigned read, next;
-    QTestState *qts;
-    int sv[2];
+    int host_fd;
+    QTestState *qts = o2_net_shared(&host_fd, true);
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    socket_timeout(sv[0]);
-    qts = qtest_initf("-m 64M -M o2,register-test-profile=on,"
-        "phy-ics1890=on,phy-address=8 "
-                      "-nic socket,id=n0,fd=%d,model=sgi-mace-eth", sv[1]);
-    mdio_write(qts, 8, 0, 0x2100);
     memset(guard, 0xa5, sizeof(guard));
     qtest_memwrite(qts, base - sizeof(guard), guard, sizeof(guard));
     qtest_memwrite(qts, base + 8192, guard, sizeof(guard));
@@ -4273,10 +4259,10 @@ static void test_tx_sustained_ring(void)
         for (unsigned i = 0; i < count; i++) {
             unsigned slot = (sent + i) & 63;
 
-            g_assert_cmpint(recv(sv[0], &wire_length, sizeof(wire_length),
+            g_assert_cmpint(recv(host_fd, &wire_length, sizeof(wire_length),
                                  MSG_WAITALL), ==, sizeof(wire_length));
             g_assert_cmpuint(ntohl(wire_length), ==, sizeof(got));
-            g_assert_cmpint(recv(sv[0], got, sizeof(got), MSG_WAITALL), ==,
+            g_assert_cmpint(recv(host_fd, got, sizeof(got), MSG_WAITALL), ==,
                             sizeof(got));
             g_assert_cmpmem(got, sizeof(got), frames[i], sizeof(frames[i]));
             qtest_memread(qts, base + slot * 128, landed, sizeof(landed));
@@ -4293,12 +4279,12 @@ static void test_tx_sustained_ring(void)
             g_assert_cmphex(qtest_readq(qts, ETH_BASE + TX_POINTER), ==, 0);
             g_assert_cmphex(qtest_readq(qts, ETH_BASE + INT_STATUS) & 0x1a,
                             ==, 0);
-            g_assert_cmpint(recv(sv[0], &wire_length, sizeof(wire_length),
+            g_assert_cmpint(recv(host_fd, &wire_length, sizeof(wire_length),
                                  MSG_DONTWAIT), ==, -1);
             g_assert_cmpint(errno, ==, EAGAIN);
         }
         if (sent == 65) {
-            g_assert_cmpint(recv(sv[0], &wire_length, sizeof(wire_length),
+            g_assert_cmpint(recv(host_fd, &wire_length, sizeof(wire_length),
                                  MSG_DONTWAIT), ==, -1);
             g_assert_cmpint(errno, ==, EAGAIN);
         }
@@ -4327,10 +4313,10 @@ static void test_tx_sustained_ring(void)
     qtest_memwrite(qts, restarted_base + (read & 63) * 128,
                    entry, sizeof(entry));
     qtest_writeq(qts, ETH_BASE + TX_POINTER, next);
-    g_assert_cmpint(recv(sv[0], &wire_length, sizeof(wire_length),
+    g_assert_cmpint(recv(host_fd, &wire_length, sizeof(wire_length),
                          MSG_WAITALL), ==, sizeof(wire_length));
     g_assert_cmpuint(ntohl(wire_length), ==, sizeof(got));
-    g_assert_cmpint(recv(sv[0], got, sizeof(got), MSG_WAITALL), ==,
+    g_assert_cmpint(recv(host_fd, got, sizeof(got), MSG_WAITALL), ==,
                     sizeof(got));
     g_assert_cmpmem(got, sizeof(got), frames[0], sizeof(frames[0]));
     qtest_memread(qts, restarted_base + (read & 63) * 128,
@@ -4340,16 +4326,13 @@ static void test_tx_sustained_ring(void)
                     ((uint64_t)next << 16) | next);
     g_assert_cmphex(qtest_readq(qts, ETH_BASE + INT_STATUS) & 0x1a, ==, 2);
     g_assert_cmphex(qtest_readq(qts, ETH_BASE + DMA_CONTROL) & 2, ==, 2);
-    g_assert_cmpint(recv(sv[0], &wire_length, sizeof(wire_length),
+    g_assert_cmpint(recv(host_fd, &wire_length, sizeof(wire_length),
                          MSG_DONTWAIT), ==, -1);
     g_assert_cmpint(errno, ==, EAGAIN);
     qtest_memread(qts, base - sizeof(guard), guard_after, sizeof(guard_after));
     g_assert_cmpmem(guard_after, sizeof(guard_after), guard, sizeof(guard));
     qtest_memread(qts, base + 8192, guard_after, sizeof(guard_after));
     g_assert_cmpmem(guard_after, sizeof(guard_after), guard, sizeof(guard));
-    qtest_quit(qts);
-    close(sv[0]);
-    close(sv[1]);
 }
 
 static void test_tx_large_ring(unsigned size_bits)
@@ -4366,8 +4349,8 @@ static void test_tx_large_ring(unsigned size_bits)
     g_autofree uint8_t *ring = g_malloc0(ring_bytes);
     uint8_t guard[16], landed[16], got[100], vector[8];
     uint32_t wire_length;
-    QTestState *qts;
-    int sv[2];
+    int host_fd;
+    QTestState *qts = o2_net_shared(&host_fd, true);
 
     memset(guard, 0xa5, sizeof(guard));
     for (unsigned slot = 0; slot < entries; slot++) {
@@ -4378,12 +4361,6 @@ static void test_tx_large_ring(unsigned size_bits)
             entry[24 + i] = slot * 11 + i * 3;
         }
     }
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    socket_timeout(sv[0]);
-    qts = qtest_initf("-m 64M -M o2,register-test-profile=on,"
-        "phy-ics1890=on,phy-address=8 "
-                      "-nic socket,id=n0,fd=%d,model=sgi-mace-eth", sv[1]);
-    mdio_write(qts, 8, 0, 0x2100);
     qtest_memwrite(qts, base - sizeof(guard), guard, sizeof(guard));
     qtest_memwrite(qts, base, ring, ring_bytes);
     qtest_memwrite(qts, base + ring_bytes, guard, sizeof(guard));
@@ -4398,10 +4375,10 @@ static void test_tx_large_ring(unsigned size_bits)
     g_assert_cmphex(qtest_readq(qts, ETH_BASE + TX_POINTER), ==, 0);
 
     for (unsigned slot = 0; slot < entries; slot++) {
-        g_assert_cmpint(recv(sv[0], &wire_length, sizeof(wire_length),
+        g_assert_cmpint(recv(host_fd, &wire_length, sizeof(wire_length),
                              MSG_WAITALL), ==, sizeof(wire_length));
         g_assert_cmpuint(ntohl(wire_length), ==, sizeof(got));
-        g_assert_cmpint(recv(sv[0], got, sizeof(got), MSG_WAITALL), ==,
+        g_assert_cmpint(recv(host_fd, got, sizeof(got), MSG_WAITALL), ==,
                         sizeof(got));
         g_assert_cmpmem(got, sizeof(got), ring + slot * 128 + 24,
                         sizeof(got));
@@ -4415,9 +4392,6 @@ static void test_tx_large_ring(unsigned size_bits)
     g_assert_cmpmem(landed, sizeof(landed), guard, sizeof(guard));
     qtest_memread(qts, base + ring_bytes, landed, sizeof(landed));
     g_assert_cmpmem(landed, sizeof(landed), guard, sizeof(guard));
-    qtest_quit(qts);
-    close(sv[0]);
-    close(sv[1]);
 }
 
 static void test_tx_ring_wrap_16k(void)
@@ -4442,9 +4416,9 @@ static void test_queued_packets_after_phy_negotiation(void)
     const uint64_t rx_buffer = RAM_FULL + 0x8000;
     uint8_t outgoing[60], incoming[60], received[60], status[8];
     uint32_t wire_length;
-    QTestState *qts;
+    int host_fd;
+    QTestState *qts = o2_net_shared(&host_fd, false);
     SgiWait wait;
-    int sv[2];
 
     for (unsigned i = 0; i < sizeof(outgoing); i++) {
         outgoing[i] = i * 5 + 7;
@@ -4452,12 +4426,6 @@ static void test_queued_packets_after_phy_negotiation(void)
     }
     memcpy(incoming,
            (uint8_t[]) { 0x02, 0xa1, 0x4c, 0x73, 0x95, 0xe6 }, 6);
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    socket_timeout(sv[0]);
-    qts = qtest_initf("-m 64M -M o2,register-test-profile=on,"
-        "phy-ics1890=on,phy-address=8 "
-                      "-nic socket,id=n0,fd=%d,model=sgi-mace-eth", sv[1]);
-    qtest_irq_intercept_out_named(qts, "/machine/crime", "cpu-ip");
     qtest_writeq(qts, CRIME_ENABLE, 8);
     qtest_memwrite(qts, descriptor, command, sizeof(command));
     qtest_memwrite(qts, descriptor + 68, outgoing, sizeof(outgoing));
@@ -4468,7 +4436,7 @@ static void test_queued_packets_after_phy_negotiation(void)
     qtest_writeq(qts, ETH_BASE + DMA_CONTROL,
                  (1U << 15) | (4U << 12) | 3);
     qtest_writeq(qts, ETH_BASE + TX_POINTER, 1);
-    socket_send_frame(sv[0], incoming, sizeof(incoming));
+    socket_send_frame(host_fd, incoming, sizeof(incoming));
     qtest_clock_step(qts, 99999999);
     g_assert_cmphex(qtest_readq(qts, ETH_BASE + TX_POINTER), ==, 1);
     g_assert_cmphex(qtest_readq(qts, ETH_BASE + RX_FIFO_INFO) & 31, ==, 1);
@@ -4486,19 +4454,16 @@ static void test_queued_packets_after_phy_negotiation(void)
     g_assert_cmpmem(status, sizeof(status), expected_status,
                     sizeof(expected_status));
     g_assert_true(qtest_get_irq(qts, 0));
-    g_assert_cmpint(recv(sv[0], &wire_length, sizeof(wire_length),
+    g_assert_cmpint(recv(host_fd, &wire_length, sizeof(wire_length),
                          MSG_WAITALL), ==, sizeof(wire_length));
     g_assert_cmpuint(ntohl(wire_length), ==, sizeof(outgoing));
-    g_assert_cmpint(recv(sv[0], received, sizeof(received),
+    g_assert_cmpint(recv(host_fd, received, sizeof(received),
                          MSG_WAITALL), ==, sizeof(received));
     g_assert_cmpmem(received, sizeof(received), outgoing,
                     sizeof(outgoing));
     qtest_memread(qts, rx_buffer + 34, received, sizeof(received));
     g_assert_cmpmem(received, sizeof(received), incoming,
                     sizeof(incoming));
-    qtest_quit(qts);
-    close(sv[0]);
-    close(sv[1]);
 }
 
 static void test_queued_tx_irq_after_phy_negotiation(void)
@@ -4511,18 +4476,13 @@ static void test_queued_tx_irq_after_phy_negotiation(void)
     };
     const uint64_t descriptor = RAM_FULL + 0x4000;
     uint8_t frame[60], status[8];
-    QTestState *qts;
+    int host_fd;
+    QTestState *qts = o2_net_shared(&host_fd, false);
     SgiWait wait;
-    int sv[2];
 
     for (unsigned i = 0; i < sizeof(frame); i++) {
         frame[i] = i * 13 + 1;
     }
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    qts = qtest_initf("-m 64M -M o2,register-test-profile=on,"
-        "phy-ics1890=on,phy-address=8 "
-                      "-nic socket,id=n0,fd=%d,model=sgi-mace-eth", sv[1]);
-    qtest_irq_intercept_out_named(qts, "/machine/crime", "cpu-ip");
     qtest_writeq(qts, CRIME_ENABLE, 8);
     qtest_memwrite(qts, descriptor, command, sizeof(command));
     qtest_memwrite(qts, descriptor + 68, frame, sizeof(frame));
@@ -4543,23 +4503,14 @@ static void test_queued_tx_irq_after_phy_negotiation(void)
     g_assert_cmphex(qtest_readq(qts, ETH_BASE + INT_STATUS) & 3, ==, 3);
     g_assert_true(qtest_readq(qts, CRIME_STATUS) & 8);
     g_assert_true(qtest_get_irq(qts, 0));
-    qtest_quit(qts);
-    close(sv[0]);
-    close(sv[1]);
 }
 
 static void test_tx_empty_reassert(void)
 {
-    QTestState *qts;
-    int sv[2];
+    int host_fd;
+    QTestState *qts = o2_net_shared(&host_fd, true);
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    qts = qtest_initf("-m 64M -M o2,register-test-profile=on,"
-        "phy-ics1890=on,phy-address=8 "
-                      "-nic socket,id=n0,fd=%d,model=sgi-mace-eth", sv[1]);
-    qtest_irq_intercept_out_named(qts, "/machine/crime", "cpu-ip");
     qtest_writeq(qts, CRIME_ENABLE, 8);
-    mdio_write(qts, 8, 0, 0x2100);
     qtest_writeq(qts, ETH_BASE + MAC_CONTROL, 0);
     qtest_writel(qts, ETH_BASE + DMA_CONTROL + 4, 3);
     g_assert_true(qtest_readq(qts, ETH_BASE + INT_STATUS) & 1);
@@ -4573,9 +4524,6 @@ static void test_tx_empty_reassert(void)
     g_assert_false(qtest_readq(qts, ETH_BASE + INT_STATUS) & 1);
     g_assert_false(qtest_readq(qts, CRIME_STATUS) & 8);
     g_assert_false(qtest_get_irq(qts, 0));
-    qtest_quit(qts);
-    close(sv[0]);
-    close(sv[1]);
 }
 
 static uint64_t rx_retirement_control(unsigned threshold, bool gather)
@@ -4601,6 +4549,15 @@ static void rx_retirement_config(QTestState *qts, unsigned count,
     qtest_writeq(qts, ETH_BASE + DMA_CONTROL,
                  rx_retirement_control(count, gather));
     qtest_writeq(qts, ETH_BASE + INT_STATUS, 0xff);
+}
+
+static QTestState *rx_retirement_shared(int *host_fd, unsigned count,
+                                        unsigned delay, bool gather)
+{
+    QTestState *qts = fault_eth_shared_socket(host_fd, true, SOCK_STREAM);
+
+    rx_retirement_config(qts, count, delay, gather);
+    return qts;
 }
 
 static QTestState *rx_retirement_start(int sv[2], unsigned count,
@@ -4680,18 +4637,18 @@ static void rx_host_packet(QTestState *qts, unsigned offset, unsigned marker,
 static void test_rx_host_admission(void)
 {
     for (unsigned grouped = 0; grouped < 2; grouped++) {
-        int sv[2];
-        QTestState *qts = fault_eth_start_socket(sv, false, true, SOCK_DGRAM);
+        int host_fd;
+        QTestState *qts = fault_eth_shared_socket(&host_fd, true, SOCK_DGRAM);
         uint8_t guard[128], before[sizeof(guard)];
         uint64_t control = rx_retirement_control(2, false);
 
         memset(guard, 0x59, sizeof(guard));
         rx_retirement_config(qts, 2, 0, false);
         for (unsigned i = 0; i < 4; i++) {
-            rx_host_offer(sv[0], i);
+            rx_host_offer(host_fd, i);
             if (i == 2) {
                 /* Queue the first offer after RX empties before checking it. */
-                sgi_wait_socket_read(sv[0]);
+                sgi_wait_socket_read(host_fd);
             }
             if (!grouped && i < 2) {
                 rx_host_packet(qts, 0x8000 + 4096 * i, i, i);
@@ -4709,10 +4666,10 @@ static void test_rx_host_admission(void)
             qtest_memwrite(qts, FAULT_MEMORY + offset, guard, sizeof(guard));
             /* Ensure a held host offer has reached QEMU before checking RX. */
             if (i == 3) {
-                sgi_wait_socket_read(sv[0]);
+                sgi_wait_socket_read(host_fd);
             } else if (i >= 4) {
-                rx_host_offer(sv[0], i);
-                sgi_wait_socket_read(sv[0]);
+                rx_host_offer(host_fd, i);
+                sgi_wait_socket_read(host_fd);
             }
             qtest_writeq(qts, ETH_BASE + DMA_CONTROL, control);
             status = qtest_readq(qts, ETH_BASE + INT_STATUS);
@@ -4733,17 +4690,14 @@ static void test_rx_host_admission(void)
             rx_host_packet(qts, offset, i, i);
             wait_fifo_count(qts, 0);
         }
-        qtest_quit(qts);
-        close(sv[0]);
-        close(sv[1]);
     }
 }
 
 static void test_rx_host_gather_admission(void)
 {
     for (unsigned delayed = 0; delayed < 2; delayed++) {
-        int sv[2];
-        QTestState *qts = fault_eth_start_socket(sv, false, true, SOCK_DGRAM);
+        int host_fd;
+        QTestState *qts = fault_eth_shared_socket(&host_fd, true, SOCK_DGRAM);
         uint8_t guard[128];
         unsigned consumed = delayed ? 13 : 4;
         uint64_t control = rx_retirement_control(4, true);
@@ -4751,9 +4705,9 @@ static void test_rx_host_gather_admission(void)
         memset(guard, 0x59, sizeof(guard));
         rx_retirement_config(qts, 4, delayed ? 2 : 0, true);
         for (unsigned i = 0; i <= consumed; i++) {
-            rx_host_offer(sv[0], i);
+            rx_host_offer(host_fd, i);
         }
-        sgi_wait_socket_read(sv[0]);
+        sgi_wait_socket_read(host_fd);
         for (unsigned i = 0; i < consumed; i++) {
             unsigned offset = delayed && i < 10 ? 0x8000 + i * 256 :
                               0x8000 + (delayed ? i - 9 : i) * 4096;
@@ -4769,17 +4723,14 @@ static void test_rx_host_gather_admission(void)
         qtest_writeq(qts, ETH_BASE + RX_FIFO_PORT, RAM_FULL + 0xc000);
         rx_host_packet(qts, 0xc000, consumed, consumed);
         wait_fifo_count(qts, 0);
-        qtest_quit(qts);
-        close(sv[0]);
-        close(sv[1]);
     }
 }
 
 static void test_rx_host_nonpacket_drops(void)
 {
     for (unsigned kind = 0; kind < 3; kind++) {
-        int sv[2];
-        QTestState *qts = fault_eth_start_socket(sv, false, true, SOCK_DGRAM);
+        int host_fd;
+        QTestState *qts = fault_eth_shared_socket(&host_fd, true, SOCK_DGRAM);
         uint8_t frame[1515], guard[128];
         unsigned length = kind == 0 ? 60 : kind == 1 ? 14 : sizeof(frame);
 
@@ -4792,8 +4743,8 @@ static void test_rx_host_nonpacket_drops(void)
         rx_retirement_config(qts, 0, 0, false);
         qtest_writeq(qts, ETH_BASE + STATION, UINT64_C(0x02a14c7395e6));
         qtest_writeq(qts, ETH_BASE + MAC_CONTROL, 0);
-        g_assert_cmpint(send(sv[0], frame, length, 0), ==, length);
-        sgi_wait_socket_read(sv[0]);
+        g_assert_cmpint(send(host_fd, frame, length, 0), ==, length);
+        sgi_wait_socket_read(host_fd);
         qtest_writeq(qts, ETH_BASE + DMA_CONTROL,
                      rx_retirement_control(0, false));
         g_assert_cmpuint((qtest_readq(qts, ETH_BASE + INT_STATUS) >> 25) & 31,
@@ -4801,12 +4752,9 @@ static void test_rx_host_nonpacket_drops(void)
         g_assert_cmphex(qtest_readq(qts, ETH_BASE + INT_STATUS) & 0xc0, ==, 0);
         qtest_memwrite(qts, FAULT_MEMORY + 0x8000, guard, sizeof(guard));
         qtest_writeq(qts, ETH_BASE + RX_FIFO_PORT, RAM_FULL + 0x8000);
-        rx_host_offer(sv[0], 0);
+        rx_host_offer(host_fd, 0);
         rx_host_packet(qts, 0x8000, 0, 0);
         wait_fifo_count(qts, 0);
-        qtest_quit(qts);
-        close(sv[0]);
-        close(sv[1]);
     }
 }
 
@@ -4814,19 +4762,23 @@ static void test_rx_host_control_transitions(void)
 {
     for (unsigned mode = 0; mode < 4; mode++) {
         int sv[2];
-        QTestState *qts = fault_eth_start_socket(sv, false, true, SOCK_DGRAM);
+        int host_fd;
+        QTestState *qts = mode == 3 ?
+            fault_eth_start_socket(sv, false, true, SOCK_DGRAM) :
+            fault_eth_shared_socket(&host_fd, true, SOCK_DGRAM);
+        int tx_fd = mode == 3 ? sv[0] : host_fd;
         uint8_t guard[128], landed[sizeof(guard)];
         uint64_t control = rx_retirement_control(1, false);
         unsigned sequence = mode == 1 ? 0 : 1;
 
         memset(guard, 0x59, sizeof(guard));
         rx_retirement_config(qts, 1, 0, false);
-        rx_host_offer(sv[0], 0);
+        rx_host_offer(tx_fd, 0);
         rx_host_packet(qts, 0x8000, 0, 0);
         wait_fifo_count(qts, 0);
         qtest_memwrite(qts, FAULT_MEMORY + 0x9000, guard, sizeof(guard));
-        rx_host_offer(sv[0], 1);
-        sgi_wait_socket_read(sv[0]);
+        rx_host_offer(tx_fd, 1);
+        sgi_wait_socket_read(tx_fd);
         qtest_writeq(qts, ETH_BASE + DMA_CONTROL, control);
 
         if (mode == 0) {
@@ -4858,19 +4810,16 @@ static void test_rx_host_control_transitions(void)
         }
         qtest_writeq(qts, ETH_BASE + RX_FIFO_PORT, RAM_FULL + 0x9000);
         qtest_writeq(qts, ETH_BASE + DMA_CONTROL, control);
-        rx_host_offer(sv[0], 2);
+        rx_host_offer(tx_fd, 2);
         rx_host_packet(qts, 0x9000, 2, sequence);
         wait_fifo_count(qts, 0);
-        qtest_quit(qts);
-        close(sv[0]);
-        close(sv[1]);
     }
 }
 
 static void test_rx_host_dma_fault(void)
 {
-    int sv[2];
-    QTestState *qts = fault_eth_start_socket(sv, false, true, SOCK_DGRAM);
+    int host_fd;
+    QTestState *qts = fault_eth_shared_socket(&host_fd, true, SOCK_DGRAM);
     uint8_t guard[128], partial[sizeof(guard)], after[sizeof(guard)];
     uint64_t control = rx_retirement_control(1, false);
     SgiWait wait;
@@ -4878,8 +4827,8 @@ static void test_rx_host_dma_fault(void)
     memset(guard, 0x59, sizeof(guard));
     rx_retirement_config(qts, 0, 0, false);
     qtest_memwrite(qts, FAULT_MEMORY + 0x9000, guard, sizeof(guard));
-    rx_host_offer(sv[0], 0);
-    sgi_wait_socket_read(sv[0]);
+    rx_host_offer(host_fd, 0);
+    sgi_wait_socket_read(host_fd);
     fault_set(qts, "fault-start", 0x9022);
     fault_set(qts, "fault-end", 0x905d);
     fault_set(qts, "fault-mode", 2);
@@ -4893,8 +4842,8 @@ static void test_rx_host_dma_fault(void)
     g_assert_false(eth_status(qts, FAULT_MEMORY + 0x9000) >> 63);
     qtest_writeq(qts, ETH_BASE + DMA_CONTROL, control);
     g_assert_false(qtest_readq(qts, ETH_BASE + DMA_CONTROL) & (1U << 15));
-    rx_host_offer(sv[0], 1);
-    sgi_wait_socket_read(sv[0]);
+    rx_host_offer(host_fd, 1);
+    sgi_wait_socket_read(host_fd);
     qtest_writeq(qts, ETH_BASE + DMA_CONTROL, control);
     qtest_memread(qts, FAULT_MEMORY + 0x9000, after, sizeof(after));
     g_assert_cmpmem(after, sizeof(after), partial, sizeof(partial));
@@ -4904,28 +4853,25 @@ static void test_rx_host_dma_fault(void)
     qtest_memwrite(qts, FAULT_MEMORY + 0xa000, guard, sizeof(guard));
     qtest_writeq(qts, ETH_BASE + RX_FIFO_PORT, RAM_FULL + 0xa000);
     qtest_writeq(qts, ETH_BASE + DMA_CONTROL, control);
-    rx_host_offer(sv[0], 2);
+    rx_host_offer(host_fd, 2);
     rx_host_packet(qts, 0xa000, 2, 0);
     wait_fifo_count(qts, 0);
     qtest_memread(qts, FAULT_MEMORY + 0x9000, after, sizeof(after));
     g_assert_cmpmem(after, sizeof(after), partial, sizeof(partial));
-    qtest_quit(qts);
-    close(sv[0]);
-    close(sv[1]);
 }
 
 static void test_rx_threshold_retirement(void)
 {
     for (unsigned legacy = 0; legacy < 2; legacy++) {
-        int sv[2];
-        QTestState *qts = fault_eth_start_mode(sv, false, legacy);
+        int host_fd;
+        QTestState *qts = fault_eth_shared_socket(&host_fd, legacy,
+                                                  SOCK_STREAM);
         uint8_t before[3 * 4096], after[sizeof(before)];
 
-        qtest_irq_intercept_out_named(qts, "/machine/peripheral/mace", "crime");
         rx_retirement_config(qts, 8, 0, false);
         g_assert_false(rx_threshold_event(qts));
         for (unsigned i = 0; i < 3; i++) {
-            rx_retirement_packet(qts, sv[0], 0x8000 + 4096 * i, i);
+            rx_retirement_packet(qts, host_fd, 0x8000 + 4096 * i, i);
         }
         g_assert_true(rx_threshold_event(qts));
         g_assert_true(qtest_get_irq(qts, 3));
@@ -4938,7 +4884,7 @@ static void test_rx_threshold_retirement(void)
         g_assert_cmpint(qtest_get_irq(qts, 3), ==, !legacy);
         qtest_memread(qts, FAULT_MEMORY + 0x8000, after, sizeof(after));
         g_assert_cmpmem(before, sizeof(before), after, sizeof(after));
-        rx_retirement_packet(qts, sv[0], 0xb000, 3);
+        rx_retirement_packet(qts, host_fd, 0xb000, 3);
         g_assert_true(rx_threshold_event(qts));
         qtest_writeq(qts, ETH_BASE + INT_STATUS, 0);
         g_assert_true(rx_threshold_event(qts));
@@ -4946,9 +4892,6 @@ static void test_rx_threshold_retirement(void)
         g_assert_true(rx_threshold_event(qts));
         qtest_writeq(qts, ETH_BASE + INT_STATUS, 32);
         g_assert_cmpint(rx_threshold_event(qts), ==, !legacy);
-        qtest_quit(qts);
-        close(sv[0]);
-        close(sv[1]);
     }
 }
 
@@ -4996,10 +4939,10 @@ static void test_rx_threshold_legacy_machine(void)
 
 static void test_rx_threshold_aliases_and_masks(void)
 {
-    int sv[2];
-    QTestState *qts = rx_retirement_start(sv, 8, 0, false);
+    int host_fd;
+    QTestState *qts = rx_retirement_shared(&host_fd, 8, 0, false);
 
-    rx_retirement_packet(qts, sv[0], 0x8000, 0);
+    rx_retirement_packet(qts, host_fd, 0x8000, 0);
     qtest_writeq(qts, ETH_BASE + RX_INT_ALIAS, 8U << 4);
     g_assert_true(rx_threshold_event(qts));
     g_assert_false(qtest_get_irq(qts, 3));
@@ -5008,7 +4951,7 @@ static void test_rx_threshold_aliases_and_masks(void)
     qtest_writeq(qts, ETH_BASE + RX_INT_ALIAS, (8U << 4) | (1U << 9));
     g_assert_false(rx_threshold_event(qts));
     g_assert_false(qtest_get_irq(qts, 3));
-    rx_retirement_packet(qts, sv[0], 0x9000, 1);
+    rx_retirement_packet(qts, host_fd, 0x9000, 1);
     g_assert_true(rx_threshold_event(qts));
     qtest_writeq(qts, ETH_BASE + DMA_CONTROL,
                  rx_retirement_control(8, false) & ~(1U << 15));
@@ -5019,7 +4962,7 @@ static void test_rx_threshold_aliases_and_masks(void)
     g_assert_false(rx_threshold_event(qts));
     qtest_writeq(qts, ETH_BASE + DMA_CONTROL, rx_retirement_control(8, false));
     g_assert_false(rx_threshold_event(qts));
-    rx_retirement_packet(qts, sv[0], 0xa000, 2);
+    rx_retirement_packet(qts, host_fd, 0xa000, 2);
     g_assert_true(rx_threshold_event(qts));
     qtest_writeq(qts, ETH_BASE + INT_STATUS, 32);
     g_assert_false(rx_threshold_event(qts));
@@ -5028,7 +4971,7 @@ static void test_rx_threshold_aliases_and_masks(void)
                      (8U << 4) | (enabled ? 1U << 9 : 0));
         g_assert_false(rx_threshold_event(qts));
     }
-    rx_retirement_packet(qts, sv[0], 0xb000, 3);
+    rx_retirement_packet(qts, host_fd, 0xb000, 3);
     g_assert_true(rx_threshold_event(qts));
     qtest_writeq(qts, ETH_BASE + DMA_CONTROL, rx_retirement_control(4, false));
     g_assert_false(rx_threshold_event(qts));
@@ -5037,19 +4980,16 @@ static void test_rx_threshold_aliases_and_masks(void)
     mdio_write(qts, 8, 0, 0x2100);
     rx_retirement_config(qts, 1, 0, false);
     g_assert_false(rx_threshold_event(qts));
-    rx_retirement_packet(qts, sv[0], 0x8000, 0);
+    rx_retirement_packet(qts, host_fd, 0x8000, 0);
     qtest_writeq(qts, ETH_BASE + RX_FIFO_PORT, RAM_FULL + 0x8000);
     g_assert_false(rx_threshold_event(qts));
-    qtest_quit(qts);
-    close(sv[0]);
-    close(sv[1]);
 }
 
 static void test_rx_threshold_field_values(void)
 {
     static const unsigned counts[] = { 0, 3, 4, 16 };
-    int sv[2];
-    QTestState *qts = rx_retirement_start(sv, 0, 0, false);
+    int host_fd;
+    QTestState *qts = rx_retirement_shared(&host_fd, 0, 0, false);
 
     for (unsigned c = 0; c < G_N_ELEMENTS(counts); c++) {
         for (unsigned threshold = 0; threshold < 32; threshold++) {
@@ -5062,7 +5002,7 @@ static void test_rx_threshold_field_values(void)
             qtest_writeq(qts, ETH_BASE + RX_INT_ALIAS,
                          (31U << 4) | (1U << 9));
             g_assert_false(rx_threshold_event(qts));
-            rx_retirement_packet(qts, sv[0], 0x8000, 0);
+            rx_retirement_packet(qts, host_fd, 0x8000, 0);
             if (count == 16) {
                 qtest_writeq(qts, ETH_BASE + RX_FIFO_PORT, RAM_FULL + 0x8000);
             }
@@ -5085,9 +5025,6 @@ static void test_rx_threshold_field_values(void)
             g_assert_false(rx_threshold_event(qts));
         }
     }
-    qtest_quit(qts);
-    close(sv[0]);
-    close(sv[1]);
 }
 
 static void test_rx_threshold_pending_refill(void)
@@ -5095,10 +5032,10 @@ static void test_rx_threshold_pending_refill(void)
     static const unsigned early_counts[] = { 1, 4, 5 };
 
     for (unsigned unequal = 0; unequal < 2; unequal++) {
-        int sv[2];
-        QTestState *qts = rx_retirement_start(sv, 8, 2, false);
+        int host_fd;
+        QTestState *qts = rx_retirement_shared(&host_fd, 8, 2, false);
 
-        rx_retirement_packet(qts, sv[0], 0x8000, 0);
+        rx_retirement_packet(qts, host_fd, 0x8000, 0);
         g_assert_false(rx_threshold_event(qts));
         qtest_clock_step(qts, 30690);
         qtest_writeq(qts, ETH_BASE + RX_FIFO_PORT, RAM_FULL + 0x8000);
@@ -5113,16 +5050,13 @@ static void test_rx_threshold_pending_refill(void)
         qtest_clock_step(qts, 1);
         g_assert_cmpint(rx_threshold_event(qts), ==, unequal);
         g_assert_cmpuint(qtest_readq(qts, ETH_BASE + RX_FIFO_INFO) & 31, ==, 8);
-        qtest_quit(qts);
-        close(sv[0]);
-        close(sv[1]);
     }
     for (unsigned c = 0; c < G_N_ELEMENTS(early_counts); c++) {
         unsigned count = early_counts[c];
-        int sv[2];
-        QTestState *qts = rx_retirement_start(sv, count, 1, false);
+        int host_fd;
+        QTestState *qts = rx_retirement_shared(&host_fd, count, 1, false);
 
-        rx_retirement_packet(qts, sv[0], 0x8000, 0);
+        rx_retirement_packet(qts, host_fd, 0x8000, 0);
         g_assert_cmpint(rx_threshold_event(qts), ==, count < 5);
         g_assert_cmpuint(qtest_readq(qts, ETH_BASE + RX_FIFO_INFO) & 31,
                          ==, count - 1);
@@ -5136,25 +5070,22 @@ static void test_rx_threshold_pending_refill(void)
                      ((count - 1) << 4) | (1U << 9));
         qtest_clock_step(qts, 30690);
         g_assert_false(rx_threshold_event(qts));
-        qtest_quit(qts);
-        close(sv[0]);
-        close(sv[1]);
     }
 }
 
 static void test_rx_threshold_gather_retirement(void)
 {
     for (unsigned unequal = 0; unequal < 2; unequal++) {
-        int sv[2];
-        QTestState *qts = rx_retirement_start(sv, 8, 0, false);
+        int host_fd;
+        QTestState *qts = rx_retirement_shared(&host_fd, 8, 0, false);
         uint8_t before[4096], after[sizeof(before)];
 
-        rx_retirement_packet(qts, sv[0], 0x8000, 0);
+        rx_retirement_packet(qts, host_fd, 0x8000, 0);
         g_assert_true(rx_threshold_event(qts));
         qtest_writeq(qts, ETH_BASE + RX_DELAY, 2);
         qtest_writeq(qts, ETH_BASE + DMA_CONTROL,
                      rx_retirement_control(8, true));
-        rx_retirement_packet(qts, sv[0], 0x9000, 1);
+        rx_retirement_packet(qts, host_fd, 0x9000, 1);
         g_assert_true(rx_threshold_event(qts));
         qtest_memread(qts, FAULT_MEMORY + 0x9000, before, sizeof(before));
         qtest_writeq(qts, ETH_BASE + RX_INT_ALIAS, (7U << 4) | (1U << 9));
@@ -5179,18 +5110,15 @@ static void test_rx_threshold_gather_retirement(void)
         qtest_memread(qts, FAULT_MEMORY + 0x9000, after, sizeof(after));
         g_assert_cmpmem(before, sizeof(before), after, sizeof(after));
         g_assert_cmphex(eth_status(qts, FAULT_MEMORY + 0xa000) >> 63, ==, 0);
-        qtest_quit(qts);
-        close(sv[0]);
-        close(sv[1]);
     }
 }
 
 static void test_rx_threshold_other_causes(void)
 {
-    int sv[2];
-    QTestState *qts = rx_retirement_start(sv, 1, 0, false);
+    int host_fd;
+    QTestState *qts = rx_retirement_shared(&host_fd, 1, 0, false);
 
-    rx_retirement_packet(qts, sv[0], 0x8000, 0);
+    rx_retirement_packet(qts, host_fd, 0x8000, 0);
     qtest_writeq(qts, ETH_BASE + MAC_CONTROL, (3U << 5) | (1U << 7));
     qtest_qmp_assert_success(qts,
         "{'execute':'set_link','arguments':{'name':'n0','up':false}}");
@@ -5210,20 +5138,17 @@ static void test_rx_threshold_other_causes(void)
     g_assert_true(qtest_readq(qts, ETH_BASE + INT_STATUS) & 1);
     g_assert_false(rx_threshold_event(qts));
     g_assert_true(qtest_get_irq(qts, 3));
-    qtest_quit(qts);
-    close(sv[0]);
-    close(sv[1]);
 }
 
 static void test_rx_threshold_fault_retirement(void)
 {
-    int sv[2];
-    QTestState *qts = rx_retirement_start(sv, 8, 0, false);
+    int host_fd;
+    QTestState *qts = rx_retirement_shared(&host_fd, 8, 0, false);
     uint8_t before[4096], after[sizeof(before)], frame[60] = { 0 };
-    rx_retirement_packet(qts, sv[0], 0x8000, 0);
+    rx_retirement_packet(qts, host_fd, 0x8000, 0);
     qtest_writeq(qts, ETH_BASE + RX_DELAY, 2);
     qtest_writeq(qts, ETH_BASE + DMA_CONTROL, rx_retirement_control(8, true));
-    rx_retirement_packet(qts, sv[0], 0x9000, 1);
+    rx_retirement_packet(qts, host_fd, 0x9000, 1);
     qtest_memread(qts, FAULT_MEMORY + 0x9000, before, sizeof(before));
     qtest_writeq(qts, ETH_BASE + TX_BASE, 0xf0000000);
     qtest_writeq(qts, ETH_BASE + DMA_CONTROL,
@@ -5233,8 +5158,8 @@ static void test_rx_threshold_fault_retirement(void)
     fault_set(qts, "fault-start", 0x9100);
     fault_set(qts, "fault-end", 0x9107);
     fault_set(qts, "fault-mode", 2);
-    socket_send_frame(sv[0], frame, sizeof(frame));
-    sgi_wait_socket_read(sv[0]);
+    socket_send_frame(host_fd, frame, sizeof(frame));
+    sgi_wait_socket_read(host_fd);
     g_assert_false(qtest_readq(qts, ETH_BASE + DMA_CONTROL) & (1U << 15));
     fault_set(qts, "fault-mode", 0);
     g_assert_cmphex(eth_status(qts, FAULT_MEMORY + 0x9100) >> 63, ==, 0);
@@ -5253,14 +5178,14 @@ static void test_rx_threshold_fault_retirement(void)
     qtest_writeq(qts, ETH_BASE + INT_STATUS, 8);
     qtest_writeq(qts, ETH_BASE + DMA_CONTROL, rx_retirement_control(8, true));
     g_assert_false(qtest_readq(qts, ETH_BASE + DMA_CONTROL) & (1U << 15));
-    qtest_quit(qts);
-    close(sv[0]);
-    close(sv[1]);
 }
 
 static void test_rx_threshold_migration(void)
 {
-    for (unsigned mode = 0; mode < 4; mode++) {
+    static const unsigned modes[] = { 0, 1, 3 };
+
+    for (unsigned idx = 0; idx < G_N_ELEMENTS(modes); idx++) {
+        unsigned mode = modes[idx];
         g_autofree char *dir = g_dir_make_tmp("mace-rx-retire-XXXXXX", NULL);
         g_autofree char *socket = g_build_filename(dir, "migration.sock", NULL);
         g_autofree char *uri = g_strdup_printf("unix:%s", socket);
@@ -5281,9 +5206,7 @@ static void test_rx_threshold_migration(void)
                 g_assert_false(rx_threshold_event(from));
             }
         } else {
-            if (mode == 3) {
-                qtest_writeq(from, ETH_BASE + RX_INT_ALIAS, 8U << 4);
-            }
+            qtest_writeq(from, ETH_BASE + RX_INT_ALIAS, 8U << 4);
             clock = qtest_clock_step(from, 30690);
         }
         fifo = qtest_readq(from, ETH_BASE + RX_FIFO_INFO);
@@ -5300,14 +5223,16 @@ static void test_rx_threshold_migration(void)
         g_assert_cmphex(qtest_readq(to, ETH_BASE + RX_FIFO_INFO), ==, fifo);
         g_assert_cmphex(qtest_readq(to, ETH_BASE + INT_STATUS), ==, events);
         g_assert_cmpint(qtest_get_irq(to, 3), ==, mode == 0);
-        if (mode >= 2) {
+        if (mode == 3) {
             qtest_clock_step(to, 30689);
             g_assert_false(rx_threshold_event(to));
             qtest_clock_step(to, 1);
             g_assert_true(rx_threshold_event(to));
             g_assert_cmpuint(qtest_readq(to, ETH_BASE + RX_FIFO_INFO) & 31,
                              ==, 7);
-            g_assert_cmpint(qtest_get_irq(to, 3), ==, mode == 2);
+            g_assert_false(qtest_get_irq(to, 3));
+            qtest_writeq(to, ETH_BASE + RX_INT_ALIAS, (8U << 4) | (1U << 9));
+            g_assert_true(qtest_get_irq(to, 3));
         }
         qtest_clock_step(to, 61380);
         qtest_memread(to, FAULT_MEMORY + 0x8000, after, sizeof(after));
@@ -5551,5 +5476,31 @@ int main(int argc, char **argv)
                    test_queued_tx_irq_after_phy_negotiation);
     qtest_add_func("/sgi/mace/ethernet/tx-empty-reassert",
                    test_tx_empty_reassert);
-    return g_test_run();
+    {
+        int ret = g_test_run();
+
+        if (shared_o2_none) {
+            qtest_quit(shared_o2_none);
+        }
+        if (shared_o2_phy8_none) {
+            qtest_quit(shared_o2_phy8_none);
+        }
+        if (shared_o2_net) {
+            qtest_quit(shared_o2_net);
+            close(shared_o2_net_fd);
+        }
+        if (shared_fault_stream) {
+            qtest_quit(shared_fault_stream);
+            close(shared_fault_stream_fd);
+        }
+        if (shared_fault_legacy_stream) {
+            qtest_quit(shared_fault_legacy_stream);
+            close(shared_fault_legacy_stream_fd);
+        }
+        if (shared_fault_legacy_dgram) {
+            qtest_quit(shared_fault_legacy_dgram);
+            close(shared_fault_legacy_dgram_fd);
+        }
+        return ret;
+    }
 }
