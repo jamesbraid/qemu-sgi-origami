@@ -13,6 +13,9 @@ use crate::rendering_engine::{
 };
 use crate::surface::{Desc, Surface};
 
+#[cfg(test)]
+mod reference;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Rect {
     x0: i32,
@@ -532,9 +535,46 @@ fn fill_fan<M: Memory>(st: &State, mem: &mut M, q: &[Vertex; 4]) -> Skipped {
     None
 }
 
+/// The widest row `fill` holds in memory at once, in bytes.
+const ROW_MAX: usize = 1 << 20;
+
+/// `read_span` into a buffer that grows as runs are found, so a row's extent costs what is backed.
+fn read_grown<M: Memory>(
+    mem: &mut M,
+    s: &Surface<'_>,
+    mut x: u32,
+    y: u32,
+    len: usize,
+) -> Option<Vec<u8>> {
+    let mut buf = Vec::new();
+    while buf.len() < len {
+        let (addr, run) = s.locate(x, y)?;
+        let n = (len - buf.len()).min(run as usize);
+        let from = buf.len();
+        buf.resize(from + n, 0);
+        if !mem.read(addr, &mut buf[from..]) {
+            return None;
+        }
+        x += n as u32;
+    }
+    Some(buf)
+}
+
 /// A solid or stippled fill of the pixels of `r` that `cover` names and the
 /// window parameters let through.
 fn fill<M: Memory>(st: &State, mem: &mut M, r: &Rect, cover: Option<&dyn Fn(i32, i32) -> bool>) {
+    fill_in(st, mem, r, cover, ROW_MAX);
+}
+
+/// `fill` holding at most `row_max` bytes of a row: a row only stored goes out in pieces, a row
+/// read first is read as far as it is backed.
+fn fill_in<M: Memory>(
+    st: &State,
+    mem: &mut M,
+    r: &Rect,
+    cover: Option<&dyn Fn(i32, i32) -> bool>,
+    row_max: usize,
+) {
     let Some(d) = dest(st, mem) else { return };
     let op = logic_op(st);
     let fg = foreground(st, d.depth);
@@ -543,39 +583,62 @@ fn fill<M: Memory>(st: &State, mem: &mut M, r: &Rect, cover: Option<&dyn Fn(i32,
     let opaque = st.mode & mode::OPAQUE_STIPPLE != 0;
     let pattern = u64::from(st.poly_stipple[0]) | u64::from(st.poly_stipple[1]) << 32;
     let bpp = d.depth.bytes();
+    // Reading first is needed where a pixel is combined with what is there or left alone.
+    let read_first = op.is_some() || (stipple && !opaque) || cover.is_some();
     for part in visible(st, r, d.surf.is_flat()) {
-        let mut row = vec![0u8; part.width() * bpp];
+        let width = part.width();
+        let wide = width * bpp > row_max;
+        // A row only stored sets every pixel, so its pieces need no earlier contents.
+        let piece = if wide && !read_first {
+            (row_max / bpp).max(1)
+        } else {
+            width
+        };
+        let mut row = if wide && read_first {
+            Vec::new()
+        } else {
+            vec![0u8; piece * bpp]
+        };
         for y in part.y0..part.y1 {
             let Some(at) = (part.x0 as u32).checked_mul(bpp as u32) else {
                 return fault(mem);
             };
-            // Reading first is needed where a pixel is combined with what is
-            // there or left alone.
-            if (op.is_some() || (stipple && !opaque) || cover.is_some())
-                && !read_span(mem, &d.surf, at, y as u32, &mut row)
-            {
-                return fault(mem);
-            }
-            for (i, px) in row.chunks_exact_mut(bpp).enumerate() {
-                let x = part.x0 + i as i32;
-                if cover.is_some_and(|c| !c(x, y)) {
-                    continue;
+            if read_first && wide {
+                // Free the last row before reading this one: two would be alive at once.
+                drop(std::mem::take(&mut row));
+                match read_grown(mem, &d.surf, at, y as u32, width * bpp) {
+                    Some(grown) => row = grown,
+                    None => return fault(mem),
                 }
-                let src = if stipple {
-                    let bit = pattern >> (8 * (y & 7) + (x & 7)) & 1 != 0;
-                    match (bit, opaque) {
-                        (true, _) => fg,
-                        (false, true) => bg,
-                        (false, false) => continue,
-                    }
-                } else {
-                    fg
-                };
-                d.depth
-                    .store(combine(op, d.depth, src, d.depth.load(px)), px);
-            }
-            if !write_span(mem, &d.surf, at, y as u32, &row) {
+            } else if read_first && !read_span(mem, &d.surf, at, y as u32, &mut row) {
                 return fault(mem);
+            }
+            for first in (0..width).step_by(piece) {
+                let px_row = &mut row[..(width - first).min(piece) * bpp];
+                for (i, px) in px_row.chunks_exact_mut(bpp).enumerate() {
+                    let x = part.x0 + (first + i) as i32;
+                    if cover.is_some_and(|c| !c(x, y)) {
+                        continue;
+                    }
+                    let src = if stipple {
+                        let bit = pattern >> (8 * (y & 7) + (x & 7)) & 1 != 0;
+                        match (bit, opaque) {
+                            (true, _) => fg,
+                            (false, true) => bg,
+                            (false, false) => continue,
+                        }
+                    } else {
+                        fg
+                    };
+                    d.depth
+                        .store(combine(op, d.depth, src, d.depth.load(px)), px);
+                }
+                let Ok(to) = u32::try_from(u64::from(at) + (first * bpp) as u64) else {
+                    return fault(mem);
+                };
+                if !write_span(mem, &d.surf, to, y as u32, px_row) {
+                    return fault(mem);
+                }
             }
         }
     }
