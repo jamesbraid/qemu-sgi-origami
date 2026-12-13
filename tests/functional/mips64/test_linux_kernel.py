@@ -162,13 +162,11 @@ def machine_props(cpus):
 
 def cpu_qemu_args(cpus):
     """The QEMU args tools/linux_topology.py's topology_args() and
-    accelerator_args() build for a one-, two-, or four-CPU cell (project
-    checkout), ported directly: -smp only above one CPU, splitting
-    evenly across the two-node topology's nodes at four CPUs (node 0
-    gets CPUs 0-1, node 1 gets CPUs 2-3); and -accel tcg,thread=single
-    with fixed instruction counting at every count -- linux_topology's
-    own icount shift=3 at one and two CPUs, shift=2 at four (its
-    four-CPU-only value).
+    accelerator_args() build for a one-, two-, or four-CPU cell: -smp only
+    above one CPU, splitting evenly across the two-node topology's nodes at
+    four CPUs (node 0 gets CPUs 0-1, node 1 gets CPUs 2-3); wall-clock
+    tcg,thread=single at one CPU (the single-CPU markers check init handoff
+    and exit, not icount), and -icount shift=3 at two CPUs, shift=2 at four.
     """
     if cpus not in (1, 2, 4):
         raise ValueError('cpu_qemu_args: cpus must be 1, 2, or 4')
@@ -177,9 +175,11 @@ def cpu_qemu_args(cpus):
         args += ['-smp', '2']
     elif cpus == 4:
         args += ['-smp', '4']
-    icount = ('shift=2,align=off,sleep=on' if cpus == 4
-              else 'shift=3,align=off,sleep=off')
-    args += ['-accel', 'tcg,thread=single', '-icount', icount]
+    args += ['-accel', 'tcg,thread=single']
+    if cpus > 1:
+        icount = ('shift=2,align=off,sleep=on' if cpus == 4
+                  else 'shift=3,align=off,sleep=off')
+        args += ['-icount', icount]
     return args
 
 
@@ -216,11 +216,12 @@ class LinuxKernel(QemuSystemTest):
         timeout = (FOUR_CPU_BOOT_TIMEOUT_SECONDS if cpus == 4 else
                    TWO_CPU_BOOT_TIMEOUT_SECONDS if cpus == 2 else
                    ONE_CPU_BOOT_TIMEOUT_SECONDS) * _timeout_multiplier()
+        markers = tuple(
+            pattern.encode('ascii') for _name, pattern in MARKERS[cpus])
         try:
             transcript, _reached = drive_console(
                 vm.console_socket, log_path, timeout, NETBOOT_STEPS,
-                reached_when=lambda t: not missing_assertions(
-                    t.decode('utf-8', errors='replace'), cpus),
+                reached_when=lambda t: all(m in t for m in reversed(markers)),
                 vm=vm)
         finally:
             # A VM that crashed or exited on its own has already
