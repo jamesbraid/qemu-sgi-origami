@@ -34,3 +34,5 @@ pub use ati_r300::ffi as ati_r300_ffi;
 // Its C entries are for target/mips; nothing here calls them.
 extern crate idle_detect;
 pub use sgi_cobalt::ffi as cobalt_ffi;
+// The odp_ entry points -device display-shm calls (ui/display-shm.c).
+pub use origami_display_producer::capi as odp_ffi;

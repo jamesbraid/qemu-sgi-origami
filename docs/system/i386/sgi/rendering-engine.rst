@@ -1504,7 +1504,7 @@ KVM's default dirty tracking drew the TCG frames; the dirty ring was not run).
 
 A machine with the Visual
 Workstation therefore needs ``libsgi_gpu.a``, which meson builds only with
-cargo and rustc 1.94 or newer: configure refuses the machine without it.
+cargo and rustc 1.95 or newer: configure refuses the machine without it.
 
 .. _sgi-visws-cobalt-ram-window:
 

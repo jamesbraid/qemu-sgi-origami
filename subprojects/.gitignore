@@ -16,6 +16,7 @@
 /libchdman-rs-*
 /dsp56300-*
 /sgi-engines
+/origami-display
 /probe-*
 /proc-macro*
 /quote-*

@@ -7,7 +7,7 @@
 name = "sgi-gpu"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.94"
+rust-version = "1.95"
 license = "BSD-3-Clause"
 publish = false
 
@@ -27,6 +27,8 @@ sgi-mgras = { path = "../../subprojects/sgi-engines/crates/sgi-mgras" }
 sgi-gr2 = { path = "../../subprojects/sgi-engines/crates/sgi-gr2" }
 ati-r300 = { path = "../ati-r300", features = ["wgpu"] }
 sgi-cobalt = { path = "../sgi-cobalt", features = ["gpu"] }
+# The display producer behind -device display-shm, linked here so a binary has one Rust runtime.
+origami-display-producer = { path = "../../subprojects/origami-display/crates/origami-display-producer" }
 wgpu = { version = "30", default-features = false, features = ["wgsl", "vulkan", "metal", "dx12"] }
 bytemuck = { version = "1", features = ["derive"] }
 parking_lot = "0.12"
