@@ -130,6 +130,63 @@ fn child() {
             let r = big_copy(0.0, 0.0, w, h);
             assert_eq!(count(&r, LogKind::Unimp), usize::from(case == "limit_over"));
         }
+        "line_left_of_the_buffer" | "line_far_left" | "line_across" | "line_off_the_row" => {
+            let (a, b): ((f32, f32), (f32, f32)) = match case.as_str() {
+                "line_left_of_the_buffer" => ((-2_147_483_648.0, 0.0), (-1.0, 0.0)),
+                "line_far_left" => ((-1_073_741_824.0, 0.0), (0.0, 0.0)),
+                "line_across" => (
+                    (-2_147_483_648.0, -2_147_483_648.0),
+                    (2_147_483_648.0, 2_147_483_648.0),
+                ),
+                _ => ((0.0, 0.0), (2_147_483_648.0, 0.0)),
+            };
+            let mut r = Rig::new();
+            let mut p = setup(FMT32, 0);
+            p.extend([H_COLOUR, 0x1122_3344, H_PRIM, 0x2000_8000]);
+            for (x, y) in [a, b] {
+                p.extend([H_PORT, x.to_bits(), y.to_bits()]);
+            }
+            r.run(&p);
+            let faults = count(&r, LogKind::GuestError);
+            match case.as_str() {
+                // Only pixels in front of the origin draw: one at most, backed, and no fault.
+                "line_left_of_the_buffer" | "line_far_left" => {
+                    assert_eq!(r.get(4, 1, 0), 0);
+                    assert_eq!(faults, 0);
+                }
+                // A line stops after the faults of its unbacked pixels.
+                _ => assert!(faults > 0 && faults <= 1 << 16, "{faults}"),
+            }
+        }
+        "line_window_hidden" => {
+            // A window rectangle on row 5 hides every pixel of a row-0 line a billion long.
+            let mut r = Rig::new();
+            let mut p = vec![H_CLIP, 0x0800_0000, 5 << 16, 5 << 16 | 9];
+            p.extend([0; 8]);
+            p.extend(setup(FMT32, 0));
+            p.extend([H_COLOUR, 0x1122_3344, H_PRIM, 0x2000_8000]);
+            for x in [0.0f32, 1_073_741_824.0] {
+                p.extend([H_PORT, x.to_bits(), 0f32.to_bits()]);
+            }
+            r.run(&p);
+            assert_eq!((r.get(4, 0, 0), count(&r, LogKind::GuestError)), (0, 0));
+        }
+        "line_window_columns" => {
+            // A window rectangle on columns 5 to 9 of row 0 leaves five pixels of a billion.
+            let mut r = Rig::new();
+            let mut p = vec![H_CLIP, 0x0800_0000, 5, 9];
+            p.extend([0; 8]);
+            p.extend(setup(FMT32, 0));
+            p.extend([H_COLOUR, 0x1122_3344, H_PRIM, 0x2000_8000]);
+            for x in [0.0f32, 1_073_741_824.0] {
+                p.extend([H_PORT, x.to_bits(), 0f32.to_bits()]);
+            }
+            r.run(&p);
+            let row: Vec<u32> = (3..12).map(|x| r.get(4, x, 0)).collect();
+            let hit = 0x1122_3344;
+            assert_eq!(row, [0, 0, hit, hit, hit, hit, hit, 0, 0]);
+            assert_eq!(count(&r, LogKind::GuestError), 0);
+        }
         other => panic!("no case {other}"),
     }
 }
@@ -159,4 +216,27 @@ fn a_textured_rectangle_across_the_whole_range_is_noted_and_not_drawn() {
 fn a_textured_rectangle_is_drawn_at_two_to_the_26_texels_and_refused_one_over() {
     limited("limit_at", 2048, 60);
     limited("limit_over", 2048, 5);
+}
+
+#[test]
+fn a_line_that_ends_left_of_the_buffer_is_not_walked() {
+    // The stepping loop never ended on the first; the second ran 11 s in release (debug panics).
+    limited("line_left_of_the_buffer", 2048, 5);
+    limited("line_far_left", 2048, 5);
+}
+
+#[test]
+fn a_line_across_the_range_or_off_the_end_of_its_row_stops_after_its_faults() {
+    limited("line_across", 2048, 5);
+    limited("line_off_the_row", 2048, 5);
+}
+
+#[test]
+fn a_line_hidden_by_the_window_rectangles_is_not_walked() {
+    limited("line_window_hidden", 2048, 5);
+}
+
+#[test]
+fn a_line_cut_to_a_few_columns_by_the_window_is_not_walked() {
+    limited("line_window_columns", 2048, 5);
 }
