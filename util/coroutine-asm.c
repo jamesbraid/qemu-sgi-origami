@@ -58,51 +58,54 @@ QEMU_DEFINE_STATIC_CO_TLS(CoroutineAsm, leader);
 G_STATIC_ASSERT(FRAME_SIZE == FRAME_D8 + 8 * 8);
 
 /*
- * Naked bodies read their arguments in assembly, so GCC must not clone them
- * with "unused" arguments removed (noipa).  Clang does not do that.
+ * Top-level asm rather than naked functions: GCC before 14 does not support
+ * naked on AArch64.
+ *
+ * Returns @action in the context that @to_sp was saved by.
  */
-#ifdef __clang__
-#define NAKED __attribute__((naked, noinline))
-#else
-#define NAKED __attribute__((naked, noipa))
-#endif
-
-/* Returns @action in the context that @to_sp was saved by. */
-static NAKED
+G_GNUC_INTERNAL
 CoroutineAction coroutine_asm_switch(void **from_sp, void *to_sp,
-                                     CoroutineAction action)
-{
-    asm(
-        BTI_C
-        "    sub  sp, sp, #" stringify(FRAME_SIZE) "\n"
-        "    stp  x19, x20, [sp, #" stringify(FRAME_X19) "]\n"
-        "    stp  x21, x22, [sp, #16]\n"
-        "    stp  x23, x24, [sp, #32]\n"
-        "    stp  x25, x26, [sp, #48]\n"
-        "    stp  x27, x28, [sp, #64]\n"
-        "    stp  x29, x30, [sp, #" stringify(FRAME_X29) "]\n"
-        "    stp  d8,  d9,  [sp, #" stringify(FRAME_D8) "]\n"
-        "    stp  d10, d11, [sp, #112]\n"
-        "    stp  d12, d13, [sp, #128]\n"
-        "    stp  d14, d15, [sp, #144]\n"
-        "    mov  x9, sp\n"
-        "    str  x9, [x0]\n"
-        "    mov  sp, x1\n"
-        "    ldp  x19, x20, [sp, #" stringify(FRAME_X19) "]\n"
-        "    ldp  x21, x22, [sp, #16]\n"
-        "    ldp  x23, x24, [sp, #32]\n"
-        "    ldp  x25, x26, [sp, #48]\n"
-        "    ldp  x27, x28, [sp, #64]\n"
-        "    ldp  x29, x30, [sp, #" stringify(FRAME_X29) "]\n"
-        "    ldp  d8,  d9,  [sp, #" stringify(FRAME_D8) "]\n"
-        "    ldp  d10, d11, [sp, #112]\n"
-        "    ldp  d12, d13, [sp, #128]\n"
-        "    ldp  d14, d15, [sp, #144]\n"
-        "    add  sp, sp, #" stringify(FRAME_SIZE) "\n"
-        "    mov  w0, w2\n"
-        "    ret\n"
-    );
-}
+                                     CoroutineAction action);
+asm(
+    "    .pushsection .text\n"
+    "    .p2align 2\n"
+    "    .globl coroutine_asm_switch\n"
+    "    .hidden coroutine_asm_switch\n"
+    "    .type coroutine_asm_switch, %function\n"
+    "coroutine_asm_switch:\n"
+    "    .cfi_startproc\n"
+    BTI_C
+    "    sub  sp, sp, #" stringify(FRAME_SIZE) "\n"
+    "    stp  x19, x20, [sp, #" stringify(FRAME_X19) "]\n"
+    "    stp  x21, x22, [sp, #16]\n"
+    "    stp  x23, x24, [sp, #32]\n"
+    "    stp  x25, x26, [sp, #48]\n"
+    "    stp  x27, x28, [sp, #64]\n"
+    "    stp  x29, x30, [sp, #" stringify(FRAME_X29) "]\n"
+    "    stp  d8,  d9,  [sp, #" stringify(FRAME_D8) "]\n"
+    "    stp  d10, d11, [sp, #112]\n"
+    "    stp  d12, d13, [sp, #128]\n"
+    "    stp  d14, d15, [sp, #144]\n"
+    "    mov  x9, sp\n"
+    "    str  x9, [x0]\n"
+    "    mov  sp, x1\n"
+    "    ldp  x19, x20, [sp, #" stringify(FRAME_X19) "]\n"
+    "    ldp  x21, x22, [sp, #16]\n"
+    "    ldp  x23, x24, [sp, #32]\n"
+    "    ldp  x25, x26, [sp, #48]\n"
+    "    ldp  x27, x28, [sp, #64]\n"
+    "    ldp  x29, x30, [sp, #" stringify(FRAME_X29) "]\n"
+    "    ldp  d8,  d9,  [sp, #" stringify(FRAME_D8) "]\n"
+    "    ldp  d10, d11, [sp, #112]\n"
+    "    ldp  d12, d13, [sp, #128]\n"
+    "    ldp  d14, d15, [sp, #144]\n"
+    "    add  sp, sp, #" stringify(FRAME_SIZE) "\n"
+    "    mov  w0, w2\n"
+    "    ret\n"
+    "    .cfi_endproc\n"
+    "    .size coroutine_asm_switch, .-coroutine_asm_switch\n"
+    "    .popsection\n"
+);
 
 static void coroutine_asm_main(Coroutine *co)
 {
@@ -113,15 +116,23 @@ static void coroutine_asm_main(Coroutine *co)
 }
 
 /* First entry of a new coroutine: x19 is the Coroutine, x20 its main loop. */
-static NAKED void coroutine_asm_start(void)
-{
-    asm(
-        "    .cfi_undefined x30\n"
-        "    mov  x0, x19\n"
-        "    blr  x20\n"
-        "    brk  #0\n"
-    );
-}
+G_GNUC_INTERNAL void coroutine_asm_start(void);
+asm(
+    "    .pushsection .text\n"
+    "    .p2align 2\n"
+    "    .globl coroutine_asm_start\n"
+    "    .hidden coroutine_asm_start\n"
+    "    .type coroutine_asm_start, %function\n"
+    "coroutine_asm_start:\n"
+    "    .cfi_startproc\n"
+    "    .cfi_undefined x30\n"
+    "    mov  x0, x19\n"
+    "    blr  x20\n"
+    "    brk  #0\n"
+    "    .cfi_endproc\n"
+    "    .size coroutine_asm_start, .-coroutine_asm_start\n"
+    "    .popsection\n"
+);
 
 Coroutine *qemu_coroutine_new(void)
 {
