@@ -24,7 +24,8 @@ concurrency:
 jobs:
   scan-tree:
     if: ${{ github.server_url != 'https://github.com' }}
-    runs-on: ${{ vars.CI_RUNNER }}
+    # The tree scan uses only git and Python, not Docker.
+    runs-on: ubuntu-24.04
     # The scan takes about two minutes; this is a hang guard.
     timeout-minutes: 20
     container:
