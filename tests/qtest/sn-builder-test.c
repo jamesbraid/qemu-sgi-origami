@@ -102,60 +102,143 @@ static bool qom_get_bool(QTestState *qts, const char *path,
  */
 #define REJECT_TIMEOUT_US (60 * G_USEC_PER_SEC)
 
-static void assert_qemu_rejects(const char *const args[], const char *message)
+typedef struct {
+    const char *const *args;
+    const char *message;
+    const char *label;
+} RejectSpec;
+
+#define REJECT_BATCH_MAX_JOBS 12
+
+static void assert_qemu_rejects_batch(const RejectSpec *specs, size_t count)
 {
-    g_autoptr(GError) error = NULL;
-    g_autoptr(GString) error_output = g_string_new(NULL);
-    gint64 deadline = g_get_monotonic_time() + REJECT_TIMEOUT_US;
-    int wait_status = 0;
-    int err_fd;
-    GPid pid;
+    typedef struct {
+        GPid pid;
+        int err_fd;
+        GString *err;
+        gint64 deadline;
+        const RejectSpec *spec;
+    } RejectSlot;
 
-    g_assert_true(g_spawn_async_with_pipes(NULL, (char **)args, NULL,
-                                           G_SPAWN_DO_NOT_REAP_CHILD |
-                                           G_SPAWN_STDOUT_TO_DEV_NULL,
-                                           SGI_NO_CORE, NULL, &pid, NULL,
-                                           NULL, &err_fd, &error));
-    g_assert_no_error(error);
-    for (;;) {
-        struct pollfd pfd = { .fd = err_fd, .events = POLLIN };
-        gint64 left = deadline - g_get_monotonic_time();
-        char buf[512];
-        ssize_t n;
+    size_t max_jobs = CLAMP((size_t)g_get_num_processors(), 2,
+                            REJECT_BATCH_MAX_JOBS);
+    size_t slot_cap = MIN(count, max_jobs);
+    g_autofree RejectSlot *slots = g_new0(RejectSlot, slot_cap);
+    g_autofree struct pollfd *pfds = g_new0(struct pollfd, slot_cap);
+    size_t next = 0;
+    size_t active = 0;
 
-        if (left <= 0) {
-            kill(pid, SIGKILL);
-            waitpid(pid, NULL, 0);
-            close(err_fd);
-            g_test_message("QEMU accepted %s; stderr so far: %s", args[0],
-                           error_output->str);
-            g_assert_not_reached();
+    if (count == 0) {
+        return;
+    }
+
+    while (next < count || active > 0) {
+        while (next < count && active < slot_cap) {
+            size_t s = 0;
+            g_autoptr(GError) error = NULL;
+
+            while (slots[s].spec != NULL) {
+                s++;
+            }
+            g_assert_true(g_spawn_async_with_pipes(
+                NULL, (char **)specs[next].args, NULL,
+                G_SPAWN_DO_NOT_REAP_CHILD | G_SPAWN_STDOUT_TO_DEV_NULL,
+                SGI_NO_CORE, NULL, &slots[s].pid, NULL, NULL,
+                &slots[s].err_fd, &error));
+            g_assert_no_error(error);
+            slots[s].err = g_string_new(NULL);
+            slots[s].deadline = g_get_monotonic_time() + REJECT_TIMEOUT_US;
+            slots[s].spec = &specs[next];
+            next++;
+            active++;
         }
-        if (poll(&pfd, 1, left / 1000 + 1) <= 0) {
+
+        gint64 now = g_get_monotonic_time();
+        gint64 min_left = REJECT_TIMEOUT_US;
+        size_t nfds = 0;
+        size_t slot_map[REJECT_BATCH_MAX_JOBS];
+
+        for (size_t s = 0; s < slot_cap; s++) {
+            gint64 left;
+
+            if (!slots[s].spec) {
+                continue;
+            }
+            left = slots[s].deadline - now;
+            if (left <= 0) {
+                for (size_t k = 0; k < slot_cap; k++) {
+                    if (slots[k].spec) {
+                        kill(slots[k].pid, SIGKILL);
+                        waitpid(slots[k].pid, NULL, 0);
+                        close(slots[k].err_fd);
+                    }
+                }
+                g_test_message("QEMU accepted %s (%s); stderr so far: %s",
+                               slots[s].spec->args[0],
+                               slots[s].spec->label ? slots[s].spec->label : "",
+                               slots[s].err->str);
+                g_assert_not_reached();
+            }
+            if (left < min_left) {
+                min_left = left;
+            }
+            pfds[nfds].fd = slots[s].err_fd;
+            pfds[nfds].events = POLLIN;
+            pfds[nfds].revents = 0;
+            slot_map[nfds++] = s;
+        }
+
+        if (poll(pfds, nfds, (int)(min_left / 1000 + 1)) <= 0) {
             continue;
         }
-        n = read(err_fd, buf, sizeof(buf));
-        if (n <= 0) {
-            break;
-        }
-        g_string_append_len(error_output, buf, n);
-    }
-    close(err_fd);
-    g_assert_cmpint(waitpid(pid, &wait_status, 0), ==, pid);
-    g_assert_false(g_spawn_check_exit_status(wait_status, NULL));
-    /*
-     * Require a reported error and normal failure exit, not SIGABRT or
-     * SIGSEGV; WIFSIGNALED distinguishes signals from nonzero status.
-     */
-    g_assert_false(WIFSIGNALED(wait_status));
-    if (!strstr(error_output->str, message)) {
-        g_autofree char *command = g_strjoinv(" ", (char **)args);
 
-        g_printerr("QEMU refusal mismatch\ncommand: %s\n"
-                   "expected stderr substring: %s\nactual stderr: %s\n",
-                   command, message, error_output->str);
+        for (size_t p = 0; p < nfds; p++) {
+            size_t s = slot_map[p];
+            char buf[512];
+            ssize_t n;
+
+            if (!(pfds[p].revents & (POLLIN | POLLHUP | POLLERR))) {
+                continue;
+            }
+            n = read(slots[s].err_fd, buf, sizeof(buf));
+            if (n > 0) {
+                g_string_append_len(slots[s].err, buf, n);
+                continue;
+            }
+
+            int wait_status = 0;
+            close(slots[s].err_fd);
+            g_assert_cmpint(waitpid(slots[s].pid, &wait_status, 0), ==,
+                            slots[s].pid);
+            g_assert_false(g_spawn_check_exit_status(wait_status, NULL));
+            /*
+             * Require a reported error and normal failure exit, not SIGABRT or
+             * SIGSEGV; WIFSIGNALED distinguishes signals from nonzero status.
+             */
+            g_assert_false(WIFSIGNALED(wait_status));
+            if (!strstr(slots[s].err->str, slots[s].spec->message)) {
+                g_autofree char *command =
+                    g_strjoinv(" ", (char **)slots[s].spec->args);
+
+                g_printerr("QEMU refusal mismatch%s%s\ncommand: %s\n"
+                           "expected stderr substring: %s\nactual stderr: %s\n",
+                           slots[s].spec->label ? " (" : "",
+                           slots[s].spec->label ? slots[s].spec->label : "",
+                           command, slots[s].spec->message, slots[s].err->str);
+            }
+            g_assert_nonnull(strstr(slots[s].err->str, slots[s].spec->message));
+            g_string_free(slots[s].err, true);
+            slots[s].spec = NULL;
+            active--;
+        }
     }
-    g_assert_nonnull(strstr(error_output->str, message));
+}
+
+static void assert_qemu_rejects(const char *const args[], const char *message)
+{
+    RejectSpec spec = { .args = args, .message = message };
+
+    assert_qemu_rejects_batch(&spec, 1);
 }
 
 static char *create_sized_temp_file(const char *template, off_t size)
@@ -168,6 +251,122 @@ static char *create_sized_temp_file(const char *template, off_t size)
     g_assert_cmpint(ftruncate(fd, size), ==, 0);
     g_assert_cmpint(close(fd), ==, 0);
     return path;
+}
+
+#define SHARED_BLANK_CAP 8
+
+typedef struct {
+    off_t size;
+    char *path;
+} SharedBlankFile;
+
+static SharedBlankFile shared_blank_files[SHARED_BLANK_CAP];
+static size_t shared_blank_count;
+
+/* Reuse one zeroed backing file per size so pooled argvs match across tests. */
+static const char *shared_blank_file(off_t size)
+{
+    for (size_t i = 0; i < shared_blank_count; i++) {
+        if (shared_blank_files[i].size == size) {
+            return shared_blank_files[i].path;
+        }
+    }
+    g_assert_cmpuint(shared_blank_count, <, SHARED_BLANK_CAP);
+    shared_blank_files[shared_blank_count].size = size;
+    shared_blank_files[shared_blank_count].path =
+        create_sized_temp_file("sn-builder-shared-blank-XXXXXX.bin", size);
+    return shared_blank_files[shared_blank_count++].path;
+}
+
+#define RO_POOL_CAP 12
+#define RESET_POOL_CAP 4
+
+typedef struct {
+    char *args;
+    QTestState *qts;
+    uint64_t tick;
+} QTestPoolEntry;
+
+static QTestPoolEntry ro_pool[RO_POOL_CAP];
+static QTestPoolEntry reset_pool[RESET_POOL_CAP];
+static uint64_t pool_tick;
+
+static QTestState *pool_acquire(QTestPoolEntry *pool, size_t cap,
+                                bool reset_on_hit, const char *args)
+{
+    size_t victim = 0;
+
+    for (size_t i = 0; i < cap; i++) {
+        if (pool[i].args && g_str_equal(pool[i].args, args)) {
+            pool[i].tick = ++pool_tick;
+            if (reset_on_hit) {
+                qtest_system_reset(pool[i].qts);
+            }
+            return pool[i].qts;
+        }
+        if (!pool[i].args) {
+            victim = i;
+        } else if (pool[victim].args && pool[i].tick < pool[victim].tick) {
+            victim = i;
+        }
+    }
+    if (pool[victim].qts) {
+        qtest_quit(pool[victim].qts);
+        g_free(pool[victim].args);
+    }
+    pool[victim].qts = qtest_init(args);
+    pool[victim].args = g_strdup(args);
+    pool[victim].tick = ++pool_tick;
+    return pool[victim].qts;
+}
+
+static QTestState * G_GNUC_PRINTF(1, 2)
+ro_pool_getf(const char *fmt, ...)
+{
+    va_list ap;
+    g_autofree char *args = NULL;
+
+    va_start(ap, fmt);
+    args = g_strdup_vprintf(fmt, ap);
+    va_end(ap);
+    return pool_acquire(ro_pool, RO_POOL_CAP, false, args);
+}
+
+static QTestState * G_GNUC_PRINTF(1, 2)
+reset_pool_getf(const char *fmt, ...)
+{
+    va_list ap;
+    g_autofree char *args = NULL;
+
+    va_start(ap, fmt);
+    args = g_strdup_vprintf(fmt, ap);
+    va_end(ap);
+    return pool_acquire(reset_pool, RESET_POOL_CAP, true, args);
+}
+
+static void qtest_pools_cleanup(void)
+{
+    for (size_t i = 0; i < RO_POOL_CAP; i++) {
+        if (ro_pool[i].qts) {
+            qtest_quit(ro_pool[i].qts);
+            g_free(ro_pool[i].args);
+            ro_pool[i].qts = NULL;
+            ro_pool[i].args = NULL;
+        }
+    }
+    for (size_t i = 0; i < RESET_POOL_CAP; i++) {
+        if (reset_pool[i].qts) {
+            qtest_quit(reset_pool[i].qts);
+            g_free(reset_pool[i].args);
+            reset_pool[i].qts = NULL;
+            reset_pool[i].args = NULL;
+        }
+    }
+    for (size_t i = 0; i < shared_blank_count; i++) {
+        g_unlink(shared_blank_files[i].path);
+        g_free(shared_blank_files[i].path);
+    }
+    shared_blank_count = 0;
 }
 
 /*
@@ -287,27 +486,15 @@ static void test_numa_refused(const void *data)
  */
 static void test_pci_expansion_requires_fabric(const void *data)
 {
-    g_autoptr(GError) error = NULL;
-    g_autofree uint8_t *blank = g_malloc0(0x100000);
-    g_autofree char *path = NULL;
-    int fd;
     const char *args[] = {
-        qtest_qemu_binary(NULL), "-M", "origin2000", "-bios", NULL,
+        qtest_qemu_binary(NULL), "-M", "origin2000", "-m", "256M",
+        "-bios", shared_blank_file(0x100000),
         "-device", "sgi-pci-expansion,module=1,slot=9",
         "-display", "none", NULL
     };
 
-    fd = g_file_open_tmp("sn-builder-blank-bios-XXXXXX.bin", &path, &error);
-    g_assert_no_error(error);
-    close(fd);
-    g_assert_true(g_file_set_contents(path, (const char *)blank, 0x100000,
-                                      &error));
-    g_assert_no_error(error);
-    args[4] = path;
-
     assert_qemu_rejects(args, "sgi-pci-expansion requires the fabric its "
                         "interrupt packets travel");
-    g_assert_cmpint(unlink(path), ==, 0);
 }
 
 /*
@@ -327,7 +514,7 @@ static void test_expansion_boards_share_the_attach_contract(const void *data)
     static const char * const board_classes[] = {
         "sgi-pci-expansion", "sgi-xio-baseio",
     };
-    QTestState *qts = qtest_init("-M origin2000 -display none");
+    QTestState *qts = ro_pool_getf("-M origin2000 -m 256M -display none");
     size_t i, j;
 
     for (i = 0; i < ARRAY_SIZE(board_classes); i++) {
@@ -336,8 +523,6 @@ static void test_expansion_boards_share_the_attach_contract(const void *data)
                                                      shared_properties[j]));
         }
     }
-
-    qtest_quit(qts);
 }
 
 /*
@@ -359,38 +544,57 @@ static void test_expansion_boards_share_the_attach_contract(const void *data)
  */
 static void test_pci_expansion_attaches_at_a_named_slot(const void *data)
 {
-    QTestState *qts = qtest_init(
-        "-M origin2000 -display none -device sgi-pci-expansion,slot=io4");
+    QTestState *qts = ro_pool_getf(
+        "-M origin2000 -m 256M -display none -device sgi-pci-expansion,slot=io4");
     g_autofree char *type = qom_child_type(qts, "/machine/module0", "io4");
 
     g_assert_cmpstr(type, ==, "sgi-pci-expansion");
     g_assert_cmphex(crossbow_uint(qts, "crossbow0", "startup-links-alive"), ==,
                     UINT64_C(0x0700));
-    qtest_quit(qts);
 }
 
 /* Runs QEMU with one -device and checks it refuses with @message. */
 static void assert_device_refused(const char *device, const char *message)
 {
-    g_autoptr(GError) error = NULL;
-    g_autofree uint8_t *blank = g_malloc0(0x100000);
-    g_autofree char *path = NULL;
-    int fd;
     const char *args[] = {
-        qtest_qemu_binary(NULL), "-M", "origin2000", "-bios", NULL,
+        qtest_qemu_binary(NULL), "-M", "origin2000", "-m", "256M",
+        "-bios", shared_blank_file(0x100000),
         "-device", device, "-display", "none", NULL
     };
 
-    fd = g_file_open_tmp("sn-builder-blank-bios-XXXXXX.bin", &path, &error);
-    g_assert_no_error(error);
-    close(fd);
-    g_assert_true(g_file_set_contents(path, (const char *)blank, 0x100000,
-                                      &error));
-    g_assert_no_error(error);
-    args[4] = path;
-
     assert_qemu_rejects(args, message);
-    g_assert_cmpint(unlink(path), ==, 0);
+}
+
+static void assert_devices_refused_batch(const char *const *devices,
+                                         const char *const *messages,
+                                         size_t count)
+{
+    const char *bios = shared_blank_file(0x100000);
+    g_autofree RejectSpec *specs = g_new0(RejectSpec, count);
+    g_autofree const char ***argvs = g_new0(const char **, count);
+
+    for (size_t i = 0; i < count; i++) {
+        const char **argv = g_new0(const char *, 12);
+        argv[0] = qtest_qemu_binary(NULL);
+        argv[1] = "-M";
+        argv[2] = "origin2000";
+        argv[3] = "-m";
+        argv[4] = "256M";
+        argv[5] = "-bios";
+        argv[6] = bios;
+        argv[7] = "-device";
+        argv[8] = devices[i];
+        argv[9] = "-display";
+        argv[10] = "none";
+        argvs[i] = argv;
+        specs[i].args = argv;
+        specs[i].message = messages[i];
+        specs[i].label = devices[i];
+    }
+    assert_qemu_rejects_batch(specs, count);
+    for (size_t i = 0; i < count; i++) {
+        g_free(argvs[i]);
+    }
 }
 
 /*
@@ -401,13 +605,16 @@ static void assert_device_refused(const char *device, const char *message)
  */
 static void test_xio_baseio_fits_only_io1(const void *data)
 {
-    assert_device_refused("sgi-xio-baseio,preset=io6g,slot=io9",
-                          "sgi-xio-baseio preset 'io6g' fits only XIO slot "
-                          "io1, not io9");
-    assert_device_refused("sgi-xio-baseio,preset=io6,module=0,slot=15,"
-                          "fabric=" SLOT_PORT(1, 15),
-                          "sgi-xio-baseio preset 'io6' cannot sit at "
-                          "XIO widget 15");
+    static const char *const devices[] = {
+        "sgi-xio-baseio,preset=io6g,slot=io9",
+        "sgi-xio-baseio,preset=io6,module=0,slot=15,fabric=" SLOT_PORT(1, 15),
+    };
+    static const char *const messages[] = {
+        "sgi-xio-baseio preset 'io6g' fits only XIO slot io1, not io9",
+        "sgi-xio-baseio preset 'io6' cannot sit at XIO widget 15",
+    };
+
+    assert_devices_refused_batch(devices, messages, ARRAY_SIZE(devices));
 }
 
 /*
@@ -417,40 +624,33 @@ static void test_xio_baseio_fits_only_io1(const void *data)
  */
 static void test_named_slot_refusals(const void *data)
 {
-    assert_device_refused("sgi-pci-expansion,slot=io13",
-                          "topology 'origin2000-rack' has no empty XIO "
-                          "slot io13");
-    assert_device_refused("sgi-pci-expansion,slot=io1",
-                          "XIO slot io1 of topology 'origin2000-rack' "
-                          "already holds the topology's own board");
-    assert_device_refused("sgi-pci-expansion,slot=io4,module=1",
-                          "XIO slot io4 of topology 'origin2000-rack' is "
-                          "in module 0, not module 1");
+    static const char *const devices[] = {
+        "sgi-pci-expansion,slot=io13",
+        "sgi-pci-expansion,slot=io1",
+        "sgi-pci-expansion,slot=io4,module=1",
+    };
+    static const char *const messages[] = {
+        "topology 'origin2000-rack' has no empty XIO slot io13",
+        "XIO slot io1 of topology 'origin2000-rack' already holds the "
+        "topology's own board",
+        "XIO slot io4 of topology 'origin2000-rack' is in module 0, not "
+        "module 1",
+    };
+
+    assert_devices_refused_batch(devices, messages, ARRAY_SIZE(devices));
 }
 
 /* Two -device boards on a blank-PROM origin2000 are refused with @message. */
 static void assert_device_pair_refused(const char *first, const char *second,
                                        const char *message)
 {
-    g_autoptr(GError) error = NULL;
-    g_autofree uint8_t *blank = g_malloc0(0x100000);
-    g_autofree char *path = NULL;
-    int fd;
     const char *args[] = {
-        qtest_qemu_binary(NULL), "-M", "origin2000", "-bios", NULL,
+        qtest_qemu_binary(NULL), "-M", "origin2000", "-m", "256M",
+        "-bios", shared_blank_file(0x100000),
         "-device", first, "-device", second, "-display", "none", NULL
     };
 
-    fd = g_file_open_tmp("sn-builder-blank-bios-XXXXXX.bin", &path, &error);
-    g_assert_no_error(error);
-    close(fd);
-    g_assert_true(g_file_set_contents(path, (const char *)blank, 0x100000,
-                                      &error));
-    g_assert_no_error(error);
-    args[4] = path;
-
     assert_qemu_rejects(args, message);
-    g_assert_cmpint(unlink(path), ==, 0);
 }
 
 /*
@@ -461,12 +661,27 @@ static void assert_device_pair_refused(const char *first, const char *second,
  */
 static void test_board_ids_are_unique(const void *data)
 {
-    assert_device_pair_refused("sgi-xio-baseio,preset=menet,slot=io5",
-                               "sgi-xio-baseio,preset=menet,slot=io4,id=io5",
-                               "a device with id 'io5' already exists");
-    assert_device_pair_refused("sgi-xio-baseio,preset=menet,slot=io4,id=io5",
-                               "sgi-xio-baseio,preset=menet,slot=io5",
-                               "a device with id 'io5' already exists");
+    const char *bios = shared_blank_file(0x100000);
+    const char *a0[] = {
+        qtest_qemu_binary(NULL), "-M", "origin2000", "-m", "256M",
+        "-bios", bios,
+        "-device", "sgi-xio-baseio,preset=menet,slot=io5",
+        "-device", "sgi-xio-baseio,preset=menet,slot=io4,id=io5",
+        "-display", "none", NULL
+    };
+    const char *a1[] = {
+        qtest_qemu_binary(NULL), "-M", "origin2000", "-m", "256M",
+        "-bios", bios,
+        "-device", "sgi-xio-baseio,preset=menet,slot=io4,id=io5",
+        "-device", "sgi-xio-baseio,preset=menet,slot=io5",
+        "-display", "none", NULL
+    };
+    const RejectSpec specs[] = {
+        { a0, "a device with id 'io5' already exists", "io5-then-id" },
+        { a1, "a device with id 'io5' already exists", "id-then-io5" },
+    };
+
+    assert_qemu_rejects_batch(specs, ARRAY_SIZE(specs));
 }
 
 /*
@@ -528,27 +743,15 @@ static void test_widget_boards_on_two_crossbows(const void *data)
 
 static void test_named_slot_takes_one_board(const void *data)
 {
-    g_autoptr(GError) error = NULL;
-    g_autofree uint8_t *blank = g_malloc0(0x100000);
-    g_autofree char *path = NULL;
-    int fd;
     const char *args[] = {
-        qtest_qemu_binary(NULL), "-M", "origin2000", "-bios", NULL,
+        qtest_qemu_binary(NULL), "-M", "origin2000", "-m", "256M",
+        "-bios", shared_blank_file(0x100000),
         "-device", "sgi-pci-expansion,slot=io4",
         "-device", "sgi-pci-expansion,slot=io4,pci-bus-name=second",
         "-display", "none", NULL
     };
 
-    fd = g_file_open_tmp("sn-builder-blank-bios-XXXXXX.bin", &path, &error);
-    g_assert_no_error(error);
-    close(fd);
-    g_assert_true(g_file_set_contents(path, (const char *)blank, 0x100000,
-                                      &error));
-    g_assert_no_error(error);
-    args[4] = path;
-
     assert_qemu_rejects(args, "XIO slot io4 already holds a board");
-    g_assert_cmpint(unlink(path), ==, 0);
 }
 
 /*
@@ -994,18 +1197,16 @@ static void test_expansion_card_enumerates_inbound(const void *data)
 
 static void test_spare_widget_present_only_when_claimed(const void *data)
 {
-    QTestState *qts = qtest_init("-M origin2000 -display none");
+    QTestState *qts = ro_pool_getf("-M origin2000 -m 256M -display none");
 
     g_assert_cmphex(qtest_readl(qts, SPARE_LINK_AUX), ==, AUX_FAILURE_MODE);
     g_assert_cmphex(qtest_readl(qts, SPARE_LINK_STATUS), ==, LINK_MAX_RETRY);
-    qtest_quit(qts);
 
-    qts = qtest_init(
-        "-M origin2000 -display none -device sgi-pci-expansion,"
+    qts = ro_pool_getf(
+        "-M origin2000 -m 256M -display none -device sgi-pci-expansion,"
         "slot=io4");
     g_assert_cmphex(qtest_readl(qts, SPARE_LINK_AUX), ==, AUX_PRESENT);
     g_assert_cmphex(qtest_readl(qts, SPARE_LINK_STATUS), ==, LINK_ALIVE);
-    qtest_quit(qts);
 }
 
 /*
@@ -1070,15 +1271,20 @@ static void test_board_selection_refusals(const void *data)
         clock_path);
     ip53[12] = data_drive;
     ip53[14] = clock_drive;
-    assert_qemu_rejects(ip53, "IP53 construction requires an IP53 runtime "
-                        "profile or a qtest fixture");
+    {
+        const RejectSpec specs[] = {
+            { ip53, "IP53 construction requires an IP53 runtime "
+              "profile or a qtest fixture", "ip53" },
+            { non_bedrock,
+              "topology 'sn-builder-console-test' node 'node0-hub' "
+              "has board-kind on a non-Bedrock node", "non-bedrock" },
+            { direct_ip53,
+              "sgi-sn1-node cannot realize board kind 'ip53'", "direct-ip53" },
+        };
+        assert_qemu_rejects_batch(specs, ARRAY_SIZE(specs));
+    }
     g_unlink(data_path);
     g_unlink(clock_path);
-    assert_qemu_rejects(non_bedrock,
-                        "topology 'sn-builder-console-test' node 'node0-hub' "
-                        "has board-kind on a non-Bedrock node");
-    assert_qemu_rejects(direct_ip53,
-                        "sgi-sn1-node cannot realize board kind 'ip53'");
 }
 
 static void test_pic_io9_descriptor_refusals(const void *data)
@@ -1109,18 +1315,34 @@ static void test_pic_io9_descriptor_refusals(const void *data)
         { "legacy-without-attachment",
           "has inconsistent XIO and PCI references" },
     };
-    size_t i;
+    char *machines[ARRAY_SIZE(cases)];
+    const char *argvs[ARRAY_SIZE(cases)][14];
+    RejectSpec specs[ARRAY_SIZE(cases)];
 
-    for (i = 0; i < ARRAY_SIZE(cases); i++) {
-        g_autofree char *machine = g_strdup_printf(
+    for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
+        machines[i] = g_strdup_printf(
             "sn-builder-console-test,construction-fault=%s", cases[i].fault);
-        const char *args[] = {
-            qtest_qemu_binary(NULL), "-M", machine, "-m", "128M",
-            "-smp", "4", "-cpu", "R10000", "-bios", "/dev/null",
-            "-display", "none", NULL
-        };
-
-        assert_qemu_rejects(args, cases[i].message);
+        argvs[i][0] = qtest_qemu_binary(NULL);
+        argvs[i][1] = "-M";
+        argvs[i][2] = machines[i];
+        argvs[i][3] = "-m";
+        argvs[i][4] = "128M";
+        argvs[i][5] = "-smp";
+        argvs[i][6] = "4";
+        argvs[i][7] = "-cpu";
+        argvs[i][8] = "R10000";
+        argvs[i][9] = "-bios";
+        argvs[i][10] = "/dev/null";
+        argvs[i][11] = "-display";
+        argvs[i][12] = "none";
+        argvs[i][13] = NULL;
+        specs[i].args = argvs[i];
+        specs[i].message = cases[i].message;
+        specs[i].label = cases[i].fault;
+    }
+    assert_qemu_rejects_batch(specs, ARRAY_SIZE(specs));
+    for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
+        g_free(machines[i]);
     }
 }
 
@@ -1402,9 +1624,14 @@ static void test_ip27_memory_has_no_hotplug(const void *data)
         "-display", "none", NULL
     };
 
-    assert_qemu_rejects(with_size, "the memory has no hotplug");
-    assert_qemu_rejects(without_size, "invalid value of maxmem");
-    assert_qemu_rejects(huge, "does not accept 8192 MiB per node");
+    {
+        const RejectSpec specs[] = {
+            { with_size, "the memory has no hotplug", "with-size" },
+            { without_size, "invalid value of maxmem", "without-size" },
+            { huge, "does not accept 8192 MiB per node", "huge" },
+        };
+        assert_qemu_rejects_batch(specs, ARRAY_SIZE(specs));
+    }
     qtest_quit(qtest_init("-M onyx2,topology=onyx2-deskside,memory-backend=m0 "
                           "-smp 4 -object memory-backend-ram,id=m0,size=512M "
                           "-display none"));
@@ -1543,7 +1770,7 @@ static void test_ip27_nodes_take_up_to_4_gib(const void *data)
 static void test_origin2000_one_node_has_two_cpus_on_node_zero(
     const void *data)
 {
-    QTestState *qts = qtest_init(
+    QTestState *qts = ro_pool_getf(
         "-M origin2000,topology=origin2000-deskside,nodes=1 -smp 2 -m 64M "
         "-display none");
     g_autoptr(QDict) response = qtest_qmp(qts,
@@ -1568,8 +1795,6 @@ static void test_origin2000_one_node_has_two_cpus_on_node_zero(
         g_assert_cmpint(qdict_get_int(props, "socket-id"), ==, index);
     }
     g_assert_cmphex(seen, ==, 0x3);
-
-    qtest_quit(qts);
 }
 
 /*
@@ -1645,12 +1870,11 @@ static void test_node_without_xio_attachment_rejected(const void *data)
  */
 static void test_origin200_onboard_board_is_ip29_preset(const void *data)
 {
-    QTestState *qts = qtest_init("-M origin200 -display none");
+    QTestState *qts = ro_pool_getf("-M origin200 -m 64M -display none");
     g_autofree char *preset =
         qom_get_str(qts, "/machine/node0/baseio", "preset");
 
     g_assert_cmpstr(preset, ==, "ip29");
-    qtest_quit(qts);
 }
 
 /*
@@ -1660,14 +1884,13 @@ static void test_origin200_onboard_board_is_ip29_preset(const void *data)
  */
 static void test_origin2000_onboard_board_is_xio_baseio(const void *data)
 {
-    QTestState *qts = qtest_init("-M origin2000 -display none");
+    QTestState *qts = ro_pool_getf("-M origin2000 -m 256M -display none");
     g_autofree char *type = qom_child_type(qts, "/machine/module0", "io1");
     g_autofree char *preset = NULL;
 
     g_assert_cmpstr(type, ==, "sgi-xio-baseio");
     preset = qom_get_str(qts, "/machine/module0/io1", "preset");
     g_assert_cmpstr(preset, ==, "io6");
-    qtest_quit(qts);
 }
 
 /*
@@ -1733,7 +1956,7 @@ static void test_origin2000_deskside_baseio_follows_the_preset(
     size_t i;
 
     for (i = 0; i < G_N_ELEMENTS(cases); i++) {
-        QTestState *qts = qtest_init(cases[i].args);
+        QTestState *qts = ro_pool_getf("%s", cases[i].args);
         g_autofree char *type = qom_child_type(qts, "/machine/module0",
                                                "io1");
         g_autofree char *preset = NULL;
@@ -1744,7 +1967,6 @@ static void test_origin2000_deskside_baseio_follows_the_preset(
         preset = qom_get_str(qts, "/machine/module0/io1", "preset");
         g_assert_cmpstr(preset, ==, cases[i].preset);
         g_assert_null(head);
-        qtest_quit(qts);
     }
 }
 
@@ -2986,18 +3208,44 @@ static void test_ip53_descriptor_memory_refusals(void)
         { "ip53-asymmetric", "48M", "1", "accepts 2 CPUs, not 1" },
     };
 
-    for (size_t i = 0; i < G_N_ELEMENTS(cases); i++) {
-        g_autofree char *machine = g_strdup_printf(
-            "sn-builder-bedrock-test,construction-fault=%s", cases[i].fault);
-        const char *args[] = {
-            qtest_qemu_binary(NULL), "-M", machine, "-m", cases[i].memory,
-            "-smp", cases[i].cpus, "-cpu", "R14000", "-bios", "/dev/null",
-            "-drive", data_drive, "-drive", clock_drive,
-            "-nodefaults", "-qtest", "stdio", "-accel", "qtest",
-            "-display", "none", "-S", NULL
-        };
+    char *machines[G_N_ELEMENTS(cases)];
+    const char *argvs[G_N_ELEMENTS(cases)][24];
+    RejectSpec specs[G_N_ELEMENTS(cases)];
 
-        assert_qemu_rejects(args, cases[i].message);
+    for (size_t i = 0; i < G_N_ELEMENTS(cases); i++) {
+        machines[i] = g_strdup_printf(
+            "sn-builder-bedrock-test,construction-fault=%s", cases[i].fault);
+        argvs[i][0] = qtest_qemu_binary(NULL);
+        argvs[i][1] = "-M";
+        argvs[i][2] = machines[i];
+        argvs[i][3] = "-m";
+        argvs[i][4] = cases[i].memory;
+        argvs[i][5] = "-smp";
+        argvs[i][6] = cases[i].cpus;
+        argvs[i][7] = "-cpu";
+        argvs[i][8] = "R14000";
+        argvs[i][9] = "-bios";
+        argvs[i][10] = "/dev/null";
+        argvs[i][11] = "-drive";
+        argvs[i][12] = data_drive;
+        argvs[i][13] = "-drive";
+        argvs[i][14] = clock_drive;
+        argvs[i][15] = "-nodefaults";
+        argvs[i][16] = "-qtest";
+        argvs[i][17] = "stdio";
+        argvs[i][18] = "-accel";
+        argvs[i][19] = "qtest";
+        argvs[i][20] = "-display";
+        argvs[i][21] = "none";
+        argvs[i][22] = "-S";
+        argvs[i][23] = NULL;
+        specs[i].args = argvs[i];
+        specs[i].message = cases[i].message;
+        specs[i].label = cases[i].fault;
+    }
+    assert_qemu_rejects_batch(specs, G_N_ELEMENTS(cases));
+    for (size_t i = 0; i < G_N_ELEMENTS(cases); i++) {
+        g_free(machines[i]);
     }
     g_unlink(data);
     g_unlink(clock);
@@ -3016,26 +3264,34 @@ static void test_heterogeneous_memory_without_ip53_refused(void)
         { "sn-builder-console-test,construction-fault=heterogeneous-memory",
           "96M", "4", "R10000" },
     };
+    const char *argvs[G_N_ELEMENTS(cases)][15];
+    RejectSpec specs[G_N_ELEMENTS(cases)];
 
     for (size_t i = 0; i < G_N_ELEMENTS(cases); i++) {
-        const char *args[] = {
-            qtest_qemu_binary(NULL), "-M", cases[i].machine, "-m",
-            cases[i].memory, "-smp", cases[i].cpus, "-cpu", cases[i].cpu,
-            "-bios", "/dev/null", "-nodefaults", "-display", "none", NULL
-        };
-
-        assert_qemu_rejects(args, "unsupported heterogeneous node memory");
+        argvs[i][0] = qtest_qemu_binary(NULL);
+        argvs[i][1] = "-M";
+        argvs[i][2] = cases[i].machine;
+        argvs[i][3] = "-m";
+        argvs[i][4] = cases[i].memory;
+        argvs[i][5] = "-smp";
+        argvs[i][6] = cases[i].cpus;
+        argvs[i][7] = "-cpu";
+        argvs[i][8] = cases[i].cpu;
+        argvs[i][9] = "-bios";
+        argvs[i][10] = "/dev/null";
+        argvs[i][11] = "-nodefaults";
+        argvs[i][12] = "-display";
+        argvs[i][13] = "none";
+        argvs[i][14] = NULL;
+        specs[i].args = argvs[i];
+        specs[i].message = "unsupported heterogeneous node memory";
+        specs[i].label = cases[i].machine;
     }
+    assert_qemu_rejects_batch(specs, G_N_ELEMENTS(cases));
 }
 
 static void test_ip53_runtime_permission_refusals(void)
 {
-    g_autoptr(GError) error = NULL;
-    g_autofree uint8_t *blank = g_malloc0(0x100000);
-    g_autofree char *bios = NULL;
-    g_autofree char *data_path = NULL;
-    g_autofree char *clock_path = NULL;
-    int bios_fd, data_fd, clock_fd;
     static const struct {
         const char *machine;
         const char *memory;
@@ -3065,55 +3321,50 @@ static void test_ip53_runtime_permission_refusals(void)
           "IP53 construction does not support XIO crossbars", true },
     };
 
-    bios_fd = g_file_open_tmp("sn-builder-ip53-refusal-prom-XXXXXX.bin",
-                              &bios, &error);
-    g_assert_no_error(error);
-    g_assert_cmpint(write(bios_fd, blank, 0x100000), ==, 0x100000);
-    g_assert_cmpint(close(bios_fd), ==, 0);
-    data_fd = g_file_open_tmp("sn-builder-ip53-refusal-data-XXXXXX",
-                              &data_path, &error);
-    g_assert_no_error(error);
-    g_assert_cmpint(ftruncate(data_fd, 0x800), ==, 0);
-    g_assert_cmpint(close(data_fd), ==, 0);
-    clock_fd = g_file_open_tmp("sn-builder-ip53-refusal-clock-XXXXXX",
-                               &clock_path, &error);
-    g_assert_no_error(error);
-    g_assert_cmpint(ftruncate(clock_fd, 16), ==, 0);
-    g_assert_cmpint(close(clock_fd), ==, 0);
+    const char *bios = shared_blank_file(0x100000);
+    const char *data_path = shared_blank_file(0x800);
+    const char *clock_path = shared_blank_file(16);
+    g_autofree char *data_drive = g_strdup_printf(
+        "if=none,id=sgi-ds1742-data-fixture-io9,file=%s,format=raw,"
+        "file.locking=off", data_path);
+    g_autofree char *clock_drive = g_strdup_printf(
+        "if=none,id=sgi-ds1742-clock-fixture-io9,file=%s,format=raw,"
+        "file.locking=off", clock_path);
+    const char *argvs[G_N_ELEMENTS(cases)][22];
+    RejectSpec specs[G_N_ELEMENTS(cases)];
 
     for (unsigned i = 0; i < G_N_ELEMENTS(cases); i++) {
+        unsigned n = 0;
+
+        argvs[i][n++] = qtest_qemu_binary(NULL);
+        argvs[i][n++] = "-M";
+        argvs[i][n++] = cases[i].machine;
+        argvs[i][n++] = "-m";
+        argvs[i][n++] = cases[i].memory;
+        argvs[i][n++] = "-smp";
+        argvs[i][n++] = cases[i].cpus;
+        argvs[i][n++] = "-cpu";
+        argvs[i][n++] = cases[i].cpu;
         if (cases[i].qtest) {
-            const char *args[] = {
-                qtest_qemu_binary(NULL), "-M", cases[i].machine,
-                "-m", cases[i].memory, "-smp", cases[i].cpus,
-                "-cpu", cases[i].cpu, "-bios", bios,
-                "-drive", NULL, "-drive", NULL,
-                "-qtest", "stdio", "-accel", "qtest", "-display",
-                "none", NULL,
-            };
-            g_autofree char *data_drive = g_strdup_printf(
-                "if=none,id=sgi-ds1742-data-fixture-io9,file=%s,format=raw",
-                data_path);
-            g_autofree char *clock_drive = g_strdup_printf(
-                "if=none,id=sgi-ds1742-clock-fixture-io9,file=%s,format=raw",
-                clock_path);
-
-            args[12] = data_drive;
-            args[14] = clock_drive;
-            assert_qemu_rejects(args, cases[i].message);
-        } else {
-            const char *args[] = {
-                qtest_qemu_binary(NULL), "-M", cases[i].machine,
-                "-m", cases[i].memory, "-smp", cases[i].cpus,
-                "-cpu", cases[i].cpu, "-display", "none", NULL,
-            };
-
-            assert_qemu_rejects(args, cases[i].message);
+            argvs[i][n++] = "-bios";
+            argvs[i][n++] = bios;
+            argvs[i][n++] = "-drive";
+            argvs[i][n++] = data_drive;
+            argvs[i][n++] = "-drive";
+            argvs[i][n++] = clock_drive;
+            argvs[i][n++] = "-qtest";
+            argvs[i][n++] = "stdio";
+            argvs[i][n++] = "-accel";
+            argvs[i][n++] = "qtest";
         }
+        argvs[i][n++] = "-display";
+        argvs[i][n++] = "none";
+        argvs[i][n++] = NULL;
+        specs[i].args = argvs[i];
+        specs[i].message = cases[i].message;
+        specs[i].label = cases[i].machine;
     }
-    g_unlink(bios);
-    g_unlink(data_path);
-    g_unlink(clock_path);
+    assert_qemu_rejects_batch(specs, G_N_ELEMENTS(cases));
 }
 
 static void test_sgi_catalogue_references(void)
@@ -3383,6 +3634,32 @@ static IP53RuntimeTestFixture *ip53_runtime_test_start_options(
     fixture->qts = qtest_init_ext(binary_var, arguments, NULL, true);
 
     return fixture;
+}
+
+static QTestState *ip53_ro_pool_get(const char *machine, const char *extra,
+                                    const char *cpus, const char *memory,
+                                    const char *reset_mode,
+                                    bool explicit_cpu_properties)
+{
+    g_autofree char *cpu = explicit_cpu_properties ?
+        g_strdup_printf("R16000,reset-mode=%s", reset_mode) :
+        g_strdup("R16000");
+
+    return ro_pool_getf(
+        "-M %s,nvram0=sgi-ds1742-data-io9,nvram0-clock=sgi-ds1742-clock-io9 "
+        "-object memory-backend-ram,id=sgi-ram,size=%s,reserve=off "
+        "-machine memory-backend=sgi-ram -smp %s -cpu %s "
+        "-drive if=pflash,index=0,file=%s,format=raw,file.locking=off "
+        "-drive if=none,id=sgi-ds1742-data-io9,file=%s,format=raw,"
+        "file.locking=off "
+        "-drive if=none,id=sgi-ds1742-clock-io9,file=%s,format=raw,"
+        "file.locking=off "
+        "-display none -S %s",
+        machine, memory, cpus, cpu,
+        shared_blank_file(16 * 1024 * 1024),
+        shared_blank_file(0x8000),
+        shared_blank_file(16),
+        extra ? extra : "");
 }
 
 static IP53RuntimeTestFixture *ip53_runtime_test_start(const char *machine,
@@ -4068,17 +4345,15 @@ static void test_tezro_board_follows_topology(void)
     for (size_t i = 0; i < G_N_ELEMENTS(boards); i++) {
         g_autofree char *machine = g_strdup_printf(
             "tezro,topology=%s", boards[i].topology);
-        IP53RuntimeTestFixture *fixture =
-            ip53_runtime_test_start_with_binary_profile(
-                NULL, machine, NULL, boards[i].cpus, "4G", "0x009bad85");
-        g_autofree char *pic_b = qom_child_type(fixture->qts, "/machine",
+        QTestState *qts = ip53_ro_pool_get(machine, NULL, boards[i].cpus,
+                                           "4G", "0x009bad85", true);
+        g_autofree char *pic_b = qom_child_type(qts, "/machine",
                                                "pic-pic-xio-b");
-        g_autofree char *pic_f = qom_child_type(fixture->qts, "/machine",
+        g_autofree char *pic_f = qom_child_type(qts, "/machine",
                                                "pic-pic-xio-f");
 
         g_assert_cmpstr(pic_f, ==, "sgi-pic");
         g_assert_cmpstr(pic_b, ==, boards[i].second_pic ? "sgi-pic" : NULL);
-        ip53_runtime_test_stop(fixture);
     }
 }
 
@@ -4124,14 +4399,12 @@ static void test_tezro_named_serial_profiles_build(void)
     for (size_t i = 0; i < G_N_ELEMENTS(profiles); i++) {
         g_autofree char *machine = g_strdup_printf(
             "tezro,topology=%s", profiles[i].topology);
-        IP53RuntimeTestFixture *fixture =
-            ip53_runtime_test_start_with_binary_profile(
-                NULL, machine, NULL, profiles[i].cpus, "4G", "0x009bad85");
+        QTestState *qts = ip53_ro_pool_get(machine, NULL, profiles[i].cpus,
+                                           "4G", "0x009bad85", true);
         g_autofree char *pic = qom_child_type(
-            fixture->qts, "/machine", "pic-pic-xio-f");
+            qts, "/machine", "pic-pic-xio-f");
 
         g_assert_cmpstr(pic, ==, "sgi-pic");
-        ip53_runtime_test_stop(fixture);
     }
 }
 
@@ -5456,17 +5729,14 @@ static void test_tezro_other_topologies_have_no_audio_card(void)
     };
 
     for (size_t i = 0; i < G_N_ELEMENTS(others); i++) {
-        IP53RuntimeTestFixture *fixture =
-            ip53_runtime_test_start_with_binary_profile(
-                NULL, others[i].machine, NULL, others[i].cpus, "4G",
-                others[i].reset_word);
-        QTestState *qts = fixture->qts;
+        QTestState *qts = ip53_ro_pool_get(others[i].machine, NULL,
+                                           others[i].cpus, "4G",
+                                           others[i].reset_word, true);
         uint32_t word = 0;
 
         g_assert_false(nasid_test_cpu_readl(qts, 0,
                                             TEZRO_AUDIO_PIC + 0x22000, &word));
         g_assert_null(qom_child_type(qts, "/machine", "io9-io9-d2-f0"));
-        ip53_runtime_test_stop(fixture);
     }
 }
 
@@ -5885,46 +6155,49 @@ static void test_ip53_previous_direct64_migration(void)
  * 350's 0xb is an approximation and the Onyx 4's an inference; this pins
  * the model's value, not the hardware's.
  */
-static void ip53_check_host_widget(IP53RuntimeTestFixture *fixture,
-                                   uint64_t expect, const char *pic,
-                                   const char *pic2)
+static void ip53_check_host_widget(QTestState *qts, uint64_t expect,
+                                   const char *pic, const char *pic2)
 {
     uint64_t control = 0;
     const char *pics[] = { pic, pic2 };
 
     for (int i = 0; i < 2; i++) {
         if (pics[i]) {
-            g_assert_cmpuint(qom_get_uint(fixture->qts, pics[i],
+            g_assert_cmpuint(qom_get_uint(qts, pics[i],
                                           "pxbow-host-widget"), ==, expect);
         }
     }
-    g_assert_true(nasid_test_cpu_readq(fixture->qts, 0,
+    g_assert_true(nasid_test_cpu_readq(qts, 0,
                                        IP53_IO_SPACE + UINT64_C(0x1400020),
                                        &control));
     g_assert_cmphex(control & 0xf, ==, expect);
-    ip53_runtime_test_stop(fixture);
 }
 
 static void test_ip53_onyx350_host_widget(void)
 {
-    ip53_check_host_widget(ip53_onyx350_runtime_test_start(NULL), 0xb,
-                           "/machine/pic-pic", NULL);
-    ip53_check_host_widget(ip53_runtime_test_start_with_binary_profile(
-        NULL, "onyx350,topology=onyx350-ip59", NULL,
-        "4", "8G", "0x00edb385"), 0xb, "/machine/pic-pic", NULL);
+    ip53_check_host_widget(
+        ip53_ro_pool_get("onyx350,topology=onyx350-ip53", NULL,
+                         "4", "8G", "0x009caf85", true),
+        0xb, "/machine/pic-pic", NULL);
+    ip53_check_host_widget(
+        ip53_ro_pool_get("onyx350,topology=onyx350-ip59", NULL,
+                         "4", "8G", "0x00edb385", true),
+        0xb, "/machine/pic-pic", NULL);
 }
 
 static void test_ip53_other_products_host_widget(void)
 {
-    ip53_check_host_widget(ip53_runtime_test_start(
-        "origin350", NULL), 0xb, "/machine/pic-pic", NULL);
-    ip53_check_host_widget(ip53_runtime_test_start_with_binary_profile(
-        NULL, "origin350,topology=origin350-ip59", NULL,
-        "4", "2G", "0x00edb385"), 0xb, "/machine/pic-pic", NULL);
-    ip53_check_host_widget(ip53_runtime_test_start_with_binary_profile(
-        NULL, "tezro,topology=tezro-ip53", NULL,
-        "4", "4G", "0x009bad85"), 0xa, "/machine/pic-pic-xio-f",
-        "/machine/pic-pic-xio-b");
+    ip53_check_host_widget(
+        ip53_ro_pool_get("origin350", NULL, "4", "2G", "0x009bad85", true),
+        0xb, "/machine/pic-pic", NULL);
+    ip53_check_host_widget(
+        ip53_ro_pool_get("origin350,topology=origin350-ip59", NULL,
+                         "4", "2G", "0x00edb385", true),
+        0xb, "/machine/pic-pic", NULL);
+    ip53_check_host_widget(
+        ip53_ro_pool_get("tezro,topology=tezro-ip53", NULL,
+                         "4", "4G", "0x009bad85", true),
+        0xa, "/machine/pic-pic-xio-f", "/machine/pic-pic-xio-b");
 }
 
 static void test_ip53_widget_zero_pxbow_identity(void)
@@ -6447,134 +6720,133 @@ static void test_ip53_runtime_cpu_property_refusals(void)
         { "R16000,r16000-experimental=on", "r16000-experimental" },
         { "R16000,r16000-scache-bytes=0x800000", "r16000-scache-bytes" },
     };
-    g_autoptr(GError) error = NULL;
-    g_autofree uint8_t *blank = g_malloc0(IP53_TEST_PROM_SIZE);
-    g_autofree char *bios = NULL;
-    g_autofree char *data_path = NULL;
-    g_autofree char *clock_path = NULL;
-    int bios_fd, data_fd, clock_fd;
+    const char *bios = shared_blank_file(IP53_TEST_PROM_SIZE);
+    g_autofree char *data_drive = g_strdup_printf(
+        "if=none,id=sgi-ds1742-data-io9,file=%s,format=raw,file.locking=off",
+        shared_blank_file(0x8000));
+    g_autofree char *clock_drive = g_strdup_printf(
+        "if=none,id=sgi-ds1742-clock-io9,file=%s,format=raw,file.locking=off",
+        shared_blank_file(16));
+    static const char *const globals[] = {
+        "R16000-mips64-cpu.reset-mode=0x009bad84",
+    };
+    static const char *const messages[] = {
+        "CPU reset-mode 0x9bad84 conflicts with the board's 0x9bad85",
+    };
+    static const struct {
+        const char *machine;
+        const char *memory;
+        const char *smp;
+        const char *message;
+    } fitted_cases[] = {
+        { "origin350", "2G", "4,maxcpus=8",
+          "Invalid SMP CPUs 8. The max CPUs supported by machine "
+          "'origin350' is 4" },
+        /* maxcpus would fit sockets the runtime profile never checked. */
+        { "tezro,topology=tezro-one-processor", "4G", "1,maxcpus=4",
+          "fits only the -smp 1 processors; maxcpus=4" },
+        { "tezro,topology=tezro-ip53", "4G", "2,maxcpus=4",
+          "fits only the -smp 2 processors; maxcpus=4" },
+        /* A count the topology does not accept lists the ones it does. */
+        { "tezro,topology=tezro-ip53", "4G", "3",
+          "topology 'tezro-ip53' accepts 2 or 4 CPUs, not 3" },
+        /* The topology name fixes the board, so board= is gone. */
+        { "tezro,topology=tezro-ip53,board=ip35", "4G", "4",
+          "Property 'tezro-machine.board' not found" },
+        /* No source gives the Onyx 4 host an IP53 processor tuple. */
+        { "onyx4,board=ip53", "8G", "4",
+          "Property 'onyx4-machine.board' not found" },
+        /* No one-processor IP59 board identity is known. */
+        { "tezro,topology=tezro-ip59", "4G", "1",
+          "topology 'tezro-ip59' accepts 2 or 4 CPUs, not 1" },
+        { "tezro,topology=tezro-rack-ip59", "4G", "1",
+          "topology 'tezro-rack-ip59' accepts 2 or 4 CPUs, not 1" },
+        /* An unknown name lists every topology of the product. */
+        { "tezro,topology=tezro-none", "4G", "1",
+          "known topologies: tezro-rack-ip53, tezro-rack-ip59, "
+          "tezro-one-processor, tezro-ip53, tezro-ip59\n" },
+    };
+    enum {
+        TOTAL = G_N_ELEMENTS(cases) + G_N_ELEMENTS(globals) +
+                G_N_ELEMENTS(fitted_cases)
+    };
+    const char *argvs[TOTAL][20];
+    RejectSpec specs[TOTAL];
+    size_t idx = 0;
 
-    bios_fd = g_file_open_tmp("sn-builder-origin350-ip53-refuse-prom-XXXXXX.bin",
-                              &bios, &error);
-    g_assert_no_error(error);
-    g_assert_cmpint(write(bios_fd, blank, IP53_TEST_PROM_SIZE), ==,
-                    IP53_TEST_PROM_SIZE);
-    g_assert_cmpint(close(bios_fd), ==, 0);
-    data_fd = g_file_open_tmp("sn-builder-origin350-ip53-refuse-data-XXXXXX",
-                              &data_path, &error);
-    g_assert_no_error(error);
-    g_assert_cmpint(ftruncate(data_fd, 0x8000), ==, 0);
-    g_assert_cmpint(close(data_fd), ==, 0);
-    clock_fd = g_file_open_tmp("sn-builder-origin350-ip53-refuse-clock-XXXXXX",
-                               &clock_path, &error);
-    g_assert_no_error(error);
-    g_assert_cmpint(ftruncate(clock_fd, 16), ==, 0);
-    g_assert_cmpint(close(clock_fd), ==, 0);
-
-    for (unsigned int i = 0; i < G_N_ELEMENTS(cases); i++) {
-        const char *args[] = {
-            qtest_qemu_binary(NULL), "-M",
-            "origin350,nvram0=sgi-ds1742-data-io9,"
-            "nvram0-clock=sgi-ds1742-clock-io9",
-            "-m", "2G", "-smp", "4",
-            "-cpu", cases[i].cpu, "-bios", bios,
-            "-drive", NULL, "-drive", NULL, "-display", "none", NULL,
-        };
-        g_autofree char *data_drive = g_strdup_printf(
-            "if=none,id=sgi-ds1742-data-io9,file=%s,format=raw", data_path);
-        g_autofree char *clock_drive = g_strdup_printf(
-            "if=none,id=sgi-ds1742-clock-io9,file=%s,format=raw", clock_path);
-
-        args[12] = data_drive;
-        args[14] = clock_drive;
-        assert_qemu_rejects(args, cases[i].message);
+    for (unsigned int i = 0; i < G_N_ELEMENTS(cases); i++, idx++) {
+        argvs[idx][0] = qtest_qemu_binary(NULL);
+        argvs[idx][1] = "-M";
+        argvs[idx][2] = "origin350,nvram0=sgi-ds1742-data-io9,"
+                        "nvram0-clock=sgi-ds1742-clock-io9";
+        argvs[idx][3] = "-m";
+        argvs[idx][4] = "2G";
+        argvs[idx][5] = "-smp";
+        argvs[idx][6] = "4";
+        argvs[idx][7] = "-cpu";
+        argvs[idx][8] = cases[i].cpu;
+        argvs[idx][9] = "-bios";
+        argvs[idx][10] = bios;
+        argvs[idx][11] = "-drive";
+        argvs[idx][12] = data_drive;
+        argvs[idx][13] = "-drive";
+        argvs[idx][14] = clock_drive;
+        argvs[idx][15] = "-display";
+        argvs[idx][16] = "none";
+        argvs[idx][17] = NULL;
+        specs[idx].args = argvs[idx];
+        specs[idx].message = cases[i].message;
+        specs[idx].label = cases[i].cpu;
     }
-
-    {
-        static const char *const globals[] = {
-            "R16000-mips64-cpu.reset-mode=0x009bad84",
-        };
-        static const char *const messages[] = {
-            "CPU reset-mode 0x9bad84 conflicts with the "
-            "board's 0x9bad85",
-        };
-
-        for (unsigned int i = 0; i < G_N_ELEMENTS(globals); i++) {
-            const char *args[] = {
-                qtest_qemu_binary(NULL), "-M", "origin350", "-m", "2G",
-                "-smp", "4", "-cpu", "R16000", "-global", globals[i],
-                "-bios", bios, "-drive", NULL, "-drive", NULL,
-                "-display", "none", NULL,
-            };
-            g_autofree char *data_drive = g_strdup_printf(
-                "if=none,id=sgi-ds1742-data-io9,file=%s,format=raw", data_path);
-            g_autofree char *clock_drive = g_strdup_printf(
-                "if=none,id=sgi-ds1742-clock-io9,file=%s,format=raw",
-                clock_path);
-
-            args[14] = data_drive;
-            args[16] = clock_drive;
-            assert_qemu_rejects(args, messages[i]);
-        }
+    for (unsigned int i = 0; i < G_N_ELEMENTS(globals); i++, idx++) {
+        argvs[idx][0] = qtest_qemu_binary(NULL);
+        argvs[idx][1] = "-M";
+        argvs[idx][2] = "origin350";
+        argvs[idx][3] = "-m";
+        argvs[idx][4] = "2G";
+        argvs[idx][5] = "-smp";
+        argvs[idx][6] = "4";
+        argvs[idx][7] = "-cpu";
+        argvs[idx][8] = "R16000";
+        argvs[idx][9] = "-global";
+        argvs[idx][10] = globals[i];
+        argvs[idx][11] = "-bios";
+        argvs[idx][12] = bios;
+        argvs[idx][13] = "-drive";
+        argvs[idx][14] = data_drive;
+        argvs[idx][15] = "-drive";
+        argvs[idx][16] = clock_drive;
+        argvs[idx][17] = "-display";
+        argvs[idx][18] = "none";
+        argvs[idx][19] = NULL;
+        specs[idx].args = argvs[idx];
+        specs[idx].message = messages[i];
+        specs[idx].label = globals[i];
     }
-
-    {
-        static const struct {
-            const char *machine;
-            const char *memory;
-            const char *smp;
-            const char *message;
-        } fitted_cases[] = {
-            { "origin350", "2G", "4,maxcpus=8",
-              "Invalid SMP CPUs 8. The max CPUs supported by machine "
-              "'origin350' is 4" },
-            /* maxcpus would fit sockets the runtime profile never checked. */
-            { "tezro,topology=tezro-one-processor", "4G", "1,maxcpus=4",
-              "fits only the -smp 1 processors; maxcpus=4" },
-            { "tezro,topology=tezro-ip53", "4G", "2,maxcpus=4",
-              "fits only the -smp 2 processors; maxcpus=4" },
-            /* A count the topology does not accept lists the ones it does. */
-            { "tezro,topology=tezro-ip53", "4G", "3",
-              "topology 'tezro-ip53' accepts 2 or 4 CPUs, not 3" },
-            /* The topology name fixes the board, so board= is gone. */
-            { "tezro,topology=tezro-ip53,board=ip35", "4G", "4",
-              "Property 'tezro-machine.board' not found" },
-            /* No source gives the Onyx 4 host an IP53 processor tuple. */
-            { "onyx4,board=ip53", "8G", "4",
-              "Property 'onyx4-machine.board' not found" },
-            /* No one-processor IP59 board identity is known. */
-            { "tezro,topology=tezro-ip59", "4G", "1",
-              "topology 'tezro-ip59' accepts 2 or 4 CPUs, not 1" },
-            { "tezro,topology=tezro-rack-ip59", "4G", "1",
-              "topology 'tezro-rack-ip59' accepts 2 or 4 CPUs, not 1" },
-            /* An unknown name lists every topology of the product. */
-            { "tezro,topology=tezro-none", "4G", "1",
-              "known topologies: tezro-rack-ip53, tezro-rack-ip59, "
-              "tezro-one-processor, tezro-ip53, tezro-ip59\n" },
-        };
-
-        for (unsigned int i = 0; i < G_N_ELEMENTS(fitted_cases); i++) {
-            const char *args[] = {
-                qtest_qemu_binary(NULL), "-M", fitted_cases[i].machine,
-                "-m", fitted_cases[i].memory, "-smp", fitted_cases[i].smp,
-                "-cpu",
-                "R16000", "-bios", bios, "-drive", NULL, "-drive", NULL,
-                "-display", "none", NULL,
-            };
-            g_autofree char *data_drive = g_strdup_printf(
-                "if=none,id=sgi-ds1742-data-io9,file=%s,format=raw", data_path);
-            g_autofree char *clock_drive = g_strdup_printf(
-                "if=none,id=sgi-ds1742-clock-io9,file=%s,format=raw",
-                clock_path);
-
-            args[12] = data_drive;
-            args[14] = clock_drive;
-            assert_qemu_rejects(args, fitted_cases[i].message);
-        }
+    for (unsigned int i = 0; i < G_N_ELEMENTS(fitted_cases); i++, idx++) {
+        argvs[idx][0] = qtest_qemu_binary(NULL);
+        argvs[idx][1] = "-M";
+        argvs[idx][2] = fitted_cases[i].machine;
+        argvs[idx][3] = "-m";
+        argvs[idx][4] = fitted_cases[i].memory;
+        argvs[idx][5] = "-smp";
+        argvs[idx][6] = fitted_cases[i].smp;
+        argvs[idx][7] = "-cpu";
+        argvs[idx][8] = "R16000";
+        argvs[idx][9] = "-bios";
+        argvs[idx][10] = bios;
+        argvs[idx][11] = "-drive";
+        argvs[idx][12] = data_drive;
+        argvs[idx][13] = "-drive";
+        argvs[idx][14] = clock_drive;
+        argvs[idx][15] = "-display";
+        argvs[idx][16] = "none";
+        argvs[idx][17] = NULL;
+        specs[idx].args = argvs[idx];
+        specs[idx].message = fitted_cases[i].message;
+        specs[idx].label = fitted_cases[i].machine;
     }
-    g_unlink(bios);
-    g_unlink(data_path);
-    g_unlink(clock_path);
+    assert_qemu_rejects_batch(specs, idx);
 }
 
 static void test_ip53_fixture_refused_without_qtest(void)
@@ -6978,13 +7250,29 @@ static void test_expansion_storage_input_refusals(void)
           "backend 'cfg' does not exist" },
     };
 
-    for (unsigned i = 0; i < G_N_ELEMENTS(cases); i++) {
-        const char *args[] = { qtest_qemu_binary(NULL), "-M", cases[i].machine,
-            "-cpu", "R14000", "-smp", "2", "-m", "512M", "-S",
-            "-nodefaults", "-display", "none", NULL };
+    const char *argvs[G_N_ELEMENTS(cases)][14];
+    RejectSpec specs[G_N_ELEMENTS(cases)];
 
-        assert_qemu_rejects(args, cases[i].message);
+    for (unsigned i = 0; i < G_N_ELEMENTS(cases); i++) {
+        argvs[i][0] = qtest_qemu_binary(NULL);
+        argvs[i][1] = "-M";
+        argvs[i][2] = cases[i].machine;
+        argvs[i][3] = "-cpu";
+        argvs[i][4] = "R14000";
+        argvs[i][5] = "-smp";
+        argvs[i][6] = "2";
+        argvs[i][7] = "-m";
+        argvs[i][8] = "512M";
+        argvs[i][9] = "-S";
+        argvs[i][10] = "-nodefaults";
+        argvs[i][11] = "-display";
+        argvs[i][12] = "none";
+        argvs[i][13] = NULL;
+        specs[i].args = argvs[i];
+        specs[i].message = cases[i].message;
+        specs[i].label = cases[i].machine;
     }
+    assert_qemu_rejects_batch(specs, G_N_ELEMENTS(cases));
 }
 
 static void test_expansion_storage_backend_refusals(void)
@@ -7007,30 +7295,44 @@ static void test_expansion_storage_backend_refusals(void)
         { qcow, "qcow2", "none", false, "image of exactly 16 MiB" },
         { raw, "raw", "pflash", false, "already in use" },
     };
+    char *drives[G_N_ELEMENTS(cases)];
+    const char *argvs[G_N_ELEMENTS(cases)][18];
+    RejectSpec specs[G_N_ELEMENTS(cases)];
 
     g_assert_true(mkimg(qcow, "qcow2", 16));
     for (unsigned i = 0; i < G_N_ELEMENTS(cases); i++) {
-        g_test_message("storage backend refusal: case %u, format %s, "
-                       "interface %s, readonly %u", i, cases[i].format,
-                       cases[i].interface, cases[i].readonly);
-        const char *readonly = "off";
-
-        if (cases[i].readonly) {
-            readonly = "on";
-        }
-        g_autofree char *drive = g_strdup_printf(
-            "if=%s,id=cfg,file=%s,format=%s,readonly=%s", cases[i].interface,
-            cases[i].path, cases[i].format,
-            readonly);
+        const char *readonly = cases[i].readonly ? "on" : "off";
         /* A pflash drive is node 0's boot flash, which then takes no -bios. */
         bool pflash = g_str_equal(cases[i].interface, "pflash");
-        const char *args[] = { qtest_qemu_binary(NULL), "-M",
-            STORAGE_TOPOLOGY "," STORAGE_BINDING, "-cpu", "R14000",
-            "-smp", "2", "-m", "512M", "-S", "-drive", drive,
-            "-nodefaults", "-display", "none", pflash ? NULL : "-bios",
-            prom, NULL };
 
-        assert_qemu_rejects(args, cases[i].message);
+        drives[i] = g_strdup_printf(
+            "if=%s,id=cfg,file=%s,format=%s,readonly=%s", cases[i].interface,
+            cases[i].path, cases[i].format, readonly);
+        argvs[i][0] = qtest_qemu_binary(NULL);
+        argvs[i][1] = "-M";
+        argvs[i][2] = STORAGE_TOPOLOGY "," STORAGE_BINDING;
+        argvs[i][3] = "-cpu";
+        argvs[i][4] = "R14000";
+        argvs[i][5] = "-smp";
+        argvs[i][6] = "2";
+        argvs[i][7] = "-m";
+        argvs[i][8] = "512M";
+        argvs[i][9] = "-S";
+        argvs[i][10] = "-drive";
+        argvs[i][11] = drives[i];
+        argvs[i][12] = "-nodefaults";
+        argvs[i][13] = "-display";
+        argvs[i][14] = "none";
+        argvs[i][15] = pflash ? NULL : "-bios";
+        argvs[i][16] = prom;
+        argvs[i][17] = NULL;
+        specs[i].args = argvs[i];
+        specs[i].message = cases[i].message;
+        specs[i].label = cases[i].format;
+    }
+    assert_qemu_rejects_batch(specs, G_N_ELEMENTS(cases));
+    for (unsigned i = 0; i < G_N_ELEMENTS(cases); i++) {
+        g_free(drives[i]);
     }
     g_assert_cmpint(unlink(small), ==, 0);
     g_assert_cmpint(unlink(large), ==, 0);
@@ -7052,17 +7354,39 @@ static void test_expansion_storage_provider_refusals(void)
         "driver=raw,file.driver=null-co,file.size=16777216",
         "format=raw,file=%s,snapshot=on",
     };
+    char *drives[G_N_ELEMENTS(options)];
+    const char *argvs[G_N_ELEMENTS(options)][18];
+    RejectSpec specs[G_N_ELEMENTS(options)];
 
     for (unsigned i = 0; i < G_N_ELEMENTS(options); i++) {
         g_autofree char *provider = g_strdup_printf(options[i], image);
-        g_autofree char *drive = g_strdup_printf("if=none,id=cfg,%s", provider);
-        const char *args[] = { qtest_qemu_binary(NULL), "-M",
-            STORAGE_TOPOLOGY "," STORAGE_BINDING, "-cpu", "R14000",
-            "-smp", "2", "-m", "512M", "-S", "-drive", drive,
-            "-bios", prom, "-nodefaults", "-display", "none", NULL };
 
-        g_test_message("storage provider refusal: case %u", i);
-        assert_qemu_rejects(args, "full regular raw-to-file image");
+        drives[i] = g_strdup_printf("if=none,id=cfg,%s", provider);
+        argvs[i][0] = qtest_qemu_binary(NULL);
+        argvs[i][1] = "-M";
+        argvs[i][2] = STORAGE_TOPOLOGY "," STORAGE_BINDING;
+        argvs[i][3] = "-cpu";
+        argvs[i][4] = "R14000";
+        argvs[i][5] = "-smp";
+        argvs[i][6] = "2";
+        argvs[i][7] = "-m";
+        argvs[i][8] = "512M";
+        argvs[i][9] = "-S";
+        argvs[i][10] = "-drive";
+        argvs[i][11] = drives[i];
+        argvs[i][12] = "-bios";
+        argvs[i][13] = prom;
+        argvs[i][14] = "-nodefaults";
+        argvs[i][15] = "-display";
+        argvs[i][16] = "none";
+        argvs[i][17] = NULL;
+        specs[i].args = argvs[i];
+        specs[i].message = "full regular raw-to-file image";
+        specs[i].label = options[i];
+    }
+    assert_qemu_rejects_batch(specs, G_N_ELEMENTS(options));
+    for (unsigned i = 0; i < G_N_ELEMENTS(options); i++) {
+        g_free(drives[i]);
     }
     g_assert_cmpint(unlink(image), ==, 0);
     g_assert_cmpint(unlink(prom), ==, 0);
@@ -9745,25 +10069,53 @@ static void test_expansion_serial_refusals(const void *data)
         { "1=123456789012345678901234567890123", "exceeds 32 bytes" },
     };
 
+    char *machines[G_N_ELEMENTS(cases)];
+    g_autofree char *drive = g_strdup_printf(
+        "if=none,id=cfg,file=%s,format=raw,file.locking=off",
+        shared_blank_file(16 * 1024 * 1024));
+    const char *argvs[G_N_ELEMENTS(cases) + 1][14];
+    RejectSpec specs[G_N_ELEMENTS(cases) + 1];
+
     for (unsigned i = 0; i < G_N_ELEMENTS(cases); i++) {
-        g_autofree char *machine = g_strdup_printf(
+        machines[i] = g_strdup_printf(
             STORAGE_TOPOLOGY "," STORAGE_BINDING
             ",controller-brick-serial.0=%s", cases[i].input);
-        g_autofree char *storage = NULL;
-        g_autofree char *drive_option = expansion_storage_drive(&storage);
-        const char *drive = drive_option + strlen("-drive ");
-        const char *args[] = { qtest_qemu_binary(NULL), "-M", machine,
-            "-drive", drive, "-cpu", "R14000", "-smp", "2", "-m", "512M",
-            "-display", "none", NULL };
-
-        assert_qemu_rejects(args, cases[i].message);
+        argvs[i][0] = qtest_qemu_binary(NULL);
+        argvs[i][1] = "-M";
+        argvs[i][2] = machines[i];
+        argvs[i][3] = "-drive";
+        argvs[i][4] = drive;
+        argvs[i][5] = "-cpu";
+        argvs[i][6] = "R14000";
+        argvs[i][7] = "-smp";
+        argvs[i][8] = "2";
+        argvs[i][9] = "-m";
+        argvs[i][10] = "512M";
+        argvs[i][11] = "-display";
+        argvs[i][12] = "none";
+        argvs[i][13] = NULL;
+        specs[i].args = argvs[i];
+        specs[i].message = cases[i].message;
+        specs[i].label = cases[i].input;
     }
-    {
-        const char *args[] = { qtest_qemu_binary(NULL), "-M",
-            "origin300,controller-brick-serial.0=1=SER", "-cpu", "R14000",
-            "-smp", "2", "-m", "512M", "-display", "none", NULL };
-
-        assert_qemu_rejects(args, "not an expansion L1 owner");
+    argvs[G_N_ELEMENTS(cases)][0] = qtest_qemu_binary(NULL);
+    argvs[G_N_ELEMENTS(cases)][1] = "-M";
+    argvs[G_N_ELEMENTS(cases)][2] = "origin300,controller-brick-serial.0=1=SER";
+    argvs[G_N_ELEMENTS(cases)][3] = "-cpu";
+    argvs[G_N_ELEMENTS(cases)][4] = "R14000";
+    argvs[G_N_ELEMENTS(cases)][5] = "-smp";
+    argvs[G_N_ELEMENTS(cases)][6] = "2";
+    argvs[G_N_ELEMENTS(cases)][7] = "-m";
+    argvs[G_N_ELEMENTS(cases)][8] = "512M";
+    argvs[G_N_ELEMENTS(cases)][9] = "-display";
+    argvs[G_N_ELEMENTS(cases)][10] = "none";
+    argvs[G_N_ELEMENTS(cases)][11] = NULL;
+    specs[G_N_ELEMENTS(cases)].args = argvs[G_N_ELEMENTS(cases)];
+    specs[G_N_ELEMENTS(cases)].message = "not an expansion L1 owner";
+    specs[G_N_ELEMENTS(cases)].label = "origin300";
+    assert_qemu_rejects_batch(specs, G_N_ELEMENTS(cases) + 1);
+    for (unsigned i = 0; i < G_N_ELEMENTS(cases); i++) {
+        g_free(machines[i]);
     }
 }
 
@@ -9788,14 +10140,28 @@ static void test_expansion_controller_refusals(const void *data)
         { "controller-chardev.0=1=missing", "does not exist" },
         { "controller-chardev.0=1/0=missing", "invalid controller input" },
     };
+    char *machines[G_N_ELEMENTS(cases)];
+    const char *argvs[G_N_ELEMENTS(cases)][8];
+    RejectSpec specs[G_N_ELEMENTS(cases)];
 
     for (unsigned i = 0; i < G_N_ELEMENTS(cases); i++) {
-        g_autofree char *machine = g_strdup_printf(
+        machines[i] = g_strdup_printf(
             "sn-builder-expansion-test,activate=true,%s", cases[i].input);
-        const char *args[] = { qtest_qemu_binary(NULL), "-M", machine,
-            "-cpu", "R14000", "-display", "none", NULL };
-
-        assert_qemu_rejects(args, cases[i].message);
+        argvs[i][0] = qtest_qemu_binary(NULL);
+        argvs[i][1] = "-M";
+        argvs[i][2] = machines[i];
+        argvs[i][3] = "-cpu";
+        argvs[i][4] = "R14000";
+        argvs[i][5] = "-display";
+        argvs[i][6] = "none";
+        argvs[i][7] = NULL;
+        specs[i].args = argvs[i];
+        specs[i].message = cases[i].message;
+        specs[i].label = cases[i].input;
+    }
+    assert_qemu_rejects_batch(specs, G_N_ELEMENTS(cases));
+    for (unsigned i = 0; i < G_N_ELEMENTS(cases); i++) {
+        g_free(machines[i]);
     }
 }
 
@@ -11153,18 +11519,41 @@ static void test_cx_l1_refusals(void)
           "board" },
     };
 
+    char *machines[G_N_ELEMENTS(cases)];
+    const char *argvs[G_N_ELEMENTS(cases)][20];
+    RejectSpec specs[G_N_ELEMENTS(cases)];
+
     for (size_t i = 0; i < G_N_ELEMENTS(cases); i++) {
-        g_autofree char *machine = g_strdup_printf(
+        machines[i] = g_strdup_printf(
             "sn-builder-bedrock-test,construction-fault=ip53-cx-l1%s",
             cases[i].variant);
-        const char *args[] = {
-            qtest_qemu_binary(NULL), "-M", machine, "-m", "48M",
-            "-smp", "2", "-cpu", "R14000", "-bios", "/dev/null",
-            "-nodefaults", "-qtest", "stdio", "-accel", "qtest",
-            "-display", "none", "-S", NULL
-        };
-
-        assert_qemu_rejects(args, cases[i].message);
+        argvs[i][0] = qtest_qemu_binary(NULL);
+        argvs[i][1] = "-M";
+        argvs[i][2] = machines[i];
+        argvs[i][3] = "-m";
+        argvs[i][4] = "48M";
+        argvs[i][5] = "-smp";
+        argvs[i][6] = "2";
+        argvs[i][7] = "-cpu";
+        argvs[i][8] = "R14000";
+        argvs[i][9] = "-bios";
+        argvs[i][10] = "/dev/null";
+        argvs[i][11] = "-nodefaults";
+        argvs[i][12] = "-qtest";
+        argvs[i][13] = "stdio";
+        argvs[i][14] = "-accel";
+        argvs[i][15] = "qtest";
+        argvs[i][16] = "-display";
+        argvs[i][17] = "none";
+        argvs[i][18] = "-S";
+        argvs[i][19] = NULL;
+        specs[i].args = argvs[i];
+        specs[i].message = cases[i].message;
+        specs[i].label = cases[i].variant;
+    }
+    assert_qemu_rejects_batch(specs, G_N_ELEMENTS(cases));
+    for (size_t i = 0; i < G_N_ELEMENTS(cases); i++) {
+        g_free(machines[i]);
     }
 }
 
@@ -11221,13 +11610,22 @@ static QTestState *origin3200_start_with(char **prom, const char *extra)
     g_assert_cmpint(write(fd, image, ORIGIN3200_PROM_SIZE), ==,
                     ORIGIN3200_PROM_SIZE);
     g_assert_cmpint(close(fd), ==, 0);
-    return qtest_initf("-M origin3000 -cpu R12000 -smp 8 -m 8192 -bios %s "
+    return qtest_initf("-M origin3000 -cpu R12000 -smp 8 -m 1024 -bios %s "
                        "-nodefaults -display none %s", *prom, extra);
 }
 
 static QTestState *origin3200_start(char **prom)
 {
     return origin3200_start_with(prom, "");
+}
+
+static QTestState *origin3000_ro_pool_get(const char *topology, const char *cpu,
+                                          unsigned int smp, unsigned int mib)
+{
+    return ro_pool_getf(
+        "-M origin3000,topology=%s -cpu %s -smp %u "
+        SGI_UNRESERVED_RAM("%uM") " -bios %s -nodefaults -display none",
+        topology, cpu, smp, mib, shared_blank_file(ORIGIN3200_PROM_SIZE));
 }
 
 /*
@@ -11240,33 +11638,29 @@ static void test_origin3200_cpu_populations(void)
         unsigned int total;
         unsigned int counts[2];
     } cases[] = { { 4, { 2, 2 } }, { 6, { 4, 2 } }, { 8, { 4, 4 } } };
-    g_autofree char *prom = zero_prom_file("sn-builder-origin3200-prom-XXXXXX");
+    const char *prom = shared_blank_file(ORIGIN3200_PROM_SIZE);
     const char *rejected[] = {
         qtest_qemu_binary(NULL), "-M", "origin3000,topology=origin3200",
-        "-cpu", "R12000", "-smp", "5", "-m", "8192", "-bios", prom,
+        "-cpu", "R12000", "-smp", "5", "-m", "1024", "-bios", prom,
         "-display", "none", NULL
     };
 
     for (size_t i = 0; i < G_N_ELEMENTS(cases); i++) {
         unsigned int counts[2];
-        QTestState *qts = qtest_initf(
-            "-M origin3000,topology=origin3200 -cpu R12000 -smp %u -m 8192 "
-            "-bios %s -nodefaults -display none -S", cases[i].total, prom);
+        QTestState *qts = origin3000_ro_pool_get("origin3200", "R12000",
+                                                 cases[i].total, 1024);
 
         count_cpus_per_node(qts, counts, 2);
         g_assert_cmpuint(counts[0], ==, cases[i].counts[0]);
         g_assert_cmpuint(counts[1], ==, cases[i].counts[1]);
-        qtest_quit(qts);
     }
     assert_qemu_rejects(rejected, "accepts 4, 6 or 8 CPUs, not 5");
-    g_unlink(prom);
 }
 
 /* Each brick's L1 runs its brick's profile and reaches its neighbours. */
 static void test_origin3200_brick_l1s(void)
 {
-    g_autofree char *prom = NULL;
-    QTestState *qts = origin3200_start(&prom);
+    QTestState *qts = origin3000_ro_pool_get("origin3200", "R12000", 8, 1024);
     static const struct {
         const char *path;
         const char *profile;
@@ -11303,8 +11697,6 @@ static void test_origin3200_brick_l1s(void)
         g_assert_cmpstr(c0_io, ==, "/machine/module2/l1");
         g_assert_cmpstr(c1_io, ==, "");
     }
-    qtest_quit(qts);
-    g_unlink(prom);
 }
 
 /*
@@ -11652,24 +12044,14 @@ static void test_origin3200_ibrick_starts_off_when_its_l1_does(void)
  */
 static void test_origin3200_l1_revision_override(void)
 {
-    g_autofree char *prom = NULL;
-    g_autofree uint8_t *image = g_malloc0(ORIGIN3200_PROM_SIZE);
-    g_autoptr(GError) error = NULL;
-    int fd = g_file_open_tmp("sn-builder-origin3200-prom-XXXXXX", &prom,
-                             &error);
-    QTestState *qts;
+    QTestState *qts = ro_pool_getf(
+        "-M origin3000,l1-revision=1.48.1 -cpu R12000 -smp 8 -m 1024 "
+        "-bios %s -nodefaults -display none",
+        shared_blank_file(ORIGIN3200_PROM_SIZE));
 
-    g_assert_no_error(error);
-    g_assert_cmpint(write(fd, image, ORIGIN3200_PROM_SIZE), ==,
-                    ORIGIN3200_PROM_SIZE);
-    g_assert_cmpint(close(fd), ==, 0);
-    qts = qtest_initf("-M origin3000,l1-revision=1.48.1 -cpu R12000 -smp 8 "
-                      "-m 8192 -bios %s -nodefaults -display none", prom);
     assert_l1_revision(qts, "/machine/node0/l1", 1, 48, 1);
     assert_l1_revision(qts, "/machine/node1/l1", 1, 48, 1);
     assert_l1_revision(qts, "/machine/module2/l1", 1, 48, 1);
-    qtest_quit(qts);
-    g_unlink(prom);
 }
 
 /*
@@ -11679,22 +12061,9 @@ static void test_origin3200_l1_revision_override(void)
  */
 static void test_origin3400_routed_bricks(void)
 {
-    g_autofree char *prom = NULL;
-    g_autofree uint8_t *image = g_malloc0(ORIGIN3200_PROM_SIZE);
-    g_autoptr(GError) error = NULL;
-    int fd = g_file_open_tmp("sn-builder-origin3400-prom-XXXXXX", &prom,
-                             &error);
-    QTestState *qts;
+    QTestState *qts = origin3000_ro_pool_get("origin3400", "R12000", 16, 2048);
     static const unsigned int bays[] = { 4, 7, 10, 13 };
 
-    g_assert_no_error(error);
-    g_assert_cmpint(write(fd, image, ORIGIN3200_PROM_SIZE), ==,
-                    ORIGIN3200_PROM_SIZE);
-    g_assert_cmpint(close(fd), ==, 0);
-    qts = qtest_initf("-M origin3000,topology=origin3400 -cpu R12000 "
-                      "-smp 16 " SGI_UNRESERVED_RAM("16384M") " -bios %s "
-                      "-nodefaults -display none",
-                      prom);
     for (size_t i = 0; i < ARRAY_SIZE(bays); i++) {
         g_autofree char *path = g_strdup_printf("/machine/node%zu/l1", i);
         g_autofree char *profile = qom_get_str(qts, path, "brick-type");
@@ -11709,8 +12078,6 @@ static void test_origin3400_routed_bricks(void)
 
         g_assert_cmpstr(io_profile, ==, "ibrick");
     }
-    qtest_quit(qts);
-    g_unlink(prom);
 }
 
 /*
@@ -11721,24 +12088,11 @@ static void test_origin3400_routed_bricks(void)
  */
 static void test_origin3400_two_routers_cables(void)
 {
-    g_autofree char *prom = NULL;
-    g_autofree uint8_t *image = g_malloc0(ORIGIN3200_PROM_SIZE);
-    g_autoptr(GError) error = NULL;
-    int fd = g_file_open_tmp("sn-builder-two-routers-prom-XXXXXX", &prom,
-                             &error);
     static const char *const routers[] = {
         "/machine/module4/router", "/machine/module5/router",
     };
-    QTestState *qts;
-
-    g_assert_no_error(error);
-    g_assert_cmpint(write(fd, image, ORIGIN3200_PROM_SIZE), ==,
-                    ORIGIN3200_PROM_SIZE);
-    g_assert_cmpint(close(fd), ==, 0);
-    qts = qtest_initf("-M origin3000,topology=origin3400-two-routers "
-                      "-cpu R12000 -smp 16 " SGI_UNRESERVED_RAM("16384M")
-                      " -bios %s -nodefaults "
-                      "-display none", prom);
+    QTestState *qts = origin3000_ro_pool_get("origin3400-two-routers", "R12000",
+                                             16, 2048);
     for (unsigned int port = 1; port <= 8; port++) {
         g_autofree char *name = g_strdup_printf("port%u-cable", port);
         g_autofree char *first = qom_get_str(qts, routers[0], name);
@@ -11759,8 +12113,6 @@ static void test_origin3400_two_routers_cables(void)
             g_assert_cmpstr(second, ==, "");
         }
     }
-    qtest_quit(qts);
-    g_unlink(prom);
 }
 
 /*
@@ -11771,15 +12123,12 @@ static void test_origin3400_two_routers_cables(void)
  */
 static void test_origin3400_six_port_routers(void)
 {
-    g_autofree char *prom = zero_prom_file("sn-builder-six-port-prom-XXXXXX");
     static const char *const routers[] = {
         "/machine/module4/router", "/machine/module5/router",
     };
-    QTestState *qts;
+    QTestState *qts = origin3000_ro_pool_get("origin3400-two-routers", "R12000",
+                                             16, 2048);
 
-    qts = qtest_initf("-M origin3000,topology=origin3400-two-routers "
-                      "-cpu R12000 -smp 16 " SGI_UNRESERVED_RAM("16384M")
-                      " -bios %s -nodefaults -display none", prom);
     for (unsigned int r = 0; r < G_N_ELEMENTS(routers); r++) {
         g_assert_cmphex(qom_get_uint(qts, routers[r], "disabled-ports"), ==,
                         0xc0);
@@ -11797,14 +12146,9 @@ static void test_origin3400_six_port_routers(void)
                 qdict_get_qdict(reply, "error"), "desc"), want));
         }
     }
-    qtest_quit(qts);
-    qts = qtest_initf("-M origin3000,topology=origin3400 -cpu R12000 "
-                      "-smp 16 " SGI_UNRESERVED_RAM("16384M")
-                      " -bios %s -nodefaults -display none", prom);
+    qts = origin3000_ro_pool_get("origin3400", "R12000", 16, 2048);
     g_assert_cmphex(qom_get_uint(qts, "/machine/module4/router",
                                  "disabled-ports"), ==, 0);
-    qtest_quit(qts);
-    g_unlink(prom);
 }
 
 /*
@@ -11816,21 +12160,10 @@ static void test_origin3400_six_port_routers(void)
  */
 static void test_origin3400_two_partitions(void)
 {
-    g_autofree char *prom = NULL;
-    g_autofree uint8_t *image = g_malloc0(ORIGIN3200_PROM_SIZE);
-    g_autoptr(GError) error = NULL;
-    int fd = g_file_open_tmp("sn-builder-two-partitions-prom-XXXXXX", &prom,
-                             &error);
-    QTestState *qts;
+    QTestState *qts = origin3000_ro_pool_get("origin3400-two-partitions",
+                                             "R12000", 8, 1024);
     g_autofree char *io0 = NULL, *io1 = NULL;
 
-    g_assert_no_error(error);
-    g_assert_cmpint(write(fd, image, ORIGIN3200_PROM_SIZE), ==,
-                    ORIGIN3200_PROM_SIZE);
-    g_assert_cmpint(close(fd), ==, 0);
-    qts = qtest_initf("-M origin3000,topology=origin3400-two-partitions "
-                      "-cpu R12000 -smp 8 -m 8192 -bios %s -nodefaults "
-                      "-display none", prom);
     g_assert_cmpuint(qom_get_uint(qts, "/machine/node0/l1", "partition"), ==,
                      1);
     g_assert_cmpuint(qom_get_uint(qts, "/machine/node1/l1", "partition"), ==,
@@ -11841,8 +12174,6 @@ static void test_origin3400_two_partitions(void)
     g_assert_cmpstr(qom_get_str(qts, io0, "brick-type"), ==, "ibrick");
     g_assert_cmpstr(qom_get_str(qts, io1, "brick-type"), ==, "ibrick");
     g_assert_cmpuint(qom_get_uint(qts, io0, "partition"), ==, 0);
-    qtest_quit(qts);
-    g_unlink(prom);
 }
 
 /*
@@ -11864,7 +12195,7 @@ static void test_origin3400_l2_link_wiring(void)
                           "-M origin3000,topology=origin3400-two-partitions,"
                           "controller-l2-chardev.0=%u=l2a,"
                           "controller-l2-partition-flag.0=%u=%u "
-                          "-cpu R12000 -smp 8 -m 8192 -bios %s -nodefaults "
+                          "-cpu R12000 -smp 8 -m 1024 -bios %s -nodefaults "
                           "-display none", stub->path, owner, owner,
                           owner + 1, prom);
         l2_stub_accept(stub);
@@ -11907,16 +12238,38 @@ static void test_origin3400_l2_link_refusals(void)
           "duplicate controller input" },
     };
 
+    char *machines[G_N_ELEMENTS(cases)];
+    const char *argvs[G_N_ELEMENTS(cases)][17];
+    RejectSpec specs[G_N_ELEMENTS(cases)];
+
     for (unsigned i = 0; i < G_N_ELEMENTS(cases); i++) {
-        g_autofree char *machine = g_strdup_printf(
+        machines[i] = g_strdup_printf(
             "origin3000,topology=origin3400-two-partitions,%s",
             cases[i].input);
-        const char *args[] = { qtest_qemu_binary(NULL), "-M", machine,
-            "-cpu", "R12000", "-smp", "8", "-m", "8192", "-nodefaults",
-            "-display", "none", "-chardev", "null,id=l2a", "-chardev",
-            "null,id=l2b", NULL };
-
-        assert_qemu_rejects(args, cases[i].message);
+        argvs[i][0] = qtest_qemu_binary(NULL);
+        argvs[i][1] = "-M";
+        argvs[i][2] = machines[i];
+        argvs[i][3] = "-cpu";
+        argvs[i][4] = "R12000";
+        argvs[i][5] = "-smp";
+        argvs[i][6] = "8";
+        argvs[i][7] = "-m";
+        argvs[i][8] = "1024";
+        argvs[i][9] = "-nodefaults";
+        argvs[i][10] = "-display";
+        argvs[i][11] = "none";
+        argvs[i][12] = "-chardev";
+        argvs[i][13] = "null,id=l2a";
+        argvs[i][14] = "-chardev";
+        argvs[i][15] = "null,id=l2b";
+        argvs[i][16] = NULL;
+        specs[i].args = argvs[i];
+        specs[i].message = cases[i].message;
+        specs[i].label = cases[i].input;
+    }
+    assert_qemu_rejects_batch(specs, G_N_ELEMENTS(cases));
+    for (unsigned i = 0; i < G_N_ELEMENTS(cases); i++) {
+        g_free(machines[i]);
     }
 }
 
@@ -11974,7 +12327,7 @@ static void test_origin3400_pbay_link_wiring(void)
                       "-global sgi-l1.pbay-poll-ms=50 "
                       "-M origin3000,topology=origin3400-two-partitions,"
                       "controller-pbay-chardev.0=0=pbay "
-                      "-cpu R12000 -smp 8 -m 8192 -bios %s -nodefaults "
+                      "-cpu R12000 -smp 8 -m 1024 -bios %s -nodefaults "
                       "-display none", link[0], link[1], console[0], prom);
     close(link[0]);
     close(link[1]);
@@ -12026,27 +12379,55 @@ static void test_origin3400_pbay_link_refusals(void)
           "controller inputs reuse" },
     };
 
+    char *machines[G_N_ELEMENTS(cases)];
+    const char *argvs[G_N_ELEMENTS(cases) + 1][17];
+    RejectSpec specs[G_N_ELEMENTS(cases) + 1];
+
     for (unsigned i = 0; i < G_N_ELEMENTS(cases); i++) {
-        g_autofree char *machine = g_strdup_printf(
+        machines[i] = g_strdup_printf(
             "origin3000,topology=origin3400-two-partitions,%s",
             cases[i].input);
-        const char *args[] = { qtest_qemu_binary(NULL), "-M", machine,
-            "-cpu", "R12000", "-smp", "8", "-m", "8192", "-nodefaults",
-            "-display", "none", "-chardev", "null,id=pb", "-chardev",
-            "null,id=pc", NULL };
-
-        assert_qemu_rejects(args, cases[i].message);
+        argvs[i][0] = qtest_qemu_binary(NULL);
+        argvs[i][1] = "-M";
+        argvs[i][2] = machines[i];
+        argvs[i][3] = "-cpu";
+        argvs[i][4] = "R12000";
+        argvs[i][5] = "-smp";
+        argvs[i][6] = "8";
+        argvs[i][7] = "-m";
+        argvs[i][8] = "1024";
+        argvs[i][9] = "-nodefaults";
+        argvs[i][10] = "-display";
+        argvs[i][11] = "none";
+        argvs[i][12] = "-chardev";
+        argvs[i][13] = "null,id=pb";
+        argvs[i][14] = "-chardev";
+        argvs[i][15] = "null,id=pc";
+        argvs[i][16] = NULL;
+        specs[i].args = argvs[i];
+        specs[i].message = cases[i].message;
+        specs[i].label = cases[i].input;
     }
-
     /* The expansion controller's own chardev input is a reuse too. */
-    {
-        const char *args[] = { qtest_qemu_binary(NULL), "-M",
-            "sn-builder-expansion-test,activate=true,"
-            "controller-chardev.0=1=pb,controller-pbay-chardev.0=1=pb",
-            "-cpu", "R14000", "-nodefaults", "-display", "none",
-            "-chardev", "null,id=pb", NULL };
-
-        assert_qemu_rejects(args, "controller inputs reuse");
+    argvs[G_N_ELEMENTS(cases)][0] = qtest_qemu_binary(NULL);
+    argvs[G_N_ELEMENTS(cases)][1] = "-M";
+    argvs[G_N_ELEMENTS(cases)][2] =
+        "sn-builder-expansion-test,activate=true,"
+        "controller-chardev.0=1=pb,controller-pbay-chardev.0=1=pb";
+    argvs[G_N_ELEMENTS(cases)][3] = "-cpu";
+    argvs[G_N_ELEMENTS(cases)][4] = "R14000";
+    argvs[G_N_ELEMENTS(cases)][5] = "-nodefaults";
+    argvs[G_N_ELEMENTS(cases)][6] = "-display";
+    argvs[G_N_ELEMENTS(cases)][7] = "none";
+    argvs[G_N_ELEMENTS(cases)][8] = "-chardev";
+    argvs[G_N_ELEMENTS(cases)][9] = "null,id=pb";
+    argvs[G_N_ELEMENTS(cases)][10] = NULL;
+    specs[G_N_ELEMENTS(cases)].args = argvs[G_N_ELEMENTS(cases)];
+    specs[G_N_ELEMENTS(cases)].message = "controller inputs reuse";
+    specs[G_N_ELEMENTS(cases)].label = "expansion-pbay-reuse";
+    assert_qemu_rejects_batch(specs, G_N_ELEMENTS(cases) + 1);
+    for (unsigned i = 0; i < G_N_ELEMENTS(cases); i++) {
+        g_free(machines[i]);
     }
 }
 
@@ -12067,7 +12448,7 @@ static void test_origin3400_l2_link_migration_blocker(void)
     qts = qtest_initf("-chardev socket,id=l2a,path=%s,server=on,wait=off "
                       "-M origin3000,topology=origin3400-two-partitions,"
                       "controller-l2-chardev.0=0=l2a "
-                      "-cpu R12000 -smp 8 -m 8192 -bios %s -nodefaults "
+                      "-cpu R12000 -smp 8 -m 1024 -bios %s -nodefaults "
                       "-display none", socket, prom);
     reply = qtest_qmp(qts,
         "{'execute':'migrate','arguments':{'uri':'unix:/nonexistent'}}");
@@ -12077,7 +12458,7 @@ static void test_origin3400_l2_link_migration_blocker(void)
     qtest_quit(qts);
 
     qts = qtest_initf("-M origin3000,topology=origin3400-two-partitions "
-                      "-cpu R12000 -smp 8 -m 8192 -bios %s -nodefaults "
+                      "-cpu R12000 -smp 8 -m 1024 -bios %s -nodefaults "
                       "-display none", prom);
     reply = qtest_qmp(qts,
         "{'execute':'migrate','arguments':{'uri':'unix:/nonexistent'}}");
@@ -12101,23 +12482,11 @@ static void test_origin3400_l2_link_migration_blocker(void)
  */
 static void origin3800_cables(const char *topology, bool four_cables)
 {
-    g_autofree char *prom = NULL;
-    g_autofree uint8_t *image = g_malloc0(ORIGIN3200_PROM_SIZE);
-    g_autoptr(GError) error = NULL;
-    int fd = g_file_open_tmp("sn-builder-origin3800-prom-XXXXXX", &prom,
-                             &error);
     static const char *const routers[] = {
         "/machine/module8/router", "/machine/module9/router",
     };
-    QTestState *qts;
+    QTestState *qts = origin3000_ro_pool_get(topology, "R12000", 32, 4096);
 
-    g_assert_no_error(error);
-    g_assert_cmpint(write(fd, image, ORIGIN3200_PROM_SIZE), ==,
-                    ORIGIN3200_PROM_SIZE);
-    g_assert_cmpint(close(fd), ==, 0);
-    qts = qtest_initf("-M origin3000,topology=%s "
-                      "-cpu R12000 -smp 32 " SGI_UNRESERVED_RAM("32768M")
-                      " -bios %s -nodefaults -display none", topology, prom);
     for (unsigned int port = 1; port <= 8; port++) {
         g_autofree char *name = g_strdup_printf("port%u-cable", port);
         g_autofree char *first = qom_get_str(qts, routers[0], name);
@@ -12139,8 +12508,6 @@ static void origin3800_cables(const char *topology, bool four_cables)
             g_assert_cmpstr(second, ==, "");
         }
     }
-    qtest_quit(qts);
-    g_unlink(prom);
 }
 
 static void test_origin3800_cables(void)
@@ -12175,7 +12542,7 @@ static void test_origin3800_64p_racks(void)
     unsigned int nodes = 0, modules = 0;
 
     qts = qtest_initf("-M origin3000,topology=origin3800-64p "
-                      "-cpu R12000 -smp 64 " SGI_UNRESERVED_RAM("16384M")
+                      "-cpu R12000 -smp 64 " SGI_UNRESERVED_RAM("8192M")
                       " -bios %s -nodefaults -display none", prom);
 
     /* C-bricks 0 to 7 are rack 1 and 8 to 15 rack 2, at the same bays. */
@@ -12840,7 +13207,7 @@ static void origin3900_cx(unsigned int n)
 
     g_autofree char *topology = g_strdup_printf("origin3900-%ucx", n);
     g_autofree char *ram = g_strdup_printf(SGI_UNRESERVED_RAM("%uM"),
-                                           2048 * 4 * n);
+                                           1024 * 4 * n);
     g_autofree char *prom = zero_prom_file("sn-builder-o3900-cx-XXXXXX");
     g_autofree unsigned int *per_node = g_new0(unsigned int, 4 * n);
     unsigned int ids[24], nr, count, routers, total = 0;
@@ -12972,24 +13339,11 @@ static void test_origin3900_cx(gconstpointer data)
  */
 static void test_onyx3400_ir_io_brick_l1s(void)
 {
-    g_autofree char *prom = NULL;
-    g_autofree uint8_t *image = g_malloc0(ORIGIN3200_PROM_SIZE);
-    g_autoptr(GError) error = NULL;
-    int fd = g_file_open_tmp("sn-builder-onyx3400-ir-prom-XXXXXX", &prom,
-                             &error);
-    QTestState *qts;
+    QTestState *qts = origin3000_ro_pool_get("onyx3400-ir", "R12000", 16, 2048);
     static const unsigned int gfx_bays[] = { 25, 25, 28, 28 };
     g_autofree char *c0_io = NULL, *c1_io = NULL, *c2_io = NULL,
                     *c3_io = NULL;
 
-    g_assert_no_error(error);
-    g_assert_cmpint(write(fd, image, ORIGIN3200_PROM_SIZE), ==,
-                    ORIGIN3200_PROM_SIZE);
-    g_assert_cmpint(close(fd), ==, 0);
-    qts = qtest_initf("-M origin3000,topology=onyx3400-ir -cpu R12000 "
-                      "-smp 16 " SGI_UNRESERVED_RAM("16384M") " -bios %s "
-                      "-nodefaults -display none",
-                      prom);
     for (size_t i = 0; i < ARRAY_SIZE(gfx_bays); i++) {
         g_autofree char *path = g_strdup_printf("/machine/node%zu/l1", i);
 
@@ -13012,8 +13366,6 @@ static void test_onyx3400_ir_io_brick_l1s(void)
     g_assert_cmpstr(c1_io, !=, c0_io);
     g_assert_cmpstr(c2_io, ==, c1_io);
     g_assert_cmpstr(c3_io, ==, c1_io);
-    qtest_quit(qts);
-    g_unlink(prom);
 }
 
 /*
@@ -13024,20 +13376,9 @@ static void test_onyx3400_ir_io_brick_l1s(void)
  */
 static void test_onyx3000_vbrick_l1_and_heads(void)
 {
-    g_autofree char *prom = NULL;
-    g_autofree uint8_t *image = g_malloc0(ORIGIN3200_PROM_SIZE);
-    g_autoptr(GError) error = NULL;
-    int fd = g_file_open_tmp("sn-builder-onyx3000-prom-XXXXXX", &prom,
-                             &error);
-    QTestState *qts;
+    QTestState *qts = origin3000_ro_pool_get("onyx3000", "R12000", 8, 1024);
     uint32_t value = 0;
 
-    g_assert_no_error(error);
-    g_assert_cmpint(write(fd, image, ORIGIN3200_PROM_SIZE), ==,
-                    ORIGIN3200_PROM_SIZE);
-    g_assert_cmpint(close(fd), ==, 0);
-    qts = qtest_initf("-M origin3000,topology=onyx3000 -cpu R12000 -smp 8 "
-                      "-m 8192 -bios %s -nodefaults -display none", prom);
     {
         g_autofree char *c0_io = qom_get_str(qts, "/machine/node0/l1",
                                              "io-peer");
@@ -13069,8 +13410,6 @@ static void test_onyx3000_vbrick_l1_and_heads(void)
                                            &value));
         g_assert_cmphex(value, !=, UINT32_MAX);
     }
-    qtest_quit(qts);
-    g_unlink(prom);
 }
 
 /*
@@ -13081,20 +13420,9 @@ static void test_onyx3000_vbrick_l1_and_heads(void)
  */
 static void test_origin3900_cx_brick(void)
 {
-    g_autofree char *prom = NULL;
-    g_autofree uint8_t *image = g_malloc0(ORIGIN3200_PROM_SIZE);
-    g_autoptr(GError) error = NULL;
-    int fd = g_file_open_tmp("sn-builder-origin3900-prom-XXXXXX", &prom,
-                             &error);
-    QTestState *qts;
+    QTestState *qts = origin3000_ro_pool_get("origin3900-ip53", "R16000", 16,
+                                             4096);
 
-    g_assert_no_error(error);
-    g_assert_cmpint(write(fd, image, ORIGIN3200_PROM_SIZE), ==,
-                    ORIGIN3200_PROM_SIZE);
-    g_assert_cmpint(close(fd), ==, 0);
-    qts = qtest_initf("-M origin3000,topology=origin3900-ip53 -cpu R16000 "
-                      "-smp 16 -m 8192 -bios %s -nodefaults -display none",
-                      prom);
     {
         g_autofree char *profile = qom_get_str(qts, "/machine/module0/l1",
                                                "brick-type");
@@ -13133,14 +13461,13 @@ static void test_origin3900_cx_brick(void)
         }
         g_assert_cmpuint(cpu_count, ==, 16);
     }
-    qtest_quit(qts);
     /* The machine's l1-revision replaces it, as on the other bricks. */
-    qts = qtest_initf("-M origin3000,topology=origin3900-ip53,l1-revision=1.9.3 "
-                      "-cpu R16000 -smp 16 -m 8192 -bios %s -nodefaults "
-                      "-display none", prom);
+    qts = ro_pool_getf(
+        "-M origin3000,topology=origin3900-ip53,l1-revision=1.9.3 "
+        "-cpu R16000 -smp 16 " SGI_UNRESERVED_RAM("4096M")
+        " -bios %s -nodefaults -display none",
+        shared_blank_file(ORIGIN3200_PROM_SIZE));
     assert_l1_revision(qts, "/machine/module0/l1", 1, 9, 3);
-    qtest_quit(qts);
-    g_unlink(prom);
 }
 
 /*
@@ -13161,7 +13488,7 @@ static QTestState *origin3900_memory_node_start(char **prom)
     g_assert_cmpint(close(fd), ==, 0);
     return qtest_initf(
         "-M origin3000,topology=origin3900-memory-node -cpu R16000 "
-        "-smp 12 -m 8192 -bios %s -nodefaults -display none -S", *prom);
+        "-smp 12 -m 4096 -bios %s -nodefaults -display none -S", *prom);
 }
 
 static void test_origin3900_memory_node(void)
@@ -13252,7 +13579,7 @@ static void test_origin3200_two_ibricks(void)
                     ORIGIN3200_PROM_SIZE);
     g_assert_cmpint(close(fd), ==, 0);
     qts = qtest_initf("-M origin3000,topology=origin3200-two-ibricks "
-                      "-cpu R12000 -smp 8 -m 8192 -bios %s -nodefaults "
+                      "-cpu R12000 -smp 8 -m 1024 -bios %s -nodefaults "
                       "-display none -S", prom);
     for (unsigned int node = 0; node < 2; node++) {
         g_autofree char *l1 = g_strdup_printf("/machine/node%u/l1", node);
@@ -13295,7 +13622,7 @@ static void test_origin3200_two_ibricks(void)
      * unchanged.
      */
     qts = qtest_initf("-M origin3000,topology=origin3200 -cpu R12000 "
-                      "-smp 8 -m 8192 -bios %s -nodefaults -display none -S",
+                      "-smp 8 -m 1024 -bios %s -nodefaults -display none -S",
                       prom);
     g_assert_cmpuint(qom_get_uint(qts, "/machine/module2/l1",
                                   "identity-index"), ==, 0);
@@ -13353,7 +13680,7 @@ static void test_origin3200_xbrick(void)
     uint32_t identity = 0;
 
     qts = qtest_initf("-M origin3000,topology=origin3200-xbrick "
-                      "-cpu R12000 -smp 8 -m 8192 -bios %s -nodefaults "
+                      "-cpu R12000 -smp 8 -m 1024 -bios %s -nodefaults "
                       "-display none -S", prom);
     for (unsigned int node = 0; node < 2; node++) {
         g_autofree char *l1 = g_strdup_printf("/machine/node%u/l1", node);
@@ -13430,7 +13757,7 @@ static void test_origin3200_pxbrick(void)
     QTestState *qts;
 
     qts = qtest_initf("-M origin3000,topology=origin3200-with-pxbrick "
-                      "-cpu R12000 -smp 8 -m 8192 -bios %s -nodefaults "
+                      "-cpu R12000 -smp 8 -m 1024 -bios %s -nodefaults "
                       "-display none -S", prom);
     g_assert_cmpstr(qom_get_str(qts, "/machine/module2/l1", "brick-type"), ==,
                     "pxbrick");
@@ -13536,7 +13863,7 @@ static void test_origin3200_ixbrick(void)
     QTestState *qts;
 
     qts = qtest_initf("-M origin3000,topology=origin3200-with-ixbrick "
-                      "-cpu R12000 -smp 8 -m 8192 -bios %s -nodefaults "
+                      "-cpu R12000 -smp 8 -m 1024 -bios %s -nodefaults "
                       "-rtc clock=vm -display none -S", prom);
     g_assert_cmpstr(qom_get_str(qts, "/machine/module2/l1", "brick-type"), ==,
                     "ixbrick");
@@ -13589,7 +13916,7 @@ static void test_origin3900_ixbrick(void)
     QTestState *qts;
 
     qts = qtest_initf("-M origin3000,topology=origin3900-with-ixbrick "
-                      "-cpu R16000 -smp 16 -m 8192 -bios %s -nodefaults "
+                      "-cpu R16000 -smp 16 -m 4096 -bios %s -nodefaults "
                       "-rtc clock=vm -display none -S", prom);
     g_assert_cmpstr(qom_get_str(qts, "/machine/module1/l1", "brick-type"), ==,
                     "ixbrick");
@@ -13636,61 +13963,44 @@ static void test_origin3900_ixbrick(void)
 static void test_router_l1_board_records(void)
 {
     static const struct {
-        const char *machine;
+        const char *topology;
+        const char *cpu;
+        unsigned int smp;
+        unsigned int mib;
         const char *router_l1;
         const char *board;
     } cases[] = {
-        { "origin3000,topology=origin3400 -cpu R12000 -smp 16 "
-          SGI_UNRESERVED_RAM("16384M"),
+        { "origin3400", "R12000", 16, 2048,
           "/machine/module4/l1", "rbrick" },
-        { "origin3000,topology=origin3400-two-routers -cpu R12000 -smp 16 "
-          SGI_UNRESERVED_RAM("16384M"), "/machine/module4/l1", "rbrick" },
-        { "origin3000,topology=origin3400-two-routers -cpu R12000 -smp 16 "
-          SGI_UNRESERVED_RAM("16384M"), "/machine/module5/l1", "rbrick" },
-        { "origin3000,topology=origin3800 -cpu R12000 -smp 32 "
-          SGI_UNRESERVED_RAM("32768M"),
+        { "origin3400-two-routers", "R12000", 16, 2048,
+          "/machine/module4/l1", "rbrick" },
+        { "origin3400-two-routers", "R12000", 16, 2048,
+          "/machine/module5/l1", "rbrick" },
+        { "origin3800", "R12000", 32, 4096,
           "/machine/module8/l1", "rbrick" },
-        { "origin3000,topology=origin3800 -cpu R12000 -smp 32 "
-          SGI_UNRESERVED_RAM("32768M"),
+        { "origin3800", "R12000", 32, 4096,
           "/machine/module9/l1", "rbrick" },
-        { "origin3000,topology=origin3900-ip53 -cpu R16000 -smp 16 -m 8192",
+        { "origin3900-ip53", "R16000", 16, 4096,
           "/machine/module0/router-l1", "cxbrick" },
-        { "origin3000,topology=origin3900-ip59 -cpu R16000 -smp 16 -m 8192",
+        { "origin3900-ip59", "R16000", 16, 4096,
           "/machine/module0/router-l1", "cxbrick" },
     };
-    g_autofree char *prom = NULL;
-    g_autofree uint8_t *image = g_malloc0(ORIGIN3200_PROM_SIZE);
-    g_autoptr(GError) error = NULL;
-    int fd = g_file_open_tmp("sn-builder-router-board-prom-XXXXXX", &prom,
-                             &error);
     g_autofree char *expansion_prom_path = expansion_prom();
     g_autofree char *storage = expansion_storage_image(16 * 1024 * 1024);
     QTestState *qts;
 
-    g_assert_no_error(error);
-    g_assert_cmpint(write(fd, image, ORIGIN3200_PROM_SIZE), ==,
-                    ORIGIN3200_PROM_SIZE);
-    g_assert_cmpint(close(fd), ==, 0);
     for (size_t i = 0; i < G_N_ELEMENTS(cases); i++) {
         g_autofree char *profile = NULL, *board = NULL;
 
-        qts = qtest_initf("-M %s -bios %s -nodefaults -display none -S",
-                          cases[i].machine, prom);
+        qts = origin3000_ro_pool_get(cases[i].topology, cases[i].cpu,
+                                     cases[i].smp, cases[i].mib);
         profile = qom_get_str(qts, cases[i].router_l1, "brick-type");
         board = qom_get_str(qts, cases[i].router_l1, "router-board");
         g_assert_cmpstr(profile, ==, "router");
         g_assert_cmpstr(board, ==, cases[i].board);
         assert_serial_fits_router_scratch(qts, cases[i].router_l1);
-        /*
-         * Log the machine's resident set (0 where /proc says nothing). The
-         * Bedrock memory tables once made it 9.5 GiB for the 32 GiB Origin
-         * 3800, which the 16 GiB CI builders cannot back with four tests
-         * running. No bound is asserted: the figure varies with the host,
-         * and a test that fails on one builder blocks every change.
-         */
-        g_test_message("%s: %" PRIu64 " MiB resident", cases[i].machine,
+        g_test_message("%s: %" PRIu64 " MiB resident", cases[i].topology,
                        process_rss_kib(qts) / 1024);
-        qtest_quit(qts);
     }
     qts = qtest_initf(
         "-M " ROUTED_TOPOLOGY "," STORAGE_BINDING " "
@@ -13708,7 +14018,6 @@ static void test_router_l1_board_records(void)
         assert_serial_fits_router_scratch(qts, "/machine/module3/l1");
     }
     qtest_quit(qts);
-    g_unlink(prom);
     g_unlink(expansion_prom_path);
     g_unlink(storage);
 }
@@ -13731,20 +14040,10 @@ static void test_origin3900_ip59_cx_brick(void)
         { "origin3900-ip53", "", 0x009cad85, 700000000 },
         { "origin3900-ip59", "IP59_4CPU", 0x00edb385, 1000000000 },
     };
-    g_autofree char *prom = NULL;
-    g_autofree uint8_t *image = g_malloc0(ORIGIN3200_PROM_SIZE);
-    g_autoptr(GError) error = NULL;
-    int fd = g_file_open_tmp("sn-builder-origin3900-ip59-prom-XXXXXX", &prom,
-                             &error);
 
-    g_assert_no_error(error);
-    g_assert_cmpint(write(fd, image, ORIGIN3200_PROM_SIZE), ==,
-                    ORIGIN3200_PROM_SIZE);
-    g_assert_cmpint(close(fd), ==, 0);
     for (size_t i = 0; i < G_N_ELEMENTS(bricks); i++) {
-        QTestState *qts = qtest_initf(
-            "-M origin3000,topology=%s -cpu R16000 -smp 16 -m 8192 "
-            "-bios %s -nodefaults -display none", bricks[i].topology, prom);
+        QTestState *qts = origin3000_ro_pool_get(bricks[i].topology, "R16000",
+                                                 16, 4096);
         g_autoptr(QDict) response = qtest_qmp(
             qts, "{'execute':'query-cpus-fast'}");
         QList *cpus = qdict_get_qlist(response, "return");
@@ -13776,9 +14075,7 @@ static void test_origin3900_ip59_cx_brick(void)
         g_assert_cmpuint(qom_get_uint(qts, "/machine/cpu-refclk",
                                       "qtest-clock-period"), ==,
                          CLOCK_PERIOD_FROM_HZ(bricks[i].clock_hz));
-        qtest_quit(qts);
     }
-    g_unlink(prom);
 }
 
 /*
@@ -13808,9 +14105,9 @@ static void test_cbrick_r16000_approximation(void)
         const char *memory;
         unsigned int cpus;
     } cases[] = {
-        { "origin3200,processor=r16000-800mhz-8mb", "8", "8192", 8 },
-        { "origin3400,processor=r16000-800mhz-8mb", "16", "16384", 16 },
-        { "onyx3000,processor=r16000-800mhz-8mb", "8", "8192", 8 },
+        { "origin3200,processor=r16000-800mhz-8mb", "8", "1024", 8 },
+        { "origin3400,processor=r16000-800mhz-8mb", "16", "2048", 16 },
+        { "onyx3000,processor=r16000-800mhz-8mb", "8", "1024", 8 },
     };
     g_autofree char *prom = NULL;
     g_autofree uint8_t *image = g_malloc0(ORIGIN3200_PROM_SIZE);
@@ -13866,7 +14163,7 @@ static void test_cbrick_r16000_refuses_the_r12000(void)
     const char *args[] = {
         qtest_qemu_binary(NULL), "-M",
         "origin3000,topology=origin3200,processor=r16000-800mhz-8mb",
-        "-cpu", "R12000", "-smp", "8", "-m", "8192", "-bios", NULL,
+        "-cpu", "R12000", "-smp", "8", "-m", "1024", "-bios", NULL,
         "-nodefaults", "-display", "none", NULL
     };
 
@@ -13899,9 +14196,9 @@ static void test_cbrick_r14000_600mhz(void)
         const char *memory;
         unsigned int cpus;
     } cases[] = {
-        { "origin3200,processor=r14000-600mhz-8mb", "8", "8192", 8 },
-        { "origin3400,processor=r14000-600mhz-8mb", "16", "16384", 16 },
-        { "onyx3000,processor=r14000-600mhz-8mb", "8", "8192", 8 },
+        { "origin3200,processor=r14000-600mhz-8mb", "8", "1024", 8 },
+        { "origin3400,processor=r14000-600mhz-8mb", "16", "2048", 16 },
+        { "onyx3000,processor=r14000-600mhz-8mb", "8", "1024", 8 },
     };
     g_autofree char *prom = NULL;
     g_autofree uint8_t *image = g_malloc0(ORIGIN3200_PROM_SIZE);
@@ -13969,9 +14266,9 @@ static void test_cbrick_r14000_500mhz(void)
         const char *memory;
         unsigned int cpus;
     } cases[] = {
-        { "origin3200,processor=r14000-500mhz-8mb", "8", "8192", 8 },
-        { "origin3400,processor=r14000-500mhz-8mb", "16", "16384", 16 },
-        { "onyx3000,processor=r14000-500mhz-8mb", "8", "8192", 8 },
+        { "origin3200,processor=r14000-500mhz-8mb", "8", "1024", 8 },
+        { "origin3400,processor=r14000-500mhz-8mb", "16", "2048", 16 },
+        { "onyx3000,processor=r14000-500mhz-8mb", "8", "1024", 8 },
     };
     g_autofree char *prom = NULL;
     g_autofree uint8_t *image = g_malloc0(ORIGIN3200_PROM_SIZE);
@@ -14042,27 +14339,36 @@ static void test_cbrick_r14000_refuses_other_parts(void)
           "R14000" },
     };
 
-    for (size_t i = 0; i < G_N_ELEMENTS(cases); i++) {
-        g_autoptr(GError) error = NULL;
-        g_autofree char *prom = NULL;
-        g_autofree uint8_t *image = g_malloc0(ORIGIN3200_PROM_SIZE);
-        g_autofree char *machine = g_strdup_printf(
-            "origin3000,topology=%s", cases[i].topology);
-        int fd = g_file_open_tmp("sn-builder-cbrick-r14000-refuse-XXXXXX",
-                                 &prom, &error);
-        const char *args[] = {
-            qtest_qemu_binary(NULL), "-M", machine, "-cpu", cases[i].cpu,
-            "-smp", "8", "-m", "8192", "-bios", NULL, "-nodefaults",
-            "-display", "none", NULL
-        };
+    const char *prom = shared_blank_file(ORIGIN3200_PROM_SIZE);
+    char *machines[G_N_ELEMENTS(cases)];
+    const char *argvs[G_N_ELEMENTS(cases)][15];
+    RejectSpec specs[G_N_ELEMENTS(cases)];
 
-        g_assert_no_error(error);
-        g_assert_cmpint(write(fd, image, ORIGIN3200_PROM_SIZE), ==,
-                        ORIGIN3200_PROM_SIZE);
-        g_assert_cmpint(close(fd), ==, 0);
-        args[10] = prom;
-        assert_qemu_rejects(args, cases[i].error);
-        g_unlink(prom);
+    for (size_t i = 0; i < G_N_ELEMENTS(cases); i++) {
+        machines[i] = g_strdup_printf(
+            "origin3000,topology=%s", cases[i].topology);
+        argvs[i][0] = qtest_qemu_binary(NULL);
+        argvs[i][1] = "-M";
+        argvs[i][2] = machines[i];
+        argvs[i][3] = "-cpu";
+        argvs[i][4] = cases[i].cpu;
+        argvs[i][5] = "-smp";
+        argvs[i][6] = "8";
+        argvs[i][7] = "-m";
+        argvs[i][8] = "1024";
+        argvs[i][9] = "-bios";
+        argvs[i][10] = prom;
+        argvs[i][11] = "-nodefaults";
+        argvs[i][12] = "-display";
+        argvs[i][13] = "none";
+        argvs[i][14] = NULL;
+        specs[i].args = argvs[i];
+        specs[i].message = cases[i].error;
+        specs[i].label = cases[i].topology;
+    }
+    assert_qemu_rejects_batch(specs, G_N_ELEMENTS(cases));
+    for (size_t i = 0; i < G_N_ELEMENTS(cases); i++) {
+        g_free(machines[i]);
     }
 }
 
@@ -14075,8 +14381,7 @@ static void test_origin3200_io7_ieee1394(void)
     static const uint32_t identity[] = {
         [4] = 0x000310a9, [5] = 0x580211c1, [6] = 0x8009104c,
     };
-    g_autofree char *prom = NULL;
-    QTestState *qts = origin3200_start(&prom);
+    QTestState *qts = origin3000_ro_pool_get("origin3200", "R12000", 8, 1024);
     g_autofree char *io7 = qom_child_type(qts, "/machine/module2", "io7");
     g_autofree char *link = qom_child_type(qts, "/machine/module2/io7",
                                            "ieee1394");
@@ -14093,8 +14398,6 @@ static void test_origin3200_io7_ieee1394(void)
     g_assert_cmphex(value, ==, identity[4]);
     g_assert_false(nasid_test_cpu_readl(qts, 4, CBRICK_CONFIG(15, 4),
                                         &value));
-    qtest_quit(qts);
-    g_unlink(prom);
 }
 
 /*
@@ -14112,34 +14415,21 @@ static void test_ibrick_products_fit_ieee1394(void)
         unsigned int smp;
         unsigned int mib;
     } products[] = {
-        { "origin3200", "R12000", 8, 8192 },
-        { "origin3400", "R12000", 16, 16384 },
-        { "origin3400-two-routers", "R12000", 16, 16384 },
-        { "origin3800", "R12000", 32, 32768 },
-        { "origin3800-high-bandwidth", "R12000", 32, 32768 },
-        { "onyx3000", "R12000", 8, 8192 },
-        { "onyx3400-ir", "R12000", 16, 16384 },
-        { "origin3900-ip53", "R16000", 16, 8192 },
-        { "origin3900-ip59", "R16000", 16, 8192 },
+        { "origin3200", "R12000", 8, 1024 },
+        { "origin3400", "R12000", 16, 2048 },
+        { "origin3400-two-routers", "R12000", 16, 2048 },
+        { "origin3800", "R12000", 32, 4096 },
+        { "origin3800-high-bandwidth", "R12000", 32, 4096 },
+        { "onyx3000", "R12000", 8, 1024 },
+        { "onyx3400-ir", "R12000", 16, 2048 },
+        { "origin3900-ip53", "R16000", 16, 4096 },
+        { "origin3900-ip59", "R16000", 16, 4096 },
     };
-    g_autofree char *prom = NULL;
-    g_autofree uint8_t *image = g_malloc0(ORIGIN3200_PROM_SIZE);
-    g_autoptr(GError) error = NULL;
-    int fd = g_file_open_tmp("sn-builder-ibrick-1394-prom-XXXXXX", &prom,
-                             &error);
 
-    g_assert_no_error(error);
-    g_assert_cmpint(write(fd, image, ORIGIN3200_PROM_SIZE), ==,
-                    ORIGIN3200_PROM_SIZE);
-    g_assert_cmpint(close(fd), ==, 0);
     for (size_t i = 0; i < G_N_ELEMENTS(products); i++) {
-        g_autofree char *ram = products[i].mib >= 16384 ?
-            g_strdup_printf(SGI_UNRESERVED_RAM("%uM"), products[i].mib) :
-            g_strdup_printf("-m %u", products[i].mib);
-        QTestState *qts = qtest_initf(
-            "-M origin3000,topology=%s -cpu %s -smp %u %s -bios %s "
-            "-nodefaults -display none", products[i].topology,
-            products[i].cpu, products[i].smp, ram, prom);
+        QTestState *qts = origin3000_ro_pool_get(
+            products[i].topology, products[i].cpu,
+            products[i].smp, products[i].mib);
         QDict *response = qtest_qmp(qts, "{ 'execute': 'qom-list',"
                                          " 'arguments': { 'path': "
                                          "'/machine' } }");
@@ -14180,9 +14470,7 @@ static void test_ibrick_products_fit_ieee1394(void)
         }
         g_assert_cmpuint(io7s, ==, 1);
         qobject_unref(response);
-        qtest_quit(qts);
     }
-    g_unlink(prom);
 }
 
 /*
@@ -14585,10 +14873,13 @@ static void enc_prom_setup(QTestState *qts)
                      ((uint64_t)ENC_NASID << 32));
 }
 
-static QTestState *enc_start(const char *fault, const char *prom,
-                             const char *extra)
+static QTestState *enc_start(const char *fault, const char *extra)
 {
-    QTestState *qts = cbrick_start(fault, prom, extra);
+    QTestState *qts = reset_pool_getf(
+        "-M sn-builder-bedrock-test,construction-fault=%s "
+        "-cpu R14000 -smp 2,sockets=2,cores=1,threads=1 "
+        "-m 128 -bios %s -nodefaults -display none %s",
+        fault, shared_blank_file(0x100000), extra);
 
     enc_prom_setup(qts);
     return qts;
@@ -14792,12 +15083,12 @@ static bool enc_any_illegal_latched(QTestState *qts)
     return false;
 }
 
-static QTestState *enc_start_cards(const char *module, const char *prom)
+static QTestState *enc_start_cards(const char *module)
 {
     g_autofree char *cards = enc_cards(module);
     g_autofree char *extra = g_strdup_printf("-d guest_errors,unimp %s",
                                              cards);
-    return enc_start(module, prom, extra);
+    return enc_start(module, extra);
 }
 
 /*
@@ -14811,8 +15102,7 @@ static QTestState *enc_start_cards(const char *module, const char *prom)
 static void test_enclosure_widget_scan(const void *data)
 {
     const char *module = data;
-    g_autofree char *prom = cbrick_blank_prom();
-    QTestState *qts = enc_start(module, prom, "");
+    QTestState *qts = enc_start(module, "");
     g_autofree char *linked = qom_get_str(qts, "/machine/node1",
                                           "pic-crossbar");
     static const unsigned int unreachable[] = { 8, 9, 0xa, 0xb, 0xe };
@@ -14853,8 +15143,6 @@ static void test_enclosure_widget_scan(const void *data)
                     0xb400);
     g_assert_true(nasid_test_cpu_readl(qts, ENC_CPU, ENC_HEAD(0xc, 0) + 4,
                                        &identity));
-    qtest_quit(qts);
-    g_unlink(prom);
 }
 
 /*
@@ -14865,8 +15153,7 @@ static void test_enclosure_widget_scan(const void *data)
 static void test_enclosure_configuration(const void *data)
 {
     const char *module = data;
-    g_autofree char *prom = cbrick_blank_prom();
-    QTestState *qts = enc_start_cards(module, prom);
+    QTestState *qts = enc_start_cards(module);
     uint32_t id = 0;
 
     for (unsigned int pic = 0; pic < 3; pic++) {
@@ -14885,8 +15172,6 @@ static void test_enclosure_configuration(const void *data)
                                                 ENC_CFG(w, head, 3), &id));
         }
     }
-    qtest_quit(qts);
-    g_unlink(prom);
 }
 
 /*
@@ -14897,8 +15182,7 @@ static void test_enclosure_configuration(const void *data)
 static void test_enclosure_pio_and_dir_map(const void *data)
 {
     const char *module = data;
-    g_autofree char *prom = cbrick_blank_prom();
-    QTestState *qts = enc_start_cards(module, prom);
+    QTestState *qts = enc_start_cards(module);
 
     for (unsigned int pic = 0; pic < 3; pic++) {
         for (unsigned int head = 0; head < 2; head++) {
@@ -14922,8 +15206,6 @@ static void test_enclosure_pio_and_dir_map(const void *data)
                             UINT64_C(0x1ffff) | (UINT64_C(0xf) << 20));
         }
     }
-    qtest_quit(qts);
-    g_unlink(prom);
 }
 
 /* c1's memory as its own XIO DMA reaches it, and as its CPU reads it. */
@@ -14971,8 +15253,7 @@ static void enc_arm_interrupt(QTestState *qts, unsigned int widget,
 static void test_enclosure_dma_and_interrupts(const void *data)
 {
     const char *module = data;
-    g_autofree char *prom = cbrick_blank_prom();
-    QTestState *qts = enc_start_cards(module, prom);
+    QTestState *qts = enc_start_cards(module);
     uint64_t inbound = 0;
 
     for (unsigned int pic = 0; pic < 3; pic++) {
@@ -15036,8 +15317,6 @@ static void test_enclosure_dma_and_interrupts(const void *data)
         enc_card_fill(qts, pic, 0, at, 0x90 + pic);
         g_assert_cmpint(enc_landed(qts, at, 0x90 + pic), ==, pic != 2);
     }
-    qtest_quit(qts);
-    g_unlink(prom);
 }
 
 /*
@@ -15053,8 +15332,7 @@ static void test_enclosure_dma_and_interrupts(const void *data)
 static void test_enclosure_link_down_and_misrouting(const void *data)
 {
     const char *module = data;
-    g_autofree char *prom = cbrick_blank_prom();
-    QTestState *qts = enc_start_cards(module, prom);
+    QTestState *qts = enc_start_cards(module);
     static const unsigned int unreachable[] = { 9, 11 };
     uint32_t word = 0;
 
@@ -15172,8 +15450,6 @@ static void test_enclosure_link_down_and_misrouting(const void *data)
     g_assert_cmpuint(enc_card_fill(qts, 1, 0, ENC_DMA_OFFSET, 0x80), !=, 0);
     g_assert_true(enc_illegal_latched(qts, 0xc));
     g_assert_false(enc_illegal_latched(qts, 0xa));
-    qtest_quit(qts);
-    g_unlink(prom);
 }
 
 static uint64_t enc_packets(QTestState *qts, const char *module,
@@ -15197,8 +15473,7 @@ static uint64_t enc_packets(QTestState *qts, const char *module,
 static void test_enclosure_head_policy(const void *data)
 {
     const char *module = data;
-    g_autofree char *prom = cbrick_blank_prom();
-    QTestState *qts = enc_start_cards(module, prom);
+    QTestState *qts = enc_start_cards(module);
 
     for (unsigned int pic = 0; pic < 3; pic++) {
         unsigned int w = enc_widgets[pic];
@@ -15242,8 +15517,6 @@ static void test_enclosure_head_policy(const void *data)
             enc_card_interrupt(qts, w, 0, 1, false);
         }
     }
-    qtest_quit(qts);
-    g_unlink(prom);
 }
 
 static uint64_t enc_cpu_read(QTestState *qts, uint64_t address,
@@ -15264,7 +15537,7 @@ static void enc_cpu_write(QTestState *qts, uint64_t address, unsigned int size,
     g_assert_true(qtest_memwrite_cpu(qts, ENC_CPU, address, bytes, size));
 }
 
-static QTestState *enc_start_lane_cards(const char *module, const char *prom)
+static QTestState *enc_start_lane_cards(const char *module)
 {
     g_autofree char *bus = enc_bus(module, 0, 0);
     g_autofree char *cards = enc_cards(module);
@@ -15272,7 +15545,7 @@ static QTestState *enc_start_lane_cards(const char *module, const char *prom)
         "-d guest_errors,unimp %s -device sgi-ioc4,bus=%s,addr=3,"
         "clock-hz=66666667", cards, bus);
 
-    return enc_start(module, prom, extra);
+    return enc_start(module, extra);
 }
 
 static uint64_t enc_start_wide(QTestState *qts)
@@ -15289,8 +15562,7 @@ static uint64_t enc_start_wide(QTestState *qts)
  */
 static void test_enclosure_cpu_pio_lanes(const void *data)
 {
-    g_autofree char *prom = cbrick_blank_prom();
-    QTestState *qts = enc_start_lane_cards(data, prom);
+    QTestState *qts = enc_start_lane_cards(data);
     const uint64_t wide = enc_start_wide(qts);
     const uint8_t expect[] = { 0x89, 0xab, 0xcd, 0xef };
 
@@ -15301,35 +15573,27 @@ static void test_enclosure_cpu_pio_lanes(const void *data)
     g_assert_cmphex(enc_cpu_read(qts, wide, 4), ==, 0x89abcdef);
     g_assert_cmphex(enc_cpu_read(qts, wide, 8), ==,
                     UINT64_C(0x89abcdef01234567));
-    qtest_quit(qts);
-    g_unlink(prom);
 }
 
 /* Test 8: a byte write lands at XOR 3 and a halfword at XOR 2. */
 static void test_enclosure_cpu_pio_write_lanes(const void *data)
 {
-    g_autofree char *prom = cbrick_blank_prom();
-    QTestState *qts = enc_start_lane_cards(data, prom);
+    QTestState *qts = enc_start_lane_cards(data);
     const uint64_t wide = enc_start_wide(qts);
 
     enc_cpu_write(qts, wide + 8, 1, 0xa5);
     g_assert_cmphex(enc_cpu_read(qts, wide + 8, 4), ==, 0xa5000000);
     enc_cpu_write(qts, wide + 0xa, 2, 0x1234);
     g_assert_cmphex(enc_cpu_read(qts, wide + 8, 4), ==, 0xa5001234);
-    qtest_quit(qts);
-    g_unlink(prom);
 }
 
 /* Test 9: the self-ordered IOC4 keeps processor order: BAR 0 + 0x24 is 1. */
 static void test_enclosure_ioc4_keeps_processor_order(const void *data)
 {
-    g_autofree char *prom = cbrick_blank_prom();
-    QTestState *qts = enc_start_lane_cards(data, prom);
+    QTestState *qts = enc_start_lane_cards(data);
 
     enc_card_start(qts, 0xf, 0, 3);
     g_assert_cmphex(enc_cpu_read(qts, ENC_WINDOW(0xf, 0, 3) + 0x24, 4), ==, 1);
-    qtest_quit(qts);
-    g_unlink(prom);
 }
 
 /*
@@ -15338,8 +15602,7 @@ static void test_enclosure_ioc4_keeps_processor_order(const void *data)
  */
 static void test_enclosure_direct64_dma(const void *data)
 {
-    g_autofree char *prom = cbrick_blank_prom();
-    QTestState *qts = enc_start_cards(data, prom);
+    QTestState *qts = enc_start_cards(data);
     const uint64_t host = (UINT64_C(0xa) << 60) | ENC_NODE;
 
     for (unsigned int pic = 0; pic < 3; pic++) {
@@ -15362,8 +15625,6 @@ static void test_enclosure_direct64_dma(const void *data)
         enc_card_set(qts, pic, 0, "test-command", 1);
         g_assert_false(enc_landed(qts, at + 0x80, seed));
     }
-    qtest_quit(qts);
-    g_unlink(prom);
 }
 
 /*
@@ -15372,8 +15633,7 @@ static void test_enclosure_direct64_dma(const void *data)
  */
 static void test_enclosure_cpu_word_view(const void *data)
 {
-    g_autofree char *prom = cbrick_blank_prom();
-    QTestState *qts = enc_start_cards(data, prom);
+    QTestState *qts = enc_start_cards(data);
 
     for (unsigned int pic = 0; pic < 3; pic++) {
         for (unsigned int head = 0; head < 2; head++) {
@@ -15388,8 +15648,6 @@ static void test_enclosure_cpu_word_view(const void *data)
             g_assert_cmphex(enc_readq(qts, base + 0x200), ==, 0x1010);
         }
     }
-    qtest_quit(qts);
-    g_unlink(prom);
 }
 
 /*
@@ -15398,8 +15656,7 @@ static void test_enclosure_cpu_word_view(const void *data)
  */
 static void test_enclosure_prom_bridge_sanity(const void *data)
 {
-    g_autofree char *prom = cbrick_blank_prom();
-    QTestState *qts = enc_start_cards(data, prom);
+    QTestState *qts = enc_start_cards(data);
     const unsigned int numbers[] = { 7, 19 };
 
     for (unsigned int pic = 0; pic < 3; pic++) {
@@ -15426,8 +15683,6 @@ static void test_enclosure_prom_bridge_sanity(const void *data)
         }
         enc_writel(qts, base + 0x10c, 0);
     }
-    qtest_quit(qts);
-    g_unlink(prom);
 }
 
 /*
@@ -15439,8 +15694,7 @@ static void test_enclosure_prom_reset_values(const void *data)
     static const uint32_t device[] = {
         0x18001000, 0x18001002, 0x18001004, 0x18001005,
     };
-    g_autofree char *prom = cbrick_blank_prom();
-    QTestState *qts = enc_start_cards(data, prom);
+    QTestState *qts = enc_start_cards(data);
 
     for (unsigned int pass = 0; pass < 2; pass++) {
         for (unsigned int pic = 0; pic < 3; pic++) {
@@ -15474,15 +15728,13 @@ static void test_enclosure_prom_reset_values(const void *data)
             enc_prom_setup(qts);
         }
     }
-    qtest_quit(qts);
-    g_unlink(prom);
 }
 
 static QTestState *ixbrick_migration_start(const char *prom, bool previous)
 {
     g_autofree char *args = g_strdup_printf(
         "-M origin3000,topology=origin3200-with-ixbrick -cpu R12000 -smp 8 "
-        "-m 8192 -bios %s -nodefaults -display none -S%s", prom,
+        "-m 1024 -bios %s -nodefaults -display none -S%s", prom,
         previous ? "" : " -incoming defer");
 
     return previous ?
@@ -16119,18 +16371,35 @@ static const CbrickRefusalCase cbrick_refusal_cases[] = {
       "topology builds" },
 };
 
-static void test_cbrick_refused(const void *data)
+static void test_cbrick_refused_all(void)
 {
-    const CbrickRefusalCase *c = data;
-    const char *args[] = {
-        qtest_qemu_binary(NULL), "-M", c->machine,
-        "-cpu", g_str_has_prefix(c->machine, "sn-builder-console-test") ?
-        "R10000" : "R14000", "-smp", "2,sockets=2,cores=1,threads=1",
-        "-m", "128", "-bios", "/dev/null", "-nodefaults",
-        "-display", "none", NULL
-    };
+    const char *argvs[ARRAY_SIZE(cbrick_refusal_cases)][15];
+    RejectSpec specs[ARRAY_SIZE(cbrick_refusal_cases)];
 
-    assert_qemu_rejects(args, c->message);
+    for (size_t i = 0; i < ARRAY_SIZE(cbrick_refusal_cases); i++) {
+        const CbrickRefusalCase *c = &cbrick_refusal_cases[i];
+
+        argvs[i][0] = qtest_qemu_binary(NULL);
+        argvs[i][1] = "-M";
+        argvs[i][2] = c->machine;
+        argvs[i][3] = "-cpu";
+        argvs[i][4] = g_str_has_prefix(c->machine, "sn-builder-console-test") ?
+            "R10000" : "R14000";
+        argvs[i][5] = "-smp";
+        argvs[i][6] = "2,sockets=2,cores=1,threads=1";
+        argvs[i][7] = "-m";
+        argvs[i][8] = "128";
+        argvs[i][9] = "-bios";
+        argvs[i][10] = "/dev/null";
+        argvs[i][11] = "-nodefaults";
+        argvs[i][12] = "-display";
+        argvs[i][13] = "none";
+        argvs[i][14] = NULL;
+        specs[i].args = argvs[i];
+        specs[i].message = c->message;
+        specs[i].label = c->machine;
+    }
+    assert_qemu_rejects_batch(specs, ARRAY_SIZE(cbrick_refusal_cases));
 }
 
 static void test_origin300_two_chassis_l1s_are_peers(const void *data)
@@ -16179,12 +16448,17 @@ static void test_unbuildable_rows_rejected(const void *data)
         "-display", "none", NULL
     };
 
-    assert_qemu_rejects(console, "topology 'sn-builder-console-test': an "
-                        "I/O board needs node 1, which a node-population "
-                        "row leaves out");
-    assert_qemu_rejects(unknown, "topology 'sn-builder-bedrock-test' with 1 "
-                        "node board rests on evidence that does not settle "
-                        "its wiring; it is not built");
+    {
+        const RejectSpec specs[] = {
+            { console, "topology 'sn-builder-console-test': an "
+              "I/O board needs node 1, which a node-population "
+              "row leaves out", "console-nodes-1" },
+            { unknown, "topology 'sn-builder-bedrock-test' with 1 "
+              "node board rests on evidence that does not settle "
+              "its wiring; it is not built", "bedrock-nodes-1" },
+        };
+        assert_qemu_rejects_batch(specs, ARRAY_SIZE(specs));
+    }
 }
 
 /*
@@ -16225,23 +16499,28 @@ static void test_origin200_processor_choices(const void *data)
     };
     QTestState *qts;
 
-    assert_qemu_rejects(unknown, "topology 'origin200' offers no processor "
-                        "'r12000-300mhz-8mb'; it offers r10000-180mhz-1mb, "
-                        "r10000-180mhz-2mb, r10000-225mhz-2mb, "
-                        "r12000-270mhz-4mb");
-    assert_qemu_rejects(wrong_cpu, "processor 'r12000-270mhz-4mb' is an "
-                        "R12000, but -cpu names R10000");
-    assert_qemu_rejects(default_wrong_cpu, "processor 'r10000-180mhz-1mb' is "
-                        "an R10000, but -cpu names R12000");
-    assert_qemu_rejects(one_cpu, "no 1-processor module of processor "
-                        "'r10000-225mhz-2mb' is known");
-    assert_qemu_rejects(no_choice, "topology 'origin2000-deskside' offers no "
-                        "processor choice");
-    assert_qemu_rejects(beyond_four_banks, "topology 'origin200' does not "
-                        "accept 2112 MiB per node, only 64, 128, 192, 256, "
-                        "320, 384, 448, 512, 576, 640, 704, 768, 832, 896, "
-                        "960, 1024, 1088, 1152, 1216, 1280, 1344, 1408, "
-                        "1536, 1600, 1664, 1792 or 2048 MiB");
+    {
+        const RejectSpec specs[] = {
+            { unknown, "topology 'origin200' offers no processor "
+              "'r12000-300mhz-8mb'; it offers r10000-180mhz-1mb, "
+              "r10000-180mhz-2mb, r10000-225mhz-2mb, "
+              "r12000-270mhz-4mb", "unknown" },
+            { wrong_cpu, "processor 'r12000-270mhz-4mb' is an "
+              "R12000, but -cpu names R10000", "wrong-cpu" },
+            { default_wrong_cpu, "processor 'r10000-180mhz-1mb' is "
+              "an R10000, but -cpu names R12000", "default-wrong-cpu" },
+            { one_cpu, "no 1-processor module of processor "
+              "'r10000-225mhz-2mb' is known", "one-cpu" },
+            { no_choice, "topology 'origin2000-deskside' offers no "
+              "processor choice", "no-choice" },
+            { beyond_four_banks, "topology 'origin200' does not "
+              "accept 2112 MiB per node, only 64, 128, 192, 256, "
+              "320, 384, 448, 512, 576, 640, 704, 768, 832, 896, "
+              "960, 1024, 1088, 1152, 1216, 1280, 1344, 1408, "
+              "1536, 1600, 1664, 1792 or 2048 MiB", "beyond-four-banks" },
+        };
+        assert_qemu_rejects_batch(specs, ARRAY_SIZE(specs));
+    }
 
     qts = qtest_init("-M origin200,processor=r10000-225mhz-2mb -smp 2 "
                      "-m 1024M -display none");
@@ -17376,16 +17655,7 @@ int main(int argc, char **argv)
                    test_cx_l1_memory_board);
     qtest_add_func("sn/builder/cxbrick/l1-refusals", test_cx_l1_refusals);
     qtest_add_func("sn/builder/cbrick/io7-head-f", test_cbrick_io7_head_f);
-    for (size_t i = 0; i < ARRAY_SIZE(cbrick_refusal_cases); i++) {
-        const char *fault = strstr(cbrick_refusal_cases[i].machine,
-                                   "construction-fault=") +
-                            strlen("construction-fault=");
-        g_autofree char *path = g_strdup_printf("sn/builder/cbrick/refused/%s",
-                                                fault);
-
-        qtest_add_data_func(path, &cbrick_refusal_cases[i],
-                            test_cbrick_refused);
-    }
+    qtest_add_func("sn/builder/cbrick/refused", test_cbrick_refused_all);
     qtest_add_data_func("sn/builder/origin300-two-chassis-l1s-are-peers",
                         NULL, test_origin300_two_chassis_l1s_are_peers);
     qtest_add_data_func("sn/builder/origin200-accepts-its-cpu-populations",
@@ -17452,5 +17722,8 @@ int main(int argc, char **argv)
         "sn/builder/odyssey-bad-nic-serial-does-not-leak-fabric",
         test_odyssey_bad_nic_serial_does_not_leak_fabric);
 
-    return g_test_run();
+    int ret = g_test_run();
+
+    qtest_pools_cleanup();
+    return ret;
 }
