@@ -216,12 +216,22 @@ static uint32_t dma_ldl_be(QTestState *qts, uint64_t addr)
            ((uint32_t)b[2] << 8) | b[3];
 }
 
+static QTestState *pool_qts;
+static int pool_sv[2] = { -1, -1 };
+
 /* Nothing else in this file quits a machine: the bus goes with it. */
-static void ioc3_quit(QTestState *qts)
+static void ioc3_release_handles(void)
 {
     g_clear_pointer(&ioc3_dev, g_free);
-    qpci_free_sgi_bridge(ioc3_bus);
-    ioc3_bus = NULL;
+    if (ioc3_bus) {
+        qpci_free_sgi_bridge(ioc3_bus);
+        ioc3_bus = NULL;
+    }
+}
+
+static void ioc3_quit(QTestState *qts)
+{
+    ioc3_release_handles();
     qtest_quit(qts);
 }
 
@@ -335,6 +345,25 @@ static void net_socket_set_recv_timeout(int fd, int seconds)
                     ==, 0);
 }
 
+static QTestState *ioc3_pool_reset(unsigned int buffers, int *sv_out)
+{
+    if (!pool_qts) {
+        g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, pool_sv), ==, 0);
+        pool_qts = qtest_initf("-M none " QPCI_SGI_BRIDGE_HEAD "-display none "
+                               "-netdev socket,fd=%d,id=n0 "
+                               "-device sgi-ioc3,bus=pci,addr=%02x.0,netdev=n0",
+                               pool_sv[1], IOC3_PCI_SLOT);
+    } else {
+        ioc3_release_handles();
+        qtest_system_reset(pool_qts);
+    }
+    net_socket_set_recv_timeout(pool_sv[0], 10);
+    ioc3_bring_up(pool_qts, RAM_SCRATCH + 0x8000, RAM_SCRATCH + 0xc000,
+                  buffers);
+    *sv_out = pool_sv[0];
+    return pool_qts;
+}
+
 /* The socket backend's framing: a network-order length per frame. */
 static void net_socket_send_frame(int fd, const uint8_t *buf, size_t len)
 {
@@ -342,6 +371,22 @@ static void net_socket_send_frame(int fd, const uint8_t *buf, size_t len)
 
     g_assert_cmpint(send(fd, &hdr, sizeof(hdr), 0), ==, (int)sizeof(hdr));
     g_assert_cmpint(send(fd, buf, len, 0), ==, (int)len);
+}
+
+/* Send @count identical frames in one write so recv() drains all of them. */
+static void net_socket_send_batch(int fd, const uint8_t *buf, size_t len,
+                                  unsigned int count)
+{
+    uint32_t hdr = htonl((uint32_t)len);
+    size_t stride = sizeof(hdr) + len;
+    g_autofree uint8_t *batch = g_malloc(stride * count);
+
+    for (unsigned int i = 0; i < count; i++) {
+        memcpy(batch + i * stride, &hdr, sizeof(hdr));
+        memcpy(batch + i * stride + sizeof(hdr), buf, len);
+    }
+    g_assert_cmpint(send(fd, batch, stride * count, 0), ==,
+                    (ssize_t)(stride * count));
 }
 
 static size_t net_socket_recv_frame(int fd, uint8_t *buf, size_t buf_size)
@@ -403,7 +448,7 @@ static void assert_reply_landed(QTestState *qts, uint32_t rxbuf)
         if (ioc3_readl(qts, ENET_RX_CONSUME) == 8) {
             break;
         }
-        sgi_wait_pause(&w, 1000);
+        sgi_wait_pause(&w, 200);
         qtest_clock_step(qts, RX_ARRIVAL_LATENCY_NS / 4);
     }
     g_assert_cmphex(ioc3_readl(qts, ENET_RX_CONSUME), ==, 8);
@@ -552,7 +597,6 @@ static size_t send_and_capture(QTestState *qts, int host_fd,
 static void test_the_inline_area_boundary(const void *data)
 {
     static const uint32_t claimed[] = { 103, 104, 105, TXD_DATA_LEN_MAX };
-    int sv[2];
     QTestState *qts;
     uint8_t frame[TXD_DATA_LEN_MAX];
     uint8_t got[512];
@@ -565,12 +609,11 @@ static void test_the_inline_area_boundary(const void *data)
 
     for (n = 0; n < ARRAY_SIZE(claimed); n++) {
         uint32_t expect = MIN(claimed[n], TXD_DATA_SIZE);
+        int sv;
 
-        g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-        net_socket_set_recv_timeout(sv[0], 10);
-        qts = ioc3_attach_socket(sv[1], 8);
+        qts = ioc3_pool_reset(8, &sv);
 
-        len = send_and_capture(qts, sv[0], frame, claimed[n],
+        len = send_and_capture(qts, sv, frame, claimed[n],
                                MIN(claimed[n], (uint32_t)sizeof(frame)), 0,
                                got, sizeof(got));
 
@@ -580,9 +623,6 @@ static void test_the_inline_area_boundary(const void *data)
  */
         g_assert_cmpint(len, ==, expect);
         g_assert_cmpmem(got, len, frame, expect);
-
-        ioc3_quit(qts);
-        close(sv[0]);
     }
 }
 
@@ -594,7 +634,6 @@ static void test_the_assembled_frame_limit(const void *data)
 {
     static const uint32_t sizes[] = { TXD_BYTECNT_MAX - 1, TXD_BYTECNT_MAX,
                                       TXD_BYTECNT_MAX + 1, 3000 };
-    int sv[2];
     QTestState *qts;
     uint8_t frame[3000];
     uint8_t got[4096];
@@ -609,30 +648,26 @@ static void test_the_assembled_frame_limit(const void *data)
         uint32_t total = sizes[n];
         uint32_t part = total / 2;
         uint32_t wire = total & TXD_BYTECNT_MAX;
+        int sv;
 
-        g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-        net_socket_set_recv_timeout(sv[0], 10);
-        qts = ioc3_attach_socket(sv[1], 8);
+        qts = ioc3_pool_reset(8, &sv);
 
         if (wire == 0) {
             send_descriptor(qts, frame, total, total, part);
-            net_socket_expect_no_frame(sv[0]);
+            net_socket_expect_no_frame(sv);
         } else {
-            len = send_and_capture(qts, sv[0], frame, total, total, part,
+            len = send_and_capture(qts, sv, frame, total, total, part,
                                    got, sizeof(got));
             g_assert_cmpint(len, ==, wire);
             g_assert_cmpmem(got, len, frame, wire);
         }
-
-        ioc3_quit(qts);
-        close(sv[0]);
     }
 }
 
 /* Split exactly on the 16 KB boundary, the shape OpenBSD produces. */
 static void test_a_frame_split_on_the_dma_boundary(const void *data)
 {
-    int sv[2];
+    int sv;
     QTestState *qts;
     uint8_t frame[600];
     uint8_t got[1024];
@@ -643,19 +678,14 @@ static void test_a_frame_split_on_the_dma_boundary(const void *data)
         frame[i] = (uint8_t)(i ^ 0x5a);
     }
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    net_socket_set_recv_timeout(sv[0], 10);
-    qts = ioc3_attach_socket(sv[1], 8);
+    qts = ioc3_pool_reset(8, &sv);
 
     /* Buffer one ends exactly on the boundary. */
-    len = send_and_capture(qts, sv[0], frame, sizeof(frame), sizeof(frame),
+    len = send_and_capture(qts, sv, frame, sizeof(frame), sizeof(frame),
                            250, got, sizeof(got));
 
     g_assert_cmpint(len, ==, sizeof(frame));
     g_assert_cmpmem(got, len, frame, sizeof(frame));
-
-    ioc3_quit(qts);
-    close(sv[0]);
 }
 
 /* Deliver one frame; return the reported count. */
@@ -676,7 +706,7 @@ static uint32_t receive_and_inspect(QTestState *qts, int host_fd,
         if (ioc3_readl(qts, ENET_RX_CONSUME) != slot * 8) {
             break;
         }
-        sgi_wait_pause(&w, 5000);
+        sgi_wait_pause(&w, 200);
         qtest_clock_step(qts, RX_ARRIVAL_LATENCY_NS / 4);
     }
     g_assert_cmphex(ioc3_readl(qts, ENET_RX_CONSUME), ==, (slot + 1) * 8);
@@ -715,7 +745,7 @@ static void test_the_reported_count_at_the_guest_gates(const void *data)
         ETHER_MAX_LEN - ETHER_FCS_LEN,
         ETHER_MAX_LEN - ETHER_FCS_LEN + 1,
     };
-    int sv[2];
+    int sv;
     QTestState *qts;
     uint8_t frame[ETHER_MAX_LEN];
     uint8_t landed[ETHER_MAX_LEN];
@@ -727,21 +757,16 @@ static void test_the_reported_count_at_the_guest_gates(const void *data)
     /* Broadcast, so the delivery is not conditional on any address filter. */
     memset(frame, 0xff, 6);
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    net_socket_set_recv_timeout(sv[0], 10);
-    qts = ioc3_attach_socket(sv[1], 8);
+    qts = ioc3_pool_reset(8, &sv);
 
     for (n = 0; n < ARRAY_SIZE(sizes); n++) {
-        uint32_t count = receive_and_inspect(qts, sv[0], frame, sizes[n],
+        uint32_t count = receive_and_inspect(qts, sv, frame, sizes[n],
                                              RAM_SCRATCH + 0xc000, n,
                                              landed, sizes[n]);
 
         g_assert_cmpuint(count, ==, sizes[n] + ETHER_FCS_LEN);
         g_assert_cmpmem(landed, sizes[n], frame, sizes[n]);
     }
-
-    ioc3_quit(qts);
-    close(sv[0]);
 }
 
 /* Either side of the truncation point and one past. */
@@ -749,7 +774,7 @@ static void test_the_delivery_truncation_point(const void *data)
 {
     static const uint32_t sizes[] = { RX_DELIVER_MAX - 1, RX_DELIVER_MAX,
                                       RX_DELIVER_MAX + 1 };
-    int sv[2];
+    int sv;
     QTestState *qts;
     uint8_t frame[RX_DELIVER_MAX + 1];
     uint8_t landed[RX_DELIVER_MAX];
@@ -760,13 +785,11 @@ static void test_the_delivery_truncation_point(const void *data)
     }
     memset(frame, 0xff, 6);
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    net_socket_set_recv_timeout(sv[0], 10);
-    qts = ioc3_attach_socket(sv[1], 8);
+    qts = ioc3_pool_reset(8, &sv);
 
     for (n = 0; n < ARRAY_SIZE(sizes); n++) {
         uint32_t kept = MIN(sizes[n], (uint32_t)RX_DELIVER_MAX);
-        uint32_t count = receive_and_inspect(qts, sv[0], frame, sizes[n],
+        uint32_t count = receive_and_inspect(qts, sv, frame, sizes[n],
                                              RAM_SCRATCH + 0xc000, n,
                                              landed, kept);
         uint32_t word1 = dma_ldl_be(qts, RAM_SCRATCH + 0xc000 + n * 0x1000
@@ -781,9 +804,6 @@ static void test_the_delivery_truncation_point(const void *data)
                         kept == sizes[n] ? 0
                                          : RXE_LONGEVENT | RXE_BADPKT);
     }
-
-    ioc3_quit(qts);
-    close(sv[0]);
 }
 
 /* 512 entries in both drivers; indices are byte offsets and wrap. */
@@ -809,7 +829,7 @@ static void wait_for_rx_consume(QTestState *qts, uint32_t want)
         if (ioc3_readl(qts, ENET_RX_CONSUME) == want) {
             return;
         }
-        sgi_wait_pause(&w, 1000);
+        sgi_wait_pause(&w, 200);
         qtest_clock_step(qts, RX_ARRIVAL_LATENCY_NS / 4);
     }
     g_assert_cmphex(ioc3_readl(qts, ENET_RX_CONSUME), ==, want);
@@ -869,14 +889,13 @@ static void test_dma_swap_controls(const void *data)
         uint8_t expected[sizeof(received)];
         QTestState *qts;
         uint32_t device;
-        int sv[2];
+        int sv;
 
-        g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-        net_socket_set_recv_timeout(sv[0], 2);
         g_test_message("%s DMA, swap controls 0x%x, receive offset %u, "
                        "%u bytes", translated ? "translated" : "direct",
                        control, rx_offset, length);
-        qts = ioc3_attach_socket_options(sv[1], 1, "");
+        qts = ioc3_pool_reset(1, &sv);
+        net_socket_set_recv_timeout(sv, 2);
         device = qtest_readl(qts, device_reg);
         qtest_writel(qts, device_reg,
                      (device & ~(swap_direct | swap_translated)) | control);
@@ -911,7 +930,7 @@ static void test_dma_swap_controls(const void *data)
         qtest_memwrite(qts, tx_physical, encoded, sizeof(encoded));
         ioc3_writel(qts, ENET_TX_RING_LO, tx);
         ioc3_writel(qts, ENET_TX_PRODUCE, sizeof(descriptor));
-        g_assert_cmpuint(net_socket_recv_frame(sv[0], got, sizeof(got)),
+        g_assert_cmpuint(net_socket_recv_frame(sv, got, sizeof(got)),
                          ==, length);
         g_assert_cmpmem(got, length, frame, length);
         if (rx_offset != 64 || length > TXD_DATA_SIZE) {
@@ -943,7 +962,7 @@ static void test_dma_swap_controls(const void *data)
         ioc3_writel(qts, ENET_MAC_CONTROL,
                      MCR_PROMISC | MCR_TX_DMA_EN | MCR_TX_EN |
                      MCR_RX_DMA_EN | MCR_RX_EN | MCR_RXOFF(rx_offset / 2));
-        net_socket_send_frame(sv[0], frame, length);
+        net_socket_send_frame(sv, frame, length);
         wait_for_rx_consume(qts, 8);
         qtest_memread(qts, rx_physical, received, sizeof(received));
         for (i = 0; i < sizeof(header); i++) {
@@ -965,8 +984,6 @@ static void test_dma_swap_controls(const void *data)
                         received_size - sizeof(header),
                         expected + sizeof(header),
                         received_size - sizeof(header));
-        ioc3_quit(qts);
-        close(sv[0]);
     }
 }
 
@@ -1022,7 +1039,7 @@ static void test_dma_prefix_side_effects(const void *data)
                 break;
             }
             qtest_clock_step(qts, RX_ARRIVAL_LATENCY_NS);
-            sgi_wait_pause(&w, 10000);
+            sgi_wait_pause(&w, 200);
         }
         if (mastering) {
             g_assert_cmphex(qpci_config_readw(ioc3_dev, PCI_COMMAND), ==,
@@ -1082,7 +1099,7 @@ static void test_dma_prefix_side_effects(const void *data)
 static void test_the_receive_ring_wraps_three_times(const void *data)
 {
     enum { BUFFERS = 8, LAPS = 3 };
-    int sv[2];
+    int sv;
     QTestState *qts;
     uint8_t frame[64];
     uint32_t ring = RAM_SCRATCH + 0x8000;
@@ -1095,9 +1112,7 @@ static void test_the_receive_ring_wraps_three_times(const void *data)
     }
     memset(frame, 0xff, 6);
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    net_socket_set_recv_timeout(sv[0], 10);
-    qts = ioc3_attach_socket(sv[1], BUFFERS);
+    qts = ioc3_pool_reset(BUFFERS, &sv);
 
     /* Every slot in the ring, pointing back into the small pool. */
     for (i = 0; i < RX_RING_ENTRIES; i++) {
@@ -1114,7 +1129,7 @@ static void test_the_receive_ring_wraps_three_times(const void *data)
             ioc3_writel(qts, ENET_RX_PRODUCE,
                         (ahead * RX_RING_STRIDE) | RPIR_ARM);
         }
-        net_socket_send_frame(sv[0], frame, sizeof(frame));
+        net_socket_send_frame(sv, frame, sizeof(frame));
         wait_for_rx_consume(qts, ((sent + 1) * RX_RING_STRIDE) %
                                  RX_INDEX_WRAP);
     }
@@ -1128,9 +1143,6 @@ static void test_the_receive_ring_wraps_three_times(const void *data)
     /* And the last lap really wrote a frame. */
     g_assert_cmphex(dma_ldl_be(qts, rxbuf + ((RX_RING_ENTRIES - 1) % BUFFERS) *
                                0x1000) & RXH_VALID, ==, RXH_VALID);
-
-    ioc3_quit(qts);
-    close(sv[0]);
 }
 
 /*
@@ -1140,7 +1152,7 @@ static void test_the_receive_ring_wraps_three_times(const void *data)
 static void test_the_receive_ring_runs_dry_and_recovers(const void *data)
 {
     enum { BUFFERS = 4, EXTRA = 2 };
-    int sv[2];
+    int sv;
     QTestState *qts;
     uint8_t frame[64];
     uint32_t rxbuf = RAM_SCRATCH + 0xc000;
@@ -1151,17 +1163,13 @@ static void test_the_receive_ring_runs_dry_and_recovers(const void *data)
     }
     memset(frame, 0xff, 6);
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    net_socket_set_recv_timeout(sv[0], 10);
-    qts = ioc3_attach_socket(sv[1], BUFFERS);
+    qts = ioc3_pool_reset(BUFFERS, &sv);
 
-    for (i = 0; i < BUFFERS + EXTRA; i++) {
-        net_socket_send_frame(sv[0], frame, sizeof(frame));
-    }
+    net_socket_send_batch(sv, frame, sizeof(frame), BUFFERS + EXTRA);
 
     /* It fills what it was given and then stops, however many are offered. */
     wait_for_rx_consume(qts, BUFFERS * RX_RING_STRIDE);
-    g_usleep(200000);
+    sgi_wait_socket_read(sv);
     qtest_clock_step(qts, RX_ARRIVAL_LATENCY_NS);
     g_assert_cmphex(ioc3_readl(qts, ENET_RX_CONSUME), ==,
                     BUFFERS * RX_RING_STRIDE);
@@ -1182,9 +1190,6 @@ static void test_the_receive_ring_runs_dry_and_recovers(const void *data)
     /* And what landed is the frame, not a repeat of an earlier buffer. */
     g_assert_cmphex(dma_ldl_be(qts, rxbuf + BUFFERS * 0x1000) & RXH_VALID,
                     ==, RXH_VALID);
-
-    ioc3_quit(qts);
-    close(sv[0]);
 }
 
 /* Descriptors carrying their own index, one doorbell for the run. */
@@ -1218,15 +1223,13 @@ static void queue_tx_run(QTestState *qts, uint32_t base, uint32_t first,
 static void test_a_burst_behind_one_doorbell(const void *data)
 {
     enum { BURST = 16, LEN = 64 };
-    int sv[2];
+    int sv;
     QTestState *qts;
     uint8_t got[128];
     uint32_t base = RAM_SCRATCH;
     unsigned int n;
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    net_socket_set_recv_timeout(sv[0], 10);
-    qts = ioc3_attach_socket(sv[1], 8);
+    qts = ioc3_pool_reset(8, &sv);
 
     ioc3_writel(qts, ENET_TX_RING_HI, 0);
     ioc3_writel(qts, ENET_TX_RING_LO,
@@ -1237,7 +1240,7 @@ static void test_a_burst_behind_one_doorbell(const void *data)
     ioc3_writel(qts, ENET_TX_PRODUCE, BURST * TX_DESC_SIZE);
 
     for (n = 0; n < BURST; n++) {
-        size_t len = net_socket_recv_frame(sv[0], got, sizeof(got));
+        size_t len = net_socket_recv_frame(sv, got, sizeof(got));
 
         g_assert_cmpint(len, ==, LEN);
         g_assert_cmphex(got[14], ==, (uint8_t)(n >> 8));
@@ -1246,9 +1249,6 @@ static void test_a_burst_behind_one_doorbell(const void *data)
 
     g_assert_cmphex(ioc3_readl(qts, ENET_TX_CONSUME), ==,
                     (BURST * TX_DESC_SIZE) | TX_CONSUME_IDLE);
-
-    ioc3_quit(qts);
-    close(sv[0]);
 }
 
 /* The chip-owned view must still obey native PCI bus-master enablement. */
@@ -1261,14 +1261,13 @@ static void test_dma_bus_master_disable(const void *data)
     QTestState *qts;
     uint16_t command;
     unsigned int i;
-    int sv[2];
+    int sv;
 
     for (i = 0; i < sizeof(frame); i++) {
         frame[i] = 0x30 + i;
     }
     memset(frame, 0xff, 6);
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    qts = ioc3_attach_socket(sv[1], 4);
+    qts = ioc3_pool_reset(4, &sv);
     dma_stl_be(qts, desc, LEN | TXD_BUF1_VALID);
     dma_stl_be(qts, desc + 4, LEN << TXD_BUF1_LEN_SHIFT);
     dma_stl_be(qts, desc + 8, 0);
@@ -1281,19 +1280,17 @@ static void test_dma_bus_master_disable(const void *data)
     g_assert_cmphex(command & PCI_COMMAND_MASTER, ==, PCI_COMMAND_MASTER);
     qpci_config_writew(ioc3_dev, PCI_COMMAND, command & ~PCI_COMMAND_MASTER);
     ioc3_writel(qts, ENET_TX_PRODUCE, TX_DESC_SIZE);
-    net_socket_expect_no_frame(sv[0]);
+    net_socket_expect_no_frame(sv);
     /* A refused descriptor fetch leaves the walk at its current entry. */
     g_assert_cmphex(ioc3_readl(qts, ENET_TX_CONSUME), ==, 0);
 
     qpci_config_writew(ioc3_dev, PCI_COMMAND, command);
     ioc3_writel(qts, ENET_TX_PRODUCE, TX_DESC_SIZE);
-    net_socket_set_recv_timeout(sv[0], 10);
-    g_assert_cmpuint(net_socket_recv_frame(sv[0], got, sizeof(got)), ==, LEN);
+    net_socket_set_recv_timeout(sv, 10);
+    g_assert_cmpuint(net_socket_recv_frame(sv, got, sizeof(got)), ==, LEN);
     g_assert_cmpmem(got, sizeof(got), frame, sizeof(frame));
     g_assert_cmphex(ioc3_readl(qts, ENET_TX_CONSUME), ==,
                     TX_DESC_SIZE | TX_CONSUME_IDLE);
-    ioc3_quit(qts);
-    close(sv[0]);
 }
 
 /*
@@ -1303,13 +1300,12 @@ static void test_dma_bus_master_disable(const void *data)
 static void test_a_transmit_descriptor_that_cannot_be_read(const void *data)
 {
     enum { LEN = 64 };
-    int sv[2];
+    int sv;
     QTestState *qts;
     uint8_t got[128];
     uint32_t base = RAM_SCRATCH;
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    qts = ioc3_attach_socket(sv[1], 4);
+    qts = ioc3_pool_reset(4, &sv);
 
     queue_tx_run(qts, base, 0, 1, TX_RING_SMALL * TX_DESC_SIZE, LEN);
 
@@ -1319,20 +1315,17 @@ static void test_a_transmit_descriptor_that_cannot_be_read(const void *data)
                  pci_dma_address(base & 0xffffc000u));
     ioc3_writel(qts, ENET_TX_PRODUCE, TX_DESC_SIZE);
 
-    net_socket_expect_no_frame(sv[0]);
+    net_socket_expect_no_frame(sv);
     g_assert_cmphex(ioc3_readl(qts, ENET_TX_CONSUME), ==, 0);
 
     /* The ring back where memory answers: the same descriptor goes out. */
     ioc3_writel(qts, ENET_TX_RING_HI, 0);
     ioc3_writel(qts, ENET_TX_PRODUCE, TX_DESC_SIZE);
 
-    net_socket_set_recv_timeout(sv[0], 10);
-    g_assert_cmpint(net_socket_recv_frame(sv[0], got, sizeof(got)), ==, LEN);
+    net_socket_set_recv_timeout(sv, 10);
+    g_assert_cmpint(net_socket_recv_frame(sv, got, sizeof(got)), ==, LEN);
     g_assert_cmphex(ioc3_readl(qts, ENET_TX_CONSUME), ==,
                     TX_DESC_SIZE | TX_CONSUME_IDLE);
-
-    ioc3_quit(qts);
-    close(sv[0]);
 }
 
 /*
@@ -1342,7 +1335,7 @@ static void test_a_transmit_descriptor_that_cannot_be_read(const void *data)
 static void test_a_transmit_buffer_that_cannot_be_read(const void *data)
 {
     enum { LEN = 128 };
-    int sv[2];
+    int sv;
     QTestState *qts;
     uint8_t frame[LEN];
     uint8_t got[256];
@@ -1355,8 +1348,7 @@ static void test_a_transmit_buffer_that_cannot_be_read(const void *data)
     }
     memset(frame, 0xff, 6);
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    qts = ioc3_attach_socket(sv[1], 4);
+    qts = ioc3_pool_reset(4, &sv);
 
     qtest_memwrite(qts, buf, frame, sizeof(frame));
     dma_stl_be(qts, base + 0, LEN | TXD_BUF1_VALID | TXD_INT_DONE);
@@ -1373,26 +1365,23 @@ static void test_a_transmit_buffer_that_cannot_be_read(const void *data)
                  pci_dma_address(base & 0xffffc000u));
     ioc3_writel(qts, ENET_TX_PRODUCE, TX_DESC_SIZE);
 
-    net_socket_expect_no_frame(sv[0]);
+    net_socket_expect_no_frame(sv);
     g_assert_cmphex(ioc3_readl(qts, ENET_TX_CONSUME), ==, 0);
 
     /* The buffer back where the frame is: the same descriptor goes out. */
     dma_stl_be(qts, base + 8, 0);
     ioc3_writel(qts, ENET_TX_PRODUCE, TX_DESC_SIZE);
 
-    net_socket_set_recv_timeout(sv[0], 10);
-    g_assert_cmpint(net_socket_recv_frame(sv[0], got, sizeof(got)), ==, LEN);
+    net_socket_set_recv_timeout(sv, 10);
+    g_assert_cmpint(net_socket_recv_frame(sv, got, sizeof(got)), ==, LEN);
     g_assert_cmpmem(got, LEN, frame, LEN);
-
-    ioc3_quit(qts);
-    close(sv[0]);
 }
 
 /* Three laps of the small transmit ring. */
 static void test_the_transmit_ring_wraps_three_times(const void *data)
 {
     enum { LAPS = 3, CHUNK = 16, LEN = 64 };
-    int sv[2];
+    int sv;
     QTestState *qts;
     uint8_t got[128];
     uint32_t base = RAM_SCRATCH;
@@ -1400,9 +1389,7 @@ static void test_the_transmit_ring_wraps_three_times(const void *data)
     uint32_t sent = 0;
     unsigned int n;
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    net_socket_set_recv_timeout(sv[0], 10);
-    qts = ioc3_attach_socket(sv[1], 8);
+    qts = ioc3_pool_reset(8, &sv);
 
     ioc3_writel(qts, ENET_TX_RING_HI, 0);
     ioc3_writel(qts, ENET_TX_RING_LO,
@@ -1414,7 +1401,7 @@ static void test_the_transmit_ring_wraps_three_times(const void *data)
                     ((sent + CHUNK) * TX_DESC_SIZE) % ring_bytes);
 
         for (n = 0; n < CHUNK; n++) {
-            size_t len = net_socket_recv_frame(sv[0], got, sizeof(got));
+            size_t len = net_socket_recv_frame(sv, got, sizeof(got));
             uint32_t which = sent + n;
 
             g_assert_cmpint(len, ==, LEN);
@@ -1427,9 +1414,6 @@ static void test_the_transmit_ring_wraps_three_times(const void *data)
     /* The checked frames are what make ending at zero mean something. */
     g_assert_cmphex(ioc3_readl(qts, ENET_TX_CONSUME) & TX_CONSUME_MASK,
                     ==, 0);
-
-    ioc3_quit(qts);
-    close(sv[0]);
 }
 
 /*
@@ -1439,7 +1423,7 @@ static void test_the_transmit_ring_wraps_three_times(const void *data)
 static void test_the_ring_select_bit_moves_the_wrap(const void *data)
 {
     enum { COUNT = TX_RING_SMALL + 1, CHUNK = 16, LEN = 64 };
-    int sv[2];
+    int sv;
     QTestState *qts;
     uint8_t got[128];
     uint32_t base = RAM_SCRATCH;
@@ -1447,9 +1431,7 @@ static void test_the_ring_select_bit_moves_the_wrap(const void *data)
     uint32_t sent = 0;
     unsigned int n;
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    net_socket_set_recv_timeout(sv[0], 10);
-    qts = ioc3_attach_socket(sv[1], 8);
+    qts = ioc3_pool_reset(8, &sv);
 
     ioc3_writel(qts, ENET_TX_RING_HI, 0);
     ioc3_writel(qts, ENET_TX_RING_LO,
@@ -1462,7 +1444,7 @@ static void test_the_ring_select_bit_moves_the_wrap(const void *data)
         ioc3_writel(qts, ENET_TX_PRODUCE, (sent + run) * TX_DESC_SIZE);
 
         for (n = 0; n < run; n++) {
-            size_t len = net_socket_recv_frame(sv[0], got, sizeof(got));
+            size_t len = net_socket_recv_frame(sv, got, sizeof(got));
 
             g_assert_cmpint(len, ==, LEN);
             g_assert_cmphex(got[15], ==, (uint8_t)(sent + n));
@@ -1473,9 +1455,6 @@ static void test_the_ring_select_bit_moves_the_wrap(const void *data)
     /* Ignoring the select bit wraps at 128 and sits on one. */
     g_assert_cmphex(ioc3_readl(qts, ENET_TX_CONSUME) & TX_CONSUME_MASK,
                     ==, COUNT * TX_DESC_SIZE);
-
-    ioc3_quit(qts);
-    close(sv[0]);
 }
 
 /*
@@ -1877,7 +1856,7 @@ static void test_an_fcs_failure_does_not_publish_valid(const void *data)
         if (status != 0x55667788) {
             break;
         }
-        sgi_wait_pause(&w, 5000);
+        sgi_wait_pause(&w, 200);
     }
 
     g_assert_cmphex(status, ==, RXE_GOODPKT | RXE_BROADCAST | (8u << 16));
@@ -2051,17 +2030,15 @@ static void test_a_receive_waits_for_its_arrival_deadline(const void *data)
     uint8_t frame[60];
     uint8_t landed[sizeof(frame)];
     QTestState *qts;
-    int sv[2];
+    int sv;
     SgiWait w;
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    net_socket_set_recv_timeout(sv[0], 10);
-    qts = ioc3_attach_socket(sv[1], 4);
+    qts = ioc3_pool_reset(4, &sv);
     ioc3_writel(qts, ENET_INT_STATUS, 0xffffffffu);
     g_assert_cmphex(ioc3_readl(qts, ENET_INT_STATUS), ==, 0);
 
     build_arp_request(frame, sizeof(frame));
-    net_socket_send_frame(sv[0], frame, sizeof(frame));
+    net_socket_send_frame(sv, frame, sizeof(frame));
 
     /*
  * Wait for the engine to take the frame, which it shows by writing it into
@@ -2074,7 +2051,7 @@ static void test_a_receive_waits_for_its_arrival_deadline(const void *data)
         if (memcmp(landed, frame, sizeof(frame)) == 0) {
             break;
         }
-        sgi_wait_pause(&w, 5000);
+        sgi_wait_pause(&w, 200);
     }
     g_assert_cmpint(memcmp(landed, frame, sizeof(frame)), ==, 0);
 
@@ -2095,9 +2072,6 @@ static void test_a_receive_waits_for_its_arrival_deadline(const void *data)
     g_assert_cmphex(ioc3_readl(qts, ENET_RX_CONSUME), ==, 8);
     g_assert_cmphex(ioc3_readl(qts, ENET_INT_STATUS) & ENET_INT_RX_TIMER,
                     ==, ENET_INT_RX_TIMER);
-
-    ioc3_quit(qts);
-    close(sv[0]);
 }
 
 /*
@@ -2114,7 +2088,7 @@ static void test_a_receive_waits_for_its_arrival_deadline(const void *data)
 static void test_a_reused_buffer_waits_for_its_held_completion(const void *data)
 {
     enum { BUFFERS = 4 };
-    int sv[2];
+    int sv;
     QTestState *qts;
     uint8_t frame[64];
     uint8_t landed[sizeof(frame)];
@@ -2123,9 +2097,7 @@ static void test_a_reused_buffer_waits_for_its_held_completion(const void *data)
     unsigned int i;
     SgiWait w;
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    net_socket_set_recv_timeout(sv[0], 10);
-    qts = ioc3_attach_socket(sv[1], BUFFERS);
+    qts = ioc3_pool_reset(BUFFERS, &sv);
 
     /* One slot past what ioc3_attach_socket posted, reusing buffer 0. */
     dma_stl_be(qts, ring + BUFFERS * RX_RING_STRIDE, 0);
@@ -2141,7 +2113,7 @@ static void test_a_reused_buffer_waits_for_its_held_completion(const void *data)
     for (i = 0; i < BUFFERS; i++) {
         memset(frame, 0xff, 6);
         memset(frame + 6, (uint8_t)(0x40 + i), sizeof(frame) - 6);
-        net_socket_send_frame(sv[0], frame, sizeof(frame));
+        net_socket_send_frame(sv, frame, sizeof(frame));
     }
     memset(frame, 0xff, 6);
     memset(frame + 6, 0x40, sizeof(frame) - 6);
@@ -2151,7 +2123,7 @@ static void test_a_reused_buffer_waits_for_its_held_completion(const void *data)
         if (memcmp(landed, frame, sizeof(frame)) == 0) {
             break;
         }
-        sgi_wait_pause(&w, 5000);
+        sgi_wait_pause(&w, 200);
     }
     g_assert_cmpint(memcmp(landed, frame, sizeof(frame)), ==, 0);
     g_assert_cmphex(ioc3_readl(qts, ENET_RX_CONSUME), ==, 0);
@@ -2162,8 +2134,8 @@ static void test_a_reused_buffer_waits_for_its_held_completion(const void *data)
  */
     memset(frame, 0xff, 6);
     memset(frame + 6, 0x99, sizeof(frame) - 6);
-    net_socket_send_frame(sv[0], frame, sizeof(frame));
-    sgi_wait_socket_read(sv[0]);
+    net_socket_send_frame(sv, frame, sizeof(frame));
+    sgi_wait_socket_read(sv);
 
     /*
  * Buffer 0's first frame must still be there: the guest has not been told
@@ -2188,9 +2160,6 @@ static void test_a_reused_buffer_waits_for_its_held_completion(const void *data)
     memset(frame, 0xff, 6);
     memset(frame + 6, 0x99, sizeof(frame) - 6);
     g_assert_cmpint(memcmp(landed, frame, sizeof(frame)), ==, 0);
-
-    ioc3_quit(qts);
-    close(sv[0]);
 }
 
 /* SGI_NET_RX_LATENCY_DEPTH, hw/net/net-rx-latency.h: the line's cap. */
@@ -2212,7 +2181,7 @@ static void test_a_reused_buffer_waits_for_its_held_completion(const void *data)
 static void test_loopback_respects_a_full_arrival_line(const void *data)
 {
     enum { BUFFERS = RX_LATENCY_LINE_DEPTH };
-    int sv[2];
+    int sv;
     QTestState *qts;
     uint8_t seed[64];
     uint8_t frame[64];
@@ -2229,9 +2198,7 @@ static void test_loopback_respects_a_full_arrival_line(const void *data)
     memset(seed, 0xff, 6);
     memset(frame, 0xff, 6);
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    net_socket_set_recv_timeout(sv[0], 10);
-    qts = ioc3_attach_socket(sv[1], BUFFERS);
+    qts = ioc3_pool_reset(BUFFERS, &sv);
 
     /*
  * One backend frame, held behind its arrival deadline: the line now holds
@@ -2239,14 +2206,14 @@ static void test_loopback_respects_a_full_arrival_line(const void *data)
  * payload lands in the posted buffer before the header's valid bit does, so
  * polling for it proves the frame was staged without needing the clock.
  */
-    net_socket_send_frame(sv[0], seed, sizeof(seed));
+    net_socket_send_frame(sv, seed, sizeof(seed));
     sgi_wait_start(&w, "seed frame payload in the buffer");
     for (;;) {
         qtest_memread(qts, rxbuf + RXD_BUF_OFFSET, landed, sizeof(landed));
         if (memcmp(landed, seed, sizeof(seed)) == 0) {
             break;
         }
-        sgi_wait_pause(&w, 5000);
+        sgi_wait_pause(&w, 200);
     }
     g_assert_cmpint(memcmp(landed, seed, sizeof(seed)), ==, 0);
     g_assert_cmphex(ioc3_readl(qts, ENET_RX_CONSUME), ==, 0);
@@ -2280,9 +2247,6 @@ static void test_loopback_respects_a_full_arrival_line(const void *data)
     qtest_clock_step(qts, RX_ARRIVAL_LATENCY_NS);
     g_assert_cmphex(ioc3_readl(qts, ENET_RX_CONSUME), ==,
                     RX_LATENCY_LINE_DEPTH * RX_RING_STRIDE);
-
-    ioc3_quit(qts);
-    close(sv[0]);
 }
 
 /*
@@ -2299,7 +2263,7 @@ static void test_loopback_respects_a_full_arrival_line(const void *data)
  */
 static void test_loopback_respects_a_held_completion(const void *data)
 {
-    int sv[2];
+    int sv;
     QTestState *qts;
     uint8_t seed[64];
     uint8_t frame[64];
@@ -2314,9 +2278,7 @@ static void test_loopback_respects_a_held_completion(const void *data)
     memset(frame, 0xff, 6);
     memset(frame + 6, 0x99, sizeof(frame) - 6);
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    net_socket_set_recv_timeout(sv[0], 10);
-    qts = ioc3_attach_socket(sv[1], 1);
+    qts = ioc3_pool_reset(1, &sv);
 
     /* A second ring slot naming the same buffer, the way a repost does. */
     dma_stl_be(qts, ring + RX_RING_STRIDE, 0);
@@ -2329,14 +2291,14 @@ static void test_loopback_respects_a_held_completion(const void *data)
  * virtual clock to let it publish. Poll for the payload landing, the way
  * loopback-respects-a-full-arrival-line does for its seed frame.
  */
-    net_socket_send_frame(sv[0], seed, sizeof(seed));
+    net_socket_send_frame(sv, seed, sizeof(seed));
     sgi_wait_start(&w, "wire frame payload in the buffer");
     for (;;) {
         qtest_memread(qts, rxbuf + RXD_BUF_OFFSET, landed, sizeof(seed));
         if (memcmp(landed, seed, sizeof(seed)) == 0) {
             break;
         }
-        sgi_wait_pause(&w, 5000);
+        sgi_wait_pause(&w, 200);
     }
     g_assert_cmpint(memcmp(landed, seed, sizeof(seed)), ==, 0);
     g_assert_cmphex(ioc3_readl(qts, ENET_RX_CONSUME), ==, 0);
@@ -2372,9 +2334,6 @@ static void test_loopback_respects_a_held_completion(const void *data)
     wait_for_rx_consume(qts, RX_RING_STRIDE);
     qtest_memread(qts, rxbuf + RXD_BUF_OFFSET, landed, sizeof(seed));
     g_assert_cmpint(memcmp(landed, seed, sizeof(seed)), ==, 0);
-
-    ioc3_quit(qts);
-    close(sv[0]);
 }
 
 /*
@@ -3718,8 +3677,15 @@ int main(int argc, char **argv)
     qtest_add_data_func("sgi-ioc3-eth/dp83843-cleared-request-migration",
                         &phy_migration_cases[6],
                         test_dp83843_register_migration);
+    int ret;
+
     qtest_add_data_func("sgi-ioc3-eth/dp83843-bmcr-loopback-selects-lbr",
                         NULL, test_dp83843_bmcr_loopback_selects_lbr);
 
-    return g_test_run();
+    ret = g_test_run();
+    if (pool_qts) {
+        ioc3_quit(pool_qts);
+        close(pool_sv[0]);
+    }
+    return ret;
 }
