@@ -562,9 +562,13 @@ pub fn quad<M: Memory>(st: &State, mem: &mut M, q: &[Vertex; 4]) -> Skipped {
 /// on a left or top edge counts, one on a right or bottom edge does not.
 fn in_triangle(v0: (i32, i32), v1: (i32, i32), v2: (i32, i32), x: i32, y: i32) -> bool {
     // Twice the coordinates, so centres are whole numbers.
-    let twice = |p: (i32, i32)| (2 * p.0, 2 * p.1);
+    // Wrapping, as the release build always did: a vertex far off is a result, not a panic.
+    let twice = |p: (i32, i32)| (p.0.wrapping_mul(2), p.1.wrapping_mul(2));
     let cross = |p: (i32, i32), q: (i32, i32), r: (i32, i32)| {
-        (q.0 - p.0) * (r.1 - p.1) - (q.1 - p.1) * (r.0 - p.0)
+        let d = |a: i32, b: i32| a.wrapping_sub(b);
+        d(q.0, p.0)
+            .wrapping_mul(d(r.1, p.1))
+            .wrapping_sub(d(q.1, p.1).wrapping_mul(d(r.0, p.0)))
     };
     let (a, mut b, mut c) = (twice(v0), twice(v1), twice(v2));
     match cross(a, b, c) {
@@ -572,9 +576,12 @@ fn in_triangle(v0: (i32, i32), v1: (i32, i32), v2: (i32, i32), x: i32, y: i32) -
         n if n < 0 => std::mem::swap(&mut b, &mut c),
         _ => {}
     }
-    let centre = (2 * x + 1, 2 * y + 1);
+    let centre = (
+        x.wrapping_mul(2).wrapping_add(1),
+        y.wrapping_mul(2).wrapping_add(1),
+    );
     [(a, b), (b, c), (c, a)].into_iter().all(|(from, to)| {
-        let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+        let (dx, dy) = (to.0.wrapping_sub(from.0), to.1.wrapping_sub(from.1));
         match cross(from, to, centre) {
             n if n > 0 => true,
             0 => dy < 0 || (dy == 0 && dx > 0),
@@ -622,7 +629,12 @@ pub(crate) fn line_box(st: &State, v0: &Vertex, v1: &Vertex) -> [i64; 4] {
 fn fill_fan<M: Memory>(st: &State, mem: &mut M, q: &[Vertex; 4]) -> Skipped {
     let p: Vec<(i32, i32)> = q.iter().map(|v| xy(st, v)).collect();
     let flat = |a: (i32, i32), b: (i32, i32), c: (i32, i32)| {
-        let d = |u: (i32, i32), v: (i32, i32)| (i64::from(u.0 - v.0), i64::from(u.1 - v.1));
+        let d = |u: (i32, i32), v: (i32, i32)| {
+            (
+                i64::from(u.0.wrapping_sub(v.0)),
+                i64::from(u.1.wrapping_sub(v.1)),
+            )
+        };
         let (u, v) = (d(b, a), d(c, a));
         u.0 * v.1 == u.1 * v.0
     };
