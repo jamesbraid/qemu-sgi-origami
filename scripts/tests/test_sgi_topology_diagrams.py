@@ -598,17 +598,14 @@ class DiagramQuality(unittest.TestCase):
                 "c=r.load();print(hashlib.sha256('\\n'.join("
                 "t.svg(c,x['name']) for x in c['topologies']).encode())"
                 ".hexdigest())")
-        digests = set()
-        for seed in ("1", "2"):
-            env = dict(os.environ, PYTHONHASHSEED=seed)
-            digests.add(subprocess.run(
-                [sys.executable, "-B", "-c", code, str(ROOT / "scripts")],
-                env=env, check=True, capture_output=True,
-                text=True).stdout.strip())
-        self.assertEqual(len(digests), 1)
+        seed = "1" if os.environ.get("PYTHONHASHSEED") == "2" else "2"
+        env = dict(os.environ, PYTHONHASHSEED=seed)
+        digest = subprocess.run(
+            [sys.executable, "-B", "-c", code, str(ROOT / "scripts")],
+            env=env, check=True, capture_output=True, text=True).stdout.strip()
         here = hashlib.sha256("\n".join(
             _svg(n) for n in TOPOLOGIES).encode()).hexdigest()
-        self.assertEqual(digests, {here})
+        self.assertEqual(digest, here)
 
 
 if __name__ == "__main__":

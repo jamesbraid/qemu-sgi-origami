@@ -12,6 +12,7 @@ import re
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 import sys
 
 
@@ -188,7 +189,7 @@ class GeneratorTests(unittest.TestCase):
         expected_source_digest = hashlib.sha256(json.dumps(
             resolved, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
         self.assertEqual(manifest["source_sha256"], expected_source_digest)
-        self.assertEqual(render_qemu_inputs(INPUTS), outputs)
+        self.assertEqual(_rendered(), outputs)
         self.assertEqual(set(manifest["outputs"]),
                          {"hw/mips/sgi/sgi-machines.json"})
 
@@ -266,7 +267,9 @@ class GeneratorTests(unittest.TestCase):
     def test_generation_uses_explicit_inputs_and_writes_only_catalogue_files(self):
         with tempfile.TemporaryDirectory() as temp:
             tree = pathlib.Path(temp)
-            paths = generate_qemu_inputs(INPUTS, tree)
+            with mock.patch("sgi_model.model_qemu.render_qemu_inputs",
+                            return_value=_rendered()):
+                paths = generate_qemu_inputs(INPUTS, tree)
             self.assertEqual(
                 {str(path.relative_to(tree)) for path in paths},
                 {"hw/mips/sgi/sgi-machines.json", "hw/mips/sgi/sn-model.json"})

@@ -62,6 +62,73 @@ def _run_schema_check(validator: Any, model: dict[str, Any]) -> list[str]:
     return problems
 
 
+def read_disk_cache(namespace: str, key: str) -> Any | None:
+    """Return cached JSON value for (@namespace, @key), or None on miss."""
+    cache_dir = os.environ.get("SGI_MODEL_CACHE_DIR")
+    if not cache_dir:
+        return None
+    cache_path = pathlib.Path(cache_dir) / f"{namespace}-{key}.json"
+    try:
+        return json.loads(cache_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def write_disk_cache(namespace: str, key: str, value: Any) -> None:
+    """Write @value atomically under SGI_MODEL_CACHE_DIR when configured."""
+    cache_dir = os.environ.get("SGI_MODEL_CACHE_DIR")
+    if not cache_dir:
+        return
+    cache_path = pathlib.Path(cache_dir) / f"{namespace}-{key}.json"
+    try:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return
+    tmp = cache_path.with_name(f".{namespace}-{key}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(json.dumps(value, separators=(",", ":")),
+                       encoding="utf-8")
+        os.replace(tmp, cache_path)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+
+
+def input_tree_digest(model_root: pathlib.Path, *,
+                      paths: tuple[pathlib.Path, ...] = (),
+                      extra: Any = None) -> str:
+    """SHA-256 over @model_root, sgi_model sources, @paths, and @extra."""
+    h = hashlib.sha256()
+    root = pathlib.Path(model_root).resolve()
+    pkg_dir = pathlib.Path(__file__).resolve().parent
+    for py_path in sorted(pkg_dir.glob("*.py")):
+        h.update(b"P\0")
+        h.update(py_path.name.encode("utf-8"))
+        h.update(b"\0")
+        h.update(py_path.read_bytes())
+    if root.is_dir():
+        for entry in sorted(p for p in root.rglob("*") if p.is_file()):
+            h.update(b"M\0")
+            h.update(entry.relative_to(root).as_posix().encode("utf-8"))
+            h.update(b"\0")
+            h.update(entry.read_bytes())
+    for raw_path in paths:
+        p = pathlib.Path(raw_path).resolve()
+        h.update(b"I\0")
+        try:
+            rel = p.relative_to(root).as_posix()
+            h.update(rel.encode("utf-8"))
+        except ValueError:
+            h.update(str(p).encode("utf-8"))
+            h.update(b"\0")
+            if p.is_file():
+                h.update(p.read_bytes())
+    if extra is not None:
+        h.update(b"E\0")
+        h.update(json.dumps(extra, sort_keys=True,
+                            separators=(",", ":")).encode("utf-8"))
+    return h.hexdigest()
+
+
 def check_schema_cached(model: dict[str, Any], schema: dict[str, Any]) -> list[str]:
     """Validate @model against @schema, caching by canonical JSON digest."""
     try:

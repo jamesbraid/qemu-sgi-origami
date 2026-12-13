@@ -15,11 +15,13 @@ name.
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 
 from .model_compile import compile_model
 from .model_graphics import check_board_requirements, check_catalogue
 from .model_emit import default_topology, render_catalogue_json, render_manifest
+from .model_io import input_tree_digest, read_disk_cache, write_disk_cache
 from .model_shared import install_generated_outputs
 
 from .registry import (
@@ -28,6 +30,8 @@ from .registry import (
 )
 from .model_validation import load_checked_system_models, discover_model_paths
 from .system_model import is_default_variant, model_variant
+
+_DEFAULT_LOAD_CHECKED = load_checked_system_models
 
 SN_MODEL_JSON = "hw/mips/sgi/sn-model.json"
 SGI_MACHINES_JSON = "hw/mips/sgi/sgi-machines.json"
@@ -119,6 +123,17 @@ def render_qemu_inputs(model_root: pathlib.Path, *,
     unknown = set(machines) - set(_MACHINE_NAMES)
     if unknown or not machines:
         raise ValueError(f"unsupported QEMU machine selection: {sorted(unknown)}")
+    cache_key = None
+    if (load_checked_system_models is _DEFAULT_LOAD_CHECKED
+            and os.environ.get("SGI_MODEL_CACHE_DIR")):
+        cache_key = input_tree_digest(model_root, extra=sorted(machines))
+        cached = read_disk_cache("qemu-inputs", cache_key)
+        if (isinstance(cached, dict) and SGI_MACHINES_JSON in cached
+                and SN_MODEL_JSON in cached):
+            return {
+                SGI_MACHINES_JSON: cached[SGI_MACHINES_JSON],
+                SN_MODEL_JSON: cached[SN_MODEL_JSON],
+            }
     checked = load_checked_system_models(
         discover_model_paths(model_root), model_root=model_root)
 
@@ -174,7 +189,10 @@ def render_qemu_inputs(model_root: pathlib.Path, *,
         check_board_requirements(topology)
     manifest_models = {**source_models, **reference_models}
     manifest = render_manifest(manifest_models, {SGI_MACHINES_JSON: catalogue})
-    return {SGI_MACHINES_JSON: catalogue, SN_MODEL_JSON: manifest}
+    outputs = {SGI_MACHINES_JSON: catalogue, SN_MODEL_JSON: manifest}
+    if cache_key is not None:
+        write_disk_cache("qemu-inputs", cache_key, outputs)
+    return outputs
 
 
 def generate_qemu_inputs(model_root: pathlib.Path, tree: pathlib.Path, *,
