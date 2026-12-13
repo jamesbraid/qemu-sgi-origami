@@ -10,6 +10,7 @@
 #include "qobject/qdict.h"
 #include "qobject/qlist.h"
 #include "sgi-launch.h"
+#include "sgi-test.h"
 
 #define SN0_FLASH_SIZE (1024 * 1024)
 #define SN0_FLASH_BASE UINT64_C(0x1fc00000)
@@ -17,8 +18,9 @@
 #define SN0_FLASH_PROBE 0x8000
 
 #define O2K_DESKSIDE "origin2000,topology=origin2000-deskside,nodes=2"
-#define O2K_DESKSIDE_SIZE "-smp 4 -m 512M"
+#define O2K_DESKSIDE_SIZE "-smp 4 -m 128M"
 #define O200_GIGACHANNEL "origin200,topology=origin200-gigachannel"
+#define O200_SIZE "-m 64M"
 
 /* Origin 300's 16 MiB two-position flash and the PROM image -bios takes. */
 #define SN1_FLASH_SIZE (16 * 1024 * 1024)
@@ -103,7 +105,8 @@ static QTestState *start_origin200_flash(const char *path)
 {
     g_autofree char *node = blockdev("flash", path);
 
-    return qtest_initf("-M origin200,node0-flash=flash -blockdev %s", node);
+    return qtest_initf("-M origin200,node0-flash=flash " O200_SIZE
+                       " -blockdev %s", node);
 }
 
 /*
@@ -177,7 +180,7 @@ static void test_sn0_node_flash_partly_bound_needs_bios(void)
     g_autofree char *node0 = blockdev("n0", path0);
     const char *args[] = {
         qtest_qemu_binary(NULL), "-M", O2K_DESKSIDE ",node0-flash=n0",
-        "-smp", "4", "-m", "512M", "-display", "none", "-S", "-qmp", "stdio",
+        "-smp", "4", "-m", "128M", "-display", "none", "-S", "-qmp", "stdio",
         "-blockdev", node0, NULL,
     };
 
@@ -191,7 +194,7 @@ static void test_sn0_node_flash_partly_bound_needs_bios(void)
 static void test_sn0_node_flash_legacy_drive(void)
 {
     g_autofree char *path = make_store("o200-legacy", SN0_FLASH_SIZE, 0x42);
-    QTestState *qts = qtest_initf("-M origin200 "
+    QTestState *qts = qtest_initf("-M origin200 " O200_SIZE " "
                                   "-drive if=pflash,file=%s,format=raw",
                                   path);
 
@@ -255,28 +258,40 @@ static void test_sn0_node_flash_refusals(void)
  */
 static void test_machine_help_lists_storage(void)
 {
-    static const char *const expected[][2] = {
-        { "origin200", "node0-flash=" },
-        { "origin200", "module0-nvram=" },
-        { "origin2000", "module0-nvram=" },
-        { "onyx2", "module0-nvram=" },
-        { "origin2000", "io0-flash=" },
-        { "onyx2", "nvram0-clock=" },
-        { "origin300", "node1-flash=" },
-        { "fuel", "nvram0=" },
-        { "octane", "node0-flash=" },
-        { "octane", "nvram0-clock=" },
-        { "octane", "x-uncatalogued-graphics=" },
-        { "octane", "bank3-size=" },
-        { "octane", "flash-strap=" },
-        { "octane", "topology=" },
-        { "octane", "nodes=" },
-        { "octane2", "nvram0=" },
-        { "octane2", "bank0-size=" },
+    static const char *const origin200_props[] = {
+        "node0-flash=", "module0-nvram=", NULL,
+    };
+    static const char *const origin2000_props[] = {
+        "module0-nvram=", "io0-flash=", NULL,
+    };
+    static const char *const onyx2_props[] = {
+        "module0-nvram=", "nvram0-clock=", NULL,
+    };
+    static const char *const origin300_props[] = { "node1-flash=", NULL };
+    static const char *const fuel_props[] = { "nvram0=", NULL };
+    static const char *const octane_props[] = {
+        "node0-flash=", "nvram0-clock=", "x-uncatalogued-graphics=",
+        "bank3-size=", "flash-strap=", "topology=", "nodes=", NULL,
+    };
+    static const char *const octane2_props[] = {
+        "nvram0=", "bank0-size=", NULL,
+    };
+    static const struct {
+        const char *machine;
+        const char *const *props;
+    } expected[] = {
+        { "origin200", origin200_props },
+        { "origin2000", origin2000_props },
+        { "onyx2", onyx2_props },
+        { "origin300", origin300_props },
+        { "fuel", fuel_props },
+        { "octane", octane_props },
+        { "octane2", octane2_props },
     };
 
     for (size_t i = 0; i < G_N_ELEMENTS(expected); i++) {
-        g_autofree char *machine = g_strdup_printf("%s,help", expected[i][0]);
+        g_autofree char *machine = g_strdup_printf("%s,help",
+                                                   expected[i].machine);
         const char *argv[] = {
             qtest_qemu_binary(NULL), "-M", machine, NULL,
         };
@@ -289,37 +304,79 @@ static void test_machine_help_lists_storage(void)
                                    &out, NULL, &status, &error));
         g_assert_no_error(error);
         g_assert_true(g_spawn_check_exit_status(status, NULL));
-        g_assert_nonnull(strstr(out, expected[i][1]));
+        for (size_t j = 0; expected[i].props[j]; j++) {
+            g_assert_nonnull(strstr(out, expected[i].props[j]));
+        }
     }
+}
+
+static QTestState *shared_none_qts;
+static QDict *shared_catalogue;
+static GHashTable *type_props_cache;
+
+static void props_table_free(gpointer p)
+{
+    if (p) {
+        g_hash_table_unref(p);
+    }
+}
+
+static QTestState *none_qts(QDict **catalogue)
+{
+    if (!shared_none_qts) {
+        shared_none_qts = qtest_init("-M none");
+        shared_catalogue = qtest_qmp(shared_none_qts,
+                                     "{'execute': 'query-sgi-machines'}");
+    }
+    *catalogue = qdict_get_qdict(shared_catalogue, "return");
+    return shared_none_qts;
+}
+
+static GHashTable *cached_type_props(QTestState *qts, const char *type)
+{
+    GHashTable *props;
+    g_autoptr(QDict) reply = NULL;
+    const QListEntry *entry;
+
+    if (!type_props_cache) {
+        type_props_cache = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                                 g_free, props_table_free);
+    }
+    if (g_hash_table_lookup_extended(type_props_cache, type, NULL,
+                                     (gpointer *)&props)) {
+        return props;
+    }
+    reply = qtest_qmp(qts,
+        "{'execute': 'qom-list-properties', 'arguments': {'typename': %s}}",
+        type);
+    if (!qdict_haskey(reply, "return")) {
+        g_hash_table_insert(type_props_cache, g_strdup(type), NULL);
+        return NULL;
+    }
+    props = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+    QLIST_FOREACH_ENTRY(qdict_get_qlist(reply, "return"), entry) {
+        QDict *property = qobject_to(QDict, qlist_entry_obj(entry));
+
+        g_hash_table_insert(props, g_strdup(qdict_get_str(property, "name")),
+                            g_strdup(qdict_get_str(property, "type")));
+    }
+    g_hash_table_insert(type_props_cache, g_strdup(type), props);
+    return props;
 }
 
 /* The QOM type of property @name of @type, or NULL if it has none. */
 static char *property_type(QTestState *qts, const char *type,
                            const char *name)
 {
-    g_autoptr(QDict) reply = qtest_qmp(qts,
-        "{'execute': 'qom-list-properties', 'arguments': {'typename': %s}}",
-        type);
-    const QListEntry *entry;
+    GHashTable *props = cached_type_props(qts, type);
 
-    QLIST_FOREACH_ENTRY(qdict_get_qlist(reply, "return"), entry) {
-        QDict *property = qobject_to(QDict, qlist_entry_obj(entry));
-
-        if (g_str_equal(qdict_get_str(property, "name"), name)) {
-            return g_strdup(qdict_get_str(property, "type"));
-        }
-    }
-    return NULL;
+    return props ? g_strdup(g_hash_table_lookup(props, name)) : NULL;
 }
 
 /* Whether @type is in this build: no Altix model without the Rust part. */
 static bool type_built(QTestState *qts, const char *type)
 {
-    g_autoptr(QDict) reply = qtest_qmp(qts,
-        "{'execute': 'qom-list-properties', 'arguments': {'typename': %s}}",
-        type);
-
-    return qdict_haskey(reply, "return");
+    return cached_type_props(qts, type) != NULL;
 }
 
 static QDict *setting_definition(QList *definitions, const char *name)
@@ -391,10 +448,8 @@ static void check_serial_line_properties(QTestState *qts, QDict *offering,
  */
 static void test_settings_name_properties(void)
 {
-    QTestState *qts = qtest_init("-M none");
-    g_autoptr(QDict) reply = qtest_qmp(qts,
-        "{'execute': 'query-sgi-machines'}");
-    QDict *catalogue = qdict_get_qdict(reply, "return");
+    QDict *catalogue;
+    QTestState *qts = none_qts(&catalogue);
     QList *definitions = qdict_get_qlist(catalogue, "setting-definitions");
     const QListEntry *entry, *item;
     unsigned int checked = 0;
@@ -478,16 +533,13 @@ static void test_settings_name_properties(void)
         }
     }
     g_assert_cmpuint(checked, >, 0);
-    qtest_quit(qts);
 }
 
 /* A family's gpu-property is a bool on the family's device. */
 static void test_gpu_properties_exist(void)
 {
-    QTestState *qts = qtest_init("-M none");
-    g_autoptr(QDict) reply = qtest_qmp(qts,
-        "{'execute': 'query-sgi-machines'}");
-    QDict *catalogue = qdict_get_qdict(reply, "return");
+    QDict *catalogue;
+    QTestState *qts = none_qts(&catalogue);
     const QListEntry *t, *s, *f;
     unsigned int boards = 0;
 
@@ -517,7 +569,6 @@ static void test_gpu_properties_exist(void)
         }
     }
     g_assert_cmpuint(boards, >, 0);
-    qtest_quit(qts);
 }
 
 /* One block node cannot back two stores. */
@@ -529,7 +580,7 @@ static void test_shared_node_refused(void)
     const char *args[] = {
         qtest_qemu_binary(NULL), "-M",
         "origin2000,topology=origin2000-deskside,nodes=2,"
-        "node0-flash=flash,node1-flash=flash", "-smp", "4", "-m", "512M",
+        "node0-flash=flash,node1-flash=flash", "-smp", "4", "-m", "128M",
         "-display", "none", "-S", "-qmp", "stdio", "-blockdev", node, NULL,
     };
 
@@ -739,8 +790,8 @@ static void test_io_flash_bound(void)
     assert_attached_to(qts, "io0", "/flash");
     qtest_quit(qts);
 
-    qts = qtest_initf("-M " O200_GIGACHANNEL ",io0-flash=io0 -blockdev %s",
-                      node);
+    qts = qtest_initf("-M " O200_GIGACHANNEL ",io0-flash=io0 " O200_SIZE
+                      " -blockdev %s", node);
     assert_attached_to(qts, "io0", "io7/flash");
     qtest_quit(qts);
     g_assert_cmpint(g_unlink(path), ==, 0);
@@ -756,7 +807,7 @@ static void test_io_flash_legacy_drive(void)
     assert_attached_to(qts, "sgi-baseio-flash0", "/flash");
     qtest_quit(qts);
 
-    qts = qtest_initf("-M " O200_GIGACHANNEL " -drive if=none,"
+    qts = qtest_initf("-M " O200_GIGACHANNEL " " O200_SIZE " -drive if=none,"
                       "id=sgi-gigachannel-flash0,file=%s,format=raw", path);
     assert_attached_to(qts, "sgi-gigachannel-flash0", "io7/flash");
     qtest_quit(qts);
@@ -840,8 +891,8 @@ static void test_nvram_bound(void)
 
     nvram_stores_init(&stores, "bound");
     qts = qtest_initf("-M origin200,nvram0=nv,nvram0-clock=nvclock "
-                      "-blockdev %s -blockdev %s", stores.nvram_node,
-                      stores.clock_node);
+                      O200_SIZE " -blockdev %s -blockdev %s",
+                      stores.nvram_node, stores.clock_node);
     assert_nvram_attached(qts);
     qtest_quit(qts);
 
@@ -867,7 +918,7 @@ static void test_nvram_without_clock(void)
     QTestState *qts;
 
     nvram_stores_init(&stores, "no-clock");
-    qts = qtest_initf("-M origin200,nvram0=nv -blockdev %s",
+    qts = qtest_initf("-M origin200,nvram0=nv " O200_SIZE " -blockdev %s",
                       stores.nvram_node);
     g_assert_cmpuint(attached_count(qts, "nv", "/rtc"), ==, 1);
     qtest_quit(qts);
@@ -881,7 +932,7 @@ static void test_nvram_legacy_drive(void)
     QTestState *qts;
 
     nvram_stores_init(&stores, "legacy");
-    qts = qtest_initf("-M origin200 "
+    qts = qtest_initf("-M origin200 " O200_SIZE " "
                       "-drive if=none,id=sgi-nvram0,file=%s,format=raw "
                       "-drive if=none,id=sgi-nvram0-clock,file=%s,format=raw",
                       stores.nvram, stores.clock);
@@ -984,7 +1035,8 @@ static void test_module_nvram_bound(void)
     g_autofree char *device = NULL;
     QTestState *qts;
 
-    qts = qtest_initf("-M origin200,module0-nvram=mnv -blockdev %s", node);
+    qts = qtest_initf("-M origin200,module0-nvram=mnv " O200_SIZE
+                      " -blockdev %s", node);
     device = attached_device(qts, "mnv");
     g_assert_cmpstr(device, ==, "/machine/node0/hub/nvram");
     qtest_quit(qts);
@@ -1028,8 +1080,9 @@ static void test_ds1744_bound(void)
     g_autofree char *clock_node = blockdev("rtc-clock", clock);
     QTestState *qts = qtest_initf(
         "-M " ONYX350 ",nvram0=rtc,nvram0-clock=rtc-clock "
-        "-cpu R16000 -smp 4 -m 8G -bios %s -display none -S "
-        "-blockdev %s -blockdev %s", prom, data_node, clock_node);
+        "-cpu R16000 -smp 4 " SGI_UNRESERVED_RAM("8192M") " -bios %s "
+        "-display none -S -blockdev %s -blockdev %s", prom, data_node,
+        clock_node);
 
     assert_attached_to(qts, "rtc", "/ds1744-io9");
     assert_attached_to(qts, "rtc-clock", "/ds1744-io9");
@@ -1141,6 +1194,15 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-machine-storage/expansion-flash/refusals",
                    test_expansion_flash_refusals);
     ret = g_test_run();
+    if (shared_catalogue) {
+        qobject_unref(shared_catalogue);
+    }
+    if (shared_none_qts) {
+        qtest_quit(shared_none_qts);
+    }
+    if (type_props_cache) {
+        g_hash_table_unref(type_props_cache);
+    }
     g_assert_cmpint(g_rmdir(directory), ==, 0);
     g_free(directory);
     return ret;

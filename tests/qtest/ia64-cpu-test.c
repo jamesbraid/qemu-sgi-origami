@@ -7,8 +7,10 @@
  */
 #include "qemu/osdep.h"
 #include "qemu/bswap.h"
+#include "qemu/units.h"
 #include "libqtest.h"
 #include "ia64-imgcheck-vector.h"
+#include "sgi-test.h"
 
 #define NOP (UINT64_C(1) << 27)
 
@@ -871,6 +873,17 @@ static void test_reserved_pal_words_fault_on_another_family(void)
     g_assert_true(faulted);
 }
 
+static QTestState *noop_vm(const char *cpu, uint64_t entry)
+{
+    const char *ram = entry < 64 * MiB ? "-m 64M"
+                                       : SGI_UNRESERVED_RAM("4096M");
+
+    return qtest_initf("-machine none -cpu %s %s -accel tcg -S "
+                       "-action panic=pause "
+                       "-device loader,addr=0x%" PRIx64 ",cpu-num=0",
+                       cpu, ram, entry);
+}
+
 /*
  * Run a program with a reserved word in the bundle at word_at (M in slot 1 or B
  * in slot 2); true if it reached its marker store, false if the VM stopped.
@@ -878,10 +891,7 @@ static void test_reserved_pal_words_fault_on_another_family(void)
 static bool run_noop_word(const char *cpu, uint64_t word_at, bool b_word,
                           uint64_t m_word)
 {
-    g_autofree char *args = g_strdup_printf(
-        "-machine none -cpu %s -m 4G -accel tcg -S -action panic=pause "
-        "-device loader,addr=0x%" PRIx64 ",cpu-num=0", cpu, word_at - 0x10);
-    QTestState *s = qtest_init(args);
+    QTestState *s = noop_vm(cpu, word_at - 0x10);
     /* A loaded host can take seconds to start the guest. */
     int64_t deadline = g_get_monotonic_time() + 30 * G_TIME_SPAN_SECOND;
     bool ran = false;
@@ -913,6 +923,7 @@ static bool run_noop_word(const char *cpu, uint64_t word_at, bool b_word,
             ran = true;
             break;
         }
+        g_usleep(2000);
     } while (g_get_monotonic_time() < deadline);
     if (ran) {
         g_autofree char *registers = qtest_hmp(s, "info registers");
@@ -962,11 +973,7 @@ static void test_reserved_words_run_in_ram(void)
  */
 static bool run_reserved_b(uint64_t at, bool *frame_kept)
 {
-    g_autofree char *args = g_strdup_printf(
-        "-machine none -cpu madison-1600-3m -m 4G "
-        "-accel tcg -S -action panic=pause "
-        "-device loader,addr=0x%" PRIx64 ",cpu-num=0", at - 0x60);
-    QTestState *s = qtest_init(args);
+    QTestState *s = noop_vm("madison-1600-3m", at - 0x60);
     /* A loaded host can take seconds to start the guest. */
     int64_t deadline = g_get_monotonic_time() + 30 * G_TIME_SPAN_SECOND;
     bool ran = false;
@@ -998,6 +1005,7 @@ static bool run_reserved_b(uint64_t at, bool *frame_kept)
             ran = true;
             break;
         }
+        g_usleep(2000);
     } while (g_get_monotonic_time() < deadline);
     if (ran) {
         g_autofree char *registers = qtest_hmp(s, "info registers");
@@ -1093,13 +1101,16 @@ static void test_other_reserved_words_still_fault(void)
 #define IC_WRAP_UNITS   1  /* r3 = 2^60 + units */
 #define IC_HIGH_IMAGE   2  /* r2 = 4 GiB, past the end of RAM */
 #define IC_NO_GATE      4  /* leave MSR 1225 clear */
-#define IC_NO_KEY       8  /* 1 GiB of RAM: the key addresses are unmapped */
+#define IC_NO_KEY       8  /* key address 0x2000000 is past 16 MiB RAM */
 #define IC_NO_KEY_ADDR  16 /* leave the pal-auth-key-addr property at 0 */
 #define IC_L3_KEY       32 /* a private L3 way covers the key addresses */
 
 /* The PAL's way install: tag state 3, one range write for way 0, MSR 1504. */
-#define IC_L3_WAY_BASE  0xfffc0000ULL
+#define IC_L3_WAY_BASE  UINT64_C(0x40000)
+#define IC_KEY_BASE     UINT64_C(0x7a1d0)
 #define IC_L3_TAG       ((IC_L3_WAY_BASE >> 18 << 22) | 3)
+
+static QTestState *shared_ic_qts;
 
 static void ic_msr_set(QTestState *s, uint64_t *at, uint64_t slot,
                        unsigned msr, uint64_t value)
@@ -1137,25 +1148,46 @@ static void load_shifted(QTestState *s, uint64_t *at, unsigned reg,
  * PAL_A's addresses. Execution continues at b0 (marker 0x1010); *r1 gets r1.
  */
 static QTestState *start_image_check(const uint8_t *component, uint64_t units,
-                                     unsigned flags)
+                                     unsigned flags, bool *shared)
 {
-    g_autofree char *args = g_strdup_printf(
-        "-machine none -cpu madison-1600-3m%s -m %s -accel tcg -S "
-        "-action panic=pause -device loader,addr=0x2000,cpu-num=0",
-        (flags & IC_NO_KEY_ADDR) ? "" : ",pal-auth-key-addr=0xffffa1d0",
-        (flags & IC_NO_KEY) ? "1G" : "4G");
-    QTestState *s = qtest_init(args);
+    bool can_share = !(flags & (IC_NO_KEY | IC_NO_KEY_ADDR));
+    QTestState *s;
     uint64_t at = 0x2020;
+
+    if (can_share) {
+        *shared = true;
+        if (!shared_ic_qts) {
+            shared_ic_qts = qtest_initf(
+                "-machine none -cpu madison-1600-3m,pal-auth-key-addr=0x%"
+                PRIx64 " -m 16M -accel tcg -S -action panic=pause "
+                "-device loader,addr=0x2000,cpu-num=0", IC_KEY_BASE);
+        } else {
+            qtest_system_reset(shared_ic_qts);
+        }
+        s = shared_ic_qts;
+    } else {
+        g_autofree char *key_arg = (flags & IC_NO_KEY_ADDR) ? g_strdup("") :
+            g_strdup(",pal-auth-key-addr=0x2000000");
+
+        *shared = false;
+        s = qtest_initf(
+            "-machine none -cpu madison-1600-3m%s -m 16M -accel tcg -S "
+            "-action panic=pause -device loader,addr=0x2000,cpu-num=0",
+            key_arg);
+    }
 
     if (flags & IC_L3_KEY) {
         ic_install_l3_way(s, &at);
     }
-    qtest_memwrite(s, 0xffffa1d0, vec_p, sizeof(vec_p));
-    qtest_memwrite(s, 0xffffa250, vec_g, sizeof(vec_g));
-    qtest_memwrite(s, 0xffffa2d0, vec_y, sizeof(vec_y));
-    qtest_memwrite(s, 0xffffa350, vec_q, sizeof(vec_q));
+    if (!(flags & IC_NO_KEY)) {
+        qtest_memwrite(s, IC_KEY_BASE, vec_p, sizeof(vec_p));
+        qtest_memwrite(s, IC_KEY_BASE + 0x80, vec_g, sizeof(vec_g));
+        qtest_memwrite(s, IC_KEY_BASE + 0x100, vec_y, sizeof(vec_y));
+        qtest_memwrite(s, IC_KEY_BASE + 0x180, vec_q, sizeof(vec_q));
+    }
     qtest_memwrite(s, 0x1800, component, sizeof(vec_component));
     qtest_writeq(s, 0x1000, UINT64_MAX);
+    qtest_writeq(s, 0x1010, 0);
     /* b0 is zero after reset, so the service must resume at address 0. */
     bundle(s, 0x0, 1, st8(10, 1), adds(10, 16, 10), NOP);
     bundle(s, 0x10, 1, st8(10, 13), NOP, NOP);
@@ -1187,7 +1219,8 @@ static QTestState *start_image_check(const uint8_t *component, uint64_t units,
 static uint64_t run_image_check(const uint8_t *component, uint64_t units,
                                 unsigned flags)
 {
-    QTestState *s = start_image_check(component, units, flags);
+    bool shared;
+    QTestState *s = start_image_check(component, units, flags, &shared);
     int64_t deadline = g_get_monotonic_time() + 10 * G_TIME_SPAN_SECOND;
     uint64_t marker = 0;
     uint64_t r1;
@@ -1198,7 +1231,9 @@ static uint64_t run_image_check(const uint8_t *component, uint64_t units,
     qtest_qmp_assert_success(s, "{ 'execute': 'stop' }");
     g_assert_cmphex(marker, ==, 0x42);
     r1 = qtest_readq(s, 0x1000);
-    qtest_quit(s);
+    if (!shared) {
+        qtest_quit(s);
+    }
     return r1;
 }
 
@@ -1258,7 +1293,8 @@ static void test_bria_image_check_reads_l3_way_over_key(void)
 
 static void test_bria_image_check_needs_the_gate(void)
 {
-    QTestState *s = start_image_check(vec_component, 63, IC_NO_GATE);
+    bool shared;
+    QTestState *s = start_image_check(vec_component, 63, IC_NO_GATE, &shared);
     QDict *reply;
 
     /* With MSR 1225 clear the call is the IA-32 transition and stops. */
@@ -1268,7 +1304,9 @@ static void test_bria_image_check_needs_the_gate(void)
                     ==, "guest-panicked");
     qobject_unref(reply);
     g_assert_cmphex(qtest_readq(s, 0x1010), !=, 0x42);
-    qtest_quit(s);
+    if (!shared) {
+        qtest_quit(s);
+    }
 }
 
 static void test_bria_service_image_stops(void)
@@ -5633,6 +5671,9 @@ static void test_single_step_trap_reports_the_completed_slot(void)
     single_step_trap_ei(true);
 }
 
+static QTestState *shared_smp_qts;
+static QTestState *shared_init_qts;
+
 /* Two vCPUs under MTTCG, each running a RAM program from its loader cpu-num. */
 static QTestState *smp_start_with(const char *extra)
 {
@@ -5644,8 +5685,8 @@ static QTestState *smp_start_with(const char *extra)
     g_assert_cmpint(fd, >=, 0);
     g_assert_cmpint(ftruncate(fd, 6 * 1024 * 1024), ==, 0);
     close(fd);
-    args = g_strdup_printf("-machine altix350 -smp 2 -m 2G -bios %s "
-                           "-accel tcg,thread=multi -S "
+    args = g_strdup_printf("-machine altix350 -smp 2 " SGI_UNRESERVED_RAM("2048M")
+                           " -bios %s -accel tcg,thread=multi -S "
                            "-device loader,addr=0x2000,cpu-num=0 "
                            "-device loader,addr=0x4000,cpu-num=1 %s",
                            flash, extra);
@@ -5654,9 +5695,22 @@ static QTestState *smp_start_with(const char *extra)
     return s;
 }
 
+static void smp_reset_ram(QTestState *s)
+{
+    qtest_system_reset(s);
+    qtest_memset(s, 0x1000, 0, 0x1000);
+    qtest_writeq(s, 0x6000, 0);
+    qtest_writeq(s, 0x40001000, 0);
+}
+
 static QTestState *smp_start(void)
 {
-    return smp_start_with("");
+    if (!shared_smp_qts) {
+        shared_smp_qts = smp_start_with("");
+    } else {
+        smp_reset_ram(shared_smp_qts);
+    }
+    return shared_smp_qts;
 }
 
 static uint64_t ld8_acq(unsigned dest, unsigned base)
@@ -5716,7 +5770,6 @@ static void test_smp_fetchadd_loses_no_increment(void)
     smp_fetchadd_program(s, 0x4000, 0x1010);
     smp_wait_markers(s, 0x1008, 0x1010);
     g_assert_cmpuint(qtest_readq(s, 0x1000), ==, 8000);
-    qtest_quit(s);
 }
 
 /* Whether @flag ("HALTED: 1") is in processor @cpu's register dump. */
@@ -5745,17 +5798,23 @@ static void hook_set(QTestState *s, const char *property, const char *value)
 /* INIT to processor 1 once both ran; a panic or shutdown event fails here. */
 static QTestState *smp_init_cpu1(void)
 {
-    QTestState *s = smp_start_with("-action panic=none "
-                                   "-device ia64-purge-test,id=hook");
+    QTestState *s;
     QDict *status;
 
+    if (!shared_init_qts) {
+        shared_init_qts = smp_start_with("-action panic=none "
+                                         "-device ia64-purge-test,id=hook");
+    } else {
+        smp_reset_ram(shared_init_qts);
+    }
+    s = shared_init_qts;
     smp_fetchadd_program(s, 0x2000, 0x1008);
     smp_fetchadd_program(s, 0x4000, 0x1010);
     smp_wait_markers(s, 0x1008, 0x1010);
     qtest_qmp_assert_success(s, "{ 'execute': 'cont' }");
     hook_set(s, "init", "1");
     for (unsigned i = 0; i < 500 && !cpu_dump_has(s, 1, "HALTED: 1"); i++) {
-        g_usleep(10000);
+        g_usleep(1000);
     }
     status = qtest_qmp_assert_success_ref(s, "{ 'execute': 'query-status' }");
     g_assert_cmpstr(qdict_get_str(status, "status"), ==, "running");
@@ -5774,7 +5833,6 @@ static void test_init_parks_only_its_processor(void)
     g_assert_true(cpu_dump_has(s, 1, "PARKED: 1"));
     g_assert_true(cpu_dump_has(s, 0, "HALTED: 0"));
     g_assert_true(cpu_dump_has(s, 0, "PARKED: 0"));
-    qtest_quit(s);
 }
 
 /* A parked processor stays down when an interrupt arrives. */
@@ -5786,7 +5844,6 @@ static void test_parked_cpu_ignores_interrupts(void)
     g_usleep(300000);
     g_assert_true(cpu_dump_has(s, 1, "HALTED: 1"));
     g_assert_true(cpu_dump_has(s, 1, "PARKED: 1"));
-    qtest_quit(s);
 }
 
 /* A reset takes the processor out of the park. */
@@ -5798,7 +5855,6 @@ static void test_reset_unparks_the_cpu(void)
     hook_set(s, "reset", "1");
     g_assert_true(cpu_dump_has(s, 1, "HALTED: 0"));
     g_assert_true(cpu_dump_has(s, 1, "PARKED: 0"));
-    qtest_quit(s);
 }
 
 /* cpu 0 writes data and releases a flag; cpu 1 acquires it, sees the data. */
@@ -5856,7 +5912,6 @@ static void test_smp_release_acquire_message_passing(void)
     bundle(s, bt + 16, 0x11, NOP, NOP, branch(0));
     smp_wait_markers(s, 0x1008, 0x1010);
     g_assert_cmpuint(qtest_readq(s, 0x1020), ==, 7 * rounds);
-    qtest_quit(s);
 }
 
 /* cmpxchg8.acq r8 = [r14], r16, ar.ccv (M16, x6 0x03). */
@@ -5905,7 +5960,6 @@ static void test_smp_lock_gives_mutual_exclusion(void)
     smp_lock_program(s, 0x4000, 0x1010, 3000, cmpxchg8_acq());
     smp_wait_markers(s, 0x1008, 0x1010);
     g_assert_cmpuint(qtest_readq(s, 0x1208), ==, 6000);
-    qtest_quit(s);
 }
 
 /* xchg8.acq r8 = [r14], r16 (M16, x6 0x0b). */
@@ -5924,7 +5978,6 @@ static void test_smp_xchg_lock_gives_mutual_exclusion(void)
     smp_lock_program(s, 0x4000, 0x1010, 3000, xchg8_acq());
     smp_wait_markers(s, 0x1008, 0x1010);
     g_assert_cmpuint(qtest_readq(s, 0x1208), ==, 6000);
-    qtest_quit(s);
 }
 
 /* Read ar.itc 2000 times: count readings below the last, report first/last. */
@@ -5975,7 +6028,6 @@ static void test_smp_itc_is_monotonic_on_each_cpu(void)
         g_assert_cmpuint(qtest_readq(s, outs[i]), ==, 0);
         g_assert_cmpuint(last - first, >=, 2000 * 5);
     }
-    qtest_quit(s);
 }
 
 /*
@@ -6051,7 +6103,6 @@ static void test_smp_ptc_g_purges_the_other_cpus_translation(void)
     smp_wait_markers(s, 0x1010, 0x1018);
     g_assert_cmphex(qtest_readq(s, 0x6000), ==, 0x42);  /* store before ptc.g */
     g_assert_cmphex(qtest_readq(s, 0x1000), ==, 1);     /* store after: miss */
-    qtest_quit(s);
 }
 
 /*
@@ -6060,10 +6111,10 @@ static void test_smp_ptc_g_purges_the_other_cpus_translation(void)
  * changes that dword behind its back, and cpu 0 stores to 0x1040 or
  * to 0x1000. The ld8.c.nc that follows reloads only if the entry is gone.
  */
-static QTestState *smp_alat_run(uint64_t cpu0_store_address, unsigned stores,
-                                uint64_t entry, bool spill)
+static QTestState *smp_alat_run_opts(uint64_t cpu0_store_address, unsigned stores,
+                                     uint64_t entry, bool spill, bool fresh)
 {
-    QTestState *s = smp_start();
+    QTestState *s = fresh ? smp_start_with("") : smp_start();
     uint64_t at = 0x2000;
     uint64_t bt = 0x4000;
     int64_t deadline = g_get_monotonic_time() + 20 * G_TIME_SPAN_SECOND;
@@ -6151,10 +6202,16 @@ static QTestState *smp_alat_run(uint64_t cpu0_store_address, unsigned stores,
     return s;
 }
 
+static QTestState *smp_alat_run(uint64_t cpu0_store_address, unsigned stores,
+                                uint64_t entry, bool spill)
+{
+    return smp_alat_run_opts(cpu0_store_address, stores, entry, spill, false);
+}
+
 static QTestState *smp_alat_program(uint64_t cpu0_store_address,
                                     unsigned stores, uint64_t entry)
 {
-    return smp_alat_run(cpu0_store_address, stores, entry, false);
+    return smp_alat_run_opts(cpu0_store_address, stores, entry, false, false);
 }
 
 static void test_smp_store_elsewhere_keeps_an_alat_entry(void)
@@ -6162,7 +6219,6 @@ static void test_smp_store_elsewhere_keeps_an_alat_entry(void)
     QTestState *s = smp_alat_program(0x1040, 400, 0x1000);
 
     g_assert_cmphex(qtest_readq(s, 0x1010), ==, 0x11);   /* hit: no reload */
-    qtest_quit(s);
 }
 
 static void test_smp_store_to_the_same_dword_invalidates_an_alat_entry(void)
@@ -6170,7 +6226,6 @@ static void test_smp_store_to_the_same_dword_invalidates_an_alat_entry(void)
     QTestState *s = smp_alat_program(0x1000, 400, 0x1000);
 
     g_assert_cmphex(qtest_readq(s, 0x1010), ==, 0x88);   /* miss: reload */
-    qtest_quit(s);
 }
 
 /*
@@ -6183,10 +6238,8 @@ static void test_smp_alat_log_holds_1023_stores_and_then_laps(void)
     QTestState *s = smp_alat_program(0x1040, 1022, 0x1000);
 
     g_assert_cmphex(qtest_readq(s, 0x1010), ==, 0x11);   /* replayed: kept */
-    qtest_quit(s);
     s = smp_alat_program(0x1040, 1023, 0x1000);
     g_assert_cmphex(qtest_readq(s, 0x1010), ==, 0x77);   /* lapped: dropped */
-    qtest_quit(s);
 }
 
 /*
@@ -6198,7 +6251,6 @@ static void test_smp_lapped_alat_log_keeps_an_entry_in_another_granule(void)
     QTestState *s = smp_alat_program(0x1040, 1023, 0x40001000);
 
     g_assert_cmphex(qtest_readq(s, 0x1010), ==, 0x11);   /* kept */
-    qtest_quit(s);
 }
 
 /*
@@ -6211,16 +6263,14 @@ static void test_smp_lapped_alat_log_by_granule_and_bound(void)
 
     s = smp_alat_program(0x1040, 3000, 0x40001000);
     g_assert_cmphex(qtest_readq(s, 0x1010), ==, 0x11);   /* kept */
-    qtest_quit(s);
     s = smp_alat_program(0x1040, 3000, 0x1000);
     g_assert_cmphex(qtest_readq(s, 0x1010), ==, 0x77);   /* same granule */
-    qtest_quit(s);
-    s = smp_alat_program(0x1040, 64510, 0x40001000);
+    /* The exact 63-chunk boundary needs a zero store sequence. */
+    s = smp_alat_run_opts(0x1040, 64510, 0x40001000, false, true);
     g_assert_cmphex(qtest_readq(s, 0x1010), ==, 0x11);   /* 63 chunks - 1 */
     qtest_quit(s);
     s = smp_alat_program(0x1040, 64511, 0x40001000);
     g_assert_cmphex(qtest_readq(s, 0x1010), ==, 0x77);   /* 63 chunks: all */
-    qtest_quit(s);
 }
 
 /*
@@ -6232,7 +6282,6 @@ static void test_smp_faulting_store_keeps_an_alat_entry(void)
     QTestState *s = smp_alat_program(1ULL << 55, 1, 0x1000);
 
     g_assert_cmphex(qtest_readq(s, 0x1010), ==, 0x11);   /* kept */
-    qtest_quit(s);
 }
 
 /*
@@ -6245,7 +6294,6 @@ static void test_smp_rse_spill_invalidates_an_alat_entry(void)
     QTestState *s = smp_alat_run(0, 1, 0x1000, true);
 
     g_assert_cmphex(qtest_readq(s, 0x1010), ==, 0x88);   /* miss: reload */
-    qtest_quit(s);
 }
 
 /*
@@ -6375,8 +6423,8 @@ static QTestState *l3_start(void)
     g_assert_cmpint(pwrite(fd, fit, sizeof(fit), 0x100), ==, sizeof(fit));
     g_assert_cmpint(pwrite(fd, ptr, 4, flash_size - 0x20), ==, 4);
     close(fd);
-    args = g_strdup_printf("-machine altix350 -smp 2 -m 2G -bios %s "
-                           "-accel tcg,thread=multi -S "
+    args = g_strdup_printf("-machine altix350 -smp 2 " SGI_UNRESERVED_RAM("2048M")
+                           " -bios %s -accel tcg,thread=multi -S "
                            "-device loader,addr=0x1100000,cpu-num=0 "
                            "-device loader,addr=0x1104000,cpu-num=1", flash);
     s = qtest_init(args);
@@ -6884,5 +6932,17 @@ int main(int argc, char **argv)
                    test_single_step_trap_reports_the_completed_slot);
     qtest_add_func("ia64/ptc-g-and-ptc-ga-purge",
                    test_ptc_g_and_ptc_ga_purge);
-    return g_test_run();
+    {
+        int ret = g_test_run();
+        QTestState *const pooled[] = {
+            shared_ic_qts, shared_smp_qts, shared_init_qts,
+        };
+
+        for (unsigned i = 0; i < G_N_ELEMENTS(pooled); i++) {
+            if (pooled[i]) {
+                qtest_quit(pooled[i]);
+            }
+        }
+        return ret;
+    }
 }
