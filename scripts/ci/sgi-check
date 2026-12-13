@@ -1212,11 +1212,12 @@ def smoke(args):
     selected = build.path / 'selected-qtests.txt'
     selected.write_text('\n'.join(qtests) + '\n' if qtests else '',
                         encoding='utf-8')
-    # Pull requests run the quick setup, which leaves out the slow suite
-    # and the cases a qtest registers only under g_test_slow(). The
-    # merge queue's full run keeps the thorough setup. Meson refuses a
-    # named test its setup leaves out, and the report check refuses an
-    # empty selection, so drop those tests here and say so.
+    # Pull requests and the merge queue's full run use the quick setup,
+    # which leaves out the slow suite and the cases a qtest registers
+    # only under g_test_slow(). Nightly thorough runs keep the thorough
+    # setup. Meson refuses a named test its setup leaves out, and the
+    # report check refuses an empty selection, so drop those tests here
+    # and say so.
     suites = build.registered_tests()
     runnable = [test for test in qtests if test == QOS_TEST or
                 not suites[test] & set(QUICK_EXCLUDED_SUITES)]
@@ -1240,7 +1241,7 @@ def smoke(args):
                          processes=QTEST_PROCESSES, setup='qemu:quick')
     if QOS_TEST in kept:
         # In the slow suite, which the quick setup leaves out, so run it
-        # under the thorough setup that names it, as the full run does.
+        # under the thorough setup that names it.
         names = build.path / 'qos-qtests.txt'
         names.write_text(QOS_TEST + '\n', encoding='utf-8')
         expected = build.path / 'expected-qos-qtests.txt'
@@ -1493,17 +1494,22 @@ def json_test_results(build_path, logbase):
     return seen, failed
 
 
-def full_qtest(build, index, count):
+def full_qtest(build, index, count, thorough=False):
     """Run one of count roughly equal shares of the MIPS64 qtests.
 
     Only the last shard (index == count) also builds and runs the IA-64
     qtests, so earlier shards do not compile ia64-softmmu redundantly.
     """
+    setup = 'qemu:thorough' if thorough else 'qemu:quick'
     include_ia64 = index == count
     every = build.path / 'full-qtest.all'
     suites = ['--suite', 'qemu:qtest-mips64']
     if include_ia64:
         suites.extend(['--suite', 'qemu:qtest-ia64'])
+    if not thorough:
+        # Meson refuses named slow/thorough tests under qemu:quick.
+        for suite in QUICK_EXCLUDED_SUITES:
+            suites.extend(['--exclude-suite', f'qemu:{suite}'])
     build.list_meson_tests(every, *suites)
     all_tests = [test for test in every.read_text(encoding='utf-8').split()
                  if test not in IA64_QTESTS_EXCLUDED]
@@ -1532,7 +1538,7 @@ def full_qtest(build, index, count):
     expected.write_text('\n'.join(share) + '\n', encoding='utf-8')
     try:
         build.meson_test(logbase, share, expected,
-                         processes=QTEST_PROCESSES)
+                         processes=QTEST_PROCESSES, setup=setup)
     except subprocess.CalledProcessError:
         seen, failed = json_test_results(build.path, logbase)
         if (not (1 <= len(failed) <= MAX_QTEST_RETRIES) or
@@ -1546,7 +1552,8 @@ def full_qtest(build, index, count):
         retry_expected = build.path / f'{retry_logbase}.expected'
         retry_expected.write_text('\n'.join(failed) + '\n', encoding='utf-8')
         build.meson_test(retry_logbase, failed, retry_expected,
-                         processes=min(QTEST_PROCESSES, len(failed)))
+                         processes=min(QTEST_PROCESSES, len(failed)),
+                         setup=setup)
         flakes = build.path / RECOVERED_FLAKES_FILE
         flakes.parent.mkdir(parents=True, exist_ok=True)
         with open(flakes, 'a', encoding='utf-8') as out:
@@ -1599,10 +1606,11 @@ def full_part(text):
 
 def full(args):
     build = Build(args.build)
+    thorough = getattr(args, 'thorough', False)
     if args.part is None:
         full_functional(build)
         full_rust_crates(build)
-        full_qtest(build, 1, 1)
+        full_qtest(build, 1, 1, thorough=thorough)
         return
     functional, rust, index, count = parse_part(args.part)
     if functional:
@@ -1610,7 +1618,7 @@ def full(args):
     if rust:
         full_rust_crates(build)
     if index:
-        full_qtest(build, index, count)
+        full_qtest(build, index, count, thorough=thorough)
 
 
 def needs_passed(args):
@@ -1815,8 +1823,8 @@ def main(argv=None):
     mode.set_defaults(func=smoke)
 
     mode = modes.add_parser(
-        'full', help='the merge-queue checks: every qtest in the '
-                     'thorough setup, the PROM, '
+        'full', help='the merge-queue checks: quick-setup qtests '
+                     '(or thorough with --thorough), the PROM, '
                      'one-CPU Linux and IRIX boots, and every ROM')
     mode.add_argument('--part', type=full_part,
                       help='run one part, as each full-run job does: '
@@ -1827,6 +1835,9 @@ def main(argv=None):
                            'functional+qtest-1-of-N (both, with a smaller '
                            'share 1 to pay for the functional tests); '
                            'default all')
+    mode.add_argument('--thorough', action='store_true',
+                      help='run qtests under qemu:thorough instead of '
+                           'qemu:quick')
     mode.set_defaults(func=full)
 
     mode = modes.add_parser(

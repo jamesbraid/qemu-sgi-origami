@@ -1211,26 +1211,88 @@ class ParsePart(unittest.TestCase):
 
 
 class FullModes(unittest.TestCase):
-    def run_full(self, part):
+    def run_full(self, part, thorough=False):
         calls = []
         with mock.patch.object(sgi_check, 'full_functional',
                                lambda build: calls.append('functional')), \
                 mock.patch.object(sgi_check, 'full_rust_crates',
                                   lambda build: calls.append('rust')), \
                 mock.patch.object(sgi_check, 'full_qtest',
-                                  lambda build, i, n: calls.append((i, n))):
-            sgi_check.full(argparse.Namespace(build=Path('b'), part=part))
+                                  lambda build, i, n, thorough=False:
+                                  calls.append((i, n, thorough))):
+            sgi_check.full(argparse.Namespace(build=Path('b'), part=part,
+                                              thorough=thorough))
         return calls
 
     def test_each_part_runs_what_it_names(self):
         self.assertEqual(self.run_full('functional'), ['functional'])
         self.assertEqual(self.run_full('rust'), ['rust'])
-        self.assertEqual(self.run_full('qtest-3-of-3'), [(3, 3)])
+        self.assertEqual(self.run_full('qtest-3-of-3'), [(3, 3, False)])
         self.assertEqual(self.run_full('functional+qtest-1-of-3'),
-                         ['functional', (1, 3)])
+                         ['functional', (1, 3, False)])
+        self.assertEqual(self.run_full('qtest-1-of-1', thorough=True),
+                         [(1, 1, True)])
 
     def test_no_part_runs_everything(self):
-        self.assertEqual(self.run_full(None), ['functional', 'rust', (1, 1)])
+        self.assertEqual(self.run_full(None),
+                         ['functional', 'rust', (1, 1, False)])
+
+    def test_thorough_flag_defaults_false_and_sets_true(self):
+        with mock.patch.object(sgi_check, 'full_qtest') as qtest, \
+                mock.patch.object(sgi_check, 'collect_cores'):
+            sgi_check.main(['--build', '/b', 'full', '--part', 'qtest-1-of-1'])
+            sgi_check.main(['--build', '/b', 'full', '--part', 'qtest-1-of-1',
+                            '--thorough'])
+        self.assertEqual(qtest.call_args_list[0].kwargs['thorough'], False)
+        self.assertEqual(qtest.call_args_list[1].kwargs['thorough'], True)
+
+
+class FullQtestSetup(unittest.TestCase):
+    """full_qtest uses qemu:quick by default and qemu:thorough with --thorough."""
+
+    def run_full_qtest(self, thorough=False, fail_once=False):
+        calls = []
+        selections = []
+
+        class SetupBuild(FakeBuild):
+            def list_meson_tests(self, dest, *selection):
+                selections.append(selection)
+                dest.write_text('qtest-mips64/a-test\nqtest-ia64/ia64-cpu-test\n',
+                                encoding='utf-8')
+
+            def meson_test(self, logbase, args, expect, **kw):
+                calls.append((logbase, kw.get('setup')))
+                if fail_once and not logbase.endswith('-retry'):
+                    logs = self.path / 'meson-logs'
+                    logs.mkdir(exist_ok=True)
+                    (logs / f'{logbase}.json').write_text(
+                        json.dumps({'name': 'qtest-mips64/a-test',
+                                    'result': 'TIMEOUT'}) + '\n' +
+                        json.dumps({'name': 'qtest-ia64/ia64-cpu-test',
+                                    'result': 'OK'}) + '\n',
+                        encoding='utf-8')
+                    raise subprocess.CalledProcessError(1, ['meson'])
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                contextlib.redirect_stdout(io.StringIO()):
+            sgi_check.full_qtest(SetupBuild(Path(tmp), {}), 1, 1,
+                                 thorough=thorough)
+        return selections[0], calls
+
+    def test_default_uses_quick_and_excludes_slow_suites(self):
+        selection, calls = self.run_full_qtest(thorough=False, fail_once=True)
+        self.assertEqual(selection, (
+            '--suite', 'qemu:qtest-mips64', '--suite', 'qemu:qtest-ia64',
+            '--exclude-suite', 'qemu:slow', '--exclude-suite', 'qemu:thorough'))
+        self.assertEqual(calls, [('full-qtest-1-of-1', 'qemu:quick'),
+                                 ('full-qtest-1-of-1-retry', 'qemu:quick')])
+
+    def test_thorough_keeps_all_suites_and_uses_thorough_setup(self):
+        selection, calls = self.run_full_qtest(thorough=True, fail_once=True)
+        self.assertEqual(selection, (
+            '--suite', 'qemu:qtest-mips64', '--suite', 'qemu:qtest-ia64'))
+        self.assertEqual(calls, [('full-qtest-1-of-1', 'qemu:thorough'),
+                                 ('full-qtest-1-of-1-retry', 'qemu:thorough')])
 
 
 class NeedsPassed(unittest.TestCase):
