@@ -36,6 +36,32 @@ static char *sn1_prom;
 static char *ip53_data;
 static char *ip53_clock;
 static QDict *catalogue;
+static GHashTable *offered_slots;
+static GHashTable *offered_products;
+static GHashTable *offered_settings;
+
+static void offered_mark(GHashTable **table, const char *key)
+{
+    if (!*table) {
+        *table = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    }
+    g_hash_table_add(*table, g_strdup(key));
+}
+
+static bool offered_seen(GHashTable *table, const char *key)
+{
+    return table && g_hash_table_contains(table, key);
+}
+
+static void mark_offered_pipe(const char *topology, const char *slot,
+                              const char *device, const char *product)
+{
+    g_autofree char *skey = g_strdup_printf("%s/%s", topology, slot);
+    g_autofree char *pkey = g_strdup_printf("%s/%s", device, product);
+
+    offered_mark(&offered_slots, skey);
+    offered_mark(&offered_products, pkey);
+}
 
 /* How to launch each topology that has a graphics record. */
 typedef struct Launch {
@@ -620,9 +646,12 @@ static void test_default(const void *data)
         QDict *pipe = qdict_get_qdict(slot, "default");
 
         if (pipe) {
+            const char *device = device_for(qdict_get_str(pipe, "family"));
+
             g_assert_nonnull(l->default_path);
-            assert_pipe(qts, l->default_path,
-                        device_for(qdict_get_str(pipe, "family")), pipe);
+            assert_pipe(qts, l->default_path, device, pipe);
+            mark_offered_pipe(l->topology, qdict_get_str(slot, "name"), device,
+                              qdict_get_str(pipe, "product"));
         }
     }
     /* A machine with no default pipe leaves every XIO slot empty. */
@@ -843,23 +872,22 @@ static void test_refusals(void)
 
 /*
  * Every product each slot offers is built there, and every value each
- * setting offers: one launch per product at the first slot offering it,
- * one per slot with that slot's first product, and one per further
- * setting value.
+ * setting offers: across tests that run in the same invocation, one launch
+ * per slot, per (device, product), and per further non-default setting value.
  */
 static void test_offered(const void *data)
 {
     const Launch *l = data;
     QDict *g = graphics_record(l->topology);
-    g_autoptr(GHashTable) seen = g_hash_table_new_full(g_str_hash,
-                                                       g_str_equal, g_free,
-                                                       NULL);
     const QListEntry *s, *f, *p, *v;
 
     QLIST_FOREACH_ENTRY(qdict_get_qlist(g, "slots"), s) {
         QDict *slot = qobject_to(QDict, qlist_entry_obj(s));
+        const char *slot_name = qdict_get_str(slot, "name");
+        g_autofree char *skey = g_strdup_printf("%s/%s", l->topology,
+                                                slot_name);
         g_autofree char *where = placement(slot);
-        bool slot_tried = false;
+        bool slot_tried = offered_seen(offered_slots, skey);
 
         QLIST_FOREACH_ENTRY(qdict_get_qlist(slot, "families"), f) {
             QDict *family = qobject_to(QDict, qlist_entry_obj(f));
@@ -868,45 +896,77 @@ static void test_offered(const void *data)
             QLIST_FOREACH_ENTRY(qdict_get_qlist(family, "products"), p) {
                 QDict *product = qobject_to(QDict, qlist_entry_obj(p));
                 const char *name = qdict_get_str(product, "product");
-                g_autofree char *key = g_strdup_printf("%s/%s", device,
-                                                       name);
+                g_autofree char *pkey = g_strdup_printf("%s/%s", device, name);
+                bool need_prod = !slot_tried ||
+                                 !offered_seen(offered_products, pkey);
+                bool need_setting = false;
                 QTestState *qts;
                 g_autofree char *base = NULL;
                 g_autofree char *carrier = NULL;
 
-                if (slot_tried && g_hash_table_contains(seen, key)) {
-                    continue;
-                }
-                slot_tried = true;
-                g_hash_table_add(seen, g_steal_pointer(&key));
-                carrier = board_for(l->topology, slot);
-                base = g_strdup_printf("%s-device %s,id=pipe,%s,product=%s",
-                                       carrier, device, where, name);
-                qts = start(l, base);
-                {
-                    g_autofree char *path = pipe_path(qts, device);
-                    g_autofree char *given = qom_text(qts, path, "product");
-
-                    g_assert_cmpstr(given, ==, name);
-                }
-                qtest_quit(qts);
                 QLIST_FOREACH_ENTRY(qdict_get_qlist(product, "settings"), v) {
                     QDict *setting = qobject_to(QDict, qlist_entry_obj(v));
+                    const char *sname = qdict_get_str(setting, "name");
+                    const char *def = qdict_get_str(setting, "default");
                     const QListEntry *value;
 
                     QLIST_FOREACH_ENTRY(qdict_get_qlist(setting, "values"),
                                         value) {
                         QDict *one = qobject_to(QDict,
                                                 qlist_entry_obj(value));
+                        const char *vstr = qdict_get_str(one, "value");
+                        g_autofree char *vkey =
+                            g_strdup_printf("%s/%s=%s", pkey, sname, vstr);
+
+                        if (!g_str_equal(vstr, def) &&
+                            !offered_seen(offered_settings, vkey)) {
+                            need_setting = true;
+                            break;
+                        }
+                    }
+                    if (need_setting) {
+                        break;
+                    }
+                }
+                if (!need_prod && !need_setting) {
+                    continue;
+                }
+                carrier = board_for(l->topology, slot);
+                base = g_strdup_printf("%s-device %s,id=pipe,%s,product=%s",
+                                       carrier, device, where, name);
+                if (need_prod) {
+                    qts = start(l, base);
+                    {
+                        g_autofree char *path = pipe_path(qts, device);
+                        g_autofree char *given = qom_text(qts, path, "product");
+
+                        g_assert_cmpstr(given, ==, name);
+                    }
+                    qtest_quit(qts);
+                    slot_tried = true;
+                    mark_offered_pipe(l->topology, slot_name, device, name);
+                }
+                QLIST_FOREACH_ENTRY(qdict_get_qlist(product, "settings"), v) {
+                    QDict *setting = qobject_to(QDict, qlist_entry_obj(v));
+                    const char *sname = qdict_get_str(setting, "name");
+                    const char *def = qdict_get_str(setting, "default");
+                    const QListEntry *value;
+
+                    QLIST_FOREACH_ENTRY(qdict_get_qlist(setting, "values"),
+                                        value) {
+                        QDict *one = qobject_to(QDict,
+                                                qlist_entry_obj(value));
+                        const char *vstr = qdict_get_str(one, "value");
+                        g_autofree char *vkey =
+                            g_strdup_printf("%s/%s=%s", pkey, sname, vstr);
                         g_autofree char *line = NULL;
 
-                        if (g_str_equal(qdict_get_str(one, "value"),
-                                        qdict_get_str(setting, "default"))) {
+                        if (g_str_equal(vstr, def) ||
+                            offered_seen(offered_settings, vkey)) {
                             continue;
                         }
-                        line = g_strdup_printf("%s,%s=%s", base,
-                                               qdict_get_str(setting, "name"),
-                                               qdict_get_str(one, "value"));
+                        offered_mark(&offered_settings, vkey);
+                        line = g_strdup_printf("%s,%s=%s", base, sname, vstr);
                         qts = start(l, line);
                         qtest_quit(qts);
                     }
@@ -1000,6 +1060,7 @@ static void test_ip53_v12(void)
         qtest_writel(qts, vpro + 0x101c, 0x200);
         g_assert_cmphex(qtest_readq(qts, bedrock + 0x98) & bit, ==, 0);
         qtest_quit(qts);
+        mark_offered_pipe(topologies[i], "widget-12", "sgi-odyssey", "v12");
     }
 }
 
@@ -1083,6 +1144,7 @@ static void test_multi_onyx3400_ir(void)
         cpu_writel(qts, 4 * k, GBRICK_PIPE_WIDGET(GBRICK_PIPE_CONTROL),
                    0x100u << k);
         assert_console(qts, gbrick_slots[k], 0);
+        mark_offered_pipe("onyx3400-ir", gbrick_slots[k], "sgi-kona", "ir3");
     }
     for (unsigned k = 0; k < G_N_ELEMENTS(gbrick_slots); k++) {
         g_assert_cmphex(cpu_readl(qts, 4 * k,
@@ -1459,6 +1521,8 @@ static void test_ip53_kona(void)
         board = geometry_board(qts, pipe);
         g_assert_cmpstr(board, ==, cases[i].board);
         qtest_quit(qts);
+        mark_offered_pipe("onyx350-ip53", "widget-10", "sgi-kona",
+                          cases[i].product);
     }
     /* One pipe at most: a V12 beside the InfiniteReality pipe is refused. */
     assert_refused(l, "-device sgi-kona,slot=widget-10,product=ir4 "
@@ -1779,6 +1843,9 @@ int main(int argc, char **argv)
         qtest_add_data_func(offered, &launches[i], test_offered);
     }
     result = g_test_run();
+    g_clear_pointer(&offered_slots, g_hash_table_destroy);
+    g_clear_pointer(&offered_products, g_hash_table_destroy);
+    g_clear_pointer(&offered_settings, g_hash_table_destroy);
     qobject_unref(catalogue);
     unlink(octane_flash);
     unlink(sn1_prom);
