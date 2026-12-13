@@ -560,3 +560,95 @@ fn a_pump_that_finds_work_pending_has_a_notify_to_come() {
 fn a_rearm_by_store_loses_a_notify() {
     pump_model(|n| n.store(false, Release));
 }
+
+/// A lazy marker over a queued tile job: the job's page `pix`, its `stale` bit, the processor's
+/// settled flag `done` and the marker node's `owner` word.
+struct Lazy {
+    pix: UnsafeCell<u32>,
+    refs: AtomicU32,
+    stale: AtomicU64,
+    done: AtomicU32,
+    owner: AtomicU32,
+}
+
+// SAFETY: `pix` is written by the worker before its count goes down and read by the guest after
+// the stale record says it may; loom checks that order.
+unsafe impl Sync for Lazy {}
+unsafe impl Send for Lazy {}
+
+/// `submit` marks the page, the marker completes at once, `go_idle` clears the mark after retiring
+/// the job: a guest's window read, settling on a mark, sees the pixel. `late` and `early` must fail.
+fn lazy_model(late: bool, early: bool) {
+    check_with(2, move || {
+        let c = Arc::new(Lazy {
+            pix: UnsafeCell::new(0),
+            refs: AtomicU32::new(1),
+            stale: AtomicU64::new(0),
+            done: AtomicU32::new(0),
+            owner: AtomicU32::new(1),
+        });
+        if !late {
+            c.stale.fetch_or(1, AcqRel);
+        }
+        let worker = {
+            let c = c.clone();
+            thread::spawn(move || {
+                c.pix.with_mut(|p| unsafe { *p = 1 });
+                c.refs.fetch_sub(1, Release);
+            })
+        };
+        let guest = {
+            let c = c.clone();
+            thread::spawn(move || {
+                // Bounded, as the other models: a schedule that never shows the guest the node
+                // or the settle checks nothing.
+                if c.owner.load(Acquire) & 1 != 0 {
+                    return;
+                }
+                if c.stale.load(Acquire) & 1 != 0 && c.done.load(Acquire) == 0 {
+                    return;
+                }
+                let px = c.pix.with(|p| unsafe { *p });
+                assert_eq!(px, 1, "the window read the page before the job drew it");
+                SEEN.store(true, std::sync::atomic::Ordering::Relaxed);
+            })
+        };
+        c.owner.fetch_and(!1, Release);
+        if late {
+            c.stale.fetch_or(1, AcqRel);
+        }
+        if early {
+            c.stale.fetch_and(!1, AcqRel);
+        }
+        while c.refs.load(Acquire) != 0 {
+            thread::yield_now();
+        }
+        c.stale.fetch_and(!1, AcqRel);
+        c.done.store(1, Release);
+        worker.join().unwrap();
+        guest.join().unwrap();
+    });
+}
+
+static SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[test]
+fn a_window_read_after_a_lazy_completion_sees_the_jobs_pixel() {
+    lazy_model(false, false);
+    assert!(
+        SEEN.load(std::sync::atomic::Ordering::Relaxed),
+        "no schedule showed the guest the page: the model checks nothing"
+    );
+}
+
+#[test]
+#[should_panic(expected = "Causality violation")]
+fn a_mark_set_after_the_completion_lets_a_read_through() {
+    lazy_model(true, false);
+}
+
+#[test]
+#[should_panic(expected = "Causality violation")]
+fn a_mark_cleared_before_the_job_retires_lets_a_read_through() {
+    lazy_model(false, true);
+}

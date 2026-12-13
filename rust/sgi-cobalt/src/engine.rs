@@ -39,10 +39,9 @@ pub(crate) fn status_of(s: &State) -> [u32; S_WORDS] {
     ]
 }
 
-/// A completion the walk reached. It happens when the pool has retired every job queued before
-/// it, and not before.
+/// A completion the walk reached. It happens once the pool has retired the jobs it waits for.
 struct Marker {
-    /// Jobs queued before it.
+    /// The jobs it waits for: those before slot `at`.
     at: u64,
     /// Batches the GPU back end must have submitted: the lazy write-back's completion.
     sub: u64,
@@ -76,7 +75,7 @@ pub struct PoolMap {
     tlb: Box<[AtomicU64; TLB_ENTRIES]>,
     /// Counts changes of the descriptor or table, for a shell that mirrors them.
     gen: AtomicU64,
-    /// Page frames the GPU holds newer pixels of than guest RAM (`x-gpu=gpu`).
+    /// Page frames the GPU or the tile pool holds newer pixels of than guest RAM.
     stale: Arc<Stale>,
 }
 
@@ -701,6 +700,9 @@ impl Engine {
         if let Some(g) = self.gpu.as_mut() {
             g.share_stale(map.stale());
         }
+        if let Some(t) = self.tiles.as_mut() {
+            t.share_stale(map.stale());
+        }
         self.map = Some(map.clone());
         map
     }
@@ -709,6 +711,9 @@ impl Engine {
     /// entry: the CPU's own write of another may already be in the map.
     fn publish_map(&mut self, c: Changed) {
         self.tables_gen += 1;
+        if let Some(t) = self.tiles.as_mut() {
+            t.tables_changed(self.tables_gen);
+        }
         let Some(m) = &self.map else { return };
         match c {
             Changed::Tlb(i) => m.tlb[i].store(self.st.tlb[i], Ordering::Relaxed),
@@ -916,6 +921,11 @@ impl Engine {
 
     pub(crate) fn write_reg<M: Memory>(&mut self, mem: &mut M, off: u64, v: u32) {
         self.tile_dirty();
+        // Pointing the pool window, which the CPU reads as RAM, at pages queued jobs store to.
+        let stale = |m: &Arc<PoolMap>| m.stale_tile(off, v) || m.stale_descriptor(off);
+        if self.tiles.is_some() && self.map.as_ref().is_some_and(stale) {
+            self.tile_settle(mem);
+        }
         match off {
             o if (TLB_BASE..TLB_BASE + TLB_ENTRIES as u64 * ENTRY_STRIDE).contains(&o) => {
                 let i = ((o - TLB_BASE) / ENTRY_STRIDE) as usize;
@@ -1390,7 +1400,11 @@ impl Engine {
         if self.gpu.is_some() {
             return;
         }
-        self.tiles = Some(TileRender::new(workers));
+        let mut t = TileRender::new(workers);
+        if let Some(m) = &self.map {
+            t.share_stale(m.stale());
+        }
+        self.tiles = Some(t);
     }
 
     /// Whether a tile pool draws this engine's triangles.
@@ -1500,8 +1514,12 @@ impl Engine {
 
     /// Queue a completion behind the jobs queued so far, with the registers as they stand.
     fn queue_marker(&mut self, base: Option<u64>, release: Option<(u64, bool)>, cause: u32) {
+        let sync = release.is_some_and(|r| r.1);
         let (at, sub) = match self.tiles.as_ref() {
-            Some(t) => (t.head(), 0),
+            // A sync verdict waits for the counted jobs; otherwise only the jobs whose pixels the
+            // CPU could see unfinished are waited for, and the vCPU's windows settle the rest.
+            Some(t) if sync && t.counting_pending() => (t.head(), 0),
+            Some(t) => (t.eager_mark(), 0),
             None => self.gpu_mark(),
         };
         let status = status_of(&self.st);

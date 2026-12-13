@@ -40,7 +40,7 @@ use crate::draw3d::Win;
 use crate::engine::State;
 use crate::mem::{LogKind, Memory};
 use crate::prof;
-use crate::regs::TLB_ENTRIES;
+use crate::regs::{POOL_WINDOW, TLB_ENTRIES};
 use crate::stale::Stale;
 use crate::surface::Desc;
 use crate::tiles::Kind;
@@ -61,8 +61,6 @@ const TARGET: u32 = 4096;
 /// A lazy write-back queues a readback once the pages stored to and not queued pass this share of
 /// the pool: 1 in 8.
 const LAZY_SHARE: usize = 8;
-/// Bytes of the pool window, which the shell aliases tile by tile as RAM (`SGI_COBALT_ENGINE_APERTURE_SIZE`).
-const POOL_WINDOW: u64 = 16 << 20;
 
 /// Why the kernels refused a primitive, which stops the device: counted in `Stats::why`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

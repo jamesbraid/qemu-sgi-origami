@@ -282,11 +282,13 @@ fn a_fault_publishes_no_completion_after_it() {
     assert!(!r.p.front.irq_level());
 }
 
-/// A tile worker that fails withholds the completion of every node after the draw it failed on.
+/// A tile worker that fails withholds the completion of every node after the draw it failed on,
+/// where the completion waits for the draw.
 #[test]
 fn a_failing_tile_worker_withholds_the_next_completion() {
     for workers in [0, 2] {
         let mut rig = Rig::new();
+        alias_screen(&mut rig);
         rig.draw_on_pool(workers);
         let tile = rig.ram.tile.clone().unwrap();
         let mut r = PipeRig::from(rig);
@@ -630,13 +632,20 @@ fn random_schedules(pools: Option<&[usize]>) {
     }
 }
 
-/// A rig whose jobs run on `workers` pool threads, and the lender whose gate holds them.
+/// A rig drawing on `workers` pool threads, and the lender whose gate holds them. The pool window
+/// also maps the screen's first tile, so completions behind a fill there wait for it.
 fn pooled(workers: usize) -> (PipeRig, Arc<super::tiles::TestRam>) {
     let mut rig = Rig::new();
+    alias_screen(&mut rig);
     rig.draw_on_pool(workers);
     rig.e.no_help();
     let tile = rig.ram.tile.clone().unwrap();
     (PipeRig::from(rig), tile)
+}
+
+/// Map the screen's first tile into the pool window too.
+fn alias_screen(rig: &mut Rig) {
+    rig.set_tlb(1, SCREEN >> 12);
 }
 
 /// Wait until the walk has reached position `pos`, which `call` sees though the pool is held.
@@ -650,8 +659,8 @@ fn walked_to(r: &PipeRig, pos: u32) {
     panic!("the walk did not reach {pos}");
 }
 
-/// A finish node is handed back, with its status and cause, when the jobs before it retire; the
-/// walk goes past it at once and the processor answers while it waits.
+/// A finish node behind a draw the CPU could see unfinished hands back, with status and cause, once
+/// the jobs before it retire; the walk goes on and the processor answers meanwhile.
 #[test]
 fn a_finish_marker_completes_when_the_jobs_before_it_retire() {
     let (mut r, tile) = pooled(2);
@@ -873,6 +882,67 @@ fn a_transfer_line_waits_for_the_pool_only_where_its_pages_meet_a_queued_draw() 
     }
 }
 
+/// A finish node behind draws the CPU reaches only through windows completes when walked, with the
+/// draw held; a window access to the draw's page finds it stale until the pool has drawn it.
+#[test]
+fn a_finish_marker_completes_at_submission_and_the_windows_see_the_pages_pending() {
+    let mut rig = Rig::new();
+    rig.draw_on_pool(2);
+    rig.e.no_help();
+    let map = rig.e.share_map();
+    let tile = rig.ram.tile.clone().unwrap();
+    let mut r = PipeRig::from(rig);
+    let a = r.node(&fill(1, 1, 1), 0);
+    let b = r.node(&fill(2, 5, 5), LINK_INTERRUPT);
+    tile.gate.store(true, Relaxed);
+    r.start(a);
+    walked_to(&r, b + 128);
+    for _ in 0..30_000 {
+        if !r.owned(b) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(!r.owned(b), "the finish node waited for its draws");
+    assert_eq!(r.p.front.read(CAUSE), CAUSE_PACKET);
+    assert_eq!(r.get(5, 5), 0, "drawn with the pool held");
+    let at = APERTURE_PITCH * 5 + 5;
+    assert!(map.stale_hit(2, at, 1), "a pending page read as current");
+    assert!(
+        !map.stale_hit(2, APERTURE_PITCH * 300, 1),
+        "an untouched page read as stale"
+    );
+    tile.gate.store(false, Relaxed);
+    r.settle();
+    assert_eq!((r.get(1, 1), r.get(5, 5)), (1, 2));
+    assert!(!map.stale_hit(2, at, 1), "a drawn page still stale");
+}
+
+/// A completion behind a draw that samples a texture level the machine keeps no decoded copy of
+/// waits for it: once the node is back the guest may rewrite the texels the draw still reads.
+#[test]
+fn a_completion_waits_for_a_draw_reading_the_guests_texels() {
+    let mut rig = super::texture::rig4();
+    // No decoded copies: every level is read from the guest's bytes.
+    rig.e.texcache.off = true;
+    rig.draw_on_pool(2);
+    rig.e.no_help();
+    let tile = rig.ram.tile.clone().unwrap();
+    let mut r = PipeRig::from(rig);
+    let a = r.node(&super::tiles::sample(FMT32, 0.0), 0);
+    let b = r.node(&[0, 0], LINK_INTERRUPT);
+    tile.gate.store(true, Relaxed);
+    r.start(a);
+    walked_to(&r, b + 128);
+    assert!(
+        r.owned(b),
+        "handed back while a draw reads the guest's texels"
+    );
+    tile.gate.store(false, Relaxed);
+    r.settle();
+    assert!(!r.owned(b));
+}
+
 /// An upload into a texture a queued draw reads from the guest's bytes (no decoded copy) waits for
 /// that draw, which shows the texels it was queued with.
 #[test]
@@ -899,4 +969,83 @@ fn an_upload_waits_for_a_queued_draw_reading_the_guests_texels() {
     r.settle();
     let got = r.bytes(|m| m[SCREEN as usize..][..0x30000].to_vec());
     assert!(got == want, "the draw sampled the uploaded texels");
+}
+
+/// A table write that maps the screen into the pool window between two fills, by a slot or by
+/// descriptor 0, holds the second fill's completion behind it: the window's frames are found again.
+#[test]
+fn a_window_remapped_between_draws_holds_the_next_completion() {
+    // Slot 1 at the screen's first tile, or quarter-size pool tiles reaching the screen's slots.
+    for (off, v) in [(TLB_BASE + 8, (SCREEN >> 12) as u32), (DESC_BASE, 0x4e00)] {
+        let mut rig = Rig::new();
+        rig.draw_on_pool(2);
+        rig.e.no_help();
+        let _map = rig.e.share_map();
+        rig.ram.tile.clone().unwrap().delay_ms.store(400, Relaxed);
+        let mut r = PipeRig::from(rig);
+        let wait = |r: &PipeRig, f: u32| {
+            for _ in 0..30_000 {
+                if !r.owned(f) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(!r.owned(f));
+        };
+        let a = r.node(&fill(1, 1, 1), 0);
+        let f1 = r.node(&[0, 0], LINK_INTERRUPT);
+        r.start(a);
+        wait(&r, f1);
+        r.settle();
+        r.write(off, v);
+        r.settle();
+        let b = r.node(&fill(2, 5, 5), 0);
+        let f2 = r.node(&[0, 0], LINK_INTERRUPT);
+        r.start(b);
+        wait(&r, f2);
+        assert_eq!(
+            r.get(5, 5),
+            2,
+            "{off:#x}: completed before a window-mapped draw"
+        );
+        r.settle();
+    }
+}
+
+/// A table-load packet that points the pool window at a page a queued fill stores to, or rewrites
+/// descriptor 0, drains the pool first: the CPU reads that window as RAM once it has the stop.
+#[test]
+fn a_table_load_over_a_pending_page_drains_the_pool_first() {
+    let words = [
+        [
+            0xc000_0000 | ((TLB_BASE / 8 + 1) as u32) << 16 | 1,
+            (SCREEN >> 12) as u32,
+        ],
+        [0xc000_0000 | ((DESC_BASE / 8) as u32) << 16 | 1, 0x5200],
+    ];
+    for w in words {
+        let mut rig = Rig::new();
+        rig.draw_on_pool(2);
+        rig.e.no_help();
+        let _map = rig.e.share_map();
+        rig.ram.tile.clone().unwrap().delay_ms.store(400, Relaxed);
+        let mut r = PipeRig::from(rig);
+        let a = r.node(&fill(1, 1, 1), 0);
+        r.node(&w, 0);
+        let b = r.node(&[0, 0], LINK_INTERRUPT);
+        r.start(a);
+        for _ in 0..30_000 {
+            if !r.owned(b) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(!r.owned(b));
+        assert_eq!(
+            r.get(1, 1),
+            1,
+            "{w:x?}: the stop came before the fill under the window"
+        );
+        r.settle();
+    }
 }
