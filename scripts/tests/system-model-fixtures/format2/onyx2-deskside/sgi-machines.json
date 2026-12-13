@@ -161,6 +161,7 @@
         }
       ],
       "nodes": 2,
+      "private-user-network": false,
       "processor": {
         "cache-mib": 1,
         "clock-hz": 180000000,
@@ -551,6 +552,7 @@
         }
       ],
       "nodes": 2,
+      "private-user-network": false,
       "processor": {
         "cache-mib": 1,
         "clock-hz": 180000000,
@@ -941,6 +943,7 @@
         }
       ],
       "nodes": 2,
+      "private-user-network": false,
       "processor": {
         "cache-mib": 1,
         "clock-hz": 180000000,
@@ -1329,6 +1332,7 @@
         }
       ],
       "nodes": 1,
+      "private-user-network": false,
       "processor": {
         "cache-mib": 1,
         "clock-hz": 180000000,
@@ -1711,6 +1715,7 @@
         }
       ],
       "nodes": 1,
+      "private-user-network": false,
       "processor": {
         "cache-mib": 1,
         "clock-hz": 180000000,

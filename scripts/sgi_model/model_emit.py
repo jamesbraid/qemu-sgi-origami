@@ -19,7 +19,8 @@ import re
 
 from .model_compile import CompileError, compile_model
 from .registry import (
-    DEVICES, HOSTID_SOURCES, PLANNED_PRODUCTS, clock_record,
+    DEVICES, HOSTID_SOURCES, PLANNED_PRODUCTS, PRIVATE_USER_NETWORK,
+    clock_record,
     ip53_runtime_profile,
 )
 from .settings import SETTING_DEFINITIONS, offering_settings
@@ -2067,6 +2068,7 @@ def _offerings_for(model: dict, topology: dict,
                 "needs-debug-leds-off": harness.get(
                     "needs_debug_leds_off", False),
                 "hostid-source": HOSTID_SOURCES[machine_name],
+                "private-user-network": machine_name in PRIVATE_USER_NETWORK,
                 "clock": clock_record(machine_name),
                 "devices": {
                     **{k: v for k, v in DEVICES[machine_name].items()

@@ -3491,6 +3491,9 @@
 #     ``serial``, ``hostid`` and ``mac`` as ``-M`` properties, except
 #     one whose @hostid-source is @none, which takes none of them
 #
+# @private-user-network: whether a launch whose runner's sockets are
+#     private gives this offering user networking
+#
 # @clock: how a launch may choose the guest's time
 #
 # @devices: the pointing, keyboard and audio devices a launch may
@@ -3562,6 +3565,7 @@
             'default-cpu-model': 'str',
             'needs-debug-leds-off': 'bool',
             'hostid-source': 'SGIModelHostidSource',
+            'private-user-network': 'bool',
             'clock': 'SGIModelClock',
             'devices': 'SGIModelDevices',
             'serial-lines': ['SGIModelSerialLine'],

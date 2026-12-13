@@ -34,7 +34,7 @@ L2_DEFAULT_OFF = {"origin3800-high-bandwidth", "origin3800-64p",
                   "origin3800-480p",
                   "origin3800-512p"}
 EXPECTED_CATALOGUE_SHA256 = (
-    "4ea84e66770e3d17e0dbfc22fda9ba471de1306b8726132f72efd8df3193cfff"
+    "47c01fe963c31920a101e9fb7a0b2daceba68360345f44ee6321007e374b04a7"
 )
 
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -875,6 +875,8 @@ class StorageTests(unittest.TestCase):
                              if "serial" in line]
                 self.assertTrue(positions)
                 self.assertEqual(len(positions), len(set(positions)))
+                self.assertEqual(row["private-user-network"],
+                                 row["product"] in ("octane", "octane2"))
                 if row["product"] in ("o2", "o2plus"):
                     self.assertEqual(row["clock"]["icount-shifts"], [3])
                     self.assertEqual(row["clock"]["default-icount-shift"], 3)
