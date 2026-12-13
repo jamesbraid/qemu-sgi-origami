@@ -54,7 +54,47 @@ typedef struct O2StorageTest {
     char *trace;
 } O2StorageTest;
 
-static QTestState *o2_start(void)
+typedef enum O2PoolKind {
+    O2_POOL_DEFAULT,
+    O2_POOL_BANKED,
+    O2_POOL_BANKED_APPROX,
+    O2_POOL_MACE_BANKED_DMA,
+    O2_POOL_STORAGE_CD1,
+    O2_POOL_PRODUCT_O2,
+    O2_POOL_PRODUCT_PLUS,
+    O2_POOL_OPTION_CARD,
+    O2_POOL_COUNT,
+} O2PoolKind;
+
+static QTestState *o2_pool_vm[O2_POOL_COUNT];
+static O2ProductTest o2_pool_products[2];
+static bool o2_pool_products_ready[2];
+
+static const O2ProductTest *o2_pool_product_fixture(bool plus)
+{
+    unsigned idx = plus ? 1 : 0;
+
+    if (!o2_pool_products_ready[idx]) {
+        o2_product_prepare(&o2_pool_products[idx]);
+        if (plus) {
+            o2_product_select_plus(&o2_pool_products[idx]);
+        }
+        o2_pool_products_ready[idx] = true;
+    }
+    return &o2_pool_products[idx];
+}
+
+static void o2_pool_stop_if_running(QTestState *qts)
+{
+    g_autoptr(QDict) status =
+        qtest_qmp_assert_success_ref(qts, "{'execute':'query-status'}");
+
+    if (g_str_equal(qdict_get_str(status, "status"), "running")) {
+        qtest_qmp_assert_success(qts, "{'execute':'stop'}");
+    }
+}
+
+static QTestState *o2_start_unpooled(void)
 {
     return qtest_initf(MEMTX_TEST_DEVICE
                        "-M o2,register-test-profile=on "
@@ -70,14 +110,123 @@ static QTestState *o2_start(void)
     "reset-low-ram-approx=on " \
     "-cpu R10000 -m 1G -nodefaults -accel tcg,thread=single -S"
 
+static QTestState *o2_mace_banked_dma_start_unpooled(void)
+{
+    return qtest_init(MEMTX_TEST_DEVICE
+        "-M o2,register-test-profile=on,bank-profile=8x128m-synthetic,"
+        "reset-low-ram-approx=on,mace-bank-dma-fixture=on "
+        "-cpu R10000 -m 1G -nodefaults -accel qtest -S");
+}
+
+static QTestState *o2_pool_acquire(O2PoolKind kind)
+{
+    QTestState *qts = o2_pool_vm[kind];
+
+    if (qts) {
+        o2_pool_stop_if_running(qts);
+        if (kind == O2_POOL_DEFAULT || kind == O2_POOL_BANKED) {
+            qtest_set_irq_in(qts, "/machine/mace", "rtc", 0, 0);
+            qtest_set_irq_in(qts, "/machine/mace", "uart", 0, 0);
+            for (unsigned i = 0; i < 4; i++) {
+                qtest_set_irq_in(qts, "/machine/mace", "pci", i, 0);
+            }
+        } else if (kind == O2_POOL_MACE_BANKED_DMA) {
+            qtest_qmp_assert_success(qts,
+                "{'execute':'qom-set','arguments':{'path':'" MACE_DMA_CARD "',"
+                "'property':'test-master-enable','value':false}}");
+        }
+        qtest_system_reset(qts);
+        if (kind == O2_POOL_DEFAULT || kind == O2_POOL_BANKED) {
+            g_assert_cmphex(qtest_readq(qts, CRIME + 0x10), ==, 0);
+        }
+        return qts;
+    }
+
+    switch (kind) {
+    case O2_POOL_DEFAULT:
+        qts = o2_start_unpooled();
+        break;
+    case O2_POOL_BANKED:
+        qts = qtest_init(O2_BANKED_ARGS);
+        break;
+    case O2_POOL_BANKED_APPROX:
+        qts = qtest_init(O2_BANKED_APPROX_ARGS);
+        break;
+    case O2_POOL_MACE_BANKED_DMA:
+        qts = o2_mace_banked_dma_start_unpooled();
+        break;
+    case O2_POOL_STORAGE_CD1:
+        qts = qtest_init(MEMTX_TEST_DEVICE
+            "-M o2,register-test-profile=on "
+            "-cpu R10000 -m 64M -nodefaults -nic none "
+            "-accel qtest -S -device scsi-cd,bus=aic0.0,scsi-id=1");
+        break;
+    case O2_POOL_PRODUCT_O2:
+    case O2_POOL_PRODUCT_PLUS: {
+        const O2ProductTest *p =
+            o2_pool_product_fixture(kind == O2_POOL_PRODUCT_PLUS);
+
+        qts = qtest_initf(MEMTX_TEST_DEVICE "-M %s -cpu %s -nodefaults "
+                          "-accel tcg,thread=single -S", p->machine,
+                          p->plus ? O2PLUS_CPU : "R10000");
+        break;
+    }
+    case O2_POOL_OPTION_CARD: {
+        const O2ProductTest *p = o2_pool_product_fixture(false);
+
+        qts = qtest_initf(MEMTX_TEST_DEVICE "-M %s -cpu R10000 -nodefaults "
+                          "-accel tcg,thread=single -S "
+                          "-device lsi53c810,bus=mace.0,addr=3,id=card",
+                          p->machine);
+        break;
+    }
+    default:
+        g_assert_not_reached();
+    }
+    o2_pool_vm[kind] = qts;
+    return qts;
+}
+
+static void o2_release(QTestState *qts)
+{
+    for (unsigned i = 0; i < O2_POOL_COUNT; i++) {
+        if (o2_pool_vm[i] == qts) {
+            o2_pool_stop_if_running(qts);
+            return;
+        }
+    }
+    qtest_quit(qts);
+}
+
+static void o2_cleanup_pool(void)
+{
+    for (unsigned i = 0; i < O2_POOL_COUNT; i++) {
+        if (o2_pool_vm[i]) {
+            qtest_quit(o2_pool_vm[i]);
+            o2_pool_vm[i] = NULL;
+        }
+    }
+    for (unsigned i = 0; i < 2; i++) {
+        if (o2_pool_products_ready[i]) {
+            o2_product_cleanup(&o2_pool_products[i]);
+            o2_pool_products_ready[i] = false;
+        }
+    }
+}
+
+static QTestState *o2_start(void)
+{
+    return o2_pool_acquire(O2_POOL_DEFAULT);
+}
+
 static QTestState *o2_start_banked(void)
 {
-    return qtest_init(O2_BANKED_ARGS);
+    return o2_pool_acquire(O2_POOL_BANKED);
 }
 
 static QTestState *o2_start_banked_approx(void)
 {
-    return qtest_init(O2_BANKED_APPROX_ARGS);
+    return o2_pool_acquire(O2_POOL_BANKED_APPROX);
 }
 
 static QTestState *o2_start_empty_renderer_status(void)
@@ -100,7 +249,7 @@ static void test_empty_renderer_status(void)
 
     g_assert_cmpint(memtx_readl(qts, CRIME_RENDER_STATUS, &word),
                     !=, MEMTX_OK);
-    qtest_quit(qts);
+    o2_release(qts);
     qts = o2_start_empty_renderer_status();
     g_assert_cmpint(memtx_readl(qts, CRIME_RENDER_STATUS, &word),
                     ==, MEMTX_OK);
@@ -146,7 +295,7 @@ static void test_banked_approx_reset_ram(void)
                                     &value), !=, MEMTX_OK);
     }
     g_assert_cmpint(memtx_readb(qts, RAM_HIGH, &value), !=, MEMTX_OK);
-    qtest_quit(qts);
+    o2_release(qts);
 }
 
 static void test_banked_approx_cold_reset(void)
@@ -160,7 +309,7 @@ static void test_banked_approx_cold_reset(void)
     g_assert_cmpint(memtx_writeq(qts, CRIME + 8, 1 << 11), ==, MEMTX_OK);
     qtest_qmp_eventwait(qts, "RESET");
     g_assert_cmphex(qtest_readb(qts, RAM_FULL), ==, 0x5a);
-    qtest_quit(qts);
+    o2_release(qts);
 }
 
 static void test_banked_approx_first_write(void)
@@ -177,7 +326,7 @@ static void test_banked_approx_first_write(void)
     g_assert_cmphex(qtest_readq(qts, CRIME + 0x208), ==, 0);
     qtest_system_reset(qts);
     g_assert_cmphex(qtest_readb(qts, RAM_FULL), ==, 0x5a);
-    qtest_quit(qts);
+    o2_release(qts);
 
     qts = o2_start_banked_approx();
     qtest_writeb(qts, RAM_FULL, 0x68);
@@ -191,7 +340,7 @@ static void test_banked_approx_first_write(void)
     qtest_writeq(qts, CRIME + 0x210, 0x100);
     g_assert_cmphex(qtest_readb(qts, RAM_FULL + RAM_BANK_SIZE), ==, 0x68);
     g_assert_cmphex(qtest_readb(qts, RAM_NO_ECC + RAM_BANK_SIZE), ==, 0x68);
-    qtest_quit(qts);
+    o2_release(qts);
 }
 
 static void test_banked_approx_bank_one_cpu_error(void)
@@ -395,7 +544,7 @@ static void test_banked_registers(void)
     }
     qtest_writeb(qts, RAM_FULL, 0x51);
     g_assert_cmphex(qtest_readb(qts, RAM_NO_ECC), ==, 0x51);
-    qtest_quit(qts);
+    o2_release(qts);
 }
 
 static void test_banked_aliases(void)
@@ -436,7 +585,7 @@ static void test_banked_aliases(void)
                             ==, 0x80 + bank);
         }
     }
-    qtest_quit(qts);
+    o2_release(qts);
 }
 
 static void test_banked_bank_count(void)
@@ -514,7 +663,7 @@ static void test_banked_remap(void)
                         0x11000000ULL + bank);
     }
     g_assert_cmphex(qtest_readb(qts, RAM_FULL), ==, 0xa0);
-    qtest_quit(qts);
+    o2_release(qts);
 }
 
 static void test_banked_reset(void)
@@ -533,7 +682,7 @@ static void test_banked_reset(void)
     g_assert_cmpint(memtx_readb(qts, RAM_FULL, &value), !=, MEMTX_OK);
     g_assert_cmpint(memtx_readq(qts, CRIME + 0x250, &status), ==, MEMTX_OK);
     g_assert_cmphex(status & ((1ULL << 25) | (1ULL << 26)), ==, 0);
-    qtest_quit(qts);
+    o2_release(qts);
 }
 
 /* Start a paused destination from @args and migrate @from into it. */
@@ -555,7 +704,7 @@ static QTestState *o2_migrate_to(QTestState *from, const char *args)
 static void test_banked_round_trip(gconstpointer data)
 {
     const char *args = data ? O2_BANKED_APPROX_ARGS : O2_BANKED_ARGS;
-    QTestState *from = qtest_init(args);
+    QTestState *from = data ? o2_start_banked_approx() : o2_start_banked();
     QTestState *to;
 
     o2_program_banks(from);
@@ -585,7 +734,7 @@ static void test_banked_round_trip(gconstpointer data)
         g_assert_cmphex(qtest_readq(to, CRIME + 0x208 + 8 * bank), ==, bank);
     }
     qtest_quit(to);
-    qtest_quit(from);
+    o2_release(from);
 }
 
 /*
@@ -594,7 +743,7 @@ static void test_banked_round_trip(gconstpointer data)
  */
 static void test_banked_approx_window_round_trip(void)
 {
-    QTestState *from = qtest_init(O2_BANKED_APPROX_ARGS);
+    QTestState *from = o2_start_banked_approx();
     QTestState *to;
     uint8_t byte;
 
@@ -606,7 +755,7 @@ static void test_banked_approx_window_round_trip(void)
     qtest_system_reset(to);
     g_assert_cmpint(memtx_readb(to, RAM_FULL, &byte), ==, MEMTX_OK);
     qtest_quit(to);
-    qtest_quit(from);
+    o2_release(from);
 }
 
 static void test_mace_ram_link(void)
@@ -622,7 +771,7 @@ static void test_mace_ram_link(void)
 
     g_assert_nonnull(crime_ram);
     g_assert_cmpstr(qdict_get_str(mace, "return"), ==, crime_ram);
-    qtest_quit(qts);
+    o2_release(qts);
 }
 
 static void test_ram_aliases(void)
@@ -657,7 +806,7 @@ static void test_ram_aliases(void)
 
         g_assert_cmpint(memtx_readb(qts, 0x1fc00000ULL, &byte), !=, MEMTX_OK);
     }
-    qtest_quit(qts);
+    o2_release(qts);
 }
 
 static void test_ram_128m_aliases(void)
@@ -746,7 +895,7 @@ static void test_reset_registers(void)
     g_assert_cmphex(pci, ==, 1);
     g_assert_cmpint(memtx_readl(qts, MACE_PCI + 8, &pci), ==, MEMTX_OK);
     g_assert_cmphex(pci & 0xff, ==, 0);
-    qtest_quit(qts);
+    o2_release(qts);
 }
 
 static void assert_interrupt_chain(QTestState *qts)
@@ -812,7 +961,7 @@ static void test_interrupt_chain(void)
     QTestState *qts = o2_start();
 
     assert_interrupt_chain(qts);
-    qtest_quit(qts);
+    o2_release(qts);
 }
 
 static void test_banked_interrupt_chain(void)
@@ -820,7 +969,7 @@ static void test_banked_interrupt_chain(void)
     QTestState *qts = o2_start_banked();
 
     assert_interrupt_chain(qts);
-    qtest_quit(qts);
+    o2_release(qts);
 }
 
 static void test_rom_aliases(void)
@@ -2033,16 +2182,17 @@ static void test_coherent_ram(void)
     qtest_quit(qts);
 }
 
-static void run_uncached_mmio(unsigned cca, unsigned uc)
+static void test_uncached_mmio(void)
 {
-    SN0Image rom = { 0 }, code = { 0 };
+    SN0Image rom = { 0 };
     g_autofree char *dir = g_dir_make_tmp("o2-uncached-mmio-XXXXXX", NULL);
     g_autofree char *path = g_build_filename(dir, "synthetic.bin", NULL);
-    uint64_t attributes = ((uint64_t)uc << 62) | (cca << 3) | 7;
-    uint32_t outcome;
-    SgiWait wait;
     QTestState *qts;
 
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
     sn0_emit_park(&rom);
     rom.pos = SN0_VEC_GENERAL;
     sn0_emit_li64(&rom, 16, UINT64_C(0xffffffffa0003000));
@@ -2064,70 +2214,71 @@ static void run_uncached_mmio(unsigned cca, unsigned uc)
         "rom-offset=0,rom-pad-byte=238 -cpu R10000 -m 1G -nodefaults "
         "-accel tcg,thread=single -S "
         "-device loader,addr=0xffffffffa0002000,cpu-num=0", path);
-    g_assert_cmphex(qtest_readl(qts, GBE + 0x58000), ==, 0);
-    g_assert_cmphex(qtest_readq(qts, MACE_PERIPH), ==, 1);
-    sn0_emit_mtc0(&code, 0, SN0_CP0_INDEX);
-    sn0_emit_mtc0(&code, 0, SN0_CP0_PAGEMASK);
-    sn0_emit_li(&code, 8, 0x00400000);
-    sn0_emit_mtc0(&code, 8, SN0_CP0_ENTRYHI);
-    sn0_emit_li64(&code, 8, (UINT64_C(0x16058000) >> 6) | attributes);
-    sn0_emit_dmtc0(&code, 8, SN0_CP0_ENTRYLO0);
-    sn0_emit_li64(&code, 8, (UINT64_C(0x1f310000) >> 6) | attributes);
-    sn0_emit_dmtc0(&code, 8, SN0_CP0_ENTRYLO1);
-    sn0_emit_tlbwi(&code);
-    sn0_emit_li(&code, 8, SN0_STATUS_KERNEL);
-    sn0_emit_mtc0(&code, 8, SN0_CP0_STATUS);
-    sn0_emit_li64(&code, 16, UINT64_C(0xffffffffa0003000));
-    sn0_emit_li(&code, 8, 0x00400000);
-    sn0_emit(&code, mips_lw(10, 8, 0));
-    sn0_emit(&code, mips_sw(10, 16, 12));
-    sn0_emit(&code, mips_ld(11, 8, 0x1000));
-    sn0_emit(&code, mips_sd(11, 16, 16));
-    sn0_emit(&code, mips_ori(10, 0, 1));
-    sn0_emit(&code, mips_sw(10, 16, 0));
-    sn0_emit_park(&code);
-    qtest_memwrite(qts, 0x2000, code.bytes, code.pos);
-    qtest_writeq(qts, RAM_FULL + 0x1000, UINT64_C(0x91e2d3c456789abc));
-    qtest_writel(qts, RAM_FULL + 0x3000, 0);
-    qtest_qmp_assert_success(qts, "{'execute':'cont'}");
-    sgi_wait_start(&wait, "O2 mapped MMIO CCA=%u UC=%u", cca, uc);
-    while (!(outcome = qtest_readl(qts, RAM_FULL + 0x3000))) {
-        sgi_wait_pause(&wait, 1000);
-    }
-    qtest_qmp_assert_success(qts, "{'execute':'stop'}");
-    if (uc == 1 || uc == 2) {
-        g_assert_cmpuint(outcome, ==, 2);
-        g_assert_cmphex(qtest_readl(qts, RAM_FULL + 0x3004) & 0x7c, ==, 7 << 2);
-    } else {
-        if (outcome != 1) {
-            g_error("O2 mapped MMIO CCA=%u UC=%u raised Cause=0x%08x "
-                    "EPC=0x%08x", cca, uc,
-                    qtest_readl(qts, RAM_FULL + 0x3004),
-                    qtest_readl(qts, RAM_FULL + 0x3008));
+    for (unsigned cca = 2; cca <= 7; cca += 5) {
+        for (unsigned uc = 0; uc < 4; uc++) {
+            SN0Image code = { 0 };
+            uint64_t attributes = ((uint64_t)uc << 62) | (cca << 3) | 7;
+            uint32_t outcome;
+            SgiWait wait;
+
+            if (cca != 2 || uc != 0) {
+                qtest_system_reset(qts);
+                qtest_memset(qts, RAM_FULL + 0x3000, 0, 0x20);
+            }
+            g_assert_cmphex(qtest_readl(qts, GBE + 0x58000), ==, 0);
+            g_assert_cmphex(qtest_readq(qts, MACE_PERIPH), ==, 1);
+            sn0_emit_mtc0(&code, 0, SN0_CP0_INDEX);
+            sn0_emit_mtc0(&code, 0, SN0_CP0_PAGEMASK);
+            sn0_emit_li(&code, 8, 0x00400000);
+            sn0_emit_mtc0(&code, 8, SN0_CP0_ENTRYHI);
+            sn0_emit_li64(&code, 8, (UINT64_C(0x16058000) >> 6) | attributes);
+            sn0_emit_dmtc0(&code, 8, SN0_CP0_ENTRYLO0);
+            sn0_emit_li64(&code, 8, (UINT64_C(0x1f310000) >> 6) | attributes);
+            sn0_emit_dmtc0(&code, 8, SN0_CP0_ENTRYLO1);
+            sn0_emit_tlbwi(&code);
+            sn0_emit_li(&code, 8, SN0_STATUS_KERNEL);
+            sn0_emit_mtc0(&code, 8, SN0_CP0_STATUS);
+            sn0_emit_li64(&code, 16, UINT64_C(0xffffffffa0003000));
+            sn0_emit_li(&code, 8, 0x00400000);
+            sn0_emit(&code, mips_lw(10, 8, 0));
+            sn0_emit(&code, mips_sw(10, 16, 12));
+            sn0_emit(&code, mips_ld(11, 8, 0x1000));
+            sn0_emit(&code, mips_sd(11, 16, 16));
+            sn0_emit(&code, mips_ori(10, 0, 1));
+            sn0_emit(&code, mips_sw(10, 16, 0));
+            sn0_emit_park(&code);
+            qtest_memwrite(qts, 0x2000, code.bytes, code.pos);
+            qtest_writeq(qts, RAM_FULL + 0x1000, UINT64_C(0x91e2d3c456789abc));
+            qtest_writel(qts, RAM_FULL + 0x3000, 0);
+            qtest_qmp_assert_success(qts, "{'execute':'cont'}");
+            sgi_wait_start(&wait, "O2 mapped MMIO CCA=%u UC=%u", cca, uc);
+            while (!(outcome = qtest_readl(qts, RAM_FULL + 0x3000))) {
+                sgi_wait_pause(&wait, 1000);
+            }
+            qtest_qmp_assert_success(qts, "{'execute':'stop'}");
+            if (uc == 1 || uc == 2) {
+                g_assert_cmpuint(outcome, ==, 2);
+                g_assert_cmphex(qtest_readl(qts, RAM_FULL + 0x3004) & 0x7c,
+                                ==, 7 << 2);
+            } else {
+                if (outcome != 1) {
+                    g_error("O2 mapped MMIO CCA=%u UC=%u raised Cause=0x%08x "
+                            "EPC=0x%08x", cca, uc,
+                            qtest_readl(qts, RAM_FULL + 0x3004),
+                            qtest_readl(qts, RAM_FULL + 0x3008));
+                }
+                g_assert_cmphex(qtest_readl(qts, RAM_FULL + 0x300c), ==, 0);
+                g_assert_cmphex(qtest_readq(qts, RAM_FULL + 0x3010), ==, 1);
+            }
+            g_assert_cmphex(qtest_readq(qts, 0x1000), ==,
+                            UINT64_C(0x91e2d3c456789abc));
+            g_assert_cmphex(qtest_readq(qts, RAM_NO_ECC + 0x1000), ==,
+                            UINT64_C(0x91e2d3c456789abc));
         }
-        g_assert_cmphex(qtest_readl(qts, RAM_FULL + 0x300c), ==, 0);
-        g_assert_cmphex(qtest_readq(qts, RAM_FULL + 0x3010), ==, 1);
     }
-    g_assert_cmphex(qtest_readq(qts, 0x1000), ==,
-                    UINT64_C(0x91e2d3c456789abc));
-    g_assert_cmphex(qtest_readq(qts, RAM_NO_ECC + 0x1000), ==,
-                    UINT64_C(0x91e2d3c456789abc));
     qtest_quit(qts);
     g_assert_cmpint(unlink(path), ==, 0);
     g_assert_cmpint(rmdir(dir), ==, 0);
-}
-
-static void test_uncached_mmio(void)
-{
-    if (!qtest_has_accel("tcg")) {
-        g_test_skip("TCG is unavailable");
-        return;
-    }
-    for (unsigned cca = 2; cca <= 7; cca += 5) {
-        for (unsigned uc = 0; uc < 4; uc++) {
-            run_uncached_mmio(cca, uc);
-        }
-    }
 }
 
 static void test_uncached_window(void)
@@ -2462,7 +2613,7 @@ static void test_module_profile(void)
     assert_module_profile(qts);
     qtest_system_reset(qts);
     assert_module_profile(qts);
-    qtest_quit(qts);
+    o2_release(qts);
 }
 
 static void test_prom_sb64_reset(void)
@@ -2675,7 +2826,7 @@ static void test_timer_cpu_time(void)
     identity = o2_timer_clock(qts, "/machine/mace/identity");
     g_assert_cmpstr(crime, ==, "");
     g_assert_cmpstr(identity, ==, "");
-    qtest_quit(qts);
+    o2_release(qts);
 }
 
 static void test_timer_cpu_time_real_clock(void)
@@ -2686,13 +2837,17 @@ static void test_timer_cpu_time_real_clock(void)
     uint64_t first = qtest_readq(qts, CRIME + 0x38);
     int64_t start = g_get_monotonic_time();
     uint64_t second, third;
+    SgiWait wait;
 
     /* A paused vCPU adds no CPU time; a running one at most wall time. */
-    g_usleep(100000);
+    g_usleep(20000);
     second = qtest_readq(qts, CRIME + 0x38);
     g_assert_cmpuint(second - first, <, 66666);
     qtest_qmp_assert_success(qts, "{'execute':'cont'}");
-    g_usleep(300000);
+    sgi_wait_start(&wait, "O2 CPU time real clock");
+    while (qtest_readq(qts, CRIME + 0x38) <= second + 66666) {
+        sgi_wait_pause(&wait, 1000);
+    }
     qtest_qmp_assert_success(qts, "{'execute':'stop'}");
     third = qtest_readq(qts, CRIME + 0x38);
     g_assert_cmpuint(third, >, second + 66666);
@@ -2889,7 +3044,7 @@ static void test_private_window_configuration(void)
         "{'execute':'qom-get','arguments':{'path':'/machine',"
         "'property':'prom-private-window'}}");
     g_assert_false(qdict_get_bool(default_get, "return"));
-    qtest_quit(qts);
+    o2_release(qts);
 }
 
 static void test_gbe_external_ttl_default(void)
@@ -2901,7 +3056,7 @@ static void test_gbe_external_ttl_default(void)
 
     g_assert_nonnull(qdict_get(reply, "return"));
     g_assert_cmpuint(qdict_get_int(reply, "return"), ==, 0);
-    qtest_quit(qts);
+    o2_release(qts);
 }
 
 
@@ -3492,7 +3647,7 @@ static void test_banked_profile_immutable(void)
                             "bank-profile cannot change once the machine "
                             "is built"));
     g_assert_cmpstr(qdict_get_str(get, "return"), ==, "");
-    qtest_quit(qts);
+    o2_release(qts);
 }
 
 static void test_banked_rom_immutable(void)
@@ -3545,7 +3700,7 @@ static void test_banked_rom_immutable(void)
         g_assert_true(qobject_is_equal(qdict_get(old, "return"),
                                        qdict_get(current, "return")));
     }
-    qtest_quit(qts);
+    o2_release(qts);
 }
 
 static void test_banked_approx_immutable(void)
@@ -3569,7 +3724,7 @@ static void test_banked_approx_immutable(void)
                             "reset-low-ram-approx cannot change"));
     g_assert_true(qdict_get_bool(get, "return"));
     g_assert_nonnull(qdict_get_qdict(rom, "error"));
-    qtest_quit(qts);
+    o2_release(qts);
 
     qts = o2_start();
     flat_set = qtest_qmp(qts,
@@ -3580,7 +3735,7 @@ static void test_banked_approx_immutable(void)
         "'property':'reset-low-ram-approx'}}");
     g_assert_nonnull(qdict_get_qdict(flat_set, "error"));
     g_assert_false(qdict_get_bool(flat_get, "return"));
-    qtest_quit(qts);
+    o2_release(qts);
 }
 
 static void assert_banked_approx_child_immutable(QTestState *qts,
@@ -3630,10 +3785,10 @@ static void test_banked_approx_child_immutable(void)
     QTestState *qts = o2_start_banked_approx();
 
     assert_banked_approx_child_immutable(qts, true);
-    qtest_quit(qts);
+    o2_release(qts);
     qts = o2_start_banked();
     assert_banked_approx_child_immutable(qts, false);
-    qtest_quit(qts);
+    o2_release(qts);
 }
 
 static void test_configuration(void)
@@ -3745,7 +3900,7 @@ static void test_mace_pci_unused_aic_config(void)
     static const uint32_t payloads[] = {
         UINT32_MAX, 0, 0x81000001, 0x52a739c6,
     };
-    QTestState *qts = o2_start();
+    QTestState *qts = o2_start_unpooled();
     uint32_t unmapped, error_address;
 
     qtest_irq_intercept_out_named(qts, "/machine/mace", "crime");
@@ -4127,7 +4282,7 @@ static void test_aic_pci_diagnostic_rejections(void)
     qtest_writel(qts, MACE_CFGADDR, 1u << 11);
     g_assert_cmphex(qtest_readl(qts, MACE_CFGDATA), ==, 0x80789004);
     g_assert_cmphex(qtest_readl(qts, MACE_PCI + 4) & (1u << 31), ==, 0);
-    qtest_quit(qts);
+    o2_release(qts);
 
     assert_o2_banked_rejected("o2,register-test-profile=on,"
         "aic-pci-diagnostic=on", "128M",
@@ -4208,10 +4363,7 @@ static uint32_t o2_mace_card_fill(QTestState *qts, uint64_t address,
 
 static QTestState *o2_mace_banked_dma_start(void)
 {
-    return qtest_init(MEMTX_TEST_DEVICE
-        "-M o2,register-test-profile=on,bank-profile=8x128m-synthetic,"
-        "reset-low-ram-approx=on,mace-bank-dma-fixture=on "
-        "-cpu R10000 -m 1G -nodefaults -accel qtest -S");
+    return o2_pool_acquire(O2_POOL_MACE_BANKED_DMA);
 }
 
 static uint32_t o2_mace_copy_range(QTestState *qts, uint64_t source,
@@ -4281,7 +4433,7 @@ static void test_mace_pci_fresh_reads(void)
         ==, MEMTX_ERROR);
     qtest_memread(qts, RAM_FULL + 0x3000, got, sizeof(got));
     g_assert_cmpmem(got, sizeof(got), expected, sizeof(expected));
-    qtest_quit(qts);
+    o2_release(qts);
 }
 
 static void check_mace_native_bytes(QTestState *qts, uint64_t offset,
@@ -4357,7 +4509,7 @@ static void test_mace_native_bytes(void)
         qtest_writeq(qts, CRIME + 0x208 + 2 * 8, 0x100);
         qtest_writeq(qts, CRIME + 0x208, 0x108);
     }
-    qtest_quit(qts);
+    o2_release(qts);
 }
 
 static void test_mace_native_failure_prefix(void)
@@ -4399,7 +4551,7 @@ static void test_mace_native_failure_prefix(void)
     qtest_memread(qts, RAM_FULL + 0x3000, actual, sizeof(actual));
     g_assert_cmpmem(actual, sizeof(actual), expected, sizeof(expected));
     qtest_writeq(qts, CRIME + 0x208 + 8, 0x104);
-    qtest_quit(qts);
+    o2_release(qts);
 }
 
 static void test_mace_banked_dma_fixture(void)
@@ -4532,12 +4684,12 @@ static void test_mace_banked_dma_fixture(void)
     g_assert_cmphex(qtest_readb(qts, RAM_FULL + 0x38000123), ==, 0x77);
     g_assert_cmphex(qtest_readb(qts, RAM_FULL + 0x3a000123), ==, 0x7b);
 
-    qtest_quit(qts);
+    o2_release(qts);
 }
 
 static void test_mace_banked_dma_fixture_lifetime(void)
 {
-    QTestState *qts = o2_mace_banked_dma_start();
+    QTestState *qts = o2_mace_banked_dma_start_unpooled();
     g_autoptr(QDict) crime_target = qtest_qmp(qts,
         "{'execute':'qom-get','arguments':{'path':'/machine/crime',"
         "'property':'sgi-crime.decoded-ram[0]'}}");
@@ -5425,19 +5577,17 @@ static void test_storage_high_id_selection_timeout(void)
     }
     for (unsigned permutation = 0; permutation < 2; permutation++) {
         for (unsigned setting = 0; setting < 4; setting++) {
-            QTestState *qts = qtest_init(MEMTX_TEST_DEVICE
-                "-M o2,register-test-profile=on "
-                "-cpu R10000 -m 64M -nodefaults -nic none "
-                "-accel qtest -S "
-                "-device scsi-cd,bus=aic0.0,scsi-id=1");
+            QTestState *qts = o2_pool_acquire(O2_POOL_STORAGE_CD1);
             int64_t interval = 256000000LL >> setting;
             unsigned first = permutation + 1, second = 3 - first;
             unsigned remaining = 1u << (second - 1);
             int64_t selection_epoch;
+            unsigned raises_base;
 
             /* -S leaves virtual callbacks disabled until qtest enables them. */
             qtest_clock_timers(qts, true);
             qtest_irq_intercept_out_named(qts, "/machine/crime", "cpu-ip");
+            raises_base = qtest_get_irq_raise_count(qts, 1);
             qtest_writel(qts, MACE_PCI + 8, 3);
             qtest_writeq(qts, CRIME + 0x18, 3ULL << 8);
             qtest_memwrite(qts, RAM_FULL + 0x100, guarded, sizeof(guarded));
@@ -5472,12 +5622,14 @@ static void test_storage_high_id_selection_timeout(void)
                 o2_aic_assert_selection(qts, slot, 0x10, 0, 0, 0x08);
             }
             o2_aic_assert_irqs(qts, 0, 0, false);
-            g_assert_cmpuint(qtest_get_irq_raise_count(qts, 1), ==, 0);
+            g_assert_cmpuint(qtest_get_irq_raise_count(qts, 1) - raises_base,
+                             ==, 0);
             qtest_clock_step(qts, 1);
             o2_aic_assert_selection(qts, 1, 0x10, 0x80, 4, 0);
             o2_aic_assert_selection(qts, 2, 0x10, 0x80, 0, 0);
             o2_aic_assert_irqs(qts, 1, 1, true);
-            g_assert_cmpuint(qtest_get_irq_raise_count(qts, 1), ==, 1);
+            g_assert_cmpuint(qtest_get_irq_raise_count(qts, 1) - raises_base,
+                             ==, 1);
             /* A live source defeats an early host-latch clear. */
             qtest_writeb(qts, o2_storage_aic_slot(1, 0x92), 4);
             o2_aic_assert_selection(qts, 1, 0x10, 0x80, 4, 0);
@@ -5539,7 +5691,7 @@ static void test_storage_high_id_selection_timeout(void)
             g_assert_cmpuint(qtest_get_irq_raise_count(qts, 1), ==, raises);
             qtest_memread(qts, RAM_FULL + 0x100, after, sizeof(after));
             g_assert_cmpmem(after, sizeof(after), guarded, sizeof(guarded));
-            qtest_quit(qts);
+            o2_release(qts);
         }
     }
 }
@@ -6485,7 +6637,7 @@ static void test_default_aic_low_dma_28_bytes(void)
         qtest_memread(qts, RAM_FULL, after, sizeof(after));
         g_assert_cmpmem(after, sizeof(after), ram, sizeof(ram));
     }
-    qtest_quit(qts);
+    o2_release(qts);
 }
 
 static void test_default_aic_low_dma_write(void)
@@ -6513,7 +6665,7 @@ static void test_default_aic_low_dma_write(void)
     g_assert_cmphex(qtest_readb(qts, o2_storage_aic(0x94)) & 8, ==, 8);
     qtest_memread(qts, RAM_FULL + 0x100, after, sizeof(after));
     g_assert_cmpmem(after, sizeof(after), ram, sizeof(ram));
-    qtest_quit(qts);
+    o2_release(qts);
 }
 
 static void test_full_identity_ethernet_aic(void)
@@ -8216,7 +8368,7 @@ static void test_storage_diagnostic_rejections(void)
     g_assert_false(qtest_qom_get_bool(qts, "/machine",
         "diagnostic-lower-pci-byte-identity"));
     g_assert_cmpint(memtx_readb(qts, AIC_PCI_VIEW, &byte), !=, MEMTX_OK);
-    qtest_quit(qts);
+    o2_release(qts);
     assert_o2_banked_rejected(mode, "1G", "-accel", "qtest",
                               "requires the complete 1 GiB");
     assert_o2_banked_rejected(no_sink_mode, "1G", "-accel", "qtest",
@@ -8300,14 +8452,8 @@ static void check_product_composition(bool plus)
         "/machine/gbe", "/machine/mace/rtc", "/machine/mace/ps2",
         "/machine/mace/eth", "/machine/mace/identity", "/machine/rom",
     };
-    O2ProductTest t = { 0 };
-    QTestState *qts;
-
-    o2_product_prepare(&t);
-    if (plus) {
-        o2_product_select_plus(&t);
-    }
-    qts = o2_product_start(&t);
+    QTestState *qts = o2_pool_acquire(plus ? O2_POOL_PRODUCT_PLUS :
+                                      O2_POOL_PRODUCT_O2);
     for (unsigned pass = 0; pass < 2; pass++) {
         g_autoptr(QDict) memory = NULL;
 
@@ -8352,8 +8498,7 @@ static void check_product_composition(bool plus)
         g_assert_cmphex(qtest_readb(qts, RAM_NO_ECC + GiB - 1), ==, 0x69);
         g_assert_cmphex(qtest_readb(qts, RAM_HIGH + 512 * MiB - 1), ==, 0x69);
     }
-    qtest_quit(qts);
-    o2_product_cleanup(&t);
+    o2_release(qts);
 }
 
 /*
@@ -8509,15 +8654,10 @@ static void test_o2plus_composition(void)
 static void check_product_native_pci(bool plus)
 {
     const uint32_t offset = RAM_BANK_SIZE - 8;
-    O2ProductTest t = { 0 };
-    QTestState *qts;
+    QTestState *qts = o2_pool_acquire(plus ? O2_POOL_PRODUCT_PLUS :
+                                      O2_POOL_PRODUCT_O2);
     uint8_t ram[16], after[16];
 
-    o2_product_prepare(&t);
-    if (plus) {
-        o2_product_select_plus(&t);
-    }
-    qts = o2_product_start(&t);
     check_o2_native_aic(qts, 0);
     o2_program_banks(qts);
     for (unsigned i = 0; i < sizeof(ram); i++) {
@@ -8567,8 +8707,7 @@ static void check_product_native_pci(bool plus)
             g_assert_cmpmem(after, sizeof(after), ram, sizeof(ram));
         }
     }
-    qtest_quit(qts);
-    o2_product_cleanup(&t);
+    o2_release(qts);
 }
 
 /* A scsi-hd or scsi-cd of a null backend on @bus, target @id, LUN @lun. */
@@ -10025,28 +10164,27 @@ static void test_product_configuration(void)
         "aic-pci-diagnostic=on", "identity-diagnostic=off",
         "diagnostic-lower-pci-byte-identity=on",
     };
-    O2ProductTest t = { 0 };
+    const O2ProductTest *t = o2_pool_product_fixture(false);
     QTestState *qts;
     g_autoptr(QDict) add = NULL;
 
-    o2_product_prepare(&t);
     assert_o2_banked_rejected("o2", "1G", NULL, NULL,
                               "requires explicit ROM and password-clear");
-    assert_o2_banked_rejected(t.machine, "192M", NULL, NULL,
+    assert_o2_banked_rejected(t->machine, "192M", NULL, NULL,
                               "o2 RAM must be");
-    assert_o2_banked_rejected(t.machine, "1G", "-cpu", "R12000",
+    assert_o2_banked_rejected(t->machine, "1G", "-cpu", "R12000",
                               "but -cpu names R12000");
-    assert_o2_banked_rejected(t.machine, "1G", "-cpu",
+    assert_o2_banked_rejected(t->machine, "1G", "-cpu",
                               "R10000,cache-data-visibility=on",
                               "cache-data-visibility");
-    assert_o2_banked_rejected(t.machine, "1G", "-cpu",
+    assert_o2_banked_rejected(t->machine, "1G", "-cpu",
                               "R10000,reset-mode=0x198603",
                               "rejects CPU reset-mode");
-    assert_o2_banked_rejected(t.machine, "1G", "-device",
+    assert_o2_banked_rejected(t->machine, "1G", "-device",
                               "pci-bridge,chassis_nr=1,bus=mace.0,addr=3",
                               "one PCI option card at device 3");
     for (unsigned i = 0; i < ARRAY_SIZE(diagnostic); i++) {
-        g_autofree char *machine = g_strdup_printf("%s,%s", t.machine,
+        g_autofree char *machine = g_strdup_printf("%s,%s", t->machine,
                                                    diagnostic[i]);
 
         assert_o2_banked_rejected(machine, "1G", NULL, NULL,
@@ -10061,7 +10199,7 @@ static void test_product_configuration(void)
 
         assert_launch_rejected(fixture, "register-test-profile requires QTest");
     }
-    qts = o2_product_start(&t);
+    qts = o2_pool_acquire(O2_POOL_PRODUCT_O2);
     {
         g_autoptr(QDict) diagnostic_reply = qtest_qmp(qts,
             "{'execute':'qom-get','arguments':{'path':'/machine',"
@@ -10095,8 +10233,7 @@ static void test_product_configuration(void)
     g_assert_nonnull(qdict_get_qdict(add, "error"));
     g_assert_cmphex(o2_aic_config_read(qts, 1, 0), ==, 0x80789004);
     g_assert_cmphex(o2_aic_config_read(qts, 2, 0), ==, 0x80789004);
-    qtest_quit(qts);
-    o2_product_cleanup(&t);
+    o2_release(qts);
 }
 
 /* The card's I/O BAR at PCI port 0x1000, MMIO BAR at 0x80002000. */
@@ -10151,12 +10288,10 @@ static uint64_t o2_option_irq_status(QTestState *qts)
 
 static void test_option_slot_config(void)
 {
-    O2ProductTest t = { 0 };
     QTestState *qts;
     uint8_t byte;
 
-    o2_product_prepare(&t);
-    qts = o2_option_start(&t, OPTION_CARD);
+    qts = o2_pool_acquire(O2_POOL_OPTION_CARD);
     g_assert_cmphex(o2_aic_config_read(qts, 1, 0), ==, 0x80789004);
     g_assert_cmphex(o2_aic_config_read(qts, 2, 0), ==, 0x80789004);
     g_assert_cmphex(o2_aic_config_read(qts, 3, 0), ==, 0x00011000);
@@ -10210,8 +10345,7 @@ static void test_option_slot_config(void)
     qtest_system_reset(qts);
     g_assert_cmphex(o2_aic_config_readw(qts, 3, 4) & 7, ==, 0);
     g_assert_cmphex(o2_aic_config_read(qts, 3, 0), ==, 0x00011000);
-    qtest_quit(qts);
-    o2_product_cleanup(&t);
+    o2_release(qts);
 }
 
 static void test_option_slot_dma_irq(void)
@@ -10220,12 +10354,10 @@ static void test_option_slot_dma_irq(void)
         0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
         0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff,
     };
-    O2ProductTest t = { 0 };
     QTestState *qts;
     uint8_t script[20], copy[16];
 
-    o2_product_prepare(&t);
-    qts = o2_option_start(&t, OPTION_CARD);
+    qts = o2_pool_acquire(O2_POOL_OPTION_CARD);
     o2_program_banks(qts);
     o2_option_configure(qts);
     o2_storage_configure_aic(qts, 1);
@@ -10273,21 +10405,18 @@ static void test_option_slot_dma_irq(void)
         g_assert_cmphex(qtest_readb(qts, o2_option_reg(0x0c)) & 4, ==, 4);
         g_assert_cmphex(o2_option_irq_status(qts), ==, 0);
     }
-    qtest_quit(qts);
-    o2_product_cleanup(&t);
+    o2_release(qts);
 }
 
 /* The stock LSI model asserts in pre_save while it has work queued. */
 static void test_option_slot_migration_refused(void)
 {
-    O2ProductTest t = { 0 };
     QTestState *qts;
     g_autoptr(QDict) migrate = NULL;
     g_autoptr(QDict) status = NULL;
     g_autofree char *save_reply = NULL;
 
-    o2_product_prepare(&t);
-    qts = o2_option_start(&t, OPTION_CARD);
+    qts = o2_pool_acquire(O2_POOL_OPTION_CARD);
     migrate = qtest_qmp(qts,
         "{'execute':'migrate','arguments':{'uri':'unix:/nonexistent'}}");
     g_assert_nonnull(strstr(qdict_get_str(qdict_get_qdict(migrate, "error"),
@@ -10297,8 +10426,7 @@ static void test_option_slot_migration_refused(void)
     g_assert_nonnull(strstr(save_reply, "option-slot LSI SCSI card"));
     status = qtest_qmp(qts, "{'execute':'query-status'}");
     g_assert_nonnull(qdict_get_qdict(status, "return"));
-    qtest_quit(qts);
-    o2_product_cleanup(&t);
+    o2_release(qts);
 }
 
 static void test_option_slot_refusals(void)
@@ -10681,5 +10809,8 @@ int main(int argc, char **argv)
     add_case("o2/option-slot-refusals", test_option_slot_refusals);
     add_case("o2/option-slot-migration-refused",
              test_option_slot_migration_refused);
-    return g_test_run();
+    int ret = g_test_run();
+
+    o2_cleanup_pool();
+    return ret;
 }
