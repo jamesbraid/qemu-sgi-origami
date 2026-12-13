@@ -713,25 +713,32 @@ def model(args):
     script_suites(MODEL_SUITES, args.python)
 
 
+DOCS_CHECKS = (
+    ('docs-lint', 'scripts/ci/sgi-docs-lint.py'),
+    ('docs-model-check', 'scripts/ci/sgi-docs-model-check.py'),
+    ('docs-register-tables', 'scripts/ci/sgi-register-tables.py'),
+)
+DOCS_PROCESSES = 4
+
+
+def run_sphinx(python):
+    workers = min(DOCS_PROCESSES, os.cpu_count() or 1)
+    with tempfile.TemporaryDirectory() as out:
+        run([python, '-m', 'sphinx', '-W', '--keep-going', '-q',
+             '-j', str(workers), '-b', 'html',
+             '-d', os.path.join(out, 'doctrees'),
+             SOURCE / 'docs', os.path.join(out, 'html')])
+
+
 def docs(args):
     # The manual's own build runs Sphinx only with --enable-docs, which the
     # CI configure turns off. Build it directly so a broken page, label or
-    # table fails the pull request instead of going unnoticed. The lint
-    # comes first: it is quick and names the page and line.
-    run([args.python or sys.executable, '-B',
-         SOURCE / 'scripts/ci/sgi-docs-lint.py'])
-    # What the pages state about machines, processors and boards must match
-    # the catalogue the emulator offers, so a page cannot go stale.
-    run([args.python or sys.executable, '-B',
-         SOURCE / 'scripts/ci/sgi-docs-model-check.py'])
-    # Reset values the pages mark are read back from the model by
-    # tests/qtest/sgi-register-reset-test.c; this validates the markers.
-    run([args.python or sys.executable, '-B',
-         SOURCE / 'scripts/ci/sgi-register-tables.py'])
-    with tempfile.TemporaryDirectory() as out:
-        run([args.python or sys.executable, '-m', 'sphinx', '-W', '--keep-going',
-             '-q', '-b', 'html', '-d', os.path.join(out, 'doctrees'),
-             SOURCE / 'docs', os.path.join(out, 'html')])
+    # table fails the pull request instead of going unnoticed.
+    python = args.python or sys.executable
+    if not args.sphinx_only:
+        run_scripts([(label, [python, '-B', SOURCE / script])
+                     for label, script in DOCS_CHECKS])
+    run_sphinx(python)
 
 
 def rust_licences(args):
@@ -742,12 +749,14 @@ def rust_licences(args):
 def scripts(args):
     python = args.python or sys.executable
     # The manual build is the longest after the generator suite, so it
-    # starts second.
+    # starts second while the standalone doc checks run concurrently.
     check = [python, '-B', SOURCE / 'scripts/ci/sgi-check']
     run_scripts([
         (Path(SCRIPT_SUITES[0]).stem,
          [python, '-B', SOURCE / SCRIPT_SUITES[0]]),
-        ('docs', [*check, 'docs', '--python', python]),
+        ('docs', [*check, 'docs', '--sphinx-only', '--python', python]),
+        *((label, [python, '-B', SOURCE / script])
+          for label, script in DOCS_CHECKS),
         *((Path(suite).stem, [python, '-B', SOURCE / suite])
           for suite in SCRIPT_SUITES[1:]),
         ('rust-licences', [*check, 'rust-licences', '--python', python]),
@@ -1318,18 +1327,22 @@ def smoke(args):
         build.list_meson_tests(expected, '--names-from', names)
         build.meson_test('smoke-chd-iotest', iotests, expected)
 
+    jobs, names = [], []
     for target, logbase, module, test_class in GENERATED_ROM_FUNCTIONAL:
         expected = build.path / f'expected-{logbase}.txt'
-        build.meson_test(f'smoke-{logbase}',
-                         required_cases(build, module, test_class,
-                                        expected) + [target],
-                         expected)
+        jobs.append((f'smoke-{logbase}',
+                     required_cases(build, module, test_class, expected)
+                     + [target],
+                     expected))
+        names.append(target)
 
     # sgi-unit includes the unit tests of the functional tests' lib_*.py
     # helpers.
     expected = build.path / 'expected-unit.txt'
     build.list_meson_tests(expected, '--suite', 'qemu:sgi-unit')
-    build.meson_test('smoke-unit', ['--suite', 'qemu:sgi-unit'], expected)
+    jobs.append(('smoke-unit', ['--suite', 'qemu:sgi-unit'], expected))
+    build.meson_tests_concurrently(jobs, FUNCTIONAL_PROCESSES, names,
+                                   ['sgi-unit'])
 
 
 # The functional tests the full run requires: the Meson test, its log
@@ -1818,6 +1831,9 @@ def main(argv=None):
         'docs', help='build the manual with Sphinx, warnings as errors')
     mode.add_argument('--python', type=Path,
                       help='interpreter to run Sphinx with')
+    mode.add_argument('--sphinx-only', action='store_true',
+                      help='skip the standalone docs checks and run Sphinx '
+                           'only')
     mode.set_defaults(func=docs)
 
     mode = modes.add_parser('model', help='run the sgi_model contract suites')
