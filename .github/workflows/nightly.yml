@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: BSD-3-Clause
-# Run native MIPS64 workloads nightly. The regular matrix runs three days a
+# Run native MIPS64 workloads and thorough qtests nightly. The regular matrix runs three days a
 # week; IRIX diagnostics run Tuesday, Thursday, and Saturday. Sunday alternates
 # installation and network tests. Manual dispatch selects a workload.
 name: periodic functional tests
@@ -255,3 +255,58 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: python3 scripts/ci/sgi-check nightly-outcome nightly-progress
+
+  thorough-qtest:
+    name: thorough-qtest
+    timeout-minutes: 175
+    if: ${{ github.server_url != 'https://github.com' }}
+    runs-on: ${{ vars.CI_NIGHTLY_RUNNER }}
+    container:
+      image: ${{ vars.CI_JOB_IMAGE }}
+      credentials:
+        username: ${{ vars.CI_REGISTRY_USER }}
+        password: ${{ secrets.CI_BOT_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: docker client
+        run: bash scripts/ci/runner-setup docker
+
+      - name: name the runner
+        run: bash scripts/ci/runner-setup describe
+
+      - name: build the QEMU test image
+        run: bash scripts/ci/runner-setup image
+
+      - name: find the workspace volume
+        run: bash scripts/ci/runner-setup volume
+
+      - name: check the build container can see the checkout and TAP device
+        run: bash scripts/ci/runner-setup check tap
+
+      - name: configure and build QEMU
+        env:
+          WITH_SCRIPTS: '0'
+          BUILD_ARGS: --ia64
+        run: bash scripts/ci/runner-setup build
+
+      - name: run the thorough qtests
+        run: |
+          bash scripts/ci/runner-setup run-tests -v "$WORKSPACE_VOLUME:/src" -w /src \
+              -e QEMU_TEST_SGI_REQUIRE_MESA=1 \
+              "$IMAGE_ID" python3 scripts/ci/sgi-check full --part qtest-1-of-1 --thorough
+
+      - name: retain failure diagnostics
+        if: ${{ failure() || cancelled() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: nightly-thorough-qtest-failure-diagnostics
+          path: |
+            build-ci/meson-logs/*.txt
+            build-ci/meson-logs/*.json
+            build-ci/meson-logs/*.xml
+            build-ci/core-report/*
+          if-no-files-found: warn
+          retention-days: 7

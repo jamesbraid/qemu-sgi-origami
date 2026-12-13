@@ -10,9 +10,9 @@
 # PROM or IRIX boot and not the ROM suite. The full run, which the merge
 # queue dispatches before every land, adds every register test, the ia64
 # qtests (it alone builds ia64-softmmu), those boots, the SMP machine cases
-# and the source-built ROM suite. The two- and four-CPU Linux boots run only
-# in the nightly's Monday, Wednesday and Friday matrix workload. Guest assets
-# are checksum-verified.
+# and the source-built ROM suite under qemu:quick; thorough qtests
+# (`g_test_slow()`) and two- and four-CPU Linux boots run nightly. Guest
+# assets are checksum-verified.
 # scripts/ci/sgi-check holds the checks themselves, so a developer can run
 # them in the same image; scripts/ci/runner-setup holds the job-container
 # steps around them.
@@ -436,16 +436,15 @@ jobs:
           }
           if ($failed) { exit 1 }
 
-  # The full run is two jobs on separate builders: functional+qtest-1-of-2
-  # runs the boots, ROMs, unit tests and a smaller share of MIPS64 qtests;
-  # qtest-2-of-2 runs the remaining MIPS64 qtests plus the IA-64 target.
+  # The full run builds MIPS64 and IA-64 in one job (functional+qtest-1-of-1)
+  # and runs the boots, ROMs, unit tests and quick-setup qtests.
   full-part:
     if: ${{ github.server_url != 'https://github.com' && github.event_name == 'workflow_dispatch' && inputs.suite == 'full' }}
     strategy:
       # Let every part finish, so one failure does not hide another.
       fail-fast: false
       matrix:
-        part: [functional+qtest-1-of-2, qtest-2-of-2]
+        part: [functional+qtest-1-of-1]
     runs-on: ${{ vars.CI_RUNNER }}
     timeout-minutes: 175
     # Save the current step name for failure reporting.
@@ -538,8 +537,7 @@ jobs:
       - name: configure and build QEMU, and run the script and model suites
         env:
           WITH_SCRIPTS: ${{ startsWith(matrix.part, 'functional') && '1' || '0' }}
-          # Only the final shard runs IA-64 qtests; skip ia64-softmmu elsewhere.
-          BUILD_ARGS: ${{ matrix.part == 'qtest-2-of-2' && '--ia64' || '' }}
+          BUILD_ARGS: --ia64
         run: |
           echo "$PART: configure and build QEMU" > "$CI_STEP"
           bash scripts/ci/runner-setup build
