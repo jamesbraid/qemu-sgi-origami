@@ -186,12 +186,33 @@ static bool frame_on_retraces(Viewer *v, VFrame *f)
     return false;
 }
 
+static char *shared_sock;
+static int shared_read_delay = -1;
+
+static void shared_finish(void)
+{
+    if (!qts) {
+        return;
+    }
+    qtest_quit(qts);
+    qts = NULL;
+    shared_read_delay = -1;
+    if (shared_sock) {
+        g_autofree char *dir = g_path_get_dirname(shared_sock);
+
+        g_unlink(shared_sock);
+        g_assert_cmpint(g_rmdir(dir), ==, 0);
+        g_clear_pointer(&shared_sock, g_free);
+    }
+}
+
 static char *start_on(bool gpu, const char *extra)
 {
     g_autofree char *dir = g_dir_make_tmp("mgras-lend-XXXXXX", NULL);
     g_autofree char *args = NULL;
     char *sock = g_build_filename(dir, "dshm.sock", NULL);
 
+    shared_finish();
     args = g_strdup_printf(MACHINE_BASE ",x-gpu=%s %s "
                            "-device display-shm,path=%s,x-test=on",
                            gpu ? "on" : "off", extra, sock);
@@ -202,11 +223,6 @@ static char *start_on(bool gpu, const char *extra)
     mgras_scanout_show(qts, 0x44556600);
     colour_of_draw(0xff0000);
     return sock;
-}
-
-static char *start(void)
-{
-    return start_on(true, "");
 }
 
 static void finish(char *sock)
@@ -220,6 +236,35 @@ static void finish(char *sock)
     g_free(sock);
 }
 
+/*
+ * Share one running Origin 2000 + x-gpu instance per SGI_GPU_TEST_READ_DELAY_MS
+ * setting (read once via OnceLock in the GPU backend), resetting device state
+ * between cases so shader compilation and Vulkan initialization run once.
+ */
+static char *shared_start(int read_delay_ms)
+{
+    if (qts && shared_read_delay == read_delay_ms) {
+        qtest_system_reset(qts);
+        qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+        mgras_enter_context(qts);
+        mgras_scanout_show(qts, 0x44556600);
+        colour_of_draw(0xff0000);
+        return shared_sock;
+    }
+    shared_finish();
+    if (read_delay_ms > 0) {
+        g_autofree char *delay = g_strdup_printf("%d", read_delay_ms);
+
+        g_setenv("SGI_GPU_TEST_READ_DELAY_MS", delay, true);
+    } else {
+        g_unsetenv("SGI_GPU_TEST_READ_DELAY_MS");
+    }
+    shared_sock = start_on(true, "");
+    g_unsetenv("SGI_GPU_TEST_READ_DELAY_MS");
+    shared_read_delay = read_delay_ms;
+    return shared_sock;
+}
+
 static Viewer *open_lent(char *sock, VFrame *f)
 {
     Viewer *v = v_open(sock, (VOpts) { .credit = 2, .dmabuf = true,
@@ -228,7 +273,6 @@ static Viewer *open_lent(char *sock, VFrame *f)
     g_assert_true(next_frame(v, f));
     if (v_region(v, f->region)->storage != V_GPU_CLASS) {
         v_close(v);
-        finish(sock);
         no_export = true;
         qtest_prereq_missing("VULKAN_EXPORT", "the adapter cannot export "
                              "frames");
@@ -248,14 +292,16 @@ static void test_lent_frame(void)
     g_autofree char *dir = NULL;
     g_autofree uint32_t *cpu = NULL;
     char *sock;
-    uint64_t lent;
+    uint64_t cpu0, lent, lent0;
     Viewer *v;
     VFrame f;
 
     if (!need_lent()) {
         return;
     }
-    sock = start();
+    sock = shared_start(0);
+    cpu0 = mgras_qom_get_uint(qts, "x-test-cpu-frames");
+    lent0 = mgras_qom_get_uint(qts, "x-test-lent-frames");
     dir = g_path_get_dirname(sock);
     v = open_lent(sock, &f);
     if (!v) {
@@ -266,7 +312,7 @@ static void test_lent_frame(void)
 
     /* Frames after that: lent from the GPU, none read to the CPU. */
     lent = mgras_qom_get_uint(qts, "x-test-lent-frames");
-    g_assert_cmpuint(lent, >=, 1);
+    g_assert_cmpuint(lent - lent0, >=, 1);
     for (unsigned i = 0; i < 4; i++) {
         mgras_write_cmap_entry(qts, 29, 0, (0x102030u + i * 0x010101) << 8);
         g_assert_true(frame_with_pixel(v, &f, true, 5, 100,
@@ -287,11 +333,12 @@ static void test_lent_frame(void)
     qtest_writel(qts, REG_VC3_INDEXDATA, VC3_INDEXDATA(3, 300 + 31));
     g_assert_true(frame_with_pixel(v, &f, true, 100, 300, 0x0000ff));
     g_assert_cmphex(v_gpu_px(v, &f, 100, 200), ==, 0x102030u + 3 * 0x010101);
-    g_assert_cmpuint(mgras_qom_get_uint(qts, "x-test-cpu-frames"), ==, 0);
+    g_assert_cmpuint(mgras_qom_get_uint(qts, "x-test-cpu-frames"), ==, cpu0);
 
     /* Whoever wants CPU pixels gets them, and they are the lent picture. */
     cpu = screendump(dir);
-    g_assert_cmpuint(mgras_qom_get_uint(qts, "x-test-cpu-frames"), >=, 1);
+    g_assert_cmpuint(mgras_qom_get_uint(qts, "x-test-cpu-frames"), >=,
+                     cpu0 + 1);
     for (unsigned y = 0; y < HEIGHT; y++) {
         for (unsigned x = 0; x < WIDTH; x++) {
             g_assert_cmphex(v_gpu_px(v, &f, x, y), ==, cpu[y * WIDTH + x]);
@@ -299,18 +346,24 @@ static void test_lent_frame(void)
     }
     v_release(v, &f);
     v_close(v);
-    finish(sock);
 }
 
 /* The catalogue's gpu-property for sgi-mgras; fails if it names none. */
-static char *mgras_gpu_property(void)
+static const char *mgras_gpu_property(void)
 {
-    QTestState *qts = qtest_init("-M none");
-    g_autoptr(QDict) reply = qtest_qmp(qts,
-        "{'execute': 'query-sgi-machines'}");
-    QDict *catalogue = qdict_get_qdict(reply, "return");
-    const QListEntry *t, *s, *f;
-    char *name = NULL;
+    static char *name;
+    QTestState *local = NULL;
+    QTestState *s;
+    g_autoptr(QDict) reply = NULL;
+    QDict *catalogue;
+    const QListEntry *t, *s_entry, *f;
+
+    if (name) {
+        return name;
+    }
+    s = qts ? qts : (local = qtest_init("-M none"));
+    reply = qtest_qmp(s, "{'execute': 'query-sgi-machines'}");
+    catalogue = qdict_get_qdict(reply, "return");
 
     QLIST_FOREACH_ENTRY(qdict_get_qlist(catalogue, "topologies"), t) {
         QDict *graphics = qdict_get_qdict(
@@ -319,8 +372,8 @@ static char *mgras_gpu_property(void)
         if (!graphics) {
             continue;
         }
-        QLIST_FOREACH_ENTRY(qdict_get_qlist(graphics, "slots"), s) {
-            QDict *slot = qobject_to(QDict, qlist_entry_obj(s));
+        QLIST_FOREACH_ENTRY(qdict_get_qlist(graphics, "slots"), s_entry) {
+            QDict *slot = qobject_to(QDict, qlist_entry_obj(s_entry));
 
             QLIST_FOREACH_ENTRY(qdict_get_qlist(slot, "families"), f) {
                 QDict *family = qobject_to(QDict, qlist_entry_obj(f));
@@ -339,14 +392,16 @@ static char *mgras_gpu_property(void)
         }
     }
     g_assert_nonnull(name);
-    qtest_quit(qts);
+    if (local) {
+        qtest_quit(local);
+    }
     return name;
 }
 
 /* The gpu-property the catalogue names for sgi-mgras realizes on an SI. */
 static void test_global_gpu_realizes_on_si(void)
 {
-    g_autofree char *property = mgras_gpu_property();
+    const char *property;
     g_autofree char *args = NULL;
     QTestState *s;
     g_autoptr(QDict) gpu = NULL;
@@ -355,6 +410,7 @@ static void test_global_gpu_realizes_on_si(void)
     if (!need_gpu()) {
         return;
     }
+    property = mgras_gpu_property();
     args = g_strdup_printf("-M origin2000 -device sgi-mgras,slot=io3,"
                            "product=si -global sgi-mgras.%s=on -S", property);
     s = qtest_init(args);
@@ -373,13 +429,16 @@ static void test_global_gpu_realizes_on_si(void)
 static void test_shared_memory_viewer(void)
 {
     char *sock;
+    uint64_t cpu0, lent0;
     Viewer *v;
     VFrame f;
 
     if (!need_gpu()) {
         return;
     }
-    sock = start();
+    sock = shared_start(0);
+    cpu0 = mgras_qom_get_uint(qts, "x-test-cpu-frames");
+    lent0 = mgras_qom_get_uint(qts, "x-test-lent-frames");
     v = v_open(sock, (VOpts) { .credit = 2 });
     g_assert_true(next_frame(v, &f));
     g_assert_cmphex(v_px(v, &f, 5, 100), ==, 0x445566);
@@ -388,10 +447,10 @@ static void test_shared_memory_viewer(void)
     g_assert_true(frame_with_pixel(v, &f, false, 10, row_of(10), 0xff0000));
     g_assert_cmphex(v_px(v, &f, 10, 500), ==, 0x445566);
     v_release(v, &f);
-    g_assert_cmpuint(mgras_qom_get_uint(qts, "x-test-cpu-frames"), >=, 2);
-    g_assert_cmpuint(mgras_qom_get_uint(qts, "x-test-lent-frames"), ==, 0);
+    g_assert_cmpuint(mgras_qom_get_uint(qts, "x-test-cpu-frames"), >=,
+                     cpu0 + 2);
+    g_assert_cmpuint(mgras_qom_get_uint(qts, "x-test-lent-frames"), ==, lent0);
     v_close(v);
-    finish(sock);
 }
 
 /*
@@ -401,10 +460,12 @@ static void test_shared_memory_viewer(void)
 static void follow_draws(bool lent)
 {
     char *sock;
+    uint64_t cpu0;
     Viewer *v;
     VFrame f;
 
-    sock = start();
+    sock = shared_start(0);
+    cpu0 = mgras_qom_get_uint(qts, "x-test-cpu-frames");
     if (lent) {
         v = open_lent(sock, &f);
         if (!v) {
@@ -436,10 +497,10 @@ static void follow_draws(bool lent)
         v_release(v, &f);
     }
     if (lent) {
-        g_assert_cmpuint(mgras_qom_get_uint(qts, "x-test-cpu-frames"), ==, 0);
+        g_assert_cmpuint(mgras_qom_get_uint(qts, "x-test-cpu-frames"), ==,
+                         cpu0);
     }
     v_close(v);
-    finish(sock);
 }
 
 static void test_lent_frames_follow_draws(void)
@@ -466,7 +527,7 @@ static void test_lent_frame_after_resume(void)
     if (!need_lent()) {
         return;
     }
-    sock = start();
+    sock = shared_start(0);
     v = open_lent(sock, &f);
     if (!v) {
         return;
@@ -486,20 +547,21 @@ static void test_lent_frame_after_resume(void)
     g_assert_cmphex(v_gpu_px(v, &f, 30, row_of(10)), ==, 0xff0000);
     v_release(v, &f);
     v_close(v);
-    finish(sock);
 }
 
 /* A new video mode is a new size of lent image, with the machine running. */
 static void test_mode_change(void)
 {
     char *sock;
+    uint64_t cpu0;
     Viewer *v;
     VFrame f;
 
     if (!need_lent()) {
         return;
     }
-    sock = start();
+    sock = shared_start(0);
+    cpu0 = mgras_qom_get_uint(qts, "x-test-cpu-frames");
     v = open_lent(sock, &f);
     if (!v) {
         return;
@@ -522,9 +584,8 @@ static void test_mode_change(void)
     g_assert_cmpuint(v->head[0].height, ==, 480);
     g_assert_true(frame_with_pixel(v, &f, true, 5, 100, 0x445566));
     v_release(v, &f);
-    g_assert_cmpuint(mgras_qom_get_uint(qts, "x-test-cpu-frames"), ==, 0);
+    g_assert_cmpuint(mgras_qom_get_uint(qts, "x-test-cpu-frames"), ==, cpu0);
     v_close(v);
-    finish(sock);
 }
 
 /* The machine quits with a lent viewer attached: the GPU closes clean. */
@@ -538,7 +599,7 @@ static void test_quit_releases_gpu(void)
     if (!need_lent()) {
         return;
     }
-    sock = start();
+    sock = shared_start(0);
     v = open_lent(sock, &f);
     if (!v) {
         return;
@@ -550,7 +611,7 @@ static void test_quit_releases_gpu(void)
     qtest_wait_qemu(qts);
     g_assert_cmphex(v_gpu_px(v, &f, 5, 100), ==, px);
     v_close(v);
-    finish(sock);
+    shared_finish();
 }
 
 /* A lent viewer and a shared-memory one at once each see a draw. */
@@ -558,12 +619,14 @@ static void test_lent_and_shared_memory_viewers(void)
 {
     Viewer *lent, *shm;
     char *sock;
+    uint64_t cpu0;
     VFrame fl, fs;
 
     if (!need_lent()) {
         return;
     }
-    sock = start();
+    sock = shared_start(0);
+    cpu0 = mgras_qom_get_uint(qts, "x-test-cpu-frames");
     lent = open_lent(sock, &fl);
     if (!lent) {
         return;
@@ -577,10 +640,10 @@ static void test_lent_and_shared_memory_viewers(void)
     g_assert_true(frame_with_pixel(lent, &fl, true, 10, row_of(10), 0xff0000));
     v_release(shm, &fs);
     v_release(lent, &fl);
-    g_assert_cmpuint(mgras_qom_get_uint(qts, "x-test-cpu-frames"), >=, 1);
+    g_assert_cmpuint(mgras_qom_get_uint(qts, "x-test-cpu-frames"), >=,
+                     cpu0 + 1);
     v_close(shm);
     v_close(lent);
-    finish(sock);
 }
 
 /* A sample that makes a CPU frame and a lent image publishes once. */
@@ -594,7 +657,7 @@ static void test_lent_and_shared_memory_publish_once(void)
     if (!need_lent()) {
         return;
     }
-    sock = start();
+    sock = shared_start(0);
     lent = open_lent(sock, &fl);
     if (!lent) {
         return;
@@ -615,7 +678,6 @@ static void test_lent_and_shared_memory_publish_once(void)
     g_assert_cmpuint(after.publishes - before.publishes, ==, 1);
     v_close(shm);
     v_close(lent);
-    finish(sock);
 }
 
 /* A read back the GPU is slow to finish leaves the main loop answering. */
@@ -630,8 +692,7 @@ static void test_readback_leaves_the_main_loop_free(void)
     if (!need_gpu()) {
         return;
     }
-    g_setenv("SGI_GPU_TEST_READ_DELAY_MS", "3000", true);
-    sock = start();
+    sock = shared_start(1500);
     dir = g_path_get_dirname(sock);
     path = g_build_filename(dir, "dump.ppm", NULL);
     /* Every row is dirty: the screendump reads the whole frame back. */
@@ -646,8 +707,6 @@ static void test_readback_leaves_the_main_loop_free(void)
     qobject_unref(reply);
     g_assert_true(g_file_test(path, G_FILE_TEST_EXISTS));
     unlink(path);
-    g_unsetenv("SGI_GPU_TEST_READ_DELAY_MS");
-    finish(sock);
 }
 
 /* A mode change during a console read frees no frame the read writes. */
@@ -663,8 +722,7 @@ static void mode_during_readback(unsigned lines, unsigned width)
     if (!need_lent()) {
         return;
     }
-    g_setenv("SGI_GPU_TEST_READ_DELAY_MS", "1500", true);
-    sock = start();
+    sock = shared_start(1500);
     dir = g_path_get_dirname(sock);
     path = g_build_filename(dir, "dump.ppm", NULL);
     lent = open_lent(sock, &fl);
@@ -704,8 +762,6 @@ static void mode_during_readback(unsigned lines, unsigned width)
     qtest_qmp_assert_success(qts, "{'execute': 'query-status'}");
     v_close(lent);
     v_close(shm);
-    g_unsetenv("SGI_GPU_TEST_READ_DELAY_MS");
-    finish(sock);
 }
 
 static void test_mode_grows_during_readback(void)
@@ -732,8 +788,7 @@ static void test_screendump_during_viewer_read(void)
     if (!need_gpu()) {
         return;
     }
-    g_setenv("SGI_GPU_TEST_READ_DELAY_MS", "1500", true);
-    sock = start();
+    sock = shared_start(1500);
     dir = g_path_get_dirname(sock);
     path = g_build_filename(dir, "dump.ppm", NULL);
     v = v_open(sock, (VOpts) { .credit = 2 });
@@ -756,8 +811,6 @@ static void test_screendump_during_viewer_read(void)
     g_assert_cmphex(px[row_of(10) * WIDTH + 10], ==, 0xff0000);
     g_assert_cmphex(px[row_of(50) * WIDTH + 50], ==, 0xff0000);
     v_close(v);
-    g_unsetenv("SGI_GPU_TEST_READ_DELAY_MS");
-    finish(sock);
 }
 
 /* On-CPU nanoseconds of every thread of QEMU process pid. */
@@ -862,10 +915,10 @@ static void test_bench(void)
 
 int main(int argc, char **argv)
 {
+    int ret;
+
     g_test_init(&argc, &argv, NULL);
     qtest_add_func("sgi-mgras-lend/lent-frame", test_lent_frame);
-    qtest_add_func("sgi-mgras-lend/global-gpu-realizes-on-si",
-                   test_global_gpu_realizes_on_si);
     qtest_add_func("sgi-mgras-lend/shared-memory-viewer",
                    test_shared_memory_viewer);
     qtest_add_func("sgi-mgras-lend/lent-frames-follow-draws",
@@ -875,11 +928,13 @@ int main(int argc, char **argv)
     qtest_add_func("sgi-mgras-lend/lent-frame-after-resume",
                    test_lent_frame_after_resume);
     qtest_add_func("sgi-mgras-lend/mode-change", test_mode_change);
-    qtest_add_func("sgi-mgras-lend/quit-releases-gpu", test_quit_releases_gpu);
     qtest_add_func("sgi-mgras-lend/lent-and-shared-memory-viewers",
                    test_lent_and_shared_memory_viewers);
     qtest_add_func("sgi-mgras-lend/lent-and-shared-memory-publish-once",
                    test_lent_and_shared_memory_publish_once);
+    qtest_add_func("sgi-mgras-lend/global-gpu-realizes-on-si",
+                   test_global_gpu_realizes_on_si);
+    qtest_add_func("sgi-mgras-lend/quit-releases-gpu", test_quit_releases_gpu);
     qtest_add_func("sgi-mgras-lend/mode-grows-during-readback",
                    test_mode_grows_during_readback);
     qtest_add_func("sgi-mgras-lend/mode-shrinks-during-readback",
@@ -891,5 +946,7 @@ int main(int argc, char **argv)
     if (g_getenv("SGI_MGRAS_LEND_BENCH")) {
         qtest_add_func("sgi-mgras-lend/bench", test_bench);
     }
-    return g_test_run();
+    ret = g_test_run();
+    shared_finish();
+    return ret;
 }
