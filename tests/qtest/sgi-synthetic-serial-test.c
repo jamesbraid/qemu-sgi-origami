@@ -965,6 +965,22 @@ static gint compare_names(gconstpointer a, gconstpointer b, gpointer unused)
     return strcmp(a, b);
 }
 
+/* Representative topologies for quick runs; thorough tests every one. */
+static const char * const quick_topologies[] = {
+    "fuel", "o2", "octane", "origin200-dual", "origin2000-deskside",
+    "origin300-two-chassis", "origin3200", "origin3900-ip53", "tezro-ip53",
+};
+
+static bool topology_is_quick(const char *name)
+{
+    for (size_t i = 0; i < G_N_ELEMENTS(quick_topologies); i++) {
+        if (g_str_equal(name, quick_topologies[i])) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /* One case per catalogue topology record, from its largest offering. */
 static GPtrArray *catalogue_cases(void)
 {
@@ -1013,6 +1029,12 @@ static GPtrArray *catalogue_cases(void)
                     "does not offer", topology_extras[i].topology);
         }
     }
+    for (size_t i = 0; i < G_N_ELEMENTS(quick_topologies); i++) {
+        if (!g_hash_table_contains(offered, quick_topologies[i])) {
+            g_error("quick topology %s is not offered by the catalogue",
+                    quick_topologies[i]);
+        }
+    }
     topologies = g_list_sort_with_data(g_hash_table_get_keys(largest),
                                        compare_names, NULL);
     for (GList *t = topologies; t; t = t->next) {
@@ -1023,7 +1045,8 @@ static GPtrArray *catalogue_cases(void)
         MachineCase *c;
         const QListEntry *net;
 
-        if (sgi_launch_is_thorough_only(qdict_get_int(offering, "smp"))) {
+        if (sgi_launch_is_thorough_only(qdict_get_int(offering, "smp")) ||
+            (!g_test_slow() && !topology_is_quick(t->data))) {
             continue;
         }
         c = g_new0(MachineCase, 1);
