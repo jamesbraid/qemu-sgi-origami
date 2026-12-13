@@ -99,6 +99,29 @@ fn old_line<M: Memory>(st: &State, mem: &mut M, v0: &Vertex, v1: &Vertex, faults
     }
 }
 
+/// `in_triangle` as it was, in plain 32-bit arithmetic that panics in debug where it wraps.
+fn old_in_triangle(v0: (i32, i32), v1: (i32, i32), v2: (i32, i32), x: i32, y: i32) -> bool {
+    let twice = |p: (i32, i32)| (2 * p.0, 2 * p.1);
+    let cross = |p: (i32, i32), q: (i32, i32), r: (i32, i32)| {
+        (q.0 - p.0) * (r.1 - p.1) - (q.1 - p.1) * (r.0 - p.0)
+    };
+    let (a, mut b, mut c) = (twice(v0), twice(v1), twice(v2));
+    match cross(a, b, c) {
+        0 => return false,
+        n if n < 0 => std::mem::swap(&mut b, &mut c),
+        _ => {}
+    }
+    let centre = (2 * x + 1, 2 * y + 1);
+    [(a, b), (b, c), (c, a)].into_iter().all(|(from, to)| {
+        let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+        match cross(from, to, centre) {
+            n if n > 0 => true,
+            0 => dy < 0 || (dy == 0 && dx > 0),
+            _ => false,
+        }
+    })
+}
+
 mod harness {
     use super::*;
     use crate::regs::TLB_ENTRIES;
@@ -652,6 +675,32 @@ mod tests {
         for cap in [1, 2, 5, 40] {
             let t = random_lines(0x1405_7b7e_f767_814f ^ u64::from(cap), 3000, cap);
             assert!(t.logged > 800 && t.partial > 300, "{cap} {t:?}");
+        }
+    }
+
+    #[test]
+    fn the_wrapping_triangle_test_is_the_old_one_where_that_did_not_wrap() {
+        let mut g = Rng(0x6a09_e667_f3bc_c908);
+        let mut inside = 0;
+        for _ in 0..200_000 {
+            let mut p = || (g.range(-4000, 4000), g.range(-4000, 4000));
+            let (a, b, c) = (p(), p(), p());
+            let (x, y) = (g.range(-4000, 4000), g.range(-4000, 4000));
+            let want = old_in_triangle(a, b, c, x, y);
+            assert_eq!(
+                in_triangle(a, b, c, x, y),
+                want,
+                "{a:?} {b:?} {c:?} {x} {y}"
+            );
+            inside += u32::from(want);
+        }
+        assert!(inside > 10_000, "{inside}");
+        // Vertices at the ends of the range wrap, which panicked in debug.
+        let far = [i32::MIN, i32::MAX, 0, -1];
+        for &a in &far {
+            for &b in &far {
+                in_triangle((a, b), (b, a), (a, a), b, a);
+            }
         }
     }
 }

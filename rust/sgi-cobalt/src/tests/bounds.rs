@@ -187,6 +187,20 @@ fn child() {
             assert_eq!(row, [0, 0, hit, hit, hit, hit, hit, 0, 0]);
             assert_eq!(count(&r, LogKind::GuestError), 0);
         }
+        "fan_extreme" => {
+            let mut r = Rig::new();
+            let mut p = setup(FMT32, 0);
+            p.extend([H_COLOUR, 0x1122_3344]);
+            p.extend(fan([
+                (i32::MIN, 0),
+                (i32::MAX, 0),
+                (i32::MAX, 3),
+                (i32::MIN, 5),
+            ]));
+            r.run(&p);
+            // Over the screen's row the fan faults once, as the fill of any wide row does.
+            assert!(count(&r, LogKind::GuestError) <= 1);
+        }
         other => panic!("no case {other}"),
     }
 }
@@ -239,4 +253,9 @@ fn a_line_hidden_by_the_window_rectangles_is_not_walked() {
 #[test]
 fn a_line_cut_to_a_few_columns_by_the_window_is_not_walked() {
     limited("line_window_columns", 2048, 5);
+}
+
+#[test]
+fn a_fan_between_the_extremes_of_the_range_is_a_fill_that_faults() {
+    limited("fan_extreme", 2048, 5);
 }
