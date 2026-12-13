@@ -3,9 +3,11 @@
 """Tests for public system-model resolution and compilation."""
 
 import functools
+import os
 import pathlib
 import sys
 import unittest
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 INPUTS = ROOT / "hw/mips/sgi/models"
@@ -56,6 +58,12 @@ class ResolutionTests(unittest.TestCase):
                 self.assertEqual(model["machine"]["model_role"], "reference")
                 with self.assertRaisesRegex(CompileError, "model_role 'reference'"):
                     compile_model(model)
+
+    def test_uncached_resolution_matches_cache(self):
+        with mock.patch.dict(os.environ, {"SGI_MODEL_CACHE_DIR": ""}):
+            uncached = load_checked_system_models(
+                discover_model_paths(INPUTS), model_root=INPUTS)
+        self.assertEqual(uncached, _checked())
 
 
 if __name__ == "__main__":

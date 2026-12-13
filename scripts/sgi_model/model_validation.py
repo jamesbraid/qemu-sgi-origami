@@ -14,12 +14,16 @@ defensive lookups.
 """
 
 import json
+import os
 import pathlib
 
 import jsonschema
 
 from .exceptions import ResolutionError
-from .model_io import check_schema_cached, load_yaml
+from .model_io import (
+    check_schema_cached, input_tree_digest, load_yaml,
+    read_disk_cache, write_disk_cache,
+)
 from .system_model import (
     contains_observed_hardware, load_system_model, load_system_models,
 )
@@ -650,16 +654,29 @@ def load_checked_system_models(paths: list[pathlib.Path], *,
     """Load the selected public models with one shared schema: one entry
     for each board variant of a composition that declares several, all
     with that composition's path."""
+    path_list = [pathlib.Path(p) for p in paths]
+    cache_key = None
+    if os.environ.get("SGI_MODEL_CACHE_DIR"):
+        cache_key = input_tree_digest(model_root, paths=tuple(path_list))
+        cached = read_disk_cache("checked-models", cache_key)
+        if isinstance(cached, list):
+            return [(path_list[idx], model) for idx, model in cached]
+
     model_schema = schema(model_root)
     models = []
-    for path in paths:
-        path = pathlib.Path(path)
+    cached_entries = []
+    for idx, path in enumerate(path_list):
         try:
             resolved = load_system_models(path)
         except ResolutionError as exc:
             raise ModelValidationError(path, [f"resolution: {exc}"]) from exc
-        models.extend((path, _checked(path, model, model_schema))
-                      for model in resolved)
+        for model in resolved:
+            checked = _checked(path, model, model_schema)
+            models.append((path, checked))
+            if cache_key is not None:
+                cached_entries.append([idx, checked])
+    if cache_key is not None:
+        write_disk_cache("checked-models", cache_key, cached_entries)
     return models
 
 

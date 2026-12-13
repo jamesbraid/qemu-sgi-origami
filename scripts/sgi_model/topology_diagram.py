@@ -616,17 +616,27 @@ class Labels:
 
     def __init__(self, obstacles, segments, size):
         self.rects = list(obstacles)
-        self.segments = segments    # [(p, q, link index)]
+        self.segments = [
+            (min(p[0], q[0]), min(p[1], q[1]),
+             max(p[0], q[0]), max(p[1], q[1]), p, q, k)
+            for p, q, k in segments
+        ]                           # [(x0, y0, x1, y1, p, q, link index)]
         self.size = size            # (width, height) of the drawing
 
     def cost(self, rect, skip=None):
-        grown = (rect[0] - 1.5, rect[1] - 1.5, rect[2] + 1.5, rect[3] + 1.5)
-        outside = (rect[0] < 0 or rect[1] < 0 or rect[2] > self.size[0]
-                   or rect[3] > self.size[1])
-        return (4 * sum(1 for r in self.rects if _overlap(rect, r))
-                + sum(1 for p, q, k in self.segments
-                      if k != skip and _hits(p, q, grown))
-                + (20 if outside else 0))
+        rx0, ry0, rx1, ry1 = rect
+        gx0, gy0, gx1, gy1 = rx0 - 1.5, ry0 - 1.5, rx1 + 1.5, ry1 + 1.5
+        grown = (gx0, gy0, gx1, gy1)
+        outside = (rx0 < 0 or ry0 < 0 or rx1 > self.size[0]
+                   or ry1 > self.size[1])
+        rect_hits = sum(
+            1 for bx0, by0, bx1, by1 in self.rects
+            if rx0 < bx1 and bx0 < rx1 and ry0 < by1 and by0 < ry1)
+        seg_hits = sum(
+            1 for sx0, sy0, sx1, sy1, p, q, k in self.segments
+            if k != skip and sx0 <= gx1 and gx0 <= sx1
+            and sy0 <= gy1 and gy0 <= sy1 and _hits(p, q, grown))
+        return 4 * rect_hits + seg_hits + (20 if outside else 0)
 
     def on_line(self, a, b, text, index):
         """Put the text on the straight link a-b, breaking the line behind

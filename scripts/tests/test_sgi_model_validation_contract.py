@@ -2124,6 +2124,57 @@ class ModelIOCacheTests(unittest.TestCase):
             problems = model_io.check_schema_cached({"x": "bad"}, schema)
             self.assertTrue(any("schema: x:" in p for p in problems))
 
+    def test_input_tree_digest_and_model_cache_invalidate_on_edit(self):
+        import os
+        import tempfile
+        from unittest import mock
+        from sgi_model import model_io, model_qemu, model_validation
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp) / "models"
+            root.mkdir()
+            (root / "a.yaml").write_text("x: 1\n", encoding="utf-8")
+            d1 = model_io.input_tree_digest(root)
+            (root / "a.yaml").write_text("x: 2\n", encoding="utf-8")
+            d2 = model_io.input_tree_digest(root)
+            self.assertNotEqual(d1, d2)
+
+            cache_dir = pathlib.Path(tmp) / "cache"
+            with mock.patch.dict(os.environ, {"SGI_MODEL_CACHE_DIR": str(cache_dir)}):
+                fake = [(root / "a.yaml", {"model_version": 1})]
+                with mock.patch.object(
+                    model_validation, "load_system_models",
+                    return_value=[fake[0][1]],
+                ), mock.patch.object(
+                    model_validation, "_checked", return_value=fake[0][1],
+                ), mock.patch.object(
+                    model_validation, "schema", return_value={},
+                ):
+                    got1 = model_validation.load_checked_system_models(
+                        [root / "a.yaml"], model_root=root)
+                with mock.patch.object(
+                    model_validation, "load_system_models",
+                    side_effect=AssertionError("expected checked-models cache hit"),
+                ):
+                    got2 = model_validation.load_checked_system_models(
+                        [root / "a.yaml"], model_root=root)
+                self.assertEqual(got1, got2)
+
+                model_io.write_disk_cache(
+                    "qemu-inputs",
+                    model_io.input_tree_digest(root, extra=["o2"]),
+                    {model_qemu.SGI_MACHINES_JSON: "cat",
+                     model_qemu.SN_MODEL_JSON: "man"})
+                with mock.patch.object(
+                    model_qemu, "compile_model",
+                    side_effect=AssertionError("expected qemu-inputs cache hit"),
+                ):
+                    rendered = model_qemu.render_qemu_inputs(root, machines=("o2",))
+                self.assertEqual(rendered, {
+                    model_qemu.SGI_MACHINES_JSON: "cat",
+                    model_qemu.SN_MODEL_JSON: "man",
+                })
+
 
 if __name__ == "__main__":
     unittest.main()
