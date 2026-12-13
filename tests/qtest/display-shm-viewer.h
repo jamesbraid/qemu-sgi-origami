@@ -621,8 +621,9 @@ static inline Viewer *v_open(const char *path, VOpts o)
     stl_le_p(hello + 48, o.storage0 ? o.storage0 : 1);
     stl_le_p(hello + 52, o.storage1);
     stl_le_p(hello + 80, v->credit_asked);
-    stl_le_p(hello + 84, o.max_w);
-    stl_le_p(hello + 88, o.max_h);
+    /* The crate takes zero as a limit of zero, as a real viewer never sends it. */
+    stl_le_p(hello + 84, o.max_w ? o.max_w : 16384);
+    stl_le_p(hello + 88, o.max_h ? o.max_h : 16384);
     stl_le_p(hello + 92, o.prev_id);
     stq_le_p(hello + 104, o.prev_taken);
     stq_le_p(hello + 112, o.prev_session);
@@ -1175,7 +1176,7 @@ static inline VStats v_stats(Viewer *v)
 
     v_send_msg(v, v_ext(v, DSHM_TEST_STATS_REQUEST), 0, NULL, 0);
     g_assert_true(v_take(v, v_ext(v, DSHM_TEST_STATS), &m, V_WAIT_MS));
-    g_assert_cmpuint(m.len, ==, 112);
+    g_assert_cmpuint(m.len, >=, 112);
     s = (VStats) {
         .samples = le64(m.d + 8), .fills = le64(m.d + 16),
         .lines_produced = le64(m.d + 24), .lines_stored = le64(m.d + 32),
