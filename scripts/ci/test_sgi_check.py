@@ -784,6 +784,13 @@ class SmokeQtestSetup(unittest.TestCase):
                 mock.patch.object(sgi_check.Build, 'meson_test',
                                   lambda self, logbase, args, *a, **kw:
                                   calls.append((logbase, args, kw))), \
+                mock.patch.object(sgi_check.Build, 'meson_tests_concurrently',
+                                  lambda self, jobs, workers, names=(), suites=():
+                                  [calls.append((logbase, args, {
+                                      'workers': workers,
+                                      'names': list(names),
+                                      'suites': list(suites)}))
+                                   for logbase, args, _ in jobs]), \
                 contextlib.redirect_stdout(self.out):
             sgi_check.smoke(argparse.Namespace(build=Path(tmp), base=None,
                                                qtests=named))
@@ -805,7 +812,14 @@ class SmokeQtestSetup(unittest.TestCase):
                                                'smoke-rust'] + rom))
         self.assertEqual(runs['smoke-qtest']['setup'], 'qemu:quick')
         self.assertEqual(runs['smoke-device-qtest']['setup'], 'qemu:quick')
-        self.assertNotIn('setup', runs['smoke-unit'])
+        self.assertEqual(runs['smoke-unit']['workers'],
+                         sgi_check.FUNCTIONAL_PROCESSES)
+        self.assertEqual(runs['smoke-unit']['suites'], ['sgi-unit'])
+        self.assertEqual(runs['smoke-unit']['names'],
+                         [t for t, *_ in sgi_check.GENERATED_ROM_FUNCTIONAL])
+        for name in rom:
+            self.assertEqual(runs[name]['workers'],
+                             sgi_check.FUNCTIONAL_PROCESSES)
 
     def test_named_qtests_replace_the_selection(self):
         _, selected = self.run_smoke(['unused'], named='qtest-mips64/a-test')
@@ -1072,6 +1086,10 @@ class SelectRustCrates(unittest.TestCase):
                 mock.patch.object(sgi_check.Build, 'meson_test',
                                   lambda self, logbase, args, *a, **kw:
                                   calls.append((logbase, args))), \
+                mock.patch.object(sgi_check.Build, 'meson_tests_concurrently',
+                                  lambda self, jobs, workers, names=(), suites=():
+                                  [calls.append((logbase, args))
+                                   for logbase, args, _ in jobs]), \
                 contextlib.redirect_stdout(out):
             sgi_check.smoke(argparse.Namespace(build=Path(tmp), base=None,
                                                qtests=None))
@@ -2008,6 +2026,36 @@ class FullQtestRetry(unittest.TestCase):
         self.assertIsNotNone(error)
         self.assertEqual(len(calls), 1)
         self.assertIsNone(flakes)
+
+
+class DocsAndScriptsMode(unittest.TestCase):
+    def test_docs_runs_checks_concurrently_and_passes_parallel_sphinx(self):
+        ran = []
+        concurrent = []
+        with mock.patch.object(sgi_check, 'run_scripts',
+                               lambda cmds: concurrent.append(cmds)), \
+                mock.patch.object(sgi_check, 'run',
+                                  lambda cmd: ran.append(cmd)), \
+                mock.patch.object(os, 'cpu_count', return_value=16):
+            sgi_check.main(['docs', '--python', '/usr/bin/python3'])
+        self.assertEqual(len(concurrent), 1)
+        self.assertEqual([label for label, _ in concurrent[0]],
+                         [label for label, _ in sgi_check.DOCS_CHECKS])
+        self.assertEqual(len(ran), 1)
+        self.assertIn('-j', ran[0])
+        self.assertEqual(ran[0][ran[0].index('-j') + 1], '4')
+
+    def test_scripts_schedules_docs_sphinx_only_and_checks_concurrently(self):
+        scheduled = []
+        with mock.patch.object(sgi_check, 'run_scripts',
+                               lambda cmds: scheduled.extend(cmds)):
+            sgi_check.main(['scripts', '--python', '/usr/bin/python3'])
+        by_label = dict(scheduled)
+        self.assertIn('--sphinx-only', by_label['docs'])
+        for label, script in sgi_check.DOCS_CHECKS:
+            self.assertEqual(by_label[label],
+                             [Path('/usr/bin/python3'), '-B',
+                              sgi_check.SOURCE / script])
 
 
 if __name__ == '__main__':
