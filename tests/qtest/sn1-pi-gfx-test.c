@@ -21,6 +21,7 @@
 #include "libqtest.h"
 #include "qobject/qdict.h"
 #include "sgi-test.h"
+#include "sgi-wait.h"
 #include "sgi-mips-emit.h"
 
 #define NODE_SHIFT 33
@@ -192,15 +193,60 @@ static char *write_image(void)
     return path;
 }
 
-static QTestState *start(const char *machine)
+static char *trace_file_create(void)
+{
+    char *path = NULL;
+    int fd = g_file_open_tmp("sn1-pi-gfx-trace-XXXXXX", &path, NULL);
+
+    g_assert_cmpint(fd, >=, 0);
+    close(fd);
+    return path;
+}
+
+static unsigned int trace_file_count(const char *path, const char *event)
+{
+    g_autofree char *text = NULL;
+    g_auto(GStrv) records = NULL;
+    size_t len = strlen(event);
+    unsigned int count = 0;
+
+    if (!g_file_get_contents(path, &text, NULL, NULL)) {
+        return 0;
+    }
+    records = g_strsplit(text, "\n", -1);
+    for (unsigned int i = 0; records[i]; i++) {
+        if (!strncmp(records[i], event, len) && records[i][len] == ' ') {
+            count++;
+        }
+    }
+    return count;
+}
+
+static void wait_for_trace(const char *path, const char *event,
+                           unsigned int target)
+{
+    SgiWait w;
+
+    sgi_wait_start(&w, "trace %s (%u)", event, target);
+    while (trace_file_count(path, event) < target) {
+        g_assert_true(sgi_wait_continue(&w, 1000));
+    }
+}
+
+static QTestState *start_traced(const char *machine, const char *trace_opt)
 {
     g_autofree char *prom = write_image();
     g_autofree char *quoted = g_shell_quote(prom);
-    QTestState *qts = qtest_initf("%s" RUN HEAD "-bios %s",
-                                 machine, "on", quoted);
+    QTestState *qts = qtest_initf("%s" RUN HEAD "%s -bios %s",
+                                 machine, "on", trace_opt, quoted);
 
     unlink(prom);
     return qts;
+}
+
+static QTestState *start(const char *machine)
+{
+    return start_traced(machine, "");
 }
 
 /* ODSY_TEST_GPU=1 runs the VPro cases with the engine's GPU unit on. */
@@ -729,7 +775,10 @@ static void test_ip53_odyssey_credit_return(void)
  */
 static void test_stall_below_bias(void)
 {
-    QTestState *qts = start(ONE_NODE);
+    g_autofree char *trace_path = trace_file_create();
+    g_autofree char *trace_opt = g_strdup_printf(
+        "-trace enable=sgi_bedrock_pi_gfx_stall,file=%s", trace_path);
+    QTestState *qts = start_traced(ONE_NODE, trace_opt);
 
     prime(qts, 0, 0, 0, PAGE_ENABLE | PAGE, 6);
     qtest_writeq(qts, reg(0, 0, PI_GFX_BIAS(0)), 5);
@@ -745,7 +794,7 @@ static void test_stall_below_bias(void)
 
     /* Held: the board has returned nothing and the bit is still set. */
     stores_start(qts, 0, SLOT_A, STORE_IO, 2);
-    g_usleep(200 * 1000);
+    wait_for_trace(trace_path, "sgi_bedrock_pi_gfx_stall", 1);
     g_assert_cmpuint(qtest_readq(qts, mailbox(0, SLOT_A)), ==, 2);
     g_assert_cmpuint(credit(qts, 0, 0, 0), ==, 4);
 
@@ -766,11 +815,12 @@ static void test_stall_below_bias(void)
 
     /* A store held when the machine stops lets the stop finish. */
     stores_start(qts, 0, SLOT_A, STORE_IO, 1);
-    g_usleep(50 * 1000);
+    wait_for_trace(trace_path, "sgi_bedrock_pi_gfx_stall", 2);
     g_assert_cmpuint(credit(qts, 0, 0, 0), ==, 3);
     qtest_qmp_assert_success(qts, "{ 'execute': 'stop' }");
     g_assert_cmpuint(credit(qts, 0, 0, 0), ==, 2);
     qtest_quit(qts);
+    unlink(trace_path);
 }
 
 /*
@@ -817,6 +867,16 @@ static void vpro_set(QTestState *qts, const char *property, uint64_t value)
         "  'property': %s, 'value': %" PRIu64 " } }", property, value);
 }
 
+static uint64_t vpro_get(QTestState *qts, const char *property)
+{
+    g_autoptr(QDict) rsp = qtest_qmp(qts,
+        "{ 'execute': 'qom-get',"
+        "  'arguments': { 'path': 'vpro', 'property': %s } }", property);
+
+    g_assert_true(qdict_haskey(rsp, "return"));
+    return qdict_get_int(rsp, "return");
+}
+
 /*
  * The VPro's command-FIFO page is its own (posted) region, and a processor
  * may sleep inside its handler: a load that must see queued command work
@@ -848,9 +908,8 @@ static void test_ip53_fifo_store_while_another_waits(void)
 
     /* One queued word, from a third processor, starts a long slice. */
     stores(qts, 0, SLOT_C, vpro_fifo, 1);
-    g_usleep(300 * 1000);
     stores_start(qts, 0, SLOT_A, vpro_fifo, MAILBOX_LOAD);
-    g_usleep(300 * 1000);
+    g_usleep(30 * 1000);
     g_assert_cmpuint(qtest_readq(qts, mailbox(0, SLOT_A)), !=, 0);
 
     deadline = g_get_monotonic_time() + 2 * G_TIME_SPAN_SECOND;
@@ -881,9 +940,8 @@ static void test_ip53_counted_burst_stays_above_bias(void)
     qtest_writeq(qts, reg(0, 0, PI_GFX_BIAS(1)), 68);
     map(qts, 0, MAP(0, 0, 1, 12));
     run(qts);
-    vpro_set(qts, "x-test-hold-slice-ms", 15000);
+    vpro_set(qts, "x-test-hold-slice-ms", 3000);
     stores(qts, 0, SLOT_C, vpro_fifo, 1);
-    g_usleep(300 * 1000);
 
     stores(qts, 0, SLOT_B, vpro_fifo, 200);
     g_assert_cmpuint(credit(qts, 0, 0, 1), ==, 256);
@@ -934,7 +992,7 @@ static void test_routed_node_access_while_another_waits(void)
     run(qts);
     routed_settle(qts);
     stores_start(qts, 0, SLOT_A, ROUTED_PORT, MAILBOX_LOAD);
-    g_usleep(300 * 1000);
+    g_usleep(30 * 1000);
     g_assert_cmpuint(qtest_readq(qts, mailbox(0, SLOT_A)), !=, 0);
 
     /* Only a hang guard: a blocked B would wait out A's whole sleep. */
@@ -961,34 +1019,41 @@ static void test_ip53_credit_source_across_a_wait(void)
     QTestState *qts = start_ip53_vpro();
     const uint64_t vpro_fifo = UINT64_C(0x920000000c110000);
     const uint64_t vpro_page = vpro_fifo & UINT64_C(0xfffffe0000);
-    uint64_t last, now;
-    int stable = 0;
+    uint64_t prev_slow = 0, slow;
+    SgiWait w;
 
     prime(qts, 0, 0, 1, PAGE_ENABLE | vpro_page, 100);
     map(qts, 0, MAP(0, 0, 1, 12));
     run(qts);
     vpro_set(qts, "x-test-hold-slice-ms", 4000);
     stores(qts, 0, SLOT_C, vpro_fifo, 1);
-    g_usleep(300 * 1000);
-    /* B, counted, fills the FIFO until its next store waits. */
+    /* B, counted, fills the FIFO until its next store waits on credit 99. */
     stores_start(qts, 0, SLOT_B, vpro_fifo, 70000);
-    g_usleep(1500 * 1000);
-    /* A, uncounted, stores to the full FIFO too. */
+    sgi_wait_start(&w, "slot B blocked on full FIFO");
+    for (;;) {
+        slow = vpro_get(qts, "x-test-slow-stores");
+        if (slow >= 16384 && slow == prev_slow &&
+            credit(qts, 0, 0, 1) == 99) {
+            break;
+        }
+        prev_slow = slow;
+        g_assert_true(sgi_wait_continue(&w, 2000));
+    }
+    /* A, uncounted, stores to the full FIFO too and joins slow-stores. */
     stores_start(qts, 0, SLOT_A, vpro_fifo, 1);
-    g_usleep(300 * 1000);
+    sgi_wait_start(&w, "slot A blocked on full FIFO");
+    while (vpro_get(qts, "x-test-slow-stores") <= slow) {
+        g_assert_true(sgi_wait_continue(&w, 1000));
+    }
     /* B's waiting store holds its credit until the queue takes it. */
     g_assert_cmpuint(credit(qts, 0, 0, 1), ==, 99);
     vpro_set(qts, "x-test-hold-slice-ms", 0);
     stores_wait(qts, 0, SLOT_B);
     stores_wait(qts, 0, SLOT_A);
-    last = credit(qts, 0, 0, 1);
-    for (int i = 0; i < 100 && stable < 20; i++) {
-        g_usleep(100 * 1000);
-        now = credit(qts, 0, 0, 1);
-        stable = now == last ? stable + 1 : 0;
-        last = now;
+    sgi_wait_start(&w, "credit return to 100");
+    while (credit(qts, 0, 0, 1) != 100) {
+        g_assert_true(sgi_wait_continue(&w, 1000));
     }
-    g_assert_cmpuint(last, ==, 100);
     qtest_quit(qts);
 }
 
@@ -1013,7 +1078,6 @@ static void test_ip53_scanout_does_not_wait_for_slice(void)
     run(qts);
     vpro_set(qts, "x-test-hold-slice-ms", 1500);
     stores(qts, 0, SLOT_C, vpro_fifo, 1);
-    g_usleep(200 * 1000);
     start = g_get_monotonic_time();
     qtest_qmp_assert_success(qts,
         "{ 'execute': 'screendump',"
