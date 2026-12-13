@@ -14,6 +14,7 @@
 #include "qobject/qlist.h"
 #include "sgi-ia64-l1-reboot.h"
 #include "sgi-ia64-reset-walk.h"
+#include "sgi-test.h"
 
 #define FLASH_BASE 0xffa00000ULL
 #define FLASH_SIZE (6 * MiB)
@@ -51,9 +52,11 @@
 #define IX_TOP 13
 #define IX_MIDDLE 15
 #define MACHINE "altix3000,topology=altix3300,nodes=2"
-#define SIZES "-smp 4 -m 4G"
+#define SIZES "-smp 4 " SGI_UNRESERVED_RAM("4096M")
 
 static char *flash_path[2];
+static QTestState *shared_3300;
+static QTestState *shared_bx2;
 
 static QTestState *start_with(const char *extra)
 {
@@ -63,9 +66,15 @@ static QTestState *start_with(const char *extra)
     return qts;
 }
 
-static QTestState *start(void)
+static QTestState *shared_start(void)
 {
-    return start_with("");
+    if (!shared_3300) {
+        shared_3300 = start_with("");
+    } else {
+        qtest_system_reset(shared_3300);
+        qtest_qmp_assert_success(shared_3300, "{'execute': 'cont'}");
+    }
+    return shared_3300;
 }
 
 /* Send a vector request out of NI @ni; true when a reply came. */
@@ -107,7 +116,7 @@ static void number_node1(QTestState *qts)
 
 static void test_node_identity(void)
 {
-    QTestState *qts = start();
+    QTestState *qts = shared_start();
 
     /* Rack 1, bay 1, partition 0 and the slab: node 1 is slab 1. */
     g_assert_cmphex(qtest_readq(qts, LOCAL + SCRATCH2), ==, 0x0410006c);
@@ -119,20 +128,18 @@ static void test_node_identity(void)
     number_node1(qts);
     g_assert_cmphex(qtest_readq(qts, NODE_WINDOW(NODE1_NASID) + SCRATCH2), ==,
                     0x0411006c);
-    qtest_quit(qts);
 }
 
 /* Each node's XIO link reaches the IX-brick: bit 13 of the II link status. */
 static void test_xio_link_up_on_both_nodes(void)
 {
-    QTestState *qts = start();
+    QTestState *qts = shared_start();
 
     g_assert_cmphex(qtest_readq(qts, LOCAL + 0x1400128ULL) & (1ULL << 13), ==,
                     1ULL << 13);
     number_node1(qts);
     g_assert_cmphex(qtest_readq(qts, NODE_WINDOW(NODE1_NASID) + 0x1c00128ULL) &
                     (1ULL << 13), ==, 1ULL << 13);
-    qtest_quit(qts);
 }
 
 static unsigned qom_uint(QTestState *qts, const char *path, const char *name)
@@ -148,7 +155,7 @@ static unsigned qom_uint(QTestState *qts, const char *path, const char *name)
 /* Both nodes, the cable and the L1 exist, and node 1 has its own link. */
 static void test_machine_parts(void)
 {
-    QTestState *qts = start();
+    QTestState *qts = shared_start();
     QDict *reply;
     QList *cpus;
 
@@ -167,13 +174,12 @@ static void test_machine_parts(void)
     cpus = qdict_get_qlist(reply, "return");
     g_assert_cmpuint(qlist_size(cpus), ==, 4);
     qobject_unref(reply);
-    qtest_quit(qts);
 }
 
 /* NI0 is the C-brick's internal link on both nodes, NI1 is uncabled. */
 static void test_internal_link(void)
 {
-    QTestState *qts = start();
+    QTestState *qts = shared_start();
     uint64_t word;
 
     for (unsigned port = 0; port < 2; port++) {
@@ -197,7 +203,9 @@ static void test_internal_link(void)
         "{'path': '/machine/cbrick-internal-link', 'property': 'down', "
         "'value': true}}");
     g_assert_false(vec_request(qts, ROUTE_END, CHIP_WORD, false, 0, &word));
-    qtest_quit(qts);
+    qtest_qmp_assert_success(qts, "{'execute': 'qom-set', 'arguments': "
+        "{'path': '/machine/cbrick-internal-link', 'property': 'down', "
+        "'value': false}}");
 }
 
 static void put_escaped(uint8_t *wire, unsigned *n, uint8_t byte)
@@ -258,7 +266,7 @@ static void l1_expect(QTestState *qts, uint64_t uart, unsigned controller,
 /* Each node's link answers as its own slab, in a brick of type 0x35. */
 static void test_l1_answers_both_links(void)
 {
-    QTestState *qts = start();
+    QTestState *qts = shared_start();
     uint64_t uart[2] = { LOCAL + UART, NODE_WINDOW(NODE1_NASID) + UART };
 
     number_node1(qts);
@@ -274,13 +282,12 @@ static void test_l1_answers_both_links(void)
         l1_expect(qts, uart[slab], 0, 0x000e, 1, id);
         l1_expect(qts, uart[slab], 0, 0x0010, 6, all);
     }
-    qtest_quit(qts);
 }
 
 /* A type 4 request is the attached IX-brick's: its type is '=', not '5'. */
 static void test_l1_answers_ix_brick_type(void)
 {
-    QTestState *qts = start();
+    QTestState *qts = shared_start();
     uint64_t uart[2] = { LOCAL + UART, NODE_WINDOW(NODE1_NASID) + UART };
 
     number_node1(qts);
@@ -291,7 +298,6 @@ static void test_l1_answers_ix_brick_type(void)
         l1_expect(qts, uart[slab], 4, 0x0003, 2, module);
         l1_expect(qts, uart[slab], 4, 0x0013, 2, slot);
     }
-    qtest_quit(qts);
 }
 
 /* A flash file: erased below the PROM, @seed's pattern at its start. */
@@ -376,7 +382,7 @@ static void test_each_node_has_its_own_flash(void)
 /* With no firmware under qtest, both flashes start erased. */
 static void test_no_firmware(void)
 {
-    QTestState *qts = start();
+    QTestState *qts = shared_start();
     uint8_t data[16], erased[16];
 
     memset(erased, 0xff, sizeof(erased));
@@ -386,13 +392,12 @@ static void test_no_firmware(void)
     qtest_memread(qts, NODE_WINDOW(NODE1_NASID) + PROM_FLASH, data,
                   sizeof(data));
     g_assert_cmpmem(data, sizeof(data), erased, sizeof(erased));
-    qtest_quit(qts);
 }
 
 /* Node 1's memory is the machine's second 2 GiB, claimed at its NASID. */
 static void test_memory_split(void)
 {
-    QTestState *qts = start();
+    QTestState *qts = shared_start();
     uint64_t one = 0x1111111111111111ULL, two = 0x2222222222222222ULL;
     uint64_t back;
 
@@ -410,7 +415,6 @@ static void test_memory_split(void)
     qtest_writeq(qts, NODE_RAM(NODE1_NASID) + 0x0, two);
     g_assert_cmphex(qtest_readq(qts, NODE_RAM(0) + 2 * GiB - 8), ==, one);
     g_assert_cmphex(qtest_readq(qts, NODE_RAM(NODE1_NASID)), ==, two);
-    qtest_quit(qts);
 }
 
 /* The IO9's three functions on the bottom PIC's bus 1, in either order. */
@@ -461,7 +465,7 @@ static void test_io9_ethernet_first(void)
 static void test_ix_brick_behind_both_nodes(void)
 {
     static const unsigned pics[] = { IX_BOTTOM, IX_TOP, IX_MIDDLE };
-    QTestState *qts = start();
+    QTestState *qts = shared_start();
 
     number_node1(qts);
     for (unsigned node = 0; node < 2; node++) {
@@ -483,7 +487,6 @@ static void test_ix_brick_behind_both_nodes(void)
             g_assert_cmphex((head1 & 0xffe) >> 1, ==, 0x24);
         }
     }
-    qtest_quit(qts);
 }
 
 /* Every PIC leaves its interrupts by host port A, widget id 0xa (inferred). */
@@ -492,7 +495,7 @@ static void test_pic_interrupt_widget(void)
     static const char *const pics[] = {
         "pic-middle", "pic-bottom", "pic-top",
     };
-    QTestState *qts = start();
+    QTestState *qts = shared_start();
     unsigned host = qom_uint(qts, "/machine/pic-middle", "pxbow-host-widget");
 
     g_assert_cmpuint(host, ==, 0xa);
@@ -501,7 +504,6 @@ static void test_pic_interrupt_widget(void)
 
         g_assert_cmpuint(qom_uint(qts, path, "pxbow-host-widget"), ==, host);
     }
-    qtest_quit(qts);
 }
 
 /* The first IRR word of processor N, from the all-processor register dump. */
@@ -525,7 +527,7 @@ static void test_pic_error_interrupt_host(void)
         1ULL << 47 | 0x110000000ULL,
         1ULL << 47 | (uint64_t)NODE1_NASID << 36 | 0x110000000ULL,
     };
-    QTestState *qts = start();
+    QTestState *qts = shared_start();
 
     number_node1(qts);
     for (unsigned host = 0; host < 2; host++) {
@@ -541,19 +543,18 @@ static void test_pic_error_interrupt_host(void)
         /* The IRR is set on the target's own thread: it is the only state. */
         while (!(irr = irr_of(qts, host * 2)) &&
                g_get_monotonic_time() < deadline) {
-            g_usleep(10000);
+            g_usleep(1000);
         }
         g_assert_cmphex(irr, ==, 1ULL << (0x3c + host));
         /* Only the first interrupt is on node 0, and node 1 had none yet. */
         g_assert_cmphex(irr_of(qts, 0), ==, 1ULL << 0x3c);
         g_assert_cmphex(irr_of(qts, 2), ==, host ? 1ULL << 0x3d : 0);
     }
-    qtest_quit(qts);
 }
 
 /* The 3700 Bx2: a CR-brick of four nodes and two routers; XIO on nodes 1, 3. */
 #define BX2_MACHINE "altix3000,topology=altix3700bx2,nodes=4"
-#define BX2_SIZES "-smp 8 -m 8G"
+#define BX2_SIZES "-smp 8 " SGI_UNRESERVED_RAM("8192M")
 #define BX2_BRICK_TYPE 0x40
 #define ROUTER_PART 0x239
 #define SHUB_PART 0x4363
@@ -575,6 +576,17 @@ static QTestState *start_bx2(const char *extra)
 
     qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
     return qts;
+}
+
+static QTestState *shared_start_bx2(void)
+{
+    if (!shared_bx2) {
+        shared_bx2 = start_bx2("");
+    } else {
+        qtest_system_reset(shared_bx2);
+        qtest_qmp_assert_success(shared_bx2, "{'execute': 'cont'}");
+    }
+    return shared_bx2;
 }
 
 /* Read @addr of what node 0's NI @ni reaches by the router port @route. */
@@ -599,7 +611,7 @@ static void number_bx2(QTestState *qts)
 
 static void test_bx2_parts(void)
 {
-    QTestState *qts = start_bx2("");
+    QTestState *qts = shared_start_bx2();
     QDict *reply;
     QList *cpus;
 
@@ -640,13 +652,12 @@ static void test_bx2_parts(void)
     cpus = qdict_get_qlist(reply, "return");
     g_assert_cmpuint(qlist_size(cpus), ==, 8);
     qobject_unref(reply);
-    qtest_quit(qts);
 }
 
 /* Each router answers as part 0x239 on the port node 0 reaches it by. */
 static void test_bx2_routers(void)
 {
-    QTestState *qts = start_bx2("");
+    QTestState *qts = shared_start_bx2();
     uint64_t word;
 
     for (unsigned r = 0; r < 2; r++) {
@@ -656,13 +667,12 @@ static void test_bx2_routers(void)
         /* Ports B to E, 2 to 5, have a node on them; the rear ports none. */
         g_assert_cmphex(word >> 32 & 0xff, ==, 0x1e);
     }
-    qtest_quit(qts);
 }
 
 /* Out of each router port: which node answers, and on which NI it arrives. */
 static void test_bx2_wiring(void)
 {
-    QTestState *qts = start_bx2("");
+    QTestState *qts = shared_start_bx2();
     uint64_t word;
 
     for (unsigned r = 0; r < 2; r++) {
@@ -686,13 +696,12 @@ static void test_bx2_wiring(void)
             g_assert_cmphex(word >> 28 & 0xf, ==, 3);
         }
     }
-    qtest_quit(qts);
 }
 
 /* A cable down takes that NI off its router; the other NI still works. */
 static void test_bx2_cable_down(void)
 {
-    QTestState *qts = start_bx2("");
+    QTestState *qts = shared_start_bx2();
     uint64_t word;
 
     qtest_qmp_assert_success(qts, "{'execute': 'qom-set', 'arguments': "
@@ -703,13 +712,15 @@ static void test_bx2_cable_down(void)
     g_assert_cmphex(word >> 32 & 0xff, ==, 0x1a);
     g_assert_true(bx2_read(qts, 1, 5, SCRATCH2, &word));
     g_assert_cmphex(word >> 16 & 7, ==, 1);
-    qtest_quit(qts);
+    qtest_qmp_assert_success(qts, "{'execute': 'qom-set', 'arguments': "
+        "{'path': '/machine/cbrick-node1-ni0-link', 'property': 'down', "
+        "'value': false}}");
 }
 
 /* All four links answer as their slab: '@' for the CR-brick, '=' for I/O. */
 static void test_bx2_l1_links(void)
 {
-    QTestState *qts = start_bx2("");
+    QTestState *qts = shared_start_bx2();
 
     number_bx2(qts);
     for (unsigned n = 0; n < 4; n++) {
@@ -728,13 +739,12 @@ static void test_bx2_l1_links(void)
         l1_expect(qts, uart, 4, 0x0003, 2, io_module);
         l1_expect(qts, uart, 4, 0x0013, 2, io_slot);
     }
-    qtest_quit(qts);
 }
 
 /* Each router's mailbox reaches an L1: a request sent to it gets a reply. */
 static void test_bx2_router_mailbox(void)
 {
-    QTestState *qts = start_bx2("");
+    QTestState *qts = shared_start_bx2();
     const uint8_t request[] = { 5, 0x0f, 0xff, 0xf0, 0x06, 0, 3 };
     uint8_t wire[32];
     unsigned n = encode_frame(wire, request, sizeof(request));
@@ -757,7 +767,6 @@ static void test_bx2_router_mailbox(void)
                                &word));
         g_assert_cmphex(word & 1, ==, 1);
     }
-    qtest_quit(qts);
 }
 
 /*
@@ -808,7 +817,7 @@ static void test_bx2_l1_reboot_reply_link(void)
 static void test_l1_l2_probe_reply_link(void)
 {
     uint64_t uart[2] = { LOCAL + UART, NODE_WINDOW(NODE1_NASID) + UART };
-    QTestState *qts = start();
+    QTestState *qts = shared_start();
     unsigned resets;
 
     number_node1(qts);
@@ -817,7 +826,7 @@ static void test_l1_l2_probe_reply_link(void)
     l1_expect_status(qts, encode_frame, uart[1], -1);
     l1_expect_silent(qts, uart[0]);
     l1_expect_no_reset(qts, &resets);
-    qtest_quit(qts);
+    qtest_qmp_set_event_callback(qts, NULL, NULL);
 }
 
 /* Only nodes 1 and 3 reach the IX-brick, on its host ports A and B. */
@@ -864,7 +873,7 @@ static void test_bx2_pic_error_interrupt_host(void)
 {
     /* Node 0 has no IX-brick: reach the bottom PIC through the first host. */
     const uint64_t w = WIDGET(2 * bx2_host[0], IX_BOTTOM);
-    QTestState *qts = start_bx2("");
+    QTestState *qts = shared_start_bx2();
 
     number_bx2(qts);
     for (unsigned host = 0; host < 2; host++) {
@@ -881,7 +890,7 @@ static void test_bx2_pic_error_interrupt_host(void)
         qtest_writel(qts, w + 0x78, 0xdeadbeef);
         while (!(irr = irr_of(qts, node * 2)) &&
                g_get_monotonic_time() < deadline) {
-            g_usleep(10000);
+            g_usleep(1000);
         }
         g_assert_cmphex(irr, ==, 1ULL << (0x3c + host));
         /* Neither node 0 nor the other host has had this one. */
@@ -889,13 +898,12 @@ static void test_bx2_pic_error_interrupt_host(void)
         g_assert_cmphex(irr_of(qts, bx2_host[!host] * 2), ==,
                         host ? 1ULL << 0x3c : 0);
     }
-    qtest_quit(qts);
 }
 
 /* Each node's memory is its own 2 GiB of the machine's 8. */
 static void test_bx2_memory_split(void)
 {
-    QTestState *qts = start_bx2("");
+    QTestState *qts = shared_start_bx2();
 
     number_bx2(qts);
     for (unsigned n = 0; n < 4; n++) {
@@ -906,7 +914,6 @@ static void test_bx2_memory_split(void)
         g_assert_cmphex(qtest_readq(qts, NODE_RAM(2 * n) + 0x1000), ==,
                         0x1111111111111111ULL * (n + 1));
     }
-    qtest_quit(qts);
 }
 
 /* Expect a startup failure with this stderr text; a start gets "quit". */
@@ -968,12 +975,13 @@ static void test_refusals(void)
     expect_startup_error("altix3000,nodes=0", "",
                          "nodes=0 is not supported");
     expect_startup_error("altix3000,topology=altix3700bx2,nodes=2",
-                         "-smp 8 -m 8G",
+                         "-smp 8 " SGI_UNRESERVED_RAM("8192M"),
                          "nodes=2 is not supported; the altix3700bx2 "
                          "topology has 4 nodes");
     expect_startup_error("altix3000,topology=altix3700bx2", "-smp 8",
                          "the machine requires exactly 8 GiB RAM");
-    expect_startup_error("altix3000,topology=altix3700bx2", "-m 8G",
+    expect_startup_error("altix3000,topology=altix3700bx2",
+                         SGI_UNRESERVED_RAM("8192M"),
                          "the altix3700bx2 topology requires -smp 8");
     expect_startup_error("altix3000", "-smp 8",
                          "the altix3300 topology requires -smp 4");
@@ -1006,7 +1014,8 @@ static void test_refusals(void)
                          "has no node3-flash");
     g_clear_pointer(&args, g_free);
     /* The Bx2 is planned, so the catalogue cannot check a store for it. */
-    args = g_strdup_printf("-smp 8 -m 8G -blockdev driver=raw,"
+    args = g_strdup_printf("-smp 8 " SGI_UNRESERVED_RAM("8192M")
+                           " -blockdev driver=raw,"
                            "node-name=node0-flash,file.driver=file,"
                            "file.filename=%s", flash_path[0]);
     expect_startup_error("altix3000,topology=altix3700bx2,"
@@ -1125,6 +1134,12 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-altix3000/reset-state", test_reset_state);
 
     ret = g_test_run();
+    if (shared_3300) {
+        qtest_quit(shared_3300);
+    }
+    if (shared_bx2) {
+        qtest_quit(shared_bx2);
+    }
     g_unlink(flash_path[0]);
     g_unlink(flash_path[1]);
     g_free(flash_path[0]);
