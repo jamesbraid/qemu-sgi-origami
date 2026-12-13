@@ -52,6 +52,50 @@ static char *sock_dir;
 static char *sock_path;
 static char *prom_path;
 
+typedef enum SharedKind {
+    SHARED_NONE,
+    SHARED_SGI,
+    SHARED_SGI_VSYNC,
+    SHARED_IMPACT,
+    SHARED_KONA,
+    SHARED_MALTA,
+} SharedKind;
+
+static QTestState *shared_qts;
+static SharedKind shared_kind;
+
+static void shared_finish(void)
+{
+    if (shared_qts) {
+        qtest_quit(shared_qts);
+        shared_qts = NULL;
+    }
+    shared_kind = SHARED_NONE;
+}
+
+static void qom_set_bool(QTestState *qts, const char *path, const char *prop,
+                         bool value)
+{
+    qtest_qmp_assert_success(qts,
+        value ? "{'execute': 'qom-set', 'arguments': {'path': %s, "
+                "'property': %s, 'value': true}}" :
+                "{'execute': 'qom-set', 'arguments': {'path': %s, "
+                "'property': %s, 'value': false}}",
+        path, prop);
+}
+
+static void qom_set_path_u32(QTestState *qts, const char *path,
+                             const char *prop, uint32_t value)
+{
+    qtest_qmp_assert_success(qts,
+        "{'execute': 'qom-set', 'arguments': {'path': %s, "
+        "'property': %s, 'value': %u}}", path, prop, value);
+}
+
+static uint64_t qom_u64(QTestState *qts, const char *prop);
+static uint64_t cpu_frames(QTestState *qts);
+static uint64_t impact_composed_rows(QTestState *qts);
+
 static void backend_push(QTestState *qts, uint32_t word)
 {
     qtest_writel(qts, VPRO_SHORT + ODSY_BACKEND_SELECT, word);
@@ -157,10 +201,42 @@ static bool fresh(Viewer *v, unsigned head, uint64_t seen, VFrame *f)
 
 static QTestState *start_sgi(void)
 {
+    shared_finish();
     return qtest_initf("-M octane2 -m 256M -cpu %s -bios %s -S -display none "
                        "-serial none -monitor none "
                        "-device display-shm,path=%s,x-test=on",
                        OCTANE2_CPU, prom_path, sock_path);
+}
+
+static QTestState *shared_sgi(void)
+{
+    if (shared_kind != SHARED_SGI) {
+        shared_qts = start_sgi();
+        shared_kind = SHARED_SGI;
+    } else {
+        qtest_qmp_assert_success(shared_qts, "{'execute': 'stop'}");
+        qom_set_bool(shared_qts, VPRO_PATH, "x-test-tap", false);
+        qom_set_path_u32(shared_qts, VPRO_PATH, "x-test-compose-delay-ms", 0);
+        qom_set_path_u32(shared_qts, VPRO_PATH, "x-test-mark-in-compose", 0);
+        qom_set_path_u32(shared_qts, VPRO_PATH, "x-test-compose-fault", 0);
+        qom_set_path_u32(shared_qts, VPRO_PATH, "x-test-pixel-x", 0);
+        qom_set_path_u32(shared_qts, VPRO_PATH, "x-test-pixel-y", 0);
+        qtest_system_reset(shared_qts);
+    }
+    return shared_qts;
+}
+
+static QTestState *shared_sgi_vsync(void)
+{
+    if (shared_kind != SHARED_SGI_VSYNC) {
+        shared_qts = start_sgi();
+        qtest_irq_intercept_out_named(shared_qts, VPRO_PATH, "sgi-vsync");
+        shared_kind = SHARED_SGI_VSYNC;
+    } else {
+        qtest_qmp_assert_success(shared_qts, "{'execute': 'stop'}");
+        qtest_system_reset(shared_qts);
+    }
+    return shared_qts;
 }
 
 static Viewer *open_sgi(void)
@@ -173,7 +249,7 @@ static Viewer *open_sgi(void)
 /* One changed pixel is one line of damage, and the frame is the screendump. */
 static void test_sgi_resolve(void)
 {
-    QTestState *qts = start_sgi();
+    QTestState *qts = shared_sgi();
     Viewer *v = open_sgi();
     VFrame f, g;
     Dump d;
@@ -218,7 +294,6 @@ static void test_sgi_resolve(void)
     g_assert_cmphex(v_px(v, &g, 5, 100), !=, 0x112233);
     g_free(d.rgb);
     v_close(v);
-    qtest_quit(qts);
 }
 
 /*
@@ -249,7 +324,7 @@ static void vpro_fill(QTestState *qts, uint32_t rgb, unsigned x0, unsigned y0,
 /* A draw marks the lines it stored, and the frame is a whole compose's. */
 static void test_sgi_vpro_draw_marks_its_rows(void)
 {
-    QTestState *qts = start_sgi();
+    QTestState *qts = shared_sgi();
     Viewer *v = open_sgi();
     VFrame f, g;
     Dump d;
@@ -278,13 +353,12 @@ static void test_sgi_vpro_draw_marks_its_rows(void)
     g_free(d.rgb);
     v_release(v, &g);
     v_close(v);
-    qtest_quit(qts);
 }
 
 /* The VPro reports its glyph's top-left; steering reads it from the block. */
 static void test_sgi_cursor_block(void)
 {
-    QTestState *qts = start_sgi();
+    QTestState *qts = shared_sgi();
     Viewer *v = open_sgi();
     const uint8_t *blk = v->state + v->steer_block_off + 32 * SGI_HEAD;
 
@@ -310,7 +384,6 @@ static void test_sgi_cursor_block(void)
     g_assert_cmpint((int32_t)le32(blk + 8), ==, -5);
     g_assert_cmpint((int32_t)le32(blk + 12), ==, 1023);
     v_close(v);
-    qtest_quit(qts);
 }
 
 static const uint8_t *steer_block(Viewer *v, unsigned head)
@@ -329,6 +402,28 @@ static void assert_cursor_reported(Viewer *v, unsigned head, int x, int y)
     g_assert_cmpint((int32_t)le32(blk + 12), ==, y);
 }
 
+static QTestState *shared_impact(uint32_t delay_ms, bool mark_after_wait)
+{
+    if (shared_kind != SHARED_IMPACT) {
+        shared_finish();
+        shared_qts = qtest_initf(
+            "-M octane -m 128M -cpu R10000 -bios %s -S "
+            "-display none -serial none -monitor none "
+            "-device sgi-mgras,slot=widget-11,product=si "
+            "-device display-shm,path=%s,x-test=on",
+            prom_path, sock_path);
+        shared_kind = SHARED_IMPACT;
+    } else {
+        qtest_qmp_assert_success(shared_qts, "{'execute': 'stop'}");
+        qtest_system_reset(shared_qts);
+    }
+    qom_set_path_u32(shared_qts, VPRO_PATH, "x-test-compose-delay-ms",
+                     delay_ms);
+    qom_set_bool(shared_qts, VPRO_PATH, "x-test-mark-after-wait",
+                 mark_after_wait);
+    return shared_qts;
+}
+
 /*
  * The IMPACT's VC3 registers 2 and 3 are the glyph's top-left pixel plus
  * 31. They are separate writes, so the position is reported at the next
@@ -336,11 +431,7 @@ static void assert_cursor_reported(Viewer *v, unsigned head, int x, int y)
  */
 static void test_sgi_impact_cursor_position(void)
 {
-    QTestState *qts = qtest_initf("-M octane -m 128M -cpu R10000 -bios %s -S "
-                                  "-display none -serial none -monitor none "
-                                  "-device sgi-mgras,slot=widget-11,product=si "
-                                  "-device display-shm,path=%s,x-test=on",
-                                  prom_path, sock_path);
+    QTestState *qts = shared_impact(0, false);
     Viewer *v = open_sgi();
     const uint8_t *blk = steer_block(v, 0);
 
@@ -365,7 +456,6 @@ static void test_sgi_impact_cursor_position(void)
     assert_cursor_reported(v, 0, 10 - MGRAS_CURSOR_ORIGIN,
                            -MGRAS_CURSOR_ORIGIN);
     v_close(v);
-    qtest_quit(qts);
 }
 
 /*
@@ -375,13 +465,7 @@ static void test_sgi_impact_cursor_position(void)
  */
 static void test_sgi_impact_sample_leaves_main_loop(void)
 {
-    QTestState *qts = qtest_initf("-M octane -m 128M -cpu R10000 -bios %s -S "
-                                  "-display none -serial none -monitor none "
-                                  "-device sgi-mgras,slot=widget-11,product=si "
-                                  "-global sgi-mgras.x-test-compose-delay-ms="
-                                  "2000 "
-                                  "-device display-shm,path=%s,x-test=on",
-                                  prom_path, sock_path);
+    QTestState *qts = shared_impact(2000, false);
     Viewer *v = open_sgi();
     VFrame f;
     int64_t t0;
@@ -398,17 +482,6 @@ static void test_sgi_impact_sample_leaves_main_loop(void)
     g_assert_true(v_frame(v, &f, V_WAIT_MS));
     g_assert_cmphex(v_px(v, &f, 5, 100), ==, 0x112233);
     v_close(v);
-    qtest_quit(qts);
-}
-
-static QTestState *start_impact(const char *extra)
-{
-    return qtest_initf("-M octane -m 128M -cpu R10000 -bios %s -S "
-                       "-display none -serial none -monitor none "
-                       "-device sgi-mgras,slot=widget-11,product=si "
-                       "-global sgi-mgras.x-test-compose-delay-ms=800 %s "
-                       "-device display-shm,path=%s,x-test=on",
-                       prom_path, extra, sock_path);
 }
 
 static void impact_colour(QTestState *qts, uint32_t rgb00)
@@ -431,7 +504,7 @@ static uint64_t impact_composed_rows(QTestState *qts)
 /* A sample shows the display bus as of its start, however late it reads. */
 static void test_sgi_impact_sample_bus_at_start(void)
 {
-    QTestState *qts = start_impact("");
+    QTestState *qts = shared_impact(800, false);
     Viewer *v = open_sgi();
     VFrame f;
     uint64_t seen;
@@ -449,7 +522,6 @@ static void test_sgi_impact_sample_bus_at_start(void)
     g_assert_true(v_frame(v, &f, V_WAIT_MS));
     g_assert_cmphex(v_px(v, &f, 5, 100), ==, 0x445566);
     v_close(v);
-    qtest_quit(qts);
 }
 
 /*
@@ -459,8 +531,8 @@ static void test_sgi_impact_sample_bus_at_start(void)
  */
 static void test_sgi_impact_waiter_takes_compose(void)
 {
-    QTestState *qts = start_impact("-global sgi-mgras.x-test-mark-after-wait="
-                                   "on");
+    QTestState *qts = shared_impact(800, true);
+    uint64_t rows0 = impact_composed_rows(qts);
     Viewer *v = open_sgi();
     VFrame f;
     Dump d;
@@ -474,15 +546,14 @@ static void test_sgi_impact_waiter_takes_compose(void)
     check_against_dump(v, &f, &d);
     g_free(d.rgb);
     /* The pool compose, the dump's own, and the ten rows marked after. */
-    g_assert_cmpuint(impact_composed_rows(qts), ==, 1024 + 1024 + 10);
+    g_assert_cmpuint(impact_composed_rows(qts) - rows0, ==, 1024 + 1024 + 10);
     v_close(v);
-    qtest_quit(qts);
 }
 
 /* A mode change while a compose is out: the next frame is the new size. */
 static void test_sgi_impact_resize_with_compose_out(void)
 {
-    QTestState *qts = start_impact("");
+    QTestState *qts = shared_impact(800, false);
     Viewer *v = open_sgi();
     VFrame f;
     uint64_t seen = 0;
@@ -509,13 +580,12 @@ static void test_sgi_impact_resize_with_compose_out(void)
     g_assert_true(v_frame(v, &f, V_WAIT_MS));
     g_assert_cmphex(v_px(v, &f, 5, 100), ==, 0x112233);
     v_close(v);
-    qtest_quit(qts);
 }
 
 /* A reset, and then the machine's end, with a compose out. */
 static void test_sgi_impact_reset_with_compose_out(void)
 {
-    QTestState *qts = start_impact("");
+    QTestState *qts = shared_impact(800, false);
     Viewer *v = open_sgi();
     VFrame f;
 
@@ -531,7 +601,7 @@ static void test_sgi_impact_reset_with_compose_out(void)
     v_request(v, 0, DSHM_REQ_FRAME, f.serial, 0, DSHM_REQ_SAMPLE_NOW);
     g_usleep(200000);
     v_close(v);
-    qtest_quit(qts);
+    shared_finish();
 }
 
 /*
@@ -540,7 +610,10 @@ static void test_sgi_impact_reset_with_compose_out(void)
  */
 static void test_sgi_gbe_cursor_position(void)
 {
-    QTestState *qts = qtest_initf(
+    QTestState *qts;
+
+    shared_finish();
+    qts = qtest_initf(
         "-M o2,register-test-profile=on,bank-profile=8x128m-synthetic,"
         "crime-profile=1.5,reset-low-ram-approx=on,"
         "functional-memory-transfer=on,prom-private-window=on,"
@@ -581,7 +654,7 @@ static void test_sgi_gbe_cursor_position(void)
  */
 static void test_sgi_retrace_pacing(void)
 {
-    QTestState *qts = start_sgi();
+    QTestState *qts = shared_sgi();
     Viewer *v = open_sgi();
     VFrame f, g;
     uint64_t n;
@@ -610,7 +683,6 @@ static void test_sgi_retrace_pacing(void)
     g_assert_true(v_frame(v, &g, V_WAIT_MS));
     g_assert_cmpuint(g.serial, >, n);
     v_close(v);
-    qtest_quit(qts);
 }
 
 static uint64_t cpu_frames(QTestState *qts)
@@ -632,9 +704,9 @@ static uint64_t cpu_frames(QTestState *qts)
  */
 static void test_sgi_retrace_follows_the_loaded_mode(void)
 {
-    QTestState *qts = start_sgi();
+    QTestState *qts = shared_sgi_vsync();
+    unsigned base_vsyncs = qtest_get_irq_raise_count(qts, 0);
 
-    qtest_irq_intercept_out_named(qts, VPRO_PATH, "sgi-vsync");
     display_identity(qts);
     backend_push(qts, ODSY_BACKEND_HDR(0x2003, 2));
     backend_push(qts, 0x3c086488);
@@ -652,14 +724,13 @@ static void test_sgi_retrace_follows_the_loaded_mode(void)
     /* The pump that carries the mode to the scan-out runs in the first step. */
     qtest_clock_step(qts, 1000);
     qtest_clock_step(qts, 100000000 - 1000);
-    g_assert_cmpuint(qtest_get_irq_raise_count(qts, 0), ==, 51);
-    qtest_quit(qts);
+    g_assert_cmpuint(qtest_get_irq_raise_count(qts, 0) - base_vsyncs, ==, 51);
 }
 
 /* A swap latching at a retrace with the engine idle is sampled for a viewer. */
 static void test_sgi_swap_on_idle_engine(void)
 {
-    QTestState *qts = start_sgi();
+    QTestState *qts = shared_sgi();
     Viewer *v = open_sgi();
     VFrame f;
     uint64_t composed;
@@ -682,7 +753,6 @@ static void test_sgi_swap_on_idle_engine(void)
     }
     g_assert_cmpuint(cpu_frames(qts), >, composed);
     v_close(v);
-    qtest_quit(qts);
 }
 
 static uint64_t qom_u64(QTestState *qts, const char *prop)
@@ -726,11 +796,14 @@ static void test_sgi_tap_without_viewer(void)
     g_autofree char *dir = g_dir_make_tmp("display-shm-tap-XXXXXX", NULL);
     g_autofree char *log = g_build_filename(dir, "trace", NULL);
     g_autofree char *text = NULL;
-    QTestState *qts = qtest_initf("-M octane2 -m 256M -cpu %s -bios %s -S "
-                                  "-display none -serial none -monitor none "
-                                  "-trace enable=sgi_scanout_retrace -D %s",
-                                  OCTANE2_CPU, prom_path, log);
+    QTestState *qts;
     uint64_t composed, hash, wide, retraces = 0;
+
+    shared_finish();
+    qts = qtest_initf("-M octane2 -m 256M -cpu %s -bios %s -S "
+                      "-display none -serial none -monitor none "
+                      "-trace enable=sgi_scanout_retrace -D %s",
+                      OCTANE2_CPU, prom_path, log);
 
     qtest_irq_intercept_out_named(qts, VPRO_PATH, "sgi-vsync");
     display_identity(qts);
@@ -848,7 +921,7 @@ static Viewer *start_busy(QTestState *qts, Seen *seen)
 /* A viewer waiting on every retrace of an untouched board makes no frame. */
 static void test_sgi_vpro_idle_composes_nothing(void)
 {
-    QTestState *qts = start_sgi();
+    QTestState *qts = shared_sgi();
     Viewer *v = open_sgi();
     Seen seen = { 0 };
     VFrame f;
@@ -865,13 +938,12 @@ static void test_sgi_vpro_idle_composes_nothing(void)
     g_assert_false(retrace_frames(qts, v, &seen, 30));
     g_assert_cmpuint(cpu_frames(qts), ==, composed);
     v_close(v);
-    qtest_quit(qts);
 }
 
 /* A board kept busy that draws nothing is composed once, not per retrace. */
 static void test_sgi_vpro_busy_board_composes_once(void)
 {
-    QTestState *qts = start_sgi();
+    QTestState *qts = shared_sgi();
     Seen seen = { 0 };
     Viewer *v = start_busy(qts, &seen);
     uint64_t composed;
@@ -890,13 +962,12 @@ static void test_sgi_vpro_busy_board_composes_once(void)
     }
     g_assert_cmpuint(cpu_frames(qts), >, composed);
     v_close(v);
-    qtest_quit(qts);
 }
 
 /* The board writes its memory with no store: the busy picture follows it. */
 static void test_sgi_vpro_busy_board_progress_is_shown(void)
 {
-    QTestState *qts = start_sgi();
+    QTestState *qts = shared_sgi();
     Seen seen = { 0 };
     Viewer *v = start_busy(qts, &seen);
 
@@ -909,13 +980,12 @@ static void test_sgi_vpro_busy_board_progress_is_shown(void)
     g_assert_cmphex(seen.px, ==, 0x112233);
     hold_slice(qts, 0);
     v_close(v);
-    qtest_quit(qts);
 }
 
 /* A compose that finds the board idle ends the busy timer's polling. */
 static void test_sgi_vpro_busy_timer_stops(void)
 {
-    QTestState *qts = start_sgi();
+    QTestState *qts = shared_sgi();
     Seen seen = { 0 };
     Viewer *v = start_busy(qts, &seen);
     uint64_t composed, polls;
@@ -937,7 +1007,6 @@ static void test_sgi_vpro_busy_timer_stops(void)
     retrace_frames(qts, v, &seen, 30);
     g_assert_cmpuint(qom_u64(qts, "x-test-busy-polls"), ==, polls);
     v_close(v);
-    qtest_quit(qts);
 }
 
 static void qom_set_u32(QTestState *qts, const char *prop, uint32_t value)
@@ -974,7 +1043,7 @@ static Viewer *start_running(QTestState *qts, Seen *seen)
 /* A slow compose runs off the main loop: a read answers while it is out. */
 static void test_sgi_vpro_sample_leaves_main_loop(void)
 {
-    QTestState *qts = start_sgi();
+    QTestState *qts = shared_sgi();
     Seen seen = { 0 };
     Viewer *v = start_running(qts, &seen);
     VFrame f;
@@ -993,7 +1062,6 @@ static void test_sgi_vpro_sample_leaves_main_loop(void)
     g_assert_cmphex(v_px(v, &f, 5, 100), ==, 0x112233);
     v_release(v, &f);
     v_close(v);
-    qtest_quit(qts);
 }
 
 /*
@@ -1002,7 +1070,7 @@ static void test_sgi_vpro_sample_leaves_main_loop(void)
  */
 static void test_sgi_vpro_store_during_compose_wakes(void)
 {
-    QTestState *qts = start_sgi();
+    QTestState *qts = shared_sgi();
     Seen seen = { 0 };
     Viewer *v = start_running(qts, &seen);
     VFrame f;
@@ -1023,17 +1091,17 @@ static void test_sgi_vpro_store_during_compose_wakes(void)
     }
     g_assert_cmpuint(cpu_frames(qts), >=, composed + 2);
     v_close(v);
-    qtest_quit(qts);
 }
 
 /* A board busy as the compose began and idle by its end is still watched. */
 static void test_sgi_vpro_idle_during_compose_is_watched(void)
 {
-    QTestState *qts = start_sgi();
+    QTestState *qts = shared_sgi();
     Seen seen = { 0 };
     Viewer *v = start_running(qts, &seen);
-    uint64_t composed;
+    uint64_t composed, polls0;
 
+    polls0 = qom_u64(qts, "x-test-busy-polls");
     hold_slice(qts, 500);
     qtest_writel(qts, VPRO_SHORT + ODSY_FIFO, 0);
     g_usleep(100000);
@@ -1049,20 +1117,20 @@ static void test_sgi_vpro_idle_during_compose_is_watched(void)
     qom_set_u32(qts, "x-test-compose-delay-ms", 0);
     qtest_clock_step(qts, 20000000);
     qtest_clock_step(qts, 20000000);
-    g_assert_cmpuint(qom_u64(qts, "x-test-busy-polls"), >, 0);
+    g_assert_cmpuint(qom_u64(qts, "x-test-busy-polls"), >, polls0);
     v_close(v);
-    qtest_quit(qts);
 }
 
 /* A tap's update takes the compose in flight: done when the step returns. */
 static void test_sgi_vpro_tap_takes_compose(void)
 {
-    QTestState *qts = start_sgi();
+    QTestState *qts = shared_sgi();
     Seen seen = { 0 };
     Viewer *v = start_running(qts, &seen);
-    uint64_t composed;
+    uint64_t composed, tap0;
     VFrame f;
 
+    tap0 = qom_u64(qts, "x-test-tap-frames");
     /* The delay first: the mark of the pixel may start the compose itself. */
     qom_set_u32(qts, "x-test-compose-delay-ms", 800);
     set_test_pixel(qts, 5, 100, 0x11223300);
@@ -1073,19 +1141,18 @@ static void test_sgi_vpro_tap_takes_compose(void)
     g_usleep(200000);
     g_assert_cmpuint(cpu_frames(qts), ==, composed);
     qtest_clock_step(qts, 20000000);
-    g_assert_cmpuint(qom_u64(qts, "x-test-tap-frames"), >=, 1);
+    g_assert_cmpuint(qom_u64(qts, "x-test-tap-frames"), >=, tap0 + 1);
     g_assert_cmpuint(cpu_frames(qts), >, composed);
     g_assert_true(v_frame(v, &f, V_WAIT_MS));
     g_assert_cmphex(v_px(v, &f, 5, 100), ==, 0x112233);
     v_release(v, &f);
     v_close(v);
-    qtest_quit(qts);
 }
 
 /* The display pixel getter waits for the compose it asks for. */
 static void test_sgi_vpro_display_pixel(void)
 {
-    QTestState *qts = start_sgi();
+    QTestState *qts = shared_sgi();
     QDict *rsp;
 
     display_identity(qts);
@@ -1095,7 +1162,6 @@ static void test_sgi_vpro_display_pixel(void)
                     VPRO_PATH);
     g_assert_cmphex(qdict_get_uint(rsp, "return"), ==, 0x112233);
     qobject_unref(rsp);
-    qtest_quit(qts);
 }
 
 /* The destination 0x2000 is the screen display_identity() programs. */
@@ -1136,30 +1202,31 @@ static void dma_to_screen(QTestState *qts, uint32_t x, uint32_t y, bool irq)
 /* A DMA upload to a held board is reported as board writes, then shown. */
 static void test_sgi_vpro_dma_upload_is_shown(void)
 {
-    QTestState *qts = start_sgi();
+    QTestState *qts = shared_sgi();
     Seen seen = { 0 };
     Viewer *v = start_busy(qts, &seen);
     uint64_t before;
+    uint32_t base_lit;
 
     retrace_frames(qts, v, &seen, 5);
+    base_lit = seen.lit;
     before = qom_u64(qts, "x-test-board-writes");
     dma_to_screen(qts, 5, 100, false);
     retrace_frames(qts, v, &seen, 5);
     hold_slice(qts, 0);
-    for (unsigned i = 0; i < 100 && !seen.lit; i++) {
+    for (unsigned i = 0; i < 100 && seen.lit <= base_lit; i++) {
         g_usleep(10000);
         retrace_frames(qts, v, &seen, 1);
     }
     g_assert_cmpuint(qom_u64(qts, "x-test-board-writes"), >, before);
-    g_assert_cmpuint(seen.lit, >, 0);
+    g_assert_cmpuint(seen.lit, >, base_lit);
     v_close(v);
-    qtest_quit(qts);
 }
 
 /* A stop with a compose out waits for it and drains the board's writes. */
 static void test_sgi_vpro_stop_takes_compose(void)
 {
-    QTestState *qts = start_sgi();
+    QTestState *qts = shared_sgi();
     Seen seen = { 0 };
     Viewer *v = start_busy(qts, &seen);
     uint64_t before, frames;
@@ -1179,7 +1246,6 @@ static void test_sgi_vpro_stop_takes_compose(void)
     g_assert_cmpuint(qom_u64(qts, "x-test-board-writes"), >, before);
     g_assert_cmpuint(cpu_frames(qts), >, frames);
     v_close(v);
-    qtest_quit(qts);
 }
 
 /* Route the retrace and DMA-done sources to Heart's packet address. */
@@ -1210,20 +1276,19 @@ static Viewer *start_compose_out(QTestState *qts, Seen *seen)
     return v;
 }
 
-static void finish_compose(QTestState *qts, Viewer *v)
+static void finish_compose(Viewer *v)
 {
     VFrame f;
 
     g_assert_true(v_frame(v, &f, V_WAIT_MS));
     v_release(v, &f);
     v_close(v);
-    qtest_quit(qts);
 }
 
 /* Each retrace raises its interrupt while a compose is out. */
 static void test_sgi_vpro_retrace_during_compose(void)
 {
-    QTestState *qts = start_sgi();
+    QTestState *qts = shared_sgi();
     Seen seen = { 0 };
     Viewer *v = start_compose_out(qts, &seen);
     int64_t t0 = g_get_monotonic_time();
@@ -1235,13 +1300,13 @@ static void test_sgi_vpro_retrace_during_compose(void)
     }
     /* The main loop never waited for the compose. */
     g_assert_cmpint(g_get_monotonic_time() - t0, <, 1000000);
-    finish_compose(qts, v);
+    finish_compose(v);
 }
 
 /* A DMA's done interrupt arrives while a compose is out, with no retrace. */
 static void test_sgi_vpro_dma_done_during_compose(void)
 {
-    QTestState *qts = start_sgi();
+    QTestState *qts = shared_sgi();
     Seen seen = { 0 };
     Viewer *v = start_compose_out(qts, &seen);
     int64_t t0;
@@ -1253,7 +1318,7 @@ static void test_sgi_vpro_dma_done_during_compose(void)
         g_usleep(1000);
     }
     g_assert_cmpint(g_get_monotonic_time() - t0, <, 500000);
-    finish_compose(qts, v);
+    finish_compose(v);
 }
 
 /* A fill at (x, y) and the board's answer to a read, so it is drawn. */
@@ -1267,7 +1332,7 @@ static void vpro_fill_settled(QTestState *qts, uint32_t rgb, unsigned x,
 /* A compose of a draw's rows takes no lock the main loop's reads need. */
 static void test_sgi_vpro_rows_compose_leaves_main_loop(void)
 {
-    QTestState *qts = start_sgi();
+    QTestState *qts = shared_sgi();
     Viewer *v = open_sgi();
     VFrame f;
     uint64_t n, produced;
@@ -1291,13 +1356,12 @@ static void test_sgi_vpro_rows_compose_leaves_main_loop(void)
     g_assert_cmpuint(v_stats(v).lines_produced - produced, <=, 32);
     v_release(v, &f);
     v_close(v);
-    qtest_quit(qts);
 }
 
 /* A size change after the rows were taken composes the new picture whole. */
 static void test_sgi_vpro_resize_after_rows_taken(void)
 {
-    QTestState *qts = start_sgi();
+    QTestState *qts = shared_sgi();
     Seen seen = { 0 };
     Viewer *v = start_running(qts, &seen);
     VFrame f;
@@ -1320,13 +1384,12 @@ static void test_sgi_vpro_resize_after_rows_taken(void)
     g_assert_cmphex(v_px(v, &f, 905, 505), ==, 0x112233);
     v_release(v, &f);
     v_close(v);
-    qtest_quit(qts);
 }
 
 /* A busy board's memory moved with no store to place: the whole picture. */
 static void test_sgi_vpro_unplaced_change_composes_whole(void)
 {
-    QTestState *qts = start_sgi();
+    QTestState *qts = shared_sgi();
     Seen seen = { 0 };
     Viewer *v = start_busy(qts, &seen);
     VFrame f;
@@ -1341,7 +1404,6 @@ static void test_sgi_vpro_unplaced_change_composes_whole(void)
     v_release(v, &f);
     hold_slice(qts, 0);
     v_close(v);
-    qtest_quit(qts);
 }
 
 /*
@@ -1350,7 +1412,7 @@ static void test_sgi_vpro_unplaced_change_composes_whole(void)
  */
 static void test_sgi_vpro_late_draw_reaches_the_viewer(void)
 {
-    QTestState *qts = start_sgi();
+    QTestState *qts = shared_sgi();
     Seen seen = { 0 };
     Viewer *v = start_running(qts, &seen);
     uint32_t px = 0;
@@ -1375,13 +1437,12 @@ static void test_sgi_vpro_late_draw_reaches_the_viewer(void)
     }
     g_assert_cmphex(px, ==, 0x4080c0);
     v_close(v);
-    qtest_quit(qts);
 }
 
 /* A compose that finds the engine gone stops the machine. */
 static void test_sgi_vpro_compose_fault_stops_the_machine(void)
 {
-    QTestState *qts = start_sgi();
+    QTestState *qts = shared_sgi();
     Seen seen = { 0 };
     Viewer *v = start_running(qts, &seen);
     QDict *rsp;
@@ -1403,7 +1464,7 @@ static void test_sgi_vpro_compose_fault_stops_the_machine(void)
     }
     g_assert_cmpstr(status, ==, "internal-error");
     v_close(v);
-    qtest_quit(qts);
+    shared_finish();
 }
 
 /* A line type of CLOCKS pixel clocks, in 127-clock runs, at line word AT. */
@@ -1445,9 +1506,8 @@ static void load_two_field_mode(QTestState *qts, uint32_t picture,
 /* Retrace interrupts Heart sees in a second of guest time, and sgi-vsync's. */
 static unsigned heart_retraces_in_a_second(QTestState *qts, unsigned *vsyncs)
 {
-    unsigned seen = 0;
+    unsigned seen = 0, base_vsyncs = qtest_get_irq_raise_count(qts, 0);
 
-    qtest_irq_intercept_out_named(qts, VPRO_PATH, "sgi-vsync");
     route_to_heart(qts);
     qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
     qtest_clock_step(qts, 1000);
@@ -1458,14 +1518,14 @@ static unsigned heart_retraces_in_a_second(QTestState *qts, unsigned *vsyncs)
             qtest_writeq(qts, HEART_CLEAR, 1ULL << VPRO_RETRACE_VECTOR);
         }
     }
-    *vsyncs = qtest_get_irq_raise_count(qts, 0);
+    *vsyncs = qtest_get_irq_raise_count(qts, 0) - base_vsyncs;
     return seen;
 }
 
 /* Two fields at 30 frames a second retrace once a frame, picture or half. */
 static void check_two_field_retraces(uint32_t picture, uint32_t clocks)
 {
-    QTestState *qts = start_sgi();
+    QTestState *qts = shared_sgi_vsync();
     unsigned vsyncs, seen;
 
     display_identity(qts);
@@ -1475,7 +1535,6 @@ static void check_two_field_retraces(uint32_t picture, uint32_t clocks)
     g_assert_cmpuint(seen, <=, 31);
     g_assert_cmpuint(vsyncs, >=, 59);
     g_assert_cmpuint(vsyncs, <=, 61);
-    qtest_quit(qts);
 }
 
 static void test_sgi_retrace_once_a_frame_in_a_progressive_mode(void)
@@ -1491,24 +1550,28 @@ static void test_sgi_retrace_once_a_frame_in_an_interlaced_mode(void)
 /* A viewer and a tap on one head see the one picture the board drew. */
 static void test_sgi_tap_with_viewer(void)
 {
-    QTestState *qts = start_sgi();
+    QTestState *qts = shared_sgi();
+    uint64_t tap0 = qom_u64(qts, "x-test-tap-frames");
     Viewer *v = open_sgi();
+    uint64_t seen;
     VFrame f;
 
     display_identity(qts);
+    g_assert_true(fresh(v, SGI_HEAD, 0, &f));
+    seen = f.serial;
+    v_release(v, &f);
     set_test_pixel(qts, 5, 100, 0x11223300);
     tap_on(qts);
     qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
     /* The sample waits for a retrace; the tap takes the same one. */
-    v_request(v, SGI_HEAD, DSHM_REQ_FRAME, 0, 0, 0);
+    v_request(v, SGI_HEAD, DSHM_REQ_FRAME, seen, 0, 0);
     qtest_clock_step(qts, 20000000);
     g_assert_true(v_frame(v, &f, V_WAIT_MS));
     g_assert_cmphex(v_px(v, &f, 5, 100), ==, 0x112233);
-    g_assert_cmpuint(qom_u64(qts, "x-test-tap-frames"), ==, 1);
+    g_assert_cmpuint(qom_u64(qts, "x-test-tap-frames") - tap0, ==, 1);
     g_assert_cmphex(qom_u64(qts, "x-test-tap-hash"), ==, frame_hash(v, &f));
     v_release(v, &f);
     v_close(v);
-    qtest_quit(qts);
 }
 
 /*
@@ -1517,13 +1580,17 @@ static void test_sgi_tap_with_viewer(void)
  */
 static void test_rad4_head_is_not_steerable(void)
 {
-    QTestState *qts = qtest_initf("-M origin200,x-uncatalogued-graphics=on "
-                                  "-device psitech-rad4,addr=3 -S "
-                                  "-display none -serial none -monitor none "
-                                  "-device display-shm,path=%s,x-test=on",
-                                  sock_path);
-    Viewer *v = open_sgi();
+    QTestState *qts;
+    Viewer *v;
     unsigned seen = 0;
+
+    shared_finish();
+    qts = qtest_initf("-M origin200,x-uncatalogued-graphics=on "
+                      "-device psitech-rad4,addr=3 -S "
+                      "-display none -serial none -monitor none "
+                      "-device display-shm,path=%s,x-test=on",
+                      sock_path);
+    v = open_sgi();
 
     for (unsigned h = 0; h < 8; h++) {
         if (v->head[h].present && v->head[h].width == 1280) {
@@ -1557,13 +1624,28 @@ static void kona_dac_bytes(QTestState *qts, uint32_t index,
     }
 }
 
+static QTestState *shared_kona(uint32_t delay_ms)
+{
+    if (shared_kind != SHARED_KONA) {
+        shared_finish();
+        shared_qts = qtest_initf(
+            "-M origin2000,nodes=1,x-uncatalogued-graphics=on -smp 1 -m 64M "
+            "-S -display none -serial none -monitor none "
+            "-device sgi-kona,slot=io4,fabric-hub-widget=9,product=ir2,"
+            "display=dg5-2 -device display-shm,path=%s,x-test=on", sock_path);
+        shared_kind = SHARED_KONA;
+    } else {
+        qtest_qmp_assert_success(shared_qts, "{'execute': 'stop'}");
+        qtest_system_reset(shared_qts);
+    }
+    qom_set_path_u32(shared_qts, "/machine/module0/io4",
+                     "x-test-compose-delay-ms", delay_ms);
+    return shared_qts;
+}
+
 static void test_kona_head_0_is_steerable_with_its_cursor(void)
 {
-    QTestState *qts = qtest_initf(
-        "-M origin2000,nodes=1,x-uncatalogued-graphics=on -smp 1 -m 64M -S "
-        "-display none -serial none -monitor none "
-        "-device sgi-kona,slot=io4,fabric-hub-widget=9,product=ir2,"
-        "display=dg5-2 -device display-shm,path=%s,x-test=on", sock_path);
+    QTestState *qts = shared_kona(0);
     Viewer *v = open_sgi();
     const uint8_t *blk = v->state + v->steer_block_off;
 
@@ -1589,7 +1671,6 @@ static void test_kona_head_0_is_steerable_with_its_cursor(void)
     g_assert_cmpint((int32_t)le32(blk + 8), ==, -2);
     g_assert_cmpint((int32_t)le32(blk + 12), ==, -16);
     v_close(v);
-    qtest_quit(qts);
 }
 
 /*
@@ -1598,12 +1679,7 @@ static void test_kona_head_0_is_steerable_with_its_cursor(void)
  */
 static void test_kona_retrace_during_compose(void)
 {
-    QTestState *qts = qtest_initf(
-        "-M origin2000,nodes=1,x-uncatalogued-graphics=on -smp 1 -m 64M -S "
-        "-display none -serial none -monitor none "
-        "-device sgi-kona,slot=io4,fabric-hub-widget=9,product=ir2,"
-        "display=dg5-2 -global sgi-kona.x-test-compose-delay-ms=2000 "
-        "-device display-shm,path=%s,x-test=on", sock_path);
+    QTestState *qts = shared_kona(2000);
     Viewer *v = open_sgi();
     VFrame f;
     int64_t t0;
@@ -1618,17 +1694,20 @@ static void test_kona_retrace_during_compose(void)
     g_assert_true(v_frame(v, &f, V_WAIT_MS));
     v_release(v, &f);
     v_close(v);
-    qtest_quit(qts);
 }
 
 /* The default pipe realizes after display-shm sizes its table: no heads=. */
 static void test_default_pipe_heads_published(void)
 {
-    QTestState *qts = qtest_initf(
+    QTestState *qts;
+    Viewer *v;
+    unsigned present = 0;
+
+    shared_finish();
+    qts = qtest_initf(
         "-M onyx2 -smp 4 -m 256M -S -display none "
         "-serial none -monitor none -device display-shm,path=%s", sock_path);
-    Viewer *v = v_open(sock_path, (VOpts) { .credit = 1 });
-    unsigned present = 0;
+    v = v_open(sock_path, (VOpts) { .credit = 1 });
 
     for (unsigned i = 0; i < V_HEADS; i++) {
         present += v->head[i].present;
@@ -1640,17 +1719,26 @@ static void test_default_pipe_heads_published(void)
 
 /* ---- A 2D PCI device --------------------------------------------------- */
 
-static QTestState *start_malta(void)
+static QTestState *shared_malta(void)
 {
-    return qtest_initf("-M malta -vga none -device VGA,romfile= "
-                       "-device ati-vga,romfile= -display none -S -nodefaults "
-                       "-device display-shm,path=%s,x-test=on", sock_path);
+    if (shared_kind != SHARED_MALTA) {
+        shared_finish();
+        shared_qts = qtest_initf(
+            "-M malta -vga none -device VGA,romfile= "
+            "-device ati-vga,romfile= -display none -S -nodefaults "
+            "-device display-shm,path=%s,x-test=on", sock_path);
+        shared_kind = SHARED_MALTA;
+    } else {
+        qtest_qmp_assert_success(shared_qts, "{'execute': 'stop'}");
+        qtest_system_reset(shared_qts);
+    }
+    return shared_qts;
 }
 
 /* A VGA is a surface head; a console the producer cannot take is not one. */
 static void test_vga_head(void)
 {
-    QTestState *qts = start_malta();
+    QTestState *qts = shared_malta();
     Viewer *v = v_open(sock_path, (VOpts) { .credit = 1, .test = true });
     VFrame f;
     Dump d;
@@ -1672,22 +1760,22 @@ static void test_vga_head(void)
     check_against_dump(v, &f, &d);
     g_free(d.rgb);
     v_close(v);
-    qtest_quit(qts);
 }
 
 /* A FRAME already in the socket is taken with no time left to wait. */
 static void test_frame_in_socket_with_no_wait(void)
 {
-    QTestState *qts = start_malta();
-    Viewer *v = v_open(sock_path, (VOpts) { .credit = 1, .test = true });
+    Viewer *v;
     VFrame f;
+
+    shared_malta();
+    v = v_open(sock_path, (VOpts) { .credit = 1, .test = true });
 
     v_request(v, 0, DSHM_REQ_FRAME, 0, 0, DSHM_REQ_SAMPLE_NOW);
     g_assert_true(v_readable(v, V_WAIT_MS));
     g_usleep(V_QUIET_MS * 1000);
     g_assert_true(v_frame(v, &f, 0));
     v_close(v);
-    qtest_quit(qts);
 }
 
 int main(int argc, char **argv)
@@ -1704,33 +1792,16 @@ int main(int argc, char **argv)
     g_assert(sock_dir);
     sock_path = g_build_filename(sock_dir, "d.sock", NULL);
 
+    /* Group cases by shared machine so one boot serves each pool. */
+    qtest_add_func("display-shm-machine/sgi-cursor-block",
+                   test_sgi_cursor_block);
     qtest_add_func("display-shm-machine/sgi-resolve", test_sgi_resolve);
     qtest_add_func("display-shm-machine/vpro-draw-marks-its-rows",
                    test_sgi_vpro_draw_marks_its_rows);
-    qtest_add_func("display-shm-machine/sgi-cursor-block",
-                   test_sgi_cursor_block);
-    qtest_add_func("display-shm-machine/sgi-impact-cursor-position",
-                   test_sgi_impact_cursor_position);
-    qtest_add_func("display-shm-machine/sgi-impact-sample-leaves-main-loop",
-                   test_sgi_impact_sample_leaves_main_loop);
-    qtest_add_func("display-shm-machine/sgi-impact-sample-bus-at-start",
-                   test_sgi_impact_sample_bus_at_start);
-    qtest_add_func("display-shm-machine/sgi-impact-waiter-takes-compose",
-                   test_sgi_impact_waiter_takes_compose);
-    qtest_add_func("display-shm-machine/sgi-impact-resize-with-compose-out",
-                   test_sgi_impact_resize_with_compose_out);
-    qtest_add_func("display-shm-machine/sgi-impact-reset-with-compose-out",
-                   test_sgi_impact_reset_with_compose_out);
-    qtest_add_func("display-shm-machine/sgi-gbe-cursor-position",
-                   test_sgi_gbe_cursor_position);
     qtest_add_func("display-shm-machine/sgi-retrace-pacing",
                    test_sgi_retrace_pacing);
     qtest_add_func("display-shm-machine/sgi-swap-on-idle-engine",
                    test_sgi_swap_on_idle_engine);
-    qtest_add_func("display-shm-machine/sgi-retrace-follows-the-loaded-mode",
-                   test_sgi_retrace_follows_the_loaded_mode);
-    qtest_add_func("display-shm-machine/sgi-tap-without-viewer",
-                   test_sgi_tap_without_viewer);
     qtest_add_func("display-shm-machine/sgi-vpro-idle-composes-nothing",
                    test_sgi_vpro_idle_composes_nothing);
     qtest_add_func("display-shm-machine/sgi-vpro-busy-board-composes-once",
@@ -1765,26 +1836,45 @@ int main(int argc, char **argv)
                    test_sgi_vpro_unplaced_change_composes_whole);
     qtest_add_func("display-shm-machine/sgi-vpro-late-draw-reaches-viewer",
                    test_sgi_vpro_late_draw_reaches_the_viewer);
+    qtest_add_func("display-shm-machine/sgi-tap-with-viewer",
+                   test_sgi_tap_with_viewer);
     qtest_add_func("display-shm-machine/sgi-vpro-compose-fault-stops",
                    test_sgi_vpro_compose_fault_stops_the_machine);
+    qtest_add_func("display-shm-machine/sgi-retrace-follows-the-loaded-mode",
+                   test_sgi_retrace_follows_the_loaded_mode);
     qtest_add_func("display-shm-machine/sgi-retrace-once-a-frame-progressive",
                    test_sgi_retrace_once_a_frame_in_a_progressive_mode);
     qtest_add_func("display-shm-machine/sgi-retrace-once-a-frame-interlaced",
                    test_sgi_retrace_once_a_frame_in_an_interlaced_mode);
-    qtest_add_func("display-shm-machine/sgi-tap-with-viewer",
-                   test_sgi_tap_with_viewer);
-    qtest_add_func("display-shm-machine/rad4-head-is-not-steerable",
-                   test_rad4_head_is_not_steerable);
+    qtest_add_func("display-shm-machine/sgi-tap-without-viewer",
+                   test_sgi_tap_without_viewer);
+    qtest_add_func("display-shm-machine/sgi-impact-cursor-position",
+                   test_sgi_impact_cursor_position);
+    qtest_add_func("display-shm-machine/sgi-impact-sample-leaves-main-loop",
+                   test_sgi_impact_sample_leaves_main_loop);
+    qtest_add_func("display-shm-machine/sgi-impact-sample-bus-at-start",
+                   test_sgi_impact_sample_bus_at_start);
+    qtest_add_func("display-shm-machine/sgi-impact-waiter-takes-compose",
+                   test_sgi_impact_waiter_takes_compose);
+    qtest_add_func("display-shm-machine/sgi-impact-resize-with-compose-out",
+                   test_sgi_impact_resize_with_compose_out);
+    qtest_add_func("display-shm-machine/sgi-impact-reset-with-compose-out",
+                   test_sgi_impact_reset_with_compose_out);
     qtest_add_func("display-shm-machine/kona-head-0-steerable-with-cursor",
                    test_kona_head_0_is_steerable_with_its_cursor);
     qtest_add_func("display-shm-machine/kona-retrace-during-compose",
                    test_kona_retrace_during_compose);
-    qtest_add_func("display-shm-machine/kona-default-pipe-heads",
-                   test_default_pipe_heads_published);
     qtest_add_func("display-shm-machine/vga-head", test_vga_head);
     qtest_add_func("display-shm-machine/frame-in-socket-with-no-wait",
                    test_frame_in_socket_with_no_wait);
+    qtest_add_func("display-shm-machine/sgi-gbe-cursor-position",
+                   test_sgi_gbe_cursor_position);
+    qtest_add_func("display-shm-machine/rad4-head-is-not-steerable",
+                   test_rad4_head_is_not_steerable);
+    qtest_add_func("display-shm-machine/kona-default-pipe-heads",
+                   test_default_pipe_heads_published);
     ret = g_test_run();
+    shared_finish();
 
     unlink(prom_path);
     rmdir(sock_dir);
