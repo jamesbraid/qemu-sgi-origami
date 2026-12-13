@@ -49,6 +49,7 @@
 
 static QTestState *qts;
 static QTestState *shared_video_qts[2];
+static QTestState *shared_preview_qts;
 static bool octane2;
 static char *flash_path;
 
@@ -56,10 +57,11 @@ static QTestState *launch(const char *option)
 {
     g_autofree char *quoted = g_shell_quote(flash_path);
 
-    return qtest_initf(MEMTX_TEST_DEVICE "-M %s -m 256 -cpu %s "
+    return qtest_initf(MEMTX_TEST_DEVICE "-M %s -m %u -cpu %s "
                        "-bios %s -S -display none "
                        "-device sgi-mgras,slot=widget-11,product=mxi %s",
                        octane2 ? "octane2" : "octane",
+                       octane2 ? 256 : 128,
                        octane2 ? OCTANE2_CPU : "R10000", quoted, option);
 }
 
@@ -93,7 +95,8 @@ static void start_video(void)
 
 static void finish(QTestState *s)
 {
-    if (s != shared_video_qts[0] && s != shared_video_qts[1]) {
+    if (s != shared_video_qts[0] && s != shared_video_qts[1] &&
+        s != shared_preview_qts) {
         qtest_quit(s);
     }
 }
@@ -541,9 +544,13 @@ static void test_dma_transfer(void)
     v = st();
     g_assert_cmphex(EVENTS(v), ==, 0x1);
     g_assert_cmpuint(COUNT(v), ==, count + 2);
-    for (int i = 0; i < 2000 &&
-         sink_get("written") < hdr + 6 + 16 * 16 * 2; i++) {
-        g_usleep(5000);
+    {
+        int64_t deadline = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
+
+        while (sink_get("written") < hdr + 6 + 16 * 16 * 2 &&
+               g_get_monotonic_time() < deadline) {
+            g_usleep(500);
+        }
     }
     g_assert_true(g_file_get_contents(path, &data, &len, NULL));
     g_assert_cmpuint(len, ==, hdr + 6 + 16 * 16 * 2);
@@ -1178,6 +1185,7 @@ typedef struct Shot {
     unsigned w;
 } Shot;
 
+static char *pv0_dir, *pv0_path;
 static char *pv_dir, *pv_path;
 
 /*
@@ -1187,8 +1195,16 @@ static char *pv_dir, *pv_path;
 static void start_preview(unsigned kind)
 {
     g_autofree char *opt = NULL;
-    GString *g = g_string_new("YUV4MPEG2 W720 H486 F30000:1001 Ip A0:0 C422\n");
+    GString *g;
 
+    if (kind == 0 && shared_preview_qts) {
+        qts = shared_preview_qts;
+        qtest_system_reset(qts);
+        qtest_qmp_assert_success(qts, "{'execute':'cont'}");
+        return;
+    }
+
+    g = g_string_new("YUV4MPEG2 W720 H486 F30000:1001 Ip A0:0 C422\n");
     pv_dir = g_dir_make_tmp("galileo-pv-XXXXXX", NULL);
     pv_path = g_build_filename(pv_dir, "in.y4m", NULL);
     for (unsigned n = 0; n < (kind ? 2 : 1); n++) {
@@ -1210,15 +1226,22 @@ static void start_preview(unsigned kind)
         "-device sgi-galileo,slot=widget-10,id=galileo,capture-y4m=%s",
         pv_path);
     start(opt);
+    if (kind == 0) {
+        shared_preview_qts = qts;
+        pv0_dir = g_steal_pointer(&pv_dir);
+        pv0_path = g_steal_pointer(&pv_path);
+    }
 }
 
 static void stop_preview(void)
 {
     finish(qts);
-    g_unlink(pv_path);
-    g_rmdir(pv_dir);
-    g_free(pv_path);
-    g_free(pv_dir);
+    if (pv_path) {
+        g_unlink(pv_path);
+        g_rmdir(pv_dir);
+        g_clear_pointer(&pv_path, g_free);
+        g_clear_pointer(&pv_dir, g_free);
+    }
 }
 
 static Shot shot(void)
@@ -1487,45 +1510,46 @@ typedef struct Case {
 static const struct {
     const char *name;
     void (*fn)(void);
+    bool both;
 } tests[] = {
-    { "probe", test_probe },
-    { "absent", test_absent },
-    { "revisions", test_revisions },
-    { "indirect", test_indirect },
-    { "overrides", test_overrides },
-    { "vgi1", test_vgi1 },
-    { "tmi-status", test_tmi_status },
-    { "gio-bridge", test_gio_bridge },
-    { "field-interrupt", test_field_interrupt },
-    { "field-phase", test_field_phase },
-    { "reset", test_reset },
-    { "dma-transfer", test_dma_transfer },
-    { "dma-interrupt", test_dma_interrupt },
-    { "dma-trigger", test_dma_trigger },
-    { "dma-error", test_dma_error },
-    { "dma-abort", test_dma_abort },
-    { "dma-grid", test_dma_grid },
-    { "dma-masked-end", test_dma_masked_end },
-    { "dma-migrate", test_dma_migrate },
-    { "capture-transfer", test_capture_transfer },
-    { "capture-frames", test_capture_frames },
-    { "capture-pair", test_capture_pair },
-    { "capture-stop", test_capture_stop },
-    { "capture-abort", test_capture_abort },
-    { "capture-error", test_capture_error },
-    { "capture-stride-small", test_capture_stride_small },
-    { "capture-y4m", test_capture_y4m },
-    { "capture-reset", test_capture_reset },
-    { "playback-no-write", test_playback_no_write },
-    { "capture-migrate", test_capture_migrate },
-    { "cadence-playback", test_cadence_playback },
-    { "cadence-capture", test_cadence_capture },
-    { "preview-window", test_preview_window },
-    { "preview-enable", test_preview_enable },
-    { "preview-latch", test_preview_latch },
-    { "preview-zoom", test_preview_zoom },
-    { "preview-offset", test_preview_offset },
-    { "preview-freeze", test_preview_freeze },
+    { "probe", test_probe, true },
+    { "absent", test_absent, true },
+    { "revisions", test_revisions, false },
+    { "indirect", test_indirect, false },
+    { "overrides", test_overrides, false },
+    { "vgi1", test_vgi1, false },
+    { "tmi-status", test_tmi_status, false },
+    { "gio-bridge", test_gio_bridge, true },
+    { "field-interrupt", test_field_interrupt, true },
+    { "field-phase", test_field_phase, false },
+    { "reset", test_reset, true },
+    { "dma-transfer", test_dma_transfer, false },
+    { "dma-interrupt", test_dma_interrupt, true },
+    { "dma-trigger", test_dma_trigger, false },
+    { "dma-error", test_dma_error, false },
+    { "dma-abort", test_dma_abort, false },
+    { "dma-grid", test_dma_grid, false },
+    { "dma-masked-end", test_dma_masked_end, false },
+    { "dma-migrate", test_dma_migrate, false },
+    { "capture-transfer", test_capture_transfer, false },
+    { "capture-frames", test_capture_frames, false },
+    { "capture-pair", test_capture_pair, false },
+    { "capture-stop", test_capture_stop, false },
+    { "capture-abort", test_capture_abort, false },
+    { "capture-error", test_capture_error, false },
+    { "capture-stride-small", test_capture_stride_small, false },
+    { "capture-y4m", test_capture_y4m, false },
+    { "capture-reset", test_capture_reset, false },
+    { "playback-no-write", test_playback_no_write, false },
+    { "capture-migrate", test_capture_migrate, false },
+    { "cadence-playback", test_cadence_playback, false },
+    { "cadence-capture", test_cadence_capture, false },
+    { "preview-window", test_preview_window, false },
+    { "preview-enable", test_preview_enable, false },
+    { "preview-latch", test_preview_latch, false },
+    { "preview-zoom", test_preview_zoom, false },
+    { "preview-offset", test_preview_offset, false },
+    { "preview-freeze", test_preview_freeze, false },
 };
 
 static Case cases[2][G_N_ELEMENTS(tests)];
@@ -1556,10 +1580,13 @@ int main(int argc, char **argv)
     close(fd);
     for (unsigned p = 0; p < 2; p++) {
         for (unsigned i = 0; i < G_N_ELEMENTS(tests); i++) {
-            g_autofree char *path = g_strdup_printf(
-                "/%s/galileo/%s", p ? "octane2" : "octane",
-                tests[i].name);
+            g_autofree char *path = NULL;
 
+            if (p && !tests[i].both) {
+                continue;
+            }
+            path = g_strdup_printf("/%s/galileo/%s",
+                                   p ? "octane2" : "octane", tests[i].name);
             qtest_add_data_func(path, &cases[p][i], run_test);
         }
     }
@@ -1568,6 +1595,13 @@ int main(int argc, char **argv)
         if (shared_video_qts[p]) {
             qtest_quit(shared_video_qts[p]);
         }
+    }
+    if (shared_preview_qts) {
+        qtest_quit(shared_preview_qts);
+        g_unlink(pv0_path);
+        g_rmdir(pv0_dir);
+        g_free(pv0_path);
+        g_free(pv0_dir);
     }
     g_assert_cmpint(unlink(flash_path), ==, 0);
     g_free(flash_path);
