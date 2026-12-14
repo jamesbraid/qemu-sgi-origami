@@ -377,26 +377,31 @@ static bool frame_until(Viewer *v, VFrame *f, bool gpu,
     return false;
 }
 
+static uint32_t px(Viewer *v, const VFrame *f, bool gpu, unsigned x, unsigned y)
+{
+    return gpu ? v_gpu_px(v, f, x, y) : v_px(v, f, x, y);
+}
+
 /* The window's pixel (frame x 1, y 1, red 0x7f) and the point drawn after. */
 static bool shows_window(Viewer *v, const VFrame *f, bool gpu)
 {
-    return (gpu ? v_gpu_px(v, f, 101, 21) : v_px(v, f, 101, 21)) == 0x7f0101 &&
-           v_px(v, f, 300, line_of(400)) == 0x40a0e0;
+    return px(v, f, gpu, 101, 21) == 0x7f0101 &&
+           px(v, f, gpu, 300, line_of(400)) == 0x40a0e0;
 }
 
 static bool shows_second_point(Viewer *v, const VFrame *f, bool gpu)
 {
     return shows_window(v, f, gpu) &&
-           v_px(v, f, 301, line_of(400)) == 0x40a0e0;
+           px(v, f, gpu, 301, line_of(400)) == 0x40a0e0;
 }
 
 static bool shows_graphics(Viewer *v, const VFrame *f, bool gpu)
 {
-    return v_gpu_px(v, f, 101, 21) == 0 &&
-           v_gpu_px(v, f, 300, line_of(400)) == 0x40a0e0;
+    return px(v, f, gpu, 101, 21) == 0 &&
+           px(v, f, gpu, 300, line_of(400)) == 0x40a0e0;
 }
 
-/* A lent viewer sees a window turned on, and is lent frames again after. */
+/* A window turned on is composed into the lent frames, which keep coming. */
 static void test_overlay_window(void)
 {
     char *sock;
@@ -420,13 +425,14 @@ static void test_overlay_window(void)
     }
     v_release(v, &f);
 
-    /* Window A over (100, 20): the viewer moves to shared memory for it. */
+    /* Window A over (100, 20): drawn into the lent frame. */
     if (!shared_overlay_on) {
         qtest_qmp_assert_success(qts,
             "{'execute': 'qom-set', 'arguments': {'path': %s, "
             "'property': 'x-test-overlay', 'value': true}}", KONA_PATH);
         shared_overlay_on = true;
     }
+    lent = qom_get("x-test-lent-frames");
     overlay_set("x-test-overlay-colour", 0x7f);
     overlay_set("x-test-overlay-left", 100);
     overlay_set("x-test-overlay-right", 116);
@@ -434,19 +440,18 @@ static void test_overlay_window(void)
     overlay_set("x-test-overlay-bottom", 28);
     overlay_set("x-test-overlay-enable", 1);
     point(300, 400, 0x40a0e0);
-    g_assert_true(frame_until(v, &f, false, shows_window));
+    g_assert_true(frame_until(v, &f, true, shows_window));
+    g_assert_cmpuint(qom_get("x-test-lent-frames"), >, lent);
     v_release(v, &f);
 
     /* Frames keep updating while it is on. */
     point(301, 400, 0x40a0e0);
-    g_assert_true(frame_until(v, &f, false, shows_second_point));
+    g_assert_true(frame_until(v, &f, true, shows_second_point));
     v_release(v, &f);
 
-    /* Off: lent frames come back, with the graphics under the window. */
-    lent = qom_get("x-test-lent-frames");
+    /* Off: the graphics under the window are back. */
     overlay_set("x-test-overlay-enable", 0);
     g_assert_true(frame_until(v, &f, true, shows_graphics));
-    g_assert_cmpuint(qom_get("x-test-lent-frames"), >, lent);
     v_release(v, &f);
     v_close(v);
 }
