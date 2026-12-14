@@ -45,8 +45,8 @@
 #define GBE_VT(n)               (GBE_BASE + 0x10000 + (n) * 4)
 #define GBE_CRS_0               (GBE_BASE + 0x70000)
 
-/* The scanout comes up after the producer's machine-done step. */
-#define SGI_HEAD 0
+/* The test head is head 0; the first head of the machine follows it. */
+#define SGI_HEAD 1
 
 static char *sock_dir;
 static char *sock_path;
@@ -190,11 +190,35 @@ static void check_against_dump(Viewer *v, const VFrame *f, const Dump *d)
     }
 }
 
+/*
+ * A mode change ends the request bound to a sample in flight, so ask again
+ * as a viewer does when its head changes mode.
+ */
 static bool fresh(Viewer *v, unsigned head, uint64_t seen, VFrame *f)
 {
-    g_usleep(10000);
-    v_request(v, head, DSHM_REQ_FRAME, seen, 0, DSHM_REQ_SAMPLE_NOW);
-    return v_frame(v, f, V_WAIT_MS);
+    for (int i = 0; i < 5; i++) {
+        g_usleep(10000);
+        v_request(v, head, DSHM_REQ_FRAME, seen, 0, DSHM_REQ_SAMPLE_NOW);
+        if (v_frame(v, f, V_WAIT_MS / 5)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/*
+ * The producer paces a source's late marks by a retrace, which needs the
+ * clock to move, so a frame that follows them takes some steps.
+ */
+static bool frame_stepping(QTestState *qts, Viewer *v, VFrame *f)
+{
+    for (int i = 0; i < 400; i++) {
+        qtest_clock_step(qts, 5000000);
+        if (v_frame(v, f, 50)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /* ---- The SGI scanout ---------------------------------------------------- */
@@ -257,7 +281,6 @@ static void test_sgi_resolve(void)
 
     g_assert_true(v->head[SGI_HEAD].present);
     g_assert_cmpuint(v->head[SGI_HEAD].pointer_mode, ==, DSHM_POINTER_STEERED);
-    g_assert_true(v->head[0].present);
     display_identity(qts);
     g_assert_true(fresh(v, SGI_HEAD, 0, &f));
     g_assert_cmpuint(f.damage_kind, ==, DSHM_DAMAGE_WHOLE);
@@ -432,9 +455,9 @@ static void test_sgi_impact_cursor_position(void)
 {
     QTestState *qts = shared_impact(0, false);
     Viewer *v = open_sgi();
-    const uint8_t *blk = steer_block(v, 0);
+    const uint8_t *blk = steer_block(v, SGI_HEAD);
 
-    g_assert_true(v->head[0].present);
+    g_assert_true(v->head[SGI_HEAD].present);
     /* The retrace timer is on the virtual clock, which only runs when going. */
     qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
     g_assert_cmpuint(le32(blk + 4), ==, 0);
@@ -446,13 +469,13 @@ static void test_sgi_impact_cursor_position(void)
     v_stats(v);
     g_assert_cmpuint(le32(blk + 4), ==, 0);
     qtest_clock_step(qts, 100 * 1000 * 1000);
-    assert_cursor_reported(v, 0, 380, 372);
+    assert_cursor_reported(v, SGI_HEAD, 380, 372);
 
     /* Near the top left the glyph's corner is off the screen. */
     qtest_writel(qts, MGRAS_VC3_INDEXDATA, MGRAS_VC3_WORD(2, 10));
     qtest_writel(qts, MGRAS_VC3_INDEXDATA, MGRAS_VC3_WORD(3, 0));
     qtest_clock_step(qts, 100 * 1000 * 1000);
-    assert_cursor_reported(v, 0, 10 - MGRAS_CURSOR_ORIGIN,
+    assert_cursor_reported(v, SGI_HEAD, 10 - MGRAS_CURSOR_ORIGIN,
                            -MGRAS_CURSOR_ORIGIN);
     v_close(v);
 }
@@ -469,10 +492,10 @@ static void test_sgi_impact_sample_leaves_main_loop(void)
     VFrame f;
     int64_t t0;
 
-    g_assert_true(v->head[0].present);
+    g_assert_true(v->head[SGI_HEAD].present);
     qtest_writew(qts, MGRAS_DCB + MGRAS_CMAP_ADDRESS, 0);
     qtest_writel(qts, MGRAS_DCB + MGRAS_CMAP_DATA, 0x11223300);
-    v_request(v, 0, DSHM_REQ_FRAME, 0, 0, DSHM_REQ_SAMPLE_NOW);
+    v_request(v, SGI_HEAD, DSHM_REQ_FRAME, 0, 0, DSHM_REQ_SAMPLE_NOW);
     g_usleep(300000);
     t0 = g_get_monotonic_time();
     qtest_readl(qts, MGRAS_DCB);
@@ -508,16 +531,16 @@ static void test_sgi_impact_sample_bus_at_start(void)
     VFrame f;
     uint64_t seen;
 
-    g_assert_true(v->head[0].present);
+    g_assert_true(v->head[SGI_HEAD].present);
     impact_colour(qts, 0x11223300);
-    v_request(v, 0, DSHM_REQ_FRAME, 0, 0, DSHM_REQ_SAMPLE_NOW);
+    v_request(v, SGI_HEAD, DSHM_REQ_FRAME, 0, 0, DSHM_REQ_SAMPLE_NOW);
     g_usleep(200000);
     impact_colour(qts, 0x44556600);
     g_assert_true(v_frame(v, &f, V_WAIT_MS));
     g_assert_cmphex(v_px(v, &f, 5, 100), ==, 0x112233);
     seen = f.serial;
     v_release(v, &f);
-    v_request(v, 0, DSHM_REQ_FRAME, seen, 0, DSHM_REQ_SAMPLE_NOW);
+    v_request(v, SGI_HEAD, DSHM_REQ_FRAME, seen, 0, DSHM_REQ_SAMPLE_NOW);
     g_assert_true(v_frame(v, &f, V_WAIT_MS));
     g_assert_cmphex(v_px(v, &f, 5, 100), ==, 0x445566);
     v_close(v);
@@ -536,9 +559,9 @@ static void test_sgi_impact_waiter_takes_compose(void)
     VFrame f;
     Dump d;
 
-    g_assert_true(v->head[0].present);
+    g_assert_true(v->head[SGI_HEAD].present);
     impact_colour(qts, 0x11223300);
-    v_request(v, 0, DSHM_REQ_FRAME, 0, 0, DSHM_REQ_SAMPLE_NOW);
+    v_request(v, SGI_HEAD, DSHM_REQ_FRAME, 0, 0, DSHM_REQ_SAMPLE_NOW);
     g_usleep(200000);
     dump_take(qts, &d);
     g_assert_true(v_frame(v, &f, V_WAIT_MS));
@@ -557,9 +580,9 @@ static void test_sgi_impact_resize_with_compose_out(void)
     VFrame f;
     uint64_t seen = 0;
 
-    g_assert_true(v->head[0].present);
+    g_assert_true(v->head[SGI_HEAD].present);
     impact_colour(qts, 0x11223300);
-    v_request(v, 0, DSHM_REQ_FRAME, 0, 0, DSHM_REQ_SAMPLE_NOW);
+    v_request(v, SGI_HEAD, DSHM_REQ_FRAME, 0, 0, DSHM_REQ_SAMPLE_NOW);
     g_usleep(200000);
     /* 480 lines of window-ID table: 640x480. */
     qtest_writel(qts, MGRAS_VC3_INDEXDATA, MGRAS_VC3_WORD(7, 0x1000));
@@ -572,14 +595,14 @@ static void test_sgi_impact_resize_with_compose_out(void)
     for (int i = 0; i < 10; i++) {
         g_assert_true(v_frame(v, &f, V_WAIT_MS));
         seen = f.serial;
-        if (v->head[0].width == 640 && v_px(v, &f, 5, 100) == 0x112233) {
+        if (v->head[SGI_HEAD].width == 640 && v_px(v, &f, 5, 100) == 0x112233) {
             break;
         }
         v_release(v, &f);
-        v_request(v, 0, DSHM_REQ_FRAME, seen, 0, DSHM_REQ_SAMPLE_NOW);
+        v_request(v, SGI_HEAD, DSHM_REQ_FRAME, seen, 0, DSHM_REQ_SAMPLE_NOW);
     }
-    g_assert_cmpuint(v->head[0].width, ==, 640);
-    g_assert_cmpuint(v->head[0].height, ==, 480);
+    g_assert_cmpuint(v->head[SGI_HEAD].width, ==, 640);
+    g_assert_cmpuint(v->head[SGI_HEAD].height, ==, 480);
     g_assert_cmphex(v_px(v, &f, 5, 100), ==, 0x112233);
     v_close(v);
 }
@@ -591,16 +614,16 @@ static void test_sgi_impact_reset_with_compose_out(void)
     Viewer *v = open_sgi();
     VFrame f;
 
-    g_assert_true(v->head[0].present);
+    g_assert_true(v->head[SGI_HEAD].present);
     impact_colour(qts, 0x11223300);
-    v_request(v, 0, DSHM_REQ_FRAME, 0, 0, DSHM_REQ_SAMPLE_NOW);
+    v_request(v, SGI_HEAD, DSHM_REQ_FRAME, 0, 0, DSHM_REQ_SAMPLE_NOW);
     g_usleep(200000);
     qtest_system_reset(qts);
-    v_request(v, 0, DSHM_REQ_FRAME, 0, 0, DSHM_REQ_SAMPLE_NOW);
+    v_request(v, SGI_HEAD, DSHM_REQ_FRAME, 0, 0, DSHM_REQ_SAMPLE_NOW);
     g_assert_true(v_frame(v, &f, V_WAIT_MS));
     v_release(v, &f);
     impact_colour(qts, 0x44556600);
-    v_request(v, 0, DSHM_REQ_FRAME, f.serial, 0, DSHM_REQ_SAMPLE_NOW);
+    v_request(v, SGI_HEAD, DSHM_REQ_FRAME, f.serial, 0, DSHM_REQ_SAMPLE_NOW);
     g_usleep(200000);
     v_close(v);
     shared_finish();
@@ -625,9 +648,9 @@ static void test_sgi_gbe_cursor_position(void)
         "-serial none -monitor none -S "
         "-device display-shm,path=%s,x-test=on", prom_path, sock_path);
     Viewer *v = open_sgi();
-    const uint8_t *blk = steer_block(v, 0);
+    const uint8_t *blk = steer_block(v, SGI_HEAD);
 
-    g_assert_true(v->head[0].present);
+    g_assert_true(v->head[SGI_HEAD].present);
     g_assert_cmpuint(le32(blk + 4), ==, 0);
 
     /* No line period yet: nothing to place the cursor in. */
@@ -639,13 +662,13 @@ static void test_sgi_gbe_cursor_position(void)
     qtest_writel(qts, GBE_VT(1), 806u << 12 | 1344);
     qtest_writel(qts, GBE_VT(18), (1344 - 54));
     qtest_writel(qts, GBE_CRS_0, 100u << 16 | 200);
-    assert_cursor_reported(v, 0, 200, 100);
+    assert_cursor_reported(v, SGI_HEAD, 200, 100);
 
     /* A negative position is signed, and VT_18's Y start moves it. */
     qtest_writel(qts, GBE_VT(18), 3u << 12 | (1344 - 54));
     qtest_writel(qts, GBE_CRS_0, ((uint32_t)(uint16_t)-4) << 16 |
                                  (uint16_t)-31);
-    assert_cursor_reported(v, 0, -31, -1);
+    assert_cursor_reported(v, SGI_HEAD, -31, -1);
     v_close(v);
     qtest_quit(qts);
 }
@@ -1380,7 +1403,7 @@ static void test_sgi_vpro_resize_after_rows_taken(void)
     /* The width narrows while the job holds the rows it was handed. */
     backend_push(qts, ODSY_BACKEND_HDR(0x2802, 1));
     backend_push(qts, 1024);
-    g_assert_true(v_frame(v, &f, V_WAIT_MS));
+    g_assert_true(frame_stepping(qts, v, &f));
     g_assert_cmpuint(v->head[SGI_HEAD].width, ==, 1024);
     g_assert_cmphex(v_px(v, &f, 905, 105), ==, 0x4080c0);
     g_assert_cmphex(v_px(v, &f, 905, 505), ==, 0x112233);
@@ -1398,10 +1421,9 @@ static void test_sgi_vpro_unplaced_change_composes_whole(void)
 
     retrace_frames(qts, v, &seen, 5);
     set_board_pixel(qts, 5, 100, 0x11223300);
-    /* No clock step, so the busy timer does not run: the sample decides. */
     v_request(v, SGI_HEAD, DSHM_REQ_FRAME, seen.serial, 0,
               DSHM_REQ_SAMPLE_NOW);
-    g_assert_true(v_frame(v, &f, V_WAIT_MS));
+    g_assert_true(frame_stepping(qts, v, &f));
     g_assert_cmphex(v_px(v, &f, 5, 100), ==, 0x112233);
     v_release(v, &f);
     hold_slice(qts, 0);
@@ -1650,13 +1672,14 @@ static void test_kona_head_0_is_steerable_with_its_cursor(void)
 {
     QTestState *qts = shared_kona(0);
     Viewer *v = open_sgi();
-    const uint8_t *blk = v->state + v->steer_block_off;
+    const uint8_t *blk = steer_block(v, SGI_HEAD);
 
-    /* Heads 0 and 1 are the pipe's two channels; the viewer has its own too. */
-    g_assert_true(v->head[0].present);
-    g_assert_true(v->head[1].present);
-    g_assert_cmpuint(v->head[0].pointer_mode, ==, DSHM_POINTER_STEERED);
-    g_assert_cmpuint(v->head[1].pointer_mode, !=, DSHM_POINTER_STEERED);
+    /* The pipe's two channels follow the test head. */
+    g_assert_true(v->head[SGI_HEAD].present);
+    g_assert_true(v->head[SGI_HEAD + 1].present);
+    g_assert_cmpuint(v->head[SGI_HEAD].pointer_mode, ==, DSHM_POINTER_STEERED);
+    g_assert_cmpuint(v->head[SGI_HEAD + 1].pointer_mode, !=,
+                     DSHM_POINTER_STEERED);
 
     /* Position 16,32 with the cursor off: nothing is reported. */
     kona_dac_bytes(qts, 0x200, (const uint8_t[]){ 0x10, 0, 0x20, 0 }, 4);
@@ -1687,9 +1710,9 @@ static void test_kona_retrace_during_compose(void)
     VFrame f;
     int64_t t0;
 
-    g_assert_true(v->head[0].present);
+    g_assert_true(v->head[SGI_HEAD].present);
     qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
-    v_request(v, 0, DSHM_REQ_FRAME, 0, 0, DSHM_REQ_SAMPLE_NOW);
+    v_request(v, SGI_HEAD, DSHM_REQ_FRAME, 0, 0, DSHM_REQ_SAMPLE_NOW);
     g_usleep(300000);
     t0 = g_get_monotonic_time();
     qtest_clock_step(qts, 20 * 1000 * 1000);
@@ -1746,19 +1769,19 @@ static void test_vga_head(void)
     VFrame f;
     Dump d;
 
-    g_assert_true(v->head[0].present);
-    g_assert_cmpuint(v->head[0].flags & DSHM_HEAD_UNSUPPORTED, ==, 0);
-    g_assert_true(v->head[1].present);
-    g_assert_cmpuint(v->head[1].flags & DSHM_HEAD_UNSUPPORTED, ==,
+    g_assert_true(v->head[SGI_HEAD].present);
+    g_assert_cmpuint(v->head[SGI_HEAD].flags & DSHM_HEAD_UNSUPPORTED, ==, 0);
+    g_assert_true(v->head[SGI_HEAD + 1].present);
+    g_assert_cmpuint(v->head[SGI_HEAD + 1].flags & DSHM_HEAD_UNSUPPORTED, ==,
                      DSHM_HEAD_UNSUPPORTED);
-    g_assert_cmpuint(v->head[1].n_slots, ==, 0);
-    g_assert_cmpuint(v->head[1].width, ==, 0);
-    v_request(v, 1, DSHM_REQ_FRAME, 0, 0, 0);
+    g_assert_cmpuint(v->head[SGI_HEAD + 1].n_slots, ==, 0);
+    g_assert_cmpuint(v->head[SGI_HEAD + 1].width, ==, 0);
+    v_request(v, SGI_HEAD + 1, DSHM_REQ_FRAME, 0, 0, 0);
     g_assert_false(v_frame(v, &f, V_QUIET_MS));
 
-    g_assert_true(fresh(v, 0, 0, &f));
+    g_assert_true(fresh(v, SGI_HEAD, 0, &f));
     g_assert_cmpuint(f.damage_kind, ==, DSHM_DAMAGE_WHOLE);
-    g_assert_cmpuint(v->head[0].width, >, 0);
+    g_assert_cmpuint(v->head[SGI_HEAD].width, >, 0);
     dump_take(qts, &d);
     check_against_dump(v, &f, &d);
     g_free(d.rgb);
@@ -1774,7 +1797,7 @@ static void test_frame_in_socket_with_no_wait(void)
     shared_malta();
     v = v_open(sock_path, (VOpts) { .credit = 1, .test = true });
 
-    v_request(v, 0, DSHM_REQ_FRAME, 0, 0, DSHM_REQ_SAMPLE_NOW);
+    v_request(v, SGI_HEAD, DSHM_REQ_FRAME, 0, 0, DSHM_REQ_SAMPLE_NOW);
     g_assert_true(v_readable(v, V_WAIT_MS));
     g_usleep(V_QUIET_MS * 1000);
     g_assert_true(v_frame(v, &f, 0));

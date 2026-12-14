@@ -55,26 +55,21 @@ typedef int VHandle;
 #define V_HANDLE_OK(h) ((h) >= 0)
 #endif
 
-/* The GPU class and extension this host's producer offers. */
+/* The GPU class this host's producer lends, offered through qemu.gpu-buffers. */
 #ifdef _WIN32
 #define V_GPU_CLASS DSHM_STORAGE_WIN32
-#define V_GPU_EXT DSHM_EXT_WIN32
 #define V_GPU 1
 #elif defined(CONFIG_ANDROID_AHB)
 #define V_GPU_CLASS DSHM_STORAGE_AHB
-#define V_GPU_EXT DSHM_EXT_AHB
 #define V_GPU 1
 #elif defined(CONFIG_LINUX)
 #define V_GPU_CLASS DSHM_STORAGE_DMABUF
-#define V_GPU_EXT DSHM_EXT_DMABUF
 #define V_GPU 1
 #elif defined(CONFIG_DARWIN)
 #define V_GPU_CLASS DSHM_STORAGE_IOSURFACE
-#define V_GPU_EXT DSHM_EXT_IOSURFACE
 #define V_GPU 1
 #else
 #define V_GPU_CLASS 0
-#define V_GPU_EXT ""
 #endif
 
 typedef struct VMsg {
@@ -135,11 +130,10 @@ typedef struct Viewer {
     uint8_t *feedback;
     size_t state_size;
     unsigned test_idx, steer_idx, steer_block_off;
-    uint32_t gpu_alloc;         /* the GPU extension accepted: the allocator */
-    unsigned gpu_ver, gpu_len, steer_ver, steer_len;    /* accept versions */
-    uint8_t gpu_acc[48], steer_acc[16];                 /* and payloads */
+    unsigned steer_ver, steer_len;      /* accept version */
+    uint8_t steer_acc[16];              /* and payload */
 #ifdef CONFIG_ANDROID_AHB
-    unsigned gpu_idx;           /* android.ahb: the extension's index */
+    unsigned gpu_idx;           /* qemu.gpu-buffers' index */
     int ahb_fd;                 /* the socket the producer sends buffers on */
     struct {
         uint32_t region;
@@ -598,11 +592,30 @@ static inline void v_mach_register(Viewer *v)
 }
 #endif
 
+/*
+ * qemu.gpu-buffers' offer payload: the one kind this host lends, listing
+ * XRGB8888 (hardware buffers: RGBA bytes) on any adapter. 72 bytes.
+ */
+static inline size_t v_gpu_offer(uint8_t *p)
+{
+    memset(p, 0, 72);
+    stl_le_p(p, 1);                     /* kinds */
+    stl_le_p(p + 8, V_GPU_CLASS);
+    stl_le_p(p + 16, 1);                /* formats */
+#ifdef CONFIG_ANDROID_AHB
+    stq_le_p(p + 56, 1 << 8);           /* SAMPLED */
+    stl_le_p(p + 64, DSHM_FOURCC_AB24);
+#else
+    stl_le_p(p + 64, DSHM_FOURCC_XR24);
+#endif
+    return 72;
+}
+
 /* HELLO, WELCOME, regions, heads, READY. */
 static inline Viewer *v_open(const char *path, VOpts o)
 {
     Viewer *v = g_new0(Viewer, 1);
-    uint8_t hello[120 + 80 + 48] = { };
+    uint8_t hello[120 + 80 + 112 + 48] = { };
     size_t len = 120, off;
     unsigned n_ext = 0;
     VMsg m = { };
@@ -643,12 +656,21 @@ static inline Viewer *v_open(const char *path, VOpts o)
         n_ext++;
     }
     if (o.dmabuf) {
-        snprintf((char *)hello + off, 32, "%s", V_GPU_EXT);
+        snprintf((char *)hello + off, 32, "qemu.gpu-buffers");
         stw_le_p(hello + off + 32, o.dmabuf_min ? o.dmabuf_min : 1);
         stw_le_p(hello + off + 34, o.dmabuf_max ? o.dmabuf_max : 1);
+        stl_le_p(hello + off + 36, v_gpu_offer(hello + off + 40));
+        off += 40 + 72;
+        n_ext++;
+#ifdef CONFIG_DARWIN
+        /* The producer answers the older name with the Mach service. */
+        snprintf((char *)hello + off, 32, DSHM_EXT_IOSURFACE);
+        stw_le_p(hello + off + 32, 1);
+        stw_le_p(hello + off + 34, 1);
         stl_le_p(hello + off + 36, 8);
         off += 48;
         n_ext++;
+#endif
     }
     stl_le_p(hello + 100, n_ext);
     len = off;
@@ -684,15 +706,12 @@ static inline Viewer *v_open(const char *path, VOpts o)
                 v->steer_len = plen;
                 memcpy(v->steer_acc, a + 40, MIN(plen, sizeof(v->steer_acc)));
                 v->steer_block_off = le32(a + 40);
-            } else if (!strcmp((const char *)a, V_GPU_EXT)) {
-                v->gpu_alloc = le32(a + 40);
-                v->gpu_ver = le16(a + 32);
-                v->gpu_len = plen;
-                memcpy(v->gpu_acc, a + 40, MIN(plen, sizeof(v->gpu_acc)));
+            } else if (!strcmp((const char *)a, "qemu.gpu-buffers")) {
 #ifdef CONFIG_ANDROID_AHB
                 v->gpu_idx = a[34];
 #endif
 #ifdef CONFIG_DARWIN
+            } else if (!strcmp((const char *)a, DSHM_EXT_IOSURFACE)) {
                 v->mach_token = le64(a + 48);
                 g_assert_cmpuint(strnlen((const char *)a + 56,
                                          DSHM_MACH_SERVICE_BYTES), <,
