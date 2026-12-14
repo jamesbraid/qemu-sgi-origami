@@ -484,10 +484,11 @@ static char *cobalt_get_window_stats(Object *obj, Error **errp)
                            q[0], q[1], q[2], q[3], s->trapped, s->tile_maps);
 }
 
-static bool cobalt_display_compose(void *opaque, const uint32_t *plane,
-                                   SgiGpuFrame *frame,
-                                   void (*done)(void *done_opaque, bool ok),
-                                   void *done_opaque);
+static DShmCompose cobalt_display_compose(void *opaque, const uint32_t *plane,
+                                          SgiGpuFrame *frame,
+                                          void (*done)(void *done_opaque,
+                                                       bool ok),
+                                          void *done_opaque);
 
 typedef struct CobaltCheck {
     int finished;
@@ -666,18 +667,25 @@ static bool cobalt_display_usable(void *opaque)
     return s->engine && s->lend;
 }
 
-static bool cobalt_display_compose(void *opaque, const uint32_t *plane,
-                                   SgiGpuFrame *frame,
-                                   void (*done)(void *done_opaque, bool ok),
-                                   void *done_opaque)
+static DShmCompose cobalt_display_compose(void *opaque, const uint32_t *plane,
+                                          SgiGpuFrame *frame,
+                                          void (*done)(void *done_opaque,
+                                                       bool ok),
+                                          void *done_opaque)
 {
     SGICobaltEngineState *s = opaque;
     uint64_t generation;
 
-    return s->engine && s->lend &&
-           sgi_cobalt_set_plane(s->engine, plane, SGI_ARSENIC_PLANE_WORDS) ==
-               IRIS_ENGINE_OK &&
-           sgi_gpu_engine_lend_compose(s->lend, frame, &generation, done,
+    if (!s->engine || !s->lend) {
+        /* Nothing schedules a resize for a missing engine, so say it failed. */
+        warn_report_once("sgi-cobalt-engine: no engine to compose into");
+        return DSHM_COMPOSE_FAILED;
+    }
+    if (sgi_cobalt_set_plane(s->engine, plane, SGI_ARSENIC_PLANE_WORDS) !=
+        IRIS_ENGINE_OK) {
+        return DSHM_COMPOSE_FAILED;
+    }
+    return sgi_gpu_engine_lend_compose(s->lend, frame, &generation, done,
                                        done_opaque);
 }
 

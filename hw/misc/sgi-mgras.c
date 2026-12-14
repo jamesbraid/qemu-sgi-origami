@@ -1246,26 +1246,26 @@ static bool mgras_lend_usable(void *opaque)
     return s->engine && sgi_gpu_ready(s->gpu) && !sgi_gpu_lost(s->gpu);
 }
 
-static bool mgras_lend_compose(void *opaque, SgiGpuFrame *frame,
-                               void (*done)(void *done_opaque, bool ok),
-                               void *done_opaque)
+static DShmCompose mgras_lend_compose(void *opaque, SgiGpuFrame *frame,
+                                      void (*done)(void *done_opaque, bool ok),
+                                      void *done_opaque)
 {
     SGIMgrasState *s = opaque;
     uint64_t generation;
     uint32_t w, h;
-    bool queued;
+    DShmCompose r;
 
     /* The batches the board has submitted, none of its queue waited for. */
     WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
-        queued = sgi_gpu_engine_lend_compose(s->engine_lend, frame,
-                                             &generation, done, done_opaque);
+        r = sgi_gpu_engine_lend_compose(s->engine_lend, frame, &generation,
+                                        done, done_opaque);
     }
-    if (!queued && mgras_lend_size(s, &w, &h) &&
+    if (r == DSHM_COMPOSE_RESIZING && mgras_lend_size(s, &w, &h) &&
         (w != s->width || h != s->height)) {
         s->lend_resize = true;
         qemu_bh_schedule(s->bh);
     }
-    return queued;
+    return r;
 }
 
 static void mgras_lend_quiesce(void *opaque)

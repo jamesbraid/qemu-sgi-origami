@@ -19,12 +19,14 @@ typedef struct SgiGpuLendBoard {
     /*
      * Queue a compose of the board's picture into frame and call
      * done(done_opaque, ok) once the GPU has finished, from any thread. The
-     * board must keep what the compose reads until then. False: nothing was
-     * queued. Main loop.
+     * board must keep what the compose reads until then. RESIZING and FAILED
+     * queue nothing and never call done: the first is a mode change in
+     * progress, the second a board or GPU failure the board has reported.
+     * Main loop.
      */
-    bool (*compose)(void *opaque, SgiGpuFrame *frame,
-                    void (*done)(void *done_opaque, bool ok),
-                    void *done_opaque);
+    DShmCompose (*compose)(void *opaque, SgiGpuFrame *frame,
+                           void (*done)(void *done_opaque, bool ok),
+                           void *done_opaque);
     /* No compose is running or will call done after this returns. */
     void (*quiesce)(void *opaque);
     /* Optional: as SGIScanoutGpuOps.pre_sample. */

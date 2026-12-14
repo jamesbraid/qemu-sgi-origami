@@ -131,6 +131,21 @@ impl<E: BoardEngine> LendEngine for E {
     }
 }
 
+/// What a compose did; `sgi_gpu_engine_lend_compose` returns it as `DShmCompose`.
+#[derive(Debug, PartialEq)]
+enum Compose {
+    /// Queued, with the engine's `frame_generation`.
+    Queued(u64),
+    /// No picture of this size now: a mode change, no error.
+    Resizing,
+    /// The engine or the GPU failed.
+    Failed,
+}
+
+const COMPOSE_QUEUED: u32 = 0;
+const COMPOSE_RESIZING: u32 = 1;
+const COMPOSE_FAILED: u32 = 2;
+
 pub struct SgiGpuEngineLend {
     gpu: &'static SgiGpu,
     engine: Raw<IrisEngine>,
@@ -168,31 +183,44 @@ impl SgiGpuEngineLend {
         with_engine(self, |e| e.generation()).unwrap_or(0)
     }
 
-    /// Compose the engine's picture straight into `frame`. None if there is none, or if the
-    /// engine's size is not the frame's (`size` has it, for the shell to take).
-    fn compose(&mut self, frame: &SgiGpuFrame, done: DoneFn, opaque: Raw<c_void>) -> Option<u64> {
+    /// Compose the engine's picture straight into `frame`. `Resizing` if there is none, or if the
+    /// engine's size is not the frame's (`size` has it, for the shell to take); `Failed` if the engine
+    /// or the GPU could not do it.
+    fn compose(&mut self, frame: &SgiGpuFrame, done: DoneFn, opaque: Raw<c_void>) -> Compose {
         let generation = self.generation();
-        let composed = with_engine(self, |e| e.compose_into(frame.buffer(), frame.stride_words()))?;
+        // The engine faults on an image narrower than its picture, which is a mode change, not a failure.
+        if self.size().is_some_and(|size| size != (frame.width(), frame.height())) {
+            return Compose::Resizing;
+        }
+        let Some(composed) = with_engine(self, |e| e.compose_into(frame.buffer(), frame.stride_words())) else {
+            return Compose::Resizing;
+        };
         let size = match composed {
             Ok(Some(size)) => size,
-            Ok(None) => return None,
+            Ok(None) => return Compose::Resizing,
             Err(e) => {
                 if !std::mem::replace(&mut self.failing, true) {
                     eprintln!("sgi-gpu: engine lend: {e:?}");
                 }
-                return None;
+                return Compose::Failed;
             }
         };
         self.failing = false;
         if size != (frame.width(), frame.height()) {
-            return None;
+            return Compose::Resizing;
         }
         // An empty submission queued behind the engine's compose: its fence says the picture is done.
-        let fence = self.gpu.encoder("engine lend fence").and_then(|e| self.gpu.submit(e))?;
+        let Some(fence) = self.gpu.encoder("engine lend fence").and_then(|e| self.gpu.submit(e)) else {
+            return Compose::Failed;
+        };
         let dev = self.gpu;
         self.frames.fetch_add(1, Ordering::Relaxed);
         let queued = self.worker.run(compose_job("engine lend", done, opaque, move || if dev.fence_wait(fence) { Ok(()) } else { Err("the GPU did not finish the frame".into()) }));
-        queued.then_some(generation)
+        if queued {
+            Compose::Queued(generation)
+        } else {
+            Compose::Failed
+        }
     }
 
     /// Compose into a private buffer, then read it into `out` on the worker, behind any lend job.
@@ -333,19 +361,21 @@ pub unsafe extern "C" fn sgi_gpu_engine_lend_size(l: *const SgiGpuEngineLend, w:
 }
 
 /// Draw the engine's picture into `frame` and call `done` on a worker thread when the GPU is
-/// finished; `*generation` is its `frame_generation`. False: nothing queued (no picture or another size).
+/// finished; `*generation` is its `frame_generation`. Returns `DShmCompose`: queued; resizing (no
+/// picture, or another size: nothing queued, no error); failed (nothing queued).
 ///
 /// # Safety
 /// All pointers are live; `frame` stays until `done` ran.
 #[no_mangle]
-pub unsafe extern "C" fn sgi_gpu_engine_lend_compose(l: *mut SgiGpuEngineLend, frame: *mut SgiGpuFrame, generation: *mut u64, done: DoneFn, opaque: *mut c_void) -> bool {
-    let (Some(l), Some(frame), false) = (unsafe { l.as_mut() }, unsafe { frame.as_ref() }, generation.is_null()) else { return false };
+pub unsafe extern "C" fn sgi_gpu_engine_lend_compose(l: *mut SgiGpuEngineLend, frame: *mut SgiGpuFrame, generation: *mut u64, done: DoneFn, opaque: *mut c_void) -> u32 {
+    let (Some(l), Some(frame), false) = (unsafe { l.as_mut() }, unsafe { frame.as_ref() }, generation.is_null()) else { return COMPOSE_FAILED };
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| l.compose(frame, done, Raw(opaque)))) {
-        Ok(Some(g)) => {
+        Ok(Compose::Queued(g)) => {
             unsafe { *generation = g };
-            true
+            COMPOSE_QUEUED
         }
-        _ => false,
+        Ok(Compose::Resizing) => COMPOSE_RESIZING,
+        Ok(Compose::Failed) | Err(_) => COMPOSE_FAILED,
     }
 }
 
@@ -414,16 +444,16 @@ mod tests {
         let done = std::sync::atomic::AtomicU8::new(0);
         let opaque = || Raw((&raw const done).cast_mut().cast::<c_void>());
         let small = SgiGpuFrame::new(gpu, 640, 480).unwrap();
-        assert!(lend.compose(&small, finished, opaque()).is_none(), "too small for {w} by {h}");
+        assert_eq!(lend.compose(&small, finished, opaque()), Compose::Resizing, "too small for {w} by {h}");
         assert_eq!(lend.size(), Some((w, h)), "the size to make the image at");
         assert!(unsafe { sgi_engine::ffi::iris_engine_fault(handle) }.is_null(), "no fault: {}", fault_text(handle));
         assert!(gpu.check().is_ok(), "a refused image is not a device failure: {:?}", gpu.check());
         let big = SgiGpuFrame::new(gpu, 1920, 1200).unwrap();
-        assert!(lend.compose(&big, finished, opaque()).is_none(), "larger than the picture is not published");
+        assert_eq!(lend.compose(&big, finished, opaque()), Compose::Resizing, "larger than the picture is not published");
         assert!(unsafe { sgi_engine::ffi::iris_engine_fault(handle) }.is_null(), "no fault: {}", fault_text(handle));
         assert!(gpu.check().is_ok(), "a refused image is not a device failure: {:?}", gpu.check());
         let fits = SgiGpuFrame::new(gpu, w, h).unwrap();
-        assert!(lend.compose(&fits, finished, opaque()).is_some(), "an image of the engine's size takes it");
+        assert!(matches!(lend.compose(&fits, finished, opaque()), Compose::Queued(_)), "an image of the engine's size takes it");
         lend.worker.quiesce();
         assert_eq!(done.load(Ordering::SeqCst), 2, "done(ok) ran");
         assert!(unsafe { sgi_engine::ffi::iris_engine_fault(handle) }.is_null(), "fault: {}", fault_text(handle));

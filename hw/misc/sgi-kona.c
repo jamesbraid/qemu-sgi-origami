@@ -1110,27 +1110,30 @@ static bool kona_lend_usable(void *opaque)
     return s->engine && sgi_gpu_ready(s->gpu) && !sgi_gpu_lost(s->gpu);
 }
 
-static bool kona_lend_compose(void *opaque, SgiGpuFrame *frame,
-                              void (*done)(void *done_opaque, bool ok),
-                              void *done_opaque)
+static DShmCompose kona_lend_compose(void *opaque, SgiGpuFrame *frame,
+                                     void (*done)(void *done_opaque, bool ok),
+                                     void *done_opaque)
 {
     SGIKonaState *s = opaque;
+    DShmCompose r;
     uint32_t w, h;
 
     trace_sgi_kona_scanout("lend", s->heads[0].frame_width,
                            s->heads[0].frame_height);
-    if (!sgi_gpu_engine_lend_compose(s->engine_lend, frame, &s->lend_gen, done,
-                                     done_opaque)) {
-        if (sgi_gpu_engine_lend_size(s->engine_lend, &w, &h) &&
+    r = sgi_gpu_engine_lend_compose(s->engine_lend, frame, &s->lend_gen, done,
+                                    done_opaque);
+    if (r != DSHM_COMPOSE_QUEUED) {
+        if (r == DSHM_COMPOSE_RESIZING &&
+            sgi_gpu_engine_lend_size(s->engine_lend, &w, &h) &&
             (w != s->heads[0].frame_width || h != s->heads[0].frame_height)) {
             s->lend_resize = true;
             qemu_bh_schedule(s->bh);
         }
-        return false;
+        return r;
     }
     s->lend_busy = kona_busy(s);
     s->lend_dirty = s->lend_busy;
-    return true;
+    return r;
 }
 
 static void kona_lend_quiesce(void *opaque)

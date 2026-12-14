@@ -45,6 +45,7 @@ struct DisplayShm {
     bool x_test;
     char *gpu_buffers_fault;
     uint32_t gpu_buffers_fault_after;
+    uint32_t x_test_compose;    /* test heads: 0 draws, 1 refuses, 2 fails */
 
     OdpProducer *odp;
     QemuMutex odp_lock;         /* odp is valid while this is held */
@@ -165,6 +166,11 @@ static const OdpHostOps host_ops = {
     .stimulus = host_stimulus,
     .delay_next_mark = host_delay_next_mark,
 };
+
+uint32_t dshm_test_compose_mode(DisplayShm *d)
+{
+    return qatomic_read(&d->x_test_compose);
+}
 
 static void wake_ready(void *opaque)
 {
@@ -653,17 +659,18 @@ static void head_image_free(void *opaque, uint32_t id)
 typedef struct HeadCompose {
     DisplayShm *d;
     uint64_t token;
+    char label[32];
 } HeadCompose;
 
 /* Any thread: the board finished, whole or not. */
-static void head_compose_done(void *opaque, uint32_t result)
+static void head_compose_done(HeadCompose *c, uint32_t result, const char *why)
 {
-    HeadCompose *c = opaque;
-
+    if (result == ODP_COMPOSE_FAILED) {
+        warn_report("display-shm: %s: %s", c->label, why);
+    }
     qemu_mutex_lock(&c->d->odp_lock);
     if (c->d->odp) {
-        odp_compose_done(c->d->odp, c->token, result,
-                         result == ODP_COMPOSE_FAILED ? "compose failed" : NULL);
+        odp_compose_done(c->d->odp, c->token, result, why);
     }
     qemu_mutex_unlock(&c->d->odp_lock);
     g_free(c);
@@ -671,7 +678,8 @@ static void head_compose_done(void *opaque, uint32_t result)
 
 static void head_compose_board_done(void *opaque, bool ok)
 {
-    head_compose_done(opaque, ok ? ODP_COMPOSE_OK : ODP_COMPOSE_FAILED);
+    head_compose_done(opaque, ok ? ODP_COMPOSE_OK : ODP_COMPOSE_FAILED,
+                      ok ? NULL : "the board's compose failed");
 }
 
 static bool head_compose(void *opaque, uint32_t id, uint64_t token)
@@ -684,9 +692,16 @@ static bool head_compose(void *opaque, uint32_t id, uint64_t token)
     }
     c = g_new(HeadCompose, 1);
     *c = (HeadCompose) { .d = h->d, .token = token };
-    if (!h->gpu->compose(h->opaque, id, head_compose_board_done, c)) {
-        /* The board is leaving the mode the image is for: no error. */
-        head_compose_done(c, ODP_COMPOSE_REFUSED);
+    snprintf(c->label, sizeof(c->label), "%s", h->label);
+    switch (h->gpu->compose(h->opaque, id, head_compose_board_done, c)) {
+    case DSHM_COMPOSE_QUEUED:
+        break;
+    case DSHM_COMPOSE_RESIZING:
+        head_compose_done(c, ODP_COMPOSE_REFUSED, NULL);
+        break;
+    default:
+        head_compose_done(c, ODP_COMPOSE_FAILED, "the board cannot compose");
+        break;
     }
     return true;
 }
@@ -1162,6 +1177,8 @@ static void display_shm_init(Object *obj)
     }
     object_property_add_uint32_ptr(obj, "input-seq", &d->echo_seq,
                                    OBJ_PROP_FLAG_READ);
+    object_property_add_uint32_ptr(obj, "x-test-compose", &d->x_test_compose,
+                                   OBJ_PROP_FLAG_READWRITE);
 }
 
 static void display_shm_class_init(ObjectClass *oc, const void *data)
