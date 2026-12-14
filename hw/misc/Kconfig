@@ -412,8 +412,8 @@ config SGI_MGRAS
 
 config SGI_GALILEO
     bool
+    depends on SGI_MGRAS
     select SGI_BRIDGE
-    select SGI_MGRAS
     select SGI_XIO_BOARD
 
 config SGI_DIVO

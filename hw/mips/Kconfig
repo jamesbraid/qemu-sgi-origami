@@ -116,7 +116,7 @@ config SGI_OCTANE
     imply SGI_MGRAS
     imply SGI_ODYSSEY
     select SGI_XT_DIGVID
-    select SGI_GALILEO
+    imply SGI_GALILEO
     select SGI_BRIDGE
     select SGI_IOC3
     select SGI_XBOW
