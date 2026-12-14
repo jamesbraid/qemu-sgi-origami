@@ -1336,6 +1336,24 @@ foreach dir : target_dirs
 
     test_args = ['--tap', '-k']
 
+    if target_base == 'mips64' and test == 'display-shm-test' and \
+       is_variable('display_conformance')
+      # The suite against the device itself, on a bare machine and on Malta
+      # with a VGA; its GPU rows run on the test heads' stand-in images.
+      foreach name, machine : {
+        'none': ['-machine', 'none'],
+        'malta-vga': ['-M', 'malta', '-vga', 'none', '-device', 'VGA,romfile='],
+      }
+        test('qtest-mips64/display-shm-conformance-' + name,
+             find_program('display-shm-conformance.sh'),
+             args: [qtest_emulator.full_path(),
+                    display_conformance.full_path()] + machine,
+             depends: [qtest_emulator, emulator_modules, display_conformance],
+             suite: ['qtest', 'qtest-mips64', 'sgi', 'sgi-qtest'],
+             timeout: 300)
+      endforeach
+    endif
+
     if test == 'migration-test' and has_kvm
       test_args += ['--full']
     endif

@@ -3969,6 +3969,19 @@ if have_sgi_gpu
                                        'rust/sgi-cobalt/include',
                                        'rust/psitech-rad4/include')])
 
+  # The protocol's conformance suite, from the application's workspace in the
+  # origami-display subproject; tests/qtest runs it against display-shm.
+  if not meson.is_cross_build()
+    display_conformance = custom_target('display-conformance',
+      output: 'display-conformance',
+      command: [find_program('scripts/rust/build_binary.sh'),
+                origami_display_dir / 'Cargo.toml', 'display-conformance',
+                meson.current_build_dir() / 'cargo-display-conformance',
+                '@OUTPUT@'],
+      build_always_stale: true,
+      build_by_default: false)
+  endif
+
   # The SGI crates are standalone cargo workspaces, so rust.test() does not
   # reach them: run each one's own tests in the same suite as the others. A
   # build with no GPU driver skips the cases that need one.

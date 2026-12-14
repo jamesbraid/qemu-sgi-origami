@@ -821,6 +821,19 @@ class SmokeQtestSetup(unittest.TestCase):
             self.assertEqual(runs[name]['workers'],
                              sgi_check.FUNCTIONAL_PROCESSES)
 
+    def test_every_pull_request_runs_the_display_conformance_suite(self):
+        calls, _ = self.run_smoke([])
+        args = {logbase: args for logbase, args, _ in calls
+                if logbase == 'smoke-device-qtest'}['smoke-device-qtest']
+        meson = (SOURCE / 'tests/qtest/meson.build').read_text()
+        prefix = 'qtest-mips64/display-shm-conformance-'
+        for name in sgi_check.DISPLAY_CONFORMANCE_QTESTS:
+            self.assertIn(name, args)
+            # Meson must register the name, or the run would list nothing.
+            self.assertTrue(name.startswith(prefix))
+            self.assertIn(f"'{name[len(prefix):]}': [", meson)
+        self.assertIn(f"test('{prefix}' + name", meson)
+
     def test_named_qtests_replace_the_selection(self):
         _, selected = self.run_smoke(['unused'], named='qtest-mips64/a-test')
         self.select.assert_not_called()
