@@ -2080,5 +2080,40 @@ class DocsAndScriptsMode(unittest.TestCase):
                               sgi_check.SOURCE / script])
 
 
+class DisplayConformanceScript(unittest.TestCase):
+    """tests/qtest/display-shm-conformance.sh against stand-in QEMU and suite."""
+
+    # The stand-in QEMU binds the device's socket path, then idles.
+    QEMU = (
+        '#!/bin/sh\n'
+        'for a in "$@"; do case $a in display-shm,path=*)\n'
+        '    p=${a#display-shm,path=}; p=${p%%,*};; esac; done\n'
+        'exec python3 -c "import socket,sys,time;'
+        's=socket.socket(socket.AF_UNIX);s.bind(sys.argv[1]);time.sleep(30)"'
+        ' "$p"\n')
+
+    def run_script(self, suite_body):
+        with tempfile.TemporaryDirectory() as d:
+            qemu, suite = Path(d, 'qemu'), Path(d, 'suite')
+            qemu.write_text(self.QEMU)
+            suite.write_text('#!/bin/sh\n' + suite_body)
+            qemu.chmod(0o755)
+            suite.chmod(0o755)
+            return subprocess.run(
+                ['sh', str(SOURCE / 'tests/qtest/display-shm-conformance.sh'),
+                 str(qemu), str(suite)], capture_output=True, text=True,
+                timeout=60)
+
+    def test_a_failing_suite_fails_the_script(self):
+        r = self.run_script('echo "FAIL row 1"\nexit 1\n')
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn('FAIL row 1', r.stdout)
+
+    def test_a_passing_suite_passes_the_script(self):
+        r = self.run_script('echo "SKIP row 2"\necho "PASS row 1"\nexit 0\n')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('skipped: 1', r.stdout)
+
+
 if __name__ == '__main__':
     unittest.main()
