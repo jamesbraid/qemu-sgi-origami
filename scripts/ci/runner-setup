@@ -278,10 +278,15 @@ case "${1-}" in
         -e CCACHE_MAXSIZE=12G -e CC='ccache cc' -e CXX='ccache c++' \
         "$IMAGE_ID" \
         sh -euxc 'mkdir -p /cargo-cache/home /cargo-cache/sgi-gpu \
-                      /cargo-cache/sgi-test /cargo-cache/sgi-loom /src/build-ci
+                      /cargo-cache/sgi-test /cargo-cache/sgi-loom \
+                      /cargo-cache/ati-r300 /cargo-cache/psitech-rad4 \
+                      /cargo-cache/sgi-cobalt /src/build-ci
                   ln -sfn /cargo-cache/sgi-gpu /src/build-ci/cargo-sgi-gpu
                   ln -sfn /cargo-cache/sgi-test /src/build-ci/cargo-sgi-test
                   ln -sfn /cargo-cache/sgi-loom /src/build-ci/cargo-sgi-loom
+                  ln -sfn /cargo-cache/ati-r300 /src/build-ci/cargo-sgi-ati-r300
+                  ln -sfn /cargo-cache/psitech-rad4 /src/build-ci/cargo-sgi-psitech-rad4
+                  ln -sfn /cargo-cache/sgi-cobalt /src/build-ci/cargo-sgi-sgi-cobalt
                   ccache --zero-stats
                   python3 scripts/ci/sgi-check build ${BUILD_ARGS-}
                   ccache --show-stats' || built=$?
