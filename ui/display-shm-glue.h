@@ -18,6 +18,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(DisplayShm, DISPLAY_SHM)
 struct DShmHead {
     DisplayShm *d;              /* NULL until the producer exists */
     OdpHead *oh;                /* NULL until the head is published */
+    unsigned marking;           /* marks from other threads in flight */
     unsigned idx;               /* the producer's head number */
     QemuConsole *con;
     QemuConsole *seen_con;      /* the console of an unsupported head */
