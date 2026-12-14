@@ -329,13 +329,30 @@ static void bcm_open(Bcm *b, QTestState *qts)
 }
 
 static QTestState *shared_bcm_qts;
+static QTestState *shared_mac_qts;
+static QTestState *pool_sock_qts;
+static int pool_sock_sv[2] = { -1, -1 };
+static QTestState *pool_log_qts;
+static int pool_log_sv[2] = { -1, -1 };
+static char *pool_log_path;
+#ifdef CONFIG_LINUX
+static QTestState *pool_tap_qts;
+static int pool_tap_fd = -1;
+static int pool_mirror[2] = { -1, -1 };
+static int pool_inject[2] = { -1, -1 };
+#endif
 
 static void bcm_close(Bcm *b)
 {
     qpci_iounmap(b->dev, b->bar);
     g_free(b->dev);
     qpci_free_sgi_bridge(b->bus);
-    if (b->qts != shared_bcm_qts) {
+    if (b->qts != shared_bcm_qts && b->qts != shared_mac_qts &&
+        b->qts != pool_sock_qts && b->qts != pool_log_qts
+#ifdef CONFIG_LINUX
+        && b->qts != pool_tap_qts
+#endif
+        ) {
         qtest_quit(b->qts);
     }
 }
@@ -359,6 +376,19 @@ static QTestState *bcm_init(void)
         qtest_system_reset(shared_bcm_qts);
     }
     return shared_bcm_qts;
+}
+
+static QTestState *bcm_init_mac(void)
+{
+    if (!shared_mac_qts) {
+        shared_mac_qts = qtest_initf(BCM_MACHINE
+                                     " -netdev user,id=n0"
+                                     " -device bcm570x,addr=%02x.0,netdev=n0,"
+                                     "mac=52:54:00:ab:cd:ef", BCM_SLOT);
+    } else {
+        qtest_system_reset(shared_mac_qts);
+    }
+    return shared_mac_qts;
 }
 
 /* BAR0 register-file MMIO. */
@@ -552,12 +582,80 @@ static void bcm_arm_status(Bcm *b)
 }
 
 /* A connected socket backend, so the test reads the frame the engine sent. */
-static void net_socket_set_recv_timeout(int fd, int seconds)
+static void net_socket_set_recv_timeout_us(int fd, int64_t us)
 {
-    struct timeval tv = { .tv_sec = seconds, .tv_usec = 0 };
+    struct timeval tv = {
+        .tv_sec = us / 1000000,
+        .tv_usec = us % 1000000,
+    };
 
     g_assert_cmpint(setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)),
                     ==, 0);
+}
+
+static void net_socket_set_recv_timeout(int fd, int seconds)
+{
+    net_socket_set_recv_timeout_us(fd, (int64_t)seconds * 1000000);
+}
+
+static void net_socket_drain(int fd)
+{
+    uint8_t buf[256];
+
+    while (recv(fd, buf, sizeof(buf), MSG_DONTWAIT) > 0) {
+    }
+}
+
+static void bcm_socket_reset_pool(QTestState *qts, int host_fd)
+{
+    net_socket_drain(host_fd);
+    qtest_system_reset(qts);
+    sgi_wait_socket_read(host_fd);
+    net_socket_drain(host_fd);
+}
+
+static int bcm_socket_init(Bcm *b)
+{
+    if (!pool_sock_qts) {
+        g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, pool_sock_sv),
+                        ==, 0);
+        pool_sock_qts = qtest_initf(BCM_MACHINE
+                                    " -netdev socket,fd=%d,id=n0"
+                                    " -device bcm570x,addr=%02x.0,netdev=n0",
+                                    pool_sock_sv[1], BCM_SLOT);
+    } else {
+        bcm_socket_reset_pool(pool_sock_qts, pool_sock_sv[0]);
+    }
+    net_socket_set_recv_timeout(pool_sock_sv[0], 10);
+    bcm_open(b, pool_sock_qts);
+    return pool_sock_sv[0];
+}
+
+static int bcm_log_socket_init(Bcm *b, const char **logfile, gsize *log_off)
+{
+    struct stat st;
+
+    if (!pool_log_qts) {
+        int logfd;
+
+        g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, pool_log_sv),
+                        ==, 0);
+        logfd = g_file_open_tmp("bcm570x-log-XXXXXX", &pool_log_path, NULL);
+        g_assert_cmpint(logfd, >=, 0);
+        close(logfd);
+        pool_log_qts = qtest_initf(BCM_MACHINE
+                                   " -netdev socket,fd=%d,id=n0"
+                                   " -device bcm570x,addr=%02x.0,netdev=n0"
+                                   " -d guest_errors -D %s",
+                                   pool_log_sv[1], BCM_SLOT, pool_log_path);
+    } else {
+        bcm_socket_reset_pool(pool_log_qts, pool_log_sv[0]);
+    }
+    net_socket_set_recv_timeout(pool_log_sv[0], 10);
+    *logfile = pool_log_path;
+    *log_off = stat(pool_log_path, &st) == 0 ? (gsize)st.st_size : 0;
+    bcm_open(b, pool_log_qts);
+    return pool_log_sv[0];
 }
 
 static size_t net_socket_recv_frame(int fd, uint8_t *buf, size_t buf_size)
@@ -572,15 +670,19 @@ static size_t net_socket_recv_frame(int fd, uint8_t *buf, size_t buf_size)
     return len;
 }
 
-/* A sent frame is already buffered by now; the timeout bounds silence. */
+/*
+ * qemu_send_packet() runs synchronously inside the transmit handler, so a
+ * short timeout bounds silence without stalling 1 s per check.
+ */
 static void net_socket_expect_no_frame(int fd)
 {
     uint32_t hdr;
 
-    net_socket_set_recv_timeout(fd, 1);
+    net_socket_set_recv_timeout_us(fd, 10000);
     errno = 0;
     g_assert_cmpint(recv(fd, &hdr, sizeof(hdr), 0), ==, -1);
     g_assert_true(errno == EAGAIN || errno == EWOULDBLOCK);
+    net_socket_set_recv_timeout(fd, 10);
 }
 
 static void net_socket_send_frame(int fd, const uint8_t *buf, size_t len)
@@ -622,37 +724,47 @@ static size_t mirror_recv_packet(int fd, uint8_t *buf, size_t buf_size,
 static bool bcm_vnet_tap_open(Bcm *b, int *tap_fd, int *mirror_fd,
                               int *inject_fd)
 {
-    struct ifreq ifr = { };
-    int mirror[2], inject[2];
+    if (!pool_tap_qts) {
+        struct ifreq ifr = { };
 
-    *tap_fd = open("/dev/net/tun", O_RDWR);
-    if (*tap_fd < 0) {
-        qtest_prereq_missing("TAP", "/dev/net/tun is unavailable");
-        return false;
-    }
+        pool_tap_fd = open("/dev/net/tun", O_RDWR);
+        if (pool_tap_fd < 0) {
+            qtest_prereq_missing("TAP", "/dev/net/tun is unavailable");
+            return false;
+        }
 
-    ifr.ifr_flags = IFF_TAP | IFF_NO_PI | IFF_VNET_HDR;
-    if (ioctl(*tap_fd, TUNSETIFF, &ifr) < 0) {
-        close(*tap_fd);
-        *tap_fd = -1;
-        g_test_skip("creating a TAP requires CAP_NET_ADMIN");
-        return false;
+        ifr.ifr_flags = IFF_TAP | IFF_NO_PI | IFF_VNET_HDR;
+        if (ioctl(pool_tap_fd, TUNSETIFF, &ifr) < 0) {
+            close(pool_tap_fd);
+            pool_tap_fd = -1;
+            g_test_skip("creating a TAP requires CAP_NET_ADMIN");
+            return false;
+        }
+        g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, pool_mirror),
+                        ==, 0);
+        g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, pool_inject),
+                        ==, 0);
+        pool_tap_qts = qtest_initf(
+            BCM_MACHINE " -netdev tap,fd=%d,id=n0"
+            " -device bcm570x,addr=%02x.0,netdev=n0"
+            " -chardev socket,id=mirror0,fd=%d"
+            " -object filter-mirror,id=f0,netdev=n0,queue=rx,outdev=mirror0,"
+            "vnet_hdr_support=on"
+            " -chardev socket,id=inject0,fd=%d"
+            " -object filter-redirector,id=f1,netdev=n0,queue=tx,indev=inject0,"
+            "vnet_hdr_support=on",
+            pool_tap_fd, BCM_SLOT, pool_mirror[1], pool_inject[1]);
+    } else {
+        net_socket_drain(pool_mirror[0]);
+        sgi_wait_socket_read(pool_inject[0]);
+        qtest_system_reset(pool_tap_qts);
+        net_socket_drain(pool_mirror[0]);
     }
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, mirror), ==, 0);
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, inject), ==, 0);
-    net_socket_set_recv_timeout(mirror[0], 10);
-    *mirror_fd = mirror[0];
-    bcm_open(b, qtest_initf(
-        BCM_MACHINE " -netdev tap,fd=%d,id=n0"
-        " -device bcm570x,addr=%02x.0,netdev=n0"
-        " -chardev socket,id=mirror0,fd=%d"
-        " -object filter-mirror,id=f0,netdev=n0,queue=rx,outdev=mirror0,"
-        "vnet_hdr_support=on"
-        " -chardev socket,id=inject0,fd=%d"
-        " -object filter-redirector,id=f1,netdev=n0,queue=tx,indev=inject0,"
-        "vnet_hdr_support=on",
-        *tap_fd, BCM_SLOT, mirror[1], inject[1]));
-    *inject_fd = inject[0];
+    net_socket_set_recv_timeout(pool_mirror[0], 10);
+    *tap_fd = pool_tap_fd;
+    *mirror_fd = pool_mirror[0];
+    *inject_fd = pool_inject[0];
+    bcm_open(b, pool_tap_qts);
     return true;
 }
 
@@ -673,22 +785,29 @@ static void redirector_send_packet(int fd, const uint8_t *buf, size_t len,
 }
 #endif
 
-static void wait_for_log_marker(QTestState *qts, const char *logfile,
-                                const char *marker)
+static void wait_for_log_marker_from(QTestState *qts, const char *logfile,
+                                     gsize off, const char *marker)
 {
     SgiWait w;
 
     sgi_wait_start(&w, "QEMU log marker %s", marker);
     for (;;) {
         g_autofree char *log = NULL;
+        gsize len = 0;
 
         qtest_clock_step(qts, 1000 * 1000);
-        if (g_file_get_contents(logfile, &log, NULL, NULL) &&
-            strstr(log, marker)) {
+        if (g_file_get_contents(logfile, &log, &len, NULL) &&
+            len > off && strstr(log + off, marker)) {
             return;
         }
-        sgi_wait_pause(&w, 2000);
+        sgi_wait_pause(&w, 1000);
     }
+}
+
+static void wait_for_log_marker(QTestState *qts, const char *logfile,
+                                const char *marker)
+{
+    wait_for_log_marker_from(qts, logfile, 0, marker);
 }
 
 /*
@@ -708,7 +827,7 @@ static void wait_for_rx_prod(Bcm *b, uint16_t want)
         if (get16be(idx) == want) {
             return;
         }
-        sgi_wait_pause(&w, 5000);
+        sgi_wait_pause(&w, 1000);
         qtest_clock_step(b->qts, RX_ARRIVAL_LATENCY_NS / 4);
     }
 }
@@ -741,7 +860,7 @@ static void wait_for_ret_end(Bcm *b, unsigned int idx)
         if (get16be(flags) & BCM_RXBDFLAG_END) {
             return;
         }
-        sgi_wait_pause(&w, 5000);
+        sgi_wait_pause(&w, 1000);
         qtest_clock_step(b->qts, RX_ARRIVAL_LATENCY_NS / 4);
     }
 }
@@ -762,7 +881,7 @@ static void wait_for_landed(Bcm *b, const uint8_t *frame, size_t len)
         if (memcmp(landed, frame, len) == 0) {
             return;
         }
-        sgi_wait_pause(&w, 5000);
+        sgi_wait_pause(&w, 1000);
     }
 }
 
@@ -1036,12 +1155,7 @@ static void test_eeprom_default_image(void)
 {
     uint8_t image[0x100];
     Bcm b;
-    QTestState *qts = qtest_initf(BCM_MACHINE
-                                  " -netdev user,id=n0"
-                                  " -device bcm570x,addr=%02x.0,netdev=n0,"
-                                  "mac=52:54:00:ab:cd:ef", BCM_SLOT);
-
-    bcm_open(&b, qts);
+    bcm_open(&b, bcm_init_mac());
     eeprom_dump(&b, image, sizeof(image));
 
     /* tg3's magic, which reads as 0xaa559966 in the data register. */
@@ -2035,12 +2149,7 @@ static void test_misc_ctl_asic_revision(const void *data)
 static void test_mac_address_mailbox(const void *data)
 {
     Bcm b;
-    QTestState *qts = qtest_initf(BCM_MACHINE
-                                  " -netdev user,id=n0"
-                                  " -device bcm570x,addr=%02x.0,netdev=n0,"
-                                  "mac=52:54:00:ab:cd:ef", BCM_SLOT);
-
-    bcm_open(&b, qts);
+    bcm_open(&b, bcm_init_mac());
 
     /* Tag plus the first two address bytes in the high mailbox word. */
     g_assert_cmphex(ind_mem_readl(&b, 0x0c14), ==, 0x484b5254u);
@@ -2063,12 +2172,7 @@ static void test_mac_address_registers(const void *data)
         0x54, 0x52, 0x00, 0x00, 0xef, 0xcd, 0xab, 0x00,
     };
     Bcm b;
-    QTestState *qts = qtest_initf(BCM_MACHINE
-                                  " -netdev user,id=n0"
-                                  " -device bcm570x,addr=%02x.0,netdev=n0,"
-                                  "mac=52:54:00:ab:cd:ef", BCM_SLOT);
-
-    bcm_open(&b, qts);
+    bcm_open(&b, bcm_init_mac());
 
     /* MAC_ADDR_0_HIGH: the first two address bytes, in the low half. */
     g_assert_cmphex(bar_readl(&b, BCM_MAC_ADDR_0_HIGH), ==, 0x00005254u);
@@ -2398,7 +2502,7 @@ static void test_wordswap_64bit_target_unknown(const void *data)
  */
 static void test_transmit_round_trip(const void *data)
 {
-    int sv[2];
+    int sv;
     Bcm b;
     uint8_t frame[60];
     uint8_t bd[16];
@@ -2411,12 +2515,7 @@ static void test_transmit_round_trip(const void *data)
         frame[i] = (uint8_t)(i * 7 + 1);
     }
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    net_socket_set_recv_timeout(sv[0], 10);
-    bcm_open(&b, qtest_initf(BCM_MACHINE
-                             " -netdev socket,fd=%d,id=n0"
-                             " -device bcm570x,addr=%02x.0,netdev=n0",
-                             sv[1], BCM_SLOT));
+    sv = bcm_socket_init(&b);
 
     /*
      * The driver's byte-swap programming: stored for read-back, no live swap.
@@ -2457,7 +2556,7 @@ static void test_transmit_round_trip(const void *data)
     bar_writel(&b, BCM_MBX_TX_PROD_LO, 1);
 
     /* The frame reached the backend unchanged. */
-    len = net_socket_recv_frame(sv[0], got, sizeof(got));
+    len = net_socket_recv_frame(sv, got, sizeof(got));
     g_assert_cmpint(len, ==, sizeof(frame));
     g_assert_cmpmem(got, len, frame, sizeof(frame));
 
@@ -2474,7 +2573,6 @@ static void test_transmit_round_trip(const void *data)
     g_assert_cmphex(sb[DMA16(BCM_STATUS_TX_CONS_OFF) + 1], ==, 0x01);
 
     bcm_close(&b);
-    close(sv[0]);
 }
 
 static void test_user_backend_reply_waits_for_transmit(const void *data)
@@ -2580,7 +2678,7 @@ static void test_user_backend_reply_waits_for_transmit(const void *data)
 /* A refused transmit-descriptor read must leave the doorbell retryable. */
 static void test_transmit_descriptor_dma_error(const void *data)
 {
-    int sv[2];
+    int sv;
     Bcm b;
     uint8_t frame[60];
     uint8_t bd[BCM_TXBD_SIZE] = { 0 };
@@ -2592,11 +2690,7 @@ static void test_transmit_descriptor_dma_error(const void *data)
         frame[i] = (uint8_t)(i * 7 + 1);
     }
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    bcm_open(&b, qtest_initf(BCM_MACHINE
-                             " -netdev socket,fd=%d,id=n0"
-                             " -device bcm570x,addr=%02x.0,netdev=n0",
-                             sv[1], BCM_SLOT));
+    sv = bcm_socket_init(&b);
 
     ind_mem_writel(&b, BCM_SRAM_SEND_RING_RCB + 0,
                    UNMAPPED_PHYS >> 32);
@@ -2610,7 +2704,7 @@ static void test_transmit_descriptor_dma_error(const void *data)
     bar_writel(&b, BCM_RX_MODE, BCM_RXMODE_ENABLE);
 
     bar_writel(&b, BCM_MBX_TX_PROD_LO, 1);
-    net_socket_expect_no_frame(sv[0]);
+    net_socket_expect_no_frame(sv);
     g_assert_cmphex(read_status_tag(&b), ==, 0);
 
     put32dma(bd + 0, TX_BUF_PHYS >> 32);
@@ -2624,18 +2718,18 @@ static void test_transmit_descriptor_dma_error(const void *data)
                    TX_RING_PHYS & 0xffffffff);
 
     bar_writel(&b, BCM_MBX_TX_PROD_LO, 1);
-    len = net_socket_recv_frame(sv[0], got, sizeof(got));
+    len = net_socket_recv_frame(sv, got, sizeof(got));
     g_assert_cmpint(len, ==, sizeof(frame));
     g_assert_cmpmem(got, len, frame, sizeof(frame));
 
     bcm_close(&b);
-    close(sv[0]);
 }
 
 /* A later fragment's failed payload read rolls the whole frame back. */
 static void test_transmit_payload_dma_error(const void *data)
 {
-    g_autofree char *logfile = NULL;
+    const char *logfile = NULL;
+    gsize log_off = 0;
     uint8_t frame[60], got[sizeof(frame)];
     uint8_t ring[2 * BCM_TXBD_SIZE] = { 0 };
     uint8_t status[BCM_STATUS_BLK_SIZE];
@@ -2644,23 +2738,12 @@ static void test_transmit_payload_dma_error(const void *data)
     unsigned int i;
     uint32_t tag;
     size_t len;
-    int logfd;
-    int sv[2];
+    int sv;
 
     for (i = 0; i < sizeof(frame); i++) {
         frame[i] = (uint8_t)(i * 7 + 1);
     }
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    net_socket_set_recv_timeout(sv[0], 10);
-    logfd = g_file_open_tmp("bcm570x-tx-payload-error-XXXXXX", &logfile,
-                            NULL);
-    g_assert_cmpint(logfd, >=, 0);
-    close(logfd);
-    bcm_open(&b, qtest_initf(BCM_MACHINE
-                             " -netdev socket,fd=%d,id=n0"
-                             " -device bcm570x,addr=%02x.0,netdev=n0"
-                             " -d guest_errors -D %s",
-                             sv[1], BCM_SLOT, logfile));
+    sv = bcm_log_socket_init(&b, &logfile, &log_off);
 
     put32dma(ring, TX_BUF_PHYS >> 32);
     put32dma(ring + 4, TX_BUF_PHYS & 0xffffffff);
@@ -2688,14 +2771,14 @@ static void test_transmit_payload_dma_error(const void *data)
     tag = read_status_tag(&b);
 
     bar_writel(&b, BCM_MBX_TX_PROD_LO, 2);
-    wait_for_log_marker(b.qts, logfile,
-                        "bcm570x: transmit payload read at 0x4000000 failed; "
-                        "frame left ready to retry");
+    wait_for_log_marker_from(b.qts, logfile, log_off,
+                             "bcm570x: transmit payload read at 0x4000000 "
+                             "failed; frame left ready to retry");
     qtest_memread(b.qts, STATUS_PHYS, status, sizeof(status));
     g_assert_cmphex(get16dma(status, BCM_STATUS_TX_CONS_OFF), ==, 0);
     g_assert_cmphex(read_status_tag(&b), ==, tag);
     g_assert_false(intr_line_up(b.dev));
-    g_assert_cmpint(recv(sv[0], &byte, sizeof(byte), MSG_DONTWAIT), ==, -1);
+    g_assert_cmpint(recv(sv, &byte, sizeof(byte), MSG_DONTWAIT), ==, -1);
     g_assert_true(errno == EAGAIN || errno == EWOULDBLOCK);
 
     /* Repair only fragment two; producer 2 must replay fragment one. */
@@ -2707,7 +2790,7 @@ static void test_transmit_payload_dma_error(const void *data)
     qtest_memwrite(b.qts, TX_BUF_PHYS + 0x100, frame + 28, 32);
     bar_writel(&b, BCM_MBX_TX_PROD_LO, 2);
 
-    len = net_socket_recv_frame(sv[0], got, sizeof(got));
+    len = net_socket_recv_frame(sv, got, sizeof(got));
     g_assert_cmpuint(len, ==, sizeof(frame));
     g_assert_cmpmem(got, len, frame, sizeof(frame));
     qtest_memread(b.qts, STATUS_PHYS, status, sizeof(status));
@@ -2716,9 +2799,6 @@ static void test_transmit_payload_dma_error(const void *data)
     g_assert_true(intr_line_up(b.dev));
 
     bcm_close(&b);
-    close(sv[0]);
-    close(sv[1]);
-    unlink(logfile);
 }
 
 /* A completed descriptor stays consumed when the trailing frame faults. */
@@ -2726,7 +2806,8 @@ static void test_transmit_complete_then_fragment_dma_error_retry(
     const void *data)
 {
     enum { FIRST_FRAGMENT_LEN = 28 };
-    g_autofree char *logfile = NULL;
+    const char *logfile = NULL;
+    gsize log_off = 0;
     bool empty_first = GPOINTER_TO_UINT(data);
     uint8_t first[60], second[60], got[sizeof(first)];
     uint8_t ring[3 * 16] = { 0 };
@@ -2735,24 +2816,13 @@ static void test_transmit_complete_then_fragment_dma_error_retry(
     unsigned int i;
     uint32_t tag;
     size_t len;
-    int logfd;
-    int sv[2];
+    int sv;
 
     for (i = 0; i < sizeof(first); i++) {
         first[i] = (uint8_t)(i * 7 + 1);
         second[i] = (uint8_t)(i * 5 + 3);
     }
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    net_socket_set_recv_timeout(sv[0], 10);
-    logfd = g_file_open_tmp("bcm570x-tx-partial-progress-XXXXXX", &logfile,
-                            NULL);
-    g_assert_cmpint(logfd, >=, 0);
-    close(logfd);
-    bcm_open(&b, qtest_initf(BCM_MACHINE
-                             " -netdev socket,fd=%d,id=n0"
-                             " -device bcm570x,addr=%02x.0,netdev=n0"
-                             " -d guest_errors -D %s",
-                             sv[1], BCM_SLOT, logfile));
+    sv = bcm_log_socket_init(&b, &logfile, &log_off);
 
     put32dma(ring, TX_BUF_PHYS >> 32);
     put32dma(ring + 4, TX_BUF_PHYS & 0xffffffff);
@@ -2786,13 +2856,13 @@ static void test_transmit_complete_then_fragment_dma_error_retry(
     tag = read_status_tag(&b);
 
     bar_writel(&b, BCM_MBX_TX_PROD_LO, 3);
-    wait_for_log_marker(b.qts, logfile,
-                        "bcm570x: transmit payload read at 0x4000000 failed; "
-                        "frame left ready to retry");
+    wait_for_log_marker_from(b.qts, logfile, log_off,
+                             "bcm570x: transmit payload read at 0x4000000 "
+                             "failed; frame left ready to retry");
     if (empty_first) {
-        net_socket_expect_no_frame(sv[0]);
+        net_socket_expect_no_frame(sv);
     } else {
-        len = net_socket_recv_frame(sv[0], got, sizeof(got));
+        len = net_socket_recv_frame(sv, got, sizeof(got));
         g_assert_cmpuint(len, ==, sizeof(first));
         g_assert_cmpmem(got, len, first, sizeof(first));
     }
@@ -2800,7 +2870,7 @@ static void test_transmit_complete_then_fragment_dma_error_retry(
     g_assert_cmphex(get16dma(status, BCM_STATUS_TX_CONS_OFF), ==, 1);
     g_assert_cmphex(read_status_tag(&b), ==, tag + 1);
     g_assert_true(intr_line_up(b.dev));
-    net_socket_expect_no_frame(sv[0]);
+    net_socket_expect_no_frame(sv);
     bar_writel(&b, BCM_MBX_IRQ0_LO, 0);
 
     put32dma(ring + 32,
@@ -2813,19 +2883,16 @@ static void test_transmit_complete_then_fragment_dma_error_retry(
                    sizeof(second) - FIRST_FRAGMENT_LEN);
     bar_writel(&b, BCM_MBX_TX_PROD_LO, 3);
 
-    len = net_socket_recv_frame(sv[0], got, sizeof(got));
+    len = net_socket_recv_frame(sv, got, sizeof(got));
     g_assert_cmpuint(len, ==, sizeof(second));
     g_assert_cmpmem(got, len, second, sizeof(second));
     qtest_memread(b.qts, STATUS_PHYS, status, sizeof(status));
     g_assert_cmphex(get16dma(status, BCM_STATUS_TX_CONS_OFF), ==, 3);
     g_assert_cmphex(read_status_tag(&b), ==, tag + 2);
     g_assert_true(intr_line_up(b.dev));
-    net_socket_expect_no_frame(sv[0]);
+    net_socket_expect_no_frame(sv);
 
     bcm_close(&b);
-    close(sv[0]);
-    close(sv[1]);
-    unlink(logfile);
 }
 
 /* A completed frame stays consumed when the next descriptor is unreadable. */
@@ -2835,7 +2902,8 @@ static void test_transmit_complete_then_descriptor_dma_error_retry(
     /* Straddling the top of the transfer memory: descriptor 1 is past it. */
     const uint64_t initial_ring = DMA_END - 16;
     const uint64_t repaired_ring = TX_RING_PHYS - 16;
-    g_autofree char *logfile = NULL;
+    const char *logfile = NULL;
+    gsize log_off = 0;
     uint8_t first[60], second[60], got[sizeof(first)];
     uint8_t bd[16] = { 0 };
     uint8_t status[BCM_STATUS_BLK_SIZE];
@@ -2843,24 +2911,13 @@ static void test_transmit_complete_then_descriptor_dma_error_retry(
     unsigned int i;
     uint32_t tag;
     size_t len;
-    int logfd;
-    int sv[2];
+    int sv;
 
     for (i = 0; i < sizeof(first); i++) {
         first[i] = (uint8_t)(i * 7 + 1);
         second[i] = (uint8_t)(i * 5 + 3);
     }
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    net_socket_set_recv_timeout(sv[0], 10);
-    logfd = g_file_open_tmp("bcm570x-tx-descriptor-progress-XXXXXX",
-                            &logfile, NULL);
-    g_assert_cmpint(logfd, >=, 0);
-    close(logfd);
-    bcm_open(&b, qtest_initf(BCM_MACHINE
-                             " -netdev socket,fd=%d,id=n0"
-                             " -device bcm570x,addr=%02x.0,netdev=n0"
-                             " -d guest_errors -D %s",
-                             sv[1], BCM_SLOT, logfile));
+    sv = bcm_log_socket_init(&b, &logfile, &log_off);
 
     put32dma(bd, TX_BUF_PHYS >> 32);
     put32dma(bd + 4, TX_BUF_PHYS & 0xffffffff);
@@ -2885,17 +2942,17 @@ static void test_transmit_complete_then_descriptor_dma_error_retry(
     tag = read_status_tag(&b);
 
     bar_writel(&b, BCM_MBX_TX_PROD_LO, 2);
-    wait_for_log_marker(b.qts, logfile,
-                        "bcm570x: transmit descriptor 1 read failed; "
-                        "ring walk stopped");
-    len = net_socket_recv_frame(sv[0], got, sizeof(got));
+    wait_for_log_marker_from(b.qts, logfile, log_off,
+                             "bcm570x: transmit descriptor 1 read failed; "
+                             "ring walk stopped");
+    len = net_socket_recv_frame(sv, got, sizeof(got));
     g_assert_cmpuint(len, ==, sizeof(first));
     g_assert_cmpmem(got, len, first, sizeof(first));
     qtest_memread(b.qts, STATUS_PHYS, status, sizeof(status));
     g_assert_cmphex(get16dma(status, BCM_STATUS_TX_CONS_OFF), ==, 1);
     g_assert_cmphex(read_status_tag(&b), ==, tag + 1);
     g_assert_true(intr_line_up(b.dev));
-    net_socket_expect_no_frame(sv[0]);
+    net_socket_expect_no_frame(sv);
     bar_writel(&b, BCM_MBX_IRQ0_LO, 0);
 
     qtest_memwrite(b.qts, repaired_ring, bd, sizeof(bd));
@@ -2911,19 +2968,16 @@ static void test_transmit_complete_then_descriptor_dma_error_retry(
                    repaired_ring & 0xffffffff);
     bar_writel(&b, BCM_MBX_TX_PROD_LO, 2);
 
-    len = net_socket_recv_frame(sv[0], got, sizeof(got));
+    len = net_socket_recv_frame(sv, got, sizeof(got));
     g_assert_cmpuint(len, ==, sizeof(second));
     g_assert_cmpmem(got, len, second, sizeof(second));
     qtest_memread(b.qts, STATUS_PHYS, status, sizeof(status));
     g_assert_cmphex(get16dma(status, BCM_STATUS_TX_CONS_OFF), ==, 2);
     g_assert_cmphex(read_status_tag(&b), ==, tag + 2);
     g_assert_true(intr_line_up(b.dev));
-    net_socket_expect_no_frame(sv[0]);
+    net_socket_expect_no_frame(sv);
 
     bcm_close(&b);
-    close(sv[0]);
-    close(sv[1]);
-    unlink(logfile);
 }
 
 /* Partial-error coalescing counts every completed descriptor. */
@@ -2931,7 +2985,8 @@ static void test_transmit_partial_error_descriptor_coalescing(
     const void *data)
 {
     const unsigned int retry_ticks = 50;
-    g_autofree char *logfile = NULL;
+    const char *logfile = NULL;
+    gsize log_off = 0;
     uint8_t first[60], second[60], got[sizeof(first)];
     uint8_t ring[3 * 16] = { 0 };
     uint8_t status[BCM_STATUS_BLK_SIZE];
@@ -2939,24 +2994,13 @@ static void test_transmit_partial_error_descriptor_coalescing(
     unsigned int i;
     uint32_t tag;
     size_t len;
-    int logfd;
-    int sv[2];
+    int sv;
 
     for (i = 0; i < sizeof(first); i++) {
         first[i] = (uint8_t)(i * 7 + 1);
         second[i] = (uint8_t)(i * 5 + 3);
     }
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    net_socket_set_recv_timeout(sv[0], 10);
-    logfd = g_file_open_tmp("bcm570x-tx-partial-coalescing-XXXXXX",
-                            &logfile, NULL);
-    g_assert_cmpint(logfd, >=, 0);
-    close(logfd);
-    bcm_open(&b, qtest_initf(BCM_MACHINE
-                             " -netdev socket,fd=%d,id=n0"
-                             " -device bcm570x,addr=%02x.0,netdev=n0"
-                             " -d guest_errors -D %s",
-                             sv[1], BCM_SLOT, logfile));
+    sv = bcm_log_socket_init(&b, &logfile, &log_off);
 
     put32dma(ring, TX_BUF_PHYS >> 32);
     put32dma(ring + 4, TX_BUF_PHYS & 0xffffffff);
@@ -2984,13 +3028,13 @@ static void test_transmit_partial_error_descriptor_coalescing(
     tag = read_status_tag(&b);
 
     bar_writel(&b, BCM_MBX_TX_PROD_LO, 3);
-    wait_for_log_marker(b.qts, logfile,
-                        "bcm570x: transmit payload read at 0x4000000 failed; "
-                        "frame left ready to retry");
-    len = net_socket_recv_frame(sv[0], got, sizeof(got));
+    wait_for_log_marker_from(b.qts, logfile, log_off,
+                             "bcm570x: transmit payload read at 0x4000000 "
+                             "failed; frame left ready to retry");
+    len = net_socket_recv_frame(sv, got, sizeof(got));
     g_assert_cmpuint(len, ==, sizeof(first));
     g_assert_cmpmem(got, len, first, sizeof(first));
-    net_socket_expect_no_frame(sv[0]);
+    net_socket_expect_no_frame(sv);
     qtest_memread(b.qts, STATUS_PHYS, status, sizeof(status));
     g_assert_cmphex(get16dma(status, BCM_STATUS_TX_CONS_OFF), ==, 2);
     g_assert_cmphex(read_status_tag(&b), ==, tag + 1);
@@ -3003,10 +3047,10 @@ static void test_transmit_partial_error_descriptor_coalescing(
     qtest_memwrite(b.qts, TX_BUF_PHYS + 0x100, second, sizeof(second));
     bar_writel(&b, BCM_MBX_TX_PROD_LO, 3);
 
-    len = net_socket_recv_frame(sv[0], got, sizeof(got));
+    len = net_socket_recv_frame(sv, got, sizeof(got));
     g_assert_cmpuint(len, ==, sizeof(second));
     g_assert_cmpmem(got, len, second, sizeof(second));
-    net_socket_expect_no_frame(sv[0]);
+    net_socket_expect_no_frame(sv);
     /*
      * The send budget ran out with nothing to report while the first frame's
      * failure was being logged, and a budget that has run out stays run out
@@ -3026,9 +3070,6 @@ static void test_transmit_partial_error_descriptor_coalescing(
     g_assert_true(intr_line_up(b.dev));
 
     bcm_close(&b);
-    close(sv[0]);
-    close(sv[1]);
-    unlink(logfile);
 }
 
 /*
@@ -3057,7 +3098,7 @@ static void test_transmit_source_address(const void *data)
     static const uint8_t sentinel_src[6] = {
         0xde, 0xad, 0xbe, 0xef, 0x00, 0x01,
     };
-    int sv[2];
+    int sv;
     Bcm b;
     uint8_t frame[60];
     uint8_t expected[sizeof(frame)];
@@ -3070,12 +3111,7 @@ static void test_transmit_source_address(const void *data)
     }
     memcpy(frame + 6, sentinel_src, sizeof(sentinel_src));
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    net_socket_set_recv_timeout(sv[0], 10);
-    bcm_open(&b, qtest_initf(BCM_MACHINE
-                             " -netdev socket,fd=%d,id=n0"
-                             " -device bcm570x,addr=%02x.0,netdev=n0",
-                             sv[1], BCM_SLOT));
+    sv = bcm_socket_init(&b);
 
     ind_reg_writel(&b, BCM_MODE_CTL,
                    BCM_DMA_SWAP_OPTIONS | BCM_MODE_HOST_SEND_BDS);
@@ -3114,7 +3150,7 @@ static void test_transmit_source_address(const void *data)
                        bd, sizeof(bd));
 
         bar_writel(&b, BCM_MBX_TX_PROD_LO, i + 1);
-        len = net_socket_recv_frame(sv[0], got, sizeof(got));
+        len = net_socket_recv_frame(sv, got, sizeof(got));
         g_assert_cmpuint(len, ==, sizeof(frame));
         memcpy(expected, frame, sizeof(expected));
         memcpy(expected + 6, expected_src[selector],
@@ -3134,7 +3170,7 @@ static void test_transmit_source_address(const void *data)
     put16dma(bd, 10, sizeof(frame));
     qtest_memwrite(b.qts, TX_RING_PHYS + 4 * sizeof(bd), bd, sizeof(bd));
     bar_writel(&b, BCM_MBX_TX_PROD_LO, 5);
-    g_assert_cmpuint(net_socket_recv_frame(sv[0], got, sizeof(got)), ==,
+    g_assert_cmpuint(net_socket_recv_frame(sv, got, sizeof(got)), ==,
                      sizeof(frame));
     g_assert_cmpmem(got, sizeof(frame), frame, sizeof(frame));
 
@@ -3158,14 +3194,13 @@ static void test_transmit_source_address(const void *data)
     put16dma(bd, 10, sizeof(frame) - 8);
     qtest_memwrite(b.qts, TX_RING_PHYS + 6 * sizeof(bd), bd, sizeof(bd));
     bar_writel(&b, BCM_MBX_TX_PROD_LO, 7);
-    g_assert_cmpuint(net_socket_recv_frame(sv[0], got, sizeof(got)), ==,
+    g_assert_cmpuint(net_socket_recv_frame(sv, got, sizeof(got)), ==,
                      sizeof(frame));
     memcpy(expected, frame, sizeof(expected));
     memcpy(expected + 6, expected_src[2], sizeof(expected_src[2]));
     g_assert_cmpmem(got, sizeof(frame), expected, sizeof(expected));
 
     bcm_close(&b);
-    close(sv[0]);
 }
 
 /*
@@ -3240,7 +3275,7 @@ static uint32_t lso_tcp_pseudo_sum(const uint8_t *frame, size_t tcp_len);
 
 static void test_transmit_segmentation(const void *data)
 {
-    int sv[2];
+    int sv;
     Bcm b;
     unsigned int payload = LSO_MSS * LSO_SEGMENTS;
     uint8_t *frame = g_malloc(LSO_HDR + payload);
@@ -3249,17 +3284,12 @@ static void test_transmit_segmentation(const void *data)
 
     build_lso_frame(frame, payload);
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    net_socket_set_recv_timeout(sv[0], 10);
-    bcm_open(&b, qtest_initf(BCM_MACHINE
-                             " -netdev socket,fd=%d,id=n0"
-                             " -device bcm570x,addr=%02x.0,netdev=n0",
-                             sv[1], BCM_SLOT));
-    lso_open(&b, sv[0], frame, LSO_HDR + payload, LSO_MSS,
+    sv = bcm_socket_init(&b);
+    lso_open(&b, sv, frame, LSO_HDR + payload, LSO_MSS,
              BCM_TXBDFLAG_LEGACY_SEGMENTATION_BITS);
 
     for (i = 0; i < LSO_SEGMENTS; i++) {
-        size_t len = net_socket_recv_frame(sv[0], got, sizeof(got));
+        size_t len = net_socket_recv_frame(sv, got, sizeof(got));
         uint8_t expected[LSO_HDR + LSO_MSS];
         uint32_t seq;
 
@@ -3296,7 +3326,6 @@ static void test_transmit_segmentation(const void *data)
     }
 
     bcm_close(&b);
-    close(sv[0]);
     g_free(frame);
 }
 
@@ -3369,9 +3398,6 @@ static void test_transmit_vnet_plain(const void *data)
     g_assert_cmpmem(mirrored + sizeof(*vhdr), sizeof(arp), arp, sizeof(arp));
 
     bcm_close(&b);
-    close(tap_fd);
-    close(mirror_fd);
-    close(inject_fd);
 }
 
 /* A vnet-capable backend receives one GSO packet, not three host copies. */
@@ -3420,9 +3446,6 @@ static void test_transmit_segmentation_vnet(const void *data)
     net_socket_expect_no_frame(mirror_fd);
 
     bcm_close(&b);
-    close(tap_fd);
-    close(mirror_fd);
-    close(inject_fd);
 }
 
 typedef enum VnetLsoFallbackCase {
@@ -3492,9 +3515,6 @@ static void test_transmit_segmentation_vnet_fallback(const void *data)
     net_socket_expect_no_frame(mirror_fd);
 
     bcm_close(&b);
-    close(tap_fd);
-    close(mirror_fd);
-    close(inject_fd);
 }
 #endif
 
@@ -3505,7 +3525,7 @@ static void test_transmit_segmentation_vlan_fallback(const void *data)
     const unsigned int frame_len = LSO_HDR + 4 + payload;
     g_autofree uint8_t *frame = g_malloc(frame_len);
     uint8_t got[2048];
-    int sv[2];
+    int sv;
     Bcm b;
     size_t len;
 
@@ -3516,28 +3536,22 @@ static void test_transmit_segmentation_vlan_fallback(const void *data)
     frame[14] = 0x00;
     frame[15] = 0x2a;
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    net_socket_set_recv_timeout(sv[0], 10);
-    bcm_open(&b, qtest_initf(BCM_MACHINE
-                             " -netdev socket,fd=%d,id=n0"
-                             " -device bcm570x,addr=%02x.0,netdev=n0",
-                             sv[1], BCM_SLOT));
-    lso_open(&b, sv[0], frame, frame_len, LSO_MSS,
+    sv = bcm_socket_init(&b);
+    lso_open(&b, sv, frame, frame_len, LSO_MSS,
              BCM_TXBDFLAG_LEGACY_SEGMENTATION_BITS);
 
-    len = net_socket_recv_frame(sv[0], got, sizeof(got));
+    len = net_socket_recv_frame(sv, got, sizeof(got));
     g_assert_cmpuint(len, ==, frame_len);
     g_assert_cmpmem(got, len, frame, frame_len);
-    net_socket_expect_no_frame(sv[0]);
+    net_socket_expect_no_frame(sv);
 
     bcm_close(&b);
-    close(sv[0]);
 }
 
 /* A descriptor naming no segment size is the ordinary path, untouched. */
 static void test_transmit_no_segmentation(const void *data)
 {
-    int sv[2];
+    int sv;
     Bcm b;
     unsigned int payload = 200;
     uint8_t *frame = g_malloc(LSO_HDR + payload);
@@ -3546,20 +3560,14 @@ static void test_transmit_no_segmentation(const void *data)
 
     build_lso_frame(frame, payload);
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    net_socket_set_recv_timeout(sv[0], 10);
-    bcm_open(&b, qtest_initf(BCM_MACHINE
-                             " -netdev socket,fd=%d,id=n0"
-                             " -device bcm570x,addr=%02x.0,netdev=n0",
-                             sv[1], BCM_SLOT));
-    lso_open(&b, sv[0], frame, LSO_HDR + payload, 0, 0);
+    sv = bcm_socket_init(&b);
+    lso_open(&b, sv, frame, LSO_HDR + payload, 0, 0);
 
-    len = net_socket_recv_frame(sv[0], got, sizeof(got));
+    len = net_socket_recv_frame(sv, got, sizeof(got));
     g_assert_cmpint(len, ==, LSO_HDR + payload);
     g_assert_cmpmem(got, 34, frame, 34);
 
     bcm_close(&b);
-    close(sv[0]);
     g_free(frame);
 }
 
@@ -3629,7 +3637,7 @@ static void txc_post(Bcm *b, const uint8_t *frame, unsigned int len,
 
 static void test_transmit_coalescing(const void *data)
 {
-    int sv[2];
+    int sv;
     Bcm b;
     uint8_t frame[64];
     uint8_t got[128];
@@ -3639,12 +3647,7 @@ static void test_transmit_coalescing(const void *data)
     memset(frame, 0x5a, sizeof(frame));
     memset(frame, 0xff, 6);
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    net_socket_set_recv_timeout(sv[0], 10);
-    bcm_open(&b, qtest_initf(BCM_MACHINE
-                             " -netdev socket,fd=%d,id=n0"
-                             " -device bcm570x,addr=%02x.0,netdev=n0",
-                             sv[1], BCM_SLOT));
+    sv = bcm_socket_init(&b);
     /* Tick budget parked far out, so the frame count is what triggers. */
     txc_setup(&b, TXC_COAL, 0x10000000);
 
@@ -3653,7 +3656,7 @@ static void test_transmit_coalescing(const void *data)
 
     /* Every frame still reaches the wire. */
     for (i = 0; i < TXC_FRAMES; i++) {
-        g_assert_cmpint(net_socket_recv_frame(sv[0], got, sizeof(got)), ==,
+        g_assert_cmpint(net_socket_recv_frame(sv, got, sizeof(got)), ==,
                         sizeof(frame));
     }
     after = read_status_tag(&b);
@@ -3662,7 +3665,6 @@ static void test_transmit_coalescing(const void *data)
     g_assert_cmpuint(after - before, ==, TXC_FRAMES / TXC_COAL);
 
     bcm_close(&b);
-    close(sv[0]);
 }
 
 /* Empty and dropped frames still complete every descriptor they consume. */
@@ -3674,16 +3676,11 @@ static void test_transmit_coalescing_empty_and_dropped(const void *data)
     Bcm b;
     uint32_t tag;
     size_t len;
-    int sv[2];
+    int sv;
 
     memset(frame, 0x69, sizeof(frame));
     memset(frame, 0xff, 6);
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    net_socket_set_recv_timeout(sv[0], 10);
-    bcm_open(&b, qtest_initf(BCM_MACHINE
-                             " -netdev socket,fd=%d,id=n0"
-                             " -device bcm570x,addr=%02x.0,netdev=n0",
-                             sv[1], BCM_SLOT));
+    sv = bcm_socket_init(&b);
     txc_setup(&b, 4, 0x10000000);
     qtest_memwrite(b.qts, TX_BUF_PHYS, frame, sizeof(frame));
     qtest_memset(b.qts, TX_BUF_PHYS + 0x1000, 0xa5,
@@ -3699,18 +3696,16 @@ static void test_transmit_coalescing_empty_and_dropped(const void *data)
 
     bar_writel(&b, BCM_MBX_TX_PROD_LO, 4);
 
-    len = net_socket_recv_frame(sv[0], got, sizeof(got));
+    len = net_socket_recv_frame(sv, got, sizeof(got));
     g_assert_cmpuint(len, ==, sizeof(frame));
     g_assert_cmpmem(got, len, frame, sizeof(frame));
-    net_socket_expect_no_frame(sv[0]);
+    net_socket_expect_no_frame(sv);
     qtest_memread(b.qts, STATUS_PHYS, status, sizeof(status));
     g_assert_cmphex(get16dma(status, BCM_STATUS_TX_CONS_OFF), ==, 4);
     g_assert_cmphex(read_status_tag(&b), ==, tag + 1);
     g_assert_true(intr_line_up(b.dev));
 
     bcm_close(&b);
-    close(sv[0]);
-    close(sv[1]);
 }
 
 /* One completed frame may consume enough descriptors to fill a group. */
@@ -3723,17 +3718,12 @@ static void test_transmit_coalescing_multidescriptor(const void *data)
     unsigned int i;
     uint32_t tag;
     size_t len;
-    int sv[2];
+    int sv;
 
     for (i = 0; i < sizeof(frame); i++) {
         frame[i] = (uint8_t)(i * 7 + 1);
     }
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    net_socket_set_recv_timeout(sv[0], 10);
-    bcm_open(&b, qtest_initf(BCM_MACHINE
-                             " -netdev socket,fd=%d,id=n0"
-                             " -device bcm570x,addr=%02x.0,netdev=n0",
-                             sv[1], BCM_SLOT));
+    sv = bcm_socket_init(&b);
     txc_setup(&b, 2, 0x10000000);
     qtest_memwrite(b.qts, TX_BUF_PHYS, frame, FIRST_FRAGMENT_LEN);
     qtest_memwrite(b.qts, TX_BUF_PHYS + 0x100,
@@ -3748,18 +3738,16 @@ static void test_transmit_coalescing_multidescriptor(const void *data)
 
     bar_writel(&b, BCM_MBX_TX_PROD_LO, 2);
 
-    len = net_socket_recv_frame(sv[0], got, sizeof(got));
+    len = net_socket_recv_frame(sv, got, sizeof(got));
     g_assert_cmpuint(len, ==, sizeof(frame));
     g_assert_cmpmem(got, len, frame, sizeof(frame));
-    net_socket_expect_no_frame(sv[0]);
+    net_socket_expect_no_frame(sv);
     qtest_memread(b.qts, STATUS_PHYS, status, sizeof(status));
     g_assert_cmphex(get16dma(status, BCM_STATUS_TX_CONS_OFF), ==, 2);
     g_assert_cmphex(read_status_tag(&b), ==, tag + 1);
     g_assert_true(intr_line_up(b.dev));
 
     bcm_close(&b);
-    close(sv[0]);
-    close(sv[1]);
 }
 
 /* A doorbell ending within a frame leaves every fragment ready to retry. */
@@ -3774,17 +3762,12 @@ static void test_transmit_split_doorbell(const void *data)
     unsigned int i;
     uint32_t tag;
     size_t len;
-    int sv[2];
+    int sv;
 
     for (i = 0; i < sizeof(frame); i++) {
         frame[i] = (uint8_t)(i * 7 + 1);
     }
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    net_socket_set_recv_timeout(sv[0], 10);
-    bcm_open(&b, qtest_initf(BCM_MACHINE
-                             " -netdev socket,fd=%d,id=n0"
-                             " -device bcm570x,addr=%02x.0,netdev=n0",
-                             sv[1], BCM_SLOT));
+    sv = bcm_socket_init(&b);
     txc_setup(&b, 1, 0x10000000);
     qtest_memwrite(b.qts, TX_BUF_PHYS, frame, first_len);
     qtest_memwrite(b.qts, TX_BUF_PHYS + 0x100, frame + first_len,
@@ -3797,7 +3780,7 @@ static void test_transmit_split_doorbell(const void *data)
 
     bar_writel(&b, BCM_MBX_TX_PROD_LO, 1);
 
-    net_socket_expect_no_frame(sv[0]);
+    net_socket_expect_no_frame(sv);
     qtest_memread(b.qts, STATUS_PHYS, status, sizeof(status));
     g_assert_cmphex(get16dma(status, BCM_STATUS_TX_CONS_OFF), ==, 0);
     g_assert_cmphex(read_status_tag(&b), ==, tag);
@@ -3805,18 +3788,16 @@ static void test_transmit_split_doorbell(const void *data)
 
     bar_writel(&b, BCM_MBX_TX_PROD_LO, 2);
 
-    len = net_socket_recv_frame(sv[0], got, sizeof(got));
+    len = net_socket_recv_frame(sv, got, sizeof(got));
     g_assert_cmpuint(len, ==, sizeof(frame));
     g_assert_cmpmem(got, len, frame, sizeof(frame));
-    net_socket_expect_no_frame(sv[0]);
+    net_socket_expect_no_frame(sv);
     qtest_memread(b.qts, STATUS_PHYS, status, sizeof(status));
     g_assert_cmphex(get16dma(status, BCM_STATUS_TX_CONS_OFF), ==, 2);
     g_assert_cmphex(read_status_tag(&b), ==, tag + 1);
     g_assert_true(intr_line_up(b.dev));
 
     bcm_close(&b);
-    close(sv[0]);
-    close(sv[1]);
 }
 
 /* A trailing partial frame does not roll back an earlier completion. */
@@ -3829,18 +3810,13 @@ static void test_transmit_complete_then_split_doorbell(const void *data)
     unsigned int i;
     uint32_t tag;
     size_t len;
-    int sv[2];
+    int sv;
 
     for (i = 0; i < sizeof(first); i++) {
         first[i] = (uint8_t)(i * 7 + 1);
         second[i] = (uint8_t)(i * 5 + 3);
     }
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    net_socket_set_recv_timeout(sv[0], 10);
-    bcm_open(&b, qtest_initf(BCM_MACHINE
-                             " -netdev socket,fd=%d,id=n0"
-                             " -device bcm570x,addr=%02x.0,netdev=n0",
-                             sv[1], BCM_SLOT));
+    sv = bcm_socket_init(&b);
     txc_setup(&b, 1, 0x10000000);
     qtest_memwrite(b.qts, TX_BUF_PHYS, first, sizeof(first));
     qtest_memwrite(b.qts, TX_BUF_PHYS + 0x100, second,
@@ -3858,10 +3834,10 @@ static void test_transmit_complete_then_split_doorbell(const void *data)
 
     bar_writel(&b, BCM_MBX_TX_PROD_LO, 2);
 
-    len = net_socket_recv_frame(sv[0], got, sizeof(got));
+    len = net_socket_recv_frame(sv, got, sizeof(got));
     g_assert_cmpuint(len, ==, sizeof(first));
     g_assert_cmpmem(got, len, first, sizeof(first));
-    net_socket_expect_no_frame(sv[0]);
+    net_socket_expect_no_frame(sv);
     qtest_memread(b.qts, STATUS_PHYS, status, sizeof(status));
     g_assert_cmphex(get16dma(status, BCM_STATUS_TX_CONS_OFF), ==, 1);
     g_assert_cmphex(read_status_tag(&b), ==, tag + 1);
@@ -3870,18 +3846,16 @@ static void test_transmit_complete_then_split_doorbell(const void *data)
 
     bar_writel(&b, BCM_MBX_TX_PROD_LO, 3);
 
-    len = net_socket_recv_frame(sv[0], got, sizeof(got));
+    len = net_socket_recv_frame(sv, got, sizeof(got));
     g_assert_cmpuint(len, ==, sizeof(second));
     g_assert_cmpmem(got, len, second, sizeof(second));
-    net_socket_expect_no_frame(sv[0]);
+    net_socket_expect_no_frame(sv);
     qtest_memread(b.qts, STATUS_PHYS, status, sizeof(status));
     g_assert_cmphex(get16dma(status, BCM_STATUS_TX_CONS_OFF), ==, 3);
     g_assert_cmphex(read_status_tag(&b), ==, tag + 2);
     g_assert_true(intr_line_up(b.dev));
 
     bcm_close(&b);
-    close(sv[0]);
-    close(sv[1]);
 }
 
 /*
@@ -3891,7 +3865,7 @@ static void test_transmit_complete_then_split_doorbell(const void *data)
  */
 static void test_transmit_coalescing_timer(const void *data)
 {
-    int sv[2];
+    int sv;
     Bcm b;
     uint8_t frame[64];
     uint8_t got[128];
@@ -3902,19 +3876,14 @@ static void test_transmit_coalescing_timer(const void *data)
     memset(frame, 0x3c, sizeof(frame));
     memset(frame, 0xff, 6);
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    net_socket_set_recv_timeout(sv[0], 10);
-    bcm_open(&b, qtest_initf(BCM_MACHINE
-                             " -netdev socket,fd=%d,id=n0"
-                             " -device bcm570x,addr=%02x.0,netdev=n0",
-                             sv[1], BCM_SLOT));
+    sv = bcm_socket_init(&b);
     /* A group of eight asked for, but only three frames sent. */
     txc_setup(&b, 8, ticks);
 
     before = read_status_tag(&b);
     txc_post(&b, frame, sizeof(frame), 3);
     for (i = 0; i < 3; i++) {
-        g_assert_cmpint(net_socket_recv_frame(sv[0], got, sizeof(got)), ==,
+        g_assert_cmpint(net_socket_recv_frame(sv, got, sizeof(got)), ==,
                         sizeof(frame));
     }
 
@@ -3927,7 +3896,6 @@ static void test_transmit_coalescing_timer(const void *data)
     g_assert_cmpuint(after - before, ==, 1);
 
     bcm_close(&b);
-    close(sv[0]);
 }
 
 /*
@@ -3939,7 +3907,7 @@ static void test_transmit_coalescing_timer(const void *data)
  */
 static void test_transmit_coalescing_zero_ticks(const void *data)
 {
-    int sv[2];
+    int sv;
     Bcm b;
     uint8_t frame[64];
     uint8_t got[128];
@@ -3948,30 +3916,24 @@ static void test_transmit_coalescing_zero_ticks(const void *data)
     memset(frame, 0x8d, sizeof(frame));
     memset(frame, 0xff, 6);
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    net_socket_set_recv_timeout(sv[0], 10);
-    bcm_open(&b, qtest_initf(BCM_MACHINE
-                             " -netdev socket,fd=%d,id=n0"
-                             " -device bcm570x,addr=%02x.0,netdev=n0",
-                             sv[1], BCM_SLOT));
+    sv = bcm_socket_init(&b);
     txc_setup(&b, 2, 0);
 
     txc_post_one_at(&b, frame, sizeof(frame), 0);
-    g_assert_cmpint(net_socket_recv_frame(sv[0], got, sizeof(got)), ==,
+    g_assert_cmpint(net_socket_recv_frame(sv, got, sizeof(got)), ==,
                     sizeof(frame));
     /* One descriptor of the two, and no timer to give up waiting. */
     qtest_clock_step(b.qts, 1000 * 1000 * 1000);
     g_assert_cmpuint(read_status_tag(&b), ==, 0);
 
     txc_post_one_at(&b, frame, sizeof(frame), 1);
-    g_assert_cmpint(net_socket_recv_frame(sv[0], got, sizeof(got)), ==,
+    g_assert_cmpint(net_socket_recv_frame(sv, got, sizeof(got)), ==,
                     sizeof(frame));
     g_assert_cmpuint(read_status_tag(&b), ==, 1);
     qtest_memread(b.qts, STATUS_PHYS, status, sizeof(status));
     g_assert_cmphex(get16dma(status, BCM_STATUS_TX_CONS_OFF), ==, 2);
 
     bcm_close(&b);
-    close(sv[0]);
 }
 
 /* A failed status DMA must leave a completed transmit group retryable. */
@@ -3981,23 +3943,18 @@ static void test_transmit_coalescing_status_dma_retry(const void *data)
     uint8_t frame[64], got[sizeof(frame)];
     uint8_t status[BCM_STATUS_BLK_SIZE];
     Bcm b;
-    int sv[2];
+    int sv;
 
     memset(frame, 0x9b, sizeof(frame));
     memset(frame, 0xff, 6);
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    net_socket_set_recv_timeout(sv[0], 10);
-    bcm_open(&b, qtest_initf(BCM_MACHINE
-                             " -netdev socket,fd=%d,id=n0"
-                             " -device bcm570x,addr=%02x.0,netdev=n0",
-                             sv[1], BCM_SLOT));
+    sv = bcm_socket_init(&b);
     txc_setup(&b, 1, ticks);
     bar_writel(&b, BCM_HCC_STATUSBLK_HI, UNMAPPED_PHYS >> 32);
     bar_writel(&b, BCM_HCC_STATUSBLK_LO, UNMAPPED_PHYS & 0xffffffff);
     bar_writel(&b, BCM_MBX_IRQ0_LO, 0);
 
     txc_post(&b, frame, sizeof(frame), 1);
-    g_assert_cmpint(net_socket_recv_frame(sv[0], got, sizeof(got)), ==,
+    g_assert_cmpint(net_socket_recv_frame(sv, got, sizeof(got)), ==,
                     sizeof(frame));
     g_assert_cmpmem(got, sizeof(got), frame, sizeof(frame));
     qtest_memread(b.qts, STATUS_PHYS, status, sizeof(status));
@@ -4013,7 +3970,6 @@ static void test_transmit_coalescing_status_dma_retry(const void *data)
     g_assert_true(intr_line_up(b.dev));
 
     bcm_close(&b);
-    close(sv[0]);
 }
 
 /*
@@ -4138,7 +4094,7 @@ static size_t transmit_one(Bcm *b, int rx_fd, const uint8_t *frame,
  */
 static void test_transmit_checksum_offload(const void *data)
 {
-    int sv[2];
+    int sv;
     Bcm b;
     uint8_t frame[CKSUM_FRAME_LEN];
     uint8_t got[128];
@@ -4149,14 +4105,9 @@ static void test_transmit_checksum_offload(const void *data)
 
     build_cksum_frame(frame, 0x45);
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    net_socket_set_recv_timeout(sv[0], 10);
-    bcm_open(&b, qtest_initf(BCM_MACHINE
-                             " -netdev socket,fd=%d,id=n0"
-                             " -device bcm570x,addr=%02x.0,netdev=n0",
-                             sv[1], BCM_SLOT));
+    sv = bcm_socket_init(&b);
 
-    len = transmit_one(&b, sv[0], frame, sizeof(frame),
+    len = transmit_one(&b, sv, frame, sizeof(frame),
                        BCM_TXBDFLAG_END | BCM_TXBDFLAG_IP_CKSUM |
                        BCM_TXBDFLAG_TCP_UDP_CKSUM, got, sizeof(got));
     g_assert_cmpint(len, ==, sizeof(frame));
@@ -4184,7 +4135,6 @@ static void test_transmit_checksum_offload(const void *data)
     g_assert_cmpmem(got, 24, frame, 24);
 
     bcm_close(&b);
-    close(sv[0]);
 }
 
 /*
@@ -4195,7 +4145,7 @@ static void test_transmit_checksum_offload(const void *data)
  */
 static void test_transmit_checksum_bad_header(const void *data)
 {
-    int sv[2];
+    int sv;
     Bcm b;
     uint8_t frame[CKSUM_FRAME_LEN];
     uint8_t got[128];
@@ -4204,14 +4154,9 @@ static void test_transmit_checksum_bad_header(const void *data)
     /* Header length four words: below the twenty bytes IPv4 requires. */
     build_cksum_frame(frame, 0x44);
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    net_socket_set_recv_timeout(sv[0], 10);
-    bcm_open(&b, qtest_initf(BCM_MACHINE
-                             " -netdev socket,fd=%d,id=n0"
-                             " -device bcm570x,addr=%02x.0,netdev=n0",
-                             sv[1], BCM_SLOT));
+    sv = bcm_socket_init(&b);
 
-    len = transmit_one(&b, sv[0], frame, sizeof(frame),
+    len = transmit_one(&b, sv, frame, sizeof(frame),
                        BCM_TXBDFLAG_END | BCM_TXBDFLAG_IP_CKSUM |
                        BCM_TXBDFLAG_TCP_UDP_CKSUM, got, sizeof(got));
 
@@ -4219,7 +4164,6 @@ static void test_transmit_checksum_bad_header(const void *data)
     g_assert_cmpmem(got, len, frame, sizeof(frame));
 
     bcm_close(&b);
-    close(sv[0]);
 }
 
 /*
@@ -4230,15 +4174,11 @@ static void test_transmit_checksum_bad_header(const void *data)
  */
 static void test_transmit_zero_length_descriptor(const void *data)
 {
-    int sv[2];
+    int sv;
     Bcm b;
     uint8_t bd[16], sb[BCM_STATUS_BLK_SIZE];
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    bcm_open(&b, qtest_initf(BCM_MACHINE
-                             " -netdev socket,fd=%d,id=n0"
-                             " -device bcm570x,addr=%02x.0,netdev=n0",
-                             sv[1], BCM_SLOT));
+    sv = bcm_socket_init(&b);
 
     ind_mem_writel(&b, BCM_SRAM_SEND_RING_RCB + 0, TX_RING_PHYS >> 32);
     ind_mem_writel(&b, BCM_SRAM_SEND_RING_RCB + 4, TX_RING_PHYS & 0xffffffff);
@@ -4262,10 +4202,9 @@ static void test_transmit_zero_length_descriptor(const void *data)
     qtest_memread(b.qts, STATUS_PHYS, sb, sizeof(sb));
     g_assert_cmphex(get32dma(sb + 0), ==, BCM_STATFLAG_UPDATED);
     g_assert_cmphex(get16dma(sb, BCM_STATUS_TX_CONS_OFF), ==, 1);
-    net_socket_expect_no_frame(sv[0]);
+    net_socket_expect_no_frame(sv);
 
     bcm_close(&b);
-    close(sv[0]);
 }
 
 /*
@@ -4282,7 +4221,7 @@ static void test_transmit_zero_length_descriptor(const void *data)
  */
 static void test_transmit_frame_wordswap(const void *data)
 {
-    int sv[2];
+    int sv;
     Bcm b;
     uint8_t frame[60];       /* the driver's own byte order */
     uint8_t swapped[60];     /* laid into the buffer word-reversed */
@@ -4302,12 +4241,7 @@ static void test_transmit_frame_wordswap(const void *data)
         swapped[i + 3] = frame[i + 0];
     }
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    net_socket_set_recv_timeout(sv[0], 10);
-    bcm_open(&b, qtest_initf(BCM_MACHINE
-                             " -netdev socket,fd=%d,id=n0"
-                             " -device bcm570x,addr=%02x.0,netdev=n0",
-                             sv[1], BCM_SLOT));
+    sv = bcm_socket_init(&b);
 
     /*
      * The driver arms ENDIAN_WORDSWAP for the big-endian host and writes the
@@ -4342,12 +4276,11 @@ static void test_transmit_frame_wordswap(const void *data)
      * The payload went out exactly as it lay in memory: the swap bit did not
      * touch it. Off a Bridge this same buffer would arrive as `frame`.
      */
-    len = net_socket_recv_frame(sv[0], got, sizeof(got));
+    len = net_socket_recv_frame(sv, got, sizeof(got));
     g_assert_cmpint(len, ==, sizeof(frame));
     g_assert_cmpmem(got, len, swapped, sizeof(swapped));
 
     bcm_close(&b);
-    close(sv[0]);
 }
 
 /*
@@ -4493,9 +4426,6 @@ static void test_receive_vnet_plain(const void *data)
     g_assert_cmpmem(got, sizeof(got), frame, 64);
 
     bcm_close(&b);
-    close(tap_fd);
-    close(mirror_fd);
-    close(inject_fd);
 }
 #endif
 
@@ -4566,7 +4496,7 @@ static uint16_t read_rx_prod(Bcm *b)
  */
 static void test_receive_waits_for_its_arrival_deadline(const void *data)
 {
-    int sv[2];
+    int sv;
     Bcm b;
     uint8_t frame[64];
     uint8_t ret[BCM_RXBD_SIZE];
@@ -4577,21 +4507,16 @@ static void test_receive_waits_for_its_arrival_deadline(const void *data)
     }
     memset(frame, 0xff, 6);      /* broadcast: no address filter in the way */
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    net_socket_set_recv_timeout(sv[0], 10);
-    bcm_open(&b, qtest_initf(BCM_MACHINE
-                             " -netdev socket,fd=%d,id=n0"
-                             " -device bcm570x,addr=%02x.0,netdev=n0",
-                             sv[1], BCM_SLOT));
+    sv = bcm_socket_init(&b);
 
-    rx_open_one(&b, sv[1]);
+    rx_open_one(&b, sv);
     qtest_memset(b.qts, RX_BUF_PHYS, 0, sizeof(frame));
 
     /* Unmask, so the line below is a real assertion and not a mask. */
     bar_writel(&b, BCM_MBX_IRQ0_LO, 0);
     g_assert_false(intr_line_up(b.dev));
 
-    net_socket_send_frame(sv[0], frame, sizeof(frame));
+    net_socket_send_frame(sv, frame, sizeof(frame));
 
     /*
      * Wait for the chip to take the frame, which it shows by writing it into
@@ -4618,7 +4543,6 @@ static void test_receive_waits_for_its_arrival_deadline(const void *data)
     g_assert_true(intr_line_up(b.dev));
 
     bcm_close(&b);
-    close(sv[0]);
 }
 
 
@@ -4632,7 +4556,7 @@ static void test_receive_waits_for_its_arrival_deadline(const void *data)
  */
 static void test_receive_overruns_nothing(const void *data)
 {
-    int sv[2];
+    int sv;
     Bcm b;
     const unsigned int len = 4096;      /* larger than STD_BUF_SIZE */
     uint8_t *frame = g_malloc(len);
@@ -4644,18 +4568,14 @@ static void test_receive_overruns_nothing(const void *data)
     }
     memset(frame, 0xff, 6);             /* broadcast destination */
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    bcm_open(&b, qtest_initf(BCM_MACHINE
-                             " -netdev socket,fd=%d,id=n0"
-                             " -device bcm570x,addr=%02x.0,netdev=n0",
-                             sv[1], BCM_SLOT));
-    rx_open_one(&b, sv[0]);             /* standard ring; no jumbo ring */
+    sv = bcm_socket_init(&b);
+    rx_open_one(&b, sv);             /* standard ring; no jumbo ring */
 
     /* Lay a pattern over the buffer and well past its end. */
     memset(guard, 0xa5, len);
     qtest_memwrite(b.qts, RX_BUF_PHYS, guard, len);
 
-    net_socket_send_frame(sv[0], frame, len);
+    net_socket_send_frame(sv, frame, len);
 
     /*
      * Nothing beyond the posted buffer may have moved. Whether the frame is
@@ -4668,7 +4588,6 @@ static void test_receive_overruns_nothing(const void *data)
     }
 
     bcm_close(&b);
-    close(sv[0]);
     g_free(frame);
     g_free(guard);
 }
@@ -4681,7 +4600,7 @@ static void test_receive_overruns_nothing(const void *data)
  */
 static void test_receive_jumbo_frame(const void *data)
 {
-    int sv[2];
+    int sv;
     Bcm b;
     uint8_t *frame = g_malloc(BCM_JUMBO_FRAME_LEN);
     uint8_t *got = g_malloc(BCM_JUMBO_FRAME_LEN);
@@ -4694,16 +4613,12 @@ static void test_receive_jumbo_frame(const void *data)
     }
     memset(frame, 0xff, 6);     /* broadcast destination */
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    bcm_open(&b, qtest_initf(BCM_MACHINE
-                             " -netdev socket,fd=%d,id=n0"
-                             " -device bcm570x,addr=%02x.0,netdev=n0",
-                             sv[1], BCM_SLOT));
-    rx_open_one(&b, sv[0]);
+    sv = bcm_socket_init(&b);
+    rx_open_one(&b, sv);
     rx_open_jumbo(&b);
     qtest_memset(b.qts, JUMBO_BUF_PHYS, 0, BCM_JUMBO_FRAME_LEN);
 
-    net_socket_send_frame(sv[0], frame, BCM_JUMBO_FRAME_LEN);
+    net_socket_send_frame(sv, frame, BCM_JUMBO_FRAME_LEN);
     wait_for_rx_prod(&b, 1);
 
     /*
@@ -4723,7 +4638,6 @@ static void test_receive_jumbo_frame(const void *data)
     g_assert_cmphex(sb[BCM_STATUS_JUMBO_CONS_IMAGE_OFF + 1], ==, 0x01);
 
     bcm_close(&b);
-    close(sv[0]);
     g_free(frame);
     g_free(got);
 }
@@ -4749,7 +4663,7 @@ static void test_receive_jumbo_frame(const void *data)
 static void test_receive_drops_standard_with_empty_standard_ring(
     const void *data)
 {
-    int sv[2];
+    int sv;
     Bcm b;
     uint8_t first[64], second[64], got[64], untouched[64];
     g_autofree uint8_t *big = g_malloc(BCM_JUMBO_FRAME_LEN);
@@ -4764,19 +4678,15 @@ static void test_receive_drops_standard_with_empty_standard_ring(
     memset(second, 0xff, 6);
     memset(big, 0xff, 6);
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    bcm_open(&b, qtest_initf(BCM_MACHINE
-                             " -netdev socket,fd=%d,id=n0"
-                             " -device bcm570x,addr=%02x.0,netdev=n0",
-                             sv[1], BCM_SLOT));
-    rx_open_one(&b, sv[0]);
+    sv = bcm_socket_init(&b);
+    rx_open_one(&b, sv);
     rx_open_jumbo(&b);
     write_rx_bd(&b, STD_RING_PHYS, 1, STD_STALE_BUF_PHYS);
 
     g_assert_cmpuint(bar_readl(&b, BCM_SRAM_WINDOW +
                                 BCM_SRAM_STATS_NO_MORE_RXBDS), ==, 0);
 
-    net_socket_send_frame(sv[0], first, sizeof(first));
+    net_socket_send_frame(sv, first, sizeof(first));
     wait_for_rx_prod(&b, 1);
     bar_writel(&b, BCM_MBX_RX_CONS0_LO, 1);
 
@@ -4786,8 +4696,8 @@ static void test_receive_drops_standard_with_empty_standard_ring(
     qtest_memset(b.qts, RET_RING_PHYS + BCM_RXBD_SIZE, 0, BCM_RXBD_SIZE);
     qtest_memset(b.qts, STD_STALE_BUF_PHYS, 0xa5, sizeof(second));
     qtest_memset(b.qts, JUMBO_BUF_PHYS, 0xa5, sizeof(second));
-    net_socket_send_frame(sv[0], second, sizeof(second));
-    sgi_wait_socket_read(sv[0]);
+    net_socket_send_frame(sv, second, sizeof(second));
+    sgi_wait_socket_read(sv);
 
     /* Neither buffer written, and no completion. */
     g_assert_cmpuint(read_rx_prod(&b), ==, 1);
@@ -4809,7 +4719,7 @@ static void test_receive_drops_standard_with_empty_standard_ring(
 
     /* The receiver is not latched: a frame for the other ring still lands. */
     qtest_memset(b.qts, JUMBO_BUF_PHYS, 0, BCM_JUMBO_FRAME_LEN);
-    net_socket_send_frame(sv[0], big, BCM_JUMBO_FRAME_LEN);
+    net_socket_send_frame(sv, big, BCM_JUMBO_FRAME_LEN);
     wait_for_rx_prod(&b, 2);
     qtest_memread(b.qts, JUMBO_BUF_PHYS, big_got, BCM_JUMBO_FRAME_LEN);
     g_assert_cmpmem(big_got, BCM_JUMBO_FRAME_LEN, big, BCM_JUMBO_FRAME_LEN);
@@ -4821,7 +4731,7 @@ static void test_receive_drops_standard_with_empty_standard_ring(
 
     /* Posting a standard buffer brings nothing back: that frame is gone. */
     bar_writel(&b, BCM_MBX_RX_STD_PROD_LO, 2);
-    g_usleep(100000);
+    qtest_clock_step(b.qts, RX_ARRIVAL_LATENCY_NS);
     g_assert_cmpuint(read_rx_prod(&b), ==, 2);
     qtest_memread(b.qts, STD_STALE_BUF_PHYS, got, sizeof(got));
     g_assert_cmpmem(got, sizeof(got), untouched, sizeof(untouched));
@@ -4833,7 +4743,6 @@ static void test_receive_drops_standard_with_empty_standard_ring(
                                 BCM_SRAM_STATS_NO_MORE_RXBDS), ==, 1);
 
     bcm_close(&b);
-    close(sv[0]);
 }
 
 /*
@@ -4858,7 +4767,7 @@ static void test_receive_drops_standard_with_empty_standard_ring(
  */
 static void test_receive_drops_oversize_with_empty_jumbo_ring(const void *data)
 {
-    int sv[2];
+    int sv;
     Bcm b;
     g_autofree uint8_t *first = g_malloc(BCM_JUMBO_FRAME_LEN);
     g_autofree uint8_t *second = g_malloc(BCM_JUMBO_FRAME_LEN);
@@ -4873,12 +4782,8 @@ static void test_receive_drops_oversize_with_empty_jumbo_ring(const void *data)
     memset(second, 0xff, 6);
     memset(small, 0xff, 6);
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    bcm_open(&b, qtest_initf(BCM_MACHINE
-                             " -netdev socket,fd=%d,id=n0"
-                             " -device bcm570x,addr=%02x.0,netdev=n0",
-                             sv[1], BCM_SLOT));
-    rx_open_one(&b, sv[0]);
+    sv = bcm_socket_init(&b);
+    rx_open_one(&b, sv);
     rx_open_jumbo(&b);
     write_jumbo_rx_bd(&b, JUMBO_RING_PHYS, 1, JUMBO_STALE_BUF_PHYS,
                       JUMBO_BUF_SIZE);
@@ -4886,7 +4791,7 @@ static void test_receive_drops_oversize_with_empty_jumbo_ring(const void *data)
     g_assert_cmpuint(bar_readl(&b, BCM_SRAM_WINDOW +
                                 BCM_SRAM_STATS_NO_MORE_RXBDS), ==, 0);
 
-    net_socket_send_frame(sv[0], first, BCM_JUMBO_FRAME_LEN);
+    net_socket_send_frame(sv, first, BCM_JUMBO_FRAME_LEN);
     wait_for_rx_prod(&b, 1);
     bar_writel(&b, BCM_MBX_RX_CONS0_LO, 1);
 
@@ -4897,8 +4802,8 @@ static void test_receive_drops_oversize_with_empty_jumbo_ring(const void *data)
     qtest_memset(b.qts, JUMBO_STALE_BUF_PHYS, 0xa5,
                  BCM_JUMBO_FRAME_LEN);
     qtest_memset(b.qts, RX_BUF_PHYS, 0xa5, sizeof(small));
-    net_socket_send_frame(sv[0], second, BCM_JUMBO_FRAME_LEN);
-    sgi_wait_socket_read(sv[0]);
+    net_socket_send_frame(sv, second, BCM_JUMBO_FRAME_LEN);
+    sgi_wait_socket_read(sv);
 
     g_assert_cmpuint(read_rx_prod(&b), ==, 1);
     qtest_memread(b.qts, JUMBO_STALE_BUF_PHYS, got, BCM_JUMBO_FRAME_LEN);
@@ -4920,7 +4825,7 @@ static void test_receive_drops_oversize_with_empty_jumbo_ring(const void *data)
     /*
      * The receiver is not latched: the frame behind the dropped one arrives.
      */
-    net_socket_send_frame(sv[0], small, sizeof(small));
+    net_socket_send_frame(sv, small, sizeof(small));
     wait_for_rx_prod(&b, 2);
     qtest_memread(b.qts, RX_BUF_PHYS, small_got, sizeof(small_got));
     g_assert_cmpmem(small_got, sizeof(small_got), small, sizeof(small));
@@ -4932,7 +4837,7 @@ static void test_receive_drops_oversize_with_empty_jumbo_ring(const void *data)
 
     /* Posting a jumbo buffer brings nothing back: that frame is gone. */
     bar_writel(&b, BCM_MBX_RX_JUMBO_PROD_LO, 2);
-    g_usleep(100000);
+    qtest_clock_step(b.qts, RX_ARRIVAL_LATENCY_NS);
     g_assert_cmpuint(read_rx_prod(&b), ==, 2);
     qtest_memread(b.qts, JUMBO_STALE_BUF_PHYS, got, BCM_JUMBO_FRAME_LEN);
     g_assert_cmpmem(got, BCM_JUMBO_FRAME_LEN,
@@ -4943,7 +4848,6 @@ static void test_receive_drops_oversize_with_empty_jumbo_ring(const void *data)
                                 BCM_SRAM_STATS_NO_MORE_RXBDS), ==, 1);
 
     bcm_close(&b);
-    close(sv[0]);
 }
 
 /*
@@ -5002,19 +4906,15 @@ static void test_receive_checksum_case(const uint8_t *frame, size_t len,
                                        uint16_t expected_ip,
                                        uint16_t expected_l4)
 {
-    int sv[2];
+    int sv;
     Bcm b;
     uint8_t ret[BCM_RXBD_SIZE];
     uint16_t flags;
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    bcm_open(&b, qtest_initf(BCM_MACHINE
-                             " -netdev socket,fd=%d,id=n0"
-                             " -device bcm570x,addr=%02x.0,netdev=n0",
-                             sv[1], BCM_SLOT));
-    rx_open_one(&b, sv[0]);
+    sv = bcm_socket_init(&b);
+    rx_open_one(&b, sv);
     bar_writel(&b, BCM_MODE_CTL, BCM_DMA_SWAP_OPTIONS | mode);
-    net_socket_send_frame(sv[0], frame, len);
+    net_socket_send_frame(sv, frame, len);
     wait_for_rx_prod(&b, 1);
 
     qtest_memread(b.qts, RET_RING_PHYS, ret, sizeof(ret));
@@ -5024,7 +4924,6 @@ static void test_receive_checksum_case(const uint8_t *frame, size_t len,
     g_assert_cmphex(get16dma(ret, BCM_RXBD_IP_CSUM), ==, expected_ip);
     g_assert_cmphex(get16dma(ret, BCM_RXBD_TCP_CSUM), ==, expected_l4);
     bcm_close(&b);
-    close(sv[0]);
 }
 
 /*
@@ -5036,7 +4935,7 @@ static void test_receive_checksum_case(const uint8_t *frame, size_t len,
  */
 static void test_receive_checksum_offload(const void *data)
 {
-    int sv[2];
+    int sv;
     Bcm b;
     uint8_t frame[CKSUM_FRAME_LEN];
     uint8_t ret[BCM_RXBD_SIZE];
@@ -5046,14 +4945,10 @@ static void test_receive_checksum_offload(const void *data)
     memset(frame, 0xff, 6);         /* broadcast destination */
     seal_cksum_frame(frame);
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    bcm_open(&b, qtest_initf(BCM_MACHINE
-                             " -netdev socket,fd=%d,id=n0"
-                             " -device bcm570x,addr=%02x.0,netdev=n0",
-                             sv[1], BCM_SLOT));
-    rx_open_one(&b, sv[0]);
+    sv = bcm_socket_init(&b);
+    rx_open_one(&b, sv);
 
-    net_socket_send_frame(sv[0], frame, sizeof(frame));
+    net_socket_send_frame(sv, frame, sizeof(frame));
     wait_for_rx_prod(&b, 1);
 
     qtest_memread(b.qts, RET_RING_PHYS, ret, sizeof(ret));
@@ -5065,7 +4960,6 @@ static void test_receive_checksum_offload(const void *data)
     g_assert_cmphex(get16dma(ret, BCM_RXBD_TCP_CSUM), ==, BCM_CSUM_GOOD);
 
     bcm_close(&b);
-    close(sv[0]);
 }
 
 static void test_receive_checksum_udp(const void *data)
@@ -5231,7 +5125,7 @@ static void test_receive_checksum_raw_mode(const void *data)
  */
 static void test_receive_checksum_not_ip(const void *data)
 {
-    int sv[2];
+    int sv;
     Bcm b;
     uint8_t frame[CKSUM_FRAME_LEN];
     uint8_t ret[BCM_RXBD_SIZE];
@@ -5243,14 +5137,10 @@ static void test_receive_checksum_not_ip(const void *data)
     frame[12] = 0x08;               /* ARP, not IPv4 */
     frame[13] = 0x06;
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    bcm_open(&b, qtest_initf(BCM_MACHINE
-                             " -netdev socket,fd=%d,id=n0"
-                             " -device bcm570x,addr=%02x.0,netdev=n0",
-                             sv[1], BCM_SLOT));
-    rx_open_one(&b, sv[0]);
+    sv = bcm_socket_init(&b);
+    rx_open_one(&b, sv);
 
-    net_socket_send_frame(sv[0], frame, sizeof(frame));
+    net_socket_send_frame(sv, frame, sizeof(frame));
     wait_for_rx_prod(&b, 1);
 
     qtest_memread(b.qts, RET_RING_PHYS, ret, sizeof(ret));
@@ -5262,7 +5152,6 @@ static void test_receive_checksum_not_ip(const void *data)
     g_assert_cmphex(flags & BCM_RXBDFLAG_END, ==, BCM_RXBDFLAG_END);
 
     bcm_close(&b);
-    close(sv[0]);
 }
 
 /*
@@ -5273,7 +5162,7 @@ static void test_receive_checksum_not_ip(const void *data)
  */
 static void test_receive_oversize_dropped(const void *data)
 {
-    int sv[2];
+    int sv;
     Bcm b;
     uint8_t *frame = g_malloc0(BCM_OVERSIZE_FRAME_LEN);
     uint8_t ret[BCM_RXBD_SIZE];
@@ -5286,21 +5175,17 @@ static void test_receive_oversize_dropped(const void *data)
     }
     memset(small, 0xff, 6);
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    bcm_open(&b, qtest_initf(BCM_MACHINE
-                             " -netdev socket,fd=%d,id=n0"
-                             " -device bcm570x,addr=%02x.0,netdev=n0",
-                             sv[1], BCM_SLOT));
-    rx_open_one(&b, sv[0]);
+    sv = bcm_socket_init(&b);
+    rx_open_one(&b, sv);
 
-    net_socket_send_frame(sv[0], frame, BCM_OVERSIZE_FRAME_LEN);
+    net_socket_send_frame(sv, frame, BCM_OVERSIZE_FRAME_LEN);
 
     /*
      * Nothing completes for it. A frame that does fit, sent after, still
      * arrives and takes descriptor zero. The ring was left usable rather
      * than the oversized frame half-consuming it.
      */
-    net_socket_send_frame(sv[0], small, sizeof(small));
+    net_socket_send_frame(sv, small, sizeof(small));
     wait_for_rx_prod(&b, 1);
 
     qtest_memread(b.qts, RET_RING_PHYS, ret, sizeof(ret));
@@ -5308,7 +5193,6 @@ static void test_receive_oversize_dropped(const void *data)
                     sizeof(small) + BCM_ETH_FCS_LEN);
 
     bcm_close(&b);
-    close(sv[0]);
     g_free(frame);
 }
 
@@ -5326,7 +5210,7 @@ static void test_receive_oversize_dropped(const void *data)
 
 static void test_receive_ring_laps(const void *data)
 {
-    int sv[2];
+    int sv;
     Bcm b;
     uint8_t frame[64];
     uint8_t bd[BCM_RXBD_SIZE];
@@ -5338,12 +5222,7 @@ static void test_receive_ring_laps(const void *data)
     }
     memset(frame, 0xff, 6);     /* broadcast: always accepted */
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    net_socket_set_recv_timeout(sv[0], 10);
-    bcm_open(&b, qtest_initf(BCM_MACHINE
-                             " -netdev socket,fd=%d,id=n0"
-                             " -device bcm570x,addr=%02x.0,netdev=n0",
-                             sv[1], BCM_SLOT));
+    sv = bcm_socket_init(&b);
 
     bar_writel(&b, BCM_RX_STD_RCB_HI, STD_RING_PHYS >> 32);
     bar_writel(&b, BCM_RX_STD_RCB_LO, STD_RING_PHYS & 0xffffffff);
@@ -5376,7 +5255,7 @@ static void test_receive_ring_laps(const void *data)
         /* Clear the entry so its completion cannot be mistaken for an older
          * one still sitting there from the previous lap. */
         qtest_memset(b.qts, slot, 0, BCM_RXBD_SIZE);
-        net_socket_send_frame(sv[0], frame, sizeof(frame));
+        net_socket_send_frame(sv, frame, sizeof(frame));
 
         wait_for_ret_end(&b, idx);
         qtest_memread(b.qts, slot, ret, sizeof(ret));
@@ -5393,7 +5272,6 @@ static void test_receive_ring_laps(const void *data)
     }
 
     bcm_close(&b);
-    close(sv[0]);
 }
 
 /*
@@ -5480,7 +5358,6 @@ static void test_receive_ring_full_recovers(const void *data)
      */
     bar_writel(&b, BCM_MBX_IRQ0_LO, 0);
     g_assert_false(intr_line_up(b.dev));
-    g_usleep(100000);
     qtest_clock_step(b.qts, RX_ARRIVAL_LATENCY_NS);
     qtest_memread(b.qts, RET_RING_PHYS +
                   (uint64_t)(LAP_RET_LEN - 1) * BCM_RXBD_SIZE,
@@ -5544,7 +5421,7 @@ static void test_receive_ring_full_recovers(const void *data)
 static void test_receive_mac_enable(const void *data)
 {
     enum { FRAMES = 4 };
-    int sv[2];
+    int sv;
     Bcm b;
     uint8_t frame[64];
     uint8_t bd[BCM_RXBD_SIZE];
@@ -5556,12 +5433,7 @@ static void test_receive_mac_enable(const void *data)
     }
     memset(frame, 0xff, 6);
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    net_socket_set_recv_timeout(sv[0], 10);
-    bcm_open(&b, qtest_initf(BCM_MACHINE
-                             " -netdev socket,fd=%d,id=n0"
-                             " -device bcm570x,addr=%02x.0,netdev=n0",
-                             sv[1], BCM_SLOT));
+    sv = bcm_socket_init(&b);
 
     /* Everything ready and the doorbell rung, but the receive MAC halted. */
     bar_writel(&b, BCM_RX_STD_RCB_HI, STD_RING_PHYS >> 32);
@@ -5594,16 +5466,16 @@ static void test_receive_mac_enable(const void *data)
     g_assert_cmphex(bar_readl(&b, BCM_RX_MODE) & BCM_RXMODE_ENABLE, ==, 0);
 
     for (i = 0; i < FRAMES; i++) {
-        net_socket_send_frame(sv[0], frame, sizeof(frame));
+        net_socket_send_frame(sv, frame, sizeof(frame));
     }
-    g_usleep(100000);
+    sgi_wait_socket_read(sv);
     g_assert_cmpuint(read_rx_prod(&b), ==, 0);
 
     /* Starting the state machine must not produce any of them. */
     bar_writel(&b, BCM_RX_MODE, BCM_RXMODE_ENABLE);
     g_assert_cmphex(bar_readl(&b, BCM_RX_MODE) & BCM_RXMODE_ENABLE, ==,
                     BCM_RXMODE_ENABLE);
-    g_usleep(100000);
+    qtest_clock_step(b.qts, RX_ARRIVAL_LATENCY_NS);
     g_assert_cmpuint(read_rx_prod(&b), ==, 0);
     qtest_memread(b.qts, RET_RING_PHYS, ret, sizeof(ret));
     g_assert_cmphex(get16dma(ret, BCM_RXBD_FLAGS) & BCM_RXBDFLAG_END, ==, 0);
@@ -5611,7 +5483,7 @@ static void test_receive_mac_enable(const void *data)
     /* Running now, so a frame sent now lands. */
     memset(frame, 0x5e, sizeof(frame));
     memset(frame, 0xff, 6);
-    net_socket_send_frame(sv[0], frame, sizeof(frame));
+    net_socket_send_frame(sv, frame, sizeof(frame));
     wait_for_rx_prod(&b, 1);
     g_assert_true(intr_line_up(b.dev));
     qtest_memread(b.qts, RET_RING_PHYS, ret, sizeof(ret));
@@ -5627,23 +5499,22 @@ static void test_receive_mac_enable(const void *data)
     bar_writel(&b, BCM_RX_MODE, 0);
     memset(frame, 0x7a, sizeof(frame));
     memset(frame, 0xff, 6);
-    net_socket_send_frame(sv[0], frame, sizeof(frame));
-    sgi_wait_socket_read(sv[0]);
+    net_socket_send_frame(sv, frame, sizeof(frame));
+    sgi_wait_socket_read(sv);
     g_assert_cmpuint(read_rx_prod(&b), ==, 1);
     bar_writel(&b, BCM_RX_MODE, BCM_RXMODE_ENABLE);
-    g_usleep(100000);
+    qtest_clock_step(b.qts, RX_ARRIVAL_LATENCY_NS);
     g_assert_cmpuint(read_rx_prod(&b), ==, 1);
 
     memset(frame, 0x3c, sizeof(frame));
     memset(frame, 0xff, 6);
-    net_socket_send_frame(sv[0], frame, sizeof(frame));
+    net_socket_send_frame(sv, frame, sizeof(frame));
     wait_for_rx_prod(&b, 2);
     qtest_memread(b.qts, RET_RING_PHYS + BCM_RXBD_SIZE, ret, sizeof(ret));
     g_assert_cmphex(get16dma(ret, BCM_RXBD_FLAGS) & BCM_RXBDFLAG_END, ==,
                     BCM_RXBDFLAG_END);
 
     bcm_close(&b);
-    close(sv[0]);
 }
 
 /*
@@ -5664,7 +5535,7 @@ static void test_receive_mac_enable(const void *data)
  */
 static void test_queued_receive_released_by_producer(const void *data)
 {
-    int sv[2];
+    int sv;
     Bcm b;
     uint8_t frame[64], got[64];
     uint8_t ret[BCM_RXBD_SIZE];
@@ -5672,11 +5543,7 @@ static void test_queued_receive_released_by_producer(const void *data)
     memset(frame, 0x7c, sizeof(frame));
     memset(frame, 0xff, 6);
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    bcm_open(&b, qtest_initf(BCM_MACHINE
-                             " -netdev socket,fd=%d,id=n0"
-                             " -device bcm570x,addr=%02x.0,netdev=n0",
-                             sv[1], BCM_SLOT));
+    sv = bcm_socket_init(&b);
 
     bar_writel(&b, BCM_RX_STD_RCB_HI, STD_RING_PHYS >> 32);
     bar_writel(&b, BCM_RX_STD_RCB_LO, STD_RING_PHYS & 0xffffffff);
@@ -5703,8 +5570,8 @@ static void test_queued_receive_released_by_producer(const void *data)
     bar_writel(&b, BCM_HCC_MODE, BCM_HCC_ENABLE);
     bar_writel(&b, BCM_RX_MODE, BCM_RXMODE_ENABLE);
 
-    net_socket_send_frame(sv[0], frame, sizeof(frame));
-    sgi_wait_socket_read(sv[0]);
+    net_socket_send_frame(sv, frame, sizeof(frame));
+    sgi_wait_socket_read(sv);
     g_assert_cmpuint(read_rx_prod(&b), ==, 0);
     qtest_memread(b.qts, RET_RING_PHYS, ret, sizeof(ret));
     g_assert_cmphex(get16dma(ret, BCM_RXBD_FLAGS) & BCM_RXBDFLAG_END, ==, 0);
@@ -5721,7 +5588,6 @@ static void test_queued_receive_released_by_producer(const void *data)
                     BCM_RXBDFLAG_END);
 
     bcm_close(&b);
-    close(sv[0]);
 }
 
 /*
@@ -5734,7 +5600,7 @@ static void test_queued_receive_released_by_producer(const void *data)
 static void test_receive_queue_reset(const void *data)
 {
     bool system_reset = GPOINTER_TO_INT(data);
-    int sv[2];
+    int sv;
     Bcm b;
     uint8_t stale[64];
     uint8_t fresh[64];
@@ -5745,14 +5611,10 @@ static void test_receive_queue_reset(const void *data)
     memset(fresh, 0xa7, sizeof(fresh));
     memset(fresh, 0xff, 6);
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    bcm_open(&b, qtest_initf(BCM_MACHINE
-                             " -netdev socket,fd=%d,id=n0"
-                             " -device bcm570x,addr=%02x.0,netdev=n0",
-                             sv[1], BCM_SLOT));
+    sv = bcm_socket_init(&b);
 
-    net_socket_send_frame(sv[0], stale, sizeof(stale));
-    sgi_wait_socket_read(sv[0]);
+    net_socket_send_frame(sv, stale, sizeof(stale));
+    sgi_wait_socket_read(sv);
 
     if (system_reset) {
         /* The reset clears the BAR; libqos wants each mapping released. */
@@ -5767,20 +5629,19 @@ static void test_receive_queue_reset(const void *data)
         bar_writel(&b, BCM_MODE_CTL, BCM_DMA_SWAP_OPTIONS);
     }
 
-    rx_open_one(&b, sv[0]);
+    rx_open_one(&b, sv);
     bar_writel(&b, BCM_MBX_IRQ0_LO, 0);
-    net_socket_send_frame(sv[0], fresh, sizeof(fresh));
+    net_socket_send_frame(sv, fresh, sizeof(fresh));
     wait_for_rx_prod(&b, 1);
     qtest_memread(b.qts, RX_BUF_PHYS, got, sizeof(got));
     g_assert_cmpmem(got, sizeof(got), fresh, sizeof(fresh));
 
     bcm_close(&b);
-    close(sv[0]);
 }
 
 static void test_receive_round_trip(const void *data)
 {
-    int sv[2];
+    int sv;
     Bcm b;
     uint8_t frame[64];
     uint8_t bd[BCM_RXBD_SIZE];
@@ -5794,11 +5655,7 @@ static void test_receive_round_trip(const void *data)
     }
     memset(frame, 0xff, 6);     /* broadcast destination */
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    bcm_open(&b, qtest_initf(BCM_MACHINE
-                             " -netdev socket,fd=%d,id=n0"
-                             " -device bcm570x,addr=%02x.0,netdev=n0",
-                             sv[1], BCM_SLOT));
+    sv = bcm_socket_init(&b);
 
     /* Standard-ring RCB in CSRs, return-ring RCB in SRAM, status block on. */
     bar_writel(&b, BCM_RX_STD_RCB_HI, STD_RING_PHYS >> 32);
@@ -5826,7 +5683,7 @@ static void test_receive_round_trip(const void *data)
     qtest_memset(b.qts, STATUS_PHYS, 0, BCM_STATUS_BLK_SIZE);
 
     bar_writel(&b, BCM_MBX_RX_STD_PROD_LO, 1);
-    net_socket_send_frame(sv[0], frame, sizeof(frame));
+    net_socket_send_frame(sv, frame, sizeof(frame));
     wait_for_rx_prod(&b, 1);
 
     /* The completed descriptor landed in the return ring. */
@@ -5875,7 +5732,7 @@ static void test_receive_round_trip(const void *data)
     put32dma(bd + 4, (RX_BUF_PHYS + 0x1000) & 0xffffffff);
     qtest_memwrite(b.qts, STD_RING_PHYS + BCM_RXBD_SIZE, bd, sizeof(bd));
     bar_writel(&b, BCM_MBX_RX_STD_PROD_LO, 2);
-    net_socket_send_frame(sv[0], frame, sizeof(frame));
+    net_socket_send_frame(sv, frame, sizeof(frame));
     wait_for_rx_prod(&b, 2);
     qtest_memread(b.qts, STATUS_PHYS, sb, sizeof(sb));
     g_assert_cmphex(sb[BCM_STATUS_STD_CONS_IMAGE_OFF], ==, 0x00);
@@ -5885,45 +5742,35 @@ static void test_receive_round_trip(const void *data)
                     BCM_PHY_IDR1_VALUE);
 
     bcm_close(&b);
-    close(sv[0]);
 }
 
 /* A refused descriptor read leaves the queued frame and slot retryable. */
 static void test_receive_descriptor_dma_error(const void *data)
 {
-    g_autofree char *logfile = NULL;
+    const char *logfile = NULL;
+    gsize log_off = 0;
     uint8_t frame[64], landed[sizeof(frame)] = { 0 };
     uint8_t zero_landed[sizeof(landed)] = { 0 };
     uint8_t ret[BCM_RXBD_SIZE], zero[BCM_RXBD_SIZE] = { 0 };
     Bcm b;
     unsigned int i;
     uint32_t tag;
-    int logfd;
-    int sv[2];
+    int sv;
 
     for (i = 0; i < sizeof(frame); i++) {
         frame[i] = (uint8_t)(i * 5 + 3);
     }
     memset(frame, 0xff, 6);
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    logfd = g_file_open_tmp("bcm570x-rx-descriptor-error-XXXXXX", &logfile,
-                            NULL);
-    g_assert_cmpint(logfd, >=, 0);
-    close(logfd);
-    bcm_open(&b, qtest_initf(BCM_MACHINE
-                             " -netdev socket,fd=%d,id=n0"
-                             " -device bcm570x,addr=%02x.0,netdev=n0"
-                             " -d guest_errors -D %s",
-                             sv[1], BCM_SLOT, logfile));
-    rx_open_one(&b, sv[0]);
+    sv = bcm_log_socket_init(&b, &logfile, &log_off);
+    rx_open_one(&b, sv);
     bar_writel(&b, BCM_RX_STD_RCB_HI, UNMAPPED_PHYS >> 32);
     bar_writel(&b, BCM_RX_STD_RCB_LO, UNMAPPED_PHYS & 0xffffffff);
     bar_writel(&b, BCM_MBX_IRQ0_LO, 0);
     tag = read_status_tag(&b);
 
-    net_socket_send_frame(sv[0], frame, sizeof(frame));
-    wait_for_log_marker(b.qts, logfile,
-                        "bcm570x: receive descriptor 0 read failed");
+    net_socket_send_frame(sv, frame, sizeof(frame));
+    wait_for_log_marker_from(b.qts, logfile, log_off,
+                             "bcm570x: receive descriptor 0 read failed");
     qtest_memread(b.qts, RET_RING_PHYS, ret, sizeof(ret));
     g_assert_cmpmem(ret, sizeof(ret), zero, sizeof(zero));
     qtest_memread(b.qts, RX_BUF_PHYS, landed, sizeof(landed));
@@ -5941,15 +5788,12 @@ static void test_receive_descriptor_dma_error(const void *data)
     g_assert_cmpmem(landed, sizeof(landed), frame, sizeof(frame));
 
     bcm_close(&b);
-    close(sv[0]);
-    close(sv[1]);
-    unlink(logfile);
 }
 
 /* A refused completion write leaves the queued frame and slot retryable. */
 static void test_receive_completion_dma_error(const void *data)
 {
-    int sv[2];
+    int sv;
     Bcm b;
     uint8_t frame[64];
     uint8_t ret[BCM_RXBD_SIZE];
@@ -5960,18 +5804,14 @@ static void test_receive_completion_dma_error(const void *data)
     }
     memset(frame, 0xff, 6);
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    bcm_open(&b, qtest_initf(BCM_MACHINE
-                             " -netdev socket,fd=%d,id=n0"
-                             " -device bcm570x,addr=%02x.0,netdev=n0",
-                             sv[1], BCM_SLOT));
-    rx_open_one(&b, sv[0]);
+    sv = bcm_socket_init(&b);
+    rx_open_one(&b, sv);
     ind_mem_writel(&b, BCM_SRAM_RX_RETURN_RCB + 0,
                    UNMAPPED_PHYS >> 32);
     ind_mem_writel(&b, BCM_SRAM_RX_RETURN_RCB + 4,
                    UNMAPPED_PHYS & 0xffffffff);
 
-    net_socket_send_frame(sv[0], frame, sizeof(frame));
+    net_socket_send_frame(sv, frame, sizeof(frame));
     wait_for_landed(&b, frame, sizeof(frame));
     g_assert_cmphex(read_rx_prod(&b), ==, 0);
 
@@ -5984,36 +5824,26 @@ static void test_receive_completion_dma_error(const void *data)
     g_assert_cmphex(get16dma(ret, BCM_RXBD_IDX), ==, 0);
 
     bcm_close(&b);
-    close(sv[0]);
 }
 
 /* A refused payload write must not publish or consume the receive entry. */
 static void test_receive_payload_dma_error(const void *data)
 {
-    g_autofree char *logfile = NULL;
+    const char *logfile = NULL;
+    gsize log_off = 0;
     uint8_t frame[64], landed[sizeof(frame)];
     uint8_t bd[BCM_RXBD_SIZE] = { 0 };
     uint8_t ret[BCM_RXBD_SIZE], zero[BCM_RXBD_SIZE] = { 0 };
     Bcm b;
     unsigned int i;
     uint32_t tag;
-    int logfd;
-    int sv[2];
+    int sv;
 
     for (i = 0; i < sizeof(frame); i++) {
         frame[i] = (uint8_t)(i * 5 + 3);
     }
     memset(frame, 0xff, 6);
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    logfd = g_file_open_tmp("bcm570x-rx-payload-error-XXXXXX", &logfile,
-                            NULL);
-    g_assert_cmpint(logfd, >=, 0);
-    close(logfd);
-    bcm_open(&b, qtest_initf(BCM_MACHINE
-                             " -netdev socket,fd=%d,id=n0"
-                             " -device bcm570x,addr=%02x.0,netdev=n0"
-                             " -d guest_errors -D %s",
-                             sv[1], BCM_SLOT, logfile));
+    sv = bcm_log_socket_init(&b, &logfile, &log_off);
 
     bar_writel(&b, BCM_RX_STD_RCB_HI, STD_RING_PHYS >> 32);
     bar_writel(&b, BCM_RX_STD_RCB_LO, STD_RING_PHYS & 0xffffffff);
@@ -6039,9 +5869,10 @@ static void test_receive_payload_dma_error(const void *data)
     bar_writel(&b, BCM_MBX_IRQ0_LO, 0);
     tag = read_status_tag(&b);
 
-    net_socket_send_frame(sv[0], frame, sizeof(frame));
-    wait_for_log_marker(b.qts, logfile,
-                        "bcm570x: receive payload write at 0x4000000 failed");
+    net_socket_send_frame(sv, frame, sizeof(frame));
+    wait_for_log_marker_from(b.qts, logfile, log_off,
+                             "bcm570x: receive payload write at 0x4000000 "
+                             "failed");
     qtest_memread(b.qts, RET_RING_PHYS, ret, sizeof(ret));
     g_assert_cmpmem(ret, sizeof(ret), zero, sizeof(zero));
     g_assert_cmphex(read_status_tag(&b), ==, tag);
@@ -6064,9 +5895,6 @@ static void test_receive_payload_dma_error(const void *data)
     g_assert_true(intr_line_up(b.dev));
 
     bcm_close(&b);
-    close(sv[0]);
-    close(sv[1]);
-    unlink(logfile);
 }
 
 typedef enum RxDmaFault {
@@ -6102,10 +5930,10 @@ static void test_receive_dma_error_after_progress(const void *data)
     uint8_t ret[BCM_RXBD_SIZE];
     uint32_t tag;
     unsigned int i;
-    g_autofree char *logfile = NULL;
+    const char *logfile = NULL;
+    gsize log_off = 0;
     Bcm b;
-    int logfd;
-    int sv[2];
+    int sv;
 
     for (i = 0; i < sizeof(first); i++) {
         first[i] = (uint8_t)(i + 0x21);
@@ -6114,16 +5942,7 @@ static void test_receive_dma_error_after_progress(const void *data)
     memset(first, 0xff, 6);
     memset(second, 0xff, 6);
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    logfd = g_file_open_tmp("bcm570x-rx-progress-error-XXXXXX", &logfile,
-                            NULL);
-    g_assert_cmpint(logfd, >=, 0);
-    close(logfd);
-    bcm_open(&b, qtest_initf(BCM_MACHINE
-                             " -netdev socket,fd=%d,id=n0"
-                             " -device bcm570x,addr=%02x.0,netdev=n0"
-                             " -d guest_errors -D %s",
-                             sv[1], BCM_SLOT, logfile));
+    sv = bcm_log_socket_init(&b, &logfile, &log_off);
 
     bar_writel(&b, BCM_RX_STD_RCB_HI, std_ring >> 32);
     bar_writel(&b, BCM_RX_STD_RCB_LO, std_ring & 0xffffffff);
@@ -6156,7 +5975,7 @@ static void test_receive_dma_error_after_progress(const void *data)
     bar_writel(&b, BCM_HCC_MODE, BCM_HCC_ENABLE);
     bar_writel(&b, BCM_RX_MODE, BCM_RXMODE_ENABLE);
 
-    net_socket_send_frame(sv[0], first, sizeof(first));
+    net_socket_send_frame(sv, first, sizeof(first));
     wait_for_rx_prod(&b, 1);
 
     qtest_memread(b.qts, RX_BUF_PHYS, got, sizeof(got));
@@ -6168,8 +5987,8 @@ static void test_receive_dma_error_after_progress(const void *data)
     tag = read_status_tag(&b);
     g_assert_true(intr_line_up(b.dev));
 
-    net_socket_send_frame(sv[0], second, sizeof(second));
-    wait_for_log_marker(b.qts, logfile, fault_marker);
+    net_socket_send_frame(sv, second, sizeof(second));
+    wait_for_log_marker_from(b.qts, logfile, log_off, fault_marker);
     g_assert_cmpuint(read_rx_prod(&b), ==, 1);
     g_assert_cmphex(read_status_tag(&b), ==, tag);
 
@@ -6211,14 +6030,11 @@ static void test_receive_dma_error_after_progress(const void *data)
     /* No queued duplicate survives the successful retry. */
     tag = read_status_tag(&b);
     bar_writel(&b, BCM_MBX_RX_STD_PROD_LO, 2);
-    g_usleep(100000);
+    qtest_clock_step(b.qts, RX_ARRIVAL_LATENCY_NS);
     g_assert_cmpuint(read_rx_prod(&b), ==, 2);
     g_assert_cmphex(read_status_tag(&b), ==, tag);
 
     bcm_close(&b);
-    close(sv[0]);
-    close(sv[1]);
-    unlink(logfile);
 }
 
 /*
@@ -6237,7 +6053,7 @@ static void test_receive_dma_error_after_progress(const void *data)
  */
 static void test_receive_interrupt_coalescing(const void *data)
 {
-    int sv[2];
+    int sv;
     Bcm b;
     uint8_t frame[64];
     uint8_t bd[BCM_RXBD_SIZE];
@@ -6251,11 +6067,7 @@ static void test_receive_interrupt_coalescing(const void *data)
     }
     memset(frame, 0xff, 6);          /* broadcast; always accepted */
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    bcm_open(&b, qtest_initf(BCM_MACHINE
-                             " -netdev socket,fd=%d,id=n0"
-                             " -device bcm570x,addr=%02x.0,netdev=n0",
-                             sv[1], BCM_SLOT));
+    sv = bcm_socket_init(&b);
 
     /*
      * Standard-ring RCB in CSRs, return-ring RCB in SRAM, a ring long enough
@@ -6302,7 +6114,7 @@ static void test_receive_interrupt_coalescing(const void *data)
      * Send the whole burst, then wait for the receive producer to reach it.
      */
     for (i = 0; i < frames; i++) {
-        net_socket_send_frame(sv[0], frame, sizeof(frame));
+        net_socket_send_frame(sv, frame, sizeof(frame));
     }
     wait_for_rx_prod(&b, frames);
 
@@ -6315,7 +6127,6 @@ static void test_receive_interrupt_coalescing(const void *data)
     g_assert_cmpuint(tag_after - tag_before, ==, frames / coal);
 
     bcm_close(&b);
-    close(sv[0]);
 }
 
 /*
@@ -6328,7 +6139,7 @@ static void test_receive_interrupt_coalescing(const void *data)
  */
 static void test_receive_coalescing_timer(const void *data)
 {
-    int sv[2];
+    int sv;
     Bcm b;
     uint8_t frame[64];
     uint8_t bd[BCM_RXBD_SIZE];
@@ -6354,11 +6165,7 @@ static void test_receive_coalescing_timer(const void *data)
     }
     memset(frame, 0xff, 6);          /* broadcast; always accepted */
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    bcm_open(&b, qtest_initf(BCM_MACHINE
-                             " -netdev socket,fd=%d,id=n0"
-                             " -device bcm570x,addr=%02x.0,netdev=n0",
-                             sv[1], BCM_SLOT));
+    sv = bcm_socket_init(&b);
 
     bar_writel(&b, BCM_RX_STD_RCB_HI, STD_RING_PHYS >> 32);
     bar_writel(&b, BCM_RX_STD_RCB_LO, STD_RING_PHYS & 0xffffffff);
@@ -6388,7 +6195,7 @@ static void test_receive_coalescing_timer(const void *data)
     tag_before = read_status_tag(&b);
 
     for (i = 0; i < frames; i++) {
-        net_socket_send_frame(sv[0], frame, sizeof(frame));
+        net_socket_send_frame(sv, frame, sizeof(frame));
     }
     /*
  * status update yet: the count is below the group size and no tick has
@@ -6408,7 +6215,6 @@ static void test_receive_coalescing_timer(const void *data)
     g_assert_cmpuint(read_status_tag(&b) - tag_before, ==, 1);
 
     bcm_close(&b);
-    close(sv[0]);
 }
 
 /*
@@ -6418,7 +6224,7 @@ static void test_receive_coalescing_timer(const void *data)
  */
 static void test_receive_coalescing_zero_ticks(const void *data)
 {
-    int sv[2];
+    int sv;
     Bcm b;
     uint8_t frame[64];
     uint8_t status[BCM_STATUS_BLK_SIZE];
@@ -6426,26 +6232,21 @@ static void test_receive_coalescing_zero_ticks(const void *data)
     memset(frame, 0x41, sizeof(frame));
     memset(frame, 0xff, 6);
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    bcm_open(&b, qtest_initf(BCM_MACHINE
-                             " -netdev socket,fd=%d,id=n0"
-                             " -device bcm570x,addr=%02x.0,netdev=n0",
-                             sv[1], BCM_SLOT));
+    sv = bcm_socket_init(&b);
     rx_criteria_open(&b, 2, 2, 0);
 
-    net_socket_send_frame(sv[0], frame, sizeof(frame));
+    net_socket_send_frame(sv, frame, sizeof(frame));
     wait_for_ret_end(&b, 0);
     qtest_clock_step(b.qts, 1000 * 1000 * 1000);
     g_assert_cmpuint(read_status_tag(&b), ==, 0);
 
-    net_socket_send_frame(sv[0], frame, sizeof(frame));
+    net_socket_send_frame(sv, frame, sizeof(frame));
     wait_for_rx_prod(&b, 2);
     g_assert_cmpuint(read_status_tag(&b), ==, 1);
     qtest_memread(b.qts, STATUS_PHYS, status, sizeof(status));
     g_assert_cmphex(get16dma(status, BCM_STATUS_RX_PROD_OFF), ==, 2);
 
     bcm_close(&b);
-    close(sv[0]);
 }
 
 /*
@@ -6457,7 +6258,7 @@ static void test_receive_coalescing_zero_ticks(const void *data)
  */
 static void test_receive_without_a_criterion_is_silent(const void *data)
 {
-    int sv[2];
+    int sv;
     Bcm b;
     uint8_t frame[64];
     uint8_t status[BCM_STATUS_BLK_SIZE];
@@ -6465,14 +6266,10 @@ static void test_receive_without_a_criterion_is_silent(const void *data)
     memset(frame, 0x21, sizeof(frame));
     memset(frame, 0xff, 6);
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    bcm_open(&b, qtest_initf(BCM_MACHINE
-                             " -netdev socket,fd=%d,id=n0"
-                             " -device bcm570x,addr=%02x.0,netdev=n0",
-                             sv[1], BCM_SLOT));
+    sv = bcm_socket_init(&b);
     rx_criteria_open(&b, 1, 0, 0);
 
-    net_socket_send_frame(sv[0], frame, sizeof(frame));
+    net_socket_send_frame(sv, frame, sizeof(frame));
     wait_for_ret_end(&b, 0);
 
     qtest_clock_step(b.qts, 1000 * 1000 * 1000);
@@ -6483,13 +6280,12 @@ static void test_receive_without_a_criterion_is_silent(const void *data)
     g_assert_false(intr_line_up(b.dev));
 
     bcm_close(&b);
-    close(sv[0]);
 }
 
 /* The transmit side of the same silence. */
 static void test_transmit_without_a_criterion_is_silent(const void *data)
 {
-    int sv[2];
+    int sv;
     Bcm b;
     uint8_t frame[64];
     uint8_t got[128];
@@ -6498,17 +6294,12 @@ static void test_transmit_without_a_criterion_is_silent(const void *data)
     memset(frame, 0x2f, sizeof(frame));
     memset(frame, 0xff, 6);
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    net_socket_set_recv_timeout(sv[0], 10);
-    bcm_open(&b, qtest_initf(BCM_MACHINE
-                             " -netdev socket,fd=%d,id=n0"
-                             " -device bcm570x,addr=%02x.0,netdev=n0",
-                             sv[1], BCM_SLOT));
+    sv = bcm_socket_init(&b);
     txc_setup(&b, 0, 0);
     bar_writel(&b, BCM_MBX_IRQ0_LO, 0);
 
     txc_post_one_at(&b, frame, sizeof(frame), 0);
-    g_assert_cmpint(net_socket_recv_frame(sv[0], got, sizeof(got)), ==,
+    g_assert_cmpint(net_socket_recv_frame(sv, got, sizeof(got)), ==,
                     sizeof(frame));
 
     qtest_clock_step(b.qts, 1000 * 1000 * 1000);
@@ -6519,7 +6310,6 @@ static void test_transmit_without_a_criterion_is_silent(const void *data)
     g_assert_false(intr_line_up(b.dev));
 
     bcm_close(&b);
-    close(sv[0]);
 }
 
 /*
@@ -6535,7 +6325,7 @@ static void test_transmit_without_a_criterion_is_silent(const void *data)
  */
 static void test_receive_expired_timer_reports_at_once(const void *data)
 {
-    int sv[2];
+    int sv;
     Bcm b;
     uint8_t frame[64];
     const unsigned int ticks = 50;
@@ -6543,11 +6333,7 @@ static void test_receive_expired_timer_reports_at_once(const void *data)
     memset(frame, 0x33, sizeof(frame));
     memset(frame, 0xff, 6);
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    bcm_open(&b, qtest_initf(BCM_MACHINE
-                             " -netdev socket,fd=%d,id=n0"
-                             " -device bcm570x,addr=%02x.0,netdev=n0",
-                             sv[1], BCM_SLOT));
+    sv = bcm_socket_init(&b);
     /* A count too large to fire, so only the timer can report anything. */
     rx_criteria_open(&b, 2, 8, ticks);
 
@@ -6556,18 +6342,17 @@ static void test_receive_expired_timer_reports_at_once(const void *data)
     g_assert_cmpuint(read_status_tag(&b), ==, 0);
 
     /* The frame lands on an expired timer and is reported without waiting. */
-    net_socket_send_frame(sv[0], frame, sizeof(frame));
+    net_socket_send_frame(sv, frame, sizeof(frame));
     wait_for_rx_prod(&b, 1);
     g_assert_cmpuint(read_status_tag(&b), ==, 1);
 
     bcm_close(&b);
-    close(sv[0]);
 }
 
 /* The transmit timer expires on the same terms. */
 static void test_transmit_expired_timer_reports_at_once(const void *data)
 {
-    int sv[2];
+    int sv;
     Bcm b;
     uint8_t frame[64];
     uint8_t got[128];
@@ -6576,24 +6361,18 @@ static void test_transmit_expired_timer_reports_at_once(const void *data)
     memset(frame, 0x44, sizeof(frame));
     memset(frame, 0xff, 6);
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    net_socket_set_recv_timeout(sv[0], 10);
-    bcm_open(&b, qtest_initf(BCM_MACHINE
-                             " -netdev socket,fd=%d,id=n0"
-                             " -device bcm570x,addr=%02x.0,netdev=n0",
-                             sv[1], BCM_SLOT));
+    sv = bcm_socket_init(&b);
     txc_setup(&b, 8, ticks);
 
     qtest_clock_step(b.qts, (int64_t)ticks * 1000 * 4);
     g_assert_cmpuint(read_status_tag(&b), ==, 0);
 
     txc_post_one_at(&b, frame, sizeof(frame), 0);
-    g_assert_cmpint(net_socket_recv_frame(sv[0], got, sizeof(got)), ==,
+    g_assert_cmpint(net_socket_recv_frame(sv, got, sizeof(got)), ==,
                     sizeof(frame));
     g_assert_cmpuint(read_status_tag(&b), ==, 1);
 
     bcm_close(&b);
-    close(sv[0]);
 }
 
 /*
@@ -6607,7 +6386,7 @@ static void test_transmit_expired_timer_reports_at_once(const void *data)
 static void test_receive_producer_follows_its_completion(const void *data)
 {
     const unsigned int frames = 3;
-    int sv[2];
+    int sv;
     Bcm b;
     uint8_t frame[64];
     uint8_t bd[BCM_RXBD_SIZE];
@@ -6616,15 +6395,11 @@ static void test_receive_producer_follows_its_completion(const void *data)
     memset(frame, 0x55, sizeof(frame));
     memset(frame, 0xff, 6);
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    bcm_open(&b, qtest_initf(BCM_MACHINE
-                             " -netdev socket,fd=%d,id=n0"
-                             " -device bcm570x,addr=%02x.0,netdev=n0",
-                             sv[1], BCM_SLOT));
+    sv = bcm_socket_init(&b);
     rx_criteria_open(&b, frames, 1, 0);
 
     for (i = 0; i < frames; i++) {
-        net_socket_send_frame(sv[0], frame, sizeof(frame));
+        net_socket_send_frame(sv, frame, sizeof(frame));
         wait_for_rx_prod(&b, i + 1);
 
         /* The descriptor the producer just passed carries the frame... */
@@ -6644,7 +6419,6 @@ static void test_receive_producer_follows_its_completion(const void *data)
     }
 
     bcm_close(&b);
-    close(sv[0]);
 }
 
 /* A failed status DMA must leave a completed receive group retryable. */
@@ -6655,15 +6429,11 @@ static void test_receive_coalescing_status_dma_retry(const void *data)
     uint8_t bd[BCM_RXBD_SIZE] = { 0 };
     uint8_t status[BCM_STATUS_BLK_SIZE];
     Bcm b;
-    int sv[2];
+    int sv;
 
     memset(frame, 0x6d, sizeof(frame));
     memset(frame, 0xff, 6);
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    bcm_open(&b, qtest_initf(BCM_MACHINE
-                             " -netdev socket,fd=%d,id=n0"
-                             " -device bcm570x,addr=%02x.0,netdev=n0",
-                             sv[1], BCM_SLOT));
+    sv = bcm_socket_init(&b);
 
     bar_writel(&b, BCM_RX_STD_RCB_HI, STD_RING_PHYS >> 32);
     bar_writel(&b, BCM_RX_STD_RCB_LO, STD_RING_PHYS & 0xffffffff);
@@ -6686,7 +6456,7 @@ static void test_receive_coalescing_status_dma_retry(const void *data)
     bar_writel(&b, BCM_MBX_IRQ0_LO, 0);
     bar_writel(&b, BCM_MBX_RX_STD_PROD_LO, 1);
 
-    net_socket_send_frame(sv[0], frame, sizeof(frame));
+    net_socket_send_frame(sv, frame, sizeof(frame));
     wait_for_ret_end(&b, 0);
     qtest_memread(b.qts, STATUS_PHYS, status, sizeof(status));
     g_assert_cmphex(get16dma(status, BCM_STATUS_RX_PROD_OFF), ==, 0);
@@ -6706,7 +6476,6 @@ static void test_receive_coalescing_status_dma_retry(const void *data)
     g_assert_true(intr_line_up(b.dev));
 
     bcm_close(&b);
-    close(sv[0]);
 }
 
 /*
@@ -6736,7 +6505,7 @@ static void bcm_rearm_status_after_reset(Bcm *b, unsigned int ticks)
  */
 static void test_global_reset_cancels_receive_coalescing(const void *data)
 {
-    int sv[2];
+    int sv;
     Bcm b;
     uint8_t frame[64];
     const unsigned int ticks = 50;
@@ -6744,16 +6513,12 @@ static void test_global_reset_cancels_receive_coalescing(const void *data)
     memset(frame, 0x72, sizeof(frame));
     memset(frame, 0xff, 6);
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    bcm_open(&b, qtest_initf(BCM_MACHINE
-                             " -netdev socket,fd=%d,id=n0"
-                             " -device bcm570x,addr=%02x.0,netdev=n0",
-                             sv[1], BCM_SLOT));
-    rx_open_one(&b, sv[0]);
+    sv = bcm_socket_init(&b);
+    rx_open_one(&b, sv);
     bar_writel(&b, BCM_HCC_RX_MAX_COAL_BDS, 8);
     bar_writel(&b, BCM_HCC_RX_COAL_TICKS, ticks);
 
-    net_socket_send_frame(sv[0], frame, sizeof(frame));
+    net_socket_send_frame(sv, frame, sizeof(frame));
     wait_for_ret_end(&b, 0);
     g_assert_cmpuint(read_status_tag(&b), ==, 0);
 
@@ -6769,7 +6534,6 @@ static void test_global_reset_cancels_receive_coalescing(const void *data)
     g_assert_cmpuint(read_status_tag(&b), ==, 0);
 
     bcm_close(&b);
-    close(sv[0]);
 }
 
 /*
@@ -6778,7 +6542,7 @@ static void test_global_reset_cancels_receive_coalescing(const void *data)
  */
 static void test_system_reset_cancels_transmit_coalescing(const void *data)
 {
-    int sv[2];
+    int sv;
     Bcm b;
     uint8_t frame[64];
     uint8_t got[128];
@@ -6787,15 +6551,10 @@ static void test_system_reset_cancels_transmit_coalescing(const void *data)
     memset(frame, 0x93, sizeof(frame));
     memset(frame, 0xff, 6);
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    net_socket_set_recv_timeout(sv[0], 10);
-    bcm_open(&b, qtest_initf(BCM_MACHINE
-                             " -netdev socket,fd=%d,id=n0"
-                             " -device bcm570x,addr=%02x.0,netdev=n0",
-                             sv[1], BCM_SLOT));
+    sv = bcm_socket_init(&b);
     txc_setup(&b, 8, ticks);
     txc_post(&b, frame, sizeof(frame), 1);
-    g_assert_cmpint(net_socket_recv_frame(sv[0], got, sizeof(got)), ==,
+    g_assert_cmpint(net_socket_recv_frame(sv, got, sizeof(got)), ==,
                     sizeof(frame));
     g_assert_cmpuint(read_status_tag(&b), ==, 0);
 
@@ -6806,7 +6565,6 @@ static void test_system_reset_cancels_transmit_coalescing(const void *data)
     g_assert_cmpuint(read_status_tag(&b), ==, 0);
 
     bcm_close(&b);
-    close(sv[0]);
 }
 
 /*
@@ -6819,7 +6577,7 @@ static void test_system_reset_cancels_transmit_coalescing(const void *data)
  */
 static void test_receive_frame_wordswap(const void *data)
 {
-    int sv[2];
+    int sv;
     Bcm b;
     uint8_t frame[64];       /* what arrives on the wire */
     uint8_t bd[BCM_RXBD_SIZE];
@@ -6832,11 +6590,7 @@ static void test_receive_frame_wordswap(const void *data)
     }
     memset(frame, 0xff, 6);     /* broadcast destination */
 
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    bcm_open(&b, qtest_initf(BCM_MACHINE
-                             " -netdev socket,fd=%d,id=n0"
-                             " -device bcm570x,addr=%02x.0,netdev=n0",
-                             sv[1], BCM_SLOT));
+    sv = bcm_socket_init(&b);
 
     /*
      * The register-programmed host addresses are written high word first.
@@ -6870,14 +6624,13 @@ static void test_receive_frame_wordswap(const void *data)
     qtest_memset(b.qts, STATUS_PHYS, 0, BCM_STATUS_BLK_SIZE);
 
     bar_writel(&b, BCM_MBX_RX_STD_PROD_LO, 1);
-    net_socket_send_frame(sv[0], frame, sizeof(frame));
+    net_socket_send_frame(sv, frame, sizeof(frame));
     wait_for_rx_prod(&b, 1);
 
     qtest_memread(b.qts, RX_BUF_PHYS, got, sizeof(frame));
     g_assert_cmpmem(got, sizeof(frame), frame, sizeof(frame));
 
     bcm_close(&b);
-    close(sv[0]);
 }
 
 /*
@@ -7030,10 +6783,7 @@ static void test_status_dma_error(const void *data)
 {
     Bcm b;
 
-    bcm_open(&b, qtest_initf(BCM_MACHINE
-                             " -netdev user,id=n0"
-                             " -device bcm570x,addr=%02x.0,netdev=n0",
-                             BCM_SLOT));
+    bcm_open(&b, bcm_init());
     ind_mem_writel(&b, BCM_SRAM_SEND_RING_RCB + 8, TX_RING_LEN << 16);
     bar_writel(&b, BCM_HCC_STATUSBLK_HI, UNMAPPED_PHYS >> 32);
     bar_writel(&b, BCM_HCC_STATUSBLK_LO, UNMAPPED_PHYS & 0xffffffff);
@@ -7983,5 +7733,30 @@ int main(int argc, char **argv)
     if (shared_bcm_qts) {
         qtest_quit(shared_bcm_qts);
     }
+    if (shared_mac_qts) {
+        qtest_quit(shared_mac_qts);
+    }
+    if (pool_sock_qts) {
+        qtest_quit(pool_sock_qts);
+        close(pool_sock_sv[0]);
+        close(pool_sock_sv[1]);
+    }
+    if (pool_log_qts) {
+        qtest_quit(pool_log_qts);
+        close(pool_log_sv[0]);
+        close(pool_log_sv[1]);
+        unlink(pool_log_path);
+        g_free(pool_log_path);
+    }
+#ifdef CONFIG_LINUX
+    if (pool_tap_qts) {
+        qtest_quit(pool_tap_qts);
+        close(pool_tap_fd);
+        close(pool_mirror[0]);
+        close(pool_mirror[1]);
+        close(pool_inject[0]);
+        close(pool_inject[1]);
+    }
+#endif
     return ret;
 }
