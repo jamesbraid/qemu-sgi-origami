@@ -228,9 +228,9 @@ static void test_parent_identity_and_pio(void)
 {
     QTestState *s = bedrock_start("");
 
-    g_assert_cmphex(qtest_readq(s, IO_BASE), ==, UINT64_C(0x2c11006c));
+    g_assert_cmphex(qtest_readq(s, IO_BASE), ==, UINT64_C(0x2c110048));
     g_assert_cmphex(qtest_readq(s, LB_BASE) & UINT64_C(0xffffffff), ==,
-                    UINT64_C(0x2301206c));
+                    UINT64_C(0x23012048));
     g_assert_cmphex(qtest_readq(s, XB_BASE), ==,
                     UINT64_C(0x0008000080000021));
 
@@ -623,7 +623,7 @@ static void test_parent_widget_interrupt_write(void)
 static void test_parent_node_number_follows_revision(void)
 {
     QTestState *s = bedrock_start("");
-    const uint64_t identity = (0x36ULL << 1) | (0x3012ULL << 12) |
+    const uint64_t identity = (0x24ULL << 1) | (0x3012ULL << 12) |
                               (2ULL << 28);
 
     qtest_writeq(s, IO_BASE + 0x118, UINT64_MAX);

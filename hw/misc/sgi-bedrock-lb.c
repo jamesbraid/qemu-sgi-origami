@@ -863,7 +863,7 @@ static void lb_finalize(Object *obj)
 }
 
 static const Property lb_properties[] = {
-    DEFINE_PROP_UINT32("manufacturer", SGIBedrockLBState, manufacturer, 0x36),
+    DEFINE_PROP_UINT32("manufacturer", SGIBedrockLBState, manufacturer, 0x24),
     DEFINE_PROP_UINT32("part-number", SGIBedrockLBState, part_number, 0x3012),
     DEFINE_PROP_UINT32("revision", SGIBedrockLBState, revision, 2),
     DEFINE_PROP_UINT32("node-number", SGIBedrockLBState, node_number, 0),

@@ -311,7 +311,7 @@
         "clock_mhz": 200,
         "hardware_revision": 2,
         "notes": "The XIO identity the I/O interface presents; the local block's revision register carries a different part number, 0x3012, with revision 1 for Bedrock 1.0 and 2 for 1.1. Real Origin 300s report \"ASIC BEDROCK Rev 2, 200 MHz\" and the PROM prints \"Bedrock Rev: 2\" and \"Configured bedrock clock: 200.0 MHz\". The manufacturer value is the one two public widget tables give; the hardware word is unobserved.",
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",

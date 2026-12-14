@@ -115,7 +115,7 @@ layer:
           - qemu:docs/system/mips/sgi/hardware/bedrock.rst#sgi-bedrock-md
           - qemu:docs/system/mips/sgi/hardware/bedrock.rst#sgi-bedrock-xb
         node_asic: {processor_interfaces: 2, cpus_per_interface: 2}
-        identity: {widget_part: "0xc110", widget_mfg: "0x036", hardware_revision: 2, clock_mhz: 200}
+        identity: {widget_part: "0xc110", widget_mfg: "0x024", hardware_revision: 2, clock_mhz: 200}
         provenance: derived
         parent: node0-board
         sources: [cx-node-board, cx-bedrock-identity]
@@ -218,7 +218,7 @@ layer:
           - qemu:docs/system/mips/sgi/hardware/bedrock.rst#sgi-bedrock-md
           - qemu:docs/system/mips/sgi/hardware/bedrock.rst#sgi-bedrock-xb
         node_asic: {processor_interfaces: 2, cpus_per_interface: 2}
-        identity: {widget_part: "0xc110", widget_mfg: "0x036", hardware_revision: 2, clock_mhz: 200}
+        identity: {widget_part: "0xc110", widget_mfg: "0x024", hardware_revision: 2, clock_mhz: 200}
         provenance: derived
         parent: node1-board
         sources: [cx-node-board, cx-bedrock-identity]
@@ -321,7 +321,7 @@ layer:
           - qemu:docs/system/mips/sgi/hardware/bedrock.rst#sgi-bedrock-md
           - qemu:docs/system/mips/sgi/hardware/bedrock.rst#sgi-bedrock-xb
         node_asic: {processor_interfaces: 2, cpus_per_interface: 2}
-        identity: {widget_part: "0xc110", widget_mfg: "0x036", hardware_revision: 2, clock_mhz: 200}
+        identity: {widget_part: "0xc110", widget_mfg: "0x024", hardware_revision: 2, clock_mhz: 200}
         provenance: derived
         parent: node2-board
         sources: [cx-node-board, cx-bedrock-identity]
@@ -424,7 +424,7 @@ layer:
           - qemu:docs/system/mips/sgi/hardware/bedrock.rst#sgi-bedrock-md
           - qemu:docs/system/mips/sgi/hardware/bedrock.rst#sgi-bedrock-xb
         node_asic: {processor_interfaces: 2, cpus_per_interface: 2}
-        identity: {widget_part: "0xc110", widget_mfg: "0x036", hardware_revision: 2, clock_mhz: 200}
+        identity: {widget_part: "0xc110", widget_mfg: "0x024", hardware_revision: 2, clock_mhz: 200}
         provenance: derived
         parent: node3-board
         sources: [cx-node-board, cx-bedrock-identity]

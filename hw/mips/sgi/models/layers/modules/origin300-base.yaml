@@ -102,7 +102,7 @@ layer:
           XIO widget 1 of its own node, an 8 MB window with a local alias.
         identity:
           widget_part: "0xc110"
-          widget_mfg: "0x036"
+          widget_mfg: "0x024"
           hardware_revision: 2
           clock_mhz: 200
           notes: >-
