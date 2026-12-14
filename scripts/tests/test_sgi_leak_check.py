@@ -215,6 +215,23 @@ class LeakCheck(unittest.TestCase):
         self.assertIn('rule T009', out)
         self.assertNotIn('zq-unclosed', out)
 
+    def test_anchored_and_lookaround_rules_match_per_line(self):
+        anchored = (
+            '# sgi-leak-denylist v1 rules=3\n'
+            'T010\tanchor\t^zq-line-start\t-\n'
+            'T011\tlook\tzq-tail(?!-ok)\t-\n'
+            'T012\tstart\t\\Azq-buf-start\t-\n'
+        )
+        self.list.write_text(anchored)
+        self.write('a.txt', 'ok\nzq-line-start\nzq-tail-ok\nzq-tail\nzq-buf-start\n')
+        self.commit('anchored')
+        rc, out = self.check('--denylist', str(self.list), '--tree')
+        self.assertEqual(rc, 1)
+        self.assertIn('a.txt:2: T010', out)
+        self.assertIn('a.txt:4: T011', out)
+        self.assertIn('a.txt:5: T012', out)
+        self.assertNotIn('a.txt:3:', out)
+
 
 if __name__ == '__main__':
     unittest.main()

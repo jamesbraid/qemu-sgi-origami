@@ -65,12 +65,18 @@ class Rule:
         self.regex = regex
         self.globs = globs
         self.tokens = set()
+        # Whole-text prefiltering is sound unless boundary assertions depend on line edges.
+        self._prefilter_safe = not any(
+            tok in regex.pattern
+            for tok in ('^', '$', r'\A', r'\Z', '(?=', '(?!', '(?<=', '(?<!'))
 
     def allows(self, path):
         return any(fnmatch.fnmatchcase(path, g) for g in self.globs)
 
     def hits(self, text):
         """True if a match is not one of the rule's allowed identifiers."""
+        if not self.tokens:
+            return self.regex.search(text) is not None
         return any(m.group(0).lower() not in self.tokens
                    for m in self.regex.finditer(text))
 
@@ -155,10 +161,17 @@ class Findings:
 
     def scan(self, where, text, path=None, first_line=1):
         """Check text line by line; where is the location prefix."""
+        active = [rule for rule in self.rules
+                  if path is None or not rule.allows(path)]
+        if not active:
+            return
+        candidates = [rule for rule in active
+                      if not rule._prefilter_safe
+                      or rule.regex.search(text) is not None]
+        if not candidates:
+            return
         for offset, line in enumerate(text.splitlines()):
-            for rule in self.rules:
-                if path is not None and rule.allows(path):
-                    continue
+            for rule in candidates:
                 if rule.hits(line):
                     self.lines.append(
                         f'{where.format(line=first_line + offset)}: '
