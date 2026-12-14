@@ -5697,6 +5697,8 @@ static QTestState *smp_start_with(const char *extra)
 
 static void smp_reset_ram(QTestState *s)
 {
+    /* Stop vCPUs before reset so they cannot race ahead of RAM setup. */
+    qtest_qmp_assert_success(s, "{ 'execute': 'stop' }");
     qtest_system_reset(s);
     qtest_memset(s, 0x1000, 0, 0x1000);
     qtest_writeq(s, 0x6000, 0);
