@@ -365,6 +365,28 @@ Glossary
                    'The model reads back what was written.'):
             self.assertEqual(self.hex_errors(ok + '\n'), [], ok)
 
+    def test_re_citation_forms(self):
+        cite = ('crime devices/gbe/gbe.md#fifo @e2a8655271bf; '
+                'software expectation; software')
+        page = GOOD_PART + '\nA fact (:re:`%s`).\n'
+        self.assertEqual(lint.lint_page('hardware/demo.rst', page % cite), [])
+        self.assertEqual(
+            self.hex_errors('The register reads ``0x3f`` (:re:`%s`).\n'
+                            % cite), [])
+        for bad in (cite.replace(' @e2a8655271bf', ''),
+                    cite.replace('#fifo', ''),
+                    cite.replace('@e2a8655271bf', '@e2a8'),
+                    cite.replace('software expectation; ', ''),
+                    cite.replace('software expectation', 'plausible'),
+                    cite.replace('; software', '; guess'),
+                    cite.replace('software expectation', 'established'),
+                    cite.replace('; software', '; spec page'),
+                    cite.replace('crime', 'elsewhere'),
+                    cite.replace('devices', '..')):
+            out = lint.lint_page('hardware/demo.rst', page % bad)
+            self.assertEqual(len(out), 1, bad)
+            self.assertIn(':re: citation', out[0])
+
     def test_hex_address_is_not_a_value(self):
         for ok in ('A read at ``0x10`` is split in two.',
                    'The ring block read from registers ``0x2450`` is used.',

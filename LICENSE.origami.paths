@@ -698,6 +698,7 @@ scripts/sgi-replay-convert.py
 scripts/sgi_model/__init__.py
 scripts/sgi_model/citations.py
 scripts/sgi_model/references_doc.py
+scripts/sgi_model/re_citation.py
 scripts/sgi_model/running_doc.py
 scripts/sgi_model/topology_diagram.py
 scripts/sgi_model/exceptions.py

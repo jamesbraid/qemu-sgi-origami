@@ -20,6 +20,9 @@ _SPEC = importlib.util.spec_from_loader('sgi_register_tables', _LOADER)
 tables = importlib.util.module_from_spec(_SPEC)
 _LOADER.exec_module(tables)
 
+RE_CITE = ('crime devices/gbe/gbe.md#chip-revision-and-the-colour-map-fifo '
+           '@e2a8655271bf; software expectation; software')
+
 MARKER = ('.. sgi-registers: base=0x1000 width=64\n'
           '   qemu="-M none -device foo"\n')
 
@@ -560,6 +563,24 @@ class RegisterTablesTest(unittest.TestCase):
             _, _, _, errors = scan(PAGE, marker=marker)
             self.assertEqual(len(errors), 1, bad)
             self.assertIn('"none" says nothing', errors[0])
+
+    def test_a_reset_cell_may_cite_an_re_page(self):
+        page = PAGE.replace('     - ``0x20000001``\n',
+                            '     - ``0x20000001`` :re:`%s`\n' % RE_CITE, 1)
+        cases, _a, _o, errors = scan(page, skip='0x38')
+        self.assertEqual(errors, [])
+        regs = {r['offset']: r for r in cases[0]['registers']}
+        self.assertEqual(regs['0x0']['expect'], '0x20000001')
+
+    def test_a_malformed_re_citation_in_a_reset_cell_is_an_error(self):
+        for bad in (RE_CITE.replace(' @e2a8655271bf', ''),
+                    RE_CITE.replace('software expectation; ', ''),
+                    RE_CITE.replace('software expectation', 'established')):
+            page = PAGE.replace('     - ``0x20000001``\n',
+                                '     - ``0x20000001`` :re:`%s`\n' % bad, 1)
+            _c, _a, _o, errors = scan(page, skip='0x38')
+            self.assertEqual(len(errors), 1, bad)
+            self.assertIn(':re: citation', errors[0])
 
     def test_the_meson_gate_names_real_default_on_configs(self):
         # The qtest is registered only when every listed config is on, so

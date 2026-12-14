@@ -132,6 +132,37 @@ Regenerate ``references.rst`` from it with
 ``scripts/sgi_model/references_doc.py``. Cite a public driver by tree,
 commit and path.
 
+Cite the page of a reverse-engineering (RE) repository that states a
+hardware fact with ``:re:``, giving the repository, the path and anchor, the
+commit, the hardware rating and the kind of source behind it:
+
+.. code-block:: rst
+
+   :re:`crime devices/gbe/gbe.md#chip-revision-and-the-colour-map-fifo
+   @e2a8655271bf; software expectation; software`
+
+The repository is one of the RE repositories in
+``scripts/sgi_model/re_citation.py`` (the public mirror is
+``https://github.com/jamesbraid/<repo>``). The commit is 12 to 40 lowercase
+hex digits, so the link names the text read. The rating is one of the six,
+and the kind is ``spec page``, ``measurement`` or ``software``.
+
+Take the rating from the source the RE page cites, not from the grade
+beside the fact there. Grades in an RE page's tables and generated files
+say how the entry was derived from its source, not that the hardware was
+measured. A fact read only from a driver, firmware or shipped binary is a
+*software expectation* whatever that page grades it. A fact with mixed
+sources takes the weakest kind. The lint refuses ``software`` with
+*established* or *observed*, and *software expectation* with any other
+kind. The manual page still says what the model does and rates the model's
+own choices.
+
+A ``:re:`` stands for a rating word in the hex-value rule below. A Reset
+cell of a checked register table may carry one; the extractor drops it
+before reading the value. A citation missing a field, with a short or absent
+commit, an unknown repository, rating or kind, or no anchor fails both the
+lint and the manual's build.
+
 Model YAML cites pages as ``qemu:docs/system/mips/sgi/<page>.rst#label``,
 ``qemu:docs/system/ia64/<page>.rst#label`` for an IA-64 page, or
 ``qemu:docs/system/mips/magnum.rst#label`` for the Magnum.

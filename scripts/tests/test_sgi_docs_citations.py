@@ -92,5 +92,24 @@ class SrcRoleBuildTests(unittest.TestCase):
         self.assertNotEqual(status, 0)
 
 
+RE_CITE = ("crime devices/gbe/gbe.md#chip-revision-and-the-colour-map-fifo "
+           "@e2a8655271bf; software expectation; software")
+
+
+class ReRoleBuildTests(unittest.TestCase):
+    build = SrcRoleBuildTests.build
+
+    def test_re_citation_builds(self):
+        status, out = self.build(f"A fact (:re:`{RE_CITE}`).")
+        self.assertEqual(status, 0, out)
+
+    def test_malformed_re_citation_fails_the_build(self):
+        for bad in (RE_CITE.replace(" @e2a8655271bf", ""),
+                    RE_CITE.replace("software expectation; ", "")):
+            status, out = self.build(f"A fact (:re:`{bad}`).")
+            self.assertNotEqual(status, 0, bad)
+            self.assertIn("citation", out)
+
+
 if __name__ == "__main__":
     unittest.main()
