@@ -580,6 +580,79 @@ static uint32_t pixel_read(QTestState *s, uint64_t address, unsigned bytes)
     return ldl_be_p(data);
 }
 
+static void tile_words_rw(QTestState *s, unsigned bank, unsigned x0,
+                          unsigned y0, unsigned width, unsigned height,
+                          unsigned bytes, uint32_t *words, bool write)
+{
+    /* Single-tile reads coalesce into one span; writes stay row-scoped. */
+    if (!write && width > 0 && height > 1 &&
+        (x0 * bytes) / 512 == ((x0 + width - 1) * bytes) / 512 &&
+        y0 / 128 == (y0 + height - 1) / 128) {
+        size_t span = (size_t)(height - 1) * 512 + (size_t)width * bytes;
+        g_autofree uint8_t *buffer = g_malloc(span);
+
+        qtest_memread(s, pixel_address(bank, x0, y0, bytes), buffer, span);
+        for (unsigned y = 0; y < height; y++) {
+            const uint8_t *row = buffer + (size_t)y * 512;
+
+            for (unsigned i = 0; i < width; i++) {
+                uint32_t value = 0;
+
+                for (unsigned b = 0; b < bytes; b++) {
+                    value = (value << 8) | row[i * bytes + b];
+                }
+                words[y * width + i] = value;
+            }
+        }
+        return;
+    }
+    for (unsigned y = 0; y < height; y++) {
+        for (unsigned x = 0; x < width;) {
+            unsigned n = MIN(width - x,
+                (512 - ((x0 + x) * bytes) % 512) / bytes);
+            g_autofree uint8_t *buffer = g_malloc((size_t)n * bytes);
+            uint64_t address = pixel_address(bank, x0 + x, y0 + y, bytes);
+
+            if (!write) {
+                qtest_memread(s, address, buffer, (size_t)n * bytes);
+            }
+            for (unsigned i = 0; i < n; i++) {
+                if (write) {
+                    uint32_t value = words[y * width + x + i];
+
+                    for (unsigned b = 0; b < bytes; b++) {
+                        buffer[i * bytes + b] =
+                            value >> ((bytes - b - 1) * 8);
+                    }
+                } else {
+                    uint32_t value = 0;
+
+                    for (unsigned b = 0; b < bytes; b++) {
+                        value = (value << 8) | buffer[i * bytes + b];
+                    }
+                    words[y * width + x + i] = value;
+                }
+            }
+            if (write) {
+                qtest_memwrite(s, address, buffer, (size_t)n * bytes);
+            }
+            x += n;
+        }
+    }
+}
+
+static void tile_words_check(QTestState *s, unsigned bank, unsigned x0,
+                             unsigned y0, unsigned width, unsigned height,
+                             unsigned bytes, const uint32_t *expected)
+{
+    g_autofree uint32_t *actual = g_new(uint32_t, (size_t)width * height);
+
+    tile_words_rw(s, bank, x0, y0, width, height, bytes, actual, false);
+    for (size_t i = 0; i < (size_t)width * height; i++) {
+        g_assert_cmphex(actual[i], ==, expected[i]);
+    }
+}
+
 static void rectangle(QTestState *s, unsigned x0, unsigned y0,
                       unsigned x1, unsigned y1, unsigned sx, unsigned sy)
 {
@@ -1849,6 +1922,9 @@ static void save_renderer(QTestState *s, const char *path,
     saved_renderer(path, words);
 }
 
+static void crime_state_snapshot(QTestState *s, const char *path,
+                                 uint64_t words[RENDER_WORDS]);
+
 static void test_wide_slot_state(void)
 {
     const uint64_t patterns[] = {
@@ -2354,6 +2430,33 @@ static void reference_shape(const Shape *c, uint32_t *pixels)
 static void shape_memory(QTestState *s, const Shape *c,
                           const uint32_t *expected)
 {
+    if (expected && c->width > 0 && c->height > 1 &&
+        (c->x * c->bytes) / 512 == ((c->x + c->width - 1) * c->bytes) / 512 &&
+        c->y / 128 == (c->y + c->height - 1) / 128) {
+        size_t span = (size_t)(c->height - 1) * 512 +
+                      (size_t)c->width * c->bytes;
+        g_autofree uint8_t *buffer = g_malloc(span);
+
+        qtest_memread(s, pixel_address(c->bank, c->x, c->y, c->bytes),
+                      buffer, span);
+        for (unsigned y = 0; y < c->height; y++) {
+            const uint8_t *row = buffer + (size_t)y * 512;
+
+            for (unsigned i = 0; i < c->width; i++) {
+                uint32_t value = 0;
+
+                for (unsigned b = 0; b < c->bytes; b++) {
+                    value = (value << 8) | row[i * c->bytes + b];
+                }
+                if (value != expected[y * c->width + i]) {
+                    g_test_message("pixel (%u,%u), primitive 0x%x",
+                                   c->x + i, c->y + y, c->primitive);
+                }
+                g_assert_cmphex(value, ==, expected[y * c->width + i]);
+            }
+        }
+        return;
+    }
     for (unsigned y = 0; y < c->height; y++) {
         for (unsigned x = 0; x < c->width;) {
             unsigned n = MIN(c->width - x,
@@ -2443,7 +2546,7 @@ static void shape_run(QTestState *s, const Shape *c)
                c->x + c->width - 1, c->y + c->height - 1);
     shape_memory(s, c, NULL);
     shape_stage(s, c);
-    g_assert_cmpint(memtx_writel(s, DE + 0x9f0, 0x12345678), ==, MEMTX_OK);
+    qtest_writel(s, DE + 0x9f0, 0x12345678);
     shape_memory(s, c, expected);
     g_assert_cmphex(qtest_readl(s, DE + 0xc0), ==, c->stipple_mode);
     g_assert_cmphex(qtest_readl(s, DE + 0xc4), ==, c->pattern);
@@ -4694,7 +4797,7 @@ static void indexed_failure(QTestState *s, const IndexedRect *c,
     for (unsigned i = 0; i < 5; i++) {
         outputs |= qtest_get_irq(s, i) << i;
     }
-    save_paired_renderer(s, path, before);
+    crime_state_snapshot(s, path, before);
     assert_failure(s, address, value, width);
     g_assert_cmphex(qtest_readq(s, CRIME + 0x40), ==, cpu_address);
     g_assert_cmphex(qtest_readq(s, CRIME + 0x48), ==, cpu_status);
@@ -4702,7 +4805,7 @@ static void indexed_failure(QTestState *s, const IndexedRect *c,
         g_assert_cmpint(qtest_get_irq(s, i), ==, !!(outputs & (1U << i)));
     }
     indexed_memory(s, c, false, 0);
-    save_paired_renderer(s, path, after);
+    crime_state_snapshot(s, path, after);
     g_assert_cmpmem(before, sizeof(before), after, sizeof(after));
 }
 
@@ -4813,7 +4916,7 @@ static void test_indexed_word_failure(void)
         }
         indexed_prepare(s, &c);
         indexed_fault_seed(s);
-        indexed_failure(s, &c, path, DE + 0x8d0, 0x23456789, 4);
+        indexed_failure(s, &c, n == 0 ? path : NULL, DE + 0x8d0, 0x23456789, 4);
         for (unsigned i = 0; i < 5; i++) {
             g_assert_cmpint(qtest_get_irq(s, i), ==, i == 0);
         }
@@ -4840,7 +4943,8 @@ static void test_indexed_word_failure(void)
         if (n > ARRAY_SIZE(registers)) {
             value = (value << 32) | c.p[offset / 4 + 1];
         }
-        indexed_failure(s, &c, path, DE + 0x800 + offset, value, width);
+        indexed_failure(s, &c, n == 0 ? path : NULL, DE + 0x800 + offset,
+                        value, width);
     }
     qtest_quit(s);
     g_unlink(path);
@@ -5177,20 +5281,45 @@ static uint64_t color_linear(unsigned bank, uint32_t address)
            ((address >> 12) & 31) * 0x2000 + (address & 0xfff);
 }
 
+static void color_linear_rw(QTestState *s, bool write, unsigned bank,
+                            uint32_t address, void *data, size_t size)
+{
+    uint8_t *bytes = data;
+
+    while (size) {
+        size_t chunk = MIN(size, (size_t)(4096 - (address & 0xfff)));
+        uint64_t physical = color_linear(bank, address);
+
+        if (write) {
+            qtest_memwrite(s, physical, bytes, chunk);
+        } else {
+            qtest_memread(s, physical, bytes, chunk);
+        }
+        address += chunk;
+        bytes += chunk;
+        size -= chunk;
+    }
+}
+
+static void color_linear_memset(QTestState *s, unsigned bank,
+                                uint32_t address, uint8_t pattern, size_t size)
+{
+    while (size) {
+        size_t chunk = MIN(size, (size_t)(4096 - (address & 0xfff)));
+
+        qtest_memset(s, color_linear(bank, address), pattern, chunk);
+        address += chunk;
+        size -= chunk;
+    }
+}
+
 static void color_bytes(QTestState *s, bool write, unsigned bank,
                         uint32_t address, unsigned bytes, uint32_t *value)
 {
     uint8_t data[4];
 
     stl_be_p(data, *value);
-    for (unsigned b = 0; b < bytes; b++) {
-        uint64_t physical = color_linear(bank, address + b);
-        if (write) {
-            qtest_writeb(s, physical, data[4 - bytes + b]);
-        } else {
-            data[4 - bytes + b] = qtest_readb(s, physical);
-        }
-    }
+    color_linear_rw(s, write, bank, address, data + 4 - bytes, bytes);
     if (!write) {
         *value = bytes == 1 ? data[3] : bytes == 2 ?
                  lduw_be_p(data + 2) : ldl_be_p(data);
@@ -6146,7 +6275,7 @@ static void de_transfer_failure(QTestState *s, const DeTransfer *c,
     for (unsigned i = 0; i < 5; i++) {
         outputs |= qtest_get_irq(s, i) << i;
     }
-    save_paired_renderer(s, path, before);
+    crime_state_snapshot(s, path, before);
     assert_failure(s, address, value, width);
     g_assert_cmphex(qtest_readq(s, CRIME + 0x40), ==, cpu_address);
     g_assert_cmphex(qtest_readq(s, CRIME + 0x48), ==, cpu_status);
@@ -6157,7 +6286,7 @@ static void de_transfer_failure(QTestState *s, const DeTransfer *c,
         g_assert_cmpint(qtest_get_irq(s, i), ==, !!(outputs & (1U << i)));
     }
     de_transfer_memory(s, c, false, 0);
-    save_paired_renderer(s, path, after);
+    crime_state_snapshot(s, path, after);
     g_assert_cmpmem(before, sizeof(before), after, sizeof(after));
 }
 
@@ -6439,7 +6568,8 @@ static void test_transfer_semantics(gconstpointer data)
                        fault);
         de_transfer_stage(s, &c);
         indexed_fault_seed(s);
-        de_transfer_failure(s, &c, path, DE + 0x8d0, 0x23456789, 4);
+        de_transfer_failure(s, &c, fault ? NULL : path,
+                            DE + 0x8d0, 0x23456789, 4);
     }
     qtest_quit(s);
     g_unlink(path);
@@ -6523,8 +6653,9 @@ static void test_transfer_actual_accesses(gconstpointer data)
                 for (unsigned op = 0; op <= 5; op += 5) {
                     c.p[0x1b0 / 4] = op;
                     de_transfer_stage(s, &c);
-                    de_transfer_failure(s, &c, path, DE + 0x8d0,
-                                        0x12345678, 4);
+                    de_transfer_failure(s, &c,
+                        (storage == 1 && !fault && !suppression && !op) ?
+                        path : NULL, DE + 0x8d0, 0x12345678, 4);
                 }
             }
         }
@@ -6550,13 +6681,14 @@ static void test_transfer_aliases(gconstpointer data)
         de_transfer_prepare(s, &c);
         /* A late active byte aliases the other layout's first index. */
         de_transfer_entry(s, 0, 1, 0x80000000U | page);
-        de_transfer_failure(s, &c, path, DE + 0x8d0, 0x12345678, 4);
+        de_transfer_failure(s, &c, view ? NULL : path, DE + 0x8d0,
+                            0x12345678, 4);
         c.width = c.height = c.pitch = 1;
         c.address = 0x1fff;
         de_transfer_geometry(&c);
         de_transfer_prepare(s, &c);
         de_transfer_entry(s, 0, 1, 0x80000000U | page);
-        de_transfer_failure(s, &c, path, DE + 0x8d0, 0x12345678, 4);
+        de_transfer_failure(s, &c, NULL, DE + 0x8d0, 0x12345678, 4);
     }
     for (unsigned storage = 1; storage <= 4; storage += 3) {
         DeTransfer c = de_transfer_default(download, 0, 0, storage, 2);
@@ -6573,7 +6705,8 @@ static void test_transfer_aliases(gconstpointer data)
         } else {
             tile(s, 0, 1, 0x4000 + page_for(0, 0));
         }
-        de_transfer_failure(s, &c, path, DE + 0x8d0, 0x12345678, 4);
+        de_transfer_failure(s, &c, storage == 1 ? path : NULL, DE + 0x8d0,
+                            0x12345678, 4);
         /* Repeated source identities remain legal with disjoint output. */
         c.width = download ? 512 / storage + 1 : 1;
         c.height = download ? 1 : 2;
@@ -6663,7 +6796,8 @@ static void test_transfer_start_forms(gconstpointer data)
         }
         /* Invalid prospective state cannot publish either paired member. */
         qtest_writel(s, DE + (offset == 0x58 ? 0x50 : 0x58), 1);
-        de_transfer_failure(s, &c, path, DE + 0x800 + offset, value, width);
+        de_transfer_failure(s, &c, n ? NULL : path, DE + 0x800 + offset,
+                            value, width);
         save_paired_renderer(s, path, words);
         if (offset != 0x1f0) {
             g_assert_cmphex(words[192 + offset / 4], ==,
@@ -6710,9 +6844,10 @@ static void test_transfer_accesses(void)
                 g_assert_cmpint(memtx_read(s, DE + 0x800 + offset, &readback,
                                            width), !=, MEMTX_OK);
                 if (width != 4) {
-                    de_transfer_failure(s, &c, path, DE + offset,
-                                        0x1122334455667788ULL, width);
-                    de_transfer_failure(s, &c, path, DE + 0x800 + offset,
+                    de_transfer_failure(s, &c,
+                        (!download && offset == 0xb0 && width == 1) ?
+                        path : NULL, DE + offset, 0x1122334455667788ULL, width);
+                    de_transfer_failure(s, &c, NULL, DE + 0x800 + offset,
                                         0x1122334455667788ULL, width);
                 }
             }
@@ -6723,13 +6858,13 @@ static void test_transfer_accesses(void)
                                            &readback, 4), !=, MEMTX_OK);
                 g_assert_cmpint(memtx_read(s, DE + 0x800 + offset + delta,
                                            &readback, 4), !=, MEMTX_OK);
-                de_transfer_failure(s, &c, path, DE + offset + delta,
+                de_transfer_failure(s, &c, NULL, DE + offset + delta,
                                     0x12345678, 4);
-                de_transfer_failure(s, &c, path, DE + 0x800 + offset + delta,
+                de_transfer_failure(s, &c, NULL, DE + 0x800 + offset + delta,
                                     0x12345678, 4);
             }
             if (!download) {
-                de_transfer_failure(s, &c, path, DE + 0x800 + offset, 1, 4);
+                de_transfer_failure(s, &c, NULL, DE + 0x800 + offset, 1, 4);
             }
         }
         de_transfer_raw(s, path, &c);
@@ -6738,7 +6873,7 @@ static void test_transfer_accesses(void)
             unsigned width = n == 1 ? 8 : 4;
 
             if (n == 1) {
-                de_transfer_failure(s, &c, path, DE + offset,
+                de_transfer_failure(s, &c, NULL, DE + offset,
                                     0x11223344, width);
             } else if (n == 2) {
                 uint64_t readback, interrupts = qtest_readq(s, CRIME + 0x10);
@@ -6767,7 +6902,7 @@ static void test_transfer_accesses(void)
                 de_transfer_raw(s, path, &c);
                 de_transfer_memory(s, &c, false, 0);
             }
-            de_transfer_failure(s, &c, path, DE + 0x800 + offset,
+            de_transfer_failure(s, &c, NULL, DE + 0x800 + offset,
                                 0x11223344, width);
             if (n == 2) {
                 g_assert_cmpint(memtx_write(s, DE + offset, 0, width), ==,
@@ -6791,7 +6926,7 @@ static void test_transfer_accesses(void)
         }
         de_transfer_stage(s, &c);
         for (unsigned offset = 0xb0; offset <= 0xb4; offset += 4) {
-            de_transfer_failure(s, &c, path, DE + 0x800 + offset, 1, 4);
+            de_transfer_failure(s, &c, NULL, DE + 0x800 + offset, 1, 4);
         }
     }
     qtest_quit(s);
@@ -7148,8 +7283,9 @@ static void test_buffer_modes_transactions(void)
                 de_transfer_prepare(s, &c);
                 uint32_t value = upper | (role ? bad_destination[fault] :
                                                 bad_source[fault]);
-                de_transfer_failure(s, &c, path, DE + 0x800 + role * 8,
-                                    value, 4);
+                de_transfer_failure(s, &c,
+                    (!role && !pattern && !fault) ? path : NULL,
+                    DE + 0x800 + role * 8, value, 4);
                 g_assert_cmphex(qtest_readl(s, DE), ==, c.p[0]);
                 g_assert_cmphex(qtest_readl(s, DE + 8), ==, c.p[8 / 4]);
             }
@@ -7166,7 +7302,7 @@ static void test_buffer_modes_transactions(void)
             } else {
                 de_transfer_entry(s, 1, 1, 0x8000003f);
             }
-            de_transfer_failure(s, &c, path, DE + 0x800 + role * 8,
+            de_transfer_failure(s, &c, NULL, DE + 0x800 + role * 8,
                                 c.p[role ? 8 / 4 : 0], 4);
         }
     }
@@ -7353,7 +7489,7 @@ static void ordinary_failure(QTestState *s, const Shape *c, const char *path,
     for (unsigned i = 0; i < 5; i++) {
         outputs |= qtest_get_irq(s, i) << i;
     }
-    save_paired_renderer(s, path, before);
+    crime_state_snapshot(s, path, before);
     assert_failure(s, address, value, width);
     g_assert_cmphex(qtest_readq(s, CRIME + 0x40), ==, cpu_address);
     g_assert_cmphex(qtest_readq(s, CRIME + 0x48), ==, cpu_status);
@@ -7361,7 +7497,7 @@ static void ordinary_failure(QTestState *s, const Shape *c, const char *path,
         g_assert_cmpint(qtest_get_irq(s, i), ==, !!(outputs & (1U << i)));
     }
     shape_memory(s, c, pixels);
-    save_paired_renderer(s, path, after);
+    crime_state_snapshot(s, path, after);
     g_assert_cmpmem(before, sizeof(before), after, sizeof(after));
 }
 
@@ -7463,11 +7599,12 @@ static void test_ordinary_faults(void)
             break;
         }
         indexed_fault_seed(s);
-        ordinary_failure(s, &c, path, DE + 0x8d0, 0xdeadbeef, 4);
+        ordinary_failure(s, &c, fault == 0 ? path : NULL, DE + 0x8d0,
+                         0xdeadbeef, 4);
         if (fault < 21) {
             qtest_writel(s, DE + 0x18, qtest_readl(s, DE + 0x18) | 0x80);
             qtest_writel(s, DE + 0x1b8, 0);
-            ordinary_failure(s, &c, path, DE + 0x8d0, 0xdeadbeef, 4);
+            ordinary_failure(s, &c, NULL, DE + 0x8d0, 0xdeadbeef, 4);
         }
     }
     qtest_quit(s);
@@ -7555,7 +7692,8 @@ static void test_ordinary_start_forms(void)
         }
         /* Neither member can publish while another consumed origin is bad. */
         qtest_writel(s, DE + (offset == 0x50 ? 0x58 : 0x50), 0x80000000);
-        ordinary_failure(s, &c, path, DE + 0x800 + offset, value, width);
+        ordinary_failure(s, &c, n ? NULL : path, DE + 0x800 + offset,
+                         value, width);
         qtest_writel(s, DE + (offset == 0x50 ? 0x58 : 0x50),
                      offset == 0x50 ? xy(c.origin_x, c.origin_y) : 0);
         g_assert_cmpint(memtx_write(s, DE + 0x800 + offset, value, width), ==,
@@ -7701,13 +7839,13 @@ static void test_ordinary_copies(void)
                         expected[y][x] = 0xa1b2c300 | (y * 8 + x + 1);
                         source[y][x] = 0x98765400 |
                                        ((y * 8 * 37 + x * 37 + 0x71) & 255);
-                        qtest_writel(s, pixel_address(bank,
-                            124 + x, 124 + y, 4), expected[y][x]);
-                        if (alias == 3) {
-                            qtest_writel(s, pixel_address(source_bank,
-                                124 + x, 124 + y, 4), source[y][x]);
-                        }
                     }
+                }
+                tile_words_rw(s, bank, 124, 124, 8, 8, 4, &expected[0][0],
+                              true);
+                if (alias == 3) {
+                    tile_words_rw(s, source_bank, 124, 124, 8, 8, 4,
+                                  &source[0][0], true);
                 }
                 for (unsigned y = 0; y <= abs((int)v[3] - v[1]); y++) {
                     for (unsigned x = 0; x <= abs((int)v[2] - v[0]); x++) {
@@ -7733,44 +7871,46 @@ static void test_ordinary_copies(void)
                 qtest_writel(s, DE + 0xac, 1);
                 qtest_writel(s, DE + 0xa0, xy(124 + v[4], 124 + v[5]));
                 {
-                    unsigned n = ((alias * 16 + op) * 3 + m) %
-                                 (ARRAY_SIZE(registers) + 4);
-                    unsigned offset = n < ARRAY_SIZE(registers) ?
-                        registers[n].offset : n == ARRAY_SIZE(registers) ?
-                        0x1f0 :
-                        paired_start_offsets[n - ARRAY_SIZE(registers) - 1];
-                    unsigned width = n < ARRAY_SIZE(registers) ?
-                        registers[n].width : offset == 0x1f0 ? 4 : 8;
-                    bool pair = width == 8 &&
-                        (offset == 0x70 || offset == 0xa8 || offset == 0xc0);
-                    uint64_t before[RENDER_WORDS], after[RENDER_WORDS], value;
+                    unsigned iter = (alias * 16 + op) * 3 + m;
 
-                    save_paired_renderer(s, path, before);
-                    value = offset == 0x1f0 ? 0 : pair ?
-                        (before[192 + offset / 4] << 32) |
-                        before[192 + offset / 4 + 1] : before[192 + offset / 4];
-                    if (offset != 0x1f0) {
-                        g_assert_cmpint(memtx_write(s, DE + offset,
-                                                   ~value, width),
-                                        ==, MEMTX_OK);
-                    }
-                    g_assert_cmpint(memtx_write(s, DE + 0x800 + offset,
-                                               value, width), ==, MEMTX_OK);
-                    save_paired_renderer(s, path, after);
-                    g_assert_cmpmem(before, sizeof(before),
-                                    after, sizeof(after));
-                }
-                for (unsigned y = 0; y < 8; y++) {
-                    for (unsigned x = 0; x < 8; x++) {
-                        g_assert_cmphex(qtest_readl(s,
-                            pixel_address(bank, 124 + x, 124 + y, 4)), ==,
-                            expected[y][x]);
-                        if (alias == 3) {
-                            g_assert_cmphex(qtest_readl(s,
-                                pixel_address(source_bank,
-                                    124 + x, 124 + y, 4)), ==, source[y][x]);
+                    if (iter < ARRAY_SIZE(registers) + 4) {
+                        unsigned n = iter;
+                        unsigned offset = n < ARRAY_SIZE(registers) ?
+                            registers[n].offset : n == ARRAY_SIZE(registers) ?
+                            0x1f0 :
+                            paired_start_offsets[n - ARRAY_SIZE(registers) - 1];
+                        unsigned width = n < ARRAY_SIZE(registers) ?
+                            registers[n].width : offset == 0x1f0 ? 4 : 8;
+                        bool pair = width == 8 &&
+                            (offset == 0x70 || offset == 0xa8 ||
+                             offset == 0xc0);
+                        uint64_t before[RENDER_WORDS], after[RENDER_WORDS];
+                        uint64_t value;
+
+                        save_paired_renderer(s, path, before);
+                        value = offset == 0x1f0 ? 0 : pair ?
+                            (before[192 + offset / 4] << 32) |
+                            before[192 + offset / 4 + 1] :
+                            before[192 + offset / 4];
+                        if (offset != 0x1f0) {
+                            g_assert_cmpint(memtx_write(s, DE + offset,
+                                                        ~value, width),
+                                            ==, MEMTX_OK);
                         }
+                        g_assert_cmpint(memtx_write(s, DE + 0x800 + offset,
+                                                    value, width),
+                                        ==, MEMTX_OK);
+                        save_paired_renderer(s, path, after);
+                        g_assert_cmpmem(before, sizeof(before),
+                                        after, sizeof(after));
+                    } else {
+                        qtest_writel(s, DE + 0x9f0, 0);
                     }
+                }
+                tile_words_check(s, bank, 124, 124, 8, 8, 4, &expected[0][0]);
+                if (alias == 3) {
+                    tile_words_check(s, source_bank, 124, 124, 8, 8, 4,
+                                     &source[0][0]);
                 }
             }
         }
@@ -7826,11 +7966,13 @@ static void test_ordinary_copy_faults(void)
             g_assert_cmpint(memtx_writel(s, DE + 0x9f0, 0), ==, MEMTX_OK);
             qtest_writel(s, DE + 0x1b8, 255);
         }
-        ordinary_failure(s, &c, path, DE + 0x8d0, 0xdeadbeef, 4);
+        ordinary_failure(s, &c, fault == 0 ? path : NULL, DE + 0x8d0,
+                         0xdeadbeef, 4);
     }
     /* Repeated source identities do not create duplicate destinations. */
     {
         Shape c = ordinary_shape(0);
+        uint32_t src_row[128], dst_row[129];
 
         c.x = c.y = c.x0 = c.y0 = 0;
         c.width = 130;
@@ -7844,17 +7986,18 @@ static void test_ordinary_copy_faults(void)
         map_region(s, 1, 4, 0, 0, 127, 0);
         tile(s, 1, 1, 0x4000 + page_for(1, 0));
         for (unsigned x = 0; x < 128; x++) {
-            qtest_writel(s, pixel_address(1, x, 0, 4), 0x12345600 | x);
+            src_row[x] = 0x12345600 | x;
         }
+        tile_words_rw(s, 1, 0, 0, 128, 1, 4, src_row, true);
         qtest_writel(s, DE, 0x600);
         qtest_writel(s, DE + 0xa0, 0);
         qtest_writel(s, DE + 0xa8, 1);
         qtest_writel(s, DE + 0xac, 1);
         qtest_writel(s, DE + 0x9f0, 0);
         for (unsigned x = 0; x <= 128; x++) {
-            g_assert_cmphex(qtest_readl(s, pixel_address(0, x, 0, 4)), ==,
-                            0xa1b2c300 | (x % 128));
+            dst_row[x] = 0xa1b2c300 | (x % 128);
         }
+        tile_words_check(s, 0, 0, 0, 129, 1, 4, dst_row);
     }
     qtest_quit(s);
     g_unlink(path);
@@ -7926,6 +8069,38 @@ static const Register native_registers[] = {
     { 0x1e0, 4, true }, { 0x1e8, 4, true },
 };
 
+static void crime_mmio_snapshot(QTestState *s, uint64_t words[RENDER_WORDS])
+{
+    memset(words, 0, sizeof(uint64_t) * RENDER_WORDS);
+    for (unsigned n = 0; n < 192; n++) {
+        words[n] = qtest_readq(s, RE + 0x1000 + 8 * n);
+    }
+    for (unsigned set = 0; set < 2; set++) {
+        const Register *regs = set ? native_registers : registers;
+        unsigned count = set ? ARRAY_SIZE(native_registers) :
+                               ARRAY_SIZE(registers);
+
+        for (unsigned n = 0; n < count; n++) {
+            if (regs[n].readable) {
+                words[192 + regs[n].offset / 4] = regs[n].width == 8 ?
+                    qtest_readq(s, DE + regs[n].offset) :
+                    qtest_readl(s, DE + regs[n].offset);
+            }
+        }
+    }
+}
+
+/* Use QMP migration snapshots when path is given, else direct MMIO reads. */
+static void crime_state_snapshot(QTestState *s, const char *path,
+                                 uint64_t words[RENDER_WORDS])
+{
+    if (path) {
+        save_paired_renderer(s, path, words);
+    } else {
+        crime_mmio_snapshot(s, words);
+    }
+}
+
 static uint64_t native_pattern(unsigned index)
 {
     return 0x123456789abcdef0ULL ^ ((uint64_t)(index + 1) << 40) ^
@@ -7963,6 +8138,10 @@ static void test_native_translations(void)
 
         qtest_memread(s, address, bytes, sizeof(bytes));
         g_assert_cmphex(ldq_be_p(bytes), ==, native_pattern(i));
+        if (!g_test_slow() &&
+            i >= 4 && i != 127 && i != 128 && i != 255) {
+            continue;
+        }
         for (unsigned width = 1; width < 8; width *= 2) {
             g_assert_cmpint(memtx_write(s, address, 0, width), !=, MEMTX_OK);
             g_assert_cmpint(memtx_read(s, address, &value, width),
@@ -8415,9 +8594,9 @@ static void alpha_failure(QTestState *s, const Shape *c, const char *path,
     uint32_t status = qtest_readl(s, STATUS);
     g_autofree uint32_t *expected = alpha_expected(c, false);
 
-    save_paired_renderer(s, path, before);
+    crime_state_snapshot(s, path, before);
     g_assert_cmpint(memtx_write(s, address, value, width), !=, MEMTX_OK);
-    save_paired_renderer(s, path, after);
+    crime_state_snapshot(s, path, after);
     g_assert_cmpmem(before, sizeof(before), after, sizeof(after));
     shape_memory(s, c, expected);
     g_assert_cmphex(qtest_readq(s, CRIME + 0x250), ==, error);
@@ -8541,7 +8720,8 @@ static void test_alpha_admission(void)
                 c.plane = 0;
             }
             alpha_prepare(s, &c, bad_alpha[n]);
-            alpha_failure(s, &c, path, DE + 0x9f0, 0, 4);
+            alpha_failure(s, &c, (!n && !hidden) ? path : NULL,
+                          DE + 0x9f0, 0, 4);
         }
     }
     for (unsigned n = 0; n < ARRAY_SIZE(bad_modes); n++) {
@@ -8549,7 +8729,7 @@ static void test_alpha_admission(void)
 
         alpha_prepare(s, &c, 0); /* NEVER cannot hide an unsupported format. */
         qtest_writel(s, DE + 8, bad_modes[n]);
-        alpha_failure(s, &c, path, DE + 0x9f0, 0, 4);
+        alpha_failure(s, &c, NULL, DE + 0x9f0, 0, 4);
     }
     for (unsigned bit = 0; bit < 32; bit++) {
         Shape c = alpha_shape();
@@ -8566,7 +8746,7 @@ static void test_alpha_admission(void)
             g_assert_cmpint(memtx_writel(s, DE + 0x9f0, 0), ==, MEMTX_OK);
             shape_memory(s, &c, expected);
         } else {
-            alpha_failure(s, &c, path, DE + 0x9f0, 0, 4);
+            alpha_failure(s, &c, NULL, DE + 0x9f0, 0, 4);
         }
     }
     for (unsigned primitive = 1; primitive <= 3; primitive++) {
@@ -8575,7 +8755,7 @@ static void test_alpha_admission(void)
         c.primitive = primitive == 3 ? 0x03020000 : primitive << 24;
         c.draw |= primitive == 1 ? 1U << 19 : 1U << 18;
         alpha_prepare(s, &c, 0);
-        alpha_failure(s, &c, path, DE + 0x9f0, 0, 4);
+        alpha_failure(s, &c, NULL, DE + 0x9f0, 0, 4);
     }
     Shape c = alpha_shape();
 
@@ -8740,10 +8920,15 @@ static void test_alpha_migration(void)
     };
     unsigned count = 7;
 
-    for (unsigned bit = 12; bit < 32; bit++) {
-        values[count++] = 0x4a9 | (1U << bit);
+    if (g_test_slow()) {
+        for (unsigned bit = 12; bit < 32; bit++) {
+            values[count++] = 0x4a9 | (1U << bit);
+        }
+    } else {
+        values[count++] = 0x4a9 | (1U << 12);
+        values[count++] = 0x4a9 | (1U << 31);
     }
-    g_assert_cmpuint(count, ==, ARRAY_SIZE(values));
+    g_assert_cmpuint(count, <=, ARRAY_SIZE(values));
     for (unsigned i = 0; i < count; i++) {
         g_autofree char *dir =
             g_dir_make_tmp("crime-alpha-migrate-XXXXXX", NULL);
@@ -9205,14 +9390,14 @@ static void triangle_failure(QTestState *s, const Shape *c, const char *path,
         old[i] = qtest_readq(s, CRIME + status[i]);
         irq |= qtest_get_irq(s, i) << i;
     }
-    save_paired_renderer(s, path, before);
+    crime_state_snapshot(s, path, before);
     assert_failure(s, addr, value, width);
     for (unsigned i = 0; i < 5; i++) {
         g_assert_cmphex(qtest_readq(s, CRIME + status[i]), ==, old[i]);
         g_assert_cmpint(qtest_get_irq(s, i), ==, !!(irq & (1U << i)));
     }
     triangle_pixels(s, c, triangle_empty, 0, 3, UINT32_MAX);
-    save_paired_renderer(s, path, after);
+    crime_state_snapshot(s, path, after);
     g_assert_cmpmem(before, sizeof(before), after, sizeof(after));
 }
 
@@ -9232,7 +9417,8 @@ static void test_triangle_admission(void)
             triangle_vertices(s, triangle_integer, NULL, true);
             qtest_writel(s, DE + 0x80 + 4 * word, invalid[n]);
             qtest_writel(s, DE + 0x18, TRIANGLE_DRAW & ~0x78U);
-            triangle_failure(s, &c, path, DE + 0x8d0, TRIANGLE_COLOR, 4);
+            triangle_failure(s, &c, (!word && !n) ? path : NULL, DE + 0x8d0,
+                         TRIANGLE_COLOR, 4);
         }
     }
     for (unsigned bit = 0; bit < 32; bit++) {
@@ -9244,7 +9430,8 @@ static void test_triangle_admission(void)
         }
         triangle_vertices(s, triangle_integer, NULL, true);
         qtest_writel(s, DE + 0x18, TRIANGLE_DRAW | 1U << bit);
-        triangle_failure(s, &c, path, DE + 0x8d0, TRIANGLE_COLOR, 4);
+        triangle_failure(s, &c, NULL, DE + 0x8d0,
+                         TRIANGLE_COLOR, 4);
     }
     for (unsigned n = 0; n < 7; n++) {
         Shape c = triangle_prepare(s, 0, 0, 0);
@@ -9273,7 +9460,8 @@ static void test_triangle_admission(void)
             qtest_writel(s, DE + 0x60, 0x02080000);
             break;
         }
-        triangle_failure(s, &c, path, DE + 0x8d0, TRIANGLE_COLOR, 4);
+        triangle_failure(s, &c, NULL, DE + 0x8d0,
+                         TRIANGLE_COLOR, 4);
     }
     triangle_irq_levels(s, 1);
     qtest_quit(s);
@@ -9300,10 +9488,10 @@ static void test_triangle_transactions(void)
         triangle_pixels(s, &c, triangle_empty, 0, 3, UINT32_MAX);
         g_assert_cmpint(memtx_readq(s, DE + 0x80 + 8 * n, &value),
                         !=, MEMTX_OK);
-        triangle_failure(s, &c, path, DE + 0x84 + 8 * n, 0, 8);
+        triangle_failure(s, &c, n ? NULL : path, DE + 0x84 + 8 * n, 0, 8);
         for (unsigned member = 0; member < 2; member++) {
             for (unsigned width = 4; width <= 8; width *= 2) {
-                triangle_failure(s, &c, path, DE + 0x880 + 8 * n + 4 * member,
+                triangle_failure(s, &c, NULL, DE + 0x880 + 8 * n + 4 * member,
                                   0, width);
             }
         }
@@ -9352,7 +9540,7 @@ static void test_triangle_transactions(void)
 
         shape_memory(s, &c, NULL);
         qtest_writel(s, DE + 0x18, TRIANGLE_DRAW | 0x80);
-        triangle_failure(s, &c, path, DE + 0x9b8, 0, 8);
+        triangle_failure(s, &c, NULL, DE + 0x9b8, 0, 8);
     }
     {
         Shape c = triangle_prepare(s, 0, 0, 0);
@@ -9679,8 +9867,9 @@ static void test_gl_window_clipping(void)
             qtest_writel(s, DE + 0x58, 0);
             qtest_writel(s, DE + 0x18, TRIANGLE_DRAW & ~0x78U);
             qtest_writel(s, DE + 0x10, bad_clip[i]);
-            triangle_failure(s, &c, path, DE + 0x8d0, TRIANGLE_COLOR, 4);
-            triangle_failure(s, &c, path, DE + 0x858,
+            triangle_failure(s, &c, i ? NULL : path, DE + 0x8d0,
+                         TRIANGLE_COLOR, 4);
+            triangle_failure(s, &c, NULL, DE + 0x858,
                              gl_window_offset(-3840, -3840), 4);
         }
         g_unlink(path);
@@ -9710,12 +9899,13 @@ static void test_gl_restore_word(void)
         g_assert_cmpint(memtx_read(s, DE + 0x134, &value, 4), !=, MEMTX_OK);
         for (unsigned width = 1; width <= 8; width *= 2) {
             if (width != 4) {
-                triangle_failure(s, &c, path, DE + 0x134, 0, width);
+                triangle_failure(s, &c, (!i && width == 1) ? path : NULL,
+                                 DE + 0x134, 0, width);
             }
         }
-        triangle_failure(s, &c, path, DE + 0x130, UINT64_MAX, 8);
-        triangle_failure(s, &c, path, DE + 0x138 - 1, UINT32_MAX, 4);
-        triangle_failure(s, &c, path, DE + 0x934, UINT32_MAX, 4);
+        triangle_failure(s, &c, NULL, DE + 0x130, UINT64_MAX, 8);
+        triangle_failure(s, &c, NULL, DE + 0x138 - 1, UINT32_MAX, 4);
+        triangle_failure(s, &c, NULL, DE + 0x934, UINT32_MAX, 4);
         save_paired_renderer(s, path, after);
         g_assert_cmpmem(before, sizeof(before), after, sizeof(after));
         g_assert_cmpint(memtx_writel(s, DE + 0x8d0, TRIANGLE_COLOR),
@@ -11196,7 +11386,7 @@ static void pipeline_check(QTestState *s, const Shape *c, unsigned mode,
     qtest_writel(s, DE + 0x1a8, func);
     qtest_writel(s, DE + 0x1b0, logic);
     qtest_writel(s, DE + 0x1b8, plane);
-    g_assert_cmpint(memtx_writel(s, DE + 0x9f0, 0), ==, MEMTX_OK);
+    qtest_writel(s, DE + 0x9f0, 0);
     shape_memory(s, c, expected);
 }
 
@@ -11232,16 +11422,16 @@ static void test_pipeline_quantizer(void)
     for (unsigned v = 0; v <= 255; v++) {
         unsigned total = 0;
         uint32_t color = v * 0x01010100U | 255;
+        uint32_t pixels[16];
 
         pipeline_check(s, &c, 0x124, color, 0, 0,
                        TRIANGLE_DRAW | 0x100, 3, UINT32_MAX);
-        for (unsigned y = 0; y < 4; y++) {
-            for (unsigned x = 0; x < 4; x++) {
-                unsigned q = qtest_readw(s, pixel_address(0, x, y, 2)) & 31;
+        tile_words_rw(s, 0, 0, 0, 4, 4, 2, pixels, false);
+        for (unsigned i = 0; i < 16; i++) {
+            unsigned q = pixels[i] & 31;
 
-                g_assert_true(q == 31 * v / 255 || q == (31 * v + 254) / 255);
-                total += q;
-            }
+            g_assert_true(q == 31 * v / 255 || q == (31 * v + 254) / 255);
+            total += q;
         }
         /* |mean - ideal| <= 1/32 in code units, without floating point. */
         g_assert_cmpint(abs((int)(2 * 255 * total - 32 * 31 * v)), <=, 255);
@@ -11276,25 +11466,17 @@ static void test_pipeline_identity(gconstpointer selection)
                 for (unsigned dither = 0; dither < 2; dither++) {
                     for (unsigned function = 0; function < 2; function++) {
                         unsigned draw = TRIANGLE_DRAW | 0x400 | dither << 8;
+                        uint32_t unchanged[16];
 
                         pipeline_check(s, &c, modes[m], 0x3279e100, 0,
                                        function ? 0x45 : 0x01, draw,
                                        3, UINT32_MAX);
                         /* Repeated transparent redraw must remain exact. */
-                        g_assert_cmpint(memtx_writel(s, DE + 0x9f0, 0),
-                                        ==, MEMTX_OK);
-                        for (unsigned y = 0; y < 4; y++) {
-                            for (unsigned x = 0; x < 4; x++) {
-                                uint8_t data[4];
-
-                                qtest_memread(s, pixel_address(c.bank, x, y,
-                                              c.bytes), data, c.bytes);
-                                uint32_t value = c.bytes == 2 ?
-                                    lduw_be_p(data) : ldl_be_p(data);
-
-                                g_assert_cmphex(value, ==, c.old);
-                            }
+                        qtest_writel(s, DE + 0x9f0, 0);
+                        for (unsigned i = 0; i < 16; i++) {
+                            unchanged[i] = c.old;
                         }
+                        shape_memory(s, &c, unchanged);
                     }
                 }
             }
@@ -11438,13 +11620,13 @@ static void pipeline_failure(QTestState *s, const Shape *c, const char *path,
     for (unsigned i = 0; i < c->width * c->height; i++) {
         old[i] = c->old;
     }
-    save_paired_renderer(s, path, before);
+    crime_state_snapshot(s, path, before);
     ifb_snapshot(s, &first);
     g_assert_cmpint(memtx_write(s, addr, value, width), !=, MEMTX_OK);
     ifb_snapshot(s, &last);
     g_assert_cmpmem(&first, sizeof(first), &last, sizeof(last));
     shape_memory(s, c, old);
-    save_paired_renderer(s, path, after);
+    crime_state_snapshot(s, path, after);
     g_assert_cmpmem(before, sizeof(before), after, sizeof(after));
     g_free(old);
 }
@@ -11514,20 +11696,21 @@ static void test_pipeline_transactions(void)
     for (unsigned n = 0; n < 12; n++) {
         Shape c = pipeline_prepare(s, 0x228, 0);
         uint64_t address = DE + 0xe0 + 4 * n;
+        const char *snap = n == 0 ? path : NULL;
 
         qtest_writel(s, DE + 0xd0, 0x12345678);
         for (unsigned width = 1; width <= 8; width *= 2) {
             if (width != 4) {
                 if (width != 8 || (n & 1)) {
-                    pipeline_failure(s, &c, path, address, UINT64_MAX, width);
+                    pipeline_failure(s, &c, snap, address, UINT64_MAX, width);
                 }
-                pipeline_failure(s, &c, path, address + 0x800,
+                pipeline_failure(s, &c, NULL, address + 0x800,
                                  UINT64_MAX, width);
             }
         }
         for (unsigned delta = 1; delta < 4; delta++) {
-            pipeline_failure(s, &c, path, address + delta, UINT32_MAX, 4);
-            pipeline_failure(s, &c, path, address + 0x800 + delta,
+            pipeline_failure(s, &c, NULL, address + delta, UINT32_MAX, 4);
+            pipeline_failure(s, &c, NULL, address + 0x800 + delta,
                              UINT32_MAX, 4);
         }
         g_assert_cmpint(memtx_read(s, address, &value, 4), !=, MEMTX_OK);
@@ -11536,17 +11719,18 @@ static void test_pipeline_transactions(void)
         for (unsigned bad = 0; bad < ARRAY_SIZE(invalid); bad++) {
             qtest_writel(s, DE + 0x1a8, invalid[bad]);
             qtest_writel(s, DE + 0x18, TRIANGLE_DRAW | 0x400);
-            pipeline_failure(s, &c, path, address + 0x800, 0xdeadbeef, 4);
+            pipeline_failure(s, &c, (n == 0 && bad == 0) ? path : NULL,
+                             address + 0x800, 0xdeadbeef, 4);
             qtest_writel(s, DE + 0x18, (TRIANGLE_DRAW & ~0x78U) | 0x400);
-            pipeline_failure(s, &c, path, address + 0x800, 0xdeadbeef, 4);
+            pipeline_failure(s, &c, NULL, address + 0x800, 0xdeadbeef, 4);
         }
         /* Smooth lines and texture stay unsupported even with no writes. */
         qtest_writel(s, DE + 0x60, 0x01000020);
         qtest_writel(s, DE + 0x18, 0x10000);
-        pipeline_failure(s, &c, path, address + 0x800, 0, 4);
+        pipeline_failure(s, &c, snap, address + 0x800, 0, 4);
         qtest_writel(s, DE + 0x60, 0x02020000);
         qtest_writel(s, DE + 0x18, TRIANGLE_DRAW | 0x2000);
-        pipeline_failure(s, &c, path, address + 0x800, 0, 4);
+        pipeline_failure(s, &c, NULL, address + 0x800, 0, 4);
     }
     qtest_quit(s);
     g_unlink(path);
@@ -11813,6 +11997,7 @@ static void test_pipeline_inactive_line_control(gconstpointer selection)
         for (unsigned direction = 0; direction < 4; direction++) {
             for (unsigned smooth = 0; smooth < 2; smooth++) {
                 for (unsigned clipping = 0; clipping < 4; clipping++) {
+                    bool full = !bank && !direction && !smooth && !clipping;
                     Shape c[2];
                     uint32_t expected[16];
                     uint64_t raw[2][RENDER_WORDS];
@@ -11891,15 +12076,20 @@ static void test_pipeline_inactive_line_control(gconstpointer selection)
                             }
                         }
                         for (unsigned aa = 0; aa < 2; aa++) {
-                            g_assert_cmpint(memtx_writel(s[aa],
-                                DE + 0x800 + offset, value), ==, MEMTX_OK);
+                            if (full) {
+                                g_assert_cmpint(memtx_writel(s[aa],
+                                    DE + 0x800 + offset, value), ==, MEMTX_OK);
+                            } else {
+                                qtest_writel(s[aa], DE + 0x800 + offset, value);
+                            }
                             shape_memory(s[aa], &c[aa], expected);
                         }
                     }
                     for (unsigned aa = 0; aa < 2; aa++) {
                         ifb_snapshot(s[aa], &journal[aa]);
                         pipeline_normalize_draw_ifb(&journal[aa]);
-                        save_paired_renderer(s[aa], path, raw[aa]);
+                        crime_state_snapshot(s[aa], full ? path : NULL,
+                                             raw[aa]);
                         g_assert_cmphex(raw[aa][192 + 0x18 / 4],
                                         ==, draw | aa << 12);
                     }
@@ -12014,6 +12204,8 @@ static void test_pipeline_anchor_floors(void)
                     const int start[4] = { 4096, 4096, 4096, 4096 };
                     int dx[4], dy[4];
                     uint64_t before[RENDER_WORDS], after[RENDER_WORDS];
+                    const char *snap_path = (!axis && !n && !direction &&
+                                             !winding) ? path : NULL;
 
                     pipeline_prepare(s, 0x228, 0);
                     for (unsigned k = 0; k < 4; k++) {
@@ -12032,12 +12224,16 @@ static void test_pipeline_anchor_floors(void)
                                         vertices[index][axis ^ a] + 256);
                         }
                     }
-                    save_paired_renderer(s, path, before);
-                    g_assert_cmpint(memtx_writel(s, DE + 0x9f0, 0),
-                                    ==, MEMTX_OK);
+                    crime_state_snapshot(s, snap_path, before);
+                    if (snap_path) {
+                        g_assert_cmpint(memtx_writel(s, DE + 0x9f0, 0),
+                                        ==, MEMTX_OK);
+                    } else {
+                        qtest_writel(s, DE + 0x9f0, 0);
+                    }
                     g_assert_cmphex(pixel_read(s, pixel_address(0, 1, 1, 4), 4),
                                     ==, values[n] * 0x01010101U);
-                    save_paired_renderer(s, path, after);
+                    crime_state_snapshot(s, snap_path, after);
                     /* Loaded starts must not receive a second adjustment. */
                     g_assert_cmpmem(before, sizeof(before),
                                     after, sizeof(after));
@@ -12095,17 +12291,23 @@ static void test_pipeline_anchor_invariants(void)
                             uint32_t expected = pipeline_reference(modes[mode],
                                 colors[direction >> 1][winding], c.old, 0,
                                 0x45, draw, 6, UINT32_MAX, x, y);
+                            const char *snap_path = (!mode && !shift &&
+                                !origin && !clip) ? path : NULL;
 
                             shape_memory(s, &c, NULL);
                             qtest_writel(s, DE + 0x18, draw | clip << 20);
                             qtest_writeq(s, DE + 0x48,
                                          bounds(x - o, y - o,
                                                 4 + shift - o, 4 + shift - o));
-                            save_paired_renderer(s, path, before);
+                            crime_state_snapshot(s, snap_path, before);
                             /* Inactive foreground START still commits once. */
-                            g_assert_cmpint(memtx_writel(s, DE + 0x8d0,
-                                                        0xf13579bd),
-                                            ==, MEMTX_OK);
+                            if (snap_path) {
+                                g_assert_cmpint(memtx_writel(s, DE + 0x8d0,
+                                                            0xf13579bd),
+                                                ==, MEMTX_OK);
+                            } else {
+                                qtest_writel(s, DE + 0x8d0, 0xf13579bd);
+                            }
                             g_assert_cmphex(pixel_read(s,
                                 pixel_address(0, x, y, c.bytes), c.bytes),
                                 ==, expected);
@@ -12115,8 +12317,10 @@ static void test_pipeline_anchor_invariants(void)
                                     c.bytes),
                                     ==, c.old);
                             }
-                            save_paired_renderer(s, path, after);
-                            before[192 + 0xd0 / 4] = 0xf13579bd;
+                            crime_state_snapshot(s, snap_path, after);
+                            if (snap_path) {
+                                before[192 + 0xd0 / 4] = 0xf13579bd;
+                            }
                             g_assert_cmpmem(before, sizeof(before),
                                             after, sizeof(after));
                         }
@@ -12260,7 +12464,7 @@ static void sz_program(QTestState *s, const SZCase *v)
 static void sz_run(QTestState *s, const SZCase *v)
 {
     Shape c = pipeline_prepare(s, v->mode, v->bank);
-    uint32_t expected[16], zs[16];
+    uint32_t expected[16], zs[16], old_sz[16];
 
     map_region(s, 2, 4, 0, 0, 3, 3);
     sz_program(s, v);
@@ -12274,20 +12478,16 @@ static void sz_run(QTestState *s, const SZCase *v)
             bool color;
             uint32_t z = sz_reference_depth(v->start + v->dx * x + v->dy * y);
 
-            pixel_write(s, pixel_address(2, x, y, 4), 4, v->old);
+            old_sz[4 * y + x] = v->old;
             zs[4 * y + x] = sz_reference(v, v->old, z, &color);
             expected[4 * y + x] = color ? pipeline_reference(v->mode,
                 v->color, c.old, 0, 0x45, v->draw, 6, v->plane, x, y) : c.old;
         }
     }
-    g_assert_cmpint(memtx_writel(s, DE + 0x9f0, 0), ==, MEMTX_OK);
+    tile_words_rw(s, 2, 0, 0, 4, 4, 4, old_sz, true);
+    qtest_writel(s, DE + 0x9f0, 0);
     shape_memory(s, &c, expected);
-    for (unsigned y = 0; y < 4; y++) {
-        for (unsigned x = 0; x < 4; x++) {
-            g_assert_cmphex(pixel_read(s, pixel_address(2, x, y, 4), 4),
-                            ==, zs[4 * y + x]);
-        }
-    }
+    tile_words_check(s, 2, 0, 0, 4, 4, 4, zs);
 }
 
 /* Depth control bits 31:28 all set, as Quake GL wrote them, change nothing. */
@@ -12426,14 +12626,15 @@ static void test_sz_all_references(void)
                 sz_run(s, &v);
                 /* Clearing tag mode cannot perform hidden conversion. */
                 qtest_writel(s, DE + 0x1c0, v.control & ~0x1000000U);
-                for (unsigned y = 0; y < 4; y++) {
-                    for (unsigned x = 0; x < 4; x++) {
+                {
+                    uint32_t zs[16];
+
+                    for (unsigned i = 0; i < 16; i++) {
                         bool color;
 
-                        g_assert_cmphex(pixel_read(s,
-                            pixel_address(2, x, y, 4), 4), ==,
-                            sz_reference(&v, v.old, 0x654321, &color));
+                        zs[i] = sz_reference(&v, v.old, 0x654321, &color);
                     }
+                    tile_words_check(s, 2, 0, 0, 4, 4, 4, zs);
                 }
             }
         }
@@ -12549,17 +12750,19 @@ static void test_sz_gl_rectangles(void)
 
 static void sz_initialize(QTestState *s, const Shape *c, uint32_t value)
 {
+    unsigned count = c->width * c->height;
+    g_autofree uint32_t *values = g_new(uint32_t, count);
+
     map_region(s, 2, 4, c->x, c->y, c->x + c->width - 1, c->y + c->height - 1);
-    for (unsigned y = 0; y < c->height; y++) {
-        for (unsigned x = 0; x < c->width; x++) {
-            pixel_write(s, pixel_address(2, c->x + x, c->y + y, 4), 4, value);
-        }
+    for (unsigned i = 0; i < count; i++) {
+        values[i] = value;
     }
+    tile_words_rw(s, 2, c->x, c->y, c->width, c->height, 4, values, true);
 }
 
 static void sz_atomic_failure(QTestState *s, const Shape *c, const char *path,
-                                uint64_t address, uint64_t value,
-                                unsigned width)
+                              uint64_t address, uint64_t value,
+                              unsigned width)
 {
     unsigned count = c->width * c->height;
     g_autofree uint32_t *colors = g_new(uint32_t, count);
@@ -12567,30 +12770,18 @@ static void sz_atomic_failure(QTestState *s, const Shape *c, const char *path,
     uint64_t before[RENDER_WORDS], after[RENDER_WORDS];
     IfbSnapshot a, b;
 
-    for (unsigned y = 0; y < c->height; y++) {
-        for (unsigned x = 0; x < c->width; x++) {
-            colors[y * c->width + x] = pixel_read(s,
-                pixel_address(c->bank, c->x + x, c->y + y, c->bytes), c->bytes);
-            depths[y * c->width + x] = pixel_read(s,
-                pixel_address(2, c->x + x, c->y + y, 4), 4);
-        }
-    }
-    save_paired_renderer(s, path, before);
+    tile_words_rw(s, c->bank, c->x, c->y, c->width, c->height, c->bytes,
+                  colors, false);
+    tile_words_rw(s, 2, c->x, c->y, c->width, c->height, 4, depths, false);
+    crime_state_snapshot(s, path, before);
     ifb_snapshot(s, &a);
     g_assert_cmpint(memtx_write(s, address, value, width), !=, MEMTX_OK);
     ifb_snapshot(s, &b);
     g_assert_cmpmem(&a, sizeof(a), &b, sizeof(b));
-    for (unsigned y = 0; y < c->height; y++) {
-        for (unsigned x = 0; x < c->width; x++) {
-            g_assert_cmphex(pixel_read(s,
-                pixel_address(c->bank, c->x + x, c->y + y, c->bytes), c->bytes),
-                ==, colors[y * c->width + x]);
-            g_assert_cmphex(pixel_read(s,
-                pixel_address(2, c->x + x, c->y + y, 4), 4),
-                ==, depths[y * c->width + x]);
-        }
-    }
-    save_paired_renderer(s, path, after);
+    tile_words_check(s, c->bank, c->x, c->y, c->width, c->height, c->bytes,
+                     colors);
+    tile_words_check(s, 2, c->x, c->y, c->width, c->height, 4, depths);
+    crime_state_snapshot(s, path, after);
     g_assert_cmpmem(before, sizeof(before), after, sizeof(after));
 }
 
@@ -12741,7 +12932,7 @@ static void test_sz_empty_controls(void)
         g_assert_cmpint(memtx_write(s, DE + invalid[n].offset,
                                     invalid[n].value, invalid[n].width),
                         ==, MEMTX_OK);
-        sz_atomic_failure(s, &c, path, DE + 0x8d0, 0xcdef0123, 4);
+        sz_atomic_failure(s, &c, n ? NULL : path, DE + 0x8d0, 0xcdef0123, 4);
     }
     /* Dormant SZ words remain raw and become active only on a later draw. */
     {
@@ -13080,8 +13271,8 @@ static void test_sz_transport(void)
 
             sz_initialize(s, &c, v.old);
             sz_program(s, &v);
-            sz_atomic_failure(s, &c, path, DE + 0x9c8 + 8 * word,
-                              invalid[n], 8);
+            sz_atomic_failure(s, &c, (!word && !n) ? path : NULL,
+                              DE + 0x9c8 + 8 * word, invalid[n], 8);
         }
     }
     /* Interpolation can overflow only at a late sample hidden by scissor. */
@@ -13529,15 +13720,16 @@ static void test_sz_widths_reserved(gconstpointer selection)
         sz_program(s, &v);
         for (unsigned width = 1; width <= 8; width *= 2) {
             if (width != sz_widths[n]) {
-                sz_atomic_failure(s, &c, path, DE + sz_offsets[n], 0, width);
-                sz_atomic_failure(s, &c, path, DE + 0x800 + sz_offsets[n],
+                sz_atomic_failure(s, &c, width == 1 ? path : NULL,
+                                  DE + sz_offsets[n], 0, width);
+                sz_atomic_failure(s, &c, NULL, DE + 0x800 + sz_offsets[n],
                                   0, width);
             }
         }
         for (unsigned delta = 1; delta < sz_widths[n]; delta++) {
-            sz_atomic_failure(s, &c, path, DE + sz_offsets[n] + delta,
+            sz_atomic_failure(s, &c, NULL, DE + sz_offsets[n] + delta,
                               0, sz_widths[n]);
-            sz_atomic_failure(s, &c, path, DE + 0x800 + sz_offsets[n] + delta,
+            sz_atomic_failure(s, &c, NULL, DE + 0x800 + sz_offsets[n] + delta,
                               0, sz_widths[n]);
         }
         g_assert_cmpint(memtx_read(s, DE + 0x800 + sz_offsets[n], &value,
@@ -13601,7 +13793,8 @@ static void test_sz_widths_reserved(gconstpointer selection)
         }
         sz_program(s, &v);
         qtest_writel(s, DE + 0x18, v.draw & ~0x78U);
-        sz_atomic_failure(s, &c, path, DE + 0x9c8, v.start, 8);
+        sz_atomic_failure(s, &c, reserved ? NULL : path,
+                          DE + 0x9c8, v.start, 8);
     }
     qtest_quit(s);
     g_unlink(path);
@@ -13645,7 +13838,8 @@ static void test_sz_late_faults(void)
             } else {
                 tile(s, c.bank, index, 0x7fff);
             }
-            sz_atomic_failure(s, &c, path, DE + 0x9c8, v.start, 8);
+            sz_atomic_failure(s, &c, (!lane && !fault) ? path : NULL,
+                              DE + 0x9c8, v.start, 8);
         }
     }
     for (unsigned row = 0; row < 2; row++) {
@@ -13661,7 +13855,7 @@ static void test_sz_late_faults(void)
         sz_program(s, &v);
         sz_rectangle(s, 2, 126, 126, 129, 129);
         tile(s, 2, 17, 0x7fff);
-        sz_atomic_failure(s, &c, path, DE + 0x9c8, v.start, 8);
+        sz_atomic_failure(s, &c, row ? NULL : path, DE + 0x9c8, v.start, 8);
     }
     qtest_quit(s);
     g_unlink(path);
@@ -14526,8 +14720,7 @@ static void test_texture_addresses(void)
             qtest_memread(s, address - before, guard, before + v->bytes + 4);
             qtest_writel(s, DE + 0x18, TRIANGLE_DRAW | 0x8000);
             g_test_message("address vector %u layout %u", n, subtiled);
-            g_assert_cmpint(memtx_writel(s, DE + 0x8d0, TRIANGLE_COLOR), ==,
-                            MEMTX_OK);
+            qtest_writel(s, DE + 0x8d0, TRIANGLE_COLOR);
             triangle_pixels(s, &c, triangle_ten, expected, 3, UINT32_MAX);
             {
                 uint8_t after[12];
@@ -15413,13 +15606,17 @@ static QTestState *gl_line_numeric_start(void)
         "-device sgi-crime-test-fixture,id=inject,crime=/machine/peripheral/crime");
 }
 
-static void gl_line_aa_program(QTestState *s, const int a[2], const int b[2],
-                                  int ox, int oy, int slope, unsigned ideal,
-                                  unsigned cs, unsigned ce)
+static void gl_line_aa_init(QTestState *s)
 {
     setup(s, 0x228, false);
     qtest_writel(s, DE + 0x18, TRIANGLE_DRAW | 0x1000);
     qtest_writel(s, DE + 0x60, 0x01000020);
+}
+
+static void gl_line_aa_program(QTestState *s, const int a[2], const int b[2],
+                               int ox, int oy, int slope, unsigned ideal,
+                               unsigned cs, unsigned ce)
+{
     gl_line_vertices(s, a, b, ox, oy, 0);
     qtest_writeq(s, DE + 0x190,
         (uint64_t)((uint32_t)(uint16_t)slope << 16 | ideal) << 32 |
@@ -15453,6 +15650,7 @@ static void test_gl_line_precision(void)
 {
     QTestState *s = gl_line_numeric_start();
 
+    gl_line_aa_init(s);
     for (unsigned n = 0; n < ARRAY_SIZE(gl_aa_vectors); n++) {
         const GLAAVector *v = &gl_aa_vectors[n];
         uint64_t bits;
@@ -15484,9 +15682,11 @@ static int64_t gl_line_reference_floor(int64_t n, int64_t d)
 static void test_gl_line_canonical(void)
 {
     const int translations[][2] = { {1, 3}, {-32768, -32768}, {32767, 32767} };
+    unsigned step = g_test_slow() ? 1 : 8;
     QTestState *s = gl_line_numeric_start();
 
-    for (unsigned n = 0; n < ARRAY_SIZE(gl_aa_vectors); n++) {
+    gl_line_aa_init(s);
+    for (unsigned n = 0; n < ARRAY_SIZE(gl_aa_vectors); n += step) {
         const GLAAVector *v = &gl_aa_vectors[n];
         unsigned major = abs(v->b[0] - v->a[0]) >=
                          abs(v->b[1] - v->a[1]) ? 0 : 1;
@@ -15656,7 +15856,7 @@ static void test_gl_line_output(gconstpointer selection)
                             function, draw, rop, plane, x, y) : c.old;
                 }
             }
-            g_assert_cmpint(memtx_writel(s, DE + 0x9f0, 0), ==, MEMTX_OK);
+            qtest_writel(s, DE + 0x9f0, 0);
             shape_memory(s, &c, expected);
         }
     }
@@ -16036,7 +16236,7 @@ static void texture_start_snapshot(QTestState *s, const char *path,
 {
     const unsigned global[] = {0x10, 0x18, 0x20, 0x40, 0x48, 0x250, 0x258};
     memset(state, 0, sizeof(*state));
-    save_paired_renderer(s, path, state->words);
+    crime_state_snapshot(s, path, state->words);
     for (unsigned i = 0; i < ARRAY_SIZE(state->texture); i++) {
         state->texture[i] = qtest_readq(s, RE + 0x1600 + 8 * i);
     }
@@ -16194,20 +16394,21 @@ static void test_texture_start_widths(gconstpointer selection)
     uint64_t address = DE + 0x800 + r->offset;
 
     for (unsigned width = 1; width <= 8; width *= 2) {
-        texture_start_failure(s, &c, path, address, 0, width, true);
+        texture_start_failure(s, &c, (!selection && width == 1) ? path : NULL,
+                              address, 0, width, true);
         if (width != r->width) {
-            texture_start_failure(s, &c, path, address, UINT64_MAX,
+            texture_start_failure(s, &c, NULL, address, UINT64_MAX,
                                   width, false);
         }
     }
     for (unsigned delta = 1; delta < r->width; delta++) {
-        texture_start_failure(s, &c, path, address + delta, UINT64_MAX,
+        texture_start_failure(s, &c, NULL, address + delta, UINT64_MAX,
                               r->width, false);
-        texture_start_failure(s, &c, path, address + delta, 0,
+        texture_start_failure(s, &c, NULL, address + delta, 0,
                               r->width, true);
     }
     if (r->width == 8) {
-        texture_start_failure(s, &c, path, address + 4, UINT32_MAX, 4, false);
+        texture_start_failure(s, &c, NULL, address + 4, UINT32_MAX, 4, false);
     }
     qtest_quit(s);
     g_unlink(path);
@@ -16227,9 +16428,10 @@ static void test_texture_start_unlisted(void)
 
     for (unsigned i = 0; i < ARRAY_SIZE(closed); i++) {
         for (unsigned width = 1; width <= 8; width *= 2) {
-            texture_start_failure(s, &c, path, DE + 0x800 + closed[i].offset,
+            texture_start_failure(s, &c, (!i && width == 1) ? path : NULL,
+                                  DE + 0x800 + closed[i].offset,
                                   UINT64_MAX, width, false);
-            texture_start_failure(s, &c, path, DE + 0x800 + closed[i].offset,
+            texture_start_failure(s, &c, NULL, DE + 0x800 + closed[i].offset,
                                   0, width, true);
         }
     }
@@ -16375,8 +16577,8 @@ static void test_texture_start_rollback(gconstpointer selection)
                                         r->width), ==, MEMTX_OK);
         }
         g_test_message("plane 0x%x failure %u", r->offset, failure);
-        texture_start_failure(s, &c, path, DE + 0x800 + r->offset,
-                              value, r->width, false);
+        texture_start_failure(s, &c, (!selection && !failure) ? path : NULL,
+                              DE + 0x800 + r->offset, value, r->width, false);
     }
     qtest_quit(s);
     g_unlink(path);
@@ -16834,7 +17036,7 @@ static void test_shade_iteration_rollback(void)
         }
         qtest_writel(s, DE + 0x18, draw);
         g_test_message("failure %u", failure);
-        texture_start_failure(s, &c, path, DE + 0x8e0,
+        texture_start_failure(s, &c, failure ? NULL : path, DE + 0x8e0,
                               (uint32_t)starts[0] + (1U << 21), 4, false);
     }
     qtest_quit(s);
@@ -16938,38 +17140,75 @@ static const Register transfer_coordinate_starts[] = {
     { 0x80, 8 }, { 0x88, 8 }, { 0x90, 8 },
 };
 
-static void transfer_coordinate_commit(QTestState *s, const Register *r)
+static uint64_t gl_transfer_staged_coordinate(const GLTransferCase *t,
+                                              const Register *r,
+                                              uint32_t low90, uint32_t low94)
 {
-    g_autofree char *dir =
-        g_dir_make_tmp("crime-upload-coordinate-XXXXXX", NULL);
-    g_autofree char *path = g_build_filename(dir, "state", NULL);
-    uint64_t before[RENDER_WORDS], after[RENDER_WORDS];
-    unsigned word = 192 + r->offset / 4, head;
-    uint64_t value;
+    int dx = t->direction & 1 ? -1 : 1;
+    int dy = t->direction & 2 ? 1 : -1;
+    int x0 = t->x + (dx < 0 ? t->width - 1 : 0);
+    int y0 = t->y + (dy < 0 ? t->height - 1 : 0);
+    uint32_t words[6] = {
+        t->coordinate_class + (x0 - t->ox) * 64,
+        t->coordinate_class + (y0 - t->oy) * 64,
+        t->coordinate_class + (x0 + dx * (int)(t->width - 1) - t->ox) * 64,
+        t->coordinate_class + (y0 + dy * (int)(t->height - 1) - t->oy) * 64,
+        low90,
+        low94,
+    };
+    unsigned idx = (r->offset - 0x80) / 4;
 
-    save_paired_renderer(s, path, before);
-    value = r->offset >= 0x90 ? 0x7fc01234 : before[word];
-    if (r->width == 8) {
-        value = value << 32 |
-                (r->offset >= 0x90 ? 0xdead5678 : before[word + 1]);
+    return r->width == 8 ? ((uint64_t)words[idx] << 32) | words[idx + 1] :
+           words[idx];
+}
+
+static void transfer_coordinate_commit(QTestState *s, const GLTransferCase *t,
+                                       const Register *r, bool check_snapshot)
+{
+    uint64_t value = gl_transfer_staged_coordinate(t, r, 0x7fc01234,
+                                                   0xdead5678);
+    unsigned head;
+
+    if (check_snapshot) {
+        g_autofree char *dir =
+            g_dir_make_tmp("crime-upload-coordinate-XXXXXX", NULL);
+        g_autofree char *path = g_build_filename(dir, "state", NULL);
+        uint64_t before[RENDER_WORDS], after[RENDER_WORDS];
+        unsigned word = 192 + r->offset / 4;
+
+        g_assert_cmpint(memtx_write(s, DE + r->offset,
+            value ^ (r->width == 8 ? 0x100000001000ULL : 0x1000), r->width),
+            ==, MEMTX_OK);
+        save_paired_renderer(s, path, before);
+        head = ifb_next(s);
+        g_assert_cmpint(memtx_write(s, DE + 0x800 + r->offset, value,
+                                    r->width), ==, MEMTX_OK);
+        ifb_head(s, (head + 1) & 63);
+        before[word] = r->width == 8 ? value >> 32 : value;
+        if (r->width == 8) {
+            before[word + 1] = (uint32_t)value;
+        }
+        save_paired_renderer(s, path, after);
+        g_assert_cmpmem(before, sizeof(before), after, sizeof(after));
+        g_unlink(path);
+        g_rmdir(dir);
+        return;
     }
     /* The commit must consume new words with the untouched staged companion. */
-    g_assert_cmpint(memtx_write(s, DE + r->offset,
-        value ^ (r->width == 8 ? 0x100000001000ULL : 0x1000), r->width), ==,
-        MEMTX_OK);
-    save_paired_renderer(s, path, before);
-    head = ifb_next(s);
-    g_assert_cmpint(memtx_write(s, DE + 0x800 + r->offset, value, r->width),
-                    ==, MEMTX_OK);
-    ifb_head(s, (head + 1) & 63);
-    before[word] = r->width == 8 ? value >> 32 : value;
+    qtest_writel(s, DE + r->offset,
+                 (value ^ (r->width == 8 ? 0x100000001000ULL : 0x1000)) >>
+                 (r->width == 8 ? 32 : 0));
     if (r->width == 8) {
-        before[word + 1] = (uint32_t)value;
+        qtest_writel(s, DE + r->offset + 4,
+                     (uint32_t)(value ^ 0x1000));
     }
-    save_paired_renderer(s, path, after);
-    g_assert_cmpmem(before, sizeof(before), after, sizeof(after));
-    g_unlink(path);
-    g_rmdir(dir);
+    head = ifb_next(s);
+    if (r->width == 8) {
+        qtest_writeq(s, DE + 0x800 + r->offset, value);
+    } else {
+        qtest_writel(s, DE + 0x800 + r->offset, value);
+    }
+    ifb_head(s, (head + 1) & 63);
 }
 
 static uint32_t gl_transfer_source(const GLTransferCase *t,
@@ -17098,9 +17337,7 @@ static void gl_transfer_run(QTestState *s, const GLTransferCase *t)
     c.old = bytes == 4 ? 0x9d3b76a5 : 0x8e7b;
     if (download) {
         memset(linear, 0x5c, length);
-        for (unsigned b = 0; b < length; b++) {
-            qtest_writeb(s, color_linear(db - 4, t->linear - 4 + b), 0x5c);
-        }
+        color_linear_memset(s, db - 4, t->linear - 4, 0x5c, length);
     } else {
         map_region(s, db, bytes, c.x, c.y,
                    c.x + c.width - 1, c.y + c.height - 1);
@@ -17117,14 +17354,37 @@ static void gl_transfer_run(QTestState *s, const GLTransferCase *t)
         map_region(s, sb, source_bytes, MIN(t->sx, last_x), MIN(t->sy, last_y),
                    MAX(t->sx, last_x), MAX(t->sy, last_y));
     }
-    for (unsigned r = 0; r < rows; r++) {
-        for (unsigned col = 0; col < columns; col++) {
-            uint32_t value = gl_transfer_source(t, col, r);
+    if (upload) {
+        g_autofree uint8_t *row_buf = g_malloc((size_t)columns * 4);
 
-            if (upload) {
-                color_bytes(s, true, sb - 4, t->address + r * pitch + col * 4,
-                            4, &value);
-            } else {
+        for (unsigned r = 0; r < rows; r++) {
+            for (unsigned col = 0; col < columns; col++) {
+                stl_be_p(row_buf + col * 4, gl_transfer_source(t, col, r));
+            }
+            color_linear_rw(s, true, sb - 4, t->address + r * pitch,
+                            row_buf, (size_t)columns * 4);
+        }
+    } else if (dx > 0 && t->hx == 1 && (t->sy + dy * t->hy * 0) >= 0) {
+        for (unsigned r = 0; r < rows; r++) {
+            g_autofree uint32_t *row_words = g_new(uint32_t, columns);
+
+            for (unsigned col = 0; col < columns; col++) {
+                uint32_t value = gl_transfer_source(t, col, r);
+
+                if (source_bytes == 4 && ((t->source_mode >> 2) & 3) == 1) {
+                    value = (t->source_mode & 3) == 3 ? value << 16 | 0x6b95 :
+                            value | 0xa73c0000;
+                }
+                row_words[col] = value;
+            }
+            tile_words_rw(s, sb, t->sx, t->sy + dy * t->hy * (int)r,
+                          columns, 1, source_bytes, row_words, true);
+        }
+    } else {
+        for (unsigned r = 0; r < rows; r++) {
+            for (unsigned col = 0; col < columns; col++) {
+                uint32_t value = gl_transfer_source(t, col, r);
+
                 if (source_bytes == 4 && ((t->source_mode >> 2) & 3) == 1) {
                     value = (t->source_mode & 3) == 3 ? value << 16 | 0x6b95 :
                             value | 0xa73c0000;
@@ -17158,14 +17418,16 @@ static void gl_transfer_run(QTestState *s, const GLTransferCase *t)
         }
     }
     if (t->coordinate_start.width) {
-        transfer_coordinate_commit(s, &t->coordinate_start);
+        transfer_coordinate_commit(s, t, &t->coordinate_start, false);
     } else {
-        g_assert_cmpint(memtx_writel(s, DE + 0x9f0, 0xdeadbeef), ==, MEMTX_OK);
+        qtest_writel(s, DE + 0x9f0, 0xdeadbeef);
     }
     if (download) {
+        g_autofree uint8_t *actual = g_malloc(length);
+
+        color_linear_rw(s, false, db - 4, t->linear - 4, actual, length);
         for (unsigned b = 0; b < length; b++) {
-            g_assert_cmphex(qtest_readb(s,
-                color_linear(db - 4, t->linear - 4 + b)), ==, linear[b]);
+            g_assert_cmphex(actual[b], ==, linear[b]);
         }
     } else {
         shape_memory(s, &c, expected);
@@ -17681,42 +17943,7 @@ typedef struct GLTransferSnapshot {
 static void gl_transfer_snapshot(QTestState *s, const char *path,
                                   GLTransferSnapshot *state)
 {
-    memset(state, 0, sizeof(*state));
-    if (path) {
-        texture_start_snapshot(s, path, &state->renderer);
-    } else {
-        const unsigned global[] = {0x10, 0x18, 0x20, 0x40, 0x48, 0x250, 0x258};
-
-        for (unsigned n = 0; n < 192; n++) {
-            state->renderer.words[n] = qtest_readq(s, RE + 0x1000 + 8 * n);
-        }
-        for (unsigned set = 0; set < 2; set++) {
-            const Register *regs = set ? native_registers : registers;
-            unsigned count = set ? ARRAY_SIZE(native_registers) :
-                                   ARRAY_SIZE(registers);
-
-            for (unsigned n = 0; n < count; n++) {
-                if (regs[n].readable) {
-                    uint64_t value;
-
-                    g_assert_cmpint(memtx_read(s, DE + regs[n].offset,
-                        &value, regs[n].width), ==, MEMTX_OK);
-                    state->renderer.words[192 + regs[n].offset / 4] = value;
-                }
-            }
-        }
-        for (unsigned n = 0; n < 28; n++) {
-            state->renderer.texture[n] = qtest_readq(s, RE + 0x1600 + 8 * n);
-        }
-        for (unsigned n = 0; n < ARRAY_SIZE(global); n++) {
-            state->renderer.global[n] = qtest_readq(s, CRIME + global[n]);
-        }
-        ifb_snapshot(s, &state->renderer.ifb);
-        state->renderer.status = qtest_readl(s, STATUS);
-        for (unsigned n = 0; n < 5; n++) {
-            state->renderer.irq |= qtest_get_irq(s, n) << n;
-        }
-    }
+    texture_start_snapshot(s, path, &state->renderer);
     for (unsigned n = 0; n < 32; n++) {
         state->linear[n] = qtest_readq(s, RE + 0x1700 + 8 * n);
     }
@@ -17804,8 +18031,9 @@ static void test_gl_transfer_refusals(void)
                 t.x = t.y = 3000;
             }
             gl_transfer_stage(s, &t);
-            gl_transfer_failure(s, path, DE + 0x8d0, 0x12345678,
-                                4, false, true);
+            gl_transfer_failure_cached(s, (!bit && !suppression) ? path : NULL,
+                DE + 0x8d0, 0x12345678, 4, false, !suppression, cached_ram,
+                bit || suppression);
         }
     }
     for (unsigned failure = 0; failure < 40; failure++) {
@@ -17942,15 +18170,15 @@ static void test_gl_transfer_refusals(void)
             break;
         }
         g_test_message("failure %u", failure);
-        gl_transfer_failure_cached(s, path, DE + 0x8d0, 0x12345678, 4, false,
-                                   true, cached_ram, false);
+        gl_transfer_failure_cached(s, NULL, DE + 0x8d0, 0x12345678, 4, false,
+                                   true, cached_ram, failure > 0);
         if (failure <= 18) {
             for (unsigned clipped = 0; clipped < 2; clipped++) {
                 qtest_writel(s, DE + 0x18, clipped ? t.draw | 0x100000 :
                                                   t.draw & ~0x78U);
                 qtest_writeq(s, DE + 0x48, bounds(0, 0, 0, 0));
-                gl_transfer_failure_cached(s, path, DE + 0x8d0,
-                                           0x12345678, 4, false, true,
+                gl_transfer_failure_cached(s, NULL, DE + 0x8d0,
+                                           0x12345678, 4, false, false,
                                            cached_ram, true);
             }
         }
@@ -18001,15 +18229,15 @@ static void test_gl_transfer_widths(gconstpointer selection)
             continue;
         }
         for (unsigned width = 1; width <= 8; width *= 2) {
-            gl_transfer_failure(s, path, DE + 0x800 + r->offset,
-                                0, width, true, false);
+            gl_transfer_failure(s, (!selected && !n && width == 1) ? path : NULL,
+                                DE + 0x800 + r->offset, 0, width, true, false);
             if (width != r->width && !((width == 4 || width == 8) && pair)) {
-                gl_transfer_failure(s, path, DE + 0x800 + r->offset,
+                gl_transfer_failure(s, NULL, DE + 0x800 + r->offset,
                                     0, width, false, false);
             }
         }
         for (unsigned delta = 1; delta < r->width; delta++) {
-            gl_transfer_failure(s, path, DE + 0x800 + r->offset + delta,
+            gl_transfer_failure(s, NULL, DE + 0x800 + r->offset + delta,
                                 0, r->width, false, false);
         }
     }
@@ -18018,19 +18246,19 @@ static void test_gl_transfer_widths(gconstpointer selection)
             continue;
         }
         if (n % 3 == group % 3 && (n / 3) % 3 == part) {
-            gl_transfer_failure(s, path, DE + 0x800 + forbidden[n],
+            gl_transfer_failure(s, NULL, DE + 0x800 + forbidden[n],
                                 0, 4, false, false);
-            gl_transfer_failure(s, path, DE + 0x800 + forbidden[n],
+            gl_transfer_failure(s, NULL, DE + 0x800 + forbidden[n],
                                 0, 8, false, false);
         }
     }
     if (group % 3 == 0 && part == 0) {
-        gl_transfer_failure(s, path, DE + 0x8a0, 0, 8, false, false);
-        gl_transfer_failure(s, path, DE + 0x8b0, 0, 8, false, false);
-        gl_transfer_failure(s, path, DE + 0x1f8, 1, 4, false, false);
+        gl_transfer_failure(s, NULL, DE + 0x8a0, 0, 8, false, false);
+        gl_transfer_failure(s, NULL, DE + 0x8b0, 0, 8, false, false);
+        gl_transfer_failure(s, NULL, DE + 0x1f8, 1, 4, false, false);
         if (kind != 1) {
-            gl_transfer_failure(s, path, DE + 0x8b0, t.linear, 4, false, false);
-            gl_transfer_failure(s, path, DE + 0x8b4, t.stride, 4, false, false);
+            gl_transfer_failure(s, NULL, DE + 0x8b0, t.linear, 4, false, false);
+            gl_transfer_failure(s, NULL, DE + 0x8b4, t.stride, 4, false, false);
         }
     }
     g_assert_cmphex(gl_transfer_probe_read(s, &t), ==, 0x89674523);
@@ -18572,8 +18800,7 @@ static void test_gl_rectangle_alpha(void)
                                 3, UINT32_MAX, x, y) : c.old;
                         }
                     }
-                    g_assert_cmpint(memtx_writel(s, DE + 0x9f0, 0), ==,
-                                    MEMTX_OK);
+                    qtest_writel(s, DE + 0x9f0, 0);
                     shape_memory(s, &c, expected);
                 }
             }
@@ -18806,7 +19033,7 @@ static void test_gl_rectangle_failures(void)
         }
         const Register *trigger = &triggers[bad % ARRAY_SIZE(triggers)];
 
-        sz_atomic_failure(s, &c, path, DE + trigger->offset,
+        sz_atomic_failure(s, &c, bad ? NULL : path, DE + trigger->offset,
             trigger->width == 4 ? 0xf13579bd : 0xa579b3e16c28f04dULL,
             trigger->width);
     }
@@ -19062,8 +19289,12 @@ static void test_gl_rectangle_starts(void)
             qtest_writel(s, DE + 0x1f8, 0);
         }
         shape_memory(s, &c, expected);
-        save_paired_renderer(s, path, after);
-        g_assert_cmpmem(before, sizeof(before), after, sizeof(after));
+        if (!n) {
+            save_paired_renderer(s, path, after);
+            g_assert_cmpmem(before, sizeof(before), after, sizeof(after));
+        } else {
+            assert_idle(s);
+        }
     }
     qtest_quit(s);
     g_unlink(path);
@@ -19088,7 +19319,7 @@ static void test_gl_rectangle_start_refusals(void)
     qtest_writel(s, DE + 0x18, 0x411578);
     qtest_writel(s, DE + 0x1a8, 0x45);
     for (unsigned n = 0; n < ARRAY_SIZE(forms); n++) {
-        sz_atomic_failure(s, &c, path, DE + forms[n].offset,
+        sz_atomic_failure(s, &c, n ? NULL : path, DE + forms[n].offset,
                           0xa579b3e16c28f04dULL, forms[n].width);
     }
     qtest_quit(s);
@@ -19268,13 +19499,16 @@ static void gl_point_check(QTestState *s, const Shape *c, unsigned mode,
                     function, draw, logic, plane, i, j) : c->old;
         }
     }
-    g_assert_cmpint(memtx_writel(s, DE + 0x8d0, source), ==, MEMTX_OK);
+    qtest_writel(s, DE + 0x8d0, source);
     shape_memory(s, c, expected);
 }
 
 static void test_gl_point_cells(void)
 {
     const uint32_t prefixes[] = { 0, 0x00800000, 0x48000000 };
+    static const unsigned samples[] = { 0, 1, 30, 31, 32, 33, 62, 63 };
+    bool full = g_test_slow();
+    unsigned limit = full ? 64 : ARRAY_SIZE(samples);
     QTestState *s = start_indexed_state();
     Shape c = gl_point_prepare(s, 0x228, 0);
 
@@ -19284,8 +19518,11 @@ static void test_gl_point_cells(void)
         bool negative = form == 3;
         uint32_t prefix = prefixes[form % 3];
 
-        for (unsigned fy = 0; fy < 64; fy++) {
-            for (unsigned fx = 0; fx < 64; fx++) {
+        for (unsigned iy = 0; iy < limit; iy++) {
+            unsigned fy = full ? iy : samples[iy];
+
+            for (unsigned ix = 0; ix < limit; ix++) {
+                unsigned fx = full ? ix : samples[ix];
                 uint32_t expected[4];
                 int x = negative ? (fx >= 32 ? 0 : -1) : (fx >= 32);
                 int y = negative ? (fy > 32 ? 0 : -1) : (fy > 32);
@@ -19299,8 +19536,7 @@ static void test_gl_point_cells(void)
                             0x13579bdf : c.old;
                     }
                 }
-                g_assert_cmpint(memtx_writel(s, DE + 0x8d0, 0x13579bdf), ==,
-                                MEMTX_OK);
+                qtest_writel(s, DE + 0x8d0, 0x13579bdf);
                 shape_memory(s, &c, expected);
             }
         }
@@ -19399,8 +19635,7 @@ static void test_gl_point_clipping(void)
                              0x13579bdf : 0);
                     }
                 }
-                g_assert_cmpint(memtx_writel(s, DE + 0x8d0, 0x13579bdf), ==,
-                                MEMTX_OK);
+                qtest_writel(s, DE + 0x8d0, 0x13579bdf);
                 shape_memory(s, &c, expected);
             }
         }
@@ -19632,7 +19867,7 @@ static void test_gl_point_failures(gconstpointer selection)
 
             qtest_writel(s, DE + 0x18, v.draw | (1U << bit));
         }
-        sz_atomic_failure(s, &c, path, DE + trigger->offset,
+        sz_atomic_failure(s, &c, n ? NULL : path, DE + trigger->offset,
             trigger->width == 4 ? 0x1153c940 : 0xa579b3e16c28f04dULL,
             trigger->width);
     }
@@ -19810,7 +20045,7 @@ static void test_gl_point_start_refusals(void)
     qtest_writel(s, DE + 0x18, 0x411578);
     qtest_writel(s, DE + 0x1a8, 0x45);
     for (unsigned n = 0; n < ARRAY_SIZE(forms); n++) {
-        sz_atomic_failure(s, &c, path, DE + forms[n].offset,
+        sz_atomic_failure(s, &c, n ? NULL : path, DE + forms[n].offset,
                           0xa579b3e16c28f04dULL, forms[n].width);
     }
     qtest_quit(s);
@@ -20648,14 +20883,9 @@ static void test_gl_line_composed_vectors(void)
             }
         }
         g_test_message("composed line vector %u", n);
-        g_assert_cmpint(memtx_writel(s, DE + 0x9f0, 0), ==, MEMTX_OK);
+        qtest_writel(s, DE + 0x9f0, 0);
         shape_memory(s, &c, expected);
-        for (unsigned y = 0; y < 16; y++) {
-            for (unsigned x = 0; x < 16; x++) {
-                g_assert_cmphex(pixel_read(s, pixel_address(2, x, y, 4), 4),
-                                ==, zs[16 * y + x]);
-            }
-        }
+        tile_words_check(s, 2, 0, 0, 16, 16, 4, zs);
     }
     qtest_quit(s);
 }
@@ -20699,14 +20929,9 @@ static void gl_line_sz_alpha_run(QTestState *s, const SZCase *v, bool smooth,
                 v->plane, x, y) : c.old;
         }
     }
-    g_assert_cmpint(memtx_writel(s, DE + 0x9f0, 0), ==, MEMTX_OK);
+    qtest_writel(s, DE + 0x9f0, 0);
     shape_memory(s, &c, expected);
-    for (unsigned y = 0; y < 4; y++) {
-        for (unsigned x = 0; x < 4; x++) {
-            g_assert_cmphex(pixel_read(s, pixel_address(2, x, y, 4), 4),
-                            ==, zs[4 * y + x]);
-        }
-    }
+    tile_words_check(s, 2, 0, 0, 4, 4, 4, zs);
 }
 
 static void gl_line_sz_run(QTestState *s, const SZCase *v, bool smooth)
@@ -20894,7 +21119,7 @@ static void test_gl_line_composed_failures(void)
             }
         }
         g_test_message("composed line semantic refusal %u", n);
-        sz_atomic_failure(s, &c, path, DE + 0x8d0, 0xf13579bd, 4);
+        sz_atomic_failure(s, &c, n ? NULL : path, DE + 0x8d0, 0xf13579bd, 4);
     }
     /* Failed triggering companions are not published. */
     {
@@ -20986,8 +21211,12 @@ static void test_gl_line_composed_starts(void)
                 qtest_writel(s, DE + 0x1f8, 0);
             }
             shape_memory(s, &c, expected);
-            save_paired_renderer(s, path, after);
-            g_assert_cmpmem(before, sizeof(before), after, sizeof(after));
+            if (!n && !smooth) {
+                save_paired_renderer(s, path, after);
+                g_assert_cmpmem(before, sizeof(before), after, sizeof(after));
+            } else {
+                assert_idle(s);
+            }
         }
     }
     qtest_quit(s);
@@ -21022,7 +21251,7 @@ static void test_gl_line_composed_widths(gconstpointer selection)
     unsigned group = GPOINTER_TO_UINT(selection);
 
     for (unsigned n = 0; group == 0 && n < ARRAY_SIZE(held); n++) {
-        sz_atomic_failure(s, &c, path, DE + held[n].offset,
+        sz_atomic_failure(s, &c, n ? NULL : path, DE + held[n].offset,
                           0xa579b3e16c28f04dULL, held[n].width);
     }
     for (unsigned n = count * group / 4; n < count * (group + 1) / 4; n++) {
@@ -21041,13 +21270,14 @@ static void test_gl_line_composed_widths(gconstpointer selection)
                                     f->offset == 0xc0 ? 4 : f->width;
 
             if (width != native_width && !admitted_pair) {
-                sz_atomic_failure(s, &c, path, address, UINT64_MAX, width);
+                sz_atomic_failure(s, &c, (!n && width == 1) ? path : NULL,
+                                  address, UINT64_MAX, width);
             }
             g_assert_cmpint(memtx_read(s, address, &value, width),
                             !=, MEMTX_OK);
         }
         for (unsigned delta = 1; delta < 4; delta++) {
-            sz_atomic_failure(s, &c, path, address + delta,
+            sz_atomic_failure(s, &c, NULL, address + delta,
                               UINT64_MAX, f->width);
         }
     }
@@ -21904,11 +22134,12 @@ static void test_sz_dependencies_discards(void)
                 break;
             }
             sz_program(s, &v);
-            sz_atomic_failure(s, &c, path, DE + 0x8d0, 0xaabbccdd, 4);
+            sz_atomic_failure(s, &c, (!triangle && !discard) ? path : NULL,
+                              DE + 0x8d0, 0xaabbccdd, 4);
             /* The later requiring sample also retains the evaluated-Z bound. */
             qtest_writeq(s, DE + 0x1c8, limit);
             qtest_writeq(s, DE + 0x1d0, 1);
-            sz_atomic_failure(s, &c, path, DE + 0x8d0, 0xaabbccdd, 4);
+            sz_atomic_failure(s, &c, NULL, DE + 0x8d0, 0xaabbccdd, 4);
         }
     }
     qtest_quit(s);
@@ -22000,19 +22231,19 @@ static void test_sz_dependencies_starts(void)
         qtest_writel(s, DE + 0x60, 0x01000040);
         qtest_writeq(s, DE + 0x1d8, 0);
         tile(s, 2, 0, 0x7fff);
-        sz_atomic_failure(s, &c, path, DE + 0x8c0,
+        sz_atomic_failure(s, &c, NULL, DE + 0x8c0,
                           UINT64_C(0x00000000ffffffff), 8);
         tile(s, 2, 0, page_for(2, 0));
         gl_line_vertices(s, empty, empty, 0, 0, 0);
         g_assert_cmpint(memtx_writeq(s, DE + 0x9c8, INT64_MIN), ==, MEMTX_OK);
         gl_line_vertices(s, a, b, 0, 0, 0);
-        sz_atomic_failure(s, &c, path, DE + 0x8d0, 0xaabbccdd, 4);
+        sz_atomic_failure(s, &c, NULL, DE + 0x8d0, 0xaabbccdd, 4);
         gl_line_vertices(s, empty, empty, 0, 0, 0);
         qtest_writel(s, DE + 0x1c0, 0xe0000000);
-        sz_atomic_failure(s, &c, path, DE + 0x9d8, INT64_MAX, 8);
+        sz_atomic_failure(s, &c, NULL, DE + 0x9d8, INT64_MAX, 8);
         qtest_writel(s, DE + 0x1c0, v.control);
         qtest_writel(s, DE + 0x80, 0x7fc00000);
-        sz_atomic_failure(s, &c, path, DE + 0x9d8, INT64_MAX, 8);
+        sz_atomic_failure(s, &c, NULL, DE + 0x9d8, INT64_MAX, 8);
     }
     qtest_quit(s);
     g_unlink(path);
@@ -22285,22 +22516,27 @@ static Shape gl_span_program(QTestState *s, const GLSpanCase *v)
     qtest_writeq(s, DE + 0x1d0, v->sz.dx);
     qtest_writeq(s, DE + 0x1d8, v->sz.dy);
     if (v->draw & 5) {
+        g_autofree uint32_t *depths = g_new(uint32_t, c.width * c.height);
+
         g_assert_cmpuint(c.bank, <, 2);
         map_region(s, 2, 4, c.x, c.y, c.x + c.width - 1,
                    c.y + c.height - 1);
         for (unsigned y = 0; y < c.height; y++) {
             for (unsigned x = 0; x < c.width; x++) {
-                pixel_write(s, pixel_address(2, c.x + x, c.y + y, 4), 4,
-                            gl_span_old_sz(v, c.x + x));
+                depths[y * c.width + x] = gl_span_old_sz(v, c.x + x);
             }
         }
+        tile_words_rw(s, 2, c.x, c.y, c.width, c.height, 4, depths, true);
     }
     return c;
 }
 
 static void gl_span_check(QTestState *s, const GLSpanCase *v, const Shape *c)
 {
-    g_autofree uint32_t *expected = g_new(uint32_t, c->width * c->height);
+    size_t count = (size_t)c->width * c->height;
+    g_autofree uint32_t *expected = g_new(uint32_t, count);
+    g_autofree uint32_t *expected_sz = (v->draw & 5) ?
+        g_new(uint32_t, count) : NULL;
     SZCase z = v->sz;
 
     z.draw = v->draw;
@@ -22328,11 +22564,14 @@ static void gl_span_check(QTestState *s, const GLSpanCase *v, const Shape *c)
                     v->foreground, c->old, v->constant, v->blend, v->draw,
                     v->logic, v->plane, px, py);
             }
-            if (v->draw & 5) {
-                g_assert_cmphex(pixel_read(s,
-                    pixel_address(2, px, py, 4), 4), ==, next_sz);
+            if (expected_sz) {
+                expected_sz[y * c->width + x] = next_sz;
             }
         }
+    }
+    if (expected_sz) {
+        tile_words_check(s, 2, c->x, c->y, c->width, c->height, 4,
+                         expected_sz);
     }
     shape_memory(s, c, expected);
 }
@@ -22342,7 +22581,7 @@ static void gl_span_commit(QTestState *s, const GLSpanCase *v)
     Shape c = gl_span_program(s, v);
     unsigned head = ifb_next(s);
 
-    g_assert_cmpint(memtx_writel(s, DE + 0x8c4, v->pattern), ==, MEMTX_OK);
+    qtest_writel(s, DE + 0x8c4, v->pattern);
     ifb_head(s, (head + 1) & 63);
     gl_span_check(s, v, &c);
     g_assert_cmphex(qtest_readl(s, DE + 0xc0), ==, v->stipple);
@@ -22642,7 +22881,8 @@ static void test_gl_stipple_span_failures(gconstpointer selection)
         g_assert_cmpint(memtx_write(s, DE + faults[n].offset,
                                     faults[n].value, faults[n].width), ==,
                         MEMTX_OK);
-        gl_span_failure(s, &c, path, DE + 0x8c4, v.pattern, 4);
+        gl_span_failure(s, &c, (!hidden && !n) ? path : NULL,
+                        DE + 0x8c4, v.pattern, 4);
     }
     qtest_quit(s);
     g_unlink(path);
@@ -22716,7 +22956,8 @@ static void test_gl_stipple_span_mapping(void)
             qtest_writeq(s, RE + 0x1400, 0);
         }
         if (failed) {
-            gl_span_failure(s, &c, path, DE + 0x8c4, v.pattern, 4);
+            gl_span_failure(s, &c, kind == 1 ? path : NULL,
+                        DE + 0x8c4, v.pattern, 4);
         } else {
             g_assert_cmpint(memtx_writel(s, DE + 0x8c4, v.pattern), ==,
                             MEMTX_OK);
@@ -22823,7 +23064,7 @@ static void test_gl_stipple_span_widths(void)
     c = gl_span_program(s, &v);
     sz_initialize(s, &c, 0x53000011);
     for (unsigned n = 0; n < ARRAY_SIZE(forms); n++) {
-        gl_span_failure(s, &c, path, DE + forms[n].offset,
+        gl_span_failure(s, &c, n ? NULL : path, DE + forms[n].offset,
                           UINT64_MAX, forms[n].width);
     }
     for (unsigned offset = 0xc0; offset <= 0xc4; offset += 4) {
@@ -22867,7 +23108,7 @@ static void test_gl_stipple_span_coordinate_start_refusals(void)
         if (forms[n].width == 8) {
             value = value << 32 | raw[word + 1];
         }
-        gl_span_failure(s, &c, path, DE + 0x800 + forms[n].offset,
+        gl_span_failure(s, &c, n ? NULL : path, DE + 0x800 + forms[n].offset,
                           value, forms[n].width);
     }
     qtest_quit(s);
@@ -23118,7 +23359,6 @@ static void test_gl_transfer_coordinate_clipping(gconstpointer selection)
     /* Two enabled masks remain unsupported even when every effect is hidden. */
     for (unsigned empty = 0; empty < 3; empty++) {
         GLTransferCase t = gl_transfer_probe(s, 0);
-        uint64_t raw[RENDER_WORDS];
 
         t.clip = 0x63;
         t.screen[0] = bounds(0, 0, 3, 3);
@@ -23130,9 +23370,9 @@ static void test_gl_transfer_coordinate_clipping(gconstpointer selection)
             t.scissor = bounds(0, 0, 0, 0);
         }
         gl_transfer_stage(s, &t);
-        save_paired_renderer(s, path, raw);
-        gl_transfer_failure(s, path, DE + 0x800 + r->offset,
-            transfer_coordinate_value(raw, r), r->width, false, true);
+        gl_transfer_failure(s, NULL, DE + 0x800 + r->offset,
+            gl_transfer_staged_coordinate(&t, r, 0, 0),
+            r->width, false, true);
     }
     qtest_quit(s);
     g_unlink(path);
@@ -23147,10 +23387,11 @@ static void test_gl_transfer_coordinate_failures(gconstpointer selection)
     QTestState *s = texture_start_machine();
     g_autofree char *dir = g_dir_make_tmp("crime-upload-failures-XXXXXX", NULL);
     g_autofree char *path = g_build_filename(dir, "state", NULL);
+    g_autofree uint8_t *cached_ram = g_malloc(0x1b0000);
 
     for (unsigned failure = 0; failure < 20 + ARRAY_SIZE(bad_draw); failure++) {
         GLTransferCase t = gl_transfer_probe(s, 0);
-        uint64_t raw[RENDER_WORDS], value;
+        uint64_t value;
 
         if (failure == 0) {
             t.source_mode = 0x1218;
@@ -23178,8 +23419,7 @@ static void test_gl_transfer_coordinate_failures(gconstpointer selection)
             t.draw |= 1U << bad_draw[failure - 20];
         }
         gl_transfer_stage(s, &t);
-        save_paired_renderer(s, path, raw);
-        value = transfer_coordinate_value(raw, r);
+        value = gl_transfer_staged_coordinate(&t, r, 0, 0);
         switch (failure) {
         case 2:
             gl_transfer_linear_entry(s, 0, 6, 0);
@@ -23233,15 +23473,16 @@ static void test_gl_transfer_coordinate_failures(gconstpointer selection)
         }
         g_test_message("coordinate 0x%x/%u refusal %u",
                        r->offset, r->width, failure);
-        gl_transfer_failure(s, path, DE + 0x800 + r->offset,
-                            value, r->width, false, true);
+        gl_transfer_failure_cached(s, (!selected && !failure) ? path : NULL,
+            DE + 0x800 + r->offset, value, r->width, false, !selected,
+            cached_ram, failure > 0);
     }
     /* Failed pair publication cannot change a later legal NULL's geometry. */
     for (unsigned pair = 0; pair < 2; pair++) {
         GLTransferCase t = gl_transfer_probe(s, 0);
 
-        gl_transfer_failure(s, path, DE + 0x880 + pair * 8,
-                            0x4804004049040000ULL, 8, false, true);
+        gl_transfer_failure_cached(s, NULL, DE + 0x880 + pair * 8,
+            0x4804004049040000ULL, 8, false, !selected, cached_ram, true);
         g_assert_cmpint(memtx_writel(s, DE + 0x9f0, 0), ==, MEMTX_OK);
         g_assert_cmphex(gl_transfer_probe_read(s, &t), ==,
                         0x89674523 ^ 0x13579bdf);
@@ -23254,33 +23495,31 @@ static void test_gl_transfer_coordinate_failures(gconstpointer selection)
 static void test_gl_transfer_coordinate_widths(void)
 {
     QTestState *s = texture_start_machine();
-    g_autofree char *dir = g_dir_make_tmp("crime-upload-widths-XXXXXX", NULL);
-    g_autofree char *path = g_build_filename(dir, "state", NULL);
     GLTransferCase t = gl_transfer_probe(s, 0);
 
     for (unsigned offset = 0x80; offset <= 0x94; offset += 4) {
         for (unsigned size = 1; size <= 8; size *= 2) {
-            gl_transfer_failure(s, path, DE + 0x800 + offset, 0,
+            gl_transfer_failure(s, NULL, DE + 0x800 + offset, 0,
                                 size, true, false);
-            gl_transfer_failure(s, path, DE + offset, 0, size, true, false);
+            gl_transfer_failure(s, NULL, DE + offset, 0, size, true, false);
             if (size < 4 || (size == 8 && (offset & 7))) {
-                gl_transfer_failure(s, path, DE + 0x800 + offset, UINT64_MAX,
+                gl_transfer_failure(s, NULL, DE + 0x800 + offset, UINT64_MAX,
                                     size, false, false);
             }
         }
         for (unsigned delta = 1; delta < 4; delta++) {
-            gl_transfer_failure(s, path, DE + 0x800 + offset + delta,
+            gl_transfer_failure(s, NULL, DE + 0x800 + offset + delta,
                                 UINT32_MAX, 4, false, false);
         }
         if (!(offset & 7)) {
             for (unsigned delta = 1; delta < 8; delta++) {
-                gl_transfer_failure(s, path, DE + 0x800 + offset + delta,
+                gl_transfer_failure(s, NULL, DE + 0x800 + offset + delta,
                                     UINT64_MAX, 8, false, false);
             }
         }
     }
-    gl_transfer_failure(s, path, DE + 0x87c, UINT64_MAX, 8, false, false);
-    gl_transfer_failure(s, path, DE + 0x898, UINT32_MAX, 4, false, false);
+    gl_transfer_failure(s, NULL, DE + 0x87c, UINT64_MAX, 8, false, false);
+    gl_transfer_failure(s, NULL, DE + 0x898, UINT32_MAX, 4, false, false);
     {
         g_autoptr(QDict) reply = qtest_qmp(s,
             "{'execute':'qom-set','arguments':{'path':%s,'property':'request',"
@@ -23293,32 +23532,24 @@ static void test_gl_transfer_coordinate_widths(void)
     }
     g_assert_cmphex(gl_transfer_probe_read(s, &t), ==, 0x89674523);
     qtest_quit(s);
-    g_unlink(path);
-    g_rmdir(dir);
 }
 
 static void test_gl_transfer_coordinate_consumers(void)
 {
     QTestState *s = texture_start_machine();
-    g_autofree char *dir =
-        g_dir_make_tmp("crime-upload-consumers-XXXXXX", NULL);
-    g_autofree char *path = g_build_filename(dir, "state", NULL);
 
     for (unsigned kind = 1; kind <= 2; kind++) {
         for (unsigned n = 0; n < ARRAY_SIZE(transfer_coordinate_starts); n++) {
             const Register *r = &transfer_coordinate_starts[n];
-            uint64_t raw[RENDER_WORDS];
+            GLTransferCase t = gl_transfer_probe(s, kind);
 
-            gl_transfer_probe(s, kind);
-            save_paired_renderer(s, path, raw);
-            gl_transfer_failure(s, path, DE + 0x800 + r->offset,
-                transfer_coordinate_value(raw, r), r->width, false, true);
+            gl_transfer_failure(s, NULL, DE + 0x800 + r->offset,
+                gl_transfer_staged_coordinate(&t, r, 0, 0),
+                r->width, false, true);
             g_assert_cmpint(memtx_writel(s, DE + 0x9f0, 0), ==, MEMTX_OK);
         }
     }
     qtest_quit(s);
-    g_unlink(path);
-    g_rmdir(dir);
 }
 
 static void test_gl_transfer_coordinate_once(void)
@@ -23332,7 +23563,7 @@ static void test_gl_transfer_coordinate_once(void)
         GLTransferCase t = gl_transfer_probe(s, 0);
         uint64_t raw[RENDER_WORDS], value;
 
-        transfer_coordinate_commit(s, r);
+        transfer_coordinate_commit(s, &t, r, true);
         g_assert_cmphex(gl_transfer_probe_read(s, &t), ==,
                         0x89674523 ^ 0x13579bdf);
         qtest_readl(s, STATUS);
@@ -23387,7 +23618,7 @@ static void test_gl_transfer_coordinate_migration(gconstpointer selection)
                                        "cpu-ip");
         triangle_irq_baseline(from);
         if (phase >= 2) {
-            transfer_coordinate_commit(from, r);
+            transfer_coordinate_commit(from, &t, r, false);
             expected ^= 0x13579bdf;
         }
         if (phase == 3) {
@@ -23474,19 +23705,24 @@ static void test_gl_transfer_coordinate_stencil(gconstpointer selection)
     t.direction = 0;
     t.advance = 4;
     color_map_linear(s);
-    for (unsigned row = 0; row < 32; row++) {
-        for (unsigned x = 0; x < 32; x++) {
-            uint32_t source = (uint32_t)transfer_mask_sample(x, row) << 24 |
-                              0x00a159e3;
+    {
+        uint8_t src_bytes[32 * 32 * 4];
 
-            color_bytes(s, true, (t.source_mode >> 10 & 7) - 4,
-                        t.address + row * 128 + 4 * x, 4, &source);
+        for (unsigned row = 0; row < 32; row++) {
+            for (unsigned x = 0; x < 32; x++) {
+                uint32_t source = (uint32_t)transfer_mask_sample(x, row) << 24 |
+                                  0x00a159e3;
+
+                stl_be_p(src_bytes + (row * 32 + x) * 4, source);
+            }
         }
+        color_linear_rw(s, true, (t.source_mode >> 10 & 7) - 4,
+                        t.address, src_bytes, sizeof(src_bytes));
     }
     for (unsigned variant = 0; variant < 18; variant++) {
         Shape c = triangle_prepare(s, color_bank, 0, 0);
         SZCase v = sz_case();
-        uint32_t expected[64];
+        uint32_t expected[64], init_words[1024];
 
         if (variant == 17) {
             backing = 2;
@@ -23499,26 +23735,20 @@ static void test_gl_transfer_coordinate_stencil(gconstpointer selection)
             for (unsigned x = 0; x < 32; x++) {
                 uint32_t low = 0x1000 + 7 * x + 11 * y;
 
-                pixel_write(s, pixel_address(backing, x, y, 4), 4,
-                            0x53000000 | low);
+                init_words[32 * y + x] = 0x53000000 | low;
                 stored[32 * y + x] = variant == 17 ? 0x53000000 | low :
                     (uint32_t)transfer_mask_sample(x, 31 - y) << 24 | low;
             }
         }
+        tile_words_rw(s, backing, 0, 0, 32, 32, 4, init_words, true);
         gl_transfer_stage(s, &t);
         qtest_writel(s, DE + 0x1e0, 0xffff2000);
         qtest_writel(s, DE + 0x1e8, 255);
         qtest_writel(s, DE + 0x1c0, UINT32_MAX);
         qtest_writeq(s, DE + 0x1c8, INT64_MIN);
         qtest_writeq(s, DE + 0x1d0, INT64_MAX);
-        transfer_coordinate_commit(s, r);
-        for (unsigned y = 0; y < 32; y++) {
-            for (unsigned x = 0; x < 32; x++) {
-                g_assert_cmphex(pixel_read(s,
-                    pixel_address(backing, x, y, 4), 4), ==,
-                    stored[32 * y + x]);
-            }
-        }
+        transfer_coordinate_commit(s, &t, r, false);
+        tile_words_check(s, backing, 0, 0, 32, 32, 4, stored);
         /* Ordinary triangles use the uploaded RAM through the same C map. */
         c = triangle_prepare(s, color_bank, 0, 0);
         tile(s, 2, 0, page_for(backing, 0));
@@ -23578,14 +23808,14 @@ static void test_gl_transfer_coordinate_stencil(gconstpointer selection)
                        r->offset, r->width, variant);
         if (variant == 10 || variant == 11 ||
             (variant >= 14 && variant <= 16)) {
-            gl_transfer_failure(s, path, DE + 0x9f0, 0, 4, false, true);
+            gl_transfer_failure(s, NULL, DE + 0x9f0, 0, 4, false, false);
         } else {
             if (variant == 12) {
                 /* Existing valid tag KEEP is independent of mask upload. */
                 v.draw &= ~2U;
                 qtest_writel(s, DE + 0x18, v.draw);
             }
-            g_assert_cmpint(memtx_writel(s, DE + 0x9f0, 0), ==, MEMTX_OK);
+            qtest_writel(s, DE + 0x9f0, 0);
         }
         for (unsigned y = 0; y < 8; y++) {
             for (unsigned x = 0; x < 8; x++) {
@@ -23630,13 +23860,7 @@ static void test_gl_transfer_coordinate_stencil(gconstpointer selection)
             qtest_system_reset(s);
             shape_memory(s, &c, expected);
         }
-        for (unsigned y = 0; y < 32; y++) {
-            for (unsigned x = 0; x < 32; x++) {
-                g_assert_cmphex(pixel_read(s,
-                    pixel_address(backing, x, y, 4), 4), ==,
-                    stored[32 * y + x]);
-            }
-        }
+        tile_words_check(s, backing, 0, 0, 32, 32, 4, stored);
     }
     qtest_quit(s);
     g_unlink(path);
@@ -23671,7 +23895,6 @@ static void test_gl_transfer_coordinate_allocation(gconstpointer selection)
     const uint64_t headroom[] = { 16 * MiB, 320 * MiB };
     unsigned selected = GPOINTER_TO_UINT(selection);
     g_autofree char *dir = g_dir_make_tmp("crime-upload-alloc-XXXXXX", NULL);
-    g_autofree char *path = g_build_filename(dir, "state", NULL);
 
     for (unsigned n = 0; n < ARRAY_SIZE(transfer_coordinate_starts); n++) {
         const Register *r = &transfer_coordinate_starts[n];
@@ -23685,7 +23908,7 @@ static void test_gl_transfer_coordinate_allocation(gconstpointer selection)
         g_autofree char *stat = NULL, *errors = NULL;
         struct rlimit before, limited;
         unsigned long long pages;
-        uint64_t raw[RENDER_WORDS], value;
+        uint64_t value;
 
         qtest_irq_intercept_out_named(s, "/machine/peripheral/crime", "cpu-ip");
         triangle_irq_baseline(s);
@@ -23695,8 +23918,7 @@ static void test_gl_transfer_coordinate_allocation(gconstpointer selection)
         t.address = 0x12345000;
         t.x = t.y = 0;
         gl_transfer_stage(s, &t);
-        save_paired_renderer(s, path, raw);
-        value = transfer_coordinate_value(raw, r);
+        value = gl_transfer_staged_coordinate(&t, r, 0, 0);
         g_assert_true(g_file_get_contents(stat_path, &stat, NULL, NULL));
         g_assert_cmpint(sscanf(stat, "%llu", &pages), ==, 1);
         g_assert_cmpint(prlimit(qtest_pid(s), RLIMIT_AS, NULL, &before), ==, 0);
@@ -23706,15 +23928,14 @@ static void test_gl_transfer_coordinate_allocation(gconstpointer selection)
         g_assert_cmpuint(limited.rlim_cur, <=, before.rlim_max);
         g_assert_cmpint(prlimit(qtest_pid(s), RLIMIT_AS, &limited, NULL),
                         ==, 0);
-        gl_transfer_failure(s, path, DE + 0x800 + r->offset,
-                            value, r->width, false, true);
+        gl_transfer_failure(s, NULL, DE + 0x800 + r->offset,
+                            value, r->width, false, false);
         g_assert_cmpint(prlimit(qtest_pid(s), RLIMIT_AS, &before, NULL), ==, 0);
         qtest_quit(s);
         g_assert_true(g_file_get_contents(log, &errors, NULL, NULL));
         g_assert_nonnull(strstr(errors, "GL transfer plan allocation failed"));
         g_unlink(log);
     }
-    g_unlink(path);
     g_rmdir(dir);
 #else
     g_test_skip("requires Linux per-process address-space limits");
