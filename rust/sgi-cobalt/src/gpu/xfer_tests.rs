@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 
 use super::frag_tests::{notes, run_gpu, same_scene};
-use super::tests::{adapter, new_gpu, own_device, Adapter};
+use super::tests::{adapter, new_gpu, own_device, run_parallel, Adapter};
 use super::tex_tests::Rng;
 use super::*;
 use crate::draw3d::Notes;
@@ -819,16 +819,18 @@ fn random_wide_transfers_match_the_cpu() {
 }
 
 /// Whether `from` replaced by `to` in the kernel makes a wide pinning scene store other words or note differently.
-fn wide_caught(a: &Adapter, from: &str, to: &str) -> bool {
+fn wide_caught(
+    a: &Adapter,
+    scenes: &[(&crate::tests::gpu_scenes::Scene, &Memory, &(Vec<String>, bool))],
+    from: &str,
+    to: &str,
+) -> bool {
     let mut gpu =
         Gpu3d::with_kernel(a, POOL_PAGES, Some((from, to))).unwrap_or_else(|e| panic!("{e}"));
-    for s in pinning_scenes()
-        .into_iter()
-        .filter(|s| s.meta.starts_with("pin wide flat"))
-    {
-        let (got, _, g) = run_gpu(&s, gpu);
+    for &(s, cpu, cpu_notes) in scenes {
+        let (got, _, g) = run_gpu(s, gpu);
         gpu = g;
-        if !compare(&run_cpu(&s), &got).is_empty() || notes(&run_cpu(&s)) != notes(&got) {
+        if !compare(cpu, &got).is_empty() || *cpu_notes != notes(&got) {
             return true;
         }
     }
@@ -837,7 +839,23 @@ fn wide_caught(a: &Adapter, from: &str, to: &str) -> bool {
 
 #[test]
 fn a_changed_wide_row_rule_is_caught() {
-    let Some(a) = adapter() else { return };
+    let scenes: Vec<_> = pinning_scenes()
+        .into_iter()
+        .filter(|s| s.meta.starts_with("pin wide flat"))
+        .collect();
+    let cpu: Vec<_> = scenes
+        .iter()
+        .map(|s| {
+            let m = run_cpu(s);
+            let n = notes(&m);
+            (m, n)
+        })
+        .collect();
+    let refs: Vec<_> = scenes
+        .iter()
+        .zip(&cpu)
+        .map(|(s, (m, n))| (s, m, n))
+        .collect();
     #[rustfmt::skip]
     let changes: [(&str, &str, &str); 4] = [
         ("band", "let band = i32(2048u / board.colour.bpp);", "let band = i32(2048u / board.colour.bpp) + 1;"),
@@ -845,24 +863,22 @@ fn a_changed_wide_row_rule_is_caught() {
         ("triangle order", "var j = last - n;", "var j = n;"),
         ("destination note", "if xfer_wide {\n        atomicOr(&flags[0], 2u);", "if xfer_wide {\n        atomicOr(&flags[0], 0u);"),
     ];
-    for (what, from, to) in changes {
+    run_parallel(&changes, |a, &(what, from, to)| {
         assert!(
-            wide_caught(&a, from, to),
+            wide_caught(a, &refs, from, to),
             "a change to the wide {what} ({from:?}) went unnoticed"
         );
-    }
+    });
 }
 
-/// Whether the kernel with `from` replaced by `to` stores other words than
-/// the CPU on any of `scenes`.
-fn caught(a: &Adapter, scenes: &[&XScene], from: &str, to: &str) -> bool {
+/// Whether the kernel with `from` replaced by `to` stores other words than `cpu` on any of `scenes`.
+fn caught(a: &Adapter, scenes: &[(&XScene, &Memory)], from: &str, to: &str) -> bool {
     let mut gpu =
         Gpu3d::with_kernel(a, POOL_PAGES, Some((from, to))).unwrap_or_else(|e| panic!("{e}"));
-    for s in scenes {
-        let (cpu, _, _, _) = run(s, None);
+    for &(s, cpu) in scenes {
         let (got, _, _, g) = run(s, Some(gpu));
         gpu = g.expect("the back end comes back");
-        if !compare(&cpu, &got).is_empty() {
+        if !compare(cpu, &got).is_empty() {
             return true;
         }
     }
@@ -871,11 +887,11 @@ fn caught(a: &Adapter, scenes: &[&XScene], from: &str, to: &str) -> bool {
 
 #[test]
 fn a_changed_transfer_constant_is_caught() {
-    let Some(a) = adapter() else { return };
-    let mut scenes: Vec<XScene> = (0..80).map(scene).collect();
+    let mut scenes = vec![halves(), almost_halves(), blended_words()];
+    scenes.extend((0..80).map(scene));
     scenes.extend((0..10).map(chain));
-    scenes.extend([halves(), almost_halves(), blended_words()]);
-    let all: Vec<&XScene> = scenes.iter().collect();
+    let cpu: Vec<Memory> = scenes.iter().map(|s| run(s, None).0).collect();
+    let all: Vec<(&XScene, &Memory)> = scenes.iter().zip(&cpu).collect();
     #[rustfmt::skip]
     let changes: [(&str, &str, &str); 18] = [
         ("matrix rounding", "sum = i64_shr(i64_add(sum, I64(32768u, 0u)), 16u);", "sum = i64_shr(i64_add(sum, I64(32767u, 0u)), 16u);"),
@@ -897,12 +913,12 @@ fn a_changed_transfer_constant_is_caught() {
         ("colour mask", "out = (out & s.cmask) | (dst & ~s.cmask);", "out = (out & s.cmask) | (dst & s.cmask);"),
         ("5551 layout", "((r >> 3u) << 11u) | ((g >> 3u) << 6u)", "((r >> 3u) << 11u) | ((g >> 3u) << 5u)"),
     ];
-    for (stage, from, to) in changes {
+    run_parallel(&changes, |a, &(stage, from, to)| {
         assert!(
-            caught(&a, &all, from, to),
+            caught(a, &all, from, to),
             "a change to the {stage} ({from:?}) went unnoticed"
         );
-    }
+    });
 }
 
 /// `words` as the one node the engine walks over `mem`.

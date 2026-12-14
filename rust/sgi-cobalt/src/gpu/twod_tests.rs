@@ -4,7 +4,7 @@
 
 use super::frag_tests::run_gpu;
 use super::frag_tests::{caught, same_scene};
-use super::tests::{adapter, new_gpu};
+use super::tests::{adapter, new_gpu, run_parallel};
 use super::*;
 use crate::tests::gpu_scenes::{
     clear_past_the_grid, clear_past_the_tiles, compare, pinning_scenes, random_2d_scene,
@@ -32,13 +32,14 @@ fn the_clear_kernel_matches_the_cpu() {
 
 #[test]
 fn a_changed_clear_kernel_is_caught() {
-    let Some(a) = adapter() else { return };
     let mut pool = pinning_scenes();
     pool.extend((0..60).map(random_clear_scene));
-    let scenes: Vec<&Scene> = pool
+    let scenes: Vec<(&Scene, _)> = pool
         .iter()
         .filter(|s| s.meta.starts_with("pin clear") || s.meta.starts_with("random clears"))
+        .map(|s| (s, run_cpu(s)))
         .collect();
+    let pairs: Vec<(&Scene, &_)> = scenes.iter().map(|(s, c)| (*s, c)).collect();
     #[rustfmt::skip]
     let changes: [(&str, &str, &str); 4] = [
         ("mask bit offset", "(r.c1 >> ((u32(px) * 4u) % 32u)) & 15u", "(r.c1 >> ((u32(px) * 4u) % 16u)) & 15u"),
@@ -46,12 +47,12 @@ fn a_changed_clear_kernel_is_caught() {
         ("merge with the old word", "(load_pixel(at, 4u) & ~bm) | (r.c0 & bm)", "(load_pixel(at, 4u) & bm) | (r.c0 & ~bm)"),
         ("last row", "py > r.y1 {", "py >= r.y1 {"),
     ];
-    for (what, from, to) in changes {
+    run_parallel(&changes, |a, &(what, from, to)| {
         assert!(
-            caught(&a, &scenes, from, to),
+            caught(a, &pairs, from, to),
             "a change to the clear's {what} ({from:?}) went unnoticed"
         );
-    }
+    });
 }
 
 #[test]
@@ -190,9 +191,9 @@ fn the_textured_rectangle_kernel_matches_the_cpu() {
 
 #[test]
 fn a_changed_2d_kernel_is_caught() {
-    let Some(a) = adapter() else { return };
     let pool: Vec<Scene> = (0..80).map(random_2d_scene).collect();
-    let scenes: Vec<&Scene> = pool.iter().collect();
+    let cpu: Vec<_> = pool.iter().map(run_cpu).collect();
+    let scenes: Vec<(&Scene, &_)> = pool.iter().zip(&cpu).collect();
     #[rustfmt::skip]
     let changes: [(&str, &str, &str); 8] = [
         ("major-axis line rounding", "m = (2u * dy * k + dx) / (2u * dx);", "m = (2u * dy * k + dx - 1u) / (2u * dx);"),
@@ -204,19 +205,22 @@ fn a_changed_2d_kernel_is_caught() {
         ("a fill's pass for each window rectangle", "times = n;", "times = 1u;"),
         ("window rectangle count", "            n++;", "            n = 1u;"),
     ];
-    for (what, from, to) in changes {
+    run_parallel(&changes, |a, &(what, from, to)| {
         assert!(
-            caught(&a, &scenes, from, to),
+            caught(a, &scenes, from, to),
             "a change to the {what} ({from:?}) went unnoticed"
         );
-    }
+    });
 }
 
 #[test]
 fn a_changed_rectangle_or_fan_kernel_is_caught() {
-    let Some(a) = adapter() else { return };
     let rects: Vec<Scene> = (0..80).map(random_rect_scene).collect();
     let fans: Vec<Scene> = (0..200).map(random_2d_scene).collect();
+    let rect_cpu: Vec<_> = rects.iter().map(run_cpu).collect();
+    let fan_cpu: Vec<_> = fans.iter().map(run_cpu).collect();
+    let rect_scenes: Vec<(&Scene, &_)> = rects.iter().zip(&rect_cpu).collect();
+    let fan_scenes: Vec<(&Scene, &_)> = fans.iter().zip(&fan_cpu).collect();
     #[rustfmt::skip]
     let changes: [(&str, &str, &str, bool); 5] = [
         ("texel column", "return base + i * step;", "return base + i * step + 1;", true),
@@ -225,13 +229,13 @@ fn a_changed_rectangle_or_fan_kernel_is_caught() {
         ("pass for each window", "for (var k = 0u; k < n; k++) {\n        let dst = load_pixel(colour_at, bpp);", "for (var k = 0u; k < 1u; k++) {\n        let dst = load_pixel(colour_at, bpp);", true),
         ("fan second triangle", "|| in_triangle(p0, p2, p3, px, py)", "|| false", false),
     ];
-    for (what, from, to, rect) in changes {
-        let scenes: Vec<&Scene> = if rect { rects.iter() } else { fans.iter() }.collect();
+    run_parallel(&changes, |a, &(what, from, to, rect)| {
+        let scenes = if rect { &rect_scenes } else { &fan_scenes };
         assert!(
-            caught(&a, &scenes, from, to),
+            caught(a, scenes, from, to),
             "a change to the {what} ({from:?}) went unnoticed"
         );
-    }
+    });
 }
 
 #[test]
