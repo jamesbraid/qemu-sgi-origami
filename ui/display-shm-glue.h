@@ -44,6 +44,7 @@ struct DShmHead {
     const DShmGpuOps *gpu;
     bool gpu_ready;
     bool lend;
+    bool cpu_idle;              /* no viewer read the CPU frame at the last ask */
     uint32_t gpu_sent;          /* the ODP_GPU_* state the producer has */
     GArray *images;             /* uint32_t ids */
     bool announce_pending;      /* the main loop publishes it after its setup */
