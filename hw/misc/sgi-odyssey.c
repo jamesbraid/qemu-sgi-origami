@@ -2066,6 +2066,9 @@ static void odyssey_instance_init(Object *obj)
                                    OBJ_PROP_FLAG_READ);
     object_property_add_uint64_ptr(obj, "x-test-cpu-frames", &s->cpu_frames,
                                    OBJ_PROP_FLAG_READ);
+    object_property_add_uint64_ptr(obj, "x-test-resolved-lines",
+                                   &s->scanout.lines_resolved,
+                                   OBJ_PROP_FLAG_READ);
     object_property_add(obj, "x-test-lent-frames", "uint64", NULL,
                         odyssey_test_get_lent, NULL, NULL, NULL);
     for (size_t i = 0; i < ARRAY_SIZE(odyssey_gpu_counters); i++) {

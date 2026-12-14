@@ -169,6 +169,7 @@ typedef struct SGIScanout {
     QEMUTimer *retrace_timer;
     int64_t epoch;              /* virtual time of retrace 0 */
     uint64_t frames;            /* retraces since the epoch */
+    uint64_t lines_resolved;    /* lines resolved for a published frame */
 
     SGISwapRecord swaps[SGI_SWAP_MAX];
     uint32_t swap_head, swap_count;
