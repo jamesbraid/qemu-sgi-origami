@@ -753,6 +753,20 @@ class TestPrerequisites(unittest.TestCase):
             got = build.test_prerequisites(['func-a'], ['sgi-unit'])
         self.assertEqual(got, ['one', 'sub/three'])
 
+    def test_non_default_only_skips_default_targets(self):
+        tests = [{'name': 'func-a', 'suite': ['qemu:func'],
+                  'depends': ['t1', 't2']}]
+        targets = [{'id': 't1', 'filename': ['/b/qemu-system-mips64'],
+                    'build_by_default': True},
+                   {'id': 't2', 'filename': ['/b/roms/a.bin'],
+                    'build_by_default': False}]
+        answers = iter([json.dumps(tests), json.dumps(targets)])
+        build = sgi_check.Build(Path('/b'), rebuild=False)
+        with mock.patch.object(sgi_check, 'output',
+                               lambda *a, **kw: next(answers)):
+            got = build.test_prerequisites(['func-a'])
+        self.assertEqual(got, ['roms/a.bin'])
+
 
 class SmokeQtestSetup(unittest.TestCase):
     """Pull requests run the quick setup; the full run stays thorough."""
@@ -833,6 +847,44 @@ class SmokeQtestSetup(unittest.TestCase):
             self.assertTrue(name.startswith(prefix))
             self.assertIn(f"'{name[len(prefix):]}': [", meson)
         self.assertIn(f"test('{prefix}' + name", meson)
+
+    def test_no_rebuild_builds_non_default_device_qtest_prerequisites(self):
+        prereq_calls = []
+        built = []
+
+        def fake_prereqs(build, names=(), suites=()):
+            prereq_calls.append(list(names))
+            if set(names) & set(sgi_check.DISPLAY_CONFORMANCE_QTESTS):
+                return ['display-conformance']
+            return []
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(sgi_check, 'script_suites'), \
+                mock.patch.object(sgi_check, 'required_cases',
+                                  return_value=[]), \
+                mock.patch.object(sgi_check, 'select_qtests',
+                                  return_value=[]), \
+                mock.patch.object(sgi_check, 'select_rust_crates',
+                                  return_value=[]), \
+                mock.patch.object(sgi_check, 'select_chd_iotest',
+                                  return_value=[]), \
+                mock.patch.object(sgi_check.Build, 'ninja',
+                                  lambda self, *t: built.append(t)), \
+                mock.patch.object(sgi_check.Build, 'test_prerequisites',
+                                  fake_prereqs), \
+                mock.patch.object(sgi_check.Build, 'registered_tests',
+                                  return_value=self.SUITES), \
+                mock.patch.object(sgi_check.Build, 'list_meson_tests',
+                                  lambda self, dest, *s: Path(dest).write_text(
+                                      'expected\n', encoding='utf-8')), \
+                mock.patch.object(sgi_check.Build, 'meson_test'), \
+                mock.patch.object(sgi_check.Build, 'meson_tests_concurrently'), \
+                contextlib.redirect_stdout(io.StringIO()):
+            sgi_check.smoke(argparse.Namespace(build=Path(tmp), base=None,
+                                               qtests=None, no_rebuild=True))
+        self.assertIn(('display-conformance',), built)
+        self.assertTrue(any(set(sgi_check.DISPLAY_CONFORMANCE_QTESTS) <= set(c)
+                            for c in prereq_calls))
 
     def test_named_qtests_replace_the_selection(self):
         _, selected = self.run_smoke(['unused'], named='qtest-mips64/a-test')
@@ -1295,6 +1347,13 @@ class FullModes(unittest.TestCase):
         self.assertEqual(qtest.call_args_list[0].kwargs['thorough'], False)
         self.assertEqual(qtest.call_args_list[1].kwargs['thorough'], True)
 
+    def test_no_rebuild_flag_sets_build_rebuild_false(self):
+        with mock.patch.object(sgi_check, 'full_qtest') as qtest, \
+                mock.patch.object(sgi_check, 'collect_cores'):
+            sgi_check.main(['--build', '/b', 'full', '--part', 'qtest-1-of-1',
+                            '--no-rebuild'])
+        self.assertFalse(qtest.call_args_list[0].args[0].rebuild)
+
 
 class FullQtestSetup(unittest.TestCase):
     """full_qtest uses qemu:quick by default and qemu:thorough with --thorough."""
@@ -1342,6 +1401,42 @@ class FullQtestSetup(unittest.TestCase):
             '--suite', 'qemu:qtest-mips64', '--suite', 'qemu:qtest-ia64'))
         self.assertEqual(calls, [('full-qtest-1-of-1', 'qemu:thorough'),
                                  ('full-qtest-1-of-1-retry', 'qemu:thorough')])
+
+    def test_no_rebuild_builds_non_default_prerequisites_once(self):
+        prereq_names = []
+
+        class NoRebuildBuild(FakeBuild):
+            def __init__(self, path):
+                super().__init__(path, {})
+                self.rebuild = False
+
+            def list_meson_tests(self, dest, *selection):
+                dest.write_text('qtest-mips64/a-test\nqtest-ia64/ia64-cpu-test\n',
+                                encoding='utf-8')
+
+            def test_prerequisites(self, names=(), suites=()):
+                prereq_names.append(list(names))
+                return ['display-conformance']
+
+            def meson_test(self, logbase, args, expect, **kw):
+                if not logbase.endswith('-retry'):
+                    logs = self.path / 'meson-logs'
+                    logs.mkdir(exist_ok=True)
+                    (logs / f'{logbase}.json').write_text(
+                        json.dumps({'name': 'qtest-mips64/a-test',
+                                    'result': 'TIMEOUT'}) + '\n' +
+                        json.dumps({'name': 'qtest-ia64/ia64-cpu-test',
+                                    'result': 'OK'}) + '\n',
+                        encoding='utf-8')
+                    raise subprocess.CalledProcessError(1, ['meson'])
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                contextlib.redirect_stdout(io.StringIO()):
+            build = NoRebuildBuild(Path(tmp))
+            sgi_check.full_qtest(build, 1, 1)
+        self.assertEqual(prereq_names,
+                         [['qtest-ia64/ia64-cpu-test', 'qtest-mips64/a-test']])
+        self.assertEqual(build.built, [('display-conformance',)])
 
 
 class NeedsPassed(unittest.TestCase):
