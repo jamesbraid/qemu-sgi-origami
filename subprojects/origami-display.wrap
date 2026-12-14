@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # The display producer crate, from the Origami app repository at one commit.
-# Move the pin with scripts/rust/display-pin.sh; Meson keeps an existing
-# checkout across a pin change.
+# Move the pin with scripts/rust/display-pin.sh. Meson keeps an existing
+# checkout across a pin change, so configure refuses one at another revision:
+# remove subprojects/origami-display and configure again.
 #
 # NOT LANDABLE YET: this names the forge's release-0.8-integration branch of
 # the app. Once app pull request #413 is on its main, repoint url and revision
@@ -10,7 +11,7 @@
 [wrap-git]
 directory = origami-display
 url = https://git.octanix.dev/jamesb/sgi-emulator.git
-revision = 29a983f40e35f8f749f3be02a5349f8a99c11d9b
+revision = 5528f636ee432b614fb22e1a9a5f8821ee81f6be
 depth = 1
 patch_directory = origami-display
 
