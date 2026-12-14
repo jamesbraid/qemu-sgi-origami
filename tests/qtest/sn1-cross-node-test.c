@@ -1340,6 +1340,8 @@ static void test_reset_view_is_each_nodes_own(void)
  */
 #define ORIGIN3200_ARGS "-M origin3000,topology=origin3200 " \
                         "-cpu R12000 -smp 8 -m 2048"
+#define ORIGIN3200_SMALL_ARGS "-M origin3000,topology=origin3200 " \
+                              "-cpu R12000 -smp 8 -m 1024"
 /* Bank 0 alone, 512 MiB (size code 4), no bank swap. */
 #define MD_BANK0_512MB UINT64_C(0x41)
 #define RESET_PAGE (PROM_RESET + UINT64_C(0x8000))
@@ -1750,10 +1752,23 @@ static void cpu_vector_write(QTestState *qts, unsigned int cpu,
     g_assert_cmphex(status & 7, ==, VECTOR_WRITE);
 }
 
+static QTestState *shared_two_router_qts;
+
+static QTestState *two_router_pool_get(void)
+{
+    if (!shared_two_router_qts) {
+        g_autofree char *quoted = g_shell_quote(prom_path);
+
+        shared_two_router_qts = qtest_initf(TWO_ROUTER_ARGS " -bios %s", quoted);
+    } else {
+        qtest_system_reset(shared_two_router_qts);
+    }
+    return shared_two_router_qts;
+}
+
 static void test_two_routers_route_by_entry_link(void)
 {
-    g_autofree char *quoted = g_shell_quote(prom_path);
-    QTestState *qts = qtest_initf(TWO_ROUTER_ARGS " -bios %s", quoted);
+    QTestState *qts = two_router_pool_get();
 
     for (unsigned int node = 0; node < 4; node++) {
         bte_cpu_writeq(qts, node * 4, BEDROCK_LOCAL + MD_MEMORY_CONFIG,
@@ -1781,7 +1796,6 @@ static void test_two_routers_route_by_entry_link(void)
     }
     g_assert_cmphex(cpu_read_ok(qts, 8, ROUTED_PROBE), ==, WORD0);
     g_assert_cmphex(cpu_read_ok(qts, 12, NODE(1) + ROUTED_PROBE), ==, WORD1);
-    qtest_quit(qts);
 }
 
 /*
@@ -2072,16 +2086,8 @@ typedef struct RouterResetCase {
 static void test_routers_reset_unprogrammed(gconstpointer data)
 {
     const RouterResetCase *c = data;
-    bool pooled = c->routers == 1;
-    QTestState *qts;
-
-    if (pooled) {
-        qts = o3400_pool_get();
-    } else {
-        g_autofree char *quoted = g_shell_quote(prom_path);
-
-        qts = qtest_initf("%s -bios %s", c->args, quoted);
-    }
+    QTestState *qts = c->routers == 1 ? o3400_pool_get() :
+                      two_router_pool_get();
 
     for (unsigned int i = 0; i < c->routers; i++) {
         for (unsigned int word = 0; word < 5; word++) {
@@ -2089,9 +2095,6 @@ static void test_routers_reset_unprogrammed(gconstpointer data)
                                             UINT64_C(0x100) + 8 * word),
                             ==, 0);
         }
-    }
-    if (!pooled) {
-        qtest_quit(qts);
     }
 }
 
@@ -4022,8 +4025,7 @@ static void test_load_ignores_a_start_delay_mid_stream(void)
  */
 static void test_node_power_halts_only_its_processors(void)
 {
-    g_autofree char *quoted = g_shell_quote(prom_path);
-    QTestState *qts = qtest_initf(MACHINE_ARGS " -bios %s", quoted);
+    QTestState *qts = machine_pool_get();
 
     for (unsigned int cpu = 0; cpu < 4; cpu++) {
         g_assert_false(cpu_halted(qts, cpu));
@@ -4037,7 +4039,6 @@ static void test_node_power_halts_only_its_processors(void)
     for (unsigned int cpu = 0; cpu < 4; cpu++) {
         g_assert_false(cpu_halted(qts, cpu));
     }
-    qtest_quit(qts);
 }
 
 /*
@@ -4137,7 +4138,7 @@ static QTestState *origin3200_console_start(int *console, const char *bios,
     QTestState *qts;
 
     g_assert_cmpint(socketpair(AF_UNIX, SOCK_STREAM, 0, fds), ==, 0);
-    qts = qtest_initf(ORIGIN3200_ARGS " -bios %s -nodefaults -display none "
+    qts = qtest_initf(ORIGIN3200_SMALL_ARGS " -bios %s -nodefaults -display none "
                       "-no-shutdown -chardev socket,id=cb,fd=%d "
                       "-serial chardev:cb %s", quoted, fds[1], extra);
     close(fds[1]);
@@ -4243,7 +4244,7 @@ static QTestState *origin3200_counter_start(int *console, const char *prom,
     QTestState *qts;
 
     g_assert_cmpint(socketpair(AF_UNIX, SOCK_STREAM, 0, fds), ==, 0);
-    qts = qtest_initf(ORIGIN3200_ARGS " -bios %s -nodefaults -display none "
+    qts = qtest_initf(ORIGIN3200_SMALL_ARGS " -bios %s -nodefaults -display none "
                       "-no-shutdown -S -accel tcg,thread=multi "
                       "-chardev socket,id=cb,fd=%d -serial chardev:cb %s",
                       quoted, fds[1], extra);
@@ -4454,7 +4455,7 @@ static void test_repeated_loss_announces_when_the_last_stop_ran(void)
  */
 #define LOAD_SCRATCH0 UINT64_C(0x5ca1ab1e00000000)
 #define LOAD_SCRATCH1 UINT64_C(0x5ca1ab1e00000001)
-#define LOAD_ARGS ORIGIN3200_ARGS
+#define LOAD_ARGS ORIGIN3200_SMALL_ARGS
 
 static void load_registers_write(QTestState *qts)
 {
@@ -5066,43 +5067,64 @@ static const CxResetCase cx_reset_one_disabled = { "reset 1", 1u << 1,
 static const CxResetCase cx_reset_skips_disabled = { "reset", 1u << 1,
                                                      0xd };
 
+static QTestState *shared_cx_reset_qts;
+static int shared_cx_reset_fd = -1;
+static char *shared_cx_reset_prom;
+
+static QTestState *cx_reset_pool_get(int *console)
+{
+    if (!shared_cx_reset_qts) {
+        g_autofree char *quoted = NULL;
+        int fds[2];
+
+        shared_cx_reset_prom = create_counter_prom(PROM_SIZE);
+        quoted = g_shell_quote(shared_cx_reset_prom);
+        g_assert_cmpint(socketpair(AF_UNIX, SOCK_STREAM, 0, fds), ==, 0);
+        shared_cx_reset_qts = qtest_initf(
+            ORIGIN3900_ARGS " -bios %s -nodefaults -display none "
+            "-no-shutdown -chardev socket,id=cb,fd=%d "
+            "-serial chardev:cb -global "
+            "sgi-sn1-node.x-test-start-delay-ms=%d",
+            quoted, fds[1], RESTART_DELAY_MS);
+        close(fds[1]);
+        shared_cx_reset_fd = fds[0];
+    } else {
+        struct pollfd pfd = { .fd = shared_cx_reset_fd, .events = POLLIN };
+        char drain[256];
+
+        qtest_system_reset(shared_cx_reset_qts);
+        while (poll(&pfd, 1, 0) > 0 &&
+               read(shared_cx_reset_fd, drain, sizeof(drain)) > 0) {
+        }
+    }
+    *console = shared_cx_reset_fd;
+    return shared_cx_reset_qts;
+}
+
 static void test_cx_node_reset_reaches_its_bedrock(const void *data)
 {
     const CxResetCase *c = data;
-    g_autofree char *prom = create_counter_prom(PROM_SIZE);
-    g_autofree char *quoted = g_shell_quote(prom);
     g_autofree char *line = g_strdup_printf("\024%s\r\024power check\r",
                                             c->command);
-    int fds[2];
+    int console;
     QTestState *qts;
 
     if (!qtest_has_accel("tcg")) {
         g_test_skip("TCG is unavailable");
         return;
     }
-    g_assert_cmpint(socketpair(AF_UNIX, SOCK_STREAM, 0, fds), ==, 0);
-    qts = qtest_initf(ORIGIN3900_ARGS " -bios %s -nodefaults -display none "
-                      "-no-shutdown -chardev socket,id=cb,fd=%d "
-                      "-serial chardev:cb -global "
-                      "sgi-sn1-node.x-test-start-delay-ms=%d",
-                      quoted, fds[1], RESTART_DELAY_MS);
-    close(fds[1]);
+    qts = cx_reset_pool_get(&console);
     for (unsigned node = 0; node < 4; node++) {
         g_assert_cmphex(halted_cpus(qts, node), ==, 0);
     }
-    if (c->disabled) {
-        qtest_qmp_assert_success(qts, "{'execute':'qom-set','arguments':"
-            "{'path':'/machine/module0/l1','property':'node-disable',"
-            "'value':%u}}", c->disabled);
-    }
-    l1_console(qts, fds[0], line, "power appears on");
+    qtest_qmp_assert_success(qts, "{'execute':'qom-set','arguments':"
+        "{'path':'/machine/module0/l1','property':'node-disable',"
+        "'value':%u}}", c->disabled);
+    l1_console(qts, console, line, "power appears on");
     for (unsigned node = 0; node < 4; node++) {
         g_assert_cmphex(halted_cpus(qts, node), ==,
                         ((c->halted_nodes >> node) & 1) ? BRICK_CPUS : 0);
     }
-    close(fds[0]);
-    qtest_quit(qts);
-    g_assert_cmpint(unlink(prom), ==, 0);
 }
 
 /*
@@ -5166,20 +5188,32 @@ static uint64_t hub_read(QTestState *qts, unsigned int cpu, uint64_t offset)
     return bte_cpu_readq(qts, cpu, BEDROCK_LOCAL + offset);
 }
 
-/* Both nodes counting, the survivors and a clearable word set as a kernel's. */
-static QTestState *bedrock_reset_start(char **prom, const char *machine)
-{
-    QTestState *qts = counter_start(prom, machine, PROM_SIZE);
+static QTestState *shared_restart_qts;
+static char *shared_restart_prom;
 
-    qtest_qmp_assert_success(qts, "{'execute':'cont'}");
-    wait_count_advances(qts, 0);
-    wait_count_advances(qts, 2);
-    for (unsigned int node = 0; node < 2; node++) {
-        hub_write(qts, node * 2, LB_SCRATCH0, SENTINEL0 + node);
-        hub_write(qts, node * 2, LB_SCRATCH1, PARTITION_MARK);
-        hub_write(qts, node * 2, LB_SCRATCH2, RESTART_WORD + node);
+/* Both nodes counting, the survivors and a clearable word set as a kernel's. */
+static QTestState *bedrock_reset_start(void)
+{
+    if (!shared_restart_qts) {
+        g_autofree char *machine = restart_machine(MACHINE_ARGS);
+
+        shared_restart_qts = counter_start(&shared_restart_prom, machine,
+                                           PROM_SIZE);
+    } else {
+        qtest_qmp_assert_success(shared_restart_qts, "{'execute':'stop'}");
+        qtest_system_reset(shared_restart_qts);
     }
-    return qts;
+
+    qtest_qmp_assert_success(shared_restart_qts, "{'execute':'cont'}");
+    wait_count_advances(shared_restart_qts, 0);
+    wait_count_advances(shared_restart_qts, 2);
+    for (unsigned int node = 0; node < 2; node++) {
+        hub_write(shared_restart_qts, node * 2, LB_SCRATCH0, SENTINEL0 + node);
+        hub_write(shared_restart_qts, node * 2, LB_SCRATCH1, PARTITION_MARK);
+        hub_write(shared_restart_qts, node * 2, LB_SCRATCH2,
+                  RESTART_WORD + node);
+    }
+    return shared_restart_qts;
 }
 
 static void assert_no_machine_reset(QTestState *qts)
@@ -5192,15 +5226,13 @@ static void assert_no_machine_reset(QTestState *qts)
 static void test_bedrock_reset_reaches_every_node(const void *data)
 {
     unsigned int writer = GPOINTER_TO_UINT(data);
-    g_autofree char *prom = NULL;
-    g_autofree char *machine = restart_machine(MACHINE_ARGS);
     QTestState *qts;
 
     if (!qtest_has_accel("tcg")) {
         g_test_skip("TCG is unavailable");
         return;
     }
-    qts = bedrock_reset_start(&prom, machine);
+    qts = bedrock_reset_start();
     /* The PROM's end state for an unpartitioned pair: both enables set. */
     hub_write(qts, 0, NI_RESET_ENABLE, 1);
     hub_write(qts, 2, NI_RESET_ENABLE, 1);
@@ -5219,8 +5251,6 @@ static void test_bedrock_reset_reaches_every_node(const void *data)
                         RESTART_WORD + node);
         g_assert_cmphex(hub_read(qts, node * 2, NI_PORT_ERRORS), ==, 0);
     }
-    qtest_quit(qts);
-    g_assert_cmpint(unlink(prom), ==, 0);
 }
 
 /*
@@ -5232,8 +5262,6 @@ static void test_bedrock_reset_leaves_a_disabled_peer_running(const void *data)
 {
     unsigned int writer = GPOINTER_TO_UINT(data);
     unsigned int peer = writer ? 0 : 2;
-    g_autofree char *prom = NULL;
-    g_autofree char *machine = restart_machine(MACHINE_ARGS);
     QTestState *qts;
     uint64_t identity, status;
 
@@ -5241,7 +5269,7 @@ static void test_bedrock_reset_leaves_a_disabled_peer_running(const void *data)
         g_test_skip("TCG is unavailable");
         return;
     }
-    qts = bedrock_reset_start(&prom, machine);
+    qts = bedrock_reset_start();
     hub_write(qts, peer, NI_RESET_ENABLE, 0);
     identity = hub_read(qts, peer, LB_REVISION);
     status = hub_read(qts, peer, 0);
@@ -5270,8 +5298,6 @@ static void test_bedrock_reset_leaves_a_disabled_peer_running(const void *data)
                     RESTART_WORD + (writer ? 1 : 0));
     wait_count_advances(qts, peer);
     assert_no_machine_reset(qts);
-    qtest_quit(qts);
-    g_assert_cmpint(unlink(prom), ==, 0);
 }
 
 /*
@@ -5280,15 +5306,13 @@ static void test_bedrock_reset_leaves_a_disabled_peer_running(const void *data)
  */
 static void test_bedrock_local_reset_ignores_the_enable(void)
 {
-    g_autofree char *prom = NULL;
-    g_autofree char *machine = restart_machine(MACHINE_ARGS);
     QTestState *qts;
 
     if (!qtest_has_accel("tcg")) {
         g_test_skip("TCG is unavailable");
         return;
     }
-    qts = bedrock_reset_start(&prom, machine);
+    qts = bedrock_reset_start();
     hub_write(qts, 0, NI_RESET_ENABLE, 0);
     hub_write(qts, 2, NI_RESET_ENABLE, 1);
     hub_write(qts, 0, NI_PORT_RESET, 4);
@@ -5299,8 +5323,6 @@ static void test_bedrock_local_reset_ignores_the_enable(void)
     g_assert_cmphex(hub_read(qts, 2, LB_SCRATCH0), ==, SENTINEL0 + 1);
     wait_restart_runs(qts, 0, 2);
     assert_no_machine_reset(qts);
-    qtest_quit(qts);
-    g_assert_cmpint(unlink(prom), ==, 0);
 }
 
 /*
@@ -5310,15 +5332,13 @@ static void test_bedrock_local_reset_ignores_the_enable(void)
  */
 static void test_bedrock_port_reset_alone_restarts_the_peer(void)
 {
-    g_autofree char *prom = NULL;
-    g_autofree char *machine = restart_machine(MACHINE_ARGS);
     QTestState *qts;
 
     if (!qtest_has_accel("tcg")) {
         g_test_skip("TCG is unavailable");
         return;
     }
-    qts = bedrock_reset_start(&prom, machine);
+    qts = bedrock_reset_start();
     hub_write(qts, 2, NI_RESET_ENABLE, 1);
     hub_write(qts, 0, NI_PORT_RESET, 2);
     wait_restart_window(qts, 2, 2);
@@ -5327,8 +5347,6 @@ static void test_bedrock_port_reset_alone_restarts_the_peer(void)
     g_assert_cmphex(hub_read(qts, 0, LB_SCRATCH0), ==, SENTINEL0);
     wait_restart_runs(qts, 2, 2);
     assert_no_machine_reset(qts);
-    qtest_quit(qts);
-    g_assert_cmpint(unlink(prom), ==, 0);
 }
 
 /*
@@ -5749,7 +5767,7 @@ static void test_reset_rearms_in_one_rebuild(void)
  * from node 0.
  */
 #define MEMORY_NODE_ARGS "-M origin3000,topology=origin3900-memory-node " \
-                         "-cpu R16000 -smp 12 -m 8192"
+                         "-cpu R16000 -smp 12 -m 4096"
 #define MEMORY_NODE 3
 #define MEMORY_NODE_ROUTE UINT64_C(5)
 #define LB_SOFT_RESET UINT64_C(0x604018)
@@ -6220,6 +6238,20 @@ int main(int argc, char **argv)
     }
     if (shared_o3400_qts) {
         qtest_quit(shared_o3400_qts);
+    }
+    if (shared_two_router_qts) {
+        qtest_quit(shared_two_router_qts);
+    }
+    if (shared_cx_reset_qts) {
+        close(shared_cx_reset_fd);
+        qtest_quit(shared_cx_reset_qts);
+        g_unlink(shared_cx_reset_prom);
+        g_free(shared_cx_reset_prom);
+    }
+    if (shared_restart_qts) {
+        qtest_quit(shared_restart_qts);
+        g_unlink(shared_restart_prom);
+        g_free(shared_restart_prom);
     }
     if (shared_o3800_qts) {
         qtest_quit(shared_o3800_qts);
