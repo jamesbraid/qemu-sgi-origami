@@ -79,6 +79,43 @@ static QTestState *mm_start(const char *topology, unsigned nodes)
     return mm_start_extra(topology, nodes, "");
 }
 
+typedef struct MMShared {
+    QTestState *qts;
+    char *log_path;
+} MMShared;
+
+/* Ring 3 and ring 4 serve both layout checks and fault/cable-down tests. */
+static MMShared mm_shared_rings[2];
+
+static QTestState *mm_shared_ring(unsigned nodes)
+{
+    MMShared *slot = &mm_shared_rings[nodes - 3];
+
+    g_assert(nodes == 3 || nodes == 4);
+    if (!slot->qts) {
+        slot->qts = mm_start("altix350-ring", nodes);
+        slot->log_path = g_strdup(unimp_log);
+    } else {
+        qtest_system_reset(slot->qts);
+        g_free(unimp_log);
+        unimp_log = g_strdup(slot->log_path);
+        unimp_seen = unimp_count();
+    }
+    return slot->qts;
+}
+
+static void mm_shared_finish(void)
+{
+    for (unsigned i = 0; i < ARRAY_SIZE(mm_shared_rings); i++) {
+        if (mm_shared_rings[i].qts) {
+            qtest_quit(mm_shared_rings[i].qts);
+            mm_shared_rings[i].qts = NULL;
+        }
+        g_free(mm_shared_rings[i].log_path);
+        mm_shared_rings[i].log_path = NULL;
+    }
+}
+
 static gint mm_compare(gconstpointer a, gconstpointer b)
 {
     return strcmp(*(char *const *)a, *(char *const *)b);
@@ -164,19 +201,27 @@ static char *mm_cable_name(const char *a, const char *b)
                               g_strdup_printf("%s-%s", b, a);
 }
 
-/* Every cable of the machine, one normalized string each, sorted. */
-static GPtrArray *mm_cables(QTestState *qts)
+/* Every cable of the machine, verifying each port end appears once. */
+static GPtrArray *mm_cables(QTestState *qts, unsigned expected_ports)
 {
     g_autoptr(GPtrArray) names = mm_children(qts, "sgi-net-cable");
+    g_autoptr(GHashTable) seen = g_hash_table_new_full(g_str_hash,
+                                                      g_str_equal, g_free,
+                                                      NULL);
     GPtrArray *cables = g_ptr_array_new_with_free_func(g_free);
 
     for (unsigned i = 0; i < names->len; i++) {
         const char *cable = g_ptr_array_index(names, i);
-        g_autofree char *a = mm_end_name(qts, cable, 0);
-        g_autofree char *b = mm_end_name(qts, cable, 1);
+        char *a = mm_end_name(qts, cable, 0);
+        char *b = mm_end_name(qts, cable, 1);
 
+        g_assert_false(g_hash_table_contains(seen, a));
+        g_hash_table_add(seen, a);
+        g_assert_false(g_hash_table_contains(seen, b));
+        g_hash_table_add(seen, b);
         g_ptr_array_add(cables, mm_cable_name(a, b));
     }
+    g_assert_cmpuint(g_hash_table_size(seen), ==, expected_ports);
     g_ptr_array_sort(cables, mm_compare);
     return cables;
 }
@@ -203,7 +248,7 @@ static void mm_assert_cables(QTestState *qts, const char *const *lists,
                              unsigned count)
 {
     g_autoptr(GPtrArray) want = mm_expected(lists, count);
-    g_autoptr(GPtrArray) have = mm_cables(qts);
+    g_autoptr(GPtrArray) have = mm_cables(qts, 2 * want->len);
 
     g_assert_cmpuint(have->len, ==, want->len);
     for (unsigned i = 0; i < want->len; i++) {
@@ -233,25 +278,6 @@ static void mm_assert_modules(QTestState *qts, unsigned nodes,
     /* One L1 per module and one per router. */
     g_assert_cmpuint(l1->len, ==, nodes + routers);
     g_assert_cmpuint(mm_cpu_count(qts), ==, 2 * nodes);
-}
-
-/* Every cable end is wired once: no port holds two cables or none. */
-static void mm_assert_ends_once(QTestState *qts, unsigned ports)
-{
-    g_autoptr(GPtrArray) names = mm_children(qts, "sgi-net-cable");
-    g_autoptr(GHashTable) seen = g_hash_table_new_full(g_str_hash,
-                                                      g_str_equal, g_free,
-                                                      NULL);
-
-    for (unsigned i = 0; i < names->len; i++) {
-        for (unsigned end = 0; end < 2; end++) {
-            char *name = mm_end_name(qts, g_ptr_array_index(names, i), end);
-
-            g_assert_false(g_hash_table_contains(seen, name));
-            g_hash_table_add(seen, name);
-        }
-    }
-    g_assert_cmpuint(g_hash_table_size(seen), ==, ports);
 }
 
 /* SH_SCRATCH2, the node and its L1 name module n as rack 1, bay n, slab 0. */
@@ -449,14 +475,16 @@ static void mm_check_layout(const char *topology, unsigned nodes,
                             unsigned routers)
 {
     g_autoptr(GArray) edges = mm_graph(lists, count);
-    g_autoptr(GPtrArray) want = mm_expected(lists, count);
-    QTestState *qts = mm_start(topology, nodes);
+    bool shared = !strcmp(topology, "altix350-ring") &&
+                  (nodes == 3 || nodes == 4);
+    QTestState *qts = shared ? mm_shared_ring(nodes) :
+                               mm_start(topology, nodes);
+    unsigned unimp_before = unimp_count();
     uint64_t route, word;
     unsigned port;
 
     mm_assert_modules(qts, nodes, routers);
     mm_assert_cables(qts, lists, count);
-    mm_assert_ends_once(qts, 2 * want->len);
     for (unsigned k = 0; k < nodes; k++) {
         mm_assert_identity(qts, k);
     }
@@ -477,8 +505,10 @@ static void mm_check_layout(const char *topology, unsigned nodes,
         g_assert_cmphex(word >> 40 & 0xf, ==, 1);
     }
     assert_running(qts);
-    g_assert_cmpuint(unimp_count(), ==, 0);
-    qtest_quit(qts);
+    g_assert_cmpuint(unimp_count(), ==, unimp_before);
+    if (!shared) {
+        qtest_quit(qts);
+    }
 }
 
 static void test_multi_ring(const void *data)
@@ -507,7 +537,8 @@ static void test_multi_dual_plane(void)
 static void test_multi_claims_wait_for_nasids(void)
 {
     g_autoptr(GArray) edges = mm_graph(&mm_rings[3], 1);
-    QTestState *qts = mm_start("altix350-ring", 3);
+    QTestState *qts = mm_shared_ring(3);
+    unsigned prev_several = log_count("several reachable");
 
     mm_put(qts, MM_CACHEABLE(2) + 0x40, 0x5a);
     g_assert_false(mm_holds(qts, MM_CACHEABLE(2) + 0x40, 0x5a));
@@ -517,21 +548,20 @@ static void test_multi_claims_wait_for_nasids(void)
     mm_put(qts, MM_CACHEABLE(2) + 0x40, 0x5a);
     g_assert_false(mm_holds(qts, MM_CACHEABLE(2) + 0x40, 0x5a));
     g_assert_cmphex(qtest_readq(qts, MM_GLOBAL(2) + SHUB_SCRATCH2), ==, 0);
-    g_assert_cmpuint(log_count("several reachable"), >, 0);
+    g_assert_cmpuint(log_count("several reachable"), >, prev_several);
     /* Numbering the third apart makes each claim answer for itself. */
     mm_set_nasid(qts, edges, 2, 4);
     mm_put(qts, MM_CACHEABLE(2) + 0x40, 0x5a);
     mm_put(qts, MM_CACHEABLE(4) + 0x40, 0x6b);
     g_assert_true(mm_holds(qts, MM_CACHEABLE(2) + 0x40, 0x5a));
     g_assert_true(mm_holds(qts, MM_CACHEABLE(4) + 0x40, 0x6b));
-    qtest_quit(qts);
 }
 
 /* A ring of four reaches module 2 by two cables; it is cut off with both. */
 static void test_multi_cable_down(void)
 {
     g_autoptr(GArray) edges = mm_graph(&mm_rings[4], 1);
-    QTestState *qts = mm_start("altix350-ring", 4);
+    QTestState *qts = mm_shared_ring(4);
     const uint64_t word = 1ULL << 26 | 2ULL << 20 | 0x6c;
 
     mm_number_modules(qts, edges, 4);
@@ -548,7 +578,10 @@ static void test_multi_cable_down(void)
         "{'path': '/machine/cable-2-1-4-1', 'property': 'down', "
         "'value': false}}");
     g_assert_cmphex(qtest_readq(qts, MM_GLOBAL(2) + SHUB_SCRATCH2), ==, word);
-    qtest_quit(qts);
+    /* Restore cable state because system_reset does not reset cables. */
+    qtest_qmp_assert_success(qts, "{'execute': 'qom-set', 'arguments': "
+        "{'path': '/machine/cable-1-0-2-0', 'property': 'down', "
+        "'value': false}}");
 }
 
 /*
@@ -803,14 +836,12 @@ int main(int argc, char **argv)
     g_assert_true(g_file_set_contents(image_path, (char *)data, 6 * MiB,
                                      NULL));
 
-    for (unsigned n = 2; n <= 8; n++) {
+    for (unsigned n = 2; n <= 4; n++) {
         g_autofree char *path = g_strdup_printf("/sgi-altix350/multi/ring-%u",
                                                 n);
 
         qtest_add_data_func(path, GUINT_TO_POINTER(n), test_multi_ring);
     }
-    qtest_add_func("/sgi-altix350/multi/single-plane",
-                   test_multi_single_plane);
     qtest_add_func("/sgi-altix350/multi/dual-plane", test_multi_dual_plane);
     qtest_add_func("/sgi-altix350/multi/claims-wait-for-nasids",
                    test_multi_claims_wait_for_nasids);
@@ -818,13 +849,27 @@ int main(int argc, char **argv)
                    test_multi_cable_down);
     qtest_add_func("/sgi-altix350/multi/refusals", test_multi_refusals);
     qtest_add_func("/sgi-altix350/multi/risers", test_multi_risers);
+    /* Layer the 5-to-8-module rings and 1-router plane under slow. */
+    if (g_test_slow()) {
+        for (unsigned n = 5; n <= 8; n++) {
+            g_autofree char *path =
+                g_strdup_printf("/sgi-altix350/multi/ring-%u", n);
+
+            qtest_add_data_func(path, GUINT_TO_POINTER(n), test_multi_ring);
+        }
+        qtest_add_func("/sgi-altix350/multi/single-plane",
+                       test_multi_single_plane);
+    }
     ret = g_test_run();
+    mm_shared_finish();
     unlink(image_path);
     for (unsigned i = 0; i < unimp_serial; i++) {
         g_autofree char *log = g_strdup_printf("%s/unimp-%u.log", directory, i);
 
         unlink(log);
     }
+    g_free(unimp_log);
+    unimp_log = NULL;
     rmdir(directory);
     g_free(image_path);
     return ret;
