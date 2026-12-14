@@ -154,3 +154,36 @@ pub(crate) fn compose_job(what: &'static str, done: DoneFn, opaque: Raw<c_void>,
         unsafe { done(opaque.get(), ok) };
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::time::Duration;
+
+    unsafe extern "C" fn done(opaque: *mut c_void, ok: bool) {
+        // SAFETY: the test keeps the counter until `quiesce` returns.
+        unsafe { (*opaque.cast::<AtomicU32>()).fetch_add(if ok { 1 } else { 100 }, Ordering::SeqCst) };
+    }
+
+    /// A board's compose may still be out when the device is torn down: `quiesce` must not return
+    /// before its `done` ran, whether the job worked, failed or panicked.
+    #[test]
+    fn quiesce_waits_for_every_compose_to_call_done() {
+        let ran = AtomicU32::new(0);
+        let opaque = || Raw((&raw const ran).cast_mut().cast::<c_void>());
+        let w = Worker::new("test").unwrap();
+        assert!(w.run(compose_job("slow", done, opaque(), || {
+            std::thread::sleep(Duration::from_millis(100));
+            Ok(())
+        })));
+        assert!(w.run(compose_job("failing", done, opaque(), || Err("device lost".into()))));
+        assert!(w.run(compose_job("panicking", done, opaque(), || panic!("boom"))));
+        w.quiesce();
+        assert_eq!(ran.load(Ordering::SeqCst), 1 + 100 + 100, "done ran once for each, the slow one first");
+        // Dropping the worker with a job queued also runs it to its done.
+        assert!(w.run(compose_job("last", done, opaque(), || Ok(()))));
+        drop(w);
+        assert_eq!(ran.load(Ordering::SeqCst), 1 + 100 + 100 + 1);
+    }
+}
