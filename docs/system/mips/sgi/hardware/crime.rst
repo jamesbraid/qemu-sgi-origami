@@ -26,9 +26,11 @@ collects, has its own page (:doc:`vice`).
 
 The model follows the CRIME 1.5 specification. A second profile,
 ``legacy-software``, presents the identity published O2 captures show
-and accepts a few more register writes. Neither is a revision-matched
-description of a shipped chip: which CRIME revision each O2 carries is
-*unknown*. The rendering engine is a small functional subset. The ECC
+and accepts a few more register writes. The ``o2`` machine uses the
+second. The 1.5 profile is the specification's chip, which no capture
+shows in a shipped O2; the legacy profile reads the low ID byte that
+shipped O2s read but not their upper ID word (:ref:`sgi-crime-identity`).
+The rendering engine is a small functional subset. The ECC
 logic, the watchdog, VICE and the error detectors are not modelled.
 
 Facts are rated as described in :ref:`sgi-ratings`.
@@ -89,6 +91,23 @@ Published O2s read differently, *observed*:
 
 No public capture shows an O2 reading ``0xb1``. The specification's
 1.5 value and NetBSD's decode of it say nothing about shipped units.
+The NetBSD capture shows low byte ``0xa1`` and the OpenBSD one implies it,
+*observed* (:re:`crime devices/crime/cpu-interface.md#id-timer-and-access-widths
+@e9ff9cfc0cef; observed; measurement`). The graphics probe in the
+shipped IRIX 6.5.30 kernel accepts a low byte only when bits 7:4 are
+``0xa`` and the byte is not ``0xa0``, so it refuses ``0xb1``, a
+*software expectation*
+(:re:`crime devices/crime/registers.md#register-id
+@e9ff9cfc0cef; software expectation; software`). The upper word, which
+NetBSD reads as 1.1, 1.3 or 1.4, differs between units; which revision
+a given O2 carries is *unknown* beyond those captures.
+
+The model's two profiles therefore differ by purpose. The 1.5 profile
+reads ``0xb1``, the specification's value, *established* for the chip
+the specification describes. The ``legacy-software`` profile reads
+``0xa1`` with a zero upper word, the CRIME 1.1 reading, an
+*approximation* of the units that read another upper word. The ``o2``
+machine models the shipped product, so it takes the second.
 
 The registers occupy 32 MiB at physical ``0x14000000``
 (:src:`sgi-crime-1.5-spec PDF p. 48`), *established*; Linux and NetBSD
