@@ -190,20 +190,10 @@ static void check_against_dump(Viewer *v, const VFrame *f, const Dump *d)
     }
 }
 
-/*
- * A mode change ends the request bound to a sample in flight, so ask again
- * as a viewer does when its head changes mode.
- */
 static bool fresh(Viewer *v, unsigned head, uint64_t seen, VFrame *f)
 {
-    for (int i = 0; i < 5; i++) {
-        g_usleep(10000);
-        v_request(v, head, DSHM_REQ_FRAME, seen, 0, DSHM_REQ_SAMPLE_NOW);
-        if (v_frame(v, f, V_WAIT_MS / 5)) {
-            return true;
-        }
-    }
-    return false;
+    v_request(v, head, DSHM_REQ_FRAME, seen, 0, DSHM_REQ_SAMPLE_NOW);
+    return v_frame(v, f, V_WAIT_MS);
 }
 
 /*

@@ -655,6 +655,7 @@ static void test_mode_change(void)
 {
     char *sock;
     uint64_t cpu0;
+    bool got = false;
     Viewer *v;
     VFrame f;
 
@@ -669,15 +670,19 @@ static void test_mode_change(void)
     }
     v_release(v, &f);
     mode_640x480();
-    for (unsigned i = 0; i < 100 && v->head[MGRAS_HEAD].width != 640; i++) {
+    /* The first frame of the new mode is kept: nothing redraws after it. */
+    for (unsigned i = 0; i < 100 && !got; i++) {
         if (next_frame_within(v, &f, 100)) {
-            v_release(v, &f);
+            got = v->head[MGRAS_HEAD].width == 640;
+            if (!got) {
+                v_release(v, &f);
+            }
         }
         g_usleep(10000);
     }
-    g_assert_cmpuint(v->head[MGRAS_HEAD].width, ==, 640);
+    g_assert_true(got);
     g_assert_cmpuint(v->head[MGRAS_HEAD].height, ==, 480);
-    g_assert_true(frame_with_pixel(v, &f, true, 5, 100, 0x445566));
+    g_assert_cmphex(v_gpu_px(v, &f, 5, 100), ==, 0x445566);
     v_release(v, &f);
     g_assert_cmpuint(mgras_qom_get_uint(qts, "x-test-cpu-frames"), ==, cpu0);
     v_close(v);

@@ -175,8 +175,13 @@ static void assert_frame_matches_cpu(Viewer *v, const VFrame *f,
 #endif
 }
 
+/*
+ * A SAMPLE_NOW within a quarter refresh period of a sample shares it, and a
+ * store made since is not in that sample: ask once the period is over.
+ */
 static bool next_frame_within(Viewer *v, VFrame *f, int ms)
 {
+    g_usleep(10 * 1000);
     v_request(v, 0, DSHM_REQ_FRAME, 0, 0, DSHM_REQ_SAMPLE_NOW);
     return v_frame(v, f, ms);
 }
