@@ -1752,7 +1752,7 @@ class CoreCollectionTests(unittest.TestCase):
 class RunnerSetupCacheScript(unittest.TestCase):
     """runner-setup mounts persistent Cargo and ccache volumes."""
 
-    def docker_runs(self, *args):
+    def docker_runs(self, *args, extra_env=None):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             docker = tmp / 'docker'
@@ -1769,6 +1769,8 @@ class RunnerSetupCacheScript(unittest.TestCase):
             docker.chmod(0o755)
             env = dict(os.environ, PATH=f'{tmp}:{os.environ["PATH"]}',
                        WORKSPACE_VOLUME='v', IMAGE_ID='sha256:img')
+            if extra_env:
+                env.update(extra_env)
             subprocess.run(['bash', str(SOURCE / 'scripts/ci/runner-setup'),
                             *args], cwd=SOURCE, env=env, check=True,
                            stdout=subprocess.DEVNULL,
@@ -1795,6 +1797,13 @@ class RunnerSetupCacheScript(unittest.TestCase):
         [run] = self.docker_runs('run-tests', 'sha256:img', 'true')
         self.assertIn('-v qemu-ci-cargo:/cargo-cache', run)
         self.assertIn('-e CARGO_HOME=/cargo-cache/home', run)
+
+    def test_build_with_scripts_fetches_engines_first(self):
+        runs = self.docker_runs('build', extra_env={'WITH_SCRIPTS': '1'})
+        self.assertEqual(len(runs), 3)
+        self.assertIn('meson subprojects download sgi-engines', runs[0])
+        self.assertTrue(any('sgi-check scripts' in r for r in runs[1:]))
+        self.assertTrue(any('sgi-check build' in r for r in runs[1:]))
 
 
 class NeedsBuild(unittest.TestCase):

@@ -256,6 +256,9 @@ case "${1-}" in
     log=$(mktemp)
     scripts_pid=
     if [ "${WITH_SCRIPTS-}" = 1 ]; then
+      # Fetch the engine wrap first so rust-licences does not race configure.
+      bash "$0" run -v "$WORKSPACE_VOLUME:/src" -w /src "$IMAGE_ID" \
+          meson subprojects download sgi-engines
       bash "$0" run -v "$WORKSPACE_VOLUME:/src" -w /src "$IMAGE_ID" \
           python3 scripts/ci/sgi-check scripts >"$log" 2>&1 &
       scripts_pid=$!
