@@ -67,6 +67,8 @@ static void test_properties(void)
         { ",x-gpu-buffers-fault=sideways", "x-gpu-buffers-fault is" },
         { ",steering=sometimes", "steering is off, on or auto" },
         { ",vulkan=on", "vulkan and udmabuf are not implemented" },
+        { ",udmabuf=auto", "vulkan and udmabuf are not implemented" },
+        { ",retire-on-disconnect=all", "retire-on-disconnect=all is not impl" },
         { ",max-viewers=9", "max-viewers is 1 to 8" },
     };
     g_autofree char *err = NULL;
@@ -100,7 +102,50 @@ static void test_first_frame(void)
     g_assert_cmpuint(qom_u64(qts, "gpu-buffer-failures"), ==, 0);
     g_assert_cmpuint(qom_u64(qts, "path-fallbacks"), ==, 0);
     v_release(v, &f);
+    /* The producer reads the release from the feedback at the next request. */
+    v_request(v, VGA_HEAD, DSHM_REQ_FRAME, f.serial, 0, DSHM_REQ_SAMPLE_NOW);
+    v_stats(v);
+    g_assert_cmpuint(qom_u64(qts, "frames-acked"), ==, 1);
+    g_assert_cmpuint(qom_u64(qts, "frames-replaced"), ==, 0);
     v_close(v);
+    qtest_quit(qts);
+}
+
+/* More heads than the table has room for are not published; the rest are. */
+static void test_head_capacity(void)
+{
+    QTestState *qts = start_malta(",heads=1");
+    Viewer *v = v_open(sock_path, (VOpts) { .credit = 1, .test = true });
+    VFrame f;
+
+    g_assert_true(v->head[0].present);
+    g_assert_false(v->head[VGA_HEAD].present);
+    v_request(v, 0, DSHM_REQ_FRAME, 0, 0, DSHM_REQ_SAMPLE_NOW);
+    g_assert_true(v_frame(v, &f, V_WAIT_MS));
+    v_release(v, &f);
+    v_close(v);
+    qtest_quit(qts);
+}
+
+/* The viewer after max-viewers is told so, and the others carry on. */
+static void test_max_viewers(void)
+{
+    QTestState *qts = start_malta(",max-viewers=2");
+    Viewer *a = v_open(sock_path, (VOpts) { .credit = 1, .test = true });
+    Viewer *b = v_open(sock_path, (VOpts) { .credit = 1, .test = true });
+    Viewer *c = v_open(sock_path, (VOpts) { .refused = true });
+    VMsg m = { };
+    VFrame f;
+
+    g_assert_true(v_take(c, DSHM_MSG_ERROR, &m, V_WAIT_MS));
+    g_assert_cmpuint(le32(m.d + 8), ==, DSHM_ERR_LIMIT);
+    v_msg_free(&m);
+    v_request(a, VGA_HEAD, DSHM_REQ_FRAME, 0, 0, DSHM_REQ_SAMPLE_NOW);
+    g_assert_true(v_frame(a, &f, V_WAIT_MS));
+    v_release(a, &f);
+    v_close(c);
+    v_close(b);
+    v_close(a);
     qtest_quit(qts);
 }
 
@@ -199,6 +244,8 @@ int main(int argc, char **argv)
     qtest_add_func("display-shm/properties", test_properties);
     qtest_add_func("display-shm/first-frame", test_first_frame);
     qtest_add_func("display-shm/input", test_input);
+    qtest_add_func("display-shm/head-capacity", test_head_capacity);
+    qtest_add_func("display-shm/max-viewers", test_max_viewers);
 #if defined(V_GPU) && !defined(CONFIG_ANDROID_AHB)
     qtest_add_func("display-shm/compose-refused-is-no-error",
                    test_compose_refused_is_no_error);
