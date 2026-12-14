@@ -937,8 +937,8 @@ static uint64_t read_reg(void *opaque, hwaddr addr, unsigned size)
          * 63 from revision 2. The GBE 1.1 specification (p. 45) gives a
          * free-entry count, a 64-deep FIFO and a reset value of 000000,
          * which is consistent with revision 1 wrapping 64 to 0. The
-         * revision 2 value of 63 has no public source and is a model
-         * choice.
+         * revision 2 value of 63 is the IRIX diagnostics' empty count
+         * (see docs/system/mips/sgi/hardware/gbe.rst).
          *
          * Approximation: writes drain synchronously, so the queue is empty
          * at every MMIO completion and the count only ever reads its empty

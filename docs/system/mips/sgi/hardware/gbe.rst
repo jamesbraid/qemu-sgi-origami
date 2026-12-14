@@ -202,7 +202,7 @@ the rest read as zero. Resets come from the specification pages given,
      - 0 at revision 1, 63 at revision 2
      - read
      - Spec p. 45. Free entries; the model's FIFO is always empty. The
-       revision 2 value has no public source (`Model limits`_).
+       revision 2 value is a *software expectation* (`Model limits`_).
    * - ``0x060000``-``0x0603fc``
      - GMAP[0..255]
      - not specified; model 0
@@ -1251,14 +1251,16 @@ Model limits
   entries of a 64-deep FIFO (:src:`sgi-gbe-1.1-spec p. 45`),
   *established*, and the model reads them that way. It has no FIFO and
   writes drain before the access completes, so the FIFO is always empty.
-  At revision 1 the six-bit field wraps 64 free entries to 0, an
-  *inferred* reading: 64 does not fit six bits, and the specification
-  gives a reset value of 000000. At revision 2 the model reads 63. No
-  public source gives a revision 2 reading, so that value is an
-  *approximation* and what hardware returns is *unknown*.
+  IRIX diagnostics and library source read the field as free entries on
+  both revisions: an empty FIFO reads 63 at revision 2, and the six-bit
+  count wraps at revision 1, where 0 means empty or full
+  (:re:`crime devices/gbe/gbe.md#chip-revision-and-the-colour-map-fifo
+  @e2a8655271bf; software expectation; software`). The model reads 0 at
+  revision 1 and 63 at revision 2. No hardware read of either revision is
+  known.
   Linux's ``gbefb.c`` waits while ``cm_fifo >= 63``, treating the value
   as occupancy, a *software expectation* that disagrees with the
-  specification.
+  specification and with the IRIX diagnostics.
 - **Counter period.** VT_1 is the period, not ``period - 1``.
 - **Pixel enable.** The horizontal and vertical windows are combined with
   AND, not the specification's OR.
