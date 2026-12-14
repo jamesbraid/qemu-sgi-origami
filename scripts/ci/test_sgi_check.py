@@ -1797,6 +1797,7 @@ class RunnerSetupCacheScript(unittest.TestCase):
         self.assertIn('-e CCACHE_MAXSIZE=12G', run)
         self.assertIn('-v qemu-ci-cargo:/cargo-cache', run)
         self.assertIn('-e CARGO_HOME=/cargo-cache/home', run)
+        self.assertIn('/cargo-cache/dsp56300', run)
 
     def test_windows_mounts_win_ccache_and_cargo_cache(self):
         [run] = self.docker_runs('windows')
@@ -1815,7 +1816,10 @@ class RunnerSetupCacheScript(unittest.TestCase):
         runs = self.docker_runs('build', extra_env={'WITH_SCRIPTS': '1'})
         self.assertEqual(len(runs), 3)
         self.assertIn('meson subprojects download sgi-engines', runs[0])
-        self.assertTrue(any('sgi-check scripts' in r for r in runs[1:]))
+        scripts = [r for r in runs[1:] if 'sgi-check scripts' in r]
+        self.assertEqual(len(scripts), 1)
+        self.assertIn('-v qemu-ci-cargo:/cargo-cache', scripts[0])
+        self.assertIn('-e CARGO_HOME=/cargo-cache/home', scripts[0])
         self.assertTrue(any('sgi-check build' in r for r in runs[1:]))
 
 
@@ -2074,6 +2078,8 @@ class DocsAndScriptsMode(unittest.TestCase):
             sgi_check.main(['scripts', '--python', '/usr/bin/python3'])
         by_label = dict(scheduled)
         self.assertIn('--sphinx-only', by_label['docs'])
+        labels = [label for label, _ in scheduled]
+        self.assertLess(labels.index('rust-licences'), len(labels) // 2)
         for label, script in sgi_check.DOCS_CHECKS:
             self.assertEqual(by_label[label],
                              [Path('/usr/bin/python3'), '-B',
