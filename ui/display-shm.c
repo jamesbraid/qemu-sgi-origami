@@ -308,22 +308,32 @@ void dshm_head_sample_resume(DShmHead *h, void (*finish)(void *opaque),
     }
 }
 
+/* Any thread; head_unpublish waits for the marks in flight. */
+static void head_mark_any(DShmHead *h, uint32_t first, uint32_t count)
+{
+    OdpHead *oh;
+
+    qatomic_inc(&h->marking);
+    smp_mb__after_rmw();
+    oh = qatomic_read(&h->oh);
+    if (oh) {
+        odp_head_mark(oh, first, count);
+    }
+    qatomic_dec(&h->marking);
+}
+
 void dshm_head_mark(DShmHead *h, int first, int count)
 {
-    OdpHead *oh = h ? qatomic_read(&h->oh) : NULL;
-
-    if (oh && first >= 0 && count > 0) {
-        odp_head_mark(oh, first, count);
+    if (h && first >= 0 && count > 0) {
+        head_mark_any(h, first, count);
     }
 }
 
 /* Any thread; the producer takes the marks at the next sample or retrace. */
 void dshm_head_marked(DShmHead *h)
 {
-    OdpHead *oh = h ? qatomic_read(&h->oh) : NULL;
-
-    if (oh) {
-        odp_head_mark(oh, 0, 0);
+    if (h) {
+        head_mark_any(h, 0, 0);
     }
 }
 
@@ -805,6 +815,10 @@ static void head_unpublish(DShmHead *h)
         OdpHead *oh = h->oh;
 
         qatomic_set(&h->oh, NULL);
+        smp_mb();
+        while (qatomic_read(&h->marking)) {
+            g_usleep(10);
+        }
         odp_head_remove(oh);
     }
     /* The producer does not call image_free for a head once it is removed. */
