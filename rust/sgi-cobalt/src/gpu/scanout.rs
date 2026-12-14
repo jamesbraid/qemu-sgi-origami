@@ -4,10 +4,11 @@
 //! lines at a time where its pages do not all fit.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use sgi_gpu_core::{set_bind_group, Fragment, Gpu, Scanout, ScanoutPipeline, ScanoutShaders};
 
-use super::{pool::PFN_LIMIT, Gpu3d};
+use super::{pool::PFN_LIMIT, Gpu3d, GpuCache};
 use crate::mem::{LogKind, Memory};
 
 const KERNEL: Fragment = Fragment::new("cobalt_scanout.wgsl", include_str!("shaders/scanout.wgsl"));
@@ -37,8 +38,44 @@ const TILE_LINES: u64 = 128;
 const TILE_ROW_BYTES: u64 = 512;
 const PAGE: u64 = 4096;
 
-pub(super) struct Kernel {
+struct CompiledScanout {
+    layout: wgpu::BindGroupLayout,
     pipeline: ScanoutPipeline,
+}
+
+impl CompiledScanout {
+    fn new(gpu: &Gpu, patch: Option<&(String, String)>) -> Result<Self, String> {
+        let mut kernel = KERNEL;
+        // The test that a changed kernel is caught replaces a piece of its text.
+        if let Some((from, to)) = patch {
+            if !kernel.text.contains(from.as_str()) {
+                return Err(format!("the kernel has no {from:?} to patch"));
+            }
+            let text = Box::leak(kernel.text.replacen(from.as_str(), to, 1).into_boxed_str());
+            kernel = Fragment::new(kernel.name, text);
+        }
+        let layout = gpu
+            .device
+            .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("cobalt scanout pool"),
+                entries: &[entry(0), entry(1)],
+            });
+        let pipeline = ScanoutPipeline::new(
+            gpu,
+            &ScanoutShaders {
+                label: "cobalt arsenic",
+                body: &[kernel],
+                library: &[],
+                defines: &[],
+                layouts: &[&layout],
+            },
+        )?;
+        Ok(Self { layout, pipeline })
+    }
+}
+
+pub(super) struct Kernel {
+    compiled: Arc<CompiledScanout>,
     group: wgpu::BindGroup,
     header: wgpu::Buffer,
     slot: wgpu::Buffer,
@@ -83,35 +120,15 @@ fn slot_binding(gpu: &Gpu, pipeline: &ScanoutPipeline, slot: &wgpu::Buffer) -> w
 
 impl Kernel {
     fn new(g: &Gpu3d) -> Result<Kernel, String> {
+        static CACHE: GpuCache<CompiledScanout> = GpuCache::new();
         let gpu = g.pool.gpu();
-        let mut kernel = KERNEL;
-        // The test that a changed kernel is caught replaces a piece of its text.
-        if let Some((from, to)) = &g.scan_patch {
-            if !kernel.text.contains(from.as_str()) {
-                return Err(format!("the kernel has no {from:?} to patch"));
-            }
-            let text = Box::leak(kernel.text.replacen(from.as_str(), to, 1).into_boxed_str());
-            kernel = Fragment::new(kernel.name, text);
-        }
-        let layout = gpu
-            .device
-            .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("cobalt scanout pool"),
-                entries: &[entry(0), entry(1)],
-            });
-        let pipeline = ScanoutPipeline::new(
-            gpu,
-            &ScanoutShaders {
-                label: "cobalt arsenic",
-                body: &[kernel],
-                library: &[],
-                defines: &[],
-                layouts: &[&layout],
-            },
-        )?;
+        let compiled = match &g.scan_patch {
+            Some(patch) => Arc::new(CompiledScanout::new(gpu, Some(patch))?),
+            None => CACHE.get_or_try_init(gpu, || CompiledScanout::new(gpu, None))?,
+        };
         let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("cobalt scanout pool"),
-            layout: &layout,
+            layout: &compiled.layout,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
@@ -126,14 +143,14 @@ impl Kernel {
         // Room for the tile list of a strip of 4096 lines of a plane 4096 pixels wide; a plane
         // that needs more makes a larger one.
         let slot = slot_buffer(gpu, SLOT_TILES + 33 * 64);
-        let slot_group = slot_binding(gpu, &pipeline, &slot);
+        let slot_group = slot_binding(gpu, &compiled.pipeline, &slot);
         let header = gpu.buffer(
             "cobalt scanout header",
             16,
             wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         );
         Ok(Kernel {
-            pipeline,
+            compiled,
             group,
             header,
             slot,
@@ -155,7 +172,7 @@ impl Kernel {
     ) {
         if self.slot.size() < slot.len() as u64 * 4 {
             self.slot = slot_buffer(gpu, slot.len() * 2);
-            self.slot_group = slot_binding(gpu, &self.pipeline, &self.slot);
+            self.slot_group = slot_binding(gpu, &self.compiled.pipeline, &self.slot);
         }
         // The binding stops at the strip's last pixel: what follows is another strip's.
         let size = ((u64::from(rows) - 1) * u64::from(stride) + u64::from(width)) * 4;
@@ -166,7 +183,7 @@ impl Kernel {
         {
             let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("cobalt scanout frame"),
-                layout: &self.pipeline.frame_layout,
+                layout: &self.compiled.pipeline.frame_layout,
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 0,
@@ -198,7 +215,7 @@ impl Kernel {
                 label: Some("cobalt scanout"),
                 timestamp_writes: None,
             });
-            pass.set_pipeline(&self.pipeline.pipeline);
+            pass.set_pipeline(&self.compiled.pipeline.pipeline);
             set_bind_group(&mut pass, 0, &self.frame.as_ref().expect("set above").3);
             set_bind_group(&mut pass, 1, &self.slot_group);
             set_bind_group(&mut pass, 2, &self.group);

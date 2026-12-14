@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! The kernels and the bind group they draw through.
 
+use std::sync::Arc;
+
 use sgi_gpu_core::shader::Fragment;
 use sgi_gpu_core::{library, ArchShaders, BatchPipelines, Gpu, GpuMemory};
 
 use super::pool::Pool;
+use super::GpuCache;
 use crate::regs::TLB_ENTRIES;
 
 const TRI: Fragment = Fragment::new("tri.wgsl", include_str!("shaders/tri.wgsl"));
@@ -25,29 +28,13 @@ pub(super) const BOARD_HEAD: usize = BOARD_DESC + DESCS * 9;
 pub(super) const EXT_TLB: usize = 1024;
 pub(super) const BOARD_TLB: usize = TLB_ENTRIES + EXT_TLB;
 
-pub(super) struct Kernels {
-    pub pipelines: BatchPipelines,
-    pub group: wgpu::BindGroup,
-    pub board: GpuMemory,
+struct CompiledKernels {
+    layout: wgpu::BindGroupLayout,
+    pipelines: BatchPipelines,
 }
 
-fn entry(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
-        binding,
-        visibility: wgpu::ShaderStages::COMPUTE,
-        ty: wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Storage { read_only },
-            has_dynamic_offset: false,
-            min_binding_size: None,
-        },
-        count: None,
-    }
-}
-
-impl Kernels {
-    /// `patch` replaces one piece of the kernel's text, for the test that a
-    /// changed kernel is caught.
-    pub fn new(gpu: &Gpu, pool: &Pool, patch: Option<(&str, &str)>) -> Result<Kernels, String> {
+impl CompiledKernels {
+    fn new(gpu: &Gpu, patch: Option<(&str, &str)>) -> Result<Self, String> {
         let layout = gpu
             .device
             .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -79,6 +66,42 @@ impl Kernels {
                 layouts: &[&layout],
             },
         )?;
+        Ok(Self { layout, pipelines })
+    }
+}
+
+pub(super) struct Kernels {
+    compiled: Arc<CompiledKernels>,
+    pub group: wgpu::BindGroup,
+    pub board: GpuMemory,
+}
+
+fn entry(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::COMPUTE,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    }
+}
+
+impl Kernels {
+    pub fn pipelines(&self) -> &BatchPipelines {
+        &self.compiled.pipelines
+    }
+
+    /// `patch` replaces one piece of the kernel's text, for the test that a
+    /// changed kernel is caught.
+    pub fn new(gpu: &Arc<Gpu>, pool: &Pool, patch: Option<(&str, &str)>) -> Result<Kernels, String> {
+        static CACHE: GpuCache<CompiledKernels> = GpuCache::new();
+        let compiled = match patch {
+            Some(_) => Arc::new(CompiledKernels::new(gpu, patch)?),
+            None => CACHE.get_or_try_init(gpu, || CompiledKernels::new(gpu, None))?,
+        };
         let board = GpuMemory::new(
             gpu_arc(pool),
             "cobalt board",
@@ -86,7 +109,7 @@ impl Kernels {
         )?;
         let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("cobalt board"),
-            layout: &layout,
+            layout: &compiled.layout,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
@@ -107,7 +130,7 @@ impl Kernels {
             ],
         });
         Ok(Kernels {
-            pipelines,
+            compiled,
             group,
             board,
         })

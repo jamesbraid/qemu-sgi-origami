@@ -31,7 +31,7 @@ mod xfer;
 #[cfg(test)]
 mod xfer_tests;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Instant;
 
 use sgi_gpu_core::{Batch, Gpu, GpuOptions, TileGrid};
@@ -51,6 +51,38 @@ use pool::{PageSet, Pool, PFN_LIMIT};
 use raster::{prepare, BufCfg, Draw, Prepared, Reads, Rec, Slot, XFER};
 use tex::TexCfg;
 use warm::KeepWarm;
+
+/// Cache compiled pipelines per live GPU so repeated `Gpu3d::new` calls skip WGSL compilation.
+pub(super) struct GpuCache<T: 'static>(Mutex<Vec<(Weak<Gpu>, Arc<T>)>>);
+
+impl<T: 'static> GpuCache<T> {
+    pub const fn new() -> Self {
+        Self(Mutex::new(Vec::new()))
+    }
+
+    pub fn get_or_try_init(
+        &self,
+        gpu: &Arc<Gpu>,
+        build: impl FnOnce() -> Result<T, String>,
+    ) -> Result<Arc<T>, String> {
+        let find = |entries: &mut Vec<(Weak<Gpu>, Arc<T>)>| {
+            entries.retain(|(g, _)| g.strong_count() > 0);
+            entries
+                .iter()
+                .find_map(|(g, v)| g.upgrade().filter(|s| Arc::ptr_eq(s, gpu)).map(|_| Arc::clone(v)))
+        };
+        if let Some(hit) = find(&mut self.0.lock().unwrap_or_else(|e| e.into_inner())) {
+            return Ok(hit);
+        }
+        let val = Arc::new(build()?);
+        let mut entries = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(hit) = find(&mut entries) {
+            return Ok(hit);
+        }
+        entries.push((Arc::downgrade(gpu), Arc::clone(&val)));
+        Ok(val)
+    }
+}
 
 /// Slots a batch can hold: distinct draw states between two closes.
 const MAX_SLOTS: u32 = 256;
@@ -242,7 +274,7 @@ impl Gpu3d {
         let kernels = Kernels::new(gpu, &pool, patch)?;
         let batch = Batch::new(
             gpu,
-            &kernels.pipelines,
+            kernels.pipelines(),
             TileGrid::new(TARGET, TARGET),
             MAX_SLOTS,
         );
@@ -392,7 +424,7 @@ impl Gpu3d {
         if self.fault.is_none() {
             self.batch = Batch::new(
                 self.pool.gpu(),
-                &self.kernels.pipelines,
+                self.kernels.pipelines(),
                 TileGrid::new(TARGET, TARGET),
                 MAX_SLOTS,
             );
@@ -1071,7 +1103,7 @@ impl Gpu3d {
         }
         let sub = self
             .batch
-            .flush(&self.kernels.pipelines, &[&self.kernels.group]);
+            .flush(self.kernels.pipelines(), &[&self.kernels.group]);
         lap(&mut self.pool.phases.submit_ns, t);
         match sub {
             Some(sub) => self.pool.launch(sub),
