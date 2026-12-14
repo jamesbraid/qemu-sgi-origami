@@ -854,7 +854,9 @@ static void test_diagnostics(void)
     g_assert_no_error(error);
     notice = strstr(contents, "healthy-memory approximation:");
     g_assert_nonnull(notice);
-    g_assert_null(strstr(notice + 1, "healthy-memory approximation:"));
+    if (notice) {
+        g_assert_null(strstr(notice + 1, "healthy-memory approximation:"));
+    }
     g_assert_nonnull(strstr(contents,
         "0x15003838: invalid destination translation or bounds"));
     g_unlink(path);
