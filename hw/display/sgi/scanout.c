@@ -151,12 +151,9 @@ static void sgi_scanout_retrace(void *opaque)
     sgi_scanout_arm(s);
 }
 
-/* A GPU compose in flight, until the main loop has told display-shm. */
 struct SGIScanoutGpu {
-    SGIScanout *s;              /* NULL once the scanout is gone */
     const SGIScanoutGpuOps *ops;
     void *opaque;
-    unsigned inflight;
 };
 
 void sgi_scanout_invalidate(SGIScanout *s, int first, int count)
@@ -588,7 +585,6 @@ static void sgi_scanout_resolve_dirty(void *opaque)
     if (!s->frame) {
         return;
     }
-    dshm_head_sample_start(s->dshm);
     published = dshm_head_active(s->dshm);
     h = s->mode.height;
     for (y = find_first_bit(s->dirty, h); y < h;
@@ -617,7 +613,6 @@ static void sgi_scanout_resolve_dirty(void *opaque)
     if (resolved) {
         trace_sgi_scanout_frame(resolved, changed);
     }
-    dshm_head_produced(s->dshm, resolved);
     dshm_head_sample_end(s->dshm);
     if (s->composite_cursor) {
         int first, last;
@@ -1090,12 +1085,6 @@ static const GraphicHwOps sgi_scanout_gfx_ops = {
     .gfx_update = sgi_scanout_gfx_update,
 };
 
-typedef struct SGIScanoutGpuJob {
-    SGIScanoutGpu *g;
-    uint32_t id;
-    bool ok;
-} SGIScanoutGpuJob;
-
 static bool sgi_scanout_gpu_slot_new(void *opaque, uint32_t id, uint32_t w,
                                      uint32_t h, DisplayShmGpuSlot *out)
 {
@@ -1118,10 +1107,21 @@ static bool sgi_scanout_gpu_ready_op(void *opaque)
     return !s->gpu->ops->ready || s->gpu->ops->ready(s->gpu->opaque);
 }
 
+static bool sgi_scanout_gpu_compose_op(void *opaque, uint32_t id,
+                                       void (*done)(void *done_opaque,
+                                                    bool ok),
+                                       void *done_opaque)
+{
+    SGIScanout *s = opaque;
+
+    return s->gpu->ops->compose(s->gpu->opaque, id, done, done_opaque);
+}
+
 static const DShmGpuOps sgi_scanout_dshm_gpu_ops = {
     .slot_new = sgi_scanout_gpu_slot_new,
     .slot_free = sgi_scanout_gpu_slot_free,
     .ready = sgi_scanout_gpu_ready_op,
+    .compose = sgi_scanout_gpu_compose_op,
 };
 
 /* The shared-memory viewers' line, as resolve_row() and the cursor give it. */
@@ -1139,58 +1139,16 @@ static void sgi_scanout_dshm_resolve(void *opaque, unsigned y, uint32_t *dst)
     sgi_scanout_resolve_line(opaque, y, dst);
 }
 
-static void sgi_scanout_gpu_finish(void *opaque)
-{
-    SGIScanoutGpuJob *job = opaque;
-    SGIScanoutGpu *g = job->g;
-
-    g->inflight--;
-    if (g->s && g->s->dshm) {
-        if (job->ok) {
-            dshm_head_gpu_publish(g->s->dshm, job->id);
-        } else {
-            dshm_head_gpu_abort(g->s->dshm, job->id);
-        }
-    }
-    g_free(job);
-    if (!g->s && !g->inflight) {
-        g_free(g);
-    }
-}
-
-/* Any thread: the GPU is done with the image; the main loop publishes it. */
-static void sgi_scanout_gpu_done(void *opaque, bool ok)
-{
-    SGIScanoutGpuJob *job = opaque;
-
-    job->ok = ok;
-    aio_bh_schedule_oneshot(qemu_get_aio_context(), sgi_scanout_gpu_finish,
-                            job);
-}
-
-/* A sample with a GPU board: marks, shared-memory lines, then the image. */
+/*
+ * A sample with a GPU board: marks and shared-memory lines. The producer
+ * then has the board compose the image (sgi_scanout_gpu_compose_op).
+ */
 static void sgi_scanout_gpu_sample_rest(void *opaque)
 {
     SGIScanout *s = opaque;
-    SGIScanoutGpu *g = s->gpu;
-    SGIScanoutGpuJob *job;
-    uint32_t id;
 
-    if (!g) {
-        return;
-    }
-    id = dshm_head_sample_marks_gpu(s->dshm, sgi_scanout_dshm_resolve, s);
-    if (!id) {
-        return;
-    }
-    job = g_new0(SGIScanoutGpuJob, 1);
-    job->g = g;
-    job->id = id;
-    g->inflight++;
-    if (!g->ops->compose(g->opaque, id, sgi_scanout_gpu_done, job)) {
-        g->inflight--;
-        g_free(job);
-        dshm_head_gpu_abort(s->dshm, id);
+    if (s->gpu) {
+        dshm_head_sample_marks(s->dshm, sgi_scanout_dshm_resolve, s);
     }
 }
 
@@ -1228,6 +1186,10 @@ static void sgi_scanout_dshm_sample(void *opaque)
     SGIScanout *s = opaque;
 
     sgi_scanout_overlay_pull(s);
+    if (s->gpu) {
+        /* A board that cannot compose now ends its GPU viewers' connections. */
+        dshm_head_set_lend(s->dshm, sgi_scanout_gpu_lendable(s));
+    }
     if (sgi_scanout_gpu_lendable(s)) {
         sgi_scanout_gpu_sample(s);
         return;
@@ -1252,7 +1214,6 @@ void sgi_scanout_set_gpu(SGIScanout *s, const SGIScanoutGpuOps *ops,
 {
     assert(!s->gpu);
     s->gpu = g_new0(SGIScanoutGpu, 1);
-    s->gpu->s = s;
     s->gpu->ops = ops;
     s->gpu->opaque = opaque;
     dshm_head_set_gpu(s->dshm, &sgi_scanout_dshm_gpu_ops);
@@ -1313,14 +1274,12 @@ void sgi_scanout_gpu_detach(SGIScanout *s)
     if (!s->gpu) {
         return;
     }
-    /* Jobs already queued as bottom halves find the scanout gone. */
+    /* No compose is running after this, so none ends in a freed producer. */
     s->gpu->ops->quiesce(s->gpu->opaque);
-    s->gpu->s = NULL;
-    if (!s->gpu->inflight) {
-        g_free(s->gpu);
-    }
-    s->gpu = NULL;
+    /* Frees the head's images through s->gpu. */
     dshm_head_set_gpu(s->dshm, NULL);
+    g_free(s->gpu);
+    s->gpu = NULL;
 }
 
 void sgi_scanout_cleanup(SGIScanout *s)

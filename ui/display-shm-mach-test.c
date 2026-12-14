@@ -4,7 +4,8 @@
  * with the CPU where a board would draw with the GPU.
  */
 #include "qemu/osdep.h"
-#include "ui/display-shm-priv.h"
+#include "ui/display-shm-glue.h"
+#include "ui/display-shm-proto.h"
 #include <IOSurface/IOSurface.h>
 
 static CFNumberRef num(int64_t v)

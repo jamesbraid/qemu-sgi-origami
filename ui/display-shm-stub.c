@@ -24,10 +24,6 @@ void dshm_head_marked(DShmHead *h)
 {
 }
 
-void dshm_head_sample_start(DShmHead *h)
-{
-}
-
 void dshm_head_sample_defer(DShmHead *h)
 {
 }
@@ -38,10 +34,6 @@ void dshm_head_sample_resume(DShmHead *h, void (*finish)(void *opaque),
 }
 
 void dshm_head_changed(DShmHead *h, int first, int count)
-{
-}
-
-void dshm_head_produced(DShmHead *h, unsigned count)
 {
 }
 
@@ -77,6 +69,10 @@ void dshm_head_mark(DShmHead *h, int first, int count)
 {
 }
 
+void dshm_head_sample_marks(DShmHead *h, DShmResolveRow resolve, void *opaque)
+{
+}
+
 void dshm_head_set_wide(DShmHead *h, bool wide)
 {
 }
@@ -95,27 +91,6 @@ void dshm_set_gpu_adapter(const DisplayShmGpuAdapter *adapter)
 }
 
 void dshm_head_gpu_ready(DShmHead *h)
-{
-}
-
-uint32_t dshm_head_sample_marks_gpu(DShmHead *h, DShmResolveRow resolve,
-                                    void *opaque)
-{
-    return 0;
-}
-
-uint32_t dshm_head_sample_marks_gpu_wide(DShmHead *h, DShmResolveRow resolve,
-                                         DShmResolveRow10 resolve10,
-                                         void *opaque)
-{
-    return 0;
-}
-
-void dshm_head_gpu_publish(DShmHead *h, uint32_t id)
-{
-}
-
-void dshm_head_gpu_abort(DShmHead *h, uint32_t id)
 {
 }
 

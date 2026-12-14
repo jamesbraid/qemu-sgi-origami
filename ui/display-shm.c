@@ -4,15 +4,14 @@
  * by origami-display-producer (include/origami_display_producer.h). This file
  * owns the QOM device, the heads sources register, the wake handler and the
  * input that reaches the guest; the protocol is the crate's.
- *
- * Features the crate does not have yet are accepted and inert: board GPU
- * images, 10-bit pictures and the closed steering loop.
  */
 #include "qemu/osdep.h"
 #include "qemu/units.h"
 #include "qemu/error-report.h"
 #include "qemu/main-loop.h"
 #include "qemu/atomic.h"
+#include "qemu/thread.h"
+#include "qemu/timer.h"
 #include "qapi/error.h"
 #include "qapi/visitor.h"
 #include "hw/core/qdev-properties.h"
@@ -20,6 +19,7 @@
 #include "system/system.h"
 #include "ui/input.h"
 #include "ui/display-shm-glue.h"
+#include "ui/display-shm-proto.h"
 #include "trace.h"
 
 #define CONSOLE_SCAN 256
@@ -47,13 +47,15 @@ struct DisplayShm {
     uint32_t gpu_buffers_fault_after;
 
     OdpProducer *odp;
+    QemuMutex odp_lock;         /* odp is valid while this is held */
     bool ready;
     Notifier done;
     Notifier exit;
+    Notifier leds;
     VMChangeStateEntry *vm_entry;
     uint32_t echo_seq;          /* input events injected */
-    DShmHead *heads[HEADS_MAX];
-    unsigned n_heads;
+    DShmHead *heads[HEADS_MAX];     /* by the producer's head number */
+    unsigned n_sourceless;          /* heads with no console so far */
 };
 
 bool dshm_producer_present;
@@ -87,7 +89,7 @@ static void host_trace(void *opaque, uint32_t viewer, uint32_t head,
 static void host_input(void *opaque, uint32_t head, const OdpInputEvent *ev)
 {
     DisplayShm *d = opaque;
-    DShmHead *h = head < d->n_heads ? d->heads[head] : NULL;
+    DShmHead *h = head < HEADS_MAX ? d->heads[head] : NULL;
 
     if (ev->kind == ODP_INPUT_SYNC) {
         qemu_input_event_sync();
@@ -137,11 +139,30 @@ static void host_input(void *opaque, uint32_t head, const OdpInputEvent *ev)
     qatomic_set(&d->echo_seq, d->echo_seq + 1);
 }
 
+static uint64_t host_guest_ns(void *opaque)
+{
+    return qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+}
+
+static void host_stimulus(void *opaque, uint32_t head, uint32_t kind,
+                          uint64_t seed, uint32_t step, uint32_t arg)
+{
+    dshm_test_stimulus(opaque, head, kind, seed, step, arg);
+}
+
+static void host_delay_next_mark(void *opaque, uint32_t head, uint32_t micros)
+{
+    dshm_test_delay_next_mark(head, micros);
+}
+
 static const OdpHostOps host_ops = {
     .size = sizeof(OdpHostOps),
     .log = host_log,
     .input = host_input,
     .trace = host_trace,
+    .guest_ns = host_guest_ns,
+    .stimulus = host_stimulus,
+    .delay_next_mark = host_delay_next_mark,
 };
 
 static void wake_ready(void *opaque)
@@ -153,7 +174,17 @@ static void wake_ready(void *opaque)
 
 /* ---- Sampling ---------------------------------------------------------- */
 
-static void head_finish_sample(DShmHead *h, DShmResolveRow resolve);
+static void head_publish(DShmHead *h, DShmResolveRow resolve,
+                         DShmResolveRow10 resolve10, void *opaque)
+{
+    if (h->deferred) {
+        h->deferred = false;
+        odp_sample_resume(h->oh, resolve, resolve10, opaque);
+    } else {
+        odp_sample(h->oh, resolve, resolve10, opaque);
+    }
+    h->sample_ended = true;
+}
 
 static void head_run_sample(DShmHead *h)
 {
@@ -165,7 +196,7 @@ static void head_run_sample(DShmHead *h)
     h->in_sample = false;
     /* A sample the source never ended still completes, as no change. */
     if (h->oh && !h->sample_ended && !h->deferred) {
-        head_finish_sample(h, NULL);
+        head_publish(h, NULL, NULL, NULL);
     }
 }
 
@@ -179,30 +210,19 @@ static void head_sample(void *opaque)
     }
 }
 
-/*
- * A source's marks reach the producer at its next retrace while the machine
- * runs, so a picture is sampled whole; a viewer's SAMPLE_NOW does not wait.
- */
-static void head_bh(void *opaque)
+/* The source's marks wait for its next retrace while the machine runs. */
+static bool head_retrace_armed(void *opaque)
 {
     DShmHead *h = opaque;
 
-    if (!h->oh) {
-        return;
-    }
-    if (h->ops && h->ops->retrace_armed && runstate_is_running() &&
-        h->ops->retrace_armed(h->opaque)) {
-        h->waiting_retrace = true;
-        return;
-    }
-    odp_head_mark(h->oh, 0, 0);
+    return h->ops && h->ops->retrace_armed && runstate_is_running() &&
+           h->ops->retrace_armed(h->opaque);
 }
 
 void dshm_head_retrace(DShmHead *h)
 {
-    if (h && h->waiting_retrace && h->oh) {
-        h->waiting_retrace = false;
-        odp_head_mark(h->oh, 0, 0);
+    if (h && h->oh) {
+        odp_head_retrace(h->oh);
     }
 }
 
@@ -219,17 +239,8 @@ static void run_state_change(void *opaque, bool running, RunState state)
         return;
     }
     /* A sample waiting for a retrace the stopped guest will not raise. */
-    for (unsigned i = 0; i < d->n_heads; i++) {
+    for (unsigned i = 0; i < HEADS_MAX; i++) {
         dshm_head_retrace(d->heads[i]);
-    }
-}
-
-void dshm_head_sample_start(DShmHead *h)
-{
-    if (h) {
-        /* the flag clears before the marks are read */
-        qatomic_set(&h->unsampled, false);
-        smp_mb();
     }
 }
 
@@ -243,28 +254,12 @@ void dshm_head_changed(DShmHead *h, int first, int count)
     }
 }
 
-void dshm_head_produced(DShmHead *h, unsigned count)
-{
-}
-
 static void copy_row(void *opaque, unsigned y, uint32_t *dst)
 {
     DShmHead *h = opaque;
 
     memcpy(dst, (uint8_t *)h->ref + (size_t)y * h->ref_stride,
            (size_t)h->width * 4);
-}
-
-/* Publish the marked lines, ending a deferred sample if one is open. */
-static void head_finish_sample(DShmHead *h, DShmResolveRow resolve)
-{
-    if (h->deferred) {
-        h->deferred = false;
-        odp_sample_resume(h->oh, resolve, NULL, h);
-    } else {
-        odp_sample(h->oh, resolve, NULL, h);
-    }
-    h->sample_ended = true;
 }
 
 void dshm_head_sample_end(DShmHead *h)
@@ -282,7 +277,7 @@ void dshm_head_sample_end(DShmHead *h)
         }
         bitmap_zero(h->changed, h->height);
     }
-    head_finish_sample(h, h->ref ? copy_row : NULL);
+    head_publish(h, h->ref ? copy_row : NULL, NULL, h);
 }
 
 /*
@@ -308,7 +303,7 @@ void dshm_head_sample_resume(DShmHead *h, void (*finish)(void *opaque),
     finish(opaque);
     h->in_sample = false;
     if (h->oh && !h->sample_ended) {
-        head_finish_sample(h, h->ref ? copy_row : NULL);
+        head_publish(h, h->ref ? copy_row : NULL, NULL, h);
     }
 }
 
@@ -321,30 +316,29 @@ void dshm_head_mark(DShmHead *h, int first, int count)
     }
 }
 
+/* Any thread; the producer takes the marks at the next sample or retrace. */
 void dshm_head_marked(DShmHead *h)
 {
-    if (!h || !qatomic_read(&h->bh)) {
-        return;
-    }
-    /* the mark is visible before the flag that announces it */
-    smp_mb();
-    if (!qatomic_xchg(&h->unsampled, true)) {
-        qemu_bh_schedule(h->bh);
+    OdpHead *oh = h ? qatomic_read(&h->oh) : NULL;
+
+    if (oh) {
+        odp_head_mark(oh, 0, 0);
     }
 }
 
 void dshm_head_sample_marks(DShmHead *h, DShmResolveRow resolve, void *opaque)
 {
     if (h && h->oh) {
-        odp_sample(h->oh, resolve, NULL, opaque);
-        h->sample_ended = true;
+        head_publish(h, resolve, NULL, opaque);
     }
 }
 
 void dshm_head_sample_marks_wide(DShmHead *h, DShmResolveRow resolve,
                                  DShmResolveRow10 resolve10, void *opaque)
 {
-    dshm_head_sample_marks(h, resolve, opaque);
+    if (h && h->oh) {
+        head_publish(h, resolve, resolve10, opaque);
+    }
 }
 
 /* ---- Modes ------------------------------------------------------------- */
@@ -371,7 +365,8 @@ static void head_apply_mode(DShmHead *h)
     }
     g_free(h->changed);
     h->changed = bitmap_new(MAX(h->height, 1));
-    odp_head_set_mode(h->oh, h->width, h->height, h->mhz, 0);
+    odp_head_set_mode(h->oh, h->width, h->height, h->mhz,
+                      h->wide ? ODP_MODE_WIDE : 0);
     if (h->height) {
         odp_head_mark(h->oh, 0, h->height);
     }
@@ -392,7 +387,6 @@ void dshm_head_set_mode(DShmHead *h, uint32_t width, uint32_t height,
     h->mhz = refresh_mhz;
     h->ref = ref;
     h->ref_stride = stride;
-    h->waiting_retrace = false;
     head_apply_mode(h);
 }
 
@@ -458,41 +452,107 @@ void dshm_head_set_steerable(DShmHead *h, bool steerable)
 {
     if (h) {
         h->steerable = steerable;
+        if (h->oh) {
+            odp_head_set_steerable(h->oh, steerable);
+        }
     }
 }
 
 void dshm_head_set_cursor_embedded(DShmHead *h, bool embedded)
 {
+    if (h) {
+        h->cursor_embedded = embedded;
+        if (h->oh) {
+            odp_head_set_cursor_embedded(h->oh, embedded);
+        }
+    }
 }
 
 void dshm_head_set_wide(DShmHead *h, bool wide)
 {
-    if (wide) {
-        warn_report_once("display-shm: 10-bit pictures are not published "
-                         "yet; viewers get 8 bits");
+    if (h) {
+        h->wide = wide;
+        if (h->oh) {
+            odp_head_set_wide(h->oh, wide);
+        }
+    }
+}
+
+/* The head's GPU state: what the board can do now, as the producer sees it. */
+static void head_apply_gpu(DShmHead *h)
+{
+    uint32_t state = ODP_GPU_NONE;
+
+    if (h->gpu) {
+        state = !h->lend ? ODP_GPU_UNUSABLE :
+                h->gpu_ready ? ODP_GPU_READY : ODP_GPU_OPENING;
+    }
+    if (h->oh && state != h->gpu_sent) {
+        h->gpu_sent = state;
+        odp_head_set_gpu(h->oh, state);
+    }
+}
+
+static void head_free_images(DShmHead *h)
+{
+    while (h->images && h->images->len) {
+        uint32_t id = g_array_index(h->images, uint32_t, h->images->len - 1);
+
+        g_array_set_size(h->images, h->images->len - 1);
+        if (h->gpu) {
+            h->gpu->slot_free(h->opaque, id);
+        }
     }
 }
 
 void dshm_head_set_gpu(DShmHead *h, const DShmGpuOps *ops)
 {
-    if (ops) {
-        warn_report_once("display-shm: board GPU images are not lent yet; "
-                         "viewers get shared memory");
+    if (!h) {
+        return;
     }
+    if (h->gpu && !ops) {
+        head_free_images(h);
+    }
+    h->gpu = ops;
+    h->gpu_ready = ops && (!ops->ready || ops->ready(h->opaque));
+    head_apply_gpu(h);
 }
 
 void dshm_head_set_lend(DShmHead *h, bool lend)
 {
-}
-
-void dshm_set_gpu_adapter(const DisplayShmGpuAdapter *adapter)
-{
+    if (h) {
+        h->lend = lend;
+        head_apply_gpu(h);
+    }
 }
 
 void dshm_head_gpu_ready(DShmHead *h)
 {
+    if (h && h->gpu) {
+        h->gpu_ready = true;
+        head_apply_gpu(h);
+    }
 }
 
+void dshm_set_gpu_adapter(const DisplayShmGpuAdapter *adapter)
+{
+    OdpAdapter a = { .size = sizeof(a) };
+
+    if (!the_display || !the_display->odp || !adapter) {
+        return;
+    }
+    memcpy(a.device_uuid, adapter->device_uuid, sizeof(a.device_uuid));
+    memcpy(a.driver_uuid, adapter->driver_uuid, sizeof(a.driver_uuid));
+    a.render_major = adapter->render_major;
+    a.render_minor = adapter->render_minor;
+    a.luid = adapter->luid;
+    odp_set_gpu_adapter(the_display->odp, &a);
+}
+
+/*
+ * The producer does not say whether a viewer reads the CPU frame, and one on
+ * shared memory that never negotiated GPU buffers is not reported at all.
+ */
 bool dshm_head_cpu_wanted(DShmHead *h)
 {
     return true;
@@ -500,29 +560,117 @@ bool dshm_head_cpu_wanted(DShmHead *h)
 
 bool dshm_head_gpu_wanted(DShmHead *h)
 {
-    return false;
+    return h && h->images && h->images->len;
 }
 
-uint32_t dshm_head_sample_marks_gpu(DShmHead *h, DShmResolveRow resolve,
-                                    void *opaque)
+/*
+ * image_new: what the board lent, as the crate takes it. The crate names every
+ * board image XRGB8888; an IOSurface's BGRA is the same bytes.
+ */
+static bool slot_image(const DisplayShmGpuSlot *slot, OdpImage *out)
 {
-    dshm_head_sample_marks(h, resolve, opaque);
-    return 0;
+    OdpImage im = { .size = sizeof(im), .width = slot->width,
+                    .height = slot->height, .stride = slot->stride,
+                    .fourcc = slot->kind == DSHM_GPU_IOSURFACE ?
+                              DSHM_FOURCC_XR24 : slot->fourcc,
+                    .modifier = slot->modifier,
+                    .adapter_luid = slot->adapter_luid };
+
+    switch (slot->kind) {
+    case DSHM_GPU_DMABUF:
+        im.handle = (OdpHandle) { .type = ODP_HANDLE_FD,
+                                  .u.fd = slot->handle };
+        break;
+    case DSHM_GPU_WIN32:
+        im.handle = (OdpHandle) { .type = ODP_HANDLE_WIN32,
+                                  .u.win32 = (void *)(intptr_t)slot->handle };
+        if (slot->fence > 0) {
+            im.fence = (OdpHandle) { .type = ODP_HANDLE_WIN32,
+                                     .u.win32 = (void *)(intptr_t)slot->fence };
+        }
+        break;
+    case DSHM_GPU_IOSURFACE:
+        im.handle = (OdpHandle) { .type = ODP_HANDLE_MACH,
+                                  .u.mach_port = slot->handle };
+        break;
+    default:
+        return false;
+    }
+    *out = im;
+    return true;
 }
 
-uint32_t dshm_head_sample_marks_gpu_wide(DShmHead *h, DShmResolveRow resolve,
-                                         DShmResolveRow10 resolve10,
-                                         void *opaque)
+/* The crate checks the handle's kind against the one it asked for. */
+static bool head_image_new(void *opaque, uint32_t id, uint32_t kind,
+                           uint32_t width, uint32_t height, OdpImage *out,
+                           const char **why)
 {
-    return dshm_head_sample_marks_gpu(h, resolve, opaque);
+    DShmHead *h = opaque;
+    DisplayShmGpuSlot slot;
+
+    if (!h->gpu || !h->gpu->slot_new(h->opaque, id, width, height, &slot)) {
+        *why = "the board made no image";
+        return false;
+    }
+    if (!slot_image(&slot, out)) {
+        h->gpu->slot_free(h->opaque, id);
+        *why = "the board made an image of no known kind";
+        return false;
+    }
+    g_array_append_val(h->images, id);
+    return true;
 }
 
-void dshm_head_gpu_publish(DShmHead *h, uint32_t id)
+static void head_image_free(void *opaque, uint32_t id)
 {
+    DShmHead *h = opaque;
+
+    for (guint i = 0; h->gpu && i < h->images->len; i++) {
+        if (g_array_index(h->images, uint32_t, i) == id) {
+            g_array_remove_index_fast(h->images, i);
+            h->gpu->slot_free(h->opaque, id);
+            return;
+        }
+    }
 }
 
-void dshm_head_gpu_abort(DShmHead *h, uint32_t id)
+typedef struct HeadCompose {
+    DisplayShm *d;
+    uint64_t token;
+} HeadCompose;
+
+/* Any thread: the board finished, whole or not. */
+static void head_compose_done(void *opaque, bool ok)
 {
+    HeadCompose *c = opaque;
+
+    qemu_mutex_lock(&c->d->odp_lock);
+    if (c->d->odp) {
+        odp_compose_done(c->d->odp, c->token, ok, ok ? NULL : "compose failed");
+    }
+    qemu_mutex_unlock(&c->d->odp_lock);
+    g_free(c);
+}
+
+static bool head_compose(void *opaque, uint32_t id, uint64_t token)
+{
+    DShmHead *h = opaque;
+    HeadCompose *c;
+
+    if (!h->gpu) {
+        return false;
+    }
+    c = g_new(HeadCompose, 1);
+    *c = (HeadCompose) { .d = h->d, .token = token };
+    if (!h->gpu->compose(h->opaque, id, head_compose_done, c)) {
+        /*
+         * The board refuses an image of a mode it is leaving, and the producer
+         * ends the viewer for a refusal. Show the viewer the image as it is;
+         * the mode change makes the new ones.
+         */
+        head_compose_done(c, true);
+    }
+    return true;
 }
 
 /* ---- Heads ------------------------------------------------------------- */
@@ -534,6 +682,8 @@ DShmHead *dshm_head_new(DisplayShm *d, QemuConsole *con,
     DShmHead *h = g_new0(DShmHead, 1);
 
     h->idx = UINT_MAX;
+    h->lend = true;
+    h->images = g_array_new(false, false, sizeof(uint32_t));
     h->d = d;
     h->con = con;
     h->ops = ops;
@@ -549,7 +699,8 @@ static void head_announce_bh(void *opaque)
 
     h->announce_pending = false;
     if (h->removed) {
-        g_free(h);
+        g_array_free(h->images, true);
+            g_free(h);
         return;
     }
     dshm_head_announce(h);
@@ -583,10 +734,18 @@ void dshm_head_announce(DShmHead *h)
         .width = h->width,
         .height = h->height,
         .refresh_mhz = h->mhz,
-        .flags = h->unsupported ? ODP_HEAD_UNSUPPORTED : 0,
+        .flags = (h->unsupported ? ODP_HEAD_UNSUPPORTED : 0) |
+                 (h->fresh ? ODP_HEAD_FRESH : 0),
         .label = h->label,
     };
-    OdpHeadOps ops = { .size = sizeof(ops), .sample = head_sample };
+    const OdpHeadOps ops = {
+        .size = sizeof(ops),
+        .sample = head_sample,
+        .retrace_armed = head_retrace_armed,
+        .image_new = head_image_new,
+        .image_free = head_image_free,
+        .compose = head_compose,
+    };
 
     if (h->idx != UINT_MAX) {
         return;
@@ -596,17 +755,27 @@ void dshm_head_announce(DShmHead *h)
     } else {
         spec.pointer_mode = h->steerable ? 3 : 2;
     }
-    spec.source_index = h->con ? qemu_console_get_index(h->con) : d->n_heads;
+    spec.source_index = h->con ? qemu_console_get_index(h->con) :
+                                 d->n_sourceless++;
     h->oh = odp_head_add(d->odp, &spec, &ops, h);
     if (!h->oh) {
         warn_report("display-shm: %s is not published (set a larger heads=)",
                     h->label);
         return;
     }
-    h->idx = d->n_heads++;
+    h->idx = odp_head_index(h->oh);
     d->heads[h->idx] = h;
     h->changed = bitmap_new(MAX(h->height, 1));
-    h->bh = qemu_bh_new(head_bh, h);
+    if (h->steerable) {
+        odp_head_set_steerable(h->oh, true);
+    }
+    if (h->cursor_embedded) {
+        odp_head_set_cursor_embedded(h->oh, true);
+    }
+    if (h->wide) {
+        odp_head_set_wide(h->oh, true);
+    }
+    head_apply_gpu(h);
     if (h->con && !h->dcl_on) {
         h->dcl_on = true;
         qemu_console_register_listener(h->con, &h->dcl,
@@ -624,16 +793,14 @@ static void head_unpublish(DShmHead *h)
         qemu_console_unregister_listener(&h->dcl);
         h->dcl_on = false;
     }
-    if (h->bh) {
-        qemu_bh_delete(h->bh);
-        h->bh = NULL;
-    }
     if (h->oh) {
         OdpHead *oh = h->oh;
 
         qatomic_set(&h->oh, NULL);
         odp_head_remove(oh);
     }
+    /* The producer does not call image_free for a head once it is removed. */
+    head_free_images(h);
 }
 
 void dshm_head_remove(DShmHead *h)
@@ -655,6 +822,7 @@ void dshm_head_remove(DShmHead *h)
             h->d->heads[h->idx] = NULL;
         }
     }
+    g_array_free(h->images, true);
     g_free(h->changed);
     g_free(h);
 }
@@ -689,6 +857,13 @@ static uint32_t fault_kind(const char *name)
     return UINT32_MAX;
 }
 
+static void leds_changed(Notifier *n, void *data)
+{
+    DisplayShm *d = container_of(n, DisplayShm, leds);
+
+    odp_set_leds(d->odp, qemu_input_get_leds_mask(NULL));
+}
+
 static void display_shm_done(Notifier *n, void *data)
 {
     DisplayShm *d = container_of(n, DisplayShm, done);
@@ -713,11 +888,12 @@ static void display_shm_done(Notifier *n, void *data)
     cfg.max_retained_bytes = d->max_retained;
     cfg.n_allow_uids = parse_uids(d->allow_uid, &uids);
     cfg.allow_uids = uids;
-    cfg.steering = !strcmp(d->steering, "off") ? 0 :
-                   !strcmp(d->steering, "on") ? 1 : 2;
+    /* "on" and "auto" both close the loop on a head that reports its cursor. */
+    cfg.steering = strcmp(d->steering, "off") ? 2 : 0;
     cfg.test = d->x_test;
     cfg.fault = fault_kind(d->gpu_buffers_fault);
     cfg.fault_after = d->gpu_buffers_fault_after;
+    cfg.shm_prefix = d->shm_prefix && *d->shm_prefix ? d->shm_prefix : NULL;
     d->odp = odp_new(&cfg, &host_ops, d, &err);
     if (!d->odp) {
         error_report("display-shm: %s", err ? err : "cannot start");
@@ -725,8 +901,16 @@ static void display_shm_done(Notifier *n, void *data)
         exit(1);
     }
     d->ready = true;
+#ifdef _WIN32
+    qemu_add_wait_object(odp_wake_event(d->odp), wake_ready, d);
+#else
     qemu_set_fd_handler(odp_wake_fd(d->odp), wake_ready, NULL, d);
+#endif
 
+    /* The test head is head 0, where the conformance suite looks for it. */
+    if (d->x_test) {
+        dshm_test_head_add(d);
+    }
     /* Heads in console order: a registered source, a 2D device, or neither. */
     for (unsigned i = 0; i < ncons; i++) {
         QemuConsole *c = qemu_console_lookup_by_index(i);
@@ -761,6 +945,9 @@ static void display_shm_done(Notifier *n, void *data)
         registered = NULL;
     }
     d->vm_entry = qemu_add_vm_change_state_handler(run_state_change, d);
+    d->leds.notify = leds_changed;
+    qemu_input_led_notifier_add(&d->leds);
+    leds_changed(&d->leds, NULL);
 }
 
 static void display_shm_stop(DisplayShm *d)
@@ -768,9 +955,18 @@ static void display_shm_stop(DisplayShm *d)
     if (!d->odp) {
         return;
     }
+#ifdef _WIN32
+    qemu_del_wait_object(odp_wake_event(d->odp), wake_ready, d);
+#else
     qemu_set_fd_handler(odp_wake_fd(d->odp), NULL, NULL, NULL);
+#endif
+    if (d->leds.notify) {
+        qemu_input_led_notifier_remove(&d->leds);
+        d->leds.notify = NULL;
+    }
+    dshm_test_stop();
     /* The sources' heads stay for them to remove; the producer does not. */
-    for (unsigned i = 0; i < d->n_heads; i++) {
+    for (unsigned i = 0; i < HEADS_MAX; i++) {
         DShmHead *h = d->heads[i];
 
         if (h) {
@@ -778,8 +974,10 @@ static void display_shm_stop(DisplayShm *d)
             h->d = NULL;
         }
     }
+    qemu_mutex_lock(&d->odp_lock);
     odp_free(d->odp);
     d->odp = NULL;
+    qemu_mutex_unlock(&d->odp_lock);
 }
 
 static void display_shm_exit(Notifier *n, void *data)
@@ -795,11 +993,6 @@ static void display_shm_realize(DeviceState *dev, Error **errp)
         error_setg(errp, "display-shm needs a little-endian host");
         return;
     }
-#ifdef _WIN32
-    error_setg(errp, "display-shm needs a host the producer can wake on a "
-               "file descriptor; Windows is not supported yet");
-    return;
-#endif
     if (the_display) {
         error_setg(errp, "there is one display-shm device");
         return;
@@ -813,10 +1006,6 @@ static void display_shm_realize(DeviceState *dev, Error **errp)
     if (d->retire && *d->retire && strcmp(d->retire, "held")) {
         error_setg(errp, "retire-on-disconnect=%s is not implemented",
                    d->retire);
-        return;
-    }
-    if (d->shm_prefix && *d->shm_prefix) {
-        error_setg(errp, "shm-prefix is not implemented by the producer");
         return;
     }
     if ((d->listen_fd_prop < 0) == (!d->path || !*d->path)) {
@@ -940,6 +1129,7 @@ static void display_shm_init(Object *obj)
         { "path-fallbacks", CTR_PATH_FALLBACKS },
     };
 
+    qemu_mutex_init(&d->odp_lock);
     for (unsigned i = 0; i < ARRAY_SIZE(counters); i++) {
         object_property_add(obj, counters[i].name, "uint64", NULL,
                             get_counter, NULL, NULL,
