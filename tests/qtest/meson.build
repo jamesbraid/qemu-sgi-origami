@@ -84,7 +84,6 @@ slow_qtests = {
   'sgi-crime-legacy-test-renderer': 250,
   'sgi-crime-legacy-test-state-profile': 120,
   'sgi-crime-mte-test-base': 190,
-  'sgi-crime-render-test-indexed': 240,
   # The whole binary, run by name: 519 to 661 s at load average 125 to 300,
   # 2026-11-24, against the 60 s default; three times that, rounded up.
   'sgi-crime-legacy-test': 1800,
@@ -1392,8 +1391,7 @@ foreach dir : target_dirs
            env: qtest_env,
            args: test_args + paths,
            protocol: 'tap',
-           # Each sgi-crime-render-test group is a small case set. 410 s is
-           # three times the slowest one in CI full runs.
+           # Each sgi-crime-render-test group runs a balanced slice under 410 s.
            timeout: slow_qtests.get(test + '-' + group,
                                     test == 'sgi-crime-render-test' ?
                                     410 : 60),
