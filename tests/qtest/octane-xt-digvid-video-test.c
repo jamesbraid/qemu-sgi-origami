@@ -1367,7 +1367,8 @@ static void test_sink_lockstep_stuck(void)
     g_autofree char *dir = g_dir_make_tmp("dm2-video-XXXXXX", NULL);
     g_autofree char *path = g_build_filename(dir, "out.fifo", NULL);
     g_autofree char *cmd = g_strdup_printf(
-        "-device sgi-video-file-sink,id=rec,path=%s,lockstep=on", path);
+        "-device sgi-video-file-sink,id=rec,path=%s,lockstep=on,"
+        "x-lockstep-timeout-ms=100", path);
     int rfd;
 
     g_assert_cmpint(mkfifo(path, 0600), ==, 0);
@@ -2076,7 +2077,7 @@ static void test_source_lockstep_starved(void)
     fd = open(path, O_RDWR | O_NONBLOCK);
     g_assert_cmpint(fd, >=, 0);
     fifo_write(fd, h->str, h->len);
-    start_source(path, ",lockstep=on", "", "");
+    start_source(path, ",lockstep=on,x-lockstep-timeout-ms=100", "", "");
     capture(true);
     g_assert_cmpuint(prop_get("/machine/peripheral/src", "frames"), ==, 0);
     g_assert_cmphex(ring_pop(1) & F_DONE(1), ==, 0);
