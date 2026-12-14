@@ -639,6 +639,17 @@ static void test_lent_frame_after_resume(void)
     v_close(v);
 }
 
+/* 480 lines of window-ID table: 640x480. */
+static void mode_640x480(void)
+{
+    qtest_writel(qts, REG_VC3_INDEXDATA, VC3_INDEXDATA(7, 0x1000));
+    for (int i = 0; i < 480; i++) {
+        qtest_writew(qts, REG_VC3_RAM, 0);
+    }
+    qtest_writew(qts, REG_VC3_RAM, 0xffff);
+    qtest_writel(qts, REG_VC3_INDEXDATA, VC3_INDEXDATA(4, 0x1000));
+}
+
 /* A new video mode is a new size of lent image, with the machine running. */
 static void test_mode_change(void)
 {
@@ -657,13 +668,7 @@ static void test_mode_change(void)
         return;
     }
     v_release(v, &f);
-    /* 480 lines of window-ID table: 640x480. */
-    qtest_writel(qts, REG_VC3_INDEXDATA, VC3_INDEXDATA(7, 0x1000));
-    for (int i = 0; i < 480; i++) {
-        qtest_writew(qts, REG_VC3_RAM, 0);
-    }
-    qtest_writew(qts, REG_VC3_RAM, 0xffff);
-    qtest_writel(qts, REG_VC3_INDEXDATA, VC3_INDEXDATA(4, 0x1000));
+    mode_640x480();
     for (unsigned i = 0; i < 100 && v->head[MGRAS_HEAD].width != 640; i++) {
         if (next_frame_within(v, &f, 100)) {
             v_release(v, &f);
@@ -676,6 +681,33 @@ static void test_mode_change(void)
     v_release(v, &f);
     g_assert_cmpuint(mgras_qom_get_uint(qts, "x-test-cpu-frames"), ==, cpu0);
     v_close(v);
+}
+
+/* A reset takes the picture back to the stock size, before any sample. */
+static void test_reset_restores_the_mode(void)
+{
+    char *sock = start_on(false, "");
+    Viewer *v = v_open(sock, (VOpts) { .credit = 2 });
+    VFrame f;
+
+    g_assert_true(next_frame(v, &f));
+    v_release(v, &f);
+    mode_640x480();
+    for (unsigned i = 0; i < 100 && v->head[MGRAS_HEAD].width != 640; i++) {
+        if (next_frame_within(v, &f, 100)) {
+            v_release(v, &f);
+        }
+        g_usleep(10000);
+    }
+    g_assert_cmpuint(v->head[MGRAS_HEAD].width, ==, 640);
+    v_close(v);
+    qtest_system_reset(qts);
+    qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+    v = v_open(sock, (VOpts) { .credit = 2 });
+    g_assert_cmpuint(v->head[MGRAS_HEAD].width, ==, WIDTH);
+    g_assert_cmpuint(v->head[MGRAS_HEAD].height, ==, HEIGHT);
+    v_close(v);
+    finish(sock);
 }
 
 /* The machine quits with a lent viewer attached: the GPU closes clean. */
@@ -1019,6 +1051,8 @@ int main(int argc, char **argv)
     qtest_add_func("sgi-mgras-lend/lent-frame-after-resume",
                    test_lent_frame_after_resume);
     qtest_add_func("sgi-mgras-lend/mode-change", test_mode_change);
+    qtest_add_func("sgi-mgras-lend/reset-restores-the-mode",
+                   test_reset_restores_the_mode);
     qtest_add_func("sgi-mgras-lend/lent-and-shared-memory-viewers",
                    test_lent_and_shared_memory_viewers);
     qtest_add_func("sgi-mgras-lend/lent-and-shared-memory-publish-once",

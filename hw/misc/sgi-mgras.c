@@ -2532,6 +2532,10 @@ static void mgras_reset_exit(Object *obj, ResetType type)
     if (mc->parent_phases.exit) {
         mc->parent_phases.exit(obj, type);
     }
+    /* The VC3 tables are gone: a viewer joining now sees the stock size. */
+    if (!s->compose) {
+        mgras_set_size(s, s->board->width, s->board->height);
+    }
     mgras_frame_dirty(s);
     /* The first retrace falls one period after reset. */
     sgi_scanout_reset(&s->scanout);
