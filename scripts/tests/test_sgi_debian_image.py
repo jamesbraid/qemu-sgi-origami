@@ -19,6 +19,7 @@ import yaml
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / 'scripts/ci/sgi-debian-image.py'
 WORKFLOW = ROOT / '.github/workflows/debian-sgi-image.yml'
+BUILD_WORKFLOW = ROOT / '.github/workflows/build.yml'
 DOCKERFILE = ROOT / 'tests/docker/dockerfiles/debian-sgi.docker'
 
 _SPEC = importlib.util.spec_from_file_location('sgi_debian_image', SCRIPT)
@@ -177,6 +178,64 @@ class DebianImageWorkflowTests(unittest.TestCase):
         text = DOCKERFILE.read_text(encoding='utf-8')
         self.assertRegex(text, r'(?m)^\s+nodejs\s+\\$')
         self.assertRegex(text, r'(?m)^\s+curl\s+\\$')
+
+    def test_build_workflow_splits_scripts_onto_ubuntu_runner(self):
+        wf = yaml.safe_load(BUILD_WORKFLOW.read_text(encoding='utf-8'))
+        jobs = wf['jobs']
+
+        scope = jobs['build-scope']
+        self.assertEqual(scope['runs-on'], 'ubuntu-24.04')
+        self.assertEqual(
+            set(scope['outputs']),
+            {'batch', 'build', 'debug_tcg', 'debian_sgi_image', 'prebuilt'})
+        scope_step = next(s for s in scope['steps'] if s.get('id') == 'scope')
+        self.assertIn('set +x', scope_step['run'])
+        self.assertIn('sgi-debian-image.py ref', scope_step['run'])
+        self.assertIn('sgi-debian-image.py exists', scope_step['run'])
+
+        scripts = jobs['linux-scripts']
+        self.assertEqual(scripts['needs'], 'build-scope')
+        self.assertEqual(scripts['runs-on'], 'ubuntu-24.04')
+        self.assertIn("needs.build-scope.outputs.batch != 'true'",
+                      scripts['if'])
+        self.assertIn("needs.build-scope.outputs.build != 'true'",
+                      scripts['if'])
+        self.assertIn("needs.build-scope.outputs.prebuilt == 'true'",
+                      scripts['if'])
+        self.assertEqual(
+            scripts['container']['image'],
+            '${{ needs.build-scope.outputs.debian_sgi_image }}')
+        self.assertEqual(scripts['container']['credentials']['username'],
+                         '${{ vars.CI_REGISTRY_USER }}')
+        self.assertEqual(scripts['container']['credentials']['password'],
+                         '${{ secrets.CI_BOT_TOKEN }}')
+        scripts_runs = '\n'.join(s.get('run', '') for s in scripts['steps'])
+        self.assertIn('meson subprojects download sgi-engines', scripts_runs)
+        self.assertIn('scripts/ci/sgi-check scripts', scripts_runs)
+
+        build = jobs['linux-build']
+        self.assertEqual(build['needs'], 'build-scope')
+        self.assertEqual(build['runs-on'], '${{ vars.CI_RUNNER }}')
+        self.assertIn("needs.build-scope.outputs.build == 'true'", build['if'])
+        self.assertIn("needs.build-scope.outputs.prebuilt != 'true'",
+                      build['if'])
+
+        gate = jobs['build-and-qtest']
+        self.assertEqual(gate['needs'],
+                         ['build-scope', 'linux-scripts', 'linux-build'])
+        self.assertEqual(gate['runs-on'], 'ubuntu-24.04')
+        self.assertIn('always()', gate['if'])
+        gate_runs = '\n'.join(s.get('run', '') for s in gate['steps'])
+        self.assertIn('sgi-check needs-passed build-scope linux-scripts',
+                      gate_runs)
+        self.assertIn('sgi-check needs-passed build-scope linux-build',
+                      gate_runs)
+        report = next(s for s in gate['steps']
+                      if 'report-failure' in s.get('run', ''))
+        self.assertEqual(report['env']['ONLY_IF_UNREPORTED'], 1)
+
+        self.assertIn("needs.windows-cross.result == 'success'",
+                      jobs['windows']['if'])
 
 
 if __name__ == '__main__':

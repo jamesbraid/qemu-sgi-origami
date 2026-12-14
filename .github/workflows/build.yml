@@ -52,98 +52,50 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build-and-qtest:
+  # Decide on ubuntu-24.04 whether the change needs a QEMU build and whether
+  # the prebuilt debian-sgi image exists, so non-build PRs avoid Docker VMs.
+  build-scope:
     if: ${{ github.server_url != 'https://github.com' && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.suite == 'smoke')) }}
-    # Merge-queue batch PRs already run full-part + full-rust on the exact same
-    # commit, so run only the fast repo-local checks on ubuntu-24.04 without
-    # taking a Docker builder VM.
-    runs-on: ${{ github.event_name == 'pull_request' && startsWith(github.head_ref, 'merge-queue/batch-') && 'ubuntu-24.04' || vars.CI_RUNNER }}
-    # A batch waits for the slower of this check and the full run, so the
-    # selection is capped, not the job: sgi-check runs the qtests an edit
-    # selects only up to a measured time budget and leaves the rest to the
-    # full run. This timeout is a hang guard, well above the budget plus the
-    # build and setup.
-    timeout-minutes: 40
-    # Save the current step name for failure reporting.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      batch: ${{ steps.scope.outputs.batch }}
+      build: ${{ steps.scope.outputs.build }}
+      debug_tcg: ${{ steps.scope.outputs.debug_tcg }}
+      debian_sgi_image: ${{ steps.scope.outputs.debian_sgi_image }}
+      prebuilt: ${{ steps.scope.outputs.prebuilt }}
     env:
       CI_STEP: /tmp/ci-current-step
-      CI_ASSET_BASE_URL: ${{ vars.CI_ASSET_BASE_URL }}
       FORGE_API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}
-    # Keep the checkout action's JavaScript runtime and provide the Docker
-    # client in the job image.
-    container:
-      image: ${{ vars.CI_JOB_IMAGE }}
-      credentials:
-        username: ${{ vars.CI_REGISTRY_USER }}
-        password: ${{ secrets.CI_BOT_TOKEN }}
     steps:
-      # Forgejo checks out the pull request head here, one commit deep. The
-      # base fetch below deepens only as far as the merge base, so the job
-      # finds the edited tests without downloading the whole history.
       - uses: actions/checkout@v4
-
-      - name: docker client
-        if: ${{ !(github.event_name == 'pull_request' && startsWith(github.head_ref, 'merge-queue/batch-')) }}
-        run: |
-          echo "docker client" > "$CI_STEP"
-          bash scripts/ci/runner-setup docker
-
-      - name: name the runner
-        if: ${{ !(github.event_name == 'pull_request' && startsWith(github.head_ref, 'merge-queue/batch-')) }}
-        run: bash scripts/ci/runner-setup describe
 
       - name: fetch the pull request base
         if: ${{ github.event_name == 'pull_request' }}
         env:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          echo "fetch the pull request base" > "$CI_STEP"
+          echo "build-scope: fetch the pull request base" > "$CI_STEP"
           bash scripts/ci/runner-setup fetch-base
-
-      - name: every qtest source is one the suite runs
-        run: |
-          echo "every qtest source is one the suite runs" > "$CI_STEP"
-          python3 scripts/check-qtest-registered.py
-          python3 scripts/test_check_qtest_registered.py
-
-      - name: the SGI files are listed and licensed
-        run: |
-          echo "the SGI files are listed and licensed" > "$CI_STEP"
-          python3 scripts/ci/sgi-license-check.py
-
-      - name: the register header copies match their lock file
-        run: |
-          echo "the register header copies match their lock file" > "$CI_STEP"
-          python3 scripts/ci/sgi-regs-check.py
-
-      # The pattern list is private and arrives as an Actions secret; the
-      # check prints rule ids and file:line, never the patterns. Only the
-      # main repository requires it, so a fork without the secret skips with
-      # a notice.
-      - name: no private identifiers in the change
-        if: ${{ github.event_name == 'pull_request' }}
-        env:
-          SGI_LEAK_DENYLIST: ${{ secrets.SGI_LEAK_DENYLIST }}
-          SGI_LEAK_REQUIRE: ${{ github.repository == 'jamesb/qemu' && '1' || '' }}
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          echo "no private identifiers in the change" > "$CI_STEP"
-          set +x
-          python3 scripts/ci/sgi-leak-check.py --base "$PR_BASE_SHA" \
-              --event "$GITHUB_EVENT_PATH"
 
       - name: check whether the change needs a QEMU build
         id: scope
         env:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           SMOKE_QTESTS: ${{ inputs.qtests }}
+          GITHUB_SERVER_URL: ${{ github.server_url }}
+          CI_REGISTRY_USER: ${{ vars.CI_REGISTRY_USER }}
+          CI_BOT_TOKEN: ${{ secrets.CI_BOT_TOKEN }}
         run: |
-          echo "check whether the change needs a QEMU build" > "$CI_STEP"
+          set +x
+          echo "build-scope: check scope" > "$CI_STEP"
           case "${{ github.event_name }}:${{ github.head_ref }}" in
             pull_request:merge-queue/batch-*)
+              echo "batch=true" >> "$GITHUB_OUTPUT"
               echo "build=false" >> "$GITHUB_OUTPUT"
               echo "debug_tcg=false" >> "$GITHUB_OUTPUT"
-              echo "batch=true" >> "$GITHUB_OUTPUT"
+              echo "debian_sgi_image=" >> "$GITHUB_OUTPUT"
+              echo "prebuilt=false" >> "$GITHUB_OUTPUT"
               echo "merge-queue batch PR: full run covers build, scripts and tests"
               ;;
             *)
@@ -152,48 +104,130 @@ jobs:
               else
                 need=$(python3 scripts/ci/sgi-check needs-build --base "$PR_BASE_SHA")
               fi
-              echo "build=$need" >> "$GITHUB_OUTPUT"
-              echo "needs QEMU build: $need"
               debug_tcg=false
               if [ "$need" = "true" ] && [ "${{ github.event_name }}" = "pull_request" ]; then
                 debug_tcg=$(python3 scripts/ci/sgi-check needs-debug-tcg --base "$PR_BASE_SHA")
               fi
-              echo "debug_tcg=$debug_tcg" >> "$GITHUB_OUTPUT"
-              echo "needs debug-tcg: $debug_tcg"
+              image=
+              prebuilt=false
+              if [ "$need" != "true" ] && [ -n "$CI_REGISTRY_USER" ]; then
+                if image=$(python3 scripts/ci/sgi-debian-image.py ref) &&
+                   python3 scripts/ci/sgi-debian-image.py exists; then
+                  prebuilt=true
+                fi
+              fi
               echo "batch=false" >> "$GITHUB_OUTPUT"
+              echo "build=$need" >> "$GITHUB_OUTPUT"
+              echo "debug_tcg=$debug_tcg" >> "$GITHUB_OUTPUT"
+              echo "debian_sgi_image=$image" >> "$GITHUB_OUTPUT"
+              echo "prebuilt=$prebuilt" >> "$GITHUB_OUTPUT"
+              echo "needs QEMU build: $need; debug-tcg: $debug_tcg; prebuilt debian-sgi: $prebuilt"
               ;;
           esac
 
+      - name: publish the failing step
+        if: ${{ failure() }}
+        env:
+          FORGE_TOKEN: ${{ secrets.CI_BOT_TOKEN }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_number }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: bash scripts/ci/runner-setup report-failure
+
+  # Run script, model, docs, and Rust licence suites in the prebuilt
+  # debian-sgi image on ubuntu-24.04 without claiming a Docker VM.
+  linux-scripts:
+    needs: build-scope
+    if: ${{ github.server_url != 'https://github.com' && needs.build-scope.outputs.batch != 'true' && needs.build-scope.outputs.build != 'true' && needs.build-scope.outputs.prebuilt == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CI_STEP: /tmp/ci-current-step
+      FORGE_API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}
+    container:
+      image: ${{ needs.build-scope.outputs.debian_sgi_image }}
+      credentials:
+        username: ${{ vars.CI_REGISTRY_USER }}
+        password: ${{ secrets.CI_BOT_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: script and model suites (docs/scripts-only change)
+        run: |
+          echo "linux-scripts: script and model suites" > "$CI_STEP"
+          # Fetch the engine wrap so rust-licences sees its path dependencies.
+          meson subprojects download sgi-engines
+          python3 scripts/ci/sgi-check scripts
+
+      - name: publish the failing step
+        if: ${{ failure() }}
+        env:
+          FORGE_TOKEN: ${{ secrets.CI_BOT_TOKEN }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_number }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: bash scripts/ci/runner-setup report-failure
+
+  # Build QEMU and run smoke tests on a Docker VM, or fall back to building
+  # debian-sgi locally when no prebuilt image is published.
+  linux-build:
+    needs: build-scope
+    if: ${{ github.server_url != 'https://github.com' && needs.build-scope.outputs.batch != 'true' && (needs.build-scope.outputs.build == 'true' || needs.build-scope.outputs.prebuilt != 'true') }}
+    runs-on: ${{ vars.CI_RUNNER }}
+    timeout-minutes: 40
+    env:
+      CI_STEP: /tmp/ci-current-step
+      CI_ASSET_BASE_URL: ${{ vars.CI_ASSET_BASE_URL }}
+      FORGE_API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}
+    container:
+      image: ${{ vars.CI_JOB_IMAGE }}
+      credentials:
+        username: ${{ vars.CI_REGISTRY_USER }}
+        password: ${{ secrets.CI_BOT_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: docker client
+        run: |
+          echo "docker client" > "$CI_STEP"
+          bash scripts/ci/runner-setup docker
+
+      - name: name the runner
+        run: bash scripts/ci/runner-setup describe
+
+      - name: fetch the pull request base
+        if: ${{ github.event_name == 'pull_request' && needs.build-scope.outputs.build == 'true' }}
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          echo "fetch the pull request base" > "$CI_STEP"
+          bash scripts/ci/runner-setup fetch-base
+
       - name: build the QEMU test image
-        if: ${{ steps.scope.outputs.batch != 'true' }}
         run: |
           echo "build the QEMU test image" > "$CI_STEP"
           bash scripts/ci/runner-setup image
 
       - name: find the workspace volume
-        if: ${{ steps.scope.outputs.batch != 'true' }}
         run: |
           echo "find the workspace volume" > "$CI_STEP"
           bash scripts/ci/runner-setup volume
 
       - name: check the build container can see the checkout
-        if: ${{ steps.scope.outputs.batch != 'true' && steps.scope.outputs.build != 'true' }}
+        if: ${{ needs.build-scope.outputs.build != 'true' }}
         run: |
           echo "check the build container can see the checkout" > "$CI_STEP"
           bash scripts/ci/runner-setup check
 
-      - name: script and model suites (docs/scripts-only change)
-        if: ${{ steps.scope.outputs.batch != 'true' && steps.scope.outputs.build != 'true' }}
+      - name: script and model suites (docs/scripts-only fallback)
+        if: ${{ needs.build-scope.outputs.build != 'true' }}
         run: |
           echo "script and model suites" > "$CI_STEP"
-          # The Rust crates' path dependencies on the engine wrap exist only
-          # after Meson fetches it, which a build-less run never does.
+          # Fetch the engine wrap so rust-licences sees its path dependencies.
           bash scripts/ci/runner-setup run -v "$WORKSPACE_VOLUME:/src" -w /src \
               "$IMAGE_ID" sh -euc 'meson subprojects download sgi-engines
                                    exec python3 scripts/ci/sgi-check scripts'
 
       - name: fetch SGI test assets
-        if: ${{ steps.scope.outputs.build == 'true' }}
+        if: ${{ needs.build-scope.outputs.build == 'true' }}
         env:
           ASSET_TOKEN: ${{ secrets.CI_BOT_TOKEN }}
         run: |
@@ -201,24 +235,23 @@ jobs:
           bash scripts/ci/runner-setup assets
 
       - name: check the build container can see the checkout and TAP device
-        if: ${{ steps.scope.outputs.build == 'true' }}
+        if: ${{ needs.build-scope.outputs.build == 'true' }}
         run: |
           echo "check the build container can see the checkout and TAP device" > "$CI_STEP"
           bash scripts/ci/runner-setup check tap
 
-      # The script and model suites need no QEMU build, so they run in a
-      # second container beside it; the step still fails if either fails.
+      # Run scripts in a second container beside the build; fail if either fails.
       - name: configure and build QEMU, and run the script and model suites
-        if: ${{ steps.scope.outputs.build == 'true' }}
+        if: ${{ needs.build-scope.outputs.build == 'true' }}
         env:
           WITH_SCRIPTS: 1
-          BUILD_ARGS: ${{ steps.scope.outputs.debug_tcg == 'true' && '--debug-tcg' || '' }}
+          BUILD_ARGS: ${{ needs.build-scope.outputs.debug_tcg == 'true' && '--debug-tcg' || '' }}
         run: |
           echo "configure and build QEMU" > "$CI_STEP"
           bash scripts/ci/runner-setup build
 
       - name: edited qtests and unit tests
-        if: ${{ steps.scope.outputs.build == 'true' }}
+        if: ${{ needs.build-scope.outputs.build == 'true' }}
         env:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           SMOKE_QTESTS: ${{ inputs.qtests }}
@@ -252,6 +285,81 @@ jobs:
           FORGE_TOKEN: ${{ secrets.CI_BOT_TOKEN }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_number }}
           COMMIT_SHA: ${{ github.sha }}
+        run: bash scripts/ci/runner-setup report-failure
+
+  # Required check: runs repo-local checks on ubuntu-24.04 and fails unless
+  # build-scope and the applicable Linux check job succeeded.
+  build-and-qtest:
+    needs: [build-scope, linux-scripts, linux-build]
+    if: ${{ always() && github.server_url != 'https://github.com' && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.suite == 'smoke')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CI_STEP: /tmp/ci-current-step
+      FORGE_API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: fetch the pull request base
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          echo "fetch the pull request base" > "$CI_STEP"
+          bash scripts/ci/runner-setup fetch-base
+
+      - name: every qtest source is one the suite runs
+        run: |
+          echo "every qtest source is one the suite runs" > "$CI_STEP"
+          python3 scripts/check-qtest-registered.py
+          python3 scripts/test_check_qtest_registered.py
+
+      - name: the SGI files are listed and licensed
+        run: |
+          echo "the SGI files are listed and licensed" > "$CI_STEP"
+          python3 scripts/ci/sgi-license-check.py
+
+      - name: the register header copies match their lock file
+        run: |
+          echo "the register header copies match their lock file" > "$CI_STEP"
+          python3 scripts/ci/sgi-regs-check.py
+
+      # Private denylist arrives as a secret; only the main repo fails closed.
+      - name: no private identifiers in the change
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          SGI_LEAK_DENYLIST: ${{ secrets.SGI_LEAK_DENYLIST }}
+          SGI_LEAK_REQUIRE: ${{ github.repository == 'jamesb/qemu' && '1' || '' }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          echo "no private identifiers in the change" > "$CI_STEP"
+          set +x
+          python3 scripts/ci/sgi-leak-check.py --base "$PR_BASE_SHA" \
+              --event "$GITHUB_EVENT_PATH"
+
+      - name: required Linux checks passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          IS_BATCH: ${{ needs.build-scope.outputs.batch }}
+          NEED_BUILD: ${{ needs.build-scope.outputs.build }}
+          USE_PREBUILT: ${{ needs.build-scope.outputs.prebuilt }}
+        run: |
+          echo "build-and-qtest: required Linux checks did not succeed" > "$CI_STEP"
+          if [ "$IS_BATCH" = "true" ]; then
+            python3 scripts/ci/sgi-check needs-passed build-scope
+          elif [ "$NEED_BUILD" != "true" ] && [ "$USE_PREBUILT" = "true" ]; then
+            python3 scripts/ci/sgi-check needs-passed build-scope linux-scripts
+          else
+            python3 scripts/ci/sgi-check needs-passed build-scope linux-build
+          fi
+
+      - name: publish the failing step
+        if: ${{ failure() }}
+        env:
+          FORGE_TOKEN: ${{ secrets.CI_BOT_TOKEN }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_number }}
+          COMMIT_SHA: ${{ github.sha }}
+          ONLY_IF_UNREPORTED: 1
         run: bash scripts/ci/runner-setup report-failure
 
       - name: tell the merge queue this build is green
@@ -373,7 +481,7 @@ jobs:
 
   windows:
     needs: [windows-scope, windows-cross]
-    if: ${{ github.server_url != 'https://github.com' && needs.windows-scope.outputs.windows_tests == 'true' }}
+    if: ${{ github.server_url != 'https://github.com' && needs.windows-scope.outputs.windows_tests == 'true' && needs.windows-cross.result == 'success' }}
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
