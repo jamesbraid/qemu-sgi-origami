@@ -897,14 +897,17 @@ static DisplaySurface *sgi_scanout_surface(SGIScanout *s, uint32_t w,
     return surface;
 }
 
-/* A frame, dirty map and surface for the mode, when its size changed. */
-static void sgi_scanout_alloc(SGIScanout *s)
+/*
+ * A frame, dirty map and surface for the mode, when its size changed; true
+ * if that published the mode to display-shm.
+ */
+static bool sgi_scanout_alloc(SGIScanout *s)
 {
     uint32_t w = s->mode.width, h = s->mode.height;
     uint32_t *old = s->frame;
 
     if (old && w == s->frame_width && h == s->frame_height) {
-        return;
+        return false;
     }
     g_free(s->dirty);
     g_free(s->row);
@@ -931,6 +934,7 @@ static void sgi_scanout_alloc(SGIScanout *s)
         qemu_console_set_surface(s->con,
             qemu_create_placeholder_surface(640, 480, "No display mode"));
     }
+    return (w && h) || old;
 }
 
 void sgi_scanout_set_mode(SGIScanout *s, const SGIScanoutMode *mode)
@@ -940,8 +944,10 @@ void sgi_scanout_set_mode(SGIScanout *s, const SGIScanoutMode *mode)
     trace_sgi_scanout_mode(s->mode.width, s->mode.height,
                            s->mode.frame_clocks, s->mode.clock_hz);
     trace_sgi_scanout_fields(sgi_scanout_fields(&s->mode), s->mode.lines);
-    sgi_scanout_alloc(s);
-    sgi_scanout_publish_mode(s);
+    /* A second publish of one mode change restarts the producer's sample. */
+    if (!sgi_scanout_alloc(s)) {
+        sgi_scanout_publish_mode(s);
+    }
     s->cursor_drawn_first = 0;
     s->cursor_drawn_last = -1;
     sgi_scanout_invalidate_all(s);
