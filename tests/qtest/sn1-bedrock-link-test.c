@@ -61,7 +61,7 @@
 #define STATUS_VALID        (UINT64_C(1) << 63)
 #define SENTINEL            UINT64_C(0xdeadbeefdeadbeef)
 
-#define BEDROCK_IDENTITY    ((UINT64_C(0x36) << 1) | \
+#define BEDROCK_IDENTITY    ((UINT64_C(0x24) << 1) | \
                              (UINT64_C(0x3012) << 12) | (UINT64_C(2) << 28))
 
 static void wire(QTestState *s, const char *bedrock)

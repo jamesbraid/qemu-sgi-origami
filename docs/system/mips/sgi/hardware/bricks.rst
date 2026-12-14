@@ -217,7 +217,8 @@ and names the Bedrock widget part ``0xc110``, manufacturer ``0x036``
 Catalogue: ``modules/c-brick.yaml``, on the ``sn1`` architecture and the
 ``ip35`` assembly. It describes the chassis (L1 brick type ``C``), a Bedrock
 with two processor interfaces of two CPUs each, widget part ``0xc110``,
-manufacturer ``0x036``, revision 2 at 200 MHz (the values above), two
+manufacturer ``0x024`` (the PROM register table's value, see
+:ref:`sgi-bedrock-identity`), revision 2 at 200 MHz, two
 R12000-family CPU components, eight DIMM slots as one memory component, one
 ``SysAD`` bus and one ``XIO (II)`` connector with its ``xio-ii`` bus. The
 layer asserts no CPU clock or cache size. The processors are placed on the

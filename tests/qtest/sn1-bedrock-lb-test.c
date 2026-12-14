@@ -183,10 +183,10 @@ static void test_identity_and_permissions(void)
 
 /*
  * The parent composes the block with only its revision set, so a one-chassis
- * guest reads the property defaults: manufacturer 0x036 (the model's value
- * from two public widget tables; the hardware word is unobserved), part
- * 0x3012, node 0 and region size 0 (the model's chosen value, and what the
- * Itanium port consults for the machine's size).
+ * guest reads the property defaults: manufacturer 0x24 (the PROM register
+ * table's reset; the hardware word is unobserved), part 0x3012, node 0 and
+ * region size 0 (the model's chosen value, and what the Itanium port
+ * consults for the machine's size).
  */
 static void test_default_identity(void)
 {
@@ -195,7 +195,7 @@ static void test_default_identity(void)
 
     qtest_sysbus_mmio_map(s, LB_PATH, 0, LB_BASE);
     g_assert_cmphex(qtest_readq(s, LB_BASE + REVISION), ==,
-                    (0x36ULL << 1) | (0x3012ULL << 12) | (2ULL << 28));
+                    (0x24ULL << 1) | (0x3012ULL << 12) | (2ULL << 28));
     qtest_quit(s);
 }
 

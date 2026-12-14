@@ -47,7 +47,7 @@
 #define II_BTE0            0x10000
 #define II_BTE1            0x20000
 
-#define II_WIDGET_ID_VALUE ((UINT64_C(0xc110) << 12) | (UINT64_C(0x36) << 1))
+#define II_WIDGET_ID_VALUE ((UINT64_C(0xc110) << 12) | (UINT64_C(0x24) << 1))
 #define II_WIDGET_CONTROL_MASK UINT64_C(0x7fe01f)
 #define II_LINK_STATUS_MASK UINT64_C(0x3ff0fff7d3f)
 #define II_LINK_RESET UINT64_C(0x3fc0fff6403)

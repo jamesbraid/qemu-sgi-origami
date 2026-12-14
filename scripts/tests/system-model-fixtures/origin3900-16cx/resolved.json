@@ -4105,7 +4105,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -4344,7 +4344,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -4583,7 +4583,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -4822,7 +4822,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -5205,7 +5205,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -5444,7 +5444,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -5683,7 +5683,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -5922,7 +5922,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -6305,7 +6305,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -6544,7 +6544,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -6783,7 +6783,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -7022,7 +7022,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -7405,7 +7405,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -7644,7 +7644,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -7883,7 +7883,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -8122,7 +8122,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -8505,7 +8505,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -8744,7 +8744,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -8983,7 +8983,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -9222,7 +9222,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -9605,7 +9605,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -9844,7 +9844,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -10083,7 +10083,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -10322,7 +10322,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -10705,7 +10705,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -10944,7 +10944,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -11183,7 +11183,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -11422,7 +11422,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -11805,7 +11805,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -12044,7 +12044,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -12283,7 +12283,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -12522,7 +12522,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -12905,7 +12905,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -13144,7 +13144,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -13383,7 +13383,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -13622,7 +13622,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -14005,7 +14005,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -14244,7 +14244,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -14483,7 +14483,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -14722,7 +14722,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -15105,7 +15105,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -15344,7 +15344,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -15583,7 +15583,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -15822,7 +15822,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -16205,7 +16205,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -16444,7 +16444,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -16683,7 +16683,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -16922,7 +16922,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -17305,7 +17305,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -17544,7 +17544,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -17783,7 +17783,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -18022,7 +18022,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -18405,7 +18405,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -18644,7 +18644,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -18883,7 +18883,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -19122,7 +19122,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -19505,7 +19505,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -19744,7 +19744,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -19983,7 +19983,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -20222,7 +20222,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -20605,7 +20605,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -20844,7 +20844,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -21083,7 +21083,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",
@@ -21322,7 +21322,7 @@
       "identity": {
         "clock_mhz": 200,
         "hardware_revision": 2,
-        "widget_mfg": "0x036",
+        "widget_mfg": "0x024",
         "widget_part": "0xc110"
       },
       "kind": "node-asic",

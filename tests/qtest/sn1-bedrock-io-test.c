@@ -181,7 +181,7 @@ static void test_dropped_writes_logged(void)
     QTestState *s = io_start_logged(log, "");
 
     qtest_writeq(s, REG_BASE, UINT64_MAX);
-    g_assert_cmphex(qtest_readq(s, REG_BASE), ==, UINT64_C(0x1c11006c));
+    g_assert_cmphex(qtest_readq(s, REG_BASE), ==, UINT64_C(0x1c110048));
     qtest_writeq(s, REG_BASE + ERROR_CLEAR, UINT64_MAX);
     g_assert_cmphex(qtest_readq(s, REG_BASE + ERROR_CLEAR), ==, 0);
     qtest_quit(s);
@@ -359,7 +359,7 @@ static void test_identity_and_registers(void)
     QTestState *s = io_start("");
     uint64_t link;
 
-    g_assert_cmphex(qtest_readq(s, REG_BASE), ==, UINT64_C(0x1c11006c));
+    g_assert_cmphex(qtest_readq(s, REG_BASE), ==, UINT64_C(0x1c110048));
     g_assert_cmphex(qtest_readq(s, REG_BASE + WIDGET_CONTROL) & 0x2000f, ==,
                     0xa);
     g_assert_true(qtest_readq(s, REG_BASE + LINK_STATUS) & (1 << 13));
@@ -380,7 +380,7 @@ static void test_identity_and_registers(void)
     g_assert_cmphex(qtest_readq(s, REG_BASE + LOCAL_PROTECT), ==, 0x55);
 
     qtest_writeq(s, REG_BASE, UINT64_MAX);
-    g_assert_cmphex(qtest_readq(s, REG_BASE), ==, UINT64_C(0x1c11006c));
+    g_assert_cmphex(qtest_readq(s, REG_BASE), ==, UINT64_C(0x1c110048));
     qtest_writeq(s, REG_BASE + SCRATCH0 + 8, UINT64_C(0xfedcba9876543210));
     g_assert_cmphex(qtest_readq(s, REG_BASE + SCRATCH0 + 8), ==,
                     UINT64_C(0xfedcba9876543210));
@@ -493,9 +493,9 @@ static void test_pio_translation_and_protection(void)
 {
     QTestState *s = io_start("");
 
-    g_assert_cmphex(qtest_readl(s, PIO_BASE + 0x1000000), ==, 0x1c11006c);
+    g_assert_cmphex(qtest_readl(s, PIO_BASE + 0x1000000), ==, 0x1c110048);
     qtest_writel(s, PIO_BASE + 0x1000000, UINT32_MAX);
-    g_assert_cmphex(qtest_readl(s, PIO_BASE + 0x1000000), ==, 0x1c11006c);
+    g_assert_cmphex(qtest_readl(s, PIO_BASE + 0x1000000), ==, 0x1c110048);
     qtest_writel(s, 0x100, 0x0badcafe);
     dma_writeq(s, 0x100, UINT64_C(0xd00d5eedd00d5eed));
     qtest_writeq(s, REG_BASE + ITTE0, 0x800);

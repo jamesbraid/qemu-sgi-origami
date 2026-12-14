@@ -108,11 +108,20 @@ headers. The local block's revision register holds part ``0x3012`` with
 revision 1 for Bedrock 1.0 and 2 for 1.1 (``bedrock.h``,
 ``hublb_next.h``). The I/O interface's widget identification
 register holds crosstalk part ``0xc110`` (``hubio_next.h``). No
-header states the manufacturer field. OpenBSD ``xbowdevs`` names
-manufacturer ``0x036`` part ``0xc110`` "Bedrock", a *software
-expectation*, and the model uses ``0x036`` in both words, an
-*approximation* for the local block's word. Two Fuel inventories print
-Bedrock revision 2 and HUB revision 2
+header states the manufacturer field. The stock IP35 PROM 6.210 register
+table resets the Bedrock's widget identification to ``0x1c110049`` and
+the local block's revision register to ``0x23012049``, manufacturer
+``0x24`` in bits 11:1 of both, and the Hub's to ``0x1c101048``
+(:re:`chips devices/bedrock_ii/README.md#manufacturer-code-0x24-or-0x036
+@8b2b96ad361c; software expectation; software`). OpenBSD ``xbowdevs``
+names manufacturer ``0x036`` part ``0xc110`` "Bedrock", a disagreeing
+*software expectation*: its line dates from before OpenBSD ran on any
+Bedrock machine and groups the Bedrock with the Hub, whose own table reset
+also reads ``0x24``. The word a real Bedrock returns is *unknown*. The
+model uses ``0x24`` in both words, an *approximation* for the local
+block's word, and leaves bit 0, which the table words set, clear, an
+*approximation*; the ``manufacturer`` property overrides the field. Two Fuel
+inventories print Bedrock revision 2 and HUB revision 2
 (:src:`sgi-sh-fuel-repair-attempt`,
 :src:`tingo-fuel-irix-console lines 132-145`), *observed* as software
 labels rather than register reads. The model therefore answers revision
@@ -125,12 +134,12 @@ field 2, an *approximation*.
      - Model value at node 0
      - Fields
    * - local block revision, ``0x600000``
-     - ``0x000000002301206c``
+     - ``0x0000000023012048``
      - revision 2 (31:28), part ``0x3012`` (27:12), manufacturer
-       ``0x036`` (11:1), node 0 (39:32), region size 0 (47:46)
+       ``0x24`` (11:1), node 0 (39:32), region size 0 (47:46)
    * - I/O interface widget identification, ``0x400000``
-     - ``0x2c11006c``
-     - revision 2, part ``0xc110``, manufacturer ``0x036``; upper half
+     - ``0x2c110048``
+     - revision 2, part ``0xc110``, manufacturer ``0x24``; upper half
        zero
 
 The registers are crosstalk widget 1 of the node's own I/O space: an
