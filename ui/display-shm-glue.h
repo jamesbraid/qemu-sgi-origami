@@ -30,6 +30,9 @@ struct DShmHead {
     bool dcl_on;
     bool unsupported;
     bool steerable;
+    uint32_t pointer_mode;      /* the DSHM_POINTER_* the producer has */
+    Notifier mode_notifier;     /* the guest's pointer device changed kind */
+    bool mode_on;
     bool wide;                  /* the source carries 10 bits per colour */
     bool cursor_embedded;
     bool fresh;                 /* a number no earlier head had */

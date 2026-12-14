@@ -9,6 +9,7 @@
 #include "qemu/osdep.h"
 #include "libqtest.h"
 #include "qobject/qdict.h"
+#include "qobject/qlist.h"
 #include "display-shm-viewer.h"
 
 static char *sock_dir;
@@ -175,6 +176,59 @@ static void test_input(void)
     qtest_quit(qts);
 }
 
+/* The index of the mouse query-mice lists as absolute or not. */
+static int mouse_index(QTestState *qts, bool absolute)
+{
+    QDict *rsp = qtest_qmp(qts, "{'execute': 'query-mice'}");
+    QList *mice = qdict_get_qlist(rsp, "return");
+    int index = -1;
+
+    g_assert_nonnull(mice);
+    for (const QListEntry *e = qlist_first(mice); e; e = qlist_next(e)) {
+        QDict *m = qobject_to(QDict, qlist_entry_obj(e));
+
+        if (qdict_get_bool(m, "absolute") == absolute) {
+            index = qdict_get_int(m, "index");
+        }
+    }
+    qobject_unref(rsp);
+    g_assert_cmpint(index, >=, 0);
+    return index;
+}
+
+static void wait_pointer_mode(Viewer *v, uint32_t mode)
+{
+    gint64 end = g_get_monotonic_time() + V_WAIT_MS * 1000;
+
+    while (v->head[VGA_HEAD].pointer_mode != mode &&
+           g_get_monotonic_time() < end) {
+        v_pump(v, 100);
+    }
+    g_assert_cmpuint(v->head[VGA_HEAD].pointer_mode, ==, mode);
+}
+
+/* A tablet becoming the guest's pointer after the head is published reaches a viewer. */
+static void test_pointer_mode_follows_the_guest(void)
+{
+    QTestState *qts = qtest_initf(
+        "-M malta -vga none -device VGA,romfile= -display none -S -nodefaults "
+        "-device pci-ohci,id=usb "
+        "-device display-shm,id=dshm,path=%s,x-test=on", sock_path);
+    Viewer *v = v_open(sock_path, (VOpts) { .credit = 1, .test = true });
+    int rel = mouse_index(qts, false);
+
+    g_assert_cmpuint(v->head[VGA_HEAD].pointer_mode, ==, DSHM_POINTER_RELATIVE);
+    qtest_qmp_assert_success(qts, "{'execute': 'device_add', 'arguments': "
+                             "{'driver': 'usb-tablet', 'bus': 'usb.0', "
+                             "'id': 'tab'}}");
+    qtest_hmp(qts, "mouse_set %d", mouse_index(qts, true));
+    wait_pointer_mode(v, DSHM_POINTER_ABSOLUTE);
+    qtest_hmp(qts, "mouse_set %d", rel);
+    wait_pointer_mode(v, DSHM_POINTER_RELATIVE);
+    v_close(v);
+    qtest_quit(qts);
+}
+
 #if defined(V_GPU) && !defined(CONFIG_ANDROID_AHB)
 static void qom_set_u32(QTestState *qts, const char *name, uint32_t value)
 {
@@ -244,6 +298,8 @@ int main(int argc, char **argv)
     qtest_add_func("display-shm/properties", test_properties);
     qtest_add_func("display-shm/first-frame", test_first_frame);
     qtest_add_func("display-shm/input", test_input);
+    qtest_add_func("display-shm/pointer-mode-follows-the-guest",
+                   test_pointer_mode_follows_the_guest);
     qtest_add_func("display-shm/head-capacity", test_head_capacity);
     qtest_add_func("display-shm/max-viewers", test_max_viewers);
 #if defined(V_GPU) && !defined(CONFIG_ANDROID_AHB)
