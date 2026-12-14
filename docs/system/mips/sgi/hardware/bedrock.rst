@@ -1132,10 +1132,14 @@ it; the inbound side takes DMA and interrupt packets from the widgets.
    * - ``0x400100``
      - local access protection
      - 64
-     - all ones
+     - ``0x0fffffffffffffff``
      - read/write
-     - Reset to all ones is a *software expectation* (``hubio.h``).
-       Gates processor I/O-space accesses by the node's region.
+     - The header says every region is permitted at reset; the PROM
+       register table gives these 60 set bits (:re:`chips
+       devices/bedrock_ii/README.md#reset-values
+       @8b2b96ad361c; software expectation; software`). Whether silicon
+       reads bits 63:60 set is *unknown*. Gates processor I/O-space
+       accesses by the node's region.
    * - ``0x400108``
      - protection override
      - 64
@@ -1326,10 +1330,14 @@ Inbound access and the device mask
 Inbound widget access qualifies every request a widget launches,
 including DMA and interrupt writes; the device error mask adds one bit
 per DMA master of widgets 8-F, and a device needs both bits
-(``hubio.h``), a *software expectation*. No public source gives a
-reset value for outbound access, inbound access or the device mask. The
-model resets all three to all ones, an *approximation*: a zero would
-block every XBridge DMA and interrupt on every guest. The stock PROM
+(``hubio.h``), a *software expectation*. The PROM 6.210 register table
+resets outbound and inbound access to zero and the device mask to all
+ones (:re:`chips devices/bedrock_ii/README.md#reset-values
+@8b2b96ad361c; software expectation; software`); the silicon values are
+*unknown*. The model resets all three to all ones, an *approximation* for
+the two access registers: a read before software's first store returns
+all ones where the table has zero, and a zero would block every XBridge
+DMA and interrupt until software opens the widgets. The stock PROM
 writes ``0xff01`` to both access registers, opening widget 0 and widgets
 8-F, and never writes the device mask; IRIX clears and sets single
 device bits, a *software expectation*

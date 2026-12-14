@@ -1221,7 +1221,8 @@ static void ii_reset_enter(Object *obj, ResetType type)
     SGIBedrockIOState *s = SGI_BEDROCK_IO(obj);
 
     s->widget_control = s->host_widget;
-    s->local_protect = UINT64_MAX;
+    /* The PROM register table resets 60 bits, not 64. */
+    s->local_protect = UINT64_C(0x0fffffffffffffff);
     s->outbound_access = UINT64_MAX;
     s->inbound_access = UINT64_MAX;
     s->device_mask = s->device_mask_reset;

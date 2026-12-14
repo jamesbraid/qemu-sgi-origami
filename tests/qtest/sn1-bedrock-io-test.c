@@ -363,7 +363,8 @@ static void test_identity_and_registers(void)
     g_assert_cmphex(qtest_readq(s, REG_BASE + WIDGET_CONTROL) & 0x2000f, ==,
                     0xa);
     g_assert_true(qtest_readq(s, REG_BASE + LINK_STATUS) & (1 << 13));
-    g_assert_cmphex(qtest_readq(s, REG_BASE + LOCAL_PROTECT), ==, UINT64_MAX);
+    g_assert_cmphex(qtest_readq(s, REG_BASE + LOCAL_PROTECT), ==,
+                    UINT64_C(0x0fffffffffffffff));
     g_assert_cmphex(qtest_readq(s, REG_BASE + OUT_ACCESS), ==, UINT64_MAX);
     g_assert_cmphex(qtest_readq(s, REG_BASE + IN_ACCESS), ==, UINT64_MAX);
     g_assert_cmphex(qtest_readq(s, REG_BASE + DEVICE_MASK), ==, UINT64_MAX);
@@ -1216,7 +1217,7 @@ static void test_reset(void)
     qtest_writeq(s, REG_BASE + MISC_ERROR_MASK, 0x1000);
     qtest_system_reset(s);
     /*
-     * Local access protection resets to all ones. The miscellaneous error
+     * Local access protection resets to 60 set bits. The miscellaneous error
      * mask comes out of reset with widget 0 and both block transfer engines
      * enabled: the hub clears those bits only to shut a source down after an
      * error, and the vendor's system-level diagnostic fails a freshly booted
@@ -1226,7 +1227,8 @@ static void test_reset(void)
     g_assert_cmphex(qtest_readq(s, REG_BASE + SCRATCH0), ==, 0);
     g_assert_cmphex(qtest_readq(s, REG_BASE + ITTE0), ==, 0);
     g_assert_cmphex(qtest_readq(s, REG_BASE + BTE0), ==, 0);
-    g_assert_cmphex(qtest_readq(s, REG_BASE + LOCAL_PROTECT), ==, UINT64_MAX);
+    g_assert_cmphex(qtest_readq(s, REG_BASE + LOCAL_PROTECT), ==,
+                    UINT64_C(0x0fffffffffffffff));
     g_assert_cmphex(qtest_readq(s, REG_BASE + MISC_ERROR_MASK), ==, 0x111);
     qtest_quit(s);
 }
