@@ -259,7 +259,9 @@ case "${1-}" in
       # Fetch the engine wrap first so rust-licences does not race configure.
       bash "$0" run -v "$WORKSPACE_VOLUME:/src" -w /src "$IMAGE_ID" \
           meson subprojects download sgi-engines
-      bash "$0" run -v "$WORKSPACE_VOLUME:/src" -w /src "$IMAGE_ID" \
+      bash "$0" run -v "$WORKSPACE_VOLUME:/src" -w /src \
+          -v qemu-ci-cargo:/cargo-cache -e CARGO_HOME=/cargo-cache/home \
+          "$IMAGE_ID" \
           python3 scripts/ci/sgi-check scripts >"$log" 2>&1 &
       scripts_pid=$!
     fi
@@ -280,13 +282,15 @@ case "${1-}" in
         sh -euxc 'mkdir -p /cargo-cache/home /cargo-cache/sgi-gpu \
                       /cargo-cache/sgi-test /cargo-cache/sgi-loom \
                       /cargo-cache/ati-r300 /cargo-cache/psitech-rad4 \
-                      /cargo-cache/sgi-cobalt /src/build-ci
+                      /cargo-cache/sgi-cobalt /cargo-cache/dsp56300 \
+                      /src/build-ci /src/build-ci/subprojects/dsp56300-1.0.0
                   ln -sfn /cargo-cache/sgi-gpu /src/build-ci/cargo-sgi-gpu
                   ln -sfn /cargo-cache/sgi-test /src/build-ci/cargo-sgi-test
                   ln -sfn /cargo-cache/sgi-loom /src/build-ci/cargo-sgi-loom
                   ln -sfn /cargo-cache/ati-r300 /src/build-ci/cargo-sgi-ati-r300
                   ln -sfn /cargo-cache/psitech-rad4 /src/build-ci/cargo-sgi-psitech-rad4
                   ln -sfn /cargo-cache/sgi-cobalt /src/build-ci/cargo-sgi-sgi-cobalt
+                  ln -sfn /cargo-cache/dsp56300 /src/build-ci/subprojects/dsp56300-1.0.0/cargo
                   ccache --zero-stats
                   python3 scripts/ci/sgi-check build ${BUILD_ARGS-}
                   ccache --show-stats' || built=$?

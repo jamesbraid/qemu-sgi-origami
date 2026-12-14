@@ -754,18 +754,18 @@ def rust_licences(args):
 
 def scripts(args):
     python = args.python or sys.executable
-    # The manual build is the longest after the generator suite, so it
-    # starts second while the standalone doc checks run concurrently.
+    # Start the longest items (generator suite, manual build, rust-licences)
+    # first so none waits behind the short suites at the end.
     check = [python, '-B', SOURCE / 'scripts/ci/sgi-check']
     run_scripts([
         (Path(SCRIPT_SUITES[0]).stem,
          [python, '-B', SOURCE / SCRIPT_SUITES[0]]),
         ('docs', [*check, 'docs', '--sphinx-only', '--python', python]),
+        ('rust-licences', [*check, 'rust-licences', '--python', python]),
         *((label, [python, '-B', SOURCE / script])
           for label, script in DOCS_CHECKS),
         *((Path(suite).stem, [python, '-B', SOURCE / suite])
           for suite in SCRIPT_SUITES[1:]),
-        ('rust-licences', [*check, 'rust-licences', '--python', python]),
     ])
 
 

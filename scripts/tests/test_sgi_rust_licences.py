@@ -103,6 +103,51 @@ class RustLicences(unittest.TestCase):
                 tool.first_party_notices(self.root / 'Cargo.toml')
         self.assertIn('agpl 1.0.0', str(raised.exception))
 
+    def test_generate_skips_fetch_when_offline_succeeds(self):
+        lock = self.touch('Cargo.lock')
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            if Path(cmd[0]).name == 'cargo-about' or cmd[0] == 'cargo-about':
+                out = Path(cmd[cmd.index('--output-file') + 1])
+                out.write_text('notices\n', encoding='utf-8')
+                return mock.Mock(returncode=0)
+            return mock.Mock(returncode=0, stdout=json.dumps(
+                {'workspace_members': [], 'packages': []}))
+
+        with mock.patch.object(tool.subprocess, 'run', side_effect=fake_run):
+            text = tool.generate(lock, 'cargo-about')
+        self.assertEqual(text, 'notices\n\n')
+        self.assertFalse(any(c[:2] == ['cargo', 'fetch'] for c in calls))
+        meta = [c for c in calls if c[:2] == ['cargo', 'metadata']]
+        self.assertEqual(len(meta), 1)
+        self.assertIn('--offline', meta[0])
+
+    def test_generate_fetches_when_offline_cache_misses(self):
+        lock = self.touch('Cargo.lock')
+        calls = []
+        about_calls = 0
+
+        def fake_run(cmd, **kwargs):
+            nonlocal about_calls
+            calls.append(cmd)
+            if cmd[0] == 'cargo-about':
+                about_calls += 1
+                if about_calls == 1:
+                    return mock.Mock(returncode=1)
+                out = Path(cmd[cmd.index('--output-file') + 1])
+                out.write_text('notices\n', encoding='utf-8')
+                return mock.Mock(returncode=0)
+            return mock.Mock(returncode=0, stdout=json.dumps(
+                {'workspace_members': [], 'packages': []}))
+
+        with mock.patch.object(tool.subprocess, 'run', side_effect=fake_run):
+            text = tool.generate(lock, 'cargo-about')
+        self.assertEqual(text, 'notices\n\n')
+        self.assertTrue(any(c[:2] == ['cargo', 'fetch'] for c in calls))
+        self.assertEqual(about_calls, 2)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -86,14 +86,16 @@ def first_party(package, root=SOURCE):
     return source.startswith((IRIS + '?', IRIS + '#'))
 
 
-def first_party_notices(manifest):
+def first_party_notices(manifest, offline=False):
     """Return notice sections for the dependencies cargo-about skips as
     private (publish = false), which are ours or iris's and have no licence
     field. Their licence is the file in their repository."""
+    cmd = ['cargo', 'metadata', '--locked', '--format-version', '1',
+           '--manifest-path', str(manifest)]
+    if offline:
+        cmd.append('--offline')
     data = json.loads(subprocess.run(
-        ['cargo', 'metadata', '--locked', '--format-version', '1',
-         '--manifest-path', str(manifest)],
-        check=True, capture_output=True, text=True).stdout)
+        cmd, check=True, capture_output=True, text=True).stdout)
     members = set(data['workspace_members'])
     out = []
     for package in sorted(data['packages'], key=lambda p: p['name']):
@@ -121,25 +123,30 @@ def generate(lock, about):
     """Return the notices text for the workspace of `lock`, or exit with
     cargo-about's complaint about a crate it cannot license."""
     manifest = lock.with_name('Cargo.toml')
-    # Fetch first, so cargo-about reads the crates' own files offline and
-    # the text does not depend on what a network answers.
-    subprocess.run(['cargo', 'fetch', '--locked', '--manifest-path',
-                    str(manifest)], check=True)
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / 'notices'
+        cmd = [about, 'generate', '--fail', '--locked', '--offline',
+               '--manifest-path', str(manifest),
+               '--config', str(CONFIG), str(TEMPLATE),
+               '--output-file', str(out)]
+        # Try cached crates offline first; fetch only when any crate is missing.
         try:
-            subprocess.run([about, 'generate', '--fail', '--locked',
-                            '--offline', '--manifest-path', str(manifest),
-                            '--config', str(CONFIG), str(TEMPLATE),
-                            '--output-file', str(out)], check=True)
+            done = subprocess.run(cmd, check=False, capture_output=True,
+                                  text=True)
         except FileNotFoundError:
             sys.exit(f'{about} not found: the CI image installs it, see '
                      'tests/docker/dockerfiles/debian-sgi.docker')
-        except subprocess.CalledProcessError:
-            sys.exit(f'{lock.relative_to(SOURCE)}: a crate has a licence '
-                     'rust/about.toml does not accept, or none')
+        offline = done.returncode == 0
+        if not offline:
+            subprocess.run(['cargo', 'fetch', '--locked', '--manifest-path',
+                            str(manifest)], check=True)
+            try:
+                subprocess.run(cmd, check=True)
+            except subprocess.CalledProcessError:
+                sys.exit(f'{lock.relative_to(SOURCE)}: a crate has a licence '
+                         'rust/about.toml does not accept, or none')
         return out.read_text(encoding='utf-8') + '\n' + first_party_notices(
-            manifest)
+            manifest, offline=offline)
 
 
 def run(args):
