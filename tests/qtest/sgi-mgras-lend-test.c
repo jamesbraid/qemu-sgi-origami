@@ -715,6 +715,43 @@ static void test_reset_restores_the_mode(void)
     finish(sock);
 }
 
+/*
+ * A reset while a compose may be out answers every compose it accepted: a
+ * lost done would leave the head waiting on it and no frame would follow.
+ */
+static void test_reset_with_compose_out(void)
+{
+    char *sock;
+    Viewer *v;
+    VFrame f;
+
+    if (!need_lent()) {
+        return;
+    }
+    sock = shared_start(0);
+    v = open_lent(sock, &f);
+    if (!v) {
+        return;
+    }
+    v_release(v, &f);
+    for (unsigned i = 0; i < 10; i++) {
+        draw_block(10, 13, 10, 13);
+        v_request(v, MGRAS_HEAD, DSHM_REQ_FRAME, 0, 0, DSHM_REQ_SAMPLE_NOW);
+        qtest_system_reset(qts);
+        qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+        mgras_enter_context(qts);
+        mgras_scanout_show(qts, 0x44556600);
+        colour_of_draw(0xff0000);
+        if (v_frame(v, &f, 200)) {
+            v_release(v, &f);
+        }
+    }
+    draw_block(30, 33, 10, 13);
+    g_assert_true(frame_with_pixel(v, &f, true, 30, row_of(10), 0xff0000));
+    v_release(v, &f);
+    v_close(v);
+}
+
 /* The machine quits with a lent viewer attached: the GPU closes clean. */
 static void test_quit_releases_gpu(void)
 {
@@ -1066,6 +1103,8 @@ int main(int argc, char **argv)
                    test_overlay_composed_into_lent_frame);
     qtest_add_func("sgi-mgras-lend/global-gpu-realizes-on-si",
                    test_global_gpu_realizes_on_si);
+    qtest_add_func("sgi-mgras-lend/reset-with-compose-out",
+                   test_reset_with_compose_out);
     qtest_add_func("sgi-mgras-lend/quit-releases-gpu", test_quit_releases_gpu);
     qtest_add_func("sgi-mgras-lend/mode-grows-during-readback",
                    test_mode_grows_during_readback);
