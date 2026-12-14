@@ -176,6 +176,34 @@ static void test_input(void)
     qtest_quit(qts);
 }
 
+/* A head with no console still delivers a viewer's key to the guest. */
+static void test_input_reaches_a_consoleless_head(void)
+{
+    g_autofree char *log = g_build_filename(sock_dir, "trace", NULL);
+    g_autofree char *text = NULL;
+    QTestState *qts = qtest_initf(
+        "-M malta -vga none -device VGA,romfile= -display none -S -nodefaults "
+        "-trace enable=ps2_put_keycode -D %s "
+        "-device display-shm,id=dshm,path=%s,x-test=on,heads=1",
+        log, sock_path);
+    Viewer *v = v_open(sock_path, (VOpts) { .credit = 1, .test = true,
+                                            .features = DSHM_FEAT_INPUT });
+    VMsg m = { };
+    VEcho e = { };
+
+    g_assert_true(v_take(v, DSHM_MSG_INPUT_STATE, &m, V_WAIT_MS));
+    v_msg_free(&m);
+    qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+    v_key(v, 0, 30, 1);
+    v_sync(v, false, 0);
+    g_assert_true(v_echo(v, &e, V_WAIT_MS));
+    qtest_quit(qts);
+    v_close(v);
+    g_assert_true(g_file_get_contents(log, &text, NULL, NULL));
+    g_assert_nonnull(strstr(text, "ps2_put_keycode"));
+    g_remove(log);
+}
+
 /* The index of the mouse query-mice lists as absolute or not. */
 static int mouse_index(QTestState *qts, bool absolute)
 {
@@ -298,6 +326,8 @@ int main(int argc, char **argv)
     qtest_add_func("display-shm/properties", test_properties);
     qtest_add_func("display-shm/first-frame", test_first_frame);
     qtest_add_func("display-shm/input", test_input);
+    qtest_add_func("display-shm/input-reaches-a-consoleless-head",
+                   test_input_reaches_a_consoleless_head);
     qtest_add_func("display-shm/pointer-mode-follows-the-guest",
                    test_pointer_mode_follows_the_guest);
     qtest_add_func("display-shm/head-capacity", test_head_capacity);
