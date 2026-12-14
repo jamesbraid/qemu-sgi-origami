@@ -267,7 +267,7 @@ static void test_sgi_resolve(void)
     Viewer *v = open_sgi();
     VFrame f, g;
     Dump d;
-    uint64_t n, produced;
+    uint64_t n, produced, resolved;
 
     g_assert_true(v->head[SGI_HEAD].present);
     g_assert_cmpuint(v->head[SGI_HEAD].pointer_mode, ==, DSHM_POINTER_STEERED);
@@ -280,9 +280,13 @@ static void test_sgi_resolve(void)
     v_release(v, &f);
 
     produced = v_stats(v).lines_produced;
+    resolved = qom_u64(qts, "x-test-resolved-lines");
     set_test_pixel(qts, 5, 100, 0x11223300);
     g_assert_true(fresh(v, SGI_HEAD, n, &g));
-    /* the producer counts the lines the scan-out handed it: the changed one */
+    /* the VPro resolved its whole screen for the one pixel... */
+    g_assert_cmpuint(qom_u64(qts, "x-test-resolved-lines") - resolved, >=,
+                     v->head[SGI_HEAD].height);
+    /* ...and the producer was handed the one line that changed */
     g_assert_cmpuint(v_stats(v).lines_produced - produced, >=, 1);
     g_assert_cmpuint(g.serial, >, n);
     g_assert_cmphex(v_px(v, &g, 5, 100), ==, 0x112233);

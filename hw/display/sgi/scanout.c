@@ -594,6 +594,7 @@ static void sgi_scanout_resolve_dirty(void *opaque)
             if (published) {
                 changed += sgi_scanout_resolve_published(s, line);
                 resolved++;
+                s->lines_resolved++;
             } else {
                 s->ops->resolve_row(s->opaque, line,
                                     &s->frame[line * s->mode.width]);
