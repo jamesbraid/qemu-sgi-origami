@@ -88,8 +88,8 @@ jobs:
                   cd build-asan
                   ../configure --target-list=mips64-softmmu --disable-docs \
                       --enable-tests --enable-hmp \
-                      --enable-slirp --enable-debug-tcg --enable-asan \
-                      --enable-ubsan \
+                      --enable-slirp --enable-debug-tcg --enable-rust \
+                      --enable-asan --enable-ubsan \
                       --extra-cflags=-fno-sanitize-recover=undefined
                   ninja qemu-system-mips64
               '
