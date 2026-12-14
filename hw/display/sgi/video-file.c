@@ -20,8 +20,16 @@
 OBJECT_DECLARE_SIMPLE_TYPE(SGIVideoFileSink, SGI_VIDEO_FILE_SINK)
 
 #define SINK_QUEUE 8
-/* How long a waiting board gives a stuck writer before it drops a frame. */
-#define SINK_WAIT_MS 10000
+/* Default lockstep wait before dropping or repeating a frame (ms). */
+#define LOCKSTEP_WAIT_MS 10000
+
+static bool lockstep_timed_wait(QemuCond *wake, QemuMutex *lock,
+                                int64_t deadline)
+{
+    int64_t left = deadline - qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
+
+    return left > 0 && qemu_cond_timedwait(wake, lock, MIN(left, INT_MAX));
+}
 
 struct SGIVideoFileSink {
     DeviceState parent_obj;
@@ -29,6 +37,7 @@ struct SGIVideoFileSink {
     char *path;
     char *repeat;               /* "full" (default) or "index" */
     bool lockstep;
+    uint32_t lockstep_timeout_ms;
     int fd, idx_fd;             /* idx_fd: the index, in repeat=index */
     char *idx_path;
 
@@ -183,7 +192,8 @@ static void *sink_thread(void *opaque)
 static void sink_put_frame(Object *obj, const SGIVideoFrame *f)
 {
     SGIVideoFileSink *s = SGI_VIDEO_FILE_SINK(obj);
-    int64_t deadline = qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + SINK_WAIT_MS;
+    int64_t deadline = qemu_clock_get_ms(QEMU_CLOCK_REALTIME) +
+                       s->lockstep_timeout_ms;
     int64_t ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     uint64_t seq;
 
@@ -192,12 +202,10 @@ static void sink_put_frame(Object *obj, const SGIVideoFrame *f)
     /* After one timeout the writer is stuck until it next finishes a frame. */
     while (s->count == SINK_QUEUE && !s->stuck &&
            (s->lockstep || icount_enabled())) {
-        int64_t left = deadline - qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
-
-        if (left <= 0 || !qemu_cond_timedwait(&s->wake, &s->lock, left)) {
+        if (!lockstep_timed_wait(&s->wake, &s->lock, deadline)) {
             qemu_log_mask(LOG_GUEST_ERROR, TYPE_SGI_VIDEO_FILE_SINK
-                          ": writer stuck for %d s, frame dropped\n",
-                          SINK_WAIT_MS / 1000);
+                          ": writer stuck for %u ms, frame dropped\n",
+                          s->lockstep_timeout_ms);
             s->stuck = true;
             break;
         }
@@ -298,6 +306,8 @@ static const Property sink_properties[] = {
     DEFINE_PROP_STRING("path", SGIVideoFileSink, path),
     DEFINE_PROP_STRING("repeat", SGIVideoFileSink, repeat),
     DEFINE_PROP_BOOL("lockstep", SGIVideoFileSink, lockstep, false),
+    DEFINE_PROP_UINT32("x-lockstep-timeout-ms", SGIVideoFileSink,
+                       lockstep_timeout_ms, LOCKSTEP_WAIT_MS),
 };
 
 static void sink_class_init(ObjectClass *oc, const void *data)
@@ -321,8 +331,6 @@ static void sink_class_init(ObjectClass *oc, const void *data)
 OBJECT_DECLARE_SIMPLE_TYPE(SGIVideoFileSource, SGI_VIDEO_FILE_SOURCE)
 
 #define SRC_QUEUE 4
-/* How long a waiting board gives a source that has no frame. */
-#define SRC_WAIT_MS 10000
 
 typedef enum SrcRead {
     SRC_OK,
@@ -338,6 +346,7 @@ struct SGIVideoFileSource {
     char *path, *format, *rate, *fields, *timecode;
     uint32_t width, height, depth;
     bool loop, lockstep;
+    uint32_t lockstep_timeout_ms;
 
     int fd;
     off_t data_start;
@@ -547,17 +556,16 @@ static const SGIVideoFrame *src_next_frame(Object *obj)
 {
     SGIVideoFileSource *s = SGI_VIDEO_FILE_SOURCE(obj);
     const SGIVideoFrame *ret = NULL;
-    int64_t deadline = qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + SRC_WAIT_MS;
+    int64_t deadline = qemu_clock_get_ms(QEMU_CLOCK_REALTIME) +
+                       s->lockstep_timeout_ms;
 
     qemu_mutex_lock(&s->lock);
     while (!s->count && !s->eof && !s->starved &&
            (s->lockstep || icount_enabled())) {
-        int64_t left = deadline - qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
-
-        if (left <= 0 || !qemu_cond_timedwait(&s->wake, &s->lock, left)) {
+        if (!lockstep_timed_wait(&s->wake, &s->lock, deadline)) {
             qemu_log_mask(LOG_GUEST_ERROR, TYPE_SGI_VIDEO_FILE_SOURCE
-                          ": no frame from %s for %d s, repeating\n",
-                          s->path, SRC_WAIT_MS / 1000);
+                          ": no frame from %s for %u ms, repeating\n",
+                          s->path, s->lockstep_timeout_ms);
             s->starved = true;
         }
     }
@@ -735,6 +743,8 @@ static const Property src_properties[] = {
     DEFINE_PROP_STRING("fields", SGIVideoFileSource, fields),
     DEFINE_PROP_BOOL("loop", SGIVideoFileSource, loop, false),
     DEFINE_PROP_BOOL("lockstep", SGIVideoFileSource, lockstep, false),
+    DEFINE_PROP_UINT32("x-lockstep-timeout-ms", SGIVideoFileSource,
+                       lockstep_timeout_ms, LOCKSTEP_WAIT_MS),
     DEFINE_PROP_STRING("timecode", SGIVideoFileSource, timecode),
 };
 
