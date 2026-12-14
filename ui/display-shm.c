@@ -97,9 +97,10 @@ static void host_input(void *opaque, uint32_t head, const OdpInputEvent *ev)
         qemu_input_event_sync();
         return;
     }
-    if (!h || !h->con) {
+    if (!h) {
         return;
     }
+    /* A head with no console sends NULL, which the input layer accepts. */
     switch (ev->kind) {
     case ODP_INPUT_KEY: {
         QemuInputEvent evt = {
