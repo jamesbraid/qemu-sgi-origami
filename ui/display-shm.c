@@ -48,6 +48,7 @@ struct DisplayShm {
 
     OdpProducer *odp;
     QemuMutex odp_lock;         /* odp is valid while this is held */
+    bool exiting;               /* the process is quitting */
     bool ready;
     Notifier done;
     Notifier exit;
@@ -490,11 +491,14 @@ static void head_apply_gpu(DShmHead *h)
 
 static void head_free_images(DShmHead *h)
 {
+    /* At exit the board's release frees them, and the GPU may be closed. */
+    bool board = h->gpu && !(h->d && h->d->exiting);
+
     while (h->images && h->images->len) {
         uint32_t id = g_array_index(h->images, uint32_t, h->images->len - 1);
 
         g_array_set_size(h->images, h->images->len - 1);
-        if (h->gpu) {
+        if (board) {
             h->gpu->slot_free(h->opaque, id);
         }
     }
@@ -986,7 +990,10 @@ static void display_shm_stop(DisplayShm *d)
 
 static void display_shm_exit(Notifier *n, void *data)
 {
-    display_shm_stop(container_of(n, DisplayShm, exit));
+    DisplayShm *d = container_of(n, DisplayShm, exit);
+
+    d->exiting = true;
+    display_shm_stop(d);
 }
 
 static void display_shm_realize(DeviceState *dev, Error **errp)
