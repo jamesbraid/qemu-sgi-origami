@@ -3,15 +3,10 @@
 # Move the pin with scripts/rust/display-pin.sh. Meson keeps an existing
 # checkout across a pin change, so configure refuses one at another revision:
 # remove subprojects/origami-display and configure again.
-#
-# NOT LANDABLE YET: this names the forge's release-0.8-integration branch of
-# the app. Once app pull request #413 is on its main, repoint url and revision
-# at a commit of https://github.com/jamesbraid/origami, which carries only
-# the app's main.
 [wrap-git]
 directory = origami-display
-url = https://git.octanix.dev/jamesb/sgi-emulator.git
-revision = 876a9d277ddab7f9058df5e022bdfa336c6ed42c
+url = https://github.com/jamesbraid/origami.git
+revision = 38e191fa26acdccb8abff295f10563764f18d991
 depth = 1
 patch_directory = origami-display
 
