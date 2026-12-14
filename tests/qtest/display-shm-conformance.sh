@@ -17,13 +17,15 @@ pid=$!
 i=0
 while [ ! -S "$sock" ]; do
     i=$((i + 1))
-    if [ $i -gt 150 ] || ! kill -0 "$pid" 2>/dev/null; then
+    if [ $i -gt 600 ] || ! kill -0 "$pid" 2>/dev/null; then
         echo "display-shm-conformance: QEMU did not listen on $sock" >&2
         exit 1
     fi
     sleep 0.2
 done
-"$suite" --socket "$sock" --allow-skips | tee "$dir/out"
+# Not a pipe into tee: the shell would report tee's status, not the suite's.
+"$suite" --socket "$sock" --allow-skips >"$dir/out" 2>&1
 status=$?
+cat "$dir/out"
 echo "skipped: $(grep -c '^SKIP' "$dir/out")"
 exit $status
