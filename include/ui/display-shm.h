@@ -62,8 +62,6 @@ void dshm_head_sample_marks_wide(DShmHead *h, DShmResolveRow resolve,
 
 /* A line was marked: any thread, after the mark's store. */
 void dshm_head_marked(DShmHead *h);
-/* Sampling step 2: the flag clears before the marks are read. */
-void dshm_head_sample_start(DShmHead *h);
 /*
  * From the sample hook: the sample then ends in dshm_head_sample_resume().
  * The lines it will publish are the ones marked before this call.
@@ -74,8 +72,6 @@ void dshm_head_sample_resume(DShmHead *h, void (*finish)(void *opaque),
                              void *opaque);
 /* Lines first .. first + count - 1 differed from the reference frame. */
 void dshm_head_changed(DShmHead *h, int first, int count);
-/* Lines the sample produced, for the statistics. */
-void dshm_head_produced(DShmHead *h, unsigned count);
 /* Sampling step 4, also for an update someone else asked for. */
 void dshm_head_sample_end(DShmHead *h);
 /* The source's retrace fired, or its timer stopped. */
@@ -83,8 +79,8 @@ void dshm_head_retrace(DShmHead *h);
 void dshm_head_retrace_stopped(DShmHead *h);
 
 /*
- * GPU frames (linux.dmabuf): the head lends the images its GPU drew to one
- * viewer that took them, and the producer never maps one. Main loop only.
+ * Board GPU images: the head makes the images its GPU composes into, and
+ * the producer lends them to a viewer and never maps one. Main loop only.
  */
 typedef enum DisplayShmGpuKind {
     DSHM_GPU_NONE,
@@ -134,47 +130,43 @@ typedef struct DShmGpuOps {
                      uint32_t height, DisplayShmGpuSlot *out);
     /* No viewer holds the image: destroy it. Not called after remove. */
     void (*slot_free)(void *opaque, uint32_t id);
-    /* Optional: false while the GPU is still opening, so slot_new fails. */
+    /* Optional: false while the GPU is still opening. */
     bool (*ready)(void *opaque);
+    /*
+     * Start composing the head's picture into image id. done runs on any
+     * thread once the GPU has finished, and must not run after the head's
+     * dshm_head_set_gpu(NULL). False: not started, done will not run.
+     */
+    bool (*compose)(void *opaque, uint32_t id,
+                    void (*done)(void *done_opaque, bool ok),
+                    void *done_opaque);
 } DShmGpuOps;
 
+/* The head's GPU, or NULL for none: its images are freed. */
 void dshm_head_set_gpu(DShmHead *h, const DShmGpuOps *ops);
 /*
- * Whether the head can lend GPU images now. Without, viewers on the GPU
- * image set move to shared memory and none joins it; with, they may again.
+ * Whether the head can compose on its GPU now. Without, a viewer on its
+ * images has its connection ended and none joins; with, they may again.
  */
 void dshm_head_set_lend(DShmHead *h, bool lend);
 
 /*
- * The adapter the head's GPU images live on. linux.dmabuf version 2 names it
- * to the viewer; until it is set only version 1 is accepted. A NULL or
- * all-zero device UUID is ignored.
+ * The adapter the head's GPU images live on, for a viewer to match against
+ * its own; until it is set images go to any viewer. A NULL or all-zero
+ * device UUID is ignored.
  */
 typedef struct DisplayShmGpuAdapter {
     uint8_t device_uuid[16], driver_uuid[16];
     uint32_t render_major, render_minor;
+    uint64_t luid;              /* Windows */
 } DisplayShmGpuAdapter;
 void dshm_set_gpu_adapter(const DisplayShmGpuAdapter *adapter);
 /* The GPU has finished opening: viewers refused only for want of it get it. */
 void dshm_head_gpu_ready(DShmHead *h);
 /* Whether a viewer reads the CPU frame, so the source must keep it current. */
 bool dshm_head_cpu_wanted(DShmHead *h);
-/* Whether a viewer holds the head's GPU images, to be lent a picture. */
+/* Whether a viewer holds the head's GPU images, to be composed into. */
 bool dshm_head_gpu_wanted(DShmHead *h);
-/*
- * dshm_head_sample_marks() for a GPU head: returns the id of an image to draw
- * the newest picture into, held open until published or aborted; 0 if none.
- */
-uint32_t dshm_head_sample_marks_gpu(DShmHead *h, DShmResolveRow resolve,
-                                    void *opaque);
-/* dshm_head_sample_marks_gpu() for a wide head. */
-uint32_t dshm_head_sample_marks_gpu_wide(DShmHead *h, DShmResolveRow resolve,
-                                         DShmResolveRow10 resolve10,
-                                         void *opaque);
-/* The GPU finished the image, its fence waited for: it is the picture. */
-void dshm_head_gpu_publish(DShmHead *h, uint32_t id);
-/* The image was not drawn after all. */
-void dshm_head_gpu_abort(DShmHead *h, uint32_t id);
 
 /* The source reports where the guest drew its cursor, so ABS can steer. */
 void dshm_head_set_steerable(DShmHead *h, bool steerable);

@@ -1995,7 +1995,6 @@ rust/sgi-dev-common/src/lib.rs
 rust/sgi-dev-common/src/log.rs
 rust/sgi-dev-common/src/mmio.rs
 rust/sgi-dev-common/src/timer.rs
-ui/display-shm-mach.c
 ui/display-shm-mach-test.c
 configs/devices/ia64-softmmu/default.mak
 hw/mips/sgi/regs/aic7880.h

@@ -19,8 +19,8 @@ is the glue: the device and its properties, the heads the consoles and the
 SGI scan-out register, the input that reaches the guest, and the wake
 handler. The wire is the crate's and the application viewer's; the
 protocol's rules are checked by the application's ``display-conformance``
-against any producer started with ``x-test``. ``ui/display-shm-proto.h``
-and the C producer's other ``ui/display-shm-*.c`` files are no longer built. A viewer of the earlier version 3,
+against any producer started with ``x-test``. ``include/ui/display-shm-proto.h``
+is the wire's C header for the tests. A viewer of the earlier version 3,
 which the SGI machines offered through a machine property, is closed.
 
 All integers are little endian. The producer refuses to start on a
@@ -54,12 +54,17 @@ Starting it
      - Comma separated user ids, besides the user's own, that may connect.
    * - ``steering``
      - ``auto`` (default), ``on`` or ``off``: offer
-       ``qemu.pointer-steering``.
+       ``qemu.pointer-steering``. ``on`` and ``auto`` both close the loop on a
+       head that reports its cursor.
+   * - ``shm-prefix``
+     - Where macOS names shared memory: ``/`` and a name of up to 18 bytes
+       (default ``/dshm-``). Ignored where slots are memfds.
    * - ``max-head-bytes``, ``max-sets-per-head``, ``max-retained-bytes``
      - Largest slot (256 MiB), slot sets per head (3), and memory held for
        slots (1 GiB).
    * - ``x-test``
-     - Offer ``qemu.test``. The producer adds no test head yet.
+     - Offer ``qemu.test``, with a test head as head 0 and the
+       pattern source its stimuli drive (``ui/display-shm-test.c``).
    * - ``x-gpu-buffers-fault``, ``x-gpu-buffers-fault-after``
      - ``none`` (default), ``allocate``, ``fill``, ``carriage`` or
        ``unusable``: make the lent hardware-buffer kind fail, after that many
@@ -71,31 +76,29 @@ producer's counters, and ``input-seq`` the input events injected.
 
 ``vulkan``, ``udmabuf`` (unless ``off``) and ``retire-on-disconnect`` (unless
 ``held``) are refused until the extensions exist (``udmabuf`` is a viewer
-allocating for the CPU, not the GPU frames below); ``shm-prefix`` is refused
-until the producer takes it. The device refuses to realize on Windows, whose
-main-loop wake the producer does not have yet.
+allocating for the CPU, not the GPU frames below). The device wakes on a
+descriptor, or on the producer's event on Windows. The keyboard LEDs the guest
+shows go to every viewer.
 
-The producer lacks, as of its pinned commit, what the sections below
-describe for board GPU frames (``linux.dmabuf``, ``win32.handle``,
-``macos.iosurface``), wide pictures, the closed pointer-steering loop and
-the test head's pattern source. The device accepts the calls that would use
-them, and they have no effect: a board's head shows shared memory, an
-``XB30`` picture goes out as 8 bits, and a steered head publishes its cursor
-block only. The Android hardware-buffer kind is the crate's, filled from the
-head's frame. Hardware buffers are lent on Android hosts and, standing in as
-shared memory, under ``x-test`` elsewhere.
+Board GPU images (``linux.dmabuf``, ``win32.handle``, ``macos.iosurface``)
+are made and composed by the board through the producer's ``image_new`` and
+``compose`` calls: ``dshm_head_set_gpu()`` gives a head its GPU, and the
+producer asks for an image of the head's mode when a viewer takes the class.
+The Android hardware-buffer kind is the crate's, filled from the head's
+frame. Hardware buffers are lent on Android hosts and, standing in as shared
+memory, under ``x-test`` elsewhere.
 
 Heads
 =====
 
 A head is one graphic console (at most 16384 pixels each way; a larger mode
-shows nothing), numbered from 0 in console order and never
-reused. The SGI scanout is a head whose reference frame is the console's
+shows nothing), numbered from 0 in console order; the number of
+a removed head goes to the next head added, except a test head's. The SGI scanout is a head whose reference frame is the console's
 surface. A console of a 2D device that completes a hardware update before
 ``qemu_console_hw_update()`` returns (the VGA family, Cirrus, Bochs, ramfb,
 virtio-gpu without GL) is a surface head. Every other graphic console is
 announced as ``UNSUPPORTED``, because a listener cannot see when a deferred
-update, qxl's, finishes. With ``x-test`` a test head follows the consoles.
+update, qxl's, finishes. With ``x-test`` a test head is head 0 and the consoles follow it.
 
 Frames
 ======
@@ -232,8 +235,9 @@ producer's GPU, and eight bytes of zero flags: **never map a slot**. A viewer
 with only one half, or an older one, keeps shared memory.
 
 The first viewer of a head that qualifies gets a set of GPU slots; a later
-viewer, and the console surface, keep shared memory, and the producer reads
-the picture back to the CPU only while one is on it. The set holds the newest
+viewer, and the console surface, keep shared memory. The producer does not say
+whether a viewer reads the CPU frame, so a board keeps it current beside the
+GPU images. The set holds the newest
 picture, the image being drawn and one per credit of the viewer. Each is a
 ``REGION`` of class 2 with the fd as its handle and a 32-byte payload:
 ``fourcc``, flags (bit 0, ``GPU_WRITTEN``: no ``DMA_BUF_IOCTL_SYNC`` bracket
