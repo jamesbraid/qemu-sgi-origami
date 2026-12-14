@@ -76,11 +76,14 @@ continue on indented lines. Keys:
            documented approximation. The test then pins the model.
 
 A table takes several markers to be read in several configurations. Every
-numeric Reset cell is checked. A cell that says "n/a", "none", "unknown"
-or "unsupported", or is empty, states no reset value and is reported as
-skipped; any other cell that is not a number must be named in skip=, so
-nothing is skipped by accident. A skip= or expect= offset that matches no
-row is an error, so a stale entry cannot linger.
+numeric Reset cell is checked. A Reset cell may carry a :re: citation of
+the RE page that gives the value (docs/devel/sgi-manual-pages.rst); it is
+validated and ignored for the value, and a malformed one is an error.
+A cell that says "n/a", "none", "unknown" or "unsupported", or is empty,
+states no reset value and is reported as skipped; any other cell that is
+not a number must be named in skip=, so nothing is skipped by accident. A
+skip= or expect= offset that matches no row is an error, so a stale entry
+cannot linger.
 Likewise a width=, access=, lane=, xor=, stride=, count=, units= or split=
 that no row uses is an error, a label= is for a table with several
 markers, and bios=blank is for a machine that needs a PROM. A skip reason
@@ -105,6 +108,8 @@ import sys
 from pathlib import Path
 
 SOURCE = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(SOURCE / 'scripts'))
+from sgi_model import re_citation  # noqa: E402
 PAGES = 'docs/system/mips/sgi'
 MARKER = re.compile(r'\.\.\s+sgi-registers:(.*)')
 KEYS = {'qemu', 'base', 'width', 'map', 'variant', 'skip', 'expect',
@@ -369,13 +374,26 @@ def offsets(cell, width, count=None, stride_bytes=None, units=None,
     return result
 
 
+def strip_citations(text):
+    """Return text without its :re: citations, or raise Error for a
+    malformed one, so a cell may carry the RE page that gives its value."""
+    for offset, body in reversed(list(re_citation.find(text))):
+        try:
+            re_citation.parse(body)
+        except ValueError as exc:
+            raise Error(f':re: citation: {exc}')
+        text = text[:offset] + text[offset + len(body) + 6:]
+    return ' '.join(text.split())
+
+
 def reset_value(cell, variant):
     """Classify a Reset cell.
 
     Return ('value', int), ('list', [int, ...]), ('ones', None) for "all
-    ones", ('skip', reason) or ('prose', text).
+    ones", ('skip', reason) or ('prose', text). A :re: citation in the
+    cell is checked and dropped.
     """
-    text = ' '.join(cell.split())
+    text = strip_citations(' '.join(cell.split()))
     # "0, kept" says a reset leaves the register alone; the value is the
     # same at power-on. "0x0018_1818" groups digits.
     text = re.sub(r',\s*kept$', '', text)
@@ -483,7 +501,10 @@ def build(page, table, marker_text, number):
                             consumed)
         except Error as exc:
             raise Error(f'{page}:{line}: {exc}')
-        kind, got = reset_value(cells[c_reset], variant)
+        try:
+            kind, got = reset_value(cells[c_reset], variant)
+        except Error as exc:
+            raise Error(f'{page}:{line}: {exc}')
         if kind == 'value' and got is None:
             kind, got = 'nothing', cells[c_reset]
         if kind == 'skip':
@@ -685,7 +706,10 @@ def ready(table):
             offsets(cells[c_off], 32)
         except Error:
             continue
-        kind, got = reset_value(cells[c_reset], None)
+        try:
+            kind, got = reset_value(cells[c_reset], None)
+        except Error:
+            continue
         if kind in ('ones', 'list') or kind == 'value' and got is not None:
             good += 1
     return good

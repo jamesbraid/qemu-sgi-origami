@@ -16,6 +16,8 @@ import sys
 from pathlib import Path
 
 SOURCE = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(SOURCE / 'scripts'))
+from sgi_model import re_citation  # noqa: E402
 PAGES = 'docs/system/mips/sgi'
 GUIDE = 'docs/devel/sgi-manual-pages.rst'
 # Pages outside PAGES that follow the same rating and prose rules.
@@ -253,7 +255,7 @@ def italics(para):
 
 
 def has_rating_or_citation(para):
-    if ':src:' in para:
+    if ':src:' in para or ':re:' in para:
         return True
     return any(word in RATINGS for _, word in italics(para))
 
@@ -603,6 +605,12 @@ def lint_page(rel, text):
         if j >= len(lines) or not lines[j].startswith('Used in'):
             add(j + 1, 'the first paragraph after the title must begin '
                 'with "Used in"')
+
+    for offset, body in re_citation.find(text):
+        try:
+            re_citation.parse(body)
+        except ValueError as exc:
+            add(text.count('\n', 0, offset) + 1, f':re: citation: {exc}')
 
     for first, para in paragraphs(lines):
         for offset, word in italics(para):
