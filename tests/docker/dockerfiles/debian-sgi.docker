@@ -36,6 +36,8 @@ FROM docker.io/library/debian:trixie-slim
 # bindgen and libclang-dev build the Rust devices (configure --enable-rust).
 # libvulkan1 and mesa-vulkan-drivers (lavapipe) give the SGI GPU back end's
 # qtest a software Vulkan adapter.
+# nodejs and curl let Forgejo Actions run checkout and status steps directly
+# in this image without a wrapper container.
 RUN apt-get update && \
     apt-get install --no-install-recommends -y \
         binutils-mips64-linux-gnuabi64 \
@@ -43,6 +45,7 @@ RUN apt-get update && \
         build-essential \
         ca-certificates \
         ccache \
+        curl \
         gcc-mips64-linux-gnuabi64 \
         gdb-multiarch \
         git \
@@ -65,6 +68,7 @@ RUN apt-get update && \
         makefs \
         mesa-vulkan-drivers \
         ninja-build \
+        nodejs \
         pkg-config \
         python3 \
         python3-jsonschema \

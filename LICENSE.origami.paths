@@ -1,5 +1,6 @@
 .github/workflows/boot-matrix.yml
 .github/workflows/build.yml
+.github/workflows/debian-sgi-image.yml
 .github/workflows/leak-scan.yml
 .github/workflows/docs-publish.yml
 .github/workflows/merge-queue.yml
@@ -684,6 +685,7 @@ scripts/ci/runner-setup
 scripts/ci/sgi-boot-matrix.json
 scripts/ci/sgi-boot-matrix.py
 scripts/ci/sgi-check
+scripts/ci/sgi-debian-image.py
 scripts/ci/sgi-docs-lint.py
 scripts/ci/sgi-docs-model-check.py
 scripts/ci/sgi-register-tables.py
@@ -1790,6 +1792,7 @@ rust/about.toml
 scripts/ci/sgi-leak-check.py
 scripts/tests/test_sgi_leak_check.py
 scripts/tests/test_sgi_leak_workflows.py
+scripts/tests/test_sgi_debian_image.py
 tests/qtest/sgi-cdrom-test.c
 hw/scsi/sgi-scsi-cd.c
 include/hw/scsi/sgi-scsi-cd.h

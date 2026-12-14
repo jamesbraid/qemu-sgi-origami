@@ -1,0 +1,59 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Build and publish tests/docker/dockerfiles/debian-sgi.docker under its
+# content hash so non-build jobs can pull it without claiming a Docker VM.
+name: publish the debian-sgi image
+
+on:
+  pull_request:
+    paths:
+      - tests/docker/dockerfiles/debian-sgi.docker
+      - scripts/ci/sgi-debian-image.py
+      - .github/workflows/debian-sgi-image.yml
+  push:
+    branches: [sgi-origami]
+    paths:
+      - tests/docker/dockerfiles/debian-sgi.docker
+      - scripts/ci/sgi-debian-image.py
+      - .github/workflows/debian-sgi-image.yml
+  workflow_dispatch:
+
+# Cancel superseded PR builds; serialize publishes on trunk.
+concurrency:
+  group: debian-sgi-image-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  publish:
+    if: ${{ github.repository == 'jamesb/qemu' && github.server_url != 'https://github.com' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ${{ vars.CI_RUNNER }}
+    timeout-minutes: 45
+    container:
+      image: ${{ vars.CI_JOB_IMAGE }}
+      credentials:
+        username: ${{ vars.CI_REGISTRY_USER }}
+        password: ${{ secrets.CI_BOT_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: docker client
+        run: bash scripts/ci/runner-setup docker
+
+      - name: build and push the image
+        env:
+          GITHUB_SERVER_URL: ${{ github.server_url }}
+          CI_REGISTRY_USER: ${{ vars.CI_REGISTRY_USER }}
+          REGISTRY_TOKEN: ${{ secrets.CI_BOT_TOKEN }}
+        run: |
+          set -eu
+          set +x
+          if [ -z "$CI_REGISTRY_USER" ] || [ -z "$REGISTRY_TOKEN" ]; then
+            echo "::notice::no registry credentials in this repository; skipping publish"
+            exit 0
+          fi
+          host=$(python3 scripts/ci/sgi-debian-image.py host)
+          printf '%s' "$REGISTRY_TOKEN" |
+            docker login "$host" -u "$CI_REGISTRY_USER" --password-stdin
+          python3 scripts/ci/sgi-debian-image.py publish
