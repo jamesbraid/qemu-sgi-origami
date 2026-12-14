@@ -5,7 +5,7 @@
 use sgi_gpu_core::{Fragment, Source};
 
 use super::batch::FRAG;
-use super::tests::{adapter, new_gpu, Adapter};
+use super::tests::{adapter, new_gpu, run_parallel, Adapter};
 use super::*;
 use crate::engine::Engine;
 use crate::pixel::{blend, colour_to_pixel, pixel_to_test_word, rop, stencil_op, Depth};
@@ -344,14 +344,28 @@ pub(super) fn same_scene(scene: &Scene, gpu: Gpu3d) -> (Stats, Gpu3d) {
     (stats, gpu)
 }
 
-/// Whether the kernel with `from` replaced by `to` stores other words than the CPU on any of `scenes`.
-pub(super) fn caught(a: &Adapter, scenes: &[&Scene], from: &str, to: &str) -> bool {
-    scenes.iter().any(|s| {
-        let g =
-            Gpu3d::with_kernel(a, POOL_PAGES, Some((from, to))).unwrap_or_else(|e| panic!("{e}"));
-        let (mut got, _, mut g) = run_gpu(s, g);
-        !g.take_refusal(&mut got) && !compare(&run_cpu(s), &got).is_empty()
-    })
+/// Whether the kernel with `from` replaced by `to` stores other words than `cpu` on any of `scenes`.
+pub(super) fn caught(
+    a: &Adapter,
+    scenes: &[(&Scene, &Memory)],
+    from: &str,
+    to: &str,
+) -> bool {
+    let mut gpu =
+        Gpu3d::with_kernel(a, POOL_PAGES, Some((from, to))).unwrap_or_else(|e| panic!("{e}"));
+    for &(s, cpu) in scenes {
+        let (mut got, _, mut g) = run_gpu(s, gpu);
+        let refused = g.take_refusal(&mut got);
+        gpu = if g.faulted() {
+            Gpu3d::with_kernel(a, POOL_PAGES, Some((from, to))).unwrap_or_else(|e| panic!("{e}"))
+        } else {
+            g
+        };
+        if !refused && !compare(cpu, &got).is_empty() {
+            return true;
+        }
+    }
+    false
 }
 
 #[test]
@@ -442,7 +456,6 @@ fn random_full_scenes_match_the_cpu() {
 
 #[test]
 fn a_changed_fragment_stage_is_caught() {
-    let Some(a) = adapter() else { return };
     let mut pool = pinning_scenes();
     pool.extend((0..200).map(random_scene_full));
     // One change to a constant or an operand in each stage, and the words a scene's
@@ -480,15 +493,34 @@ fn a_changed_fragment_stage_is_caught() {
         ("fifth window clip rectangle", &["pin five window clip"], "for (var j = 0u; j < 5u; j++) {", "for (var j = 0u; j < 4u; j++) {"),
         ("last translation-table entry", &["pin last translation-table"], "if slot >= limit {", "if slot >= limit - 1u {"),
     ];
-    for (stage, keys, from, to) in changes {
-        let scenes: Vec<&Scene> = pool
-            .iter()
-            .filter(|s| keys.iter().all(|k| s.meta.contains(k)))
-            .collect();
-        assert!(!scenes.is_empty(), "no scene with {keys:?}");
+    let cpu: Vec<Option<Memory>> = pool
+        .iter()
+        .map(|s| {
+            changes
+                .iter()
+                .any(|(_, keys, _, _)| keys.iter().all(|k| s.meta.contains(k)))
+                .then(|| run_cpu(s))
+        })
+        .collect();
+    for &(_, keys, _, _) in &changes {
         assert!(
-            caught(&a, &scenes, from, to),
-            "a change to the {stage} ({from:?}) went unnoticed"
+            pool.iter().any(|s| keys.iter().all(|k| s.meta.contains(k))),
+            "no scene with {keys:?}"
         );
     }
+    run_parallel(&changes, |a, &(stage, keys, from, to)| {
+        let scenes: Vec<(&Scene, &Memory)> = pool
+            .iter()
+            .zip(&cpu)
+            .filter_map(|(s, c)| {
+                keys.iter()
+                    .all(|k| s.meta.contains(k))
+                    .then(|| (s, c.as_ref().unwrap()))
+            })
+            .collect();
+        assert!(
+            caught(a, &scenes, from, to),
+            "a change to the {stage} ({from:?}) went unnoticed"
+        );
+    });
 }

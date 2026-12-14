@@ -76,7 +76,7 @@ impl Memory for Ram {
 /// wgpu's error scopes are not per call.
 pub(super) struct Adapter(
     Arc<Gpu>,
-    #[allow(dead_code)] std::sync::MutexGuard<'static, ()>,
+    #[allow(dead_code)] Option<std::sync::MutexGuard<'static, ()>>,
 );
 
 impl std::ops::Deref for Adapter {
@@ -112,7 +112,34 @@ pub(super) fn adapter() -> Option<Adapter> {
             }
         })
         .clone()?;
-    Some(Adapter(gpu, guard))
+    Some(Adapter(gpu, Some(guard)))
+}
+
+/// Run independent GPU checks across a pool of per-worker devices so shader compiles do not serialize.
+pub(super) fn run_parallel<T: Sync>(items: &[T], f: impl Fn(&Adapter, &T) + Sync) {
+    let Some(_shared) = adapter() else { return };
+    let workers = std::thread::available_parallelism()
+        .map_or(4, |n| n.get().min(8))
+        .min(items.len());
+    if workers <= 1 {
+        for item in items {
+            f(&_shared, item);
+        }
+        return;
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                let a = Adapter(own_device(), None);
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(item) = items.get(i) else { break };
+                    f(&a, item);
+                }
+            });
+        }
+    });
 }
 
 fn f(v: f32) -> u32 {
@@ -814,15 +841,17 @@ fn a_changed_kernel_is_caught() {
             ..Setup::default()
         },
     ];
+    let init = noisy(2);
     let streams: Vec<_> = setups.iter().map(|s| packets(s, &tris)).collect();
-    let cpu: Vec<_> = streams.iter().map(|n| run(noisy(2), n, None).0).collect();
+    let cpu: Vec<_> = streams.iter().map(|n| run(init.clone(), n, None).0).collect();
     for (n, c) in streams.iter().zip(&cpu) {
-        let (ok, _) = run(noisy(2), n, Some(Gpu3d::new(&gpu, POOL_PAGES).unwrap()));
+        let (ok, _) = run(init.clone(), n, Some(Gpu3d::new(&gpu, POOL_PAGES).unwrap()));
         diff("unpatched", c, &ok);
     }
+    drop(gpu);
     // One change each to the top-left rule, the 16-bit depth table, the 24-bit
     // depth shift, the colour's 16-bit packing and the weights' rounding.
-    for (from, to) in [
+    let changes = [
         ("(dy == 0 && dx > 0)", "(dy == 0 && dx < 0)"),
         ("(0u, 0x8000u,", "(0u, 0x8100u,"),
         ("var frag = z >> 6u;", "var frag = z >> 7u;"),
@@ -831,14 +860,22 @@ fn a_changed_kernel_is_caught() {
             "let num = i64_add(i64_add(sum, sum), area);",
             "let num = i64_add(sum, sum);",
         ),
-    ] {
-        let seen = streams.iter().zip(&cpu).any(|(n, c)| {
-            let g = Gpu3d::with_kernel(&gpu, POOL_PAGES, Some((from, to)))
-                .unwrap_or_else(|e| panic!("{e}"));
-            run(noisy(2), n, Some(g)).0.bytes != c.bytes
-        });
+    ];
+    run_parallel(&changes, |a, &(from, to)| {
+        let mut g =
+            Gpu3d::with_kernel(a, POOL_PAGES, Some((from, to))).unwrap_or_else(|e| panic!("{e}"));
+        let mut seen = false;
+        for (n, c) in streams.iter().zip(&cpu) {
+            let (ram, _, ret) = run_keep(init.clone(), n, Some(g), false);
+            g = ret.expect("the back end comes back");
+            g.reset();
+            if ram.bytes != c.bytes {
+                seen = true;
+                break;
+            }
+        }
         assert!(seen, "kernel change {from:?} went unnoticed");
-    }
+    });
 }
 
 #[test]

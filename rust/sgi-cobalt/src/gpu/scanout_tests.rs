@@ -7,7 +7,7 @@ use std::sync::Mutex;
 
 use sgi_engine::BoardEngine;
 
-use super::tests::{adapter, new_gpu, Host};
+use super::tests::{adapter, new_gpu, run_parallel, Host};
 use super::tex_tests::Rng;
 use super::*;
 use crate::board::CobaltEngine;
@@ -640,9 +640,54 @@ fn the_pool_keeps_the_frame_and_follows_the_guest() {
     assert_eq!(gpu.stats.reused, reused + 32);
 }
 
+struct CpuScanout {
+    reg: Vec<u32>,
+    mem: Ram,
+    out: Option<(Vec<u32>, usize, usize)>,
+}
+
+fn cpu_scanout(reg: Vec<u32>, mem: Ram) -> CpuScanout {
+    let mut sc = arsenic::Scanout::default();
+    let out = arsenic::plane(&reg).map(|p| {
+        let (w, h) = (p[0] as usize, p[1] as usize);
+        let mut dst = vec![0u32; w * h];
+        let mut cpu_ram = Ram {
+            mem: mem.mem.clone(),
+            limit: mem.limit,
+        };
+        sc.compose(&reg, &mut |a, b| cpu_ram.read(a, b), &mut dst)
+            .expect("the CPU draws it");
+        (dst, w, h)
+    });
+    CpuScanout { reg, mem, out }
+}
+
+fn scanout_differs(gpu: &mut Gpu3d, scene: &CpuScanout) -> bool {
+    let (Some(p), Some((cpu, w, h))) = (arsenic::plane(&scene.reg), &scene.out) else {
+        return false;
+    };
+    let mut ram = Ram {
+        mem: scene.mem.mem.clone(),
+        limit: scene.mem.limit,
+    };
+    let dst = buffer(gpu.pool.gpu(), w * h);
+    let Ok(Some(size)) = gpu.compose(&mut ram, &p, &dst, *w as u32) else {
+        return false;
+    };
+    assert_eq!(size, (*w as u32, *h as u32));
+    let mut bytes = vec![0u8; w * h * 4];
+    gpu.pool
+        .gpu()
+        .read(&dst, &[(0, bytes.len() as u64)], &mut bytes)
+        .expect("read back");
+    bytes
+        .chunks_exact(4)
+        .zip(cpu)
+        .any(|(b, &c)| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) != c)
+}
+
 #[test]
 fn a_changed_scanout_kernel_is_caught() {
-    let Some(a) = adapter() else { return };
     #[rustfmt::skip]
     let changes: [(&str, &str, &str); 11] = [
         ("5551 green", "expand5((p >> 6u) & 31u)", "expand5((p >> 7u) & 31u)"),
@@ -657,31 +702,25 @@ fn a_changed_scanout_kernel_is_caught() {
         ("strip start", "let y = ly + slot[P_Y0];", "let y = ly;"),
         ("lines that read zero", "(ly % 32u)) & 1u) == 0u", "(ly % 31u)) & 1u) == 0u"),
     ];
-    // Planes in one pass and in many, and one with a line that is not RAM.
-    let mut scenes: Vec<_> = (0..40).map(|s| (POOL_PAGES, random_plane(s))).collect();
-    scenes.extend((0..40).map(|s| (64, random_plane(s))));
+    // One with a line that is not RAM, plus random planes tested in one pass and in strips.
     let (mut reg, mut m, _) = random_plane(1);
     let p = Plane { depth: 2, kind: 5, w: 640, h: 100, linear: true, base: 0x30_0000, rounded: false };
     p.program(&mut reg);
     fill_linear(&mut Rng(9), &mut m, &reg, &p);
     m.limit = 0x31_f000;
-    scenes.push((POOL_PAGES, (reg, m, String::new())));
-    for (what, from, to) in changes {
-        let mut caught = false;
-        for pages in [POOL_PAGES, 64] {
-            let mut gpu = new_gpu(&a, pages);
-            gpu.scan_patch = Some((from.into(), to.into()));
-            caught |= scenes.iter().filter(|(n, _)| *n == pages).any(|(_, (reg, m, _))| {
-                let mut m = Ram { mem: m.mem.clone(), limit: m.limit };
-                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    both(&mut gpu, reg, &mut m, 0)
-                }));
-                // A patch text the kernel no longer has fails the device, which is no catch.
-                r.is_err_and(|e| {
-                    e.downcast_ref::<String>().is_some_and(|m| m.contains("words differ"))
-                })
+    let mut planes = vec![cpu_scanout(reg, m)];
+    planes.extend((0..40).map(|s| {
+        let (reg, m, _) = random_plane(s);
+        cpu_scanout(reg, m)
+    }));
+    run_parallel(&changes, |a, &(what, from, to)| {
+        let caught = [(POOL_PAGES, &planes[..]), (64, &planes[1..])]
+            .into_iter()
+            .any(|(pages, cases)| {
+                let mut gpu = new_gpu(a, pages);
+                gpu.scan_patch = Some((from.into(), to.into()));
+                cases.iter().any(|scene| scanout_differs(&mut gpu, scene))
             });
-        }
         assert!(caught, "a change to the {what} ({from:?}) went unnoticed");
-    }
+    });
 }

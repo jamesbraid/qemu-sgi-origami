@@ -8,7 +8,7 @@ use sgi_gpu_core::{library, Fragment, Source};
 
 use super::batch::BIG;
 use super::frag_tests::{notes, same_scene};
-use super::tests::{adapter, new_gpu, Adapter};
+use super::tests::{adapter, new_gpu, run_parallel, Adapter};
 use super::*;
 use crate::engine::Engine;
 use crate::mem::Memory as _;
@@ -766,15 +766,20 @@ fn word_four_is_in_the_texture_state_only_under_a_clamp_to_the_border() {
     }
 }
 
-/// Whether the kernel with `from` replaced by `to` stores other words than the CPU on any of `scenes`.
-pub(super) fn caught(a: &Adapter, scenes: &[&Scene], from: &str, to: &str) -> bool {
+/// Whether the kernel with `from` replaced by `to` stores other words than `cpu` on any of `scenes`.
+fn caught(a: &Adapter, scenes: &[(&Scene, &Memory)], from: &str, to: &str) -> bool {
     let mut gpu =
         Gpu3d::with_kernel(a, POOL_PAGES, Some((from, to))).unwrap_or_else(|e| panic!("{e}"));
-    for s in scenes {
-        let (cpu, _, _) = run(s, None);
-        let (got, _, g) = run(s, Some(gpu));
-        gpu = g.expect("the back end comes back");
-        if !compare(&cpu, &got).is_empty() {
+    for &(s, cpu) in scenes {
+        let (mut got, _, g) = run(s, Some(gpu));
+        let mut g = g.expect("the back end comes back");
+        let refused = g.take_refusal(&mut got);
+        gpu = if g.faulted() {
+            Gpu3d::with_kernel(a, POOL_PAGES, Some((from, to))).unwrap_or_else(|e| panic!("{e}"))
+        } else {
+            g
+        };
+        if !refused && !compare(cpu, &got).is_empty() {
             return true;
         }
     }
@@ -783,15 +788,14 @@ pub(super) fn caught(a: &Adapter, scenes: &[&Scene], from: &str, to: &str) -> bo
 
 #[test]
 fn a_changed_sampler_constant_is_caught() {
-    let Some(a) = adapter() else { return };
+    let mut scenes: Vec<Scene> = pinning_scenes()
+        .into_iter()
+        .filter(|s| TEXTURE_PINS.iter().any(|k| s.meta.starts_with(k)))
+        .collect();
     // Seed 993 has a bilinear sum whose fraction is 0x7fff, which rounds down.
-    let mut scenes: Vec<Scene> = (0..60).chain([993]).map(texture_scene).collect();
-    scenes.extend(
-        pinning_scenes()
-            .into_iter()
-            .filter(|s| TEXTURE_PINS.iter().any(|k| s.meta.starts_with(k))),
-    );
-    let all: Vec<&Scene> = scenes.iter().collect();
+    scenes.extend([993].into_iter().chain(0..60).map(texture_scene));
+    let cpu: Vec<Memory> = scenes.iter().map(|s| run(s, None).0).collect();
+    let all: Vec<(&Scene, &Memory)> = scenes.iter().zip(&cpu).collect();
     #[rustfmt::skip]
     let changes: [(&str, &str, &str); 27] = [
         ("repeat wrap", "case 0u: { return i & (size - 1); }", "case 0u: { return i & (size - 2); }"),
@@ -822,12 +826,12 @@ fn a_changed_sampler_constant_is_caught() {
         ("shared level row", "row0 = 32u - 2u * (1u << u32(top - k));", "row0 = 30u - 2u * (1u << u32(top - k));"),
         ("perspective sum", "let den = add128(add128(p0, p1), p2);", "let den = add128(add128(p0, p1), p1);"),
     ];
-    for (stage, from, to) in changes {
+    run_parallel(&changes, |a, &(stage, from, to)| {
         assert!(
-            caught(&a, &all, from, to),
+            caught(a, &all, from, to),
             "a change to the {stage} ({from:?}) went unnoticed"
         );
-    }
+    });
 }
 
 #[test]

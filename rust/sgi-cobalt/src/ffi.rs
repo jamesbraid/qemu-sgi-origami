@@ -1704,80 +1704,83 @@ mod tests {
     }
 
     #[cfg(feature = "gpu")]
-    #[test]
-    fn a_software_adapter_starts_the_back_end_with_no_work_done() {
-        let mut ram = Ram(vec![0; RAM]);
-        let h = engine_with(&mut ram, true, ask_for_gpu);
-        if h.is_null() {
-            assert!(
-                std::env::var("COBALT_REQUIRE_GPU").as_deref() != Ok("1"),
-                "no software adapter"
-            );
-            eprintln!("skipped: no software adapter");
-            return;
-        }
-        let mut s = IrisCobaltGpuStats {
-            recorded: 9,
-            ..Default::default()
-        };
-        assert_eq!(unsafe { sgi_cobalt_gpu_stats(h, &mut s) }, IRIS_ENGINE_OK);
-        assert_eq!(s, IrisCobaltGpuStats::default());
-        unsafe { iris_engine_free(h) };
-    }
+    mod gpu {
+        use super::*;
 
-    /// With the lazy write-back, the CPU's table writes that re-point the pool while the GPU
-    /// holds pixels RAM lacks write them back before they return; others do not.
-    #[cfg(feature = "gpu")]
-    #[test]
-    fn a_cpu_write_that_moves_the_pool_over_stale_pages_writes_them_back() {
-        let writes: [(&str, u32, u32, bool); 4] = [
-            ("descriptor 0", 0xc000, 0x5200, true),
-            (
-                "a pool slot at the screen's frames",
-                0x8008,
-                (SCREEN >> 12) as u32,
-                true,
-            ),
-            ("a pool slot elsewhere", 0x8008, 0x300, false),
-            (
-                "the screen's descriptor",
-                0xc010,
-                (16 << 21) | (3 << 14) | (1 << 13) | (2 << 10),
-                false,
-            ),
-        ];
-        for (what, off, val, flushes) in writes {
+        #[test]
+        fn a_software_adapter_starts_the_back_end_with_no_work_done() {
             let mut ram = Ram(vec![0; RAM]);
-            let h = engine_with(&mut ram, true, |c| {
-                c.common.gpu = IRIS_ENGINE_GPU_SOFTWARE;
-                c.lazy_writeback = 1;
-            });
+            let h = engine_with(&mut ram, true, ask_for_gpu);
             if h.is_null() {
                 assert!(
                     std::env::var("COBALT_REQUIRE_GPU").as_deref() != Ok("1"),
                     "no software adapter"
                 );
+                eprintln!("skipped: no software adapter");
                 return;
             }
-            scene(h, &mut ram);
-            put(h, 0x10000, 0x800);
-            let t0 = Instant::now();
-            while get(h, CAUSE) & 0x4000_0000 == 0 {
-                assert!(t0.elapsed().as_secs() < 120, "no stop");
-                std::thread::yield_now();
-            }
-            let screen = |r: &Ram| {
-                r.0[SCREEN as usize..][..24 * 0x10000]
-                    .iter()
-                    .any(|&b| b != 0)
+            let mut s = IrisCobaltGpuStats {
+                recorded: 9,
+                ..Default::default()
             };
-            assert!(
-                !screen(&ram),
-                "{what}: the stop came with the pixels already in RAM"
-            );
-            put(h, off, val);
-            assert_eq!(screen(&ram), flushes, "{what}");
+            assert_eq!(unsafe { sgi_cobalt_gpu_stats(h, &mut s) }, IRIS_ENGINE_OK);
+            assert_eq!(s, IrisCobaltGpuStats::default());
             unsafe { iris_engine_free(h) };
+        }
+
+        /// With the lazy write-back, the CPU's table writes that re-point the pool while the GPU
+        /// holds pixels RAM lacks write them back before they return; others do not.
+        #[test]
+        fn a_cpu_write_that_moves_the_pool_over_stale_pages_writes_them_back() {
+            let writes: [(&str, u32, u32, bool); 4] = [
+                ("descriptor 0", 0xc000, 0x5200, true),
+                (
+                    "a pool slot at the screen's frames",
+                    0x8008,
+                    (SCREEN >> 12) as u32,
+                    true,
+                ),
+                ("a pool slot elsewhere", 0x8008, 0x300, false),
+                (
+                    "the screen's descriptor",
+                    0xc010,
+                    (16 << 21) | (3 << 14) | (1 << 13) | (2 << 10),
+                    false,
+                ),
+            ];
+            for (what, off, val, flushes) in writes {
+                let mut ram = Ram(vec![0; RAM]);
+                let h = engine_with(&mut ram, true, |c| {
+                    c.common.gpu = IRIS_ENGINE_GPU_SOFTWARE;
+                    c.lazy_writeback = 1;
+                });
+                if h.is_null() {
+                    assert!(
+                        std::env::var("COBALT_REQUIRE_GPU").as_deref() != Ok("1"),
+                        "no software adapter"
+                    );
+                    return;
+                }
+                scene(h, &mut ram);
+                put(h, 0x10000, 0x800);
+                let t0 = Instant::now();
+                while get(h, CAUSE) & 0x4000_0000 == 0 {
+                    assert!(t0.elapsed().as_secs() < 120, "no stop");
+                    std::thread::yield_now();
+                }
+                let screen = |r: &Ram| {
+                    r.0[SCREEN as usize..][..24 * 0x10000]
+                        .iter()
+                        .any(|&b| b != 0)
+                };
+                assert!(
+                    !screen(&ram),
+                    "{what}: the stop came with the pixels already in RAM"
+                );
+                put(h, off, val);
+                assert_eq!(screen(&ram), flushes, "{what}");
+                unsafe { iris_engine_free(h) };
+            }
         }
     }
 
