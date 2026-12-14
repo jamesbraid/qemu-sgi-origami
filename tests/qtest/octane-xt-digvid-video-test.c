@@ -130,6 +130,27 @@ static void send_record_625(unsigned w, unsigned field_h)
     send_record_bytes(m);
 }
 
+enum {
+    POOL_PLAIN,
+    POOL_SINK_16_8,
+    POOL_SINK_16_10,
+    POOL_SINK_625_8,
+    POOL_SINK_1080_10,
+    POOL_SRC_SD3,
+    POOL_SRC_RGB_FLAT,
+    POOL_SRC_RGB_STRIPE_525,
+    POOL_SRC_RGB_STRIPE_625,
+    POOL_COUNT,
+};
+
+typedef struct VideoPool {
+    QTestState *qts;
+    char *dir;
+    char *path;
+} VideoPool;
+
+static VideoPool video_pool[POOL_COUNT];
+
 /* The driver's attach, again after a machine reset has cleared the board. */
 static void attach(void)
 {
@@ -151,7 +172,7 @@ static void start(const char *dm2, const char *extra)
 {
     g_autofree char *quoted = g_shell_quote(flash_path);
 
-    qts = qtest_initf(MEMTX_TEST_DEVICE "-M octane2 -m 256 -cpu " OCTANE2_CPU
+    qts = qtest_initf(MEMTX_TEST_DEVICE "-M octane2 -m 64M -cpu " OCTANE2_CPU
                       " -bios %s -S -display none -vga none %s "
                       "-device sgi-xt-digvid,slot=widget-10,id=dm2%s%s",
                       quoted, extra, *dm2 ? "," : "", dm2);
@@ -159,11 +180,92 @@ static void start(const char *dm2, const char *extra)
     attach();
 }
 
+static void set_packing(const char *packing)
+{
+    qtest_qmp_assert_success(qts,
+        "{'execute':'qom-set','arguments':{'path':%s,"
+        "'property':'x-packing','value':%s}}", PATH, packing);
+}
+
+static void pool_reset(VideoPool *vp, const char *packing)
+{
+    qts = vp->qts;
+    slot_host = SLOT0_HOST;
+    field_ns = FIELD_NS;
+    qtest_system_reset(qts);
+    /* Reset clears the device, not the ring descriptors in guest RAM. */
+    qtest_memset(qts, RING0_HOST, 0, 0x1000);
+    qtest_memset(qts, RING1_HOST, 0, 0x1000);
+    attach();
+    if (packing) {
+        set_packing(packing);
+    }
+}
+
+static void pool_plain_acquire(const char *packing)
+{
+    VideoPool *vp = &video_pool[POOL_PLAIN];
+
+    if (!vp->qts) {
+        g_autofree char *props = g_strdup_printf("x-packing=%s", packing);
+
+        start(props, "");
+        vp->qts = qts;
+    } else {
+        pool_reset(vp, packing);
+    }
+}
+
+static uint64_t sink_get(const char *prop);
+
+static void pool_sink_acquire(unsigned id, const char *packing,
+                              const char **out_path, uint64_t *before)
+{
+    VideoPool *vp = &video_pool[id];
+
+    if (!vp->qts) {
+        g_autofree char *cmd = NULL;
+        g_autofree char *props = NULL;
+
+        vp->dir = g_dir_make_tmp("dm2-video-XXXXXX", NULL);
+        vp->path = g_build_filename(vp->dir, "out.y4m", NULL);
+        cmd = g_strdup_printf("-device sgi-video-file-sink,id=rec,path=%s",
+                              vp->path);
+        props = g_strdup_printf("out-sink=rec,x-packing=%s", packing);
+        start(props, cmd);
+        vp->qts = qts;
+    } else {
+        pool_reset(vp, packing);
+    }
+    *out_path = vp->path;
+    *before = sink_get("frames");
+}
+
+static void pool_cleanup(void)
+{
+    for (unsigned i = 0; i < POOL_COUNT; i++) {
+        VideoPool *vp = &video_pool[i];
+
+        if (vp->qts) {
+            qtest_quit(vp->qts);
+            vp->qts = NULL;
+        }
+        if (vp->path) {
+            g_unlink(vp->path);
+            g_clear_pointer(&vp->path, g_free);
+        }
+        if (vp->dir) {
+            g_rmdir(vp->dir);
+            g_clear_pointer(&vp->dir, g_free);
+        }
+    }
+}
+
 /* One frame: the bytes at @off in slot 1, start @start, armed, then fields. */
 static void play_at(const uint8_t *mem, size_t len, uint32_t off,
                     uint32_t start, unsigned fields)
 {
-    qtest_memwrite(qts, slot_host + off, mem, len);
+    qtest_bufwrite(qts, slot_host + off, mem, len);
     wr(RING_RESET_OUT, 0);
     ring_idx[0] = 0;
     wr(START_OUT, start);
@@ -285,13 +387,21 @@ static void y4m_frame(GString *out, const Frame *f)
 {
     const uint16_t *plane[3] = { f->y, f->cb, f->cr };
     unsigned count[3] = { f->w * f->h, f->w * f->h / 2, f->w * f->h / 2 };
+    size_t step = f->depth == 10 ? 2 : 1;
+    size_t base = out->len;
+    uint8_t *dst;
 
-    g_string_append(out, "FRAME\n");
+    g_string_set_size(out, base + 6 + (size_t)f->w * f->h * 2 * step);
+    dst = (uint8_t *)out->str + base;
+    memcpy(dst, "FRAME\n", 6);
+    dst += 6;
     for (int p = 0; p < 3; p++) {
         for (unsigned i = 0; i < count[p]; i++) {
-            g_string_append_c(out, plane[p][i] & 0xff);
-            if (f->depth == 10) {
-                g_string_append_c(out, plane[p][i] >> 8);
+            uint16_t v = plane[p][i];
+
+            *dst++ = v & 0xff;
+            if (step == 2) {
+                *dst++ = v >> 8;
             }
         }
     }
@@ -325,8 +435,8 @@ static uint64_t sink_get(const char *prop)
 
 static void sink_wait(uint64_t written)
 {
-    for (int i = 0; i < 2000 && sink_get("written") < written; i++) {
-        g_usleep(5000);
+    for (int i = 0; i < 50000 && sink_get("written") < written; i++) {
+        g_usleep(200);
     }
     g_assert_cmpuint(sink_get("written"), ==, written);
 }
@@ -395,37 +505,39 @@ static void test_packings(void)
     for (int p = 0; p < PACKINGS; p++) {
         unsigned depth = p == P8 ? 8 : 10;
         Frame *f = frame_new(W, H, depth, p);
-        g_autofree char *dir = g_dir_make_tmp("dm2-video-XXXXXX", NULL);
-        g_autofree char *path = g_build_filename(dir, "out.y4m", NULL);
-        g_autofree char *cmd = g_strdup_printf(
-            "-device sgi-video-file-sink,id=rec,path=%s", path);
-        g_autofree char *props = g_strdup_printf(
-            "out-sink=rec,x-packing=%s", packing_name[p]);
+        const char *path;
+        uint64_t before;
         g_autofree uint8_t *mem = NULL;
-        g_autofree char *want = NULL, *got = NULL;
-        GString *file = y4m_header(f);
+        g_autofree char *want = NULL, *got = NULL, *data = NULL;
+        GString *hdr = y4m_header(f);
+        GString *frame = g_string_new(NULL);
+        size_t len, fsize;
+        gsize flen = 0;
         uint32_t rgb[W * H];
-        size_t len;
 
         g_test_message("packing %s", packing_name[p]);
-        start(props, cmd);
+        pool_sink_acquire(p == P8 ? POOL_SINK_16_8 : POOL_SINK_16_10,
+                          packing_name[p], &path, &before);
         send_record(W, H / 2);
         mem = frame_pack(f, p, &len);
         play(mem, len, 2);
         dump_console(W, H, rgb);
         check_picture(f, rgb);
-        sink_wait(1);
-        y4m_frame(file, f);
-        want = string_sha(file);
-        got = file_sha(path);
+        sink_wait(before + 1);
+        y4m_frame(frame, f);
+        fsize = frame->len;
+        g_assert_true(g_file_get_contents(path, &data, &flen, NULL));
+        g_assert_cmpuint(flen, ==, hdr->len + (before + 1) * fsize);
+        g_assert_cmpmem(data, hdr->len, hdr->str, hdr->len);
+        want = string_sha(frame);
+        got = g_compute_checksum_for_data(G_CHECKSUM_SHA256,
+            (const guchar *)data + hdr->len + before * fsize, fsize);
         g_assert_cmpstr(got, ==, want);
-        g_assert_cmpuint(sink_get("frames"), ==, 1);
+        g_assert_cmpuint(sink_get("frames"), ==, before + 1);
         g_assert_cmpuint(sink_get("dropped"), ==, 0);
-        qtest_quit(qts);
-        g_string_free(file, true);
+        g_string_free(hdr, true);
+        g_string_free(frame, true);
         frame_free(f);
-        g_unlink(path);
-        g_rmdir(dir);
     }
 }
 
@@ -441,18 +553,16 @@ static void test_mismatched_packing(void)
     size_t len;
 
     mem = frame_pack(f, P8, &len);
-    start("x-packing=8", "");
+    pool_plain_acquire("8");
     send_record(W, H / 2);
     play(mem, len, 2);
     dump_console(W, H, rgb8);
     check_picture(f, rgb8);
-    qtest_quit(qts);
-    start("x-packing=10", "");
+    pool_plain_acquire("10");
     send_record(W, H / 2);
     play(mem, len, 2);
     dump_console(W, H, rgb10);
     g_assert_cmpint(memcmp(rgb8, rgb10, sizeof(rgb8)), !=, 0);
-    qtest_quit(qts);
     frame_free(f);
 }
 
@@ -540,41 +650,56 @@ static void rgb_frame(const char *packing, unsigned depth, unsigned raster,
     unsigned scale = depth == 8 ? 1 : 4, tol = depth == 8 ? 1 : 2;
     size_t row = rw * bpp, off = bottom_up ? 0 : 0x1000;
     unsigned pages = (off + row * rh + 0x3fff) >> 14;
-    g_autofree char *dir = g_dir_make_tmp("dm2-video-XXXXXX", NULL);
-    g_autofree char *path = g_build_filename(dir, "out.y4m", NULL);
-    g_autofree char *cmd = g_strdup_printf(
-        "-device sgi-video-file-sink,id=rec,path=%s", path);
-    g_autofree char *props = g_strdup_printf("out-sink=rec,x-packing=%s",
-                                             packing);
+    bool pooled = pal || (hd && depth == 10);
+    g_autofree char *dir = NULL;
+    g_autofree char *tmp_path = NULL;
+    const char *path;
+    uint64_t before = 0;
     g_autofree uint8_t *mem = g_malloc0(row * rh);
     g_autofree char *data = NULL;
     g_autofree char *header = g_strdup_printf(
         "YUV4MPEG2 W%u H%u F%s It A0:0 C422%s\n", rw, rh,
         pal ? "25:1" : "30000:1001", depth == 8 ? "" : "p10");
+    size_t fsize = 6 + (size_t)rw * rh * 2 * step;
     const uint8_t *p;
     gsize len;
 
     for (unsigned y = 0; y < rh; y++) {
-        for (unsigned x = 0; x < rw; x++) {
-            double c[3];
-            uint8_t *px = mem + (bottom_up ? rh - 1 - y : y) * row + bpp * x;
+        uint8_t *rowp = mem + (bottom_up ? rh - 1 - y : y) * row;
 
-            rgb_at(x, y, c);
+        for (unsigned x = 0; x < rw; x++) {
+            unsigned r = (x * 7 + y * 3) & 255;
+            unsigned g = (x * 5 + y * 11 + 40) & 255;
+            unsigned b = (x * 13 + y * 2 + 90) & 255;
+            uint8_t *px = rowp + bpp * x;
+
             if (depth == 8) {
-                for (int k = 0; k < 3; k++) {
-                    px[k] = c[k];
-                }
+                px[0] = r;
+                px[1] = g;
+                px[2] = b;
             } else {
-                stl_be_p(px, ((unsigned)c[0] * 4 << 22) |
-                             ((unsigned)c[1] * 4 << 12) |
-                             ((unsigned)c[2] * 4 << 2));
+                stl_be_p(px, (r * 4 << 22) | (g * 4 << 12) | (b * 4 << 2));
             }
         }
     }
     if (raster == R525 && depth == 8) {
         g_assert_cmpuint(row * rh, ==, 1049760);
     }
-    start(props, cmd);
+    if (pooled) {
+        pool_sink_acquire(pal ? POOL_SINK_625_8 : POOL_SINK_1080_10,
+                          packing, &path, &before);
+    } else {
+        g_autofree char *cmd = NULL;
+        g_autofree char *props = g_strdup_printf("out-sink=rec,x-packing=%s",
+                                                 packing);
+
+        dir = g_dir_make_tmp("dm2-video-XXXXXX", NULL);
+        tmp_path = g_build_filename(dir, "out.y4m", NULL);
+        cmd = g_strdup_printf("-device sgi-video-file-sink,id=rec,path=%s",
+                              tmp_path);
+        path = tmp_path;
+        start(props, cmd);
+    }
     slot_host = RAM + 0x1000000;
     for (unsigned i = 0; i < pages; i++) {
         wr(MAP(0x1400 + i), MAP_VALID_ENTRY(slot_host + i * 0x4000));
@@ -592,31 +717,28 @@ static void rgb_frame(const char *packing, unsigned depth, unsigned raster,
     }
     play_at(mem, row * rh, off,
             bottom_up ? (order == ASCENDING ? rh - 2 : rh - 1) * row : off, 2);
-    sink_wait(1);
+    sink_wait(before + 1);
     slot_host = SLOT0_HOST;
     field_ns = FIELD_NS;
     g_assert_true(g_file_get_contents(path, &data, &len, NULL));
-    g_assert_cmpuint(len, ==, strlen(header) + 6 + rw * rh * 2 * step);
+    g_assert_cmpuint(len, ==, strlen(header) + (before + 1) * fsize);
     g_assert_cmpmem(data, strlen(header), header, strlen(header));
-    p = (const uint8_t *)data + strlen(header) + 6;
+    p = (const uint8_t *)data + strlen(header) + before * fsize + 6;
     for (unsigned y = 0; y < rh; y++) {
-        for (unsigned x = 0; x < rw; x++) {
-            double c[3], o[3];
-
-            rgb_at(x, y, c);
-            bt601(c, o);
-            g_assert_cmpint(abs(sample(p, y * rw + x, step) -
-                                (int)lround(o[0] * scale)), <=, tol);
-        }
         for (unsigned i = 0; i < rw / 2; i++) {
             double c[3], a[3], b[3];
+            unsigned x = 2 * i;
             unsigned cb = rw * rh + y * rw / 2 + i;
             unsigned cr = cb + rw * rh / 2;
 
-            rgb_at(2 * i, y, c);
+            rgb_at(x, y, c);
             bt601(c, a);
-            rgb_at(2 * i + 1, y, c);
+            rgb_at(x + 1, y, c);
             bt601(c, b);
+            g_assert_cmpint(abs(sample(p, y * rw + x, step) -
+                                (int)lround(a[0] * scale)), <=, tol);
+            g_assert_cmpint(abs(sample(p, y * rw + x + 1, step) -
+                                (int)lround(b[0] * scale)), <=, tol);
             g_assert_cmpint(abs(sample(p, cb, step) -
                                 (int)lround((a[1] + b[1]) / 2 * scale)),
                             <=, tol);
@@ -625,9 +747,11 @@ static void rgb_frame(const char *packing, unsigned depth, unsigned raster,
                             <=, tol);
         }
     }
-    qtest_quit(qts);
-    g_unlink(path);
-    g_rmdir(dir);
+    if (!pooled) {
+        qtest_quit(qts);
+        g_unlink(tmp_path);
+        g_rmdir(dir);
+    }
 }
 
 static void rgb_output(const char *packing, unsigned depth)
@@ -689,17 +813,14 @@ static void starts_frame(const char *packing, bool rgb, bool desc,
     enum { BW = 16, BH = 16 };
     bool ten = !strcmp(packing, "444_10");
     unsigned row = ten ? BW * 4 : rgb ? BW * 3 : BW * 2;
-    g_autofree char *dir = g_dir_make_tmp("dm2-video-XXXXXX", NULL);
-    g_autofree char *path = g_build_filename(dir, "out.y4m", NULL);
-    g_autofree char *cmd = g_strdup_printf(
-        "-device sgi-video-file-sink,id=rec,path=%s", path);
-    g_autofree char *props = g_strdup_printf("out-sink=rec,x-packing=%s",
-                                             packing);
+    const char *path;
+    uint64_t before;
     g_autofree uint8_t *mem = g_malloc(row * BH);
     g_autofree char *data = NULL;
     const char *header = ten ? "YUV4MPEG2 W16 H16 F30000:1001 It A0:0 C422p10\n"
                              : "YUV4MPEG2 W16 H16 F30000:1001 It A0:0 C422\n";
     unsigned step = ten ? 2 : 1;
+    size_t fsize = 6 + (size_t)BW * BH * 2 * step;
     const uint8_t *p;
     gsize len;
 
@@ -714,19 +835,17 @@ static void starts_frame(const char *packing, bool rgb, bool desc,
             }
         }
     }
-    start(props, cmd);
+    pool_sink_acquire(ten ? POOL_SINK_16_10 : POOL_SINK_16_8, packing,
+                      &path, &before);
     send_record(BW, BH / 2);
     wr(GIF(0x24), (desc ? BH - 2 : BH - 1) * row + start2_adj);
     play_at(mem, row * BH, 0, (desc ? BH - 1 : BH - 2) * row, 2);
-    sink_wait(1);
+    sink_wait(before + 1);
     g_assert_true(g_file_get_contents(path, &data, &len, NULL));
-    g_assert_cmpuint(len, ==, strlen(header) + 6 + BW * BH * 2 * step);
-    p = (const uint8_t *)data + strlen(header) + 6;
+    g_assert_cmpuint(len, ==, strlen(header) + (before + 1) * fsize);
+    p = (const uint8_t *)data + strlen(header) + before * fsize + 6;
     y[0] = sample(p, 0, step) / (ten ? 4 : 1);
     y[1] = sample(p, BW, step) / (ten ? 4 : 1);
-    qtest_quit(qts);
-    g_unlink(path);
-    g_rmdir(dir);
 }
 
 static int grey_y(unsigned g)
@@ -908,7 +1027,7 @@ static void test_reopen_new_sync(void)
     for (unsigned i = 0; i < pages; i++) {
         wr(MAP(0x1400 + i), MAP_VALID_ENTRY(slot_host + i * 0x4000));
     }
-    qtest_memwrite(qts, slot_host + 0x1000, mem, HW * HH * 4);
+    qtest_bufwrite(qts, slot_host + 0x1000, mem, HW * HH * 4);
     wr(RING_RESET_OUT, 0);
     ring_idx[0] = 0;
     wr(START_OUT, 0x1000);
@@ -942,41 +1061,44 @@ static void test_reopen_new_sync(void)
 static void test_sink_exact_frames(void)
 {
     enum { FRAMES = 100 };
-    g_autofree char *dir = g_dir_make_tmp("dm2-video-XXXXXX", NULL);
-    g_autofree char *path = g_build_filename(dir, "out.y4m", NULL);
-    g_autofree char *cmd = g_strdup_printf(
-        "-device sgi-video-file-sink,id=rec,path=%s", path);
-    g_autofree char *want = NULL, *got = NULL, *idx = NULL;
-    GString *file = NULL;
+    const char *path;
+    uint64_t before, dropped_before;
+    g_autofree char *want = NULL, *got = NULL, *idx = NULL, *data = NULL;
+    GString *hdr = NULL, *frames = g_string_new(NULL);
+    size_t fsize = 6 + W * H * 2;
+    gsize len = 0;
 
-    start("out-sink=rec", cmd);
+    pool_sink_acquire(POOL_SINK_16_8, "8", &path, &before);
+    dropped_before = sink_get("dropped");
     send_record(W, H / 2);
     for (unsigned n = 0; n < FRAMES; n++) {
         Frame *f = frame_new(W, H, 8, n);
         g_autofree uint8_t *mem = NULL;
-        size_t len;
+        size_t mlen;
 
-        if (!file) {
-            file = y4m_header(f);
+        if (!hdr) {
+            hdr = y4m_header(f);
         }
-        mem = frame_pack(f, P8, &len);
-        play(mem, len, 2);
-        y4m_frame(file, f);
+        mem = frame_pack(f, P8, &mlen);
+        play(mem, mlen, 2);
+        y4m_frame(frames, f);
         frame_free(f);
-        sink_wait(n + 1);
+        sink_wait(before + n + 1);
     }
-    g_assert_cmpuint(sink_get("frames"), ==, FRAMES);
-    g_assert_cmpuint(sink_get("dropped"), ==, 0);
-    want = string_sha(file);
-    got = file_sha(path);
+    g_assert_cmpuint(sink_get("frames"), ==, before + FRAMES);
+    g_assert_cmpuint(sink_get("dropped"), ==, dropped_before);
+    g_assert_true(g_file_get_contents(path, &data, &len, NULL));
+    g_assert_cmpuint(len, ==, hdr->len + (before + FRAMES) * fsize);
+    g_assert_cmpmem(data, hdr->len, hdr->str, hdr->len);
+    want = string_sha(frames);
+    got = g_compute_checksum_for_data(G_CHECKSUM_SHA256,
+        (const guchar *)data + hdr->len + before * fsize, FRAMES * fsize);
     g_assert_cmpstr(got, ==, want);
     /* The default records every frame in full and makes no index. */
     idx = g_strdup_printf("%s.idx", path);
     g_assert_false(g_file_test(idx, G_FILE_TEST_EXISTS));
-    qtest_quit(qts);
-    g_string_free(file, true);
-    g_unlink(path);
-    g_rmdir(dir);
+    g_string_free(hdr, true);
+    g_string_free(frames, true);
 }
 
 /*
@@ -1069,9 +1191,9 @@ static void test_sink_repeat_format_change(void)
     send_record(32, H / 2);
     mb = frame_pack(b, P8, &lb);
     play(mb, lb, 2);
-    for (int i = 0; i < 2000 && sink_get("written") + sink_get("dropped") < 3;
+    for (int i = 0; i < 50000 && sink_get("written") + sink_get("dropped") < 3;
          i++) {
-        g_usleep(5000);
+        g_usleep(200);
     }
     g_assert_cmpuint(sink_get("frames"), ==, 3);
     g_assert_cmpuint(sink_get("written"), ==, 2);
@@ -1162,10 +1284,10 @@ static void test_sink_drops_when_behind(void)
     g_assert_cmpuint(sink_get("frames"), ==, FRAMES);
     g_assert_cmpuint(sink_get("dropped"), >, 0);
     /* The reader drains; the rest of the queue is written. */
-    for (int i = 0; i < 4000 &&
+    for (int i = 0; i < 40000 &&
          sink_get("written") + sink_get("dropped") < FRAMES; i++) {
         if (read(rfd, drain, sizeof(drain)) <= 0) {
-            g_usleep(2000);
+            g_usleep(200);
         }
     }
     g_assert_cmpuint(sink_get("written") + sink_get("dropped"), ==, FRAMES);
@@ -1195,9 +1317,9 @@ static void test_sink_format_change(void)
     send_record(32, H / 2);
     mb = frame_pack(b, P8, &lb);
     play(mb, lb, 2);
-    for (int i = 0; i < 2000 && sink_get("written") + sink_get("dropped") < 2;
+    for (int i = 0; i < 50000 && sink_get("written") + sink_get("dropped") < 2;
          i++) {
-        g_usleep(5000);
+        g_usleep(200);
     }
     g_assert_cmpuint(sink_get("frames"), ==, 2);
     g_assert_cmpuint(sink_get("written"), ==, 1);
@@ -1226,8 +1348,8 @@ static void test_sink_write_failure(void)
     mem = frame_pack(f, P8, &len);
     play(mem, len, 2);
     play(mem, len, 2);
-    for (int i = 0; i < 2000 && sink_get("dropped") < 2; i++) {
-        g_usleep(5000);
+    for (int i = 0; i < 50000 && sink_get("dropped") < 2; i++) {
+        g_usleep(200);
     }
     g_assert_cmpuint(sink_get("written"), ==, 0);
     g_assert_cmpuint(sink_get("dropped"), ==, 2);
@@ -1282,19 +1404,14 @@ static void test_source_bare_timecode_now(void)
 /* No timing record from the VBOB, no raster: nothing is played out. */
 static void test_no_timing_no_frame(void)
 {
-    g_autofree char *dir = g_dir_make_tmp("dm2-video-XXXXXX", NULL);
-    g_autofree char *path = g_build_filename(dir, "out.y4m", NULL);
-    g_autofree char *cmd = g_strdup_printf(
-        "-device sgi-video-file-sink,id=rec,path=%s", path);
+    const char *path;
+    uint64_t before;
     uint8_t mem[64] = { 0 };
 
-    start("out-sink=rec", cmd);
+    pool_sink_acquire(POOL_SINK_16_8, "8", &path, &before);
     /* Without a record a buffer is one field. */
     play(mem, sizeof(mem), 1);
-    g_assert_cmpuint(sink_get("frames"), ==, 0);
-    qtest_quit(qts);
-    g_unlink(path);
-    g_rmdir(dir);
+    g_assert_cmpuint(sink_get("frames"), ==, before);
 }
 
 /* ---- The file source ---- */
@@ -1333,7 +1450,7 @@ static uint8_t *guest_read(uint64_t host, size_t len)
 {
     uint8_t *b = g_malloc(len);
 
-    qtest_memread(qts, host, b, len);
+    qtest_bufread(qts, host, b, len);
     return b;
 }
 
@@ -1353,9 +1470,9 @@ static uint64_t prop_get(const char *path, const char *prop)
  */
 static void wait_queued(unsigned n)
 {
-    for (int i = 0; i < 4000 &&
+    for (int i = 0; i < 40000 &&
          prop_get("/machine/peripheral/src", "queued") != n; i++) {
-        g_usleep(2000);
+        g_usleep(200);
     }
     g_assert_cmpuint(prop_get("/machine/peripheral/src", "queued"), ==, n);
 }
@@ -1403,6 +1520,31 @@ static void start_source(const char *path, const char *extra,
     map_sd();
 }
 
+static void write_clip_sd3(const char *path)
+{
+    write_clip(path, 3, 5);
+}
+
+static void pool_src_acquire(unsigned id, const char *packing,
+                             void (*write_fn)(const char *))
+{
+    VideoPool *vp = &video_pool[id];
+
+    if (!vp->qts) {
+        g_autofree char *dm2_extra = packing ?
+            g_strdup_printf(",x-packing=%s", packing) : g_strdup("");
+
+        vp->dir = g_dir_make_tmp("dm2-video-XXXXXX", NULL);
+        vp->path = g_build_filename(vp->dir, "in.y4m", NULL);
+        write_fn(vp->path);
+        start_source(vp->path, "", dm2_extra, "");
+        vp->qts = qts;
+    } else {
+        pool_reset(vp, packing);
+        map_sd();
+    }
+}
+
 /*
  * A file's frames arrive in the armed input buffer, in order and byte for
  * byte in the packing. (The VBOB's view of the file is in source-timing.)
@@ -1410,11 +1552,8 @@ static void start_source(const char *path, const char *extra,
 static void test_source_pattern(void)
 {
     enum { FRAMES = 3 };
-    g_autofree char *dir = g_dir_make_tmp("dm2-video-XXXXXX", NULL);
-    g_autofree char *path = g_build_filename(dir, "in.y4m", NULL);
 
-    write_clip(path, FRAMES, 5);
-    start_source(path, "", "", "");
+    pool_src_acquire(POOL_SRC_SD3, "8", write_clip_sd3);
     wait_queued(FRAMES);
     for (unsigned n = 0; n < FRAMES; n++) {
         Frame *f = frame_new(SD_W, SD_H, 8, 5 + n);
@@ -1431,9 +1570,6 @@ static void test_source_pattern(void)
     }
     g_assert_cmpuint(prop_get("/machine/peripheral/src", "frames"), ==, FRAMES);
     g_assert_cmpuint(prop_get("/machine/peripheral/src", "repeated"), ==, 0);
-    qtest_quit(qts);
-    g_unlink(path);
-    g_rmdir(dir);
 }
 
 /*
@@ -1445,15 +1581,12 @@ static void test_source_pattern(void)
 static void test_output_close_leaves_input(void)
 {
     enum { FRAMES = 3 };
-    g_autofree char *dir = g_dir_make_tmp("dm2-video-XXXXXX", NULL);
-    g_autofree char *path = g_build_filename(dir, "in.y4m", NULL);
     Frame *f = frame_new(SD_W, SD_H, 8, 6);
     g_autofree uint8_t *want = NULL, *got = NULL;
     size_t len;
     uint32_t e;
 
-    write_clip(path, FRAMES, 5);
-    start_source(path, "", "", "");
+    pool_src_acquire(POOL_SRC_SD3, "8", write_clip_sd3);
     wait_queued(FRAMES);
     send_record(16, 8);
     /* Frame 0 completes; frame 1's slot is armed and one field has run. */
@@ -1480,10 +1613,25 @@ static void test_output_close_leaves_input(void)
     g_assert_cmpmem(got, len, want, len);
     g_assert_cmpuint(prop_get("/machine/peripheral/src", "frames"), ==, 2);
     g_assert_cmpuint(prop_get("/machine/peripheral/src", "repeated"), ==, 0);
-    qtest_quit(qts);
     frame_free(f);
-    g_unlink(path);
-    g_rmdir(dir);
+}
+
+static void write_rgb_flat_sd(const char *path)
+{
+    Frame *f = frame_new(SD_W, SD_H, 8, 0);
+    GString *file = y4m_header(f);
+
+    for (unsigned i = 0; i < SD_W * SD_H; i++) {
+        f->y[i] = 126;
+    }
+    for (unsigned i = 0; i < SD_W * SD_H / 2; i++) {
+        f->cb[i] = 90;
+        f->cr[i] = 190;
+    }
+    y4m_frame(file, f);
+    g_assert_true(g_file_set_contents(path, file->str, file->len, NULL));
+    g_string_free(file, true);
+    frame_free(f);
 }
 
 /*
@@ -1497,24 +1645,35 @@ static void source_rgb(const char *packing, unsigned depth, unsigned w,
 {
     unsigned bpp = depth == 8 ? 3 : 4, scale = depth == 8 ? 1 : 4;
     unsigned pages = (w * h * bpp + 0x3fff) >> 14;
-    g_autofree char *dir = g_dir_make_tmp("dm2-video-XXXXXX", NULL);
-    g_autofree char *path = g_build_filename(dir, "in.y4m", NULL);
-    g_autofree char *dm2 = g_strdup_printf(",x-packing=%s", packing);
+    bool pooled = w == SD_W && h == SD_H;
+    g_autofree char *dir = NULL;
+    g_autofree char *path = NULL;
     g_autofree uint8_t *got = NULL;
-    Frame *f = frame_new(w, h, 8, 0);
-    GString *file = y4m_header(f);
     double l, want[3];
+    int want_c[3];
 
-    for (unsigned i = 0; i < w * h; i++) {
-        f->y[i] = 126;
+    if (pooled) {
+        pool_src_acquire(POOL_SRC_RGB_FLAT, packing, write_rgb_flat_sd);
+    } else {
+        g_autofree char *dm2 = g_strdup_printf(",x-packing=%s", packing);
+        Frame *f = frame_new(w, h, 8, 0);
+        GString *file = y4m_header(f);
+
+        dir = g_dir_make_tmp("dm2-video-XXXXXX", NULL);
+        path = g_build_filename(dir, "in.y4m", NULL);
+        for (unsigned i = 0; i < w * h; i++) {
+            f->y[i] = 126;
+        }
+        for (unsigned i = 0; i < w * h / 2; i++) {
+            f->cb[i] = 90;
+            f->cr[i] = 190;
+        }
+        y4m_frame(file, f);
+        g_assert_true(g_file_set_contents(path, file->str, file->len, NULL));
+        start_source(path, "", dm2, "");
+        g_string_free(file, true);
+        frame_free(f);
     }
-    for (unsigned i = 0; i < w * h / 2; i++) {
-        f->cb[i] = 90;
-        f->cr[i] = 190;
-    }
-    y4m_frame(file, f);
-    g_assert_true(g_file_set_contents(path, file->str, file->len, NULL));
-    start_source(path, "", dm2, "");
     wait_queued(1);
     for (unsigned i = 0; i < pages; i++) {
         wr(MAP(0x1000000 / 0x4000 + i),
@@ -1527,24 +1686,32 @@ static void source_rgb(const char *packing, unsigned depth, unsigned w,
     want[1] = l - 255.0 / 224 * 0.344136 * (90 - 128) -
               255.0 / 224 * 0.714136 * (190 - 128);
     want[2] = l + 255.0 / 224 * 1.772 * (90 - 128);
+    for (int k = 0; k < 3; k++) {
+        want_c[k] = channel(want[k]) * (int)scale;
+    }
     for (unsigned i = 0; i < w * h; i++) {
-        for (int k = 0; k < 3; k++) {
-            int v = depth == 8 ? got[3 * i + k] :
-                    (ldl_be_p(got + 4 * i) >> (22 - 10 * k)) & 0x3ff;
+        if (depth == 8) {
+            for (int k = 0; k < 3; k++) {
+                g_assert_cmpint(abs((int)got[3 * i + k] - want_c[k]), <=,
+                                2 * scale);
+            }
+        } else {
+            uint32_t word = ldl_be_p(got + 4 * i);
 
-            g_assert_cmpint(abs(v - channel(want[k]) * (int)scale), <=,
-                            2 * scale);
-        }
-        if (depth == 10) {
             /* The alpha bits are clear. */
-            g_assert_cmpuint(ldl_be_p(got + 4 * i) & 3, ==, 0);
+            g_assert_cmpuint(word & 3, ==, 0);
+            for (int k = 0; k < 3; k++) {
+                int v = (word >> (22 - 10 * k)) & 0x3ff;
+
+                g_assert_cmpint(abs(v - want_c[k]), <=, 2 * scale);
+            }
         }
     }
-    qtest_quit(qts);
-    g_string_free(file, true);
-    frame_free(f);
-    g_unlink(path);
-    g_rmdir(dir);
+    if (!pooled) {
+        qtest_quit(qts);
+        g_unlink(path);
+        g_rmdir(dir);
+    }
 }
 
 static void test_source_rgb_444_8(void)
@@ -1555,6 +1722,36 @@ static void test_source_rgb_444_8(void)
 static void test_source_rgb_444_10(void)
 {
     source_rgb("444_10", 10, SD_W, SD_H);
+}
+
+static void write_rgb_stripe(const char *path, bool pal)
+{
+    unsigned w = SD_W, h = pal ? 576 : SD_H;
+    Frame *f = frame_new(w, h, 8, 0);
+    GString *file;
+
+    f->rate = pal ? "25:1" : NULL;
+    file = y4m_header(f);
+    for (unsigned i = 0; i < w * h; i++) {
+        f->y[i] = 20 + i / w % 200;
+    }
+    for (unsigned i = 0; i < w * h / 2; i++) {
+        f->cb[i] = f->cr[i] = 128;
+    }
+    y4m_frame(file, f);
+    g_assert_true(g_file_set_contents(path, file->str, file->len, NULL));
+    g_string_free(file, true);
+    frame_free(f);
+}
+
+static void write_rgb_stripe_525(const char *path)
+{
+    write_rgb_stripe(path, false);
+}
+
+static void write_rgb_stripe_625(const char *path)
+{
+    write_rgb_stripe(path, true);
 }
 
 /*
@@ -1571,24 +1768,12 @@ static void source_rgb_bottom_up(const char *packing, unsigned depth,
     const unsigned pages = (w * h * bpp + 0x3fff) >> 14;
     const unsigned scale = depth == 8 ? 1 : 4;
     const size_t row = w * bpp;
-    g_autofree char *dir = g_dir_make_tmp("dm2-video-XXXXXX", NULL);
-    g_autofree char *path = g_build_filename(dir, "in.y4m", NULL);
-    g_autofree char *dm2 = g_strdup_printf(",x-packing=%s", packing);
     g_autofree uint8_t *got = NULL;
-    Frame *f = frame_new(w, h, 8, 0);
-    GString *file;
+    int want_row[200];
 
-    f->rate = pal ? "25:1" : NULL;
-    file = y4m_header(f);
-    for (unsigned i = 0; i < w * h; i++) {
-        f->y[i] = 20 + i / w % 200;
-    }
-    for (unsigned i = 0; i < w * h / 2; i++) {
-        f->cb[i] = f->cr[i] = 128;
-    }
-    y4m_frame(file, f);
-    g_assert_true(g_file_set_contents(path, file->str, file->len, NULL));
-    start_source(path, "", dm2, "");
+    pool_src_acquire(pal ? POOL_SRC_RGB_STRIPE_625 : POOL_SRC_RGB_STRIPE_525,
+                     packing,
+                     pal ? write_rgb_stripe_625 : write_rgb_stripe_525);
     wait_queued(1);
     for (unsigned i = 0; i < pages; i++) {
         wr(MAP(0x1000000 / 0x4000 + i),
@@ -1602,28 +1787,30 @@ static void source_rgb_bottom_up(const char *packing, unsigned depth,
     capture(false);
     field_ns = FIELD_NS;
     got = guest_read(IN_HOST, row * h);
+    for (unsigned m = 0; m < 200; m++) {
+        want_row[m] = channel(255.0 / 219 * (20 + (int)m - 16)) * (int)scale;
+    }
     for (unsigned r = 0; r < h; r++) {
-        int want = channel(255.0 / 219 * (20 + (h - 1 - r) % 200 - 16));
+        int want = want_row[(h - 1 - r) % 200];
 
         for (unsigned x = 0; x < w; x++) {
-            for (int k = 0; k < 3; k++) {
-                int v = depth == 8 ? got[r * row + 3 * x + k] :
-                        (ldl_be_p(got + r * row + 4 * x) >> (22 - 10 * k)) &
-                        0x3ff;
+            if (depth == 8) {
+                for (int k = 0; k < 3; k++) {
+                    g_assert_cmpint(abs((int)got[r * row + 3 * x + k] - want),
+                                    <=, 2 * scale);
+                }
+            } else {
+                uint32_t word = ldl_be_p(got + r * row + 4 * x);
 
-                g_assert_cmpint(abs(v - want * (int)scale), <=, 2 * scale);
-            }
-            if (depth == 10) {
-                g_assert_cmpuint(ldl_be_p(got + r * row + 4 * x) & 3, ==,
-                                 0);
+                g_assert_cmpuint(word & 3, ==, 0);
+                for (int k = 0; k < 3; k++) {
+                    int v = (word >> (22 - 10 * k)) & 0x3ff;
+
+                    g_assert_cmpint(abs(v - want), <=, 2 * scale);
+                }
             }
         }
     }
-    qtest_quit(qts);
-    g_string_free(file, true);
-    frame_free(f);
-    g_unlink(path);
-    g_rmdir(dir);
 }
 
 static void test_source_rgb_bottom_up(void)
@@ -1676,7 +1863,7 @@ static void test_source_to_sink_lockstep(void)
 
         capture(n == 0);
         buf = guest_read(IN_HOST, bytes);
-        qtest_memwrite(qts, OUT_HOST, buf, bytes);
+        qtest_bufwrite(qts, OUT_HOST, buf, bytes);
         wr(RING_RESET_OUT, 0);
         ring_idx[0] = 0;
         wr(START_OUT, 0);
@@ -1926,7 +2113,7 @@ static void test_source_migration(void)
     from = qts;
     sgi_migrate_stopped(from, uri);
     qtest_quit(from);
-    dest = g_strdup_printf(MEMTX_TEST_DEVICE "-M octane2 -m 256 -cpu "
+    dest = g_strdup_printf(MEMTX_TEST_DEVICE "-M octane2 -m 64M -cpu "
                            OCTANE2_CPU " -bios %s -S -display none -vga none "
                            "-device sgi-video-file-source,id=src,path=%s,"
                            "loop=on,lockstep=on -device "
@@ -1978,7 +2165,7 @@ static void test_source_migration_fifo(void)
     sgi_migrate_stopped(from, uri);
     qtest_quit(from);
     fifo_write(fd, h->str, h->len);
-    dest = g_strdup_printf(MEMTX_TEST_DEVICE "-M octane2 -m 256 -cpu "
+    dest = g_strdup_printf(MEMTX_TEST_DEVICE "-M octane2 -m 64M -cpu "
                            OCTANE2_CPU " -bios %s -S -display none -vga none "
                            "-device sgi-video-file-source,id=src,path=%s "
                            "-device sgi-xt-digvid,slot=widget-10,"
@@ -2209,7 +2396,7 @@ static void test_source_restore_needs_source(void)
     from = qts;
     sgi_migrate_stopped(from, uri);
     qtest_quit(from);
-    dest = g_strdup_printf(MEMTX_TEST_DEVICE "-M octane2 -m 256 -cpu "
+    dest = g_strdup_printf(MEMTX_TEST_DEVICE "-M octane2 -m 64M -cpu "
                            OCTANE2_CPU " -bios %s -S -display none -vga none "
                            "-device sgi-xt-digvid,slot=widget-10,id=dm2 "
                            "-incoming defer", quoted);
@@ -2218,7 +2405,7 @@ static void test_source_restore_needs_source(void)
     qtest_qmp_assert_success(qts, "{'execute':'migrate-incoming',"
                              "'arguments':{'uri':%s,'exit-on-error':false}}",
                              uri);
-    for (int i = 0; i < 4000; i++) {
+    for (int i = 0; i < 40000; i++) {
         g_autofree char *status = NULL;
 
         r = qtest_qmp_assert_success_ref(qts, "{'execute':'query-migrate'}");
@@ -2228,7 +2415,7 @@ static void test_source_restore_needs_source(void)
             break;
         }
         g_assert_cmpstr(status, !=, "completed");
-        g_usleep(2000);
+        g_usleep(200);
     }
     r = qtest_qmp_assert_success_ref(qts, "{'execute':'query-migrate'}");
     g_assert_cmpstr(qdict_get_str(r, "status"), ==, "failed");
@@ -2341,6 +2528,7 @@ int main(int argc, char **argv)
     qtest_add_func("/octane2/xt-digvid-video/source-migration",
                    test_source_migration);
     result = g_test_run();
+    pool_cleanup();
     g_assert_cmpint(unlink(flash_path), ==, 0);
     g_free(flash_path);
     return result;
