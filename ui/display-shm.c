@@ -459,7 +459,27 @@ const DisplayChangeListenerOps dshm_head_dcl_ops = {
     .dpy_cursor_define = dshm_dcl_cursor_define,
 };
 
-/* The pointer mode is chosen when the head is published. */
+/* The pointer mode the console's current input device gives. */
+static uint32_t head_pointer_mode(DShmHead *h)
+{
+    if (h->con && qemu_input_is_absolute(h->con)) {
+        return DSHM_POINTER_ABSOLUTE;
+    }
+    return h->steerable ? DSHM_POINTER_STEERED : DSHM_POINTER_RELATIVE;
+}
+
+/* A tablet or vmmouse turning on, or off, after the head is published. */
+static void head_mode_changed(Notifier *n, void *data)
+{
+    DShmHead *h = container_of(n, DShmHead, mode_notifier);
+    uint32_t mode = head_pointer_mode(h);
+
+    if (h->oh && mode != h->pointer_mode) {
+        h->pointer_mode = mode;
+        odp_head_set_pointer_mode(h->oh, mode);
+    }
+}
+
 void dshm_head_set_steerable(DShmHead *h, bool steerable)
 {
     if (h) {
@@ -783,11 +803,7 @@ void dshm_head_announce(DShmHead *h)
     if (h->idx != UINT_MAX) {
         return;
     }
-    if (h->con && qemu_input_is_absolute(h->con)) {
-        spec.pointer_mode = 1;
-    } else {
-        spec.pointer_mode = h->steerable ? 3 : 2;
-    }
+    h->pointer_mode = spec.pointer_mode = head_pointer_mode(h);
     spec.source_index = h->con ? qemu_console_get_index(h->con) :
                                  d->n_sourceless++;
     h->oh = odp_head_add(d->odp, &spec, &ops, h);
@@ -798,6 +814,9 @@ void dshm_head_announce(DShmHead *h)
     }
     h->idx = odp_head_index(h->oh);
     d->heads[h->idx] = h;
+    h->mode_notifier.notify = head_mode_changed;
+    qemu_add_mouse_mode_change_notifier(&h->mode_notifier);
+    h->mode_on = true;
     h->changed = bitmap_new(MAX(h->height, 1));
     if (h->steerable) {
         odp_head_set_steerable(h->oh, true);
@@ -825,6 +844,10 @@ static void head_unpublish(DShmHead *h)
     if (h->dcl_on) {
         qemu_console_unregister_listener(&h->dcl);
         h->dcl_on = false;
+    }
+    if (h->mode_on) {
+        qemu_remove_mouse_mode_change_notifier(&h->mode_notifier);
+        h->mode_on = false;
     }
     if (h->oh) {
         OdpHead *oh = h->oh;
