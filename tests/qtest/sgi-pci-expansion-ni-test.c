@@ -39,7 +39,7 @@ typedef struct FixturePoolEntry {
     uint64_t last_used;
 } FixturePoolEntry;
 
-#define FIXTURE_POOL_MAX 16
+#define FIXTURE_POOL_MAX 32
 static FixturePoolEntry fixture_pool[FIXTURE_POOL_MAX];
 static unsigned fixture_pool_len;
 static uint64_t fixture_pool_use;
@@ -1698,7 +1698,7 @@ static void test_routed_ordinary_profile_exclusions(void)
         g_autofree char *options = g_strdup_printf(
             "-global sgi-pci-expansion-ni-fixture.wide-card=on %s",
             cases[n].fixture);
-        QTestState *qts = routed_start_fresh(options);
+        QTestState *qts = routed_start(options);
         uint64_t h = head(0, cases[n].head);
         uint64_t address = UINT64_C(0xa000000000000000) + ram;
         uint8_t actual[sizeof(source)];
@@ -1733,9 +1733,9 @@ static void test_routed_ordinary_profile_exclusions(void)
         qtest_memread(qts, RAM + 0x8000, actual, sizeof(actual));
         g_assert_cmpmem(actual, sizeof(actual), cases[n].write_bytes,
                         sizeof(actual));
-        qtest_quit(qts);
+        finish(qts);
     }
-    QTestState *narrow = routed_start_fresh(
+    QTestState *narrow = routed_start(
         "-global sgi-pci-expansion-ni-card.transfer-length=4");
     uint64_t h = head(0, 0);
 
@@ -1758,7 +1758,7 @@ static void test_routed_ordinary_profile_exclusions(void)
         g_assert_cmpmem(actual, 4, narrow_word, sizeof(narrow_word));
         g_assert_cmpmem(actual + 4, 4, untouched, sizeof(untouched));
     }
-    qtest_quit(narrow);
+    finish(narrow);
 }
 
 static void test_routed_direct32_read_placement(void)
@@ -2072,8 +2072,10 @@ static void test_routed_page_dma_non_ram(void)
     };
 
     for (unsigned n = 0; n < G_N_ELEMENTS(cases); n++) {
-        QTestState *qts = routed_start_fresh(cases[n].options);
+        QTestState *qts = routed_start(cases[n].options);
         uint64_t h = head(0, 0);
+        uint64_t irq0 = qtest_readq(qts, STATUS + 16);
+        uint64_t wr0 = qtest_readq(qts, STATUS + 112);
 
         routed_program(qts);
         configure_card(qts, 0);
@@ -2082,11 +2084,11 @@ static void test_routed_page_dma_non_ram(void)
         dma(qts, 0, 0x40000000 | (cases[n].target & 0xfff), payload,
             true, cases[n].result);
         if (n == 0) {
-            g_assert_cmphex(qtest_readq(qts, STATUS + 16), ==, 1);
+            g_assert_cmphex(qtest_readq(qts, STATUS + 16), ==, irq0 + 1);
             g_assert_cmphex(qtest_readq(qts, STATUS + 32), ==, payload);
         } else if (n == 1) {
             g_assert_cmphex(qtest_readq(qts, STATUS + 104), ==, payload);
-            g_assert_cmphex(qtest_readq(qts, STATUS + 112), ==, 1);
+            g_assert_cmphex(qtest_readq(qts, STATUS + 112), ==, wr0 + 1);
         } else if (n == 2) {
             uint8_t actual[8];
             const uint8_t expected[] = {
@@ -2266,7 +2268,7 @@ static void test_routed_page_alias_read_exclusions(void)
     };
 
     for (unsigned n = 0; n < G_N_ELEMENTS(cases); n++) {
-        QTestState *qts = routed_start_fresh(cases[n].options);
+        QTestState *qts = routed_start(cases[n].options);
         uint64_t h = head(0, 0);
         uint8_t after[sizeof(source)];
         uint64_t target = NODE(3) + cases[n].offset;
@@ -3403,7 +3405,7 @@ static QTestState *isp_start(const char *extra)
         "-global sgi-pci-expansion-ni-fixture.card-device=%u %s",
         isp_head, card_device, extra);
     QTestState *qts = strstr(extra, "power=on") ?
-                      management_start_fresh(options) : start_fresh(options);
+                      management_start(options) : start(options);
     uint64_t h = head(0, isp_head);
     uint64_t config = h + 0x20000 + card_device * 0x1000;
 
@@ -3581,6 +3583,7 @@ static void isp_interrupt(bool denied)
         "0xfffffffeffffffff" : "");
     uint64_t pending = denied ? 0 : UINT64_C(1) << 16;
     uint64_t count = denied ? 0 : 1;
+    uint64_t irq0 = qtest_readq(qts, STATUS + 16);
 
     set_number(qts, 11);
     configure_irq_pin(qts, isp_head, card_device, 16);
@@ -3589,7 +3592,7 @@ static void isp_interrupt(bool denied)
     g_assert_cmphex(isp_readw(qts, 0x0a) & 4, ==, 4);
     g_assert_cmphex(isp_readw(qts, 0x0c) & 1, ==, 1);
     intx_state(qts, isp_head, 1U << card_device, pending);
-    g_assert_cmphex(qtest_readq(qts, STATUS + 16), ==, count);
+    g_assert_cmphex(qtest_readq(qts, STATUS + 16), ==, irq0 + count);
     if (!denied) {
         g_assert_cmphex(qtest_readq(qts, STATUS + 24), ==,
                         UINT64_C(0x858001800090));
@@ -3607,7 +3610,7 @@ static void isp_interrupt(bool denied)
     g_assert_cmphex(isp_readw(qts, 0x0a) & 4, ==, 0);
     g_assert_cmphex(isp_readw(qts, 0x0c), ==, 0);
     intx_state(qts, isp_head, 0, 0);
-    g_assert_cmphex(qtest_readq(qts, STATUS + 16), ==, count * 2);
+    g_assert_cmphex(qtest_readq(qts, STATUS + 16), ==, irq0 + count * 2);
     if (denied) {
         const uint8_t expected[] = { 0x57, 0x13 };
         uint8_t bytes[2];
@@ -3619,7 +3622,7 @@ static void isp_interrupt(bool denied)
         qtest_memread(qts, RAM + 0x8000, bytes, sizeof(bytes));
         g_assert_cmpmem(bytes, sizeof(bytes), expected, sizeof(expected));
         intx_state(qts, isp_head, 0, 0);
-        g_assert_cmphex(qtest_readq(qts, STATUS + 16), ==, 0);
+        g_assert_cmphex(qtest_readq(qts, STATUS + 16), ==, irq0);
     } else {
         g_assert_cmphex(qtest_readq(qts, STATUS + 32), ==, 0x10);
     }
