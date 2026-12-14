@@ -18,6 +18,9 @@
 
 static int64_t virtual_ns;
 
+/* The stub producer counts the modes published to it. */
+extern unsigned dshm_stub_mode_publishes;
+
 int64_t cpus_get_virtual_clock(void)
 {
     return virtual_ns;
@@ -1119,6 +1122,7 @@ static void migration_case(const SGIScanoutMode *mode)
     QEMUFile *f = qemu_file_new_output(QIO_CHANNEL(bioc));
     g_autoptr(GByteArray) stream = g_byte_array_new();
     static const uint32_t image[1] = { 0xff123456 };
+    unsigned published;
     int64_t next;
 
     sgi_scanout_init(s, NULL, &head_ops, h);
@@ -1146,9 +1150,12 @@ static void migration_case(const SGIScanoutMode *mode)
     sgi_scanout_cleanup(s);
 
     sgi_scanout_init(&dst.scanout, NULL, &head_ops, h);
+    published = dshm_stub_mode_publishes;
     sgi_scanout_set_mode(&dst.scanout, &small);
+    g_assert_cmpuint(dshm_stub_mode_publishes - published, ==, 1);
     con.cursor_calls = 0;
     con.mouse_on = false;
+    published = dshm_stub_mode_publishes;
     bioc = qio_channel_buffer_new(stream->len);
     memcpy(bioc->data, stream->data, stream->len);
     bioc->usage = stream->len;
@@ -1158,6 +1165,8 @@ static void migration_case(const SGIScanoutMode *mode)
     qemu_fclose(f);
     object_unref(OBJECT(bioc));
 
+    /* A second publish would restart the producer's sample. */
+    g_assert_cmpuint(dshm_stub_mode_publishes - published, ==, 1);
     g_assert_cmpuint(dst.reg, ==, 1);
     g_assert_cmpuint(dst.scanout.mode.width, ==, mode->width);
     g_assert_cmpuint(dst.scanout.mode.fields, ==, mode->fields);
