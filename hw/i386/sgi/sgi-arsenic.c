@@ -604,16 +604,19 @@ static bool arsenic_lend_usable(void *opaque)
            s->gpu_ops->usable(s->gpu_opaque);
 }
 
-static bool arsenic_lend_compose(void *opaque, SgiGpuFrame *frame,
-                                 void (*done)(void *done_opaque, bool ok),
-                                 void *done_opaque)
+static DShmCompose arsenic_lend_compose(void *opaque, SgiGpuFrame *frame,
+                                        void (*done)(void *done_opaque,
+                                                     bool ok),
+                                        void *done_opaque)
 {
     SGIArsenicState *s = opaque;
     uint32_t plane[SGI_ARSENIC_PLANE_WORDS];
 
-    /* A compose that fails stops the machine in the engine: no CPU draw. */
-    return sgi_arsenic_plane(s->reg, plane) &&
-           s->gpu_ops->compose(s->gpu_opaque, plane, frame, done, done_opaque);
+    /* No plane is a mode change; a failed compose stops the machine. */
+    if (!sgi_arsenic_plane(s->reg, plane)) {
+        return DSHM_COMPOSE_RESIZING;
+    }
+    return s->gpu_ops->compose(s->gpu_opaque, plane, frame, done, done_opaque);
 }
 
 static void arsenic_lend_quiesce(void *opaque)

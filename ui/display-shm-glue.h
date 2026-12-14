@@ -67,6 +67,8 @@ void dshm_test_stimulus(DisplayShm *d, uint32_t head, uint32_t kind,
                         uint64_t seed, uint32_t step, uint32_t arg);
 void dshm_test_delay_next_mark(uint32_t head, uint32_t micros);
 void dshm_test_stop(void);
+/* How the test heads' GPU composes: 0 draws, 1 has no picture now, 2 fails. */
+uint32_t dshm_test_compose_mode(DisplayShm *d);
 #ifdef CONFIG_DARWIN
 /* IOSurfaces for the test heads' GPU images (display-shm-mach-test.c). */
 bool dshm_mach_test_surface_new(uint32_t w, uint32_t h, DisplayShmGpuSlot *out,

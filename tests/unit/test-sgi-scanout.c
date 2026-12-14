@@ -1605,11 +1605,11 @@ static void fake_gpu_slot_free(void *opaque, uint32_t id)
 {
 }
 
-static bool fake_gpu_compose(void *opaque, uint32_t id,
-                             void (*done)(void *done_opaque, bool ok),
-                             void *done_opaque)
+static DShmCompose fake_gpu_compose(void *opaque, uint32_t id,
+                                    void (*done)(void *done_opaque, bool ok),
+                                    void *done_opaque)
 {
-    return false;
+    return DSHM_COMPOSE_RESIZING;
 }
 
 static void fake_gpu_quiesce(void *opaque)

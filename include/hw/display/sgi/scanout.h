@@ -129,11 +129,11 @@ typedef struct SGIScanoutGpuOps {
     bool (*usable)(void *opaque);
     /*
      * Start composing the picture into image id. done runs on any thread
-     * once the GPU has finished it. False: not started, nothing will run.
+     * once the GPU has finished it, and only after QUEUED.
      */
-    bool (*compose)(void *opaque, uint32_t id,
-                    void (*done)(void *done_opaque, bool ok),
-                    void *done_opaque);
+    DShmCompose (*compose)(void *opaque, uint32_t id,
+                           void (*done)(void *done_opaque, bool ok),
+                           void *done_opaque);
     /* No compose is running or will call done after this returns. */
     void (*quiesce)(void *opaque);
     /*

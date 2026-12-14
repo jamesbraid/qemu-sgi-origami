@@ -124,6 +124,13 @@ typedef struct DisplayShmGpuSlot {
     uint64_t fence_value;
 } DisplayShmGpuSlot;
 
+/* What a board did with a request to compose. */
+typedef enum DShmCompose {
+    DSHM_COMPOSE_QUEUED,    /* started: done will run */
+    DSHM_COMPOSE_RESIZING,  /* no picture of the image's size now: no error */
+    DSHM_COMPOSE_FAILED,    /* could not: the viewer's GPU images fail */
+} DShmCompose;
+
 typedef struct DShmGpuOps {
     /* Make image id for the head's mode; the producer owns out->handle. */
     bool (*slot_new)(void *opaque, uint32_t id, uint32_t width,
@@ -133,13 +140,12 @@ typedef struct DShmGpuOps {
     /* Optional: false while the GPU is still opening. */
     bool (*ready)(void *opaque);
     /*
-     * Start composing the head's picture into image id. done runs on any
-     * thread once the GPU has finished, and must not run after the head's
-     * dshm_head_set_gpu(NULL). False: not started, done will not run.
+     * Compose the head's picture into image id. Only QUEUED runs done, on any
+     * thread, and never after dshm_head_set_gpu(NULL).
      */
-    bool (*compose)(void *opaque, uint32_t id,
-                    void (*done)(void *done_opaque, bool ok),
-                    void *done_opaque);
+    DShmCompose (*compose)(void *opaque, uint32_t id,
+                           void (*done)(void *done_opaque, bool ok),
+                           void *done_opaque);
 } DShmGpuOps;
 
 /* The head's GPU, or NULL for none: its images are freed. */

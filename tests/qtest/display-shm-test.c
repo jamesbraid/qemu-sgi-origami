@@ -130,6 +130,63 @@ static void test_input(void)
     qtest_quit(qts);
 }
 
+#if defined(V_GPU) && !defined(CONFIG_ANDROID_AHB)
+static void qom_set_u32(QTestState *qts, const char *name, uint32_t value)
+{
+    qtest_qmp_assert_success(qts, "{'execute': 'qom-set', 'arguments': "
+                             "{'path': '/machine/peripheral/dshm', "
+                             "'property': %s, 'value': %u}}", name, value);
+}
+
+static Viewer *open_gpu_viewer(void)
+{
+    return v_open(sock_path, (VOpts) { .credit = 1, .test = true,
+                                       .dmabuf = true,
+                                       .storage1 = V_GPU_CLASS });
+}
+
+/*
+ * A board with no picture for the image now (a mode change) is no error: the
+ * viewer stays, and the next sample composes.
+ */
+static void test_compose_refused_is_no_error(void)
+{
+    QTestState *qts = start_malta("");
+    Viewer *v;
+    VFrame f;
+
+    qom_set_u32(qts, "x-test-compose", 1);
+    v = open_gpu_viewer();
+    v_request(v, 0, DSHM_REQ_FRAME, 0, 0, DSHM_REQ_SAMPLE_NOW);
+    g_assert_false(v_frame(v, &f, V_QUIET_MS));
+    g_assert_cmpuint(qom_u64(qts, "gpu-buffer-failures"), ==, 0);
+    g_assert_cmpuint(qom_u64(qts, "path-fallbacks"), ==, 0);
+    qom_set_u32(qts, "x-test-compose", 0);
+    v_request(v, 0, DSHM_REQ_FRAME, 0, 0, DSHM_REQ_SAMPLE_NOW);
+    g_assert_true(v_frame(v, &f, V_WAIT_MS));
+    g_assert_false(v->closed);
+    v_release(v, &f);
+    v_close(v);
+    qtest_quit(qts);
+}
+
+/* A board whose compose fails is an error the producer counts and reports. */
+static void test_compose_failure_is_reported(void)
+{
+    QTestState *qts = start_malta("");
+    Viewer *v;
+    VFrame f;
+
+    qom_set_u32(qts, "x-test-compose", 2);
+    v = open_gpu_viewer();
+    v_request(v, 0, DSHM_REQ_FRAME, 0, 0, DSHM_REQ_SAMPLE_NOW);
+    g_assert_false(v_frame(v, &f, V_QUIET_MS));
+    g_assert_cmpuint(qom_u64(qts, "gpu-buffer-failures"), >=, 1);
+    v_close(v);
+    qtest_quit(qts);
+}
+#endif
+
 int main(int argc, char **argv)
 {
     int ret;
@@ -142,6 +199,12 @@ int main(int argc, char **argv)
     qtest_add_func("display-shm/properties", test_properties);
     qtest_add_func("display-shm/first-frame", test_first_frame);
     qtest_add_func("display-shm/input", test_input);
+#if defined(V_GPU) && !defined(CONFIG_ANDROID_AHB)
+    qtest_add_func("display-shm/compose-refused-is-no-error",
+                   test_compose_refused_is_no_error);
+    qtest_add_func("display-shm/compose-failure-is-reported",
+                   test_compose_failure_is_reported);
+#endif
     ret = g_test_run();
 
     g_rmdir(sock_dir);

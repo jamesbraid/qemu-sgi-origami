@@ -290,18 +290,25 @@ static bool sgl_usable(void *opaque)
     return g->board->usable(g->opaque);
 }
 
-static bool sgl_compose(void *opaque, uint32_t id,
-                        void (*done)(void *done_opaque, bool ok),
-                        void *done_opaque)
+static DShmCompose sgl_compose_failed(SgiGpuLend *g, const char *what)
+{
+    error_report("%s: cannot compose the GPU scan-out: %s", g->who, what);
+    return DSHM_COMPOSE_FAILED;
+}
+
+static DShmCompose sgl_compose(void *opaque, uint32_t id,
+                               void (*done)(void *done_opaque, bool ok),
+                               void *done_opaque)
 {
     SgiGpuLend *g = opaque;
     SglFrame *slot = sgl_frame(g, id);
     SglVerify *v = NULL;
     SglOverlay *o = NULL;
+    DShmCompose r;
     int made;
 
     if (!slot) {
-        return false;
+        return sgl_compose_failed(g, "no such image");
     }
     if (g->verify) {
         v = g_new0(SglVerify, 1);
@@ -334,11 +341,13 @@ static bool sgl_compose(void *opaque, uint32_t id,
                     g_free(v->expect);
                     g_free(v);
                 }
-                return false;
+                return sgl_compose_failed(g, "the overlay windows cannot be "
+                                          "drawn");
             }
         }
     }
-    if (!g->board->compose(g->opaque, slot->frame, done, done_opaque)) {
+    r = g->board->compose(g->opaque, slot->frame, done, done_opaque);
+    if (r != DSHM_COMPOSE_QUEUED) {
         if (o) {
             sgi_gpu_overlay_job_free(o->job);
             g_free(o);
@@ -347,9 +356,8 @@ static bool sgl_compose(void *opaque, uint32_t id,
             g_free(v->expect);
             g_free(v);
         }
-        return false;
     }
-    return true;
+    return r;
 }
 
 static void sgl_quiesce(void *opaque)

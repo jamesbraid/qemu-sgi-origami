@@ -5,6 +5,7 @@
 
 #include "hw/core/sysbus.h"
 #include "hw/display/sgi-gpu.h"
+#include "ui/display-shm.h"
 #include "qom/object.h"
 
 #define TYPE_SGI_ARSENIC "sgi-arsenic"
@@ -105,12 +106,13 @@ typedef struct SGIArsenicGpu {
     /*
      * Queue a compose of the plane (SGI_ARSENIC_PLANE_WORDS words) into frame
      * and call done(done_opaque, ok) from any thread once the GPU has
-     * finished it. False: not queued, because the frame is another size or
-     * the device has failed, which stops the machine. Main loop.
+     * finished it. RESIZING: the frame is another size. FAILED: the device
+     * has failed, which stops the machine. Main loop.
      */
-    bool (*compose)(void *opaque, const uint32_t *plane, SgiGpuFrame *frame,
-                    void (*done)(void *done_opaque, bool ok),
-                    void *done_opaque);
+    DShmCompose (*compose)(void *opaque, const uint32_t *plane,
+                           SgiGpuFrame *frame,
+                           void (*done)(void *done_opaque, bool ok),
+                           void *done_opaque);
     /*
      * Compose the plane into out (cap words) and call done from any thread
      * once it is written. False: not queued. Main loop.

@@ -12,6 +12,7 @@
 #include "sgi_odyssey.h"
 #include "ati_r300.h"
 #include "hw/display/sgi-gpu.h"
+#include "ui/display-shm.h"
 
 typedef struct SgiGpuEngineLend SgiGpuEngineLend;
 
@@ -60,11 +61,14 @@ uint64_t sgi_gpu_engine_lend_generation(const SgiGpuEngineLend *l);
 /* The engine's picture size without composing; false with no video mode. */
 bool sgi_gpu_engine_lend_size(const SgiGpuEngineLend *l, uint32_t *w,
                               uint32_t *h);
-/* The engine draws its picture into frame; false: none, or of another size. */
-bool sgi_gpu_engine_lend_compose(SgiGpuEngineLend *l, SgiGpuFrame *frame,
-                                 uint64_t *generation,
-                                 void (*done)(void *opaque, bool ok),
-                                 void *opaque);
+/*
+ * The engine draws its picture into frame. RESIZING: none, or of another
+ * size; FAILED: the engine or the GPU could not. Neither runs done.
+ */
+DShmCompose sgi_gpu_engine_lend_compose(SgiGpuEngineLend *l, SgiGpuFrame *frame,
+                                        uint64_t *generation,
+                                        void (*done)(void *opaque, bool ok),
+                                        void *opaque);
 /*
  * Read the engine's picture (0x00RRGGBB) into out, cap words, on the worker;
  * done runs there. False: *w, *h hold its size. One at a time, out kept.

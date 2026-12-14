@@ -1237,13 +1237,14 @@ static bool odyssey_lend_usable(void *opaque)
     return s->engine && sgi_gpu_ready(s->gpu) && !sgi_gpu_lost(s->gpu);
 }
 
-static bool odyssey_lend_compose(void *opaque, SgiGpuFrame *frame,
-                                 void (*done)(void *done_opaque, bool ok),
-                                 void *done_opaque)
+static DShmCompose odyssey_lend_compose(void *opaque, SgiGpuFrame *frame,
+                                        void (*done)(void *done_opaque,
+                                                     bool ok),
+                                        void *done_opaque)
 {
     SGIOdysseyState *s = opaque;
     uint32_t w, h;
-    bool queued;
+    DShmCompose r;
 
     sgi_head_work_enter_work();
     trace_sgi_odyssey_scanout("lend", s->frame_width, s->frame_height);
@@ -1252,23 +1253,23 @@ static bool odyssey_lend_compose(void *opaque, SgiGpuFrame *frame,
      * engine moves the generation when the board goes idle.
      */
     WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
-        queued = sgi_gpu_engine_lend_compose(s->engine_lend, frame,
-                                             &s->lend_gen, done, done_opaque);
+        r = sgi_gpu_engine_lend_compose(s->engine_lend, frame, &s->lend_gen,
+                                        done, done_opaque);
     }
-    if (!queued) {
-        if (odyssey_lend_size(s, &w, &h) &&
+    if (r != DSHM_COMPOSE_QUEUED) {
+        if (r == DSHM_COMPOSE_RESIZING && odyssey_lend_size(s, &w, &h) &&
             (w != s->frame_width || h != s->frame_height)) {
             s->lend_resize = true;
             qemu_bh_schedule(s->bh);
         }
         sgi_head_work_leave();
-        return false;
+        return r;
     }
     s->lend_busy = odyssey_busy(s);
     /* Current as composed; a later change marks it (odyssey_frame_changed). */
     s->lend_dirty = false;
     sgi_head_work_leave();
-    return true;
+    return r;
 }
 
 static void odyssey_lend_quiesce(void *opaque)

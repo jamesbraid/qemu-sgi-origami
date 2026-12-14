@@ -1113,10 +1113,10 @@ static bool sgi_scanout_gpu_ready_op(void *opaque)
     return !s->gpu->ops->ready || s->gpu->ops->ready(s->gpu->opaque);
 }
 
-static bool sgi_scanout_gpu_compose_op(void *opaque, uint32_t id,
-                                       void (*done)(void *done_opaque,
-                                                    bool ok),
-                                       void *done_opaque)
+static DShmCompose sgi_scanout_gpu_compose_op(void *opaque, uint32_t id,
+                                              void (*done)(void *done_opaque,
+                                                           bool ok),
+                                              void *done_opaque)
 {
     SGIScanout *s = opaque;
 

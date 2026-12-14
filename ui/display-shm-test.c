@@ -258,12 +258,18 @@ static bool test_gpu_ready(void *opaque)
 }
 
 /* The "GPU" draws the head's picture at once. */
-static bool test_gpu_compose(void *opaque, uint32_t id,
-                             void (*done)(void *done_opaque, bool ok),
-                             void *done_opaque)
+static DShmCompose test_gpu_compose(void *opaque, uint32_t id,
+                                    void (*done)(void *done_opaque, bool ok),
+                                    void *done_opaque)
 {
     TestHead *t = opaque;
 
+    switch (dshm_test_compose_mode(t->h->d)) {
+    case 1:
+        return DSHM_COMPOSE_RESIZING;
+    case 2:
+        return DSHM_COMPOSE_FAILED;
+    }
     for (unsigned i = 0; i < TEST_IMAGES; i++) {
         TestImage *im = &t->image[i];
         uint8_t *map;
@@ -283,9 +289,9 @@ static bool test_gpu_compose(void *opaque, uint32_t id,
         dshm_mach_test_surface_unlock(im->surface);
 #endif
         done(done_opaque, true);
-        return true;
+        return DSHM_COMPOSE_QUEUED;
     }
-    return false;
+    return DSHM_COMPOSE_FAILED;
 }
 
 static const DShmGpuOps test_gpu_ops = {
