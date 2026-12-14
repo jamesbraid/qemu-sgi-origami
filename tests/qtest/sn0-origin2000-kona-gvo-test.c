@@ -495,7 +495,7 @@ static void test_draw_behind_compose_reaches_gvo_head(void)
     kona_fence_at(s, KONA_QOM_PATH);
     set_delay(s, 150);
     reads = qom_int(s, KONA_QOM_PATH, "x-test-compose-reads");
-    v_request(v, 1, DSHM_REQ_FRAME, 0, 0, DSHM_REQ_SAMPLE_NOW);
+    v_request(v, 2, DSHM_REQ_FRAME, 0, 0, DSHM_REQ_SAMPLE_NOW);
     wait_compose_read(s, reads);
     draw_box(s, 0x80);
     kona_fence_at(s, KONA_QOM_PATH);

@@ -24,6 +24,9 @@
 
 #define WIDTH 1280
 #define HEIGHT 1024
+/* The test head of display-shm's x-test is head 0. */
+#define MGRAS_HEAD 1
+
 #define MACHINE_BASE "-M origin2000 -device sgi-mgras,slot=io3"
 
 static bool gpu_available(void)
@@ -141,7 +144,7 @@ static uint32_t *screendump(const char *dir)
 
 static bool next_frame_within(Viewer *v, VFrame *f, int ms)
 {
-    v_request(v, 0, DSHM_REQ_FRAME, 0, 0, DSHM_REQ_SAMPLE_NOW);
+    v_request(v, MGRAS_HEAD, DSHM_REQ_FRAME, 0, 0, DSHM_REQ_SAMPLE_NOW);
     return v_frame(v, f, ms);
 }
 
@@ -569,7 +572,7 @@ static void follow_draws(bool lent)
         draw_block(20 + i * 10, 23 + i * 10, 10, 13);
         /* The draw runs on the engine's worker: frames until it shows. */
         for (unsigned tries = 0; tries < 20; tries++) {
-            v_request(v, 0, DSHM_REQ_FRAME, seen, 0, 0);
+            v_request(v, MGRAS_HEAD, DSHM_REQ_FRAME, seen, 0, 0);
             g_assert_true(frame_on_retraces(v, &f));
             seen = f.serial;
             if ((lent ? v_gpu_px(v, &f, 20 + i * 10, row_of(10)) :
@@ -624,7 +627,7 @@ static void test_lent_frame_after_resume(void)
     draw_block(30, 33, 10, 13);
     qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
     for (unsigned i = 0; i < 100; i++) {
-        v_request(v, 0, DSHM_REQ_FRAME, f.serial, 0, 0);
+        v_request(v, MGRAS_HEAD, DSHM_REQ_FRAME, f.serial, 0, 0);
         g_assert_true(frame_on_retraces(v, &f));
         if (v_gpu_px(v, &f, 30, row_of(10)) == 0xff0000) {
             break;
@@ -661,14 +664,14 @@ static void test_mode_change(void)
     }
     qtest_writew(qts, REG_VC3_RAM, 0xffff);
     qtest_writel(qts, REG_VC3_INDEXDATA, VC3_INDEXDATA(4, 0x1000));
-    for (unsigned i = 0; i < 100 && v->head[0].width != 640; i++) {
+    for (unsigned i = 0; i < 100 && v->head[MGRAS_HEAD].width != 640; i++) {
         if (next_frame_within(v, &f, 100)) {
             v_release(v, &f);
         }
         g_usleep(10000);
     }
-    g_assert_cmpuint(v->head[0].width, ==, 640);
-    g_assert_cmpuint(v->head[0].height, ==, 480);
+    g_assert_cmpuint(v->head[MGRAS_HEAD].width, ==, 640);
+    g_assert_cmpuint(v->head[MGRAS_HEAD].height, ==, 480);
     g_assert_true(frame_with_pixel(v, &f, true, 5, 100, 0x445566));
     v_release(v, &f);
     g_assert_cmpuint(mgras_qom_get_uint(qts, "x-test-cpu-frames"), ==, cpu0);
@@ -832,20 +835,21 @@ static void mode_during_readback(unsigned lines, unsigned width)
     qtest_writew(qts, REG_VC3_RAM, 0xffff);
     qtest_writel(qts, REG_VC3_INDEXDATA, VC3_INDEXDATA(4, 0x1000));
     g_usleep(300 * 1000);
-    v_request(lent, 0, DSHM_REQ_FRAME, 0, 0, DSHM_REQ_SAMPLE_NOW);
-    v_request(shm, 0, DSHM_REQ_FRAME, 0, 0, DSHM_REQ_SAMPLE_NOW);
+    v_request(lent, MGRAS_HEAD, DSHM_REQ_FRAME, 0, 0, DSHM_REQ_SAMPLE_NOW);
+    v_request(shm, MGRAS_HEAD, DSHM_REQ_FRAME, 0, 0, DSHM_REQ_SAMPLE_NOW);
     reply = qtest_qmp_receive(qts);
     g_assert_true(qdict_haskey(reply, "return"));
     qobject_unref(reply);
     unlink(path);
-    for (unsigned i = 0; i < 100 && lent->head[0].width != width; i++) {
+    for (unsigned i = 0;
+         i < 100 && lent->head[MGRAS_HEAD].width != width; i++) {
         if (next_frame_within(lent, &fl, 100)) {
             v_release(lent, &fl);
         }
         g_usleep(10000);
     }
-    g_assert_cmpuint(lent->head[0].width, ==, width);
-    g_assert_cmpuint(lent->head[0].height, ==, lines);
+    g_assert_cmpuint(lent->head[MGRAS_HEAD].width, ==, width);
+    g_assert_cmpuint(lent->head[MGRAS_HEAD].height, ==, lines);
     qtest_qmp_assert_success(qts, "{'execute': 'query-status'}");
     v_close(lent);
     v_close(shm);
@@ -883,7 +887,7 @@ static void test_screendump_during_viewer_read(void)
     v_release(v, &f);
     draw_block(50, 53, 50, 53);
     g_usleep(200 * 1000);
-    v_request(v, 0, DSHM_REQ_FRAME, 0, 0, DSHM_REQ_SAMPLE_NOW);
+    v_request(v, MGRAS_HEAD, DSHM_REQ_FRAME, 0, 0, DSHM_REQ_SAMPLE_NOW);
     g_usleep(300 * 1000);
     draw_block(10, 13, 10, 13);
     /* The draws are on the worker: the dump takes what it has drawn. */

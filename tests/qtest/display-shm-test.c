@@ -66,7 +66,6 @@ static void test_properties(void)
     } refused[] = {
         { ",x-gpu-buffers-fault=sideways", "x-gpu-buffers-fault is" },
         { ",steering=sometimes", "steering is off, on or auto" },
-        { ",shm-prefix=/x", "shm-prefix is not implemented" },
         { ",vulkan=on", "vulkan and udmabuf are not implemented" },
         { ",max-viewers=9", "max-viewers is 1 to 8" },
     };
@@ -79,6 +78,9 @@ static void test_properties(void)
     }
 }
 
+/* The test head is head 0; the VGA is a surface head after it. */
+#define VGA_HEAD 1
+
 /* A VGA is a surface head: its first frame is whole, and the counters move. */
 static void test_first_frame(void)
 {
@@ -87,13 +89,13 @@ static void test_first_frame(void)
     Viewer *v = v_open(sock_path, (VOpts) { .credit = 1, .test = true });
     VFrame f;
 
-    g_assert_true(v->head[0].present);
-    g_assert_cmpuint(v->head[0].flags & DSHM_HEAD_UNSUPPORTED, ==, 0);
+    g_assert_true(v->head[VGA_HEAD].present);
+    g_assert_cmpuint(v->head[VGA_HEAD].flags & DSHM_HEAD_UNSUPPORTED, ==, 0);
     g_assert_cmpuint(qom_u64(qts, "frames-sent"), ==, 0);
-    v_request(v, 0, DSHM_REQ_FRAME, 0, 0, DSHM_REQ_SAMPLE_NOW);
+    v_request(v, VGA_HEAD, DSHM_REQ_FRAME, 0, 0, DSHM_REQ_SAMPLE_NOW);
     g_assert_true(v_frame(v, &f, V_WAIT_MS));
     g_assert_cmpuint(f.damage_kind, ==, DSHM_DAMAGE_WHOLE);
-    g_assert_cmpuint(v->head[0].width, >, 0);
+    g_assert_cmpuint(v->head[VGA_HEAD].width, >, 0);
     g_assert_cmpuint(qom_u64(qts, "frames-sent"), >=, 1);
     g_assert_cmpuint(qom_u64(qts, "gpu-buffer-failures"), ==, 0);
     g_assert_cmpuint(qom_u64(qts, "path-fallbacks"), ==, 0);
@@ -115,7 +117,7 @@ static void test_input(void)
     g_assert_cmpuint(le32(m.d + 8) & 1, ==, 1);
     v_msg_free(&m);
     g_assert_cmpuint(qom_u64(qts, "input-seq"), ==, 0);
-    v_key(v, 0, 30, 1);
+    v_key(v, VGA_HEAD, 30, 1);
     v_sync(v, false, 0);
     g_assert_true(v_echo(v, &e, V_WAIT_MS));
     g_assert_cmpuint(e.kind, ==, 1);
