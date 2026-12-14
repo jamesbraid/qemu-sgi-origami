@@ -436,8 +436,9 @@ def keep_cores(build, failed):
 
 
 class Build:
-    def __init__(self, path):
+    def __init__(self, path, rebuild=True):
         self.path = path
+        self.rebuild = rebuild
         self.python = path / 'pyvenv/bin/python3'
         # A reused build directory must not report an earlier run's failures.
         (path / FAILING_TESTS_FILE).unlink(missing_ok=True)
@@ -495,8 +496,10 @@ class Build:
             kept.write_text(summary + '\n', encoding='utf-8')
 
     def meson_test(self, logbase, args, expect, processes=None,
-                   setup='qemu:thorough', rebuild=True):
+                   setup='qemu:thorough', rebuild=None):
         """Run one Meson test invocation and check its JUnit report."""
+        if rebuild is None:
+            rebuild = self.rebuild
         # The big launch qtests size their memory check by it.
         env = dict(os.environ)
         if processes:
@@ -509,17 +512,22 @@ class Build:
             raise
         self.check_report(logbase, expect)
 
-    def test_prerequisites(self, names=(), suites=()):
+    def test_prerequisites(self, names=(), suites=(), non_default_only=None):
         """Name the build outputs the selected tests depend on.
 
         Meson test builds them itself, but two invocations doing that in
         one build directory at once would run ninja twice at once.
         """
+        if non_default_only is None:
+            non_default_only = not self.rebuild
         tests = json.loads(output([self.meson, 'introspect', '--tests',
                                    self.path]))
         targets = json.loads(output([self.meson, 'introspect', '--targets',
                                      self.path]))
-        files = {target['id']: target['filename'] for target in targets}
+        files = {target['id']: target['filename']
+                 for target in targets
+                 if not non_default_only
+                 or not target.get('build_by_default', True)}
         wanted = set()
         for test in tests:
             suites_of_test = {entry.split(':', 1)[-1]
@@ -527,7 +535,16 @@ class Build:
             if test['name'] in names or suites_of_test & set(suites):
                 wanted.update(test.get('depends', []))
         return sorted({os.path.relpath(name, self.path)
-                       for target in wanted for name in files[target]})
+                       for target in wanted if target in files
+                       for name in files[target]})
+
+    def build_non_default_prerequisites(self, names=(), suites=()):
+        """Build non-default test prerequisites when rebuilds are skipped."""
+        if self.rebuild:
+            return
+        prerequisites = self.test_prerequisites(names, suites)
+        if prerequisites:
+            self.ninja(*prerequisites)
 
     def meson_tests_concurrently(self, jobs, workers, names=(), suites=()):
         """Run Meson test invocations at once, then check every report.
@@ -1247,7 +1264,7 @@ def smoke(args):
     and the ROM suite run in the full run, which the merge queue dispatches
     before every land, so they are not repeated here.
     """
-    build = Build(args.build)
+    build = Build(args.build, rebuild=not getattr(args, 'no_rebuild', False))
     script_suites(BUILD_SCRIPT_SUITES, build.python)
     build.ninja(*(f'tests/functional/mips64-{target[len("func-mips64-"):]}'
                   '.tstamp' for target, *_ in GENERATED_ROM_FUNCTIONAL))
@@ -1278,6 +1295,7 @@ def smoke(args):
         SMOKE_QTEST_BUDGET_S, UNMEASURED_QTEST_S)
     quick = [test for test in kept if test != QOS_TEST]
     if quick:
+        build.build_non_default_prerequisites(names=quick)
         names = build.path / 'quick-qtests.txt'
         names.write_text('\n'.join(quick) + '\n', encoding='utf-8')
         expected = build.path / 'expected-qtests.txt'
@@ -1287,6 +1305,7 @@ def smoke(args):
     if QOS_TEST in kept:
         # In the slow suite, which the quick setup leaves out, so run it
         # under the thorough setup that names it.
+        build.build_non_default_prerequisites(names=[QOS_TEST])
         names = build.path / 'qos-qtests.txt'
         names.write_text(QOS_TEST + '\n', encoding='utf-8')
         expected = build.path / 'expected-qos-qtests.txt'
@@ -1298,6 +1317,7 @@ def smoke(args):
 
     names = build.path / 'rust-device-qtests.txt'
     device_qtests = RUST_DEVICE_QTESTS + DISPLAY_CONFORMANCE_QTESTS
+    build.build_non_default_prerequisites(names=device_qtests)
     names.write_text('\n'.join(device_qtests) + '\n', encoding='utf-8')
     expected = build.path / 'expected-rust-device-qtests.txt'
     build.list_meson_tests(expected, '--names-from', names)
@@ -1309,6 +1329,8 @@ def smoke(args):
     build.list_meson_tests(expected, '--suite', 'qemu:rust',
                            '--exclude-suite', 'qemu:doc',
                            '--exclude-suite', 'qemu:sgi-rust-crates')
+    build.build_non_default_prerequisites(
+        names=expected.read_text(encoding='utf-8').split())
     build.meson_test('smoke-rust', ['--suite', 'qemu:rust',
                                     '--no-suite', 'qemu:doc',
                                     '--no-suite', 'qemu:sgi-rust-crates'],
@@ -1318,6 +1340,7 @@ def smoke(args):
         {f'rust-{c}-tests': s for c, s in RUST_CRATE_S.items()},
         crate_ranks(args.base), SMOKE_RUST_BUDGET_S, RUST_CRATE_DEFAULT_S)
     if crates:
+        build.build_non_default_prerequisites(names=crates)
         names = build.path / 'rust-crate-tests.txt'
         names.write_text('\n'.join(crates) + '\n', encoding='utf-8')
         expected = build.path / 'expected-rust-crates.txt'
@@ -1328,6 +1351,7 @@ def smoke(args):
     if iotests:
         # The iotest is in the slow block suite, which the quick setup
         # leaves out, so run it under the thorough setup that names it.
+        build.build_non_default_prerequisites(names=iotests)
         names = build.path / 'chd-iotest.txt'
         names.write_text('\n'.join(iotests) + '\n', encoding='utf-8')
         expected = build.path / 'expected-chd-iotest.txt'
@@ -1586,6 +1610,7 @@ def full_qtest(build, index, count, thorough=False):
     logbase = f'full-qtest-{index}-of-{count}'
     expected = build.path / f'{logbase}.expected'
     expected.write_text('\n'.join(share) + '\n', encoding='utf-8')
+    build.build_non_default_prerequisites(names=share)
     try:
         build.meson_test(logbase, share, expected,
                          processes=QTEST_PROCESSES, setup=setup)
@@ -1603,7 +1628,7 @@ def full_qtest(build, index, count, thorough=False):
         retry_expected.write_text('\n'.join(failed) + '\n', encoding='utf-8')
         build.meson_test(retry_logbase, failed, retry_expected,
                          processes=min(QTEST_PROCESSES, len(failed)),
-                         setup=setup)
+                         setup=setup, rebuild=False)
         flakes = build.path / RECOVERED_FLAKES_FILE
         flakes.parent.mkdir(parents=True, exist_ok=True)
         with open(flakes, 'a', encoding='utf-8') as out:
@@ -1655,7 +1680,7 @@ def full_part(text):
 
 
 def full(args):
-    build = Build(args.build)
+    build = Build(args.build, rebuild=not getattr(args, 'no_rebuild', False))
     thorough = getattr(args, 'thorough', False)
     if args.part is None:
         full_functional(build)
@@ -1875,6 +1900,9 @@ def main(argv=None):
                       help='run these space-separated Meson test names '
                            'instead of selecting from the diff (default: '
                            '$SMOKE_QTESTS)')
+    mode.add_argument('--no-rebuild', action='store_true',
+                      help='pass --no-rebuild to meson test and build only '
+                           'non-default test prerequisites')
     mode.set_defaults(func=smoke)
 
     mode = modes.add_parser(
@@ -1893,6 +1921,9 @@ def main(argv=None):
     mode.add_argument('--thorough', action='store_true',
                       help='run qtests under qemu:thorough instead of '
                            'qemu:quick')
+    mode.add_argument('--no-rebuild', action='store_true',
+                      help='pass --no-rebuild to meson test and build only '
+                           'non-default test prerequisites')
     mode.set_defaults(func=full)
 
     mode = modes.add_parser(

@@ -261,7 +261,7 @@ jobs:
               -e PR_BASE_SHA="$PR_BASE_SHA" -e SMOKE_QTESTS="$SMOKE_QTESTS" \
               -e QEMU_TEST_SGI_ASSET_DIR=/src/sgi-assets \
               -e QEMU_TEST_SGI_REQUIRE_MESA=1 \
-              "$IMAGE_ID" python3 scripts/ci/sgi-check smoke
+              "$IMAGE_ID" python3 scripts/ci/sgi-check smoke --no-rebuild
 
       - name: retain failure diagnostics
         if: ${{ failure() }}
@@ -684,7 +684,7 @@ jobs:
           bash scripts/ci/runner-setup run-tests -v "$WORKSPACE_VOLUME:/src" -w /src \
               -e QEMU_TEST_SGI_ASSET_DIR=/src/sgi-assets \
               -e QEMU_TEST_SGI_REQUIRE_MESA=1 \
-              "$IMAGE_ID" python3 scripts/ci/sgi-check full --part "$PART"
+              "$IMAGE_ID" python3 scripts/ci/sgi-check full --part "$PART" --no-rebuild
 
       - name: retain failure diagnostics
         if: ${{ failure() }}
