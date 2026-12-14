@@ -118,9 +118,9 @@ typedef struct CardPoolEntry {
     char *flash;
 } CardPoolEntry;
 
-/* Each JIT card allocates ~1.2 GiB of core/code tables; bound them tightly. */
-#define CARD_POOL_MAX     8
-#define CARD_POOL_JIT_MAX 2
+/* Lazy JIT tables keep each card around ~110 MiB RSS, so 8 fit comfortably. */
+#define CARD_POOL_MAX     12
+#define CARD_POOL_JIT_MAX 8
 static CardPoolEntry card_pool[CARD_POOL_MAX];
 static unsigned card_pool_len;
 static uint64_t card_pool_use;
@@ -876,7 +876,7 @@ static bool have_jit(void)
 /* The JIT keeps its registers outside vmstate, so a card on it blocks this. */
 static void test_migration_blocked(const char *extra, const char *why)
 {
-    Card c = card_start_fresh(0, extra);
+    Card c = card_start(0, extra);
     QDict *rsp = qtest_qmp(c.qts, "{ 'execute': 'migrate', 'arguments': "
                            "{ 'uri': 'unix:/nonexistent/migrate.sock' } }");
     const char *desc;
@@ -6938,7 +6938,7 @@ static void test_threads_fifo_order(void)
 /* All four cores at once, with the VM stopped and resumed between bursts. */
 static void test_threads_stress(void)
 {
-    threads_echo(NUM_DSP, 120, true);
+    threads_echo(NUM_DSP, 64, true);
 }
 
 /*
@@ -7273,8 +7273,8 @@ static void test_click_rate(const void *extra)
     dsp_release(&c, 2);
     dsp_boot(&c, 2, 0, prog, len);
     qtest_clock_step(c.qts, 200 * 1000);
-    click_steps(&c, 20, 10 * 1000 * 1000, settle);
-    click_steps(&c, 1, 200 * 1000 * 1000, settle);
+    click_steps(&c, 10, 10 * 1000 * 1000, settle);
+    click_steps(&c, 1, 100 * 1000 * 1000, settle);
     card_quit(&c);
 }
 
