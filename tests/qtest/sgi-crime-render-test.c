@@ -20,10 +20,282 @@
 #define MTE (RE + 0x3000)
 #define STATUS (RE + 0x4000)
 
+#ifndef TESTS_CRIME_QTEST_SHIM_H
+#define CRIME_SLOT_RAM_BYTES (64 * MiB)
+#define CRIME_DIRTY_PAGE_SHIFT 16
+#define CRIME_DIRTY_PAGE_SIZE (1U << CRIME_DIRTY_PAGE_SHIFT)
+#define CRIME_DIRTY_PAGES (CRIME_SLOT_RAM_BYTES / CRIME_DIRTY_PAGE_SIZE)
+#define CRIME_DIRTY_WORDS (CRIME_DIRTY_PAGES / 64)
+
+/* Reuse unbanked default-option machines across subtests via system reset. */
+typedef struct SharedCrimeSlot {
+    QTestState *s;
+    bool legacy;
+    bool functional;
+    bool migrate_ram;
+    bool in_use;
+    uint64_t dirty_pages[CRIME_DIRTY_WORDS];
+} SharedCrimeSlot;
+
+static SharedCrimeSlot shared_crime_slots[16];
+static unsigned shared_crime_slot_count;
+
+static SharedCrimeSlot *crime_find_slot(QTestState *s)
+{
+    for (unsigned i = 0; i < shared_crime_slot_count; i++) {
+        if (shared_crime_slots[i].s == s) {
+            return &shared_crime_slots[i];
+        }
+    }
+    return NULL;
+}
+
+static void crime_mark_ram_window(SharedCrimeSlot *slot, uint64_t base,
+                                  uint64_t addr, uint64_t size)
+{
+    uint64_t end = (!size || addr > UINT64_MAX - size) ? UINT64_MAX : addr + size;
+    uint64_t lo, hi;
+    unsigned first, last;
+
+    if (!size || end <= base || addr >= base + CRIME_SLOT_RAM_BYTES) {
+        return;
+    }
+    lo = MAX(addr, base) - base;
+    hi = MIN(end, base + CRIME_SLOT_RAM_BYTES) - base;
+    first = lo >> CRIME_DIRTY_PAGE_SHIFT;
+    last = (hi - 1) >> CRIME_DIRTY_PAGE_SHIFT;
+    for (unsigned page = first; page <= last; page++) {
+        slot->dirty_pages[page / 64] |= UINT64_C(1) << (page % 64);
+    }
+}
+
+/* Unbanked 64 MiB RAM aliases at 0, 0x40000000, and 0x80000000. */
+static void crime_mark_ram_range(SharedCrimeSlot *slot, uint64_t addr,
+                                 uint64_t size)
+{
+    crime_mark_ram_window(slot, 0, addr, size);
+    crime_mark_ram_window(slot, 0x40000000ULL, addr, size);
+    crime_mark_ram_window(slot, 0x80000000ULL, addr, size);
+}
+
+/* Record RAM pages touched directly or mapped through CRIME write TLBs. */
+static void crime_record_write(QTestState *s, uint64_t addr, uint64_t value,
+                               unsigned size)
+{
+    SharedCrimeSlot *slot = crime_find_slot(s);
+
+    if (!slot) {
+        return;
+    }
+    crime_mark_ram_range(slot, addr, size);
+    if (size != 8 || (addr & 7)) {
+        return;
+    }
+    if ((addr >= RE + 0x1000 && addr < RE + 0x1600) ||
+        (addr >= RE + 0x16e0 && addr < RE + 0x1700)) {
+        for (unsigned k = 0; k < 4; k++) {
+            uint16_t entry = (value >> (48 - 16 * k)) & 0xffff;
+
+            if (entry & 0x8000) {
+                crime_mark_ram_range(slot, (uint64_t)(entry & 0x7fff) << 16,
+                                     CRIME_DIRTY_PAGE_SIZE);
+            }
+        }
+    } else if (addr >= RE + 0x1700 && addr < RE + 0x1800) {
+        for (unsigned k = 0; k < 2; k++) {
+            uint32_t entry = (value >> (32 - 32 * k)) & 0xffffffffU;
+
+            if (entry & 0x80000000U) {
+                crime_mark_ram_range(slot, (uint64_t)(entry & 0xfffffU) << 12,
+                                     4 * KiB);
+            }
+        }
+    }
+}
+
+static void crime_record_bulk_write(QTestState *s, uint64_t addr, uint64_t size)
+{
+    SharedCrimeSlot *slot = crime_find_slot(s);
+
+    if (!slot || !size) {
+        return;
+    }
+    crime_mark_ram_range(slot, addr, size);
+    if (addr < RE + 0x1800 &&
+        (addr > UINT64_MAX - size || addr + size > RE + 0x1000)) {
+        memset(slot->dirty_pages, 0xff, sizeof(slot->dirty_pages));
+    }
+}
+
+static void crime_qtest_memset(QTestState *s, uint64_t addr, uint8_t pattern,
+                               size_t size)
+{
+    crime_record_bulk_write(s, addr, size);
+    (qtest_memset)(s, addr, pattern, size);
+}
+
+static void crime_qtest_memwrite(QTestState *s, uint64_t addr, const void *data,
+                                 size_t size)
+{
+    crime_record_bulk_write(s, addr, size);
+    (qtest_memwrite)(s, addr, data, size);
+}
+
+static void crime_qtest_writeb(QTestState *s, uint64_t addr, uint8_t value)
+{
+    crime_record_write(s, addr, value, 1);
+    (qtest_writeb)(s, addr, value);
+}
+
+static void crime_qtest_writew(QTestState *s, uint64_t addr, uint16_t value)
+{
+    crime_record_write(s, addr, value, 2);
+    (qtest_writew)(s, addr, value);
+}
+
+static void crime_qtest_writel(QTestState *s, uint64_t addr, uint32_t value)
+{
+    crime_record_write(s, addr, value, 4);
+    (qtest_writel)(s, addr, value);
+}
+
+static void crime_qtest_writeq(QTestState *s, uint64_t addr, uint64_t value)
+{
+    crime_record_write(s, addr, value, 8);
+    (qtest_writeq)(s, addr, value);
+}
+
+static inline MemTxResult crime_memtx_write(QTestState *s, uint64_t addr,
+                                            uint64_t value, unsigned size)
+{
+    crime_record_write(s, addr, value, size);
+    return memtx_write_mode(s, addr, value, size, false);
+}
+
+static inline MemTxResult crime_memtx_writeb(QTestState *s, uint64_t addr,
+                                             uint8_t value)
+{
+    return crime_memtx_write(s, addr, value, 1);
+}
+
+static inline MemTxResult crime_memtx_writew(QTestState *s, uint64_t addr,
+                                             uint16_t value)
+{
+    return crime_memtx_write(s, addr, value, 2);
+}
+
+static inline MemTxResult crime_memtx_writel(QTestState *s, uint64_t addr,
+                                             uint32_t value)
+{
+    return crime_memtx_write(s, addr, value, 4);
+}
+
+static inline MemTxResult crime_memtx_writeq(QTestState *s, uint64_t addr,
+                                             uint64_t value)
+{
+    return crime_memtx_write(s, addr, value, 8);
+}
+
+static void crime_reset_shared_slot(SharedCrimeSlot *slot)
+{
+    QTestState *s = slot->s;
+    g_autoptr(QDict) state =
+        qtest_qmp_assert_success_ref(s, "{'execute':'query-status'}");
+
+    if (qdict_get_bool(state, "running")) {
+        qtest_qmp_assert_success(s, "{'execute':'stop'}");
+    }
+    qtest_set_irq_in(s, "/machine/peripheral/crime", "mace", 4, 0);
+    qtest_system_reset(s);
+    for (unsigned page = 0; page < CRIME_DIRTY_PAGES;) {
+        unsigned start;
+
+        if (!(slot->dirty_pages[page / 64] & (UINT64_C(1) << (page % 64)))) {
+            page++;
+            continue;
+        }
+        start = page;
+        while (page < CRIME_DIRTY_PAGES &&
+               (slot->dirty_pages[page / 64] & (UINT64_C(1) << (page % 64)))) {
+            page++;
+        }
+        (qtest_memset)(s, (uint64_t)start << CRIME_DIRTY_PAGE_SHIFT, 0,
+                       (size_t)(page - start) << CRIME_DIRTY_PAGE_SHIFT);
+    }
+    memset(slot->dirty_pages, 0, sizeof(slot->dirty_pages));
+}
+
+static void crime_release_machine(QTestState *s)
+{
+    SharedCrimeSlot *slot = crime_find_slot(s);
+
+    if (slot) {
+        g_assert_true(slot->in_use);
+        slot->in_use = false;
+        return;
+    }
+    (qtest_quit)(s);
+}
+
+static void crime_quit_shared_machines(void)
+{
+    for (unsigned i = 0; i < shared_crime_slot_count; i++) {
+        if (shared_crime_slots[i].s) {
+            (qtest_quit)(shared_crime_slots[i].s);
+            shared_crime_slots[i].s = NULL;
+        }
+    }
+    shared_crime_slot_count = 0;
+}
+
+#define qtest_memset(s, addr, pattern, size) \
+    crime_qtest_memset((s), (addr), (pattern), (size))
+#define qtest_memwrite(s, addr, data, size) \
+    crime_qtest_memwrite((s), (addr), (data), (size))
+#define qtest_writeb(s, addr, value) \
+    crime_qtest_writeb((s), (addr), (value))
+#define qtest_writew(s, addr, value) \
+    crime_qtest_writew((s), (addr), (value))
+#define qtest_writel(s, addr, value) \
+    crime_qtest_writel((s), (addr), (value))
+#define qtest_writeq(s, addr, value) \
+    crime_qtest_writeq((s), (addr), (value))
+#define memtx_write(s, addr, value, size) \
+    crime_memtx_write((s), (addr), (value), (size))
+#define memtx_writeb(s, addr, value) \
+    crime_memtx_writeb((s), (addr), (value))
+#define memtx_writew(s, addr, value) \
+    crime_memtx_writew((s), (addr), (value))
+#define memtx_writel(s, addr, value) \
+    crime_memtx_writel((s), (addr), (value))
+#define memtx_writeq(s, addr, value) \
+    crime_memtx_writeq((s), (addr), (value))
+#define qtest_quit(s) crime_release_machine(s)
+#endif
+
 static QTestState *start_profile_ram(const char *profile, bool banked,
                                      bool functional, bool migrate_ram,
                                      const char *extra)
 {
+#ifndef TESTS_CRIME_QTEST_SHIM_H
+    bool legacy = g_str_equal(profile, "legacy-software");
+    bool shareable = !banked && (!extra || !*extra) &&
+                     (legacy || g_str_equal(profile, "1.5"));
+
+    if (shareable) {
+        for (unsigned i = 0; i < shared_crime_slot_count; i++) {
+            SharedCrimeSlot *slot = &shared_crime_slots[i];
+
+            if (slot->s && !slot->in_use && slot->legacy == legacy &&
+                slot->functional == functional &&
+                slot->migrate_ram == migrate_ram) {
+                slot->in_use = true;
+                crime_reset_shared_slot(slot);
+                return slot->s;
+            }
+        }
+    }
+#endif
     QTestState *s = qtest_initf("-device memory-transaction-test,id=memtx%s "
         "-M none -cpu R10000 -S -d guest_errors,unimp "
         "-object memory-backend-ram,id=fit,size=%s "
@@ -34,6 +306,17 @@ static QTestState *start_profile_ram(const char *profile, bool banked,
         banked ? ",eight-128m-banks=on,reset-low-ram-approx=on" : "", extra);
 
     qtest_sysbus_mmio_map(s, "/machine/peripheral/crime", 0, CRIME);
+#ifndef TESTS_CRIME_QTEST_SHIM_H
+    if (shareable && shared_crime_slot_count < ARRAY_SIZE(shared_crime_slots)) {
+        shared_crime_slots[shared_crime_slot_count++] = (SharedCrimeSlot) {
+            .s = s,
+            .legacy = legacy,
+            .functional = functional,
+            .migrate_ram = migrate_ram,
+            .in_use = true,
+        };
+    }
+#endif
     return s;
 }
 
@@ -1510,13 +1793,59 @@ static void saved_renderer(const char *path, uint64_t words[RENDER_WORDS])
     }
 }
 
+static char *crime_migration_uri(const char *path, bool outgoing)
+{
+#ifdef TESTS_CRIME_QTEST_SHIM_H
+    g_autofree char *quoted = g_shell_quote(path);
+
+    return g_strdup_printf(outgoing ? "exec:cat > %s" : "exec:cat %s", quoted);
+#else
+    return g_strdup_printf("file:%s", path);
+#endif
+}
+
+#ifndef TESTS_CRIME_QTEST_SHIM_H
+/* Escalating poll avoids 1 ms sleeps on fast state-only snapshots. */
+static void crime_wait_state(QTestState *s, const char *command,
+                             const char *target, const char *intermediate)
+{
+    int64_t deadline = g_get_monotonic_time() +
+                       SGI_MIGRATION_WAIT_MIN_S * G_TIME_SPAN_SECOND;
+    unsigned sleep_us = 50;
+
+    for (;;) {
+        g_autoptr(QDict) ret =
+            qtest_qmp_assert_success_ref(s, "{ 'execute': %s }", command);
+        const char *seen = qdict_get_str(ret, "status");
+
+        if (g_str_equal(seen, target)) {
+            return;
+        }
+        if (intermediate) {
+            g_assert_cmpstr(seen, ==, intermediate);
+        } else {
+            g_assert_cmpstr(seen, !=, "failed");
+        }
+        g_assert_cmpint(g_get_monotonic_time(), <, deadline);
+        g_usleep(sleep_us);
+        sleep_us = MIN(sleep_us * 2, 1000);
+    }
+}
+#endif
+
 static void save_renderer(QTestState *s, const char *path,
                           uint64_t words[RENDER_WORDS])
 {
-    g_autofree char *quoted = g_shell_quote(path);
-    g_autofree char *uri = g_strdup_printf("exec:cat > %s", quoted);
+    g_autofree char *uri = crime_migration_uri(path, true);
 
+#ifndef TESTS_CRIME_QTEST_SHIM_H
+    qtest_qmp_assert_success(s,
+        "{ 'execute': 'migrate', 'arguments': { 'uri': %s } }", uri);
+    crime_wait_state(s, "query-migrate", "completed", NULL);
+    crime_wait_state(s, "query-status", "postmigrate", "finish-migrate");
+#else
     sgi_migrate_stopped(s, uri);
+#endif
     saved_renderer(path, words);
 }
 
@@ -1531,7 +1860,7 @@ static void test_wide_slot_state(void)
     g_autofree char *path = g_build_filename(directory, "state", NULL);
 
     for (unsigned pattern = 0; pattern < ARRAY_SIZE(patterns); pattern++) {
-        QTestState *s = start();
+        QTestState *s = start_indexed_state();
         uint64_t expected[RENDER_WORDS] = { 0 };
         uint64_t actual[RENDER_WORDS];
 
@@ -1760,8 +2089,7 @@ static void test_wide_migration(void)
     g_autofree char *path = g_build_filename(directory, "from", NULL);
     g_autofree char *next = g_build_filename(directory, "to", NULL);
     g_autofree char *zero = g_build_filename(directory, "reset", NULL);
-    g_autofree char *quoted = g_shell_quote(path);
-    g_autofree char *uri = g_strdup_printf("exec:cat %s", quoted);
+    g_autofree char *uri = crime_migration_uri(path, false);
     QTestState *from = start();
     QTestState *to = start_options("-incoming defer");
     QTestState *reset;
@@ -2765,7 +3093,7 @@ static void test_stipple_start_forms(void)
             old = 1;
         }
         for (unsigned fail = 0; fail < 2; fail++) {
-            QTestState *q = start();
+            QTestState *q = start_indexed_state();
             Shape staged = fail ? base : prospective;
             g_autofree uint32_t *expected = NULL;
             uint64_t words[RENDER_WORDS];
@@ -2818,8 +3146,7 @@ static void test_stipple_migration(void)
     g_autofree char *directory =
         g_dir_make_tmp("crime-stipple-move-XXXXXX", NULL);
     g_autofree char *path = g_build_filename(directory, "state", NULL);
-    g_autofree char *quoted = g_shell_quote(path);
-    g_autofree char *uri = g_strdup_printf("exec:cat %s", quoted);
+    g_autofree char *uri = crime_migration_uri(path, false);
     QTestState *from = start();
     QTestState *to = start_options("-incoming defer");
     QTestState *control = start();
@@ -3564,8 +3891,7 @@ static void test_validity_migration(void)
     ValidityLog to = validity_start(false, "-incoming defer");
     ValidityLog control = validity_start(false, "");
     g_autofree char *path = g_build_filename(from.directory, "state", NULL);
-    g_autofree char *quoted = g_shell_quote(path);
-    g_autofree char *uri = g_strdup_printf("exec:cat %s", quoted);
+    g_autofree char *uri = crime_migration_uri(path, false);
     uint16_t entries[256], zero[256] = { 0 };
     uint64_t words[RENDER_WORDS];
     Shape c = shape_default();
@@ -3673,23 +3999,7 @@ static void test_validity_profiles(void)
 static void save_paired_renderer(QTestState *s, const char *path,
                                  uint64_t words[RENDER_WORDS])
 {
-    int64_t deadline;
-
     save_renderer(s, path, words);
-    deadline = g_get_monotonic_time() +
-               SGI_MIGRATION_WAIT_MIN_S * G_TIME_SPAN_SECOND;
-    /* The source can report completion before leaving finish-migrate. */
-    for (;;) {
-        g_autoptr(QDict) state =
-            qtest_qmp_assert_success_ref(s, "{'execute':'query-status'}");
-        const char *status = qdict_get_str(state, "status");
-
-        if (g_str_equal(status, "postmigrate")) {
-            break;
-        }
-        g_assert_cmpstr(status, ==, "finish-migrate");
-        g_assert_cmpint(g_get_monotonic_time(), <, deadline);
-    }
     qtest_qmp_assert_success(s, "{'execute':'cont'}");
     qtest_qmp_assert_success(s, "{'execute':'stop'}");
 }
@@ -3708,7 +4018,8 @@ static void test_paired_start_shapes(void)
         for (unsigned depth = 0; depth < 3; depth++) {
             for (unsigned kind = 0; kind < 3; kind++) {
                 Shape c = shape_default();
-                QTestState *s = start(), *control = start();
+                QTestState *s = start_indexed_state();
+                QTestState *control = start_indexed_state();
                 uint64_t value, words[RENDER_WORDS], expected[RENDER_WORDS];
                 g_autofree uint32_t *pixels = NULL;
 
@@ -3779,7 +4090,7 @@ static void test_paired_start_rollback(void)
         unsigned offset = paired_start_offsets[pair];
 
         for (unsigned fault = 0; fault < 3; fault++) {
-            QTestState *s = start();
+            QTestState *s = start_indexed_state();
             Shape c = shape_default();
             uint64_t words[RENDER_WORDS], expected[RENDER_WORDS], value;
             g_autofree uint32_t *pixels = NULL;
@@ -3848,7 +4159,7 @@ static void test_paired_start_copy(void)
 
     for (unsigned pair = 0; pair < ARRAY_SIZE(paired_start_offsets); pair++) {
         unsigned offset = paired_start_offsets[pair];
-        QTestState *s = start();
+        QTestState *s = start_indexed_state();
         uint64_t words[RENDER_WORDS], expected[RENDER_WORDS];
         uint64_t value = pair == 0 ? ((uint64_t)xy(4, 0) << 32) | xy(5, 0) :
                          pair == 1 ? 0x0000000100000001ULL :
@@ -3911,7 +4222,7 @@ static void test_paired_start_accesses(void)
 
     for (unsigned pair = 0; pair < ARRAY_SIZE(paired_start_offsets); pair++) {
         unsigned offset = paired_start_offsets[pair];
-        QTestState *s = start();
+        QTestState *s = start_indexed_state();
         uint64_t value, words[RENDER_WORDS], expected[RENDER_WORDS];
 
         tile(s, 0, 0, 3);
@@ -3938,8 +4249,8 @@ static void test_paired_start_accesses(void)
                 if (legacy && functional) {
                     continue;
                 }
-                s = start_profile(legacy ? "legacy-software" : "1.5", false,
-                                  functional, "");
+                s = start_profile_ram(legacy ? "legacy-software" : "1.5", false,
+                                      functional, false, "");
                 g_assert_cmpint(memtx_writeq(s, DE + 0x800 + offset,
                                             0x1357246889abcdefULL),
                                 ==, MEMTX_ERROR);
@@ -3960,8 +4271,7 @@ static void test_paired_start_migration(void)
 {
     g_autofree char *dir = g_dir_make_tmp("crime-paired-migrate-XXXXXX", NULL);
     g_autofree char *path = g_build_filename(dir, "state", NULL);
-    g_autofree char *quoted = g_shell_quote(path);
-    g_autofree char *incoming = g_strdup_printf("exec:cat %s", quoted);
+    g_autofree char *incoming = crime_migration_uri(path, false);
 
     for (unsigned pair = 0; pair < ARRAY_SIZE(paired_start_offsets); pair++) {
         unsigned offset = paired_start_offsets[pair];
@@ -4700,8 +5010,7 @@ static void test_indexed_word_migration(void)
     g_autofree char *dir = g_dir_make_tmp("crime-indexed-migrate-XXXXXX", NULL);
     g_autofree char *path = g_build_filename(dir, "state", NULL);
     g_autofree char *next = g_build_filename(dir, "next", NULL);
-    g_autofree char *quoted = g_shell_quote(path);
-    g_autofree char *incoming = g_strdup_printf("exec:cat %s", quoted);
+    g_autofree char *incoming = crime_migration_uri(path, false);
 
     for (unsigned bank = 0; bank < 3; bank++) {
         QTestState *from = start(), *to = start_options("-incoming defer");
@@ -6518,8 +6827,7 @@ static void test_transfer_migration(gconstpointer data)
         g_dir_make_tmp("crime-transfer-migrate-XXXXXX", NULL);
     g_autofree char *path = g_build_filename(dir, "state", NULL);
     g_autofree char *next = g_build_filename(dir, "next", NULL);
-    g_autofree char *quoted = g_shell_quote(path);
-    g_autofree char *incoming = g_strdup_printf("exec:cat %s", quoted);
+    g_autofree char *incoming = crime_migration_uri(path, false);
 
     for (unsigned linear = 0; linear < 2; linear++) {
         QTestState *from = start(), *to = start_options("-incoming defer");
@@ -7271,8 +7579,7 @@ static void test_ordinary_lifecycle(void)
     g_autofree char *dir = g_dir_make_tmp("crime-ordinary-move-XXXXXX", NULL);
     g_autofree char *path = g_build_filename(dir, "state", NULL);
     g_autofree char *next = g_build_filename(dir, "next", NULL);
-    g_autofree char *quoted = g_shell_quote(path);
-    g_autofree char *uri = g_strdup_printf("exec:cat %s", quoted);
+    g_autofree char *uri = crime_migration_uri(path, false);
     QTestState *from = start(), *to = start_options("-incoming defer");
     QTestState *peer = start_indexed_state();
     Shape c = ordinary_shape(2);
@@ -7797,7 +8104,7 @@ static void test_native_isolation(void)
     g_autofree char *dir =
         g_dir_make_tmp("crime-native-isolation-XXXXXX", NULL);
     g_autofree char *path = g_build_filename(dir, "state", NULL);
-    QTestState *s = start();
+    QTestState *s = start_indexed_state();
     uint64_t before[RENDER_WORDS], after[RENDER_WORDS];
 
     native_translations(s, true, false);
@@ -8566,6 +8873,15 @@ static QTestState *triangle_start(const char *extra)
     return s;
 }
 
+static QTestState *triangle_start_indexed(void)
+{
+    QTestState *s = start_indexed_state();
+
+    qtest_irq_intercept_out_named(s, "/machine/peripheral/crime", "cpu-ip");
+    triangle_irq_baseline(s);
+    return s;
+}
+
 static uint32_t triangle_raw(int units)
 {
     g_assert_cmpint(units, >=, -262144);
@@ -8969,7 +9285,7 @@ static void test_triangle_transactions(void)
 {
     g_autofree char *dir = g_dir_make_tmp("crime-triangle-state-XXXXXX", NULL);
     g_autofree char *path = g_build_filename(dir, "state", NULL);
-    QTestState *s = triangle_start("");
+    QTestState *s = triangle_start_indexed();
     uint64_t words[RENDER_WORDS], value;
 
     for (unsigned n = 0; n < 3; n++) {
@@ -9313,7 +9629,7 @@ static void test_gl_window_clipping(void)
     const unsigned vertex[3][2] = {
         {0x40040, 0x40040}, {0x40140, 0x40040}, {0x40040, 0x40140},
     };
-    QTestState *s = triangle_start("");
+    QTestState *s = triangle_start_indexed();
 
     for (unsigned bank = 0; bank < 3; bank++) {
         for (unsigned masks = 0; masks <= 5; masks++) {
@@ -9379,7 +9695,7 @@ static void test_gl_restore_word(void)
     const uint32_t payloads[] = { 0, 0x11223344, 0xdeadbeef, UINT32_MAX };
     g_autofree char *dir = g_dir_make_tmp("crime-gl-restore-XXXXXX", NULL);
     g_autofree char *path = g_build_filename(dir, "state", NULL);
-    QTestState *s = triangle_start("");
+    QTestState *s = triangle_start_indexed();
     uint64_t before[RENDER_WORDS], after[RENDER_WORDS], value;
 
     for (unsigned i = 0; i < ARRAY_SIZE(payloads); i++) {
@@ -10260,8 +10576,7 @@ static void test_ifb_invalid_stream(void)
     const char name[] = "sgi-crime/renderer";
     g_autofree char *dir = g_dir_make_tmp("crime-ifb-invalid-XXXXXX", NULL);
     g_autofree char *path = g_build_filename(dir, "state", NULL);
-    g_autofree char *quoted = g_shell_quote(path);
-    g_autofree char *incoming = g_strdup_printf("exec:cat %s", quoted);
+    g_autofree char *incoming = crime_migration_uri(path, false);
     g_autofree char *stream = NULL;
     QTestState *from = triangle_start("");
     QTestState *to = triangle_start("-incoming defer");
@@ -17417,19 +17732,21 @@ static void gl_transfer_ram(QTestState *s, uint8_t *data)
     qtest_memread(s, 0x1030000, data + 0x1a0000, 0x10000);
 }
 
-static void gl_transfer_failure(QTestState *s, const char *path,
-                                 uint64_t address, uint64_t value,
-                                 unsigned width, bool read, bool all_ram)
+static void gl_transfer_failure_cached(QTestState *s, const char *path,
+                                       uint64_t address, uint64_t value,
+                                       unsigned width, bool read, bool all_ram,
+                                       uint8_t *cached_old, bool have_cached)
 {
     GLTransferSnapshot before, after;
     size_t bytes = all_ram ? 0x1b0000 : 0;
-    g_autofree uint8_t *old = bytes ? g_malloc(bytes) : NULL;
+    g_autofree uint8_t *owned_old = (bytes && !cached_old) ? g_malloc(bytes) : NULL;
+    uint8_t *old = cached_old ? cached_old : owned_old;
     g_autofree uint8_t *next = bytes ? g_malloc(bytes) : NULL;
     uint32_t tile_old = pixel_read(s, pixel_address(0, 0, 0, 4), 4);
     uint64_t ignored;
 
     gl_transfer_snapshot(s, path, &before);
-    if (bytes) {
+    if (bytes && !have_cached) {
         gl_transfer_ram(s, old);
     }
     g_assert_cmpint(read ? memtx_read(s, address, &ignored, width) :
@@ -17441,6 +17758,14 @@ static void gl_transfer_failure(QTestState *s, const char *path,
         gl_transfer_ram(s, next);
         g_assert_cmpmem(old, bytes, next, bytes);
     }
+}
+
+static void gl_transfer_failure(QTestState *s, const char *path,
+                                 uint64_t address, uint64_t value,
+                                 unsigned width, bool read, bool all_ram)
+{
+    gl_transfer_failure_cached(s, path, address, value, width, read, all_ram,
+                               NULL, false);
 }
 
 static void gl_transfer_linear_entry(QTestState *s, unsigned bank,
@@ -17462,6 +17787,7 @@ static void test_gl_transfer_refusals(void)
     g_autofree char *dir =
         g_dir_make_tmp("crime-gl-transfer-fail-XXXXXX", NULL);
     g_autofree char *path = g_build_filename(dir, "state", NULL);
+    g_autofree uint8_t *cached_ram = g_malloc(0x1b0000);
     QTestState *s = texture_start_machine();
 
     for (unsigned bit = 0; bit < ARRAY_SIZE(unsupported); bit++) {
@@ -17616,14 +17942,16 @@ static void test_gl_transfer_refusals(void)
             break;
         }
         g_test_message("failure %u", failure);
-        gl_transfer_failure(s, path, DE + 0x8d0, 0x12345678, 4, false, true);
+        gl_transfer_failure_cached(s, path, DE + 0x8d0, 0x12345678, 4, false,
+                                   true, cached_ram, false);
         if (failure <= 18) {
             for (unsigned clipped = 0; clipped < 2; clipped++) {
                 qtest_writel(s, DE + 0x18, clipped ? t.draw | 0x100000 :
                                                   t.draw & ~0x78U);
                 qtest_writeq(s, DE + 0x48, bounds(0, 0, 0, 0));
-                gl_transfer_failure(s, path, DE + 0x8d0,
-                                    0x12345678, 4, false, true);
+                gl_transfer_failure_cached(s, path, DE + 0x8d0,
+                                           0x12345678, 4, false, true,
+                                           cached_ram, true);
             }
         }
         (void)c;
@@ -24485,5 +24813,9 @@ int main(int argc, char **argv)
                   GUINT_TO_POINTER(2), test_gl_transfer_coordinate_repeats);
     add_case("sgi/crime/render/gl-transfer-coordinate/inactive-span-source",
              test_gl_transfer_coordinate_inactive_span_source);
-    return g_test_run();
+    int ret = g_test_run();
+#ifndef TESTS_CRIME_QTEST_SHIM_H
+    crime_quit_shared_machines();
+#endif
+    return ret;
 }
