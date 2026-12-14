@@ -119,6 +119,9 @@ static QTestState *octane_start_image_args(const char *image,
 
 static QTestState *shared_octane_qts;
 static QTestState *shared_octane2_qts;
+static QTestState *shared_octane_log_qts;
+static char *shared_octane_log_path;
+static QTestState *shared_octane_nic_qts[2];
 
 static QTestState *octane_start_args_fresh_64(const char *extra)
 {
@@ -156,9 +159,51 @@ static QTestState *octane_start(void)
 
 static void octane_finish(QTestState *qts)
 {
-    if (qts != shared_octane_qts && qts != shared_octane2_qts) {
+    if (qts != shared_octane_qts && qts != shared_octane2_qts &&
+        qts != shared_octane_log_qts &&
+        qts != shared_octane_nic_qts[0] &&
+        qts != shared_octane_nic_qts[1]) {
         qtest_quit(qts);
     }
+}
+
+static QTestState *octane_log_start(size_t *log_off)
+{
+    if (!shared_octane_log_qts) {
+        g_autofree char *quoted = NULL;
+        g_autofree char *extra = NULL;
+        int fd = g_file_open_tmp("octane-log-XXXXXX",
+                                 &shared_octane_log_path, NULL);
+
+        g_assert_cmpint(fd, >=, 0);
+        close(fd);
+        quoted = g_shell_quote(shared_octane_log_path);
+        extra = g_strdup_printf("-d unimp,guest_errors -D %s", quoted);
+        shared_octane_log_qts = octane_start_args_fresh_64(extra);
+        qtest_irq_intercept_out_named(shared_octane_log_qts, "/machine/heart",
+                                      "processor");
+    } else {
+        qtest_qmp_assert_success(shared_octane_log_qts, "{'execute':'stop'}");
+        qtest_system_reset(shared_octane_log_qts);
+    }
+    if (log_off) {
+        struct stat st;
+
+        g_assert_cmpint(stat(shared_octane_log_path, &st), ==, 0);
+        *log_off = st.st_size;
+    }
+    return shared_octane_log_qts;
+}
+
+static char *octane_log_read(size_t log_off)
+{
+    g_autofree char *contents = NULL;
+    gsize len = 0;
+
+    g_assert_true(g_file_get_contents(shared_octane_log_path, &contents,
+                                      &len, NULL));
+    g_assert_cmpuint(len, >=, log_off);
+    return g_strdup(contents + log_off);
 }
 
 static QTestState *octane_start_serial(int *sock)
@@ -201,6 +246,24 @@ static QTestState *octane2_start_args(const char *extra)
         return shared_octane2_qts;
     }
     return octane2_start_args_mem("64M", extra);
+}
+
+static QTestState *octane_nic_start(bool octane2)
+{
+    QTestState **slot = &shared_octane_nic_qts[octane2];
+
+    if (!*slot) {
+        const char *extra = octane2 ?
+            "-M octane2,mac=08:00:69:12:34:56 -nic user,mac=08:00:69:12:34:56" :
+            "-M octane,mac=08:00:69:12:34:56 -nic user,mac=08:00:69:12:34:56";
+
+        *slot = octane2 ? octane2_start_args_mem("64M", extra) :
+                          octane_start_args_fresh_64(extra);
+    } else {
+        qtest_qmp_assert_success(*slot, "{'execute':'stop'}");
+        qtest_system_reset(*slot);
+    }
+    return *slot;
 }
 
 static void octane_heart_identity_check(QTestState *qts, bool octane2)
@@ -442,7 +505,7 @@ static void test_memory_populations(void)
         if (total > 1536 && !g_test_slow()) {
             continue;
         }
-        QTestState *qts = qtest_initf(MEMTX_TEST_DEVICE
+        QTestState *qts = qtest_initf(MEMTX_TEST_DEVICE "-vga none "
                            "-M %s%s -m %uM -cpu %s -bios %s -S",
                                      test->machine, test->options, total,
                                      cpu, quoted);
@@ -565,7 +628,7 @@ static void test_memory_population_rejections(void)
 
     for (unsigned n = 0; n < G_N_ELEMENTS(cases); n++) {
         const char *args[] = {
-            qtest_qemu_binary(NULL), "-M", cases[n].machine,
+            qtest_qemu_binary(NULL), "-vga", "none", "-M", cases[n].machine,
             "-m", cases[n].ram, "-display", "none", "-accel", "qtest", NULL
         };
         g_autofree char *error_output = NULL;
@@ -833,11 +896,7 @@ static void test_board_identities(gconstpointer data)
 {
     bool octane2 = GPOINTER_TO_INT(data);
     const OctaneBoardIdentity *boards = octane_board_identities[octane2];
-    QTestState *qts = octane2 ?
-        octane2_start_args("-M octane2,mac=08:00:69:12:34:56 "
-                           "-nic user,mac=08:00:69:12:34:56") :
-        octane_start_args("-M octane,mac=08:00:69:12:34:56 "
-                           "-nic user,mac=08:00:69:12:34:56");
+    QTestState *qts = octane_nic_start(octane2);
     uint64_t found[3], ethernet = 0;
     uint8_t reply[3][64], broadcast[64];
     OctaneBoardIdentity low = boards[0];
@@ -1287,11 +1346,7 @@ static void test_octane_mac_ignores_disk(gconstpointer data)
 static void test_octane_ioc3_ethernet(bool octane2)
 {
     static const uint8_t mac[] = { 0x08, 0x00, 0x69, 0x12, 0x34, 0x56 };
-    QTestState *qts = octane2 ?
-        octane2_start_args("-M octane2,mac=08:00:69:12:34:56 "
-                           "-nic user,mac=08:00:69:12:34:56") :
-        octane_start_args("-M octane,mac=08:00:69:12:34:56 "
-                           "-nic user,mac=08:00:69:12:34:56");
+    QTestState *qts = octane_nic_start(octane2);
     uint8_t page[11];
     uint64_t found[3], ethernet = 0;
 
@@ -3298,10 +3353,9 @@ static void octane_rad_status_program(QTestState *qts, uint64_t base,
 
 static void test_rad_status_direct(void)
 {
-    QTestState *qts = octane_start_args_fresh_64("");
+    QTestState *qts = octane_log_start(NULL);
     const uint64_t buffer = RAM + 0x8000;
 
-    qtest_irq_intercept_out_named(qts, "/machine/heart", "processor");
     octane_rad_map(qts);
     qtest_writel(qts, CFG(3) + 4, 6);
     qtest_writel(qts, BRIDGE_REG(0x080), 8u << 20);
@@ -3329,7 +3383,7 @@ static void test_rad_status_direct(void)
     for (unsigned i = 0; i < 3; i++) {
         g_assert_false(qtest_get_irq(qts, i));
     }
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 static void test_rad_status_primary_only(gconstpointer data)
@@ -3446,11 +3500,10 @@ static void test_rad_status_routes(void)
 
 static void test_rad_output_clock(void)
 {
-    QTestState *qts = octane_start_args_fresh_64("");
+    QTestState *qts = octane_log_start(NULL);
     const uint64_t buffer = RAM + 0x8000;
     uint32_t count;
 
-    qtest_irq_intercept_out_named(qts, "/machine/heart", "processor");
     octane_rad_map(qts);
     qtest_writel(qts, CFG(3) + 4, 6);
     qtest_writel(qts, BRIDGE_REG(0x080), 8u << 20);
@@ -3506,7 +3559,7 @@ static void test_rad_output_clock(void)
     octane_rad_map(qts);
     g_assert_cmphex(qtest_readl(qts, RAD_BAR0 + 0x2c), ==, 0);
     g_assert_cmphex(qtest_readl(qts, RAD_BAR0 + 0x4f8), ==, 0);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 static void octane_rad_input_program(QTestState *qts, uint64_t base,
@@ -3528,23 +3581,15 @@ static void octane_rad_input_program(QTestState *qts, uint64_t base,
  */
 static void test_rad_input_clock(void)
 {
-    g_autofree char *log_path = NULL;
     g_autofree char *log = NULL;
-    g_autofree char *quoted = NULL;
-    g_autofree char *extra = NULL;
+    size_t log_off;
     QTestState *qts;
     const uint64_t buffer = RAM + 0x8000;
     const uint64_t ring = RAM + 0xa000;
-    int fd = g_file_open_tmp("octane-rad-input-XXXXXX", &log_path, NULL);
     uint8_t memory[0x1000];
     uint32_t count;
 
-    g_assert_cmpint(fd, >=, 0);
-    close(fd);
-    quoted = g_shell_quote(log_path);
-    extra = g_strdup_printf("-d unimp,guest_errors -D %s", quoted);
-    qts = octane_start_args_fresh_64(extra);
-    qtest_irq_intercept_out_named(qts, "/machine/heart", "processor");
+    qts = octane_log_start(&log_off);
     octane_rad_map(qts);
     qtest_writel(qts, CFG(3) + 4, 6);
     qtest_writel(qts, BRIDGE_REG(0x080), 8u << 20);
@@ -3619,8 +3664,8 @@ static void test_rad_input_clock(void)
     g_assert_cmphex(qtest_readl(qts, RAD_BAR0 + 0x4c), ==, 0);
     g_assert_cmphex(qtest_readl(qts, RAD_BAR0 + 0x4d0), ==, 0);
     g_assert_cmphex(qtest_readl(qts, RAD_BAR0 + 0x408), ==, 0);
-    qtest_quit(qts);
-    g_assert_true(g_file_get_contents(log_path, &log, NULL, NULL));
+    octane_finish(qts);
+    log = octane_log_read(log_off);
     g_assert_nonnull(strstr(log, "unsupported 4-byte BAR0 write at 0x4c "
                                  "value 0x3000001"));
     g_assert_nonnull(strstr(log, "unsupported 4-byte BAR0 write at 0x4d0 "
@@ -3628,7 +3673,6 @@ static void test_rad_input_clock(void)
     g_assert_null(strstr(log, "at 0x510"));
     g_assert_null(strstr(log, "at 0x4d4"));
     g_assert_null(strstr(log, "at 0x400"));
-    g_assert_cmpint(g_unlink(log_path), ==, 0);
 }
 
 static void G_GNUC_PRINTF(3, 4)
@@ -3680,24 +3724,16 @@ static void test_rad_digital_input(gconstpointer data)
     const uint32_t wrong = adat ? 0xfffff010 : 0xfffff000;
     const unsigned ring_len = adat ? 0x4000 : 0x1000;
     const unsigned frame = adat ? 32 : 8;
-    g_autofree char *log_path = NULL;
     g_autofree char *log = NULL;
-    g_autofree char *quoted = NULL;
-    g_autofree char *extra = NULL;
     g_autofree uint8_t *memory = g_malloc(ring_len);
+    size_t log_off;
     QTestState *qts;
     const uint64_t buffer = RAM + 0x8000;
     const uint64_t ring = RAM + 0xa000;
     const uint32_t base = 0xa000a000;
-    int fd = g_file_open_tmp("octane-rad-digital-in-XXXXXX", &log_path, NULL);
     uint32_t count;
 
-    g_assert_cmpint(fd, >=, 0);
-    close(fd);
-    quoted = g_shell_quote(log_path);
-    extra = g_strdup_printf("-d unimp,guest_errors -D %s", quoted);
-    qts = octane_start_args_fresh_64(extra);
-    qtest_irq_intercept_out_named(qts, "/machine/heart", "processor");
+    qts = octane_log_start(&log_off);
     octane_rad_map(qts);
     qtest_writel(qts, CFG(3) + 4, 6);
     qtest_writel(qts, BRIDGE_REG(0x080), 8u << 20);
@@ -3774,8 +3810,8 @@ static void test_rad_digital_input(gconstpointer data)
     g_assert_cmphex(qtest_readl(qts, RAD_BAR0 + enable), ==, 0);
     g_assert_cmphex(qtest_readl(qts, RAD_BAR0 + lo), ==, 0);
     g_assert_cmphex(qtest_readl(qts, RAD_BAR0 + set_b_ctrl), ==, 0);
-    qtest_quit(qts);
-    g_assert_true(g_file_get_contents(log_path, &log, NULL, NULL));
+    octane_finish(qts);
+    log = octane_log_read(log_off);
     octane_rad_log_check(log, true, "unsupported 4-byte BAR0 write at 0x%x "
                          "value 0x%x", enable, idle | 1);
     octane_rad_log_check(log, true, "unsupported 4-byte BAR0 write at 0x%x "
@@ -3784,7 +3820,6 @@ static void test_rad_digital_input(gconstpointer data)
     octane_rad_log_check(log, false, "at 0x%x", ctrl_reg);
     octane_rad_log_check(log, false, "at 0x%x", set_b_ctrl);
     g_assert_null(strstr(log, "DMA at"));
-    g_assert_cmpint(g_unlink(log_path), ==, 0);
 }
 
 /* The digital channels have no host voice, so a bound audiodev is refused. */
@@ -3823,22 +3858,14 @@ static void octane_rad_digital_out_program(QTestState *qts, bool adat,
  */
 static void test_rad_digital_outputs(void)
 {
-    g_autofree char *log_path = NULL;
     g_autofree char *log = NULL;
-    g_autofree char *quoted = NULL;
-    g_autofree char *extra = NULL;
+    size_t log_off;
     QTestState *qts;
     const uint64_t buffer = RAM + 0x8000;
     const uint32_t aes = 0xa000a000, adat = 0xa000c000;
-    int fd = g_file_open_tmp("octane-rad-digital-XXXXXX", &log_path, NULL);
     uint32_t count, aes_ptr, adat_ptr;
 
-    g_assert_cmpint(fd, >=, 0);
-    close(fd);
-    quoted = g_shell_quote(log_path);
-    extra = g_strdup_printf("-d unimp,guest_errors -D %s", quoted);
-    qts = octane_start_args_fresh_64(extra);
-    qtest_irq_intercept_out_named(qts, "/machine/heart", "processor");
+    qts = octane_log_start(&log_off);
     octane_rad_map(qts);
     qtest_writel(qts, CFG(3) + 4, 6);
     qtest_writel(qts, BRIDGE_REG(0x080), 8u << 20);
@@ -3919,8 +3946,8 @@ static void test_rad_digital_outputs(void)
     g_assert_cmphex(qtest_readl(qts, RAD_BAR0 + 0x1c), ==, 0);
     g_assert_cmphex(qtest_readl(qts, RAD_BAR0 + 0x4f0), ==, 0);
     g_assert_cmphex(qtest_readl(qts, RAD_BAR0 + 0x444), ==, 0);
-    qtest_quit(qts);
-    g_assert_true(g_file_get_contents(log_path, &log, NULL, NULL));
+    octane_finish(qts);
+    log = octane_log_read(log_off);
     g_assert_nonnull(strstr(log, "unsupported 4-byte BAR0 write at 0x50 "
                                  "value 0x60000001"));
     g_assert_nonnull(strstr(log, "unsupported 4-byte BAR0 write at 0x54 "
@@ -3932,7 +3959,6 @@ static void test_rad_digital_outputs(void)
     g_assert_null(strstr(log, "at 0x520"));
     g_assert_null(strstr(log, "at 0x51c"));
     g_assert_null(strstr(log, "DMA at"));
-    g_assert_cmpint(g_unlink(log_path), ==, 0);
 }
 
 /*
@@ -4123,18 +4149,9 @@ static void test_rad_clock_irix_words(void)
 /* The master select picks 176.4 or 192 kHz, whichever order it arrives in. */
 static void test_rad_clock_master(void)
 {
-    g_autofree char *log_path = NULL;
     g_autofree char *log = NULL;
-    g_autofree char *quoted = NULL;
-    g_autofree char *extra = NULL;
-    QTestState *qts;
-    int fd = g_file_open_tmp("octane-rad-master-XXXXXX", &log_path, NULL);
-
-    g_assert_cmpint(fd, >=, 0);
-    close(fd);
-    quoted = g_shell_quote(log_path);
-    extra = g_strdup_printf("-d unimp -D %s", quoted);
-    qts = octane_start_args_fresh_64(extra);
+    size_t log_off;
+    QTestState *qts = octane_log_start(&log_off);
 
     /* Divisor 8 of the 176.4 kHz master: 22050 Hz. */
     octane_rad_clock_map(qts);
@@ -4155,10 +4172,9 @@ static void test_rad_clock_master(void)
     qtest_clock_step(qts, 100000000);
     g_assert_cmpuint(octane_rad_out_frames(qts), ==, 2205 + 2400 + 2400);
     octane_finish(qts);
-    g_assert_true(g_file_get_contents(log_path, &log, NULL, NULL));
+    log = octane_log_read(log_off);
     g_assert_nonnull(strstr(log, "master select 0x00000005 at 0xb0"));
     g_assert_null(strstr(log, "master select 0x00000001"));
-    g_assert_cmpint(g_unlink(log_path), ==, 0);
 }
 
 /* Generator 0 clocks the input alone, generator 1 the output alone. */
@@ -4206,18 +4222,10 @@ static void test_rad_clock_generators(void)
 /* A write that selects no generator, and a bare 0xa4, change no rate. */
 static void test_rad_clock_no_select(void)
 {
-    g_autofree char *log_path = NULL;
     g_autofree char *log = NULL;
-    g_autofree char *quoted = NULL;
-    g_autofree char *extra = NULL;
-    QTestState *qts;
-    int fd = g_file_open_tmp("octane-rad-clock-XXXXXX", &log_path, NULL);
+    size_t log_off;
+    QTestState *qts = octane_log_start(&log_off);
 
-    g_assert_cmpint(fd, >=, 0);
-    close(fd);
-    quoted = g_shell_quote(log_path);
-    extra = g_strdup_printf("-d unimp -D %s", quoted);
-    qts = octane_start_args_fresh_64(extra);
     octane_rad_clock_start(qts, true, false);
 
     /* Before any load: the 44.1 kHz stand-in for the unknown power-on rate. */
@@ -4250,11 +4258,10 @@ static void test_rad_clock_no_select(void)
     /* Bits outside the known fields are still loaded, but observable. */
     qtest_writel(qts, RAD_BAR0 + 0xa0, RAD_CG_OUT_SELECT | 0x02000603);
     octane_finish(qts);
-    g_assert_true(g_file_get_contents(log_path, &log, NULL, NULL));
+    log = octane_log_read(log_off);
     g_assert_nonnull(strstr(log, "clock generator load 0x22000603"));
     g_assert_null(strstr(log, "clock generator load 0x02000007"));
     g_assert_nonnull(strstr(log, "clock generator load 0x00800007"));
-    g_assert_cmpint(g_unlink(log_path), ==, 0);
 }
 
 /* A rate change keeps what was already played and continues from there. */
@@ -4395,7 +4402,7 @@ static void octane_rad_tone_capture(uint32_t rate, uint32_t ctl, uint32_t rem)
         stl_be_p(wave + i * 8, level << 8);
         stl_be_p(wave + i * 8 + 4, level << 8);
     }
-    qtest_memwrite(qts, RAM + 0xa000, wave, sizeof(wave));
+    qtest_bufwrite(qts, RAM + 0xa000, wave, sizeof(wave));
     octane_rad_cg_load(qts, RAD_CG_OUT_MUX, ctl, rem, 0);
     octane_rad_clock_start(qts, true, false);
     qtest_clock_step(qts, 2000000000);
@@ -4457,22 +4464,14 @@ static void octane_rad_aes_subcode_program(QTestState *qts, uint64_t base,
  */
 static void test_rad_aes_subcode(void)
 {
-    g_autofree char *log_path = NULL;
     g_autofree char *log = NULL;
-    g_autofree char *quoted = NULL;
-    g_autofree char *extra = NULL;
+    size_t log_off;
     QTestState *qts;
     const uint64_t buffer = RAM + 0x8000;
     const uint64_t ring = RAM + 0xa000;
-    int fd = g_file_open_tmp("octane-rad-subcode-XXXXXX", &log_path, NULL);
     uint8_t memory[0x1000];
 
-    g_assert_cmpint(fd, >=, 0);
-    close(fd);
-    quoted = g_shell_quote(log_path);
-    extra = g_strdup_printf("-d unimp,guest_errors -D %s", quoted);
-    qts = octane_start_args_fresh_64(extra);
-    qtest_irq_intercept_out_named(qts, "/machine/heart", "processor");
+    qts = octane_log_start(&log_off);
     octane_rad_map(qts);
     qtest_writel(qts, CFG(3) + 4, 6);
     qtest_writel(qts, BRIDGE_REG(0x080), 8u << 20);
@@ -4537,8 +4536,8 @@ static void test_rad_aes_subcode(void)
     g_assert_cmphex(qtest_readl(qts, RAD_BAR0 + 0x48), ==, 0);
     g_assert_cmphex(qtest_readl(qts, RAD_BAR0 + 0x4e0), ==, 0);
     g_assert_cmphex(qtest_readl(qts, RAD_BAR0 + 0x450), ==, 0);
-    qtest_quit(qts);
-    g_assert_true(g_file_get_contents(log_path, &log, NULL, NULL));
+    octane_finish(qts);
+    log = octane_log_read(log_off);
     g_assert_nonnull(strstr(log, "unsupported 4-byte BAR0 write at 0x48 "
                                  "value 0x14"));
     g_assert_nonnull(strstr(log, "unsupported 4-byte BAR0 write at 0x48 "
@@ -4548,7 +4547,6 @@ static void test_rad_aes_subcode(void)
     g_assert_null(strstr(log, "at 0x518"));
     g_assert_null(strstr(log, "at 0x4e4"));
     g_assert_null(strstr(log, "at 0x450"));
-    g_assert_cmpint(g_unlink(log_path), ==, 0);
 }
 
 static void test_rad_status_continuous(void)
@@ -4669,25 +4667,16 @@ static void test_rad_status_batched_catch_up(void)
 
 static void test_rad_startup_unsupported(void)
 {
-    g_autofree char *path = NULL;
-    g_autofree char *quoted = NULL;
-    g_autofree char *args = NULL;
     g_autofree char *log = NULL;
-    int fd = g_file_open_tmp("octane-rad-startup-XXXXXX", &path, NULL);
-    QTestState *qts;
+    size_t log_off;
+    QTestState *qts = octane_log_start(&log_off);
     const uint64_t buffer = RAM + 0x8000;
     const unsigned enables[] = { 0x44, 0x48, 0x4c, 0x50, 0x54 };
     const unsigned holes[] = { 0x1078, 0x107c, 0x10f8, 0x10fc, 0x1220 };
     const unsigned descriptors[] = { 0x4dc, 0x514 };
     uint8_t memory[0x100];
 
-    g_assert_cmpint(fd, >=, 0);
-    close(fd);
-    quoted = g_shell_quote(path);
-    args = g_strdup_printf("-d unimp -D %s", quoted);
-    qts = octane_start_args_fresh_64(args);
     octane_rad_map(qts);
-    qtest_irq_intercept_out_named(qts, "/machine/heart", "processor");
     qtest_memset(qts, buffer, 0xa5, sizeof(memory));
     octane_rad_startup_program(qts);
     for (unsigned i = 0; i < ARRAY_SIZE(enables); i++) {
@@ -4763,8 +4752,8 @@ static void test_rad_startup_unsupported(void)
     for (unsigned i = 0; i < 3; i++) {
         g_assert_false(qtest_get_irq(qts, i));
     }
-    qtest_quit(qts);
-    g_assert_true(g_file_get_contents(path, &log, NULL, NULL));
+    octane_finish(qts);
+    log = octane_log_read(log_off);
     g_assert_nonnull(strstr(log, "unsupported 1-byte BAR0 write at 0x80"));
     g_assert_nonnull(strstr(log, "unsupported 2-byte BAR0 write at 0x80"));
     g_assert_nonnull(strstr(log, "unsupported 1-byte BAR0 read at 0x80"));
@@ -4779,18 +4768,16 @@ static void test_rad_startup_unsupported(void)
             "unsupported 4-byte BAR0 write at 0x%x", enables[i]);
         g_assert_nonnull(strstr(log, needle));
     }
-    g_assert_cmpint(g_unlink(path), ==, 0);
 }
 
 static void test_rad_startup_running(void)
 {
-    QTestState *qts = octane_start_args_fresh_64("");
+    QTestState *qts = octane_log_start(NULL);
     const uint64_t buffer = RAM + 0x10000;
     const uint32_t ctrl = 0x40003 | (330 << 2);
     uint32_t position, ust;
 
     octane_rad_map(qts);
-    qtest_irq_intercept_out_named(qts, "/machine/heart", "processor");
     qtest_writel(qts, CFG(3) + 4, 6);
     qtest_writel(qts, BRIDGE_REG(0x080), 8u << 20);
     qtest_writel(qts, RAD_BAR0 + 0x40, 0x0e);
@@ -4846,7 +4833,7 @@ static void test_rad_startup_running(void)
     g_assert_cmphex(qtest_readl(qts, RAD_BAR0 + 0x58), ==, 0);
     g_assert_cmphex(qtest_readl(qts, RAD_BAR0 + 0x5c), ==, 0);
     g_assert_cmphex(qtest_readl(qts, RAD_BAR0 + 0x2c), ==, 0);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 static void test_rad_transfer_migration(void)
@@ -4922,6 +4909,8 @@ static void test_rad_transfer_migration(void)
     g_assert_cmpint(g_rmdir(directory), ==, 0);
 }
 
+static void octane_rad_ramp_fill(QTestState *qts, uint64_t ram);
+
 static void octane_rad_output_samples(uint64_t elapsed_ns,
                                       bool read_before_disable)
 {
@@ -4949,13 +4938,7 @@ static void octane_rad_output_samples(uint64_t elapsed_ns,
     octane_rad_map(qts);
     qtest_writel(qts, CFG(3) + 4, 6);
     qtest_writel(qts, BRIDGE_REG(0x080), 8u << 20);
-    for (unsigned i = 0; i < 512; i++) {
-        uint32_t left = 0x1000 + i;
-        uint32_t right = -(0x2000 + i);
-
-        qtest_writel(qts, RAM + 0xa000 + i * 8, (left << 8) | 0x5a);
-        qtest_writel(qts, RAM + 0xa004 + i * 8, (right << 8) | 0xa5);
-    }
+    octane_rad_ramp_fill(qts, RAM + 0xa000);
     octane_rad_output_program(qts, 0xa000a000);
     qtest_writel(qts, RAD_BAR0 + 0x58, 0x20000001);
     octane_rad_startup_program(qts);
@@ -5018,18 +5001,10 @@ static void test_rad_output_tail(gconstpointer data)
 
 static void test_rad_transfer_unsupported(void)
 {
-    g_autofree char *log_path = NULL;
     g_autofree char *log = NULL;
-    g_autofree char *quoted = NULL;
-    g_autofree char *extra = NULL;
-    QTestState *qts;
-    int fd = g_file_open_tmp("octane-rad-transfer-XXXXXX", &log_path, NULL);
+    size_t log_off;
+    QTestState *qts = octane_log_start(&log_off);
 
-    g_assert_cmpint(fd, >=, 0);
-    close(fd);
-    quoted = g_shell_quote(log_path);
-    extra = g_strdup_printf("-d unimp,guest_errors -D %s", quoted);
-    qts = octane_start_args(extra);
     octane_rad_map(qts);
     qtest_writel(qts, CFG(3) + 4, 6);
     qtest_writel(qts, BRIDGE_REG(0x080), 8u << 20);
@@ -5056,31 +5031,22 @@ static void test_rad_transfer_unsupported(void)
     qtest_clock_step(qts, 1000000);
     g_assert_cmpuint(qtest_readl(qts, RAD_BAR0 + 0x2c) >> 18, ==, 44);
     octane_finish(qts);
-    g_assert_true(g_file_get_contents(log_path, &log, NULL, NULL));
+    log = octane_log_read(log_off);
     g_assert_nonnull(strstr(log, "unsupported 4-byte BAR0 write at 0x58"));
     g_assert_nonnull(strstr(log, "unsupported 4-byte BAR0 write at 0x4f8"));
     g_assert_nonnull(strstr(log, "unsupported 1-byte BAR0 write"));
     g_assert_nonnull(strstr(log, "unsupported 2-byte BAR0 write"));
     g_assert_nonnull(strstr(log, "unsupported 8-byte BAR0 write"));
     g_assert_nonnull(strstr(log, "unsupported 4-byte BAR0 write at 0x5c"));
-    g_assert_cmpint(g_unlink(log_path), ==, 0);
 }
 
 static void test_rad_transfer_failures(void)
 {
-    g_autofree char *log_path = NULL;
-    g_autofree char *quoted = NULL;
-    g_autofree char *extra = NULL;
     g_autofree char *log = NULL;
-    QTestState *qts;
+    size_t log_off;
+    QTestState *qts = octane_log_start(&log_off);
     uint32_t position;
-    int fd = g_file_open_tmp("octane-rad-dma-error-XXXXXX", &log_path, NULL);
 
-    g_assert_cmpint(fd, >=, 0);
-    close(fd);
-    quoted = g_shell_quote(log_path);
-    extra = g_strdup_printf("-d guest_errors -D %s", quoted);
-    qts = octane_start_args(extra);
     qtest_qmp_assert_success(qts, "{'execute':'cont'}");
     octane_rad_map(qts);
     qtest_writel(qts, CFG(3) + 4, 6);
@@ -5118,11 +5084,10 @@ static void test_rad_transfer_failures(void)
     qtest_clock_step(qts, 10000);
     g_assert_cmphex(qtest_readl(qts, RAM + 0x80fc), ==, 0xa5a5a5a5);
     octane_finish(qts);
-    g_assert_true(g_file_get_contents(log_path, &log, NULL, NULL));
+    log = octane_log_read(log_off);
     g_assert_nonnull(strstr(log, "analog output DMA at 0xa000a000 failed"));
     g_assert_nonnull(strstr(log, "analog output DMA at 0x40001000 failed"));
     g_assert_nonnull(strstr(log, "status-DMA slot write"));
-    g_assert_cmpint(g_unlink(log_path), ==, 0);
 }
 
 #define RAD_CG_ALT_SELECT   0x40000000u
@@ -5131,19 +5096,11 @@ static void test_rad_transfer_failures(void)
 /* Bits 30:29 of 0x58 name the generator that paces the analog output. */
 static void test_rad_clock_select(void)
 {
-    g_autofree char *log_path = NULL;
-    g_autofree char *quoted = NULL;
-    g_autofree char *extra = NULL;
     g_autofree char *log = NULL;
-    QTestState *qts;
+    size_t log_off;
+    QTestState *qts = octane_log_start(&log_off);
     uint32_t out = 0;
-    int lfd = g_file_open_tmp("octane-rad-select-XXXXXX", &log_path, NULL);
 
-    g_assert_cmpint(lfd, >=, 0);
-    close(lfd);
-    quoted = g_shell_quote(log_path);
-    extra = g_strdup_printf("-d unimp -D %s", quoted);
-    qts = octane_start_args(extra);
     octane_rad_clock_map(qts);
     /* Generator 1 at 48 kHz, generator 2 at 32 kHz. */
     octane_rad_cg_load(qts, RAD_CG_OUT_MUX, 0x603, 0x0000ffff,
@@ -5189,13 +5146,12 @@ static void test_rad_clock_select(void)
     qtest_clock_step(qts, 50000000);
     g_assert_cmpuint(octane_rad_out_frames(qts), ==, 1600);
     octane_finish(qts);
-    g_assert_true(g_file_get_contents(log_path, &log, NULL, NULL));
+    log = octane_log_read(log_off);
     g_assert_nonnull(strstr(log, "unsupported 4-byte BAR0 write at 0x58 "
                                  "value 0x1"));
     g_assert_nonnull(strstr(log, "value 0x60000001"));
     g_assert_nonnull(strstr(log, "value 0x80000001"));
     g_assert_nonnull(strstr(log, "value 0x60000000"));
-    g_assert_cmpint(g_unlink(log_path), ==, 0);
 }
 
 /*
@@ -5230,7 +5186,7 @@ static void octane_rad_tune_fill(QTestState *qts, uint64_t ram,
         stl_be_p(buf + i * 8 + 4,
                  ((uint32_t)(uint16_t)octane_rad_tune_right(i) << 8) | 0xa5);
     }
-    qtest_memwrite(qts, ram, buf, frames * 8);
+    qtest_bufwrite(qts, ram, buf, frames * 8);
 }
 
 /* Steps 1 to 11 of the PROM's sequence, up to the relay unmute. */
@@ -5468,18 +5424,10 @@ static void test_rad_tune_unlinked(void)
 /* A nonzero index beside end of descriptor is ignored, and logged. */
 static void test_rad_tune_index_ignored(void)
 {
-    g_autofree char *log_path = NULL;
-    g_autofree char *quoted = NULL;
-    g_autofree char *extra = NULL;
     g_autofree char *log = NULL;
-    QTestState *qts;
-    int lfd = g_file_open_tmp("octane-rad-tune-XXXXXX", &log_path, NULL);
+    size_t log_off;
+    QTestState *qts = octane_log_start(&log_off);
 
-    g_assert_cmpint(lfd, >=, 0);
-    close(lfd);
-    quoted = g_shell_quote(log_path);
-    extra = g_strdup_printf("-d unimp -D %s", quoted);
-    qts = octane_start_args(extra);
     qtest_qmp_assert_success(qts, "{'execute':'cont'}");
 
     /* 512 frames at 32 kHz take 16 ms. */
@@ -5497,22 +5445,24 @@ static void test_rad_tune_index_ignored(void)
     g_assert_cmpuint(octane_rad_out_frames(qts), ==, 1024);
     g_assert_cmphex(qtest_readl(qts, RAD_BAR0 + 0x58), ==, 0x40000000);
     octane_finish(qts);
-    g_assert_true(g_file_get_contents(log_path, &log, NULL, NULL));
+    log = octane_log_read(log_off);
     g_assert_nonnull(strstr(log, "control 0xfffff03c has end of descriptor"));
     g_assert_null(strstr(log, "control 0xfffff004"));
-    g_assert_cmpint(g_unlink(log_path), ==, 0);
 }
 
 /* Fill a 4 KiB output ring, 512 frames, with a ramp to check the wav by. */
 static void octane_rad_ramp_fill(QTestState *qts, uint64_t ram)
 {
+    uint8_t buf[512 * 8];
+
     for (unsigned i = 0; i < 512; i++) {
         uint32_t left = 0x1000 + i;
         uint32_t right = -(0x2000 + i);
 
-        qtest_writel(qts, ram + i * 8, (left << 8) | 0x5a);
-        qtest_writel(qts, ram + i * 8 + 4, (right << 8) | 0xa5);
+        stl_be_p(buf + i * 8, (left << 8) | 0x5a);
+        stl_be_p(buf + i * 8 + 4, (right << 8) | 0xa5);
     }
+    qtest_bufwrite(qts, ram, buf, sizeof(buf));
 }
 
 /* Whether wav frame i holds ring frame i % 512, or silence. */
@@ -5681,18 +5631,10 @@ static void test_rad_digital_entry_link(gconstpointer data)
     const uint32_t dctrl = adat ? 0xffffc028 : 0xfffff018;
     const uint32_t link = 0xfffff000 | (entry << 3);
     const uint32_t slot = 0x400 + entry * 12;
-    g_autofree char *log_path = NULL;
     g_autofree char *log = NULL;
-    g_autofree char *quoted = NULL;
-    g_autofree char *extra = NULL;
-    QTestState *qts;
-    int fd = g_file_open_tmp("octane-rad-entry-XXXXXX", &log_path, NULL);
+    size_t log_off;
+    QTestState *qts = octane_log_start(&log_off);
 
-    g_assert_cmpint(fd, >=, 0);
-    close(fd);
-    quoted = g_shell_quote(log_path);
-    extra = g_strdup_printf("-d unimp,guest_errors -D %s", quoted);
-    qts = octane_start_args(extra);
     octane_rad_clock_map(qts);
     qtest_writel(qts, RAD_BAR0 + 0x40, 0x0e);
     qtest_writel(qts, RAD_BAR0 + 0x40, 0x0a);
@@ -5718,12 +5660,11 @@ static void test_rad_digital_entry_link(gconstpointer data)
     g_assert_cmphex(qtest_readl(qts, RAD_BAR0 + 0x58), ==, 0x20000001);
     g_assert_cmphex(qtest_readl(qts, RAD_BAR0 + 0x4f8), ==, digital);
     octane_finish(qts);
-    g_assert_true(g_file_get_contents(log_path, &log, NULL, NULL));
+    log = octane_log_read(log_off);
     g_assert_nonnull(strstr(log, adat ?
         "unsupported 4-byte BAR0 write at 0x43c value 0xa000a000" :
         "unsupported 4-byte BAR0 write at 0x424 value 0xa000a000"));
     g_assert_null(strstr(log, "links to descriptor"));
-    g_assert_cmpint(g_unlink(log_path), ==, 0);
 }
 
 /*
@@ -5813,11 +5754,20 @@ static void test_rad_output_mute(void)
 static void octane_rad_ring_put(QTestState *qts, unsigned at, unsigned n,
                                 bool tone)
 {
-    for (unsigned i = 0; i < n; i++) {
-        uint64_t frame = RAM + 0xa000 + (at + i) % 512 * 8;
+    uint8_t buf[512 * 8];
+    unsigned pos = at % 512;
+    unsigned fill = MIN(n, 512);
 
-        qtest_writel(qts, frame, tone ? 0x100000 : 0);
-        qtest_writel(qts, frame + 4, tone ? 0xf00000 : 0);
+    for (unsigned i = 0; i < fill; i++) {
+        stl_be_p(buf + i * 8, tone ? 0x100000 : 0);
+        stl_be_p(buf + i * 8 + 4, tone ? 0xf00000 : 0);
+    }
+    while (n) {
+        unsigned chunk = MIN(n, 512 - pos);
+
+        qtest_bufwrite(qts, RAM + 0xa000 + pos * 8, buf, chunk * 8);
+        pos = (pos + chunk) % 512;
+        n -= chunk;
     }
 }
 
@@ -5943,23 +5893,15 @@ static void test_rad_ust_word_and_wrap(void)
 
 static void test_rad_ust_unsupported(void)
 {
-    g_autofree char *log_path = NULL;
-    g_autofree char *quoted = NULL;
-    g_autofree char *args = NULL;
     g_autofree char *log = NULL;
-    int fd = g_file_open_tmp("octane-rad-ust-XXXXXX", &log_path, NULL);
-    QTestState *qts;
+    size_t log_off;
+    QTestState *qts = octane_log_start(&log_off);
     const uint64_t device_reg = BRIDGE + 0x200 + 8 * 3 + 4;
     uint8_t byte;
     uint16_t half;
     uint32_t count;
     uint64_t wide;
 
-    g_assert_cmpint(fd, >=, 0);
-    close(fd);
-    quoted = g_shell_quote(log_path);
-    args = g_strdup_printf("-d unimp -D %s", quoted);
-    qts = octane_start_args(args);
     octane_rad_map(qts);
     qtest_writel(qts, RAD_BAR0 + 0x40, 0x0e);
     qtest_writel(qts, RAD_BAR0 + 0x40, 0x0a);
@@ -5995,7 +5937,7 @@ static void test_rad_ust_unsupported(void)
     qtest_clock_step(qts, 9600);
     g_assert_cmphex(qtest_readl(qts, RAD_BAR0 + 0x30), ==, count + 10);
     octane_finish(qts);
-    g_assert_true(g_file_get_contents(log_path, &log, NULL, NULL));
+    log = octane_log_read(log_off);
     g_assert_nonnull(strstr(log, "unsupported 4-byte BAR0 write at 0x40"));
     g_assert_nonnull(strstr(log, "unsupported 4-byte BAR0 write at 0x30"));
     g_assert_nonnull(strstr(log, "unsupported 1-byte BAR0 write at 0x40"));
@@ -6005,7 +5947,6 @@ static void test_rad_ust_unsupported(void)
     g_assert_nonnull(strstr(log, "unsupported 4-byte BAR0 read at 0x40"));
     g_assert_nonnull(strstr(log, "unsupported 8-byte BAR0 write at 0x40"));
     g_assert_nonnull(strstr(log, "unsupported 8-byte BAR0 read at 0x40"));
-    g_assert_cmpint(g_unlink(log_path), ==, 0);
 }
 
 static void test_rad_ust_migration(void)
@@ -6129,7 +6070,7 @@ static void test_catalogue_machine_options(void)
         if (!octane2 && !g_str_equal(product, "octane")) {
             continue;
         }
-        machine = qtest_initf(MEMTX_TEST_DEVICE "-M %s -smp %" PRId64
+        machine = qtest_initf(MEMTX_TEST_DEVICE "-vga none -M %s -smp %" PRId64
                               " -m 64M -cpu %s -bios %s -S",
                               qdict_get_str(offering, "machine-options"),
                               qdict_get_int(offering, "smp"),
@@ -6411,6 +6352,8 @@ static void octane_storage_rejected(const char *machine, const char *extra,
     GPtrArray *args = g_ptr_array_new();
 
     g_ptr_array_add(args, (gpointer)qtest_qemu_binary(NULL));
+    g_ptr_array_add(args, (gpointer)"-vga");
+    g_ptr_array_add(args, (gpointer)"none");
     g_ptr_array_add(args, (gpointer)"-M");
     g_ptr_array_add(args, (gpointer)machine);
     g_ptr_array_add(args, (gpointer)"-m");
@@ -6945,12 +6888,11 @@ static void test_rtc_bytebus(void)
 
 static void test_heart_interrupt_levels(void)
 {
-    QTestState *qts = octane_start_args_fresh_64("");
+    QTestState *qts = octane_log_start(NULL);
     const uint64_t level0 = 1;
     const uint64_t level1 = 1ULL << 16;
     const uint64_t level2 = 1ULL << 32;
 
-    qtest_irq_intercept_out_named(qts, "/machine/heart", "processor");
     qtest_writeq(qts, HEART + 0x10020, level0 | level1 | level2);
     g_assert_cmphex(qtest_readq(qts, HEART + 0x10030), ==,
                     level0 | level1 | level2);
@@ -6972,7 +6914,7 @@ static void test_heart_interrupt_levels(void)
     g_assert_true(qtest_get_irq(qts, 2));
     qtest_writeq(qts, HEART + 0x10000, 0);
     g_assert_false(qtest_get_irq(qts, 2));
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 static void test_serial_a_loopback(void)
@@ -7050,8 +6992,8 @@ static void test_serial_b(const void *data)
                                 &addrlen), ==, 0);
     g_assert_cmpint(listen(listener, 1), ==, 0);
     args = g_strdup_printf(
-        MEMTX_TEST_DEVICE "-M %s -m 64M -cpu %s -bios %s -S -serial none "
-        "-chardev socket,id=portb,host=127.0.0.1,port=%u "
+        MEMTX_TEST_DEVICE "-vga none -M %s -m 64M -cpu %s -bios %s -S "
+        "-serial none -chardev socket,id=portb,host=127.0.0.1,port=%u "
         "-serial chardev:portb",
         octane2 ? "octane2" : "octane",
         octane2 ? OCTANE2_CPU : "R10000", quoted, ntohs(addr.sin_port));
@@ -7744,6 +7686,18 @@ int main(int argc, char **argv)
     }
     if (shared_octane2_qts) {
         qtest_quit(shared_octane2_qts);
+    }
+    if (shared_octane_log_qts) {
+        qtest_quit(shared_octane_log_qts);
+    }
+    if (shared_octane_log_path) {
+        g_unlink(shared_octane_log_path);
+        g_free(shared_octane_log_path);
+    }
+    for (unsigned i = 0; i < 2; i++) {
+        if (shared_octane_nic_qts[i]) {
+            qtest_quit(shared_octane_nic_qts[i]);
+        }
     }
     unlink(flash_path);
     g_free(flash_path);
