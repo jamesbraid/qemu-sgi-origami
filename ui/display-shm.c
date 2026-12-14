@@ -358,11 +358,6 @@ static void head_apply_mode(DShmHead *h)
     if (!h->oh) {
         return;
     }
-    if (h->deferred) {
-        /* The producer's timed sample is stale now: free its slot. */
-        h->deferred = false;
-        odp_sample_resume(h->oh, NULL, NULL, NULL);
-    }
     g_free(h->changed);
     h->changed = bitmap_new(MAX(h->height, 1));
     odp_head_set_mode(h->oh, h->width, h->height, h->mhz,
@@ -549,13 +544,20 @@ void dshm_set_gpu_adapter(const DisplayShmGpuAdapter *adapter)
     odp_set_gpu_adapter(the_display->odp, &a);
 }
 
-/*
- * The producer does not say whether a viewer reads the CPU frame, and one on
- * shared memory that never negotiated GPU buffers is not reported at all.
- */
+/* The frame goes stale while no viewer reads it, so mark it whole on return. */
 bool dshm_head_cpu_wanted(DShmHead *h)
 {
-    return true;
+    bool wanted;
+
+    if (!h || !h->oh) {
+        return true;
+    }
+    wanted = odp_head_cpu_wanted(h->oh);
+    if (wanted && h->cpu_idle && h->height) {
+        odp_head_mark(h->oh, 0, h->height);
+    }
+    h->cpu_idle = !wanted;
+    return wanted;
 }
 
 bool dshm_head_gpu_wanted(DShmHead *h)
@@ -640,16 +642,22 @@ typedef struct HeadCompose {
 } HeadCompose;
 
 /* Any thread: the board finished, whole or not. */
-static void head_compose_done(void *opaque, bool ok)
+static void head_compose_done(void *opaque, uint32_t result)
 {
     HeadCompose *c = opaque;
 
     qemu_mutex_lock(&c->d->odp_lock);
     if (c->d->odp) {
-        odp_compose_done(c->d->odp, c->token, ok, ok ? NULL : "compose failed");
+        odp_compose_done(c->d->odp, c->token, result,
+                         result == ODP_COMPOSE_FAILED ? "compose failed" : NULL);
     }
     qemu_mutex_unlock(&c->d->odp_lock);
     g_free(c);
+}
+
+static void head_compose_board_done(void *opaque, bool ok)
+{
+    head_compose_done(opaque, ok ? ODP_COMPOSE_OK : ODP_COMPOSE_FAILED);
 }
 
 static bool head_compose(void *opaque, uint32_t id, uint64_t token)
@@ -662,13 +670,9 @@ static bool head_compose(void *opaque, uint32_t id, uint64_t token)
     }
     c = g_new(HeadCompose, 1);
     *c = (HeadCompose) { .d = h->d, .token = token };
-    if (!h->gpu->compose(h->opaque, id, head_compose_done, c)) {
-        /*
-         * The board refuses an image of a mode it is leaving, and the producer
-         * ends the viewer for a refusal. Show the viewer the image as it is;
-         * the mode change makes the new ones.
-         */
-        head_compose_done(c, true);
+    if (!h->gpu->compose(h->opaque, id, head_compose_board_done, c)) {
+        /* The board is leaving the mode the image is for: no error. */
+        head_compose_done(c, ODP_COMPOSE_REFUSED);
     }
     return true;
 }
