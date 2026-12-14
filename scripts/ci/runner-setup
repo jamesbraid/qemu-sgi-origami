@@ -139,7 +139,7 @@ case "${1-}" in
       >/dev/null || echo "could not publish the failing step; the log is the only copy"
     ;;
   nudge-queue)
-    # Notify the queue after a successful build; its schedule is the
+    # Notify the queue when a build finishes; its schedule is the
     # fallback. An already-waiting run will see this result. If lookup
     # fails, dispatch anyway; a duplicate notification is safer than a
     # stalled queue.
@@ -149,7 +149,7 @@ case "${1-}" in
         "$FORGE_API/actions/runs?workflow_id=merge-queue.yml&status=waiting&limit=1" \
         | grep -o '"total_count":[0-9]*' | cut -d: -f2)
     if [ "${waiting:-0}" -gt 0 ] 2>/dev/null; then
-      echo "a queue run is already waiting and will see this green; not dispatching another"
+      echo "a queue run is already waiting and will see this result; not dispatching another"
     else
       curl -sS -X POST \
         -H "Authorization: token $FORGE_TOKEN" \

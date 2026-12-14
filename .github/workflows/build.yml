@@ -684,9 +684,10 @@ jobs:
   # The merge queue lands on the dispatched run's overall status, which
   # Forgejo computes from every job, so a failed or cancelled part already
   # fails the run. This job runs whatever the parts' results were. It
-  # nudges the queue once when the whole run passed, publishes the failing
-  # step when a part was cancelled rather than failing, and checks the
-  # parts' results itself in case the queue ever reads this job instead.
+  # nudges the queue whenever the run finishes (pass, fail, or cancel),
+  # publishes the failing step when a part was cancelled rather than failing,
+  # and checks the parts' results itself in case the queue ever reads this job
+  # instead.
   full-suite:
     needs: [full-part, full-rust]
     if: ${{ always() && github.server_url != 'https://github.com' && github.event_name == 'workflow_dispatch' && inputs.suite == 'full' }}
@@ -718,8 +719,9 @@ jobs:
           ONLY_IF_UNREPORTED: 1
         run: bash scripts/ci/runner-setup report-failure
 
-      - name: tell the merge queue this build is green
-        if: ${{ success() }}
+      # Nudge on pass, fail, or cancel so the queue reacts without waiting for cron.
+      - name: nudge the merge queue
+        if: ${{ always() }}
         env:
           FORGE_TOKEN: ${{ secrets.CI_BOT_TOKEN }}
         run: bash scripts/ci/runner-setup nudge-queue

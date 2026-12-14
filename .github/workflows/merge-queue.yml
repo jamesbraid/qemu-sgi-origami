@@ -12,7 +12,7 @@ on:
   push:
     branches: [sgi-origami]
   schedule:
-    - cron: "11,41 * * * *"
+    - cron: "*/10 * * * *"
   workflow_dispatch:
 
 concurrency:
@@ -23,10 +23,9 @@ jobs:
   queue:
     if: ${{ github.server_url != 'https://github.com' && vars.CI_QUEUE_PAUSED != 'true' }}
     runs-on: ${{ vars.CI_QUEUE_RUNNER }}
-    # The driver may wait 22 minutes for a full suite and run for 25 minutes.
-    # Leave five more minutes for setup and teardown while bounding a stalled
-    # runner job.
-    timeout-minutes: 30
+    # The driver may wait 30 minutes for a full suite and run for 33 minutes.
+    # Leave margin for setup and teardown while bounding a stalled runner job.
+    timeout-minutes: 40
     steps:
       # Newest wins. The concurrency group keeps every queued tick rather than
       # only the newest, so a backlog of ticks each took a runner slot in turn
@@ -76,18 +75,14 @@ jobs:
           COMMITTER_LOGIN: ${{ vars.CI_BOT_USER }}
           LAND_WORKFLOW: "build.yml"
           LAND_INPUTS: "suite=full"
-          # One run waits through a normal full suite. The suite takes 15 to 16
-          # minutes, so with the driver's defaults (a 540 s wait inside a 600 s
-          # budget) the run that dispatched it gave up first and the landing
-          # waited for the next scheduled run, up to half an hour later.
-          # LAND_WAIT is how long the run waits for the suite, about 22
-          # minutes to leave room for a slow builder. RUN_BUDGET bounds the
-          # whole run, so it must exceed LAND_WAIT by the time the run spends
-          # before and after the wait. A run still holds the queue's
-          # concurrency group while it waits, which the small shared runner
-          # can afford.
-          RUN_BUDGET: "1500"
-          LAND_WAIT: "1320"
+          # One run waits through a normal full suite (~28 minutes).
+          # LAND_WAIT is how long the run waits for the suite (30 minutes for a
+          # slow builder), and RUN_BUDGET bounds the whole run (33 minutes,
+          # exceeding LAND_WAIT by setup and post-wait work). A run still holds
+          # the queue's concurrency group while it waits, which the small
+          # shared runner can afford.
+          RUN_BUDGET: "1980"
+          LAND_WAIT: "1800"
           # Land up to two green pull requests per pull-request check and full suite
           # instead of one each. Two, not more: a batch goes red whenever any
           # member's full suite would, and with about a fifth of full suites
