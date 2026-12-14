@@ -11,7 +11,7 @@
 [wrap-git]
 directory = origami-display
 url = https://git.octanix.dev/jamesb/sgi-emulator.git
-revision = 5528f636ee432b614fb22e1a9a5f8821ee81f6be
+revision = d060eea43e8de6753aa11d30e3d550c2fea84e55
 depth = 1
 patch_directory = origami-display
 
