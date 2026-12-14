@@ -4,6 +4,8 @@
 #include "ui/display-shm.h"
 
 bool dshm_producer_present;
+/* Modes published, for a test that counts them. */
+unsigned dshm_stub_mode_publishes;
 
 DShmHead *dshm_head_add(QemuConsole *con, const DShmSourceOps *ops,
                         void *opaque, const char *label)
@@ -18,6 +20,7 @@ void dshm_head_remove(DShmHead *h)
 void dshm_head_set_mode(DShmHead *h, uint32_t width, uint32_t height,
                         uint32_t refresh_mhz, uint32_t *ref, size_t stride)
 {
+    dshm_stub_mode_publishes++;
 }
 
 void dshm_head_marked(DShmHead *h)

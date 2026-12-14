@@ -1320,8 +1320,10 @@ static int sgi_scanout_post_load(void *opaque, int version_id)
         !sgi_scanout_sanitize(&s->mode)) {
         return -EINVAL;
     }
-    sgi_scanout_alloc(s);
-    sgi_scanout_publish_mode(s);
+    /* As set_mode: a second publish restarts the producer's sample. */
+    if (!sgi_scanout_alloc(s)) {
+        sgi_scanout_publish_mode(s);
+    }
     s->cursor_drawn_first = 0;
     s->cursor_drawn_last = -1;
     sgi_scanout_invalidate_all(s);
