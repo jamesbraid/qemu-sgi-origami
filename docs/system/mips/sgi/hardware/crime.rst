@@ -93,12 +93,12 @@ No public capture shows an O2 reading ``0xb1``. The specification's
 1.5 value and NetBSD's decode of it say nothing about shipped units.
 The NetBSD capture shows low byte ``0xa1`` and the OpenBSD one implies it,
 *observed* (:re:`crime devices/crime/cpu-interface.md#id-timer-and-access-widths
-@e9ff9cfc0cef; observed; measurement`). The graphics probe in the
-shipped IRIX 6.5.30 kernel accepts a low byte only when bits 7:4 are
+@e9ff9cfc0ced; observed; measurement`). The graphics probe in the
+shipped IRIX kernel accepts a low byte only when bits 7:4 are
 ``0xa`` and the byte is not ``0xa0``, so it refuses ``0xb1``, a
 *software expectation*
 (:re:`crime devices/crime/registers.md#register-id
-@e9ff9cfc0cef; software expectation; software`). The upper word, which
+@e9ff9cfc0ced; software expectation; software`). The upper word, which
 NetBSD reads as 1.1, 1.3 or 1.4, differs between units; which revision
 a given O2 carries is *unknown* beyond those captures.
 
