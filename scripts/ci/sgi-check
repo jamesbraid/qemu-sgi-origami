@@ -491,6 +491,7 @@ class Build:
         # A reused build directory must not report an earlier run's failures.
         (path / FAILING_TESTS_FILE).unlink(missing_ok=True)
         self.meson = path / 'pyvenv/bin/meson'
+        self.logbases = []
 
     def ninja(self, *targets):
         run(['ninja', '-C', self.path, *targets])
@@ -548,6 +549,7 @@ class Build:
         """Run one Meson test invocation and check its JUnit report."""
         if rebuild is None:
             rebuild = self.rebuild
+        self.logbases.append(logbase)
         # The big launch qtests size their memory check by it.
         env = dict(os.environ)
         if processes:
@@ -602,6 +604,7 @@ class Build:
         the jobs without a rebuild. Every job's report is checked even when
         another failed, so one run shows every failure.
         """
+        self.logbases.extend(logbase for logbase, _, _ in jobs)
         prerequisites = self.test_prerequisites(names, suites)
         if prerequisites:
             self.ninja(*prerequisites)
@@ -1758,21 +1761,76 @@ def full_part(text):
     return text
 
 
+SLOWEST_SHOWN = 10
+
+
+def full_test_durations(build, logbases=()):
+    """Collect (name, duration) pairs from Meson JSON logs of a full run."""
+    logs_dir = build.path / 'meson-logs'
+    if not logs_dir.is_dir():
+        return []
+    bases = logbases or build.logbases
+    if bases:
+        files = sorted({p for base in bases
+                        for p in logs_dir.glob(f'{base}*.json')})
+    else:
+        files = sorted(logs_dir.glob('full-*.json'))
+    entries = []
+    for log in files:
+        for line in log.read_text(encoding='utf-8',
+                                  errors='replace').splitlines():
+            if not line.startswith('{'):
+                continue
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            name = entry.get('name')
+            duration = entry.get('duration')
+            if (isinstance(name, str) and
+                    isinstance(duration, (int, float)) and
+                    not isinstance(duration, bool)):
+                entries.append((name, float(duration)))
+    return entries
+
+
+def print_slowest_tests(build, logbases=(), limit=SLOWEST_SHOWN):
+    """Print the slowest tests and total test CPU-seconds for a full run."""
+    entries = full_test_durations(build, logbases)
+    if not entries:
+        return
+    total = sum(duration for _, duration in entries)
+    by_name = {}
+    for name, duration in entries:
+        if duration > by_name.get(name, -1.0):
+            by_name[name] = duration
+    slowest = sorted(by_name.items(),
+                     key=lambda item: (-item[1], item[0]))[:limit]
+    width = len(f'{slowest[0][1]:.1f}')
+    print(f'\n== top {len(slowest)} slowest tests '
+          f'({len(entries)} ran, {total:.1f} CPU-s total) ==', flush=True)
+    for name, duration in slowest:
+        print(f'  {duration:>{width}.1f} s  {name}', flush=True)
+
+
 def full(args):
     build = Build(args.build, rebuild=not getattr(args, 'no_rebuild', False))
     thorough = getattr(args, 'thorough', False)
-    if args.part is None:
-        full_functional(build)
-        full_rust_crates(build)
-        full_qtest(build, 1, 1, thorough=thorough)
-        return
-    functional, rust, index, count = parse_part(args.part)
-    if functional:
-        full_functional(build)
-    if rust:
-        full_rust_crates(build)
-    if index:
-        full_qtest(build, index, count, thorough=thorough)
+    try:
+        if args.part is None:
+            full_functional(build)
+            full_rust_crates(build)
+            full_qtest(build, 1, 1, thorough=thorough)
+            return
+        functional, rust, index, count = parse_part(args.part)
+        if functional:
+            full_functional(build)
+        if rust:
+            full_rust_crates(build)
+        if index:
+            full_qtest(build, index, count, thorough=thorough)
+    finally:
+        print_slowest_tests(build)
 
 
 def needs_passed(args):

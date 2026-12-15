@@ -2370,5 +2370,109 @@ class DisplayConformanceScript(unittest.TestCase):
         self.assertIn('skipped: 1', r.stdout)
 
 
+class FullSlowestSummary(unittest.TestCase):
+    """full prints the top-10 slowest tests and total CPU-seconds."""
+
+    def write_log(self, logs_dir, filename, entries):
+        lines = [json.dumps(e) for e in entries]
+        (logs_dir / filename).write_text('\n'.join(lines) + '\n',
+                                         encoding='utf-8')
+
+    def test_prints_top_10_sorted_and_total_cpu_seconds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            logs = Path(tmp, 'meson-logs')
+            logs.mkdir()
+            self.write_log(logs, 'full-prom-qemu_thorough.json', [
+                {'name': 'func-mips64-origin200_prom', 'duration': 98.5},
+                {'name': 'qtest-mips64/slow-01', 'duration': 1.0},
+            ])
+            qtest_entries = [
+                {'name': f'qtest-mips64/t{i:02d}', 'duration': float(i)}
+                for i in range(2, 12)
+            ]
+            (logs / 'full-qtest-1-of-1-qemu_quick.json').write_text(
+                'not json\n' +
+                '\n'.join(json.dumps(e) for e in qtest_entries) + '\n',
+                encoding='utf-8')
+            # Smoke logs must not be included in full summaries.
+            self.write_log(logs, 'smoke-qtest-qemu_quick.json', [
+                {'name': 'qtest-mips64/smoke-only', 'duration': 500.0},
+            ])
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                sgi_check.print_slowest_tests(sgi_check.Build(Path(tmp)))
+        text = out.getvalue()
+        # 98.5 + 1.0 + sum(2..11) = 99.5 + 65.0 = 164.5
+        self.assertIn('== top 10 slowest tests (12 ran, 164.5 CPU-s total) ==',
+                      text)
+        lines = [line.strip() for line in text.splitlines()
+                 if line.startswith('  ')]
+        self.assertEqual(len(lines), 10)
+        self.assertEqual(lines[0], '98.5 s  func-mips64-origin200_prom')
+        self.assertEqual(lines[1], '11.0 s  qtest-mips64/t11')
+        self.assertEqual(lines[-1], '3.0 s  qtest-mips64/t03')
+        self.assertNotIn('qtest-mips64/t02', text)
+        self.assertNotIn('qtest-mips64/slow-01', text)
+        self.assertNotIn('smoke-only', text)
+
+    def test_deduplicates_retried_test_and_log_glob_overlaps(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            logs = Path(tmp, 'meson-logs')
+            logs.mkdir()
+            self.write_log(logs, 'full-qtest-1-of-1-qemu_quick.json', [
+                {'name': 'qtest-mips64/flake', 'duration': 10.0},
+                {'name': 'qtest-mips64/steady', 'duration': 4.0},
+            ])
+            self.write_log(logs, 'full-qtest-1-of-1-retry-qemu_quick.json', [
+                {'name': 'qtest-mips64/flake', 'duration': 15.0},
+            ])
+            build = sgi_check.Build(Path(tmp))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                sgi_check.print_slowest_tests(
+                    build, ['full-qtest-1-of-1', 'full-qtest-1-of-1-retry'])
+        text = out.getvalue()
+        self.assertIn('== top 2 slowest tests (3 ran, 29.0 CPU-s total) ==',
+                      text)
+        self.assertEqual(text.count('qtest-mips64/flake'), 1)
+        self.assertIn('15.0 s  qtest-mips64/flake', text)
+
+    def test_full_prints_summary_at_end_on_pass_and_fail(self):
+        def run_case(fail):
+            with tempfile.TemporaryDirectory() as tmp:
+                build_dir = Path(tmp)
+                logs = build_dir / 'meson-logs'
+                logs.mkdir()
+
+                def fake_qtest(build, index, count, thorough=False):
+                    build.logbases.append('full-qtest-1-of-1')
+                    self.write_log(logs, 'full-qtest-1-of-1-qemu_quick.json', [
+                        {'name': 'qtest-mips64/a', 'duration': 7.5},
+                    ])
+                    if fail:
+                        raise subprocess.CalledProcessError(1, ['meson'])
+
+                out = io.StringIO()
+                with mock.patch.object(sgi_check, 'full_qtest', fake_qtest), \
+                        contextlib.redirect_stdout(out):
+                    args = argparse.Namespace(build=build_dir,
+                                              part='qtest-1-of-1',
+                                              thorough=False)
+                    if fail:
+                        with self.assertRaises(subprocess.CalledProcessError):
+                            sgi_check.full(args)
+                    else:
+                        sgi_check.full(args)
+                return out.getvalue()
+
+        for fail in (False, True):
+            with self.subTest(fail=fail):
+                text = run_case(fail)
+                self.assertIn(
+                    '== top 1 slowest tests (1 ran, 7.5 CPU-s total) ==',
+                    text)
+                self.assertIn('7.5 s  qtest-mips64/a', text)
+
+
 if __name__ == '__main__':
     unittest.main()
