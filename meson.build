@@ -3986,21 +3986,18 @@ if have_sgi_gpu
   # reach them: run each one's own tests in the same suite as the others. A
   # build with no GPU driver skips the cases that need one.
   if not meson.is_cross_build()
-    # Compile the sgi-engines workspace once in parallel, then run the
-    # GPU core single-threaded so tests do not open multiple devices at once.
+    # Compile the sgi-engines workspace once in parallel, then run its test
+    # binaries concurrently while keeping sgi-gpu-core single-threaded.
     test('rust-sgi-engines-tests', sh,
          args: ['-c',
-                'ulimit -c unlimited 2>/dev/null; ' +
-                '"$1" test --profile test-release --locked --workspace --no-run ' +
-                '--manifest-path "$2" --target-dir "$3" && ' +
-                'RUST_TEST_THREADS=8 "$1" test --profile test-release --locked --workspace ' +
-                '--exclude sgi-gpu-core --manifest-path "$2" --target-dir "$3" && ' +
-                'RUST_TEST_THREADS=1 "$1" test --profile test-release --locked ' +
-                '-p sgi-gpu-core --manifest-path "$2" --target-dir "$3"',
-                'sh',
-                sgi_gpu_cargo.full_path(),
-                meson.project_source_root() / 'subprojects/sgi-engines/Cargo.toml',
-                meson.current_build_dir() / 'cargo-sgi-test'],
+                'ulimit -c unlimited 2>/dev/null; exec "$0" "$@"',
+                python.full_path(),
+                meson.project_source_root() / 'scripts/rust/run_workspace_tests.py',
+                '--cargo', sgi_gpu_cargo.full_path(),
+                '--manifest-path', meson.project_source_root() / 'subprojects/sgi-engines/Cargo.toml',
+                '--target-dir', meson.current_build_dir() / 'cargo-sgi-test',
+                '--serial-pkg', 'sgi-gpu-core',
+                '--split-lib', 'sgi-mgras:dev::mgras::wgpu::tests'],
          suite: ['unit', 'rust', 'sgi-rust-crates'], is_parallel: false,
          timeout: 3600)
     foreach crate : ['ati-r300', 'psitech-rad4', 'sgi-cobalt']

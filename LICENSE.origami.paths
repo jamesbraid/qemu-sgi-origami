@@ -1790,7 +1790,9 @@ scripts/tests/test_sgi_license_check.py
 scripts/ci/sgi-rust-licences.py
 scripts/rust/engines-pin.sh
 scripts/rust/display-pin.sh
+scripts/rust/run_workspace_tests.py
 scripts/tests/test_sgi_rust_licences.py
+scripts/tests/test_sgi_workspace_tests.py
 rust/about.hbs
 rust/about.toml
 scripts/ci/sgi-leak-check.py
