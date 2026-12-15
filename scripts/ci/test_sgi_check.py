@@ -259,9 +259,7 @@ class Ia64Target(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             build = Listing(Path(tmp), {})
-            with mock.patch.object(sgi_check, 'functional_preload',
-                                   return_value=[0, 0]):
-                sgi_check.full_qtest(build, 1, 2)
+            sgi_check.full_qtest(build, 1, 2)
         self.assertNotIn('qemu:qtest-ia64', build.selection)
         self.assertIn('qemu:qtest-mips64', build.selection)
         self.assertTrue(build.ran)
@@ -424,134 +422,32 @@ class VisWSQtests(unittest.TestCase):
 
 
 class QtestShards(unittest.TestCase):
-    DURATIONS = {'a': 600, 'b': 300, 'c': 300, 'd': 100, 'e': 50}
+    TESTS = ['a', 'b', 'c', 'd', 'e', 'f', 'g']
 
     def test_shards_cover_every_test_once(self):
-        tests = list(self.DURATIONS) + ['new-1', 'new-2']
-        shards, _ = sgi_check.qtest_shards(tests, self.DURATIONS, 3)
+        shards = sgi_check.qtest_shards(self.TESTS, 3)
         flat = [test for shard in shards for test in shard]
-        self.assertEqual(sorted(flat), sorted(tests))
-
-    def test_split_ignores_input_order(self):
-        tests = list(self.DURATIONS)
-        forward, _ = sgi_check.qtest_shards(tests, self.DURATIONS, 2)
-        backward, _ = sgi_check.qtest_shards(tests[::-1], self.DURATIONS, 2)
-        self.assertEqual(forward, backward)
-
-    def test_finish_is_the_larger_of_longest_test_and_sum_over_processes(self):
-        durations = {'long': 800, 's1': 100, 's2': 100, 's3': 100}
-        shards, finishes = sgi_check.qtest_shards(
-            list(durations), durations, 1, processes=4)
-        self.assertEqual(finishes, [800])
-        shards, finishes = sgi_check.qtest_shards(
-            ['a', 'b', 'c', 'd', 'e'], {t: 100 for t in 'abcde'}, 1,
-            processes=4)
-        self.assertEqual(finishes, [125])
-
-    def test_a_pole_test_does_not_share_a_shard_with_a_full_load(self):
-        # Summed durations would split these 1200/1200. The long test
-        # holds its shard for 800 s whatever runs beside it, so the rest
-        # must go elsewhere or the run waits longer than the pole.
-        durations = {'long': 800, **{f's{i}': 100 for i in range(16)}}
-        shards, finishes = sgi_check.qtest_shards(
-            list(durations), durations, 2, processes=4)
-        self.assertEqual(max(finishes), 800)
-        self.assertIn('long', shards[0])
-
-    def test_preload_lightens_that_shard(self):
-        durations = {f't{i}': 100 for i in range(8)}
-        shards, finishes = sgi_check.qtest_shards(
-            list(durations), durations, 2, preload=[100, 0], processes=2)
-        self.assertEqual([len(shard) for shard in shards], [3, 5])
-        self.assertEqual(finishes, [250, 250])
-
-    def test_unmeasured_test_counts_as_the_median(self):
-        _, finishes = sgi_check.qtest_shards(['a', 'new'], {'a': 10, 'b': 30},
-                                             1, processes=1)
-        self.assertEqual(finishes, [20])
-
-    def test_tree_durations_finish_together_or_at_the_pole(self):
-        durations = sgi_check.read_durations(sgi_check.QTEST_DURATIONS)
-        pole = max(durations.values())
-        for count in (2, 3):
-            preload = sgi_check.functional_preload(count)
-            shards, finishes = sgi_check.qtest_shards(
-                list(durations), durations, count, preload)
-            self.assertTrue(all(shards))
-            # No split can beat the longest test or an even division of
-            # the work; this one must come within 5% of the larger.
-            even = (sum(durations.values()) / sgi_check.QTEST_PROCESSES +
-                    sum(preload)) / count
-            self.assertLess(max(finishes), 1.05 * max(pole, even))
-
-    def test_functional_share_is_share_one_of_a_real_split(self):
-        self.assertEqual(sgi_check.functional_preload(1), [0])
-        self.assertEqual(sgi_check.functional_preload(3),
-                         [sgi_check.FUNCTIONAL_LOAD_S, 0, 0])
-
-    def test_timeouts_and_failures_are_not_durations(self):
-        text = ('1/2 s / qtest-mips64/a   TIMEOUT   200.03s\n'
-                '2/2 s / qtest-mips64/b   FAIL   3.00s\n'
-                '2/2 s / qtest-mips64/c   OK   4.00s\n')
-        self.assertEqual(sgi_check.median_durations([text]),
-                         {'qtest-mips64/c': 4})
-
-
-class QtestPartition(unittest.TestCase):
-    """Every qtest runs in exactly one part, whatever the part count."""
-
-    def parts(self, tests, durations, count):
-        """Each job's qtests, computed as each job does, from its own run."""
-        return [sgi_check.qtest_shards(
-                    list(reversed(tests)) if index % 2 else tests,
-                    durations, count,
-                    sgi_check.functional_preload(count))[0][index]
-                for index in range(count)]
-
-    def check(self, tests, durations, count):
-        parts = self.parts(tests, durations, count)
-        flat = [test for part in parts for test in part]
-        self.assertEqual(sorted(flat), sorted(tests))
+        self.assertEqual(sorted(flat), sorted(self.TESTS))
         self.assertEqual(len(flat), len(set(flat)))
 
-    def test_every_count_runs_each_test_once(self):
-        durations = sgi_check.read_durations(sgi_check.QTEST_DURATIONS)
-        tests = sorted(durations) + ['qtest-mips64/new-1',
-                                     'qtest-mips64/new-2']
+    def test_split_ignores_input_order(self):
+        self.assertEqual(sgi_check.qtest_shards(self.TESTS, 2),
+                         sgi_check.qtest_shards(self.TESTS[::-1], 2))
+
+    def test_every_count_runs_each_test_once_and_stays_balanced(self):
+        tests = [f'qtest-mips64/t{i:02d}' for i in range(25)]
         for count in range(1, 9):
             with self.subTest(count=count):
-                self.check(tests, durations, count)
+                shards = sgi_check.qtest_shards(tests, count)
+                flat = [test for shard in shards for test in shard]
+                self.assertEqual(sorted(flat), sorted(tests))
+                self.assertEqual(len(flat), len(set(flat)))
+                sizes = [len(s) for s in shards]
+                self.assertLessEqual(max(sizes) - min(sizes), 1)
 
-    def test_few_tests_leave_a_part_empty_not_duplicated(self):
-        self.check(['t1', 't2'], {'t1': 5, 't2': 5}, 3)
-
-
-class QtestDurations(unittest.TestCase):
-    CONSOLE = (
-        '2026-10-06T23:53:11.6Z  1/69 qemu:qtest+qtest-mips64+slow / '
-        'qtest-mips64/qom-test      OK     36.90s   15 subtests passed\n'
-        '2026-10-06T23:53:14.4Z  2/69 qemu:qtest+qtest-mips64+sgi / '
-        'qtest-mips64/sn0-hub-test  SKIP    0.01s\n'
-        '2026-10-06T23:53:14.5Z  1/44 qemu:unit+sgi / test-onewire   OK   '
-        '0.06s\n')
-
-    def test_console_lines_name_only_qtests(self):
-        self.assertEqual(list(sgi_check.log_durations(self.CONSOLE)),
-                         [('qtest-mips64/qom-test', 36.9),
-                          ('qtest-mips64/sn0-hub-test', 0.01)])
-
-    def test_json_lines(self):
-        text = json.dumps({'name': 'qtest-mips64/a', 'duration': 2.5}) + '\n' \
-            + json.dumps({'name': 'func-x', 'duration': 9}) + '\n'
-        self.assertEqual(list(sgi_check.log_durations(text)),
-                         [('qtest-mips64/a', 2.5)])
-
-    def test_median_across_logs(self):
-        logs = [f'1/2 s / qtest-mips64/a   OK   {seconds}s\n'
-                for seconds in (10, 100, 12)]
-        logs.append('1/2 s / qtest-mips64/b   OK   7s\n')
-        self.assertEqual(sgi_check.median_durations(logs),
-                         {'qtest-mips64/a': 12, 'qtest-mips64/b': 7})
+    def test_few_tests_leave_trailing_shards_empty_not_duplicated(self):
+        self.assertEqual(sgi_check.qtest_shards(['t2', 't1'], 3),
+                         [['t1'], ['t2'], []])
 
 
 class RunConcurrently(unittest.TestCase):
@@ -1121,11 +1017,9 @@ class SmokeQtestSetup(unittest.TestCase):
     def test_a_blank_qtests_value_names_nothing(self):
         self.assertEqual(self.parsed_qtests({'SMOKE_QTESTS': ' \t'}), '')
 
-    def test_named_qtests_skip_the_time_budget(self):
+    def test_named_qtests_skip_the_cap(self):
         name = 'qtest-mips64/a-test'
-        with mock.patch.object(sgi_check, 'SMOKE_QTEST_BUDGET_S', 10), \
-                mock.patch.object(sgi_check, 'read_durations',
-                                  return_value={name: 100}), \
+        with mock.patch.object(sgi_check, 'SMOKE_QTEST_MAX', 0), \
                 mock.patch.object(sgi_check, 'qtest_ranks',
                                   return_value={name: 1}):
             calls, _ = self.run_smoke([], named=name)
@@ -1146,26 +1040,23 @@ class SmokeQtestSetup(unittest.TestCase):
         args = {logbase: args for logbase, args, _ in calls}
         self.assertEqual(args['smoke-qtest'], ['qtest-mips64/a-test'])
 
-    def test_over_budget_selection_keeps_the_newest_and_the_tip(self):
-        suites = {f'qtest-mips64/{n}': {'qtest-mips64'} for n in 'abc'}
-        durations = {'qtest-mips64/a': 100, 'qtest-mips64/b': 200,
-                     'qtest-mips64/c': 300}
-        ranks = {'qtest-mips64/c': 0, 'qtest-mips64/a': 1,
-                 'qtest-mips64/b': 2}
-        with mock.patch.object(sgi_check, 'SMOKE_QTEST_BUDGET_S', 250), \
-                mock.patch.object(sgi_check, 'read_durations',
-                                  return_value=durations), \
+    def test_over_cap_selection_keeps_the_newest_and_the_tip(self):
+        suites = {f'qtest-mips64/{n}': {'qtest-mips64'} for n in 'abcd'}
+        ranks = {'qtest-mips64/c': 0, 'qtest-mips64/d': 0,
+                 'qtest-mips64/a': 1, 'qtest-mips64/b': 2}
+        with mock.patch.object(sgi_check, 'SMOKE_QTEST_MAX', 1), \
                 mock.patch.object(sgi_check, 'qtest_ranks',
                                   return_value=ranks), \
                 mock.patch.object(self, 'SUITES', suites):
             calls, _ = self.run_smoke(sorted(suites))
         args = {logbase: args for logbase, args, _ in calls}
-        self.assertEqual(args['smoke-qtest'], ['qtest-mips64/c'])
-        self.assertIn('smoke run over budget: the qtests the tip commit '
-                      'edits take an estimated 300 s against 250 s, and '
-                      'run anyway', self.out.getvalue())
-        self.assertIn('over the 250 s budget): qtest-mips64/a qtest-mips64/b',
+        self.assertEqual(args['smoke-qtest'],
+                         ['qtest-mips64/c', 'qtest-mips64/d'])
+        self.assertIn('smoke run over cap: the qtests the tip commit edits '
+                      'are 2 tests against 1, and run anyway',
                       self.out.getvalue())
+        self.assertIn('over the 1-test smoke cap): qtest-mips64/a '
+                      'qtest-mips64/b', self.out.getvalue())
 
     def test_qos_test_runs_thorough_beside_the_quick_tests(self):
         suites = {'qtest-mips64/a-test': {'qtest-mips64'},
@@ -1185,16 +1076,16 @@ class SmokeQtestSetup(unittest.TestCase):
         self.assertIn('smoke-qos-qtest', logbases)
         self.assertNotIn('smoke-qtest', logbases)
 
-    def test_over_budget_qos_test_is_left_to_the_full_run(self):
+    def test_over_cap_qos_test_is_left_to_the_full_run(self):
         suites = {sgi_check.QOS_TEST: {'slow'}}
-        with mock.patch.object(sgi_check, 'SMOKE_QTEST_BUDGET_S', 3), \
-                mock.patch.object(sgi_check, 'read_durations',
-                                  return_value={sgi_check.QOS_TEST: 5}), \
+        with mock.patch.object(sgi_check, 'SMOKE_QTEST_MAX', 0), \
+                mock.patch.object(sgi_check, 'qtest_ranks',
+                                  return_value={sgi_check.QOS_TEST: 1}), \
                 mock.patch.object(self, 'SUITES', suites):
             calls, _ = self.run_smoke([sgi_check.QOS_TEST])
         self.assertNotIn('smoke-qos-qtest',
                          [logbase for logbase, _, _ in calls])
-        self.assertIn('over the 3 s budget', self.out.getvalue())
+        self.assertIn('over the 0-test smoke cap', self.out.getvalue())
 
     def test_no_selected_qtest_runs_none(self):
         for qtests in ([], ['qtest-mips64/b-test']):
@@ -1245,9 +1136,8 @@ class FitBudget(unittest.TestCase):
         self.assertEqual(self.fit(['a', 'new'], {'a': 1, 'new': 2}, 200),
                          (['a'], ['new']))
 
-    def test_tree_budget_and_default_are_set(self):
-        self.assertGreater(sgi_check.SMOKE_QTEST_BUDGET_S, 0)
-        self.assertGreater(sgi_check.UNMEASURED_QTEST_S, 0)
+    def test_tree_cap_is_set(self):
+        self.assertGreater(sgi_check.SMOKE_QTEST_MAX, 0)
 
 
 class CommitRecency(unittest.TestCase):

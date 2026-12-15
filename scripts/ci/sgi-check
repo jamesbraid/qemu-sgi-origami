@@ -26,11 +26,9 @@ import os
 import re
 import shlex
 import shutil
-import statistics
 import subprocess
 import sys
 import tempfile
-import textwrap
 import threading
 import time
 from pathlib import Path
@@ -38,7 +36,6 @@ from pathlib import Path
 
 SOURCE = Path(__file__).resolve().parents[2]
 CHECKER = SOURCE / 'scripts/check-sgi-test-results.py'
-QTEST_DURATIONS = SOURCE / 'scripts/ci/qtest-durations.txt'
 
 CONFIGURE_ARGS = [
     '--target-list=mips64-softmmu', '--disable-docs', '--enable-tests',
@@ -262,12 +259,10 @@ SCRIPT_PROCESSES = 4
 # boots slowing one another enough to trip their timing assertions.
 FUNCTIONAL_PROCESSES = 4
 
-# The most measured qtest time a pull request's check spends, apart from what
-# the tip commit edits, which always runs. Tests the commits edited more
-# recently come first; the rest are left to the full run, which runs every
-# qtest before a land. The durations were measured at four processes, so the
-# wall time is about a quarter of this.
-SMOKE_QTEST_BUDGET_S = 360
+# Maximum edited qtests a pull request's smoke run executes from older
+# commits; tests the tip commit edits always run, and the full run runs
+# every qtest before a land.
+SMOKE_QTEST_MAX = 16
 
 # The SGI Rust crates' own cargo tests (meson suite sgi-rust-crates) and the
 # seconds each took in the green run of 926814205a1 on the CI runner; the
@@ -301,10 +296,6 @@ def edits_crate(paths, crate):
     else:
         own = [f'rust/{crate}/']
     return any(path.startswith(tuple(own)) for path in paths)
-
-# What a test with no recorded duration counts for: more than the median,
-# so a new test cannot slip a large selection under the budget.
-UNMEASURED_QTEST_S = 120
 
 # The suites the top-level meson.build's quick setup leaves out.
 QUICK_EXCLUDED_SUITES = ('slow', 'thorough')
@@ -1281,6 +1272,25 @@ def fit_budget(tests, durations, ranks, budget, default):
     return sorted(kept), sorted(left)
 
 
+def pick_smoke_qtests(tests, ranks, cap=None):
+    """Choose up to cap qtests for smoke, newest edit first.
+
+    Tests the tip commit edits (rank 0) always run, even past cap, so a
+    smoke run never skips the newest change.
+    """
+    if cap is None:
+        cap = SMOKE_QTEST_MAX
+    kept, left = fit_budget(tests, {}, ranks, cap, 1)
+    tip = sum(1 for test in kept if ranks.get(test) == 0)
+    if tip > cap:
+        print(f'smoke run over cap: the qtests the tip commit edits are '
+              f'{tip} tests against {cap}, and run anyway', flush=True)
+    if left:
+        print(f'left to the full run (over the {cap}-test smoke cap): ' +
+              ' '.join(left), flush=True)
+    return kept
+
+
 def pick_for_smoke(what, tests, durations, ranks, budget, default):
     """Choose what smoke runs, and say what it leaves out or runs over budget.
 
@@ -1401,11 +1411,9 @@ def smoke(args):
         if args.qtests:
             sys.exit(f'named qtests the quick setup leaves out: {left}')
         print(f'left to the full run (slow or thorough): {left}', flush=True)
-    # Named tests run whatever they cost.
-    kept = runnable if args.qtests else pick_for_smoke(
-        'qtests', runnable, read_durations(QTEST_DURATIONS),
-        qtest_ranks(build, args.base, runnable),
-        SMOKE_QTEST_BUDGET_S, UNMEASURED_QTEST_S)
+    # Named tests run regardless of the cap.
+    kept = runnable if args.qtests else pick_smoke_qtests(
+        runnable, qtest_ranks(build, args.base, runnable))
     quick = [test for test in kept if test != QOS_TEST]
     if quick:
         build.build_non_default_prerequisites(names=quick)
@@ -1598,68 +1606,10 @@ def full_rust_crates(build):
                      expected, rebuild=False)
 
 
-def read_durations(path):
-    durations = {}
-    for line in path.read_text(encoding='utf-8').splitlines():
-        if line.strip() and not line.lstrip().startswith('#'):
-            name, seconds = line.split()
-            durations[name] = float(seconds)
-    return durations
-
-
-# Wall-time preload of full-part-1 before qtests start (boots, ROMs and unit
-# tests at 4 workers: ~175 s Linux boot plus ~45 s for prereqs and tail).
-FUNCTIONAL_LOAD_S = 220
-
-
-def qtest_shards(tests, durations, count, preload=None,
-                 processes=QTEST_PROCESSES):
-    """Split tests into count lists that finish at about the same time.
-
-    Meson runs `processes` tests at once, so a share's wall time is not the
-    sum of its durations: it is at least the longest test, and at least
-    the sum over the processes. In full run 44301 one test took 14 of a
-    job's 14 minutes while its share's durations summed to 25. Estimate
-    a share's finish as its preload (the wall time its job spends before
-    the qtests) plus the larger of those two bounds. Take the longest
-    test first and give each to the share it finishes earliest on,
-    breaking ties by shard number, so every job that computes the split
-    from the same tests gets the same answer. A test with no measurement
-    counts as the median of those that have one.
-
-    The shards are disjoint and together hold every test once. Return
-    them with each one's estimated finish.
-    """
-    known = [durations[test] for test in tests if test in durations]
-    default = statistics.median(known) if known else 1.0
-    weight = {test: durations.get(test, default) for test in tests}
-    base = [float(load) for load in (preload or [0] * count)]
-    shards = [[] for _ in range(count)]
-    totals = [0.0] * count
-    longest = [0.0] * count
-
-    def finish(shard, extra):
-        return base[shard] + max(max(longest[shard], extra),
-                                 (totals[shard] + extra) / processes)
-
-    for test in sorted(tests, key=lambda test: (-weight[test], test)):
-        shard = min(range(count),
-                    key=lambda k: (finish(k, weight[test]), k))
-        shards[shard].append(test)
-        totals[shard] += weight[test]
-        longest[shard] = max(longest[shard], weight[test])
-    return ([sorted(shard) for shard in shards],
-            [finish(k, 0.0) for k in range(count)])
-
-
-def functional_preload(count):
-    """The wall seconds each of count qtest shares' jobs spends first.
-
-    Share 1 goes to the job that also runs the functional part. A run
-    that is one share has no other job to balance against.
-    """
-    return [FUNCTIONAL_LOAD_S if count > 1 and index == 0 else 0
-            for index in range(count)]
+def qtest_shards(tests, count):
+    """Split tests evenly into count disjoint sorted lists."""
+    ordered = sorted(tests)
+    return [ordered[index::count] for index in range(count)]
 
 
 # Retry at most this many failed qtests once per shard to absorb transient
@@ -1729,10 +1679,7 @@ def full_qtest(build, index, count, thorough=False):
     if last and missing:
         sys.exit('i386 qtests not registered, so the run '
                  'would skip them: ' + ' '.join(missing))
-    shards, finishes = qtest_shards(
-        mips_tests, read_durations(QTEST_DURATIONS), count,
-        functional_preload(count))
-    share = shards[index - 1]
+    share = qtest_shards(mips_tests, count)[index - 1]
     if last:
         share = sorted(share + ia64_tests + i386_tests)
     if not share:
@@ -1740,9 +1687,7 @@ def full_qtest(build, index, count, thorough=False):
     total_tests = len(mips_tests) + (
         len(ia64_tests) + len(i386_tests) if last else 0)
     print(f'qtest shard {index} of {count}: {len(share)} of {total_tests} '
-          f'tests, estimated to finish {finishes[index - 1] / 60:.1f} '
-          f'minutes after its job starts testing (the slowest share: '
-          f'{max(finishes) / 60:.1f})', flush=True)
+          f'tests', flush=True)
     logbase = f'full-qtest-{index}-of-{count}'
     expected = build.path / f'{logbase}.expected'
     expected.write_text('\n'.join(share) + '\n', encoding='utf-8')
@@ -1773,9 +1718,7 @@ def full_qtest(build, index, count, thorough=False):
             print(f'=== FLAKE RECOVERED: {name} ===', flush=True)
 
 
-# A part is the functional tests, a share of the qtests, or both: the job
-# that runs the functional tests also takes qtest share 1, which
-# functional_preload makes smaller to pay for it.
+# A part is the functional tests, a share of the qtests, or both.
 QTEST_PART = re.compile(r'qtest-(?P<index>[1-9]\d*)-of-(?P<count>[1-9]\d*)')
 
 
@@ -1906,65 +1849,6 @@ def failing_step_reported(args):
     sys.exit(1)
 
 
-DURATIONS_HEADER = """\
-# Seconds each MIPS64 qtest took in a full run, which scripts/ci/sgi-check
-# uses to split the qtests evenly between the full run's jobs. Each value is
-# the median of the test's duration over several full runs, at four processes
-# on an 8-CPU builder.
-"""
-
-DURATIONS_REFRESH = """\
-# Refresh from later full runs' job logs, or Meson's JSON test logs, with
-#   scripts/ci/sgi-check qtest-durations --source 'actions runs N, M, ...' \\
-#       job-1.log job-2.log ...
-# A test missing from this list counts as the median of the others.
-"""
-
-# A Meson console result line, as printed in a CI job log:
-#   12/69 qemu:qtest+... / qtest-mips64/sn0-hub-test   OK   34.36s   150 ...
-QTEST_RESULT = re.compile(
-    r'\s/\s(?P<name>qtest-mips64/\S+)\s+(?P<status>[A-Z]+)\s+'
-    r'(?P<seconds>[\d.]+)s\b')
-
-
-def log_durations(text):
-    """Yield (test, seconds) from a Meson JSON test log or a console log."""
-    for line in text.splitlines():
-        if line.startswith('{'):
-            entry = json.loads(line)
-            if entry.get('name', '').startswith('qtest-mips64/'):
-                yield entry['name'], float(entry['duration'])
-        else:
-            match = QTEST_RESULT.search(line)
-            # A timeout or failure stopped early, so its time says nothing
-            # about how long the test takes.
-            if match and match['status'] in ('OK', 'SKIP'):
-                yield match['name'], float(match['seconds'])
-
-
-def median_durations(texts):
-    """Map each qtest to its median duration over the logs naming it."""
-    seen = {}
-    for text in texts:
-        for name, seconds in log_durations(text):
-            seen.setdefault(name, []).append(seconds)
-    return {name: statistics.median(values) for name, values in seen.items()}
-
-
-def qtest_durations(args):
-    """Print a durations list from Meson JSON test logs or CI job logs."""
-    durations = median_durations(log.read_text(encoding='utf-8',
-                                               errors='replace')
-                                 for log in args.logs)
-    if not durations:
-        sys.exit('no MIPS64 qtest durations in those logs')
-    source = ''.join(f'# {line}\n'
-                     for line in textwrap.wrap(f'Source: {args.source}.', 74))
-    sys.stdout.write(DURATIONS_HEADER + source + DURATIONS_REFRESH + ''.join(
-        f'{name} {seconds:.0f}\n' for name, seconds in sorted(
-            durations.items())))
-
-
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -2052,11 +1936,8 @@ def main(argv=None):
                       help='run one part, as each full-run job does: '
                            'functional (the boots, ROMs and unit tests), '
                            'rust (every SGI crate cargo test), '
-                           'qtest-K-of-N (share K of the qtests split N '
-                           'ways by measured duration) or '
-                           'functional+qtest-1-of-N (both, with a smaller '
-                           'share 1 to pay for the functional tests); '
-                           'default all')
+                           'qtest-K-of-N (share K of the qtests split N ways) '
+                           'or functional+qtest-1-of-N (both); default all')
     mode.add_argument('--thorough', action='store_true',
                       help='run qtests under qemu:thorough instead of '
                            'qemu:quick')
@@ -2116,14 +1997,6 @@ def main(argv=None):
              'status for this run, 1 if not, 2 if they cannot be read')
     mode.add_argument('run_url')
     mode.set_defaults(func=failing_step_reported)
-
-    mode = modes.add_parser(
-        'qtest-durations', help='print a new scripts/ci/qtest-durations.txt '
-                                "from Meson's JSON test logs or CI job logs")
-    mode.add_argument('--source', required=True,
-                      help='where the logs came from, for the file header')
-    mode.add_argument('logs', nargs='+', type=Path)
-    mode.set_defaults(func=qtest_durations)
 
     mode = modes.add_parser('list-cases', help=argparse.SUPPRESS)
     mode.add_argument('module')

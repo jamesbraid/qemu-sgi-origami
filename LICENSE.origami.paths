@@ -713,7 +713,6 @@ qapi/sgi-topologies.json
 scripts/check-qtest-registered.py
 scripts/check-sgi-test-results.py
 scripts/ci/provision-sgi-test-assets.py
-scripts/ci/qtest-durations.txt
 scripts/ci/runner-setup
 scripts/ci/sgi-boot-matrix.json
 scripts/ci/sgi-boot-matrix.py

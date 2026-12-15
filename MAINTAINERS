@@ -1594,7 +1594,6 @@ F: scripts/sgi_model/
 F: scripts/ci/sgi-*
 F: scripts/ci/test_sgi_check.py
 F: scripts/ci/provision-sgi-test-assets.py
-F: scripts/ci/qtest-durations.txt
 F: scripts/ci/runner-setup
 F: scripts/tests/test_sgi_*.py
 F: scripts/tests/test_ip53_runtime_export.py

@@ -7,7 +7,7 @@
 # Visual Workstation (then it builds i386-softmmu) and only the other qtests
 # whose test sources the change edits,
 # including sources linked into qos-test (none for a change to model code),
-# up to a time budget, and cross-compiles
+# up to a count cap, and cross-compiles
 # the Windows release programs with MinGW. It runs no Linux,
 # PROM or IRIX boot and not the ROM suite. The full run, which the merge
 # queue dispatches before every land, adds every register test, the ia64
