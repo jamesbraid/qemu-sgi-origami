@@ -127,11 +127,23 @@ The widget identification word at ``0x40_0000`` reads ``0x1c10106d``:
 revision 1, part ``0xc101``, manufacturer ``0x036`` and bit 0 set.
 OpenBSD ``xbowdevs.h`` lists the Hub as part ``0xc101`` of vendor
 ``0x0036``, and Linux ``xwidget.h`` gives the Hub manufacturer as
-``0x036``, a *software expectation*. Bit 0 is the bit every XIO widget
-identification register sets
+``0x036``, a *software expectation*. The stock IP35 PROM 6.210 register
+table resets the Hub's widget identification to ``0x1c101048``: the same
+revision and part, manufacturer ``0x24`` and bit 0 clear (:re:`chips
+devices/hub/registers-extra.md#register-iio_wid
+@8b2b96ad361c; software expectation; software`), a *software
+expectation*. The table is firmware for Bedrock machines and no Hub
+register read is published, so the word a Hub returns is *unknown*. The
+model keeps the public tables' ``0x036``, an *approximation*. IRIX's
+SN0 Hub register description also gives ``0x24``, so the evidence matches
+the Bedrock's, which moved to ``0x24`` (:ref:`sgi-bedrock-identity`); the
+Hub stays until an Origin 200 boot under the stock IP27 PROM and IRIX is
+checked with the changed word.
+Bit 0 is the bit every XIO widget identification register sets
 (:src:`crossbow-asic-spec-12.0 widget identification register`); no Hub
-source declares it, so it is *inferred*. A machine may override the
-manufacturer with the ``manufacturer`` property.
+source declares it, so it is *inferred*, and the table word leaves it
+clear. A machine may override the manufacturer with the ``manufacturer``
+property.
 
 The widget control register's number field resets to 1, the Hub's own
 widget number, and its crossbar credit to 2. The reset value is an
