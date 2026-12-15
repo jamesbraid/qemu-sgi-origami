@@ -1556,11 +1556,13 @@ operations across the fabric during initialisation and services local
 invalidates (:src:`108-0240-002 p. 2-17`), *established*. The Origin
 200's Hub has no such unit. The header states three reset facts: scratch
 0 and its write-if-zero twin reset to zero, scratch 1 and 2 are not
-reset, and the error bits survive reset. Every other reset value is
-*unknown*.
+reset, and the error bits survive reset. The PROM 6.210 register table
+adds resets for CPU permission, I/O permission and region present, a
+*software expectation*. Every other reset value is *unknown*.
 
 .. sgi-registers: base=0x10000000 access=64
    skip=0x600000:see-notes,0x604040:kept,0x60c038:read-to-clear
+   expect=0x604010:0xffffffffffffffff
    skiprow="scratch 0-4:see-notes"
    map=/machine/peripheral/bedrock:0:0x10000000
    qemu="-M none -cpu R10000 -m 256M -object memory-backend-ram,id=bedrock-dma,size=2M -device sgi-bedrock,id=bedrock,processor-count=4,dma-memory=/objects/bedrock-dma/bedrock-dma[0] -S"
@@ -1580,12 +1582,27 @@ reset, and the error bits survive reset. Every other reset value is
      - see notes
      - read; write latches node and region size
      - :ref:`sgi-bedrock-lb-node`.
-   * - ``0x604000``, ``0x604010``
-     - CPU permission, I/O permission
+   * - ``0x604000``
+     - CPU permission
      - 64
-     - all ones
+     - ``0x0fffffffffffffff``
      - read/write
-     - Stored only. A value other than all ones logs ``LOG_UNIMP``.
+     - Stored only. The PROM register table gives these 60 set bits
+       (:re:`chips devices/bedrock_lb/registers.md#register-cpu_permission
+       @8b2b96ad361c; software expectation; software`). Whether silicon
+       reads bits 63:60 set is *unknown*. A value other than all ones
+       logs ``LOG_UNIMP``.
+   * - ``0x604010``
+     - I/O permission
+     - 64
+     - ``0``
+     - read/write
+     - Stored only. The same table resets it to zero and the PROM then
+       writes all ones (:re:`chips devices/bedrock_lb/README.md#what-the-stock-prom-writes-at-hub-initialisation
+       @8b2b96ad361c; software expectation; software`). The model starts
+       at all ones, an *approximation*: it enforces nothing, so a zero
+       would only differ in what a read before the PROM's first store
+       returns. A value other than all ones logs ``LOG_UNIMP``.
    * - ``0x604008``
      - CPU permission override
      - 64
@@ -1599,9 +1616,18 @@ reset, and the error bits survive reset. Every other reset value is
      - none
      - write-only
      - Bit 0 resets the Bedrock; :ref:`sgi-bedrock-reset`.
-   * - ``0x604020``, ``0x604028``
-     - region present, nodes absent
-     - 64, four 16-bit entries
+   * - ``0x604020``
+     - region present
+     - 64
+     - ``0x0fffffffffffffff``
+     - read/write
+     - Stored. The PROM register table gives these 60 set bits
+       (:re:`chips devices/bedrock_lb/registers.md#register-region_present
+       @8b2b96ad361c; software expectation; software`). Whether silicon
+       reads bits 63:60 set is *unknown*.
+   * - ``0x604028``
+     - nodes absent
+     - four 16-bit entries
      - ``0``
      - read/write
      - Stored.

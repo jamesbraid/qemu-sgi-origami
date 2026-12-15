@@ -248,22 +248,22 @@ static void test_revision_write_latches_node(void)
     g_assert_cmpint(unlink(log), ==, 0);
 }
 
-/*
- * Permission-register reset values are unknown; consumers initially assume
- * access is allowed. All-ones values at power-on and soft reset are model
- * policy.
- */
+/* CPU permission and region present reset to the PROM table's 60 set bits. */
 static void test_permissive_reset(void)
 {
     QTestState *s = lb_start("");
+    const uint64_t table = UINT64_C(0x0fffffffffffffff);
 
-    g_assert_cmphex(qtest_readq(s, LB_BASE + CPU_PERMISSION), ==, UINT64_MAX);
+    g_assert_cmphex(qtest_readq(s, LB_BASE + CPU_PERMISSION), ==, table);
     g_assert_cmphex(qtest_readq(s, LB_BASE + IO_PERMISSION), ==, UINT64_MAX);
+    g_assert_cmphex(qtest_readq(s, LB_BASE + REGION_PRESENT), ==, table);
     qtest_writeq(s, LB_BASE + CPU_PERMISSION, 0);
     qtest_writeq(s, LB_BASE + IO_PERMISSION, 0);
+    qtest_writeq(s, LB_BASE + REGION_PRESENT, 0);
     qtest_writeq(s, LB_BASE + SOFT_RESET, 1);
-    g_assert_cmphex(qtest_readq(s, LB_BASE + CPU_PERMISSION), ==, UINT64_MAX);
+    g_assert_cmphex(qtest_readq(s, LB_BASE + CPU_PERMISSION), ==, table);
     g_assert_cmphex(qtest_readq(s, LB_BASE + IO_PERMISSION), ==, UINT64_MAX);
+    g_assert_cmphex(qtest_readq(s, LB_BASE + REGION_PRESENT), ==, table);
     qtest_quit(s);
 }
 

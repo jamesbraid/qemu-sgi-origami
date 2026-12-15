@@ -694,7 +694,8 @@ static void lb_reset_enter(Object *obj, ResetType type)
 {
     SGIBedrockLBState *s = SGI_BEDROCK_LB(obj);
 
-    s->cpu_permission = UINT64_MAX;
+    /* The PROM register table resets 60 bits, not 64. */
+    s->cpu_permission = UINT64_C(0x0fffffffffffffff);
     s->io_permission = UINT64_MAX;
     /*
      * The node number's hardware reset value is unknown; the realized
@@ -705,7 +706,7 @@ static void lb_reset_enter(Object *obj, ResetType type)
     qatomic_set(&s->programmed_node, s->node_number);
     qatomic_set(&s->programmed_region, s->region_size);
     seqlock_write_end(&s->revision_seq);
-    s->region_present = 0;
+    s->region_present = UINT64_C(0x0fffffffffffffff);
     s->nodes_absent = 0;
     /*
      * Zero is the model's value: no public source states this register's
