@@ -3049,19 +3049,35 @@ static uint64_t home_lookups(QTestState *qts, unsigned int node)
     return lookups;
 }
 
-/* Lookups made over a settled stretch of the loop, and whether any were. */
-static uint64_t home_lookups_settled(QTestState *qts, unsigned int node)
+/* Wait for a vCPU thread's lookup: how soon it runs depends on host load. */
+static void home_lookups_wait(QTestState *qts, unsigned int node,
+                              uint64_t count)
+{
+    SgiWait w;
+
+    sgi_wait_start(&w, "node %u to make %" PRIu64 " home lookups", node,
+                   count);
+    while (home_lookups(qts, node) < count) {
+        sgi_wait_pause(&w, 10000);
+    }
+}
+
+/* Lookups made in a settled stretch, after all @cpus have made their first. */
+static uint64_t home_lookups_settled(QTestState *qts, unsigned int node,
+                                     unsigned int cpus)
 {
     uint64_t before;
 
-    g_usleep(200000);
+    home_lookups_wait(qts, node, cpus);
     before = home_lookups(qts, node);
     g_usleep(200000);
     return home_lookups(qts, node) - before;
 }
 
-/* The four-node routed machine with node n numbered n, processors looping. */
-static QTestState *home_loop_routed_start(bool by_slot, char **prom)
+#define HOME_LOOP_NODE_CPUS 4
+
+/* The four-node routed machine with node n numbered n, stopped, looping. */
+static QTestState *home_loop_routed_machine(bool by_slot, char **prom)
 {
     g_autofree char *quoted = NULL;
     QTestState *qts;
@@ -3078,7 +3094,6 @@ static QTestState *home_loop_routed_start(bool by_slot, char **prom)
         bte_cpu_writeq(qts, node * 4, BEDROCK_LOCAL + LB_REVISION,
                        (uint64_t)node << REVISION_NODE_SHIFT);
     }
-    qtest_qmp_assert_success(qts, "{'execute':'cont'}");
     return qts;
 }
 
@@ -3102,12 +3117,11 @@ static void test_cable_change_drops_the_remembered_home(void)
     peer_access(qts, MD_MEMORY_CONFIG, true, MD_INSTALLED_PAIR0);
     set_node_number(qts, 1, 1);
     qtest_qmp_assert_success(qts, "{'execute':'cont'}");
-    g_assert_cmpuint(home_lookups_settled(qts, 1), ==, 0);
+    g_assert_cmpuint(home_lookups_settled(qts, 1, 2), ==, 0);
     before = home_lookups(qts, 1);
     g_assert_cmpuint(before, >, 0);
     qtest_qom_set_bool(qts, CABLE_PATH, "down", true);
-    g_usleep(200000);
-    g_assert_cmpuint(home_lookups(qts, 1), >, before);
+    home_lookups_wait(qts, 1, before + 1);
     qtest_quit(qts);
     g_assert_cmpint(unlink(prom), ==, 0);
 }
@@ -3123,15 +3137,15 @@ static void test_router_route_change_drops_the_remembered_home(void)
         g_test_skip("TCG is unavailable");
         return;
     }
-    qts = home_loop_routed_start(false, &prom);
+    qts = home_loop_routed_machine(false, &prom);
     bte_cpu_writeq(qts, 8, BEDROCK_LOCAL + NI_LOCAL_ROUTE(0), 7);
-    g_assert_cmpuint(home_lookups_settled(qts, 2), ==, 0);
+    qtest_qmp_assert_success(qts, "{'execute':'cont'}");
+    g_assert_cmpuint(home_lookups_settled(qts, 2, HOME_LOOP_NODE_CPUS), ==, 0);
     before = home_lookups(qts, 2);
     for (unsigned int link = 2; link <= 3; link++) {
         cpu_vector_write(qts, 8, 0, ROUTER_LOCAL_TABLE(link, 0), 1);
     }
-    g_usleep(200000);
-    g_assert_cmpuint(home_lookups(qts, 2), >, before);
+    home_lookups_wait(qts, 2, before + 1);
     qtest_quit(qts);
     g_assert_cmpint(unlink(prom), ==, 0);
 }
@@ -3146,8 +3160,9 @@ static void test_each_processor_remembers_its_own_home(void)
         g_test_skip("TCG is unavailable");
         return;
     }
-    qts = home_loop_routed_start(true, &prom);
-    g_assert_cmpuint(home_lookups_settled(qts, 2), ==, 0);
+    qts = home_loop_routed_machine(true, &prom);
+    qtest_qmp_assert_success(qts, "{'execute':'cont'}");
+    g_assert_cmpuint(home_lookups_settled(qts, 2, HOME_LOOP_NODE_CPUS), ==, 0);
     g_assert_cmpuint(home_lookups(qts, 2), <, 64);
     qtest_quit(qts);
     g_assert_cmpint(unlink(prom), ==, 0);
