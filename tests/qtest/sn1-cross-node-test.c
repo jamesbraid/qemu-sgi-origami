@@ -2416,7 +2416,9 @@ static void test_handoffs_leave_in_one_rebuild(void)
     fd = g_file_open_tmp("sn1-cross-node-rebuild-XXXXXX", &log_path, NULL);
     g_assert_cmpint(fd, >=, 0);
     close(fd);
-    qts = qtest_initf(MACHINE_ARGS " -bios %s -accel tcg,thread=multi "
+    /* Guest time: host scheduling must not split one release into two. */
+    qts = qtest_initf(MACHINE_ARGS " -bios %s -accel tcg,thread=single "
+                      "-icount shift=0,align=off,sleep=off "
                       "-no-shutdown -S -D %s", quoted, log_path);
     qtest_writeq(qts, BEDROCK_LOCAL + MD_MEMORY_CONFIG, MD_INSTALLED_PAIR0);
     peer_access(qts, MD_MEMORY_CONFIG, true, MD_INSTALLED_PAIR0);
