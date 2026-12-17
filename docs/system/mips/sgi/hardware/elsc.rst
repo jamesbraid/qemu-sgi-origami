@@ -224,10 +224,13 @@ Status
 Hardware reset sets PIN and BB, so status reads ``0x81``
 :src:`philips-pcf8584-1997`, *established*. A START clears BB and a STOP
 sets it, and a match on the own address sets AAS
-:src:`philips-pcf8584-1997`, *established*. In the model a control write
-with PIN set sets PIN and clears BER, LAB and AAS without disturbing a
-transfer in progress, and the general call does not set AAS, each
-an *approximation*.
+:src:`philips-pcf8584-1997`, *established*. A control write with PIN set
+sets PIN and clears STS, BER, LRB, AAS and LAB (specification section
+6.8.1.1, :re:`sysco devices/pcf8584/README.md#reset-values
+@01afdfff603d; inferred; spec page`), and leaves BB following the bus, which
+the specification does not name either way, *inferred*. In the model that
+write does not disturb a transfer in progress, and the general call does not
+set AAS, each an *approximation*.
 
 Transfers
 =========

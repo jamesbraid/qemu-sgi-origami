@@ -304,6 +304,26 @@ static void test_closing_invalid_address_shift_and_order(const void *data)
     qtest_quit(qts);
 }
 
+/* A control write with PIN set clears every status flag but BB. */
+static void test_pin_write_clears_last_received_bit(const void *data)
+{
+    QTestState *qts = qtest_init("-M origin200");
+
+    qtest_writeq(qts, HUB_LOCAL + I2C_CTRL, CTL_PIN | CTL_ESO);
+    qtest_writeq(qts, HUB_LOCAL + I2C_DATA, 0x2b << 1);
+    qtest_writeq(qts, HUB_LOCAL + I2C_CTRL,
+                 CTL_PIN | CTL_ESO | CTL_STA | CTL_ACK);
+    g_assert_cmphex(qtest_readq(qts, HUB_LOCAL + I2C_CTRL) & I2C_PCF_LRB,
+                    ==, I2C_PCF_LRB);
+
+    qtest_writeq(qts, HUB_LOCAL + I2C_CTRL, CTL_PIN | CTL_ESO | CTL_ACK);
+    g_assert_cmphex(qtest_readq(qts, HUB_LOCAL + I2C_CTRL) & I2C_PCF_LRB,
+                    ==, 0);
+
+    qtest_writeq(qts, HUB_LOCAL + I2C_CTRL, CTL_PIN | CTL_ESO | CTL_STO);
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     int ret;
@@ -328,6 +348,9 @@ int main(int argc, char **argv)
                         test_liveness_probe_silent_chip_is_stable);
     qtest_add_data_func("sn0/i2c/closing-invalid-address-shift-and-order",
                         NULL, test_closing_invalid_address_shift_and_order);
+
+    qtest_add_data_func("sn0/i2c/pin-write-clears-last-received-bit", NULL,
+                        test_pin_write_clears_last_received_bit);
 
     ret = g_test_run();
 
