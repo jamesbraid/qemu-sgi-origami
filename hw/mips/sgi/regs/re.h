@@ -2,7 +2,7 @@
  * the source */
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* defs-gen 5 */
-/* input sha256 b3997066db69a952bd6f352b0e208ac914191e015e62c72bbe4f3cab396d8de1 */
+/* input sha256 6324a86594e8751968eded3ffdf1bd0b39e5da0f3c47381842d4fd7085ed37cc */
 /* O2 CRIME rendering engine: interface buffer, linear TLBs and clip state */
 /* Names are CRIME_RE_*; name source: ours. */
 #ifndef HW_CRIME_RE_REGS_H
@@ -93,8 +93,8 @@ FIELD(CRIME_RE_DRAWMODE, COVERAGE, 13, 1) /* established */
 FIELD(CRIME_RE_DRAWMODE, AA_LINE, 12, 1) /* established */
 FIELD(CRIME_RE_DRAWMODE, ALPHA_TEST, 11, 1) /* established */
 FIELD(CRIME_RE_DRAWMODE, ALPHA_BLEND, 10, 1) /* established */
-FIELD(CRIME_RE_DRAWMODE, LOGIC_OP, 9, 1) /* established */
-FIELD(CRIME_RE_DRAWMODE, DITHER, 8, 1) /* established */
+FIELD(CRIME_RE_DRAWMODE, LOGIC_OP, 9, 1) /* inferred */
+FIELD(CRIME_RE_DRAWMODE, DITHER, 8, 1) /* inferred */
 FIELD(CRIME_RE_DRAWMODE, BIT_MASK, 7, 1) /* established */
 FIELD(CRIME_RE_DRAWMODE, BYTE_MASK, 3, 4) /* established */
 FIELD(CRIME_RE_DRAWMODE, DEPTH_TEST, 2, 1) /* established */
@@ -157,7 +157,7 @@ REG32(CRIME_RE_VERTEX_GL, 0x2080) /* established */
 
 REG32(CRIME_RE_XFER_SRC_ADDR, 0x20a0) /* established */
 
-REG32(CRIME_RE_XFER_SRC_STRIDE, 0x20a4) /* established */
+REG32(CRIME_RE_XFER_SRC_STRIDE, 0x20a4) /* software expectation */
 
 REG32(CRIME_RE_XFER_SRC_XSTEP, 0x20a8) /* established */
 

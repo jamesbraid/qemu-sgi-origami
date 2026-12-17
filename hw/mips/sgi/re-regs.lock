@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Row: copy repository commit tag source sha256 (source: path at commit).
-hw/mips/sgi/regs/crime.h crime 506ecf97997deb7c16bca0c4bdd5f096c10b9e5f qemu-o2-regs-20261127b generated/qemu/crime.h 60dc78428403f57db2d3fe1290e5c374e3e456784333da86716008c378b054a1
-hw/mips/sgi/regs/mte.h crime 506ecf97997deb7c16bca0c4bdd5f096c10b9e5f qemu-o2-regs-20261127b generated/qemu/mte.h ea470573c1e91bfeac88846f983bfe3b7d3591e7459efb582848d6aaf331bd06
-hw/mips/sgi/regs/re.h crime 506ecf97997deb7c16bca0c4bdd5f096c10b9e5f qemu-o2-regs-20261127b generated/qemu/re.h 55125aedf5ee67c43152827d5c2c8732c8dbb60d6edf0d6e36932975dcdb0868
-include/hw/display/sgi/gbe-regs.h crime 506ecf97997deb7c16bca0c4bdd5f096c10b9e5f qemu-o2-regs-20261127b generated/qemu/gbe.h 1b32245c98d96489787cc62d8d646187d7958427187f20e7b8df17aa8c54409c
+hw/mips/sgi/regs/crime.h crime 9f66e2a17cca4ea8a064eee590593fef139d327d qemu-o2-regs-20261127b generated/qemu/crime.h c432c2e678c6e78c8a82fce4aa9e59567ebf518ef6108987aaf665306a5f9023
+hw/mips/sgi/regs/mte.h crime 9f66e2a17cca4ea8a064eee590593fef139d327d qemu-o2-regs-20261127b generated/qemu/mte.h 28d250211d2caf44c4d13649341e999ca7ed8fb12971385451f21dca3755a57c
+hw/mips/sgi/regs/re.h crime 9f66e2a17cca4ea8a064eee590593fef139d327d qemu-o2-regs-20261127b generated/qemu/re.h 8a6db5f5410b70d892d7d0ad74bc9157d83be4a4365b05b3a7f36339b021e10b
+include/hw/display/sgi/gbe-regs.h crime 9f66e2a17cca4ea8a064eee590593fef139d327d qemu-o2-regs-20261127b generated/qemu/gbe.h 052b7138c898941b3d56d07b1b2782024171f398619c7017148b42660904e026
 hw/mips/sgi/regs/mace_pci.h chips 69d53ebb904b1c9edee1fdeeef22901207db8bd4 qemu-o2-regs-20261127b generated/qemu/mace_pci.h 89f5481c5150d8fbfb936ba18205a9d1a4f20ef230041203251003d5b9358104
 hw/mips/sgi/regs/mace_isa.h chips 69d53ebb904b1c9edee1fdeeef22901207db8bd4 qemu-o2-regs-20261127b generated/qemu/mace_isa.h 3ee1dcf97e74b4ebf7d2f449361c32506a032253c107be852bfe735c49206c66
 hw/mips/sgi/regs/mace_isa_ext.h chips 69d53ebb904b1c9edee1fdeeef22901207db8bd4 qemu-o2-regs-20261127b generated/qemu/mace_isa_ext.h 3f4e8027b970deacdb6a4adfd66bec80b5c85770ff6b03d7b7a292ca8d9b3816

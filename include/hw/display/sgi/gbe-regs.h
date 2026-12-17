@@ -2,7 +2,7 @@
  * the source */
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* defs-gen 5 */
-/* input sha256 0023aea84682198875c8cd840923aab749482c5f5580b2a5183b36c767a3f8ab */
+/* input sha256 85b085ae83bf6b0342cf4d016b7b338a34e29e78f28b4ea6ccfd364135967f5a */
 /* O2 GBE display back end register words */
 /* Names are GBE_*; name source: ours. */
 #ifndef HW_GBE_REGS_H
@@ -72,6 +72,7 @@ FIELD(GBE_I2CFP, SDA, 0, 1) /* established */
 REG32(GBE_DEVICE_ID, 0x14)
 
 REG32(GBE_VT_XY, 0x10000) /* established */
+#define GBE_VT_XY_RESET 0x80000000u /* established */
 FIELD(GBE_VT_XY, FREEZE, 31, 1) /* established */
 FIELD(GBE_VT_XY, Y, 12, 12) /* established */
 FIELD(GBE_VT_XY, X, 0, 12) /* established */
@@ -168,6 +169,7 @@ FIELD(GBE_VT_VCMAP, ON, 12, 12) /* established */
 FIELD(GBE_VT_VCMAP, OFF, 0, 12) /* established */
 
 REG32(GBE_DID_START_XY, 0x10044) /* established */
+#define GBE_DID_START_XY_RESET 0x0u /* established */
 FIELD(GBE_DID_START_XY, STARTY, 12, 12) /* established */
 FIELD(GBE_DID_START_XY, STARTX, 0, 12) /* established */
 
@@ -180,18 +182,22 @@ FIELD(GBE_VC_START_XY, STARTY, 12, 12) /* established */
 FIELD(GBE_VC_START_XY, STARTX, 0, 12) /* established */
 
 REG32(GBE_OVR_WIDTH_TILE, 0x20000) /* established */
+#define GBE_OVR_WIDTH_TILE_RESET 0x0u /* established */
 FIELD(GBE_OVR_WIDTH_TILE, FIFO_RESET, 13, 1) /* established */
 FIELD(GBE_OVR_WIDTH_TILE, WIDTH_TILES, 5, 8) /* established */
 FIELD(GBE_OVR_WIDTH_TILE, REMAINDER, 0, 5) /* established */
 
 REG32(GBE_OVR_INHWCTRL, 0x20004) /* established */
+#define GBE_OVR_INHWCTRL_RESET 0x0u /* established */
 FIELD(GBE_OVR_INHWCTRL, DMA_ENABLE, 0, 1) /* established */
 
 REG32(GBE_OVR_CONTROL, 0x20008) /* established */
+#define GBE_OVR_CONTROL_RESET 0x0u /* established */
 FIELD(GBE_OVR_CONTROL, TILE_LIST_PTR, 5, 27) /* established */
 FIELD(GBE_OVR_CONTROL, DMA_ENABLE, 0, 1) /* established */
 
 REG32(GBE_FRM_SIZE_TILE, 0x30000) /* established */
+#define GBE_FRM_SIZE_TILE_RESET 0x0u /* established */
 FIELD(GBE_FRM_SIZE_TILE, FIFO_RESET, 15, 1) /* established */
 FIELD(GBE_FRM_SIZE_TILE, DEPTH, 13, 2) /* established */
 #define GBE_FRM_SIZE_TILE_DEPTH_BITS8 0 /* established */
@@ -201,22 +207,27 @@ FIELD(GBE_FRM_SIZE_TILE, WIDTH_TILES, 5, 8) /* established */
 FIELD(GBE_FRM_SIZE_TILE, REMAINDER, 0, 5) /* established */
 
 REG32(GBE_FRM_SIZE_PIXEL, 0x30004) /* established */
+#define GBE_FRM_SIZE_PIXEL_RESET 0x0u /* established */
 FIELD(GBE_FRM_SIZE_PIXEL, HEIGHT, 16, 16) /* established */
 
 REG32(GBE_FRM_INHWCTRL, 0x30008) /* established */
+#define GBE_FRM_INHWCTRL_RESET 0x0u /* established */
 FIELD(GBE_FRM_INHWCTRL, DMA_ENABLE, 0, 1) /* established */
 
 REG32(GBE_FRM_CONTROL, 0x3000c) /* established */
+#define GBE_FRM_CONTROL_RESET 0x0u /* established */
 FIELD(GBE_FRM_CONTROL, TILE_LIST_PTR, 5, 27) /* established */
 FIELD(GBE_FRM_CONTROL, DMA_ENABLE, 0, 1) /* established */
 
 REG32(GBE_DID_INHWCTRL, 0x40000) /* established */
+#define GBE_DID_INHWCTRL_RESET 0x0u /* established */
 FIELD(GBE_DID_INHWCTRL, DMA_ENABLE, 16, 1) /* established */
 FIELD(GBE_DID_INHWCTRL, DID_BASE, 0, 16) /* established */
 
 /* established; name source: public (public Linux gbefb.c and NetBSD sgimips
  * crmfbreg.h register macro names) */
 REG32(GBE_DID_CONTROL, 0x40004)
+#define GBE_DID_CONTROL_RESET 0x0u /* established */
 FIELD(GBE_DID_CONTROL, DMA_ENABLE, 16, 1) /* established */
 FIELD(GBE_DID_CONTROL, DID_BASE, 0, 16) /* established */
 
@@ -233,8 +244,8 @@ FIELD(GBE_WID, TYP, 2, 3) /* established */
 #define GBE_WID_TYP_RGB4 3 /* established */
 #define GBE_WID_TYP_RGB5 4 /* established */
 #define GBE_WID_TYP_RGB8 5 /* established */
-#define GBE_WID_TYP_RGBA5 6 /* established */
-#define GBE_WID_TYP_RGB10 7 /* established */
+#define GBE_WID_TYP_RGBA5 6 /* inferred */
+#define GBE_WID_TYP_RGB10 7 /* inferred */
 FIELD(GBE_WID, BUF, 0, 2) /* established */
 #define GBE_WID_BUF_LOWER 1 /* established */
 #define GBE_WID_BUF_UPPER 2 /* established */
@@ -263,6 +274,7 @@ REG32(GBE_GMAP, 0x60000)
 /* established; name source: public (GBE specification (18 July 1996), memory
  * map and register tables) */
 REG32(GBE_CRS_POS, 0x70000)
+#define GBE_CRS_POS_RESET 0x0u /* established */
 FIELD(GBE_CRS_POS, Y, 16, 16) /* established */
 FIELD(GBE_CRS_POS, X, 0, 16) /* established */
 
@@ -287,16 +299,19 @@ REG32(GBE_CRS_GLY, 0x78000)
 /* established; name source: public (GBE specification (18 July 1996), memory
  * map and register tables) */
 REG32(GBE_VC_0, 0x80000)
+#define GBE_VC_0_RESET 0x0u /* established */
 FIELD(GBE_VC_0, RIGHT, 12, 12) /* established */
 FIELD(GBE_VC_0, LEFT, 0, 12) /* established */
 
 /* established; name source: public (GBE specification (18 July 1996), memory
  * map and register tables) */
 REG32(GBE_VC_1, 0x80004)
+#define GBE_VC_1_RESET 0x0u /* established */
 FIELD(GBE_VC_1, BOTTOM, 12, 12) /* established */
 FIELD(GBE_VC_1, TOP, 0, 12) /* established */
 
 REG32(GBE_VC_2, 0x80008) /* established */
+#define GBE_VC_2_RESET 0x6u /* established */
 FIELD(GBE_VC_2, CS_BYPASS, 4, 1) /* established */
 FIELD(GBE_VC_2, FULL_SCREEN, 3, 1) /* established */
 FIELD(GBE_VC_2, AUTO_FIELD, 2, 1) /* established */
@@ -304,6 +319,7 @@ FIELD(GBE_VC_2, FLICKER_FILTER, 1, 1) /* established */
 FIELD(GBE_VC_2, DMA_ENABLE, 0, 1) /* established */
 
 REG32(GBE_VC_3, 0x8000c) /* established */
+#define GBE_VC_3_RESET 0x10u /* established */
 FIELD(GBE_VC_3, DESCR_PTR, 5, 27) /* established */
 FIELD(GBE_VC_3, CURRENT_FIELD, 4, 1) /* established */
 FIELD(GBE_VC_3, END_OF_FIELD, 3, 1) /* established */
@@ -334,8 +350,11 @@ FIELD(GBE_TILE_LIST_ENTRY, TILE, 0, 13) /* established */
 #define GBE_CMAP_ENTRIES_REV1 0x1200u /* established */
 #define GBE_CMAP_ENTRIES_REV2 0x1800u /* inferred */
 #define GBE_CMAP_FIFO_DEPTH_REV1 0x40u /* established */
-#define GBE_CMAP_FIFO_DEPTH_REV2 0x3fu /* inferred */
+#define GBE_CMAP_FIFO_DEPTH_REV2 0x3fu /* established */
+#define GBE_CMAP_FIFO_EMPTY_REV2 0x3fu /* established */
+#define GBE_CMAP_FIFO_FULL_REV2 0x0u /* established */
 #define GBE_CMAP_FIFO_LOW_WATER 0x30u /* established */
+#define GBE_CMAP_FIFO_ROOM_ABOVE 0x10u /* established */
 #define GBE_CMFIFO_BATCH 0x21u /* established */
 #define GBE_DEVICE_ID_VALUE 0x666u /* established */
 #define GBE_DID_BLOCK_BYTES 0x200u /* established */
@@ -359,7 +378,12 @@ FIELD(GBE_TILE_LIST_ENTRY, TILE, 0, 13) /* established */
 #define GBE_OPT_PORT_ADDR 0x7eu /* established */
 #define GBE_OVERLAY_TRANSPARENT_INDEX 0x0u /* inferred */
 #define GBE_REF_CLOCK_KHZ 0x4e20u /* inferred */
-#define GBE_TILE_LIST_ALIGN_BYTES 0x200u /* inferred */
+#define GBE_REV2_BIST_OFFSET 0x1cu /* inferred */
+#define GBE_REV2_CONFIG_OFFSET 0x18u /* inferred */
+#define GBE_REV2_FRM_LINEAR_BIT 0x1u /* inferred */
+#define GBE_REV2_GMAP10_ENTRIES 0x400u /* inferred */
+#define GBE_REV2_GMAP10_OFFSET 0x68000u /* inferred */
+#define GBE_TILE_LIST_ALIGN_BYTES 0x20u /* established */
 #define GBE_TILE_LIST_BYTES_UNIT 0x20u /* established */
 #define GBE_TILE_LIST_OUTSTANDING 0x8u /* inferred */
 #define GBE_TILE_LIST_PAGE_BYTES 0x2000u /* inferred */
