@@ -284,12 +284,21 @@ their value across a local reset and a machine reset alike.
      - read/write
      - Code 0 off, 1-15 for 4 KB doubling to 64 MB (``hubpi_next.h``). Sizes the node's cached-alias window for the
        processors on this interface.
-   * - ``0x30``, ``0x38``
-     - request-buffer timeout and scale
-     - 8, 24
+   * - ``0x30``
+     - request-buffer timeout
+     - 8
      - ``0``
      - read/write
      - Stored; no timeout runs.
+   * - ``0x38``
+     - request-buffer timeout scale
+     - 24
+     - ``0x64``
+     - read/write
+     - Stored; no timeout runs. The PROM 6.210 register table resets it to
+       ``0x64`` (:re:`chips devices/bedrock_pi/registers.md#register-crb_scale_factor
+       @02a7b461d96f; software expectation; software`); the silicon value is
+       *unknown*.
    * - ``0x40``, ``0x48``
      - CPU present A, B
      - 1

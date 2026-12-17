@@ -700,7 +700,7 @@ static void test_power_on_values(void)
         { ERROR_MASK_A, 0 }, { ERROR_MASK_B, 0 },
         { ERROR_STACK_A, 0 }, { ERROR_STACK_B, 0 }, { ERROR_STACK_SIZE, 0 },
         { ERR_CHECK_ENABLE, 0 },
-        { RQ_TIMEOUT_MAX, 0 }, { RQ_TIMEOUT_SCALE, 0 },
+        { RQ_TIMEOUT_MAX, 0 }, { RQ_TIMEOUT_SCALE, 0x64 },
         { RT_COMPARE_A, 0 }, { RT_COMPARE_B, 0 }, { PROFILE_COMPARE, 0 },
         { RT_PENDING_A, 0 }, { RT_PENDING_B, 0 },
         { PROFILE_PENDING_A, 0 }, { PROFILE_PENDING_B, 0 },
@@ -903,8 +903,7 @@ static void test_error_capture_registers(void)
  * The request-buffer timeout controls are stored R/W registers. The model
  * runs no request-buffer timeout, so it keeps the low eight bits of the
  * maximum and the low 24 of the scale, reads the reserved bits back as zero,
- * and clears both on the local reset like every register whose reset value
- * is unknown.
+ * and resets the maximum to zero and the scale to the PROM table's 0x64.
  */
 static void test_request_buffer_timeout(void)
 {
@@ -921,11 +920,11 @@ static void test_request_buffer_timeout(void)
     g_assert_cmphex(qtest_readq(s, PI(1, RQ_TIMEOUT_MAX)), ==, 0);
     g_assert_cmphex(qtest_readq(s, PI(0, RQ_TIMEOUT_SCALE)), ==, 0xffffff);
 
-    /* The reset value is unknown; the model clears it. */
+    /* The scale resets to the PROM table's 0x64; the maximum is unknown. */
     qtest_writeq(s, NI(0x08), 4);
     g_assert_cmphex(qtest_readq(s, PI(0, RQ_TIMEOUT_MAX)), ==, 0);
-    g_assert_cmphex(qtest_readq(s, PI(0, RQ_TIMEOUT_SCALE)), ==, 0);
-    g_assert_cmphex(qtest_readq(s, PI(1, RQ_TIMEOUT_SCALE)), ==, 0);
+    g_assert_cmphex(qtest_readq(s, PI(0, RQ_TIMEOUT_SCALE)), ==, 0x64);
+    g_assert_cmphex(qtest_readq(s, PI(1, RQ_TIMEOUT_SCALE)), ==, 0x64);
     qtest_quit(s);
 }
 
