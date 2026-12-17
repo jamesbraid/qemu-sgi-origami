@@ -26,6 +26,7 @@
 #define XB_SLOW_GRANT_MASK          0xffffffffULL
 #define XB_SPEW_CONTROL_MASK        0x7ffULL
 #define XB_ARBITRATION_TRIGGER_MASK 0xfULL
+#define XB_ARBITRATION_TRIGGER_RESET 0x5ULL
 #define XB_DEBUG_DATA_MASK          0xffffULL
 #define XB_DEBUG_ARBITRATION_MASK   0x7ULL
 
@@ -233,7 +234,7 @@ static void xb_reset_enter(Object *obj, ResetType type)
     s->parameters = XB_PARAMETERS_RESET;
     s->slow_grant = 0;
     s->spew_control = 0;
-    s->arbitration_trigger = 0;
+    s->arbitration_trigger = XB_ARBITRATION_TRIGGER_RESET;
     memset(s->queue_errors, 0, sizeof(s->queue_errors));
     s->first_error = 0;
     s->debug_data = 0;

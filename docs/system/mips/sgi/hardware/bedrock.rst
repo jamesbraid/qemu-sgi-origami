@@ -1916,12 +1916,21 @@ the Bedrock; the one at crosstalk widget 0 is the XBridge's
      - read/write
      - Bypass grants, age, deadlock and tail timeout wraps. The reset is
        the companion header's software constant (``hubxb_next.h``); the chip's value is *unknown*.
-   * - ``0x700008``, ``0x700010``, ``0x700018``
-     - slow grant, spew control, I/O arbitration trigger
-     - 32, 11, 4
+   * - ``0x700008``, ``0x700010``
+     - slow grant, spew control
+     - 32, 11
      - ``0``
      - read/write
      - Stored. A nonzero spew control logs ``LOG_UNIMP``.
+   * - ``0x700018``
+     - I/O arbitration trigger
+     - 4
+     - ``0x5``
+     - read/write
+     - Stored. The PROM 6.210 register table resets it to ``0x5``
+       (:re:`chips devices/bedrock_xb/README.md#reset-values
+       @02a7b461d96f; software expectation; software`); the silicon value is
+       *unknown*.
    * - ``0x700020``-``0x700088``
      - queue error registers, fourteen
      - see notes
