@@ -854,21 +854,28 @@ static void test_output_fifo_migration(void)
 
 /*
  * The full JEDEC/AMD unlock-and-program sequence programs one byte;
- * reset-erased flash reads all-ones, and a real NOR program cycle can only
- * clear bits, matching this model's bitwise AND.
+ * reset-erased flash reads all-ones. The stock driver never erases, so a
+ * second program that sets bits again must read back as written.
  */
+static void flash_program(QTestState *qts, uint32_t off, uint32_t val)
+{
+    flash_write(qts, FLASH_UNLOCK1_ADDR, FLASH_UNLOCK1_DATA);
+    flash_write(qts, FLASH_UNLOCK2_ADDR, FLASH_UNLOCK2_DATA);
+    flash_write(qts, FLASH_PROGRAM_ADDR, FLASH_PROGRAM_DATA);
+    flash_write(qts, off, val);
+}
+
 static void test_flash_program_sequence(void)
 {
     QTestState *qts = rad1_init();
 
     g_assert_cmphex(flash_read(qts, 0x1234), ==, 0xffu);
 
-    flash_write(qts, FLASH_UNLOCK1_ADDR, FLASH_UNLOCK1_DATA);
-    flash_write(qts, FLASH_UNLOCK2_ADDR, FLASH_UNLOCK2_DATA);
-    flash_write(qts, FLASH_PROGRAM_ADDR, FLASH_PROGRAM_DATA);
-    flash_write(qts, 0x1234, 0x5au);
-
+    flash_program(qts, 0x1234, 0x5au);
     g_assert_cmphex(flash_read(qts, 0x1234), ==, 0x5au);
+
+    flash_program(qts, 0x1234, 0xa5u);
+    g_assert_cmphex(flash_read(qts, 0x1234), ==, 0xa5u);
 
     qtest_quit(qts);
 }

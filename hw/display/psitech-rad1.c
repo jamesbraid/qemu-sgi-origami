@@ -1851,17 +1851,8 @@ static const MemoryRegionOps rad1_regzero_ops = {
 };
 
 /*
- * Flash/EEPROM aperture: a plain JEDEC/AMD-sequenced parallel NOR flash
- * model. Real NOR flash can only clear bits
- * on a program cycle (an erase sets them), so a program applies a bitwise
- * AND.
- * This matches real hardware
- * and gives the qtest register-contract coverage a discriminating check:
- * skipping the unlock sequence leaves the
- * erased (all-ones) content unchanged, reproducing the byte-mismatch
- * condition the driver's flash-programming routine's own caller
- * detects, without this model needing to know that caller's error-code
- * convention.
+ * Flash aperture: a program replaces the byte, as a part that erases its
+ * sector itself would; the stock driver never erases.
  *
  * Access width: byte-wide (impl/valid min=max=1), unlike every other region
  * on this device. This is forced by the
@@ -1908,7 +1899,7 @@ static void rad1_flash_write(void *opaque, hwaddr addr, uint64_t val,
         }
         break;
     case RAD1_FLASH_ARMED:
-        s->flash_data[off] &= byte;
+        s->flash_data[off] = byte;
         s->flash_state = RAD1_FLASH_IDLE;
         break;
     }
