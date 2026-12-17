@@ -13,6 +13,7 @@
 #include "qemu/bswap.h"
 #include "libqtest.h"
 #include "prereq.h"
+#include "gpu-prereq.h"
 #include "display-shm-viewer.h"
 #include "qobject/qdict.h"
 #include "qobject/qjson.h"
@@ -428,8 +429,8 @@ static bool shared_case;
 static bool shared_in_use;
 
 /*
- * ODSY_TEST_GPU=1 runs every case with the engine's GPU unit on
- * (SGI_GPU=software picks lavapipe).
+ * ODSY_TEST_GPU=1 runs every case with the engine's GPU unit on, on lavapipe
+ * unless the caller sets SGI_GPU (main).
  */
 static QTestState *board_launch(const char *extra)
 {
@@ -4337,6 +4338,9 @@ int main(int argc, char **argv)
 
     take_group_paths(&argc, argv);
     g_test_init(&argc, &argv, NULL);
+    if (g_getenv("ODSY_TEST_GPU")) {
+        qtest_gpu_software_default();
+    }
     prom_path = create_prom();
     add_case("sn1/odyssey/identity-carries-part-and-revision",
              test_identity_carries_part_and_revision);

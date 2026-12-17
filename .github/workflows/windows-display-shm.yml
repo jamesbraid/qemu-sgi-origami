@@ -87,6 +87,7 @@ jobs:
         run: |
           $exe = "$PWD\win-stage\qemu-system-mips64.exe"
           $env:QTEST_QEMU_BINARY = $exe
+          $env:SGI_GPU = 'software'
           & $exe --version
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if (-not ((& $exe -M help) -match '\boctane2\b')) { throw 'octane2 is not listed' }
@@ -120,6 +121,7 @@ jobs:
           $env:QTEST_QEMU_BINARY = "$PWD\win-stage\qemu-system-mips64.exe"
           $env:RUST_TEST_THREADS = '1'
           $env:RUST_BACKTRACE = '1'
+          $env:SGI_GPU = 'software'
           $failed = $false
           $names = 'sgi-odyssey-lend-test', 'sgi-kona-lend-test', 'sgi-mgras-lend-test', 'sgi-gpu-tests', 'sgi-gpu-core-tests'
           foreach ($name in $names) {

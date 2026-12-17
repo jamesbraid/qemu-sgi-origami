@@ -12,6 +12,16 @@
 #include "qobject/qdict.h"
 
 /*
+ * The GPU tests run on a software adapter, which sgi-gpu refuses unless
+ * SGI_GPU=software; a caller's own SGI_GPU wins (empty runs on a real GPU).
+ */
+static inline void qtest_gpu_software_default(void)
+{
+    g_setenv("SGI_GPU", g_getenv("SGI_GPU") ? g_getenv("SGI_GPU") : "software",
+             true);
+}
+
+/*
  * Whether an adapter opens for sgi-gpu: the GPU test device reports it, so no
  * machine has to realize. @adapter, if given, gets the adapter's name.
  */

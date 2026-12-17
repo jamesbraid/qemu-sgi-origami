@@ -3986,6 +3986,12 @@ if have_sgi_gpu
   # reach them: run each one's own tests in the same suite as the others. A
   # build with no GPU driver skips the cases that need one.
   if not meson.is_cross_build()
+    # The GPU tests run on lavapipe: SGI_GPU=software opts them in, even on a
+    # host with a GPU. Where lavapipe is installed a missing adapter, or a
+    # lost opt-in, fails them (IRIS_REQUIRE_GPU, COBALT_REQUIRE_GPU).
+    lavapipe = run_command('sh', '-c', 'ls /usr/share/vulkan/icd.d/lvp_icd*.json',
+                           check: false)
+    require_gpu = lavapipe.returncode() == 0 ? '1' : '0'
     # Compile the sgi-engines workspace once in parallel, then run its test
     # binaries concurrently while keeping sgi-gpu-core single-threaded.
     test('rust-sgi-engines-tests', sh,
@@ -3998,6 +4004,7 @@ if have_sgi_gpu
                 '--target-dir', meson.current_build_dir() / 'cargo-sgi-test',
                 '--serial-pkg', 'sgi-gpu-core',
                 '--split-lib', 'sgi-mgras:dev::mgras::wgpu::tests'],
+         env: {'SGI_GPU': 'software', 'IRIS_REQUIRE_GPU': require_gpu},
          suite: ['unit', 'rust', 'sgi-rust-crates'], is_parallel: false,
          timeout: 3600)
     foreach crate : ['ati-r300', 'psitech-rad4', 'sgi-cobalt']
@@ -4008,7 +4015,7 @@ if have_sgi_gpu
                   'test', '--profile', 'test-release', '--locked', '--manifest-path',
                   crate_dir / 'Cargo.toml',
                   '--target-dir', meson.current_build_dir() / ('cargo-sgi-' + crate)],
-           env: {'RUST_TEST_THREADS': '8'},
+           env: {'RUST_TEST_THREADS': '8', 'SGI_GPU': 'software'},
            suite: ['unit', 'rust', 'sgi-rust-crates'], is_parallel: true,
            timeout: 3600)
     endforeach
@@ -4032,13 +4039,12 @@ if have_sgi_gpu
                 'test', '--profile', 'test-release', '--locked', '--manifest-path',
                 meson.project_source_root() / 'rust/sgi-gpu/Cargo.toml',
                 '--target-dir', meson.current_build_dir() / 'cargo-sgi-test'],
-         env: {'RUST_TEST_THREADS': '8'},
+         env: {'RUST_TEST_THREADS': '8', 'SGI_GPU': 'software',
+               'IRIS_REQUIRE_GPU': require_gpu},
          suite: ['unit', 'rust', 'sgi-rust-crates'], is_parallel: false,
          timeout: 3600)
     # The GPU back end's tests are not in the default build, so the loop above
     # skips them. One at a time: they share an adapter.
-    lavapipe = run_command('sh', '-c', 'ls /usr/share/vulkan/icd.d/lvp_icd*.json',
-                           check: false)
     test('rust-sgi-cobalt-gpu-tests', sh,
          args: ['-c', 'ulimit -c unlimited 2>/dev/null; exec "$0" "$@"',
                 sgi_gpu_cargo.full_path(),
@@ -4047,8 +4053,8 @@ if have_sgi_gpu
                 meson.project_source_root() / 'rust/sgi-cobalt/Cargo.toml',
                 '--target-dir', meson.current_build_dir() / 'cargo-sgi-test',
                 '--', 'gpu::'],
-         env: {'RUST_TEST_THREADS': '1',
-               'COBALT_REQUIRE_GPU': lavapipe.returncode() == 0 ? '1' : '0'},
+         env: {'RUST_TEST_THREADS': '1', 'SGI_GPU': 'software',
+               'COBALT_REQUIRE_GPU': require_gpu},
          suite: ['unit', 'rust', 'sgi-rust-crates'], is_parallel: false,
          timeout: 3600)
   endif

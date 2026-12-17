@@ -9,6 +9,7 @@
 #include <sys/wait.h>
 #include "libqtest.h"
 #include "prereq.h"
+#include "gpu-prereq.h"
 #include "qobject/qdict.h"
 #include "display-shm-viewer.h"
 #include "sgi-migrate.h"
@@ -460,8 +461,7 @@ static void test_lend_32(void)
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
-    g_setenv("SGI_GPU", g_getenv("SGI_GPU") ? g_getenv("SGI_GPU") : "software",
-             true);
+    qtest_gpu_software_default();
     qtest_add_func("/sgi-visws-lend/compose-check", test_compose_check);
     qtest_add_func("/sgi-visws-lend/migration", test_migration);
     qtest_add_func("/sgi-visws-lend/compose-fault", test_compose_fault);

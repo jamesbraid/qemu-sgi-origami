@@ -389,7 +389,7 @@ mod tests {
         let gpu = match Gpu::new(&GpuOptions::default(), Box::new(|_| {})) {
             Ok(g) => g,
             Err(e) => {
-                eprintln!("SKIPPED: no GPU for the frame test: {e}");
+                crate::test_util::no_gpu("frame test", &e);
                 return;
             }
         };

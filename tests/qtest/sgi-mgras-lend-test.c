@@ -1148,6 +1148,7 @@ int main(int argc, char **argv)
     int ret;
 
     g_test_init(&argc, &argv, NULL);
+    qtest_gpu_software_default();
 #ifndef _WIN32
     qtest_add_func("sgi-mgras-lend/gpu-failure-names-the-reason",
                    test_gpu_failure_names_the_reason);

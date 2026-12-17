@@ -6,6 +6,7 @@
  */
 #include "qemu/osdep.h"
 #include "libqtest.h"
+#include "gpu-prereq.h"
 #include "qobject/qdict.h"
 
 /* The first lavapipe use can take minutes on a loaded host. */
@@ -74,6 +75,7 @@ out:
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
+    qtest_gpu_software_default();
     qtest_add_func("/sgi-gpu/plane-roundtrip", test_plane_roundtrip);
     return g_test_run();
 }

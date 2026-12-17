@@ -291,7 +291,7 @@ fn open() -> Option<(Arc<Gpu>, SgiGpuFrame)> {
     let gpu: Arc<Gpu> = match Gpu::new(&product_options(), Box::new(|_| {})) {
         Ok(g) => g,
         Err(e) => {
-            eprintln!("SKIPPED: no GPU: {e}");
+            crate::test_util::no_gpu("viewer test", &e);
             return None;
         }
     };
