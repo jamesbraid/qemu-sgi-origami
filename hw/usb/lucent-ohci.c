@@ -460,6 +460,9 @@ static void lucent_ohci_realize(PCIDevice *dev, Error **errp)
     }
 
     pci_set_word(dev->config + PCI_STATUS, PCI_STATUS_DEVSEL_MEDIUM);
+    /* The data sheet's Min_Gnt and Max_Lat (Table 3). */
+    pci_set_byte(dev->config + PCI_MIN_GNT, 0x03);
+    pci_set_byte(dev->config + PCI_MAX_LAT, 0x56);
 
     /*
      * The parent's instance struct is private to its file, so the overlay

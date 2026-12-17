@@ -81,6 +81,11 @@ Identity
      - *software expectation*: OpenHCI-matching drivers such as OpenBSD
        ``ohci_pci.c`` require it. The class comes from the generic
        ``pci-ohci`` wrapper.
+   * - Min_Gnt and Max_Lat
+     - ``0x03`` and ``0x56``
+     - *established* for the chip by the data sheet
+       :src:`lucent-uss312-ds Table 3`; no capture shows what the board's
+       firmware left there, so the board value is *inferred*.
    * - PCI function
      - device 5, function 0
      - *observed* on the IO-8 bus in both Origin 300 captures and on the
@@ -413,9 +418,7 @@ Model limits
 - The USS-312's own configuration registers, power management and legacy
   registers and behaviour are *unknown* and not modelled. The HcRevision
   Legacy bit is clear, unlike the captures.
-- Min_Gnt ``0x03`` and Max_Lat ``0x56`` are in the data sheet
-  :src:`lucent-uss312-ds Table 3`. The model leaves both zero. The core's
-  HcLSThreshold reset, ``0x628``, matches the data sheet's
+- The core's HcLSThreshold reset, ``0x628``, matches the data sheet's
   :src:`lucent-uss312-ds Table 44`.
 - The core's reset values other than those listed are QEMU's, not hardware
   facts.

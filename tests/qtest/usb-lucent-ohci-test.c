@@ -280,6 +280,8 @@ static void test_identity_and_window(void)
                     0x0c03);
     g_assert_cmphex(lucent_ohci_config_readb(&ohci, PCI_INTERRUPT_PIN), ==,
                     0x01);
+    g_assert_cmphex(lucent_ohci_config_readb(&ohci, PCI_MIN_GNT), ==, 0x03);
+    g_assert_cmphex(lucent_ohci_config_readb(&ohci, PCI_MAX_LAT), ==, 0x56);
     g_assert_cmphex(lucent_ohci_config_readw(&ohci,
                                              PCI_SUBSYSTEM_VENDOR_ID), ==,
                     LUCENT_SUBSYSTEM_VENDOR_ID);
