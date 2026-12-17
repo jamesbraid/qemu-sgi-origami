@@ -68,7 +68,11 @@ in `licenses/`:
   also copied into `bin/`. The Rust standard library the Rust devices link
   statically has its texts in `licenses/rust.*`: the toolchain's licence
   templates, and `rust.COPYRIGHT-library.html`, which names the copyright
-  holders that fill them.
+  holders that fill them. MSYS2's copy leaves out the crates the standard
+  library vendors, so the Windows archives carry the official file of the same
+  Rust version, pinned with its SHA-256 in `rust-notices.json`; a build with
+  another rustc refuses at its start until the pin's version, url, sha256 and
+  member are bumped together.
 
 `licence-manifest.json` lists every text each platform's archive ships. It is
 a closed set: `check-archive-licences.py` fails the release `licences` job on a

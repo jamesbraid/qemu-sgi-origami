@@ -1,0 +1,7 @@
+{
+  "comment": "The Rust standard library notices the Windows archives ship; why, and how to bump the pin, is in packaging/README.md.",
+  "version": "1.100.1",
+  "url": "https://static.rust-lang.org/dist/2026-11-27/rustc-1.100.1-aarch64-apple-darwin.tar.xz",
+  "sha256": "48a4996564c1abca4cc127fb6c4a074fa3f30a5a4e28541352410507dd994201",
+  "member": "rustc-1.100.1-aarch64-apple-darwin/rustc/share/doc/rust/COPYRIGHT-library.html"
+}

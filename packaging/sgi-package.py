@@ -423,10 +423,11 @@ def used_subproject_licences(build):
     return found
 
 
-def stage(name, build, prefix, stage_dir, strip, dxc=None):
+def stage(name, build, prefix, stage_dir, strip, dxc=None, rust_notices=None):
     """Lay the archive's tree out in an empty `stage_dir`.
 
-    `dxc` is the DirectX Shader Compiler zip a Windows build ships.
+    `dxc` is the DirectX Shader Compiler zip a Windows build ships, and
+    `rust_notices` the official Rust standard library notices it ships.
     """
     exe = '.exe' if name == 'windows' else ''
     if stage_dir.exists():
@@ -460,7 +461,7 @@ def stage(name, build, prefix, stage_dir, strip, dxc=None):
     if name == 'windows':
         origins = copy_windows_dlls(bin_dir, [prefix / 'bin'])
         copy_runtime_licences(toolchain_prefix(), origins, licences)
-        copy_rust_licences(toolchain_prefix(), licences)
+        copy_rust_licences(toolchain_prefix(), licences, notices=rust_notices)
     else:
         sysroot = Path(output(['rustc', '--print', 'sysroot']).strip())
         copy_rust_licences(sysroot, licences, 'rust')
@@ -678,18 +679,19 @@ def copy_runtime_licences(prefix, dlls, licences):
             shutil.copy2(text, licences / f'{package}.{text.name}')
 
 
-def copy_rust_licences(prefix, licences, doc='rustc'):
+def copy_rust_licences(prefix, licences, doc='rustc', notices=None):
     """Copy the Rust toolchain's licence texts and holder notices.
 
     The executables link Rust's standard library statically. MSYS2's rust
     package (share/doc/rustc) and rustup's (share/doc/rust) each keep the
     texts of everything they bundle in one directory, which are templates;
-    COPYRIGHT-library.html beside it names the standard library's holders.
+    COPYRIGHT-library.html beside it names the standard library's holders;
+    `notices` replaces that file where the toolchain's is incomplete.
     """
-    notices = prefix / 'share/doc' / doc / 'COPYRIGHT-library.html'
+    notices = notices or prefix / 'share/doc' / doc / 'COPYRIGHT-library.html'
     if not notices.is_file():
         raise PackageError(f'no Rust standard library notices at {notices}')
-    shutil.copy2(notices, licences / f'rust.{notices.name}')
+    shutil.copy2(notices, licences / 'rust.COPYRIGHT-library.html')
     directory = prefix / 'share/doc' / doc / 'licenses'
     texts = (sorted(p for p in directory.iterdir() if p.is_file())
              if directory.is_dir() else [])
@@ -697,6 +699,39 @@ def copy_rust_licences(prefix, licences, doc='rustc'):
         raise PackageError(f'no Rust licence texts in {directory}')
     for text in texts:
         shutil.copy2(text, licences / f'rust.{text.name}')
+
+
+def fetch_rust_notices(work, rustc_version):
+    """Download the pinned official Rust standard library notices.
+
+    Refuses a `rustc --version` output of another version than the pin's.
+    """
+    with open(HERE / 'rust-notices.json', encoding='utf-8') as f:
+        pin = json.load(f)
+    found = re.match(r'rustc (\S+)', rustc_version)
+    if not found or found.group(1) != pin['version']:
+        raise PackageError(f'rustc is {rustc_version.strip()!r}, not the '
+                           f'{pin["version"]} that rust-notices.json pins')
+    target = work / 'rust-COPYRIGHT-library.html'
+    component = work / pin['url'].rsplit('/', 1)[1]
+    if not component.is_file() or sha256(component) != pin['sha256']:
+        with urllib.request.urlopen(pin['url']) as reply, \
+                open(component, 'wb') as out:
+            shutil.copyfileobj(reply, out)
+    if sha256(component) != pin['sha256']:
+        raise PackageError(f'{component.name} does not match the SHA-256 in '
+                           'rust-notices.json')
+    with tarfile.open(component) as tar:
+        try:
+            member = tar.getmember(pin['member'])
+        except KeyError:
+            member = None
+        if not member or not member.isfile():
+            raise PackageError(f'{component.name} has no file '
+                               f'{pin["member"]}')
+        with tar.extractfile(member) as source, open(target, 'wb') as out:
+            shutil.copyfileobj(source, out)
+    return target
 
 
 def gpu_linked(build):
@@ -823,6 +858,9 @@ def package(args):
     pkgversion = package_version(args.tag, version, commit)
     work = args.work_dir.resolve()
     work.mkdir(parents=True, exist_ok=True)
+    # Early, so a Rust bump in MSYS2 fails before the long build.
+    notices = (fetch_rust_notices(work, output(['rustc', '--version']))
+               if name == 'windows' else None)
     triplet = PLATFORMS[name, arch][1]
 
     vcpkg_commit = (HERE / 'vcpkg-commit').read_text(encoding='utf-8').strip()
@@ -841,7 +879,7 @@ def package(args):
                            'needs rustc 1.95 or newer')
     stage_dir = work / 'stage'
     dxc = fetch_dxc(work) if name == 'windows' and gpu else None
-    stage(name, build, prefix, stage_dir, not args.no_strip, dxc)
+    stage(name, build, prefix, stage_dir, not args.no_strip, dxc, notices)
     problems = stray_libraries(name, stage_dir / 'bin')
     if problems:
         raise PackageError('executables need libraries outside the archive:\n'
