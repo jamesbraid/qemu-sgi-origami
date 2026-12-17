@@ -1255,7 +1255,7 @@ ECP register file
        ready printer. Writes log ``LOG_GUEST_ERROR``.
    * - ``0x20152``
      - Control
-     - Stored as written.
+     - Stored as written. Resets to 0, or ``0xc0`` on the TL16PIR552.
    * - ``0x20158``
      - FIFO, or configuration A in mode 7
      - A FIFO write outside test mode goes straight to the cable.
@@ -1318,6 +1318,11 @@ the IOC3, and whether its UARTs are the two 16550 files, is *unknown*.
 contract as far as the model goes:
 
 - the test FIFO is 16 bytes; ``fifo-depth`` must be 0 or 16;
+- the control register resets to ``0xc0``, bits 7:6 being reserved and
+  set, and keeps what is written afterwards
+  (:src:`ti-tl16pir552-slls222a p. 44`, :re:`chips
+  devices/ecplp/README.md#reset-values @22039fa27276; established; spec
+  page`), *established* for the part. A generic port resets it to 0;
 - in mode 7, configuration A reads ``0x1f`` and configuration B reads
   ``0x0b``, IRQ 7 and DMA channel 3, both read-only
   (:src:`ti-tl16pir552-slls222a p. 44`), *established* for the part.

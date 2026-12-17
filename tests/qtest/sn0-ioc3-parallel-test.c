@@ -137,6 +137,7 @@ static void test_ioc3_attach(QTestState *qts)
 #define MODE_TEST         6
 #define MODE_CONFIG       7
 
+#define TL16_ECP_CONTROL  (TEST_IOC3_BASE + 0x20152)
 #define TL16_ECP_FIFO     (TEST_IOC3_BASE + 0x20158)
 #define TL16_ECP_CONFIG_B (TEST_IOC3_BASE + 0x20159)
 #define TL16_ECP_EXTENDED (TEST_IOC3_BASE + 0x2015a)
@@ -217,6 +218,25 @@ static void test_tl16_configuration_is_read_only(const void *data)
     qtest_writeb(qts, TL16_ECP_CONFIG_B, 0x55);
     g_assert_cmphex(qtest_readb(qts, TL16_ECP_FIFO), ==, 0x1f);
     g_assert_cmphex(qtest_readb(qts, TL16_ECP_CONFIG_B) & 0xbf, ==, 0x0b);
+    qtest_quit(qts);
+}
+
+/* The TL16PIR552 resets its control register to 0xc0; a generic port to 0. */
+static void test_tl16_control_resets_to_0xc0(const void *data)
+{
+    QTestState *qts = tl16_parallel_start("");
+
+    g_assert_cmphex(qtest_readb(qts, TL16_ECP_CONTROL), ==, 0xc0);
+    qtest_writeb(qts, TL16_ECP_CONTROL, 0x0b);
+    g_assert_cmphex(qtest_readb(qts, TL16_ECP_CONTROL), ==, 0x0b);
+    qtest_system_reset(qts);
+    test_ioc3_attach(qts);
+    g_assert_cmphex(qtest_readb(qts, TL16_ECP_CONTROL), ==, 0xc0);
+    qtest_quit(qts);
+
+    qts = qtest_init("-M origin200");
+    sn0_ioc3_attach(qts);
+    g_assert_cmphex(qtest_readb(qts, ECP_CONTROL), ==, 0);
     qtest_quit(qts);
 }
 
@@ -1598,6 +1618,8 @@ int main(int argc, char **argv)
                         test_tl16_fifo_wraps_and_overruns);
     qtest_add_data_func("sn0/ioc3/parallel-tl16-configuration-read-only", NULL,
                         test_tl16_configuration_is_read_only);
+    qtest_add_data_func("sn0/ioc3/parallel-tl16-control-reset", NULL,
+                        test_tl16_control_resets_to_0xc0);
     qtest_add_data_func("sn0/ioc3/parallel-tl16-fifo-savevm-loadvm", NULL,
                         test_tl16_fifo_survives_savevm_loadvm);
     qtest_add_data_func("sn0/ioc3/parallel-part-must-match-on-load", NULL,
