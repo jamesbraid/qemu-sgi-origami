@@ -321,7 +321,13 @@ uint64_t pair_read(Pair *p, hwaddr offset, unsigned size)
     p->frozen.result = frozen_crime_engine_read(&p->frozen.e,
                                                 &p->frozen.host.ops, offset,
                                                 &fv, size, &p->frozen.ref);
-    g_assert_cmphex(lv, ==, fv);
+    if (offset == CRIME_RE_ABS(CRIME_RE_IB_CTL) && size == 4) {
+        /* Live reads revision C's bit 0; the frozen reference reads 0. */
+        g_assert_cmphex(lv, ==, 1);
+        g_assert_cmphex(fv, ==, 0);
+    } else {
+        g_assert_cmphex(lv, ==, fv);
+    }
     finish_op(p, true);
     return lv;
 }

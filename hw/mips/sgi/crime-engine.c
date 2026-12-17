@@ -478,7 +478,8 @@ static MemTxResult crime_transfer_read(CrimeEngine *s, hwaddr offset,
     }
     if (s->legacy_software && offset == RE_ABS(IB_CTL) && size == 4) {
         crime_note(s, CRIME_NOTE_IFB_DIAGNOSTIC_READ, offset, size, 0);
-        *value = 0;
+        /* Bit 0 reads 1: IRIX derives "CRM revision C" from it. */
+        *value = 1;
         return MEMTX_OK;
     }
     if (s->legacy_software && crime_render_state_access(offset, size)) {

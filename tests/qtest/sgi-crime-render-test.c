@@ -10086,7 +10086,7 @@ static void test_ifb_transactions(void)
     ifb_snapshot(s, &before);
     g_assert_cmphex(qtest_readl(s, DE + 8), ==, 0x228);
     g_assert_cmpint(memtx_writel(s, RE + 0x400, UINT32_MAX), ==, MEMTX_OK);
-    g_assert_cmphex(qtest_readl(s, RE + 0x400), ==, 0);
+    g_assert_cmphex(qtest_readl(s, RE + 0x400), ==, 1);
     g_assert_cmpint(memtx_writel(s, STATUS + 8, 0x12345678), ==, MEMTX_OK);
     qtest_writeq(s, CRIME + 0x18, 1U << 4);
     g_assert_cmpint(memtx_writel(s, RE + 0x1000, 1), !=, MEMTX_OK);
