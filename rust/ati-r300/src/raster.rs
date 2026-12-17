@@ -446,7 +446,8 @@ mod tests {
 
     #[test]
     fn a_point_with_a_centre_on_an_edge_keeps_the_right_and_top_and_loses_the_left_and_bottom() {
-        // Size 2 at a pixel centre: the model covers columns 10, 11 and rows 9, 10.
+        // Size 2 at a pixel centre covers columns 10, 11 and rows 9, 10. Top as the smaller y is
+        // inferred; the edge rule's polarity (right and top in) is unknown.
         let s = point(10.5, 10.5, (16, 16), None);
         assert_eq!((span(&s, |s| s.x), span(&s, |s| s.y)), ((10, 11), (9, 10)));
         // Size 3 at a pixel corner: columns 9 to 11, rows 8 to 10.

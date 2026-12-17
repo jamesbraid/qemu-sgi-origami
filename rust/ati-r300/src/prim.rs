@@ -158,7 +158,8 @@ mod tests {
 
     #[test]
     fn a_vertex_size_is_truncated_to_subsamples_and_clamped_with_the_largest_last() {
-        // points-model.py `per_vertex_radius` with GA_POINT_MINMAX from `pack_minmax`.
+        // points-model.py `per_vertex_radius` with GA_POINT_MINMAX from `pack_minmax`. Truncation
+        // is an approximation of an unknown rounding; the order of a minimum above the maximum is unknown.
         let (none, one) = (0x3c00_0000, 0x3c00_0006);
         let px = |p: f32| p.to_bits();
         assert_eq!(vertex_half(px(8.0), 12, none), 48);

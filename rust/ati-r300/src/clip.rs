@@ -233,7 +233,10 @@ mod tests {
         let (a, out) = (v(0.0, 0.0, 0.0, 1.0, 0.0), v(2.0, 0.0, 0.0, 1.0, 0.0));
         assert!(point_kept(&a, false, (0, 0)) && point_kept(&out, false, (0, 0)));
         assert!(point_kept(&a, false, (one, one)) && !point_kept(&out, false, (one, one)));
+        // The test form is inferred; whether the boundary is strict, and the sign of w, are unknown.
         assert!(point_kept(&out, false, (2.0f32.to_bits(), one)));
+        let w2 = |x| point_kept(&v(x, 0.0, 0.0, 2.0, 0.0), false, (one, one));
+        assert!(w2(2.0) && !w2(2.5), "the limit scales with w");
         assert!(
             !point_kept(&v(0.0, 0.0, 2.0, 1.0, 0.0), false, (0, 0)),
             "past the far plane"
