@@ -124,7 +124,7 @@
  * effect, safe for a test to repurpose as a round-trip scratch.
  */
 #define BRIDGE_TEST_PIN_CONTROL 0x070
-#define SCRATCH_PATTERN 0x0000c0deU
+#define SCRATCH_PATTERN 0x00000bdeU
 
 #define BRIDGE_CONTROL 0x0020
 #define BRIDGE_DEVICE(n) (0x0200 + 8 * (n))
@@ -2517,6 +2517,10 @@ static void test_write_every_advertised_width(const void *data)
     outgoing_write(qts, BRIDGE_TEST_PIN_CONTROL, SCRATCH_PATTERN, 8);
     g_assert_cmphex(direct_read(qts, BRIDGE_TEST_PIN_CONTROL), ==,
                     SCRATCH_PATTERN);
+
+    /* Only bits 11:0 exist. */
+    outgoing_write(qts, BRIDGE_TEST_PIN_CONTROL, UINT32_MAX, 8);
+    g_assert_cmphex(direct_read(qts, BRIDGE_TEST_PIN_CONTROL), ==, 0xfff);
 
     qtest_quit(qts);
 }

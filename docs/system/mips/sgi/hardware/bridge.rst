@@ -336,9 +336,11 @@ model's choice where the specification gives none, an *approximation*.
    * - ``0x070``
      - Test pin control
      - 32
-     - ``0``; model
+     - ``0``; spec
      - read/write
-     - All 32 bits stored with no effect.
+     - Test data out in bits 11:8 and four 2-bit pin selects in bits 7:0
+       are stored with no effect; the other bits read zero (Bridge
+       specification table 20).
    * - ``0x080``
      - Direct map
      - 32
