@@ -1478,10 +1478,12 @@ D3D12 or Metal adapter and composes the scan-out there, and every word it
 stores in board memory equals what its CPU back end stores. The option changes
 host drawing only; registers and interrupts are the same either way, and a
 stream saved with the option on loads with it off and the reverse. It is
-off by default and the ``x-`` prefix marks it experimental. ``SGI_GPU=software``
-in the environment prefers a software adapter (lavapipe, WARP) and
-``SGI_GPU=off`` makes ``x-gpu=on`` fail at realize. If no adapter opens,
-realize fails with the engine's message rather than drawing on the CPU.
+off by default and the ``x-`` prefix marks it experimental. A software
+adapter (lavapipe, WARP) is refused, because the host CPU would do the drawing:
+``SGI_GPU=software`` in the environment opens only that adapter instead.
+``SGI_GPU=off`` makes ``x-gpu=on`` fail at realize. If no adapter opens, or the
+only one is refused, realize fails with the reason rather than drawing on the
+CPU.
 
 By the engine's contract a status read never waits for the GPU, only for the
 engine's CPU work, while a pixel read, a copy source or a scan-out waits for

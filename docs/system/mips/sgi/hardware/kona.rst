@@ -1748,7 +1748,9 @@ Model limits
   whose source is off keeps its own: an *approximation*, since what it shows
   then is not in the sources. A gamma map other than 0 is not held: what map
   1 of a two-channel board is, is *unknown*.
-- ``x-gpu`` is refused when ``SGI_GPU=off`` is set in the environment. On the
+- ``x-gpu`` is refused when ``SGI_GPU=off`` is set in the environment, and when
+  the only adapter is a software one (lavapipe, WARP) unless
+  ``SGI_GPU=software`` is set. On the
   GPU arm a 12-bit window stops the machine with a device fault, a limitation
   with no hardware counterpart. ``record`` is refused, and the command stream
   is not recorded.

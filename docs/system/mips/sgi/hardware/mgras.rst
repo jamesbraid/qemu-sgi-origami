@@ -1480,9 +1480,11 @@ Host GPU drawing
 
 ``x-gpu=on`` gives the engine a GPU unit: it draws on a host Vulkan, D3D12 or
 Metal adapter and composes the scan-out there. It is off by default and the
-``x-`` prefix marks it experimental. ``SGI_GPU=software`` in the environment
-prefers a software adapter and ``SGI_GPU=off`` makes ``x-gpu=on`` fail at
-realize, as does an adapter that does not open. Without it every board draws on
+``x-`` prefix marks it experimental. A software adapter (lavapipe, WARP) is
+refused, because the host CPU would do the drawing: ``SGI_GPU=software`` in the
+environment opens only that adapter instead. ``SGI_GPU=off`` makes ``x-gpu=on``
+fail at realize, as does an adapter that does not open or is refused, with the
+reason in the error. Without it every board draws on
 the CPU, on the engine's worker thread or, under ``x-engine-inline``, inside
 the access that queues the work.
 

@@ -237,9 +237,11 @@ back what was stored. The Prism's catalogue slot sets
 
 ``x-gpu=on`` runs the draws on the host GPU, through the process-wide GPU device
 that every GPU-backed graphics device in the machine shares; that device
-picks the adapter (``SGI_GPU=software`` prefers the software one) and
-``SGI_GPU=off`` makes ``x-gpu=on`` fail at realize, as does a GPU that cannot
-be opened, as it does for the VPro.
+picks the adapter, which is a hardware one: a software adapter is refused
+unless ``SGI_GPU=software`` is set, which opens only that. ``SGI_GPU=off``
+makes ``x-gpu=on`` fail at realize, as does a GPU that cannot be opened or
+whose only adapter is software, with the reason in the error, as it does for the
+VPro.
 
 Under ``x-gpu=on`` the GPU does not fall back to the CPU. A failed shader
 dispatch or readback, or a device lost (noticed at the next GPU call), is a
