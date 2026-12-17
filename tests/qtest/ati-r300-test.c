@@ -280,11 +280,11 @@ static void test_agp(void)
     g_assert_cmphex(cfg_read(qts, cap) & 0xffff, ==, PCI_CAP_ID_AGP);
     /* Version 3.0, then 8x (bit 1) and AGP 3.0 mode (bit 3) in the status. */
     g_assert_cmphex((cfg_read(qts, cap) >> 16) & 0xff, ==, 0x30);
-    g_assert_cmphex(cfg_read(qts, cap + PCI_AGP_STATUS) & 0xa, ==, 0xa);
+    g_assert_cmphex(cfg_read(qts, cap + PCI_AGP_STATUS), ==, 0xff00021b);
     cfg_write(qts, cap + PCI_AGP_COMMAND, 0x7d006322);
     g_assert_cmphex(cfg_read(qts, cap + PCI_AGP_COMMAND), ==, 0x7d006322);
     cfg_write(qts, cap + PCI_AGP_STATUS, 0);
-    g_assert_cmphex(cfg_read(qts, cap + PCI_AGP_STATUS) & 0xa, ==, 0xa);
+    g_assert_cmphex(cfg_read(qts, cap + PCI_AGP_STATUS), ==, 0xff00021b);
     /* A reset clears what the guest set in the command register. */
     qtest_system_reset(qts);
     g_assert_cmphex(cfg_read(qts, cap + PCI_AGP_COMMAND), ==, 0);

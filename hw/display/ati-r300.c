@@ -73,10 +73,10 @@ DECLARE_INSTANCE_CHECKER(ATIR300State, ATI_R300, TYPE_ATI_R300)
 
 #define R300_SURFACES 8
 
-/* The AGP capability: version 3.0, 8x and 4x, 64-bit, SBA, 126 requests. */
+/* The AGP capability: 3.0, 8x and 4x, fast writes, SBA, 256 requests. */
 #define R300_AGP_CAP_SIZE       0x0c
 #define R300_AGP_VERSION_3_0    0x30
-#define R300_AGP_STATUS         0x7d00022b
+#define R300_AGP_STATUS         0xff00021b
 #define R300_AGP_COMMAND_WMASK  0xff00ff37
 
 /* A trapped part of BAR 0 and the offset it starts at. */
