@@ -109,7 +109,7 @@ uint16_t bcm570x_phy_read(Bcm570xPhyState *s, int reg)
         return BCM570X_PHY_IDR1_VALUE;
 
     case BCM570X_PHY_IDR2:
-        return BCM570X_PHY_IDR2_BCM5701;
+        return s->id2;
 
     case BCM570X_PHY_ANAR:
         return s->anar;

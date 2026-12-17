@@ -37,6 +37,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(Bcm570xPhyState, BCM570X_PHY)
  */
 #define BCM570X_PHY_IDR1_VALUE  0x0020
 #define BCM570X_PHY_IDR2_BCM5701 0x6110
+/* The BCM5704's copper PHY: model 0x19, revision nibble zero. */
+#define BCM570X_PHY_IDR2_BCM5704 0x6190
 
 /* BMCR (control) bits. */
 #define BCM570X_PHY_BMCR_RESET    0x8000    /* self-clearing */
@@ -109,6 +111,9 @@ OBJECT_DECLARE_SIMPLE_TYPE(Bcm570xPhyState, BCM570X_PHY)
 
 struct Bcm570xPhyState {
     DeviceState parent_obj;
+
+    /* PHYSID2, set by the MAC from its model before the PHY is realized. */
+    uint16_t id2;
 
     /* Writable registers, held as the words a driver reads back. */
     uint16_t bmcr;
