@@ -467,9 +467,17 @@ The kernel driver programs a parallel NOR flash byte by byte with the
 standard two-cycle unlock: ``0xaa``, ``0x55``, then ``0xa0`` and the data
 byte, then polls the byte until it reads back, *software expectation*.
 The model's BAR2 is 64 KiB of byte-wide flash. An unlock at ``0x5555`` and
-``0x2aaa`` arms one program, which ANDs the byte into the stored value, as
-a NOR program can only clear bits. A write that breaks the sequence
-returns it to idle. Reads return the stored byte.
+``0x2aaa`` arms one program, which replaces the stored byte. The driver
+never erases: it programs a 128-byte sector in place and checks that the
+bytes read back as written. A plain NOR part, which can only clear bits,
+would fail that check when a mode change sets a bit again, so the part is
+taken to erase the sector itself, as an AT29C512-style part does
+(:re:`psitech devices/rad1/behaviour.md#timing-and-ordering @ce8c3c25a46c;
+inferred; software`), so the model replaces the sector bytes rather than
+ANDing them. It replaces one byte per program and leaves the rest of the
+sector alone, an *approximation* of that sector program.
+A write that breaks the sequence returns it to idle. Reads return the
+stored byte.
 
 The driver's own addresses are ``0x5556`` and ``0x2aa9``. A byte store
 at offset *k* reaches PCI byte *k* XOR 3 (:ref:`sgi-bridge-pio`), which
