@@ -509,6 +509,25 @@ static void test_intx_completion_and_status_read(void)
     qtest_quit(qts);
 }
 
+/* The driver's 0x72 reads back 0x62; bit 3 is the line, not a stored bit. */
+static void test_irq_byte_stores_enables(void)
+{
+    QTestState *qts = ide_start("");
+
+    ide_enable(qts, 7);
+    for (unsigned channel = 0; channel < 2; channel++) {
+        unsigned reg = 0xa1 + 0x10 * channel;
+
+        qtest_writeb(qts, IDE_CFG + reg, 0x72);
+        g_assert_cmphex(qtest_readb(qts, IDE_CFG + reg), ==, 0x62);
+    }
+    tur(qts, 0);
+    g_assert_cmphex(qtest_readb(qts, IDE_CFG + 0xa1), ==, 0x6a);
+    qtest_writeb(qts, IDE_CFG + 0xa1, 0);
+    g_assert_cmphex(qtest_readb(qts, IDE_CFG + 0xa1), ==, 0x08);
+    qtest_quit(qts);
+}
+
 /* Device control nIEN holds the line down, as the driver sets it. */
 static void test_intx_nien(void)
 {
@@ -824,6 +843,8 @@ int main(int argc, char **argv)
                    test_drive_is_primary_master);
     qtest_add_func("/sgi-altix330-sii680/intx/completion-and-status-read",
                    test_intx_completion_and_status_read);
+    qtest_add_func("/sgi-altix330-sii680/config/irq-byte-stores-enables",
+                   test_irq_byte_stores_enables);
     qtest_add_func("/sgi-altix330-sii680/intx/nien", test_intx_nien);
     qtest_add_func("/sgi-altix330-sii680/control/alternate-status",
                    test_control_alternate_status);

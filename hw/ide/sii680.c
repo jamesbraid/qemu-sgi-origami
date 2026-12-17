@@ -16,6 +16,7 @@
 /* Bit 3 of config 0xa1 and 0xb1 follows a channel's interrupt line. */
 #define SII680_IRQ_BYTE(ch) (0xa1 + 0x10 * (ch))
 #define SII680_IRQ_PENDING 0x08
+#define SII680_IRQ_STORED 0x62
 OBJECT_DECLARE_SIMPLE_TYPE(SiI680State, SII680)
 
 struct SiI680State {
@@ -164,8 +165,8 @@ static void sii680_realize(PCIDevice *dev, Error **errp)
 
     qdev_init_gpio_in(ds, sii680_set_irq, 2);
     for (int i = 0; i < 2; i++) {
-        /* Config space past the header is writable by default. */
-        dev->wmask[SII680_IRQ_BYTE(i)] = 0;
+        /* Only the enables of the interrupt byte store (9.7.33). */
+        dev->wmask[SII680_IRQ_BYTE(i)] = SII680_IRQ_STORED;
         ide_bus_init(&d->bus[i], sizeof(d->bus[i]), ds, i, 2);
         ide_bus_init_output_irq(&d->bus[i], qdev_get_gpio_in(ds, i));
         bmdma_init(&d->bus[i], &d->bmdma[i], d);
