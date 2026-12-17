@@ -29,6 +29,9 @@ typedef struct LucentOHCIClass {
 
 DECLARE_CLASS_CHECKERS(LucentOHCIClass, LUCENT_OHCI, TYPE_LUCENT_OHCI)
 
+/* HcRevision, and its Legacy bit: the part has the legacy support registers. */
+#define LUCENT_OHCI_REVISION        0x00
+#define LUCENT_OHCI_REVISION_LEGACY (1u << 8)
 /* The operational register a HostControllerReset is requested through. */
 #define LUCENT_OHCI_COMMAND_STATUS  0x08
 /* Root-hub power and over-current configuration. */
@@ -436,6 +439,31 @@ static const MemoryRegionOps lucent_ohci_rh_status_ops = {
     .endianness = DEVICE_LITTLE_ENDIAN,
 };
 
+static uint64_t lucent_ohci_revision_read(void *opaque, hwaddr addr,
+                                          unsigned size)
+{
+    OHCIState *ohci = opaque;
+    uint64_t val = ohci->mem.ops->read(ohci->mem.opaque,
+                                       LUCENT_OHCI_REVISION + addr, size);
+
+    return addr == 0 && size == 4 ? val | LUCENT_OHCI_REVISION_LEGACY : val;
+}
+
+static void lucent_ohci_revision_write(void *opaque, hwaddr addr,
+                                       uint64_t val, unsigned size)
+{
+    OHCIState *ohci = opaque;
+
+    ohci->mem.ops->write(ohci->mem.opaque, LUCENT_OHCI_REVISION + addr, val,
+                         size);
+}
+
+static const MemoryRegionOps lucent_ohci_revision_ops = {
+    .read = lucent_ohci_revision_read,
+    .write = lucent_ohci_revision_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+};
+
 /* Some of the core's registers, overlaid for as long as the device lives. */
 static void lucent_ohci_overlay(PCIDevice *dev, OHCIState *ohci, hwaddr at,
                                 uint64_t size, const MemoryRegionOps *ops,
@@ -470,6 +498,8 @@ static void lucent_ohci_realize(PCIDevice *dev, Error **errp)
      */
     ohci = lucent_ohci_core(dev);
     ohci->ohci_die = lucent_ohci_die;
+    lucent_ohci_overlay(dev, ohci, LUCENT_OHCI_REVISION, 4,
+                        &lucent_ohci_revision_ops, "lucent-ohci.revision");
     lucent_ohci_overlay(dev, ohci, LUCENT_OHCI_COMMAND_STATUS, 4,
                         &lucent_ohci_command_ops,
                         "lucent-ohci.command-status");

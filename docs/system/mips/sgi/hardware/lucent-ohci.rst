@@ -98,11 +98,13 @@ Identity
        guide call it two-port :src:`007-4365-002 printed pages 9, 12 and 14`.
        The type sets the inherited ``num-ports`` property to 2.
    * - OHCI revision register
-     - ``0x00000010`` (OHCI 1.0, Legacy bit clear)
+     - ``0x00000110`` (OHCI 1.0, Legacy bit set)
      - Both captures report OHCI 1.0 with legacy support indicated,
-       *observed*. The model returns a bare ``0x10`` from the core, so the
-       Legacy bit differs from the captures (see Model limits). This is
-       distinct from the PCI revision.
+       *observed* (:re:`chips
+       devices/lucent_ohci/README.md#where-it-sits-and-what-software-does-to-it
+       @02a7b461d96f; observed; measurement`). The model adds the Legacy bit
+       to the core's ``0x10``. The legacy registers themselves are not
+       modelled (see Model limits). This is distinct from the PCI revision.
    * - Subsystem vendor and device
      - ``0xffff:0xffff``
      - *unknown* on SGI's boards. The data sheet gives ``0x11c1`` and
@@ -416,8 +418,9 @@ Model limits
   NoOverCurrentProtection are stored and have no effect.
 - PowerOnToPowerGoodTime is stored and nothing waits on it.
 - The USS-312's own configuration registers, power management and legacy
-  registers and behaviour are *unknown* and not modelled. The HcRevision
-  Legacy bit is clear, unlike the captures.
+  registers and behaviour are *unknown* and not modelled, though the
+  HcRevision Legacy bit is set. A driver that follows the bit to the legacy
+  registers reaches no model there.
 - The core's HcLSThreshold reset, ``0x628``, matches the data sheet's
   :src:`lucent-uss312-ds Table 44`.
 - The core's reset values other than those listed are QEMU's, not hardware

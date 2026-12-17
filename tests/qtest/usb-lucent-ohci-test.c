@@ -82,7 +82,7 @@
 #define OHCI_RHB_POWER_ON          0x00060000
 #define OHCI_PORT_CSC              0x00010000
 #define OHCI_RH_DESCRIPTOR_A_NDP   0x000000ff
-#define OHCI_MODEL_REVISION_1_0    0x00000010
+#define OHCI_MODEL_REVISION_1_0    0x00000110
 #define OHCI_MODEL_ABSENT_REGISTER 0xffffffff
 
 #define OHCI_HCCA_SIZE             0x100
