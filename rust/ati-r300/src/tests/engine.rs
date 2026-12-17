@@ -176,6 +176,11 @@ fn state_outside_the_modelled_subset_is_refused_with_its_name_and_draws_nothing(
         (vec![(0x4bc0, 1 | 3 << 1)], "fixed-function fog blend"),
         (vec![(0x43a4, 1)], "Hyper-Z"),
         (vec![(0x4f1c, 1)], "Hyper-Z"),
+        (vec![(0x4f1c, 1 << 2)], "Hyper-Z"),
+        (vec![(0x4f1c, 1 << 3)], "Hyper-Z"),
+        (vec![(0x4f1c, 1 << 4)], "Hyper-Z"),
+        (vec![(0x4020, 1)], "multisample anti-aliasing"),
+        (vec![(0x4020, 1 | 2 << 1)], "multisample anti-aliasing"),
         (vec![(0x148, 1)], "below the frame-buffer window"),
         (
             vec![(0x2150, 3 | 1 << 13 | 1 << 14)],

@@ -50,6 +50,7 @@ const US_ALU_RGB_INST: u32 = 0x48c0;
 const US_ALU_ALPHA_INST: u32 = 0x49c0;
 const US_ALU_CONST: u32 = 0x4c00;
 const RB3D_CCTL: u32 = 0x4e00;
+const GB_AA_CONFIG: u32 = 0x4020;
 const RB3D_DITHER_CTL: u32 = 0x4e50;
 const FG_ALPHA_FUNC: u32 = 0x4bd4;
 const FG_FOG_BLEND: u32 = 0x4bc0;
@@ -330,8 +331,12 @@ impl Config {
             "the fixed-function fog blend (no source gives its equations or the blend direction)",
         )?;
         need(
-            r(SC_HYPERZ_EN) & 1 == 0 && r(ZB_BW_CNTL) & 1 == 0,
+            r(SC_HYPERZ_EN) & 1 == 0 && r(ZB_BW_CNTL) & 0x1d == 0,
             "Hyper-Z (Hi-Z)",
+        )?;
+        need(
+            r(GB_AA_CONFIG) & 1 == 0,
+            "multisample anti-aliasing (GB_AA_CONFIG.AA_ENABLE)",
         )?;
         need(
             r(FG_ALPHA_FUNC) >> 20 & 1 == 0,
