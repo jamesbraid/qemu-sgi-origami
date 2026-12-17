@@ -326,15 +326,11 @@ static MemTxResult heart_widget_write(void *opaque, hwaddr offset,
         s->widget_request_timeout = value;
         return MEMTX_OK;
     }
-    if (offset == 0x44 && size == 4 && value == 0) {
-        return MEMTX_OK;
-    }
     /*
-     * The guarded widget probe stores a doubleword zero here. Nothing
-     * reads it back, so it is accepted and dropped. Other widths and
-     * values are unknown and stay unimplemented.
+     * Any store clears the failing-command latch, which the model never
+     * sets: the probe stores zero and the error handler stores ones.
      */
-    if (offset == 0x40 && size == 8 && value == 0) {
+    if ((offset == 0x44 && size == 4) || (offset == 0x40 && size == 8)) {
         return MEMTX_OK;
     }
     if (offset == 0x60 && size == 8) {
