@@ -167,9 +167,11 @@ static void test_errors(void)
     g_assert_cmphex(qtest_readq(s, CONTROL), ==, 0x86);
     g_assert_cmpuint(observe(s, "cursor"), ==, 0);
     g_assert_cmphex(observe(s, "events"), ==, 0x15);
-    qtest_writeq(s, CONTROL, 0);
-    g_assert_cmphex(qtest_readq(s, CONTROL), ==, 0x80);
     g_assert_cmpint(memtx_store(s, DATA, 0x88, 8), !=, MEMTX_OK);
+    /* Force idle clears the bus error and unblocks DATA. */
+    qtest_writeq(s, CONTROL, 0);
+    g_assert_cmphex(qtest_readq(s, CONTROL), ==, 0);
+    g_assert_cmpint(memtx_store(s, DATA, 0x88, 8), ==, MEMTX_OK);
     qtest_writeq(s, CONFIG, 1);
     g_assert_cmphex(qtest_readq(s, CONTROL), ==, 0);
     qtest_writeq(s, CONTROL, 3);
@@ -505,7 +507,8 @@ static void test_pending_ack_transmit_control(void)
     g_assert_cmpuint(observe(s, "cursor"), ==, 1);
     qtest_writeq(s, CONTROL, 4);
     g_assert_cmphex(observe(s, "events"), ==, 0x2345);
-    g_assert_cmphex(qtest_readq(s, CONTROL), ==, 0x84);
+    /* The force-idle write above cleared the error from the failed read. */
+    g_assert_cmphex(qtest_readq(s, CONTROL), ==, 0x04);
     qtest_quit(s);
 }
 

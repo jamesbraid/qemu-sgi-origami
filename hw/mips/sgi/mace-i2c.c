@@ -223,6 +223,9 @@ static MemTxResult mace_i2c_write(void *opaque, hwaddr offset, uint64_t value,
         return MEMTX_OK;
     case A_MACE_I2C_CONTROL:
         s->control = byte & (CONTROL_RECEIVE | CONTROL_HOLD);
+        if (!(byte & CONTROL_NONIDLE)) {
+            s->error = false;   /* Force idle clears the bus error. */
+        }
         if (!(byte & CONTROL_NONIDLE) ||
             (s->pending_ack && (byte & CONTROL_RECEIVE) &&
              !(byte & CONTROL_HOLD))) {
