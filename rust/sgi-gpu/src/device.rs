@@ -104,7 +104,7 @@ impl SgiGpu {
     }
 
     fn open_device(&self) {
-        let mut opts = GpuOptions { software: env_mode() == "software", ..GpuOptions::default() };
+        let mut opts = GpuOptions::default();
         // Frames are exported as D3D12 shared buffers; iris prefers Vulkan.
         if cfg!(windows) {
             opts.backend = "dx12".into();
@@ -260,7 +260,7 @@ impl SgiGpu {
     }
 }
 
-/// `SGI_GPU`: `off` disables the back end, `software` prefers lavapipe.
+/// `SGI_GPU=off` disables the back end. `software`, the other value, is read by `Gpu::new`.
 fn env_mode() -> String {
     std::env::var("SGI_GPU").unwrap_or_default().to_ascii_lowercase()
 }

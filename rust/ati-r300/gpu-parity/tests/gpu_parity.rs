@@ -5,7 +5,8 @@
 //!
 //! Needs a Vulkan adapter; without one the tests skip, or fail with
 //! ATI_R300_REQUIRE_GPU=1. VK_DRIVER_FILES=hw.json:lvp.json runs a hardware
-//! driver and lavapipe in one process, and ATI_R300_ADAPTER picks by name.
+//! driver and lavapipe in one process (with SGI_GPU=software), and
+//! ATI_R300_ADAPTER picks by name.
 
 #![allow(
     clippy::identity_op,
