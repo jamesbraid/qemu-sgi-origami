@@ -797,3 +797,24 @@ fn code_extension_groups_follow_node_order_not_slot_order() {
         );
     }
 }
+
+#[test]
+fn texture_start_and_size_use_all_nine_bits_whatever_mesas_mask_keeps() {
+    // One node, one ALU instruction: (US_CODE_ADDR_3, texture start, texture count). Nine bits
+    // is inferred from the register macros and the 512-instruction limit; Mesa's mask may be a typo.
+    let cases = [
+        (0x1040_0000, 0, 33),
+        (0x0040_0000, 0, 1),
+        (0x004a_0000, 0, 6),
+        (0x204a_0000, 0, 70),
+        (0x4040_0000, 0, 129),
+        (0x0100_0000, 32, 1),
+        (0x0200_0000, 64, 1),
+        (0x0400_0000, 128, 1),
+        (0x0800_0000, 256, 1),
+    ];
+    for (word, start, n) in cases {
+        let s = segments(0x8, 0, 0, [0, 0, 0, word]);
+        assert_eq!((s[0].2, s[0].3), (start, n), "{word:#010x}");
+    }
+}
