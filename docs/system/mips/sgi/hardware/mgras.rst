@@ -412,9 +412,12 @@ and the ``0x072408`` bytes beyond "path present" or "path absent" are an
 every decoded Origin capture prints and what selects the kernel's stock
 1280x1024 60 Hz timing, *observed* for those captures. The ID belongs to
 the monitor, not the board. Bits 2:0 carry the board's CMAP revision
-because the stock IDE diagnostic reads them beside ``0x071708`` and fails
-a board whose two CMAP revisions differ or fall outside 2 to 3, *software
-expectation*. Bit 3 is 0, an *approximation*. A 32-bit read returns the
+because the stock IDE diagnostic reads them beside ``0x071708``. It fails
+a value below 2 and warns at 5 or above, so only 2 and 3 pass silently.
+It never compares the two bytes with each other (:re:`gr4
+devices/mgras/video-sync.md#6-dac-access-screen-blanking-and-the-identity-checks
+@1b7c52d26d89; software expectation; software`). Bit 3 is 0, an
+*approximation*. A 32-bit read returns the
 byte in bits 31:24.
 
 ``0x028004`` holds the board's GE revision, which the shell gives the engine
