@@ -4,7 +4,7 @@
  * SGI IP30 HEART standalone processor and memory controller profile.
  * Memory population is explicit; this does not identify an Octane DIMM layout.
  * The Crossbow widget accepts interrupt packets and mapped-RAM DMA.
- * Compare and trigger are not modeled.
+ * Compare is stored but never fires; trigger is not modeled.
  */
 #include "qemu/osdep.h"
 #include "hw/misc/sgi-heart.h"
