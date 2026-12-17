@@ -11,8 +11,8 @@
 
 typedef struct VisWSTPR VisWSTPR;
 
-/* Fails with @errp unless the machine can run the patcher. */
-VisWSTPR *visws_tpr_new(MachineState *machine, Error **errp);
+/* NULL when the patcher does not apply: no KVM, or not one processor. */
+VisWSTPR *visws_tpr_new(MachineState *machine);
 
 /* A qemu_irq handler: the guest wrote an engine register. */
 void visws_tpr_regs_written(void *opaque, int n, int level);

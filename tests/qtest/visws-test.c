@@ -1495,7 +1495,7 @@ static void flash(const void *data)
     unlink(path);
 }
 
-/* The task-priority patcher: opt-in, KVM and one processor only. */
+/* The task-priority patcher: on by default, active under KVM with one CPU. */
 #define TPR_ROM 0xd8000
 
 static bool tpr_rom_present(QTestState *qts)
@@ -1506,36 +1506,49 @@ static bool tpr_rom_present(QTestState *qts)
     return head[0] == 0x55 && head[1] == 0xaa && head[2] == 0x12;
 }
 
+/* The test hook's error text, or NULL when it installed the ROM. */
+static char *tpr_test_install(QTestState *qts)
+{
+    QDict *r = qtest_qmp(qts, "{'execute': 'qom-set', 'arguments': {'path': "
+                         "'/machine', 'property': 'x-test-tpr-install', "
+                         "'value': 1}}");
+    QDict *err = qdict_get_qdict(r, "error");
+    char *desc = err ? g_strdup(qdict_get_str(err, "desc")) : NULL;
+
+    qobject_unref(r);
+    return desc;
+}
+
 static void tpr_patching(const void *data)
 {
     const Product *p = data;
-    g_autofree char *machine = g_strdup_printf("%s,tpr-patching=on", p->name);
-    g_autofree char *args = NULL;
+    g_autofree char *off = g_strdup_printf("%s,tpr-patching=off", p->name);
+    g_autofree char *err = NULL;
     char sig[9] = "";
     QTestState *qts;
-    QDict *r;
     char *mtree;
 
-    /* Off: nothing is installed, and the test hook says why. */
-    qts = start(p, NO_NIC);
+    /* The opt-out installs nothing, and the test hook says why. */
+    qts = qtest_initf("-machine %s -S " NO_NIC, off);
     g_assert_false(qtest_qom_get_bool(qts, "/machine", "tpr-patching"));
-    r = qtest_qmp(qts, "{'execute': 'qom-set', 'arguments': {'path': "
-                  "'/machine', 'property': 'x-test-tpr-install', "
-                  "'value': 1}}");
-    g_assert_nonnull(strstr(qdict_get_str(qdict_get_qdict(r, "error"), "desc"),
-                            "tpr-patching is off"));
-    qobject_unref(r);
+    err = tpr_test_install(qts);
+    g_assert_nonnull(err);
+    g_assert_nonnull(strstr(err, "not active"));
     g_assert_false(tpr_rom_present(qts));
     qtest_quit(qts);
 
-    if (qtest_has_accel("tcg")) {
-        g_assert_true(fails_with(machine, "-accel tcg", "needs KVM"));
-    }
-    g_assert_true(fails_with(machine, "-smp 2", "one processor"));
+    /* Two processors: it starts, quietly, and the patcher is not active. */
+    g_free(err);
+    qts = start(p, NO_NIC "-smp 2");
+    g_assert_true(qtest_qom_get_bool(qts, "/machine", "tpr-patching"));
+    err = tpr_test_install(qts);
+    g_assert_nonnull(err);
+    g_assert_nonnull(strstr(err, "not active"));
+    g_assert_false(tpr_rom_present(qts));
+    qtest_quit(qts);
 
-    /* On: the control port answers, and the install puts the ROM in place. */
-    args = g_strdup_printf("-machine %s -S " NO_NIC, machine);
-    qts = qtest_init(args);
+    /* Default: the control port answers, and the install puts the ROM in. */
+    qts = qtest_initf("-machine %s -S " NO_NIC, p->name);
     g_assert_true(qtest_qom_get_bool(qts, "/machine", "tpr-patching"));
     g_assert_cmphex(qtest_inw(qts, 0x7e), ==, 0xffff);
     g_assert_false(tpr_rom_present(qts));
@@ -1547,9 +1560,9 @@ static void tpr_patching(const void *data)
     qtest_memread(qts, TPR_ROM + 0x20, sig, 8);
     g_assert_cmpstr(sig, ==, "notkvmap");
 
-    qtest_qmp_assert_success(qts, "{'execute': 'qom-set', 'arguments': "
-                             "{'path': '/machine', 'property': "
-                             "'x-test-tpr-install', 'value': 1}}");
+    g_free(err);
+    err = tpr_test_install(qts);
+    g_assert_null(err);
     g_assert_true(tpr_rom_present(qts));
     qtest_memread(qts, TPR_ROM + 0x20, sig, 8);
     g_assert_cmpstr(sig, ==, "kvm aPiC");
@@ -1586,51 +1599,76 @@ static const uint8_t tpr_guest_code[] = {
     0x05, 0x00, 0x00, 0x01, 0x00, 0x03, 0x10, 0x01, 0x00, 0xc7, 0x05, 0x00,
     0x08, 0x01, 0x00, 0x03, 0x10, 0x01, 0x00, 0xc7, 0x05, 0xfc, 0x0f, 0x01,
     0x00, 0x03, 0x20, 0x01, 0x00, 0xbe, 0xe4, 0x00, 0xff, 0xff, 0xbf, 0x00,
-    0x10, 0x00, 0x00, 0xb9, 0x1c, 0x00, 0x00, 0x00, 0xf3, 0xa4, 0xb8, 0x00,
+    0x10, 0x00, 0x00, 0xb9, 0x3a, 0x00, 0x00, 0x00, 0xf3, 0xa4, 0xb8, 0x00,
     0x00, 0x01, 0x00, 0x0f, 0x22, 0xd8, 0x0f, 0x20, 0xc0, 0x0d, 0x00, 0x00,
     0x00, 0x80, 0x0f, 0x22, 0xc0, 0xb8, 0x00, 0x10, 0x00, 0x80, 0xff, 0xe0,
     0xbc, 0x00, 0x70, 0x00, 0x80, 0xc7, 0x05, 0x1c, 0x20, 0x00, 0x80, 0x00,
-    0x20, 0x00, 0x80, 0x66, 0xb8, 0x18, 0x00, 0x8e, 0xe0, 0xa1, 0x80, 0x00,
-    0xfe, 0xff, 0xeb, 0xf9,
+    0x20, 0x00, 0x80, 0x66, 0xb8, 0x18, 0x00, 0x8e, 0xe0,
+    /* Map engine page 0x18000 at 0xfffd0000, write a register, set a marker. */
+    0xc7, 0x05, 0x40, 0x2f, 0x01, 0x80, 0x13, 0x80, 0x01, 0xc8,
+    0xc7, 0x05, 0x38, 0x01, 0xfd, 0xff, 0x00, 0x00, 0x00, 0x00,
+    0xc7, 0x05, 0x00, 0x30, 0x00, 0x80, 0x78, 0x56, 0x34, 0x12,
+    0xa1, 0x80, 0x00, 0xfe, 0xff, 0xeb, 0xf9,
 };
-#define TPR_GUEST_READ 0x1015
+#define TPR_GUEST_READ 0x1033
+#define TPR_GUEST_MARKER 0x3000
 
-static void tpr_guest_run(const Product *p, const char *accel)
+/* Runs the guest to its marker; the hook installs when it is the patcher. */
+static void tpr_guest_run(const Product *p, const char *opts,
+                          const char *args, bool kick, bool patched)
 {
     g_autofree uint8_t *image = g_malloc(FLASH_SIZE);
     g_autofree char *path = g_strdup_printf("%s/tpr.bin", tmp_dir);
-    g_autofree char *args = NULL;
+    g_autofree char *cmd = NULL;
     QTestState *qts;
+    unsigned i;
 
     memset(image, 0xff, FLASH_SIZE);
     memcpy(image + FLASH_SIZE - 0x10000, tpr_guest_code,
            sizeof(tpr_guest_code));
     memcpy(image + FLASH_SIZE - 16, (uint8_t[]){ 0xe9, 0x0d, 0x00 }, 3);
     g_assert_true(g_file_set_contents(path, (char *)image, FLASH_SIZE, NULL));
-    args = g_strdup_printf("-machine %s,tpr-patching=on %s -S -bios %s "
-                           NO_NIC, p->name, accel, path);
-    qts = qtest_init(args);
-    qtest_qmp_assert_success(qts, "{'execute': 'qom-set', 'arguments': "
-                             "{'path': '/machine', 'property': "
-                             "'x-test-tpr-install', 'value': 1}}");
+    cmd = g_strdup_printf("-machine %s%s %s -S -bios %s " NO_NIC, p->name,
+                          opts, args, path);
+    qts = qtest_init(cmd);
+    if (kick) {
+        g_autofree char *err = tpr_test_install(qts);
+
+        g_assert_null(err);
+    }
     qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
-    /* kvmvapic reports the read, then rewrites it into a call (0xe8). */
-    for (unsigned i = 0; i < 5000 && qtest_readb(qts, TPR_GUEST_READ) != 0xe8;
-         i++) {
+    for (i = 0; i < 5000 &&
+         qtest_readl(qts, TPR_GUEST_MARKER) != 0x12345678; i++) {
         g_usleep(2000);
     }
-    g_assert_cmphex(qtest_readb(qts, TPR_GUEST_READ), ==, 0xe8);
+    g_assert_cmphex(qtest_readl(qts, TPR_GUEST_MARKER), ==, 0x12345678);
+    g_assert_cmpint(tpr_rom_present(qts), ==, kick || patched);
+    if (kick || patched) {
+        /* kvmvapic reports the read, then rewrites it into a call (0xe8). */
+        for (i = 0; i < 5000 && qtest_readb(qts, TPR_GUEST_READ) != 0xe8;
+             i++) {
+            g_usleep(2000);
+        }
+        g_assert_cmphex(qtest_readb(qts, TPR_GUEST_READ), ==, 0xe8);
+    }
     qtest_quit(qts);
     unlink(path);
 }
 
 static void tpr_guest(const void *data)
 {
+    bool kvm = qtest_has_accel("kvm") && !access("/dev/kvm", R_OK | W_OK);
+
     if (qtest_has_accel("tcg")) {
-        tpr_guest_run(data, "-accel tcg");
+        /* The test hook installs under TCG; a guest's own write does not. */
+        tpr_guest_run(data, "", "-accel tcg", true, false);
+        tpr_guest_run(data, "", "-accel tcg", false, false);
     }
-    if (qtest_has_accel("kvm") && !access("/dev/kvm", R_OK | W_OK)) {
-        tpr_guest_run(data, "-accel kvm");
+    if (kvm) {
+        tpr_guest_run(data, "", "-accel kvm", true, true);
+        tpr_guest_run(data, "", "-accel kvm", false, true);
+        tpr_guest_run(data, ",tpr-patching=off", "-accel kvm", false, false);
+        tpr_guest_run(data, "", "-accel kvm -smp 2", false, false);
     }
 }
 

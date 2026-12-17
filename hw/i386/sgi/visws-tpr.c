@@ -36,24 +36,21 @@ struct VisWSTPR {
     unsigned tries;
 };
 
-VisWSTPR *visws_tpr_new(MachineState *machine, Error **errp)
+VisWSTPR *visws_tpr_new(MachineState *machine)
 {
     g_autofree char *path = NULL;
-    VisWSTPR *tpr = g_new0(VisWSTPR, 1);
+    VisWSTPR *tpr;
     MemoryRegionSection port;
 
-    if (machine->smp.cpus != 1) {
-        error_setg(errp, "tpr-patching takes one processor");
-        goto fail;
+    /* A qtest keeps the patcher under TCG so CI can check the install. */
+    if (machine->smp.cpus != 1 || !(kvm_enabled() || qtest_driver())) {
+        trace_visws_tpr_unused(machine->smp.cpus, kvm_enabled());
+        return NULL;
     }
-    /* The qtest hook installs under TCG too, so CI can check the install. */
-    if (!kvm_enabled() && !qtest_driver()) {
-        error_setg(errp, "tpr-patching needs KVM");
-        goto fail;
-    }
+    tpr = g_new0(VisWSTPR, 1);
     port = memory_region_find(get_system_io(), VAPIC_PORT, 2);
     if (!port.mr) {
-        error_setg(errp, "tpr-patching needs the local APIC's vapic device");
+        trace_visws_tpr_no_vapic();
         goto fail;
     }
     memory_region_unref(port.mr);
@@ -61,8 +58,8 @@ VisWSTPR *visws_tpr_new(MachineState *machine, Error **errp)
     if (!path || !g_file_get_contents(path, (char **)&tpr->image, &tpr->size,
                                       NULL) ||
         !memmem(tpr->image, tpr->size, "kvm aPiC", 8)) {
-        error_setg(errp, "tpr-patching: kvmvapic.bin not found or not a "
-                   "vapic option ROM");
+        warn_report("tpr-patching: kvmvapic.bin not found or not a vapic "
+                    "option ROM, off");
         goto fail;
     }
     tpr->sig_off = (const uint8_t *)memmem(tpr->image, tpr->size, "kvm aPiC",
@@ -171,12 +168,13 @@ void visws_tpr_regs_written(void *opaque, int n, int level)
 {
     VisWSTPR *tpr = opaque;
 
-    if (!level || tpr->done || tpr->tries >= MAX_TRIES || !current_cpu ||
-        tpr->writes++ % TRY_EVERY) {
+    if (!level || !kvm_enabled() || tpr->done || tpr->tries >= MAX_TRIES ||
+        !current_cpu || tpr->writes++ % TRY_EVERY) {
         return;
     }
     tpr->tries++;
     if (!guest_ready(tpr, current_cpu)) {
+        trace_visws_tpr_look(tpr->tries, tpr->writes);
         return;
     }
     /* A restored snapshot already holds a live ROM. */

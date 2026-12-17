@@ -417,7 +417,7 @@ static void visws_set_test_tpr_install(Object *obj, Visitor *v,
         return;
     }
     if (!s->tpr) {
-        error_setg(errp, "tpr-patching is off");
+        error_setg(errp, "tpr-patching is not active");
     } else if (!visws_tpr_install(s->tpr, first_cpu)) {
         error_setg(errp, "kvmvapic did not take the ROM");
     }
@@ -613,8 +613,8 @@ static void visws_init(MachineState *machine)
     object_property_set_link(OBJECT(engine), "display", OBJECT(arsenic),
                              &error_abort);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(engine), &error_fatal);
-    if (s->tpr_patching) {
-        s->tpr = visws_tpr_new(machine, &error_fatal);
+    s->tpr = s->tpr_patching ? visws_tpr_new(machine) : NULL;
+    if (s->tpr) {
         qdev_connect_gpio_out_named(engine, "regs-written", 0,
                                     qemu_allocate_irq(visws_tpr_regs_written,
                                                       s->tpr, 0));
@@ -787,6 +787,11 @@ static void visws_set_tpr_patching(Object *obj, bool value, Error **errp)
     VISWS_MACHINE(obj)->tpr_patching = value;
 }
 
+static void visws_instance_init(Object *obj)
+{
+    VISWS_MACHINE(obj)->tpr_patching = true;
+}
+
 static void visws_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
@@ -795,8 +800,9 @@ static void visws_class_init(ObjectClass *oc, const void *data)
                                    visws_get_tpr_patching,
                                    visws_set_tpr_patching);
     object_class_property_set_description(oc, "tpr-patching",
-        "Under KVM with one processor, rewrite a Windows guest's local-APIC "
-        "task-priority accesses in guest memory to avoid an exit for each");
+        "On (the default), under KVM with one processor, rewrite a Windows "
+        "guest's local-APIC task-priority accesses in guest memory to avoid "
+        "an exit for each; off leaves guest memory alone");
 
     object_class_property_add_str(oc, "io-trace", visws_get_io_trace,
                                   visws_set_io_trace);
@@ -861,6 +867,7 @@ static const TypeInfo visws_types[] = {
         .parent = TYPE_X86_MACHINE,
         .abstract = true,
         .instance_size = sizeof(VisWSState),
+        .instance_init = visws_instance_init,
         .class_size = sizeof(VisWSClass),
         .class_init = visws_class_init,
     }, {
