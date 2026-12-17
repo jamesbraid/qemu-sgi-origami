@@ -357,6 +357,31 @@ SUBPROJECT_LICENCES = {
 }
 
 
+# MAME's BSD-3-Clause text is a template with no holder. This file fills it in
+# from the holders named in the headers of the sources built here.
+FILLED_LICENCES = {('libchdman', 'mame.BSD-3-Clause'):
+                   HERE / 'licenses' / 'mame.BSD-3-Clause'}
+TEMPLATE_FIELDS = re.compile(r'<YEAR>|<COPYRIGHT HOLDER>')
+
+
+def filled_licence(sub, suffix, source):
+    """The file to ship for a subproject text: a filled copy of a template."""
+    text = source.read_text(encoding='utf-8', errors='replace')
+    if not TEMPLATE_FIELDS.search(text):
+        return source
+    filled = FILLED_LICENCES.get((sub, suffix))
+    if not filled:
+        raise PackageError(f'{source} still has <YEAR> and <COPYRIGHT HOLDER> '
+                           'in place of a notice, and no filled copy is known')
+    body = text.split('\n', 1)[1] if '\n' in text else ''
+    shipped = filled.read_text(encoding='utf-8')
+    if TEMPLATE_FIELDS.search(shipped) or not shipped.endswith(body):
+        raise PackageError(f'{filled.name} no longer matches the template in '
+                           f'{source}; fill in the new text and check the '
+                           'holders again')
+    return filled
+
+
 def used_subproject_licences(build):
     """Licence files of the bundled subprojects this build configured.
 
@@ -393,7 +418,7 @@ def used_subproject_licences(build):
                 if not (directory / relative).is_file():
                     raise PackageError(f'{sub} has no {relative} to ship '
                                        f'in {directory}')
-                found.append((directory / relative,
+                found.append((filled_licence(sub, suffix, directory / relative),
                               f'{directory.name}.{suffix}'))
     return found
 
