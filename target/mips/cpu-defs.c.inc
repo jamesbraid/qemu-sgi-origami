@@ -1046,7 +1046,7 @@ const mips_def_t mips_defs[] =
             .has_branch_prediction_table = true,
             .performance_counter_pairs = 4,
             .performance_control_rw_bitmask = CP0PC_EVENT_R12K |
-                CP0PC_IE | CP0PC_U | CP0PC_K | CP0PC_EXL,
+                CP0PC_IE | CP0PC_U | CP0PC_S | CP0PC_K | CP0PC_EXL,
             /* Counter overflow interrupt behavior remains outside the model. */
             .performance_counter_interrupts = false,
             .diagnostic_rw_bitmask = CP0DI_WRITABLE | (1ULL << 26),
@@ -1135,7 +1135,7 @@ const mips_def_t mips_defs[] =
             .has_branch_prediction_table = true,
             .performance_counter_pairs = 4,
             .performance_control_rw_bitmask = CP0PC_EVENT_R12K |
-                CP0PC_IE | CP0PC_U | CP0PC_K | CP0PC_EXL,
+                CP0PC_IE | CP0PC_U | CP0PC_S | CP0PC_K | CP0PC_EXL,
             .performance_counter_interrupts = false,
             .log_unsupported_performance = true,
             .diagnostic_rw_bitmask = 0x0403CFFB,
