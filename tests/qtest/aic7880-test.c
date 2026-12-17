@@ -16015,6 +16015,11 @@ static void test_dscommand_mirrors_pci_command(void)
     g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x84), ==, 0x01);
     config_writew(qts, 0x04, 0x0146);
     g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x84), ==, 0x0d);
+    /* MWRICEN (bit 4) is writable; INTX disable (bit 10) reads zero. */
+    config_writew(qts, 0x04, 0x0556);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x84), ==, 0x0f);
+    g_assert_cmphex(config_readl(qts, 0x04) & 0x7ff, ==, 0x156);
+    config_writew(qts, 0x04, 0x0146);
     /* Writes to the mirrored bits change nothing, here or in COMMAND. */
     qtest_writeb(qts, REG_BASE + 0x84, 0x04);
     g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x84), ==, 0x0d);

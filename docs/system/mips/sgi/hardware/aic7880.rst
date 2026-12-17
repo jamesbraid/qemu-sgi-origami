@@ -82,8 +82,8 @@ repeats every 256 bytes inside the memory window.
 
 On the AIC-7870, COMMAND bits 0, 1, 2, 4, 6 and 8 are writable and the
 others read zero :src:`adaptec-aic-7870-data-book p. 109-110`. The model
-uses QEMU's generic PCI mask plus parity error response: bits 0, 1, 2, 6, 8
-and 10 are writable, so bit 4 is not and bit 10 is, *approximation*.
+uses the AIC-7870 layout: bits 0, 1, 2, 4, 6 and 8 are writable and bit 10
+reads zero, *inferred*.
 The MACE bridge further refuses COMMAND writes outside I/O enable,
 memory enable, bus master and parity error response
 (:ref:`sgi-mace-pci`).
