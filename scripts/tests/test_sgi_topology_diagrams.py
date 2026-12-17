@@ -529,6 +529,17 @@ class PagesDrawWhatTheyCover(unittest.TestCase):
                                 if o["product"] in products}
                 self.assertEqual(drawn_tops, offered_tops)
 
+    def test_a_diagram_may_draw_one_board_of_a_product(self):
+        families = dict(td.running_doc.FAMILIES)
+        try:
+            td.running_doc.FAMILIES["running-board"] = ("octane:octane",)
+            self.assertEqual(td.topology_names("board", CAT), ["octane"])
+            td.running_doc.FAMILIES["running-board"] = ("octane:nowhere",)
+            self.assertEqual(td.topology_names("board", CAT), [])
+        finally:
+            td.running_doc.FAMILIES.clear()
+            td.running_doc.FAMILIES.update(families)
+
     def test_a_product_with_no_topology_or_a_bad_name_is_an_error(self):
         with self.assertRaises(ValueError):
             td.render("no-such-platform", CAT)

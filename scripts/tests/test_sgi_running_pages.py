@@ -9,6 +9,7 @@ build. tests/functional/mips64/test_sgi_manual_commands.py starts the same
 commands on a built emulator.
 """
 
+import copy
 import pathlib
 import sys
 import unittest
@@ -20,6 +21,18 @@ from sgi_model import running_doc as rd
 PAGES = {name: (rd.PAGES / f"{name}.rst").read_text()
          for name in (*rd.FAMILIES, "running")}
 CAT = rd.load()
+
+
+def two_board_product():
+    """The catalogue with the two Indigo boards as one product, ``demo``,
+    to check a product that two pages share."""
+    cat = copy.deepcopy(CAT)
+    cat["offerings"] = [o for o in cat["offerings"]
+                        if o["product"].startswith("indigo-")]
+    for offering in cat["offerings"]:
+        offering["product"] = "demo"
+        offering["default-topology"] = "indigo-r4000"
+    return cat
 
 
 class RunningPageTests(unittest.TestCase):
@@ -101,6 +114,39 @@ class RunningPageTests(unittest.TestCase):
         del pages["running-ip32"]
         self.assertTrue(any("o2" in p for p in
                             rd.coverage_problems(pages, CAT)))
+
+    def test_a_page_may_cover_one_board_of_a_product(self):
+        cat = two_board_product()
+        facts = rd.render("facts", "demo:indigo-r3000", cat)
+        self.assertIn("``-cpu R3000A`` builds ``indigo-r3000``.", facts)
+        self.assertNotIn("indigo-r4000", facts)
+        self.assertIn("and is the default.",
+                      rd.render("facts", "demo:indigo-r4000", cat))
+        with self.assertRaises(ValueError):
+            rd.render("facts", "demo:no-such-board", cat)
+
+    def test_boards_split_across_pages_must_all_have_one(self):
+        cat = two_board_product()
+        run = ".. sgi-run:: %s demo:%s\n"
+        pages = {"page-a": "".join(run % (k, "indigo-r4000")
+                                   for k in ("machines", "inputs")),
+                 "page-b": "".join(run % (k, "indigo-r3000")
+                                   for k in ("machines", "inputs"))}
+        families = dict(rd.FAMILIES)
+        try:
+            rd.FAMILIES.clear()
+            rd.FAMILIES.update({"page-a": ("demo:indigo-r4000",),
+                                "page-b": ("demo:indigo-r3000",)})
+            self.assertEqual(rd.coverage_problems(pages, cat), [])
+            rd.FAMILIES["page-b"] = ()
+            self.assertTrue(any("indigo-r3000" in p for p in
+                                rd.coverage_problems(pages, cat)))
+            rd.FAMILIES["page-b"] = ("demo:indigo-r3000", "demo")
+            self.assertTrue(any("listed for" in p for p in
+                                rd.coverage_problems(pages, cat)))
+        finally:
+            rd.FAMILIES.clear()
+            rd.FAMILIES.update(families)
 
     def test_a_missing_test_is_caught(self):
         self.assertEqual(len(rd.test_references(":test:`no_such_test`")), 2)

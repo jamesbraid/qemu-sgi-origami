@@ -47,7 +47,8 @@ CATALOGUE = ROOT / "hw/mips/sgi/sgi-machines.json"
 PAGES = ROOT / "docs/system/mips/sgi"
 
 # Each running page and the catalogue products it covers. A product in
-# the catalogue that no page lists fails ``coverage_problems``.
+# the catalogue that no page lists fails ``coverage_problems``. An entry
+# ``PRODUCT:TOPOLOGY`` covers one board of a product that two pages share.
 FAMILIES = {
     "running-ip30": ("octane", "octane2"),
     "running-ip32": ("o2", "o2plus"),
@@ -325,7 +326,12 @@ def facts_list(cat: dict, product: str) -> str:
         bullets.append(f"Memory is exactly {mem[0]} MiB per node.")
     else:
         bullets.append(f"Memory is {mem[0]} to {mem[-1]} MiB per node.")
-    if offs[0].get("default-topology"):
+    if "board" in cat:
+        # The page covers one board of a product that -cpu selects.
+        bullets.append(f"``-cpu {parts[0]}`` builds " + literal(cat["board"])
+                       + (" and is the default." if cat["board"]
+                          == offs[0].get("default-topology") else "."))
+    elif offs[0].get("default-topology"):
         bullets.append("Without ``topology=`` the machine builds "
                        + literal(offs[0]["default-topology"]) + ".")
     else:
@@ -404,10 +410,24 @@ RENDERERS = {
 }
 
 
-def render(kind: str, product: str, cat: dict | None = None) -> str:
-    cat = cat or load()
+def scoped(cat: dict, spec: str) -> tuple[dict, str]:
+    """The catalogue narrowed to what @spec names, and its product: a
+    product, or ``PRODUCT:TOPOLOGY`` for the one board a page covers."""
+    product, _, topology = spec.partition(":")
     if product not in products(cat):
         raise ValueError(f"the catalogue has no product {product!r}")
+    if not topology:
+        return cat, product
+    if topology not in topologies(cat, product):
+        raise ValueError(f"{product!r} has no topology {topology!r}")
+    return ({**cat, "board": topology, "offerings": [
+        o for o in cat["offerings"]
+        if o["product"] != product or o["topology"] == topology]},
+        product)
+
+
+def render(kind: str, product: str, cat: dict | None = None) -> str:
+    cat, product = scoped(cat or load(), product)
     return RENDERERS[kind](cat, product)
 
 
@@ -610,28 +630,41 @@ def static_problems(text: str, name: str, cat: dict | None = None) -> list[str]:
 def coverage_problems(pages: dict[str, str], cat: dict | None = None) -> list[str]:
     """Every catalogue product has a running page, each page uses the
     generated tables for each of its products, and no product is claimed
-    twice."""
+    twice, except that a product's boards may be split across pages by
+    ``PRODUCT:TOPOLOGY``, which together must cover every board."""
     cat = cat or load()
     out = []
     covered: dict[str, str] = {}
     for page, items in FAMILIES.items():
-        for product in items:
-            if product in covered:
-                out.append(f"{product} is listed for {covered[product]} "
+        for spec in items:
+            product, _, board = spec.partition(":")
+            clash = [k for k in covered if k.partition(":")[0] == product
+                     and (k == spec or not board or ":" not in k)]
+            if clash:
+                out.append(f"{spec} is listed for {covered[clash[0]]} "
                            f"and {page}")
-            covered[product] = page
+            covered[spec] = page
             if product not in products(cat):
                 out.append(f"{page}: {product} is not a catalogue product")
                 continue
+            if board and board not in topologies(cat, product):
+                out.append(f"{page}: {product} has no topology {board}")
             used = set(re.findall(
-                r"\.\. sgi-run:: (\w+) " + re.escape(product) + r"\s*$",
+                r"\.\. sgi-run:: (\w+) " + re.escape(spec) + r"\s*$",
                 pages.get(page, ""), re.M))
             for kind in ("machines", "inputs"):
                 if kind not in used:
-                    out.append(f"{page}: no 'sgi-run:: {kind} {product}'")
+                    out.append(f"{page}: no 'sgi-run:: {kind} {spec}'")
     for product in products(cat):
-        if product not in covered:
+        specs = [k for k in covered if k.partition(":")[0] == product]
+        if not specs:
             out.append(f"catalogue product {product} has no running page")
+        elif all(":" in k for k in specs):
+            missing = set(topologies(cat, product)) - {
+                k.partition(":")[2] for k in specs}
+            if missing:
+                out.append(f"{product} boards {sorted(missing)} have no "
+                           "running page")
     return out
 
 
