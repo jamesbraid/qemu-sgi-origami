@@ -161,6 +161,12 @@ class R10KFPU(QemuSystemTest):
     def test_r12000_add_subnormal_input(self):
         self.check_vector(R12000, 0, 0x3f800000, 0x00000001)
 
+    def test_r14000_add_subnormal_input(self):
+        self.check_vector('R14000', 0, 0x3f800000, 0x00000001)
+
+    def test_r14000_div_subnormal_input(self):
+        self.check_vector('R14000', 3, 0, 0x00000001)
+
     def test_r16000_add_subnormal_input(self):
         self.check_vector(R16000, 0, 0x3f800000, 0x00000001)
 
