@@ -400,14 +400,14 @@ fails the transaction and logs ``LOG_UNIMP``.
      - Probe store; error command word, 64-bit view
      - 64
      - ``0``
-     - write zero only
-     - The widget probe's doubleword zero store completes and is dropped. A 64-bit read is constant zero; see the note on 64-bit reads below. Other widths, other values and 32-bit reads are unimplemented.
+     - write
+     - A doubleword store of any value completes and is dropped. A 64-bit read is constant zero; see the note on 64-bit reads below. Other widths and 32-bit reads are unimplemented.
    * - ``0x44``
      - Error command word
      - 32
      - ``0``
-     - read; write zero only
-     - A nonzero write fails.
+     - read; write
+     - A word store of any value completes and is dropped.
    * - ``0x60``
      - Error type
      - 64
@@ -529,7 +529,10 @@ The only error source the model has is a request the Crossbow drops
 clears the bits it sets. The mask stores the low 32 bits of a 64-bit
 write; bits 2 and 3 enable pending bit 63 for a dropped request, and no
 other bit drives anything. The error command word reads zero and takes
-only a zero write.
+a store of any value as a clear of its latch, which the model never sets:
+the probe stores zero and the IRIX error handler stores ones, a *software
+expectation* (:re:`chips devices/heart/README.md#register-inventory
+@22039fa27276; software expectation; software`).
 
 After a bus error, including the one a guarded probe of an absent PCI
 device takes, the IRIX 6.5.30 kernel reads ``0x60`` (64-bit), ``0x44``,

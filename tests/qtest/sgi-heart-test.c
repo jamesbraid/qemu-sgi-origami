@@ -1330,10 +1330,10 @@ static void test_widget_block_64(void)
                          MEMTX_OK);
         g_assert_cmphex(wide, ==, slots[i] == 0x20 ? 0x5a3c00f0 : 0);
     }
-    /* Nonzero 64-bit writes to these slots stay refused. */
+    /* Nonzero 64-bit writes to these slots stay refused, bar the 0x40 clear. */
     for (i = 0; i < ARRAY_SIZE(slots); i++) {
         g_assert_cmpuint(memtx_writeq(s, HEART_WIDGET + slots[i], 1), ==,
-                         MEMTX_ERROR);
+                         slots[i] == 0x40 ? MEMTX_OK : MEMTX_ERROR);
     }
     /* The block ends at +0x58; the Crossbow-specific slot is unmodelled. */
     g_assert_cmpuint(memtx_readq(s, HEART_WIDGET + 0x58, &wide), ==,
@@ -1484,20 +1484,25 @@ static void test_widget_errors(void)
     g_assert_cmpuint(memtx_readl(s, HEART_WIDGET + 0x44, &word), ==,
                      MEMTX_OK);
     g_assert_cmphex(word, ==, 0);
-    /* The probe's doubleword zero store completes; nothing else does. */
+    /*
+     * The probe stores zero and the error handler ones to the command word;
+     * a store of any value clears it, so none is refused.
+     */
     g_assert_cmpuint(memtx_writeq(s, HEART_WIDGET + 0x40, 0), ==,
                      MEMTX_OK);
     g_assert_cmphex(qtest_readq(s, HEART_WIDGET + 0x60), ==, 0);
-    g_assert_cmpuint(memtx_writeq(s, HEART_WIDGET + 0x40, 1), ==,
-                     MEMTX_ERROR);
+    g_assert_cmpuint(memtx_writeq(s, HEART_WIDGET + 0x40, UINT64_MAX), ==,
+                     MEMTX_OK);
+    g_assert_cmphex(qtest_readq(s, HEART_WIDGET + 0x40), ==, 0);
     g_assert_cmpuint(memtx_writel(s, HEART_WIDGET + 0x40, 0), ==,
                      MEMTX_ERROR);
     g_assert_cmpuint(memtx_writel(s, HEART_WIDGET + 0x44, 0), ==,
                      MEMTX_OK);
     g_assert_cmpuint(memtx_writel(s, HEART_WIDGET + 0x48, 0), ==,
                      MEMTX_ERROR);
-    g_assert_cmpuint(memtx_writel(s, HEART_WIDGET + 0x44, 1), ==,
-                     MEMTX_ERROR);
+    g_assert_cmpuint(memtx_writel(s, HEART_WIDGET + 0x44, UINT32_MAX), ==,
+                     MEMTX_OK);
+    g_assert_cmphex(qtest_readl(s, HEART_WIDGET + 0x44), ==, 0);
 
     qtest_writeq(s, HEART_WIDGET + 0x68, 0xdeadbeef3ff62c07ULL);
     g_assert_cmphex(qtest_readq(s, HEART_WIDGET + 0x68), ==,
