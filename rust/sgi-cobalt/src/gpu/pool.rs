@@ -158,6 +158,8 @@ pub(super) struct Pool {
     /// Slots kernels may have stored to since the last write-back, kept in the pool, a slot's
     /// index + 1 in `dirty` (0 clean), and the guest's copy of `dirty[i]` as first read at `i * PAGE`.
     dirty: Vec<u32>,
+    /// When the oldest page in `dirty` was stored to.
+    dirty_since: Option<Instant>,
     dirty_at: Vec<u32>,
     before: Vec<u8>,
     /// The batch being loaded: its stored-to pages not yet dirty, and the guest's copies.
@@ -234,6 +236,7 @@ impl Pool {
             pfn_of: vec![u64::MAX; capacity],
             hash: vec![None; capacity],
             dirty: Vec::new(),
+            dirty_since: None,
             dirty_at: vec![0; capacity],
             before: Vec::new(),
             fresh: Vec::new(),
@@ -277,6 +280,19 @@ impl Pool {
     /// Pages stored to by batches no readback holds yet.
     pub fn dirty_pages(&self) -> usize {
         self.dirty.len()
+    }
+
+    /// How long the oldest page stored to by a submitted batch has had no readback queued.
+    pub fn dirty_for(&self) -> Option<Duration> {
+        self.dirty_since.map(|t| t.elapsed())
+    }
+
+    /// Make the oldest dirty page `d` old, for a test that must not wait for the age bound.
+    #[cfg(test)]
+    pub fn age_to(&mut self, d: Duration) {
+        if let Some(t) = self.dirty_since.as_mut() {
+            *t = Instant::now() - d;
+        }
     }
 
     /// Batches the GPU may still be running.
@@ -469,6 +485,9 @@ impl Pool {
                         .extend_from_slice(&self.fresh_before[i * PAGE..][..PAGE]);
                 }
                 self.unread = true;
+                if !self.dirty.is_empty() {
+                    self.dirty_since.get_or_insert_with(Instant::now);
+                }
             }
         }
         self.fresh.clear();
@@ -611,6 +630,7 @@ impl Pool {
             self.dirty_at[s as usize] = 0;
         }
         self.dirty.clear();
+        self.dirty_since = None;
         self.before.clear();
         self.tickets.push_back(Ticket {
             id,
@@ -763,6 +783,7 @@ impl Pool {
         }
         self.retired = self.made;
         self.dirty.clear();
+        self.dirty_since = None;
         self.before.clear();
         self.fresh.clear();
         self.subs.clear();
@@ -1044,6 +1065,33 @@ mod tests {
         assert_eq!(ram.0[8..12], other);
         pool.retire(&mut ram).unwrap();
         assert_eq!(ram.0[8..12], was);
+    }
+
+    #[test]
+    fn the_age_of_the_dirty_pages_runs_from_the_first_store_until_a_readback_holds_them() {
+        let Some(gpu) = software() else { return };
+        let mut pool = Pool::new(&gpu, 64).unwrap();
+        let mut ram = Ram((0..2 * PAGE).map(|i| (i * 7) as u8).collect());
+        let mut one = PageSet::new();
+        one.insert(0);
+        assert!(pool.dirty_for().is_none());
+        pool.load(&mut ram, &[0], Some(&one)).unwrap();
+        store(&mut pool, 0, 8, [1, 2, 3, 4]);
+        pool.launch(pool.gpu().submit(pool.gpu().encoder("test"))).unwrap();
+        let first = pool.dirty_for().expect("a dirty page has an age");
+        std::thread::sleep(Duration::from_millis(20));
+        pool.load(&mut ram, &[0], Some(&one)).unwrap();
+        pool.launch(pool.gpu().submit(pool.gpu().encoder("test"))).unwrap();
+        assert!(pool.dirty_for().unwrap() >= first + Duration::from_millis(20), "the age restarted");
+        pool.queue_readback().unwrap();
+        assert!(pool.dirty_for().is_none());
+        pool.retire(&mut ram).unwrap();
+        assert!(pool.dirty_for().is_none());
+        pool.load(&mut ram, &[0], Some(&one)).unwrap();
+        pool.launch(pool.gpu().submit(pool.gpu().encoder("test"))).unwrap();
+        assert!(pool.dirty_for().is_some());
+        pool.forget_dirty();
+        assert!(pool.dirty_for().is_none());
     }
 
     #[test]

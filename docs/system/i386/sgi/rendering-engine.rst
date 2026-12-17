@@ -2301,11 +2301,18 @@ something looks at them:
   for any other slot does not write back; the buffer windows settle those
   frames when accessed. A reader of a render-target page that goes by plain RAM
   or DMA, not through a window, and whose slot is outside the pool window can
-  see old pixels until the next settle (*approximation*; the guest paths that
-  do this are *unknown*);
+  see old pixels until the next settle or the age bound below (*approximation*;
+  the guest paths that do this are *unknown*);
 * a stop, save, reset or scan-out compose writes back every page;
-* once the pages stored to and not queued pass an eighth of the pool, a
-  readback is queued that no marker waits for.
+* once the pages stored to and not queued pass an eighth of the pool, or the
+  oldest of them has waited 100 ms, the next batch to close queues a readback
+  that no marker waits for. While the engine draws, a page the CPU reads
+  without a window is therefore out of date for at most 100 ms plus a batch
+  and the GPU's readback (*approximation*: a bound, not zero; an idle engine
+  queues nothing). The readback takes 0.8 ms at the median and 4 ms at the 99th
+  percentile (*inferred*: a replay of a Quake II trace on an RTX 4090, from the
+  queueing of a readback to its landing, at a host load of about 300), and
+  depends on the adapter, so it is not a bound on a slower one.
 
 A batch with a store to memory the CPU reads without a window keeps the markers
 behind it waiting for the readback until it lands: a pixel transfer to a flat

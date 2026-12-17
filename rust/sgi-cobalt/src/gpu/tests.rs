@@ -245,8 +245,13 @@ fn program(w: &mut dyn FnMut(u64, u64)) {
 
 /// `nodes` as owned nodes of the packet pool, 128 units apart.
 fn place(bytes: &mut [u8], nodes: &[Vec<u32>], ring: bool) {
+    place_from(bytes, nodes, ring, 0);
+}
+
+/// `place` with the first node at node slot `first`.
+fn place_from(bytes: &mut [u8], nodes: &[Vec<u32>], ring: bool, first: usize) {
     for (i, p) in nodes.iter().enumerate() {
-        let pos = i as u32 * 128;
+        let pos = (first + i) as u32 * 128;
         let units = (p.len() * 4).div_ceil(32) as u32;
         let next = if ring && i + 1 == nodes.len() {
             0
@@ -2397,6 +2402,51 @@ fn a_table_load_packet_for_a_slot_outside_the_pool_window_leaves_the_pages_stale
         map.stale_hit(SCREEN_ID as usize, WINDOW_AT, 4),
         "the pages were written back for a slot the pool window cannot show"
     );
+}
+
+/// A lazy write-back leaves the pages a batch stored to for the next look at them, but a batch that
+/// closes once the oldest of them has waited 100 ms queues their readback.
+#[test]
+fn a_batch_closing_after_the_age_bound_queues_the_readback_of_older_pages() {
+    let Some(a) = adapter() else { return };
+    let (nodes, bytes) = finishing(2);
+    let (cpu, _) = run(noisy(2), &nodes[..], None);
+    let mut ram = Ram { bytes, log: Vec::new() };
+    let mut e = Engine::new();
+    e.set_pipelined();
+    let map = e.share_map();
+    let mut g = new_gpu(&a, POOL_PAGES);
+    g.set_lazy(true);
+    e.install_gpu(g);
+    program(&mut |off, v| e.write(&mut ram, off, v as u32));
+    e.write(&mut ram, EXEC, EXEC_START);
+    e.retire(&mut ram, false);
+    assert_eq!(e.with_gpu(|g| g.made()), Some(0));
+    assert!(map.stale_hit(SCREEN_ID as usize, WINDOW_AT, 4));
+    // A batch that closes at once leaves them; one that closes after the bound queues them.
+    let next = packets(&Setup::default(), &[lazy_tri(130.0)])[1].clone();
+    let at = nodes.len();
+    let go = |e: &mut Engine, ram: &mut Ram, n: usize| {
+        place_from(&mut ram.bytes, &[next.clone()], false, n);
+        e.write(ram, EXEC, ((n as u32 * 128) << 12) | EXEC_START);
+    };
+    go(&mut e, &mut ram, at);
+    assert_eq!(e.with_gpu(|g| g.made()), Some(0), "queued before the bound");
+    let ms = std::time::Duration::from_millis;
+    e.with_gpu(|g| g.pool.age_to(ms(90)));
+    go(&mut e, &mut ram, at + 1);
+    assert_eq!(e.with_gpu(|g| g.made()), Some(0), "queued at 90 ms");
+    e.with_gpu(|g| g.pool.age_to(ms(110)));
+    go(&mut e, &mut ram, at + 2);
+    assert_eq!(e.with_gpu(|g| g.made()), Some(1), "not queued at 110 ms");
+    let t0 = std::time::Instant::now();
+    while e.with_gpu(|g| g.retired()) != Some(1) {
+        assert!(t0.elapsed().as_secs() < 120, "the readback never landed");
+        e.retire(&mut ram, false);
+        std::thread::yield_now();
+    }
+    assert!(!map.stale_hit(SCREEN_ID as usize, WINDOW_AT, 4));
+    assert!(screen(&ram.bytes) == screen(&cpu.bytes));
 }
 
 /// A packet that points a pool slot at pages the GPU holds newer is a CPU table write's twin: the

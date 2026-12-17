@@ -32,7 +32,7 @@ mod xfer;
 mod xfer_tests;
 
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use sgi_gpu_core::{Batch, Gpu, GpuOptions, TileGrid};
 
@@ -93,6 +93,9 @@ const TARGET: u32 = 4096;
 /// A lazy write-back queues a readback once the pages stored to and not queued pass this share of
 /// the pool: 1 in 8.
 const LAZY_SHARE: usize = 8;
+/// ... or once the oldest of them has waited this long, so a page the CPU reads without a window
+/// is out of date for at most this long plus a readback while the engine runs.
+const LAZY_AGE: Duration = Duration::from_millis(100);
 
 /// Why the kernels refused a primitive, which stops the device: counted in `Stats::why`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -911,7 +914,9 @@ impl Gpu3d {
             let t = Instant::now();
             // A lazy write-back keeps the dirty set bounded: past a share of the pool, queue a
             // readback no marker waits for.
-            let bound = self.lazy && self.pool.dirty_pages() > self.pool.capacity() / LAZY_SHARE;
+            let bound = self.lazy
+                && (self.pool.dirty_pages() > self.pool.capacity() / LAZY_SHARE
+                    || self.pool.dirty_for().is_some_and(|d| d > LAZY_AGE));
             if bound && !armed {
                 prof::bump(prof::C::LazyBound);
             }
