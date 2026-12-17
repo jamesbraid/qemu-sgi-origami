@@ -700,7 +700,8 @@ static void pcf8584_write_control(PCF8584State *s, uint8_t val)
          * select a configuration register, so it must not disturb a transfer.
          */
         s->status |= PCF8584_STS_PIN;
-        s->status &= ~(PCF8584_STS_BER | PCF8584_STS_LAB | PCF8584_STS_AAS);
+        s->status &= ~(PCF8584_STS_STS | PCF8584_STS_BER | PCF8584_STS_LRB |
+                       PCF8584_STS_AAS | PCF8584_STS_LAB);
     }
 
     if (val & PCF8584_CTL_STA) {
