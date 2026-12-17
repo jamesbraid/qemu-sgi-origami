@@ -3751,9 +3751,11 @@ static void aic7880_realize(PCIDevice *pci, Error **errp)
         pci->wmask[0x40] = 0x30;
     }
     pci->wmask[0x41] &= ~0x06;
-    /* The selected AIC-7870 sibling policy covers readback only. */
+    /* Parity and MWRICEN are writable; INTX disable is not (sibling book). */
     pci_word_test_and_set_mask(pci->wmask + PCI_COMMAND,
-                               PCI_COMMAND_PARITY);
+                               PCI_COMMAND_PARITY | PCI_COMMAND_INVALIDATE);
+    pci_word_test_and_clear_mask(pci->wmask + PCI_COMMAND,
+                                 PCI_COMMAND_INTX_DISABLE);
     memory_region_init_io(&s->io, OBJECT(s),
                           s->external_scb_ram ? &aic7880_external_ops :
                                                 &aic7880_regs_ops, s,
