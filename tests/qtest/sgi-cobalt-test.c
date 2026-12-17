@@ -905,6 +905,12 @@ static void mc_registers(void)
     g_assert_cmphex(qtest_readl(qts, MC_ECC), ==, 1);
     qtest_writel(qts, MC_ERROR, 0x30001);
     g_assert_cmphex(qtest_readl(qts, MC_ERROR), ==, 0x30001);
+    /* Soft ECC is bit 16, hard ECC bit 17 and multiple errors bit 18. */
+    qtest_writel(qts, MC_ERROR,
+                 R_COBALT_MC_ERROR_STATUS_SOFT_ECC_MASK |
+                 R_COBALT_MC_ERROR_STATUS_HARD_ECC_MASK |
+                 R_COBALT_MC_ERROR_STATUS_MULTIPLE_MASK);
+    g_assert_cmphex(qtest_readl(qts, MC_ERROR), ==, 0x70000);
     qtest_writel(qts, MC_ERROR, 0);
     g_assert_cmphex(qtest_readl(qts, MC_ERROR), ==, 0);
     g_assert_cmphex(qtest_readl(qts, MC_ADDRESS), ==, 0);
