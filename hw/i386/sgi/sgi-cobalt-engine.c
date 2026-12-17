@@ -832,10 +832,7 @@ static void cobalt_realize(DeviceState *dev, Error **errp)
         qemu_bh_delete(s->bh);
         s->bh = NULL;
         address_space_destroy(&s->dma_as);
-        error_setg(errp, "sgi-cobalt-engine: the engine could not be built%s "
-                   "(see the message above)",
-                   s->gpu == COBALT_GPU_GPU ? ", no GPU adapter may have "
-                   "opened" : "");
+        sgi_gpu_realize_error(s->gpu_dev, "sgi-cobalt-engine", errp);
         return;
     }
     s->engine_version = iris_engine_state_version(s->engine);

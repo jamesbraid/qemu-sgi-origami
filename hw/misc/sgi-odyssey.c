@@ -1569,8 +1569,7 @@ static void odyssey_realize(DeviceState *dev, Error **errp)
         s->engine = engine;
     }
     if (!s->engine) {
-        error_setg(errp, "sgi-odyssey: the engine could not be built (see "
-                   "the message above)");
+        sgi_gpu_realize_error(s->gpu, "sgi-odyssey", errp);
         return;
     }
     s->engine_version = iris_engine_state_version(s->engine);

@@ -1617,8 +1617,7 @@ static void kona_realize(DeviceState *dev, Error **errp)
     g_free(s->flash);
     s->flash = NULL;
     if (!s->engine) {
-        error_setg(errp, "sgi-kona: the engine could not be built (see the "
-                   "message above)");
+        sgi_gpu_realize_error(s->gpu, "sgi-kona", errp);
         qemu_bh_delete(s->bh);
         s->bh = NULL;
         g_free(s->host);

@@ -6,6 +6,9 @@
 #include "qemu/osdep.h"
 #include <math.h>
 #include <sys/types.h>
+#ifndef _WIN32
+#include <sys/wait.h>
+#endif
 #include "qemu/bswap.h"
 #include "qemu/timer.h"
 #include "libqtest.h"
@@ -53,6 +56,61 @@ static bool need_gpu(void)
     }
     return true;
 }
+
+#ifndef _WIN32
+/* Realize sgi-mgras with x-gpu=on under @env; its error text goes to @err. */
+static bool mgras_realizes(char **env, char **err)
+{
+    const uint8_t erased[] = { 0xff, 0xff, 0xff, 0xff };
+    g_autofree char *prom = NULL;
+    g_autofree char *cmd = NULL;
+    int fd = g_file_open_tmp("mgras-lend-prom-XXXXXX", &prom, NULL);
+    g_auto(GStrv) argv = NULL;
+    GString *text = g_string_new("");
+    char buf[512];
+    ssize_t n;
+    GPid pid;
+    int in, out, status;
+
+    g_assert_cmpint(fd, >=, 0);
+    g_assert_cmpint(write(fd, erased, sizeof(erased)), ==, sizeof(erased));
+    close(fd);
+    cmd = g_strdup_printf("%s -display none -serial none -monitor stdio -S "
+                          MACHINE_BASE ",x-gpu=on -bios %s",
+                          qtest_qemu_binary(NULL), prom);
+    g_assert_true(g_shell_parse_argv(cmd, NULL, &argv, NULL));
+    g_assert_true(g_spawn_async_with_pipes(NULL, argv, env,
+        G_SPAWN_DO_NOT_REAP_CHILD | G_SPAWN_STDOUT_TO_DEV_NULL, NULL, NULL,
+        &pid, &in, NULL, &out, NULL));
+    if (write(in, "quit\n", 5) < 0) {
+        /* already gone */
+    }
+    close(in);
+    while ((n = read(out, buf, sizeof(buf))) > 0) {
+        g_string_append_len(text, buf, n);
+    }
+    close(out);
+    g_assert_cmpint(waitpid(pid, &status, 0), ==, pid);
+    g_spawn_close_pid(pid);
+    g_assert_cmpint(g_unlink(prom), ==, 0);
+    *err = g_string_free(text, false);
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+/* A GPU that does not open fails realize with the open's own reason. */
+static void test_gpu_failure_names_the_reason(void)
+{
+    g_auto(GStrv) env = g_get_environ();
+    g_autofree char *err = NULL;
+
+    env = g_environ_setenv(env, "SGI_GPU", "software", true);
+    env = g_environ_setenv(env, "VK_ICD_FILENAMES", "/nonexistent.json", true);
+    env = g_environ_setenv(env, "VK_DRIVER_FILES", "/nonexistent.json", true);
+    g_assert_false(mgras_realizes(env, &err));
+    g_assert_nonnull(strstr(err, "sgi-mgras: the engine could not be built: "
+                                 "no usable GPU"));
+}
+#endif
 
 /* Set once an adapter shows it cannot export frames: later lent cases skip. */
 static bool no_export;
@@ -1083,6 +1141,10 @@ int main(int argc, char **argv)
     int ret;
 
     g_test_init(&argc, &argv, NULL);
+#ifndef _WIN32
+    qtest_add_func("sgi-mgras-lend/gpu-failure-names-the-reason",
+                   test_gpu_failure_names_the_reason);
+#endif
     qtest_add_func("sgi-mgras-lend/lent-frame", test_lent_frame);
     qtest_add_func("sgi-mgras-lend/shared-memory-viewer",
                    test_shared_memory_viewer);
