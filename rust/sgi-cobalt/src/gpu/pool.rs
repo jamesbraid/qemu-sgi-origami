@@ -974,12 +974,8 @@ mod tests {
         assert!((0..40).all(|i| ram.0[200 + 4 * i] == 9));
     }
 
-    fn software() -> Option<Arc<Gpu>> {
-        let opts = GpuOptions {
-            software: true,
-            ..Default::default()
-        };
-        match Gpu::new(&opts, Box::new(|_| {})) {
+    fn test_gpu() -> Option<Arc<Gpu>> {
+        match Gpu::new(&GpuOptions::default(), Box::new(|_| {})) {
             Ok(g) => Some(g),
             Err(e) => {
                 assert!(
@@ -994,7 +990,7 @@ mod tests {
 
     #[test]
     fn a_page_that_still_matches_what_the_pool_holds_is_not_uploaded() {
-        let Some(gpu) = software() else { return };
+        let Some(gpu) = test_gpu() else { return };
         let mut pool = Pool::new(&gpu, 64).unwrap();
         let mut ram = Ram((0..2 * PAGE).map(|i| (i * 7) as u8).collect());
         assert_eq!(pool.load(&mut ram, &[0, 1], None).unwrap(), (2, 0));
@@ -1015,7 +1011,7 @@ mod tests {
 
     #[test]
     fn a_store_that_undoes_an_earlier_readbacks_survives_both_being_in_flight() {
-        let Some(gpu) = software() else { return };
+        let Some(gpu) = test_gpu() else { return };
         let mut pool = Pool::new(&gpu, 64).unwrap();
         let mut ram = Ram((0..2 * PAGE).map(|i| (i * 7) as u8).collect());
         let was: [u8; 4] = ram.0[8..12].try_into().unwrap();
@@ -1041,7 +1037,7 @@ mod tests {
 
     #[test]
     fn a_store_after_a_readback_is_written_back_diffs_against_what_it_wrote() {
-        let Some(gpu) = software() else { return };
+        let Some(gpu) = test_gpu() else { return };
         let mut pool = Pool::new(&gpu, 64).unwrap();
         let mut ram = Ram((0..2 * PAGE).map(|i| (i * 7) as u8).collect());
         let was: [u8; 4] = ram.0[8..12].try_into().unwrap();
@@ -1069,7 +1065,7 @@ mod tests {
 
     #[test]
     fn the_age_of_the_dirty_pages_runs_from_the_first_store_until_a_readback_holds_them() {
-        let Some(gpu) = software() else { return };
+        let Some(gpu) = test_gpu() else { return };
         let mut pool = Pool::new(&gpu, 64).unwrap();
         let mut ram = Ram((0..2 * PAGE).map(|i| (i * 7) as u8).collect());
         let mut one = PageSet::new();
@@ -1096,7 +1092,7 @@ mod tests {
 
     #[test]
     fn a_lazy_pool_marks_the_pages_it_holds_newer_until_they_are_written_back() {
-        let Some(gpu) = software() else { return };
+        let Some(gpu) = test_gpu() else { return };
         for lazy in [true, false] {
             let mut pool = Pool::new(&gpu, 64).unwrap();
             pool.set_lazy(lazy);
@@ -1120,7 +1116,7 @@ mod tests {
     /// merged by the write-back in lazy mode as it is without: the lazy mode adds no fault for it.
     #[test]
     fn a_lazy_pool_merges_a_guest_store_to_a_page_it_holds_newer() {
-        let Some(gpu) = software() else { return };
+        let Some(gpu) = test_gpu() else { return };
         let mut one = PageSet::new();
         one.insert(0);
         for lazy in [true, false] {

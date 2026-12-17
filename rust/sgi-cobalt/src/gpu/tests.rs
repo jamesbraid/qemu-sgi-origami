@@ -92,11 +92,7 @@ pub(super) fn adapter() -> Option<Adapter> {
     let guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let gpu = GPU
         .get_or_init(|| {
-            let opts = GpuOptions {
-                software: std::env::var_os("COBALT_HARDWARE_GPU").is_none(),
-                ..Default::default()
-            };
-            match Gpu::new(&opts, Box::new(|why| eprintln!("gpu failed: {why}"))) {
+            match Gpu::new(&GpuOptions::default(), Box::new(|why| eprintln!("gpu failed: {why}"))) {
                 Ok(g) => {
                     eprintln!("cobalt gpu tests on {}", g.caps);
                     Some(g)
@@ -1536,11 +1532,7 @@ fn main(@builtin(local_invocation_index) i: u32) {
 /// is several times its time at boost, and the replay leaves the card idle most of the time.
 fn keep_warm(stop: Arc<std::sync::atomic::AtomicBool>) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
-        let opts = GpuOptions {
-            software: std::env::var_os("COBALT_HARDWARE_GPU").is_none(),
-            ..Default::default()
-        };
-        let gpu = Gpu::new(&opts, Box::new(|_| {})).unwrap();
+        let gpu = Gpu::new(&GpuOptions::default(), Box::new(|_| {})).unwrap();
         let module = gpu
             .device
             .create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -1730,11 +1722,7 @@ fn a_cpu_replay_checks_expect() {
 
 /// A device of a test's own: the shared one is every test's, and a lost one stays lost.
 pub(super) fn own_device() -> Arc<Gpu> {
-    let opts = GpuOptions {
-        software: std::env::var_os("COBALT_HARDWARE_GPU").is_none(),
-        ..Default::default()
-    };
-    Gpu::new(&opts, Box::new(|_| {})).unwrap_or_else(|e| panic!("{e}"))
+    Gpu::new(&GpuOptions::default(), Box::new(|_| {})).unwrap_or_else(|e| panic!("{e}"))
 }
 
 /// Guest RAM for a `CobaltEngine`, shared with the test that reads it back.

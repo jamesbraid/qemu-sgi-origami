@@ -4,6 +4,8 @@
 //!
 //! ATI_R300_ADAPTER=substring keeps adapters whose name contains it;
 //! ATI_R300_REQUIRE_GPU=1 makes "no adapter" a failure instead of a skip.
+//! A software adapter (lavapipe) is skipped unless SGI_GPU=software, as in the
+//! engine's own device open.
 
 #![allow(
     dead_code,
@@ -57,6 +59,7 @@ fn open_gpus() -> Vec<Gpu> {
     let want = std::env::var("ATI_R300_ADAPTER")
         .ok()
         .map(|s| s.to_lowercase());
+    let software = std::env::var("SGI_GPU").is_ok_and(|v| v == "software");
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
     let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN));
@@ -67,6 +70,9 @@ fn open_gpus() -> Vec<Gpu> {
             .as_ref()
             .is_some_and(|w| !info.name.to_lowercase().contains(w))
         {
+            continue;
+        }
+        if info.device_type == wgpu::DeviceType::Cpu && !software {
             continue;
         }
         if out.iter().any(|g| g.name == info.name) {
