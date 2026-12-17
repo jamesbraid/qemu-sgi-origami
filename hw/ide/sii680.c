@@ -127,10 +127,27 @@ static void sii680_set_irq(void *opaque, int channel, int level)
                        SII680_IRQ_PENDING));
 }
 
+/* The data sheet's resets (9.1.23, 9.1.31 to 9.1.38), per channel at +0x10. */
+static void sii680_reset_config(uint8_t *config)
+{
+    pci_set_long(config + 0x80, 0x22);
+    pci_set_long(config + 0x84, 0x22);
+    pci_set_long(config + 0x88, 0);
+    for (int i = 0; i < 2; i++) {
+        uint8_t *ch = config + 0x10 * i;
+
+        pci_set_long(ch + 0xa0, 0x65150000);
+        pci_set_long(ch + 0xa4, 0x62dd62dd);
+        pci_set_long(ch + 0xa8, 0x43924392);
+        pci_set_long(ch + 0xac, 0x40094009);
+    }
+}
+
 static void sii680_reset(DeviceState *dev)
 {
     PCIIDEState *d = PCI_IDE(dev);
 
+    sii680_reset_config(PCI_DEVICE(dev)->config);
     for (int i = 0; i < 2; i++) {
         ide_bus_reset(&d->bus[i], IDE_RESET_HARDWARE);
         PCI_DEVICE(dev)->config[SII680_IRQ_BYTE(i)] &= ~SII680_IRQ_PENDING;

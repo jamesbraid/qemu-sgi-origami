@@ -272,8 +272,9 @@ needs a write of 1 during DMA (p. 72); taking that as command bit 0 clear is
 *inferred*. The task-file abort while bit 0 is set is missing, and an older PIO
 latch may show (*approximation*). Byte accesses are a *software expectation*;
 wider ones are split into bytes (*approximation*, the chip's *unknown*). For 2c
-the model would store what the drivers write and return it, except as noted;
-every reset value is an *approximation*, the real one *unknown*.
+the model would store what the drivers write and return it, except as noted.
+The reset values below are the data sheet's where it gives one; the others are
+an *approximation*, the real one *unknown*.
 
 .. list-table::
    :header-rows: 1
@@ -286,21 +287,42 @@ every reset value is an *approximation*, the real one *unknown*.
      - 0
      - Cache line size. The drivers write 1 when the revision is nonzero (a
        revision 2 part gets 1), else 255. Stored.
-   * - ``0x80``, ``0x84``, ``0xa2``-``0xbf``
+   * - ``0x80``, ``0x84``
+     - ``0x22``
+     - Mode masks (2 bits a device at bit ``4*n``): both devices in normal DMA
+       mode after reset (data sheet 9.1.23, *established* for the SiI0680A
+       revision 01, *inferred* for the 330's revision 2 :re:`chips
+       devices/sii680/README.md#reset-values
+       @02a7b461d96f; inferred; spec page`). Stored, no effect.
+   * - ``0x88``
      - 0
-     - Mode masks (2 bits a device at bit ``4*n``) and timing words (task
-       file, data, multiword DMA, UDMA, each channel and device). Stored, no
-       effect.
+     - Bit 16 (``0x8a`` bit 0) is the BA5_EN pin, which the model does not
+       have, so it reads 0, an *approximation*.
    * - ``0x8a``
-     - ``0x11``
+     - 0
      - Bit 0 BAR 5 enable; bits 5:4 clock (00 100 MHz, 01 133 MHz, 10 PCI x2,
-       11 disabled). The driver moves 00 to 01 and fails the probe if the
-       field still reads 11, so the write must take. The reset follows the
-       console's "BASE CLOCK == 133", printed after the driver's own write
-       (*inferred*); bit 0 is not observed. No clocking effect.
+       11 disabled). The data sheet resets the clock field to 00 (*established*
+       for revision 01, *inferred* for revision 2); the driver moves 00 to 01
+       and fails the probe if the field still reads 11, so the write must
+       take. The console's "BASE CLOCK == 133" is printed after the driver's
+       own write, so it does not give the reset (*inferred*). No clocking
+       effect.
+   * - ``0xa2``-``0xa3``, ``0xb2``-``0xb3``
+     - ``0x6515``
+     - Task-file timing word, stored, no effect (9.1.31, *established* for
+       revision 01, *inferred* for revision 2).
+   * - ``0xa4``, ``0xb4``
+     - ``0x62dd62dd``
+     - PIO timing, stored, no effect (same rating).
+   * - ``0xa8``, ``0xb8``
+     - ``0x43924392``
+     - Multiword DMA timing, stored, no effect (same rating).
+   * - ``0xac``, ``0xbc``
+     - ``0x40094009``
+     - UDMA timing, stored, no effect (same rating).
    * - ``0xa0``, ``0xb0``
-     - bit 0 set
-     - Bit 0 is the cable (1 is 80-wire) and bit 11 the pending bit of
+     - ``0x65150000``
+     - Bit 0 is the cable (1 is 80-wire; clear at reset) and bit 11 the pending bit of
        ``0xa1``/``0xb1``: both read-only. Bit 9, IORDY, is writable, and a
        word write must leave the read-only bits alone.
    * - ``0xa1``, ``0xb1``

@@ -509,6 +509,28 @@ static void test_intx_completion_and_status_read(void)
     qtest_quit(qts);
 }
 
+/* Reset restores the data sheet's values, which a guest's writes replace. */
+static void test_config_reset_values(void)
+{
+    static const struct { unsigned reg; uint32_t val; } resets[] = {
+        { 0x80, 0x22 }, { 0x84, 0x22 }, { 0x88, 0 },
+        { 0xa0, 0x65150000 }, { 0xb0, 0x65150000 },
+        { 0xa4, 0x62dd62dd }, { 0xb4, 0x62dd62dd },
+        { 0xa8, 0x43924392 }, { 0xb8, 0x43924392 },
+        { 0xac, 0x40094009 }, { 0xbc, 0x40094009 },
+    };
+    QTestState *qts = ide_start("");
+
+    for (unsigned pass = 0; pass < 2; pass++) {
+        for (unsigned i = 0; i < ARRAY_SIZE(resets); i++) {
+            g_assert_cmphex(cfg_r(qts, resets[i].reg), ==, resets[i].val);
+            cfg_w(qts, resets[i].reg, 0x12345678);
+        }
+        qtest_qmp_assert_success(qts, "{'execute': 'system_reset'}");
+    }
+    qtest_quit(qts);
+}
+
 /* The driver's 0x72 reads back 0x62; bit 3 is the line, not a stored bit. */
 static void test_irq_byte_stores_enables(void)
 {
@@ -845,6 +867,8 @@ int main(int argc, char **argv)
                    test_intx_completion_and_status_read);
     qtest_add_func("/sgi-altix330-sii680/config/irq-byte-stores-enables",
                    test_irq_byte_stores_enables);
+    qtest_add_func("/sgi-altix330-sii680/config/reset-values",
+                   test_config_reset_values);
     qtest_add_func("/sgi-altix330-sii680/intx/nien", test_intx_nien);
     qtest_add_func("/sgi-altix330-sii680/control/alternate-status",
                    test_control_alternate_status);
