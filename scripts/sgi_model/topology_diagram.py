@@ -146,9 +146,10 @@ def products_of(argument, cat):
 
 def topology_names(argument, cat):
     names = []
-    for product in products_of(argument, cat):
+    for spec in products_of(argument, cat):
+        product, _, board = spec.partition(":")
         for name in running_doc.topologies(cat, product):
-            if name not in names:
+            if board in ("", name) and name not in names:
                 names.append(name)
     return names
 

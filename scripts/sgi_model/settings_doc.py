@@ -95,33 +95,72 @@ def render(catalogue: dict) -> str:
         offering = products[product]
         title = f"``{product}``"
         out += [title, "-" * len(title), ""]
+        boards = _boards(catalogue, product)
+        if len(boards) > 1:
+            out += [f"The boards of ``{product}`` take different settings, "
+                    "and ``-cpu`` picks the board. A setting another board "
+                    "lists is refused on this one, with a message that "
+                    "names the board.", ""]
+            for board in boards:
+                lead = (f"With ``-cpu {board['processor']['part']}`` "
+                        f"(topology ``{board['topology']}``)")
+                if not board["settings"]:
+                    out += [f"{lead}, ``{product}`` takes no settings.", ""]
+                    continue
+                out += [lead + ":", ""]
+                out += _settings_table(board, definitions)
+                out += _groups(board) + [""]
+            continue
         if not offering["settings"]:
             out += [f"{title} takes no settings.", ""]
             continue
-        out += [".. list-table::", "   :header-rows: 1", "",
-                "   * - Setting", "     - Kind", "     - Slots",
-                "     - Applied as", "     - Default"]
-        for item in offering["settings"]:
-            definition = definitions[item["name"]]
-            kind = definition["kind"]
-            if "values" in item or kind == "enum":
-                kind += " (" + ", ".join(
-                    item.get("values", definition.get("values"))) + ")"
-            out += [f"   * - ``{item['name']}``", f"     - {kind}",
-                    f"     - {_slots(item)}",
-                    f"     - {_target(definition)}",
-                    f"     - {_default(item)}"]
+        out += _settings_table(offering, definitions)
         out += _serial_line_settings(catalogue, product, definitions)
-        groups = offering["setting-groups"]
-        if groups:
-            out += [""]
-            for group in groups:
-                members = ", ".join(f"``{m}``" for m in group["members"])
-                out += [f"Group ``{group['name']}``: {group['rule']} of "
-                        f"{members}."]
-        out += [""]
+        out += _groups(offering) + [""]
     out += _basis_section(catalogue)
     return "\n".join(out).rstrip("\n") + "\n"
+
+
+def _boards(catalogue: dict, product: str) -> list[dict]:
+    """The first offering of each board generation @product is built on,
+    or none when every offering shares one."""
+    generation = {t["name"]: t["generation"]
+                  for t in catalogue.get("topologies", [])}
+    first: dict[str, dict] = {}
+    for offering in catalogue["offerings"]:
+        if offering["product"] == product:
+            first.setdefault(generation.get(offering.get("topology")),
+                             offering)
+    return list(first.values())
+
+
+def _settings_table(offering: dict, definitions: dict) -> list[str]:
+    """The settings table of @offering, empty when it has no settings."""
+    if not offering["settings"]:
+        return []
+    out = [".. list-table::", "   :header-rows: 1", "",
+           "   * - Setting", "     - Kind", "     - Slots",
+           "     - Applied as", "     - Default"]
+    for item in offering["settings"]:
+        definition = definitions[item["name"]]
+        kind = definition["kind"]
+        if "values" in item or kind == "enum":
+            kind += " (" + ", ".join(
+                item.get("values", definition.get("values"))) + ")"
+        out += [f"   * - ``{item['name']}``", f"     - {kind}",
+                f"     - {_slots(item)}",
+                f"     - {_target(definition)}",
+                f"     - {_default(item)}"]
+    return out
+
+
+def _groups(offering: dict) -> list[str]:
+    """The sentences naming @offering's setting groups, if it has any."""
+    out = []
+    for group in offering["setting-groups"]:
+        members = ", ".join(f"``{m}``" for m in group["members"])
+        out += [f"Group ``{group['name']}``: {group['rule']} of {members}."]
+    return [""] + out if out else out
 
 
 def _serial_line_settings(catalogue: dict, product: str,

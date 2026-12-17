@@ -47,6 +47,29 @@ class SettingsPageTests(unittest.TestCase):
                            "setting-groups": [], "serial-lines": []}]})
         self.assertIn("     - integer (94, 98, 108)\n     - board: 1\n", page)
 
+    def test_boards_with_different_settings_get_their_own_tables(self):
+        definition = {"name": "fancy", "kind": "bool",
+                      "target": {"kind": "machine", "property": "fancy",
+                                 "form": "plain"}}
+        entry = {"name": "fancy", "required": False}
+
+        def offering(topology, part, settings):
+            return {"product": "demo", "topology": topology,
+                    "processor": {"part": part}, "settings": settings,
+                    "setting-groups": [], "serial-lines": []}
+
+        page = settings_doc.render({
+            "setting-definitions": [definition], "references": [],
+            "topologies": [{"name": "demo-a", "generation": "A"},
+                           {"name": "demo-b", "generation": "B"}],
+            "offerings": [offering("demo-a", "P1", []),
+                          offering("demo-b", "P2", [entry])]})
+        self.assertIn("With ``-cpu P1`` (topology ``demo-a``), ``demo`` "
+                      "takes no settings.", page)
+        self.assertIn("With ``-cpu P2`` (topology ``demo-b``):", page)
+        self.assertIn("``fancy``", page.split("P2")[1])
+        self.assertNotIn("``fancy``", page.split("P2")[0])
+
     def test_definitions_name_real_kinds_and_forms(self):
         catalogue = json.loads(settings_doc.CATALOGUE.read_text())
         names = [d["name"] for d in catalogue["setting-definitions"]]
