@@ -681,3 +681,119 @@ fn the_kms_demos_1024_by_768_clear_is_the_same_on_an_r420() {
     assert_eq!(new.1, Vec::<String>::new());
     assert_eq!(new, old);
 }
+
+/// Each indirection level's (ALU start, ALU count, texture start, texture count) for one set of
+/// `US_*` registers; instruction `i` of either store holds the word `i`, so a segment names itself.
+fn segments(config: u32, offset: u32, ext: u32, addr: [u32; 4]) -> Vec<(u32, usize, u32, usize)> {
+    use crate::shader::fragment::{FragmentProgram, FragmentRegs};
+    let mut r = FragmentRegs::banked();
+    (r.config, r.code_offset, r.code_ext, r.code_addr) = (config, offset, ext, addr);
+    for i in 0..r.alu_rgb_addr.len() {
+        r.alu_rgb_addr[i] = i as u32;
+    }
+    for i in 0..r.tex_inst.len() {
+        r.tex_inst[i] = i as u32;
+    }
+    let p = FragmentProgram::decode(&r).unwrap();
+    p.levels
+        .iter()
+        .map(|l| {
+            let t = l.tex.first().map_or(0, |t| t.word);
+            (l.alu[0].words[0], l.alu.len(), t, l.tex.len())
+        })
+        .collect()
+}
+
+/// The nodes of a program as (texture, ALU) counts, laid out back to back in both stores.
+fn laid_out(nodes: &[(usize, usize)], first_tex: bool) -> Vec<(u32, usize, u32, usize)> {
+    let (mut a, mut t) = (0, 0);
+    nodes
+        .iter()
+        .enumerate()
+        .map(|(n, &(tex, alu))| {
+            let tex = if n == 0 && !first_tex { 0 } else { tex };
+            let seg = (a, alu, t, tex);
+            (a, t) = (a + alu as u32, t + tex as u32);
+            seg
+        })
+        .collect()
+}
+
+#[test]
+fn code_extension_groups_follow_node_order_not_slot_order() {
+    // jamesb/voyager r420-delta.md 9.1 (11a33f7a), as Mesa writes them: the chip's pairing is unknown.
+    // (nodes, US_CONFIG, US_CODE_OFFSET, US_CODE_EXT, US_CODE_ADDR_0..3)
+    type Row = (&'static [(usize, usize)], u32, u32, u32, [u32; 4]);
+    let rows: [Row; 9] = [
+        (
+            &[(2, 10), (3, 20)],
+            0x9,
+            0x0010_0740,
+            0,
+            [0, 0, 0x0002_0240, 0x0044_24ca],
+        ),
+        (
+            &[(2, 70), (3, 10)],
+            0x9,
+            0x0010_03c0,
+            0x0804_0008,
+            [0, 0, 0x0002_0140, 0x0044_2246],
+        ),
+        (
+            &[(0, 1), (1, 70)],
+            0x1,
+            0x0000_0180,
+            0x0020_0008,
+            [0, 0, 0, 0x0040_0141],
+        ),
+        (
+            &[(4, 40), (4, 90)],
+            0x9,
+            0x001c_0040,
+            0x0020_0010,
+            [0, 0, 0x0006_09c0, 0x0046_4668],
+        ),
+        (
+            &[(4, 70), (4, 70)],
+            0x9,
+            0x001c_02c0,
+            0x0824_0010,
+            [0, 0, 0x0006_0140, 0x0046_4146],
+        ),
+        (
+            &[(2, 10), (3, 20), (1, 5)],
+            0xa,
+            0x0014_0880,
+            0,
+            [0, 0x0002_0240, 0x0004_24ca, 0x0040_511e],
+        ),
+        (
+            &[(0, 1), (1, 70), (1, 3)],
+            0x2,
+            0x0004_0240,
+            0x0020_1008,
+            [0, 0, 0x0000_0141, 0x0040_1087],
+        ),
+        (
+            &[(2, 30), (2, 40), (2, 70)],
+            0xa,
+            0x0014_02c0,
+            0x0000_9010,
+            [0, 0x0002_0740, 0x0002_29de, 0x0042_4146],
+        ),
+        (
+            &[(0, 20), (1, 20), (1, 30), (1, 40)],
+            0x3,
+            0x0008_0b40,
+            0x48,
+            [0x04c0, 0x04d4, 0x1768, 0x0040_29c6],
+        ),
+    ];
+    for (nodes, config, offset, ext, addr) in rows {
+        assert_eq!(
+            segments(config, offset, ext, addr),
+            laid_out(nodes, config & 8 != 0),
+            "{nodes:?}"
+        );
+    }
+}
