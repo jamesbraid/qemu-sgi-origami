@@ -175,13 +175,15 @@ sets the error state or raises the host interrupt.
        drivers read RAMPSM from the configuration register on the AIC-7880,
        *software expectation*.
    * - ``0x84`` bits 7:4
-     - MPARCKEN (bit 5) is stored and a chip reset clears it. A write that
-       sets CACHETHEN, DPARCKEN or EXTREQLCK stops the chip with
-       ``unsupported DSCOMMAND control``.
+     - Bits 7:4 are stored and a chip reset clears them. CACHETHEN, DPARCKEN
+       and EXTREQLCK have no effect, and MPARCKEN has none because nothing in
+       the model can cause a memory parity error, each an *approximation*.
      - The storage is :src:`adaptec-aic-7870-data-book p. 134`, *established*
-       for the AIC-7870 and *inferred* for the AIC-7880. MPARCKEN has no
-       effect because nothing in the model can cause a memory parity error, an
-       *approximation*.
+       for the AIC-7870 and *inferred* for the AIC-7880. Linux
+       (:src:`linux db2ddb871435 drivers/scsi/aic7xxx/aic7xxx_pci.c`) and
+       OpenBSD (:src:`openbsd-sgi sys/dev/pci/ahc_pci.c`) both read DSCOMMAND0
+       at attach, set MPARCKEN and CACHETHEN and write it back, clearing
+       DPARCKEN only on Ultra2 parts, *software expectation*.
    * - ``0x1d`` BRDCTL
      - Stores bits 7:2. Bits 1:0 read zero and ignore writes. With BRDRW set,
        BRDDAT bits 7:5 read zero. A chip reset clears it.
