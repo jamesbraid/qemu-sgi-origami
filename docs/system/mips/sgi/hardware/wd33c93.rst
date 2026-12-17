@@ -55,8 +55,13 @@ the status after the Reset command, and a published NetBSD boot log of an
 R3000 Indigo names a WD33C93A (*observed*). The model is a WD33C93A
 (*approximation*): the Reset command answers ``0x01`` when own ID bit 3
 is set (:src:`wd-wd33c93a-nov1990 6.3.2`, *established*), register ``0x03``
-reads zero after it and register ``0x1a`` does not exist, so the queue tag
-register reads all ones and ignores writes (*established* for the A part).
+reads 9 after a Reset with own ID bit 5 set and zero otherwise (published
+``hinv`` captures print revision 9 for the A part, *observed*; that bit 5 is
+what makes the byte non-zero is *inferred*; :re:`chips
+devices/wd33c93/README.md#chip-revision-detection-software-expectation-for-the-sequence-revision-values-inferred
+@02a7b461d96f; observed; measurement`) and register ``0x1a`` does not exist,
+so the queue tag register reads all ones and ignores writes (*established*
+for the A part).
 The board's clock is *unknown*; the model has no clock, so the selection
 timeout and the transfer period have no duration (*approximation*).
 

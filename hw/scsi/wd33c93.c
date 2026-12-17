@@ -39,6 +39,8 @@ enum {
 #define AUX_DBR  0x01
 
 #define OWN_ID_EAF     0x08
+#define OWN_ID_RAF     0x20
+#define REVISION_A     9
 #define CONTROL_EDI    0x08
 #define DEST_DPD       0x40
 #define SOURCE_ER      0x80
@@ -499,6 +501,8 @@ static void wd_reset_command(WD33C93State *s)
     s->next_status = 0;
     memset(&s->regs[R_CONTROL], 0, R_COMMAND + 1 - R_CONTROL);
     s->advanced = s->regs[R_OWN_ID] & OWN_ID_EAF;
+    /* Index 3 reads the revision after a Reset with own ID bit 5 set. */
+    s->regs[R_CDB] = (s->regs[R_OWN_ID] & OWN_ID_RAF) ? REVISION_A : 0;
     s->aux = 0;
     wd_raise(s, s->advanced ? 1 : ST_RESET);
 }
