@@ -251,8 +251,9 @@ nIEN gates the line and SRST resets the bus (the IDE core's behaviour, an
 is channel 1's task file. Each channel's line sets or clears bit 3 of config
 ``0xa1`` or ``0xb1``, and INTA is their OR. ``pata_sil680.c`` tests that bit
 (*software expectation*); that it follows the line level is *established*
-for the SiI0680A (9.7.33, p. 89; 9.7.47, p. 98). The whole byte is read-only,
-so the ``0x72`` the driver writes reads back 0 (*approximation*). A task-file
+for the SiI0680A (9.7.33, p. 89; 9.7.47, p. 98). Bits 6, 5 and 1 store and
+the rest are read-only, so the ``0x72`` the driver writes reads back ``0x62``
+(*established* for the SiI0680A, 9.7.33). A task-file
 status read drops the line and alternate status does not (*inferred*); nIEN
 does not drop a line already raised (*approximation*). ``siimage.c`` tests
 bus-master status bit 2 (*software expectation*).
@@ -305,7 +306,14 @@ every reset value is an *approximation*, the real one *unknown*.
    * - ``0xa1``, ``0xb1``
      - 0
      - Written ``0x72`` at init. Bit 3 reads as the channel's interrupt
-       pending (*established*, 9.7.33, 9.7.47). 2a models the byte read-only.
+       pending (*established*, 9.7.33, 9.7.47). Bits 6 and 5 (watchdog
+       enables) and bit 1 (IORDY monitor) store; the driver's ``0x72`` reads
+       back ``0x62``. Bit 4, the watchdog timeout latch, never sets in the
+       model, so it reads 0 and a write is dropped; the data sheet clears it
+       by writing 1 (*established* for the SiI0680A, *inferred* for the 330's
+       revision 2 :re:`chips
+       devices/sii680/README.md#pci-configuration-registers-the-driver-touches
+       @02a7b461d96f; inferred; spec page`).
 
 BAR 5 (*software expectation*, ``siimage``): ``0x00``-``0x0f`` are the
 channels' bus-master registers; ``0x80``-``0x87``, ``0x8a`` and
@@ -333,8 +341,8 @@ Limits and departures
   ``lspci -nnvv`` and the driver's ``sil680: BA5_EN`` debug line from a real
   330 would settle them.
 - Linux: config space past the header is QEMU's default: bytes from ``0x40``
-  store what is written, have no effect and survive a reset, except the
-  read-only ``0xa1`` and ``0xb1`` (*approximation*). A libata-era driver needs
+  store what is written, have no effect and survive a reset, except
+  ``0xa1`` and ``0xb1`` (see 2a). A libata-era driver needs
   2c (*inferred*); the real 330 used BAR 5 (*observed*).
 - ATAPI identity: INQUIRY answers with the core's ``QEMU`` and ``QEMU
   DVD-ROM``, 36 bytes; the console's drive line shows ``MATSHITADVD-ROM
