@@ -579,6 +579,29 @@ static void test_ds2502_read_data_crc_emits_page_crc_every_32_bytes(void)
     g_assert_cmpuint(bus_touch_byte(bus, 0xff), ==, 0xff);
 }
 
+/* After the last page's CRC the part sends ones until a reset. */
+static void test_ds2502_read_data_crc_ends_after_last_page(void)
+{
+    OneWireBus *bus = onewire_test_bus_with_ds2501(0x91, 0x5e7000000001ULL);
+    uint8_t page[32];
+
+    g_assert_true(onewire_reset(bus));
+    bus_touch_byte(bus, 0xcc);
+    bus_touch_byte(bus, 0xc3);
+    bus_touch_byte(bus, 0x60);       /* TA1: page 3, the last */
+    bus_touch_byte(bus, 0x00);       /* TA2 */
+    bus_touch_byte(bus, 0xff);       /* header CRC */
+
+    for (unsigned i = 0; i < sizeof(page); i++) {
+        page[i] = bus_touch_byte(bus, 0xff);
+    }
+    g_assert_cmpuint(bus_touch_byte(bus, 0xff), ==,
+                     onewire_crc8(0, page, sizeof(page)));
+    for (unsigned i = 0; i < 40; i++) {
+        g_assert_cmpuint(bus_touch_byte(bus, 0xff), ==, 0xff);
+    }
+}
+
 /*
  * C3h's first page can start mid-page, not just page-aligned: the CRC
  * then covers only the bytes actually read in that partial page, from
@@ -624,7 +647,7 @@ static void test_ds2502_read_data_crc_first_page_can_start_mid_page(void)
 
 /*
  * Read Memory's one CRC-8 only appears if the read actually runs through
- * the last byte of memory (007Fh), unlike C3h, which never stops.
+ * the last byte of memory (007Fh), unlike C3h, which closes every page.
  */
 static void test_ds2502_read_memory_emits_one_crc_at_end_of_memory(void)
 {
@@ -1412,6 +1435,8 @@ int main(int argc, char **argv)
                      test_ds2502_read_data_crc_emits_page_crc_every_32_bytes);
     g_test_add_func("/onewire/ds2502/read-data-crc-first-page-mid-page",
                      test_ds2502_read_data_crc_first_page_can_start_mid_page);
+    g_test_add_func("/onewire/ds2502/read-data-crc-ends-after-last-page",
+                     test_ds2502_read_data_crc_ends_after_last_page);
     g_test_add_func("/onewire/ds2502/read-memory-emits-one-crc-at-end",
                      test_ds2502_read_memory_emits_one_crc_at_end_of_memory);
     g_test_add_func("/onewire/ds2502/start-address-above-top-is-masked",

@@ -130,12 +130,12 @@ static uint8_t ds2502_advance_read_memory(DS2502State *d)
 
 /*
  * Read Data / Generate 8-bit CRC (C3h): a CRC-8 after every 32-byte page,
- * indefinitely by default. The opt-in diagnostic stops after page 3.
+ * then ones after the last page's CRC (datasheet p. 11).
  */
 static uint8_t ds2502_advance_read_data_crc(DS2502State *d)
 {
     if (d->unit == DS2502_UNIT_PAGE_CRC) {
-        if (d->strict_readonly && d->addr == DS2502_ADDRESS_MAX) {
+        if (d->addr == DS2502_ADDRESS_MAX) {
             d->finished = true;
             return 0xff;
         }

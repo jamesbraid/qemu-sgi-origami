@@ -1220,7 +1220,9 @@ is only stored. The O2 machine always fits one (see
 fits one with ``identity-diagnostic=on``. The model fits a DS2502 (family code
 ``0x09``, 48-bit serial, CRC-8 with polynomial x^8 + x^5 + x^4 + 1) with a
 128-byte image, a serial number and a 7-byte status, *established* for the part
-(:src:`maxim-ds2502-datasheet p. 3, 18`), an *approximation* for the board. The
+(:src:`maxim-ds2502-datasheet p. 3, 18`), an *approximation* for the board.
+Read Data with CRC ends with ones after the last page's CRC, as the datasheet
+says (:src:`maxim-ds2502-datasheet p. 11`), *established*. The
 ``sgi-mace-id`` device takes them as ``eprom-file`` or ``eprom-hex`` (256
 hexadecimal digits), ``test-serial`` (12 digits) and ``status`` (14 digits);
 the O2 machine sets them on MACE, and a register test sets them with ``-global
