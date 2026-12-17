@@ -1161,6 +1161,48 @@ texture memory is in the engine's fragment store and lookup, which run on the
 host for both back ends, so ``x-gpu=on`` draws to tiled surfaces exactly as
 ``x-gpu=off`` does and never reads or writes an untiled layout.
 
+Features no Linux guest asks for
+--------------------------------
+
+Four features are outside the model because the public stack never reaches
+them. That is read from Linux ``radeon`` (``d89e1d186ec9``), Mesa 26.2.4's
+``r300`` driver and xf86-video-ati 6.14.6, *established* for that code; the IRIX
+driver is not covered, and what the silicon does is *unknown* for each.
+
+- **Scan-out from system memory.** ``radeon`` pins every display buffer in
+  video memory: the legacy CRTC (the path of the R300 to the R420), page flips,
+  the fbdev buffer, dumb buffers and the cursor. X.Org and Mesa allocate
+  display buffers in video memory too; Mesa's scan-out flag changes a
+  texture's layout and not its placement. Whether the display controller can
+  fetch through the AGP window is *unknown*: no public AMD document lists
+  ``DISPLAY_BASE_ADDR``. A guest that programs a base past the board's memory
+  gets no picture and a note, not a fetch.
+- **Hyper-Z.** Mesa asks for it only on an R5xx part or with
+  ``RADEON_HYPERZ``, and its configuration keeps compositors off it. Linux
+  refuses the ``ZB_BW_CNTL`` bits unless the process owns Hyper-Z, and
+  silently clears ``SC_HYPERZ`` bit 0. A draw with ``SC_HYPERZ`` bit 0 or any
+  of ``ZB_BW_CNTL`` bits 0, 2, 3 and 4 set is refused with a note, and the
+  Hi-Z and Z-mask clears are noted and do nothing. The Hi-Z and Z-mask tables
+  (10240 and 4096 dwords for each pipe in Mesa's chip table) are on-chip RAM
+  and take no board memory (*inferred*: Mesa writes offset 0 for them).
+- **CMASK**, the colour compression of a multisample buffer. It needs a
+  buffer with samples and ownership the kernel grants first come, first served.
+  A draw with ``RB3D_CCTL`` bit 9 or 10 set is refused with a note and the
+  clear does nothing.
+- **Multisample anti-aliasing.** The visuals with 2, 4 or 6 samples are
+  advertised, but ``glxgears``, ``es2gears`` and ``eglkms`` never choose one
+  unless asked (``-samples`` or ``EGL_SAMPLES`` above 0), and a single-sample
+  buffer leaves ``GB_AA_CONFIG`` at 0. The kernel does not gate that register.
+  A draw with ``GB_AA_CONFIG`` bit 0 set is refused with a note, not drawn with
+  one sample; the register stores either way.
+
+Each becomes needed when a test or application sets ``RADEON_HYPERZ`` or asks
+for a multisample visual, or when a driver other than those three runs. Mesa
+cannot fall back: the kernel grants the ownership requests without looking at
+the chip, so the registers and packets reach the model. The block orders of the
+Hi-Z, Z-mask and CMASK tables are not verified against silicon and are the
+first thing to write for any of them.
+
 .. _sgi-ati-r300-gtt:
 
 Surfaces in system memory
