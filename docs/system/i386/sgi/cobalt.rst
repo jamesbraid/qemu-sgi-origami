@@ -607,8 +607,8 @@ anything reads them, and no source reads the others before writing them.
      - 32
      - read, write
      - Error status. The HAL treats an error as non-fatal when bit 16 is
-       set, or when bit 17 is set and the syndrome is zero, and as fatal
-       otherwise. It clears the register by writing zero, and the
+       set, or when bit 16 or 17 is set and the syndrome is zero, and as
+       fatal otherwise. It clears the register by writing zero, and the
        self-test writes zero right after it sets the ECC bit. The self-test's
        "ECC RAM Bus" row then reads it, and a non-zero value marks the slot bad,
        so it must read 0 after the ECC test.
@@ -644,13 +644,15 @@ anything reads them, and no source reads the others before writing them.
      - Bank registers. See below.
      - *software expectation*, PROM 1.1005
 
-What the error status bits mean is *inferred* from the HAL's messages: an
-invalid address on a read or write, a hard ECC error, a soft ECC error
-with a syndrome, and multiple errors. A non-fatal error with a non-zero
-syndrome sends the HAL to a routine that logs it and does not rewrite the
-location, so the model must not depend on a write-back (*software
-expectation*, HAL). The HAL enables the two
-memory error interrupts on lines 26 and 27 unless the board is a reduced
+What the error status bits mean is *inferred* from the HAL's messages
+(:re:`chips devices/cobalt_mc/README.md#error-behaviour @22039fa27276;
+inferred; software`): bit 16 a soft ECC error, bit 17 a hard ECC error,
+bit 18 multiple errors, bits 21 to 23 an invalid address on a read, write
+or read-modify-write, and bits 19 and 20 the access of an ECC error. A
+non-fatal error with a non-zero syndrome sends the HAL to a routine that
+logs it and does not rewrite the location, so the model must not depend on
+a write-back (*software expectation*, HAL). The HAL enables the two memory
+error interrupts on lines 26 and 27 unless the board is a reduced
 revision. The model implements ``0x00`` and ``0x18`` as storage that software
 can write and reads back, resetting both to 0, keeps ECC checking disabled in
 effect and never reports an error (*approximation*): address and syndrome
