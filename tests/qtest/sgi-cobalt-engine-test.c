@@ -9,6 +9,7 @@
 #include "qemu/bswap.h"
 #include "libqtest.h"
 #include "prereq.h"
+#include "gpu-prereq.h"
 #include "qobject/qdict.h"
 #include "sgi-migrate.h"
 
@@ -1100,7 +1101,7 @@ static void worker_reset(void)
 
 /*
  * x-gpu=gpu: the 3D triangle back end on the engine's thread. The tests run
- * on a software adapter unless SGI_GPU says otherwise (main), and compare the
+ * on a software adapter unless the caller sets SGI_GPU (main), and compare the
  * guest's memory with what the CPU reference leaves.
  */
 #define TRIS 48
@@ -1220,6 +1221,14 @@ static void gpu_refusals(void)
     g_assert_nonnull(strstr(err, "no usable GPU"));
     g_free(err);
 
+    /* An SGI_GPU that is neither off nor software is an error, not a no-op. */
+    env = g_environ_setenv(env, "SGI_GPU", "hardware", true);
+    g_assert_false(machine_realizes(env, "gpu", &err));
+    g_assert_nonnull(strstr(err, "SGI_GPU=hardware: the only value is "
+                                 "`software`"));
+    g_free(err);
+    env = g_environ_setenv(env, "SGI_GPU", "software", true);
+
     /* x-gpu=off does not need an adapter. */
     g_assert_true(machine_realizes(env, "off", &err));
     g_free(err);
@@ -1228,6 +1237,62 @@ static void gpu_refusals(void)
     g_assert_false(machine_realizes(env, "on", &err));
     g_free(err);
     g_assert_false(machine_realizes(env, "maybe", &err));
+}
+
+/* Mesa's lavapipe Vulkan driver, or NULL where it is not installed. */
+static char *lavapipe_icd(void)
+{
+    const char *dirs[] = { "/usr/share/vulkan/icd.d", "/etc/vulkan/icd.d" };
+
+    for (int i = 0; i < G_N_ELEMENTS(dirs); i++) {
+        GDir *dir = g_dir_open(dirs[i], 0, NULL);
+        const char *name;
+
+        while (dir && (name = g_dir_read_name(dir))) {
+            if (g_str_has_prefix(name, "lvp_icd") &&
+                g_str_has_suffix(name, ".json")) {
+                char *path = g_build_filename(dirs[i], name, NULL);
+
+                g_dir_close(dir);
+                return path;
+            }
+        }
+        if (dir) {
+            g_dir_close(dir);
+        }
+    }
+    return NULL;
+}
+
+/*
+ * With lavapipe the only driver and no SGI_GPU, x-gpu=gpu is refused with a
+ * message that says how to proceed; SGI_GPU=software is the one way to use it.
+ */
+static void gpu_software_is_refused(void)
+{
+    g_autofree char *icd = lavapipe_icd();
+    g_auto(GStrv) env = g_get_environ();
+    g_autofree char *err = NULL;
+
+    if (!icd) {
+        qtest_prereq_missing("LAVAPIPE", "no lavapipe Vulkan driver is "
+                             "installed");
+        return;
+    }
+    env = g_environ_unsetenv(env, "SGI_GPU");
+    env = g_environ_setenv(env, "VK_ICD_FILENAMES", icd, true);
+    env = g_environ_setenv(env, "VK_DRIVER_FILES", icd, true);
+    g_assert_false(machine_realizes(env, "gpu", &err));
+    g_assert_nonnull(strstr(err, "software renderer"));
+    g_assert_nonnull(strstr(err, "x-gpu=off"));
+    g_assert_nonnull(strstr(err, "SGI_GPU=software"));
+    g_free(err);
+
+    env = g_environ_setenv(env, "SGI_GPU", "software", true);
+    g_assert_true(machine_realizes(env, "gpu", &err));
+    g_free(err);
+    env = g_environ_setenv(env, "SGI_GPU", "SOFTWARE", true);
+    g_assert_true(machine_realizes(env, "gpu", &err));
 }
 
 /* A ring of TRIS nodes, each a triangle on its own square of the first tile. */
@@ -2214,9 +2279,7 @@ int main(int argc, char **argv)
     int ret;
 
     g_test_init(&argc, &argv, NULL);
-    /* A software adapter (lavapipe) unless the caller picked another. */
-    g_setenv("SGI_GPU", g_getenv("SGI_GPU") ? g_getenv("SGI_GPU") : "software",
-             true);
+    qtest_gpu_software_default();
     tmp_dir = g_dir_make_tmp("sgi-cobalt-engine-test-XXXXXX", NULL);
     g_assert_nonnull(tmp_dir);
     add_both("registers", registers);
@@ -2249,6 +2312,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-cobalt-engine/worker-stop", worker_stop);
     qtest_add_func("/sgi-cobalt-engine/worker-migration", worker_migration);
     qtest_add_func("/sgi-cobalt-engine/worker-reset", worker_reset);
+    qtest_add_func("/sgi-cobalt-engine/x-gpu-gpu/software-is-refused",
+                   gpu_software_is_refused);
     qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/refusals",
                         gpu_refusals, run_gpu_back);
     qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/draws-like-the-cpu",
