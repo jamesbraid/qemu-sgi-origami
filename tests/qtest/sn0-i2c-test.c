@@ -61,6 +61,11 @@ static void test_register_selection_matrix(const void *data)
     qtest_writeq(qts, HUB_LOCAL + I2C_CTRL, CTL_PIN | CTL_ESO | CTL_ES2);
     g_assert_cmphex(qtest_readq(qts, HUB_LOCAL + I2C_DATA), ==, 0x33);
 
+    /* ESO=1 ES1=1: long-distance mode, data whatever ES2 holds. */
+    qtest_writeq(qts, HUB_LOCAL + I2C_CTRL,
+                 CTL_PIN | CTL_ESO | CTL_ES1 | CTL_ES2);
+    g_assert_cmphex(qtest_readq(qts, HUB_LOCAL + I2C_DATA), ==, 0x55);
+
     /* Own address and clock control are undisturbed by any of the above. */
     qtest_writeq(qts, HUB_LOCAL + I2C_CTRL, CTL_PIN);
     g_assert_cmphex(qtest_readq(qts, HUB_LOCAL + I2C_DATA), ==, 0x11);

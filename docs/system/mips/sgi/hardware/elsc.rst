@@ -166,13 +166,13 @@ masks and the reset values other than status are the model's
      - Oscillator divider and SCL rate select. Stored only.
    * - ``0x0``
      - S3, interrupt vector
-     - ES2 set and ES1 clear, or ESO and ES2 set
+     - ES2 set and ES1 clear
      - ``0``
      - R/W
      - Stored only.
    * - ``0x0``
      - S0, data
-     - ESO set, ES2 clear
+     - ESO set, and ES2 clear or ES1 set
      - ``0``
      - R/W
      - The byte shifted in or out. Reads and writes have side effects.
@@ -195,9 +195,12 @@ Register selection
 ------------------
 
 ESO chooses between the data register and the configuration registers,
-but ES2 keeps selecting with ESO set: it then chooses between data and
-the interrupt vector, and only ES1 stops meaning anything
-:src:`philips-pcf8584-1997`, *established*. With ESO clear and both ES1
+but ES2 keeps selecting with ESO set and ES1 clear: it then chooses between
+data and the interrupt vector :src:`philips-pcf8584-1997`, *established*.
+With ESO and ES1 both set the chip is in long-distance mode, where ES2 is
+ignored and data stays selected (specification table 6; :re:`sysco
+devices/pcf8584/README.md#register-selection
+@01afdfff603d; inferred; spec page`). With ESO clear and both ES1
 and ES2 set the model selects the clock register, an *approximation*.
 
 With ESO clear, a read of S1 returns the control bits with the live PIN

@@ -19,8 +19,8 @@
 #include "trace.h"
 
 /*
- * Which register the A0-low address selects. ES2 keeps selecting even with
- * the serial interface enabled; only ES1 stops meaning anything.
+ * Which register the A0-low address selects. With ESO set, ES2 alone selects
+ * the vector; ES2 with ES1 is long-distance mode and data stays selected.
  */
 typedef enum {
     PCF8584_REG_OWN_ADDRESS,
@@ -35,8 +35,7 @@ static PCF8584Reg pcf8584_selected(PCF8584State *s)
         return PCF8584_REG_VECTOR;
     }
     if (s->control & PCF8584_CTL_ESO) {
-        return (s->control & PCF8584_CTL_ES2) ? PCF8584_REG_VECTOR
-                                              : PCF8584_REG_DATA;
+        return PCF8584_REG_DATA;
     }
     if (s->control & PCF8584_CTL_ES1) {
         return PCF8584_REG_CLOCK;
