@@ -202,7 +202,7 @@ return all ones and writes are dropped :src:`sgi-mace-2.0-spec p. 161`,
      - Valid while a flag in bits 16-19 is set.
    * - ``0x080004``
      - Error flags
-     - 0
+     - 0x6
      - R/W
      - See below.
    * - ``0x080008``
@@ -284,12 +284,14 @@ hardware behaviour, *approximation*.
 Error flags
 -----------
 
-The bit table gives the flags a value of ``0x6`` at reset (fast
-back-to-back capable, DEVSEL medium), while the summary above it gives
-0 :src:`sgi-mace-2.0-spec p. 162-163`; the two conflict, *unknown*.
-Linux and NetBSD place DEVSEL timing elsewhere. The model resets the
-register to 0 and logs ``LOG_UNIMP`` on each read of it, because the
-fixed capability bits are not set.
+The bit table makes bits 1 and 2 read-only and set at reset (fast
+back-to-back capable, DEVSEL medium), *established*, while the summary
+above it gives the whole register 0 at reset
+:src:`sgi-mace-2.0-spec p. 162-163`. The table is the more specific, so
+the whole-word reset ``0x6`` is *inferred* (:re:`chips
+devices/mace_pci/README.md#reset-values @22039fa27276; inferred; spec
+page`). Linux and NetBSD place DEVSEL timing elsewhere. The model
+resets the register to ``0x6`` and keeps the two bits on every write.
 
 Bits 23 to 31 and bit 4 clear when written as zero and stay when written
 as one; clearing bits 28-31 clears the matching address-valid flag in
