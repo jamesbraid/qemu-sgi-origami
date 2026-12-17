@@ -1033,8 +1033,8 @@ Other core words:
        timestamp counter that word 0 of each status entry samples,
        *inferred* from that pattern and the driver treating word 0 as the
        board's own clock (:ref:`sgi-xt-digvid-ust`). The register is never
-       read. A model counts from the stored value, one tick per 960 ns, in
-       32 bits, and reads it back.
+       read. A model counts from the stored value, one tick per 960 ns (DM3: 80
+       ns), in 32 bits, and reads it back.
      - *software expectation* for the store; *inferred* for the role;
        *approximation* for the model's width and rate.
 
@@ -1971,16 +1971,19 @@ driver from the ring, not by the library
   transfer start and warns when the host's UST has moved more than
   167,772 ticks from the board's, so the counter and the host's UST are
   expected to run in step.
-- The tick. A word 0 tick is 12 host UST ticks (*software expectation*).
-  The host UST tick is not stated by any shipped object. The model takes
-  80 ns, which the guest then reports as 960 ns per word 0 tick, so a word 0
+- The tick. A word 0 tick is 12 host UST ticks on an IP30 host
+  (*software expectation*); the IP35 driver applies no scale, so a DM3 tick
+  is one host UST tick (*software expectation*, from the absence of the
+  multiply in that driver). The host UST tick is not stated by any shipped
+  object. The model takes 80 ns, which the guest then reports as 960 ns per word 0 tick, so a word 0
   step of one field period (16,683,333 ns) is 17,378 ticks. The 80 ns host
   tick is *inferred* from one guest observation: an earlier model, whose
   two stamps had word 0 values 2 apart, showed the driver reporting a
   1,920 ns difference. It is corroborated by the 12.5 MHz (80 ns) HEART
   counter, *established* for revision F (:ref:`sgi-heart-timer`), but only
   on the assumption that the IP30 host UST is that counter, which no
-  shipped object states. Word 0 is 24 bits, so
+  shipped object states. An IP35 host's UST rate has no source at all; the
+  DM3 reuses the 80 ns figure, an *approximation*. Word 0 is 24 bits, so
   the counter wraps about every 16.1 s and the driver's extension follows
   it; the shipped driver does not check that a wrap takes longer than a
   field. A model counts the register in 32 bits and word 0 keeps its low 24,
@@ -2888,7 +2891,8 @@ an *approximation*; the last column says what would settle it.
      - XG block back to zero, FPGAs stay configured, map RAM invalid
      - what the reset does to the XG block and the FPGAs
    * - Timestamp counter and field parity
-     - word 0 samples a 32-bit counter that ticks every 960 ns, from the
+     - word 0 samples a 32-bit counter that ticks every 960 ns (DM3: 80
+       ns, the host tick unscaled), from the
        value last stored at ``0x80008c`` and from 0 at reset; the parity
        flag is 1 on the first field interrupt and alternates
      - a capture of word 0 against a known clock; the host's UST tick; the

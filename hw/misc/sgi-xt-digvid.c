@@ -149,13 +149,11 @@ OBJECT_DECLARE_TYPE(DM2State, DM2Class, SGI_XT_DIGVID)
 #define RING_FLAG_SLOT_ABORTED(k) BIT(12 + (k))
 #define RING_FLAG_LINK_TX       BIT(18)
 #define RING_FLAG_LINK_RX       BIT(19)
-/*
- * "Timestamps and buffer completion": word 0 of an entry samples the board's
- * 24-bit timestamp counter, which the driver scales by 12 into host ticks.
- * One counter tick is 12 host ticks of 80 ns.
- */
+/* "Timestamps and buffer completion": the IP30 driver scales word 0 by 12. */
 #define UST_MASK                0xffffff
-#define UST_TICK_NS             960
+#define UST_HOST_TICK_NS        80
+#define DM2_UST_TICK_NS         (12 * UST_HOST_TICK_NS)
+#define DM3_UST_TICK_NS         UST_HOST_TICK_NS
 /* How often a held status entry looks at the host's VALID bit again. */
 #define RING_POLL_NS            (1 * SCALE_MS)
 
@@ -497,6 +495,7 @@ struct DM2Class {
     SGIXioBoardClass parent_class;
     DeviceUnrealize parent_unrealize;
     ResettablePhases parent_phases;
+    uint32_t ust_tick_ns;
 };
 
 static uint8_t gif_lookup[GIF_SLOTS];
@@ -614,7 +613,8 @@ static uint32_t dm2_ust_counter_at(DM2State *s, int64_t when_ns)
     if (when_ns < s->ust_zero_ns) {
         return s->ust_base;
     }
-    return s->ust_base + (when_ns - s->ust_zero_ns) / UST_TICK_NS;
+    return s->ust_base + (when_ns - s->ust_zero_ns) /
+           SGI_XT_DIGVID_GET_CLASS(s)->ust_tick_ns;
 }
 
 static uint32_t dm2_ust_counter(DM2State *s)
@@ -2870,6 +2870,7 @@ static void dm2_class_init(ObjectClass *oc, const void *data)
     SGIXioBoardClass *bc = SGI_XIO_BOARD_CLASS(oc);
 
     gif_lookup_init();
+    dmc->ust_tick_ns = DM2_UST_TICK_NS;
     bc->build_widget = dm2_build_widget;
     bc->identity_record = dm2_identity_record;
     sgi_xio_board_class_set_identity(oc, &dm2_identity);
@@ -2954,6 +2955,7 @@ static void dm3_class_init(ObjectClass *oc, const void *data)
     SGIXioBoardClass *bc = SGI_XIO_BOARD_CLASS(oc);
 
     bc->build_widget = dm3_build_widget;
+    SGI_XT_DIGVID_CLASS(oc)->ust_tick_ns = DM3_UST_TICK_NS;
     bc->identity_record = dm3_identity_record;
     /* Set directly: the parent's class_init already added the properties. */
     bc->identity = &dm3_identity;
