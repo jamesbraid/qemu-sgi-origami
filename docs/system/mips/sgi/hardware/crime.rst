@@ -1504,7 +1504,8 @@ interface buffer at ``+0x0``, TLB at ``+0x1000``, pixel pipeline at
      - Interface buffer address, 128 doublewords
      - PDF p. 164
    * - ``+0x400``
-     - Interface buffer control, 32 bits, write only
+     - Interface buffer control, 32 bits, write only in the specification
+       and read in software; see below
      - PDF p. 164
    * - ``+0x1000``, ``+0x1200``, ``+0x1400``
      - Frame buffer TLBs A, B, C, 64 entries each
@@ -1564,6 +1565,17 @@ What the model implements depends on the options:
   (:ref:`sgi-crime-draw-states`), with the drawing state restricted to the
   combinations the code accepts. The status register echoes the interface buffer
   write position with the level always zero.
+
+The specification lists the interface buffer control word as write only,
+but shipped software reads it. Every captured O2 (56 of 56 ``gfxinfo``
+runs) reports CRM revision C, *observed* (:re:`crime
+devices/re/interface-buffer.md#the-ring-and-the-status-word @9f66e2a17cca;
+observed; measurement`). The kernel takes the letter from bit 0 of this
+word read at probe time, so bit 0 reads 1, a *software expectation*
+(:re:`crime devices/re/interface-buffer.md#the-ring-and-the-status-word
+@9f66e2a17cca; software expectation; software`). The legacy profile answers
+a 4-byte read with 1 and logs ``LOG_UNIMP``. What a read returns after a
+write is *unknown*.
 
 The legacy profile draws a 2D fill or copy in a tiled bank with these
 buffer modes (bits 12:10 select the bank and are ORed in): ``0x000``,

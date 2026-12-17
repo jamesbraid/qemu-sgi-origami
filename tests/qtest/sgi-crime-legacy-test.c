@@ -1878,13 +1878,13 @@ static void test_ifb_read(void)
         qtest_clock_step(s, 997 + i * 101);
         value = UINT32_MAX;
         g_assert_cmpint(memtx_readl(s, RENDERER + 0x400, &value), ==, MEMTX_OK);
-        g_assert_cmphex(value, ==, 0);
+        g_assert_cmphex(value, ==, 1);
         assert_run_status(s, "running");
         assert_ifb_state(s, i >= 16);
     }
     qtest_system_reset(s);
     g_assert_cmpint(memtx_readl(s, RENDERER + 0x400, &value), ==, MEMTX_OK);
-    g_assert_cmphex(value, ==, 0);
+    g_assert_cmphex(value, ==, 1);
     g_assert_cmphex(qtest_readl(s, RENDERER + 0x2018), ==, 0);
     g_assert_cmphex(qtest_readq(s, RENDERER + 0x1000), ==, 0);
     g_assert_cmphex(qtest_readq(s, BASE + 0x18), ==, 0);
@@ -1944,7 +1944,7 @@ static void test_opaque_renderer_write(gconstpointer data)
                 (status_bank ? 0x4000 : 0x400), &value),
                             ==, MEMTX_OK);
             g_assert_cmphex(value & (status_bank ? ~0x3ffffU : UINT32_MAX),
-                            ==, status_bank ? 0x1e000000 : 0);
+                            ==, status_bank ? 0x1e000000 : 1);
             assert_run_status(s, "running");
             assert_ifb_state(s, phase);
         }
@@ -2114,7 +2114,7 @@ static void test_ifb_profiles(void)
                 assert_run_status(s, legacy != functional ?
                                   "internal-error" : "running");
                 if (legacy && functional && !write) {
-                    g_assert_cmphex(value, ==, 0);
+                    g_assert_cmphex(value, ==, 1);
                 }
                 release_legacy(s);
             }
