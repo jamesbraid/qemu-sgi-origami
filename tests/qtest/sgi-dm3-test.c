@@ -29,6 +29,7 @@
 #define GIF_CTL_OUT     0x800014
 #define GIF_START_OUT   0x80001c
 #define GIF_RING_OUT    0x800074
+#define GIF_UST         0x80008c
 
 /* The IP53 PIC fabric's Crossbow link registers for widget w. */
 #define LINK_STATUS(w)  (0x100 + ((w) - 8) * 0x40 + 0x10 + 4)
@@ -296,6 +297,23 @@ static void test_error_interrupt(const void *data)
     g_assert_cmphex(rd(qts, b, XG_ERROR), ==, 1u << 13);
     g_assert_cmphex(qtest_readq(qts, PI_PENDING) & (1u << vector), ==,
                     1u << vector);
+    qtest_quit(qts);
+}
+
+/* The IP35 driver applies no scale: a counter tick is one 80 ns host tick. */
+static void test_ust_tick(const void *data)
+{
+    const Board *b = data;
+    QTestState *qts = start_with_board(b);
+    g_autofree char *path = board_path(b);
+
+    qtest_qmp_assert_success(qts, "{'execute':'cont'}");
+    qtest_qmp_assert_success(qts,
+        "{'execute':'qom-set','arguments':{'path':%s,'property':"
+        "'x-test-gif-loaded','value':true}}", path);
+    wr(qts, b, GIF_UST, 0);
+    qtest_clock_step(qts, 1000000);
+    g_assert_cmpuint(rd(qts, b, GIF_UST), ==, 1000000 / 80);
     qtest_quit(qts);
 }
 
@@ -588,6 +606,8 @@ int main(int argc, char **argv)
                         test_error_interrupt);
     qtest_add_data_func("/sgi-dm3/onyx350/error-interrupt", &onyx350,
                         test_error_interrupt);
+    qtest_add_data_func("/sgi-dm3/tezro/ust-tick", &tezro, test_ust_tick);
+    qtest_add_data_func("/sgi-dm3/onyx350/ust-tick", &onyx350, test_ust_tick);
     qtest_add_func("/sgi-dm3/tezro/with-v12", test_with_v12);
     qtest_add_func("/sgi-dm3/refusals", test_refusals);
     qtest_add_func("/sgi-dm3/other-machines", test_other_machines);
