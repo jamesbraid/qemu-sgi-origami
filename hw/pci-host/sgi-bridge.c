@@ -450,9 +450,9 @@ static const SGIBridgeReg sgi_bridge_regs[SGI_BRIDGE_REG_SLOTS] = {
     [SGI_BRIDGE_SLOT(BRIDGE_RESP_ERR_LOWER)] = {
         "response buffer error address lower", SGI_BRIDGE_RO, 0, 0 },
 
-    /* No specified power-up value; zero is this model's choice. */
+    /* Test data out in 11:8, four 2-bit pin selects in 7:0. */
     [SGI_BRIDGE_SLOT(BRIDGE_TEST_PIN_CONTROL)] = {
-        "test pin control", SGI_BRIDGE_RW, 0, 0xffffffffu },
+        "test pin control", SGI_BRIDGE_RW, 0, 0xfffu },
 
     [SGI_BRIDGE_SLOT(BRIDGE_DIRECT_MAP)] = {
         "direct map", SGI_BRIDGE_RW, DIRECT_MAP_RESET, DIRECT_MAP_WRITABLE },
