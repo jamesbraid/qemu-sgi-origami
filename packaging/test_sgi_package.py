@@ -21,6 +21,12 @@ pkg = importlib.util.module_from_spec(_SPEC)
 _LOADER.exec_module(pkg)
 
 
+# MAME's docs/legal/BSD-3-Clause as the crate ships it: the filled copy's text
+# below its notice, under the unfilled first line.
+MAME_TEMPLATE = ('Copyright <YEAR> <COPYRIGHT HOLDER>\n\n' + (
+    HERE / 'licenses/mame.BSD-3-Clause').read_text().split('\n\n', 1)[1])
+
+
 class Naming(unittest.TestCase):
     def test_tag_gives_label(self):
         self.assertEqual(pkg.parse_tag('sgi-origami-11.1.50-1', '11.1.50'),
@@ -172,11 +178,33 @@ class SubprojectLicences(unittest.TestCase):
             build = self.build_with(source, 'libchdman')
             with mock.patch.object(pkg, 'SOURCE', source):
                 found = pkg.used_subproject_licences(build)
+                expected[f'{crate}.mame.BSD-3-Clause'] = (
+                    pkg.HERE / 'licenses/mame.BSD-3-Clause').read_text()
                 self.assertEqual({n: p.read_text() for p, n in found}, expected)
                 self.assertEqual(len(found), len(expected))
                 (crate_dir / 'mame-chd-src/3rdparty/zstd/LICENSE').unlink()
                 with self.assertRaisesRegex(pkg.PackageError, 'zstd/LICENSE'):
                     pkg.used_subproject_licences(build)
+
+    def test_mame_template_ships_filled_in_and_a_changed_one_stops_the_build(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source, crate_dir = self.libchdman_source(Path(tmp))
+            build = self.build_with(source, 'libchdman')
+            template = crate_dir / 'mame-chd-src/docs/legal/BSD-3-Clause'
+            with mock.patch.object(pkg, 'SOURCE', source):
+                shipped = {n: p.read_text() for p, n in
+                           pkg.used_subproject_licences(build)}
+                text = shipped['libchdman-rs-0.289.5.mame.BSD-3-Clause']
+                self.assertNotRegex(text, '<YEAR>|<COPYRIGHT HOLDER>')
+                for holder in ('Aaron Giles', 'Nathan Woods', 'R. Belmont',
+                               'Vas Crabb'):
+                    self.assertIn(holder, text)
+                template.write_text(MAME_TEMPLATE + 'A new clause.\n')
+                with self.assertRaisesRegex(pkg.PackageError, 'no longer matches'):
+                    pkg.used_subproject_licences(build)
+                with mock.patch.object(pkg, 'FILLED_LICENCES', {}):
+                    with self.assertRaisesRegex(pkg.PackageError, 'no filled copy'):
+                        pkg.used_subproject_licences(build)
 
     def libchdman_source(self, source):
         crate = source / 'subprojects/libchdman-rs-0.289.5'
@@ -190,6 +218,8 @@ class SubprojectLicences(unittest.TestCase):
                     'mame-chd-src/3rdparty/zstd/LICENSE'):
             (crate / rel).parent.mkdir(parents=True, exist_ok=True)
             (crate / rel).write_text(f'libchdman-rs-0.289.5/{rel}')
+        (crate / 'mame-chd-src/docs/legal/BSD-3-Clause').write_text(
+            MAME_TEMPLATE)
         (source / 'subprojects/libchdman.wrap').write_text(
             '[wrap-file]\ndirectory = libchdman-rs-0.289.5\n')
         return source, crate
