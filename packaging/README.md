@@ -192,4 +192,11 @@ host needs `libx11-6`, `libasound2`, `libpulse0` and `libudev1`.
 `python3 packaging/test_sgi_package.py` covers naming, the library check
 and archive layout without building anything, and
 `python3 packaging/test_android_build.py` does the same for the Android
-builder. `scripts/ci/sgi-check` runs both with the other script tests.
+builder. `python3 packaging/check-archive-licences.py ARCHIVE...` compares each
+archive's `licenses/` with `licence-manifest.json`, which lists every text
+each platform ships (`{v}` stands for a version). A missing, unlisted, empty
+or unfilled text fails, as does a shipped runtime DLL, `lib/libc++_shared.so`
+or Android port without its text. Add a new library's text to the manifest
+with the library. The release workflow runs the check on all eight archives
+before it publishes. `scripts/ci/sgi-check` runs the three tests with the
+other script tests.
