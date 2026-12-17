@@ -679,12 +679,17 @@ def copy_runtime_licences(prefix, dlls, licences):
 
 
 def copy_rust_licences(prefix, licences, doc='rustc'):
-    """Copy the Rust toolchain's licence texts into `licences`.
+    """Copy the Rust toolchain's licence texts and holder notices.
 
     The executables link Rust's standard library statically. MSYS2's rust
     package (share/doc/rustc) and rustup's (share/doc/rust) each keep the
-    texts of everything they bundle in one directory.
+    texts of everything they bundle in one directory, which are templates;
+    COPYRIGHT-library.html beside it names the standard library's holders.
     """
+    notices = prefix / 'share/doc' / doc / 'COPYRIGHT-library.html'
+    if not notices.is_file():
+        raise PackageError(f'no Rust standard library notices at {notices}')
+    shutil.copy2(notices, licences / f'rust.{notices.name}')
     directory = prefix / 'share/doc' / doc / 'licenses'
     texts = (sorted(p for p in directory.iterdir() if p.is_file())
              if directory.is_dir() else [])

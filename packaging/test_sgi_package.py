@@ -413,12 +413,23 @@ class RustLicences(unittest.TestCase):
             licences.mkdir()
             with self.assertRaises(pkg.PackageError):
                 pkg.copy_rust_licences(prefix, licences)
-            texts = prefix / 'share/doc/rustc/licenses'
+            doc = prefix / 'share/doc/rustc'
+            (doc / 'licenses').mkdir(parents=True)
+            (doc / 'licenses/MIT.txt').write_text('mit')
+            (doc / 'COPYRIGHT-library.html').write_text('holders')
+            pkg.copy_rust_licences(prefix, licences)
+            self.assertEqual(sorted(p.name for p in licences.iterdir()),
+                             ['rust.COPYRIGHT-library.html', 'rust.MIT.txt'])
+
+    def test_a_toolchain_without_the_holder_notices_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prefix, licences = Path(tmp) / 'sysroot', Path(tmp) / 'licenses'
+            licences.mkdir()
+            texts = prefix / 'share/doc/rust/licenses'
             texts.mkdir(parents=True)
             (texts / 'MIT.txt').write_text('mit')
-            pkg.copy_rust_licences(prefix, licences)
-            self.assertEqual([p.name for p in licences.iterdir()],
-                             ['rust.MIT.txt'])
+            with self.assertRaises(pkg.PackageError):
+                pkg.copy_rust_licences(prefix, licences, 'rust')
 
 
 class Dxc(unittest.TestCase):

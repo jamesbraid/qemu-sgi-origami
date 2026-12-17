@@ -20,8 +20,9 @@ PLATFORM = re.compile(r'-(linux|macos|windows|android)-([a-z0-9_]+?)(-tests)?'
 # {v} in a manifest name stands for a version such as 4.8.0 or v4.8.0.
 VERSION = r'v?\d+(?:\.\d+)+'
 PLACEHOLDER = re.compile(r'<YEAR>|<COPYRIGHT HOLDER>')
-# The Rust toolchain's own catalogue of licence templates; it ships no notices.
-TEMPLATE_OK = re.compile(r'rust\..*')
+# The toolchain ships NCSA as a blank template; the standard library does not
+# use it.
+TEMPLATE_OK = 'rust.NCSA.txt'
 # vcpkg ports the Android build installs with no files: libiconv is libc's from
 # API 28, dirent is for Windows.
 EMPTY_ON_ANDROID = {'dirent', 'libiconv'}
@@ -111,7 +112,7 @@ def problems(path):
         if not texts[name].strip():
             found.append(f'{path.name}: licenses/{name} is empty')
         elif (PLACEHOLDER.search(texts[name].decode('utf-8', 'replace'))
-              and not TEMPLATE_OK.fullmatch(name)):
+              and name != TEMPLATE_OK):
             found.append(f'{path.name}: licenses/{name} still has '
                          'template fields in place of a notice')
     for text, rx in compiled:
