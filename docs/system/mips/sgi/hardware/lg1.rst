@@ -969,7 +969,8 @@ selectors, with ``RWDAC`` (*software expectation* for each):
    * - 6
      - With the write address at ``0x82``, bits 5:4 of the byte pick which
        of four banks selectors 0, 1 and 3 reach; the write steps the
-       address, so of four bytes sent in a row only the first picks.
+       address, so of four bytes sent in a row only the first picks. A
+       read returns the control register at the address, then steps it.
      - Bits 7:6 of the byte pick the bank, and the byte reads back.
 
 The model keeps four banks of 256 entries. Bits 5:4 of a selector-6 byte
@@ -986,7 +987,12 @@ colour-map install and store leave their bank selected; the pop-up pair and
 the cursor-colour routine restore the access bank to 0 afterwards, by
 ``0x82`` then ``0x0f`` (*software expectation*), and the model does the same since
 its bank follows the last such pair (*inferred* that the address register
-names a control register and steps after each byte). Which bank a pixel is shown through is the VC1's per-window
+names a control register and steps after each byte). The model keeps the
+four control registers at ``0x82`` to ``0x85`` and a selector-6 read returns
+the one at the write address, then steps it (the data sheet's behaviour,
+newport ``ce36c4e``, ``devices/bt479/README.md``, *established* for the
+part; no shipped code reads it). The part's window registers at ``0x00`` to
+``0x7f`` are not modelled and read zero (*approximation*). Which bank a pixel is shown through is the VC1's per-window
 choice (:ref:`sgi-lg1-banks`), not this one. The PROM writes the
 mask before the palette and the entries as three bytes through selector 1
 (*software expectation*); the mask is zero until it is written, so a pixel

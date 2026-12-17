@@ -2062,6 +2062,24 @@ fn only_a_selector_6_write_at_address_0x82_sets_the_access_bank() {
 }
 
 #[test]
+fn a_selector_6_read_returns_the_control_register_at_the_address_and_steps_it() {
+    let mut t = T::new();
+    t.port(RWDAC, 0, 0x82);
+    for b in [0x1f, 0x0a, 0x33, 0x44] {
+        t.port(RWDAC, 6, b);
+    }
+    t.port(RWDAC, 0, 0x82);
+    t.w(CONFIGSEL, 6);
+    let got: Vec<u32> = (0..5)
+        .map(|_| {
+            t.r(RWDAC + GO);
+            t.r(RWDAC)
+        })
+        .collect();
+    assert_eq!(got, [0x1f, 0x0a, 0x33, 0x44, 0]);
+}
+
+#[test]
 fn the_access_bank_stays_until_the_0x82_0x0f_restore_and_any_low_nibble_picks_by_bits_5_4() {
     let mut t = T::new();
     // The normal-map install leaves its bank selected: a later entry lands there.
@@ -2281,6 +2299,8 @@ fn state_round_trips() {
     a.fill(3, 3, 9, 9, 2);
     paint(&mut a, 2, [9, 8, 7]);
     a.port(RWDAC, 2, 0xff);
+    a.port(RWDAC, 0, 0x83);
+    a.port(RWDAC, 6, 0x0a);
     a.port(RWVC1, 6, 4);
     a.port(RWVC1, 2, 0x5a);
     a.w(0x64, 0xa000_0000);
@@ -2298,6 +2318,7 @@ fn state_round_trips() {
     b.0.resolve_row(3, &mut y);
     assert_eq!(x, y);
     assert_eq!(x[3], 0x09_0807);
+    assert_eq!(b.0.dac.control, [0x0f, 0x0a, 0, 0], "the control registers");
     assert_eq!(
         (b.0.ls.pat, b.0.ls.pos, b.0.ls.count),
         (0xa000_0000, 3, 1),
@@ -2308,7 +2329,7 @@ fn state_round_trips() {
     b.0.save(&mut again);
     assert_eq!(image, again);
     assert!(
-        image[2 * FB_BYTES + 36_659..].iter().all(|&v| v == 0),
+        image[2 * FB_BYTES + 36_663..].iter().all(|&v| v == 0),
         "STATE_BYTES covers the whole image"
     );
 }

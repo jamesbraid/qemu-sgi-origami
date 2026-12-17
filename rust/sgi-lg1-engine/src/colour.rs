@@ -6,6 +6,8 @@
 pub const BANKS: usize = 4;
 /// The write that makes the next selector-6 write a command byte on a Bt479.
 const COMMAND_ADDRESS: u8 = 0x82;
+/// The Bt479's four control registers, at 0x82 to 0x85; no other address holds one.
+pub const CONTROL_REGS: usize = 4;
 
 pub struct Dac {
     pub waddr: u8,
@@ -16,6 +18,7 @@ pub struct Dac {
     /// The bank selectors 0, 1 and 3 address; a window's mode word picks the one it shows.
     pub bank: u8,
     pub lut_command: u8,
+    pub control: [u8; CONTROL_REGS],
     pub pal: [[u8; 768]; BANKS],
 }
 
@@ -29,6 +32,7 @@ impl Default for Dac {
             mask: 0,
             bank: 0,
             lut_command: 0,
+            control: [0; CONTROL_REGS],
             pal: [[0; 768]; BANKS],
         }
     }
@@ -43,6 +47,11 @@ fn step(addr: &mut u8, phase: &mut u8) {
 }
 
 impl Dac {
+    fn control_slot(&self) -> Option<usize> {
+        let c = usize::from(self.waddr.checked_sub(COMMAND_ADDRESS)?);
+        (c < CONTROL_REGS).then_some(c)
+    }
+
     /// Whether the picture changes; `None` for a selector with no register.
     pub fn write(&mut self, lut1: bool, sel: u8, v: u8) -> Option<bool> {
         let mut changed = false;
@@ -71,6 +80,9 @@ impl Dac {
             }
             6 => {
                 // The address register names the control register this byte lands in.
+                if let Some(c) = self.control_slot() {
+                    self.control[c] = v;
+                }
                 if self.waddr == COMMAND_ADDRESS {
                     self.bank = (v >> 4) & 3;
                 }
@@ -93,7 +105,13 @@ impl Dac {
             2 => self.mask,
             3 => self.raddr,
             6 if lut1 => self.lut_command,
-            6 => 0,
+            6 => {
+                // The data sheet reads the control register at the address register, then steps it.
+                let v = self.control_slot().map_or(0, |c| self.control[c]);
+                self.waddr = self.waddr.wrapping_add(1);
+                self.wphase = 0;
+                v
+            }
             _ => return None,
         })
     }
