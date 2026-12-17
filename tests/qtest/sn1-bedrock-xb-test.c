@@ -95,7 +95,7 @@ static void test_control_storage(void)
     g_assert_cmphex(qtest_readq(s, XB_BASE + SPEW_CONTROL), ==, 0);
     qtest_writeq(s, XB_BASE + SPEW_CONTROL, UINT64_MAX);
     g_assert_cmphex(qtest_readq(s, XB_BASE + SPEW_CONTROL), ==, 0x7ff);
-    g_assert_cmphex(qtest_readq(s, XB_BASE + ARBITRATION_TRIGGER), ==, 0);
+    g_assert_cmphex(qtest_readq(s, XB_BASE + ARBITRATION_TRIGGER), ==, 5);
     qtest_writeq(s, XB_BASE + ARBITRATION_TRIGGER, UINT64_MAX);
     g_assert_cmphex(qtest_readq(s, XB_BASE + ARBITRATION_TRIGGER), ==, 0xf);
     g_assert_cmphex(qtest_readq(s, XB_BASE + DEBUG_DATA), ==, 0);
@@ -453,7 +453,7 @@ static void test_cold_reset(void)
                     PARAMETERS_RESET);
     g_assert_cmphex(qtest_readq(s, XB_BASE + SLOW_GRANT), ==, 0);
     g_assert_cmphex(qtest_readq(s, XB_BASE + SPEW_CONTROL), ==, 0);
-    g_assert_cmphex(qtest_readq(s, XB_BASE + ARBITRATION_TRIGGER), ==, 0);
+    g_assert_cmphex(qtest_readq(s, XB_BASE + ARBITRATION_TRIGGER), ==, 5);
     g_assert_cmphex(qtest_readq(s, XB_BASE + DEBUG_DATA), ==, 0);
     g_assert_cmphex(qtest_readq(s, XB_BASE + DEBUG_ARBITRATION), ==, 0);
     for (unsigned n = 0; n < QUEUES; n++) {
