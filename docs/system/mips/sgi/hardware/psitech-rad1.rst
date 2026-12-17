@@ -219,11 +219,18 @@ implemented.
      - ``0``
      - RW
      -
-   * - ``0x4010``-``0x4050``
+   * - ``0x4010``
+     - Pixel read mask
+     - ``0xff``
+     - RW
+     - Stored only. The reset is *established* (:re:`psitech
+       devices/rad1/behaviour.md#reset-values @ce8c3c25a46c; established;
+       spec page`).
+   * - ``0x4020``-``0x4050``
      - Other RAMDAC registers
      - ``0``
      - RW
-     - ``0x4010``, ``0x4020``, ``0x4028``, ``0x4030``, ``0x4038`` and
+     - ``0x4020``, ``0x4028``, ``0x4030``, ``0x4038`` and
        ``0x4050``, stored only.
    * - ``0x8000``-``0x8abc``
      - GP registers
