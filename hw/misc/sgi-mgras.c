@@ -2747,8 +2747,7 @@ static bool mgras_finish_realize(SGIXioBoardState *board, Error **errp)
         s->engine = sgi_mgras_new(&cfg, &host);
     }
     if (!s->engine) {
-        error_setg(errp, "sgi-mgras: the engine could not be built (see the "
-                   "message above)");
+        sgi_gpu_realize_error(s->gpu, "sgi-mgras", errp);
         return false;
     }
     s->engine_version = iris_engine_state_version(s->engine);

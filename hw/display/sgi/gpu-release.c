@@ -4,6 +4,7 @@
  * handler runs before any exit notifier, so those are too late.
  */
 #include "qemu/osdep.h"
+#include "qapi/error.h"
 #include "qemu/error-report.h"
 #include "qemu/notify.h"
 #include "system/runstate.h"
@@ -90,4 +91,16 @@ void sgi_gpu_add_release(SgiGpuRelease *r, void (*release)(void *opaque),
 void sgi_gpu_remove_release(SgiGpuRelease *r)
 {
     QLIST_SAFE_REMOVE(r, next);
+}
+
+void sgi_gpu_realize_error(SgiGpu *gpu, const char *who, Error **errp)
+{
+    const char *why = gpu ? sgi_gpu_lost(gpu) : NULL;
+
+    if (why) {
+        error_setg(errp, "%s: the engine could not be built: %s", who, why);
+    } else {
+        error_setg(errp, "%s: the engine could not be built (see the "
+                   "message above)", who);
+    }
 }

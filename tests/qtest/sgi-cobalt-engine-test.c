@@ -1211,7 +1211,7 @@ static void gpu_refusals(void)
     env = g_environ_setenv(env, "VK_ICD_FILENAMES", "/nonexistent.json", true);
     env = g_environ_setenv(env, "VK_DRIVER_FILES", "/nonexistent.json", true);
     g_assert_false(machine_realizes(env, "gpu", &err));
-    g_assert_nonnull(strstr(err, "no GPU adapter may have opened"));
+    g_assert_nonnull(strstr(err, "no usable GPU"));
     g_free(err);
 
     /* x-gpu=off does not need an adapter. */

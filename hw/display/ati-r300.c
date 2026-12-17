@@ -828,8 +828,7 @@ static void r300_realize(PCIDevice *dev, Error **errp)
         s->bh = NULL;
         s->runs = NULL;
         s->host = NULL;
-        error_setg(errp, "ati-r300: the engine could not be built (see the "
-                   "message above)");
+        sgi_gpu_realize_error(s->gpu, "ati-r300", errp);
         return;
     }
     s->engine_version = iris_engine_state_version(s->engine);

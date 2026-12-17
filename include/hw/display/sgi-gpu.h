@@ -24,6 +24,11 @@ const char *sgi_gpu_adapter_name(SgiGpu *gpu);
 /* Device loss is fatal; this returns its message once it has happened. */
 const char *sgi_gpu_lost(SgiGpu *gpu);
 /*
+ * Set errp for a board whose engine could not be built, naming why the
+ * device failed (an adapter refused, no adapter) when @gpu says so.
+ */
+void sgi_gpu_realize_error(SgiGpu *gpu, const char *who, Error **errp);
+/*
  * Destroy the device before exit. 0: done or never opened; -1: still
  * opening; else the number of users still holding it.
  */
