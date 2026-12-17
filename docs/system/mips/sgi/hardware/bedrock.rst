@@ -40,7 +40,7 @@ Facts are rated as described in :ref:`sgi-ratings`. SGI's register
 headers give the Bedrock's register offsets and fields but almost no
 reset values, so most reset values here are model choices
 (*approximation*). What the stock IP35 :term:`PROM` and IRIX do is a *software
-expectation*; where it was observed by running that software on the
+expectation*; where it was seen by running that software on the
 model, it shows what the software asks of the Bedrock, not what the chip
 does.
 

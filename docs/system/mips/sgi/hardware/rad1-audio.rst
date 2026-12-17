@@ -75,13 +75,13 @@ Sources
 - The IRIX 6.5.13f IP30 kernel, which links the Octane audio driver in
   (SHA-256
   ``417db52e4ec94249dff6fd023cc35f8324753ba6b8d9fdc34cfc385bfc820e56``),
-  read as a shipped binary and observed in a guest run under Discreet
+  read as a shipped binary and seen in a model guest run under Discreet
   Flame 7.6: the descriptor words it left in BAR0 and the audio mixer's
   zero-fill loop at image addresses ``0xa800000020334dcc`` to
   ``0xa800000020334e9c``.
 - The IRIX 6.5.23f kernel for the Octane2 (SHA-256
   ``20886b9814cbe39e93b0bc7db4203f07f0dcbc94fcff68efbac11f0906c25b03``),
-  read as a shipped binary and observed in guest runs that recorded from the
+  read as a shipped binary and seen in model guest runs that recorded from the
   digital inputs: the control words ``0xfffff010`` (AES3 input) and
   ``0xffffc020`` (ADAT input), each with address high word ``0x81000000``,
   and the panic described under the digital channels.

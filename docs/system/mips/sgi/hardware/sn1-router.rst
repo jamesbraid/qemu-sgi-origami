@@ -246,7 +246,8 @@ the same rule.
      - read, write
      - Full words. The stock :term:`PROM` stores the router's serial in scratch 0
        bits 47:0, the booted flag in bit 63 and a local identifier in bits
-       62:56 (*observed*), and skips a router whose scratch 0 reads as booted.
+       62:56 (*software expectation*, seen in a model run), and skips a router
+       whose scratch 0 reads as booted.
        The model needs bit 63 clear after reset, which zero gives. The PROM
        reads the serial text from the router's L1 as base 36 digits, so a
        serial of more than nine letters and digits, or with another

@@ -125,7 +125,7 @@ low half of a register at the register's offset and the high half four
 bytes above it. Linux writes the key-locked MAC configuration register
 on the Xframe I as two 32-bit writes, *software expectation*. The IRIX
 driver reads the byte-swapper register with 32-bit cycles, *software
-expectation*, observed on the model. Behind the Bridge a slot that
+expectation*, seen in a model run. Behind the Bridge a slot that
 leaves the 64-bit-device bit clear delivers every register access as
 32-bit cycles, and the IRIX attach fails unless those cycles return the
 swapper constant. A 1-byte or
@@ -435,12 +435,12 @@ the high half also clears it. The GENERAL mask does not enter into
 this. The IRIX driver leaves the MAC path masked and still reads
 MAC_RMAC_ERR_REG during periodic service. Without the read-clear it would see the settled link
 change on every pass and flap carrier. This is a *software expectation*
-observed on the model. Whether silicon clears either latch on a read is
+seen in a model run. Whether silicon clears either latch on a read is
 *unknown*.
 
 IRIX writes GPIO_INT_MASK as all ones or with only bit 63 clear and never
 clears the LINK_UP or LINK_DOWN bits, yet its interface comes up, *software
-expectation*, observed on the model. Which source carries the link
+expectation*, seen in a model run. Which source carries the link
 indication to IRIX is not identified.
 
 Scheduled interrupt
@@ -448,7 +448,7 @@ Scheduled interrupt
 
 The IRIX driver resets the adapter and prints that no interrupts are
 occurring after about 15 s with no interrupt of any kind, *software
-expectation*, observed on the model. A link-up event alone does not
+expectation*, seen in a model run. A link-up event alone does not
 prevent it. The IRIX driver prevents it by programming SCHED_INT_CTRL and
 opening PIC_INT_MASK and TXPIC_INT_MASK, which makes the adapter raise a
 periodic interrupt on the TXPIC path with no traffic and no link change
@@ -470,10 +470,9 @@ is how Linux and OpenBSD acknowledge a polled leaf. A write reaching the
 high half also clears it. IRIX acknowledges by writing: it dispatches
 from GENERAL_INT_STATUS and writes TXPIC_INT_REG without reading it. Without
 the write acknowledgement the latch would stay set and the handler would
-re-enter continuously. This is a *software expectation*, observed on the
-model. The model does not require
-the write to carry the latch bit, since the scheduled interrupt is the
-only source it raises on this leaf.
+re-enter continuously. This is a *software expectation*, seen in a model run.
+The model does not require the write to carry the latch bit, since the
+scheduled interrupt is the only source it raises on this leaf.
 
 .. _sgi-xframe-coalescing:
 
@@ -562,7 +561,7 @@ within the gathered bytes. Otherwise the model logs ``LOG_GUEST_ERROR``
 and sends the frame unchanged. The IRIX driver asks for insertion on
 every TCP and UDP segment and computes only ICMP and ARP checksums in
 software, so it relies on the card to insert the others, *software
-expectation* observed on the model.
+expectation* seen in a model run.
 
 Segmentation offload
 --------------------
@@ -646,9 +645,9 @@ A descriptor is 64 bytes. Word 2 carries three posted sizes: buffer 0 in
 bits 55:48 (8 bits), buffer 1 in bits 47:32 and buffer 2 in bits 31:16.
 Buffers 0 to 2 have their addresses in words 3 to 5. The IRIX driver
 posts about 14, 128 and a jumbo payload, followed by two 4-byte buffers,
-*software expectation*, observed on the model. The model splits a
+*software expectation*, seen in a model run. The model splits a
 classified frame by protocol layer, a layout the IRIX driver accepts,
-*software expectation* observed on the model:
+*software expectation* seen in a model run:
 
 - The 14-byte Ethernet header goes to buffer 0.
 - The IP header, with its options, and any recognised TCP or UDP header
@@ -693,7 +692,7 @@ it is set. TxD uses bit 44 and RxD bit 30. SWAPPER_CTRL resets to zero,
 so the default is big-endian. A big-endian IRIX guest leaves these bits
 clear, and a transmit descriptor written by an IRIX guest decodes as a coherent
 big-endian descriptor and as nonsense little-endian, *software
-expectation*, observed on the model. Linux ``s2io_set_swapper`` sets the
+expectation*, seen in a model run. Linux ``s2io_set_swapper`` sets the
 swap-enable bits only on little-endian hosts, and its comment says the
 device defaults to a format a big-endian driver need not change,
 *software expectation*. Only the read-side bit of each pair is tested.
@@ -715,7 +714,7 @@ The IRIX driver writes SWAPPER_CTRL as ``0xffffeaff`` in the high half and
 ``0xabffbfff`` in the low half, so the value it intends is
 ``0xffffeaffabffbfff``, and reads the byte-swapper constant and the
 XMSI_ADDRESS scratch back as ``0x0123456789abcdef``, *software
-expectation*, observed on the model. Decoded with the OpenBSD bit names,
+expectation*, seen in a model run. Decoded with the OpenBSD bit names,
 all the flip-enable bits are set, the PIF read and write, TxP and MSI
 swap-enable bits are set, and the descriptor, frame and statistics
 swap-enables are clear. The IRIX driver maps its DMA as a byte stream,
@@ -766,11 +765,11 @@ statistics swap-enable, bit 14 of SWAPPER_CTRL: little-endian when set,
 which is Linux, and big-endian when clear, which is IRIX. IRIX
 takes its frame counts from the words at ``0x000`` and ``0x060``, and its
 ``netstat -i`` reads the frame count from the high half of each word,
-*software expectation* observed on the model. The half order of the overflow words at ``0x218`` and
-``0x260`` has no evidence either way, since reaching them takes more than
-4 GiB of counted traffic. Setting exactly one of bits 15 and 14 is not
-modelled: the enable logs ``LOG_UNIMP`` and the word order follows
-bit 14 alone.
+*software expectation* seen in a model run. The half order of the overflow
+words at ``0x218`` and ``0x260`` has no evidence either way, since reaching
+them takes more than 4 GiB of counted traffic. Setting exactly one of bits 15
+and 14 is not modelled: the enable logs ``LOG_UNIMP`` and the word order
+follows bit 14 alone.
 
 Writing STAT_CFG with bit 63 set, through the high half, takes a snapshot
 at once and arms a periodic DMA unless bit 62 asks for a single transfer.

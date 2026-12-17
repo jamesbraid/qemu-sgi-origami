@@ -117,7 +117,7 @@ because the chip and revision match (*inferred*). The IRIX driver
 sets I/O space and never memory space (*software expectation*). In the
 Octane traces the boot firmware writes command ``0x7`` after placing BAR 1,
 which enables memory space, and the kernel later writes ``0x55``, which
-disables it (*observed*).
+disables it (*software expectation*, seen in a model run).
 
 The model's choices for what no source gives, each an *approximation*:
 
@@ -600,7 +600,7 @@ On the LIP ready the driver (*software expectation*):
 
 1. Pauses the sequencer, and aims the TCB pointer at ``0x64``/``0x65`` at the
    reserved LIP TCB number N in each of banks 0, 2, 1, 5, 4 and 3. N is 4 in
-   the observed boot, after the three receive buffers.
+   the model's boot, after the three receive buffers.
 2. Copies the 128-byte LIP TCB to TCB RAM slot N, BAR 3 offsets ``0x80`` to
    ``0xff``, selects scratch page 1 and writes the 128 valid AL_PAs to BAR 3
    ``0x00`` to ``0x7f``, then selects page 0.
@@ -785,48 +785,47 @@ board's Bridge, so the reads return all ones, which do not match the
 identifiers: an *approximation*, since what a real board's Bridge answers is
 *unknown* and only "does not fault, does not match" is known. The stores to
 both selects fail on the model and are logged, and the guest takes no fault
-from them (*observed*, an Octane PCI module boot, whose Bridge behaves the
-same way). ``sgi-fc-board-test`` drives the probe's reads on each machine
+from them in a model boot with an Octane PCI module, whose Bridge behaves
+the same way. ``sgi-fc-board-test`` drives the probe's reads on each machine
 that has an XIO Bridge.
 
-On an Octane under IRIX 6.5.21, both controllers attach and list their
-disks in ``hinv``, ``fx`` opens a disk on port 0, and the console has no
-``error -2 in getting config`` (*observed* on the model, with the board at
-``widget-9`` and disks on both ports). With the BAR 1 the model had before,
+On the model's Octane under IRIX 6.5.21, both controllers attach and list
+their disks in ``hinv``, ``fx`` opens a disk on port 0, and the console has no
+``error -2 in getting config``, with the board at ``widget-9`` and disks on
+both ports. With the BAR 1 the model had before,
 which read 0, the first controller printed that error for ``pci/0`` and
 listed no disk. The error comes from the driver's link-speed read of the
 chip missing a listed value (*software expectation*), and the old register
 trace showed no access reaching device 0.
 
-A trace of the configuration cycles shows the placement (*observed*, 6.5.21
-on the model). The boot firmware sizes the three BARs with all ones and gets
-``0xffffff01`` for BAR 0, ``0xfffff004`` for BAR 1, which is a 64-bit memory
-BAR, and ``0xffffff01`` for BAR 3. It writes 0 to the upper dword at BAR 2,
-steps over it, and places the BARs of device 0 at ``0x200000`` (I/O),
-``0x200000`` (memory) and ``0x204000`` (I/O), and those of device 1 at
-``0x400000``, ``0x400000`` and ``0x404000``. BAR 4 sizes to zero and the walk
-ends there. It writes command ``0x7`` afterwards. It also sizes the ROM
-register at ``0x30``, gets ``0xffff0000``, and writes ``0x210000`` or
+A trace of the configuration cycles of the model's 6.5.21 boot shows the
+placement, a *software expectation*. The boot firmware sizes the three BARs
+with all ones and gets ``0xffffff01`` for BAR 0, ``0xfffff004`` for BAR 1,
+which is a 64-bit memory BAR, and ``0xffffff01`` for BAR 3. It writes 0 to the
+upper dword at BAR 2, steps over it, and places the BARs of device 0 at
+``0x200000`` (I/O), ``0x200000`` (memory) and ``0x204000`` (I/O), and those of
+device 1 at ``0x400000``, ``0x400000`` and ``0x404000``. BAR 4 sizes to zero
+and the walk ends there. It writes command ``0x7`` afterwards. It also sizes
+the ROM register at ``0x30``, gets ``0xffff0000``, and writes ``0x210000`` or
 ``0x410000`` with the enable bit clear. The kernel then reads BAR 0 and BAR 3
 as placed, writes 0 to BAR 1 and BAR 2, and sets command ``0x55``, which
 leaves memory decode off. It does not move BAR 3. Neither the firmware nor
-the kernel enables the ROM (*observed* in the configuration cycles). The
-memory BAR is decoded between the firmware's command write and the
-kernel's; whether anything accesses it or the ROM was not traced and is
-*unknown*.
+the kernel enables the ROM (in that trace). The memory BAR is decoded between
+the firmware's command write and the kernel's; whether anything accesses it or
+the ROM was not traced and is *unknown*.
 
 Before BAR 1 was modelled the firmware's walk stopped at the zero-sized BAR 1
 and never placed BAR 3. The kernel then allocated BAR 3 itself at
-``0x200000`` on device 0, on top of BAR 0 (*observed* in the memory map). A
+``0x200000`` on device 0, on top of BAR 0 (in the model's memory map). A
 debugger breakpoint on the 6.5.21 kernel's allocator showed that its
 reservation of the firmware-placed BAR 0 passes a pool selector that names
-no pool, so the reservation does nothing (*observed*, the values; the
-reading is *inferred* from the binary). That defect is still there, and is
+no pool, so the reservation does nothing (the values were read in a model run;
+the reading is *inferred* from the binary). That defect is still there, and is
 harmless once the firmware has placed every BAR. Whether the same overlap
 happens on a real Octane is *unknown*.
 
 IRIX 6.5.30 on the same Octane model attaches both controllers, and the
-disks on both ports appear in ``hinv`` with no error (*observed*, one run
+disks on both ports appear in ``hinv`` with no error (one run
 each on the 6.5.30m kernel). It sets the ROM register to ``0x800000`` and
 ``0x900000``, again with the enable bit clear.
 

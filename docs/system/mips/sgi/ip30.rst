@@ -578,7 +578,7 @@ part ``030-0890-003``, revision D, and the ``octane2`` record
   carries it is *inferred*.
 - On the model, the stock PROM fails its CPU board NIC diagnostic when a
   ``PM10`` record accompanies two processors and passes it with the
-  ``PM20`` record, a *software expectation* observed on the model only. It
+  ``PM20`` record, a *software expectation* seen in a model run only. It
   shows what the PROM asks of the record, not what hardware reports.
   ``/octane/dual-module-identity`` and ``/octane2/dual-module-identity``
   check the records the machine serves with two processors.
@@ -801,9 +801,9 @@ These are emulator choices for launchers, not hardware facts.
   and the measured Octane2 inventory lists IOC3 ``tty1`` and ``tty2``
   (:ref:`sgi-measured-octane2-hinv`, *established*). Port B is the IRIX
   ``ttyd2`` device: *inferred* on the Octane2 from the measured ``tty2``
-  entry, and *observed* on the model, where IRIX 6.5.13f lists IOC3 serial
-  ``tty2`` and a guest write to ``/dev/ttyd2`` reached the backend and a
-  reply was read back. Timing and flow control on a real port are
+  entry. In a model run IRIX 6.5.13f lists IOC3 serial ``tty2`` and a guest
+  write to ``/dev/ttyd2`` reached the backend and a reply was read back (a
+  *software expectation*). Timing and flow control on a real port are
   *unknown*.
 - PROM dialogue ``none``: no launcher-driven PROM dialogue is defined.
 - Disk bus ``scsi``: the boot disk attaches to the first onboard SCSI

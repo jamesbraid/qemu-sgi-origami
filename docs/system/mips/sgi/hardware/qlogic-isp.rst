@@ -248,7 +248,7 @@ Command and Status together for each PCI device in its I/O configuration
 check and compares all 32 bits with an expected value. For this adapter it
 expects ``0x02000000``: Command 0 and Status ``0x0200``. A model that
 presents a zero Status half fails the I/O slot (*software expectation*,
-observed on the model). No public QLogic document gives a reset
+seen in a model run). No public QLogic document gives a reset
 value for this register. DEVSEL timing as the meaning of Status bits 10:9
 is *established* by :src:`pci-local-bus-2.2`. The reference Octane2's two
 adapters read Status ``0x0200`` after their firmware had set Command
@@ -281,7 +281,7 @@ The ISP12160 differs in these ways.
   requires the whole word back. It writes ``0xf8ff`` to the cache line size
   and Latency Timer word and requires it back. It writes ``0x100`` to the
   power management control word and requires it back (*software
-  expectation*, observed on the model). Reading all five Command bits back
+  expectation*, seen in a model run). Reading all five Command bits back
   says the part implements them. Memory write and invalidate and parity
   error response are corroborated by the ISP12160A sheet's claims of the
   PCI cache commands and of PCI 2.1 compliance. The model leaves the other
@@ -406,7 +406,7 @@ count and address) and, on the ISP12160, all four flat DMA offsets. Linux
 and OpenBSD name the flash and GPIO registers, and no boot path reads them.
 The SGI PROM's SCSI power-on diagnostic writes ``0x000a`` to the two DMA
 control registers once per adapter and reads neither back (*software
-expectation*, observed on the model), so the model keeps no value there.
+expectation*, seen in a model run), so the model keeps no value there.
 
 Bus configuration 1 and the bank window
 ---------------------------------------
@@ -478,7 +478,7 @@ seen, and the next clear after that read takes the line down. Linux 2.2's
 ``drivers/scsi/qlogicisp.c`` (``isp1020_intr_handler()``) reads mailbox 5,
 the response pointer, and then clears. IRIX 6.5.21f reads the pointer,
 works through the ring, writes the acknowledgement, clears and reads bus
-status again (observed under the model, *software expectation*). Without
+status again (*software expectation*, seen in a model run). Without
 the rule, a completion that lands between that read and the clear sits in
 the ring with no interrupt. On the Octane, with two disks busy on one bus,
 IRIX then waits out its command timeout and resets the chip. Real silicon
@@ -712,7 +712,7 @@ count, asynchronous data setup, active negation, tag age limit, selection
 timeout, initiator ID once per bus, target parameters once per target and
 device queue once per target and LUN. Linux issues ``0x0028`` once per
 target. IRIX 6.5.30 issues ``0x003a`` during adapter initialisation before
-its bus scan, observed on the model.
+its bus scan, a *software expectation* seen in a model run.
 
 The firmware status answer sizes the guest's queues and command budget.
 OpenBSD caps what it reads at 512, sizes the response queue at half of it
@@ -776,8 +776,8 @@ loaders that all three drivers share.
 
 The SCSI diagnostic of the stock IP35 PROM (release 6.210, the BaseIO
 image) issues load RAM ``0x0001`` and dump RAM ``0x0003`` against the
-ISP12160 on the Origin 300 IO8 board (*software expectation*, observed on
-the model). It writes a
+ISP12160 on the Origin 300 IO8 board (*software expectation*, seen in a model
+run). It writes a
 pattern through the adapter and reads it back.
 
 Queue initialisation
@@ -959,7 +959,7 @@ The sense bit must stay clear on a GOOD completion. The sense phase means
 that the adapter ran auto-sense, which a target triggers only by returning
 CHECK CONDITION. With the bit raised on every completion, IRIX 6.5.30
 re-issues a CD-ROM's MODE SELECT without bound and never reaches the login
-(*software expectation*, observed on the model). Why IRIX reacts so is
+(*software expectation*, seen in a model run). Why IRIX reacts so is
 *unknown*; a read of its completion path would settle it.
 
 Missing targets
@@ -976,8 +976,8 @@ flags there.
 IRIX 6.5.30 does. On the Origin 200 model with the bit clear, the kernel
 declares a hard error for every absent target on the bus during its scan.
 With the bit set it scans silently, on both channels of an ISP12160
-plugged into the same machine (*software expectation*, observed on the
-model). The PROM SCSI walk completes cleanly with the bit set. Both parts
+plugged into the same machine (*software expectation*, seen in a model run).
+The PROM SCSI walk completes cleanly with the bit set. Both parts
 set the bit. What real silicon reports in this word is *unknown*. For the
 ISP1040 the answer is an *approximation* that satisfies all four consumers.
 For the ISP12160 no source gives the word, and the IRIX behaviour settles
@@ -1121,7 +1121,7 @@ IRIX 6.5.30 asks for byte-stream order and 64-bit addressing on every
 mapping for this adapter. On the Origin 200 model both ISP slots read
 ``0x12099082`` and ``0x12099084`` in the Bridge device register once IRIX is
 up, so bit 19 is set and bits 20 and 13 are clear (*software expectation*,
-observed on the model). IRIX writes no byte-order setting to the adapter
+seen in a model run). IRIX writes no byte-order setting to the adapter
 itself. The kernel keeps queue entries as big-endian structures and swaps
 each 32-bit word in software on the way in and out (*software
 expectation*), so the entries sit in host memory in the little-endian

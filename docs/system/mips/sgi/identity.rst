@@ -34,7 +34,7 @@ it, through a fixed map for each family:
   for example, ``69e5514e`` for ``08:00:69:e5:51:4e``.
 - On the O2 it takes the station address the :term:`PROM` reads from the identity
   chip's memory, bytes 0 to 5 in reverse order, and the last four bytes of
-  that address are the id (*software expectation*, measured in model boots).
+  that address are the id (*software expectation*, seen in model boots).
   The network adapter's own address plays no part
   (:ref:`sgi-ip32-system-serial`). A guest on the model printed ``69e102a0``
   for ``08:00:69:e1:02:a0``.

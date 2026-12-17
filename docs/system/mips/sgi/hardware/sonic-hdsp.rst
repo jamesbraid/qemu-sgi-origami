@@ -2014,8 +2014,8 @@ DSP56301 is made in 80 and 100 MHz grades
 ``dsp-clock``, 80 MHz by default. Another clock scales the rate the
 library measures by 80 MHz over that clock: at 100 MHz it reads 38.4 kHz
 for 48 kHz and rounds that to the nearest standard rate, 32 or 44.056 kHz,
-and Smoke 5.0 then keeps switching to its internal clock (*observed* on
-this model). A static count puts DSP 0's frame loop at 550 to 650
+and Smoke 5.0 then keeps switching to its internal clock (seen in a
+model run). A static count puts DSP 0's frame loop at 550 to 650
 cycles per 48 kHz frame, about 26 to 31 million cycles a second, and the
 images for DSPs 1 to 3 are within a factor of 1.4 of that (*inferred*,
 :src:`sonic-dsp-programs-5.0 monitor images, cycle count by instruction
@@ -2415,7 +2415,7 @@ of 8000: its HDSP library measures the sample rate as DSP 0's frame count
 over 256 periods of timer 2,
 the monitors' frame hand-offs see their flags late, and DSP 0's frame loop
 runs 66% to 95% of the frames (88% to 100% with the strict edge), so the
-rate reads 22050 to 47952 for the card's 48000 (*observed* on this model,
+rate reads 22050 to 47952 for the card's 48000 (seen in a model run,
 init only). At a slack of 1000 every frame ran and it read 48000. Its audio
 init also failed (-660) in both full boots made with slack, cause not
 separated.
@@ -2637,8 +2637,8 @@ reports itself locked, a model choice that follows from the box having no
 clock of its own to lose.
 
 Smoke 5.0 sends more than the scan. Logging each distinct word the box
-receives gives the following (*software expectation*, observed on this
-model with replies of 0, 1 and 0xff to commands 4 to 6; no source
+receives gives the following (*software expectation*, seen in a model
+run with replies of 0, 1 and 0xff to commands 4 to 6; no source
 documents the commands):
 
 - The low byte of a word is data: the box sees ``0x0c80`` as command 4
@@ -2650,7 +2650,7 @@ documents the commands):
   What any of them selects, locks to or reports is *unknown*.
 - The library reads one reply to command 4 and none to commands 5 and 6.
   The words that follow are the same for replies of 0, 1 and 0xff, so
-  nothing in the run depends on the reply (*established* for those
+  nothing in the run depends on the reply (*software expectation* for those
   three values and this set-up, not for others).
 - After start-up the box sees no command for the rest of a run, including
   while Smoke logs "Audio sample rate" 22050, 32000 and 44055.9 several
@@ -3042,16 +3042,17 @@ Model limits
   that it never sizes it again is *unverified*.
 - The shipped DSP programs have run against the model once, under Smoke
   5.0 on an Octane: the card's diagnostic phases pass and the four monitors
-  load (*observed*). The host library's box scan then does not reach the
+  load. The host library's box scan then does not reach the
   box: after a block download, host command ``0xf5`` and an ``0xe1`` command
   29, it polls a DSP 2 status word that never changes until it gives up, and
-  DSP 2 stays in its host-command loop and writes no ESSI register
-  (*observed*). Why the monitor does not start the converter-link routine is
-  *unknown*; answering it takes the monitor's host-command handlers, which no
-  source here records. Beyond that, the unknowns between the model and a
-  working audio device are the Y memory the images use beyond the 256K words,
-  the board's clocks and ESSI wiring, and what the box's receive path does on
-  an idle link; each is listed in :ref:`sgi-sonic-hdsp-approximations`.
+  DSP 2 stays in its host-command loop and writes no ESSI register; all of this
+  is a *software expectation*, seen in that run. Why the monitor does not start
+  the converter-link routine is *unknown*; answering it takes the monitor's
+  host-command handlers, which no source here records. Beyond that, the
+  unknowns between the model and a working audio device are the Y memory the
+  images use beyond the 256K words, the board's clocks and ESSI wiring, and
+  what the box's receive path does on an idle link; each is listed in
+  :ref:`sgi-sonic-hdsp-approximations`.
 
 .. _sgi-sonic-hdsp-approximations:
 
@@ -3254,7 +3255,7 @@ with what would settle it:
        DSP 3 on time. Capped at 1000: a 48 kHz frame is 1,667 clocks with
        about 1,000 spare, and the monitors' frame hand-offs do not
        tolerate a slack of 8000: Smoke 5.0's sample-rate measurement reads
-       low (*observed*); at 1000 it reads 48000
+       low in a model run; at 1000 it reads 48000
    * - ``x-essi1-chain``
      - Off by default; when on, DSP *n*'s ESSI1 transmit feeds DSP
        *n* + 1's ESSI1 receive; no hardware fact

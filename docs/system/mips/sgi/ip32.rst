@@ -800,7 +800,7 @@ project's policy, not the firmware's: a PROM and IRIX accepted
   ``eaddr`` environment variable, the interface's link address and the host id
   from the identity chip's memory, bytes 0 to 5 in reverse order, so
   ``08:00:69:e1:02:a0`` is ``a0 02 e1 69 00 08`` and the host id is
-  ``69e102a0`` (*software expectation*, measured in model boots). A different
+  ``69e102a0`` (*software expectation*, seen in model boots). A different
   address on the Ethernet adapter changed nothing the guest printed, and
   removing the adapter's backend entirely changed nothing. The flash
   environment, the clock's RAM and the disk kept no copy: a machine booted

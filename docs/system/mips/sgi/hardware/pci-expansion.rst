@@ -400,7 +400,7 @@ Octane PCI module
        keeps IRIX attached. A write to either select fails and is logged.
        The 6.5.21 Octane kernel stores to both selects without a fault
        handler (*software expectation*, :src:`ip30-kernel-6.5.21`) and the
-       model's guest takes no fault from the failed store (*observed* with
+       model's guest takes no fault from the failed store (in a model boot with
        the module on an Octane; the adapter was not booted). What a real
        board answers to a write is *unknown*; the model's failure is a
        stand-in, not a measurement.

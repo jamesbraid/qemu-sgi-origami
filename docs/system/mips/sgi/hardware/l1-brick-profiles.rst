@@ -619,7 +619,7 @@ What the model chooses, and the limit of each choice:
   ``identity-index`` for the router, with a third digit from 100. The machine
   builder gives each Cx-brick its module index, because the stock PROM keys
   hubs and routers by these serials and merges bricks that share them
-  (*observed* on the model).
+  (*software expectation*, seen in a model run).
 - Request ``0x0005`` answers the firmware revision ``revision-*``
   configures, 1.44.0 in the Origin 3900 catalogue entries as on the other
   brick profiles, and minus 104 without one. ``version`` prints it as

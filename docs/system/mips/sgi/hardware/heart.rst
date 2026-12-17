@@ -32,7 +32,7 @@ of the chip.
 Facts are rated as described in :ref:`sgi-ratings`. No HEART
 specification is public, so most register behaviour here is
 approximation. What the stock PROM and IRIX kernel did on this model is
-a *software expectation* observed on the model: it shows what that
+a *software expectation* seen in a model run: it shows what that
 software asks of HEART and what the model answered, not what HEART
 does.
 
@@ -74,7 +74,7 @@ Sources
 - The same PROM, :src:`ip30-prom-4.17`, and the IRIX 6.5.30 IP30
   kernel it boots, run on the ``octane2`` model with QEMU's trace events
   recording every HEART and :term:`Bridge` register access. These are software
-  expectations observed on the model. The trace separates PROM from
+  expectations seen in a model run. The trace separates PROM from
   kernel accesses only by a gap in timing after the disk load, so which
   of the two made an access near that boundary is *inferred*, and a
   loader stage in between is not ruled out.
@@ -168,7 +168,7 @@ destination widget for PCI DMA, a *software expectation*; with a zero
 nibble it would send SCSI DMA to widget 0. On the model the PROM reads
 status and the processor ID register repeatedly during startup
 (:src:`ip30-prom-4.17 processor status`), a *software expectation*
-observed on the model; what it would do with another answer is not
+seen in a model run; what it would do with another answer is not
 shown.
 
 OpenBSD reads the processor ID register to learn which processor is
@@ -492,7 +492,7 @@ The request-timeout word is one stored 32-bit value. A 32-bit access at
 low 32 bits and a 64-bit read returns zero in the upper half. On the model
 the PROM writes ``0x28`` to the 32-bit word
 (:src:`ip30-prom-4.17 widget registers`), and the IRIX 6.5.30 IP30 kernel,
-observed on the model, later writes ``0x9c40`` and reads it back. Each is
+seen in a model run, later writes ``0x9c40`` and reads it back. Each is
 a *software expectation*. Neither writes the 64-bit view. The reference
 Octane2 read ``0x28`` after PROM startup (:ref:`sgi-heart-octane2-timeout`);
 that its PROM wrote that value is *inferred* from the same value on the
@@ -514,7 +514,7 @@ On the model the PROM writes ``0x3ff7fc0f`` to the error mask at
 ``0x68``, later writes zero to ``0x44``, writes ``0x3ff7fc0f`` to error
 status at ``0x60`` and acknowledges pending bits 51-58
 (:src:`ip30-prom-4.17 widget registers`). The IRIX 6.5.30 IP30 kernel,
-observed on the model, writes zero to the mask, reads status (zero on
+seen in a model run, writes zero to the mask, reads status (zero on
 the model) and writes zero to it, zeroes ``0x44``, reads cause and
 writes zero to it, then writes ``0x3ff62c07`` to the mask. These are
 each a *software expectation*; they suggest
@@ -534,7 +534,7 @@ only a zero write.
 After a bus error, including the one a guarded probe of an absent PCI
 device takes, the IRIX 6.5.30 kernel reads ``0x60`` (64-bit), ``0x44``,
 ``0x14`` and ``0x1c`` (32-bit), then ``0x90``, ``0x70`` and ``0x78``
-(64-bit), a *software expectation*. Observed on the model, the kernel
+(64-bit), a *software expectation*. In a model run the kernel
 reads each of these, and processor-interface ``0x88``, ``0x90``,
 ``0x98``, ``0xa0`` and ``0xa8``, at least three times before the login
 prompt. Linux names
@@ -666,7 +666,7 @@ guest started without the PROM finds its RAM mapped. These are
 each an *approximation*.
 
 The PROM sizes each bank itself, a *software expectation* from the
-shipped IP30 PROM, observed on the model
+shipped IP30 PROM, seen in a model run
 (:src:`ip30-prom-4.17 memory sizing`). On the model it touches only
 words 0-3. It clears the four descriptors with two 64-bit
 writes, writes a temporary descriptor ``0x81bf0040`` (valid, 2 GiB,
@@ -757,7 +757,7 @@ The PROM also writes mode bits 21, 11 and 4 before its probe and clears
 bit 21 after it, writes ``0x00084000`` to memory refresh and eight
 values ``(index << 16) | 0x21`` to SDRAM mode
 (:src:`ip30-prom-4.17 mode writes`), a *software expectation*
-observed on the model. Every mode write is a read-modify-write. Later
+seen in a model run. Every mode write is a read-modify-write. Later
 it sets mode bits 61-63, which Linux names processor disables for
 processors 1-3, then bit 17 (Linux ``HM_CACHED_PROM_EN``), bit 13
 (``HM_INT_EN``), and finally bits 0-3, 5-8, 10, 12, 14-16 and 25,
@@ -769,7 +769,7 @@ on revision F, so its run leaves the same word, and to zero on revision
 error enables, of which the PROM leaves bit 9 clear, bit 12
 ``HM_DATA_CHK_EN``, 14 ``HM_IO_COH_EN``, 15 ``HM_GLOBAL_ECC_EN`` and 25
 ``HM_COR_ECC_LCK`` (``arch/mips/include/asm/sgi/heart.h`` at
-``db2ddb871435``). The IRIX 6.5.30 IP30 kernel, observed on the model,
+``db2ddb871435``). The IRIX 6.5.30 IP30 kernel, in a model run,
 reads that value and does not change it. The model stores these writes with no
 electrical effect, except as :ref:`sgi-heart-interrupts` and
 :ref:`sgi-heart-ecc` describe.
@@ -859,7 +859,7 @@ source it is waiting on, reads cause, writes zero to it and acknowledges
 through ``0x10028``. It later writes ``0x8c00020000000039`` to mask 0,
 adding bit 58 and device bits 0 and 3-5, and toggles bit 41 off and on
 (:src:`ip30-prom-4.17 interrupt masks`). The IRIX 6.5.30 IP30 kernel,
-observed on the model, clears all four masks, writes ``0x8800440000000000``
+seen in a model run, clears all four masks, writes ``0x8800440000000000``
 (bits 42, 46, 59, 63) to processor 0's mask, adds bits 16, 17, 41, 57 and 58
 and the level-0 device bits 3-6 as it attaches, reads ``0x10038`` in its
 dispatcher and acknowledges a source by writing its bit to ``0x10028``. It
@@ -1227,7 +1227,7 @@ bytes afterwards sees the new contents on the model, because it has no
 instruction cache and discards the code it translated from them. What
 the R10000's instruction cache holds after such a store on real
 hardware is *unknown*.
-The 6.5.30 IP30 PROM, observed on the model after a machine reset,
+The 6.5.30 IP30 PROM, in a model run, after a machine reset,
 writes test patterns this way with bit 21 set over the first page of
 SDRAM, which holds the exception vectors in the low window, before it
 copies its own handlers there, a *software expectation*. Before the
@@ -1259,7 +1259,7 @@ uses the 32-bit direct window (:src:`ip30-prom-4.17 Bridge direct map`).
 The reference Octane2's Bridge holds ``0x00800000`` at its PROM menu
 (:ref:`sgi-bridge-octane2-status`), *established* as that firmware's
 setting.
-The IRIX 6.5.30 IP30 kernel, observed on the model, writes
+The IRIX 6.5.30 IP30 kernel, in a model run, writes
 ``0x00820000``, which sets the bit Linux names ``BRIDGE_DIRMAP_ADD512``,
 but all of its DMA before the login prompt uses 64-bit addresses to
 widget 8. These are each a *software expectation*. On the model, either way
