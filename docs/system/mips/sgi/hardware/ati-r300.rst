@@ -1512,14 +1512,17 @@ one. The model decodes ``US_CODE_EXT`` whatever the mode and the extra
 address words only in the R390 mode.
 
 Which ``US_CODE_EXT`` group the chip pairs with a ``US_CODE_ADDR`` slot for a
-program of two or three nodes is *unknown* (Mesa writes the group ``START(3-n)``
-for its node *n* and stores nodes backwards in the slots); the model pairs a
-slot's high bits with the group of the same number, an *approximation* that is
-exact for one node, which the tests cover. Mesa masks the high texture bits with
-``0x15``, not ``0xf``, so a texture start or end of 64 or more is not
-addressable as written. Whether that is Mesa's error or the chip's layout is
-*unknown*, and the model decodes the four bits as they are, so a program of up to 64
-texture instructions is exact.
+program of two or three nodes is *unknown*. Mesa stores node *n* of a program
+of *last* + 1 nodes in slot ``3 - last + n`` but writes its start and size
+bits in group ``3 - n``. The model decodes that way (Mesa's pairing, an
+*approximation*): the same as pairing slot and group by number for one node and
+for any program whose starts and sizes are all below 64, and different above
+that, where the model runs the program as Mesa meant it. The vectors the tests
+check are what Mesa's emitter writes for nine programs of one to four nodes (a
+*software expectation*, taken from Mesa 26.2.4's emitter and not run on a
+chip); the pairing is one function in the decoder, so the other reading is a
+one-line change. Mesa's register dump reads the fields back the same way, but it
+was added with the emitter and is no independent check.
 
 The model's fp24 arithmetic truncates every result (an *approximation*). Over 100
 dependent steps of a banked Mesa program (275 ALU instructions) its red output is 0.447369

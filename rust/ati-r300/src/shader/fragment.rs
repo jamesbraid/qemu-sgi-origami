@@ -337,6 +337,12 @@ pub(crate) fn fnv_words(words: &[u32]) -> u64 {
     h
 }
 
+/// The `US_CODE_EXT` group of slot `l` in an `nlevel + 1` node program, as Mesa pairs them
+/// (an *approximation*: the chip's pairing is *unknown*). The one place to change it.
+fn ext_group(l: usize, nlevel: usize) -> usize {
+    6 - l - nlevel
+}
+
 impl FragmentProgram {
     /// Decode what the registers describe: the valid indirection levels, in
     /// order, each with its texture and ALU segments.
@@ -367,8 +373,9 @@ impl FragmentProgram {
         let mut high_temps = false;
         for (n, l) in ((3 - nlevel as usize)..4).enumerate() {
             let ca = r.code_addr[l];
-            let alu_start = (ca & 63) as usize + ((ext >> (6 + 6 * l) & 7) as usize) * 64 + alu_off;
-            let alu_n = ((ca >> 6) & 63) as usize + ((ext >> (9 + 6 * l) & 7) as usize) * 64 + 1;
+            let g = ext_group(l, nlevel as usize);
+            let alu_start = (ca & 63) as usize + ((ext >> (6 + 6 * g) & 7) as usize) * 64 + alu_off;
+            let alu_n = ((ca >> 6) & 63) as usize + ((ext >> (9 + 6 * g) & 7) as usize) * 64 + 1;
             let tex_start = ((ca >> 12) & 31) as usize + tex_hi(ca, 24) * 32 + tex_off;
             let tex_n = ((ca >> 17) & 31) as usize + tex_hi(ca, 28) * 32 + 1;
             if alu_start + alu_n > alu_max {
