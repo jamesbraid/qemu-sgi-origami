@@ -426,6 +426,11 @@ counting. An enabled counter asserts IP7 while its bit 31 is set
 :src:`nec-vr10000-series-um-4 PDF p. 247-250`, *established*. The event
 field is four bits (8:5) on the R10000 and five (9:5) on the R12000.
 
+The R14000 and R16000 accept the supervisor count enable, bit 2, as the
+R12000 does (:re:`chips
+devices/r14000_perf_counters/README.md#control-fields
+@02a7b461d96f; software expectation; software`).
+
 Only event 0, Cycles, counts. It counts processor clocks of virtual time,
 the clock Count is derived from. A counter selecting any other event holds
 the value written, because the model has none of the microarchitecture

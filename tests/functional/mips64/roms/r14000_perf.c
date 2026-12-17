@@ -12,6 +12,7 @@
 const char rom_name[] = "r14000_perf";
 
 #define PC_U   (1u << 3)
+#define PC_S   (1u << 2)
 #define PC_IE  (1u << 4)
 #define PC_K   (1u << 1)
 #define PC_EXL (1u << 0)
@@ -137,6 +138,10 @@ void rom_main(void)
     rom_assert_eq(23, PC_EVENT(EV_SCACHE_ECC_CORRECTED) | PC_IE | PC_K | PC_U,
                   rom_get_ctl3());
     rom_assert_eq(24, PC_EVENT(EV_PREFETCH_EXECUTED) | PC_K, rom_get_ctl2());
+
+    /* The supervisor count enable (bit 2) is writable on these parts. */
+    rom_set_ctl2(PC_S | PC_K);
+    rom_assert_eq(26, PC_S | PC_K, rom_get_ctl2());
 
     rom_set_ctl0(0);
     rom_set_ctl2(0);
