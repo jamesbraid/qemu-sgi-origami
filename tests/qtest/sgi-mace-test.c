@@ -601,6 +601,21 @@ static void test_pci_unused_aic_regions(void)
     qtest_quit(s);
 }
 
+/* Bits 1 and 2 are fixed status: set at reset, unchanged by any write. */
+static void test_pci_error_flags_reset(void)
+{
+    QTestState *s = mace_start();
+
+    g_assert_cmphex(qtest_readl(s, MACE_PCI_ERROR_FLAGS), ==, 0x6);
+    qtest_writel(s, MACE_PCI_ERROR_FLAGS, 0);
+    g_assert_cmphex(qtest_readl(s, MACE_PCI_ERROR_FLAGS), ==, 0x6);
+    qtest_writel(s, MACE_PCI_ERROR_FLAGS, 0xffffffff);
+    g_assert_cmphex(qtest_readl(s, MACE_PCI_ERROR_FLAGS), ==, 0x6);
+    qtest_qmp_assert_success(s, "{'execute':'system_reset'}");
+    g_assert_cmphex(qtest_readl(s, MACE_PCI_ERROR_FLAGS), ==, 0x6);
+    qtest_quit(s);
+}
+
 static void test_pci_absent_device(void)
 {
     QTestState *s = mace_start();
@@ -972,6 +987,8 @@ int main(int argc, char **argv)
                    test_pci_bridge_rom_refused);
     qtest_add_func("/sgi/mace/pci-unused-aic-regions",
                    test_pci_unused_aic_regions);
+    qtest_add_func("/sgi/mace/pci-error-flags-reset",
+                   test_pci_error_flags_reset);
     qtest_add_func("/sgi/mace/pci-absent-device", test_pci_absent_device);
     qtest_add_func("/sgi/mace/pci-control-bits", test_pci_control_bits);
     qtest_add_func("/sgi/mace/pci-flush", test_pci_flush);

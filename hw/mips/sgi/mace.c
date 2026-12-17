@@ -591,8 +591,6 @@ static MemTxResult mace_pci_read(void *opaque, hwaddr offset, uint64_t *value,
         *value = s->pci_error_addr;
         return MEMTX_OK;
     case MACE_PCI_ERR_FLAGS:
-        qemu_log_mask(LOG_UNIMP,
-                      "sgi-mace: PCI fixed error capability bits unresolved\n");
         *value = s->pci_error_flags;
         return MEMTX_OK;
     case MACE_PCI_CONTROL:
@@ -1197,7 +1195,7 @@ static void mace_reset_hold(Object *obj, ResetType type)
     s->pci_control = 0;
     s->pci_config_addr = 0;
     s->pci_error_addr = 0;
-    s->pci_error_flags = 0;
+    s->pci_error_flags = MACE_PCI_ERROR_FLAGS_RESET;
     s->pci_wire_level = 0;
     s->pci_bus_level = 0;
     memset(s->compare, 0, sizeof(s->compare));
