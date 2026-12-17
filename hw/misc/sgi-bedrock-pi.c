@@ -105,6 +105,7 @@
 #define PI_ERR_CHECK_MASK    0x3f
 #define PI_RQ_TIMEOUT_MAX_MASK   0xff
 #define PI_RQ_TIMEOUT_SCALE_MASK 0xffffff
+#define PI_RQ_TIMEOUT_SCALE_RESET 0x64
 
 #define PI_PASSWORD 0x53474972756c6573ULL
 #define PI_ERROR_MASK ((1ULL << 35) - 1)
@@ -1317,7 +1318,7 @@ static void pi_reset_enter(Object *obj, ResetType type)
     s->spool_mask = 0;
     s->err_check_enable = 0;
     s->rq_timeout_max = 0;
-    s->rq_timeout_scale = 0;
+    s->rq_timeout_scale = PI_RQ_TIMEOUT_SCALE_RESET;
     seqlock_write_begin(&s->rt_seq);
     s->rt_held = false;
     s->rt_base = 0;
