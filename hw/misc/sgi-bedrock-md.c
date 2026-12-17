@@ -56,6 +56,8 @@ enum {
     (UINT64_C(0xffffffffff) << 20) | (UINT64_C(1) << 63))
 #define MD_THRESHOLD_MASK (UINT64_C(0x7fff) | (UINT64_C(7) << 32) | \
     (UINT64_C(7) << 35))
+/* Refresh threshold of 2048 clocks, enable clear: the header's default. */
+#define MD_REFRESH_RESET UINT64_C(0x800)
 #define MD_SELFTEST_INTERVAL_NS 1000
 #define MD_SELFTEST_COMMAND_MASK 0x71
 #define MD_SELFTEST_COMMAND_BITS 0x7
@@ -3683,7 +3685,7 @@ static void md_reset_registers(SGIBedrockMDState *s)
     s->memory_config = 0;
     md_update_memory_aliases(s);
     memory_region_transaction_commit();
-    s->refresh = 0;
+    s->refresh = MD_REFRESH_RESET;
     s->directory_config = 0;
     memset(s->storage, 0, sizeof(s->storage));
 }

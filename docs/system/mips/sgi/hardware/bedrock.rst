@@ -823,11 +823,14 @@ what the stock PROM programs, a *software expectation*.
    * - ``0x7a0000``
      - refresh control
      - 12, bit 63
-     - ``0``
+     - ``0x800``
      - read/write
-     - Threshold and enable; the header says enable resets to 0
-       (``hubmd.h``), a *software expectation*. Survives soft
-       reset. The live counter reads 0. No refresh runs.
+     - Threshold and enable. The header's reset-default constant is
+       ``0x800`` (threshold 2048 clocks, enable clear) and the PROM
+       register table agrees (:re:`chips
+       devices/bedrock_md/README.md#reset @22039fa27276; software
+       expectation; software`). Survives soft reset. The live counter
+       reads 0. No refresh runs.
    * - ``0x7a0008``
      - junk bus timing
      - 48
@@ -907,7 +910,7 @@ what the stock PROM programs, a *software expectation*.
 Writes to the error registers log ``LOG_GUEST_ERROR`` and are ignored.
 Read-to-clear on the clear aliases is the model's choice; the header
 gives no mechanism. Reset values other than the two queue sizes and
-refresh enable are each an *approximation*. The unit's soft reset keeps memory
+refresh control are each an *approximation*. The unit's soft reset keeps memory
 configuration, refresh threshold and enable, and directory
 configuration, as the header says (``hubmd.h``),
 a *software expectation*; it clears the rest. Other offsets read zero and drop

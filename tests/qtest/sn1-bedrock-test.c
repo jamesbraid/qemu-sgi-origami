@@ -293,7 +293,7 @@ static void test_parent_md_decode_and_reset(void)
     g_assert_cmphex(qtest_readq(s, BASE + 0x2000a0), ==, 0);
     qtest_system_reset(s);
     g_assert_cmphex(qtest_readq(s, MD_BASE + 0x8), ==, 0);
-    g_assert_cmphex(qtest_readq(s, MD_BASE + 0x20000), ==, 0);
+    g_assert_cmphex(qtest_readq(s, MD_BASE + 0x20000), ==, 0x800);
     g_assert_cmphex(qtest_readq(s, MD_BASE + 0x40000), ==, 0);
     qtest_quit(s);
 }

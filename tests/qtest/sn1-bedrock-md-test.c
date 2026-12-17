@@ -1267,7 +1267,7 @@ static void test_reset(void)
     qtest_system_reset(s);
     assert_storage_zero(s);
     g_assert_cmphex(qtest_readq(s, MD(0x8)), ==, 0);
-    g_assert_cmphex(qtest_readq(s, MD(0x20000)), ==, 0);
+    g_assert_cmphex(qtest_readq(s, MD(0x20000)), ==, 0x800);
     g_assert_cmphex(qtest_readq(s, MD(0x40000)), ==, 0);
     g_assert_cmphex(qtest_readq(s, MD(0)), ==, UINT64_MAX);
     g_assert_cmphex(qtest_readq(s, DIRECTORY(DIRECTORY_LINE_01A00000)),
@@ -1916,6 +1916,8 @@ static void test_refresh_mask(void)
 {
     QTestState *s = start("");
 
+    /* Threshold 2048 clocks, enable clear. */
+    g_assert_cmphex(qtest_readq(s, MD(0x20000)), ==, 0x800);
     qtest_writeq(s, MD(0x20000), UINT64_C(0xffffffffff000c35));
     g_assert_cmphex(qtest_readq(s, MD(0x20000)), ==,
                     UINT64_C(0x8000000000000c35));
