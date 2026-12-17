@@ -453,6 +453,13 @@ The revision nibble is zero. This is a choice that makes the public driver
 bind, *approximation*. The IO9's actual PHY identity is *unknown*; a read
 of PHY registers 2 and 3 on an IP53 machine would settle it.
 
+With ``model=bcm5704`` register 3 reads ``0x6190``, model ``0x19``, which the
+Linux ``tg3`` driver recognises as the BCM5704's copper PHY: its id
+``0x60008190`` is what the driver forms from registers 2 and 3
+(:re:`chips devices/bcm5704/README.md#phy-identification-order
+@02a7b461d96f; software expectation; software`). The revision nibble is
+zero, *approximation*.
+
 .. list-table::
    :header-rows: 1
 

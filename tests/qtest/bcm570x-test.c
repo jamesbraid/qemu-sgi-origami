@@ -1188,6 +1188,22 @@ static void test_eeprom_default_image(void)
     bcm_close(&b);
 }
 
+/* The BCM5704's PHY id decodes to model 0x19, the copper part's. */
+static void test_phy_id_bcm5704(void)
+{
+    Bcm b;
+    QTestState *qts = qtest_initf(BCM_MACHINE
+                                  " -netdev user,id=n0"
+                                  " -device bcm570x,model=bcm5704,"
+                                  "addr=%02x.0,netdev=n0", BCM_SLOT);
+
+    bcm_open(&b, qts);
+    g_assert_cmphex(mii_read(&b, BCM_PHY_ADDR, MII_PHYIDR1), ==,
+                    BCM_PHY_IDR1_VALUE);
+    g_assert_cmphex(mii_read(&b, BCM_PHY_ADDR, MII_PHYIDR2), ==, 0x6190);
+    bcm_close(&b);
+}
+
 /* The default image is for the BCM5701 only. */
 static void test_eeprom_no_default_on_bcm5704(void)
 {
@@ -7445,6 +7461,7 @@ int main(int argc, char **argv)
                    test_eeprom_default_image_generated_mac);
     qtest_add_func("/bcm570x/eeprom-no-default-on-bcm5704",
                    test_eeprom_no_default_on_bcm5704);
+    qtest_add_func("/bcm570x/phy-id-bcm5704", test_phy_id_bcm5704);
     qtest_add_func("/bcm570x/eeprom-read-only-backing",
                    test_eeprom_read_only_backing);
     qtest_add_func("/bcm570x/eeprom-bounds-and-device-id",

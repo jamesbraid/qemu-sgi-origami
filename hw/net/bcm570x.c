@@ -3030,6 +3030,8 @@ static void bcm570x_realize(PCIDevice *dev, Error **errp)
                    "(expected bcm5701 or bcm5704)", s->model);
         return;
     }
+    s->phy.id2 = s->model && strcmp(s->model, "bcm5704") == 0 ?
+                 BCM570X_PHY_IDR2_BCM5704 : BCM570X_PHY_IDR2_BCM5701;
     /* The link needs the device in the tree, so it is made here, not at init. */
     qdev_connect_gpio_out_named(DEVICE(&s->phy), "link-changed", 0,
                                 qdev_get_gpio_in_named(DEVICE(s),
