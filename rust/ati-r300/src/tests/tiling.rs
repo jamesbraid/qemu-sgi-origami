@@ -165,3 +165,21 @@ fn rows_in_counts_the_whole_tile_rows_a_range_holds() {
     let lin = layout(4, 10, false, Micro::Linear);
     assert_eq!(lin.rows_in(81), 2);
 }
+
+#[test]
+fn the_block_order_depends_on_the_coordinates_not_on_the_tile_count() {
+    // Unknown on silicon (every public path pads to an even count); this is the model's choice.
+    let wide = |tiles: u32| layout(4, 32 * tiles, true, Micro::Tiled);
+    for (x, y) in (0..160)
+        .step_by(4)
+        .flat_map(|x| (0..64).step_by(2).map(move |y| (x, y)))
+    {
+        let (tx, ty) = (u64::from(x / 32), u64::from(y / 16));
+        let inside = |tiles: u32| wide(tiles).addr(x, y) - (ty * u64::from(tiles) + tx) * 2048;
+        for tiles in [1, 3, 4, 5] {
+            if x / 32 < tiles {
+                assert_eq!(inside(tiles), inside(8), "{tiles} tiles, ({x},{y})");
+            }
+        }
+    }
+}

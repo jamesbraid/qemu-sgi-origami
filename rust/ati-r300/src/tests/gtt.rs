@@ -379,3 +379,13 @@ fn a_byte_swapped_buffer_in_system_memory_is_refused() {
     assert!((0..16).all(|i| sys(&b, STAGING + 4 * i) == Some(0)));
     assert!(b.notes().iter().any(|n| n.contains("byte-swapped")));
 }
+
+#[test]
+fn a_window_inside_the_frame_buffer_range_loses_to_the_board_memory() {
+    // Which window wins an overlap is unknown on the chip; this is the engine's choice.
+    let (board, bus, notes) = drawn_to(0x9_0000, |b| {
+        b.wr(MC_AGP_LOCATION, 0x000f_0008);
+        b.wr(AGP_BASE, 0x8_0000);
+    });
+    assert!(board && !bus, "{notes:?}");
+}

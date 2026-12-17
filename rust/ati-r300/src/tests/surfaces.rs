@@ -231,6 +231,7 @@ fn the_guests_clear_and_gouraud_triangle_draw_into_a_tiled_buffer() {
 /// colour unit writes the corner at the top, and the Z unit the same corner 32 rows down.
 #[test]
 fn a_split_clear_of_a_corner_lands_where_each_units_layout_says() {
+    // Exactly the rectangle is an approximation: AMD leaves the rest of a touched block undefined.
     let mut ib = guest::SPLIT_CLEAR.to_vec();
     let bottom_right = ib.iter().position(|&w| w == 0x00b7_e5df).unwrap();
     ib[bottom_right] = (9 + 1440) | (4 + 1440) << 13;
@@ -529,7 +530,8 @@ fn a_tiled_texture_gives_the_pixels_a_linear_one_gives() {
 #[test]
 fn a_tiled_mip_chain_is_placed_and_switched_as_mesa_places_it() {
     // 128 by 32: its third level, 32 by 8, is wide enough for a macro tile and too short, which
-    // pins the height test (inferred).
+    // pins the height test (software expectation). The model uses `>=` for every chip; Mesa and the
+    // X driver use strict `>` on the R300.
     for (w, h, levels) in [(64, 64, 7), (128, 32, 8)] {
         let raster = mesa_chain(w, h, levels, false, Micro::Linear);
         let tiled = mesa_chain(w, h, levels, true, Micro::Tiled);
