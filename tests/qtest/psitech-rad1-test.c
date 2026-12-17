@@ -431,6 +431,11 @@ static void test_ramdac_round_trip(void)
 {
     QTestState *qts = rad1_init();
 
+    /* The pixel read mask resets to 0xff; the others reset to zero. */
+    g_assert_cmphex(regzero_read(qts, R_RAMDAC_1), ==, 0xffu);
+    g_assert_cmphex(regzero_read(qts, R_RAMDAC_0), ==, 0);
+    g_assert_cmphex(regzero_read(qts, R_RAMDAC_6), ==, 0);
+
     regzero_write(qts, R_RAMDAC_0, 0x11223344u);
     regzero_write(qts, R_RAMDAC_1, 0x55667788u);
     regzero_write(qts, R_RAMDAC_6, 0x99aabbccu);

@@ -322,6 +322,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(PsitechRad1State, PSITECH_RAD1)
 #define RAD1_RAMDAC_R4          0x4030
 #define RAD1_RAMDAC_R5          0x4038
 #define RAD1_RAMDAC_R6          0x4050
+/* The pixel read mask at 0x4010 resets to all pixel bits. */
+#define RAD1_PIXEL_READ_MASK_RESET 0xff
 
 /*
  * Palette write/read registers (Linux include/video/permedia2.h:
@@ -2015,6 +2017,7 @@ static void rad1_reset_hold(Object *obj, ResetType type)
     s->fb_source_delta = 0;
     s->int_enable = 0;
     memset(s->ramdac, 0, sizeof(s->ramdac));
+    s->ramdac[1] = RAD1_PIXEL_READ_MASK_RESET;
 
     memset(s->palette, 0, sizeof(s->palette));
     s->palette_write_index = 0;
