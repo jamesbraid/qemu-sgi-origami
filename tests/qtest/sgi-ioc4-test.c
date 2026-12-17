@@ -332,6 +332,25 @@ static void test_ps2_adapter(void)
     g_assert_nonnull(strstr(contents, "unsupported KBC write width 2"));
 }
 
+/* The PROM writes the GPIO pins at 0x30 and 0x38; they are not modelled. */
+static void test_gpio_accesses_are_logged(void)
+{
+    g_autofree char *log = ioc4_log_file_new();
+    g_autofree char *contents = NULL;
+    QTestState *qts = ioc4_start_ps2(false, log);
+
+    reg_write(qts, 0x30, 0x001000f0);
+    reg_write(qts, 0x38, 0);
+    g_assert_cmphex(reg_read(qts, 0x38), ==, 0);
+
+    qtest_quit(qts);
+    contents = ioc4_log_file_take(log);
+    g_assert_nonnull(contents);
+    g_assert_nonnull(strstr(contents, "write to unsupported BAR offset 0x30"));
+    g_assert_nonnull(strstr(contents, "write to unsupported BAR offset 0x38"));
+    g_assert_nonnull(strstr(contents, "read of unsupported BAR offset 0x38"));
+}
+
 /*
  * The keyboard and mouse ports are always there: every IO9 brings them
  * out, and the device has no switch to leave them unplugged.
@@ -3902,6 +3921,8 @@ int main(int argc, char **argv)
                    test_ata_readback_migration_mode_mismatch);
     qtest_add_func("/sgi-ioc4/uart-clock", test_uart_and_clock);
     qtest_add_func("/sgi-ioc4/ps2-adapter", test_ps2_adapter);
+    qtest_add_func("/sgi-ioc4/gpio-accesses-are-logged",
+                   test_gpio_accesses_are_logged);
     qtest_add_func("/sgi-ioc4/ps2-characters-are-paced",
                    test_ps2_characters_are_paced);
     qtest_add_func("/sgi-ioc4/ps2-drain-then-acknowledge",
