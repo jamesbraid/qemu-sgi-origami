@@ -1461,8 +1461,7 @@ static bool pic_packet(SGIPICHead *s, unsigned pin, bool set)
     hwaddr offset = destination & ((1ULL << 44) - 1);
     bool linked = pic_uses_linked_transport(s->pic);
     bool bedrock = pic_uses_bedrock_interrupts(s->pic);
-    uint64_t packet_value = level |
-        (set ? (bedrock ? 0x100 : 0x10000) : 0);
+    uint64_t packet_value = level | (set ? 0x100 : 0);
     MemTxResult result;
 
     if (set) {
@@ -1488,14 +1487,11 @@ static bool pic_packet(SGIPICHead *s, unsigned pin, bool set)
             .widget = REG(s, 0x20) & 0xf,
         };
 
-        uint64_t word = bedrock ? level | (set ? 0x100 : 0) :
-                                  level | (set ? 0x10000 : 0);
-
         /* A word aimed at node memory lands in the host's byte order. */
         if (pic_uses_shub_profile(s->pic) && !(address & BIT_ULL(47))) {
-            stq_le_p(packet, word);
+            stq_le_p(packet, packet_value);
         } else {
-            stq_be_p(packet, word);
+            stq_be_p(packet, packet_value);
         }
         result = pic_send_interrupt(s, address, packet, sizeof(packet),
                                     &source);
@@ -1507,9 +1503,7 @@ static bool pic_packet(SGIPICHead *s, unsigned pin, bool set)
         goto trace_result;
     } else {
         address_space_stq_be(&s->pic->endpoint[widget].as, offset,
-                             level | (set ? (bedrock ?
-                                              0x100 : 0x10000) : 0),
-                             MEMTXATTRS_UNSPECIFIED, &result);
+                             packet_value, MEMTXATTRS_UNSPECIFIED, &result);
     }
     if (result != MEMTX_OK) {
         qemu_log_mask(LOG_GUEST_ERROR,

@@ -1171,7 +1171,9 @@ never writes bits 63:56. SGI's Linux 2.4 stores the whole word with bits
 63:56 zero. SGI's Linux 5.3 retargets only bits 47:0. No software that
 we hold reads bits 63:56, so the model stores them and ignores them;
 what the chip does with them is *unknown*. The head writes an eight-byte big-endian packet
-to that address: ``0x100 | level`` to set, ``level`` to clear. Levels
+to that address: ``0x100 | level`` to set, ``level`` to clear, also with a
+target that is not a Bedrock, because no source gives another form,
+*inferred*. Levels
 outside 7 to 127 are refused with ``LOG_GUEST_ERROR`` before any packet
 is sent. The Linux IP35 port allocates levels above 6, a *software
 expectation*. Bit 6 of the value selects the Bedrock pending bank and
