@@ -200,14 +200,18 @@ Properties
 ``product`` is ``x1``, ``x2`` or ``x3``. ``vram-mib`` sets the frame buffer size.
 
 ``agp=on`` gives function 0 an AGP capability (ID 2) at the head of its
-capability list: version 3.0, with status ``0x7d00022b`` (4x and 8x, AGP 3.0
-mode, 64-bit and sideband addressing, 126 requests) and a command register
+capability list: version 3.0, with status ``0xff00021b`` (4x and 8x, AGP 3.0
+mode, fast writes, sideband addressing, 256 requests, 64-bit addressing
+clear) and a command register
 that stores the rate, enable, sideband, 64-bit, calibration, request-size and
 queue-depth fields. The capability does nothing: no bridge consults it and no
 AGP transfer is modelled. The Prism's PROM enables its AGP path only when the
 status has bits 3 and 1 set (:ref:`prism-graphics-agp`), a *software
-expectation*. Which bits a real R300 or R350 reports is *unknown*, so the
-values are an *approximation*. It is off by default, which is the Onyx4's
+expectation*. The word is the flags a public capture of an R420 (a Mobility
+Radeon 9800) prints, read with the AGP bit meanings, an *inferred* value for
+the R420 products; the other products report the same word and what a real
+R300, R350 or Prism board reports is *unknown*, so the value is an
+*approximation*. It is off by default, which is the Onyx4's
 card.
 
 ``vga-posted=on`` makes function 0 reset, and be reset, in colour text mode
@@ -1597,10 +1601,10 @@ of the four pipes through ``SU_REG_DEST`` bit *n* to read its own count.
 guest finds the card's VGA text window enabled. It never reads ``0xf5c`` (the
 AGP status mirror) and no code on its path calls ``MC_IND_INDEX`` or
 ``_DATA``, which the model keeps as 64 stored entries. The card's AGP status at
-capability offset 4 is the same ``0x7d00022b`` the other products report: the
-PROM needs bits 3 and 1, and the R420's own word is *unknown* (the vendor driver's
-printed ``0x7d00023a`` is the bridge's word, not the chip's), so the value is an
-*approximation*.
+capability offset 4 is the same ``0xff00021b`` the other products report: the
+PROM needs bits 3 and 1, and the word is *inferred* from a public R420 capture
+(the vendor driver's printed ``0x7d00023a`` is the bridge's word, not the
+chip's). A Prism board's own value is *unknown*.
 
 .. _sgi-ati-r300-display:
 

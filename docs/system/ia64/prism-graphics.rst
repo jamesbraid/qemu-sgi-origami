@@ -224,14 +224,14 @@ expectation*). The model reports:
        tests nothing on it)
      - *software expectation*
    * - ``+4``
-     - ``0x7d00022b``
-     - status: 4x and 8x (bits 0 and 1), AGP 3.0 mode (bit 3), 64-bit
-       addressing (bit 5), sideband addressing (bit 9), 126 requests
-       (bits 31:24)
-     - *software expectation* (bits 1 and 3, which the PROM tests, and bits 5
-       and 9, which Linux reads next), *unknown* (every other bit and the
-       request-queue depth, which the PROM does not read; the model's values
-       are an *approximation*)
+     - ``0xff00021b``
+     - status: 4x and 8x (bits 0 and 1), AGP 3.0 mode (bit 3), fast writes
+       (bit 4), sideband addressing (bit 9), 256 requests (bits 31:24); the
+       64-bit bit (5) is clear
+     - *software expectation* (bits 1 and 3, which the PROM tests), *inferred*
+       (the word, from a public R420 capture), *unknown* (what a Prism board
+       reports and the request-queue depth, which the PROM does not read; the
+       model's values are an *approximation*)
    * - ``+8``
      - ``0x00000000``
      - command, writable in the rate, fast-write, 4G, enable, sideband,
