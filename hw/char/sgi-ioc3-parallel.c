@@ -30,11 +30,14 @@
 #define TL16_CNFGA_RESERVED          0x0fu
 #define TL16_CNFGB_IRQ7              (1u << 3)
 #define TL16_CNFGB_DMA3              3u
+/* DCR bits 7:6 are reserved and reset to 1 (SLLS222A Table 17). */
+#define TL16_DCR_RESET               0xc0u
 
 struct SGIIOC3ParallelPart {
     uint16_t fifo_depth;
     uint8_t config_a;
     uint8_t config_b;
+    uint8_t control_reset;
     bool readonly_config;
     bool overwrite_full;
 };
@@ -45,6 +48,7 @@ static const SGIIOC3ParallelPart sgi_ioc3_parallel_parts[] = {
         .fifo_depth = SGI_IOC3_PAR_TL16_FIFO_DEPTH,
         .config_a = TL16_CNFGA_IMPLEMENTATION_ID | TL16_CNFGA_RESERVED,
         .config_b = TL16_CNFGB_IRQ7 | TL16_CNFGB_DMA3,
+        .control_reset = TL16_DCR_RESET,
         .readonly_config = true,
         .overwrite_full = true,
     },
@@ -488,7 +492,7 @@ static void sgi_ioc3_parallel_reset_hold(Object *obj, ResetType type)
     s->dma_control = 0;
 
     s->data = 0;
-    s->control = 0;
+    s->control = s->part->control_reset;
     s->config_a = 0;
     s->config_b = 0;
     s->extended = 0;
