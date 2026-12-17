@@ -1441,9 +1441,8 @@ static bool odyssey_configure(SGIOdysseyState *s, IrisVproConfig *cfg)
             .abi_version = IRIS_ENGINE_ABI_VERSION,
             .struct_size = sizeof(IrisVproConfig),
             .mode = s->engine_inline ? 0 : 1,
-            .gpu = !s->gpu_enabled ? IRIS_ENGINE_GPU_NONE :
-                   g_strcmp0(getenv("SGI_GPU"), "software") ?
-                   IRIS_ENGINE_GPU_AUTO : IRIS_ENGINE_GPU_SOFTWARE,
+            /* x-gpu uses the shared device, which picks its adapter. */
+            .gpu = IRIS_ENGINE_GPU_NONE,
         },
         .product = s->product,
         .nic_record = s->nic_record,
@@ -2103,7 +2102,7 @@ static const Property odyssey_properties[] = {
     DEFINE_PROP_UINT64("nic-serial", SGIOdysseyState, nic_serial,
                        0x51454d55ULL << 16 | 'G' << 8),
     DEFINE_PROP_STRING("nic-record", SGIOdysseyState, nic_record),
-    /* The engine draws on a host GPU; SGI_GPU=software prefers lavapipe. */
+    /* The engine draws on a host GPU; a software one needs SGI_GPU=software. */
     DEFINE_PROP_BOOL("x-gpu", SGIOdysseyState, gpu_enabled, false),
     /* Off only to compare against the unposted path in a test. */
     DEFINE_PROP_BOOL("x-posted-fifo", SGIOdysseyState, posted_fifo, true),
