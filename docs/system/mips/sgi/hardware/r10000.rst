@@ -531,7 +531,11 @@ A denormalized result with FS clear takes the same exception
 :src:`nec-vr10000-series-um-4 p. 282-284, 349`, *established*. ``MOV``
 and conditional ``MOV`` take no denormal-input exception.
 
-The model applies the input check to ``ADD.S`` and ``DIV.S`` only. It
+The model applies the input check to ``ADD.S`` and ``DIV.S`` only, on
+the R10000, R12000, R14000 and R16000. The R14000 and R16000 take the
+R12000's rule, *inferred*: no manual describes their arithmetic
+(:re:`chips devices/r14000/README.md#floating-point-arithmetic
+@02a7b461d96f; inferred; spec page`). It
 applies the result check to ``ADD``, ``SUB``, ``MUL``, ``DIV``, the four
 multiply-add forms and ``RECIP`` in both precisions, to ``CVT.S.D`` and
 to ``ABS`` and ``NEG``, raising E alone and discarding the operation's
@@ -777,8 +781,9 @@ machines and of the 500 and 600 MHz C-brick entries (:ref:`sgi-sn-cbrick-r14000-
 operations, Count and Compare with the adjacent-write recovery, the
 partial ``LWR`` rule, the denormal-result and ``CVT.L`` traps,
 ``reset-mode`` and PRId through ``r14000-prid`` (implementation
-``0x0f``). Unlike the R10000 and R12000 it has no input-denormal trap,
-and it has four counters without counter interrupts. Like the R16000 it
+``0x0f``). Like the R10000 and R12000 it traps a denormalized
+``ADD.S`` or ``DIV.S`` input with FS clear, *inferred*, and it has four
+counters without counter interrupts. Like the R16000 it
 carries the nine-bit secondary-cache syndrome field in bits 31:23 of
 performance control 0 (:ref:`sgi-r10000-limits`). Its
 machine-specific detail belongs with the SN1 machines.
@@ -907,7 +912,7 @@ Tests
 - ``tests/qtest/sn0-r10k-perf-migration-test.c``: counter migration, the
   secondary-cache arrays across migration and Index Store Data padding.
 - ``tests/functional/mips64/test_r10k_fpu.py``: the denormal input and
-  result vectors on the R10000, R12000 and R16000.
+  result vectors on the R10000, R12000, R14000 and R16000.
 - ``tests/functional/mips64/test_r10000_tlb_cache.py``: TLB remapping
   under algorithms 2 and 3, sign extension and the separation of
   diagnostic arrays from memory.
