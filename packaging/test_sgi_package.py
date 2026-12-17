@@ -4,7 +4,10 @@
 
 import importlib.machinery
 import importlib.util
+import io
 import json
+import re
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -102,6 +105,25 @@ class MissingTags(unittest.TestCase):
                 pkg.package(args)
         vcpkg.assert_not_called()
         libraries.assert_not_called()
+
+
+    def test_windows_checks_the_rust_version_before_the_libraries(self):
+        args = mock.Mock(platform=None, tag=None, commit='0' * 40,
+                         work_dir=Path(tempfile.mkdtemp()))
+        self.addCleanup(shutil.rmtree, args.work_dir)
+        with (mock.patch.object(pkg, 'host_platform', return_value='windows'),
+              mock.patch.object(pkg, 'host_architecture',
+                                return_value='x86_64'),
+              mock.patch.object(pkg, 'source_version', return_value='11.1.50'),
+              mock.patch.object(pkg, 'git_commit', return_value='0' * 40),
+              mock.patch.object(pkg, 'development_label', return_value='dev'),
+              mock.patch.object(pkg, 'package_version', return_value='1'),
+              mock.patch.object(pkg, 'output',
+                                return_value='rustc 1.100.2 (abc 2026-12-01)'),
+              mock.patch.object(pkg, 'ensure_vcpkg') as vcpkg):
+            with self.assertRaises(pkg.PackageError):
+                pkg.package(args)
+        vcpkg.assert_not_called()
 
 
 class Flags(unittest.TestCase):
@@ -430,6 +452,77 @@ class RustLicences(unittest.TestCase):
             (texts / 'MIT.txt').write_text('mit')
             with self.assertRaises(pkg.PackageError):
                 pkg.copy_rust_licences(prefix, licences, 'rust')
+
+    def test_given_notices_replace_the_toolchains_own(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prefix, licences = Path(tmp) / 'mingw64', Path(tmp) / 'licenses'
+            licences.mkdir()
+            texts = prefix / 'share/doc/rustc/licenses'
+            texts.mkdir(parents=True)
+            (texts / 'MIT.txt').write_text('mit')
+            (prefix / 'share/doc/rustc/COPYRIGHT-library.html').write_text('stub')
+            full = Path(tmp) / 'full.html'
+            full.write_text('with crates')
+            pkg.copy_rust_licences(prefix, licences, notices=full)
+            self.assertEqual(
+                (licences / 'rust.COPYRIGHT-library.html').read_text(),
+                'with crates')
+
+    def test_the_official_notices_are_fetched_pinned_and_version_checked(self):
+        member = 'rustc-1.100.1-x/rustc/share/doc/rust/COPYRIGHT-library.html'
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / 'pin').mkdir()
+            (tmp / 'work').mkdir()
+            component = tmp / 'rustc.tar.xz'
+            with tarfile.open(component, 'w:xz') as tar:
+                data = b'full notices'
+                info = tarfile.TarInfo(member)
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+                directory = tarfile.TarInfo(
+                    'rustc-1.100.1-x/rustc/share/doc/rust')
+                directory.type = tarfile.DIRTYPE
+                tar.addfile(directory)
+            pin = {'version': '1.100.1', 'url': component.as_uri(),
+                   'sha256': pkg.sha256(component), 'member': member}
+            old, pkg.HERE = pkg.HERE, tmp / 'pin'
+            try:
+                (tmp / 'pin/rust-notices.json').write_text(json.dumps(pin))
+                for text in ('rustc 1.100.1 (20ddd0171 2026-11-25)\n',
+                             'rustc 1.100.1 (20ddd0171 2026-11-25) '
+                             '(Rev1, Built by MSYS2 project)\n'):
+                    found = pkg.fetch_rust_notices(tmp / 'work', text)
+                    self.assertEqual(found.read_bytes(), b'full notices')
+                for text in ('rustc 1.100.2 (abc 2026-12-01) '
+                             '(Rev1, Built by MSYS2 project)\n', ''):
+                    with self.assertRaises(pkg.PackageError):
+                        pkg.fetch_rust_notices(tmp / 'work', text)
+                pin['sha256'] = '0' * 64
+                (tmp / 'pin/rust-notices.json').write_text(json.dumps(pin))
+                found.unlink()
+                with self.assertRaises(pkg.PackageError):
+                    pkg.fetch_rust_notices(tmp / 'work',
+                                           'rustc 1.100.1 (abc 2026-11-25)\n')
+                for bad in ('rustc-1.100.1-x/missing.html',
+                            'rustc-1.100.1-x/rustc/share/doc/rust'):
+                    pin.update(sha256=pkg.sha256(component), member=bad)
+                    (tmp / 'pin/rust-notices.json').write_text(
+                        json.dumps(pin))
+                    with self.assertRaises(pkg.PackageError):
+                        pkg.fetch_rust_notices(
+                            tmp / 'work', 'rustc 1.100.1 (abc 2026-11-25)\n')
+            finally:
+                pkg.HERE = old
+
+    def test_the_pin_is_a_hashed_official_release_component(self):
+        pin = json.loads((HERE / 'rust-notices.json').read_text(
+            encoding='utf-8'))
+        self.assertRegex(pin['url'], r'^https://static\.rust-lang\.org/dist/'
+                         rf'.*/rustc-{re.escape(pin["version"])}-')
+        self.assertRegex(pin['sha256'], r'^[0-9a-f]{64}$')
+        self.assertTrue(pin['member'].endswith(
+            '/rustc/share/doc/rust/COPYRIGHT-library.html'))
 
 
 class Dxc(unittest.TestCase):
