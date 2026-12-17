@@ -334,6 +334,7 @@ case "${1-}" in
                     -e QEMU_TEST_REQUIRE_TAP=1
                     -v qemu-ci-mesa:/mesa-cache
                     -e MESA_SHADER_CACHE_DIR=/mesa-cache
+                    -e SGI_GPU=software
                     -v qemu-ci-cargo:/cargo-cache
                     -e CARGO_HOME=/cargo-cache/home
                     -e QEMU_TEST_UNAVAILABLE=SGI_RENDER_NODE,XORRISOFS,VULKAN_EXPORT,CRIME_REPLAY_MODEL,HOST_MEMORY)

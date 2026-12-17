@@ -25,6 +25,13 @@ pub fn product_options() -> GpuOptions {
     GpuOptions { backend: if cfg!(windows) { "dx12".into() } else { "auto".into() }, ..GpuOptions::default() }
 }
 
+/// No adapter opened for `what`: a failure under IRIS_REQUIRE_GPU=1 (a lost SGI_GPU=software
+/// opt-in must not pass vacuously), otherwise a note.
+pub fn no_gpu(what: &str, why: &str) {
+    assert!(std::env::var("IRIS_REQUIRE_GPU").as_deref() != Ok("1"), "no GPU for the {what}: {why}");
+    eprintln!("SKIPPED: no GPU for the {what}: {why}");
+}
+
 /// The default adapter, or `None` with a note: lavapipe in CI, the RTX 4090 on the host.
 pub fn open_gpu(what: &str) -> Option<Arc<Gpu>> {
     match Gpu::new(&GpuOptions::default(), Box::new(|_| {})) {
@@ -33,7 +40,7 @@ pub fn open_gpu(what: &str) -> Option<Arc<Gpu>> {
             Some(g)
         }
         Err(e) => {
-            eprintln!("SKIPPED: no GPU for the {what} parity test: {e}");
+            no_gpu(&format!("{what} parity test"), &e);
             None
         }
     }

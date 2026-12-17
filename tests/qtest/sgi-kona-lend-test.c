@@ -639,6 +639,7 @@ static void test_bench(void)
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
+    qtest_gpu_software_default();
     qtest_add_func("sgi-kona-lend/cpu-viewer-keeps-getting-frames",
                    test_cpu_viewer_keeps_getting_frames);
     qtest_add_func("sgi-kona-lend/lent-frame", test_lent_frame);

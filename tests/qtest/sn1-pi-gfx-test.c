@@ -19,6 +19,7 @@
 #include "qemu/osdep.h"
 #include "qemu/bswap.h"
 #include "libqtest.h"
+#include "gpu-prereq.h"
 #include "qobject/qdict.h"
 #include "sgi-test.h"
 #include "sgi-wait.h"
@@ -1094,6 +1095,9 @@ static void test_ip53_scanout_does_not_wait_for_slice(void)
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
+    if (g_getenv("ODSY_TEST_GPU")) {
+        qtest_gpu_software_default();
+    }
     /* Every other case runs processors. */
     if (!qtest_has_accel("tcg")) {
         return g_test_run();

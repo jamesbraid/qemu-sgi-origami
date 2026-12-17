@@ -1030,6 +1030,7 @@ int main(int argc, char **argv)
     int fd, ret;
 
     g_test_init(&argc, &argv, NULL);
+    qtest_gpu_software_default();
     fd = g_file_open_tmp("sgi-odyssey-lend-prom-XXXXXX", &prom_path, NULL);
     g_assert_cmpint(fd, >=, 0);
     g_assert_cmpint(write(fd, erased, sizeof(erased)), ==, sizeof(erased));
