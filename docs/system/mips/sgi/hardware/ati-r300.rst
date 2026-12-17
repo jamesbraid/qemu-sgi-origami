@@ -696,9 +696,9 @@ linear and tiled surfaces (:ref:`sgi-ati-r300-tiled-3d`).
 
 Anything else a draw reads is refused by name with a note, and the draw is
 dropped: fixed-function fog (neither guide gives its equations; fog done in the
-fragment program works), alpha to mask, Hyper-Z, dithering, byte-swapped
-buffers, user clip planes, line texture stuffing, the wFlags triangle and cube,
-volume and compressed textures. The engine does not invent behaviour for them.
+fragment program works), alpha to mask, Hyper-Z, multisampling, dithering,
+byte-swapped buffers, user clip planes, line texture stuffing, the wFlags
+triangle and cube, volume and compressed textures. The engine does not invent behaviour for them.
 
 The mipmap level of detail is the GL one, from the texture coordinate one pixel
 across and one down; the guides give no formula, so it is an *approximation*,
@@ -1075,9 +1075,8 @@ writes whole micro blocks, so that a rectangle that ends inside one overwrites
 its other pixels, is *inferred* from the guide and not modelled. The other
 ``ZB_BW_CNTL`` bits are Hyper-Z (bits 0, 2, 3 and 4), which Linux refuses
 without ownership and Mesa asks for only on an R5xx part. The model refuses a
-draw with bit 0 (``HIZ_ENABLE``) as before; bits 2 to 4 (fast fill and the
-compression bits) are stored and not modelled, as before, and no fast-clear or
-compression memory exists.
+draw with any of them set (``HIZ_ENABLE``, fast fill and the compression
+bits), and no fast-clear or compression memory exists.
 
 Textures
 --------
