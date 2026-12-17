@@ -117,15 +117,24 @@ class EveryKind(Base):
         self.assertEqual(self.problems('macos', files),
                          [f'{KINDS["macos"]}: licenses/qemu.COPYING.LIB is empty'])
 
-    def test_template_fields_fail_except_in_the_rust_catalogue(self):
+    def test_template_fields_fail_except_in_the_rust_ncsa_template(self):
         files = files_for('linux')
         files['licenses/libchdman-rs-1.2.3.mame.BSD-3-Clause'] = (
             b'Copyright <YEAR> <COPYRIGHT HOLDER>\n')
         files['licenses/rust.MIT.txt'] = b'Copyright <YEAR> <COPYRIGHT HOLDER>\n'
+        files['licenses/rust.NCSA.txt'] = b'Copyright (c) <YEAR> <OWNER>\n'
         found = self.problems('linux', files)
         self.assertEqual(found, [
             f'{KINDS["linux"]}: licenses/libchdman-rs-1.2.3.mame.BSD-3-Clause '
-            'still has template fields in place of a notice'])
+            'still has template fields in place of a notice',
+            f'{KINDS["linux"]}: licenses/rust.MIT.txt still has template '
+            'fields in place of a notice'])
+
+    def test_every_kind_ships_the_rust_standard_library_notices(self):
+        for kind in KINDS:
+            with self.subTest(kind):
+                self.assertIn('rust.COPYRIGHT-library.html',
+                              check.manifest()[kind])
 
     def test_a_name_that_is_not_a_release_archive_is_refused(self):
         self.assertEqual(self.problems('linux', files_for('linux'), 'notes.tar.gz'),

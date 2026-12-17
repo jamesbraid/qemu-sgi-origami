@@ -96,6 +96,7 @@ class AndroidBuild(unittest.TestCase):
         texts = self.sysroot / 'share/doc/rust/licenses'
         texts.mkdir(parents=True)
         (texts / 'Apache-2.0.txt').write_text('apache')
+        (texts.parent / 'COPYRIGHT-library.html').write_text('holders')
         patcher = patch.object(android, 'rust_sysroot', return_value=self.sysroot)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -257,6 +258,7 @@ class AndroidBuild(unittest.TestCase):
                 with tarfile.open(archive.with_name(name)) as tar:
                     names = tar.getnames()
                     self.assertEqual(tar.extractfile('licenses/rust.Apache-2.0.txt').read(), b'apache')
+                    self.assertEqual(tar.extractfile('licenses/rust.COPYRIGHT-library.html').read(), b'holders')
                 self.assertIn('licenses/sgi-gpu.THIRD-PARTY-NOTICES.txt', names)
 
     def test_gpu_notices_only_ship_when_the_gpu_back_end_linked(self):
@@ -276,6 +278,15 @@ class AndroidBuild(unittest.TestCase):
             with (patch.object(android, 'run'),
                   patch.object(android, 'capture', side_effect=fake_llvm),
                   self.assertRaisesRegex(ValueError, 'Rust licence')):
+                android.pack(build, Path('/ndk'), work, 'arm64', out, None)
+
+    def test_archive_refuses_a_toolchain_without_the_rust_holder_notices(self):
+        with tempfile.TemporaryDirectory() as directory:
+            build, work, out = make_build(Path(directory))
+            (self.sysroot / 'share/doc/rust/COPYRIGHT-library.html').unlink()
+            with (patch.object(android, 'run'),
+                  patch.object(android, 'capture', side_effect=fake_llvm),
+                  self.assertRaisesRegex(ValueError, 'Rust standard library notices')):
                 android.pack(build, Path('/ndk'), work, 'arm64', out, None)
 
     def test_tests_archive_refuses_a_test_without_16k_alignment(self):

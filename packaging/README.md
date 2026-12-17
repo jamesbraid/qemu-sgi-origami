@@ -52,8 +52,8 @@ in `licenses/`:
   `packaging/licenses/` holds the replacement (nettle and libunistring).
 - The Rust crates of QEMU's Rust devices, linked statically from the
   `subprojects/` crate wraps: each crate's licence files are
-  `licenses/<crate>-<version>.LICENSE*`, and the standard library's texts on
-  Windows are `licenses/rust.*`.
+  `licenses/<crate>-<version>.LICENSE*`, and the standard library's texts are
+  `licenses/rust.*`.
 - Windows with the GPU back end: the DirectX Shader Compiler, whose
   `dxcompiler.dll` and `dxil.dll` sit in `bin/` beside the emulator and whose
   texts are `licenses/dxc.*`. wgpu loads them at run time and falls back to
@@ -66,7 +66,14 @@ in `licenses/`:
   and winpthreads, whose texts are `licenses/libstdc++.*`, `licenses/libgcc.*`
   and `licenses/winpthreads.COPYING`. A runtime DLL the programs import is
   also copied into `bin/`. The Rust standard library the Rust devices link
-  statically has its texts in `licenses/rust.*`.
+  statically has its texts in `licenses/rust.*`: the toolchain's licence
+  templates, and `rust.COPYRIGHT-library.html`, which names the copyright
+  holders that fill them.
+
+`licence-manifest.json` lists every text each platform's archive ships. It is
+a closed set: `check-archive-licences.py` fails the release `licences` job on a
+text the manifest does not name or one it names that is missing, so a new
+library or crate fails until its text is added to the manifest.
 
 When the build links the GPU back end (`rust/sgi-gpu`), the licence texts of
 its Rust crates are in `licenses/sgi-gpu.THIRD-PARTY-NOTICES.txt`, copied from
