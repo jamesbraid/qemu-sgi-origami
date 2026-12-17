@@ -14,4 +14,7 @@ sgi_visws_flash_abort(uint32_t sectors) "erase aborted in its window, sector mas
 sgi_cobalt_doorbell(uint64_t offset, uint32_t link, bool woke) "flush view 0x%" PRIx64 " link 0x%08x woke %d"
 
 # visws-tpr.c
+visws_tpr_unused(unsigned cpus, bool kvm) "task-priority patcher does not apply: %u processors, kvm %d"
+visws_tpr_no_vapic(void) "task-priority patcher does not apply: no vapic device (a CPU without a local APIC)"
+visws_tpr_look(unsigned tries, unsigned writes) "task-priority patcher: look %u at the guest, not a Windows kernel yet, after %u engine writes"
 visws_tpr_install(unsigned tries) "task-priority patcher: kvmvapic ROM installed after %u looks at the guest"

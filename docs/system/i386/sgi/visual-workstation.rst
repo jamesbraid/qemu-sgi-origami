@@ -199,9 +199,10 @@ Physical address map
      - *software expectation*
    * - ``0x000d8000``
      - ``0x2400``
-     - With ``tpr-patching=on`` (:ref:`sgi-visws-tpr`), the ``kvmvapic``
-       option ROM image, inside the PROM's copy of its modules. Absent by
-       default.
+     - Under KVM with one processor, unless ``tpr-patching=off``
+       (:ref:`sgi-visws-tpr`), the ``kvmvapic`` option ROM image, inside the
+       PROM's copy of its modules, once a Windows kernel runs. Absent
+       otherwise.
      - *approximation*
    * - ``0x000f0020``
      - 32 bytes
@@ -990,12 +991,17 @@ TCG as before.
 Task-priority patching
 ----------------------
 
-``-machine visws320,tpr-patching=on`` (and ``visws540``) is off by default.
-It needs KVM and one processor, and the machine refuses to start without
-them. Under KVM every task-priority register access of a Windows kernel is
-a VM exit (about 1.5 µs each). The option puts QEMU's ``kvmvapic`` patcher
-to work on them, without a change to that device: the PROM runs no option
-ROMs, so the machine does what the ROM's start-up does itself.
+``tpr-patching`` is on by default on ``visws320`` and ``visws540``. It acts
+only when the machine runs under KVM with one processor and a local APIC.
+Under TCG or with more than one processor the machine starts as usual and
+the option does nothing, with no message. A ``kvmvapic.bin`` that is missing
+or is not a vapic option ROM still prints a warning and turns the patcher
+off. ``-machine visws320,tpr-patching=off`` turns it off, so that no guest's
+memory is rewritten; that is for debugging. Under KVM every task-priority
+register access of a Windows kernel is a VM exit (about 1.5 µs each). The
+option puts QEMU's ``kvmvapic`` patcher to work on them, without a change to
+that device: the PROM runs no option ROMs, so the machine does what the
+ROM's start-up does itself.
 
 - Once an access to the engine's register file comes from a running Windows
   kernel (paging on, a processor control block behind ``FS``, and the
@@ -1032,10 +1038,16 @@ ROMs, so the machine does what the ROM's start-up does itself.
   and the second boot reached the patched state). A snapshot saved from a
   patched run and loaded twice on each of NT 4.0 and Windows 2000 kept its
   ROM, was not patched twice and ran Doom on (*observed*, one save and two
-  loads per guest). Loading a snapshot taken without the option into a
-  machine with it is *unknown*, as are a second processor, TCG, and
-  Windows releases other than NT 4.0 SP4 and Windows 2000 SP4.
-- With the option on and a guest that is no Windows kernel, the machine
+  loads per guest). A snapshot saved with ``tpr-patching=off`` and loaded
+  into a machine with the default, and the reverse, one snapshot per direction
+  per guest on NT 4.0 and Windows 2000 during Doom, all kept running
+  (*observed*, 4 snapshots): after the load the guest is patched with no
+  visible sign in the first direction, and nothing changes in the other.
+  A snapshot taken by a binary from before the patcher existed is *unknown*,
+  as is whether the patcher would work with a second processor or under TCG,
+  where the machine does not apply it, and with Windows releases other than
+  NT 4.0 SP4 and Windows 2000 SP4.
+- With the option active and a guest that is no Windows kernel, the machine
   looks at the guest on every 64th engine register write, a state
   synchronisation and a few reads each, and stops after 4096 looks, so a
   guest that never runs a Windows kernel pays that once and then nothing.
