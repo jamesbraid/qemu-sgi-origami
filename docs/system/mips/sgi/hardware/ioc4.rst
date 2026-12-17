@@ -223,6 +223,8 @@ OpenBSD uses 32-bit accesses here and bytes in the UART windows,
        clocks, count being the low 16 bits of the register (an *approximation*; ``drivers/misc/ioc4.c`` in Linux,
        ``ioc4_clock_calibrate``). Without the property the offset is
        unsupported.
+       Every other access, including the pins at ``0x030`` and ``0x038``,
+       logs ``LOG_UNIMP``.
    * - ``0x100``-``0x160``
      - ATA task file, control and DMA
      - 32
