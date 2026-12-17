@@ -2097,12 +2097,8 @@ static void aic7880_write_impl(void *opaque, hwaddr addr, uint64_t value,
                       "aic7880: write to SLEEPCTL at 0x1c\n");
         break;
     case A_AIC7880_DSCOMMAND:
-        /* Bits 3:0 mirror PCI COMMAND; only MPARCKEN of 7:4 is modelled. */
-        if (val & 0xd0) {
-            aic7880_error(s, "unsupported DSCOMMAND control");
-        } else {
-            s->regs[addr] = val & 0xf0;
-        }
+        /* Bits 3:0 mirror PCI COMMAND; bits 7:4 are stored, only 5 acts. */
+        s->regs[addr] = val & 0xf0;
         break;
     case A_AIC7880_SCSIRATE:
         s->regs[addr] = val;

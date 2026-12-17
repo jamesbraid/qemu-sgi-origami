@@ -16033,22 +16033,22 @@ static void test_dscommand_mirrors_pci_command(void)
     g_rmdir(dir);
 }
 
-static void test_dscommand_refuses_unmodeled_controls(void)
+static void test_dscommand_stores_controls(void)
 {
-    static const uint8_t controls[] = { 0x80, 0x40, 0x10 };
+    g_autofree char *dir = g_dir_make_tmp("aic7880-dscmd-XXXXXX", NULL);
+    g_autofree char *path = g_build_filename(dir, "qemu.log", NULL);
+    g_autofree char *log = NULL;
+    QTestState *qts = start_aic_logged(path);
 
-    for (unsigned i = 0; i < ARRAY_SIZE(controls); i++) {
-        g_autofree char *dir = g_dir_make_tmp("aic7880-dscmd-XXXXXX", NULL);
-        g_autofree char *path = g_build_filename(dir, "qemu.log", NULL);
-        g_autofree char *log = NULL;
-        QTestState *qts = start_aic_logged(path);
-
-        qtest_writeb(qts, REG_BASE + 0x84, controls[i]);
-        g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x84) & 0xf0, ==, 0);
-        log = read_log_and_close(qts, path);
-        g_assert_nonnull(strstr(log, "unsupported DSCOMMAND control"));
-        g_rmdir(dir);
-    }
+    /* Drivers set CACHETHEN and MPARCKEN at init; neither may stop the chip. */
+    qtest_writeb(qts, REG_BASE + 0x87, 0);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x87) & 0x04, ==, 0);
+    qtest_writeb(qts, REG_BASE + 0x84, 0xf0);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x84), ==, 0xf1);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x87) & 0x04, ==, 0);
+    log = read_log_and_close(qts, path);
+    g_assert_null(strstr(log, "aic7880:"));
+    g_rmdir(dir);
 }
 
 static void test_seectl_without_seeprom(void)
@@ -16190,8 +16190,8 @@ int main(int argc, char **argv)
     qtest_add_func("aic7880/device-space/id-alias", test_device_space_id_alias);
     qtest_add_func("aic7880/device-space/dscommand-mirror",
                    test_dscommand_mirrors_pci_command);
-    qtest_add_func("aic7880/device-space/dscommand-refusals",
-                   test_dscommand_refuses_unmodeled_controls);
+    qtest_add_func("aic7880/device-space/dscommand-controls",
+                   test_dscommand_stores_controls);
     qtest_add_func("aic7880/memory-port/seectl", test_seectl_without_seeprom);
     qtest_add_func("aic7880/memory-port/brdctl",
                    test_brdctl_without_board_logic);
