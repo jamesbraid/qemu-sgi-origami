@@ -2260,16 +2260,21 @@ Choosing the back end
 ---------------------
 
 ``x-gpu=gpu`` starts the back end on the process-wide device of
-``libsgi_gpu.a``, as the other boards' ``x-gpu`` does. ``SGI_GPU=software``
-prefers a software adapter (lavapipe, WARP) and is what the qtest uses;
-otherwise a hardware adapter is taken when there is one. The machine refuses to
+``libsgi_gpu.a``, as the other boards' ``x-gpu`` does. Only a hardware adapter
+is taken: an adapter that runs on the host CPU (lavapipe, SwiftShader, WARP) is
+refused, because the GPU path on it is slower than ``x-gpu=off``. The refusal
+names ``x-gpu=off`` and ``SGI_GPU=software``, the one setting that opens a
+software adapter instead (and only that one); it is what the qtest uses. Any
+other value of ``SGI_GPU`` but ``off`` is an error. The machine refuses to
 start, saying why, rather than draw on the CPU, when ``SGI_GPU=off`` is set,
-when no adapter opens, or when the library was built without the crate's
-``gpu`` feature (``sgi_cobalt_new`` refuses a GPU request there).
+when no adapter opens or the only one is software, or when the library was
+built without the crate's ``gpu`` feature (``sgi_cobalt_new`` refuses a GPU
+request there).
 ``libsgi_gpu.a`` builds the crate with that feature, so no configure option or
 second build directory is needed; the crate's own default build still has no
-wgpu. ``cargo test --features gpu`` in ``rust/sgi-cobalt`` runs the back end's
-tests and skips without an adapter unless ``COBALT_REQUIRE_GPU=1``.
+wgpu. ``SGI_GPU=software cargo test --features gpu`` in ``rust/sgi-cobalt`` runs
+the back end's tests on lavapipe and skips without an adapter unless
+``COBALT_REQUIRE_GPU=1``.
 
 ``-global sgi-cobalt-engine.x-gpu-keepwarm=on`` (``on`` or ``off``, default
 ``off``) holds the card at its boost clocks. A thread keeps one small kernel,
@@ -2850,7 +2855,8 @@ and a device lost before a command each stop the engine with the CPU drawing
 nothing, its nodes still owned, and the fault kept across a reset. A primitive
 the kernels decline stops the engine the same way and names the reason, and a
 compose into a destination too small is no fault. They need an adapter and
-skip without one (``COBALT_REQUIRE_GPU=1`` makes that a failure).
+skip without one (``COBALT_REQUIRE_GPU=1`` makes that a failure). A software
+adapter counts as none unless ``SGI_GPU=software`` is set.
 
 The qtest ``sgi-cobalt-engine-test`` drives the device with packets in guest
 memory and checks the buffer, the interrupt line, the timed look of a waiting
