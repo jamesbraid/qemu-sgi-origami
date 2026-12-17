@@ -1530,10 +1530,34 @@ bits in all (*inferred* from the register's field widths and the 512-instruction
 limit), so a guest that writes ``0x004a0000`` gets 6 texture instructions and
 ``0x204a0000`` gets 70.
 
-The model's fp24 arithmetic truncates every result (an *approximation*). Over 100
-dependent steps of a banked Mesa program (275 ALU instructions) its red output is 0.447369
-against 0.447375 from a double-precision recurrence, 0.0015 of 255 out, and about 0.001 of
-255 over 20 steps; the 8-bit pixel is the host's. What the chip rounds to is *unknown*.
+Fragment arithmetic is exact-then-truncated in 24-bit words (sign, 7-bit
+exponent with bias 63, 16 mantissa bits; the constant registers' layout and
+Mesa's packer fix the widths and the bias, a *software expectation*). Every
+result is the exact one cut toward zero, a multiply-add truncates its product
+before the add, and there are no infinities, NaNs or denormals: overflow
+saturates, underflow flushes, an input NaN is zero. All of that is an
+*approximation*. Against what was measured on an R300 (published by others,
+*observed*; no R350 or R420 is measured): an add is truncated as the R300's is;
+a subtract has no guard bit on the R300 (error up to one unit in the last
+place either way) and exact-then-truncate hides that case; a multiply
+overshoots the exact value by up to an eighth of a unit and the model never
+does. The reciprocal is exactly truncated, so a divide (reciprocal then
+multiply) has errors from 0 down to about -2.9 units on random operands and
+never below -3, measured on the model; the R300's measured range is -2.869 to
+0.094. How a multiply-add rounds, what the special values do and how accurate
+the other special functions are on an R3xx or R420 are *unknown*. A zero times
+anything is zero,
+*inferred* from the legacy multiply rule; the sign of that zero is *unknown*
+and the model gives it the product's sign. The tests pin the model's choice at
+the cases that tell the alternatives apart (a multiply-add whose product
+loses its last bit, the divide's error range); a model that wanted the R300's exact ranges would have to add the
+overshoot and the dropped guard bit, and no source gives their mechanism.
+
+A long banked program shows how small that is: over 100 dependent steps of a
+banked Mesa program (275 ALU instructions) the red output is 0.447369 against
+0.447375 from a double-precision recurrence, 0.0015 of 255 out, and about 0.001
+of 255 over 20 steps; the 8-bit pixel is the host's. What the chip rounds to is
+*unknown*.
 
 The texture unit's instruction words and the fragment arithmetic are the same
 on every chip, and the R390 mode changes none of it. The GPU back end refuses a

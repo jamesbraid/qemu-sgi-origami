@@ -702,6 +702,7 @@ mod tests {
 
     #[test]
     fn add_matches_exact_sum_truncated() {
+        // An approximation: the R300's subtract has no guard bit and its add truncates (observed).
         let mut r = Rng(2);
         for f in [FP24, FP32] {
             for _ in 0..200_000 {
@@ -754,6 +755,7 @@ mod tests {
         assert_eq!(f.mul(c(3.0), c(0.5)), c(1.5));
         assert_eq!(f.mul(c(-3.0), c(2.0)), c(-6.0));
         assert_eq!(f.mul(c(0.0), c(5.0)), 0);
+        // The sign of a zero product is unknown; the model takes the product's sign.
         assert_eq!(f.mul(c(-0.0), c(5.0)), f.zero(1));
         // Overflow saturates, underflow flushes.
         assert_eq!(f.mul(c(2f32.powi(40)), c(2f32.powi(40))), f.max_finite(0));
@@ -957,5 +959,42 @@ mod tests {
         assert_eq!(f.pow(c(5.0), 0), f.one());
         assert_eq!(f.pow(0, 0), f.one());
         assert_eq!(f.pow(c(-2.0), c(3.0)), c(-8.0));
+    }
+
+    /// (1 + 2^-16) * -(1 - 2^-16) + 1: two roundings give 2^-17, one wide rounding 2^-32. How a
+    /// multiply-add rounds on silicon is unknown; this is the model's choice.
+    #[test]
+    fn mad_truncates_the_product_before_the_add() {
+        let f = FP24;
+        let c = |v: f32| f.from_f32_bits(v.to_bits());
+        let (a, b) = (c(1.0 + 2f32.powi(-16)), c(-(1.0 - 2f32.powi(-16))));
+        assert_eq!(f.mad(a, b, f.one()), 0x2e_0000);
+    }
+
+    /// `a * RCP(b)` against exact division, in units in the last place of the quotient.
+    #[test]
+    fn division_error_is_within_three_units_and_never_above() {
+        let f = FP24;
+        let val = |x: u32| {
+            let (s, e, m) = f.parts(x);
+            let v = f64::from(m) * 2f64.powi(e as i32 - f.bias - 16);
+            if s == 1 {
+                -v
+            } else {
+                v
+            }
+        };
+        let mut r = Rng(77);
+        let mut word = || (r.next() & 0xffff) | (60 + r.next() % 8) << 16 | (r.next() & 1) << 23;
+        let (mut lo, mut hi) = (0f64, 0f64);
+        for _ in 0..200_000 {
+            let (a, b) = (word(), word());
+            let q = val(a) / val(b);
+            let ulp = 2f64.powi(q.abs().log2().floor() as i32 - 16);
+            let err = (val(f.mul(a, f.rcp(b))) - q) / ulp * q.signum();
+            (lo, hi) = (lo.min(err), hi.max(err));
+        }
+        // A reciprocal unit is up to two quotient units, and the multiply adds one: the bound is -3.
+        assert!(lo > -3.0 && hi <= 0.0, "[{lo}, {hi}]");
     }
 }
