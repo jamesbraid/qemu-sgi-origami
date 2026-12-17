@@ -73,8 +73,8 @@ Sources
   :src:`xbridge-asic-spec-0.5 p. 71, 132`: bit 0 of the sibling chip's
   identity words.
 - The stock IP35 PROM, :src:`ip35-prom-6.210`, run on the ``origin350``
-  model. What it reads and writes is a software expectation observed on
-  the model.
+  model. What it reads and writes is a software expectation seen in a model
+  run.
 
 .. _sgi-pic-identity:
 
@@ -426,7 +426,7 @@ its own identity words :src:`xbridge-asic-spec-0.5 p. 71, 132`,
 *established* for XBridge; no source gives the PIC bit. The stock IP35
 PROM rejects the identity when bit 0 is clear and then runs the diagnostic
 of the older Bridge parts, a *software expectation* (:src:`ip35-prom-6.210
-0x1fc42184, 0x1fc4ca98`), observed on the model. The physical revision-3
+0x1fc42184, 0x1fc4ca98`) seen in a model run. The physical revision-3
 word is *unknown*: a raw identity read from a real PIC would settle it.
 
 OpenBSD's IP35 discovery reads the identity with a 32-bit load at head
@@ -534,7 +534,7 @@ hardware bugs, and the Linux IA64 PIC header calls a 32-bit access at
 ``+4`` unsupported. The stock IP35 PROM nevertheless reads and writes
 32-bit words at slot plus 4: the timeout at ``+0x2c``, the destinations at
 ``+0x34`` and ``+0x3c``, and the host-error field at ``+0x12c``, a
-*software expectation* observed on the model.
+*software expectation* seen in a model run.
 With control bit 9 clear the low word is at ``+0``, not ``+4``
 (:ref:`sgi-pic-little-endian`).
 
@@ -555,7 +555,7 @@ The enclosure profile answers them too, an *inferred* extension. The stock
 PROM sets the Device bases and runs its diagnostics with accesses of this
 kind (reads at ``+0x104`` and ``+0x204`` to ``+0x21c``, writes at
 ``+0x114``, ``+0x34``, ``+0x3c``, ``+0x10c`` and ``+0x12c``). An IX-brick
-model that refused them left every base at zero, observed on the model,
+model that refused them left every base at zero in a model run,
 while the same PROM maps the :term:`IOC4` on the Origin 350 model, whose
 profile answers them. No source describes the enclosure PIC's processor
 path. The word view reaches the timeout and interrupt destination slots
@@ -688,8 +688,8 @@ at address XOR 2 for ordinary PCI devices, without swapping the value,
 and use the address unchanged for :term:`IOC3`, :term:`IOC4` and RAD1
 (``xbridge.c``), a *software expectation*. The stock IP35 PROM's 16-bit
 writes to the IO9 SCSI controller arrive two bytes off their registers
-unless the same correction applies, a *software expectation* observed on
-the model.
+unless the same correction applies, a *software expectation* seen in a model
+run.
 
 In the runtime profiles and the enclosure profile, with control bit 9 set
 as at reset, the model applies the rule to aligned 1-, 2- and 4-byte
@@ -950,9 +950,9 @@ A self-ordered function (:ref:`sgi-pic-pio-lanes`) numbers its own
 bytes the other way, so for it a clear bit moves bytes unchanged and a
 set bit reverses each word. The IOC4 is one, *inferred* from SGI's
 Linux IOC4 drivers. No guest exercises its ring DMA, since IRIX
-never advances the transmit produce index, *observed* on the model, so
-only qtests check this. The model reads the property from the slot's
-function 0, because the Device register belongs to the slot. PCI
+never advances the transmit produce index (a *software expectation*, seen in
+a model run), so only qtests check this. The model reads the property from the
+slot's function 0, because the Device register belongs to the slot. PCI
 addresses below ``0x80000000`` are not direct: ``0x40000000`` and up is the
 mapped window (:ref:`sgi-pic-mapped`) in the runtime profiles, and the rest
 log ``LOG_UNIMP`` and are refused.
@@ -1059,13 +1059,14 @@ PCI-X mode. The ISP12160 driver loads the card's RAM through an
 ``0xaa8...`` address, bits 59, 57 and 55 set, and gives it its request and
 response queues at ``0xa38...`` (:src:`ip35-ql-6.5.30 0x6488, 0x6ad0,
 0x6b7c`). An IRIX guest on the IX-brick model does the same, widget 10 with
-bit 55 set, observed on the model. That a PIC decodes the address this way
-in hardware, and the reading of bit 33 as a node number, are *inferred*, from
-the sibling XBridge and the observed offset. Whether an IX-brick or PX-brick
-outer PIC differs is *unknown*: no source describes it, and an IX-brick
-capture or the vendor's enclosure PIC documentation would settle it. The
-``REQ64#`` sampling and the exchange with bit 55 clear are carried over
-unchanged, *inferred* as the rest of this page has them.
+bit 55 set (a *software expectation*, seen in a model run). That a PIC decodes
+the address this way in hardware, and the reading of bit 33 as a node number,
+are *inferred*, from the sibling XBridge and the offset the guest used.
+Whether an IX-brick or PX-brick outer PIC differs is *unknown*: no source
+describes it, and an IX-brick capture or the vendor's enclosure PIC
+documentation would settle it. The ``REQ64#`` sampling and the exchange with
+bit 55 clear are carried over unchanged, *inferred* as the rest of this page
+has them.
 
 With bit 55 clear the model maps each PCI byte address *a* to memory
 address *a* XOR 3, so 32-bit numeric values keep their meaning between a
@@ -1245,7 +1246,7 @@ Link-error interrupt
 The Linux IA64 PIC header marks the link-side error address at ``0x78``
 read-only. The stock IP35 PROM enables status bit 24, which OpenBSD
 names the invalid-address error, then writes the 32-bit word at
-``+0x7c``, a *software expectation* observed on the model.
+``+0x7c``, a *software expectation* seen in a model run.
 
 In the runtime profiles and the enclosure profile a 32-bit processor
 write at ``+0x7c`` stores nothing and sets status bit 24. If bit 24 is

@@ -63,7 +63,7 @@ Receive behavior
   complements the check and sends its low byte first.
 * The modeled maximum is 128 payload bytes plus two FCS bytes: the PROM's
   console writer sends frames of that size (a class byte and 127 text
-  bytes), observed in a boot. The real receiver's limit is *unknown*. An
+  bytes), seen in a model boot. The real receiver's limit is *unknown*. An
   oversized frame, a short check, a bad check,
   or an escape interrupted by a flag is discarded and logged with
   ``LOG_GUEST_ERROR``. Discarding until the next flag after overflow is a

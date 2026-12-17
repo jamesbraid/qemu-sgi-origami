@@ -769,7 +769,7 @@ The model draws no glyphs. It presents what the PROM and the ROM code find:
   13 the model recognises is *unknown*;
 - a mailbox that holds stores.
 
-Nothing here has been observed end to end: the model has not been shown to
+Nothing here has run end to end: the model has not been shown to
 carry the PROM to its "RAD4 Console Ready" banner. The image comes from
 the PsiTech package; it is not part of the repository.
 

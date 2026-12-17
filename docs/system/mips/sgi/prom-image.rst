@@ -23,7 +23,7 @@ QEMU. The user supplies them.
 Facts are rated as described in :ref:`sgi-ratings`. Facts read from a
 stock image are cited to that image's registry entry. The images are
 public but carry no redistribution grant. What the stock PROM did on this
-model is a *software expectation* observed on the model. It shows what the
+model is a *software expectation* seen in a model run. It shows what the
 PROM asks for, not what the hardware does.
 
 Sources
@@ -359,7 +359,7 @@ What they rest on:
 - The stock IP35 PROM later executes through a mapping whose physical
   base is ``0x1fc00000`` and keeps the low address bits, so it fetches
   payload offsets such as ``0x998`` and ``0x247c`` at the high local view,
-  a *software expectation* observed on the model.
+  a *software expectation* seen in a model run.
 
 The reset view routes each access by its cache attribute. An uncached
 compatibility-segment access or a cacheable noncoherent (CCA 3) access
@@ -735,7 +735,7 @@ Firmware and the operating system find PCI devices by reading Bridge
 configuration space. On the model, the IP27 PROM reads a vendor ID at
 every device number, and the IRIX 6.5.30 kernel probes again at its own
 Bridge attach inside a bus-error guard. Each is a *software expectation*
-observed on the model. An empty device number fails the read back to the
+seen in a model run. An empty device number fails the read back to the
 processor as a bus error and returns all ones to a caller that sees only
 the value (:ref:`sgi-bridge-config`).
 
@@ -749,7 +749,7 @@ slots.
 
 - Device 3 is not an option slot. The IRIX 6.5.30 kernel issues no
   configuration read to it at its attach, while it still probes empty
-  neighbours, a *software expectation* observed on the model. A card
+  neighbours, a *software expectation* seen in a model run. A card
   there is invisible to IRIX.
 - Device 4 is not an option slot. What, if anything, it connects to is
   *unknown*. IRIX would attach a card that answered there.

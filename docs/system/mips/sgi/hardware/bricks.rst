@@ -757,7 +757,7 @@ of the ``cx-brick-memory-node`` layer, and the catalogue gives it
 paired with another CX-brick (*established*, :src:`007-4653-001 pp. 47,
 64`).
 
-What the stock IP35 PROM 6.210 does with it is observed on the model, not
+What the stock IP35 PROM 6.210 does with it is seen in a model run, not
 established for a CX-brick (*inferred*). The PROM reports 12 CPUs on 4
 nodes, finds the board as a hub with no processor, and its KLCONFIG exists
 afterwards: ``hinv -v`` lists ``IP35 Node Board, Module 001c10`` with its
@@ -1471,7 +1471,7 @@ GiB. ``-m 65536`` selects the 4096 MB fit the one-rack topologies use, and any
 other whole-pair total from 512 MiB a C-brick is accepted as on the Origin
 3200.
 
-One manual run of the stock PROM on the 1024 MB fit (*observed*: a single
+One manual run of the stock PROM on the 1024 MB fit (on the model: a single
 run, not repeated) found 20 objects (16 hubs and four routers) on 16 nodes
 with 64 processors and reached the System Maintenance Menu with all
 diagnostics passing, in about 54 minutes. The capture has caveats. The run
@@ -2053,7 +2053,7 @@ its ATA function, a SCSI adapter at PCI id 3 and a GigE adapter at PCI id
 4 on widget 12, and bridges at widgets 13 and 15. A model run of IRIX 6.5.30
 got past the IOC4 serial reset and stalled at the kernel's first mailbox
 command to the ISP12160, which loads the card's RAM through a 64-bit direct
-DMA address (*observed*, not hardware): the enclosure profile did not decode
+DMA address. The enclosure profile did not decode
 it then, so the command failed with host interface error ``0x4002`` and the
 boot went idle before the root disk. The profile decodes it now
 (:ref:`sgi-pic-direct64`); no IRIX run has been made since, so how far it
@@ -2103,7 +2103,7 @@ router, reaches the menu, and ``hinv -v`` lists ``IXBRICK Bridge, Module
 001c07`` with an IOC4, its ATA function, a SCSI adapter at PCI id 3 and a
 GigE adapter at PCI id 4 on widget 12, and bridges at widgets 13 and 15.
 Its ``pcibus_sanity``, ``serial_pio``, ``scsi_mem`` and ``scsi_dma``
-diagnostics pass, and so does ``bridge_sanity`` (*observed*, a PROM run to
+diagnostics pass, and so does ``bridge_sanity`` (in a PROM run to
 the menu on the model), which compares the reset values of the timeout,
 control and Device 0 to 3 that the enclosure profile loads
 (:ref:`enclosure reset values <sgi-pic-enclosure-reset>`). The enclosure
@@ -2111,8 +2111,8 @@ profile answers the 4-byte register accesses of the PIC's processor word
 view, as the IP53 runtime profiles do, and the PROM's device-window writes
 are among them, and it sets the identity bit the PROM requires (*inferred*;
 :ref:`sgi-pic-word-view`). IRIX 6.5.30 on the model reaches its login
-prompt with the right date and lists 16 R16000 CPUs in ``hinv`` (*observed*,
-a model run). As on the Origin 3200 offering, the IO9 carries the
+prompt with the right date and lists 16 R16000 CPUs in ``hinv``. As on the
+Origin 3200 offering, the IO9 carries the
 DS1744-compatible timekeeper above, so the topology has an NVRAM store with
 its clock record.
 

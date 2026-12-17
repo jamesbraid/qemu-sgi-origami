@@ -1267,14 +1267,14 @@ The shell's rule, an *approximation* of that expectation:
 
 The engine reads the image to find the context's window, buffers and GL
 state. When other windows cover part of a GL window, the traced images
-(IRIX 6.5 window validation, *observed*) hold the whole window in screen
-mask 0 and each covered part in one of masks 1 to 3, with word 3 at ``0x13``
-or ``0x17``. The engine loads the masks into the RE4, keeps mask 0's inside
-and the other masks' outside, so GL leaves the covered parts alone. That the
-board reads word 3's bits 7:4 that way is *inferred*; overlapping masks and
-the mask 3 layout (``0x1f``) have not been traced. A cold reset discards
-any handshake in progress, including both acknowledgements. The board's
-reset retention is *unknown*.
+(IRIX 6.5 window validation, a *software expectation* seen in a model run)
+hold the whole window in screen mask 0 and each covered part in one of masks 1
+to 3, with word 3 at ``0x13`` or ``0x17``. The engine loads the masks into the
+RE4, keeps mask 0's inside and the other masks' outside, so GL leaves the
+covered parts alone. That the board reads word 3's bits 7:4 that way is
+*inferred*; overlapping masks and the mask 3 layout (``0x1f``) have not been
+traced. A cold reset discards any handshake in progress, including both
+acknowledgements. The board's reset retention is *unknown*.
 
 .. _sgi-mgras-dma:
 
@@ -1347,7 +1347,7 @@ machine with more than one node with an image transfer, and the only node-N
 test is the engine's own, against its test memory.
 
 The engine keeps one set of slot registers and keeps them until the next
-mapping-port write. Observed with Discreet Flame 7.0 on IRIX 6.5.13f on
+mapping-port write. In a model run of Discreet Flame 7.0 on IRIX 6.5.13f with
 an MXI: the X server programs slot 0 when it starts and copies through it
 with kicks ``0xb9`` and ``0xb1``; Flame's OpenGL client reprograms slot 0
 for its pixel reads; after Flame exits no write reinstalls the server's
@@ -2252,8 +2252,8 @@ across its cold, warm, link and HQ resets is *unknown*; these values are
 each an *approximation*. A reset leaves an attached option board attached.
 
 A pulse on the :term:`Crossbow` link the board sits on is a cold reset of
-the board too. Observed on an Octane MXI with IRIX 6.5.13f: a guest reboot
-(``init 6``) restarts the stock PROM without a machine reset, and the
+the board too. In a model run of an Octane MXI with IRIX 6.5.13f, a guest
+reboot (``init 6``) restarts the stock PROM without a machine reset, and the
 only reset the board sees is that pulse. The pulse comes from the IRIX
 graphics driver, which link-resets the board's Crossbow port as part of
 resetting the board at start-up; the stock PROM sends this board no link

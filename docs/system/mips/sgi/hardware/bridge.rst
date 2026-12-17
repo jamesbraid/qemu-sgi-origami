@@ -1331,7 +1331,7 @@ clears the bit. It sets no fault handler, so a read that fails is
 *inferred* to fault: the CPU model raises a bus error on a failed load, and
 an earlier model whose empty select failed took a bus error at the window in
 the Octane boot. A store that fails on the model's empty select
-causes no fault in the guest (*observed* with the Octane PCI module).
+causes no fault in the guest (in a model boot with the Octane PCI module).
 
 The IP27 PROM loads the BASEIO PROM from the BaseIO card's flash, a
 *software expectation* (:src:`ip27-prom-6.156`). It sets control bit 31,
@@ -1725,8 +1725,9 @@ initialisation. The SSRAM size field reads 0. With a
 flash part on the port this says nothing about an SSRAM.
 
 The direct map reads ``0x00800000``: widget 8, offset 0 and the
-add-512 MB bit clear, the value both public drivers write and the model's
-PROM was seen writing (:ref:`sgi-heart-dma`), *observed*. The request time-out
+add-512 MB bit clear, *established* for this board's firmware setting. Both
+public drivers write that value and the model's PROM was seen writing it
+(:ref:`sgi-heart-dma`), a *software expectation*. The request time-out
 ``0x000fffff``, link configuration ``0x03ff1810`` and PCI/GIO time-out
 ``0x00010000`` are the specification's reset values
 (:src:`bridge-asic-spec-4.0 register tables`), so the firmware

@@ -333,7 +333,7 @@ by its UD set-up routine (:src:`irix-wacom-6.5.30 0xbde4, 0xbe5c`),
 *software expectation*. On this model under IRIX 6.5.30 on the Onyx2 it
 sent ``NR2540``, and its record held 0 to 30480 (0x7710) as the range of
 both pointer axes, read from the running kernel, *software expectation*
-observed on the model. The offset that writes 30480 was not traced. With
+seen in a model run. The offset that writes 30480 was not traced. With
 the model sending at most 15240 there, the IRIX cursor reached only the
 top-left quarter of the screen, *inferred* from a model run. The model
 scales the console's 0 to 32767 range onto the far edge on both axes,
@@ -348,7 +348,7 @@ either way. It is host-side input mapping only: the device's replies are
 unchanged. It exists because dlwacom maps only the middle
 of the count range the tablet reports onto the screen, *inferred*. Under Flame
 7.6OCT (Octane MXI, 1280x1024) with the default margin the cursor sat at 1.11
-times the ideal position, *observed* on the model. A linear fit of five
+times the ideal position, in a model run. A linear fit of five
 cursor positions (screen x = 0.09318 times the count minus 70) puts the
 screen edges at about 5 percent from each end of the 15240 range, *inferred*
 from that fit. With ``~C`` and the packets scaled to 12700 the four cursor

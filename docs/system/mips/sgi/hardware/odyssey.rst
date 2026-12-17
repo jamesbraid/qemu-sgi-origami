@@ -1308,10 +1308,10 @@ Display channel size
 
 The guest writes the active width and height to back-end indices
 ``0x2802`` and ``0x2803``: 1280 by 1024 from the PROM and kernel, and
-1280 by 720 after the X server loads a 72 Hz 1280x720 format, *observed*
-on the model with the ``v6`` product. That these indices set the
-displayed size is *inferred* from those writes and the format gfxinfo
-then reports. The model shows the top-left of the surface at the latest
+1280 by 720 after the X server loads a 72 Hz 1280x720 format (a *software
+expectation*, seen in a model run with the ``v6`` product). That these indices
+set the displayed size is *inferred* from those writes and the format
+gfxinfo then reports. The model shows the top-left of the surface at the latest
 nonzero size. A zero width or height leaves the displayed size alone and blanks
 the picture until a nonzero one is written, and a size beyond 1280 by 1024 is
 cut to it and logged. Reset returns the size to 1280 by 1024. IRIX on a V12
@@ -1319,10 +1319,10 @@ defaults to 1920x1200, which the model shows cut to 1280 by 1024
 (*approximation*).
 
 Grades: that the guest writes the selected format's active size to these
-indices is *established* for the 1280x1024 and 1280x720 formats and
-*observed* for 1920x1200 on the model. That they set the displayed size
-rather than a pan origin is *inferred*. The board's maximum size is *unknown*;
-the 1280 by 1024 limit is the model's, not a hardware figure.
+indices is a *software expectation* for the 1280x1024, 1280x720 and 1920x1200
+formats, seen in a model run. That they set the displayed size rather than a
+pan origin is *inferred*. The board's maximum size is *unknown*; the 1280 by
+1024 limit is the model's, not a hardware figure.
 
 .. _sgi-odyssey-retrace:
 

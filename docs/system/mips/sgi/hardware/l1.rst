@@ -306,7 +306,7 @@ The model also decodes the same eight registers at the local form's
 ``+0x80`` (the node's Hub special base plus ``0x1000_0080``), sharing
 one state. No public consumer reads the UART there. The Origin 300
 field diagnostic monitor writes its console there when booted headless
-under the stock PROM, observed on the model only. The local decode is
+under the stock PROM, seen in a model run only. The local decode is
 an *approximation*. A read of Hub special local offset ``0x80`` on a
 physical Origin 300 or 350 would settle whether real silicon answers.
 A router module maps the same window in its own register space
