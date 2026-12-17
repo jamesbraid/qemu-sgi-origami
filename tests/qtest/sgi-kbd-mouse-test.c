@@ -22,7 +22,7 @@ static char *tmpdir;
 /* The boards' PROM sizes, which each refuses to start without. */
 static size_t prom_size(const char *machine)
 {
-    return strcmp(machine, "indigo-r3000") ? 524288 : 262144;
+    return strstr(machine, "R3000A") ? 262144 : 524288;
 }
 
 static uint64_t ctrl(int channel)
@@ -382,13 +382,19 @@ static void test_interrupt(const void *machine)
 
 static void add(const char *name, void (*fn)(const void *))
 {
-    static const char *const machines[] = { "indigo-r4000", "indigo-r3000" };
+    static const struct {
+        const char *label;
+        const char *args;
+    } boards[] = {
+        { "r4000", "indigo" },
+        { "r3000a", "indigo -cpu R3000A" },
+    };
 
-    for (size_t i = 0; i < ARRAY_SIZE(machines); i++) {
+    for (size_t i = 0; i < ARRAY_SIZE(boards); i++) {
         g_autofree char *path = g_strdup_printf("/sgi-kbd-mouse/%s/%s",
-                                                machines[i], name);
+                                                boards[i].label, name);
 
-        qtest_add_data_func(path, machines[i], fn);
+        qtest_add_data_func(path, boards[i].args, fn);
     }
 }
 

@@ -231,7 +231,7 @@ and adds up motion.
 Tests
 =====
 
-``tests/qtest/sgi-kbd-mouse-test.c`` runs the ``indigo-r4000`` machine with a
+``tests/qtest/sgi-kbd-mouse-test.c`` runs the ``indigo`` machine with a
 stand-in PROM and reads the controller's ports: the reply to ``0x10`` for a DIP
 value and for the older keyboard, press and release bytes, the same key pressed
 twice, the numbers of 43 keys across the keyboard, the beep and

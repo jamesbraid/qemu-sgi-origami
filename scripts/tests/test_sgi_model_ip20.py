@@ -14,7 +14,7 @@ MODELS = pathlib.Path(__file__).resolve().parents[2] / "hw/mips/sgi/models"
 
 class IP20CatalogueTests(unittest.TestCase):
     def model(self):
-        return load_checked_system_model(MODELS / "indigo-r4000.yaml",
+        return load_checked_system_model(MODELS / "indigo.yaml",
                                          model_schema=schema(MODELS))
 
     def test_fixed_product(self):
@@ -31,12 +31,13 @@ class IP20CatalogueTests(unittest.TestCase):
         catalogue = json.loads(
             render_qemu_inputs(MODELS)["hw/mips/sgi/sgi-machines.json"])
         offerings = [o for o in catalogue["offerings"]
-                     if o["product"] == "indigo-r4000"]
+                     if o["topology"] == "indigo-ip20"]
         self.assertEqual([(o["id"], o["smp"]) for o in offerings],
-                         [("indigo-r4000.1", 1)])
+                         [("indigo-ip20.1", 1)])
         offering = offerings[0]
         self.assertEqual(offering["target"], "mips64")
-        self.assertEqual(offering["machine-options"], "indigo-r4000")
+        self.assertEqual(offering["product"], "indigo")
+        self.assertEqual(offering["machine-options"], "indigo")
         self.assertEqual(offering["default-cpu-model"], "R4000")
         self.assertEqual(offering["clock"], {
             "default-icount-shift": 5, "default-icount-sleep": True,
@@ -77,7 +78,7 @@ class IP20CatalogueTests(unittest.TestCase):
         topology = next(
             t for t in json.loads(render_qemu_inputs(MODELS)[
                 "hw/mips/sgi/sgi-machines.json"])["topologies"]
-            if t["name"] == "indigo-r4000")
+            if t["name"] == "indigo-ip20")
         graphics = topology["graphics"]
         self.assertEqual((graphics["max-pipes"], graphics["headless"]),
                          (2, True))
@@ -97,7 +98,7 @@ class IP20CatalogueTests(unittest.TestCase):
         topology = next(
             t for t in json.loads(render_qemu_inputs(MODELS)[
                 "hw/mips/sgi/sgi-machines.json"])["topologies"]
-            if t["name"] == "indigo-r4000")
+            if t["name"] == "indigo-ip20")
         head0, head1 = topology["graphics"]["slots"]
         self.assertNotIn("refusals", head0)
         self.assertEqual(

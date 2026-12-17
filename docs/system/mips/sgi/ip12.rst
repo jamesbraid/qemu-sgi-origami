@@ -6,27 +6,27 @@
 IP12: products
 ===============
 
-The ``indigo-r3000`` machine (``hw/mips/sgi/indigo-r3000.c``) builds the R3000
-Indigo board, an :term:`IP12 <IP number>` with one R3000A processor and its
-R3010 floating point unit, main memory placed by the PIC1 and a stock boot
-:term:`PROM` that the user supplies. The board's memory and bus controller is
-modelled (:doc:`hardware/pic1`), and so are the interrupt controller and timer
-(:doc:`hardware/int2`), the serial controllers (:doc:`hardware/z85c30`), the
-real-time clock (:doc:`hardware/dp8573a`), the SCSI controller with the HPC1's
-SCSI channel (:doc:`hardware/wd33c93`) and the Ethernet controller with the
-HPC1's Ethernet channels (:doc:`hardware/seeq8003`). The processor is
-described on :doc:`hardware/r3000`. An Entry graphics board
-(:doc:`hardware/lg1`) can be fitted in either head of the graphics slot, or
-one Express board (:doc:`hardware/gr2`) in place of both. The keyboard and
-mouse take the host's input (:doc:`hardware/kbd-mouse`), and the audio block
-runs the DSP program the PROM loads (:doc:`hardware/hal1`). Most of the I/O controller is not modelled:
-its address ranges answer through logging placeholders. The stock PROM
-reaches its maintenance menu and its :term:`Command Monitor` prompt on the serial
-console (:ref:`sgi-ip12-firmware`).
-This page is the hardware contract the machine model in
-``hw/mips/sgi/models/`` cites: what is fitted, how it is mapped, what the
-emulator chose where the hardware is not known, and which sources back each
-statement.
+The ``indigo`` machine with ``-cpu R3000A`` (``hw/mips/sgi/indigo-r3000.c``)
+builds the R3000 Indigo board, an :term:`IP12 <IP number>` with one R3000A
+processor and its R3010 floating point unit, main memory placed by the PIC1 and
+a stock boot :term:`PROM` that the user supplies. The board's memory and bus
+controller is modelled (:doc:`hardware/pic1`), and so are the interrupt
+controller and timer (:doc:`hardware/int2`), the serial controllers
+(:doc:`hardware/z85c30`), the real-time clock (:doc:`hardware/dp8573a`), the
+SCSI controller with the HPC1's SCSI channel (:doc:`hardware/wd33c93`) and the
+Ethernet controller with the HPC1's Ethernet channels
+(:doc:`hardware/seeq8003`). The processor is described on
+:doc:`hardware/r3000`. An Entry graphics board (:doc:`hardware/lg1`) can be
+fitted in either head of the graphics slot, or one Express board
+(:doc:`hardware/gr2`) in place of both. The keyboard and mouse take the host's
+input (:doc:`hardware/kbd-mouse`), and the audio block runs the DSP program the
+PROM loads (:doc:`hardware/hal1`). Most of the I/O controller is not modelled:
+its address ranges answer through logging placeholders. The stock PROM reaches
+its maintenance menu and its :term:`Command Monitor` prompt on the serial
+console (:ref:`sgi-ip12-firmware`). This page is the hardware contract the
+machine model in ``hw/mips/sgi/models/`` cites: what is fitted, how it is
+mapped, what the emulator chose where the hardware is not known, and which
+sources back each statement.
 
 Facts are rated as described in :ref:`sgi-ratings`. Nothing on this page was
 measured on a board. Everything that depends on how the R3000 behaves is
@@ -77,20 +77,20 @@ Products
      - Processor
      - Memory
      - Basis
-   * - ``indigo-r3000``
+   * - ``indigo -cpu R3000A``
      - one R3000A with an R3010, big-endian
      - up to three banks of four SIMMs, 32 MiB by default; 4 MiB to 96 MiB
        (:ref:`sgi-ip12-memory`)
      - the board's address map and the PROM's reset path
 
 The board is the one SGI's owner's guide calls the "IRIS Indigo R3000"
-(:src:`007-9065-050` printed pages 41 and 45, *established*). The R4000
-Indigo is another board with another memory controller (:doc:`ip20`). The
-same board design is the Personal IRIS 4D/30 and 4D/35, which has a VME bus
-instead of GIO option slots and is not modelled. A board of revision 6 or more
-that reports itself an Indigo is a "Hollywood Light" variant
-(*software expectation*: the kernel's board tests), whose differences are
-*unknown*; the model builds a board of revision 0.
+(:src:`007-9065-050` printed pages 41 and 45, *established*). The R4000 Indigo
+is another board with another memory controller, which the same ``indigo``
+machine builds by default (:doc:`ip20`). The same board design is the Personal
+IRIS 4D/30 and 4D/35, which has a VME bus instead of GIO option slots and is
+not modelled. A board of revision 6 or more that reports itself an Indigo is a
+"Hollywood Light" variant (*software expectation*: the kernel's board tests),
+whose differences are *unknown*; the model builds a board of revision 0.
 
 .. _sgi-ip12-processors:
 

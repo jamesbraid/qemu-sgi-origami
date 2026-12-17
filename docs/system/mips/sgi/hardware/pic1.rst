@@ -6,7 +6,7 @@
 PIC1: memory and bus controller
 =================================
 
-Used in :ref:`sgi-ip12`: the R3000 Indigo (``indigo-r3000``). The R4000 Indigo
+Used in :ref:`sgi-ip12`: the R3000 Indigo (``indigo`` with ``-cpu R3000A``). The R4000 Indigo
 uses the MC instead (:doc:`mc`).
 
 .. seealso::
@@ -386,7 +386,7 @@ Graphics reset
 ``cpuctrl`` bit 15 is the graphics subsystem's reset, active low. Software
 clears it, waits 5 to 10 microseconds and sets it (*software expectation*:
 the PROM and the board drivers). The model drives an output line high while
-the bit is clear and low while it is set; the ``indigo-r3000`` machine connects
+the bit is clear and low while it is set; the ``indigo`` machine with ``-cpu R3000A`` connects
 it to every Entry board (:ref:`sgi-lg1-reset`) and to an Express board.
 
 .. _sgi-pic1-reset:

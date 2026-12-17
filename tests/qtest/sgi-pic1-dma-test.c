@@ -53,7 +53,7 @@ static Pic1 *start(const char *extra)
     p->log = g_build_filename(p->dir, "log.txt", NULL);
     g_assert_true(g_file_set_contents(p->prom, (char *)image, PROM_SIZE,
                                       NULL));
-    p->qts = qtest_initf("-M indigo-r3000 -m 32M -bios %s "
+    p->qts = qtest_initf("-M indigo -cpu R3000A -m 32M -bios %s "
                          "-d guest_errors,unimp -D %s %s %s",
                          p->prom, p->log, BOARD_ARGS, extra);
     return p;
@@ -297,7 +297,7 @@ static void test_targets(void)
     g_assert_true(g_file_set_contents(prom, (char *)image, PROM_SIZE, NULL));
     for (int i = 0; i < 2; i++) {
         g_autofree char *line = g_strdup_printf(
-            "%s -M indigo-r3000 -bios %s -display none -S -qmp stdio %s",
+            "%s -M indigo -cpu R3000A -bios %s -display none -S -qmp stdio %s",
             qtest_qemu_binary(NULL), prom, i ? cap : clash);
         args = g_strsplit(line, " ", -1);
         assert_qtest_launch_rejected((const char *const *)args,

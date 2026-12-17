@@ -82,7 +82,7 @@ static QTestState *start(const char *board, const char *extra)
 {
     g_autofree char *prom = g_build_filename(tmpdir, "prom.bin", NULL);
 
-    return qtest_initf("-M indigo-r4000 -bios %s -accel tcg -S -display none "
+    return qtest_initf("-M indigo -bios %s -accel tcg -S -display none "
                        "%s %s", prom, board, extra);
 }
 
@@ -366,7 +366,7 @@ static void test_fifo_line(void)
 {
     const unsigned drain_ns = 121;
     g_autofree char *prom = g_build_filename(tmpdir, "prom.bin", NULL);
-    QTestState *q = qtest_initf("-M indigo-r4000 -bios %s -S -display none "
+    QTestState *q = qtest_initf("-M indigo -bios %s -S -display none "
                                 "-device sgi-gr2", prom);
 
     run(q);
@@ -416,7 +416,7 @@ static void test_fifo_line_timer_shared_cpu(void)
 {
     const unsigned drain_ns = 121;
     g_autofree char *prom = g_build_filename(tmpdir, "prom.bin", NULL);
-    QTestState *q = qtest_initf("-M indigo-r4000 -bios %s -S -display none "
+    QTestState *q = qtest_initf("-M indigo -bios %s -S -display none "
                                 "-device sgi-gr2", prom);
 
 #ifdef CONFIG_LINUX
@@ -489,7 +489,7 @@ static void test_fifo_line_timer(void)
 {
     const unsigned drain_ns = 121;
     g_autofree char *prom = g_build_filename(tmpdir, "prom.bin", NULL);
-    QTestState *q = qtest_initf("-M indigo-r4000 -bios %s -S -display none "
+    QTestState *q = qtest_initf("-M indigo -bios %s -S -display none "
                                 "-device sgi-gr2", prom);
 
     run(q);
@@ -528,7 +528,7 @@ static void test_retrace_period(void)
     g_autofree char *prom = g_build_filename(tmpdir, "prom.bin", NULL);
 
     for (int i = 0; i < ARRAY_SIZE(modes); i++) {
-        QTestState *q = qtest_initf("-M indigo-r4000 -bios %s -S -display "
+        QTestState *q = qtest_initf("-M indigo -bios %s -S -display "
                                     "none -device sgi-gr2,id=gr2,%s", prom,
                                     modes[i].args);
 
@@ -551,7 +551,7 @@ static void test_retrace_status(void)
 {
     const uint64_t vme_status = INT2_BASE + 0x13;
     g_autofree char *prom = g_build_filename(tmpdir, "prom.bin", NULL);
-    QTestState *q = qtest_initf("-M indigo-r4000 -bios %s -S -display none "
+    QTestState *q = qtest_initf("-M indigo -bios %s -S -display none "
                                 "-device sgi-gr2", prom);
     unsigned high = 0, edges = 0, last = qtest_readb(q, vme_status) & 1;
 
@@ -630,7 +630,7 @@ static void test_context_dma(void)
 {
     g_autofree char *prom = g_build_filename(tmpdir, "prom.bin", NULL);
     /* The qtest accelerator alone, so that the clock can be stepped. */
-    QTestState *q = qtest_initf("-M indigo-r4000 -bios %s -S -display none "
+    QTestState *q = qtest_initf("-M indigo -bios %s -S -display none "
                                 "-device sgi-gr2", prom);
     uint8_t pattern[64], image[64];
     uint32_t words;
@@ -676,7 +676,7 @@ static QTestState *start_r3000(const char *extra)
 {
     g_autofree char *prom = g_build_filename(tmpdir, "prom-r3000.bin", NULL);
 
-    return qtest_initf("-M indigo-r3000 -m 32M -bios %s -S -display none "
+    return qtest_initf("-M indigo -cpu R3000A -m 32M -bios %s -S -display none "
                        "-device sgi-gr2 %s", prom, extra);
 }
 
@@ -828,7 +828,7 @@ static void test_dma_refusals(void)
 {
     g_autofree char *prom = g_build_filename(tmpdir, "prom.bin", NULL);
     g_autofree char *log = g_build_filename(tmpdir, "dma.log", NULL);
-    QTestState *q = qtest_initf("-M indigo-r4000 -bios %s -S -display none "
+    QTestState *q = qtest_initf("-M indigo -bios %s -S -display none "
                                 "-d guest_errors -D %s -device sgi-gr2",
                                 prom, log);
     g_autofree char *text = NULL;
@@ -853,7 +853,7 @@ static void test_dma_empty_port(void)
 {
     g_autofree char *prom = g_build_filename(tmpdir, "prom.bin", NULL);
     g_autofree char *log = g_build_filename(tmpdir, "empty.log", NULL);
-    QTestState *q = qtest_initf("-M indigo-r4000 -bios %s -S -display none "
+    QTestState *q = qtest_initf("-M indigo -bios %s -S -display none "
                                 "-d guest_errors -D %s -device sgi-gr2",
                                 prom, log);
     g_autofree char *text = NULL;
@@ -876,7 +876,7 @@ static void test_dma_empty_port(void)
 static void test_dma_read_waits(void)
 {
     g_autofree char *prom = g_build_filename(tmpdir, "prom.bin", NULL);
-    QTestState *q = qtest_initf("-M indigo-r4000 -bios %s -S -display none "
+    QTestState *q = qtest_initf("-M indigo -bios %s -S -display none "
                                 "-device sgi-gr2", prom);
     unsigned words, refused = 0;
 
@@ -937,7 +937,7 @@ static void test_fast_line_list(void)
     };
     g_autofree char *prom = g_build_filename(tmpdir, "prom.bin", NULL);
     g_autofree char *log = g_build_filename(tmpdir, "fast-line.log", NULL);
-    QTestState *q = qtest_initf("-M indigo-r4000 -bios %s -accel tcg -S "
+    QTestState *q = qtest_initf("-M indigo -bios %s -accel tcg -S "
                                 "-display none -d unimp -D %s "
                                 "-device sgi-gr2", prom, log);
     const char *note = "slot 354 (X_FAST_LINE) pixel output is unimplemented";
@@ -973,27 +973,27 @@ static void test_slots(void)
     g_autofree char *prom = g_build_filename(tmpdir, "prom.bin", NULL);
     QTestState *q = start("-device sgi-gr2,slot=head-0,product=elan", "");
     const char *head1[] = {
-        qtest_qemu_binary(NULL), "-M", "indigo-r4000", "-bios", prom,
+        qtest_qemu_binary(NULL), "-M", "indigo", "-bios", prom,
         "-device", "sgi-gr2,slot=head-1", "-display", "none", "-S",
         "-qmp", "stdio", NULL,
     };
     const char *product[] = {
-        qtest_qemu_binary(NULL), "-M", "indigo-r4000", "-bios", prom,
+        qtest_qemu_binary(NULL), "-M", "indigo", "-bios", prom,
         "-device", "sgi-gr2,product=other", "-display", "none", "-S",
         "-qmp", "stdio", NULL,
     };
     const char *twice[] = {
-        qtest_qemu_binary(NULL), "-M", "indigo-r4000", "-bios", prom,
+        qtest_qemu_binary(NULL), "-M", "indigo", "-bios", prom,
         "-device", "sgi-gr2", "-device", "sgi-gr2", "-display", "none", "-S",
         "-qmp", "stdio", NULL,
     };
     const char *entry_after[] = {
-        qtest_qemu_binary(NULL), "-M", "indigo-r4000", "-bios", prom,
+        qtest_qemu_binary(NULL), "-M", "indigo", "-bios", prom,
         "-device", "sgi-gr2", "-device", "sgi-lg1", "-display", "none", "-S",
         "-qmp", "stdio", NULL,
     };
     const char *entry_before[] = {
-        qtest_qemu_binary(NULL), "-M", "indigo-r4000", "-bios", prom,
+        qtest_qemu_binary(NULL), "-M", "indigo", "-bios", prom,
         "-device", "sgi-lg1,slot=head-1", "-device", "sgi-gr2", "-display",
         "none", "-S", "-qmp", "stdio", NULL,
     };
@@ -1180,7 +1180,7 @@ static Gr2Rig *rig_new(void)
     Gr2Rig *r = g_new0(Gr2Rig, 1);
 
     unlink(sock);
-    r->q = qtest_initf("-M indigo-r4000 -bios %s -S -display none "
+    r->q = qtest_initf("-M indigo -bios %s -S -display none "
                        "-device sgi-gr2,id=gr2 "
                        "-monitor unix:%s,server=on,wait=off", prom, sock);
     r->mon = unix_connect(sock, NULL);
@@ -1401,7 +1401,7 @@ static void test_migration_fifo(void)
     g_autofree char *uri = g_strdup_printf("unix:%s", socket);
     g_autofree char *prom = g_build_filename(tmpdir, "prom.bin", NULL);
     g_autofree char *cmd = g_strdup_printf(
-        "-M indigo-r4000 -bios %s -S -display none -device sgi-gr2", prom);
+        "-M indigo -bios %s -S -display none -device sgi-gr2", prom);
     g_autofree char *cmd_to = g_strdup_printf("%s -incoming defer", cmd);
     QTestState *from = qtest_init(cmd);
     QTestState *to = qtest_init(cmd_to);

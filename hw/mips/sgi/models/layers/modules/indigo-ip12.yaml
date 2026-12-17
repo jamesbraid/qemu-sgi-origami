@@ -2,7 +2,7 @@
 layer_version: 1
 layer:
   kind: module
-  id: indigo-r3000-module
+  id: indigo-ip12-module
   requires: {architecture: ip12, assembly: ip12}
   data:
     components:

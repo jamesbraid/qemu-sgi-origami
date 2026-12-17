@@ -24,14 +24,13 @@ CAT = rd.load()
 
 
 def two_board_product():
-    """The catalogue with the two Indigo boards as one product, ``demo``,
-    to check a product that two pages share."""
+    """The catalogue with the Indigo's boards as the product ``demo``, to
+    check a product that two pages share."""
     cat = copy.deepcopy(CAT)
     cat["offerings"] = [o for o in cat["offerings"]
-                        if o["product"].startswith("indigo-")]
+                        if o["product"] == "indigo"]
     for offering in cat["offerings"]:
         offering["product"] = "demo"
-        offering["default-topology"] = "indigo-r4000"
     return cat
 
 
@@ -73,7 +72,7 @@ class RunningPageTests(unittest.TestCase):
     def test_generated_launch_commands_match_the_catalogue(self):
         for items in rd.FAMILIES.values():
             for product in items:
-                if product in ("o2", "o2plus", "indigo-r4000", "indigo-r3000"):
+                if product.partition(":")[0] in ("o2", "o2plus", "indigo"):
                     continue
                 with self.subTest(product=product):
                     text = rd.render("launch", product)
@@ -87,12 +86,9 @@ class RunningPageTests(unittest.TestCase):
                 rd.render("launch", product)
 
     def test_the_indigo_has_no_generated_launch(self):
-        with self.assertRaises(ValueError):
-            rd.render("launch", "indigo-r4000")
-
-    def test_the_r3000_indigo_has_no_generated_launch(self):
-        with self.assertRaises(ValueError):
-            rd.render("launch", "indigo-r3000")
+        for board in ("indigo:indigo-ip20", "indigo:indigo-ip12"):
+            with self.subTest(board=board), self.assertRaises(ValueError):
+                rd.render("launch", board)
 
     def test_unknown_product_is_refused(self):
         with self.assertRaises(ValueError):
@@ -115,33 +111,60 @@ class RunningPageTests(unittest.TestCase):
         self.assertTrue(any("o2" in p for p in
                             rd.coverage_problems(pages, CAT)))
 
+    def test_a_board_without_a_page_is_caught(self):
+        families = dict(rd.FAMILIES)
+        try:
+            rd.FAMILIES["running-ip12"] = ()
+            problems = rd.coverage_problems(PAGES, CAT)
+        finally:
+            rd.FAMILIES.clear()
+            rd.FAMILIES.update(families)
+        self.assertTrue(any("indigo-ip12" in p for p in problems), problems)
+
+    def test_cpu_picks_the_board_a_command_is_checked_against(self):
+        # 12 MiB is a legal IP12 size and not an IP20 one.
+        cmd = "::\n\n    qemu-system-mips64 -M indigo %s -m 12M -bios ip%dprom.bin\n"
+        self.assertEqual(rd.static_problems(
+            cmd % ("-cpu R3000A", 12), "r3000", CAT), [])
+        self.assertTrue(rd.static_problems(cmd % ("", 20), "r4000", CAT))
+        self.assertTrue(rd.static_problems(
+            cmd % ("-cpu R4000", 20), "r4000", CAT))
+
+    def test_a_board_page_lists_only_its_board(self):
+        text = rd.render("facts", "indigo:indigo-ip12", CAT)
+        self.assertIn("names R3000A", text)
+        self.assertNotIn("R4000", text)
+        self.assertIn("builds ``indigo-ip12``.", text)
+        self.assertIn("and is the default.",
+                      rd.render("facts", "indigo:indigo-ip20", CAT))
+
     def test_a_page_may_cover_one_board_of_a_product(self):
         cat = two_board_product()
-        facts = rd.render("facts", "demo:indigo-r3000", cat)
-        self.assertIn("``-cpu R3000A`` builds ``indigo-r3000``.", facts)
-        self.assertNotIn("indigo-r4000", facts)
+        facts = rd.render("facts", "demo:indigo-ip12", cat)
+        self.assertIn("``-cpu R3000A`` builds ``indigo-ip12``.", facts)
+        self.assertNotIn("indigo-ip20", facts)
         self.assertIn("and is the default.",
-                      rd.render("facts", "demo:indigo-r4000", cat))
+                      rd.render("facts", "demo:indigo-ip20", cat))
         with self.assertRaises(ValueError):
             rd.render("facts", "demo:no-such-board", cat)
 
     def test_boards_split_across_pages_must_all_have_one(self):
         cat = two_board_product()
         run = ".. sgi-run:: %s demo:%s\n"
-        pages = {"page-a": "".join(run % (k, "indigo-r4000")
+        pages = {"page-a": "".join(run % (k, "indigo-ip20")
                                    for k in ("machines", "inputs")),
-                 "page-b": "".join(run % (k, "indigo-r3000")
+                 "page-b": "".join(run % (k, "indigo-ip12")
                                    for k in ("machines", "inputs"))}
         families = dict(rd.FAMILIES)
         try:
             rd.FAMILIES.clear()
-            rd.FAMILIES.update({"page-a": ("demo:indigo-r4000",),
-                                "page-b": ("demo:indigo-r3000",)})
+            rd.FAMILIES.update({"page-a": ("demo:indigo-ip20",),
+                                "page-b": ("demo:indigo-ip12",)})
             self.assertEqual(rd.coverage_problems(pages, cat), [])
             rd.FAMILIES["page-b"] = ()
-            self.assertTrue(any("indigo-r3000" in p for p in
+            self.assertTrue(any("indigo-ip12" in p for p in
                                 rd.coverage_problems(pages, cat)))
-            rd.FAMILIES["page-b"] = ("demo:indigo-r3000", "demo")
+            rd.FAMILIES["page-b"] = ("demo:indigo-ip12", "demo")
             self.assertTrue(any("listed for" in p for p in
                                 rd.coverage_problems(pages, cat)))
         finally:

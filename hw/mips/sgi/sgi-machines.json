@@ -5968,8 +5968,156 @@
       "cpus-per-node": [
         1
       ],
+      "default-cpu-model": "R4000",
+      "default-topology": "indigo-ip20",
+      "devices": {
+        "tablet": false,
+        "usb": false
+      },
+      "dimms-per-node": [
+        4
+      ],
+      "display-name": "Indigo R4000 functional profile",
+      "firmware": {
+        "argument": "-bios",
+        "asset": "assets/firmware/ip20prom-4.0.5d/ip20prom.bin",
+        "kind": "ip20-prom",
+        "per-node-flash": false,
+        "sha256": "e6e1f1ed90d5979ef5829f823c2a4ff65ea24c3273a2b065a8b71abeba97f82f",
+        "size": 524288
+      },
+      "hostid-source": "address",
+      "id": "indigo-ip20.1",
+      "init-inputs": [],
+      "install-media": [],
+      "launch-recipe": "ip20",
+      "machine-options": "indigo",
+      "memory-per-node-mib": {
+        "accepted": [
+          4,
+          8,
+          16,
+          32,
+          64,
+          128
+        ],
+        "default": 32
+      },
+      "needs-debug-leds-off": false,
+      "netboot-adapter": "none",
+      "networks": [
+        {
+          "argument": "-netdev ...,id=net0",
+          "default": true,
+          "index": 0,
+          "interface": "ec0",
+          "kind": "seeq8003-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:00",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 0
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "seeq8003",
+          "required": false
+        }
+      ],
+      "nodes": 1,
+      "private-user-network": false,
+      "processor": {
+        "cache-mib": 1,
+        "clock-hz": 100000000,
+        "id": "r4000-100-1m",
+        "part": "R4000"
+      },
+      "product": "indigo",
+      "prom-dialogue": "none",
+      "resources": [],
+      "scsi-adapters": [
+        {
+          "boot-target": 1,
+          "bus": "scsi.0",
+          "cdrom-block-size": 512,
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+          ],
+          "type": "scsi"
+        }
+      ],
+      "serial-lines": [
+        {
+          "chardev": "serial_1",
+          "kind": "console",
+          "name": "serial-1",
+          "node": 0,
+          "serial": 0
+        },
+        {
+          "chardev": "serial_2",
+          "kind": "second-port",
+          "name": "serial-2",
+          "node": 0,
+          "serial": 1
+        }
+      ],
+      "setting-groups": [],
+      "settings": [],
+      "smp": 1,
+      "storage": [
+        {
+          "initial": "zero",
+          "name": "nvram0",
+          "read-only": false,
+          "size": 256
+        }
+      ],
+      "supported-guests": [
+        "irix"
+      ],
+      "target": "mips64",
+      "topology": "indigo-ip20"
+    },
+    {
+      "clock": {
+        "default-icount-shift": 5,
+        "default-icount-sleep": true,
+        "default-rtc": "vm",
+        "icount-off": true,
+        "icount-shifts": [
+          5
+        ],
+        "rtc": [
+          "vm"
+        ],
+        "vm-needs-icount": false
+      },
+      "console": "scc-serial",
+      "consoles": [
+        {
+          "argument": "-serial chardev:serial_1",
+          "kind": "console",
+          "launcher-name": "serial-1",
+          "node": 0
+        },
+        {
+          "argument": "-serial chardev:serial_2",
+          "kind": "second-port",
+          "launcher-name": "serial-2",
+          "node": 0
+        }
+      ],
+      "cpus-per-node": [
+        1
+      ],
       "default-cpu-model": "R3000A",
-      "default-topology": "indigo-r3000",
+      "default-topology": "indigo-ip20",
       "devices": {
         "tablet": false,
         "usb": false
@@ -5987,11 +6135,11 @@
         "size": 262144
       },
       "hostid-source": "address",
-      "id": "indigo-r3000.1",
+      "id": "indigo-ip12.1",
       "init-inputs": [],
       "install-media": [],
       "launch-recipe": "ip12",
-      "machine-options": "indigo-r3000",
+      "machine-options": "indigo,topology=indigo-ip12",
       "memory-per-node-mib": {
         "accepted": [
           4,
@@ -6044,7 +6192,7 @@
         "id": "r3000a-33-0m",
         "part": "R3000A"
       },
-      "product": "indigo-r3000",
+      "product": "indigo",
       "prom-dialogue": "none",
       "resources": [],
       "scsi-adapters": [
@@ -6102,155 +6250,7 @@
         "irix"
       ],
       "target": "mips64",
-      "topology": "indigo-r3000"
-    },
-    {
-      "clock": {
-        "default-icount-shift": 5,
-        "default-icount-sleep": true,
-        "default-rtc": "vm",
-        "icount-off": true,
-        "icount-shifts": [
-          5
-        ],
-        "rtc": [
-          "vm"
-        ],
-        "vm-needs-icount": false
-      },
-      "console": "scc-serial",
-      "consoles": [
-        {
-          "argument": "-serial chardev:serial_1",
-          "kind": "console",
-          "launcher-name": "serial-1",
-          "node": 0
-        },
-        {
-          "argument": "-serial chardev:serial_2",
-          "kind": "second-port",
-          "launcher-name": "serial-2",
-          "node": 0
-        }
-      ],
-      "cpus-per-node": [
-        1
-      ],
-      "default-cpu-model": "R4000",
-      "default-topology": "indigo-r4000",
-      "devices": {
-        "tablet": false,
-        "usb": false
-      },
-      "dimms-per-node": [
-        4
-      ],
-      "display-name": "Indigo R4000 functional profile",
-      "firmware": {
-        "argument": "-bios",
-        "asset": "assets/firmware/ip20prom-4.0.5d/ip20prom.bin",
-        "kind": "ip20-prom",
-        "per-node-flash": false,
-        "sha256": "e6e1f1ed90d5979ef5829f823c2a4ff65ea24c3273a2b065a8b71abeba97f82f",
-        "size": 524288
-      },
-      "hostid-source": "address",
-      "id": "indigo-r4000.1",
-      "init-inputs": [],
-      "install-media": [],
-      "launch-recipe": "ip20",
-      "machine-options": "indigo-r4000",
-      "memory-per-node-mib": {
-        "accepted": [
-          4,
-          8,
-          16,
-          32,
-          64,
-          128
-        ],
-        "default": 32
-      },
-      "needs-debug-leds-off": false,
-      "netboot-adapter": "none",
-      "networks": [
-        {
-          "argument": "-netdev ...,id=net0",
-          "default": true,
-          "index": 0,
-          "interface": "ec0",
-          "kind": "seeq8003-ethernet",
-          "mac": {
-            "default-address": "08:00:69:e1:00:00",
-            "derived": true,
-            "machine-property": "mac",
-            "offset": 0
-          },
-          "nic-mac-option": "macaddr",
-          "nic-model": "seeq8003",
-          "required": false
-        }
-      ],
-      "nodes": 1,
-      "private-user-network": false,
-      "processor": {
-        "cache-mib": 1,
-        "clock-hz": 100000000,
-        "id": "r4000-100-1m",
-        "part": "R4000"
-      },
-      "product": "indigo-r4000",
-      "prom-dialogue": "none",
-      "resources": [],
-      "scsi-adapters": [
-        {
-          "boot-target": 1,
-          "bus": "scsi.0",
-          "cdrom-block-size": 512,
-          "targets": [
-            1,
-            2,
-            3,
-            4,
-            5,
-            6,
-            7
-          ],
-          "type": "scsi"
-        }
-      ],
-      "serial-lines": [
-        {
-          "chardev": "serial_1",
-          "kind": "console",
-          "name": "serial-1",
-          "node": 0,
-          "serial": 0
-        },
-        {
-          "chardev": "serial_2",
-          "kind": "second-port",
-          "name": "serial-2",
-          "node": 0,
-          "serial": 1
-        }
-      ],
-      "setting-groups": [],
-      "settings": [],
-      "smp": 1,
-      "storage": [
-        {
-          "initial": "zero",
-          "name": "nvram0",
-          "read-only": false,
-          "size": 256
-        }
-      ],
-      "supported-guests": [
-        "irix"
-      ],
-      "target": "mips64",
-      "topology": "indigo-r4000"
+      "topology": "indigo-ip12"
     },
     {
       "clock": {
@@ -116682,6 +116682,211 @@
       "console": 0,
       "controllers": [],
       "crossbars": [],
+      "description": "SGI Indigo R4000 (IP20)",
+      "generation": "ip20",
+      "graphics": {
+        "headless": true,
+        "max-pipes": 2,
+        "slots": [
+          {
+            "changeable": false,
+            "description": "The first head of the GIO graphics window, at 0x1f3f0000, or an Express board filling the window from 0x1f000000",
+            "families": [
+              {
+                "device": "sgi-lg1",
+                "family": "lg1",
+                "name": "Entry",
+                "products": [
+                  {
+                    "description": "REX1 raster engine, VC1 video controller, 1024 by 768 at 8 bits",
+                    "fidelity": "approximated",
+                    "limitations": [
+                      "reset values and revision defaults are approximations",
+                      "drawing commands beyond those the Entry board page lists are not modelled"
+                    ],
+                    "name": "Entry",
+                    "product": "entry",
+                    "settings": []
+                  }
+                ]
+              },
+              {
+                "device": "sgi-gr2",
+                "family": "gr2",
+                "name": "Express",
+                "products": [
+                  {
+                    "description": "1 GE7, 1 RE3, 24-bit colour, 1280 by 1024",
+                    "fidelity": "approximated",
+                    "limitations": [
+                      "the HQ2 and GE7 microcode is stored and not executed; the command words are interpreted directly",
+                      "the X server's stippled lines (HQ2 slot 354) are taken and not drawn",
+                      "the FIFO drains at an assumed rate; the retrace period is 1/60 s until the VC1 is programmed and an interlaced mode or a loaded timing file keeps the last period; INT2's retrace status is high for a fixed share of each frame"
+                    ],
+                    "name": "Express XS24",
+                    "pairing": "established",
+                    "product": "xs24",
+                    "settings": []
+                  },
+                  {
+                    "description": "2 GE7, 1 RE3, 24-bit colour, 1280 by 1024",
+                    "fidelity": "approximated",
+                    "limitations": [
+                      "the HQ2 and GE7 microcode is stored and not executed; the command words are interpreted directly",
+                      "the X server's stippled lines (HQ2 slot 354) are taken and not drawn",
+                      "the FIFO drains at an assumed rate; the retrace period is 1/60 s until the VC1 is programmed and an interlaced mode or a loaded timing file keeps the last period; INT2's retrace status is high for a fixed share of each frame"
+                    ],
+                    "name": "Express XZ",
+                    "pairing": "established",
+                    "product": "xz",
+                    "settings": []
+                  },
+                  {
+                    "description": "4 GE7, 1 RE3, 24-bit colour, 1280 by 1024",
+                    "fidelity": "approximated",
+                    "limitations": [
+                      "the HQ2 and GE7 microcode is stored and not executed; the command words are interpreted directly",
+                      "the X server's stippled lines (HQ2 slot 354) are taken and not drawn",
+                      "the FIFO drains at an assumed rate; the retrace period is 1/60 s until the VC1 is programmed and an interlaced mode or a loaded timing file keeps the last period; INT2's retrace status is high for a fixed share of each frame"
+                    ],
+                    "name": "Express Elan",
+                    "pairing": "established",
+                    "product": "elan",
+                    "settings": []
+                  },
+                  {
+                    "description": "1 GE7, 1 RE3, 8-bit colour, 1280 by 1024",
+                    "fidelity": "approximated",
+                    "limitations": [
+                      "the HQ2 and GE7 microcode is stored and not executed; the command words are interpreted directly",
+                      "the X server's stippled lines (HQ2 slot 354) are taken and not drawn",
+                      "only the board's probe reports 8-bit colour: the frame buffer is the engine's 24-bit one",
+                      "the FIFO drains at an assumed rate; the retrace period is 1/60 s until the VC1 is programmed and an interlaced mode or a loaded timing file keeps the last period; INT2's retrace status is high for a fixed share of each frame"
+                    ],
+                    "name": "Express XS",
+                    "pairing": "established",
+                    "product": "xs",
+                    "settings": []
+                  }
+                ]
+              }
+            ],
+            "name": "head-0",
+            "placement": [
+              {
+                "name": "slot",
+                "value": "head-0"
+              }
+            ]
+          },
+          {
+            "changeable": false,
+            "description": "The second head of the GIO graphics window, at 0x1f3f8000",
+            "families": [
+              {
+                "device": "sgi-lg1",
+                "family": "lg1",
+                "name": "Entry",
+                "products": [
+                  {
+                    "description": "REX1 raster engine, VC1 video controller, 1024 by 768 at 8 bits",
+                    "fidelity": "approximated",
+                    "limitations": [
+                      "reset values and revision defaults are approximations",
+                      "drawing commands beyond those the Entry board page lists are not modelled"
+                    ],
+                    "name": "Entry",
+                    "product": "entry",
+                    "settings": []
+                  }
+                ]
+              }
+            ],
+            "name": "head-1",
+            "placement": [
+              {
+                "name": "slot",
+                "value": "head-1"
+              }
+            ],
+            "refusals": [
+              {
+                "family": "gr2",
+                "reason": "an Express board fills the whole graphics window and takes the first slot"
+              }
+            ]
+          }
+        ]
+      },
+      "io-boards": [],
+      "junk-uart": -1,
+      "machine-default": true,
+      "modules": [],
+      "name": "indigo-ip20",
+      "node-populations": [
+        {
+          "cables": [],
+          "grade": "inferred",
+          "nodes": [
+            0
+          ],
+          "routers": [],
+          "supported-cpu-populations": [
+            {
+              "cpus-per-node": [
+                1
+              ]
+            }
+          ],
+          "xio-slots": []
+        }
+      ],
+      "nodes": [
+        {
+          "accepted-memory-mib": [
+            4,
+            8,
+            16,
+            32,
+            64,
+            128
+          ],
+          "asic-kind": "mc",
+          "bank-mib": [
+            32,
+            0,
+            0
+          ],
+          "cpu-slots": [
+            {
+              "assembly": {
+                "cache-mib": 1,
+                "clock-hz": 100000000,
+                "id": "r4000-100-1m",
+                "kind": "R4000"
+              },
+              "interface": 0,
+              "slot": 0
+            }
+          ],
+          "flash": {
+            "kind": "operator-prom",
+            "size": 524288
+          },
+          "id": "mc",
+          "slave-role": false
+        }
+      ],
+      "product": "indigo",
+      "routers": [],
+      "xio-attachments": [],
+      "xio-slots": []
+    },
+    {
+      "cables": [],
+      "console": 0,
+      "controllers": [],
+      "crossbars": [],
       "description": "SGI Indigo R3000 (IP12)",
       "generation": "ip12",
       "graphics": {
@@ -116824,9 +117029,8 @@
       },
       "io-boards": [],
       "junk-uart": -1,
-      "machine-default": true,
       "modules": [],
-      "name": "indigo-r3000",
+      "name": "indigo-ip12",
       "node-populations": [
         {
           "cables": [],
@@ -116894,212 +117098,7 @@
           "slave-role": false
         }
       ],
-      "product": "indigo-r3000",
-      "routers": [],
-      "xio-attachments": [],
-      "xio-slots": []
-    },
-    {
-      "cables": [],
-      "console": 0,
-      "controllers": [],
-      "crossbars": [],
-      "description": "SGI Indigo R4000 (IP20)",
-      "generation": "ip20",
-      "graphics": {
-        "headless": true,
-        "max-pipes": 2,
-        "slots": [
-          {
-            "changeable": false,
-            "description": "The first head of the GIO graphics window, at 0x1f3f0000, or an Express board filling the window from 0x1f000000",
-            "families": [
-              {
-                "device": "sgi-lg1",
-                "family": "lg1",
-                "name": "Entry",
-                "products": [
-                  {
-                    "description": "REX1 raster engine, VC1 video controller, 1024 by 768 at 8 bits",
-                    "fidelity": "approximated",
-                    "limitations": [
-                      "reset values and revision defaults are approximations",
-                      "drawing commands beyond those the Entry board page lists are not modelled"
-                    ],
-                    "name": "Entry",
-                    "product": "entry",
-                    "settings": []
-                  }
-                ]
-              },
-              {
-                "device": "sgi-gr2",
-                "family": "gr2",
-                "name": "Express",
-                "products": [
-                  {
-                    "description": "1 GE7, 1 RE3, 24-bit colour, 1280 by 1024",
-                    "fidelity": "approximated",
-                    "limitations": [
-                      "the HQ2 and GE7 microcode is stored and not executed; the command words are interpreted directly",
-                      "the X server's stippled lines (HQ2 slot 354) are taken and not drawn",
-                      "the FIFO drains at an assumed rate; the retrace period is 1/60 s until the VC1 is programmed and an interlaced mode or a loaded timing file keeps the last period; INT2's retrace status is high for a fixed share of each frame"
-                    ],
-                    "name": "Express XS24",
-                    "pairing": "established",
-                    "product": "xs24",
-                    "settings": []
-                  },
-                  {
-                    "description": "2 GE7, 1 RE3, 24-bit colour, 1280 by 1024",
-                    "fidelity": "approximated",
-                    "limitations": [
-                      "the HQ2 and GE7 microcode is stored and not executed; the command words are interpreted directly",
-                      "the X server's stippled lines (HQ2 slot 354) are taken and not drawn",
-                      "the FIFO drains at an assumed rate; the retrace period is 1/60 s until the VC1 is programmed and an interlaced mode or a loaded timing file keeps the last period; INT2's retrace status is high for a fixed share of each frame"
-                    ],
-                    "name": "Express XZ",
-                    "pairing": "established",
-                    "product": "xz",
-                    "settings": []
-                  },
-                  {
-                    "description": "4 GE7, 1 RE3, 24-bit colour, 1280 by 1024",
-                    "fidelity": "approximated",
-                    "limitations": [
-                      "the HQ2 and GE7 microcode is stored and not executed; the command words are interpreted directly",
-                      "the X server's stippled lines (HQ2 slot 354) are taken and not drawn",
-                      "the FIFO drains at an assumed rate; the retrace period is 1/60 s until the VC1 is programmed and an interlaced mode or a loaded timing file keeps the last period; INT2's retrace status is high for a fixed share of each frame"
-                    ],
-                    "name": "Express Elan",
-                    "pairing": "established",
-                    "product": "elan",
-                    "settings": []
-                  },
-                  {
-                    "description": "1 GE7, 1 RE3, 8-bit colour, 1280 by 1024",
-                    "fidelity": "approximated",
-                    "limitations": [
-                      "the HQ2 and GE7 microcode is stored and not executed; the command words are interpreted directly",
-                      "the X server's stippled lines (HQ2 slot 354) are taken and not drawn",
-                      "only the board's probe reports 8-bit colour: the frame buffer is the engine's 24-bit one",
-                      "the FIFO drains at an assumed rate; the retrace period is 1/60 s until the VC1 is programmed and an interlaced mode or a loaded timing file keeps the last period; INT2's retrace status is high for a fixed share of each frame"
-                    ],
-                    "name": "Express XS",
-                    "pairing": "established",
-                    "product": "xs",
-                    "settings": []
-                  }
-                ]
-              }
-            ],
-            "name": "head-0",
-            "placement": [
-              {
-                "name": "slot",
-                "value": "head-0"
-              }
-            ]
-          },
-          {
-            "changeable": false,
-            "description": "The second head of the GIO graphics window, at 0x1f3f8000",
-            "families": [
-              {
-                "device": "sgi-lg1",
-                "family": "lg1",
-                "name": "Entry",
-                "products": [
-                  {
-                    "description": "REX1 raster engine, VC1 video controller, 1024 by 768 at 8 bits",
-                    "fidelity": "approximated",
-                    "limitations": [
-                      "reset values and revision defaults are approximations",
-                      "drawing commands beyond those the Entry board page lists are not modelled"
-                    ],
-                    "name": "Entry",
-                    "product": "entry",
-                    "settings": []
-                  }
-                ]
-              }
-            ],
-            "name": "head-1",
-            "placement": [
-              {
-                "name": "slot",
-                "value": "head-1"
-              }
-            ],
-            "refusals": [
-              {
-                "family": "gr2",
-                "reason": "an Express board fills the whole graphics window and takes the first slot"
-              }
-            ]
-          }
-        ]
-      },
-      "io-boards": [],
-      "junk-uart": -1,
-      "machine-default": true,
-      "modules": [],
-      "name": "indigo-r4000",
-      "node-populations": [
-        {
-          "cables": [],
-          "grade": "inferred",
-          "nodes": [
-            0
-          ],
-          "routers": [],
-          "supported-cpu-populations": [
-            {
-              "cpus-per-node": [
-                1
-              ]
-            }
-          ],
-          "xio-slots": []
-        }
-      ],
-      "nodes": [
-        {
-          "accepted-memory-mib": [
-            4,
-            8,
-            16,
-            32,
-            64,
-            128
-          ],
-          "asic-kind": "mc",
-          "bank-mib": [
-            32,
-            0,
-            0
-          ],
-          "cpu-slots": [
-            {
-              "assembly": {
-                "cache-mib": 1,
-                "clock-hz": 100000000,
-                "id": "r4000-100-1m",
-                "kind": "R4000"
-              },
-              "interface": 0,
-              "slot": 0
-            }
-          ],
-          "flash": {
-            "kind": "operator-prom",
-            "size": 524288
-          },
-          "id": "mc",
-          "slave-role": false
-        }
-      ],
-      "product": "indigo-r4000",
+      "product": "indigo",
       "routers": [],
       "xio-attachments": [],
       "xio-slots": []

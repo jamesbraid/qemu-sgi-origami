@@ -6,7 +6,7 @@
 R3000A: MIPS I CPU and R3010 FPU
 ================================
 
-Used in :ref:`sgi-ip12`: the R3000 Indigo (``indigo-r3000``). The ``R3000A``
+Used in :ref:`sgi-ip12`: the R3000 Indigo (``indigo`` with ``-cpu R3000A``). The ``R3000A``
 CPU type is the processor and floating point unit of that board (IP12). The
 type runs under any board that accepts a 32-bit MIPS CPU, and the tests start
 it on the Malta board.
@@ -618,7 +618,7 @@ Model limits
   translated blocks: the popped mode can differ between runs of the same
   block while the jump stays linked to the first target. A jump through a
   register, the form a handler return takes, is not affected.
-- The CPU's own board, ``indigo-r3000`` (:ref:`sgi-ip12`), wires INT1 to INT5
+- The CPU's own board, ``indigo`` with ``-cpu R3000A`` (:ref:`sgi-ip12`), wires INT1 to INT5
   and leaves the R3010's INT0 (Cause IP2) to the FPU, which claims it and a
   board must not drive; the board's own interrupt controller has no source for
   that pin (:ref:`sgi-ip12-fpint`).

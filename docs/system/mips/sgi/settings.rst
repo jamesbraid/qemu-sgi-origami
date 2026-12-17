@@ -111,8 +111,14 @@ offering's.
 
 Group ``fuel-node-records``: all-or-none of ``chassis-eeprom``, ``board-eeprom``.
 
-``indigo-r3000``
-----------------
+``indigo``
+----------
+
+The boards of ``indigo`` take different settings, and ``-cpu`` picks the board. A setting another board lists is refused on this one, with a message that names the board.
+
+With ``-cpu R4000`` (topology ``indigo-ip20``), ``indigo`` takes no settings.
+
+With ``-cpu R3000A`` (topology ``indigo-ip12``):
 
 .. list-table::
    :header-rows: 1
@@ -127,11 +133,6 @@ Group ``fuel-node-records``: all-or-none of ``chassis-eeprom``, ``board-eeprom``
      - none
      - -M ``aud1``
      - ``off`` (approximated)
-
-``indigo-r4000``
-----------------
-
-``indigo-r4000`` takes no settings.
 
 ``magnum``
 ----------

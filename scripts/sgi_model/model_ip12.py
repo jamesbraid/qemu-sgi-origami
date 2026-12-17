@@ -19,7 +19,7 @@ def accepted_memory_mib() -> list[int]:
 
 
 def compile_ip12(model: dict) -> dict:
-    if model["composition"]["product"] != "indigo-r3000":
+    if model["composition"]["product"] != "indigo-ip12":
         raise CompileError("unsupported IP12 product selection")
     required = {
         "ip12-board": "ip12", "cpu0": "r3000a", "pic1": "pic1",

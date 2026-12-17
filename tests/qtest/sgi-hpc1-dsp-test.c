@@ -26,7 +26,7 @@ static QTestState *start(const char *extra)
 
     stl_be_p(image, 0x1000ffff);    /* b . */
     g_assert_true(g_file_set_contents(path, (char *)image, PROM_SIZE, NULL));
-    return qtest_initf("-M indigo-r4000 -bios %s %s", path, extra);
+    return qtest_initf("-M indigo -bios %s %s", path, extra);
 }
 
 static uint32_t rd(QTestState *qts, unsigned off)

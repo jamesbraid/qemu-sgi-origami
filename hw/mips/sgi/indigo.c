@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* Copyright (c) 2026 James Braid */
-/* Indigo R4000 (IP20), described in docs/system/mips/sgi/ip20.rst. */
+/*
+ * The Indigo: -cpu R4000 builds the IP20 board (docs/system/mips/sgi/ip20.rst),
+ * -cpu R3000A the IP12 board (ip12.rst, indigo-r3000.c).
+ */
 #include "qemu/osdep.h"
 #include CONFIG_DEVICES
 #include "qemu/cutils.h"
@@ -30,6 +33,7 @@
 #include "hw/net/seeq8003.h"
 #include "hw/scsi/wd33c93.h"
 #include "system/address-spaces.h"
+#include "system/qtest.h"
 #include "system/reset.h"
 #include "system/rtc.h"
 #include "system/runstate.h"
@@ -76,11 +80,11 @@ static void indigo_gio_drop_write(void *opaque, hwaddr addr, uint64_t data,
         return;
     }
     if (++w->logged > INDIGO_GIO_LOG_CAP) {
-        qemu_log_mask(LOG_UNIMP, "indigo-r4000: further dropped writes to the "
+        qemu_log_mask(LOG_UNIMP, "indigo: further dropped writes to the "
                       "%s are not logged\n", w->what);
         return;
     }
-    qemu_log_mask(LOG_UNIMP, "indigo-r4000: write of 0x%" PRIx64 " to the %s "
+    qemu_log_mask(LOG_UNIMP, "indigo: write of 0x%" PRIx64 " to the %s "
                   "at 0x%" HWADDR_PRIx " dropped\n", data, w->what, at);
 }
 
@@ -135,9 +139,25 @@ static void indigo_create_gio(IndigoMachineState *s, DeviceState *mc)
                                         &s->gio_options, -1000);
 }
 
-static const SGIModelNode *indigo_node(void)
+/* The catalogue's topology for each board, indexed by IndigoBoard. */
+static const char *const indigo_topologies[] = {
+    [INDIGO_BOARD_IP20] = "indigo-ip20",
+    [INDIGO_BOARD_IP12] = "indigo-ip12",
+};
+
+static const SGIModelTopology *indigo_topology(IndigoBoard board)
 {
-    return sgi_model_find_topology("indigo-r4000")->nodes->value;
+    return sgi_model_find_topology(indigo_topologies[board]);
+}
+
+static const char *indigo_cpu_model(IndigoBoard board)
+{
+    return indigo_topology(board)->nodes->value->cpu_slots->value->assembly->kind;
+}
+
+static char *indigo_cpu_type(IndigoBoard board)
+{
+    return g_strconcat(indigo_cpu_model(board), MIPS_CPU_TYPE_SUFFIX, NULL);
 }
 
 /* An HPC1 window at @base; an empty slot bus-errors, so software sees it. */
@@ -498,11 +518,12 @@ static bool indigo_hostids(Object *obj, GArray *ids, Error **errp)
 }
 
 /* A graphics board is a -device, checked against the catalogue's slots. */
-const HotplugHandler *indigo_get_hotplug_handler(MachineState *machine,
-                                                 DeviceState *dev)
+static const HotplugHandler *indigo_get_hotplug_handler(MachineState *machine,
+                                                        DeviceState *dev)
 {
     return object_dynamic_cast(OBJECT(dev), TYPE_SGI_LG1) ||
-           object_dynamic_cast(OBJECT(dev), TYPE_SGI_GR2) ?
+           object_dynamic_cast(OBJECT(dev), TYPE_SGI_GR2) ||
+           object_dynamic_cast(OBJECT(dev), INDIGO_MC_GDMA_TEST) ?
            HOTPLUG_HANDLER(machine) : NULL;
 }
 
@@ -523,11 +544,21 @@ static bool indigo_window_free(IndigoMachineState *s, bool express,
     return true;
 }
 
-void indigo_pre_plug(const HotplugHandler *hotplug_dev, DeviceState *dev,
-                     Error **errp)
+static void indigo_pre_plug(const HotplugHandler *hotplug_dev,
+                            DeviceState *dev, Error **errp)
 {
     IndigoMachineState *s = (IndigoMachineState *)hotplug_dev;
     bool express = object_dynamic_cast(OBJECT(dev), TYPE_SGI_GR2);
+
+    if (object_dynamic_cast(OBJECT(dev), INDIGO_MC_GDMA_TEST)) {
+        /* Only the IP20 board allowed this test device outside qtest. */
+        if (s->board == INDIGO_BOARD_IP12 && !qtest_enabled()) {
+            error_setg(errp, "indigo: %s is a qtest device on the -cpu %s "
+                       "board", INDIGO_MC_GDMA_TEST,
+                       indigo_cpu_model(INDIGO_BOARD_IP12));
+        }
+        return;
+    }
     SGIModelGraphicsFamilyKind family = express ?
         SGI_MODEL_GRAPHICS_FAMILY_KIND_GR2 : SGI_MODEL_GRAPHICS_FAMILY_KIND_LG1;
     const SGIModelGraphicsSlot *slot;
@@ -594,8 +625,8 @@ static void indigo_plug_express(IndigoMachineState *s, DeviceState *dev,
     s->gr2 = dev;
 }
 
-void indigo_plug(const HotplugHandler *hotplug_dev, DeviceState *dev,
-                 Error **errp)
+static void indigo_plug(const HotplugHandler *hotplug_dev, DeviceState *dev,
+                        Error **errp)
 {
     IndigoMachineState *s = (IndigoMachineState *)hotplug_dev;
     const SGIModelGraphicsSlot *slot;
@@ -628,12 +659,13 @@ void indigo_plug(const HotplugHandler *hotplug_dev, DeviceState *dev,
     s->lg1[head] = dev;
 }
 
-void indigo_instance_finalize(Object *obj)
+static void indigo_instance_finalize(Object *obj)
 {
     IndigoMachineState *s = (IndigoMachineState *)obj;
 
     sgi_graphics_pipes_cleanup(&s->pipes);
     g_free(s->mac);
+    g_free(s->topology);
     g_free(s->identity.serial);
     g_free(s->identity.hostid);
     if (s->storage) {
@@ -672,10 +704,10 @@ void indigo_load_prom(IndigoMachineState *s, uint64_t size)
                                 &s->prom);
 }
 
-void indigo_check_launch(MachineState *machine, const char *product,
-                         const SGIModelNode *node)
+void indigo_check_launch(MachineState *machine, const SGIModelTopology *t)
 {
     IndigoMachineState *s = (IndigoMachineState *)machine;
+    const SGIModelNode *node = t->nodes->value;
     const char *name = MACHINE_GET_CLASS(machine)->name;
     uint64List *accepted;
 
@@ -685,8 +717,7 @@ void indigo_check_launch(MachineState *machine, const char *product,
     }
     sgi_board_identity_resolve(&s->identity, SGI_BOARD_FAMILY_ADDRESS, s->mac,
                                &error_fatal);
-    sgi_storage_check(s->storage, name, product,
-                      sgi_model_find_topology(product), &error_fatal);
+    sgi_storage_check(s->storage, name, t->product, t, &error_fatal);
     for (accepted = node->accepted_memory_mib; accepted;
          accepted = accepted->next) {
         if (accepted->value * MiB == machine->ram_size) {
@@ -706,10 +737,11 @@ void indigo_check_launch(MachineState *machine, const char *product,
     }
 }
 
-static void indigo_init(MachineState *machine)
+static void indigo_ip20_init(MachineState *machine)
 {
     IndigoMachineState *s = (IndigoMachineState *)machine;
-    const SGIModelNode *node = indigo_node();
+    const SGIModelTopology *t = indigo_topology(INDIGO_BOARD_IP20);
+    const SGIModelNode *node = t->nodes->value;
     const SGIModelProcessor *processor = node->cpu_slots->value->assembly;
     MemoryRegion *system = get_system_memory();
     DeviceState *cpu_dev;
@@ -718,11 +750,14 @@ static void indigo_init(MachineState *machine)
     DeviceState *mc;
     DeviceState *int2;
 
-    indigo_check_launch(machine, "indigo-r4000", node);
+    if (s->aud1_set) {
+        error_setg(&error_fatal, "indigo: aud1 is the IP12 board's setting: "
+                   "give -cpu R3000A to build that board");
+    }
+    indigo_check_launch(machine, t);
     indigo_load_prom(s, node->flash->size);
-    sgi_graphics_pipes_init(&s->pipes, MACHINE_GET_CLASS(s)->name,
-                            sgi_model_find_topology("indigo-r4000"), 1, false,
-                            &error_fatal);
+    sgi_graphics_pipes_init(&s->pipes, MACHINE_GET_CLASS(s)->name, t, 1,
+                            false, &error_fatal);
 
     cpuclk = clock_new(OBJECT(machine), "cpu-refclk");
     clock_set_hz(cpuclk, processor->clock_hz);
@@ -770,6 +805,94 @@ static void indigo_init(MachineState *machine)
     indigo_create_enet(machine, int2, INDIGO_R4000_EADDR_OFFSET);
 }
 
+/* The board -cpu picked, which topology=, if given, must name too. */
+static void indigo_choose_board(IndigoMachineState *s)
+{
+    MachineState *machine = MACHINE(s);
+    g_autoptr(GString) names = g_string_new(NULL);
+    bool named = !s->topology;
+
+    for (IndigoBoard board = 0; board < ARRAY_SIZE(indigo_topologies);
+         board++) {
+        g_autofree char *cpu_type = indigo_cpu_type(board);
+
+        if (g_str_equal(machine->cpu_type, cpu_type)) {
+            s->board = board;
+        }
+        g_string_append_printf(names, "%s%s", names->len ? ", " : "",
+                               indigo_topologies[board]);
+    }
+    for (IndigoBoard board = 0; s->topology &&
+         board < ARRAY_SIZE(indigo_topologies); board++) {
+        if (!g_str_equal(s->topology, indigo_topologies[board])) {
+            continue;
+        }
+        named = true;
+        if (board != s->board) {
+            error_setg(&error_fatal, "indigo: topology=%s takes -cpu %s",
+                       s->topology, indigo_cpu_model(board));
+        }
+    }
+    if (!named) {
+        error_setg(&error_fatal, "indigo has no topology '%s': it has %s",
+                   s->topology, names->str);
+    }
+}
+
+static void indigo_init(MachineState *machine)
+{
+    IndigoMachineState *s = (IndigoMachineState *)machine;
+
+    indigo_choose_board(s);
+    if (s->board == INDIGO_BOARD_IP12) {
+        indigo_r3000_init(machine);
+    } else {
+        indigo_ip20_init(machine);
+    }
+}
+
+static bool indigo_get_aud1(Object *obj, Error **errp)
+{
+    return ((IndigoMachineState *)obj)->aud1;
+}
+
+static void indigo_set_aud1(Object *obj, bool value, Error **errp)
+{
+    IndigoMachineState *s = (IndigoMachineState *)obj;
+
+    s->aud1 = value;
+    s->aud1_set = true;
+}
+
+static char *indigo_get_topology(Object *obj, Error **errp)
+{
+    return g_strdup(((IndigoMachineState *)obj)->topology ?: "");
+}
+
+static void indigo_set_topology(Object *obj, const char *value, Error **errp)
+{
+    IndigoMachineState *s = (IndigoMachineState *)obj;
+
+    g_free(s->topology);
+    s->topology = *value ? g_strdup(value) : NULL;
+}
+
+static void indigo_machine_plug(const HotplugHandler *hotplug_dev,
+                                DeviceState *dev, Error **errp)
+{
+    ERRP_GUARD();
+    IndigoMachineState *s = (IndigoMachineState *)hotplug_dev;
+
+    if (!object_dynamic_cast(OBJECT(dev), TYPE_SGI_LG1) &&
+        !object_dynamic_cast(OBJECT(dev), TYPE_SGI_GR2)) {
+        return;
+    }
+    indigo_plug(hotplug_dev, dev, errp);
+    if (!*errp && s->board == INDIGO_BOARD_IP12) {
+        indigo_r3000_plugged(s);
+    }
+}
+
 static uint64_t indigo_default_ram(const SGIModelNode *node)
 {
     uint64_t total = 0;
@@ -780,22 +903,33 @@ static uint64_t indigo_default_ram(const SGIModelNode *node)
     return total;
 }
 
-void indigo_class_init_common(ObjectClass *oc, const char *product)
+static void indigo_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
-    const SGIModelTopology *t = sgi_model_find_topology(product);
-    const SGIModelNode *node = t->nodes->value;
-    const char **cpu_types = g_new0(const char *, 2);
+    HotplugHandlerClass *hc = HOTPLUG_HANDLER_CLASS(oc);
+    const char **cpu_types = g_new0(const char *,
+                                    ARRAY_SIZE(indigo_topologies) + 1);
 
-    /* The catalogue's processor part is the one CPU type the board takes. */
-    cpu_types[0] = g_strconcat(node->cpu_slots->value->assembly->kind,
-                               MIPS_CPU_TYPE_SUFFIX, NULL);
-    mc->desc = t->description;
+    /* Each board's catalogue processor is a CPU type; IP20 is the default. */
+    for (IndigoBoard board = 0; board < ARRAY_SIZE(indigo_topologies);
+         board++) {
+        cpu_types[board] = indigo_cpu_type(board);
+    }
+    mc->desc = g_strdup_printf("SGI Indigo: -cpu %s builds %s (the default), "
+                               "-cpu %s builds %s",
+                               indigo_cpu_model(INDIGO_BOARD_IP20),
+                               indigo_topologies[INDIGO_BOARD_IP20],
+                               indigo_cpu_model(INDIGO_BOARD_IP12),
+                               indigo_topologies[INDIGO_BOARD_IP12]);
     mc->valid_cpu_types = cpu_types;
-    mc->default_cpu_type = cpu_types[0];
+    mc->default_cpu_type = cpu_types[INDIGO_BOARD_IP20];
     mc->default_cpus = 1;
     mc->max_cpus = 1;
-    mc->default_ram_size = indigo_default_ram(node);
+    /* -m is read before -cpu picks the board, so the boards must agree. */
+    mc->default_ram_size = indigo_default_ram(
+        indigo_topology(INDIGO_BOARD_IP20)->nodes->value);
+    g_assert(mc->default_ram_size == indigo_default_ram(
+        indigo_topology(INDIGO_BOARD_IP12)->nodes->value));
     mc->default_ram_id = "indigo.ram";
     sgi_board_mac_class_add_property(oc, offsetof(IndigoMachineState, mac),
         "Station address of the Ethernet controller, kept with the identity inputs");
@@ -804,40 +938,44 @@ void indigo_class_init_common(ObjectClass *oc, const char *product)
     /* The catalogue's one writable store, the HPC1's serial EEPROM. */
     for (const SGIModelOfferingList *entry = sgi_model_partial_offerings();
          entry; entry = entry->next) {
-        if (!g_str_equal(entry->value->product, product)) {
+        if (!g_str_equal(entry->value->product, INDIGO_PRODUCT)) {
             continue;
         }
         for (const SGIModelStorageItemList *item = entry->value->storage;
              item; item = item->next) {
-            sgi_storage_class_add_property(
-                oc, offsetof(IndigoMachineState, storage), item->value->name);
+            if (!object_class_property_find(oc, item->value->name)) {
+                sgi_storage_class_add_property(
+                    oc, offsetof(IndigoMachineState, storage),
+                    item->value->name);
+            }
         }
     }
+    object_class_property_add_str(oc, "topology", indigo_get_topology,
+                                  indigo_set_topology);
+    object_class_property_set_description(oc, "topology",
+        "The catalogue topology to build; -cpu must name its processor");
+    object_class_property_add_bool(oc, "aud1", indigo_get_aud1,
+                                   indigo_set_aud1);
+    object_class_property_set_description(oc, "aud1",
+        "IP12 board only (-cpu R3000A): fit the AUD1 audio gate array, "
+        "revision 10, in place of the HAL1, revision 3");
     sgi_board_cdrom_class_init(mc);
     mc->no_serial = true;
     mc->no_parallel = true;
     mc->no_floppy = true;
     mc->no_cdrom = true;
-}
-
-static void indigo_class_init(ObjectClass *oc, const void *data)
-{
-    MachineClass *mc = MACHINE_CLASS(oc);
-    HotplugHandlerClass *hc = HOTPLUG_HANDLER_CLASS(oc);
-
-    indigo_class_init_common(oc, "indigo-r4000");
     mc->init = indigo_init;
     mc->get_hotplug_handler = indigo_get_hotplug_handler;
     hc->pre_plug = indigo_pre_plug;
-    hc->plug = indigo_plug;
+    hc->plug = indigo_machine_plug;
     machine_class_allow_dynamic_sysbus_dev(mc, TYPE_SGI_LG1);
     machine_class_allow_dynamic_sysbus_dev(mc, TYPE_SGI_GR2);
-    machine_class_allow_dynamic_sysbus_dev(mc, "sgi-mc-gdma-test");
+    machine_class_allow_dynamic_sysbus_dev(mc, INDIGO_MC_GDMA_TEST);
 }
 
 static const TypeInfo indigo_machine_types[] = {
     {
-        .name = MACHINE_TYPE_NAME("indigo-r4000"),
+        .name = MACHINE_TYPE_NAME(INDIGO_PRODUCT),
         .parent = TYPE_MACHINE,
         .instance_size = sizeof(IndigoMachineState),
         .instance_finalize = indigo_instance_finalize,

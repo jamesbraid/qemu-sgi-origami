@@ -23,8 +23,7 @@ PRODUCT_MODELS = {
     "altix3000": "altix3300",
     "altix4700": "altix4700-iru",
     "prism": "prism-power",
-    "indigo-r4000": "indigo-r4000",
-    "indigo-r3000": "indigo-r3000",
+    "indigo": "indigo",
 }
 PRODUCT_NAMES = tuple(PRODUCT_MODELS)
 # Products every one of whose offerings is planned: the model input compiles,
@@ -101,8 +100,8 @@ IMPLEMENTED_TOPOLOGIES = (
     "altix350-single-plane",
     "altix350-dual-plane",
     "prism-power",
-    "indigo-r4000",
-    "indigo-r3000",
+    "indigo-ip20",
+    "indigo-ip12",
 )
 
 # The compositions that declare variants, by file name, each compiling to
@@ -115,6 +114,7 @@ VARIANT_COMPOSITIONS = {
     "origin3900": ("origin3900-ip53", "origin3900-ip59"),
     "tezro": ("tezro-one-processor", "tezro-ip53", "tezro-ip59"),
     "tezro-rack": ("tezro-rack-ip53", "tezro-rack-ip59"),
+    "indigo": ("indigo-ip20", "indigo-ip12"),
 }
 
 # The authored compositions the implemented topologies compile from.
@@ -177,8 +177,7 @@ HOSTID_SOURCES = {
     "altix330": "address", "altix350": "address", "altix3000": "address",
     "altix4700": "address", "prism": "address",
     "magnum": "none",
-    "indigo-r4000": "address",
-    "indigo-r3000": "address",
+    "indigo": "address",
 }
 
 # The user-facing devices a launch may attach, by QEMU machine name.
@@ -218,8 +217,7 @@ DEVICES = {
     "altix3000": {"usb": False, "tablet": False},
     "altix4700": {"usb": False, "tablet": False},
     "prism": {"usb": False, "tablet": False},
-    "indigo-r4000": {"usb": False, "tablet": False},
-    "indigo-r3000": {"usb": False, "tablet": False},
+    "indigo": {"usb": False, "tablet": False},
 }
 
 # The machines that get user networking when the launcher's sockets are
@@ -270,7 +268,7 @@ def _clock_fields(machine_name: str) -> dict:
         return {"icount-shifts": [], "icount-off": True,
                 "default-rtc": "host", "rtc": ["host", "vm"],
                 "vm-needs-icount": False}
-    if machine_name in ("indigo-r4000", "indigo-r3000"):
+    if machine_name == "indigo":
         return {"default-icount-shift": 5, "default-icount-sleep": True,
                 "icount-shifts": [5], "icount-off": True,
                 "default-rtc": "vm", "rtc": ["vm"],

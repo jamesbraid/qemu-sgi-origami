@@ -450,8 +450,8 @@ beyond it are dropped and counted (*approximation*).
 The model switch
 ================
 
-On the ``indigo-r4000`` machine the model is off by default and the HPC1
-answers for the DSP as its own page says (:ref:`sgi-hpc1-dsp`). The
+On the ``indigo`` machine with ``-cpu R4000`` the model is off by default and
+the HPC1 answers for the DSP as its own page says (:ref:`sgi-hpc1-dsp`). The
 ``sgi-hal1`` device that machine creates has a boolean ``dsp-core`` property,
 default off, that switches it on, and takes the audio back end from its
 ``audiodev`` property::
@@ -470,7 +470,7 @@ reads the answer (*software expectation*, :src:`ip20-prom-4.0.5` address
 that the DSP runs on the virtual clock, skipping the time it spends polling for
 a word clock or a block event.
 
-The ``indigo-r3000`` machine creates the same device with the core always on, as
+The ``indigo`` machine with ``-cpu R3000A`` creates the same device with the core always on, as
 that board has no stand-in: the PROM's probe is answered by the PROM's own DSP
 program. The ``audio-revision`` property of the device is the gate array's
 revision byte, 3 (HAL1) or 10 (AUD1), and anything else is refused; its default
@@ -493,7 +493,7 @@ virtual time itself.
 
 With the switch on, an IRIX boot needs no stand-in reply: the microcode's own
 first store of ``0xffff`` to the handshake word ends the driver's wait. On
-the model, IRIX 5.3 and 6.2 on the ``indigo-r4000`` machine boot to the login
+the model, IRIX 5.3 and 6.2 on the ``indigo`` machine boot to the login
 prompt with the audio controller in ``hinv``, the loader runs the shipped
 microcode, and ``sfplay`` of a 44.1 kHz stereo AIFF exits normally and writes
 the file's samples to the audio output unchanged, at the 44.1 kHz rate the
@@ -538,7 +538,7 @@ the clear of the status comes after the first event, IRQA from the HPC1 and IRQB
 the SSI's transmit interrupts, with the priority register's field coding and the status mask's gate, the serial interface's stores taken without a log line, the SSI's
 frames in the wav file a back end writes and their rate over virtual time, that a hold stops them, a migration,
 that the switch off leaves the controller's own reply and that the switch on
-leaves none. On the ``indigo-r3000`` machine it runs the probe against a
+leaves none. On the ``indigo`` machine with ``-cpu R3000A`` it runs the probe against a
 short DSP program for revision 3, 10 with ``aud1=on`` and 3 with
 ``aud1=off``, the SSI's frames reaching the audio back end, the handshake word
 reaching INT2, a release that gets no stand-in reply, the refusal of an ``audio-revision`` other than 3 or 10, and a

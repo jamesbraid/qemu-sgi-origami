@@ -55,7 +55,7 @@ static QTestState *start(const char *board, const char *extra)
 {
     g_autofree char *prom = g_build_filename(tmpdir, "prom.bin", NULL);
 
-    return qtest_initf("-M indigo-r4000 -bios %s -accel tcg -S -display none "
+    return qtest_initf("-M indigo -bios %s -accel tcg -S -display none "
                        "%s %s", prom, board, extra);
 }
 
@@ -762,7 +762,7 @@ static void test_pixel_dma(void)
     static const uint8_t pixels[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };
     g_autofree char *prom = g_build_filename(tmpdir, "prom.bin", NULL);
     /* The qtest accelerator alone, so that the clock can be stepped. */
-    QTestState *q = qtest_initf("-M indigo-r4000 -bios %s -S -display none "
+    QTestState *q = qtest_initf("-M indigo -bios %s -S -display none "
                                 "-device sgi-lg1", prom);
     uint8_t row[12];
     Screen s;
@@ -800,7 +800,7 @@ static void test_pixel_dma_pic1(void)
 {
     static const uint8_t pixels[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };
     g_autofree char *prom = g_build_filename(tmpdir, "prom-r3000.bin", NULL);
-    QTestState *q = qtest_initf("-M indigo-r3000 -m 32M -bios %s -S "
+    QTestState *q = qtest_initf("-M indigo -cpu R3000A -m 32M -bios %s -S "
                                 "-display none -device sgi-lg1", prom);
     const uint64_t pic1 = 0x1fa00000;
     uint8_t row[12];
@@ -846,7 +846,7 @@ static void test_pixel_dma_refusals(void)
 {
     g_autofree char *prom = g_build_filename(tmpdir, "prom.bin", NULL);
     g_autofree char *log = g_build_filename(tmpdir, "dma.log", NULL);
-    QTestState *q = qtest_initf("-M indigo-r4000 -bios %s -S -display none "
+    QTestState *q = qtest_initf("-M indigo -bios %s -S -display none "
                                 "-d guest_errors -D %s -device sgi-lg1",
                                 prom, log);
     g_autofree char *text = NULL;
@@ -944,15 +944,15 @@ static void test_refusals(void)
 {
     g_autofree char *prom = g_build_filename(tmpdir, "prom.bin", NULL);
     const char *vc1[] = {
-        qtest_qemu_binary(NULL), "-M", "indigo-r4000", "-bios", prom, "-device",
+        qtest_qemu_binary(NULL), "-M", "indigo", "-bios", prom, "-device",
         "sgi-lg1,vc1-rev=1", "-display", "none", "-S", "-qmp", "stdio", NULL,
     };
     const char *rev[] = {
-        qtest_qemu_binary(NULL), "-M", "indigo-r4000", "-bios", prom, "-device",
+        qtest_qemu_binary(NULL), "-M", "indigo", "-bios", prom, "-device",
         "sgi-lg1,board-rev=8", "-display", "none", "-S", "-qmp", "stdio", NULL,
     };
     const char *monitor[] = {
-        qtest_qemu_binary(NULL), "-M", "indigo-r4000", "-bios", prom, "-device",
+        qtest_qemu_binary(NULL), "-M", "indigo", "-bios", prom, "-device",
         "sgi-lg1,monitor-type=8", "-display", "none", "-S", "-qmp", "stdio",
         NULL,
     };
@@ -982,17 +982,17 @@ static void test_slots(void)
     g_autofree char *prom = g_build_filename(tmpdir, "prom.bin", NULL);
     QTestState *q = start("-device sgi-lg1,slot=head-1,product=entry", "");
     const char *head2[] = {
-        qtest_qemu_binary(NULL), "-M", "indigo-r4000", "-bios", prom,
+        qtest_qemu_binary(NULL), "-M", "indigo", "-bios", prom,
         "-device", "sgi-lg1,slot=head-2", "-display", "none", "-S",
         "-qmp", "stdio", NULL,
     };
     const char *product[] = {
-        qtest_qemu_binary(NULL), "-M", "indigo-r4000", "-bios", prom,
+        qtest_qemu_binary(NULL), "-M", "indigo", "-bios", prom,
         "-device", "sgi-lg1,product=other", "-display", "none", "-S",
         "-qmp", "stdio", NULL,
     };
     const char *twice[] = {
-        qtest_qemu_binary(NULL), "-M", "indigo-r4000", "-bios", prom,
+        qtest_qemu_binary(NULL), "-M", "indigo", "-bios", prom,
         "-device", "sgi-lg1,slot=head-1", "-device", "sgi-lg1,slot=head-1",
         "-display", "none", "-S", "-qmp", "stdio", NULL,
     };

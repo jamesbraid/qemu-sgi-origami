@@ -186,7 +186,7 @@ static void poll_cause(QTestState *qts, uint32_t bits)
 
 static QTestState *run(const char *prom, const char *extra, int *sock)
 {
-    g_autofree char *args = g_strdup_printf("-M indigo-r3000 -bios %s "
+    g_autofree char *args = g_strdup_printf("-M indigo -cpu R3000A -bios %s "
                                             "-accel tcg %s", prom, extra);
 
     return sock ? qtest_init_with_serial(args, sock) : qtest_init(args);
@@ -537,7 +537,7 @@ static void test_hpc1_counter(void)
 
     begin();
     prom = write_prom(dir);
-    args = g_strdup_printf("-M indigo-r3000 -bios %s", prom);
+    args = g_strdup_printf("-M indigo -cpu R3000A -bios %s", prom);
     qts = qtest_init(args);
 
     g_assert_cmphex(qtest_readl(qts, HPC1_BASE + HPC1_COUNTER), ==, 0);
@@ -564,7 +564,7 @@ static void test_hpc1_counter_reset(void)
 
     begin();
     prom = write_prom(dir);
-    args = g_strdup_printf("-M indigo-r3000 -bios %s", prom);
+    args = g_strdup_printf("-M indigo -cpu R3000A -bios %s", prom);
     qts = qtest_init(args);
 
     qtest_clock_step(qts, 1000000);
@@ -585,7 +585,7 @@ static QTestState *start_idle(const char *extra, char **dir)
     *dir = g_dir_make_tmp("sgi-indigo-r3000-XXXXXX", NULL);
     begin();
     prom = write_prom(*dir);
-    return qtest_initf("-M indigo-r3000 -bios %s %s", prom, extra);
+    return qtest_initf("-M indigo -cpu R3000A -bios %s %s", prom, extra);
 }
 
 static void stop_idle(QTestState *qts, char *dir)
@@ -715,24 +715,27 @@ static void test_lg1_refusals(void)
     g_autofree char *dir = g_dir_make_tmp("sgi-indigo-r3000-XXXXXX", NULL);
     g_autofree char *prom = NULL;
     const char *head2[] = {
-        qtest_qemu_binary(NULL), "-M", "indigo-r3000", "-bios", NULL,
+        qtest_qemu_binary(NULL), "-M", "indigo", "-cpu", "R3000A",
+        "-bios", NULL,
         "-device", "sgi-lg1,slot=head-2", "-display", "none", "-S",
         "-qmp", "stdio", NULL,
     };
     const char *twice[] = {
-        qtest_qemu_binary(NULL), "-M", "indigo-r3000", "-bios", NULL,
+        qtest_qemu_binary(NULL), "-M", "indigo", "-cpu", "R3000A",
+        "-bios", NULL,
         "-device", "sgi-lg1,slot=head-1", "-device", "sgi-lg1,slot=head-1",
         "-display", "none", "-S", "-qmp", "stdio", NULL,
     };
     const char *third[] = {
-        qtest_qemu_binary(NULL), "-M", "indigo-r3000", "-bios", NULL,
+        qtest_qemu_binary(NULL), "-M", "indigo", "-cpu", "R3000A",
+        "-bios", NULL,
         "-device", "sgi-lg1", "-device", "sgi-lg1", "-device", "sgi-lg1",
         "-display", "none", "-S", "-qmp", "stdio", NULL,
     };
 
     begin();
     prom = write_prom(dir);
-    head2[4] = twice[4] = third[4] = prom;
+    head2[6] = twice[6] = third[6] = prom;
     assert_qtest_launch_rejected(head2, "has no graphics slot head-2");
     assert_qtest_launch_rejected(twice, "already holds");
     assert_qtest_launch_rejected(third, "takes at most 2 Entry boards");
@@ -786,24 +789,27 @@ static void test_gr2_refusals(void)
     g_autofree char *dir = g_dir_make_tmp("sgi-indigo-r3000-XXXXXX", NULL);
     g_autofree char *prom = NULL;
     const char *head1[] = {
-        qtest_qemu_binary(NULL), "-M", "indigo-r3000", "-bios", NULL,
+        qtest_qemu_binary(NULL), "-M", "indigo", "-cpu", "R3000A",
+        "-bios", NULL,
         "-device", "sgi-gr2,slot=head-1", "-display", "none", "-S",
         "-qmp", "stdio", NULL,
     };
     const char *product[] = {
-        qtest_qemu_binary(NULL), "-M", "indigo-r3000", "-bios", NULL,
+        qtest_qemu_binary(NULL), "-M", "indigo", "-cpu", "R3000A",
+        "-bios", NULL,
         "-device", "sgi-gr2,product=other", "-display", "none", "-S",
         "-qmp", "stdio", NULL,
     };
     const char *entry_before[] = {
-        qtest_qemu_binary(NULL), "-M", "indigo-r3000", "-bios", NULL,
+        qtest_qemu_binary(NULL), "-M", "indigo", "-cpu", "R3000A",
+        "-bios", NULL,
         "-device", "sgi-lg1,slot=head-1", "-device", "sgi-gr2", "-display",
         "none", "-S", "-qmp", "stdio", NULL,
     };
 
     begin();
     prom = write_prom(dir);
-    head1[4] = product[4] = entry_before[4] = prom;
+    head1[6] = product[6] = entry_before[6] = prom;
     assert_qtest_launch_rejected(head1, "takes sgi-lg1, not sgi-gr2");
     assert_qtest_launch_rejected(product,
                                  "does not offer sgi-gr2 product=other");
@@ -951,7 +957,7 @@ static QTestState *start_store(const char *dir, const char *path,
 
     begin();
     prom = write_prom(dir);
-    return qtest_initf("-M indigo-r3000,nvram0=nv -bios %s -blockdev "
+    return qtest_initf("-M indigo,nvram0=nv -cpu R3000A -bios %s -blockdev "
                        "driver=file,node-name=nv,filename=%s %s", prom, path,
                        extra);
 }
@@ -1003,36 +1009,96 @@ static void test_refusals(void)
     g_autofree char *small = g_build_filename(dir, "small.bin", NULL);
     g_autofree uint8_t *image = g_malloc0(PROM_SIZE);
     const char *none[] = {
-        qtest_qemu_binary(NULL), "-M", "indigo-r3000", "-display", "none", "-S",
+        qtest_qemu_binary(NULL), "-M", "indigo", "-cpu", "R3000A",
+        "-display", "none", "-S",
         "-qmp", "stdio", NULL,
     };
     const char *wrong[] = {
-        qtest_qemu_binary(NULL), "-M", "indigo-r3000", "-bios", small,
+        qtest_qemu_binary(NULL), "-M", "indigo", "-cpu", "R3000A",
+        "-bios", small,
         "-display", "none", "-S", "-qmp", "stdio", NULL,
     };
     const char *kernel[] = {
-        qtest_qemu_binary(NULL), "-M", "indigo-r3000", "-bios", prom, "-kernel",
+        qtest_qemu_binary(NULL), "-M", "indigo", "-cpu", "R3000A",
+        "-bios", prom, "-kernel",
         prom, "-display", "none", "-S", "-qmp", "stdio", NULL,
     };
     /* 60 MiB needs four banks, and the board has three sockets. */
     const char *memory[] = {
-        qtest_qemu_binary(NULL), "-M", "indigo-r3000", "-bios", prom, "-m",
+        qtest_qemu_binary(NULL), "-M", "indigo", "-cpu", "R3000A",
+        "-bios", prom, "-m",
         "60M", "-display", "none", "-S", "-qmp", "stdio", NULL,
+    };
+
+    /* topology= must agree with -cpu, and the IP20 board's test device
+     * stays off this board outside qtest. */
+    const char *cpu_clash[] = {
+        qtest_qemu_binary(NULL), "-M", "indigo,topology=indigo-ip12",
+        "-bios", prom, "-display", "none", "-S", "-qmp", "stdio", NULL,
+    };
+    const char *topology_clash[] = {
+        qtest_qemu_binary(NULL), "-M", "indigo,topology=indigo-ip20",
+        "-cpu", "R3000A", "-bios", prom, "-display", "none", "-S",
+        "-qmp", "stdio", NULL,
+    };
+    const char *no_topology[] = {
+        qtest_qemu_binary(NULL), "-M", "indigo,topology=indigo-ip99",
+        "-cpu", "R3000A", "-bios", prom, "-display", "none", "-S",
+        "-qmp", "stdio", NULL,
+    };
+    const char *mc_test_device[] = {
+        qtest_qemu_binary(NULL), "-M", "indigo,topology=indigo-ip12",
+        "-cpu", "R3000A", "-bios", prom, "-device", "sgi-mc-gdma-test",
+        "-display", "none", "-S", "-qmp", "stdio", NULL,
     };
 
     g_assert_true(g_file_set_contents(prom, (char *)image, PROM_SIZE, NULL));
     g_assert_true(g_file_set_contents(small, (char *)image, PROM_SIZE / 2,
                                       NULL));
+    assert_qtest_launch_rejected(cpu_clash,
+                                 "indigo: topology=indigo-ip12 takes -cpu "
+                                 "R3000A");
+    assert_qtest_launch_rejected(topology_clash,
+                                 "indigo: topology=indigo-ip20 takes -cpu "
+                                 "R4000");
+    assert_qtest_launch_rejected(no_topology,
+                                 "indigo has no topology 'indigo-ip99': it "
+                                 "has indigo-ip20, indigo-ip12");
+    assert_launch_rejected(mc_test_device,
+                           "indigo: sgi-mc-gdma-test is a qtest device on "
+                           "the -cpu R3000A board");
     assert_qtest_launch_rejected(none,
-                                 "indigo-r3000: no boot PROM: pass -bios");
-    assert_qtest_launch_rejected(wrong, "indigo-r3000: the boot PROM must be "
+                                 "indigo: no boot PROM: pass -bios");
+    assert_qtest_launch_rejected(wrong, "indigo: the boot PROM must be "
                                  "262144 bytes");
     assert_qtest_launch_rejected(kernel,
-                                 "indigo-r3000 does not support -kernel");
-    assert_qtest_launch_rejected(memory, "indigo-r3000: memory must be one of "
+                                 "indigo does not support -kernel");
+    assert_qtest_launch_rejected(memory, "indigo: memory must be one of "
                                  "4, 8, 12, 16");
     unlink(prom);
     unlink(small);
+    rmdir(dir);
+}
+
+/* topology= names the board the catalogue lists for -cpu R3000A. */
+static void test_topology_names_the_board(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("sgi-indigo-r3000-XXXXXX", NULL);
+    g_autofree char *prom = NULL;
+    QTestState *qts;
+    QDict *rsp;
+
+    begin();
+    prom = write_prom(dir);
+    qts = qtest_initf("-M indigo,topology=indigo-ip12 -cpu R3000A -bios %s "
+                      "-S", prom);
+    rsp = qtest_qmp(qts, "{'execute': 'qom-get', 'arguments': "
+                    "{'path': '/machine', 'property': 'topology'}}");
+    g_assert_cmpstr(qdict_get_str(rsp, "return"), ==, "indigo-ip12");
+    qobject_unref(rsp);
+    g_assert_cmphex(qtest_readl(qts, PROM_BASE), ==, RESET_JUMP);
+    qtest_quit(qts);
+    unlink(prom);
     rmdir(dir);
 }
 
@@ -1073,5 +1139,6 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-indigo-r3000/eaddr-store", test_eaddr_store);
     qtest_add_func("/sgi-indigo-r3000/ram-sizing", test_ram_sizing);
     qtest_add_func("/sgi-indigo-r3000/refusals", test_refusals);
+    qtest_add_func("/sgi-indigo-r3000/topology", test_topology_names_the_board);
     return g_test_run();
 }

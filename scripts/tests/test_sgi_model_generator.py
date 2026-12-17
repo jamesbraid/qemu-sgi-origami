@@ -34,7 +34,7 @@ L2_DEFAULT_OFF = {"origin3800-high-bandwidth", "origin3800-64p",
                   "origin3800-480p",
                   "origin3800-512p"}
 EXPECTED_CATALOGUE_SHA256 = (
-    "47c01fe963c31920a101e9fb7a0b2daceba68360345f44ee6321007e374b04a7"
+    "c73034a2ed49c1c2335fe1c350b9db1b557d5e28945cc5d33eca0a4a29aeffec"
 )
 
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -243,8 +243,8 @@ class GeneratorTests(unittest.TestCase):
 
     def test_every_authored_model_layer_has_supported_structure(self):
         layers = sorted((INPUTS / "layers").rglob("*.yaml"))
-        self.assertEqual(len(list(INPUTS.rglob("*.yaml"))), 304)
-        self.assertEqual(len(discover_model_paths(INPUTS)), 89)
+        self.assertEqual(len(list(INPUTS.rglob("*.yaml"))), 303)
+        self.assertEqual(len(discover_model_paths(INPUTS)), 88)
         self.assertEqual(len(layers), 180)
 
         for path in layers:
@@ -454,8 +454,8 @@ class GraphicsPipeTests(unittest.TestCase):
         self.assertEqual(limits.pop("onyx3400-ir"), 4)
         self.assertEqual(limits.pop("onyx2-rack"), 2)
         self.assertEqual(limits.pop("onyx4-g2"), 2)
-        self.assertEqual(limits.pop("indigo-r4000"), 2)
-        self.assertEqual(limits.pop("indigo-r3000"), 2)
+        self.assertEqual(limits.pop("indigo-ip20"), 2)
+        self.assertEqual(limits.pop("indigo-ip12"), 2)
         self.assertEqual(set(limits.values()), {1})
 
     def test_max_pipes_above_the_slots_is_refused(self):
@@ -680,8 +680,14 @@ class StorageTests(unittest.TestCase):
                         str(c) for c in offering["cpus-per-node"])
                     if len(same_total) > 1 else "")
                 if offering.get("launch-recipe") in ("ip20", "ip12"):
-                    self.assertEqual(offering["machine-options"],
-                                     offering["product"])
+                    # The IP20 board is the product's default; -cpu picks
+                    # the IP12 board, which names its topology.
+                    self.assertEqual(
+                        offering["machine-options"],
+                        offering["product"]
+                        if offering["launch-recipe"] == "ip20" else
+                        f"{offering['product']},"
+                        f"topology={offering['topology']}")
                     self.assertEqual(offering["storage"], [{
                         "name": "nvram0", "size": 256, "read-only": False,
                         "initial": "zero"}])
@@ -897,11 +903,10 @@ class StorageTests(unittest.TestCase):
             with self.subTest(offering=row["id"]):
                 self.assertEqual(
                     row["clock"].get("default-icount-sleep"),
-                    True if row["product"].startswith("indigo-") else None)
+                    True if row["product"] == "indigo" else None)
 
     def test_default_icount_sleep_needs_a_default_shift(self):
-        for machine in ("indigo-r4000", "indigo-r3000", "o2", "octane",
-                        "altix350"):
+        for machine in ("indigo", "o2", "octane", "altix350"):
             check_clock_record(machine, clock_record(machine))
         base = clock_record("octane")
         with self.assertRaisesRegex(ValueError, "default-icount-shift"):
@@ -1944,13 +1949,15 @@ class FuelTests(unittest.TestCase):
             "magnum": [],
             "altix3000": ["io9-ethernet-first"],
             "prism": ["l1-type-code"],
-            "indigo-r4000": [],
-            "indigo-r3000": ["aud1"],
+            "indigo": [],
         }
         expected["o2plus"] = expected["o2"]
         for row in catalogue["offerings"]:
             names = [item["name"] for item in row["settings"]]
             want = list(expected[row["product"]])
+            if row["processor"]["part"] == "R3000A":
+                # The IP12 board's own setting.
+                want.append("aud1")
             if row["processor"]["part"] == "R12000" and "prid" in want:
                 want.insert(want.index("prid") + 1, "fpu-id")
             if row["product"] in ("o2", "o2plus"):
@@ -1978,8 +1985,7 @@ class FuelTests(unittest.TestCase):
                 want += ["controller-brick-serial",
                          "controller-board-eeprom"]
             if row["product"] not in ("altix330", "altix350", "altix3000",
-                                      "magnum", "prism", "indigo-r4000",
-                                      "indigo-r3000"):
+                                      "magnum", "prism", "indigo"):
                 want.append("idle-detect")
             with self.subTest(offering=row["id"]):
                 self.assertEqual(names, want)

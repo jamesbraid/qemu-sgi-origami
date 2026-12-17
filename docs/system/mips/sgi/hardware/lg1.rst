@@ -1299,7 +1299,7 @@ tables (the kernel's last line, a copied last entry), the saved state and each
 rule of :ref:`sgi-lg1-gl` (colour layouts, dither, shading, slopes, the clip, the
 write mask, the buffers, lines, the stipple's length and repeat, the VC1's register
 widths and replays of the X server's window moves against a memmove); ``meson test rust-sgi-lg1-engine-tests``
-runs them. ``tests/qtest/sgi-lg1-test.c`` starts the ``indigo-r4000`` machine with
+runs them. ``tests/qtest/sgi-lg1-test.c`` starts the ``indigo`` machine with
 ``-device sgi-lg1`` and checks the probe sequence and the second head, the
 shifted read-backs, the configuration byte and the VC1 revision and counter,
 every command through the console's screendump so that the frame buffer,

@@ -55,7 +55,7 @@ static Pic1 *start(unsigned ram_mib, const char *extra)
     p->log = g_build_filename(p->dir, "log.txt", NULL);
     g_assert_true(g_file_set_contents(p->prom, (char *)image, PROM_SIZE,
                                       NULL));
-    p->qts = qtest_initf("-M indigo-r3000 -m %uM -bios %s "
+    p->qts = qtest_initf("-M indigo -cpu R3000A -m %uM -bios %s "
                          "-d guest_errors,unimp -D %s %s",
                          ram_mib, p->prom, p->log, extra);
     return p;

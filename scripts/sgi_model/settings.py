@@ -476,7 +476,7 @@ def offering_settings(offering: dict, topology: dict,
         chosen += prid_entries()
     elif product == "altix3000":
         chosen.append(_entry("io9-ethernet-first", default="off"))
-    elif product == "indigo-r3000":
+    elif product == "indigo" and part == "R3000A":
         chosen.append(_entry("aud1", default="off"))
     elif product == "prism":
         # Entry 1 of the machine's l1-type-code list is the XG2N's.

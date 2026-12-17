@@ -45,7 +45,7 @@ static QTestState *start(const char *extra, int *sock)
         stl_be_p(image + 4 * i, spin[i]);
     }
     g_assert_true(g_file_set_contents(prom, (char *)image, PROM_SIZE, NULL));
-    args = g_strdup_printf("-M indigo-r4000 -bios %s %s", prom, extra);
+    args = g_strdup_printf("-M indigo -bios %s %s", prom, extra);
     return sock ? qtest_init_with_serial(args, sock) : qtest_init(args);
 }
 

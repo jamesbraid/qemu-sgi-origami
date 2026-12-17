@@ -24,7 +24,7 @@ as ``sgi-hpc1``, a Rust sysbus device in ``rust/hw/misc/sgi-hpc1``: the endian
 and revision byte, the parallel channel's buffer pointer, the SCSI DMA
 channel, the Ethernet channels, the DSP interface registers and the DSP
 memory, the auxiliary byte with the console LED and the EEPROM, and the board
-revision word. Everything else in its window is a logged placeholder. The ``indigo-r4000`` machine maps the device
+revision word. Everything else in its window is a logged placeholder. The ``indigo`` machine maps the device
 at physical ``0x1fb80000`` and two empty copies at the other controller
 slots.
 
@@ -33,7 +33,7 @@ The R3000 Indigo board (IP12) carries an HPC1 at the same address
 prints "SGI HPC1", without the ".5" (*observed*). Its 4.0.1 Rev C PROM
 stores zero to the endian byte once at start-up and its other PROM image
 never touches it (*software expectation*); reading that as a difference
-between the parts is *inferred*. The ``indigo-r3000`` machine uses the model
+between the parts is *inferred*. The ``indigo`` machine with ``-cpu R3000A`` uses the model
 as a pre-1.5 part (:ref:`sgi-hpc1-endian`), and overlays the board id word
 (:ref:`sgi-ip12-address-map`); the R3000 board's other differences are
 *unknown* and not modelled.
@@ -236,7 +236,7 @@ swaps its DMA data itself. Otherwise it sets bits 4 to 1 or clears them and
 never touches bit 0 or bits 7 and 6. A pre-1.5 HPC1 has no register, so the
 model's pre-1.5 variant, which only a machine can select, treats any store
 to the word at ``+0xc0`` as an unanswered access: the store is dropped and
-sysbus interrupt 9 is pulsed, which the ``indigo-r3000`` machine connects to
+sysbus interrupt 9 is pulsed, which the ``indigo`` machine with ``-cpu R3000A`` connects to
 PIC1's GIO timeout input, as for an empty slot (:ref:`sgi-ip12-gio`). That
 this is how the part answers is *inferred*; a read gives zero and raises
 nothing (*approximation*). The R4000 board's part is unchanged.
@@ -804,16 +804,16 @@ reading of the 5.3 and 6.5 IP20 kernels). Every published hinv of an R4000 or
 R4400 Indigo that lists audio shows revision 10 (*observed*, per the audio notes cited above); an R3000
 Indigo's shows 3 (*observed*, :src:`usenet-376577a2`).
 
-On the ``indigo-r4000`` machine without the audio block's DSP core, the model
-stands in for that program. When a store takes bit 0 of ``+0x1b0``
-from set to clear it writes word 1 as 10 and word 0 as 1, or 2 when word 2
-is zero, before the store completes (*approximation*: the 50 microsecond
-wait is therefore always met, a volume that is not zero never reaches 2
-because no tune plays, and a store that clears bit 0 when it was already clear
-does nothing). The value 10 is the revision of the published R4000 boards
+On the ``indigo`` machine with ``-cpu R4000`` without the audio block's DSP
+core, the model stands in for that program. When a store takes bit 0 of
+``+0x1b0`` from set to clear it writes word 1 as 10 and word 0 as 1, or 2 when
+word 2 is zero, before the store completes (*approximation*: the 50 microsecond
+wait is therefore always met, a volume that is not zero never reaches 2 because
+no tune plays, and a store that clears bit 0 when it was already clear does
+nothing). The value 10 is the revision of the published R4000 boards
 (*observed*), and nothing says it is the revision of the part the PROM's DSP
-program would read. The ``indigo-r3000`` machine always runs the DSP core
-(:ref:`sgi-ip12-audio`), so it never uses this answer.
+program would read. The ``indigo`` machine with ``-cpu R3000A`` always runs the
+DSP core (:ref:`sgi-ip12-audio`), so it never uses this answer.
 
 The IRIX 5.3 and 6.5 audio drivers, when the PROM found audio, release the DSP
 in the same way but wait for it. A boot script runs a loader in the foreground
@@ -829,7 +829,7 @@ signal to wake it until the DSP interrupts with a value of 30 or more in
 driver objects). The DSP program's first act is to store ``0xffff`` to its
 side of ``+0x198`` (*inferred*, the notes' decoding of the microcode). The
 interrupt is the DSP line, INT2 local 1 bit 4 (:ref:`sgi-int2-lines`). The
-``indigo-r3000`` machine connects the line there too, by the same vector
+``indigo`` machine with ``-cpu R3000A`` connects the line there too, by the same vector
 (*software expectation* for that board, :ref:`sgi-ip12-audio`).
 
 Without the DSP core the model gives that one reply and no other. When a store takes bit 0 of
@@ -937,7 +937,7 @@ Model limits
   registers) are placeholders too.
 - The chips behind the window other than the SCSI chip, the serial
   controllers, the real-time clock and the Ethernet chip are placeholders: the
-  headphone converters. On the ``indigo-r4000`` machine the stock PROM's
+  headphone converters. On the ``indigo`` machine the stock PROM's
   first accesses to them are at ``+0xd33``, ``+0xd37``, ``+0x5f`` and
   ``+0x5b``.
 - The stock PROM reads the EEPROM and writes it back on the model, but has
@@ -953,7 +953,7 @@ Model limits
 Tests
 =====
 
-``tests/qtest/sgi-hpc1-test.c`` starts the ``indigo-r4000`` machine on a stand-in
+``tests/qtest/sgi-hpc1-test.c`` starts the ``indigo`` machine on a stand-in
 PROM and drives the device through memory accesses. It checks the endian
 word and its revision bits, the walking one the PROM writes to the buffer
 pointer and the logged refusals around it, a blank EEPROM read word by word,

@@ -3,8 +3,9 @@
 # Boots the stock R3000 Indigo (IP12) PROM far enough to read its audio probe
 #
 # SPDX-License-Identifier: BSD-3-Clause
-"""The stock PROM runs its DSP program on indigo-r3000's audio block, and the
-Command Monitor's hinv prints the gate array revision: 3, or 10 with aud1=on."""
+"""The stock PROM runs its DSP program on the audio block of indigo with
+-cpu R3000A, and the Command Monitor's hinv prints the gate array revision:
+3, or 10 with aud1=on."""
 
 from qemu_test import QemuSystemTest
 from qemu_test import exec_command
@@ -24,9 +25,10 @@ class IndigoR3000Prom(QemuSystemTest):
     ASSET_PROM = LocalAsset(PROM_REL, PROM_SHA256)
 
     def hinv_prints(self, revision, machine_options=()):
-        self.set_machine('indigo-r3000')
+        self.set_machine('indigo')
         self.vm.set_console()
-        self.vm.add_args('-bios', str(self.ASSET_PROM.fetch()), '-m', '32',
+        self.vm.add_args('-cpu', 'R3000A',
+                         '-bios', str(self.ASSET_PROM.fetch()), '-m', '32',
                          '-icount', 'shift=5,sleep=off', '-rtc', 'clock=vm',
                          *machine_options)
         self.vm.launch()

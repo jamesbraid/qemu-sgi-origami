@@ -5,28 +5,34 @@
 Running the R3000 Indigo
 ========================
 
-The ``indigo-r3000`` machine builds one IP12 board with one R3000A processor,
-main memory and the :term:`PROM` image the user supplies, taken as ``-bios``
-(:doc:`ip12`). It models the PIC1, INT2 and its timer, the first HPC1 with its
-serial controllers, real-time clock, SCSI controller and Ethernet controller,
-and the audio block, which runs the DSP program the PROM loads and reports the
-gate array's revision (3, or 10 with ``aud1=on``; :ref:`sgi-ip12-audio`); the
-rest of the board is logging placeholders, and an Entry or an Express
-graphics board can be fitted. The stock PROM reaches its menu and :term:`Command Monitor` on the
-first serial line (:ref:`sgi-ip12-firmware`). Qtests start the machine on
-stand-in images (:ref:`sgi-running`).
+The ``indigo`` machine with ``-cpu R3000A`` builds one IP12 board with one
+R3000A processor, main memory and the :term:`PROM` image the user supplies,
+taken as ``-bios`` (:doc:`ip12`). It models the PIC1, INT2 and its timer, the
+first HPC1 with its serial controllers, real-time clock, SCSI controller and
+Ethernet controller, and the audio block, which runs the DSP program the PROM
+loads and reports the gate array's revision (3, or 10 with ``aud1=on``, which
+only this board takes: without ``-cpu R3000A`` the machine builds the IP20
+board and refuses it; :ref:`sgi-ip12-audio`); the rest of the board is logging
+placeholders, and an Entry or an Express graphics board can be fitted. The
+stock PROM reaches its menu and :term:`Command Monitor` on the first serial
+line (:ref:`sgi-ip12-firmware`). Qtests start the machine on stand-in images
+(:ref:`sgi-running`).
 
 Selections
 ----------
 
-.. sgi-run:: machines indigo-r3000
+The catalogue selects this board as ``-M indigo,topology=indigo-ip12`` with
+``-cpu R3000A``. ``-M indigo -cpu R3000A`` builds the same machine, and a
+``topology=`` that disagrees with ``-cpu`` is refused.
 
-.. sgi-run:: facts indigo-r3000
+.. sgi-run:: machines indigo:indigo-ip12
+
+.. sgi-run:: facts indigo:indigo-ip12
 
 Inputs and devices
 ------------------
 
-.. sgi-run:: inputs indigo-r3000
+.. sgi-run:: inputs indigo:indigo-ip12
 
 The machine refuses to start without ``-bios``, and refuses an image that
 is not 262144 bytes.
@@ -45,7 +51,7 @@ Start the PROM
 There is no ready-made launch recipe for this machine yet, so start it
 directly. With the PROM image ``ip12prom.bin``, the console on the terminal::
 
-    qemu-system-mips64 -M indigo-r3000 -bios ip12prom.bin \
+    qemu-system-mips64 -M indigo -cpu R3000A -bios ip12prom.bin \
         -icount shift=5,align=on,sleep=on -rtc clock=vm \
         -display none -serial stdio -monitor none
 
@@ -90,6 +96,6 @@ reads a CD-ROM only with 512-byte blocks::
 
 For example, with an Express board::
 
-    qemu-system-mips64 -M indigo-r3000 -bios ip12prom.bin \
+    qemu-system-mips64 -M indigo -cpu R3000A -bios ip12prom.bin \
         -icount shift=5,align=on,sleep=on -rtc clock=vm \
         -device sgi-gr2,product=xs24 -display none -serial stdio -monitor none

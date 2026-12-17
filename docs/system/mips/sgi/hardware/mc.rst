@@ -6,7 +6,7 @@
 MC: memory controller
 =====================
 
-Used in :ref:`sgi-ip20`: the R4000 Indigo (``indigo-r4000``). The R3000 Indigo does
+Used in :ref:`sgi-ip20`: the R4000 Indigo (``indigo``). The R3000 Indigo does
 not use it (:ref:`sgi-mc-ip12`).
 
 .. seealso::
@@ -434,7 +434,7 @@ back the words the PROM expects: the probe word for each bank, the
 sized-but-unplaced word and the placed words ``0x7f207f40`` and
 ``0x7f807fa0`` (*software expectation*, :src:`ip20-prom-4.0.5` addresses
 ``0xbfc00a24`` to ``0xbfc00ff0``). The stock PROM's own probe has not been
-traced on the ``indigo-r4000`` machine, so only the qtest covers this decode. A model with
+traced on the ``indigo`` machine, so only the qtest covers this decode. A model with
 flat memory that never wraps would instead size every bank at 128 MiB with two
 sub-banks.
 
@@ -646,9 +646,9 @@ interrupt; the question is open for the RE owner). Which processor interrupt eac
 this numbering, is *inferred* from the interrupt routing the Indigo software
 uses.
 
-The ``indigo-r4000`` machine feeds INT2's four outputs to input lines 0 to 3 and
-connects output lines 0 to 3 to the processor's IP2 to IP5; lines 4 and 5 are
-left unconnected (:ref:`sgi-ip20-interrupt-wiring`).
+The ``indigo`` machine with ``-cpu R4000`` feeds INT2's four outputs to input
+lines 0 to 3 and connects output lines 0 to 3 to the processor's IP2 to IP5;
+lines 4 and 5 are left unconnected (:ref:`sgi-ip20-interrupt-wiring`).
 
 A seventh output follows the cause bits of the DMA engine while ``dma_ctl``
 enables its interrupt, for INT2's graphics-DMA input (*software expectation*);
@@ -743,7 +743,7 @@ Model limits
 Tests
 =====
 
-``tests/qtest/sgi-mc-test.c`` starts the ``indigo-r4000`` machine with its processor
+``tests/qtest/sgi-mc-test.c`` starts the ``indigo`` machine with its processor
 stopped and checks, from the values on this page, the reset values, both byte-order
 addresses, what each register stores, the refused accesses, the semaphores,
 the counters against stepped virtual time, the PROM's bank probe for every

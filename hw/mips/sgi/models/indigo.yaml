@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# The two Indigo boards share no architecture or assembly layer, so each
+# variant lists all four; -cpu picks the board.
+configuration_version: 1
+variants:
+  - id: ip20
+    name: indigo-ip20
+    default: true
+    layers:
+      - layers/architectures/ip20.yaml
+      - layers/assemblies/ip20.yaml
+      - layers/modules/indigo-ip20.yaml
+      - layers/products/indigo-ip20.yaml
+  - id: ip12
+    name: indigo-ip12
+    layers:
+      - layers/architectures/ip12.yaml
+      - layers/assemblies/ip12.yaml
+      - layers/modules/indigo-ip12.yaml
+      - layers/products/indigo-ip12.yaml

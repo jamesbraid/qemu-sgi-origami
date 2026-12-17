@@ -46,7 +46,7 @@ static QTestState *start(const char *extra)
 {
     g_autofree char *prom = write_prom();
 
-    return qtest_initf("-M indigo-r4000 -bios %s " RTC_ARGS " %s", prom, extra);
+    return qtest_initf("-M indigo -bios %s " RTC_ARGS " %s", prom, extra);
 }
 
 /* Start with refused accesses logged; read the log after @qts quits. */
