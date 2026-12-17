@@ -1345,7 +1345,11 @@ CONTROL follows the specification's Table 77 (:src:`sgi-mace-2.0-spec p. 150`),
    * - 5
      - Acknowledge not received (read only), the model's NACK status.
    * - 7
-     - Bus error (read only), the model's sticky error status.
+     - Bus error (read only), the model's sticky error status. Writing
+       force idle (bit 0 clear) clears it, as it does in the
+       specification's example bus engine (:re:`chips
+       devices/mace_i2c/README.md#error-behaviour @22039fa27276;
+       inferred; spec page`).
 
 Bits 3 and 6 are reserved. A configuration write that sets a line
 override bit (2 or 3) logs ``LOG_UNIMP``, sets the error status and fails.
@@ -1366,6 +1370,8 @@ The model transfers whole bytes with no wire timing, an
 - DATA used against the current direction, or before a target has
   acknowledged, is a protocol error: the model ends the transfer, sets a
   sticky error status, logs ``LOG_GUEST_ERROR`` and returns a bus error.
+  DATA fails with a bus error until a force-idle write or a reset clears
+  the status.
 - Configuration bit 0 requests a local reset of the interface, applied
   at the next byte boundary when a byte is in flight.
 
