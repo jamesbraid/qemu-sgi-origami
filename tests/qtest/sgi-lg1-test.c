@@ -892,6 +892,10 @@ static void test_colour_map_variants(void)
     s = screendump(q);
     g_assert_cmphex(pixel(&s, 0, 0), ==, 0x0a0b0c);
     screen_free(&s);
+    /* Selector 6 reads the control register at the address, then steps it. */
+    port(q, RWDAC, 0, 0x82);
+    g_assert_cmphex(port_read(q, RWDAC, 6), ==, 0x10);
+    g_assert_cmphex(port_read(q, RWDAC, 6), ==, 0);
     qtest_quit(q);
 
     /* From board revision 2 the map is a LUT1 and selector 6 picks the bank. */

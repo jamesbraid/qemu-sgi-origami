@@ -9,7 +9,7 @@ use crate::{
 };
 
 /// Bytes `Board::save` writes and `Board::load` reads: the frame buffer and the CID plane,
-/// then 36655 bytes of state, padded.
+/// then 36663 bytes of state, padded.
 pub const STATE_BYTES: usize = 2 * FB_BYTES + 36 * 1024;
 
 struct Out<'a>(&'a mut [u8], usize);
@@ -73,6 +73,7 @@ impl Board {
         o.word(self.ls.pat);
         o.word(self.ls.pos);
         o.word(self.ls.count);
+        o.bytes(&d.control);
     }
 
     /// Restore from `save`'s image and dirty the whole picture. A colour-map
@@ -120,6 +121,7 @@ impl Board {
         self.ls.pat = i.word();
         self.ls.pos = i.word() % 32;
         self.ls.count = i.word().min(256);
+        i.bytes(&mut d.control);
         self.dirty.all = true;
         if usize::from(d.bank) >= BANKS || d.wphase >= 3 || d.rphase >= 3 {
             self.dac = Dac::default();
