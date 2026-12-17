@@ -42,7 +42,7 @@ static Mc *mc_start(const char *extra)
     m->log = g_build_filename(m->dir, "log.txt", NULL);
     g_assert_true(g_file_set_contents(m->prom, (char *)image, PROM_SIZE,
                                       NULL));
-    m->qts = qtest_initf("-M indigo-r4000 -m 32 -bios %s -S "
+    m->qts = qtest_initf("-M indigo -m 32 -bios %s -S "
                          "-d guest_errors,unimp -D %s "
                          "-device sgi-mc-gdma-test %s", m->prom, m->log, extra);
     /* A stopped machine keeps the virtual clock's timers off. */

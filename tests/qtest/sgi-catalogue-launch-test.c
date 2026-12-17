@@ -948,8 +948,8 @@ static void run_launch(const void *opaque)
 /* Representative offerings for quick runs; thorough tests every one. */
 static const char * const quick_offerings[] = {
     "fuel.1",
-    "indigo-r3000.1",
-    "indigo-r4000.1",
+    "indigo-ip12.1",
+    "indigo-ip20.1",
     "o2.1",
     "o2.1.r5000-200mhz-1mb",
     "o2plus.1",

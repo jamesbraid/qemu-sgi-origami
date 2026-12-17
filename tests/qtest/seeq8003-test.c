@@ -105,7 +105,7 @@ static Wire start(const char *extra)
     Wire w;
 
     g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    w.qts = qtest_initf("-M indigo-r4000 -bios %s -nic socket,fd=%d %s", prom, sv[1],
+    w.qts = qtest_initf("-M indigo -bios %s -nic socket,fd=%d %s", prom, sv[1],
                         extra);
     w.host = sv[0];
     /* Bank 0 at 128 MiB, so the descriptors have memory to live in. */
@@ -730,11 +730,11 @@ static void test_station_address(void)
 {
     g_autofree char *prom = write_prom();
     const char *refused[] = {
-        qtest_qemu_binary(NULL), "-M", "indigo-r4000,mac=08:00:69:aa:bb:cc",
+        qtest_qemu_binary(NULL), "-M", "indigo,mac=08:00:69:aa:bb:cc",
         "-bios", prom, "-nic", "user,mac=08:00:69:11:22:33", "-display", "none",
         "-S", "-qmp", "stdio", NULL,
     };
-    QTestState *qts = qtest_initf("-M indigo-r4000,mac=08:00:69:aa:bb:cc -bios %s "
+    QTestState *qts = qtest_initf("-M indigo,mac=08:00:69:aa:bb:cc -bios %s "
                                   "-nic user", prom);
 
     g_assert_cmphex(eeprom_word(qts, 125), ==, 0x0800);

@@ -44,7 +44,7 @@ static QTestState *start(const char *extra, int *sock)
 {
     static const uint32_t spin[] = { 0x1000ffff, 0x00000000 };
     g_autofree char *prom = write_prom("spin.bin", spin, ARRAY_SIZE(spin));
-    g_autofree char *args = g_strdup_printf("-M indigo-r4000 -bios %s %s", prom,
+    g_autofree char *args = g_strdup_printf("-M indigo -bios %s %s", prom,
                                             extra);
 
     return sock ? qtest_init_with_serial(args, sock) : qtest_init(args);

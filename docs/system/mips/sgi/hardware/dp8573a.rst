@@ -27,7 +27,7 @@ RAM: BCD counters from hundredths of a second to years, compare RAM for an
 alarm, time save RAM for a rollover-free read, three interrupt sources and
 a few free RAM bytes. The Indigo keeps its time of day in it. QEMU models it
 as ``dp8573a``, a Rust sysbus device in ``rust/hw/misc/dp8573a``,
-mapped by the ``indigo-r4000`` machine over the first HPC1's window at physical
+mapped by the ``indigo`` machine over the first HPC1's window at physical
 ``0x1fb80e00``. It counts on the virtual clock and starts at the date of the
 machine's ``-rtc`` option.
 
@@ -294,7 +294,7 @@ oscillator failure flag set, the start bit clear and everything else random
 (:src:`national-rtc-handbook-1993 p. 2-81`, *established*). A board whose
 battery holds the clock keeps its time. The model starts as a clock that was
 set and kept: running, with the counters at the date of ``-rtc`` (on the
-``indigo-r4000`` machine the virtual clock, from the catalogue), mode ``0x18``
+``indigo`` machine the virtual clock, from the catalogue), mode ``0x18``
 with the leap field, interrupt control 1 at ``0x80``, and every other register
 zero (*approximation*: the board's state at power-up is *unknown*). The
 ``battery-flat`` property starts it as a chip applied for the first time, with
@@ -329,7 +329,7 @@ Model limits
 Tests
 =====
 
-``tests/qtest/dp8573a-test.c`` starts the ``indigo-r4000`` machine on a
+``tests/qtest/dp8573a-test.c`` starts the ``indigo`` machine on a
 stand-in PROM with the clock fixed by ``-rtc`` and steps the virtual clock by
 hand. It checks the byte lane and the logged misses and absent slots, the
 PROM's compare RAM test, the two register blocks and the main status bits,

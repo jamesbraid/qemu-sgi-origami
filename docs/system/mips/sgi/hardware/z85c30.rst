@@ -271,7 +271,7 @@ registers its handler with INT2 and never uses the chip's vector, and the
 PROM polls (*software expectation*).
 
 The three controllers' outputs are ORed into INT2 local 0 bit 5 (*software
-expectation*, :doc:`int2`). The ``indigo-r4000`` machine ORs the two that exist.
+expectation*, :doc:`int2`). The ``indigo`` machine ORs the two that exist.
 
 .. _z85c30-console:
 
@@ -335,7 +335,7 @@ Model limits
 Tests
 =====
 
-``tests/qtest/z85c30-test.c`` runs the controllers on the ``indigo-r4000``
+``tests/qtest/z85c30-test.c`` runs the controllers on the ``indigo``
 machine with a stand-in PROM. It checks the pointer through two registers
 and across channels and chips, that the other bytes of a slot are not
 registers, the time constant of 9600 baud, a character sent through the

@@ -1970,6 +1970,25 @@ static void test_resolve_ip32_products(void)
     assert_refused("o2plus,topology=o2", "o2plus has no topology 'o2'");
 }
 
+/* The Indigo's two boards are two topologies, each with its own PROM. */
+static void test_resolve_indigo_boards(void)
+{
+    const SGIModelOffering *offering;
+
+    offering = resolve("indigo", &error_abort);
+    g_assert_cmpstr(offering->topology, ==, "indigo-ip20");
+    g_assert_cmpstr(offering->processor->part, ==, "R4000");
+    offering = resolve("indigo,topology=indigo-ip12", &error_abort);
+    g_assert_cmpstr(offering->id, ==, "indigo-ip12.1");
+    g_assert_cmpstr(offering->machine_options, ==,
+                    "indigo,topology=indigo-ip12");
+    g_assert_cmpstr(offering->processor->part, ==, "R3000A");
+    g_assert_nonnull(offering->firmware->asset);
+    g_assert_nonnull(strstr(offering->firmware->asset, "ip12prom"));
+    assert_refused("indigo,topology=indigo-ip21",
+                   "indigo has no topology 'indigo-ip21'");
+}
+
 /* Refusals carry the machine's own wording for the same selection. */
 static void test_resolve_refusals(void)
 {
@@ -2249,6 +2268,8 @@ int main(int argc, char **argv)
     g_test_add_func("/sn-model/resolve/selection", test_resolve_selection);
     g_test_add_func("/sn-model/resolve/ip32-products",
                     test_resolve_ip32_products);
+    g_test_add_func("/sn-model/resolve/indigo-boards",
+                    test_resolve_indigo_boards);
     g_test_add_func("/sn-model/resolve/refusals", test_resolve_refusals);
     g_test_add_func("/sn-model/resolve/product-scope",
                     test_resolve_product_scope);

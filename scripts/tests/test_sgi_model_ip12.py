@@ -15,8 +15,9 @@ CATALOGUE = "hw/mips/sgi/sgi-machines.json"
 
 class IP12CatalogueTests(unittest.TestCase):
     def model(self):
-        return load_checked_system_model(MODELS / "indigo-r3000.yaml",
-                                         model_schema=schema(MODELS))
+        return load_checked_system_model(MODELS / "indigo.yaml",
+                                         model_schema=schema(MODELS),
+                                         variant="ip12")
 
     def test_fixed_product(self):
         topology = compile_model(self.model())
@@ -40,12 +41,14 @@ class IP12CatalogueTests(unittest.TestCase):
     def test_offering(self):
         catalogue = json.loads(render_qemu_inputs(MODELS)[CATALOGUE])
         offerings = [o for o in catalogue["offerings"]
-                     if o["product"] == "indigo-r3000"]
+                     if o["topology"] == "indigo-ip12"]
         self.assertEqual([(o["id"], o["smp"]) for o in offerings],
-                         [("indigo-r3000.1", 1)])
+                         [("indigo-ip12.1", 1)])
         offering = offerings[0]
         self.assertEqual(offering["target"], "mips64")
-        self.assertEqual(offering["machine-options"], "indigo-r3000")
+        self.assertEqual(offering["product"], "indigo")
+        self.assertEqual(offering["machine-options"],
+                         "indigo,topology=indigo-ip12")
         self.assertEqual(offering["default-cpu-model"], "R3000A")
         self.assertEqual(offering["launch-recipe"], "ip12")
         # The PROM's speed test needs counted time, as the R4000 board's.
@@ -82,7 +85,7 @@ class IP12CatalogueTests(unittest.TestCase):
     def test_graphics_has_two_head_slots(self):
         topology = next(
             t for t in json.loads(render_qemu_inputs(MODELS)[CATALOGUE])[
-                "topologies"] if t["name"] == "indigo-r3000")
+                "topologies"] if t["name"] == "indigo-ip12")
         graphics = topology["graphics"]
         self.assertEqual((graphics["max-pipes"], graphics["headless"]),
                          (2, True))
@@ -97,12 +100,20 @@ class IP12CatalogueTests(unittest.TestCase):
              ("head-1", [{"name": "slot", "value": "head-1"}],
               [("lg1", ["entry"])], False)])
 
-    def test_ip20_is_unchanged(self):
+    def test_one_product_two_boards(self):
         catalogue = json.loads(render_qemu_inputs(MODELS)[CATALOGUE])
-        [offering] = [o for o in catalogue["offerings"]
-                      if o["product"] == "indigo-r4000"]
-        self.assertEqual(offering["launch-recipe"], "ip20")
-        self.assertEqual(offering["default-cpu-model"], "R4000")
+        rows = [(o["product"], o["topology"], o["default-topology"],
+                 o["machine-options"], o["default-cpu-model"],
+                 o["launch-recipe"])
+                for o in catalogue["offerings"] if o["product"] == "indigo"]
+        # The IP20 board is the default; the IP12 board names its topology.
+        self.assertEqual(rows, [
+            ("indigo", "indigo-ip20", "indigo-ip20", "indigo", "R4000",
+             "ip20"),
+            ("indigo", "indigo-ip12", "indigo-ip20",
+             "indigo,topology=indigo-ip12", "R3000A", "ip12")])
+        self.assertFalse([o for o in catalogue["offerings"]
+                          if o["product"].startswith("indigo-")])
 
     def test_fixed_inventory_and_population_are_required(self):
         for identifier in ("pic1", "hpc1", "int2", "scc", "rtc", "scsi",

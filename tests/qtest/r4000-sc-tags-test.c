@@ -338,7 +338,7 @@ static void test_indigo_probe(void)
 {
     uint32_t slots[NSLOTS];
 
-    run("-M indigo-r4000", slots, true);
+    run("-M indigo", slots, true);
     check_secondary(slots);
 }
 

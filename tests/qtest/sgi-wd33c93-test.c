@@ -50,7 +50,7 @@ static QTestState *start(const char *extra)
 {
     g_autofree char *prom = write_spin_prom();
     QTestState *qts = qtest_initf(
-        "-M indigo-r4000 -bios %s -S -d guest_errors -D %s "
+        "-M indigo -bios %s -S -d guest_errors -D %s "
         "-drive if=none,id=d0,file=%s,format=raw "
         "-device scsi-hd,bus=scsi.0,scsi-id=%d,drive=d0 "
         "-drive if=none,id=c0,file=%s,format=raw,readonly=on "

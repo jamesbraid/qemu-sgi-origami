@@ -180,7 +180,7 @@ static void test_map_and_reset_fetch(void)
     g_autofree char *prom = write_prom(dir, "prom.bin", PROM_SIZE);
     QTestState *qts;
 
-    qts = qtest_initf("-M indigo-r4000 -bios %s -accel tcg -S", prom);
+    qts = qtest_initf("-M indigo -bios %s -accel tcg -S", prom);
     g_assert_cmphex(qtest_readl(qts, PROM_BASE), ==, reset_code[0]);
     g_assert_cmphex(qtest_readl(qts, PROM_BASE + PROM_SIZE - 4), ==,
                     0x12345678);
@@ -204,7 +204,7 @@ static void test_mc_int2_wiring(void)
                                             irq_code, ARRAY_SIZE(irq_code));
     QTestState *qts;
 
-    qts = qtest_initf("-M indigo-r4000 -bios %s -accel tcg -S", prom);
+    qts = qtest_initf("-M indigo -bios %s -accel tcg -S", prom);
     /* Local 0 bit 0 asserted and unmasked, before the processor runs. */
     qtest_writeb(qts, INT2_BASE + 0x07, 0x01);
     qtest_set_irq_in(qts, "/machine/int2", NULL, 0, 1);
@@ -249,7 +249,7 @@ static void test_dma_interrupt_reaches_ip2(void)
     g_autofree char *prom = write_code_prom(dir, "dma.bin", PROM_SIZE,
                                             dma_irq_code,
                                             ARRAY_SIZE(dma_irq_code));
-    QTestState *qts = qtest_initf("-M indigo-r4000 -bios %s -accel tcg", prom);
+    QTestState *qts = qtest_initf("-M indigo -bios %s -accel tcg", prom);
 
     poll_word(qts, RAM_BASE, 0x600df00d);
     g_assert_cmphex(qtest_readl(qts, RAM_BASE + 0x40) & 0x400, ==, 0x400);
@@ -269,7 +269,7 @@ static void test_gio_windows(void)
                                             gio_code, ARRAY_SIZE(gio_code));
     QTestState *qts;
 
-    qts = qtest_initf("-M indigo-r4000 -bios %s -accel tcg -S", prom);
+    qts = qtest_initf("-M indigo -bios %s -accel tcg -S", prom);
     qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
     poll_word(qts, RAM_BASE + 0x20, 0xe0e0e0e0);
     g_assert_cmphex(qtest_readl(qts, RAM_BASE + 0x30), ==, 0);
@@ -298,7 +298,7 @@ static void test_config_secondary_cache(void)
     g_autofree char *prom = write_code_prom(dir, "config.bin", PROM_SIZE,
                                             config_code,
                                             ARRAY_SIZE(config_code));
-    QTestState *qts = qtest_initf("-M indigo-r4000 -bios %s -accel tcg", prom);
+    QTestState *qts = qtest_initf("-M indigo -bios %s -accel tcg", prom);
 
     for (int pass = 0; pass < 2; pass++) {
         poll_word(qts, RAM_BASE, 0x600df00d);
@@ -351,7 +351,7 @@ static void test_hpc1_slots(void)
 {
     g_autofree char *dir = g_dir_make_tmp("sgi-indigo-r4000-XXXXXX", NULL);
     g_autofree char *prom = write_prom(dir, "prom.bin", PROM_SIZE);
-    QTestState *qts = qtest_initf("-M indigo-r4000 -bios %s -accel tcg -S",
+    QTestState *qts = qtest_initf("-M indigo -bios %s -accel tcg -S",
                                   prom);
 
     g_assert_true(hpc1_present(qts, "hpc1"));
@@ -390,7 +390,7 @@ static void test_identity_inputs(void)
     g_autofree char *got = NULL;
     QTestState *qts;
 
-    qts = qtest_initf("-M indigo-r4000,emu-id=42 -bios %s -accel tcg -S", prom);
+    qts = qtest_initf("-M indigo,emu-id=42 -bios %s -accel tcg -S", prom);
     got = machine_prop(qts, "emu-id");
     g_assert_cmpstr(got, ==, "42");
     g_free(got);
@@ -398,7 +398,7 @@ static void test_identity_inputs(void)
     g_assert_cmpstr(got, ==, "69e102a0");
     qtest_quit(qts);
 
-    qts = qtest_initf("-M indigo-r4000,hostid=69aabbcc,mac=08:00:69:aa:bb:cc "
+    qts = qtest_initf("-M indigo,hostid=69aabbcc,mac=08:00:69:aa:bb:cc "
                       "-bios %s -accel tcg -S", prom);
     g_free(got);
     got = machine_prop(qts, "hostid");
@@ -429,10 +429,10 @@ static void test_nvram_store(void)
     g_autofree char *short_store = write_zeroes(dir, "short.bin", 128);
     g_autofree char *got = NULL;
     g_autofree char *good_args = g_strdup_printf(
-        "-M indigo-r4000,nvram0=nv -bios %s -accel tcg -S "
+        "-M indigo,nvram0=nv -bios %s -accel tcg -S "
         "-blockdev driver=file,node-name=nv,filename=%s", prom, store);
     const char *wrong[] = {
-        qtest_qemu_binary(NULL), "-M", "indigo-r4000,nvram0=nv", "-bios",
+        qtest_qemu_binary(NULL), "-M", "indigo,nvram0=nv", "-bios",
         prom, "-blockdev", NULL, "-display", "none", "-S", "-qmp", "stdio",
         NULL,
     };
@@ -459,36 +459,42 @@ static void test_refusals(void)
     g_autofree char *prom = write_prom(dir, "prom.bin", PROM_SIZE);
     g_autofree char *small = write_prom(dir, "small.bin", PROM_SIZE / 2);
     const char *none[] = {
-        qtest_qemu_binary(NULL), "-M", "indigo-r4000", "-display", "none", "-S",
+        qtest_qemu_binary(NULL), "-M", "indigo", "-display", "none", "-S",
         "-qmp", "stdio", NULL,
     };
     const char *wrong[] = {
-        qtest_qemu_binary(NULL), "-M", "indigo-r4000", "-bios", small,
+        qtest_qemu_binary(NULL), "-M", "indigo", "-bios", small,
         "-display", "none", "-S", "-qmp", "stdio", NULL,
     };
     const char *emu_id[] = {
-        qtest_qemu_binary(NULL), "-M", "indigo-r4000,emu-id=4096", "-bios",
+        qtest_qemu_binary(NULL), "-M", "indigo,emu-id=4096", "-bios",
         prom,
         "-display", "none", "-S", "-qmp", "stdio", NULL,
     };
+    const char *aud1[] = {
+        qtest_qemu_binary(NULL), "-M", "indigo,aud1=on", "-bios", prom,
+        "-display", "none", "-S", "-qmp", "stdio", NULL,
+    };
     const char *kernel[] = {
-        qtest_qemu_binary(NULL), "-M", "indigo-r4000", "-bios", prom, "-kernel",
+        qtest_qemu_binary(NULL), "-M", "indigo", "-bios", prom, "-kernel",
         prom, "-display", "none", "-S", "-qmp", "stdio", NULL,
     };
     const char *memory[] = {
-        qtest_qemu_binary(NULL), "-M", "indigo-r4000", "-bios", prom, "-m",
+        qtest_qemu_binary(NULL), "-M", "indigo", "-bios", prom, "-m",
         "48M",
         "-display", "none", "-S", "-qmp", "stdio", NULL,
     };
 
     assert_qtest_launch_rejected(none,
-                                 "indigo-r4000: no boot PROM: pass -bios");
-    assert_qtest_launch_rejected(wrong, "indigo-r4000: the boot PROM must be "
+                                 "indigo: no boot PROM: pass -bios");
+    assert_qtest_launch_rejected(wrong, "indigo: the boot PROM must be "
                                  "524288 bytes");
     assert_qtest_launch_rejected(emu_id, "emu-id must be 0 to 4095");
+    assert_qtest_launch_rejected(aud1, "aud1 is the IP12 board's setting: "
+                                 "give -cpu R3000A to build that board");
     assert_qtest_launch_rejected(kernel,
-                                 "indigo-r4000 does not support -kernel");
-    assert_qtest_launch_rejected(memory, "indigo-r4000: memory must be one of "
+                                 "indigo does not support -kernel");
+    assert_qtest_launch_rejected(memory, "indigo: memory must be one of "
                                  "4, 8, 16, 32, 64, 128 MiB");
     unlink(prom);
     unlink(small);

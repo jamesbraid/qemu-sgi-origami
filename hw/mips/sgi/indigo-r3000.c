@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* Copyright (c) 2026 James Braid */
-/* Indigo R3000 (IP12), described in docs/system/mips/sgi/ip12.rst. */
+/* The Indigo's IP12 board, described in docs/system/mips/sgi/ip12.rst. */
 #include "qemu/osdep.h"
 #include CONFIG_DEVICES
 #include "qemu/log.h"
@@ -44,29 +44,6 @@
 /* An empty GIO window logs this many accesses before it goes quiet. */
 #define INDIGO_R3000_LOG_CAP     16
 
-/* A GIO window nothing answers raises PIC1's bus error; graphics is silent. */
-typedef struct IndigoEmptyGio {
-    const char *what;
-    hwaddr base;
-    DeviceState *pic1;
-    bool silent;
-    unsigned logged;
-} IndigoEmptyGio;
-
-typedef struct IndigoR3000State {
-    IndigoMachineState parent;
-    MemoryRegion board_id;
-    MemoryRegion gio_empty[3];
-    IndigoEmptyGio empty[3];
-    DeviceState *hpc1;
-    bool aud1;
-} IndigoR3000State;
-
-static const SGIModelNode *indigo_r3000_node(void)
-{
-    return sgi_model_find_topology("indigo-r3000")->nodes->value;
-}
-
 static uint64_t indigo_r3000_id_read(void *opaque, hwaddr addr, unsigned size)
 {
     uint32_t word = INDIGO_R3000_ID_INDIGO |
@@ -78,7 +55,7 @@ static uint64_t indigo_r3000_id_read(void *opaque, hwaddr addr, unsigned size)
 static void indigo_r3000_id_write(void *opaque, hwaddr addr, uint64_t data,
                                   unsigned size)
 {
-    qemu_log_mask(LOG_GUEST_ERROR, "indigo-r3000: write to the read-only "
+    qemu_log_mask(LOG_GUEST_ERROR, "indigo: write to the read-only "
                   "board id word\n");
 }
 
@@ -97,7 +74,7 @@ static void indigo_r3000_gio_timeout(IndigoEmptyGio *w, hwaddr addr,
     }
     if (w->logged < INDIGO_R3000_LOG_CAP) {
         w->logged++;
-        qemu_log_mask(LOG_UNIMP, "indigo-r3000: %s of the %s at 0x%" HWADDR_PRIx
+        qemu_log_mask(LOG_UNIMP, "indigo: %s of the %s at 0x%" HWADDR_PRIx
                       " is unanswered\n", what, w->what, w->base + addr);
     }
 }
@@ -122,7 +99,7 @@ static const MemoryRegionOps indigo_r3000_gio_ops = {
 };
 
 /* Empty windows sit below whatever a board maps over them. */
-static void indigo_r3000_create_gio(IndigoR3000State *r, DeviceState *pic1)
+static void indigo_r3000_create_gio(IndigoMachineState *s, DeviceState *pic1)
 {
     static const struct {
         const char *what;
@@ -135,15 +112,15 @@ static void indigo_r3000_create_gio(IndigoR3000State *r, DeviceState *pic1)
     };
 
     for (int i = 0; i < ARRAY_SIZE(windows); i++) {
-        r->empty[i] = (IndigoEmptyGio) {
+        s->empty[i] = (IndigoEmptyGio) {
             .what = windows[i].what, .base = windows[i].base, .pic1 = pic1,
             .silent = windows[i].silent,
         };
-        memory_region_init_io(&r->gio_empty[i], OBJECT(r),
-                              &indigo_r3000_gio_ops, &r->empty[i],
-                              "indigo-r3000.gio-empty", windows[i].size);
+        memory_region_init_io(&s->gio_empty[i], OBJECT(s),
+                              &indigo_r3000_gio_ops, &s->empty[i],
+                              "indigo.r3000-gio-empty", windows[i].size);
         memory_region_add_subregion_overlap(get_system_memory(),
-                                            windows[i].base, &r->gio_empty[i],
+                                            windows[i].base, &s->gio_empty[i],
                                             -1000);
     }
 }
@@ -221,47 +198,32 @@ static bool indigo_r3000_nvram_valid(DeviceState *hpc1)
     return (uint8_t)word == indigo_r3000_nvram_sum(hpc1);
 }
 
-static bool indigo_r3000_get_aud1(Object *obj, Error **errp)
-{
-    return ((IndigoR3000State *)obj)->aud1;
-}
-
-static void indigo_r3000_set_aud1(Object *obj, bool value, Error **errp)
-{
-    ((IndigoR3000State *)obj)->aud1 = value;
-}
-
 /* The audio DSP always runs: the PROM's probe is its program's answer. */
-static void indigo_r3000_create_audio(IndigoR3000State *r)
+static void indigo_r3000_create_audio(IndigoMachineState *s)
 {
-    MachineState *machine = MACHINE(r);
+    MachineState *machine = MACHINE(s);
     DeviceState *audio = indigo_audio_new(machine);
 
     qdev_prop_set_bit(audio, "dsp-core", true);
     qdev_prop_set_uint8(audio, "audio-revision",
-                        r->aud1 ? SGI_HAL1_REVISION_AUD1 :
+                        s->aud1 ? SGI_HAL1_REVISION_AUD1 :
                                   SGI_HAL1_REVISION_HAL1);
     indigo_audio_realize(machine, audio);
 }
 
 /* The HPC1's counter runs the GIO clock, 25 MHz with two Entry boards. */
-static void indigo_r3000_plug(const HotplugHandler *hotplug_dev,
-                              DeviceState *dev, Error **errp)
+void indigo_r3000_plugged(IndigoMachineState *s)
 {
-    ERRP_GUARD();
-    IndigoR3000State *r = (IndigoR3000State *)hotplug_dev;
-
-    indigo_plug(hotplug_dev, dev, errp);
-    if (!*errp && r->parent.lg1[0] && r->parent.lg1[1]) {
-        sgi_hpc1_set_slow_gio_clock(r->hpc1, true);
+    if (s->lg1[0] && s->lg1[1]) {
+        sgi_hpc1_set_slow_gio_clock(s->hpc1, true);
     }
 }
 
-static void indigo_r3000_init(MachineState *machine)
+void indigo_r3000_init(MachineState *machine)
 {
-    IndigoR3000State *r = (IndigoR3000State *)machine;
-    IndigoMachineState *s = &r->parent;
-    const SGIModelNode *node = indigo_r3000_node();
+    IndigoMachineState *s = (IndigoMachineState *)machine;
+    const SGIModelTopology *t = sgi_model_find_topology("indigo-ip12");
+    const SGIModelNode *node = t->nodes->value;
     const SGIModelProcessor *processor = node->cpu_slots->value->assembly;
     DeviceState *cpu_dev;
     DeviceState *pic1;
@@ -271,11 +233,10 @@ static void indigo_r3000_init(MachineState *machine)
     Clock *cpuclk;
     bool valid;
 
-    indigo_check_launch(machine, "indigo-r3000", node);
+    indigo_check_launch(machine, t);
     indigo_load_prom(s, node->flash->size);
-    sgi_graphics_pipes_init(&s->pipes, MACHINE_GET_CLASS(s)->name,
-                            sgi_model_find_topology("indigo-r3000"), 1, false,
-                            &error_fatal);
+    sgi_graphics_pipes_init(&s->pipes, MACHINE_GET_CLASS(s)->name, t, 1,
+                            false, &error_fatal);
 
     cpuclk = clock_new(OBJECT(machine), "cpu-refclk");
     clock_set_hz(cpuclk, processor->clock_hz);
@@ -292,9 +253,9 @@ static void indigo_r3000_init(MachineState *machine)
     pic1 = indigo_r3000_create_pic1(machine, cpu);
     qdev_connect_gpio_out(pic1, SGI_PIC1_OUT_GFX_RESET,
                           qemu_allocate_irq(indigo_gfx_reset, s, 0));
-    indigo_r3000_create_gio(r, pic1);
+    indigo_r3000_create_gio(s, pic1);
     hpc1 = indigo_create_hpc1(machine, "hpc1", INDIGO_HPC1_BASE, true);
-    r->hpc1 = hpc1;
+    s->hpc1 = hpc1;
     indigo_bind_nvram(s, hpc1);
     valid = indigo_r3000_nvram_valid(hpc1);
     /* The endian register is absent: a store to it is an unanswered access. */
@@ -302,17 +263,17 @@ static void indigo_r3000_init(MachineState *machine)
     sysbus_connect_irq(SYS_BUS_DEVICE(hpc1), SGI_HPC1_OUT_ABSENT,
                        qdev_get_gpio_in(pic1, SGI_PIC1_IN_GIO_TIMEOUT));
     /* The board id word replaces the HPC1's inverted R4000 board word. */
-    memory_region_init_io(&r->board_id, OBJECT(machine),
+    memory_region_init_io(&s->board_id, OBJECT(machine),
                           &indigo_r3000_id_ops,
                           (void *)(uintptr_t)INDIGO_R3000_BOARD_REV,
-                          "indigo-r3000.board-id", 4);
+                          "indigo.r3000-board-id", 4);
     memory_region_add_subregion_overlap(get_system_memory(),
-                                        INDIGO_R3000_ID_BASE, &r->board_id, 1);
+                                        INDIGO_R3000_ID_BASE, &s->board_id, 1);
     int2 = indigo_r3000_create_int2(machine, cpu);
     indigo_create_gio_irqs(machine, int2);
     indigo_create_scc(machine, int2);
     indigo_wire_dsp(machine, int2);
-    indigo_r3000_create_audio(r);
+    indigo_r3000_create_audio(s);
     indigo_create_rtc(machine);
     indigo_create_scsi(machine, int2);
     indigo_create_enet(machine, int2, INDIGO_R3000_EADDR_OFFSET);
@@ -324,39 +285,3 @@ static void indigo_r3000_init(MachineState *machine)
                                 (word & 0xff00) | indigo_r3000_nvram_sum(hpc1));
     }
 }
-
-static void indigo_r3000_class_init(ObjectClass *oc, const void *data)
-{
-    MachineClass *mc = MACHINE_CLASS(oc);
-    HotplugHandlerClass *hc = HOTPLUG_HANDLER_CLASS(oc);
-
-    indigo_class_init_common(oc, "indigo-r3000");
-    mc->init = indigo_r3000_init;
-    mc->get_hotplug_handler = indigo_get_hotplug_handler;
-    hc->pre_plug = indigo_pre_plug;
-    hc->plug = indigo_r3000_plug;
-    /* Outside qtest, -device of a sysbus type needs the class to allow it. */
-    machine_class_allow_dynamic_sysbus_dev(mc, TYPE_SGI_LG1);
-    machine_class_allow_dynamic_sysbus_dev(mc, TYPE_SGI_GR2);
-    object_class_property_add_bool(oc, "aud1", indigo_r3000_get_aud1,
-                                   indigo_r3000_set_aud1);
-    object_class_property_set_description(oc, "aud1",
-        "Fit the AUD1 audio gate array, revision 10, in place of the HAL1, "
-        "revision 3");
-}
-
-static const TypeInfo indigo_r3000_machine_types[] = {
-    {
-        .name = MACHINE_TYPE_NAME("indigo-r3000"),
-        .parent = TYPE_MACHINE,
-        .instance_size = sizeof(IndigoR3000State),
-        .instance_finalize = indigo_instance_finalize,
-        .class_init = indigo_r3000_class_init,
-        .interfaces = (const InterfaceInfo[]) {
-            { TYPE_HOTPLUG_HANDLER },
-            { }
-        },
-    },
-};
-
-DEFINE_TYPES(indigo_r3000_machine_types)

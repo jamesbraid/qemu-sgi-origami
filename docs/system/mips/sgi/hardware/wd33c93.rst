@@ -20,7 +20,7 @@ The WD33C93 is Western Digital's SCSI bus interface controller. The Indigo's
 SCSI bus hangs on one, driven by the processor through two byte ports and by
 the HPC1's SCSI channel for bulk data. QEMU models it as ``wd33c93``
 (``hw/scsi/wd33c93.c``), a sysbus device that owns a QEMU SCSI bus named
-``scsi.0``, and the ``indigo-r4000`` machine wires it. The model is an initiator:
+``scsi.0``, and the ``indigo`` machine wires it. The model is an initiator:
 it selects a target, steps through the bus phases and reports what the chip
 reports. Disks and a CD-ROM attach to the bus as ``scsi-hd`` and ``scsi-cd``
 devices.
@@ -326,7 +326,7 @@ Model limits
 Tests
 =====
 
-``tests/qtest/sgi-wd33c93-test.c`` starts the ``indigo-r4000`` machine on a
+``tests/qtest/sgi-wd33c93-test.c`` starts the ``indigo`` machine on a
 stand-in PROM, a disk image and a CD-ROM image and drives the chip through the
 HPC1's ports. It checks the reset status and its interrupt, the register
 auto-increment and the registers the reset keeps and clears, last command

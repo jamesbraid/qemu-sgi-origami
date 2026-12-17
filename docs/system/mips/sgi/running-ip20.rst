@@ -5,28 +5,29 @@
 Running the Indigo
 ==================
 
-The ``indigo-r4000`` machine builds one IP20 board with one R4000 processor,
-main memory and the :term:`PROM` image the user supplies, taken as ``-bios``
-(:doc:`ip20`). It models the memory controller, INT2 and its timer, the first
-HPC1 with its serial controllers, real-time clock, SCSI controller and
-Ethernet controller, and an optional Entry or Express graphics board; the rest of the
-board is logging placeholders. The stock PROM, run by hand, reaches its
-monitor and the standalone shell from a CD-ROM (:ref:`sgi-ip20-firmware`);
-:test:`indigo_prom` starts it to the monitor, with an Entry board as well on the
-board's screen, and nothing boots past that.
+The ``indigo`` machine builds one IP20 board with one R4000 processor (``-cpu
+R4000``, the default; ``-cpu R3000A`` builds the IP12 board, described on
+:doc:`running-ip12`), main memory and the :term:`PROM` image the user supplies,
+taken as ``-bios`` (:doc:`ip20`). It models the memory controller, INT2 and its
+timer, the first HPC1 with its serial controllers, real-time clock, SCSI
+controller and Ethernet controller, and an optional Entry or Express graphics
+board; the rest of the board is logging placeholders. The stock PROM, run by
+hand, reaches its monitor and the standalone shell from a CD-ROM
+(:ref:`sgi-ip20-firmware`); :test:`indigo_prom` starts it to the monitor, with
+an Entry board as well on the board's screen, and nothing boots past that.
 Qtests start the machine on stand-in images (:ref:`sgi-running`).
 
 Selections
 ----------
 
-.. sgi-run:: machines indigo-r4000
+.. sgi-run:: machines indigo:indigo-ip20
 
-.. sgi-run:: facts indigo-r4000
+.. sgi-run:: facts indigo:indigo-ip20
 
 Inputs and devices
 ------------------
 
-.. sgi-run:: inputs indigo-r4000
+.. sgi-run:: inputs indigo:indigo-ip20
 
 The machine refuses to start without ``-bios``, and refuses an image that
 is not 524288 bytes.
@@ -41,7 +42,7 @@ Start the PROM
 
 With the PROM image ``ip20prom.bin``::
 
-    qemu-system-mips64 -M indigo-r4000 -bios ip20prom.bin \
+    qemu-system-mips64 -M indigo -bios ip20prom.bin \
         -display none -serial none -monitor none
 
 The catalogue lists the board's two serial connectors as lines:
@@ -71,7 +72,7 @@ To keep the serial EEPROM in a file, create it with
 what the PROM programs into it stays for the next start
 (:ref:`sgi-ip20-nvram`)::
 
-    qemu-sgi-machine-init --machine indigo-r4000 state
-    qemu-system-mips64 -M indigo-r4000,nvram0=nvram0 -bios ip20prom.bin \
+    qemu-sgi-machine-init --machine indigo state
+    qemu-system-mips64 -M indigo,nvram0=nvram0 -bios ip20prom.bin \
         -blockdev driver=file,filename=state/nvram0.raw,node-name=nvram0 \
         -display none -serial none -monitor none

@@ -23,7 +23,7 @@ transmit FIFO and drains the receive FIFO from descriptor chains in memory,
 and copies the chip's status into its own registers. QEMU models the chip's
 registers and filter in a Rust crate, ``rust/hw/misc/seeq8003``, and
 wraps them in a C shell, ``hw/net/seeq8003.c``, which is the bus window
-and the network client; the ``indigo-r4000`` machine maps it over the first HPC1's
+and the network client; the ``indigo`` machine maps it over the first HPC1's
 window.
 
 .. _seeq8003-sources:
@@ -256,7 +256,7 @@ Model limits
 Tests
 =====
 
-``tests/qtest/seeq8003-test.c`` starts the ``indigo-r4000`` machine on a
+``tests/qtest/seeq8003-test.c`` starts the ``indigo`` machine on a
 stand-in PROM with a socket pair as the wire, so it chooses every byte in both
 directions. It checks the reset pulse and the probe, the byte lanes, each
 match mode against a unicast, broadcast, multicast and foreign frame, the bank

@@ -13,15 +13,15 @@ Used in :ref:`sgi-ip20`, on the R4000 Indigo system board, and in
 
    Platform pages: :ref:`sgi-ip20`, :ref:`sgi-ip12`.
 
-INT2 gathers the Indigo's local interrupt sources into two processor
-interrupt lines, keeps a five-bit control port and carries an 8254 timer
-block whose first two counters drive two more processor lines. QEMU models
-it as ``sgi-int2``, a Rust sysbus device in ``rust/hw/misc/sgi-int2``. The
-``indigo-r4000`` machine maps it at physical ``0x1fb801c0`` and wires its four
-outputs to the memory controller, which forwards them to the processor's
-IP2 to IP5 inputs (:doc:`mc`, :ref:`sgi-ip20-address-map`).
-The Indy and Indigo2 carry parts of the same name with other bit layouts
-behind another controller; this page covers the Indigo's only.
+INT2 gathers the Indigo's local interrupt sources into two processor interrupt
+lines, keeps a five-bit control port and carries an 8254 timer block whose
+first two counters drive two more processor lines. QEMU models it as
+``sgi-int2``, a Rust sysbus device in ``rust/hw/misc/sgi-int2``. The ``indigo``
+machine with ``-cpu R4000`` maps it at physical ``0x1fb801c0`` and wires its
+four outputs to the memory controller, which forwards them to the processor's
+IP2 to IP5 inputs (:doc:`mc`, :ref:`sgi-ip20-address-map`). The Indy and
+Indigo2 carry parts of the same name with other bit layouts behind another
+controller; this page covers the Indigo's only.
 
 Facts are rated as described in :ref:`sgi-ratings`. No INT2 specification
 and no 8254 data sheet is available, so no fact here is *established*: the
@@ -246,9 +246,10 @@ the sources the PROM's and kernel's drivers register on them
 Local 1 bits 0 and 2 are unused (*software expectation*: the PROM expects
 them to read zero). The processor's count and compare interrupt, IP7,
 is internal to it and the bus error input, IP6, is the memory
-controller's (*inferred*): INT2 drives neither, and the ``indigo-r4000``
+controller's (*inferred*): INT2 drives neither, and the ``indigo``
 machine connects only IP2 to IP5, through the memory controller. The
-``indigo-r3000`` machine connects the four outputs to IP3 to IP6 directly
+``indigo`` machine with ``-cpu R3000A`` connects the four outputs to IP3 to
+IP6 directly
 (:ref:`sgi-ip12-interrupt-wiring`), and the PIC1 drives IP7.
 
 .. _sgi-int2-port:
@@ -385,7 +386,8 @@ Model limits
 ============
 
 - Only the memory controller's graphics-DMA output drives an INT2 source
-  line (local 0 bit 4) on the ``indigo-r4000`` machine; the tests drive the rest.
+  line (local 0 bit 4) on the ``indigo`` machine with ``-cpu R4000``; the
+  tests drive the rest.
 - Where an access is refused or a behaviour is *unknown* above, the model
   keeps to the refusal and does not guess.
 - Every register's reset value other than the masks' is the model's choice.
@@ -397,7 +399,7 @@ Model limits
 Tests
 =====
 
-``tests/qtest/sgi-int2-test.c`` starts the ``indigo-r4000`` machine on a
+``tests/qtest/sgi-int2-test.c`` starts the ``indigo`` machine on a
 stand-in PROM and drives INT2 through memory accesses and its GPIO inputs.
 It checks the mask latches, the status registers, the FIFO-full source
 that asserts local 0 but is absent from its status, and the write-back of

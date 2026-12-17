@@ -60,7 +60,7 @@ static QTestState *start(const char *extra)
     g_autofree char *prom = write_prom("spin.bin", spin_code,
                                        ARRAY_SIZE(spin_code));
 
-    return qtest_initf("-M indigo-r4000 -bios %s %s", prom, extra);
+    return qtest_initf("-M indigo -bios %s %s", prom, extra);
 }
 
 /* Start with refused accesses logged; read the log after @qts quits. */
@@ -246,7 +246,7 @@ static QTestState *start_store(const char *path, const char *machine)
                                        ARRAY_SIZE(spin_code));
     g_autoptr(GString) blockdev = g_string_new("");
 
-    return qtest_initf("-M indigo-r4000,nvram0=nv%s -bios %s %s", machine, prom,
+    return qtest_initf("-M indigo,nvram0=nv%s -bios %s %s", machine, prom,
                        store_args(path, blockdev));
 }
 
@@ -355,7 +355,7 @@ static void test_eeprom_store_address(void)
     {
         const char *refused[] = {
             qtest_qemu_binary(NULL), "-M",
-            "indigo-r4000,nvram0=nv,mac=08:00:69:11:22:33", "-bios", prom,
+            "indigo,nvram0=nv,mac=08:00:69:11:22:33", "-bios", prom,
             "-blockdev", blockdev, "-display", "none", "-S", "-qmp", "stdio",
             NULL,
         };
@@ -599,7 +599,7 @@ static void test_board_revision(void)
     g_autofree char *text = NULL;
     QTestState *qts = start_logged(log);
     const char *refused[] = {
-        qtest_qemu_binary(NULL), "-M", "indigo-r4000", "-bios", NULL,
+        qtest_qemu_binary(NULL), "-M", "indigo", "-bios", NULL,
         "-global", "sgi-hpc1.board-rev=8", "-display", "none", "-S",
         "-qmp", "stdio", NULL,
     };
@@ -613,7 +613,7 @@ static void test_board_revision(void)
     text = finish_log(qts, log);
     g_assert_cmpuint(count(text, "write at 0x50000: ReadOnly"), ==, 1);
 
-    qts = qtest_initf("-M indigo-r4000 -bios %s -global sgi-hpc1.board-rev=5",
+    qts = qtest_initf("-M indigo -bios %s -global sgi-hpc1.board-rev=5",
                       prom);
     g_assert_cmphex(rd(qts, HPC1_BOARD_REV_OFFSET), ==, 0x2000);
     qtest_quit(qts);
@@ -626,7 +626,7 @@ static void test_board_revision(void)
 static uint32_t run_guest(const uint32_t *code, size_t words)
 {
     g_autofree char *prom = write_prom("guest.bin", code, words);
-    QTestState *qts = qtest_initf("-M indigo-r4000 -bios %s -accel tcg", prom);
+    QTestState *qts = qtest_initf("-M indigo -bios %s -accel tcg", prom);
     int64_t deadline = g_get_monotonic_time() + 10 * G_TIME_SPAN_SECOND;
     uint32_t marker = 0;
 
@@ -747,7 +747,7 @@ static void test_migration_store(void)
     uint8_t fa[256], fb[256];
 
     ee_write(from, 9, 0x1111);
-    to = qtest_initf("-M indigo-r4000,nvram0=nv -bios %s -incoming defer "
+    to = qtest_initf("-M indigo,nvram0=nv -bios %s -incoming defer "
                      "-blockdev driver=file,node-name=nv,filename=%s", prom, b);
     qtest_qmp_assert_success(to,
         "{'execute': 'migrate-incoming', 'arguments': {'uri': %s}}", uri);

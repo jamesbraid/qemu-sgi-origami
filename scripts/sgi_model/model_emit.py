@@ -1307,8 +1307,11 @@ def _machine_options(machine_name: str, topology: dict, nodes: int,
         return (machine_name if nodes == 1 and topology["name"] == machine_name
                 else f"{machine_name},topology={topology['name']},"
                      f"nodes={nodes}")
-    if topology["generation"] in ("JAZZ", "IP20", "IP12"):
+    if topology["generation"] in ("JAZZ", "IP20"):
         return machine_name
+    if topology["generation"] == "IP12":
+        # -cpu picks this board too; the topology is what the tools read.
+        return f"{machine_name},topology={topology['name']}"
     if topology["generation"] == "IP32":
         return (machine_name if processor is None
                 else f"{machine_name},processor={processor}")
@@ -1953,6 +1956,11 @@ def _offerings_for(model: dict, topology: dict,
         raise ValueError(
             f"{machine_name} lists no supported guest; a launcher refuses a "
             "guest an offering does not name")
+    # A board variant may boot a PROM of its own (the Indigo's two boards).
+    payload = model["machine"]["emulation"].get("firmware_payload")
+    if payload is not None and "default_firmware_asset" not in harness:
+        product = {**product, "firmware_asset": "assets/" + payload["path"],
+                   "firmware_sha256": payload.get("sha256")}
     firmware = {
         "kind": _BOOT_PROM_KINDS[topology["generation"]],
         "argument": ("rom-image=" if topology["generation"] == "IP32"

@@ -47,6 +47,17 @@ class SettingsPageTests(unittest.TestCase):
                            "setting-groups": [], "serial-lines": []}]})
         self.assertIn("     - integer (94, 98, 108)\n     - board: 1\n", page)
 
+    def test_indigo_boards_get_their_own_tables(self):
+        catalogue = json.loads(settings_doc.CATALOGUE.read_text())
+        page = settings_doc.render(catalogue)
+        section = page.split("``indigo``\n")[1].split("\n``magnum``")[0]
+        self.assertIn("With ``-cpu R4000`` (topology ``indigo-ip20``), "
+                      "``indigo`` takes no settings.", section)
+        self.assertIn("With ``-cpu R3000A`` (topology ``indigo-ip12``):",
+                      section)
+        self.assertIn("``aud1``", section.split("R3000A")[1])
+        self.assertNotIn("``aud1``", section.split("R3000A")[0])
+
     def test_boards_with_different_settings_get_their_own_tables(self):
         definition = {"name": "fancy", "kind": "bool",
                       "target": {"kind": "machine", "property": "fancy",

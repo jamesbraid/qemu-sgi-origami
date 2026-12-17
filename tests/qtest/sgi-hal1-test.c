@@ -553,13 +553,14 @@ static Rig start_on(const char *machine, size_t prom_size, const char *core,
 
 static Rig start(const char *extra, bool with_rom)
 {
-    return start_on("indigo-r4000", PROM_SIZE, "-global sgi-hal1.dsp-core=on",
+    return start_on("indigo", PROM_SIZE, "-global sgi-hal1.dsp-core=on",
                     extra, with_rom);
 }
 
 static Rig start_r3000(const char *machine_opts)
 {
-    g_autofree char *machine = g_strdup_printf("indigo-r3000%s", machine_opts);
+    g_autofree char *machine = g_strdup_printf("indigo%s -cpu R3000A",
+                                              machine_opts);
 
     return start_on(machine, PROM_SIZE_R3000, "", "", true);
 }
@@ -1255,7 +1256,7 @@ static void test_off_by_default(void)
 
     stl_be_p(image, 0x1000ffff);
     g_assert_true(g_file_set_contents(spin, (char *)image, PROM_SIZE, NULL));
-    qts = qtest_initf("-M indigo-r4000 -bios %s", spin);
+    qts = qtest_initf("-M indigo -bios %s", spin);
     r.qts = qts;
     qtest_writel(qts, HPC1 + HPC1_DSP_MISC_OFFSET, RESET_HELD);
     set_word(&r, 0, 0xffffff);
@@ -1386,7 +1387,7 @@ static void test_revision_values(void)
 {
     g_autofree char *spin = g_build_filename(tmpdir, "spin.bin", NULL);
     const char *args[] = {
-        qtest_qemu_binary(NULL), "-M", "indigo-r4000", "-bios", spin,
+        qtest_qemu_binary(NULL), "-M", "indigo", "-bios", spin,
         "-global", "sgi-hal1.audio-revision=4", "-display", "none", NULL,
     };
     g_autofree uint8_t *image = g_malloc0(PROM_SIZE);

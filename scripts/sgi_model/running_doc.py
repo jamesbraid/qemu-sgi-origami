@@ -52,8 +52,8 @@ PAGES = ROOT / "docs/system/mips/sgi"
 FAMILIES = {
     "running-ip30": ("octane", "octane2"),
     "running-ip32": ("o2", "o2plus"),
-    "running-ip20": ("indigo-r4000",),
-    "running-ip12": ("indigo-r3000",),
+    "running-ip20": ("indigo:indigo-ip20",),
+    "running-ip12": ("indigo:indigo-ip12",),
     "running-ip27": ("origin200", "origin2000", "onyx2"),
     "running-ip35": ("origin300", "fuel", "origin3000"),
     "running-ip53": ("origin350", "onyx350", "tezro", "onyx4"),
@@ -507,16 +507,24 @@ def _cpu_parts(cat: dict, product: str) -> set[str]:
     return {o["processor"]["part"] for o in offerings(cat, product)}
 
 
-def _selected(cat: dict, options: str) -> list[dict]:
+def _selected(cat: dict, options: str, cpu: str | None = None) -> list[dict]:
     """The offerings a -M value could mean. A property the value leaves out
     takes the machine's default: the product's default topology, the most
-    nodes the topology accepts and its shipped processor."""
+    nodes the topology accepts and its shipped processor. A @cpu that the
+    default topology lacks picks the one topology that has it."""
     name = options.split(",")[0]
     offs = offerings(cat, name)
     if not offs:
         return []
-    topology = property_of(options, "topology") or offs[0].get(
-        "default-topology")
+    topology = property_of(options, "topology")
+    default = offs[0].get("default-topology")
+    if (topology is None and cpu and default and not any(
+            o["topology"] == default and o["processor"]["part"] == cpu
+            for o in offs)):
+        boards = {o["topology"] for o in offs
+                  if o["processor"]["part"] == cpu}
+        topology = boards.pop() if len(boards) == 1 else None
+    topology = topology or default
     if topology:
         offs = [o for o in offs if o["topology"] == topology]
     nodes = property_of(options, "nodes")
@@ -573,10 +581,11 @@ def machine_problems(cat: dict, argv: list[str], where: str) -> list[str]:
         }[prop]
         if value is not None and value not in known:
             out.append(f"{where}: {prop}={value} is not offered for {name}")
-    offs = _selected(cat, options)
+    cpus = option_values(argv, "-cpu")
+    offs = _selected(cat, options, cpus[0].split(",")[0] if cpus else None)
     if not offs:
         return out + [f"{where}: {options} matches no catalogue offering"]
-    for cpu in option_values(argv, "-cpu"):
+    for cpu in cpus:
         if cpu.split(",")[0] not in _cpu_parts(cat, name):
             out.append(f"{where}: -cpu {cpu} is not a processor of {name}")
     for smp in option_values(argv, "-smp"):

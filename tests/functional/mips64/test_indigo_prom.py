@@ -3,7 +3,7 @@
 # Boots the stock Indigo (IP20) PROM to its menu and Command Monitor
 #
 # SPDX-License-Identifier: BSD-3-Clause
-"""The stock PROM 4.0.5D on indigo-r4000 reaches its menu and Command Monitor,
+"""The stock PROM 4.0.5D on indigo reaches its menu and Command Monitor,
 on the serial console or on an Entry board's screen."""
 
 import os
@@ -42,7 +42,7 @@ class IndigoProm(QemuSystemTest):
     def launch(self, disk=None, extra=()):
         prom = self.ASSET_PROM.fetch()
 
-        self.set_machine('indigo-r4000')
+        self.set_machine('indigo')
         self.vm.set_console()
         self.vm.add_args('-bios', str(prom), '-m', '32',
                          '-icount', 'shift=5,sleep=off', '-rtc', 'clock=vm',

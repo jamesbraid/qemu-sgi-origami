@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* Copyright (c) 2026 James Braid */
-/* What the R4000 (indigo.c) and R3000 (indigo-r3000.c) boards share. */
+/* The Indigo: the IP20 board (indigo.c) and the IP12 board (indigo-r3000.c). */
 #ifndef HW_MIPS_SGI_INDIGO_H
 #define HW_MIPS_SGI_INDIGO_H
 
@@ -11,6 +11,10 @@
 #include "hw/mips/sgi/sgi-graphics.h"
 #include "hw/mips/sgi/sgi-machines.h"
 
+/* The catalogue product, and the machine type's name. */
+#define INDIGO_PRODUCT    "indigo"
+/* The test device that drives the IP20 board's memory controller. */
+#define INDIGO_MC_GDMA_TEST "sgi-mc-gdma-test"
 #define INDIGO_PROM_BASE  0x1fc00000ULL
 #define INDIGO_INT2_BASE  0x1fb801c0ULL
 #define INDIGO_HPC1_BASE  0x1fb80000ULL
@@ -53,8 +57,25 @@ typedef struct IndigoGioWindow {
     GHashTable *seen;
 } IndigoGioWindow;
 
+/* A GIO window nothing answers raises PIC1's bus error; graphics is silent. */
+typedef struct IndigoEmptyGio {
+    const char *what;
+    hwaddr base;
+    DeviceState *pic1;
+    bool silent;
+    unsigned logged;
+} IndigoEmptyGio;
+
+/* Which board -cpu picked; set once the machine initialises. */
+typedef enum IndigoBoard {
+    INDIGO_BOARD_IP20,
+    INDIGO_BOARD_IP12,
+} IndigoBoard;
+
 typedef struct IndigoMachineState {
     MachineState parent;
+    IndigoBoard board;
+    char *topology;
     MemoryRegion ram_alias;
     MemoryRegion prom;
     MemoryRegion gio_graphics;
@@ -74,25 +95,25 @@ typedef struct IndigoMachineState {
     /* nvram0's block backend; NULL without a store or before migration ends. */
     BlockBackend *nvram;
     DeviceState *nvram_hpc1;
+    /* aud1= is the IP12 board's; aud1_set lets the IP20 board refuse it. */
+    bool aud1;
+    bool aud1_set;
+    /* IP12 board only. */
+    MemoryRegion board_id;
+    MemoryRegion gio_empty[3];
+    IndigoEmptyGio empty[3];
+    DeviceState *hpc1;
 } IndigoMachineState;
 
 /* Refuse -kernel, a bad identity or store, and a RAM size the board lacks. */
-void indigo_check_launch(MachineState *machine, const char *product,
-                         const SGIModelNode *node);
-/* The properties and flags both boards have; @product names the catalogue's. */
-void indigo_class_init_common(ObjectClass *oc, const char *product);
-void indigo_instance_finalize(Object *obj);
+void indigo_check_launch(MachineState *machine, const SGIModelTopology *t);
 /* -bios as a read-only PROM of exactly @size bytes at 0x1fc00000. */
 void indigo_load_prom(IndigoMachineState *s, uint64_t size);
 void indigo_cpu_reset(void *opaque);
 
-/* A graphics board is a -device, checked against the catalogue's slots. */
-const HotplugHandler *indigo_get_hotplug_handler(MachineState *machine,
-                                                 DeviceState *dev);
-void indigo_pre_plug(const HotplugHandler *hotplug_dev, DeviceState *dev,
-                     Error **errp);
-void indigo_plug(const HotplugHandler *hotplug_dev, DeviceState *dev,
-                 Error **errp);
+/* The IP12 board: its init, and what a graphics board adds to it. */
+void indigo_r3000_init(MachineState *machine);
+void indigo_r3000_plugged(IndigoMachineState *s);
 /* The graphics reset line the memory controller drives, to each board. */
 void indigo_gfx_reset(void *opaque, int n, int level);
 

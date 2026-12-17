@@ -853,7 +853,7 @@ The engine's own tests, in ``subprojects/sgi-engines/crates/sgi-gr2``, run as
 display chips (a line table with four zero entries ending on the last real
 display ID), the HQ2 word counts, the FIFO count, the saved state and the C
 interface. ``tests/qtest/sgi-gr2-test.c``
-starts the ``indigo-r4000`` machine with ``-device sgi-gr2`` and checks the
+starts the ``indigo`` machine with ``-device sgi-gr2`` and checks the
 probe word, the board ports and the geometry-engine slots of each product,
 the monitor code in the ports (and the video board version they carry),
 the finish flags in ``status``, the six HQ2
@@ -873,7 +873,7 @@ in either order, a list of slot 354 segments followed by another command (the
 log line, no finish flag, the next command run), and a migration, including one
 with 41 words queued.
 The same test also runs the context save and restore and the read that waits
-through the PIC1 of ``indigo-r3000``, and the R3000 PROM's
+through the PIC1 of ``indigo`` with ``-cpu R3000A``, and the R3000 PROM's
 pixel transfer (the ramp written to two rows and read back, ``fin1`` held
 down until the fifth word). ``tests/qtest/sgi-indigo-r4000-test.c`` checks
 the GIO windows, and ``tests/qtest/sgi-indigo-r3000-test.c`` the probe, the
