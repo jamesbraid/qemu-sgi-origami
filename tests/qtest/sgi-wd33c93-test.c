@@ -231,9 +231,12 @@ static void test_reset(void)
     g_assert_cmphex(getreg(q, R_OWN_ID), ==, 0xa8);
     g_assert_cmphex(getreg(q, R_CONTROL), ==, 0);
     g_assert_cmphex(getreg(q, R_TIMEOUT), ==, 0);
+    /* With own ID bit 5 set the Reset leaves the A part's revision, 9. */
+    g_assert_cmphex(getreg(q, R_CDB), ==, 9);
     /* Without the advanced features bit the status is zero. */
     reset_chip(q, 0x80);
     g_assert_cmphex(getreg(q, R_STATUS), ==, 0x00);
+    g_assert_cmphex(getreg(q, R_CDB), ==, 0);
     qtest_quit(q);
 }
 
