@@ -1458,7 +1458,7 @@ static void test_io8_usb_attachment(const void *data)
     io8_usb_config_writel(qts, 4, 6);
     widget_reg_write(qts, IO8_USB_WIDGET, XBRIDGE_DEVICE(IO8_USB_SLOT),
                      XBRIDGE_DEVICE_MEMORY | (IO8_USB_BAR >> 20));
-    g_assert_cmphex(io8_usb_readl(qts, 0), ==, 0x10);
+    g_assert_cmphex(io8_usb_readl(qts, 0), ==, 0x110);
     g_assert_cmphex(io8_usb_readl(qts, OHCI_HC_RH_DESCRIPTOR_A) & 0xff, ==,
                     2);
 

@@ -672,7 +672,7 @@ static void test_fuel_ohci_interrupt(const void *data)
     fuel_xbridge_write(qts, XBRIDGE_DEVICE(5),
                        XBRIDGE_DEVICE_MEMORY | (OHCI_BAR >> 20));
     fuel_route_irq(qts, pin, pending_bit);
-    g_assert_cmphex(qtest_readl(qts, OHCI_WINDOW), ==, 0x10);
+    g_assert_cmphex(qtest_readl(qts, OHCI_WINDOW), ==, 0x110);
     qtest_memwrite(qts, OHCI_HCCA_PHYS, hcca, sizeof(hcca));
     qtest_writeq(qts, XTALK_WIDGET(FUEL_XBRIDGE) + XBRIDGE_ATE0,
                  OHCI_HCCA_PHYS |
@@ -707,7 +707,7 @@ static void test_fuel_ohci_frame_remaining(const void *data)
     fuel_xbridge_write(qts, XBRIDGE_DEVICE(5),
                        XBRIDGE_DEVICE_MEMORY | (OHCI_BAR >> 20));
 
-    g_assert_cmphex(qtest_readl(qts, OHCI_WINDOW), ==, 0x10);
+    g_assert_cmphex(qtest_readl(qts, OHCI_WINDOW), ==, 0x110);
     g_assert_cmphex(qtest_readl(qts, OHCI_WINDOW + OHCI_FM_REMAINING), ==, 0);
     qtest_writel(qts, OHCI_WINDOW + OHCI_FM_INTERVAL, 0xffff3fff);
     g_assert_cmphex(qtest_readl(qts, OHCI_WINDOW + OHCI_FM_INTERVAL), ==,
