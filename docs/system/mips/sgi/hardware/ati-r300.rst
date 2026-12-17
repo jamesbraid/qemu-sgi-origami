@@ -1522,7 +1522,13 @@ check are what Mesa's emitter writes for nine programs of one to four nodes (a
 *software expectation*, taken from Mesa 26.2.4's emitter and not run on a
 chip); the pairing is one function in the decoder, so the other reading is a
 one-line change. Mesa's register dump reads the fields back the same way, but it
-was added with the emitter and is no independent check.
+was added with the emitter and is no independent check. Mesa masks the high
+texture bits with ``0x15``, not ``0xf``, so a texture start or size of 64 to 127
+or 192 to 511 reaches the register wrong. Whether that is Mesa's error or the
+chip's layout is *unknown*; the model decodes the four bits as written, nine
+bits in all (*inferred* from the register's field widths and the 512-instruction
+limit), so a guest that writes ``0x004a0000`` gets 6 texture instructions and
+``0x204a0000`` gets 70.
 
 The model's fp24 arithmetic truncates every result (an *approximation*). Over 100
 dependent steps of a banked Mesa program (275 ALU instructions) its red output is 0.447369
