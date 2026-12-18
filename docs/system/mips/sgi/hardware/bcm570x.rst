@@ -646,7 +646,12 @@ The host fills 16-byte descriptors in the send ring and writes the new
 producer index to the mailbox at ``0x0304``. The model then walks from its
 consumer to that index. A descriptor holds a 64-bit buffer address, a
 16-bit length, 16-bit flags and, in the last word, the maximum segment
-size. Descriptors accumulate until one with the END flag (``0x0004``)
+size in its upper half. The register manual reserves that half and defines
+no segment-size field (:re:`chips
+devices/bcm5701/README.md#send-descriptor-flags
+@e11ddacbf4b8; established; spec page`), so the model's reading is an
+*approximation* that the segmentation offload below uses. Descriptors
+accumulate until one with the END flag (``0x0004``)
 completes a frame.
 
 The model reports completion through the status block, not a register
