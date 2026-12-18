@@ -349,7 +349,12 @@ write to a read-only register logs ``LOG_GUEST_ERROR``.
      - 0
      - RW
      - ISP1040 keeps bits ``0x007c``, ISP12160 keeps ``0x0300``. Other
-       written bits log ``LOG_UNIMP`` and read 0.
+       written bits log ``LOG_UNIMP`` and read 0. The masks are an
+       *approximation*: the bit names come from IRIX headers (*software
+       expectation*), the chip's own meaning is *inferred* and no source
+       gives a reset value for the ISP12160 (:re:`chips
+       devices/isp1040/README.md#bus-interface
+       @e11ddacbf4b8; inferred; software`).
    * - ``0x08``
      - Bus control
      - 0
@@ -1512,10 +1517,14 @@ The two headers differ only in their base addresses. Decoded:
        latency 0
 
 The identity, class, revision, Status, BAR layout, expansion ROM base
-register and interrupt pin are *established* for these two parts. The
+register and interrupt pin are *observed* for these two parts, as is a
+non-zero expansion ROM base with decode disabled (:re:`chips
+devices/isp1040/README.md#identity-and-revision
+@e11ddacbf4b8; observed; measurement`). The
 Command, cache line, Latency Timer and base values are what the
-machine read after firmware initialisation. That the firmware wrote them,
-and so that those fields are writable on the real part, is *inferred*; a
+machine read after firmware initialisation, so the expansion ROM base values
+``0x210000`` and ``0x410000`` are an *approximation*. That the firmware
+wrote them, and so that those fields are writable on the real part, is *inferred*; a
 hardwired or reset value would read the same. No value here is a reset value. The inventory and graph
 add that the disk is target 1 on controller 0, at PCI device 0; they do
 not say which drive bay holds it. The ``rev. 2`` is IRIX's sub-version
