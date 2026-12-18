@@ -199,7 +199,8 @@ the same board.
        separate board-identity part and a 1 MiB flash EPROM with a
        serial-number region. The Super I/O is a separate component, not a
        fourth PCI endpoint, and the serial connectors leave it, not the
-       IOC3.
+       IOC3. The model puts both UARTs in the IOC3's SuperIO register block
+       (:doc:`ioc3`), an *approximation*.
      - *established*
      - :src:`007-3439-002 Fig. 2-25, p. 69`. The figure does not give the
        identity parts' family or contents.
@@ -343,9 +344,12 @@ jack and a headphone and speaker output jack, *established* for the
 Onyx2 Deskside IO6G panel (:src:`007-3454-005 Table 2-1, p. 27`). No
 reviewed Origin 2000 guide shows an IO6G panel; the Origin 2000 fit
 rests on the same IO6G board in a BaseIO-G Origin 2000 ``hinv -v``,
-*observed* (:src:`nekonomicon-17194 hinv -v`). The panel table covers
-only the IO6G, and no connector listing of the standard BaseIO panel is
-cited.
+*observed* (:src:`nekonomicon-17194 hinv -v`). The standard BaseIO panel
+has an Ethernet jack, two 9-pin D-shell serial ports (``tty_1`` the console
+and ``tty_2``), an external SCSI connector and the real-time interrupt
+jacks, and no keyboard, mouse or parallel connector, *established*
+(:src:`007-3453-002 pp. 26-27`). The guide's table calls the serial
+connectors 9-pin DIN and its figure shows D-shell.
 
 The base board of a BaseIO-G is assembly ``030-0734-002`` revision N and
 the MediaIO is ``030-0880-003`` revision G in one published
