@@ -2022,8 +2022,11 @@ the Bedrock; the one at crosstalk widget 0 is the XBridge's
 The Itanium port writes zero to all fifteen clear registers at probe
 (``huberror.c``), a *software expectation*. Reads of clear
 registers and of holes return zero with ``LOG_UNIMP``. Writes to first
-error log ``LOG_GUEST_ERROR``. Reset values other than parameters are
-each an *approximation*.
+error log ``LOG_GUEST_ERROR``. The PROM 6.210 register table resets the
+I/O arbitration trigger to ``0x5`` and every other register with a stated
+reset to zero, a *software expectation*; the silicon values are *unknown*.
+The arbitration debug select has no stated reset, so the model's zero is an
+*approximation*.
 
 .. _sgi-bedrock-xb-errors:
 
