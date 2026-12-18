@@ -50,7 +50,7 @@ Sources
   Octane's PCI module, and the *Octane Workstation Owner's Guide*,
   :src:`007-3435-004`, for the Octane's XIO slots.
 - Published IRIX ``hinv -mv`` listings of Octane and Octane2 machines that
-  print a PCI module or a PCI-XTALK adapter. The module appears in 28
+  print a PCI module or a PCI-XTALK adapter. The module appears in 40
   distinct barcodes, all at ``/hw/node/xtalk/13``; the adapter at
   ``/hw/node/xtalk/10`` in three. They are cited below as the Octane
   listings.
@@ -330,15 +330,16 @@ Octane PCI module
        slots at 9 to 12. IRIX prints its board at ``/hw/node/xtalk/13``.
      - *established*
      - :src:`007-3547-001 printed page 65`,
-       :src:`octane-technical-report p. 7-5`, and all 28 module
+       :src:`octane-technical-report p. 7-5`, and all 40 module
        barcodes in the Octane listings.
    * - One XIO link joins the module's Bridge to Crossbow port 13.
      - *established*
      - :src:`octane-technical-report p. 2-19`.
    * - The board is part ``030-0952-005``, name ``XTALKPCI`` (no
-       underscore, unlike the adapter). Revisions A to E are seen, E on 15
-       of the 28 barcodes. Two listings show other dash numbers, ``-007``
-       and ``-009``.
+       underscore, unlike the adapter). Revisions A to E are seen: A on 2
+       of the 37 -005 barcodes, B on 4, C on 7, D on 6 and E on 18. Three
+       barcodes show other dash numbers, ``-007`` rev B, ``-009`` rev A and
+       ``-009`` rev B.
      - *observed*
      - The Octane listings. The model uses revision E.
    * - The module's Bridge is the "second Bridge ASIC" the Technical Report
@@ -367,9 +368,9 @@ Octane PCI module
        hardware graph.
      - *inferred*
      - The guide says the software slot matches the physical one
-       (*established*, :src:`007-3547-001 printed page 13`), and six
-       Octane listings show a Cad Duo: one at ``pci/1``, two at ``pci/2``
-       and three at ``pci/3``. A software slot name is
+       (*established*, :src:`007-3547-001 printed page 13`), and nine
+       Octane listings show a Cad Duo: three at ``pci/1``, two at ``pci/2``
+       and four at ``pci/3``. A software slot name is
        not a configuration device number; the system board's own
        devices are the model for the step.
    * - Whether the module's Bridge answers at devices 0 and 4 to 7.
