@@ -295,9 +295,10 @@ static void pci_carrier_class_init(ObjectClass *oc, const void *data)
  * that is inferred, not established.
  *
  * Real Octane inventories print the board as part 030-0952-005 revision E,
- * name XTALKPCI. Its Bridge revision is unknown; the onboard Octane
- * Bridge's, 3, stands in. A board with no flash fitted is not known to fault
- * when the flash window is read, so both chip selects read high.
+ * name XTALKPCI. Its Bridge revision is unknown; 4, the lowest the Octane's
+ * I/O-window mapping accepts, stands in. A board with no flash fitted is not
+ * known to fault when the flash window is read, so both chip selects read
+ * high.
  */
 #define TYPE_SGI_OCTANE_PCI_CAGE "sgi-octane-pci-cage"
 
@@ -310,7 +311,7 @@ static void octane_pci_cage_instance_init(Object *obj)
     s->board_part = g_strdup("030-0952-005");
     s->board_revision = g_strdup("E");
     s->board_name = g_strdup("XTALKPCI");
-    s->bridge_revision = 3;
+    s->bridge_revision = 4;
     s->flash_empty_reads_high = true;
 }
 
