@@ -11298,6 +11298,37 @@ static void test_dspcistatus_selector(void)
     qtest_quit(qts);
 }
 
+static void test_host_dslattime_read(void)
+{
+    g_autoptr(GError) error = NULL;
+    g_autofree char *dir = g_dir_make_tmp("aic7880-dslattime-XXXXXX", &error);
+    g_autofree char *path = NULL;
+    g_autofree char *log = NULL;
+    uint8_t idle[4];
+    size_t n = 0;
+    QTestState *qts;
+
+    g_assert_no_error(error);
+    path = g_build_filename(dir, "aic.log", NULL);
+    qts = start_aic_logged(path);
+    emit(idle, &n, branch_word(8, 0, 0x65, 0));
+    start_program(qts, idle, n);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x87) & 4, ==, 0);
+    /* Bits 7:2 copy the PCI latency timer, and HADDLDSEL reads zero. */
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x85), ==, 0);
+    config_writel(qts, 0x0c, 0x4700);
+    /* Bits 1:0 of the latency timer read zero. */
+    g_assert_cmphex((config_readl(qts, 0x0c) >> 8) & 0xff, ==, 0x44);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x85), ==, 0x44);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x87) & 4, ==, 0);
+    qtest_quit(qts);
+    g_assert_true(g_file_get_contents(path, &log, NULL, &error));
+    g_assert_no_error(error);
+    g_assert_null(strstr(log, "unsupported register"));
+    unlink(path);
+    g_rmdir(dir);
+}
+
 static void test_dspcistatus_resets(void)
 {
     QTestState *qts = start_aic();
@@ -16320,6 +16351,7 @@ int main(int argc, char **argv)
     qtest_add_func("aic7880/host-dfdat-rejects-overrun",
                    test_host_dfdat_rejects_overrun);
     qtest_add_func("aic7880/host-dma-done-clears", test_host_dma_done_clears);
+    qtest_add_func("aic7880/host-dslattime-read", test_host_dslattime_read);
     qtest_add_func("aic7880/host-dma-rejects-high-address-selection",
                    test_host_dma_rejects_high_address_selection);
     qtest_add_func("aic7880/host-dfdat-rejects-sfunct",

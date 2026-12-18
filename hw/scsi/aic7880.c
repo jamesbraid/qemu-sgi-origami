@@ -1866,6 +1866,9 @@ static uint64_t aic7880_read_impl(void *opaque, hwaddr addr, unsigned size)
         return PCI_DEVICE(s)->config[addr - A_AIC7880_DSVENDID0];
     case A_AIC7880_DSCOMMAND:
         return aic7880_dscommand(s);
+    case A_AIC7880_DSLATTIME:
+        /* Bits 7:2 copy the latency timer; HADDLDSEL reads 0 (no high page). */
+        return PCI_DEVICE(s)->config[PCI_LATENCY_TIMER] & 0xfc;
     case A_AIC7880_BRDCTL:
         /* With BRDRW set, BRDDAT[7:5] read the undriven board pins. */
         return s->regs[addr] & ((s->regs[addr] & 4) ? 0x1c : 0xfc);
@@ -3746,6 +3749,7 @@ static void aic7880_realize(PCIDevice *pci, Error **errp)
     s->bus_free_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL,
                                     aic7880_bus_free_timer_cb, s);
     pci->config[PCI_INTERRUPT_PIN] = 1;
+    pci->wmask[PCI_LATENCY_TIMER] = (uint8_t)~AIC7880_LATTIME_RO;
     if (s->external_scb_ram) {
         memset(pci->wmask + 0x40, 0, 4);
         pci->wmask[0x40] = 0x30;
