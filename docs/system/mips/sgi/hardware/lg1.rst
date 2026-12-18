@@ -1164,7 +1164,10 @@ bytes; the frame buffer is not touched.
   server writes entries 0x21 to 0x23 there and never the Bt479's overlay
   registers (*software expectation* for the stores; *inferred* that the
   cursor is drawn from them and that the base is 0x20, as nothing written by
-  software supplies the bank or the base). The cursor
+  software supplies the bank or the base). Register 0x26 bits 5:3 and 7:6
+  may choose them instead (*inferred*); the model fixes bank 3 and base 0x20
+  and ignores those bits, an *approximation* (:re:`newport
+  devices/vc1/cursor.md#colours @5e191c7dc3f1; inferred; software`). The cursor
   colours do not go through the pixel mask or the display IDs.
 - Register 0x26 takes 0xc8 and 0xcb from the X server and registers 0x27 to
   0x31 are never written; the model stores them and ignores them
