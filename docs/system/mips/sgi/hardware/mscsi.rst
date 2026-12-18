@@ -70,10 +70,14 @@ Composition
        board revision is not printed. IRIX prints it as the board
        revision (``Origin MSCSI board, module 1 slot N: Revision 3``) and
        the PROM as ``ASIC BRIDGE Rev 3, (widget 14)``. Revision 4 on the
-       rev M boards. The rev G board's Bridge revision is *unknown*: its
-       ``hinv -m`` prints none.
-     - *established*, :src:`preterhuman-origin-200`,
-       :src:`nekonomicon-16727716` and :src:`nekonomicon-16731033`.
+       rev M boards. The rev G board's board line reads 3 (:re:`chips
+       devices/mscsi/README.md#revisions
+       @fc0ee0f62172; inferred; measurement`).
+     - *observed* for the Origin 2000 PROM board's revision 3
+       (:src:`nekonomicon-16727716`); *inferred* that the board-line
+       number of the other boards, rev D, F, G and M, is the Bridge
+       revision (:src:`preterhuman-origin-200` and
+       :src:`nekonomicon-16731033`).
    * - SCSI controllers
      - Four QLogic ISP1040 at PCI devices 0 to 3, PCI revision 5. The
        PROM prints four ``adapter PCI-SCSI Rev 5`` at ``pci id`` 0 to 3
