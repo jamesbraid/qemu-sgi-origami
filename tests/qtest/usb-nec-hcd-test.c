@@ -125,12 +125,19 @@ static void test_identity(void)
                         fn[f].device_id);
         g_assert_cmphex(qpci_config_readb(c.dev[f], PCI_INTERRUPT_PIN), ==,
                         fn[f].pin);
+        /* Min_Gnt and Max_Lat: 0x01 and 0x2a on OHCI, 0x10 and 0x22 on EHCI. */
+        g_assert_cmphex(qpci_config_readb(c.dev[f], PCI_MIN_GNT), ==,
+                        f == 2 ? 0x10 : 0x01);
+        g_assert_cmphex(qpci_config_readb(c.dev[f], PCI_MAX_LAT), ==,
+                        f == 2 ? 0x22 : 0x2a);
     }
     /* NumberDownstreamPorts, OpenHCI 1.0a section 7.4.1. */
     g_assert_cmpuint(reg_read(&c, 0, OHCI_HC_RH_DESCRIPTOR_A) & 0xff, ==, 2);
     g_assert_cmpuint(reg_read(&c, 1, OHCI_HC_RH_DESCRIPTOR_A) & 0xff, ==, 2);
     /* N_PORTS, EHCI 1.0 section 2.2.3. */
     g_assert_cmpuint(reg_read(&c, 2, EHCI_HCSPARAMS) & 0xf, ==, 4);
+    /* PPC (bit 4) and the port routing rules bit (bit 7) are set. */
+    g_assert_cmphex(reg_read(&c, 2, EHCI_HCSPARAMS) & 0x90, ==, 0x90);
     /* The port registers stop after the fourth port. */
     g_assert_cmphex(reg_read(&c, 2, EHCI_PORTSC(3)) & EHCI_PORTSC_PP, ==,
                     EHCI_PORTSC_PP);

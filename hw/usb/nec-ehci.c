@@ -28,7 +28,8 @@ static void nec_ehci_instance_init(Object *obj)
     EHCIState *s = &PCI_EHCI(obj)->ehci;
 
     s->portnr = 4;
-    s->caps[0x04] = s->portnr;
+    /* N_PORTS, port power control (bit 4) and port routing rules (bit 7). */
+    s->caps[0x04] = s->portnr | 0x10 | 0x80;
     memory_region_set_size(&s->mem_ports, 4 * s->portnr);
     s->companion_enable = true;
 }
@@ -48,6 +49,8 @@ static void nec_ehci_realize(PCIDevice *dev, Error **errp)
     /* The parent hard-sets INTD and binds its line to it; move both. */
     qemu_free_irq(s->irq);
     pci_set_byte(dev->config + PCI_INTERRUPT_PIN, 3);
+    pci_set_byte(dev->config + PCI_MIN_GNT, 0x10);
+    pci_set_byte(dev->config + PCI_MAX_LAT, 0x22);
     s->irq = pci_allocate_irq(dev);
 }
 

@@ -52,6 +52,8 @@ static void nec_ohci_realize(PCIDevice *dev, Error **errp)
     ohci = container_of(dev->io_regions[0].memory, OHCIState, mem);
     qemu_free_irq(ohci->irq);
     pci_set_byte(dev->config + PCI_INTERRUPT_PIN, func + 1);
+    pci_set_byte(dev->config + PCI_MIN_GNT, 0x01);
+    pci_set_byte(dev->config + PCI_MAX_LAT, 0x2a);
     ohci->irq = pci_allocate_irq(dev);
 }
 
