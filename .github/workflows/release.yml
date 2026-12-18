@@ -454,23 +454,26 @@ jobs:
           set -eu
           mkdir unpacked
           tar -xzf build-package/dist/*android-arm64.tar.gz -C unpacked
-          for p in qemu-system-mips64 qemu-img qemu-sgi-machine-init; do
+          for p in qemu-system-mips64 qemu-system-ia64 qemu-img qemu-sgi-machine-init; do
             file unpacked/bin/$p | tee /dev/stderr | grep -q 'ARM aarch64'
           done
           ls unpacked/licenses unpacked/lib
           # The binary cannot run here; its --version text is a string in it.
-          if [ -n "$RELEASE_TAG" ]; then
-            grep -aFo "(sgi-origami ${RELEASE_TAG#sgi-origami-})" unpacked/bin/qemu-system-mips64
-          else
-            grep -aEo "\(sgi-origami [0-9]+(\.[0-9]+)+-[0-9]+-[0-9]+-g[0-9a-f]{10,}\)" \
-                unpacked/bin/qemu-system-mips64
-          fi | tee /dev/stderr | grep -q .
+          for p in qemu-system-mips64 qemu-system-ia64; do
+            if [ -n "$RELEASE_TAG" ]; then
+              grep -aFo "(sgi-origami ${RELEASE_TAG#sgi-origami-})" unpacked/bin/$p
+            else
+              grep -aEo "\(sgi-origami [0-9]+(\.[0-9]+)+-[0-9]+-[0-9]+-g[0-9a-f]{10,}\)" \
+                  unpacked/bin/$p
+            fi | tee /dev/stderr | grep -q .
+          done
           # The device tests and the unstripped emulator ship as their own asset.
           mkdir unpacked-tests
           tar -xzf build-package/dist/*android-arm64-tests.tar.gz -C unpacked-tests
           (cd unpacked-tests && sha256sum -c SHA256SUMS)
           nm=$RUNNER_TEMP/android-ndk-r28c/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm
-          for p in unpacked/bin/qemu-system-mips64 unpacked-tests/qemu-system-mips64-unstripped; do
+          for p in unpacked/bin/qemu-system-mips64 unpacked/bin/qemu-system-ia64 \
+                   unpacked-tests/qemu-system-mips64-unstripped; do
             "$nm" --defined-only "$p" | grep ' coroutine_asm_switch$'
           done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
