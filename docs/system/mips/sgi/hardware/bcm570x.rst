@@ -397,7 +397,10 @@ Two resets exist.
 
 Global reset
   A write with bit 0 set to ``0x6804``, by BAR or indirect window.
-  It clears the register file and all SRAM, and returns the ring indices,
+  It clears the register file but keeps the SRAM, as the guide says internal
+  memory "remains unchanged after reset" (:src:`broadcom-57xx-pg105-r p. 161`,
+  *established*; :re:`chips devices/bcm5701/README.md#reset-values
+  @183d573319ee; established; spec page`). It returns the ring indices,
   status tag and coalescing state to zero. It masks the interrupt, drops
   frames held for the receive path, cancels pending timers, rewrites the
   firmware word with the magic's complement, and reloads the station
@@ -406,7 +409,8 @@ Global reset
   reads zero afterwards.
 
 Cold reset
-  The QEMU reset. It clears the same state, plus the window bases and the
+  The QEMU reset. It clears the same state and the SRAM (power-up contents
+  are *unknown*, so zero is an *approximation*), plus the window bases and the
   transmit state, resets the PHY, and reloads the station address. It does
   *not* write the firmware word: SRAM ``0x0b50`` reads zero until the
   driver writes the magic.
