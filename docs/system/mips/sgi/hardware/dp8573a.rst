@@ -209,12 +209,13 @@ while the clock runs takes effect at once (*established*).
 Bit 2 set selects 12-hour mode (*established*, :src:`national-rtc-handbook-1993
 p. 2-82`); IRIX and the PROM never set it (*software expectation*), and
 NetBSD's header comment that reads the other way round is contradicted by its
-own driver. IRIX and the PROM keep the year as years since 1970 and the leap field as the
-calendar year modulo 4 (*software expectation*, :src:`ip20-prom-4.0.5`
-addresses ``0xbfc2c73c`` to ``0xbfc2c7e8``), and they write the mode register
+own driver. The PROM keeps the year as years since 1970 and the leap field as
+that year counter modulo 4, zero for the 1970 epoch write (*software
+expectation*, :src:`ip20-prom-4.0.5`
+addresses ``0xbfc2c73c`` to ``0xbfc2c7e8``), and writes the mode register
 as ``0x18`` with that field, bit 4 being the interrupt-in-standby bit. The
-clock counts as running to them when either of bits 3 and 4 is set
-(*software expectation*). The day-of-week numbering is not given anywhere;
+clock counts as running to IRIX and the PROM when either of bits 3 and 4 is
+set (*software expectation*). The day-of-week numbering is not given anywhere;
 the model numbers Sunday as 1 (*approximation*). The contents of a counter
 that does not hold valid BCD are *unknown*; the model counts it as the digits
 read, modulo the counter's range (*approximation*).
