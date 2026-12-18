@@ -84,6 +84,7 @@
 #define MICROLAN_PULSE_SHORT 8      /* releases the wire: a read, or a one */
 #define MICROLAN_PULSE_ZERO  60     /* held low: a zero */
 #define MICROLAN_SLOT_NS     1000
+#define MICROLAN_RESET       0x31e300002ULL
 
 /*
  * One write programming all six fields. The phase-1 divider is 0x66, which
@@ -165,7 +166,7 @@ static void lb_wait_for_clock_running(QTestState *s)
 static void test_identity_and_permissions(void)
 {
     QTestState *s = lb_start("");
-    const uint64_t identity = (0x36ULL << 1) | (0x3012ULL << 12) |
+    const uint64_t identity = (0x36ULL << 1) | 1 | (0x3012ULL << 12) |
                               (2ULL << 28) | (0x5aULL << 32);
 
     g_assert_cmphex(qtest_readq(s, LB_BASE + REVISION), ==, identity);
@@ -195,7 +196,8 @@ static void test_default_identity(void)
 
     qtest_sysbus_mmio_map(s, LB_PATH, 0, LB_BASE);
     g_assert_cmphex(qtest_readq(s, LB_BASE + REVISION), ==,
-                    (0x24ULL << 1) | (0x3012ULL << 12) | (2ULL << 28));
+                    (0x24ULL << 1) | 1 | (0x3012ULL << 12) |
+                    (2ULL << 28));
     qtest_quit(s);
 }
 
@@ -213,7 +215,7 @@ static void test_revision_write_latches_node(void)
                                            g_get_tmp_dir());
     g_autofree char *extra = NULL;
     g_autofree char *found = NULL;
-    const uint64_t identity = (0x36ULL << 1) | (0x3012ULL << 12) |
+    const uint64_t identity = (0x36ULL << 1) | 1 | (0x3012ULL << 12) |
                               (2ULL << 28);
     QTestState *s;
     int fd = g_mkstemp(log);
@@ -255,14 +257,14 @@ static void test_permissive_reset(void)
     const uint64_t table = UINT64_C(0x0fffffffffffffff);
 
     g_assert_cmphex(qtest_readq(s, LB_BASE + CPU_PERMISSION), ==, table);
-    g_assert_cmphex(qtest_readq(s, LB_BASE + IO_PERMISSION), ==, UINT64_MAX);
+    g_assert_cmphex(qtest_readq(s, LB_BASE + IO_PERMISSION), ==, 0);
     g_assert_cmphex(qtest_readq(s, LB_BASE + REGION_PRESENT), ==, table);
     qtest_writeq(s, LB_BASE + CPU_PERMISSION, 0);
-    qtest_writeq(s, LB_BASE + IO_PERMISSION, 0);
+    qtest_writeq(s, LB_BASE + IO_PERMISSION, UINT64_MAX);
     qtest_writeq(s, LB_BASE + REGION_PRESENT, 0);
     qtest_writeq(s, LB_BASE + SOFT_RESET, 1);
     g_assert_cmphex(qtest_readq(s, LB_BASE + CPU_PERMISSION), ==, table);
-    g_assert_cmphex(qtest_readq(s, LB_BASE + IO_PERMISSION), ==, UINT64_MAX);
+    g_assert_cmphex(qtest_readq(s, LB_BASE + IO_PERMISSION), ==, 0);
     g_assert_cmphex(qtest_readq(s, LB_BASE + REGION_PRESENT), ==, table);
     qtest_quit(s);
 }
@@ -588,7 +590,7 @@ static void test_microlan_rejects_a_narrow_access(void)
     qtest_writel(s, LB_BASE + MICROLAN, 0xffffffff);
     qtest_writel(s, LB_BASE + MICROLAN + 4, 0xffffffff);
     qtest_clock_step(s, 2 * MICROLAN_SLOT_NS);
-    g_assert_cmphex(qtest_readq(s, LB_BASE + MICROLAN), ==, 0);
+    g_assert_cmphex(qtest_readq(s, LB_BASE + MICROLAN), ==, MICROLAN_RESET);
 
     qtest_writeq(s, LB_BASE + MICROLAN,
                  microlan_word(MICROLAN_PULSE_ZERO));
@@ -598,8 +600,7 @@ static void test_microlan_rejects_a_narrow_access(void)
 
 /*
  * A machine reset and the block's own soft reset both cancel a slot in
- * flight, so completion cannot appear afterwards. Zero is the model's chosen
- * value for the register: no public source gives a power-on state.
+ * flight, so completion cannot appear afterwards.
  */
 static void test_microlan_reset_cancels_a_pending_slot(void)
 {
@@ -609,13 +610,13 @@ static void test_microlan_reset_cancels_a_pending_slot(void)
                  microlan_word(MICROLAN_PULSE_SHORT));
     qtest_system_reset(s);
     qtest_clock_step(s, 20 * MICROLAN_SLOT_NS);
-    g_assert_cmphex(qtest_readq(s, LB_BASE + MICROLAN), ==, 0);
+    g_assert_cmphex(qtest_readq(s, LB_BASE + MICROLAN), ==, MICROLAN_RESET);
 
     qtest_writeq(s, LB_BASE + MICROLAN,
                  microlan_word(MICROLAN_PULSE_SHORT));
     qtest_writeq(s, LB_BASE + SOFT_RESET, 1);
     qtest_clock_step(s, 20 * MICROLAN_SLOT_NS);
-    g_assert_cmphex(qtest_readq(s, LB_BASE + MICROLAN), ==, 0);
+    g_assert_cmphex(qtest_readq(s, LB_BASE + MICROLAN), ==, MICROLAN_RESET);
 
     /* The controller still works: cancelling is not wedging. */
     qtest_writeq(s, LB_BASE + MICROLAN,
@@ -709,7 +710,7 @@ static void test_migration(void)
         { VECTOR_READ, 0xdeadbeefdeadbeefULL, 0xdeadbeefdeadbeefULL },
         /* The latched node number and region size, over the identity. */
         { REVISION, (0x33ULL << 32) | (1ULL << 46),
-          (0x36ULL << 1) | (0x3012ULL << 12) | (2ULL << 28) |
+          (0x36ULL << 1) | 1 | (0x3012ULL << 12) | (2ULL << 28) |
           (0x33ULL << 32) | (1ULL << 46) },
     };
 
