@@ -798,14 +798,33 @@ what the stock PROM programs, a *software expectation*.
      - ``0``
      - read/write
      - :ref:`sgi-bedrock-md-banks`. Survives the unit's soft reset.
-   * - ``0x780010``, ``0x780018``
-     - arbitration control, migration configuration
-     - 8, 33
-     - ``0``
+   * - ``0x780010``
+     - arbitration control
+     - 8
+     - ``0x8f``
      - read/write
-     - Stored.
-   * - ``0x780020``-``0x780058``
-     - fetch-and-op cache status 0, 1; miscellaneous error 0, 1 and clear
+     - Stored. The PROM register table gives the reset (:re:`chips
+       devices/bedrock_md/registers.md#register-arbitration_control
+       @183d573319ee; software expectation; software`).
+   * - ``0x780018``
+     - migration configuration
+     - 33
+     - ``0xff0020``
+     - read/write
+     - Stored. The PROM register table gives the reset (:re:`chips
+       devices/bedrock_md/registers.md#register-migration_config
+       @183d573319ee; software expectation; software`).
+   * - ``0x780020``, ``0x780028``
+     - fetch-and-op cache status 0, 1
+     - 64
+     - ``0xc0``
+     - read
+     - The PROM register table gives the reset (:re:`chips
+       devices/bedrock_md/registers.md#register-fetchop_cache_status0
+       @183d573319ee; software expectation; software`). The model captures
+       no entry, so the words never change; writes log ``LOG_UNIMP``.
+   * - ``0x780030``-``0x780058``
+     - miscellaneous error 0, 1 and clear
      - 64
      - ``0``
      - read
@@ -838,9 +857,12 @@ what the stock PROM programs, a *software expectation*.
    * - ``0x7a0008``
      - junk bus timing
      - 48
-     - ``0``
+     - ``0xffffffffffff``
      - read/write
-     - Flash, UART and Synergy timing fields; stored.
+     - Flash, UART and Synergy timing fields; stored. The PROM register
+       table gives the reset (:re:`chips
+       devices/bedrock_md/registers.md#register-junk_bus_timing
+       @183d573319ee; software expectation; software`).
    * - ``0x7a0010``-``0x7a0028``
      - LED 0-3
      - 8
@@ -913,8 +935,9 @@ what the stock PROM programs, a *software expectation*.
 
 Writes to the error registers log ``LOG_GUEST_ERROR`` and are ignored.
 Read-to-clear on the clear aliases is the model's choice; the header
-gives no mechanism. Reset values other than the two queue sizes and
-refresh control are each an *approximation*. The unit's soft reset keeps memory
+gives no mechanism. Reset values other than the two queue sizes, refresh
+control, arbitration control, migration configuration, the fetch-and-op
+cache status words and junk bus timing are each an *approximation*. The unit's soft reset keeps memory
 configuration, refresh threshold and enable, and directory
 configuration, as the header says (``hubmd.h``),
 a *software expectation*; it clears the rest. Other offsets read zero and drop

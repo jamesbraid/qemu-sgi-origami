@@ -131,18 +131,19 @@
 #define REPLY_QUEUE UINT64_C(0x001818180c0c0c00)
 #define REQUEST_QUEUE UINT64_C(0x0000000004040400)
 
-/* Every register with retained storage and its writable mask. */
+/* Every register with retained storage, its writable mask and its reset. */
 static const struct {
     uint64_t offset;
     uint64_t mask;
+    uint64_t reset;
 } storage_registers[] = {
-    { 0x10, 0xff },
-    { 0x18, UINT64_C(0x100ff03ff) },
+    { 0x10, 0xff, 0x8f },
+    { 0x18, UINT64_C(0x100ff03ff), 0xff0020 },
     { 0x10000, UINT64_C(0x8fffffffffff7ff3) },
     { 0x10008, UINT64_C(0x8fffffffffff7ff3) },
     { 0x10010, UINT64_C(0x1ffffffffff) },
     { 0x10018, UINT64_C(0x1ffffffffff) },
-    { 0x20008, UINT64_C(0xffffffffffff) },
+    { 0x20008, UINT64_C(0xffffffffffff), UINT64_C(0xffffffffffff) },
     { 0x20038, 0xff }, { 0x20060, 3 },
     { 0x40040, UINT64_C(0x8000003f00007fff) },
     { 0x40048, UINT64_C(0xc000003f00007fff) },
@@ -166,7 +167,7 @@ static const uint64_t protection_bank_bounds[8][2] = {
  * state can come from guest input.
  */
 static const uint64_t policy_zero_registers[] = {
-    0x20, 0x28, 0x20010, 0x20018, 0x20020, 0x20028, 0x20040,
+    0x20010, 0x20018, 0x20020, 0x20028, 0x20040,
     0x40030, 0x40038, 0x40058, 0x60020, 0x60028, 0x60030, 0x60038,
 };
 
@@ -1199,12 +1200,15 @@ static void program_all(QTestState *s)
     qtest_writeq(s, MD(0), 0);
 }
 
-static void assert_storage_zero(QTestState *s)
+static void assert_storage_reset(QTestState *s)
 {
     for (unsigned i = 0; i < ARRAY_SIZE(storage_registers); i++) {
         g_assert_cmphex(qtest_readq(s, MD(storage_registers[i].offset)),
-                        ==, 0);
+                        ==, storage_registers[i].reset);
     }
+    /* The fetch-and-op cache status words are read-only, no entry valid. */
+    g_assert_cmphex(qtest_readq(s, MD(0x20)), ==, 0xc0);
+    g_assert_cmphex(qtest_readq(s, MD(0x28)), ==, 0xc0);
 }
 
 /*
@@ -1239,7 +1243,7 @@ static void test_reset(void)
 
     program_all(s);
     qtest_set_irq_in(s, "/machine/peripheral/md", "soft-reset", 0, 1);
-    assert_storage_zero(s);
+    assert_storage_reset(s);
     g_assert_cmphex(qtest_readq(s, MD(0x8)), ==, MEMORY_CONFIG_MASK);
     g_assert_cmphex(qtest_readq(s, MD(0x20000)), ==,
                     UINT64_C(0x8000000000000555));
@@ -1265,7 +1269,7 @@ static void test_reset(void)
                      UINT64_C(0x13579bdf00000000) | i);
     }
     qtest_system_reset(s);
-    assert_storage_zero(s);
+    assert_storage_reset(s);
     g_assert_cmphex(qtest_readq(s, MD(0x8)), ==, 0);
     g_assert_cmphex(qtest_readq(s, MD(0x20000)), ==, 0x800);
     g_assert_cmphex(qtest_readq(s, MD(0x40000)), ==, 0);
@@ -1893,6 +1897,10 @@ static void test_policy_zero_ignores_writes(void)
         qtest_writeq(s, MD(policy_zero_registers[i]), UINT64_MAX);
         g_assert_cmphex(qtest_readq(s, MD(policy_zero_registers[i])), ==, 0);
     }
+    qtest_writeq(s, MD(0x20), UINT64_MAX);
+    qtest_writeq(s, MD(0x28), UINT64_MAX);
+    g_assert_cmphex(qtest_readq(s, MD(0x20)), ==, 0xc0);
+    g_assert_cmphex(qtest_readq(s, MD(0x28)), ==, 0xc0);
     for (unsigned i = 0; i < ARRAY_SIZE(unsupported_commands); i++) {
         qtest_writeq(s, MD(0x20030), unsupported_commands[i]);
         g_assert_cmphex(qtest_readq(s, MD(0x20030)), ==, 0);

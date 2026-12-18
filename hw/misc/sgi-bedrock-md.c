@@ -58,6 +58,12 @@ enum {
     (UINT64_C(7) << 35))
 /* Refresh threshold of 2048 clocks, enable clear: the header's default. */
 #define MD_REFRESH_RESET UINT64_C(0x800)
+/* The PROM register table's reset words for the registers with storage. */
+#define MD_ARB_RESET 0x8f
+#define MD_MIGRATION_RESET UINT64_C(0xff0020)
+#define MD_JUNK_TIMING_RESET UINT64_C(0xffffffffffff)
+/* Read-only fetch-and-op cache status 0 and 1; no entry is ever captured. */
+#define MD_FETCHOP_STATUS_RESET 0xc0
 #define MD_SELFTEST_INTERVAL_NS 1000
 #define MD_SELFTEST_COMMAND_MASK 0x71
 #define MD_SELFTEST_COMMAND_BITS 0x7
@@ -306,6 +312,7 @@ static uint64_t md_read(void *opaque, hwaddr offset, unsigned size)
     switch (offset) {
     case 0: return s->current_cell;
     case 0x8: return s->memory_config;
+    case 0x20: case 0x28: return MD_FETCHOP_STATUS_RESET;
     case 0x60: return MD_REPLY_QUEUE;
     case 0x20000: return s->refresh;
     case 0x20040:
@@ -3688,6 +3695,9 @@ static void md_reset_registers(SGIBedrockMDState *s)
     s->refresh = MD_REFRESH_RESET;
     s->directory_config = 0;
     memset(s->storage, 0, sizeof(s->storage));
+    s->storage[MD_ARB] = MD_ARB_RESET;
+    s->storage[MD_MIGRATION] = MD_MIGRATION_RESET;
+    s->storage[MD_JUNK_TIMING] = MD_JUNK_TIMING_RESET;
 }
 
 void sgi_bedrock_md_soft_reset(SGIBedrockMDState *s)
