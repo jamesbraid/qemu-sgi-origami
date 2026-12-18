@@ -5309,6 +5309,106 @@ static void test_receive_ring_laps(const void *data)
 }
 
 /*
+ * Send @frame and then a broadcast marker of another length; the first
+ * return-ring entry that lands says whether @frame passed the filter.
+ */
+static bool rx_filter_passes(Bcm *b, int sv, unsigned int *idx,
+                             const uint8_t *frame, size_t len)
+{
+    uint8_t marker[64], ret[BCM_RXBD_SIZE];
+    uint64_t slot = RET_RING_PHYS + (uint64_t)(*idx % LAP_RET_LEN) *
+                    BCM_RXBD_SIZE;
+    bool passed;
+
+    memset(marker, 0xff, sizeof(marker));
+    qtest_memset(b->qts, slot, 0, BCM_RXBD_SIZE);
+    qtest_memset(b->qts, RET_RING_PHYS + (uint64_t)((*idx + 1) % LAP_RET_LEN) *
+                 BCM_RXBD_SIZE, 0, BCM_RXBD_SIZE);
+    net_socket_send_frame(sv, frame, len);
+    net_socket_send_frame(sv, marker, sizeof(marker));
+    wait_for_ret_end(b, *idx % LAP_RET_LEN);
+    qtest_memread(b->qts, slot, ret, sizeof(ret));
+    passed = get16dma(ret, BCM_RXBD_LEN) == len + BCM_ETH_FCS_LEN;
+    if (!passed) {
+        g_assert_cmpuint(get16dma(ret, BCM_RXBD_LEN), ==,
+                         sizeof(marker) + BCM_ETH_FCS_LEN);
+    }
+    *idx += 1;
+    if (passed) {
+        wait_for_ret_end(b, *idx % LAP_RET_LEN);
+        *idx += 1;
+    }
+    bar_writel(b, BCM_MBX_RX_CONS0_LO, *idx % LAP_RET_LEN);
+    return passed;
+}
+
+/*
+ * Promiscuous mode takes everything, a multicast frame needs its hash bit,
+ * and any of the four station slots matches a unicast frame.
+ */
+static void test_receive_filter(const void *data)
+{
+    int sv;
+    Bcm b;
+    uint8_t frame[80], bd[BCM_RXBD_SIZE];
+    unsigned int idx = 0, i;
+    const uint8_t mc_a[6] = { 0x01, 0x00, 0x5e, 0x00, 0x00, 0x01 };
+    const uint8_t mc_b[6] = { 0x01, 0x00, 0x5e, 0x00, 0x00, 0x02 };
+    const uint8_t other[6] = { 0x02, 0x11, 0x22, 0x33, 0x44, 0x55 };
+
+    sv = bcm_socket_init(&b);
+    bar_writel(&b, BCM_RX_STD_RCB_HI, STD_RING_PHYS >> 32);
+    bar_writel(&b, BCM_RX_STD_RCB_LO, STD_RING_PHYS & 0xffffffff);
+    bar_writel(&b, BCM_RX_STD_RCB_MAXLEN, 1518u << 16);
+    ind_mem_writel(&b, BCM_SRAM_RX_RETURN_RCB + 0, RET_RING_PHYS >> 32);
+    ind_mem_writel(&b, BCM_SRAM_RX_RETURN_RCB + 4, RET_RING_PHYS & 0xffffffff);
+    ind_mem_writel(&b, BCM_SRAM_RX_RETURN_RCB + 8, LAP_RET_LEN << 16);
+    bar_writel(&b, BCM_HCC_STATUSBLK_HI, STATUS_PHYS >> 32);
+    bar_writel(&b, BCM_HCC_STATUSBLK_LO, STATUS_PHYS & 0xffffffff);
+    bar_writel(&b, BCM_HCC_MODE, BCM_HCC_ENABLE);
+    bar_writel(&b, BCM_RX_MODE, BCM_RXMODE_ENABLE);
+    memset(bd, 0, sizeof(bd));
+    put32dma(bd + 0, RX_BUF_PHYS >> 32);
+    put32dma(bd + 4, RX_BUF_PHYS & 0xffffffff);
+    for (i = 0; i < LAP_STD_POSTED; i++) {
+        qtest_memwrite(b.qts, STD_RING_PHYS + (uint64_t)i * BCM_RXBD_SIZE,
+                       bd, sizeof(bd));
+    }
+    qtest_memset(b.qts, STATUS_PHYS, 0, BCM_STATUS_BLK_SIZE);
+    bar_writel(&b, BCM_MBX_RX_STD_PROD_LO, LAP_STD_POSTED);
+
+    for (i = 6; i < sizeof(frame); i++) {
+        frame[i] = i;
+    }
+    /* Slot 0 is the card's own address; an unknown unicast frame is dropped. */
+    memcpy(frame, other, 6);
+    g_assert_false(rx_filter_passes(&b, sv, &idx, frame, sizeof(frame)));
+    /* Slots 1 to 3 match too. */
+    bar_writel(&b, BCM_MAC_ADDR_0_HIGH + 3 * BCM_MAC_ADDR_STRIDE, 0x0211);
+    bar_writel(&b, BCM_MAC_ADDR_0_LOW + 3 * BCM_MAC_ADDR_STRIDE, 0x22334455);
+    g_assert_true(rx_filter_passes(&b, sv, &idx, frame, sizeof(frame)));
+
+    /* Multicast: 01:00:5e:00:00:01 hashes to bit 30 of the last register. */
+    memcpy(frame, mc_a, 6);
+    g_assert_false(rx_filter_passes(&b, sv, &idx, frame, sizeof(frame)));
+    bar_writel(&b, 0x47c, 1u << 30);
+    g_assert_true(rx_filter_passes(&b, sv, &idx, frame, sizeof(frame)));
+    /* ...and ::2 hashes to bit 4 of register 2, which is still clear. */
+    memcpy(frame, mc_b, 6);
+    g_assert_false(rx_filter_passes(&b, sv, &idx, frame, sizeof(frame)));
+
+    /* Promiscuous mode ignores the address and the hash. */
+    memcpy(frame, other, 6);
+    frame[5] ^= 0xff;
+    g_assert_false(rx_filter_passes(&b, sv, &idx, frame, sizeof(frame)));
+    bar_writel(&b, BCM_RX_MODE, BCM_RXMODE_ENABLE | 0x100);
+    g_assert_true(rx_filter_passes(&b, sv, &idx, frame, sizeof(frame)));
+    memcpy(frame, mc_b, 6);
+    g_assert_true(rx_filter_passes(&b, sv, &idx, frame, sizeof(frame)));
+    bcm_close(&b);
+}
+
+/*
  * The ring fills, and then it recovers. Refusing a frame while the driver
  * still owes itself every entry is right; staying refused after the driver
  * has caught up is the failure that looks like a link going dead
@@ -7522,6 +7622,8 @@ int main(int argc, char **argv)
                         test_tagged_status_keeps_interrupt_pending);
     qtest_add_data_func("/bcm570x/set-interrupt-bit", NULL,
                         test_set_interrupt_bit);
+    qtest_add_data_func("/bcm570x/receive-filter", NULL,
+                        test_receive_filter);
     qtest_add_data_func("/bcm570x/indirect-mailbox-alias", NULL,
                         test_indirect_mailbox_alias);
     qtest_add_data_func("/bcm570x/pci-x-and-pm-capabilities", NULL,

@@ -206,6 +206,8 @@ DECLARE_INSTANCE_CHECKER(Bcm570xState, BCM570X, TYPE_BCM570X)
  */
 #define BCM570X_RX_MODE             0x0468
 #define BCM570X_RXMODE_ENABLE       0x00000002u
+#define BCM570X_RXMODE_PROMISC      0x00000100u
+#define BCM570X_MAC_HASH_0          0x0470
 #define BCM570X_HCC_MODE            0x3c00
 #define BCM570X_BUFMGR_MODE         0x4400
 #define BCM570X_MODE_CTL            0x6800
@@ -2547,25 +2549,37 @@ static bool bcm570x_can_receive(NetClientState *nc)
 static bool bcm570x_frame_accepted(Bcm570xState *s, const uint8_t *buf,
                                    size_t size)
 {
-    uint32_t hi = bcm570x_regfile_read(s, BCM570X_MAC_ADDR_0_HIGH);
-    uint32_t lo = bcm570x_regfile_read(s, BCM570X_MAC_ADDR_0_LOW);
-    uint8_t addr[6];
+    static const uint8_t broadcast[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
 
     if (size < 6) {
         return false;
     }
-    if (buf[0] & 0x01) {       /* broadcast and multicast */
+    if (bcm570x_regfile_read(s, BCM570X_RX_MODE) & BCM570X_RXMODE_PROMISC) {
         return true;
     }
+    /* Broadcast is always taken, though the guide puts it behind the hash. */
+    if (!memcmp(buf, broadcast, sizeof(broadcast))) {
+        return true;
+    }
+    if (buf[0] & 0x01) {
+        unsigned int bit = net_crc32_le(buf, 6) & 0x7f;
 
-    addr[0] = hi >> 8;
-    addr[1] = hi;
-    addr[2] = lo >> 24;
-    addr[3] = lo >> 16;
-    addr[4] = lo >> 8;
-    addr[5] = lo;
+        return bcm570x_regfile_read(s, BCM570X_MAC_HASH_0 + 4 * (bit >> 5)) &
+               (1u << (bit & 0x1f));
+    }
 
-    return memcmp(buf, addr, sizeof(addr)) == 0;
+    for (unsigned int slot = 0; slot < 4; slot++) {
+        uint32_t hi = bcm570x_regfile_read(s, BCM570X_MAC_ADDR_0_HIGH +
+                                           slot * BCM570X_MAC_ADDR_STRIDE);
+        uint32_t lo = bcm570x_regfile_read(s, BCM570X_MAC_ADDR_0_LOW +
+                                           slot * BCM570X_MAC_ADDR_STRIDE);
+        uint8_t addr[6] = { hi >> 8, hi, lo >> 24, lo >> 16, lo >> 8, lo };
+
+        if (!memcmp(buf, addr, sizeof(addr))) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /*
