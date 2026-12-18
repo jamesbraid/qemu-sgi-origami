@@ -356,8 +356,12 @@ Octane PCI module
    * - The module's Bridge revision.
      - *unknown*
      - No Octane PROM listing or register read of the module is held.
-       The model gives it revision 3, the system board's, an
-       *approximation* that says nothing about the real value.
+       The Octane's I/O-window mapping fails for a Bridge revision word
+       below ``0xc0024`` (:re:`chips
+       software/kernel/bridge-pci-driver-windows.md#the-revision-word-and-what-each-threshold-changes
+       @183d573319ee; software expectation; software`), so the model gives
+       it revision 4, the lowest that works, an *approximation* that says
+       nothing about the real value.
    * - The three slots are the Bridge's devices 1, 2 and 3: PCI ID 1 to 3
        in the guide, ``/hw/node/xtalk/13/pci/1`` to ``pci/3`` in the
        hardware graph.

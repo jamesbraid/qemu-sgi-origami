@@ -125,7 +125,7 @@ static const PciBoard shoehorn_12 = {
 };
 
 static const PciBoard cage = {
-    "cage", "sgi-octane-pci-cage", 13, 3, 3, 1,
+    "cage", "sgi-octane-pci-cage", 13, 4, 3, 1,
     "EMUO68", "030-0952-005", "E", "XTALKPCI",
 };
 
