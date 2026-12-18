@@ -607,6 +607,7 @@ static uint32_t tape_read_position(SCSITapeState *s, SCSITapeReq *r,
     out[0] = s->pos == 0 ? 0x80 : 0x00;
     switch (action) {
     case 0x00:
+    case 0x01:      /* Linux and NetBSD set byte 1 bit 0 */
         stl_be_p(out + 4, s->block);
         stl_be_p(out + 8, s->block);
         return 20;
