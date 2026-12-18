@@ -47,7 +47,11 @@
 #define HEART_ECC_DOUBLE (1ULL << 20)
 #define HEART_ECC_FORCE_WRITE (1ULL << 21)
 #define HEART_ECC_LOCK (1ULL << 25)
-/* Linux's HM_COLD_RST; its restart sets it. */
+/*
+ * The PROM restarts with bit 22 and sets bit 23 in one path, Linux with bit
+ * 23. Both fully reset here; the hardware's difference is unknown.
+ */
+#define HEART_SW_RESET (1ULL << 22)
 #define HEART_COLD_RESET (1ULL << 23)
 #define HEART_ECC_GENERATION (HEART_ECC_GENERATE | HEART_ECC_DOUBLE)
 /* Bit zero tags double-bit poison; backing-word keys are eight-byte aligned. */
@@ -1224,7 +1228,7 @@ static MemTxResult heart_write(void *opaque, hwaddr offset, uint64_t value,
             heart_ecc_map(s);
             heart_update_irq(s);
             heart_update_disable(s);
-            if (value & HEART_COLD_RESET) {
+            if (value & (HEART_SW_RESET | HEART_COLD_RESET)) {
                 qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
             }
             return MEMTX_OK;

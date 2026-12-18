@@ -2494,12 +2494,13 @@ static void test_heart_measured_words(gconstpointer data)
 }
 
 /*
- * Linux restarts an Octane by setting HEART mode bit 23 (software
- * expectation); other mode writes do not reset.
+ * Linux restarts an Octane by setting HEART mode bit 23 and the stock PROM by
+ * setting bit 22 (software expectations); other mode writes do not reset.
  */
-static void test_heart_cold_reset(gconstpointer data)
+static void test_heart_mode_reset(gconstpointer data)
 {
-    bool octane2 = GPOINTER_TO_INT(data);
+    bool octane2 = GPOINTER_TO_INT(data) & 1;
+    int bit = GPOINTER_TO_INT(data) >> 1;
     QTestState *qts = octane2 ? octane2_start_args("") : octane_start();
     uint64_t reset_mode = qtest_readq(qts, HEART);
     QDict *rsp;
@@ -2509,7 +2510,7 @@ static void test_heart_cold_reset(gconstpointer data)
     qobject_unref(rsp);
     g_assert_null(qtest_qmp_event_ref(qts, "RESET"));
 
-    qtest_writeq(qts, HEART, qtest_readq(qts, HEART) | (1ULL << 23));
+    qtest_writeq(qts, HEART, qtest_readq(qts, HEART) | (1ULL << bit));
     qtest_qmp_eventwait(qts, "RESET");
     g_assert_cmphex(qtest_readq(qts, HEART), ==, reset_mode);
     octane_finish(qts);
@@ -7510,10 +7511,15 @@ int main(int argc, char **argv)
                         test_heart_measured_words);
     qtest_add_data_func("/octane2/heart-measured-words", GINT_TO_POINTER(1),
                         test_heart_measured_words);
-    qtest_add_data_func("/octane/heart-cold-reset", GINT_TO_POINTER(0),
-                        test_heart_cold_reset);
-    qtest_add_data_func("/octane2/heart-cold-reset", GINT_TO_POINTER(1),
-                        test_heart_cold_reset);
+    /* Data: the reset bit number above bit 0, the Octane2 flag. */
+    qtest_add_data_func("/octane/heart-cold-reset", GINT_TO_POINTER(23 << 1),
+                        test_heart_mode_reset);
+    qtest_add_data_func("/octane2/heart-cold-reset",
+                        GINT_TO_POINTER(23 << 1 | 1), test_heart_mode_reset);
+    qtest_add_data_func("/octane/heart-soft-reset", GINT_TO_POINTER(22 << 1),
+                        test_heart_mode_reset);
+    qtest_add_data_func("/octane2/heart-soft-reset",
+                        GINT_TO_POINTER(22 << 1 | 1), test_heart_mode_reset);
     qtest_add_data_func("/octane/crossbow-measured-links",
                         GINT_TO_POINTER(0), test_crossbow_measured_links);
     qtest_add_data_func("/octane2/crossbow-measured-links",

@@ -214,7 +214,7 @@ follow Linux ``heart.h``. Every reset value is the model's choice
      - 64
      - ``0``; ``0x0920000000000000`` on revision F
      - read/write
-     - Stored whole. Only bits 0, 1, 13, 15, 19, 20, 21, 23 and 25 and the
+     - Stored whole. Only bits 0, 1, 13, 15, 19, 20, 21, 22, 23 and 25 and the
        disable bits 63:60 of fitted processors change behaviour
        (:ref:`sgi-heart-interrupts`, :ref:`sgi-heart-ecc`,
        :ref:`sgi-heart-reset`, :ref:`sgi-heart-processors`).
@@ -957,8 +957,9 @@ Disable bits:
 - Mode bit 22 resets the whole system for software's purposes, a *software
   expectation*: the PROM sets it to reset the machine, and a second processor
   that times out waiting for the master sets it to reset the master too
-  (chips G13, SRC; the binary holds only the bit 22 store at
-  :src:`ip30-prom-4.17 0x1fc30b6c`). Which units HEART resets is *unknown*,
+  (chips G13, SRC; the binary holds the bit 22 store at
+  :src:`ip30-prom-4.17 0x1fc30b6c` and a copy at
+  :src:`ip30-prom-4.17 0x1fc0b35c`). Which units HEART resets is *unknown*,
   and so are bit 23 and resetting one processor alone.
 
 How the stock PROM starts the second processor (chips G3 and G4, PROM, SRC;
@@ -1058,7 +1059,8 @@ multi-threaded and under round-robin TCG, and in
   reset and run the user's PROM; nothing else launches the second. A reset,
   from mode bit 23 or ``system_reset``, resets both processors and HEART
   (``reset-both``). Mode bit 22, which the PROM and a timed-out second
-  processor set to reset the system, is stored and has no effect.
+  processor set to reset the system, resets the machine the same way
+  (:ref:`sgi-heart-reset`).
 - Status bits 7:4 hold one present bit for each processor the machine fits,
   fixed by the machine and unaffected by any disable bit, an *approximation*.
   Two processors read ``0x138`` on revision 4 (``status``, ``/heart/processors-status``).
@@ -1303,6 +1305,22 @@ Linux names the bit ``HM_COLD_RST`` and restarts an Octane by setting it
 (``arch/mips/sgi-ip30/ip30-power.c``, ``heart.h``), a *software
 expectation*. What else the chip's cold reset restarts, and whether
 IRIX's reboot uses the bit, are *unknown*.
+
+A 64-bit write that sets mode bit 22 (``SW_RST``) does the same. The stock
+IP30 PROM restarts the machine by setting it (chips G13 and
+``platforms/ip30/reset-byte-order.md`` at ``3aef630d``;
+:src:`ip30-prom-4.17 0x1fc30b6c`), a *software expectation*. Which processor
+reset sequence each of bits 22 and 23 drives is *unknown*, and so is which
+mode bits each keeps. Resetting the machine alike for both is an
+*approximation*: it cannot show any difference between them.
+
+The 4.17 PROM also sets bit 23: its Odyssey graphics bring-up, on an Xbow
+older than revision 2.0, ORs it into mode with a restart counter in bits
+39:36 (``platforms/ip30/reset-byte-order.md`` at ``3aef630d``), a *software
+expectation*. That the counter is meant to survive the reset is *inferred*.
+The model's reset returns mode to its reset value, which clears bits 39:36
+and loses that counter, an *approximation*; whether the chip keeps them is
+*unknown*.
 
 Migration carries the same state, the counter value, faulty-word list
 and any unfinished one-wire slot's remaining time. The counter resumes
@@ -1699,10 +1717,10 @@ Model limits
 - One or two processors (:ref:`sgi-heart-processors`). Status and the
   processor ID register follow the count the machine fits. HEART serves one
   to four, and no machine fits more than two.
-- Mode bits other than 0, 1, 13, 15, 19, 20, 21, 23 and 25 and the disable
-  bits 63:60 are stored with no effect, including the reset, refresh and
+- Mode bits other than 0, 1, 13, 15, 19, 20, 21, 22, 23 and 25 and the
+  disable bits 63:60 are stored with no effect, including the refresh and
   cached-PROM bits Linux names. A 32-bit mode write is dropped with
-  ``LOG_UNIMP``, so it cannot set bit 23.
+  ``LOG_UNIMP``, so it cannot set bit 22 or 23.
 - The only error source is a request the Crossbow drops: bus-error
   address and miscellaneous words, the processor-interface access error
   word and widget error type bits other than 2 and 3 never record
@@ -1787,7 +1805,8 @@ widget 13 and takes the data bus error.
 word, the measured status, mode, compare and widget ``0x10`` words across a
 reset (``/octane2/heart-measured-words``), widget control and error registers.
 ``/octane/heart-cold-reset`` and ``/octane2/heart-cold-reset`` set mode bit 23
-and expect the ``RESET`` event.
+and expect the ``RESET`` event; ``/octane/heart-soft-reset`` and
+``/octane2/heart-soft-reset`` do the same with bit 22.
 It also covers requests to empty widgets 13 and 14 reaching HEART's report
 (``/octane/heart-dropped-requests``, ``/octane2/heart-dropped-requests``), the
 stored diagnostic registers on both machines, one-wire timing with the divider
