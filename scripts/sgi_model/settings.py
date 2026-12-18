@@ -157,10 +157,11 @@ SETTING_DEFINITIONS: list[dict] = [
                 "Only the guest's timing changes; refused with -icount."),
     _definition("timer-cpu-time", "boolean", "machine", "timer-cpu-time",
                 "plain",
-                "Not hardware: count the CRIME timer and time the MACE "
-                "identity line in the vCPU thread's CPU time, so a host "
-                "stall does not stretch the guest's delay loops or corrupt "
-                "the identity line's pulses. Needs -icount off; refused "
+                "Not hardware: count the CRIME timer, the O2 flash "
+                "windows and the MACE identity line in the vCPU thread's "
+                "CPU time, so a host stall does not stretch the guest's "
+                "delay loops, end a flash byte load or corrupt the "
+                "identity line's pulses. Needs -icount off; refused "
                 "with -icount."),
     _definition("poll-sleep", "boolean", "machine", "poll-sleep", "plain",
                 "Not hardware: let a processor that keeps reading one "
