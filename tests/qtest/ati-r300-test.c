@@ -17,6 +17,7 @@
 #include "qobject/qdict.h"
 #include "hw/pci/pci_regs.h"
 #include "ati-r300-common.h"
+#include "sgi-launch.h"
 
 #define BASE            0x100000000000ULL
 #define HEAD(n)         (BASE + (n) * 0x800000ULL)
@@ -293,6 +294,25 @@ static void test_agp(void)
 
     qts = start(NULL, NULL);
     g_assert_cmpuint(cfg_read(qts, PCI_CAPABILITY_LIST) & 0xff, ==, 0);
+    qtest_quit(qts);
+}
+
+/* x-gpu=on is refused until the GPU pipeline is complete; x-gpu=off starts. */
+static void test_gpu_refused(void)
+{
+    const char *args[] = {
+        qtest_qemu_binary(NULL), "-M", "none", "-cpu", "R10000", "-S",
+        "-display", "none", "-qmp", "stdio",
+        "-device", "sgi-xio-test-target,id=fabric,size=65536",
+        "-device", "sgi-pic,id=pic,test-fixture=on,"
+        "target-0=/machine/peripheral/fabric/fabric.ram[0]",
+        "-device", "ati-r300,bus=pic-head-0.0,addr=1,x-gpu=on", NULL
+    };
+    QTestState *qts;
+
+    assert_qtest_launch_rejected(args, "the GPU pipeline is not complete; "
+                                 "use x-gpu=off");
+    qts = start("x-gpu=off", NULL);
     qtest_quit(qts);
 }
 
@@ -1083,6 +1103,7 @@ int main(int argc, char **argv)
     qtest_add_func("ati-r300/secondary-function", test_secondary);
     qtest_add_func("ati-r300/r420", test_r420);
     qtest_add_func("ati-r300/agp", test_agp);
+    qtest_add_func("ati-r300/gpu-refused", test_gpu_refused);
     qtest_add_func("ati-r300/vga-posted", test_vga_posted);
     qtest_add_func("ati-r300/rom-init-replay", test_rom_init_replay);
     qtest_add_func("ati-r300/head-timing", test_head_timing);

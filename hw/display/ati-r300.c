@@ -750,13 +750,10 @@ static void r300_realize(PCIDevice *dev, Error **errp)
         return;
     }
     if (s->gpu_enabled) {
-        /* The process-wide device, shared by every GPU-backed card. */
-        s->gpu = sgi_gpu_open();
-        if (!s->gpu) {
-            error_setg(errp, "x-gpu: the GPU back end is disabled "
-                       "(SGI_GPU=off)");
-            return;
-        }
+        /* No GPU path draws exactly yet; there is no hybrid in between. */
+        error_setg(errp, "ati-r300: the GPU pipeline is not complete; "
+                   "use x-gpu=off");
+        return;
     }
     bytes = (uint64_t)mib * MiB;
     sgi_engine_log_init();
@@ -815,7 +812,6 @@ static void r300_realize(PCIDevice *dev, Error **errp)
         .common = {
             .abi_version = IRIS_ENGINE_ABI_VERSION,
             .struct_size = sizeof(AtiR300Config),
-            /* x-gpu builds on the shared device, which picks its adapter. */
             .gpu = IRIS_ENGINE_GPU_NONE,
             .lent_ptr = memory_region_get_ram_ptr(&s->vram),
             .lent_len = bytes,
