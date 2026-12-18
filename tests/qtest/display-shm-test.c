@@ -150,6 +150,15 @@ static void test_max_viewers(void)
     qtest_quit(qts);
 }
 
+/* The echo leaves before the main loop injects the key, so wait for it. */
+static void wait_input_seq(QTestState *qts, uint64_t seq)
+{
+    for (int i = 0; i < 200 && qom_u64(qts, "input-seq") < seq; i++) {
+        g_usleep(10000);
+    }
+    g_assert_cmpuint(qom_u64(qts, "input-seq"), ==, seq);
+}
+
 /* A viewer's key reaches the guest's input layer, and is counted there. */
 static void test_input(void)
 {
@@ -168,10 +177,7 @@ static void test_input(void)
     g_assert_true(v_echo(v, &e, V_WAIT_MS));
     g_assert_cmpuint(e.kind, ==, 1);
     g_assert_cmpuint(e.code, ==, 30);
-    for (int i = 0; i < 200 && !qom_u64(qts, "input-seq"); i++) {
-        g_usleep(10000);
-    }
-    g_assert_cmpuint(qom_u64(qts, "input-seq"), ==, 1);
+    wait_input_seq(qts, 1);
     v_close(v);
     qtest_quit(qts);
 }
@@ -197,6 +203,7 @@ static void test_input_reaches_a_consoleless_head(void)
     v_key(v, 0, 30, 1);
     v_sync(v, false, 0);
     g_assert_true(v_echo(v, &e, V_WAIT_MS));
+    wait_input_seq(qts, 1);
     qtest_quit(qts);
     v_close(v);
     g_assert_true(g_file_get_contents(log, &text, NULL, NULL));
