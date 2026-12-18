@@ -236,7 +236,12 @@ before use, and no read of a real board is available, so a reset value is
      - 32
      - ``0x00010000``
      - R/W
-     - Bit 16 halts. Clearing it releases the firmware.
+     - Bit 16 halts. Clearing it releases the firmware. The manual sets ROM
+       fail (bit 4) at reset and the boot ROM clears it once EEPROM or flash
+       firmware has loaded (*established*, :re:`chips
+       devices/tigon/README.md#reset-values
+       @e11ddacbf4b8; established; spec page`). The model resets with the bit
+       clear, as if the boot ROM had succeeded at once, an *approximation*.
    * - ``0x144``
      - CPU program counter (A)
      - 32
@@ -319,7 +324,8 @@ address, here ``52:54:00:12:34:56``, ``0x5254`` and ``0x123456``. Each is
 an *approximation*.
 
 Mailbox registers other than MB_HOSTINTR are write-only. Reading one logs
-``LOG_UNIMP`` and returns zero. Register names, offsets and bit meanings
+``LOG_UNIMP`` and returns zero, an *approximation*: the manual gives no reset
+value for the mailboxes, *unknown*. Register names, offsets and bit meanings
 are each a *software expectation* from ``if_tireg.h``. Where the Alteon manual
 states them, the sections below cite it.
 
