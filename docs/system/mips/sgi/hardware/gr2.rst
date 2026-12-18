@@ -414,7 +414,10 @@ read zero, and never echo a stored word, which would make every slot present
 The GE7 revision read at ``0x683f4`` is bits 7:5 of the word after a store of
 0 there; ``gfxinfo`` decodes 1 as revision A and 2 as revision B, and every
 capture held prints B, so the board reads ``0x40`` in the low byte
-(*software expectation* for the decode, *observed* for revision B). The
+(*software expectation* for the decode, *observed* for revision B; that the
+three bits are a revision number is *inferred*, :re:`gr2
+devices/ge7/registers.md#register-revision
+@6ad9107d720a; inferred; software`). The
 model's engine reads 1, revision A (*approximation*: its revision constant
 predates the decode). The kernel and the 4.0.5D PROM store 0 there and read
 it back, keeping bits 7:5 (*software expectation*, :src:`ip20-prom-4.0.5`
@@ -427,7 +430,8 @@ model keeps ordinary storage at ``0x680fc``.
 
 The other two revisions ``gfxinfo`` prints come from the VC1 and the RE3.
 The kernel reads the VC1's from ``testreg`` after it sets the VC1 address to
-5, bits 2:0, where 2 is revision B; the model's engine returns 1
+5, bits 2:0, where 2 is revision B, *inferred* from the decode and the
+captures with no direct read; the model's engine returns 1
 (*approximation*, as for the GE7). The RE3's is the low byte of the shared RAM
 word at ``0x1ffe0`` (4 for revision D), which the full microcode image
 writes in answer to the class word (*inferred*, from the start call's
