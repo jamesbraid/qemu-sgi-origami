@@ -116,7 +116,6 @@ families:
   # ATI R300, R350 and R420 (Onyx4 graphics brick pipes and the Prism's), PCI functions.
   - family: voyager
     device: ati-r300
-    gpu-property: x-gpu
     name: ATI R300
     products:
       - {product: x1, name: FireGL X1,

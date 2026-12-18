@@ -125727,7 +125727,6 @@
               {
                 "device": "ati-r300",
                 "family": "voyager",
-                "gpu-property": "x-gpu",
                 "name": "ATI R300",
                 "products": [
                   {
@@ -125778,7 +125777,6 @@
               {
                 "device": "ati-r300",
                 "family": "voyager",
-                "gpu-property": "x-gpu",
                 "name": "ATI R300",
                 "products": [
                   {
@@ -458547,7 +458545,6 @@
               {
                 "device": "ati-r300",
                 "family": "voyager",
-                "gpu-property": "x-gpu",
                 "name": "ATI R300",
                 "products": [
                   {
