@@ -266,10 +266,9 @@ static QTestState *start_scenario(const Scenario *sc, char **prom)
                     "-accel tcg,thread=multi -no-shutdown -S %s", sc->cpus,
                     quoted, sc->extra ? sc->extra : "");
     qtest_writeq(s, SN1_MD_MEMORY_CONFIG, SN1_MD_INSTALLED_PAIR0);
-    if (sc->premium || sc->ignore_ecc) {
-        qtest_writeq(s, SN1_MD_DIRECTORY_CONFIG,
-                     (sc->premium ? 1 : 0) | (sc->ignore_ecc ? 2 : 0));
-    }
+    /* The ignore-ECC bit resets set, so a checked scenario clears it. */
+    qtest_writeq(s, SN1_MD_DIRECTORY_CONFIG,
+                 (sc->premium ? 1 : 0) | (sc->ignore_ecc ? 2 : 0));
     if (sc->word) {
         qtest_writeq(s, LINE_DIRECTORY, sc->word);
     }
