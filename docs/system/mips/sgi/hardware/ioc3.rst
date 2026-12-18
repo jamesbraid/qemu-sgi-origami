@@ -1270,8 +1270,12 @@ ECP register file
 Any other offset in the file logs ``LOG_UNIMP``. Outside test mode the FIFO is bottomless: empty always reads set
 and full never does. A FIFO read outside test or configuration mode
 returns zero with ``LOG_GUEST_ERROR``, as does a test-mode read with
-nothing queued. Every extended-control write clears the service source
-first, an *approximation*; whether the service and fault-interrupt bits
+nothing queued. On the TL16PIR552 an empty read returns the byte at the
+wrapped read address, a stale one (*inferred* from the wrap rule; never
+observed), so the model's zero is an *approximation* (:re:`chips
+devices/ecplp/README.md#where-the-registers-are
+@e11ddacbf4b8; inferred; spec page`). Every extended-control write clears
+the service source first, an *approximation*; whether the service and fault-interrupt bits
 are active high or low on this part is *unknown*, so the model arms
 nothing from them. The part starts DMA only with the DMA bit set and the
 service bit clear, and sets the service bit itself at terminal count
