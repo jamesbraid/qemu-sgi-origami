@@ -82,6 +82,20 @@ Identity
      - the chip's value :src:`nec-upd720101-um-4 pp. 34, 43, 49`,
        *established* for the chip. A serial EEPROM can replace the ids, so
        for the card they are an *approximation*.
+   * - Min_Gnt and Max_Lat
+     - ``0x01`` and ``0x2a`` (``nec-ohci``), ``0x10`` and ``0x22``
+       (``nec-ehci``)
+     - the chip's values :src:`nec-upd720101-um-4 pp. 33-50`, *established*
+       for the chip (:re:`chips devices/upd720101/README.md#the-users-manual-ehci-bar-size-hccparams-hcsparams-configflag-established
+       @183d573319ee; established; spec page`). For the card they are an
+       *approximation*.
+   * - EHCI ``HCSPARAMS``
+     - ``0x00002294``: four ports, port power control, port routing rules,
+       two companions of two ports
+     - the chip's four-port value :src:`nec-upd720101-um-4 p. 76`,
+       *established* for the chip (same page of the RE notes). For the
+       card an *approximation*. ``HCCPARAMS`` stays QEMU's core value, and
+       so do the PCI capability list and the legacy-support registers.
    * - PCI placement
      - device 2 of the Onyx 350's IO9 head, functions 0 to 2
      - an *approximation*. The inventory's "PCI slot 2" is a group heading
@@ -144,8 +158,11 @@ Model limits
 
 - The chip's configuration extensions (the EXT1 and EXT2 registers, legacy
   keyboard and mouse emulation, power management and the serial EEPROM) are
-  *unknown* for the card and not modelled. The capability list, Min_Gnt and
-  Max_Lat are the wrappers'.
+  *unknown* for the card and not modelled. The capability list is the
+  wrappers'. ``HCCPARAMS`` (the chip's ``0x0000e806``, with the extended
+  capability pointer at ``0xe8`` and power management at ``0x40``) and the
+  chip's port-power reset state (``PORTSC`` reset ``0x2000``) are not
+  modelled: the core powers the ports at reset, an *approximation*.
 - The chip routes the ports alternately to its two OHCI cores. QEMU's
   companion link takes a contiguous range, so the first OHCI owns EHCI
   ports 0 and 1 and the second ports 2 and 3, an *approximation*: a guest
