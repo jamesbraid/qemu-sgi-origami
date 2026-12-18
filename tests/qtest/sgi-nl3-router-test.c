@@ -519,7 +519,8 @@ static void test_origin_router_unchanged(void)
     g_assert_true(refused(qts, SHUB_CHIP_WORD, false));
     g_assert_true(refused(qts, PORT_WORD, true));
     g_assert_cmphex(rr(qts, PORT_WORD), ==, 0);
-    g_assert_true(refused(qts, b + PORT_STATUS, true));
+    /* A zero write to the link status is accepted and dropped on SN1. */
+    g_assert_false(refused(qts, b + PORT_STATUS, true));
     g_assert_cmphex(rr(qts, b + PORT_STATUS), ==, 0);
     g_assert_true(refused(qts, REG_50000, false));
     g_assert_true(refused(qts, UART(UART_LSR), false));

@@ -274,8 +274,27 @@ the same rule.
      - Link parameter
      - read, write
      - Bits 29-0 are kept.
-   * - ``B(L)+0x008``, ``+0x088``
-     - Link error status and clear
+   * - ``B(L)+0x008``
+     - Link error status
+     - read, write 0
+     - Reads zero. A write of zero is accepted and dropped; the stock
+       Origin 300 router diagnostic needs it accepted, a *software
+       expectation* (:re:`chips
+       devices/router_sn1/README.md#header-registers-no-prom-or-kernel-routine-touches-and-what-the-smdk-router-diagnostic-expects
+       @183d573319ee; software expectation; software`). What the write does
+       on a router is *unknown*. Any other write is refused. SN2 mode keeps
+       refusing every write, as the evidence is for the SN1 router.
+   * - ``B(L)+0x020``, ``+0x028``
+     - Link histograms 0 and 1
+     - read, write 0
+     - Read zero; the model counts nothing. The PROM's router status
+       command and port setup write zero to both, a *software expectation*
+       (:re:`chips devices/router_sn1/README.md#error-and-status-registers-as-the-code-needs-them
+       @183d573319ee; software expectation; software`). A write of zero is
+       accepted and dropped, any other write is refused, an
+       *approximation*. SN2 mode does not decode them.
+   * - ``B(L)+0x088``
+     - Link error clear
      - read
      - Read zero. Writes are refused.
    * - ``B(L)+0x010``
