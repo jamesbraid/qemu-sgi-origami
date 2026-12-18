@@ -172,7 +172,10 @@ A high level on the HPC1's SCSI reset line, the channel's control bit 0
 (:ref:`sgi-hpc1-scsi`), is the master reset: own ID clears, the status clears
 and the interrupt is set, so the auxiliary status reads ``0x80``
 (*inferred*: the notes read it from the NetBSD probe). The A part's master
-reset clears only own ID, where the WD33C93's cleared every register
+reset clears own ID and the ER, ES and DSP bits (7:5) of the source ID
+register, and leaves its low nibble alone (:re:`chips
+devices/wd33c93/README.md#indirect-register-access-established @183d573319ee;
+established; spec page`). The WD33C93's master reset cleared every register
 (:src:`wd-wd33c93a-nov1990`, application note E062-B, difference 23,
 *established*), so the model keeps the other registers. The address register's
 selection after a master reset is *unknown*; the model keeps it and ends any

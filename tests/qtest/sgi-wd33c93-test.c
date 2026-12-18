@@ -545,6 +545,7 @@ static void test_master_reset_keeps_registers(void)
     QTestState *q = start("");
 
     init_chip(q);
+    setreg(q, R_SOURCE, 0xe5);
     getreg(q, R_STATUS);
     qtest_writel(q, HPC1 + HPC1_SCSI_CTRL_OFFSET, 1);
     qtest_writel(q, HPC1 + HPC1_SCSI_CTRL_OFFSET, 0);
@@ -552,7 +553,8 @@ static void test_master_reset_keeps_registers(void)
     g_assert_cmphex(getreg(q, R_OWN_ID), ==, 0);
     g_assert_cmphex(getreg(q, R_CONTROL), ==, 0x2d);
     g_assert_cmphex(getreg(q, R_TIMEOUT), ==, 0x40);
-    g_assert_cmphex(getreg(q, R_SOURCE), ==, 0x80);
+    /* ER, ES and DSP clear; the low nibble stays. */
+    g_assert_cmphex(getreg(q, R_SOURCE), ==, 0x05);
     qtest_quit(q);
 }
 
