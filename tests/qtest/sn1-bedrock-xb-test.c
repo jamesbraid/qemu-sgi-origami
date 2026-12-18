@@ -58,11 +58,14 @@ static const struct {
     { NI_OUTPUT, 0xfff0 },
     { LB_OUTPUT, 0x3303 },
     { LB_INPUT, 0x0011 },
-};
-
-static const unsigned structureless[] = {
-    PI1_OUTPUT, PI1_INPUT, MD_TO_PI1, MD_TO_LB_NI_II, NI_INPUT, II_OUTPUT,
-    II_INPUT,
+    /* The seven the header leaves unstructured: a sibling's field list. */
+    { PI1_OUTPUT, 0x3333 },
+    { PI1_INPUT, 0x0033 },
+    { MD_TO_PI1, 0x3330 },
+    { MD_TO_LB_NI_II, 0x3330 },
+    { NI_INPUT, 0x0033 },
+    { II_OUTPUT, 0x3333 },
+    { II_INPUT, 0x0033 },
 };
 
 static QTestState *xb_start(const char *extra)
@@ -320,7 +323,8 @@ static void test_probe_replay(void)
     g_assert_false(qtest_get_irq(s, 0));
     g_assert_cmphex(qtest_readq(s, XB_BASE + PARAMETERS), ==,
                     PARAMETERS_RESET);
-    /* Reads of unmodeled queues remain logged. */
+    /* Reads of a clear register remain logged. */
+    qtest_readq(s, XB_BASE + QUEUE_CLEAR(PI0_OUTPUT));
     g_assert_true(g_file_get_contents(path, &found, NULL, NULL));
     g_assert_nonnull(strstr(found, "sgi-bedrock-xb"));
     g_free(found);
@@ -337,27 +341,16 @@ static void test_probe_replay(void)
     g_assert_cmpint(g_unlink(path), ==, 0);
 }
 
-static void test_structureless_queues(void)
+static void test_sibling_layout_queue_latches(void)
 {
     QTestState *s = xb_start("");
 
     qtest_irq_intercept_out_named(s, XB_PATH, "error");
-    for (unsigned i = 0; i < G_N_ELEMENTS(structureless); i++) {
-        uint64_t addr = XB_BASE + QUEUE_ERROR(structureless[i]);
-
-        qtest_writeq(s, addr, UINT64_MAX);
-        g_assert_cmphex(qtest_readq(s, addr), ==, 0);
-        qtest_writeq(s, XB_BASE + QUEUE_CLEAR(structureless[i]), UINT64_MAX);
-        g_assert_cmphex(qtest_readq(s, addr), ==, 0);
-    }
-    g_assert_cmphex(qtest_readq(s, XB_BASE + FIRST_ERROR), ==, 0);
-    g_assert_false(qtest_get_irq(s, 0));
-
-    qtest_writeq(s, XB_BASE + QUEUE_ERROR(LB_INPUT), UINT64_MAX);
-    g_assert_cmphex(qtest_readq(s, XB_BASE + QUEUE_ERROR(LB_INPUT)), ==,
-                    0x11);
+    qtest_writeq(s, XB_BASE + QUEUE_ERROR(II_INPUT), UINT64_MAX);
+    g_assert_cmphex(qtest_readq(s, XB_BASE + QUEUE_ERROR(II_INPUT)), ==,
+                    0x33);
     g_assert_cmphex(qtest_readq(s, XB_BASE + FIRST_ERROR), ==,
-                    FIRST_ERROR_LB_INPUT);
+                    FIRST_ERROR_VALID | (4ULL << 8));
     g_assert_true(qtest_get_irq(s, 0));
     qtest_quit(s);
 }
@@ -549,8 +542,8 @@ int main(int argc, char **argv)
                    test_premature_clear_retains_record);
     qtest_add_func("sn1/bedrock-xb/relatch", test_relatch);
     qtest_add_func("sn1/bedrock-xb/probe-replay", test_probe_replay);
-    qtest_add_func("sn1/bedrock-xb/structureless-queues",
-                   test_structureless_queues);
+    qtest_add_func("sn1/bedrock-xb/sibling-layout-queue-latches",
+                   test_sibling_layout_queue_latches);
     qtest_add_func("sn1/bedrock-xb/clear-readback-holes",
                    test_clear_readback_and_holes);
     qtest_add_func("sn1/bedrock-xb/byte-order-width",

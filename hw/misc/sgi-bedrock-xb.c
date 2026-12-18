@@ -38,15 +38,22 @@
  * Queue n lives at XB_QUEUE_ERROR_BASE + 8n with its clear alias at
  * XB_QUEUE_CLEAR_BASE + 8n and reports source 0xf
  * - n. PI0 output is 0xf and LB input is 0x2; the values between follow
- * address order, unconfirmed. A zero mask marks a queue whose error layout is
- * unpublished.
+ * address order, unconfirmed. The seven queues the header does not lay out
+ * take the PROM register table's field list of the matching sibling.
 */
 static const uint64_t xb_queue_mask[SGI_BEDROCK_XB_QUEUES] = {
     [0]  = 0x3333,  /* PI0 output */
     [1]  = 0x0033,  /* PI0 input */
+    [2]  = 0x3333,  /* PI1 output */
+    [3]  = 0x0033,  /* PI1 input */
     [4]  = 0x3330,  /* MD to PI0 output */
+    [5]  = 0x3330,  /* MD to PI1 output */
+    [6]  = 0x3330,  /* MD output */
     [7]  = 0x00f0,  /* MD input */
     [8]  = 0xfff0,  /* NI output */
+    [9]  = 0x0033,  /* NI input */
+    [10] = 0x3333,  /* II output */
+    [11] = 0x0033,  /* II input */
     [12] = 0x3303,  /* LB output */
     [13] = 0x0011,  /* LB input */
 };

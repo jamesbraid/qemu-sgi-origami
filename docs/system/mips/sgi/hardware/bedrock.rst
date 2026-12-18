@@ -2035,22 +2035,27 @@ test software, will cause an interrupt". The first error latches while
 valid is clear, interrupts both processor interfaces and persists until
 its queue register and then first error are cleared (``hubxb.h``), a *software expectation*. Seven queues have published layouts:
 PI0 output and input, MD-to-PI0 output, MD input, NI output, and LB
-output and input. The source codes are in ``hubxb_next.h``;
+output and input. The header lists seven more without fields; the PROM
+register table gives each the field list of a sibling (PI1 and I/O output
+the PI0 output list, PI1, NI and I/O input the PI0 input list, MD-to-PI1
+and MD output the MD-to-PI0 list), a *software expectation* (:re:`chips
+devices/bedrock_xb/README.md#header-field-masks-and-registers-with-no-structure
+@183d573319ee; software expectation; software`). Bits 19:14 of those
+records belong to no field in the table; the model leaves them unwritable,
+an *approximation*. The source codes are in ``hubxb_next.h``;
 type and channel codes are not published. The model numbers the sources
 down from 0xf in address order, queue n having source 0xf - n. Only PI0
 output (0xf) and LB input (0x2) are confirmed against the header, so the
 values between are an *approximation*.
 
-The model ORs a write's documented bits into a structured queue and
+The model ORs a write's documented bits into a queue and
 marks that queue unserviced. The first such write while first error is
 clear latches that queue's source with type 0 and channel 0 and raises
 pending 1 bit 54 on both interfaces. A write to a queue's clear register
 zeroes it and marks it serviced. First error clear succeeds only after
 the recorded queue has been serviced; a premature clear logs
 ``LOG_GUEST_ERROR`` and changes nothing. After a clear, the
-lowest-address queue still holding errors latches next. The seven
-queues the header lists without structure read zero and drop writes with
-``LOG_UNIMP``. Treating any write to a clear register as a clear, and
+lowest-address queue still holding errors latches next. Treating any write to a clear register as a clear, and
 the relatch order, are each an *approximation*. Arbitration, timeouts and
 traffic errors are not modelled.
 
@@ -2699,7 +2704,7 @@ Register-contract qtests, one per unit:
   slot and its reset and migration.
 - ``tests/qtest/sn1-bedrock-xb-test.c``: control storage, PI0 output
   injection, service order, premature clear, relatch, the probe replay,
-  structureless queues, widths, reset and migration.
+  sibling-layout queues, widths, reset and migration.
 - ``tests/qtest/sn1-bedrock-flash-test.c``: one-to-one reads, distinct
   positions, query mode, program and erase, both boot spaces, the store
   decode, cycle widths, execution views, reset and migration.
