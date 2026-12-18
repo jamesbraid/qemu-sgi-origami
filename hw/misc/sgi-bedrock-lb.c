@@ -129,6 +129,8 @@
  * see.
 */
 #define LB_MICROLAN_SLOT_NS 1000
+/* Done set, both phase dividers 99: the PROM register table's reset. */
+#define LB_MICROLAN_RESET UINT64_C(0x31e300002)
 
 /* The node and region fields change together; a reader takes both. */
 static uint64_t lb_identity(SGIBedrockLBState *s)
@@ -138,7 +140,8 @@ static uint64_t lb_identity(SGIBedrockLBState *s)
 
     do {
         start = seqlock_read_begin(&s->revision_seq);
-        word = ((uint64_t)s->manufacturer << 1) |
+        /* Bit 0 is the fixed one of an IEEE 1149.1 identification word. */
+        word = ((uint64_t)s->manufacturer << 1) | 1 |
                ((uint64_t)s->part_number << 12) |
                ((uint64_t)s->revision << 28) |
                ((uint64_t)qatomic_read(&s->programmed_node)
@@ -696,7 +699,7 @@ static void lb_reset_enter(Object *obj, ResetType type)
 
     /* The PROM register table resets 60 bits, not 64. */
     s->cpu_permission = UINT64_C(0x0fffffffffffffff);
-    s->io_permission = UINT64_MAX;
+    s->io_permission = 0;
     /*
      * The node number's hardware reset value is unknown; the realized
      * properties stand in for it, and the firmware
@@ -709,13 +712,10 @@ static void lb_reset_enter(Object *obj, ResetType type)
     s->region_present = UINT64_C(0x0fffffffffffffff);
     s->nodes_absent = 0;
     /*
-     * Zero is the model's value: no public source states this register's
-     * power-on contents, so nothing here is a
-     * hardware reset state. A slot armed before the reset must not complete
-     * after it, and the endpoint's own protocol
-     * phase is reset by the endpoint, as a child of this bus.
-    */
-    s->microlan = 0;
+     * A slot armed before the reset must not complete after it; the
+     * endpoint resets its own protocol phase as a child of this bus.
+     */
+    s->microlan = LB_MICROLAN_RESET;
     timer_del(s->microlan_timer);
     s->microlan_level = true;
     s->error_header[0] = 0;

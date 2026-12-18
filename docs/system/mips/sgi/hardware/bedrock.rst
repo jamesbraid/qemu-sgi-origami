@@ -119,11 +119,12 @@ names manufacturer ``0x036`` part ``0xc110`` "Bedrock", a disagreeing
 Bedrock machine and groups the Bedrock with the Hub, whose own table reset
 also reads ``0x24``. The word a real Bedrock returns is *unknown*. The
 model uses ``0x24`` in both words, an *approximation* for the local
-block's word. It sets bit 0 of the I/O interface's word as the table
-does (:re:`chips devices/bedrock_ii/registers.md#register-widget_id
-@183d573319ee; software expectation; software`) and leaves it clear in
-the local block's word, an *approximation*; the ``manufacturer`` property
-overrides the field. Two Fuel
+block's word. It sets bit 0 of both words as the table does
+(:re:`chips devices/bedrock_ii/registers.md#register-widget_id
+@183d573319ee; software expectation; software` and :re:`chips
+devices/bedrock_lb/registers.md#register-rev_id @183d573319ee; software
+expectation; software`); the ``manufacturer`` property overrides the
+field. Two Fuel
 inventories print Bedrock revision 2 and HUB revision 2
 (:src:`sgi-sh-fuel-repair-attempt`,
 :src:`tingo-fuel-irix-console lines 132-145`), *observed* as software
@@ -137,7 +138,7 @@ field 2, an *approximation*.
      - Model value at node 0
      - Fields
    * - local block revision, ``0x600000``
-     - ``0x0000000023012048``
+     - ``0x0000000023012049``
      - revision 2 (31:28), part ``0x3012`` (27:12), manufacturer
        ``0x24`` (11:1), node 0 (39:32), region size 0 (47:46)
    * - I/O interface widget identification, ``0x400000``
@@ -1585,12 +1586,12 @@ invalidates (:src:`108-0240-002 p. 2-17`), *established*. The Origin
 200's Hub has no such unit. The header states three reset facts: scratch
 0 and its write-if-zero twin reset to zero, scratch 1 and 2 are not
 reset, and the error bits survive reset. The PROM 6.210 register table
-adds resets for CPU permission, I/O permission and region present, a
-*software expectation*. Every other reset value is *unknown*.
+adds resets for CPU permission, I/O permission, region present and the
+MicroLAN control, a *software expectation*. Every other reset value is
+*unknown*.
 
 .. sgi-registers: base=0x10000000 access=64
    skip=0x600000:see-notes,0x604040:kept,0x60c038:read-to-clear
-   expect=0x604010:0xffffffffffffffff
    skiprow="scratch 0-4:see-notes"
    map=/machine/peripheral/bedrock:0:0x10000000
    qemu="-M none -cpu R10000 -m 256M -object memory-backend-ram,id=bedrock-dma,size=2M -device sgi-bedrock,id=bedrock,processor-count=4,dma-memory=/objects/bedrock-dma/bedrock-dma[0] -S"
@@ -1626,11 +1627,9 @@ adds resets for CPU permission, I/O permission and region present, a
      - ``0``
      - read/write
      - Stored only. The same table resets it to zero and the PROM then
-       writes all ones (:re:`chips devices/bedrock_lb/README.md#what-the-stock-prom-writes-at-hub-initialisation
-       @8b2b96ad361c; software expectation; software`). The model starts
-       at all ones, an *approximation*: it enforces nothing, so a zero
-       would only differ in what a read before the PROM's first store
-       returns. A value other than all ones logs ``LOG_UNIMP``.
+       writes all ones (:re:`chips devices/bedrock_lb/registers.md#register-io_permission
+       @183d573319ee; software expectation; software`). A value other than
+       all ones logs ``LOG_UNIMP``.
    * - ``0x604008``
      - CPU permission override
      - 64
@@ -1662,9 +1661,12 @@ adds resets for CPU permission, I/O permission and region present, a
    * - ``0x604030``
      - MicroLAN control
      - 34
-     - ``0``
+     - ``0x31e300002``
      - read/write
-     - :ref:`sgi-bedrock-lb-microlan`.
+     - Done set and both phase dividers 99, from the PROM register table
+       (:re:`chips devices/bedrock_lb/registers.md#register-microlan_ctl
+       @183d573319ee; software expectation; software`).
+       :ref:`sgi-bedrock-lb-microlan`.
    * - ``0x604040``
      - error bits
      - 11
@@ -1896,7 +1898,9 @@ field for field, and there a write starts one slot that software polls
 for completion (:src:`xbridge-asic-spec-0.5 p. 79-80`); that the Bedrock
 works the same way is *inferred*.
 
-The model starts one slot per write, clears completion and publishes
+The register resets with completion set and both dividers at 99 (the
+table above), a *software expectation*. The model starts one slot per
+write, clears completion and publishes
 completion and the sampled level 1 µs of virtual time later. Pulse
 classification reuses QEMU's SGI one-wire slot helper. A write while a
 slot is pending logs ``LOG_UNIMP`` and is discarded. These are
