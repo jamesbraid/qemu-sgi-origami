@@ -585,9 +585,10 @@ queued meanwhile.
 Interrupts
 ==========
 
-Neither part drives an interrupt line in the model. The DP83840A has an
-interrupt facility the board does not use. On the DP83843 the pending
-flag exists only in registers ``0x10`` bit 8 and ``0x12`` bit 15, which
+Neither part drives an interrupt line in the model. The DP83840A has no
+interrupt control or status register (*inferred* from its register map),
+and whether its interrupt pin is wired on either board is *unknown*. On the
+DP83843 the pending flag exists only in registers ``0x10`` bit 8 and ``0x12`` bit 15, which
 share one flag. Reading either returns the old value and clears it.
 Writing either does nothing.
 
