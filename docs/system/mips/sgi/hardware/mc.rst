@@ -265,7 +265,8 @@ select, is the big-endian value here (*inferred*).
      - 32
      - not specified; model 0
      - read/write
-     - Signed stride between lines (15:0) and zoom (31:16).
+     - Signed stride between lines (15:0) and zoom (25:16, *inferred*; bits
+       31:26 are not described).
    * - ``0x2024``
      - ``dma_gio_adr``
      - 32
@@ -356,8 +357,14 @@ Access
 
 Every register answers at two addresses four bytes apart: a big-endian
 processor uses the higher and a little-endian one the lower. Using the
-other one sets the address-error bit of ``cpu_err_stat`` and bus-errors the
-access (*established*, :src:`sgi-mc-1.15-spec section 5.15`). The ``little``
+other one sets the address-error bit of ``cpu_err_stat``
+(*established*, :src:`sgi-mc-1.15-spec section 5.15`). That the access does
+not reach the register and that it bus-errors like an unmapped address are
+both *inferred*, from the shared bit; what a read returns is *unknown*
+(:re:`chips
+platforms/ip22/reset-byte-order.md#6-the-byte-mapping-when-the-cpu-runs-little-endian
+@fc0ee0f62172; inferred; spec page`). The model bus-errors the access, an
+*approximation*. The ``little``
 bit of ``cpuctrl0`` selects which address is the right one; it resets to
 big-endian (*inferred*, see above). The model's processor is always
 big-endian, so setting the bit only moves the registers.
@@ -531,7 +538,8 @@ does not start anything; a one in ``dma_stdma`` after it does.
 number of lines in bits 31:16. ``dma_stride`` holds a signed stride in bits
 15:0, counted from the end of one line to the start of the next, so a
 negative one walks bottom to top and zero is contiguous; the kernel writes 1 to
-the zoom field in bits 31:16 and a stride of zero for a single line. Software
+the zoom field in bits 25:16 (*inferred*; bits 31:26 are not described) and a
+stride of zero for a single line. Software
 splits a transfer over 65535 bytes into lines of 32 KiB. The model walks
 exactly that. A zoom above one is refused and logged (*approximation*: what
 the zoom and ``dma_count`` do is not in any binary), and ``dma_count`` is only
