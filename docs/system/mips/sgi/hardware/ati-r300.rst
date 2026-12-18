@@ -719,7 +719,13 @@ centres and covers ``c - n/2 + 1`` to ``c + n/2`` across and ``c - n/2`` to
 round. This is *inferred* from the two rules above. The point's depth is its
 vertex z over the whole rectangle, with no slope, and its colours are the
 vertex's own; the clip rectangles, their rule and the scissor cut it as they
-cut a triangle.
+cut a triangle. The model gives a point and a round-end line the facing that the
+``FRONT_FACE`` bit names; a square-end line takes the facing of its quad's
+winding. Both are an *approximation*: AMD's R5xx note says points and
+lines from a polygon-mode triangle are always front-facing, and it names the
+R4xx and R5xx only, so whether the R300 and R350 share the limit is *unknown*
+(:re:`voyager devices/ga/README.md#errata-and-driver-workarounds
+@945b144da88d; unknown; spec page`).
 
 Clipping and the guard band
 ---------------------------
