@@ -491,6 +491,13 @@ Rewriting a TLB entry's PFN takes effect on the next access through it,
 under algorithm 2 or 3, and rewriting only its C field is honoured at once.
 Primary-array CACHE operations change diagnostic state only. Explicit
 secondary writeback operations can send staged line data to backing memory.
+On the R12000, Index Writeback Invalidate (D) also clears the primary data
+tag address, so a following Index Load Tag reads it back zero
+(:re:`chips devices/r10000_cache/README.md#revision-differences-and-errata
+@183d573319ee; established; spec page`); which tag bits besides the
+address clear is *unknown*, and the model clears only the address. The
+R14000 and R16000 keep the address, an *approximation*: the R12000 text is
+*inferred* to hold for them, but no manual is held.
 A 32-bit load through a remapped page
 sign-extends bit 31 into the upper half. These are model behaviours. The
 manual facts the test relies on are the cache algorithms

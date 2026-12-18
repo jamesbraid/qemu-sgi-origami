@@ -1093,6 +1093,11 @@ void r10k_cache_op(CPUMIPSState *env, target_ulong addr, uint32_t op,
         unsigned int tag = set * R10K_PCACHE_WAYS + way;
 
         r10k_dcache_invalidate(env, tag);
+        if (env->cfg.bpt_entries == R12K_BPT_ENTRIES) {
+            /* Only the R12000 clears the tag address, physical bits 39:12. */
+            env->r10k->dcache_taglo[tag] &= 0xff;
+            env->r10k->dcache_taghi[tag] &= ~0xfu;
+        }
         return;
     }
     if ((cache_type == 0 && cache_operation == 0b100) ||

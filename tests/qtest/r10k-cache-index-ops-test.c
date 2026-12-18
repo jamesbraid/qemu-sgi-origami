@@ -1205,6 +1205,38 @@ static void test_mapped_exceptions(gconstpointer opaque)
     qtest_quit(qts);
 }
 
+/*
+ * Index WriteBack Invalidate (D) clears the primary data tag's address on
+ * the R12000 family and keeps it on the R10000.
+ */
+static void test_dcache_index_wbinv_tag(gconstpointer opaque)
+{
+    const Geo *g = opaque;
+    const bool r12k = g_str_has_prefix(g->cpu, "R12000");
+    g_autofree SN0Image *p = g_new0(SN0Image, 1);
+    QTestState *qts;
+
+    begin(p);
+    set_regs(p, 0xabcdef40, 0x5);
+    cache_at(p, 0x09, xk(BASE + OFF));          /* Index Store Tag (D) */
+    cache_at(p, 0x01, xk(BASE + OFF));          /* Index WB Invalidate (D) */
+    cache_at(p, 0x05, xk(BASE + OFF));          /* Index Load Tag (D) */
+    sn0_emit_mfc0(p, R_T0, 28);
+    put_slot(p, R_T0, 0);
+    sn0_emit_mfc0(p, R_T0, 29);
+    put_slot(p, R_T0, 1);
+    finish(p);
+
+    qts = run_image(g, p, NULL);
+    if (!qts) {
+        return;
+    }
+    g_assert_cmphex(slot32(qts, 0) & 0xc6, ==, 0);
+    g_assert_cmphex(slot32(qts, 0) >> 8, ==, r12k ? 0 : 0xabcdef);
+    g_assert_cmphex(slot32(qts, 1) & 0xf, ==, r12k ? 0 : 5);
+    qtest_quit(qts);
+}
+
 /* ---- check 4: many staged lines, and a primary block (check 5) ---- */
 
 static void test_many(gconstpointer opaque)
@@ -1799,6 +1831,7 @@ int main(int argc, char **argv)
     add_geo_case("kseg0", test_kseg0, false);
     add_geo_case("failed-writeback", test_failed_writeback, false);
     add_geo_case("mapped-index", test_mapped_index, false);
+    add_geo_case("dcache-index-wbinv-tag", test_dcache_index_wbinv_tag, true);
     add_geo_case("mapped-exceptions", test_mapped_exceptions, false);
     add_geo_case("many-lines", test_many, true);
     add_geo_case("reset", test_reset, false);
