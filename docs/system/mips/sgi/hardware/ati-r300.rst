@@ -239,23 +239,12 @@ default: the card then keeps every behaviour of the Onyx4's, and the pads read
 back what was stored. The Prism's catalogue slot sets
 ``monitor=vga`` (:ref:`prism-graphics-slot`).
 
-``x-gpu=on`` runs the draws on the host GPU, through the process-wide GPU device
-that every GPU-backed graphics device in the machine shares; that device
-picks the adapter, which is a hardware one: a software adapter is refused
-unless ``SGI_GPU=software`` is set, which opens only that. ``SGI_GPU=off``
-makes ``x-gpu=on`` fail at realize, as does a GPU that cannot be opened or
-whose only adapter is software, with the reason in the error, as it does for the
-VPro.
-
-Under ``x-gpu=on`` the GPU does not fall back to the CPU. A failed shader
-dispatch or readback, or a device lost (noticed at the next GPU call), is a
-device fault: the machine stops with a message that says to restart with
-``x-gpu=off``, whose pixels are the same. A
-call the GPU path does not support (a buffer or workgroup count over the
-device's limit) is refused where it is made: a draw is dropped, a scan-out
-shows nothing, and the refusal is logged (``-d guest_errors`` or ``-d unimp``)
-once per distinct text. Nothing re-runs on the CPU. ``x-gpu=off`` runs every
-draw on the CPU.
+``x-gpu=on`` is refused at realize, with "the GPU pipeline is not complete; use
+x-gpu=off". The GPU mode lands once, complete and exact, with no hybrid in
+between, so there is no partial GPU path to ask for. ``x-gpu=off`` (the default)
+runs every draw on the CPU. The shader-offload back end of the Rust engine
+(``rust/ati-r300/src/gpu.rs`` and its parity tests) stays in the tree and is
+not reachable from QEMU: the pipeline design reuses its soft-float shader code.
 
 The device exists only in a QEMU built with ``--enable-rust`` and the Rust GPU
 library, whose build needs ``bindgen`` and links every graphics engine
@@ -682,7 +671,8 @@ Draw path
 =========
 
 The engine runs the vertex and fragment programs in integer soft-float
-(fp32 vertex, fp24 fragment), so a CPU run and a GPU run give the same words;
+(fp32 vertex, fp24 fragment), so a CPU run and a run of the shader-offload
+back end (kept in the tree, unreachable from QEMU) give the same words;
 each draw is rasterised in slices of 32,768 fragments so a large one does not
 hold the machine. The rasteriser, texture unit, blender, stencil and depth
 tests, clipping and the colour and depth buffers are the engine's own
@@ -872,9 +862,8 @@ a sprite).
 
 Not modelled: the user clip plane expansion of a point (``PS_UCP_MODE``),
 point sprite state vectors 1030 and 1031 and anti-aliased points.
-``x-gpu=on`` draws points exactly as ``x-gpu=off`` does: the rectangle, the
-texture lookup and the colour and depth stores run on the host for both back
-ends, and only the vertex and fragment programs may run on the adapter.
+The rectangle, the texture lookup and the colour and depth stores run on the
+host.
 
 .. _sgi-ati-r300-tiled-3d:
 
@@ -1155,11 +1144,9 @@ and colour mask, which its pipe count changes) and its 4x multisample colour ord
 Hyper-Z and its memory; byte-swapped surfaces; cube-map faces and volume layers (the texture unit
 already refuses them); micro tiled scan-out (Linux refuses it, and the fbdev
 buffer is untiled); a partial micro block write by the clear; and texture formats
-beyond those of :ref:`sgi-ati-r300-tex-formats`. The GPU back end runs shader kernels and the
-scan-out conversion only; the tiled addressing of the colour, depth and
-texture memory is in the engine's fragment store and lookup, which run on the
-host for both back ends, so ``x-gpu=on`` draws to tiled surfaces exactly as
-``x-gpu=off`` does and never reads or writes an untiled layout.
+beyond those of :ref:`sgi-ati-r300-tex-formats`. The tiled addressing of the colour, depth and texture memory is in the
+engine's fragment store and lookup, which run on the host, and never read or
+write an untiled layout.
 
 Features no Linux guest asks for
 --------------------------------
@@ -1269,9 +1256,8 @@ stops for it.
 
 Not modelled: scan-out from system memory (the CRTC offsets and the cursor stay
 in board memory), byte-swapped buffers (refused, as in board memory) and the
-write-combining of the card's memory controller. ``x-gpu=on`` stores and
-samples system memory on the host, as it does board memory: the GPU back end
-sees neither, so a surface in system memory behaves the same on both.
+write-combining of the card's memory controller. The engine stores and samples
+system memory on the host, as it does board memory.
 
 .. _sgi-ati-r300-linux-3d:
 
@@ -1605,8 +1591,9 @@ of 255 over 20 steps; the 8-bit pixel is the host's. What the chip rounds to is
 *unknown*.
 
 The texture unit's instruction words and the fragment arithmetic are the same
-on every chip, and the R390 mode changes none of it. The GPU back end refuses a
-program that names a temporary above 31 and runs everything else.
+on every chip, and the R390 mode changes none of it. The shader-offload back end,
+kept in the tree and unreachable from QEMU, refuses a program that names a temporary above 31 and
+runs everything else.
 
 **Limits.** Mesa's R420 limits are 512 ALU, 512 texture instructions, 64
 temporaries, four nodes and 4021 pixels for a render target, a point and a line
@@ -1730,8 +1717,8 @@ order is a *software expectation*: it is what the shipped IRIX GL driver's
 software address routine computes (run in an emulator, both builds agreeing), and
 that the display controller fetches in the same order is *inferred*. No capture
 or silicon check exists. The micro-tile line buffer field (bits 11:10) has no
-effect. The GPU back end gets the picture after the CPU has read it through the
-formula into linear rows, so both back ends show the same words.
+effect. The shader-offload back end, kept in the tree and unreachable from QEMU, gets the picture after the
+CPU has read it through the formula into linear rows, so both back ends show the same words.
 
 These cases are refused by name, because no source says what the chip does: a
 tile bit without macro tiling or without X/Y start mode, X/Y mode on a linear
@@ -1862,11 +1849,11 @@ the ring in little-endian dwords and through the ring's byte swap field, the
 pump running a ring longer than one pull, both consoles, the legacy VGA decode
 beside a second VGA card, the second function and migration round trips. It
 needs an ``x86_64-softmmu`` build with the card enabled (see
-:ref:`sgi-ati-r300-properties`). It does not run a draw or the GPU back end. The
+:ref:`sgi-ati-r300-properties`). It does not run a draw or the shader-offload back end. The
 engine's own tests (``cargo test`` in ``rust/ati-r300``) cover the command
 processor, the registers Linux's ``radeon`` probe reads first, each refusal and
-the draw scenes, which the GPU package runs on
-every adapter and compares word for word with the CPU run. They also drive the
+the draw scenes, which the GPU package (the unreachable back end's parity tests, run by ``cargo``, not
+by QEMU) runs on every adapter and compares word for word with the CPU run. They also drive the
 DDC pads with a bit-banging master written to ``i2c-algo-bit``'s protocol and
 read the EDID back, and check the comparators, the index and data ports, the
 10-bit palette port and the storage registers of :ref:`sgi-ati-r300-monitor`,
@@ -1915,8 +1902,7 @@ drives as an ordinary PCI function behind a Bridge-family chip. The
 ``onyx4-g2`` topology builds the G2 graphics brick as a second :term:`PIC` and
 offers one pipe at PCI device 1 of each of its two heads,
 ``-device ati-r300,bus=pic-g2-head-0.0,addr=1`` and ``bus=pic-g2-head-1.0``; a
-pipe is fitted only when asked for (:ref:`sgi-ip53-graphics`). The two pipes
-share the one process-wide GPU device under ``x-gpu``. The model catalogue
+pipe is fitted only when asked for (:ref:`sgi-ip53-graphics`). The model catalogue
 calls this family ``voyager``, after SGI's publicly reported program name for
 the Onyx4 UltimateVision graphics (`fxguide, July 2003
 <https://www.fxguide.com/fxfeatured/exclusive_coverage_of_sgi_2003_new_product_line_-_part_1_-_overview/>`__;
