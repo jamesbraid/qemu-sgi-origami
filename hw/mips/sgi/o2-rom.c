@@ -440,11 +440,8 @@ static MemTxResult at29_load_byte(SGIO2ROMState *s, uint32_t address,
     s->at29_load[index] = value;
     s->at29_last_address = address;
     s->at29_last_data = value;
-    if (first_load && s->at29_loaded_count == AT29_SECTOR_SIZE) {
-        at29_start_program(s, now);
-    } else {
-        at29_schedule(s, now + AT29_LOAD_NS);
-    }
+    /* Loading ends only when 150 us pass without another byte. */
+    at29_schedule(s, now + AT29_LOAD_NS);
     if (tracing && (attempt <= 2 || !(attempt & (attempt - 1)) ||
                     s->at29_phase == AT29_BUSY)) {
         trace_o2_at29_load(address, s->at29_phase, s->at29_sector,

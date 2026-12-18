@@ -126,16 +126,17 @@ bus error. The staged bytes and the timer are discarded, and nothing from
 that load reaches the array when later deadlines pass. The data sheet does
 not say what the part does with a byte from another sector, so the abort is
 an *approximation*. With protection off, a program cycle needs no command
-prefix. When the 150 µs timer expires, or when the 256th distinct byte
-arrives, the part turns busy. The write completes 10 ms after the last byte loaded. It
-always takes the full 10 ms, an *approximation*: the data sheet gives 10 ms
-as a maximum.
+prefix. When the 150 µs timer expires the part turns busy, even after the
+256th distinct byte: the data sheet gives no separate rule that waits for a
+full sector (:re:`chips devices/at29c040a/README.md#byte-load-program-cycle-established-p-2
+@183d573319ee; established; spec page`). The write completes 10 ms after the
+last byte loaded. It always takes the full 10 ms, an *approximation*: the
+data sheet gives 10 ms as a maximum.
 
-The model counts distinct byte positions. A byte loaded a second time
-replaces the staged value and restarts the 150 µs timer, but does not count
-towards the 256, so 256 writes that cover fewer positions still wait for the
-timer. A byte value of ``0xff`` counts as loaded. The data sheet does not
-describe a repeated load (*approximation*).
+The model counts distinct byte positions, used when the cycle ends to tell a
+full sector from a partial one. A byte loaded a second time replaces the
+staged value and restarts the 150 µs timer. A byte value of ``0xff`` counts as
+loaded. The data sheet does not describe a repeated load (*approximation*).
 
 Bytes of the sector that were not loaded are written as ``0xff``. The data
 sheet is inconsistent here. It says unloaded bytes "will be erased to read
@@ -309,8 +310,8 @@ behaviour during a load and during a program cycle.
 ``/sgi/o2-rom/at29-partial-abort`` pins the abort on a byte from another
 sector, ``/sgi/o2-rom/at29-partial-counts`` the distinct-position count and
 repeated loads, ``/sgi/o2-rom/at29-partial-protection`` protection after a
-partial load, ``/sgi/o2-rom/at29-full-sector-starts-busy`` the refused write
-during a program cycle, ``/sgi/o2-rom/at29-protection`` the polling of a
+partial load, ``/sgi/o2-rom/at29-full-sector-starts-busy`` that a full sector stays
+in the load phase for 150 µs and then refuses writes during the program cycle, ``/sgi/o2-rom/at29-protection`` the polling of a
 protected write and ``/sgi/o2-rom/at29-refused-sequences`` the refusal of the
 disable, identification and lockout sequences at the third byte for the
 data values ``0x90``, ``0xf0`` and ``0x80``.

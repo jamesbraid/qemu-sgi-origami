@@ -348,15 +348,16 @@ static void test_at29_sector_program(void)
     qtest_writeq(qts, MACE_MISC, 0);
     g_assert_cmpint(memtx_writeb(qts, ROM_BASE + sector + 256, 0x77),
                     ==, MEMTX_OK);
+    /* The program cycle starts when the 150 us load window closes. */
+    qtest_clock_step(qts, 150000);
     poll0 = qtest_readb(qts, ROM_BASE + sector + 255);
     poll1 = qtest_readb(qts, ROM_BASE + sector + 255);
     g_assert_cmphex((poll0 ^ data[255]) & 0x80, ==, 0x80);
     g_assert_cmphex((poll0 ^ poll1) & 0x40, ==, 0x40);
-    qtest_clock_step(qts, 149999);
     poll0 = qtest_readb(qts, ROM_BASE + sector + 256);
     poll1 = qtest_readb(qts, ROM_BASE + sector + 256);
     g_assert_cmphex((poll0 ^ poll1) & 0x40, ==, 0x40);
-    qtest_clock_step(qts, 10 * 1000 * 1000 - 150000);
+    qtest_clock_step(qts, 10 * 1000 * 1000 - 150000 - 1);
     g_assert_cmphex((qtest_readb(qts, ROM_BASE + sector + 255) ^
                      data[255]) & 0x80, ==, 0x80);
     qtest_clock_step(qts, 1);
@@ -401,6 +402,9 @@ static void test_at29_full_sector_starts_busy(void)
     data[255] = seed[sector + 255];
     qtest_writeq(qts, MACE_MISC, 1);
     at29_load_sector(qts, sector, data);
+    /* The 256th byte does not end the load: reads still see the array. */
+    g_assert_cmphex(qtest_readb(qts, ROM_BASE + sector + 255), ==, data[255]);
+    qtest_clock_step(qts, 151 * 1000);
     poll0 = qtest_readb(qts, ROM_BASE + sector + 255);
     poll1 = qtest_readb(qts, ROM_BASE + sector + 255);
     g_assert_cmphex((poll0 ^ data[255]) & 0x80, ==, 0x80);
@@ -768,6 +772,9 @@ static void test_at29_partial_counts(void)
             qtest_clock_set(qts, loaded + 149999);
             at29_assert_sector(qts, sector, array + sector, array);
             qtest_clock_step(qts, 1);
+        }
+        if (counts[test] == 256) {
+            qtest_clock_set(qts, loaded + 150000);
         }
         at29_assert_polling(qts, sector + last, expected[last]);
         qtest_clock_set(qts, loaded + 9999999);
