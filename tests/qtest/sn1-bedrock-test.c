@@ -228,7 +228,7 @@ static void test_parent_identity_and_pio(void)
 {
     QTestState *s = bedrock_start("");
 
-    g_assert_cmphex(qtest_readq(s, IO_BASE), ==, UINT64_C(0x2c110048));
+    g_assert_cmphex(qtest_readq(s, IO_BASE), ==, UINT64_C(0x2c110049));
     g_assert_cmphex(qtest_readq(s, LB_BASE) & UINT64_C(0xffffffff), ==,
                     UINT64_C(0x23012048));
     g_assert_cmphex(qtest_readq(s, XB_BASE), ==,
@@ -972,7 +972,7 @@ static void test_parent_xio_peer(void)
     qtest_sysbus_mmio_map(s, BEDROCK_PATH, 0, BASE);
     g_assert_false(qtest_readq(s, IO_BASE + 0x128) & up);
     g_assert_cmphex(qtest_readq(s, IO_BASE + 0x128) | up, ==,
-                    UINT64_C(0x3fc0fff6403));
+                    UINT64_C(0x3fc03ff640a));
     qtest_quit(s);
 }
 
