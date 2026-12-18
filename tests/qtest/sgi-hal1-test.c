@@ -416,6 +416,7 @@ static void bump(Prog *p, uint32_t addr)
 /* Passes of the spin loop that no catch-up of one slice or so could exceed. */
 #define SPIN_LIMIT  5000
 static uint32_t irq_ipr, irq_enable, irq_sr;
+static bool irq_force_soft;
 
 /* Unmask: SR's interrupt mask bits are 9:8; zero admits every level. */
 static void unmask(Prog *p)
@@ -454,6 +455,9 @@ static void build_irqb(Prog *p)
     hal1_write(p, 10, 1);
     movep(p, X_IPR, irq_ipr);
     unmask(p);
+    if (irq_force_soft) {
+        hal1_write(p, 8, 0x00);
+    }
     emit2(p, JMP, TEXT_ADDR + p->n);
     pad_to(p, HANDLER);
     hal1_write(p, 8, 0x14);
@@ -1116,6 +1120,23 @@ static void test_irqb_masked(void)
     check_irqb(0x0008, 0x0f, 0, 0);
 }
 
+/* The forced soft source reaches IRQB with enable bit 4 clear. */
+static void test_irqb_soft(void)
+{
+    Rig r = start("", true);
+
+    irq_ipr = 0x0008;
+    irq_enable = 0x0f;
+    irq_force_soft = true;
+    run_prog(&r, build_irqb);
+    qtest_clock_step(r.qts, 1000 * US);
+    g_assert_cmpuint(word(&r, N_IRQB), ==, 1);
+    qtest_clock_step(r.qts, 8000 * US);
+    g_assert_cmpuint(word(&r, N_IRQB), ==, 1);
+    irq_force_soft = false;
+    qtest_quit(r.qts);
+}
+
 /* IRQB's field is bits 4:3: 0xb009 delivers it, 0x3000 and zero do not. */
 static void test_irqb_ipr(void)
 {
@@ -1486,6 +1507,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-hal1/irqa-disabled", test_irqa_disabled);
     qtest_add_func("/sgi-hal1/irqb", test_irqb);
     qtest_add_func("/sgi-hal1/irqb-masked", test_irqb_masked);
+    qtest_add_func("/sgi-hal1/irqb-soft", test_irqb_soft);
     qtest_add_func("/sgi-hal1/irqb-ipr", test_irqb_ipr);
     qtest_add_func("/sgi-hal1/ipr-fields", test_ipr_fields);
     qtest_add_func("/sgi-hal1/ssi-irq", test_ssi_irq);
