@@ -1649,6 +1649,7 @@ static void test_reset_handshake_via_bar(const void *data)
     ind_mem_writel(&b, BCM_SRAM_FW_MBOX, BCM_FW_MAGIC);
     g_assert_cmphex(ind_mem_readl(&b, BCM_SRAM_FW_MBOX), ==,
                     BCM_FW_HANDSHAKE_DONE);
+    ind_mem_writel(&b, 0x2000, 0x12345678);
 
     bar_writel(&b, BCM_MISC_CFG, BCM_MISCCFG_RESET);
 
@@ -1656,6 +1657,8 @@ static void test_reset_handshake_via_bar(const void *data)
      * The reset trigger self-clears; the driver polls MISC_CFG bit 0 for it.
      */
     g_assert_cmphex(bar_readl(&b, BCM_MISC_CFG) & BCM_MISCCFG_RESET, ==, 0);
+    /* Internal memory is unchanged by the reset. */
+    g_assert_cmphex(ind_mem_readl(&b, 0x2000), ==, 0x12345678);
 
     /* The reset leaves the mailbox reading ready for the post-reset poll. */
     g_assert_cmphex(ind_mem_readl(&b, BCM_SRAM_FW_MBOX), ==,

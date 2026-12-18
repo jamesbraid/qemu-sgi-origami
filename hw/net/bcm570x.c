@@ -975,10 +975,10 @@ static void bcm570x_reset_rx_queue(Bcm570xState *s)
 
 /*
  * A global reset (the driver's write of MISC_CFG.RESET_CORE_CLOCKS, by either
- * access path) returns the register file and the on-chip SRAM to their reset
- * values, re-arms the SRAM handshake mailbox to the firmware-ready complement
- * (the on-chip bootcode's ready signal), and re-populates
- * the MAC-address mailbox the bootcode also owns. Writing the magic through
+ * access path) returns the register file to its reset values, keeps the
+ * on-chip SRAM, re-arms the SRAM handshake mailbox to the firmware-ready
+ * complement (the on-chip bootcode's ready signal), and re-populates the
+ * MAC-address mailbox the bootcode also owns. Writing the magic through
  * the complementing mailbox leaves the ready value, so a driver that wrote
  * the magic before the reset (bge/tg3) still reads ready afterwards. The
  * trigger bit is not written back, so MISC_CFG bit 0 self-clears for the
@@ -989,7 +989,7 @@ static void bcm570x_global_reset(Bcm570xState *s)
 {
     bcm570x_bufmgr_cancel_start(s);
     memset(s->regfile, 0, sizeof(s->regfile));
-    memset(s->sram, 0, sizeof(s->sram));
+    /* The guide: internal memory "remains unchanged after reset". */
     s->tx_cons = 0;
     s->status_tx_cons = 0;
     s->status_rx_prod = 0;
