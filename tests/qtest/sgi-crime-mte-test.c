@@ -1090,6 +1090,30 @@ static void test_clip_bitmap(void)
     release_profile(s);
 }
 
+static void test_clip_no_flag_bit(void)
+{
+    uint16_t entries[16];
+    QTestState *s = start();
+    uint64_t a = 3 * 65536ULL + 127 * 512;
+    uint64_t b = 9 * 65536ULL;
+
+    /* The kernel loader sets no flag bit in a clip ID entry. */
+    clip_entries(entries);
+    for (unsigned i = 0; i < 16; i++) {
+        entries[i] &= 0x7fff;
+    }
+    clip_program(s, entries);
+    qtest_memset(s, a + 6, 0x5a, 5);
+    qtest_memset(s, b + 6, 0x5a, 5);
+    clip_setup(s, 7, 127, 9, 128, 0x55);
+    g_assert_cmpint(memtx_writel(s, MTE + 0x870, 0), ==, MEMTX_OK);
+    assert_bytes(s, a + 7, 3, 0x55);
+    assert_bytes(s, b + 7, 3, 0x55);
+    g_assert_cmphex(qtest_readb(s, a + 6), ==, 0x5a);
+    g_assert_cmphex(qtest_readb(s, b + 10), ==, 0x5a);
+    release_profile(s);
+}
+
 static void clip_stopped(QTestState *s)
 {
     g_autoptr(QDict) status =
@@ -3081,6 +3105,8 @@ int main(int argc, char **argv)
     add_case("sgi/crime/mte/clip/start-forms", test_clip_start_forms,
              NULL, NULL, "legacy-software");
     add_case("sgi/crime/mte/clip/bitmap", test_clip_bitmap,
+             NULL, NULL, "legacy-software");
+    add_case("sgi/crime/mte/clip/no-flag-bit", test_clip_no_flag_bit,
              NULL, NULL, "legacy-software");
     add_case("sgi/crime/mte/clip/aliases", test_clip_aliases,
              NULL, NULL, "legacy-software");

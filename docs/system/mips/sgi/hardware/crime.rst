@@ -1538,12 +1538,17 @@ on a write at ``+0x800`` from the register. Linear TLB entries are
 32-bit page numbers with bit 31 set, and the frame buffer TLBs hold
 16-bit tile entries with bit 15 set, four to a doubleword
 (NetBSD ``crmfbreg.h`` and ``crmfb.c``, *software expectation*). The
-model's clip ID clear takes bit 15 of a clip ID entry as valid and bits 14:0
-as the tile, an *approximation*: the one kernel loader sets no flag bit in an
-entry, and whether the engine ignores or requires bit 15 there is *unknown*
-(:re:`crime devices/re/registers.md#register-tlb_cid
-@1d0055d4a209; unknown; software`). The MTE mode word has the copy flag in
-bit 11, the stipple enable in bit 10, the pixel depth in bits 9:8, source
+model's clip ID clear takes bits 14:0 of a clip ID entry as the tile, and
+ignores bit 15 and treats a zero tile as an unloaded entry, each an
+*approximation*. The one kernel loader sets no flag bit in an entry
+(:re:`crime devices/re/clip-id.md#the-translation-table
+@1d0055d4a209; software expectation; software`), and whether the engine
+ignores or requires bit 15 there is *unknown*
+(:re:`crime devices/re/clip-id.md#unknown
+@1d0055d4a209; unknown; software`). The page gives the tile as 14 bits and
+the model keeps 15, since memory from ``0x40000000`` needs tile bit 14 and
+the model's other tile tables mask ``0x7fff``, an *approximation*. The MTE
+mode word has the copy flag in bit 11, the stipple enable in bit 10, the pixel depth in bits 9:8, source
 type in 7:5, destination type in 4:2 and the ECC flags in bits 1:0 (:src:`sgi-crime-1.5-spec PDF p. 184-185`).
 
 What the model implements depends on the options:
