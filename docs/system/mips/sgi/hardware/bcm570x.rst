@@ -253,7 +253,7 @@ column shows the model's behaviour.
      - MAC addresses 1 to 3
      - ``0``
      - RW
-     - Source address slots 1-3 only. Not used for receive.
+     - Receive filter slots; slot 0 only is used as the transmit source.
    * - ``0x044c``
      - MII communication
      - ``0``
@@ -274,7 +274,13 @@ column shows the model's behaviour.
      - Receive MAC mode
      - ``0``
      - RW
-     - Bit 1 enables receive. Bit 0 reads back zero.
+     - Bit 1 enables receive and bit 8 is promiscuous mode. Bit 0 reads
+       back zero.
+   * - ``0x0470``-``0x047c``
+     - Multicast hash table
+     - ``0``
+     - RW
+     - 128-bit multicast filter, register 0 first.
    * - ``0x2440``-``0x2448``
      - Jumbo receive ring control block
      - ``0``
@@ -672,11 +678,20 @@ queued in the backend:
 - the return ring is configured and has a free slot,
 - a buffer is posted on the standard ring, or on the enabled jumbo ring.
 
-The address filter accepts any frame with the group bit set (broadcast and
-multicast) and any unicast frame for MAC address slot 0. The model
-implements no hash filter, promiscuous mode, VLAN stripping or receive
-rules. Frames shorter than 60 bytes are padded to 60. Frames over 9600
-bytes are dropped with ``LOG_GUEST_ERROR``.
+The address filter follows the guide's packet filtering chapter
+(:src:`broadcom-57xx-pg105-r p. 168-169`, *established*; :re:`chips
+devices/bcm5701/README.md#multicast-hash @183d573319ee; established; spec
+page`). With the promiscuous bit (``0x0468`` bit 8) set, every frame is
+accepted. Otherwise a unicast frame must match one of the four station
+address slots at ``0x0410``-``0x042c``, and a multicast frame needs its bit
+in the 128-bit hash table at ``0x0470``-``0x047c``: the low seven bits of
+the CRC-32 of the six address bytes pick the bit. Bits 6:5 choose the
+register (0 is ``0x0470``) and bits 4:0 the bit within it. A broadcast
+frame is always accepted; the guide's wording puts broadcast behind the
+hash, so this is an *approximation* the drivers rely on. The model
+implements no VLAN stripping or receive rules. Frames shorter than 60
+bytes are padded to 60. Frames over 9600 bytes are dropped with
+``LOG_GUEST_ERROR``.
 
 A frame no longer than the standard ring's maximum length takes a standard
 buffer. A longer frame takes a jumbo buffer, which must be large enough
@@ -1035,9 +1050,9 @@ Model limits
   failures log ``LOG_GUEST_ERROR``.
 - ``MISC_CTL`` bits other than the two interrupt controls are stored;
   ``PCISTATE`` is read-only.
-- The MAC has no statistics, flow control, VLAN, hash filter, promiscuous
-  or wake-on-LAN logic. MAC status changes only with ``link-change-status``,
-  which sets the link-state-changed bit when negotiation settles.
+- The MAC has no statistics, flow control, VLAN or wake-on-LAN logic. MAC
+  status changes only with ``link-change-status``, which sets the
+  link-state-changed bit when negotiation settles.
 - Autopolling the PHY is absent. The PHY has no forced mode, no loopback
   and no power-down, and answers every MII address.
 - Frame size is limited to 9600 bytes both ways.
