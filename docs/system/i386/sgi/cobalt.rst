@@ -403,9 +403,9 @@ zero, writes 4 into them before it sets bit 8 (*software expectation*, HAL), and
 start-up (*software expectation*, PROM 1.1005); what the field
 means is *unknown*. The PROM reads and writes the register back as a whole
 and holds what it wrote (*software expectation*, PROM 1.1005).
-Where the identification field sits, what value it holds and whether the
-controller starts enabled or disabled are all *unknown*. The boot log line that Linux prints for it on a real machine
-would settle the first two. The model resets the register to 0, keeps
+What value the field holds and whether the controller
+starts enabled or disabled are *unknown*. The boot log line that Linux prints
+for it on a real machine would settle the value. The model resets the register to 0, keeps
 bit 8 and bits 27:24 as written and reads every other bit as 0
 (*approximation*). Entries deliver only while bit 8 is set
 (*approximation*).
