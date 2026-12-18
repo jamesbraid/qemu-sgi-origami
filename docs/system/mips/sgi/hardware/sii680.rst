@@ -75,13 +75,20 @@ Identity
      - ``0x02``
      - *observed*: the 330 console prints "chipset revision 2". The PROM
        prints the byte and tests nothing else in it (*software expectation*).
-   * - Class, interface, subsystem ids
-     - IDE ``0x0101``, ``0x85`` (bus master, both channels native); 0
+   * - Class, interface
+     - IDE ``0x0101``, ``0x85`` (bus master, both channels native)
      - *approximation*; the real values are *unknown*. The PROM's SiI680
        driver never tests them (*software expectation*), but how its PCI layer
        uses class and prog-if is unread, so whether any class works is
        *unknown*. The console's "100% native mode" shows native mode was set
        (*observed*).
+   * - Subsystem ids
+     - ``0x1095:0x0680``
+     - *inferred*: the SiI0680A data sheet resets them to these values, and
+       a flash or EEPROM can replace them. The 330's board and revision 2
+       part are not shown to match, and the model keeps no replacement path
+       (:re:`chips devices/sii680/README.md#pci-identity-and-bars
+       @183d573319ee; inferred; spec page`).
    * - Function, pin
      - one function, INTA
      - *observed*: the console shows ``0000:d1:04.0`` on pin A. The model's
@@ -356,7 +363,7 @@ Limits and departures
 
 - Slot and bus: the model has device 4 of head 1 on bus ``02``; the 330 has
   ``d1:04.0`` (*observed*) behind bridges of *unknown* parts.
-- Class and interface, subsystem ids, BAR sizes, power-up clock, cable bit,
+- Class and interface, BAR sizes, power-up clock, cable bit,
   timing and clock registers and every register beyond the lists above are
   each an *approximation*, with the real value *unknown*. Timing and clock
   registers have no effect and unlisted BAR 5 offsets read 0. An
