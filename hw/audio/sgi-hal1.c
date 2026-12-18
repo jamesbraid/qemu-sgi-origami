@@ -350,7 +350,7 @@ static int ipr_level(SGIHal1State *s, unsigned shift)
 /* HAL1's interrupt output: an enabled source (enable is active low) pending. */
 static bool hal1_irqb(SGIHal1State *s)
 {
-    return (~s->hal1_status & ~s->hal1[HAL1_INT_ENABLE] & 0x0f) != 0;
+    return (~s->hal1_status & ~s->hal1[HAL1_INT_ENABLE] & HINT_ALL) != 0;
 }
 
 /* Drop every request, so the next sync raises them at the new priorities. */

@@ -196,13 +196,16 @@ microcode's start-up needs:
    * - 7, write
      - the enable, one bit per source, active low: the array's interrupt
        output (the DSP's IRQB) is high while a source with an event has its
-       enable bit clear, for sources 0 to 3. Bit 4, the soft source, drives
-       nothing. Every value is accepted: the microcode stores ``0x0f``,
-       ``0x02`` and ``0x00`` (the last in its receive-block handler), and
-       none sets bit 4
-     - the sense, active low, is *inferred*; what bit 4 enables is *unknown*;
-       the stores are *software expectation*, per chips
-       ``platforms/ip20/audio-microcode.md`` at ``cfd636fa``
+       enable bit clear, for all five sources including the soft source
+       (bit 4, forced by a status write with bit 4 clear). Every value is
+       accepted: the microcode stores ``0x0f``, ``0x02`` and ``0x00`` (the
+       last in its receive-block handler), and none sets bit 4
+     - the sense, active low, is *inferred*; the stores are *software
+       expectation*, per chips ``platforms/ip20/audio-microcode.md`` at
+       ``cfd636fa``. The soft source reaching IRQB with enable bit 4 clear is
+       a *software expectation* (the audio diagnostic alone; :re:`chips
+       devices/hal1/README.md#interrupts @183d573319ee; software
+       expectation; software`)
    * - 0, 1, 2, 6, 9, 11, 12, write
      - stored and shown in the ``hal1-regN`` properties, with no effect
      - effects *unknown*
