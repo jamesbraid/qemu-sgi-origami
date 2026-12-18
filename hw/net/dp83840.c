@@ -133,13 +133,10 @@ static void dp83843_resolve(DP83840State *s)
 /* The link bit latches low on hardware; the live level satisfies both reads. */
 static uint16_t dp83840_status(DP83840State *s)
 {
-    uint16_t status = MII_BMSR_EXTCAP | MII_BMSR_AUTONEG |
+    uint16_t status = MII_BMSR_EXTCAP | MII_BMSR_AUTONEG | MII_BMSR_MFPS |
                       MII_BMSR_100TX_FD | MII_BMSR_100TX_HD |
                       MII_BMSR_10T_FD | MII_BMSR_10T_HD;
 
-    if (s->dp83843) {
-        status |= MII_BMSR_MFPS;
-    }
     if (s->dp83843) {
         uint16_t phy_status = dp83843_status(s);
 

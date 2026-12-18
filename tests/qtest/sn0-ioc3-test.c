@@ -6347,6 +6347,8 @@ static void test_the_transceiver_reset_values(const void *data)
  * link already live answered these wrong.
  */
     g_assert_cmphex(phy_read(qts, PHY_ADDRESS, 0x01) & 0xf83f, ==, 0x7809);
+    /* The datasheet default also has preamble suppression (bit 6) set. */
+    g_assert_cmphex(phy_read(qts, PHY_ADDRESS, 0x01), ==, 0x7849);
     g_assert_cmphex(phy_read(qts, PHY_ADDRESS, 0x05) & 0xe3ff, ==, 0x0000);
     g_assert_cmphex(phy_read(qts, PHY_ADDRESS, 0x06) & 0x001f, ==, 0x0000);
 }
