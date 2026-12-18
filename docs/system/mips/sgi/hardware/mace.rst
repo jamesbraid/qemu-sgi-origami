@@ -783,11 +783,16 @@ The specification calls the counter read-only in its text and read/write in its
 register table :src:`sgi-mace-2.0-spec p. 147-148`; the model makes it
 read-only, an *approximation*. It does not give the reset value of a compare
 register, *unknown*; the model reads 0 and logs ``LOG_UNIMP`` if the register
-was never written. The specification does not say whether a compare value equal
-to the current count matches at once or only after 2^32 ticks, *unknown*; the
-model arms nothing and logs ``LOG_UNIMP``. The model's UST starts at reset. The
+was never written. The specification does not describe a compare value equal
+to the current count; the chips page infers it matches at once, from the
+equality rule and four compare checks in each cycle, *inferred* (:re:`chips
+devices/mace_timer/README.md#interrupts
+@e11ddacbf4b8; inferred; spec page`). The model arms nothing and logs
+``LOG_UNIMP``, an *approximation*. The model's UST starts at reset. The
 register table lists timestamp offsets for video inputs and the video output at
-``0x340038`` to ``0x34004f``, which are absent.
+``0x340038`` to ``0x34004f``, which are absent: the video block in
+``hw/mips/sgi/mace-video.c`` is instantiated only by a test fixture and no
+machine maps it.
 
 Serial ports
 ============
@@ -1450,7 +1455,9 @@ Model limits
 - The model has no parallel port, machine I2C interface, video inputs or
   output, PCI interrupt inputs 3 to 7, the PCI I/O window at
   ``0x1_0000_0000``, DP-RAM, game port or UST test mode. Accesses log
-  ``LOG_UNIMP`` and read zero.
+  ``LOG_UNIMP`` and read zero. A standalone video block
+  (``hw/mips/sgi/mace-video.c``) is instantiated only by a test fixture; no
+  machine maps it.
 - The PCI error flags other than master abort, illegal transaction and
   the interrupt-test bit, and the arbiter and read-ahead behaviours
   are absent. The PCI control register refuses writes outside
