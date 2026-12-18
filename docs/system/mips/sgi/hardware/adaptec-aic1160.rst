@@ -48,8 +48,8 @@ identical in the driver builds for all three platforms.
 
 Owners' reports establish what IRIX shows of the board and what it carries:
 
-- A two-port :term:`XIO` card with an AIC-1160 and its ``hinv`` line and loop
-  initialisation log, :src:`usenet-4197ca17`.
+- A two-port :term:`XIO` card with two AIC-1160 chips and its ``hinv`` line
+  and loop initialisation log, :src:`usenet-4197ca17`.
 - The hardware-graph paths of the board's two controllers,
   :src:`usenet-3be73104`.
 - An Octane ``hinv`` listing two AIC-1160 controllers, :src:`usenet-3a0602c2`.
@@ -60,8 +60,11 @@ Identity
 ========
 
 The board is a two-port Fibre Channel XIO controller, sold as the XT-FC-2P
-(*observed*, :src:`usenet-3fafc818`). Its chip is marked AIC-1160
-(*observed*, :src:`usenet-3adb3ac0`). IRIX reports each port as an
+(*observed*, :src:`usenet-3fafc818`). It carries two AIC-1160 chips, one
+per :term:`Bridge` slot (*software expectation*, :re:`chips
+devices/xio_fc/README.md#composition
+@e11ddacbf4b8; software expectation; software`), and a chip is marked
+AIC-1160 (*observed*, :src:`usenet-3adb3ac0`). IRIX reports each port as an
 ``Integral SCSI controller`` with ``Version Fibre Channel AIC-1160,
 revision 2``, and owners also report revision 1 (*observed*,
 :src:`usenet-4197ca17`, :src:`usenet-3a0602c2`). The hardware graph names
@@ -326,9 +329,9 @@ bank 4 ``0x62``; it tests pages 0 to 2 and leaves page 3 reserved for
 firmware (*software expectation*). The model has four pages and 128 further
 bytes, all plain storage that reads back, and the size select only stores, an
 *approximation*: what the further RAM holds (the driver's description has the
-TCB SRAM and the scatter/gather RAM there) is *unknown*. Page 1 is where the
-loop-initialisation microcode puts the loop-position table (*software
-expectation*); the model does not fill it. The window takes byte and 16-bit
+TCB SRAM and the scatter/gather RAM there) is *unknown*. Page 1 holds the 128-entry valid AL_PA list the
+driver writes at LIP ready (*software expectation*); the model leaves it as
+plain storage. The window takes byte and 16-bit
 accesses.
 
 The driver does not give the chip its ring addresses in registers. It writes
