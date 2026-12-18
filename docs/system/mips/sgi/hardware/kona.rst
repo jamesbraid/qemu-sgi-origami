@@ -1224,8 +1224,12 @@ The general vector carries the cause bits:
   the only thing that raises the cause: a ``0x1e7`` raises no interrupt of
   its own, and no interrupt says a swap is done (*established*; the model
   adds none; :src:`kona bdf9bc6d`).
-- Fatal, bit 8: set when a DMA whose sender waits fails. No vector is
-  sent, an *approximation*.
+- Fatal, bit 8: the model never sets it. On a failed host DMA it sets no
+  cause bit and sends no vector, and only withholds the completion and logs
+  the failure, an *approximation*. No named host-interface cause bit is a
+  response error, and whether the chip has one of its own for a failed DMA
+  is *unknown* (:re:`kona devices/hip/README.md#where-a-failed-host-dma-is-reported
+  @7f9952d46d02; unknown; software`).
 - Low water, bit 1: raised, with the vector, when display-list work and
   every word behind it are done, if the enable register has bit 1 set, and
   at once when bit 1 is enabled on an idle pipe, so that a thread waiting
@@ -1294,6 +1298,11 @@ the one widget ``fabric-hub-widget`` names, an *approximation* that cannot
 express a pipe mastering several Hubs. Guest words are big-endian and
 stored whole. A DMA the fabric cannot complete reaches no RAM and is
 reported to the guest-error log, and the engine withholds the completion.
+A real pipe whose host read gets no reply is *inferred* to raise bit 8
+(``0x100``) of the XG error register at XG+0x6c, not the host-interface
+cause bit above; the model sets no XG error, an *approximation*
+(:re:`kona devices/hip/README.md#where-a-failed-host-dma-is-reported
+@7f9952d46d02; inferred; software`).
 
 
 .. _sgi-kona-drawing:
