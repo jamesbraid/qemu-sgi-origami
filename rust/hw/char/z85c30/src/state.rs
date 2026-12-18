@@ -30,8 +30,13 @@ const RR0_TX_EMPTY: u8 = 0x04;
 const RR1_ALL_SENT: u8 = 0x01;
 const RR1_OVERRUN: u8 = 0x20;
 
+/// WR15 after any reset: the five external/status enables on (bits 7:3), the rest off.
+const WR15_RESET: u8 = 0xf8;
+/// WR7' after any reset (the ESCC layout).
+const WR7P_RESET: u8 = 0x20;
+
 /// Everything one chip holds. The default is the state after a hardware reset.
-#[derive(Default, ToMigrationState)]
+#[derive(ToMigrationState)]
 pub struct Scc {
     /// Write registers, `channel * REGS + number`. WR2 and WR9 are shared and
     /// live in `wr2` and `wr9`; WR7 is the sync character.
@@ -48,6 +53,27 @@ pub struct Scc {
     tx_full: [bool; 2],
     tx_ip: [bool; 2],
     overrun: [bool; 2],
+}
+
+impl Default for Scc {
+    fn default() -> Self {
+        let mut scc = Self {
+            wr: [0; 2 * REGS],
+            wr7p: [0; 2],
+            wr2: 0,
+            wr9: 0,
+            pointer: [0; 2],
+            rx: [0; 2 * FIFO],
+            rx_len: [0; 2],
+            tx_held: [0; 2],
+            tx_full: [false; 2],
+            tx_ip: [false; 2],
+            overrun: [false; 2],
+        };
+        scc.channel_reset(B);
+        scc.channel_reset(A);
+        scc
+    }
 }
 
 impl Scc {
@@ -188,7 +214,8 @@ impl Scc {
 
     fn channel_reset(&mut self, ch: usize) {
         self.wr[ch * REGS..(ch + 1) * REGS].fill(0);
-        self.wr7p[ch] = 0;
+        self.wr[ch * REGS + 15] = WR15_RESET;
+        self.wr7p[ch] = WR7P_RESET;
         self.pointer[ch] = 0;
         self.rx_len[ch] = 0;
         self.tx_full[ch] = false;
