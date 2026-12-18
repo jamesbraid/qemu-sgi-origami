@@ -470,8 +470,12 @@ The first 256 bytes hold the standard :term:`Crosstalk` widget words and the XG'
      - *software expectation*
      - Read at attach. Bits 2:0 must read 1 or the driver refuses the
        board. Bits 5:3 are a map-RAM size code, printed as the
-       code times 32 kilobytes, and bits 7:6 a map-RAM type code;
-       the size table is unknown.
+       code times 32 kilobytes, and bits 7:6 a map-RAM type code. The
+       diagnostic decodes the size code as 0 = 256K entries, 1 = 32K,
+       2 = 64K (the only code it accepts), 3 = 96K, 4 = 128K and 6 = 192K,
+       with 5 and 7 invalid (:re:`chips devices/dm3/dma.md#2-map-ram
+       @e11ddacbf4b8; software expectation; software`); the code a real
+       board presents is *unknown*.
        Image address: :src:`dm2-driver-ip35-1.1.3 0x998`.
    * - ``0x6c``
      - ``xg_error_cause``
@@ -2555,7 +2559,7 @@ an *approximation*; the last column says what would settle it.
      - a capture of ``0x04``
    * - Configuration word ``0x64``
      - ``0x09``: subsystem 1, size code 1, map RAM type 0
-     - a capture of ``0x64`` and the size-code table
+     - a capture of ``0x64``
    * - Widget status ``0x0c`` bit 5
      - clear, so the driver does not warn of a 400 MB/s slot
      - a capture of ``0x0c``
