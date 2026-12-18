@@ -377,7 +377,11 @@ fails the transaction and logs ``LOG_UNIMP``.
      - 32
      - ``0``
      - read-only
-     - Constant zero.
+     - Constant zero, an *approximation*: the model never sets the five
+       command-word error types whose address the kernel reads here, and
+       what silicon latches for other types is *unknown* (:re:`chips
+       devices/heart/README.md#register-inventory
+       @e11ddacbf4b8; inferred; software`).
    * - ``0x20``
      - Control, 64-bit view
      - 64
