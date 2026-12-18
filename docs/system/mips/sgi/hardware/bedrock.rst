@@ -119,8 +119,11 @@ names manufacturer ``0x036`` part ``0xc110`` "Bedrock", a disagreeing
 Bedrock machine and groups the Bedrock with the Hub, whose own table reset
 also reads ``0x24``. The word a real Bedrock returns is *unknown*. The
 model uses ``0x24`` in both words, an *approximation* for the local
-block's word, and leaves bit 0, which the table words set, clear, an
-*approximation*; the ``manufacturer`` property overrides the field. Two Fuel
+block's word. It sets bit 0 of the I/O interface's word as the table
+does (:re:`chips devices/bedrock_ii/registers.md#register-widget_id
+@183d573319ee; software expectation; software`) and leaves it clear in
+the local block's word, an *approximation*; the ``manufacturer`` property
+overrides the field. Two Fuel
 inventories print Bedrock revision 2 and HUB revision 2
 (:src:`sgi-sh-fuel-repair-attempt`,
 :src:`tingo-fuel-irix-console lines 132-145`), *observed* as software
@@ -138,7 +141,7 @@ field 2, an *approximation*.
      - revision 2 (31:28), part ``0x3012`` (27:12), manufacturer
        ``0x24`` (11:1), node 0 (39:32), region size 0 (47:46)
    * - I/O interface widget identification, ``0x400000``
-     - ``0x2c110048``
+     - ``0x2c110049``
      - revision 2, part ``0xc110``, manufacturer ``0x24``; upper half
        zero
 
@@ -1138,9 +1141,13 @@ it; the inbound side takes DMA and interrupt packets from the widgets.
    * - ``0x400020``
      - widget control
      - 23
-     - ``host-widget`` (default ``0xa``)
+     - ``0x4010`` plus ``host-widget`` (default ``0xa``)
      - read/write
-     - Bits 3:0 the Bedrock's own crossbar port; bit 17 direct connect.
+     - Bits 3:0 the Bedrock's own crossbar port; bit 4 tag mode; bits
+       15:13 destination credit; bit 17 direct connect. Reset sets bit 4
+       and credit 2, as the PROM register table does (:re:`chips
+       devices/bedrock_ii/registers.md#register-widget_control
+       @183d573319ee; software expectation; software`).
    * - ``0x400100``
      - local access protection
      - 64
@@ -1173,7 +1180,7 @@ it; the inbound side takes DMA and interrupt packets from the widgets.
    * - ``0x400128``
      - link control and status
      - 42
-     - ``0x3fc0fff6403``
+     - ``0x3fc03ff640a``
      - read/write
      - Bit 13 link up; :ref:`sgi-bedrock-io-link`.
    * - ``0x400130``
@@ -1262,8 +1269,8 @@ it; the inbound side takes DMA and interrupt packets from the widgets.
      -
 
 Other offsets in the unit read zero and drop writes with ``LOG_UNIMP``.
-Except for local access protection, every reset value is an
-*approximation*. On reset the header initialises only some fields of
+Except for the widget identification, widget control, link control
+and local access protection, every reset value is an *approximation*. On reset the header initialises only some fields of
 the request-buffer entries (``hubio.h``); the model
 zeroes them.
 
@@ -1275,10 +1282,15 @@ Link status and widget control
 Link control and status bit 13 is link up; both Linux ports skip the
 node's crosstalk while it is clear (linux-ip35 ``ip35-xtalk.c``), a *software expectation*. The stock PROM also tests it before
 it touches any widget (:src:`ip35-prom-6.210 crosstalk bring-up`). The
-model resets the register to ``0x3fc0fff6403``: link up, remote power,
-link enabled, null timeout 3, maximum retry ``0x3ff``, maximum burst
-``0x3fc`` and data-available select 3, decoded by the header's layout
-(``hubio.h``). The value at power-on is *unknown*. A
+model resets the register to ``0x3fc03ff640a``: link up, remote power,
+link enabled, null timeout 10, maximum retry ``0x3ff``, maximum burst
+``0x3fc`` and data-available select 0, decoded by the header's layout
+(``hubio.h``). The PROM register table's reset word is ``0x3fc03ff040a``,
+the same with bits 14:13 clear (:re:`chips
+devices/bedrock_ii/registers.md#register-link_control
+@183d573319ee; software expectation; software`); the model sets the two
+status bits so a node with a peer reads link up, an *approximation*. The
+value on silicon at power-on is *unknown*. A
 node built without a crosstalk peer reads bit 13 clear and no write can
 set it, *inferred*. Writes keep the defined bits.
 
@@ -1297,7 +1309,11 @@ The line is a wire level: a reset leaves it, and the bridge re-drives it
 after a migration load.
 
 Widget control bits 3:0 reset to the ``host-widget`` property, ``0xa``
-unless the board sets another value, and a reset restores it. The
+unless the board sets another value, and a reset restores it. Bit 4 (tag
+mode) and bits 15:13 (destination credit 2) reset to the PROM register
+table's values (:re:`chips
+devices/bedrock_ii/registers.md#register-widget_control
+@183d573319ee; software expectation; software`). The
 property is the crossbar port where the Bedrock enters its XBridge or
 PIC. The value must be below 16. The ``onyx350`` machine sets ``0xb``,
 which a published PROM trace of a four-processor IP53 module prints as

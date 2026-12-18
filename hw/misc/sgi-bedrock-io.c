@@ -47,10 +47,15 @@
 #define II_BTE0            0x10000
 #define II_BTE1            0x20000
 
-#define II_WIDGET_ID_VALUE ((UINT64_C(0xc110) << 12) | (UINT64_C(0x24) << 1))
+/* Bit 0 is set in the PROM register table's reset word. */
+#define II_WIDGET_ID_VALUE ((UINT64_C(0xc110) << 12) | \
+    (UINT64_C(0x24) << 1) | 1)
 #define II_WIDGET_CONTROL_MASK UINT64_C(0x7fe01f)
+/* Tag mode 1 and destination credit 2; bits 3:0 come from host-widget. */
+#define II_WIDGET_CONTROL_RESET UINT64_C(0x4010)
 #define II_LINK_STATUS_MASK UINT64_C(0x3ff0fff7d3f)
-#define II_LINK_RESET UINT64_C(0x3fc0fff6403)
+/* The PROM table's 0x3fc03ff040a with the link up and remote power bits set. */
+#define II_LINK_RESET UINT64_C(0x3fc03ff640a)
 #define II_LINK_UP (UINT64_C(1) << 13)
 #define II_REMOTE_POWER (UINT64_C(1) << 14)
 #define II_BTE_BUSY (UINT64_C(1) << 20)
@@ -1220,7 +1225,7 @@ static void ii_reset_enter(Object *obj, ResetType type)
 {
     SGIBedrockIOState *s = SGI_BEDROCK_IO(obj);
 
-    s->widget_control = s->host_widget;
+    s->widget_control = II_WIDGET_CONTROL_RESET | s->host_widget;
     /* The PROM register table resets 60 bits, not 64. */
     s->local_protect = UINT64_C(0x0fffffffffffffff);
     s->outbound_access = UINT64_MAX;
