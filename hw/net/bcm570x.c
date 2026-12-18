@@ -214,6 +214,8 @@ DECLARE_INSTANCE_CHECKER(Bcm570xState, BCM570X, TYPE_BCM570X)
 #define BCM570X_MODE_BYTESWAP_DATA  0x00000010u
 #define BCM570X_MODE_WORDSWAP_DATA  0x00000020u
 #define BCM570X_MISC_CFG            0x6804
+#define BCM570X_MISC_LOCAL_CTL      0x6808
+#define BCM570X_LOCALCTL_SET_INTR   0x00000004u
 #define BCM570X_EEPROM_ADDR         0x6838
 #define BCM570X_EEPROM_DATA         0x683c
 #define BCM570X_EEPROM_PIN          0x6840
@@ -1951,6 +1953,14 @@ static void bcm570x_reg_write(Bcm570xState *s, uint32_t off, uint32_t val)
             bcm570x_global_reset(s);
             return;
         }
+        break;
+    case BCM570X_MISC_LOCAL_CTL:
+        /* Set Interrupt is write-only; it does nothing while masked. */
+        if ((val & BCM570X_LOCALCTL_SET_INTR) && !s->irq_masked) {
+            s->irq_pending = true;
+            bcm570x_update_irq(s);
+        }
+        val &= ~BCM570X_LOCALCTL_SET_INTR;
         break;
     case BCM570X_EEPROM_ADDR:
         bcm570x_eeprom_command_write(s, val);
