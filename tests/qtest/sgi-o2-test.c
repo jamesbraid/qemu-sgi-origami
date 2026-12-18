@@ -5119,8 +5119,10 @@ static void test_storage_pio_aic_hcntrl(void)
         g_assert_cmphex(o2_aic_config_read(t.qts, slot, 4) & 7, ==, 6);
         expected[slot - 1] = qtest_readb(t.qts,
             O2_PCI_HIGH_VIEW + offset + 0x84);
+        /* Device register 0x85 is DSLATTIME, a copy of the latency timer. */
+        o2_aic_config_write(t.qts, slot, 0x0c, (0x40 + slot * 4) << 8);
         g_assert_cmphex(qtest_readb(t.qts,
-            AIC_PCI_VIEW + offset + 0x86), ==, 0xff);
+            AIC_PCI_VIEW + offset + 0x86), ==, 0x40 + slot * 4);
     }
     qtest_writeb(t.qts, AIC_PCI_VIEW + 0x1084, 0x14);
     expected[0] = 0x14;

@@ -150,7 +150,7 @@ Answered registers
 ------------------
 
 These registers answer on every instance. None of them pauses the sequencer,
-sets the error state or raises the host interrupt.
+sets the error state or raises the host interrupt, except a write to ``0x85``.
 
 .. list-table::
    :header-rows: 1
@@ -184,6 +184,21 @@ sets the error state or raises the host interrupt.
        OpenBSD (:src:`openbsd-sgi sys/dev/pci/ahc_pci.c`) both read DSCOMMAND0
        at attach, set MPARCKEN and CACHETHEN and write it back, clearing
        DPARCKEN only on Ultra2 parts, *software expectation*.
+   * - ``0x85`` DSLATTIME
+     - A read returns the PCI latency timer's bits 7:2, and zero in bits 1:0
+       (HADDLDSEL, the page select for ``0x88``-``0x8b``). A write has no
+       high host address page to select: it is an unsupported register
+       access and pauses the chip.
+     - The layout is :src:`adaptec-aic-7870-data-book p. 135`, *established*
+       for the AIC-7870 and *inferred* for the AIC-7880. The book prints the
+       register read-only and its bit summary makes HADDLDSEL writable. Linux
+       calls the offset DSCOMMAND1. HADDLDSEL zero is the reset value and the
+       only one the model reads, an *approximation*: a write of 1 stays
+       refused until a guest uses the high address page. The PCI latency timer,
+       which DSLATTIME copies, has bits 7:2 writable and bits 1:0 reading
+       zero (:src:`adaptec-aic-7870-data-book p. 117`), *inferred*; the chips
+       repository's ``devices/aic7880/registers.toml`` (``lattime``) gives the
+       same.
    * - ``0x1d`` BRDCTL
      - Stores bits 7:2. Bits 1:0 read zero and ignore writes. With BRDRW set,
        BRDDAT bits 7:5 read zero. A chip reset clears it.
@@ -526,7 +541,8 @@ data path is pinned by ``dfcntrl-wideodd``, ``internal-refusal-pci-status-clear`
 7), ``reserved-host-count-byte``,
 ``host-address-loads-scsi-address``, ``host-dma-memory-to-fifo``,
 ``host-dma-four-byte-offset``, ``dspcistatus-selector``,
-``dspcistatus-resets``, ``pci-error-status-survives-chip-reset``,
+``dspcistatus-resets``, ``host-dslattime-read``,
+``pci-error-status-survives-chip-reset``,
 ``internal-scb-pointer/reset`` and ``internal-scb-alias/host``. Selection is
 pinned by ``wide/registers``, ``wide/own-id``, ``wide/target-routing``,
 ``selection-timer-intervals``, ``selection-timer-late-enable`` and
