@@ -157,9 +157,11 @@ static void sgi_ioc3_parallel_dma_run(SGIIOC3ParallelState *s)
 {
     unsigned int i;
 
+    /* The part starts DMA only with DMAEN set and SERVICEINTR clear. */
     if (!(s->dma_control & SGI_IOC3_PAR_DMA_ENABLE) ||
         (s->dma_control & SGI_IOC3_PAR_DMA_RESET) ||
-        !(s->extended & SGI_IOC3_PAR_ECR_DMA_ENABLE)) {
+        !(s->extended & SGI_IOC3_PAR_ECR_DMA_ENABLE) ||
+        (s->extended & SGI_IOC3_PAR_ECR_SERVICE_INT)) {
         return;
     }
 

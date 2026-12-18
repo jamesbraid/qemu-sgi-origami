@@ -1226,8 +1226,9 @@ their fields, at ``db2ddb871435`` and in its 2.4-era
 table and the behaviour below are therefore the model's, an
 *approximation*.
 
-With DMA control enabled and out of reset, and the ECP extended control
-DMA bit set, the engine drains each armed context in order A then B: it
+With DMA control enabled and out of reset, the ECP extended control
+DMA bit set and its service-interrupt bit (2) clear, the engine drains each
+armed context in order A then B: it
 reads the count's bytes from memory and writes them to the cable at
 once, clears the count and the arm, and latches that context's source
 (bit 19 or 20). A context marked last also asserts the service source,
@@ -1272,7 +1273,12 @@ returns zero with ``LOG_GUEST_ERROR``, as does a test-mode read with
 nothing queued. Every extended-control write clears the service source
 first, an *approximation*; whether the service and fault-interrupt bits
 are active high or low on this part is *unknown*, so the model arms
-nothing from them.
+nothing from them. The part starts DMA only with the DMA bit set and the
+service bit clear, and sets the service bit itself at terminal count
+(:re:`chips devices/tl16pir552/README.md#interrupts-and-dma
+@183d573319ee; established; spec page`). The model applies the first rule
+but does not set the bit at terminal count, since which IOC3 event stands
+for terminal count is not settled (*approximation*).
 
 Test mode (mode 6) keeps a FIFO whose depth is the ``fifo-depth``
 property, zero by default. Writes queue and reads return the oldest byte;

@@ -1315,6 +1315,12 @@ static void test_the_engine_needs_both_enables(const void *data)
     /* Nothing left the port while either enable was missing. */
     plp_assert_the_file_holds(path, "");
 
+    /* ECR bit 2 (service interrupt) set holds the DMA off. */
+    qtest_writeb(qts, ECP_EXTENDED, ECR_MODE(MODE_COMPAT_FIFO) |
+                 ECR_DMA_ENABLE | ECR_SERVICE_INT);
+    g_assert_cmphex(qtest_readl(qts, DMA_A_COUNT) & COUNT_ARM, ==, COUNT_ARM);
+    plp_assert_the_file_holds(path, "");
+
     /* Both, and it goes. */
     qtest_writeb(qts, ECP_EXTENDED,
                  ECR_MODE(MODE_COMPAT_FIFO) | ECR_DMA_ENABLE);
