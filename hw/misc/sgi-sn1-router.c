@@ -327,6 +327,16 @@ SGINetPacketResult sgi_sn1_router_access(SGISN1RouterState *s,
                 mask = REMOTE_RESET_MASK;
                 break;
             }
+            /* SN1 only: a zero write to status or a histogram is dropped. */
+            if (!s->sn2.enabled &&
+                (address == bank[p] + 8 || address == bank[p] + 0x20 ||
+                 address == bank[p] + 0x28)) {
+                if (write && packet->data) {
+                    return refuse(packet, SGI_NET_PACKET_FAILURE_ADDRESS);
+                }
+                packet->value = 0;
+                return SGI_NET_PACKET_OK;
+            }
             if (address == bank[p] + 8 || address == bank[p] + 0x88) {
                 if (write) {
                     return refuse(packet, SGI_NET_PACKET_FAILURE_ADDRESS);

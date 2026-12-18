@@ -57,6 +57,20 @@ static void expect_ordinary_vector_refusal(QTestState *s, uint64_t address,
     g_assert_cmphex(qtest_readq(s, lb + 0xc030), ==, sentinel);
 }
 
+/* A vector write of zero to @address is accepted and the data is dropped. */
+static void expect_zero_write_accepted(QTestState *s, uint64_t address)
+{
+    const uint64_t lb = UINT64_C(0x20600000);
+    const uint64_t params = address | (UINT64_C(0x5a) << 40);
+
+    qtest_readq(s, lb + 0xc038);
+    qtest_writeq(s, lb + 0xc008, 0);
+    qtest_writeq(s, lb + 0xc010, 0);
+    qtest_writeq(s, lb + 0xc000, params | 1);
+    g_assert_cmphex(qtest_readq(s, lb + 0xc020), ==,
+                    (UINT64_C(1) << 63) | params | 1);
+}
+
 static uint64_t experimental_readq(QTestState *s, unsigned cpu, uint64_t addr)
 {
     uint8_t bytes[8];
@@ -465,7 +479,10 @@ static void test_experimental_status_write(void)
     experimental_status_vector(s, 0x8000, 0, true, UINT64_MAX, true);
     experimental_status_vector(s, 0x80f8, 0, true,
                                UINT64_C(0xa5c30000deadbeef), true);
-    experimental_status_vector(s, bank[0] + 8, 0, true, 0, false);
+    experimental_status_vector(s, bank[0] + 8, 0, true, 0, true);
+    experimental_status_vector(s, bank[0] + 0x20, 0, true, 0, true);
+    experimental_status_vector(s, bank[5] + 0x28, 0, true, 0, true);
+    experimental_status_vector(s, bank[0] + 0x28, 0, true, 1, false);
     experimental_status_vector(s, bank[5] + 0x88, 0, true, 0, false);
     experimental_status_vector(s, bank[0] + 0x200, 0, true,
                                UINT64_C(0xa5c3000000000803), true);
@@ -510,6 +527,10 @@ static void test_experimental_status_write(void)
                                                false, 0, true), ==, 0);
     g_assert_cmphex(experimental_status_vector(to, bank[5] + 0x88, 0,
                                                false, 0, true), ==, 0);
+    g_assert_cmphex(experimental_status_vector(to, bank[0] + 0x20, 0,
+                                               false, 0, true), ==, 0);
+    g_assert_cmphex(experimental_status_vector(to, bank[5] + 0x28, 0,
+                                               false, 0, true), ==, 0);
     g_assert_cmphex(experimental_status_vector(to, bank[0] + 0x200, 0,
                                                false, 0, true), ==,
                     UINT64_C(0xa5c3000000000803));
@@ -522,7 +543,7 @@ static void test_experimental_status_write(void)
     g_assert_cmphex(experimental_status_vector(to,
                     bank[7] + 0x200 + 127 * 8, 0, false, 0, true), ==,
                     UINT64_C(0x5a3c000000000bbb));
-    experimental_status_vector(to, bank[0] + 8, 0, true, 0, false);
+    experimental_status_vector(to, bank[0] + 8, 0, true, 0, true);
     experimental_status_vector(to, bank[5] + 0x88, 0, true, 0, false);
     experimental_status_vector(to, bank[0] + 8, 0, true, 1, false);
     experimental_status_vector(to, bank[5] + 0x88, 0, true, 1, false);
@@ -806,7 +827,7 @@ static void test_experimental_port_errors(void)
             g_assert_cmphex(experimental_status_vector(s, address, 0,
                                                         false, 0, true),
                             ==, 0);
-            experimental_status_vector(s, address, 0, true, 0, false);
+            experimental_status_vector(s, address, 0, true, 0, !i);
             experimental_status_vector(s, address, 0, true, 1, false);
             experimental_status_vector(s, address, 0, true, UINT64_MAX,
                                        false);
@@ -1185,7 +1206,9 @@ static void test_error_clear_vector(void)
     for (unsigned p = 0; p < 8; p++) {
         uint64_t params = (bank[p] + 0x88) | (UINT64_C(0x5a) << 40);
 
-        expect_ordinary_vector_refusal(s, bank[p] + 8, true);
+        expect_zero_write_accepted(s, bank[p] + 8);
+        expect_zero_write_accepted(s, bank[p] + 0x20);
+        expect_zero_write_accepted(s, bank[p] + 0x28);
         expect_ordinary_vector_refusal(s, bank[p] + 0x88, true);
         for (unsigned write = 0; write <= 1; write++) {
             qtest_readq(s, lb + 0xc038);
@@ -2242,6 +2265,9 @@ static void test_sn2_mode(void)
         g_assert_cmphex(qtest_readq(s, BASE + 0x50000), ==, 0);
         qtest_writeq(s, BASE + 0x50000, 1);
         g_assert_cmpuint(get(s, "failure"), ==, 5);
+        /* The SN1 zero-write allowance for the histograms does not apply. */
+        qtest_writeq(s, BASE + bank[2] + 0x20, 0);
+        g_assert_cmpuint(get(s, "failure"), ==, 4);
         /* A 16550 scratch register at index 7 of the UART window. */
         qtest_writeq(s, BASE + 0x278, 0x5a);
         g_assert_cmphex(qtest_readq(s, BASE + 0x278), ==, 0x5a);
