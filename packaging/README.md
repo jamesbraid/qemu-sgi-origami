@@ -25,10 +25,9 @@ licenses/
 ```
 
 It carries no firmware. `qemu-system-ia64` runs the Itanium machines (Prism
-and Altix); the Android archive has no copy of it. `qemu-system-mips64
---version` ends with `(sgi-origami <version>)` on every platform, Android
-included. A build without `--tag` reports the last release plus its distance
-from it and its commit, as
+and Altix). Both emulators' `--version` ends with `(sgi-origami <version>)` on
+every platform, Android included. A build without `--tag` reports the last
+release plus its distance from it and its commit, as
 `git describe --tags --long --abbrev=10 --match 'sgi-origami-*'` gives them:
 `(sgi-origami 11.1.90-6-12-gabcdef1234)`. The build needs the release tags and
 history, so a shallow checkout stops with an error.
@@ -156,11 +155,12 @@ workflow saves the cache even when the build fails.
 Android, in the same image with Android NDK r28c (Linux x86-64) and a work
 directory outside the source tree mounted. `android-build.py` fetches vcpkg at
 `vcpkg-commit`, builds GLib and pixman with vcpkg's static Android triplet,
-and cross-builds `qemu-system-mips64`, `qemu-img` and
-`qemu-sgi-machine-init` against API 30 with the `android` device set (no CAN
-FD controller), AAudio output and the assembly coroutine backend, which
-Bionic's signed `setjmp` buffers need. QEMU's Rust devices and the GPU back end
-are cross-built for the `aarch64-linux-android` target the image installs
+and cross-builds `qemu-system-mips64`, `qemu-system-ia64`, `qemu-img` and
+`qemu-sgi-machine-init` against API 30 with the `android` MIPS device set (no
+CAN FD controller; the Itanium default set has none), AAudio output and the
+assembly coroutine backend, which Bionic's signed `setjmp` buffers need.
+QEMU's Rust devices and the GPU back end are cross-built for the
+`aarch64-linux-android` target the image installs
 (the SGI machines do not configure without them); the DSP56300 JIT is off,
 because its cargo build targets the build machine. The builder needs pinned PyPI wheels and
 network access, sets `PYTHONHASHSEED=0` for decoder generation, and refuses
@@ -175,11 +175,11 @@ docker run --rm -v "$PWD":/src -v /opt/android-ndk-r28c:/ndk:ro \
 
 `--arch x86_64` builds for an Android emulator. The archive is
 `sgi-origami-<version>-android-arm64.tar.gz` with the programs stripped in
-`bin/` (`qemu-system-mips64` keeps the symbol `coroutine_asm_switch`, and the
-build fails if it is gone), the NDK's `libc++_shared.so` in `lib/`, the licences and
-`android-build-receipt.json`, which records the source, tool and dependency
-versions, the hashes of the programs and their imports. The unit tests
-the release job builds are cross-compiled and run on a device.
+`bin/` (both emulators keep the symbol `coroutine_asm_switch`, and the
+build fails if one loses it), the NDK's `libc++_shared.so` in `lib/`, the
+licences and `android-build-receipt.json`, which records the source, tool and
+dependency versions, the hashes of the programs and their imports. The unit
+tests the release job builds are cross-compiled and run on a device.
 
 rustc links the emulator and gives it its own library directory, on the
 build machine, as a RUNPATH entry. `android-build.py` edits every entry
