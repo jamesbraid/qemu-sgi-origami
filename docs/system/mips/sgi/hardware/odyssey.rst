@@ -578,9 +578,14 @@ every other register takes aligned 32-bit accesses only.
      - :ref:`sgi-odyssey-backend`.
 
 The two I2C status registers, ``0x233a08`` and ``0x233c08``, read
-``0x400000`` at power-on, where the table's reset is 0: bit 22, ready, is
-a status bit that reads set whatever the bus holds, as the I2C command
-words below describe. What the real board reads there is *unknown*.
+``0x400000`` at power-on, where the table's reset is 0: bit 22 reads set
+whatever the bus holds, as the I2C command words below describe. The driver
+names the bit busy and every poll of it waits for 1, so a constant 1 passes
+them, an *approximation* of a bit that is set after a start and clear after a
+stop (*inferred* from the driver's use; :re:`odsy
+devices/pbj/i2c-controller.md#status-register-read
+@0f8e5df7b562; inferred; software`). What the real board reads there is
+*unknown*.
 
 Only four of these are public. OpenBSD reads command FIFO status at
 ``0x1064`` and treats bits ``0x00008000`` and ``0x00020000`` as
@@ -601,13 +606,20 @@ Memory configuration
 The IRIX 6.5.30 kernel reads ``0x106c`` bits 31:30 as the memory size
 (0 for 32 MB, 1 for 64 MB, 2 for 128 MB), bit 29 set as four banks and
 clear as two, and bit 28 set as CAS latency 2 and clear as 3, a
-*software expectation*. The model composes the word from the
-properties and also sets bit 24, a constant whose meaning is *unknown*
-(*approximation*). Bits 15:7 are polled until they read 0 by the IRIX 6.5.30
-kernel's drain waits, a *software expectation*. The model reads the doublewords
-waiting in the command FIFO there, rounded up
-(:ref:`sgi-odyssey-commands`), an *approximation*; the field's unit and
-meaning are *unknown*. The low bits read zero, which OpenBSD reads as an idle
+*software expectation*; that code 3 reads as a 32 MB board to the kernel and
+the :term:`PROM` is *inferred*, and the model does not present it, an
+*approximation* (which boards present it is *unknown*; :re:`odsy
+devices/board/README.md#the-strap-word-at-board-0x106c
+@0f8e5df7b562; inferred; software`). The model composes the word from the
+properties and also sets bit 24, in the nibble 27:24 that the kernel and the
+PROM store raw as a board type (*software expectation*); whether the strap
+is a revision, a variant or an option is *unknown*, so the constant is an
+*approximation*. Bits 15:7 are polled until they read 0 by the IRIX 6.5.30
+kernel's drain waits, a *software expectation*. The model reads the
+doublewords waiting in the command FIFO there, rounded up and clamped at
+0x1ff (:ref:`sgi-odyssey-commands`), an *approximation*; the board's unit
+is *unknown*. The
+low bits read zero, which OpenBSD reads as an idle
 data engine. The V12 word, with the command FIFO
 empty, is ``0xa1000000``. The reference
 Octane2's V12 reads that word, bit 24 included, at its :term:`PROM` menu
@@ -691,7 +703,7 @@ The model decodes these indices:
   (:ref:`sgi-odyssey-scanout`).
 - ``0x2740`` and ``0x2780``: the option and main I2C command words.
   Their read-back is at ``0x233a00`` and ``0x233c00``, and status at
-  ``0x233a08`` and ``0x233c08``. Status reads bit 22 (ready) always and
+  ``0x233a08`` and ``0x233c08``. Status reads bit 22 (busy) always and
   bit 9 (done) when the last command was nonzero. Bit 8 is no
   acknowledge: the engine sets it when the last command word starts a
   transfer (bit 8) whose address byte (bits 7:0) is ``0xaa`` or ``0xab``,
@@ -764,10 +776,12 @@ and dropped. The FIFO is sequenced, not addressed: every store is the
 next word of the stream, and nothing reads it back.
 
 A store joins a queue that the engine runs behind the processor
-(:ref:`sgi-odyssey-engine`). The command status at ``0x1064`` and bits 15:7
-of ``0x106c`` read that queue's level in 32-bit words, an 8-byte store
-counting two, clamped to a FIFO of 32,768 words. The level is 0 once every
-store has run. The FIFO's depth and unit, the 16-word low-water mark and the
+(:ref:`sgi-odyssey-engine`). The command status at ``0x1064`` reads that
+queue's level in 32-bit words, an 8-byte store counting two, clamped to a
+FIFO of 32,768 words; bits 15:7 of ``0x106c`` show the same level in
+doublewords (:ref:`sgi-odyssey-memory-config`). The level is 0 once every
+store has run. The unit of 32-bit words is the model's own, an
+*approximation*; what the board counts is *unknown*. The FIFO's depth, the 16-word low-water mark and the
 use of the ``0x6b2`` word as a high-water mark are the model's choices, each
 an *approximation*; no software the model has run shows the real ones, so they
 are *unknown*. The kernel's set-up stores five set-up doublewords, ``0x6b0``,
