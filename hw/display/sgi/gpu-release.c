@@ -93,6 +93,13 @@ void sgi_gpu_remove_release(SgiGpuRelease *r)
     QLIST_SAFE_REMOVE(r, next);
 }
 
+bool sgi_gpu_disabled_by_env(void)
+{
+    const char *mode = getenv("SGI_GPU");
+
+    return mode && !g_ascii_strcasecmp(mode, "off");
+}
+
 void sgi_gpu_realize_error(SgiGpu *gpu, const char *who, Error **errp)
 {
     const char *why = gpu ? sgi_gpu_lost(gpu) : NULL;

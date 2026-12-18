@@ -16,6 +16,8 @@ typedef struct SgiGpu SgiGpu;
 typedef struct SgiGpuPlane SgiGpuPlane;
 typedef struct SgiGpuFrame SgiGpuFrame;
 
+/* Whether SGI_GPU=off (any case) disables the back end. */
+bool sgi_gpu_disabled_by_env(void);
 /* Process-wide device, opened on a worker thread; NULL if disabled. */
 SgiGpu *sgi_gpu_open(void);
 bool sgi_gpu_ready(SgiGpu *gpu);

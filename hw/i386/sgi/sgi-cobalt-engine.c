@@ -773,7 +773,7 @@ static void cobalt_realize(DeviceState *dev, Error **errp)
         return;
     }
     if (s->gpu == COBALT_GPU_GPU) {
-        if (!g_strcmp0(getenv("SGI_GPU"), "off")) {
+        if (sgi_gpu_disabled_by_env()) {
             error_setg(errp,
                        "x-gpu=gpu: SGI_GPU=off disables the GPU back end");
             return;
@@ -781,7 +781,8 @@ static void cobalt_realize(DeviceState *dev, Error **errp)
         /* The process-wide device; no adapter opening is an error below. */
         s->gpu_dev = sgi_gpu_open();
         if (!s->gpu_dev) {
-            error_setg(errp, "x-gpu=gpu: the GPU back end is disabled");
+            error_setg(errp, "x-gpu=gpu: the GPU back end is disabled "
+                       "(SGI_GPU=off)");
             return;
         }
     }

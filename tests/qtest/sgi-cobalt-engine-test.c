@@ -1200,11 +1200,17 @@ static void gpu_refusals(void)
     g_auto(GStrv) env = g_get_environ();
     g_autofree char *err = NULL;
 
-    env = g_environ_setenv(env, "SGI_GPU", "off", true);
-    g_assert_false(machine_realizes(env, "gpu", &err));
-    g_assert_nonnull(strstr(err, "x-gpu=gpu: SGI_GPU=off disables the GPU "
-                                 "back end"));
-    g_free(err);
+    /* off, in any case, is named in the error, not left to the open's. */
+    for (const char *off = "off"; ; off = "OFF") {
+        env = g_environ_setenv(env, "SGI_GPU", off, true);
+        g_assert_false(machine_realizes(env, "gpu", &err));
+        g_assert_nonnull(strstr(err, "x-gpu=gpu: SGI_GPU=off disables the GPU "
+                                     "back end"));
+        g_free(err);
+        if (!strcmp(off, "OFF")) {
+            break;
+        }
+    }
 
     /* No Vulkan driver to find: no adapter opens. */
     env = g_environ_setenv(env, "SGI_GPU", "software", true);
