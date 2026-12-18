@@ -818,9 +818,17 @@ written to the interrupt mailbox is the last status tag the driver saw. It is
 not a mask: the low 24 bits mask as before, and the line stays pending while
 the tag written differs from the tag of the block the chip last posted. This
 is the semantics ``tg3`` relies on (*software expectation*); the chip's own
-rule is not documented to the register level here. The set-interrupt bit in
-local control is not modelled, so a driver that relies on it gets no
-interrupt, *approximation*.
+rule is not documented to the register level here.
+
+The Set Interrupt bit (bit 2) of the miscellaneous local control register at
+``0x6808`` is write-only. While the mailbox is zero it sets the pending latch,
+so the line rises unless a mask holds it; while the mailbox is non-zero it does
+nothing. A driver uses it after unmasking to recover an update that landed
+while masked :src:`broadcom-57xx-pg105-r p. 507`, *established*; the use is a
+*software expectation* (:re:`chips devices/bcm5701/README.md#what-irixs-driver-programs
+@183d573319ee; software expectation; software`). The bit reads back zero and a
+later mailbox write clears the latch as above. The model does not implement
+the MSI-mode exception.
 
 Altix 350 additions
 -------------------

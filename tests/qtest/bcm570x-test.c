@@ -2387,6 +2387,24 @@ static void test_tagged_status_keeps_interrupt_pending(const void *data)
     bcm_close(&b);
 }
 
+/* Set Interrupt (0x6808 bit 2) raises the line only while mailbox 0 is zero. */
+static void test_set_interrupt_bit(const void *data)
+{
+    Bcm b;
+
+    bcm_open(&b, bcm_init());
+    bar_writel(&b, BCM_MBX_IRQ0_LO, 1);
+    bar_writel(&b, 0x6808, 4);
+    bar_writel(&b, BCM_MBX_IRQ0_LO, 0);
+    g_assert_false(intr_line_up(b.dev));
+    bar_writel(&b, 0x6808, 4);
+    g_assert_true(intr_line_up(b.dev));
+    g_assert_cmphex(bar_readl(&b, 0x6808) & 4, ==, 0);
+    bar_writel(&b, BCM_MBX_IRQ0_LO, 1);
+    g_assert_false(intr_line_up(b.dev));
+    bcm_close(&b);
+}
+
 /*
  * The register window reaches past the 32 KiB register file: a 5701 driver
  * clears and loads the on-chip CPU scratch at 0x30000 and up through it. The
@@ -7502,6 +7520,8 @@ int main(int argc, char **argv)
                         test_self_clearing_reset_bits);
     qtest_add_data_func("/bcm570x/tagged-status-keeps-interrupt-pending", NULL,
                         test_tagged_status_keeps_interrupt_pending);
+    qtest_add_data_func("/bcm570x/set-interrupt-bit", NULL,
+                        test_set_interrupt_bit);
     qtest_add_data_func("/bcm570x/indirect-mailbox-alias", NULL,
                         test_indirect_mailbox_alias);
     qtest_add_data_func("/bcm570x/pci-x-and-pm-capabilities", NULL,
