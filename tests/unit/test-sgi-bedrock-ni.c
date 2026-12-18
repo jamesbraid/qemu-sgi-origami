@@ -96,7 +96,10 @@ static void test_reset_retention(void)
     sgi_bedrock_ni_regs_write(&s, 0x38, 0xa55a);
     sgi_bedrock_ni_regs_reset(&s);
     g_assert_cmphex(read_reg(&s, 0x118), ==, 0xabcde);
-    /* Unknown control reset values are not hardware assertions. */
+    /* The PROM register table's resets; the other controls are zero. */
+    g_assert_cmphex(read_reg(&s, 0x20), ==, 0x100);
+    g_assert_cmphex(read_reg(&s, 0x30), ==, 0x7a3ff1bf0ULL);
+    g_assert_cmphex(read_reg(&s, 0x38), ==, 0);
 }
 
 static void test_read_only_writes(void)

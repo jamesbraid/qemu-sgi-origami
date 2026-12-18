@@ -933,24 +933,30 @@ static void test_port_errors_write_drives_error_line(void)
 }
 
 /*
- * Hardware reset values are unknown; sideband survives. The register-core
- * test seeds sideband with a value MMIO cannot produce. Here model policy
- * clears unknown defaults: every guest-writable register reads zero after
- * reset.
+ * Channel control and port parameters reset to the PROM register table's
+ * words and every other writable register to zero; sideband survives. The
+ * register-core test seeds sideband with a value MMIO cannot produce.
  */
-static void test_reset_model_policy(void)
+static void test_reset_values(void)
 {
     QTestState *s = ni_start("");
-    static const uint64_t offsets[] = {
-        0x10, 0x18, 0x20, 0x30, 0x38, 0x1000, 0x13f8, 0x2000,
+    static const struct {
+        uint64_t offset;
+        uint64_t reset;
+    } registers[] = {
+        { 0x10 }, { 0x18 }, { 0x20, 0x100 }, { 0x30, 0x7a3ff1bf0ULL },
+        { 0x38 }, { 0x1000 }, { 0x13f8 }, { 0x2000 },
     };
 
-    for (size_t i = 0; i < ARRAY_SIZE(offsets); i++) {
-        qtest_writeq(s, NI_BASE + offsets[i], UINT64_MAX);
+    for (size_t i = 0; i < ARRAY_SIZE(registers); i++) {
+        g_assert_cmphex(qtest_readq(s, NI_BASE + registers[i].offset), ==,
+                        registers[i].reset);
+        qtest_writeq(s, NI_BASE + registers[i].offset, UINT64_MAX);
     }
     qtest_system_reset(s);
-    for (size_t i = 0; i < ARRAY_SIZE(offsets); i++) {
-        g_assert_cmphex(qtest_readq(s, NI_BASE + offsets[i]), ==, 0);
+    for (size_t i = 0; i < ARRAY_SIZE(registers); i++) {
+        g_assert_cmphex(qtest_readq(s, NI_BASE + registers[i].offset), ==,
+                        registers[i].reset);
     }
     qtest_quit(s);
 }
@@ -1021,8 +1027,8 @@ int main(int argc, char **argv)
                    test_power_on_programming);
     qtest_add_func("sn1/bedrock-ni/port-errors-write-drives-error-line",
                    test_port_errors_write_drives_error_line);
-    qtest_add_func("sn1/bedrock-ni/reset-model-policy",
-                   test_reset_model_policy);
+    qtest_add_func("sn1/bedrock-ni/reset-values",
+                   test_reset_values);
     qtest_add_func("/sn1/bedrock/parent-xio-peer", test_parent_xio_peer);
     return g_test_run();
 }

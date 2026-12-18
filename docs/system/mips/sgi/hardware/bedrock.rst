@@ -1521,15 +1521,20 @@ requests and port resets across it.
    * - ``0x680020``
      - channel control
      - 9
-     - ``0``
+     - ``0x100``
      - read/write
-     - Stored.
+     - Stored. The PROM register table gives the reset (:re:`chips
+       devices/bedrock_ni/registers.md#register-channel_control
+       @183d573319ee; software expectation; software`).
    * - ``0x680030``
      - port parameters
      - 35, bit 28 not stored
-     - ``0``
+     - ``0x7a3ff1bf0``
      - read/write
-     - Stored.
+     - Stored. The PROM register table gives the reset (:re:`chips
+       devices/bedrock_ni/registers.md#register-port_parms
+       @183d573319ee; software expectation; software`), which is also the
+       companion header's constant.
    * - ``0x680038``
      - channel age
      - 16
@@ -1570,10 +1575,9 @@ requests and port resets across it.
 Reads of port reset, and reads and writes of the channel test register
 at ``0x680028``, log ``LOG_UNIMP`` and return zero. Writes to read-only
 registers log ``LOG_GUEST_ERROR``. The header states no reset value for
-this unit except sideband's; the zeros are each an *approximation*. A companion
-header gives a software constant it believes is the port-parameters
-default (``hubni_next.h``); nothing uses it and the model
-does not.
+this unit except sideband's. The PROM register table gives channel control
+and port parameters one each, which the model uses; the remaining zeros are
+each an *approximation*.
 
 The stock PROM programs the port once at hub initialisation: reset
 enable 1, diagnostic parameters 0, channel control ``0x166``, port

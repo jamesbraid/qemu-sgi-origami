@@ -7,6 +7,9 @@
 #define NI_PORT_ERRORS_MASK   ((1ULL << 53) - 1)
 #define NI_PORT_SIDEBAND_MASK ((1ULL << 20) - 1)
 
+#define NI_CHANNEL_CONTROL_RESET 0x100
+#define NI_PORT_PARMS_RESET      0x7a3ff1bf0ULL
+
 static uint64_t control_mask(uint64_t offset)
 {
     switch (offset) {
@@ -29,8 +32,10 @@ void sgi_bedrock_ni_regs_reset(SGIBedrockNIRegs *s)
 {
     uint64_t sideband = s->sideband;
 
-    /* Hardware defaults are unknown; zero is deterministic emulator state. */
+    /* Zero except the two registers the PROM register table resets. */
     memset(s, 0, sizeof(*s));
+    s->control[0x20 / 8] = NI_CHANNEL_CONTROL_RESET;
+    s->control[0x30 / 8] = NI_PORT_PARMS_RESET;
     s->sideband = sideband;
 }
 
