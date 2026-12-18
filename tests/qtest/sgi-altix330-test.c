@@ -310,9 +310,9 @@ static void test_sas_pci_config(void)
     g_assert_cmphex(qtest_readl(qts, SAS_CFG), ==, 0x00501000);
     reg = qtest_readl(qts, SAS_CFG + 8);
     g_assert_cmphex(reg >> 8, ==, 0x010000);
-    /* The revision and subsystem ids are the model's choices, pinned. */
+    /* The revision and the subsystem id are the model's choices, pinned. */
     g_assert_cmphex(reg & 0xff, ==, 0x04);
-    g_assert_cmphex(qtest_readl(qts, SAS_CFG + 0x2c), ==, 0xffffffff);
+    g_assert_cmphex(qtest_readl(qts, SAS_CFG + 0x2c), ==, 0xffff1000);
     /* INTA, and not a multifunction header. */
     g_assert_cmphex((qtest_readl(qts, SAS_CFG + 0x3c) >> 8) & 0xff, ==, 1);
     g_assert_cmphex((qtest_readl(qts, SAS_CFG + 0xc) >> 16) & 0x80, ==, 0);
@@ -609,7 +609,7 @@ static const uint8_t ioc0_page[0x1c] = {
     0x01, 0x07, 0x00, 0x01, 0x00, 0x10, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x50, 0x00,
     0x04, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00,
-    0xff, 0xff, 0xff, 0xff,
+    0x00, 0x10, 0xff, 0xff,
 };
 
 /* BIOS Page 1: Linux's PageVersion, then the model's values. */

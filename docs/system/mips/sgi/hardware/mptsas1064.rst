@@ -95,11 +95,16 @@ Identity
        reads it and chips only recommends the SCSI class. The model takes
        the parent's class and a zero interface byte.
    * - Subsystem vendor and device
-     - ``0xffff:0xffff``
-     - *approximation*. The real ids are *unknown* on the 330's board and no
-       dump of them is held. The model uses a placeholder, as the Lucent OHCI
-       model does, where the parent's ``0x1000:0x8000`` is a value QEMU chose
-       for its own SAS1068. An ``lspci -nnvv`` of a real 330 would settle it.
+     - ``0x1000:0xffff``
+     - The vendor is a *software expectation*: the PROM's PCI diagnostic
+       expects ``0x1000`` and its result is dropped, so it tests a driver's
+       expectation rather than a read of the part (:re:`chips
+       devices/lsisas1064/README.md#pci-identity-and-resources @183d573319ee; software
+       expectation; software`). The device id is an *approximation* and
+       *unknown* on the 330's board. The model uses a placeholder, as the
+       Lucent OHCI model does, where the parent's ``0x1000:0x8000`` is a
+       value QEMU chose for its own SAS1068. An ``lspci -nnvv`` of a real
+       330 would settle it.
    * - PCI function
      - device 1, function 0, INTA
      - *observed* in the 330 console, which reports the controller as
@@ -542,8 +547,8 @@ Model limits
   configured at 133 MHz" (in a model run), yet it publishes the disk behind it and
   Linux attaches the driver (see :ref:`altix330-disks`). No qtest reads the
   capability pointer.
-- BAR sizes, the class interface byte, the PCI revision and the subsystem ids
-  are the model's choices (*approximation*), listed above.
+- BAR sizes, the class interface byte, the PCI revision and the subsystem
+  device id are the model's choices (*approximation*), listed above.
 
 Tests
 =====
