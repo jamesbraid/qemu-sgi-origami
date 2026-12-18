@@ -22,9 +22,8 @@
  *                               runs through the last byte of memory
  *                               (007Fh) one CRC-8 over the data read
  *                               follows, and only then.
- *   Read Data+CRC (C3h)        a CRC-8 after every 32-byte page. The usual
- *                               model continues beyond memory; the opt-in
- *                               diagnostic stops after page 3.
+ *   Read Data+CRC (C3h)        a CRC-8 after every 32-byte page; after
+ *                               page 3's CRC the part reads ones (p. 11).
  *   Read Status (AAh)          the 8-byte status field 0000h-0007h, closed
  *                               by one CRC-8 the same way Read Memory's is.
  *
