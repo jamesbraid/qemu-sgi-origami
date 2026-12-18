@@ -1085,8 +1085,8 @@ made the PROM read revision 0 and publish it, and the HAL then chose the oldest
 interrupt generation, which wires the primary IDE channel to Cobalt entry 1
 instead of 4 (the chips repository does not record this). The same run showed
 the PROM programming the SMBus base, function 3 register ``0x90``, to
-``0xfd0``. That the PROM does so on a real board is *inferred* from the model
-run alone, because the PROM listing was not read for it. The model keeps
+``0xfd0``, which the PROM listing agrees with (*software expectation*, PROM
+1.1005, :doc:`piix4`). The model keeps
 SMBBA bits 15:4, so the
 window sits at ``0xfd0`` and does not reach ``0xfc0``, as the datasheet gives
 (*established*, datasheet). The 540's

@@ -54,8 +54,13 @@ to function 3, through the host bridge's configuration window (*software
 expectation*): registers ``0x04`` = ``0x0f``, ``0x4e`` = ``0xf4``, ``0x60`` =
 ``0x09``, ``0x69`` = ``0xf2``, ``0x76`` = ``0x0c``, ``0x77`` = ``0x0c``,
 ``0xb0`` = ``0x4d``, ``0xb3`` = ``0x60`` and ``0xcb`` = ``0x25`` in function
-0, then ``0x40`` = ``0x0f80`` and ``0x80`` = ``0x01`` in function 3. The
-self-test later clears and sets bit 0 of ``0xcb``, writes the dword
+0, then ``0x40`` = ``0x0f80`` and ``0x80`` = ``0x01`` in function 3. The main
+module's function 3 attach then writes the SMBus base ``0x0fd0``, the host
+configuration ``0x09``, power management enable ``0x0100`` and control
+``0x1401`` and general-purpose enable 0, and makes one six-byte SMBus block
+write to slave ``0x69`` through the block at ``0xfd0`` (*software
+expectation*, read in full: :re:`chips devices/piix4/README.md#what-the-firmware-the-hal-and-linux-do-to-it
+@e11ddacbf4b8; software expectation; software`). The self-test later clears and sets bit 0 of ``0xcb``, writes the dword
 ``0x25000000`` to ``0xc8`` and reads the general-purpose input byte at port
 ``0xfb2`` for the board type. Linux reads the same byte, powers off through
 the control word at ``0xf84`` and reboots through port ``0xcf9``. The HAL
@@ -295,8 +300,9 @@ The chip holds a clock and 256 bytes of battery-backed RAM in two 128-byte
 banks. The lower bank at ports ``0x70`` and ``0x71`` has the time and date
 registers and four control registers in its first 14 bytes. The upper
 bank at ports ``0x72`` and ``0x73`` is RAM only, reached by an index written
-to ``0x72`` (bits 6 to 0, with bit 7 reserved) and a data port at ``0x73``
-(*established*, datasheet pp. 85 and 183 to 184).
+to ``0x72`` (bits 6 to 0; bit 7 mirrors the NMI enable of port ``0x70``,
+which the datasheet calls reserved) and a data port at ``0x73``
+(*established*, datasheet pp. 85 and 183 to 184 and update p. 13).
 
 RTCCFG, at function 0 register ``0xcb``, resets to ``0x21`` (*established*,
 pp. 67 and 68). Its bits are in the next table.
@@ -465,7 +471,9 @@ connects them to Lithium inputs 4 (primary) and 2 (secondary; the 540 has
 only the primary), the lines the HAL uses. The IDE function raises no PCI pin
 (*approximation*). The USB function's interrupt pin is D, hardwired to ``0x04`` in its pin register
 (*established*, p. 106), and the board wires it to its own entry
-(*software expectation*). Function 3 has pin A (*established*, p. 120).
+(*software expectation*). Function 3's interrupt pin register reads 0: the datasheet says pin A
+(p. 120), the update says the register is not implemented and defaults to
+0 (update p. 13), *established*.
 The model's IDE function is the stock one. The USB function is the stock
 controller in a small subclass, in which a global or host controller reset
 written to the command register leaves the frame list base register alone
