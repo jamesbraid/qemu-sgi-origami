@@ -550,9 +550,10 @@ Device 4 is an IEEE 1284 parallel port with standard, enhanced and extended
 capability modes. After reset it is in ECP mode (*established*, Section
 6.1, p. 111, and Table 6-1, p. 112). Its decoded range depends on the mode
 (Table 2-4, p. 26). The base is ``0x0278`` after reset (*established*), which
-is not the PC's first parallel port at ``0x378``. Nothing in the sources
-shows the PROM or Linux writing the base, so which address the machine's
-parallel port answers at is *unknown*. The model resets the base to ``0x0278``
+is not the PC's first parallel port at ``0x378``. The PROM's boot-block
+table writes the base high byte ``0x03`` and leaves the low byte, so the port
+answers at ``0x0378`` (*software expectation*, system firmware 1.1005). The
+model resets the base to ``0x0278``
 as the datasheet does, and the board decides if it wants another reset
 (*approximation*).
 
