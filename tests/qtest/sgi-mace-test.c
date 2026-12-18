@@ -624,11 +624,27 @@ static void test_pci_absent_device(void)
     qtest_writel(s, MACE_PCI_CFGADDR, 5u << 11);
     qtest_readl(s, MACE_PCI_CFGDATA);
     flags = qtest_readl(s, MACE_PCI_ERROR_FLAGS);
-    g_assert_cmphex(flags & ((1u << 31) | (1u << 19)), ==,
-                    (1u << 31) | (1u << 19));
+    g_assert_cmphex(flags & ((1u << 31) | (1u << 20) | (1u << 19)), ==,
+                    (1u << 31) | (1u << 20) | (1u << 19));
     qtest_writel(s, MACE_PCI_ERROR_FLAGS, 0);
     flags = qtest_readl(s, MACE_PCI_ERROR_FLAGS);
-    g_assert_false(flags & ((1u << 31) | (1u << 19)));
+    /* The config-space bit is not clearable by a zero write. */
+    g_assert_cmphex(flags & ((1u << 31) | (1u << 20) | (1u << 19)), ==,
+                    1u << 20);
+    qtest_quit(s);
+}
+
+static void test_pci_illegal_size(void)
+{
+    QTestState *s = mace_start_extra(MEMTX_TEST_DEVICE);
+
+    g_assert_cmpuint(memtx_writew(s, MACE_PCI_CONTROL, 0), ==, MEMTX_ERROR);
+    g_assert_true(qtest_readl(s, MACE_PCI_ERROR_FLAGS) & (1u << 27));
+    qtest_writel(s, MACE_PCI_ERROR_FLAGS, 0);
+    g_assert_false(qtest_readl(s, MACE_PCI_ERROR_FLAGS) & (1u << 27));
+    g_assert_cmpuint(memtx_load(s, MACE_PCI_CONTROL, &(uint64_t){0}, 8), ==,
+                     MEMTX_ERROR);
+    g_assert_true(qtest_readl(s, MACE_PCI_ERROR_FLAGS) & (1u << 27));
     qtest_quit(s);
 }
 
@@ -702,7 +718,8 @@ static void test_pci_flush(void)
                     ==, MEMTX_ERROR);
     g_assert_cmphex(qtest_readl(s, MACE_PCI_REVISION), ==, 1);
     g_assert_cmphex(qtest_readl(s, MACE_PCI_CONTROL), ==, control);
-    g_assert_cmphex(qtest_readl(s, MACE_PCI_ERROR_FLAGS), ==, flags);
+    g_assert_cmphex(qtest_readl(s, MACE_PCI_ERROR_FLAGS), ==,
+                    flags | (1u << 27));
     g_assert_cmphex(qtest_readl(s, MACE_PCI_ERROR_ADDR), ==, error_address);
     g_assert_true(qtest_get_irq(s, 7));
     g_assert_true(qtest_get_irq(s, 8));
@@ -881,7 +898,8 @@ static void test_pci_io_unclaimed(void)
     /* A port no BAR claims reads all ones and sets the master abort flag. */
     g_assert_cmphex(qtest_readl(s, view + 0x3000), ==, 0xffffffff);
     g_assert_cmphex(qtest_readl(s, MACE_PCI_ERROR_FLAGS) &
-                    ((1u << 31) | (1u << 19)), ==, (1u << 31) | (1u << 19));
+                    ((1u << 31) | (1u << 20) | (1u << 19)), ==,
+                    (1u << 31) | (1u << 19));
     g_assert_cmphex(qtest_readl(s, MACE_PCI_ERROR_ADDR), ==, 0x3000);
     qtest_writel(s, MACE_PCI_ERROR_FLAGS, 0);
     g_assert_cmphex(qtest_readb(s, view + 0x3000), ==, 0xff);
@@ -990,6 +1008,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi/mace/pci-error-flags-reset",
                    test_pci_error_flags_reset);
     qtest_add_func("/sgi/mace/pci-absent-device", test_pci_absent_device);
+    qtest_add_func("/sgi/mace/pci-illegal-size", test_pci_illegal_size);
     qtest_add_func("/sgi/mace/pci-control-bits", test_pci_control_bits);
     qtest_add_func("/sgi/mace/pci-flush", test_pci_flush);
     qtest_add_func("/sgi/mace/pci-control-master-abort",

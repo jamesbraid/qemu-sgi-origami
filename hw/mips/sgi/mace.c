@@ -59,6 +59,10 @@
 #define MACE_PCI_MASTER_ABORT \
     ((uint32_t)R_MACE_PCI_ERROR_FLAGS_MASTER_ABORT_MASK)
 #define MACE_PCI_ADDR_VALID   (1U << 19)
+#define MACE_PCI_CONFIG_SPACE \
+    ((uint32_t)R_MACE_PCI_ERROR_FLAGS_CONFIG_SPACE_ADDR_MASK)
+#define MACE_PCI_ILLEGAL_SIZE \
+    ((uint32_t)R_MACE_PCI_ERROR_FLAGS_ILLEGAL_HOST_TRANSACTION_MASK)
 #define MACE_PCI_SUPPORTED_CONTROL \
     ((uint32_t)(R_MACE_PCI_CONTROL_ERROR_ENABLE_MASK | \
                 R_MACE_PCI_CONTROL_PARK_LAST_IN_USE_MASK | \
@@ -461,12 +465,14 @@ static int mace_pci_map_irq(PCIDevice *dev, int pin)
     return MACE_PCI_NO_PIN;
 }
 
-static void mace_pci_master_abort(SGIMACEState *s, uint32_t addr)
+/* @space is bit 20 for a configuration cycle; no I/O-space bit is listed. */
+static void mace_pci_master_abort(SGIMACEState *s, uint32_t addr,
+                                  uint32_t space)
 {
     if (!(s->pci_error_flags & MACE_PCI_ADDR_VALID)) {
         s->pci_error_addr = addr;
     }
-    s->pci_error_flags |= MACE_PCI_MASTER_ABORT | MACE_PCI_ADDR_VALID;
+    s->pci_error_flags |= MACE_PCI_MASTER_ABORT | MACE_PCI_ADDR_VALID | space;
     mace_update_pci_irqs(s);
 }
 
@@ -566,7 +572,7 @@ static MemTxResult mace_pci_read(void *opaque, hwaddr offset, uint64_t *value,
         reg + size <= MACE_PCI_CONFIG_DATA + 4) {
         addr = mace_pci_config_address(s, reg, size);
         if (!mace_pci_config_claimed(s, addr)) {
-            mace_pci_master_abort(s, addr);
+            mace_pci_master_abort(s, addr, MACE_PCI_CONFIG_SPACE);
             *value = MAKE_64BIT_MASK(0, size * 8);
             return MEMTX_OK;
         }
@@ -583,6 +589,7 @@ static MemTxResult mace_pci_read(void *opaque, hwaddr offset, uint64_t *value,
     if (size != 4 || (reg & 3)) {
         qemu_log_mask(LOG_GUEST_ERROR,
                       "sgi-mace: illegal PCI host read width/address\n");
+        s->pci_error_flags |= MACE_PCI_ILLEGAL_SIZE;
         *value = 0;
         return MEMTX_ERROR;
     }
@@ -620,7 +627,7 @@ static MemTxResult mace_pci_write(void *opaque, hwaddr offset, uint64_t value,
         reg + size <= MACE_PCI_CONFIG_DATA + 4) {
         addr = mace_pci_config_address(s, reg, size);
         if (!mace_pci_config_claimed(s, addr)) {
-            mace_pci_master_abort(s, addr);
+            mace_pci_master_abort(s, addr, MACE_PCI_CONFIG_SPACE);
             return MEMTX_OK;
         }
         if ((addr & 0xfc) == 0x04) {
@@ -673,13 +680,16 @@ static MemTxResult mace_pci_write(void *opaque, hwaddr offset, uint64_t value,
     if (size != 4 || (reg & 3)) {
         qemu_log_mask(LOG_GUEST_ERROR,
                       "sgi-mace: illegal PCI host write width/address\n");
+        s->pci_error_flags |= MACE_PCI_ILLEGAL_SIZE;
         return MEMTX_ERROR;
     }
     switch (reg) {
     case MACE_PCI_ERR_FLAGS:
+        /* Flags 31 and 27 clear when written as zero; bit 20 stays. */
+        s->pci_error_flags &= ~(~value & (MACE_PCI_MASTER_ABORT |
+                                          MACE_PCI_ILLEGAL_SIZE));
         if (!(value & MACE_PCI_MASTER_ABORT)) {
-            s->pci_error_flags &= ~(MACE_PCI_MASTER_ABORT |
-                                    MACE_PCI_ADDR_VALID);
+            s->pci_error_flags &= ~MACE_PCI_ADDR_VALID;
         }
         mace_update_pci_irqs(s);
         return MEMTX_OK;
@@ -873,7 +883,7 @@ static MemTxResult mace_cpu_pci_io_access(SGIMACEState *s, hwaddr offset,
                                      &length, is_write, attrs);
     if (!memory_region_owner(target)) {
         /* No BAR claims the port, so the bridge master-aborts. */
-        mace_pci_master_abort(s, addr);
+        mace_pci_master_abort(s, addr, 0);
         if (!is_write) {
             *value = MAKE_64BIT_MASK(0, size * 8);
         }
