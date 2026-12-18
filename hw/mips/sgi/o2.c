@@ -2480,6 +2480,9 @@ static void o2_init(MachineState *machine)
         object_property_add_child(OBJECT(machine), "rom", OBJECT(rom));
         qdev_prop_set_bit(rom, "mace-controlled", true);
         qdev_prop_set_bit(rom, "at29c040a-diagnostic", s->rom_at29c040a);
+        if (s->timer_cpu_time) {
+            qdev_prop_set_string(rom, "x-timer-clock", "cpu-time");
+        }
         if (s->rom_at29c040a) {
             qdev_prop_set_string(rom, "at29c040a-protection",
                                  s->rom_at29_protection);
@@ -2785,9 +2788,10 @@ static void o2_class_init(ObjectClass *oc, const void *data)
                                    o2_get_timer_cpu_time,
                                    o2_set_timer_cpu_time);
     object_class_property_set_description(oc, "timer-cpu-time",
-        "Not hardware: count the CRIME timer and time the identity line in "
-        "the vCPU thread's CPU time, so a host stall does not stretch the "
-        "guest's delay loops. Needs -icount off.");
+        "Not hardware: count the CRIME timer, the flash windows and the "
+        "identity line in the vCPU thread's CPU time, so a host stall does "
+        "not stretch the guest's delay loops or end a flash byte load. "
+        "Needs -icount off.");
     mc->desc = t->description;
     sgi_machine_class_add_idle_detect(oc,
         offsetof(O2MachineState, idle_detect));

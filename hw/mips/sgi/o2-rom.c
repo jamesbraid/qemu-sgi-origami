@@ -7,6 +7,7 @@
 #include "qemu/osdep.h"
 #include <glib/gstdio.h>
 #include "hw/mips/sgi/o2-rom.h"
+#include "hw/mips/sgi/sgi-clock.h"
 #include "hw/mips/sgi/regs/at29c040a.h"
 #include "hw/core/irq.h"
 #include "hw/core/qdev-properties.h"
@@ -35,6 +36,8 @@
 #define AT29_BOOT_BLOCK_SIZE AT29C040A_BOOT_BLOCK_BYTES
 #define AT29_LOAD_NS (AT29C040A_T_BLC_MAX_US * SCALE_US)
 #define AT29_CYCLE_NS (AT29C040A_T_WC_MAX_US * SCALE_US)
+/* Shortest poll of the vCPU clock while it stands still: no timer livelock. */
+#define AT29_POLL_MIN_NS (50 * SCALE_US)
 
 typedef enum AT29Phase {
     AT29_IDLE,
@@ -74,6 +77,8 @@ struct SGIO2ROMState {
     VMChangeStateEntry *vm_change;
     bool backing_stale;
     QEMUTimer *at29_timer;
+    char *clock_name;
+    SGIClockSource clock;
     AT29Phase at29_phase;
     int64_t at29_deadline_ns;
     uint32_t at29_sector;
@@ -143,10 +148,22 @@ static void at29_idle(SGIO2ROMState *s)
     migrate_del_blocker(&s->at29_migration_blocker);
 }
 
+/* Time as the part's windows count it: virtual, or vCPU thread CPU time. */
+static int64_t at29_now(SGIO2ROMState *s)
+{
+    return sgi_clock_get_ns(s->clock);
+}
+
 static void at29_schedule(SGIO2ROMState *s, int64_t deadline)
 {
     s->at29_deadline_ns = deadline;
-    timer_mod(s->at29_timer, deadline);
+    if (s->clock == SGI_CLOCK_VIRTUAL) {
+        timer_mod(s->at29_timer, deadline);
+        return;
+    }
+    /* vCPU time never outruns virtual time, so this fires early at worst. */
+    timer_mod(s->at29_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                             MAX(deadline - at29_now(s), AT29_POLL_MIN_NS));
 }
 
 static uint32_t at29_trace_sector(SGIO2ROMState *s)
@@ -401,7 +418,10 @@ static void at29_timer_fire(void *opaque)
 {
     SGIO2ROMState *s = opaque;
 
-    at29_advance(s, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), true);
+    at29_advance(s, at29_now(s), true);
+    if (s->clock != SGI_CLOCK_VIRTUAL && s->at29_phase != AT29_IDLE) {
+        at29_schedule(s, s->at29_deadline_ns);
+    }
 }
 
 static bool at29_locked(SGIO2ROMState *s, uint32_t address)
@@ -504,7 +524,7 @@ static MemTxResult at29_start_protected_poll(SGIO2ROMState *s,
 static MemTxResult at29_write_byte(SGIO2ROMState *s, uint32_t address,
                                    uint8_t value)
 {
-    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    int64_t now = at29_now(s);
     uint32_t command_address = address & AT29C040A_CMD_ADDR_MASK;
 
     at29_advance(s, now, false);
@@ -582,7 +602,7 @@ static MemTxResult o2_rom_read(void *opaque, hwaddr offset, uint64_t *value,
     bool busy;
 
     if (s->at29_diagnostic) {
-        now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+        now = at29_now(s);
         at29_advance(s, now, false);
     }
     busy = s->at29_phase == AT29_BUSY;
@@ -685,6 +705,9 @@ static void o2_rom_realize(DeviceState *dev, Error **errp)
     GStatBuf image_stat;
     uint8_t *bytes;
 
+    if (!sgi_clock_parse(s->clock_name, &s->clock, errp)) {
+        return;
+    }
     if (s->flash_size != 512 * KiB && s->flash_size != 1 * MiB &&
         s->flash_size != 2 * MiB) {
         error_setg(errp, "sgi-o2-rom requires flash-size of 512 KiB, "
@@ -837,6 +860,7 @@ static const Property o2_rom_properties[] = {
                        at29_lower_lock_setting),
     DEFINE_PROP_STRING("at29c040a-upper-lock", SGIO2ROMState,
                        at29_upper_lock_setting),
+    DEFINE_PROP_STRING("x-timer-clock", SGIO2ROMState, clock_name),
 };
 
 static bool o2_rom_pre_save(void *opaque, Error **errp)

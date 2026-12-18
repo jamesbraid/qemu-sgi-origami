@@ -822,6 +822,93 @@ static void test_at29_load_deadline(void)
     qtest_quit(qts);
 }
 
+static void at29_set_cpu_ns(QTestState *qts, int64_t ns)
+{
+    qtest_qmp_assert_success(qts,
+        "{'execute':'qom-set','arguments':{"
+        "'path':'/machine/peripheral/cpuclk','property':'cpu-time-ns',"
+        "'value':%" PRId64 "}}", ns);
+}
+
+static QTestState *start_at29_clock(const char *image, bool cpu_time)
+{
+    return start_o2(image,
+        cpu_time ? ",rom-at29c040a=on,rom-at29c040a-protection=disabled,"
+                   "rom-at29c040a-lower-lock=unlocked,"
+                   "rom-at29c040a-upper-lock=unlocked,timer-cpu-time=on" :
+                   ",rom-at29c040a=on,rom-at29c040a-protection=disabled,"
+                   "rom-at29c040a-lower-lock=unlocked,"
+                   "rom-at29c040a-upper-lock=unlocked",
+        "-device sgi-clock-test-fixture,id=cpuclk");
+}
+
+/* A host stall is virtual time with no vCPU time; only the second counts. */
+static void test_at29_cpu_time_load_window(void)
+{
+    const uint32_t sector = 0x36000;
+    const int64_t stall = 1000 * 1000;
+    const int64_t start = 1000000000;
+    g_autofree char *path = NULL;
+    g_autofree uint8_t *seed = make_image(512 * 1024,
+                                           "at29-cpu-time-window.bin", &path);
+    uint8_t expected[256];
+    QTestState *qts;
+
+    if (!qtest_has_device("sgi-clock-test-fixture")) {
+        g_test_skip("the clock fixture is not built");
+        return;
+    }
+    memset(expected, 0xff, sizeof(expected));
+    expected[0] = 0x71;
+    expected[1] = 0x72;
+    expected[2] = 0x73;
+
+    /* On the virtual clock a stall between two bytes ends the load. */
+    qts = start_at29_clock(path, false);
+    at29_set_cpu_ns(qts, start);
+    qtest_writeq(qts, MACE_MISC, 1);
+    g_assert_cmpint(memtx_writeb(qts, ROM_BASE + sector, expected[0]), ==,
+                    MEMTX_OK);
+    qtest_clock_step(qts, stall);
+    g_assert_cmpint(memtx_writeb(qts, ROM_BASE + sector + 1, expected[1]), !=,
+                    MEMTX_OK);
+    qtest_quit(qts);
+
+    qts = start_at29_clock(path, true);
+    at29_set_cpu_ns(qts, start);
+    qtest_writeq(qts, MACE_MISC, 1);
+    g_assert_cmpint(memtx_writeb(qts, ROM_BASE + sector, expected[0]), ==,
+                    MEMTX_OK);
+    /* The stall fires the timer, which finds no vCPU time spent. */
+    qtest_clock_step(qts, stall);
+    g_assert_cmpint(memtx_writeb(qts, ROM_BASE + sector + 1, expected[1]), ==,
+                    MEMTX_OK);
+    at29_set_cpu_ns(qts, start + 149999);
+    qtest_clock_step(qts, stall);
+    g_assert_cmpint(memtx_writeb(qts, ROM_BASE + sector + 2, expected[2]), ==,
+                    MEMTX_OK);
+    /* The window restarted at the last byte: 150 us of vCPU time after it. */
+    at29_set_cpu_ns(qts, start + 149999 + 149999);
+    qtest_clock_step(qts, stall);
+    at29_assert_sector(qts, sector, seed + sector, seed);
+    g_assert_cmpint(memtx_writeb(qts, ROM_BASE + sector + 3, 0x74), ==,
+                    MEMTX_OK);
+    at29_set_cpu_ns(qts, start + 2 * 149999 + 150000);
+    qtest_clock_step(qts, stall);
+    at29_assert_polling(qts, sector + 3, 0x74);
+    g_assert_cmpint(memtx_writeb(qts, ROM_BASE + sector + 4, 0x75), !=,
+                    MEMTX_OK);
+    /* The 10 ms cycle counts vCPU time too, from the last byte. */
+    at29_set_cpu_ns(qts, start + 2 * 149999 + 10000000 - 1);
+    qtest_clock_step(qts, stall);
+    at29_assert_polling(qts, sector + 3, 0x74);
+    at29_set_cpu_ns(qts, start + 2 * 149999 + 10000000);
+    qtest_clock_step(qts, stall);
+    expected[3] = 0x74;
+    at29_assert_sector(qts, sector, expected, seed);
+    qtest_quit(qts);
+}
+
 static void assert_at29_migration_blocked(QTestState *qts)
 {
     g_autoptr(QDict) reply = qtest_qmp(qts,
@@ -830,6 +917,61 @@ static void assert_at29_migration_blocked(QTestState *qts)
 
     g_assert_nonnull(error);
     g_assert_nonnull(strstr(qdict_get_str(error, "desc"), "AT29C040A"));
+}
+
+static void assert_at29_migration_unblocked(QTestState *qts)
+{
+    g_autoptr(QDict) reply = qtest_qmp(qts,
+        "{'execute':'migrate','arguments':{'uri':'unix:/nonexistent'}}");
+    QDict *error = qdict_get_qdict(reply, "error");
+
+    /* An unblocked migrate to a missing socket is accepted and fails later. */
+    g_assert_true(!error ||
+                  !strstr(qdict_get_str(error, "desc"), "AT29C040A"));
+}
+
+/* No guest access between the clock steps: only the timer can end the cycle. */
+static void test_at29_cpu_time_timer_rearm(void)
+{
+    const uint32_t sector = 0x38000;
+    const int64_t start = 1000000000;
+    g_autofree char *path = NULL;
+    g_autofree uint8_t *seed = make_image(512 * 1024,
+                                           "at29-cpu-time-rearm.bin", &path);
+    uint8_t expected[256];
+    QTestState *qts;
+
+    if (!qtest_has_device("sgi-clock-test-fixture")) {
+        g_test_skip("the clock fixture is not built");
+        return;
+    }
+    memset(expected, 0xff, sizeof(expected));
+    expected[0] = 0x61;
+    qts = start_at29_clock(path, true);
+    at29_set_cpu_ns(qts, start);
+    qtest_writeq(qts, MACE_MISC, 1);
+    g_assert_cmpint(memtx_writeb(qts, ROM_BASE + sector, expected[0]), ==,
+                    MEMTX_OK);
+    /* The timer fires on a stall that spent no vCPU time and must re-arm. */
+    qtest_clock_step(qts, 1000 * 1000);
+    assert_at29_migration_blocked(qts);
+    at29_set_cpu_ns(qts, start + 10200000);
+    qtest_clock_step(qts, 1000 * 1000);
+    assert_at29_migration_unblocked(qts);
+    at29_assert_sector(qts, sector, expected, seed);
+    qtest_quit(qts);
+}
+
+static void test_at29_clock_rejected(void)
+{
+    const char *args[] = {
+        qtest_qemu_binary(NULL), "-M", "none", "-cpu", "R10000", "-S",
+        "-display", "none", "-nodefaults", "-qmp", "stdio",
+        "-device", "sgi-o2-rom,x-timer-clock=wall", NULL
+    };
+
+    assert_qtest_launch_rejected(args, "clock must be virtual or cpu-time, "
+                                       "not 'wall'");
 }
 
 static void test_at29_partial_controls(void)
@@ -1841,6 +1983,12 @@ int main(int argc, char **argv)
                     test_at29_partial_counts);
     g_test_add_func("/sgi/o2-rom/at29-load-deadline",
                     test_at29_load_deadline);
+    g_test_add_func("/sgi/o2-rom/at29-cpu-time-load-window",
+                    test_at29_cpu_time_load_window);
+    g_test_add_func("/sgi/o2-rom/at29-cpu-time-timer-rearm",
+                    test_at29_cpu_time_timer_rearm);
+    g_test_add_func("/sgi/o2-rom/at29-clock-rejected",
+                    test_at29_clock_rejected);
     g_test_add_func("/sgi/o2-rom/at29-migration", test_at29_migration);
     g_test_add_func("/sgi/o2-rom/at29-migration-rejects-active-target",
                     test_at29_migration_rejects_active_target);

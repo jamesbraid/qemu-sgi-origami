@@ -2046,7 +2046,7 @@
     },
     {
       "allow-empty": false,
-      "description": "Not hardware: count the CRIME timer and time the MACE identity line in the vCPU thread's CPU time, so a host stall does not stretch the guest's delay loops or corrupt the identity line's pulses. Needs -icount off; refused with -icount.",
+      "description": "Not hardware: count the CRIME timer, the O2 flash windows and the MACE identity line in the vCPU thread's CPU time, so a host stall does not stretch the guest's delay loops, end a flash byte load or corrupt the identity line's pulses. Needs -icount off; refused with -icount.",
       "identity": false,
       "kind": "boolean",
       "name": "timer-cpu-time",

@@ -138,6 +138,27 @@ full sector from a partial one. A byte loaded a second time replaces the
 staged value and restarts the 150 µs timer. A byte value of ``0xff`` counts as
 loaded. The data sheet does not describe a repeated load (*approximation*).
 
+With ``x-timer-clock=cpu-time``, which the O2 machine setting
+``timer-cpu-time=on`` selects, the 150 µs load gap, the command-prefix gap and
+the 10 ms program cycle count the CPU time of the first vCPU thread, the clock
+the CRIME timer follows (:ref:`CRIME <sgi-crime-timer>`), instead of virtual
+time. This is an *approximation*. A host stall (the thread descheduled, or
+waiting for the main loop) then costs the load no time, so a guest that stores
+its bytes back to back stays in the load phase. The part's clock stands still
+while the thread sleeps: a guest that halts between its last byte and its next
+read sees the load open until the thread has run 150 µs, and the cycle running
+until it has run 10 ms. Host work inside the thread (kernel time, translating
+cold code) counts as guest time, so 150 µs of it between two bytes still ends
+the load. How a real O2's flash behaves at either edge is *unknown*. The
+flash shares one CPU-time accumulator with the CRIME timer and the MACE
+identity line, so for 2 ms of vCPU time after each identity-line change a run
+of more than 10 µs between two samples counts as 10 µs
+(:ref:`the identity line's clock <sgi-mace-identity-clock>`), and that clamp
+applies to the flash's time too, an *approximation*. The model adds no hold of
+its own; whether a guest's flash access falls inside such a window is
+*unknown*. The host must read another thread's CPU time (Linux and the BSDs,
+not Windows or macOS); elsewhere the setting is refused.
+
 Bytes of the sector that were not loaded are written as ``0xff``. The data
 sheet is inconsistent here. It says unloaded bytes "will be erased to read
 FFH" in the device description (:src:`atmel-at29c040a-0333i p. 2`), and
@@ -284,12 +305,10 @@ Model limits
 - Only single-byte writes are accepted, as on the MACE interface.
 - A program cycle always takes 10 ms and a load gap always expires at
   150 µs. The part's timing varies with temperature and voltage.
-- The 150 µs load gap runs on the virtual clock, so a host stall under
-  ``--icount off`` can stretch or cut it short, an *approximation* with the
-  same exposure as the MACE identity line. Giving it the vCPU CPU-time clock
-  needs a clock property on the ROM device, lazy expiry through
-  ``at29_advance``, and its own stall hold. It is not done: whether a guest
-  hits it is *unknown*.
+- The 150 µs load gap and the 10 ms program cycle run on the virtual clock
+  unless the device has ``x-timer-clock=cpu-time`` (see the byte load above).
+  On the virtual clock a host stall under ``--icount off`` ends a load: the
+  next byte is refused with a bus error, an *approximation*.
 - The ROM image's size, offset and padding are test selections. They do not
   describe the contents of a real O2's flash or its layout.
 - Which flash part the boards carry is unknown beyond the vendor and
@@ -307,6 +326,13 @@ Tests
 behaviour during a load and during a program cycle.
 ``/sgi/o2-rom/at29-sector-program`` pins that the array survives a reset and
 ``/sgi/o2-rom/at29-protection`` that protection does.
+``/sgi/o2-rom/at29-cpu-time-load-window`` pins that a 1 ms stall ends a load
+on the virtual clock and not on the CPU-time clock, that 150 µs of vCPU time
+ends it, and that the 10 ms cycle follows the same clock.
+``/sgi/o2-rom/at29-cpu-time-timer-rearm`` pins that the timer alone, with no
+guest access, ends the load and the cycle once the vCPU time has passed.
+``/sgi/o2-rom/at29-clock-rejected`` pins the refusal of an unknown clock name
+at device realize.
 ``/sgi/o2-rom/at29-partial-abort`` pins the abort on a byte from another
 sector, ``/sgi/o2-rom/at29-partial-counts`` the distinct-position count and
 repeated loads, ``/sgi/o2-rom/at29-partial-protection`` protection after a
