@@ -84,7 +84,8 @@ of it gives the auxiliary status. Each access to the data port then reads or
 writes the selected register and moves the selection on by one, except for
 the data and command registers, which stay selected
 (:src:`wd-wd33c93a-nov1990 6.2.2`, *established*). The index keeps five bits.
-A register above ``0x1a`` reads ``0xff`` and drops writes
+A register above ``0x19`` reads ``0xff`` and drops writes; index ``0x1a``,
+the queue tag, exists only on the B part
 (:src:`wd-wd33c93a-nov1990 6.1`, *established*).
 
 .. list-table::
