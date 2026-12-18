@@ -1537,10 +1537,14 @@ defines it as ``0x0800``, *software expectation*, and the model commits
 on a write at ``+0x800`` from the register. Linear TLB entries are
 32-bit page numbers with bit 31 set, and the frame buffer TLBs hold
 16-bit tile entries with bit 15 set, four to a doubleword
-(NetBSD ``crmfbreg.h`` and ``crmfb.c``, *software expectation*). The MTE
-mode word has the copy flag in bit 11, the stipple enable in bit 10,
-the pixel depth in bits 9:8, source type in 7:5, destination type in 4:2
-and the ECC flags in bits 1:0 (:src:`sgi-crime-1.5-spec PDF p. 184-185`).
+(NetBSD ``crmfbreg.h`` and ``crmfb.c``, *software expectation*). The
+model's clip ID clear takes bit 15 of a clip ID entry as valid and bits 14:0
+as the tile, an *approximation*: the one kernel loader sets no flag bit in an
+entry, and whether the engine ignores or requires bit 15 there is *unknown*
+(:re:`crime devices/re/registers.md#register-tlb_cid
+@1d0055d4a209; unknown; software`). The MTE mode word has the copy flag in
+bit 11, the stipple enable in bit 10, the pixel depth in bits 9:8, source
+type in 7:5, destination type in 4:2 and the ECC flags in bits 1:0 (:src:`sgi-crime-1.5-spec PDF p. 184-185`).
 
 What the model implements depends on the options:
 
@@ -1637,7 +1641,7 @@ The reverse-engineering notes behind them are
 :src:`crime devices/re/refused-states.md`, at commit ``bf1b67d6fb73``.
 
 The model draws GL points, lines, rectangles and triangles, flat or
-smooth-shaded or textured, with stipple, blending, the alpha test, depth
+smooth-shaded, and textured triangles, with stipple, blending, the alpha test, depth
 and stencil, the logic operation, the colour and bit masks and
 anti-aliased lines, and it draws 2D points, lines, rectangles, copies and
 transfers. It draws a 5:5:5 pixel with dither. It refuses these and
@@ -1647,6 +1651,8 @@ stops the machine:
   triangle with coverage or the anti-aliased bit, any fog on an
   anti-aliased line, a 2D command or a pixel transfer, and fog on a
   colour-index draw;
+- texture on a point, line or rectangle, and depth, stencil, stipple or
+  texture on an anti-aliased line;
 - stencil operation codes 6 to 15 and a stencil comparison with bit 15 set;
 - depth or stencil on a 2D command;
 - ``ClipMode`` bit 11 unless it is a plane bit over an empty screen mask 0,
@@ -1660,6 +1666,14 @@ stops the machine:
   colour indexes listed above and the linear banks of a transfer, such as
   3:3:2 RGB.
 
+The refusals of texture on a point or rectangle, and of depth, stencil or
+texture on an anti-aliased line, are the model's: the IRIX library issues
+these states, and what the chip does with them is *unknown*. The refusal of
+stipple on an anti-aliased line is also the model's and the reverse
+engineering lists no such state (:re:`crime
+devices/re/refused-states.md#drawmode-bits-by-primitive-against-the-models-masks
+@1d0055d4a209; unknown; software`).
+
 Alpha test on a triangle
 ^^^^^^^^^^^^^^^^^^^^^^^^
 
@@ -1668,8 +1682,10 @@ enables. The alpha test and blend apply to RGB(A) pixels, which pixType RGBA
 is (:src:`sgi-crime-1.5-spec PDF p. 172, 174, 207`). The depth test reads
 its own buffer (PDF p. 212), and the buffer mode only says where the colour
 is stored. The A1_RGB5 pixel of a 16-bit buffer is an RGB(A) pixel (PDF
-p. 188) and pixel buffers are separate allocations (PDF p. 159). The order
-the spec gives is blend, then dither, then logic operation, *established*.
+p. 188) and pixel buffers are separate allocations (PDF p. 159). The
+spec orders only dither before the logic operation (section 7.3.7.14),
+*established*; that blend comes before dither is *inferred* from the
+section order.
 
 The engine admits three buffer modes here. ``0x228`` is a 32-bit RGBA word.
 ``0x226`` and ``0x227`` decode as 16-bit RGBA pixels in a 32-bit word with the
