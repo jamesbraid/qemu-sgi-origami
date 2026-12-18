@@ -228,10 +228,11 @@ return all ones and writes are dropped :src:`sgi-mace-2.0-spec p. 161`,
 
 Register accesses to the first five registers must be 32-bit and aligned
 :src:`sgi-mace-2.0-spec p. 162`, *established*. The model answers another
-width with ``LOG_GUEST_ERROR`` and a bus error. The specification says an
-illegal size will set the illegal-transaction flag (bit 27) in the error
-flags register (:src:`sgi-mace-2.0-spec p. 161`), *established*; the model
-does not set it, an *approximation*.
+width with ``LOG_GUEST_ERROR`` and a bus error, and sets the
+illegal-transaction flag (bit 27) in the error flags register
+(:re:`chips devices/mace_pci/README.md#error-behaviour @183d573319ee;
+established; spec page`). The specification says the data result of an
+illegal size is unexpected; the model returns zero and a bus error.
 
 Configuration access
 --------------------
@@ -247,9 +248,13 @@ expectation*. The model applies the same lane swap.
 A configuration access to a device the model has not populated is a master
 abort: a read returns all ones for its width, a write is dropped, and the
 bridge sets error flag bit 31 and address-valid bit 19 and captures the
-address (if bit 19 was clear). The specification also sets bit 20 for a
-configuration-space abort and records the address of the first error only
-:src:`sgi-mace-2.0-spec p. 162`; the model never sets bit 20.
+address (if bit 19 was clear). It also sets bit 20 for a configuration-space
+abort. Bit 20 stays set when bit 31 is cleared, and after a later I/O-window
+abort, until a reset of the flags (:re:`chips
+devices/mace_pci/README.md#error-behaviour @183d573319ee; established; spec
+page`). The specification records the address of the first error only
+:src:`sgi-mace-2.0-spec p. 162`. A refused I/O-window access sets bit 31
+and 19 only, since the table has no I/O-space bit (inferred).
 
 Linux masks master-abort interrupts around each configuration read, then
 clears the flag by writing zero to bit 31 (``ops-mace.c``), *software
@@ -296,11 +301,12 @@ resets the register to ``0x6`` and keeps the two bits on every write.
 Bits 23 to 31 and bit 4 clear when written as zero and stay when written
 as one; clearing bits 28-31 clears the matching address-valid flag in
 bits 19-16 :src:`sgi-mace-2.0-spec p. 162`, *established*. The model
-implements only bit 31 and its address flag (bit 19). Any write with
-bit 31 clear clears both. The other flags are never set, and their
-clear behaviour is absent: the interrupt-test bit (25), retry,
-parity, target-abort and system-error flags and the read buffer overrun
-flag. Linux clears the flags by writing zero at start-up
+implements bits 31 and 27 and the address flag (bit 19). A write with
+bit 31 clear clears bits 31 and 19, and one with bit 27 clear clears
+bit 27. Bit 27 is latched but cannot raise the interrupt, which looks only
+at bit 31. The other flags are never set, and their clear behaviour is
+absent: the interrupt-test bit (25), retry, parity, target-abort and
+system-error flags and the read buffer overrun flag. Linux clears the flags by writing zero at start-up
 (``pci-ip32.c``), a *software expectation* the model meets.
 
 Control register
@@ -1445,8 +1451,8 @@ Model limits
   output, PCI interrupt inputs 3 to 7, the PCI I/O window at
   ``0x1_0000_0000``, DP-RAM, game port or UST test mode. Accesses log
   ``LOG_UNIMP`` and read zero.
-- The PCI error flags other than master abort, the interrupt-test bit,
-  the illegal-transaction flag and the arbiter and read-ahead behaviours
+- The PCI error flags other than master abort, illegal transaction and
+  the interrupt-test bit, and the arbiter and read-ahead behaviours
   are absent. The PCI control register refuses writes outside
   ``0xff0085ff`` with a bus error.
 - The option card masters the bus through the same views as the onboard
