@@ -297,10 +297,21 @@ The keyboard is channel A and the mouse channel B of the first controller
 Reset and migration
 ===================
 
-The datasheet states one reset value: write register 15 bit 2 is zero after
-reset or power-on :src:`zilog-z85c30-ps011708 p. 29` (*established*); every
-other value is *unknown*. The model resets every register to zero
-(*approximation*), the receive FIFO empty and the transmit buffer empty. The
+The product specification states one reset value: write register 15 bit 2 is
+zero after reset or power-on :src:`zilog-z85c30-ps011708 p. 29`
+(*established*). The family user's manual has a per-register table
+(Table 2-7), *established* for the Z85X30 family and *inferred* for the
+Indigo boards, whose part number is unknown (:re:`chips
+devices/z85c30/README.md#reset-values @183d573319ee; inferred; spec page`).
+The model takes two of its values, for a hardware and a channel reset: write
+register 15 is ``0xf8`` (so read register 15 reads ``0xf8``) and write
+register 7 prime is ``0x20``. The other registers reset to zero
+(*approximation*): read register 0 reads only transmit-buffer-empty where the
+table also has the transmit underrun bit (bit 6) set, read register 1 lacks
+the table's residue code ``011``, and write registers 4 and 11, write
+register 14 (bit 4 is ambiguous in the table) and the hardware-only
+differences in write registers 9 and 10 are not carried. The receive FIFO and
+the transmit buffer are empty. The
 PROM's early console polls read register 0 bit 2 before it has programmed
 anything, so an empty buffer after reset is needed (*software expectation*).
 A write to write register 9 with its top bits ``01`` resets channel B, with
@@ -330,7 +341,8 @@ Model limits
 - The interrupt acknowledge, vectors and the interrupt under service latch
   are not modelled (:ref:`z85c30-interrupts`).
 - The third controller is not fitted (:ref:`z85c30-identity`).
-- Reset values are zero and not sourced (:ref:`z85c30-reset`).
+- Reset values other than write registers 15 and 7 prime are zero
+  (:ref:`z85c30-reset`).
 
 Tests
 =====

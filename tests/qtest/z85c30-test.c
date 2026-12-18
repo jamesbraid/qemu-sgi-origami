@@ -332,6 +332,12 @@ static void test_reset(void)
     qtest_writeb(qts, data(1, CHANNEL_B), 'r');
     g_assert_true(serial_line(qts));
 
+    /* WR15 reads 0xf8 after any reset: RR15 has no bits 0 and 2. */
+    g_assert_cmphex(get(qts, 1, CHANNEL_A, 15), ==, 0xf8);
+    put(qts, 1, CHANNEL_B, 15, 0x00);
+    put(qts, 1, CHANNEL_B, 9, 0x40);
+    g_assert_cmphex(get(qts, 1, CHANNEL_B, 15), ==, 0xf8);
+
     /* A machine reset clears registers, FIFO and line. */
     qtest_qmp_assert_success(qts, "{'execute': 'system_reset'}");
     g_assert_cmphex(get(qts, 1, CHANNEL_B, 12), ==, 0);
