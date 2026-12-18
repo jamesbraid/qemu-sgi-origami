@@ -176,12 +176,16 @@ Indirect memory window
 The indirect windows respond only to 32-bit configuration accesses. Any
 other width falls through to ordinary configuration storage.
 
-BAR0 accepts 32-bit aligned reads and writes. It accepts one other
-access: a byte read inside ``0x0410``-``0x0417``, the first station-address
-register pair, which returns the addressed byte of the stored
-little-endian register. All other widths and misaligned accesses fail
-the memory transaction. *approximation*: the widths the real part accepts
-are *unknown*.
+BAR0 accepts 32-bit aligned reads and writes. It accepts two other
+accesses: a byte or aligned halfword read inside ``0x0410``-``0x0417``, the
+first station-address register pair, which returns the addressed bytes of the
+stored little-endian register. The driver copies the pair with whatever width
+its block copy uses (*software expectation*, :re:`chips
+devices/bcm5701/README.md#descriptors-frame-data-and-the-station-address-in-irix
+@183d573319ee; software expectation; software`). A doubleword read is not
+accepted by the device; whether the :term:`Bridge` splits one into two
+32-bit reads is *unknown*. All other widths and misaligned accesses fail the memory transaction.
+*approximation*: the widths the real part accepts are *unknown*.
 
 .. _sgi-bcm570x-registers:
 
@@ -1043,7 +1047,8 @@ Model limits
 - The bootcode, the on-chip processors, firmware patching, the on-chip
   send ring, the mini ring and ASF/APE management are absent. The
   firmware word and the progress register are static stand-ins.
-- Only 32-bit register accesses (and the one byte read) succeed.
+- Only 32-bit register accesses (and the byte and halfword reads of the
+  station address) succeed.
   Everything else fails the transaction.
 - Unmodelled registers keep what is written, log ``LOG_UNIMP`` on writes
   and stay silent on reads. Unexpected indices, descriptors and DMA
