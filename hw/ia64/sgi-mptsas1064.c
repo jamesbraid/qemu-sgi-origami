@@ -299,8 +299,8 @@ static void sgi_mptsas1064_class_init(ObjectClass *oc, const void *data)
     pc->realize = sgi_mptsas1064_realize;
     pc->device_id = SGI_MPTSAS1064_DEVICE_ID;
     pc->revision = SGI_MPTSAS1064_REVISION;
-    /* Unknown on the 330's board; an emulator placeholder, as for the OHCI. */
-    pc->subsystem_vendor_id = 0xffff;
+    /* The PROM's PCI test expects vendor 0x1000; the id is a placeholder. */
+    pc->subsystem_vendor_id = 0x1000;
     pc->subsystem_id = 0xffff;
     dc->desc = "LSI SAS 1064";
 }
