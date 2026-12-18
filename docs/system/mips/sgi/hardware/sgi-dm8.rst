@@ -148,7 +148,7 @@ accepted silently.
    * - EEPROM image
      - The DM8's EEPROM image was never captured. The image carries what
        Linux ``revo.h`` gives for the Revolution 7.1 (the subsystem pair and
-       converter pins) and what the datasheet constrains: a 49.152 MHz
+       converter pins) and what the datasheet constrains: a
        crystal, four stereo DACs, an I2S converter, the converter pins as
        outputs and ``CCLK`` and the selects idle high. Everything else is
        chosen to be inert.
@@ -199,7 +199,8 @@ accepted silently.
        flight, nor does ``PRST#``: no converter reacts to it here.
    * - Crystal and ``CCS07``
      - The crystals are *unknown*. The EEPROM image selects 49.152 MHz,
-       which the 192 kHz rate needs; the choice is not evidenced. Its
+       which the 192 kHz rate does not require (24.576 MHz with the 128x
+       clock also reaches it); the choice is not evidenced. Its
        ``CCS07`` is ``01``, the reset value, chosen to be inert: whether the
        DM8 sets "external S/PDIF out implemented" is *unknown*. ``CCS07``
        bit 7 is stored whether or not bit 6 is set, though the datasheet
