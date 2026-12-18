@@ -62,6 +62,9 @@ enum {
 #define MD_ARB_RESET 0x8f
 #define MD_MIGRATION_RESET UINT64_C(0xff0020)
 #define MD_JUNK_TIMING_RESET UINT64_C(0xffffffffffff)
+/* Both ignore-ECC bits start set, so no checker runs until software clears. */
+#define MD_DIRECTORY_CONFIG_RESET 2
+#define MD_ECC_CONFIG_RESET 1
 /* Read-only fetch-and-op cache status 0 and 1; no entry is ever captured. */
 #define MD_FETCHOP_STATUS_RESET 0xc0
 #define MD_SELFTEST_INTERVAL_NS 1000
@@ -3693,8 +3696,9 @@ static void md_reset_registers(SGIBedrockMDState *s)
     md_update_memory_aliases(s);
     memory_region_transaction_commit();
     s->refresh = MD_REFRESH_RESET;
-    s->directory_config = 0;
+    s->directory_config = MD_DIRECTORY_CONFIG_RESET;
     memset(s->storage, 0, sizeof(s->storage));
+    s->storage[MD_ECC_CONFIG] = MD_ECC_CONFIG_RESET;
     s->storage[MD_ARB] = MD_ARB_RESET;
     s->storage[MD_MIGRATION] = MD_MIGRATION_RESET;
     s->storage[MD_JUNK_TIMING] = MD_JUNK_TIMING_RESET;

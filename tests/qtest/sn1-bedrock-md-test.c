@@ -147,7 +147,7 @@ static const struct {
     { 0x20038, 0xff }, { 0x20060, 3 },
     { 0x40040, UINT64_C(0x8000003f00007fff) },
     { 0x40048, UINT64_C(0xc000003f00007fff) },
-    { 0x40060, 3 }, { 0x60000, 1 }, { 0x60040, 1 },
+    { 0x40060, 3 }, { 0x60000, 1, 1 }, { 0x60040, 1 },
 };
 
 static const uint64_t protection_bank_bounds[8][2] = {
@@ -1272,7 +1272,9 @@ static void test_reset(void)
     assert_storage_reset(s);
     g_assert_cmphex(qtest_readq(s, MD(0x8)), ==, 0);
     g_assert_cmphex(qtest_readq(s, MD(0x20000)), ==, 0x800);
-    g_assert_cmphex(qtest_readq(s, MD(0x40000)), ==, 0);
+    /* Both ignore-ECC bits are set until software clears them. */
+    g_assert_cmphex(qtest_readq(s, MD(0x40000)), ==, 2);
+    g_assert_cmphex(qtest_readq(s, MD(0x60000)), ==, 1);
     g_assert_cmphex(qtest_readq(s, MD(0)), ==, UINT64_MAX);
     g_assert_cmphex(qtest_readq(s, DIRECTORY(DIRECTORY_LINE_01A00000)),
                     ==, 0);
@@ -1697,6 +1699,7 @@ static void test_marks_keep_memory_map(void)
     /* The check byte of data bit 0: doubleword 0x1000 reads corrected. */
     qtest_writeb(s, ecc, 0x13);
     qtest_writeq(s, MD(0x40000), 2);
+    qtest_writeq(s, MD(0x60000), 0);
     qtest_writeq(s, word, 0x13579bdf);
     marked = qtest_hmp(s, "info mtree");
     g_assert_cmpstr(marked, ==, before);
@@ -2946,6 +2949,7 @@ static void test_origin300_directory_ecc_check(void)
 #define HUB_ECC (SPACE_HUB + UINT64_C(0x140000000))
 #define BEDROCK_NODE0 (SPACE_IO + UINT64_C(0x01800000))
 #define MD_MEMORY_CONFIG UINT64_C(0x780008)
+#define MD_ECC_CONFIG UINT64_C(0x7e0000)
 /*
  * Origin 300's installed memory occupies locational banks 0 and 1, 256 MiB
  * each: enable them so the guest's low-memory coordination state (its
@@ -3233,6 +3237,8 @@ static QTestState *router_start(const char *prom, const char *trace)
                                 "-D %s", quoted, log);
 
     qtest_writeq(s, BEDROCK_NODE0 + MD_MEMORY_CONFIG, MD_INSTALLED_PAIR0);
+    /* Data ECC checking starts off; the marks below need it on. */
+    qtest_writeq(s, BEDROCK_NODE0 + MD_ECC_CONFIG, 0);
     return s;
 }
 

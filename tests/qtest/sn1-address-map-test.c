@@ -57,6 +57,7 @@ static void io8_board_default_vector(uint8_t out[80])
 #define BEDROCK_NI UINT64_C(0x680000)
 #define BEDROCK_WINDOW_SIZE UINT64_C(0x800000)
 #define BEDROCK_MD_MEMORY_CONFIG UINT64_C(0x780008)
+#define BEDROCK_MD_ECC_CONFIG UINT64_C(0x7e0000)
 #define BEDROCK_MD_CURRENT_CELL UINT64_C(0x780000)
 #define BEDROCK_MD_INSTALLED UINT64_C(0x33)
 #define BEDROCK_MD_INSTALLED_PAIR0 BEDROCK_MD_INSTALLED
@@ -5929,6 +5930,8 @@ static void test_routed_memory_cached_md(const void *data)
     actual = routed_memory_request(qts, 0x400000, 8, 0, 0, 5);
     g_assert_cmpuint(actual.ram, ==, 1);
     g_assert_cmphex(actual.value, ==, UINT64_C(0x67de000134111100));
+    /* Data ECC checking resets off; the planted syndrome needs it on. */
+    routed_memory_writeq(qts, 0, BEDROCK_LOCAL + BEDROCK_MD_ECC_CONFIG, 0);
     routed_memory_writeq(qts, 0, watched, 0);
     g_assert_true(qtest_memwrite_cpu(qts, 0, carrier, &check, 1));
     actual = routed_memory_request(qts, watched, 8, 0, 0, 5);

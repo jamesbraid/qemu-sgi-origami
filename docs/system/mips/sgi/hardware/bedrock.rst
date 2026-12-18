@@ -884,10 +884,13 @@ what the stock PROM programs, a *software expectation*.
    * - ``0x7c0000``
      - directory configuration
      - 2
-     - ``0``
+     - ``0x2``
      - read/write
      - Bit 0 premium directory, bit 1 ignore directory ECC. Survives soft
-       reset.
+       reset. Reset sets the ignore bit, as the PROM register table does
+       (:re:`chips devices/bedrock_md/registers.md#register-dir_config
+       @183d573319ee; software expectation; software`), so no directory
+       check runs until software clears it.
    * - ``0x7c0010``, ``0x7c0018``
      - directory error and clear
      - 64
@@ -917,9 +920,12 @@ what the stock PROM programs, a *software expectation*.
    * - ``0x7e0000``
      - memory ECC configuration
      - 1
-     - ``0``
+     - ``0x1``
      - read/write
-     - Bit 0 ignores memory ECC.
+     - Bit 0 ignores memory ECC. Reset sets it, as the PROM register table
+       does (:re:`chips devices/bedrock_md/registers.md#register-mb_ecc_config
+       @183d573319ee; software expectation; software`), so no data check
+       runs until software clears it.
    * - ``0x7e0010``, ``0x7e0018``
      - memory error and clear
      - 64
@@ -1097,8 +1103,9 @@ a read of a marked doubleword is checked:
 
 A directory word that is not a codeword is checked when its memory line
 is read: a correctable error sets pending 1 bit 61 and an uncorrectable
-one error-pending bit 24, both on both interfaces. Setting the ignore
-bit of either configuration register stops checking. Which interface the
+one error-pending bit 24, both on both interfaces. Both
+configuration registers reset with the ignore bit set, so checking starts
+only once software clears it; setting the bit again stops it. Which interface the
 chip signals is *unknown*; the field diagnostics need the pending bits,
 a *software expectation*. Write-uncorrectable errors are never latched.
 
