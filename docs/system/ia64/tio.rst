@@ -248,7 +248,9 @@ are those of the chips README.
      - FPGA port credit
      - reads 0 and logs one line marked as an approximation; a write is refused
        with a bus error
-     - read *approximation*; that a non-zero value means a port exists is
+     - read *approximation*. The PROMs test the whole word against ``0xf``
+       (corelet set-up) or its low nibble (widget scan), so 0 skips the CX
+       port (*software expectation*); that ``0xf`` means a port exists is
        *inferred*
 
 The remaining rows are storage that accepts an 8-byte read or write and keeps
