@@ -25,7 +25,7 @@ const TLB_TILE_SHIFT: u32 = 16;
 const PAGE_BYTES: u64 = 4096;
 const ENTRY_VALID: u32 = 0x8000_0000;
 const ENTRY_MASK: u32 = 0x800f_ffff;
-const CLIP_ENTRY_VALID: u16 = 0x8000;
+const CLIP_ENTRY_TILE: u16 = 0x7fff;
 /// Pages a linear range of at most `HOST_CHUNK_BYTES` can touch.
 const MAX_SPANS: usize = 32;
 
@@ -513,11 +513,14 @@ fn clip_clear<P: RamPort + NoteSink>(
         let y = y0 + row as u32;
         let index = (y / TILE_ROWS) as usize;
         let entry = (words.clip[index / 4] >> (48 - 16 * (index % 4))) as u16;
-        let physical = (u64::from(entry & 0x7fff) << TLB_TILE_SHIFT)
+        let tile = entry & CLIP_ENTRY_TILE;
+        let physical = (u64::from(tile) << TLB_TILE_SHIFT)
             + u64::from(y % TILE_ROWS) * TILE_ROW_BYTES
             + u64::from(x0);
 
-        let span = if entry & CLIP_ENTRY_VALID != 0 {
+        // The kernel loader sets no flag bit, so bit 15 is ignored; a zero
+        // tile is an unloaded entry.
+        let span = if tile != 0 {
             resolve(port, physical, width)
         } else {
             None
@@ -1209,9 +1212,22 @@ mod tests {
     }
 
     #[test]
+    fn a_clip_entry_needs_no_flag_bit() {
+        let (mut b, mut w) = rig();
+        set_clip(&mut w, [0x0001, 0x8002, 0, 0]);
+        let p = clip_params((4, 7), (127, 128), 0xe5);
+
+        assert_eq!(go(&mut b, &mut w, true, p), Outcome::Ok);
+        assert_eq!(
+            b.lengths(),
+            [(0x1_0000 + 127 * 512 + 4, 4), (0x2_0000 + 4, 4)]
+        );
+    }
+
+    #[test]
     fn a_clip_clear_refuses_what_it_cannot_draw() {
         let (mut b, mut w) = rig();
-        set_clip(&mut w, [0x8001, 0x8001, 0x0002, 0x8200]);
+        set_clip(&mut w, [0x8001, 0x8001, 0x0000, 0x8200]);
         let flawed = |edit: fn(&mut [u32; PARAMETERS])| {
             let mut p = clip_params((0, 7), (0, 1), 0);
             edit(&mut p);

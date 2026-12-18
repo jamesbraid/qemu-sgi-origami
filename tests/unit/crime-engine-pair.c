@@ -281,9 +281,27 @@ static bool live_admits_old_refusal(Pair *p, const CrimeEngine *before,
            depth_nibble_means_clear(p, before, offset, value, size);
 }
 
+/*
+ * The live engine ignores clip table bit 15 and treats a zero tile as
+ * unloaded; give the frozen one the flags that make it decide the same.
+ */
+static void flag_clip_like_live(uint64_t *clip)
+{
+    for (unsigned i = 0; i < 16; i++) {
+        unsigned shift = 48 - 16 * (i % 4);
+        uint64_t *word = &clip[i / 4];
+
+        *word &= ~(0x8000ULL << shift);
+        if ((*word >> shift) & 0x7fff) {
+            *word |= 0x8000ULL << shift;
+        }
+    }
+}
+
 void pair_write(Pair *p, hwaddr offset, uint64_t value, unsigned size)
 {
     CrimeEngine before = p->live.e;
+    uint64_t clip[4], flagged[4];
 
     memset(&p->live.ref, 0, sizeof(p->live.ref));
     memset(&p->frozen.ref, 0, sizeof(p->frozen.ref));
@@ -292,9 +310,18 @@ void pair_write(Pair *p, hwaddr offset, uint64_t value, unsigned size)
     if (live_only_refusal(p, &before)) {
         return;
     }
+    memcpy(clip, p->frozen.e.transfer.clip, sizeof(clip));
+    flag_clip_like_live(p->frozen.e.transfer.clip);
+    memcpy(flagged, p->frozen.e.transfer.clip, sizeof(clip));
     p->frozen.result = frozen_crime_engine_write(&p->frozen.e,
                                                  &p->frozen.host.ops, offset,
                                                  value, size, &p->frozen.ref);
+    for (unsigned i = 0; i < 4; i++) {
+        /* Keep what this write stored; put back what it did not touch. */
+        if (p->frozen.e.transfer.clip[i] == flagged[i]) {
+            p->frozen.e.transfer.clip[i] = clip[i];
+        }
+    }
     if (live_admits_old_refusal(p, &before, offset, value, size)) {
         /* Nothing was compared; the reference takes the live state. */
         CrimeTestRamImage *image = crime_test_host_save_ram(&p->live.host);
