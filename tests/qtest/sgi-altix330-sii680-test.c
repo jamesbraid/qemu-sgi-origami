@@ -208,7 +208,7 @@ static void test_identity(void)
     /* One function, and INTA. */
     g_assert_cmphex((cfg_r(qts, 0xc) >> 16) & 0xff, ==, 0);
     g_assert_cmphex((cfg_r(qts, 0x3c) >> 8) & 0xff, ==, 1);
-    g_assert_cmphex(cfg_r(qts, 0x2c), ==, 0);
+    g_assert_cmphex(cfg_r(qts, 0x2c), ==, 0x06801095);
     qtest_quit(qts);
 }
 

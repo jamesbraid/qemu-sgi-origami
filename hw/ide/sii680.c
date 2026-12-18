@@ -167,8 +167,8 @@ static void sii680_realize(PCIDevice *dev, Error **errp)
 
     dev->config[PCI_CLASS_PROG] = 0x85;
     pci_config_set_interrupt_pin(dev->config, 1);
-    /* The subsystem ids are 0, not QEMU's default. */
-    pci_set_long(dev->config + PCI_SUBSYSTEM_VENDOR_ID, 0);
+    /* The data sheet's reset subsystem ids, not QEMU's default. */
+    pci_set_long(dev->config + PCI_SUBSYSTEM_VENDOR_ID, 0x06801095);
 
     for (int i = 0; i < 5; i++) {
         const MemoryRegionOps *ops = i == 4 ? &sii680_bmdma_ops :
