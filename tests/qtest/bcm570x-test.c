@@ -2199,12 +2199,16 @@ static void test_mac_address_registers(const void *data)
     bar_writel(&b, BCM_MAC_ADDR_0_HIGH - 4, 0x55667788);
     bar_writel(&b, BCM_MAC_ADDR_0_LOW + 4, 0x11223344);
     /*
-     * Only this pair permits narrow reads. Adjacent byte reads and halfword
-     * accesses remain rejected by the register file.
+     * Only this pair permits byte and halfword reads; the neighbouring
+     * registers reject them.
      */
     g_assert_cmphex(bar_readb(&b, BCM_MAC_ADDR_0_HIGH - 1), ==, 0);
     g_assert_cmphex(bar_readb(&b, BCM_MAC_ADDR_0_LOW + 4), ==, 0);
     g_assert_cmphex(qpci_io_readw(b.dev, b.bar, BCM_MAC_ADDR_0_HIGH), ==,
+                    0x5254);
+    g_assert_cmphex(qpci_io_readw(b.dev, b.bar, BCM_MAC_ADDR_0_LOW + 2), ==,
+                    0x00ab);
+    g_assert_cmphex(qpci_io_readw(b.dev, b.bar, BCM_MAC_ADDR_0_LOW + 4), ==,
                     0);
 
     /* Narrow writes are not part of the byte-read contract. */
