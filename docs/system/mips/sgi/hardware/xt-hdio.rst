@@ -111,13 +111,15 @@ Identity
        manufacturing NIC string. The header's comment describes the class
        as HDTV cards that reach the XIO link through a graphics hardware
        interface and are not graphics class for software purposes.
-     - *software expectation*
-     - Historical Linux/MIPS snapshot ``c9bace5bce3e``. The component class
+     - *software expectation*: the header defines ``KLTYPE_XTHD`` (``0x69``)
+       and ``KLSTRUCT_XTHD`` (31)
+     - Linux 5.3 (:re:`chips devices/xthd/README.md#2-identity-as-the-software-prints-it
+       @fc0ee0f62172; software expectation; software`). The component class
        only: it gives no widget number, register or interrupt.
    * - OpenBSD defines ``KLSTRUCT_XTHD`` as 31 in
        ``sys/arch/sgi/include/mnode.h`` and names component 31 "xthd" in
        ``sys/arch/sgi/sgi/sginode.c``.
-     - *software expectation*
+     - *software expectation*: the header defines the number
      - OpenBSD ``sgi-is-alive-at-7.9`` at ``2df91d80c104``
    * - The XIO widget part and manufacturer numbers the board presents.
      - *unknown*
@@ -223,7 +225,10 @@ samples and Link B carries alpha with the odd ones
 (:src:`007-3968-003 7`, *established*). The board supports YCrCb and RGB at
 8 or 10 bits, an alpha channel, up to 48 bits per pixel RGB in memory and
 colour-space conversion in real time (:src:`007-3968-003 3`,
-:src:`007-3968-003 4`, *established*).
+:src:`007-3968-003 4`, *established*). The guide for release 1.1 says up
+to 13 bits of RGB in memory (:src:`007-3968-002 3`); the two agree if each
+13-bit component sits in 16 bits, *inferred* (:re:`chips devices/xthd/README.md#1-what-the-board-is
+@e11ddacbf4b8; inferred; spec page`).
 
 Genlock and timing
 ==================
