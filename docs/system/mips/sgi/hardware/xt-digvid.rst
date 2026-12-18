@@ -134,11 +134,14 @@ fixed-offset record of :ref:`sgi-bridge-onewire` with ``board-name``
 *approximation*. A capture of the register while a read runs, or the
 accessor routine's source layout, would settle it.
 
-The part is a DS2505, family code ``0x0b``, modelled in ``hw/1wire/ds2505.c``
-(not the DS2502 model, which answers a different framing). The kernel's NIC
-reader asks the part for Read Status (``0xaa``) at ``0x0100`` first, eight
-bytes of the redirection map followed by a CRC-16 (*software expectation*,
-seen in a one-wire trace of a model run). A guest run on a build that fitted
+The model uses a DS2505, family code ``0x0b``, in ``hw/1wire/ds2505.c``
+(not the DS2502 model, which answers a different framing). No shipped
+software shows the part's family or memory layout, so the family is
+*inferred* from the command set below (:re:`chips
+devices/xthd/xt-digvid-startup.md#9-the-minimal-model-contract
+@e11ddacbf4b8; inferred; software`). The kernel's NIC reader asks the part
+for Read Status (``0xaa``) at ``0x0100`` first, eight bytes of the
+redirection map followed by a CRC-16 (*software expectation*). A guest run on a build that fitted
 the DS2502 model there got a CRC-8 echo (``0xc2``) in the first data
 position and logged ``invalid crc16 reading redirection map page 0``. The
 DS2505 datasheet, Read Status, :src:`ds2505-datasheet p. 7` and
