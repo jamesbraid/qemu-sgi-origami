@@ -303,10 +303,12 @@ notes read the same sequence in the IRIX 5.3 kernel's graphics drivers and in
 the field diagnostic's two DMA tests).
 The chip is the memory master: descriptor and data addresses are physical.
 
-A descriptor is five big-endian words, 20 bytes (*inferred*: the notes' reading
-of the kernel's descriptor builder and the field diagnostic, at the chips
-commit above. No image address is held here for those two, so the layout is
-not rated a software expectation until one is cited):
+A descriptor is five big-endian words, 20 bytes (*software expectation*: the
+IRIX descriptor builders, the PROM's builder at ``0xbfc06d08``
+(:src:`ip12-prom-4.0.1c`) and the order of the chip's read-only descriptor
+registers agree; :re:`chips devices/pic1/README.md#graphics-dma
+@e11ddacbf4b8; software expectation; software`). What bits 12, 14 and 31 and
+the stride do is *inferred*:
 
 .. list-table::
    :header-rows: 1
@@ -329,8 +331,9 @@ not rated a software expectation until one is cited):
    * - 4
      - Physical address of the next descriptor.
 
-The meaning of each field is the notes' reading of that software and is
-*inferred*, and more so where the software shows no effect: the model moves
+The meaning of the count, address and chaining fields is the notes' reading
+of that software; the rest is *inferred*, and more so where the software
+shows no effect: the model moves
 ``count`` bytes for each of ``lines`` lines, memory addresses advancing by
 ``count`` plus the stride from line to line, a negative stride stepping back,
 and the graphics side taking the lines as one contiguous run
