@@ -640,9 +640,12 @@ Model
 
 ``-device sgi-galileo,slot=widget-10,id=galileo`` fits the board in an
 Octane option port, beside an ``sgi-mgras`` board; the board is not fitted
-by default. That the board sits in widget 10 is an *approximation*; the
-installation guide puts option boards in XIO slots B, C and D and does not
-name widget 10 (pp. 13-14). It
+by default. Three archived ``hinv -mv`` listings place the board in
+widget 11 and its graphics board in widget 12 (:re:`chips
+devices/octane-digital-video/README.md#1-identity
+@e11ddacbf4b8; observed; measurement`). The examples and tests here use
+widget 10, an *approximation*; the installation guide puts option boards in
+XIO slots B, C and D and does not name a widget number (pp. 13-14). It
 carries a Bridge with the board's name line. Its registers need a graphics
 board: the ``graphics`` link names one, and without it the model takes the
 machine's only ``sgi-mgras``, which must already exist, so a second MGRAS or
