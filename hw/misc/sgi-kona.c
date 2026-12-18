@@ -1475,7 +1475,7 @@ static bool kona_check_settings(SGIKonaState *s, Error **errp)
                    s->managed_height, KONA_MAX_MANAGED_SIDE);
         return false;
     }
-    if (s->gpu_enabled && !g_strcmp0(getenv("SGI_GPU"), "off")) {
+    if (s->gpu_enabled && sgi_gpu_disabled_by_env()) {
         error_setg(errp, "x-gpu: SGI_GPU=off disables the GPU back end");
         return false;
     }

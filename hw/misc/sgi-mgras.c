@@ -2600,7 +2600,7 @@ static bool mgras_build_widget(SGIXioBoardState *board, Error **errp)
         error_append_hint(errp, "Valid products: %s\n", names->str);
         return false;
     }
-    if (s->gpu_enabled && !g_strcmp0(getenv("SGI_GPU"), "off")) {
+    if (s->gpu_enabled && sgi_gpu_disabled_by_env()) {
         error_setg(errp, "x-gpu: SGI_GPU=off disables the GPU back end");
         return false;
     }

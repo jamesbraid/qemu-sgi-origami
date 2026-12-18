@@ -109,6 +109,13 @@ static void test_gpu_failure_names_the_reason(void)
     g_assert_false(mgras_realizes(env, &err));
     g_assert_nonnull(strstr(err, "sgi-mgras: the engine could not be built: "
                                  "no usable GPU"));
+    g_free(err);
+
+    /* off, in any case, is named in the error. */
+    env = g_environ_setenv(env, "SGI_GPU", "OFF", true);
+    g_assert_false(mgras_realizes(env, &err));
+    g_assert_nonnull(strstr(err, "x-gpu: SGI_GPU=off disables the GPU back "
+                                 "end"));
 }
 #endif
 
