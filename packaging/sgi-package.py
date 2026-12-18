@@ -5,7 +5,8 @@
 The archive holds everything needed to run the SGI machines and nothing
 else, in a fixed layout with no wrapping directory:
 
-    bin/qemu-system-mips64   the emulator
+    bin/qemu-system-mips64   the MIPS emulator
+    bin/qemu-system-ia64     the Itanium emulator (Prism and Altix)
     bin/qemu-img             disk image tool
     bin/qemu-sgi-machine-init
                              builds a new machine's storage
@@ -79,7 +80,8 @@ VCPKG_ENV = {
 }
 
 # Executables in the archive, as paths in the build directory.
-PROGRAMS = ['qemu-system-mips64', 'qemu-img', 'tools/sgi/qemu-sgi-machine-init']
+PROGRAMS = ['qemu-system-mips64', 'qemu-system-ia64', 'qemu-img',
+            'tools/sgi/qemu-sgi-machine-init']
 
 TAG_RE = re.compile(r'^sgi-origami-(\d+\.\d+\.\d+)-(\d+)$')
 

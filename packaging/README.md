@@ -16,6 +16,7 @@ merging upstream QEMU never touches it.
 
 ```
 bin/qemu-system-mips64[.exe]
+bin/qemu-system-ia64[.exe]
 bin/qemu-img[.exe]
 bin/qemu-sgi-machine-init[.exe]
 bin/*.dll                        Windows only
@@ -23,12 +24,14 @@ share/qemu/keymaps/
 licenses/
 ```
 
-It carries no firmware. `qemu-system-mips64 --version` ends with
-`(sgi-origami <version>)` on every platform, Android included. A build
-without `--tag` reports the last release plus its distance from it and its
-commit, as `git describe --tags --long --abbrev=10 --match 'sgi-origami-*'`
-gives them: `(sgi-origami 11.1.90-6-12-gabcdef1234)`. The build needs the
-release tags and history, so a shallow checkout stops with an error.
+It carries no firmware. `qemu-system-ia64` runs the Itanium machines (Prism
+and Altix); the Android archive has no copy of it. `qemu-system-mips64
+--version` ends with `(sgi-origami <version>)` on every platform, Android
+included. A build without `--tag` reports the last release plus its distance
+from it and its commit, as
+`git describe --tags --long --abbrev=10 --match 'sgi-origami-*'` gives them:
+`(sgi-origami 11.1.90-6-12-gabcdef1234)`. The build needs the release tags and
+history, so a shallow checkout stops with an error.
 
 Release tags are `sgi-origami-<QEMU VERSION>-<n>`, where `<QEMU VERSION>` is
 the tree's `VERSION` file and `<n>` counts releases on that line. The script

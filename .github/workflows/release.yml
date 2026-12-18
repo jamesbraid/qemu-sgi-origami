@@ -96,7 +96,13 @@ jobs:
             # The O2 needs the Rust devices; a build without them lacks it.
             grep -qw o2 /tmp/machines
             /sgi/bin/qemu-system-mips64 -L help
+            /sgi/bin/qemu-system-ia64 --version
+            /sgi/bin/qemu-system-ia64 -M help | tee /tmp/ia64-machines
+            grep -qw prism /tmp/ia64-machines
+            grep -qw altix350 /tmp/ia64-machines
             quit() { printf "%s\n" "{\"execute\":\"qmp_capabilities\"}" "{\"execute\":\"quit\"}"; }
+            quit | /sgi/bin/qemu-system-ia64 -M none -S -display none -monitor none \
+                -serial none -qmp stdio
             quit | /sgi/bin/qemu-system-mips64 -M none -S -display none -monitor none \
                 -serial none -qmp stdio -vnc 127.0.0.1:0,password=on
             quit | /sgi/bin/qemu-system-mips64 -M none -S -display none -monitor none \
@@ -189,6 +195,14 @@ jobs:
           # The O2 needs the Rust devices; a build without them lacks it.
           if (-not ($machines -match '\bo2\b')) { throw 'o2 is not listed' }
           & "$bin\qemu-system-mips64.exe" -L help
+          & "$bin\qemu-system-ia64.exe" --version
+          if ($LASTEXITCODE) { throw "qemu-system-ia64 --version: $LASTEXITCODE" }
+          $ia64Machines = & "$bin\qemu-system-ia64.exe" -M help
+          if ($LASTEXITCODE) { throw "qemu-system-ia64 -M help: $LASTEXITCODE" }
+          $ia64Machines
+          foreach ($machine in 'prism', 'altix350') {
+              if (-not ($ia64Machines -match "\b$machine\b")) { throw "$machine is not listed" }
+          }
           # A bad option makes QEMU exit at once, so a process still running
           # after a few seconds has accepted them.
           function Test-Starts([string]$options) {
@@ -280,6 +294,14 @@ jobs:
           # The O2 needs the Rust devices; a build without them lacks it.
           if (-not ($machines -match '\bo2\b')) { throw 'o2 is not listed' }
           & "$bin\qemu-system-mips64.exe" -L help
+          & "$bin\qemu-system-ia64.exe" --version
+          if ($LASTEXITCODE) { throw "qemu-system-ia64 --version: $LASTEXITCODE" }
+          $ia64Machines = & "$bin\qemu-system-ia64.exe" -M help
+          if ($LASTEXITCODE) { throw "qemu-system-ia64 -M help: $LASTEXITCODE" }
+          $ia64Machines
+          foreach ($machine in 'prism', 'altix350') {
+              if (-not ($ia64Machines -match "\b$machine\b")) { throw "$machine is not listed" }
+          }
           # A bad option makes QEMU exit at once, so a process still running
           # after a few seconds has accepted them.
           function Test-Starts([string]$options) {
@@ -366,7 +388,13 @@ jobs:
           # The O2 needs the Rust devices; a build without them lacks it.
           grep -qw o2 machines.txt
           unpacked/bin/qemu-system-mips64 -L help
+          unpacked/bin/qemu-system-ia64 --version
+          unpacked/bin/qemu-system-ia64 -M help | tee ia64-machines.txt
+          grep -qw prism ia64-machines.txt
+          grep -qw altix350 ia64-machines.txt
           quit() { printf '%s\n' '{"execute":"qmp_capabilities"}' '{"execute":"quit"}'; }
+          quit | unpacked/bin/qemu-system-ia64 -M none -S -display none -monitor none \
+              -serial none -qmp stdio
           quit | unpacked/bin/qemu-system-mips64 -M none -S -display none -monitor none \
               -serial none -qmp stdio -vnc 127.0.0.1:0,password=on
           quit | unpacked/bin/qemu-system-mips64 -M none -S -display none -monitor none \

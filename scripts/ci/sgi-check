@@ -117,7 +117,8 @@ WINDOWS_QTESTS = ['tests/qtest/display-shm-test.exe',
                   'tests/qtest/sgi-odyssey-lend-test.exe',
                   'tests/qtest/sgi-kona-lend-test.exe',
                   'tests/qtest/sgi-mgras-lend-test.exe']
-WINDOWS_TARGETS = ['qemu-system-mips64.exe', 'qemu-img.exe',
+WINDOWS_TARGETS = ['qemu-system-mips64.exe', 'qemu-system-ia64.exe',
+                   'qemu-img.exe',
                    'subprojects/libchdman-rs-0.289.5/chd-fixture.exe',
                    *WINDOWS_QTESTS]
 WINDOWS_STAGED = ['qemu-system-mips64.exe', *WINDOWS_QTESTS]
