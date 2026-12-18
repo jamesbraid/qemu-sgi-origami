@@ -1247,10 +1247,14 @@ is loaded and answers NOT READY (no medium) if it is not.
      - Position to the start.
    * - ``0x34``
      - READ POSITION
-     - Short form (action 0): 20 bytes, beginning-of-partition flag in byte
-       0 bit 7, first and last block both the current record count. Long
-       form (action 6): 32 bytes with the block number at offset 8 and the
-       file number at 16. Other actions answer invalid field.
+     - Short form (action 0, or 1 as Linux and NetBSD send it): 20 bytes,
+       beginning-of-partition flag in byte 0 bit 7, first and last block
+       both the current record count. Long form (action 6): 32 bytes with
+       the block number at offset 8 and the file number at 16. Other actions
+       answer invalid field. A target must accept byte 1 equal to 1 as well
+       as 0 (*software expectation*, :re:`chips
+       devices/scsi-tapes/README.md#which-opcodes-irix-issues
+       @183d573319ee; software expectation; software`).
    * - ``0x08``
      - READ(6)
      - See below.

@@ -304,9 +304,9 @@ static void tape_space(TapeSession *s, uint8_t code, int32_t count,
     tape_cmd(s, cdb, 6, 0, 0, st);
 }
 
-static uint32_t tape_read_position(TapeSession *s)
+static uint32_t tape_read_position_action(TapeSession *s, uint8_t action)
 {
-    uint8_t cdb[10] = { READ_POSITION };
+    uint8_t cdb[10] = { READ_POSITION, action };
     uint64_t data = guest_alloc(s->alloc, 20);
     uint8_t out[20];
 
@@ -314,6 +314,11 @@ static uint32_t tape_read_position(TapeSession *s)
     qtest_memread(s->qts, data, out, sizeof(out));
     guest_free(s->alloc, data);
     return ldl_be_p(out + 4);
+}
+
+static uint32_t tape_read_position(TapeSession *s)
+{
+    return tape_read_position_action(s, 0);
 }
 
 static void fill_pattern(uint8_t *buf, uint32_t len, uint8_t seed)
@@ -554,6 +559,8 @@ static void test_write_rewind_read(void *obj, void *data,
     qtest_memwrite(s.qts, buf, b, sizeof(b));
     tape_write(&s, buf, sizeof(b));
     g_assert_cmpuint(tape_read_position(&s), ==, 2);
+    /* Linux and NetBSD ask with byte 1 set to 1; the short form answers. */
+    g_assert_cmpuint(tape_read_position_action(&s, 1), ==, 2);
 
     tape_rewind(&s);
     g_assert_cmpuint(tape_read_position(&s), ==, 0);
