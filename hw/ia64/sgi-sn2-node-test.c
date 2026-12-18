@@ -76,7 +76,7 @@ static bool sn2_test_shub2(const Sn2NodeTestState *st)
 /* The list's @index-th number, or an error naming @what. */
 static unsigned sn2_test_number(char **list, unsigned index, const char *what)
 {
-    unsigned long value;
+    unsigned long value = 0;
 
     if (!list[index] || qemu_strtoul(list[index], NULL, 10, &value) ||
         value > 2047) {
