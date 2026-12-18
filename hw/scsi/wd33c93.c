@@ -491,6 +491,8 @@ static void wd_hard_reset(WD33C93State *s)
     s->next_status = 0;
     s->advanced = false;
     s->regs[R_OWN_ID] = 0;
+    /* ER, ES and DSP clear; bits 3:0 are not affected. */
+    s->regs[R_SOURCE] &= 0x1f;
     s->aux = 0;
     wd_raise(s, ST_RESET);
 }
