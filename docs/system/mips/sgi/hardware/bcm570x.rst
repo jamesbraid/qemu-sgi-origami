@@ -266,9 +266,9 @@ column shows the model's behaviour.
    * - ``0x0450``
      - MII status
      - derived
-     - RO
-     - Bit 0 follows PHY link. A write logs ``LOG_UNIMP`` and does not
-       change the read.
+     - RW
+     - Bit 0 reads the PHY link or the written bit 0; bit 1 reads back as
+       written. The other bits read zero. See the note below the table.
    * - ``0x0454``
      - MII mode
      - ``0``
@@ -454,7 +454,14 @@ The model behaves as follows.
 - The PHY address field is not decoded. Every address reaches the one PHY,
   and read-failed is never set. The real part answers only its own
   address, *unknown*.
-- ``MI_STS`` (``0x0450``) bit 0 mirrors the PHY's link state.
+- ``MI_STS`` (``0x0450``) bits 1:0 are read/write and the other bits read
+  zero (:src:`broadcom-57xx-pg105-r p. 389`, *established*). With
+  auto-polling off a written bit 0 forces the link up, so the read-back of
+  what the driver wrote is *inferred* from the access type (:re:`chips
+  devices/bcm5701/README.md#what-irixs-driver-programs @183d573319ee;
+  inferred; spec page`). The model reads bit 0 as set when the PHY link is up
+  or software wrote one, and bit 1 (10 Mb/s mode) as written, without acting
+  on it (*approximation*).
 
 The PHY identity registers decode to the Broadcom OUI ``0x000818`` and
 model ``0x11``, the pair the OpenBSD ``brgphy`` driver matches for a

@@ -2258,6 +2258,12 @@ static void test_phy_readback(const void *data)
                     ==, 0);
     g_assert_cmphex(bar_readl(&b, BCM_MI_STS) & BCM_MISTS_LINK, ==, 0);
 
+    /* Bits 1:0 are R/W: a written link bit reads back with the PHY down. */
+    bar_writel(&b, BCM_MI_STS, 0xffffffff);
+    g_assert_cmphex(bar_readl(&b, BCM_MI_STS), ==, 3);
+    bar_writel(&b, BCM_MI_STS, 0);
+    g_assert_cmphex(bar_readl(&b, BCM_MI_STS), ==, 0);
+
     /*
      * Configure the interface (restart autonegotiation): still negotiating.
      */

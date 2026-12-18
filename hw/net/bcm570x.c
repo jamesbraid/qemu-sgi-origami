@@ -307,6 +307,7 @@ DECLARE_INSTANCE_CHECKER(Bcm570xState, BCM570X, TYPE_BCM570X)
 #define BCM570X_MICMD_READ          0x08000000u
 #define BCM570X_MICOMM_BUSY         0x20000000u
 #define BCM570X_MISTS_LINK          0x00000001u
+#define BCM570X_MISTS_RW            0x00000003u
 
 /*
  * The MAC-address mailbox in on-chip SRAM. When the high half of 0x0C14 reads
@@ -1956,6 +1957,9 @@ static void bcm570x_reg_write(Bcm570xState *s, uint32_t off, uint32_t val)
             return;
         }
         break;
+    case BCM570X_MI_STS:
+        val &= BCM570X_MISTS_RW;
+        break;
     case BCM570X_MISC_LOCAL_CTL:
         /* Set Interrupt is write-only; it does nothing while masked. */
         if ((val & BCM570X_LOCALCTL_SET_INTR) && !s->irq_masked) {
@@ -2260,7 +2264,9 @@ static uint32_t bcm570x_reg_read(Bcm570xState *s, uint32_t off)
 
     switch (o) {
     case BCM570X_MI_STS:
-        val = bcm570x_phy_link_up(&s->phy) ? BCM570X_MISTS_LINK : 0;
+        /* Bits 1:0 are R/W: software can force the link bit up. */
+        val = (bcm570x_regfile_read(s, o) & BCM570X_MISTS_RW) |
+              (bcm570x_phy_link_up(&s->phy) ? BCM570X_MISTS_LINK : 0);
         break;
     case BCM570X_FW_PROGRESS:
         val = BCM570X_FW_PROGRESS_INIT;
