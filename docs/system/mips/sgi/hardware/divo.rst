@@ -854,11 +854,12 @@ the video-side data in a YCbCr packing in the CCIR 601 colour space
      - *established*, and *inferred* for the same rule in the 12- and 13-bit
        packings
      - Guide, appendix C (pages 81 and 82).
-   * - An ``s`` bit is a sign extension. The guide places it in the 12- and
-       13-bit packings with the component on the right, and the layouts below
-       extend it to the 4:4:4 ones by the naming rules.
-     - *established*, and *inferred* for the 4:4:4 packings
-     - Guide, appendix C (page 81).
+   * - An ``s`` bit is a sign extension. The guide defines it only for
+       ``4444_12_in_16_R`` and ``4444_13_in_16_R``, and the layouts below
+       extend it to the other right-justified 12- and 13-bit packings by the
+       naming rules.
+     - *established* for those two, and *inferred* for the rest
+     - Guide, appendix C (pages 81 and 82).
    * - The 12- and 13-bit components are signed. For RGB and RP 175 they are
        often negative, for YUV they are negative when the signal is outside
        the nominal range, and for CCIR 601 they are always positive.
@@ -1413,7 +1414,8 @@ and 84; the rating of each is *inferred*).
        | 2: G[3:0] B[9:6]
        | 3: B[5:0] A[1:0]
    * - ``R4444_10_10_10_2``
-     - *inferred* from the naming rules.
+     - *established* for the packing's layout; that this board uses it
+       unchanged is *inferred*. :src:`007-3968-002 figure C-13, p. 70`.
      - | 0: A[1:0] B[9:4]
        | 1: B[3:0] G[9:6]
        | 2: G[5:0] R[9:8]
