@@ -17,6 +17,7 @@
 #define VPRO_PATH "/machine/module0/widget-11"
 #define ODSY_BACKEND_SELECT 0x400000
 #define VPRO_CMD_FIFO 0x110000
+#define VPRO_FIFO_EMPTY (1u << 16)
 #define ODSY_BACKEND_HDR(index, count) \
     (0x30000000u | ((uint32_t)(index) << 14) | (count))
 #define ODSY_DISPMODE_RGB 0x009655a6u
@@ -1340,12 +1341,37 @@ static void test_sgi_vpro_dma_done_during_compose(void)
     finish_compose(v);
 }
 
-/* A fill at (x, y) and the board's answer to a read, so it is drawn. */
+/*
+ * A fill at (x, y), waited for until the command FIFO reads empty: the
+ * engine runs behind the stores, so one status read can see words queued.
+ */
 static void vpro_fill_settled(QTestState *qts, uint32_t rgb, unsigned x,
                               unsigned y)
 {
+    int64_t end = g_get_monotonic_time() + V_WAIT_MS * 1000;
+
     vpro_fill(qts, rgb, x, y, x + 10, y + 10);
-    qtest_readl(qts, VPRO_SHORT + 0x1064);
+    while (!(qtest_readl(qts, VPRO_SHORT + 0x1064) & VPRO_FIFO_EMPTY)) {
+        g_assert_cmpint(g_get_monotonic_time(), <, end);
+        g_usleep(1000);
+    }
+}
+
+/* A late engine does not make the settled fill miss its frame. */
+static void test_sgi_vpro_fill_settles_after_draw(void)
+{
+    QTestState *qts = shared_sgi();
+    Seen seen = { 0 };
+    Viewer *v = start_running(qts, &seen);
+    VFrame f;
+
+    hold_slice(qts, 300);
+    vpro_fill_settled(qts, 0x4080c0, 900, 100);
+    g_assert_true(fresh(v, SGI_HEAD, seen.serial, &f));
+    g_assert_cmphex(v_px(v, &f, 905, 105), ==, 0x4080c0);
+    v_release(v, &f);
+    hold_slice(qts, 0);
+    v_close(v);
 }
 
 /* A compose of a draw's rows takes no lock the main loop's reads need. */
@@ -1850,6 +1876,8 @@ int main(int argc, char **argv)
                    test_sgi_vpro_dma_done_during_compose);
     qtest_add_func("display-shm-machine/sgi-vpro-rows-compose-leaves-loop",
                    test_sgi_vpro_rows_compose_leaves_main_loop);
+    qtest_add_func("display-shm-machine/sgi-vpro-fill-settles-after-draw",
+                   test_sgi_vpro_fill_settles_after_draw);
     qtest_add_func("display-shm-machine/sgi-vpro-resize-after-rows-taken",
                    test_sgi_vpro_resize_after_rows_taken);
     qtest_add_func("display-shm-machine/sgi-vpro-unplaced-change-is-whole",
