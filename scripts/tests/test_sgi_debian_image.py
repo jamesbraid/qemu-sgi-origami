@@ -210,7 +210,8 @@ class DebianImageWorkflowTests(unittest.TestCase):
         self.assertEqual(scripts['container']['credentials']['password'],
                          '${{ secrets.CI_BOT_TOKEN }}')
         scripts_runs = '\n'.join(s.get('run', '') for s in scripts['steps'])
-        self.assertIn('meson subprojects download sgi-engines', scripts_runs)
+        self.assertIn('meson subprojects download sgi-engines origami-display',
+                      scripts_runs)
         self.assertIn('scripts/ci/sgi-check scripts', scripts_runs)
 
         build = jobs['linux-build']

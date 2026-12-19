@@ -1910,7 +1910,8 @@ class RunnerSetupCacheScript(unittest.TestCase):
     def test_build_with_scripts_fetches_engines_first(self):
         runs = self.docker_runs('build', extra_env={'WITH_SCRIPTS': '1'})
         self.assertEqual(len(runs), 3)
-        self.assertIn('meson subprojects download sgi-engines', runs[0])
+        self.assertIn('meson subprojects download sgi-engines origami-display',
+                      runs[0])
         scripts = [r for r in runs[1:] if 'sgi-check scripts' in r]
         self.assertEqual(len(scripts), 1)
         self.assertIn('-v qemu-ci-cargo:/cargo-cache', scripts[0])

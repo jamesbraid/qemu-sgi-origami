@@ -256,9 +256,10 @@ case "${1-}" in
     log=$(mktemp)
     scripts_pid=
     if [ "${WITH_SCRIPTS-}" = 1 ]; then
-      # Fetch the engine wrap first so rust-licences does not race configure.
+      # Fetch the path-dependency wraps first so rust-licences does not race
+      # configure.
       bash "$0" run -v "$WORKSPACE_VOLUME:/src" -w /src "$IMAGE_ID" \
-          meson subprojects download sgi-engines
+          meson subprojects download sgi-engines origami-display
       bash "$0" run -v "$WORKSPACE_VOLUME:/src" -w /src \
           -v qemu-ci-cargo:/cargo-cache -e CARGO_HOME=/cargo-cache/home \
           "$IMAGE_ID" \
