@@ -6,7 +6,7 @@
 [wrap-git]
 directory = origami-display
 url = https://github.com/jamesbraid/origami.git
-revision = e34e0fadd85748e79bc671920a7321e4e7bddff4
+revision = 7ff3a80dbedec5a96052265edd710a46845356d5
 depth = 1
 patch_directory = origami-display
 
