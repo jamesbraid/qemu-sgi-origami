@@ -230,10 +230,14 @@ processor view's 32-bit word view also reaches the slot.
      - See :ref:`sgi-pic-identity-word`. Writes are refused.
    * - ``0x008``
      - Widget status
-     -
-     -
-     - unsupported
-     - OpenBSD reads PCI-X mode and speed here. Reads return 0.
+     - 64
+     - ``0``
+     - read-only
+     - Bit 33 is the PCI-X mode flag, clear here. Under the SHub profile the
+       read is supported, as the SHub 1 PROM reads it and accepts any value
+       (:re:`chips devices/pic/README.md#what-an-opbrick-pic-must-answer-at-the-end-of-the-attach
+       @07ecaf921989; software expectation; software`). Writes are refused.
+       Under every other profile the read is unsupported and returns 0.
    * - ``0x020``
      - Widget control
      - 64, +4
@@ -247,7 +251,10 @@ processor view's 32-bit word view also reaches the slot.
        (``pcibr_provider.c``), and the stock Onyx 350 PROM sets it before it
        maps its USB buffers (both *software expectation*; the PROM's write was
        seen in a model run). Under ``pic-rev3-shub-compat`` bits 23:22 are not
-       kept; the mask is then ``0x0f20f20f``.
+       kept and bits 31:29 are, which the SHub 1 PROM sets (31 and 29) and
+       clears (30) in a read-modify-write (:re:`chips devices/pic/README.md#what-an-opbrick-pic-must-answer-at-the-end-of-the-attach
+       @07ecaf921989; software expectation; software`); the mask is then
+       ``0xef20f20f``.
    * - ``0x028``
      - Request timeout
      - 64, +4
@@ -354,6 +361,23 @@ processor view's 32-bit word view also reaches the slot.
      - see below
      - read/write
      - Write mask ``0x18583fff``. See :ref:`sgi-pic-device`.
+   * - ``0x290``
+     - Read response buffer status
+     - 64
+     - ``0``
+     - read-only
+     - Under the SHub profile reads 0: no read response buffer is ever
+       outstanding, which is what the SHub 1 PROM needs to leave its
+       buffer-clear loop (:re:`chips devices/pic/README.md#what-an-opbrick-pic-must-answer-at-the-end-of-the-attach
+       @07ecaf921989; software expectation; software`). Writes are refused.
+       Under every other profile the read is unsupported.
+   * - ``0x298``
+     - Read response buffer clear
+     -
+     -
+     - write
+     - Under the SHub profile a write is accepted and has no effect. Reads,
+       and writes under every other profile, are unsupported.
    * - ``0x600``-``0x638``
      - PCI-X error and timeout
      -
@@ -454,7 +478,7 @@ because the model has no large I/O window, which the public driver also
 does not use on PIC (``pcibr_dvr.c``), a *software expectation*. Other
 stored bits, in the credit and endianness fields Linux ``xwidget.h`` names
 for the common widget, have no modelled effect. Bits outside the mask,
-``0x0fe0f20f`` (``0x0fc0f20f`` under the enclosure profile, ``0x0f20f20f``
+``0x0fe0f20f`` (``0x0fc0f20f`` under the enclosure profile, ``0xef20f20f``
 under ``pic-rev3-shub-compat``), are logged (``LOG_UNIMP``) and dropped.
 The reset value and mask are chosen from the stock PROM's bridge checks, an
 *approximation*.

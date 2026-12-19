@@ -4342,6 +4342,51 @@ static void test_widget_control_bit_21_is_kept(void)
     qtest_quit(shub);
 }
 
+/* The registers the SHub 1 PROM touches are accepted without a log line. */
+static void test_shub_prom_registers_are_supported(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("sgi-pic-prom-regs-XXXXXX", NULL);
+    g_autofree char *log_path = g_build_filename(dir, "qemu.log", NULL);
+    g_autofree char *log = NULL;
+    QTestState *shub = qtest_initf("-M none -cpu R10000 -S "
+        "-d unimp,guest_errors -D %s "
+        "-device sgi-xio-test-target,id=fabric,size=65536,pic-peer=on,"
+        "pic-runtime-profile=on,pic-shub-profile=on,pic-linked=off,"
+        "pic-bedrock-interrupts=off", log_path);
+
+    qtest_qmp_assert_success(shub, "{'execute': 'cont'}");
+    pic_shub_map(shub);
+    g_assert_cmphex(qtest_readq(shub, HEAD(0) + 0x08), ==, 0);
+    g_assert_cmphex(qtest_readq(shub, HEAD(1) + 0x290), ==, 0);
+    qtest_writeq(shub, HEAD(0) + 0x298, 1);
+    g_assert_cmphex(qtest_readq(shub, HEAD(0) + 0x290), ==, 0);
+    /* The PROM sets bits 31 and 29 and clears 30; all three are kept. */
+    qtest_writeq(shub, HEAD(0) + 0x20, 0xef20f20f);
+    g_assert_cmphex(qtest_readq(shub, HEAD(0) + 0x20), ==, 0xef20f20f);
+    qtest_writeq(shub, HEAD(0) + 0x20, 0xaf20f20f);
+    g_assert_cmphex(qtest_readq(shub, HEAD(0) + 0x20), ==, 0xaf20f20f);
+    qtest_quit(shub);
+    g_assert_true(g_file_get_contents(log_path, &log, NULL, NULL));
+    g_assert_null(strstr(log, "sgi-pic:"));
+    unlink(log_path);
+    g_clear_pointer(&log, g_free);
+
+    /* Without the SHub profile the same reads are unsupported and log. */
+    shub = qtest_initf("-M none -cpu R10000 -S -d unimp,guest_errors "
+        "-D %s -device sgi-xio-test-target,id=fabric,size=65536,pic-peer=on,"
+        "pic-runtime-profile=on,pic-linked=off,pic-bedrock-interrupts=off",
+        log_path);
+    qtest_qmp_assert_success(shub, "{'execute': 'cont'}");
+    pic_shub_map(shub);
+    g_assert_cmphex(qtest_readq(shub, HEAD(0) + 0x08), ==, 0);
+    g_assert_cmphex(qtest_readq(shub, HEAD(0) + 0x290), ==, 0);
+    qtest_quit(shub);
+    g_assert_true(g_file_get_contents(log_path, &log, NULL, NULL));
+    g_assert_nonnull(strstr(log, "sgi-pic:"));
+    unlink(log_path);
+    g_assert_cmpint(rmdir(dir), ==, 0);
+}
+
 /* A force-always and a force-with-pin write in one flight both send. */
 static void test_shub_force_delay_sends_both_forces(void)
 {
@@ -6764,6 +6809,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-pic/force-registers", test_force_registers);
     qtest_add_func("/sgi-pic/widget-control-bit-21",
                    test_widget_control_bit_21_is_kept);
+    qtest_add_func("/sgi-pic/shub-prom-registers",
+                   test_shub_prom_registers_are_supported);
     qtest_add_func("/sgi-pic/shub/force-disabled-is-force-always-only",
                    test_shub_force_disabled_is_force_always_only);
     qtest_add_func("/sgi-pic/shub/force-delay-sends-both-forces",

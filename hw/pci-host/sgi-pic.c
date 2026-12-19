@@ -284,7 +284,7 @@ static bool pic_uses_shub_profile(const SGIPICState *s)
 static uint64_t pic_widget_control_mask(const SGIPICState *s)
 {
     if (pic_uses_shub_profile(s)) {
-        return UINT64_C(0x0f20f20f);
+        return UINT64_C(0xef20f20f);
     }
     return pic_uses_runtime_profile(s) ? UINT64_C(0x0fe0f20f) :
                                          UINT64_C(0x0fc0f20f);
@@ -1107,6 +1107,7 @@ static bool pic_defined(hwaddr addr)
 {
     switch (addr) {
     case 0x00:
+    case 0x08:
     case 0x20:
     case 0x28:
     case 0x30:
@@ -1123,6 +1124,7 @@ static bool pic_defined(hwaddr addr)
     case 0x130 ... 0x168:
     case 0x170:
     case 0x200 ... 0x218:
+    case 0x290:
         return true;
     default:
         return false;
@@ -1703,8 +1705,10 @@ static MemTxResult pic_read_result(SGIPICHead *s, hwaddr addr, unsigned size,
     }
     if (size == 8 && !(addr & 7) && pic_defined(addr) &&
         addr < sizeof(s->reg)) {
-        if ((addr == 0x28 || addr == 0x30 || addr == 0x38) &&
-            !pic_has_prom_registers(s->pic)) {
+        if (((addr == 0x28 || addr == 0x30 || addr == 0x38) &&
+             !pic_has_prom_registers(s->pic)) ||
+            ((addr == 0x08 || addr == 0x290) &&
+             !pic_uses_shub_profile(s->pic))) {
             pic_unsupported(s, addr, size, 0, false);
             *out = 0;
             return MEMTX_OK;
@@ -1787,6 +1791,10 @@ static void pic_write_internal(SGIPICHead *s, hwaddr addr, uint64_t value,
         }
         return;
     }
+    if (addr == 0x298 && pic_uses_shub_profile(s->pic)) {
+        /* Clears a read-response buffer: none is ever outstanding. */
+        return;
+    }
     if (!pic_defined(addr) || addr >= sizeof(s->reg)) {
         pic_unsupported(s, addr, size, value, true);
         return;
@@ -1798,9 +1806,11 @@ static void pic_write_internal(SGIPICHead *s, hwaddr addr, uint64_t value,
     }
     switch (addr) {
     case 0x00:
+    case 0x08:
     case 0x50:
     case 0x100:
     case 0x170:
+    case 0x290:
         pic_unsupported(s, addr, size, value, true);
         return;
     case 0x20:
