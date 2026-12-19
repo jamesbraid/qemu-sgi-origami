@@ -16,7 +16,7 @@
 #define PROCESSOR_TYPE_WORD 0x20110010ULL
 #define NODE_WORD 0x10060f00ULL
 #define CHIP_WORD_VALUE 0x254000ULL /* part 0x254 in bits 27:12 */
-#define NODE_WORD_WRITABLE ((0x3fffffULL << 32) | (1ULL << 55))
+#define NODE_WORD_WRITABLE (0xffffffULL << 32)
 #define NASID(n) ((uint64_t)(n) << 32)
 #define GLOBAL_OF(nasid, shift) (GLOBAL | (uint64_t)(nasid) << (shift))
 
@@ -198,10 +198,10 @@ static void test_nasid_moves_the_global_window(void)
     check_window_follows_nasid(2);
 }
 
-/* Bits 55 and 53:32 take a write; a write that changes any other bit fails. */
+/* Bits 55:32 take a write; a write that changes any other bit fails. */
 static void test_node_word_writable_bits(void)
 {
-    static const unsigned refused[] = { 0, 11, 28, 31, 54, 56, 58, 63 };
+    static const unsigned refused[] = { 0, 11, 28, 31, 56, 58, 63 };
     QTestState *qts = start("");
     uint32_t notified = fixture_count(qts, "nasid-notified");
     unsigned lines = 0;
@@ -216,8 +216,11 @@ static void test_node_word_writable_bits(void)
     qtest_writeq(qts, LOCAL + NODE_WORD, (1ULL << 48) | (1ULL << 53));
     g_assert_cmphex(qtest_readq(qts, LOCAL + NODE_WORD), ==,
                     (1ULL << 48) | (1ULL << 53));
+    /* The sharing-domain size bit, which the node set-up method sets. */
+    qtest_writeq(qts, LOCAL + NODE_WORD, 1ULL << 54);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + NODE_WORD), ==, 1ULL << 54);
     qtest_writeq(qts, LOCAL + NODE_WORD, 0);
-    g_assert_cmpuint(fixture_count(qts, "nasid-notified"), ==, notified + 4);
+    g_assert_cmpuint(fixture_count(qts, "nasid-notified"), ==, notified + 5);
     g_assert_cmpuint(log_count("unsupported"), ==, 0);
 
     for (unsigned i = 0; i < ARRAY_SIZE(refused); i++) {
@@ -233,7 +236,7 @@ static void test_node_word_writable_bits(void)
         g_assert_cmpuint(log_count("unsupported write at 0x10060f00"), ==,
                          lines);
     }
-    g_assert_cmpuint(fixture_count(qts, "nasid-notified"), ==, notified + 4);
+    g_assert_cmpuint(fixture_count(qts, "nasid-notified"), ==, notified + 5);
 
     /* Every writable bit at once. */
     qtest_writeq(qts, LOCAL + NODE_WORD, NODE_WORD_WRITABLE);
@@ -333,7 +336,7 @@ static void test_rows_in_both_windows(void)
         g_assert_cmphex(qtest_readq(qts, LOCAL + rows[i]), ==, expected[i]);
     }
     assert_write_refused(qts, GLOBAL + ADDRESS_MODE_WORD);
-    g_assert_cmpuint(probe(qts, true, GLOBAL + NODE_WORD, 8, 1ULL << 54), ==,
+    g_assert_cmpuint(probe(qts, true, GLOBAL + NODE_WORD, 8, 1ULL << 56), ==,
                      TX_ERROR);
     qtest_quit(qts);
 }
@@ -351,7 +354,7 @@ typedef struct Group {
 static const uint64_t firmware_words[] = {
     0x101d0100, 0x101d0280, 0x101d0300, 0x101d0380, 0x101d0c00,
     0x101d0400, 0x101d0480, 0x50031570,
-    0x500315e0, 0x500315f0, 0x50031590, 0x500315b0,
+    0x500315e0, 0x500315f0, 0x50031590, 0x500315b0, 0x10068300,
 };
 
 /* Per port p = 0, 1: the words at base + 0x2000 * p or base + 0x200 * p. */
@@ -359,7 +362,7 @@ static const Group port_words[] = {
     { 0x50000020, 2, 0x2000 }, { 0x50030490, 2, 0x200 },
     { 0x500304b0, 2, 0x200 }, { 0x500304c0, 2, 0x200 },
     { 0x500304d0, 2, 0x200 }, { 0x500304e0, 2, 0x200 },
-    { 0x50030500, 2, 0x200 },
+    { 0x50030500, 2, 0x200 }, { 0x50030520, 2, 0x200 },
     { 0x50001040, 4, 0x10 },
 };
 
@@ -430,6 +433,7 @@ static const Group init_writes[] = {
 static const uint64_t until_written[] = {
     0x10020000, 0x100d8, 0x10060c00, 0x10060c80, 0x10060d00, 0x10060d80,
     0x20110008, 0x31000, 0x51000, 0x10000400, 0x10064380, 0x10064400,
+    0x10068200,
 };
 
 /* A value for the n-th word, so a word that reads another's is caught. */
@@ -509,7 +513,7 @@ static void test_storage_rows(void)
     count += ARRAY_SIZE(port_words);
 
     g_assert_cmpuint(for_groups(qts, words, count, read_zero_cb, NULL), ==,
-                     12 + 54 + 18);
+                     13 + 54 + 20);
     for_groups(qts, words, count, write_pattern_cb, NULL);
     for_groups(qts, words, count, read_pattern_cb, NULL);
     g_assert_cmpuint(log_count("unsupported"), ==, 0);
@@ -592,6 +596,44 @@ static void test_other_rows_refused_until_written(void)
 
     as_groups(until_written, ARRAY_SIZE(until_written), words);
     check_until_written(qts, words, ARRAY_SIZE(words), ARRAY_SIZE(words));
+    qtest_quit(qts);
+}
+
+/* Five units of 256 local, 256 global and one override word, 0x2000 apart. */
+static void test_routing_tables(void)
+{
+    static const uint64_t edges[] = { 0, 0x7f8, 0x800, 0xff8, 0x1000 };
+    QTestState *qts = start("");
+    unsigned n = 0;
+
+    for (unsigned unit = 0; unit < 5; unit++) {
+        for (unsigned i = 0; i < ARRAY_SIZE(edges); i++) {
+            uint64_t offset = 0x50020000 + 0x2000 * unit + edges[i];
+
+            assert_reads(qts, offset, 0);
+            qtest_writeq(qts, LOCAL + offset, pattern(n));
+            assert_reads(qts, offset, pattern(n));
+            n++;
+        }
+        /* The gap after the override word and the word before the unit. */
+        g_assert_cmpuint(probe(qts, false, LOCAL + 0x50021008 + 0x2000 * unit,
+                               8, 0), ==, TX_DECODE_ERROR);
+    }
+    g_assert_cmpuint(probe(qts, false, LOCAL + 0x5001fff8, 8, 0), ==,
+                     TX_DECODE_ERROR);
+    qtest_system_reset(qts);
+    assert_reads(qts, 0x50024000, 0);
+    qtest_quit(qts);
+}
+
+/* The front-side-bus configuration word reads 0 and takes no write. */
+static void test_fsb_power_on_config(void)
+{
+    QTestState *qts = start("");
+
+    assert_reads(qts, 0x20010008, 0);
+    g_assert_cmpuint(probe(qts, true, LOCAL + 0x20010008, 8, 1), ==, TX_ERROR);
+    assert_reads(qts, 0x20010008, 0);
     qtest_quit(qts);
 }
 
@@ -1263,6 +1305,9 @@ int main(int argc, char **argv)
                    test_init_writes_refused_until_written);
     qtest_add_func("/sgi-shub2/local/other-rows-refused-until-written",
                    test_other_rows_refused_until_written);
+    qtest_add_func("/sgi-shub2/local/routing-tables", test_routing_tables);
+    qtest_add_func("/sgi-shub2/local/fsb-power-on-config",
+                   test_fsb_power_on_config);
     qtest_add_func("/sgi-shub2/local/unlisted-block-offsets",
                    test_unlisted_block_offsets);
     qtest_add_func("/sgi-shub2/local/election", test_election);
