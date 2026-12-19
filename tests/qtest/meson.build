@@ -277,6 +277,7 @@ qtests_generic = [
   'qmp-test',
   'qmp-cmd-test',
   'qom-test',
+  'tcg-code-buffer-test',
 ]
 if have_hmp
   qtests_generic += [

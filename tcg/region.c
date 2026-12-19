@@ -791,11 +791,11 @@ void tcg_region_init(size_t tb_size, int splitwx, unsigned max_threads)
     have_prot = alloc_code_gen_buffer(tb_size, splitwx, &error_fatal);
     assert(have_prot >= 0);
 
-    /* Request large pages for the buffer and the splitwx.  */
-    qemu_madvise(region.start_aligned, region.total_size, QEMU_MADV_HUGEPAGE);
+    /* No huge pages: a fault in the buffer can stall in compaction. */
+    qemu_madvise(region.start_aligned, region.total_size, QEMU_MADV_NOHUGEPAGE);
     if (tcg_splitwx_diff) {
         qemu_madvise(region.start_aligned + tcg_splitwx_diff,
-                     region.total_size, QEMU_MADV_HUGEPAGE);
+                     region.total_size, QEMU_MADV_NOHUGEPAGE);
     }
 
     /*
@@ -827,8 +827,7 @@ void tcg_region_init(size_t tb_size, int splitwx, unsigned max_threads)
 
     /*
      * Set guard pages in the rw buffer, as that's the one into which
-     * buffer overruns could occur.  Do not set guard pages in the rx
-     * buffer -- let that one use hugepages throughout.
+     * buffer overruns could occur.  Nothing writes through the rx buffer.
      * Work with the page protections set up with the initial mapping.
      */
     need_prot = PROT_READ | PROT_WRITE;
