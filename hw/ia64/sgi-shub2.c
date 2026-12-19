@@ -30,11 +30,13 @@
 #define SHUB2_CHIP_PART_SHIFT           12
 #define SHUB2_NODE_WORD_NASID_SHIFT     32
 #define SHUB2_NODE_WORD_NASID_BITS      14
-/* Bits 53:32 (NASID and sharing fields) and bit 55 (range check). */
-#define SHUB2_NODE_WORD_WRITABLE \
-    (MAKE_64BIT_MASK(32, 22) | BIT_ULL(55))
+/* Bits 55:32: NASID, sharing fields, sharing-domain size, range check. */
+#define SHUB2_NODE_WORD_WRITABLE    MAKE_64BIT_MASK(32, 24)
 /* The NASID sits at bit 40 - address-mode of the global window address. */
 #define SHUB2_NASID_SHIFT_BASE          40
+
+/* 256 local and 256 global entries and the override word of one unit. */
+#define SHUB2_ROUTE_WORDS               513
 
 #define SHUB2_RTC_CTL                   0x10060700ULL
 #define SHUB2_RTC_CTL_ENABLE            BIT_ULL(0)
@@ -57,7 +59,7 @@ typedef enum {
     K_LOCK_TAKE,
     K_PROGRESS_PORT,    /* 16-bit stores, traced */
     K_PROGRESS_COPY,
-    K_EVENT,            /* UART event words: read 0, read-only */
+    K_EVENT,            /* read 0, read-only: UART events, FSB config */
     K_EVENT_CLEAR,      /* write-only, traced */
     K_L1_TX_DATA,       /* write-only: eight bytes to the L1 link */
     K_L1_TX_STATUS,
@@ -99,6 +101,8 @@ static const Shub2Row shub2_rows[] = {
     /* No UART event is ever raised: the words read 0. */
     ROWS(0x10010000, K_EVENT, 2, 0x80),
     ROWS(0x10010008, K_EVENT_CLEAR, 2, 0x80),
+    /* SH2_FSB_POWER_ON_CONFIG: bits 63:60 of 0 give the 200 MHz clock. */
+    ROW(0x20010008, K_EVENT),
 
     /* The L1 link: transmit word and status, receive word and status. */
     ROW(0x10038000, K_L1_TX_DATA),
@@ -204,6 +208,19 @@ static const Shub2Row shub2_rows[] = {
     ROWS(0x50040540, K_UNTIL_WRITTEN, 6, 0x10),
     ROWS(0x50040608, K_UNTIL_WRITTEN, 4, 0x10),
     ROWS(0x50040640, K_UNTIL_WRITTEN, 6, 0x10),
+
+    /*
+     * The five routing units' local and global tables and override word,
+     * and the words the table writer read-modify-writes after them.
+     */
+    ROWS(0x50020000, K_STORE, SHUB2_ROUTE_WORDS, 8),
+    ROWS(0x50022000, K_STORE, SHUB2_ROUTE_WORDS, 8),
+    ROWS(0x50024000, K_STORE, SHUB2_ROUTE_WORDS, 8),
+    ROWS(0x50026000, K_STORE, SHUB2_ROUTE_WORDS, 8),
+    ROWS(0x50028000, K_STORE, SHUB2_ROUTE_WORDS, 8),
+    ROWS(0x50030520, K_STORE, 2, 0x200),
+    ROW(0x10068300, K_STORE),
+    ROW(0x10068200, K_UNTIL_WRITTEN),
 };
 
 /* First storage slot of each row that has storage. */
