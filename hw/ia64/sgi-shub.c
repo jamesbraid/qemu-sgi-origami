@@ -288,6 +288,7 @@ static const ShubRegSpec shub_regs[] = {
     { K_STORE, SHUB_Y_CFG, 1, 0, SHUB_SLOT_MD_TIMING_2 },
     { K_STORE, SHUB_Y_DQCT_CFG, 1, 0, SHUB_SLOT_MD_TIMING_3 },
     { K_STORE, SHUB_Y_REFRESH_CONTROL, 1, 0, SHUB_SLOT_MD_REFRESH_1 },
+    { K_STORE, SHUB_X_REFRESH_CONTROL, 1, 0, SHUB_SLOT_MD_REFRESH_0 },
     { K_STORE, SHUB_MD_REG_0003_0000, 1, 0, SHUB_SLOT_MD_0003_0000 },
     { K_STORE, SHUB_MD_DQRP_MMR_DIR_CONFIG, 1, 0, SHUB_SLOT_MD_0005_0000 },
     { K_STORE, SHUB_MMRBIST_ERR, 1, 0, SHUB_SLOT_MBIST_STATUS },
@@ -296,7 +297,6 @@ static const ShubRegSpec shub_regs[] = {
     { K_MBIST_CTL, SHUB_MMRBIST_CTL, 1, 0, SHUB_SLOT_MBIST_CTL },
     { K_WRITE_ONLY, SHUB_X_CFG, 1, 0, 0 },
     { K_WRITE_ONLY, SHUB_X_DQCT_CFG, 1, 0, 0 },
-    { K_WRITE_ONLY, SHUB_X_REFRESH_CONTROL, 1, 0, 0 },
     { K_WRITE_ONLY, SHUB_MEM_RED_BLACK, 1, 0, 0 },
     { K_WRITE_ONLY, SHUB_MISC_MEM_CFG, 1, 0, 0 },
     { K_WRITE_ONLY, SHUB_PI_MD_RP_CRD_CTL, 1, 0, 0 },
@@ -1542,6 +1542,8 @@ static void shub_reset_hold(Object *obj, ResetType type)
         s->slot[i].valid = true;
     }
     s->slot[SHUB_SLOT_PTC_0].valid = false;
+    /* The PROM writes it before it reads it. */
+    s->slot[SHUB_SLOT_MD_REFRESH_0].valid = false;
     /* A transfer needs its addresses written first, so the guards can refuse. */
     for (unsigned n = 0; n < 2; n++) {
         s->slot[SHUB_SLOT_BTE_SRC + n].valid = false;

@@ -74,6 +74,7 @@ static QTestState *altix350_start(void)
 #define SHUB_JNR_DIMM_CFG 0x100010010ULL
 #define SHUB_Y_CFG 0x100010040ULL
 #define SHUB_Y_REFRESH_CONTROL 0x100010050ULL
+#define SHUB_X_REFRESH_CONTROL 0x100010030ULL
 #define SHUB_MMRBIST_ERR 0x100000080ULL
 #define SHUB_MMRBIST_BASE 0x100020080ULL
 #define SHUB_MMRBIST_CTL 0x100020088ULL
@@ -2732,6 +2733,19 @@ static void test_shub_slice_registers(void)
     qtest_quit(qts);
 }
 
+static void test_shub_x_refresh_reads_back(void)
+{
+    QTestState *qts = altix350_start();
+
+    qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+    shub_rd(qts, SHUB_X_REFRESH_CONTROL);
+    assert_unmodelled(qts);
+    shub_wr(qts, SHUB_X_REFRESH_CONTROL, 0xffa77adcULL);
+    g_assert_cmphex(shub_rd(qts, SHUB_X_REFRESH_CONTROL), ==, 0xffa77adcULL);
+    assert_running(qts);
+    qtest_quit(qts);
+}
+
 static void test_shub_write_only_register(void)
 {
     QTestState *qts = altix350_start();
@@ -3251,6 +3265,8 @@ int main(int argc, char **argv)
                    test_shub_memory_controller_words);
     qtest_add_func("/sgi-altix350/shub/memory-bring-up",
                    test_shub_memory_bring_up_words);
+    qtest_add_func("/sgi-altix350/shub/x-refresh-reads-back",
+                   test_shub_x_refresh_reads_back);
     qtest_add_func("/sgi-altix350/shub/memory-test-engine",
                    test_shub_memory_test_engine);
     qtest_add_func("/sgi-altix350/shub/bte-notifies", test_shub_bte_notifies);

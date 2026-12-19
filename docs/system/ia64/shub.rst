@@ -238,9 +238,15 @@ core as a bus error. Access is little endian.
    * - ``SH_Y_CFG``, ``SH_Y_DQCT_CFG``, ``SH_Y_REFRESH_CONTROL``
      - ``0x1_0001_0040``, ``0048``, ``0050``
      - Stored words, reset 0. The PROM reads them first and merges.
-   * - ``SH_X_CFG``, ``SH_X_DQCT_CFG``, ``SH_X_REFRESH_CONTROL``, ``SH_MEM_RED_BLACK``,
+   * - ``SH_X_REFRESH_CONTROL``
+     - ``0x1_0001_0030``
+     - Stored word. A read before the first write is refused. The PROM writes
+       it during memory bring-up and reads it back from a routine outside the
+       bring-up path (:re:`chips devices/shub/prom-reset.md#accesses-not-on-the-reset-path
+       @07ecaf921989; software expectation; software`).
+   * - ``SH_X_CFG``, ``SH_X_DQCT_CFG``, ``SH_MEM_RED_BLACK``,
        ``SH_MISC_MEM_CFG``, ``SH_PI_MD_RP_CRD_CTL``
-     - ``0x1_0001_0020``, ``0028``, ``0030``, ``0058``, ``0060``, ``0078``
+     - ``0x1_0001_0020``, ``0028``, ``0058``, ``0060``, ``0078``
      - Write-only: writes are accepted and ignored. Reads are refused.
    * - ``md_reg_0003_0000``, ``SH_MD_DQRP_MMR_DIR_CONFIG``
      - ``0x1_0003_0000``, ``0x1_0005_0000``
