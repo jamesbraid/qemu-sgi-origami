@@ -214,7 +214,8 @@ impl Regs {
                 }
                 self.programmed = true;
             }
-            self.ready = cs_new && std::mem::take(&mut self.programmed);
+            // The programming completes at once; ready then stays until a start bit.
+            self.ready |= std::mem::take(&mut self.programmed);
             (self.phase, self.count, self.out) = (WAIT_START, 0, false);
         }
         if cs_new && sk_rose {

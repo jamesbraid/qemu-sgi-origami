@@ -523,6 +523,11 @@ static void test_eeprom_ready(void)
     pins(qts, PIN_CS);
     pins(qts, PIN_CS | PIN_SK);
     g_assert_cmpuint(do_pin(qts), ==, 1);
+    /* Chip select cycled without a start bit still shows ready. */
+    ee_drop_cs(qts, 0);
+    pins(qts, 0);
+    pins(qts, PIN_CS);
+    g_assert_cmpuint(do_pin(qts), ==, 1);
     /* Only a start bit clears it. */
     pins(qts, PIN_CS | PIN_DI);
     pins(qts, PIN_CS | PIN_DI | PIN_SK);

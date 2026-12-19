@@ -485,22 +485,26 @@ the protect-register operations (*software expectation*).
      - *inferred*: the header names it and no code issues it
 
 After a write, once chip select next rises the output shows the part's
-ready status, one when the programming is done, and keeps it until a start
-bit is clocked in or chip select falls (:src:`fairchild-fm93cs56-rev-c1
-p. 6, 8`, *established* for that part; that the Indigo's part does the same
-is *inferred*). The PROM raises chip select, clocks one zero bit and polls
-the output up to 200 times, 100 microseconds apart, so a zero clock must not
-end the status (*software expectation*). The model programs at once, so the
-output is ready as soon as chip select rises again, and a second rise with
-nothing programmed reads zero (*approximation*: the part's programming time
-is *unknown*). With chip select low the output reads zero
-(*approximation*: the part's output is high impedance).
+ready status, one when the programming is done. A start bit clears it
+(:src:`fairchild-fm93cs56-rev-c1 p. 8`, *established* for that part; that
+the Indigo's part does the same is *inferred*). The sheet is silent on
+whether chip select going low also clears it, so the model keeps it through
+any number of chip select cycles until a start bit (*approximation*). The
+PROM raises chip select, clocks one zero bit and polls the output up to 200
+times, 100 microseconds apart, so a zero clock must not end the status
+(*software expectation*). The model programs at once, so the
+output is ready as soon as chip select rises, whatever the part's
+programming time, which is *unknown* (*approximation*). With nothing
+programmed, or after a start bit, it reads zero. With chip select low the
+output reads zero (*approximation*: the part's output is high impedance).
 
 With the protect pin high, a read (``0xc000``) returns the protect register:
 a zero dummy bit, then eight bits, MSB first (:src:`fairchild-fm93cs56-rev-c1
-p. 7`, *established* for that part). The PROM takes eight bits and writes the
-Ethernet address only if they are all ones (*software expectation*), so the
-model's register holds ones (*approximation*: the part's power-up value is
+p. 7`, *established* for that part). Only the low seven bits are valid on the
+FM93CS56 (same page, *established*); what the top bit reads is *unknown*. The
+PROM takes eight bits and writes the Ethernet address only if they are all
+ones (*software expectation*), so the model's register holds ones in all
+eight, the top bit included (*approximation*: the part's power-up value is
 *unknown*).
 
 The model refuses every other instruction: an erase (``0xe000``), an
