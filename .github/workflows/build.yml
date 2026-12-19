@@ -154,8 +154,8 @@ jobs:
       - name: script and model suites (docs/scripts-only change)
         run: |
           echo "linux-scripts: script and model suites" > "$CI_STEP"
-          # Fetch the engine wrap so rust-licences sees its path dependencies.
-          meson subprojects download sgi-engines
+          # Fetch the wraps so rust-licences sees its path dependencies.
+          meson subprojects download sgi-engines origami-display
           python3 scripts/ci/sgi-check scripts
 
       - name: publish the failing step
@@ -221,9 +221,9 @@ jobs:
         if: ${{ needs.build-scope.outputs.build != 'true' }}
         run: |
           echo "script and model suites" > "$CI_STEP"
-          # Fetch the engine wrap so rust-licences sees its path dependencies.
+          # Fetch the wraps so rust-licences sees its path dependencies.
           bash scripts/ci/runner-setup run -v "$WORKSPACE_VOLUME:/src" -w /src \
-              "$IMAGE_ID" sh -euc 'meson subprojects download sgi-engines
+              "$IMAGE_ID" sh -euc 'meson subprojects download sgi-engines origami-display
                                    exec python3 scripts/ci/sgi-check scripts'
 
       - name: fetch SGI test assets
