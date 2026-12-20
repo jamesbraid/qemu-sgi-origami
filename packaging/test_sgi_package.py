@@ -144,6 +144,15 @@ class Flags(unittest.TestCase):
                          pkg.configure_flags('windows', 'x86_64'))
         self.assertNotIn('--disable-werror', pkg.configure_flags('windows'))
 
+    def test_only_vcpkg_is_searched_for_libraries_off_linux(self):
+        # MSYS2's login shell sets PKG_CONFIG_PATH, which pkg-config searches before the libdir.
+        inherited = {'PKG_CONFIG_PATH': '/mingw64/lib/pkgconfig'}
+        with mock.patch.dict(pkg.os.environ, inherited):
+            for name in ('windows', 'macos'):
+                env = pkg.build_environment(name, Path('/v'), Path('/w'))
+                self.assertFalse('PKG_CONFIG_PATH' in env, name)
+                self.assertEqual(env['PKG_CONFIG_LIBDIR'], '/v/lib/pkgconfig')
+
     def test_rust_follows_rust_platforms(self):
         for name in {n for n, _ in pkg.PLATFORMS}:
             self.assertEqual('--enable-rust' in pkg.configure_flags(name),
