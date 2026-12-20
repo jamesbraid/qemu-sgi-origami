@@ -1094,6 +1094,147 @@ static void test_scanout_of_a_linux_mode(void)
     qtest_quit(qts);
 }
 
+/* A red triangle at depth 0.5 in a 64 by 32 buffer, depth at 0x40000. */
+static const uint32_t order_draw[] = {
+    0x00000880, 0x00000000, 0x00138882, 0x00100201, 0x00d10001, 0x00d10002,
+    0x01248002, 0x00200201, 0x00d10001, 0x00d10022, 0x01248002, 0x00400201,
+    0x00d10001, 0x00d10042, 0x01248002, 0x00800201, 0x00d10001, 0x00d10062,
+    0x01248002, 0x00f02203, 0x00d10021, 0x01248002, 0x01248002, 0x000008a1,
+    0x00000000, 0x000008b4, 0x00401000, 0x00000880, 0x00000200, 0x000f8882,
+    0x3f800000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x3f800000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x3f800000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x3f800000, 0x00070854, 0x21032002,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00070878, 0xf688f688, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000824, 0x00000003,
+    0x00000825, 0x00000000, 0x0000082c, 0x0000043f, 0x00050826, 0x42000000,
+    0x42000000, 0xc1800000, 0x41800000, 0x3f000000, 0x3f000000, 0x000010c0,
+    0x00000080, 0x000010c1, 0x00000000, 0x000010c4, 0x00000000, 0x000010cc,
+    0x00004000, 0x0000109e, 0x0000000a, 0x000010ae, 0x00000000, 0x000010f4,
+    0x0000ffff, 0x00021180, 0x00000000, 0x00000008, 0x00000000, 0x00031184,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x000011b0, 0x1c000000,
+    0x000011f0, 0x01000000, 0x00001230, 0x00050a80, 0x00001270, 0x00040889,
+    0x000011a9, 0x00001b00, 0x00001383, 0x0000000f, 0x0000138a, 0x00000000,
+    0x0000138e, 0x00c00040, 0x000013c0, 0x00000002, 0x000013c1, 0x00000001,
+    0x000013c4, 0x00000002, 0x000013c8, 0x00040000, 0x000013c9, 0x00000040,
+    0xc0032f00, 0x00000002, 0x04040303, 0x80003000, 0x80003100, 0xc0003400,
+    0x00030024,
+};
+
+#define ORDER_IB        0x80002000u
+#define ORDER_VERTS     0x80003000u
+#define ORDER_DEPTH     0x40000u
+#define ORDER_PIXEL     (4 * (2 * 64 + 3))     /* the one pixel a store frees */
+#define R_CP_RB_RPTR    0x710
+#define R_CP_IB_BASE    0x738
+#define R_MM_INDEX      0x0
+#define R_MM_DATA       0x4
+
+static uint64_t card_prop(QTestState *qts, const char *prop)
+{
+    QDict *resp = qtest_qmp(qts, "{'execute': 'qom-get', 'arguments': "
+        "{'path': '/machine/peripheral/card', 'property': %s}}", prop);
+    uint64_t v = qdict_get_int(resp, "return");
+
+    qobject_unref(resp);
+    return v;
+}
+
+/* Dwords as the CPU stores them: the PIC reverses them for the card. */
+static void put_dwords(QTestState *qts, uint64_t addr, const uint32_t *w,
+                       size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        qtest_writel(qts, addr + 4 * i, w[i]);
+    }
+}
+
+/*
+ * Nothing is consumed until the delayed collect has run, and the collect finds
+ * only the guest's page. A second doorbell checks the draw added none.
+ */
+static void store_doorbell_draw_order(bool through_mm_data, bool again)
+{
+    static const uint32_t verts[] = {
+        0xbf800000, 0xbf800000, 0, 0x40400000, 0xbf800000, 0, 0xbf800000,
+        0x40400000, 0,
+        0x3f800000, 0, 0, 0x3f800000, 0x3f800000, 0, 0, 0x3f800000,
+        0x3f800000, 0, 0, 0x3f800000,
+    };
+    const uint32_t ring[] = { 1 << 16 | R_CP_IB_BASE >> 2, ORDER_IB,
+                              ARRAY_SIZE(order_draw) };
+    QTestState *qts = start("id=card,monitor=vga,x-test-collect-gate=on,"
+                            "x-test-collect-delay-ns=1000000", NULL);
+    int tries;
+
+    qtest_sysbus_mmio_map(qts, "/machine/peripheral/fabric", 0, TARGET);
+    enable(qts);
+    /* Virtual-time timers run only while the machine does. */
+    qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+    qtest_writeq(qts, HEAD(0) + 0x80, 0);           /* direct map: widget 0 */
+    qtest_writeq(qts, DEVICE_REG(SLOT), 0);         /* the PIC swaps dwords */
+    put_dwords(qts, TARGET + 0x1000, ring, ARRAY_SIZE(ring));
+    put_dwords(qts, TARGET + (ORDER_IB & 0xffff), order_draw,
+               ARRAY_SIZE(order_draw));
+    put_dwords(qts, TARGET + (ORDER_VERTS & 0xffff), verts, 9);
+    put_dwords(qts, TARGET + (ORDER_VERTS & 0xffff) + 0x100, verts + 9, 12);
+    reg_write(qts, R_CP_RB_BASE, 0x80001000);
+    reg_write(qts, R_CP_RB_CNTL, 7 | 0x3f << 8);
+    reg_write(qts, R_CP_RB_RPTR_ADDR, 0x80002f00);
+    reg_write(qts, R_CP_CSQ_CNTL, 8u << 28);        /* bus-master mode */
+
+    /* The store: the far depth that lets one pixel of the draw pass. */
+    qtest_writel(qts, PCI_MEMORY(BAR0_PCI + ORDER_DEPTH + ORDER_PIXEL),
+                 0xffffff00);
+    if (through_mm_data) {
+        reg_write(qts, R_MM_INDEX, R_CP_RB_WPTR);
+        reg_write(qts, R_MM_DATA, ARRAY_SIZE(ring));
+    } else {
+        reg_write(qts, R_CP_RB_WPTR, ARRAY_SIZE(ring));
+    }
+
+    /* The pump runs meanwhile; the held engine consumes nothing. */
+    for (tries = 0; tries < 20; tries++) {
+        g_assert_cmpuint(reg_read(qts, R_CP_RB_RPTR), ==, 0);
+    }
+    g_assert_cmphex(qtest_readl(qts, PCI_MEMORY(BAR0_PCI + ORDER_PIXEL)), ==,
+                    0);
+    g_assert_cmpuint(card_prop(qts, "x-test-collects"), ==, 0);
+
+    qtest_clock_step(qts, 2 * 1000 * 1000);
+    for (tries = 0; tries < 100 &&
+         reg_read(qts, R_CP_RB_RPTR) != ARRAY_SIZE(ring); tries++) {
+        qtest_clock_step(qts, 1000 * 1000);
+    }
+    g_assert_cmphex(qtest_readl(qts, PCI_MEMORY(BAR0_PCI + ORDER_PIXEL)), ==,
+                    0xffff0000);
+    g_assert_cmphex(qtest_readl(qts, PCI_MEMORY(BAR0_PCI + ORDER_PIXEL + 4)),
+                    ==, 0);
+    g_assert_cmpuint(card_prop(qts, "x-test-collects"), ==, 1);
+    g_assert_cmpuint(card_prop(qts, "x-test-collect-dirty-pages"), ==, 1);
+    if (again) {
+        reg_write(qts, R_CP_RB_WPTR, ARRAY_SIZE(ring));
+        for (tries = 0; tries < 100 &&
+             card_prop(qts, "x-test-collects") < 2; tries++) {
+            qtest_clock_step(qts, 1000 * 1000);
+        }
+        g_assert_cmpuint(card_prop(qts, "x-test-collects"), ==, 2);
+        g_assert_cmpuint(card_prop(qts, "x-test-collect-dirty-pages"), ==, 1);
+    }
+    qtest_quit(qts);
+}
+
+static void test_store_doorbell_draw_order(void)
+{
+    store_doorbell_draw_order(false, false);
+    store_doorbell_draw_order(true, false);
+}
+
+static void test_draw_adds_no_pages_to_the_next_collect(void)
+{
+    store_doorbell_draw_order(false, true);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -1111,5 +1252,9 @@ int main(int argc, char **argv)
     qtest_add_func("ati-r300/monitor-pad", test_monitor_pad);
     qtest_add_func("ati-r300/monitor-registers", test_monitor_registers);
     qtest_add_func("ati-r300/scanout-linux-mode", test_scanout_of_a_linux_mode);
+    qtest_add_func("ati-r300/store-doorbell-draw-order",
+                   test_store_doorbell_draw_order);
+    qtest_add_func("ati-r300/draw-adds-no-pages-to-the-next-collect",
+                   test_draw_adds_no_pages_to_the_next_collect);
     return g_test_run();
 }

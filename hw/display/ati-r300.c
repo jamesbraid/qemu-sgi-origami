@@ -22,6 +22,8 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/core/resettable.h"
 #include "migration/vmstate.h"
+#include "system/physmem.h"
+#include "system/qtest.h"
 #include "system/runstate.h"
 #include "ui/console.h"
 #include "qom/object.h"
@@ -119,11 +121,20 @@ struct ATIR300State {
     IrisEngine *engine;
     SGIEngineHostCtx *host;
     QEMUBH *bh;
+    QEMUBH *collect_bh;     /* unguarded: the collect drops the big lock */
+    QEMUTimer *collect_timer;   /* qtest only: delays collect_bh */
     QEMUTimer *vblank;      /* the heads' next first blank line */
     IrisEngineRun *runs;
     size_t runs_cap;
     VMChangeStateEntry *vm_state;
     bool in_pump;
+    bool collect_gate;      /* a doorbell holds the engine until a collect */
+    bool collect_pending;   /* collect_bh has yet to collect and release */
+    uint64_t collect_gen;   /* doorbells seen */
+    uint64_t collects;
+    uint64_t test_dirty_pages;  /* qtest only: pages the collects found dirty */
+    bool test_collect_gate;
+    uint64_t test_collect_delay_ns;
     bool fault_reported;
     uint32_t io_index;
     uint32_t device_id;
@@ -196,6 +207,116 @@ static void r300_drain(ATIR300State *s)
     }
 }
 
+/* Never in an MMIO handler or a guarded bottom half: the sync drops the BQL. */
+static void r300_collect(ATIR300State *s)
+{
+    uint64_t size = memory_region_size(&s->vram);
+    DirtyBitmapSnapshot *snap =
+        memory_region_snapshot_and_clear_dirty(&s->vram, 0, size,
+                                               DIRTY_MEMORY_VGA);
+
+    if (s->test_collect_gate) {
+        for (uint64_t at = 0; at < size; at += 4 * KiB) {
+            s->test_dirty_pages +=
+                memory_region_snapshot_get_dirty(&s->vram, snap, at, 1);
+        }
+    }
+    g_free(snap);
+    s->collects++;
+}
+
+/* The collect bottom half: collect, release the engine, then let it run. */
+static void r300_collect_bh(void *opaque)
+{
+    ATIR300State *s = opaque;
+    uint64_t gen = s->collect_gen;
+
+    if (!s->engine || !s->collect_pending) {
+        return;
+    }
+    r300_collect(s);
+    if (gen != s->collect_gen) {
+        /* A doorbell rang during the sync: its own collect is scheduled. */
+        return;
+    }
+    s->collect_pending = false;
+    ati_r300_release(s->engine);
+    qemu_bh_schedule(s->bh);
+}
+
+static void r300_collect_timer(void *opaque)
+{
+    ATIR300State *s = opaque;
+
+    qemu_bh_schedule(s->collect_bh);
+}
+
+static void r300_collect_schedule(ATIR300State *s)
+{
+    s->collect_pending = true;
+    if (!s->test_collect_delay_ns) {
+        qemu_bh_schedule(s->collect_bh);
+    } else if (!timer_pending(s->collect_timer)) {
+        timer_mod(s->collect_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                  s->test_collect_delay_ns);
+    }
+}
+
+/* Drop a scheduled collect, and the hold with it, without collecting. */
+static void r300_collect_cancel(ATIR300State *s)
+{
+    s->collect_pending = false;
+    if (s->collect_bh) {
+        qemu_bh_cancel(s->collect_bh);
+    }
+    if (s->collect_timer) {
+        timer_del(s->collect_timer);
+    }
+    if (s->engine && s->collect_gate) {
+        ati_r300_release(s->engine);
+    }
+}
+
+/*
+ * Engine writes must not set the collect's client, or the next collect
+ * would upload them.
+ */
+static void r300_sync_dirty(ATIR300State *s)
+{
+    uint8_t mask;
+    size_t n;
+
+    if (!s->collect_gate) {
+        sgi_engine_sync_dirty(s->engine, &s->vram, s->runs, s->runs_cap);
+        return;
+    }
+    mask = memory_region_get_dirty_log_mask(&s->vram) &
+           ~(1 << DIRTY_MEMORY_VGA);
+    n = iris_engine_drain_dirty(s->engine, s->runs, s->runs_cap);
+    for (size_t i = 0; i < n; i++) {
+        physical_memory_set_dirty_range(memory_region_get_ram_addr(&s->vram) +
+                                        s->runs[i].offset, s->runs[i].len,
+                                        mask);
+    }
+}
+
+/* From the main loop (not a register access): do a scheduled collect now. */
+static void r300_collect_now(ATIR300State *s)
+{
+    if (!s->engine || !s->collect_pending) {
+        return;
+    }
+    r300_collect(s);
+    r300_collect_cancel(s);
+}
+
+/* Quiesce the engine: a doorbell's hold lifts only by a collect. */
+static bool r300_quiesce(ATIR300State *s, Error **errp)
+{
+    r300_collect_now(s);
+    return sgi_engine_quiesce(s->engine, R300_QUIESCE_NS, errp);
+}
+
 /*
  * Run the engine's queued work for a slice, collect its events and levels,
  * and ask for another slice while work remains.
@@ -209,13 +330,17 @@ static void r300_pump(ATIR300State *s)
     if (!s->engine || s->in_pump) {
         return;
     }
+    if (s->collect_pending) {
+        /* The collect bottom half pumps once it has released the engine. */
+        return;
+    }
     s->in_pump = true;
     now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     iris_engine_wait_idle(s->engine, now, R300_SLICE_NS, &idle);
     iris_engine_advance(s->engine, now, &pump);
     r300_fb_remap(s);
     r300_drain(s);
-    sgi_engine_sync_dirty(s->engine, &s->vram, s->runs, s->runs_cap);
+    r300_sync_dirty(s);
     r300_update_irq(s);
     /* A head waiting for its vertical blank is woken by virtual time. */
     if (pump.has_deadline) {
@@ -283,6 +408,11 @@ static bool r300_access(ATIR300State *s, bool write, uint32_t off,
                 iris_engine_read(s->engine, off, bits, val);
 
         if (r == IRIS_ENGINE_OK) {
+            if (write && s->collect_gate &&
+                ati_r300_collect_wanted(s->engine) == 1) {
+                s->collect_gen++;
+                r300_collect_schedule(s);
+            }
             qemu_bh_schedule(s->bh);
             return true;
         }
@@ -594,12 +724,13 @@ static void r300_vm_state(void *opaque, bool running, RunState state)
             qemu_system_vmstop_request_prepare();
             qemu_system_vmstop_request(RUN_STATE_INTERNAL_ERROR);
         }
+        r300_collect_now(s);
         iris_engine_resume(s->engine);
         r300_pump(s);
         return;
     }
     /* Queued draws would write lent memory after migration's RAM pass. */
-    if (!sgi_engine_quiesce(s->engine, R300_QUIESCE_NS, &err)) {
+    if (!r300_quiesce(s, &err)) {
         error_report_err(err);
     }
     r300_pump(s);
@@ -677,8 +808,15 @@ static void r300_gpu_release(void *opaque)
         iris_engine_free(s->engine);
         s->engine = NULL;
     }
+    s->collect_pending = false;
     if (s->bh) {
         qemu_bh_cancel(s->bh);
+    }
+    if (s->collect_bh) {
+        qemu_bh_cancel(s->collect_bh);
+    }
+    if (s->collect_timer) {
+        timer_del(s->collect_timer);
     }
 }
 
@@ -747,6 +885,12 @@ static void r300_realize(PCIDevice *dev, Error **errp)
         monitor = ATI_R300_MONITOR_DVI;
     } else {
         error_setg(errp, "ati-r300: monitor must be vga or dvi");
+        return;
+    }
+    if ((s->test_collect_gate || s->test_collect_delay_ns) &&
+        !qtest_enabled()) {
+        error_setg(errp, "ati-r300: the x-test-collect properties are for "
+                   "qtests only");
         return;
     }
     if (s->gpu_enabled) {
@@ -832,6 +976,8 @@ static void r300_realize(PCIDevice *dev, Error **errp)
     };
     sgi_engine_host_init(&host, s->host);
     s->bh = qemu_bh_new_guarded(r300_bh, s, &DEVICE(dev)->mem_reentrancy_guard);
+    s->collect_bh = qemu_bh_new(r300_collect_bh, s);
+    s->collect_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, r300_collect_timer, s);
     s->vblank = timer_new_ns(QEMU_CLOCK_VIRTUAL, r300_vblank_tick, s);
     if (s->gpu_enabled) {
         s->engine = sgi_gpu_ati_r300_engine_new(&cfg, &host, s->gpu);
@@ -840,10 +986,14 @@ static void r300_realize(PCIDevice *dev, Error **errp)
     }
     if (!s->engine) {
         qemu_bh_delete(s->bh);
+        qemu_bh_delete(s->collect_bh);
+        timer_free(s->collect_timer);
         timer_free(s->vblank);
         g_free(s->runs);
         g_free(s->host);
         s->bh = NULL;
+        s->collect_bh = NULL;
+        s->collect_timer = NULL;
         s->vblank = NULL;
         s->runs = NULL;
         s->host = NULL;
@@ -851,6 +1001,15 @@ static void r300_realize(PCIDevice *dev, Error **errp)
         return;
     }
     s->engine_version = iris_engine_state_version(s->engine);
+    /* The CPU engine reads board memory directly: only GPU mode collects. */
+    s->collect_gate = s->gpu_enabled || s->test_collect_gate;
+    if (s->collect_gate) {
+        ati_r300_set_collect_gate(s->engine, 1);
+        memory_region_set_log(&s->vram, true, DIRTY_MEMORY_VGA);
+        /* New RAM starts dirty: only guest stores from here on count. */
+        g_free(memory_region_snapshot_and_clear_dirty(&s->vram, 0, bytes,
+                                                      DIRTY_MEMORY_VGA));
+    }
 
     for (unsigned i = 0; i < R300_HEADS; i++) {
         R300Head *h = &s->head[i];
@@ -891,6 +1050,8 @@ static void r300_exit(PCIDevice *dev)
     }
     r300_gpu_release(s);
     qemu_bh_delete(s->bh);
+    qemu_bh_delete(s->collect_bh);
+    timer_free(s->collect_timer);
     timer_free(s->vblank);
     g_free(s->runs);
     g_free(s->host);
@@ -918,6 +1079,7 @@ static void r300_reset_hold(Object *obj, ResetType type)
     if (!s->engine) {
         return;
     }
+    r300_collect_cancel(s);
     if (!sgi_engine_quiesce(s->engine, R300_QUIESCE_NS, &err)) {
         error_report_err(err);
     }
@@ -936,8 +1098,7 @@ static int r300_pre_save(void *opaque)
     g_autoptr(GByteArray) blob = g_byte_array_new();
     Error *err = NULL;
 
-    if (!sgi_engine_quiesce(s->engine, R300_QUIESCE_NS, &err) ||
-        !sgi_engine_save(s->engine, blob, &err)) {
+    if (!r300_quiesce(s, &err) || !sgi_engine_save(s->engine, blob, &err)) {
         error_report_err(err);
         return -EINVAL;
     }
@@ -961,6 +1122,8 @@ static int r300_post_load(void *opaque, int version_id)
     Error *err = NULL;
     int ret = 0;
 
+    /* Every page is stale after a load: no collect is owed. */
+    r300_collect_cancel(s);
     if (s->engine_version != iris_engine_state_version(s->engine)) {
         error_report("ati-r300: the stream's engine state is version %u, "
                      "this build's is %u", s->engine_version,
@@ -1010,6 +1173,11 @@ static const Property r300_properties[] = {
     DEFINE_PROP_STRING("monitor", ATIR300State, monitor),
     DEFINE_PROP_UINT32("vram-mib", ATIR300State, vram_mib, 0),
     DEFINE_PROP_BOOL("x-gpu", ATIR300State, gpu_enabled, false),
+    /* qtests only: the collect gate without the GPU, and a slow collect. */
+    DEFINE_PROP_BOOL("x-test-collect-gate", ATIR300State, test_collect_gate,
+                     false),
+    DEFINE_PROP_UINT64("x-test-collect-delay-ns", ATIR300State,
+                       test_collect_delay_ns, 0),
     DEFINE_PROP_BOOL("agp", ATIR300State, agp, false),
     DEFINE_PROP_BOOL("vga-posted", ATIR300State, vga_posted, false),
     DEFINE_PROP_BOOL("secondary-function", ATIR300State, secondary_function,
@@ -1021,6 +1189,10 @@ static void r300_instance_init(Object *obj)
     ATIR300State *s = ATI_R300(obj);
 
     s->product = g_strdup("x1");
+    object_property_add_uint64_ptr(obj, "x-test-collects", &s->collects,
+                                   OBJ_PROP_FLAG_READ);
+    object_property_add_uint64_ptr(obj, "x-test-collect-dirty-pages",
+                                   &s->test_dirty_pages, OBJ_PROP_FLAG_READ);
 }
 
 static void r300_class_init(ObjectClass *klass, const void *data)
