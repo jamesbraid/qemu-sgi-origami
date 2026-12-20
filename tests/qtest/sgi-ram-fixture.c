@@ -13,6 +13,7 @@
 #include "hw/display/sgi/sgi-ram.h"
 #include "exec/target_page.h"
 #include "system/qtest.h"
+#include "migration/vmstate.h"
 
 #define TYPE_SGI_RAM_FIXTURE "sgi-ram-fixture"
 OBJECT_DECLARE_SIMPLE_TYPE(SGIRamFixture, SGI_RAM_FIXTURE)
@@ -23,6 +24,7 @@ struct SGIRamFixture {
     SGIRamProvider *provider;
     AddressSpace as;
     char *result;
+    bool migrate_ram;
 };
 
 static void fixture_request(Object *obj, const char *request, Error **errp)
@@ -114,6 +116,10 @@ static void fixture_realize(DeviceState *dev, Error **errp)
         return;
     }
     address_space_init(&s->as, s->ram, "sgi-ram-fixture");
+    if (s->migrate_ram) {
+        /* A memory backend under -M none is not migrated by anyone else. */
+        vmstate_register_ram_global(s->ram);
+    }
 }
 
 static void fixture_unrealize(DeviceState *dev)
@@ -131,6 +137,7 @@ static void fixture_unrealize(DeviceState *dev)
 static const Property fixture_properties[] = {
     DEFINE_PROP_LINK("ram", SGIRamFixture, ram, TYPE_MEMORY_REGION,
                      MemoryRegion *),
+    DEFINE_PROP_BOOL("migrate-ram", SGIRamFixture, migrate_ram, false),
 };
 
 static void fixture_class_init(ObjectClass *oc, const void *data)
