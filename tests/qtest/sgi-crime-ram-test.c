@@ -5,6 +5,7 @@
 #include "qemu/bswap.h"
 #include "libqtest.h"
 #include "qobject/qdict.h"
+#include "sgi-migrate.h"
 
 #define BASE 0x14000000ULL
 #define RENDERER 0x15000000ULL
@@ -262,10 +263,246 @@ static double process_cpu_ms(QTestState *s)
     return (user + system) * 1000.0 / sysconf(_SC_CLK_TCK);
 }
 
+/* An engine drawing behind the writes must finish before RAM is rewritten. */
+static void wait_renderer_idle(QTestState *s)
+{
+    int64_t until = g_get_monotonic_time() + 60 * G_USEC_PER_SEC;
+
+    while (qtest_readl(s, RENDERER + 0x4000) != 0x1e000000) {
+        g_assert_cmpint(g_get_monotonic_time(), <, until);
+        g_usleep(100);
+    }
+}
+
+static uint64_t engine_count(QTestState *s, const char *property)
+{
+    g_autoptr(QDict) reply = qtest_qmp(s,
+        "{'execute':'qom-get','arguments':{'path':'/machine/peripheral/crime',"
+        "'property':%s}}", property);
+
+    return qdict_get_int(reply, "return");
+}
+
+static uint32_t gl_coord(unsigned pixels)
+{
+    return 0x48000000 | pixels * 64;
+}
+
+static QTestState *iris_start(unsigned mb, const char *props,
+                              const char *extra)
+{
+    QTestState *s = qtest_initf("-M none -cpu R10000 -S "
+        "-object memory-backend-ram,id=fit,size=%uM "
+        "-device sgi-crime,id=crime,ram=/objects/fit/fit[0],"
+        "crime-profile=legacy-software,functional-memory-transfer=on,"
+        "x-engine=iris%s "
+        "-device sgi-ram-fixture,id=f,ram=/objects/fit/fit[0],migrate-ram=on %s",
+        mb, props, extra);
+
+    qtest_sysbus_mmio_map(s, "/machine/peripheral/crime", 0, BASE);
+    return s;
+}
+
+/* Aim the renderer at the tile at bus 0x01000000: shaded, blended triangles. */
+static void iris_setup_mode(QTestState *s, uint32_t draw, uint32_t buffer)
+{
+    qtest_writeq(s, TLB, (0x8000ULL | 0x100) << 48);
+    qtest_writel(s, RENDERER + 0x2008, buffer);
+    qtest_writel(s, RENDERER + 0x2060, 0x02000000);
+    qtest_writel(s, RENDERER + 0x21a8, 0x45);
+    qtest_writel(s, RENDERER + 0x2018, draw);
+}
+
+/* The mode Quake 1 and 3 drew in when the built-in kernels were recorded. */
+static void iris_setup(QTestState *s)
+{
+    iris_setup_mode(s, 0x00410470, 0x220);
+}
+
+static void iris_triangles(QTestState *s, unsigned count)
+{
+    for (unsigned i = 0; i < count; i++) {
+        unsigned x = 1 + i % 40;
+
+        qtest_writeq(s, RENDERER + 0x2080,
+                     (uint64_t)gl_coord(x) << 32 | gl_coord(x));
+        qtest_writeq(s, RENDERER + 0x2088,
+                     (uint64_t)gl_coord(x + 30) << 32 | gl_coord(x));
+        qtest_writeq(s, RENDERER + 0x2090,
+                     (uint64_t)gl_coord(x) << 32 | gl_coord(x + 20));
+        qtest_writeq(s, RENDERER + 0x20e0,
+                     ((uint64_t)((20 + 5 * i) & 0xff) << 12) << 32 |
+                     60ULL << 12);
+        qtest_writeq(s, RENDERER + 0x20e8, (128ULL << 12) << 32 | 20ULL << 12);
+        qtest_writel(s, RENDERER + 0x20d0 + 0x800, 0);
+    }
+}
+
+static bool tile_drawn(QTestState *s, uint8_t *tile)
+{
+    bool drew = false;
+
+    qtest_memread(s, 0x01000000, tile, 65536);
+    for (unsigned i = 0; i < 65536; i++) {
+        drew |= tile[i] != 0;
+    }
+    return drew;
+}
+
+/* Draw triangles in a mode and report how many the interpreter drew. */
+static uint64_t interp_share(uint32_t draw, uint32_t buffer, unsigned count)
+{
+    QTestState *s = iris_start(64, "", "");
+    uint64_t interp;
+
+    iris_setup_mode(s, draw, buffer);
+    iris_triangles(s, count);
+    wait_renderer_idle(s);
+    g_assert_cmpuint(engine_count(s, "x-engine-drawn"), ==, count);
+    interp = engine_count(s, "x-engine-interp-draws");
+    g_test_message("crime-iris-interp draw %08x buffer %03x: %" PRIu64
+                   " of %u by the interpreter", draw, buffer, interp, count);
+    qtest_quit(s);
+    return interp;
+}
+
+/*
+ * The mode the built-in kernels were recorded in has them. A 32-bit mode with
+ * all four byte lanes on, which Quake GL draws in on the O2 model, has none
+ * for a blended triangle: the count is logged, not required.
+ */
+static void test_iris_triangles_use_kernels(void)
+{
+    const unsigned count = 200;
+
+    g_assert_cmpuint(interp_share(0x00410470, 0x220, count) * 10, <=, count);
+    interp_share(0x00410478, 0x227, count);
+}
+
+static void iris_run(QTestState *s)
+{
+    qtest_qmp_assert_success(s, "{'execute':'cont'}");
+}
+
+/* Migrate a running machine, which halts the engine at the stop, into `to`. */
+static void iris_migrate(QTestState *from, QTestState *to)
+{
+    g_autofree char *dir = g_dir_make_tmp("crime-iris-migrate-XXXXXX", NULL);
+    g_autofree char *sock = g_build_filename(dir, "migration.sock", NULL);
+    g_autofree char *uri = g_strdup_printf("unix:%s", sock);
+
+    qtest_qmp_assert_success(to,
+        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    sgi_migrate_stopped(from, uri);
+    sgi_migrate_resume(to);
+    g_unlink(sock);
+    g_rmdir(dir);
+}
+
+/* The registers cross a migration: later triangles match a run without one. */
+static void test_iris_migration_keeps_registers(void)
+{
+    g_autofree uint8_t *want = g_malloc(65536);
+    g_autofree uint8_t *got = g_malloc(65536);
+    QTestState *control = iris_start(64, "", "");
+    QTestState *from = iris_start(64, "", "");
+    QTestState *to = iris_start(64, "", "-incoming defer");
+
+    iris_setup(control);
+    iris_triangles(control, 300);
+    wait_renderer_idle(control);
+    g_assert_true(tile_drawn(control, want));
+    iris_run(from);
+    iris_setup(from);
+    iris_migrate(from, to);
+    iris_triangles(to, 300);
+    wait_renderer_idle(to);
+    g_assert_true(tile_drawn(to, got));
+    g_assert_cmpmem(got, 65536, want, 65536);
+    qtest_quit(control);
+    qtest_quit(from);
+    qtest_quit(to);
+}
+
+/*
+ * A transfer still waiting in the engine at the stop finishes before the RAM
+ * is sent, and the triangles queued behind it run on the destination.
+ */
+static void test_iris_migration_keeps_queued_drawing(void)
+{
+    g_autofree uint8_t *want = g_malloc(65536);
+    g_autofree uint8_t *got = g_malloc(65536);
+    QTestState *control = iris_start(64, "", "");
+    QTestState *from = iris_start(64, ",x-engine-transfer-lag-us=300000", "");
+    QTestState *to = iris_start(64, "", "-incoming defer");
+    int64_t at;
+
+    start_clear(control, 0x01000000, 0, 511, 0, 127, FILL);
+    iris_setup(control);
+    iris_triangles(control, 300);
+    wait_renderer_idle(control);
+    g_assert_true(tile_drawn(control, want));
+    g_assert_cmphex(want[65535], ==, FILL);
+    iris_run(from);
+    start_clear(from, 0x01000000, 0, 511, 0, 127, FILL);
+    iris_setup(from);
+    iris_triangles(from, 300);
+    iris_migrate(from, to);
+    wait_renderer_idle(to);
+    g_assert_true(tile_drawn(to, got));
+    g_assert_cmpmem(got, 65536, want, 65536);
+    /* The stopped source has a halted engine with writes queued. */
+    at = g_get_monotonic_time();
+    g_assert_cmphex(qtest_readl(from, RENDERER + 0x4000), !=, 0x1e000000);
+    qtest_readl(from, RENDERER + 0x2018);
+    g_assert_cmpint(g_get_monotonic_time() - at, <, 2 * G_USEC_PER_SEC);
+    qtest_quit(control);
+    qtest_quit(from);
+    qtest_quit(to);
+}
+
+/* Queued writes run through the bank mapping the destination restored. */
+static void test_iris_migration_restores_banks_before_drawing(void)
+{
+    const char *banks = ",eight-128m-banks=on";
+    g_autofree char *other = g_strdup_printf("read %u 8", (128U << 20) +
+                                             0x30000);
+    g_autofree char *other_row = g_strdup_printf("read %u 8", (128U << 20) +
+                                                 0x30000 + TILE_ROW);
+    g_autofree char *lagged = g_strconcat(banks,
+        ",x-engine-transfer-lag-us=300000", NULL);
+    QTestState *from = iris_start(256, lagged, "");
+    QTestState *to = iris_start(256, banks, "-incoming defer");
+    int64_t at;
+
+    iris_run(from);
+    qtest_writeq(from, BASE + 0x208, 0x100);
+    qtest_writeq(from, BASE + 0x210, 0x104);
+    start_clear(from, 0x30000, 0, 7, 0, 0, 0xb7);
+    wait_renderer_idle(from);
+    qtest_writeq(from, BASE + 0x208, 0x104);
+    qtest_writeq(from, BASE + 0x210, 0x100);
+    start_clear(from, 0x30000, 0, 7, 0, 0, 0x11);
+    start_clear(from, 0x30000, 0, 7, 1, 1, 0x5a);
+    iris_migrate(from, to);
+    wait_renderer_idle(to);
+    expect(to, "1 b7b7b7b7b7b7b7b7", "read 196608 8");
+    expect(to, "1 1111111111111111", other);
+    expect(to, "1 5a5a5a5a5a5a5a5a", other_row);
+    /* A bank write to the stopped source does not wait on its halted engine. */
+    at = g_get_monotonic_time();
+    qtest_writeq(from, BASE + 0x208, 0x100);
+    g_assert_cmpint(g_get_monotonic_time() - at, <, 2 * G_USEC_PER_SEC);
+    qtest_quit(from);
+    qtest_quit(to);
+}
+
 static void test_stream_cost(void)
 {
     const char *path = g_getenv("CRIME_STREAM");
     const char *limit = g_getenv("CRIME_FRAMES");
+    /* CRIME_ENGINE=",x-engine=iris" adds the iris engine's properties. */
+    const char *engine = g_getenv("CRIME_ENGINE");
     unsigned frames = limit ? atoi(limit) : UINT_MAX, drawn = 0;
     bool has_begin, began;
     g_autofree char *text = NULL;
@@ -284,11 +521,12 @@ static void test_stream_cost(void)
     lines = g_strsplit(text, "\n", -1);
     has_begin = strstr(text, "\nbegin\n");
     began = !has_begin;
-    s = qtest_init("-M none -cpu R10000 -S -d guest_errors,unimp "
+    s = qtest_initf("-M none -cpu R10000 -S -d guest_errors,unimp "
         "-object memory-backend-ram,id=fit,size=64M "
         "-device sgi-crime,id=crime,ram=/objects/fit/fit[0],"
-        "crime-profile=legacy-software,functional-memory-transfer=on "
-        "-device sgi-ram-fixture,id=f,ram=/objects/fit/fit[0]");
+        "crime-profile=legacy-software,functional-memory-transfer=on%s "
+        "-device sgi-ram-fixture,id=f,ram=/objects/fit/fit[0]",
+        engine ? engine : "");
     qtest_sysbus_mmio_map(s, "/machine/peripheral/crime", 0, BASE);
     if (g_getenv("CRIME_DIRTY_LOG")) {
         /* A guest display watches RAM, which makes each store cost more. */
@@ -310,6 +548,9 @@ static void test_stream_cost(void)
             stream_map(s, bank, first, count);
         } else if (sscanf(*l, "fill %" SCNx64 " %" SCNx64, &offset, &len)
                    == 2) {
+            if (engine) {
+                wait_renderer_idle(s);
+            }
             for (uint64_t at = 0; at < len; at += PAGE) {
                 for (unsigned i = 0; i < PAGE; i += 2) {
                     uint32_t r;
@@ -324,6 +565,9 @@ static void test_stream_cost(void)
             }
         } else if (sscanf(*l, "memset %" SCNx64 " %" SCNx64 " %u", &offset,
                           &len, &byte) == 3) {
+            if (engine) {
+                wait_renderer_idle(s);
+            }
             qtest_memset(s, offset, byte, len);
         } else if (!strncmp(*l, "digest ", 7)) {
             continue;
@@ -337,12 +581,19 @@ static void test_stream_cost(void)
             }
         }
     }
+    if (engine) {
+        wait_renderer_idle(s);
+    }
     /* With no "begin" line the window is the whole stream. */
     g_test_message("crime-stream-time wall_ms %.0f cpu_ms %.0f frames %u",
                    (g_get_monotonic_time() - wall_start) / 1000.0,
                    process_cpu_ms(s) - cpu_start, drawn);
     state = qtest_qmp_assert_success_ref(s, "{'execute':'query-status'}");
     g_assert_cmpstr(qdict_get_str(state, "status"), ==, "prelaunch");
+    /* CRIME_DUMP names a file for the digested bytes, to diff two engines. */
+    FILE *dump = g_getenv("CRIME_DUMP") ? fopen(g_getenv("CRIME_DUMP"), "wb")
+                                        : NULL;
+
     for (char **l = lines; *l; l++) {
         g_autofree uint8_t *bytes = NULL;
         uint64_t offset, len;
@@ -351,7 +602,13 @@ static void test_stream_cost(void)
             bytes = g_malloc(len);
             qtest_memread(s, offset, bytes, len);
             hash = stream_fnv(hash, bytes, len);
+            if (dump) {
+                fwrite(bytes, 1, len, dump);
+            }
         }
+    }
+    if (dump) {
+        fclose(dump);
     }
     g_test_message("crime-stream-digest %016" PRIx64 " frames %u", hash,
                    drawn);
@@ -380,6 +637,14 @@ int main(int argc, char **argv)
                    test_a_run_may_end_at_the_end_of_ram);
     qtest_add_func("/sgi/crime/ram/bank-remap",
                    test_a_bank_remap_between_commands_is_seen);
+    qtest_add_func("/sgi/crime/ram/iris-kernels",
+                   test_iris_triangles_use_kernels);
+    qtest_add_func("/sgi/crime/ram/iris-migration",
+                   test_iris_migration_keeps_registers);
+    qtest_add_func("/sgi/crime/ram/iris-migration-queued",
+                   test_iris_migration_keeps_queued_drawing);
+    qtest_add_func("/sgi/crime/ram/iris-migration-banks",
+                   test_iris_migration_restores_banks_before_drawing);
     if (g_test_perf()) {
         qtest_add_func("/sgi/crime/ram/clear-cost", test_tiled_clear_cost);
         qtest_add_func("/sgi/crime/ram/stream-cost", test_stream_cost);
