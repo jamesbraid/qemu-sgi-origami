@@ -8,6 +8,7 @@ mod device;
 #[allow(dead_code)]
 mod plane;
 
+mod crime;
 mod engine;
 mod fill;
 mod frame;
