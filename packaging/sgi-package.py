@@ -281,6 +281,8 @@ def build_environment(name, prefix, work):
         # only its prefix, keeps a stray MinGW or Homebrew library out.
         env['PKG_CONFIG'] = 'pkg-config'
         env['PKG_CONFIG_LIBDIR'] = pkgconfig
+        # pkg-config searches PKG_CONFIG_PATH first, and MSYS2's login shell sets it to MinGW's.
+        env.pop('PKG_CONFIG_PATH', None)
     if name == 'macos':
         env['MACOSX_DEPLOYMENT_TARGET'] = '15.0'
     if name == 'windows':
