@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! The C ABI of the R300 engine: constructor, scan-out and observe; the rest is `sgi_engine::ffi`.
+//! The C ABI of the R300 engine: constructor, scan-out, observe and the collect gate; the rest is
+//! `sgi_engine::ffi`.
 //! `include/ati_r300.h` is the header, checked against this file by `tools/check-header`.
 
 #![allow(unsafe_code)]
@@ -246,6 +247,48 @@ pub unsafe extern "C" fn ati_r300_scanout(
                     IRIS_ENGINE_OK
                 }
             }
+        })
+    }
+}
+
+/// Hold the command stream at every doorbell until `ati_r300_release` (`on` not 0), so the shell
+/// can collect the guest's stores first; 0 stops holding. Only the GPU path needs it.
+///
+/// # Safety
+/// `h` is a live R300 handle.
+#[no_mangle]
+pub unsafe extern "C" fn ati_r300_set_collect_gate(h: *mut IrisEngine, on: c_int) -> c_int {
+    unsafe {
+        call::<Engine, _>(h, Point::Flags, IRIS_ENGINE_FAULT, |e| {
+            e.set_collect_gate(on != 0);
+            IRIS_ENGINE_OK
+        })
+    }
+}
+
+/// 1 if a doorbell has rung since the last call, else 0; clears the answer.
+///
+/// # Safety
+/// `h` is a live R300 handle.
+#[no_mangle]
+pub unsafe extern "C" fn ati_r300_collect_wanted(h: *mut IrisEngine) -> c_int {
+    unsafe {
+        call::<Engine, _>(h, Point::Flags, IRIS_ENGINE_FAULT, |e| {
+            e.collect_wanted() as c_int
+        })
+    }
+}
+
+/// The shell has collected: end the hold, so the next pump parses the stream.
+///
+/// # Safety
+/// `h` is a live R300 handle.
+#[no_mangle]
+pub unsafe extern "C" fn ati_r300_release(h: *mut IrisEngine) -> c_int {
+    unsafe {
+        call::<Engine, _>(h, Point::Flags, IRIS_ENGINE_FAULT, |e| {
+            e.release();
+            IRIS_ENGINE_OK
         })
     }
 }

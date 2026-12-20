@@ -73,6 +73,15 @@ int ati_r300_aperture_spans(IrisEngine *h, uint64_t *out);
 int ati_r300_scanout(IrisEngine *h, uint32_t head, uint32_t *buf, size_t cap,
                      uint32_t *w, uint32_t *hgt);
 
+/* Hold the stream at each doorbell until ati_r300_release; 0 turns it off. */
+int ati_r300_set_collect_gate(IrisEngine *h, int on);
+
+/* 1 if a doorbell has rung since the last call, else 0; clears the answer. */
+int ati_r300_collect_wanted(IrisEngine *h);
+
+/* The shell has collected: end the hold, so the next pump parses the stream. */
+int ati_r300_release(IrisEngine *h);
+
 #ifdef __cplusplus
 }
 #endif

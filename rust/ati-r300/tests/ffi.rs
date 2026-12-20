@@ -197,3 +197,23 @@ fn a_gpu_that_was_asked_for_and_is_not_there_refuses_the_engine_instead_of_using
     c.common.gpu_backend = name.as_ptr();
     assert!(unsafe { ati_r300_new(&c, &host()) }.is_null());
 }
+
+#[test]
+fn the_collect_gate_holds_a_doorbell_until_the_shell_releases_it() {
+    let mut lent = vec![0u64; 1 << 17];
+    let h = unsafe { ati_r300_new(&config(&mut lent, 0), &host()) };
+    assert!(!h.is_null());
+    wr(h, 0x714, 2);
+    assert_eq!(unsafe { ati_r300_collect_wanted(h) }, 0, "gate off");
+    assert_eq!(unsafe { ati_r300_set_collect_gate(h, 1) }, IRIS_ENGINE_OK);
+    wr(h, 0x714, 4);
+    assert_eq!(unsafe { ati_r300_collect_wanted(h) }, 1);
+    assert_eq!(unsafe { ati_r300_collect_wanted(h) }, 0, "asking clears it");
+    assert_eq!(
+        unsafe { iris_engine_quiesce(h, u64::MAX) },
+        IRIS_ENGINE_NOT_QUIESCED
+    );
+    assert_eq!(unsafe { ati_r300_release(h) }, IRIS_ENGINE_OK);
+    assert_eq!(unsafe { iris_engine_quiesce(h, u64::MAX) }, IRIS_ENGINE_OK);
+    unsafe { iris_engine_free(h) };
+}
