@@ -8999,7 +8999,8 @@ static void test_routed_synthetic_port_storage(void)
         routed_diagnostic_vector(qts, banks[p] + 0x18, false, 0, 0,
                                  2 * (p + 1));
     }
-    routed_diagnostic_vector(qts, 0x10020, false, 0, 4, 0);
+    /* A link histogram reads zero and refuses a non-zero write. */
+    routed_diagnostic_vector(qts, 0x10020, false, 0, 0, 0);
     routed_diagnostic_vector(qts, 0x10020, true, 1, 4, 0);
     routed_diagnostic_vector(qts, 0x10008, false, 0, 0, 0);
     routed_diagnostic_vector(qts, 0x10008, true, 1, 4, 0);
@@ -9031,7 +9032,7 @@ static void test_routed_synthetic_port_storage(void)
     g_assert_true(g_file_get_contents(log, &contents, NULL, &error));
     g_assert_no_error(error);
     g_assert_nonnull(strstr(contents,
-        "vector read of 0x10020 on route 0x0 refused (error 4)"));
+        "vector write of 0x10020 on route 0x0 refused (error 4)"));
     g_assert_nonnull(strstr(contents,
         "vector write of 0x10008 on route 0x0 refused (error 4)"));
     g_assert_nonnull(strstr(contents,
