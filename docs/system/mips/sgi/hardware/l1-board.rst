@@ -749,7 +749,12 @@ gives an empty part and revision, which is enough for the firmware's
 classification (below); a part or revision without the other two is refused.
 The record is an eight-byte common header, a chassis area and a board area,
 each summing to zero, as the L1 page's whole image records are; the contents
-are placeholders and a marked synthetic serial, an *approximation*.
+are placeholders and a marked synthetic serial, an *approximation*. After
+the revision text each board area holds a one-byte field that the model
+sets to ``0``, where nineteen published board records read ``2``; what it
+means is *unknown*, so the model's value is an *approximation*
+(:re:`chips platforms/ip35/ioc3-ethernet-address-source.md#ip35-ioc3-ethernet-address-which-source-irix-6530-uses-and-the-io8-board-record-layout
+@440dd969122e; observed; measurement`).
 
 ``identity-index``, 0 to 99 and 0 by default, numbers the synthetic serials of
 the brick's board records, as the behavioural L1's property of that name does;
