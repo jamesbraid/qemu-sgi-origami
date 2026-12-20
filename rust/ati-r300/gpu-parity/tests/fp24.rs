@@ -289,3 +289,43 @@ fn fp24_binary_ops_match_the_cpu_on_sampled_pairs() {
         }
     }
 }
+
+/// (name, text in the library, replacement, operation that must see it).
+const MUTANTS: &[(&str, &str, &str, u32)] = &[
+    (
+        "mul partial product",
+        "((sa * (sb & 511u)) >> 9u)",
+        "((sa * (sb & 511u)) >> 8u)",
+        MUL,
+    ),
+    (
+        "add sticky bit",
+        "select(0u, 1u, (s0 & ((1u << d) - 1u)) != 0u)",
+        "0u",
+        ADD,
+    ),
+    (
+        "cancellation shift",
+        "s << (16u - n)",
+        "s << (17u - n)",
+        ADD,
+    ),
+];
+
+#[test]
+fn fp24_mutants_are_caught() {
+    let lib = soft_float_lib("f24", FP24);
+    for gpu in gpus() {
+        for &(name, old, new, op) in MUTANTS {
+            assert_eq!(
+                lib.matches(old).count(),
+                1,
+                "{name}: pattern not in the library"
+            );
+            let src = kernel(&lib.replacen(old, new, 1));
+            let t = check_binary(gpu, &src, op, 0, 1, 1 << 20);
+            report(gpu, &format!("mutant {name}"), &t);
+            assert!(t.bad > 0, "{} escaped on {}", name, gpu.name);
+        }
+    }
+}

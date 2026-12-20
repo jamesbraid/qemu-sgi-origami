@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! The soft-float in WGSL: `float.rs` written again in `u32` and `i32`, line
-//! for line, so that every adapter computes the words the CPU does. Native float
-//! types are never used. `FP_` becomes the format's prefix (`f24_`, `f32_`).
+//! The soft-float in WGSL: `float.rs` written again in `u32` and `i32`, so that every adapter
+//! computes the words the CPU does. `FP_` becomes the format's prefix (`f24_`, `f32_`).
+//! fp24 has compact forms of the hot functions; other formats follow `float.rs` line for line.
 
-use super::float::{Format, EXP_STEPS};
+use super::float::{Format, EXP_STEPS, FP24};
 
 const LIB: &str = r#"
 const FP_EB: u32 = @EB@u;
@@ -56,21 +56,10 @@ fn FP_pack(s: u32, e: i32, sig: u32) -> u32 {
     return sb | (u32(e) << FP_MB) | (sig & FP_MMASK);
 }
 
-fn FP_canon(x: u32) -> u32 { let p = FP_parts(x); return FP_pack(p.x, i32(p.y), p.z); }
 fn FP_zero(s: u32) -> u32 { return s << (FP_EB + FP_MB); }
 fn FP_maxf(s: u32) -> u32 { return FP_pack(s, i32(FP_MAXE) + 1, 0u); }
-fn FP_neg(x: u32) -> u32 { return FP_canon(x) ^ FP_SIGN; }
-fn FP_abs(x: u32) -> u32 { return FP_canon(x) & ~FP_SIGN; }
 fn FP_is_zero(x: u32) -> bool { return FP_parts(x).y == 0u; }
 fn FP_is_neg(x: u32) -> bool { let p = FP_parts(x); return p.x == 1u && p.y != 0u; }
-
-fn FP_ord(x: u32) -> i32 {
-    let c = FP_canon(x);
-    let mag = i32(c & ~FP_SIGN);
-    if (FP_is_zero(c)) { return 0; }
-    if ((c & FP_SIGN) != 0u) { return -mag; }
-    return mag;
-}
 
 fn FP_lt(a: u32, b: u32) -> bool { return FP_ord(a) < FP_ord(b); }
 fn FP_le(a: u32, b: u32) -> bool { return FP_ord(a) <= FP_ord(b); }
@@ -83,56 +72,7 @@ fn FP_sat(x: u32) -> u32 {
     return FP_canon(x);
 }
 
-fn FP_scale(x: u32, k: i32) -> u32 {
-    let p = FP_parts(x);
-    if (p.y == 0u) { return FP_zero(p.x); }
-    return FP_pack(p.x, i32(p.y) + k, p.z);
-}
-
-fn FP_add(a: u32, b: u32) -> u32 {
-    let pa = FP_parts(a);
-    let pb = FP_parts(b);
-    if (pa.y == 0u) {
-        if (pb.y == 0u) { return FP_zero(pa.x & pb.x); }
-        return FP_pack(pb.x, i32(pb.y), pb.z);
-    }
-    if (pb.y == 0u) { return FP_pack(pa.x, i32(pa.y), pa.z); }
-    var p1 = pa;
-    var p2 = pb;
-    if (pb.y > pa.y || (pb.y == pa.y && pb.z > pa.z)) { p1 = pb; p2 = pa; }
-    let d = p1.y - p2.y;
-    let big = p1.z << 3u;
-    let small0 = p2.z << 3u;
-    var small = 1u;
-    if (d < FP_W + 3u) {
-        small = small0 >> d;
-        if ((small0 & ((1u << d) - 1u)) != 0u) { small = small | 1u; }
-    }
-    if (p1.x == p2.x) {
-        let s = big + small;
-        if (s >= (1u << (FP_W + 3u))) { return FP_pack(p1.x, i32(p1.y) + 1, s >> 4u); }
-        return FP_pack(p1.x, i32(p1.y), s >> 3u);
-    }
-    let s = big - small;
-    if (s == 0u) { return 0u; }
-    let sh = (FP_W + 2u) - FP_msb(s);
-    return FP_pack(p1.x, i32(p1.y) - i32(sh), (s << sh) >> 3u);
-}
-
 fn FP_sub(a: u32, b: u32) -> u32 { return FP_add(a, FP_neg(b)); }
-
-fn FP_mul(a: u32, b: u32) -> u32 {
-    let pa = FP_parts(a);
-    let pb = FP_parts(b);
-    let s = pa.x ^ pb.x;
-    if (pa.y == 0u || pb.y == 0u) { return FP_zero(s); }
-    let e = i32(pa.y) + i32(pb.y) - FP_BIAS;
-    let p = FP_mulwide(pa.z, pb.z);
-    if (FP_shr64(p.x, p.y, 2u * FP_W - 1u) != 0u) {
-        return FP_pack(s, e + 1, FP_shr64(p.x, p.y, FP_W));
-    }
-    return FP_pack(s, e, FP_shr64(p.x, p.y, FP_W - 1u));
-}
 
 fn FP_mad(a: u32, b: u32, c: u32) -> u32 { return FP_add(FP_mul(a, b), c); }
 
@@ -169,20 +109,6 @@ fn FP_from_i32(n: i32) -> u32 {
     var sig = mag >> (p - FP_MB);
     if (p <= FP_MB) { sig = mag << (FP_MB - p); }
     return FP_pack(s, FP_BIAS + i32(p), sig);
-}
-
-fn FP_rcp(x: u32) -> u32 {
-    let p = FP_parts(x);
-    if (p.y == 0u) { return FP_maxf(p.x); }
-    var r = 1u;
-    var q = 0u;
-    for (var i = 0u; i < 2u * FP_W - 1u; i = i + 1u) {
-        r = r << 1u;
-        q = q << 1u;
-        if (r >= p.z) { r = r - p.z; q = q | 1u; }
-    }
-    if ((q >> FP_W) != 0u) { return FP_pack(p.x, 2 * FP_BIAS - i32(p.y), q >> 1u); }
-    return FP_pack(p.x, 2 * FP_BIAS - i32(p.y) - 1, q);
 }
 
 fn FP_bit(m: u32, j: i32) -> u32 {
@@ -274,11 +200,178 @@ fn FP_pow(x: u32, y: u32) -> u32 {
 }
 "#;
 
+/// The arithmetic `COMPACT_FP24` replaces, written for any layout.
+const GENERIC: &str = r#"
+fn FP_canon(x: u32) -> u32 { let p = FP_parts(x); return FP_pack(p.x, i32(p.y), p.z); }
+fn FP_neg(x: u32) -> u32 { return FP_canon(x) ^ FP_SIGN; }
+fn FP_abs(x: u32) -> u32 { return FP_canon(x) & ~FP_SIGN; }
+fn FP_ord(x: u32) -> i32 {
+    let c = FP_canon(x);
+    let mag = i32(c & ~FP_SIGN);
+    if (FP_is_zero(c)) { return 0; }
+    if ((c & FP_SIGN) != 0u) { return -mag; }
+    return mag;
+}
+fn FP_scale(x: u32, k: i32) -> u32 {
+    let p = FP_parts(x);
+    if (p.y == 0u) { return FP_zero(p.x); }
+    return FP_pack(p.x, i32(p.y) + k, p.z);
+}
+fn FP_add(a: u32, b: u32) -> u32 {
+    let pa = FP_parts(a);
+    let pb = FP_parts(b);
+    if (pa.y == 0u) {
+        if (pb.y == 0u) { return FP_zero(pa.x & pb.x); }
+        return FP_pack(pb.x, i32(pb.y), pb.z);
+    }
+    if (pb.y == 0u) { return FP_pack(pa.x, i32(pa.y), pa.z); }
+    var p1 = pa;
+    var p2 = pb;
+    if (pb.y > pa.y || (pb.y == pa.y && pb.z > pa.z)) { p1 = pb; p2 = pa; }
+    let d = p1.y - p2.y;
+    let big = p1.z << 3u;
+    let small0 = p2.z << 3u;
+    var small = 1u;
+    if (d < FP_W + 3u) {
+        small = small0 >> d;
+        if ((small0 & ((1u << d) - 1u)) != 0u) { small = small | 1u; }
+    }
+    if (p1.x == p2.x) {
+        let s = big + small;
+        if (s >= (1u << (FP_W + 3u))) { return FP_pack(p1.x, i32(p1.y) + 1, s >> 4u); }
+        return FP_pack(p1.x, i32(p1.y), s >> 3u);
+    }
+    let s = big - small;
+    if (s == 0u) { return 0u; }
+    let sh = (FP_W + 2u) - FP_msb(s);
+    return FP_pack(p1.x, i32(p1.y) - i32(sh), (s << sh) >> 3u);
+}
+fn FP_mul(a: u32, b: u32) -> u32 {
+    let pa = FP_parts(a);
+    let pb = FP_parts(b);
+    let s = pa.x ^ pb.x;
+    if (pa.y == 0u || pb.y == 0u) { return FP_zero(s); }
+    let e = i32(pa.y) + i32(pb.y) - FP_BIAS;
+    let p = FP_mulwide(pa.z, pb.z);
+    if (FP_shr64(p.x, p.y, 2u * FP_W - 1u) != 0u) {
+        return FP_pack(s, e + 1, FP_shr64(p.x, p.y, FP_W));
+    }
+    return FP_pack(s, e, FP_shr64(p.x, p.y, FP_W - 1u));
+}
+fn FP_rcp(x: u32) -> u32 {
+    let p = FP_parts(x);
+    if (p.y == 0u) { return FP_maxf(p.x); }
+    var r = 1u;
+    var q = 0u;
+    for (var i = 0u; i < 2u * FP_W - 1u; i = i + 1u) {
+        r = r << 1u;
+        q = q << 1u;
+        if (r >= p.z) { r = r - p.z; q = q | 1u; }
+    }
+    if ((q >> FP_W) != 0u) { return FP_pack(p.x, 2 * FP_BIAS - i32(p.y), q >> 1u); }
+    return FP_pack(p.x, 2 * FP_BIAS - i32(p.y) - 1, q);
+}
+"#;
+
+/// The same functions for 1-7-16 with no NaN, infinity or denormals: selects for branches,
+/// the 17-bit product as two partial products, rcp as one u32 division and a correction.
+const COMPACT_FP24: &str = r#"
+fn FP_canon(x: u32) -> u32 {
+    let y = x & 0xffffffu;
+    return select(y, y & 0x800000u, (y & 0x7f0000u) == 0u);
+}
+fn FP_neg(x: u32) -> u32 { return FP_canon(x) ^ 0x800000u; }
+fn FP_abs(x: u32) -> u32 { return FP_canon(x) & 0x7fffffu; }
+fn FP_ord(x: u32) -> i32 {
+    let c = FP_canon(x);
+    let m = i32(c & 0x7fffffu);
+    return select(m, -m, (c & 0x800000u) != 0u);
+}
+fn FP_scale(x: u32, k: i32) -> u32 {
+    let c = FP_canon(x);
+    let e = i32((c >> 16u) & 127u) + k;
+    let sb = c & 0x800000u;
+    if ((c & 0x7f0000u) == 0u || e <= 0) { return sb; }
+    if (e > 127) { return sb | 0x7fffffu; }
+    return sb | (u32(e) << 16u) | (c & 0xffffu);
+}
+fn FP_add(a0: u32, b0: u32) -> u32 {
+    let a = FP_canon(a0);
+    let b = FP_canon(b0);
+    let za = (a & 0x7f0000u) == 0u;
+    let zb = (b & 0x7f0000u) == 0u;
+    if (za) { if (zb) { return a & b & 0x800000u; } return b; }
+    if (zb) { return a; }
+    let sw = (b & 0x7fffffu) > (a & 0x7fffffu);
+    let x = select(a, b, sw);
+    let y = select(b, a, sw);
+    let e1 = (x >> 16u) & 127u;
+    let d = e1 - ((y >> 16u) & 127u);
+    let big = (0x10000u | (x & 0xffffu)) << 3u;
+    let s0 = (0x10000u | (y & 0xffffu)) << 3u;
+    var small = 1u;
+    if (d < 20u) { small = (s0 >> d) | select(0u, 1u, (s0 & ((1u << d) - 1u)) != 0u); }
+    let sx = x & 0x800000u;
+    let same = sx == (y & 0x800000u);
+    let s = select(big - small, big + small, same);
+    if (s == 0u) { return 0u; }
+    let n = firstLeadingBit(s);
+    let e = i32(e1) + i32(n) - 19;
+    let m = select(s << (16u - n), s >> (n - 16u), n >= 16u);
+    if (e <= 0) { return sx; }
+    if (e > 127) { return sx | 0x7fffffu; }
+    return sx | (u32(e) << 16u) | (m & 0xffffu);
+}
+fn FP_mul(a0: u32, b0: u32) -> u32 {
+    let a = a0 & 0xffffffu;
+    let b = b0 & 0xffffffu;
+    let s = (a ^ b) & 0x800000u;
+    let ea = (a >> 16u) & 127u;
+    let eb = (b >> 16u) & 127u;
+    if (ea == 0u || eb == 0u) { return s; }
+    let sa = 0x10000u | (a & 0xffffu);
+    let sb = 0x10000u | (b & 0xffffu);
+    let t = (sa * (sb >> 9u) + ((sa * (sb & 511u)) >> 9u)) >> 7u;
+    let big = t >= 0x20000u;
+    let e = i32(ea + eb) - 63 + select(0, 1, big);
+    let m = select(t, t >> 1u, big) & 0xffffu;
+    if (e <= 0) { return s; }
+    if (e > 127) { return s | 0x7fffffu; }
+    return s | (u32(e) << 16u) | m;
+}
+fn FP_rcp(x: u32) -> u32 {
+    let c = FP_canon(x);
+    let sb = c & 0x800000u;
+    let ex = i32((c >> 16u) & 127u);
+    if (ex == 0) { return sb | 0x7fffffu; }
+    let sig = 0x10000u | (c & 0xffffu);
+    let q1 = 0xffffffffu / sig;
+    let r1 = 0xffffffffu - q1 * sig + 1u;
+    let carry = r1 >= sig;
+    let qq = q1 + select(0u, 1u, carry);
+    let rr = select(r1, 0u, carry);
+    let q = 2u * qq + select(0u, 1u, 2u * rr >= sig);
+    let big = (q >> 17u) != 0u;
+    let e = 126 - ex - select(1, 0, big);
+    let m = select(q, q >> 1u, big) & 0xffffu;
+    if (e <= 0) { return sb; }
+    if (e > 127) { return sb | 0x7fffffu; }
+    return sb | (u32(e) << 16u) | m;
+}
+"#;
+
+// The literals in COMPACT_FP24 are this layout.
+const _: () =
+    assert!(FP24.exp_bits == 7 && FP24.man_bits == 16 && FP24.bias == 63 && FP24.max_exp == 127);
+
 /// The scalar library for one format, every function named `<prefix>_name`.
 pub fn soft_float_lib(prefix: &str, f: Format) -> String {
     let steps: Vec<String> = EXP_STEPS.iter().map(|s| format!("{s}u")).collect();
     let half = ((f.bias - 1) as u32) << f.man_bits;
-    LIB.replace("@EB@", &f.exp_bits.to_string())
+    let arith = if f == FP24 { COMPACT_FP24 } else { GENERIC };
+    [LIB, arith]
+        .concat()
+        .replace("@EB@", &f.exp_bits.to_string())
         .replace("@MB@", &f.man_bits.to_string())
         .replace("@W@", &(f.man_bits + 1).to_string())
         .replace("@BIAS@", &f.bias.to_string())
