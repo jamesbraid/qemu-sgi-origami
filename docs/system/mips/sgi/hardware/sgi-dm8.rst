@@ -151,7 +151,12 @@ accepted silently.
        converter pins) and what the datasheet constrains: a
        crystal, four stereo DACs, an I2S converter, the converter pins as
        outputs and ``CCLK`` and the selects idle high. Everything else is
-       chosen to be inert.
+       chosen to be inert, so the image is an *approximation*. A driver
+       behaviour fixes only the eight analogue outputs and the EEPROM
+       strap (*software expectation*); the subsystem vendor half, the
+       crystal bit and the GPIO bytes have no board evidence (:re:`chips
+       devices/dm8/README.md#common-questions-answered @440dd969122e;
+       inferred; software`).
    * - I2C port and EEPROM
      - A transfer completes at once. A transfer to an address nothing
        answers is logged and leaves ``CCS12`` alone; NAK handling is not
