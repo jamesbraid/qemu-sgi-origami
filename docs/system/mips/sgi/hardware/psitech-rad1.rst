@@ -257,7 +257,10 @@ names ``0x0018`` InFIFOSpace, ``0x1100`` the bypass write mask and
 *software expectation*. The driver polls ``0x0018`` against thresholds up
 to 100 before each batch of GP writes, *software expectation*; the model
 runs every operation inside the triggering write, so it always reports
-more space than that.
+more space than that, an *approximation*: the manual gives a reset of 32
+free words and a depth of 256 words, which disagree, and the drivers
+need at least 100 (:re:`psitech devices/rad1/behaviour.md#reset-values
+@ad6729ff9bc1; inferred; software`).
 
 ``0x0040`` is the video clock control. The kernel driver reads it at attach
 and takes a nonzero value to mean the PROM console already initialised the
