@@ -492,11 +492,20 @@ The model reverses the roles, as an *approximation*. The view at
 ``pci-native-word-swap`` option, which the ``o2`` machine turns on, an
 access of *n* bytes (*n* of 1, 2 or 4) goes to the address xor ``4 - n``
 within the word. The low 1 GiB view is an unswapped alias of the same
-memory. Without the option the view at ``0x40000000`` is an unswapped
-alias and the low view is refused with a bus error. The byte placement of
-short and unaligned transfers is *unknown*; real DMA from a PCI device
-on hardware would settle it. A bus-master access below 2 GiB that misses
-RAM is refused with ``LOG_UNIMP`` and a bus error.
+memory, so byte *i* of a transfer lands at memory byte *i* at every width.
+Both placements are the byte rules that a driver guide's two transfer modes
+imply, *inferred* (:re:`chips
+platforms/ip32/mace-base.md#bus-master-memory-windows
+@972a78df87f2; inferred; spec page`; the full-unit write is also in
+:re:`chips devices/mace_pci/README.md#byte-placement-evidence-line-by-line
+@440dd969122e; inferred; spec page`). The model splits a 64-bit access to
+the view at ``0x40000000`` into two word accesses and does not exchange the
+halves that the guide gives for that mode, an *approximation*. Without the
+option the view at ``0x40000000`` is an unswapped alias and the low view is
+refused with a bus error. The byte placement of partial or disabled byte
+enables is *unknown*; real DMA from a PCI device on hardware would settle
+it. A bus-master access below 2 GiB that misses RAM is refused with
+``LOG_UNIMP`` and a bus error.
 
 The bridge's read-ahead buffers (128-byte virtual lines, filled by
 memory-read-multiple when control bit 11 is set) are not modelled; reads
@@ -1002,8 +1011,12 @@ input. A byte from the peripheral arrives only when the clock is enabled,
 the receive buffer is empty and no byte is waiting to transmit. Every
 received frame carries correct odd parity and no framing error. After
 reset the status reads ``0x0b``: clock enabled, clock output enabled and
-transmit buffer empty. Interrupt output is the transmit-empty state with
-the transmit enable bit, or receive-full with the receive enable bit.
+transmit buffer empty, an *approximation*: the specification's reset table
+gives transmit empty 0, and the drivers and the specification's design
+source expect 1 (:re:`chips devices/mace_ps2/mace-ps2.md#reset
+@440dd969122e; inferred; spec page`). Interrupt output is the
+transmit-empty state with the transmit enable bit, or receive-full with the
+receive enable bit.
 
 A read of the receive buffer returns the byte with the status in bits 15:8 as
 they stood before the read, and clears the receive-buffer-full state, an
