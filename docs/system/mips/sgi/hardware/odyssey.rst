@@ -712,7 +712,12 @@ The model decodes these indices:
   both a *software expectation*, so with the bit set the probe should fail
   and gfxinfo should print no compositor line, as in most published
   listings: of 99 gfxinfo records from real boards, 95 print none
-  (*observed*, for example :src:`usenet-au03s8`). The engine
+  (*observed*, for example :src:`usenet-au03s8`). The model has no
+  compositor and sets the bit as the no-compositor answer, an
+  *approximation* of a board whose address bytes go unanswered, which is
+  *inferred* (:re:`odsy
+  devices/compositor/compositor-behaviour.md#what-real-boards-report
+  @645d1c06cc38; inferred; software`). The engine
   follows the byte writes to two clock parts, at bus addresses ``0x26`` and
   ``0x58``, and works the pixel clock out from their divider registers
   (:ref:`sgi-odyssey-retrace`); that the part at ``0x26`` is an ICS1523 is
