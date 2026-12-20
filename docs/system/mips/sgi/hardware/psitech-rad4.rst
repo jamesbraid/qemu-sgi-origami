@@ -1071,6 +1071,12 @@ Model limits
 - The bus region descriptor's reset value, the flash part, the ROM chip's
   capacity and the host bridge's byte swap on the ROM window are
   *unknown* or *inferred* as stated above.
+- The timing banks' depths (1,024 horizontal and 2,048 vertical words) and
+  the reset state of the timing banks, plane mask and board control word
+  (zero, all ones and zero) are the model's choice, each an
+  *approximation*. The drivers need at least 781 and 1,656 words; the real
+  depths and reset state are *unknown* (:re:`psitech
+  devices/rad4/README.md#limits @ad6729ff9bc1; approximation; software`).
 - Only the driver's 13 mode sequences produce a display. Timing words are
   matched, not interpreted. Frame events run at the rate the tables and
   the PLL bytes give.
