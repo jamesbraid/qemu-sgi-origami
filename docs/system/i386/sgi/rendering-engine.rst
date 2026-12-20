@@ -131,7 +131,9 @@ the second (*approximation*). Offsets are from the base.
 Reset clears the tables and every register, parks the position at ``0xfffff``
 (no node) and sets the scissor to the "everything" value the driver starts a
 window with, ``0xf000f000`` and ``0x0fff0fff``. No reset value is known
-(*unknown*).
+(*unknown*), so these are the model's choice, an *approximation* (:re:`cobalt
+devices/rendering-engine/README.md#behaviour-not-on-the-other-pages
+@d62db990fdef; approximation; software`).
 
 Queue
 =====
