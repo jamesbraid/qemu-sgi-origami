@@ -296,12 +296,16 @@ oscillator failure flag set, the start bit clear and everything else random
 battery holds the clock keeps its time. The model starts as a clock that was
 set and kept: running, with the counters at the date of ``-rtc`` (on the
 ``indigo`` machine the virtual clock, from the catalogue), mode ``0x18``
-with the leap field, interrupt control 1 at ``0x80``, and every other register
-zero (*approximation*: the board's state at power-up is *unknown*). The
-``battery-flat`` property starts it as a chip applied for the first time, with
-every counter zero. Neither survives QEMU's exit: the registers and the RAM
-are lost, since the machine has no store for them (*approximation*). A system
-reset leaves the clock as it is, as the part has no reset input.
+with the leap field, interrupt control 1 at ``0x80``, the oscillator failure
+flag clear, which starting the clock does (:re:`chips
+devices/dp8573a/README.md#what-the-loop-waits-for-and-why-a-qemu-run-looked-hung
+@972a78df87f2; inferred; software`), and every other register zero
+(*approximation*: the board's state at power-up is *unknown*). The
+``battery-flat`` property starts it as a chip applied for the first time,
+with every counter zero and the flag set. Neither survives QEMU's exit: the
+registers and the RAM are lost, since the machine has no store for them
+(*approximation*). A system reset leaves the clock as it is, as the part has
+no reset input.
 
 .. _dp8573a-migration:
 
