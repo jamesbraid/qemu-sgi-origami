@@ -433,9 +433,11 @@ same names, sets ``eight-128m-banks`` from its
 
 ``x-engine``
   ``legacy`` (default) or ``iris``. ``iris`` draws with the renderer crate
-  that iris shares (``sgi-crime-re``, its plain-layout built-in kernels)
-  over board RAM, on threads of its own, instead of the model's engine
-  described under :ref:`sgi-crime-renderer`. Fixed at realize. It needs
+  that iris shares (``sgi-crime-re``) over board RAM, on threads of its
+  own, instead of the model's engine described under
+  :ref:`sgi-crime-renderer`. The crate draws a primitive with a kernel,
+  built in or compiled in the background by its jit, and with its
+  interpreter until the kernel is ready. Fixed at realize. It needs
   ``functional-memory-transfer`` and a little-endian host: the kernels read
   guest words in host order, and the device refuses to realize otherwise. The
   option is not a hardware fact. ``legacy`` stays the default until a guest
@@ -449,8 +451,16 @@ same names, sets ``eight-128m-banks`` from its
 
 ``x-engine-drawn``, ``x-engine-interp-draws``
   Read-only: primitives the iris engine has drawn, and how many of those
-  the interpreter drew because no built-in kernel covered their pixel
-  pipeline. The two counts show whether a guest's draws use kernels.
+  the interpreter drew, either because no kernel covers their pixel
+  pipeline or because the kernel was still compiling. The two counts show
+  whether a guest's draws use kernels.
+
+  ``IRIS_NO_JIT`` in the environment stops the jit compiling, leaving the
+  built-in kernels.
+
+  ``IRIS_CRM_JIT=off`` draws with the interpreter alone, and ``=sync``
+  compiles a kernel on first use and waits for it, where the default
+  compiles in the background.
 
 ``x-engine-transfer-lag-us``
   A test aid for ``x-engine=iris``: the engine waits this many

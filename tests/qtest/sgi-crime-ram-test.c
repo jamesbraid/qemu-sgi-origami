@@ -366,17 +366,51 @@ static uint64_t interp_share(uint32_t draw, uint32_t buffer, unsigned count)
     return interp;
 }
 
-/*
- * The mode the built-in kernels were recorded in has them. A 32-bit mode with
- * all four byte lanes on, which Quake GL draws in on the O2 model, has none
- * for a blended triangle: the count is logged, not required.
- */
+/* The mode the built-in kernels were recorded in has them from the start. */
 static void test_iris_triangles_use_kernels(void)
 {
     const unsigned count = 200;
 
     g_assert_cmpuint(interp_share(0x00410470, 0x220, count) * 10, <=, count);
-    interp_share(0x00410478, 0x227, count);
+}
+
+/*
+ * A blended triangle in a 32-bit mode with all four byte lanes on has no
+ * built-in kernel. The jit compiles one in the background while the
+ * interpreter draws, so it reaches kernels after a warm-up and not before.
+ */
+static void test_iris_all_lanes_reach_kernels_after_warm_up(void)
+{
+    const unsigned batch = 20;
+    QTestState *s;
+    int64_t start, until;
+    uint64_t before, cold;
+
+    s = iris_start(64, "", "");
+    start = g_get_monotonic_time();
+    until = start + 60 * G_USEC_PER_SEC;
+
+    iris_setup_mode(s, 0x00410478, 0x227);
+    iris_triangles(s, batch);
+    wait_renderer_idle(s);
+    cold = engine_count(s, "x-engine-interp-draws");
+    g_test_message("crime-iris-jit cold: %" PRIu64 " of %u by the "
+                   "interpreter, first batch idle after %" PRId64 " ms",
+                   cold, batch, (g_get_monotonic_time() - start) / 1000);
+    do {
+        g_assert_cmpint(g_get_monotonic_time(), <, until);
+        before = engine_count(s, "x-engine-interp-draws");
+        iris_triangles(s, batch);
+        wait_renderer_idle(s);
+    } while (engine_count(s, "x-engine-interp-draws") != before);
+    g_test_message("crime-iris-jit warm after %" PRId64 " ms, %" PRIu64
+                   " draws", (g_get_monotonic_time() - start) / 1000,
+                   engine_count(s, "x-engine-drawn"));
+    before = engine_count(s, "x-engine-interp-draws");
+    iris_triangles(s, 200);
+    wait_renderer_idle(s);
+    g_assert_cmpuint(engine_count(s, "x-engine-interp-draws"), ==, before);
+    qtest_quit(s);
 }
 
 static void iris_run(QTestState *s)
@@ -639,6 +673,8 @@ int main(int argc, char **argv)
                    test_a_bank_remap_between_commands_is_seen);
     qtest_add_func("/sgi/crime/ram/iris-kernels",
                    test_iris_triangles_use_kernels);
+    qtest_add_func("/sgi/crime/ram/iris-jit",
+                   test_iris_all_lanes_reach_kernels_after_warm_up);
     qtest_add_func("/sgi/crime/ram/iris-migration",
                    test_iris_migration_keeps_registers);
     qtest_add_func("/sgi/crime/ram/iris-migration-queued",

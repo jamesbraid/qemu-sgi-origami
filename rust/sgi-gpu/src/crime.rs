@@ -270,6 +270,8 @@ pub unsafe extern "C" fn sgi_crime_iris_free(it: *mut CrimeIris) {
     if !it.is_null() {
         let it = unsafe { Box::from_raw(it) };
         it.engine.halt();
+        // The compiler thread is process-wide and calls nothing of the host's, so no BQL matters.
+        sgi_crime_re::jit_shutdown();
     }
 }
 
