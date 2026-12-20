@@ -178,7 +178,7 @@ impl Format {
     }
 
     /// Order key: zero is 0 whatever its sign, otherwise sign and magnitude.
-    fn ord(self, x: u32) -> i32 {
+    pub fn ord(self, x: u32) -> i32 {
         let c = self.canon(x);
         let mag = (c & !self.sign_bit()) as i32;
         if self.is_zero(c) {

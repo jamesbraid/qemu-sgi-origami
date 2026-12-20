@@ -120,6 +120,21 @@ impl Gpu {
         frames: &mut [u32],
         count: u32,
     ) {
+        let groups = (count.div_ceil(64), 1);
+        self.dispatch_with(source, entry, [count, 0, 0, 0], consts, frames, groups);
+    }
+
+    /// `dispatch` with all four uniform words and the workgroup grid given, for
+    /// kernels over more than 65535 workgroups.
+    pub fn dispatch_with(
+        &self,
+        source: &str,
+        entry: &str,
+        params: [u32; 4],
+        consts: &[u32],
+        frames: &mut [u32],
+        groups: (u32, u32),
+    ) {
         let _serial = DISPATCH.lock().unwrap_or_else(|e| e.into_inner());
         let dv = &self.device;
         let key = (fnv(source), entry.to_string());
@@ -152,7 +167,7 @@ impl Gpu {
         );
         self.queue.write_buffer(&cb, 0, &bytes(consts));
         self.queue.write_buffer(&fb, 0, &bytes(frames));
-        self.queue.write_buffer(&pb, 0, &bytes(&[count, 0, 0, 0]));
+        self.queue.write_buffer(&pb, 0, &bytes(&params));
         let group = dv.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout,
@@ -176,7 +191,7 @@ impl Gpu {
             let mut pass = enc.begin_compute_pass(&Default::default());
             pass.set_pipeline(pipe);
             pass.set_bind_group(0, &group, &[]);
-            pass.dispatch_workgroups(count.div_ceil(64), 1, 1);
+            pass.dispatch_workgroups(groups.0, groups.1, 1);
         }
         enc.copy_buffer_to_buffer(&fb, 0, &stage, 0, (frames.len() * 4) as u64);
         self.queue.submit([enc.finish()]);
