@@ -6,6 +6,7 @@
 #include "hw/core/sysbus.h"
 #include "hw/display/sgi/sgi-ram.h"
 #include "hw/mips/sgi/crime-engine.h"
+#include "hw/mips/sgi/crime-iris.h"
 #include "hw/mips/sgi/regs/crime.h"
 #include "hw/mips/sgi/sgi-clock.h"
 #include "qapi/error.h"
@@ -106,6 +107,29 @@ struct SGICrimeState {
     bool bank_state_received;
     CrimeEngine engine;
     CrimeEngineHost engine_host;
+    /* The iris renderer, when x-engine is iris; the legacy engine is unused. */
+    bool iris_selected;
+    /* Threads the iris engine draws on in all; 0 keeps its default. */
+    uint32_t iris_threads;
+    /* Raise the renderer idle and empty edges the legacy engine leaves out. */
+    bool iris_irq;
+    CrimeIris *iris;
+    CrimeIrisHost iris_host;
+    /* Test aid: microseconds the engine waits before each MTE transfer. */
+    uint32_t iris_transfer_lag_us;
+    VMChangeStateEntry *iris_vm_state;
+    /* The engine's threads are ended (machine stopped or state saved). */
+    bool iris_halted;
+    uint64_t map_generation;
+    QEMUBH *iris_bh;
+    /* Set by the engine thread at busy, taken by the BH raising idle. */
+    bool iris_active;
+    /* The last status read found it busy and nothing was written since. */
+    bool iris_polled_busy;
+    bool iris_state_received;
+    /* The engine's state for the stream: allocated by save, or by load. */
+    uint32_t iris_state_words;
+    uint32_t *iris_state;
     /* The last RAM page the engine resolved, valid within one engine entry. */
     uint64_t resolve_bus;
     uint64_t resolve_identity;

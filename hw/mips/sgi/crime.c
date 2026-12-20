@@ -18,7 +18,9 @@
 #include "qapi/error.h"
 #include "qapi/visitor.h"
 #include "qemu/log.h"
+#include "qemu/main-loop.h"
 #include "qemu/module.h"
+#include "qemu/rcu.h"
 #include "qemu/timer.h"
 #include "qemu/units.h"
 #include "exec/target_page.h"
@@ -107,11 +109,42 @@ static void crime_mark(SGICrimeState *s, uint64_t ram, uint64_t length)
     s->mark_end = ram + length;
 }
 
+static void crime_deadline_arm(SGICrimeState *s);
+
+/* Drawing is on engine threads: only a bank write or CPU takeover waits. */
+static void crime_iris_drain(SGICrimeState *s, CrimeDrainReason reason)
+{
+    bool wait = reason == CRIME_DRAIN_BANK_WRITE ||
+                reason == CRIME_DRAIN_CPU_TAKEOVER;
+    bool idle = sgi_crime_iris_idle(s->iris);
+
+    trace_sgi_crime_drain(crime_drain_names[reason], !idle);
+    /* A halted engine never drains, so waiting for it would only time out. */
+    if (wait && !idle && !s->iris_halted) {
+        idle = sgi_crime_iris_drain(s->iris, 10 * NANOSECONDS_PER_SECOND);
+        if (!idle) {
+            qemu_log_mask(LOG_GUEST_ERROR,
+                          "sgi-crime: renderer still busy after 10 s at %s\n",
+                          crime_drain_names[reason]);
+        }
+    }
+    sgi_crime_iris_publish(s->iris);
+    if (!idle && reason == CRIME_DRAIN_DEADLINE) {
+        timer_del(&s->drain_deadline);
+        crime_deadline_arm(s);
+    }
+}
+
 /* Every drain point goes through here; the trace shows it while empty. */
 static void crime_drain(SGICrimeState *s, CrimeDrainReason reason)
 {
-    bool pending = crime_engine_pending(&s->engine);
+    bool pending;
 
+    if (s->iris) {
+        crime_iris_drain(s, reason);
+        return;
+    }
+    pending = crime_engine_pending(&s->engine);
     trace_sgi_crime_drain(crime_drain_names[reason], pending);
     if (pending) {
         s->resolve_valid = false;
@@ -365,6 +398,70 @@ static void crime_host_note(void *opaque, CrimeNote note, uint64_t a,
     }
 }
 
+static bool crime_iris_resolve(void *opaque, uint64_t bus, uint32_t length,
+                               uint64_t *ram)
+{
+    return crime_find_ram(opaque, bus, length, ram);
+}
+
+static void crime_iris_mark(void *opaque, uint64_t ram, uint64_t length)
+{
+    SGICrimeState *s = opaque;
+
+    sgi_ram_mark_written(s->ram_provider, ram, length);
+}
+
+static void crime_iris_thread_enter(void *opaque)
+{
+    rcu_register_thread();
+}
+
+static void crime_iris_thread_exit(void *opaque)
+{
+    rcu_unregister_thread();
+}
+
+/* On an engine thread: the BH raises the idle edge from the BQL. */
+static void crime_iris_busy(void *opaque, bool busy)
+{
+    SGICrimeState *s = opaque;
+
+    if (busy) {
+        qatomic_set(&s->iris_active, true);
+    }
+    qemu_bh_schedule(s->iris_bh);
+}
+
+static void crime_iris_note(void *opaque, const char *text)
+{
+    qemu_log_mask(LOG_UNIMP, "sgi-crime: renderer: %s\n", text);
+}
+
+static void crime_update_hardware(SGICrimeState *s);
+
+/* The renderer went idle: its interface buffer is empty too. */
+static void crime_iris_edge(void *opaque)
+{
+    SGICrimeState *s = opaque;
+    uint32_t edges = R_CRIME_INTBIT_RE_IDLE_EDGE_MASK |
+                     R_CRIME_INTBIT_RE_EMPTY_EDGE_MASK;
+
+    if (!qatomic_xchg(&s->iris_active, false)) {
+        return;
+    }
+    if (!sgi_crime_iris_idle(s->iris)) {
+        /* It went busy again: the next idle schedules this again. */
+        qatomic_set(&s->iris_active, true);
+        return;
+    }
+    sgi_crime_iris_publish(s->iris);
+    if (s->iris_irq) {
+        s->inputs |= edges;
+        crime_update_hardware(s);
+        s->inputs &= ~edges;
+    }
+}
+
 static void crime_healthy_memory_notice(SGICrimeState *s)
 {
     if (!s->engine.healthy_memory_reported) {
@@ -570,6 +667,8 @@ static void crime_update_bank_mapping(SGICrimeState *s)
     }
     memory_region_set_enabled(&s->reset_low_ram, s->reset_low_ram_active);
     memory_region_transaction_commit();
+    /* After the commit, so a window that sees the bump sees the new map. */
+    qatomic_inc(&s->map_generation);
 }
 
 static MemTxResult crime_unsupported_geometry(void *opaque, hwaddr offset)
@@ -674,12 +773,94 @@ static const MemoryRegionOps crime_invalid_ram_ops = {
               .unaligned = true },
 };
 
+#define CRIME_IRIS_POLL_WAIT_NS (100 * SCALE_US)
+#define CRIME_IRIS_LOOP_WAIT_NS (20 * SCALE_MS)
+#define CRIME_IRIS_RETRY_NS (100 * SCALE_US)
+#define CRIME_IRIS_RETRY_LIMIT_NS (10 * NANOSECONDS_PER_SECOND)
+
+/* CRIME makes the CPU retry a read while busy; wait without the BQL. */
+static bool crime_iris_read_word(SGICrimeState *s, uint32_t off, uint32_t *val)
+{
+    int64_t until = qemu_clock_get_ns(QEMU_CLOCK_REALTIME) +
+                    CRIME_IRIS_RETRY_LIMIT_NS;
+
+    while (!sgi_crime_iris_read(s->iris, off, val)) {
+        if (qemu_clock_get_ns(QEMU_CLOCK_REALTIME) >= until) {
+            return false;
+        }
+        bql_unlock();
+        if (sgi_crime_iris_drain(s->iris, CRIME_IRIS_RETRY_NS)) {
+            g_usleep(20);
+        }
+        bql_lock();
+    }
+    return true;
+}
+
+static MemTxResult crime_iris_read(SGICrimeState *s, hwaddr offset,
+                                   uint64_t *value, unsigned size)
+{
+    uint32_t hi, lo;
+
+    if ((size != 4 && size != 8) || (offset & (size - 1))) {
+        return crime_transfer_fail(offset, "unsupported renderer read width");
+    }
+    if (s->iris_halted) {
+        /* A halted engine never drains: answer from its registers, no wait. */
+        sgi_crime_iris_read_halted(s->iris, offset - CRIME_RE_BASE, &hi);
+        if (size == 8) {
+            sgi_crime_iris_read_halted(s->iris, offset - CRIME_RE_BASE + 4,
+                                       &lo);
+        }
+        *value = size == 4 ? hi : (uint64_t)hi << 32 | lo;
+        return MEMTX_OK;
+    }
+    if (!sgi_crime_iris_idle(s->iris)) {
+        /* A polling guest waits anyway; one that gives up early panics IRIX. */
+        bql_unlock();
+        sgi_crime_iris_drain(s->iris, s->iris_polled_busy ?
+                             CRIME_IRIS_LOOP_WAIT_NS : CRIME_IRIS_POLL_WAIT_NS);
+        bql_lock();
+        s->iris_polled_busy = !sgi_crime_iris_idle(s->iris);
+    }
+    if (!crime_iris_read_word(s, offset - CRIME_RE_BASE, &hi) ||
+        (size == 8 &&
+         !crime_iris_read_word(s, offset - CRIME_RE_BASE + 4, &lo))) {
+        return crime_transfer_fail(offset, "renderer stayed busy for a read");
+    }
+    if (size == 4) {
+        *value = hi;
+        return MEMTX_OK;
+    }
+    *value = (uint64_t)hi << 32 | lo;
+    return MEMTX_OK;
+}
+
+static MemTxResult crime_iris_write(SGICrimeState *s, hwaddr offset,
+                                    uint64_t value, unsigned size)
+{
+    if ((size != 4 && size != 8) || (offset & (size - 1))) {
+        return crime_transfer_fail(offset, "unsupported renderer write width");
+    }
+    s->iris_polled_busy = false;
+    if (!sgi_crime_iris_write(s->iris, offset - CRIME_RE_BASE, value,
+                              size * 8)) {
+        return crime_transfer_fail(offset,
+                                   "renderer interface buffer stayed full");
+    }
+    crime_deadline_arm(s);
+    return MEMTX_OK;
+}
+
 static MemTxResult crime_read(void *opaque, hwaddr offset, uint64_t *value,
                               unsigned size, MemTxAttrs attrs)
 {
     SGICrimeState *s = opaque;
 
     crime_drain(s, CRIME_DRAIN_REGISTER_READ);
+    if (s->iris && offset >= CRIME_RE_BASE) {
+        return crime_iris_read(s, offset, value, size);
+    }
     if (s->functional_memory_transfer && offset >= CRIME_RE_BASE) {
         CrimeRefusal refusal;
         MemTxResult result;
@@ -834,6 +1015,9 @@ static MemTxResult crime_write(void *opaque, hwaddr offset, uint64_t value,
 {
     SGICrimeState *s = opaque;
 
+    if (s->iris && offset >= CRIME_RE_BASE) {
+        return crime_iris_write(s, offset, value, size);
+    }
     if (s->functional_memory_transfer && offset >= CRIME_RE_BASE) {
         CrimeRefusal refusal;
         MemTxResult result;
@@ -1035,6 +1219,10 @@ static void crime_reset_enter(Object *obj, ResetType type)
 
     crime_drain(s, CRIME_DRAIN_RESET);
     crime_engine_reset(&s->engine);
+    if (s->iris) {
+        sgi_crime_iris_reset(s->iris);
+        s->iris_halted = false;
+    }
     s->latched = 0;
     s->cpu_error_status = 0;
     s->cpu_error_address = 0;
@@ -1073,9 +1261,23 @@ static bool crime_pre_save(void *opaque, Error **errp)
     int64_t now = sgi_clock_get_ns(s->timer_clock);
     uint32_t count, fraction;
 
-    /* The stream has no field for queued drawing, so none may remain. */
     crime_drain(s, CRIME_DRAIN_MIGRATION);
-    if (crime_engine_pending(&s->engine)) {
+    if (s->iris) {
+        size_t cap = sgi_crime_iris_state_words_max();
+
+        /* The engine is already halted at stop; its queued writes go in. */
+        g_free(s->iris_state);
+        s->iris_state = g_new(uint32_t, cap);
+        s->iris_state_words = sgi_crime_iris_export(s->iris, s->iris_state,
+                                                    cap);
+        s->iris_halted = true;
+        if (!s->iris_state_words) {
+            g_clear_pointer(&s->iris_state, g_free);
+            error_setg(errp, "sgi-crime: the iris renderer has no state");
+            return false;
+        }
+    } else if (crime_engine_pending(&s->engine)) {
+        /* The stream has no field for queued drawing, so none may remain. */
         error_setg(errp, "sgi-crime: drawing still queued after a drain");
         return false;
     }
@@ -1102,7 +1304,8 @@ static int crime_post_load(void *opaque, int version_id)
 
     if (!s->transfer_state_received || !s->profile_state_received ||
         !s->render_state_received || !s->ecc_state_received ||
-        (s->eight_128m_banks && !s->bank_state_received)) {
+        (s->eight_128m_banks && !s->bank_state_received) ||
+        (s->iris && !s->iris_state_received)) {
         return -EINVAL;
     }
     if ((incoming->hardware & software_mask) ||
@@ -1427,10 +1630,74 @@ static const VMStateDescription vmstate_crime_banks = {
     },
 };
 
+static bool crime_iris_needed(void *opaque)
+{
+    return SGI_CRIME(opaque)->iris;
+}
+
+/* Imports into the halted engine; the resume handler starts it. */
+static int crime_iris_post_load(void *opaque, int version_id)
+{
+    SGICrimeState *s = opaque;
+    bool ok = s->iris &&
+              sgi_crime_iris_import(s->iris, s->iris_state,
+                                    s->iris_state_words);
+
+    s->iris_halted = true;
+    g_clear_pointer(&s->iris_state, g_free);
+    s->iris_state_received = ok;
+    return ok ? 0 : -EINVAL;
+}
+
+static bool crime_iris_state_words_ok(void *opaque, int version_id)
+{
+    SGICrimeState *s = opaque;
+
+    return s->iris_state_words &&
+           s->iris_state_words <= sgi_crime_iris_state_words_max();
+}
+
+static const VMStateDescription vmstate_crime_iris = {
+    .name = TYPE_SGI_CRIME "/iris",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = crime_iris_needed,
+    .post_load = crime_iris_post_load,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT32(iris_state_words, SGICrimeState),
+        VMSTATE_VALIDATE("iris state size", crime_iris_state_words_ok),
+        VMSTATE_VARRAY_UINT32_ALLOC(iris_state, SGICrimeState,
+                                    iris_state_words, 0, vmstate_info_uint32,
+                                    uint32_t),
+        VMSTATE_END_OF_LIST()
+    },
+};
+
+static void crime_post_save(void *opaque)
+{
+    SGICrimeState *s = opaque;
+
+    g_clear_pointer(&s->iris_state, g_free);
+}
+
+/* Stop halts the engine and publishes its writes; resume starts it again. */
+static void crime_iris_vm_state(void *opaque, bool running, RunState state)
+{
+    SGICrimeState *s = opaque;
+
+    if (running) {
+        sgi_crime_iris_start(s->iris);
+    } else {
+        sgi_crime_iris_halt(s->iris);
+    }
+    s->iris_halted = !running;
+}
+
 static int crime_pre_load(void *opaque)
 {
     SGICrimeState *s = opaque;
 
+    s->iris_state_received = false;
     s->bank_state_received = false;
     s->incoming_control_check = 0;
     s->transfer_state_received = false;
@@ -1445,6 +1712,7 @@ static const VMStateDescription vmstate_crime = {
     .version_id = 2,
     .minimum_version_id = 2,
     .pre_save_errp = crime_pre_save,
+    .post_save = crime_post_save,
     .pre_load = crime_pre_load,
     .post_load = crime_post_load,
     .fields = (const VMStateField[]) {
@@ -1462,9 +1730,46 @@ static const VMStateDescription vmstate_crime = {
         &vmstate_crime_ecc,
         &vmstate_crime_control,
         &vmstate_crime_banks,
+        &vmstate_crime_iris,
         NULL
     },
 };
+
+static bool crime_iris_start(SGICrimeState *s, Error **errp)
+{
+    SGIRamSpan span;
+
+    if (!s->ram_provider || !sgi_ram_span(s->ram_provider, 0, 1, &span)) {
+        error_setg(errp, "sgi-crime x-engine=iris needs plain writable RAM");
+        return false;
+    }
+    s->map_generation = 1;
+    s->iris_bh = qemu_bh_new_guarded(crime_iris_edge, s,
+                                     &DEVICE(s)->mem_reentrancy_guard);
+    s->iris_host = (CrimeIrisHost) {
+        .opaque = s,
+        .ram = span.host,
+        .ram_size = memory_region_size(s->ram),
+        .map_generation = &s->map_generation,
+        .resolve = crime_iris_resolve,
+        .mark = crime_iris_mark,
+        .thread_enter = crime_iris_thread_enter,
+        .thread_exit = crime_iris_thread_exit,
+        .busy = crime_iris_busy,
+        .note = crime_iris_note,
+    };
+    s->iris = sgi_crime_iris_new(&s->iris_host, s->iris_threads);
+    if (!s->iris) {
+        error_setg(errp, "sgi-crime: the iris renderer has no RAM window");
+        return false;
+    }
+    if (s->iris_transfer_lag_us) {
+        sgi_crime_iris_set_transfer_lag(s->iris, s->iris_transfer_lag_us);
+    }
+    s->iris_vm_state = qemu_add_vm_change_state_handler(crime_iris_vm_state,
+                                                        s);
+    return true;
+}
 
 static void crime_realize(DeviceState *dev, Error **errp)
 {
@@ -1472,6 +1777,17 @@ static void crime_realize(DeviceState *dev, Error **errp)
     uint64_t ram_size;
     const char *variable;
     uint64_t low, high;
+
+    if (s->iris_selected && !s->functional_memory_transfer) {
+        error_setg(errp, "sgi-crime x-engine=iris needs "
+                   "functional-memory-transfer=on");
+        return;
+    }
+    if (s->iris_selected && HOST_BIG_ENDIAN) {
+        /* The plain-layout kernels read guest words in host order. */
+        error_setg(errp, "sgi-crime x-engine=iris needs a little-endian host");
+        return;
+    }
 
     if (!sgi_crime_wide_check(&variable, &low, &high)) {
         error_setg(errp, "sgi-crime: %s is \"%s\", not a whole number from "
@@ -1710,6 +2026,9 @@ static void crime_realize(DeviceState *dev, Error **errp)
     s->ram_aliases_mapped = true;
     /* Optional: without it the renderer keeps to single accesses. */
     s->ram_provider = sgi_ram_provider_new(s->ram);
+    if (s->iris_selected && !crime_iris_start(s, errp)) {
+        return;
+    }
 }
 
 static void crime_unrealize(DeviceState *dev)
@@ -1717,6 +2036,15 @@ static void crime_unrealize(DeviceState *dev)
     SGICrimeState *s = SGI_CRIME(dev);
 
     timer_del(&s->drain_deadline);
+    if (s->iris) {
+        /* Ends the engine's threads: they draw through the provider. */
+        qemu_del_vm_change_state_handler(s->iris_vm_state);
+        s->iris_vm_state = NULL;
+        g_clear_pointer(&s->iris, sgi_crime_iris_free);
+        g_clear_pointer(&s->iris_state, g_free);
+        qemu_bh_delete(s->iris_bh);
+        s->iris_bh = NULL;
+    }
     g_clear_pointer(&s->ram_provider, sgi_ram_provider_free);
     if (s->carrier_aliases_initialized) {
         if (s->carrier_no_ecc_ram.container) {
@@ -1860,6 +2188,45 @@ static void crime_set_profile(Object *obj, const char *value, Error **errp)
     s->legacy_software = !strcmp(value, "legacy-software");
 }
 
+static char *crime_get_engine(Object *obj, Error **errp)
+{
+    return g_strdup(SGI_CRIME(obj)->iris_selected ? "iris" : "legacy");
+}
+
+static void crime_set_engine(Object *obj, const char *value, Error **errp)
+{
+    SGICrimeState *s = SGI_CRIME(obj);
+
+    if (qdev_is_realized(DEVICE(obj))) {
+        error_setg(errp, "sgi-crime x-engine cannot change after realize");
+        return;
+    }
+    if (strcmp(value, "iris") && strcmp(value, "legacy")) {
+        error_setg(errp, "x-engine must be iris or legacy");
+        return;
+    }
+    s->iris_selected = !strcmp(value, "iris");
+}
+
+/* Primitives the iris engine drew, and the share the interpreter drew. */
+static void crime_get_drawn(Object *obj, Visitor *v, const char *name,
+                            void *opaque, Error **errp)
+{
+    SGICrimeState *s = SGI_CRIME(obj);
+    uint64_t n = s->iris ? sgi_crime_iris_drawn(s->iris) : 0;
+
+    visit_type_uint64(v, name, &n, errp);
+}
+
+static void crime_get_interp_draws(Object *obj, Visitor *v, const char *name,
+                                   void *opaque, Error **errp)
+{
+    SGICrimeState *s = SGI_CRIME(obj);
+    uint64_t n = s->iris ? sgi_crime_iris_interp_draws(s->iris) : 0;
+
+    visit_type_uint64(v, name, &n, errp);
+}
+
 static void crime_init(Object *obj)
 {
     SGICrimeState *s = SGI_CRIME(obj);
@@ -1884,6 +2251,12 @@ static void crime_init(Object *obj)
                              crime_set_reset_low_ram_approx);
     object_property_add_str(obj, "crime-profile", crime_get_profile,
                             crime_set_profile);
+    object_property_add_str(obj, "x-engine", crime_get_engine,
+                            crime_set_engine);
+    object_property_add(obj, "x-engine-drawn", "uint64", NULL,
+                        crime_get_drawn, NULL, NULL, NULL);
+    object_property_add(obj, "x-engine-interp-draws", "uint64", NULL,
+                        crime_get_interp_draws, NULL, NULL, NULL);
     object_property_add_bool(obj, "functional-memory-transfer",
                              crime_get_functional_memory_transfer,
                              crime_set_functional_memory_transfer);
@@ -1902,6 +2275,10 @@ static const Property crime_properties[] = {
     DEFINE_PROP_BOOL("prom-id-word", SGICrimeState, prom_id_word, false),
     DEFINE_PROP_BOOL("cpu-big-endian", SGICrimeState, cpu_big_endian, true),
     DEFINE_PROP_STRING("x-timer-clock", SGICrimeState, timer_clock_name),
+    DEFINE_PROP_UINT32("x-engine-threads", SGICrimeState, iris_threads, 0),
+    DEFINE_PROP_BOOL("x-engine-irq", SGICrimeState, iris_irq, true),
+    DEFINE_PROP_UINT32("x-engine-transfer-lag-us", SGICrimeState,
+                       iris_transfer_lag_us, 0),
 };
 
 static void crime_class_init(ObjectClass *klass, const void *data)
