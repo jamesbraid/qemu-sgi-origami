@@ -9,6 +9,7 @@ mod engine;
 mod faults;
 mod formats;
 mod formats_ib;
+mod gate;
 mod gtt;
 mod linux;
 mod linux_ib;

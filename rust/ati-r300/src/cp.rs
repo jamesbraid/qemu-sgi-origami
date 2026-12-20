@@ -153,6 +153,12 @@ pub struct Cp<M: HostMem> {
     flip: [Option<i64>; 2],
     /// The monitor on the DDC pads, if the shell attached one.
     mon: Monitor,
+    /// A doorbell holds the stream until the host collects (`set_gate`).
+    gate: bool,
+    /// Nothing is pulled: a doorbell has rung and the host has not yet collected.
+    held: bool,
+    /// A doorbell has rung since the host last asked.
+    collect_wanted: bool,
 }
 
 impl<M: HostMem> Cp<M> {
@@ -199,6 +205,9 @@ impl<M: HostMem> Cp<M> {
             vb_seen: [None; 2],
             flip: [None; 2],
             mon: Monitor::new(0),
+            gate: false,
+            held: false,
+            collect_wanted: false,
         }
     }
 
@@ -250,6 +259,9 @@ impl<M: HostMem> Cp<M> {
             vb_seen,
             flip,
             mon,
+            gate: _,
+            held,
+            collect_wanted,
         } = self;
         let memory = st.memory();
         *st = State::with_chip(*chip);
@@ -271,6 +283,7 @@ impl<M: HostMem> Cp<M> {
         noted.clear();
         *fault.get_mut().unwrap() = None;
         (*fault_posted, *stats) = (false, Stats::default());
+        (*held, *collect_wanted) = (false, false);
         self.update_levels();
     }
 
@@ -371,6 +384,30 @@ impl<M: HostMem> Cp<M> {
         })
     }
 
+    /// Hold the stream at every doorbell until the host calls `release`: the host collects the
+    /// guest's stores first. Off, nothing holds.
+    pub fn set_gate(&mut self, on: bool) {
+        self.gate = on;
+        if !on {
+            self.release();
+        }
+    }
+
+    /// Whether a doorbell has rung since the last call; clears the answer.
+    pub fn take_collect_wanted(&mut self) -> bool {
+        std::mem::take(&mut self.collect_wanted)
+    }
+
+    /// Whether a doorbell's hold is in force: nothing is pulled.
+    pub fn held(&self) -> bool {
+        self.held
+    }
+
+    /// End the hold, and forget a doorbell nobody has asked about.
+    pub fn release(&mut self) {
+        (self.held, self.collect_wanted) = (false, false);
+    }
+
     /// Let a stream that waited for the back end go on once it has retired everything.
     pub fn resume_if_idle(&mut self) {
         if self.stalled && self.pending() == 0 {
@@ -453,6 +490,7 @@ impl<M: HostMem> Cp<M> {
         (self.queued, self.issued, self.retired) = (0, 0, 0);
         // The next pump finds the frame the restored clock is in, without raising an event for it.
         (self.vb_seen, self.flip) = ([None; 2], [None; 2]);
+        self.release();
         self.update_levels();
         Ok(())
     }
@@ -827,7 +865,14 @@ impl<M: HostMem> Cp<M> {
                     self.rptr = self.st.reg(regs::CP_RB_RPTR_WR) & 0x7f_ffff;
                 }
                 self.wptr = val & 0x7f_ffff;
+                // The doorbell: hold before anything is pulled, however the host's write
+                // arrived. A packet's own write is the CP's, with no host store to collect.
+                if self.gate && !ring {
+                    (self.held, self.collect_wanted) = (true, true);
+                }
             }
+            // The ring the hold guarded is gone.
+            regs::CP_RB_BASE => self.release(),
             regs::CP_IB_BUFSZ | regs::CP_IB2_BUFSZ if ring => {
                 self.ib_start = Some(if off == regs::CP_IB_BUFSZ {
                     Level::Ib1
@@ -884,6 +929,7 @@ impl<M: HostMem> Cp<M> {
                 (self.rptr, self.wptr, self.since_wb, self.last_wb) = (0, 0, 0, None);
                 (self.ib, self.stalled, self.hung) = ([None, None], false, false);
                 self.hang_why = None;
+                self.release();
             }
             regs::CP_ME_RAM_ADDR => self.me_addr = val & 0xff,
             regs::CP_ME_RAM_DATAH => self.me_hi = val & 0xff,
@@ -1081,7 +1127,13 @@ impl<M: HostMem> Cp<M> {
         let (mut ran, start) = (0, self.stats.dwords);
         while ran < max && self.stats.dwords - start < PULL_DWORDS {
             let room = self.ops.len() < self.ops_cap && self.queued < QUEUED_CAP;
-            if self.faulted() || self.hung || self.stalled || !self.me_running() || !room {
+            if self.faulted()
+                || self.held
+                || self.hung
+                || self.stalled
+                || !self.me_running()
+                || !room
+            {
                 break;
             }
             match self.step() {
