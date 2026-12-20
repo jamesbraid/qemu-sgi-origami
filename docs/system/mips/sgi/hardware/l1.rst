@@ -223,13 +223,23 @@ characters:
      - ``0x41`` (``A``)
      - :src:`lore-kaloz-ip35-35`, a *software expectation*. The IP35
        PROM accepts ``4`` or ``A`` here. No Fuel L1 reply is captured.
-   * - Origin 350, Onyx 350, Onyx 4 host
+   * - Origin 350, Onyx 4 host
      - ``0x37``
      - A retained L1 firmware image selects ``0x37`` when the integrated
        board's record names the Origin 350 interconnect board,
        *inferred*; published Origin 350 inventories show that board,
-       :src:`nekonomicon-16724207`. The Onyx 350 and Onyx 4 reuse the
-       value, an *approximation*.
+       :src:`nekonomicon-16724207`. The Onyx 4 reuses the value, an
+       *approximation*.
+   * - Onyx 350
+     - ``0x38`` (``8``)
+     - A retained L1 firmware image stores ``0x38`` for a module the
+       published post describes as having graphics, and changes it to
+       ``0x37`` only when a stored state byte reads 4, which no capture
+       shows; what sets the image's inputs was not traced. A published
+       console of an Origin 350 with a graphics module prints the letter
+       ``8``. The reply byte itself was not captured, *inferred* (:re:`chips
+       devices/l1/brick-type-reply.md#what-the-l1-of-each-ip53-product-replies
+       @440dd969122e; inferred; software`).
    * - Tezro deskside
      - ``0x39`` (``9``)
      - :src:`lore-kaloz-ip35-35`, a *software expectation*.
