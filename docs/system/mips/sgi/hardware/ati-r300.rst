@@ -1827,6 +1827,11 @@ Model limits
   sync or hot-plug interrupt, and the vertical-blank interrupt only for an
   enabled event (:ref:`sgi-ati-r300-interrupts`).
 - The 3D path is the subset above; the rest is refused, not emulated.
+- ``RBBM_GUICNTL`` (``0x172c``) and ``ISYNC_CNTL`` (``0x1724``) are plain
+  words that start at zero, an *approximation*: no source gives either a
+  reset value, and IRIX writes ``ISYNC_CNTL`` without reading it first
+  (:re:`voyager devices/rbbm/README.md#reset-values @e45de6cda890;
+  approximation; software`).
 - The engine draws in the board memory directly, and in system memory through
   the card's DMA (:ref:`sgi-ati-r300-gtt`); BAR 0 is the board memory, except
   that the pages of macro-tiled surfaces go through the engine one access at a
