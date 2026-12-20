@@ -431,6 +431,32 @@ same names, sets ``eight-128m-banks`` from its
   Makes the model return ``0x1e000000`` for one 32-bit read of the
   renderer status register, the four idle bits set and nothing queued.
 
+``x-engine``
+  ``legacy`` (default) or ``iris``. ``iris`` draws with the renderer crate
+  that iris shares (``sgi-crime-re``, its plain-layout built-in kernels)
+  over board RAM, on threads of its own, instead of the model's engine
+  described under :ref:`sgi-crime-renderer`. Fixed at realize. It needs
+  ``functional-memory-transfer`` and a little-endian host: the kernels read
+  guest words in host order, and the device refuses to realize otherwise. The
+  option is not a hardware fact. ``legacy`` stays the default until a guest
+  shows the iris engine matches it.
+
+``x-engine-threads``, ``x-engine-irq``
+  With ``x-engine=iris``: how many threads draw in all (0 keeps the
+  engine's default), and whether the renderer's idle and empty edges are
+  raised as interrupt causes (on by default; the legacy engine never
+  raises them).
+
+``x-engine-drawn``, ``x-engine-interp-draws``
+  Read-only: primitives the iris engine has drawn, and how many of those
+  the interpreter drew because no built-in kernel covered their pixel
+  pipeline. The two counts show whether a guest's draws use kernels.
+
+``x-engine-transfer-lag-us``
+  A test aid for ``x-engine=iris``: the engine waits this many
+  microseconds before each memory transfer, which keeps later writes
+  queued while a migration saves them.
+
 ``prom-id-word``
   Lets a 4-byte read at offset 4 return the low ID word. A model option
   with no hardware basis; the specification says doubleword access only.
@@ -2162,6 +2188,20 @@ The drain points:
   swap, a single-buffered window), so hardware can show a partly drawn
   frame that the model shows whole.
 
+With ``x-engine=iris`` the engine draws on its own threads and nothing is
+completed inside a write. The points above then only publish what the
+engine has written, except a bank-control write and a CPU takeover, which
+wait for it (logging if it is still busy after 10 s). Reset halts the
+engine, and the machine stopping halts it too, so the points that finish
+drawing for reset and migration do not apply to it; the migration section
+says what travels in their place. While the engine is halted a register
+read answers at once from the registers as the engine last left them, with
+the writes still queued not applied, so a debugger, ``xp`` or a test can
+read a stopped machine. A bank-control write does not wait for a halted
+engine either, so the writes still queued run through the new bank mapping
+when the machine resumes. A register write into a full interface buffer
+still waits, and fails after 5 s.
+
 One drain reason has no caller: a CPU engine taking the renderer over from
 another engine, which this tree has no second engine to do. These are not
 drained, and a first real queue must add them or show they cannot see
@@ -2207,6 +2247,16 @@ every profile input joins also carries ``cpu-big-endian`` (set when the
 processor is little-endian), so a destination whose byte order differs
 refuses the stream.
 
+With ``x-engine=iris`` the stream carries one more subsection,
+``sgi-crime/iris``: the engine's state as it words it, the renderer
+registers followed by every register write still queued in its interface
+buffer. The engine is halted when the machine stops, which publishes what
+the threads wrote to RAM, so that RAM reaches the stream complete, and it
+runs again when the machine resumes. The load imports the state into the
+halted engine, and the writes still queued run after the bank mapping
+and the other state are back. A stream with an empty or oversized state is
+refused.
+
 .. _sgi-crime-measurements:
 
 Measurements
@@ -2251,6 +2301,9 @@ Model limits
 - A little-endian processor is an approximation: bit 8 follows the
   property and the registers keep their addresses (:ref:`sgi-crime-byte-order`).
 - Migration is limited as described above.
+- ``x-engine=iris`` needs a little-endian host. The iris engine's
+  plain-layout kernels read and write guest words in host byte order, so
+  a big-endian host refuses the option at realize.
 
 .. _sgi-crime-tests:
 
