@@ -941,6 +941,7 @@ dependencies = [
  "parking_lot",
  "pollster",
  "wgpu",
+ "windows-sys",
 ]
 
 [[package]]
