@@ -147,6 +147,12 @@ The repository is one of the RE repositories in
 hex digits, so the link names the text read. The rating is one of the six,
 and the kind is ``spec page``, ``measurement`` or ``software``.
 
+To find pins whose RE page has changed since, anchors that no longer exist
+and pages with no ``:re:``, run ``scripts/sgi_model/re_drift.py CLONES_DIR``
+over local clones of the RE repositories, one directory per repository. It
+needs the clones, so CI does not run it; ``--check`` fails on a missing
+anchor.
+
 Take the rating from the source the RE page cites, not from the grade
 beside the fact there. Grades in an RE page's tables and generated files
 say how the entry was derived from its source, not that the hardware was
