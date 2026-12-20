@@ -1102,8 +1102,11 @@ store is zero.
 The fresh-store values, ``0x78`` at ``0x70b`` on the Origin 200 and 0
 there on the Origin 2000 included, are the model's choice, an
 *approximation*. On the Origin 2000 that 0 is also the domain a guest
-reads. Factory contents are *unknown*, and an erased EEPROM usually reads
-``0xff``. A two-module Origin
+reads. The zero in every byte the controller never writes (``0x70c``,
+``0x70d`` and everything outside ``0x700``-``0x70b``) is an *approximation*
+too (:re:`sysco devices/elsc_nvram/README.md#fresh-store-values
+@2a05b4a6e30c; approximation; software`). Factory contents are *unknown*,
+and an erased EEPROM usually reads ``0xff``. A two-module Origin
 200's slave store starts like the master's; which store a slave module's
 Hub reaches on hardware is *unknown*.
 
