@@ -678,6 +678,10 @@ static void r300_pre_update(void *opaque)
     if (r != IRIS_ENGINE_OK || !w || !hgt) {
         return;
     }
+    if (s->collect_gate && !s->collect_pending) {
+        /* Stores to the displayed surface show one refresh later. */
+        r300_collect_schedule(s);
+    }
     if (w != h->w || hgt != h->h) {
         memcpy(h->pic, h->next, (size_t)w * hgt * sizeof(uint32_t));
         h->w = w;

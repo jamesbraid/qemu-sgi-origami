@@ -1049,6 +1049,16 @@ static void test_monitor_registers(void)
     qtest_quit(qts);
 }
 
+static uint64_t card_prop(QTestState *qts, const char *prop)
+{
+    QDict *resp = qtest_qmp(qts, "{'execute': 'qom-get', 'arguments': "
+        "{'path': '/machine/peripheral/card', 'property': %s}}", prop);
+    uint64_t v = qdict_get_int(resp, "return");
+
+    qobject_unref(resp);
+    return v;
+}
+
 /*
  * The registers Linux's radeon writes for 1024 by 768 at 32 bits: head 0 shows
  * BAR 0. CRTC_PITCH is in units of 8 pixels, written into both halves.
@@ -1060,7 +1070,8 @@ static void test_scanout_of_a_linux_mode(void)
     g_autofree char *path = NULL;
     g_autofree char *ppm = NULL;
     gsize len = 0;
-    QTestState *qts = start("id=card,monitor=vga", NULL);
+    QTestState *qts = start("id=card,monitor=vga,x-test-collect-gate=on",
+                            NULL);
     const size_t row = 4096, last = 767 * row + 1023 * 4;
     const uint8_t *px;
 
@@ -1089,6 +1100,8 @@ static void test_scanout_of_a_linux_mode(void)
     px = (const uint8_t *)ppm + strlen("P6\n1024 768\n255\n") +
          (767 * 1024 + 1023) * 3;
     g_assert_cmphex(px[0] << 16 | px[1] << 8 | px[2], ==, 0x445566);
+    /* The refresh scheduled a collect; the main loop has run it by now. */
+    g_assert_cmpuint(card_prop(qts, "x-test-collects"), >=, 1);
     g_unlink(path);
     g_rmdir(dir);
     qtest_quit(qts);
@@ -1129,16 +1142,6 @@ static const uint32_t order_draw[] = {
 #define R_CP_IB_BASE    0x738
 #define R_MM_INDEX      0x0
 #define R_MM_DATA       0x4
-
-static uint64_t card_prop(QTestState *qts, const char *prop)
-{
-    QDict *resp = qtest_qmp(qts, "{'execute': 'qom-get', 'arguments': "
-        "{'path': '/machine/peripheral/card', 'property': %s}}", prop);
-    uint64_t v = qdict_get_int(resp, "return");
-
-    qobject_unref(resp);
-    return v;
-}
 
 /* Dwords as the CPU stores them: the PIC reverses them for the card. */
 static void put_dwords(QTestState *qts, uint64_t addr, const uint32_t *w,
