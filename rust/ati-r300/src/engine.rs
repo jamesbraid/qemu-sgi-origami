@@ -146,6 +146,22 @@ impl<M: HostMem> R300Engine<M> {
         }
     }
 
+    /// Hold the stream at every doorbell until `release`, so the host can collect the guest's
+    /// stores first. Only the GPU path needs it; off, nothing holds.
+    pub fn set_collect_gate(&mut self, on: bool) {
+        self.cp.set_gate(on);
+    }
+
+    /// Whether a doorbell has rung since the last call; clears the answer.
+    pub fn collect_wanted(&mut self) -> bool {
+        self.cp.take_collect_wanted()
+    }
+
+    /// The host has collected: parse the stream again.
+    pub fn release(&mut self) {
+        self.cp.release();
+    }
+
     pub fn cp(&self) -> &Cp<M> {
         &self.cp
     }
@@ -773,6 +789,9 @@ impl<M: HostMem> R300Engine<M> {
 
     /// One slice of work: a slice of the draw in progress, or the next op from the stream.
     fn step(&mut self) -> Step {
+        if self.cp.held() {
+            return Step::Idle;
+        }
         if let Some(job) = self.job.take() {
             return match self.run_job(job) {
                 Some(j) => {
@@ -930,6 +949,13 @@ impl<M: HostMem> BoardEngine for R300Engine<M> {
     }
 
     fn quiesce(&mut self, budget_ns: u64) -> Result<(), Refused> {
+        // The ring a doorbell exposed is unparsed until the host collects.
+        if self.cp.held() {
+            return Err(self
+                .cp
+                .fault()
+                .map_or(Refused::NotQuiesced, Refused::Faulted));
+        }
         let more = self.run_within(budget_ns);
         self.advance(0);
         if let Some(f) = self.cp.fault() {
