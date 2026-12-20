@@ -592,6 +592,7 @@ include/hw/mips/sgi-net-port.h
 include/hw/mips/sgi/baseio-flash.h
 include/hw/mips/sgi/baseio.h
 include/hw/mips/sgi/crime-engine.h
+include/hw/mips/sgi/crime-iris.h
 include/hw/mips/sgi/crime.h
 include/hw/mips/sgi/initial-flash.h
 include/hw/mips/sgi/net-cable.h
