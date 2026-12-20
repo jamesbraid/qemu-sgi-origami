@@ -890,6 +890,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "sgi-crime-re"
+version = "0.1.0"
+dependencies = [
+ "crossbeam-queue",
+ "crossbeam-utils",
+]
+
+[[package]]
 name = "sgi-engine"
 version = "0.1.0"
 dependencies = [
@@ -920,6 +928,7 @@ dependencies = [
  "parking_lot",
  "psitech-rad4",
  "sgi-cobalt",
+ "sgi-crime-re",
  "sgi-engine",
  "sgi-gpu-core",
  "sgi-gr2",

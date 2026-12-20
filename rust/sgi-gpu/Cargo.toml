@@ -17,6 +17,7 @@ crate-type = ["staticlib"]
 
 [dependencies]
 sgi-gpu-core = { path = "../../subprojects/sgi-engines/crates/sgi-gpu-core" }
+sgi-crime-re = { path = "../../subprojects/sgi-engines/crates/sgi-crime-re", default-features = false, features = ["plain"] }
 sgi-engine = { path = "../../subprojects/sgi-engines/crates/sgi-engine" }
 # test-hold: the VPro shell's qtests hold the board's next slice open.
 sgi-odyssey = { path = "../../subprojects/sgi-engines/crates/sgi-odyssey", features = ["test-hold"] }
