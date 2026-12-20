@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Integer soft-float for the R300 shader units: `u32` words of sign, biased
 //! exponent and mantissa, all arithmetic in 32-bit integers, so `wgsl_lib.rs`
-//! (a line-for-line port) gives the same words on every adapter.
+//! (a port; compact for fp24, line for line otherwise) gives the same words
+//! on every adapter.
 //!
 //! fp24 is the layout of AMD's 7.16 constant fields and Mesa's `pack_float24`.
 //! Truncation is an *approximation*: Mesa truncates when it converts constants,
