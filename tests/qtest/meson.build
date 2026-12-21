@@ -1253,6 +1253,7 @@ if host_os == 'darwin'
   foreach t : ['display-shm-test', 'display-shm-machine-test', 'ati-r300-test',
                'sgi-lg1-test',
                'psitech-rad4-test',
+               'octane-xt-digvid-video-test',
                'sn0-origin2000-kona-scanout-test',
                'sn0-origin2000-kona-gvo-test',
                'sn1-odyssey-test', 'sgi-odyssey-lend-test',

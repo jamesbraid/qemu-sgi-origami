@@ -15,6 +15,9 @@
 #include "qobject/qdict.h"
 #include "memtx.h"
 #include "sgi-migrate.h"
+#ifndef _WIN32
+#include "display-shm-viewer.h"
+#endif
 
 #define BOARD       (0x10000000ULL + (10ULL << 24))
 #define RAM         0x20000000ULL
@@ -2427,6 +2430,35 @@ static void test_source_restore_needs_source(void)
     g_rmdir(dir);
 }
 
+#ifndef _WIN32
+/*
+ * The board's console shows the video frame its output pipe finished, with no
+ * desktop and no pointer, so a viewer is not offered steering on it.
+ */
+static void test_console_is_not_steerable(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("dm2-steer-XXXXXX", NULL);
+    g_autofree char *sock = g_build_filename(dir, "d.sock", NULL);
+    g_autofree char *quoted = g_shell_quote(flash_path);
+    QTestState *q = qtest_initf(MEMTX_TEST_DEVICE "-M octane2 -m 64M -cpu "
+                                OCTANE2_CPU " -bios %s -S -display none "
+                                "-vga none -device sgi-xt-digvid,"
+                                "slot=widget-10,id=dm2 -device display-shm,"
+                                "path=%s,x-test=on", quoted, sock);
+    Viewer *v = v_open(sock, (VOpts) { .credit = 1, .test = true,
+                                       .steer = true,
+                                       .features = DSHM_FEAT_INPUT });
+
+    /* The test head is head 0; the board's follows it. */
+    g_assert_true(v->head[1].present);
+    g_assert_cmpuint(v->head[1].pointer_mode, !=, DSHM_POINTER_STEERED);
+    v_close(v);
+    qtest_quit(q);
+    unlink(sock);
+    rmdir(dir);
+}
+#endif
+
 int main(int argc, char **argv)
 {
     const uint8_t erased[] = { 0xff, 0xff, 0xff, 0xff };
@@ -2438,6 +2470,10 @@ int main(int argc, char **argv)
     g_assert_cmpint(fd, >=, 0);
     g_assert_cmpint(write(fd, erased, sizeof(erased)), ==, sizeof(erased));
     close(fd);
+#ifndef _WIN32
+    qtest_add_func("/octane2/xt-digvid-video/console-is-not-steerable",
+                   test_console_is_not_steerable);
+#endif
     qtest_add_func("/octane2/xt-digvid-video/packings", test_packings);
     qtest_add_func("/octane2/xt-digvid-video/rgb-444-8", test_rgb_444_8);
     qtest_add_func("/octane2/xt-digvid-video/rgb-444-10", test_rgb_444_10);

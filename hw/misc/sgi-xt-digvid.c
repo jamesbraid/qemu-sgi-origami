@@ -2381,6 +2381,8 @@ static bool dm2_build_widget(SGIXioBoardState *board, Error **errp)
                                              s);
     }
     sgi_scanout_init(&s->scanout, DEVICE(s), &dm2_scanout_ops, s);
+    /* It shows the video the output pipe sends, not a desktop with a pointer. */
+    sgi_scanout_set_steerable(&s->scanout, false);
     board->cpu_face = &s->regs;
     board->packet_face = &s->regs;
     board->link_reset = qdev_get_gpio_in_named(DEVICE(s), "link-reset", 0);
