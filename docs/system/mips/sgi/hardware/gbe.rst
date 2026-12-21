@@ -918,13 +918,21 @@ centre (:src:`sgi-gbe-1.1-spec p. 22`), *established*. Both modes need the
 enable bit. A line period of 54 dots or fewer disables the cursor
 (``/sgi-gbe/cursor-projection``, ``/sgi-gbe/cursor-boundaries``).
 
-A write to CRS_0 reports the glyph's corrected top-left position (the
+A write to CRS_0 or CRS_1 reports the glyph's corrected top-left position (the
 crosshair's centre) to the shared-memory display (:ref:`display-shm`)
-so an absolute pointer can find it, whether or not the cursor is enabled. A
-line period of 54 dots or fewer, or no lines, reports nothing. The report
-is the glyph's corner and the pointer lands the hot spot's offset in the
-glyph away from a target, an *approximation*; a later change to the timing
-registers moves the cursor without a new report until CRS_0 is written.
+so an absolute pointer can find it, while the cursor is enabled. A
+line period of 54 dots or fewer, or no lines, tells the display there is no
+cursor. The IRIX retrace handler moves the cursor by writing CRS_1 to 0, then
+CRS_0, then CRS_1 back (:re:`crime
+devices/gbe/gbe.md#high-level-interrupt-scheduler-lines-2-and-3
+@02f51048c9b3; software expectation; software`), so a cursor left disabled
+is reported gone only after a frame, from the line period and the dot clock
+(60 Hz without them), and one re-enabled sooner is never reported gone. A restored snapshot
+works this out again from CRS_1. The
+report is the glyph's corner and the pointer
+lands the hot spot's offset in the glyph away from a target, an
+*approximation*; a later change to the timing registers moves the cursor
+without a new report until CRS_0 or CRS_1 is written.
 
 Video capture
 =============

@@ -43,8 +43,11 @@
 #define MGRAS_CMAP_DATA         0xd18
 #define MGRAS_VC3_RAM           (0x1b000000ULL + 0x072190)
 #define GBE_BASE                0x16000000ULL
+#define GBE_CTRLSTAT            (GBE_BASE + 0)
+#define GBE_DOTCLOCK            (GBE_BASE + 4)
 #define GBE_VT(n)               (GBE_BASE + 0x10000 + (n) * 4)
 #define GBE_CRS_0               (GBE_BASE + 0x70000)
+#define GBE_CRS_CTL             (GBE_BASE + 0x70004)
 
 /* The test head is head 0; the first head of the machine follows it. */
 #define SGI_HEAD 1
@@ -703,13 +706,18 @@ static void test_sgi_gbe_cursor_position(void)
 
     /* No line period yet: nothing to place the cursor in. */
     qtest_writel(qts, GBE_CRS_0, 7u << 16 | 9);
+    qtest_writel(qts, GBE_CRS_CTL, 1);
     v_stats(v);
     g_assert_cmpuint(le32(blk + 4), ==, 0);
 
     /* 1344 dots by 806 lines, the cursor lead 54 dots before the start. */
     qtest_writel(qts, GBE_VT(1), 806u << 12 | 1344);
     qtest_writel(qts, GBE_VT(18), (1344 - 54));
+    qtest_writel(qts, GBE_CRS_CTL, 0);
     qtest_writel(qts, GBE_CRS_0, 100u << 16 | 200);
+    v_stats(v);
+    g_assert_cmpuint(le32(blk + 4), ==, 0);
+    qtest_writel(qts, GBE_CRS_CTL, 1);
     assert_cursor_reported(v, SGI_HEAD, 200, 100);
 
     /* A negative position is signed, and VT_18's Y start moves it. */
@@ -717,6 +725,97 @@ static void test_sgi_gbe_cursor_position(void)
     qtest_writel(qts, GBE_CRS_0, ((uint32_t)(uint16_t)-4) << 16 |
                                  (uint16_t)-31);
     assert_cursor_reported(v, SGI_HEAD, -31, -1);
+
+    qtest_writel(qts, GBE_VT(18), (1344 - 54));
+
+    /* IRIX moves the cursor with CRS_CTL clear; the viewer never sees none. */
+    qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+    qtest_writel(qts, GBE_CRS_CTL, 0);
+    v_stats(v);
+    g_assert_cmpuint(le32(blk + 4), ==, 2);
+    qtest_writel(qts, GBE_CRS_0, 100u << 16 | 200);
+    v_stats(v);
+    g_assert_cmpuint(le32(blk + 4), ==, 2);
+    qtest_writel(qts, GBE_CRS_CTL, 1);
+    assert_cursor_reported(v, SGI_HEAD, 200, 100);
+    qtest_clock_step(qts, 100 * 1000 * 1000);
+    assert_cursor_reported(v, SGI_HEAD, 200, 100);
+
+    /* Left clear across a frame, the cursor is gone and the viewer is told. */
+    qtest_writel(qts, GBE_CRS_CTL, 0);
+    qtest_clock_step(qts, 100 * 1000 * 1000);
+    v_stats(v);
+    g_assert_cmpuint(le32(blk + 4), ==, 0);
+
+    /* A reset clears the registers, and the viewer is told at once. */
+    qtest_writel(qts, GBE_CRS_CTL, 1);
+    assert_cursor_reported(v, SGI_HEAD, 200, 100);
+    qtest_system_reset(qts);
+    v_stats(v);
+    g_assert_cmpuint(le32(blk + 4), ==, 0);
+    v_close(v);
+    qtest_quit(qts);
+}
+
+/*
+ * A cursor left disabled is reported gone after one frame and not before, and
+ * re-enabling it inside the frame cancels that.
+ */
+static void test_sgi_gbe_cursor_hide_waits_a_frame(void)
+{
+    QTestState *qts;
+
+    shared_finish();
+    qts = qtest_initf(
+        "-M o2,register-test-profile=on,bank-profile=8x128m-synthetic,"
+        "crime-profile=1.5,reset-low-ram-approx=on,"
+        "functional-memory-transfer=on,prom-private-window=on,"
+        "prom-sb64-reset=on,gbe11-registers=on,prom-id-word=on,"
+        "password-clear-input=0,rom-image=%s,rom-size=524288,"
+        "rom-offset=0,rom-pad-byte=238 -cpu R10000 -m 1G -display none "
+        "-serial none -monitor none -S "
+        "-device display-shm,path=%s,x-test=on", prom_path, sock_path);
+    Viewer *v = open_sgi();
+    const uint8_t *blk = steer_block(v, SGI_HEAD);
+
+    qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+    qtest_writel(qts, GBE_VT(1), 806u << 12 | 1344);
+    qtest_writel(qts, GBE_VT(18), (1344 - 54));
+    qtest_writel(qts, GBE_CRS_0, 100u << 16 | 200);
+    qtest_writel(qts, GBE_CRS_CTL, 1);
+    assert_cursor_reported(v, SGI_HEAD, 200, 100);
+
+    /* Disabled, enabled and disabled again inside the frame: still shown. */
+    qtest_writel(qts, GBE_CRS_CTL, 0);
+    qtest_clock_step(qts, 10 * 1000 * 1000);
+    qtest_writel(qts, GBE_CRS_CTL, 1);
+    qtest_writel(qts, GBE_CRS_CTL, 0);
+    qtest_clock_step(qts, 10 * 1000 * 1000);
+    v_stats(v);
+    g_assert_cmpuint(le32(blk + 4), ==, 2);
+
+    /* Without a dot clock the frame is 1/60 s, 16666666 ns, from the disable. */
+    qtest_writel(qts, GBE_CRS_CTL, 1);
+    qtest_writel(qts, GBE_CRS_CTL, 0);
+    qtest_clock_step(qts, 16666666 - 1);
+    v_stats(v);
+    g_assert_cmpuint(le32(blk + 4), ==, 2);
+    qtest_clock_step(qts, 1);
+    v_stats(v);
+    g_assert_cmpuint(le32(blk + 4), ==, 0);
+
+    /* 20 MHz times 4 over 8 is a 10 MHz dot clock: 1344 by 806 dots. */
+    qtest_writel(qts, GBE_CRS_CTL, 1);
+    assert_cursor_reported(v, SGI_HEAD, 200, 100);
+    qtest_writel(qts, GBE_CTRLSTAT, 3u << 28);
+    qtest_writel(qts, GBE_DOTCLOCK, 3 | 3u << 14 | 1u << 20);
+    qtest_writel(qts, GBE_CRS_CTL, 0);
+    qtest_clock_step(qts, 1344ull * 806 * 100 - 1);
+    v_stats(v);
+    g_assert_cmpuint(le32(blk + 4), ==, 2);
+    qtest_clock_step(qts, 1);
+    v_stats(v);
+    g_assert_cmpuint(le32(blk + 4), ==, 0);
     v_close(v);
     qtest_quit(qts);
 }
@@ -1975,6 +2074,8 @@ int main(int argc, char **argv)
     qtest_add_func("display-shm-machine/vga-head", test_vga_head);
     qtest_add_func("display-shm-machine/frame-in-socket-with-no-wait",
                    test_frame_in_socket_with_no_wait);
+    qtest_add_func("display-shm-machine/sgi-gbe-cursor-hide-waits-a-frame",
+                   test_sgi_gbe_cursor_hide_waits_a_frame);
     qtest_add_func("display-shm-machine/sgi-gbe-cursor-position",
                    test_sgi_gbe_cursor_position);
     qtest_add_func("display-shm-machine/kona-default-pipe-heads",
