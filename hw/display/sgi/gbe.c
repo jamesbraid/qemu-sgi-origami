@@ -134,6 +134,7 @@ struct SGIO2GBEState {
     int64_t last_ns;
     uint64_t fraction;
     QEMUTimer *timer;
+    QEMUTimer *cursor_hide;   /* a disabled cursor tells a viewer at a frame */
     qemu_irq events[4], timing[TIMING_COUNT], aux_out[20];
     uint32_t aux_in;
     bool sense, frame_lock, frame_lock_pending, stereo;
@@ -770,13 +771,50 @@ static void geometry(SGIO2GBEState *s)
     sgi_scanout_invalidate_all(&s->scanout);
 }
 
+/* One frame, from the line period and the dot clock; 60 Hz without them. */
+static int64_t frame_ns(SGIO2GBEState *s)
+{
+    uint64_t den, num = clock_rate(s, &den);
+    unsigned xp = gbe_lo(s->scan.vt[1]), yp = gbe_hi(s->scan.vt[1]);
+
+    if (!num || !xp || !yp) {
+        return NANOSECONDS_PER_SECOND / 60;
+    }
+    return (int64_t)MAX((__uint128_t)xp * yp * den * NANOSECONDS_PER_SECOND /
+                        num, (__uint128_t)1);
+}
+
+static void cursor_hide_tick(void *opaque)
+{
+    SGIO2GBEState *s = opaque;
+
+    if (!(s->scan.crs[1] & 1)) {
+        sgi_scanout_cursor_hide(&s->scanout);
+    }
+}
+
+static bool cursor_hide_pending(Object *obj, Error **errp)
+{
+    return timer_pending(SGI_O2_GBE(obj)->cursor_hide);
+}
+
 /* Tell the shared-memory display where the guest has put its cursor. */
 static void cursor_report(SGIO2GBEState *s)
 {
     int cx, cy;
 
-    if (sgi_crime_gbe_cursor_position(&s->scan, &cx, &cy)) {
+    if (!(s->scan.crs[1] & 1)) {
+        /* IRIX moves it with CRS_CTL clear, so only a frame of it is gone. */
+        if (!timer_pending(s->cursor_hide)) {
+            timer_mod(s->cursor_hide,
+                      qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + frame_ns(s));
+        }
+    } else if (sgi_crime_gbe_cursor_position(&s->scan, &cx, &cy)) {
+        timer_del(s->cursor_hide);
         sgi_scanout_cursor_report(&s->scanout, cx, cy);
+    } else {
+        timer_del(s->cursor_hide);
+        sgi_scanout_cursor_hide(&s->scanout);
     }
 }
 
@@ -1121,7 +1159,7 @@ static void write_reg(void *opaque, hwaddr addr, uint64_t value, unsigned size)
         if (index >= 2) {
             s->scan.crs_written[index - 2] = 1;
         }
-        if (!index) {
+        if (index <= 1) {
             cursor_report(s);
         }
         goto done;
@@ -1216,6 +1254,8 @@ static void reset_enter(Object *obj, ResetType type)
 {
     SGIO2GBEState *s = SGI_O2_GBE(obj);
     timer_del(s->timer);
+    timer_del(s->cursor_hide);
+    sgi_scanout_cursor_hide(&s->scanout);
     s->ctrl = 0x03ffffc0 | s->revision;
     s->dot = 0;
     pll_status(s);
@@ -1303,6 +1343,8 @@ static int post_load(void *opaque, int version)
     outputs(s);
     aux_outputs(s);
     arm(s);
+    /* A hide pending at the snapshot is not saved, so work it out again. */
+    cursor_report(s);
     return 0;
 }
 
@@ -1459,6 +1501,7 @@ static void init(Object *obj)
     s->aux_in = 1023;
     s->sense = true;
     s->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, timer_tick, s);
+    s->cursor_hide = timer_new_ns(QEMU_CLOCK_VIRTUAL, cursor_hide_tick, s);
     s->logged = g_ptr_array_new();
     s->buses[0] = i2c_init_bus(dev, "i2c");
     s->buses[1] = i2c_init_bus(dev, "i2cfp");
@@ -1475,11 +1518,14 @@ static void init(Object *obj)
                                    &s->rows_resolved, OBJ_PROP_FLAG_READ);
     object_property_add_uint32_ptr(obj, "x-test-pass-intervene",
                                    &s->test_intervene, OBJ_PROP_FLAG_READWRITE);
+    object_property_add_bool(obj, "x-test-cursor-hide-pending",
+                             cursor_hide_pending, NULL);
 }
 
 static void finalize(Object *obj)
 {
     timer_free(SGI_O2_GBE(obj)->timer);
+    timer_free(SGI_O2_GBE(obj)->cursor_hide);
     g_ptr_array_free(SGI_O2_GBE(obj)->logged, true);
 }
 

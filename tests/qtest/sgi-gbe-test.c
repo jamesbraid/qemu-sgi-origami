@@ -2357,6 +2357,29 @@ static void test_cursor_projection(void)
     qtest_quit(q);
 }
 
+/* A hide waiting at the snapshot is worked out again on the other side. */
+static void test_cursor_hide_migration(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("gbe-cursor-hide-XXXXXX", NULL);
+    g_autofree char *sock = g_build_filename(dir, "migration.sock", NULL);
+    g_autofree char *uri = g_strdup_printf("unix:%s", sock);
+    QTestState *from = start("");
+    QTestState *to = start("-incoming defer");
+
+    wr(from, 0x70004, 1);
+    wr(from, 0x70004, 0);
+    g_assert_true(qtest_qom_get_bool(from, PATH, "x-test-cursor-hide-pending"));
+    qtest_qmp_assert_success(to,
+        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    sgi_migrate_stopped(from, uri);
+    sgi_wait_migration(to, "completed");
+    g_assert_true(qtest_qom_get_bool(to, PATH, "x-test-cursor-hide-pending"));
+    qtest_quit(from);
+    qtest_quit(to);
+    g_unlink(sock);
+    g_rmdir(dir);
+}
+
 static void test_cursor_projection_migration(void)
 {
     for (unsigned crosshair = 0; crosshair < 2; crosshair++) {
@@ -4196,6 +4219,8 @@ int main(int argc, char **argv)
                    test_netbsd_vertical_phase);
     qtest_add_func("/sgi-gbe/cursor-boundaries", test_cursor_boundaries);
     qtest_add_func("/sgi-gbe/cursor-projection", test_cursor_projection);
+    qtest_add_func("/sgi-gbe/cursor-hide-migration",
+                   test_cursor_hide_migration);
     qtest_add_func("/sgi-gbe/cursor-projection-migration",
                    test_cursor_projection_migration);
     qtest_add_func("/sgi-gbe/fractional-clock",
