@@ -1469,8 +1469,9 @@ composes, over the main and overlay planes after colour resolution; its glyph,
 plane, colour and position layouts are the engine's, each an *approximation*,
 and the position is read as x in bits 31:16 and y in bits 15:0, as signed
 values. The shell reports the glyph's top-left pixel to the shared-memory
-display (:ref:`display-shm`) as the cursor's position, so a viewer can
-steer an absolute pointer by it; the board has no hot spot, so the pointer
+display (:ref:`display-shm`) as the cursor's position while it is enabled
+(control bit 0), and tells it there is none otherwise, so a viewer can steer an
+absolute pointer by it; the board has no hot spot, so the pointer
 lands the hot spot's offset in the glyph away (*approximation*).
 
 .. _sgi-odyssey-gpu:

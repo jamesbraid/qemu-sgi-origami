@@ -848,7 +848,22 @@ void sgi_scanout_cursor_move(SGIScanout *s, int x, int y, bool on)
 
 void sgi_scanout_cursor_report(SGIScanout *s, int x, int y)
 {
-    dshm_head_guest_cursor(s->dshm, 2, x, y);
+    if (s->guest_shown && x == s->guest_x && y == s->guest_y) {
+        return;
+    }
+    s->guest_x = x;
+    s->guest_y = y;
+    /* A head not published yet was told nothing, so a repeat must go out. */
+    s->guest_shown = dshm_head_guest_cursor(s->dshm, 2, x, y);
+}
+
+void sgi_scanout_cursor_hide(SGIScanout *s)
+{
+    if (s->guest_shown) {
+        s->guest_shown = false;
+        /* Kind 0 keeps the last place, which a step in flight still reads. */
+        dshm_head_guest_cursor(s->dshm, 0, s->guest_x, s->guest_y);
+    }
 }
 
 void sgi_scanout_queue_swap(SGIScanout *s, uint64_t seq, uint64_t cookie)
@@ -999,6 +1014,9 @@ void sgi_scanout_reset(SGIScanout *s)
     s->swap_head = 0;
     s->swap_count = 0;
     s->cursor_on = false;
+    /* The guest's cursor is gone with its registers; tell the viewer. */
+    sgi_scanout_cursor_hide(s);
+    s->guest_x = s->guest_y = 0;
     if (!s->composite_cursor) {
         qemu_console_set_mouse(s->con, s->cursor_x, s->cursor_y, false);
     }

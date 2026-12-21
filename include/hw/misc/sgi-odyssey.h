@@ -131,8 +131,6 @@ struct SGIOdysseyState {
     uint8_t test_mark_in_compose;   /* the next compose is marked meanwhile */
     uint8_t test_compose_fault;     /* the next compose finds the engine gone */
     uint64_t test_board_writes; /* dirty runs the engine reported */
-    /* The cursor position last reported to the shared-memory display. */
-    int32_t cursor_x, cursor_y;
     uint64_t test_last_interrupt_addr;
     uint64_t test_last_interrupt_value;
 };

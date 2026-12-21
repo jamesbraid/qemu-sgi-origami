@@ -197,7 +197,6 @@ struct SGIMgrasState {
     bool recompose;             /* a row was marked in it: again after */
     bool redo;                  /* so the bottom half marks them all */
     struct MgrasCompose *compose; /* a compose on a pool thread, until done */
-    int32_t cursor_x, cursor_y; /* the glyph's top-left as last reported */
     /* Under x-gpu, the GPU-composed frame lent to viewers that import it. */
     struct SgiGpu *gpu;
     struct SgiGpuEngineLend *engine_lend;
