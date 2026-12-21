@@ -777,8 +777,20 @@ def rust_licences(args):
          SOURCE / 'scripts/ci/sgi-rust-licences.py', 'check'])
 
 
+def unlisted_script_tests(source=SOURCE):
+    """Name the scripts/tests/test_*.py files no suite list runs."""
+    listed = {*SCRIPT_SUITES, *BUILD_SCRIPT_SUITES}
+    found = (path.relative_to(source).as_posix()
+             for path in (source / 'scripts/tests').glob('test_*.py'))
+    return sorted(set(found) - listed)
+
+
 def scripts(args):
     python = args.python or sys.executable
+    # A file in no list never runs, and its failures go unseen.
+    if unlisted := unlisted_script_tests():
+        sys.exit('script tests in no suite list, so CI never runs them: ' +
+                 ', '.join(unlisted) + '; add each to SCRIPT_SUITES')
     # Start the longest items (generator suite, manual build, rust-licences)
     # first so none waits behind the short suites at the end.
     check = [python, '-B', SOURCE / 'scripts/ci/sgi-check']
