@@ -14,6 +14,8 @@ typedef void (*SGILg1ResolveFn)(void *opaque, unsigned line, uint32_t *dst);
 SGILg1Scanout *sgi_lg1_scanout_new(DeviceState *dev, SGILg1ResolveFn resolve,
                                    void *opaque);
 void sgi_lg1_scanout_invalidate(SGILg1Scanout *l, int first, int count);
+/* Where the guest has put the cursor glyph's top-left corner, or hid it. */
+void sgi_lg1_scanout_cursor(SGILg1Scanout *l, bool shown, int x, int y);
 
 /* Let the MC's or PIC1's graphics DMA reach the port in GIO window @base. */
 bool sgi_lg1_gdma_register(DeviceState *dev, uint32_t base, uint32_t size);
