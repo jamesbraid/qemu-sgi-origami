@@ -455,10 +455,10 @@ same names, sets ``eight-128m-banks`` from its
   pipeline or because the kernel was still compiling. The two counts show
   whether a guest's draws use kernels.
 
-  ``IRIS_NO_JIT`` in the environment stops the jit compiling, leaving the
+  ``IRIS_GFX_JIT=0`` in the environment stops the jit compiling, leaving the
   built-in kernels.
 
-  ``IRIS_CRM_JIT=off`` draws with the interpreter alone, and ``=sync``
+  ``IRIS_CRIME_JIT=off`` draws with the interpreter alone, and ``=sync``
   compiles a kernel on first use and waits for it, where the default
   compiles in the background.
 

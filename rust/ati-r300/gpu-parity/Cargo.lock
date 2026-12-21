@@ -269,6 +269,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "iris-env"
+version = "0.1.0"
+
+[[package]]
 name = "js-sys"
 version = "0.3.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -624,6 +628,7 @@ version = "0.1.0"
 dependencies = [
  "ash",
  "bytemuck",
+ "iris-env",
  "log",
  "parking_lot",
  "pollster",

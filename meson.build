@@ -3988,7 +3988,8 @@ if have_sgi_gpu
   if not meson.is_cross_build()
     # The GPU tests run on lavapipe: SGI_GPU=software opts them in, even on a
     # host with a GPU. Where lavapipe is installed a missing adapter, or a
-    # lost opt-in, fails them (IRIS_REQUIRE_GPU, COBALT_REQUIRE_GPU).
+    # lost opt-in, fails them (IRIS_TEST_GPU for the engines, IRIS_REQUIRE_GPU
+    # for rust/sgi-gpu, COBALT_REQUIRE_GPU).
     lavapipe = run_command('sh', '-c', 'ls /usr/share/vulkan/icd.d/lvp_icd*.json',
                            check: false)
     require_gpu = lavapipe.returncode() == 0 ? '1' : '0'
@@ -4004,7 +4005,8 @@ if have_sgi_gpu
                 '--target-dir', meson.current_build_dir() / 'cargo-sgi-test',
                 '--serial-pkg', 'sgi-gpu-core',
                 '--split-lib', 'sgi-mgras:dev::mgras::wgpu::tests'],
-         env: {'SGI_GPU': 'software', 'IRIS_REQUIRE_GPU': require_gpu},
+         env: {'SGI_GPU': 'software',
+               'IRIS_TEST_GPU': require_gpu == '1' ? 'require' : ''},
          suite: ['unit', 'rust', 'sgi-rust-crates'], is_parallel: false,
          timeout: 3600)
     foreach crate : ['ati-r300', 'psitech-rad4', 'sgi-cobalt']

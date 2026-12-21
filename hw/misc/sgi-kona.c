@@ -391,13 +391,13 @@ static void kona_follow_gvo_tap(SGIKonaState *s, unsigned heads)
     }
 }
 
-/* Head 0's guest cursor: the DAC origin less its window (hot spot unknown). */
+/* Head 0's guest cursor: the glyph box or DAC image origin less its window. */
 static void kona_publish_cursor(SGIKonaState *s)
 {
     uint32_t wx = 0, wy = 0, ww, wh, on;
     int32_t x, y;
 
-    if (sgi_kona_dac_cursor(s->engine, &x, &y, &on) != IRIS_ENGINE_OK ||
+    if (sgi_kona_cursor(s->engine, &x, &y, &on) != IRIS_ENGINE_OK ||
         !on) {
         return;
     }

@@ -1374,12 +1374,13 @@ a swap (*inferred*). The consoles are made when the pipe is realized, not as
 channels start, because a console made later queues behind the text consoles
 and QEMU's lookup of a console by device and head aborts on a text console.
 
-The engine draws channel 0's DAC cursor into the picture and gives its image
-origin and whether it is enabled in X11 mode; it has no other channel's, an
-*approximation*. Head 0, which shows channel 0 when that runs, reports the
-origin less its window as the guest cursor and is the one head that offers
-pointer steering. The origin stands for the pointer's position, an
-*approximation*: the image's hot spot is not known.
+The engine draws channel 0's cursor into the picture, the XMAP glyph cursor
+that the IRIX X server uses or else the DAC cursor, and gives the origin of
+the glyph's box, else of the DAC's image when that is enabled in X11 mode; it
+has no other channel's, an *approximation*. Head 0, which shows channel 0 when
+that runs, reports the origin less its window as the guest cursor and is the
+one head that offers pointer steering. The origin stands for the pointer's
+position, an *approximation*: the image's hot spot is not known.
 
 .. _sgi-kona-gvo:
 
