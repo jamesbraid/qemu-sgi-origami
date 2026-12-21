@@ -154,6 +154,11 @@ MODEL_SUITES = [
 
 # The other script tests that need neither a build nor network access.
 SCRIPT_SUITES = MODEL_SUITES + [
+    'scripts/tests/test_sgi_model_ip32.py',
+    'scripts/tests/test_sgi_origin3800_64p.py',
+    'scripts/tests/test_ip53_runtime_export.py',
+    'scripts/tests/test_sgi_model_cbrick_memory.py',
+    'scripts/tests/test_sgi_model_cxbrick_memory.py',
     'scripts/tests/test_sgi_topology_diagrams.py',
     'scripts/tests/test_sgi_model_ip30.py',
     'scripts/tests/test_sgi_machines_embed.py',
