@@ -65,6 +65,10 @@
     {
      "name": "big-endian",
      "required": false
+    },
+    {
+     "name": "timer-cpu-time",
+     "required": false
     }
    ],
    "smp": 1,
@@ -139,6 +143,10 @@
     {
      "name": "big-endian",
      "required": false
+    },
+    {
+     "name": "timer-cpu-time",
+     "required": false
     }
    ],
    "smp": 1,
@@ -208,6 +216,10 @@
     },
     {
      "name": "identity-eprom-file",
+     "required": false
+    },
+    {
+     "name": "timer-cpu-time",
      "required": false
     }
    ],
