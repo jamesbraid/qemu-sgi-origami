@@ -651,7 +651,12 @@ each), the position (``0x0036``-``0x0039``, 16-bit signed), the pixel map
 37-39, 45`), *established*. Pixel value 0 is transparent and values 1 to
 3 select table entries ``0x0a11`` to ``0x0a13``. Cursor pixels bypass
 gamma. That each three-byte table entry is red, green, blue in that order
-is *inferred* from the driver's palette upload.
+is *inferred* from the driver's palette upload. The location registers hold
+the hot spot's own screen coordinate, the pointer's position (*established*;
+:ref:`sgi-follow-pointer` cites it), which goes to a viewer as the guest cursor when the position's last byte is written or the
+enable or hot spot changes, and a viewer is told there is none while the
+cursor is disabled, so the head offers pointer steering
+(:ref:`sgi-follow-pointer`).
 
 .. _sgi-psitech-rad4-eeprom:
 
