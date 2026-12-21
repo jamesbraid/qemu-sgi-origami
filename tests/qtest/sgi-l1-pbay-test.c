@@ -1471,7 +1471,8 @@ static void test_restart_uses_new_slot(void)
  * The poll task waits 6000 + 100 * bay ticks (bay 7: 6700), and a request
  * restarts the wait. The bound is a lower one, measured from before the
  * reply that restarts the wait: a late read of the next request can only
- * make the interval longer.
+ * make the interval longer. The handshake runs on a slow tick, so a stalled
+ * host cannot make the L1 give up; the tick drops just before that reply.
  */
 static void test_poll_period(void)
 {
@@ -1480,15 +1481,17 @@ static void test_poll_period(void)
     Rig r;
 
     rig_brick = RIG_BRICK_SLOT7;
-    rig_start(&r, true, ",pbay-poll-ms=0,pbay-tick-us=20", "");
+    rig_start(&r, true, ",pbay-poll-ms=0,pbay-tick-us=5000", "");
     rig_brick = RIG_BRICK;
     serve_init(&r);
     wait_status(&r, 2);
     g_free(console_command(&r, "pbay env on"));
-    g_usleep(60 * 1000);
     /* A request to the bay restarts the wait; setting a mask does not. */
     console_send(&r, "pbay version");
     bay_read(&r, &q);
+    qtest_qmp_assert_success(r.qts,
+        "{'execute':'qom-set','arguments':{'path':%s,"
+        "'property':'pbay-tick-now-us','value':20}}", L1);
     t0 = g_get_monotonic_time();
     REPLY(&r, &q, 0x00, 0x12, 0x00, 0x60, 0xa0, 0xd4, 0x39, 0x80);
     g_free(console_finish(&r));

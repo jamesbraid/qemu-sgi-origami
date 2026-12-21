@@ -15,6 +15,7 @@
 #include "qemu/bswap.h"
 #include "qemu/cutils.h"
 #include "qemu/log.h"
+#include "system/qtest.h"
 #include "migration/blocker.h"
 #include "hw/misc/sgi-l1-pbay.h"
 
@@ -1491,6 +1492,11 @@ void sgi_l1_pbay_init(Object *obj, SGIL1Pbay *p)
                                    OBJ_PROP_FLAG_READ);
     object_property_add_uint8_ptr(obj, "pbay-fru-slot0", &p->fru_device[0],
                                   OBJ_PROP_FLAG_READ);
+    if (qtest_enabled()) {
+        /* Lets a test change the tick after the handshake. */
+        object_property_add_uint32_ptr(obj, "pbay-tick-now-us", &p->tick_us,
+                                       OBJ_PROP_FLAG_READWRITE);
+    }
 }
 
 bool sgi_l1_pbay_realize(SGIL1Pbay *p, Object *owner, uint32_t letter,
