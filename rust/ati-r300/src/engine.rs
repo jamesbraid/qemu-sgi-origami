@@ -725,6 +725,11 @@ impl<M: HostMem> R300Engine<M> {
         true
     }
 
+    /// The head's hardware cursor corner, as `scanout::cursor`.
+    pub fn cursor(&self, head: Head) -> Option<(i32, i32)> {
+        scanout::cursor(self.cp.state(), head)
+    }
+
     /// Compose a head's picture: Ok(None) when its CRTC is off. `out` is
     /// resized to `width * height` words of 0xFFRRGGBB. Shows what has run:
     /// the caller runs the queue first if it wants queued draws in the frame.
