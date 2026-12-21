@@ -102,7 +102,7 @@ Identity
      - Both captures report OHCI 1.0 with legacy support indicated,
        *observed* (:re:`chips
        devices/lucent_ohci/README.md#where-it-sits-and-what-software-does-to-it
-       @02a7b461d96f; observed; measurement`). The model adds the Legacy bit
+       @8a54a1a03168; observed; measurement`). The model adds the Legacy bit
        to the core's ``0x10``. The legacy registers themselves are not
        modelled (see Model limits). This is distinct from the PCI revision.
    * - Subsystem vendor and device

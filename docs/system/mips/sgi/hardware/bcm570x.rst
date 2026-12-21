@@ -182,7 +182,7 @@ first station-address register pair, which returns the addressed bytes of the
 stored little-endian register. The driver copies the pair with whatever width
 its block copy uses (*software expectation*, :re:`chips
 devices/bcm5701/README.md#descriptors-frame-data-and-the-station-address-in-irix
-@183d573319ee; software expectation; software`). A doubleword read is not
+@8a54a1a03168; software expectation; software`). A doubleword read is not
 accepted by the device; whether the :term:`Bridge` splits one into two
 32-bit reads is *unknown*. All other widths and misaligned accesses fail the memory transaction.
 *approximation*: the widths the real part accepts are *unknown*.
@@ -400,7 +400,7 @@ Global reset
   It clears the register file but keeps the SRAM, as the guide says internal
   memory "remains unchanged after reset" (:src:`broadcom-57xx-pg105-r p. 161`,
   *established*; :re:`chips devices/bcm5701/README.md#reset-values
-  @183d573319ee; established; spec page`). It returns the ring indices,
+  @8a54a1a03168; established; spec page`). It returns the ring indices,
   status tag and coalescing state to zero. It masks the interrupt, drops
   frames held for the receive path, cancels pending timers, rewrites the
   firmware word with the magic's complement, and reloads the station
@@ -462,7 +462,7 @@ The model behaves as follows.
   zero (:src:`broadcom-57xx-pg105-r p. 389`, *established*). With
   auto-polling off a written bit 0 forces the link up, so the read-back of
   what the driver wrote is *inferred* from the access type (:re:`chips
-  devices/bcm5701/README.md#what-irixs-driver-programs @183d573319ee;
+  devices/bcm5701/README.md#what-irixs-driver-programs @8a54a1a03168;
   inferred; spec page`). The model reads bit 0 as set when the PHY link is up
   or software wrote one, and bit 1 (10 Mb/s mode) as written, without acting
   on it (*approximation*).
@@ -478,7 +478,7 @@ With ``model=bcm5704`` register 3 reads ``0x6190``, model ``0x19``, which the
 Linux ``tg3`` driver recognises as the BCM5704's copper PHY: its id
 ``0x60008190`` is what the driver forms from registers 2 and 3
 (:re:`chips devices/bcm5704/README.md#phy-identification-order
-@02a7b461d96f; software expectation; software`). The revision nibble is
+@8a54a1a03168; software expectation; software`). The revision nibble is
 zero, *approximation*.
 
 .. list-table::
@@ -700,7 +700,7 @@ queued in the backend:
 
 The address filter follows the guide's packet filtering chapter
 (:src:`broadcom-57xx-pg105-r p. 168-169`, *established*; :re:`chips
-devices/bcm5701/README.md#multicast-hash @183d573319ee; established; spec
+devices/bcm5701/README.md#multicast-hash @8a54a1a03168; established; spec
 page`). With the promiscuous bit (``0x0468`` bit 8) set, every frame is
 accepted. Otherwise a unicast frame must match one of the four station
 address slots at ``0x0410``-``0x042c``, and a multicast frame needs its bit
@@ -861,7 +861,7 @@ so the line rises unless a mask holds it; while the mailbox is non-zero it does
 nothing. A driver uses it after unmasking to recover an update that landed
 while masked :src:`broadcom-57xx-pg105-r p. 507`, *established*; the use is a
 *software expectation* (:re:`chips devices/bcm5701/README.md#what-irixs-driver-programs
-@183d573319ee; software expectation; software`). The bit reads back zero and a
+@8a54a1a03168; software expectation; software`). The bit reads back zero and a
 later mailbox write clears the latch as above. The model does not implement
 the MSI-mode exception.
 

@@ -224,7 +224,7 @@ implemented.
      - ``0xff``
      - RW
      - Stored only. The reset is *established* (:re:`psitech
-       devices/rad1/behaviour.md#reset-values @ce8c3c25a46c; established;
+       devices/rad1/behaviour.md#reset-values @9e99d20d9b04; established;
        spec page`).
    * - ``0x4020``-``0x4050``
      - Other RAMDAC registers
@@ -260,7 +260,7 @@ runs every operation inside the triggering write, so it always reports
 more space than that, an *approximation*: the manual gives a reset of 32
 free words and a depth of 256 words, which disagree, and the drivers
 need at least 100 (:re:`psitech devices/rad1/behaviour.md#reset-values
-@ad6729ff9bc1; inferred; software`).
+@9e99d20d9b04; inferred; software`).
 
 ``0x0040`` is the video clock control. The kernel driver reads it at attach
 and takes a nonzero value to mean the PROM console already initialised the
@@ -482,7 +482,7 @@ never erases: it programs a 128-byte sector in place and checks that the
 bytes read back as written. A plain NOR part, which can only clear bits,
 would fail that check when a mode change sets a bit again, so the part is
 taken to erase the sector itself, as an AT29C512-style part does
-(:re:`psitech devices/rad1/behaviour.md#timing-and-ordering @ce8c3c25a46c;
+(:re:`psitech devices/rad1/behaviour.md#timing-and-ordering @9e99d20d9b04;
 inferred; software`), so the model replaces the sector bytes rather than
 ANDing them. It replaces one byte per program and leaves the rest of the
 sector alone, an *approximation* of that sector program.

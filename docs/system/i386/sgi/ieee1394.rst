@@ -24,7 +24,7 @@ Sources
 =======
 
 In the chips repository this page draws on ``software/visws/ieee1394.md`` at
-chips ``7f0a1bd2``, ``software/visws/boot-path.md`` (the PROM's revision text)
+chips ``7f0a1bd2``, ``software/firmware/visws/boot-path.md`` (the PROM's revision text)
 and ``platforms/visws/README.md``. The owner's guides list two 1394 ports on
 each product and say Windows NT 4.0 does not support 1394.
 

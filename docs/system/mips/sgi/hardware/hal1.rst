@@ -204,7 +204,7 @@ microcode's start-up needs:
        expectation*, per chips ``platforms/ip20/audio-microcode.md`` at
        ``cfd636fa``. The soft source reaching IRQB with enable bit 4 clear is
        a *software expectation* (the audio diagnostic alone; :re:`chips
-       devices/hal1/README.md#interrupts @183d573319ee; software
+       devices/hal1/README.md#interrupts @8a54a1a03168; software
        expectation; software`)
    * - 0, 1, 2, 6, 9, 11, 12, write
      - stored and shown in the ``hal1-regN`` properties, with no effect

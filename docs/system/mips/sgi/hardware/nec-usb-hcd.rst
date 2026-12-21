@@ -87,7 +87,7 @@ Identity
        (``nec-ehci``)
      - the chip's values :src:`nec-upd720101-um-4 pp. 33-50`, *established*
        for the chip (:re:`chips devices/upd720101/README.md#the-users-manual-ehci-bar-size-hccparams-hcsparams-configflag-established
-       @183d573319ee; established; spec page`). For the card they are an
+       @8a54a1a03168; established; spec page`). For the card they are an
        *approximation*.
    * - EHCI ``HCSPARAMS``
      - ``0x00002294``: four ports, port power control, port routing rules,

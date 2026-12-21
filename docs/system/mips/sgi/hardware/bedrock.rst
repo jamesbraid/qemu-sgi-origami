@@ -113,7 +113,7 @@ table resets the Bedrock's widget identification to ``0x1c110049`` and
 the local block's revision register to ``0x23012049``, manufacturer
 ``0x24`` in bits 11:1 of both, and the Hub's to ``0x1c101048``
 (:re:`chips devices/bedrock_ii/README.md#manufacturer-code-0x24-or-0x036
-@8b2b96ad361c; software expectation; software`). OpenBSD ``xbowdevs``
+@8a54a1a03168; software expectation; software`). OpenBSD ``xbowdevs``
 names manufacturer ``0x036`` part ``0xc110`` "Bedrock", a disagreeing
 *software expectation*: its line dates from before OpenBSD ran on any
 Bedrock machine and groups the Bedrock with the Hub, whose own table reset
@@ -121,8 +121,8 @@ also reads ``0x24``. The word a real Bedrock returns is *unknown*. The
 model uses ``0x24`` in both words, an *approximation* for the local
 block's word. It sets bit 0 of both words as the table does
 (:re:`chips devices/bedrock_ii/registers.md#register-widget_id
-@183d573319ee; software expectation; software` and :re:`chips
-devices/bedrock_lb/registers.md#register-rev_id @183d573319ee; software
+@8a54a1a03168; software expectation; software` and :re:`chips
+devices/bedrock_lb/registers.md#register-rev_id @8a54a1a03168; software
 expectation; software`); the ``manufacturer`` property overrides the
 field. Two Fuel
 inventories print Bedrock revision 2 and HUB revision 2
@@ -301,7 +301,7 @@ their value across a local reset and a machine reset alike.
      - read/write
      - Stored; no timeout runs. The PROM 6.210 register table resets it to
        ``0x64`` (:re:`chips devices/bedrock_pi/registers.md#register-crb_scale_factor
-       @02a7b461d96f; software expectation; software`); the silicon value is
+       @8a54a1a03168; software expectation; software`); the silicon value is
        *unknown*.
    * - ``0x40``, ``0x48``
      - CPU present A, B
@@ -805,7 +805,7 @@ what the stock PROM programs, a *software expectation*.
      - read/write
      - Stored. The PROM register table gives the reset (:re:`chips
        devices/bedrock_md/registers.md#register-arbitration_control
-       @183d573319ee; software expectation; software`).
+       @8a54a1a03168; software expectation; software`).
    * - ``0x780018``
      - migration configuration
      - 33
@@ -813,7 +813,7 @@ what the stock PROM programs, a *software expectation*.
      - read/write
      - Stored. The PROM register table gives the reset (:re:`chips
        devices/bedrock_md/registers.md#register-migration_config
-       @183d573319ee; software expectation; software`).
+       @8a54a1a03168; software expectation; software`).
    * - ``0x780020``, ``0x780028``
      - fetch-and-op cache status 0, 1
      - 64
@@ -821,7 +821,7 @@ what the stock PROM programs, a *software expectation*.
      - read
      - The PROM register table gives the reset (:re:`chips
        devices/bedrock_md/registers.md#register-fetchop_cache_status0
-       @183d573319ee; software expectation; software`). The model captures
+       @8a54a1a03168; software expectation; software`). The model captures
        no entry, so the words never change; writes log ``LOG_UNIMP``.
    * - ``0x780030``-``0x780058``
      - miscellaneous error 0, 1 and clear
@@ -851,7 +851,7 @@ what the stock PROM programs, a *software expectation*.
      - Threshold and enable. The header's reset-default constant is
        ``0x800`` (threshold 2048 clocks, enable clear) and the PROM
        register table agrees (:re:`chips
-       devices/bedrock_md/README.md#reset @22039fa27276; software
+       devices/bedrock_md/README.md#reset @8a54a1a03168; software
        expectation; software`). Survives soft reset. The live counter
        reads 0. No refresh runs.
    * - ``0x7a0008``
@@ -862,7 +862,7 @@ what the stock PROM programs, a *software expectation*.
      - Flash, UART and Synergy timing fields; stored. The PROM register
        table gives the reset (:re:`chips
        devices/bedrock_md/registers.md#register-junk_bus_timing
-       @183d573319ee; software expectation; software`).
+       @8a54a1a03168; software expectation; software`).
    * - ``0x7a0010``-``0x7a0028``
      - LED 0-3
      - 8
@@ -889,7 +889,7 @@ what the stock PROM programs, a *software expectation*.
      - Bit 0 premium directory, bit 1 ignore directory ECC. Survives soft
        reset. Reset sets the ignore bit, as the PROM register table does
        (:re:`chips devices/bedrock_md/registers.md#register-dir_config
-       @183d573319ee; software expectation; software`), so no directory
+       @8a54a1a03168; software expectation; software`), so no directory
        check runs until software clears it.
    * - ``0x7c0010``, ``0x7c0018``
      - directory error and clear
@@ -924,7 +924,7 @@ what the stock PROM programs, a *software expectation*.
      - read/write
      - Bit 0 ignores memory ECC. Reset sets it, as the PROM register table
        does (:re:`chips devices/bedrock_md/registers.md#register-mb_ecc_config
-       @183d573319ee; software expectation; software`), so no data check
+       @8a54a1a03168; software expectation; software`), so no data check
        runs until software clears it.
    * - ``0x7e0010``, ``0x7e0018``
      - memory error and clear
@@ -1178,7 +1178,7 @@ it; the inbound side takes DMA and interrupt packets from the widgets.
        15:13 destination credit; bit 17 direct connect. Reset sets bit 4
        and credit 2, as the PROM register table does (:re:`chips
        devices/bedrock_ii/registers.md#register-widget_control
-       @183d573319ee; software expectation; software`).
+       @8a54a1a03168; software expectation; software`).
    * - ``0x400100``
      - local access protection
      - 64
@@ -1187,7 +1187,7 @@ it; the inbound side takes DMA and interrupt packets from the widgets.
      - The header says every region is permitted at reset; the PROM
        register table gives these 60 set bits (:re:`chips
        devices/bedrock_ii/README.md#reset-values
-       @8b2b96ad361c; software expectation; software`). Whether silicon
+       @8a54a1a03168; software expectation; software`). Whether silicon
        reads bits 63:60 set is *unknown*. Gates processor I/O-space
        accesses by the node's region.
    * - ``0x400108``
@@ -1319,7 +1319,7 @@ link enabled, null timeout 10, maximum retry ``0x3ff``, maximum burst
 (``hubio.h``). The PROM register table's reset word is ``0x3fc03ff040a``,
 the same with bits 14:13 clear (:re:`chips
 devices/bedrock_ii/registers.md#register-link_control
-@183d573319ee; software expectation; software`); the model sets the two
+@8a54a1a03168; software expectation; software`); the model sets the two
 status bits so a node with a peer reads link up, an *approximation*. The
 value on silicon at power-on is *unknown*. A
 node built without a crosstalk peer reads bit 13 clear and no write can
@@ -1344,7 +1344,7 @@ unless the board sets another value, and a reset restores it. Bit 4 (tag
 mode) and bits 15:13 (destination credit 2) reset to the PROM register
 table's values (:re:`chips
 devices/bedrock_ii/registers.md#register-widget_control
-@183d573319ee; software expectation; software`). The
+@8a54a1a03168; software expectation; software`). The
 property is the crossbar port where the Bedrock enters its XBridge or
 PIC. The value must be below 16. The ``onyx350`` machine sets ``0xb``,
 which a published PROM trace of a four-processor IP53 module prints as
@@ -1392,7 +1392,7 @@ per DMA master of widgets 8-F, and a device needs both bits
 (``hubio.h``), a *software expectation*. The PROM 6.210 register table
 resets outbound and inbound access to zero and the device mask to all
 ones (:re:`chips devices/bedrock_ii/README.md#reset-values
-@8b2b96ad361c; software expectation; software`); the silicon values are
+@8a54a1a03168; software expectation; software`); the silicon values are
 *unknown*. The model resets all three to all ones, an *approximation* for
 the two access registers: a read before software's first store returns
 all ones where the table has zero, and a zero would block every XBridge
@@ -1525,7 +1525,7 @@ requests and port resets across it.
      - read/write
      - Stored. The PROM register table gives the reset (:re:`chips
        devices/bedrock_ni/registers.md#register-channel_control
-       @183d573319ee; software expectation; software`).
+       @8a54a1a03168; software expectation; software`).
    * - ``0x680030``
      - port parameters
      - 35, bit 28 not stored
@@ -1533,7 +1533,7 @@ requests and port resets across it.
      - read/write
      - Stored. The PROM register table gives the reset (:re:`chips
        devices/bedrock_ni/registers.md#register-port_parms
-       @183d573319ee; software expectation; software`), which is also the
+       @8a54a1a03168; software expectation; software`), which is also the
        companion header's constant.
    * - ``0x680038``
      - channel age
@@ -1652,7 +1652,7 @@ MicroLAN control, a *software expectation*. Every other reset value is
      - read/write
      - Stored only. The PROM register table gives these 60 set bits
        (:re:`chips devices/bedrock_lb/registers.md#register-cpu_permission
-       @8b2b96ad361c; software expectation; software`). Whether silicon
+       @8a54a1a03168; software expectation; software`). Whether silicon
        reads bits 63:60 set is *unknown*. A value other than all ones
        logs ``LOG_UNIMP``.
    * - ``0x604010``
@@ -1662,7 +1662,7 @@ MicroLAN control, a *software expectation*. Every other reset value is
      - read/write
      - Stored only. The same table resets it to zero and the PROM then
        writes all ones (:re:`chips devices/bedrock_lb/registers.md#register-io_permission
-       @183d573319ee; software expectation; software`). A value other than
+       @8a54a1a03168; software expectation; software`). A value other than
        all ones logs ``LOG_UNIMP``.
    * - ``0x604008``
      - CPU permission override
@@ -1684,7 +1684,7 @@ MicroLAN control, a *software expectation*. Every other reset value is
      - read/write
      - Stored. The PROM register table gives these 60 set bits
        (:re:`chips devices/bedrock_lb/registers.md#register-region_present
-       @8b2b96ad361c; software expectation; software`). Whether silicon
+       @8a54a1a03168; software expectation; software`). Whether silicon
        reads bits 63:60 set is *unknown*.
    * - ``0x604028``
      - nodes absent
@@ -1699,7 +1699,7 @@ MicroLAN control, a *software expectation*. Every other reset value is
      - read/write
      - Done set and both phase dividers 99, from the PROM register table
        (:re:`chips devices/bedrock_lb/registers.md#register-microlan_ctl
-       @183d573319ee; software expectation; software`).
+       @8a54a1a03168; software expectation; software`).
        :ref:`sgi-bedrock-lb-microlan`.
    * - ``0x604040``
      - error bits
@@ -1986,7 +1986,7 @@ the Bedrock; the one at crosstalk widget 0 is the XBridge's
      - read/write
      - Stored. The PROM 6.210 register table resets it to ``0x5``
        (:re:`chips devices/bedrock_xb/README.md#reset-values
-       @02a7b461d96f; software expectation; software`); the silicon value is
+       @8a54a1a03168; software expectation; software`); the silicon value is
        *unknown*.
    * - ``0x700020``-``0x700088``
      - queue error registers, fourteen

@@ -131,7 +131,7 @@ OpenBSD ``xbowdevs.h`` lists the Hub as part ``0xc101`` of vendor
 table resets the Hub's widget identification to ``0x1c101048``: the same
 revision and part, manufacturer ``0x24`` and bit 0 clear (:re:`chips
 devices/hub/registers-extra.md#register-iio_wid
-@8b2b96ad361c; software expectation; software`), a *software
+@8a54a1a03168; software expectation; software`), a *software
 expectation*. The table is firmware for Bedrock machines and no Hub
 register read is published, so the word a Hub returns is *unknown*. The
 model keeps the public tables' ``0x036``, an *approximation*. IRIX's

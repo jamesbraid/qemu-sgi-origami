@@ -1280,7 +1280,7 @@ are active high or low on this part is *unknown*, so the model arms
 nothing from them. The part starts DMA only with the DMA bit set and the
 service bit clear, and sets the service bit itself at terminal count
 (:re:`chips devices/tl16pir552/README.md#interrupts-and-dma
-@183d573319ee; established; spec page`). The model applies the first rule
+@8a54a1a03168; established; spec page`). The model applies the first rule
 but does not set the bit at terminal count, since which IOC3 event stands
 for terminal count is not settled (*approximation*).
 
@@ -1331,7 +1331,7 @@ contract as far as the model goes:
 - the control register resets to ``0xc0``, bits 7:6 being reserved and
   set, and keeps what is written afterwards
   (:src:`ti-tl16pir552-slls222a p. 44`, :re:`chips
-  devices/ecplp/README.md#reset-values @22039fa27276; established; spec
+  devices/ecplp/README.md#reset-values @8a54a1a03168; established; spec
   page`), *established* for the part. A generic port resets it to 0;
 - in mode 7, configuration A reads ``0x1f`` and configuration B reads
   ``0x0b``, IRQ 7 and DMA channel 3, both read-only

@@ -239,7 +239,7 @@ characters:
        console of an Origin 350 with a graphics module prints the letter
        ``8``. The reply byte itself was not captured, *inferred* (:re:`chips
        devices/l1/brick-type-reply.md#what-the-l1-of-each-ip53-product-replies
-       @440dd969122e; inferred; software`).
+       @8a54a1a03168; inferred; software`).
    * - Tezro deskside
      - ``0x39`` (``9``)
      - :src:`lore-kaloz-ip35-35`, a *software expectation*.
