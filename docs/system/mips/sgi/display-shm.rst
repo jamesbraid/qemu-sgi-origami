@@ -36,8 +36,8 @@ relies on pointer steering, which closes a loop on the cursor position the
 guest reports. The VPro, the IMPACT and the O2's GBE report the position of
 the glyph they draw into their own pixels. None reports a hot spot, so the
 pointer lands the hot spot's offset in the glyph away from a target. Each
-board's page says how it reads the position. The RAD4 draws its cursor into
-its pixels and reports no position, so its head is not steerable. The
+board's page says how it reads the position. The RAD4 reports the position
+its cursor location registers hold, which is the hot spot itself. The
 KONA draws its DAC cursor into the picture and reports the cursor's image
 origin, which head 0 reports and steers by; its other heads have no cursor
 and do not offer steering.
@@ -57,4 +57,4 @@ display device and plays a viewer:
 - retrace pacing, the retrace following the loaded mode, and a swap on an
   idle engine;
 - scan-out taps, with and without a viewer;
-- the RAD4's head not offering pointer steering.
+- the RAD4's cursor registers appearing in the steering block.
