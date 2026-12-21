@@ -624,8 +624,8 @@ none``). The picture is what the registers describe at that moment
   window ID plane and the overlay plane are not drawn, and every pixel takes
   the first mode word; a guest that enables either is logged.
 - **Cursor.** While bit 0 of ``0x70004`` is set the 32 by 32 glyph at
-  ``0x78000`` is drawn over the picture with its top-left corner at the signed
-  16-bit position in ``0x70000`` (x in 15:0, y in 31:16): two bits a pixel,
+  ``0x78000`` is drawn over the picture with its top-left corner at the 12-bit
+  two's complement position in ``0x70000`` (x in 11:0, y in 27:16): two bits a pixel,
   leftmost in the top bits of each dword, two dwords a row, value 0
   transparent and 1 to 3 the colours at ``0x70008`` to ``0x70010``. Bit 1
   draws a crosshair through the position in the first colour instead. The
@@ -646,8 +646,10 @@ none``). The picture is what the registers describe at that moment
   (*approximation*, as the CPU's is). A compose the GPU cannot make is a
   device fault that stops the machine (:ref:`sgi-visws-cobalt-gpu`), not a
   picture drawn by the CPU. The model has no way to know the guest stored to
-  the frame buffer, so each sample is a new picture. The cursor is in the
-  pixels, so a viewer has no pointer of its own to steer by.
+  the frame buffer, so each sample is a new picture. While the cursor is
+  shown its position goes to a viewer as the guest cursor, and a viewer is told
+  there is none while it is hidden, so the head offers pointer steering
+  (:ref:`sgi-follow-pointer`).
 - **Trace.** The ``sgi_arsenic_plane`` trace event decodes the plane on every
   write of ``0x30000``, ``0x30004`` and ``0x3000c``: the size, the pixel
   format, whether it is linear, and the frame buffer address or the tile list

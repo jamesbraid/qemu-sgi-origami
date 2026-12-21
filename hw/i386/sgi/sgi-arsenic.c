@@ -257,6 +257,20 @@ static void arsenic_follow(SGIArsenicState *s, hwaddr live, unsigned live_bit,
                                  extract32(s->reg[shadow / 4], shadow_bit, 1));
 }
 
+/* The glyph's corner once shown; the driver writes either register first. */
+static void arsenic_report_cursor(SGIArsenicState *s)
+{
+    uint32_t pos = s->reg[A_ARS_CRS_POS / 4];
+
+    if (FIELD_EX32(s->reg[A_ARS_CRS_CTL / 4], ARS_CRS_CTL, SHOW)) {
+        sgi_scanout_cursor_report(&s->scanout,
+            sextract32(FIELD_EX32(pos, ARS_CRS_POS, X), 0, 12),
+            sextract32(FIELD_EX32(pos, ARS_CRS_POS, Y), 0, 12));
+    } else {
+        sgi_scanout_cursor_hide(&s->scanout);
+    }
+}
+
 static void arsenic_write(void *opaque, hwaddr addr, uint64_t val,
                           unsigned size)
 {
@@ -311,6 +325,10 @@ static void arsenic_write(void *opaque, hwaddr addr, uint64_t val,
     case A_ARS_FRM_SIZE_TILE:
     case A_ARS_FRM_SIZE_PIXEL:
         arsenic_trace_plane(s);
+        break;
+    case A_ARS_CRS_POS:
+    case A_ARS_CRS_CTL:
+        arsenic_report_cursor(s);
         break;
     }
     if (addr == A_ARS_I2CFP) {
@@ -717,6 +735,7 @@ static void arsenic_reset_hold(Object *obj, ResetType type)
     SGIArsenicState *s = SGI_ARSENIC(obj);
 
     memset(s->reg, 0, sizeof(s->reg));
+    sgi_scanout_cursor_hide(&s->scanout);
     sgi_arsenic_panel_reset(&s->panel, s->panel_id, s->panel_sensor);
     s->reg[A_ARS_VT_INTR01 / 4] = ARS_VT_INTR_PARKED;
     s->reg[A_ARS_VT_INTR23 / 4] = ARS_VT_INTR_PARKED;
@@ -762,8 +781,6 @@ static void arsenic_realize(DeviceState *dev, Error **errp)
     address_space_init(&s->dma_as, s->dma_mr, "sgi-arsenic.dma");
     s->sc = sgi_arsenic_scanout_new();
     sgi_scanout_init(&s->scanout, dev, &arsenic_head_ops, s);
-    /* The guest's cursor is in the pixels, so a viewer has none to steer. */
-    sgi_scanout_set_steerable(&s->scanout, false);
     s->frame_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, arsenic_frame_end, s);
     s->mode_timer = timer_new_ms(QEMU_CLOCK_REALTIME, arsenic_mode_tick, s);
 }

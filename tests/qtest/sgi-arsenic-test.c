@@ -9,6 +9,9 @@
 #include "sgi-migrate.h"
 #include "hw/core/registerfields.h"
 #include "hw/i386/sgi/sgi-arsenic-regs.h"
+#ifndef _WIN32
+#include "display-shm-viewer.h"
+#endif
 
 /* Not in the generated register header: where the machine maps the block. */
 #define BASE 0xd0000000ULL
@@ -476,6 +479,67 @@ static void scan_out_cursor(void)
     unlink(path);
     qtest_quit(qts);
 }
+
+#ifndef _WIN32
+/*
+ * A steered viewer's pointer is taken to the guest's cursor glyph while it
+ * is shown. The drivers write the position and the control in either order.
+ */
+static void cursor_is_reported(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("sgi-arsenic-cursor-XXXXXX", NULL);
+    g_autofree char *sock = g_build_filename(dir, "d.sock", NULL);
+    g_autofree char *extra = g_strdup_printf(
+        "-device display-shm,path=%s,x-test=on", sock);
+    QTestState *qts = start_with(extra);
+    Viewer *v = v_open(sock, (VOpts) { .credit = 1, .test = true,
+                                       .steer = true,
+                                       .features = DSHM_FEAT_INPUT });
+    const uint8_t *blk = v->state + v->steer_block_off + 32;
+    uint32_t pos;
+
+    /* The test head is head 0; the board's follows it. */
+    g_assert_true(v->head[1].present);
+    g_assert_cmpuint(v->head[1].pointer_mode, ==, DSHM_POINTER_STEERED);
+
+    /* Hidden: a position alone reports nothing. */
+    wr(qts, A_ARS_CRS_POS,
+       20 << R_ARS_CRS_POS_Y_SHIFT | 100 << R_ARS_CRS_POS_X_SHIFT);
+    v_stats(v);
+    g_assert_cmpuint(le32(blk + 4), ==, 0);
+
+    wr(qts, A_ARS_CRS_CTL, R_ARS_CRS_CTL_SHOW_MASK);
+    v_stats(v);
+    g_assert_cmpuint(le32(blk + 4), ==, 2);
+    g_assert_cmpint((int32_t)le32(blk + 8), ==, 100);
+    g_assert_cmpint((int32_t)le32(blk + 12), ==, 20);
+
+    /* Both fields are 12-bit signed. */
+    pos = FIELD_DP32(0, ARS_CRS_POS, Y, -1);
+    pos = FIELD_DP32(pos, ARS_CRS_POS, X, -2);
+    wr(qts, A_ARS_CRS_POS, pos);
+    v_stats(v);
+    g_assert_cmpint((int32_t)le32(blk + 8), ==, -2);
+    g_assert_cmpint((int32_t)le32(blk + 12), ==, -1);
+
+    /* The driver parks a cursor by clearing the show bit. */
+    wr(qts, A_ARS_CRS_CTL, 0);
+    v_stats(v);
+    g_assert_cmpuint(le32(blk + 4), ==, 0);
+
+    /* A reset clears the registers, and the viewer is told. */
+    wr(qts, A_ARS_CRS_CTL, R_ARS_CRS_CTL_SHOW_MASK);
+    v_stats(v);
+    g_assert_cmpuint(le32(blk + 4), ==, 2);
+    qtest_system_reset(qts);
+    v_stats(v);
+    g_assert_cmpuint(le32(blk + 4), ==, 0);
+    v_close(v);
+    qtest_quit(qts);
+    unlink(sock);
+    rmdir(dir);
+}
+#endif
 
 /* Tile numbers in the list are 64 KiB units, 512 bytes by 128 lines each. */
 static void scan_out_tiled(void)
@@ -1203,6 +1267,9 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-arsenic/register-walk", register_walk);
     qtest_add_func("/sgi-arsenic/scan-out-linear", scan_out_linear);
     qtest_add_func("/sgi-arsenic/scan-out-cursor", scan_out_cursor);
+#ifndef _WIN32
+    qtest_add_func("/sgi-arsenic/cursor-is-reported", cursor_is_reported);
+#endif
     qtest_add_func("/sgi-arsenic/scan-out-tiled", scan_out_tiled);
     qtest_add_func("/sgi-arsenic/scan-out-not-ram", scan_out_not_ram);
     qtest_add_func("/sgi-arsenic/scan-out-depths", scan_out_depths);
