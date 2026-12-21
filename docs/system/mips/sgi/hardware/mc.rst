@@ -363,7 +363,7 @@ not reach the register and that it bus-errors like an unmapped address are
 both *inferred*, from the shared bit; what a read returns is *unknown*
 (:re:`chips
 platforms/ip22/reset-byte-order.md#6-the-byte-mapping-when-the-cpu-runs-little-endian
-@fc0ee0f62172; inferred; spec page`). The model bus-errors the access, an
+@8a54a1a03168; inferred; spec page`). The model bus-errors the access, an
 *approximation*. The ``little``
 bit of ``cpuctrl0`` selects which address is the right one; it resets to
 big-endian (*inferred*, see above). The model's processor is always

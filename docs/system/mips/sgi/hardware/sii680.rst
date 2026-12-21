@@ -88,7 +88,7 @@ Identity
        a flash or EEPROM can replace them. The 330's board and revision 2
        part are not shown to match, and the model keeps no replacement path
        (:re:`chips devices/sii680/README.md#pci-identity-and-bars
-       @183d573319ee; inferred; spec page`).
+       @8a54a1a03168; inferred; spec page`).
    * - Function, pin
      - one function, INTA
      - *observed*: the console shows ``0000:d1:04.0`` on pin A. The model's
@@ -300,7 +300,7 @@ an *approximation*, the real one *unknown*.
        mode after reset (data sheet 9.1.23, *established* for the SiI0680A
        revision 01, *inferred* for the 330's revision 2 :re:`chips
        devices/sii680/README.md#reset-values
-       @02a7b461d96f; inferred; spec page`). Stored, no effect.
+       @8a54a1a03168; inferred; spec page`). Stored, no effect.
    * - ``0x88``
      - 0
      - Bit 16 (``0x8a`` bit 0) is the BA5_EN pin, which the model does not
@@ -342,7 +342,7 @@ an *approximation*, the real one *unknown*.
        by writing 1 (*established* for the SiI0680A, *inferred* for the 330's
        revision 2 :re:`chips
        devices/sii680/README.md#pci-configuration-registers-the-driver-touches
-       @02a7b461d96f; inferred; spec page`).
+       @8a54a1a03168; inferred; spec page`).
 
 BAR 5 (*software expectation*, ``siimage``): ``0x00``-``0x0f`` are the
 channels' bus-master registers; ``0x80``-``0x87``, ``0x8a`` and

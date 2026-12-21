@@ -93,12 +93,12 @@ No public capture shows an O2 reading ``0xb1``. The specification's
 1.5 value and NetBSD's decode of it say nothing about shipped units.
 The NetBSD capture shows low byte ``0xa1`` and the OpenBSD one implies it,
 *observed* (:re:`crime devices/crime/cpu-interface.md#id-timer-and-access-widths
-@e9ff9cfc0ced; observed; measurement`). The graphics probe in the
+@02f51048c9b3; observed; measurement`). The graphics probe in the
 shipped IRIX kernel accepts a low byte only when bits 7:4 are
 ``0xa`` and the byte is not ``0xa0``, so it refuses ``0xb1``, a
 *software expectation*
 (:re:`crime devices/crime/registers.md#register-id
-@e9ff9cfc0ced; software expectation; software`). The upper word, which
+@02f51048c9b3; software expectation; software`). The upper word, which
 NetBSD reads as 1.1, 1.3 or 1.4, differs between units; which revision
 a given O2 carries is *unknown* beyond those captures.
 
@@ -1578,10 +1578,10 @@ model's clip ID clear takes bits 14:0 of a clip ID entry as the tile, and
 ignores bit 15 and treats a zero tile as an unloaded entry, each an
 *approximation*. The one kernel loader sets no flag bit in an entry
 (:re:`crime devices/re/clip-id.md#the-translation-table
-@1d0055d4a209; software expectation; software`), and whether the engine
+@02f51048c9b3; software expectation; software`), and whether the engine
 ignores or requires bit 15 there is *unknown*
 (:re:`crime devices/re/clip-id.md#unknown
-@1d0055d4a209; unknown; software`). The page gives the tile as 14 bits and
+@02f51048c9b3; unknown; software`). The page gives the tile as 14 bits and
 the model keeps 15, since memory from ``0x40000000`` needs tile bit 14 and
 the model's other tile tables mask ``0x7fff``, an *approximation*. The MTE
 mode word has the copy flag in bit 11, the stipple enable in bit 10, the pixel depth in bits 9:8, source
@@ -1614,11 +1614,11 @@ What the model implements depends on the options:
 The specification lists the interface buffer control word as write only,
 but shipped software reads it. Every captured O2 (56 of 56 ``gfxinfo``
 runs) reports CRM revision C, *observed* (:re:`crime
-devices/re/interface-buffer.md#the-ring-and-the-status-word @9f66e2a17cca;
+devices/re/interface-buffer.md#the-ring-and-the-status-word @02f51048c9b3;
 observed; measurement`). The kernel takes the letter from bit 0 of this
 word read at probe time, so bit 0 reads 1, a *software expectation*
 (:re:`crime devices/re/interface-buffer.md#the-ring-and-the-status-word
-@9f66e2a17cca; software expectation; software`). The legacy profile answers
+@02f51048c9b3; software expectation; software`). The legacy profile answers
 a 4-byte read with 1 and logs ``LOG_UNIMP``. What a read returns after a
 write is *unknown*.
 
@@ -1713,7 +1713,7 @@ these states, and what the chip does with them is *unknown*. The refusal of
 stipple on an anti-aliased line is also the model's and the reverse
 engineering lists no such state (:re:`crime
 devices/re/refused-states.md#drawmode-bits-by-primitive-against-the-models-masks
-@1d0055d4a209; unknown; software`).
+@02f51048c9b3; unknown; software`).
 
 Alpha test on a triangle
 ^^^^^^^^^^^^^^^^^^^^^^^^

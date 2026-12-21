@@ -62,7 +62,7 @@ buffer miniport, the NT 4.0 HAL and PROM 1.1005 (PROM 1.0006 where named), by
 disassembly. The floor page is unreviewed, so a fact that
 rests only on it is marked "floor, unreviewed". The chips repository pages named
 on the board page give the Cobalt side, and its ``software/firmware/visws/prom-console-path.md``
-gives the PROM's self-test walk (not yet re-reviewed). Its ``software/visws/boot-path.md``
+gives the PROM's self-test walk (not yet re-reviewed). Its ``software/firmware/visws/boot-path.md``
 gives the console selection (chips ``3bed10c1d586``; unreviewed listing).
 
 Register map

@@ -754,7 +754,7 @@ the revision text each board area holds a one-byte field that the model
 sets to ``0``, where nineteen published board records read ``2``; what it
 means is *unknown*, so the model's value is an *approximation*
 (:re:`chips platforms/ip35/ioc3-ethernet-address-source.md#ip35-ioc3-ethernet-address-which-source-irix-6530-uses-and-the-io8-board-record-layout
-@440dd969122e; observed; measurement`).
+@8a54a1a03168; observed; measurement`).
 
 ``identity-index``, 0 to 99 and 0 by default, numbers the synthetic serials of
 the brick's board records, as the behavioural L1's property of that name does;

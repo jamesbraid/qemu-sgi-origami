@@ -52,7 +52,7 @@ SGI and MIPS documents:
 Reverse-engineering notes, read for this page at commit
 ``f2d9873e4c63a49a7f96b83cd878c20c7ad31a4d`` of the chips repository:
 ``platforms/ip20/address-map.md`` (the map and the order in which the PROM
-programs the memory controller) and ``platforms/ip20/prom-software.md`` (what
+programs the memory controller) and ``software/firmware/ip20/prom-software.md`` (what
 the PROM does from reset). The memory controller's own notes are read for
 :doc:`hardware/mc`. Each fact
 below keeps the rating those notes give it, restated in this page's terms.

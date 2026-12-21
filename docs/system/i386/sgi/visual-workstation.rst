@@ -43,8 +43,8 @@ table at the end of each page lists each with what would settle it.
   ``platforms/visws/boot-and-detection.md``,
   ``platforms/visws/interrupts.md``, ``platforms/visws/documents.md``,
   ``platforms/visws/boards-320-540.md``, ``devices/cobalt``,
-  ``devices/lithium``, ``software/visws/firmware.md``,
-  ``software/visws/boot-path.md``, ``software/visws/nt-hal.md`` and
+  ``devices/lithium``, ``software/firmware/visws/firmware.md``,
+  ``software/firmware/visws/boot-path.md``, ``software/visws/nt-hal.md`` and
   ``software/visws/emulator-requirements.md``. They record what SGI's Linux
   platform code for the machine (kernels 2.2 to 3.14, "Linux"), SGI's Windows
   NT 4.0 hardware abstraction layer revision 1.3 (the "HAL"), SGI's drivers
@@ -69,7 +69,7 @@ review (see "Firmware start and hand-off"), and "Gaps in this
 trace" in ``software/firmware/visws/boot-path.md`` lists the routines not read. The
 chips HAL hot-path page (``software/visws/hal-hot-path.md``) has had two
 independent reviews (chips commit ``7bf0cf82``). The PROM 1.1005 ARC read
-(``software/visws/boot-path.md``, "ARC firmware services, tree and
+(``software/firmware/visws/boot-path.md``, "ARC firmware services, tree and
 descriptors", chips commit ``3dde05c8``) has not been reviewed, and a fact that
 rests only on it says so. The chips ``software/firmware/visws/prom-console-path.md`` and
 the HR-EXP rows of ``software/visws/hal-requirements.md`` are not yet

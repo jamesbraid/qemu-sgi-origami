@@ -137,7 +137,7 @@ Identity rows
      - the fields the firmware reads and writes are a *software expectation*,
        and so is the write of bit 54, which one branch of the node set-up
        method makes (:re:`chips devices/shub/shub2.md#the-node-set-up-method-and-the-crb-timeout-skid-0xff4a9aa0-progress-0x12
-       @07ecaf921989; software expectation; software`);
+       @8a54a1a03168; software expectation; software`);
        the reset value is an *approximation*, as for the SHub 1's NASID 0
    * - ``0x2002_0010``
      - Slice presence (M2b)
@@ -215,7 +215,7 @@ value at all and is described under Refusals.
        for the processor clock in bits 63:60
      - Reads 0, which the firmware takes as 200 MHz. Writes are refused.
      - the read a *software expectation* (:re:`chips devices/shub/shub2.md#the-node-set-up-method-and-the-crb-timeout-skid-0xff4a9aa0-progress-0x12
-       @07ecaf921989; software expectation; software`); the value 0 an
+       @8a54a1a03168; software expectation; software`); the value 0 an
        *approximation*, since the reset value is *unknown*
    * - ``0x5002_0000``, ``0x5002_2000``, ``0x5002_4000``, ``0x5002_6000``,
        ``0x5002_8000``, each 513 words (256 local entries, 256 global entries
@@ -225,7 +225,7 @@ value at all and is described under Refusals.
        (``devices/shub/shub2-ni-routing-tables.md``)
      - Plain, reading 0 until written; no routing happens.
      - the storage a *software expectation* (:re:`chips devices/shub/shub2-ni-routing-tables.md#5-what-the-model-must-do
-       @07ecaf921989; software expectation; software`); the page says 0
+       @8a54a1a03168; software expectation; software`); the page says 0
        satisfies the firmware and the reset value is *unknown*, so 0 is an
        *approximation*
    * - ``0x5003_0520``, ``0x5003_0720``, ``0x1006_8300``

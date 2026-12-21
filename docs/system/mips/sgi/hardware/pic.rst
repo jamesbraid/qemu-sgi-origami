@@ -236,7 +236,7 @@ processor view's 32-bit word view also reaches the slot.
      - Bit 33 is the PCI-X mode flag, clear here. Under the SHub profile the
        read is supported, as the SHub 1 PROM reads it and accepts any value
        (:re:`chips devices/pic/README.md#what-an-opbrick-pic-must-answer-at-the-end-of-the-attach
-       @07ecaf921989; software expectation; software`). Writes are refused.
+       @8a54a1a03168; software expectation; software`). Writes are refused.
        Under every other profile the read is unsupported and returns 0.
    * - ``0x020``
      - Widget control
@@ -253,7 +253,7 @@ processor view's 32-bit word view also reaches the slot.
        seen in a model run). Under ``pic-rev3-shub-compat`` bits 23:22 are not
        kept and bits 31:29 are, which the SHub 1 PROM sets (31 and 29) and
        clears (30) in a read-modify-write (:re:`chips devices/pic/README.md#what-an-opbrick-pic-must-answer-at-the-end-of-the-attach
-       @07ecaf921989; software expectation; software`); the mask is then
+       @8a54a1a03168; software expectation; software`); the mask is then
        ``0xef20f20f``.
    * - ``0x028``
      - Request timeout
@@ -369,7 +369,7 @@ processor view's 32-bit word view also reaches the slot.
      - Under the SHub profile reads 0: no read response buffer is ever
        outstanding, which is what the SHub 1 PROM needs to leave its
        buffer-clear loop (:re:`chips devices/pic/README.md#what-an-opbrick-pic-must-answer-at-the-end-of-the-attach
-       @07ecaf921989; software expectation; software`). Writes are refused.
+       @8a54a1a03168; software expectation; software`). Writes are refused.
        Under every other profile the read is unsupported.
    * - ``0x298``
      - Read response buffer clear
