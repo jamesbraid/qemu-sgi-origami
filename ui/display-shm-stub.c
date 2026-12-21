@@ -64,8 +64,9 @@ void dshm_head_cursor_move(DShmHead *h, int x, int y, bool on)
 {
 }
 
-void dshm_head_guest_cursor(DShmHead *h, unsigned kind, int x, int y)
+bool dshm_head_guest_cursor(DShmHead *h, unsigned kind, int x, int y)
 {
+    return false;
 }
 
 void dshm_head_mark(DShmHead *h, int first, int count)

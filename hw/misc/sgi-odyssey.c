@@ -212,12 +212,14 @@ static void odyssey_publish_cursor(SGIOdysseyState *s)
     WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
         r = sgi_odyssey_cursor(s->engine, &x, &y, &shown);
     }
-    if (r != IRIS_ENGINE_OK || (x == s->cursor_x && y == s->cursor_y)) {
+    if (r != IRIS_ENGINE_OK) {
         return;
     }
-    s->cursor_x = x;
-    s->cursor_y = y;
-    sgi_scanout_cursor_report(&s->scanout, x, y);
+    if (shown) {
+        sgi_scanout_cursor_report(&s->scanout, x, y);
+    } else {
+        sgi_scanout_cursor_hide(&s->scanout);
+    }
 }
 
 static void odyssey_poll_damage(SGIOdysseyState *s);

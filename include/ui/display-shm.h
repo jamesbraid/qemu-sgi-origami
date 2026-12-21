@@ -181,7 +181,10 @@ void dshm_head_set_cursor_embedded(DShmHead *h, bool embedded);
 
 void dshm_head_cursor_move(DShmHead *h, int x, int y, bool on);
 void dshm_head_cursor_define(DShmHead *h, QEMUCursor *c);
-/* Where the guest drew its cursor: kind 1 hot spot, 2 glyph top-left. */
-void dshm_head_guest_cursor(DShmHead *h, unsigned kind, int x, int y);
+/*
+ * Where the guest drew its cursor: kind 1 hot spot, 2 glyph top-left, 0 none.
+ * False if the head is not published, so nothing was told.
+ */
+bool dshm_head_guest_cursor(DShmHead *h, unsigned kind, int x, int y);
 
 #endif

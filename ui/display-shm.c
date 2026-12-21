@@ -437,11 +437,13 @@ void dshm_head_cursor_define(DShmHead *h, QEMUCursor *c)
     }
 }
 
-void dshm_head_guest_cursor(DShmHead *h, unsigned kind, int x, int y)
+bool dshm_head_guest_cursor(DShmHead *h, unsigned kind, int x, int y)
 {
     if (h && h->oh) {
         odp_head_guest_cursor(h->oh, kind, x, y);
+        return true;
     }
+    return false;
 }
 
 void dshm_dcl_mouse_set(DisplayChangeListener *dcl, int x, int y, bool on)

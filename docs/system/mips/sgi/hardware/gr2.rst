@@ -675,7 +675,8 @@ nor does the retrace unless a video tap is attached: the tap's frame is an
 update that waits. A reset, a stop, a save and a load wait too. The
 hardware cursor is the VC1's; the engine draws it into the picture and
 reports the position of its glyph's top-left pixel, which the shell gives
-viewers that steer the pointer. The VC1 has no hot spot: it is software's,
+viewers that steer the pointer while it is shown, and tells them there is none
+otherwise. The VC1 has no hot spot: it is software's,
 which the X server hands the kernel through an ioctl and the kernel and the
 PROM subtract before they write the VC1's position registers (*software
 expectation*). The board cannot report it, so a viewer lands the glyph's

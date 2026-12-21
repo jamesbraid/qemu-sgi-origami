@@ -380,17 +380,17 @@ static void test_sgi_cursor_block(void)
     const uint8_t *blk = v->state + v->steer_block_off + 32 * SGI_HEAD;
 
     g_assert_cmpuint(le32(blk + 4), ==, 0);
+    /* A position with the cursor off reports nothing. */
     backend_push(qts, ODSY_BACKEND_HDR(ODSY_CURSOR_POSITION, 1));
     backend_push(qts, 380u << 16 | 372);
     v_stats(v);
-    g_assert_cmpuint(le32(blk + 4), ==, 2);
-    g_assert_cmpint((int32_t)le32(blk + 8), ==, 380);
-    g_assert_cmpint((int32_t)le32(blk + 12), ==, 372);
+    g_assert_cmpuint(le32(blk + 4), ==, 0);
 
-    /* Enabling the cursor moves nothing. */
+    /* Enabling the cursor reports it where it was put. */
     backend_push(qts, ODSY_BACKEND_HDR(ODSY_CURSOR_CONTROL, 1));
     backend_push(qts, 1);
     v_stats(v);
+    g_assert_cmpuint(le32(blk + 4), ==, 2);
     g_assert_cmpint((int32_t)le32(blk + 8), ==, 380);
     g_assert_cmpint((int32_t)le32(blk + 12), ==, 372);
 
@@ -400,6 +400,36 @@ static void test_sgi_cursor_block(void)
     v_stats(v);
     g_assert_cmpint((int32_t)le32(blk + 8), ==, -5);
     g_assert_cmpint((int32_t)le32(blk + 12), ==, 1023);
+
+    /* Hiding the cursor tells the viewer there is none. */
+    backend_push(qts, ODSY_BACKEND_HDR(ODSY_CURSOR_CONTROL, 1));
+    backend_push(qts, 0);
+    v_stats(v);
+    g_assert_cmpuint(le32(blk + 4), ==, 0);
+    v_close(v);
+}
+
+/* An identical report while the cursor is shown does not reach the viewer. */
+static void test_sgi_cursor_repeat(void)
+{
+    QTestState *qts = shared_sgi();
+    Viewer *v = open_sgi();
+    const uint8_t *blk = v->state + v->steer_block_off + 32 * SGI_HEAD;
+    uint32_t seq;
+
+    backend_push(qts, ODSY_BACKEND_HDR(ODSY_CURSOR_POSITION, 1));
+    backend_push(qts, 380u << 16 | 372);
+    backend_push(qts, ODSY_BACKEND_HDR(ODSY_CURSOR_CONTROL, 1));
+    backend_push(qts, 1);
+    v_stats(v);
+    g_assert_cmpuint(le32(blk + 4), ==, 2);
+    seq = le32(blk);
+
+    /* The same position again is not a second report. */
+    backend_push(qts, ODSY_BACKEND_HDR(ODSY_CURSOR_POSITION, 1));
+    backend_push(qts, 380u << 16 | 372);
+    v_stats(v);
+    g_assert_cmpuint(le32(blk), ==, seq);
     v_close(v);
 }
 
@@ -457,6 +487,8 @@ static void test_sgi_impact_cursor_position(void)
     qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
     g_assert_cmpuint(le32(blk + 4), ==, 0);
 
+    /* The cursor shows when control bits 0 and 1 are set. */
+    qtest_writel(qts, MGRAS_VC3_INDEXDATA, MGRAS_VC3_WORD(0x1d, 3));
     qtest_writel(qts, MGRAS_VC3_INDEXDATA,
                  MGRAS_VC3_WORD(2, 380 + MGRAS_CURSOR_ORIGIN));
     qtest_writel(qts, MGRAS_VC3_INDEXDATA,
@@ -467,6 +499,27 @@ static void test_sgi_impact_cursor_position(void)
     assert_cursor_reported(v, SGI_HEAD, 380, 372);
 
     /* Near the top left the glyph's corner is off the screen. */
+    qtest_writel(qts, MGRAS_VC3_INDEXDATA, MGRAS_VC3_WORD(2, 10));
+    qtest_writel(qts, MGRAS_VC3_INDEXDATA, MGRAS_VC3_WORD(3, 0));
+    qtest_clock_step(qts, 100 * 1000 * 1000);
+    assert_cursor_reported(v, SGI_HEAD, 10 - MGRAS_CURSOR_ORIGIN,
+                           -MGRAS_CURSOR_ORIGIN);
+
+    /* Hiding the cursor tells the viewer there is none. */
+    qtest_writel(qts, MGRAS_VC3_INDEXDATA, MGRAS_VC3_WORD(0x1d, 0));
+    qtest_clock_step(qts, 100 * 1000 * 1000);
+    v_stats(v);
+    g_assert_cmpuint(le32(blk + 4), ==, 0);
+
+    /* A reset tells the viewer at once, and the same report goes out again. */
+    qtest_writel(qts, MGRAS_VC3_INDEXDATA, MGRAS_VC3_WORD(0x1d, 3));
+    qtest_clock_step(qts, 100 * 1000 * 1000);
+    assert_cursor_reported(v, SGI_HEAD, 10 - MGRAS_CURSOR_ORIGIN,
+                           -MGRAS_CURSOR_ORIGIN);
+    qtest_system_reset(qts);
+    v_stats(v);
+    g_assert_cmpuint(le32(blk + 4), ==, 0);
+    qtest_writel(qts, MGRAS_VC3_INDEXDATA, MGRAS_VC3_WORD(0x1d, 3));
     qtest_writel(qts, MGRAS_VC3_INDEXDATA, MGRAS_VC3_WORD(2, 10));
     qtest_writel(qts, MGRAS_VC3_INDEXDATA, MGRAS_VC3_WORD(3, 0));
     qtest_clock_step(qts, 100 * 1000 * 1000);
@@ -1744,6 +1797,11 @@ static void test_kona_head_0_reports_the_glyph_cursor(void)
     v_stats(v);
     g_assert_cmpint((int32_t)le32(blk + 8), ==, 101);
     g_assert_cmpint((int32_t)le32(blk + 12), ==, 49);
+
+    /* Mode 0 turns the glyph off, and the viewer is told there is none. */
+    kona_xmap(qts, 0x103, 0);
+    v_stats(v);
+    g_assert_cmpuint(le32(blk + 4), ==, 0);
     v_close(v);
 }
 
@@ -1867,6 +1925,8 @@ int main(int argc, char **argv)
     sock_path = g_build_filename(sock_dir, "d.sock", NULL);
 
     /* Group cases by shared machine so one boot serves each pool. */
+    qtest_add_func("display-shm-machine/sgi-cursor-repeat",
+                   test_sgi_cursor_repeat);
     qtest_add_func("display-shm-machine/sgi-cursor-block",
                    test_sgi_cursor_block);
     qtest_add_func("display-shm-machine/sgi-resolve", test_sgi_resolve);

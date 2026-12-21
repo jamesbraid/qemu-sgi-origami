@@ -180,6 +180,9 @@ typedef struct SGIScanout {
     int32_t cursor_hot_x, cursor_hot_y;
     int32_t cursor_x, cursor_y; /* the hot spot, in display coordinates */
     bool cursor_on;
+    /* the guest cursor last reported to a viewer, and whether it is shown */
+    int32_t guest_x, guest_y;
+    bool guest_shown;
     /* lines the composited cursor was last drawn over, first > last: none */
     int32_t cursor_drawn_first, cursor_drawn_last;
 
@@ -330,9 +333,15 @@ void sgi_scanout_cursor_move(SGIScanout *s, int x, int y, bool on);
  * neither of the above, reports where the guest put it: the position, in
  * display pixels, of the point the guest means by the cursor. The
  * shared-memory display's absolute pointer closes its loop on it. Nothing
- * is drawn or shown from this and cursor_on stays 0.
+ * is drawn or shown from this and cursor_on stays 0. A repeat of the last
+ * position is dropped.
  */
 void sgi_scanout_cursor_report(SGIScanout *s, int x, int y);
+/*
+ * The guest hid that cursor: tell the viewer there is none, so it stops
+ * steering toward a place nothing is drawn. Free to call while hidden.
+ */
+void sgi_scanout_cursor_hide(SGIScanout *s);
 
 /*
  * Queue a swap to take effect at a coming retrace. With SGI_SWAP_MAX

@@ -2094,11 +2094,10 @@ its colours 1 to 3 are colour map entries at the XMAP configuration's cursor
 base. The engine draws the cursor into the picture, so a console that shows
 the shell's frame shows it. The engine also reports the glyph's top-left
 pixel (the registers less 31, signed) and whether it is shown; the shell reads
-it at each retrace and, when it has moved, reports it to the shared-memory
-display (:ref:`display-shm`), once, because the two coordinates are
-separate writes. It reports whether or not the cursor is shown, and even while
-the display is off, an *approximation*. A reset reports no position until the
-guest moves the cursor.
+it at each retrace and, while it is shown, reports it to the shared-memory
+display (:ref:`display-shm`), once for a position, because the two coordinates
+are separate writes. While it is not shown the display is told there is no
+cursor. It reports even while the display is off, an *approximation*.
 
 The size of the picture follows the VC3's tables: its height is the number of
 lines in the main window-ID frame table, and its width is chosen by that

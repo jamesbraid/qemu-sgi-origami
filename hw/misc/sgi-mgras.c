@@ -62,8 +62,6 @@
 /* VC3 control register 0x1e: bit 0 retrace interrupt, bit 2 display. */
 #define MGRAS_VC3_CONTROL_VINTR 0x1
 #define MGRAS_VC3_CONTROL_DISPLAY 0x4
-/* The cursor registers hold the glyph's top-left pixel plus this. */
-#define MGRAS_CURSOR_ORIGIN 31
 /* Stock 1280x1024 60 Hz timing: 1065 lines of 840 VC3 clocks, 53.625 MHz. */
 #define MGRAS_DEFAULT_FRAME_CLOCKS 894600
 #define MGRAS_DEFAULT_VC3_CLOCK_HZ 53625000
@@ -1295,16 +1293,17 @@ static void mgras_retrace(void *opaque)
     SGIMgrasState *s = opaque;
     uint32_t vc3;
     int32_t cx, cy;
+    bool shown;
 
     WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
         vc3 = sgi_mgras_vc3_control(s->engine);
         /* The two coordinates are separate writes: report once a retrace. */
-        sgi_mgras_cursor_position(s->engine, &cx, &cy);
+        shown = sgi_mgras_cursor_position(s->engine, &cx, &cy) == 1;
     }
-    if (cx != s->cursor_x || cy != s->cursor_y) {
-        s->cursor_x = cx;
-        s->cursor_y = cy;
+    if (shown) {
         sgi_scanout_cursor_report(&s->scanout, cx, cy);
+    } else {
+        sgi_scanout_cursor_hide(&s->scanout);
     }
 
     if (vc3 & MGRAS_VC3_CONTROL_DISPLAY) {
@@ -2473,7 +2472,6 @@ static void mgras_reset_enter(Object *obj, ResetType type)
     mgras_sync_cfifo(s);
     s->lowater_asserted = s->general_asserted = s->error_asserted = false;
     s->retrace_no_dest_logged = false;
-    s->cursor_x = s->cursor_y = -MGRAS_CURSOR_ORIGIN;
     for (int slot = 0; slot < 2; slot++) {
         memset(s->ge[slot], 0, sizeof(uint32_t) * SGI_MGRAS_GE_WORDS);
         s->ge_write_ptr[slot] = s->ge_read_ptr[slot] = s->ge_words[slot] = 0;
