@@ -251,6 +251,32 @@ pub unsafe extern "C" fn ati_r300_scanout(
     }
 }
 
+/// Head 0 or 1's cursor corner in `*x`, `*y` and whether it is enabled in `*on`.
+///
+/// # Safety
+/// `h` is a live R300 handle; `x` and `y` point to `int32_t`, `on` to `uint32_t`.
+#[no_mangle]
+pub unsafe extern "C" fn ati_r300_cursor(
+    h: *mut IrisEngine,
+    head: u32,
+    x: *mut i32,
+    y: *mut i32,
+    on: *mut u32,
+) -> c_int {
+    unsafe {
+        call::<Engine, _>(h, Point::Flags, IRIS_ENGINE_FAULT, |e| {
+            if x.is_null() || y.is_null() || on.is_null() || head > 1 {
+                return IRIS_ENGINE_ERROR;
+            }
+            let head = if head == 0 { Head::One } else { Head::Two };
+            let at = e.cursor(head);
+            let (cx, cy) = at.unwrap_or((0, 0));
+            (*x, *y, *on) = (cx, cy, at.is_some() as u32);
+            IRIS_ENGINE_OK
+        })
+    }
+}
+
 /// Hold the command stream at every doorbell until `ati_r300_release` (`on` not 0), so the shell
 /// can collect the guest's stores first; 0 stops holding. Only the GPU path needs it.
 ///

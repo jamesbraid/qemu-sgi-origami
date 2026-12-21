@@ -73,6 +73,14 @@ int ati_r300_aperture_spans(IrisEngine *h, uint64_t *out);
 int ati_r300_scanout(IrisEngine *h, uint32_t head, uint32_t *buf, size_t cap,
                      uint32_t *w, uint32_t *hgt);
 
+/*
+ * Where head 0 or 1's hardware cursor image has its top-left corner, in
+ * screen pixels from the top left (signed), in *x and *y, and in *on whether
+ * the guest has the cursor enabled. ERROR for a NULL output or a head above 1.
+ */
+int ati_r300_cursor(IrisEngine *h, uint32_t head, int32_t *x, int32_t *y,
+                    uint32_t *on);
+
 /* Hold the stream at each doorbell until ati_r300_release; 0 turns it off. */
 int ati_r300_set_collect_gate(IrisEngine *h, int on);
 

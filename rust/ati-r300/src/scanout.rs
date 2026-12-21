@@ -149,6 +149,22 @@ pub fn mode(st: &State, head: Head) -> Result<Option<Mode>, String> {
     }))
 }
 
+/// The cursor image's top-left corner (position less offset), or `None` while `CRTC_CUR_EN` is
+/// clear.
+pub fn cursor(st: &State, head: Head) -> Option<(i32, i32)> {
+    let (gen, posn, off) = match head {
+        Head::One => (0x50, 0x264, 0x268),
+        Head::Two => (0x3f8, 0x364, 0x368),
+    };
+    if st.reg(gen) >> 16 & 1 == 0 {
+        return None;
+    }
+    let split = |v: u32| ((v >> 16 & 0x7fff) as i32, (v & 0xffff) as i32);
+    let (px, py) = split(st.reg(posn));
+    let (ox, oy) = split(st.reg(off));
+    Some((px - ox, py - oy))
+}
+
 /// A macro tile's size in pixels: 8 by 8 micro blocks of 32 bytes (AMD R5xx acceleration guide,
 /// 2.2 and 2.3). Micro linear blocks are one row, micro tiled ones `Micro::Tiled`'s.
 pub fn tile_size(bpp: u32, micro: bool) -> (u32, u32) {

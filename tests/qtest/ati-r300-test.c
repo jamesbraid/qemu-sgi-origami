@@ -18,6 +18,9 @@
 #include "hw/pci/pci_regs.h"
 #include "ati-r300-common.h"
 #include "sgi-launch.h"
+#ifndef _WIN32
+#include "display-shm-viewer.h"
+#endif
 
 #define BASE            0x100000000000ULL
 #define HEAD(n)         (BASE + (n) * 0x800000ULL)
@@ -1238,6 +1241,83 @@ static void test_draw_adds_no_pages_to_the_next_collect(void)
     store_doorbell_draw_order(false, true);
 }
 
+#ifndef _WIN32
+#define CUR_LOCK        (1u << 31)
+#define CRTC_CUR_EN     (1u << 16)
+
+/* Where the producer's steering block says the guest drew its cursor. */
+static void assert_cursor_reported(Viewer *v, unsigned head, int x, int y)
+{
+    const uint8_t *blk = v->state + v->steer_block_off + 32 * head;
+
+    v_stats(v);
+    g_assert_cmpuint(le32(blk + 4), ==, 2);
+    g_assert_cmpint((int32_t)le32(blk + 8), ==, x);
+    g_assert_cmpint((int32_t)le32(blk + 12), ==, y);
+}
+
+/*
+ * The guest's hardware cursor is where each head steers a viewer's pointer
+ * to: the image's corner, less the part of it that is past the screen's top
+ * left, while the head's cursor enable bit is set. The test head is head 0
+ * and the card's two heads follow it.
+ */
+static void test_cursor_is_reported(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("ati-r300-cursor-XXXXXX", NULL);
+    g_autofree char *sock = g_build_filename(dir, "d.sock", NULL);
+    QTestState *qts = qtest_initf("-M none -cpu R10000 -S -display none "
+        "-device sgi-xio-test-target,id=fabric,size=65536 "
+        "-device sgi-pic,id=pic,test-fixture=on,"
+        "target-0=/machine/peripheral/fabric/fabric.ram[0] "
+        "-device ati-r300,bus=pic-head-0.0,addr=%d "
+        "-device display-shm,path=%s,x-test=on", SLOT, sock);
+    Viewer *v;
+    const uint8_t *blk;
+
+    qtest_sysbus_mmio_map(qts, "/machine/peripheral/pic", 0, BASE);
+    enable(qts);
+    v = v_open(sock, (VOpts) { .credit = 1, .test = true, .steer = true,
+                               .features = DSHM_FEAT_INPUT });
+    for (unsigned h = 1; h <= 2; h++) {
+        g_assert_true(v->head[h].present);
+        g_assert_cmpuint(v->head[h].pointer_mode, ==, DSHM_POINTER_STEERED);
+    }
+    blk = v->state + v->steer_block_off + 32;
+
+    /* A position with the cursor off reports nothing. */
+    reg_write(qts, 0x264, CUR_LOCK | 100u << 16 | 50);
+    reg_write(qts, 0x268, CUR_LOCK);
+    v_stats(v);
+    g_assert_cmpuint(le32(blk + 4), ==, 0);
+
+    reg_write(qts, 0x50, CRTC_CUR_EN);
+    assert_cursor_reported(v, 1, 100, 50);
+
+    /* Past the top left: position 0 with the image's first 7 columns cut. */
+    reg_write(qts, 0x268, CUR_LOCK | 7u << 16 | 3);
+    reg_write(qts, 0x264, CUR_LOCK);
+    assert_cursor_reported(v, 1, -7, -3);
+
+    /* The second head has its own cursor registers and enable. */
+    reg_write(qts, 0x364, CUR_LOCK | 640u << 16 | 480);
+    reg_write(qts, 0x368, CUR_LOCK);
+    reg_write(qts, 0x3f8, CRTC_CUR_EN);
+    assert_cursor_reported(v, 2, 640, 480);
+    assert_cursor_reported(v, 1, -7, -3);
+
+    /* Clearing a head's enable tells the viewer there is no cursor there. */
+    reg_write(qts, 0x50, 0);
+    v_stats(v);
+    g_assert_cmpuint(le32(blk + 4), ==, 0);
+    assert_cursor_reported(v, 2, 640, 480);
+    v_close(v);
+    qtest_quit(qts);
+    unlink(sock);
+    rmdir(dir);
+}
+#endif
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -1259,5 +1339,8 @@ int main(int argc, char **argv)
                    test_store_doorbell_draw_order);
     qtest_add_func("ati-r300/draw-adds-no-pages-to-the-next-collect",
                    test_draw_adds_no_pages_to_the_next_collect);
+#ifndef _WIN32
+    qtest_add_func("ati-r300/cursor-is-reported", test_cursor_is_reported);
+#endif
     return g_test_run();
 }
