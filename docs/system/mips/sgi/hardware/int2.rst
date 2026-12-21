@@ -62,7 +62,10 @@ and the kernel use). That the first HPC1 decodes the block is *inferred*
 from those addresses: no document states it. Every register is one byte on a
 four-byte stride in the least significant byte lane, so a big-endian
 processor addresses local 0 status at ``0x1fb801c3`` (*software
-expectation*; the kernel only ever uses byte loads and stores). The
+expectation*, :re:`chips
+devices/int2/README.md#register-window-software-expectation
+@8a54a1a03168; software expectation; software`; the kernel only ever uses
+byte loads and stores). The
 model keeps the same byte lane: a register slot's other three bytes are
 not registers.
 

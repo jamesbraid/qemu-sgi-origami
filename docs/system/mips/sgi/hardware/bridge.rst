@@ -89,8 +89,11 @@ Identity and placement
 The identification register holds the revision in bits 31:28, the part
 number in bits 27:12 and the manufacturer in bits 11:1, with bit 0 reading
 one. Bridge is part ``0xc002``, manufacturer ``0x036``, *established*
-(:src:`bridge-asic-spec-4.0 register tables`; OpenBSD ``xbowdevs.h``).
-The model composes the word from its ``revision``, ``part`` and
+(:src:`bridge-asic-spec-4.0 register tables`; OpenBSD ``xbowdevs.h``). The
+IRIX kernel dispatches on the same word and part, a *software expectation*
+(:re:`chips
+devices/bridge/README.md#what-identifies-the-chip-and-what-irix-does-with-the-answer
+@8a54a1a03168; software expectation; software`). The model composes the word from its ``revision``, ``part`` and
 ``manufacturer`` properties at reset. The machines set the revision:
 
 .. list-table::

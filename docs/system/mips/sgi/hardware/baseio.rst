@@ -270,8 +270,11 @@ PCI placement and interrupts
        device 6 IOC3 when the MediaIO record ``030-0880-`` is present.
      - *software expectation*
      - The kernel's enable words for these prefixes
-       (:ref:`sgi-ioc3-boards-population`). Without the MediaIO record
-       the kernel's default word enables Ethernet on device 6.
+       (:ref:`sgi-ioc3-boards-population`; :re:`chips
+       devices/baseio/README.md#subdevice-enable-word-irix
+       @8a54a1a03168; software expectation; software`). Without the
+       MediaIO record the kernel's default word enables Ethernet on
+       device 6.
    * - On the plain BaseIO and the BaseIO-G board IOC3, the SuperIO
        interrupt (serial, keyboard and mouse, real-time) reaches Bridge
        input 4. On the MediaIO IOC3 it reaches input 6. Ethernet uses
@@ -279,7 +282,9 @@ PCI placement and interrupts
      - *software expectation*
      - Linux ``bridge_setup_ip27_baseio`` (line B to input 4) and
        ``ip27_mio_setup`` (input 6), as summarized on
-       :doc:`ioc3-boards`. The model connects the IOC3's SuperIO GPIO
+       :doc:`ioc3-boards`, and the IRIX interrupt setup (:re:`chips
+       devices/baseio/README.md#interrupt-paths @8a54a1a03168;
+       software expectation; software`). The model connects the IOC3's SuperIO GPIO
        output to that Bridge input. A capture of a real board's
        interrupt register would confirm it.
    * - On the Origin 200 the IOC3's SuperIO interrupt reaches Bridge

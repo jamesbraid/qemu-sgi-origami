@@ -465,7 +465,10 @@ both ends of a link, *established* :src:`galles-spider-1997`.
 Per-port registers (blocks 1 to 6)
 ----------------------------------
 
-Port *p* registers sit at ``(p << 16) + offset``.
+Port *p* registers sit at ``(p << 16) + offset``, a *software expectation*
+read from the IP27 kernel's port set-up routine (:re:`chips
+devices/router/README.md#port-block-addressing-established-per-build-the-two-builds-differ
+@8a54a1a03168; software expectation; software`).
 
 .. list-table::
    :header-rows: 1
