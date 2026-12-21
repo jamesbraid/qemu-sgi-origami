@@ -2505,12 +2505,21 @@ static void rad4_bar2_write(void *opaque, hwaddr addr, uint64_t val,
         if (index >= RAD4_RGB_CURSOR_CONTROL &&
             index <= RAD4_RGB_CURSOR_Y_HIGH) {
             int x, y;
+            bool on = (s->rgb_store[RAD4_RGB_CURSOR_CONTROL] &
+                       RAD4_CURSOR_CONTROL_CE) != 0;
 
             rad4_cursor_location(s, &x, &y);
-            trace_rad4_cursor_position(x, y,
-                                       (s->rgb_store[RAD4_RGB_CURSOR_CONTROL]
-                                        & RAD4_CURSOR_CONTROL_CE) != 0);
+            trace_rad4_cursor_position(x, y, on);
             rad4_cursor_invalidate(s);
+            /* The chip moves the cursor on the last position byte. */
+            if (index == RAD4_RGB_CURSOR_Y_HIGH || index < 0x36) {
+                /* The location is the hot spot's own screen coordinate. */
+                if (on) {
+                    sgi_scanout_cursor_report(&s->scanout, x, y);
+                } else {
+                    sgi_scanout_cursor_hide(&s->scanout);
+                }
+            }
         } else if (index >= RAD4_RGB_CURSOR_PIXMAP_BASE &&
                   index < RAD4_RGB_CURSOR_PIXMAP_BASE +
                           RAD4_CURSOR_PIXMAP_SIZE) {
@@ -2677,6 +2686,7 @@ static void rad4_reset_hold(Object *obj, ResetType type)
     s->rgb_index_low = 0;
     s->rgb_index_high = 0;
     memset(s->rgb_store, 0, 0x10000);
+    sgi_scanout_cursor_hide(&s->scanout);
 
     /*
      * IBM RGB561 Architecture p.1 excludes the Color, Cursor and Gamma LUTs
@@ -2814,8 +2824,6 @@ static void rad4_realize(PCIDevice *dev, Error **errp)
     s->display_buffer = g_new0(uint32_t, rad4_max_pixels());
 
     sgi_scanout_init(&s->scanout, DEVICE(dev), &rad4_head_ops, s);
-    /* The cursor is in the pixels and its position is never reported. */
-    sgi_scanout_set_steerable(&s->scanout, false);
 
     memory_region_init_io(&s->bar0, obj, &rad4_bar0_ops, s,
                           "psitech-rad4-bar0", RAD4_BAR0_SIZE);

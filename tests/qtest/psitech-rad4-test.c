@@ -18,6 +18,9 @@
 #include "psitech-rad4-modes-fixture.h"
 #include "sgi-test.h"
 #include "sgi-migrate.h"
+#ifndef _WIN32
+#include "display-shm-viewer.h"
+#endif
 
 /*
  * PCI type 0 configuration space offsets, restated the way
@@ -3081,6 +3084,77 @@ static void test_cursor_position_and_enable(void)
     qtest_quit(qts);
 }
 
+#ifndef _WIN32
+/*
+ * The guest's cursor is where a steered viewer's pointer is taken to: the
+ * pixel map's corner, which is the position less the hot spot, once the
+ * position's last byte lands and while the enable bit is set.
+ */
+static void test_cursor_is_reported_to_a_steered_viewer(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("rad4-cursor-XXXXXX", NULL);
+    g_autofree char *sock = g_build_filename(dir, "d.sock", NULL);
+    QTestState *qts = qtest_initf(MACHINE_WITH_BRIDGE " -S -display none "
+                                  "-device display-shm,path=%s,x-test=on",
+                                  sock);
+    Viewer *v;
+    const uint8_t *blk;
+
+    rad4_configure_bars(qts);
+    v = v_open(sock, (VOpts) { .credit = 1, .test = true, .steer = true,
+                               .features = DSHM_FEAT_INPUT });
+    /* The test head is head 0; the card's follows it. */
+    g_assert_true(v->head[1].present);
+    g_assert_cmpuint(v->head[1].pointer_mode, ==, DSHM_POINTER_STEERED);
+    blk = v->state + v->steer_block_off + 32;
+
+    /* Hot spot 5,7 at location 300,200 with the cursor off: nothing. */
+    rgb_write_byte(qts, RGB_CURSOR_HOTSPOT_X, 5);
+    rgb_write_byte(qts, RGB_CURSOR_HOTSPOT_Y, 7);
+    rgb_write_byte(qts, RGB_CURSOR_X_LOW, 300 & 0xff);
+    rgb_write_byte(qts, RGB_CURSOR_X_HIGH, 300 >> 8);
+    rgb_write_byte(qts, RGB_CURSOR_Y_LOW, 200);
+    rgb_write_byte(qts, RGB_CURSOR_Y_HIGH, 0);
+    v_stats(v);
+    g_assert_cmpuint(le32(blk + 4), ==, 0);
+
+    rgb_write_byte(qts, RGB_CURSOR_CONTROL, CURSOR_CONTROL_CE);
+    v_stats(v);
+    g_assert_cmpuint(le32(blk + 4), ==, 2);
+    /* The location is the hot spot's own coordinate, which is the tip. */
+    g_assert_cmpint((int32_t)le32(blk + 8), ==, 300);
+    g_assert_cmpint((int32_t)le32(blk + 12), ==, 200);
+
+    /* Half a position is never reported: the high byte moves it. */
+    rgb_write_byte(qts, RGB_CURSOR_X_LOW, 0);
+    rgb_write_byte(qts, RGB_CURSOR_X_HIGH, 1);
+    rgb_write_byte(qts, RGB_CURSOR_Y_LOW, 100);
+    v_stats(v);
+    g_assert_cmpint((int32_t)le32(blk + 8), ==, 300);
+    rgb_write_byte(qts, RGB_CURSOR_Y_HIGH, 0);
+    v_stats(v);
+    g_assert_cmpint((int32_t)le32(blk + 8), ==, 256);
+    g_assert_cmpint((int32_t)le32(blk + 12), ==, 100);
+
+    /* Clearing the enable tells the viewer there is no cursor. */
+    rgb_write_byte(qts, RGB_CURSOR_CONTROL, 0);
+    v_stats(v);
+    g_assert_cmpuint(le32(blk + 4), ==, 0);
+
+    /* A reset clears the registers, and the viewer is told. */
+    rgb_write_byte(qts, RGB_CURSOR_CONTROL, CURSOR_CONTROL_CE);
+    v_stats(v);
+    g_assert_cmpuint(le32(blk + 4), ==, 2);
+    qtest_system_reset(qts);
+    v_stats(v);
+    g_assert_cmpuint(le32(blk + 4), ==, 0);
+    v_close(v);
+    qtest_quit(qts);
+    unlink(sock);
+    rmdir(dir);
+}
+#endif
+
 static void test_cursor_pixmap_round_trip(void)
 {
     QTestState *qts = rad4_init();
@@ -4611,6 +4685,10 @@ int main(int argc, char **argv)
                    test_dma_abort_recovers_a_failed_transfer);
     qtest_add_func("/psitech-rad4/cursor-position-and-enable",
                    test_cursor_position_and_enable);
+#ifndef _WIN32
+    qtest_add_func("/psitech-rad4/cursor-reported-to-steered-viewer",
+                   test_cursor_is_reported_to_a_steered_viewer);
+#endif
     qtest_add_func("/psitech-rad4/cursor-pixmap-round-trip",
                    test_cursor_pixmap_round_trip);
     qtest_add_func("/psitech-rad4/cursor-lut-tri-write",

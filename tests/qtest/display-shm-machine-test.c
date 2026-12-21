@@ -1673,36 +1673,6 @@ static void test_sgi_tap_with_viewer(void)
 }
 
 /*
- * The RAD4 draws its cursor into its pixels and reports no position, so its
- * head does not offer pointer steering, which closes a loop on one.
- */
-static void test_rad4_head_is_not_steerable(void)
-{
-    QTestState *qts;
-    Viewer *v;
-    unsigned seen = 0;
-
-    shared_finish();
-    qts = qtest_initf("-M origin200,x-uncatalogued-graphics=on "
-                      "-device psitech-rad4,addr=3 -S "
-                      "-display none -serial none -monitor none "
-                      "-device display-shm,path=%s,x-test=on",
-                      sock_path);
-    v = open_sgi();
-
-    for (unsigned h = 0; h < 8; h++) {
-        if (v->head[h].present && v->head[h].width == 1280) {
-            seen++;
-            g_assert_cmpuint(v->head[h].pointer_mode, !=,
-                             DSHM_POINTER_STEERED);
-        }
-    }
-    g_assert_cmpuint(seen, ==, 1);
-    v_close(v);
-    qtest_quit(qts);
-}
-
-/*
  * Head 0 (channel 0) is the one steerable head and reports the glyph cursor's
  * box origin, else the DAC cursor's, while one is enabled; the other heads
  * have no cursor.
@@ -2007,8 +1977,6 @@ int main(int argc, char **argv)
                    test_frame_in_socket_with_no_wait);
     qtest_add_func("display-shm-machine/sgi-gbe-cursor-position",
                    test_sgi_gbe_cursor_position);
-    qtest_add_func("display-shm-machine/rad4-head-is-not-steerable",
-                   test_rad4_head_is_not_steerable);
     qtest_add_func("display-shm-machine/kona-default-pipe-heads",
                    test_default_pipe_heads_published);
     ret = g_test_run();
