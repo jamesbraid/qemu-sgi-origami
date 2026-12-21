@@ -2227,6 +2227,65 @@ static void char_wctablet_lazy_pointer_test(void)
     g_assert_false(wctablet_stub_registered);
 }
 
+static int busy_errno;
+
+static int busy_chr_write(Chardev *chr, const uint8_t *buf, int len)
+{
+    if (busy_errno) {
+        errno = busy_errno;
+        return -1;
+    }
+    return len;
+}
+
+static void busy_chr_class_init(ObjectClass *oc, const void *data)
+{
+    CHARDEV_CLASS(oc)->chr_write = busy_chr_write;
+}
+
+static const TypeInfo char_busy_type_info = {
+    .name = "chardev-test-busy",
+    .parent = TYPE_CHARDEV,
+    .class_init = busy_chr_class_init,
+};
+
+static void char_logfile_eagain_test(void)
+{
+    g_autofree char *tmp_path = g_dir_make_tmp("qemu-test-char.XXXXXX", NULL);
+    g_autofree char *logfile = g_build_filename(tmp_path, "log", NULL);
+    g_autofree char *log = NULL;
+    ChardevCommon common = { .logfile = logfile };
+    ChardevBackend backend = { .type = CHARDEV_BACKEND_KIND_NULL,
+                               .u.null.data = &common };
+    Chardev *chr;
+
+    type_register_static(&char_busy_type_info);
+    chr = qemu_chardev_new("label-busy", char_busy_type_info.name, &backend,
+                           NULL, &error_abort);
+
+    /* the device retries a byte the backend could not take, so no log yet */
+    busy_errno = EAGAIN;
+    g_assert_cmpint(qemu_chr_write(chr, (uint8_t *)"a", 1, false), ==, -1);
+    g_assert_true(g_file_get_contents(logfile, &log, NULL, NULL));
+    g_assert_cmpstr(log, ==, "");
+    g_free(log);
+
+    busy_errno = 0;
+    g_assert_cmpint(qemu_chr_write(chr, (uint8_t *)"a", 1, false), ==, 1);
+
+    /* a fatal error will not be retried, so the buffer is logged at once */
+    busy_errno = EIO;
+    g_assert_cmpint(qemu_chr_write(chr, (uint8_t *)"b", 1, false), ==, -1);
+    busy_errno = 0;
+
+    g_assert_true(g_file_get_contents(logfile, &log, NULL, NULL));
+    g_assert_cmpstr(log, ==, "ab");
+
+    object_unparent(OBJECT(chr));
+    g_unlink(logfile);
+    g_rmdir(tmp_path);
+}
+
 static SocketAddress tcpaddr = {
     .type = SOCKET_ADDRESS_TYPE_INET,
     .u.inet.host = (char *)"127.0.0.1",
@@ -2257,6 +2316,7 @@ int main(int argc, char **argv)
     qemu_add_opts(&qemu_chardev_opts);
 
     g_test_add_func("/char/null", char_null_test);
+    g_test_add_func("/char/logfile-eagain", char_logfile_eagain_test);
     g_test_add_func("/char/invalid", char_invalid_test);
     g_test_add_func("/char/ringbuf", char_ringbuf_test);
     g_test_add_func("/char/mux", char_mux_test);

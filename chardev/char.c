@@ -180,11 +180,12 @@ static int qemu_chr_write_buffer(Chardev *s,
          * method, thus we'll log the remainder at that time.
          */
         qemu_chr_write_log(s, buf, *offset);
-    } else if (res < 0) {
+    } else if (res < 0 && errno != EAGAIN) {
         /*
          * If a fatal error was reported by the backend,
          * assume this method won't be invoked again with
-         * this buffer, so log it all right away.
+         * this buffer, so log it all right away. EAGAIN is not
+         * fatal: the caller retries, and logs the data then.
          */
         qemu_chr_write_log(s, buf, len);
     }
