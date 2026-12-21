@@ -8,6 +8,9 @@ from dataclasses import dataclass
 REPOSITORIES = ('chips', 'cobalt', 'crime', 'gr2', 'gr4', 'kona', 'kudzu',
                 'newport', 'odsy', 'psitech', 'stonewire', 'sysco',
                 'voyager')
+# Where a repository's maintained work lives when it is not the clone's
+# checked-out branch: gr2 and gr4 main is upstream's, ours is origami-re.
+BRANCHES = {'gr2': 'origami-re', 'gr4': 'origami-re'}
 RATINGS = ('established', 'observed', 'software expectation', 'inferred',
            'approximation', 'unknown')
 # What the RE page's cited source is: a specification page, a measurement

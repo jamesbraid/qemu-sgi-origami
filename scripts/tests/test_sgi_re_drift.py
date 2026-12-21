@@ -118,7 +118,7 @@ class DriftTests(unittest.TestCase):
                          ["docs/system/mips/sgi/hardware/bar.rst:3",
                           "docs/system/mips/sgi/hardware/foo.rst:3"])
 
-    def test_pin_off_the_tip_history_is_skipped(self):
+    def test_pin_off_the_tip_history_is_missing(self):
         main = subprocess.run(
             ["git", "-C", str(self.chips), "rev-parse", "--abbrev-ref",
              "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
@@ -127,9 +127,63 @@ class DriftTests(unittest.TestCase):
         git(self.chips, "checkout", "-q", main)
         commit(self.chips, {PAGE: V1.replace("old", "new")})
         self.page("foo", self.cite(pin=side))
-        stale, missing, skipped, _, _ = self.scan()
-        self.assertEqual((stale, missing, len(skipped)), ([], [], 1))
-        self.assertIn("not in the history", skipped[0][1])
+        _, missing, skipped, _, _ = self.scan()
+        self.assertEqual((len(missing), skipped), (1, []))
+        self.assertIn("not in the history", missing[0][2])
+
+    def gr2_on_origami_re(self):
+        """A gr2 clone checked out on main whose cited pin is on origami-re."""
+        gr2 = self.clones / "gr2"
+        gr2.mkdir()
+        git(gr2, "init", "-q")
+        commit(gr2, {PAGE: V1})
+        main = subprocess.run(
+            ["git", "-C", str(gr2), "rev-parse", "--abbrev-ref", "HEAD"],
+            check=True, capture_output=True, text=True).stdout.strip()
+        git(gr2, "checkout", "-q", "-b", "origami-re")
+        pin = commit(gr2, {PAGE: V1.replace("old", "ours")})
+        git(gr2, "checkout", "-q", main)
+        self.page("foo", self.cite(pin=pin).replace("chips", "gr2"))
+        return main
+
+    def test_gr2_is_read_at_origami_re_unless_overridden(self):
+        main = self.gr2_on_origami_re()
+        _, missing, _, _, _ = self.scan()
+        self.assertEqual(missing, [])
+        _, missing, _, _, _ = re_drift.scan(self.root, self.clones,
+                                            {"gr2": main})
+        self.assertEqual([m[2] for m in missing],
+                         ["pin is not in the history of the tip"])
+
+    def test_branch_option_and_its_errors(self):
+        main = self.gr2_on_origami_re()
+        argv = [sys.executable,
+                str(ROOT / "scripts/sgi_model/re_drift.py"),
+                str(self.clones), "--root", str(self.root), "--check"]
+
+        def run(*extra):
+            return subprocess.run(argv + list(extra), capture_output=True,
+                                  text=True)
+
+        self.assertEqual(run().returncode, 0)
+        self.assertEqual(run("--branch", f"gr2={main}").returncode, 1)
+        for bad in ("gr2", "nope=main"):
+            got = run("--branch", bad)
+            self.assertEqual(got.returncode, 2)
+            self.assertNotIn("Traceback", got.stderr)
+        got = run("--branch", "gr2=absent")
+        self.assertEqual(got.returncode, 2)
+        self.assertNotIn("Traceback", got.stderr)
+        self.assertIn("no commit at absent", got.stderr)
+
+    def test_branch_picks_the_tip_and_a_missing_one_is_an_error(self):
+        git(self.chips, "checkout", "-q", "-b", "work")
+        work = commit(self.chips, {PAGE: V1.replace("old", "work")})
+        git(self.chips, "checkout", "-q", "-")
+        self.assertEqual(re_drift.Clone(self.chips, "work").tip, work)
+        self.assertNotEqual(re_drift.Clone(self.chips).tip, work)
+        with self.assertRaisesRegex(RuntimeError, "no commit at nope"):
+            re_drift.Clone(self.chips, "nope")
 
     def test_pages_without_re_get_candidates_by_name(self):
         commit(self.chips, {"devices/foo/README.md": V1,
@@ -154,7 +208,7 @@ class DriftTests(unittest.TestCase):
         checked = subprocess.run(argv + ["--check"], capture_output=True,
                                  text=True)
         self.assertEqual((plain.returncode, checked.returncode), (0, 1))
-        self.assertIn("1 missing anchors or files", plain.stdout)
+        self.assertIn("1 missing anchors, files or pins", plain.stdout)
         out = io.StringIO()
         self.assertEqual(re_drift.report(self.root, self.clones, out), 1)
 

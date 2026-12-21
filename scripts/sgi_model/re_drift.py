@@ -9,9 +9,12 @@ at all, each with the RE directories that share a device name. It needs the
 clones, so CI does not run it.
 
     python3 scripts/sgi_model/re_drift.py CLONES_DIR [--check]
+        [--branch REPO=BRANCH ...]
 
-CLONES_DIR holds one clone per repository, named as the repository.
---check exits 1 when an anchor or its file is missing at the tip.
+CLONES_DIR holds one clone per repository, named as the repository. The tip
+is the clone's checked-out branch, or BRANCH where re_citation.BRANCHES or
+--branch names one. --check exits 1 when an anchor or its file is missing at
+the tip, or a pin is not in the tip's history.
 """
 
 from __future__ import annotations
@@ -79,12 +82,24 @@ def anchors(markdown):
 
 
 class Clone:
-    """One RE repository clone, read through git at its checked-out tip."""
+    """One RE repository clone, read through git at its tip: the named
+    branch, else the checked-out one."""
 
-    def __init__(self, path):
+    def __init__(self, path, branch=None):
         self.path = pathlib.Path(path)
-        self.tip = self.git('rev-parse', 'HEAD').strip()
         self._blobs = {}
+        tip = None
+        refs = ((f'refs/heads/{branch}', f'refs/remotes/origin/{branch}')
+                if branch else ('HEAD',))
+        for ref in refs:
+            tip = self.resolve(ref)
+            if tip:
+                break
+        if tip is None:
+            raise RuntimeError(f'{self.path}: no commit at '
+                               f'{branch or "HEAD"}; check out the branch or '
+                               'pass --branch REPO=BRANCH')
+        self.tip = tip
 
     def git(self, *args, check=True):
         run = subprocess.run(['git', '-C', str(self.path), *args],
@@ -159,11 +174,12 @@ def pages(root):
                     if (root / p).exists()]
 
 
-def scan(root, clones_dir):
+def scan(root, clones_dir, branches=None):
     """Return (stale, missing, skipped, bare, clones) for the pages under
     root."""
     stale, missing, skipped, bare = [], [], [], []
-    clones = {repo: Clone(pathlib.Path(clones_dir) / repo)
+    branches = {**re_citation.BRANCHES, **(branches or {})}
+    clones = {repo: Clone(pathlib.Path(clones_dir) / repo, branches.get(repo))
               if (pathlib.Path(clones_dir) / repo).is_dir() else None
               for repo in re_citation.REPOSITORIES}
     for page in pages(root):
@@ -189,10 +205,12 @@ def scan(root, clones_dir):
 
 def check_one(clone, cite, where, stale, missing, skipped):
     pin = clone.resolve(cite.commit)
-    if pin is None or not clone.is_ancestor(pin):
+    if pin is None:
         skipped.append((where, f'{cite.repo} pin {cite.commit[:12]} is not '
-                        'in the history of the tip'))
+                        'in the clone'))
         return
+    if not clone.is_ancestor(pin):
+        missing.append((where, cite, 'pin is not in the history of the tip'))
     tip_text = clone.show(clone.tip, cite.path)
     if tip_text is None:
         missing.append((where, cite, 'file missing at tip'))
@@ -217,8 +235,8 @@ def candidates(bare, clones):
         yield rel, sorted(set(hits))
 
 
-def report(root, clones_dir, out=sys.stdout):
-    stale, missing, skipped, bare, clones = scan(root, clones_dir)
+def report(root, clones_dir, out=sys.stdout, branches=None):
+    stale, missing, skipped, bare, clones = scan(root, clones_dir, branches)
     for where, cite, pin, tip, n in stale:
         print(f'stale {where} {cite.repo} {cite.path} pin {pin[:12]} '
               f'tip {tip[:12]} {n} changed lines', file=out)
@@ -237,10 +255,19 @@ def report(root, clones_dir, out=sys.stdout):
           'candidate may still have an RE page in a repository not listed',
           file=out)
     print(f'summary: {len(stale)} stale pins, {len(missing)} missing '
-          f'anchors or files, {len(skipped)} citations skipped, '
+          f'anchors, files or pins, {len(skipped)} citations skipped, '
           f'{len(bare)} pages without :re: ({found} with candidates)',
           file=out)
     return len(missing)
+
+
+def repo_branch(text):
+    repo, _, branch = text.partition('=')
+    if repo not in re_citation.REPOSITORIES or not branch:
+        raise argparse.ArgumentTypeError(
+            f'"{text}" is not REPO=BRANCH with REPO one of '
+            + ', '.join(re_citation.REPOSITORIES))
+    return repo, branch
 
 
 def main() -> int:
@@ -249,10 +276,17 @@ def main() -> int:
                         help='directory holding one clone per RE repository')
     parser.add_argument('--root', type=pathlib.Path, default=ROOT,
                         help='QEMU tree whose pages to scan')
+    parser.add_argument('--branch', action='append', default=[],
+                        type=repo_branch, metavar='REPO=BRANCH',
+                        help='read REPO at BRANCH, not its checked-out one')
     parser.add_argument('--check', action='store_true',
-                        help='exit 1 on an anchor or file missing at the tip')
+                        help='exit 1 on an anchor, file or pin missing at '
+                        'the tip')
     args = parser.parse_args()
-    bad = report(args.root, args.clones)
+    try:
+        bad = report(args.root, args.clones, branches=dict(args.branch))
+    except RuntimeError as err:
+        parser.exit(2, f'{parser.prog}: error: {err}\n')
     return 1 if args.check and bad else 0
 
 

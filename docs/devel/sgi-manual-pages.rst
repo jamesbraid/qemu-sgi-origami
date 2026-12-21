@@ -151,7 +151,9 @@ To find pins whose RE page has changed since, anchors that no longer exist
 and pages with no ``:re:``, run ``scripts/sgi_model/re_drift.py CLONES_DIR``
 over local clones of the RE repositories, one directory per repository. It
 needs the clones, so CI does not run it; ``--check`` fails on a missing
-anchor.
+anchor or a pin outside the tip's history. It reads each clone at its
+checked-out branch, except gr2 and gr4, whose work is on ``origami-re``
+(``--branch REPO=BRANCH`` overrides).
 
 Take the rating from the source the RE page cites, not from the grade
 beside the fact there. Grades in an RE page's tables and generated files
