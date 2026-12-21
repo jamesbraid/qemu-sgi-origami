@@ -317,6 +317,24 @@ static bool r300_quiesce(ATIR300State *s, Error **errp)
     return sgi_engine_quiesce(s->engine, R300_QUIESCE_NS, errp);
 }
 
+/* Tell the shared-memory display where each head's hardware cursor is. */
+static void r300_publish_cursor(ATIR300State *s)
+{
+    for (unsigned i = 0; i < R300_HEADS; i++) {
+        int32_t x, y;
+        uint32_t on;
+
+        if (ati_r300_cursor(s->engine, i, &x, &y, &on) != IRIS_ENGINE_OK) {
+            continue;
+        }
+        if (on) {
+            sgi_scanout_cursor_report(&s->head[i].sc, x, y);
+        } else {
+            sgi_scanout_cursor_hide(&s->head[i].sc);
+        }
+    }
+}
+
 /*
  * Run the engine's queued work for a slice, collect its events and levels,
  * and ask for another slice while work remains.
@@ -341,6 +359,7 @@ static void r300_pump(ATIR300State *s)
     r300_fb_remap(s);
     r300_drain(s);
     r300_sync_dirty(s);
+    r300_publish_cursor(s);
     r300_update_irq(s);
     /* A head waiting for its vertical blank is woken by virtual time. */
     if (pump.has_deadline) {

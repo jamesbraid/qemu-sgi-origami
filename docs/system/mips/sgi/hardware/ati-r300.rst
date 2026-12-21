@@ -1645,9 +1645,20 @@ console each, as ``0x00RRGGBB`` words, in 8-bit palettised, 15-bit, 16-bit,
 24-bit and 32-bit formats. The picture is built when the console refreshes, not
 at a retrace, after the refresh has run queued draws for at most 2 ms of host
 time; the rest run from the pump, so the picture can lag a large draw. A head
-the guest switches off keeps showing its last picture. Flip, stereo and the overlay, cursor, TV and panel
+the guest switches off keeps showing its last picture. Flip, stereo and the overlay, TV and panel
 registers are stored without effect; the cases below are refused by name, with
 the ``CRTC_OFFSET_CNTL`` value in the note.
+
+The cursor image is not drawn into the picture, an *approximation*. While
+``CRTC_CUR_EN`` (bit 16 of ``CRTC_GEN_CNTL`` and ``CRTC2_GEN_CNTL``) is set,
+the shell gives a viewer the image's top-left corner as the guest cursor:
+``CUR_HORZ_VERT_POSN`` less ``CUR_HORZ_VERT_OFF`` (``0x264`` and ``0x268``,
+``0x364`` and ``0x368``), x in bits 30:16 and y in bits 15:0 of each. The
+layout is Linux's radeon driver's (*software expectation*) and the IRIX X
+module writes the same registers (:re:`voyager
+devices/display/bit-layouts.md#bit-layouts @61b710ebd660; inferred; software`);
+the field widths are *inferred*. With the cursor disabled the viewer is told
+there is none.
 
 Each running head (``CRTC_GEN_CNTL`` bit 25, ``0x50`` and ``0x3f8``) keeps time
 for the registers the Onyx4 diagnostics poll: bit 0 of ``CRTC_STATUS`` and
