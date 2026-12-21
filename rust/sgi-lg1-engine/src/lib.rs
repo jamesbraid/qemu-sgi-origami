@@ -455,6 +455,11 @@ impl Board {
         }
     }
 
+    /// Where the cursor glyph's top-left corner is on the display, while the cursor is shown.
+    pub fn cursor_position(&self) -> Option<(i32, i32)> {
+        self.vc1.cursor().map(|c| (c.x, c.y))
+    }
+
     /// The display lines changed since the last call, as first and count.
     pub fn take_dirty(&mut self) -> Option<(usize, usize)> {
         let d = std::mem::take(&mut self.dirty);

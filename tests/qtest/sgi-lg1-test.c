@@ -8,6 +8,9 @@
 #include "sgi-launch.h"
 #include "sgi-migrate.h"
 #include "sgi-mc-regs.h"
+#ifndef _WIN32
+#include "display-shm-viewer.h"
+#endif
 
 #define LG1         UINT64_C(0x1f3f0000)
 #define LG1_HEAD1   UINT64_C(0x1f3f8000)
@@ -616,6 +619,58 @@ static void test_cursor(void)
     qtest_quit(q);
 }
 
+#ifndef _WIN32
+/*
+ * A steered viewer's pointer is taken to the guest's cursor: the glyph's
+ * corner, while the cursor is shown.
+ */
+static void test_cursor_is_reported(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("sgi-lg1-cursor-XXXXXX", NULL);
+    g_autofree char *sock = g_build_filename(dir, "d.sock", NULL);
+    g_autofree char *extra = g_strdup_printf(
+        "-device display-shm,path=%s,x-test=on", sock);
+    QTestState *q = start("-device sgi-lg1", extra);
+    const uint8_t regs[] = { 0x07, 0x00, 0x00, 0xf0, 0x00, 0x59 };
+    const uint8_t x_right[] = { 0x00, 0xf1 };
+    Viewer *v;
+    const uint8_t *blk;
+
+    v = v_open(sock, (VOpts) { .credit = 1, .test = true, .steer = true,
+                               .features = DSHM_FEAT_INPUT });
+    /* The test head is head 0; the board's follows it. */
+    g_assert_true(v->head[1].present);
+    g_assert_cmpuint(v->head[1].pointer_mode, ==, DSHM_POINTER_STEERED);
+    blk = v->state + v->steer_block_off + 32;
+
+    /* SYS_CTL bit 5 clear: the cursor is off, wherever its position is. */
+    port(q, RWVC1, 6, 0xdc);
+    vc1_put(q, 0, 0x20, regs, sizeof(regs));
+    v_stats(v);
+    g_assert_cmpuint(le32(blk + 4), ==, 0);
+
+    video(q, true);
+    v_stats(v);
+    g_assert_cmpuint(le32(blk + 4), ==, 2);
+    g_assert_cmpint((int32_t)le32(blk + 8), ==, 100);
+    g_assert_cmpint((int32_t)le32(blk + 12), ==, 50);
+
+    vc1_put(q, 0, 0x22, x_right, sizeof(x_right));
+    v_stats(v);
+    g_assert_cmpint((int32_t)le32(blk + 8), ==, 101);
+    g_assert_cmpint((int32_t)le32(blk + 12), ==, 50);
+
+    /* Clearing the enable tells the viewer there is no cursor. */
+    port(q, RWVC1, 6, 0xdc);
+    v_stats(v);
+    g_assert_cmpuint(le32(blk + 4), ==, 0);
+    v_close(v);
+    qtest_quit(q);
+    unlink(sock);
+    rmdir(dir);
+}
+#endif
+
 /* The X server's stippled rectangle: a row for each LSPATTERN GO store. */
 static void test_stippled_fill(void)
 {
@@ -1064,6 +1119,9 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-lg1/xstate", test_xstate);
     qtest_add_func("/sgi-lg1/x-image-commands", test_x_image_commands);
     qtest_add_func("/sgi-lg1/cursor", test_cursor);
+#ifndef _WIN32
+    qtest_add_func("/sgi-lg1/cursor-is-reported", test_cursor_is_reported);
+#endif
     qtest_add_func("/sgi-lg1/stippled-fill", test_stippled_fill);
     qtest_add_func("/sgi-lg1/fifo-count", test_fifo_count);
     qtest_add_func("/sgi-lg1/fifo-interrupt", test_fifo_interrupt);

@@ -20,8 +20,6 @@ SGILg1Scanout *sgi_lg1_scanout_new(DeviceState *dev, SGILg1ResolveFn resolve,
 
     l->ops.resolve_row = resolve;
     sgi_scanout_init(&l->scanout, dev, &l->ops, opaque);
-    /* The cursor is in the pixels and its position is never reported. */
-    sgi_scanout_set_steerable(&l->scanout, false);
     sgi_scanout_set_mode(&l->scanout, &mode);
     return l;
 }
@@ -29,6 +27,15 @@ SGILg1Scanout *sgi_lg1_scanout_new(DeviceState *dev, SGILg1ResolveFn resolve,
 void sgi_lg1_scanout_invalidate(SGILg1Scanout *l, int first, int count)
 {
     sgi_scanout_invalidate(&l->scanout, first, count);
+}
+
+void sgi_lg1_scanout_cursor(SGILg1Scanout *l, bool shown, int x, int y)
+{
+    if (shown) {
+        sgi_scanout_cursor_report(&l->scanout, x, y);
+    } else {
+        sgi_scanout_cursor_hide(&l->scanout);
+    }
 }
 
 typedef struct Lg1Gdma {
