@@ -281,9 +281,15 @@ the same, and neither image counts failures, so a clock that does not move
 repeats both messages on every call (*software expectation*). The PROM therefore needs a hundredths counter that changes by
 itself, a seconds counter that follows it, a working register select and a
 time save latch, and registers that read back what the PROM wrote
-(*software expectation*). The model counts on the virtual clock, so the
-motion test passes whether that clock follows the host or, under ``-icount``,
-the processor's instruction count.
+(*software expectation*). The model counts on the virtual clock. Under
+``-icount shift=5`` that is the processor's instruction count at 32 ns an
+instruction, and a million reads of about seven instructions each span about
+224 ms, far more than 10 ms (at ``shift=0`` they would span about 7 ms), so
+the motion test passes (*inferred*, not measured :re:`chips
+devices/dp8573a/README.md#what-the-loop-waits-for-and-why-a-qemu-run-looked-hung
+@8a54a1a03168; inferred; software`). Without ``-icount`` the virtual clock
+follows the host, and whether the test passes depends on how fast the
+emulator serves an uncached register read.
 
 .. _dp8573a-power-up:
 

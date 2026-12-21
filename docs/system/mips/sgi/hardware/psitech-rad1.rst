@@ -481,11 +481,12 @@ The model's BAR2 is 64 KiB of byte-wide flash. An unlock at ``0x5555`` and
 never erases: it programs a 128-byte sector in place and checks that the
 bytes read back as written. A plain NOR part, which can only clear bits,
 would fail that check when a mode change sets a bit again, so the part is
-taken to erase the sector itself, as an AT29C512-style part does
+taken to erase the sector itself. The AT29C512 family has 128-byte sectors
+and the same unlock prefix, but no part is named: the model follows the
+driver's behaviour, and replaces the sector bytes rather than ANDing them
 (:re:`psitech devices/rad1/behaviour.md#timing-and-ordering @9e99d20d9b04;
-inferred; software`), so the model replaces the sector bytes rather than
-ANDing them. It replaces one byte per program and leaves the rest of the
-sector alone, an *approximation* of that sector program.
+inferred; software`). It replaces one byte per program and leaves the rest of
+the sector alone, an *approximation* of that sector program.
 A write that breaks the sequence returns it to idle. Reads return the
 stored byte.
 

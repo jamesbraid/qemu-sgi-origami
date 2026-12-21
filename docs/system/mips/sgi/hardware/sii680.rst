@@ -77,11 +77,15 @@ Identity
        prints the byte and tests nothing else in it (*software expectation*).
    * - Class, interface
      - IDE ``0x0101``, ``0x85`` (bus master, both channels native)
-     - *approximation*; the real values are *unknown*. The PROM's SiI680
-       driver never tests them (*software expectation*), but how its PCI layer
-       uses class and prog-if is unread, so whether any class works is
-       *unknown*. The console's "100% native mode" shows native mode was set
-       (*observed*).
+     - *inferred*: the SiI0680A data sheet resets class and prog-if to
+       ``0x010185`` in ATA mode, set by its ``JP`` jumper, and a flash or
+       EEPROM can replace them (9.1.3, p. 49; *established* for the SiI0680A,
+       :re:`chips devices/sii680/README.md#pci-identity-and-bars
+       @8a54a1a03168; inferred; spec page`). The 330's jumper and memory
+       device are *unknown*. The PROM's SiI680 driver never tests the class
+       (*software expectation*), but how its PCI layer uses class and prog-if
+       is unread, so whether any class works is *unknown*. The console's
+       "100% native mode" shows native mode was set (*observed*).
    * - Subsystem ids
      - ``0x1095:0x0680``
      - *inferred*: the SiI0680A data sheet resets them to these values, and
@@ -106,9 +110,12 @@ Identity
        1 to 5 reading 0 (*approximation*); which one works is *unknown*.
    * - BAR 5, stage 2c
      - BAR 5 (not built): memory of ``0x100`` bytes
-     - BAR 5 is memory (*observed*, ``MMIO-DMA``) and at least ``0x100``
-       bytes, since ``siimage`` reaches ``0xf4`` (*inferred*). Size:
-       *approximation*, the real one *unknown*.
+     - BAR 5 is memory (*observed*, ``MMIO-DMA``). The data sheet gives it
+       256 bytes (bits 7:0 hardwired zero, 9.1.10, p. 52; *established* for
+       the SiI0680A), which fits ``siimage`` reaching ``0xf4``; for the 330's
+       revision 2 that is *inferred* (:re:`chips
+       devices/sii680/README.md#pci-identity-and-bars @8a54a1a03168;
+       inferred; spec page`).
 
 .. _sgi-sii680-placement:
 
@@ -293,7 +300,13 @@ an *approximation*, the real one *unknown*.
    * - ``0x0c``
      - 0
      - Cache line size. The drivers write 1 when the revision is nonzero (a
-       revision 2 part gets 1), else 255. Stored.
+       revision 2 part gets 1), else 255. The data sheet leaves the
+       upper two bits of the byte unused, so 255 would read back 63 on the
+       part (9.1.4, p. 50; :re:`chips
+       devices/sii680/README.md#pci-configuration-registers-the-driver-touches
+       @8a54a1a03168; inferred; spec page`). The model stores all eight bits
+       (the PCI core's write mask for this byte is ``0xff``) and reads 255
+       back, an *approximation*.
    * - ``0x80``, ``0x84``
      - ``0x22``
      - Mode masks (2 bits a device at bit ``4*n``): both devices in normal DMA
