@@ -38,6 +38,7 @@ extern "C" {
         opaque: *mut c_void,
     ) -> *mut c_void;
     fn sgi_lg1_scanout_invalidate(scanout: *mut c_void, first: c_int, count: c_int);
+    fn sgi_lg1_scanout_cursor(scanout: *mut c_void, shown: bool, x: c_int, y: c_int);
 }
 
 /// A string property QEMU owns: `-device` sets it, the machine's catalogue
@@ -157,7 +158,14 @@ impl Lg1State {
         let mut board = self.board.borrow_mut();
         board.set_time(now);
         let (video, fall) = (board.video_on(), board.fifo_irq());
+        let cursor = board.cursor_position();
         drop(board);
+        let (x, y) = cursor.unwrap_or_default();
+        let scanout = self.scanout.get();
+        if !scanout.is_null() {
+            // SAFETY: the scanout was made at realize and lives with the device.
+            unsafe { sgi_lg1_scanout_cursor(scanout, cursor.is_some(), x, y) };
+        }
         if self.fifo_high.get() != fall.is_some() {
             self.fifo_high.set(fall.is_some());
             self.out[0].set(fall.is_some());

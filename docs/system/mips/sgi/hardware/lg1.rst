@@ -1173,6 +1173,11 @@ bytes; the frame buffer is not touched.
   0x31 are never written; the model stores them and ignores them
   (*software expectation*; their roles are *unknown*).
 
+The glyph's top-left, the pair of position registers less their constants,
+goes to a viewer as the guest cursor whenever it changes while the cursor is
+enabled, and a viewer is told there is none while it is not, so the head offers
+pointer steering (:ref:`sgi-follow-pointer`).
+
 The cursor is part of the line the console resolves, so a move or a new
 glyph repaints the lines it covered. The model's PROM console shows the PROM's
 own arrow, a 10 by 16 pixel shape near the right of the window, drawn from
