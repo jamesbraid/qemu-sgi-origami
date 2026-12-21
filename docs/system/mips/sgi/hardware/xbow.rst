@@ -296,7 +296,9 @@ Measurements
 ============
 
 These reads come from the :ref:`sgi-measured-octane2`, in the PROM :term:`Command Monitor` after the firmware had initialised the machine. The chip reports
-revision code 5; the inventory prints ASIC revision 1.4. Each read is one
+revision code 5; the inventory prints ASIC revision 1.4 (*observed*,
+:re:`chips devices/xbow/README.md#measured-on-an-octane2 @8a54a1a03168;
+observed; measurement`). Each read is one
 32-bit load at the register's offset plus four, physical ``0x10000000``
 plus the offset, issued by the processor through HEART at widget 8, for
 example:

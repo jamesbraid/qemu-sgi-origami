@@ -171,7 +171,9 @@ in mode 2 and everything in mode 3. In mode 1 a multicast frame is dropped
 and ``LOG_UNIMP`` logged, since the hash is not modelled.
 
 The filter has two physical station addresses, a 64-bit hashed multicast
-mask and the broadcast address :src:`sgi-mace-2.0-spec p. 77`, *established*. A destination
+mask and the broadcast address :src:`sgi-mace-2.0-spec p. 77`, *established*
+(:re:`chips devices/mace_ethernet/mace-ethernet.md#address-filter
+@8a54a1a03168; established; spec page`). A destination
 is multicast when the least significant bit of its first byte is 1. The hash
 index is the six most significant bits of a 32-bit CRC computed over the
 48-bit destination address, and a set bit at that index in the mask passes the
@@ -186,7 +188,10 @@ Station address
 
 The specification compares physical-address bits 7:0 with the first byte
 on the wire :src:`sgi-mace-2.0-spec p. 77`. Linux ``meth.c`` and OpenBSD
-pack the first byte in bits 47:40 instead, *software expectation*. The
+pack the first byte in bits 47:40 instead, *software expectation*
+(:re:`chips
+devices/mace_ethernet/mace-ethernet.md#station-address-byte-order-what-software-writes
+@8a54a1a03168; software expectation; software`). The
 model follows the drivers: octet *i* of the destination address is
 compared with bits ``8 * (5 - i)`` of the register. The specification's
 prose and the drivers disagree, *unknown* for the chip; a read of the

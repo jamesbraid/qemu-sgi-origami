@@ -673,7 +673,9 @@ What is known:
   ``0xc00000`` and ``0xe00000``. A strap pin, read back as status bit 6,
   chooses which chip select answers at the lower region: 0 for chip
   select 0, 1 for chip select 1 (*established* for the ASIC,
-  :src:`bridge-asic-spec-4.0 p. 20 and 115`). Its target parts are 256K
+  :src:`bridge-asic-spec-4.0 p. 20 and 115`; :re:`chips
+  platforms/ip30/flash.md#address-window-and-size @8a54a1a03168;
+  established; spec page`). Its target parts are 256K
   or 512K 16-bit words.
 - OpenBSD names the same two apertures (``ip30.h`` lines 49-55).
 - Two IP30 board families exist, ``030-0887`` and ``030-1467`` (the

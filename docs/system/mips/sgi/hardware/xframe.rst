@@ -86,7 +86,8 @@ and Tezro. It does not list the Origin 200 or the Origin 2000
      - ``0`` by default. ``subsystem-vendor-id=0x10a9`` gives the SGI
        board.
      - ``0x10a9`` is SGI's PCI vendor ID, *inferred* as the board's
-       subsystem vendor.
+       subsystem vendor (:re:`chips devices/xframe/README.md#product-and-pci
+       @8a54a1a03168; inferred; software`).
    * - Subsystem ID
      - ``0``. Property ``subsystem-id``.
      - The IRIX xg driver's probe table pairs subsystem vendor ``0x10a9`` with

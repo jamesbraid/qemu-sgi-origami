@@ -98,7 +98,9 @@ Identity
        ``0x10a9`` and device ``0x0002``, the only ids the driver
        registers for.
      - *software expectation*
-     - The shipped DIVO 2.4 IRIX driver. pci.ids (pciutils/pciids at
+     - The shipped DIVO 2.4 IRIX driver (:re:`chips
+       devices/divo/README.md#1-identity @8a54a1a03168; software
+       expectation; software`). pci.ids (pciutils/pciids at
        f56421679d66) names ``10a9:0002`` "Linc I/O controller".
    * - The driver reads the board's ID :term:`PROM` text and accepts the parts
        ``030-1046``, ``030-1305`` and ``030-1387``. A ``030-1046`` board needs

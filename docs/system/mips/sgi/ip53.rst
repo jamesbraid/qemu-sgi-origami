@@ -807,7 +807,9 @@ PIC
 Each PIC is one widget with two PCI-X heads, the second head's
 registers ``0x800000`` above the first (OpenBSD ``xbridgereg.h`` lines
 24-28 and ``xbowdevs``: part ``0xd102``, second head ``0xd112``,
-manufacturer ``0x024``), a *software expectation*. The profiles select revision 3
+manufacturer ``0x024``), a *software expectation* (:re:`chips
+platforms/ip53/pic-xio-attachment-and-identity.md#the-software-identities-established-public-source-read
+@8a54a1a03168; software expectation; software`). The profiles select revision 3
 behaviour and their direct-DMA settings as named compatibility profiles.
 These do not establish the fitted PIC revision, its reset image or the
 Bedrock-to-PIC wiring. :doc:`hardware/pic` describes the model and its
