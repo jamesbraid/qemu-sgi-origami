@@ -264,7 +264,7 @@ static void kona_head_create(SGIKonaState *s, unsigned i)
                                   (size_t)s->managed_width * s->managed_height);
     head->frame = g_new0(uint32_t, head->frame_cap);
     sgi_scanout_init_head(&head->scanout, DEVICE(s), i, &kona_head_ops, head);
-    /* Only the head that shows channel 0, which has the DAC cursor, steers. */
+    /* Only head 0 steers: the XMAP glyph cursor is channel 0's. */
     sgi_scanout_set_steerable(&head->scanout, i == 0);
     head->live = true;
     s->live_heads = i + 1;
