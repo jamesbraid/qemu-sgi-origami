@@ -72,7 +72,7 @@ Composition
        the PROM as ``ASIC BRIDGE Rev 3, (widget 14)``. Revision 4 on the
        rev M boards. The rev G board's board line reads 3 (:re:`chips
        devices/mscsi/README.md#revisions
-       @8a54a1a03168; inferred; measurement`).
+       @a0754035dc21; inferred; measurement`).
      - *observed* for the Origin 2000 PROM board's revision 3
        (:src:`nekonomicon-16727716`); *inferred* that the board-line
        number of the other boards, rev D, F, G and M, is the Bridge

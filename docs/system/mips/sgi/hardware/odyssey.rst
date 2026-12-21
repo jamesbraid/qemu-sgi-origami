@@ -584,7 +584,7 @@ names the bit busy and every poll of it waits for 1, so a constant 1 passes
 them, an *approximation* of a bit that is set after a start and clear after a
 stop (*inferred* from the driver's use; :re:`odsy
 devices/pbj/i2c-controller.md#status-register-read
-@0f8e5df7b562; inferred; software`). What the real board reads there is
+@ec8574a10bb0; inferred; software`). What the real board reads there is
 *unknown*.
 
 Only four of these are public. OpenBSD reads command FIFO status at
@@ -610,7 +610,7 @@ clear as two, and bit 28 set as CAS latency 2 and clear as 3, a
 the :term:`PROM` is *inferred*, and the model does not present it, an
 *approximation* (which boards present it is *unknown*; :re:`odsy
 devices/board/README.md#the-strap-word-at-board-0x106c
-@0f8e5df7b562; inferred; software`). The model composes the word from the
+@ec8574a10bb0; inferred; software`). The model composes the word from the
 properties and also sets bit 24, in the nibble 27:24 that the kernel and the
 PROM store raw as a board type (*software expectation*); whether the strap
 is a revision, a variant or an option is *unknown*, so the constant is an
@@ -717,7 +717,7 @@ The model decodes these indices:
   *approximation* of a board whose address bytes go unanswered, which is
   *inferred* (:re:`odsy
   devices/compositor/compositor-behaviour.md#what-real-boards-report
-  @00f293040d71; inferred; software`). The engine
+  @ec8574a10bb0; inferred; software`). The engine
   follows the byte writes to two clock parts, at bus addresses ``0x26`` and
   ``0x58``, and works the pixel clock out from their divider registers
   (:ref:`sgi-odyssey-retrace`); that the part at ``0x26`` is an ICS1523 is

@@ -99,7 +99,7 @@ Identity
        registers for.
      - *software expectation*
      - The shipped DIVO 2.4 IRIX driver (:re:`chips
-       devices/divo/README.md#1-identity @8a54a1a03168; software
+       devices/divo/README.md#1-identity @a0754035dc21; software
        expectation; software`). pci.ids (pciutils/pciids at
        f56421679d66) names ``10a9:0002`` "Linc I/O controller".
    * - The driver reads the board's ID :term:`PROM` text and accepts the parts

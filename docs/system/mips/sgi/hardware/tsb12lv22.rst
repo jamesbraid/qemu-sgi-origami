@@ -64,7 +64,7 @@ Identity and placement
      - *inferred* from the interrupt-pin table and the part's single INTA
        pin :src:`ti-tsb12lv22-slls290 pp. 5, 12`. The datasheet's reset
        diagram shows zero, an apparent editorial error (:re:`chips
-       devices/tsb12lv22/README.md#pci-configuration @8a54a1a03168;
+       devices/tsb12lv22/README.md#pci-configuration @a0754035dc21;
        inferred; spec page`).
    * - Status after reset
      - ``0x0210``
@@ -95,7 +95,7 @@ Identity and placement
        D3hot, PME from D3hot only. The summary table's ``01001`` is
        taken as an editorial error :src:`ti-tsb12lv22-slls290 pp. 13-14`
        (:re:`chips devices/tsb12lv22/README.md#pci-configuration
-       @8a54a1a03168; inferred; spec page`).
+       @a0754035dc21; inferred; spec page`).
    * - PM control and status (``0x48``)
      - writable ``0x0100``, write-one-clear ``0x8000``
      - Enable bit 8 and status bit 15 are *established*; write-one-clear

@@ -60,7 +60,7 @@ configuration ``0x09``, power management enable ``0x0100`` and control
 ``0x1401`` and general-purpose enable 0, and makes one six-byte SMBus block
 write to slave ``0x69`` through the block at ``0xfd0`` (*software
 expectation*, read in full: :re:`chips devices/piix4/README.md#what-the-firmware-the-hal-and-linux-do-to-it
-@8a54a1a03168; software expectation; software`). The self-test later clears and sets bit 0 of ``0xcb``, writes the dword
+@a0754035dc21; software expectation; software`). The self-test later clears and sets bit 0 of ``0xcb``, writes the dword
 ``0x25000000`` to ``0xc8`` and reads the general-purpose input byte at port
 ``0xfb2`` for the board type. Linux reads the same byte, powers off through
 the control word at ``0xf84`` and reboots through port ``0xcf9``. The HAL

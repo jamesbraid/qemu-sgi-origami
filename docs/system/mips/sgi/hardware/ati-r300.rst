@@ -772,7 +772,7 @@ winding. Both are an *approximation*: AMD's R5xx note says points and
 lines from a polygon-mode triangle are always front-facing, and it names the
 R4xx and R5xx only, so whether the R300 and R350 share the limit is *unknown*
 (:re:`voyager devices/ga/README.md#errata-and-driver-workarounds
-@945b144da88d; unknown; spec page`).
+@6eb0684ef04a; unknown; spec page`).
 
 Clipping and the guard band
 ---------------------------
@@ -1817,7 +1817,7 @@ Model limits
 - ``RBBM_GUICNTL`` (``0x172c``) and ``ISYNC_CNTL`` (``0x1724``) are plain
   words that start at zero, an *approximation*: no source gives either a
   reset value, and IRIX writes ``ISYNC_CNTL`` without reading it first
-  (:re:`voyager devices/rbbm/README.md#reset-values @61b710ebd660;
+  (:re:`voyager devices/rbbm/README.md#reset-values @6eb0684ef04a;
   approximation; software`).
 - The engine draws in the board memory directly, and in system memory through
   the card's DMA (:ref:`sgi-ati-r300-gtt`); BAR 0 is the board memory, except

@@ -222,7 +222,7 @@ Processor address map
 Physical addresses, 32 bits. kseg0 is ``0x80000000`` plus the address and kseg1
 ``0xa0000000`` plus the address for anything below ``0x20000000``. The ranges
 are read from the PROM and the kernel headers (:re:`chips
-platforms/ip12/README.md#address-map @8a54a1a03168; software expectation;
+platforms/ip12/README.md#address-map @a0754035dc21; software expectation;
 software`).
 
 .. list-table::

@@ -542,7 +542,7 @@ model maps. Where the two differ, the modelled size is an
      - MACE window onto PCI memory; the 32 MiB span is drawn, and how much
        of it works depends on the CRIME revision (:re:`chips
        platforms/ip32/mace-base.md#cpu-apertures-onto-pci-memory
-       @8a54a1a03168; established; spec page`)
+       @a0754035dc21; established; spec page`)
    * - ``0x1f000000``
      - 4 MiB
      - 4 MiB

@@ -1475,7 +1475,7 @@ The processor drives a two-bit uncached attribute beside the address,
 recorded in virtual-address bits 58:57, which picks one of four spaces
 (*software expectation*, Linux ``mach-ip27/spaces.h``; :re:`chips
 platforms/ip27/address-decode-nodeless-and-aliases.md#the-five-bases-and-the-compatibility-segments
-@8a54a1a03168; software expectation; software`):
+@a0754035dc21; software expectation; software`):
 
 .. list-table::
    :header-rows: 1

@@ -240,7 +240,7 @@ before use, and no read of a real board is available, so a reset value is
        fail (bit 4) at reset and the boot ROM clears it once EEPROM or flash
        firmware has loaded (*established*, :re:`chips
        devices/tigon/README.md#reset-values
-       @e11ddacbf4b8; established; spec page`). The model resets with the bit
+       @a0754035dc21; established; spec page`). The model resets with the bit
        clear, as if the boot ROM had succeeded at once, an *approximation*.
    * - ``0x144``
      - CPU program counter (A)

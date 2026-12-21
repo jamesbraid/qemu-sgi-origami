@@ -133,7 +133,7 @@ Reset clears the tables and every register, parks the position at ``0xfffff``
 window with, ``0xf000f000`` and ``0x0fff0fff``. No reset value is known
 (*unknown*), so these are the model's choice, an *approximation* (:re:`cobalt
 devices/rendering-engine/README.md#behaviour-not-on-the-other-pages
-@d62db990fdef; approximation; software`).
+@02f3224c9b1d; approximation; software`).
 
 Queue
 =====

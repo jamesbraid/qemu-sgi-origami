@@ -200,7 +200,7 @@ data and the interrupt vector :src:`philips-pcf8584-1997`, *established*.
 With ESO and ES1 both set the chip is in long-distance mode, where ES2 is
 ignored and data stays selected (specification table 6; :re:`sysco
 devices/pcf8584/README.md#register-selection
-@ac1dd0b5594f; inferred; spec page`). With ESO clear and both ES1
+@e774425a63c8; inferred; spec page`). With ESO clear and both ES1
 and ES2 set the model selects the clock register, an *approximation*.
 
 With ESO clear, a read of S1 returns the control bits with the live PIN
@@ -227,7 +227,7 @@ sets it, and a match on the own address sets AAS
 :src:`philips-pcf8584-1997`, *established*. A control write with PIN set
 sets PIN and clears STS, BER, LRB, AAS and LAB (specification section
 6.8.1.1, :re:`sysco devices/pcf8584/README.md#reset-values
-@ac1dd0b5594f; inferred; spec page`), and leaves BB following the bus, which
+@e774425a63c8; inferred; spec page`), and leaves BB following the bus, which
 the specification does not name either way, *inferred*. In the model that
 write does not disturb a transfer in progress, and the general call does not
 set AAS, each an *approximation*.
@@ -1105,7 +1105,7 @@ there on the Origin 2000 included, are the model's choice, an
 reads. The zero in every byte the controller never writes (``0x70c``,
 ``0x70d`` and everything outside ``0x700``-``0x70b``) is an *approximation*
 too (:re:`sysco devices/elsc_nvram/README.md#fresh-store-values
-@2a05b4a6e30c; approximation; software`). Factory contents are *unknown*,
+@e774425a63c8; approximation; software`). Factory contents are *unknown*,
 and an erased EEPROM usually reads ``0xff``. A two-module Origin
 200's slave store starts like the master's; which store a slave module's
 Hub reaches on hardware is *unknown*.

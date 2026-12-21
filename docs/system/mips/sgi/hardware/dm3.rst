@@ -474,7 +474,7 @@ The first 256 bytes hold the standard :term:`Crosstalk` widget words and the XG'
        diagnostic decodes the size code as 0 = 256K entries, 1 = 32K,
        2 = 64K (the only code it accepts), 3 = 96K, 4 = 128K and 6 = 192K,
        with 5 and 7 invalid (:re:`chips devices/dm3/dma.md#2-map-ram
-       @e11ddacbf4b8; software expectation; software`); the code a real
+       @a0754035dc21; software expectation; software`); the code a real
        board presents is *unknown*.
        Image address: :src:`dm2-driver-ip35-1.1.3 0x998`.
    * - ``0x6c``

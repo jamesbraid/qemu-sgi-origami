@@ -76,7 +76,7 @@ exists.
 The chip has a multiplexed address and data bus. The IOC3 reaches it with two
 byte-wide ports, a *software expectation* from Linux ``drivers/mfd/ioc3.c``
 and OpenBSD ``dsrtc.c``, which both use them this way (:re:`chips
-devices/ds1685/README.md#placement @8a54a1a03168; software expectation;
+devices/ds1685/README.md#placement @a0754035dc21; software expectation;
 software`):
 
 .. list-table::

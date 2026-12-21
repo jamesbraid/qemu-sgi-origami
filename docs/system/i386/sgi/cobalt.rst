@@ -645,7 +645,7 @@ anything reads them, and no source reads the others before writing them.
      - *software expectation*, PROM 1.1005
 
 What the error status bits mean is *inferred* from the HAL's messages
-(:re:`chips devices/cobalt_mc/README.md#error-behaviour @8a54a1a03168;
+(:re:`chips devices/cobalt_mc/README.md#error-behaviour @a0754035dc21;
 inferred; software`): bit 16 a soft ECC error, bit 17 a hard ECC error,
 bit 18 multiple errors, bits 21 to 23 an invalid address on a read, write
 or read-modify-write, and bits 19 and 20 the access of an ECC error. A

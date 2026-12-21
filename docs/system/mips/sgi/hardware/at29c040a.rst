@@ -129,7 +129,7 @@ an *approximation*. With protection off, a program cycle needs no command
 prefix. When the 150 µs timer expires the part turns busy, even after the
 256th distinct byte: the data sheet gives no separate rule that waits for a
 full sector (:re:`chips devices/at29c040a/README.md#byte-load-program-cycle-established-p-2
-@8a54a1a03168; established; spec page`). The write completes 10 ms after the
+@a0754035dc21; established; spec page`). The write completes 10 ms after the
 last byte loaded. It always takes the full 10 ms, an *approximation*: the
 data sheet gives 10 ms as a maximum.
 

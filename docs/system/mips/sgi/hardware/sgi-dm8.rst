@@ -155,7 +155,7 @@ accepted silently.
        behaviour fixes only the eight analogue outputs and the EEPROM
        strap (*software expectation*); the subsystem vendor half, the
        crystal bit and the GPIO bytes have no board evidence (:re:`chips
-       devices/dm8/README.md#common-questions-answered @440dd969122e;
+       devices/dm8/README.md#common-questions-answered @a0754035dc21;
        inferred; software`).
    * - I2C port and EEPROM
      - A transfer completes at once. A transfer to an address nothing

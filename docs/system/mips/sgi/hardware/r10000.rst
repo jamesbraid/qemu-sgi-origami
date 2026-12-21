@@ -429,7 +429,7 @@ field is four bits (8:5) on the R10000 and five (9:5) on the R12000.
 The R14000 and R16000 accept the supervisor count enable, bit 2, as the
 R12000 does (:re:`chips
 devices/r14000_perf_counters/README.md#control-fields
-@8a54a1a03168; software expectation; software`).
+@a0754035dc21; software expectation; software`).
 
 Only event 0, Cycles, counts. It counts processor clocks of virtual time,
 the clock Count is derived from. A counter selecting any other event holds
@@ -494,7 +494,7 @@ secondary writeback operations can send staged line data to backing memory.
 On the R12000, Index Writeback Invalidate (D) also clears the primary data
 tag address, so a following Index Load Tag reads it back zero
 (:re:`chips devices/r10000_cache/README.md#revision-differences-and-errata
-@8a54a1a03168; established; spec page`); which tag bits besides the
+@a0754035dc21; established; spec page`); which tag bits besides the
 address clear is *unknown*, and the model clears only the address. The
 R14000 and R16000 keep the address, an *approximation*: the R12000 text is
 *inferred* to hold for them, but no manual is held.
@@ -547,7 +547,7 @@ The model applies the input check to ``ADD.S`` and ``DIV.S`` only, on
 the R10000, R12000, R14000 and R16000. The R14000 and R16000 take the
 R12000's rule, *inferred*: no manual describes their arithmetic
 (:re:`chips devices/r14000/README.md#floating-point-arithmetic
-@8a54a1a03168; inferred; spec page`). It
+@a0754035dc21; inferred; spec page`). It
 applies the result check to ``ADD``, ``SUB``, ``MUL``, ``DIV``, the four
 multiply-add forms and ``RECIP`` in both precisions, to ``CVT.S.D`` and
 to ``ABS`` and ``NEG``, raising E alone and discarding the operation's

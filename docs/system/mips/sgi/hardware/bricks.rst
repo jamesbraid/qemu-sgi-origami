@@ -158,10 +158,10 @@ catalogue's composition rules can express and the compiler checks, are:
 - A system holds G-bricks or V-bricks, not both (*established*,
   :src:`007-4264-002 pp. 10, 21`; :re:`chips
   platforms/bricks/graphics-topology.md#question-2-the-v-brick
-  @8a54a1a03168; established; spec page`).
+  @a0754035dc21; established; spec page`).
 - A C-brick on an R-brick must use ports 2 to 5 (*established*,
   :src:`007-4311-002 p. 36`; :re:`chips
-  platforms/bricks/rbrick.md#numalink-3-ports @8a54a1a03168; established;
+  platforms/bricks/rbrick.md#numalink-3-ports @a0754035dc21; established;
   spec page`).
 - An Origin 3200 holds one or two C-bricks, at most two I/O bricks of
   which one is an I-brick, and no R-brick (*established*,

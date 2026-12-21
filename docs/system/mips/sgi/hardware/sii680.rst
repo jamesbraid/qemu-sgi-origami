@@ -81,7 +81,7 @@ Identity
        ``0x010185`` in ATA mode, set by its ``JP`` jumper, and a flash or
        EEPROM can replace them (9.1.3, p. 49; *established* for the SiI0680A,
        :re:`chips devices/sii680/README.md#pci-identity-and-bars
-       @8a54a1a03168; inferred; spec page`). The 330's jumper and memory
+       @a0754035dc21; inferred; spec page`). The 330's jumper and memory
        device are *unknown*. The PROM's SiI680 driver never tests the class
        (*software expectation*), but how its PCI layer uses class and prog-if
        is unread, so whether any class works is *unknown*. The console's
@@ -92,7 +92,7 @@ Identity
        a flash or EEPROM can replace them. The 330's board and revision 2
        part are not shown to match, and the model keeps no replacement path
        (:re:`chips devices/sii680/README.md#pci-identity-and-bars
-       @8a54a1a03168; inferred; spec page`).
+       @a0754035dc21; inferred; spec page`).
    * - Function, pin
      - one function, INTA
      - *observed*: the console shows ``0000:d1:04.0`` on pin A. The model's
@@ -114,7 +114,7 @@ Identity
        256 bytes (bits 7:0 hardwired zero, 9.1.10, p. 52; *established* for
        the SiI0680A), which fits ``siimage`` reaching ``0xf4``; for the 330's
        revision 2 that is *inferred* (:re:`chips
-       devices/sii680/README.md#pci-identity-and-bars @8a54a1a03168;
+       devices/sii680/README.md#pci-identity-and-bars @a0754035dc21;
        inferred; spec page`).
 
 .. _sgi-sii680-placement:
@@ -304,7 +304,7 @@ an *approximation*, the real one *unknown*.
        upper two bits of the byte unused, so 255 would read back 63 on the
        part (9.1.4, p. 50; :re:`chips
        devices/sii680/README.md#pci-configuration-registers-the-driver-touches
-       @8a54a1a03168; inferred; spec page`). The model stores all eight bits
+       @a0754035dc21; inferred; spec page`). The model stores all eight bits
        (the PCI core's write mask for this byte is ``0xff``) and reads 255
        back, an *approximation*.
    * - ``0x80``, ``0x84``
@@ -313,7 +313,7 @@ an *approximation*, the real one *unknown*.
        mode after reset (data sheet 9.1.23, *established* for the SiI0680A
        revision 01, *inferred* for the 330's revision 2 :re:`chips
        devices/sii680/README.md#reset-values
-       @8a54a1a03168; inferred; spec page`). Stored, no effect.
+       @a0754035dc21; inferred; spec page`). Stored, no effect.
    * - ``0x88``
      - 0
      - Bit 16 (``0x8a`` bit 0) is the BA5_EN pin, which the model does not
@@ -355,7 +355,7 @@ an *approximation*, the real one *unknown*.
        by writing 1 (*established* for the SiI0680A, *inferred* for the 330's
        revision 2 :re:`chips
        devices/sii680/README.md#pci-configuration-registers-the-driver-touches
-       @8a54a1a03168; inferred; spec page`).
+       @a0754035dc21; inferred; spec page`).
 
 BAR 5 (*software expectation*, ``siimage``): ``0x00``-``0x0f`` are the
 channels' bus-master registers; ``0x80``-``0x87``, ``0x8a`` and

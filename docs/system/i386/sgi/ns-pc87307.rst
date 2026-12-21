@@ -71,7 +71,7 @@ ports ``0x279`` and ``0xa79`` (*established*, Table 2-1). The PROM and Linux
 write ports ``0x2e`` and ``0x2f`` directly with no key sequence, so the
 board uses the motherboard mode with these ports (*software expectation*,
 PROM 1.1005 and Linux; :re:`chips
-devices/ns-pc87307/README.md#configuration-protocol-established-pp24-27 @8a54a1a03168; software
+devices/ns-pc87307/README.md#configuration-protocol-established-pp24-27 @a0754035dc21; software
 expectation; software`). The model provides only that mode and these ports,
 and writing other base address bits to the second configuration register
 (index ``0x22``) has no effect on the decode (*approximation*).

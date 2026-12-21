@@ -1255,7 +1255,7 @@ Model limits
   both revisions: an empty FIFO reads 63 at revision 2, and the six-bit
   count wraps at revision 1, where 0 means empty or full
   (:re:`crime devices/gbe/gbe.md#chip-revision-and-the-colour-map-fifo
-  @02f51048c9b3; software expectation; software`). The model reads 0 at
+  @2ad7301718ac; software expectation; software`). The model reads 0 at
   revision 1 and 63 at revision 2. No hardware read of either revision is
   known.
   Linux's ``gbefb.c`` waits while ``cm_fifo >= 63``, treating the value

@@ -48,7 +48,7 @@ Identity
 Register 0 reads ``0xc001`` after reset: INIT and PDNO set, revision
 identification 1. The data sheet gives the reset value and calls the
 first version of the part "0001" :src:`ad1843-rev0 p. 28`, *established*
-(:re:`chips devices/ad1843/README.md#behaviour-summary @8a54a1a03168;
+(:re:`chips devices/ad1843/README.md#behaviour-summary @a0754035dc21;
 established; spec page`).
 
 The OpenBSD report of an O2 prints ``AD1843 rev 1`` for the audio device

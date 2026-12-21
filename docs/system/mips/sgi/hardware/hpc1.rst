@@ -96,7 +96,7 @@ Registers are 32-bit slots. A one-byte or two-byte register uses a lane of
 its slot, and the header gives two addresses for one lane, one per byte
 order: the auxiliary byte is at ``+0x1bf`` for a big-endian processor and at
 ``+0x1bc`` for a little-endian one (*software expectation*, :re:`chips
-devices/hpc1/README.md#address-window @8a54a1a03168; software expectation;
+devices/hpc1/README.md#address-window @a0754035dc21; software expectation;
 software`). The model is
 big-endian: it takes a byte, halfword or word access at its natural
 alignment and reads a narrow register from the lane of its word that a

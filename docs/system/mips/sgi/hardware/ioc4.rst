@@ -77,8 +77,8 @@ Identity and placement
 
 The IOC4 is vendor ``0x10a9``, device ``0x100a`` in OpenBSD ``pcidevs``
 and Linux ``pci_ids.h``, a *software expectation* (:re:`chips
-devices/ioc4/README.md#what-identifies-the-chip-software-expectation
-@8a54a1a03168; software expectation; software`). A published Origin
+devices/ioc4/README.md#what-identifies-the-chip-established
+@a0754035dc21; software expectation; software`). A published Origin
 350 dmesg reports it at revision ``0x53``
 (:src:`miod-openbsd-sgi-story Origin 350 support`), *observed*. The
 model reports that revision for every IO9.

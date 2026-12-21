@@ -1232,7 +1232,7 @@ The general vector carries the cause bits:
   the failure, an *approximation*. No named host-interface cause bit is a
   response error, and whether the chip has one of its own for a failed DMA
   is *unknown* (:re:`kona devices/hip/README.md#where-a-failed-host-dma-is-reported
-  @4f777effef39; unknown; software`).
+  @665c6c47ee41; unknown; software`).
 - Low water, bit 1: raised, with the vector, when display-list work and
   every word behind it are done, if the enable register has bit 1 set, and
   at once when bit 1 is enabled on an idle pipe, so that a thread waiting
@@ -1305,7 +1305,7 @@ A real pipe whose host read gets no reply is *inferred* to raise bit 8
 (``0x100``) of the XG error register at XG+0x6c, not the host-interface
 cause bit above; the model sets no XG error, an *approximation*
 (:re:`kona devices/hip/README.md#where-a-failed-host-dma-is-reported
-@4f777effef39; inferred; software`).
+@665c6c47ee41; inferred; software`).
 
 
 .. _sgi-kona-drawing:

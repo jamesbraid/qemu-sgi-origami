@@ -417,7 +417,7 @@ capture held prints B, so the board reads ``0x40`` in the low byte
 (*software expectation* for the decode, *observed* for revision B; that the
 three bits are a revision number is *inferred*, :re:`gr2
 devices/ge7/registers.md#register-revision
-@6ad9107d720a; inferred; software`). The
+@8a238b82d7f0; inferred; software`). The
 model's engine reads 1, revision A (*approximation*: its revision constant
 predates the decode). The kernel and the 4.0.5D PROM store 0 there and read
 it back, keeping bits 7:5 (*software expectation*, :src:`ip20-prom-4.0.5`

@@ -443,7 +443,7 @@ Physical addresses, as the memory controller decodes them; kseg0 and kseg1
 add ``0x80000000`` and ``0xa0000000`` to any address below ``0x20000000``
 (:re:`chips
 platforms/ip20/address-map.md#indigo-r4000-ip20-physical-address-map-and-the-proms-mc-set-up
-@8a54a1a03168; established; spec page`).
+@a0754035dc21; established; spec page`).
 
 .. list-table::
    :header-rows: 1

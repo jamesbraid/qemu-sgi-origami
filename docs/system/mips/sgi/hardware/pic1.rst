@@ -307,7 +307,7 @@ A descriptor is five big-endian words, 20 bytes (*software expectation*: the
 IRIX descriptor builders, the PROM's builder at ``0xbfc06d08``
 (:src:`ip12-prom-4.0.1c`) and the order of the chip's read-only descriptor
 registers agree; :re:`chips devices/pic1/README.md#graphics-dma
-@8a54a1a03168; software expectation; software`). What bits 12, 14 and 31 and
+@a0754035dc21; software expectation; software`). What bits 12, 14 and 31 and
 the stride do is *inferred*:
 
 .. list-table::

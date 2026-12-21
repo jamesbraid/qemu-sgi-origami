@@ -58,8 +58,8 @@ is set (:src:`wd-wd33c93a-nov1990 6.3.2`, *established*), register ``0x03``
 reads 9 after a Reset with own ID bit 5 set and zero otherwise (published
 ``hinv`` captures print revision 9 for the A part, *observed*; that bit 5 is
 what makes the byte non-zero is *inferred*; :re:`chips
-devices/wd33c93/README.md#chip-revision-detection-software-expectation-for-the-sequence-revision-values-inferred
-@8a54a1a03168; observed; measurement`) and register ``0x1a`` does not exist,
+devices/wd33c93/README.md#chip-revision-detection-established-for-the-sequence-revision-values-inferred
+@a0754035dc21; observed; measurement`) and register ``0x1a`` does not exist,
 so the queue tag register reads all ones and ignores writes (*established*
 for the A part).
 The board's clock is *unknown*; the model has no clock, so the selection
@@ -175,7 +175,7 @@ and the interrupt is set, so the auxiliary status reads ``0x80``
 (*inferred*: the notes read it from the NetBSD probe). The A part's master
 reset clears own ID and the ER, ES and DSP bits (7:5) of the source ID
 register, and leaves its low nibble alone (:re:`chips
-devices/wd33c93/README.md#indirect-register-access-established @8a54a1a03168;
+devices/wd33c93/README.md#indirect-register-access-established @a0754035dc21;
 established; spec page`). The WD33C93's master reset cleared every register
 (:src:`wd-wd33c93a-nov1990`, application note E062-B, difference 23,
 *established*), so the model keeps the other registers. The address register's

@@ -354,7 +354,7 @@ write to a read-only register logs ``LOG_GUEST_ERROR``.
        expectation*), the chip's own meaning is *inferred* and no source
        gives a reset value for the ISP12160 (:re:`chips
        devices/isp1040/README.md#bus-interface
-       @e11ddacbf4b8; inferred; software`).
+       @a0754035dc21; inferred; software`).
    * - ``0x08``
      - Bus control
      - 0
@@ -1259,7 +1259,7 @@ is loaded and answers NOT READY (no medium) if it is not.
        answer invalid field. A target must accept byte 1 equal to 1 as well
        as 0 (*software expectation*, :re:`chips
        devices/scsi-tapes/README.md#which-opcodes-irix-issues
-       @183d573319ee; software expectation; software`).
+       @a0754035dc21; software expectation; software`).
    * - ``0x08``
      - READ(6)
      - See below.
@@ -1520,7 +1520,7 @@ The identity, class, revision, Status, BAR layout, expansion ROM base
 register and interrupt pin are *observed* for these two parts, as is a
 non-zero expansion ROM base with decode disabled (:re:`chips
 devices/isp1040/README.md#identity-and-revision
-@e11ddacbf4b8; observed; measurement`). The
+@a0754035dc21; observed; measurement`). The
 Command, cache line, Latency Timer and base values are what the
 machine read after firmware initialisation, so the expansion ROM base values
 ``0x210000`` and ``0x410000`` are an *approximation*. That the firmware

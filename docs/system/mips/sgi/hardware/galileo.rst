@@ -643,7 +643,7 @@ Octane option port, beside an ``sgi-mgras`` board; the board is not fitted
 by default. Three archived ``hinv -mv`` listings place the board in
 widget 11 and its graphics board in widget 12 (:re:`chips
 devices/octane-digital-video/README.md#1-identity
-@8a54a1a03168; observed; measurement`). The examples and tests here use
+@a0754035dc21; observed; measurement`). The examples and tests here use
 widget 10, an *approximation*; the installation guide puts option boards in
 XIO slots B, C and D and does not name a widget number (pp. 13-14). It
 carries a Bridge with the board's name line. Its registers need a graphics

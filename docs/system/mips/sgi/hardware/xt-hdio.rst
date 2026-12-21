@@ -114,7 +114,7 @@ Identity
      - *software expectation*: the header defines ``KLTYPE_XTHD`` (``0x69``)
        and ``KLSTRUCT_XTHD`` (31)
      - Linux 5.3 (:re:`chips devices/xthd/README.md#2-identity-as-the-software-prints-it
-       @fc0ee0f62172; software expectation; software`). The component class
+       @a0754035dc21; software expectation; software`). The component class
        only: it gives no widget number, register or interrupt.
    * - OpenBSD defines ``KLSTRUCT_XTHD`` as 31 in
        ``sys/arch/sgi/include/mnode.h`` and names component 31 "xthd" in
@@ -228,7 +228,7 @@ colour-space conversion in real time (:src:`007-3968-003 3`,
 :src:`007-3968-003 4`, *established*). The guide for release 1.1 says up
 to 13 bits of RGB in memory (:src:`007-3968-002 3`); the two agree if each
 13-bit component sits in 16 bits, *inferred* (:re:`chips devices/xthd/README.md#1-what-the-board-is
-@e11ddacbf4b8; inferred; spec page`).
+@a0754035dc21; inferred; spec page`).
 
 Genlock and timing
 ==================

@@ -1076,7 +1076,7 @@ Model limits
   (zero, all ones and zero) are the model's choice, each an
   *approximation*. The drivers need at least 781 and 1,656 words; the real
   depths and reset state are *unknown* (:re:`psitech
-  devices/rad4/README.md#limits @9e99d20d9b04; approximation; software`).
+  devices/rad4/README.md#limits @7b01063065fc; approximation; software`).
 - Only the driver's 13 mode sequences produce a display. Timing words are
   matched, not interpreted. Frame events run at the rate the tables and
   the PLL bytes give.

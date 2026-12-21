@@ -128,7 +128,7 @@ Reset and the presence probe
 Reset clears both command registers and the transmit status register, clears
 bits 5 to 0 of the receive status and sets the old/new bit of both
 (*established*, data sheet p. 4-8; :re:`chips
-devices/seeq_8003/README.md#reset @8a54a1a03168; established; spec page`).
+devices/seeq_8003/README.md#reset @a0754035dc21; established; spec page`).
 The station address registers are not listed among the cleared ones
 (*inferred*: the data sheet says nothing).
 Whether reset clears the control byte is *unknown*; the model clears it
