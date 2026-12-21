@@ -1650,8 +1650,9 @@ static void test_rad4_head_is_not_steerable(void)
 }
 
 /*
- * Head 0 (channel 0) is the one steerable head and reports the DAC cursor's
- * image origin while the cursor is enabled; the other heads have no cursor.
+ * Head 0 (channel 0) is the one steerable head and reports the glyph cursor's
+ * box origin, else the DAC cursor's, while one is enabled; the other heads
+ * have no cursor.
  */
 #define KONA_INDIRECT_SELECT (0x20000000000ULL + 11 * 0x1000000 + 0x8003c0)
 #define KONA_INDIRECT_DATA   (0x20000000000ULL + 11 * 0x1000000 + 0x8003d0)
@@ -1716,6 +1717,33 @@ static void test_kona_head_0_is_steerable_with_its_cursor(void)
     v_stats(v);
     g_assert_cmpint((int32_t)le32(blk + 8), ==, -2);
     g_assert_cmpint((int32_t)le32(blk + 12), ==, -16);
+    v_close(v);
+}
+
+/* IRIX draws the XMAP glyph cursor and leaves the DAC's off; head 0 reports it. */
+static void kona_xmap(QTestState *qts, uint32_t selector, uint32_t value)
+{
+    qtest_writel(qts, KONA_INDIRECT_SELECT, selector);
+    qtest_writel(qts, KONA_INDIRECT_DATA, value);
+}
+
+static void test_kona_head_0_reports_the_glyph_cursor(void)
+{
+    QTestState *qts = shared_kona(0);
+    Viewer *v = open_sgi();
+    const uint8_t *blk = steer_block(v, SGI_HEAD);
+
+    /* The position fields carry the box's corner plus 32; mode 2 shows it. */
+    kona_xmap(qts, 0x102, (100 + 32) | (50 + 32) << 13);
+    kona_xmap(qts, 0x103, 2);
+    v_stats(v);
+    g_assert_cmpuint(le32(blk + 4), ==, 2);
+    g_assert_cmpint((int32_t)le32(blk + 8), ==, 100);
+    g_assert_cmpint((int32_t)le32(blk + 12), ==, 50);
+    kona_xmap(qts, 0x102, (101 + 32) | (49 + 32) << 13);
+    v_stats(v);
+    g_assert_cmpint((int32_t)le32(blk + 8), ==, 101);
+    g_assert_cmpint((int32_t)le32(blk + 12), ==, 49);
     v_close(v);
 }
 
@@ -1910,6 +1938,8 @@ int main(int argc, char **argv)
                    test_sgi_impact_reset_with_compose_out);
     qtest_add_func("display-shm-machine/kona-head-0-steerable-with-cursor",
                    test_kona_head_0_is_steerable_with_its_cursor);
+    qtest_add_func("display-shm-machine/kona-head-0-glyph-cursor",
+                   test_kona_head_0_reports_the_glyph_cursor);
     qtest_add_func("display-shm-machine/kona-retrace-during-compose",
                    test_kona_retrace_during_compose);
     qtest_add_func("display-shm-machine/vga-head", test_vga_head);

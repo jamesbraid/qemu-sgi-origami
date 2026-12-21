@@ -4,7 +4,7 @@
 [wrap-git]
 directory = sgi-engines
 url = https://github.com/jamesbraid/iris.git
-revision = aa05aac8e073046ab94146f3eaf307d63636cf20
+revision = 9cfac1c725a95561b1ebacf285d3f57e39f7f530
 depth = 1
 patch_directory = sgi-engines
 
