@@ -207,7 +207,7 @@ status word and changes processor-disable bits while starting other
 processors: chips ``platforms/ip30/dual-processor.md`` at ``78940c07``, G3
 and G4 (PROM at :src:`ip30-prom-4.17 0x1fc00878-0x1fc008a0`), *software
 expectation*. NVRAM holds a CPU-disable word and
-a ``bootmaster`` variable (chips ``platforms/ip30/prom-environment.md``,
+a ``bootmaster`` variable (chips ``software/firmware/ip30/prom-environment.md``,
 *established*).
 
 G-E9. **The kernel launches the second processor through MPCONF.** 128-byte

@@ -29,7 +29,7 @@ Sources
 
 In the chips repository this page draws on ``devices/lithium/README.md``,
 ``devices/lithium/audio.md``, ``devices/lithium/registers.md``,
-``software/visws/firmware.md``, ``software/visws/boot-path.md``,
+``software/firmware/visws/firmware.md``, ``software/firmware/visws/boot-path.md``,
 ``software/visws/nt-hal.md``, ``software/visws/emulator-requirements.md``,
 ``platforms/visws/README.md``, ``platforms/visws/interrupts.md`` and the audio
 questions in ``questions/visws-audio-open.md`` (cited below as "question"

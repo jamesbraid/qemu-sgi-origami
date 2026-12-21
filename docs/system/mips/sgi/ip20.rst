@@ -252,7 +252,7 @@ is the source for the protocol, see :doc:`hardware/hpc1`).
 It holds the PROM's environment, including the ``console`` variable and the
 ``netaddr`` record, and the station address, the six-byte ``eaddr`` record
 at byte 250, which the PROM write-protects (*software expectation*,
-:src:`ip20-prom-4.0.5` and the notes' ``platforms/ip20/prom-software.md``).
+:src:`ip20-prom-4.0.5` and the notes' ``software/firmware/ip20/prom-software.md``).
 Byte ``2n`` is the high byte of word ``n``, so the file holds the words in
 the order the PROM reads them. Other boards in the family keep the station
 address elsewhere in the EEPROM (*unknown*: the offsets are not read).
