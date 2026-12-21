@@ -80,6 +80,11 @@ fn sext12(value: u32) -> i32 {
     ((value >> 12 & 0xfff) as i32 ^ 0x800) - 0x800
 }
 
+/// A 12-bit two's complement field in the low bits, as IRIX packs the cursor position.
+fn low12(value: u32) -> i32 {
+    ((value & 0xfff) as i32 ^ 0x800) - 0x800
+}
+
 // The C code divides by zero here; a zero period has no rows to resolve.
 fn distance(point: u32, start: u32, period: u32) -> u32 {
     if period == 0 {
@@ -446,10 +451,10 @@ pub fn cursor_position(scan: &GbeScan) -> Option<(i32, i32)> {
     if xp <= 54 || yp == 0 {
         return None;
     }
-    let cx = i32::from(scan.crs[0] as i16)
+    let cx = low12(scan.crs[0])
         + distance(lo(scan.vt[15]) % xp, lo(scan.vt[18]), xp) as i32
         - 54;
-    let cy = i32::from((scan.crs[0] >> 16) as i16)
+    let cy = low12(scan.crs[0] >> 16)
         + sext12(scan.vt[18])
         + distance(lo(scan.vt[16]) % yp, hi(scan.vt[4]), yp) as i32;
     Some((cx, cy))
@@ -781,6 +786,14 @@ mod tests {
         assert!(row(&mut scan, &mut env, 2, 8)
             .iter()
             .all(|&dot| dot == COLOR));
+    }
+
+    #[test]
+    fn cursor_position_is_two_12_bit_fields() {
+        let (mut scan, _) = scene();
+        // IRIX packs x less the hot spot in 11:0 and y less it in 27:16, both masked to 12 bits.
+        scan.crs[0] = 0xffd << 16 | 0xffb;
+        assert_eq!(cursor_position(&scan), Some((-5 - 35, -3)));
     }
 
     #[test]

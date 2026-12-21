@@ -877,8 +877,14 @@ The hardware cursor is 32 by 32 pixels with three colours and a
 transparent value, or a crosshair (:src:`sgi-gbe-1.1-spec p. 21-22`),
 *established*:
 
-- CRS_0 holds ``crs_posx`` in 15:0 and ``crs_posy`` in 31:16. The
-  coordinates are signed in the model.
+- CRS_0 holds ``crs_posx`` in 15:0 and ``crs_posy`` in 31:16 in the
+  specification's table, whose text gives them 12 bits. The IRIX kernel
+  writes x less the hot spot in bits 11:0 and y less it in bits 27:16
+  (:re:`crime software/kernel/functions.md#dispatch-cursor-and-video-services
+  @02f51048c9b3; software expectation; software`), and NetBSD writes 16-bit
+  values. The model reads the low 12 bits of each half as two's complement,
+  which agrees with both for values from -2048 to 2047 (*inferred*); the
+  silicon's width is *unknown*.
 - CRS_1 bit 0 enables the cursor and bit 1 selects the crosshair.
 - CRS_CM[1..3] hold the three colours. Glyph value 0 is transparent.
 - CRS_GLY[0..63] hold the glyph, 16 two-bit pixels per word, left pixel in

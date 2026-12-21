@@ -726,7 +726,10 @@ static void test_sgi_gbe_cursor_position(void)
                                  (uint16_t)-31);
     assert_cursor_reported(v, SGI_HEAD, -31, -1);
 
+    /* IRIX packs x and y less the hot spot as 12-bit fields: x 0 and hot 5. */
     qtest_writel(qts, GBE_VT(18), (1344 - 54));
+    qtest_writel(qts, GBE_CRS_0, 0xffbu << 16 | 0xffb);
+    assert_cursor_reported(v, SGI_HEAD, -5, -5);
 
     /* IRIX moves the cursor with CRS_CTL clear; the viewer never sees none. */
     qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
