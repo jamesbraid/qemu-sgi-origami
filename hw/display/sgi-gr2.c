@@ -713,6 +713,8 @@ static void gr2_retrace(void *opaque)
     iris_engine_frame(s->engine, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
     if (sgi_gr2_cursor_position(s->engine, &x, &y)) {
         sgi_scanout_cursor_report(&s->scanout, x, y);
+    } else {
+        sgi_scanout_cursor_hide(&s->scanout);
     }
     gr2_pump(s);
     qemu_irq_pulse(s->irq[1]);

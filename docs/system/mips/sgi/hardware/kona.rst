@@ -1378,9 +1378,16 @@ The engine draws channel 0's cursor into the picture, the XMAP glyph cursor
 that the IRIX X server uses or else the DAC cursor, and gives the origin of
 the glyph's box, else of the DAC's image when that is enabled in X11 mode; it
 has no other channel's, an *approximation*. Head 0, which shows channel 0 when
-that runs, reports the origin less its window as the guest cursor and is the
-one head that offers pointer steering. The origin stands for the pointer's
-position, an *approximation*: the image's hot spot is not known.
+that runs, reports the origin less its window as the guest cursor, tells a
+viewer there is none while neither cursor shows, and is the one head that
+offers pointer steering. The origin stands for the pointer's position, an
+*approximation*: the image's hot spot is not known. The kernel writes the XMAP
+position relative to the owning channel's rectangle (:re:`kona
+devices/dg/README.md#cursor @4f777effef39; software expectation; software`) and
+the engine draws that number as a coordinate of the managed area. Less the
+window, it is where the glyph shows on head 0; it equals the hardware's place
+only where channel 0's window starts at the managed area's origin, an
+*approximation*.
 
 .. _sgi-kona-gvo:
 
