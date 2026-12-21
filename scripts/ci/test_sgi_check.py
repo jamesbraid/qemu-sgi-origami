@@ -2182,6 +2182,28 @@ class DocsAndScriptsMode(unittest.TestCase):
                               sgi_check.SOURCE / script])
 
 
+class UnlistedScriptTests(unittest.TestCase):
+    def test_the_tree_lists_every_script_test(self):
+        self.assertEqual(sgi_check.unlisted_script_tests(), [])
+
+    def test_a_file_in_no_suite_list_is_named_and_fails_the_scripts_mode(self):
+        with tempfile.TemporaryDirectory() as d:
+            tests = Path(d, 'scripts/tests')
+            tests.mkdir(parents=True)
+            for name in ('test_sgi_model_generator.py',
+                         'test_forgotten.py', 'helper.py'):
+                (tests / name).touch()
+            self.assertEqual(sgi_check.unlisted_script_tests(Path(d)),
+                             ['scripts/tests/test_forgotten.py'])
+        with mock.patch.object(sgi_check, 'unlisted_script_tests',
+                               return_value=['scripts/tests/test_x.py']), \
+                mock.patch.object(sgi_check, 'run_scripts') as run_scripts, \
+                self.assertRaises(SystemExit) as raised:
+            sgi_check.main(['scripts', '--python', '/usr/bin/python3'])
+        self.assertIn('scripts/tests/test_x.py', raised.exception.code)
+        run_scripts.assert_not_called()
+
+
 class DisplayConformanceScript(unittest.TestCase):
     """tests/qtest/display-shm-conformance.sh against stand-in QEMU and suite."""
 
