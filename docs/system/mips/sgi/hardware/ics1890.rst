@@ -47,8 +47,11 @@ The datasheet's identity tables give words ``0x0015`` and ``0xf423``; model
 2 is the ICS1890 and revision 3 is the J release or later
 :src:`ics1890-rev-g p. 23-24`, *established*. The three boot logs decode to
 the same words at address 1, *observed* on Octanes from 2005 and 2019
-(:src:`lore-seufer-octane-2005 PHY probe`,
-:src:`lore-kinard-octane-2019 attached dmesg`). On the reference Octane2,
+(:src:`lore-seufer-octane-2005 lines 172-178`,
+:src:`lore-walker-octane-2005 PHY probe`,
+:src:`lore-kinard-octane-2019 attached dmesg`). The Seufer log was re-read
+by an independent reviewer; the other two were decoded once, the 2019 one
+from a base64 attachment. On the reference Octane2,
 board ``030-1467-001`` revision B, the :term:`PROM`'s last MII transaction read
 register 1 at address 1 and got ``0x7809``
 (:ref:`sgi-ics1890-measurements`), so a PHY answers at address 1 on that

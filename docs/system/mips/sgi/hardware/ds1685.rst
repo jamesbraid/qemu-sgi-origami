@@ -99,9 +99,15 @@ software`):
 Each select owns ``0x20000`` bytes of IOC3 address space. The model maps
 four bytes at the base of each, one device region per port, and answers on
 every byte position of that word. In the model, OpenBSD's byte accesses
-reach offset 0 and Linux's reach offset 3, because Linux inverts the low
-two address bits of every byte access on this machine. A port that decoded
-only offset 0 would never be reached by Linux. Beyond the first four bytes
+reach offset 0 and Linux's reach offset 3. OpenBSD gives the IOC3 the
+plain, non-swizzling :term:`Bridge` tag and the clock driver addresses
+offset 0 (:src:`openbsd-sgi 2df91d80c104 sys/arch/sgi/xbow/xbridge.c`,
+``xbridge_probe_device_hook``). Linux inverts the low two address bits of
+every byte access on this machine (:src:`linux db2ddb871435
+arch/mips/include/asm/mach-ip30/mangle-port.h`, ``__swizzle_addr_b``, applied
+by the memory accessors in ``arch/mips/include/asm/io.h``), both a *software
+expectation*. A port that decoded only offset 0 would never be reached by
+Linux. Beyond the first four bytes
 the device decodes nothing. How far up its span the real select answers is
 *unknown*; the IOC3 byte-bus timing description or a trace of the :term:`PROM`
 touching those windows would settle it.
