@@ -1458,10 +1458,12 @@ moved. None of these is a measured hardware result.
 The miscellaneous error mask enables widget 0 and both engines (bits 0,
 4, 8); the chip clears a bit to shut a source down after an error and
 software sets it again (``hubio.h``), a *software expectation*. The
-model resets it to ``0x111``, *inferred*: the vendor's system-level
-diagnostic fails a freshly booted node whose engine bits are clear
-without writing them first, and no PROM store sets them. The model never
-shuts a source down.
+model resets it to ``0x111``, the value of the PROM 6.210 register table
+(:re:`chips devices/bedrock_ii/README.md#reset-values
+@8a54a1a03168; software expectation; software`); that the bits mean
+"enabled" is *inferred*. No PROM store sets them, and the vendor's
+system-level diagnostic fails a freshly booted node whose engine bits are
+clear without writing them first. The model never shuts a source down.
 
 .. _sgi-bedrock-ni:
 

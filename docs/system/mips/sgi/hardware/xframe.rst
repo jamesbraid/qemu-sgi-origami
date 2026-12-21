@@ -89,7 +89,11 @@ and Tezro. It does not list the Origin 200 or the Origin 2000
        subsystem vendor.
    * - Subsystem ID
      - ``0``. Property ``subsystem-id``.
-     - *unknown*. No source states the SGI card's subsystem device ID.
+     - The IRIX xg driver's probe table pairs subsystem vendor ``0x10a9`` with
+       subsystem ID ``0x8020`` for both Xframe I device IDs, a *software
+       expectation* (:re:`chips devices/xframe/README.md#product-and-pci
+       @8a54a1a03168; software expectation; software`). What the card itself
+       reports is *unknown*: no capture of one is held.
    * - Class, revision
      - Ethernet controller ``0x0200``, revision ``0``
      - *approximation*. The SGI card's revision is *unknown*.
