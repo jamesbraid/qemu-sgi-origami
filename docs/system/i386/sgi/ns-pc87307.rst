@@ -41,7 +41,7 @@ one ambiguity, and the page says where.
 
 How the Visual Workstation uses the chip comes from the board page and from
 the chips repository (``github.com/jamesbraid/chips``):
-``software/visws/boot-path.md``, ``software/visws/nt-hal.md`` and
+``software/firmware/visws/boot-path.md``, ``software/visws/nt-hal.md`` and
 ``software/visws/emulator-requirements.md``. They record what the system
 firmware (the "PROM", release 1.1005), Linux (kernels 2.2 to 3.14) and SGI's
 Windows NT 4.0 hardware abstraction layer (the "HAL") do to the chip. Those
@@ -231,7 +231,7 @@ registers (*established*, Section 2.3.1, p. 27, and Tables 2-12 to 2-20, pp.
 
 The numbers 0 to 8 are *established* (datasheet block diagram, p. 1) and
 the PROM's use of devices 5 and 6 as the second and first UART is a
-*software expectation* (PROM 1.1005, chips ``software/visws/boot-path.md``).
+*software expectation* (PROM 1.1005, chips ``software/firmware/visws/boot-path.md``).
 That the PROM activates devices 0 to 8 in the 26 writes of its Super I/O
 step is a *software expectation* (PROM 1.1005). The HAL reaches devices 0,
 5, 6, 3, 4 and 1 for IRQs 1, 3, 4, 6, 7 and 12 (*software expectation*, HAL).
@@ -491,12 +491,12 @@ The PROM enables logical devices 5 and 6 and writes nothing else to either,
 so they keep the part's reset values, ``0x2f8`` on IRQ 3 for device 5 and
 ``0x3f8`` on IRQ 4 for device 6 (*software expectation*, PROM 1.1005 boot
 block ``0xffffc392`` to ``0xffffc3b2``, chips
-``software/visws/prom-super-io-power-l2-hinv.md``). On the model, the PROM
+``software/firmware/visws/prom-super-io-power-l2-hinv.md``). On the model, the PROM
 monitor's ``ioread`` of the device registers returns those values for both
 devices on ``visws320`` and for device 5 on ``visws540``. The guests do not
 offer the second port (:ref:`sgi-visws-guests`). The owner's guides list one
 serial connector (*established*, chips
-``software/visws/prom-super-io-power-l2-hinv.md``); whether UART 2 is wired is
+``software/firmware/visws/prom-super-io-power-l2-hinv.md``); whether UART 2 is wired is
 *unknown*, as the table below says.
 
 In a PROM-only run on ``visws320``, writes to ``0x2f8`` reached the host's

@@ -31,8 +31,8 @@ Sources
 =======
 
 In the chips repository this page draws on ``devices/cobalt/README.md``,
-``devices/cobalt/registers.md``, ``software/visws/firmware.md``,
-``software/visws/boot-path.md``, ``software/visws/nt-hal.md``,
+``devices/cobalt/registers.md``, ``software/firmware/visws/firmware.md``,
+``software/firmware/visws/boot-path.md``, ``software/visws/nt-hal.md``,
 ``software/visws/emulator-requirements.md``,
 ``platforms/visws/README.md``, ``platforms/visws/interrupts.md`` and
 ``platforms/visws/boards-320-540.md``. In the cobalt repository it draws on

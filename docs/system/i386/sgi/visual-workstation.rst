@@ -66,12 +66,12 @@ Review. The chips HAL pages have had independent review
 hand-off (chips commits ``ce7405d8``, ``a0abb8ad`` and ``be15d5ab``) and the
 audio page (``15ebb063``). The PROM was first run on the model after that
 review (see "Firmware start and hand-off"), and "Gaps in this
-trace" in ``software/visws/boot-path.md`` lists the routines not read. The
+trace" in ``software/firmware/visws/boot-path.md`` lists the routines not read. The
 chips HAL hot-path page (``software/visws/hal-hot-path.md``) has had two
 independent reviews (chips commit ``7bf0cf82``). The PROM 1.1005 ARC read
 (``software/visws/boot-path.md``, "ARC firmware services, tree and
 descriptors", chips commit ``3dde05c8``) has not been reviewed, and a fact that
-rests only on it says so. The chips ``software/visws/prom-console-path.md`` and
+rests only on it says so. The chips ``software/firmware/visws/prom-console-path.md`` and
 the HR-EXP rows of ``software/visws/hal-requirements.md`` are not yet
 re-reviewed either, and facts that rest only on them say so.
 
@@ -2148,7 +2148,7 @@ Serial ports
 
 The PROM publishes one serial node, ``COM1``, and no second one (*software
 expectation*, PROM 1.1005 string search, chips
-``software/visws/prom-super-io-power-l2-hinv.md``, "Second serial port"). On
+``software/firmware/visws/prom-super-io-power-l2-hinv.md``, "Second serial port"). On
 both machines the PROM's ``hinv -t -p`` lists one serial controller. On
 ``visws320`` the NT 4.0 registry node of that controller reads COM1 at
 ``0x3f8`` on IRQ 4, and the NT 4.0 registry and the Windows 2000 serial map
@@ -2173,7 +2173,7 @@ kernel structures, and the 264 KB between the two systems is unexplained.
 Graphics memory is one candidate. The HAL takes it from the firmware's
 descriptor list in 4 MiB units (:ref:`sgi-visws-cobalt`), and the PROM's
 default setting carves out 12 MiB (*software expectation*, chips
-``software/visws/boot-path.md``, the graphics memory split), a third of the
+``software/firmware/visws/boot-path.md``, the graphics memory split), a third of the
 shortfall. The model's setting was not read in these runs. The registry
 export of a real 512 MB machine lists 455.1 MiB of RAM and nine reserved
 ranges totalling 56 MiB (*observed*, cobalt

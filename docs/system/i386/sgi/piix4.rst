@@ -39,7 +39,7 @@ corrects the datasheet, and wins where the two differ. Both give
 
 How the Visual Workstation uses the chip comes from the board page and from
 the chips repository (``github.com/jamesbraid/chips``):
-``software/visws/boot-path.md``, ``software/visws/nt-hal.md`` and
+``software/firmware/visws/boot-path.md``, ``software/visws/nt-hal.md`` and
 ``software/visws/emulator-requirements.md``. They record what the system
 firmware (release 1.1005), Linux (kernels 2.2 to 3.14) and SGI's Windows NT
 4.0 hardware abstraction layer (the "HAL") do to the chip. Those facts are
