@@ -49,7 +49,7 @@ Each bridge answers 16-bit reads of ``0x10a9`` (SGI) at its window offset
 warning when they differ. The PROM's bridge set-up reads the 32-bit word at
 ``0x00`` of bridge A's window and compares it with ``0x100210a9``
 (*software expectation*, PROM 1.0006; PROM 1.1005 drops the message; :re:`chips
-devices/lithium/README.md#what-the-chip-is @8a54a1a03168; software
+devices/lithium/README.md#what-the-chip-is @a0754035dc21; software
 expectation; software`). No Windows binary read
 uses either identifier. The registry
 export reports "Cobalt I/O: 005" and "PCI Bridge: 01" in the firmware's

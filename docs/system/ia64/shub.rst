@@ -243,7 +243,7 @@ core as a bus error. Access is little endian.
      - Stored word. A read before the first write is refused. The PROM writes
        it during memory bring-up and reads it back from a routine outside the
        bring-up path (:re:`chips devices/shub/prom-reset.md#accesses-not-on-the-reset-path
-       @8a54a1a03168; software expectation; software`).
+       @a0754035dc21; software expectation; software`).
    * - ``SH_X_CFG``, ``SH_X_DQCT_CFG``, ``SH_MEM_RED_BLACK``,
        ``SH_MISC_MEM_CFG``, ``SH_PI_MD_RP_CRD_CTL``
      - ``0x1_0001_0020``, ``0028``, ``0058``, ``0060``, ``0078``

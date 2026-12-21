@@ -381,7 +381,7 @@ fails the transaction and logs ``LOG_UNIMP``.
        command-word error types whose address the kernel reads here, and
        what silicon latches for other types is *unknown* (:re:`chips
        devices/heart/README.md#register-inventory
-       @8a54a1a03168; inferred; software`).
+       @a0754035dc21; inferred; software`).
    * - ``0x20``
      - Control, 64-bit view
      - 64
@@ -536,7 +536,7 @@ other bit drives anything. The error command word reads zero and takes
 a store of any value as a clear of its latch, which the model never sets:
 the probe stores zero and the IRIX error handler stores ones, a *software
 expectation* (:re:`chips devices/heart/README.md#register-inventory
-@8a54a1a03168; software expectation; software`).
+@a0754035dc21; software expectation; software`).
 
 After a bus error, including the one a guarded probe of an absent PCI
 device takes, the IRIX 6.5.30 kernel reads ``0x60`` (64-bit), ``0x44``,

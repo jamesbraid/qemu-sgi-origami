@@ -82,7 +82,7 @@ the specification, so it is *unknown* here.
 Two pins, ``VICE_ID(1:0)``, select one of four 1 MiB windows from
 ``0x17000000`` to ``0x173fffff`` on the system bus
 (:src:`099-0123-003 p. 22-23`; :re:`crime
-devices/vice/vice.md#address-map-and-translation @02f51048c9b3;
+devices/vice/vice.md#address-map-and-translation @2ad7301718ac;
 established; spec page`), *established*. The window of a lone VICE
 is ``0x17000000``. The specification says several VICE chips on one bus
 were never tested. The model has no fixed address. It exposes one

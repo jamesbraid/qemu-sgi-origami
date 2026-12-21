@@ -77,7 +77,7 @@ writable. Base address 1 is a memory window, reset 0, whose address bits
 move in 4096-byte steps with the 256-byte register file repeating inside
 the 4 KiB range :src:`adaptec-aic-7870-data-book p. 119-120`, *established*
 for the AIC-7870 and *inferred* for the AIC-7880 (:re:`chips
-devices/aic7880/README.md#register-window @8a54a1a03168; inferred; spec
+devices/aic7880/README.md#register-window @a0754035dc21; inferred; spec
 page`). The model registers a
 256-byte I/O BAR and a 4 KiB memory BAR, always, and the register file
 repeats every 256 bytes inside the memory window.

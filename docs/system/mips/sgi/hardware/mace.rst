@@ -230,7 +230,7 @@ Register accesses to the first five registers must be 32-bit and aligned
 :src:`sgi-mace-2.0-spec p. 162`, *established*. The model answers another
 width with ``LOG_GUEST_ERROR`` and a bus error, and sets the
 illegal-transaction flag (bit 27) in the error flags register
-(:re:`chips devices/mace_pci/README.md#error-behaviour @8a54a1a03168;
+(:re:`chips devices/mace_pci/README.md#error-behaviour @a0754035dc21;
 established; spec page`). The specification says the data result of an
 illegal size is unexpected; the model returns zero and a bus error.
 
@@ -251,7 +251,7 @@ bridge sets error flag bit 31 and address-valid bit 19 and captures the
 address (if bit 19 was clear). It also sets bit 20 for a configuration-space
 abort. Bit 20 stays set when bit 31 is cleared, and after a later I/O-window
 abort, until a reset of the flags (:re:`chips
-devices/mace_pci/README.md#error-behaviour @8a54a1a03168; established; spec
+devices/mace_pci/README.md#error-behaviour @a0754035dc21; established; spec
 page`). The specification records the address of the first error only
 :src:`sgi-mace-2.0-spec p. 162`. A refused I/O-window access sets bit 31
 and 19 only, since the table has no I/O-space bit (inferred).
@@ -294,7 +294,7 @@ back-to-back capable, DEVSEL medium), *established*, while the summary
 above it gives the whole register 0 at reset
 :src:`sgi-mace-2.0-spec p. 162-163`. The table is the more specific, so
 the whole-word reset ``0x6`` is *inferred* (:re:`chips
-devices/mace_pci/README.md#reset-values @8a54a1a03168; inferred; spec
+devices/mace_pci/README.md#reset-values @a0754035dc21; inferred; spec
 page`). Linux and NetBSD place DEVSEL timing elsewhere. The model
 resets the register to ``0x6`` and keeps the two bits on every write.
 
@@ -496,9 +496,9 @@ memory, so byte *i* of a transfer lands at memory byte *i* at every width.
 Both placements are the byte rules that a driver guide's two transfer modes
 imply, *inferred* (:re:`chips
 platforms/ip32/mace-base.md#bus-master-memory-windows
-@8a54a1a03168; inferred; spec page`; the full-unit write is also in
+@a0754035dc21; inferred; spec page`; the full-unit write is also in
 :re:`chips devices/mace_pci/README.md#byte-placement-evidence-line-by-line
-@8a54a1a03168; inferred; spec page`). The model splits a 64-bit access to
+@a0754035dc21; inferred; spec page`). The model splits a 64-bit access to
 the view at ``0x40000000`` into two word accesses and does not exchange the
 halves that the guide gives for that mode, an *approximation*. Without the
 option the view at ``0x40000000`` is an unswapped alias and the low view is
@@ -796,7 +796,7 @@ was never written. The specification does not describe a compare value equal
 to the current count; the chips page infers it matches at once, from the
 equality rule and four compare checks in each cycle, *inferred* (:re:`chips
 devices/mace_timer/README.md#interrupts
-@8a54a1a03168; inferred; spec page`). The model arms nothing and logs
+@a0754035dc21; inferred; spec page`). The model arms nothing and logs
 ``LOG_UNIMP``, an *approximation*. The model's UST starts at reset. The
 register table lists timestamp offsets for video inputs and the video output at
 ``0x340038`` to ``0x34004f``, which are absent: the video block in
@@ -1014,7 +1014,7 @@ reset the status reads ``0x0b``: clock enabled, clock output enabled and
 transmit buffer empty, an *approximation*: the specification's reset table
 gives transmit empty 0, and the drivers and the specification's design
 source expect 1 (:re:`chips devices/mace_ps2/mace-ps2.md#reset
-@8a54a1a03168; inferred; spec page`). Interrupt output is the
+@a0754035dc21; inferred; spec page`). Interrupt output is the
 transmit-empty state with the transmit enable bit, or receive-full with the
 receive enable bit.
 
@@ -1374,7 +1374,7 @@ CONTROL follows the specification's Table 77 (:src:`sgi-mace-2.0-spec p. 150`),
      - Bus error (read only), the model's sticky error status. Writing
        force idle (bit 0 clear) clears it, as it does in the
        specification's example bus engine (:re:`chips
-       devices/mace_i2c/README.md#error-behaviour @8a54a1a03168;
+       devices/mace_i2c/README.md#error-behaviour @a0754035dc21;
        inferred; spec page`).
 
 Bits 3 and 6 are reserved. A configuration write that sets a line

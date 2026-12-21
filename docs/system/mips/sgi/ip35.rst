@@ -497,7 +497,7 @@ with the 40-bit physical address (OpenBSD ``cpu.h`` lines 92-113;
 linux-ip35 ``spaces.h`` lines 13-16; Linux SN1 ``bedrock.h`` lines
 40-44), a *software expectation* (:re:`chips
 platforms/ip35/address-map.md#processor-side-address-spaces
-@8a54a1a03168; software expectation; software`).
+@a0754035dc21; software expectation; software`).
 
 .. list-table::
    :header-rows: 1

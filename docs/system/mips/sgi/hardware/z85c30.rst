@@ -302,7 +302,7 @@ zero after reset or power-on :src:`zilog-z85c30-ps011708 p. 29`
 (*established*). The family user's manual has a per-register table
 (Table 2-7), *established* for the Z85X30 family and *inferred* for the
 Indigo boards, whose part number is unknown (:re:`chips
-devices/z85c30/README.md#reset-values @8a54a1a03168; inferred; spec page`).
+devices/z85c30/README.md#reset-values @a0754035dc21; inferred; spec page`).
 The model takes two of its values, for a hardware and a channel reset: write
 register 15 is ``0xf8`` (so read register 15 reads ``0xf8``) and write
 register 7 prime is ``0x20``. The other registers reset to zero

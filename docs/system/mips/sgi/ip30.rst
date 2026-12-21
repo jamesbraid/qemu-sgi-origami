@@ -674,7 +674,7 @@ What is known:
   chooses which chip select answers at the lower region: 0 for chip
   select 0, 1 for chip select 1 (*established* for the ASIC,
   :src:`bridge-asic-spec-4.0 p. 20 and 115`; :re:`chips
-  platforms/ip30/flash.md#address-window-and-size @8a54a1a03168;
+  platforms/ip30/flash.md#address-window-and-size @a0754035dc21;
   established; spec page`). Its target parts are 256K
   or 512K 16-bit words.
 - OpenBSD names the same two apertures (``ip30.h`` lines 49-55).

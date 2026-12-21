@@ -93,7 +93,7 @@ one. Bridge is part ``0xc002``, manufacturer ``0x036``, *established*
 IRIX kernel dispatches on the same word and part, a *software expectation*
 (:re:`chips
 devices/bridge/README.md#what-identifies-the-chip-and-what-irix-does-with-the-answer
-@8a54a1a03168; software expectation; software`). The model composes the word from its ``revision``, ``part`` and
+@a0754035dc21; software expectation; software`). The model composes the word from its ``revision``, ``part`` and
 ``manufacturer`` properties at reset. The machines set the revision:
 
 .. list-table::

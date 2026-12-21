@@ -99,7 +99,7 @@ Identity
      - The vendor is a *software expectation*: the PROM's PCI diagnostic
        expects ``0x1000`` and its result is dropped, so it tests a driver's
        expectation rather than a read of the part (:re:`chips
-       devices/lsisas1064/README.md#pci-identity-and-resources @183d573319ee; software
+       devices/lsisas1064/README.md#pci-identity-and-resources @a0754035dc21; software
        expectation; software`). The device id is an *approximation* and
        *unknown* on the 330's board. The model uses a placeholder, as the
        Lucent OHCI model does, where the parent's ``0x1000:0x8000`` is a

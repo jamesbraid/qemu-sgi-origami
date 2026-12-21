@@ -63,7 +63,7 @@ The board is a two-port Fibre Channel XIO controller, sold as the XT-FC-2P
 (*observed*, :src:`usenet-3fafc818`). It carries two AIC-1160 chips, one
 per :term:`Bridge` slot (*software expectation*, :re:`chips
 devices/xio_fc/README.md#composition
-@8a54a1a03168; software expectation; software`), and a chip is marked
+@a0754035dc21; software expectation; software`), and a chip is marked
 AIC-1160 (*observed*, :src:`usenet-3adb3ac0`). IRIX reports each port as an
 ``Integral SCSI controller`` with ``Version Fibre Channel AIC-1160,
 revision 2``, and owners also report revision 1 (*observed*,

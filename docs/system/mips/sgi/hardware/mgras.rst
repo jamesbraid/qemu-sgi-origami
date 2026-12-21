@@ -416,7 +416,7 @@ because the stock IDE diagnostic reads them beside ``0x071708``. It fails
 a value below 2 and warns at 5 or above, so only 2 and 3 pass silently.
 It never compares the two bytes with each other (:re:`gr4
 devices/mgras/video-sync.md#6-dac-access-screen-blanking-and-the-identity-checks
-@1b7c52d26d89; software expectation; software`). Bit 3 is 0, an
+@430f284cd624; software expectation; software`). Bit 3 is 0, an
 *approximation*. A 32-bit read returns the
 byte in bits 31:24.
 

@@ -287,7 +287,7 @@ instruction, and a million reads of about seven instructions each span about
 224 ms, far more than 10 ms (at ``shift=0`` they would span about 7 ms), so
 the motion test passes (*inferred*, not measured :re:`chips
 devices/dp8573a/README.md#what-the-loop-waits-for-and-why-a-qemu-run-looked-hung
-@8a54a1a03168; inferred; software`). Without ``-icount`` the virtual clock
+@a0754035dc21; inferred; software`). Without ``-icount`` the virtual clock
 follows the host, and whether the test passes depends on how fast the
 emulator serves an uncached register read.
 
@@ -305,7 +305,7 @@ set and kept: running, with the counters at the date of ``-rtc`` (on the
 with the leap field, interrupt control 1 at ``0x80``, the oscillator failure
 flag clear, which starting the clock does (:re:`chips
 devices/dp8573a/README.md#what-the-loop-waits-for-and-why-a-qemu-run-looked-hung
-@8a54a1a03168; inferred; software`), and every other register zero
+@a0754035dc21; inferred; software`), and every other register zero
 (*approximation*: the board's state at power-up is *unknown*). The
 ``battery-flat`` property starts it as a chip applied for the first time,
 with every counter zero and the flag set. Neither survives QEMU's exit: the

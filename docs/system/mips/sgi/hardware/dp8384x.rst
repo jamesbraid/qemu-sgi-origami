@@ -141,7 +141,7 @@ DP83840A has no register ``0x07`` or ``0x10``-``0x16`` in the model.
      - RO
      - Capability bits fixed, including preamble suppression (bit 6): the
        datasheet default (:re:`chips devices/dp83843/README.md#dp83840a-on-the-origin-200
-       @183d573319ee; established; spec page`). Link and completion are
+       @a0754035dc21; established; spec page`). Link and completion are
        live (below).
    * - ``0x02``
      - Identity 1
