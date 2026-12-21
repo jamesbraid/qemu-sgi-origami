@@ -49,6 +49,7 @@ docs/system/mips/sgi/index.rst
 docs/system/mips/sgi/identity.rst
 docs/system/mips/sgi/interchange.rst
 docs/system/mips/sgi/display-shm.rst
+docs/system/mips/sgi/follow-pointer.rst
 docs/system/devices/sgi-mace-i2c.rst
 docs/system/mips/sgi/glossary.rst
 docs/system/mips/sgi/hardware/baseio.rst

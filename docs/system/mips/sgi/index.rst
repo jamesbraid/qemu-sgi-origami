@@ -59,6 +59,7 @@ each platform page covers its own products.
    identity
    interchange
    display-shm
+   follow-pointer
    measured-machines
    vocabulary
 
