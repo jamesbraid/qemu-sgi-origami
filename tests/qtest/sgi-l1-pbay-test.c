@@ -1531,14 +1531,14 @@ static void test_receive_rules(void)
 
     /*
      * Bytes before the start byte are ignored; a bare start byte inside the
-     * frame is dropped without restarting it; an escape followed by some
-     * other byte drops that byte; a reply to address 0 is accepted.
+     * frame is dropped without restarting it; a reply to address 0 is
+     * accepted.
      */
     {
         const uint8_t wire[] = {
             0x11, 0x22, 0x33,
             0xa0, 0x00, 0x00, 0xa0, 0x00, 0x44, 0x00, q.tag | 0x80, 0x02,
-            0xaa, 0x00, 0x00, 0x00, 0x44,
+            0x00, 0x00, 0x44,
         };
         uint8_t body[] = { 0x00, 0x00, 0x00, 0x44, 0x00, q.tag | 0x80, 0x02,
                            0x00, 0x00, 0x44 };
@@ -1594,6 +1594,39 @@ static void test_receive_rules(void)
     REPLY(&r, &q, 0x00, 0x22);
     bay_read(&r, &q);
     EXPECT_LINK(&q, 0x20, 0x4400, 0x22, 0x00, 0x00);
+    rig_stop(&r);
+}
+
+/*
+ * An escape followed by a byte that is not an escaped one is dropped, and the
+ * receiver stays in the escape state until a terminator: the bytes after it
+ * are dropped too, so a frame that would complete without them does not.
+ */
+static void test_escape_until_terminator(void)
+{
+    Request q, again;
+    Rig r;
+
+    rig_start(&r, true, "", "");
+    bay_read(&r, &q);
+    bay_read(&r, &q);
+    EXPECT_LINK(&q, 0x02, 0x0000);
+    {
+        uint8_t body[] = { 0x00, 0x00, 0x00, 0x44, 0x00, q.tag | 0x80, 0x02,
+                           0x00, 0x00, 0x44 };
+        uint16_t sum = checksum(body, sizeof(body));
+        uint8_t wire[] = {
+            0xa0, 0x00, 0x00, 0x00, 0x44, 0x00, q.tag | 0x80, 0x02,
+            0xaa, 0x00, 0x00, 0x00, 0x44, sum & 0xff, sum >> 8, 0xa5,
+        };
+
+        bay_write(&r, wire, sizeof(wire));
+        bay_read_raw(&r, &again);
+        g_assert_cmpmem(again.body, again.len, q.body, q.len);
+        bay_send(&r, body, sizeof(body), false);
+    }
+    bay_read(&r, &q);
+    EXPECT_LINK(&q, 0x12, 0x4400, 0x00, 0x44);
     rig_stop(&r);
 }
 
@@ -1875,6 +1908,8 @@ int main(int argc, char **argv)
                    test_restart_uses_new_slot);
     qtest_add_func("/sgi-l1-pbay/period", test_poll_period);
     qtest_add_func("/sgi-l1-pbay/receive-rules", test_receive_rules);
+    qtest_add_func("/sgi-l1-pbay/escape-until-terminator",
+                   test_escape_until_terminator);
     qtest_add_func("/sgi-l1-pbay/start-delay-and-resends",
                    test_start_delay_and_resends);
     qtest_add_func("/sgi-l1-pbay/bad-frames-cost-reads",

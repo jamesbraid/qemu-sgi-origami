@@ -1175,7 +1175,6 @@ static void pb_rx_byte(SGIL1Pbay *p, uint8_t b)
         return;
     }
     if (p->rx_escape) {
-        p->rx_escape = false;
         switch (b) {
         case PB_ESC_START:
             b = PB_START;
@@ -1187,8 +1186,10 @@ static void pb_rx_byte(SGIL1Pbay *p, uint8_t b)
             b = PB_ESCAPE;
             break;
         default:
+            /* Dropped; the escape lasts until a terminator, as in the L1. */
             return;
         }
+        p->rx_escape = false;
     } else if (b == PB_ESCAPE) {
         p->rx_escape = true;
         return;

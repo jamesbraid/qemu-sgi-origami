@@ -67,8 +67,9 @@ Receive path
 
 The model follows the handler as read: it ignores every byte before a start
 byte, drops a start byte inside a frame without restarting the frame,
-unstuffs ``0xaa`` followed by ``0xb0``, ``0xb5`` or ``0xba`` and drops any
-other byte after ``0xaa``, ends the frame at the terminator and discards
+unstuffs ``0xaa`` followed by ``0xb0``, ``0xb5`` or ``0xba``, drops any
+other byte after ``0xaa`` and stays in the escape state until a terminator,
+ends the frame at the terminator and discards
 an empty one, *software expectation*. A frame whose first two body bytes
 (little-endian) are neither ``0x0000`` nor the L1's address is dropped to
 its terminator, and the checksum is not checked in this path but by the
