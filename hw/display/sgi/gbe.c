@@ -286,6 +286,7 @@ static void topology_commit(MemoryListener *l)
 }
 
 static void vertical_blank(SGIO2GBEState *s);
+static void write_reg(void *opaque, hwaddr addr, uint64_t value, unsigned size);
 
 /* qtest: what a vCPU access does while a snapshot waits without the BQL. */
 static void pass_intervene(SGIO2GBEState *s)
@@ -299,6 +300,10 @@ static void pass_intervene(SGIO2GBEState *s)
         /* A longer list, fetched by the real blank a register access runs. */
         s->scan.frm[0] = (s->scan.frm[0] & ~(255u << 5)) | 200u << 5;
         vertical_blank(s);
+    } else if (mode == 3) {
+        /* Timing rewritten to a zero line count, as a mode change does. */
+        write_reg(s, A_GBE_VT_XY + 14 * 4, 0, 4);
+        write_reg(s, A_GBE_VT_XY + 4, gbe_lo(s->scan.vt[1]), 4);
     }
 }
 
@@ -1075,6 +1080,10 @@ static void write_reg(void *opaque, hwaddr addr, uint64_t value, unsigned size)
             }
         }
         s->scan.vt[index] = v;
+        /* A damage pass waiting without the BQL must not use the old timing. */
+        if (changed && index) {
+            damage_invalidate(s);
+        }
         if (index <= 1 && !(s->scan.vt[0] & FREEZE) &&
             gbe_lo(s->scan.vt[1]) && gbe_hi(s->scan.vt[1])) {
             s->scan.vt[0] = (gbe_lo(s->scan.vt[0]) % gbe_lo(s->scan.vt[1])) |
