@@ -333,27 +333,43 @@ pending is returned to it.
   a scalar, is logged with ``LOG_UNIMP`` and the requester gets the
   router error reply.
 - To a chunk-transport request, each segment returns as frames of at most
-  113 payload bytes. The first frame of a segment is ``0x3001`` and
-  carries the segment's remaining-segment count in its count byte and the
-  frame's own payload length in its length field. Each later frame is
-  ``0x3003`` while the segment has more, and ``0x3002`` on the frame that
-  exhausts it; their count and length fields are zero. A segment that fits
-  one frame is a single ``0x3001``.
+  113 payload bytes, the way the L1's own writer frames a chain of buffers
+  (*software expectation*; :re:`sysco software/firmware/l1/chunked-request-frames.md#chunked-replies-against-the-stock-ip35-proms-reader @ee043a3f60b5; software expectation; software`).
+  The first frame of the reply is ``0x3001``. Its count byte is the number
+  of segments in the reply and its length field is the whole first
+  segment's length, not the frame's payload. Every other frame of a segment
+  is ``0x3003`` with count and length zero. Each further segment starts
+  with ``0x3002``, a zero count and its own length. No frame closes a
+  segment: a ``0x3002`` only ever starts the next one. A segment that fits
+  one frame is a single ``0x3001``, or ``0x3002`` for a later segment.
 
-  The stock boot firmware was run against this (a stand-in peer, the
-  two-partition Origin 3400, a nonzero ``l2-partition-flag`` on the first
-  C-brick). A 36-byte segment in one ``0x3001`` frame was accepted and its
-  integer used. A 300-byte segment in three frames, with the length field
-  of the ``0x3001`` frame holding the whole 300, made the firmware reject
-  the frame as shorter than that length; with that field holding the
-  frame's own 113 bytes it was accepted, whether the later frames carried a zero length or
-  their own. That is the reader's behavior in a model run, for this
-  firmware version only, not a capture of an L2. A reply of two segments was accepted with each segment's
-  first frame ``0x3001`` and also with only the first, so which the
-  firmware expects of a second segment, and whether it reads one, is
-  *unknown*. The firmware's wait of about four seconds for a reply is
-  *inferred*: with no reply it reported that the wait had failed and went
-  on with the partition ID its controller holds.
+  The stock IP35 PROM's reader takes the length field as the length of the
+  buffer the frame starts, counts buffers down from the ``0x3001`` count
+  byte, and refuses a ``0x3001`` or ``0x3002`` that arrives before the
+  previous buffer is full (frame underflow) and a payload past the length
+  (frame overflow). Run against this framing in a model run (stock PROM
+  6.210, the setup below), it accepted a 300-byte segment, a reply of two
+  150-byte segments and one of 113, 28 and 300 bytes, with no router error,
+  and used the partition number served in the first segment, *observed*.
+  That shows later segments are consumed, not that their data is used.
+
+  The model sent an earlier form of this to the stock boot firmware (a
+  stand-in peer, the two-partition Origin 3400, a nonzero
+  ``l2-partition-flag`` on the first C-brick): the length field held each
+  frame's own payload length and the last frame of a segment was
+  ``0x3002``. A 36-byte segment in one ``0x3001`` frame was accepted and
+  its integer used. A 300-byte segment was refused when the length field
+  held the whole 300, and accepted when it held the first frame's 113
+  bytes. The reader above would give both outcomes (*inferred*): the closing ``0x3002`` arrived
+  while 74 bytes were still expected, and the own-length form made the
+  first buffer complete after one frame, so the reader stopped there and
+  never read the rest. That acceptance therefore says only that the first
+  113 bytes carried what the firmware used. Its two-segment replies,
+  accepted with either one or two ``0x3001`` frames, do not follow from the
+  reader and are not relied on. The
+  firmware's wait of about four seconds for a reply is *inferred*: with no
+  reply it reported that the wait had failed and went on with the partition
+  ID its controller holds.
 
 Segments that are not responses (requests and events from the L2),
 responses that name no requester or one with nothing pending, and

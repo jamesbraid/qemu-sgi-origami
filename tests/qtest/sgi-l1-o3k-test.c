@@ -3828,11 +3828,7 @@ static void test_request_trace(void)
     g_assert_nonnull(strstr(text, "command=0x1006 count=1 args=0000001234"));
 }
 
-/*
- * A chunk event gives each frame's code, count, length field and payload
- * length in both directions. A 300-byte reply is three frames, and the
- * first carries its own payload length, not the segment's.
- */
+/* A 300-byte reply is three frames; the first carries the whole length. */
 static void test_chunk_trace(void)
 {
     g_autofree char *args = NULL;
@@ -3856,12 +3852,14 @@ static void test_chunk_trace(void)
     g_assert_nonnull(strstr(text, "to_node=0 transport=0 channel=16 "
                             "code=0x3001 count=1 length_field=28 payload=28"));
     g_assert_nonnull(strstr(text, "to_node=1 transport=0 channel=16 "
-                            "code=0x3001 count=1 length_field=113 "
+                            "code=0x3001 count=1 length_field=300 "
                             "payload=113"));
     g_assert_nonnull(strstr(text, "code=0x3003 count=0 length_field=0 "
                             "payload=113"));
-    g_assert_nonnull(strstr(text, "code=0x3002 count=0 length_field=0 "
+    g_assert_nonnull(strstr(text, "code=0x3003 count=0 length_field=0 "
                             "payload=74"));
+    g_assert_null(strstr(text, "to_node=1 transport=0 channel=16 "
+                         "code=0x3002"));
     l2_stub_free(stub);
 }
 
@@ -3897,43 +3895,58 @@ static void test_l2_fetch_single_buffer(void)
 }
 
 /*
- * Reply frames carry at most 113 bytes. The first frame of each segment is
- * 0x3001 with the segment's remaining-count byte and the frame's own payload
- * length; the others are 0x3003 while the segment has more and 0x3002 on the
- * frame that exhausts it, with a zero length field. The stock reader took the
- * single-frame and three-frame forms of this in a boot run and refused a
- * 0x3001 frame that carried the whole segment's length; the sizes here are
- * the edges of the rule and chains of two and three segments.
+ * Read the reply as the stock IP35 PROM does: 0x3001 and 0x3002 start a
+ * buffer of the length they give, 0x3003 continues it, up to 113 bytes each.
  */
 static void expect_frames(QTestState *s, const unsigned *sizes, unsigned n,
                           uint8_t chain[][SGI_L1_L2_SEGMENT_MAX])
 {
-    for (unsigned i = 0; i < n; i++) {
-        for (unsigned offset = 0; offset < sizes[i]; ) {
-            uint8_t frame[131];
-            unsigned bytes = MIN(113, sizes[i] - offset);
-            bool last = offset + bytes == sizes[i];
-            uint16_t code = last ? 0x3002 : 0x3003;
-            size_t length = receive_waiting(s, 0, frame);
+    unsigned frames = 0, buffers_left = 0, expected = 0, position = 0;
 
-            if (!offset) {
-                code = 0x3001;
-            }
-            g_assert_cmpuint(length, ==, 10 + bytes);
-            g_assert_cmphex(frame[0], ==, 0x30);
-            g_assert_cmphex(ldl_be_p(frame + 1), ==, 0);
-            g_assert_cmphex(lduw_be_p(frame + 5), ==, code);
-            if (code == 0x3001) {
-                g_assert_cmpuint(frame[7], ==, n - i);
-                g_assert_cmpuint(lduw_be_p(frame + 8), ==, bytes);
-            } else {
-                g_assert_cmpuint(frame[7], ==, 0);
-                g_assert_cmpuint(lduw_be_p(frame + 8), ==, 0);
-            }
-            g_assert_cmpmem(frame + 10, bytes, chain[i] + offset, bytes);
-            offset += bytes;
+    for (unsigned i = 0; i < n; i++) {
+        frames += DIV_ROUND_UP(sizes[i], 113);
+    }
+    for (unsigned buffer = 0, f = 0; f < frames; f++) {
+        uint8_t frame[131];
+        size_t length = receive_waiting(s, 0, frame);
+        unsigned payload = length - 10;
+        uint16_t code = lduw_be_p(frame + 5);
+
+        g_assert_cmpuint(payload, <=, 113);
+        g_assert_cmphex(frame[0], ==, 0x30);
+        g_assert_cmphex(ldl_be_p(frame + 1), ==, 0);
+        if (code == 0x3001) {
+            g_assert_cmpuint(f, ==, 0);
+            buffers_left = frame[7];
+            g_assert_cmpuint(buffers_left, ==, n);
+            expected = lduw_be_p(frame + 8);
+            position = 0;
+        } else if (code == 0x3002) {
+            /* It only starts a further buffer, never closes one. */
+            g_assert_cmpuint(expected, ==, 0);
+            g_assert_cmpuint(frame[7], ==, 0);
+            expected = lduw_be_p(frame + 8);
+            buffer++;
+            position = 0;
+            g_assert_cmpuint(buffer, <, n);
+        } else {
+            g_assert_cmphex(code, ==, 0x3003);
+            g_assert_cmpuint(frame[7], ==, 0);
+            g_assert_cmpuint(lduw_be_p(frame + 8), ==, 0);
+        }
+        if (code != 0x3003) {
+            g_assert_cmpuint(expected, ==, sizes[buffer]);
+        }
+        g_assert_cmpuint(payload, <=, expected);
+        g_assert_cmpmem(frame + 10, payload, chain[buffer] + position,
+                        payload);
+        position += payload;
+        expected -= payload;
+        if (!expected) {
+            buffers_left--;
         }
     }
+    g_assert_cmpuint(buffers_left, ==, 0);
     g_assert_false(output_ready(s, 0));
 }
 

@@ -1561,30 +1561,22 @@ static bool l1_l2_forward_plain(SGIL1State *s, uint8_t channel,
 }
 
 /*
- * Frames of at most 113 inner bytes carry a segment to the node. The first
- * frame of each segment is 0x3001 and carries the segment's count byte (low
- * seven bits) and this frame's payload length; each later frame is 0x3003
- * while the segment has more, and 0x3002 on the frame that exhausts it. The
- * stock firmware's reader takes a single-frame segment and a three-frame one
- * under this rule, and refuses a 0x3001 frame whose length field is the
- * segment's length when that exceeds the frame's payload. Whether it reads a
- * second segment, and what a later frame's length field holds, is not
- * established: the model leaves it zero.
+ * As the L1's writer frames a buffer chain: 0x3001 opens the first buffer,
+ * 0x3002 each later one, 0x3003 continues; bytes 8-9 hold the buffer's length.
  */
 static void l1_l2_chunk_reply(SGIL1State *s, unsigned transport,
                               uint8_t channel, const uint8_t *segment,
-                              unsigned length)
+                              unsigned length, bool first)
 {
     for (unsigned offset = 0; offset < length; ) {
         uint8_t chunk[128] = { 0 };
         unsigned bytes = MIN(113, length - offset);
-        bool last = offset + bytes == length;
-        uint16_t code = last ? 0x3002 : 0x3003;
+        uint16_t code = 0x3003;
 
         if (!offset) {
-            code = 0x3001;
-            chunk[7] = segment[SGI_L1_L2_SEG_COUNT] & 0x7f;
-            stw_be_p(chunk + 8, bytes);
+            code = first ? 0x3001 : 0x3002;
+            chunk[7] = first ? segment[SGI_L1_L2_SEG_COUNT] & 0x7f : 0;
+            stw_be_p(chunk + 8, length);
         }
         chunk[0] = 0x20 | channel;
         stw_be_p(chunk + 5, code);
@@ -2266,7 +2258,8 @@ static void l1_l2_segment(SGIL1State *s, const uint8_t *segment,
     }
     if (s->l2_pending[tag] == L1_L2_PENDING_CHUNK) {
         l1_l2_chunk_reply(s, tag / SGI_L1_IROUTER_CHANNELS,
-                          tag % SGI_L1_IROUTER_CHANNELS, segment, length);
+                          tag % SGI_L1_IROUTER_CHANNELS, segment, length,
+                          s->l2_chain_first);
     } else if (s->l2_chain_first) {
         l1_l2_plain_reply(s, tag / SGI_L1_IROUTER_CHANNELS,
                           tag % SGI_L1_IROUTER_CHANNELS, segment, length);
