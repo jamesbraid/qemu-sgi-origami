@@ -77,8 +77,8 @@ transaction layer, *software expectation* (:re:`sysco software/firmware/l1/power
 start byte puts the receiver in its escape state, which drops the next
 start byte and everything up to a terminator, *software expectation*. A
 terminator that ends a frame while an escape is pending clears the escape
-as well, the same reset a terminator gives outside a frame; the handler's
-treatment of that case is not read, so this is an *approximation*. The
+as well, the same reset a terminator gives outside a frame, *software
+expectation* (:re:`sysco software/firmware/l1/power-bay-link.md#the-l1-uart-handler-framing-address-filter-and-direction-control @7ffdccfcb15f; software expectation; software`). The
 handler does not act on UART line errors in this mode, *software
 expectation*. Every request allows three transmissions with up to three
 reads each (:re:`sysco software/firmware/l1/power-bay-link.md#retry-count-and-timeouts-of-one-transaction-ffe3ddac-e-for-the-counts-i-for-the-durations @7ffdccfcb15f; software expectation; software`). A read that times out goes to the next transmission, which waits

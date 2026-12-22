@@ -250,8 +250,8 @@ duplex are reported without partner abilities.
 Driver disagreements
 ====================
 
-OpenBSD's shared ICS189x header calls register ``0x12`` bit 4 a loopback
-control. On the ICS1890 it is reserved and must be written one
+The shared ICS189x register headers of NetBSD and OpenBSD both call register
+``0x12`` bit 4 a loopback control. On the ICS1890 it is reserved and must be written one
 :src:`ics1890-rev-g p. 32`; the model does not loop on it. OpenBSD also
 names register ``0x13`` bits 1 and 2; the ICS1890 reserves them and requires
 zero :src:`ics1890-rev-g p. 34`. The datasheet's register 6 table marks bits

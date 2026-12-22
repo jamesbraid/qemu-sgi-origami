@@ -266,7 +266,8 @@ ID PROM contents are *unknown*:
    * - Two records: the power board at component 0 and the logic board,
        named ``XBRICK``, at component 1, both read through both areas.
        Other components answer minus 104.
-     - inferred for the components; approximation for the contents
+     - approximation: the X-brick's table copied; a real V-brick's records
+       are *unknown* (:re:`sysco platforms/bricks/vbrick-l1.md#short-answers @7ffdccfcb15f; unknown; software`)
      - The X-brick personality registers these two records, and the stock
        PROM and IRIX read the logic board of a brick that answers ``X`` as
        component 1. The parts are unobserved and the serials synthetic,

@@ -117,7 +117,9 @@ Identity
      - *inferred* :src:`ntc-tech-origin-200-cmn-a019 image 02`
    * - Cabinet Bridge
      - Bridge widget revision 4, printed ``ASIC BRIDGE Rev 4, (widget 8)``.
-       The letter this revision corresponds to is not printed anywhere.
+       The inventory prints only the number; Linux's Bridge header
+       (``arch/mips/include/asm/pci/bridge.h``) names revision 4 as
+       revision D, a *software expectation*.
      - *observed* in the 2012 inventory (:src:`nekonomicon-16726704`); the
        upgrade guide's listing (:src:`108-0187-001 p. 3-8`) prints the same
        but is a composed example, so it adds only an *inferred* match
@@ -523,7 +525,8 @@ BASEIO PROM flash
 - The loader's contract is a *software expectation* (:re:`sysco platforms/ip27/gigachannel-cabinet.md#the-same-loader-on-an-origin-2000-base-io-card-and-the-shared-probe-path @7ffdccfcb15f; software expectation; software`). It reads the part
   through the same probe and copy as at a BaseIO card and accepts the same
   identities. The probe writes the AMD unlock sequence at word addresses
-  ``0x555`` and ``0x2aa`` and reads manufacturer and device as halfwords at
+  ``0x5555`` and ``0x2aaa``, which a part that decodes the low 11 address
+  bits sees as its own ``0x555`` and ``0x2aa``, and reads manufacturer and device as halfwords at
   offsets 0 and 2.
 - Which part SGI fitted is *unknown*, as are its placement on the board
   and the strap behind the Bridge's flash-select pin. A photograph of the

@@ -183,7 +183,12 @@ is B or D is refused. Each fact of the placement has its own rating:
      - *inferred*, as above; the IDSEL wiring is *unknown*
    * - Whether the bridge is on the IO9, the interface board or the
        daughtercard
-     - *unknown*
+     - *inferred* to be the interface board or the I/O daughtercard, not the
+       IO9: the bridge follows the interface-board type across inventories,
+       not the IO9 part number (:re:`chips
+       platforms/ip35/tezro-ti-bridge.md#grades-in-one-place
+       @54384fb55f09; inferred; measurement`). Which of those two is
+       *unknown*
    * - Pin A of the card reaches the head as pin C of device 2
      - *software expectation*: the PCI-to-PCI bridge swizzle, as the Linux
        PCI core applies it (:src:`linux db2ddb871435 drivers/pci/irq.c`);

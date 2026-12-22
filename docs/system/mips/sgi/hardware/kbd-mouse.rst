@@ -181,8 +181,12 @@ Configuration request
 A host that sends ``0x10`` gets two bytes back, ``0x6e`` and an eight-bit DIP
 switch value (*established*, keyboard(7); :re:`chips
 platforms/ip20/keyboard-mouse.md#reset-handshake-and-power-up @54384fb55f09;
-established; spec page`). The PROM and IRIX accept a value
-below 16 as the layout and count a larger one as a keyboard found; ``0`` is the
+established; spec page`). The PROM and IRIX take a value below 16
+as the layout; with 16 or more the PROM counts the keyboard found and leaves
+the layout alone, and the IRIX console retries (*software expectation*;
+:re:`chips
+platforms/ip20/keyboard-mouse.md#reset-handshake-and-power-up @54384fb55f09;
+software expectation; software`). ``0`` is the
 US layout (*software expectation*, the PROM's layout table at ``0xbfc50214``;
 :re:`chips
 platforms/ip20/keyboard-mouse.md#layout-ids-the-byte-after-0x6e @54384fb55f09;

@@ -263,10 +263,11 @@ for the write and :src:`kona-arm1-6.5.30 address 0x0c011e0c` for the read,
 :re:`odsy devices/display/dm5-option.md#2-the-request-and-its-framing
 @7b992d8a446b; software expectation; software`).
 The firmware writes ``0xee`` to
-its controller's data word as the first byte of a transfer, and the VPro
-driver's address is given in both forms, so a model may take either; the
-sources do not show whether the VPro controller or the driver adds the
-direction bit.
+its controller's data word as the first byte of a transfer. The VPro
+driver forms the whole bus byte itself, ``0xee`` for a write and ``0xef``
+for a read, and its controller adds no direction bit (*software
+expectation*; :re:`chips devices/dm5/README.md#2-interfaces
+@54384fb55f09; software expectation; software`).
 
 How each host reaches the bus differs.
 
@@ -732,10 +733,13 @@ Other messages: the input rectangle is sent again with command
 @7b992d8a446b; software expectation; software`).
 
 Before each message the driver may first touch a second two-wire device on
-the option port, the option card's clock part, whose address the sources give
-as ``0x1f`` without saying whether that is the 7-bit or the bus byte. It
+the option port, the option card's clock part, whose 7-bit address is
+``0x1f``; the driver shifts it left one and adds one for a read, giving bus
+bytes ``0x3e`` and ``0x3f``. It
 reads register 5, writes register 0 as ``0x10`` and writes register 5 back
-with bit 5 cleared. The driver does this only when a board record word is not
+with bit 5 cleared; for channel 1 it writes register 0 as ``0x20`` and sets
+bit 5 instead (:re:`chips devices/dm5/README.md#2-interfaces
+@54384fb55f09; software expectation; software`). The driver does this only when a board record word is not
 4, and skips it when it is 4 (*software expectation*,
 :src:`odyssey-kernel-6.5.30 address 0x2914`;
 :re:`odsy devices/display/dm5-option.md#2-the-request-and-its-framing
@@ -746,8 +750,8 @@ select (*inferred*, from the sequence, to route the option port to the DVI
 connector's control channel).
 
 The option card's identity is read from the same port at ``0x1f``, a low
-nibble of 3 meaning a dual-channel card
-(:re:`chips devices/dm5/README.md#2-interfaces
+nibble of 3 meaning a dual-channel card, in which case the driver reads
+register 7 as well (:re:`chips devices/dm5/README.md#2-interfaces
 @54384fb55f09; software expectation; software`), and the loader is *inferred*
 to need that read to succeed; this is carried from an earlier reading and not
 re-read.

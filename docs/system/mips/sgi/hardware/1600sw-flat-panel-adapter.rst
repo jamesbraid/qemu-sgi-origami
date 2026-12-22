@@ -114,10 +114,11 @@ panel and does not touch this bus again, *software expectation*
 (:re:`crime
 devices/gbe/flat-panel-1600sw.md#the-probe-crime_i2cfpprobe @4fe25d86435e;
 software expectation; software`). The
-reverse-engineering notes tie that option to a device answering at 8-bit
-address ``0x7e``, so that such a device would hide the 1600SW. This page does
-not show that tie independently, so it is *inferred*. The model has no device
-at ``0x7e``.
+kernel probes that option as an 8-bit port at address ``0x7e`` and stores
+the id plus one, so a device answering there would hide the 1600SW
+(*software expectation*; :re:`crime
+devices/gbe/gbe.md#board-strap-and-the-dual-channel-option @4fe25d86435e;
+software expectation; software`). The model has no device at ``0x7e``.
 
 The probe then sends STOP and reads the register, up to 27 times, until the
 bus is idle, and records no panel if it never is. It reads one byte from the
