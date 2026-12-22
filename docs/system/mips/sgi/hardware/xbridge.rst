@@ -221,9 +221,13 @@ unless the notes say otherwise.
        (:re:`chips devices/bridge/family.md#xbridge @54384fb55f09; software
        expectation; software`).
        Bits 3:0 are the widget ID, reset ``0xf`` in both heads
-       :src:`xbridge-asic-spec-0.5 p. 134-135` (:re:`chips
+       (*established* for the PCI bridge, given once, :src:`xbridge-asic-spec-0.5
+       p. 134-135`; the crossbar half has no such field; :re:`chips
        devices/bridge/family.md#xbridge-register-deltas-resets-and-dma-behaviour-rev-05-revision-a
-       @54384fb55f09; established; spec page`).
+       @f3e559b421bc; established; spec page`). In Super Bridge mode the
+       specification says the bridges power up as ``0xe`` and ``0xf`` (p. 45);
+       whether that changes the ``0xe`` bridge's field reset is *unknown*.
+       The model resets both heads to ``0xf`` in both modes.
    * - ``0x28``
      - Request timeout
      - ``0xfffff``
@@ -1293,7 +1297,9 @@ reach each other, and each takes its own upstream link before
 realization :src:`xbridge-asic-spec-0.5 p. 45` (:re:`chips
 platforms/bricks/origin300-pci-expansion-module.md#xbridge-modes @54384fb55f09;
 established; spec page`). Both widget ID fields
-reset to ``0xf`` :src:`xbridge-asic-spec-0.5 p. 135`. Only the F head
+reset to ``0xf``, as in XBridge mode; the specification's power-up values for
+this mode leave the ``0xe`` head's reset *unknown* (Control register,
+above). Only the F head
 may carry a board part, since the head that powers up as ``0xf`` owns
 the one-wire pin. Setting ``board-part-e`` or ``xio-widget`` is refused.
 Warm-reset inputs are ignored. Applying these revision-A clauses to the

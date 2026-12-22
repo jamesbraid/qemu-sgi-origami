@@ -107,13 +107,17 @@ Identity
        record (:src:`preterhuman-origin-200 hinv -vm`,
        :src:`usenet-pigot-3edc9a71`; :re:`chips devices/crosstown-ktown/README.md#part-numbers @54384fb55f09; observed; measurement`)
    * - Cabinet midplane
-     - 030-1380-002, "PCA XBOX MIDPLANE O200"
-     - *inferred* as a part identity: the number comes from seller listings
-       that are not registered sources, and no capture shows its board
-       record
+     - 030-1380-002 per seller listings, "PCA XBOX MIDPLANE O200". The IP27
+       software names ``030-1251`` as its midplane part. Whether these are the
+       same part is *unknown*.
+     - *observed*, third party, for the listings' number: they are not
+       registered sources, and no capture shows its board record (:re:`sysco
+       platforms/ip27/gigachannel-cabinet.md#two-numberings-for-the-cabinets-boards
+       @ee043a3f60b5; observed; measurement`)
    * - PCI backplane
      - Silkscreen "...0-1250-0?", with the leading digits and the last digit
-       hidden. The PROM's ``030-1250-`` part prefix agrees.
+       hidden. ``030-1250`` is the software's bridge part but the listings'
+       PCI backplane.
      - *inferred* :src:`ntc-tech-origin-200-cmn-a019 image 02`
    * - Cabinet Bridge
      - Bridge widget revision 4, printed ``ASIC BRIDGE Rev 4, (widget 8)``.
@@ -159,7 +163,7 @@ Physical composition
      - *observed* :src:`ordi-spare-030-1252-001`. The maintenance guide
        covers the board's replacement, *established* for its presence
        :src:`007-3709-002 pp. 60-65`
-   * - Midplane 030-1380-002
+   * - Midplane (part number above)
      - The XIO slots, the interface board and the PCI backplane plug into
        it. It carries a voltage regulator with a diagnostic LED.
      - *established* :src:`007-3709-002 pp. 107-123`

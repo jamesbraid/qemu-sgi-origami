@@ -297,9 +297,15 @@ two selectable ways of answering.
 
 Processor absence. With controller start-up selected, PI0 and PI1 at
 ``0x40`` and ``0x48`` of their register blocks read as zero (no processor
-present), reached through the Bedrock I/O interface window
-``0x20001800000``. This reuses the Hub processor-interface presence policy
-(:ref:`sgi-bedrock-pi-presence`). The value on hardware is *unknown*
+present). The model reaches them at ``0x20001800000``, its internal
+machine-bus address for them: ``(2 << 40) + 0x1800000``, which is I/O
+space with the node field removed and offset ``0x1800000``. It is not an
+address a processor can form. A guest reaches the BIC at
+``0x9200000000000000 + (NASID << 33) + 0x1800000 + offset``, and PI1 adds
+``0x200000`` (*software expectation*; :re:`chips
+platforms/bricks/origin300-pci-expansion-module.md#processors-memory-and-the-bics-processor-interface
+@f3e559b421bc; software expectation; software`). This reuses the Hub
+processor-interface presence policy (:ref:`sgi-bedrock-pi-presence`). The value on hardware is *unknown*
 (:re:`chips
 platforms/bricks/origin300-pci-expansion-module.md#processors-memory-and-the-bics-processor-interface
 @54384fb55f09; unknown; spec page`). Each
@@ -307,8 +313,8 @@ access must be an aligned 64-bit transfer. The same offsets in the Hub
 special space are not decoded.
 
 Pending registers. With ``pending-register-experiment`` also selected, the
-following additional registers of PI0 and PI1 are reachable through that
-window. PI1's offsets add ``0x200000``.
+following additional registers of PI0 and PI1 are reachable at that
+address. PI1's offsets add ``0x200000``.
 
 .. list-table::
    :header-rows: 1
