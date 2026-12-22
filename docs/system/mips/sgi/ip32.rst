@@ -340,9 +340,9 @@ with zero and drops writes, without a bus error. The stock PROM hangs on
 a bus error while it sizes memory, *software expectation*. What a real
 empty bank returns is *unknown*, so the zero is an *approximation*.
 
-Two reset-time choices stand in for behaviour the model does not
-otherwise have, the PROM using memory and the processor cache before it
-has programmed the memory controller. Both are *approximation*:
+These choices stand in for behaviour the model does not otherwise have,
+the PROM using memory and the processor cache before it has programmed
+the memory controller. The model's choice in each is an *approximation*:
 
 - Until the first bank-control write, the first 32 MiB of RAM answer at
   address 0, as if bank 0 were already set up (:doc:`hardware/crime`).
@@ -370,6 +370,25 @@ has programmed the memory controller. Both are *approximation*:
   ``0xbfc06a10``). The model cannot see that invalidation, because CACHE does
   nothing on this CPU, and a PROM that switched stacks without the copy would
   lose its cached data without a report.
+- A running OS restarts the PROM through the ARC Restart and Reboot entries,
+  which re-enter the reset sequence without resetting the processor. The
+  stock 4.18 slots are :src:`ip32-prom-4.18 0xbfc01674` and
+  :src:`ip32-prom-4.18 0xbfc016a0`; both call the entry at
+  :src:`ip32-prom-4.18 0xbfc00100`. The sequence pulses the ISA reset (MACE
+  ring base bit 0, high then low) before it first uses its stack
+  (:src:`ip32-prom-4.18 0xbfc006b0-0xbfc006d0`), *software expectation*, and
+  the shoji PROM does the same (``ip32/prom/sloader/src/reset.rs`` at
+  619b2c3a). The model arms the private window again when a store from code
+  running in the boot flash drives that line high while the window is neither
+  armed nor active, an *approximation*. The ISA reset that a machine reset
+  or a restored migration stream drives arms nothing through this rule.
+  Its limits:
+
+  - The rule follows the line's level, not an edge: every ring base write that
+    leaves bit 0 set counts, so a write from the boot flash after the release
+    arms the window again and zeroes the private store.
+  - A restart path that does not pulse the ISA reset leaves the window off.
+  - Only the R5000 modules are tested. The R10000 O2+ and Windows NT are not.
 
 .. _sgi-ip32-test-profile:
 

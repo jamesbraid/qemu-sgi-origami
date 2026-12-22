@@ -9914,15 +9914,39 @@ static void test_vice_window(void)
     }
 }
 
-/* The R5000 stack sits in the private page: release follows the switch. */
-static void run_r5000_private_window(bool switch_stack)
+typedef enum {
+    R5000_NO_RESTART,
+    R5000_PULSE_FROM_ROM,
+    R5000_PULSE_FROM_RAM,
+    R5000_ISA_HIGH_MIGRATED,
+} R5000Restart;
+
+/* MACE ring base bit 0 high, then low unless @hold: the ISA reset pulse. */
+static void emit_isa_reset_pulse(SN0Image *code, bool hold)
+{
+    sn0_emit_li(code, SN0_R_T2, 0xbf310000);
+    sn0_emit_li(code, SN0_R_T0, 1);
+    sn0_emit(code, mips_sd(SN0_R_T0, SN0_R_T2, 0));
+    if (!hold) {
+        sn0_emit(code, mips_sd(SN0_R_ZERO, SN0_R_T2, 0));
+    }
+}
+
+/*
+ * The R5000 stack sits in the private page: release follows the switch.
+ * @restart adds an OS re-entering the PROM with no CPU reset, as in ip32.rst.
+ */
+static void run_r5000_private_window(bool switch_stack, R5000Restart restart)
 {
     SN0Image code = { 0 };
+    SN0Image stub = { 0 };
     O2ProductTest t = { 0 };
     g_autofree char *log_path = NULL;
     g_autofree char *log = NULL;
     g_autofree char *machine = NULL;
-    unsigned loop, wait_loop, branch;
+    unsigned loop, wait_loop, branch, rearms = 0;
+    uint32_t want = switch_stack ? 0x44444444 : 0x22222222;
+    bool rearm = switch_stack && restart == R5000_PULSE_FROM_ROM;
     int64_t deadline;
     SgiWait wait;
     QTestState *qts;
@@ -9942,6 +9966,9 @@ static void run_r5000_private_window(bool switch_stack)
     sn0_emit_li(&code, SN0_R_S1, 0x80000000);
     sn0_emit_li(&code, SN0_R_S2, 0xa0000000);
     sn0_emit_li(&code, 29, 0x80001000);
+    if (restart == R5000_ISA_HIGH_MIGRATED) {
+        emit_isa_reset_pulse(&code, true);
+    }
     sn0_emit_li(&code, SN0_R_T0, 0x11111111);
     sn0_emit(&code, mips_sw(SN0_R_T0, SN0_R_S1, 0));
     sn0_emit_li(&code, SN0_R_T0, 0x22222222);
@@ -9971,6 +9998,27 @@ static void run_r5000_private_window(bool switch_stack)
     sn0_emit_li(&code, SN0_R_T1, 1);
     branch = sn0_emit_branch(&code, SN0_OPC_BNE, SN0_R_T0, SN0_R_T1);
     sn0_patch_branch(&code, branch, wait_loop);
+    if (restart == R5000_PULSE_FROM_ROM) {
+        emit_isa_reset_pulse(&code, false);
+    } else if (restart == R5000_PULSE_FROM_RAM) {
+        /* The same pulse from a stub in RAM, which runs outside the ROM. */
+        emit_isa_reset_pulse(&stub, false);
+        sn0_emit(&stub, mips_rtype(31, 0, 0, 0, 0x08));
+        sn0_emit_nop(&stub);
+        sn0_emit_li(&code, SN0_R_T9, 0xa0003100);
+        sn0_emit(&code, mips_rtype(SN0_R_T9, 0, 31, 0, 0x09));
+        sn0_emit_nop(&code);
+    }
+    if (switch_stack && (restart == R5000_PULSE_FROM_ROM ||
+                         restart == R5000_PULSE_FROM_RAM)) {
+        /* As the PROM does: the stack back in cache, then the page-0 test. */
+        sn0_emit_li(&code, 29, 0x80001000);
+        sn0_emit_li(&code, SN0_R_T0, 0x55555555);
+        sn0_emit(&code, mips_sw(SN0_R_T0, SN0_R_S1, 0xd78));
+        sn0_emit_li(&code, SN0_R_T0, 0x66666666);
+        sn0_emit(&code, mips_sw(SN0_R_T0, SN0_R_S2, 0xd78));
+        want = restart == R5000_PULSE_FROM_ROM ? 0x55555555 : 0x66666666;
+    }
     sn0_emit(&code, mips_lw(SN0_R_T0, SN0_R_S1, 0xd78));
     sn0_emit(&code, mips_sw(SN0_R_T0, SN0_R_S0, 8));
     sn0_emit(&code, mips_lw(SN0_R_T0, SN0_R_S1, 0));
@@ -9990,45 +10038,100 @@ static void run_r5000_private_window(bool switch_stack)
                       "-accel tcg,thread=single -S "
                       "-d trace:o2_private_phase -D %s", machine, log_path);
     qtest_memset(qts, RAM_FULL + 0x3000, 0, 64);
+    qtest_memwrite(qts, RAM_FULL + 0x3100, stub.bytes, stub.pos);
     qtest_qmp_assert_success(qts, "{'execute':'cont'}");
     sgi_wait_start(&wait, "O2 R5000 stack reuse");
     while (qtest_readl(qts, RAM_FULL + 0x3000) != 1) {
         sgi_wait_pause(&wait, 1000);
     }
-    deadline = g_get_monotonic_time() +
-               (switch_stack ? 5 : 1) * G_TIME_SPAN_SECOND;
-    for (;;) {
-        g_clear_pointer(&log, g_free);
-        g_assert_true(g_file_get_contents(log_path, &log, NULL, NULL));
-        if (strstr(log, "event release") ||
-            g_get_monotonic_time() >= deadline) {
-            break;
+    /* A restart's checks wait on the guest's own mailbox, not on a timer. */
+    if (switch_stack || restart == R5000_NO_RESTART) {
+        deadline = switch_stack ? INT64_MAX :
+                   g_get_monotonic_time() + G_TIME_SPAN_SECOND;
+        for (;;) {
+            g_clear_pointer(&log, g_free);
+            g_assert_true(g_file_get_contents(log_path, &log, NULL, NULL));
+            if (strstr(log, "event release") ||
+                g_get_monotonic_time() >= deadline) {
+                break;
+            }
+            sgi_wait_pause(&wait, 1000);
         }
-        sgi_wait_pause(&wait, 1000);
+        g_assert_cmpint(!!strstr(log, "event release"), ==, switch_stack);
     }
-    g_assert_cmpint(!!strstr(log, "event release"), ==, switch_stack);
+    if (restart == R5000_ISA_HIGH_MIGRATED) {
+        /* Released with ISA reset high: the restored line is no restart. */
+        g_autofree char *args = g_strdup_printf(
+            "-M %s -cpu " O2_R5000_CPU " -nodefaults "
+            "-accel tcg,thread=single -S", machine);
+        g_autofree char *flat = NULL;
+        QTestState *to;
+
+        flat = qtest_hmp(qts, "info mtree -f");
+        g_assert_null(strstr(flat, "o2.prom-private-window"));
+        g_clear_pointer(&flat, g_free);
+        to = o2_migrate_to(qts, args);
+        qtest_quit(qts);
+        qts = to;
+        flat = qtest_hmp(qts, "info mtree -f");
+        g_assert_null(strstr(flat, "o2.private-router"));
+        g_assert_null(strstr(flat, "o2.prom-private-window"));
+        sgi_migrate_resume(qts);
+    }
     qtest_writel(qts, RAM_FULL + 0x3004, 1);
     sgi_wait_start(&wait, "O2 R5000 cached reads");
     while (qtest_readl(qts, RAM_FULL + 0x3000) != 2) {
         sgi_wait_pause(&wait, 1000);
     }
     qtest_qmp_assert_success(qts, "{'execute':'stop'}");
-    g_assert_cmphex(qtest_readl(qts, RAM_FULL + 0x3008), ==,
-                    switch_stack ? 0x44444444 : 0x22222222);
+    g_assert_cmphex(qtest_readl(qts, RAM_FULL + 0x3008), ==, want);
     g_assert_cmphex(qtest_readl(qts, RAM_FULL + 0x300c), ==, 0x11111111);
     qtest_quit(qts);
+    g_clear_pointer(&log, g_free);
+    g_assert_true(g_file_get_contents(log_path, &log, NULL, NULL));
+    for (const char *p = log; (p = strstr(p, "event rearm")); p++) {
+        rearms++;
+    }
+    g_assert_cmpuint(rearms, ==, rearm ? 1 : 0);
+    if (rearm) {
+        /* The cached page-0 test then enters the window again. */
+        g_assert_nonnull(strstr(strstr(strstr(log, "event release"),
+                                       "event rearm"), "event enter"));
+    }
     g_assert_cmpint(unlink(log_path), ==, 0);
     o2_product_cleanup(&t);
 }
 
 static void test_r5000_private_window_release(void)
 {
-    run_r5000_private_window(true);
+    run_r5000_private_window(true, R5000_NO_RESTART);
 }
 
 static void test_r5000_private_window_active(void)
 {
-    run_r5000_private_window(false);
+    run_r5000_private_window(false, R5000_NO_RESTART);
+}
+
+static void test_r5000_private_window_reentry(void)
+{
+    run_r5000_private_window(true, R5000_PULSE_FROM_ROM);
+}
+
+/* A pulse from code outside the reset ROM arms nothing. */
+static void test_r5000_private_window_reentry_from_ram(void)
+{
+    run_r5000_private_window(true, R5000_PULSE_FROM_RAM);
+}
+
+/* A pulse while the window is active leaves its private bytes alone. */
+static void test_r5000_private_window_reentry_active(void)
+{
+    run_r5000_private_window(false, R5000_PULSE_FROM_ROM);
+}
+
+static void test_r5000_private_window_reentry_migrated(void)
+{
+    run_r5000_private_window(true, R5000_ISA_HIGH_MIGRATED);
 }
 
 /* A bad EC or EP stops the machine before any persistent store is built. */
@@ -10795,6 +10898,14 @@ int main(int argc, char **argv)
              test_r5000_private_window_release);
     add_case("o2/r5000-private-window-active",
              test_r5000_private_window_active);
+    add_case("o2/r5000-private-window-reentry",
+             test_r5000_private_window_reentry);
+    add_case("o2/r5000-private-window-reentry-from-ram",
+             test_r5000_private_window_reentry_from_ram);
+    add_case("o2/r5000-private-window-reentry-active",
+             test_r5000_private_window_reentry_active);
+    add_case("o2/r5000-private-window-reentry-migrated",
+             test_r5000_private_window_reentry_migrated);
     add_case("o2/product-external-ttl", test_product_external_ttl);
     add_case("o2/product-serial-backends", test_product_serial_backends);
     add_case("o2/product-composition", test_product_composition);

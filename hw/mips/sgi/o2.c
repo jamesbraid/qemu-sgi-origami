@@ -25,6 +25,7 @@
 #include "qemu/error-report.h"
 #include "hw/core/boards.h"
 #include "hw/core/clock.h"
+#include "hw/core/irq.h"
 #include "hw/core/qdev-clock.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/sysbus.h"
@@ -1062,6 +1063,22 @@ static void o2_private_reset(void *opaque)
     o2_private_update_mapping(s);
     timer_mod(s->private_timer,
               qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + O2_PRIVATE_POLL_NS);
+}
+
+/*
+ * A PROM restart resets no CPU and pulses ISA reset first. Only that CPU
+ * store counts: machine reset and migration load drive the line too.
+ */
+static void o2_private_isa_reset(void *opaque, int n, int level)
+{
+    O2MachineState *s = opaque;
+
+    if (level && current_cpu == CPU(s->private_cpu) &&
+        !s->private_armed && !s->private_active && o2_private_pc_in_rom(s)) {
+        trace_o2_private_phase("rearm", s->private_cpu->env.active_tc.PC,
+                               s->private_cpu->env.active_tc.gpr[29], false);
+        o2_private_reset(s);
+    }
 }
 
 static MemTxResult o2_private_read(void *opaque, hwaddr addr, uint64_t *val,
@@ -2426,6 +2443,11 @@ static void o2_init(MachineState *machine)
     if (!sysbus_realize_and_unref(SYS_BUS_DEVICE(mace), &err)) {
         error_report_err(err);
         exit(1);
+    }
+    if (s->prom_private_window) {
+        qdev_connect_gpio_out_named(mace, "isa-reset", 0,
+                                    qemu_allocate_irq(o2_private_isa_reset,
+                                                      s, 0));
     }
     if (qtest_enabled()) {
         DeviceState *eth = DEVICE(object_resolve_path_component(OBJECT(mace),
