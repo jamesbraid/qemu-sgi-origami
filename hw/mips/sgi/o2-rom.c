@@ -15,7 +15,6 @@
 #include "system/block-backend.h"
 #include "qemu/error-report.h"
 #include "hw/core/resettable.h"
-#include "migration/blocker.h"
 #include "migration/vmstate.h"
 #include "qapi/error.h"
 #include "qemu/log.h"
@@ -72,7 +71,6 @@ struct SGIO2ROMState {
     char *at29_protection_setting;
     char *at29_lower_lock_setting;
     char *at29_upper_lock_setting;
-    Error *at29_migration_blocker;
     VMChangeStateEntry *vm_change;
     Notifier shutdown;
     bool backing_stale;
@@ -82,6 +80,8 @@ struct SGIO2ROMState {
     AT29Phase at29_phase;
     int64_t at29_deadline_ns;
     int64_t at29_last_load_ns;
+    int64_t at29_mig_age_ns;    /* migration: last byte to now */
+    int64_t at29_mig_left_ns;   /* migration: now to the cycle end */
     uint32_t at29_sector;
     uint32_t at29_last_address;
     uint8_t at29_last_data;
@@ -138,32 +138,12 @@ static void o2_rom_flash_write_enable(void *opaque, int n, int level)
     sgi_o2_rom_set_write_enable(SGI_O2_ROM(opaque), level);
 }
 
-static bool at29_block_migration(SGIO2ROMState *s)
-{
-    Error *err = NULL;
-
-    if (s->at29_migration_blocker) {
-        return true;
-    }
-    error_setg(&s->at29_migration_blocker,
-               "O2 AT29C040A write sequence is active");
-    if (migrate_add_blocker(&s->at29_migration_blocker, &err) < 0) {
-        qemu_log_mask(LOG_GUEST_ERROR,
-                      "sgi-o2-rom: AT29C040A write during migration\n");
-        error_free(err);
-        migrate_del_blocker(&s->at29_migration_blocker);
-        return false;
-    }
-    return true;
-}
-
 static void at29_idle(SGIO2ROMState *s)
 {
     timer_del(s->at29_timer);
     s->at29_phase = AT29_IDLE;
     at29_map_romd(s);
     s->at29_loaded_count = 0;
-    migrate_del_blocker(&s->at29_migration_blocker);
 }
 
 /* Time as the part's windows count it: virtual, or vCPU thread CPU time. */
@@ -353,7 +333,9 @@ static bool at29_store_backing(SGIO2ROMState *s, const uint8_t *bytes)
 
 static void at29_power_off(SGIO2ROMState *s)
 {
-    if (s->backing_failed) {
+    /* After a migration the sequence, and the files, are not ours to write. */
+    if (s->backing_failed || s->backing_stale ||
+        runstate_check(RUN_STATE_POSTMIGRATE)) {
         return;
     }
     /* With write-enable clear no byte can follow: the part would program. */
@@ -515,9 +497,6 @@ static MemTxResult at29_start_load(SGIO2ROMState *s, uint32_t address,
         at29_idle(s);
         return MEMTX_OK;
     }
-    if (!at29_block_migration(s)) {
-        return MEMTX_ERROR;
-    }
     s->at29_phase = AT29_LOADING;
     s->at29_sector = address & ~(AT29_SECTOR_SIZE - 1);
     s->at29_program_allowed = true;
@@ -539,9 +518,6 @@ static MemTxResult at29_start_protected_poll(SGIO2ROMState *s,
                       "sgi-o2-rom: AT29C040A boot block is locked, byte "
                       "dropped\n");
         return MEMTX_OK;
-    }
-    if (!at29_block_migration(s)) {
-        return MEMTX_ERROR;
     }
     s->at29_phase = AT29_BUSY;
     s->at29_program_allowed = false;
@@ -618,9 +594,6 @@ static MemTxResult at29_write_byte(SGIO2ROMState *s, uint32_t address,
     }
     if (command_address == AT29C040A_CMD_ADDR_FIRST &&
         value == AT29C040A_CMD_UNLOCK_FIRST) {
-        if (!at29_block_migration(s)) {
-            return MEMTX_ERROR;
-        }
         s->at29_phase = AT29_PREFIX_AA;
         return MEMTX_OK;
     }
@@ -884,7 +857,6 @@ static void o2_rom_finalize(Object *obj)
 {
     SGIO2ROMState *s = SGI_O2_ROM(obj);
 
-    migrate_del_blocker(&s->at29_migration_blocker);
     if (s->vm_change) {
         qemu_del_vm_change_state_handler(s->vm_change);
         notifier_remove(&s->shutdown);
@@ -913,27 +885,11 @@ static const Property o2_rom_properties[] = {
     DEFINE_PROP_STRING("x-timer-clock", SGIO2ROMState, clock_name),
 };
 
-static bool o2_rom_pre_save(void *opaque, Error **errp)
-{
-    SGIO2ROMState *s = opaque;
-
-    if (s->at29_phase != AT29_IDLE) {
-        error_setg(errp, "sgi-o2-rom: AT29C040A program sequence in progress");
-        return false;
-    }
-    return true;
-}
-
 static bool o2_rom_post_load(void *opaque, int version_id, Error **errp)
 {
     SGIO2ROMState *s = opaque;
     bool selected_here = s->at29_protection_setting != NULL;
 
-    if (s->at29_phase != AT29_IDLE) {
-        error_setg(errp, "sgi-o2-rom: active AT29C040A target refuses "
-                   "incoming migration");
-        return false;
-    }
     if (s->at29_diagnostic != selected_here ||
         (selected_here &&
          (s->at29_lower_lock !=
@@ -943,17 +899,83 @@ static bool o2_rom_post_load(void *opaque, int version_id, Error **errp)
         error_setg(errp, "sgi-o2-rom: AT29C040A migration profile mismatch");
         return false;
     }
+    if (s->at29_phase > AT29_BUSY || s->at29_sector >= AT29_SIZE ||
+        (s->at29_sector & (AT29_SECTOR_SIZE - 1)) ||
+        s->at29_last_address >= AT29_SIZE ||
+        s->at29_loaded_count > AT29_SECTOR_SIZE) {
+        error_setg(errp, "sgi-o2-rom: invalid AT29C040A sequence in stream");
+        return false;
+    }
+    if (s->at29_phase != AT29_IDLE) {
+        /* The stream carries ages, not instants: clocks differ per process. */
+        int64_t now = at29_now(s);
+
+        s->at29_last_load_ns = now - s->at29_mig_age_ns;
+        if (s->at29_phase == AT29_BUSY) {
+            at29_schedule(s, now + s->at29_mig_left_ns);
+        }
+    }
     /* An incoming load has inactive block nodes; write when the VM runs. */
     s->backing_stale = s->blk != NULL;
     at29_map_romd(s);
     return true;
 }
 
+/* Whatever the target was doing is replaced by what the stream carries. */
+static bool o2_rom_pre_load(void *opaque, Error **errp)
+{
+    SGIO2ROMState *s = opaque;
+
+    timer_del(s->at29_timer);
+    s->at29_phase = AT29_IDLE;
+    s->at29_loaded_count = 0;
+    return true;
+}
+
+static bool at29_sequence_needed(void *opaque)
+{
+    return SGI_O2_ROM(opaque)->at29_phase != AT29_IDLE;
+}
+
+static int at29_sequence_pre_save(void *opaque)
+{
+    SGIO2ROMState *s = opaque;
+    int64_t now = at29_now(s);
+
+    s->at29_mig_age_ns = now - s->at29_last_load_ns;
+    s->at29_mig_left_ns = s->at29_deadline_ns - now;
+    return 0;
+}
+
+static const VMStateDescription vmstate_o2_rom_sequence = {
+    .name = "sgi-o2-rom/at29-sequence",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = at29_sequence_needed,
+    .pre_save = at29_sequence_pre_save,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT32(at29_phase, SGIO2ROMState),
+        VMSTATE_UINT32(at29_sector, SGIO2ROMState),
+        VMSTATE_UINT32(at29_last_address, SGIO2ROMState),
+        VMSTATE_UINT8(at29_last_data, SGIO2ROMState),
+        VMSTATE_BOOL(at29_program_allowed, SGIO2ROMState),
+        VMSTATE_BOOL(at29_enable_protection, SGIO2ROMState),
+        VMSTATE_BOOL(at29_poll_toggle, SGIO2ROMState),
+        VMSTATE_BUFFER(at29_load, SGIO2ROMState),
+        VMSTATE_UINT64_ARRAY(at29_loaded, SGIO2ROMState,
+                             AT29_SECTOR_SIZE / 64),
+        VMSTATE_UINT32(at29_loaded_count, SGIO2ROMState),
+        VMSTATE_INT64(at29_mig_age_ns, SGIO2ROMState),
+        VMSTATE_INT64(at29_mig_left_ns, SGIO2ROMState),
+        VMSTATE_END_OF_LIST()
+    },
+};
+
 static const VMStateDescription vmstate_o2_rom = {
     .name = TYPE_SGI_O2_ROM,
     .version_id = 1,
     .minimum_version_id = 1,
-    .pre_save_errp = o2_rom_pre_save,
+    .pre_load_errp = o2_rom_pre_load,
     .post_load_errp = o2_rom_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT32_EQUAL(flash_size, SGIO2ROMState),
@@ -965,6 +987,10 @@ static const VMStateDescription vmstate_o2_rom = {
         VMSTATE_BOOL(at29_lower_lock, SGIO2ROMState),
         VMSTATE_BOOL(at29_upper_lock, SGIO2ROMState),
         VMSTATE_END_OF_LIST()
+    },
+    .subsections = (const VMStateDescription * const []) {
+        &vmstate_o2_rom_sequence,
+        NULL
     },
 };
 
