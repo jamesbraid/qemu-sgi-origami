@@ -75,17 +75,25 @@ during the cycle :src:`atmel-at29c040a-0333i p. 2`, *established*, and the
 MACE register text says writes go into the bit bucket while the bit is clear
 :src:`sgi-mace-2.0-spec p. 124`, *established*. Neither source says what
 clearing the bit does to a cycle that has begun. Taken together they mean it
-does not cancel the cycle (*inferred*). The model follows that: with the bit
-clear, a load in progress still ends at its 150 µs deadline, a program cycle
-already running still completes, and read polling carries on. A byte write
-made while the bit is clear is dropped before the flash model sees it, so it
-does not restart the 150 µs timer or replace the last loaded byte
-(*approximation*).
+does not cancel the cycle, nor the load window before it (*inferred*;
+:re:`chips devices/at29c040a/README.md#mace-write-gate-and-a-cycle-already-running
+@c3fbff830b00; inferred; spec page`). The model follows that: clearing the bit
+ends no byte load, drops no half-sent command prefix and leaves a running cycle
+alone, and reads are unaffected. A byte write made while the bit is clear is
+dropped before the flash model sees it, so it does not extend a load or
+replace the last loaded byte (*approximation*). Writers differ in when they
+clear it. The IRIX kernel's writer clears it after each sector's 256th byte.
+The PROM 4.18 sets and clears it around the whole rewrite of a segment, so
+only a partial last sector sees it cleared before a read
+(:re:`chips devices/at29c040a/README.md#how-the-o2-prom-paces-its-sector-loads
+@c3fbff830b00; software expectation; software`).
 
-A ROM reset does not cancel a load or program cycle that is under way either.
-The cycle runs to its deadline with the enable clear, and the array and the
-protection setting keep their values (*approximation*). The model has no
-flash power loss, so it says nothing about a reset that removes power.
+A ROM reset clears the enable and does nothing else to the part, which has no
+reset pin :src:`atmel-at29c040a-0333i p. 1`, *established*. An open load ends
+on the next read of the flash, and a running cycle runs to its deadline; the
+array and the protection setting keep their values (*approximation*). The
+model has no flash power loss, so it says nothing about a reset that removes
+power.
 
 Without the AT29C040A option, a write with the enable set logs
 ``LOG_UNIMP`` and takes a bus error, so the ROM stays read-only
@@ -119,38 +127,89 @@ last at least 90 ns and the high time between pulses at least 100 ns
 write on the MACE bus as one complete byte load and does not model pulse
 widths, setup times or hold times (*approximation*).
 
-The model matches those numbers in virtual time. The first byte opens a
-sector. Each further byte restarts a 150 µs timer and must stay inside the
-sector. A byte outside it abandons the load and logs ``LOG_UNIMP`` with a
-bus error. The staged bytes and the timer are discarded, and nothing from
-that load reaches the array when later deadlines pass. The data sheet does
-not say what the part does with a byte from another sector, so the abort is
-an *approximation*. With protection off, a program cycle needs no command
-prefix. When the 150 µs timer expires the part turns busy, even after the
-256th distinct byte: the data sheet gives no separate rule that waits for a
-full sector (:re:`chips devices/at29c040a/README.md#byte-load-program-cycle-established-p-2
+The model does not enforce the 150 µs gap; see :ref:`sgi-at29c040a-end-load`.
+The first byte opens a sector and each further byte must stay inside it.
+With protection off, a program cycle needs no command prefix. The part turns
+busy at the end of the load even after the 256th distinct byte: the data
+sheet gives no separate rule that waits for a full sector
+(:re:`chips devices/at29c040a/README.md#byte-load-program-cycle-established-p-2
 @a0754035dc21; established; spec page`). The write completes 10 ms after the
-last byte loaded. It always takes the full 10 ms, an *approximation*: the
-data sheet gives 10 ms as a maximum.
+last byte loaded. It takes the full 10 ms, an *approximation*: the data sheet
+gives 10 ms as a maximum. The exception is a byte for another sector, which
+completes the staged sector at once (below).
 
-The model counts distinct byte positions, used when the cycle ends to tell a
-full sector from a partial one. A byte loaded a second time replaces the
-staged value and restarts the 150 µs timer. A byte value of ``0xff`` counts as
-loaded. The data sheet does not describe a repeated load (*approximation*).
+.. _sgi-at29c040a-end-load:
+
+Ending a byte load
+------------------
+
+Approximation. On the part a load ends when 150 µs pass with no new byte
+:src:`atmel-at29c040a-0333i p. 2`, *established*. The model does not time that
+gap, because the only clock it has is the host's: a host that preempts the
+vCPU, translates new code or flushes a TLB between two stores of a guest that
+ran them back to back would end the load and turn the next byte away, which is
+a host speed becoming guest-visible state. The model ends a load only on an
+event the guest causes:
+
+- a read of the part, as described under Polling;
+- a byte for another sector, which programs the staged bytes at once and then
+  starts a load of its own. The data sheet has no rule for it (*unknown*), so
+  this is an *approximation*: a real part that had waited 150 µs would be
+  programming and would lose the byte, one that had not might latch it into
+  the same load. The model programs the staged bytes, with no 10 ms cycle,
+  rather than drop them;
+- the emulator exiting with write-enable clear (below).
+
+MACE write-enable going low ends nothing, as described under Write enable. A
+writer may set it, store one byte and clear it again for each byte of a sector.
+
+Stopping and continuing the VM (``stop`` and ``cont``, a debugger break)
+changes nothing: both clocks stand still while it is stopped, and the load,
+the half-sent prefix or the cycle carries on from where it was. A debugger's
+reads change nothing either (see Polling). A shutdown or quit cannot resume,
+whether or not the VM was stopped first, so the model treats it as the part's
+power-off (*approximation*). A program cycle that has begun completes. So
+does a load with write-enable clear, which no further byte can reach: a part
+left powered would program it on its own. A load with write-enable set, or a
+half-sent prefix, is dropped: the writer is mid-sector, the part would keep
+the old bytes, and a backing file is never written with half of a load. A
+killed emulator process writes nothing. The data sheet does not say what a
+power cut inside a cycle leaves.
+
+The 10 ms cycle that follows still counts from the last byte loaded, and still
+runs on the clock below. The limitation: a guest that stores two bytes of one
+sector more than 150 µs apart with no read between gets both into one sector,
+where the part would have started programming and lost the second. A load that
+nothing reads stays unprogrammed, and out of a backing file, until another
+sector's byte or the exit. No code known to run on the O2 stores twice to one
+sector that far apart: the PROM and the IRIX kernel's writer store a sector's
+bytes back to back. The evidence is those two writers' pacing
+(:re:`chips devices/at29c040a/README.md#how-the-o2-prom-paces-its-sector-loads
+@c3fbff830b00; software expectation; software`). The NT HAL's writer behaves
+the same way, but it is our own code and is no independent evidence. The
+discriminating tests are
+``/sgi/o2-rom/at29-stalled-load`` and ``/sgi/o2-rom/at29-cpu-time-stalled-load``,
+which put a millisecond (and once 50 ms) between every store of a sector on
+each clock and fail if any byte is refused, and
+``/sgi/o2-rom/at29-load-has-no-deadline``. The command prefix has no timer
+either: a half-sent prefix waits until a write that does not continue it
+(*approximation*).
+
+The model counts distinct byte positions for its trace events only; a full
+and a partial sector program the same way. A byte loaded a second time
+replaces the staged value. A byte value of ``0xff`` counts as loaded. The data sheet does not describe a repeated load (*approximation*).
 
 With ``x-timer-clock=cpu-time``, which the O2 machine setting
-``timer-cpu-time=on`` selects, the 150 µs load gap, the command-prefix gap and
-the 10 ms program cycle count the CPU time of the first vCPU thread, the clock
-the CRIME timer follows (:ref:`CRIME <sgi-crime-timer>`), instead of virtual
-time. This is an *approximation*. A host stall (the thread descheduled, or
-waiting for the main loop) then costs the load no time, so a guest that stores
-its bytes back to back stays in the load phase. The part's clock stands still
-while the thread sleeps: a guest that halts between its last byte and its next
-read sees the load open until the thread has run 150 µs, and the cycle running
-until it has run 10 ms. Host work inside the thread (kernel time, translating
-cold code) counts as guest time, so 150 µs of it between two bytes still ends
-the load. How a real O2's flash behaves at either edge is *unknown*. The
-flash shares one CPU-time accumulator with the CRIME timer and the MACE
+``timer-cpu-time=on`` selects, the 10 ms program cycle counts the CPU time of
+the first vCPU thread, the clock the CRIME timer follows
+(:ref:`CRIME <sgi-crime-timer>`), instead of virtual time. This is an
+*approximation*. A host stall (the thread descheduled, or waiting for the main
+loop) then costs the cycle no time. The part's clock stands still while the
+thread sleeps: a guest that halts between its last byte and its next read sees
+the cycle running until the thread has run 10 ms. Host work inside the thread
+(kernel time, translating cold code) counts as guest time. How a real O2's
+flash behaves at either edge is *unknown*. The flash shares one CPU-time
+accumulator with the CRIME timer and the MACE
 identity line, so for 2 ms of vCPU time after each identity-line change a run
 of more than 10 µs between two samples counts as 10 µs
 (:ref:`the identity line's clock <sgi-mace-identity-clock>`), and that clamp
@@ -168,6 +227,54 @@ to be loaded (:src:`atmel-at29c040a-0333i p. 9-10`). The model picks
 
 Polling
 -------
+
+A read of the part while a load is open ends the load at once, starts the
+10 ms program cycle (counted from the last byte, so a read long after it finds
+the cycle over) and returns the polling values below. Every later read polls
+until the cycle ends. This is an *approximation*. The data sheet calls a
+read a polling operation only once programming has begun
+:src:`atmel-at29c040a-0333i p. 2` and gives no rule for a read inside the
+load window, so a real part may return the old byte or the latched one and
+keep loading. The model does not claim to match a real part here. Code that
+fetches from the flash during a load ends that load with its first fetch. A
+debugger's read (gdb, and the monitor's virtual-address ``x`` and ``memsave``)
+carries the debug attribute: it returns the array bytes with no polling bits
+and changes nothing. The monitor's physical-address ``xp`` and ``pmemsave``
+carry no such attribute and are guest reads to the model. A byte for another
+sector with no read in between programs the staged sector and starts a load
+of its own, even after all 256 positions were loaded.
+
+The rule exists because of the stock O2 PROM 4.18's sector writer
+(:src:`ip32-prom-4.18 0x81003450`). It stores a sector's 256 bytes to the
+uncached flash alias, runs a register-only loop of 2048 iterations (6144
+instructions) from cached memory, reads the last byte once and compares the
+whole byte. A mismatch loops again with no timeout, and a match goes on to the
+next sector
+(:re:`chips devices/at29c040a/README.md#how-the-o2-prom-paces-its-sector-loads
+@c3fbff830b00; software expectation; software`). The loop takes about 10 to
+68 µs on a real O2, so the next sector's first byte can arrive inside the
+150 µs window
+(:re:`chips devices/at29c040a/README.md#how-the-o2-prom-paces-its-sector-loads
+@c3fbff830b00; inferred; software`). The sector address must be valid on every
+byte load :src:`atmel-at29c040a-0333i p. 2`, *established*. A read that
+returned the old byte would send the writer on to the next sector inside the
+window. The model answers the read with the polling values instead, so the
+writer loops until the cycle ends and then loads the next sector normally.
+
+``/sgi/o2-rom/at29-read-starts-program`` is the discriminating test: it fails
+if a read 18 µs after a full sector, with an unchanged last byte, returns the
+array byte. ``/sgi/o2-rom/at29-next-sector-programs`` does the same for the
+writer that starts the next sector without reading.
+
+Reads reach the model only while the flash is not mapped as plain ROM. The
+model unmaps it when write-enable is asserted and maps it again once
+write-enable is off and the part is idle. The switch is a QEMU memory-map
+change that flushes the vCPU's TLB, so it follows write-enable and never a
+single load; a load opens only with write-enable set and keeps the flash
+unmapped until its cycle ends. This is an implementation choice and does not
+change what the guest
+sees. ``/sgi/o2-rom/at29-map-follows-write-enable`` pins that two sectors load
+and program with one switch in and one out.
 
 While busy, a read of the last byte loaded returns the complement of its bit 7
 (DATA polling), and any read toggles bit 6 (toggle bit)
@@ -202,9 +309,9 @@ after the write (*approximation*). The data sheet gives 10 ms as a maximum,
 and the model always takes the full 10 ms. The data sheet also does not say
 which data the polling reads return.
 
-The model implements this. Each prefix byte must arrive within 150 µs of
-the last, as the data sheet requires of all command bytes
-(:src:`atmel-at29c040a-0333i p. 3`). A wrong address or data byte ends the
+The model implements this. The data sheet requires each prefix byte within
+150 µs of the last (:src:`atmel-at29c040a-0333i p. 3`); the model does not time
+it, as for a load. A wrong address or data byte ends the
 sequence with ``LOG_UNIMP`` and a bus error. The protection bit is part of
 the option settings and persists across reset. A load that follows the prefix
 and covers fewer than 256 positions also turns protection on when it
@@ -303,12 +410,12 @@ Model limits
   lockout command are not implemented. The third byte of any command other
   than the enable prefix logs ``LOG_UNIMP`` and takes a bus error.
 - Only single-byte writes are accepted, as on the MACE interface.
-- A program cycle always takes 10 ms and a load gap always expires at
-  150 µs. The part's timing varies with temperature and voltage.
-- The 150 µs load gap and the 10 ms program cycle run on the virtual clock
-  unless the device has ``x-timer-clock=cpu-time`` (see the byte load above).
-  On the virtual clock a host stall under ``--icount off`` ends a load: the
-  next byte is refused with a bus error, an *approximation*.
+- A program cycle takes 10 ms, except one that a byte for another sector
+  ends, which completes at once. The part's timing varies with temperature and
+  voltage.
+- The 150 µs load gap is not enforced (see :ref:`sgi-at29c040a-end-load`).
+  The 10 ms program cycle runs on the virtual clock unless the device has
+  ``x-timer-clock=cpu-time``.
 - The ROM image's size, offset and padding are test selections. They do not
   describe the contents of a real O2's flash or its layout.
 - Which flash part the boards carry is unknown beyond the vendor and
@@ -324,26 +431,46 @@ Tests
 
 ``/sgi/o2-rom/at29-partial-controls`` pins the write-enable and reset
 behaviour during a load and during a program cycle.
+``/sgi/o2-rom/at29-load-ends-on-guest-events`` pins that a load open for a
+second ends on a read or a byte for another sector, and not before, and
+``/sgi/o2-rom/at29-write-enable-ends-nothing`` that a writer gating each byte,
+with and without the protection prefix, programs its whole sector.
+``/sgi/o2-rom/at29-stop-cont-changes-nothing`` pins that a stop and continue in
+the middle of a load, of the command prefix or of the cycle changes none of
+them, and ``/sgi/o2-rom/at29-debug-read-changes-nothing`` that a debugger's
+read neither ends a load nor polls the cycle.
+``/sgi/o2-rom/backing/incomplete`` pins that a quit mid-load leaves the old
+sector in the backing file, and that one mid-cycle or with write-enable clear
+programs it, from a running or a stopped VM.
 ``/sgi/o2-rom/at29-sector-program`` pins that the array survives a reset and
 ``/sgi/o2-rom/at29-protection`` that protection does.
-``/sgi/o2-rom/at29-cpu-time-load-window`` pins that a 1 ms stall ends a load
-on the virtual clock and not on the CPU-time clock, that 150 µs of vCPU time
-ends it, and that the 10 ms cycle follows the same clock.
+``/sgi/o2-rom/at29-stalled-load`` and ``/sgi/o2-rom/at29-cpu-time-stalled-load``
+pin that a stall between stores ends nothing on either clock, and that the
+10 ms cycle follows the clock.
+``/sgi/o2-rom/at29-cpu-time-read-after-window`` pins that a read after 150 µs
+of vCPU time sees the busy part with the expiry timer not yet run.
+``/sgi/o2-rom/at29-read-starts-program`` and
+``/sgi/o2-rom/at29-cpu-time-read-starts-program`` pin that a read inside the
+window polls busy until 10 ms after the last byte, on the virtual and the
+CPU-time clock, and that the next sector's first byte then starts a load.
+``/sgi/o2-rom/at29-next-sector-programs`` and
+``/sgi/o2-rom/at29-cpu-time-next-sector-programs`` pin that a byte for the next
+sector with no read in between programs the staged sector and opens a load.
 ``/sgi/o2-rom/at29-cpu-time-timer-rearm`` pins that the timer alone, with no
-guest access, ends the load and the cycle once the vCPU time has passed.
+guest access, ends the cycle once the vCPU time has passed.
 ``/sgi/o2-rom/at29-clock-rejected`` pins the refusal of an unknown clock name
 at device realize.
-``/sgi/o2-rom/at29-partial-abort`` pins the abort on a byte from another
-sector, ``/sgi/o2-rom/at29-partial-counts`` the distinct-position count and
+``/sgi/o2-rom/at29-partial-other-sector`` pins the programming of a partial
+sector on a byte from another sector, ``/sgi/o2-rom/at29-partial-counts`` the distinct-position count and
 repeated loads, ``/sgi/o2-rom/at29-partial-protection`` protection after a
 partial load, ``/sgi/o2-rom/at29-full-sector-starts-busy`` that a full sector stays
-in the load phase for 150 µs and then refuses writes during the program cycle, ``/sgi/o2-rom/at29-protection`` the polling of a
+in the load phase until a read and then refuses writes during the program cycle, ``/sgi/o2-rom/at29-protection`` the polling of a
 protected write and ``/sgi/o2-rom/at29-refused-sequences`` the refusal of the
 disable, identification and lockout sequences at the third byte for the
 data values ``0x90``, ``0xf0`` and ``0x80``.
 
 ``tests/qtest/sgi-o2-rom-test.c`` covers the aliases and
 image placement, write protection and the MACE-driven write enable, sector
-programming and the busy state, the 150 µs load deadline, protection and the
+programming and the busy state, the end of a byte load, protection and the
 prefix, locked boot blocks, command address and data checks, partial loads,
 migration and its refusals, the backing files and their validation.
