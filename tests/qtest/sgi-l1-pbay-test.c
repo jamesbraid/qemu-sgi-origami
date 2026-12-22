@@ -1632,10 +1632,12 @@ static void test_escape_until_terminator(void)
 
 /*
  * Task start waits 100 * bay + 300 ticks before the first request (bay 7
- * here), and a transaction sends three times: a read that times out waits 20
- * ticks and resends. Both bounds are lower ones and are measured from before
- * QEMU launched, which is before the L1's timers started, so a slow test or
- * a loaded host can only lengthen what they measure.
+ * here). The silent request is sent three times, 20 ticks apart, and the
+ * address request follows the last at once; a transaction that gets no reply
+ * sends three times, a read that times out waiting 20 ticks to resend. All
+ * bounds are lower ones and are measured from before QEMU launched, which is
+ * before the L1's timers started, so a slow test or a loaded host can only
+ * lengthen what they measure.
  */
 static void test_start_delay_and_resends(void)
 {
@@ -1650,13 +1652,19 @@ static void test_start_delay_and_resends(void)
     t1 = g_get_monotonic_time();
     g_assert_cmpint(t1 - r.started, >=, 1000 * 100);
     g_assert_cmphex(q.cmd, ==, 0x10);
+    for (unsigned i = 1; i < 3; i++) {
+        bay_read_raw(&r, &again);
+        g_assert_cmpmem(again.body, again.len, q.body, q.len);
+        g_assert_cmpint(g_get_monotonic_time() - r.started, >=,
+                        (1000 + 20 * i) * 100);
+    }
     bay_read_raw(&r, &q);
     g_assert_cmphex(q.cmd, ==, 0x02);
     bay_read_raw(&r, &again);
     t2 = g_get_monotonic_time();
     g_assert_cmpmem(again.body, again.len, q.body, q.len);
     /*
-     * The address request follows the silent one at once. A read lasts at
+     * The address request follows the last silent one at once. A read lasts at
      * least 100 ticks, then 20 more before the resend.
      */
     g_assert_cmpint(t2 - r.started, >=, (1000 + 120) * 100);
@@ -1680,7 +1688,10 @@ static void test_bad_frames_cost_reads(void)
     Rig r;
 
     rig_start(&r, true, ",pbay-tick-us=5000", "");
-    bay_read_raw(&r, &q);
+    for (unsigned i = 0; i < 3; i++) {
+        bay_read_raw(&r, &q);
+        g_assert_cmphex(q.cmd, ==, 0x10);
+    }
     bay_read_raw(&r, &q);
     g_assert_cmphex(q.cmd, ==, 0x02);
     t0 = g_get_monotonic_time();

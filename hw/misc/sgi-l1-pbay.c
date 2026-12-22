@@ -112,6 +112,7 @@ enum {
     WAIT_READ,
     WAIT_RESEND,
     WAIT_REREAD,
+    WAIT_SILENT,
 };
 
 /*
@@ -128,6 +129,7 @@ static void pb_wait(SGIL1Pbay *p, unsigned kind, uint64_t ticks)
 }
 
 static void pb_begin(SGIL1Pbay *p);
+static void pb_address(SGIL1Pbay *p);
 static void pb_poll_read(SGIL1Pbay *p, unsigned phase);
 static void pb_bad_reply(SGIL1Pbay *p);
 
@@ -1241,6 +1243,15 @@ static void pb_timeout(void *opaque)
     case WAIT_REREAD:
         pb_poll_read(p, PHASE_PORT_REREAD);
         break;
+    case WAIT_SILENT:
+        p->transmissions++;
+        pb_write(p);
+        if (p->transmissions < PB_TRANSMISSIONS) {
+            pb_wait(p, WAIT_SILENT, PB_RESEND_TICKS);
+        } else {
+            pb_address(p);
+        }
+        break;
     case WAIT_RESEND:
         if (p->step != STEP_IDLE) {
             p->transmissions++;
@@ -1252,15 +1263,23 @@ static void pb_timeout(void *opaque)
     }
 }
 
-/* The sequence: a silent request, the address, then the rest. */
+static void pb_address(SGIL1Pbay *p)
+{
+    p->step = STEP_ADDRESS;
+    pb_request(p, 0, CMD_ADDRESS, NULL, 0, true);
+}
+
+/*
+ * The sequence: a silent request, the address, then the rest. The silent
+ * request gets no reply, so it is sent three times, 20 ticks apart.
+ */
 static void pb_begin(SGIL1Pbay *p)
 {
     memset(p->supply_sensor, 0, sizeof(p->supply_sensor));
     memset(p->port_sensor, 0, sizeof(p->port_sensor));
     memset(p->fru_device, 0, sizeof(p->fru_device));
     pb_request(p, 0, CMD_SILENT, NULL, 0, false);
-    p->step = STEP_ADDRESS;
-    pb_request(p, 0, CMD_ADDRESS, NULL, 0, true);
+    pb_wait(p, WAIT_SILENT, PB_RESEND_TICKS);
 }
 
 /*
