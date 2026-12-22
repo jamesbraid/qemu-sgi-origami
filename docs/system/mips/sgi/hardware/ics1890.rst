@@ -45,11 +45,17 @@ Identity and address
 
 The datasheet's identity tables give words ``0x0015`` and ``0xf423``; model
 2 is the ICS1890 and revision 3 is the J release or later
-:src:`ics1890-rev-g p. 23-24`, *established*. The three boot logs decode to
+:src:`ics1890-rev-g p. 23-24`, *established*
+(:re:`chips
+devices/ics1890/README.md#which-part-and-how-it-is-identified @54384fb55f09;
+established; spec page`). The three boot logs decode to
 the same words at address 1, *observed* on Octanes from 2005 and 2019
 (:src:`lore-seufer-octane-2005 lines 172-178`,
 :src:`lore-walker-octane-2005 PHY probe`,
-:src:`lore-kinard-octane-2019 attached dmesg`). The Seufer log was re-read
+:src:`lore-kinard-octane-2019 attached dmesg`;
+:re:`chips
+devices/ics1890/README.md#address-on-the-octane @54384fb55f09;
+observed; measurement`). The Seufer log was re-read
 by an independent reviewer; the other two were decoded once, the 2019 one
 from a base64 attachment. On the reference Octane2,
 board ``030-1467-001`` revision B, the :term:`PROM`'s last MII transaction read
@@ -61,14 +67,20 @@ reads the same, so that the part is an ICS1890 is still *inferred* from
 the 2019 capture; its identity registers were not read.
 
 The chip answers only its strapped five-bit address and implements registers
-0-6 and 16-19 :src:`ics1890-rev-g p. 17`. The model answers address 1. At
+0-6 and 16-19 :src:`ics1890-rev-g p. 17`
+(:re:`chips
+devices/ics1890/README.md#register-map @54384fb55f09;
+established; spec page`). The model answers address 1. At
 any other address the IOC3 returns ``0xffff`` and drops writes.
 
 Register map
 ============
 
 Register numbers are MII word addresses; each register is 16 bits. The
-masks come from the per-bit tables on the pages listed, *established*.
+masks come from the per-bit tables on the pages listed, *established*
+(:re:`chips
+devices/ics1890/README.md#register-map @54384fb55f09;
+established; spec page`).
 "Override" bits are writable only after command override is armed (see
 below).
 
@@ -163,7 +175,9 @@ below).
 
 The reset values for extended control, 10BASE-T operations and extended
 control 2 depend on the board's straps and on reserved bits the datasheet
-leaves unspecified. The model's values are explained under
+leaves unspecified (:re:`chips
+devices/ics1890/README.md#open-questions @54384fb55f09;
+unknown; spec page`). The model's values are explained under
 :ref:`sgi-ics1890-limits`.
 
 Command override
@@ -172,7 +186,9 @@ Command override
 Setting extended-control bit 15 arms override. The next write to any
 register at this address may then change that register's override bits, and
 consumes the override; reads do not :src:`ics1890-rev-g p. 29`,
-*established*. Address bits and read-only fields stay protected. A write to
+*established* (:re:`chips
+devices/ics1890/README.md#bring-up-sequence @54384fb55f09;
+established; spec page`). Address bits and read-only fields stay protected. A write to
 extended control that arrives while override is armed and itself sets bit 15
 consumes the old override without arming a new one, an *approximation*: the
 datasheet does not order the two effects.
@@ -181,7 +197,10 @@ Reset, power-down and loopback
 ==============================
 
 BMCR bit 15 is a self-clearing software reset that restores defaults within
-500 ms :src:`ics1890-rev-g p. 19`, *established*. The model completes it at
+500 ms :src:`ics1890-rev-g p. 19`, *established*
+(:re:`chips
+devices/ics1890/registers.md#register-control @54384fb55f09;
+established; spec page`). The model completes it at
 once, cancels any pending negotiation and discards latched events and
 command override.
 
@@ -190,7 +209,10 @@ Bit 14 loops MII transmit back to MII receive and isolates the external path
 IOC3's own receive path at either speed, whatever the backend's link state,
 and never sends them to the network backend. Isolate (bit 10) and power-down
 (bit 11) both stop external and looped traffic while management access keeps
-working, *established* :src:`ics1890-rev-g p. 19-20`.
+working, *established* :src:`ics1890-rev-g p. 19-20`
+(:re:`chips
+devices/ics1890/registers.md#register-control @54384fb55f09;
+established; spec page`).
 
 Entering power-down clears the latching status fields: BMSR ``0x0016``,
 expansion ``0x0012``, Quick Poll ``0x3fe7`` and 10BASE-T polarity ``0x4000``
@@ -207,7 +229,10 @@ Link and negotiation
 
 Negotiation picks the highest common mode in the order 100BASE-TX full
 duplex, 100BASE-TX half duplex, 10BASE-T full duplex, 10BASE-T half duplex
-:src:`ics1890-rev-g p. 8-9, 27`, *established*. Quick Poll reports
+:src:`ics1890-rev-g p. 8-9, 27`, *established*
+(:re:`chips
+devices/ics1890/README.md#algorithms @54384fb55f09;
+established; spec page`). Quick Poll reports
 completion in bit 4, duplex in bit 14 and speed in bit 15. Its progress
 field, bits 13-11, keeps the furthest progress until read; a completed
 negotiation shows 7 :src:`ics1890-rev-g p. 30-31`.
@@ -235,7 +260,10 @@ the table. The datasheet's own cross-references put Quick Poll speed at bit
 14 :src:`ics1890-rev-g p. 20`, completion at bit 5
 :src:`ics1890-rev-g p. 31` and transmitted remote fault at advertisement bit
 15 :src:`ics1890-rev-g p. 35`; the register tables, the public drivers and
-the model use bits 15, 4 and 13.
+the model use bits 15, 4 and 13
+(:re:`chips
+devices/ics1890/README.md#public-headers-and-datasheet-text @54384fb55f09;
+established; spec page`).
 
 .. _sgi-ics1890-measurements:
 
@@ -275,7 +303,10 @@ initialised the machine. No PHY register was written or read directly.
 
 MII control ``0x21`` decodes under Linux ``ioc3.h`` as register 1 in bits
 4:0, PHY address 1 in bits 9:5 and busy clear. The read data is that
-register's value: BMSR ``0x7809``, 100BASE-TX and 10BASE-T at both
+register's value (:re:`chips
+devices/ics1890/README.md#address-on-the-octane @54384fb55f09;
+observed; measurement`):
+BMSR ``0x7809``, 100BASE-TX and 10BASE-T at both
 duplexes, negotiation ability and extended capability, with link status,
 negotiation complete and every fault bit clear. Link status is latch-low,
 so a clear bit shows the PHY reported link down at the PROM's last read of
@@ -295,7 +326,10 @@ Model limits
   the reference Octane2.
 - Reserved bits whose read value the datasheet leaves open read zero,
   except extended-control bit 4, which reads one in every state and cannot
-  be written. The stock IP30 diagnostic expects that one. Together with
+  be written. The stock IP30 diagnostic expects that one
+  (:re:`chips
+  devices/ics1890/README.md#reserved-bit-in-the-extended-control-register @54384fb55f09;
+  software expectation; software`). Together with
   address 1 and bit 3 this gives extended control ``0x0058`` after reset.
 - 10BASE-T operations bit 4 reads one, its table default; its read value
   is otherwise unspecified.

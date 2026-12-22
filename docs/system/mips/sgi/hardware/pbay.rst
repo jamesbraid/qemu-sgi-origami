@@ -32,7 +32,7 @@ Sources
 
 - The bay's controller image as shipped in the IRIX 6.5.14 to 6.5.30
   distributions and its patch sets, and the L1 package for the Origin 300
-  that drives the link, read as binaries. Statements taken from them are
+  that drives the link, read as binaries (:re:`sysco software/firmware/l1/power-bay-link.md#image-layout-e-from-the-bytes-i-for-the-load-address @7ffdccfcb15f; software expectation; software`). Statements taken from them are
   *software expectation* unless they carry another rating. No manual
   describes the wire protocol. The L1 software guide documents only the
   operator's ``pbay`` command.
@@ -50,14 +50,14 @@ Link
      - Rating
    * - Medium
      - one UART on the L1, 19200 baud
-     - *software expectation*
+     - *software expectation* (:re:`sysco software/firmware/l1/power-bay-link.md#transport-e-both-ends-read @7ffdccfcb15f; software expectation; software`)
    * - Bay address
      - ``0x4400``, sent little-endian as ``00 44``
-     - *software expectation*
+     - *software expectation* (:re:`sysco software/firmware/l1/power-bay-link.md#transport-e-both-ends-read @7ffdccfcb15f; software expectation; software`)
    * - Stuffing
      - ``0xa0``, ``0xa5`` and ``0xaa`` travel as ``0xaa 0xb0``, ``0xaa
        0xb5`` and ``0xaa 0xba``; the frame ends with ``0xa5``
-     - *software expectation*
+     - *software expectation* (:re:`sysco software/firmware/l1/power-bay-link.md#transport-e-both-ends-read @7ffdccfcb15f; software expectation; software`)
    * - Start byte ``0xa0``
      - the L1's UART handler sends it and ignores every byte before one
        it receives, so a reply must start with it; the bay's own start
@@ -80,21 +80,21 @@ the tag copied), the command, and at offset 7 a request's data or a
 reply's completion code, with a reply's data from offset 8. The checksum is
 ``0xffff - (sum of the preceding bytes + their count + 1)`` in 16 bits,
 sent low byte first, over the unstuffed bytes; both ends use it, *software
-expectation*. A reply is addressed to the request's source and comes from
+expectation* (:re:`sysco software/firmware/l1/power-bay-link.md#transport-e-both-ends-read @7ffdccfcb15f; software expectation; software`). A reply is addressed to the request's source and comes from
 the request's destination, except the ``0x02`` reply, which always comes
-from ``0x4400``, *software expectation*. The bay's reply to a ``0xc0``
+from ``0x4400``, *software expectation* (:re:`sysco software/firmware/l1/power-bay-link.md#link-commands-the-apps-dispatch-table-at-0x4758-handlers-at-0x4763 @7ffdccfcb15f; software expectation; software`). The bay's reply to a ``0xc0``
 request from an L1 at ``0x0102`` is ``02 01 00 44 00 84 c0 00 12 00 60 a0
 d4 39 80 c5 fb`` before stuffing, and the ``0x02`` reply to the same L1 is
-``02 01 00 44 00 85 02 00 00 44 e2 fe``.
+``02 01 00 44 00 85 02 00 00 44 e2 fe`` (:re:`sysco software/firmware/l1/power-bay-link.md#worked-link-level-frames @7ffdccfcb15f; software expectation; software`).
 
 The bay ignores a request whose destination is not ``0x4400``, except
-commands ``0x02`` and ``0xc0``, *software expectation*.
+commands ``0x02`` and ``0xc0``, *software expectation* (:re:`sysco software/firmware/l1/power-bay-link.md#error-replies @7ffdccfcb15f; software expectation; software`).
 
 Receive rules
 -------------
 
 The receive rules of the bay are in its flash loader, not the image, so each is
-*unknown*. The model drops a frame whose checksum is wrong or that is shorter
+*unknown* (:re:`sysco software/firmware/l1/power-bay-link.md#receive-rules @7ffdccfcb15f; unknown; software`). The model drops a frame whose checksum is wrong or that is shorter
 than a header and checksum, and logs it with ``LOG_GUEST_ERROR``. The same
 follows for the rest, each an *approximation*: a bare ``0xa0`` abandons the
 frame in progress and begins a new one; an escape followed by a byte other than
@@ -115,7 +115,7 @@ Commands
      - Rating
    * - ``0x02``
      - ``00 44``, the bay's address, whatever the destination
-     - *software expectation*
+     - *software expectation* (:re:`sysco software/firmware/l1/power-bay-link.md#link-commands-the-apps-dispatch-table-at-0x4758-handlers-at-0x4763 @7ffdccfcb15f; software expectation; software`)
    * - ``0x0a``
      - ``01 08 02``; the meaning is *inferred*
      - *software expectation*
@@ -123,13 +123,13 @@ Commands
      - one byte, the bit number 1 to 8 of a one-hot internal state code,
        or 0; the model's ``state-code`` property holds the code and it
        defaults to none
-     - *software expectation*; the code's source is *unknown*
+     - *software expectation* (:re:`sysco software/firmware/l1/power-bay-link.md#link-commands-the-apps-dispatch-table-at-0x4758-handlers-at-0x4763 @7ffdccfcb15f; software expectation; software`); the code's source is *unknown*
    * - ``0x10``, ``0xa2``
      - no reply
      - *software expectation*
    * - ``0x11``
      - sixteen zero bytes
-     - *software expectation*
+     - *software expectation* (:re:`sysco software/firmware/l1/power-bay-link.md#link-commands-the-apps-dispatch-table-at-0x4758-handlers-at-0x4763 @7ffdccfcb15f; software expectation; software`)
    * - ``0x12``
      - none: a header and completion code only. The L1 sends the bay
        address as data, *inferred* to be an address assignment; the model
@@ -139,7 +139,7 @@ Commands
      - ``22``, *inferred* to be a device type
      - *software expectation*
    * - ``0xc0``
-     - ``12 00 60 a0 d4 39 80``: version ``0x0012`` (00.18), a build time
+     - ``12 00 60 a0 d4 39 80`` (:re:`sysco software/firmware/l1/power-bay-link.md#link-commands-the-apps-dispatch-table-at-0x4758-handlers-at-0x4763 @7ffdccfcb15f; software expectation; software`): version ``0x0012`` (00.18), a build time
        word and the flash chunk size. The model's ``flash-chunk`` property
        sets the last byte; its default is ``0x80`` and the L1 caps a chunk
        at ``0x8c``, so the property accepts 1 to ``0x8c``
@@ -157,7 +157,7 @@ Commands
      - a header-only reply with completion code ``0xc1``
      - *software expectation*
 
-A status of ``0xff`` left by the loader changes the replies of a command in
+A status of ``0xff`` left by the loader (:re:`sysco software/firmware/l1/power-bay-link.md#error-replies @7ffdccfcb15f; software expectation; software`) changes the replies of a command in
 the table: every one except ``0xa2`` answers a header-only completion code
 ``0xff`` (``0x10`` included, which is otherwise silent; ``0xa2`` stays
 silent), and a command not in the table still answers ``0xc1``,
@@ -171,7 +171,7 @@ Tunnelled requests
 A ``0x20`` request carries an IPMI-shaped inner message from offset 7: the
 target byte (``0x22``, the byte ``0x13`` returned), the network function
 shifted left two with the logical unit in bits 0 and 1, the command number,
-then the data from offset 10, *software expectation*. The reply carries, in
+then the data from offset 10, *software expectation* (:re:`sysco software/firmware/l1/power-bay-link.md#tunnelled-0x20-pairs-e-from-the-compare-chain-at-0x48f2-0x493b @7ffdccfcb15f; software expectation; software`). The reply carries, in
 order from offset 7: the link completion code ``0x00``, a copy of the
 request's offset 7 byte, the network function byte plus 4, the command number,
 the inner completion code ``0x00`` and then the pair's data,
@@ -199,7 +199,7 @@ network function gets no reply, *software expectation*.
      - Rating
    * - ``0x00,0x00``
      - ``00 22 22 00 00``
-     - *software expectation*
+     - *software expectation* (:re:`sysco software/firmware/l1/power-bay-link.md#tunnelled-0x20-pairs-e-from-the-compare-chain-at-0x48f2-0x493b @7ffdccfcb15f; software expectation; software`)
    * - ``0x10,0x2d``
      - the sensor number is the first data byte; 1 to 14 give ``00 00
        <mask> 00``, see below; 15 gives the input snapshot and ``00``; 0 and
@@ -214,7 +214,7 @@ network function gets no reply, *software expectation*.
      - *software expectation*
    * - ``0x18,0x04``
      - ``56 00``
-     - *software expectation*
+     - *software expectation* (:re:`sysco software/firmware/l1/power-bay-link.md#tunnelled-0x20-pairs-e-from-the-compare-chain-at-0x48f2-0x493b @7ffdccfcb15f; software expectation; software`)
    * - ``0x28,0x10``
      - ``10 00 10 00`` whatever the request carries
      - *software expectation*
@@ -223,7 +223,7 @@ network function gets no reply, *software expectation*.
      - *software expectation*
    * - ``0x28,0x20``
      - ``01 0c`` and twelve zeros
-     - *software expectation*
+     - *software expectation* (:re:`sysco software/firmware/l1/power-bay-link.md#tunnelled-0x20-pairs-e-from-the-compare-chain-at-0x48f2-0x493b @7ffdccfcb15f; software expectation; software`)
    * - ``0x28,0x23``
      - a record read, see below
      - *software expectation*
@@ -238,7 +238,8 @@ Each sensor input is read through the bay's input port, whose snapshot the
 model takes from its ``input-snapshot`` property (default 0) for every
 input. Sensors 1 to 6 give four inputs masked by ``1 << (n - 1)`` in
 mask bits 0 to 3 and one masked by ``0x04`` in bit 4; sensors 7 to 14 give two
-inputs masked by ``1 << (n - 7)`` in bits 0 and 1, *software expectation*.
+inputs masked by ``1 << (n - 7)`` in bits 0 and 1, *software expectation*
+(:re:`sysco software/firmware/l1/power-bay-link.md#sensor-reads @7ffdccfcb15f; software expectation; software`).
 The bay reads different banks for the inputs of a sensor, so real inputs may
 differ where the model's follow one snapshot, an *approximation*; what the pins
 carry is *unknown*. The L1 takes mask bit 0 of a supply sensor as not
@@ -252,7 +253,7 @@ Record reads
 
 The request data is a reservation (2 bytes), a record id (2), an offset and
 a count; the bay uses only the record id's low byte (offset 12) as the key
-and the count (offset 15), *software expectation*. The reply data is the
+and the count (offset 15), *software expectation* (:re:`sysco software/firmware/l1/power-bay-link.md#record-reads @7ffdccfcb15f; software expectation; software`). The reply data is the
 next record id (2 bytes, little-endian) and then the record's bytes, the
 record's own id first. Keys 0 and 1 give record 1, keys 2 and 3 give records 2
 and 3, keys 4 to 9 give records 4 to 9, keys 10 to 12 give records 10 to 12,
@@ -273,7 +274,7 @@ Streamed read
 Pair ``0x28,0x11`` reads a device: the first data byte is the device
 (``0xa0``, ``0xa2`` up to ``0xae``; any other gives completion code
 ``0xc1``), the next two are written to the bay's latch, and the byte at
-offset 13 is a count, 0 meaning 256, *software expectation*. The reply
+offset 13 is a count, 0 meaning 256, *software expectation* (:re:`sysco software/firmware/l1/power-bay-link.md#the-streamed-read-of-pair-0x280x11 @7ffdccfcb15f; software expectation; software`). The reply
 carries the count and then that many samples. What the samples are is
 *unknown*, *inferred* to be a FRU EEPROM per device; the model returns zeros
 and logs ``LOG_UNIMP``. The latch's bit meanings are *unknown*.
@@ -282,7 +283,7 @@ The L1 initialises the link with ``0x10`` and ``0x02`` to address 0, stores
 the replied address, then ``0x12`` and ``0x13`` to it, the ``0x00,0x00``
 pair, whose data bytes the L1 keeps and uses to decide whether to count
 supplies and read records, and the ``0x28,0x23`` record loop from id 0 until
-it reads a next id of ``0xffff``, *software expectation*.
+it reads a next id of ``0xffff``, *software expectation* (:re:`sysco software/firmware/l1/power-bay-link.md#l1-side-when-and-what-it-sends-e-order-from-ffe3e470-and-ffe3e294 @7ffdccfcb15f; software expectation; software`).
 
 State and reset
 ===============

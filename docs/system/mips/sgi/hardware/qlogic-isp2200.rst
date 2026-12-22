@@ -8,7 +8,9 @@ QLogic ISP2200: Fibre Channel host interface
 
 Used in the Origin 3000 and Onyx 3000 I-brick, where published
 inventories show one at slot 1 of the base I/O bus
-(:ref:`sgi-bricks-ibrick`, *observed*), and as the host side of a D-brick
+(:ref:`sgi-bricks-ibrick`, *observed*; :re:`chips
+devices/isp2200/README.md#qlogic-isp2200-fibre-channel-host-adapter
+@899c0b2660d9; observed; measurement`), and as the host side of a D-brick
 (:ref:`sgi-bricks-dbrick`). The Origin 3200 machine fits one in its
 I-brick (:ref:`sgi-sn-origin3200`). Only the ``io7`` base I/O preset fits one, at device 1, when the topology
 fits a Fibre Channel loop (:doc:`baseio`). Elsewhere it is an
@@ -33,11 +35,15 @@ mailbox and ring fact below comes from the public drivers that run
 against real adapters: Linux ``drivers/scsi/qla2xxx``, OpenBSD
 ``sys/dev/ic/qla.c`` with ``sys/dev/pci/qla_pci.c``, and NetBSD
 ``sys/dev/ic/isp.c`` with ``sys/dev/pci/isp_pci.c``. Where at least two
-of them agree the fact is treated as settled. Where they are silent or
+of them agree the fact is treated as settled (:re:`chips
+devices/isp2200/README.md#what-the-contract-rests-on @54384fb55f09; software
+expectation; software`). Where they are silent or
 disagree the model makes a choice, and this page calls that choice an
 approximation. The QLogic *Hardware Installation Guide for the QLA2200
 Board Family* (FC0151103-00 D) gives the board's 128 KiB of SRAM, its
-256-byte NVRAM and its use of interrupt line A; it has no register
+256-byte NVRAM and its use of interrupt line A (:re:`chips
+devices/isp2200/README.md#board-and-topology @54384fb55f09; established; spec
+page`); it has no register
 content.
 
 Service boundary
@@ -64,12 +70,17 @@ PCI identity
 ============
 
 Vendor ``0x1077``, device ``0x2200``. The drivers match on those two
-alone. Class code ``0x0c04`` (Fibre Channel) and the subsystem pair
+alone (:re:`chips devices/isp2200/README.md#identity-and-the-register-window
+@54384fb55f09; software expectation; software`). Class code ``0x0c04`` (Fibre
+Channel) and the subsystem pair
 ``1077:0002`` (the retail QLA2200 entry in the PCI ID list) are model
 choices; no driver reads them. The revision byte is 0. The adapter has
 one INTx line on pin A and no power-management capability. BAR 0 is a
 0x100-byte I/O window and BAR 1 a 0x100-byte 32-bit memory window onto
-the same registers. The board's flash BIOS ROM is not modelled, so there
+the same registers (:re:`chips
+devices/isp2200/README.md#identity-and-the-register-window @54384fb55f09;
+software expectation; software`). The board's flash BIOS ROM is not modelled,
+so there
 is no expansion ROM BAR. Every adapter DMA goes through the function's
 PCI address space and depends on the bus-master enable: with it clear a
 transfer that would start is refused and logged.
@@ -77,7 +88,9 @@ transfer that would start is refused and logged.
 Registers
 =========
 
-All drivers use 16-bit accesses, little-endian on the bus. A 32-bit
+All drivers use 16-bit accesses, little-endian on the bus (:re:`chips
+devices/isp2200/README.md#identity-and-the-register-window @54384fb55f09;
+software expectation; software`). A 32-bit
 access is logged and answered as a 16-bit access at its address; byte
 accesses are refused by the memory core. Whether the chip takes either
 is unknown.
@@ -101,26 +114,39 @@ Offset    Register                  Model
 ========  ========================  ==================================
 
 Only Linux places mailboxes 8 to 23; the count of 24 comes from both
-Linux and NetBSD. Linux writes all 24 on every command, so the model
+Linux and NetBSD (:re:`chips devices/isp2200/README.md#registers @54384fb55f09;
+software expectation; software`). Linux writes all 24 on every command, so the
+model
 takes writes to every one. The registers no consumer gives a meaning --
 the range Linux leaves undescribed, the window behind the bank select,
 flash -- log the access, read 0 and ignore writes rather than bus-error,
 because NetBSD writes its DMA-engine controls at ``0x20``, ``0x40`` and
 ``0x60`` after a soft reset and OpenBSD writes the banked window during
-its own reset. The CSR's flash bits are not modelled: Linux and NetBSD
-disagree on which bit selects the flash bank.
+its own reset (:re:`chips
+devices/isp2200/README.md#register-window-and-pci-details-from-the-public-drivers
+@54384fb55f09; software expectation; software`). The CSR's flash bits are not
+modelled: Linux and NetBSD
+disagree on which bit selects the flash bank (:re:`chips
+devices/isp2200/README.md#register-window-and-pci-details-from-the-public-drivers
+@54384fb55f09; software expectation; software`).
 
 The NVRAM is a 256-byte serial EEPROM read through this register, one
 word at a time: eleven command bits (start, read, eight address bits), then
-sixteen data bits, most significant first, the bit on register bit 3. Only
+sixteen data bits, most significant first, the bit on register bit 3
+(:re:`chips devices/isp2200/README.md#nvram @54384fb55f09; software
+expectation; software`). Only
 reads are modelled; any other command is logged and ignored. The default
 image is a model choice, not the board's contents, which are unknown. It
 starts ``ISP ``, sums to zero over its 256 bytes, and carries a port name at
 byte 18 and a node name at byte 30 with QLogic's company ID in name bytes 2
-to 4. The last three name bytes come from the ``nvram-serial`` property, or
+to 4 (:re:`chips devices/isp2200/README.md#nvram @54384fb55f09; software
+expectation; software`). The last three name bytes come
+from the ``nvram-serial`` property, or
 when it is zero from a hash of the device's QOM path, so each adapter has its
 own name and keeps it from run to run. The other fields are the values the
-public OpenBSD driver uses when it has no image.
+public OpenBSD driver uses when it has no image (:re:`chips
+devices/isp2200/README.md#initialization-control-block @54384fb55f09; software
+expectation; software`).
 
 Five mailbox commands come from IRIX and have no public definition. The model's
 replies are approximations: Get Port Queue Parameters (``0x29``) returns queue
@@ -129,7 +155,10 @@ depth 256 and throttle 255 for a loop ID with a port; Set Retry Count
 Link Status (``0x6b``) writes 32 zero bytes, for the adapter's own loop ID as
 well as a port's; Set Port Queue Parameters (``0x39``) completes with
 ``0x4000`` for any loop ID and leaves m1 to m7 as the guest wrote them. IRIX
-writes only m0 and m1 for it, so the queue depth and throttle it means to send
+writes only m0 and m1 for it (:re:`chips
+devices/isp2200/README.md#what-irixs-fibre-channel-driver-does-with-it
+@54384fb55f09; software expectation; software`), so the queue depth and
+throttle it means to send
 never reach the adapter. The model keeps neither, and the real firmware's reply
 is unknown. A loop ID with no port, and ``0x29`` for the adapter's own loop ID
 (the driver asks it of discovered ports only), get ``0x4005``, as does either
@@ -143,9 +172,14 @@ Reset and RISC control
 ======================
 
 No source states the RISC or mailbox state after any reset; every row
-of this table is a model choice. The three public drivers follow a soft
+of this table is a model choice (:re:`chips devices/isp2200/README.md#unknown
+@54384fb55f09; unknown; software`). The three public drivers follow a soft
 reset with an explicit RISC reset and release and read nothing in
-between. The IRIX 6.5.30 driver instead reads HCCR until bit 6 clears,
+between (:re:`chips devices/isp2200/README.md#reset-and-risc-control
+@54384fb55f09; software expectation; software`). The IRIX 6.5.30 driver instead
+reads HCCR until bit 6 clears (:re:`chips
+devices/isp2200/README.md#shipped-binary-and-stock-prom-evidence-and-consumer-disagreements
+@899c0b2660d9; software expectation; software`),
 then mailbox 0, before it resets and releases the RISC, so the soft
 reset has to end on its own.
 
@@ -162,7 +196,9 @@ HCCR release from pause           Running      m0 0, or the result of
 ================================  ===========  ======================
 
 The product-ID image is m1..m3 = ``0x4953 0x5020 0x2020`` ("ISP  ")
-and m7 = ``0x0004``, the ROM revision Linux treats as the ISP2200A;
+and m7 = ``0x0004``, the ROM revision Linux treats as the ISP2200A (:re:`chips
+devices/isp2200/README.md#product-id-and-reset-mailboxes @54384fb55f09;
+software expectation; software`);
 every other mailbox reads 0. OpenBSD reads the image at attach before
 it resets anything, so a device reset leaves it showing.
 
@@ -181,7 +217,9 @@ interrupt latches.
 
 The host command register takes a command in bits 15:12. ``0x5000``
 rings the doorbell and sets the host-interrupt bit (bit 7) until
-``0x6000`` clears it; ``0x7000`` clears the RISC interrupt latch.
+``0x6000`` clears it; ``0x7000`` clears the RISC interrupt latch (:re:`chips
+devices/isp2200/README.md#reset-and-risc-control @54384fb55f09; software
+expectation; software`).
 ``0x4000`` and ``0x4001``, which OpenBSD, NetBSD and Linux write between
 reset and release, are logged and change nothing, nor do the parity,
 breakpoint, BIOS and test commands. A read returns bit 7, bit 6 (held
@@ -236,9 +274,11 @@ The mailbox command set
 Before Execute Firmware the ROM answers No-op (``0x00``), Execute
 (``0x02``), Write and Read RAM word (``0x04``, ``0x05``), the mailbox
 register test (``0x06``), Verify Checksum (``0x07``), About Firmware
-(``0x08``) and the two RAM loads (``0x09``, ``0x0b``). Every other
-command answers ``0x4001`` until Execute; which others a real ROM
-takes is unknown.
+(``0x08``) and the two RAM loads (``0x09``, ``0x0b``) (:re:`chips
+devices/isp2200/README.md#firmware-download @54384fb55f09; software
+expectation; software`). Every other command answers ``0x4001`` until Execute;
+which others a real ROM takes is unknown (:re:`chips
+devices/isp2200/README.md#firmware-download @54384fb55f09; unknown; software`).
 
 =========  =====================  ======================================
 Command    Name                   Model
@@ -260,11 +300,15 @@ Command    Name                   Model
 =========  =====================  ======================================
 
 The DMA address of the RAM load and of INIT_FIRMWARE is split m2 =
-bits 31:16, m3 = bits 15:0, m6 = bits 63:48, m7 = bits 47:32. The load
+bits 31:16, m3 = bits 15:0, m6 = bits 63:48, m7 = bits 47:32 (:re:`chips
+devices/isp2200/README.md#firmware-download @54384fb55f09; software
+expectation; software`). The load
 reads the whole transfer as little-endian 16-bit words before it keeps
 any of them, so a refused DMA (``0x4002``) leaves RAM unchanged; a range
 past the 64K-word RAM is ``0x4006``. Verify Checksum takes word 3 of the
-image at m1 as its length, as all three loaders do, and sums that many
+image at m1 as its length, as all three loaders do (:re:`chips
+devices/isp2200/README.md#firmware-download @54384fb55f09; software
+expectation; software`), and sums that many
 words: zero is ``0x4000`` with the sum in m1 and m2, anything else
 ``0x4003``, and a header or length past RAM ``0x4006``. The real
 algorithm is unknown; this follows the SCSI parts. The firmware version
@@ -281,14 +325,18 @@ Unknown commands answer ``0x4001`` and are logged as guest errors.
 Initialisation control block
 ============================
 
-INIT_FIRMWARE reads the 96-byte, version-1 block by DMA. The model
+INIT_FIRMWARE reads the 96-byte, version-1 block by DMA (:re:`chips
+devices/isp2200/README.md#initialization-control-block-layout @54384fb55f09;
+software expectation; software`). The model
 takes the request and response ring lengths at offsets 36 and 38 and
 their 64-bit bases at 40 and 48, keeps the rest for the Fibre Channel
 service, sets all four ring pointers to 0 and marks the rings built.
 It refuses with ``0x4002`` a block it cannot read, and with ``0x4006``
 a version other than 1, a zero length, a zero base or the fast-post
 option, which would need completion events this model does not post.
-A reduced-interrupt timer mode -- Linux asks for mode 4 on this part --
+A reduced-interrupt timer mode -- Linux asks for mode 4 on this part
+(:re:`chips devices/isp2200/README.md#initialization-control-block-layout
+@54384fb55f09; software expectation; software`) --
 is accepted, logged as unimplemented and ignored: every completion is an
 ordinary status entry. Re-initialising drops completions still held for
 the previous rings and cancels, without status, every command still in
@@ -298,21 +346,27 @@ stale handle. It also restarts the loop.
 Rings and entries
 =================
 
-Entries are 64 bytes with little-endian fields. The adapter consumes
+Entries are 64 bytes with little-endian fields (:re:`chips
+devices/isp2200/README.md#request-and-response-rings @54384fb55f09; software
+expectation; software`). The adapter consumes
 the request ring as fast as the host publishes, so the guest never sees
 it full. The request types modelled are the 32-bit command (``0x11``,
 three 8-byte segments), the 64-bit command (``0x19``, two packed 12-byte
 segments), their continuations (``0x02``, seven segments from byte 8;
 ``0x0a``, five from byte 4), OpenBSD's segment-list command (``0x15``,
 a pointer at byte 46 to a list of 12-byte segments) and the marker
-(``0x04``), which is consumed and answers nothing. A command's entry
+(``0x04``), which is consumed and answers nothing (:re:`chips
+devices/isp2200/README.md#ring-entry-layouts-beyond-the-command-and-status-entries
+@54384fb55f09; software expectation; software`). A command's entry
 count says how many slots it takes: a 64-bit continuation has no
 handle, so continuations are found by count, never dispatched alone. A
 command whose continuations are not all published yet waits for them.
 
 The command's target is the high byte of the field at offset 8 and its
 LUN the 16-bit field at offset 10, the expanded-LUN layout both Linux
-and OpenBSD build once About Firmware reports it.
+and OpenBSD build once About Firmware reports it (:re:`chips
+devices/isp2200/README.md#command-entry @54384fb55f09; software expectation;
+software`).
 
 A malformed request comes back on the response ring as itself with an
 entry-status flag set: bit 2 for an unknown type, bit 3 for more segments than
@@ -321,20 +375,28 @@ where a command belongs or the wrong kind of continuation, bit 6 for a refused
 read of a continuation or of a ``0x15`` segment list. A rejected command takes
 the slots its entry count claims, or one slot when that count is itself
 invalid. Such a command never reaches the Fibre Channel service. Which flag a
-real firmware sets for each is unknown.
+real firmware sets for each is unknown (:re:`chips
+devices/isp2200/README.md#status-entry @54384fb55f09; unknown; software`).
 
 A status entry (``0x03``) carries the handle at offset 4, SCSI status
 at 8, completion status at 10, sense length at 18, residual at 20 and up
-to 32 sense bytes from 32. Every one of its 64 bytes is written, because
+to 32 sense bytes from 32 (:re:`chips
+devices/isp2200/README.md#ring-entry-layouts-beyond-the-command-and-status-entries
+@54384fb55f09; software expectation; software`). Every one of its 64 bytes is
+written, because
 Linux finds new entries by a signature it writes over the last four
-bytes of each one it has processed. The state and status flag words are
+bytes of each one it has processed (:re:`chips
+devices/isp2200/README.md#request-and-response-rings @54384fb55f09; software
+expectation; software`). The state and status flag words are
 0; no status continuation is ever posted.
 
 Posting and interrupts
 ======================
 
 A mailbox result or event writes the output bank, takes the semaphore
-lock and sets the RISC interrupt latch. The interrupt line is asserted
+lock and sets the RISC interrupt latch (:re:`chips
+devices/isp2200/README.md#semaphore-and-interrupts @54384fb55f09; software
+expectation; software`). The interrupt line is asserted
 while the latch is set and both interrupt-control enables are set. A
 write of 0 to the semaphore releases it; a write of anything else is
 logged and changes nothing, and bit 1 reads 0.
@@ -342,7 +404,9 @@ logged and changes nothing, and bit 1 reads 0.
 Nothing is posted while the latch is set, the semaphore is held or the
 RISC is paused or in reset. Linux walks the response ring, writes the
 consumer, then clears the latch, so an entry written in that window
-would lose its interrupt; holding it until the clear is the model's
+would lose its interrupt (:re:`chips
+devices/isp2200/README.md#semaphore-and-interrupts @54384fb55f09; software
+expectation; software`); holding it until the clear is the model's
 answer. Completions wait in arrival order and post as one batch, as many
 as the ring has room for, with response-in advanced once and the latch
 set once. A waiting mailbox result posts before any response entry, and
@@ -400,7 +464,10 @@ refuse login.
 
 A port's AL_PA follows from its loop ID by the standard table, ``0xef``
 at loop ID 0 down to ``0x01`` at 0x7d (NetBSD ``sys/dev/ic/isp.c``
-gives the same table; the value set matches the AL_PA list in Emulex
+gives the same table (:re:`chips
+devices/isp2200/README.md#operands-and-replies-of-the-loop-commands
+@54384fb55f09; software expectation; software`); the value set matches the
+AL_PA list in Emulex
 publication 860-0227-001, which does not give the order). A private
 loop has domain and area 0, so a port ID is its AL_PA alone.
 
@@ -417,21 +484,28 @@ Loop state
 
 Get Firmware State reports 0 (configuration wait) from reset until
 initialise-firmware, 1 (waiting for AL_PA) while the loop comes up, and
-3 (ready) after. The other states are never reported. The loop comes up
+3 (ready) after (:re:`chips
+devices/isp2200/README.md#operands-and-replies-of-the-loop-commands
+@54384fb55f09; software expectation; software`). The other states are never
+reported. The loop comes up
 a fixed 100 ms of virtual time after initialise-firmware, a host LIP
 (``0x62`` or ``0x72``), a plug that makes a new port or the unplug of a
 port's last LUN. The time is a model constant chosen so a test can see
 state 1; real loop initialisation time is unknown. A new trigger
 restarts the wait.
 
-Extended options bits 6:4 (control block offset 64) choose the
+Extended options bits 6:4 (control block offset 64; :re:`chips
+devices/isp2200/README.md#initialization-control-block @54384fb55f09; software
+expectation; software`) choose the
 connection. Loop only (0), loop preferred (2) and point-to-point
 preferred (3) bring up the loop; with no point-to-point partner mode 3
 falls back to loop. Point-to-point only (1) and the undefined values
 leave state 0, post nothing and log a guest error.
 
 When the loop comes up the model posts, in order: LIP occurred
-``0x8010``, loop up ``0x8011``, and, when control block option
+``0x8010``, loop up ``0x8011`` (:re:`chips
+devices/isp2200/README.md#semaphore-and-interrupts @54384fb55f09; software
+expectation; software`), and, when control block option
 ``0x0100`` is set, port database changed ``0x8014`` with m1 ``0xffff``,
 which Linux reads as a change to every port. Every other payload word
 is zero; nothing public gives them a meaning on this part. The real
@@ -480,12 +554,17 @@ Get Port Database and Get Port Name also for a loop ID with no port,
 the adapter's own or one past 0x7d, which includes the fabric port
 0x7e: every driver that asks treats that refusal as "no fabric". A Get
 Port Name option other than 0 or 1 is ``0x4006``. Port name list options other than bits 1 and 3, the two
-OpenBSD sets, are ``0x4006``. A refused DMA is ``0x4002``. The public
+OpenBSD sets, are ``0x4006`` (:re:`chips
+devices/isp2200/README.md#operands-and-replies-of-the-loop-commands
+@54384fb55f09; software expectation; software`). A refused DMA is ``0x4002``.
+The public
 definitions name these codes but not which refusal returns which, so
 each is a model choice. The lists leave the adapter out, run in
 ascending loop ID and write nothing past their last entry; whether real
 firmware lists itself, and in which order, is unknown. An ID list entry
-is the AL_PA, area 0, domain 0 and loop ID. A port name list entry is
+is the AL_PA, area 0, domain 0 and loop ID (:re:`chips
+devices/isp2200/README.md#operands-and-replies-of-the-loop-commands
+@54384fb55f09; software expectation; software`). A port name list entry is
 the port name with its wire-order bytes reversed, then the loop ID as a
 little-endian word: OpenBSD decodes that name as a little-endian integer
 but the port database's as big-endian, and compares the two. The real
@@ -497,7 +576,9 @@ byte 0 is the most significant, m3 bytes 2 and 3, m6 bytes 4 and 5 and
 m7 bytes 6 and 7. NetBSD decodes this order on every part before the
 24xx and the older qlogicfc driver on this part, so a name read here
 matches the port database's byte for byte. Mainline Linux decodes the
-other way but asks this part only for the fabric port. The real order
+other way but asks this part only for the fabric port (:re:`chips
+devices/isp2200/README.md#operands-and-replies-of-the-loop-commands
+@54384fb55f09; software expectation; software`). The real order
 is unknown.
 
 The port database is 128 bytes, zero but for: bytes 2 and 3, master
@@ -506,9 +587,13 @@ AL_PA; bytes 8-11, the port ID as domain, a zero byte, AL_PA and area;
 bytes 12-19 the node name and 20-27 the port name, in wire order; byte
 78, ``0x10``, the target role both drivers find in the low byte of
 service parameter word 3; and bytes 80-81 the loop ID, little-endian.
-Byte 0 (options) is 0, class 3 only.
+Byte 0 (options) is 0, class 3 only (:re:`chips
+devices/isp2200/README.md#operands-and-replies-of-the-loop-commands
+@54384fb55f09; software expectation; software`).
 
-Get retry count reads m1 and m2 as Linux and NetBSD do; that the
+Get retry count reads m1 and m2 as Linux and NetBSD do (:re:`chips
+devices/isp2200/README.md#operands-and-replies-of-the-loop-commands
+@54384fb55f09; software expectation; software`); that the
 firmware echoes the control block's two bytes, rather than values of
 its own, is inferred, and the unit of the delay is unknown. No public
 source gives m3, so 200 is a model constant: Linux halves it into a
@@ -601,7 +686,9 @@ A LIP reset's bring-up posts no LIP occurred event. With bit 1 of the
 set-firmware-options m1 set it posts LIP reset ``0x8013`` in its
 place; without it, only loop up and, with option ``0x0100``, port
 database changed. That bit's meaning comes from the OpenBSD macro name
-alone, and what real firmware reports here is unknown.
+alone, and what real firmware reports here is unknown (:re:`chips
+devices/isp2200/README.md#operands-and-replies-of-the-loop-commands
+@54384fb55f09; software expectation; software`).
 
 A port leaving the loop is not a device leaving a SCSI bus: both
 drivers expect its commands to complete. Unplugging a device first
@@ -652,7 +739,9 @@ Limitations
   firmware identity and the per-command error codes are model choices
   the drivers leave open, as stated above.
 - The ISP2200 and ISP2200A differ only in mailbox 7 here; the model
-  reports the 2200A value.
+  reports the 2200A value (:re:`chips
+  devices/isp2200/README.md#revision-differences @54384fb55f09; software
+  expectation; software`).
 - Migration is between identical builds only.
 - A write shorter than its command is checked against the host bridge
   once, when the command is queued to its device. QEMU's DMA helpers do

@@ -112,12 +112,16 @@ The IOC3 BAR offset is the byte bus's first device select
 (``SGI_IOC3_BYTEBUS_DEV0``). OpenBSD attaches a clock at that select on
 IOC3 and on IOC4 and reads the clock at window offsets ``0x7ff8`` to
 ``0x7fff`` (OpenBSD ``sys/arch/sgi/dev/dsrtc.c``),
-*software expectation*. Linux's ``rtc-m48t35`` driver does the same on IOC3.
+*software expectation* (:re:`chips
+devices/ioc4/openbsd.md#the-files @54384fb55f09;
+software expectation; software`). Linux's ``rtc-m48t35`` driver does the same on IOC3.
 Both guests issue plain byte offsets. Linux declares its register structure
 in a transposed order on IP27, but its byte accessor XORs the address with 3
 (``__swizzle_addr_b``), which restores the offsets above
 (Linux ``arch/mips/include/asm/mach-ip27/mangle-port.h``),
-*software expectation*. A model presenting the declared order would hand
+*software expectation* (:re:`chips
+software/firmware/ip27/prom-environment.md#the-clock-bytes-origin-200-2000-and-onyx2-base-io @54384fb55f09;
+software expectation; software`). A model presenting the declared order would hand
 Linux a clock with transposed fields.
 
 The photograph of the IP29 board shows a part marked ``M48T35-70PCI``
@@ -128,7 +132,9 @@ shows the part on the BaseIO boards. The part on the other boards, the
 Origin 300 IO8 and Fuel boards included, their capacity, and their
 chip-select and address wiring are *unknown*: OpenBSD prints ``DS1742W`` for
 the IP35 clock, but its driver does not probe the part and calls its own
-IOC3 mapping a guess. A schematic or an address capture would settle it. The
+IOC3 mapping a guess (:re:`chips
+devices/ioc4/bytebus-clock.md#the-part-and-the-window @54384fb55f09;
+unknown; software`). A schematic or an address capture would settle it. The
 model therefore fits the same M48T35-compatible 32 KiB window to those
 boards, an *approximation* with no aliasing at multiples of ``0x800``. The
 same holds for the IO9 board: the DS1744 is a compatibility choice, and the
@@ -150,10 +156,16 @@ M48T35 and compatible parts
 
 The part is 32,768 byte cells. The clock occupies the top eight,
 ``0x7ff8`` to ``0x7fff``, and the cells below it are battery-backed storage
-:src:`st-m48t35-rev-10 p. 13`, *established*. OpenBSD's shared header maps
+:src:`st-m48t35-rev-10 p. 13`, *established*
+(:re:`chips
+devices/ioc4/bytebus-clock.md#short-answer @54384fb55f09;
+established; spec page`). OpenBSD's shared header maps
 the last sixteen cells as one block and names the eight at ``0x7ff0`` to
 ``0x7ff7`` ``X0`` to ``X7``, saying only that they exist on some models
-(OpenBSD ``sys/dev/ic/mk48txxreg.h``), *software expectation*. No driver
+(OpenBSD ``sys/dev/ic/mk48txxreg.h``), *software expectation*
+(:re:`chips
+software/firmware/ip27/prom-environment.md#the-clock-bytes-origin-200-2000-and-onyx2-base-io @54384fb55f09;
+software expectation; software`). No driver
 here touches them. Whether they are more than ordinary storage on this part
 is *unknown*; the ST map shows only the clock above them, so ordinary
 storage is *inferred*. The model treats them as storage. A part-level
@@ -229,7 +241,9 @@ Offsets are within the 32 KiB window. Every access is one byte wide.
 The register order and the use of the control bits come from ST's Table 5
 and sections 3.1 and 3.2 :src:`st-m48t35-rev-10 p. 12-13`, *established*,
 and agree with OpenBSD's ``dsrtc.c`` and Linux's ``rtc-m48t35.c``, *software
-expectation*. A battery-backed part has no reset value for the clock; the
+expectation* (:re:`chips
+devices/ioc4/bytebus-clock.md#which-map @54384fb55f09;
+software expectation; software`). A battery-backed part has no reset value for the clock; the
 model keeps cells and time across a machine reset.
 
 .. _sgi-timekeepers-m48t35-layout:
@@ -247,14 +261,20 @@ the model does not implement. The probe and its outcome are *software
 expectation*, from the IRIX 6.5.30m kernel (``unix.IP35``, sha256
 ``412a1aae553a348376bc30cacbaf65044de1745d30222f02ec5f88297dcb1dfa``): the
 probe is at ``0xc00000000006a7a8``, ``0xc00000000006a7b0`` and
-``0xc00000000006a7b8``, with the read-back at ``0xc00000000006a7bc``. The
+``0xc00000000006a7b8``, with the read-back at ``0xc00000000006a7bc``
+(:re:`chips
+software/firmware/ip35/prom-tod-clock.md#the-irix-side-for-comparison-established-6530-unixip35-listing-read @54384fb55f09;
+software expectation; software`). The
 probe addresses the window at the ``0x80000`` offset IRIX uses, as in the
 parts table above.
 
 The M48T35 keeps byte ``0x6`` as an ordinary storage cell, so the model
 returns ``0xff`` after the probe and IRIX takes layout 1. The
 ``sn/builder/origin3200/io7-clock-layout-probe`` qtest runs this sequence on
-the I-brick IO7. Which layout the IO7's real part answers to is *unknown*: the
+the I-brick IO7. Which layout the IO7's real part answers to is *unknown*
+(:re:`chips
+software/firmware/ip35/prom-tod-clock.md#unknown @54384fb55f09;
+unknown; software`): the
 probe shows what IRIX expects, not what the part does.
 
 Reading and writing the clock
@@ -303,7 +323,10 @@ The year cell holds two BCD digits and the part has no century digits
 :src:`st-m48t35-rev-10 p. 13`, *established*. The cell counts from the year
 base. On the IP27 machines OpenBSD adds 1970 to it, so 2026 reads ``0x56``.
 OpenBSD uses 1968 on IP35, so 2026 reads ``0x58`` there (OpenBSD
-``sys/arch/sgi/dev/dsrtc.c``), *software expectation*. A model presenting
+``sys/arch/sgi/dev/dsrtc.c``), *software expectation*
+(:re:`chips
+devices/ioc4/bytebus-clock.md#year-base @54384fb55f09;
+software expectation; software`). A model presenting
 calendar digits would make OpenBSD report the mid-1990s on an IP27 machine,
 with nothing else looking wrong. The base is the ``year-base`` property:
 1970 by default, and 1968 on every M48T35 topology in the catalogue that sets
@@ -315,7 +338,9 @@ The IP35 :term:`PROM` reads the year cell as 1970 plus the cell, while the
 IRIX 6.5.30 kernel reads and writes it with 1968 as the base. The PROM and
 IRIX therefore disagree about the same cell, and a year that IRIX writes shows
 two years later in the PROM. This is so on real hardware too, not only in the
-model (*software expectation*). The stock IP35 PROM is version 6.210 (banner
+model (*software expectation*; :re:`chips
+devices/ioc4/bytebus-clock.md#year-base @54384fb55f09;
+software expectation; software`). The stock IP35 PROM is version 6.210 (banner
 "IP35 PROM SGI Version 6.210 built 02:33:51 PM Aug 26, 2004", in the IRIX
 6.5.30 Installation Tools and Overlays file ``usr/cpu/firmware/ip35prom.img``,
 sha256 ``d74b4b7ef9c11c66692019db9af698104595be7a0573a86feae8a83441921318``).
@@ -329,10 +354,16 @@ I-brick IO7 model keeps the IRIX base, 1968, so a year set from IRIX is right
 in IRIX and two years later in the PROM.
 
 The part corrects for months of 28 to 31 days and states its leap-year
-correction as valid until 2100 :src:`st-m48t35-rev-10 p. 8`, *established*.
+correction as valid until 2100 :src:`st-m48t35-rev-10 p. 8`, *established*
+(:re:`chips
+devices/ioc4/bytebus-clock.md#short-answer @54384fb55f09;
+established; spec page`).
 It does not state the rule. That the part treats a year cell divisible by
 four as a leap year, so that 2100 is the first failure of the last-two-digits
-rule, is *inferred* from that sentence. ST's application note AN923, which
+rule, is *inferred* from that sentence
+(:re:`chips
+software/firmware/ip27/prom-environment.md#the-leap-cycle-cell-at-0x3883 @54384fb55f09;
+inferred; software`). ST's application note AN923, which
 the datasheet cites for century rollover, would settle it, as would a
 measurement: set 28 February 23:59:59 in cell years ``0x56`` and ``0x54``
 and read the date a second later. The model follows the inferred rule:
@@ -342,7 +373,9 @@ With base 1968 it matches the Gregorian calendar from 1968 to 2067. The
 model does not use the real calendar for the first case, because the part
 has no epoch and cannot know that cell 54 is 2024. The IRIX 6.5.30 kernel
 keeps a one-byte record of the gap in storage (see below), *software
-expectation*, which a calendar following the real dates would contradict.
+expectation* (:re:`chips
+software/firmware/ip27/prom-environment.md#the-leap-cycle-cell-at-0x3883 @54384fb55f09;
+software expectation; software`), which a calendar following the real dates would contradict.
 
 The cell wraps from 99 to 00 after 100 cell years, in 2070 for base 1970 and
 after 2067 for base 1968. The day-of-week cell also holds a century-enable
@@ -447,7 +480,13 @@ is 1 otherwise. A record of 1 gives checksum ``0x6d`` and a record of 2
 gives ``0xad``. The image is a model fixture, an *approximation*: a real
 part has no factory contents. Its checksum follows the algorithm the stock
 BASEIO :term:`PROM` checks, and its record follows what the IRIX 6.5.30 kernel
-reads, both *software expectation*, stated below. The model's tests pin the
+reads, both *software expectation*, stated below
+(:re:`chips
+software/firmware/ip27/prom-environment.md#the-checksum @54384fb55f09;
+software expectation; software`;
+:re:`chips
+software/firmware/ip27/prom-environment.md#the-leap-cycle-cell-at-0x3883 @54384fb55f09;
+software expectation; software`). The model's tests pin the
 fixture.
 
 What guest software does with these bytes: the IRIX 6.5.30 kernel reads the
@@ -455,7 +494,9 @@ record while reading the clock and warns that the clock was lost when it
 holds neither 1 nor 2, *software expectation*. The BASEIO PROM checks an
 environment revision and the checksum, and on a mismatch prints ``NVRAM
 checksum is incorrect: reinitializing.`` and writes its own defaults,
-*software expectation*. A new
+*software expectation* (:re:`chips
+software/firmware/ip27/prom-environment.md#validity-and-what-the-prom-does-on-a-mismatch @54384fb55f09;
+software expectation; software`). A new
 image has a valid record and a blank revision, so a new store shows that
 PROM message once. The model does not construct PROM defaults and does not
 repair either check. Origin 300, Fuel and the DS1744 machines get a zero
@@ -525,8 +566,16 @@ DS1742 and DS1744
 The DS1742 is a 2 KiB part and the DS1744 a 32 KiB one, with the same
 clock. The DS1742W is the 3.3 V DS1742. The last eight cells are the clock;
 the rest is SRAM :src:`analog-ds1742-rev-6-13 p. 1-5`,
-:src:`analog-ds1744-rev-6-13 p. 3-6`, *established*. Neither part has an
-interrupt, DMA or reset pin.
+:src:`analog-ds1744-rev-6-13 p. 3-6`, *established*
+(:re:`chips
+devices/ds1742/README.md#clock-and-calendar-established-with-a-gap @54384fb55f09;
+established; spec page`;
+:re:`chips
+devices/ds1744/README.md#clock-and-calendar-established-with-a-gap @54384fb55f09;
+established; spec page`). Neither part has an
+interrupt, DMA or reset pin (:re:`chips
+devices/ds1742/README.md#package-and-pins-established @54384fb55f09;
+established; spec page`).
 
 ``ds1742`` and ``ds1744`` are the same code with two geometries. Both can be
 created with ``-device``. They take ``drive``, ``clock-drive`` and
@@ -587,19 +636,28 @@ Offsets are native to the part. The 2 KiB part's control byte is at
      - BCD 0-99.
 
 The specification requires unused bits to be written as zero
-:src:`analog-ds1744-rev-6-13 p. 6`, *established*.
+:src:`analog-ds1744-rev-6-13 p. 6`, *established*
+(:re:`chips
+devices/ds1744/README.md#clock-and-calendar-established-with-a-gap @54384fb55f09;
+established; spec page`).
 
 Clock transactions
 ------------------
 
 The sequences match the M48T35's. Setting R or W leaves the century bits as
 they were. Clearing W may change them. Clearing R alone does not
-:src:`analog-ds1744-rev-6-13 p. 4-5`, *established*.
+:src:`analog-ds1744-rev-6-13 p. 4-5`, *established*
+(:re:`chips
+devices/ds1744/README.md#bring-up-sequence @54384fb55f09;
+established; spec page`).
 
 R freezes the readable image while the clock runs on. The model latches the
 image when R rises. After R falls the readable image tracks the running
 clock again. The datasheet says the image catches up within a second
-:src:`analog-ds1744-rev-6-13 p. 4`, *established*. The model catches up at
+:src:`analog-ds1744-rev-6-13 p. 4`, *established*
+(:re:`chips
+devices/ds1744/README.md#read-freeze-established @54384fb55f09;
+established; spec page`). The model catches up at
 once, an *approximation*.
 
 W makes the model start from the current image. Reads of the clock while W
@@ -619,7 +677,10 @@ combined. A day register carries the day of the week and advances with the
 date; the model keeps the written value and counts forward from it. BF reads
 as one, so the model reports a healthy battery and never simulates a flat one.
 The part toggles seconds bit 0 at 512 Hz with FT set and the oscillator
-running :src:`analog-ds1744-rev-6-13 p. 6`, *established*. The model does so
+running :src:`analog-ds1744-rev-6-13 p. 6`, *established*
+(:re:`chips
+devices/ds1744/README.md#clock-and-calendar-established-with-a-gap @54384fb55f09;
+established; spec page`). The model does so
 in virtual time. The phase is unmeasured, an *approximation*.
 
 Time source and fresh state
@@ -630,14 +691,18 @@ seconds, minutes, hours, date, month and year cells are all zero) starts at
 the date of the clock ``-rtc`` selects, with the day of week from that date.
 Without an image the SRAM starts at zero. With one, the SRAM is the image's.
 The specification gives no factory contents :src:`analog-ds1744-rev-6-13 p.
-3`, so this is a model policy.
+3` (:re:`chips
+devices/ds1744/README.md#retention-and-reset-established @54384fb55f09;
+established; spec page`), so this is a model policy.
 
 ``fresh-year-base`` is ``0`` or ``1968``. With 1968 the fresh seed maps the
 host year ``Y`` to ``2000 + (Y - 1968) mod 100``, so 2026 is seeded as 2058
 and the part's leap cycle lines up with real leap years from 1968 to 2067.
 This matches OpenBSD's IP35 convention, which counts the year from 1968 and
 ignores the century (OpenBSD ``sys/arch/sgi/dev/dsrtc.c``), *software
-expectation*. A fresh seed outside the range, or any other property value,
+expectation* (:re:`chips
+devices/ioc4/bytebus-clock.md#year-base @54384fb55f09;
+software expectation; software`). A fresh seed outside the range, or any other property value,
 fails realize. Only a fresh or blank seed is shifted. A valid saved calendar
 is used as saved, and guest writes use the plain Gregorian model.
 
@@ -684,7 +749,10 @@ Reset and migration
 
 The package has no reset input, so a machine reset leaves SRAM, calendar,
 the control byte, a staged write and a frozen image alone
-:src:`analog-ds1742-rev-6-13 p. 1-2`, *established*. The model has no reset
+:src:`analog-ds1742-rev-6-13 p. 1-2`, *established*
+(:re:`chips
+devices/ds1742/README.md#package-and-pins-established @54384fb55f09;
+established; spec page`). The model has no reset
 handler. Whether
 an unfinished transaction survives a supply transition is not specified.
 

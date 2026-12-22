@@ -18,7 +18,10 @@ card, the BIC. The card holds a Bedrock ASIC. Its network interface
 drives the module's :term:`NUMAlink` connector and its I/O interface reaches the
 PCI motherboard (*established*, :src:`007-4499-002 pp. 38-40`;
 :ref:`sgi-pci-expansion-origin300`). The module has no processors and no
-memory. A separate L1 controller monitors it (:doc:`l1`).
+memory (:re:`chips
+platforms/bricks/origin300-pci-expansion-module.md#processors-memory-and-the-bics-processor-interface
+@54384fb55f09; established; spec page`). A separate L1 controller monitors it
+(:doc:`l1`).
 
 QEMU models the BIC's Bedrock as the ``sgi-bedrock`` device inside the
 expansion module (``hw/mips/sgi/origin300-pci-expansion.c``). This page
@@ -65,16 +68,26 @@ Identity and placement
 
 The BIC is the only Bedrock in the module, reached by NUMAlink from one
 compute module or through a NUMAlink router
-(:ref:`sgi-pci-expansion-origin300`). Its processor interfaces are empty
-and it has no memory, *established* :src:`007-4499-002 p. 50`. The module
+(:ref:`sgi-pci-expansion-origin300`; :re:`chips
+platforms/bricks/origin300-pci-expansion-module.md#physical-topology
+@54384fb55f09; established; spec page`). Its processor interfaces are empty
+and it has no memory, *established* :src:`007-4499-002 p. 50`
+(:re:`chips
+platforms/bricks/origin300-pci-expansion-module.md#processors-memory-and-the-bics-processor-interface
+@54384fb55f09; established; spec page`). The module
 has one BIC. A second board-interface position exists in the model's
 controller start-up code and is always absent.
 
 The PROM finds an expansion module by reading a 64-bit identity word from
 the first board window and testing ``(word & 0xf000) == 0xc000``, a
-*software expectation* of :src:`ip35-prom-6.210`. Its rack and bay reader
+*software expectation* of :src:`ip35-prom-6.210` (:re:`chips
+platforms/bricks/origin300-pci-expansion-module.md#what-the-stock-prom-expects-of-the-module
+@54384fb55f09; software expectation; software`). Its rack and bay reader
 takes an unsigned halfword from the second window and splits it into ten
-rack bits above six bay bits, also a *software expectation*. What
+rack bits above six bay bits, also a *software expectation*
+(:re:`chips
+platforms/bricks/origin300-pci-expansion-module.md#what-the-stock-prom-expects-of-the-module
+@54384fb55f09; software expectation; software`). What
 component answers these reads on the board, and what the word's other bits
 contain, are *unknown*. A matching schematic, a component specification
 or a capture of a real module's board windows would settle them.
@@ -108,7 +121,11 @@ node, in its remote register region that starts at ``0x30000000``.
      - *inferred* geometry, *approximation* contents
 
 The window addresses come from the public geometry of the remote register
-window :src:`openbsd-sgi sys/arch/sgi/xbow/hub.h`. Applying them to the BIC follows from the
+window :src:`openbsd-sgi sys/arch/sgi/xbow/hub.h`
+(:re:`chips
+platforms/bricks/origin300-pci-expansion-module.md#what-the-stock-prom-expects-of-the-module
+@54384fb55f09; software expectation; software`). Applying them to the BIC
+follows from the
 PROM using exactly these offsets on an expansion module, an *inferred*
 step. No local alias for them is established, and the model's local forms
 are an approximation: the module decodes the two windows at their
@@ -163,10 +180,15 @@ Controller start-up
 The L1 of an expansion module writes its rack and bay settings into the BIC
 latch whenever it starts. Two firmware behaviours are modelled, each
 a *software expectation* of the shipped L1 firmware 1.44.0
-:src:`l1-firmware-1.44.0`: it writes the high byte before the low byte,
+:src:`l1-firmware-1.44.0` (:re:`sysco
+platforms/bricks/l1-pci-expansion.md#rack-and-bay-latch-writes-at-startup
+@7ffdccfcb15f; software expectation; software`): it writes the high byte before
+the low byte,
 and it carries on with the next write after one fails. The wiring between
 controller and latch is *inferred* from the match between the controller's
-packed value and the PROM's unpacking above. No bus capture exists.
+packed value and the PROM's unpacking above (:re:`chips
+platforms/bricks/origin300-pci-expansion-module.md#what-the-stock-prom-expects-of-the-module
+@54384fb55f09; inferred; software`). No bus capture exists.
 
 The model reproduces this as a synchronous call. For position zero, the L1
 issues two operations on bus 0 to device address ``0x8c``, one payload byte
@@ -189,7 +211,9 @@ each:
 Position one uses address ``0x8e`` in the L1 code but is always absent: the
 board interface accepts only position zero, address ``0x8c`` and these two
 commands, and refuses everything else without changing the latch. The two
-command values and addresses are each a *software expectation*, not electrical
+command values and addresses are each a *software expectation* (:re:`sysco
+platforms/bricks/l1-pci-expansion.md#rack-and-bay-latch-writes-at-startup
+@7ffdccfcb15f; software expectation; software`), not electrical
 conventions and not a register map of the BIC. No guest-visible bus
 registers, acknowledgement or interrupt exist.
 
@@ -265,14 +289,20 @@ Pending registers and processor absence
 =======================================
 
 The module's processor interfaces are unused (*established*
-:src:`007-4499-002 p. 50`). Software can still address them. The model has
+:src:`007-4499-002 p. 50`; :re:`chips
+platforms/bricks/origin300-pci-expansion-module.md#processors-memory-and-the-bics-processor-interface
+@54384fb55f09; established; spec page`). Software can still address them. The
+model has
 two selectable ways of answering.
 
 Processor absence. With controller start-up selected, PI0 and PI1 at
 ``0x40`` and ``0x48`` of their register blocks read as zero (no processor
 present), reached through the Bedrock I/O interface window
 ``0x20001800000``. This reuses the Hub processor-interface presence policy
-(:ref:`sgi-bedrock-pi-presence`). The value on hardware is *unknown*. Each
+(:ref:`sgi-bedrock-pi-presence`). The value on hardware is *unknown*
+(:re:`chips
+platforms/bricks/origin300-pci-expansion-module.md#processors-memory-and-the-bics-processor-interface
+@54384fb55f09; unknown; spec page`). Each
 access must be an aligned 64-bit transfer. The same offsets in the Hub
 special space are not decoded.
 

@@ -81,17 +81,21 @@ expectation*:
      - Linux ``xwidget.h``
    * - IMPACT SI (HQ4), "ImpactSR"
      - ``0x2aa``
-     - ``0xc003``
+     - ``0xc003`` (:re:`gr4 devices/xtalk/README.md#bring-up-sequence @3c9bf418a6cd; software
+       expectation; software`)
      - 22 and 40
      - ``WIDGET_IMPCT_MFGR_NUM``, ``WIDGET_IMPCT_PART_NUM``
    * - VPro / Odyssey
      - ``0x023``
-     - ``0xc013``
+     - ``0xc013`` (:re:`odsy
+       devices/board/README.md#board-kinds-seen-by-software-checked-against-the-recollection-leads
+       @7b992d8a446b; software expectation; software`)
      - 19 and 41
      - ``WIDGET_ODYS_MFGR_NUM``, ``WIDGET_ODYS_PART_NUM``
    * - InfiniteReality / KONA
      - ``0x2aa``
-     - ``0xc102``
+     - ``0xc102`` (:re:`kona devices/xg/attach-contract.md#reset-values @bdc966718490; software
+       expectation; software`)
      - 22 and 42
      - ``WIDGET_KONA_MFGR_NUM``, ``WIDGET_KONA_PART_NUM``
 
@@ -129,7 +133,8 @@ on :ref:`sgi-odyssey`.
 
 The V-brick is the graphics enclosure of the Origin 3000 family. It adds a
 midplane, an L1 controller and its own routing
-(:src:`007-4264-002 printed pages 10, 52 and 54`), *established*. No emulated topology models one, and
+(:src:`007-4264-002 printed pages 10, 52 and 54`), *established* (:re:`chips platforms/bricks/graphics-topology.md#question-2-the-v-brick
+@54384fb55f09; established; spec page`). No emulated topology models one, and
 no V-brick board revision, widget route, NIC, memory or display option has
 been measured. An Origin 300 with a V-brick was never an SGI
 configuration.

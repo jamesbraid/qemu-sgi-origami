@@ -53,14 +53,14 @@ Receive behavior
 ----------------
 
 * Flags are ``7e``. A flag terminates the previous frame and starts the next;
-  repeated flags carry no packet. Bytes before the first flag are ignored.
+  repeated flags carry no packet. Bytes before the first flag are ignored (:re:`sysco software/firmware/l1/sn2-prom-link-1.62.1.md#framing-hdlc-style-byte-stuffing-with-the-ppp-fcs-16 @7ffdccfcb15f; software expectation; software`).
 * Escape ``7d`` causes the next byte to be XORed with ``20``. This also
   accepts escaped XON, XOFF and carriage return. As in the existing decoder,
   a second consecutive escape re-arms the first. No ``ff 03`` PPP prefix
   or protocol field is inserted or removed.
 * The FCS starts at ``ffff``, uses reflected polynomial ``8408``, and has
   receive residue ``f0b8`` including the two check bytes. The transmitter
-  complements the check and sends its low byte first.
+  complements the check and sends its low byte first (:re:`sysco software/firmware/l1/sn2-prom-link-1.62.1.md#framing-hdlc-style-byte-stuffing-with-the-ppp-fcs-16 @7ffdccfcb15f; software expectation; software`).
 * The modeled maximum is 128 payload bytes plus two FCS bytes: the PROM's
   console writer sends frames of that size (a class byte and 127 text
   bytes), seen in a model boot. The real receiver's limit is *unknown*. An
@@ -70,9 +70,9 @@ Receive behavior
   bounded-buffer implementation policy, not a measured controller reaction.
 * Payload byte 0 has a three-bit class and five-bit index. Class 0 requests
   have a big-endian destination at bytes 1--4, a big-endian request code at
-  bytes 5--6, and the argument count at byte 7.
+  bytes 5--6, and the argument count at byte 7 (:re:`sysco software/firmware/l1/sn2-prom-link-1.62.1.md#frame-header-and-argument-encoding @7ffdccfcb15f; software expectation; software`).
 * Argument types are ``00`` plus four big-endian integer bytes, ``01`` plus
-  a NUL-terminated string, or ``80 | length`` plus that many raw bytes.
+  a NUL-terminated string, or ``80 | length`` plus that many raw bytes (:re:`sysco software/firmware/l1/sn2-prom-link-1.62.1.md#frame-header-and-argument-encoding @7ffdccfcb15f; software expectation; software`).
   Truncated arguments, unknown types and trailing bytes are rejected with
   ``LOG_GUEST_ERROR``. Exact consumption is the parser's safety policy.
 * Codes ``3001``--``3003`` go to a separate assembler in the firmware.
@@ -94,7 +94,7 @@ A reply is a class-1 frame: byte 0 is ``0x20`` plus the request's index, bytes
 is the number of arguments, and the arguments follow in the request
 encoding. The frame check is computed as for a request and only ``7e`` and
 ``7d`` are escaped; the node link escapes neither ``0d`` nor the flow-control
-bytes. All of this is *software expectation*: the L1 writer and the node's
+bytes. All of this is *software expectation* (:re:`sysco software/firmware/l1/sn2-prom-link-1.62.1.md#framing-hdlc-style-byte-stuffing-with-the-ppp-fcs-16 @7ffdccfcb15f; software expectation; software`; :re:`sysco software/firmware/l1/sn2-prom-link-1.62.1.md#frame-header-and-argument-encoding @7ffdccfcb15f; software expectation; software`): the L1 writer and the node's
 reader were read independently and agree.
 
 The bytes go to the node UART's Chardev, so the platform's 16550 sees them as
@@ -116,13 +116,13 @@ logged under ``LOG_UNIMP``; nothing stops the VM.
      - Status 0, no arguments; -100 if the request has no argument, -102 if
        the first argument is not a string. The text is traced, not shown
        anywhere.
-     - Software expectation
+     - Software expectation (:re:`chips software/firmware/snprom/l1-requests.md#2-0x1005-display-text-prom-starting @54384fb55f09; software expectation; software`; :re:`sysco software/firmware/l1/sn2-remote-node-replies-1.62.1.md#handlers-and-replies @7ffdccfcb15f; software expectation; software`)
    * - ``1007`` event subchannel (one integer: the subchannel slot the PROM
        claimed for events, 19 on the Altix 350)
      - Status 0, no arguments; -100 if the count is not one. The L1 sends no
        events afterwards.
      - Software expectation: the PROM's runtime sends the request and takes
-       exactly this reply (a negative status closes the slot and the kernel
+       exactly this reply (:re:`chips software/firmware/snprom/l1-requests.md#the-0x1007-request @54384fb55f09; software expectation; software`) (a negative status closes the slot and the kernel
        goes on without events). The real L1's own events, class-2 frames with
        header ``0x40`` plus the slot, are not known and are not sent.
    * - ``100b`` PROM version report (three integers)
@@ -142,7 +142,7 @@ logged under ``LOG_UNIMP``; nothing stops the VM.
        from ``brick-type`` (default the letter ``O``, 0x4f). The PROM
        lowercases ``O`` to ``o``, the onboard I/O
        letter its :term:`PIC` attach accepts.
-     - Layout: software expectation.
+     - Layout: software expectation (:re:`chips software/firmware/snprom/l1-requests.md#3-0x0003-rack-bay-type @54384fb55f09; software expectation; software`).
 
        Rack and bay values: *approximation*. Any module word gives the PROM
        a valid location, and rack 1, bay 1 reads as ``001c01`` in its
@@ -159,14 +159,14 @@ logged under ``LOG_UNIMP``; nothing stops the VM.
    * - ``000e`` slab
      - One integer: the index of the link the request arrived on (0 on a
        one-link brick).
-     - Layout: software expectation.
+     - Layout: software expectation (:re:`chips software/firmware/snprom/l1-requests.md#4-0x000e-slab @54384fb55f09; software expectation; software`).
 
        Value (one node): *inferred*. Per link: see :ref:`Links
        <sgi-sn2-l1-links>`.
    * - ``0013`` slot
      - Two integers: slot 0, then the brick type as in ``0003``. The reply
        layout equals ``0003``'s. The PROM does not fold this letter by slab.
-     - Layout: software expectation.
+     - Layout: software expectation (:re:`chips software/firmware/snprom/l1-requests.md#5-0x0013-slot @54384fb55f09; software expectation; software`).
 
        Type letter ``O``: *inferred* as above.
 
@@ -179,25 +179,25 @@ logged under ``LOG_UNIMP``; nothing stops the VM.
        is *unknown*.
    * - ``0009`` partition
      - One integer, the ``partition`` property (default 0).
-     - Layout software expectation, value *inferred* (blank settings).
+     - Layout software expectation (:re:`chips software/firmware/snprom/l1-requests.md#6-0x0009-partition @54384fb55f09; software expectation; software`), value *inferred* (blank settings).
    * - ``0001`` debug switches
      - One integer, 0. With 0 the PROM takes its interconnect-discovery
        path.
-     - Software expectation for a blank settings record. A deployed L1's
+     - Software expectation for a blank settings record (:re:`chips software/firmware/snprom/l1-requests.md#7-0x0001-debug-switches-progress-0xe @54384fb55f09; software expectation; software`). A deployed L1's
        word is not known.
    * - ``0015`` sharing mode
      - One integer, 0.
-     - Layout: software expectation.
+     - Layout: software expectation (:re:`chips software/firmware/snprom/l1-requests.md#11-0x0015-sharing-mode @54384fb55f09; software expectation; software`).
 
        Value: *inferred*.
    * - ``0012`` maximum nodes
      - One integer, 0. The PROM raises anything below 0x800 to 0x800, so
        only the status and the count matter to it.
-     - Layout: software expectation. What the L1 reports is not known.
+     - Layout: software expectation (:re:`chips software/firmware/snprom/l1-requests.md#io-discovery-and-the-console-main_three-0xffad7280 @54384fb55f09; software expectation; software`). What the L1 reports is not known.
    * - ``0008`` system serial
      - Status -104 and no arguments, which is the L1's answer when no serial
        is set. The PROM falls back to a default text.
-     - Software expectation for an L1 with no serial. A deployed serial is
+     - Software expectation for an L1 with no serial (:re:`chips software/firmware/snprom/l1-requests.md#io-discovery-and-the-console-main_three-0xffad7280 @54384fb55f09; software expectation; software`). A deployed serial is
        not known.
    * - ``0010`` processor presence (no arguments)
      - One link: four integers, the node count 1, the processor count (the
@@ -210,7 +210,7 @@ logged under ``LOG_UNIMP``; nothing stops the VM.
        presence AND enable, indexed by its slab, and parks any processor whose
        bit is clear.
      - Layout, and the same reply on every link for a C-brick: software
-       expectation (sysco ``software/firmware/l1/cbrick-console-routing-1.62.1.md``
+       expectation (:re:`chips software/firmware/snprom/l1-requests.md#8-0x0010-processor-presence-progress-0x10 @54384fb55f09; software expectation; software`; :re:`sysco software/firmware/l1/cbrick-console-routing-1.62.1.md#node-links-one-scc-channel-per-slab @7ffdccfcb15f; software expectation; software`; sysco ``software/firmware/l1/cbrick-console-routing-1.62.1.md``
        at ``636cb83``; chips ``software/firmware/snprom/l1-requests.md`` at
        ``676d4eae``, not yet independently reviewed in this repository).
 
@@ -224,7 +224,7 @@ logged under ``LOG_UNIMP``; nothing stops the VM.
      - Status 0 and no arguments, then a machine reset request. Any other
        string is not answered.
      - Software expectation: the PROM's reboot call sends it and accepts
-       any valid reply. What the real L1 does with the node is not known.
+       any valid reply (:re:`chips software/firmware/snprom/l1-requests.md#requests-after-boot-text-commands-the-clock-and-the-event-clear @54384fb55f09; software expectation; software`). What the real L1 does with the node is not known.
    * - ``0000`` L2 probe, to ``0x1ffff003`` (the string ``version``)
      - Status ``0xffffffff`` and no arguments: this machine has no L2, so
        the probe fails (the PROM takes only status 0 as success) and the
@@ -236,13 +236,13 @@ logged under ``LOG_UNIMP``; nothing stops the VM.
    * - ``200e`` get time (no arguments)
      - Status 0 and six integers: year, month, day, hour, minute, second,
        from the machine's RTC clock in UTC (so ``-rtc`` options apply).
-     - Layout: software expectation.
+     - Layout: software expectation (:re:`chips software/firmware/snprom/l1-requests.md#requests-after-boot-text-commands-the-clock-and-the-event-clear @54384fb55f09; software expectation; software`).
 
-       That the L1 keeps UTC: *inferred*.
+       That the L1 keeps UTC: *inferred* (:re:`sysco software/firmware/l1/sn2-power-time-requests-1.62.1.md#time-of-day @7ffdccfcb15f; inferred; software`).
    * - ``200d`` set time (the same six integers)
      - Status 0, and the clock does not change: the controller's set-time
        helper does nothing and returns 0.
-     - Software expectation from the L1 image's helper.
+     - Software expectation from the L1 image's helper (:re:`sysco software/firmware/l1/sn2-power-time-requests-1.62.1.md#time-of-day @7ffdccfcb15f; software expectation; software`).
    * - ``0006`` EEPROM read (device id, selector, offset, length)
      - A reply is status 0, an integer with the bytes left after the read,
        and a raw block (omitted when the length is 0). Selector 4 reads a
@@ -266,7 +266,7 @@ logged under ``LOG_UNIMP``; nothing stops the VM.
        zero. Selector 1, the chassis area, is the same shape with an empty
        chassis area. For both, an offset of 512 or more is -105. Device 98 (the Prism riser, which
        a 350 asks for only when its type is ``O``) answers -104.
-     - Frame and statuses: software expectation.
+     - Frame and statuses: software expectation (:re:`sysco software/firmware/l1/sn2-prom-link-1.62.1.md#request-0x0006-board-and-dimm-eeprom-read-l1reqirouter-0xc9658-to-0xc9dd8-read-in-full @7ffdccfcb15f; software expectation; software`).
 
        No DIMM in all 16 slots, for a node with no memory: *software
        expectation* of the PROM's path for it (:ref:`Remote nodes
@@ -295,7 +295,7 @@ logged under ``LOG_UNIMP``; nothing stops the VM.
        the riser-absent strap, whose polarity is the inferred part.
 
 ``100b`` is the first request the PROM sends, with the integers 1, 5 and 4
-(the PROM version). The L1 program read sends no reply to it, and the PROM
+(the PROM version; :re:`chips software/firmware/snprom/l1-requests.md#1-0x100b-prom-version-progress-0xd @54384fb55f09; software expectation; software`). The L1 program read sends no reply to it, and the PROM
 waits three seconds, runs its fatal-error routine and parks the processor.
 Published logs show PROM builds with the same wait and fatal-error code
 (4.65 and 4.80) reaching the EFI banner on real machines, so something ended
@@ -333,7 +333,7 @@ byte, ``7e``, with the same escaping and CRC as every other frame. The header
 is the console index of the last console output with the class bits clear
 (index 0 for the PROM's text, so typing ``a`` sends ``7e 00 61 c8 7d 5d 7e``).
 The frame layout, the header and the CRC are *inferred* from a static reading
-of the PROM's receiver. The real L1 forwards typed characters only in its
+of the PROM's receiver (:re:`sysco software/firmware/l1/sn2-prom-link-1.62.1.md#console-input-frame-l1-to-node @7ffdccfcb15f; software expectation; software`). The real L1 forwards typed characters only in its
 pass-through console mode; the model forwards them always. The PROM drops a
 frame unless a console poll is outstanding, so input is only seen once it
 reads the console.
@@ -354,7 +354,7 @@ expectation* of the shipped L1 1.62.1 and the PROM, which stamps each frame
 with the slab and answers per link (chips
 ``software/firmware/snprom/l1-requests.md`` at ``676d4eae`` and sysco
 ``software/firmware/l1/cbrick-console-routing-1.62.1.md`` at ``636cb83``, not
-yet independently reviewed in this repository). ``000e`` certainly reads the
+yet independently reviewed in this repository; :re:`sysco software/firmware/l1/cbrick-console-routing-1.62.1.md#node-links-one-scc-channel-per-slab @7ffdccfcb15f; software expectation; software`). ``000e`` certainly reads the
 slab from the request's tag; ``0010`` does not, it is the same reply on every
 link (see its row). Other handlers that may read the slab were not read.
 Which physical node sits on which link is *unknown*. Three and four links
@@ -367,7 +367,7 @@ has been read.
 brick's own L1 (controller type 0 in the destination word). A C-brick reports
 ``0x35``; the L1 takes it from the ``IP41`` product name of its board
 record and opens two links for it (chips ``platforms/sn2/altix-3000.md`` at
-``d1dd9dd`` and ``d95b883``, *software expectation*). That a real board record says ``IP41``
+``d1dd9dd`` and ``d95b883``, *software expectation*; :re:`chips platforms/sn2/altix-3000.md#shub-generation @54384fb55f09; software expectation; software`). That a real board record says ``IP41``
 is *inferred*, and the record's contents are *unknown*. The PROM folds ``5``
 to ``c`` before it builds the module word, so the kernel sees ``c``
 (*inferred*). The machine decides which brick type goes with which ``links``
@@ -379,21 +379,21 @@ type ``5`` and one for ``O`` (*software expectation*).
 The PROM's I/O-brick request carries a controller type of 4 in bits 31:28 of
 its destination word (``0x4ffff006`` against ``0x0ffff006`` for the node's own
 L1): a *software expectation* from the Linux header (chips ``devices/l1/host-link.md`` at
-``b14fd118``). That the C-brick L1 forwards such a request to the I/O brick's
+``b14fd118``; :re:`chips devices/l1/host-link.md#target-address-word @54384fb55f09; software expectation; software`). That the C-brick L1 forwards such a request to the I/O brick's
 own L1 is *inferred*. The model does not forward: with ``io-brick-type``
 non-zero, ``0003`` and ``0013`` sent to type 4 answer that letter, while the
 module word and the ``0013`` slot integer (0) stay the brick's (*approximation*
 of the forwarding). The default 0 answers ``brick-type``, so the Altix 350 is
 unchanged. The letters the PIC attach accepts are ``#`` (PX-brick) and ``=``
 (IX-brick), among others (chips ``devices/pic/README.md`` at ``4165e5f0``,
-*software expectation*); the real I/O brick L1's slot integer and L1 family are
+*software expectation*; :re:`chips devices/pic/README.md#where-the-ioboard-type-comes-from-and-what-an-unaccepted-one-does @54384fb55f09; software expectation; software`); the real I/O brick L1's slot integer and L1 family are
 *unknown*. The mapping from word to answer differs by machine: the MIPS L1
 resolves a type-4 word through an attachment, the SN2 L1 through the
 ``io-brick-type`` property; they converge in a shared I/O-brick layer later.
 A task-6 request with any other controller type is answered as type 0 and
 logged under ``LOG_UNIMP``: the real L1 ignores all of the word but its task
 (chips ``software/firmware/snprom/l1-requests.md`` at ``676d4eae``, *software
-expectation*), and the PROM is not shown never to send another type (a trace
+expectation*; :re:`chips software/firmware/snprom/l1-requests.md#conventions-used-below @54384fb55f09; software expectation; software`), and the PROM is not shown never to send another type (a trace
 once showed type 5, role *unknown*).
 
 Each link has its own ``cpus`` (``cpus``, then ``link1-cpus`` to
@@ -406,7 +406,7 @@ differing type letter does not break it (chips ``cfca696``, *software
 expectation*). Every node also needs a valid identity word (low byte
 ``0x6c``): any other value makes the PROM print a failure message and store a
 type-0 geoid (*software expectation*, chips ``cfca696``).
-``sgi_l1_sn2_identity_word_slab()`` builds the word with the
+``sgi_l1_sn2_identity_word_slab()`` builds the word (:re:`sysco software/firmware/l1/sn2-prom-link-1.62.1.md#the-identity-word-the-l1-writes-into-the-shub-sh_scratch2 @7ffdccfcb15f; software expectation; software`) with the
 slab at bits 18:16 (slab 1 with rack 1, bay 1: ``0x0411006c``).
 
 .. _sgi-sn2-l1-remote:
@@ -419,11 +419,11 @@ requests to the second node's UART, which the L1 answers on the second link
 (chips ``software/firmware/snprom/numalink-neighbours.md`` at ``b5d1c52e`` and
 sysco ``software/firmware/l1/sn2-remote-node-replies-1.62.1.md`` at
 ``a2495e7f``, *software expectation* of the PROM, read from the shipped L1; not
-yet independently reviewed in this repository). After the PROM has built its
+yet independently reviewed in this repository; :re:`chips software/firmware/snprom/numalink-neighbours.md#requests-to-a-remote-nodes-l1-and-what-a-stub-l1-must-answer @54384fb55f09; software expectation; software`; :re:`sysco software/firmware/l1/sn2-remote-node-replies-1.62.1.md#which-requests-matter-for-a-node-with-no-dimm @7ffdccfcb15f; software expectation; software`). After the PROM has built its
 record for a memory-less node it reaches that node on request slot 9: those
 frames carry header byte 9 and want ``0x20 | 9`` back, and the model echoes
 the request's header whatever it is. A request that goes unanswered costs the
-PROM a 3.3 s wait on its own clock. With a silent L1 the display request of
+PROM a 3.3 s wait on its own clock (:re:`chips software/firmware/snprom/numalink-neighbours.md#time-retries-failure-established @54384fb55f09; software expectation; software`). With a silent L1 the display request of
 the PROM's failure routine can open on that slot and fail too, and the
 failure re-enters once per free slot, up to about eleven further waits (read
 from code, not run). Answering the requests avoids it, which is why the model
@@ -461,7 +461,7 @@ Console routing
 With more than one link the model follows the shipped C-brick L1's console
 rules (sysco ``software/firmware/l1/cbrick-console-routing-1.62.1.md`` at
 ``636cb83``, *software expectation*; not yet independently reviewed in this
-repository). With one link the model keeps its older behaviour above: output
+repository; :re:`sysco software/firmware/l1/cbrick-console-routing-1.62.1.md#what-happens-to-output @7ffdccfcb15f; software expectation; software`; :re:`sysco software/firmware/l1/cbrick-console-routing-1.62.1.md#which-node-gets-input @7ffdccfcb15f; software expectation; software`). With one link the model keeps its older behaviour above: output
 always shown, input always forwarded. With more than one link the console
 shows nothing until the operator types Ctrl-D.
 
@@ -503,7 +503,7 @@ Mailbox front end
 A :term:`NUMAlink` router's L1 mailbox connects to a link Chardev as the node UART
 does, so the frame code is shared. A mailbox passes frames in 64-bit words
 of eight bytes padded with ``7e``, and takes replies the same way (*software
-expectation*, chips ``software/firmware/snprom/numalink-neighbours.md``). The
+expectation*, chips ``software/firmware/snprom/numalink-neighbours.md``; :re:`chips software/firmware/snprom/numalink-neighbours.md#the-routers-l1-mailbox-s2-row-6 @54384fb55f09; software expectation; software`). The
 decoder already ignores repeated flags, and the reply queue hands out only
 what the consumer says it has room for, so a word-at-a-time consumer works
 unchanged. Such an L1 is one link, ``cpus`` 0, with no ``chardev`` console
@@ -523,7 +523,7 @@ optional ``chardev`` for the console, realizes it, and connects each node's
 returned by ``sgi_l1_sn2_link_at()``) through that UART's ``chardev`` property.
 The controller has no MMIO registers. The platform owns UART spacing, interrupts and mapping. SAL
 5.04 uses an eight-byte register stride at local address
-``0x8000000ffed40000``; a separate scan accessor's shift by six is not this
+``0x8000000ffed40000`` (:re:`chips software/firmware/snprom/l1-requests.md#the-link-start-before-the-first-request @54384fb55f09; software expectation; software`); a separate scan accessor's shift by six is not this
 UART's stride.
 
 The receive callback runs synchronously under the UART's BQL. Device reset

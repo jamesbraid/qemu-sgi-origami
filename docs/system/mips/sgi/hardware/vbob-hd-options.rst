@@ -9,11 +9,16 @@ TVO and DM5: video breakout box control channel
 Used in no machine: the catalogue fits neither option board and the model has
 no device for either. The TVO is a daughterboard of the DG5-2 display board
 of an InfiniteReality pipe, which the Onyx 3000 G-brick holds
-(:ref:`sgi-ip35`; *established*, :src:`007-4264-002 43`) and which a
+(:ref:`sgi-ip35`; *established*, :src:`007-4264-002 43`;
+:re:`chips devices/tvo/README.md#1-what-the-tvo-is
+@54384fb55f09; established; spec page`) and which a
 published Onyx 350 owner's build lists (:ref:`sgi-ip53`; *observed*,
 :src:`graphica-onyx350`). The DM5 sits in a video breakout box beside a
 VPro V12 with the Dual Channel Display option (*established*,
-:src:`007-4515-001 1`); the VPro boards of :doc:`odyssey` fit the machines of
+:src:`007-4515-001 1`;
+:re:`chips devices/dm5/README.md#1-identity-and-role
+@54384fb55f09; established; spec page`);
+the VPro boards of :doc:`odyssey` fit the machines of
 :ref:`sgi-ip30`, :ref:`sgi-ip35` and :ref:`sgi-ip53`.
 
 .. seealso::
@@ -80,72 +85,122 @@ Identity
        video outputs. The DG5 board always sits in the rightmost graphics
        board slot of its pipe.
      - *established*
-     - :src:`007-4264-002 43`
+     - :src:`007-4264-002 43`;
+       :re:`kona devices/dg/tvo-option.md#1-names
+       @bdc966718490; established; spec page`,
+       :re:`chips devices/tvo/README.md#1-what-the-tvo-is
+       @54384fb55f09; established; spec page`
    * - HD GVO is the DG5-2/TVO board set with a TOI option in a VBOB,
        joined to it by TMDS cables. ``gfxinfo`` prints ``TVO option
        detected`` on such a system.
      - *established*
-     - :src:`007-4636-001 1`, :src:`007-4636-001 2`
+     - :src:`007-4636-001 1`, :src:`007-4636-001 2`;
+       :re:`kona devices/dg/tvo-option.md#1-names
+       @bdc966718490; established; spec page`,
+       :re:`chips devices/tvo/README.md#names
+       @54384fb55f09; established; spec page`
    * - SGI flashed the VBOB firmware for the DM5, and HD GVO needs
        different firmware. The affected spares are part ``013-2746-004`` or
        later, shipped for HD GVO, and the TOI daughtercard comes out while
        they are flashed. Boxes shipped from manufacturing and spares for the
        DM5 are unaffected.
      - *established*
-     - :src:`007-4636-001 1`
+     - :src:`007-4636-001 1`;
+       :re:`chips devices/dm5/README.md#1-identity-and-role
+       @54384fb55f09; established; spec page`,
+       :re:`chips devices/tvo/placement.md#3-cabling
+       @54384fb55f09; established; spec page`,
+       :re:`kona devices/dg/tvo-option.md#1-names
+       @bdc966718490; established; spec page`
    * - The VBOB's optional input is dual-link TMDS, a DVI standard that is
        sometimes included when the box is bought with HD GVO or DM5.
      - *established*
-     - :src:`007-4243-003 8`, :src:`007-4243-003 9`
+     - :src:`007-4243-003 8`, :src:`007-4243-003 9`;
+       :re:`kona devices/dg/tvo-option.md#1-names
+       @bdc966718490; established; spec page`
    * - The DM5 is a daughterboard in a VBOB. It needs a VPro V12 or higher
        with the Dual Channel Display option and IRIX 6.5.16 or later, and
        not every VPro workstation can be upgraded to it.
      - *established*
-     - :src:`007-4515-001 1`
+     - :src:`007-4515-001 1`;
+       :re:`chips devices/dm5/README.md#1-identity-and-role
+       @54384fb55f09; established; spec page`,
+       :re:`odsy devices/display/dm5-option.md#1-what-the-option-is
+       @7b992d8a446b; established; spec page`
    * - The DM5 converts the digital pixels to SMPTE 259M (NTSC and PAL
        timing) or SMPTE 292M (720p and 1080i). Two 2-meter DVI cables join
        the display option's DVI (L) and DVI (R) to ``DVI IN 0`` and
        ``DVI IN 1``, and the monitor cable runs from ``DVI OUT``.
      - *established*
-     - :src:`007-4515-001 1`, :src:`007-4515-001 2`, :src:`007-4515-001 5`
+     - :src:`007-4515-001 1`, :src:`007-4515-001 2`, :src:`007-4515-001 5`;
+       :re:`chips devices/dm5/README.md#1-identity-and-role
+       @54384fb55f09; established; spec page`,
+       :re:`odsy devices/display/dm5-option.md#1-what-the-option-is
+       @7b992d8a446b; established; spec page`
    * - ``gfxinfo`` prints ``DM5 connected to port 0`` when the cables and
        power are right. A VBOB powered after the graphics started needs
        the graphics restarted.
      - *established*
-     - :src:`007-4515-001 10`
+     - :src:`007-4515-001 10`;
+       :re:`chips devices/dm5/placement.md#2-cabling-007-4515-001-pp-5-7-established
+       @54384fb55f09; established; spec page`,
+       :re:`chips devices/dm5/placement.md#3-identity-records-and-the-probe
+       @54384fb55f09; established; spec page`
    * - The firmware reads the board identity word and takes the option
        type from bits 21-19 and the channel count as bits 18-16 plus one. Option
        type 3 is a TVO; the GVO option reads 6 (:ref:`sgi-kona-gvo`).
      - *software expectation*
-     - :src:`kona-arm1-6.5.30 address 0x0c01dd38`
+     - :src:`kona-arm1-6.5.30 address 0x0c01dd38`;
+       :re:`kona devices/dg/tvo-option.md#2-detection
+       @bdc966718490; software expectation; software`
    * - A published Onyx 350 owner's ``gfxinfo -vv`` lists a TVO record with
        part ``030-1511-004`` revision C on a DG5-2 ``030-1242-001``
        revision K.
      - *observed*
-     - :src:`graphica-onyx350`
+     - :src:`graphica-onyx350`;
+       :re:`chips devices/tvo/placement.md#2-by-host
+       @54384fb55f09; observed; measurement`
    * - The pipe diagnostic has TVO register tests, run by its TVO test
        group. That it also checks the option record's name ``TVO`` and
        part ``030-1511`` and refuses a DG5-8 with a TVO is the reading of
        its strings in the notes, which give no address for them.
      - *software expectation* for the tests, *inferred* for the checks
-     - :src:`kona-ir-diagnostic-6.5.30 address 0x100a7298`
+     - :src:`kona-ir-diagnostic-6.5.30 address 0x100a7298`;
+       :re:`kona devices/dg/tvo-option.md#2-detection
+       @bdc966718490; software expectation; software`,
+       :re:`kona devices/dg/tvo-option.md#3-initialisation-and-mode
+       @bdc966718490; software expectation; software`
    * - The firmware's board configuration answer reports option mask
        ``0x40`` for option type 3. Its own table of video-output chip ids
        carries a separate board-type mask, ``0x7e``, for the TVO's ids; the
        two are different numbers and neither derives from the other.
      - *software expectation*
      - :src:`kona-arm1-6.5.30 address 0x0c00d2dc`,
-       :src:`kona-arm1-6.5.30 table at file offset 0x41618`
+       :src:`kona-arm1-6.5.30 table at file offset 0x41618`;
+       :re:`kona devices/dg/tvo-option.md#2-detection
+       @bdc966718490; software expectation; software`,
+       :re:`chips devices/tvo/registers.md#constants
+       @54384fb55f09; software expectation; software`
    * - The TVO has three video-output chips, ids ``0x5e``, ``0x5f`` and
        ``0x60``. The table lists each as four big-endian words: id,
        board-type mask, board type and flags.
      - *software expectation*
-     - :src:`kona-arm1-6.5.30 table at file offset 0x41618`
+     - :src:`kona-arm1-6.5.30 table at file offset 0x41618`;
+       :re:`kona devices/dg/tvo-option.md#2-detection
+       @bdc966718490; software expectation; software`,
+       :re:`chips devices/tvo/registers.md#constants
+       @54384fb55f09; software expectation; software`
    * - ``hinv`` has no line for either option: a search of the tool for a
        TVO or DM5 string finds none, where the same search finds the
        XT-HDIO line at ``0x1000d0a8``.
      - *software expectation*
-     - :src:`irix-hinv-6.5.30 address 0x1000d0a8`
+     - :src:`irix-hinv-6.5.30 address 0x1000d0a8`;
+       :re:`kona devices/dg/tvo-option.md#1-names
+       @bdc966718490; software expectation; software`,
+       :re:`chips devices/dm5/README.md#1-identity-and-role
+       @54384fb55f09; software expectation; software`,
+       :re:`chips devices/xthd/README.md#2-identity-as-the-software-prints-it
+       @54384fb55f09; software expectation; software`
    * - Whether a TVO fits an Onyx2 InfiniteReality2 pipe.
      - *unknown*
      - The Onyx 3000 guide lists the option for that system only; a table
@@ -167,15 +222,26 @@ Interfaces
 - Neither option has a window in a widget's address space, a DMA engine or an
   interrupt of its own. This is *inferred* from the absence of any code path
   that sets one up in the firmware and drivers read, and from the guides,
-  which describe only cables.
+  which describe only cables (:re:`chips devices/tvo/README.md#2-interfaces
+  @54384fb55f09; inferred; software`,
+  :re:`chips devices/dm5/README.md#2-interfaces
+  @54384fb55f09; software expectation; software`).
 - The pixels of the TVO reach the VBOB over TMDS cables from the DG5-2, and
   those of the DM5 over two DVI cables from the VPro display option
-  (*established*, :src:`007-4636-001 2`, :src:`007-4515-001 5`).
+  (*established*, :src:`007-4636-001 2`, :src:`007-4515-001 5`;
+  :re:`chips devices/tvo/placement.md#3-cabling
+  @54384fb55f09; established; spec page`,
+  :re:`chips devices/dm5/placement.md#2-cabling-007-4515-001-pp-5-7-established
+  @54384fb55f09; established; spec page`).
 - The firmware writes no clock word and loads no logic for the TVO (*software
-  expectation*, :src:`kona-arm1-6.5.30 address 0x0c00a548`). The pipe
+  expectation*, :src:`kona-arm1-6.5.30 address 0x0c00a548`;
+  :re:`kona devices/dg/tvo-option.md#3-initialisation-and-mode
+  @bdc966718490; software expectation; software`). The pipe
   diagnostic has a step that programs a clock for the TVO, which the sources
   read as part of its boundary-scan tests (*inferred*;
-  :src:`kona-ir-diagnostic-6.5.30 address 0x100a7298`). How the board configures itself is
+  :src:`kona-ir-diagnostic-6.5.30 address 0x100a7298`;
+  :re:`kona devices/dg/tvo-option.md#3-initialisation-and-mode
+  @bdc966718490; inferred; software`). How the board configures itself is
   *unknown*.
 - The serial bus, below, is the only control path.
 
@@ -191,7 +257,12 @@ Both options are controlled by messages to one two-wire slave. Its 7-bit
 address is ``0x77``: the bus bytes are ``0xee`` for a write and ``0xef`` for
 a read (*software expectation*, :src:`kona-arm1-6.5.30 address 0x0c011d8c`
 for the write and :src:`kona-arm1-6.5.30 address 0x0c011e0c` for the read,
-:src:`odyssey-kernel-6.5.30 address 0x2914`). The firmware writes ``0xee`` to
+:src:`odyssey-kernel-6.5.30 address 0x2914`;
+:re:`kona devices/dg/tvo-option.md#5-the-serial-channel
+@bdc966718490; software expectation; software`,
+:re:`odsy devices/display/dm5-option.md#2-the-request-and-its-framing
+@7b992d8a446b; software expectation; software`).
+The firmware writes ``0xee`` to
 its controller's data word as the first byte of a transfer, and the VPro
 driver's address is given in both forms, so a model may take either; the
 sources do not show whether the VPro controller or the driver adds the
@@ -201,13 +272,17 @@ How each host reaches the bus differs.
 
 The TVO's control path is the display generator's serial controller, a pair of
 words in the display-bus space that only the firmware reaches. The controller
-is *inferred* to be of the PCF8584 kind from its control values; the cable
+is *inferred* to be of the PCF8584 kind from its control values
+(:re:`kona devices/dg/tvo-option.md#5-the-serial-channel
+@bdc966718490; inferred; software`); the cable
 that carries the bus to the box, the TMDS cables' display-data wires, is
 likewise *inferred*, since the bus that carries the monitor's display data
 channel and the box's flash procedure uses no other control cable
 (:src:`007-4636-001 2`).
 
-The DM5's control path is the option port of the VPro board, the bus whose
+The DM5's control path is the option port of the VPro board
+(:re:`chips devices/dm5/README.md#2-interfaces
+@54384fb55f09; software expectation; software`), the bus whose
 command and status words the VPro page lists
 (:ref:`sgi-odyssey-backend`). The model follows two clock parts on that
 port and has no device at ``0x77``.
@@ -238,7 +313,9 @@ is not a reset value.
        writes it back, for channel ids ``0x5e`` to ``0x60``, with delay
        loops around the store. What the field selects is *unknown*; that
        it is the pixels per clock is *inferred* from the divisor.
-       :src:`kona-arm1-6.5.30 address 0x0c00b6e8`
+       :src:`kona-arm1-6.5.30 address 0x0c00b6e8`;
+       :re:`chips devices/tvo/registers.md#register-pixel_mux
+       @54384fb55f09; software expectation; software`
    * - ``0x8400``
      - Option mode
      - Write
@@ -247,7 +324,9 @@ is not a reset value.
        request for the TVO's ids. The GVO option writes the same value; the
        DPLEX and DVP options write 2. What the field selects on the board
        is *unknown*.
-       :src:`kona-arm1-6.5.30 address 0x0c00a548`
+       :src:`kona-arm1-6.5.30 address 0x0c00a548`;
+       :re:`chips devices/tvo/registers.md#register-option_mode
+       @54384fb55f09; software expectation; software`
    * - ``0xa000``
      - Serial data
      - Read, write
@@ -257,7 +336,11 @@ is not a reset value.
        to check for ``0x50``. A received byte is read from it once the
        status is ready, the first read of a transfer being a dummy.
        :src:`kona-arm1-6.5.30 address 0x0c00d6fc`,
-       :src:`kona-arm1-6.5.30 address 0x0c00dfb4`
+       :src:`kona-arm1-6.5.30 address 0x0c00dfb4`;
+       :re:`chips devices/tvo/registers.md#register-i2c_data
+       @54384fb55f09; software expectation; software`,
+       :re:`chips devices/tvo/registers.md#register-i2c_ctl
+       @54384fb55f09; software expectation; software`
    * - ``0xa001``
      - Serial control and status
      - Read, write
@@ -266,11 +349,16 @@ is not a reset value.
        a read, ``0x40``; read as status, bit 7 busy and bit 3 not
        acknowledged. That ``0x40`` stops the controller acknowledging is
        *inferred*.
-       :src:`kona-arm1-6.5.30 address 0x0c00d6fc`
+       :src:`kona-arm1-6.5.30 address 0x0c00d6fc`;
+       :re:`chips devices/tvo/registers.md#register-i2c_ctl
+       @54384fb55f09; software expectation; software`
 
 The video-output chips' own registers sit at display-bus word ``0x200 +
 0x100 x id`` (*software expectation*, :src:`kona-arm1-6.5.30 table at file
-offset 0x41618`), that is ``0x5e00``, ``0x5f00`` and ``0x6000``.
+offset 0x41618`;
+:re:`kona devices/dg/tvo-option.md#2-detection
+@bdc966718490; software expectation; software`),
+that is ``0x5e00``, ``0x5f00`` and ``0x6000``.
 
 Controller protocol (TVO)
 -------------------------
@@ -296,32 +384,47 @@ sleep.
        unless its low byte reads ``0x50``; write ``0x80`` to the control word,
        ``0x50`` to the data word and ``0xc0`` to the control word
        (:src:`kona-arm1-6.5.30 address 0x0c00d6fc`).
+       :re:`chips devices/tvo/guest-software.md#4-the-serial-controller-initialisation-in-the-pipe-firmware
+       @54384fb55f09; software expectation; software`
    * - Start
      - Write ``0xc1`` to the control word, the slave address byte to the data
        word, then ``0xc5`` to the control word
        (:src:`kona-arm1-6.5.30 address 0x0c00de40`).
+       :re:`kona devices/dg/tvo-option.md#5-the-serial-channel
+       @bdc966718490; software expectation; software`
    * - Send a byte
      - Store it to the data word, then read the status up to 30000 times
        until bit 7 is clear. Then bit 3 clear means the byte was
        acknowledged and set means it was not
        (:src:`kona-arm1-6.5.30 address 0x0c00dfb4`).
+       :re:`kona devices/dg/tvo-option.md#5-the-serial-channel
+       @bdc966718490; software expectation; software`
    * - Stop
      - Write ``0xc3`` to the control word
        (:src:`kona-arm1-6.5.30 address 0x0c00df58`).
+       :re:`kona devices/dg/tvo-option.md#5-the-serial-channel
+       @bdc966718490; software expectation; software`
    * - Receive
      - Read a byte after a status poll, as above; ``0x40`` goes to the
        control word before the last byte
        (:src:`kona-arm1-6.5.30 address 0x0c00e054`).
+       :re:`kona devices/dg/tvo-option.md#5-the-serial-channel
+       @bdc966718490; software expectation; software`
 
 No caller of the configuration packets tests a byte's return value, so a
 bus that never acknowledges slows each transfer by the poll limit and the
 sleeps but does not stop the format load (*software expectation*,
 :src:`kona-arm1-6.5.30 address 0x0c00caa4`). The reset does test one read:
 the data word must read back ``0x50`` after the second ``0x80``, or the reset
-returns -1. The firmware's monitor-data request for channel ``0x5e`` resets
+returns -1
+(:re:`chips devices/tvo/guest-software.md#4-the-serial-controller-initialisation-in-the-pipe-firmware
+@54384fb55f09; software expectation; software`).
+The firmware's monitor-data request for channel ``0x5e`` resets
 this controller, skips its display-data read on a failure and otherwise runs
 the firmware's EDID reader on it (*software expectation*,
-:src:`kona-arm1-6.5.30 address 0x0c00d6b0`); the slave address that reader
+:src:`kona-arm1-6.5.30 address 0x0c00d6b0`;
+:re:`chips devices/tvo/guest-software.md#4-the-serial-controller-initialisation-in-the-pipe-firmware
+@54384fb55f09; software expectation; software`); the slave address that reader
 uses was not read, and whether the option start-up request acts on a failed
 reset is *unknown*. A model that reads the data word back as written, and
 answers each byte as not busy and acknowledged, satisfies every read the
@@ -336,7 +439,11 @@ A message is one transfer: start with the write address, a length byte, a
 flag byte, a command byte, the payload bytes and a stop. The length byte is
 the payload byte count plus 2 (*software expectation*,
 :src:`kona-arm1-6.5.30 address 0x0c011d8c`,
-:src:`odyssey-kernel-6.5.30 address 0x2914`). The firmware's general command
+:src:`odyssey-kernel-6.5.30 address 0x2914`;
+:re:`kona devices/dg/tvo-option.md#5-the-serial-channel
+@bdc966718490; software expectation; software`,
+:re:`odsy devices/display/dm5-option.md#2-the-request-and-its-framing
+@7b992d8a446b; software expectation; software`). The firmware's general command
 request and the VPro driver send the flag byte as 0. The firmware's own
 configuration packets send 1 there (:src:`kona-arm1-6.5.30 address
 0x0c00caa4`), and what the flag means is *unknown*. A request with command
@@ -358,7 +465,11 @@ caller of the firmware's reply request is known, and what a reply carries is
 Commands
 ========
 
-The command bytes below are the ones the shipped software sends. What each
+The command bytes below are the ones the shipped software sends
+(:re:`kona devices/dg/tvo-option.md#5-the-serial-channel
+@bdc966718490; software expectation; software`,
+:re:`odsy devices/display/dm5-option.md#3-what-the-x-module-sends
+@7b992d8a446b; software expectation; software`). What each
 does inside the box is *unknown*; the pair meanings are the software's own
 reading of its payload and are *inferred* where marked. The TVO's firmware
 takes its standard-definition (SD) branch when the total line count is 525
@@ -444,7 +555,9 @@ TVO order and payloads
 On a format load for channel ``0x5e`` the firmware sends nine packets, each
 a start to ``0xee``, the bytes below and a stop, in this order. The bytes are
 hexadecimal. All are a *software expectation*
-(:src:`kona-arm1-6.5.30 address 0x0c00caa4`). The sequence starts only when
+(:src:`kona-arm1-6.5.30 address 0x0c00caa4`;
+:re:`kona devices/dg/tvo-option.md#5-the-serial-channel
+@bdc966718490; software expectation; software`). The sequence starts only when
 the format record's "copies another channel" word is nonzero
 (:src:`kona-arm1-6.5.30 address 0x0c00b770`). That the host sets that word
 for the HD GVO output and not for a TVO used alone, which then sends no
@@ -513,21 +626,29 @@ Other packets the firmware sends to ``0xee`` for the TVO (all a *software
 expectation*):
 
 - Option start-up: the option mode word is written, then the controller is
-  reset (:src:`kona-arm1-6.5.30 address 0x0c00a548`).
+  reset (:src:`kona-arm1-6.5.30 address 0x0c00a548`;
+  :re:`kona devices/dg/tvo-option.md#3-initialisation-and-mode
+  @bdc966718490; software expectation; software`).
 - Data format, for channel ids ``0x5e`` to ``0x60`` and a data-format code of
   3 to 9: the option mode word again, then ``03 01 99`` and one byte,
   7, 3, 4, 1, 2, 5 or 6 for codes 3 to 9 in turn. Any other code sends no
   data byte. What the codes mean is *unknown*
-  (:src:`kona-arm1-6.5.30 address 0x0c00c280`).
+  (:src:`kona-arm1-6.5.30 address 0x0c00c280`;
+  :re:`kona devices/dg/tvo-option.md#4-per-format-register-writes
+  @bdc966718490; software expectation; software`).
 - Phase, for channel ``0x5e`` when its record flag is set: ``07 00 a3``, a
   mode byte, the high and low byte of a line phase and the high and low
   byte of the pixel phase divided by 100. The mode byte is 2 when the total
   lines are at most 625 on a horizontal request and at most 600 on a
   vertical one, otherwise 1; the two thresholds differ in the software
   (:src:`kona-arm1-6.5.30 address 0x0c011780`,
-  :src:`kona-arm1-6.5.30 address 0x0c011a4c`).
+  :src:`kona-arm1-6.5.30 address 0x0c011a4c`;
+  :re:`kona devices/dg/tvo-option.md#5-the-serial-channel
+  @bdc966718490; software expectation; software`).
 - Blank, for the same channel: command ``0x9b``
-  (:src:`kona-arm1-6.5.30 address 0x0c007024`).
+  (:src:`kona-arm1-6.5.30 address 0x0c007024`;
+  :re:`kona devices/dg/tvo-option.md#5-the-serial-channel
+  @bdc966718490; software expectation; software`).
 - A host-supplied command: the general framing above, flag 0
   (:src:`kona-arm1-6.5.30 address 0x0c011d8c`).
 
@@ -538,7 +659,11 @@ DM5 order and payloads
 
 The DM5's loader runs only when the VPro board record's option word and the
 format description's format selector are both nonzero (*software
-expectation*, :src:`odyssey-x-6.5.30 address 0x16e0390`). It sends ten
+expectation*, :src:`odyssey-x-6.5.30 address 0x16e0390`;
+:re:`odsy devices/display/dm5-option.md#5-what-a-model-needs
+@7b992d8a446b; software expectation; software`,
+:re:`odsy devices/display/dm5-option.md#3-what-the-x-module-sends
+@7b992d8a446b; software expectation; software`). It sends ten
 requests in this order, each a message to ``0xee`` with flag 0. A failure of
 any request ends the sequence (*software expectation*). "Pair" is the high
 byte then the low byte of one 16-bit word of the format description; m is the
@@ -596,10 +721,15 @@ format selector.
      - same
 
 All of it is a *software expectation* (:src:`odyssey-x-6.5.30 address
-0x16e0390`). Other messages: the input rectangle is sent again with command
+0x16e0390`;
+:re:`odsy devices/display/dm5-option.md#3-what-the-x-module-sends
+@7b992d8a446b; software expectation; software`).
+Other messages: the input rectangle is sent again with command
 ``0xa9`` when the input window moves
 (:src:`odyssey-x-6.5.30 address 0x156f690`) and ``0x9b`` carries blanking
-(:src:`odyssey-x-6.5.30 address 0x16a56d0`).
+(:src:`odyssey-x-6.5.30 address 0x16a56d0`;
+:re:`odsy devices/display/dm5-option.md#3-what-the-x-module-sends
+@7b992d8a446b; software expectation; software`).
 
 Before each message the driver may first touch a second two-wire device on
 the option port, the option card's clock part, whose address the sources give
@@ -607,15 +737,19 @@ as ``0x1f`` without saying whether that is the 7-bit or the bus byte. It
 reads register 5, writes register 0 as ``0x10`` and writes register 5 back
 with bit 5 cleared. The driver does this only when a board record word is not
 4, and skips it when it is 4 (*software expectation*,
-:src:`odyssey-kernel-6.5.30 address 0x2914`). One reading of the same record
+:src:`odyssey-kernel-6.5.30 address 0x2914`;
+:re:`odsy devices/display/dm5-option.md#2-the-request-and-its-framing
+@7b992d8a446b; software expectation; software`). One reading of the same record
 takes 4 to mean a DM5 is attached, which would skip the step in the normal
 case, so whether a DM5 ever sees it is *unknown*, as is what the registers
 select (*inferred*, from the sequence, to route the option port to the DVI
 connector's control channel).
 
 The option card's identity is read from the same port at ``0x1f``, a low
-nibble of 3 meaning a dual-channel card, and the loader is *inferred* to need
-that read to succeed; this is carried from an earlier reading and not
+nibble of 3 meaning a dual-channel card
+(:re:`chips devices/dm5/README.md#2-interfaces
+@54384fb55f09; software expectation; software`), and the loader is *inferred*
+to need that read to succeed; this is carried from an earlier reading and not
 re-read.
 
 Timing between the DM5's messages is *unknown*: no delay or poll between the
@@ -637,7 +771,11 @@ packets, commands ``0x9a`` and ``0xa3`` that only the TVO sends, commands
 ``0xa4`` pairs (2, 8), (4, 8), (2, 9) and (4, 0x0a), which the DM5 never
 sends.
 That one device behind both options receives these messages is *inferred*
-from the match. The VBOB carries different firmware for HD GVO and for the
+from the match
+(:re:`odsy devices/display/dm5-option.md#4-the-same-command-set-on-the-infinitereality-side
+@7b992d8a446b; inferred; software`,
+:re:`kona devices/dg/tvo-option.md#5-the-serial-channel
+@bdc966718490; inferred; software`). The VBOB carries different firmware for HD GVO and for the
 DM5 (:src:`007-4636-001 1`, *established*), so one slave model may need to
 let the command set differ by product; what each firmware does with each
 command is *unknown*.

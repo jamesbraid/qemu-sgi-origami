@@ -94,7 +94,9 @@ means revision ``0x30`` (*unknown*).
        revision has no software meaning
    * - Primary caches
      - 32 Kbytes each, instruction and data, one-word lines
-     - *observed* for the sizes (``hinv``). The manual says software must
+     - *observed* for the sizes (``hinv``; :re:`chips
+       platforms/ip12/README.md#caches-and-statusisc-swc @54384fb55f09;
+       observed; measurement`). The manual says software must
        measure the sizes
        (:src:`idt-r30xx-software-reference-1.0 page 7-4`). It gives
        four-word instruction lines and one-word data lines for the
@@ -386,7 +388,8 @@ with a valid flag per word and, for the data cache, a tag per word: the
 physical address above the array's 32 Kbytes (*approximation*). While IsC is
 set, every data reference goes to the data array, or to the instruction array
 when SwC is set too. It never reaches memory or a device. The array wraps at
-its size, so a software size probe finds the end. A word store sets the
+its size, so a software size probe finds the end (:re:`chips platforms/ip12/README.md#caches-and-statusisc-swc @54384fb55f09;
+software expectation; software`). A word store sets the
 word's valid flag and, in the data array, its tag from the address stored to,
 which is how software marks a word as belonging to another address (page 5-5,
 *established*: the flush routine writes "correct tag, data and parity"). A
@@ -422,7 +425,9 @@ load to read -1, flushes the line with isolated word stores of zero through
 ``0x9f000000`` plus the address's low bits, which carry a tag no memory
 address has, and expects the cached load to read zero
 (*software expectation*, 4.0.1 Rev C at ``0xbfc03f70`` and ``0xbfc0f190``;
-:ref:`sgi-ip12-firmware`).
+:ref:`sgi-ip12-firmware`; :re:`chips
+platforms/ip12/README.md#caches-and-statusisc-swc @54384fb55f09;
+software expectation; software`).
 
 A line the model fills is a single word. The manual says a miss may refill
 four words (page 5-3, *established*) and does not say how the board sets it,
@@ -504,7 +509,10 @@ exception has its enable bit set and keeps it asserted while an enabled
 cause bit is set in FCSR; CTC1 of FCSR re-evaluates the line. The R3000
 Indigo's schematic wires the unit's interrupt to the processor's INT0 pin
 through a PAL, and its software expects it there (*established* for the
-wiring, *software expectation* for the use: :ref:`sgi-ip12-fpint`). Nothing
+wiring, *software expectation* for the use: :ref:`sgi-ip12-fpint`; :re:`chips
+platforms/ip12/README.md#interrupts @54384fb55f09; established; spec page`
+for the wiring, :re:`chips platforms/ip12/README.md#interrupts @54384fb55f09;
+software expectation; software` for the use). Nothing
 else drives the pin, and no R3010 data sheet is held, so the line's level
 behaviour is an *approximation*.
 

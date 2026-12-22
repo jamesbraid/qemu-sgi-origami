@@ -123,7 +123,9 @@ layers that record them.
 
 A Hub carries two processors on one processor interface
 (*established*, :src:`007-3439-002 Figure 2-1`). A Bedrock carries up to
-four on two interfaces (*established*, :src:`108-0240-002 p. 2-12`).
+four on two interfaces (*established*, :src:`108-0240-002 p. 2-12`;
+:re:`chips devices/bedrock/README.md#bedrock @54384fb55f09; established;
+spec page`).
 SN0 I/O is a :term:`Bridge`, behind a :term:`Crossbow` where the module has one. SN1 I/O
 is an :term:`XBridge`, or a :term:`PIC` on the IP53 board. The system controller is the
 :term:`ELSC` or the module system controller on SN0 and an :term:`L1` on SN1. The part
@@ -492,7 +494,10 @@ node has no template: every node needs a real image or a bound flash
 population. Two processors fit slots A and C. PROM 6.210 treats the empty
 B and D as failed starts and power-cycles the module three times for each
 before it records them as ``DisableB`` and ``DisableD`` environment
-records (*software expectation*, from the PROM's own recovery output).
+records (*software expectation*, from the PROM's own recovery output;
+:re:`chips
+software/firmware/ip35/boot-flash.md#empty-processor-positions-and-the-environment-records
+@54384fb55f09; software expectation; software`).
 The tool writes those two records into the new flash, so the first
 power-up proceeds directly. That is an *approximation*: no factory flash
 image exists to compare. A four-processor flash has neither record. A
@@ -530,7 +535,8 @@ and a backing whose size is not the item's size.
    * - ``node<N>-flash``
      - all Scalable Node machines
      - Node N's boot flash. A Bedrock node's 16 MiB store holds both of
-       its 8 MiB flash positions, lower first.
+       its 8 MiB flash positions (:re:`chips software/firmware/ip35/boot-flash.md#size-and-layout-of-the-flash
+       @54384fb55f09; established; spec page`), lower first.
    * - ``io<N>-flash``
      - IP27 with a BaseIO card or GIGAchannel cabinet
      - The BASEIO PROM flash, N counting those boards in the topology's
@@ -568,7 +574,9 @@ and a backing whose size is not the item's size.
        video combination stored there is kept for a later run. A new
        machine's is zero apart from the big-endian header state word 2 at
        ``0x7ff1c``, which the stock PROM requires before it accepts the
-       pipe.
+       pipe (:re:`kona
+       devices/hip/README.md#identity-words-in-the-pipes-eeprom-area
+       @bdc966718490; software expectation; software`).
 
 The older forms still work but are deprecated, and giving both forms for
 one store is refused. They are ``-drive if=pflash,unit=N`` for node N's

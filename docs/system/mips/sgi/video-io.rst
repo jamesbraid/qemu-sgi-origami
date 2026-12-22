@@ -207,13 +207,22 @@ field. A head with none resolves no line at its retrace. A model whose
 colour maps carry 10 bits can give a tap x2b10g10r10 pixels as well (the
 DRM XBGR2101010 order: red in bits 9:0, green 19:10, blue 29:20), whose
 top 8 bits are the 8-bit picture; consoles and display-shm viewers keep the
-8-bit picture. The RAD4 gives wide pixels from its gamma tables' ten bits,
+8-bit picture. The RAD4 gives wide pixels from its gamma tables' ten bits
+(:re:`psitech devices/rad4/README.md#colour-output-chain-and-gamma
+@9a7e031e9ec0; established; spec page`),
 and the VPro from its colour maps' ten bits (see the VPro page for what is
 known of the board's output). The KONA's GVO channel gives ten of the
 gamma RAM's twelve bits. A KONA monitor channel gives 8-bit precision in a wide
 word, the 8-bit picture with its top bits repeated, because its display chain
-cuts to 8 bits before its DAC, except its DAC cursor's colours, which keep ten.
-The MGRAS engine keeps the DAC gamma's ten bits, but its shell offers no wide
+cuts to 8 bits before its DAC
+(:re:`kona devices/dac/display-chain-rounding.md#2-gamma-output-to-the-dac-inputs
+@bdc966718490; inferred; software`),
+except its DAC cursor's colours, which keep ten
+(:re:`kona devices/dac/display-chain-rounding.md#3-cursor-colours-and-gamma
+@bdc966718490; software expectation; software`).
+The MGRAS engine keeps the DAC gamma's ten bits
+(:re:`gr4 devices/mgras/visual-buffers.md#colour-chain-depth-colour-map-gamma-and-dac-mgras--impact-octane-and-indigo2
+@3c9bf418a6cd; software expectation; software`), but its shell offers no wide
 pixels yet.
 
 Under qtest a device's first head also takes ``x-test-tap`` (set true to add
@@ -225,7 +234,10 @@ Video overlay windows
 =====================
 
 A board that mixes a video input over the graphics screen, such as the
-Octane's video board with its three preview windows, registers a provider
+Octane's video board with its three preview windows
+(:re:`chips devices/octane-digital-video/README.md#201-the-window-request-and-where-the-registers-live
+@54384fb55f09; software expectation; software`),
+registers a provider
 with the head (``include/hw/display/sgi/scanout-overlay.h``). The scan-out
 pulls the windows from it at each retrace and before it resolves lines for a
 console, a display-shm sample or a tap: for each of up to three windows a
@@ -241,7 +253,11 @@ unchanged path.
 The composite runs on the CPU, so while any window is on the head's GPU lend
 is off and a viewer gets the CPU frame, an *approximation* that costs the
 lend's saving on that head only. A window shows the part of the video frame
-chosen by a signed source offset and a zoom or decimation fraction N/D: the
+chosen by a signed source offset and a zoom or decimation fraction N/D
+(:re:`chips devices/octane-digital-video/README.md#215-the-offset-registers-origin-and-offset-controls
+@54384fb55f09; software expectation; software`,
+:re:`chips devices/octane-digital-video/README.md#213-zoom-and-decimation
+@54384fb55f09; software expectation; software`): the
 pixel at (x, y) in the rectangle shows video pixel (``src_x`` + (x - left) *
 D / N, ``src_y`` + (y - top) * D / N), and anything outside the frame shows
 the graphics. The provider may instead ask for the whole frame stretched to

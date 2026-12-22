@@ -58,7 +58,10 @@ Identity
 The inventory text the IRIX ``hinv`` command prints for the option is
 "1600SW Flat Panel adapter board" (and "... adapter board and display" once a
 panel is found), *software expectation*. The kernel calls the panel type
-``0x84``, *software expectation*. That is a software code, not a hardware
+``0x84``, *software expectation*
+(:re:`crime
+devices/gbe/flat-panel-1600sw.md#names @4fe25d86435e;
+software expectation; software`). That is a software code, not a hardware
 identifier.
 
 The catalogue product and the ``--board`` value are
@@ -73,13 +76,21 @@ The panel bus is the I2CFP register at GBE offset ``0x10``
 (:src:`sgi-gbe-1.1-spec p. 37`), *established*. Software drives it by bit
 banging. Bit 0 is the data line and bit 1 the clock line. Both are active
 low in the register: a written 1 pulls the line low, a written 0 releases it,
-and a read returns the line with 1 meaning low, *software expectation*. That
+and a read returns the line with 1 meaning low, *software expectation*
+(:re:`crime
+devices/gbe/flat-panel-1600sw.md#the-bus-i2cfp-gbe-offset-0x10 @4fe25d86435e;
+software expectation; software`). That
 needs an inverting open-collector driver between GBE and the connector, which
 is *inferred*; the register's reset value of 1 for both bits would then hold
 both lines low until the first write of 0, and the reset behaviour itself is
-*unknown*.
+*unknown* (:re:`crime
+devices/gbe/flat-panel-1600sw.md#the-bus-i2cfp-gbe-offset-0x10 @4fe25d86435e;
+inferred; software`).
 
-The sequences the guest uses, all *software expectation*, are:
+The sequences the guest uses, all *software expectation*
+(:re:`crime
+devices/gbe/flat-panel-1600sw.md#the-bus-i2cfp-gbe-offset-0x10 @4fe25d86435e;
+software expectation; software`), are:
 
 - START writes 0, 1, 3. STOP writes 2, 3, 1, 0.
 - A data 1 bit writes 2 then 0. A data 0 bit writes 3 then 1. Bytes go most
@@ -99,7 +110,10 @@ How the guest detects the panel
 ===============================
 
 When the kernel has found the O2's dual-channel display option it records no
-panel and does not touch this bus again, *software expectation*. The
+panel and does not touch this bus again, *software expectation*
+(:re:`crime
+devices/gbe/flat-panel-1600sw.md#the-probe-crime_i2cfpprobe @4fe25d86435e;
+software expectation; software`). The
 reverse-engineering notes tie that option to a device answering at 8-bit
 address ``0x7e``, so that such a device would hide the 1600SW. This page does
 not show that tie independently, so it is *inferred*. The model has no device
@@ -110,7 +124,9 @@ bus is idle, and records no panel if it never is. It reads one byte from the
 device at 8-bit address ``0x70``, which is 7-bit address ``0x38``: START, the
 read address ``0x71``, one byte with no acknowledge from the guest, STOP. A
 missing acknowledge on the address means no panel, *software expectation*
-(the stock PROM's copy of the idle check and id read is at image address
+(:re:`crime
+devices/gbe/flat-panel-1600sw.md#the-probe-crime_i2cfpprobe @4fe25d86435e;
+software expectation; software`; the stock PROM's copy of the idle check and id read is at image address
 ``0x810103d4``, :src:`ip32-prom-4.18 0x810103d4`).
 
 The guest keeps bits 7:5 of the byte as the panel id and ignores bits 4:0
@@ -148,7 +164,9 @@ expectation*, as is every other row.
 A panel found at boot is the whole supported case: the kernel selects its
 built-in 1600 by 1024 timing and switches the panel on. A panel attached after
 boot is recorded by a periodic probe but not switched on, *inferred* from the
-conditions the periodic probe tests. The model fits the adapter at power-on
+conditions the periodic probe tests (:re:`crime
+devices/gbe/flat-panel-1600sw.md#what-happens-to-the-result @4fe25d86435e;
+inferred; software`). The model fits the adapter at power-on
 only, and hot attach is not exercised.
 
 The power switch
@@ -158,7 +176,10 @@ The kernel and the PROM switch the panel by a read-modify-write of bit 2 of
 the same port: set to turn the panel on, cleared for power save. Bits 7:5 are
 written back as read and the guest re-reads the port after switching on until
 bit 2 reads back as written, so the power-on routine cannot finish unless the
-port latches bit 2, *software expectation*. The model latches bit 2 and reads
+port latches bit 2, *software expectation*
+(:re:`crime
+devices/gbe/flat-panel-1600sw.md#what-happens-to-the-result @4fe25d86435e;
+software expectation; software`). The model latches bit 2 and reads
 it back as written.
 The kernel also clears bit 3 in one helper and sets it in another for this
 panel, for a purpose that is not decoded, and never reads the other bits,
@@ -178,12 +199,18 @@ same bus: three transfers to 8-bit address ``0x50``, each START, the address
 byte, one instruction byte and STOP, with instruction bytes ``0x81``, ``0x10``,
 then, after a 200 millisecond delay, ``0x11``. No data bytes follow. A
 transfer that is not acknowledged makes the kernel's power-on routine fail
-silently, *software expectation*. At start-up the kernel also sends the single
+silently, *software expectation*
+(:re:`crime
+devices/gbe/flat-panel-1600sw.md#what-happens-to-the-result @4fe25d86435e;
+software expectation; software`). At start-up the kernel also sends the single
 instruction ``0x10`` and, if nothing answers, prints a warning about the
 backlight defaults and carries on, *software expectation*. The 200 ms wait is
 the guest firmware's, not a datasheet figure. The part is probably an Xicor
 X9221, now the Renesas X9221A, a dual digitally controlled potentiometer with
-a 2-wire interface (:src:`renesas-x9221a p. 3-4, 6`), *inferred*. Its slave
+a 2-wire interface (:src:`renesas-x9221a p. 3-4, 6`), *inferred*
+(:re:`chips
+devices/flat-panel-1600sw/README.md#the-backlight-part-inferred @54384fb55f09;
+inferred; software`). Its slave
 byte is ``0101`` followed by its four address pins, so ``0x50`` is the part
 with the pins low. Instruction byte ``0x81`` reads as the global transfer of
 the wiper registers to the data registers (a nonvolatile write, ten
@@ -208,7 +235,10 @@ The kernel can read 128 bytes from a standard DDC EEPROM on this bus, at
 modulo 256. Nothing in the kernel compares the content. The block is only
 passed to user programs. A missing or bad EEPROM makes the kernel record a
 failed read and continue, *software expectation* for the reads and *inferred*
-for the continuation, which was not exercised. Whether a real adapter has the
+for the continuation, which was not exercised
+(:re:`crime
+devices/gbe/flat-panel-1600sw.md#edid-on-the-panel-bus-separate-optional @4fe25d86435e;
+software expectation; software`). Whether a real adapter has the
 EEPROM, and what it holds, is *unknown*: no dump of one is published. The
 model has no EEPROM. A test or a user may fit a generic one with
 ``-device at24c-eeprom,bus=i2cfp,address=80,rom-size=128``, which is then not
@@ -218,7 +248,10 @@ Panel timing the guest programs
 ===============================
 
 With panel type ``0x84`` the kernel and the PROM select a built-in timing
-record, the PROM's only mode, *software expectation*: 1600 by 1024 lines at
+record, the PROM's only mode, *software expectation*
+(:re:`crime
+devices/gbe/flat-panel-1600sw.md#timing-and-register-settings-for-the-panel @4fe25d86435e;
+software expectation; software`): 1600 by 1024 lines at
 50.000 Hz, a 101,270 kHz pixel clock, totals of 1900 by 1066, horizontal back
 porch, sync and front porch of 170, 100 and 30 pixels and vertical back
 porch, sync and front porch of 36, 3 and 3 lines. Two more formats ship for
@@ -243,13 +276,22 @@ pixel-clock range stay *unknown*.
 
 For this panel the guest writes ``0x640`` to the flat-panel horizontal drive
 register (VT_10, FP_HDRV in the reverse-engineering notes) and ``0x1401`` to
-the vertical drive register (VT_11, FP_VDRV), *software expectation*. It
+the vertical drive register (VT_11, FP_VDRV), *software expectation*
+(:re:`crime
+devices/gbe/flat-panel-1600sw.md#registers-written-for-a-0x84-panel @4fe25d86435e;
+software expectation; software`). It
 writes nothing to the data-enable register (VT_12, FP_DE). The two values name
 1600 pixels and 1025 lines, so for this panel the registers are active-area
-windows rather than sync pulses, *inferred*. The kernel sets bit 1 of VT_6
+windows rather than sync pulses, *inferred*
+(:re:`crime
+devices/gbe/flat-panel-1600sw.md#registers-written-for-a-0x84-panel @4fe25d86435e;
+inferred; software`). The kernel sets bit 1 of VT_6
 (VT_FLAGS in the notes), which forces vertical sync low
 (:src:`sgi-gbe-1.1-spec p. 39`), unless the PROM variable ``crt_option``
-starts with ``1``, *software expectation*. Holding vertical sync low would
+starts with ``1``, *software expectation*
+(:re:`crime
+devices/gbe/flat-panel-1600sw.md#registers-written-for-a-0x84-panel @4fe25d86435e;
+software expectation; software`). Holding vertical sync low would
 blank a CRT while the panel runs, *inferred*. The stock PROM does the same
 read-modify-write of that register without setting the bit
 (:src:`ip32-prom-4.18 0x8100d70c`), *software expectation*, so the CRT stays on
@@ -271,9 +313,14 @@ What else depends on the panel
 Once the kernel records type ``0x84`` the X server lists only the 1600SW
 video formats, and offers the three 1600-wide formats only then. Its default
 format with no timing table is the 50 Hz one. ``gfxinfo`` reports the monitor
-as "SGI Flat Panel 1600SW" from the type alone, *software expectation*. The
+as "SGI Flat Panel 1600SW" from the type alone, *software expectation*
+(:re:`crime
+devices/gbe/flat-panel-1600sw.md#what-else-depends-on-it @4fe25d86435e;
+software expectation; software`). The
 server's physical screen size for this type is 370 by 237 mm, *software
-expectation*.
+expectation* (:re:`crime
+devices/gbe/flat-panel-1600sw.md#pixel-format-depth-size @4fe25d86435e;
+software expectation; software`).
 
 Reset
 =====
