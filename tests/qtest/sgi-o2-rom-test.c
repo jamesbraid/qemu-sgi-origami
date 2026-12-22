@@ -409,7 +409,8 @@ static void test_at29_full_sector_starts_busy(void)
     g_autofree char *path = NULL;
     g_autofree char *log_path =
         g_build_filename(test_dir, "at29-full-sector-busy.log", NULL);
-    g_autofree char *extra = g_strdup_printf("-d unimp -D %s", log_path);
+    g_autofree char *extra = g_strdup_printf("-d guest_errors -D %s",
+                                             log_path);
     g_autofree uint8_t *seed = make_image(512 * 1024,
                                            "at29-full-sector-busy.bin", &path);
     g_autofree char *log = NULL;
@@ -433,7 +434,7 @@ static void test_at29_full_sector_starts_busy(void)
     g_assert_cmphex((poll0 ^ data[255]) & 0x80, ==, 0x80);
     g_assert_cmphex((poll0 ^ poll1) & 0x40, ==, 0x40);
     qtest_clock_step(qts, 50 * 1000);
-    g_assert_cmpint(memtx_writeb(qts, ROM_BASE + sector + 256, 0x3c), !=,
+    g_assert_cmpint(memtx_writeb(qts, ROM_BASE + sector + 256, 0x3c), ==,
                     MEMTX_OK);
     qtest_clock_step(qts, 10 * 1000 * 1000 - 50 * 1000);
     qtest_memread(qts, ROM_BASE + sector, got, sizeof(got));
@@ -449,7 +450,8 @@ static void test_at29_full_sector_starts_busy(void)
     g_assert_cmpmem(got, sizeof(got), data, sizeof(data));
     qtest_quit(qts);
     g_assert_true(g_file_get_contents(log_path, &log, NULL, NULL));
-    g_assert_nonnull(strstr(log, "AT29C040A write during program cycle"));
+    g_assert_nonnull(strstr(log, "AT29C040A write during program cycle "
+                                 "dropped"));
     g_assert_null(strstr(log, "partial AT29C040A sector load"));
     g_assert_null(strstr(log, "cross-sector AT29C040A load"));
 }
@@ -481,7 +483,8 @@ static void test_at29_protection(void)
     g_assert_cmpint(memtx_writeb(qts, ROM_BASE + 0x5555, 0xaa), ==,
                     MEMTX_OK);
     qtest_clock_step(qts, 1000);
-    g_assert_cmpint(memtx_writeb(qts, ROM_BASE + 0x2aab, 0x55), !=,
+    /* Not the second byte: a store without the prefix, so no error. */
+    g_assert_cmpint(memtx_writeb(qts, ROM_BASE + 0x2aab, 0x55), ==,
                     MEMTX_OK);
     g_assert_cmpint(memtx_writeb(qts, ROM_BASE + sector + 6, 0x56), ==,
                     MEMTX_OK);
@@ -539,7 +542,8 @@ static void test_at29_locked_boot_blocks(void)
     g_autofree char *path = NULL;
     g_autofree char *log_path =
         g_build_filename(test_dir, "at29-locked.log", NULL);
-    g_autofree char *extra = g_strdup_printf("-d unimp -D %s", log_path);
+    g_autofree char *extra = g_strdup_printf(
+        "-d guest_errors -trace enable=o2_at29_drop -D %s", log_path);
     g_autofree uint8_t *seed = make_image(512 * 1024,
                                            "at29-locked.bin", &path);
     g_autofree char *log = NULL;
@@ -555,7 +559,7 @@ static void test_at29_locked_boot_blocks(void)
 
         for (unsigned i = 0; i < 256; i++) {
             g_assert_cmpint(memtx_writeb(qts, ROM_BASE + address + i,
-                                         data[i]), !=, MEMTX_OK);
+                                         data[i]), ==, MEMTX_OK);
         }
         qtest_clock_step(qts, 10 * 1000 * 1000);
         qtest_memread(qts, ROM_BASE + address, got, sizeof(got));
@@ -568,22 +572,29 @@ static void test_at29_locked_boot_blocks(void)
     qtest_quit(qts);
     g_assert_true(g_file_get_contents(log_path, &log, NULL, NULL));
     g_assert_nonnull(strstr(log, "AT29C040A boot block is locked"));
+    g_assert_nonnull(strstr(log, "reason locked"));
 }
 
 static void test_at29_protected_locked_boot_blocks(void)
 {
     static const uint32_t addresses[] = { 0x100, 0x7ff00 };
     g_autofree char *path = NULL;
+    g_autofree char *log_path =
+        g_build_filename(test_dir, "at29-protected-locked.log", NULL);
+    g_autofree char *extra = g_strdup_printf(
+        "-trace enable=o2_at29_drop -D %s", log_path);
     g_autofree uint8_t *seed = make_image(512 * 1024,
                                            "at29-protected-locked.bin", &path);
-    QTestState *qts = start_at29(path, "enabled", "locked", "locked");
+    g_autofree char *log = NULL;
+    QTestState *qts = start_at29_extra(path, "enabled", "locked", "locked",
+                                       extra);
     uint8_t data[256], got[256];
 
     qtest_writeq(qts, MACE_MISC, 1);
     for (unsigned i = 0; i < G_N_ELEMENTS(addresses); i++) {
         uint32_t address = addresses[i];
 
-        g_assert_cmpint(memtx_writeb(qts, ROM_BASE + address, 0x42), !=,
+        g_assert_cmpint(memtx_writeb(qts, ROM_BASE + address, 0x42), ==,
                         MEMTX_OK);
         qtest_clock_step(qts, 10 * 1000 * 1000);
         g_assert_cmphex(qtest_readb(qts, ROM_BASE + address), ==,
@@ -596,6 +607,8 @@ static void test_at29_protected_locked_boot_blocks(void)
     qtest_memread(qts, ROM_BASE + 0x4000, got, sizeof(got));
     g_assert_cmpmem(got, sizeof(got), data, sizeof(data));
     qtest_quit(qts);
+    g_assert_true(g_file_get_contents(log_path, &log, NULL, NULL));
+    g_assert_nonnull(strstr(log, "reason locked"));
 }
 
 static void test_at29_refused_sequences(void)
@@ -737,6 +750,119 @@ static void at29_assert_sector(QTestState *qts, uint32_t sector,
         qtest_memread(qts, mapped + 256, got, sizeof(got));
         g_assert_cmpmem(got, sizeof(got), array + sector + 256, 256);
     }
+}
+
+/* The part has no error pin: a byte for a busy part is lost, but seen. */
+static void test_at29_busy_write_dropped(void)
+{
+    const uint32_t sector = 0x1f000;
+    g_autofree char *path = NULL;
+    g_autofree char *log_path =
+        g_build_filename(test_dir, "at29-busy-drop.log", NULL);
+    g_autofree char *extra = g_strdup_printf(
+        "-d guest_errors -trace enable=o2_at29_drop -D %s", log_path);
+    g_autofree uint8_t *seed = make_image(512 * 1024,
+                                           "at29-busy-drop.bin", &path);
+    g_autofree char *log = NULL;
+    uint8_t expected[256];
+    QTestState *qts = start_at29_extra(path, "disabled", "unlocked",
+                                       "unlocked", extra);
+
+    memset(expected, 0xff, sizeof(expected));
+    expected[0] = 0x44;
+    qtest_writeq(qts, MACE_MISC, 1);
+    g_assert_cmpint(memtx_writeb(qts, ROM_BASE + sector, 0x44), ==, MEMTX_OK);
+    at29_end_load(qts);
+    g_assert_cmpint(memtx_writeb(qts, ROM_BASE + sector + 1, 0x45), ==,
+                    MEMTX_OK);
+    qtest_clock_step(qts, 10 * 1000 * 1000);
+    at29_assert_sector(qts, sector, expected, seed);
+    qtest_quit(qts);
+    g_assert_true(g_file_get_contents(log_path, &log, NULL, NULL));
+    g_assert_nonnull(strstr(log, "write during program cycle dropped"));
+    g_assert_nonnull(strstr(log, "reason busy"));
+}
+
+/* The part has no error pin: a sequence that does not match is just stores. */
+static void test_at29_prefix_mismatch_ignored(void)
+{
+    static const struct {
+        unsigned count;
+        struct { uint32_t address; uint8_t value; } byte[3];
+        uint32_t sector, index;
+    } cases[] = {
+        { 2, { { 0x5555, 0xaa }, { 0x2aaa, 0x11 } }, 0x2a00, 0xaa },
+        { 2, { { 0x5555, 0xaa }, { 0x1234, 0x55 } }, 0x1200, 0x34 },
+        { 3, { { 0x5555, 0xaa }, { 0x2aaa, 0x55 }, { 0x5555, 0x77 } },
+          0x5500, 0x55 },
+        { 3, { { 0x5555, 0xaa }, { 0x2aaa, 0x55 }, { 0x5554, 0xa0 } },
+          0x5500, 0x54 },
+    };
+    g_autofree char *path = NULL;
+    g_autofree char *log_path =
+        g_build_filename(test_dir, "at29-mismatch.log", NULL);
+    g_autofree char *extra = g_strdup_printf(
+        "-d guest_errors,unimp -trace enable=o2_at29_drop -D %s", log_path);
+    g_autofree uint8_t *seed = make_image(512 * 1024,
+                                           "at29-prefix-mismatch.bin", &path);
+    g_autofree char *log = NULL;
+    uint8_t data[256];
+    QTestState *qts = start_at29_extra(path, "disabled", "unlocked",
+                                       "unlocked", extra);
+
+    qtest_writeq(qts, MACE_MISC, 1);
+    for (unsigned c = 0; c < G_N_ELEMENTS(cases); c++) {
+        uint8_t expected[256];
+
+        for (unsigned i = 0; i < cases[c].count; i++) {
+            g_assert_cmpint(memtx_writeb(qts,
+                                         ROM_BASE + cases[c].byte[i].address,
+                                         cases[c].byte[i].value), ==,
+                            MEMTX_OK);
+        }
+        /* The last store is the first byte of a load of its own. */
+        at29_end_load(qts);
+        qtest_clock_step(qts, 10 * 1000 * 1000);
+        memset(expected, 0xff, sizeof(expected));
+        expected[cases[c].index] = cases[c].byte[cases[c].count - 1].value;
+        at29_assert_sector(qts, cases[c].sector, expected, seed);
+        memcpy(seed + cases[c].sector, expected, sizeof(expected));
+    }
+
+    /* A wrong byte that is itself the first byte of a prefix starts one. */
+    g_assert_cmpint(memtx_writeb(qts, ROM_BASE + 0x5555, 0xaa), ==, MEMTX_OK);
+    at29_prefix(qts);
+    for (unsigned i = 0; i < sizeof(data); i++) {
+        data[i] = i * 7 + 0x29;
+    }
+    at29_load_sector(qts, 0x7000, data);
+    at29_end_load(qts);
+    qtest_clock_step(qts, 10 * 1000 * 1000);
+    at29_assert_sector(qts, 0x7000, data, seed);
+    memcpy(seed + 0x7000, data, sizeof(data));
+    g_assert_cmpint(memtx_writeb(qts, ROM_BASE + 0x40000, 0x77), ==, MEMTX_OK);
+    qtest_clock_step(qts, 10 * 1000 * 1000);
+    g_assert_cmphex(qtest_readb(qts, ROM_BASE + 0x40000), ==, seed[0x40000]);
+    qtest_quit(qts);
+    g_assert_true(g_file_get_contents(log_path, &log, NULL, NULL));
+    g_assert_nonnull(strstr(log, "reason prefix-mismatch"));
+    g_assert_null(strstr(log, "invalid AT29C040A"));
+
+    /* Protected: the stray store is a store without the prefix, so a poll. */
+    g_free(seed);
+    g_free(path);
+    seed = make_image(512 * 1024, "at29-prefix-mismatch-p.bin", &path);
+    qts = start_at29_extra(path, "enabled", "unlocked", "unlocked", extra);
+    qtest_writeq(qts, MACE_MISC, 1);
+    g_assert_cmpint(memtx_writeb(qts, ROM_BASE + 0x5555, 0xaa), ==, MEMTX_OK);
+    g_assert_cmpint(memtx_writeb(qts, ROM_BASE + 0x2aaa, 0x11), ==, MEMTX_OK);
+    at29_assert_polling(qts, 0x2aaa, 0x11);
+    qtest_clock_step(qts, 10 * 1000 * 1000);
+    at29_assert_sector(qts, 0x2a00, seed + 0x2a00, seed);
+    qtest_quit(qts);
+    g_free(log);
+    g_assert_true(g_file_get_contents(log_path, &log, NULL, NULL));
+    g_assert_nonnull(strstr(log, "reason prefix-mismatch"));
 }
 
 static void test_at29_partial_counts(void)
@@ -913,7 +1039,7 @@ static void at29_read_starts_program(bool cpu_time)
     at29_wait(qts, cpu_time, &cpu_ns, 18000);
     /* Inside the window, a read polls: the unchanged last byte is not true. */
     at29_assert_polling(qts, sector + 255, first[255]);
-    g_assert_cmpint(memtx_writeb(qts, ROM_BASE + sector + 256, second[0]), !=,
+    g_assert_cmpint(memtx_writeb(qts, ROM_BASE + sector + 256, second[0]), ==,
                     MEMTX_OK);
     /* The cycle ends 10 ms after the last byte, not after the read. */
     at29_wait(qts, cpu_time, &cpu_ns, 10000000 - 18000 - 1);
@@ -1475,7 +1601,7 @@ static void test_at29_partial_other_sector(void)
                     ==, MEMTX_OK);
     qtest_clock_step(qts, 150000);
     at29_assert_polling(qts, sector + 19, expected[19]);
-    g_assert_cmpint(memtx_writeb(qts, ROM_BASE + sector + 256, 0x62), !=,
+    g_assert_cmpint(memtx_writeb(qts, ROM_BASE + sector + 256, 0x62), ==,
                     MEMTX_OK);
     qtest_clock_step(qts, 9850000);
     at29_assert_sector(qts, sector, expected, seed);
@@ -1963,7 +2089,7 @@ static void test_at29_backing_persistence_case(bool partial)
     qtest_clock_step(qts, 10 * 1000 * 1000);
     g_assert_cmphex(qtest_readb(qts, ROM_BASE + sector), ==, data[0]);
     g_assert_cmpint(memtx_writeb(qts, ROM_BASE + 512 * 1024 - 1, 0x62),
-                    !=, MEMTX_OK);
+                    ==, MEMTX_OK);
     qtest_quit(qts);
     g_clear_pointer(&stored, g_free);
     g_assert_true(g_file_get_contents(seed_path, &stored, &length, NULL));
@@ -2116,7 +2242,7 @@ static void test_at29_backing_blank_state(void)
     qtest_writeq(qts, MACE_MISC, 1);
     /* The locked upper boot block comes from the property, not the file. */
     g_assert_cmpint(memtx_writeb(qts, ROM_BASE + 512 * 1024 - 1, 0x62),
-                    !=, MEMTX_OK);
+                    ==, MEMTX_OK);
     at29_prefix(qts);
     at29_load_sector(qts, 0x10000, data);
     at29_end_load(qts);
@@ -2420,6 +2546,8 @@ int main(int argc, char **argv)
     g_test_add_func("/sgi/o2-rom/at29-load-trace", test_at29_load_trace);
     g_test_add_func("/sgi/o2-rom/at29-write-enable-ends-nothing",
                     test_at29_write_enable_ends_nothing);
+    g_test_add_func("/sgi/o2-rom/at29-busy-write-dropped",
+                    test_at29_busy_write_dropped);
     g_test_add_func("/sgi/o2-rom/at29-map-follows-write-enable",
                     test_at29_map_follows_write_enable);
     g_test_add_func("/sgi/o2-rom/at29-protection",
@@ -2432,6 +2560,8 @@ int main(int argc, char **argv)
                     test_at29_protected_locked_boot_blocks);
     g_test_add_func("/sgi/o2-rom/at29-refused-sequences",
                     test_at29_refused_sequences);
+    g_test_add_func("/sgi/o2-rom/at29-prefix-mismatch-ignored",
+                    test_at29_prefix_mismatch_ignored);
     g_test_add_func("/sgi/o2-rom/at29-command-address-data",
                     test_at29_command_address_data);
     g_test_add_func("/sgi/o2-rom/at29-protected-command-address-data",
