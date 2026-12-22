@@ -442,10 +442,15 @@ Model limits
 - Which flash part the boards carry is unknown beyond the vendor and
   organisation, and the board's real protection and lockout settings are
   unknown.
-- While a program cycle runs, or while a prefix is half sent, migration is
-  refused. With a persistent backing, a load rewrites the array and state
-  files from the stream once the VM runs. Migration works only between
-  identical builds.
+- A byte load, a half-sent prefix or a program cycle in progress migrates:
+  the stream carries the staged sector, the prefix state, and the time since
+  the last byte or until the cycle ends, which the target counts on its own
+  clock (*approximation*; the clocks of two processes have no common zero). An
+  incoming stream replaces whatever the target had open. With a persistent
+  backing, a load rewrites the array and state files from the stream once the
+  VM runs. A source that has migrated, and a target that has not yet run, drop
+  the sequence on exit and leave their files alone. A stream whose staged sector is not 256-byte aligned and inside
+  the array is refused. Migration works only between identical builds.
 
 Tests
 =====
@@ -479,6 +484,14 @@ CPU-time clock, and that the next sector's first byte then starts a load.
 sector with no read in between programs the staged sector and opens a load.
 ``/sgi/o2-rom/at29-cpu-time-timer-rearm`` pins that the timer alone, with no
 guest access, ends the cycle once the vCPU time has passed.
+``/sgi/o2-rom/at29-migration-open-sequence`` pins that each of those carries
+over and finishes on the target, and
+``/sgi/o2-rom/at29-migration-replaces-active-target`` that an open load on
+the target does not survive the incoming stream, and
+``/sgi/o2-rom/at29-migration-rejects-bad-sector`` that a stream naming a
+sector outside the array or off a sector boundary fails to load.
+``/sgi/o2-rom/backing/migration-open-load`` pins that quitting a migrated
+source, or a target that has not run, writes no file.
 ``/sgi/o2-rom/at29-clock-rejected`` pins the refusal of an unknown clock name
 at device realize.
 ``/sgi/o2-rom/at29-partial-other-sector`` pins the programming of a partial
@@ -494,4 +507,5 @@ data values ``0x90``, ``0xf0`` and ``0x80``.
 image placement, write protection and the MACE-driven write enable, sector
 programming and the busy state, the end of a byte load, protection and the
 prefix, locked boot blocks, command address and data checks, partial loads,
-migration and its refusals, the backing files and their validation.
+migration, including a load, a prefix and a cycle open on the source, and its
+refusals, the backing files and their validation.

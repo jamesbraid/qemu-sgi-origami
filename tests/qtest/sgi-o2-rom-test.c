@@ -6,6 +6,7 @@
 #include "sgi-migrate.h"
 #include "sgi-wait.h"
 #include "sgi-launch.h"
+#include "qemu/bswap.h"
 #include "qobject/qdict.h"
 
 #define ROM_BASE UINT64_C(0x1fc00000)
@@ -952,27 +953,6 @@ static QTestState *start_at29_clock(const char *image, bool cpu_time)
         "-device sgi-clock-test-fixture,id=cpuclk");
 }
 
-static void assert_at29_migration_blocked(QTestState *qts)
-{
-    g_autoptr(QDict) reply = qtest_qmp(qts,
-        "{'execute':'migrate','arguments':{'uri':'unix:/nonexistent'}}");
-    QDict *error = qdict_get_qdict(reply, "error");
-
-    g_assert_nonnull(error);
-    g_assert_nonnull(strstr(qdict_get_str(error, "desc"), "AT29C040A"));
-}
-
-static void assert_at29_migration_unblocked(QTestState *qts)
-{
-    g_autoptr(QDict) reply = qtest_qmp(qts,
-        "{'execute':'migrate','arguments':{'uri':'unix:/nonexistent'}}");
-    QDict *error = qdict_get_qdict(reply, "error");
-
-    /* An unblocked migrate to a missing socket is accepted and fails later. */
-    g_assert_true(!error ||
-                  !strstr(qdict_get_str(error, "desc"), "AT29C040A"));
-}
-
 /* A read after the window shows the busy part even before the timer ran. */
 static void test_at29_cpu_time_read_after_window(void)
 {
@@ -1168,7 +1148,6 @@ static void test_at29_load_has_no_deadline(void)
     g_assert_cmpint(memtx_writeb(qts, ROM_BASE + sector, expected[0]), ==,
                     MEMTX_OK);
     qtest_clock_step(qts, 15 * 1000 * 1000);
-    assert_at29_migration_blocked(qts);
     g_assert_cmpint(memtx_writeb(qts, ROM_BASE + sector + 1, expected[1]), ==,
                     MEMTX_OK);
     at29_assert_polling(qts, sector + 1, expected[1]);
@@ -1198,7 +1177,6 @@ static void test_at29_load_ends_on_guest_events(void)
         g_assert_cmpint(memtx_writeb(qts, ROM_BASE + sector + 200, 0x32),
                         ==, MEMTX_OK);
         qtest_clock_step(qts, 1000 * 1000 * 1000);
-        assert_at29_migration_blocked(qts);
         switch (event) {
         case 0:
             at29_end_load(qts);
@@ -1217,7 +1195,6 @@ static void test_at29_load_ends_on_guest_events(void)
             at29_assert_toggled(got, expected);
         } else {
             at29_assert_sector(qts, sector, expected, seed);
-            assert_at29_migration_unblocked(qts);
         }
         qtest_quit(qts);
     }
@@ -1357,10 +1334,9 @@ static void test_at29_cpu_time_timer_rearm(void)
     at29_end_load(qts);
     /* The timer fires on a stall that spent no vCPU time and must re-arm. */
     qtest_clock_step(qts, 11 * 1000 * 1000);
-    assert_at29_migration_blocked(qts);
+    at29_assert_polling(qts, sector, expected[0]);
     at29_set_cpu_ns(qts, start + 10200000);
     qtest_clock_step(qts, 11 * 1000 * 1000);
-    assert_at29_migration_unblocked(qts);
     at29_assert_sector(qts, sector, expected, seed);
     qtest_quit(qts);
 }
@@ -1536,7 +1512,6 @@ static void test_at29_partial_controls(void)
         g_assert_cmpint(memtx_writeb(qts, ROM_BASE + sector + 17,
                                      expected[17]), ==, MEMTX_OK);
         loaded = qtest_clock_step(qts, 1) - 1;
-        assert_at29_migration_blocked(qts);
         if (mode & 1) {
             qtest_clock_set(qts, loaded + 150000);
             at29_assert_polling(qts, sector + 17, expected[17]);
@@ -1555,7 +1530,6 @@ static void test_at29_partial_controls(void)
         if (!(mode & 1)) {
             qtest_clock_set(qts, loaded + 150000);
         }
-        assert_at29_migration_blocked(qts);
         at29_assert_polling(qts, sector + 17, expected[17]);
         qtest_clock_set(qts, loaded + 9999999);
         at29_assert_polling(qts, sector + 17, expected[17]);
@@ -1669,17 +1643,14 @@ static void test_at29_migration_case(bool partial)
     }
     qtest_writeq(from, MACE_MISC, 1);
     at29_prefix(from);
-    assert_at29_migration_blocked(from);
     g_assert_cmpint(memtx_writeb(from, ROM_BASE + sector, data[0]), ==,
                     MEMTX_OK);
-    assert_at29_migration_blocked(from);
     for (unsigned i = 1; i < count; i++) {
         qtest_clock_step(from, 1000);
         g_assert_cmpint(memtx_writeb(from, ROM_BASE + sector + i, data[i]),
                         ==, MEMTX_OK);
     }
     qtest_clock_step(from, 150000);
-    assert_at29_migration_blocked(from);
     g_assert_cmphex((qtest_readb(from, ROM_BASE + sector + (count - 1)) ^
                      data[count - 1]) & 0x80, ==, 0x80);
     qtest_system_reset(from);
@@ -1715,6 +1686,78 @@ static void test_at29_migration(void)
     test_at29_migration_case(true);
 }
 
+/* A load, a half-sent prefix or a program cycle open on the source goes on. */
+static void at29_migrate_open(unsigned mode)
+{
+    const uint32_t sector = 0x26000;
+    g_autofree char *path = NULL;
+    g_autofree uint8_t *seed = make_image(512 * 1024,
+                                           "at29-migrate-open.bin", &path);
+    g_autofree char *socket =
+        g_build_filename(test_dir, "at29-migrate-open.sock", NULL);
+    g_autofree char *uri = g_strdup_printf("unix:%s", socket);
+    uint8_t data[256];
+    QTestState *from = start_at29(path, "disabled", "unlocked", "unlocked");
+    QTestState *to = start_at29_extra(path, "disabled", "unlocked",
+                                      "unlocked", "-incoming defer");
+
+    at29_fill(data, 0x63);
+    qtest_writeq(from, MACE_MISC, 1);
+    if (mode == 0) {
+        for (unsigned i = 0; i < 100; i++) {
+            g_assert_cmpint(memtx_writeb(from, ROM_BASE + sector + i,
+                                         data[i]), ==, MEMTX_OK);
+        }
+    } else if (mode == 1) {
+        at29_prefix_byte(from, 0);
+        at29_prefix_byte(from, 1);
+    } else {
+        at29_load_sector(from, sector, data);
+        at29_end_load(from);
+        qtest_clock_step(from, 3 * 1000 * 1000);
+    }
+    qtest_qmp_assert_success(to,
+        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    sgi_migrate_stopped(from, uri);
+    sgi_migrate_resume(to);
+    if (mode == 0) {
+        for (unsigned i = 100; i < 256; i++) {
+            g_assert_cmpint(memtx_writeb(to, ROM_BASE + sector + i, data[i]),
+                            ==, MEMTX_OK);
+        }
+        at29_end_load(to);
+    } else if (mode == 1) {
+        at29_prefix_byte(to, 2);
+        at29_load_sector(to, sector, data);
+        at29_end_load(to);
+    } else {
+        /* 7 ms of the 10 ms cycle were left: 6.9 are not enough. */
+        qtest_clock_step(to, 6900 * 1000);
+        at29_assert_polling(to, sector + 255, data[255]);
+        qtest_clock_step(to, 200 * 1000);
+    }
+    qtest_clock_step(to, 10 * 1000 * 1000);
+    at29_assert_sector(to, sector, data, seed);
+    if (mode == 1) {
+        /* The prefix carried over: protection is on. */
+        g_assert_cmpint(memtx_writeb(to, ROM_BASE + 0x40000, 0x77), ==,
+                        MEMTX_OK);
+        qtest_clock_step(to, 10 * 1000 * 1000);
+        g_assert_cmphex(qtest_readb(to, ROM_BASE + 0x40000), ==,
+                        seed[0x40000]);
+    }
+    qtest_quit(from);
+    qtest_quit(to);
+    unlink(socket);
+}
+
+static void test_at29_migration_open_sequence(void)
+{
+    for (unsigned mode = 0; mode < 3; mode++) {
+        at29_migrate_open(mode);
+    }
+}
+
 /* The incoming side fails the load and reports why, instead of exiting. */
 static char *incoming_failure(QTestState *to)
 {
@@ -1734,7 +1777,8 @@ static char *incoming_failure(QTestState *to)
     }
 }
 
-static void test_at29_migration_rejects_active_target(void)
+/* The stream replaces what the target was doing, open sequence included. */
+static void test_at29_migration_replaces_active_target(void)
 {
     g_autofree char *path = NULL;
     g_autofree uint8_t *seed = make_image(512 * 1024,
@@ -1742,9 +1786,6 @@ static void test_at29_migration_rejects_active_target(void)
     g_autofree char *socket =
         g_build_filename(test_dir, "at29-active-target.sock", NULL);
     g_autofree char *uri = g_strdup_printf("unix:%s", socket);
-    g_autofree char *reason = NULL;
-    g_autofree char *seed_after = NULL;
-    gsize seed_length;
     QTestState *from = start_at29(path, "disabled", "unlocked",
                                    "unlocked");
     QTestState *to = start_at29_extra(path, "disabled", "unlocked",
@@ -1754,19 +1795,16 @@ static void test_at29_migration_rejects_active_target(void)
     g_assert_cmpint(memtx_writeb(to, ROM_BASE + 0x28000, 0x5a), ==,
                     MEMTX_OK);
     qtest_qmp_assert_success(to,
-        "{'execute':'migrate-incoming','arguments':{'uri':%s,"
-        "'exit-on-error':false}}", uri);
-    qtest_qmp_assert_success(from,
-        "{'execute':'migrate','arguments':{'uri':%s}}", uri);
-    reason = incoming_failure(to);
-    g_assert_nonnull(strstr(reason, "active AT29C040A target refuses "
-                                    "incoming migration"));
+        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    sgi_migrate_stopped(from, uri);
+    sgi_migrate_resume(to);
+    /* The byte staged on the target is gone, and write-enable is the source's. */
+    g_assert_cmphex(qtest_readq(to, MACE_MISC) & 1, ==, 0);
+    qtest_clock_step(to, 10 * 1000 * 1000);
+    at29_assert_sector(to, 0x28000, seed + 0x28000, seed);
     qtest_quit(from);
     qtest_quit(to);
     unlink(socket);
-    g_assert_true(g_file_get_contents(path, &seed_after, &seed_length, NULL));
-    g_assert_cmpuint(seed_length, ==, 512 * 1024);
-    g_assert_cmpmem(seed_after, seed_length, seed, 512 * 1024);
 }
 
 static void test_at29_migration_rejects_read_only_target(void)
@@ -1791,6 +1829,53 @@ static void test_at29_migration_rejects_read_only_target(void)
     qtest_quit(from);
     qtest_quit(to);
     unlink(socket);
+}
+
+/* A stream's staged sector must be one of the part's, not a wild offset. */
+static void test_at29_migration_rejects_bad_sector(void)
+{
+    static const char name[] = "sgi-o2-rom/at29-sequence";
+    static const uint32_t sectors[] = { 0x26000, 0x7ffff, 0x26001 };
+    g_autofree char *image = NULL;
+    g_autofree char *file = g_build_filename(test_dir, "at29-bad.mig", NULL);
+    g_autofree char *uri = g_strdup_printf("file:%s", file);
+    g_autofree char *stream = NULL;
+    gsize size;
+    QTestState *from;
+    char *field;
+
+    g_free(make_image(512 * 1024, "at29-bad-sector.bin", &image));
+    from = start_at29(image, "disabled", "unlocked", "unlocked");
+    qtest_writeq(from, MACE_MISC, 1);
+    g_assert_cmpint(memtx_writeb(from, ROM_BASE + 0x26000, 0x5a), ==,
+                    MEMTX_OK);
+    sgi_migrate_stopped(from, uri);
+    g_assert_true(g_file_get_contents(file, &stream, &size, NULL));
+    field = memmem(stream, size, name, sizeof(name) - 1);
+    g_assert_nonnull(field);
+    /* After the name: the section version, the phase, then the sector. */
+    field += sizeof(name) - 1 + 4 + 4;
+    g_assert_cmphex(ldl_be_p(field), ==, 0x26000);
+    for (unsigned i = 0; i < G_N_ELEMENTS(sectors); i++) {
+        g_autofree char *reason = NULL;
+        QTestState *to = start_at29_extra(image, "disabled", "unlocked",
+                                          "unlocked", "-incoming defer");
+
+        stl_be_p(field, sectors[i]);
+        g_assert_true(g_file_set_contents(file, stream, size, NULL));
+        qtest_qmp_assert_success(to,
+            "{'execute':'migrate-incoming','arguments':{'uri':%s,"
+            "'exit-on-error':false}}", uri);
+        if (i == 0) {
+            sgi_wait_migration(to, "completed");
+        } else {
+            reason = incoming_failure(to);
+            g_assert_nonnull(strstr(reason, "invalid AT29C040A sequence"));
+        }
+        qtest_quit(to);
+    }
+    qtest_quit(from);
+    unlink(file);
 }
 
 static void expect_startup_error(const char *device, const char *message)
@@ -2525,6 +2610,73 @@ static void test_at29_backing_migration(void)
     unlink(socket);
 }
 
+/*
+ * A sequence open at migration belongs to the destination, and to the files
+ * only once it runs. Quitting either side must not write an inactive node.
+ */
+static void test_at29_backing_migration_open_load(void)
+{
+    g_autofree char *seed_path = NULL;
+    g_autofree uint8_t *seed = make_image(512 * 1024,
+        "at29-quit-seed.bin", &seed_path);
+    g_autofree char *src_raw = g_build_filename(test_dir, "qsrc.raw", NULL);
+    g_autofree char *src_state = g_build_filename(test_dir, "qsrc.state", NULL);
+    g_autofree char *dst_raw = g_build_filename(test_dir, "qdst.raw", NULL);
+    g_autofree char *dst_state = g_build_filename(test_dir, "qdst.state", NULL);
+    g_autofree char *socket = g_build_filename(test_dir, "quit.sock", NULL);
+    g_autofree char *uri = g_strdup_printf("unix:%s", socket);
+    g_autofree char *src_extra = g_strdup_printf(
+        "-drive if=none,id=o2flash,file=%s,format=raw "
+        "-drive if=none,id=o2flash-state,file=%s,format=raw",
+        src_raw, src_state);
+    g_autofree char *dst_extra = g_strdup_printf(
+        "-drive if=none,id=o2flash,file=%s,format=raw "
+        "-drive if=none,id=o2flash-state,file=%s,format=raw -S -incoming defer",
+        dst_raw, dst_state);
+    const uint32_t sector = 0x20000;
+    uint8_t data[256];
+
+    memset(data, 0x4e, sizeof(data));
+    for (unsigned resume = 0; resume < 2; resume++) {
+        g_autofree char *src = NULL;
+        g_autofree char *dst = NULL;
+        gsize length;
+        QTestState *from, *to;
+
+        g_assert_true(g_file_set_contents(src_raw, (const char *)seed,
+                                          512 * 1024, NULL));
+        make_at29_state(src_state, seed, 0);
+        g_assert_true(g_file_set_contents(dst_raw, (const char *)seed,
+                                          512 * 1024, NULL));
+        make_at29_state(dst_state, seed, 0);
+        from = start_at29_extra(seed_path, "disabled", "unlocked", "unlocked",
+                                src_extra);
+        to = start_at29_extra(seed_path, "disabled", "unlocked", "unlocked",
+                              dst_extra);
+        qtest_writeq(from, MACE_MISC, 1);
+        at29_load_sector(from, sector, data);
+        qtest_writeq(from, MACE_MISC, 0);
+        qtest_qmp_assert_success(to,
+            "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+        sgi_migrate_stopped(from, uri);
+        sgi_wait_migration(to, "completed");
+        qtest_quit(from);
+        if (resume) {
+            sgi_migrate_resume(to);
+        }
+        qtest_quit(to);
+        g_assert_true(g_file_get_contents(src_raw, &src, &length, NULL));
+        g_assert_cmpmem(src + sector, 256, seed + sector, 256);
+        g_assert_true(g_file_get_contents(dst_raw, &dst, &length, NULL));
+        if (resume) {
+            g_assert_cmpmem(dst + sector, 256, data, 256);
+        } else {
+            g_assert_cmpmem(dst + sector, 256, seed + sector, 256);
+        }
+        unlink(socket);
+    }
+}
+
 int main(int argc, char **argv)
 {
     int result;
@@ -2601,10 +2753,14 @@ int main(int argc, char **argv)
     g_test_add_func("/sgi/o2-rom/at29-clock-rejected",
                     test_at29_clock_rejected);
     g_test_add_func("/sgi/o2-rom/at29-migration", test_at29_migration);
-    g_test_add_func("/sgi/o2-rom/at29-migration-rejects-active-target",
-                    test_at29_migration_rejects_active_target);
+    g_test_add_func("/sgi/o2-rom/at29-migration-open-sequence",
+                    test_at29_migration_open_sequence);
+    g_test_add_func("/sgi/o2-rom/at29-migration-replaces-active-target",
+                    test_at29_migration_replaces_active_target);
     g_test_add_func("/sgi/o2-rom/at29-migration-rejects-read-only",
                     test_at29_migration_rejects_read_only_target);
+    g_test_add_func("/sgi/o2-rom/at29-migration-rejects-bad-sector",
+                    test_at29_migration_rejects_bad_sector);
     g_test_add_func("/sgi/o2-rom/invalid-configuration",
                     test_invalid_configuration);
     g_test_add_func("/sgi/o2-rom/migration", test_migration);
@@ -2620,6 +2776,8 @@ int main(int argc, char **argv)
                     test_at29_backing_incomplete);
     qtest_add_func("/sgi/o2-rom/backing/io-errors",
                     test_at29_backing_io_errors);
+    qtest_add_func("/sgi/o2-rom/backing/migration-open-load",
+                    test_at29_backing_migration_open_load);
     qtest_add_func("/sgi/o2-rom/backing/migration",
                    test_at29_backing_migration);
     result = g_test_run();
