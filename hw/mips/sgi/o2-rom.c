@@ -90,7 +90,6 @@ struct SGIO2ROMState {
     unsigned at29_loaded_count;
     uint64_t at29_trace_load_attempts;
     uint64_t at29_trace_poll_reads;
-    bool at29_trace_busy_write_seen;
     bool romd;                  /* storage reads bypass the model */
     uint32_t romd_switches;     /* qtest: map changes so far */
 };
@@ -442,7 +441,6 @@ static void at29_start_program(SGIO2ROMState *s, int64_t last_load)
     s->at29_phase = AT29_BUSY;
     s->at29_poll_toggle = false;
     s->at29_trace_poll_reads = 0;
-    s->at29_trace_busy_write_seen = false;
     at29_schedule(s, last_load + AT29_CYCLE_NS);
 }
 
@@ -510,10 +508,12 @@ static MemTxResult at29_start_load(SGIO2ROMState *s, uint32_t address,
                                    bool prefixed)
 {
     if (at29_locked(s, address)) {
-        qemu_log_mask(LOG_UNIMP,
-                      "sgi-o2-rom: AT29C040A boot block is locked\n");
+        trace_o2_at29_drop(address, s->at29_phase, "locked");
+        qemu_log_mask(LOG_GUEST_ERROR,
+                      "sgi-o2-rom: AT29C040A boot block is locked, byte "
+                      "dropped\n");
         at29_idle(s);
-        return MEMTX_ERROR;
+        return MEMTX_OK;
     }
     if (!at29_block_migration(s)) {
         return MEMTX_ERROR;
@@ -534,9 +534,11 @@ static MemTxResult at29_start_protected_poll(SGIO2ROMState *s,
                                              uint8_t value, int64_t now)
 {
     if (at29_locked(s, address)) {
-        qemu_log_mask(LOG_UNIMP,
-                      "sgi-o2-rom: AT29C040A boot block is locked\n");
-        return MEMTX_ERROR;
+        trace_o2_at29_drop(address, s->at29_phase, "locked");
+        qemu_log_mask(LOG_GUEST_ERROR,
+                      "sgi-o2-rom: AT29C040A boot block is locked, byte "
+                      "dropped\n");
+        return MEMTX_OK;
     }
     if (!at29_block_migration(s)) {
         return MEMTX_ERROR;
@@ -547,7 +549,6 @@ static MemTxResult at29_start_protected_poll(SGIO2ROMState *s,
     s->at29_last_data = value;
     s->at29_poll_toggle = false;
     s->at29_trace_poll_reads = 0;
-    s->at29_trace_busy_write_seen = false;
     at29_schedule(s, now + AT29_CYCLE_NS);
     return MEMTX_OK;
 }
@@ -565,18 +566,12 @@ static MemTxResult at29_write_byte(SGIO2ROMState *s, uint32_t address,
         return MEMTX_ERROR;
     }
     if (s->at29_phase == AT29_BUSY) {
-        if (!s->at29_trace_busy_write_seen &&
-            trace_event_get_state_backends(TRACE_O2_AT29_LOAD)) {
-            s->at29_trace_busy_write_seen = true;
-            trace_o2_at29_load(address, s->at29_phase, at29_trace_sector(s),
-                               s->at29_loaded_count, 0, now,
-                               s->at29_program_allowed &&
-                               s->at29_enable_protection,
-                               "busy-write-refused");
-        }
-        qemu_log_mask(LOG_UNIMP,
-                      "sgi-o2-rom: AT29C040A write during program cycle\n");
-        return MEMTX_ERROR;
+        trace_o2_at29_drop(address, s->at29_phase, "busy");
+        /* The pins have no error output: the part loses the byte. */
+        qemu_log_mask(LOG_GUEST_ERROR,
+                      "sgi-o2-rom: AT29C040A write during program cycle "
+                      "dropped\n");
+        return MEMTX_OK;
     }
     if (s->at29_phase == AT29_LOADING) {
         if ((address & ~(AT29_SECTOR_SIZE - 1)) == s->at29_sector) {
@@ -590,21 +585,30 @@ static MemTxResult at29_write_byte(SGIO2ROMState *s, uint32_t address,
     if (s->at29_phase == AT29_PREFIX_AA) {
         if (command_address != AT29C040A_CMD_ADDR_SECOND ||
             value != AT29C040A_CMD_UNLOCK_SECOND) {
-            qemu_log_mask(LOG_UNIMP,
-                          "sgi-o2-rom: invalid AT29C040A command address\n");
+            /* Not a command: the part has no error pin, so a plain store. */
+            trace_o2_at29_drop(address, s->at29_phase, "prefix-mismatch");
             at29_idle(s);
-            return MEMTX_ERROR;
+            return at29_write_byte(s, address, value);
         }
         s->at29_phase = AT29_PREFIX_55;
         return MEMTX_OK;
     }
     if (s->at29_phase == AT29_PREFIX_55) {
-        if (command_address != AT29C040A_CMD_ADDR_FIRST ||
-            value != AT29C040A_CMD_5555_DATA_SDP_ENABLE) {
+        if (command_address == AT29C040A_CMD_ADDR_FIRST &&
+            (value == AT29C040A_CMD_5555_DATA_ERASE_PREFIX ||
+             value == AT29C040A_CMD_5555_DATA_ID_ENTER ||
+             value == AT29C040A_CMD_5555_DATA_ID_EXIT)) {
+            /* A real command the model lacks: a limit, not part behaviour. */
             qemu_log_mask(LOG_UNIMP,
                           "sgi-o2-rom: unsupported AT29C040A command\n");
             at29_idle(s);
             return MEMTX_ERROR;
+        }
+        if (command_address != AT29C040A_CMD_ADDR_FIRST ||
+            value != AT29C040A_CMD_5555_DATA_SDP_ENABLE) {
+            trace_o2_at29_drop(address, s->at29_phase, "prefix-mismatch");
+            at29_idle(s);
+            return at29_write_byte(s, address, value);
         }
         s->at29_phase = AT29_PREFIX_READY;
         return MEMTX_OK;

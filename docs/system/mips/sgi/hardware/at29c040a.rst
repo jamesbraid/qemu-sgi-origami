@@ -280,10 +280,19 @@ While busy, a read of the last byte loaded returns the complement of its bit 7
 (DATA polling), and any read toggles bit 6 (toggle bit)
 :src:`atmel-at29c040a-0333i p. 3`, *established*. The model does both and
 returns true data when the cycle ends. Reads of other addresses return the
-stored bytes with bit 6 toggling. A write during the busy period is refused
-with ``LOG_UNIMP`` and a bus error. The data sheet does not say what a
-write does there. The refusal leaves the running cycle alone, which completes
-at its deadline (*approximation*).
+stored bytes with bit 6 toggling. A write during the busy period is dropped
+with ``LOG_GUEST_ERROR`` and the ``o2_at29_drop`` trace event, and the store
+succeeds. The data sheet does not say what a write does there. The drop leaves
+the running cycle alone, which completes at its deadline (*approximation*). It
+is not a bus error because the part cannot raise one: its pins are the
+address, ``CE``, ``OE``, ``WE``, the eight data lines and ground and supply,
+with no ready or error output :src:`atmel-at29c040a-0333i p. 1`,
+*established*, and a failed or refused program shows only as data that did not
+change (:re:`chips devices/at29c040a/README.md#error-behaviour @c3fbff830b00;
+established; spec page`). The earlier bus error turned a lost byte into a bug
+check in the NT HAL. ``/sgi/o2-rom/at29-busy-write-dropped`` is the
+discriminating test: it fails if the store returns an error or the array
+changes.
 
 Polling may start at any point of the cycle :src:`atmel-at29c040a-0333i p. 3`,
 *established*. The level of I/O6 at the start and the end of the cycle varies,
@@ -311,8 +320,18 @@ which data the polling reads return.
 
 The model implements this. The data sheet requires each prefix byte within
 150 µs of the last (:src:`atmel-at29c040a-0333i p. 3`); the model does not time
-it, as for a load. A wrong address or data byte ends the
-sequence with ``LOG_UNIMP`` and a bus error. The protection bit is part of
+it, as for a load. A second or third byte with the wrong
+address or data is no command. The part has no error pin
+:src:`atmel-at29c040a-0333i p. 1`, *established*, so the model drops what it
+had collected and takes the byte as an ordinary store, which may begin a load
+or a new prefix, or start the write timer when protection is on
+(*approximation*). It traces the drop as ``o2_at29_drop`` with the reason
+``prefix-mismatch`` and raises no error. The data sheet does not say whether
+the part latches the bytes before the mismatch as loads of a sector, and the
+model does not: they are lost. ``/sgi/o2-rom/at29-prefix-mismatch-ignored``
+pins the behaviour. A third byte of ``0x80``, ``0x90`` or ``0xf0`` at
+``0x5555`` is a real command the model lacks, and still takes a bus error
+(see below). The protection bit is part of
 the option settings and persists across reset. A load that follows the prefix
 and covers fewer than 256 positions also turns protection on when it
 completes. The data sheet's flow loads all 256 bytes on this path
@@ -331,10 +350,11 @@ Boot block lockout
 The first and last 16 KiB are boot blocks with an independent lockout.
 Once set, the data in a locked block cannot be erased or programmed
 :src:`atmel-at29c040a-0333i p. 4`, *established*. The model takes the two
-lock states as settings. A program or protected-poll cycle that starts in a
-locked block logs ``LOG_UNIMP`` and takes a bus error. The seven-byte
-command that sets a lockout is not implemented, so the locks cannot change
-at run time.
+lock states as settings. A byte for a locked block is dropped with
+``LOG_GUEST_ERROR`` and the ``o2_at29_drop`` trace event, and the store
+succeeds, for the reason given under Polling (*approximation*: the data sheet
+does not say whether the part polls). The seven-byte command that sets a
+lockout is not implemented, so the locks cannot change at run time.
 
 Commands the model refuses
 --------------------------
@@ -408,7 +428,8 @@ Model limits
 - Software product identification, the six-byte chip erase, the command
   that disables software data protection and the seven-byte boot-block
   lockout command are not implemented. The third byte of any command other
-  than the enable prefix logs ``LOG_UNIMP`` and takes a bus error.
+  than the enable prefix (``0x80``, ``0x90`` or ``0xf0`` written to ``0x5555``
+  after the two unlock bytes) logs ``LOG_UNIMP`` and takes a bus error.
 - Only single-byte writes are accepted, as on the MACE interface.
 - A program cycle takes 10 ms, except one that a byte for another sector
   ends, which completes at once. The part's timing varies with temperature and
