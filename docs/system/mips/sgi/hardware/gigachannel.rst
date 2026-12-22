@@ -86,7 +86,7 @@ Identity
    * - Chassis regulatory model
      - CMN A019, on the rear label. The label also prints ``XBOX-RM`` and a
        serial-like code. Which field each fills is not settled.
-     - *observed* :src:`ntc-tech-origin-200-cmn-a019 image 03`
+     - *observed* :src:`ntc-tech-origin-200-cmn-a019 image 03` (:re:`sysco platforms/ip27/gigachannel-cabinet.md#cabinet-label-values-and-what-they-print-as @7ffdccfcb15f; observed; measurement`)
    * - Input rating
      - 100-240 VAC, 6-3 A, 50/60 Hz, 720 W on the label. Published input
        power for a fully loaded cabinet is 576 W.
@@ -97,6 +97,7 @@ Identity
        ``XBOX_DUALXTOWN``, revision F in every capture.
      - *observed* :src:`preterhuman-origin-200 hinv -vm`,
        :src:`usenet-pigot-3edc9a71`, :src:`ordi-spare-030-1252-001`
+       (:re:`chips devices/crosstown-ktown/README.md#part-numbers @54384fb55f09; observed; measurement`)
    * - CPU-side Crosstown board
      - 030-1264-001, "PCA XBOX EXTENSION BOARD O200". Board record
        ``XBOX_EXT`` revision C. The upgrade guide's loopback example prints
@@ -104,7 +105,7 @@ Identity
      - *established* for the part number and name
        (:src:`108-0187-001 p. 1-2, Table 1-1`); *observed* for the board
        record (:src:`preterhuman-origin-200 hinv -vm`,
-       :src:`usenet-pigot-3edc9a71`)
+       :src:`usenet-pigot-3edc9a71`; :re:`chips devices/crosstown-ktown/README.md#part-numbers @54384fb55f09; observed; measurement`)
    * - Cabinet midplane
      - 030-1380-002, "PCA XBOX MIDPLANE O200"
      - *inferred* as a part identity: the number comes from seller listings
@@ -120,6 +121,7 @@ Identity
      - *observed* in the 2012 inventory (:src:`nekonomicon-16726704`); the
        upgrade guide's listing (:src:`108-0187-001 p. 3-8`) prints the same
        but is a composed example, so it adds only an *inferred* match
+       (:re:`sysco platforms/ip27/gigachannel-cabinet.md#cabinet-bridge-revision-and-inventory-positions @7ffdccfcb15f; observed; measurement`)
    * - Upgrade kits
      - ``HU-CONNECT-XBOX`` (module hardware) and ``561-CHAS-XBOX`` (two
        ``018-0575-001`` XIO cables and a ``018-0649-001`` grounding cable)
@@ -165,7 +167,7 @@ Physical composition
        Gigachannel's XBOW and back".
      - *established* for the block diagram
        (:src:`007-3708-002 Figure 1-5, p. 7`), *observed* for the builder's
-       report (:src:`nekonomicon-16726704`). That it sits on the midplane is
+       report (:src:`nekonomicon-16726704`; :re:`sysco platforms/ip27/gigachannel-cabinet.md#base-io-feed-passes-through-the-cabinets-crossbow @7ffdccfcb15f; observed; measurement`). That it sits on the midplane is
        *inferred* from :src:`007-4222-002 p. 1`
    * - Cabinet Bridge
      - Drawn between the midplane and the PCI backplane.
@@ -182,7 +184,7 @@ Physical composition
    * - XIO slots
      - Five, physical numbers 11 to 15, customer-installable.
      - *established* :src:`007-3708-002 Table 1-1`,
-       :src:`007-3709-002 pp. 33-41`, :src:`007-4222-002 Figure 4`
+       :src:`007-3709-002 pp. 33-41`, :src:`007-4222-002 Figure 4` (:re:`sysco platforms/ip27/gigachannel-cabinet.md#physical-layout-of-the-cabinet-as-photographed @7ffdccfcb15f; observed; measurement`)
    * - Power supply, blower, LEDs
      - One supply (a redundant version needs module controller firmware
        3.3S or later), one constant-speed blower, three internal
@@ -224,14 +226,14 @@ carries which link is *unknown*.
      - Cabinet Bridge, four PCI slots
      - ``io7``, board ``xbox_dualxtown``
      - *observed*: ``PCI_XIO ... Slot io7`` and ``ASIC BRIDGE Rev 4,
-       (widget 8)`` :src:`nekonomicon-16726704`. The upgrade guide's
+       (widget 8)`` :src:`nekonomicon-16726704` (:re:`sysco platforms/ip27/gigachannel-cabinet.md#cabinet-bridge-revision-and-inventory-positions @7ffdccfcb15f; observed; measurement`). The upgrade guide's
        listing prints the same, as a composed example, *inferred*
        :src:`108-0187-001 p. 3-8`
    * - 9
      - The module's IP29 Bridge (base I/O)
      - ``io1``, board ``MotherBoard``
      - *observed* in one capture: ``BASEIO ... Slot io1``, ``ASIC BRIDGE
-       Rev 4, (widget 9)`` :src:`nekonomicon-16726704`. The upgrade guide's
+       Rev 4, (widget 9)`` :src:`nekonomicon-16726704` (:re:`sysco platforms/ip27/gigachannel-cabinet.md#cabinet-bridge-revision-and-inventory-positions @7ffdccfcb15f; observed; measurement`). The upgrade guide's
        example listing disagrees: it shows ``BASEIO ... Slot MotherBoard``
        with ``ASIC BRIDGE Rev 3, (widget 8)`` beside the cabinet's own
        widget 8. Two Bridges cannot share widget 8 on one Crossbow, so the
@@ -248,7 +250,7 @@ carries which link is *unknown*.
      - Optional XIO board
      - ``io2``
      - *observed*: a Fibre Channel XIO board at ``io2`` reports widget 11
-       :src:`nekonomicon-16726704`
+       :src:`nekonomicon-16726704` (:re:`sysco platforms/ip27/gigachannel-cabinet.md#cabinet-bridge-revision-and-inventory-positions @7ffdccfcb15f; observed; measurement`)
    * - C, D, E, F
      - Optional XIO boards
      - ``io3``, ``io4``, ``io5``, ``io6``
@@ -289,12 +291,12 @@ Each item is real-hardware output unless it names another source.
   030-1252-001 rev F, and lists ``XBOX_EXT`` part 030-1264-001 rev C beside
   the ``IP29`` record under ``/hw/module/1/slot/io1/MotherBoard``.
   *observed* in three systems across two sources
-  (:src:`preterhuman-origin-200`, :src:`usenet-pigot-3edc9a71`). The wiring of the one-wire lines is
+  (:src:`preterhuman-origin-200`, :src:`usenet-pigot-3edc9a71`; :re:`chips devices/crosstown-ktown/README.md#captures-read @54384fb55f09; observed; measurement`). The wiring of the one-wire lines is
   *unknown*; see :ref:`sgi-gigachannel-record-wiring`.
 - **Base I/O location.** With a cabinet the base I/O is
   ``/hw/module/1/slot/io1``. A plain Origin 200 reports
   ``slot/MotherBoard``. *observed* :src:`nekonomicon-16726704`,
-  :src:`usenet-rasey-384c6090`. The upgrade guide's example disagrees (see
+  :src:`usenet-rasey-384c6090` (:re:`sysco platforms/ip27/gigachannel-cabinet.md#base-io-feed-passes-through-the-cabinets-crossbow @7ffdccfcb15f; observed; measurement`). The upgrade guide's example disagrees (see
   the link table).
 - **Bridge inventory.** The PROM's ``hinv -v`` prints ``PCI_XIO Origin 200
   IO Board, Module 1, Slot io7`` with ``ASIC BRIDGE Rev 4, (widget 8)``,
@@ -308,7 +310,7 @@ Each item is real-hardware output unless it names another source.
   BASEIO PROM that follows reports the build dated Nov 18, 2003, 11:26:28,
   the build that ships as the BaseIO card's flash image, not the build
   stored inside the node PROM (11:05:48). *observed*
-  :src:`nekonomicon-16726704`, :src:`usenet-rasey-384c6090`.
+  :src:`nekonomicon-16726704`, :src:`usenet-rasey-384c6090` (:re:`sysco platforms/ip27/gigachannel-cabinet.md#the-two-load-messages-and-the-loader-flags @7ffdccfcb15f; observed; measurement`).
 - **Loopback inventory.** In loopback the PROM inventory matches the
   pre-upgrade one except for the added 030-1264-001 record, with the base
   I/O at ``Slot MotherBoard`` and ``ASIC BRIDGE Rev 3, (widget 8)``.
@@ -324,32 +326,33 @@ What the stock IP27 PROM 6.156 does (each a *software expectation*,
 :src:`ip27-prom-6.156`):
 
 - **Machine type.** Every step below is taken only when the machine-type
-  word at physical ``0x10000090`` is nonzero, as on an Origin 200. The model
+  word at physical ``0x10000090`` is nonzero, as on an Origin 200 (:re:`sysco platforms/ip27/gigachannel-cabinet.md#when-the-prom-looks-for-a-cabinet @7ffdccfcb15f; software expectation; software`). The model
   sets it to 1.
 - **Cabinet detection.** On each boot the PROM reads the identification
   word of widget 0 through each node's Hub. It takes a part field of
   ``0x0000`` (a Crossbow) as the cabinet. It also accepts ``0xd000``, the part
-  number of the :term:`XBridge` crossbar (widget 0, *established* on :doc:`xbridge`).
+  number of the :term:`XBridge` crossbar (widget 0, *established* on :doc:`xbridge`;
+  :re:`sysco platforms/ip27/gigachannel-cabinet.md#how-the-prom-detects-the-cabinet-and-the-per-node-variable-it-records @7ffdccfcb15f; software expectation; software`).
   Why an IP27 PROM accepts it is *unknown*. PROM 6.11 accepts ``0x0000`` only. No board
   identity record takes part in the decision.
 - **Load address.** With a cabinet found, the PROM prints the XBOX load
   line and loads the BASEIO PROM from the cabinet Bridge's widget 8 at
-  offset ``0xc0_0000``, the base chip select of the external-flash port.
+  offset ``0xc0_0000``, the base chip select of the external-flash port (:re:`sysco platforms/ip27/gigachannel-cabinet.md#the-cabinet-flash-address-the-loader-forms @7ffdccfcb15f; software expectation; software`).
   The loader's identify and copy sequence is the one it runs at an
-  Origin 2000 BaseIO card (:doc:`baseio`): set the flash write-enable bit
+  Origin 2000 BaseIO card (:doc:`baseio`; :re:`sysco platforms/ip27/gigachannel-cabinet.md#the-same-loader-on-an-origin-2000-base-io-card-and-the-shared-probe-path @7ffdccfcb15f; software expectation; software`): set the flash write-enable bit
   in the Bridge control register, probe the part with the AMD unlock
   sequence, check the header magic and the per-segment sums. On a bus error,
   an unrecognised part, bad magic or a bad sum it prints ``Retrying using
   the IP27 PROM internal copy of BASEIO PROM`` and loads the reduced copy
-  it carries. A cabinet whose flash is missing or blank still boots.
+  it carries (:re:`sysco platforms/ip27/gigachannel-cabinet.md#fallback-and-error-strings-of-the-loader @7ffdccfcb15f; software expectation; software`). A cabinet whose flash is missing or blank still boots.
 - **Part-number recognition.** The PROM classifies a board whose identity
   part number starts ``030-1250-`` or ``030-1252-`` as the inventory type
-  IRIX prints as ``PCI_XIO``. Linux names that board type
+  IRIX prints as ``PCI_XIO`` (:re:`sysco platforms/ip27/gigachannel-cabinet.md#part-number-recognition-of-the-cabinet-board @7ffdccfcb15f; software expectation; software`). Linux names that board type
   ``KLTYPE_HAROLD``. The prefix ``030-1264-`` is in a separate list in the
   same routine and its use is unknown.
 - **Two modules.** With a cabinet on each module the PROM keeps the node
   number of the last cabinet it finds. What a second module's node then
-  fetches as its BASEIO PROM is *unknown*. The model builds one cabinet.
+  fetches as its BASEIO PROM is *unknown* (:re:`sysco platforms/ip27/gigachannel-cabinet.md#the-cabinet-flash-address-the-loader-forms @7ffdccfcb15f; unknown; software`). The model builds one cabinet.
 
 .. _sgi-gigachannel-status:
 
@@ -391,7 +394,7 @@ System-controller status word
 
 The cabinet holds its own power supply and blower, watched by a small
 system controller. Software sees it as one read-only 16-bit word at the
-start of the Bridge's second chip select, widget 8 offset ``0xe0_0000``. The
+start of the Bridge's second chip select, widget 8 offset ``0xe0_0000`` (:re:`sysco devices/gigachannel_status/README.md#the-word-and-how-it-is-reached @7ffdccfcb15f; software expectation; software`). The
 BASEIO PROM reads it to print the cabinet's redundant power supply in
 ``hinv``. The IRIX 6.5.30 kernel reads it at start-up and then polls it
 about once a minute, if the clock tick is 100 Hz *(inferred)*. Neither
@@ -449,7 +452,7 @@ processor the word is at the uncached Hub I/O window for widget 8, plus
 
 Each kernel message is printed as ``Gigachannel System Controller[<thread>]:
 <text>``. The labels in the table are the kernel's own, a *software
-expectation*. That real hardware sets bit 0 on a blower failure, bit 3 on an
+expectation* (:re:`sysco devices/gigachannel_status/README.md#bits-as-the-software-reads-them @7ffdccfcb15f; software expectation; software`). That real hardware sets bit 0 on a blower failure, bit 3 on an
 over-temperature supply, bit 4 when the backup supply takes over and bit 6
 when a redundant supply is fitted is *inferred* from those labels. The
 Owner's Guide describes a single constant-speed blower whose failure shuts
@@ -457,7 +460,8 @@ the server down and a redundant supply option, which matches the labels but
 describes no interface :src:`007-3708-002 pp. 30-32, 134`. What bits 1, 2
 and 5 report on hardware is *unknown*.
 
-What the IRIX 6.5.30 kernel does with the word, a *software expectation*:
+What the IRIX 6.5.30 kernel does with the word, a *software expectation*
+(:re:`sysco devices/gigachannel_status/README.md#what-the-kernel-does-with-it @7ffdccfcb15f; software expectation; software`):
 
 - It acts only when the machine-type word is nonzero, and only for a node
   whose widget 0 reports part ``0x0000``.
@@ -484,7 +488,7 @@ Decode, upper byte and writes
 
 How many address lines the part decodes, what the rest of the 2 MB returns,
 what the upper byte holds, whether the word changes on its own and what a
-write does are *unknown*. No reader touches any other offset. A readback at
+write does are *unknown* (:re:`sysco devices/gigachannel_status/README.md#the-word-and-how-it-is-reached @7ffdccfcb15f; unknown; software`). No reader touches any other offset. A readback at
 other offsets, or a photograph or drawing of the part on that chip select,
 would settle them. The model's choices are under
 :ref:`sgi-gigachannel-limits`.
@@ -516,7 +520,7 @@ BASEIO PROM flash
   build shipped as the BaseIO card's flash image
   :src:`nekonomicon-16726704`. The match is by banner, not by comparing
   bytes.
-- The loader's contract is a *software expectation*. It reads the part
+- The loader's contract is a *software expectation* (:re:`sysco platforms/ip27/gigachannel-cabinet.md#the-same-loader-on-an-origin-2000-base-io-card-and-the-shared-probe-path @7ffdccfcb15f; software expectation; software`). It reads the part
   through the same probe and copy as at a BaseIO card and accepts the same
   identities. The probe writes the AMD unlock sequence at word addresses
   ``0x555`` and ``0x2aa`` and reads manufacturer and device as halfwords at
@@ -552,19 +556,20 @@ Power, reset and link behaviour
 - **Power.** The cabinet's rear switch arms it. It turns on only when the
   attached module turns on, and the module's front power switch also turns
   it off. The Crosstown LEDs by each connector light when the link is up.
-  *established* :src:`108-0187-001 p. 3-7`, :src:`007-3709-002 p. 2`. That
+  *established* :src:`108-0187-001 p. 3-7`, :src:`007-3709-002 p. 2` (:re:`chips platforms/ip27/power-and-reset-domains.md#gigachannel-expansion-cabinet @54384fb55f09; established; spec page`). That
   the XIO cables carry this control is *inferred*, since only they and a
   ground strap join the chassis.
 - **Order.** SGI's power-on order is Origin Vault, cabinet, slave module,
   master module. Turning on a chassis with the XIO cables not properly
   connected "may not function correctly". *established*
-  :src:`007-3708-002 p. 81`.
+  :src:`007-3708-002 p. 81` (:re:`chips platforms/ip27/power-and-reset-domains.md#gigachannel-expansion-cabinet @54384fb55f09; established; spec page`).
 - **Blower failure.** A blower failure shuts down the whole server,
   cabinet and CPU modules, immediately. The cabinet's only blower status is
-  its front LED. *established* :src:`007-3708-002 pp. 30-32, 134`. How the
+  its front LED. *established* :src:`007-3708-002 pp. 30-32, 134` (:re:`chips platforms/ip27/power-and-reset-domains.md#gigachannel-expansion-cabinet @54384fb55f09; established; spec page`). How the
   module learns of it is *unknown*.
 - **Missing cable.** A module "cannot boot" without the cabinet or a
-  loopback cable. What the PROM prints and where it stops are *unknown*.
+  loopback cable. What the PROM prints and where it stops are *unknown*
+  (:re:`sysco platforms/ip27/gigachannel-cabinet.md#a-gigachannel-module-will-not-boot-without-the-cabinet-or-a-loopback-cable @7ffdccfcb15f; established; spec page`).
 - **Loose XIO board.** A loose board lever lets the server boot, but the
   board "may not be recognized". *established*
   :src:`007-3708-002 p. 79`.

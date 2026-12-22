@@ -36,18 +36,18 @@ Power-bay link
 The Origin 300 L1 package reads a power bay over its second serial port
 (software port 1, the processor's on-chip UART 1, *inferred* from the
 register block's address), at 19200 baud, 8 data bits, no parity and no
-flow control, *software expectation*. The port's interrupt handler frames
+flow control, *software expectation* (:re:`sysco software/firmware/l1/power-bay-link.md#transport-e-both-ends-read @7ffdccfcb15f; software expectation; software`). The port's interrupt handler frames
 the traffic in a mode the power-bay task selects: a transmission is a
 start byte, the body with its checksum and the three framing bytes
 stuffed, and a terminator; the transaction code above the handler works
-on unframed bodies, *software expectation*. The link, its commands and the
+on unframed bodies, *software expectation* (:re:`sysco software/firmware/l1/power-bay-link.md#the-l1-uart-handler-framing-address-filter-and-direction-control @7ffdccfcb15f; software expectation; software`). The link, its commands and the
 bay's replies are described on :doc:`pbay`. The L1 starts the power-bay
 task by the brick's type letter. In the package the Origin 3000 compute
 brick uses it does not start it for ``0``, ``4``, ``7``, ``8``, ``9``,
 ``A``, ``E``, ``G``, ``O``, ``Q`` or ``V``, and the port is closed on all of
 them but ``G`` and ``O``; on ``G`` the second port is a console at 38400
 baud (setting word ``0x9600``, where 19200 is ``0x4b00``) instead of the bay
-link, *software expectation*. Two other packages carry no letter table
+link, *software expectation* (:re:`sysco software/firmware/l1/power-bay-link.md#which-bricks-start-the-power-bay-task-all-five-coldfire-packages @7ffdccfcb15f; software expectation; software`). Two other packages carry no letter table
 and start the task for every letter except ``O``, ``G`` included although
 port 1 holds the console there; neither lists ``G`` as a supported brick, so
 the case does not arise, *inferred*. The model follows the first set.
@@ -70,10 +70,10 @@ byte, drops a start byte inside a frame without restarting the frame,
 unstuffs ``0xaa`` followed by ``0xb0``, ``0xb5`` or ``0xba``, drops any
 other byte after ``0xaa`` and stays in the escape state until a terminator,
 ends the frame at the terminator and discards
-an empty one, *software expectation*. A frame whose first two body bytes
+an empty one, *software expectation* (:re:`sysco software/firmware/l1/power-bay-link.md#the-l1-uart-handler-framing-address-filter-and-direction-control @7ffdccfcb15f; software expectation; software`). A frame whose first two body bytes
 (little-endian) are neither ``0x0000`` nor the L1's address is dropped to
 its terminator, and the checksum is not checked in this path but by the
-transaction layer, *software expectation*. A stray ``0xaa`` before the
+transaction layer, *software expectation* (:re:`sysco software/firmware/l1/power-bay-link.md#the-l1-uart-handler-framing-address-filter-and-direction-control @7ffdccfcb15f; software expectation; software`). A stray ``0xaa`` before the
 start byte puts the receiver in its escape state, which drops the next
 start byte and everything up to a terminator, *software expectation*. A
 terminator that ends a frame while an escape is pending clears the escape
@@ -81,10 +81,10 @@ as well, the same reset a terminator gives outside a frame; the handler's
 treatment of that case is not read, so this is an *approximation*. The
 handler does not act on UART line errors in this mode, *software
 expectation*. Every request allows three transmissions with up to three
-reads each. A read that times out goes to the next transmission, which waits
+reads each (:re:`sysco software/firmware/l1/power-bay-link.md#retry-count-and-timeouts-of-one-transaction-ffe3ddac-e-for-the-counts-i-for-the-durations @7ffdccfcb15f; software expectation; software`). A read that times out goes to the next transmission, which waits
 20 ticks first; a frame that fails the reply checks costs a read and the next
 read is made without resending, *software expectation*. A read lasts 1 to 2
-periods of 100 ticks, *software expectation*; the model gives each read 150
+periods of 100 ticks, *software expectation* (:re:`sysco software/firmware/l1/power-bay-link.md#retry-count-and-timeouts-of-one-transaction-ffe3ddac-e-for-the-counts-i-for-the-durations @7ffdccfcb15f; software expectation; software`); the model gives each read 150
 ticks, an *approximation* because the phase is *unknown*. A tick is 10 ms
 (*inferred* from the 100 Hz timer); the ``pbay-tick-us`` property (default
 10000, at least 1) sets it in microseconds, so tests can shorten every tick
@@ -106,7 +106,7 @@ machine, so only that command restarts its link). The task
 sets the status to "busy initialising" and waits ``100 * bay + 300`` ticks,
 ``bay`` being the controller's ``bay`` property (L1 setting 2), before its
 first request: 3 s plus 1 s per bay number at 10 ms a tick, *software
-expectation* for the formula and *inferred* for the tick. It sends command ``0x10``
+expectation* for the formula and *inferred* for the tick (:re:`sysco software/firmware/l1/power-bay-link.md#l1-side-when-and-what-it-sends-e-order-from-ffe3e470-and-ffe3e294 @7ffdccfcb15f; software expectation; software`). It sends command ``0x10``
 and then ``0x02`` to address 0 and takes the replied address, with zero or no
 reply meaning a communication failure, then ``0x12`` with that address,
 ``0x13``, the ``0x00,0x00`` pair and the record loop from id 0, reading five
@@ -138,7 +138,7 @@ device as ``pbay-fru-slot0``.
 
 The polling task waits on its queue for ``6000 + 100 * bay`` ticks (60 s plus
 1 s per bay number at 10 ms a tick, *software expectation* for the formula,
-*inferred* for the tick). A request to the bay restarts the wait and a
+*inferred* for the tick; :re:`sysco software/firmware/l1/power-bay-link.md#the-polling-task-ffe3e5c8-package-1-e @7ffdccfcb15f; software expectation; software`). A request to the bay restarts the wait and a
 timeout runs the poll. The model arms the wait when the link becomes ready
 and after every command or pass that uses the bay; a change of the
 monitoring setting is not a request to the bay. The poll does nothing, and
@@ -149,7 +149,7 @@ zero at power-on, so a controller with a bay polls nothing until ``pbay env
 on`` stores ``0x0f`` (*software expectation* for the store, *inferred* that
 nothing else sets it). Bit 0 of the setting enables the presence and AC-fail
 tests, bit 1 the supply-fail test, bit 2 the predictive-fail test and bit 3
-the DC ports, *software expectation*. ``pbay-poll-ms``, when nonzero,
+the DC ports, *software expectation* (:re:`sysco software/firmware/l1/power-bay-link.md#the-polling-task-ffe3e5c8-package-1-e @7ffdccfcb15f; software expectation; software`). ``pbay-poll-ms``, when nonzero,
 replaces the period for tests; ``pbay-tick-us`` scales it otherwise.
 
 A pass reads the supplies' sensors (when any of bits 0 to 2 is set) and the
@@ -177,7 +177,7 @@ fail bit is also set, logs neither fault on that pass, and the fail is new
 again only if its bit goes from 0 to 1 later. The fail and predictive tests use
 the last reading.
 
-The set of supplies with bit 0 clear is compared with L1 setting 105, the
+The set of supplies with bit 0 clear is compared with L1 setting 105 (:re:`sysco software/firmware/l1/power-bay-link.md#the-polling-task-ffe3e5c8-package-1-e @7ffdccfcb15f; software expectation; software`), the
 expected-supply mask (bit n-1 for supply n; zero means no presence messages).
 A supply that leaves it is logged as removed and one that arrives as
 inserted, then the present set is written back when it differs. So the first
@@ -200,9 +200,9 @@ The ``pbay`` command
 --------------------
 
 The operator command is accepted on the brick types ``C356P%#=IXYRN&!``
-(the link itself opens on more), *software expectation*; on another type the
+(the link itself opens on more), *software expectation* (:re:`sysco software/firmware/l1/power-bay-link.md#the-pbay-console-command-outputs-package-1-handler-ffe27464-e-unless-marked @7ffdccfcb15f; software expectation; software`); on another type the
 model prints ``ERROR: command not found.``, because the refusal's text is
-*unknown*. Its fourteen forms share one handler, *software expectation*.
+*unknown*. Its fourteen forms share one handler, *software expectation* (:re:`sysco software/firmware/l1/power-bay-link.md#the-pbay-console-command-outputs-package-1-handler-ffe27464-e-unless-marked @7ffdccfcb15f; software expectation; software`).
 The texts below paraphrase the source material, so the column heads and widths
 are an *approximation*; the rows' words and their order are *software
 expectation*.
@@ -217,7 +217,7 @@ expectation*.
   initialized``. The model does not repeat the task's start delay, an
   *approximation*.
 - ``pbay version`` sends link command ``0xc0`` and prints ``PBay FW Version
-  00.18, Built 09/29/2000 14:00:00``: the version bytes second then first,
+  00.18, Built 09/29/2000 14:00:00`` (:re:`sysco software/firmware/l1/power-bay-link.md#the-pbay-console-command-outputs-package-1-handler-ffe27464-e-unless-marked @7ffdccfcb15f; inferred; software`): the version bytes second then first,
   and the build time read as a Unix time in UTC (*inferred*). With no reply
   it prints ``PBay version unavailable``, an *approximation*: the source
   material gives no text.
@@ -244,12 +244,12 @@ expectation*.
   that is an *approximation*. The bay model returns zeros, so against it the rows read ``**FRU
   checksum error**``.
 - ``pbay reset`` sends the pair ``0x18,0x03`` and prints ``Ok`` or
-  ``Timeout``.
+  ``Timeout`` (:re:`sysco software/firmware/l1/power-bay-link.md#the-pbay-console-command-outputs-package-1-handler-ffe27464-e-unless-marked @7ffdccfcb15f; software expectation; software`).
 - ``pbay env`` prints ``Power Bay env monitoring enabled`` or ``disabled``, a
   blank line, and the ``dps`` and ``dcport`` tables; ``pbay env on`` and
-  ``off`` print nothing and store ``0x0f`` or 0 in setting 85.
+  ``off`` print nothing and store ``0x0f`` or 0 in setting 85 (:re:`sysco software/firmware/l1/power-bay-link.md#the-pbay-console-command-outputs-package-1-handler-ffe27464-e-unless-marked @7ffdccfcb15f; software expectation; software`).
 - ``pbay serial`` prints the serial in slot 0's product area (*inferred* to
-  be the fifth field), nothing when there is no slot 0. The L1 caches it at
+  be the fifth field; :re:`sysco software/firmware/l1/power-bay-link.md#the-pbay-console-command-outputs-package-1-handler-ffe27464-e-unless-marked @7ffdccfcb15f; inferred; software`), nothing when there is no slot 0. The L1 caches it at
   start-up; the model reads it on first use, then keeps it until the link
   starts again, an *approximation* with the same output.
 - Bare ``pbay`` prints a line per FRU device with a current in amps. Its

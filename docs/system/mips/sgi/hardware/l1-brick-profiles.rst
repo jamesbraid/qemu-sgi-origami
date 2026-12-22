@@ -39,7 +39,7 @@ Origin 3000 C-brick, I-brick, N-brick and V-brick profiles
 3000 compute brick and system I/O brick. ``brick-type=nbrick`` models the
 Onyx 3000 N-brick's and ``brick-type=vbrick`` the Onyx 3000 V-brick's,
 described after the table. Each brick has its own controller
-with its own rack, slot, type and records (:src:`007-4240-002 p. 69, 72, 118, 128`). The profiles reuse this page's request encoding, framing
+with its own rack, slot, type and records (:src:`007-4240-002 p. 69, 72, 118, 128`; :re:`sysco platforms/bricks/cbrick-ibrick-l1-profile.md#origin-3000-brick-names-type-letters-and-per-brick-l1 @7ffdccfcb15f; established; spec page`). The profiles reuse this page's request encoding, framing
 and task-6 request codes, which the public Linux and OpenBSD headers name
 for the Origin 3000 products; that a fitted C-brick frames bytes the same
 way is *unknown*. ``brick-type-code`` is refused. Request ``0x0005``
@@ -70,12 +70,12 @@ captured controller output.
    * - A brick is named rack, type letter and slot (``003c01``); a brick
        with neither set shows ``---c--`` or ``---i--`` in ``config``.
      - established
-     - :src:`007-4240-002 p. 112-113`.
+     - :src:`007-4240-002 p. 112-113`; :re:`sysco platforms/bricks/cbrick-ibrick-l1-profile.md#origin-3000-brick-names-type-letters-and-per-brick-l1 @7ffdccfcb15f; established; spec page`.
    * - ``brick rack`` and ``brick slot`` take effect at the next L1 restart.
        Page numbers in this section are printed page numbers.
      - established
      - :src:`007-3938-006 p. 39` (PDF page 63), which says the controller
-       must be rebooted for a new rack and slot to take effect. The
+       must be rebooted for a new rack and slot to take effect (:re:`sysco software/firmware/l1/console-behaviour.md#62-commands-that-print-a-fixed-or-near-fixed-reply-established-from-format-strings-the-text-is-in-the-image-at-the-cited-offsets @7ffdccfcb15f; software expectation; software`). The
        examples at :src:`007-3938-001 p. 39` (PDF page 55) show the same
        two commands without saying so.
    * - The manuals list ``brick partition none`` and ``brick partition
@@ -85,7 +85,7 @@ captured controller output.
        manual also says ``part`` or ``p`` may stand for ``partition``; that
        edition covers the Altix 3000 series, Altix 450 and Altix 4700
        (:src:`007-3938-006 p. 1`, printed page), and the 1.44 image accepts ``p``
-       for ``none`` only, so ``p <number>`` is a parse error there. Whether
+       for ``none`` only (:re:`sysco software/firmware/l1/console-behaviour.md#62-commands-that-print-a-fixed-or-near-fixed-reply-established-from-format-strings-the-text-is-in-the-image-at-the-cited-offsets @7ffdccfcb15f; software expectation; software`), so ``p <number>`` is a parse error there. Whether
        the note ever held for an Origin 3000 L1 is *unknown*.
      - established for the two output lines and the list of forms;
        unknown for when the number takes effect; the ``p`` spelling of the
@@ -100,6 +100,7 @@ captured controller output.
        cycle, and the partition setter prints none.
      - software expectation
      - :src:`l1-firmware-1.44.0-base brick partition and partition apply`
+       (:re:`sysco software/firmware/l2/l1-conversation.md#132-who-writes-setting-14-and-what-a-change-does @7ffdccfcb15f; software expectation; software`)
    * - The Origin 300 profile runs the Fuel, Origin 300 and PE package that
        the partition reading was made on, so applying the number at once with
        no restart note, and clearing a stored 255 or more at start-up, is a
@@ -112,7 +113,7 @@ captured controller output.
        package.
      - software expectation for the Origin 300 and the Chimera types
      - :src:`l1-firmware-1.44.0 brick partition console case` (the Fuel,
-       Origin 300 and PE package). Tests: ``sn1/l1/chimera/brick-partition`` and
+       Origin 300 and PE package; :re:`sysco software/firmware/l2/l1-conversation.md#132-who-writes-setting-14-and-what-a-change-does @7ffdccfcb15f; software expectation; software`). Tests: ``sn1/l1/chimera/brick-partition`` and
        ``sn1/l1/irouter/identity-overrides``.
    * - The model gives every profile that runs this console one behaviour
        for the partition: applied at once, no restart note, while rack and
@@ -138,6 +139,7 @@ captured controller output.
      - software expectation for the order, the warning, the forms and the
        start-up rules; inferred for the suppressed ``cleared`` line
      - :src:`l1-firmware-1.44.0-base brick partition and start-up clamp`
+       (:re:`sysco software/firmware/l2/l1-conversation.md#132-who-writes-setting-14-and-what-a-change-does @7ffdccfcb15f; software expectation; software`)
    * - The model stores any number up to 16 bits at run time and rejects a
        larger one after zeroing the setting. The image has no such limit; the
        width is the model's stored value, and the rejection is the model's.
@@ -152,14 +154,14 @@ captured controller output.
        sender's own, its I-brick's included, are not changed by it.
      - software expectation for the record and the notice; inferred that the
        I-brick's entry is left as it was
-     - :src:`l1-firmware-1.44.0-base partition notice handler`. The notice is an
+     - :src:`l1-firmware-1.44.0-base partition notice handler` (:re:`sysco software/firmware/l2/l1-conversation.md#132-who-writes-setting-14-and-what-a-change-does @7ffdccfcb15f; software expectation; software`). The notice is an
        in-process store, an *approximation* of the serial frame. Test:
        ``sgi-l1-o3k/partition-notice``.
    * - ``0x0003`` answers the packed rack and bay and the letter ``C`` or
        ``I``.
      - inferred
      - Linux v2.6.0 ``ksys/l1.h`` ``L1_BRICKTYPE_C`` and
-       ``L1_BRICKTYPE_I``. The C-brick letter is a candidate for the
+       ``L1_BRICKTYPE_I`` (:re:`sysco software/firmware/l1/personalities.md#type-reply-letters-of-c-brick-i-brick-and-v-brick @7ffdccfcb15f; inferred; software`). The C-brick letter is a candidate for the
        module name only: which controller answers the I/O side's
        identity request on a C-brick is unknown. The case of the I-brick
        letter is the model's choice.
@@ -176,15 +178,15 @@ captured controller output.
        revision is captured. IRIX 6.5.30 labels each module's and I/O
        brick's hardware graph entry with the reply and logs an error at
        each start without one, and on a node with R14000 processors it
-       wants at least 1.3.20. The stock IP35 :term:`PROM` warns below 1.12.5.
-       1.44.0 passes both, *software expectation*.
+       wants at least 1.3.20 (:re:`chips platforms/ip53/ip59.md#63-irix-6530 @54384fb55f09; software expectation; software`). The stock IP35 :term:`PROM` warns below 1.12.5.
+       1.44.0 passes both, *software expectation* (:re:`sysco software/userland/ip35-prom-l1-client.md#stock-prom-request-table-per-code-use-of-the-result @7ffdccfcb15f; software expectation; software`).
    * - ``0x000a`` answers two integers. The first is 0 for a 400 MHz I/O
        link and 1 for 600 MHz (``port-speed-first``, default 0).
      - *software expectation* for the meaning
      - The stock IP35 PROM 6.210 compares the first integer with the speed
        it expects for the attached brick's letter, 400 MHz for ``I``,
        ``N`` and ``X`` and 600 MHz for ``P`` and ``V``, and warns on a
-       mismatch. An Origin 300 board skips the comparison. Every C-brick
+       mismatch (:re:`chips software/firmware/ip35/prom-io-link-rate-check.md#what-the-code-does-established @54384fb55f09; software expectation; software`). An Origin 300 board skips the comparison. Every C-brick
        answers 0, which matches its I-brick, N-brick or V-brick. That
        agrees with the V-brick's 800 MB/s port rate
        (:src:`007-4264-002 p. 54`), which reads as a 400 MHz link on 16
@@ -194,11 +196,12 @@ captured controller output.
      - approximation
      - OpenBSD ``l1.h``. Linux uses ``3 + n``; the only published
        C-brick dump (:src:`007-3938-001 p. 47`) lists DIMMs in the
-       OpenBSD order, which is a print order, not a component index.
+       OpenBSD order, which is a print order, not a component index
+       (:re:`sysco platforms/bricks/cbrick-ibrick-l1-profile.md#c-brick-and-i-brick-eeprom-component-tables @7ffdccfcb15f; software expectation; software`).
    * - An I-brick's records: power board at 0, logic board at 1 with the
        base I/O Ethernet address.
      - inferred
-     - Linux ``ksys/l1.h`` and OpenBSD ``l1.h``.
+     - Linux ``ksys/l1.h`` and OpenBSD ``l1.h`` (:re:`sysco platforms/bricks/cbrick-ibrick-l1-profile.md#c-brick-and-i-brick-eeprom-component-tables @7ffdccfcb15f; software expectation; software`).
    * - Which attached-brick port each cable appears at in ``0x000c``,
        ``0x000d`` and ``config``.
      - unknown
@@ -209,7 +212,7 @@ captured controller output.
        type letters.
      - approximation
      - The L1 firmware answers ``0x000c`` from its link table whatever the
-       brick's letter. The stock IP35 PROM 6.210 sends it to the attached
+       brick's letter (:re:`sysco software/firmware/l1/request-code-names.md#general-request-codes @7ffdccfcb15f; software expectation; software`). The stock IP35 PROM 6.210 sends it to the attached
        I/O address only during crossbar arbitration, which it enters only
        when the widget at the node's widget-0 window reports a crossbow
        part, ``0xd000`` or ``0xd100`` (OpenBSD ``xbowdevs`` names them
@@ -238,7 +241,7 @@ its own for it: it picks a brick's type letter from the name field of the
 power and logic board EEPROMs and installs that letter's personality, and
 a logic board named ``XBRICK`` gives ``X``. Its only ``V`` belongs to a
 later PIC-based graphics brick, and no firmware command can store ``V``,
-*software expectation*. So the profile answers as the X-brick
+*software expectation* (:re:`sysco platforms/bricks/vbrick-l1.md#short-answers @7ffdccfcb15f; software expectation; software`). So the profile answers as the X-brick
 personality. No V-brick L1 reply has been captured, and its address and
 ID PROM contents are *unknown*:
 
@@ -254,7 +257,7 @@ ID PROM contents are *unknown*:
        ``001x10``.
      - inferred
      - That the V-brick's logic board carries the X-brick's name is
-       inferred from the guides' description of the shared chassis. Of
+       inferred (:re:`sysco platforms/bricks/vbrick-l1.md#short-answers @7ffdccfcb15f; inferred; software`) from the guides' description of the shared chassis. Of
        the letters IRIX 6.5.30 and the stock PROM handle, ``X`` alone
        names a brick of this chassis an X-brick, draws no unknown brick
        type warning at the XBridge attach and matches the 400 MHz link the
@@ -301,7 +304,7 @@ What the model chooses, and the limit of each choice:
   several. The model does not count its connectors. After ``reboot_l1`` a brick answers no peer for one second of
   virtual time.
 - An I-brick at mains is off with its bridges in reset, and has no
-  power-up task of its own (*software expectation*, firmware reading). It powers
+  power-up task of its own (*software expectation*, firmware reading; :re:`sysco software/firmware/l1/power-reset-ibrick-rbrick.md#short-answers @7ffdccfcb15f; software expectation; software`). It powers
   on its own L1's ``power up`` or the front On/Off switch (the
   ``power-button`` input, a rising edge), unless setting 0x77 disables the
   switch, which the ``power-button-disabled`` property stands for
@@ -316,7 +319,7 @@ What the model chooses, and the limit of each choice:
   it first; ``power up`` releases it after the supplies are on, ``power
   up hold`` leaves it raised; ``reset`` raises and releases it, ``reset
   hold`` leaves it raised, and ``reset`` is refused with ``power appears
-  off`` while the brick is off (*software expectation*). The three bits are the
+  off`` while the brick is off (*software expectation*; :re:`sysco software/firmware/l1/power-reset-ibrick-rbrick.md#common-machinery-e @7ffdccfcb15f; software expectation; software`). The three bits are the
   bridges' resets by the expander's own label; which chip pins they reach
   is *unknown*, so in a machine the one line is the XBridge chip's
   ``reset-hold`` input and stands for all three (*approximation*). The
@@ -333,11 +336,11 @@ What the model chooses, and the limit of each choice:
   off at mains with its router in reset and accepts ``power up``,
   ``power up hold``, ``power down``, ``reset`` and ``reset hold`` from any
   request source, drives the same ``reset-hold`` line and takes the same
-  front switch (*software expectation*, firmware reading). Its ``reset`` is not
+  front switch (*software expectation*, firmware reading; :re:`sysco software/firmware/l1/power-reset-ibrick-rbrick.md#r-brick-letter-r @7ffdccfcb15f; software expectation; software`). Its ``reset`` is not
   refused while off: it holds the router in reset and releases it only if
   a supply is on. It opens no RS-422 peer port, so ``peer`` and
   ``io-peer`` refuse it, and ``*``, ``ctc`` and ``cti`` are refused on it
-  (*software expectation*: it cannot forward). Nothing in the stock protocol
+  (*software expectation*: it cannot forward; :re:`sysco software/firmware/l1/power-reset-ibrick-rbrick.md#short-answers @7ffdccfcb15f; software expectation; software`). Nothing in the stock protocol
   powers a router without an L2, so ``auto-power``, on by default,
   starts it powered as a declared *approximation* of a machine that has
   powered it; with ``auto-power`` off it starts off and in reset.
@@ -349,7 +352,7 @@ What the model chooses, and the limit of each choice:
 - A machine reset, which a guest restart is on this machine, does not restart an I-brick, N-brick or V-brick L1: the L1
   runs on standby power, independent of brick power
   :src:`108-0240-002 p. 2-36`, and keeps its log in NVRAM
-  :src:`007-3938-001 p. 3`, *established*; that a node reset leaves its
+  :src:`007-3938-001 p. 3`, *established* (:re:`sysco platforms/bricks/cbrick-ibrick-l1-profile.md#power-and-reset-scope-of-a-c-brick-and-an-i-brick-manual-statements @7ffdccfcb15f; established; spec page`); that a node reset leaves its
   other state alone is *inferred*. Only realize and ``reboot_l1`` start
   it.
 - ``power`` and ``reset`` on an I-brick act on that brick only; a C-brick
@@ -459,16 +462,16 @@ are catalogue data (``l1_management``).
      - *software expectation*
      - The brick-type request at ``0x1fc4ecf8`` of :src:`ip35-prom-6.210`
        parses it so; :src:`voyager 473243514a5e software/firmware/ip35-prom-graphics.md`
-       agrees.
+       agrees (:re:`voyager software/firmware/ip35-prom-graphics.md#which-controller-answers-the-type-request @af708b447d60; software expectation; software`).
    * - The G2's type character is ``V`` (``0x56``), and the PROM folds the
        G2N's ``0`` to it.
      - *software expectation*
      - The PROM's type map at ``0x1fc4ec80`` and bridge discovery at
-       ``0x1fc4b384`` of :src:`ip35-prom-6.210`.
+       ``0x1fc4b384`` of :src:`ip35-prom-6.210` (:re:`voyager software/firmware/ip35-prom-graphics.md#how-the-prom-decides-a-brick-holds-graphics-and-what-a-model-must-present @af708b447d60; software expectation; software`).
    * - A G2 has a controller of its own.
      - *software expectation*
      - The brick-type request at ``0x1fc4ecf8`` of :src:`ip35-prom-6.210`
-       needs one to answer ``V``. No part,
+       needs one to answer ``V`` (:re:`voyager software/firmware/ip35-prom-graphics.md#which-controller-answers-the-type-request @af708b447d60; software expectation; software`). No part,
        address or other reply of it is known. The registry passes only
        requests ``0x0003``, ``0x0006``, ``0x0007`` and ``0x000c`` to it, and
        only ``0x0003`` is reviewed for a G2.
@@ -518,12 +521,13 @@ fitted Cx-brick uses is *unknown*, and each ``0x2001`` is logged as such.
    * - One L1 per Cx-brick, holding the brick's module and partition
        identifiers, one display and one log.
      - established
-     - :src:`007-4426-001 p. 12`; :src:`007-4653-001 p. 108, 112`.
+     - :src:`007-4426-001 p. 12`; :src:`007-4653-001 p. 108, 112`;
+       :re:`sysco platforms/bricks/cxbrick-l1.md#cx-brick-controller-placement-and-attachments @7ffdccfcb15f; established; spec page`.
    * - The console names twenty subchannels: ``0A`` to ``3D`` and
        ``console0`` to ``console3``, the number being the node board.
      - established for the names; inferred for ``console2``,
        ``console3`` and the board numbering
-     - 007-3938-004 p. 16-18; :src:`007-4653-001 p. 114-115`.
+     - 007-3938-004 p. 16-18; :src:`007-4653-001 p. 114-115`; :re:`sysco software/firmware/l1/console-behaviour.md#cx-brick-console-subchannel-names-and-select @7ffdccfcb15f; established; spec page`.
    * - ``select`` at power-on prints ``console input: 001c07 console0``.
      - established
      - :src:`007-4653-001 p. 114-115`.
@@ -573,10 +577,10 @@ What the model chooses, and the limit of each choice:
   ``nmi`` line per node, and only boards with processors are wired to
   them.
 - Request ``0x0006`` follows the 38-entry component table of the L1
-  firmware's Cx-brick personality: component 0 the power entry module's
+  firmware's Cx-brick personality (:re:`sysco platforms/bricks/router-board-records.md#personality-6-cx-brick-the-record-table @7ffdccfcb15f; software expectation; software`): component 0 the power entry module's
   inlet board, 1 the router board, then a node board at 2, 11, 20 and 29,
   each followed by its eight DIMM SPDs in the order 0, 2, 4, 6, 1, 3, 5, 7.
-  The firmware numbers a request by the port it arrived on. On board ``n``'s
+  The firmware numbers a request by the port it arrived on (:re:`sysco platforms/bricks/router-board-records.md#component-numbers-by-requesting-port-cx-brick @7ffdccfcb15f; software expectation; software`). On board ``n``'s
   window component 0 is table entry 2 + 9n (its node board), 1 is 3 + 9n (its
   DIMM 0 SPD, not the router), and ``c`` of 2 or more is ``c`` + 9n, so 3 to
   10 are its own DIMMs and larger numbers reach other boards; 38 and up
@@ -586,7 +590,7 @@ What the model chooses, and the limit of each choice:
   Approximations:
 
   - Link ``n`` is node board ``n``'s port. The numbering is a *software expectation* from
-    the firmware; the port to board mapping is *inferred*.
+    the firmware (:re:`sysco platforms/bricks/router-board-records.md#component-numbers-by-requesting-port-cx-brick @7ffdccfcb15f; software expectation; software`); the port to board mapping is *inferred*.
   - The router's own port is the router window: a router-profile L1 behind
     the window answers component 1 with the ``ROUTER`` record (name
     inferred, part ``NOTOBSERVED0`` and revision ``00`` not observed,
@@ -594,7 +598,7 @@ What the model chooses, and the limit of each choice:
     own L1 has no router port, so it serves neither the router record nor
     the power inlet.
   - The power inlet is absent: its record's contents are unknown and the
-    stock PROM never asks for it.
+    stock PROM never asks for it (:re:`sysco platforms/bricks/router-board-records.md#power-inlet-record-cx-brick-component-0 @7ffdccfcb15f; software expectation; software`).
   - SPDs exist only for the DIMMs the catalogue's 2048 MiB per node needs,
     the two 1 GiB DIMMs in slots 0 and 1. Each has a valid checksum, byte 13
     zero (the PROM's memory self-test decides the width) and byte 31 the

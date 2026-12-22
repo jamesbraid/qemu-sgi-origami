@@ -330,7 +330,10 @@ to 30480 at ``NR2540``. The manual does not say how a resolution finer than
 The stock IRIX 6.5.30 module sends ``NR`` from its ``NR%d`` format
 (:src:`irix-wacom-6.5.30 0xdb80`), with the value capped at 2540 or 1270
 by its UD set-up routine (:src:`irix-wacom-6.5.30 0xbde4, 0xbe5c`),
-*software expectation*. On this model under IRIX 6.5.30 on the Onyx2 it
+*software expectation* (:re:`kudzu
+software/kernel/input-path.md#the-stock-wacom-module-and-the-attach-sequence @65a1ebde916e;
+software expectation; software`).
+On this model under IRIX 6.5.30 on the Onyx2 it
 sent ``NR2540``, and its record held 0 to 30480 (0x7710) as the range of
 both pointer axes, read from the running kernel, *software expectation*
 seen in a model run. The offset that writes 30480 was not traced. With

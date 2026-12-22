@@ -78,13 +78,18 @@ Indigo2 powered on at 512-byte logical blocks:
 
 So the XM-3501 SGI sold powered on, and came back from a bus reset, at
 512 as a type-0 unit: *inferred* from these three reports, one of them
-SGI's own. The Toshiba XM-3401 defaults to 2048 unless pads on its board
+SGI's own (:re:`chips
+devices/scsi-disks/cdrom.md#power-on-block-length @54384fb55f09;
+inferred; software`). The Toshiba XM-3401 defaults to 2048 unless pads on its board
 select 512 or an SGI setting, whose length is not stated
 (:src:`sgi-hardware-faq-2000`), *inferred*.
 
 Later Toshiba drives found in SGI machines answered as CD-ROMs: Linux
 reports an Indy's XM-5401TA as type CD-ROM
-(:src:`miod-openbsd-sgi-story lines 2161-2162`), *observed*, and
+(:src:`miod-openbsd-sgi-story lines 2161-2162`), *observed*
+(:re:`chips
+devices/scsi-disks/cdrom.md#power-on-block-length @54384fb55f09;
+observed; measurement`), and
 OpenBSD's CD-ROM driver attaches an XM-6201TA (:src:`dmesgd-6924 line
 197`) and an XM-5701TA (:src:`dmesgd-7106 line 198`) in Origin 200s,
 *observed*, which it does only for a CD-ROM or write-once device type,
@@ -102,7 +107,10 @@ SELECT parameter list: the SGI engineer gave both as what the later SGI
 PROMs need of a third-party drive (:src:`sgi-hardware-faq-2000`), a
 *software expectation*. That a length set by MODE SELECT lasts until a
 reset, which returns the power-on length, is *inferred* from the Indigo2
-report and from the length being a mode parameter. What a drive does with
+report and from the length being a mode parameter
+(:re:`chips
+devices/scsi-disks/cdrom.md#power-on-block-length @54384fb55f09;
+inferred; software`). What a drive does with
 a length other than 512 or 2048, with a PF=0 or SP=1 MODE SELECT, and with
 a medium change is *unknown*; the drive's SCSI reference manual, or an
 identified capture from a drive, would settle each.
@@ -111,7 +119,10 @@ What the PROMs do
 -----------------
 
 Every examined PROM reads a CD in 512-byte blocks and sets that length
-itself when the drive reports another (*software expectation*):
+itself when the drive reports another (*software expectation*;
+:re:`chips
+devices/scsi-disks/cdrom.md#what-the-stock-ip30-prom-does-with-a-cd-rom @54384fb55f09;
+software expectation; software`):
 
 .. list-table::
    :header-rows: 1
@@ -135,7 +146,10 @@ itself when the drive reports another (*software expectation*):
        The address is in the unpacked nested image.
    * - O2 (:src:`ip32-prom-4.18 0x8101ea68`)
      - MODE SELECT(6) for 512 to every type-5 unit, with no MODE SENSE
-       first, sent again once on CHECK CONDITION.
+       first, sent again once on CHECK CONDITION
+       (:re:`chips
+       devices/scsi-disks/cdrom.md#what-the-inquiry-vendor-and-product-text-does @54384fb55f09;
+       software expectation; software`).
 
 So every PROM held reads a drive powered on at 512 without a select,
 except the O2's, which selects the length the drive already has, and
@@ -154,7 +168,10 @@ when it opens it, takes the sector size from the volume header when that
 is set, and sends the length it holds back with MODE SELECT from its
 write and command-retry paths (:src:`ip30-kernel-6.5.30 0x200925bc`,
 :src:`ip30-kernel-6.5.30 0x2008f4a8`,
-:src:`ip30-kernel-6.5.30 0x20092b20`), a *software expectation*. On the
+:src:`ip30-kernel-6.5.30 0x20092b20`), a *software expectation*
+(:re:`chips
+devices/scsi-disks/cdrom.md#what-the-irix-6530-kernels-scsi-disk-driver-does @54384fb55f09;
+software expectation; software`). On the
 model, IRIX 6.5.30's removable-media daemon sends MODE SELECT for 512 to
 each CD-ROM at boot, reads, and sends MODE SELECT back to the length it
 found; with the daemon disabled no MODE SELECT reaches the drive.
@@ -197,7 +214,9 @@ power-on length.
 
 OpenBSD sends no MODE SELECT to a CD-ROM: it takes the sector size from
 READ CAPACITY (``cd_get_parms`` in ``sys/scsi/cd.c``), a *software
-expectation*. Its sgi install CD carries a disklabel counted in 2048-byte
+expectation* (:re:`chips
+devices/scsi-disks/cdrom.md#how-openbsd-handles-the-block-length @54384fb55f09;
+software expectation; software`). Its sgi install CD carries a disklabel counted in 2048-byte
 sectors. On the model, after the Octane2 or Origin 200 PROM has loaded
 the installer from the CD and selected 512, the installer's bus reset
 returns the drive to its power-on length. At 2048 the installer mounts
@@ -247,7 +266,10 @@ names in the table below. The IRIX kernel presents a type-0 unit as a
 CD-ROM only if its text names one (*software expectation*).
 
 No stock PROM examined reads the vendor of a type-5 unit (*software
-expectation*, read from the shipped firmware):
+expectation*, read from the shipped firmware;
+:re:`chips
+devices/scsi-disks/cdrom.md#what-the-inquiry-vendor-and-product-text-does @54384fb55f09;
+software expectation; software`):
 
 .. list-table::
    :header-rows: 1
@@ -275,7 +297,10 @@ The Indy and Indigo2 PROM is not examined: *unknown*.
 
 IRIX 6.5.30 and 6.5.22 do not need a vendor either, with one cost
 (*software expectation*, read from the installed kernels and the media
-daemon of 6.5.30; no installed 6.5.22 media daemon was examined):
+daemon of 6.5.30; no installed 6.5.22 media daemon was examined;
+:re:`chips
+devices/scsi-disks/cdrom.md#irix-6530-and-6522 @54384fb55f09;
+software expectation; software`):
 
 - The kernel treats a text as a CD-ROM if it contains ``CDROM``,
   ``CD-ROM``, ``CD ROM`` or ``DVD-ROM``. The test matters only for a
@@ -305,7 +330,9 @@ Model limits
 
 - The XM-3501 SGI sold reported peripheral type 0 until a command from
   SGI's ``scsicontrol`` put it in CD-ROM mode (:src:`usenet-4eofac`),
-  *inferred*, and the Octane and Origin PROMs and IRIX handle that case.
+  *inferred* (:re:`chips
+  devices/scsi-disks/cdrom.md#the-c9-vendor-command @54384fb55f09;
+  inferred; software`), and the Octane and Origin PROMs and IRIX handle that case.
   The model reports type 5, as the later drives did, and does not
   implement the vendor command.
 - A MODE SELECT length other than 512 or 2048 is taken or ignored by

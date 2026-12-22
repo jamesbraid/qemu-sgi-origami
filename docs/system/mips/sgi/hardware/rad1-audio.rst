@@ -94,14 +94,18 @@ Identity and placement
 ======================
 
 The OpenBSD Octane boot prints ``"SGI Rad1" rev 0xc0`` at Bridge device 3,
-function 0 :src:`miod-openbsd-sgi-story-4 line 965`, *observed*.
+function 0 :src:`miod-openbsd-sgi-story-4 line 965`, *observed* (:re:`chips
+devices/rad1/facts-outside-registers.md#placement @54384fb55f09;
+observed; measurement`).
 The 2017 Linux capture reports the same function as ``10a9:0005``, class
 ``0x000000``, revision ``c0``
 :src:`lore-kinard-octane-2017 dmesg line 161, lspci line 44`; the 2019
 capture of the same machine repeats the zero class
 :src:`lore-kinard-octane-2019 dmesg line 151`. The reference Octane2 returned
 the class and revision word ``0x000000c0`` (:ref:`sgi-rad1-octane2-config`),
-*established* for that machine. ``sgi-rad1-octane`` presents class
+*established* for that machine (:re:`chips
+devices/rad1/facts-outside-registers.md#pci-reads-on-the-onboard-rad-board-12-at-the-prom-and-under-linux @54384fb55f09;
+established; measurement`). ``sgi-rad1-octane`` presents class
 ``0x000000`` and revision ``0xc0`` on both the ``octane`` and ``octane2``
 machines. That every Octane board carries this revision is *inferred*
 from three machines.
@@ -110,7 +114,9 @@ PCI Status on ``sgi-rad1-octane`` reads ``0x0480``: slow DEVSEL timing
 and fast back-to-back capable (bits 10:9 and 7, :src:`pci-local-bus-2.2`).
 The reference Octane2's RAD1 reads that value in a :term:`PROM` dump after
 start-up (:ref:`sgi-rad1-octane2-config`), so it is *observed* for that
-chip. The bits are read-only and survive a write and a machine reset.
+chip (:re:`chips
+devices/rad1/facts-outside-registers.md#pci-reads-on-the-onboard-rad-board-12-at-the-prom-and-under-linux @54384fb55f09;
+observed; measurement`). The bits are read-only and survive a write and a machine reset.
 That every Octane board reads the same is *inferred*.
 
 The BaseIO-G ``hinv -v`` lists ``0x10a9:0x0005`` at PCI slot 7
@@ -118,7 +124,9 @@ The BaseIO-G ``hinv -v`` lists ``0x10a9:0x0005`` at PCI slot 7
 ``io6g`` preset of :doc:`baseio` places ``sgi-rad1-audio`` there. Both
 IRIX drivers read configuration word ``0x08`` and split the revision byte
 into a board number (high nibble) and a chip revision (low nibble),
-*software expectation*; the inventory prints the pair, so ``0xc0`` appears
+*software expectation*; the inventory prints (:re:`chips
+devices/rad1/facts-outside-registers.md#attach-path-and-analog-input-and-subcode-writes-seen-from-irix-ip27-ip30-6530 @54384fb55f09;
+software expectation; software`) the pair, so ``0xc0`` appears
 as "RAD revision 12.0" on the Octane2 and a BaseIO-G inventory shows "RAD
 revision 7.0" :src:`sgistuff-collection-2200 hinv section`. The drivers
 choose their board programming from that number: 7 for MediaIO, 12 for the
@@ -131,10 +139,14 @@ both types.
 BAR0 is a 32-bit memory BAR of ``0x2000`` bytes in the model; a sizing
 write reads back ``0xffffe000``. Both drivers map exactly ``0x2000`` bytes
 of BAR0 and a separate ``0x20`` bytes of configuration space, *software
-expectation*: a smaller BAR leaves IRIX without a register base. The
+expectation* (:re:`chips
+devices/rad1/facts-outside-registers.md#pci-reads-on-the-onboard-rad-board-12-at-the-prom-and-under-linux @54384fb55f09;
+software expectation; software`): a smaller BAR leaves IRIX without a register base. The
 physical BAR size is *unknown*. Neither type requests an interrupt pin.
 The reference Octane2's RAD1 reads interrupt pin 0, *established* for
-the Octane chip (:ref:`sgi-rad1-octane2-config`).
+the Octane chip (:re:`chips
+devices/rad1/facts-outside-registers.md#pci-reads-on-the-onboard-rad-board-12-at-the-prom-and-under-linux @54384fb55f09;
+established; measurement`) (:ref:`sgi-rad1-octane2-config`).
 
 .. _sgi-rad1-register-map:
 
@@ -145,7 +157,9 @@ Offsets are from BAR0. Registers are 32 bits. "Stored" means the model
 keeps the last accepted write and returns it on read, with no other
 effect; no physical readback is known, so every stored register is an
 *approximation*. Reset is zero throughout, also an *approximation*. The
-values IRIX writes are each a *software expectation*.
+values IRIX writes are each a *software expectation* (:re:`chips
+devices/rad1/facts-outside-registers.md#startup-stores-and-clock-words-on-ip30-board-12-irix-6530-rad_ddo @54384fb55f09;
+software expectation; software`).
 
 .. list-table::
    :header-rows: 1
@@ -295,7 +309,9 @@ write that generator's master select, at ``0xb4``, ``0xb0``, ``0xac`` or
 clock-generator routine depend on runtime state, hence "can". Board mode
 13 is the only mode whose id lookup returns early and whose two generators
 carry ids 0 and 1 only, so on mode 7 all four selects can be written
-(reverse-engineering repository chips, commit ``87762ced93``), each a
+(:re:`chips
+devices/rad1/facts-outside-registers.md#clock-generator-writes-irix-6530-ip30-rad_ddo @54384fb55f09;
+software expectation; software`), each a
 *software expectation*. The mode 7 reading comes from the IP30 (Octane)
 driver object, read instruction by instruction; the IP27 object that the
 Origin 2000 and Onyx2 run was compared by structure only. No capture shows
@@ -311,12 +327,16 @@ UST counter and control
 -----------------------
 
 Both drivers read ``0x30`` twice about 10 µs apart and print "RAD UST
-not incrementing" if it advanced by fewer than 3, *software expectation*.
+not incrementing" if it advanced by fewer than 3, *software expectation* (:re:`chips
+devices/rad1/facts-outside-registers.md#access-and-byte-order @54384fb55f09;
+software expectation; software`).
 That ``0x30`` counts time is *inferred*; its period, reset value and
 wrap are *unknown*. On the reference Octane2 it reads zero and does not
 advance over several seconds at the :term:`PROM` menu, before any driver has run
 (:ref:`sgi-rad1-octane2-ust`), *established* for that chip at that
-point.
+point (:re:`chips
+devices/rad1/facts-outside-registers.md#pci-reads-on-the-onboard-rad-board-12-at-the-prom-and-under-linux @54384fb55f09;
+established; measurement`).
 
 On MediaIO the driver never writes a start command, so the counter is
 *inferred* to run from reset. The model counts one tick per 800 ns of
@@ -324,14 +344,18 @@ virtual time since reset, an *approximation* taken from one of the two
 UST scales the Origin driver uses.
 
 The Octane driver writes ``0x0e`` then ``0x0a`` to ``0x40`` to enable
-the counter and ``0x02`` to disable it, *software expectation*. The model
+the counter and ``0x02`` to disable it, *software expectation* (:re:`chips
+devices/rad1/facts-outside-registers.md#access-and-byte-order @54384fb55f09;
+software expectation; software`). The model
 holds the count on ``0x0e`` and arms; starts counting on ``0x0a`` only
 when armed; holds the count and disarms on ``0x02``. Reset clears the
 count and leaves it stopped. Any other value, a lone ``0x0a``, a read of
 ``0x40`` or a write of ``0x30`` is refused. While running it counts one
 tick per 960 ns of virtual time, keeping the fractional remainder and
 wrapping at 32 bits. The 960 ns period follows the fixed divisor the
-Octane driver uses to scale UST; the reset state and the effect of each
+Octane driver uses to scale UST (:re:`chips
+devices/rad1/facts-outside-registers.md#access-and-byte-order @54384fb55f09;
+inferred; software`); the reset state and the effect of each
 value are each an *approximation*. The stopped zero count the model starts in
 matches what the reference Octane2 reads at its PROM menu. Reads never
 advance either counter.
@@ -342,7 +366,9 @@ Sample positions
 ----------------
 
 Each channel type reads two position words, A and B, chosen from a table
-in the driver, *software expectation*. A holds a 14-bit count in bits
+in the driver, *software expectation* (:re:`chips
+devices/rad1/facts-outside-registers.md#the-eight-channel-types @54384fb55f09;
+software expectation; software`). A holds a 14-bit count in bits
 31:18; bits 17:0 receive the low bits of the UST counter as the count
 moves. The driver splices those bits into its timestamps.
 
@@ -404,7 +430,9 @@ DMA descriptors
 ---------------
 
 Each channel has two descriptor sets, A and B, of address low, address
-high and control, *software expectation*:
+high and control, *software expectation*: (:re:`chips
+devices/rad1/facts-outside-registers.md#the-eight-channel-types @54384fb55f09;
+software expectation; software`)
 
 .. list-table::
    :header-rows: 1
@@ -442,7 +470,9 @@ high and control, *software expectation*:
      - not used by the model
 
 A channel control word is ``(tag << 3) | (-units << 7)`` in 32-bit
-arithmetic, where the tag is the channel type and one unit is 128 bytes.
+arithmetic, where the tag is the channel type and one unit is 128 bytes (:re:`chips
+devices/rad1/facts-outside-registers.md#status-dma-analog-output-and-completion-irix-6530-ip30-rad_ddo-board-12 @54384fb55f09;
+software expectation; software`).
 A 4 KiB analog output ring is ``0xfffff008``. The driver writes both sets
 alike before setting the enable bit. Whether hardware alternates between
 them is *unknown*. The model latches set A at the enable edge and walks
@@ -450,7 +480,9 @@ that ring alone.
 
 On MediaIO the whole span ``0x400``-``0x528`` is stored. On the Octane
 the span from ``0x400`` is descriptor RAM: sixteen entries of address
-low, address high and control, twelve bytes apart. IRIX links to entry
+low, address high and control, twelve bytes apart (:re:`chips
+devices/rad1/registers.md#register-desc_lo @54384fb55f09;
+software expectation; software`). IRIX links to entry
 1 and Linux to entry 7, each programmed with a copy of the working
 descriptor, a *software expectation*. The sixteen-entry count follows
 from the four-bit link field, and the rest of the layout from those two
@@ -500,7 +532,9 @@ Output subcode windows
 ----------------------
 
 The drivers write AES3 and ADAT output subcode with 64-bit stores and
-never read it back, *software expectation*: ADAT in two buffers of 15
+never read it back, *software expectation* (:re:`chips
+devices/rad1/facts-outside-registers.md#startup-stores-and-clock-words-on-ip30-board-12-irix-6530-rad_ddo @54384fb55f09;
+software expectation; software`): ADAT in two buffers of 15
 doublewords at ``0x1000`` and ``0x1080``, AES3 in two buffers of 16 at
 ``0x1100`` and ``0x1180``, and two more AES3 doublewords per buffer at
 ``0x1200`` and ``0x1210``. Both types store the windows and drive no
@@ -520,7 +554,9 @@ MediaIO serial word
 On MediaIO the driver shifts a 16-bit word out most significant bit
 first: each bit in ``0x8c`` bit 0, clocked by ``0x4c`` bit 27 going from
 clear to set, then latched by writing ``0x88`` = 2 and then 3,
-*software expectation*. What the word selects on the daughtercard is
+*software expectation* (:re:`chips
+devices/rad1/facts-outside-registers.md#video-reference-and-genlock-through-the-rad1-registers-6530-ip27-rad_ddo-mediaio-mode-7-and-radical @54384fb55f09;
+software expectation; software`). What the word selects on the daughtercard is
 *unknown*. The model decodes it into the read-only ``mux-word`` property
 and a trace event and does nothing else with it. The driver keeps
 ``0x4c`` bit 0 set while it shifts, so the bit-bang does not stop the
@@ -533,7 +569,9 @@ Status DMA
 
 The status ring is up to 128 slots of ``0x80`` bytes in host memory. A
 completion writes a slot as follows, *software expectation* for the
-layout the drivers read:
+layout the drivers read: (:re:`chips
+devices/rad1/facts-outside-registers.md#status-dma-analog-output-and-completion-irix-6530-ip30-rad_ddo-board-12 @54384fb55f09;
+software expectation; software`)
 
 - ``+0x44``-``+0x74``: copies of registers ``0x04``-``0x34``.
 - Even words of ``+0x00``-``+0x38``: each channel's current ring
@@ -552,7 +590,9 @@ The model brings every running channel up to the present first and writes
 the done word last. With no inputs connected the flags word is zero and
 the done word ``0x80080000``.
 
-Writes to ``0x5c``, *software expectation*:
+Writes to ``0x5c``, *software expectation*: (:re:`chips
+devices/rad1/facts-outside-registers.md#status-dma-analog-output-and-completion-irix-6530-ip30-rad_ddo-board-12 @54384fb55f09;
+software expectation; software`)
 
 - ``0x40001`` starts one transfer into the slot at the set-A base. The
   driver then polls ``+0x7c`` bit 31, 100 times at 5 µs. The model
@@ -574,7 +614,9 @@ behind writes one slot as of the present and restarts the schedule from
 there; the manuals do not say what a free-running engine leaves in the ring
 when software falls that far behind, so that restart is an *approximation*.
 The driver needs completions about every 250 µs: its mixer refills the
-output only about ``0xcc`` words ahead of the last pointer it saw.
+output only about ``0xcc`` words ahead of the last pointer it saw (:re:`chips
+devices/rad1/facts-outside-registers.md#refill-lead-completion-period-and-sample-format-6530-ip27-objects-mediaio-board-mode-7 @54384fb55f09;
+software expectation; software`).
 The ``status-batch-ns`` property (default 0, every completion) wakes the
 engine about every that many ns, rounded up to whole completions, and fills
 every slot that came due, each read at its own boundary. A slot then
@@ -655,7 +697,9 @@ the driver's programming; restart from base is an *approximation*.
 A frame is one 32-bit word per channel: two for analog and AES3, eight
 for ADAT. Each word holds a 24-bit signed sample in bits 23:0,
 sign-extended through 31:24. IRIX writes the left channel in the first
-word, *software expectation*; that the converter plays it as left is
+word, *software expectation* (:re:`chips
+devices/rad1/facts-outside-registers.md#refill-lead-completion-period-and-sample-format-6530-ip27-objects-mediaio-board-mode-7 @54384fb55f09;
+software expectation; software`); that the converter plays it as left is
 *inferred*. The host voice is 16-bit stereo: output takes bits 23:8,
 input fills bits 23:8 and leaves 7:0 zero. ADAT channels 3 to 8 are
 dropped on output and silent on input. The subcode channels write zero
@@ -785,10 +829,14 @@ on both ends:
   codes 7, 5 and 4 to the same rates; choosing 1 to 3 is an
   *approximation*.
 - ``adat-input``: a present source sets ``+0x78`` bit ``0x40`` on every
-  completion.
+  completion (:re:`chips
+  devices/rad1/facts-outside-registers.md#receiver-checks-master-clocks-and-central-control-6530-ip27-rad_ddo @54384fb55f09;
+  software expectation; software`).
 - ``genlock``: ``none``, ``ntsc`` or ``pal``. The driver counts slots
   carrying ``0x80`` or ``0x100``, divides elapsed time by the count and
-  classifies 59.94 Hz or 50 Hz fields, *software expectation*. The model
+  classifies 59.94 Hz or 50 Hz fields, *software expectation* (:re:`chips
+  devices/rad1/facts-outside-registers.md#video-reference-and-genlock-through-the-rad1-registers-6530-ip27-rad_ddo-mediaio-mode-7-and-radical @54384fb55f09;
+  software expectation; software`). The model
   sets one bit for each field begun since the last completion, at most
   two, alternating ``0x80`` on even fields and ``0x100`` on odd. Which bit
   marks which field is *unknown*. Register ``0x34``'s sync-present flags
@@ -802,7 +850,9 @@ Interrupts
 Neither type raises an interrupt or requests an interrupt pin. The
 drivers poll registers and the status ring and register no data or
 status interrupt; the Octane driver's imports include no interrupt
-registration, *software expectation*. The reference Octane2's RAD1
+registration, *software expectation* (:re:`chips
+devices/rad1/facts-outside-registers.md#status-dma-analog-output-and-completion-irix-6530-ip30-rad_ddo-board-12 @54384fb55f09;
+software expectation; software`). The reference Octane2's RAD1
 requests no interrupt pin in its configuration header
 (:ref:`sgi-rad1-octane2-config`), *established* for that chip. Whether
 the silicon can interrupt by another route is *unknown*. Bridge, :term:`Crossbow` and HEART report transport errors as
@@ -863,7 +913,9 @@ once on an O2 and an Origin 2000. It has ADAT optical, AES-3id coaxial
 and video-reference connectors and no analog connector (*SGI PCI Digital
 Audio Board Installation Guide*, 007-3502-003, printed pages 2, 8, 18 and
 19), *established*. The IRIX 6.5.30 IP35 audio driver skips the analog
-input and output when the board number is 13, *software expectation*, so
+input and output when the board number is 13, *software expectation* (:re:`chips
+devices/rad1/facts-outside-registers.md#analog-and-digital-io @54384fb55f09;
+software expectation; software`), so
 the model has no analog channels. That the digital-only card is board 13
 rather than another number is *inferred*: the guide covers four part
 numbers and its own inventory example reads 12.0.
@@ -892,7 +944,9 @@ the digital receiver and genlock properties. What differs:
   asserts INTA and has no interrupt pin, *approximation* for the pin.
 - **UST control.** ``0x40`` is stored and read back with no effect; the
   driver writes ``6`` then ``2``, or ``4`` then ``0``, when it resets the
-  UST. What the bits do is *unknown*. The counter at ``0x30`` is the
+  UST (:re:`chips
+  devices/rad1/facts-outside-registers.md#ust-on-board-13 @54384fb55f09;
+  software expectation; software`). What the bits do is *unknown*. The counter at ``0x30`` is the
   MediaIO one, free-running from reset at 800 ns a tick. The IP35 driver
   divides by 960 ns or by a period it computes from the :term:`Bedrock`
   real-time-clock register, 800 ns for a field of 79; which one a Fuel or
@@ -903,8 +957,9 @@ the digital receiver and genlock properties. What differs:
   and, when it loads one of the first four clock generators, ``0xa4``
   (generators 4 and 5 exit early), and ``0xb4`` and ``0xb0`` as the master
   selects of its two generators, only when a master is given; it never writes
-  ``0xac`` or ``0xa8`` there (reverse-engineering repository chips, commit
-  ``87762ced93``), each a *software expectation*. The Octane driver was read
+  ``0xac`` or ``0xa8`` there (:re:`chips
+  devices/rad1/facts-outside-registers.md#clock-generator-writes-irix-6530-ip30-rad_ddo @54384fb55f09;
+  software expectation; software`), each a *software expectation*. The Octane driver was read
   instruction by instruction and the Origin driver compared by structure.
   What these registers do on the card is *unknown*. The model stores
   ``0xa0``, ``0xa4``, ``0xb0`` and ``0xb4`` and reads them back with no
@@ -914,13 +969,17 @@ the digital receiver and genlock properties. What differs:
   writes them stays visible.
 - **Start-up values.** The board-13 driver stores ``0x05000000`` to
   ``0x4c``, ``0`` to ``0x54``, ``0x20000000`` to ``0x50`` and zero to
-  ``0x84`` to ``0x90``, where board 12 stores ``0x03000000``,
+  ``0x84`` to ``0x90`` (:re:`chips
+  devices/rad1/facts-outside-registers.md#startup-writes-that-differ-from-board-12 @54384fb55f09;
+  software expectation; software`), where board 12 stores ``0x03000000``,
   ``0x40000000``, ``0x60000000`` and 2 to ``0x8c`` and ``0x90``. The card
   stores all of them and acts on none, because only bit 0 (bit 2 for the
   subcode channels) of the enable registers is decoded. What the other bits
   mean is *unknown*.
 - **Bridge requests.** The driver asks for PCI priority 1 and two
-  read-response buffers (board 12: 2 and 3). Both are requests to the
+  read-response buffers (board 12: 2 and 3) (:re:`chips
+  devices/rad1/facts-outside-registers.md#identity-and-configuration @54384fb55f09;
+  software expectation; software`). Both are requests to the
   bridge, not card state, and the :term:`XBridge` model stores its
   buffer-assignment registers without acting on them.
 - **Positions.** Each position is a 14-bit frame count at shift 18

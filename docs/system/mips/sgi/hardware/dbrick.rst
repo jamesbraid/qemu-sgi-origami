@@ -40,34 +40,34 @@ What the host sees
    * - Twelve bays, four columns by three rows, numbered column/row from
        1/1 at the top left. A fitted brick holds two to twelve disks.
      - established
-     - 007-4240-002 pp. 156, 172-173
+     - 007-4240-002 pp. 156, 172-173 (:re:`chips platforms/bricks/dbrick.md#role-and-population @54384fb55f09; established; spec page`)
    * - The disks in bays 1/3 and 4/3 must be present: the operator panel
        uses them as conduits for enclosure information.
      - established
-     - 007-4240-002 pp. 159, 166
+     - 007-4240-002 pp. 159, 166 (:re:`chips platforms/bricks/dbrick.md#role-and-population @54384fb55f09; established; spec page`)
    * - The brick has no L1 controller, no system-control connection and no
        :term:`XIO` or :term:`NUMAlink` port. Its controller is the operator panel's
        enclosure-services microcontroller.
      - established
-     - 007-4240-002 pp. 72, 83; 007-4264-002 p. 128
+     - 007-4240-002 pp. 72, 83; 007-4264-002 p. 128 (:re:`chips platforms/bricks/dbrick.md#no-system-controller @54384fb55f09; established; spec page`)
    * - Supported Fibre Channel adapters are single-port, so one adapter
        reaches one LRC input and one loop of a brick.
      - inferred
-     - 007-4311-002 p. 51
+     - 007-4311-002 p. 51 (:re:`chips platforms/bricks/dbrick.md#fibre-channel-attachment @54384fb55f09; inferred; spec page`)
    * - Every occupied bay is a port on the one attached loop.
      - approximation
-     - 007-4240-002 p. 156; 108-0240-002 Figure 2-26
+     - 007-4240-002 p. 156; 108-0240-002 Figure 2-26 (:re:`chips platforms/bricks/dbrick.md#fibre-channel-attachment @54384fb55f09; established; spec page`)
    * - Which loop ID each bay takes, and how the LRC's ID selector
        (settings 1 to 7) sets them.
      - unknown
-     - 007-4240-002 p. 168
+     - 007-4240-002 p. 168 (:re:`chips platforms/bricks/dbrick.md#fibre-channel-attachment @54384fb55f09; unknown; spec page`)
    * - The disks' worldwide names.
      - established
-     - each disk's label carries its own (007-4240-002 p. 158)
+     - each disk's label carries its own (007-4240-002 p. 158; :re:`chips platforms/bricks/dbrick.md#role-and-population @54384fb55f09; established; spec page`)
 
 Each LRC reaches all twelve disks (007-4240-002 p. 156), but the same
 guide says each LRC takes six of them as its own loop at startup (p.
-168, where the printed sentence is cut off) and names neither the six nor
+168, where the printed sentence is cut off; :re:`chips platforms/bricks/dbrick.md#fibre-channel-attachment @54384fb55f09; established; spec page`) and names neither the six nor
 the split's later behaviour. The model takes the twelve-bay reading
 because choosing six would also mean inventing which six; a model of the
 startup split needs a port database captured from a real D-brick.

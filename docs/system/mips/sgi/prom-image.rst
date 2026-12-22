@@ -98,7 +98,10 @@ image the processor executes.
 The IP35 container holds one stored segment. Its load and entry addresses
 are both ``0xc00000001fc00000``, which is node-local physical
 ``0x1fc00000``, and its payload is 1,476,264 bytes
-(:src:`ip35-prom-6.210 container header`), *established* for that image.
+(:src:`ip35-prom-6.210 container header`), *established* for that image
+(:re:`chips
+software/firmware/ip35/ip35-board-word-and-config-block.md#ip35-prom-the-board-identification-word-the-processor-configuration-table-and-the-flash-configuration-block
+@54384fb55f09; software expectation; software`).
 The container is exactly 4096 bytes longer than the payload.
 
 The decoder accepts a raw image or this container, uncompressed or gzip,
@@ -179,7 +182,9 @@ Payload validation
 
 A stored payload follows the header and ends at the declared file size.
 The one version 5 image measured is PsiTech's IP27 PROM 5.30 (:src:`psitech
-2893275dfd54 software/rad4/proms-and-kernel.md`, "Format and version"). Its
+2893275dfd54 software/rad4/proms-and-kernel.md`, "Format and version";
+:re:`psitech software/rad4/proms-and-kernel.md#format-and-version
+@9a7e031e9ec0; software expectation; software`). Its
 header reads version 5, flags ``0x10`` (stored) and file size ``0xd81c0``
 (885,184 bytes), and declares a payload length of ``0xd71bb``, 5 bytes short
 of the 881,088 after the header; those 5 bytes are zero. The decoder takes
@@ -274,7 +279,9 @@ IP27 node flash
 
 The IP27 PROM keeps firmware in the first fourteen 64 KiB sectors of the
 node flash and the PROM environment and message log in the last two
-(:src:`108-0170-001 p. 2-3`), *established*. The model's identifiers are
+(:src:`108-0170-001 p. 2-3`), *established* (:re:`chips
+software/firmware/ip27/prom-environment.md#flash-log-node-boot-flash
+@54384fb55f09; software expectation; software`). The model's identifiers are
 AMD's for the Am29F080, a model choice. They do not identify the fitted
 part, which is *unknown*.
 
@@ -292,10 +299,14 @@ is copied over it, then the configuration values are patched in
   the rest returns;
 - a configuration block at ``0x60`` with timing constant ``0xb``, a Hub
   clock of 90 MHz, a real-time clock of 1.25 MHz, error correction on,
-  flash program count 0, PROM version 6 and revision 11;
+  flash program count 0, PROM version 6 and revision 11 (:re:`chips
+  platforms/ip27/node-configuration.md#boot-flash-configuration-block
+  @54384fb55f09; software expectation; software`);
 - an environment log in sector 14: ``0x504c4f47`` at flash offset
   ``0xe0010``, format 1 at ``0xe0014`` and sequence 1 at ``0xe0018``,
-  with an erased first entry;
+  with an erased first entry (:re:`chips
+  software/firmware/ip27/prom-module-controller-and-stored-state.md#flash-configuration-block-stock-words-and-what-an-origin-200-image-changes
+  @54384fb55f09; software expectation; software`);
 - every other byte erased.
 
 The template's contents are an *approximation*. The sector holding the
@@ -357,7 +368,8 @@ What they rest on:
   spaces as the Bedrock model decodes them (:doc:`hardware/bedrock`),
   *inferred*.
 - The stock IP35 PROM later executes through a mapping whose physical
-  base is ``0x1fc00000`` and keeps the low address bits, so it fetches
+  base is ``0x1fc00000`` (:re:`chips platforms/ip35/address-map.md#the-reset-window @54384fb55f09;
+  software expectation; software`) and keeps the low address bits, so it fetches
   payload offsets such as ``0x998`` and ``0x247c`` at the high local view,
   a *software expectation* seen in a model run.
 
@@ -443,7 +455,9 @@ block at offset ``0x60`` (:src:`ip35-prom-6.210 0x1fc00000`),
 *established* for that image. This page gives no slot count. Software outside the PROM calls fixed
 entries in this range. OpenBSD's IP27 port starts secondary processors
 through the entry at ``0x1fc00038`` (``IP27_PROM_LAUNCH_SLAVE`` in
-``ip27.h``), a *software expectation*. The model maps the payload
+``ip27.h``), a *software expectation* (:re:`chips
+software/firmware/ip27/firmware-handoff-structures.md#the-boot-flash-region-and-its-reset-vector-entries
+@54384fb55f09; software expectation; software`). The model maps the payload
 unchanged, so whatever the image holds at these offsets is what runs. It
 neither generates nor patches trampolines in a supplied image. The IP27
 template's ten slots exist only so a node with no image has a defined
@@ -458,7 +472,12 @@ Both PROM families keep a configuration block ``0x60`` bytes into the
 boot flash, tagged with the magic ``ip27conf`` (``0x69703237636f6e66``).
 OpenBSD ``ip27.h`` reads it to tell the Origin 200 from the Origin 2000,
 and the SGI-authored SN1 header in Linux 2.5.0 shows the IP35 generation
-uses the same block, a *software expectation*. All fields are big-endian:
+uses the same block, a *software expectation* (:re:`chips
+platforms/ip27/node-configuration.md#boot-flash-configuration-block
+@54384fb55f09; software expectation; software` for IP27, :re:`chips
+software/firmware/ip35/ip35-board-word-and-config-block.md#2-the-80-byte-configuration-block-and-its-machine-type-field
+@54384fb55f09; software expectation; software` for IP35).
+All fields are big-endian:
 
 .. list-table::
    :header-rows: 1
@@ -520,7 +539,9 @@ modulo 256, is unchanged. That the PROM checks this sum is *inferred*,
 not established. The Linux header names the field only as "used after
 config hdr overlay". The stock PROM rejects a Fuel block whose
 adjustment byte does not restore the byte sum and accepts one that
-does, a *software expectation*. No public source
+does, a *software expectation* (:re:`chips
+software/firmware/ip35/boot-flash.md#the-second-prom-position-probe-outer-label-and-first-time-creation
+@54384fb55f09; software expectation; software`). No public source
 states the algorithm. A trace of the PROM's checksum routine would settle
 it.
 
@@ -556,7 +577,9 @@ alone.
 
 The Origin 2000 values 0, 8 and 1
 are the stock IP27 image's own (:src:`ip27-prom-6.156 configuration
-block`), so a stock block is left unchanged there. The Origin 200 values
+block`; :re:`chips
+platforms/ip27/node-configuration.md#boot-flash-configuration-block
+@54384fb55f09; software expectation; software`), so a stock block is left unchanged there. The Origin 200 values
 15 and 4 have no public source, *unknown*. The stock block is built for a
 180 MHz processor with 1 MiB of cache (mode word ``0x1211a785``), so an
 Origin 2000 or a default Origin 200 keeps its processor fields too. Any
@@ -613,12 +636,17 @@ at a cold reset (:ref:`sgi-ip27-mode-word-replay`).
   enters 2 (:src:`graphica-o350-notes flash -f session`),
   *observed*. The stock PROM's CPU-configuration table carries 2 on its
   Fuel rows and 1 on its Origin 300 rows (:src:`ip35-prom-6.210
-  CPU-configuration table`), a *software expectation*. Origin 300's 1 is
+  CPU-configuration table`), a *software expectation* (:re:`chips
+  software/firmware/ip35/ip35-board-word-and-config-block.md#2-the-80-byte-configuration-block-and-its-machine-type-field
+  @54384fb55f09; software expectation; software`). Origin 300's 1 is
   *inferred* from that table. No public Origin 300 dialogue shows it.
 - The stock PROM compares the block with the table row the board selects
   and prints ``CPU configuration values mismatch`` when they differ, a
-  *software expectation*.
-- Mode words come from that table's row for the fitted processor. No
+  *software expectation* (:re:`chips
+  software/firmware/ip35/prom-cpu-config-validator.md#the-scan-and-the-warning-established
+  @54384fb55f09; software expectation; software`).
+- Mode words come from that table's row for the fitted processor (:re:`chips software/firmware/ip35/ip35-prom-cpu-config-table.md#the-table
+  @54384fb55f09; software expectation; software`). No
   public source gives the mode word for any IP35 processor, *unknown*.
 - The IP53 profiles' type 0 follows the stock PROM's classification of
   their modelled board word, a *software expectation*. It is not a reading
@@ -633,7 +661,10 @@ position only if a 28-byte label at position offset ``0x1e0000`` or
 the newer copy by the generation word at ``0x18``. Its blank-media
 formatter writes the first label with sixteen ``0xff`` bytes,
 ``0x504c4f49``, format 1 and generation 1, and leaves the second erased
-(:src:`ip35-prom-6.210 position-one formatter`), a *software expectation*.
+(:src:`ip35-prom-6.210 position-one formatter`), a *software expectation*
+(:re:`chips
+software/firmware/ip35/boot-flash.md#the-second-prom-position-probe-outer-label-and-first-time-creation
+@54384fb55f09; software expectation; software`).
 The update container carries no bytes at either offset.
 
 QEMU never builds an unbound writable IP35 flash.
@@ -665,12 +696,17 @@ KLCONFIG and the low-memory directory
 -------------------------------------
 
 On IP27 nodes the PROM leaves a directory of sixteen 64-byte entries at
-node offset ``0x2000``, each valid entry signed ``0x434d5f53505f5357``.
-The configuration graph (KLCONFIG) is at ``0x4000``, ``0xc000`` bytes,
-headed by the magic ``0xbeedbabe``. Launch blocks are at ``0x2400`` and
-the global data area at ``0x11000``. These are the offsets in Linux
-``sn/kldir.h``, ``sn/sn0/kldir.h`` and ``sn/klconfig.h``, a *software
-expectation*. The graph's board records carry the type codes in
+node offset ``0x2000``, each valid entry signed ``0x434d5f53505f5357``
+(:re:`chips
+software/firmware/ip27/firmware-handoff-structures.md#the-hardware-directory-block
+@54384fb55f09; software expectation; software`). The configuration graph (KLCONFIG) is at ``0x4000``, ``0xc000``
+bytes, headed by the magic ``0xbeedbabe`` (:re:`chips platforms/ip27/klconfig-graph.md#layout @54384fb55f09; observed;
+measurement`). Launch blocks are at
+``0x2400`` and the global data area at ``0x11000``. These are the offsets
+in Linux ``sn/kldir.h``, ``sn/sn0/kldir.h`` and ``sn/klconfig.h``, a
+*software expectation* (:re:`chips
+software/firmware/ip27/firmware-handoff-structures.md#low-memory-map
+@54384fb55f09; software expectation; software`). The graph's board records carry the type codes in
 ``klconfig.h``, such as ``KLTYPE_IP27`` and ``KLTYPE_BASEIO``. Their
 content comes from what the model answers to the PROM's discovery: board
 identity registers, one-wire serial parts, widget identity and PCI
@@ -696,7 +732,9 @@ per-processor state in a 32 KiB window at node physical ``0x100000``,
 held in the processor's cache. It marks that phase in bit 1 of
 floating-point register 0, and it runs from flash and from a RAM copy
 whose wired mapping points at ``0x1a00000`` (:src:`ip35-prom-6.210 early
-phase`), a *software expectation* read from the image. Both Origin 300
+phase`), a *software expectation* read from the image (:re:`chips
+software/firmware/ip27/prom-boot-status-and-cache-as-ram.md#measurements-on-prom-6156-and-the-origin-300-ip35-window
+@54384fb55f09; software expectation; software`). Both Origin 300
 processors use the same address, so a model that served the window from
 shared RAM would let their stacks overwrite each other.
 
@@ -741,7 +779,8 @@ the value (:ref:`sgi-bridge-config`).
 
 The Origin 200 system board's Bridge carries base I/O at device numbers 0
 and 1 (SCSI) and 2 (:term:`IOC3`). Its three option slots are PCI IDs 5, 6 and 7
-(:src:`007-3415-003 p. 12-13`), *established*. Published inventories show
+(:src:`007-3415-003 p. 12-13`), *established* (:re:`chips platforms/ip27/pci-discovery.md#device-number-map @54384fb55f09;
+established; spec page`). Published inventories show
 the SCSI adapters at 0 and 1, the IOC3 at 2 and option cards at 5, 6 and
 7. That IRIX's slot numbers are Bridge device numbers is *inferred*. The
 model places devices to match and offers ``pci-5`` to ``pci-7`` as option
@@ -749,7 +788,8 @@ slots.
 
 - Device 3 is not an option slot. The IRIX 6.5.30 kernel issues no
   configuration read to it at its attach, while it still probes empty
-  neighbours, a *software expectation* seen in a model run. A card
+  neighbours, a *software expectation* seen in a model run (:re:`chips platforms/ip27/pci-discovery.md#device-number-map @54384fb55f09;
+  software expectation; software`). A card
   there is invisible to IRIX.
 - Device 4 is not an option slot. What, if anything, it connects to is
   *unknown*. IRIX would attach a card that answered there.

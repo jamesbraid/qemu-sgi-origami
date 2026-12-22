@@ -36,17 +36,17 @@ L1's identity, framing and routing are on :doc:`the L1 page <l1>`.
 L2 link
 =======
 
-An L2 is the rack controller that reaches every brick's L1 over USB. The
+An L2 is the rack controller that reaches every brick's L1 over USB (:re:`chips devices/l2/README.md#what-it-is @54384fb55f09; established; spec page`). The
 model has none. The optional ``l2`` property is a chardev that stands for
 the USB bulk pair toward whatever plays the L2: the project's own
 stand-in for a test or a companion process, not a hardware wire. With
 the property unset, or while no peer is connected, nothing changes: a
 request for controller type 1 or 2 gets the router error reply with
-detail 8, and request ``0x000b`` answers the stored setting. The
+detail 8 (:re:`chips devices/l2/README.md#what-a-host-sees-of-it @54384fb55f09; software expectation; software`), and request ``0x000b`` answers the stored setting. The
 read-only ``l2-link-up`` property says whether a peer is connected.
 
 ``l2-partition-flag`` (0 to 3, default 0) is the initial value of the
-two-bit setting that request ``0x000b`` returns and ``0x1008`` writes.
+two-bit setting that request ``0x000b`` returns and ``0x1008`` writes (:re:`sysco software/firmware/l1/request-code-names.md#general-request-codes @7ffdccfcb15f; software expectation; software`).
 The stock :term:`PROM` fetches a partition record from an L2 only after a
 nonzero answer, so a test starts that fetch by setting it. It is not the
 partition ID that ``0x0009`` returns. What the setting means on a real
@@ -146,7 +146,7 @@ two bytes (big endian, counting themselves, at least 6 and at most
 ``LOG_GUEST_ERROR`` and skips the byte. The format is the project's own
 (``include/hw/misc/sgi-l1-l2-link.h``); the segment inside it is the
 field map of the controller's management USB stream, *software expectation* for
-the L1 side and *inferred* for what the L2 expects:
+the L1 side (:re:`sysco software/firmware/l2/router-packet.md#segment-record @7ffdccfcb15f; software expectation; software`) and *inferred* for what the L2 expects:
 
 .. list-table::
    :header-rows: 1
@@ -248,9 +248,9 @@ does not see it. The messages between the hub and the plugin are in
 - The driver's ioctls are answered: revision 2 (``0x40045306``), the device
   record by slot or by node (``0xc0095307``, ``0x40095304``), and the four
   resets (``0x20005301`` to ``0x20005303``, ``0x20005305``), which the hub
-  logs. Any other ioctl on a node is ``ENOTTY``.
+  logs (:re:`sysco software/firmware/l2/userspace.md#4-ioctls @7ffdccfcb15f; software expectation; software`). Any other ioctl on a node is ``ENOTTY``.
 - ``/dev/mem`` is a regular file in the root. The programs map the flash
-  at physical ``0xfe000000`` (``0xfc000000`` first). The emulator cannot pass
+  at physical ``0xfe000000`` (``0xfc000000`` first; :re:`sysco software/firmware/l2/userspace.md#3-device-nodes-and-what-each-program-does-on-each @7ffdccfcb15f; software expectation; software`). The emulator cannot pass
   those offsets to the host, because 32-bit PowerPC hands it the offset
   as a signed number, so the plugin has the guest repeat the call with an
   offset into the file. The file holds 36 MiB: the first 4 MiB stand for
@@ -263,9 +263,9 @@ does not see it. The messages between the hub and the plugin are in
   flash: whoever prepares the file writes the payload.
 - Stores into the flash window are decoded after they happen and the plugin
   corrects guest memory: auto-select presents manufacturer ``0x00010001``
-  and device ``0x22282228`` at offsets 0 and 4 until a reset command,
+  and device ``0x22282228`` at offsets 0 and 4 (:re:`sysco software/firmware/l2/libdrivers.md#address-read-and-id-routines @7ffdccfcb15f; software expectation; software`) until a reset command,
   program clears bits only, sector erase fills the sector with ones
-  (31 sectors of 128 KiB, then 8 of 16 KiB) and chip erase fills the
+  (31 sectors of 128 KiB, then 8 of 16 KiB; :re:`sysco software/firmware/l2/libdrivers.md#erase @7ffdccfcb15f; software expectation; software`) and chip erase fills the
   window, and the command cycles leave nothing behind. All operations
   complete at once. The command addresses, the doubled halfwords and the
   sector map are *inferred*; the plugin does
@@ -298,16 +298,16 @@ request segment when every argument is an integer, or when it is one
 text, which is how the kernel's power-off line ``p <n> pwr d`` leaves
 (task 3, code 0). The text goes as the integer code then the string, the
 two descriptors the L2's command handler reads (*software expectation*,
-routed shutdown sheet). No other descriptor form is known, so a request
+routed shutdown sheet; :re:`sysco software/firmware/l2/routed-shutdown-and-partition-fetch.md#answer-in-short @7ffdccfcb15f; software expectation; software`). No other descriptor form is known, so a request
 with another argument type keeps the router error reply. The stock PROM
 sends its partition-record fetch another way, as the multi-frame
-transport (below) carrying a complete inner message for controller type 1, task ``0xa``; the inner
+transport (below; :re:`sysco software/firmware/l1/packet-chunks-and-l2-attach.md#1-chunked-requests-from-frames-to-a-router-packet @7ffdccfcb15f; software expectation; software`) carrying a complete inner message for controller type 1, task ``0xa``; the inner
 message already has the segment layout, so the model forwards it as it
 arrived. In a boot run of the stock firmware it was a 28-byte request
 segment with code 1 and one integer argument, 4 on the C-brick in bay 4,
 which the firmware sent after asking ``0x000b`` and followed with
 ``0x1006`` once the reply came. What the argument means is *inferred*:
-an L2's partition service reads it as a brick identifier.
+an L2's partition service reads it as a brick identifier (:re:`sysco software/firmware/l2/routed-shutdown-and-partition-fetch.md#5-the-partition-id-fetch-task-10-code-1 @7ffdccfcb15f; inferred; software`).
 While a peer is connected every profile accepts that transport for a
 request whose inner destination is controller type 1 or 2. On a profile
 without an IRouter of its own, any other chunk frame is handled as it is
@@ -370,7 +370,7 @@ The L2 turns a console line addressed to a partition, such as ``p 0 pwr
 d``, into one text packet per brick: class request, code 0, destination
 the brick's rack and slot in bits 27:12 and task 3, two descriptors, the
 integer 0 and the string ``power down`` (*software expectation*, routed
-shutdown sheet; the IRIX kernel sends the line when it halts for a power
+shutdown sheet, :re:`sysco software/firmware/l2/routed-shutdown-and-partition-fetch.md#answer-in-short @7ffdccfcb15f; software expectation; software`; the IRIX kernel sends the line when it halts for a power
 off). With the link up, the model runs a single-segment request of this
 shape for a destination that names this controller (a Cx-brick answers
 for each fitted board's slot) through the same interpreter as the
@@ -388,7 +388,7 @@ destination, status 0 and the request's sequence bytes: descriptor 0 is the
 line's result (0 or -1), and a string descriptor holds whatever text the
 line printed, if any. That is an *approximation*. The L2 waits up to 15
 seconds for the answer and prints ``no response`` without it (*software
-expectation*, same sheet), so a request that is not answered shows at the
+expectation*, same sheet, :re:`sysco software/firmware/l2/routed-shutdown-and-partition-fetch.md#answer-in-short @7ffdccfcb15f; software expectation; software`), so a request that is not answered shows at the
 L2 as a brick that did not reply.
 
 A router's L1 takes no L2 link in the machine builder, so the L2's
@@ -404,10 +404,10 @@ The L2's configuration request
 The L2 daemon sends each attached L1 a recurring request to destination
 ``0x0ffff00e``: class request, code 0, three descriptors, the integer 6,
 the L2's serial setting as a string (or the integer 0 when it has none)
-and an integer (*software expectation* for the shipped 1.44.0 daemon). Attaching
+and an integer (*software expectation* for the shipped 1.44.0 daemon; :re:`sysco software/firmware/l2/config-request-reply.md#3-what-a-real-l1-package-1-answers @7ffdccfcb15f; software expectation; software`). Attaching
 gives the L2 no route to an L1. The L1 becomes routable at the L2 only
 when it answers this request, because the daemon registers it from the
-reply. With the link up, the model answers a request with exactly these
+reply (:re:`sysco software/firmware/l2/config-request-reply.md#1-what-the-attach-creates-and-what-the-reply-adds @7ffdccfcb15f; software expectation; software`). With the link up, the model answers a request with exactly these
 three descriptors, the first the integer 6 and the third an integer.
 Anything else is logged with ``LOG_UNIMP`` and not answered, except a
 six-descriptor selector 2 or 13 request (:ref:`sgi-l1-table-exchange`). A controller
@@ -420,12 +420,12 @@ request is *unknown*, so each is an *approximation*.
 
 Before it builds the reply, on every selector 6 request that is answered, the
 controller starts the L1-to-peer-L1 table exchange of selectors 2 and 13
-(next section). Neither selector is a request to the L2 and neither crosses
+(next section; :re:`sysco software/firmware/l2/config-request-reply.md#3-what-a-real-l1-package-1-answers @7ffdccfcb15f; software expectation; software`). Neither selector is a request to the L2 and neither crosses
 the L2 link.
 
 The reply is one segment: class response, destination the request's
 source word, status byte 0, the request's code, and these descriptors
-(*software expectation*): the integer 7; the request's third
+(*software expectation*; :re:`sysco software/firmware/l2/config-request-reply.md#3-what-a-real-l1-package-1-answers @7ffdccfcb15f; software expectation; software`): the integer 7; the request's third
 descriptor, echoed; the record count ``N``; the record size 0x70; a bytes
 descriptor holding ``N`` index bytes, each a record's position; a bytes
 descriptor holding ``N`` records of 0x70 bytes. A nonzero third request
@@ -437,10 +437,10 @@ copy is an *approximation*.
 The source word is ``(identity << 12) | 0x0e`` with the identity the rack
 in bits 15:6 and the bay in bits 5:0; that these are the controller's own
 settings is *inferred*. The records come from the controller's module table
-of ten entries of 0x70 bytes: its own entries at 0 to 4 and the entries
+of ten entries of 0x70 bytes (:re:`sysco software/firmware/l1/module-table-capacity.md#1-where-the-table-is-and-how-large @7ffdccfcb15f; software expectation; software`): its own entries at 0 to 4 and the entries
 learned from the peer on serial port 1 at 5 to 9 (*software expectation* for
 the size and the stores; the naming is *inferred*). The reply walks those ten
-positions and no more. A group that arrives on serial port 2 is stored by
+positions and no more (:re:`sysco software/firmware/l1/module-table-capacity.md#answer-in-short @7ffdccfcb15f; software expectation; software`). A group that arrives on serial port 2 is stored by
 the firmware at position 10, which starts at the end of the table: the
 firmware writes past it, to an effect that is *unknown* and has no contract
 a host could observe. The model keeps nothing for port 2 and lists nothing
@@ -448,7 +448,7 @@ above position 9, an *approximation*. The peer-link initialiser opens port
 1 and port 9 on types ``C``, ``0``, ``4``, ``7``, ``8`` and ``Q``, port 1 and
 ports 9 to 12 on type ``6`` (the Cx-brick), and ports 1 and 2 on ``%``,
 ``5``, ``O`` and ``!``; so the C-brick and the Cx-brick never write position
-10 (*software expectation*, with the step that a port that is not opened
+10 (*software expectation*, :re:`sysco software/firmware/l1/module-table-capacity.md#which-brick-types-open-port-2 @7ffdccfcb15f; software expectation; software`, with the step that a port that is not opened
 receives no frame *inferred*). The model has none of the types that open port
 2, so the port 2 store is unreachable by construction, and so is the cut
 at eight records. An entry is listed when its word at +0x60 is nonzero
@@ -503,7 +503,7 @@ The table exchange with a peer L1
 ---------------------------------
 
 Selectors 2 and 13 are the L1's exchange of module-table entries with a
-peer L1 over a peer serial port, not requests to the L2: selector 2 goes to
+peer L1 over a peer serial port (:re:`sysco software/firmware/l2/config-request-reply.md#3-what-a-real-l1-package-1-answers @7ffdccfcb15f; software expectation; software`), not requests to the L2: selector 2 goes to
 port 1 and selector 13 to port 2, posted to that port's writer only when its
 handles are open (*software expectation* from one reading of the 1.44.0 package for
 the Fuel, Origin 300 and PE builds; which package a C-brick ships is
