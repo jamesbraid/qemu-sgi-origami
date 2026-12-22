@@ -132,9 +132,16 @@ What each family accepts
 
 On the text families ``serial`` and ``hostid`` are two spellings of one id and
 must agree. On the address families ``serial``, ``hostid`` and ``mac`` are
-three, and all given must agree. The firmware fixes the first address bytes,
-so an address-family id starts ``69`` and its station address starts
-``08:00:69``. A ``mac`` outside that prefix is refused, as is a base address
+three, and all given must agree. The Octane and Origin 200 PROMs check
+only the first address byte, ``0x08``, and the IP35 and IP53 base I/O monitor
+checks all three of ``08:00:69`` (:re:`chips
+platforms/ip35/ioc3-ethernet-address-source.md#does-any-prom-or-irix-check-the-sgi-prefix-080069
+@54384fb55f09; software expectation; software`); the O2 PROM checks only the
+first byte (:re:`chips
+software/firmware/ip32/prom-firmware-env.md#ds2502-id-chip-and-the-ethernet-address-established
+@54384fb55f09; software expectation; software`). The rest of the prefix is this
+project's policy, so an address-family id starts ``69`` and its station address
+starts ``08:00:69``. A ``mac`` outside that prefix is refused, as is a base address
 whose node or port numbers would carry out of the block (for example
 ``mac=08:00:69:ff:ff:ff`` on a two-chassis Origin 200, which would give the
 second chassis ``6a000000``). A refusal says what to use instead and the

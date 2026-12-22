@@ -685,8 +685,9 @@ as a unit attention on its next command.
 A LIP reset's bring-up posts no LIP occurred event. With bit 1 of the
 set-firmware-options m1 set it posts LIP reset ``0x8013`` in its
 place; without it, only loop up and, with option ``0x0100``, port
-database changed. That bit's meaning comes from the OpenBSD macro name
-alone, and what real firmware reports here is unknown (:re:`chips
+database changed. Linux and OpenBSD both name that bit an event on every
+LIP reset, a *software expectation*; what real firmware reports here is
+unknown (:re:`chips
 devices/isp2200/README.md#operands-and-replies-of-the-loop-commands
 @54384fb55f09; software expectation; software`).
 

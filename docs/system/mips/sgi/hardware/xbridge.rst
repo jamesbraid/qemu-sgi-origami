@@ -995,7 +995,10 @@ error field's bits 7:0 with bit 8 set to the interrupt destination. A
 later invalid access neither replaces the record nor sends again until
 reset interrupt status bit 3 clears bit 24. The latched value carries no
 widget number. Inside the face it is the face offset, above the face the
-full offset, at most 44 bits through the chip. The specification also
+full offset, at most 44 bits through the chip, of which a Bedrock big window
+supplies at most 34 (:re:`chips
+devices/bridge/family.md#xbridge-register-deltas-resets-and-dma-behaviour-rev-05-revision-a
+@54384fb55f09; inferred; spec page`). The specification also
 puts the request's command word in the error command word register; the
 model does not.
 
@@ -1226,10 +1229,13 @@ and a head's root bus.
 
 Widgets ``0xe`` and ``0xf`` are fixed destinations. Rewriting a head's
 widget ID changes its readback and the source ID in its packets, not
-where it answers. That a head does not compare a packet's destination
-with its widget ID is *inferred*: the specification gives the widget ID
-no role but the source ID of packets the head originates
-:src:`xbridge-asic-spec-0.5 p. 134`.
+where it answers. Whether a head compares a packet's destination with its
+widget ID is *unknown*: the specification gives the widget ID no role but
+the source ID of packets the head originates
+:src:`xbridge-asic-spec-0.5 p. 134` (:re:`chips
+devices/bridge/family.md#xbridge-register-deltas-resets-and-dma-behaviour-rev-05-revision-a
+@54384fb55f09; unknown; spec page`). The model's fixed destinations are an
+*approximation*.
 
 The chip's XIO port interface presents widget 0's view as the processor
 face of the host's own port. The Origin 300 machine therefore answers a

@@ -296,7 +296,10 @@ is copied over it, then the configuration values are patched in
 (`IP27 product values`_). The template is:
 
 - ten entry slots at an eight-byte stride, slot 0 a branch to itself and
-  the rest returns;
+  the rest returns; a stock image has twelve (``0x1fc00000`` to ``0x1fc00058``,
+  the last a returning call), so ten is an *approximation* (:re:`chips
+  software/firmware/ip27/firmware-handoff-structures.md#the-boot-flash-region-and-its-reset-vector-entries
+  @54384fb55f09; software expectation; software`);
 - a configuration block at ``0x60`` with timing constant ``0xb``, a Hub
   clock of 90 MHz, a real-time clock of 1.25 MHz, error correction on,
   flash program count 0, PROM version 6 and revision 11 (:re:`chips
@@ -580,7 +583,10 @@ are the stock IP27 image's own (:src:`ip27-prom-6.156 configuration
 block`; :re:`chips
 platforms/ip27/node-configuration.md#boot-flash-configuration-block
 @54384fb55f09; software expectation; software`), so a stock block is left unchanged there. The Origin 200 values
-15 and 4 have no public source, *unknown*. The stock block is built for a
+15 and 4 have no public source; they are the SN00 build constants in the
+IRIX 6.5.7 configuration header, a *software expectation* (:re:`chips
+platforms/ip27/node-configuration.md#boot-flash-configuration-block
+@54384fb55f09; software expectation; software`). The stock block is built for a
 180 MHz processor with 1 MiB of cache (mode word ``0x1211a785``), so an
 Origin 2000 or a default Origin 200 keeps its processor fields too. Any
 other module gets the values the PROM's own reconfiguration dialogue

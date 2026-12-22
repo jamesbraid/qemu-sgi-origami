@@ -573,8 +573,12 @@ established; spec page`;
 :re:`chips
 devices/ds1744/README.md#clock-and-calendar-established-with-a-gap @54384fb55f09;
 established; spec page`). Neither part has an
-interrupt, DMA or reset pin (:re:`chips
+interrupt or DMA pin or a reset input (:re:`chips
 devices/ds1742/README.md#package-and-pins-established @54384fb55f09;
+established; spec page`). The 34-pin DS1744P adds an open-drain
+power-fail reset output, ``RST`` (pin 4), which is not a register or an
+interrupt source (:re:`chips
+devices/ds1744/README.md#package-and-interface-established @54384fb55f09;
 established; spec page`).
 
 ``ds1742`` and ``ds1744`` are the same code with two geometries. Both can be
@@ -677,7 +681,7 @@ combined. A day register carries the day of the week and advances with the
 date; the model keeps the written value and counts forward from it. BF reads
 as one, so the model reports a healthy battery and never simulates a flat one.
 The part toggles seconds bit 0 at 512 Hz with FT set and the oscillator
-running :src:`analog-ds1744-rev-6-13 p. 6`, *established*
+running :src:`analog-ds1744-rev-6-13 p. 5`, *established*
 (:re:`chips
 devices/ds1744/README.md#clock-and-calendar-established-with-a-gap @54384fb55f09;
 established; spec page`). The model does so
