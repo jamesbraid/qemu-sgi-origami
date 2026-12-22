@@ -226,18 +226,20 @@ static bool frame_with_pixel(Viewer *v, VFrame *f, bool lent, unsigned x,
                              unsigned y, uint32_t rgb)
 {
     for (unsigned i = 0; i < 100; i++) {
-        if (next_frame_within(v, f, 100)) {
-            if ((lent ? v_gpu_px(v, f, x, y) : v_px(v, f, x, y)) == rgb) {
-                return true;
-            }
-            v_release(v, f);
-        }
-        g_usleep(10000);
+        v_request(v, MGRAS_HEAD, DSHM_REQ_FRAME, 0, 0, DSHM_REQ_SAMPLE_NOW);
         /*
-         * lavapipe compiles a shader on first use under a read back's big
-         * lock: wait for QEMU to answer, so the stall spends no tries.
+         * The frame comes when the read back ends, and lavapipe compiles
+         * a shader on first use for as long as the host is busy: wait for
+         * the frame, not for a time, and let only a frame spend a try.
          */
-        qtest_qmp_assert_success(qts, "{'execute': 'query-status'}");
+        while (!v_frame(v, f, 100)) {
+            qtest_qmp_assert_success(qts, "{'execute': 'query-status'}");
+        }
+        if ((lent ? v_gpu_px(v, f, x, y) : v_px(v, f, x, y)) == rgb) {
+            return true;
+        }
+        v_release(v, f);
+        g_usleep(10000);
     }
     return false;
 }
