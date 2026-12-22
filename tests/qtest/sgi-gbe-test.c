@@ -3965,6 +3965,20 @@ static void test_damage_invalidate_in_pass(void)
     qtest_quit(q);
 }
 
+/* Timing rewritten to zero lines mid-pass must not reach the row walk. */
+static void test_damage_timing_zeroed_in_pass(void)
+{
+    QTestState *q = start("");
+
+    damage_setup(q);
+    pixel(q, 3 * 512, 0x11223300);
+    damage_settle(q);
+    pass_intervene(q, 3);
+    qtest_clock_step(q, DAMAGE_FRAME_NS);
+    g_assert_cmpuint(gbe_prop(q, "x-test-frame-count"), >, 0);
+    qtest_quit(q);
+}
+
 /* A list refetched longer mid-pass must not outrun the pass's buffers. */
 static void test_damage_list_grows_in_pass(void)
 {
@@ -4262,6 +4276,8 @@ int main(int argc, char **argv)
                    test_damage_invalidate_in_pass);
     qtest_add_func("/sgi-gbe/damage/list-grows-in-pass",
                    test_damage_list_grows_in_pass);
+    qtest_add_func("/sgi-gbe/damage/timing-zeroed-in-pass",
+                   test_damage_timing_zeroed_in_pass);
     qtest_add_func("/sgi-gbe/damage/bank-swap", test_damage_bank_swap);
     qtest_add_func("/sgi-gbe/damage/bank-swap-back",
                    test_damage_bank_swap_back);
