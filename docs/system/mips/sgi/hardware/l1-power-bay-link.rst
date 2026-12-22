@@ -89,8 +89,8 @@ ticks, an *approximation* because the phase is *unknown*. A tick is 10 ms
 (*inferred* from the 100 Hz timer); the ``pbay-tick-us`` property (default
 10000, at least 1) sets it in microseconds, so tests can shorten every tick
 timing at once. The first start-up request, command ``0x10``, has no reply
-and is sent once: the source material does not say whether it is sent three
-times, and no reply could be accepted for it, an *approximation*. A write that
+and is sent three times, 20 ticks apart, with the address request following
+the last at once, *software expectation*. A write that
 finds a byte waiting in the UART is retried after a tick in the L1; the model's
 receiver is never busy, so that retry is not modelled. The timers run on the
 host's real-time clock, because the bay is a host peer that answers in real
