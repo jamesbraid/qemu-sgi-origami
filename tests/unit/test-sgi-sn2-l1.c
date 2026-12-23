@@ -971,82 +971,67 @@ static void test_eeprom_ranges(Fixture *f, gconstpointer data)
     expect_status(f, -104);
 }
 
-/* The node's FRU: a common header and an empty board area, each sum 0. */
-static const uint8_t fru_head[] = {
-    0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0xfe,
-    0x01, 0x02, 0x00, 0x00, 0x00, 0x00, 0xc0, 0xc0,
-    0xc0, 0xc0, 0xc0, 0xc1, 0x00, 0x00, 0x00, 0x7c,
+/* The node's board area, from its own first byte; the PROM sums it to 0. */
+static const uint8_t board_area[] = {
+    0x01, 0x03, 0x00, 0x00, 0x00, 0x00, 0xc0, 0xc0,
+    0xc0, 0xc0, 0xc0, 0xc0, 0xc1, 0x00, 0xc0, 0xc1,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x3a,
 };
 
-/* The node's chassis area: a common header and an empty chassis area. */
-static const uint8_t fru_chassis[] = {
-    0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0xfe,
+static const uint8_t chassis_area[] = {
     0x01, 0x01, 0x00, 0xc0, 0xc0, 0xc1, 0x00, 0xbd,
 };
 
-static void expect_fru_window_of(Fixture *f, const uint8_t *image,
-                                 unsigned image_len, uint32_t offset,
-                                 uint32_t length)
+static void expect_area_of(Fixture *f, const uint8_t *area, unsigned size,
+                           uint32_t offset, uint32_t length)
 {
     uint8_t reply[6 + 5 + 1 + 64] = { 0x25, 0, 0, 0, 0, 2, 0 };
-    unsigned n = 12;
-    uint32_t end = MIN(offset + length, 512);
+    uint32_t end = MIN(offset + length, size);
 
-    stl_be_p(reply + 7, 512 - end);
+    stl_be_p(reply + 7, size - end);
     reply[11] = 0x80 | (end - offset);
-    for (uint32_t i = offset; i < end; i++) {
-        reply[n++] = i < image_len ? image[i] : 0;
-    }
-    expect_reply(f, reply, n);
+    memcpy(reply + 12, area + offset, end - offset);
+    expect_reply(f, reply, 12 + end - offset);
 }
 
-static void expect_fru_window(Fixture *f, uint32_t offset, uint32_t length)
+static void expect_board_area(Fixture *f, uint32_t offset, uint32_t length)
 {
-    expect_fru_window_of(f, fru_head, sizeof(fru_head), offset, length);
+    expect_area_of(f, board_area, sizeof(board_area), offset, length);
+}
+
+/* As the PROM checks an area: byte 1 counts 8-byte units that sum to 0. */
+static void check_area(const uint8_t *area, unsigned size)
+{
+    uint8_t sum = 0;
+
+    g_assert_cmpuint(area[1] * 8, ==, size);
+    for (unsigned i = 0; i < size; i++) {
+        sum += area[i];
+    }
+    g_assert_cmpuint(sum, ==, 0);
 }
 
 static void test_board_area(Fixture *f, gconstpointer data)
 {
     g_autofree char *log = NULL;
-    uint8_t sum = 0;
 
-    /* The image is a valid FRU: header and board area each sum to zero. */
-    for (unsigned i = 0; i < 8; i++) {
-        sum += fru_head[i];
-    }
-    g_assert_cmpuint(sum, ==, 0);
-    sum = 0;
-    for (unsigned i = 8; i < 24; i++) {
-        sum += fru_head[i];
-    }
-    g_assert_cmpuint(sum, ==, 0);
+    check_area(board_area, sizeof(board_area));
+    check_area(chassis_area, sizeof(chassis_area));
 
-    /* The node answers in 64-byte windows, then a short last one. */
-    for (uint32_t offset = 0; offset < 512; offset += 64) {
-        send_eeprom(f, 1, 2, offset, 64);
-        expect_fru_window(f, offset, 64);
-    }
-    send_eeprom(f, 1, 2, 500, 64);
-    expect_fru_window(f, 500, 64);
-    send_eeprom(f, 1, 2, 512, 64);
+    send_eeprom(f, 1, 2, 0, 64);
+    expect_board_area(f, 0, 64);
+    send_eeprom(f, 1, 2, 8, 8);
+    expect_board_area(f, 8, 8);
+    send_eeprom(f, 1, 2, 20, 64);
+    expect_board_area(f, 20, 64);
+    send_eeprom(f, 1, 2, sizeof(board_area), 64);
     expect_status(f, -105);
     /* No riser is fitted, so the I/O brick's record is absent. */
     send_eeprom(f, 98, 2, 0, 64);
     expect_status(f, -104);
-    /* The chassis area (selector 1) is an empty, format-valid one. */
-    sum = 0;
-    for (unsigned i = 0; i < 8; i++) {
-        sum += fru_chassis[i];
-    }
-    g_assert_cmpuint(sum, ==, 0);
-    sum = 0;
-    for (unsigned i = 8; i < 16; i++) {
-        sum += fru_chassis[i];
-    }
-    g_assert_cmpuint(sum, ==, 0);
     send_eeprom(f, 1, 1, 0, 64);
-    expect_fru_window_of(f, fru_chassis, sizeof(fru_chassis), 0, 64);
-    send_eeprom(f, 1, 1, 512, 64);
+    expect_area_of(f, chassis_area, sizeof(chassis_area), 0, 64);
+    send_eeprom(f, 1, 1, sizeof(chassis_area), 64);
     expect_status(f, -105);
     /* Other selectors have no known contents. */
     send_eeprom(f, 98, 1, 0, 64);
@@ -1566,7 +1551,7 @@ static void test_remote_requests(Brick *b, gconstpointer data)
     send_request(f, 9, 0x1005, 1, args, put_int(args, 1));
     expect_reply(f, not_string, sizeof(not_string));
     send_eeprom(f, 1, 2, 0, 64);
-    expect_fru_window(f, 0, 64);
+    expect_board_area(f, 0, 64);
     send_request(f, 9, 0x0003, 0, NULL, 0);
     expect_ints_at(f, 9, 2, module);
     send_request(f, 9, 0x0010, 0, NULL, 0);

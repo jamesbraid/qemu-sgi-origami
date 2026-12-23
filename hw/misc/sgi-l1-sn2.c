@@ -50,6 +50,7 @@ struct SGIL1SN2State {
     uint32_t links;
     uint32_t brick_type;
     uint32_t io_brick_type;
+    uint32_t board_type;
     uint32_t rack;
     uint32_t bay;
     uint32_t partition;
@@ -219,6 +220,15 @@ static const uint8_t l1_sn2_spd_ddr2[L1_SN2_SPD_SIZE] = {
     0x2c, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
 };
 
+/*
+ * The SHub 2 PROM adds up the nodes' weights and halts a system above the
+ * limit (its export compliance check). The unit on hardware is unknown; here
+ * it is 0.00001 weighted teraflops of Adjusted Peak Performance: 0.3 times 6.4
+ * Gflops for a 1.6 GHz Madison, against the 0.75 of the PROM's time.
+ */
+#define L1_SN2_WEIGHT_PER_CPU 192
+#define L1_SN2_WEIGHT_LIMIT   75000
+
 /* Argument-free requests: a blank L1's answers (sn2-l1.rst, "Replies"). */
 static const struct {
     uint16_t command;
@@ -229,27 +239,33 @@ static const struct {
     { 0x0001, 0, 1, { 0 } },
     /* The module word and partition follow the rack, bay and partition. */
     { 0x0003, 0, 2, { 0, 'O' } },
+    /* Firmware version: 1.62.1, a real L1's (the SHub 2 PROM wants 1.50.5). */
+    { 0x0005, 0, 3, { 1, 62, 1 } },
     { 0x0008, -104, 0, { 0 } },
     { 0x0009, 0, 1, { 0 } },
     { 0x000e, 0, 1, { 0 } },
     { 0x0012, 0, 1, { 0 } },
     { 0x0013, 0, 2, { 0, 'O' } },
     { 0x0015, 0, 1, { 0 } },
-};
-
-/* The node's 512-byte IPMI FRU: a header and an empty board area. */
-static const uint8_t l1_sn2_fru[512] = {
-    0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0xfe,
-    0x01, 0x02, 0x00, 0x00, 0x00, 0x00, 0xc0, 0xc0,
-    0xc0, 0xc0, 0xc0, 0xc1, 0x00, 0x00, 0x00, 0x7c,
+    /* The node's performance weight, then the system's limit and a flag. */
+    { 0x0016, 0, 1, { 0 } },
+    { 0x0017, 0, 2, { L1_SN2_WEIGHT_LIMIT, 0 } },
 };
 
 /*
- * The node's chassis area (selector 1): a common header and an empty chassis
- * information area, each summing to zero; contents unknown.
+ * The board (selector 2) and chassis (selector 1) information areas of an IPMI
+ * FRU, each from its own first byte: the PROM takes byte 1 as the area's
+ * length in 8 bytes and sums that much to zero, and repeats a read it rejects.
+ * Every text field is empty, the contents being unknown. The board's custom
+ * fields are the ones the PROM reads: a revision, one byte, and one more text.
  */
-static const uint8_t l1_sn2_chassis_fru[512] = {
-    0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0xfe,
+static const uint8_t l1_sn2_board_area[24] = {
+    0x01, 0x03, 0x00, 0x00, 0x00, 0x00, 0xc0, 0xc0,
+    0xc0, 0xc0, 0xc0, 0xc0, 0xc1, 0x00, 0xc0, 0xc1,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x3a,
+};
+
+static const uint8_t l1_sn2_chassis_area[8] = {
     0x01, 0x01, 0x00, 0xc0, 0xc0, 0xc1, 0x00, 0xbd,
 };
 
@@ -303,14 +319,14 @@ static bool l1_sn2_eeprom(SGIL1SN2State *s, unsigned link, uint8_t channel,
     if (v[0] == 1 && v[1] == 2) {
         warn_report_once("sgi-l1-sn2: the board information area is empty "
                          "(approximation)");
-        return l1_sn2_window(s, link, channel, l1_sn2_fru, sizeof(l1_sn2_fru),
-                             v[2], v[3]);
+        return l1_sn2_window(s, link, channel, l1_sn2_board_area,
+                             sizeof(l1_sn2_board_area), v[2], v[3]);
     }
     if (v[0] == 1 && v[1] == 1) {
         warn_report_once("sgi-l1-sn2: the chassis area is empty "
                          "(approximation)");
-        return l1_sn2_window(s, link, channel, l1_sn2_chassis_fru,
-                             sizeof(l1_sn2_chassis_fru), v[2], v[3]);
+        return l1_sn2_window(s, link, channel, l1_sn2_chassis_area,
+                             sizeof(l1_sn2_chassis_area), v[2], v[3]);
     }
     if (v[0] == 98 && v[1] == 2) {
         /* No riser fitted (the strap, *inferred*): the record is absent. */
@@ -382,11 +398,14 @@ static bool l1_sn2_request(SGIL1SN2State *s, unsigned link, uint8_t channel,
             value[0] = (s->rack << 6) | s->bay;
             value[1] = type;
         } else if (command == 0x0013) {
-            value[1] = type;
+            /* A blade names its board; a brick repeats its type letter. */
+            value[1] = s->board_type && controller != 4 ? s->board_type : type;
         } else if (command == 0x000e) {
             value[0] = link;
         } else if (command == 0x0009) {
             value[0] = s->partition;
+        } else if (command == 0x0016) {
+            value[0] = s->slab[link].cpus * L1_SN2_WEIGHT_PER_CPU;
         }
         for (unsigned j = 0; j < l1_sn2_plain[i].count; j++) {
             fields[j * 5] = 0;
@@ -408,8 +427,12 @@ static bool l1_sn2_request(SGIL1SN2State *s, unsigned link, uint8_t channel,
             return false;
         }
         for (unsigned i = 0; i < s->links; i++) {
-            /* One processor per front-side bus, at slices 0 and 2. */
-            uint32_t mask = s->slab[i].cpus > 1 ? 0x5 : s->slab[i].cpus ? 1 : 0;
+            /*
+             * A brick has one processor per front-side bus, at slices 0 and
+             * 2; a blade has one bus, with processors from slice 0.
+             */
+            uint32_t mask = s->board_type ? MAKE_64BIT_MASK(0, s->slab[i].cpus)
+                          : s->slab[i].cpus > 1 ? 0x5 : s->slab[i].cpus ? 1 : 0;
 
             value[1] += s->slab[i].cpus;
             value[n++] = mask;
@@ -856,6 +879,7 @@ static const Property l1_sn2_properties[] = {
     DEFINE_PROP_UINT32("links", SGIL1SN2State, links, 1),
     DEFINE_PROP_UINT32("brick-type", SGIL1SN2State, brick_type, 'O'),
     DEFINE_PROP_UINT32("io-brick-type", SGIL1SN2State, io_brick_type, 0),
+    DEFINE_PROP_UINT32("board-type", SGIL1SN2State, board_type, 0),
     DEFINE_PROP_UINT32("cpus", SGIL1SN2State, slab[0].cpus, 1),
     DEFINE_PROP_BOOL("dimms", SGIL1SN2State, slab[0].dimms, true),
     DEFINE_PROP_UINT32("link1-cpus", SGIL1SN2State, slab[1].cpus, 1),
