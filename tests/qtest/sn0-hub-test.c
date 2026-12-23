@@ -3482,13 +3482,11 @@ static void test_alive_signal_survives_migration(const void *data)
 
 /*
  * Round-robin execution runs one processor at a time and keeps its own
- * slice handoff, so neither an unread withdrawal nor a match read ahead of
- * the alive signal (both hold under multi-threaded execution)
- * parks anybody there.
+ * slice handoff, so an unread withdrawal, which holds under multi-threaded
+ * execution, parks nobody there.
  */
 static void test_round_robin_holds_nobody(const void *data)
 {
-    const char *shape = data;
     g_autofree SN0Image *image = g_new0(SN0Image, 1);
     g_autofree char *path = trace_file_create();
     g_auto(GStrv) records = NULL;
@@ -3499,24 +3497,318 @@ static void test_round_robin_holds_nobody(const void *data)
         return;
     }
 
-    if (g_str_equal(shape, "withdraw")) {
-        build_withdraw_image(image, false);
-    } else {
-        build_alive_image(image);
-    }
+    build_withdraw_image(image, false);
     qts = handshake_start(image, "sn0-hub-rt-round-robin", "single", path);
     qtest_qmp_assert_success(qts, "{'execute':'cont'}");
-    if (!g_str_equal(shape, "withdraw")) {
-        /* Wait until B clears its match read without holding before A goes. */
-        wait_for_register(qts, HUB_LOCAL + PI_RT_COMPARE_B, RENDEZVOUS_VALUE);
-        g_assert_cmphex(wait_for_rendezvous_result(qts, 3), ==, 1);
-        qtest_writeq(qts, SN0_USER_MAILBOX + 32, 1);
-    }
     g_assert_cmphex(wait_for_rendezvous_result(qts, 0), ==, 1);
     qtest_quit(qts);
 
     records = trace_file_take(path);
     g_assert_cmpuint(trace_count(records, "sgi_hub_rt_hold", "cpu "), ==, 0);
+}
+
+/* Round-robin gives A no turn of its own, so B ran past its match early. */
+static void test_round_robin_match_waits_for_alive(const void *data)
+{
+    g_autofree SN0Image *image = g_new0(SN0Image, 1);
+    g_autofree char *path = trace_file_create();
+    g_auto(GStrv) records = NULL;
+    QTestState *qts;
+
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+
+    build_alive_image(image);
+    qts = handshake_start(image, "sn0-hub-rt-round-robin-alive", "single",
+                          path);
+    qtest_qmp_assert_success(qts, "{'execute':'cont'}");
+    wait_for_register(qts, HUB_LOCAL + PI_RT_COMPARE_B, RENDEZVOUS_VALUE);
+    g_usleep(300 * 1000);
+    /* B has had its match for all that time and has not run on. */
+    g_assert_cmphex(cpu_heartbeat(qts, 3), ==, 0);
+    qtest_writeq(qts, SN0_USER_MAILBOX + 32, 1);
+    g_assert_cmphex(wait_for_rendezvous_result(qts, 3), ==, 1);
+    g_assert_cmphex(wait_for_rendezvous_result(qts, 0), ==, 1);
+    g_assert_cmphex(cpu_heartbeat(qts, 1) & RENDEZVOUS_ALIVE, ==,
+                    RENDEZVOUS_ALIVE);
+    qtest_quit(qts);
+
+    records = trace_file_take(path);
+    g_assert_cmpuint(trace_count(records, "sgi_hub_rt_hold",
+                                 "cpu 1 alive hold: "), ==, 1);
+    g_assert_cmpuint(trace_count(records, "sgi_hub_rt_hold_release",
+                                 "cpu 0 held_cpu 1 kind alive "), ==, 1);
+}
+
+/*
+ * Slice A posts, then reads B's comparator until the go word is written,
+ * then gives its alive signal. Slice B runs its side as soon as A posts.
+ */
+static void build_busy_first_image(SN0Image *p)
+{
+    unsigned int to_b = emit_handshake_start(p);
+    unsigned int loop;
+    unsigned int branch;
+
+    sn0_emit_i(p, SN0_OPC_SD, SN0_R_K0, SN0_R_T1, PI_RT_COMPARE_A);
+    loop = p->pos;
+    sn0_emit_i(p, SN0_OPC_LD, SN0_R_K0, SN0_R_T2, PI_RT_COMPARE_B);
+    sn0_emit_i(p, SN0_OPC_LD, SN0_R_K1, SN0_R_T2, 32);
+    branch = sn0_emit_branch(p, SN0_OPC_BEQ, SN0_R_T2, SN0_R_ZERO);
+    sn0_patch_branch(p, branch, loop);
+    emit_first_processor_alive(p);
+    sn0_emit_li(p, SN0_R_T2, 1);
+    sn0_emit_i(p, SN0_OPC_SD, SN0_R_K1, SN0_R_T2, 0);
+    emit_handshake_park(p);
+
+    sn0_patch_branch(p, to_b, p->pos);
+    emit_second_processor_match(p);
+    emit_handshake_park(p);
+}
+
+/*
+ * Slice A posts, waits for B's post, makes 1000 more Hub reads and sets word
+ * 16, then gives its alive signal once the go word is written.
+ */
+static void build_few_accesses_image(SN0Image *p)
+{
+    unsigned int to_b = emit_handshake_start(p);
+    unsigned int loop;
+    unsigned int branch;
+
+    sn0_emit_i(p, SN0_OPC_SD, SN0_R_K0, SN0_R_T1, PI_RT_COMPARE_A);
+    loop = p->pos;
+    sn0_emit_i(p, SN0_OPC_LD, SN0_R_K0, SN0_R_T2, PI_RT_COMPARE_B);
+    branch = sn0_emit_branch(p, SN0_OPC_BNE, SN0_R_T2, SN0_R_T1);
+    sn0_patch_branch(p, branch, loop);
+    sn0_emit_li(p, SN0_R_T0, 1000);
+    loop = p->pos;
+    sn0_emit_i(p, SN0_OPC_LD, SN0_R_K0, SN0_R_T2, PI_RT_COMPARE_B);
+    sn0_emit_i(p, SN0_OPC_ADDIU, SN0_R_T0, SN0_R_T0, 0xffff);
+    branch = sn0_emit_branch(p, SN0_OPC_BNE, SN0_R_T0, SN0_R_ZERO);
+    sn0_patch_branch(p, branch, loop);
+    sn0_emit_li(p, SN0_R_T2, 1);
+    sn0_emit_i(p, SN0_OPC_SD, SN0_R_K1, SN0_R_T2, 16);
+    emit_wait_for_go(p);
+    emit_first_processor_alive(p);
+    sn0_emit_li(p, SN0_R_T2, 1);
+    sn0_emit_i(p, SN0_OPC_SD, SN0_R_K1, SN0_R_T2, 0);
+    emit_handshake_park(p);
+
+    sn0_patch_branch(p, to_b, p->pos);
+    emit_second_processor_match(p);
+    emit_handshake_park(p);
+}
+
+/* Run a round-robin machine until B is halted at its match. */
+static QTestState *round_robin_park(const SN0Image *image, const char *stem,
+                                    const char *path)
+{
+    QTestState *qts = handshake_start(image, stem, "single", path);
+
+    qtest_qmp_assert_success(qts, "{'execute':'cont'}");
+    wait_for_trace(path, "sgi_hub_rt_hold", "cpu 1 alive hold: ", 1);
+    g_usleep(300 * 1000);
+    g_assert_cmphex(cpu_heartbeat(qts, 3), ==, 0);
+    return qts;
+}
+
+/* B runs on, without the alive bit, once A has spent the poll budget. */
+static void test_round_robin_halt_ends_on_the_poll_budget(const void *data)
+{
+    g_autofree SN0Image *image = g_new0(SN0Image, 1);
+    g_autofree char *path = trace_file_create();
+    g_auto(GStrv) records = NULL;
+    QTestState *qts;
+
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+
+    build_busy_first_image(image);
+    qts = handshake_start(image, "sn0-hub-rt-round-robin-budget", "single",
+                          path);
+    qtest_qmp_assert_success(qts, "{'execute':'cont'}");
+    g_assert_cmphex(wait_for_rendezvous_result(qts, 3), ==, 1);
+    g_assert_cmphex(cpu_heartbeat(qts, 1) & RENDEZVOUS_ALIVE, ==, 0);
+    g_assert_cmphex(cpu_heartbeat(qts, 0), ==, 0);
+    qtest_quit(qts);
+
+    records = trace_file_take(path);
+    g_assert_cmpuint(trace_count(records, "sgi_hub_rt_hold",
+                                 "cpu 1 alive hold: "), ==, 1);
+    g_assert_cmpuint(trace_count(records, "sgi_hub_rt_hold_release",
+                                 "cpu 0 held_cpu 1 kind alive "), ==, 1);
+}
+
+/* Hub accesses short of the poll budget leave B halted until the signal. */
+static void test_round_robin_halt_outlasts_a_few_accesses(const void *data)
+{
+    g_autofree SN0Image *image = g_new0(SN0Image, 1);
+    g_autofree char *path = trace_file_create();
+    g_auto(GStrv) records = NULL;
+    QTestState *qts;
+
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+
+    build_few_accesses_image(image);
+    qts = round_robin_park(image, "sn0-hub-rt-round-robin-few", path);
+    g_assert_cmphex(wait_for_rendezvous_result(qts, 2), ==, 1);
+    g_assert_cmphex(cpu_heartbeat(qts, 3), ==, 0);
+    qtest_writeq(qts, SN0_USER_MAILBOX + 32, 1);
+    g_assert_cmphex(wait_for_rendezvous_result(qts, 3), ==, 1);
+    g_assert_cmphex(cpu_heartbeat(qts, 1) & RENDEZVOUS_ALIVE, ==,
+                    RENDEZVOUS_ALIVE);
+    qtest_quit(qts);
+
+    records = trace_file_take(path);
+    g_assert_cmpuint(trace_count(records, "sgi_hub_rt_hold_release",
+                                 "cpu 0 held_cpu 1 kind alive "), ==, 1);
+}
+
+/* Disabling A, which could then never signal, lets B run on. */
+static void test_round_robin_halt_ends_when_the_first_stops(const void *data)
+{
+    g_autofree SN0Image *image = g_new0(SN0Image, 1);
+    g_autofree char *path = trace_file_create();
+    g_auto(GStrv) records = NULL;
+    QTestState *qts;
+    gint64 start;
+
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+
+    build_alive_image(image);
+    qts = round_robin_park(image, "sn0-hub-rt-round-robin-disable", path);
+    start = g_get_monotonic_time();
+    qtest_writeq(qts, HUB_LOCAL + PI_CPU_ENABLE_A, 0);
+    g_assert_cmphex(wait_for_rendezvous_result(qts, 3), ==, 1);
+    /* Well inside the time cap, which would also release it. */
+    g_assert_cmpint(g_get_monotonic_time() - start, <,
+                    30 * G_TIME_SPAN_SECOND);
+    g_assert_cmphex(cpu_heartbeat(qts, 1) & RENDEZVOUS_ALIVE, ==, 0);
+    qtest_quit(qts);
+
+    records = trace_file_take(path);
+    g_assert_cmpuint(trace_count(records, "sgi_hub_rt_hold_release",
+                                 "cpu -1 held_cpu 1 kind alive "), ==, 1);
+}
+
+/* A first processor that never touches the Hub lets B go at the time cap. */
+static void test_round_robin_halt_ends_at_the_time_cap(const void *data)
+{
+    g_autofree SN0Image *image = g_new0(SN0Image, 1);
+    g_autofree char *path = trace_file_create();
+    g_auto(GStrv) records = NULL;
+    QTestState *qts;
+    gint64 start;
+
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+
+    build_alive_image(image);
+    qts = round_robin_park(image, "sn0-hub-rt-round-robin-cap", path);
+    start = g_get_monotonic_time();
+    g_assert_cmphex(wait_for_rendezvous_result(qts, 3), ==, 1);
+    g_assert_cmpint(g_get_monotonic_time() - start, >=,
+                    50 * G_TIME_SPAN_SECOND);
+    g_assert_cmphex(cpu_heartbeat(qts, 1) & RENDEZVOUS_ALIVE, ==, 0);
+    qtest_quit(qts);
+
+    records = trace_file_take(path);
+    g_assert_cmpuint(trace_count(records, "sgi_hub_rt_hold_release",
+                                 "cpu -1 held_cpu 1 kind alive "), ==, 1);
+}
+
+/* A reset while B is halted restarts both, and B waits for the signal again. */
+static void test_round_robin_halt_cleared_by_reset(const void *data)
+{
+    g_autofree SN0Image *image = g_new0(SN0Image, 1);
+    g_autofree char *path = trace_file_create();
+    g_auto(GStrv) records = NULL;
+    QTestState *qts;
+
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+
+    build_alive_image(image);
+    qts = round_robin_park(image, "sn0-hub-rt-round-robin-reset", path);
+    qtest_qmp_assert_success(qts, "{'execute':'system_reset'}");
+    wait_for_trace(path, "sgi_hub_rt_hold", "cpu 1 alive hold: ", 2);
+    g_usleep(300 * 1000);
+    g_assert_cmphex(cpu_heartbeat(qts, 3), ==, 0);
+    qtest_writeq(qts, SN0_USER_MAILBOX + 32, 1);
+    g_assert_cmphex(wait_for_rendezvous_result(qts, 3), ==, 1);
+    g_assert_cmphex(wait_for_rendezvous_result(qts, 0), ==, 1);
+    g_assert_cmphex(cpu_heartbeat(qts, 1) & RENDEZVOUS_ALIVE, ==,
+                    RENDEZVOUS_ALIVE);
+    qtest_quit(qts);
+
+    records = trace_file_take(path);
+    g_assert_cmpuint(trace_count(records, "sgi_hub_rt_hold_release",
+                                 "cpu 0 held_cpu 1 kind alive "), ==, 1);
+}
+
+/* The halt is host scheduling and does not cross: B runs on the destination. */
+static void test_round_robin_halt_does_not_migrate(const void *data)
+{
+    g_autofree SN0Image *image = g_new0(SN0Image, 1);
+    g_autofree char *image_path = NULL;
+    g_autofree char *path = trace_file_create();
+    g_autofree char *tmpdir = NULL;
+    g_autofree char *uri = NULL;
+    QTestState *from, *to;
+
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+
+    build_alive_image(image);
+    image_path = sn0_image_write(image, "sn0-hub-rt-round-robin-migrate");
+    tmpdir = g_dir_make_tmp("sn0-hub-migrate-XXXXXX", NULL);
+    g_assert_nonnull(tmpdir);
+    uri = g_strdup_printf("unix:%s/migrate.sock", tmpdir);
+
+    from = qtest_initf(
+        "-M origin200 -smp 2 -bios %s "
+        "-accel tcg,thread=single -S -no-shutdown "
+        "-trace enable=sgi_hub_rt_hold*,file=%s", image_path, path);
+    to = qtest_initf(
+        "-M origin200 -smp 2 -bios %s "
+        "-accel tcg,thread=single -S -no-shutdown -incoming %s",
+        image_path, uri);
+    unlink(image_path);
+
+    qtest_qmp_assert_success(from, "{'execute':'cont'}");
+    wait_for_trace(path, "sgi_hub_rt_hold", "cpu 1 alive hold: ", 1);
+    g_usleep(300 * 1000);
+    g_assert_cmphex(cpu_heartbeat(from, 3), ==, 0);
+    qtest_qmp_assert_success(from, "{'execute':'stop'}");
+    qtest_qmp_assert_success(from,
+        "{'execute':'migrate', 'arguments':{'uri':%s}}", uri);
+    sgi_wait_migration(from, "completed");
+    sgi_wait_migration(to, "completed");
+
+    qtest_qmp_assert_success(to, "{'execute':'cont'}");
+    g_assert_cmphex(wait_for_rendezvous_result(to, 3), ==, 1);
+    g_assert_cmphex(cpu_heartbeat(to, 1) & RENDEZVOUS_ALIVE, ==, 0);
+
+    qtest_quit(to);
+    qtest_quit(from);
+    g_rmdir(tmpdir);
 }
 
 /*
@@ -7081,10 +7373,24 @@ int main(int argc, char **argv)
                         NULL, test_alive_wait_returns_after_firmware_reset);
     qtest_add_data_func("sn0/hub/alive-signal-survives-migration", NULL,
                         test_alive_signal_survives_migration);
-    qtest_add_data_func("sn0/hub/round-robin-holds-nobody/withdraw",
-                        "withdraw", test_round_robin_holds_nobody);
-    qtest_add_data_func("sn0/hub/round-robin-holds-nobody/alive", "alive",
+    qtest_add_data_func("sn0/hub/round-robin-holds-nobody", NULL,
                         test_round_robin_holds_nobody);
+    qtest_add_data_func("sn0/hub/round-robin-match-waits-for-alive", NULL,
+                        test_round_robin_match_waits_for_alive);
+    qtest_add_data_func("sn0/hub/round-robin-halt-ends-on-the-poll-budget",
+                        NULL, test_round_robin_halt_ends_on_the_poll_budget);
+    qtest_add_data_func("sn0/hub/round-robin-halt-outlasts-a-few-accesses",
+                        NULL, test_round_robin_halt_outlasts_a_few_accesses);
+    qtest_add_data_func("sn0/hub/round-robin-halt-ends-when-the-first-stops",
+                        NULL, test_round_robin_halt_ends_when_the_first_stops);
+    if (g_test_slow()) {
+        qtest_add_data_func("sn0/hub/round-robin-halt-ends-at-the-time-cap",
+                            NULL, test_round_robin_halt_ends_at_the_time_cap);
+    }
+    qtest_add_data_func("sn0/hub/round-robin-halt-cleared-by-reset", NULL,
+                        test_round_robin_halt_cleared_by_reset);
+    qtest_add_data_func("sn0/hub/round-robin-halt-does-not-migrate", NULL,
+                        test_round_robin_halt_does_not_migrate);
     qtest_add_data_func("sn0/hub/withheld-withdrawal-migrates-landed", NULL,
                         test_a_withheld_withdrawal_migrates_landed);
     qtest_add_data_func("sn0/hub/junk-uart-absent-by-default", NULL,
