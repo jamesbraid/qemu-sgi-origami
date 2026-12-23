@@ -1290,7 +1290,7 @@ controller on the Origin 3000. Its ``nmi`` lines reach the node's NMI split.
 ``power-good`` and ``node-reset-state`` are not driven by the machine
 (*approximation*: nothing reads them yet).
 
-**Catalogue.** The offerings of the topologies that accept the mode
+**Catalogue.** The topologies that accept the mode
 (``onyx3000``, ``origin3200``, ``origin3200-two-ibricks`` and the
 ``origin3200-xbrick``, ``-with-pbrick``, ``-with-pxbrick`` and
 ``-with-ixbrick`` variants) list, for each C-brick controller, an ``l1-node-link`` line (transport 0) and an
@@ -1318,7 +1318,7 @@ expectation*), comes from the topology's C-brick controller entry; the model
 states no part or revision for it (*unknown*), so the properties carry none.
 The behavioural controller is not given that entry and reports what it did.
 These lines and the controller's
-console line name the ``l1-controller`` setting, ``behavioural`` by default
+console line name the ``l1-controller`` property, ``behavioural`` by default
 (today's behaviour) or ``firmware``, which a launcher honours by running the
 board. The machine itself takes only the two options.
 

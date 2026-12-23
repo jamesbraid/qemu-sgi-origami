@@ -48,8 +48,7 @@ or keep the default.
 Start the PROM
 --------------
 
-There is no ready-made launch recipe for this machine yet, so start it
-directly. With the PROM image ``ip12prom.bin``, the console on the terminal::
+With the PROM image ``ip12prom.bin``, the console on the terminal::
 
     qemu-system-mips64 -M indigo -cpu R3000A -bios ip12prom.bin \
         -display none -serial stdio -monitor none

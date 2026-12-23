@@ -44,7 +44,7 @@ Store images and clock records
 ==============================
 
 A store is one raw file whose size is exact. The catalogue
-(``hw/mips/sgi/sgi-machines.json``) lists each machine's stores by name,
+(``hw/mips/sgi/catalogue/``) lists each machine's stores by name,
 size and initial content; :doc:`/tools/qemu-sgi-machine-init` creates them.
 The bytes in a file do not depend on the emulator that wrote it. The file's
 name is the launcher's choice: QEMU binds a store to the machine property of
@@ -88,7 +88,7 @@ and the part of every machine (:ref:`sgi-timekeepers-parts`,
 The M48T35 year cell is two BCD digits counted from the machine's year base
 (*software expectation*, :ref:`sgi-timekeepers-m48t35-calendar`). The base is
 1970 on the IP27 machines, which set none, and 1968 on every M48T35 topology
-in ``hw/mips/sgi/sgi-machines.json`` that sets one: Fuel, Origin 300, Onyx
+in ``hw/mips/sgi/catalogue/`` that sets one: Fuel, Origin 300, Onyx
 3000, Origin 3200, Origin 3400, Origin 3800, Onyx 3400 with InfiniteReality3,
 and the Origin 3900 in its IP53, IP59 and memory-node profiles. The same
 calendar reads ``0x56`` for 2026 on one and ``0x58`` on the other, so a store

@@ -752,7 +752,7 @@ None of them names a fitted part.
 Storage items
 -------------
 
-Each machine lists three writable stores in its catalogue offering,
+The catalogue lists three writable stores for each machine,
 bound through the machine property of the same name:
 
 .. list-table::
@@ -809,7 +809,6 @@ These are emulator choices for launchers, not hardware facts.
   write to ``/dev/ttyd2`` reached the backend and a reply was read back (a
   *software expectation*). Timing and flow control on a real port are
   *unknown*.
-- PROM dialogue ``none``: no launcher-driven PROM dialogue is defined.
 - Disk bus ``scsi``: the boot disk attaches to the first onboard SCSI
   controller. The reference Octane2's hardware graph places its disk at PCI
   device 0, target 1 (:ref:`sgi-measured-octane2-graph`); the physical bay
@@ -867,15 +866,13 @@ These are emulator choices for launchers, not hardware facts.
   0x1fc43730-0x1fc43744`), a *software expectation*; which index is
   ``scsi.0`` comes from model runs. The drive's block length and INQUIRY
   text follow :doc:`hardware/scsi-cdrom`.
-- Netboot adapter ``ioc3-ethernet``, the onboard IOC3's Ethernet; install
-  media ``disk-image`` and ``netboot``. The stock PROM's "Install System
+- The netboot adapter is the onboard IOC3's Ethernet. The stock PROM's "Install System
   Software" netbooted the IRIX 6.5.30 miniroot through it on the model,
   and complete installs on an Octane with SI and an Octane2 with V12
   reach the installed system's login prompt
   (:ref:`sgi-sn-launch-disk-bus`). The physical PROM's network install
   rests on the IRIX 6.5.30 ``prom(1M)`` page, not on a measurement of
-  this board. Supported guest ``irix``; default CPU model R10000 or
-  R12000.
+  this board.
 
 .. _sgi-ip30-cpu-byte-order:
 

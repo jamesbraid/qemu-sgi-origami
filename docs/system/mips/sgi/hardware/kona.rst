@@ -282,8 +282,8 @@ itself.
      - unset (the power-up depth), ``small``, ``medium``,
        ``large``, ``extra-large``
      - Refused when the pixel memory at the store's capacity cannot hold it
-       (:ref:`sgi-kona-depth`). The catalogue offers ``small`` and ``medium``
-       as the ``pixel-depth`` setting of each offering that fits a pipe,
+       (:ref:`sgi-kona-depth`). The catalogue lists ``small`` and ``medium``
+       as the ``pixel-depth`` property of each topology that takes a pipe,
        passed as ``-global sgi-kona.pixel-depth=``; it applies to every
        pipe fitted.
 

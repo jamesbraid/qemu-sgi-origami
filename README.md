@@ -71,7 +71,7 @@ functional tests.
 Machines, boards and their populations are described as data in
 [`hw/mips/sgi/models/`](hw/mips/sgi/models/). `scripts/sgi-model.py`
 validates those files and regenerates the checked-in
-`hw/mips/sgi/sgi-machines.json` and `hw/mips/sgi/sn-model.json`. After
+files in `hw/mips/sgi/catalogue/`. After
 configuring a build, install the generator's Python dependencies, then
 regenerate and test:
 

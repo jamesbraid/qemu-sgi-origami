@@ -141,9 +141,9 @@ interrupt wiring has not been measured, *unknown*.
 
 The profile creates the device with ``model=bcm5701`` and gives it the
 machine's default NIC configuration, so ``-nic`` or ``-netdev`` selects
-its network backend, and ``-nic none`` leaves it without one. The
-catalogue maps a netboot adapter to this device for ``onyx350``
-and ``tezro`` only (:ref:`sgi-sn-launch-metadata`).
+its network backend, and ``-nic none`` leaves it without one. Netboots
+through it are recorded on ``onyx350`` and ``tezro`` only
+(:ref:`sgi-sn-launch-metadata`).
 
 .. _sgi-bcm570x-access:
 

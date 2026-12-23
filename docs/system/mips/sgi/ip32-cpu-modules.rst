@@ -3,7 +3,7 @@
 .. _sgi-ip32-cpu-modules:
 
 ================================================================
-IP32 processor modules: offerings, identity words and open items
+IP32 processor modules: choices, identity words and open items
 ================================================================
 
 Used in :ref:`sgi-ip32` (the ``o2`` and ``o2plus`` machines).
@@ -88,14 +88,14 @@ The modules and the model
        (:ref:`details <sgi-ip32-cpu-modules-rm5271>`)
      - implementation ``0x28``, revision 10.0
      - not yet: the CPU definition exists (``-cpu RM5271``, see
-       :ref:`sgi-ip32-cpu-modules-rm5271-model`), no ``o2`` offering
+       :ref:`sgi-ip32-cpu-modules-rm5271-model`), no ``o2`` module
      - PRId ``0x000028a0``, FCR0 ``0x000028a0`` from the definition:
        *approximation*
    * - RM7000A, 350 MHz, 256 KiB and 1 MiB
        (:ref:`details <sgi-ip32-cpu-modules-rm7000a>`)
      - ``RM7000`` revision 3.3, FPU revision 2.0
      - no. ``-cpu RM7000A`` exists with four required inputs, and no
-       offering selects it
+       machine fits it
      - PRId ``0x00002733``, FCR0 ``0x00002720``: a model selection,
        *approximation*
    * - R10000, 195 MHz, 1 MiB
@@ -534,7 +534,7 @@ over 3 is 90 MHz, inside the 87.5 to 100 MHz processor bus clocks of CRIME
 1.5 Table 5-2, and 5 is the code the 300 MHz module is *inferred* to use,
 with no source for this module. A guest reads the chosen code, not a
 measured strap. These straps are fixed in the model data (``ip32.yaml``), not
-catalogue settings. ``x-r12000-dsd`` and ``x-r12000-sysclk-div`` on the CPU
+catalogue properties. ``x-r12000-dsd`` and ``x-r12000-sysclk-div`` on the CPU
 replace the word's DSD bit and EC field for development, and a launch without
 them is the default. Each of these words is an *approximation*; the test that
 tells it from other legal words is the Config0 read-back of a launch with no
@@ -584,8 +584,8 @@ Open items
 The RM7000A CPU definition
 ==========================
 
-``-cpu RM7000A`` is a bounded functional model of the part, with no machine
-offering. Its Config layout is not the R5000's (SE is bit 3 and TE bit 12), so
+``-cpu RM7000A`` is a bounded functional model of the part, which no machine
+fits. Its Config layout is not the R5000's (SE is bit 3 and TE bit 12), so
 it has its own policy in ``target/mips/rm7000a.c``. The properties
 ``rm7000a-ep`` (write-back pattern, 0 to 8), ``rm7000a-se``, ``rm7000a-te``
 and ``rm7000a-si`` (Config bits 21:20, 0 to 3) have no default: no source gives
@@ -720,7 +720,7 @@ the module's data, a model choice and an *approximation*. A guest reads the
 choice, not a measured strap, and each real value is *unknown*. The test that
 tells the choice from other legal values is the Config0 read-back of a launch
 that passes no strap. The ``x-`` properties on the CPU override the choice for
-development only. No catalogue setting or launcher option names them. Each
+development only. No catalogue property or launcher option names them. Each
 value is an *approximation*, approved by the owner 2026-11-29, and fixed
 module data by the owner's decision of 2026-11-29
 (:ref:`sgi-ip32-approvals`).
@@ -736,13 +736,13 @@ module data by the owner's decision of 2026-11-29
      - A fitted EC or EP that differs goes unseen.
        ``/o2/catalogue-default-straps`` reads EC 0 and EP 0;
        ``r5000-cpu-test.c`` reads back other values through the overrides
-   * - RM5271, 300 MHz (not offered)
+   * - RM5271, 300 MHz (not fitted)
      - none: EC and EP are required inputs
-     - An offering must fix both and carry the same limitation and test
-   * - RM7000A, 350 MHz (not offered)
+     - A module must fix both and carry the same limitation and test
+   * - RM7000A, 350 MHz (not fitted)
      - none: EP, SE, TE and SI are required inputs
-     - The reset state of SE and TE and the SI strap have no reading. An
-       offering must fix them and carry the same limitation and test
+     - The reset state of SE and TE and the SI strap have no reading. A
+       module must fix them and carry the same limitation and test
    * - R12000, 270 and 300 MHz (``o2``)
      - word ``0x01118a03``: DSD set, EC 5 (divide-by-3), SC code 2, SS 1,
        SB 0. EC 5 and SC 2 are *inferred* at 300 MHz. The 270 MHz module
