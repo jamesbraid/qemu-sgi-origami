@@ -405,13 +405,21 @@ runs (debugging only). The SDM says RSE spills cause no ALAT entry removal
 stores, so a peer's entry on a spilled address is dropped (*approximation*,
 on the safe side). A store whose range is unknown drops the whole table,
 which the SDM allows. If the log lapped before it was read, the reader drops
-the entries in each 1 GiB granule of RAM (address modulo 64 GiB) the writer
-stored to since, from a mask per 1024 stores. A store with an unknown range
-sets every granule, so a lap whose window holds one, in flight or done, drops
-the whole table, and so does a reader 63 chunks (64512 stores) or more behind.
-The SDM allows dropping any entry; the granule is the model's own choice
-(*approximation*). The cost per store of the mask update has not been
-measured. A lookup that always failed would be allowed by the SDM (Vol. 1,
+the entries in each 16 MiB granule of RAM (address modulo 64 GiB) the writer
+stored to since: the log keeps, for each granule, the number of the last store
+to it, so a reader any distance behind learns the same. A store with an unknown
+range counts for every granule, so a lap whose window holds one, in flight or
+done, drops the whole table. The SDM allows dropping any entry; the granule is
+the model's own choice (*approximation*). The cost per store of the granule
+update has not been measured.
+
+The PAL's test needs its entries to survive the stores other processors make
+elsewhere, however many (*software expectation*). An earlier version of the log
+kept 63 masks of 1024 stores each and dropped the whole table past that. With
+more vCPUs than host processors a vCPU can lose its host processor for longer:
+in the 16-module boots below the other vCPUs were 64,415 to 435,239 stores ahead
+when the test read the log, the test failed, and the PROM parked that processor
+(in a model run). A lookup that always failed would be allowed by the SDM (Vol. 1,
 4.4.5.3) but not by the PAL's test. The CPU is unmigratable, so entries are
 never carried.
 
@@ -1694,8 +1702,7 @@ processor in a polling loop before EFI: a *software expectation* for the
 code. That this holds across both modules, so node 1 parks and prints no
 shell, is *inferred*. What a processor that is not the boot master prints is
 *unknown*, and so is what real hardware or a SHub 2 node does. Nothing here is
-measured for more than two modules, and no four- or 16-module PROM run was
-tried.
+measured for more than two modules in those runs.
 
 Boots on the build with the SHub values read from a real Altix 350
 (:ref:`sgi-shub`), one of each, all with SAL 5.04 on an eight-processor host (in
@@ -1705,8 +1712,18 @@ a model run):
   printed ``4 CPUs on 2 nodes found.`` and ``8 CPUs on 4 nodes found.``
 - The 16-module single plane did not. All 16 modules finished their memory
   set-up, and the PROM then took its fatal-error exit, ``PAL reported a fault``,
-  19 to 20 s in. Two runs on that build and one on the build before it ended at
-  that stage; only one of them logged the reason. Its cause is *unknown*.
+  19 to 20 s in. The cause was the model's: ``PAL_TEST_PROC`` returned
+  ``0x400080006``, whose bit 34 is the ALAT test's, because the store log dropped
+  whole tables (see "ALAT" above).
+- With that fixed, 16 modules still stopped in some boots at about 33 s, on the
+  single plane and the dual plane, with ``cache_advert: timed out locking`` and a
+  reset by the PROM. The first module to lock each router held it for 10 s, as
+  long as the others wait, while it read the router's board record 11 times
+  because it could not accept it. The L1 now answers with a record it accepts
+  (:ref:`sgi-sn2-l1`), and each module's discovery ends in under 1 s. All ten boots
+  since, five of each plane, printed ``32 CPUs on 16 nodes found.`` at 35 to
+  39 s. The two left to run on
+  reached ``Shell>`` at 388 s (single plane) and 398 s (dual plane).
 - One module booted T2 Linux 26-svn (kernel 7.3.6) from a disk on the ISP12160
   to a login prompt, with both processors, the disk and the BCM5701 working.
 - The ring of two modules booted the same disk to a login prompt.
