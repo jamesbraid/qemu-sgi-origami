@@ -982,6 +982,7 @@ static const SGIIOCSerialDMAParams sgi_ioc3_sdma_params = {
     .name = "sgi-ioc3",
     .held_counts = true,
     .halt_on_dma_error = false,
+    .pace_rx = true,
 };
 
 static const SGIIOCSerialDMAOps sgi_ioc3_sdma_engine_ops = {

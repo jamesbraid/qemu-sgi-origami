@@ -42,6 +42,7 @@
 
 static void sgi_ioc_sdma_run_from(SGIIOCSerialDMAPort *p, int64_t since);
 static void sdma_update_high_water(SGIIOCSerialDMAPort *p);
+static void sdma_line_free(void *opaque);
 
 static uint32_t *sdma_reg(SGIIOCSerialDMAPort *p, hwaddr offset)
 {
@@ -976,6 +977,7 @@ void sgi_ioc_sdma_init(SGIIOCSerialDMA *d, unsigned nports,
         p->loop_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, sdma_loop_expired, p);
         p->tx_delay_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL,
                                          sdma_tx_delay_expired, p);
+        p->line_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, sdma_line_free, p);
     }
 }
 
@@ -993,12 +995,38 @@ static bool sdma_uart_looped(SGIIOCSerialDMAPort *p)
     return p->uart->mcr & UART_MCR_LOOP;
 }
 
+/*
+ * A backend has no baud rate. Unpaced, IRIX's console driver queues more in
+ * one pass than it can hand on, and never reads input again.
+ */
+static bool sdma_line_busy(SGIIOCSerialDMAPort *p)
+{
+    int64_t ahead = SGI_IOC_SDMA_RX_BURST * SGI_IOC_SDMA_RX_CHAR_NS;
+
+    if (p->line_due - qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) < ahead) {
+        return false;
+    }
+    timer_mod(p->line_timer, p->line_due - ahead + 1);
+    return true;
+}
+
+/* The line has room again: have the main loop ask the backend for more. */
+static void sdma_line_free(void *opaque)
+{
+    SGIIOCSerialDMAPort *p = opaque;
+
+    qemu_chr_fe_accept_input(&p->uart->chr);
+}
+
 static int sdma_chr_can_read(void *opaque)
 {
     SGIIOCSerialDMAPort *p = opaque;
 
     if (sdma_uart_looped(p)) {
         return 1;
+    }
+    if (sdma_line_busy(p)) {
+        return 0;
     }
     return p->saved_can_read ? p->saved_can_read(p->saved_opaque) : 0;
 }
@@ -1012,6 +1040,11 @@ static void sdma_chr_read(void *opaque, const uint8_t *buf, int size)
                       "sgi-ioc-serial-dma: port %u discarded %d character(s) "
                       "from outside while in loopback\n", p->index, size);
         return;
+    }
+    if (p->engine->params->pace_rx) {
+        p->line_due = MAX(p->line_due,
+                          qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)) +
+                      size * SGI_IOC_SDMA_RX_CHAR_NS;
     }
     if (p->saved_read) {
         p->saved_read(p->saved_opaque, buf, size);
@@ -1080,9 +1113,11 @@ void sgi_ioc_sdma_finalize(SGIIOCSerialDMA *d)
         timer_free(d->port[i].rx_timer);
         timer_free(d->port[i].loop_timer);
         timer_free(d->port[i].tx_delay_timer);
+        timer_free(d->port[i].line_timer);
         d->port[i].rx_timer = NULL;
         d->port[i].loop_timer = NULL;
         d->port[i].tx_delay_timer = NULL;
+        d->port[i].line_timer = NULL;
     }
 }
 
@@ -1098,6 +1133,8 @@ void sgi_ioc_sdma_reset(SGIIOCSerialDMA *d)
         memset(p->reg, 0, sizeof(p->reg));
         timer_del(p->rx_timer);
         p->rx_idle_count = 0;
+        timer_del(p->line_timer);
+        p->line_due = 0;
         /* The 16550's own reset empties the FIFO the character sits in. */
         timer_del(p->loop_timer);
         p->loop_due = 0;
