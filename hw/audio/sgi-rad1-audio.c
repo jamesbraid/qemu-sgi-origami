@@ -1059,22 +1059,28 @@ static bool sgi_rad1_audio_out_chunk(SGIRad1AudioChannel *c, uint8_t *ring,
     return true;
 }
 
-/* Up to `want` bytes of the voice's input, IN_LATENCY_MS behind it. */
+/*
+ * Up to `want` bytes of input. The voice's frames first wait until
+ * input-hold-ns of them are queued, so a late delivery finds some waiting.
+ */
 static size_t sgi_rad1_audio_in_take(SGIRad1AudioChannel *c, AudioBackend *be,
                                      uint8_t *pcm, size_t want)
 {
-    size_t latency = sgi_rad1_audio_chan_freq(c) *
-                     SGI_RAD1_AUDIO_IN_LATENCY_MS / 1000 *
-                     SGI_RAD1_AUDIO_HOST_CHANNELS * 2;
+    size_t hold = muldiv64(c->dev->input_hold_ns, sgi_rad1_audio_chan_freq(c),
+                           NANOSECONDS_PER_SECOND) *
+                  SGI_RAD1_AUDIO_HOST_CHANNELS * 2;
     size_t got;
 
+    if (!hold) {
+        return audio_be_read(be, c->in_voice, pcm, want);
+    }
     do {
         got = audio_be_read(be, c->in_voice, c->in_q + c->in_q_len,
                             sizeof(c->in_q) - c->in_q_len);
         c->in_q_len += got;
     } while (got && c->in_q_len < sizeof(c->in_q));
 
-    c->in_primed |= c->in_q_len >= MIN(latency, sizeof(c->in_q));
+    c->in_primed |= c->in_q_len >= MIN(hold, sizeof(c->in_q));
     if (!c->in_primed) {
         return 0;
     }
@@ -2919,6 +2925,8 @@ static const Property sgi_rad1_audio_properties[] = {
                        status_batch_ns, 0),
     DEFINE_PROP_UINT32("output-lead-ns", SGIRad1AudioState,
                        output_lead_ns, 40000000),
+    DEFINE_PROP_UINT32("input-hold-ns", SGIRad1AudioState,
+                       input_hold_ns, 50000000),
 };
 
 static void sgi_rad1_audio_class_init(ObjectClass *klass, const void *data)

@@ -642,11 +642,6 @@ typedef enum SGIRad1AudioGenlock {
 #define SGI_RAD1_AUDIO_TICK_FRAMES          8
 /* Ring bytes moved per DMA access; a whole number of frames of any type. */
 #define SGI_RAD1_AUDIO_CHUNK_BYTES          1024
-/*
- * A voice delivers a timer period at a time, behind the clock the ring is
- * read at. Input waits this long, so a late delivery leaves no hole.
- */
-#define SGI_RAD1_AUDIO_IN_LATENCY_MS        50
 #define SGI_RAD1_AUDIO_IN_Q_BYTES           32768
 /* Room for the voice's refusals: about 170 ms of 48 kHz stereo. */
 #define SGI_RAD1_AUDIO_OUT_Q_BYTES          32768
@@ -814,6 +809,7 @@ struct SGIRad1AudioState {
     uint32_t status_batch_ns;
     /* Silence queued ahead of an output stream so a late timer finds sound. */
     uint32_t output_lead_ns;
+    uint32_t input_hold_ns;
     /* While a batched slot is filled, the time it is filled for. */
     bool fill_at_valid;
     int64_t fill_at_ns;

@@ -2036,8 +2036,13 @@ static void test_io6g_rad1_input_from_host(void)
     rad1_prepare_output(qts, 0, 0);
     rad1_prepare_input(qts);
     rad1_write(qts, RAD1_REG_SHIFT_LOAD_CLOCK, RAD1_IN_ENABLE_RUN);
-    /* The input lags the file by the model's 50 ms. */
-    qtest_clock_step(qts, 80000000);
+    /* The model holds the input 50 ms (input-hold-ns): silent until then. */
+    qtest_clock_step(qts, 45000000);
+    g_assert_cmphex(rad1_read(qts, RAD1_IN_POS_A), !=, 0);
+    for (i = 0; i < RAD1_OUT_RING_BYTES; i += 4) {
+        g_assert_cmphex(rad1_ring_read(qts, RAD1_TEST_IN_RAM + i), ==, 0);
+    }
+    qtest_clock_step(qts, 20000000);
     /* A position read brings the input up to the present. */
     g_assert_cmphex(rad1_read(qts, RAD1_IN_POS_A), !=, 0);
     rad1_write(qts, RAD1_REG_SHIFT_LOAD_CLOCK, RAD1_IN_ENABLE_IDLE);
