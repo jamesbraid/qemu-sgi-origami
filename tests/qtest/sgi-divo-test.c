@@ -1678,16 +1678,77 @@ static void test_capture_refused_64(void *obj, void *data,
     check_refused(obj, alloc, &r);
 }
 
-/* A row of 2160 bytes is a 24-bit packing: five share it, none is written. */
-static void test_capture_refused_24(void *obj, void *data,
-                                    QGuestAllocator *alloc)
+/*
+ * 24 bits a pixel is 444_8: bytes R, G, B (guide figure C-11), the model's
+ * YCbCr picture converted back by the inverse of the playout matrix, which is
+ * solved here from the forward matrix rather than copied from the model.
+ */
+static void expect_rgb_row(uint8_t *row, unsigned width, unsigned k)
 {
-    Refusal r = GOOD_FIELD;
+    static const double fwd[3][3] = {
+        { 65.481, 128.553, 24.966 },
+        { -37.797, -74.203, 112.0 },
+        { 112.0, -93.786, -18.214 },
+    };
+    double det = 0, inv[3][3];
 
-    r.dwords = 540;
-    r.pages = 33;
-    r.why = "has no packing the model writes";
-    check_refused(obj, alloc, &r);
+    for (int i = 0; i < 3; i++) {
+        det += fwd[0][i] * (fwd[1][(i + 1) % 3] * fwd[2][(i + 2) % 3] -
+                            fwd[1][(i + 2) % 3] * fwd[2][(i + 1) % 3]);
+    }
+    for (int i = 0; i < 3; i++) {
+        for (int j = 0; j < 3; j++) {
+            inv[j][i] = (fwd[(i + 1) % 3][(j + 1) % 3] *
+                         fwd[(i + 2) % 3][(j + 2) % 3] -
+                         fwd[(i + 1) % 3][(j + 2) % 3] *
+                         fwd[(i + 2) % 3][(j + 1) % 3]) / det;
+        }
+    }
+    for (unsigned x = 0; x < width; x++) {
+        double v[3] = { (int)sample('a', x, k, 0) - 16,
+                        (int)sample('b', x, k, 0) - 128,
+                        (int)sample('r', x, k, 0) - 128 };
+
+        for (int c = 0; c < 3; c++) {
+            double d = 255 * (inv[c][0] * v[0] + inv[c][1] * v[1] +
+                              inv[c][2] * v[2]);
+
+            row[x * 3 + c] = d < 0 ? 0 : d > 255 ? 255 : lround(d);
+        }
+    }
+}
+
+static void test_capture_444_8(void *obj, void *data, QGuestAllocator *alloc)
+{
+    /*
+     * Pixels 0 to 3, worked by hand. R and B clamp to 0 here, so only the
+     * whole-buffer check below can tell R from B.
+     */
+    static const uint8_t first[] = { 0x00, 0x87, 0x00, 0x00, 0x8f, 0x00,
+                                     0x00, 0x93, 0x00, 0x00, 0x9b, 0x00 };
+    Divo t;
+    const unsigned row = 540 * 4, bytes = 243 * row;
+    const unsigned pages = (bytes + PAGE - 1) / PAGE;
+    g_autofree uint8_t *got = g_malloc(bytes);
+    g_autofree uint8_t *want = g_malloc(row);
+    uint64_t desc, buf;
+
+    divo_open(&t, obj, alloc);
+    capture_setup(&t, 0, 0, 720, 243, 540, 4);
+    desc = make_capture_buffer(&t, pages, &buf);
+    capture_start(&t);
+    capture_queue(&t, 0, pages, desc);
+    mb_send(&t, 12, ctl_word(CTL_DMA, 0));
+    qtest_clock_step(t.qts, NTSC_FRAME_NS);
+    check_completion(&t, find_packet(&t, PKT_DMA_DONE), 0, 0, bytes, 0);
+    read_buffer(&t, buf, got, bytes);
+    g_assert_cmpmem(got, sizeof(first), first, sizeof(first));
+    for (unsigned k = 0; k < 243; k++) {
+        expect_rgb_row(want, 720, k);
+        for (unsigned i = 0; i < row; i++) {
+            g_assert_cmpint(abs(got[k * row + i] - want[i]), <=, 1);
+        }
+    }
 }
 
 static void test_capture_refused_rice(void *obj, void *data,
@@ -2011,8 +2072,8 @@ static void divo_register_nodes(void)
                  test_capture_r242_10_l, NULL);
     qos_add_test("capture-refused-64", "sgi-divo-linc-in",
                  test_capture_refused_64, NULL);
-    qos_add_test("capture-refused-24", "sgi-divo-linc-in",
-                 test_capture_refused_24, NULL);
+    qos_add_test("capture-444-8", "sgi-divo-linc-in", test_capture_444_8,
+                 NULL);
     qos_add_test("capture-refused-rice", "sgi-divo-linc-in",
                  test_capture_refused_rice, NULL);
     qos_add_test("capture-refused-raster", "sgi-divo-linc-in",
