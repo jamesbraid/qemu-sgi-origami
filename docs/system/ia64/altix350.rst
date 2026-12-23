@@ -1534,11 +1534,10 @@ drive would name a later module.
 
 The machine reads each topology's cables, routers and module numbers from the
 catalogue, so the wiring below is the catalogue's and the qtests compare it with
-the printed tables. The catalogue lists the seven rings and the two layouts as
-offerings, ``altix350-ring.2-2`` to ``altix350-ring.2-2-2-2-2-2-2-2``,
-``altix350-single-plane.2-2-2-2-2-2-2-2-2-2-2-2-2-2-2-2`` and the same for
-``altix350-dual-plane``, each with an empty list of supported guests: only PROM
-boots of them are recorded, so no offering names a guest.
+the printed tables. The catalogue lists the seven rings as the populations
+2:2 to 2:2:2:2:2:2:2:2 of ``altix350-ring``, and the two layouts of sixteen
+modules as ``altix350-single-plane`` and ``altix350-dual-plane``. Only PROM
+boots of them are recorded, no guest.
 
 A module adds its L1 and two NUMAlink 4 connectors to the single module. The
 connectors are the SHub's two network interfaces: port 0, NI0, is the left

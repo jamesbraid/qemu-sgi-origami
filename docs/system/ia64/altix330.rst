@@ -166,15 +166,13 @@ the model; a capture of a module's PCI space must supply each one.
 Disks and the guest
 -------------------
 
-The offering ``altix330.1`` lists two disk adapters: the SAS controller's bus
-``scsi.0``, with boot target 1, and the SiI680's channel ``ide.0``. It lists
-``linux`` as its supported guest and no install media. Like the Altix 350's,
-it names no disk: the user binds one with ``--disk``, and the PROM's EFI shell
-boots it through the disk's own loader. The claim is one distribution: RHEL
+The catalogue lists two disk adapters: the SAS controller's bus
+``scsi.0``, with boot target 1, and the SiI680's channel ``ide.0``. The
+PROM's EFI shell boots a disk through the disk's own loader. The recorded
+guest is one distribution: RHEL
 5.11 for Itanium, installed once from its DVD by a hand-typed launch and then
 booted to a login prompt three times through ``run linux``
-(:ref:`altix330-linux`). Other kernels and the install through the launcher are
-not claimed.
+(:ref:`altix330-linux`). Other kernels are not claimed.
 
 .. list-table::
    :header-rows: 1
@@ -185,7 +183,7 @@ not claimed.
      - The part's four phys are *established* (LSI's host adapter guide, as
        the device page cites it). How many the board wires out, and which phy
        holds a 330's system disk, is *unknown*. The model's bus takes targets
-       0 to 7, so the other four are left out of the offering.
+       0 to 7, so the other four are left out of the description.
    * - Boot target 1
      - *approximation*: the family's convention for a disk the PROM boots,
        not a fact about a 330.
@@ -248,7 +246,7 @@ module, the memory and processor tests, ``Found 1 objects (1 chipsets, 0 routers
 discovery, the runtime and EFI loads, a topology table with one PCI segment for
 each of the PIC's two buses, the generated ACPI tables, the boot menu and
 ``Shell>``. Nothing was typed at the shell, and ``-smp 2`` was not run. A second run, started
-by the harness launcher from the catalogue's offering, reached ``Shell>`` the same way
+by a launcher from the catalogue, reached ``Shell>`` the same way
 in 74 s on a host at load 167 (in a model run).
 
 With a SAS disk on the controller the stock PROM publishes it (in a model run,
@@ -399,15 +397,12 @@ Model limits
 - No Ethernet or USB controller and no bridges: see the table above. The IDE
   controller is stages 1 and 2a only and takes one ATAPI CD (``-drive
   if=ide,media=cdrom,index=0``), refusing any other ``if=ide`` drive. The
-  SAS controller takes ``-drive if=scsi`` disks, and the offering lists
-  its bus (:ref:`altix330-disks`), so the launcher can place one. The offering
-  lists the adapter as its boot adapter: no offering here names a disk, and
-  the launcher gives the machine none. The draft the runs used also listed
-  Linux with a user-bound disk.
+  SAS controller takes ``-drive if=scsi`` disks, and the catalogue lists
+  its bus (:ref:`altix330-disks`).
 - No L2, and the L1's answers are the 350's (*approximation*).
 - One module only, and no NUMAlink peer.
-- The catalogue lists one offering, ``altix330.1`` (one processor, the only
-  population that has run). ``-smp 2`` builds but has no offering.
+- The catalogue lists one population, one processor, the only one that has
+  run. ``-smp 2`` builds without ``population=``.
 - ``emu-id`` and ``mac`` are accepted and range-checked, as on the Altix 350,
   so a launch can give them. Nothing reads them: the machine has no NIC, and
   the L1 takes no serial from them, so the PROM's warning that it cannot

@@ -118,7 +118,9 @@ disk at id 0, each size below was started once:
                           (*observed*)
 ========================= ===================================================
 
-The catalogue offers 64, 128 and 192 MiB and defaults to 128. The sizes
+The catalogue offers 64, 128 and 192 MiB and defaults to 128. A machine
+started with ``topology=``, ``nodes=``, ``population=`` or ``processor=`` takes
+only those; plain ``-M magnum`` takes any size up to 256 MiB. The sizes
 between the ones listed were not tried, and whether the PROM's 64 MiB step
 is its rule or a coincidence of the sizes tried is *unknown*. Why 224 and 256
 MiB hang is *unknown*.
@@ -193,7 +195,7 @@ Whether NT's driver brings it up and whether the PROM can boot from it are
 controller takes the address its ``-nic`` names, and with none QEMU's default
 ``52:54:00:12:34:56``, which every such machine shares. No source gives the
 address of a real Magnum, so the catalogue lists the NIC as derived and a
-launcher makes the address: the offering's ``emu-id-prefix`` (``52:54:00``,
+launcher makes the address: the network's ``emu-id-prefix`` (``52:54:00``,
 QEMU's own locally administered prefix) followed by an emu-id of 0 to 4095 as
 24 bits, named on the ``-nic``. That keeps two machines on one host apart and
 claims nothing about a real unit (*approximation*). The emu-id sets the

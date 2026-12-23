@@ -1429,8 +1429,7 @@ connector empty, as ``-vga none`` does (:ref:`sgi-ip35-graphics`). Drop
 to fit a V12.
 
 Booting IRIX from here needs a disk on ``scsi.0``, the first onboard SCSI
-controller, or a netboot through the IOC3. :ref:`sgi-sn-launch-metadata`
-lists each product's launch hints.
+controller, or a netboot through the IOC3 (:ref:`sgi-sn-launch-metadata`).
 
 .. _sgi-ip35-graphics:
 

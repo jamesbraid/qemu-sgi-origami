@@ -10,7 +10,7 @@ The Altix 4700 is the SHub 2 generation of the Altix line: compute blades in a
 backplane. The ``altix4700`` machine builds the smallest configuration the
 stock SHub 2 PROM's first console request needs, so that the PROM can run from
 reset. No such run has happened yet. It cannot boot an operating system, and no claim is made that one runs on it.
-The shipped catalogue does not list the offering: the model input marks the
+The shipped catalogue does not list the topology: the model input marks the
 target ``planned``, and the catalogue lists only what the tree builds and has
 run to the EFI shell.
 
@@ -126,8 +126,8 @@ Altix 4700 catalogue entry
 
 The product is ``altix4700``, the machine type, as ``origin3000`` serves the
 Origin 3200, 3400 and 3800 topologies. Its one topology, ``altix4700-iru``, is
-the machine default, and its one offering is ``altix4700-iru.2`` with the
-machine option ``altix4700,topology=altix4700-iru,nodes=1``. The assembly is
+the machine default, with one population of two processors on one node:
+``altix4700,topology=altix4700-iru,nodes=1,population=2``. The assembly is
 ``ip65``.
 
 The topology is one IRU holding one two-processor compute blade and no base I/O
@@ -170,15 +170,15 @@ interfaces, NI0 and NI1. The IRU has one L1 and four NUMAlink 4 routers.
   12 MiB mapped at ``0xff400000``. That it is the image for the 4700 is SGI's
   package statement, *established* as a statement and not as a boot. No
   firmware bytes are distributed with QEMU.
-- The offering has no flash store and no firmware initial image: the SHub 2
+- The topology has no flash store: the SHub 2
   flash layout has not been read, so ``-bios`` is the only firmware input and a
   store is added when it has.
 - Memory is 2 GiB for each node and the processor is the Madison at 1.6 GHz,
   both an *approximation*: SHub 2 memory discovery is not read. The L1 serves
   a DDR2-style DIMM record so the PROM's bank arithmetic gives 2 GiB (an
   *approximation*; the L1 page has the bytes and the evidence).
-- The offering lists no guest and no install medium, since no disk path exists
-  without a base I/O blade.
+- No guest can be installed, since no disk path exists without a base I/O
+  blade.
 
 The Altix 450 has no entry. Its node chip is not named by any document and
 whether its blades are the 4700's is *unknown*. Layouts of more than one blade

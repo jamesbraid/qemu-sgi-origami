@@ -83,14 +83,14 @@ board.
    * - ``-M o2,processor=r5000-200mhz-1mb -cpu R5000,...``
      - one R5000, 200 MHz, 1 MiB secondary cache
      - 1 GiB by default (:ref:`sgi-ip32-memory`)
-     - a catalogue offering (:ref:`sgi-ip32-r5000`); IRIX 6.5.30 boots on
+     - a catalogue processor (:ref:`sgi-ip32-r5000`); IRIX 6.5.30 boots on
        the model (:ref:`sgi-ip32-model-boots`), which is not a
        qualification of the module
    * - ``-M o2,processor=r12000-300mhz-1mb -cpu R12000``
      - one R12000, 270 or 300 MHz with 1 MiB, or 400 MHz with 2 MiB,
        secondary cache
      - 1 GiB by default (:ref:`sgi-ip32-memory`)
-     - catalogue offerings with approximated Config straps
+     - catalogue processors with approximated Config straps
        (:ref:`sgi-ip32-cpu-modules-r12000`); IRIX 6.5.30 boots on the model
        with the 270 MHz module, and with the 300 MHz module on an earlier
        build (:ref:`sgi-ip32-model-boots`); the 400 MHz module has booted
@@ -114,25 +114,10 @@ Every other part is the same in both. The catalogue's configurations
 the O2+ product layer extends the O2's and changes only the name and the
 default processor module.
 
-The two products are presets of one system. They share every part of the
-board and differ in the name the catalogue gives them (``O2``, ``O2+``) and
-the module they launch with. ``o2plus`` keeps its own machine type only
-because its catalogue ``machine-options`` value, ``o2plus``, was issued
-before the presets existed and a reader of the catalogue may hold it; the
-machine type adds no code of its own, since QEMU registers one machine type
-for each IP32 product the catalogue lists, and ``-M o2plus`` is to be
-removed at the next machine-list version. Each offering of the two products
-carries optional catalogue fields that a reader of catalogue version 3
-ignores: ``product-name``, ``base-system`` (``ip32``), ``default-parts``
-(the processor module, system board, graphics and memory it launches
-with), ``changeable-parts`` (the modules ``--cpu`` and the sizes
-``--memory`` accept, with their display names and, for a module, the
-offering that launches with it). Only the default offering of each
-product, the preset, carries these fields; every other offering of the
-product is a part of a preset, named by some preset's ``changeable-parts``,
-and a machine list hides it. A module whose offering requires a setting
-with no default is named all the same, and that offering's settings say
-what the user must supply; none has one now.
+The two machine types build one system. They share every part of the board
+and differ in the module they launch with. ``o2plus`` adds no code of its
+own and is to be removed at the next machine-list version; ``-M
+o2,processor=r12000-400mhz-2mb`` builds the same machine.
 
 .. _sgi-ip32-processor:
 
@@ -187,14 +172,14 @@ CPU byte order
 
 The shipped O2 runs big-endian code: the stock PROMs and IRIX are
 big-endian, *software expectation* from the PROM images. The ``o2`` machine
-offers the catalogue setting ``big-endian``, which sets the CPU's own
+takes the catalogue property ``big-endian``, which sets the CPU's own
 ``big-endian`` property (``-global mips64-cpu.big-endian=off``) and defaults
 to the CPU's default, on. Off stands in for a mode PROM reprogrammed
 little-endian: the R10000 and R5000 take their byte order at reset from a
 mode stream (:ref:`sgi-crime-byte-order`, :ref:`sgi-r10000-config`), but
 the module's wiring is *unknown* and no hardware shows a little-endian CPU on
-CRIME or MACE, so the setting is an *approximation*. No R12000 offering
-carries it, and the machine refuses a little-endian R12000 with "requires a
+CRIME or MACE, so the property is an *approximation*. No R12000 module
+lists it, and the machine refuses a little-endian R12000 with "requires a
 big-endian CPU".
 
 The machine reads the property instead of forcing it, and gives the value to
@@ -240,7 +225,7 @@ system interface, which is not an O2 bus clock, and no source gives this
 module's clock. EP 0 is the lowest legal code and a model choice with no
 source behind it. The fitted values are *unknown*. A guest that reads
 Config sees the chosen straps, not measured ones. The values are fixed in
-the module, not catalogue settings; ``-cpu R5000,x-r5000-ec=N,x-r5000-ep=N``
+the module, not catalogue properties; ``-cpu R5000,x-r5000-ec=N,x-r5000-ep=N``
 overrides them for development. The test that tells the choice apart from
 other legal values is the Config0 read-back: ``/o2/catalogue-default-straps``
 launches the module with no strap given and reads EC 0 and EP 0, and
@@ -348,7 +333,7 @@ valid bit and no 64 MiB size (:doc:`hardware/crime`), a *software
 expectation* of the stock PROM and the IRIX 6.5.30 kernel
 (:src:`ip32-prom-4.18`). A mix of bank sizes is not modelled. Memory
 slots and extra RAM are refused. The catalogue lists these sizes for
-the O2 and O2+ offerings, with 1 GiB as the default.
+the O2 and O2+, with 1 GiB as the default.
 
 An address that a bank control selects but no DIMM backs answers reads
 with zero and drops writes, without a bus error. The stock PROM hangs on
@@ -526,7 +511,7 @@ Topology diagrams
 
 The diagram is drawn from the machine catalogue when the manual is
 built. It shows the node the machine builds and the devices its
-offerings list, and no wiring, because the catalogue states none; the
+description lists, and no wiring, because the catalogue states none; the
 wiring is in :ref:`sgi-ip32-components` with its ratings.
 
 .. sgi-diagram:: ip32
@@ -971,10 +956,10 @@ Each is an *approximation* the owner decided, directly:
   the archived runs that passed ``1`` also reached the IRIX login.
 
 On 2026-11-29 the owner decided that the four CPU straps (R5000 EC and EP,
-R12000 DSD and SysClkDiv) are fixed module data. They are not catalogue
-settings, the launcher passes none of them, and the ``x-`` CPU properties
-stay as developer overrides. The four board settings above remain catalogue
-settings with these defaults.
+R12000 DSD and SysClkDiv) are fixed module data. They are not machine
+properties, and the ``x-`` CPU properties
+stay as developer overrides. The four board inputs above are machine
+properties with these defaults.
 
 This records the owner's decision and is not independent review: a model
 change still needs a reviewer, and the approval says nothing about the
@@ -1036,7 +1021,7 @@ with 1 MiB.
 
 What these runs do not show: the fitted R5000 EC and EP and the R12000 DSD
 and SysClkDiv straps stay *unknown*; no hardware measurement is behind any
-of them. The RM5271 and RM7000A have no O2 offering in this tree, so no
+of them. No O2 in this tree fits the RM5271 or RM7000A, so no
 guest ran on either.
 
 .. _sgi-ip32-limits:
@@ -1098,7 +1083,7 @@ Tests
   UART, flash and RAM accesses at each width, and a read of GBE's
   ``DEVICE_ID``.
 - ``tests/qtest/sgi-catalogue-launch-test.c``: launches every catalogue
-  offering, including ``o2`` and ``o2plus``, with synthetic inputs.
+  configuration, including ``o2`` and ``o2plus``, with synthetic inputs.
 - ``scripts/tests/test_sgi_model_ip32.py``: the catalogue's two
   configurations.
 

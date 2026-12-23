@@ -110,7 +110,7 @@ Products
    * - ``origin350``
      - ``origin350-ip53`` (default), ``origin350-ip59``
      - four R16000, 700 MHz, 4 MiB; or 800 MHz, 8 MiB with
-       ``processor=`` (:ref:`sgi-ip53-offerings`)
+       ``processor=`` (:ref:`sgi-ip53-processor-choices`)
      - 2 GiB
      - IP53 ``030-1868-001`` revision C; ``030-1959-003`` revision C with
        the 800 MHz part
@@ -123,7 +123,7 @@ Products
      - ``tezro-ip53``, ``tezro-ip59``, ``tezro-one-processor``,
        ``tezro-rack-ip53``, ``tezro-rack-ip59`` (one must be named)
      - one, two or four R16000, 700 MHz, 4 MiB; or four R16000, 800 MHz,
-       4 or 8 MiB, with ``processor=`` (:ref:`sgi-ip53-offerings`);
+       4 or 8 MiB, with ``processor=`` (:ref:`sgi-ip53-processor-choices`);
        the :ref:`interface board <sgi-model-vocabulary>` is part of the
        topology name; ``-smp`` picks the population
      - 4 GiB
@@ -164,15 +164,15 @@ A Bedrock has two processor interfaces with two processors each. The
 machine populates them diagonally: a two-processor node fits interface 0
 position A and interface 1 position A first (``sn1-topology.c``).
 
-.. _sgi-ip53-offerings:
+.. _sgi-ip53-processor-choices:
 
-Processor offerings
-~~~~~~~~~~~~~~~~~~~
+Processor choices
+~~~~~~~~~~~~~~~~~
 
-An IP53 node board's processors are soldered to it, so each offering is
+An IP53 node board's processors are soldered to it, so each choice is
 a board's part with its own revision, cache, cache clock, reset word and
-flash word, not a free choice of clock and cache. The first offering of
-each machine is its default; ``processor=`` names another, and an offering
+flash word, not a free choice of clock and cache. The first processor of
+each topology is its default; ``processor=`` names another, and one
 that is not listed is refused with the ones that are.
 
 .. list-table::
@@ -207,13 +207,13 @@ that is not listed is refused with the ones that are.
      - ``0x549caf85``, tap ``0xa``
      - ``030-1959-003``
 
-The Origin 350 offers the 700 MHz and the 800 MHz, 8 MiB parts. The Tezro
-offers all three, on both its single-enclosure and rack topologies;
+The Origin 350 takes the 700 MHz and the 800 MHz, 8 MiB parts. The Tezro
+takes all three, on both its single-enclosure and rack topologies;
 the 800 MHz boards are four-processor boards, so the one- and
 two-processor Tezro keeps its 700 MHz part. The id carries the revision
 because the Onyx 350's 800 MHz, 8 MiB part is revision 3.0
-(``0x0f50``), so the two share a clock and cache and not an id. An
-offering fits its board's flash word, the L1's node-board record and CPU
+(``0x0f50``), so the two share a clock and cache and not an id. Each
+choice fits its board's flash word, the L1's node-board record and CPU
 context, the processor clock and the Config0 reset word together.
 
 Published inventories print each tuple with its part, cache clock and tap
@@ -297,7 +297,7 @@ Supported devices
   tower's IO9 head: :doc:`hardware/ti-pci2050`, :doc:`hardware/sgi-dm8`
 - DS1744 timekeeper: :doc:`hardware/timekeepers`
 - Origin 3000 :term:`bricks <brick>`, including the Cx-brick the Origin 3900
-  offerings build and the IP53 module layers (reference compositions):
+  topologies build and the IP53 module layers (reference compositions):
   :doc:`hardware/bricks`
 - R16000 processor: :doc:`hardware/r10000`
 - VPro graphics: :doc:`hardware/odyssey` and :doc:`hardware/graphics`
@@ -1046,8 +1046,7 @@ the start of ``-M`` change:
      - four processors, 8192 MB
 
 Booting IRIX from here needs a disk on ``scsi.0``, the first onboard SCSI
-controller, or a netboot through the BCM5701 where the profile names it.
-:ref:`sgi-sn-launch-metadata` lists each product's launch hints.
+controller, or a netboot through the BCM5701 (:ref:`sgi-sn-launch-metadata`).
 
 .. _sgi-ip53-graphics:
 

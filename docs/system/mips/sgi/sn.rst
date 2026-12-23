@@ -159,24 +159,27 @@ points and configuration block (:doc:`prom-image`).
 The catalogue
 -------------
 
-The catalogue is ``hw/mips/sgi/sgi-machines.json``, embedded in the
-emulator one record at a time and parsed record by record by
-``hw/mips/sgi/sgi-machines.c``: a start parses each machine class's default
-topology, and others on demand. The ``query-sgi-machines`` QMP command
-returns the whole embedded catalogue (``SGIMachines`` in
-``qapi/sgi-machines.json``), so a package build can read the catalogue from
-the binary it ships. The document has two sections:
+The catalogue is the directory ``hw/mips/sgi/catalogue/``, one file for each
+topology, generated from the model files and embedded in the emulator. Each
+file has two parts:
 
-- ``topologies`` are what the builder reads. Each names every node,
-  module, fabric link, I/O board and controller of one configuration.
-- ``offerings`` are what only launch tools read. An offering is one
-  accepted population a launcher may select. It carries the ``-M`` value
-  that selects it (``machine-options``), every writable store the machine
-  has (``storage``, with each store's size and starting contents) and the
-  firmware images that initial content is built from (``init-inputs``).
+- ``build`` is what the builder reads (``SGIModelTopology`` in
+  ``qapi/sgi-topologies.json``). It names every node, module, fabric link,
+  I/O board and controller, and stays inside QEMU.
+  ``hw/mips/sgi/sgi-machines.c`` parses each machine class's default
+  topology at start, and others on demand.
+- ``describe`` is what can be configured (``SGITopology`` in
+  ``qapi/sgi-machines.json``): the accepted processor populations, the
+  processors with the memory each takes, every writable store with its size
+  and starting contents, the firmware images, the SCSI buses, networks and
+  serial lines, the graphics and board slots, and the properties.
 
-A topology is a wiring. An offering is a launchable choice of one
-topology and one population of it. The machine never reads an offering.
+The ``query-sgi-machines`` QMP command returns the descriptions of the
+machines the running binary registers, so a package build can read them from
+the binary it ships. They hold no launch policy: the disk to boot, the guest,
+the PROM dialogue and the display are the caller's. ``check-sgi-machine``
+takes one choice of topology, population, processor, memory, pipes and boards
+and returns what is wrong with it, before a launch.
 
 .. _sgi-sn-topology:
 
@@ -294,8 +297,8 @@ further settings, ``geometry``, ``rm-type``, ``rm-count``,
 every slot QEMU can put a pipe in, with a plain description, the
 ``-device`` properties that reach it, the families it takes, each
 family's products with every setting's values and default, the pipe the
-machine fits by default, whether a launcher should offer the topology
-without a pipe, and the reason for each combination it refuses. It lists
+machine fits by default, whether the topology suits a launch without a
+pipe, and the reason for each combination it refuses. It lists
 only what QEMU builds: a product or value it does not model appears
 nowhere, not even as a refusal. The products, their names and every
 setting's values live once in
@@ -619,11 +622,11 @@ they are the four :term:`IOC4` serial ports (:ref:`sgi-ip35-firmware`). A
 one-chassis machine uses lines 0 to 4. ``junk-uart`` has no effect on
 IP35.
 
-An Origin 3000 offering with an I-brick on a later node lists that
+An Origin 3000 topology with an I-brick on a later node lists that
 I-brick's IOC3 serial port A as ``ioc3-a-nodeN`` (a ``second-port``,
 line ``5N+1``) and ``ioc3-a-nodeN-record`` (a ``record``, line
 ``5N+3``). The I-brick's IOC3 has one serial port, so port B and its
-record are not listed. With two I-bricks each ``scsi-adapters`` entry
+record are not listed. With two I-bricks each ``scsi-buses`` entry
 also says which node's I-brick carries it, with ``node``. These are
 catalogue facts about how the machine numbers its lines, not hardware
 facts. The catalogue-launch qtest checks that each listed chardev
@@ -755,52 +758,41 @@ migrates. On SN1 the L1 owns power and reset (:doc:`hardware/l1`).
 
 .. _sgi-sn-launch-metadata:
 
-Launch metadata
-===============
+Console, boot disk and netboot
+==============================
 
-Each product's catalogue offering carries hints for launch tools: the
-console port, the firmware dialogue a launcher drives, the disk bus,
-the netboot adapter and the guests and install media it supports. The
-machine does not act on them. They are emulator and harness choices, not
-hardware facts. Where a hardware fact backs a choice, the device and
-product sections of these pages state it. Each offering also lists every
-writable store the machine has and the firmware images that initial
-content is built from, described under :ref:`sgi-sn-storage`.
+What a launcher needs to reach a guest. The description names the serial
+lines, buses and networks; which of them to use is the launcher's choice.
 
 .. list-table::
    :header-rows: 1
 
    * - Products
      - Console
-     - PROM dialogue
      - Disk bus
-     - Netboot adapter
+     - Netboot
      - Default ``-cpu``
    * - ``origin200``, ``origin2000``, ``onyx2``
-     - ``ioc3-serial-a``
-     - ``ip27-menu``
+     - IOC3 serial port A
      - ``scsi.0``
-     - ``ioc3-ethernet``
+     - IOC3 Ethernet
      - R10000, or R12000 with ``processor=r12000-270mhz-4mb`` on
        ``origin200``
    * - ``origin300`` and its variants, ``fuel``
-     - ``l1-uart``
-     - ``ip35-l1-prompt``
+     - L1
      - ``scsi.0``
-     - ``ioc3-ethernet``
+     - IOC3 Ethernet
      - R14000
    * - ``octane``, ``octane2``
-     - ``ioc3-serial-a``
-     - ``none``
+     - IOC3 serial port A
      - ``scsi``
-     - ``ioc3-ethernet``
+     - IOC3 Ethernet
      - R10000, R12000
    * - ``origin350``, ``onyx350``, ``tezro``, ``onyx4``
-     - ``l1-uart``
-     - ``none``
+     - L1
      - ``scsi.0``
-     - ``bcm5701-ethernet`` (``onyx350``, ``tezro``), ``unsupported``
-       (``origin350``, ``onyx4``)
+     - BCM5701 (``onyx350``, ``tezro``), none recorded (``origin350``,
+       ``onyx4``)
      - R16000
 
 .. _sgi-sn-launch-console:
@@ -808,60 +800,43 @@ content is built from, described under :ref:`sgi-sn-storage`.
 Console
 -------
 
-``ioc3-serial-a`` means the first IOC3 UART on the console base I/O
-board. ``l1-uart`` means the L1 system controller's serial line, which
-the IP35 PROM's console sits behind. The choice names the port the stock
-PROM's own monitor uses on the model. It does not claim which physical
-connector a user must use. :ref:`sgi-sn-serial-order` gives the order
-of the lines.
+IOC3 serial port A is the first IOC3 UART on the console base I/O board. L1
+is the L1 system controller's serial line, which the IP35 PROM's console sits
+behind: the ``L1`` prompt comes first, and Ctrl-D passes
+through it to the PROM. The description marks the line with kind
+``console``. That is the port the stock PROM's own monitor uses on the
+model; it does not claim which physical connector a user must use.
+:ref:`sgi-sn-serial-order` gives the order of the lines.
 
-.. _sgi-sn-launch-dialogue:
-
-PROM dialogue
--------------
-
-``ip27-menu`` is the IP27 PROM's maintenance menu and command monitor.
-``ip35-l1-prompt`` is the L1 prompt in front of the IP35 PROM, which a
-launcher passes through before the PROM's own menu. ``efi-shell`` is the
-EFI shell (prompt ``Shell>``) an IA-64 PROM drops to, followed by the
-disk's boot loader. ``none`` means no launcher-driven dialogue is
-defined. These name what a launcher scripts, not a hardware behaviour.
+The stock IP35 PROM keeps its console choice in the boot flash, and a new
+machine's flash holds only the PROM image. On the model a Fuel's PROM 6.210
+started from such a flash showed its maintenance menu on the L1, with both
+IOC3 streams empty, and only ``console ioc3`` moved later boots to IOC3
+serial port A. This is not a physical Fuel's factory setting. IOC3 ports A
+and B are Serial 1 and 2 on the Fuel's rear panel.
 
 .. _sgi-sn-launch-disk-bus:
 
-Disk bus and other hints
-------------------------
+Boot disk and netboot
+---------------------
 
-The disk bus is the QEMU SCSI bus id a launcher attaches the boot disk
-to. ``scsi.0`` is the first onboard SCSI controller's bus on every
-Scalable Node machine, and ``scsi`` is the Octane's. On the Origin 3200
-it is the I-brick's Fibre Channel loop, which ``scsi-adapters`` lists as
-type ``fc-loop``. The netboot adapter names the device a launcher uses
-for the stock PROM's netboot. ``unsupported`` means the offering names
-none. The Origin 200
-offering also asks launchers without a display to pass
-``debug-leds=off``. The Onyx2 offerings reuse the
-Origin 2000 module's dialogue, console and disk bus, since they are
-built on the same IP27 node boards and stock PROM.
+``scsi.0`` is the first onboard SCSI controller's bus on every Scalable Node
+machine, and ``scsi`` is the Octane's. On the Origin 3200 it is the I-brick's
+Fibre Channel loop, which ``scsi-buses`` lists as type ``fc-loop``. Each bus
+gives the target the stock PROM boots from as ``boot-target``.
 
 A CD-ROM on the bus reports a vendor and product text that the stock
 PROMs and IRIX treat as set out in :ref:`sgi-cdrom-identity`.
 
-The install media list ``netboot`` where the harness installs IRIX by
-booting the miniroot over the netboot adapter from an install server,
-the PROM's "Install System Software" from a remote directory. The IRIX
-6.5.30 ``prom(1M)`` page documents that menu choice and its network
-source for SGI PROMs generally. Every offering of the IP27 products, the
-Octane, the Octane2, the Origin 300 and the Fuel lists both
-``disk-image`` and ``netboot``. The ``onyx350`` and ``tezro`` offerings
-list ``netboot`` alone, and the ``origin350`` and ``onyx4``
-offerings list none. ``disk-image`` means a launcher can boot an
-installed disk image.
+The table's netboot column names the device the stock PROM netboots through
+on the model. The PROM's "Install System Software"
+from a remote directory boots the IRIX miniroot over it; the IRIX 6.5.30
+``prom(1M)`` page documents that menu choice and its network source for SGI
+PROMs generally.
 
-The Origin 300 offering lists identity inputs a launcher may supply: raw
-chassis, board and SPD EEPROM records, a brick serial and L1 debug
-switches. These are model inputs that replace synthetic defaults. The
-machine's own identity values are marked synthetic and are not taken
+The identity inputs of an Origin 300, raw chassis, board and SPD EEPROM
+records, a brick serial and L1 debug switches, replace synthetic defaults.
+The machine's own identity values are marked synthetic and are not taken
 from any real machine.
 
 .. _sgi-sn-devices:

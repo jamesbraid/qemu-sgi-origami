@@ -555,7 +555,7 @@ processors from R14K/500 (2 MB L2) to R16K/900 MHz (8 MB L2) at 600, 700
 and 800 MHz, both establish it. Both are Fuel sources, so they show the
 part, not a C-brick fitted with it, and no capture of an Origin 3000
 C-brick with one exists; SGI's own Origin 3000 data sheet of that time
-lists an R16000 only for the Cx-brick. These offerings are therefore an
+lists an R16000 only for the Cx-brick. This processor choice is therefore an
 *approximation*: the values below are model choices, each marked with
 what it rests on, and the option does not claim to be what a shipped
 C-brick presents.
@@ -592,7 +592,7 @@ Origin 3200 with an I-brick on each C-brick
 ``-M origin3000,topology=origin3200-two-ibricks`` is the ``origin3200``
 brick set with a second I-brick on the second C-brick's ``XIO (II)``
 connector. It is model only: no source documents it and no inventory shows
-it, and the display name and description say so. The guide allows two I/O
+it, and its description says so. The guide allows two I/O
 bricks of which one is an I-brick (:src:`007-4311-002 p. 87`) but names no
 second I-brick. Each I-brick keeps widgets 14 and 15 and is told apart by
 its host C-brick's module, as the Origin 300 two-module inventories name
@@ -1203,7 +1203,7 @@ the composition (*approximation*). The first C-brick carries the I-brick,
 as in ``origin3200``.
 
 The machine builder checks the four links like any other cable, then
-refuses to build them, so the chained P-brick is not built; the offering
+refuses to build them, so the chained P-brick is not built; the topology
 builds the flattened form instead (:ref:`sgi-sn-origin3200-pbrick`). The
 XBridge model takes one host port, and a downstream chip's mode is not
 given by any source cited here (*unknown*). Also *unknown* are whether U1 and U2 present each head
@@ -1290,14 +1290,14 @@ Model limits:
   Cx-brick node board is an IP53 board of its own kind, cabled like an IP35
   C-brick, and is accepted (:ref:`sgi-sn-origin3900-ixbrick`).
 * The middle PIC's own heads carry no device, and the model logs that
-  at build time. Only the IX-brick offerings fit the IX-brick's IO9, on an
+  at build time. Only the IX-brick topologies fit the IX-brick's IO9, on an
   outer PIC (:ref:`sgi-sn-origin3200-ixbrick`,
   :ref:`sgi-sn-origin3900-ixbrick`); the builder's
   own enclosure leaves bus 1 slot 1 empty.
-* The catalogue offers each brick on a C-brick's XIO (II) connector in an
+* The catalogue has each brick on a C-brick's XIO (II) connector in an
   Origin 3200: ``origin3200-with-pxbrick`` and ``origin3200-with-ixbrick``
   (:ref:`sgi-sn-origin3200-pxbrick`, :ref:`sgi-sn-origin3200-ixbrick`).
-  The PX-brick offering is inferred, since no source pairs one with an IP35
+  The PX-brick topology is inferred, since no source pairs one with an IP35
   C-brick. In both, the outer PICs are boards on the middle PIC's ports.
   The builder test also builds the enclosures alone.
 
@@ -2099,7 +2099,7 @@ built by the C-brick path and none of the Origin 350's IP53 runtime profile
 applies. The enclosure's interrupts go to the Bedrock of the board its cable
 comes from, as on a C-brick; no source covers a Cx-brick, so that is
 *inferred*. The Cx-brick's one L1 reaches the IX-brick's L1 as the I-brick's
-on ``origin3900-ip53``. The offering netboots through the IO9's Ethernet,
+on ``origin3900-ip53``. The machine netboots through the IO9's Ethernet,
 the only interface it has.
 
 On the model, the stock PROM 6.210 reports 4 nodes, 16 CPUs, 8192 MB and 1
@@ -2116,7 +2116,7 @@ view, as the IP53 runtime profiles do, and the PROM's device-window writes
 are among them, and it sets the identity bit the PROM requires (*inferred*;
 :ref:`sgi-pic-word-view`). IRIX 6.5.30 on the model reaches its login
 prompt with the right date and lists 16 R16000 CPUs in ``hinv``. As on the
-Origin 3200 offering, the IO9 carries the
+Origin 3200 topology, the IO9 carries the
 DS1744-compatible timekeeper above, so the topology has an NVRAM store with
 its clock record.
 
@@ -2131,7 +2131,7 @@ Bedrock reaches widgets 12, 13 and 15.
 
 The IOC4's four serial ports take the attached node's ``-serial`` lines 1
 to 4. The catalogue lists only the L1 for the IX-brick's node on this
-offering, so a launcher backs no IOC4 port: a limit of the catalogue, not
+topology, so a launcher backs no IOC4 port: a limit of the catalogue, not
 of the model.
 
 .. _sgi-bricks-numalink-module:

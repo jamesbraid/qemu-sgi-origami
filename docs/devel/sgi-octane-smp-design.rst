@@ -112,8 +112,8 @@ As built
   ``processor-disable`` outputs; the requester functions above.
 - **Machine** (``hw/mips/sgi/octane.c``): one CPU per ``-smp`` count up to
   the catalogue's slots, the interrupt wiring, the hold, and the module
-  record. The catalogue offers populations ``[[1], [2]]`` for both products
-  and the generator accepts them; ``sgi-machines.json`` is regenerated.
+  record. The catalogue lists populations ``[[1], [2]]`` for both products
+  and the generator accepts them; ``hw/mips/sgi/catalogue/`` is regenerated.
 - **Tests.** ``tests/qtest/octane-smp-test.c`` registers
   ``/octane/smp/refusals`` and, each under ``multi`` and ``single`` TCG as
   ``/octane/smp/{multi,single}/NAME``: ``processor-id``, ``ipi``,

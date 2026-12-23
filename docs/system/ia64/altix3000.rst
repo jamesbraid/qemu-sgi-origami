@@ -59,11 +59,11 @@ because the machine has no NUMA hooks. ``topology=`` selects the wiring and
 be a second, unchecked description of the same topology.
 
 ``emu-id`` and ``mac`` give the IO9's Ethernet address as on the Altix 350.
-``io9-ethernet-first`` is a boolean catalogue setting, off by default, that
-swaps the IO9's SCSI and Ethernet device numbers
-(:ref:`altix3000-ix-brick`). The settings table has no *observed* value, so it
-shows that default as *inferred*, the nearest value below *established*, though
-the page rates the order *observed*.
+``io9-ethernet-first`` is a boolean property, off by default, that swaps the
+IO9's SCSI and Ethernet device numbers (:ref:`altix3000-ix-brick`). The table
+of properties has no *observed* value, so it shows that default as *inferred*,
+the nearest value below *established*, though the page rates the order
+*observed*.
 
 Nodes
 -----
@@ -226,9 +226,8 @@ Altix 3300 catalogue entry
 
 The product is ``altix3000``, the machine type, as ``origin3000`` serves the
 Origin 3200, 3400 and 3800 topologies. Its one topology, ``altix3300``, is the
-machine default, and its one offering is ``altix3300.2-2`` with the machine
-option ``altix3000,topology=altix3300,nodes=2``. The catalogue lists it, and it
-runs with ``--machine altix3000``.
+machine default, with one population of two processors on each of two nodes:
+``altix3000,topology=altix3300,nodes=2,population=2:2``.
 
 The topology is one C-brick and one IX-brick. The C-brick has two SHub 1 nodes,
 two processors and 2 GiB each, and one L1. The IX-brick carries the IO9 base I/O
@@ -295,7 +294,7 @@ CR-brick
   it names the Bx2 for the SHub 1 PROM image, which chips
   ``software/firmware/snprom/images.md@16859347`` calls vendor intent, not
   evidence of a boot. The image reached ``Shell>`` on the model in one launcher run
-  of a build that listed the offering as implemented (in a model run, below). Which
+  of a build that listed the topology as implemented (in a model run, below). Which
   revision value a SHub 1.2 reports is *unknown*, so every node keeps the Altix 350's revision 3, so
   that all SHub 1 machines take the same side of the PROM's revision tests
   (*approximation*; the tests are *software expectation* in chips
@@ -406,19 +405,17 @@ port A.
 Altix 3700 Bx2 catalogue entry
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The topology is ``altix3700bx2`` of the product ``altix3000`` and its offering
-``altix3700bx2.2-2-2-2`` has the machine option
-``altix3000,topology=altix3700bx2,nodes=4``. The catalogue module is
+The topology is ``altix3700bx2`` of the product ``altix3000``, with one
+population: ``altix3000,topology=altix3700bx2,nodes=4,population=2:2:2:2``. The catalogue module is
 ``altix-cr-brick`` (four nodes, two routers, the eight cables and one L1) and
 the IX-brick module is the 3300's; the assembly is ``ip57``, a bare IP57 node
 card. The rear connectors are catalogued and recorded empty. The catalogue lists
-the same eight cables as the machine, and ``altix3700bx2.2-2-2-2`` is the one
-offering, as the brick is taken to hold all eight processors or none.
+the same eight cables as the machine, and one population, as the brick is taken to hold all eight processors or none.
 
-The offering is ``lifecycle: planned``, so the shipped catalogue omits it, and
+The topology is ``lifecycle: planned``, so the shipped catalogue omits it, and
 with it the launcher and the storage check: the machine refuses a bound
 ``node<n>-flash`` for the topology and starts bare under qtest only. The stock
-PROM was run on it once and stopped (below), so the offering stays out until a
+PROM was run on it once and stopped (below), so the topology stays out until a
 PROM reaches ``Shell>`` on the model.
 
 - That the Bx2 node chip is a SHub 1 and the PROM the Altix 350's is
@@ -648,8 +645,8 @@ Open
 ----
 
 The stock PROM reached ``Shell>`` on 20 of 20 launcher boots of the
-``altix3300.2-2`` offering on this tree (in a model run; ``--machine altix3000
---topology altix3300 --nodes 2``, ``-smp 4 -m 4096``, QEMU ``8de7cc216bd``, one
+``altix3300`` topology on this tree (in a model run; ``-machine
+altix3000,topology=altix3300,nodes=2``, ``-smp 4 -m 4096``, QEMU ``8de7cc216bd``, one
 PROM image, no ``-d`` options). Launch to ``Shell>`` took 58 to 96 s, median
 72 s, on a shared host. All 20 consoles show ``Found 2 objects (2 chipsets, 0
 routers, 0 iochipsets)``, ``4 CPUs on 2 nodes found.``, the EFI boot manager's
@@ -756,8 +753,8 @@ XIO port and the model answered with a bus error, because the SHub reported the 
 link up with no peer cabled. The link status now follows the linked peer (the
 ``link status bit 13`` software expectation in ``sgi-shub.c``), nodes 0 and 2 read
 it down, and that stop is gone. Two later runs of the stock PROM with the
-offering set implemented in the build reached ``Shell>`` about 60 to 105 s after the
+topology set implemented in the build reached ``Shell>`` about 60 to 105 s after the
 guest started once the launcher had sent Ctrl-D (in a model run); the PROM counted
 one router where the model has two (in a model run). The runs that printed
-nothing on the serial port had the L1 outside console mode and were not stalls. The committed offering is ``lifecycle: planned``, so
+nothing on the serial port had the L1 outside console mode and were not stalls. The committed topology is ``lifecycle: planned``, so
 the shipped catalogue still makes no PROM-boot claim for the Bx2.

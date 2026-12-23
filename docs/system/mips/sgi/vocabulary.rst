@@ -19,9 +19,12 @@ Topology
   ``origin3000``.
 
 Record
-  One catalogue ``SGIModelTopology`` entry: one buildable machine. A
-  topology name is unique, so it names one record, its board and its
-  interface board included.
+  What the catalogue holds for one topology, in two parts. The build record
+  (``SGIModelTopology``) is what the machine is wired from and stays inside
+  QEMU. The description (``SGITopology``) is what ``query-sgi-machines``
+  returns: what a launch may choose and must supply. A topology name is
+  unique, so it names one record, its board and its interface board
+  included.
 
 Board
   The node board every node of a record carries, named by its :term:`IP number`
@@ -57,17 +60,13 @@ Processor
   different PRId revisions. ``-cpu`` names only the part.
 
 Runtime profile
-  The IP53-family settings a record carries in ``ip53-runtime``: its :term:`PIC`
+  The IP53-family facts a build record carries in ``ip53-runtime``: its :term:`PIC`
   compatibility profile, the L1 compatibility mode and its node-board
   identities. It applies to IP53 and IP59 boards alike.
 
-Offering
-  One launchable configuration: product, topology, board, node count and
-  processor population, with the consoles, firmware and inputs a
-  launcher must supply.
-
-Machine options
-  An offering's ``-M`` string. It names the product, ``topology=`` and
-  ``nodes=``, ``population=`` where the CPU total alone does not name
-  one population, and ``processor=`` where the processor is not the
-  topology's default.
+Configuration
+  One machine a topology can be built as: a processor population, one of
+  the topology's processors, and the node count the population implies.
+  ``-M`` names it with ``topology=``, ``nodes=``, ``population=`` and
+  ``processor=``; ``-smp`` is the population's total. A processor that is
+  only sold in some of the populations lists its own.

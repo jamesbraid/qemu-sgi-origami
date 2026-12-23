@@ -309,7 +309,7 @@ the BAR sizes and every other register are the parent's.
        published its one disk with 8 (in a model run); it was not run with another
        value, so that the cap is needed is not shown. 8 is
        ``MPTSAS_NUM_PORTS``, the bus's capacity for ``-drive if=scsi`` disks
-       (the 330's offering lists targets 0 to 3): an *approximation*, the real
+       (the 330's description lists targets 0 to 3): an *approximation*, the real
        value *unknown*.
    * - The four I/O timeouts (``+0x18`` to ``+0x1e``)
      - 10 each
