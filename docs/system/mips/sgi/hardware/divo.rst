@@ -820,7 +820,8 @@ between them that converts the colour space (guide, chapter 1, page 10).
 Both are *established*. Whether the board also converts between the two
 sampling patterns is *inferred*. A model that does not convert should present
 the video-side data in a YCbCr packing in the CCIR 601 colour space
-(*approximation*).
+(*approximation*). The model's 24-bit packing is the exception: it assumes an
+RGB memory and converts (`Where the model differs`_).
 
 .. list-table::
    :header-rows: 1
@@ -2090,7 +2091,8 @@ otherwise and the firmware's or library's is a *software expectation*:
 
 - Source. The model has no video input, so a capture writes a picture it
   makes up, in a YCbCr packing in the CCIR 601 colour space, as `Capture buffer`_
-  says a model that does not convert should. For sample ``x`` of line ``k`` in a field of bit ``F``
+  says a model that does not convert should, except for the 24-bit packing
+  (the RGB capture bullet below). For sample ``x`` of line ``k`` in a field of bit ``F``
   (the low bit of the field count), the 8-bit luma of pixel ``x`` is
   ``16 + (7 x + 3 k + 100 F) mod 220``, its Cb is ``16 + (5 (x / 2) + k + 40 F)
   mod 225`` and its Cr is ``16 + (3 (x / 2) + 2 k + 60 F) mod 225``. They stay
@@ -2103,16 +2105,37 @@ otherwise and the firmware's or library's is a *software expectation*:
   packer body, and nothing read says what in the body names the packing
   (*unknown*; *inferred* that nothing else carries it). The model takes the
   packing from the row length, which does not name it (`Packings the plug-in
-  offers`_). It writes four, each a layout the guide draws: ``4_8`` for 8 bits
-  a pixel (luma only), ``R242_8`` for 16, ``R242_10`` for 20 and
-  ``R242_10_in_16_L`` for 32. A row that fits none of them, such as the 24 and
-  64 bits a pixel, is refused: the guide's 24-bit YCbCr packings have a layout
-  the page rates only inferred, the 24-bit RGB one would need a colour
-  conversion, and a packing with an alpha slot has no value to put in it, as
-  the model has no link B. No RGB packing is written, so a host that asks for
-  RGB gets YCbCr bytes (the colour space is the one the page names for a model
-  that does not convert). Compression other than none and a non-zero raster
-  word (control ``0x17``) are refused too.
+  offers`_). It writes five, each a layout the guide draws: ``4_8`` for 8 bits
+  a pixel (luma only), ``R242_8`` for 16, ``444_8`` for 24, ``R242_10`` for 20
+  and ``R242_10_in_16_L`` for 32. A row that fits none of them, such as the 64
+  bits a pixel, is refused: a packing with an alpha slot has no value to put
+  in it, as the model has no link B.
+- RGB capture. A row of 24 bits a pixel is written as ``444_8``, bytes R, G, B
+  (figure C-11). ``R444_8``, bytes B, G, R, has the same row size, and the
+  packing value the host sets in the memory node selects between them while
+  the board is never told it, so the choice is an *approximation* (the playout
+  of a 24-bit row makes the same one). The buffer holds the colour space of
+  the host's memory node (*inferred*, from the colour-space control the
+  library sets, which the board never reports), and the board converts from
+  the video side's CCIR 601 when they differ, with a matrix the library
+  writes (*software expectation*; the plug-in's colour set-up, the page's
+  ``0x7dbdc0``). The coefficient format of that matrix is not decoded here, so
+  the model does not read it, and it does not know the memory node's colour
+  space. It assumes the memory is RGB for 24 bits, as the playout does
+  (*approximation*), and converts the picture below to RGB with the inverse of the guide's
+  appendix D matrix that the playout uses, rounded and clamped to 0 to 255.
+  That fixed matrix is an *approximation* of the board's. The picture is
+  made in YCbCr first, and its chroma is far from neutral in the first
+  pixels of a line, where R and B clamp at 0.
+- Observed on the model. Inferno 6.2.5's Input Clip, started from the
+  application's clip page with ``Video DIVO`` and ``Vtr none``, sets on
+  pipe 0 a width of 720, a row of 540 dwords (24 bits a pixel), 243 lines in a field and capture
+  type 4, and shows the panel line ``YCbCr->RGB CCIR601 525 (8-bit prec.)``.
+  Before the ``444_8`` capture the model refused every buffer (2593 refusals
+  in one session, one per field time) and the preview stayed black. That is
+  the guest's request, seen on this model and not on a board.
+- Compression other than none and a non-zero raster word (control ``0x17``)
+  are refused too.
 - Refused captures. A capture the model cannot write completes with a packet
   of type ``0x80000000`` (the page's failed capture), whose words 1 to 5 are
   filled as for a completion, word 6 is 0 (nothing was written) and words 7
@@ -2253,9 +2276,9 @@ Model limits
   picture of the model's own (`Where the model differs`_ lists how the
   capture differs from the firmware's). The packers' microcode is accepted
   and not run.
-- A capture writes four packings, takes the packing from the row length and
-  refuses compression, raster capture, RGB and alpha packings. It sends no
-  dropped-field, sync or timing packet.
+- A capture writes five packings, takes the packing from the row length and
+  refuses compression, raster capture and alpha packings; its RGB packing is
+  ``444_8`` only. It sends no dropped-field, sync or timing packet.
 - A video-out transfer plays 16, 24 and 32-bit frames (see `Video out`_)
   of the width in control word 0, at the model's frame rates, and no event, retrace or sync packet
   is sent: a guest that asks for one waits.
@@ -2301,9 +2324,10 @@ and frame counter with its step for a frame and for a field, the 625-line
 rate, a buffer that is not a frame, the
 abort and the stop. The capture on pipe 0 has its own tests: a frame in
 525-line and 625-line video with each dominance word, and one field to a
-buffer, each against the rows the placement rule gives; each of the four
+buffer, each against the rows the placement rule gives; each of the five
 packings, with its leading bytes worked by hand from the guide's figure and
-the whole buffer against a separate bit packer, and the tail of the last page
+the whole buffer against a separate bit packer (the RGB one against the
+inverse of the forward matrix, to one level), and the tail of the last page
 left alone; the completion's words, the interrupt, and no completion before a
 field or frame time; the failure packet and its log line for each refusal (a
 row with no packing, compression, a raster word, a page count, a capture
