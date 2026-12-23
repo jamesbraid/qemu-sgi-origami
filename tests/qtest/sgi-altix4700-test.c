@@ -22,6 +22,8 @@
 #define L1_RX_STATUS 0x10038180ULL
 #define MACHINE "altix4700,topology=altix4700-iru,nodes=1"
 #define PROM_SIZE (12 * MiB)
+/* Cacheable memory of NASID 0 in address mode 0. */
+#define NODE_RAM (3ULL << 38)
 #define NOP (UINT64_C(1) << 27)
 
 static char *tmp_dir;
@@ -202,7 +204,57 @@ static void test_l1_word_link(void)
     QTestState *qts = altix4700_start();
 
     l1_expect_pair(qts, 0x0003, (1 << 6) | 1, 'c');
-    l1_expect_pair(qts, 0x0013, 0, 'c');
+    /* The board code of an IP63 blade, one of the four the PROM accepts. */
+    l1_expect_pair(qts, 0x0013, 0, 0x200);
+    /* The performance limit the PROM checks the system against. */
+    l1_expect_pair(qts, 0x0017, 75000, 0);
+    qtest_quit(qts);
+}
+
+static void bte_start(QTestState *qts, unsigned engine, uint64_t src,
+                      uint64_t dst, uint64_t notify, uint64_t control)
+{
+    uint64_t base = SHUB2_LOCAL + 0x30040000 + 0x10000 * engine;
+
+    qtest_writeq(qts, base + 0x80, src);
+    qtest_writeq(qts, base + 0x100, dst);
+    qtest_writeq(qts, base + 0x180, notify);
+    qtest_writeq(qts, base, control);
+}
+
+/* Fill, copy and notify on each engine; a bad address sets the error bit. */
+static void test_block_transfer(void)
+{
+    QTestState *qts = altix4700_start();
+    const uint64_t busy = 1ULL << 20, fill = 1ULL << 24, note = 1ULL << 28;
+
+    for (unsigned n = 0; n < 4; n++) {
+        uint64_t csr = SHUB2_LOCAL + 0x30040000 + 0x10000 * n;
+        uint64_t at = 0x100000 * (n + 1);
+
+        qtest_memset(qts, NODE_RAM + at, 0xa5, 0x3000);
+        qtest_writeq(qts, NODE_RAM + at + 0x2f80, ~(1ULL << 21));
+        bte_start(qts, n, 0, at, at + 0x2f80, busy | fill | note | 2);
+        g_assert_cmphex(qtest_readq(qts, csr) & (busy | (1 << 16) | 0xffff),
+                        ==, 0);
+        g_assert_cmphex(qtest_readq(qts, NODE_RAM + at + 0xf8), ==, 0);
+        g_assert_cmphex(qtest_readq(qts, NODE_RAM + at + 0x100), ==,
+                        0xa5a5a5a5a5a5a5a5ULL);
+        g_assert_cmphex(qtest_readq(qts, NODE_RAM + at + 0x2f80), ==,
+                        fill | note);
+        /* 0x41 lines cross the model's 4 KiB chunk. */
+        bte_start(qts, n, at + 0x100, at + 0x100000 * 8, 0, busy | 0x41);
+        g_assert_cmphex(qtest_readq(qts, NODE_RAM + at + 0x800000 + 0x2078),
+                        ==, 0xa5a5a5a5a5a5a5a5ULL);
+        g_assert_cmphex(qtest_readq(qts, NODE_RAM + at + 0x800000 + 0x2080),
+                        ==, 0);
+        g_assert_cmphex(qtest_readq(qts, SHUB2_LOCAL + 0x30020100), ==, 0);
+    }
+    bte_start(qts, 2, 0, 1ULL << 38, 0, busy | fill | 1);
+    g_assert_cmphex(qtest_readq(qts, SHUB2_LOCAL + 0x30060000) &
+                    (busy | (1 << 16)), ==, 1 << 16);
+    g_assert_cmphex(qtest_readq(qts, SHUB2_LOCAL + 0x30020100), ==, 2 << 16);
+    assert_running(qts);
     qtest_quit(qts);
 }
 
@@ -434,6 +486,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-altix4700/two-processors", test_two_processors);
     qtest_add_func("/sgi-altix4700/iru-children", test_iru_children);
     qtest_add_func("/sgi-altix4700/l1/word-link", test_l1_word_link);
+    qtest_add_func("/sgi-altix4700/block-transfer", test_block_transfer);
     qtest_add_func("/sgi-altix4700/l1/dimm-record", test_l1_dimm_record);
     qtest_add_func("/sgi-altix4700/identity-inputs", test_identity_inputs);
     qtest_add_func("/sgi-altix4700/refusals", test_refusals);
