@@ -1535,6 +1535,66 @@ static void test_wav_input_slow_host(void)
 }
 
 /*
+ * A restarted input waits out a new hold, and none of the frames the last
+ * recording left queued reaches it. The input is a ramp, so age shows.
+ */
+static void test_wav_input_restart(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("sgi-rad1-in-XXXXXX", NULL);
+    g_autofree char *in = g_build_filename(dir, "in.wav", NULL);
+    g_autofree char *out = g_build_filename(dir, "out.wav", NULL);
+    g_autofree char *extra = g_strdup_printf("-audiodev wav,id=hostaudio,"
+                                             "path=%s,input-path=%s", out, in);
+    static const uint8_t header[44] = {
+        'R', 'I', 'F', 'F', 0x24, 0, 1, 0, 'W', 'A', 'V', 'E',
+        'f', 'm', 't', ' ', 16, 0, 0, 0, 1, 0, 2, 0, 0x44, 0xac, 0, 0,
+        0x10, 0xb1, 2, 0, 4, 0, 16, 0, 'd', 'a', 't', 'a', 0, 0, 1, 0,
+    };
+    g_autofree uint8_t *wav = g_malloc(44 + 65536);
+    uint8_t ring[32768];
+    unsigned frames = sizeof(ring) / 8, lead = 0, from, to, i;
+    uint32_t last, first = 0;
+    uint64_t at;
+    Rad r;
+
+    memcpy(wav, header, sizeof(header));
+    for (i = 0; i < 65536 / 4; i++) {
+        stw_le_p(wav + 44 + i * 4, i + 1);
+        stw_le_p(wav + 46 + i * 4, i + 1);
+    }
+    g_assert_true(g_file_set_contents(in, (char *)wav, 44 + 65536, NULL));
+
+    r = rad_boot_with("sgi-rad1-audio,audiodev=hostaudio", extra);
+    at = guest_alloc(&alloc, sizeof(ring));
+    chan_start(&r, &ANALOG_IN, at, sizeof(ring));
+    qtest_clock_step(r.qts, MS(80));
+    chan_stop(&r, &ANALOG_IN);
+    from = field(rd(&r, ANALOG_IN.pos_a), 18);
+    qtest_memread(r.qts, at, ring, sizeof(ring));
+    last = ldl_le_p(ring + (from - 1) % frames * 8) >> 8 & 0xffff;
+    g_assert_cmpuint(last, >, 0);
+
+    qtest_memset(r.qts, at, 0, sizeof(ring));
+    chan_start(&r, &ANALOG_IN, at, sizeof(ring));
+    qtest_clock_step(r.qts, MS(80));
+    to = field(rd(&r, ANALOG_IN.pos_a), 18);
+    qtest_memread(r.qts, at, ring, sizeof(ring));
+    /* The restarted ring fills from its base. */
+    for (i = 0; i < to - from && !first; i++) {
+        first = ldl_le_p(ring + i * 8) >> 8 & 0xffff;
+        lead += !first;
+    }
+    rad_quit(&r);
+    unlink(in);
+    unlink(out);
+    rmdir(dir);
+
+    g_assert_cmpuint(lead, >=, 2205 - 8);
+    /* The 50 ms queued at the stop is more than this many frames. */
+    g_assert_cmpuint(first, >, last + 1000);
+}
+
+/*
  * Muting silences the host's output, however set, and leaves the card
  * consuming at its own rate: its position moves as far in a muted phase.
  */
@@ -1824,6 +1884,8 @@ int main(int argc, char **argv)
                    test_wav_input_hold_length);
     qtest_add_func("/sgi-rad1-pci/wav-input-slow-host",
                    test_wav_input_slow_host);
+    qtest_add_func("/sgi-rad1-pci/wav-input-restart",
+                   test_wav_input_restart);
     qtest_add_func("/sgi-rad1-pci/subcode-positions", test_subcode_positions);
     qtest_add_func("/sgi-rad1-pci/audio-out-trace", test_audio_out_trace);
     qtest_add_func("/sgi-rad1-pci/audio-out-queue", test_audio_out_queue);
