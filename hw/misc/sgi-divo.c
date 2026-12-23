@@ -436,6 +436,9 @@ typedef enum {
     CAP_Y1,
     CAP_CB,
     CAP_CR,
+    CAP_R,
+    CAP_G,
+    CAP_B,
 } CapComp;
 
 typedef struct {
@@ -457,6 +460,8 @@ typedef struct {
 
 static const CapPacking cap_packings[] = {
     { "4_8", 4, 1, 1, 1, { { CAP_Y0, 8, 0 } } },
+    { "444_8", 4, 3, 1, 3, { { CAP_R, 8, 0 }, { CAP_G, 8, 0 },
+                             { CAP_B, 8, 0 } } },
     { "R242_8", 2, 1, 2, 4, { { CAP_CB, 8, 0 }, { CAP_Y0, 8, 0 },
                               { CAP_CR, 8, 0 }, { CAP_Y1, 8, 0 } } },
     { "R242_10", 8, 5, 2, 4, { { CAP_CB, 10, 0 }, { CAP_Y0, 10, 0 },
@@ -483,8 +488,8 @@ static const CapPacking *divo_cap_packing(unsigned width, unsigned dwords)
  * line, so a test can tell fields and rows apart. A video input has no
  * source here, so this stands in for it (an approximation).
  */
-static unsigned cap_sample(CapComp comp, unsigned x, unsigned line,
-                           unsigned field)
+static unsigned cap_ycc(CapComp comp, unsigned x, unsigned line,
+                        unsigned field)
 {
     switch (comp) {
     case CAP_Y0:
@@ -495,6 +500,33 @@ static unsigned cap_sample(CapComp comp, unsigned x, unsigned line,
         return 16 + (x / 2 * 5 + line + field * 40) % 225;
     default:
         return 16 + (x / 2 * 3 + line * 2 + field * 60) % 225;
+    }
+}
+
+static unsigned cap_clamp(double v)
+{
+    return v < 0 ? 0 : v > 255 ? 255 : lround(v);
+}
+
+/* RGB is the pixel's YCbCr through the playout matrix's inverse. */
+static unsigned cap_sample(CapComp comp, unsigned x, unsigned line,
+                           unsigned field)
+{
+    double y, cb, cr;
+
+    if (comp < CAP_R) {
+        return cap_ycc(comp, x, line, field);
+    }
+    y = 1.16438 * ((int)cap_ycc(CAP_Y0, x, line, field) - 16);
+    cb = (int)cap_ycc(CAP_CB, x, line, field) - 128;
+    cr = (int)cap_ycc(CAP_CR, x, line, field) - 128;
+    switch (comp) {
+    case CAP_R:
+        return cap_clamp(y + 1.59603 * cr);
+    case CAP_G:
+        return cap_clamp(y - 0.39176 * cb - 0.81297 * cr);
+    default:
+        return cap_clamp(y + 2.01723 * cb);
     }
 }
 
