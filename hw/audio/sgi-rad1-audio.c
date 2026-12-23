@@ -789,6 +789,13 @@ static void sgi_rad1_audio_set_voice(SGIRad1AudioChannel *c, bool on)
     }
 }
 
+/* Forget held input, so the next frames served wait out a new hold. */
+static void sgi_rad1_audio_in_flush(SGIRad1AudioChannel *c)
+{
+    c->in_q_len = 0;
+    c->in_primed = false;
+}
+
 /*
  * Move a channel's open voice to the channel's current rate. The new voice
  * opens before the old one closes: closing the backend's last voice would
@@ -832,6 +839,8 @@ static void sgi_rad1_audio_retune_voice(SGIRad1AudioChannel *c)
             c->in_voice = voice;
             sgi_rad1_audio_set_voice(c, c->running);
             audio_be_close_in(be, old);
+            /* Held frames were sampled at the old rate. */
+            sgi_rad1_audio_in_flush(c);
         }
     }
 }
@@ -1303,8 +1312,7 @@ static void sgi_rad1_audio_chan_start(SGIRad1AudioChannel *c)
     c->len = len;
     c->offset = 0;
     c->frames = 0;
-    c->in_q_len = 0;
-    c->in_primed = false;
+    sgi_rad1_audio_in_flush(c);
     c->start_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     c->running = true;
     sgi_rad1_audio_set_voice(c, true);
