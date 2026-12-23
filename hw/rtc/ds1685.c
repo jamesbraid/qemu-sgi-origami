@@ -1159,7 +1159,8 @@ static void ds1685_realize(DeviceState *dev, Error **errp)
     s->held_seconds = ds1685_reference_seconds();
     s->counter_held = true;
     s->common[DS1685_REG_D] = DS1685_D_VRT;
-    s->common[DS1685_REG_B] = DS1685_B_DM | DS1685_B_24_12;
+    s->common[DS1685_REG_B] = DS1685_B_24_12 |
+                              (s->bcd_calendar ? 0 : DS1685_B_DM);
     s->ext[EXT(DS1685_MODEL)] = DS1685_MODEL_NUMBER;
     s->ext[EXT(DS1685_EXT_CTRL_4A)] = DS1685_4A_VRT2;
 
@@ -1287,6 +1288,7 @@ static const Property ds1685_properties[] = {
     DEFINE_PROP_DRIVE("drive", DS1685State, blk),
     DEFINE_PROP_DRIVE("clock-drive", DS1685State, clock_blk),
     DEFINE_PROP_UINT64("serial", DS1685State, serial, 0),
+    DEFINE_PROP_BOOL("bcd-calendar", DS1685State, bcd_calendar, false),
 };
 
 static void ds1685_class_init(ObjectClass *oc, const void *data)

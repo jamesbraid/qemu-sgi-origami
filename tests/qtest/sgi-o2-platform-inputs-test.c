@@ -84,6 +84,21 @@ static void test_rtc_alarm_route(void)
     qtest_quit(s);
 }
 
+/* The O2 firmware selects BCD and keeps the calendar it finds. */
+static void test_rtc_firmware_calendar(void)
+{
+    QTestState *s = o2_start("");
+
+    rtc_write(s, 0x0b, 0x02);
+    rtc_write(s, 0x0b, 0x82);
+    rtc_write(s, 0x0b, 0x02);
+    qtest_clock_step(s, 1000000000);
+    rtc_write(s, 0x0a, 0x30);
+    g_assert_cmphex(rtc_read(s, 0x09), ==, 0x24);
+    g_assert_cmphex(rtc_read(s, 0x48), ==, 0x20);
+    qtest_quit(s);
+}
+
 static QTestState *o2_store_start(const char *data, const char *clock,
                                  const char *base)
 {
@@ -319,6 +334,8 @@ int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
     qtest_add_func("/sgi/o2-platform/board-input", test_board_input);
+    qtest_add_func("/sgi/o2-platform/rtc-firmware-calendar",
+                   test_rtc_firmware_calendar);
     qtest_add_func("/sgi/o2-platform/rtc-alarm-route", test_rtc_alarm_route);
     qtest_add_func("/sgi/o2-platform/rtc-storage", test_rtc_storage);
     qtest_add_func("/sgi/o2-platform/clock-serial", test_clock_serial);

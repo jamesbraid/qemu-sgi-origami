@@ -1377,6 +1377,8 @@ static void mace_init(Object *obj)
     object_property_add_alias(obj, "phy-address", OBJECT(&s->eth),
                               "phy-address");
     object_initialize_child(obj, "rtc", &s->rtc, TYPE_DS1685);
+    /* The O2 firmware selects BCD and keeps the calendar it finds. */
+    qdev_prop_set_bit(DEVICE(&s->rtc), "bcd-calendar", true);
     object_property_add_alias(obj, "drive", OBJECT(&s->rtc), "drive");
     object_property_add_alias(obj, "clock-drive", OBJECT(&s->rtc),
                               "clock-drive");

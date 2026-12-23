@@ -386,7 +386,8 @@ a reset, an *approximation*. A flag and its enable that both survive bring
 the output back at once.
 
 At realize the model chooses the undefined values once: register B
-``06h`` (binary data, 24-hour mode), ``VRT`` and ``VRT2`` set, model byte
+``06h`` (binary data, 24-hour mode), or ``02h`` (BCD) with the
+``bcd-calendar`` property, which the O2 sets; ``VRT`` and ``VRT2`` set, model byte
 ``71h``, all flags clear, RAM zero, and a calendar taken from the selected
 clock. A fresh backing image leaves these in place (see below).
 

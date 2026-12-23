@@ -168,6 +168,7 @@ struct DS1685State {
 
     /* Silicon serial in bank 1, 41h-46h with a CRC at 47h; zero is unset. */
     uint64_t serial;
+    bool bcd_calendar;
     VMChangeStateEntry *vmstate_change;
     QEMUBH *save_bh;
     bool incoming;
