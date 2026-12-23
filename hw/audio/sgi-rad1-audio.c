@@ -1059,6 +1059,34 @@ static bool sgi_rad1_audio_out_chunk(SGIRad1AudioChannel *c, uint8_t *ring,
     return true;
 }
 
+/* Up to `want` bytes of the voice's input, IN_LATENCY_MS behind it. */
+static size_t sgi_rad1_audio_in_take(SGIRad1AudioChannel *c, AudioBackend *be,
+                                     uint8_t *pcm, size_t want)
+{
+    size_t latency = sgi_rad1_audio_chan_freq(c) *
+                     SGI_RAD1_AUDIO_IN_LATENCY_MS / 1000 *
+                     SGI_RAD1_AUDIO_HOST_CHANNELS * 2;
+    size_t got;
+
+    do {
+        got = audio_be_read(be, c->in_voice, c->in_q + c->in_q_len,
+                            sizeof(c->in_q) - c->in_q_len);
+        c->in_q_len += got;
+    } while (got && c->in_q_len < sizeof(c->in_q));
+
+    c->in_primed |= c->in_q_len >= MIN(latency, sizeof(c->in_q));
+    if (!c->in_primed) {
+        return 0;
+    }
+    got = MIN(want, c->in_q_len);
+    memcpy(pcm, c->in_q, got);
+    c->in_q_len -= got;
+    memmove(c->in_q, c->in_q + got, c->in_q_len);
+    /* A drained queue builds up its latency again. */
+    c->in_primed = got == want;
+    return got;
+}
+
 /*
  * One step of an input: take stereo frames from the voice and write them into
  * the ring at the pointer
@@ -1075,7 +1103,7 @@ static bool sgi_rad1_audio_in_chunk(SGIRad1AudioChannel *c, uint8_t *ring,
     size_t got = 0;
 
     if (be && c->in_voice) {
-        got = audio_be_read(be, c->in_voice, pcm, want);
+        got = sgi_rad1_audio_in_take(c, be, pcm, want);
     }
     memset(pcm + got, 0, want - got);
     sgi_rad1_audio_pcm_to_frames(pcm, ring, frames,
@@ -1270,6 +1298,8 @@ static void sgi_rad1_audio_chan_start(SGIRad1AudioChannel *c)
     c->len = len;
     c->offset = 0;
     c->frames = 0;
+    c->in_q_len = 0;
+    c->in_primed = false;
     c->start_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     c->running = true;
     sgi_rad1_audio_set_voice(c, true);

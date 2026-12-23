@@ -1158,8 +1158,11 @@ Model limits
   go out little-endian through the Bridge's placement.
 - Subcode records are zero; nothing on the host supplies AES3 channel
   status or ADAT user bits.
-- A host input that delivers fewer frames than the sample clock owes is
-  padded with silence, so recordings have gaps rather than stretching.
+- A host input delivers in audio timer periods, so the model holds its
+  input back until 50 ms of it is waiting; a recording starts with that
+  much silence. An input that then delivers fewer frames than the sample
+  clock owes is padded with silence, so recordings have gaps rather than
+  stretching, and builds up the 50 ms again.
 - MediaIO: an unimplemented offset logs ``LOG_UNIMP`` and reads zero; a
   write to a read-only register logs ``LOG_GUEST_ERROR``; an access other
   than 4 bytes fails as an invalid access (``LOG_INVALID_MEM``).
