@@ -26,8 +26,11 @@
 #define TIO_REVISION_SHIFT      28
 #define TIO_NASID_SHIFT         32
 #define TIO_NASID_MASK          0x3fff
+/* An Altix 350's SHub 1 values; SGI's list gives a TIO the same fields. */
 #define TIO_LINK_UP             9
-#define TIO_FLOW_QUALITY        0x10000ULL
+#define TIO_LINK_DOWN           3
+#define TIO_FLOW_UP             0x18171800ULL
+#define TIO_FLOW_DOWN           0x1800ULL
 #define TIO_PORT_SHIFT          13
 #define TIO_GLOBAL_BIT          BIT_ULL(35)
 #define TIO_SLOTS               8
@@ -428,11 +431,13 @@ static MemTxResult tio_access(SGITIOState *s, hwaddr offset, uint64_t *value,
                                                             TIO_PORT_SHIFT, 1);
 
             if (row == ROW_FLOW) {
-                qemu_log_mask(LOG_UNIMP, "sgi-tio: the link-quality words are "
+                qemu_log_mask(LOG_UNIMP, "sgi-tio: the link credit words are "
                               "an approximation\n");
             }
             if (sgi_net_port_neighbor(OBJECT(s), port, &peer, &peer_index)) {
-                *value = row == ROW_LINK ? TIO_LINK_UP : TIO_FLOW_QUALITY;
+                *value = row == ROW_LINK ? TIO_LINK_UP : TIO_FLOW_UP;
+            } else {
+                *value = row == ROW_LINK ? TIO_LINK_DOWN : TIO_FLOW_DOWN;
             }
         }
         return MEMTX_OK;
