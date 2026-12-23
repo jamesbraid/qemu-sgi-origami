@@ -62,45 +62,45 @@ are, by position (*software expectation*, from the PROM's register table):
    * - 0
      - one bit
      - reads 1
-     - *approximation*
+     - *observed*
    * - 11:1
-     - not used by the PROM
-     - read 0
-     - *approximation*
+     - manufacturer
+     - ``0x24``
+     - *observed*
    * - 27:12
      - chip part
      - ``0x239``
-     - *software expectation*
+     - *observed*
    * - 31:28
      - revision
      - 1
-     - *approximation*
+     - *observed*
    * - 39:32
      - one bit per port, port n at bit 31 + n
      - set for a port whose cable is up and whose far end is enabled
-     - *inferred*
+     - *observed*
    * - 43:40
      - port the request arrived on
      - the router port, 1 to 8
-     - *inferred*
+     - *observed* for port 1
    * - 47:44
      - position pins
      - ``0xf``, an ordinary router
-     - *approximation*
+     - *observed*
    * - 56:48
-     - nine bits
-     - read 0
-     - *approximation*
+     - an error bit per port, A to H, and one for the local block
+     - read 0; the model raises no error
+     - *observed*
    * - 57
-     - one bit
-     - reads 1
-     - *approximation*
+     - local power good
+     - reads 0
+     - *observed*
 
-The PROM tests none of bit 0, bits 11:1, the revision, bits 56:48 or bit 57, so
-their values are stand-ins. That the arrival field is the port the request
-came in on is *inferred* from the PROM storing it as the port the link lands
-on. No source gives the pin values of an R-brick in either plane of the
-dual-plane layout, so ``0xf`` is an *approximation*. With ``0xf`` the PROM
+The *observed* values are those of one router brick on an Altix 350, whose
+register 0 read ``0xf101_1023_9049`` over the L2 with the SHub on port A. The
+bit names are from SGI's register list for the chip. The PROM tests none of
+bit 0, bits 11:1, the revision, bits 56:48 or bit 57. The pin values of an
+R-brick in either plane of the dual-plane layout are *unknown*. With ``0xf`` the PROM
 writes six multicast translation entries (an ordinary router) and not two (a
 meta router), and its flag setters leave the router record's two loop and
 neighbour-group flags at 0 for a one- or two-router stand-in (*inferred*).
@@ -110,6 +110,15 @@ The address bit 32 of a request names the chip word: the PROM reads
 as register 0. That the router decodes bit 32 so is *inferred*, because the
 PROM has no other read for it. Any other address with bit 32 set is refused.
 Register 0 takes no write.
+
+Two more registers do not store what is written:
+
+- The link state of a port, at ``+0x1898`` in its block, reads ``0x514e`` while
+  the port has a neighbour and ``0x7f3`` when it has none (*observed*; an empty
+  port was also read as ``0xbf3``). A write is accepted and has no effect.
+- The local block's error clear, ``0x2018``, accepts a write and does nothing,
+  because the model raises no error. A read is refused, its value being
+  *unknown*.
 
 Board connections
 -----------------
@@ -313,8 +322,7 @@ Model limits
 - A reply carries no reply-type field: a refused access gets no reply
   that a SHub can tell from a down link. Which condition the hardware reports
   as a protection error is *unknown*.
-- Rated *approximation*: position pins, revision, the stand-in bits of register
-  0, the mailbox timing and the L1's answers.
+- Rated *approximation*: the mailbox timing and the L1's answers.
 
 Tests
 -----
@@ -323,7 +331,7 @@ Tests
 machine (``hw/ia64/sgi-nl4-router-test.c``): a SHub whose NI0 is cabled to a
 router, with an optional second SHub on another router port and an optional L1
 on the mailbox. It reads register 0 through the chip-word address, checks the
-part, the arrival port, the pins and the per-port bits, and that nothing else
+whole low word, the arrival port, the pins, the per-port bits and link states, and that nothing else
 with bit 32 set answers. It covers the first scratch word and the narrow
 scratch words (including the one-bit ones), the lock's read-and-set and release, a frame sent through the
 mailbox and its reply taken a word at a time with the handshake, the mailbox
@@ -332,5 +340,5 @@ issuer, a three-hop route that re-enters the router, no reply for a port
 without a cable, an out-of-range nibble and a down cable, a full
 write-everything pass over one port's three tables with the neighbouring ports
 checked, the ``+0x2208`` write leaving ``+0x2200`` at 0, and a reset. No test
-sends a route nibble 0 or checks the revision. The SHub ends a route at a 0
-nibble, so no fixture can deliver one, and the revision is a stand-in.
+sends a route nibble 0: the SHub ends a route at a 0 nibble, so no fixture can
+deliver one.
