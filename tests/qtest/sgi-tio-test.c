@@ -272,12 +272,12 @@ static void test_link_status(void)
     QTestState *qts = start(NULL, NULL);
 
     g_assert_cmphex(vec_rd(qts, LINK) & 0xf, ==, 9);
-    g_assert_cmphex(vec_rd(qts, LINK + PORT_STRIDE), ==, 0);
+    g_assert_cmphex(vec_rd(qts, LINK + PORT_STRIDE), ==, 3);
     g_assert_false(vec_request(qts, 0, LINK, true, 0, NULL));
     g_assert_cmpuint(refusals(), ==, 1);
     g_assert_cmphex(vec_rd(qts, LINK) & 0xf, ==, 9);
-    g_assert_cmphex(vec_rd(qts, FLOW + 0x30), ==, 0x10000);
-    g_assert_cmphex(vec_rd(qts, FLOW + PORT_STRIDE), ==, 0);
+    g_assert_cmphex(vec_rd(qts, FLOW + 0x30), ==, 0x18171800);
+    g_assert_cmphex(vec_rd(qts, FLOW + PORT_STRIDE), ==, 0x1800);
     g_assert_false(vec_request(qts, 0, FLOW, true, 0, NULL));
     qtest_quit(qts);
 
@@ -286,11 +286,11 @@ static void test_link_status(void)
     g_assert_cmphex(vec_rd(qts, LINK + PORT_STRIDE) & 0xf, ==, 9);
     for (unsigned k = 0; k < 4; k++) {
         g_assert_cmphex(vec_rd(qts, FLOW + PORT_STRIDE + 0x10 * k), ==,
-                        0x10000);
+                        0x18171800);
     }
     cable_down(qts, "/machine/cable2", true);
-    g_assert_cmphex(vec_rd(qts, LINK + PORT_STRIDE), ==, 0);
-    g_assert_cmphex(vec_rd(qts, FLOW + PORT_STRIDE), ==, 0);
+    g_assert_cmphex(vec_rd(qts, LINK + PORT_STRIDE), ==, 3);
+    g_assert_cmphex(vec_rd(qts, FLOW + PORT_STRIDE), ==, 0x1800);
     g_assert_cmphex(vec_rd(qts, LINK) & 0xf, ==, 9);
     cable_down(qts, "/machine/cable2", false);
     g_assert_cmphex(vec_rd(qts, LINK + PORT_STRIDE) & 0xf, ==, 9);
