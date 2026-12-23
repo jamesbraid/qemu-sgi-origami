@@ -28,6 +28,7 @@
 #include "hw/misc/sgi-xio-link.h"
 #include "hw/mips/sgi/net-cable.h"
 #include "hw/mips/sgi/sgi-board-mac.h"
+#include "hw/mips/sgi/sgi-selection.h"
 #include "hw/mips/sgi/sgi-storage.h"
 #include "hw/mips/sgi/sgi-board-tod.h"
 #include "hw/pci-host/sgi-pic.h"
@@ -98,6 +99,8 @@ struct Altix3000State {
     SGIBoardIdentityInputs identity;
     /* Catalogue storage item name -> the block node it binds (node0-flash). */
     GHashTable *storage;
+    /* population= and processor=. */
+    SGISelection selection;
 };
 
 static DeviceState *altix3000_new_pic(Altix3000State *s, unsigned which)
@@ -293,7 +296,7 @@ static void altix3000_check_flash(Altix3000State *s, const char *const flash[])
                    "catalogue, so no flash store can be checked or bound",
                    name, s->topology->name);
     }
-    sgi_storage_check(s->storage, name, "altix3000", t, &error_fatal);
+    sgi_storage_check(s->storage, name, t, &error_fatal);
     /* Only a qtest may start with no PROM: the generic tests build bare. */
     if (bound < s->topology->nodes && !qtest_enabled()) {
         error_setg(&error_fatal, "%s: bind %s, each holding the PROM", name,
@@ -324,6 +327,8 @@ static void altix3000_init(MachineState *machine)
         error_setg(&error_fatal, "altix3000: the %s topology requires -smp %u",
                    s->topology->name, nodes * 2);
     }
+    sgi_selection_check(&s->selection, machine, s->topology->name, nodes,
+                        &error_fatal);
     if (machine->kernel_filename || machine->initrd_filename ||
         (machine->kernel_cmdline && machine->kernel_cmdline[0])) {
         error_setg(&error_fatal,
@@ -474,6 +479,11 @@ static void altix3000_instance_init(Object *obj)
     s->topology = &altix3000_topologies[0];
 }
 
+static void altix3000_finalize(Object *obj)
+{
+    sgi_selection_cleanup(&ALTIX3000_MACHINE(obj)->selection);
+}
+
 static void altix3000_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
@@ -499,6 +509,8 @@ static void altix3000_class_init(ObjectClass *oc, const void *data)
                               altix3000_set_nodes, NULL, NULL);
     object_class_property_set_description(oc, "nodes",
         "SHub nodes to fit: the topology's own, 2 or 4");
+    sgi_selection_class_add_properties(oc,
+        offsetof(Altix3000State, selection));
     object_class_property_add_bool(oc, "io9-ethernet-first",
                                    altix3000_get_io9_ethernet_first,
                                    altix3000_set_io9_ethernet_first);
@@ -523,6 +535,7 @@ static const TypeInfo altix3000_type = {
     .parent = TYPE_MACHINE,
     .instance_size = sizeof(Altix3000State),
     .instance_init = altix3000_instance_init,
+    .instance_finalize = altix3000_finalize,
     .class_init = altix3000_class_init,
 };
 

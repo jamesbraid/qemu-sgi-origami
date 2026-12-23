@@ -6,6 +6,7 @@
 #include "qemu/units.h"
 #include "hw/core/clock.h"
 #include "libqtest.h"
+#include "sgi-configurations.h"
 #include "memtx.h"
 #include "sgi-migrate.h"
 #include "sgi-launch.h"
@@ -6098,41 +6099,35 @@ static void test_firmware_rejections(void)
 }
 
 /*
- * Every Octane offering's -M value starts its machine: a launcher passes
- * the catalogue's string unchanged, so it may name only properties the
+ * Every Octane configuration the emulator describes starts: a launcher
+ * composes -M from the description, so it may name only properties the
  * machine has.
  */
-static void test_catalogue_machine_options(void)
+static void test_described_configurations(void)
 {
     QTestState *qts = octane_start();
-    QDict *response = qtest_qmp(qts, "{'execute': 'query-sgi-machines'}");
-    QDict *machines = qdict_get_qdict(response, "return");
-    QList *offerings = qdict_get_qlist(machines, "offerings");
+    g_autoptr(QList) configurations = sgi_query_configurations(qts);
     g_autofree char *quoted = g_shell_quote(flash_path);
     const QListEntry *entry;
     unsigned int started = 0;
 
-    QLIST_FOREACH_ENTRY(offerings, entry) {
-        QDict *offering = qobject_to(QDict, qlist_entry_obj(entry));
-        const char *product = qdict_get_str(offering, "product");
-        bool octane2 = g_str_equal(product, "octane2");
-        QTestState *machine;
+    octane_finish(qts);
+    QLIST_FOREACH_ENTRY(configurations, entry) {
+        QDict *c = qobject_to(QDict, qlist_entry_obj(entry));
+        bool octane2 = g_str_equal(qdict_get_str(c, "machine"), "octane2");
 
-        if (!octane2 && !g_str_equal(product, "octane")) {
+        if (!octane2 && !g_str_equal(qdict_get_str(c, "machine"), "octane")) {
             continue;
         }
-        machine = qtest_initf(MEMTX_TEST_DEVICE "-vga none -M %s -smp %" PRId64
-                              " -m 64M -cpu %s -bios %s -S",
-                              qdict_get_str(offering, "machine-options"),
-                              qdict_get_int(offering, "smp"),
-                              octane2 ? OCTANE2_CPU : "R10000", quoted);
-        qtest_quit(machine);
+        qtest_quit(qtest_initf(MEMTX_TEST_DEVICE "-vga none -M %s -smp %"
+                               PRId64 " -m 64M -cpu %s -bios %s -S",
+                               qdict_get_str(c, "options"),
+                               qdict_get_int(c, "smp"),
+                               octane2 ? OCTANE2_CPU : "R10000", quoted));
         started++;
     }
-    /* One offering per product and supported processor count. */
+    /* One and two processors of each. */
     g_assert_cmpuint(started, ==, 4);
-    qobject_unref(response);
-    octane_finish(qts);
 }
 
 
@@ -6225,55 +6220,31 @@ static void test_topology_and_nodes(void)
                             "topologies: octane");
 }
 
+static bool octane_machine_bool(QTestState *qts, const char *property)
+{
+    g_autoptr(QDict) reply = qtest_qmp(qts, "{'execute': 'qom-get', "
+        "'arguments': {'path': '/machine', 'property': %s}}", property);
+
+    return qdict_get_bool(reply, "return");
+}
+
 /*
- * The boot flash's select and strap come from the catalogue, which
- * lists both for each Octane topology; the machine properties start
- * from those values and take only booleans.
+ * The reference Octane2's Bridge strap reads 1, so its boot part on chip
+ * select 1 answers at the window base (0xc00000). The Octane's wiring is
+ * unknown. Both properties take only booleans.
  */
 static void test_flash_wiring_defaults(void)
 {
     QTestState *qts = octane_start();
-    QDict *response = qtest_qmp(qts, "{'execute': 'query-sgi-machines'}");
-    QList *topologies = qdict_get_qlist(qdict_get_qdict(response, "return"),
-                                        "topologies");
-    g_autoptr(QDict) select = NULL;
-    g_autoptr(QDict) strap = NULL;
     g_autofree char *bios = g_strdup_printf("-bios %s", flash_path);
-    const QListEntry *entry;
-    unsigned int found = 0;
 
-    QLIST_FOREACH_ENTRY(topologies, entry) {
-        QDict *topology = qobject_to(QDict, qlist_entry_obj(entry));
-        const char *product = qdict_get_str(topology, "product");
-        QDict *node, *flash;
-
-        if (!g_str_equal(product, "octane") &&
-            !g_str_equal(product, "octane2")) {
-            continue;
-        }
-        node = qobject_to(QDict, qlist_peek(qdict_get_qlist(topology,
-                                                            "nodes")));
-        flash = qdict_get_qdict(node, "flash");
-        /*
-         * The reference Octane2's Bridge strap reads 1, so its boot part
-         * on chip select 1 answers at the window base (0xc00000). The
-         * Octane's wiring is unknown.
-         */
-        g_assert_cmpint(qdict_get_bool(flash, "select"), ==,
-                        g_str_equal(product, "octane2"));
-        g_assert_cmpint(qdict_get_bool(flash, "strap"), ==,
-                        g_str_equal(product, "octane2"));
-        found++;
-    }
-    g_assert_cmpuint(found, ==, 2);
-    qobject_unref(response);
-    select = qtest_qmp(qts, "{'execute': 'qom-get', 'arguments': "
-                       "{'path': '/machine', 'property': 'flash-select'}}");
-    strap = qtest_qmp(qts, "{'execute': 'qom-get', 'arguments': "
-                      "{'path': '/machine', 'property': 'flash-strap'}}");
-    g_assert_false(qdict_get_bool(select, "return"));
-    g_assert_false(qdict_get_bool(strap, "return"));
+    g_assert_false(octane_machine_bool(qts, "flash-select"));
+    g_assert_false(octane_machine_bool(qts, "flash-strap"));
     octane_finish(qts);
+    qts = qtest_initf("-M octane2 -vga none -m 64M %s -S", bios);
+    g_assert_true(octane_machine_bool(qts, "flash-select"));
+    g_assert_true(octane_machine_bool(qts, "flash-strap"));
+    qtest_quit(qts);
     octane_storage_rejected("octane,flash-strap=1", bios,
                             "Parameter 'flash-strap' expects 'on' or 'off'");
 }
@@ -7701,8 +7672,8 @@ int main(int argc, char **argv)
     qtest_add_func("/octane/cpu-type", test_cpu_type);
     qtest_add_func("/octane/kernel-refused", test_kernel_refused);
     qtest_add_func("/octane/default-nic-and-disk", test_default_nic_and_disk);
-    qtest_add_func("/octane/catalogue-machine-options",
-                   test_catalogue_machine_options);
+    qtest_add_func("/octane/described-configurations",
+                   test_described_configurations);
     qtest_add_func("/octane/pci-bar-separation", test_pci_bar_separation);
     qtest_add_func("/octane/scsi-dma-to-heart-ram",
                    test_scsi_dma_to_heart_ram);

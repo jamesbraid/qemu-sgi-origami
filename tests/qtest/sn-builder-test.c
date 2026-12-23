@@ -3328,55 +3328,6 @@ static void test_ip53_runtime_permission_refusals(void)
     assert_qemu_rejects_batch(specs, G_N_ELEMENTS(cases));
 }
 
-static void test_sgi_catalogue_references(void)
-{
-    static const char *const names[] = {
-        "onyx350-base", "onyx350-observed-module",
-        "onyx4-g2n", "origin350-reference",
-        "tezro-rack-two-enclosure", "tezro-reference",
-    };
-    QTestState *qts = qtest_init("-M none");
-    QDict *resp = qtest_qmp(qts,
-        "{ 'execute': 'query-sgi-machines' }");
-    QDict *catalogue = qdict_get_qdict(resp, "return");
-    QList *references, *topologies, *offerings;
-    QListEntry *entry;
-    bool found[G_N_ELEMENTS(names)] = { false };
-
-    g_assert_nonnull(catalogue);
-    references = qdict_get_qlist(catalogue, "references");
-    topologies = qdict_get_qlist(catalogue, "topologies");
-    offerings = qdict_get_qlist(catalogue, "offerings");
-    g_assert_nonnull(references);
-    g_assert_cmpuint(qlist_size(references), >=, G_N_ELEMENTS(names));
-    QLIST_FOREACH_ENTRY(references, entry) {
-        QDict *reference = qobject_to(QDict, qlist_entry_obj(entry));
-        const char *name = qdict_get_str(reference, "name");
-
-        for (size_t i = 0; i < G_N_ELEMENTS(names); i++) {
-            if (g_str_equal(name, names[i])) {
-                found[i] = true;
-                break;
-            }
-        }
-        g_assert_cmpstr(qdict_get_str(reference, "display-name"), !=, "");
-        g_assert_cmpstr(qdict_get_str(reference, "description"), !=, "");
-    }
-    for (size_t i = 0; i < G_N_ELEMENTS(names); i++) {
-        g_assert_true(found[i]);
-        QLIST_FOREACH_ENTRY(topologies, entry) {
-            QDict *topology = qobject_to(QDict, qlist_entry_obj(entry));
-            g_assert_cmpstr(qdict_get_str(topology, "name"), !=, names[i]);
-        }
-        QLIST_FOREACH_ENTRY(offerings, entry) {
-            QDict *offering = qobject_to(QDict, qlist_entry_obj(entry));
-            g_assert_cmpstr(qdict_get_str(offering, "topology"), !=, names[i]);
-        }
-    }
-    qobject_unref(resp);
-    qtest_quit(qts);
-}
-
 /* A product without an IP53 runtime profile has no option to ask for one. */
 static void test_ip53_runtime_option_is_gone(void)
 {
@@ -16285,7 +16236,7 @@ static void test_origin200_processor_choices(const void *data)
     const char *no_choice[] = {
         qtest_qemu_binary(NULL), "-M",
         "origin2000,topology=origin2000-deskside,nodes=1,"
-        "processor=r10000-180mhz-1mb", "-smp", "2", "-m", "256M",
+        "processor=r10000-225mhz-2mb", "-smp", "2", "-m", "256M",
         "-display", "none", NULL
     };
     const char *beyond_four_banks[] = {
@@ -16950,8 +16901,6 @@ int main(int argc, char **argv)
     if (g_test_slow()) {
         qtest_add_func("sn/builder/ip53-runtime-permission-refusals",
                        test_ip53_runtime_permission_refusals);
-        qtest_add_func("sn/builder/catalogue-references",
-                       test_sgi_catalogue_references);
         qtest_add_func("sn/builder/onyx4-ip53-compatibility-construction",
                        test_onyx4_ip53_compatibility_construction);
         qtest_add_func("sn/builder/tezro-board-follows-topology",
@@ -17041,7 +16990,7 @@ int main(int argc, char **argv)
             "sn/builder/bedrock-node-realize-propagates-error", NULL,
             test_bedrock_node_realize_propagates_error);
     }
-    qtest_add_data_func("sn/builder/expansion/offering",
+    qtest_add_data_func("sn/builder/expansion/default",
                         STORAGE_TOPOLOGY "," STORAGE_BINDING,
                         test_expansion_builder);
     qtest_add_data_func("sn/builder/expansion/composed-lifecycle/reset",

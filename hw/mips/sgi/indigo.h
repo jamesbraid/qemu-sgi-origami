@@ -10,6 +10,7 @@
 #include "hw/mips/sgi/sgi-board-mac.h"
 #include "hw/mips/sgi/sgi-graphics.h"
 #include "hw/mips/sgi/sgi-machines.h"
+#include "hw/mips/sgi/sgi-selection.h"
 
 /* The catalogue product, and the machine type's name. */
 #define INDIGO_PRODUCT    "indigo"
@@ -76,6 +77,8 @@ typedef struct IndigoMachineState {
     MachineState parent;
     IndigoBoard board;
     char *topology;
+    /* nodes=, population= and processor=. */
+    SGISelection selection;
     MemoryRegion ram_alias;
     MemoryRegion prom;
     MemoryRegion gio_graphics;

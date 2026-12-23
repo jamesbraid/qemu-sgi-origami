@@ -8,7 +8,6 @@ repeats the rows of the one before and adds some, as the comments say.
 """
 
 import functools
-import json
 import pathlib
 import sys
 import unittest
@@ -17,6 +16,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 INPUTS = ROOT / "hw/mips/sgi/models"
 sys.path.insert(0, str(ROOT / "scripts"))
 
+from sgi_model import catalogue
 from sgi_model.model_qemu import render_qemu_inputs
 
 C_UNITS = [10, 13, 16, 21, 24, 29, 32, 35]
@@ -262,8 +262,7 @@ def printed_router_cables(size):
 @functools.cache
 def _catalogue():
     """Render once for every size: each render takes tens of seconds."""
-    return json.loads(render_qemu_inputs(INPUTS)[
-        "hw/mips/sgi/sgi-machines.json"])
+    return catalogue.parse(render_qemu_inputs(INPUTS))["topologies"]
 
 
 class MetaRouterRacks(unittest.TestCase):
@@ -273,12 +272,8 @@ class MetaRouterRacks(unittest.TestCase):
     def setUpClass(cls):
         if cls.SIZE is None:
             raise unittest.SkipTest("base class")
-        name = f"origin3800-{cls.SIZE}p"
-        catalogue = _catalogue()
-        [cls.topology] = [t for t in catalogue["topologies"]
-                          if t["name"] == name]
-        [cls.offering] = [o for o in catalogue["offerings"]
-                          if o["topology"] == name]
+        record = _catalogue()[f"origin3800-{cls.SIZE}p"]
+        cls.topology, cls.described = record["build"], record["describe"]
         cls.racks = [int(r) for r in TABLES[cls.SIZE]["racks"].split()]
         cls.nodes = 8 * len(cls.racks)
         modules = cls.topology["modules"]
@@ -347,14 +342,11 @@ class MetaRouterRacks(unittest.TestCase):
         self.assertEqual(placed, {n: (self.racks[n // 8], C_UNITS[n % 8])
                                   for n in range(self.nodes)})
 
-    def test_offering_defaults_to_one_gib_a_node(self):
-        self.assertEqual(self.offering["nodes"], self.nodes)
-        self.assertEqual(self.offering["smp"], 4 * self.nodes)
-        self.assertEqual(self.offering["memory-per-node-mib"],
-                         {"default": 1024, "accepted": [1024]})
-        self.assertEqual(
-            self.offering["machine-options"],
-            f"origin3000,topology=origin3800-{self.SIZE}p,nodes={self.nodes}")
+    def test_every_node_has_four_processors_and_one_gib(self):
+        self.assertEqual(self.described["populations"], [[4] * self.nodes])
+        [processor] = self.described["processors"]
+        self.assertEqual(processor["memory"],
+                         {"default-mib": 1024, "accepted-mib": [1024]})
 
 
 class At288(MetaRouterRacks):

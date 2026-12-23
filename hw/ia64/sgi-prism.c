@@ -33,6 +33,7 @@
 #include "hw/mips/sgi/sgi-board-tod.h"
 #include "hw/mips/sgi/sgi-graphics.h"
 #include "hw/mips/sgi/sgi-machines.h"
+#include "hw/mips/sgi/sgi-selection.h"
 #include "hw/mips/sgi/sgi-storage.h"
 #include "hw/pci-host/sgi-pic.h"
 #include "hw/pci-host/sgi-tioca.h"
@@ -72,6 +73,8 @@ struct PrismState {
     SGIBoardIdentityInputs identity;
     /* Catalogue storage item name -> the block node it binds (node0-flash). */
     GHashTable *storage;
+    /* population= and processor=. */
+    SGISelection selection;
     /* The XG2N's R350 pipe: the catalogue's one slot, fitted by default. */
     SGIGraphicsPipes pipes;
     Notifier machine_done;
@@ -285,6 +288,8 @@ static void prism_init(MachineState *machine)
                    "topology has %u nodes", s->nodes, PRISM_TOPOLOGY,
                    PRISM_NODES);
     }
+    sgi_selection_check(&s->selection, machine, PRISM_TOPOLOGY, PRISM_NODES,
+                        &error_fatal);
     if (machine->ram_size != PRISM_NODES * PRISM_NODE_RAM) {
         error_setg(&error_fatal, "prism: the machine requires exactly 4 GiB "
                    "RAM, 2 GiB a node");
@@ -453,6 +458,7 @@ static void prism_instance_finalize(Object *obj)
 {
     sgi_graphics_pipes_cleanup(&PRISM_MACHINE(obj)->pipes);
     qapi_free_strList(PRISM_MACHINE(obj)->l1_type_list);
+    sgi_selection_cleanup(&PRISM_MACHINE(obj)->selection);
 }
 
 static void prism_class_init(ObjectClass *oc, const void *data)
@@ -485,6 +491,7 @@ static void prism_class_init(ObjectClass *oc, const void *data)
                               prism_visit_nodes, NULL, NULL);
     object_class_property_set_description(oc, "nodes",
         "Nodes to fit: 2, the base module's and the XG2N's");
+    sgi_selection_class_add_properties(oc, offsetof(PrismState, selection));
     object_class_property_add(oc, "l1-type-code", "strList", NULL,
                               prism_get_l1_type_code, prism_set_l1_type_code,
                               NULL, NULL);

@@ -36,7 +36,6 @@ layer:
   memory_kits_per_node: [kit-2048-at-banks-0-1-origin350-profile]
   data:
     machine:
-      name: Origin 350 IP59 profile
       model_role: emulation-target
       notes: >-
         One-node Origin 350 with an IP59 node board. The node board is the
@@ -110,10 +109,7 @@ layer:
               does not establish a physical response, reset value or the
               identity of a separately queried I/O controller.
         firmware_payload:
-          argument: -bios
-          path: firmware/6.5.30/ip35prom.payload.bin
           size: "0x1686a8"
-          sha256: 554924380189a03a512156af2faa38344902f251b49fd5c80c253c23ecaff27b
           read_only: true
           views:
             - name: processor reset execution view
@@ -130,33 +126,7 @@ layer:
           provenance: derived
           sources: [ip53-flash-review]
           notes: >-
-            This path and digest identify the raw original base payload accepted
-            by the existing launcher. The launcher constructs the experiment
-            seed from this payload and records that configured seed's separate
-            hash. The reset and execution views are software choices, not claims
-            about IP53 physical decode or fitted flash.
-      harness:
-        console: l1-uart
-        console_records:
-          - {kind: console, node_id: bedrock, argument: "-serial chardev:l1", launcher_name: l1}
-          - {kind: second-port, node_id: bedrock, argument: "-serial chardev:ioc4_serial_0", launcher_name: ioc4-serial-0}
-          - {kind: second-port, node_id: bedrock, argument: "-serial chardev:ioc4_serial_1", launcher_name: ioc4-serial-1}
-          - {kind: second-port, node_id: bedrock, argument: "-serial chardev:ioc4_serial_2", launcher_name: ioc4-serial-2}
-          - {kind: second-port, node_id: bedrock, argument: "-serial chardev:ioc4_serial_3", launcher_name: ioc4-serial-3}
-        launch_recipe: ip53-discovery
-        default_cpu_model: R16000
-        smdk:
-          package_path: assets/boot/smdk
-          tftp_mode: fixed
-          diagnostic_mac_bootarg: false
-          requires_boot_flash: false
-          requires_network_identity: false
-          discovery_prerequisites: []
-        requires_per_node_flash: false
-        has_managed_boot_flash: true
-        operator_firmware: true
-        firmware_bytes: 1476264
-        identity_inputs: []
-        provenance: derived
-        sources: [ip53-runtime-review, ip53-flash-review]
+            The size and offsets are those of the raw PROM payload a flash image
+            is built from. The reset and execution views are software choices,
+            not claims about IP53 physical decode or fitted flash.
   evidence_policy: strict

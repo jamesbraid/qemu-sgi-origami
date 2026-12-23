@@ -86,8 +86,8 @@ def _create_boot_flash(firmware_path, topology, populations, scratch):
     shutil.rmtree(state, ignore_errors=True)
     _run_machine_init([
         '--machine',
-        f'origin300,topology={topology},nodes={len(populations)}',
-        '--population', ':'.join(map(str, populations)),
+        f'origin300,topology={topology},nodes={len(populations)},'
+        f'population={":".join(map(str, populations))}',
         '--boot-prom', firmware_path, state])
 
     flashes = []

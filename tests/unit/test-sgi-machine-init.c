@@ -97,17 +97,16 @@ static void test_help(void)
     tool_run_clear(&run);
 }
 
-/* Every listed selection appears once, and nothing else is printed. */
+/* Every topology appears once, and nothing else is printed. */
 static void test_machine_help(void)
 {
     static const char *const listed[] = {
-        "origin200,topology=origin200,nodes=1",
-        "origin200,topology=origin200-gigachannel,nodes=1",
-        "origin2000,topology=origin2000-deskside,nodes=2",
-        "origin300,topology=origin300,nodes=1",
-        "fuel,topology=fuel,nodes=1",
-        "octane,topology=octane,nodes=1",
-        "altix350",
+        "origin200,topology=origin200",
+        "origin200,topology=origin200-gigachannel",
+        "fuel,topology=fuel",
+        "octane,topology=octane",
+        "altix350,topology=altix350",
+        "magnum,topology=magnum",
     };
     ToolRun run = run_tool("--machine", "help", NULL);
     g_auto(GStrv) lines = NULL;
@@ -167,25 +166,31 @@ static void test_unknown_machine(void)
     assert_refused(&run, "unknown machine 'vax'");
     tool_run_clear(&run);
 
-    /* A selection the machine resolves, but not in the catalogue's words. */
-    run = run_tool("--machine", "origin200", "--boot-prom", "prom", dir,
-                   NULL);
-    assert_refused(&run, "'origin200' is not a listed machine");
-    g_assert_nonnull(strstr(run.err,
-                            "It selects 'origin200,topology=origin200,"
-                            "nodes=1'"));
-    tool_run_clear(&run);
-
     run = run_tool("--machine",
                    "origin200,topology=origin200,nodes=1,memory=64",
                    "--boot-prom", "prom", dir, NULL);
-    assert_refused(&run, "machine option 'memory' is not part of a "
-                   "catalogue selection");
+    assert_refused(&run, "machine option 'memory' selects no stores");
     tool_run_clear(&run);
 
     run = run_tool("--machine", "origin200,topology=origin200,nodes=3",
                    "--boot-prom", "prom", dir, NULL);
-    assert_refused(&run, "topology 'origin200' fits 1 node board, not 3");
+    assert_refused(&run, "topology 'origin200' does not fit 3 node "
+                   "boards");
+    tool_run_clear(&run);
+
+    run = run_tool("--machine", "origin200,topology=origin2000-rack",
+                   "--boot-prom", "prom", dir, NULL);
+    assert_refused(&run, "origin200 has no topology 'origin2000-rack'; it "
+                   "has ");
+    tool_run_clear(&run);
+
+    run = run_tool("--machine", "tezro", "--boot-prom", "prom", dir, NULL);
+    assert_refused(&run, "tezro has no topology '(none)'; it has ");
+    tool_run_clear(&run);
+
+    run = run_tool("--machine", "origin200,processor=r5000-200mhz-1mb",
+                   "--boot-prom", "prom", dir, NULL);
+    assert_refused(&run, "topology 'origin200' offers no processor");
     tool_run_clear(&run);
     g_assert_false(g_file_test(dir, G_FILE_TEST_EXISTS));
 }
@@ -477,7 +482,7 @@ static void test_origin200(void)
 }
 
 /*
- * A processor= offering's flash carries that module's mode word and clock,
+ * A processor= selection's flash carries that module's mode word and clock,
  * here the R12000's: 4 MiB, cache clock divided by 1.5, system clock by 3,
  * tap 9, at 270 MHz. A name the topology does not offer is refused.
  */
@@ -631,8 +636,10 @@ static char *create_population(const char *stem, const char *machine,
                                const char *population)
 {
     char *dir = scratch_path(stem);
-    ToolRun run = run_tool("--machine", machine, "--population", population,
-                           "--boot-prom", ip35_prom, dir, NULL);
+    g_autofree char *options = g_strdup_printf("%s,population=%s", machine,
+                                               population);
+    ToolRun run = run_tool("--machine", options, "--boot-prom", ip35_prom, dir,
+                           NULL);
 
     if (!run_succeeded(&run)) {
         g_printerr("%s", run.err);
@@ -663,7 +670,7 @@ static void test_origin300_populations(void)
 
 /*
  * Each chassis gets the records its own count leaves empty, including the
- * mixed pairs, which -M does not name. Each state goes before the next.
+ * mixed pairs. Each state goes before the next.
  */
 static void test_origin300_pair_population(void)
 {
@@ -697,41 +704,17 @@ static void test_population_refused(void)
     for (i = 0; i < ARRAY_SIZE(spellings); i++) {
         g_autofree char *dir = scratch_path("o300-refused");
         g_autofree char *message = g_strdup_printf(
-            "origin300,topology=origin300,nodes=1 has no population '%s'",
-            spellings[i]);
-        ToolRun run = run_tool("--machine",
-                               "origin300,topology=origin300,nodes=1",
-                               "--population", spellings[i],
-                               "--boot-prom", ip35_prom, dir, NULL);
+            "topology 'origin300' takes no population '%s'", spellings[i]);
+        g_autofree char *options = g_strdup_printf("origin300,population=%s",
+                                                   spellings[i]);
+        ToolRun run = run_tool("--machine", options, "--boot-prom", ip35_prom,
+                               dir, NULL);
 
         assert_refused(&run, message);
-        g_assert_nonnull(strstr(run.err, "It offers 2, 4."));
+        g_assert_nonnull(strstr(run.err, "It takes 2 4\n"));
         tool_run_clear(&run);
         g_assert_false(g_file_test(dir, G_FILE_TEST_EXISTS));
     }
-}
-
-/* A -M that names its population accepts the same one and refuses another. */
-static void test_population_named_twice(void)
-{
-    static const char machine[] =
-        "origin300,topology=origin300-two-chassis,nodes=2,population=4:2";
-    g_autofree char *same = scratch_path("o300-named-same");
-    g_autofree char *other = scratch_path("o300-named-other");
-    ToolRun run = run_tool("--machine", machine, "--population", "4:2",
-                           "--boot-prom", ip35_prom, same, NULL);
-
-    g_assert_true(run_succeeded(&run));
-    tool_run_clear(&run);
-    check_disable_records(same, "node0-flash", "");
-    check_disable_records(same, "node1-flash", "BD");
-    remove_tree(same);
-
-    run = run_tool("--machine", machine, "--population", "2:2",
-                   "--boot-prom", ip35_prom, other, NULL);
-    assert_refused(&run, "names a population, not '2:2'");
-    tool_run_clear(&run);
-    g_assert_false(g_file_test(other, G_FILE_TEST_EXISTS));
 }
 
 static void test_origin300(void)
@@ -750,11 +733,11 @@ static void test_origin300(void)
     remove_tree(dir);
 }
 
-typedef struct OfferingCase {
+typedef struct SelectionCase {
     const char *machine;
     uint32_t mode_word;
     uint32_t clock_hz;
-} OfferingCase;
+} SelectionCase;
 
 /*
  * Run @fn(case number + 1, @cases) for each of @count cases at once. A case
@@ -762,7 +745,7 @@ typedef struct OfferingCase {
  * host the waits dominate, so overlapping them cuts the wall time several
  * times.
  */
-static void run_cases(GFunc fn, const OfferingCase *cases, size_t count)
+static void run_cases(GFunc fn, const SelectionCase *cases, size_t count)
 {
     GThreadPool *pool = g_thread_pool_new(fn, (gpointer)cases, 8, FALSE,
                                           NULL);
@@ -775,7 +758,7 @@ static void run_cases(GFunc fn, const OfferingCase *cases, size_t count)
 }
 
 /*
- * Every IP53 and IP59 offering's flash carries the mode word and clock of
+ * Every IP53 and IP59 selection's flash carries the mode word and clock of
  * the processor it fits, not those of its topology's own part or of
  * another board: a topology name is unique, so it names the board too.
  * The IP53 Onyx 350's InfiniteReality slot adds that pipe's flash store.
@@ -787,7 +770,7 @@ static void check_ip53_case(gpointer data, gpointer cases)
         { "nvram0-clock", 16 }, { "widget-10-kona-flash", 524288 },
     };
     size_t i = GPOINTER_TO_SIZE(data) - 1;
-    const OfferingCase *c = (const OfferingCase *)cases + i;
+    const SelectionCase *c = (const SelectionCase *)cases + i;
     bool kona = g_str_has_prefix(c->machine, "onyx350,topology=onyx350-ip53");
     size_t count = ARRAY_SIZE(stores) - !kona;
     g_autofree char *stem = g_strdup_printf("ip53-%zu", i);
@@ -801,9 +784,9 @@ static void check_ip53_case(gpointer data, gpointer cases)
     remove_tree(dir);
 }
 
-static void test_ip53_offerings(void)
+static void test_ip53_processors(void)
 {
-    static const OfferingCase cases[] = {
+    static const SelectionCase cases[] = {
         { "origin350,topology=origin350-ip53,nodes=1", 0x589bad85,
           700000000 },
         { "origin350,topology=origin350-ip53,nodes=1,"
@@ -835,7 +818,7 @@ static void test_ip53_offerings(void)
 
 /*
  * The Origin 3000's C-brick takes its clock and flash configuration word
- * from the processor option the offering selects, and the Cx-brick's from
+ * from the processor option selected, and the Cx-brick's from
  * its IP53 or IP59 board. Every node's flash carries them.
  */
 static void check_origin3000_case(gpointer data, gpointer cases)
@@ -850,7 +833,7 @@ static void check_origin3000_case(gpointer data, gpointer cases)
         { "nvram0", 32768 }, { "nvram0-clock", 16 },
     };
     size_t i = GPOINTER_TO_SIZE(data) - 1;
-    const OfferingCase *c = (const OfferingCase *)cases + i;
+    const SelectionCase *c = (const SelectionCase *)cases + i;
     bool four = strstr(c->machine, "nodes=4") != NULL;
     const StoreSize *stores = four ? four_nodes : two_nodes;
     size_t count = four ? ARRAY_SIZE(four_nodes) : ARRAY_SIZE(two_nodes);
@@ -871,9 +854,9 @@ static void check_origin3000_case(gpointer data, gpointer cases)
     remove_tree(dir);
 }
 
-static void test_origin3000_offerings(void)
+static void test_origin3000_processors(void)
 {
-    static const OfferingCase cases[] = {
+    static const SelectionCase cases[] = {
         { "origin3000,topology=origin3200,nodes=2", 0x5414a785, 400000000 },
         { "origin3000,topology=origin3200,nodes=2,"
           "processor=r14000-500mhz-8mb", 0x549ca985, 500000000 },
@@ -1399,9 +1382,9 @@ int main(int argc, char **argv)
     g_test_add_func("/sgi-machine-init/origin200-gigachannel",
                     test_origin200_gigachannel);
     g_test_add_func("/sgi-machine-init/origin300", test_origin300);
-    g_test_add_func("/sgi-machine-init/ip53-offerings", test_ip53_offerings);
-    g_test_add_func("/sgi-machine-init/origin3000-offerings",
-                    test_origin3000_offerings);
+    g_test_add_func("/sgi-machine-init/ip53-processors", test_ip53_processors);
+    g_test_add_func("/sgi-machine-init/origin3000-processors",
+                    test_origin3000_processors);
     g_test_add_func("/sgi-machine-init/o2", test_o2);
     g_test_add_func("/sgi-machine-init/o2-prom-size", test_o2_prom_size);
     g_test_add_func("/sgi-machine-init/origin300-populations",
@@ -1410,8 +1393,6 @@ int main(int argc, char **argv)
                     test_origin300_pair_population);
     g_test_add_func("/sgi-machine-init/population-refused",
                     test_population_refused);
-    g_test_add_func("/sgi-machine-init/population-named-twice",
-                    test_population_named_twice);
     g_test_add_func("/sgi-machine-init/o2-prom-variable",
                     test_o2_prom_variable);
     g_test_add_func("/sgi-machine-init/o2-prom-variable-refused",

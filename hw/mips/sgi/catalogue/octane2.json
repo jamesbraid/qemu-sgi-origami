@@ -1,0 +1,511 @@
+{
+ "describe": {
+  "name": "octane2", "description": "SGI Octane2 (IP30)",
+  "populations": [[1], [2]],
+  "processors": [
+   {
+    "id": "r12000-360mhz-2mb", "default": true, "cpu-type": "R12000", "clock-hz": 360000000, "cache-mib": 2,
+    "prid": 3637,
+    "memory": {
+     "accepted-mib": [
+      64, 128, 192, 256, 320, 384, 448, 512, 576, 640, 704, 768, 832, 896, 960, 1024, 1088, 1152, 1216, 1280, 1344,
+      1408, 1472, 1536, 1600, 1664, 1728, 1792, 1856, 1920, 2048, 2112, 2176, 2240, 2304, 2368, 2432, 2496, 2560, 2624,
+      2688, 2752, 2816, 2880, 2944, 3072, 3136, 3200, 3264, 3328, 3392, 3456, 3584, 3648, 3712, 3840, 4096, 4160, 4224,
+      4288, 4352, 4416, 4480, 4608, 4672, 4736, 4864, 5120, 5184, 5248, 5376, 5632, 6144, 6208, 6272, 6400, 6656, 7168,
+      8192
+     ],
+     "default-mib": 256
+    },
+    "properties": [
+     {"name": "prid", "required": false, "default": "0xe35", "default-provenance": "inferred"},
+     {"name": "fpu-id", "required": false, "default": "0x900", "default-provenance": "inferred"}
+    ]
+   }
+  ],
+  "dimms-per-node": 2,
+  "stores": [
+   {"name": "node0-flash", "size": 1048576, "read-only": false, "initial": "boot-prom"},
+   {"name": "nvram0", "size": 512, "read-only": false, "initial": "zero"},
+   {"name": "nvram0-clock", "size": 24, "read-only": false, "initial": "zero"}
+  ],
+  "firmware": [{"name": "boot-prom", "kind": "ip30-prom", "required": true, "size": 1048576}],
+  "graphics": {
+   "max-pipes": 1, "headless": true,
+   "slots": [
+    {
+     "name": "widget-11", "description": "Crossbow port 11, the default graphics port",
+     "placement": [{"name": "slot", "value": "widget-11"}],
+     "changeable": false,
+     "families": [
+      {
+       "family": "mgras", "device": "sgi-mgras",
+       "products": [
+        {
+         "product": "si", "description": "1 GE11, 1 RE4, no texture", "fidelity": "implemented", "pairing": "inferred",
+         "settings": []
+        },
+        {
+         "product": "si-t", "description": "1 GE11, 1 RE4, 1 TE1, 4 MB texture", "fidelity": "implemented",
+         "pairing": "inferred",
+         "settings": []
+        },
+        {
+         "product": "ssi", "description": "2 GE11, 2 RE4, no texture", "fidelity": "approximated",
+         "limitations": ["no capture gives a two-RE board's register values, so the model's are inferred"],
+         "pairing": "inferred",
+         "settings": []
+        },
+        {
+         "product": "mxi", "description": "2 GE11, 2 RE4, 2 TE1, 8 MB texture", "fidelity": "approximated",
+         "limitations": ["no capture gives a two-RE board's register values, so the model's are inferred"],
+         "pairing": "inferred",
+         "settings": []
+        },
+        {
+         "product": "esi", "description": "1 GE12, 1 RE4, no texture", "fidelity": "approximated",
+         "limitations": ["renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1"],
+         "pairing": "inferred",
+         "settings": []
+        },
+        {
+         "product": "esi-t", "description": "1 GE12, 1 RE4, 1 TE1, 4 MB texture", "fidelity": "approximated",
+         "limitations": ["renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1"],
+         "pairing": "inferred",
+         "settings": []
+        },
+        {
+         "product": "essi", "description": "2 GE12, 2 RE4, no texture", "fidelity": "approximated",
+         "limitations": [
+          "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1",
+          "no capture gives a two-RE board's register values, so the model's are inferred"
+         ],
+         "pairing": "inferred",
+         "settings": []
+        },
+        {
+         "product": "emxi", "description": "2 GE12, 2 RE4, 2 TE1, 8 MB texture", "fidelity": "approximated",
+         "limitations": [
+          "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1",
+          "no capture gives a two-RE board's register values, so the model's are inferred"
+         ],
+         "pairing": "inferred",
+         "settings": []
+        }
+       ],
+       "gpu-property": "x-gpu"
+      },
+      {
+       "family": "odyssey", "device": "sgi-odyssey",
+       "products": [
+        {
+         "product": "v12", "description": "second generation, 128 MB board memory", "fidelity": "implemented",
+         "pairing": "established", "assembly": "030-1611-001",
+         "settings": []
+        }
+       ],
+       "gpu-property": "x-gpu"
+      }
+     ],
+     "refusals": [
+      {"family": "odyssey", "product": "v10", "reason": "no Octane2 V10 inventory has been reviewed for the catalogue"}
+     ],
+     "default": {"family": "odyssey", "product": "v12", "settings": []}
+    },
+    {
+     "name": "widget-9", "description": "Crossbow port 9, an XIO graphics slot",
+     "placement": [{"name": "slot", "value": "widget-9"}],
+     "changeable": false,
+     "families": [
+      {
+       "family": "mgras", "device": "sgi-mgras",
+       "products": [
+        {
+         "product": "si", "description": "1 GE11, 1 RE4, no texture", "fidelity": "implemented", "pairing": "inferred",
+         "settings": []
+        },
+        {
+         "product": "si-t", "description": "1 GE11, 1 RE4, 1 TE1, 4 MB texture", "fidelity": "implemented",
+         "pairing": "inferred",
+         "settings": []
+        },
+        {
+         "product": "ssi", "description": "2 GE11, 2 RE4, no texture", "fidelity": "approximated",
+         "limitations": ["no capture gives a two-RE board's register values, so the model's are inferred"],
+         "pairing": "inferred",
+         "settings": []
+        },
+        {
+         "product": "mxi", "description": "2 GE11, 2 RE4, 2 TE1, 8 MB texture", "fidelity": "approximated",
+         "limitations": ["no capture gives a two-RE board's register values, so the model's are inferred"],
+         "pairing": "inferred",
+         "settings": []
+        },
+        {
+         "product": "esi", "description": "1 GE12, 1 RE4, no texture", "fidelity": "approximated",
+         "limitations": ["renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1"],
+         "pairing": "inferred",
+         "settings": []
+        },
+        {
+         "product": "esi-t", "description": "1 GE12, 1 RE4, 1 TE1, 4 MB texture", "fidelity": "approximated",
+         "limitations": ["renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1"],
+         "pairing": "inferred",
+         "settings": []
+        },
+        {
+         "product": "essi", "description": "2 GE12, 2 RE4, no texture", "fidelity": "approximated",
+         "limitations": [
+          "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1",
+          "no capture gives a two-RE board's register values, so the model's are inferred"
+         ],
+         "pairing": "inferred",
+         "settings": []
+        },
+        {
+         "product": "emxi", "description": "2 GE12, 2 RE4, 2 TE1, 8 MB texture", "fidelity": "approximated",
+         "limitations": [
+          "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1",
+          "no capture gives a two-RE board's register values, so the model's are inferred"
+         ],
+         "pairing": "inferred",
+         "settings": []
+        }
+       ],
+       "gpu-property": "x-gpu"
+      }
+     ]
+    },
+    {
+     "name": "widget-10", "description": "Crossbow port 10, an XIO graphics slot",
+     "placement": [{"name": "slot", "value": "widget-10"}],
+     "changeable": false,
+     "families": [
+      {
+       "family": "mgras", "device": "sgi-mgras",
+       "products": [
+        {
+         "product": "si", "description": "1 GE11, 1 RE4, no texture", "fidelity": "implemented", "pairing": "inferred",
+         "settings": []
+        },
+        {
+         "product": "si-t", "description": "1 GE11, 1 RE4, 1 TE1, 4 MB texture", "fidelity": "implemented",
+         "pairing": "inferred",
+         "settings": []
+        },
+        {
+         "product": "ssi", "description": "2 GE11, 2 RE4, no texture", "fidelity": "approximated",
+         "limitations": ["no capture gives a two-RE board's register values, so the model's are inferred"],
+         "pairing": "inferred",
+         "settings": []
+        },
+        {
+         "product": "mxi", "description": "2 GE11, 2 RE4, 2 TE1, 8 MB texture", "fidelity": "approximated",
+         "limitations": ["no capture gives a two-RE board's register values, so the model's are inferred"],
+         "pairing": "inferred",
+         "settings": []
+        },
+        {
+         "product": "esi", "description": "1 GE12, 1 RE4, no texture", "fidelity": "approximated",
+         "limitations": ["renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1"],
+         "pairing": "inferred",
+         "settings": []
+        },
+        {
+         "product": "esi-t", "description": "1 GE12, 1 RE4, 1 TE1, 4 MB texture", "fidelity": "approximated",
+         "limitations": ["renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1"],
+         "pairing": "inferred",
+         "settings": []
+        },
+        {
+         "product": "essi", "description": "2 GE12, 2 RE4, no texture", "fidelity": "approximated",
+         "limitations": [
+          "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1",
+          "no capture gives a two-RE board's register values, so the model's are inferred"
+         ],
+         "pairing": "inferred",
+         "settings": []
+        },
+        {
+         "product": "emxi", "description": "2 GE12, 2 RE4, 2 TE1, 8 MB texture", "fidelity": "approximated",
+         "limitations": [
+          "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1",
+          "no capture gives a two-RE board's register values, so the model's are inferred"
+         ],
+         "pairing": "inferred",
+         "settings": []
+        }
+       ],
+       "gpu-property": "x-gpu"
+      }
+     ]
+    },
+    {
+     "name": "widget-12", "description": "Crossbow port 12, an XIO graphics slot",
+     "placement": [{"name": "slot", "value": "widget-12"}],
+     "changeable": false,
+     "families": [
+      {
+       "family": "mgras", "device": "sgi-mgras",
+       "products": [
+        {
+         "product": "si", "description": "1 GE11, 1 RE4, no texture", "fidelity": "implemented", "pairing": "inferred",
+         "settings": []
+        },
+        {
+         "product": "si-t", "description": "1 GE11, 1 RE4, 1 TE1, 4 MB texture", "fidelity": "implemented",
+         "pairing": "inferred",
+         "settings": []
+        },
+        {
+         "product": "ssi", "description": "2 GE11, 2 RE4, no texture", "fidelity": "approximated",
+         "limitations": ["no capture gives a two-RE board's register values, so the model's are inferred"],
+         "pairing": "inferred",
+         "settings": []
+        },
+        {
+         "product": "mxi", "description": "2 GE11, 2 RE4, 2 TE1, 8 MB texture", "fidelity": "approximated",
+         "limitations": ["no capture gives a two-RE board's register values, so the model's are inferred"],
+         "pairing": "inferred",
+         "settings": []
+        },
+        {
+         "product": "esi", "description": "1 GE12, 1 RE4, no texture", "fidelity": "approximated",
+         "limitations": ["renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1"],
+         "pairing": "inferred",
+         "settings": []
+        },
+        {
+         "product": "esi-t", "description": "1 GE12, 1 RE4, 1 TE1, 4 MB texture", "fidelity": "approximated",
+         "limitations": ["renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1"],
+         "pairing": "inferred",
+         "settings": []
+        },
+        {
+         "product": "essi", "description": "2 GE12, 2 RE4, no texture", "fidelity": "approximated",
+         "limitations": [
+          "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1",
+          "no capture gives a two-RE board's register values, so the model's are inferred"
+         ],
+         "pairing": "inferred",
+         "settings": []
+        },
+        {
+         "product": "emxi", "description": "2 GE12, 2 RE4, 2 TE1, 8 MB texture", "fidelity": "approximated",
+         "limitations": [
+          "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1",
+          "no capture gives a two-RE board's register values, so the model's are inferred"
+         ],
+         "pairing": "inferred",
+         "settings": []
+        }
+       ],
+       "gpu-property": "x-gpu"
+      }
+     ]
+    }
+   ]
+  },
+  "board-slots": [
+   {
+    "name": "widget-9", "description": "an XIO slot",
+    "placement": [{"name": "slot", "value": "widget-9"}],
+    "products": [
+     {
+      "product": "pci-shoehorn", "description": "a PCI shoehorn with its one PCI slot empty", "kind": "device",
+      "device": "sgi-pci-shoehorn",
+      "properties": [
+       {"name": "board-part", "value": "030-1275-004"},
+       {"name": "board-revision", "value": "A"},
+       {"name": "flash-empty-reads-high", "value": "true"},
+       {"name": "first-slot", "value": "1"},
+       {"name": "slots", "value": "1"}
+      ]
+     }
+    ]
+   },
+   {
+    "name": "widget-10", "description": "an XIO slot",
+    "placement": [{"name": "slot", "value": "widget-10"}],
+    "products": [
+     {
+      "product": "pci-shoehorn", "description": "a PCI shoehorn with its one PCI slot empty", "kind": "device",
+      "device": "sgi-pci-shoehorn",
+      "properties": [
+       {"name": "board-part", "value": "030-1275-004"},
+       {"name": "board-revision", "value": "A"},
+       {"name": "flash-empty-reads-high", "value": "true"},
+       {"name": "first-slot", "value": "1"},
+       {"name": "slots", "value": "1"}
+      ]
+     }
+    ]
+   },
+   {
+    "name": "widget-11", "description": "an XIO slot",
+    "placement": [{"name": "slot", "value": "widget-11"}],
+    "products": [
+     {
+      "product": "pci-shoehorn", "description": "a PCI shoehorn with its one PCI slot empty", "kind": "device",
+      "device": "sgi-pci-shoehorn",
+      "properties": [
+       {"name": "board-part", "value": "030-1275-004"},
+       {"name": "board-revision", "value": "A"},
+       {"name": "flash-empty-reads-high", "value": "true"},
+       {"name": "first-slot", "value": "1"},
+       {"name": "slots", "value": "1"}
+      ]
+     }
+    ]
+   },
+   {
+    "name": "widget-12", "description": "an XIO slot",
+    "placement": [{"name": "slot", "value": "widget-12"}],
+    "products": [
+     {
+      "product": "pci-shoehorn", "description": "a PCI shoehorn with its one PCI slot empty", "kind": "device",
+      "device": "sgi-pci-shoehorn",
+      "properties": [
+       {"name": "board-part", "value": "030-1275-004"},
+       {"name": "board-revision", "value": "A"},
+       {"name": "flash-empty-reads-high", "value": "true"},
+       {"name": "first-slot", "value": "1"},
+       {"name": "slots", "value": "1"}
+      ]
+     }
+    ]
+   },
+   {
+    "name": "widget-13", "description": "the PCI module's Crossbow port",
+    "placement": [{"name": "slot", "value": "widget-13"}],
+    "products": [
+     {
+      "product": "pci-cage", "description": "the Octane PCI module, three PCI slots", "kind": "device",
+      "device": "sgi-octane-pci-cage",
+      "properties": []
+     }
+    ]
+   }
+  ],
+  "scsi-buses": [
+   {"type": "scsi", "bus": "scsi.0", "targets": [1, 2, 3], "boot-target": 1},
+   {"type": "scsi", "bus": "scsi.1", "targets": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], "boot-target": 1}
+  ],
+  "networks": [
+   {
+    "kind": "ioc3-ethernet", "nic-model": "sgi-ioc3-eth", "nic-mac-option": "macaddr", "index": 0, "interface": "ef0",
+    "default": true, "required": false,
+    "mac": {"derived": true, "machine-property": "mac", "offset": 0, "default-address": "08:00:69:e1:00:00"}
+   }
+  ],
+  "serial-lines": [
+   {"name": "ioc3-a", "chardev": "ioc3_a", "kind": "console", "node": 0, "serial": 0},
+   {"name": "ioc3-b", "chardev": "ioc3_b", "kind": "second-port", "node": 0, "serial": 1},
+   {"name": "ioc3-a-record", "chardev": "ioc3_a_record", "kind": "record", "node": 0, "serial": 2},
+   {"name": "ioc3-b-record", "chardev": "ioc3_b_record", "kind": "record", "node": 0, "serial": 3}
+  ],
+  "properties": [
+   {"name": "flash-select", "required": false, "default": "on", "default-provenance": "approximated"},
+   {"name": "flash-strap", "required": false, "default": "on", "default-provenance": "approximated"},
+   {"name": "idle-detect", "required": false, "default": "off", "default-provenance": "approximated"}
+  ],
+  "property-groups": [],
+  "audio": {"device": "sgi-rad1-octane", "output": true, "input": true},
+  "usb-input": false, "hostid-source": "address",
+  "clock": {
+   "icount-shifts": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+   "icount-off": true, "default-rtc": "host",
+   "rtc": ["host", "vm"],
+   "vm-needs-icount": false
+  }
+ },
+ "build": {
+  "product": "octane2", "generation": "ip30",
+  "nodes": [
+   {
+    "id": "heart", "module-index": 0, "slot": 0, "asic-kind": "heart",
+    "heart": {
+     "widget-revision": 6, "widget-id-64": 1811943533, "bridge-widget-revision": 4,
+     "board-records": [
+      {
+       "role": "processor", "barcode": "EMUU00", "part": "030-1590-002", "revision": "B", "name": "PM10360MHZ",
+       "two-processor-name": "PM20360MHZ", "two-processor-part": "030-1591-001", "two-processor-revision": "B",
+       "serial": 89358092031232
+      },
+      {
+       "role": "system-board", "barcode": "EMUN00", "part": "030-1467-001", "revision": "B", "name": "IP30",
+       "serial": 89358092029440
+      },
+      {
+       "role": "frontplane", "barcode": "EMUF00", "part": "030-0891-003", "revision": "H", "name": "FP1",
+       "serial": 89358092027392
+      },
+      {
+       "role": "power-supply", "barcode": "EMUS00", "part": "060-0035-002", "revision": "A", "name": "PWR.SPPLY.ER",
+       "serial": 89358092030720
+      }
+     ]
+    },
+    "cpu-slots": [
+     {
+      "interface": 0, "slot": 0,
+      "assembly": {
+       "id": "cpu0", "kind": "R12000", "clock-hz": 360000000, "cache-mib": 2, "prid": 3637, "fpu-prid": 2304,
+       "mode-bits": 1746563
+      }
+     },
+     {
+      "interface": 0, "slot": 1,
+      "assembly": {
+       "id": "cpu0", "kind": "R12000", "clock-hz": 360000000, "cache-mib": 2, "prid": 3637, "fpu-prid": 2304,
+       "mode-bits": 1746563
+      }
+     }
+    ],
+    "bank-mib": [256, 0, 0, 0],
+    "accepted-memory-mib": [
+     64, 128, 192, 256, 320, 384, 448, 512, 576, 640, 704, 768, 832, 896, 960, 1024, 1088, 1152, 1216, 1280, 1344,
+     1408, 1472, 1536, 1600, 1664, 1728, 1792, 1856, 1920, 2048, 2112, 2176, 2240, 2304, 2368, 2432, 2496, 2560, 2624,
+     2688, 2752, 2816, 2880, 2944, 3072, 3136, 3200, 3264, 3328, 3392, 3456, 3584, 3648, 3712, 3840, 4096, 4160, 4224,
+     4288, 4352, 4416, 4480, 4608, 4672, 4736, 4864, 5120, 5184, 5248, 5376, 5632, 6144, 6208, 6272, 6400, 6656, 7168,
+     8192
+    ],
+    "accepted-bank-mib": [64, 128, 256, 512, 1024, 2048],
+    "banks-descending": true,
+    "flash": {"kind": "operator-prom", "size": 1048576, "select": true, "strap": true},
+    "slave-role": false
+   }
+  ],
+  "modules": [
+   {"id": "implicit-module", "serial": "", "initial-module-number": 0, "controller-index": -1, "nodes": [0]}
+  ],
+  "routers": [],
+  "cables": [],
+  "crossbars": [{"id": "crossbow", "module-index": 0, "kind": "xbow", "widget-revision": 5}],
+  "xio-attachments": [
+   {"crossbar-index": 0, "widget": 8, "node-index": 0},
+   {"crossbar-index": 0, "widget": 15, "node-index": 0}
+  ],
+  "xio-slots": [],
+  "io-boards": [
+   {
+    "id": "ip30-board", "module-index": 0, "preset": "ip30", "carrier": "onboard", "populated": true,
+    "other-identity-parts": [],
+    "attachment": 0, "part": "030-1467-001", "revision": 4, "serial": 89358092029440, "ioc3-serial": 103853732483072,
+    "system-timekeeper": {"kind": "ds1685", "initial-ip27-fixture": false}
+   }
+  ],
+  "controllers": [],
+  "console": 0, "junk-uart": -1,
+  "node-populations": [
+   {
+    "nodes": [0],
+    "routers": [],
+    "cables": [],
+    "xio-slots": [],
+    "supported-cpu-populations": [{"cpus-per-node": [1]}, {"cpus-per-node": [2]}],
+    "grade": "established"
+   }
+  ],
+  "machine-default": true
+ }
+}

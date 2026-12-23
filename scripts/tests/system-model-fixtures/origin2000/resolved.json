@@ -3238,7 +3238,6 @@
     "generation": "SN0",
     "kernel_ip": "IP27",
     "model_role": "reference",
-    "name": "Origin 2000",
     "notes": "The inventory describes one four-node module, not the 128-node-board product maximum."
   },
   "model_version": 1,

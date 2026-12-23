@@ -50,7 +50,6 @@ layer:
       composition does not carry them; see the machine notes.
   data:
     machine:
-      name: Onyx 3400
       model_role: reference
       notes: >-
         The Figure 1-10 brick set: four two-processor C-bricks, an I-brick,

@@ -3,13 +3,13 @@
 
 import copy
 import functools
-import json
 import pathlib
 import sys
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
+from sgi_model import catalogue
 from sgi_model.model_compile import CompileError, compile_model
 from sgi_model.model_qemu import render_qemu_inputs
 from sgi_model.model_validation import load_checked_system_model, schema
@@ -24,8 +24,7 @@ def resolved(name):
 
 @functools.cache
 def _catalogue():
-    return json.loads(render_qemu_inputs(MODELS)[
-        "hw/mips/sgi/sgi-machines.json"])
+    return catalogue.parse(render_qemu_inputs(MODELS))["topologies"]
 
 
 class IP30CatalogueTests(unittest.TestCase):
@@ -39,22 +38,18 @@ class IP30CatalogueTests(unittest.TestCase):
         self.assertEqual(node["cpu_slots"][0]["assembly"]["prid"], 0x927)
 
     def test_octane2_carries_its_r12000_profile(self):
-        catalogue = _catalogue()
-        topology = next(t for t in catalogue["topologies"] if t["name"] == "octane2")
+        octane2 = _catalogue()["octane2"]
+        topology, described = octane2["build"], octane2["describe"]
         cpu = topology["nodes"][0]["cpu-slots"][0]["assembly"]
         self.assertEqual(cpu["prid"], 0x0e35)
         self.assertEqual(cpu["fpu-prid"], 0x0900)
         self.assertEqual(cpu["mode-bits"], 0x001aa683)
         self.assertEqual(cpu["cache-mib"], 2)
-        self.assertNotIn("required-properties", cpu)
-        offering = next(o for o in catalogue["offerings"] if o["product"] == "octane2")
-        self.assertNotIn("required-properties", offering["processor"])
-        self.assertEqual(offering["machine-options"],
-                         "octane2,topology=octane2,nodes=1")
-        self.assertNotIn("firmware", offering)
-        self.assertEqual(offering["init-inputs"], [
-            {"name": "boot-prom", "kind": "ip30-prom", "required": True}])
-        self.assertEqual(offering["storage"], [
+        [processor] = described["processors"]
+        self.assertEqual(described["firmware"], [
+            {"name": "boot-prom", "kind": "ip30-prom", "required": True,
+             "size": 1048576}])
+        self.assertEqual(described["stores"], [
             {"name": "node0-flash", "size": 1048576, "read-only": False,
              "initial": "boot-prom"},
             {"name": "nvram0", "size": 512, "read-only": False,
@@ -64,8 +59,6 @@ class IP30CatalogueTests(unittest.TestCase):
         # The topology's flash is the same 1 MiB part the store backs. The
         # reference Octane2's Bridge status read shows the flash strap set
         # and the boot part on chip select 1.
-        topology = next(t for t in catalogue["topologies"]
-                        if t["name"] == "octane2")
         self.assertEqual(topology["nodes"][0]["flash"],
                          {"kind": "operator-prom", "size": 1048576,
                           "select": True, "strap": True})
@@ -73,30 +66,31 @@ class IP30CatalogueTests(unittest.TestCase):
         # processor part's are -cpu properties.
         self.assertEqual(
             [(item["name"], item.get("default"))
-             for item in offering["settings"]],
+             for item in described["properties"]],
             [("flash-select", "on"), ("flash-strap", "on"),
-             ("prid", "0xe35"), ("fpu-id", "0x900"),
              ("idle-detect", "off")])
+        self.assertEqual(
+            [(item["name"], item.get("default"))
+             for item in processor["properties"]],
+            [("prid", "0xe35"), ("fpu-id", "0x900")])
         self.assertTrue(all(item.get("default-provenance") == "approximated"
-                            for item in offering["settings"][:2]))
-        self.assertEqual(len(offering["scsi-adapters"]), 2)
-        self.assertEqual(len(offering["consoles"]), 2)
-        self.assertEqual(len(offering["networks"]), 1)
-
+                            for item in described["properties"][:2]))
+        self.assertEqual(len(described["scsi-buses"]), 2)
+        self.assertEqual([line["name"] for line in described["serial-lines"]],
+                         ["ioc3-a", "ioc3-b", "ioc3-a-record",
+                          "ioc3-b-record"])
+        self.assertEqual(len(described["networks"]), 1)
 
     def test_scsi_adapters_list_only_the_ids_the_prom_probes(self):
         """The stock PROM and IRIX walk IDs 1 to 3 on the first controller
         (three SCA bays) and 1 to 15 on the second (the external
         connector). A disk elsewhere is invisible at boot, so the
         catalogue lists only those IDs, first adapter first."""
-        catalogue = _catalogue()
         for product in ("octane", "octane2"):
-            offering = next(o for o in catalogue["offerings"]
-                            if o["product"] == product)
             with self.subTest(product=product):
                 self.assertEqual(
                     [(a["bus"], a["type"], a["targets"], a["boot-target"])
-                     for a in offering["scsi-adapters"]],
+                     for a in _catalogue()[product]["describe"]["scsi-buses"]],
                     [("scsi.0", "scsi", [1, 2, 3], 1),
                      ("scsi.1", "scsi", list(range(1, 16)), 1)])
 
@@ -243,7 +237,6 @@ class IP30CatalogueTests(unittest.TestCase):
                     compile_model(model)
 
     def test_one_and_two_processor_populations(self):
-        catalogue = _catalogue()
         for name in ("octane", "octane2"):
             with self.subTest(product=name):
                 node = compile_model(resolved(name))["nodes"][0]
@@ -251,15 +244,13 @@ class IP30CatalogueTests(unittest.TestCase):
                                   for slot in node["cpu_slots"]],
                                  [True, True])
                 self.assertEqual(
-                    sorted(o["smp"] for o in catalogue["offerings"]
-                           if o["product"] == name), [1, 2])
+                    _catalogue()[name]["describe"]["populations"],
+                    [[1], [2]])
 
     def test_two_processor_module_revision_is_catalogued(self):
-        catalogue = _catalogue()
         for name, revision in (("octane", "D"), ("octane2", "B")):
             with self.subTest(product=name):
-                topology = next(t for t in catalogue["topologies"]
-                                if t["name"] == name)
+                topology = _catalogue()[name]["build"]
                 record = next(
                     r for r in topology["nodes"][0]["heart"]["board-records"]
                     if r["role"] == "processor")

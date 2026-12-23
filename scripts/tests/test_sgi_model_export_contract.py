@@ -1,26 +1,28 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 #!/usr/bin/env python3
-"""Exercise independent machine exports and explicit adoption."""
+"""Exercise independent machine exports."""
 
 import copy
-import hashlib
-import json
 import pathlib
+import re
 import sys
 import tempfile
 import unittest
 from unittest import mock
 
+import yaml
+
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 INPUTS = ROOT / "hw/mips/sgi/models"
 sys.path.insert(0, str(ROOT / "scripts"))
-from sgi_model import model_qemu
+from sgi_model import catalogue, model_qemu
+from sgi_model.exceptions import ResolutionError
+from sgi_model.model_graphics import load_graphics_products
 from sgi_model.model_io import copy_data
-from sgi_model.model_qemu import (
-    generate_qemu_inputs, install_qemu_inputs,
-    render_qemu_inputs,
-)
+from sgi_model.model_qemu import generate_qemu_inputs, render_qemu_inputs
+from sgi_model.model_validation import check_schema, schema
+from sgi_model.system_model import load_system_model
 
 
 # Presets whose builder fits an OHCI, and the PCI function kinds that are one.
@@ -31,53 +33,112 @@ OHCI_KINDS = {"lucent-ohci", "nec-ohci"}
 USB_FLAG_GAPS = {("origin3000", "origin3900-with-ixbrick")}
 
 
-def usb_flag_gaps(catalogue):
-    """(machine, topology) pairs whose offering says usb and whose
-    topology builds no OHCI function."""
-    topologies = {t["name"]: t for t in catalogue["topologies"]}
+ORIGIN300 = {"origin300", "origin300-numalink-pci-expansion",
+             "origin300-pci-expansion", "origin300-two-chassis"}
+
+
+def usb_flag_gaps(topologies):
+    """(machine, topology) pairs whose description says usb-input and whose
+    build record has no OHCI function."""
     gaps = set()
-    for offering in catalogue["offerings"]:
-        if not offering["devices"]["usb"]:
+    for name, topology in topologies.items():
+        if not topology["describe"]["usb-input"]:
             continue
-        boards = [b for b in topologies[offering["topology"]]["io-boards"]
+        boards = [b for b in topology["build"]["io-boards"]
                   if b["populated"]]
         if not any(b["preset"] in OHCI_PRESETS
                    or OHCI_KINDS & {f["kind"] for f in
                                     b.get("pci-functions") or []}
                    for b in boards):
-            gaps.add((offering["product"], offering["topology"]))
+            gaps.add((topology["build"]["product"], name))
     return gaps
+
+
+# An option as a command line spells it, or a file in the asset store.
+LAUNCH_TEXT = re.compile(r"(^|\s)-[a-zA-Z][a-z]* \S+[=:,]\S|\bassets/")
+
+
+def launch_text(value):
+    """The strings under @value that belong to a launcher."""
+    if isinstance(value, dict):
+        return [t for item in value.values() for t in launch_text(item)]
+    if isinstance(value, list):
+        return [t for item in value for t in launch_text(item)]
+    return ([value] if isinstance(value, str) and LAUNCH_TEXT.search(value)
+            else [])
+
+
+class LauncherBoundaryTests(unittest.TestCase):
+    """QEMU describes machines; names, recipes and files are a launcher's."""
+
+    def test_a_model_file_cannot_carry_launcher_facts(self):
+        def payload(model):
+            return model["machine"]["emulation"]["firmware_payload"]
+
+        cases = {
+            "display name": lambda m: m["machine"].update(name="SGI Onyx 350"),
+            "launch policy": lambda m: m["machine"].update(harness={}),
+            "launch recipe": lambda m: m["machine"]["emulation"].update(
+                launch_recipe="ip53-discovery"),
+            "command line": lambda m: payload(m).update(argument="-bios"),
+            "asset path": lambda m: payload(m).update(
+                path="assets/firmware/prom.bin"),
+        }
+        checked = schema(INPUTS)
+        original = load_system_model(INPUTS / "onyx350.yaml")
+        self.assertEqual(check_schema(original, checked), [])
+        for name, change in cases.items():
+            with self.subTest(name):
+                model = copy.deepcopy(original)
+                change(model)
+                self.assertTrue(check_schema(model, checked))
+
+    def test_a_graphics_product_cannot_carry_a_name(self):
+        name = "graphics-products.yaml"
+        original = yaml.safe_load((INPUTS / name).read_text())
+        for owner in ("families", "products"):
+            with self.subTest(owner), tempfile.TemporaryDirectory() as tmp:
+                document = copy.deepcopy(original)
+                entry = document["families"][0]
+                if owner == "products":
+                    entry = entry["products"][0]
+                entry["name"] = "InfiniteReality"
+                (pathlib.Path(tmp) / name).write_text(yaml.safe_dump(document))
+                with self.assertRaisesRegex(ResolutionError, "invalid"):
+                    load_graphics_products(pathlib.Path(tmp))
+
+    def test_no_generated_text_is_a_command_line_or_an_asset(self):
+        for text in ("-serial chardev:l1", "-drive if=none,id=nvram0",
+                     "assets/boot/kernel"):
+            self.assertEqual(launch_text([{"text": text}]), [text])
+        self.assertEqual(launch_text(catalogue.load(ROOT)), [])
 
 
 class UsbFlagTests(unittest.TestCase):
     @staticmethod
-    def catalogue(usb, preset, kinds):
-        return {
-            "topologies": [{"name": "t", "io-boards": [{
+    def topologies(usb, preset, kinds):
+        return {"t": {
+            "describe": {"usb-input": usb},
+            "build": {"product": "m", "io-boards": [{
                 "populated": True, "preset": preset,
-                "pci-functions": [{"kind": k} for k in kinds]}]}],
-            "offerings": [{"product": "m", "topology": "t",
-                           "devices": {"usb": usb}}],
-        }
+                "pci-functions": [{"kind": k} for k in kinds]}]}}}
 
     def test_usb_needs_an_ohci_function_or_a_board_that_has_one(self):
         for preset, kinds in (("io8", []), ("pic", ["nec-ohci"]),
                               ("pic", ["lucent-ohci"])):
             with self.subTest(preset=preset, kinds=kinds):
                 self.assertEqual(
-                    usb_flag_gaps(self.catalogue(True, preset, kinds)), set())
+                    usb_flag_gaps(self.topologies(True, preset, kinds)), set())
         # The rule asks for an OHCI function; an EHCI alone does not meet it.
         self.assertEqual(
-            usb_flag_gaps(self.catalogue(True, "pic", ["nec-ehci", "ioc4"])),
+            usb_flag_gaps(self.topologies(True, "pic", ["nec-ehci", "ioc4"])),
             {("m", "t")})
         self.assertEqual(
-            usb_flag_gaps(self.catalogue(False, "pic", ["ioc4"])), set())
+            usb_flag_gaps(self.topologies(False, "pic", ["ioc4"])), set())
 
     def test_shipped_usb_flags_have_an_ohci_to_use(self):
-        catalogue = json.loads(
-            (ROOT / "hw/mips/sgi/sgi-machines.json").read_text())
-
-        self.assertEqual(usb_flag_gaps(catalogue), USB_FLAG_GAPS)
+        self.assertEqual(
+            usb_flag_gaps(catalogue.load(ROOT)["topologies"]), USB_FLAG_GAPS)
 
 
 class ExportTests(unittest.TestCase):
@@ -92,7 +153,11 @@ class ExportTests(unittest.TestCase):
         cls.addClassCleanup(patcher.stop)
 
     def test_checked_in_export_matches_model_inputs(self):
-        for relative, expected in render_qemu_inputs(INPUTS).items():
+        rendered = render_qemu_inputs(INPUTS)
+        self.assertEqual(
+            {str(path.relative_to(ROOT)) for path in
+             (ROOT / catalogue.CATALOGUE_DIR).iterdir()}, set(rendered))
+        for relative, expected in rendered.items():
             with self.subTest(path=relative):
                 self.assertEqual((ROOT / relative).read_text(), expected)
 
@@ -102,13 +167,8 @@ class ExportTests(unittest.TestCase):
             paths = generate_qemu_inputs(INPUTS, tree, machines=("origin300",))
             self.assertEqual(
                 {p.name for p in paths},
-                {"sn-model.json", "sgi-machines.json"})
-            manifest = json.loads((tree / "hw/mips/sgi/sn-model.json").read_text())
-            self.assertEqual(manifest["format"], 4)
-            self.assertEqual(manifest["format_key"], "sgi-sn")
-            for path, expected in manifest["outputs"].items():
-                self.assertEqual(hashlib.sha256((tree / path).read_bytes()).hexdigest(),
-                                 expected)
+                {"machines.json", "properties.json"} |
+                {f"{name}.json" for name in ORIGIN300})
             before = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in paths}
             generate_qemu_inputs(INPUTS, tree, machines=("origin300",))
             self.assertEqual(before, {p: (p.read_bytes(), p.stat().st_mtime_ns)
@@ -130,11 +190,18 @@ class ExportTests(unittest.TestCase):
                 {"origin2000-a": "origin2000", "origin2000-b": "origin2000"},
                 {"origin2000": {"composition": {"product": "origin2000"}}})
 
-    def test_every_offering_names_its_emulator_target(self):
-        catalogue = json.loads(
-            (ROOT / "hw/mips/sgi/sgi-machines.json").read_text())
-        targets = {offering["product"]: offering["target"]
-                   for offering in catalogue["offerings"]}
+    def test_a_full_export_removes_a_dropped_topology(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tree = pathlib.Path(directory)
+            stale = tree / catalogue.CATALOGUE_DIR / "gone.json"
+            stale.parent.mkdir(parents=True)
+            stale.write_text("{}")
+            generate_qemu_inputs(INPUTS, tree)
+            self.assertFalse(stale.exists())
+
+    def test_every_machine_names_its_emulator_target(self):
+        targets = {machine["name"]: machine["target"]
+                   for machine in catalogue.load(ROOT)["machines"]}
         self.assertEqual(targets.pop("altix330"), "ia64")
         self.assertEqual(targets.pop("altix350"), "ia64")
         self.assertEqual(targets.pop("altix3000"), "ia64")
@@ -142,32 +209,10 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(targets.pop("prism"), "ia64")
         self.assertEqual(set(targets.values()), {"mips64"})
 
-    def test_diagnostic_guests_follow_the_run_commands(self):
-        # run mdk and run smdk check these names before launching.
-        catalogue = json.loads(
-            (ROOT / "hw/mips/sgi/sgi-machines.json").read_text())
-        for offering in catalogue["offerings"]:
-            guests = offering["supported-guests"]
-            with self.subTest(offering=offering["id"]):
-                self.assertEqual("smdk" in guests, "smdk" in offering)
-                self.assertEqual("mdk" in guests, offering["product"]
-                                 in ("origin200", "origin2000"))
-                if "smdk" in guests:
-                    self.assertIn("irix", guests)
-
     def test_graphics_profiles_are_in_the_origin300_export(self):
         outputs = render_qemu_inputs(INPUTS, machines=("origin300",))
-        catalogue = json.loads(outputs["hw/mips/sgi/sgi-machines.json"])
-        self.assertEqual(sorted(topology["name"] for topology in catalogue["topologies"]),
-                         ["origin300",
-                          "origin300-numalink-pci-expansion",
-                          "origin300-pci-expansion",
-                          "origin300-two-chassis"])
-        self.assertEqual({offering["topology"] for offering in catalogue["offerings"]},
-                         {"origin300",
-                          "origin300-numalink-pci-expansion",
-                          "origin300-pci-expansion",
-                          "origin300-two-chassis"})
+        self.assertEqual(set(catalogue.parse(outputs)["topologies"]),
+                         ORIGIN300)
 
     def test_planned_target_stays_out_of_the_export(self):
         # A planned target compiles but the emulator cannot build it yet,
@@ -181,15 +226,8 @@ class ExportTests(unittest.TestCase):
         with mock.patch.object(model_qemu, "load_checked_system_models",
                                return_value=selected):
             outputs = render_qemu_inputs(INPUTS, machines=("origin300",))
-        catalogue = json.loads(outputs["hw/mips/sgi/sgi-machines.json"])
-        self.assertEqual({topology["name"] for topology in catalogue["topologies"]},
-                         {"origin300",
-                          "origin300-numalink-pci-expansion",
-                          "origin300-pci-expansion"})
-        self.assertEqual({offering["topology"] for offering in catalogue["offerings"]},
-                         {"origin300",
-                          "origin300-numalink-pci-expansion",
-                          "origin300-pci-expansion"})
+        self.assertEqual(set(catalogue.parse(outputs)["topologies"]),
+                         ORIGIN300 - {"origin300-two-chassis"})
 
     def test_bad_selection_does_not_create_destination(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -197,51 +235,6 @@ class ExportTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "unsupported QEMU machine"):
                 generate_qemu_inputs(ROOT, destination, machines=("unknown",))
             self.assertFalse(destination.exists())
-
-    def test_adoption_requires_only_the_declared_format(self):
-        with tempfile.TemporaryDirectory() as directory:
-            tree = pathlib.Path(directory)
-            with self.assertRaisesRegex(ValueError, "format declarations"):
-                install_qemu_inputs(INPUTS, tree, machines=("origin300",))
-            target = tree / "hw/mips"
-            target.mkdir(parents=True)
-            contract = target / "origami-model-formats.json"
-            for declaration in ({}, {"sgi-sn": 1}, {"sgi-sn": 2}, {"sgi-sn": 3},
-                                {"sgi-sn": True}):
-                contract.write_text(json.dumps(declaration))
-                with self.assertRaisesRegex(ValueError, "does not accept"):
-                    install_qemu_inputs(INPUTS, tree, machines=("origin300",))
-                self.assertFalse((target / "sgi/sgi-machines.json").exists())
-            contract.write_text('{"sgi-sn": 4}')
-            install_qemu_inputs(INPUTS, tree, machines=("origin300",))
-            self.assertTrue((target / "sgi/sgi-machines.json").is_file())
-
-    def test_firmware_path_metadata_stays_out_of_the_catalogue(self):
-        original = next(model for path, model in self.checked_models
-                        if path.name == "origin300.yaml")
-
-        def export(model):
-            selected = [
-                (path, model if path.name == "origin300.yaml" else candidate)
-                for path, candidate in self.checked_models
-            ]
-            with mock.patch.object(model_qemu, "load_checked_system_models",
-                                   return_value=selected):
-                outputs = render_qemu_inputs(INPUTS, machines=("origin300",))
-            return (json.loads(outputs["hw/mips/sgi/sgi-machines.json"]),
-                    json.loads(outputs["hw/mips/sgi/sn-model.json"]))
-
-        expected_catalogue, expected_manifest = export(original)
-        changed = copy.deepcopy(original)
-        changed["machine"]["emulation"]["firmware_payload"]["path"] = (
-            "firmware/renamed.bin")
-        actual_catalogue, actual_manifest = export(changed)
-        self.assertEqual(actual_manifest["outputs"],
-                         expected_manifest["outputs"])
-        self.assertNotEqual(actual_manifest["source_sha256"],
-                            expected_manifest["source_sha256"])
-        self.assertEqual(actual_catalogue, expected_catalogue)
-        self.assertNotIn("firmware/renamed.bin", json.dumps(actual_catalogue))
 
     def test_origin2000_graphics_module_hubs_report_ni_revision_5(self):
         """The Origin 2000 rack model selects Hub NI revision 5.
@@ -252,12 +245,11 @@ class ExportTests(unittest.TestCase):
         node-board model and retain the baseline revision 3.
         """
         outputs = render_qemu_inputs(INPUTS, machines=("origin2000", "origin200"))
-        catalogue = json.loads(outputs["hw/mips/sgi/sgi-machines.json"])
-        topologies = {topology["name"]: topology for topology in catalogue["topologies"]}
+        topologies = catalogue.parse(outputs)["topologies"]
 
         graphics_hubs = {
             node["id"]: node["identity"]["ni-revision"]
-            for node in topologies["origin2000-rack"]["nodes"]
+            for node in topologies["origin2000-rack"]["build"]["nodes"]
         }
         self.assertEqual(graphics_hubs, {
             "node-board-1-hub": 5, "node-board-2-hub": 5,
@@ -267,7 +259,7 @@ class ExportTests(unittest.TestCase):
         for name in ("origin200", "origin200-dual"):
             baseline_hubs = {
                 node["id"]: node["identity"]["ni-revision"]
-                for node in topologies[name]["nodes"]
+                for node in topologies[name]["build"]["nodes"]
             }
             self.assertTrue(baseline_hubs, f"{name} compiled no nodes")
             self.assertTrue(
@@ -283,12 +275,11 @@ class ExportTests(unittest.TestCase):
         Hub, so the default 3 left IMPACT unconfigured after install.
         """
         outputs = render_qemu_inputs(INPUTS, machines=("origin200",))
-        catalogue = json.loads(outputs["hw/mips/sgi/sgi-machines.json"])
-        topologies = {topology["name"]: topology for topology in catalogue["topologies"]}
+        topologies = catalogue.parse(outputs)["topologies"]
 
         hubs = {
             node["id"]: node["identity"]["ni-revision"]
-            for node in topologies["origin200-gigachannel"]["nodes"]
+            for node in topologies["origin200-gigachannel"]["build"]["nodes"]
         }
         self.assertEqual(hubs, {"base-hub": 5})
 

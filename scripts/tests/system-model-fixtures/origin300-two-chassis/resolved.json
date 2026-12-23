@@ -2708,16 +2708,13 @@
         ]
       },
       "firmware_payload": {
-        "argument": "-bios",
         "notes": "The one-chassis product's payload and views, carried by each chassis's own node: both servers run the same stock IP35 PROM, and each node's flash answers at its own node's window. Emulator compatibility policy, as on one chassis; no fitted flash part or physical reset decoder is claimed.",
-        "path": "firmware/6.5.30/ip35prom.payload.bin",
         "provenance": "derived",
         "read_only": true,
         "second_selection": {
           "address": "0x100_1a000000",
           "size": "0x0080_0000"
         },
-        "sha256": "554924380189a03a512156af2faa38344902f251b49fd5c80c253c23ecaff27b",
         "size": "0x1686a8",
         "sources": [
           "qemu:docs/system/mips/sgi/prom-image.rst#sgi-prom-image-carrier",
@@ -2930,7 +2927,6 @@
     "generation": "SN1",
     "kernel_ip": "IP27",
     "model_role": "emulation-target",
-    "name": "Two-chassis Origin 300",
     "notes": "Two Origin 300 servers cabled LINK connector to LINK connector over one NUMAlink 3 cable, with no router, as the User's Guide's \"Connecting Two Servers\" procedure builds it: the operator designates one server master and one slave, sets the slave's L1 to brick slot 02 so its module reads 001c02 above the master's 001c01, connects the console to the master and sets both L1s' network mode to 422. Each chassis is a complete base module, with its own IP45 node board, Bedrock, processors, memory, XBridge, IO-8 and L1; two posted direct-cabled pairs show every one of those per module (the OpenBSD list capture of 2014 and Nekochan thread 17314). The same cable carries the two L1s' RS-422 pair, which routes console and diagnostic data and propagates reset, NMI and power between the chassis (108-0240-002 printed page 2-47). This file fixes no NASID: the stock IP35 PROM numbers the nodes by discovery at every boot, and a routed pair's module 001c01 came up as NASID 1. The master and slave designation is the L1's, not a NASID. Planned: the QEMU family builder still refuses a second Bedrock node, so this topology is not exported to the emulator until the NUMAlink cable between two Bedrocks is modeled."
   },
   "model_version": 1,

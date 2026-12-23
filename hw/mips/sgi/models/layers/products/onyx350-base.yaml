@@ -23,7 +23,6 @@ layer:
     sources: ["007-4632-001 printed pages 47-49: base compute module and two-processor option"]
   data:
     machine:
-      name: Onyx 350 base compute module
       model_role: reference
       notes: >-
         The boot module has an IP53 node board, Bedrock, an IO9 in bus 1,

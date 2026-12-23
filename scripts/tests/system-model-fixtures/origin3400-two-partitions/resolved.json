@@ -2321,16 +2321,13 @@
         "memory_fill": "dimm-pairs"
       },
       "firmware_payload": {
-        "argument": "-bios",
         "notes": "The Origin 300's stock IP35 PROM 6.210 payload and views, carried by each C-brick's node; the Origin 3200 inventory reports the same PROM revision. Emulator compatibility policy; no fitted flash part or physical reset decoder is claimed.",
-        "path": "firmware/6.5.30/ip35prom.payload.bin",
         "provenance": "derived",
         "read_only": true,
         "second_selection": {
           "address": "0x100_1a000000",
           "size": "0x0080_0000"
         },
-        "sha256": "554924380189a03a512156af2faa38344902f251b49fd5c80c253c23ecaff27b",
         "size": "0x1686a8",
         "sources": [
           "qemu:docs/system/mips/sgi/prom-image.rst#sgi-prom-image-carrier",
@@ -2478,15 +2475,6 @@
           ]
         }
       },
-      "l2_controller": {
-        "default": "on",
-        "provenance": "measured-on-our-model",
-        "rating": "approximated",
-        "reason": "Starting the L2 is a launch choice backed by model runs, not a hardware fact. The L2 is the shipped firmware under qemu-ppc behind a model L1 that drops L2-originated requests. The PROM menu was reached with it on this topology; IRIX was not booted.",
-        "sources": [
-          "qemu:docs/system/mips/sgi/hardware/l1-l2-link.rst"
-        ]
-      },
       "lifecycle": "implemented",
       "machine_name": "origin3000",
       "profile": "origin3400-two-partitions",
@@ -2554,7 +2542,6 @@
     "generation": "SN1",
     "kernel_ip": "IP27",
     "model_role": "emulation-target",
-    "name": "Origin 3400 (two partitions, product combination not a documented configuration)",
     "notes": "The smallest partitioned Origin 3400: two four-processor C-bricks on router ports 2 and 3 of one R-brick, each with its own I-brick for a system disk and a console, as the configuration guide's rules for a partition require, and partition IDs 1 and 2 in the C-brick controllers. The guide lists two one-C-brick partitions as a valid configuration (007-4311-002 Table 6-1, printed page 63); whether a product ships two C-bricks with an R-brick rather than a direct cable is not stated, so this composition is a model choice. The R-brick presents all eight ports, as the origin3400 composition does. The rack's L2 controller is not modelled, so the controllers' partition-record field reads 0 and the stock PROM takes the ID from the C-brick controller alone. Each C-brick is fitted as the origin3400 composition's is, four 400 MHz R12000s with 8 MB secondary caches and 4096 MB in eight 512 MB banks."
   },
   "model_version": 1,

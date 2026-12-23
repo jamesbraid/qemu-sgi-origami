@@ -80,7 +80,6 @@ layer:
             reason: "the Onyx 350 inventory this record rests on shows a V12"
   data:
     machine:
-      name: Onyx 350 IP53 software profile
       model_role: emulation-target
       notes: >-
         Proposed one-node profile using the captured 800 MHz, 8 MiB
@@ -165,10 +164,7 @@ layer:
               serial console. This does not establish a reset value or the
               identity of a separately queried I/O controller.
         firmware_payload:
-          argument: -bios
-          path: firmware/6.5.30/ip35prom.payload.bin
           size: "0x1686a8"
-          sha256: 554924380189a03a512156af2faa38344902f251b49fd5c80c253c23ecaff27b
           read_only: true
           views:
             - name: processor reset execution view
@@ -185,35 +181,7 @@ layer:
           provenance: derived
           sources: [onyx350-flash-candidate, onyx350-hinv]
           notes: >-
-            This path and digest identify the raw original base payload accepted
-            by the existing launcher. The launcher constructs the selected 800 MHz seed from this 6.210 payload and records its distinct hash. The captured module reports PROM 6.211; the trial does not establish physical decode or fitted flash.
-      harness:
-        console: l1-uart
-        console_records:
-          - {kind: console, node_id: bedrock, argument: "-serial chardev:l1", launcher_name: l1}
-          - {kind: second-port, node_id: bedrock, argument: "-serial chardev:ioc4_serial_0", launcher_name: ioc4-serial-0}
-          - {kind: second-port, node_id: bedrock, argument: "-serial chardev:ioc4_serial_1", launcher_name: ioc4-serial-1}
-          - {kind: second-port, node_id: bedrock, argument: "-serial chardev:ioc4_serial_2", launcher_name: ioc4-serial-2}
-          - {kind: second-port, node_id: bedrock, argument: "-serial chardev:ioc4_serial_3", launcher_name: ioc4-serial-3}
-        launch_recipe: ip53-discovery
-        prom_dialogue: none
-        default_cpu_model: R16000
-        netboot_adapter: bcm5701-ethernet
-        smdk:
-          package_path: assets/boot/smdk
-          tftp_mode: fixed
-          diagnostic_mac_bootarg: false
-          requires_boot_flash: false
-          requires_network_identity: false
-          discovery_prerequisites: []
-        default_topology: onyx350
-        requires_per_node_flash: false
-        has_managed_boot_flash: true
-        operator_firmware: true
-        firmware_bytes: 1476264
-        identity_inputs: []
-        supported_guests: [irix, smdk]
-        install_media: [netboot]
-        provenance: derived
-        sources: [onyx350-compatibility-proposal, onyx350-flash-candidate, onyx350-hinv]
+            The size and offsets are those of the raw PROM 6.210 payload a flash
+            image is built from. The captured module reports PROM 6.211; the
+            views do not establish physical decode or fitted flash.
   evidence_policy: strict

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Supported product names and their authored model inputs."""
+"""The machine types and their authored model inputs."""
 
 PRODUCT_MODELS = {
     "o2": "o2",
@@ -26,8 +26,8 @@ PRODUCT_MODELS = {
     "indigo": "indigo",
 }
 PRODUCT_NAMES = tuple(PRODUCT_MODELS)
-# Products every one of whose offerings is planned: the model input compiles,
-# but no machine builds it, so the catalogue does not list it.
+# Machines whose model input compiles but which no QEMU machine builds, so
+# the description does not list them.
 PLANNED_PRODUCTS = ("altix4700",)
 IMPLEMENTED_TOPOLOGIES = (
     "o2", "o2plus",
@@ -180,49 +180,29 @@ HOSTID_SOURCES = {
     "indigo": "address",
 }
 
-# The user-facing devices a launch may attach, by QEMU machine name.
-# usb: an OHCI controller to put a keyboard and mouse on (read off each
-# machine's device tree). tablet: a serial line a Wacom tablet can drive,
-# the machines whose second IOC3 port a launch connects. audio: the
-# device, whether it plays and captures, and the board product that fits
-# it where the machine does not always have it.
-DEVICES = {
-    "fuel": {"usb": True, "tablet": True},
-    "origin300": {"usb": True, "tablet": True},
-    "origin3000": {"usb": True, "tablet": True},
-    "origin200": {"usb": False, "tablet": True},
-    "origin2000": {"usb": False, "tablet": True,
-                   "audio": {"device": "sgi-rad1-audio", "output": True,
-                             "input": True, "requires-product": "io6g"}},
-    "onyx2": {"usb": False, "tablet": True,
-              "audio": {"device": "sgi-rad1-audio", "output": True,
-                        "input": True}},
-    "octane": {"usb": False, "tablet": False,
-               "audio": {"device": "sgi-rad1-octane", "output": True,
-                         "input": True}},
-    "octane2": {"usb": False, "tablet": False,
-                "audio": {"device": "sgi-rad1-octane", "output": True,
-                          "input": True}},
-    "o2": {"usb": False, "tablet": False,
-           "audio": {"device": "sgi-mace", "output": True, "input": True}},
-    "o2plus": {"usb": False, "tablet": False,
-               "audio": {"device": "sgi-mace", "output": True, "input": True}},
-    "origin350": {"usb": False, "tablet": False},
-    "onyx350": {"usb": True, "tablet": False},
-    "onyx4": {"usb": False, "tablet": False},
-    "tezro": {"usb": False, "tablet": False},
-    "altix330": {"usb": False, "tablet": False},
-    "altix350": {"usb": False, "tablet": False},
-    "magnum": {"usb": False, "tablet": False},
-    "altix3000": {"usb": False, "tablet": False},
-    "altix4700": {"usb": False, "tablet": False},
-    "prism": {"usb": False, "tablet": False},
-    "indigo": {"usb": False, "tablet": False},
+# The machines with an OHCI controller to put a keyboard and mouse on, read
+# off each machine's device tree.
+USB_INPUT = frozenset({"fuel", "origin300", "origin3000", "onyx350"})
+
+# The machines whose second IOC3 port a Wacom tablet can drive.
+TABLET = frozenset({"fuel", "origin300", "origin3000", "origin200",
+                    "origin2000", "onyx2"})
+
+_OCTANE_AUDIO = {"device": "sgi-rad1-octane", "output": True, "input": True}
+_O2_AUDIO = {"device": "sgi-mace", "output": True, "input": True}
+# The audio device, whether it plays and captures, and the board product
+# that fits it where the machine does not always have it.
+AUDIO = {
+    "origin2000": {"device": "sgi-rad1-audio", "output": True,
+                   "input": True, "requires-product": "io6g"},
+    "onyx2": {"device": "sgi-rad1-audio", "output": True, "input": True},
+    "octane": _OCTANE_AUDIO, "octane2": _OCTANE_AUDIO,
+    "o2": _O2_AUDIO, "o2plus": _O2_AUDIO,
 }
 
-# The machines that get user networking when the launcher's sockets are
-# private, which the app used to decide by product name.
-PRIVATE_USER_NETWORK = frozenset({"octane", "octane2"})
+# The qemu-system-<target> that runs each generation, where not mips64. The
+# Jazz PROM is little-endian and faults on mips64.
+EMULATOR_TARGETS = {"IA64": "ia64", "JAZZ": "mips64el"}
 
 _ICOUNT_SHIFTS = list(range(11))
 

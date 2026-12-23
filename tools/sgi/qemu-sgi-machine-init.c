@@ -2,9 +2,9 @@
 /*
  * qemu-sgi-machine-init: create a new SGI machine's writable state.
  *
- * The compiled machine catalogue lists, for every -M selection, the
- * writable stores the machine attaches and the images their initial
- * contents are built from. This tool resolves a selection with the same
+ * The machine description lists, for every topology, the writable
+ * stores the machine attaches and the images their initial contents
+ * are built from. This tool resolves a selection with the same
  * code the machine uses and builds those contents with the same code the
  * machine uses when it has no file, so a machine started on the result
  * sees what an unbacked one would.
@@ -18,7 +18,9 @@
 #include "qemu/error-report.h"
 #include "qemu/cutils.h"
 #include "qemu/help-texts.h"
+#include "qemu/keyval.h"
 #include "qemu/version.h"
+#include "qobject/qdict.h"
 #include "hw/mips/sgi/initial-flash.h"
 #include "hw/mips/sgi/prom-image.h"
 #include "hw/mips/sgi/sgi-machines.h"
@@ -32,7 +34,7 @@
 /* Cleared by --skip-fsync. */
 static bool sync_to_disk = true;
 
-/* The images a new machine's storage reads, by their init-inputs name. */
+/* The images a new machine's storage reads, by their firmware name. */
 typedef struct InitInputs {
     const char *boot_prom;
     const char *io_prom;
@@ -43,8 +45,8 @@ typedef struct InitInputs {
 static void usage(FILE *out)
 {
     fprintf(out,
-            "Usage: " CMD_NAME " --machine OPTIONS [--population SPLIT]\n"
-            "                           [--boot-prom FILE] [--io-prom FILE]\n"
+            "Usage: " CMD_NAME " --machine OPTIONS [--boot-prom FILE]\n"
+            "                           [--io-prom FILE]\n"
             "                           [--prom-variable NAME=VALUE]... "
             "[--skip-fsync] DIR\n"
             "       " CMD_NAME " --machine help\n"
@@ -53,12 +55,10 @@ static void usage(FILE *out)
             "Create the directory DIR holding every writable store the SGI\n"
             "machine selected by OPTIONS attaches, one DIR/<name>.raw file\n"
             "per store, with the contents a new machine starts from.\n"
-            "OPTIONS is one of the -M values '--machine help' lists.\n"
+            "OPTIONS is what -M takes: a machine and any of topology=,\n"
+            "nodes=, population= and processor=.\n"
             "\n"
-            "  -M, --machine OPTIONS  the machine selection, or 'help'\n"
-            "  -p, --population SPLIT the processors on each node, in node\n"
-            "                         order, colon-separated (\"4:2\");\n"
-            "                         default the selection's first\n"
+            "  -M, --machine OPTIONS  the machine, or 'help' to list them\n"
             "  -b, --boot-prom FILE   the node boot PROM image\n"
             "  -i, --io-prom FILE     the BASEIO or GIGAchannel I/O PROM image\n"
             "  -e, --prom-variable NAME=VALUE\n"
@@ -87,112 +87,144 @@ static void usage_error(const char *fmt, ...)
     exit(EXIT_FAILURE);
 }
 
-/* Every selection the catalogue lists, once each. */
+/* What --machine selects. */
+typedef struct Selection {
+    /* --machine as given, for messages. */
+    const char *options;
+    const SGITopology *described;
+    /* The build record with the node boards the selection fits. */
+    const SGIModelTopology *topology;
+    const SGIProcessor *processor;
+    const uint32List *cpus;
+    uint32_t nodes;
+} Selection;
+
 static void list_machines(void)
 {
-    g_autoptr(GHashTable) seen = g_hash_table_new(g_str_hash, g_str_equal);
-    const SGIModelOfferingList *entry;
+    for (const SGITopologyEntry *t = sgi_topology_entries(); t->name; t++) {
+        g_autofree char *options =
+            g_strdup_printf("%s,topology=%s", t->machine, t->name);
 
-    for (entry = sgi_machines()->offerings; entry; entry = entry->next) {
-        const SGIModelOffering *offering = entry->value;
+        printf("%-56s %s\n", options,
+               sgi_topology_describe(t->name)->description);
+    }
+}
 
-        if (g_hash_table_add(seen, offering->machine_options)) {
-            printf("%-56s %s\n", offering->machine_options,
-                   offering->display_name);
+static void append_populations(const Selection *s, unsigned int nodes,
+                               Error **errp)
+{
+    const SGIPopulationList *p = s->processor->has_populations ?
+        s->processor->populations : s->described->populations;
+
+    error_append_hint(errp, "It takes");
+    for (; p; p = p->next) {
+        const uint32List *cpus = p->value->u.cpus_per_node;
+
+        if (!nodes || QAPI_LIST_LENGTH(cpus) == nodes) {
+            g_autofree char *text = sgi_population_text(cpus);
+
+            error_append_hint(errp, " %s", text);
         }
     }
+    error_append_hint(errp, "\n");
 }
 
-/*
- * The offering @options selects. It is resolved as the machine resolves
- * -M, then held to the catalogue's own spelling of it: a launcher stores
- * that string beside the files, so one machine has one name.
- */
-static const SGIModelOffering *resolve_machine(const char *options,
-                                               Error **errp)
+static bool resolve_population(Selection *s, QDict *args, Error **errp)
 {
-    const SGIModelOffering *offering =
-        sgi_model_resolve_options(sgi_machines(), options, errp);
+    const char *text = qdict_get_try_str(args, "population");
+    const char *nodes_text = qdict_get_try_str(args, "nodes");
+    unsigned int nodes = 0;
 
-    if (!offering) {
-        return NULL;
+    if (nodes_text && (qemu_strtoui(nodes_text, NULL, 10, &nodes) < 0 ||
+                       !nodes)) {
+        error_setg(errp, "nodes must be a node board count, not '%s'",
+                   nodes_text);
+        return false;
     }
-    if (!g_str_equal(options, offering->machine_options)) {
-        error_setg(errp, "'%s' is not a listed machine", options);
-        error_append_hint(errp, "It selects '%s'; '--machine help' lists "
-                          "every machine.\n", offering->machine_options);
-        return NULL;
-    }
-    return offering;
-}
-
-/* Parse a plain decimal count: no sign, no leading zero, no trailing text. */
-static bool parse_count(const char *text, unsigned int *count)
-{
-    return g_ascii_isdigit(text[0]) && (text[0] != '0' || !text[1]) &&
-           qemu_strtoui(text, NULL, 10, count) == 0;
-}
-
-/* Whether @offering fits exactly the per-node processor counts @split. */
-static bool population_matches(const SGIModelOffering *offering,
-                               char **split)
-{
-    const uint32List *entry = offering->cpus_per_node;
-    unsigned int count;
-
-    for (; *split; split++, entry = entry->next) {
-        if (!entry || !parse_count(*split, &count) || count != entry->value) {
+    if (text) {
+        /* Kept: the selection lives as long as the program. */
+        s->cpus = sgi_population_parse(text);
+        if (!s->cpus || (nodes && QAPI_LIST_LENGTH(s->cpus) != nodes) ||
+            !sgi_population_listed(s->described->populations, s->cpus) ||
+            (s->processor->has_populations &&
+             !sgi_population_listed(s->processor->populations, s->cpus))) {
+            error_setg(errp, "topology '%s' takes no population '%s'",
+                       s->described->name, text);
+            append_populations(s, nodes, errp);
+            return false;
+        }
+    } else {
+        s->cpus = sgi_first_population(s->described, s->processor, nodes);
+        if (!s->cpus) {
+            error_setg(errp, "topology '%s' does not fit %u node board%s",
+                       s->described->name, nodes, nodes == 1 ? "" : "s");
             return false;
         }
     }
-    return !entry;
+    s->nodes = QAPI_LIST_LENGTH(s->cpus);
+    return true;
 }
 
-/*
- * The offering that fits @text ("4:2") among those of @first's product,
- * topology, node count and processor. -M names only the first population
- * of that row; the others carry a population= option of their own, which
- * @text must then agree with.
- */
-static const SGIModelOffering *resolve_population(
-    const SGIModelOffering *first, const char *text, Error **errp)
+/* Resolve @options, which -M would take, as the machine resolves them. */
+static bool resolve_machine(Selection *s, const char *options, Error **errp)
 {
-    g_auto(GStrv) split = g_strsplit(text, ":", -1);
-    g_autoptr(GString) offered = g_string_new(NULL);
-    const SGIModelOfferingList *entry;
+    static const char *const known[] = {
+        "type", "topology", "nodes", "population", "processor", NULL
+    };
+    g_autoptr(QDict) args = keyval_parse(options, "type", NULL, errp);
+    const char *machine, *name, *processor;
+    const SGIModelTopology *chassis;
 
-    for (entry = sgi_machines()->offerings; entry; entry = entry->next) {
-        const SGIModelOffering *offering = entry->value;
-        const uint32List *count;
+    if (!args) {
+        return false;
+    }
+    for (const QDictEntry *option = qdict_first(args); option;
+         option = qdict_next(args, option)) {
+        const char *key = qdict_entry_key(option);
 
-        if (!g_str_equal(offering->product, first->product) ||
-            !g_str_equal(offering->topology, first->topology) ||
-            offering->nodes != first->nodes ||
-            !g_str_equal(offering->processor->id, first->processor->id)) {
-            continue;
-        }
-        if (population_matches(offering, split)) {
-            if (offering != first && strstr(first->machine_options,
-                                            ",population=")) {
-                error_setg(errp, "%s names a population, not '%s'",
-                           first->machine_options, text);
-                return NULL;
-            }
-            return offering;
-        }
-        g_string_append(offered, offered->len ? ", " : "");
-        for (count = offering->cpus_per_node; count; count = count->next) {
-            g_string_append_printf(offered, "%" PRIu32 "%s", count->value,
-                                   count->next ? ":" : "");
+        if (!g_strv_contains(known, key) || !qdict_get_try_str(args, key)) {
+            error_setg(errp, "machine option '%s' selects no stores; give "
+                       "only the machine, topology=, nodes=, population= or "
+                       "processor=", key);
+            return false;
         }
     }
-    error_setg(errp, "%s has no population '%s'", first->machine_options,
-               text);
-    error_append_hint(errp, "It offers %s.\n", offered->str);
-    return NULL;
+    machine = qdict_get_try_str(args, "type");
+    if (!machine) {
+        error_setg(errp, "no machine named in '%s'", options);
+        return false;
+    }
+    name = qdict_get_try_str(args, "topology");
+    name = name ? name : sgi_model_default_topology(machine);
+    chassis = name ? sgi_model_find_product_topology(machine, name) : NULL;
+    if (!chassis) {
+        g_autofree char *names = sgi_machine_topology_names(machine);
+
+        if (!*names) {
+            error_setg(errp, "unknown machine '%s'", machine);
+        } else {
+            error_setg(errp, "%s has no topology '%s'; it has %s", machine,
+                       name ? name : "(none)", names);
+        }
+        return false;
+    }
+    s->options = options;
+    s->described = sgi_topology_describe(name);
+    processor = qdict_get_try_str(args, "processor");
+    s->processor = sgi_topology_processor(s->described, processor);
+    if (!s->processor) {
+        error_setg(errp, "topology '%s' offers no processor '%s'", name,
+                   processor);
+        return false;
+    }
+    if (!resolve_population(s, args, errp)) {
+        return false;
+    }
+    s->topology = sgi_model_resolve_population(chassis, s->nodes, errp);
+    return s->topology;
 }
 
-/* The file supplied for the init input @name, or NULL. */
+/* The file supplied for the firmware @name, or NULL. */
 static const char *input_path(const InitInputs *inputs, const char *name)
 {
     if (g_str_equal(name, "boot-prom")) {
@@ -204,14 +236,36 @@ static const char *input_path(const InitInputs *inputs, const char *name)
     return NULL;
 }
 
-static const SGIModelInitInput *find_input(const SGIModelOffering *offering,
-                                           const char *name)
+/* The next store the selection fits, or NULL after the last. */
+static const SGIStore *next_store(const Selection *s,
+                                  const SGIStoreList **entry)
 {
-    const SGIModelInitInputList *entry;
+    while (*entry && (*entry)->value->min_nodes > s->nodes) {
+        *entry = (*entry)->next;
+    }
+    if (*entry) {
+        const SGIStore *item = (*entry)->value;
 
-    for (entry = offering->init_inputs; entry; entry = entry->next) {
-        if (g_str_equal(entry->value->name, name)) {
-            return entry->value;
+        *entry = (*entry)->next;
+        return item;
+    }
+    return NULL;
+}
+
+/* The firmware @name, if one of the selection's stores starts from it. */
+static const SGIFirmware *find_firmware(const Selection *s, const char *name)
+{
+    const SGIStoreList *entry = s->described->stores;
+    const SGIStore *item;
+
+    while ((item = next_store(s, &entry))) {
+        if (g_str_equal(SGIStoreInitial_str(item->initial), name)) {
+            const SGIFirmwareList *f = s->described->firmware;
+
+            while (f && !g_str_equal(f->value->name, name)) {
+                f = f->next;
+            }
+            return f ? f->value : NULL;
         }
     }
     return NULL;
@@ -221,54 +275,35 @@ static const SGIModelInitInput *find_input(const SGIModelOffering *offering,
  * Refuse an image the machine does not read and a missing required one,
  * before anything is created.
  */
-static bool check_inputs(const SGIModelOffering *offering,
-                         const InitInputs *inputs, Error **errp)
+static bool check_inputs(const Selection *s, const InitInputs *inputs,
+                         Error **errp)
 {
     static const char *const names[] = { "boot-prom", "io-prom" };
-    const SGIModelInitInputList *entry;
-    size_t i;
+    const SGIFirmware *boot = find_firmware(s, "boot-prom");
+    bool o2 = boot && boot->kind == SGI_FIRMWARE_KIND_IP32_PROM;
 
-    for (i = 0; i < ARRAY_SIZE(names); i++) {
-        if (input_path(inputs, names[i]) && !find_input(offering, names[i])) {
-            error_setg(errp, "%s takes no --%s", offering->machine_options,
-                       names[i]);
+    for (size_t i = 0; i < ARRAY_SIZE(names); i++) {
+        const SGIFirmware *firmware = find_firmware(s, names[i]);
+        const char *path = input_path(inputs, names[i]);
+
+        if (path && !firmware) {
+            error_setg(errp, "%s takes no --%s", s->options, names[i]);
+            return false;
+        }
+        if (!path && firmware && firmware->required) {
+            error_setg(errp, "%s requires --%s", s->options, names[i]);
             return false;
         }
     }
-    if (inputs->n_variables) {
-        const SGIModelInitInput *boot = find_input(offering, "boot-prom");
-        bool o2 = boot && boot->kind == SGI_MODEL_INIT_INPUT_KIND_IP32_PROM;
-
-        if (!o2 && (!boot ||
-                    boot->kind != SGI_MODEL_INIT_INPUT_KIND_ALTIX350_PROM)) {
-            error_setg(errp, "%s takes no --prom-variable",
-                       offering->machine_options);
-            return false;
-        }
-        for (i = 0; i < inputs->n_variables; i++) {
-            if (!(o2 ? sgi_o2_prom_variable_check(&inputs->variables[i], errp)
-                     : sgi_altix350_prom_variable_check(&inputs->variables[i],
-                                                        errp))) {
-                return false;
-            }
-        }
+    if (inputs->n_variables && !o2 &&
+        (!boot || boot->kind != SGI_FIRMWARE_KIND_SNPROM)) {
+        error_setg(errp, "%s takes no --prom-variable", s->options);
+        return false;
     }
-    for (entry = offering->init_inputs; entry; entry = entry->next) {
-        const SGIModelInitInput *input = entry->value;
-        bool known = false;
-
-        for (i = 0; i < ARRAY_SIZE(names); i++) {
-            known |= g_str_equal(input->name, names[i]);
-        }
-        if (!known) {
-            error_setg(errp, "%s needs init input '%s', which this tool "
-                       "does not know", offering->machine_options,
-                       input->name);
-            return false;
-        }
-        if (input->required && !input_path(inputs, input->name)) {
-            error_setg(errp, "%s requires --%s", offering->machine_options,
-                       input->name);
+    for (size_t i = 0; i < inputs->n_variables; i++) {
+        if (!(o2 ? sgi_o2_prom_variable_check(&inputs->variables[i], errp)
+                 : sgi_altix350_prom_variable_check(&inputs->variables[i],
+                                                    errp))) {
             return false;
         }
     }
@@ -280,7 +315,7 @@ static bool check_inputs(const SGIModelOffering *offering,
  * flash built for @t: the product values from the topology's
  * ip27-firmware record, which the catalogue compiler requires on every
  * SN0 topology, and the processor values from @cpu, the part the
- * offering fits, as the machine takes them.
+ * selection fits, as the machine takes them.
  */
 static SGIIP27FlashValues ip27_flash_values(const SGIModelTopology *t,
                                             const SGIModelProcessor *cpu)
@@ -331,22 +366,21 @@ static SGIPromImage *load_raw_input(const char *path, size_t expected,
  * positions). The I/O PROM is stored as supplied, container included, so
  * the whole file must fit.
  */
-static SGIPromImage *load_input(const SGIModelInitInput *input,
-                                const char *path,
-                                const SGIModelStorageItem *item, Error **errp)
+static SGIPromImage *load_input(const SGIFirmware *input, const char *path,
+                                const SGIStore *item, Error **errp)
 {
     g_autoptr(SGIPromImage) image = NULL;
 
     switch (input->kind) {
-    case SGI_MODEL_INIT_INPUT_KIND_IP27_PROM:
-    case SGI_MODEL_INIT_INPUT_KIND_IP30_PROM:
+    case SGI_FIRMWARE_KIND_IP27_PROM:
+    case SGI_FIRMWARE_KIND_IP30_PROM:
         return sgi_prom_image_load(path, item->size, errp);
-    case SGI_MODEL_INIT_INPUT_KIND_IP35_PROM:
+    case SGI_FIRMWARE_KIND_IP35_PROM:
         return sgi_prom_image_load(path, item->size / SGI_IP35_FLASH_POSITIONS,
                                    errp);
-    case SGI_MODEL_INIT_INPUT_KIND_IP32_PROM:
+    case SGI_FIRMWARE_KIND_IP32_PROM:
         return load_raw_input(path, item->size, "the flash holds", errp);
-    case SGI_MODEL_INIT_INPUT_KIND_ALTIX350_PROM:
+    case SGI_FIRMWARE_KIND_SNPROM:
         if (item->size != SGI_ALTIX350_FLASH_SIZE) {
             error_setg(errp, "%s is no %u-byte Altix 350 PROM flash",
                        item->name, SGI_ALTIX350_FLASH_SIZE);
@@ -354,7 +388,7 @@ static SGIPromImage *load_input(const SGIModelInitInput *input,
         }
         return load_raw_input(path, SGI_ALTIX350_FIRMWARE_SIZE,
                               "the firmware is", errp);
-    case SGI_MODEL_INIT_INPUT_KIND_IO6_PROM:
+    case SGI_FIRMWARE_KIND_IO6_PROM:
         image = sgi_prom_image_load(path, item->size, errp);
         if (image && g_bytes_get_size(image->file) > item->size) {
             error_setg(errp, "I/O PROM image '%s' exceeds flash capacity "
@@ -392,12 +426,12 @@ static const SGIModelModule *nvram_module(const SGIModelTopology *t,
 }
 
 /* Mark the CPU slots node<N>'s population leaves empty, if the product asks. */
-static void disable_empty_cpu_slots(const SGIModelStorageItem *item,
-                                    const SGIModelOffering *offering,
-                                    const SGIModelTopology *t, uint8_t *buf)
+static void disable_empty_cpu_slots(const SGIStore *item, const Selection *s,
+                                    uint8_t *buf)
 {
+    const SGIModelTopology *t = s->topology;
     const SGIModelNodeList *node = t->nodes;
-    const uint32List *cpus = offering->cpus_per_node;
+    const uint32List *cpus = s->cpus;
     unsigned int index;
     int end = 0, matched;
 
@@ -418,30 +452,29 @@ static void disable_empty_cpu_slots(const SGIModelStorageItem *item,
 
 /*
  * Fill @buf with @item's initial contents for a machine created @now.
- * @cpu is the processor the offering fits and @ip35_mode_word the flash
+ * @cpu is the processor the selection fits and @ip35_mode_word the flash
  * configuration word that processor module carries.
  */
-static void build_item(const SGIModelStorageItem *item,
-                       const SGIModelOffering *offering,
-                       const SGIModelInitInput *input,
-                       const SGIPromImage *image, const SGIModelTopology *t,
+static void build_item(const SGIStore *item, const Selection *s,
+                       const SGIFirmware *input, const SGIPromImage *image,
                        const SGIModelProcessor *cpu, uint32_t ip35_mode_word,
                        const InitInputs *inputs, const struct tm *now,
                        uint8_t *buf)
 {
+    const SGIModelTopology *t = s->topology;
     const uint8_t *data;
     size_t length;
     SGIIP27FlashValues values;
 
     switch (item->initial) {
-    case SGI_MODEL_STORAGE_INITIAL_ZERO:
+    case SGI_STORE_INITIAL_ZERO:
         memset(buf, 0, item->size);
         return;
-    case SGI_MODEL_STORAGE_INITIAL_IP27_NVRAM:
+    case SGI_STORE_INITIAL_IP27_NVRAM:
         g_assert(item->size == M48T35_SIZE);
         m48t35_ip27_fresh_image(buf, now);
         return;
-    case SGI_MODEL_STORAGE_INITIAL_CONTROLLER_NVRAM: {
+    case SGI_STORE_INITIAL_CONTROLLER_NVRAM: {
         const SGIModelModule *module = nvram_module(t, item->name);
         uint8_t config, module_number, clock;
 
@@ -451,15 +484,15 @@ static void build_item(const SGIModelStorageItem *item,
         sgi_elsc_nvram_fresh_image(buf, config, module_number, clock);
         return;
     }
-    case SGI_MODEL_STORAGE_INITIAL_KONA_FLASH:
+    case SGI_STORE_INITIAL_KONA_FLASH:
         g_assert(item->size == SGI_KONA_FLASH_SIZE);
         sgi_kona_flash_fresh_image(buf);
         return;
-    case SGI_MODEL_STORAGE_INITIAL_IO_PROM:
+    case SGI_STORE_INITIAL_IO_PROM:
         data = g_bytes_get_data(image->file, &length);
         sgi_io6_initial_flash(buf, item->size, data, length);
         return;
-    case SGI_MODEL_STORAGE_INITIAL_BOOT_PROM:
+    case SGI_STORE_INITIAL_BOOT_PROM:
         break;
     default:
         g_assert_not_reached();
@@ -467,11 +500,11 @@ static void build_item(const SGIModelStorageItem *item,
 
     data = g_bytes_get_data(image->payload, &length);
     switch (input->kind) {
-    case SGI_MODEL_INIT_INPUT_KIND_IP27_PROM:
+    case SGI_FIRMWARE_KIND_IP27_PROM:
         values = ip27_flash_values(t, cpu);
         sgi_ip27_initial_flash(buf, item->size, &values, data, length);
         break;
-    case SGI_MODEL_INIT_INPUT_KIND_IP35_PROM:
+    case SGI_FIRMWARE_KIND_IP35_PROM:
         sgi_ip35_initial_flash(buf, item->size, data, length);
         if (t->ip35_firmware) {
             SGIIP35FlashValues ip35 = {
@@ -482,12 +515,12 @@ static void build_item(const SGIModelStorageItem *item,
 
             sgi_ip35_flash_configure(buf, &ip35);
         }
-        disable_empty_cpu_slots(item, offering, t, buf);
+        disable_empty_cpu_slots(item, s, buf);
         break;
-    case SGI_MODEL_INIT_INPUT_KIND_IP30_PROM:
+    case SGI_FIRMWARE_KIND_IP30_PROM:
         sgi_ip30_initial_flash(buf, item->size, data, length);
         break;
-    case SGI_MODEL_INIT_INPUT_KIND_IP32_PROM:
+    case SGI_FIRMWARE_KIND_IP32_PROM:
         g_assert(length == item->size);
         memcpy(buf, data, length);
         if (inputs->n_variables) {
@@ -495,7 +528,7 @@ static void build_item(const SGIModelStorageItem *item,
                                 inputs->n_variables, &error_abort);
         }
         break;
-    case SGI_MODEL_INIT_INPUT_KIND_ALTIX350_PROM:
+    case SGI_FIRMWARE_KIND_SNPROM:
         sgi_altix350_initial_flash(buf, item->size, data, length,
                                    inputs->variables, inputs->n_variables,
                                    &error_abort);
@@ -640,13 +673,12 @@ static bool check_absent(const char *dir, Error **errp)
 }
 
 /*
- * Build every storage item @offering lists into a private directory
+ * Build every store @s fits into a private directory
  * beside @dir, then rename it to @dir, so a failure leaves nothing at
  * @dir and nothing beside it.
  */
-static bool create_machine(const SGIModelOffering *offering,
-                           const InitInputs *inputs, const char *dir,
-                           Error **errp)
+static bool create_machine(const Selection *s, const InitInputs *inputs,
+                           const char *dir, Error **errp)
 {
     g_autoptr(GHashTable) images = g_hash_table_new_full(
         g_str_hash, g_str_equal, NULL,
@@ -654,8 +686,9 @@ static bool create_machine(const SGIModelOffering *offering,
     g_autofree char *parent = NULL;
     g_autofree char *base = NULL;
     g_autofree char *tmp = NULL;
-    const SGIModelStorageItemList *entry;
-    const SGIModelTopology *chassis, *t;
+    const SGIStoreList *entry;
+    const SGIStore *item;
+    const SGIModelTopology *t = s->topology;
     const SGIModelProcessor *cpu;
     bool published = false, ok = false;
     uint32_t ip35_mode_word = 0;
@@ -663,24 +696,13 @@ static bool create_machine(const SGIModelOffering *offering,
     struct tm now;
     Error *sync_err = NULL;
 
-    chassis = sgi_model_product_topology(sgi_machines(), offering->product,
-                                         offering->topology);
-    t = chassis ? sgi_model_resolve_population(chassis, offering->nodes, errp)
-                : NULL;
-    if (!t) {
-        if (!chassis) {
-            error_setg(errp, "%s has no topology '%s'", offering->product,
-                       offering->topology);
-        }
-        return false;
-    }
     cpu = t->nodes->value->cpu_slots->value->assembly;
     if (t->ip35_firmware) {
         ip35_mode_word = t->ip35_firmware->cpu_mode_word;
     }
     if (t->processor_options) {
         const SGIModelProcessorOption *option =
-            sgi_model_find_processor_option(t, offering->processor->id, errp);
+            sgi_model_find_processor_option(t, s->processor->id, errp);
 
         if (!option) {
             return false;
@@ -698,47 +720,41 @@ static bool create_machine(const SGIModelOffering *offering,
     base = g_path_get_basename(dir);
 
     /* Read every image first: a bad one should not get as far as a file. */
-    for (entry = offering->storage; entry; entry = entry->next) {
-        const SGIModelStorageItem *item = entry->value;
-        const char *name = SGIModelStorageInitial_str(item->initial);
-        const SGIModelInitInput *input;
+    entry = s->described->stores;
+    while ((item = next_store(s, &entry))) {
+        const char *name = SGIStoreInitial_str(item->initial);
+        const SGIFirmware *input;
         SGIPromImage *image;
 
         g_assert(!strchr(item->name, '/'));
-        if (item->initial == SGI_MODEL_STORAGE_INITIAL_CONTROLLER_NVRAM &&
+        if (item->initial == SGI_STORE_INITIAL_CONTROLLER_NVRAM &&
             (!nvram_module(t, item->name) ||
              item->size != SGI_ELSC_NVRAM_BYTES)) {
             error_setg(errp, "%s lists %s, which is no %u-byte module "
-                       "controller NVRAM", offering->machine_options,
+                       "controller NVRAM", s->options,
                        item->name, SGI_ELSC_NVRAM_BYTES);
             return false;
         }
-        if (item->initial == SGI_MODEL_STORAGE_INITIAL_KONA_FLASH &&
+        if (item->initial == SGI_STORE_INITIAL_KONA_FLASH &&
             item->size != SGI_KONA_FLASH_SIZE) {
             error_setg(errp, "%s lists %s, which is no %u-byte pipe flash",
-                       offering->machine_options, item->name,
+                       s->options, item->name,
                        SGI_KONA_FLASH_SIZE);
             return false;
         }
-        if ((item->initial != SGI_MODEL_STORAGE_INITIAL_BOOT_PROM &&
-             item->initial != SGI_MODEL_STORAGE_INITIAL_IO_PROM) ||
+        if ((item->initial != SGI_STORE_INITIAL_BOOT_PROM &&
+             item->initial != SGI_STORE_INITIAL_IO_PROM) ||
             g_hash_table_contains(images, name)) {
             continue;
         }
-        input = find_input(offering, name);
-        if (!input) {
-            error_setg(errp, "%s builds %s from '%s', which is not one of "
-                       "its init inputs", offering->machine_options,
-                       item->name, name);
-            return false;
-        }
+        input = find_firmware(s, name);
         image = load_input(input, input_path(inputs, name), item, errp);
         if (!image) {
             return false;
         }
         g_hash_table_insert(images, (gpointer)name, image);
         /* Refuse variables the record cannot hold before a file is made. */
-        if (input->kind == SGI_MODEL_INIT_INPUT_KIND_IP32_PROM &&
+        if (input->kind == SGI_FIRMWARE_KIND_IP32_PROM &&
             inputs->n_variables) {
             g_autofree uint8_t *probe = g_memdup2(
                 g_bytes_get_data(image->payload, NULL), item->size);
@@ -752,12 +768,12 @@ static bool create_machine(const SGIModelOffering *offering,
          * A Bedrock machine takes only a payload of exactly its node's
          * PROM size as -bios; build no flash it could not have built.
          */
-        if (input->kind == SGI_MODEL_INIT_INPUT_KIND_IP35_PROM &&
+        if (input->kind == SGI_FIRMWARE_KIND_IP35_PROM &&
             g_bytes_get_size(image->payload) != t->nodes->value->flash->size) {
             error_setg(errp, "boot PROM '%s' decodes to %zu bytes; %s needs "
                        "exactly %" PRIu64, input_path(inputs, name),
                        g_bytes_get_size(image->payload),
-                       offering->machine_options,
+                       s->options,
                        t->nodes->value->flash->size);
             return false;
         }
@@ -773,15 +789,15 @@ static bool create_machine(const SGIModelOffering *offering,
         return false;
     }
 
-    for (entry = offering->storage; entry; entry = entry->next) {
-        const SGIModelStorageItem *item = entry->value;
-        const char *initial = SGIModelStorageInitial_str(item->initial);
+    entry = s->described->stores;
+    while ((item = next_store(s, &entry))) {
+        const char *initial = SGIStoreInitial_str(item->initial);
         g_autofree uint8_t *buf = g_malloc(item->size);
         g_autofree char *file = g_strdup_printf("%s.raw", item->name);
 
-        build_item(item, offering, find_input(offering, initial),
-                   g_hash_table_lookup(images, initial), t, cpu,
-                   ip35_mode_word, inputs, &now, buf);
+        build_item(item, s, find_firmware(s, initial),
+                   g_hash_table_lookup(images, initial), cpu, ip35_mode_word,
+                   inputs, &now, buf);
         if (!write_store(tmp, file, buf, item->size, errp)) {
             error_prepend(errp, "%s: ", tmp);
             goto out;
@@ -805,9 +821,10 @@ static bool create_machine(const SGIModelOffering *offering,
 out:
     if (!published) {
         /* Take back every file this run created, and the directory. */
-        for (entry = offering->storage; entry; entry = entry->next) {
+        entry = s->described->stores;
+        while ((item = next_store(s, &entry))) {
             g_autofree char *file =
-                g_strdup_printf("%s/%s.raw", tmp, entry->value->name);
+                g_strdup_printf("%s/%s.raw", tmp, item->name);
 
             unlink(file);
         }
@@ -843,7 +860,6 @@ int main(int argc, char **argv)
 {
     static const struct option long_options[] = {
         { "machine", required_argument, NULL, 'M' },
-        { "population", required_argument, NULL, 'p' },
         { "boot-prom", required_argument, NULL, 'b' },
         { "io-prom", required_argument, NULL, 'i' },
         { "prom-variable", required_argument, NULL, 'e' },
@@ -854,22 +870,19 @@ int main(int argc, char **argv)
         { NULL, 0, NULL, 0 },
     };
     InitInputs inputs = { 0 };
-    const SGIModelOffering *offering;
-    const char *machine = NULL, *population = NULL;
+    Selection selection = { 0 };
+    const char *machine = NULL;
     const char *print_file = NULL;
     g_autofree char *dir = NULL;
     Error *err = NULL;
     int c;
 
     error_init(argv[0]);
-    while ((c = getopt_long(argc, argv, "+M:p:b:i:e:hV", long_options,
+    while ((c = getopt_long(argc, argv, "+M:b:i:e:hV", long_options,
                             NULL)) != -1) {
         switch (c) {
         case 'M':
             machine = optarg;
-            break;
-        case 'p':
-            population = optarg;
             break;
         case 'b':
             inputs.boot_prom = optarg;
@@ -929,8 +942,8 @@ int main(int argc, char **argv)
         usage_error("--machine is required");
     }
     if (g_str_equal(machine, "help")) {
-        if (optind != argc || population || inputs.boot_prom ||
-            inputs.io_prom || inputs.n_variables) {
+        if (optind != argc || inputs.boot_prom || inputs.io_prom ||
+            inputs.n_variables) {
             usage_error("--machine help takes no other arguments");
         }
         list_machines();
@@ -952,12 +965,9 @@ int main(int argc, char **argv)
         dir[strlen(dir) - 1] = '\0';
     }
 
-    offering = resolve_machine(machine, &err);
-    if (offering && population) {
-        offering = resolve_population(offering, population, &err);
-    }
-    if (!offering || !check_inputs(offering, &inputs, &err) ||
-        !create_machine(offering, &inputs, dir, &err)) {
+    if (!resolve_machine(&selection, machine, &err) ||
+        !check_inputs(&selection, &inputs, &err) ||
+        !create_machine(&selection, &inputs, dir, &err)) {
         error_report_err(err);
         return EXIT_FAILURE;
     }

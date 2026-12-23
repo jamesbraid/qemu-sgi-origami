@@ -22,7 +22,6 @@ layer:
     sources: ["007-4566-001 p.68-75, 114-119: 2 or 4 R16000 600/700 (E), 800 and 1000 (O); 2U compute module"]
   data:
     machine:
-      name: Origin 350
       model_role: reference
       notes: >-
         One Origin 350 compute module (IP53): the posted PROM inventory reports
@@ -36,7 +35,7 @@ layer:
         select an installed processor clock, cache, or memory population.
         QEMU's separate origin350 runtime profile chooses one four-processor
         software configuration; its choices do not establish the fitment of
-        this reference. The reference role excludes this composition from
-        runtime offerings. Device 2 remains unspecified until an Origin 350
+        this reference. The reference role keeps this composition out of
+        the machines QEMU builds. Device 2 remains unspecified until an Origin 350
         IO9 revision and its PCI population are identified.
     evidence_policy: strict

@@ -110,31 +110,31 @@ class SgiManualCommands(QemuBaseTest):
 
     def test_commands_generated_from_the_catalogue(self):
         problems = []
-        for product in rd.products(self.catalogue):
-            if not self.is_ip32(product) and product != 'indigo':
+        for machine in rd.machines(self.catalogue):
+            if not self.is_ip32(machine) and machine != 'indigo':
                 problems += self.run_block(
-                    f'generated launch of {product}',
-                    rd.commands(rd.render('launch', product,
+                    f'generated launch of {machine}',
+                    rd.commands(rd.render('launch', machine,
                                           self.catalogue)))
         self.fail_with(problems)
 
-    def is_ip32(self, product):
+    @staticmethod
+    def is_ip32(machine):
         """True for the O2s, which these tests leave out for now."""
-        o = rd.default_offering(self.catalogue, product)
-        return o.get('firmware', {}).get('kind') == 'ip32-prom'
+        return machine in ('o2', 'o2plus')
 
-    def test_every_catalogue_product_is_a_machine(self):
+    def test_every_catalogue_machine_is_a_machine(self):
         done = subprocess.run([self.qemu_bin, '-M', 'help'],
                               capture_output=True, text=True, timeout=60)
-        missing = [p for p in rd.products(self.catalogue)
+        missing = [p for p in rd.machines(self.catalogue)
                    if f'\n{p} ' not in '\n' + done.stdout]
         self.fail_with([f'-M help lists no {p}' for p in missing])
 
-    def refusal(self, product, extra, directory):
-        """QEMU's complaint when the product's default selection is
+    def refusal(self, machine, extra, directory):
+        """QEMU's complaint when the machine's default selection is
         started with extra arguments, or None if it started."""
-        o = rd.default_offering(self.catalogue, product)
-        options = o['machine-options']
+        options = rd.selection(
+            rd.default_configuration(self.catalogue, machine))
         done = subprocess.run(
             [self.qemu_bin, '-M', options, '-bios', 'ip35prom.img',
              *extra, '-display', 'none', '-monitor', 'none', '-S',
@@ -144,30 +144,29 @@ class SgiManualCommands(QemuBaseTest):
         return None if self.status(done) == 'prelaunch' else done.stderr
 
     def test_the_refusals_the_pages_state(self):
-        """The pages say every machine refuses -kernel, and that a product
+        """The pages say every machine refuses -kernel, and that a machine
         with no default topology refuses a launch without topology=. The
         O2 refuses -kernel too, but this test leaves it out for now."""
         problems = []
         with tempfile.TemporaryDirectory(dir=self.workdir) as tmp:
             directory = Path(tmp)
             self.stand_ins(directory)
-            for product in rd.products(self.catalogue):
-                if self.is_ip32(product):
+            for machine in rd.machines(self.catalogue):
+                if self.is_ip32(machine):
                     continue
-                said = self.refusal(product, ['-kernel', 'disk.img'],
+                said = self.refusal(machine, ['-kernel', 'disk.img'],
                                     directory)
                 if not said or '-kernel' not in said:
-                    problems.append(f'{product} did not refuse -kernel: '
+                    problems.append(f'{machine} did not refuse -kernel: '
                                     f'{said}')
-                offs = rd.offerings(self.catalogue, product)
-                if not offs[0].get('default-topology'):
+                if not rd.default_topology(self.catalogue, machine):
                     done = subprocess.run(
-                        [self.qemu_bin, '-M', product, '-bios',
+                        [self.qemu_bin, '-M', machine, '-bios',
                          'ip35prom.img', '-display', 'none', '-S'],
                         cwd=directory, capture_output=True, text=True,
                         timeout=60)
                     if done.returncode == 0 or 'topology' not in done.stderr:
-                        problems.append(f'{product} started without '
+                        problems.append(f'{machine} started without '
                                         'topology=')
         self.fail_with(problems)
 

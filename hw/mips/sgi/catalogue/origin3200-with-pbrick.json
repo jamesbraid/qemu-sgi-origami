@@ -1,0 +1,347 @@
+{
+ "describe": {
+  "name": "origin3200-with-pbrick", "description": "SGI Origin 3200 (IP35), two C-bricks, an I-brick and a P-brick",
+  "populations": [[4, 4]],
+  "processors": [
+   {
+    "id": "r12000-400mhz-8mb", "default": true, "cpu-type": "R12000", "clock-hz": 400000000, "cache-mib": 8,
+    "prid": 3637, "l1-module-code": 2,
+    "memory": {"accepted-mib": [4096], "default-mib": 4096},
+    "properties": [
+     {"name": "board-id-word", "required": false, "default": "2", "default-provenance": "approximated"},
+     {"name": "prid", "required": false, "default": "0xe35", "default-provenance": "inferred"},
+     {"name": "fpu-id", "required": false, "default": "0x935", "default-provenance": "inferred"}
+    ]
+   }
+  ],
+  "dimms-per-node": 8,
+  "stores": [
+   {"name": "node0-flash", "size": 16777216, "read-only": false, "initial": "boot-prom"},
+   {"name": "node1-flash", "size": 16777216, "read-only": false, "initial": "boot-prom"},
+   {"name": "nvram0", "size": 32768, "read-only": false, "initial": "zero"},
+   {"name": "nvram0-clock", "size": 16, "read-only": false, "initial": "zero"}
+  ],
+  "firmware": [{"name": "boot-prom", "kind": "ip35-prom", "required": true, "size": 1476264}],
+  "scsi-buses": [
+   {
+    "type": "fc-loop", "bus": "scsi.0",
+    "targets": [
+     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30,
+     31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58,
+     59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86,
+     87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111,
+     112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125
+    ],
+    "boot-target": 1
+   }
+  ],
+  "networks": [
+   {
+    "kind": "ioc3-ethernet", "nic-model": "sgi-ioc3-eth", "nic-mac-option": "macaddr", "index": 0, "interface": "ef0",
+    "default": true, "required": false,
+    "mac": {"derived": true, "machine-property": "mac", "offset": 0, "default-address": "08:00:69:e1:00:00"}
+   }
+  ],
+  "serial-lines": [
+   {
+    "name": "l1", "chardev": "l1", "kind": "console", "node": 0, "serial": 0, "controller": 0,
+    "setting": "l1-controller"
+   },
+   {"name": "ioc3-a", "chardev": "ioc3_a", "kind": "second-port", "node": 0, "serial": 1},
+   {"name": "ioc3-b", "chardev": "ioc3_b", "kind": "tablet", "node": 0, "serial": 2},
+   {"name": "ioc3-a-record", "chardev": "ioc3_a_record", "kind": "record", "node": 0, "serial": 3},
+   {"name": "ioc3-b-record", "chardev": "ioc3_b_record", "kind": "record", "node": 0, "serial": 4},
+   {
+    "name": "l1-node1", "chardev": "l1_node1", "kind": "system-controller", "node": 1, "serial": 5, "controller": 1,
+    "setting": "l1-controller"
+   },
+   {
+    "name": "l2-link", "chardev": "l2", "kind": "l2-link", "node": 0, "property": "controller-l2-chardev.0",
+    "controller": 0, "setting": "l2-controller"
+   },
+   {
+    "name": "l2-link-node1", "chardev": "l2_node1", "kind": "l2-link", "node": 1,
+    "property": "controller-l2-chardev.1", "controller": 1, "setting": "l2-controller"
+   },
+   {
+    "name": "l1-board", "chardev": "", "kind": "l1-board", "node": 0, "controller": 0, "setting": "l1-controller",
+    "firmware-package": 0,
+    "board": {
+     "brick-type": "cbrick", "board-peers": "on", "rack": 1, "slot": 4, "node-board-name": "IP35", "identity-index": 0
+    },
+    "system-serial-pattern": "L(?!0{7}$)(?!3999999$)[0-3][0-9]{6}"
+   },
+   {
+    "name": "l1-node-link", "chardev": "l1_node_link", "kind": "l1-node-link", "node": 0,
+    "property": "controller-l1-node-chardev.0", "controller": 0, "setting": "l1-controller", "transport": 0
+   },
+   {
+    "name": "l1-signals", "chardev": "l1_signals", "kind": "l1-signals", "node": 0,
+    "property": "controller-l1-signal-chardev.0", "controller": 0, "setting": "l1-controller"
+   },
+   {
+    "name": "l1-board-node1", "chardev": "", "kind": "l1-board", "node": 1, "controller": 1,
+    "setting": "l1-controller", "firmware-package": 0,
+    "board": {
+     "brick-type": "cbrick", "board-peers": "on", "rack": 1, "slot": 7, "node-board-name": "IP35", "identity-index": 1
+    },
+    "system-serial-pattern": "L(?!0{7}$)(?!3999999$)[0-3][0-9]{6}"
+   },
+   {
+    "name": "l1-node-link-node1", "chardev": "l1_node_link_node1", "kind": "l1-node-link", "node": 1,
+    "property": "controller-l1-node-chardev.1", "controller": 1, "setting": "l1-controller", "transport": 0
+   },
+   {
+    "name": "l1-signals-node1", "chardev": "l1_signals_node1", "kind": "l1-signals", "node": 1,
+    "property": "controller-l1-signal-chardev.1", "controller": 1, "setting": "l1-controller"
+   },
+   {
+    "name": "l1-cable-0-1", "chardev": "l1_cable_0_1", "kind": "l1-cable", "node": 0, "controller": 0, "channel": 0,
+    "peer": 1, "peer-channel": 0, "setting": "l1-controller"
+   },
+   {
+    "name": "l1-board-ibrick3", "chardev": "", "kind": "l1-board", "node": 0, "controller": 2,
+    "setting": "l1-controller", "firmware-package": 0,
+    "board": {"brick-type": "ibrick", "board-peers": "on", "rack": 1, "slot": 14},
+    "system-serial-pattern": "[L-R](?!0{7}$)(?!3999999$)[0-3][0-9]{6}", "station-address": true
+   },
+   {
+    "name": "l1-cable-0-2", "chardev": "l1_cable_0_2", "kind": "l1-cable", "node": 0, "controller": 0, "channel": 1,
+    "peer": 2, "peer-channel": 0, "setting": "l1-controller"
+   },
+   {
+    "name": "l1-ibrick3", "chardev": "l1_ibrick3", "kind": "console", "node": 0, "controller": 2,
+    "setting": "l1-controller"
+   }
+  ],
+  "properties": [
+   {"name": "bedrock-revision", "required": false},
+   {"name": "l1-type-code", "required": false},
+   {"name": "l1-revision", "required": false},
+   {"name": "poll-sleep", "required": false, "default": "off", "default-provenance": "approximated"},
+   {"name": "l2-controller", "required": false, "default": "off", "default-provenance": "approximated"},
+   {"name": "l1-controller", "required": false, "default": "behavioural", "default-provenance": "approximated"},
+   {"name": "idle-detect", "required": false, "default": "off", "default-provenance": "approximated"}
+  ],
+  "property-groups": [],
+  "usb-input": true, "hostid-source": "text",
+  "clock": {
+   "icount-shifts": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+   "icount-off": true, "default-rtc": "vm",
+   "rtc": ["host", "vm"],
+   "vm-needs-icount": false
+  }
+ },
+ "build": {
+  "product": "origin3000", "generation": "sn1",
+  "nodes": [
+   {
+    "id": "c0-bedrock", "module-index": 0, "slot": 0, "asic-kind": "bedrock",
+    "identity": {
+     "serial": 89358092029440, "i2c-controller": false, "system-controller": false, "ni-revision": 2,
+     "widget-revision": 2
+    },
+    "cpu-slots": [
+     {
+      "interface": 0, "slot": 0,
+      "assembly": {
+       "id": "r12000-400mhz-8mb", "kind": "R12000", "prid": 3637, "fpu-prid": 2357, "clock-hz": 400000000,
+       "cache-clock-hz": 266000000, "cache-mib": 8, "mode-bits": 1353605
+      }
+     },
+     {
+      "interface": 0, "slot": 1,
+      "assembly": {
+       "id": "r12000-400mhz-8mb", "kind": "R12000", "prid": 3637, "fpu-prid": 2357, "clock-hz": 400000000,
+       "cache-clock-hz": 266000000, "cache-mib": 8, "mode-bits": 1353605
+      }
+     },
+     {
+      "interface": 1, "slot": 0,
+      "assembly": {
+       "id": "r12000-400mhz-8mb", "kind": "R12000", "prid": 3637, "fpu-prid": 2357, "clock-hz": 400000000,
+       "cache-clock-hz": 266000000, "cache-mib": 8, "mode-bits": 1353605
+      }
+     },
+     {
+      "interface": 1, "slot": 1,
+      "assembly": {
+       "id": "r12000-400mhz-8mb", "kind": "R12000", "prid": 3637, "fpu-prid": 2357, "clock-hz": 400000000,
+       "cache-clock-hz": 266000000, "cache-mib": 8, "mode-bits": 1353605
+      }
+     }
+    ],
+    "bank-mib": [512, 512, 512, 512, 512, 512, 512, 512],
+    "accepted-memory-mib": [4096],
+    "flash": {"kind": "am29f080", "size": 1476264},
+    "slave-role": false,
+    "bedrock": {"board-id-word": 2, "local-region": 0, "initiator-region": 0, "installed-bank-mask": 255},
+    "board-kind": "ip35"
+   },
+   {
+    "id": "c1-bedrock", "module-index": 1, "slot": 0, "asic-kind": "bedrock",
+    "identity": {
+     "serial": 89358092029441, "i2c-controller": false, "system-controller": false, "ni-revision": 2,
+     "widget-revision": 2
+    },
+    "cpu-slots": [
+     {
+      "interface": 0, "slot": 0,
+      "assembly": {
+       "id": "r12000-400mhz-8mb", "kind": "R12000", "prid": 3637, "fpu-prid": 2357, "clock-hz": 400000000,
+       "cache-clock-hz": 266000000, "cache-mib": 8, "mode-bits": 1353605
+      }
+     },
+     {
+      "interface": 0, "slot": 1,
+      "assembly": {
+       "id": "r12000-400mhz-8mb", "kind": "R12000", "prid": 3637, "fpu-prid": 2357, "clock-hz": 400000000,
+       "cache-clock-hz": 266000000, "cache-mib": 8, "mode-bits": 1353605
+      }
+     },
+     {
+      "interface": 1, "slot": 0,
+      "assembly": {
+       "id": "r12000-400mhz-8mb", "kind": "R12000", "prid": 3637, "fpu-prid": 2357, "clock-hz": 400000000,
+       "cache-clock-hz": 266000000, "cache-mib": 8, "mode-bits": 1353605
+      }
+     },
+     {
+      "interface": 1, "slot": 1,
+      "assembly": {
+       "id": "r12000-400mhz-8mb", "kind": "R12000", "prid": 3637, "fpu-prid": 2357, "clock-hz": 400000000,
+       "cache-clock-hz": 266000000, "cache-mib": 8, "mode-bits": 1353605
+      }
+     }
+    ],
+    "bank-mib": [512, 512, 512, 512, 512, 512, 512, 512],
+    "accepted-memory-mib": [4096],
+    "flash": {"kind": "am29f080", "size": 1476264},
+    "slave-role": true,
+    "bedrock": {"board-id-word": 2, "local-region": 0, "initiator-region": 0, "installed-bank-mask": 255},
+    "board-kind": "ip35"
+   }
+  ],
+  "modules": [
+   {
+    "id": "c0-chassis", "serial": "", "initial-module-number": 4, "controller-index": 0,
+    "nodes": [0],
+    "brick-type": "C"
+   },
+   {
+    "id": "c1-chassis", "serial": "", "initial-module-number": 7, "controller-index": 1,
+    "nodes": [1],
+    "brick-type": "C"
+   },
+   {
+    "id": "pbrick-brick", "serial": "", "initial-module-number": 11, "controller-index": 3,
+    "nodes": [],
+    "brick-type": "P"
+   },
+   {"id": "ibrick-brick", "serial": "", "initial-module-number": 14, "controller-index": 2, "nodes": []}
+  ],
+  "routers": [],
+  "cables": [
+   {
+    "name": "ni-cable", "kind": "cable",
+    "ends": [{"kind": "node", "index": 0, "port": 0}, {"kind": "node", "index": 1, "port": 0}]
+   }
+  ],
+  "crossbars": [
+   {"id": "ibrick-xbridge-crossbar", "module-index": 3, "kind": "xbridge", "widget-revision": 2},
+   {"id": "pbrick-xbridge-crossbar", "module-index": 2, "kind": "xbridge", "widget-revision": 2}
+  ],
+  "xio-attachments": [
+   {"crossbar-index": 0, "widget": 14, "node-index": 0},
+   {"crossbar-index": 0, "widget": 15, "node-index": 0},
+   {"crossbar-index": 1, "widget": 14, "node-index": 1},
+   {"crossbar-index": 1, "widget": 15, "node-index": 1},
+   {"crossbar-index": 1, "widget": 8, "node-index": 1},
+   {"crossbar-index": 1, "widget": 9, "node-index": 1},
+   {"crossbar-index": 1, "widget": 12, "node-index": 1},
+   {"crossbar-index": 1, "widget": 13, "node-index": 1}
+  ],
+  "xio-slots": [],
+  "io-boards": [
+   {
+    "id": "ibrick-xbridge-bridge-f", "module-index": 3, "preset": "io7", "carrier": "machine-placed",
+    "populated": true,
+    "other-identity-parts": [],
+    "attachment": 1,
+    "system-timekeeper": {"kind": "m48t35-compatible", "year-base": 1968, "initial-ip27-fixture": false},
+    "fibre-channel": true, "ioc3-subsystem-id": 65535, "mac-source": "none"
+   },
+   {
+    "id": "pbrick-w8", "module-index": 2, "preset": "pci-carrier", "carrier": "xio-slot", "populated": true,
+    "other-identity-parts": [],
+    "attachment": 4, "part": "030-1062-002", "revision": 3, "serial": 89358092033024
+   },
+   {
+    "id": "pbrick-w9", "module-index": 2, "preset": "pci-carrier", "carrier": "xio-slot", "populated": true,
+    "other-identity-parts": [],
+    "attachment": 5, "part": "030-1062-002", "revision": 3, "serial": 89358092033025
+   },
+   {
+    "id": "pbrick-wc", "module-index": 2, "preset": "pci-carrier", "carrier": "xio-slot", "populated": true,
+    "other-identity-parts": [],
+    "attachment": 6, "part": "030-1062-002", "revision": 3, "serial": 89358092033026
+   },
+   {
+    "id": "pbrick-wd", "module-index": 2, "preset": "pci-carrier", "carrier": "xio-slot", "populated": true,
+    "other-identity-parts": [],
+    "attachment": 7, "part": "030-1062-002", "revision": 3, "serial": 89358092033027
+   }
+  ],
+  "controllers": [
+   {
+    "id": "c0-l1", "module-index": 0, "kind": "l1",
+    "l1": {
+     "profile": "cbrick",
+     "node-board": {"processors": 4, "name": "IP35", "part": "", "revision": ""},
+     "revision": {"major": 1, "minor": 44, "patch": 0}
+    }
+   },
+   {
+    "id": "c1-l1", "module-index": 1, "kind": "l1",
+    "l1": {
+     "profile": "cbrick",
+     "node-board": {"processors": 4, "name": "IP35", "part": "", "revision": ""},
+     "revision": {"major": 1, "minor": 44, "patch": 0}
+    }
+   },
+   {
+    "id": "ibrick-l1", "module-index": 3, "kind": "l1",
+    "l1": {"profile": "ibrick", "revision": {"major": 1, "minor": 44, "patch": 0}}
+   },
+   {
+    "id": "pbrick-l1", "module-index": 2, "kind": "l1",
+    "l1": {"profile": "pbrick", "revision": {"major": 1, "minor": 44, "patch": 0}}
+   }
+  ],
+  "console": 0, "junk-uart": -1,
+  "node-populations": [
+   {
+    "nodes": [0, 1],
+    "routers": [],
+    "cables": [0],
+    "xio-slots": [],
+    "supported-cpu-populations": [{"cpus-per-node": [4, 4]}],
+    "grade": "established"
+   }
+  ],
+  "l1-peer-links": [
+   {"source-controller-index": 0, "target-controller-index": 1},
+   {"source-controller-index": 1, "target-controller-index": 0}
+  ],
+  "xio-cables": [
+   {"name": "c0-to-ibrick", "ends": [{"kind": "node", "index": 0}, {"kind": "crossbar", "index": 0, "port": 10}]},
+   {"name": "c1-to-pbrick", "ends": [{"kind": "node", "index": 1}, {"kind": "crossbar", "index": 1, "port": 10}]},
+   {"name": "pbrick-to-w9", "ends": [{"kind": "crossbar", "index": 1, "port": 9}, {"kind": "io-board", "index": 2}]},
+   {"name": "pbrick-to-w8", "ends": [{"kind": "crossbar", "index": 1, "port": 8}, {"kind": "io-board", "index": 1}]},
+   {"name": "pbrick-to-wc", "ends": [{"kind": "crossbar", "index": 1, "port": 12}, {"kind": "io-board", "index": 3}]},
+   {"name": "pbrick-to-wd", "ends": [{"kind": "crossbar", "index": 1, "port": 13}, {"kind": "io-board", "index": 4}]}
+  ],
+  "ip35-firmware": {"machine-type": 0, "cpu-mode-word": 1410639749},
+  "board": "ip35"
+ }
+}

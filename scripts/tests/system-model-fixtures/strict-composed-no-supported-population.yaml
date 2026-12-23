@@ -28,7 +28,6 @@ composition:
     provenance: derived
     sources: [Task 5 strict population fixture]
 machine:
-  name: Strict composed target
   generation: SN0
   board_ip: IP29
   architecture_ip: IP27

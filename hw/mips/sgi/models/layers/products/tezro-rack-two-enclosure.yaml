@@ -23,7 +23,6 @@ layer:
     sources: ["007-4643-003 printed pages 21 and 28: one-processor first enclosure and processor-free second enclosure"]
   data:
     machine:
-      name: Tezro rack, two enclosures
       model_role: reference
       notes: >-
         One selected R16000 remains in the first enclosure. The second

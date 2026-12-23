@@ -8,13 +8,6 @@ layer:
   kind: product
   id: onyx4-g2
   extends: onyx4.yaml
-  # The host's harness policy and default topology belong to the host alone.
-  omit:
-    - data.machine.harness.prom_dialogue
-    - data.machine.harness.netboot_adapter
-    - data.machine.harness.default_topology
-    - data.machine.harness.supported_guests
-    - data.machine.harness.install_media
   # A pipe is a PCI function at device 1 of a head of the G2's PIC, placed
   # by -device bus= and addr= and fitted only when asked for.
   graphics:
@@ -56,7 +49,6 @@ layer:
             reason: "the R420 is the Prism's FireGL X3-256: the IRIX driver and the Onyx 4's documents name the X1 and X2 only, so an R420 here has no software and no evidence"
   data:
     machine:
-      name: Onyx 4 UltimateVision host with a G2 brick (IP59)
       notes: >-
         One-node serial host selected from public inventory module 001c01, an
         IP59_4CPU board with four 1 GHz R16000 processors, 16 MiB secondary

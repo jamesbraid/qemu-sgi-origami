@@ -1753,16 +1753,13 @@
         "memory_fill": "dimm-pairs"
       },
       "firmware_payload": {
-        "argument": "-bios",
         "notes": "The Origin 300's stock IP35 PROM 6.210 payload and views, carried by each C-brick's node; the Origin 3200 inventory reports the same PROM revision. Emulator compatibility policy; no fitted flash part or physical reset decoder is claimed.",
-        "path": "firmware/6.5.30/ip35prom.payload.bin",
         "provenance": "derived",
         "read_only": true,
         "second_selection": {
           "address": "0x100_1a000000",
           "size": "0x0080_0000"
         },
-        "sha256": "554924380189a03a512156af2faa38344902f251b49fd5c80c253c23ecaff27b",
         "size": "0x1686a8",
         "sources": [
           "qemu:docs/system/mips/sgi/prom-image.rst#sgi-prom-image-carrier",
@@ -1976,26 +1973,8 @@
       }
     },
     "generation": "SN1",
-    "harness": {
-      "console": "l1-uart",
-      "default_cpu_model": "R12000",
-      "default_topology": "origin3200",
-      "install_media": [
-        "netboot"
-      ],
-      "netboot_adapter": "ioc3-ethernet",
-      "prom_dialogue": "ip35-l1-prompt",
-      "provenance": "derived",
-      "sources": [
-        "qemu:docs/system/mips/sgi/sn.rst#sgi-sn-launch-metadata"
-      ],
-      "supported_guests": [
-        "irix"
-      ]
-    },
     "kernel_ip": "IP27",
     "model_role": "emulation-target",
-    "name": "Origin 3200 (an I-brick on each C-brick, not a documented configuration)",
     "notes": "Model only: no source documents an Origin 3200 with an I-brick on each C-brick, and no inventory shows one. The guide allows two I/O bricks of which one is an I-brick (007-4311-002 p. 87), so the second I-brick is a model choice, cabled to the second C-brick's XIO (II) connector at its port A, with widgets 14 and 15 as on the first and no renumbering. Its rack slot is a model choice too. Two C-bricks and the first I-brick in a short rack, each C-brick fitted as a posted Origin 3200 inventory reports: four 400 MHz R12000s with 8 MB secondary caches on two PIMMs and 4096 MB in eight 512 MB banks. The C-bricks join LINK (NI) to LINK (NI), with no R-brick, which the Origin 3200 does not support, and the I-brick hangs off the first C-brick's XIO (II) connector at its XBridge port A. Port A is the documented compute-node port; which port a boot I-brick uses is unknown. The I-brick's XBridge head and PCI device numbers are the provisional placements the module layers already carry. The C-brick's board-identification word, FPU identification and reset mode are model choices recorded with their values. The Fibre Channel card is fitted at head F device 1; no internal disk is, so disks join its loop only as a launcher attaches them."
   },
   "model_version": 1,

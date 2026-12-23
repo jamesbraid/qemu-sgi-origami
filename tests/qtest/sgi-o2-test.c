@@ -9298,42 +9298,19 @@ static void test_o2plus_configuration(void)
             qdict_get_qlist(cpus, "return"))), "qom-path");
         static const struct {
             const char *property;
-            const char *catalogue;
             uint64_t value;
         } fitted[] = {
-            { "r12000-prid", "prid", 0xe35 },
-            { "r12000-fpu-id", "fpu-prid", 0x900 },
-            { "reset-mode", "mode-bits", 0x011a8e03 },
+            { "r12000-prid", 0xe35 },
+            { "r12000-fpu-id", 0x900 },
+            { "reset-mode", 0x011a8e03 },
         };
-        /* The board's copy of the module's part must stay the catalogue's. */
-        g_autoptr(QDict) machines = qtest_qmp(qts,
-            "{'execute':'query-sgi-machines'}");
-        QDict *assembly = NULL;
-        const QListEntry *entry;
 
-        QLIST_FOREACH_ENTRY(qdict_get_qlist(qdict_get_qdict(machines,
-                                                            "return"),
-                                            "topologies"), entry) {
-            QDict *topology = qobject_to(QDict, qlist_entry_obj(entry));
-
-            if (g_str_equal(qdict_get_str(topology, "name"), "o2plus")) {
-                QDict *node = qobject_to(QDict, qlist_peek(
-                    qdict_get_qlist(topology, "nodes")));
-                QDict *slot = qobject_to(QDict, qlist_peek(
-                    qdict_get_qlist(node, "cpu-slots")));
-
-                assembly = qdict_get_qdict(slot, "assembly");
-            }
-        }
-        g_assert_nonnull(assembly);
         for (unsigned int i = 0; i < G_N_ELEMENTS(fitted); i++) {
             g_autoptr(QDict) value = qtest_qmp(qts,
                 "{'execute':'qom-get','arguments':{'path':%s,"
                 "'property':%s}}", path, fitted[i].property);
 
             g_assert_cmphex(qdict_get_int(value, "return"), ==,
-                            fitted[i].value);
-            g_assert_cmphex(qdict_get_int(assembly, fitted[i].catalogue), ==,
                             fitted[i].value);
         }
     }
@@ -9397,38 +9374,6 @@ static void test_o2plus_configuration(void)
                                      "one PCI option card at device 3");
     }
     o2_product_cleanup(&t);
-}
-
-/* The preset fields a v3 reader ignores, as query-sgi-machines gives them. */
-static void test_preset_catalogue_fields(void)
-{
-    QTestState *qts = qtest_init("-machine none");
-    g_autoptr(QDict) reply = qtest_qmp(qts, "{'execute':'query-sgi-machines'}");
-    QDict *catalogue = qdict_get_qdict(reply, "return");
-    const QListEntry *e;
-    unsigned seen = 0;
-
-    g_assert_cmpint(qdict_get_int(catalogue, "version"), ==, 3);
-    QLIST_FOREACH_ENTRY(qdict_get_qlist(catalogue, "offerings"), e) {
-        QDict *o = qobject_to(QDict, qlist_entry_obj(e));
-        const char *id = qdict_get_str(o, "id");
-        bool plus = g_str_equal(id, "o2plus.1");
-
-        if (!plus && !g_str_equal(id, "o2.1")) {
-            continue;
-        }
-        seen++;
-        g_assert_cmpstr(qdict_get_str(o, "product-name"), ==,
-                        plus ? "O2+" : "O2");
-        g_assert_cmpstr(qdict_get_str(o, "base-system"), ==, "ip32");
-        g_assert_cmpstr(qdict_get_str(qdict_get_qdict(qdict_get_qdict(
-            o, "default-parts"), "cpu"), "id"), ==,
-            plus ? "r12000-400mhz-2mb" : "r10000-195mhz-1mb");
-        g_assert_cmpuint(qlist_size(qdict_get_qlist(o, "changeable-parts")),
-                         ==, 2);
-    }
-    g_assert_cmpuint(seen, ==, 2);
-    qtest_quit(qts);
 }
 
 /* processor= names one of the product's catalogue modules. */
@@ -9655,13 +9600,10 @@ static void o2_r5000_image(O2ProductTest *t, bool little_endian)
 /* The catalogue's module reaches the CPU: its identity, clock and memory. */
 static void test_r5000_composition(void)
 {
-    g_autoptr(QDict) machines = NULL;
     O2ProductTest t = { 0 };
     g_autofree char *named = NULL;
-    const QListEntry *entry;
     QTestState *qts;
     SgiWait wait;
-    QDict *assembly = NULL;
 
     o2_product_prepare(&t);
     o2_r5000_image(&t, false);
@@ -9669,27 +9611,6 @@ static void test_r5000_composition(void)
     qts = qtest_initf("-M %s -cpu " O2_R5000_CPU " -nodefaults -S "
                       "-accel tcg,thread=single -icount shift=3,align=off,"
                       "sleep=off -rtc clock=vm", named);
-    machines = qtest_qmp(qts, "{'execute':'query-sgi-machines'}");
-    QLIST_FOREACH_ENTRY(qdict_get_qlist(qdict_get_qdict(machines, "return"),
-                                        "topologies"), entry) {
-        QDict *topology = qobject_to(QDict, qlist_entry_obj(entry));
-
-        if (g_str_equal(qdict_get_str(topology, "name"), "o2")) {
-            const QListEntry *option;
-
-            QLIST_FOREACH_ENTRY(qdict_get_qlist(topology, "processor-options"),
-                                option) {
-                QDict *a = qdict_get_qdict(qobject_to(QDict,
-                    qlist_entry_obj(option)), "assembly");
-
-                if (g_str_equal(qdict_get_str(a, "id"), O2_R5000_ID)) {
-                    assembly = a;
-                }
-            }
-        }
-    }
-    g_assert_nonnull(assembly);
-    g_assert_false(qdict_haskey(assembly, "mode-bits"));
     for (unsigned pass = 0; pass < 2; pass++) {
         g_autoptr(QDict) memory = NULL;
 
@@ -9703,16 +9624,12 @@ static void test_r5000_composition(void)
             sgi_wait_pause(&wait, 1000);
         }
         qtest_qmp_assert_success(qts, "{'execute':'stop'}");
-        g_assert_cmphex(qtest_readl(qts, RAM_FULL + 0x3000), ==,
-                        qdict_get_int(assembly, "prid"));
-        g_assert_cmphex(qtest_readl(qts, RAM_FULL + 0x3004), ==,
-                        qdict_get_int(assembly, "fpu-prid"));
         g_assert_cmphex(qtest_readl(qts, RAM_FULL + 0x3000), ==, 0x2321);
         g_assert_cmphex(qtest_readl(qts, RAM_FULL + 0x3004), ==, 0x2310);
         /* EC 3, EP 5, big-endian and the CPU's own reset fields. */
         g_assert_cmphex(qtest_readl(qts, RAM_FULL + 0x3008) >> 24, ==, 0x35);
         g_assert_cmpuint(o2_clock_property(qts, "/machine", "cpu-clock-hz"),
-                         ==, qdict_get_int(assembly, "clock-hz"));
+                         ==, 200000000);
         memory = qtest_qmp(qts, "{'execute':'query-memory-size-summary'}");
         g_assert_cmpuint(qdict_get_int(qdict_get_qdict(memory, "return"),
                                       "base-memory"), ==, GiB);
@@ -10921,7 +10838,6 @@ int main(int argc, char **argv)
     add_case("o2/o2plus-performance-eret", test_o2plus_performance_eret);
     add_case("o2/o2plus-configuration", test_o2plus_configuration);
     add_case("o2/o2plus-dsd-input", test_o2plus_dsd_input);
-    add_case("o2/preset-catalogue-fields", test_preset_catalogue_fields);
     add_case("o2/o2plus-composition", test_o2plus_composition);
     add_case("o2/o2plus-native-pci", test_o2plus_native_pci);
     add_case("o2/processor-selection", test_processor_selection);

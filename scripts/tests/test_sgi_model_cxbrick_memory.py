@@ -1,16 +1,16 @@
 # SPDX-License-Identifier: BSD-3-Clause
 """The per-node memory an Origin 3900 node board accepts: DIMM-pair fills."""
 
-import json
 import pathlib
 import sys
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
+from sgi_model import catalogue
 from sgi_model.model_compile import dimm_pair_layouts
 
-CATALOGUE = ROOT / "hw/mips/sgi/sgi-machines.json"
+CATALOGUE = catalogue.load(ROOT)
 
 # Bank size of each fitted pair, pair 0 first. tests/qtest/
 # sn1-cross-node-test.c checks the same fills against the machine.
@@ -37,15 +37,12 @@ class CxBrickMemoryTests(unittest.TestCase):
                             for size in banks))
 
     def test_catalogue_offers_every_fill_and_keeps_the_default(self):
-        offerings = [item for item in json.loads(CATALOGUE.read_text())[
-            "offerings"] if item["topology"] in CX_TOPOLOGIES]
-        self.assertEqual({item["topology"] for item in offerings},
-                         CX_TOPOLOGIES)
-        for item in offerings:
-            self.assertEqual(item["memory-per-node-mib"]["accepted"],
-                             list(self.layouts), item["topology"])
-            self.assertEqual(item["memory-per-node-mib"]["default"], 2048,
-                             item["topology"])
+        for name in CX_TOPOLOGIES:
+            topology = CATALOGUE["topologies"][name]["describe"]
+            for processor in topology["processors"]:
+                self.assertEqual(processor["memory"], {
+                    "accepted-mib": list(self.layouts),
+                    "default-mib": 2048}, name)
 
 
 if __name__ == "__main__":

@@ -405,7 +405,7 @@ class RackFieldIsInTheQapiRecord(unittest.TestCase):
     def setUpClass(cls):
         sys.path.insert(0, str(ROOT / "scripts"))
         from qapi.parser import QAPISchemaParser
-        doc = QAPISchemaParser(str(ROOT / "qapi/sgi-machines.json"))
+        doc = QAPISchemaParser(str(ROOT / "qapi/sgi-topologies.json"))
         struct = next(e for e in doc.exprs
                       if e.get("struct") == "SGIModelModule")
         cls.types = struct["data"]

@@ -1,0 +1,226 @@
+[
+ {
+  "name": "chassis-eeprom", "kind": "file",
+  "target": {"kind": "machine", "property": "chassis-eeprom", "form": "list"},
+  "allow-empty": false, "identity": true, "description": "A captured chassis record for one board's one-wire part.",
+  "role": "part-record"
+ },
+ {
+  "name": "board-eeprom", "kind": "file",
+  "target": {"kind": "machine", "property": "board-eeprom", "form": "list"},
+  "allow-empty": false, "identity": true, "description": "A captured board record for one board's one-wire part.",
+  "role": "part-record"
+ },
+ {
+  "name": "spd-eeprom", "kind": "file",
+  "target": {"kind": "machine", "property": "spd-eeprom", "form": "list"},
+  "allow-empty": true, "identity": false,
+  "description": "A captured SPD record for one DIMM; an empty value means no record.", "role": "part-record"
+ },
+ {
+  "name": "fuel-mac-eeprom", "kind": "file",
+  "target": {"kind": "machine", "property": "fuel-mac-eeprom", "form": "plain"},
+  "allow-empty": false, "identity": true, "description": "The Fuel L1's station address image.", "role": "address",
+  "size": 512
+ },
+ {
+  "name": "controller-board-eeprom", "kind": "file",
+  "target": {"kind": "machine", "property": "controller-board-eeprom", "form": "keyed-list"},
+  "allow-empty": false, "identity": true,
+  "description": "A captured board record for one component of an expansion controller, keyed CONTROLLER/COMPONENT.",
+  "role": "part-record"
+ },
+ {
+  "name": "controller-brick-serial", "kind": "text",
+  "target": {"kind": "machine", "property": "controller-brick-serial", "form": "keyed-list"},
+  "allow-empty": false, "identity": true,
+  "description": "The brick serial one expansion controller reports; it beats brick-serial for that controller.",
+  "role": "serial", "min-length": 1, "max-length": 32, "pattern": "[!-+--~]+"
+ },
+ {
+  "name": "brick-serial", "kind": "text",
+  "target": {"kind": "global", "property": "brick-serial", "form": "plain", "device": "sgi-l1"},
+  "allow-empty": false, "identity": true, "description": "The brick serial every system controller reports.",
+  "role": "serial", "min-length": 1, "max-length": 32, "pattern": "[!-+--~]+"
+ },
+ {
+  "name": "debug-switches", "kind": "integer",
+  "target": {"kind": "global", "property": "debug-switches", "form": "plain", "device": "sgi-l1"},
+  "allow-empty": false, "identity": false, "description": "The L1's debug switch word.", "minimum": 0,
+  "maximum": 65535
+ },
+ {
+  "name": "origin300-l1cmd-compat", "kind": "boolean",
+  "target": {"kind": "machine", "property": "origin300-l1cmd-compat", "form": "plain"},
+  "allow-empty": false, "identity": false, "description": "Accept the L1 commands the model marks synthetic."
+ },
+ {
+  "name": "board-id-word", "kind": "integer",
+  "target": {"kind": "machine", "property": "board-id-word", "form": "plain"},
+  "allow-empty": false, "identity": false, "description": "The Bedrock board identity response.", "role": "board-id",
+  "minimum": 0, "maximum": 18446744073709551615
+ },
+ {
+  "name": "bedrock-revision", "kind": "integer",
+  "target": {"kind": "machine", "property": "bedrock-revision", "form": "plain"},
+  "allow-empty": false, "identity": false, "description": "The Bedrock revision.", "role": "revision", "minimum": 0,
+  "maximum": 255
+ },
+ {
+  "name": "l1-type-code", "kind": "integer",
+  "target": {"kind": "machine", "property": "l1-type-code", "form": "plain"},
+  "allow-empty": false, "identity": false, "description": "The L1's reported type character.", "minimum": 0,
+  "maximum": 255
+ },
+ {
+  "name": "l1-revision", "kind": "text",
+  "target": {"kind": "machine", "property": "l1-revision", "form": "plain"},
+  "allow-empty": false, "identity": false, "description": "The L1's reported firmware revision, MAJOR.MINOR.PATCH.",
+  "role": "revision", "min-length": 5, "max-length": 32, "pattern": "[0-9]+\\.[0-9]+\\.[0-9]+"
+ },
+ {
+  "name": "ioc3-subsystem-id", "kind": "integer",
+  "target": {"kind": "machine", "property": "ioc3-subsystem-id", "form": "plain"},
+  "allow-empty": false, "identity": false, "description": "The IOC3 PCI subsystem id.", "minimum": 0, "maximum": 65535
+ },
+ {
+  "name": "flash-select", "kind": "boolean",
+  "target": {"kind": "machine", "property": "flash-select", "form": "plain"},
+  "allow-empty": false, "identity": false, "description": "The Octane board's flash select input."
+ },
+ {
+  "name": "flash-strap", "kind": "boolean",
+  "target": {"kind": "machine", "property": "flash-strap", "form": "plain"},
+  "allow-empty": false, "identity": false, "description": "The Octane board's flash strap input."
+ },
+ {
+  "name": "io9-ethernet-first", "kind": "boolean",
+  "target": {"kind": "machine", "property": "io9-ethernet-first", "form": "plain"},
+  "allow-empty": false, "identity": false,
+  "description": "Put the IO9's Ethernet at device 3 and its SCSI at 4 on the Altix 3300's IX-brick; the default is the reverse."
+ },
+ {
+  "name": "prid", "kind": "integer",
+  "target": {"kind": "cpu", "property": "prid", "form": "plain"},
+  "allow-empty": false, "identity": false,
+  "description": "The processor revision register of the fitted part (its own -cpu property: r10000-prid, r12000-prid, r14000-prid or r16000-prid).",
+  "role": "revision", "minimum": 0, "maximum": 4294967295
+ },
+ {
+  "name": "fpu-id", "kind": "integer",
+  "target": {"kind": "cpu", "property": "fpu-id", "form": "plain"},
+  "allow-empty": false, "identity": false,
+  "description": "The FPU revision register of the fitted part (the -cpu property r12000-fpu-id).", "role": "revision",
+  "minimum": 0, "maximum": 4294967295
+ },
+ {
+  "name": "big-endian", "kind": "boolean",
+  "target": {"kind": "global", "property": "big-endian", "form": "plain", "device": "mips64-cpu"},
+  "allow-empty": false, "identity": false,
+  "description": "The CPU's byte order: on is the shipped O2. Off stands in for a mode PROM reprogrammed little-endian, an approximation (the CPU's own big-endian property)."
+ },
+ {
+  "name": "password-clear-input", "kind": "enum",
+  "target": {"kind": "machine", "property": "password-clear-input", "form": "plain"},
+  "allow-empty": false, "identity": false,
+  "description": "The O2 board's password clear input, whose fitted value is unknown.",
+  "values": ["0", "1"]
+ },
+ {
+  "name": "rom-at29c040a-protection", "kind": "enum",
+  "target": {"kind": "machine", "property": "rom-at29c040a-protection", "form": "plain"},
+  "allow-empty": false, "identity": false,
+  "description": "The O2 ROM part's software data protection at power-up, whose value is unknown.",
+  "values": ["disabled", "enabled"]
+ },
+ {
+  "name": "rom-at29c040a-lower-lock", "kind": "enum",
+  "target": {"kind": "machine", "property": "rom-at29c040a-lower-lock", "form": "plain"},
+  "allow-empty": false, "identity": false,
+  "description": "The O2 ROM part's lower boot block lock at power-up, whose state is unknown.",
+  "values": ["unlocked", "locked"]
+ },
+ {
+  "name": "rom-at29c040a-upper-lock", "kind": "enum",
+  "target": {"kind": "machine", "property": "rom-at29c040a-upper-lock", "form": "plain"},
+  "allow-empty": false, "identity": false,
+  "description": "The O2 ROM part's upper boot block lock at power-up, whose state is unknown.",
+  "values": ["unlocked", "locked"]
+ },
+ {
+  "name": "identity-eprom-file", "kind": "file",
+  "target": {"kind": "machine", "property": "identity-eprom-file", "form": "plain"},
+  "allow-empty": false, "identity": true, "description": "A captured O2 identity chip image.", "role": "part-record",
+  "size": 128
+ },
+ {
+  "name": "dip-switches", "kind": "integer",
+  "target": {"kind": "machine", "property": "elsc-dip-switches", "form": "plain"},
+  "allow-empty": false, "identity": false, "description": "The system controller's DIP switch word, as asserted bits.",
+  "minimum": 0, "maximum": 255
+ },
+ {
+  "name": "l2-controller", "kind": "boolean",
+  "target": {"kind": "serial-lines"},
+  "allow-empty": false, "identity": false,
+  "description": "Bind the C-brick L1s' L2 links to chardevs for a companion process to serve. The model has no L2 of its own; the rack L2 is an optional part of the Origin 3200 and Onyx 3200. A launch that sets it on backs each l2-link serial line."
+ },
+ {
+  "name": "l1-controller", "kind": "enum",
+  "target": {"kind": "serial-lines"},
+  "allow-empty": false, "identity": false,
+  "description": "Which controller answers a C-brick's or an I-brick's L1 link: the model (behavioural) or the L1 firmware on its own board (firmware), which a companion process runs. A launch backs each of the topology's l1-node-link, l1-signals and l1-cable serial lines, describes each board from its l1-board line and backs the console lines that name this setting only when it asks for firmware.",
+  "values": ["behavioural", "firmware"]
+ },
+ {
+  "name": "aud1", "kind": "boolean",
+  "target": {"kind": "machine", "property": "aud1", "form": "plain"},
+  "allow-empty": false, "identity": false,
+  "description": "Fit the AUD1 audio gate array, which reads revision 10, in place of the HAL1, which reads revision 3."
+ },
+ {
+  "name": "idle-detect", "kind": "boolean",
+  "target": {"kind": "machine", "property": "idle-detect", "form": "plain"},
+  "allow-empty": false, "identity": false,
+  "description": "Not hardware: halt a processor that waits in a loop for memory or an interrupt and wake it when either changes, so an idle guest does not spin a host core per processor. Only the guest's timing changes; refused with -icount."
+ },
+ {
+  "name": "timer-cpu-time", "kind": "boolean",
+  "target": {"kind": "machine", "property": "timer-cpu-time", "form": "plain"},
+  "allow-empty": false, "identity": false,
+  "description": "Not hardware: count the CRIME timer, the O2 flash windows and the MACE identity line in the vCPU thread's CPU time, so a host stall does not stretch the guest's delay loops, end a flash byte load or corrupt the identity line's pulses. Needs -icount off; refused with -icount."
+ },
+ {
+  "name": "poll-sleep", "kind": "boolean",
+  "target": {"kind": "machine", "property": "poll-sleep", "form": "plain"},
+  "allow-empty": false, "identity": false,
+  "description": "Not hardware: let a processor that keeps reading one unchanged register in PROM code sleep its host thread, so a large machine does not spin a host core per waiting processor."
+ },
+ {
+  "name": "junk-uart", "kind": "boolean",
+  "target": {"kind": "machine", "property": "junk-uart", "form": "plain"},
+  "allow-empty": false, "identity": false,
+  "description": "A debug input: fit the Hub's junk-bus UART, a bring-up serial port no shipped machine is known to have."
+ },
+ {
+  "name": "rm-count", "kind": "enum",
+  "target": {"kind": "machine", "property": "rm-count", "form": "plain"},
+  "allow-empty": false, "identity": false,
+  "description": "The raster managers of the default graphics pipe; a pipe given with -device takes rm-count= itself.",
+  "values": ["1", "2", "4"]
+ },
+ {
+  "name": "pixel-depth", "kind": "enum",
+  "target": {"kind": "global", "property": "pixel-depth", "form": "plain", "device": "sgi-kona"},
+  "allow-empty": false, "identity": false,
+  "description": "The pixel depth of every InfiniteReality pipe the launch fits: the power-up depth when unset. A depth the pipe's pixel memory cannot hold is refused.",
+  "values": ["small", "medium"]
+ },
+ {
+  "name": "display", "kind": "enum",
+  "target": {"kind": "global", "property": "display", "form": "plain", "device": "sgi-kona"},
+  "allow-empty": false, "identity": false,
+  "description": "The display generator of every InfiniteReality pipe the launch fits: the DG5-2, the DG5-8, or the DG5-2 with its GVO option board. The pipe's own catalogue value when unset. A pipe slot that does not offer the value refuses it.",
+  "values": ["dg5-2", "dg5-8", "dg5-2-gvo"]
+ }
+]

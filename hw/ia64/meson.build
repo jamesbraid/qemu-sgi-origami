@@ -21,9 +21,8 @@ ia64_ss.add(when: 'CONFIG_ALTIX350_TEST_FIXTURES',
                            '../../tests/qtest/fixtures/sgi-tioca-test-machine.c'))
 ia64_ss.add(when: 'CONFIG_SGI_IA64_STORAGE',
             if_true: [files('../mips/sgi/board-tod.c',
-                            '../mips/sgi/machine-storage.c',
-                            '../mips/sgi/sgi-machines.c'),
-                      sgi_machines_embed_c])
+                            '../mips/sgi/machine-storage.c'),
+                      sgi_description])
 ia64_ss.add(when: 'CONFIG_ALTIX350',
             if_true: files('sgi-altix350.c', '../mips/sgi/sn-model-runtime.c'))
 ia64_ss.add(when: 'CONFIG_ALTIX330',

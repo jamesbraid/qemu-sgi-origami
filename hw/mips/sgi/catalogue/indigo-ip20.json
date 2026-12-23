@@ -1,0 +1,173 @@
+{
+ "describe": {
+  "name": "indigo-ip20", "description": "SGI Indigo R4000 (IP20)",
+  "populations": [[1]],
+  "processors": [
+   {
+    "id": "r4000-100-1m", "default": true, "cpu-type": "R4000", "clock-hz": 100000000, "cache-mib": 1,
+    "memory": {"accepted-mib": [4, 8, 16, 32, 64, 128], "default-mib": 32}
+   }
+  ],
+  "dimms-per-node": 4,
+  "stores": [{"name": "nvram0", "size": 256, "read-only": false, "initial": "zero"}],
+  "firmware": [{"name": "boot-prom", "kind": "ip20-prom", "required": true, "size": 524288}],
+  "graphics": {
+   "max-pipes": 2, "headless": true,
+   "slots": [
+    {
+     "name": "head-0",
+     "description": "The first head of the GIO graphics window, at 0x1f3f0000, or an Express board filling the window from 0x1f000000",
+     "placement": [{"name": "slot", "value": "head-0"}],
+     "changeable": false,
+     "families": [
+      {
+       "family": "lg1", "device": "sgi-lg1",
+       "products": [
+        {
+         "product": "entry", "description": "REX1 raster engine, VC1 video controller, 1024 by 768 at 8 bits",
+         "fidelity": "approximated",
+         "limitations": [
+          "reset values and revision defaults are approximations",
+          "drawing commands beyond those the Entry board page lists are not modelled"
+         ],
+         "settings": []
+        }
+       ]
+      },
+      {
+       "family": "gr2", "device": "sgi-gr2",
+       "products": [
+        {
+         "product": "xs24", "description": "1 GE7, 1 RE3, 24-bit colour, 1280 by 1024", "fidelity": "approximated",
+         "limitations": [
+          "the HQ2 and GE7 microcode is stored and not executed; the command words are interpreted directly",
+          "the X server's stippled lines (HQ2 slot 354) are taken and not drawn",
+          "the FIFO drains at an assumed rate; the retrace period is 1/60 s until the VC1 is programmed and an interlaced mode or a loaded timing file keeps the last period; INT2's retrace status is high for a fixed share of each frame"
+         ],
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "xz", "description": "2 GE7, 1 RE3, 24-bit colour, 1280 by 1024", "fidelity": "approximated",
+         "limitations": [
+          "the HQ2 and GE7 microcode is stored and not executed; the command words are interpreted directly",
+          "the X server's stippled lines (HQ2 slot 354) are taken and not drawn",
+          "the FIFO drains at an assumed rate; the retrace period is 1/60 s until the VC1 is programmed and an interlaced mode or a loaded timing file keeps the last period; INT2's retrace status is high for a fixed share of each frame"
+         ],
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "elan", "description": "4 GE7, 1 RE3, 24-bit colour, 1280 by 1024", "fidelity": "approximated",
+         "limitations": [
+          "the HQ2 and GE7 microcode is stored and not executed; the command words are interpreted directly",
+          "the X server's stippled lines (HQ2 slot 354) are taken and not drawn",
+          "the FIFO drains at an assumed rate; the retrace period is 1/60 s until the VC1 is programmed and an interlaced mode or a loaded timing file keeps the last period; INT2's retrace status is high for a fixed share of each frame"
+         ],
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "xs", "description": "1 GE7, 1 RE3, 8-bit colour, 1280 by 1024", "fidelity": "approximated",
+         "limitations": [
+          "the HQ2 and GE7 microcode is stored and not executed; the command words are interpreted directly",
+          "the X server's stippled lines (HQ2 slot 354) are taken and not drawn",
+          "only the board's probe reports 8-bit colour: the frame buffer is the engine's 24-bit one",
+          "the FIFO drains at an assumed rate; the retrace period is 1/60 s until the VC1 is programmed and an interlaced mode or a loaded timing file keeps the last period; INT2's retrace status is high for a fixed share of each frame"
+         ],
+         "pairing": "established",
+         "settings": []
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "name": "head-1", "description": "The second head of the GIO graphics window, at 0x1f3f8000",
+     "placement": [{"name": "slot", "value": "head-1"}],
+     "changeable": false,
+     "families": [
+      {
+       "family": "lg1", "device": "sgi-lg1",
+       "products": [
+        {
+         "product": "entry", "description": "REX1 raster engine, VC1 video controller, 1024 by 768 at 8 bits",
+         "fidelity": "approximated",
+         "limitations": [
+          "reset values and revision defaults are approximations",
+          "drawing commands beyond those the Entry board page lists are not modelled"
+         ],
+         "settings": []
+        }
+       ]
+      }
+     ],
+     "refusals": [
+      {"family": "gr2", "reason": "an Express board fills the whole graphics window and takes the first slot"}
+     ]
+    }
+   ]
+  },
+  "scsi-buses": [
+   {"type": "scsi", "bus": "scsi.0", "targets": [1, 2, 3, 4, 5, 6, 7], "boot-target": 1, "cdrom-block-size": 512}
+  ],
+  "networks": [
+   {
+    "kind": "seeq8003-ethernet", "nic-model": "seeq8003", "nic-mac-option": "macaddr", "index": 0, "interface": "ec0",
+    "default": true, "required": false,
+    "mac": {"derived": true, "machine-property": "mac", "offset": 0, "default-address": "08:00:69:e1:00:00"}
+   }
+  ],
+  "serial-lines": [
+   {"name": "serial-1", "chardev": "serial_1", "kind": "console", "node": 0, "serial": 0},
+   {"name": "serial-2", "chardev": "serial_2", "kind": "second-port", "node": 0, "serial": 1}
+  ],
+  "properties": [],
+  "property-groups": [],
+  "usb-input": false, "hostid-source": "address",
+  "clock": {
+   "icount-shifts": [],
+   "icount-off": true, "default-rtc": "host",
+   "rtc": ["host", "vm"],
+   "vm-needs-icount": false
+  }
+ },
+ "build": {
+  "product": "indigo", "generation": "ip20",
+  "nodes": [
+   {
+    "id": "mc", "asic-kind": "mc",
+    "cpu-slots": [
+     {
+      "interface": 0, "slot": 0,
+      "assembly": {"id": "r4000-100-1m", "kind": "R4000", "clock-hz": 100000000, "cache-mib": 1}
+     }
+    ],
+    "bank-mib": [32, 0, 0],
+    "accepted-memory-mib": [4, 8, 16, 32, 64, 128],
+    "flash": {"kind": "operator-prom", "size": 524288},
+    "slave-role": false
+   }
+  ],
+  "modules": [],
+  "routers": [],
+  "cables": [],
+  "crossbars": [],
+  "xio-attachments": [],
+  "xio-slots": [],
+  "io-boards": [],
+  "controllers": [],
+  "console": 0, "junk-uart": -1,
+  "node-populations": [
+   {
+    "nodes": [0],
+    "routers": [],
+    "cables": [],
+    "xio-slots": [],
+    "supported-cpu-populations": [{"cpus-per-node": [1]}],
+    "grade": "inferred"
+   }
+  ],
+  "machine-default": true
+ }
+}

@@ -36,17 +36,23 @@ The reset value is *inferred* and the width *unknown*. Code like
 STORAGE = '/' + 'stor' + 'age'
 
 CATALOGUE = {
-    'offerings': [
-        {'product': 'origin200', 'display-name': 'Origin 200 (one-module)',
-         'machine-options': 'origin200,topology=origin200'},
-        {'product': 'onyx2', 'display-name': 'Onyx2 deskside',
-         'machine-options': 'onyx2,topology=onyx2-deskside'},
+    'machines': [
+        {'name': 'origin200', 'topologies': ['origin200-dual']},
+        {'name': 'onyx2', 'topologies': ['onyx2-deskside']},
     ],
-    'topologies': [
-        {'name': 'origin200-dual', 'product': 'origin200'},
-        {'name': 'onyx2-deskside', 'product': 'onyx2'},
-    ],
+    'properties': [],
+    'origin200-dual': {'describe': {'description': 'Origin 200, dual'},
+                       'build': {}},
+    'onyx2-deskside': {'describe': {'description': 'Onyx2 deskside'},
+                       'build': {}},
 }
+
+
+def write_catalogue(root, catalogue=CATALOGUE):
+    path = root / lint.CATALOGUE
+    path.mkdir(parents=True)
+    for name, record in catalogue.items():
+        (path / f'{name}.json').write_text(json.dumps(record))
 
 
 class DocsLintTests(unittest.TestCase):
@@ -54,9 +60,7 @@ class DocsLintTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             if catalogue is not None:
-                path = root / lint.CATALOGUE
-                path.parent.mkdir(parents=True)
-                path.write_text(json.dumps(catalogue))
+                write_catalogue(root, catalogue)
             names = []
             for name, text in pages.items():
                 path = root / lint.PAGES / name
@@ -73,9 +77,7 @@ class DocsLintTests(unittest.TestCase):
     def test_ia64_pages_follow_the_rating_rule(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            path = root / lint.CATALOGUE
-            path.parent.mkdir(parents=True)
-            path.write_text(json.dumps(CATALOGUE))
+            write_catalogue(root)
             page = root / 'docs/system/ia64/altix350.rst'
             page.parent.mkdir(parents=True)
             page.write_text(lint.SPDX + '\n\n'

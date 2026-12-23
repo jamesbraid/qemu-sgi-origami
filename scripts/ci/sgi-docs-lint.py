@@ -9,7 +9,6 @@ Prints file:line: message for each finding and exits 1 if there are any.
 """
 
 import argparse
-import json
 import os
 import re
 import sys
@@ -17,6 +16,7 @@ from pathlib import Path
 
 SOURCE = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(SOURCE / 'scripts'))
+from sgi_model import catalogue as sgi_catalogue  # noqa: E402
 from sgi_model import re_citation  # noqa: E402
 PAGES = 'docs/system/mips/sgi'
 GUIDE = 'docs/devel/sgi-manual-pages.rst'
@@ -127,7 +127,7 @@ SIMPLE_TABLE = re.compile(r'=+(?:\s+=+)+\s*$')
 LIST_ITEM = re.compile(r'\s*(?:[-*]|\d+\.)\s')
 SENTENCE_END = re.compile(r'(?<=[.;:])\s+(?=[A-Z`*(])|\s+(?=-\s)')
 
-CATALOGUE = 'hw/mips/sgi/sgi-machines.json'
+CATALOGUE = 'hw/mips/sgi/catalogue'
 # A literal in a "Used in" paragraph is checked when it starts with the
 # name of a machine family (origin, onyx, ...) or is followed by "machine"
 # or "topology". Other literals are device ids and presets.
@@ -489,20 +489,14 @@ def lint_terms(rel, text, terms):
 def catalogue(root):
     """Return (machine and topology names, product names with a number)
     that the model offers, or None if the catalogue is absent."""
-    path = root / CATALOGUE
-    if not path.exists():
+    if not (root / CATALOGUE).exists():
         return None
-    data = json.loads(path.read_text())
-    names = set()
+    data = sgi_catalogue.load(root)
+    names = {m['name'] for m in data['machines']} | set(data['topologies'])
     products = set()
-    for o in data.get('offerings', []):
-        names.add(o['product'])
-        names.add(o['machine-options'].split(',')[0])
-        products.update(product_numbers(o['display-name'] + ' ' + o['product']))
-    for t in data.get('topologies', []):
-        names.add(t['name'])
-        names.add(t['product'])
-        products.update(product_numbers(t['name'] + ' ' + t['product']))
+    for text in [*names, *(t['describe']['description']
+                           for t in data['topologies'].values())]:
+        products.update(product_numbers(text))
     return names, products
 
 

@@ -176,7 +176,6 @@ layer:
             reason: "not modelled on this topology: the InfiniteReality4 addendum (007-4525-001, printed pages 1-4) covers the Onyx2 deskside and rack, Onyx 3000 and Onyx 300, but the one captured InfiniteReality4 is an Onyx 350's and no capture places one here"
   data:
     machine:
-      name: Onyx2 rack with one InfiniteReality pipe
       model_role: emulation-target
       notes: >-
         Selected installation with two processors and 256 MiB in two
@@ -312,14 +311,4 @@ layer:
         - component: mediaio-ioc3
           serial: '0x5e7454d55001'
           reason: Synthetic IOC3 identity 1. Its Ethernet-address part keeps the 0x5e7 UniqueWare code drivers match on, then carries the "EMU" marker; not hardware evidence.
-      harness:
-        console: ioc3-serial-a
-        prom_dialogue: ip27-menu
-        default_cpu_model: R10000
-        netboot_adapter: ioc3-ethernet
-        default_topology: onyx2-rack
-        supported_guests: [irix]
-        install_media: [disk-image, netboot]
-        provenance: derived
-        sources: ["query-sgi-machines: the node<N>-flash storage items, one per node board, that qemu-sgi-machine-init creates and a launch binds", "qemu:hw/mips/sgi/models/layers/products/origin2000-rack.yaml the same IP27 PROM dialogue, console and disk bus as the Origin 2000 module this rack is built on"]
     evidence_policy: strict

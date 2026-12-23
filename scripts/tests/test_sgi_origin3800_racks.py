@@ -6,7 +6,6 @@ The cable tables are the draft's, not read from the plans.
 """
 
 import functools
-import json
 import pathlib
 import sys
 import unittest
@@ -15,6 +14,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 INPUTS = ROOT / "hw/mips/sgi/models"
 sys.path.insert(0, str(ROOT / "scripts"))
 
+from sgi_model import catalogue
 from sgi_model.model_qemu import render_qemu_inputs
 from sgi_model.model_validation import load_checked_system_model, schema
 
@@ -55,15 +55,7 @@ LINKS_256 = (
 
 @functools.cache
 def _catalogue():
-    return json.loads(render_qemu_inputs(INPUTS)[
-        "hw/mips/sgi/sgi-machines.json"])
-
-
-def _topology(name):
-    catalogue = _catalogue()
-    [topology] = [t for t in catalogue["topologies"] if t["name"] == name]
-    [offering] = [o for o in catalogue["offerings"] if o["topology"] == name]
-    return topology, offering
+    return catalogue.parse(render_qemu_inputs(INPUTS))
 
 
 class MultiRackOrigin3800(unittest.TestCase):
@@ -75,7 +67,8 @@ class MultiRackOrigin3800(unittest.TestCase):
             raise unittest.SkipTest("base class")
         cls.model = load_checked_system_model(
             INPUTS / f"{cls.NAME}.yaml", model_schema=schema(INPUTS))
-        cls.topology, cls.offering = _topology(cls.NAME)
+        record = _catalogue()["topologies"][cls.NAME]
+        cls.topology, cls.described = record["build"], record["describe"]
         cls.nodes = 8 * len(cls.RACKS)
 
     def test_racks_are_numbered_with_the_io_rack(self):
@@ -119,13 +112,14 @@ class MultiRackOrigin3800(unittest.TestCase):
         self.assertEqual(len(self.topology["cables"]),
                          self.nodes + len(self.LINKS))
 
-    def test_offering_defaults_to_one_gib_a_node(self):
-        self.assertEqual(self.offering["nodes"], self.nodes)
-        self.assertEqual(self.offering["smp"], 4 * self.nodes)
-        self.assertEqual(self.offering["memory-per-node-mib"],
-                         {"default": 1024, "accepted": [1024]})
-        self.assertEqual(self.offering["machine-options"],
-                         f"origin3000,topology={self.NAME},nodes={self.nodes}")
+    def test_every_node_has_four_processors_and_one_gib(self):
+        self.assertEqual(self.described["populations"], [[4] * self.nodes])
+        [processor] = self.described["processors"]
+        self.assertEqual(processor["memory"],
+                         {"default-mib": 1024, "accepted-mib": [1024]})
+        [machine] = [m for m in _catalogue()["machines"]
+                     if self.NAME in m["topologies"]]
+        self.assertEqual(machine["name"], "origin3000")
 
 
 class Origin3800At128(MultiRackOrigin3800):

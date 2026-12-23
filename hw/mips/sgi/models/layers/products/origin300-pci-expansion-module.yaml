@@ -24,7 +24,6 @@ layer:
     slots: [cpu0, cpu2, cpu1, cpu3]
   data:
     machine:
-      name: Origin 300 with PCI expansion module
       model_role: reference
       notes: >-
         This reference graph selects a supported four-processor Origin 300
@@ -35,5 +34,5 @@ layer:
         XBridge U0, then U1 and U2, supplying six PCI buses and twelve slots.
         This graph records physical components only. BIC identity, NI routing,
         XBridge forwarding, PCI enumeration, L1 behavior and PROM discovery
-        remain unresolved. It is absent from QEMU offerings.
+        remain unresolved. QEMU does not build it.
     evidence_policy: strict

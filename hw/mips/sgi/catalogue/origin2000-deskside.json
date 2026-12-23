@@ -1,0 +1,1605 @@
+{
+ "describe": {
+  "name": "origin2000-deskside", "description": "SGI Origin 2000 deskside",
+  "populations": [
+   [2, 2, 2, 2],
+   [1, 1, 1, 1],
+   [2, 1, 1, 1],
+   [2, 2, 1, 1],
+   [2, 2, 2, 1],
+   [2, 2, 2],
+   [1, 1, 1],
+   [2, 1, 1],
+   [2, 2, 1],
+   [2, 2],
+   [1, 1],
+   [2, 1],
+   [2],
+   [1]
+  ],
+  "processors": [
+   {
+    "id": "r10000-180mhz-1mb", "default": true, "cpu-type": "R10000", "clock-hz": 180000000, "cache-mib": 1,
+    "prid": 2342,
+    "memory": {
+     "accepted-mib": [
+      64, 128, 192, 256, 320, 384, 448, 512, 576, 640, 704, 768, 832, 896, 960, 1024, 1088, 1152, 1216, 1280, 1344,
+      1408, 1472, 1536, 1600, 1664, 1728, 1792, 1856, 1920, 1984, 2048, 2112, 2176, 2240, 2304, 2368, 2432, 2496, 2560,
+      2624, 2688, 2752, 2816, 2880, 2944, 3072, 3136, 3200, 3264, 3328, 3584, 3648, 3712, 4096
+     ],
+     "default-mib": 256
+    },
+    "properties": [{"name": "prid", "required": false, "default": "0x926", "default-provenance": "inferred"}]
+   }
+  ],
+  "dimms-per-node": 4,
+  "stores": [
+   {"name": "node0-flash", "size": 1048576, "read-only": false, "initial": "boot-prom"},
+   {"name": "node1-flash", "size": 1048576, "read-only": false, "initial": "boot-prom", "min-nodes": 2},
+   {"name": "node2-flash", "size": 1048576, "read-only": false, "initial": "boot-prom", "min-nodes": 3},
+   {"name": "node3-flash", "size": 1048576, "read-only": false, "initial": "boot-prom", "min-nodes": 4},
+   {"name": "io0-flash", "size": 1048576, "read-only": false, "initial": "io-prom"},
+   {"name": "nvram0", "size": 32768, "read-only": false, "initial": "ip27-nvram"},
+   {"name": "nvram0-clock", "size": 16, "read-only": false, "initial": "zero"},
+   {"name": "module0-nvram", "size": 2048, "read-only": false, "initial": "controller-nvram"}
+  ],
+  "firmware": [
+   {"name": "boot-prom", "kind": "ip27-prom", "required": true, "size": 1048576},
+   {"name": "io-prom", "kind": "io6-prom", "required": true, "property": "io-prom"}
+  ],
+  "graphics": {
+   "max-pipes": 1, "headless": true,
+   "machine-properties": {
+    "properties": [{"name": "baseio-preset", "value": "io6g"}],
+    "reason": "the plain BaseIO has no keyboard or mouse port; the BaseIO-G that an Onyx2 ships with has them"
+   },
+   "slots": [
+    {
+     "name": "io2", "description": "XIO slot 2",
+     "placement": [{"name": "slot", "value": "io2"}],
+     "changeable": false,
+     "families": [
+      {
+       "family": "mgras", "device": "sgi-mgras",
+       "products": [
+        {
+         "product": "si", "description": "1 GE11, 1 RE4, no texture", "fidelity": "implemented",
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "si-t", "description": "1 GE11, 1 RE4, 1 TE1, 4 MB texture", "fidelity": "implemented",
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "ssi", "description": "2 GE11, 2 RE4, no texture", "fidelity": "approximated",
+         "limitations": ["no capture gives a two-RE board's register values, so the model's are inferred"],
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "mxi", "description": "2 GE11, 2 RE4, 2 TE1, 8 MB texture", "fidelity": "approximated",
+         "limitations": ["no capture gives a two-RE board's register values, so the model's are inferred"],
+         "pairing": "inferred",
+         "settings": []
+        },
+        {
+         "product": "esi", "description": "1 GE12, 1 RE4, no texture", "fidelity": "approximated",
+         "limitations": ["renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1"],
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "esi-t", "description": "1 GE12, 1 RE4, 1 TE1, 4 MB texture", "fidelity": "approximated",
+         "limitations": ["renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1"],
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "essi", "description": "2 GE12, 2 RE4, no texture", "fidelity": "approximated",
+         "limitations": [
+          "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1",
+          "no capture gives a two-RE board's register values, so the model's are inferred"
+         ],
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "emxi", "description": "2 GE12, 2 RE4, 2 TE1, 8 MB texture", "fidelity": "approximated",
+         "limitations": [
+          "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1",
+          "no capture gives a two-RE board's register values, so the model's are inferred"
+         ],
+         "pairing": "inferred",
+         "settings": []
+        }
+       ],
+       "gpu-property": "x-gpu"
+      }
+     ],
+     "refusals": [
+      {"family": "kona", "reason": "an Origin 2000 with an InfiniteReality pipe is an Onyx2, so use onyx2-deskside"}
+     ]
+    },
+    {
+     "name": "io3", "description": "XIO slot 3",
+     "placement": [{"name": "slot", "value": "io3"}],
+     "changeable": false,
+     "families": [
+      {
+       "family": "mgras", "device": "sgi-mgras",
+       "products": [
+        {
+         "product": "si", "description": "1 GE11, 1 RE4, no texture", "fidelity": "implemented",
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "si-t", "description": "1 GE11, 1 RE4, 1 TE1, 4 MB texture", "fidelity": "implemented",
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "ssi", "description": "2 GE11, 2 RE4, no texture", "fidelity": "approximated",
+         "limitations": ["no capture gives a two-RE board's register values, so the model's are inferred"],
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "mxi", "description": "2 GE11, 2 RE4, 2 TE1, 8 MB texture", "fidelity": "approximated",
+         "limitations": ["no capture gives a two-RE board's register values, so the model's are inferred"],
+         "pairing": "inferred",
+         "settings": []
+        },
+        {
+         "product": "esi", "description": "1 GE12, 1 RE4, no texture", "fidelity": "approximated",
+         "limitations": ["renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1"],
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "esi-t", "description": "1 GE12, 1 RE4, 1 TE1, 4 MB texture", "fidelity": "approximated",
+         "limitations": ["renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1"],
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "essi", "description": "2 GE12, 2 RE4, no texture", "fidelity": "approximated",
+         "limitations": [
+          "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1",
+          "no capture gives a two-RE board's register values, so the model's are inferred"
+         ],
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "emxi", "description": "2 GE12, 2 RE4, 2 TE1, 8 MB texture", "fidelity": "approximated",
+         "limitations": [
+          "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1",
+          "no capture gives a two-RE board's register values, so the model's are inferred"
+         ],
+         "pairing": "inferred",
+         "settings": []
+        }
+       ],
+       "gpu-property": "x-gpu"
+      }
+     ],
+     "refusals": [
+      {"family": "kona", "reason": "an Origin 2000 with an InfiniteReality pipe is an Onyx2, so use onyx2-deskside"}
+     ]
+    },
+    {
+     "name": "io4", "description": "XIO slot 4",
+     "placement": [{"name": "slot", "value": "io4"}],
+     "changeable": false,
+     "families": [
+      {
+       "family": "mgras", "device": "sgi-mgras",
+       "products": [
+        {
+         "product": "si", "description": "1 GE11, 1 RE4, no texture", "fidelity": "implemented",
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "si-t", "description": "1 GE11, 1 RE4, 1 TE1, 4 MB texture", "fidelity": "implemented",
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "ssi", "description": "2 GE11, 2 RE4, no texture", "fidelity": "approximated",
+         "limitations": ["no capture gives a two-RE board's register values, so the model's are inferred"],
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "mxi", "description": "2 GE11, 2 RE4, 2 TE1, 8 MB texture", "fidelity": "approximated",
+         "limitations": ["no capture gives a two-RE board's register values, so the model's are inferred"],
+         "pairing": "inferred",
+         "settings": []
+        },
+        {
+         "product": "esi", "description": "1 GE12, 1 RE4, no texture", "fidelity": "approximated",
+         "limitations": ["renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1"],
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "esi-t", "description": "1 GE12, 1 RE4, 1 TE1, 4 MB texture", "fidelity": "approximated",
+         "limitations": ["renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1"],
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "essi", "description": "2 GE12, 2 RE4, no texture", "fidelity": "approximated",
+         "limitations": [
+          "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1",
+          "no capture gives a two-RE board's register values, so the model's are inferred"
+         ],
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "emxi", "description": "2 GE12, 2 RE4, 2 TE1, 8 MB texture", "fidelity": "approximated",
+         "limitations": [
+          "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1",
+          "no capture gives a two-RE board's register values, so the model's are inferred"
+         ],
+         "pairing": "inferred",
+         "settings": []
+        }
+       ],
+       "gpu-property": "x-gpu"
+      }
+     ],
+     "refusals": [
+      {"family": "kona", "reason": "an Origin 2000 with an InfiniteReality pipe is an Onyx2, so use onyx2-deskside"}
+     ]
+    },
+    {
+     "name": "io5", "description": "XIO slot 5",
+     "placement": [{"name": "slot", "value": "io5"}],
+     "changeable": false,
+     "families": [
+      {
+       "family": "mgras", "device": "sgi-mgras",
+       "products": [
+        {
+         "product": "si", "description": "1 GE11, 1 RE4, no texture", "fidelity": "implemented",
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "si-t", "description": "1 GE11, 1 RE4, 1 TE1, 4 MB texture", "fidelity": "implemented",
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "ssi", "description": "2 GE11, 2 RE4, no texture", "fidelity": "approximated",
+         "limitations": ["no capture gives a two-RE board's register values, so the model's are inferred"],
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "mxi", "description": "2 GE11, 2 RE4, 2 TE1, 8 MB texture", "fidelity": "approximated",
+         "limitations": ["no capture gives a two-RE board's register values, so the model's are inferred"],
+         "pairing": "inferred",
+         "settings": []
+        },
+        {
+         "product": "esi", "description": "1 GE12, 1 RE4, no texture", "fidelity": "approximated",
+         "limitations": ["renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1"],
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "esi-t", "description": "1 GE12, 1 RE4, 1 TE1, 4 MB texture", "fidelity": "approximated",
+         "limitations": ["renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1"],
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "essi", "description": "2 GE12, 2 RE4, no texture", "fidelity": "approximated",
+         "limitations": [
+          "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1",
+          "no capture gives a two-RE board's register values, so the model's are inferred"
+         ],
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "emxi", "description": "2 GE12, 2 RE4, 2 TE1, 8 MB texture", "fidelity": "approximated",
+         "limitations": [
+          "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1",
+          "no capture gives a two-RE board's register values, so the model's are inferred"
+         ],
+         "pairing": "inferred",
+         "settings": []
+        }
+       ],
+       "gpu-property": "x-gpu"
+      }
+     ],
+     "refusals": [
+      {"family": "kona", "reason": "an Origin 2000 with an InfiniteReality pipe is an Onyx2, so use onyx2-deskside"}
+     ]
+    },
+    {
+     "name": "io6", "description": "XIO slot 6",
+     "placement": [{"name": "slot", "value": "io6"}],
+     "changeable": false,
+     "families": [
+      {
+       "family": "mgras", "device": "sgi-mgras",
+       "products": [
+        {
+         "product": "si", "description": "1 GE11, 1 RE4, no texture", "fidelity": "implemented",
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "si-t", "description": "1 GE11, 1 RE4, 1 TE1, 4 MB texture", "fidelity": "implemented",
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "ssi", "description": "2 GE11, 2 RE4, no texture", "fidelity": "approximated",
+         "limitations": ["no capture gives a two-RE board's register values, so the model's are inferred"],
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "mxi", "description": "2 GE11, 2 RE4, 2 TE1, 8 MB texture", "fidelity": "approximated",
+         "limitations": ["no capture gives a two-RE board's register values, so the model's are inferred"],
+         "pairing": "inferred",
+         "settings": []
+        },
+        {
+         "product": "esi", "description": "1 GE12, 1 RE4, no texture", "fidelity": "approximated",
+         "limitations": ["renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1"],
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "esi-t", "description": "1 GE12, 1 RE4, 1 TE1, 4 MB texture", "fidelity": "approximated",
+         "limitations": ["renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1"],
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "essi", "description": "2 GE12, 2 RE4, no texture", "fidelity": "approximated",
+         "limitations": [
+          "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1",
+          "no capture gives a two-RE board's register values, so the model's are inferred"
+         ],
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "emxi", "description": "2 GE12, 2 RE4, 2 TE1, 8 MB texture", "fidelity": "approximated",
+         "limitations": [
+          "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1",
+          "no capture gives a two-RE board's register values, so the model's are inferred"
+         ],
+         "pairing": "inferred",
+         "settings": []
+        }
+       ],
+       "gpu-property": "x-gpu"
+      }
+     ],
+     "refusals": [
+      {"family": "kona", "reason": "an Origin 2000 with an InfiniteReality pipe is an Onyx2, so use onyx2-deskside"}
+     ]
+    },
+    {
+     "name": "io7", "description": "XIO slot 7",
+     "placement": [{"name": "slot", "value": "io7"}],
+     "changeable": false,
+     "families": [
+      {
+       "family": "mgras", "device": "sgi-mgras",
+       "products": [
+        {
+         "product": "si", "description": "1 GE11, 1 RE4, no texture", "fidelity": "implemented",
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "si-t", "description": "1 GE11, 1 RE4, 1 TE1, 4 MB texture", "fidelity": "implemented",
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "ssi", "description": "2 GE11, 2 RE4, no texture", "fidelity": "approximated",
+         "limitations": ["no capture gives a two-RE board's register values, so the model's are inferred"],
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "mxi", "description": "2 GE11, 2 RE4, 2 TE1, 8 MB texture", "fidelity": "approximated",
+         "limitations": ["no capture gives a two-RE board's register values, so the model's are inferred"],
+         "pairing": "inferred",
+         "settings": []
+        },
+        {
+         "product": "esi", "description": "1 GE12, 1 RE4, no texture", "fidelity": "approximated",
+         "limitations": ["renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1"],
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "esi-t", "description": "1 GE12, 1 RE4, 1 TE1, 4 MB texture", "fidelity": "approximated",
+         "limitations": ["renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1"],
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "essi", "description": "2 GE12, 2 RE4, no texture", "fidelity": "approximated",
+         "limitations": [
+          "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1",
+          "no capture gives a two-RE board's register values, so the model's are inferred"
+         ],
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "emxi", "description": "2 GE12, 2 RE4, 2 TE1, 8 MB texture", "fidelity": "approximated",
+         "limitations": [
+          "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1",
+          "no capture gives a two-RE board's register values, so the model's are inferred"
+         ],
+         "pairing": "inferred",
+         "settings": []
+        }
+       ],
+       "gpu-property": "x-gpu"
+      }
+     ],
+     "refusals": [
+      {"family": "kona", "reason": "an Origin 2000 with an InfiniteReality pipe is an Onyx2, so use onyx2-deskside"}
+     ],
+     "requires": {"min-nodes": 2}
+    },
+    {
+     "name": "io8", "description": "XIO slot 8",
+     "placement": [{"name": "slot", "value": "io8"}],
+     "changeable": false,
+     "families": [
+      {
+       "family": "mgras", "device": "sgi-mgras",
+       "products": [
+        {
+         "product": "si", "description": "1 GE11, 1 RE4, no texture", "fidelity": "implemented",
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "si-t", "description": "1 GE11, 1 RE4, 1 TE1, 4 MB texture", "fidelity": "implemented",
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "ssi", "description": "2 GE11, 2 RE4, no texture", "fidelity": "approximated",
+         "limitations": ["no capture gives a two-RE board's register values, so the model's are inferred"],
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "mxi", "description": "2 GE11, 2 RE4, 2 TE1, 8 MB texture", "fidelity": "approximated",
+         "limitations": ["no capture gives a two-RE board's register values, so the model's are inferred"],
+         "pairing": "inferred",
+         "settings": []
+        },
+        {
+         "product": "esi", "description": "1 GE12, 1 RE4, no texture", "fidelity": "approximated",
+         "limitations": ["renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1"],
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "esi-t", "description": "1 GE12, 1 RE4, 1 TE1, 4 MB texture", "fidelity": "approximated",
+         "limitations": ["renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1"],
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "essi", "description": "2 GE12, 2 RE4, no texture", "fidelity": "approximated",
+         "limitations": [
+          "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1",
+          "no capture gives a two-RE board's register values, so the model's are inferred"
+         ],
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "emxi", "description": "2 GE12, 2 RE4, 2 TE1, 8 MB texture", "fidelity": "approximated",
+         "limitations": [
+          "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1",
+          "no capture gives a two-RE board's register values, so the model's are inferred"
+         ],
+         "pairing": "inferred",
+         "settings": []
+        }
+       ],
+       "gpu-property": "x-gpu"
+      }
+     ],
+     "refusals": [
+      {"family": "kona", "reason": "an Origin 2000 with an InfiniteReality pipe is an Onyx2, so use onyx2-deskside"}
+     ],
+     "requires": {"min-nodes": 2}
+    },
+    {
+     "name": "io9", "description": "XIO slot 9",
+     "placement": [{"name": "slot", "value": "io9"}],
+     "changeable": false,
+     "families": [
+      {
+       "family": "mgras", "device": "sgi-mgras",
+       "products": [
+        {
+         "product": "si", "description": "1 GE11, 1 RE4, no texture", "fidelity": "implemented",
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "si-t", "description": "1 GE11, 1 RE4, 1 TE1, 4 MB texture", "fidelity": "implemented",
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "ssi", "description": "2 GE11, 2 RE4, no texture", "fidelity": "approximated",
+         "limitations": ["no capture gives a two-RE board's register values, so the model's are inferred"],
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "mxi", "description": "2 GE11, 2 RE4, 2 TE1, 8 MB texture", "fidelity": "approximated",
+         "limitations": ["no capture gives a two-RE board's register values, so the model's are inferred"],
+         "pairing": "inferred",
+         "settings": []
+        },
+        {
+         "product": "esi", "description": "1 GE12, 1 RE4, no texture", "fidelity": "approximated",
+         "limitations": ["renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1"],
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "esi-t", "description": "1 GE12, 1 RE4, 1 TE1, 4 MB texture", "fidelity": "approximated",
+         "limitations": ["renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1"],
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "essi", "description": "2 GE12, 2 RE4, no texture", "fidelity": "approximated",
+         "limitations": [
+          "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1",
+          "no capture gives a two-RE board's register values, so the model's are inferred"
+         ],
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "emxi", "description": "2 GE12, 2 RE4, 2 TE1, 8 MB texture", "fidelity": "approximated",
+         "limitations": [
+          "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1",
+          "no capture gives a two-RE board's register values, so the model's are inferred"
+         ],
+         "pairing": "inferred",
+         "settings": []
+        }
+       ],
+       "gpu-property": "x-gpu"
+      }
+     ],
+     "refusals": [
+      {"family": "kona", "reason": "an Origin 2000 with an InfiniteReality pipe is an Onyx2, so use onyx2-deskside"}
+     ],
+     "requires": {"min-nodes": 2}
+    },
+    {
+     "name": "io10", "description": "XIO slot 10",
+     "placement": [{"name": "slot", "value": "io10"}],
+     "changeable": false,
+     "families": [
+      {
+       "family": "mgras", "device": "sgi-mgras",
+       "products": [
+        {
+         "product": "si", "description": "1 GE11, 1 RE4, no texture", "fidelity": "implemented",
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "si-t", "description": "1 GE11, 1 RE4, 1 TE1, 4 MB texture", "fidelity": "implemented",
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "ssi", "description": "2 GE11, 2 RE4, no texture", "fidelity": "approximated",
+         "limitations": ["no capture gives a two-RE board's register values, so the model's are inferred"],
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "mxi", "description": "2 GE11, 2 RE4, 2 TE1, 8 MB texture", "fidelity": "approximated",
+         "limitations": ["no capture gives a two-RE board's register values, so the model's are inferred"],
+         "pairing": "inferred",
+         "settings": []
+        },
+        {
+         "product": "esi", "description": "1 GE12, 1 RE4, no texture", "fidelity": "approximated",
+         "limitations": ["renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1"],
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "esi-t", "description": "1 GE12, 1 RE4, 1 TE1, 4 MB texture", "fidelity": "approximated",
+         "limitations": ["renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1"],
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "essi", "description": "2 GE12, 2 RE4, no texture", "fidelity": "approximated",
+         "limitations": [
+          "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1",
+          "no capture gives a two-RE board's register values, so the model's are inferred"
+         ],
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "emxi", "description": "2 GE12, 2 RE4, 2 TE1, 8 MB texture", "fidelity": "approximated",
+         "limitations": [
+          "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1",
+          "no capture gives a two-RE board's register values, so the model's are inferred"
+         ],
+         "pairing": "inferred",
+         "settings": []
+        }
+       ],
+       "gpu-property": "x-gpu"
+      }
+     ],
+     "refusals": [
+      {"family": "kona", "reason": "an Origin 2000 with an InfiniteReality pipe is an Onyx2, so use onyx2-deskside"}
+     ],
+     "requires": {"min-nodes": 2}
+    },
+    {
+     "name": "io11", "description": "XIO slot 11",
+     "placement": [{"name": "slot", "value": "io11"}],
+     "changeable": false,
+     "families": [
+      {
+       "family": "mgras", "device": "sgi-mgras",
+       "products": [
+        {
+         "product": "si", "description": "1 GE11, 1 RE4, no texture", "fidelity": "implemented",
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "si-t", "description": "1 GE11, 1 RE4, 1 TE1, 4 MB texture", "fidelity": "implemented",
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "ssi", "description": "2 GE11, 2 RE4, no texture", "fidelity": "approximated",
+         "limitations": ["no capture gives a two-RE board's register values, so the model's are inferred"],
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "mxi", "description": "2 GE11, 2 RE4, 2 TE1, 8 MB texture", "fidelity": "approximated",
+         "limitations": ["no capture gives a two-RE board's register values, so the model's are inferred"],
+         "pairing": "inferred",
+         "settings": []
+        },
+        {
+         "product": "esi", "description": "1 GE12, 1 RE4, no texture", "fidelity": "approximated",
+         "limitations": ["renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1"],
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "esi-t", "description": "1 GE12, 1 RE4, 1 TE1, 4 MB texture", "fidelity": "approximated",
+         "limitations": ["renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1"],
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "essi", "description": "2 GE12, 2 RE4, no texture", "fidelity": "approximated",
+         "limitations": [
+          "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1",
+          "no capture gives a two-RE board's register values, so the model's are inferred"
+         ],
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "emxi", "description": "2 GE12, 2 RE4, 2 TE1, 8 MB texture", "fidelity": "approximated",
+         "limitations": [
+          "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1",
+          "no capture gives a two-RE board's register values, so the model's are inferred"
+         ],
+         "pairing": "inferred",
+         "settings": []
+        }
+       ],
+       "gpu-property": "x-gpu"
+      }
+     ],
+     "refusals": [
+      {"family": "kona", "reason": "an Origin 2000 with an InfiniteReality pipe is an Onyx2, so use onyx2-deskside"}
+     ],
+     "requires": {"min-nodes": 2}
+    },
+    {
+     "name": "io12", "description": "XIO slot 12",
+     "placement": [{"name": "slot", "value": "io12"}],
+     "changeable": false,
+     "families": [
+      {
+       "family": "mgras", "device": "sgi-mgras",
+       "products": [
+        {
+         "product": "si", "description": "1 GE11, 1 RE4, no texture", "fidelity": "implemented",
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "si-t", "description": "1 GE11, 1 RE4, 1 TE1, 4 MB texture", "fidelity": "implemented",
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "ssi", "description": "2 GE11, 2 RE4, no texture", "fidelity": "approximated",
+         "limitations": ["no capture gives a two-RE board's register values, so the model's are inferred"],
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "mxi", "description": "2 GE11, 2 RE4, 2 TE1, 8 MB texture", "fidelity": "approximated",
+         "limitations": ["no capture gives a two-RE board's register values, so the model's are inferred"],
+         "pairing": "inferred",
+         "settings": []
+        },
+        {
+         "product": "esi", "description": "1 GE12, 1 RE4, no texture", "fidelity": "approximated",
+         "limitations": ["renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1"],
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "esi-t", "description": "1 GE12, 1 RE4, 1 TE1, 4 MB texture", "fidelity": "approximated",
+         "limitations": ["renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1"],
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "essi", "description": "2 GE12, 2 RE4, no texture", "fidelity": "approximated",
+         "limitations": [
+          "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1",
+          "no capture gives a two-RE board's register values, so the model's are inferred"
+         ],
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "emxi", "description": "2 GE12, 2 RE4, 2 TE1, 8 MB texture", "fidelity": "approximated",
+         "limitations": [
+          "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1",
+          "no capture gives a two-RE board's register values, so the model's are inferred"
+         ],
+         "pairing": "inferred",
+         "settings": []
+        }
+       ],
+       "gpu-property": "x-gpu"
+      }
+     ],
+     "refusals": [
+      {"family": "kona", "reason": "an Origin 2000 with an InfiniteReality pipe is an Onyx2, so use onyx2-deskside"}
+     ],
+     "requires": {"min-nodes": 2}
+    },
+    {
+     "name": "io2-pci-0", "description": "PCI Carrier Assembly in XIO slot 2, PCI device 0",
+     "placement": [{"name": "bus", "value": "io2.0"}, {"name": "addr", "value": "0"}],
+     "changeable": false,
+     "families": [
+      {
+       "family": "psitech", "device": "psitech-rad4",
+       "products": [
+        {
+         "product": "rad4-km", "description": "PCI 12d1:0105, keyboard and mouse", "fidelity": "implemented",
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "rad4", "description": "PCI 12d1:0104", "fidelity": "implemented",
+         "limitations": [
+          "PsiTech's guide pairs the Origin 2000's primary display with the RAD4-KM and lists the plain RAD4 only as an additional head"
+         ],
+         "pairing": "established",
+         "settings": []
+        }
+       ]
+      }
+     ],
+     "requires-board": {"product": "pci-carrier", "slot": "io2"}
+    },
+    {
+     "name": "io2-pci-1", "description": "PCI Carrier Assembly in XIO slot 2, PCI device 1",
+     "placement": [{"name": "bus", "value": "io2.0"}, {"name": "addr", "value": "1"}],
+     "changeable": false,
+     "families": [
+      {
+       "family": "psitech", "device": "psitech-rad4",
+       "products": [
+        {
+         "product": "rad4-km", "description": "PCI 12d1:0105, keyboard and mouse", "fidelity": "implemented",
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "rad4", "description": "PCI 12d1:0104", "fidelity": "implemented",
+         "limitations": [
+          "PsiTech's guide pairs the Origin 2000's primary display with the RAD4-KM and lists the plain RAD4 only as an additional head"
+         ],
+         "pairing": "established",
+         "settings": []
+        }
+       ]
+      }
+     ],
+     "requires-board": {"product": "pci-carrier", "slot": "io2"}
+    },
+    {
+     "name": "io2-pci-2", "description": "PCI Carrier Assembly in XIO slot 2, PCI device 2",
+     "placement": [{"name": "bus", "value": "io2.0"}, {"name": "addr", "value": "2"}],
+     "changeable": false,
+     "families": [
+      {
+       "family": "psitech", "device": "psitech-rad4",
+       "products": [
+        {
+         "product": "rad4-km", "description": "PCI 12d1:0105, keyboard and mouse", "fidelity": "implemented",
+         "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "rad4", "description": "PCI 12d1:0104", "fidelity": "implemented",
+         "limitations": [
+          "PsiTech's guide pairs the Origin 2000's primary display with the RAD4-KM and lists the plain RAD4 only as an additional head"
+         ],
+         "pairing": "established",
+         "settings": []
+        }
+       ]
+      }
+     ],
+     "requires-board": {"product": "pci-carrier", "slot": "io2"}
+    }
+   ]
+  },
+  "board-slots": [
+   {
+    "name": "io1", "description": "the BaseIO slot, which holds the machine's own base I/O board", "default": "io6",
+    "products": [
+     {
+      "product": "io6", "description": "the plain BaseIO", "kind": "machine-property",
+      "properties": [{"name": "baseio-preset", "value": "io6"}]
+     },
+     {
+      "product": "io6g", "description": "the BaseIO-G, with a second MediaIO IOC3 and four PS/2 ports",
+      "kind": "machine-property",
+      "properties": [{"name": "baseio-preset", "value": "io6g"}]
+     }
+    ]
+   },
+   {
+    "name": "io3", "description": "an empty XIO slot",
+    "placement": [{"name": "slot", "value": "io3"}],
+    "products": [
+     {
+      "product": "menet", "description": "the MENET XIO card, a BaseIO-family board", "kind": "device",
+      "device": "sgi-xio-baseio",
+      "properties": [{"name": "preset", "value": "menet"}]
+     },
+     {
+      "product": "mscsi", "description": "the MSCSI XIO card, a BaseIO-family board", "kind": "device",
+      "device": "sgi-xio-baseio",
+      "properties": [{"name": "preset", "value": "mscsi"}]
+     },
+     {
+      "product": "pci-carrier", "description": "a PCI carrier on an XIO slot", "kind": "device",
+      "device": "sgi-pci-carrier",
+      "properties": []
+     },
+     {
+      "product": "pci-shoehorn", "description": "a PCI shoehorn carrying a Cad Duo in PCI slot 1", "kind": "device",
+      "device": "sgi-pci-shoehorn",
+      "properties": [{"name": "cad-duo-slot", "value": "1"}]
+     },
+     {
+      "product": "pci-expansion", "description": "a PCI expansion board", "kind": "device",
+      "device": "sgi-pci-expansion",
+      "properties": []
+     }
+    ]
+   },
+   {
+    "name": "io5", "description": "an empty XIO slot",
+    "placement": [{"name": "slot", "value": "io5"}],
+    "products": [
+     {
+      "product": "menet", "description": "the MENET XIO card, a BaseIO-family board", "kind": "device",
+      "device": "sgi-xio-baseio",
+      "properties": [{"name": "preset", "value": "menet"}]
+     },
+     {
+      "product": "mscsi", "description": "the MSCSI XIO card, a BaseIO-family board", "kind": "device",
+      "device": "sgi-xio-baseio",
+      "properties": [{"name": "preset", "value": "mscsi"}]
+     },
+     {
+      "product": "pci-carrier", "description": "a PCI carrier on an XIO slot", "kind": "device",
+      "device": "sgi-pci-carrier",
+      "properties": []
+     },
+     {
+      "product": "pci-shoehorn", "description": "a PCI shoehorn carrying a Cad Duo in PCI slot 1", "kind": "device",
+      "device": "sgi-pci-shoehorn",
+      "properties": [{"name": "cad-duo-slot", "value": "1"}]
+     },
+     {
+      "product": "pci-expansion", "description": "a PCI expansion board", "kind": "device",
+      "device": "sgi-pci-expansion",
+      "properties": []
+     }
+    ]
+   },
+   {
+    "name": "io2", "description": "an empty XIO slot",
+    "placement": [{"name": "slot", "value": "io2"}],
+    "products": [
+     {
+      "product": "menet", "description": "the MENET XIO card, a BaseIO-family board", "kind": "device",
+      "device": "sgi-xio-baseio",
+      "properties": [{"name": "preset", "value": "menet"}]
+     },
+     {
+      "product": "mscsi", "description": "the MSCSI XIO card, a BaseIO-family board", "kind": "device",
+      "device": "sgi-xio-baseio",
+      "properties": [{"name": "preset", "value": "mscsi"}]
+     },
+     {
+      "product": "pci-carrier", "description": "a PCI carrier on an XIO slot", "kind": "device",
+      "device": "sgi-pci-carrier",
+      "properties": []
+     },
+     {
+      "product": "pci-shoehorn", "description": "a PCI shoehorn carrying a Cad Duo in PCI slot 1", "kind": "device",
+      "device": "sgi-pci-shoehorn",
+      "properties": [{"name": "cad-duo-slot", "value": "1"}]
+     },
+     {
+      "product": "pci-expansion", "description": "a PCI expansion board", "kind": "device",
+      "device": "sgi-pci-expansion",
+      "properties": []
+     }
+    ]
+   },
+   {
+    "name": "io4", "description": "an empty XIO slot",
+    "placement": [{"name": "slot", "value": "io4"}],
+    "products": [
+     {
+      "product": "menet", "description": "the MENET XIO card, a BaseIO-family board", "kind": "device",
+      "device": "sgi-xio-baseio",
+      "properties": [{"name": "preset", "value": "menet"}]
+     },
+     {
+      "product": "mscsi", "description": "the MSCSI XIO card, a BaseIO-family board", "kind": "device",
+      "device": "sgi-xio-baseio",
+      "properties": [{"name": "preset", "value": "mscsi"}]
+     },
+     {
+      "product": "pci-carrier", "description": "a PCI carrier on an XIO slot", "kind": "device",
+      "device": "sgi-pci-carrier",
+      "properties": []
+     },
+     {
+      "product": "pci-shoehorn", "description": "a PCI shoehorn carrying a Cad Duo in PCI slot 1", "kind": "device",
+      "device": "sgi-pci-shoehorn",
+      "properties": [{"name": "cad-duo-slot", "value": "1"}]
+     },
+     {
+      "product": "pci-expansion", "description": "a PCI expansion board", "kind": "device",
+      "device": "sgi-pci-expansion",
+      "properties": []
+     }
+    ]
+   },
+   {
+    "name": "io6", "description": "an empty XIO slot",
+    "placement": [{"name": "slot", "value": "io6"}],
+    "products": [
+     {
+      "product": "menet", "description": "the MENET XIO card, a BaseIO-family board", "kind": "device",
+      "device": "sgi-xio-baseio",
+      "properties": [{"name": "preset", "value": "menet"}]
+     },
+     {
+      "product": "mscsi", "description": "the MSCSI XIO card, a BaseIO-family board", "kind": "device",
+      "device": "sgi-xio-baseio",
+      "properties": [{"name": "preset", "value": "mscsi"}]
+     },
+     {
+      "product": "pci-carrier", "description": "a PCI carrier on an XIO slot", "kind": "device",
+      "device": "sgi-pci-carrier",
+      "properties": []
+     },
+     {
+      "product": "pci-shoehorn", "description": "a PCI shoehorn carrying a Cad Duo in PCI slot 1", "kind": "device",
+      "device": "sgi-pci-shoehorn",
+      "properties": [{"name": "cad-duo-slot", "value": "1"}]
+     },
+     {
+      "product": "pci-expansion", "description": "a PCI expansion board", "kind": "device",
+      "device": "sgi-pci-expansion",
+      "properties": []
+     }
+    ]
+   },
+   {
+    "name": "io8", "description": "an empty XIO slot",
+    "placement": [{"name": "slot", "value": "io8"}],
+    "products": [
+     {
+      "product": "menet", "description": "the MENET XIO card, a BaseIO-family board", "kind": "device",
+      "device": "sgi-xio-baseio",
+      "properties": [{"name": "preset", "value": "menet"}]
+     },
+     {
+      "product": "mscsi", "description": "the MSCSI XIO card, a BaseIO-family board", "kind": "device",
+      "device": "sgi-xio-baseio",
+      "properties": [{"name": "preset", "value": "mscsi"}]
+     },
+     {
+      "product": "pci-carrier", "description": "a PCI carrier on an XIO slot", "kind": "device",
+      "device": "sgi-pci-carrier",
+      "properties": []
+     },
+     {
+      "product": "pci-shoehorn", "description": "a PCI shoehorn carrying a Cad Duo in PCI slot 1", "kind": "device",
+      "device": "sgi-pci-shoehorn",
+      "properties": [{"name": "cad-duo-slot", "value": "1"}]
+     },
+     {
+      "product": "pci-expansion", "description": "a PCI expansion board", "kind": "device",
+      "device": "sgi-pci-expansion",
+      "properties": []
+     }
+    ],
+    "min-nodes": 2
+   },
+   {
+    "name": "io10", "description": "an empty XIO slot",
+    "placement": [{"name": "slot", "value": "io10"}],
+    "products": [
+     {
+      "product": "menet", "description": "the MENET XIO card, a BaseIO-family board", "kind": "device",
+      "device": "sgi-xio-baseio",
+      "properties": [{"name": "preset", "value": "menet"}]
+     },
+     {
+      "product": "mscsi", "description": "the MSCSI XIO card, a BaseIO-family board", "kind": "device",
+      "device": "sgi-xio-baseio",
+      "properties": [{"name": "preset", "value": "mscsi"}]
+     },
+     {
+      "product": "pci-carrier", "description": "a PCI carrier on an XIO slot", "kind": "device",
+      "device": "sgi-pci-carrier",
+      "properties": []
+     },
+     {
+      "product": "pci-shoehorn", "description": "a PCI shoehorn carrying a Cad Duo in PCI slot 1", "kind": "device",
+      "device": "sgi-pci-shoehorn",
+      "properties": [{"name": "cad-duo-slot", "value": "1"}]
+     },
+     {
+      "product": "pci-expansion", "description": "a PCI expansion board", "kind": "device",
+      "device": "sgi-pci-expansion",
+      "properties": []
+     }
+    ],
+    "min-nodes": 2
+   },
+   {
+    "name": "io12", "description": "an empty XIO slot",
+    "placement": [{"name": "slot", "value": "io12"}],
+    "products": [
+     {
+      "product": "menet", "description": "the MENET XIO card, a BaseIO-family board", "kind": "device",
+      "device": "sgi-xio-baseio",
+      "properties": [{"name": "preset", "value": "menet"}]
+     },
+     {
+      "product": "mscsi", "description": "the MSCSI XIO card, a BaseIO-family board", "kind": "device",
+      "device": "sgi-xio-baseio",
+      "properties": [{"name": "preset", "value": "mscsi"}]
+     },
+     {
+      "product": "pci-carrier", "description": "a PCI carrier on an XIO slot", "kind": "device",
+      "device": "sgi-pci-carrier",
+      "properties": []
+     },
+     {
+      "product": "pci-shoehorn", "description": "a PCI shoehorn carrying a Cad Duo in PCI slot 1", "kind": "device",
+      "device": "sgi-pci-shoehorn",
+      "properties": [{"name": "cad-duo-slot", "value": "1"}]
+     },
+     {
+      "product": "pci-expansion", "description": "a PCI expansion board", "kind": "device",
+      "device": "sgi-pci-expansion",
+      "properties": []
+     }
+    ],
+    "min-nodes": 2
+   },
+   {
+    "name": "io7", "description": "an empty XIO slot",
+    "placement": [{"name": "slot", "value": "io7"}],
+    "products": [
+     {
+      "product": "menet", "description": "the MENET XIO card, a BaseIO-family board", "kind": "device",
+      "device": "sgi-xio-baseio",
+      "properties": [{"name": "preset", "value": "menet"}]
+     },
+     {
+      "product": "mscsi", "description": "the MSCSI XIO card, a BaseIO-family board", "kind": "device",
+      "device": "sgi-xio-baseio",
+      "properties": [{"name": "preset", "value": "mscsi"}]
+     },
+     {
+      "product": "pci-carrier", "description": "a PCI carrier on an XIO slot", "kind": "device",
+      "device": "sgi-pci-carrier",
+      "properties": []
+     },
+     {
+      "product": "pci-shoehorn", "description": "a PCI shoehorn carrying a Cad Duo in PCI slot 1", "kind": "device",
+      "device": "sgi-pci-shoehorn",
+      "properties": [{"name": "cad-duo-slot", "value": "1"}]
+     },
+     {
+      "product": "pci-expansion", "description": "a PCI expansion board", "kind": "device",
+      "device": "sgi-pci-expansion",
+      "properties": []
+     }
+    ],
+    "min-nodes": 2
+   },
+   {
+    "name": "io9", "description": "an empty XIO slot",
+    "placement": [{"name": "slot", "value": "io9"}],
+    "products": [
+     {
+      "product": "menet", "description": "the MENET XIO card, a BaseIO-family board", "kind": "device",
+      "device": "sgi-xio-baseio",
+      "properties": [{"name": "preset", "value": "menet"}]
+     },
+     {
+      "product": "mscsi", "description": "the MSCSI XIO card, a BaseIO-family board", "kind": "device",
+      "device": "sgi-xio-baseio",
+      "properties": [{"name": "preset", "value": "mscsi"}]
+     },
+     {
+      "product": "pci-carrier", "description": "a PCI carrier on an XIO slot", "kind": "device",
+      "device": "sgi-pci-carrier",
+      "properties": []
+     },
+     {
+      "product": "pci-shoehorn", "description": "a PCI shoehorn carrying a Cad Duo in PCI slot 1", "kind": "device",
+      "device": "sgi-pci-shoehorn",
+      "properties": [{"name": "cad-duo-slot", "value": "1"}]
+     },
+     {
+      "product": "pci-expansion", "description": "a PCI expansion board", "kind": "device",
+      "device": "sgi-pci-expansion",
+      "properties": []
+     }
+    ],
+    "min-nodes": 2
+   },
+   {
+    "name": "io11", "description": "an empty XIO slot",
+    "placement": [{"name": "slot", "value": "io11"}],
+    "products": [
+     {
+      "product": "menet", "description": "the MENET XIO card, a BaseIO-family board", "kind": "device",
+      "device": "sgi-xio-baseio",
+      "properties": [{"name": "preset", "value": "menet"}]
+     },
+     {
+      "product": "mscsi", "description": "the MSCSI XIO card, a BaseIO-family board", "kind": "device",
+      "device": "sgi-xio-baseio",
+      "properties": [{"name": "preset", "value": "mscsi"}]
+     },
+     {
+      "product": "pci-carrier", "description": "a PCI carrier on an XIO slot", "kind": "device",
+      "device": "sgi-pci-carrier",
+      "properties": []
+     },
+     {
+      "product": "pci-shoehorn", "description": "a PCI shoehorn carrying a Cad Duo in PCI slot 1", "kind": "device",
+      "device": "sgi-pci-shoehorn",
+      "properties": [{"name": "cad-duo-slot", "value": "1"}]
+     },
+     {
+      "product": "pci-expansion", "description": "a PCI expansion board", "kind": "device",
+      "device": "sgi-pci-expansion",
+      "properties": []
+     }
+    ],
+    "min-nodes": 2
+   }
+  ],
+  "scsi-buses": [
+   {"type": "scsi", "bus": "scsi.0", "targets": [1, 2, 3, 4, 5, 6, 7], "boot-target": 1},
+   {"type": "scsi", "bus": "scsi.1", "targets": [1, 2, 3, 4, 5, 6, 7], "boot-target": 1}
+  ],
+  "networks": [
+   {
+    "kind": "ioc3-ethernet", "nic-model": "sgi-ioc3-eth", "nic-mac-option": "macaddr", "index": 0, "interface": "ef0",
+    "default": true, "required": false,
+    "mac": {"derived": true, "machine-property": "mac", "offset": 0, "default-address": "08:00:69:e1:00:00"}
+   }
+  ],
+  "serial-lines": [
+   {"name": "ioc3-a", "chardev": "ioc3_a", "kind": "console", "node": 0, "serial": 0},
+   {"name": "ioc3-b", "chardev": "ioc3_b", "kind": "tablet", "node": 0, "serial": 1},
+   {"name": "elsc", "chardev": "elsc", "kind": "system-controller", "node": 0, "serial": 2},
+   {"name": "ioc3-a-record", "chardev": "ioc3_a_record", "kind": "record", "node": 0, "serial": 4},
+   {"name": "ioc3-b-record", "chardev": "ioc3_b_record", "kind": "record", "node": 0, "serial": 5},
+   {"name": "mio-a", "chardev": "mio_a", "kind": "media-io", "node": 0, "property": "sgi-xio-baseio.mio-chardev-a"},
+   {"name": "mio-b", "chardev": "mio_b", "kind": "media-io", "node": 0, "property": "sgi-xio-baseio.mio-chardev-b"},
+   {"name": "mio-parallel", "chardev": "mio_parallel", "kind": "media-io", "node": 0, "property": "parallel"}
+  ],
+  "properties": [
+   {
+    "name": "dip-switches", "required": false,
+    "choices": [
+     {"name": "no-diag", "value": 1, "description": "skip the PROM's power-on diagnostics"},
+     {"name": "heavy-diag", "value": 2, "description": "the firmware's heavy-diag switch"},
+     {"name": "mfg-diag", "value": 3, "description": "the firmware's mfg-diag switch"},
+     {"name": "verbose", "value": 4, "description": "the firmware's verbose switch"},
+     {
+      "name": "global-pod", "value": 8,
+      "description": "stop in power-on diagnostics mode on a machine of several node boards, which arbitrates across its modules"
+     },
+     {
+      "name": "local-pod", "value": 16,
+      "description": "stop in power-on diagnostics mode on a machine of one node board"
+     },
+     {"name": "no-mem-pod", "value": 24, "description": "the firmware's no-mem-pod switch"},
+     {"name": "default-env", "value": 32, "description": "the firmware's default-env switch"},
+     {"name": "bypass-io6", "value": 64, "description": "the firmware's bypass-io6 switch"},
+     {"name": "no-global-master", "value": 128, "description": "the firmware's no-global-master switch"}
+    ]
+   },
+   {"name": "idle-detect", "required": false, "default": "off", "default-provenance": "approximated"}
+  ],
+  "property-groups": [],
+  "audio": {"device": "sgi-rad1-audio", "output": true, "input": true, "requires-product": "io6g"},
+  "usb-input": false, "hostid-source": "module",
+  "clock": {
+   "icount-shifts": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+   "icount-off": true, "default-rtc": "vm",
+   "rtc": ["host", "vm"],
+   "vm-needs-icount": false
+  }
+ },
+ "build": {
+  "product": "origin2000", "generation": "sn0",
+  "nodes": [
+   {
+    "id": "node-board-1-hub", "module-index": 0, "slot": 1, "asic-kind": "hub",
+    "identity": {
+     "serial": 89358092029440, "i2c-controller": true, "system-controller": false, "ni-revision": 5,
+     "widget-revision": 1
+    },
+    "cpu-slots": [
+     {
+      "interface": 0, "slot": 0,
+      "assembly": {
+       "id": "r10000-180mhz-1mb", "kind": "R10000", "prid": 2342, "fpu-prid": 2304, "clock-hz": 180000000,
+       "cache-clock-hz": 120000000, "cache-mib": 1, "mode-bits": 303146885
+      }
+     },
+     {
+      "interface": 0, "slot": 1,
+      "assembly": {
+       "id": "r10000-180mhz-1mb", "kind": "R10000", "prid": 2342, "fpu-prid": 2304, "clock-hz": 180000000,
+       "cache-clock-hz": 120000000, "cache-mib": 1, "mode-bits": 303146885
+      }
+     }
+    ],
+    "bank-mib": [128, 128, 0, 0, 0, 0, 0, 0],
+    "accepted-memory-mib": [
+     64, 128, 192, 256, 320, 384, 448, 512, 576, 640, 704, 768, 832, 896, 960, 1024, 1088, 1152, 1216, 1280, 1344,
+     1408, 1472, 1536, 1600, 1664, 1728, 1792, 1856, 1920, 1984, 2048, 2112, 2176, 2240, 2304, 2368, 2432, 2496, 2560,
+     2624, 2688, 2752, 2816, 2880, 2944, 3072, 3136, 3200, 3264, 3328, 3584, 3648, 3712, 4096
+    ],
+    "flash": {"kind": "am29f080", "size": 1048576},
+    "slave-role": false
+   },
+   {
+    "id": "node-board-2-hub", "module-index": 0, "slot": 2, "asic-kind": "hub",
+    "identity": {
+     "serial": 89358092029441, "i2c-controller": true, "system-controller": false, "ni-revision": 5,
+     "widget-revision": 1
+    },
+    "cpu-slots": [
+     {
+      "interface": 0, "slot": 0,
+      "assembly": {
+       "id": "r10000-180mhz-1mb", "kind": "R10000", "prid": 2342, "fpu-prid": 2304, "clock-hz": 180000000,
+       "cache-clock-hz": 120000000, "cache-mib": 1, "mode-bits": 303146885
+      }
+     },
+     {
+      "interface": 0, "slot": 1,
+      "assembly": {
+       "id": "r10000-180mhz-1mb", "kind": "R10000", "prid": 2342, "fpu-prid": 2304, "clock-hz": 180000000,
+       "cache-clock-hz": 120000000, "cache-mib": 1, "mode-bits": 303146885
+      }
+     }
+    ],
+    "bank-mib": [128, 128, 0, 0, 0, 0, 0, 0],
+    "accepted-memory-mib": [
+     64, 128, 192, 256, 320, 384, 448, 512, 576, 640, 704, 768, 832, 896, 960, 1024, 1088, 1152, 1216, 1280, 1344,
+     1408, 1472, 1536, 1600, 1664, 1728, 1792, 1856, 1920, 1984, 2048, 2112, 2176, 2240, 2304, 2368, 2432, 2496, 2560,
+     2624, 2688, 2752, 2816, 2880, 2944, 3072, 3136, 3200, 3264, 3328, 3584, 3648, 3712, 4096
+    ],
+    "flash": {"kind": "am29f080", "size": 1048576},
+    "slave-role": true
+   },
+   {
+    "id": "node-board-3-hub", "module-index": 0, "slot": 3, "asic-kind": "hub",
+    "identity": {
+     "serial": 89358092029442, "i2c-controller": true, "system-controller": false, "ni-revision": 5,
+     "widget-revision": 1
+    },
+    "cpu-slots": [
+     {
+      "interface": 0, "slot": 0,
+      "assembly": {
+       "id": "r10000-180mhz-1mb", "kind": "R10000", "prid": 2342, "fpu-prid": 2304, "clock-hz": 180000000,
+       "cache-clock-hz": 120000000, "cache-mib": 1, "mode-bits": 303146885
+      }
+     },
+     {
+      "interface": 0, "slot": 1,
+      "assembly": {
+       "id": "r10000-180mhz-1mb", "kind": "R10000", "prid": 2342, "fpu-prid": 2304, "clock-hz": 180000000,
+       "cache-clock-hz": 120000000, "cache-mib": 1, "mode-bits": 303146885
+      }
+     }
+    ],
+    "bank-mib": [128, 128, 0, 0, 0, 0, 0, 0],
+    "accepted-memory-mib": [
+     64, 128, 192, 256, 320, 384, 448, 512, 576, 640, 704, 768, 832, 896, 960, 1024, 1088, 1152, 1216, 1280, 1344,
+     1408, 1472, 1536, 1600, 1664, 1728, 1792, 1856, 1920, 1984, 2048, 2112, 2176, 2240, 2304, 2368, 2432, 2496, 2560,
+     2624, 2688, 2752, 2816, 2880, 2944, 3072, 3136, 3200, 3264, 3328, 3584, 3648, 3712, 4096
+    ],
+    "flash": {"kind": "am29f080", "size": 1048576},
+    "slave-role": true
+   },
+   {
+    "id": "node-board-4-hub", "module-index": 0, "slot": 4, "asic-kind": "hub",
+    "identity": {
+     "serial": 89358092029443, "i2c-controller": true, "system-controller": false, "ni-revision": 5,
+     "widget-revision": 1
+    },
+    "cpu-slots": [
+     {
+      "interface": 0, "slot": 0,
+      "assembly": {
+       "id": "r10000-180mhz-1mb", "kind": "R10000", "prid": 2342, "fpu-prid": 2304, "clock-hz": 180000000,
+       "cache-clock-hz": 120000000, "cache-mib": 1, "mode-bits": 303146885
+      }
+     },
+     {
+      "interface": 0, "slot": 1,
+      "assembly": {
+       "id": "r10000-180mhz-1mb", "kind": "R10000", "prid": 2342, "fpu-prid": 2304, "clock-hz": 180000000,
+       "cache-clock-hz": 120000000, "cache-mib": 1, "mode-bits": 303146885
+      }
+     }
+    ],
+    "bank-mib": [128, 128, 0, 0, 0, 0, 0, 0],
+    "accepted-memory-mib": [
+     64, 128, 192, 256, 320, 384, 448, 512, 576, 640, 704, 768, 832, 896, 960, 1024, 1088, 1152, 1216, 1280, 1344,
+     1408, 1472, 1536, 1600, 1664, 1728, 1792, 1856, 1920, 1984, 2048, 2112, 2176, 2240, 2304, 2368, 2432, 2496, 2560,
+     2624, 2688, 2752, 2816, 2880, 2944, 3072, 3136, 3200, 3264, 3328, 3584, 3648, 3712, 4096
+    ],
+    "flash": {"kind": "am29f080", "size": 1048576},
+    "slave-role": true
+   }
+  ],
+  "modules": [
+   {
+    "id": "compute-module", "serial": "KORIGAMI01", "initial-module-number": 1, "controller-index": 0,
+    "nodes": [0, 1, 2, 3],
+    "identity-serial": 89358092032256, "midplane-serial": 89358092028928,
+    "midplane-record": {"part": "030-0762-006", "revision": "H", "name": "8P12_MPLN"}
+   }
+  ],
+  "routers": [
+   {
+    "id": "router-1", "module-index": 0, "slot": 1, "part": 1, "revision": 1, "chip-inputs": 15,
+    "serial": 89358092030464
+   },
+   {
+    "id": "router-2", "module-index": 0, "slot": 2, "part": 1, "revision": 1, "chip-inputs": 14,
+    "serial": 89358092030465
+   }
+  ],
+  "cables": [
+   {
+    "name": "r1-node1", "kind": "midplane",
+    "ends": [{"kind": "router", "index": 0, "port": 5}, {"kind": "node", "index": 0, "port": 0}]
+   },
+   {
+    "name": "r1-node2", "kind": "midplane",
+    "ends": [{"kind": "router", "index": 0, "port": 4}, {"kind": "node", "index": 1, "port": 0}]
+   },
+   {
+    "name": "r1-r2", "kind": "midplane",
+    "ends": [{"kind": "router", "index": 0, "port": 6}, {"kind": "router", "index": 1, "port": 6}]
+   },
+   {
+    "name": "r2-node3", "kind": "midplane",
+    "ends": [{"kind": "router", "index": 1, "port": 5}, {"kind": "node", "index": 2, "port": 0}]
+   },
+   {
+    "name": "r2-node4", "kind": "midplane",
+    "ends": [{"kind": "router", "index": 1, "port": 4}, {"kind": "node", "index": 3, "port": 0}]
+   },
+   {
+    "name": "null-router", "kind": "null-router",
+    "ends": [{"kind": "node", "index": 0, "port": 0}, {"kind": "node", "index": 1, "port": 0}]
+   }
+  ],
+  "crossbars": [
+   {"id": "crossbow-0", "module-index": 0, "kind": "xbow", "widget-revision": 2},
+   {"id": "crossbow-1", "module-index": 0, "kind": "xbow", "widget-revision": 2}
+  ],
+  "xio-attachments": [
+   {"crossbar-index": 0, "widget": 9, "node-index": 0},
+   {"crossbar-index": 0, "widget": 8, "node-index": 0},
+   {"crossbar-index": 0, "widget": 10, "node-index": 2},
+   {"crossbar-index": 1, "widget": 9, "node-index": 3},
+   {"crossbar-index": 1, "widget": 10, "node-index": 1}
+  ],
+  "xio-slots": [
+   {"id": "xio-slot-3", "crossbar-index": 0, "widget": 15, "controlling-node": 0, "label": "io3"},
+   {"id": "xio-slot-5", "crossbar-index": 0, "widget": 14, "controlling-node": 0, "label": "io5"},
+   {"id": "xio-slot-2", "crossbar-index": 0, "widget": 12, "controlling-node": 2, "label": "io2"},
+   {"id": "xio-slot-4", "crossbar-index": 0, "widget": 11, "controlling-node": 2, "label": "io4"},
+   {"id": "xio-slot-6", "crossbar-index": 0, "widget": 13, "controlling-node": 2, "label": "io6"},
+   {"id": "xio-slot-8", "crossbar-index": 1, "widget": 11, "controlling-node": 3, "label": "io8"},
+   {"id": "xio-slot-10", "crossbar-index": 1, "widget": 12, "controlling-node": 3, "label": "io10"},
+   {"id": "xio-slot-12", "crossbar-index": 1, "widget": 13, "controlling-node": 3, "label": "io12"},
+   {"id": "xio-slot-7", "crossbar-index": 1, "widget": 14, "controlling-node": 1, "label": "io7"},
+   {"id": "xio-slot-9", "crossbar-index": 1, "widget": 15, "controlling-node": 1, "label": "io9"},
+   {"id": "xio-slot-11", "crossbar-index": 1, "widget": 8, "controlling-node": 1, "label": "io11"}
+  ],
+  "io-boards": [
+   {
+    "id": "baseio", "module-index": 0, "preset": "io6", "carrier": "xio-slot", "populated": true,
+    "other-identity-parts": [],
+    "attachment": 1, "label": "io1", "part": "030-1124-002", "revision": 4, "serial": 89358092026368,
+    "ioc3-serial": 103853732483072
+   }
+  ],
+  "controllers": [{"id": "module-msc", "module-index": 0, "kind": "msc"}],
+  "console": 0, "junk-uart": -1,
+  "node-populations": [
+   {
+    "nodes": [0],
+    "routers": [],
+    "cables": [],
+    "xio-slots": [
+     {"slot": 0, "controlling-node": 0},
+     {"slot": 1, "controlling-node": 0},
+     {"slot": 2, "controlling-node": 0},
+     {"slot": 3, "controlling-node": 0},
+     {"slot": 4, "controlling-node": 0}
+    ],
+    "supported-cpu-populations": [{"cpus-per-node": [2]}, {"cpus-per-node": [1]}],
+    "grade": "inferred"
+   },
+   {
+    "nodes": [0, 1],
+    "routers": [],
+    "cables": [5],
+    "xio-slots": [
+     {"slot": 0, "controlling-node": 0},
+     {"slot": 1, "controlling-node": 0},
+     {"slot": 2, "controlling-node": 0},
+     {"slot": 3, "controlling-node": 0},
+     {"slot": 4, "controlling-node": 0},
+     {"slot": 5, "controlling-node": 1},
+     {"slot": 6, "controlling-node": 1},
+     {"slot": 7, "controlling-node": 1},
+     {"slot": 8, "controlling-node": 1},
+     {"slot": 9, "controlling-node": 1},
+     {"slot": 10, "controlling-node": 1}
+    ],
+    "supported-cpu-populations": [{"cpus-per-node": [2, 2]}, {"cpus-per-node": [1, 1]}, {"cpus-per-node": [2, 1]}],
+    "grade": "established"
+   },
+   {
+    "nodes": [0, 1, 2],
+    "routers": [0, 1],
+    "cables": [0, 1, 2, 3],
+    "xio-slots": [
+     {"slot": 0, "controlling-node": 0},
+     {"slot": 1, "controlling-node": 0},
+     {"slot": 2, "controlling-node": 2},
+     {"slot": 3, "controlling-node": 2},
+     {"slot": 4, "controlling-node": 2},
+     {"slot": 5, "controlling-node": 1},
+     {"slot": 6, "controlling-node": 1},
+     {"slot": 7, "controlling-node": 1},
+     {"slot": 8, "controlling-node": 1},
+     {"slot": 9, "controlling-node": 1},
+     {"slot": 10, "controlling-node": 1}
+    ],
+    "supported-cpu-populations": [
+     {"cpus-per-node": [2, 2, 2]},
+     {"cpus-per-node": [1, 1, 1]},
+     {"cpus-per-node": [2, 1, 1]},
+     {"cpus-per-node": [2, 2, 1]}
+    ],
+    "grade": "inferred"
+   },
+   {
+    "nodes": [0, 1, 2, 3],
+    "routers": [0, 1],
+    "cables": [0, 1, 2, 3, 4],
+    "xio-slots": [
+     {"slot": 0, "controlling-node": 0},
+     {"slot": 1, "controlling-node": 0},
+     {"slot": 2, "controlling-node": 2},
+     {"slot": 3, "controlling-node": 2},
+     {"slot": 4, "controlling-node": 2},
+     {"slot": 5, "controlling-node": 3},
+     {"slot": 6, "controlling-node": 3},
+     {"slot": 7, "controlling-node": 3},
+     {"slot": 8, "controlling-node": 1},
+     {"slot": 9, "controlling-node": 1},
+     {"slot": 10, "controlling-node": 1}
+    ],
+    "supported-cpu-populations": [
+     {"cpus-per-node": [2, 2, 2, 2]},
+     {"cpus-per-node": [1, 1, 1, 1]},
+     {"cpus-per-node": [2, 1, 1, 1]},
+     {"cpus-per-node": [2, 2, 1, 1]},
+     {"cpus-per-node": [2, 2, 2, 1]}
+    ],
+    "grade": "inferred"
+   }
+  ],
+  "ip27-firmware": {"machine-type": 0, "flash-read-cycles": 8, "flash-write-cycles": 1},
+  "board": "ip27"
+ }
+}

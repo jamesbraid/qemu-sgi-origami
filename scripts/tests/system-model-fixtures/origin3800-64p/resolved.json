@@ -9334,16 +9334,13 @@
         "memory_fill": "dimm-pairs"
       },
       "firmware_payload": {
-        "argument": "-bios",
         "notes": "The Origin 300's stock IP35 PROM 6.210 payload and views, carried by each C-brick's node; the Origin 3200 inventory reports the same PROM revision. Emulator compatibility policy; no fitted flash part or physical reset decoder is claimed.",
-        "path": "firmware/6.5.30/ip35prom.payload.bin",
         "provenance": "derived",
         "read_only": true,
         "second_selection": {
           "address": "0x100_1a000000",
           "size": "0x0080_0000"
         },
-        "sha256": "554924380189a03a512156af2faa38344902f251b49fd5c80c253c23ecaff27b",
         "size": "0x1686a8",
         "sources": [
           "qemu:docs/system/mips/sgi/prom-image.rst#sgi-prom-image-carrier",
@@ -9728,15 +9725,6 @@
           ]
         }
       },
-      "l2_controller": {
-        "default": "off",
-        "provenance": "unsourced",
-        "rating": "approximated",
-        "reason": "Starting the L2 is a launch choice. This topology has never been booted with the L2 attached, so it is not started by default.",
-        "sources": [
-          "qemu:docs/system/mips/sgi/hardware/l1-l2-link.rst"
-        ]
-      },
       "lifecycle": "implemented",
       "machine_name": "origin3000",
       "profile": "origin3800-64p",
@@ -9886,7 +9874,6 @@
     "generation": "SN1",
     "kernel_ip": "IP27",
     "model_role": "emulation-target",
-    "name": "Origin 3800 (64 processors)",
     "notes": "An Origin 3800 of two compute racks, 001 and 002, and 64 processors: 16 four-processor C-bricks, eight in each rack, four on ports 2 to 5 of each of four eight-port R-bricks, two R-bricks to a rack. The R-bricks of a rack are joined port 1 to port 1 and 6 to 6, and the racks by four cables as the cabling draft's 64-processor table has them: port 7 to port 7 between the racks' unit-19 R-bricks and between their unit-27 R-bricks, and port 8 to the other rack's other R-brick's port 8. The draft is preliminary, so the port numbers are inferred, not established; the cable and R-brick counts match the shipped drawing, and the wiring is established as the draft's content. Each rack repeats the one-rack layout: C-bricks at bays 10, 13, 16 and 21 on the unit-19 R-brick and 24, 29, 32 and 35 on the unit-27 R-brick, so a bay repeats across the two racks and only the rack tells the bricks apart. An I-brick sits in I/O rack 101 at bay 20, the middle I/O position of the shipped rack layouts (inferred: the position is read from those layouts, not from a cabling rule). The rack name 101 for a 64-processor system's I/O rack is inferred from the numbering rule, and which C-brick the I-brick's cable reaches is unknown (the guide's I/O chapter is empty): the I-brick is cabled to the first C-brick's XIO (II) connector at its XBridge port A, a model choice and an approximation. Each R-brick presents all eight ports. The rack L2 controllers are not modelled, nor is the R-brick's USB hub traffic to the C-brick L1s. Each C-brick carries four 400 MHz R12000s with 8 MB secondary caches and, by default, 1024 MB in two 512 MB banks, the fit that keeps the stock PROM's memory test short; 4096 MB in eight 512 MB banks is accepted too. The bundles ship C-bricks without memory, so the memory is a model choice. The routers answer the model's synthetic diagnostics, which no hardware record settles. No automated check boots the stock PROM on this topology; a boot is a manual run."
   },
   "model_version": 1,

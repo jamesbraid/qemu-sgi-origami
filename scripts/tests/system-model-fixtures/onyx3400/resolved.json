@@ -3143,7 +3143,6 @@
     "generation": "SN1",
     "kernel_ip": "IP27",
     "model_role": "reference",
-    "name": "Onyx 3400",
     "notes": "The Figure 1-10 brick set: four two-processor C-bricks, an I-brick, an N-brick and two G-bricks of two InfiniteReality3 pipes each, one pipe per C-brick. C-brick 0 cables to I-brick port A and the I-brick's port B to pipe 0 of G-brick 0. C-bricks 1 to 3 cable to N-brick connectors C-brick 0 to 2, and N-brick Graphics pipe 0 to 2 to pipe 1 of G-brick 0 and pipes 0 and 1 of G-brick 1. Each cable's end connectors are documented; which C-brick, connector pair and pipe a real system pairs is not, so the pairing is this composition's choice. The Ktown2-to-I/O-brick hop is described by the shared XIO bus, not an xio_cables record, because a cable end on a board is not yet a catalogue end kind. The two R-bricks and every NUMAlink cable are left out: which router ports a C-brick uses is unknown, so the C-bricks' LINK connectors share one placeholder bus and no C-brick Bedrock is on a fabric here. Processor clock, cache and memory are not asserted. The C-, I-, N- and G-brick layers carry no L1, so no controller is described, and the composition never compiles."
   },
   "model_version": 1,

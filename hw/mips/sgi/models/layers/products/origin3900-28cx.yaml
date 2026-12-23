@@ -52,7 +52,6 @@ layer:
     sources: [007-4426-001-partition, 007-4426-001-one-brick, 007-4572-001-io]
   data:
     machine:
-      name: Origin 3900 (28 Cx-bricks)
       model_role: emulation-target
       notes: >-
         An Origin 3900 of 28 Cx-bricks, 112 IP53 node boards and 448
@@ -308,10 +307,7 @@ layer:
         emulator_constraints:
           memory_fill: dimm-pairs
         firmware_payload:
-          argument: -bios
-          path: firmware/6.5.30/ip35prom.payload.bin
           size: "0x1686a8"
-          sha256: 554924380189a03a512156af2faa38344902f251b49fd5c80c253c23ecaff27b
           read_only: true
           views:
             - name: CPU reset view
@@ -927,18 +923,6 @@ layer:
             serial: "0x51454d555255"
             reason: Synthetic router descriptor identity; no physical barcode is claimed.
           # @end
-      harness:
-        console: l1-uart
-        prom_dialogue: ip35-l1-prompt
-        default_cpu_model: R16000
-        # The I-brick's Fibre Channel card's private loop: a boot disk
-        # there is a loop port, named by the launcher's port_wwn and wwn.
-        netboot_adapter: ioc3-ethernet
-        default_topology: origin3200
-        supported_guests: [irix]
-        install_media: [netboot]
-        provenance: derived
-        sources: [qemu:docs/system/mips/sgi/sn.rst#sgi-sn-launch-metadata]
     evidence_policy: strict
     components:
       - id: rack-001

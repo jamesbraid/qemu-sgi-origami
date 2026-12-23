@@ -103,7 +103,6 @@ layer:
             reason: "not modelled on this topology: the InfiniteReality4 addendum (007-4525-001, printed pages 1-4) covers the Onyx2 deskside and rack, Onyx 3000 and Onyx 300, but the one captured InfiniteReality4 is an Onyx 350's and no capture places one here"
   data:
     machine:
-      name: Onyx2 deskside with one InfiniteReality pipe
       model_role: emulation-target
       notes: >-
         Selected installation of two node boards, each with two processors
@@ -203,14 +202,4 @@ layer:
         - component: io4-xg
           serial: '0x51454d554700'
           reason: Synthetic graphics board identity G0, carrying the "QEMU" marker; not hardware evidence.
-      harness:
-        console: ioc3-serial-a
-        prom_dialogue: ip27-menu
-        default_cpu_model: R10000
-        netboot_adapter: ioc3-ethernet
-        default_topology: onyx2-deskside
-        supported_guests: [irix]
-        install_media: [disk-image, netboot]
-        provenance: derived
-        sources: ["query-sgi-machines: the node<N>-flash storage items, one per node board, that qemu-sgi-machine-init creates and a launch binds", "qemu:hw/mips/sgi/models/layers/products/origin2000-rack.yaml the same IP27 PROM dialogue, console and disk bus as the Origin 2000 module"]
     evidence_policy: strict

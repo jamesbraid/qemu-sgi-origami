@@ -31,41 +31,41 @@ R16A = assembly('r16000-700mhz-4mb', 'R16000', 0xf50, 0x9bad85, 700, 4)
 R16B = assembly('r16000-1000mhz-16mb', 'R16000', 0xf50, 0xedb385, 1000, 16)
 
 
-def offering(product, topology, cpu, options=None):
-    return {'product': product,
-            'machine-options': options or f'{product},topology={topology}',
-            'default-topology': topology, 'default-cpu-model': cpu}
+def machine(name, *topologies):
+    return {'name': name, 'topologies': list(topologies),
+            'default-topology': topologies[0]}
 
 
-def topology(name, product, slots=(), options=(), **extra):
-    return dict(name=name, product=product,
-                nodes=[{'cpu-slots': [{'assembly': a} for a in slots]}],
-                **{'processor-options': [
-                    {'assembly': a,
-                     'cpus-per-node': [2] if a['kind'] == 'R12000' else [1, 2]}
-                    for a in options]}, **extra)
+def topology(slots=(), options=(), **extra):
+    kinds = dict.fromkeys(a['kind'] for a in [*slots, *options])
+    return {
+        'describe': {'processors': [{'cpu-type': kind} for kind in kinds]},
+        'build': dict(
+            nodes=[{'cpu-slots': [{'assembly': a} for a in slots]}],
+            **{'processor-options': [
+                {'assembly': a,
+                 'cpus-per-node': [2] if a['kind'] == 'R12000' else [1, 2]}
+                for a in options]}, **extra)}
 
 
+ODYSSEY = {'slots': [{'families': [{'device': 'sgi-odyssey'}]}]}
 CATALOGUE = {
-    'offerings': [
-        offering('origin200', 'origin200', 'R10000'),
-        offering('origin350', 'origin350', 'R16000'),
-        offering('fuel', 'fuel', 'R14000'),
-        offering('octane2', 'octane2', 'R12000'),
+    'machines': [
+        machine('origin200', 'origin200', 'origin200-dual'),
+        machine('origin350', 'origin350', 'origin350-two'),
+        machine('fuel', 'fuel'),
+        machine('octane2', 'octane2'),
     ],
-    'topologies': [
-        topology('origin200', 'origin200', [R10], [R10, R12]),
-        topology('origin200-dual', 'origin200', [R10], [R10, R12]),
-        # One topology name for each board the machine takes.
-        topology('origin350', 'origin350', [R16A]),
-        topology('origin350', 'origin350', [R16B]),
-        topology('fuel', 'fuel', [dict(R10, kind='R14000')],
-                 controllers=[{'l1': {'reported-type': 0x41}}],
-                 **{'ip35-firmware': {'machine-type': 2}}),
-        topology('octane2', 'octane2', [R12], graphics={'slots': [
-            {'families': [{'device': 'sgi-odyssey'}]}]}),
-    ],
-    'references': [{'name': 'origin2000-xpress', 'product': 'origin2000'}],
+    'topologies': {
+        'origin200': topology([R10], [R10, R12]),
+        'origin200-dual': topology([R10], [R10, R12]),
+        'origin350': topology([R16A]),
+        'origin350-two': topology([R16B]),
+        'fuel': topology([dict(R10, kind='R14000')],
+                         controllers=[{'l1': {'reported-type': 0x41}}],
+                         **{'ip35-firmware': {'machine-type': 2}}),
+        'octane2': topology([R12], graphics=ODYSSEY),
+    },
 }
 
 TABLE_HEAD = '.. list-table::\n   :header-rows: 1\n\n'
@@ -121,7 +121,7 @@ GOOD = {
 
 class DocsModelCheckTests(unittest.TestCase):
     def cat(self):
-        return check.Catalogue(CATALOGUE)
+        return check.Catalogue(CATALOGUE, {'origin2000-xpress'})
 
     def findings(self, key, old=None, new=None):
         text = GOOD[key]
@@ -167,7 +167,7 @@ class DocsModelCheckTests(unittest.TestCase):
 
     def test_default_cpu(self):
         self.assertFlags('default-cpu', 'R14000', 'R12000',
-                         'default part R14000 of fuel')
+                         'part R14000 of fuel')
         self.assertFlags('default-cpu', 'R14000', 'R14000 or R16000',
                          'gives R16000 for fuel')
 
@@ -207,16 +207,15 @@ class DocsModelCheckTests(unittest.TestCase):
         self.assertFlags('ip53', '4 MiB', '8 MiB', '8 MiB cache')
         self.assertFlags('ip53', '0x009bad85', '0x009bad86', 'reset mode')
 
-    def test_ip53_inputs_use_every_board_of_a_topology(self):
+    def test_ip53_inputs_use_every_topology_of_a_machine(self):
         text = GOOD['ip53'].replace('four 700 MHz', 'four 1000 MHz') \
             .replace('4 MiB', '16 MiB').replace('0x009bad85', '0x00edb385')
         self.assertEqual(check.check_pages({'p': text}, self.cat()), [])
 
     def test_o2_identity_row(self):
-        cat = check.Catalogue(dict(CATALOGUE, topologies=CATALOGUE[
-            'topologies'] + [topology('o2plus', 'o2plus', [
-                dict(R12, prid=0xe35)])], offerings=CATALOGUE[
-                    'offerings'] + [offering('o2plus', 'o2plus', 'R12000')]))
+        cat = check.Catalogue({
+            'machines': [machine('o2plus', 'o2plus')],
+            'topologies': {'o2plus': topology([dict(R12, prid=0xe35)])}})
         page = table(('Item', 'Published machines', '``o2``'),
                      ('R12000 identity (PRId)', '``0xe23``',
                       '``0xe35`` and FPU ``0x900``'))
@@ -231,11 +230,8 @@ class DocsModelCheckTests(unittest.TestCase):
                          '``fuel`` is listed')
 
     def test_graphics_board_missing_machine(self):
-        extra = topology('fuel', 'fuel', graphics={'slots': [
-            {'families': [{'device': 'sgi-odyssey'}]}]})
-        cat = check.Catalogue(dict(CATALOGUE, topologies=[
-            t for t in CATALOGUE['topologies'] if t['name'] != 'fuel'] +
-            [extra]))
+        cat = check.Catalogue(dict(CATALOGUE, topologies={
+            **CATALOGUE['topologies'], 'fuel': topology(graphics=ODYSSEY)}))
         out = check.check_pages({'p': GOOD['graphics']}, cat)
         self.assertIn('offers ``sgi-odyssey`` on ``fuel``', '\n'.join(out))
 

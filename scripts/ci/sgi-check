@@ -163,7 +163,7 @@ MODEL_SUITES = [
     'scripts/tests/test_sgi_model_goldens.py',
     'scripts/tests/test_sgi_model_resolution_contract.py',
     'scripts/tests/test_sgi_model_references_doc.py',
-    'scripts/tests/test_sgi_model_settings_doc.py',
+    'scripts/tests/test_sgi_model_properties_doc.py',
     'scripts/tests/test_sgi_synthetic_serial.py',
     'scripts/tests/test_sgi_topology_plan.py',
     'scripts/tests/test_sgi_origin3800_racks.py',
@@ -956,17 +956,20 @@ NON_BUILD_FILES = {
     'scripts/check-sgi-test-results.py',
     'scripts/sgi-cobalt-replay.py',
     'scripts/sgi-model.py',
-    'scripts/sgi-offering-fingerprints.py',
+    'scripts/sgi-machine-fingerprints.py',
     'scripts/sgi-replay-convert.py',
     'scripts/sgi-topology.py',
     'scripts/test_check_qtest_registered.py',
     'scripts/test_sanitizer_workflow.py',
     'scripts/visws-io-trace.py',
 }
-# runner-setup and sgi-check drive the build itself.
+# runner-setup and sgi-check drive the build itself, which imports the model
+# package's catalogue reader.
 BUILD_REQUIRED_FILES = {
     'scripts/ci/runner-setup',
     'scripts/ci/sgi-check',
+    'scripts/sgi_model/__init__.py',
+    'scripts/sgi_model/catalogue.py',
     'docs/meson.build',
 }
 

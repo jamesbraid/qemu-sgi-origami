@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Every graphics product QEMU builds, by family, once: the device that
-# builds it, the product= value, its name and summary, and every value
+# builds it, the product= value, a summary, and every value
 # each of the family's settings can take anywhere (docs/system/mips/sgi/sn.rst,
 # Graphics pipes). A product layer's graphics section names the slots a
 # topology has and which of these products and values each slot offers;
-# it never restates a name or description.
+# it never restates a description.
 #
 # Only what QEMU builds is listed. Products and values the models do not
 # present (VPro V6 and V8, Reality, InfiniteReality4, the GVO as a product)
@@ -16,23 +16,22 @@ families:
   - family: mgras
     device: sgi-mgras
     gpu-property: x-gpu
-    name: IMPACT
     products:
-      - {product: si, name: Solid IMPACT (SI),
+      - {product: si,
          description: "1 GE11, 1 RE4, no texture"}
-      - {product: si-t, name: SI with texture,
+      - {product: si-t,
          description: "1 GE11, 1 RE4, 1 TE1, 4 MB texture"}
-      - {product: ssi, name: SSI,
+      - {product: ssi,
          description: "2 GE11, 2 RE4, no texture"}
-      - {product: mxi, name: MXI,
+      - {product: mxi,
          description: "2 GE11, 2 RE4, 2 TE1, 8 MB texture"}
-      - {product: esi, name: ESI,
+      - {product: esi,
          description: "1 GE12, 1 RE4, no texture"}
-      - {product: esi-t, name: ESI with texture,
+      - {product: esi-t,
          description: "1 GE12, 1 RE4, 1 TE1, 4 MB texture"}
-      - {product: essi, name: ESSI,
+      - {product: essi,
          description: "2 GE12, 2 RE4, no texture"}
-      - {product: emxi, name: EMXI,
+      - {product: emxi,
          description: "2 GE12, 2 RE4, 2 TE1, 8 MB texture"}
     settings: []
 
@@ -40,28 +39,26 @@ families:
   - family: odyssey
     device: sgi-odyssey
     gpu-property: x-gpu
-    name: VPro
     products:
-      - {product: v10, name: VPro V10,
+      - {product: v10,
          description: "second generation, 32 MB board memory"}
-      - {product: v12, name: VPro V12,
+      - {product: v12,
          description: "second generation, 128 MB board memory"}
     settings: []
 
-  # InfiniteReality (KONA). Product names follow hinv: the GE14 board set
-  # prints InfiniteReality2, the GE16 board set InfiniteReality2E.
+  # InfiniteReality (KONA). hinv prints the GE14 board set as
+  # InfiniteReality2 and the GE16 board set as InfiniteReality2E.
   - family: kona
     device: sgi-kona
     gpu-property: x-gpu
-    name: InfiniteReality
     products:
-      - {product: ir2, name: InfiniteReality2,
+      - {product: ir2,
          description: "GE14 geometry board, RM7 raster managers, 64 MB texture per RM"}
-      - {product: ir2e, name: InfiniteReality2E,
+      - {product: ir2e,
          description: "GE16 geometry board, RM9 raster managers, 64 MB texture per RM"}
-      - {product: ir3, name: InfiniteReality3,
+      - {product: ir3,
          description: "GE16-4 geometry board, RM10 raster managers (RM9 in configmon), 256 MB texture per RM"}
-      - {product: ir4, name: InfiniteReality4,
+      - {product: ir4,
          description: "GE16-4 geometry board, RM11 raster managers, 1024 MB texture per RM"}
     settings:
       - name: geometry
@@ -106,23 +103,21 @@ families:
   # PsiTech.
   - family: psitech
     device: psitech-rad4
-    name: PsiTech
     products:
-      - {product: rad4, name: RAD4, description: "PCI 12d1:0104"}
-      - {product: rad4-km, name: RAD4-KM,
+      - {product: rad4, description: "PCI 12d1:0104"}
+      - {product: rad4-km,
          description: "PCI 12d1:0105, keyboard and mouse"}
     settings: []
 
   # ATI R300, R350 and R420 (Onyx4 graphics brick pipes and the Prism's), PCI functions.
   - family: voyager
     device: ati-r300
-    name: ATI R300
     products:
-      - {product: x1, name: FireGL X1,
+      - {product: x1,
          description: "R300, PCI 1002:4e47"}
-      - {product: x2, name: FireGL X2,
+      - {product: x2,
          description: "R350, PCI 1002:4e4b, 256 MB frame buffer"}
-      - {product: x3, name: FireGL X3-256,
+      - {product: x3,
          description: "R420, PCI 1002:4a4d, 256 MB frame buffer"}
     # What one slot's pipe is, where the Onyx4's G2 leaves them to the
     # device's own defaults (docs/system/ia64/prism-graphics.rst).
@@ -156,23 +151,21 @@ families:
   # The Indigo's Entry board (LG1), a head of the GIO graphics window.
   - family: lg1
     device: sgi-lg1
-    name: Entry
     products:
-      - {product: entry, name: Entry,
+      - {product: entry,
          description: "REX1 raster engine, VC1 video controller, 1024 by 768 at 8 bits"}
     settings: []
 
   # The Indigo's Express boards (GR2), which fill the GIO graphics window.
   - family: gr2
     device: sgi-gr2
-    name: Express
     products:
-      - {product: xs24, name: Express XS24,
+      - {product: xs24,
          description: "1 GE7, 1 RE3, 24-bit colour, 1280 by 1024"}
-      - {product: xz, name: Express XZ,
+      - {product: xz,
          description: "2 GE7, 1 RE3, 24-bit colour, 1280 by 1024"}
-      - {product: elan, name: Express Elan,
+      - {product: elan,
          description: "4 GE7, 1 RE3, 24-bit colour, 1280 by 1024"}
-      - {product: xs, name: Express XS,
+      - {product: xs,
          description: "1 GE7, 1 RE3, 8-bit colour, 1280 by 1024"}
     settings: []

@@ -40,6 +40,7 @@
 #include "hw/mips/sgi/sgi-cpu.h"
 #include "hw/mips/sgi/sgi-machines.h"
 #include "hw/mips/sgi/sgi-graphics.h"
+#include "hw/mips/sgi/sgi-selection.h"
 #include "hw/mips/sgi/sgi-storage.h"
 #include "hw/pci/pci.h"
 #include "hw/pci/pci_device.h"
@@ -138,7 +139,7 @@ typedef struct O2MachineState {
     bool rom_at29c040a;
     bool banked_ram;
     bool product;
-    char *processor_name;
+    SGISelection selection;
     bool test_properties_set;
     bool reset_low_ram_approx;
     bool empty_renderer_status;
@@ -1702,16 +1703,18 @@ static bool o2_check_storage(O2MachineState *s, Error **errp)
     const SGIModelTopology *model = chassis ?
         sgi_model_resolve_population(chassis, 0, errp) : NULL;
 
-    if (!model) {
+    if (!model || !sgi_selection_check(&s->selection, MACHINE(s), model->name,
+                                       QAPI_LIST_LENGTH(model->nodes), errp)) {
         return false;
     }
-    return sgi_storage_check(s->storage, product, product, model, errp);
+    return sgi_storage_check(s->storage, product, model, errp);
 }
 
 static void o2_instance_finalize(Object *obj)
 {
     O2MachineState *s = (O2MachineState *)obj;
 
+    sgi_selection_cleanup(&s->selection);
     if (s->private_timer) {
         timer_free(s->private_timer);
     }
@@ -1747,7 +1750,6 @@ static void o2_instance_finalize(Object *obj)
     g_free(s->rom_at29_upper_lock);
     g_free(s->storage_event_file);
     g_free(s->mac);
-    g_free(s->processor_name);
     if (s->storage) {
         g_hash_table_destroy(s->storage);
     }
@@ -1768,8 +1770,8 @@ static const SGIModelProcessorOption *o2_find_option(
 {
     const SGIModelTopology *t = o2_topology(MACHINE_GET_CLASS(s)->name);
 
-    if (s->processor_name) {
-        return sgi_model_find_processor_option(t, s->processor_name, errp);
+    if (s->selection.processor) {
+        return sgi_model_find_processor_option(t, s->selection.processor, errp);
     }
     return t->processor_options->value;
 }
@@ -2717,25 +2719,6 @@ static void o2_add_test_properties(Object *obj)
                              o2_set_prom_id_word);
 }
 
-static char *o2_get_processor(Object *obj, Error **errp)
-{
-    O2MachineState *s = (O2MachineState *)obj;
-
-    return g_strdup(s->processor_name ? s->processor_name : "");
-}
-
-static void o2_set_processor(Object *obj, const char *value, Error **errp)
-{
-    O2MachineState *s = (O2MachineState *)obj;
-
-    if (phase_check(PHASE_MACHINE_INITIALIZED)) {
-        error_setg(errp, "processor cannot change once the machine is built");
-        return;
-    }
-    g_free(s->processor_name);
-    s->processor_name = *value ? g_strdup(value) : NULL;
-}
-
 /* The CPU types of the parts @t offers, each once, NULL-terminated. */
 static const char **o2_cpu_types(const SGIModelTopology *t)
 {
@@ -2802,9 +2785,6 @@ static void o2_set_register_test_profile(Object *obj, bool value, Error **errp)
 }
 
 
-/* The first IP32 product of the catalogue: the base system's machine. */
-static const char *o2_base_product;
-
 /* Products of one system differ only in catalogue data: one class init. */
 static void o2_class_init(ObjectClass *oc, const void *data)
 {
@@ -2816,14 +2796,8 @@ static void o2_class_init(ObjectClass *oc, const void *data)
     g_assert(t && t->processor_options);
     /* The catalogue's offered parts are the CPU types the board takes. */
     cpu_types = o2_cpu_types(t);
-    object_class_property_add_str(oc, "processor", o2_get_processor,
-                                  o2_set_processor);
-    object_class_property_set_description(oc, "processor",
-        "The processor module to fit, by catalogue id, one of the "
-        "product's offered modules; -cpu must name its part. Defaults to "
-        "the product's shipped module.");
     /* The other products are presets of the base one, with no test profile. */
-    if (g_str_equal(product, o2_base_product)) {
+    if (g_str_equal(product, "o2")) {
         object_class_property_add_bool(oc, "register-test-profile",
                                        o2_get_register_test_profile,
                                        o2_set_register_test_profile);
@@ -2891,20 +2865,10 @@ static void o2_class_init(ObjectClass *oc, const void *data)
     mc->no_cdrom = true;
     mc->auto_create_sdcard = false;
     sgi_board_cdrom_class_init(mc);
-    for (const SGIModelOfferingList *entry = sgi_model_partial_offerings();
-         entry; entry = entry->next) {
-        if (!g_str_equal(entry->value->product, product)) {
-            continue;
-        }
-        for (const SGIModelStorageItemList *item = entry->value->storage;
-             item; item = item->next) {
-            if (!object_class_property_find(oc, item->value->name)) {
-                sgi_storage_class_add_property(
-                    oc, offsetof(O2MachineState, storage),
-                    item->value->name);
-            }
-        }
-    }
+    sgi_storage_class_add_machine(oc, offsetof(O2MachineState, storage),
+                                  product);
+    sgi_selection_class_add_properties(oc,
+        offsetof(O2MachineState, selection));
     sgi_board_mac_class_add_property(oc, offsetof(O2MachineState, mac),
         "Station address, held in the first six bytes of the identity "
         "chip's memory in reverse order, as IRIX reads it; it sets the host "
@@ -2914,48 +2878,27 @@ static void o2_class_init(ObjectClass *oc, const void *data)
         offsetof(O2MachineState, identity), o2_hostids);
 }
 
-static void o2_machine_register(void)
-{
-    static const TypeInfo private_router_type = {
+#define O2_MACHINE(product)                                         \
+    {                                                               \
+        .name = MACHINE_TYPE_NAME(product),                         \
+        .parent = TYPE_MACHINE,                                     \
+        .instance_size = sizeof(O2MachineState),                    \
+        .instance_init = o2_product_instance_init,                  \
+        .instance_finalize = o2_instance_finalize,                  \
+        .class_init = o2_class_init,                                \
+        .class_data = product,                                      \
+    }
+
+static const TypeInfo o2_types[] = {
+    {
         .name = TYPE_O2_PRIVATE_ROUTER,
         .parent = TYPE_IOMMU_MEMORY_REGION,
         .instance_size = sizeof(IOMMUMemoryRegion),
         .class_init = o2_private_router_class_init,
-    };
+    },
+    O2_MACHINE("o2"),
+    /* -M o2plus: remove next version. */
+    O2_MACHINE("o2plus"),
+};
 
-    GHashTable *seen = g_hash_table_new(g_str_hash, g_str_equal);
-
-    type_register_static(&private_router_type);
-    /* One type per catalogue IP32 product; -M o2plus: remove next version. */
-    for (const SGIModelOfferingList *entry = sgi_model_partial_offerings();
-         entry; entry = entry->next) {
-        const SGIModelOffering *offering = entry->value;
-        char *product;
-        TypeInfo info;
-
-        if (!offering->has_launch_recipe ||
-            offering->launch_recipe != SGI_MODEL_LAUNCH_RECIPE_IP32 ||
-            g_hash_table_contains(seen, offering->product)) {
-            continue;
-        }
-        product = g_strdup(offering->product);
-        g_hash_table_add(seen, product);
-        if (!o2_base_product) {
-            o2_base_product = product;
-        }
-        info = (TypeInfo) {
-            .name = g_strconcat(product, TYPE_MACHINE_SUFFIX, NULL),
-            .parent = TYPE_MACHINE,
-            .instance_size = sizeof(O2MachineState),
-            .instance_init = o2_product_instance_init,
-            .instance_finalize = o2_instance_finalize,
-            .class_init = o2_class_init,
-            .class_data = product,
-        };
-        type_register_static(&info);
-        g_free((char *)info.name);
-    }
-    g_hash_table_destroy(seen);
-}
-
-type_init(o2_machine_register)
+DEFINE_TYPES(o2_types)

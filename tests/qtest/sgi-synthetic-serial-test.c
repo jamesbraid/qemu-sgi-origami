@@ -27,17 +27,18 @@
  * midplane parts too. The scheme's values are repeated here as literals,
  * not taken from the header that defines them.
  *
- * The topologies come from the catalogue the binary carries
+ * The topologies come from the description the binary carries
  * (query-sgi-machines), so a new one is checked without editing this file.
- * Each runs its largest offering: the most nodes, then the most
- * processors. A few need launch inputs the catalogue does not describe;
- * those are listed below, and an entry naming no catalogue topology fails
+ * Each runs its largest configuration: the most nodes, then the most
+ * processors. A few need launch inputs the description leaves out;
+ * those are listed below, and an entry naming no described topology fails
  * the test. One more case fits two MGRAS boards and a KONA pipe by slot
  * name, so per-slot graphics serials are checked as well.
  */
 
 #include "qemu/osdep.h"
 #include "libqtest.h"
+#include "sgi-configurations.h"
 #include "sgi-o2-product-fixture.h"
 #include "sgi-test.h"
 #include "qobject/qdict.h"
@@ -58,7 +59,7 @@
 #define STORAGE_BINDING ",expansion-storage.0=expansion-enclosure=cfg"
 #define BOOT_FLASH_IP35 (16 * 1024 * 1024)
 
-/* Launch inputs a topology needs that its catalogue offering omits. */
+/* Launch inputs a topology needs that its description leaves out. */
 typedef struct TopologyExtra {
     const char *topology;
     const char *machine_options;   /* appended to -M */
@@ -936,7 +937,7 @@ static const TopologyExtra *topology_extra(const char *topology)
 }
 
 /* Whether @a has more nodes, or as many and more processors, than @b. */
-static bool larger_offering(QDict *a, QDict *b)
+static bool larger_configuration(QDict *a, QDict *b)
 {
     int64_t a_nodes = qdict_get_int(a, "nodes");
     int64_t b_nodes = qdict_get_int(b, "nodes");
@@ -946,11 +947,11 @@ static bool larger_offering(QDict *a, QDict *b)
             qdict_get_int(a, "smp") > qdict_get_int(b, "smp"));
 }
 
-static bool boot_flash_is_ip35(QDict *offering)
+static bool boot_flash_is_ip35(QDict *configuration)
 {
     const QListEntry *entry;
 
-    QLIST_FOREACH_ENTRY(qdict_get_qlist(offering, "storage"), entry) {
+    QLIST_FOREACH_ENTRY(qdict_get_qlist(configuration, "stores"), entry) {
         QDict *item = qobject_to(QDict, qlist_entry_obj(entry));
 
         if (g_str_equal(qdict_get_str(item, "name"), "node0-flash")) {
@@ -981,85 +982,68 @@ static bool topology_is_quick(const char *name)
     return false;
 }
 
-/* One case per catalogue topology record, from its largest offering. */
-static GPtrArray *catalogue_cases(void)
+/* One case per described topology, from its largest configuration. */
+static GPtrArray *described_cases(void)
 {
     QTestState *qts = qtest_init("-M none");
-    g_autoptr(QDict) reply = qtest_qmp(qts,
-        "{'execute': 'query-sgi-machines'}");
-    QDict *catalogue = qdict_get_qdict(reply, "return");
-    QList *offerings = qdict_get_qlist(catalogue, "offerings");
+    g_autoptr(QList) configurations = sgi_query_configurations(qts);
     g_autoptr(GHashTable) largest = g_hash_table_new_full(
         g_str_hash, g_str_equal, g_free, NULL);
-    g_autoptr(GHashTable) offered = g_hash_table_new(g_str_hash, g_str_equal);
+    g_autoptr(GHashTable) known = g_hash_table_new(g_str_hash, g_str_equal);
     g_autoptr(GList) topologies = NULL;
     GPtrArray *cases = g_ptr_array_new();
     const QListEntry *entry;
 
-    QLIST_FOREACH_ENTRY(offerings, entry) {
-        QDict *offering = qobject_to(QDict, qlist_entry_obj(entry));
-        char *name;
-        QDict *best;
+    QLIST_FOREACH_ENTRY(configurations, entry) {
+        QDict *c = qobject_to(QDict, qlist_entry_obj(entry));
+        const char *name = qdict_get_str(qdict_get_qdict(c, "topology"),
+                                         "name");
+        QDict *best = g_hash_table_lookup(largest, name);
 
-        /* Another target's machine does not exist in this binary. */
-        if (!g_str_equal(qdict_get_str(offering, "target"), "mips64")) {
-            continue;
-        }
         /* The Indigo has no serial part; its tests cover its inputs. */
-        if (g_strcmp0(qdict_get_try_str(offering, "launch-recipe"),
-                      "ip20") == 0 ||
-            g_strcmp0(qdict_get_try_str(offering, "launch-recipe"),
-                      "ip12") == 0) {
+        if (g_str_equal(qdict_get_str(c, "machine"), "indigo") ||
+            g_str_equal(qdict_get_str(c, "machine"), "indigo-r3000")) {
             continue;
         }
-        name = g_strdup(qdict_get_str(offering, "topology"));
-        best = g_hash_table_lookup(largest, name);
-
-        g_hash_table_add(offered,
-                         (gpointer)qdict_get_str(offering, "topology"));
-        if (!best || larger_offering(offering, best)) {
-            g_hash_table_insert(largest, name, offering);
-        } else {
-            g_free(name);
+        g_hash_table_add(known, (gpointer)name);
+        if (!best || larger_configuration(c, best)) {
+            g_hash_table_insert(largest, g_strdup(name), c);
         }
     }
     for (size_t i = 0; i < G_N_ELEMENTS(topology_extras); i++) {
-        if (!g_hash_table_contains(offered, topology_extras[i].topology)) {
-            g_error("launch extra names topology %s, which the catalogue "
-                    "does not offer", topology_extras[i].topology);
+        if (!g_hash_table_contains(known, topology_extras[i].topology)) {
+            g_error("launch extra names topology %s, which the emulator "
+                    "does not describe", topology_extras[i].topology);
         }
     }
     for (size_t i = 0; i < G_N_ELEMENTS(quick_topologies); i++) {
-        if (!g_hash_table_contains(offered, quick_topologies[i])) {
-            g_error("quick topology %s is not offered by the catalogue",
+        if (!g_hash_table_contains(known, quick_topologies[i])) {
+            g_error("quick topology %s is not described",
                     quick_topologies[i]);
         }
     }
     topologies = g_list_sort_with_data(g_hash_table_get_keys(largest),
                                        compare_names, NULL);
     for (GList *t = topologies; t; t = t->next) {
-        QDict *offering = g_hash_table_lookup(largest, t->data);
-        const TopologyExtra *extra =
-            topology_extra(qdict_get_str(offering, "topology"));
-        QDict *memory = qdict_get_qdict(offering, "memory-per-node-mib");
+        QDict *configuration = g_hash_table_lookup(largest, t->data);
+        const TopologyExtra *extra = topology_extra(t->data);
+        QDict *memory = qdict_get_qdict(configuration, "memory");
         MachineCase *c;
         const QListEntry *net;
 
-        if (sgi_launch_is_thorough_only(qdict_get_int(offering, "smp")) ||
+        if (sgi_launch_is_thorough_only(qdict_get_int(configuration, "smp")) ||
             (!g_test_slow() && !topology_is_quick(t->data))) {
             continue;
         }
         c = g_new0(MachineCase, 1);
         c->name = g_strdup(t->data);
-        c->nodes = qdict_get_int(offering, "nodes");
-        c->ip35 = boot_flash_is_ip35(offering);
-        c->ip32 = qdict_haskey(offering, "launch-recipe") &&
-                  g_str_equal(qdict_get_str(offering, "launch-recipe"),
-                              "ip32");
+        c->nodes = qdict_get_int(configuration, "nodes");
+        c->ip35 = boot_flash_is_ip35(configuration);
+        c->ip32 = g_str_has_prefix(qdict_get_str(configuration, "machine"), "o2");
         c->storage = extra && extra->storage;
         c->io9 = extra && extra->io9;
         c->unmarked = extra && extra->unmarked;
-        QLIST_FOREACH_ENTRY(qdict_get_qlist(offering, "networks"), net) {
+        QLIST_FOREACH_ENTRY(qdict_get_qlist(configuration, "networks"), net) {
             QDict *mac = qdict_get_qdict(qobject_to(QDict,
                                          qlist_entry_obj(net)), "mac");
 
@@ -1069,21 +1053,21 @@ static GPtrArray *catalogue_cases(void)
                 c->offsets[c->derived++] = qdict_get_int(mac, "offset");
             }
         }
-        int64_t mib = qdict_get_int(memory, "default") *
-                      qdict_get_int(offering, "nodes");
+        int64_t mib = qdict_get_int(memory, "default-mib") *
+                      qdict_get_int(configuration, "nodes");
 
         /*
-         * A catalogue total above a builder host's memory is mapped without
+         * A total above a builder host's memory is mapped without
          * a reservation: plain -m asks the kernel for it all at once and the
          * overcommit heuristic refuses what exceeds RAM plus swap, though
          * this test never touches the pages.
          */
         c->args = g_strdup_printf(
             "%s%s -cpu %s -smp %" PRId64 " %s%" PRId64 "M",
-            qdict_get_str(offering, "machine-options"),
+            qdict_get_str(configuration, "options"),
             extra ? extra->machine_options : "",
-            qdict_get_str(offering, "default-cpu-model"),
-            qdict_get_int(offering, "smp"),
+            qdict_get_str(configuration, "cpu"),
+            qdict_get_int(configuration, "smp"),
             mib >= 16384 ? "-machine memory-backend=ram -object "
             "memory-backend-ram,reserve=off,id=ram,size=" : "-m ", mib);
         g_ptr_array_add(cases, c);
@@ -1113,7 +1097,7 @@ int main(int argc, char **argv)
     GPtrArray *cases;
 
     g_test_init(&argc, &argv, NULL);
-    cases = catalogue_cases();
+    cases = described_cases();
     g_ptr_array_add(cases, &slot_graphics_case);
     for (guint i = 0; i < cases->len; i++) {
         MachineCase *c = g_ptr_array_index(cases, i);

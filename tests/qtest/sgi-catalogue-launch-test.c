@@ -1,18 +1,16 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * Launch every offering query-sgi-machines lists, by its id, from its
- * catalogue data: machine-options, storage bindings, processor, CPU count
- * and memory.
- * The IP32 recipe supplies original synthetic ROM and identity inputs and
- * the selected CPU tuple. All launches use -nodefaults. A topology with
+ * Launch every machine query-sgi-machines describes from its description
+ * alone: each topology, population and processor, with its stores and
+ * memory. All launches use -nodefaults. A topology with
  * graphics slots is launched again with a pipe in its first slot and the
- * graphics record's machine-properties. Any other unadvertised required
- * input fails here, as does an unlisted SCSI adapter the machine builds.
+ * graphics record's machine-properties. A required input the description
+ * omits fails here, as does an unlisted SCSI adapter the machine builds.
  */
 
 #include "qemu/osdep.h"
 #include "libqtest.h"
-#include "sgi-o2-product-fixture.h"
+#include "sgi-configurations.h"
 #include "sgi-test.h"
 #include "sgi-l1-l2-stub.h"
 #include "qobject/qdict.h"
@@ -20,11 +18,11 @@
 #include "qobject/qnum.h"
 #include "qobject/qstring.h"
 
-static QDict *catalogue;
+static QList *configurations;
 static char *directory;
 
 typedef struct Launch {
-    QDict *offering;
+    QDict *configuration;
     /* With a pipe from the topology's graphics record. */
     bool pipe;
     /*
@@ -32,7 +30,7 @@ typedef struct Launch {
      * no model, rather than one on the default network only.
      */
     bool all_networks;
-    /* Memory per node in MiB; 0 for the offering's default. */
+    /* Memory per node in MiB; 0 for the configuration's default. */
     int64_t memory_mib;
     /* With a disk on every target of every listed SCSI bus. */
     bool scsi_targets;
@@ -43,23 +41,9 @@ typedef struct Launch {
     void (*test)(const void *launch);
 } Launch;
 
-static QDict *topology_record(const char *name)
-{
-    const QListEntry *e;
-
-    QLIST_FOREACH_ENTRY(qdict_get_qlist(catalogue, "topologies"), e) {
-        QDict *t = qobject_to(QDict, qlist_entry_obj(e));
-
-        if (g_str_equal(qdict_get_str(t, "name"), name)) {
-            return t;
-        }
-    }
-    g_assert_not_reached();
-}
-
 /*
- * A zeroed file for storage item @name of @size bytes, numbered so that the
- * name stays short: an offering id grows with its node count, past 255 bytes.
+ * A zeroed file for store @name of @size bytes, numbered so that the
+ * name stays short: a configuration id grows with its node count, past 255 bytes.
  */
 static char *make_store(const char *name, uint64_t size)
 {
@@ -259,7 +243,7 @@ static int run_qemu(GPtrArray *args, const char *commands,
     "{\"command-line\":\"info qtree\"}}\n"
 
 /*
- * A launcher attaches disks only to the SCSI buses the offering lists, so
+ * A launcher attaches disks only to the SCSI buses described, so
  * each listed bus must exist, and a machine that builds a QLogic adapter
  * must list at least one. @out holds the QTREE reply, whose text escapes
  * each line end as \r\n.
@@ -267,7 +251,7 @@ static int run_qemu(GPtrArray *args, const char *commands,
 static void check_scsi_adapters(QDict *o, const char *machine,
                                 const char *out)
 {
-    QList *adapters = qdict_get_qlist(o, "scsi-adapters");
+    QList *adapters = qdict_get_qlist(o, "scsi-buses");
     const QListEntry *e;
 
     QLIST_FOREACH_ENTRY(adapters, e) {
@@ -288,13 +272,13 @@ static void check_scsi_adapters(QDict *o, const char *machine,
     }
 }
 
-/* A disk on every target the offering lists for each of its buses. */
+/* A disk on every target of each described bus. */
 static void append_scsi_targets(GPtrArray *args, QDict *o)
 {
     const QListEntry *a, *t;
     unsigned int i = 0;
 
-    QLIST_FOREACH_ENTRY(qdict_get_qlist(o, "scsi-adapters"), a) {
+    QLIST_FOREACH_ENTRY(qdict_get_qlist(o, "scsi-buses"), a) {
         QDict *adapter = qobject_to(QDict, qlist_entry_obj(a));
 
         QLIST_FOREACH_ENTRY(qdict_get_qlist(adapter, "targets"), t) {
@@ -319,8 +303,8 @@ static void append_scsi_targets(GPtrArray *args, QDict *o)
     "{\"command-line\":\"info network\"}}\n"
 
 /*
- * Bind a user-mode backend to the offering's default network the way a
- * launcher does from the catalogue alone: a -net nic naming the entry's
+ * Bind a user-mode backend to the default network the way a
+ * launcher does from the description alone: a -net nic naming the entry's
  * model, and where the address is derived, the derived default through
  * the entry's option, which QEMU must accept. With @all, bind every
  * listed network instead, in catalogue order, each by a -net nic naming
@@ -374,7 +358,7 @@ static void append_networks(GPtrArray *args, QDict *o, bool all)
 }
 
 /*
- * Every onboard Ethernet the offering lists exists with the model it
+ * Every onboard Ethernet described exists with the model it
  * names and, where derived, its address, and the default one carries
  * the backend bound above. With @all, each derived NIC carries the
  * backend bound for its own catalogue position. @out holds the NETWORK
@@ -412,14 +396,13 @@ static void check_networks(QDict *o, const char *machine, const char *out,
 }
 
 /*
- * The offering's processor part, CPU count and memory, as the catalogue
- * lists them; @memory_mib replaces the default per-node memory.
+ * The processor part, CPU count and memory the description gives; @memory_mib replaces the default per-node memory.
  */
 static void append_cpu_memory(GPtrArray *args, QDict *o, int64_t memory_mib)
 {
     int64_t nodes = qdict_get_int(o, "nodes");
-    QDict *memory = qdict_get_qdict(o, "memory-per-node-mib");
-    const char *part = qdict_get_str(o, "default-cpu-model");
+    QDict *memory = qdict_get_qdict(o, "memory");
+    const char *part = qdict_get_str(o, "cpu");
     int64_t ram_mib;
 
     g_ptr_array_add(args, g_strdup("-cpu"));
@@ -428,11 +411,11 @@ static void append_cpu_memory(GPtrArray *args, QDict *o, int64_t memory_mib)
     g_ptr_array_add(args, g_strdup_printf("%" PRId64,
                                           qdict_get_int(o, "smp")));
     /*
-     * From 16 GiB up (the Origin 3400 and 3800 offerings) a builder host
+     * From 16 GiB up (the Origin 3400 and 3800) a builder host
      * cannot back one plain -m reservation, so those launches map their
      * RAM unreserved.
      */
-    ram_mib = (memory_mib ? memory_mib : qdict_get_int(memory, "default")) *
+    ram_mib = (memory_mib ? memory_mib : qdict_get_int(memory, "default-mib")) *
               nodes;
     if (ram_mib >= 16 * 1024) {
         g_autofree char *ram =
@@ -448,33 +431,30 @@ static void append_cpu_memory(GPtrArray *args, QDict *o, int64_t memory_mib)
     }
 }
 
-static unsigned offering_l1_links(QDict *o);
+static unsigned count_l1_signals(QDict *o);
 
 static void test_launch(const void *opaque)
 {
     const Launch *l = opaque;
-    QDict *o = l->offering;
-    const char *topology = qdict_get_str(o, "topology");
+    QDict *o = l->configuration;
+    QDict *topology = qdict_get_qdict(o, "topology");
     int64_t nodes = qdict_get_int(o, "nodes");
-    QDict *graphics = qdict_get_qdict(topology_record(topology), "graphics");
+    QDict *graphics = qdict_get_qdict(topology, "graphics");
     QDict *machine_properties = graphics ?
         qdict_get_qdict(graphics, "machine-properties") : NULL;
-    /*
-     * Every offering launches as the catalogue gives it, with no -cpu
-     * properties: an IP53 runtime profile and the Origin 3900's Cx-brick
-     * node board both fit their R16000s themselves.
-     */
-    bool ip32 = qdict_haskey(o, "launch-recipe") &&
-                g_str_equal(qdict_get_str(o, "launch-recipe"), "ip32");
+    QDict *firmware = qobject_to(QDict, qlist_peek(
+        qdict_get_qlist(topology, "firmware")));
+    const char *rom_property = qdict_get_try_str(firmware, "property");
+    bool prom_stored = false;
     /*
      * An Origin 2000 with a pipe needs a keyboard for its X server, which
-     * only the BaseIO-G's MediaIO carries: the catalogue launch must
-     * build it, whatever the catalogue's record says.
+     * only the BaseIO-G's MediaIO carries: the launch must build it,
+     * whatever the description says.
      */
     bool mediaio = l->pipe &&
-                   g_str_equal(qdict_get_str(o, "product"), "origin2000");
+                   g_str_equal(qdict_get_str(o, "machine"), "origin2000");
     g_autoptr(GString) machine = g_string_new(
-        qdict_get_str(o, "machine-options"));
+        qdict_get_str(o, "options"));
     g_autoptr(GPtrArray) args = g_ptr_array_new_with_free_func(g_free);
     g_autoptr(GPtrArray) files = g_ptr_array_new_with_free_func(g_free);
     g_autoptr(GPtrArray) l2_stubs = g_ptr_array_new();
@@ -482,14 +462,9 @@ static void test_launch(const void *opaque)
     g_autofree char *out = NULL, *err = NULL;
     const QListEntry *e;
     int status;
-    O2ProductTest product = { 0 };
 
-    if (ip32) {
-        o2_product_prepare(&product);
-        g_string_append(machine, strchr(product.machine, ','));
-    }
     g_ptr_array_add(args, g_strdup(qtest_qemu_binary(NULL)));
-    QLIST_FOREACH_ENTRY(qdict_get_qlist(o, "storage"), e) {
+    QLIST_FOREACH_ENTRY(qdict_get_qlist(o, "stores"), e) {
         QDict *item = qobject_to(QDict, qlist_entry_obj(e));
         const char *name = qdict_get_str(item, "name");
         char *path = make_store(name, qdict_get_int(item, "size"));
@@ -501,15 +476,19 @@ static void test_launch(const void *opaque)
             name, path, qdict_get_bool(item, "read-only") ?
             ",read-only=on" : ""));
         g_ptr_array_add(files, path);
+        prom_stored |= g_str_equal(qdict_get_str(item, "initial"),
+                                   "boot-prom");
     }
-    /* The Indigo's PROM is read-only, so no store holds it: -bios does. */
-    if (g_strcmp0(qdict_get_try_str(o, "launch-recipe"), "ip20") == 0 ||
-        g_strcmp0(qdict_get_try_str(o, "launch-recipe"), "ip12") == 0) {
-        char *path = make_store("prom", qdict_get_int(
-            qdict_get_qdict(o, "firmware"), "size"));
+    /* A PROM no store holds, or that a machine property takes as well. */
+    if (rom_property || !prom_stored) {
+        char *path = make_store("prom", qdict_get_int(firmware, "size"));
 
-        g_ptr_array_add(args, g_strdup("-bios"));
-        g_ptr_array_add(args, g_strdup(path));
+        if (rom_property) {
+            g_string_append_printf(machine, ",%s=%s", rom_property, path);
+        } else {
+            g_ptr_array_add(args, g_strdup("-bios"));
+            g_ptr_array_add(args, g_strdup(path));
+        }
         g_ptr_array_add(files, path);
     }
     if (l->pipe) {
@@ -576,11 +555,11 @@ static void test_launch(const void *opaque)
         append_scsi_targets(args, o);
     }
     if (l->board_card) {
-        append_board_cards(args, topology_record(topology));
+        append_board_cards(args, topology);
     }
     g_ptr_array_add(args, NULL);
 
-    bool check_l1_behav = !l->memory_mib && offering_l1_links(o);
+    bool check_l1_behav = !l->memory_mib && count_l1_signals(o);
     g_autoptr(GString) qmp = g_string_new(NULL);
 
     if (mediaio) {
@@ -611,9 +590,6 @@ static void test_launch(const void *opaque)
     for (guint i = 0; i < files->len; i++) {
         unlink(g_ptr_array_index(files, i));
     }
-    if (ip32) {
-        o2_product_cleanup(&product);
-    }
     if (status) {
         g_test_message("%s refused: %s", machine->str, err);
     }
@@ -641,8 +617,8 @@ static void test_launch(const void *opaque)
     }
 }
 
-/* How many l2-link lines the offering lists. */
-static unsigned offering_l2_links(QDict *o)
+/* How many l2-link lines @o has. */
+static unsigned count_l2_links(QDict *o)
 {
     const QListEntry *e;
     unsigned count = 0;
@@ -655,14 +631,14 @@ static unsigned offering_l2_links(QDict *o)
     return count;
 }
 
-static unsigned offering_node_ioc3_lines(QDict *o);
+static unsigned count_node_ioc3_lines(QDict *o);
 static void append_node_ioc3_args(GPtrArray *args, QDict *o,
                                   GPtrArray *wanted);
 static void check_node_ioc3_lines(QTestState *qts, QDict *o,
                                   GPtrArray *wanted);
 
 /*
- * The l1-node-link and l1-signals lines of an offering, applied as a
+ * The l1-node-link and l1-signals lines of a machine, applied as a
  * launcher does with the firmware setting on: every C-brick controller
  * the lines name is built as a link to a board, and no other. The
  * l1-board and l1-cable lines bind nothing and are not applied.
@@ -670,10 +646,10 @@ static void check_node_ioc3_lines(QTestState *qts, QDict *o,
 static void test_l1_links(const void *opaque)
 {
     const Launch *l = opaque;
-    QDict *o = l->offering;
-    bool check_ioc3 = offering_node_ioc3_lines(o) > 0;
+    QDict *o = l->configuration;
+    bool check_ioc3 = count_node_ioc3_lines(o) > 0;
     g_autoptr(GString) machine = g_string_new(
-        qdict_get_str(o, "machine-options"));
+        qdict_get_str(o, "options"));
     g_autoptr(GPtrArray) args = g_ptr_array_new_with_free_func(g_free);
     g_autoptr(GPtrArray) paths = g_ptr_array_new_with_free_func(g_free);
     g_autoptr(GPtrArray) ioc3_wanted = g_ptr_array_new();
@@ -741,8 +717,8 @@ static void test_l1_links(const void *opaque)
     unlink(prom);
 }
 
-/* How many l1-signals lines the offering lists. */
-static unsigned offering_l1_links(QDict *o)
+/* How many l1-signals lines @o has. */
+static unsigned count_l1_signals(QDict *o)
 {
     const QListEntry *e;
     unsigned count = 0;
@@ -755,8 +731,8 @@ static unsigned offering_l1_links(QDict *o)
     return count;
 }
 
-/* How many second-node IOC3 port A lines the offering lists. */
-static unsigned offering_node_ioc3_lines(QDict *o)
+/* How many second-node IOC3 port A lines @o has. */
+static unsigned count_node_ioc3_lines(QDict *o)
 {
     const QListEntry *e;
     unsigned count = 0;
@@ -770,33 +746,6 @@ static unsigned offering_node_ioc3_lines(QDict *o)
     return count;
 }
 
-/* The module index of the IO7 I/O board whose host is @node, or -1. */
-static int64_t io7_module_of_node(QDict *o, int64_t node)
-{
-    QDict *topology = topology_record(qdict_get_str(o, "topology"));
-    QList *attachments = qdict_get_qlist(topology, "xio-attachments");
-    const QListEntry *e;
-
-    QLIST_FOREACH_ENTRY(qdict_get_qlist(topology, "io-boards"), e) {
-        QDict *board = qobject_to(QDict, qlist_entry_obj(e));
-        QDict *attachment;
-        const QListEntry *a = QTAILQ_FIRST(&attachments->head);
-
-        if (!g_str_equal(qdict_get_str(board, "preset"), "io7") ||
-            !qdict_haskey(board, "attachment")) {
-            continue;
-        }
-        for (int64_t i = 0; i < qdict_get_int(board, "attachment"); i++) {
-            a = QTAILQ_NEXT(a, next);
-        }
-        attachment = qobject_to(QDict, qlist_entry_obj(a));
-        if (qdict_get_int(attachment, "node-index") == node) {
-            return qdict_get_int(board, "module-index");
-        }
-    }
-    return -1;
-}
-
 static char *qom_string(QTestState *qts, const char *path, const char *prop)
 {
     g_autoptr(QDict) reply = qtest_qmp(
@@ -805,6 +754,23 @@ static char *qom_string(QTestState *qts, const char *path, const char *prop)
 
     g_assert_true(qdict_haskey(reply, "return"));
     return g_strdup(qdict_get_str(reply, "return"));
+}
+
+/* The IO7 of the I-brick on @node: the I-bricks are in node order. */
+static char *io7_path(QTestState *qts, int64_t node)
+{
+    for (unsigned int module = 0; module < 32; module++) {
+        g_autofree char *path = g_strdup_printf("/machine/module%u/io7",
+                                                module);
+        g_autoptr(QDict) reply = qtest_qmp(
+            qts, "{'execute':'qom-list','arguments':{'path':%s}}", path);
+
+        if (qdict_haskey(reply, "return")) {
+            return g_strdup_printf("/machine/module%" PRId64 "/io7",
+                                   module + node);
+        }
+    }
+    g_assert_not_reached();
 }
 
 static void append_node_ioc3_args(GPtrArray *args, QDict *o,
@@ -853,20 +819,18 @@ static void check_node_ioc3_lines(QTestState *qts, QDict *o,
     for (guint i = 0; i < wanted->len; i++) {
         QDict *line = g_ptr_array_index(wanted, i);
         bool record = g_str_equal(qdict_get_str(line, "kind"), "record");
-        int64_t module = io7_module_of_node(o, qdict_get_int(line, "node"));
-        g_autofree char *path = g_strdup_printf("/machine/module%" PRId64
-                                                "/io7", module);
+        g_autofree char *path = io7_path(qts, qdict_get_int(line, "node"));
         g_autofree char *got = NULL;
 
-        g_assert_cmpint(module, >=, 0);
         /* The record line's name is its port's name and "-record". */
         g_assert_true(g_str_has_suffix(qdict_get_str(line, "name"), "-record")
                       == record);
         got = qom_string(qts, path, record ? "record-a" : "chardev-a");
         g_assert_cmpstr(got, ==, qdict_get_str(line, "chardev"));
     }
-    QLIST_FOREACH_ENTRY(qdict_get_qlist(o, "scsi-adapters"), e) {
+    QLIST_FOREACH_ENTRY(qdict_get_qlist(o, "scsi-buses"), e) {
         QDict *adapter = qobject_to(QDict, qlist_entry_obj(e));
+        g_autofree char *io7 = NULL;
         g_autofree char *card = NULL;
         g_autoptr(QDict) reply = NULL;
         const QListEntry *c;
@@ -875,8 +839,8 @@ static void check_node_ioc3_lines(QTestState *qts, QDict *o,
         if (!qdict_haskey(adapter, "node")) {
             continue;
         }
-        card = g_strdup_printf("/machine/module%" PRId64 "/io7/fibre-channel",
-            io7_module_of_node(o, qdict_get_int(adapter, "node")));
+        io7 = io7_path(qts, qdict_get_int(adapter, "node"));
+        card = g_strdup_printf("%s/fibre-channel", io7);
         reply = qtest_qmp(qts, "{'execute':'qom-list','arguments':"
                           "{'path':%s}}", card);
         g_assert_true(qdict_haskey(reply, "return"));
@@ -890,13 +854,13 @@ static void check_node_ioc3_lines(QTestState *qts, QDict *o,
 }
 
 /*
- * The second-node IOC3 lines of an offering, backed as a launcher does: each
+ * The second-node IOC3 lines of a machine, backed as a launcher does: each
  * must reach its I-brick's IOC3, and each SCSI adapter must be on that bus.
  */
 static void test_node_ioc3_lines(const void *opaque)
 {
     const Launch *l = opaque;
-    QDict *o = l->offering;
+    QDict *o = l->configuration;
     g_autoptr(GPtrArray) args = g_ptr_array_new_with_free_func(g_free);
     g_autoptr(GPtrArray) wanted = g_ptr_array_new();
     g_autofree char *prom = make_store("prom", 1476264);
@@ -904,7 +868,7 @@ static void test_node_ioc3_lines(const void *opaque)
     QTestState *qts;
 
     g_ptr_array_add(args, g_strdup("-M"));
-    g_ptr_array_add(args, g_strdup(qdict_get_str(o, "machine-options")));
+    g_ptr_array_add(args, g_strdup(qdict_get_str(o, "options")));
     append_node_ioc3_args(args, o, wanted);
     append_cpu_memory(args, o, 0);
     for (const char *const *word = (const char *const[]) {
@@ -920,39 +884,23 @@ static void test_node_ioc3_lines(const void *opaque)
     unlink(prom);
 }
 
-/* Whether this binary builds @product, so a configured-out one is skipped. */
-static bool machine_built(QTestState *qts, const char *product)
-{
-    g_autoptr(QDict) reply = qtest_qmp(qts, "{'execute':'query-machines'}");
-    const QListEntry *e;
-
-    QLIST_FOREACH_ENTRY(qdict_get_qlist(reply, "return"), e) {
-        QDict *m = qobject_to(QDict, qlist_entry_obj(e));
-
-        if (g_str_equal(qdict_get_str(m, "name"), product)) {
-            return true;
-        }
-    }
-    return false;
-}
-
 static void run_launch(const void *opaque)
 {
     const Launch *l = opaque;
 
-    if (!sgi_skip_if_host_too_small(qdict_get_int(l->offering, "nodes"))) {
+    if (!sgi_skip_if_host_too_small(qdict_get_int(l->configuration, "nodes"))) {
         l->test(l);
     }
 }
 
-/* Representative offerings for quick runs; thorough tests every one. */
-static const char * const quick_offerings[] = {
+/* Representative machines for quick runs; thorough tests every one. */
+static const char * const quick_ids[] = {
     "fuel.1",
     "indigo-ip12.1",
     "indigo-ip20.1",
-    "o2.1",
+    "o2.1.r12000-400mhz-2mb",
     "o2.1.r5000-200mhz-1mb",
-    "o2plus.1",
+    "o2plus.1.r12000-400mhz-2mb",
     "octane.1",
     "octane2.2",
     "onyx2-deskside.1",
@@ -974,10 +922,10 @@ static const char * const quick_offerings[] = {
     "origin3900-ip53.4-4-4-4",
 };
 
-static bool offering_is_quick(const char *id)
+static bool id_is_quick(const char *id)
 {
-    for (size_t i = 0; i < G_N_ELEMENTS(quick_offerings); i++) {
-        if (g_str_equal(id, quick_offerings[i])) {
+    for (size_t i = 0; i < G_N_ELEMENTS(quick_ids); i++) {
+        if (g_str_equal(id, quick_ids[i])) {
             return true;
         }
     }
@@ -1000,7 +948,6 @@ int main(int argc, char **argv)
     g_autoptr(GPtrArray) launches = g_ptr_array_new_with_free_func(g_free);
     const QListEntry *e;
     QTestState *qts;
-    QDict *reply;
     int result;
 
     g_test_init(&argc, &argv, NULL);
@@ -1008,49 +955,38 @@ int main(int argc, char **argv)
     g_assert_nonnull(directory);
 
     qts = qtest_init("-M none");
-    reply = qtest_qmp(qts, "{'execute':'query-sgi-machines'}");
-    catalogue = qobject_ref(qdict_get_qdict(reply, "return"));
-    qobject_unref(reply);
+    configurations = sgi_query_configurations(qts);
+    qtest_quit(qts);
 
     /*
-     * One launch per offering id. An id is unique, so the processor
-     * options and populations that share a -M value each launch, and an
-     * offering that needs more than its -M value to launch (the four
-     * Origin 300 splits of two totals) cannot be missed. A pipe goes in
-     * once per topology, on its first offering: what a pipe needs is the
-     * topology's, not the population's.
+     * A pipe goes in once per topology, on its first configuration: what a
+     * pipe needs is the topology's, not the population's.
      */
-    QLIST_FOREACH_ENTRY(qdict_get_qlist(catalogue, "offerings"), e) {
+    QLIST_FOREACH_ENTRY(configurations, e) {
         QDict *o = qobject_to(QDict, qlist_entry_obj(e));
         const char *id = qdict_get_str(o, "id");
-        const char *topology = qdict_get_str(o, "topology");
+        QDict *described = qdict_get_qdict(o, "topology");
+        const char *topology = qdict_get_str(described, "name");
+        const char *type = qdict_get_str(o, "machine");
         QDict *graphics;
+        bool is_o2;
 
-        g_assert_false(g_hash_table_contains(seen, id));
-        g_hash_table_add(seen, (gpointer)id);
-        g_assert_nonnull(topology_record(topology));
-        /*
-         * Another target runs this offering, even where this binary has a
-         * machine of the name (the Magnum).
-         */
-        if (!g_str_equal(qdict_get_str(o, "target"), "mips64") ||
-            sgi_launch_is_thorough_only(qdict_get_int(o, "smp")) ||
-            (!g_test_slow() && !offering_is_quick(id)) ||
-            !machine_built(qts, qdict_get_str(o, "product"))) {
+        g_assert_true(g_hash_table_add(seen, (gpointer)id));
+        if (sgi_launch_is_thorough_only(qdict_get_int(o, "smp")) ||
+            (!g_test_slow() && !id_is_quick(id))) {
             continue;
         }
-        bool is_o2 = g_str_has_prefix(qdict_get_str(o, "machine-options"),
-                                      "o2");
+        is_o2 = g_str_has_prefix(type, "o2");
         Launch *base = g_new0(Launch, 1);
         g_autofree char *base_path = NULL;
 
-        graphics = qdict_get_qdict(topology_record(topology), "graphics");
-        base->offering = o;
+        graphics = qdict_get_qdict(described, "graphics");
+        base->configuration = o;
         if (graphics && !g_hash_table_contains(piped, topology)) {
             g_hash_table_add(piped, (gpointer)topology);
             base->pipe = true;
         }
-        base->l2_links = offering_l2_links(o) > 0;
+        base->l2_links = count_l2_links(o) > 0;
         base->all_networks = qlist_size(qdict_get_qlist(o, "networks")) > 1;
         if (is_o2) {
             base->scsi_targets = true;
@@ -1062,29 +998,27 @@ int main(int argc, char **argv)
         g_strdelimit(base_path + strlen("/sgi-catalogue-launch/"), ",=", '-');
         add_launch(base_path, base, test_launch);
 
-        if (offering_l1_links(o)) {
+        if (count_l1_signals(o)) {
             Launch *l = g_new0(Launch, 1);
             g_autofree char *path = g_strdup_printf(
                 "/sgi-catalogue-launch/%s/l1-links", id);
 
-            l->offering = o;
+            l->configuration = o;
             g_ptr_array_add(launches, l);
             g_strdelimit(path + strlen("/sgi-catalogue-launch/"), ",=",
                          '-');
             add_launch(path, l, test_l1_links);
         }
-        /* Every memory size once per O2 product (o2 and o2plus). */
+        /* Every memory size once per O2 machine type. */
         if (is_o2) {
-            const char *product = qdict_get_str(o, "product");
-
-            if (!g_hash_table_contains(o2_mem_tested, product)) {
-                QDict *memory = qdict_get_qdict(o, "memory-per-node-mib");
-                QList *accepted = qdict_get_qlist(memory, "accepted");
-                int64_t def_mib = qdict_get_int(memory, "default");
+            if (!g_hash_table_contains(o2_mem_tested, type)) {
+                QDict *memory = qdict_get_qdict(o, "memory");
+                QList *accepted = qdict_get_qlist(memory, "accepted-mib");
+                int64_t def_mib = qdict_get_int(memory, "default-mib");
                 int64_t min_mib = INT64_MAX, max_mib = 0;
                 const QListEntry *m;
 
-                g_hash_table_add(o2_mem_tested, (gpointer)product);
+                g_hash_table_add(o2_mem_tested, (gpointer)type);
                 QLIST_FOREACH_ENTRY(accepted, m) {
                     int64_t mib = 0;
 
@@ -1109,7 +1043,7 @@ int main(int argc, char **argv)
                     l = g_new0(Launch, 1);
                     path = g_strdup_printf("/sgi-catalogue-launch/%s/memory-%"
                                            PRId64, id, mib);
-                    l->offering = o;
+                    l->configuration = o;
                     l->memory_mib = mib;
                     g_ptr_array_add(launches, l);
                     g_strdelimit(path + strlen("/sgi-catalogue-launch/"), ",=",
@@ -1118,25 +1052,24 @@ int main(int argc, char **argv)
                 }
             }
         }
-        if (offering_node_ioc3_lines(o) && !offering_l1_links(o)) {
+        if (count_node_ioc3_lines(o) && !count_l1_signals(o)) {
             Launch *l = g_new0(Launch, 1);
             g_autofree char *path = g_strdup_printf(
                 "/sgi-catalogue-launch/%s/node-ioc3-lines", id);
 
-            l->offering = o;
+            l->configuration = o;
             g_ptr_array_add(launches, l);
             g_strdelimit(path + strlen("/sgi-catalogue-launch/"), ",=",
                          '-');
             add_launch(path, l, test_node_ioc3_lines);
         }
     }
-    for (size_t i = 0; i < G_N_ELEMENTS(quick_offerings); i++) {
-        g_assert_true(g_hash_table_contains(seen, quick_offerings[i]));
+    for (size_t i = 0; i < G_N_ELEMENTS(quick_ids); i++) {
+        g_assert_true(g_hash_table_contains(seen, quick_ids[i]));
     }
-    qtest_quit(qts);
 
     result = g_test_run();
-    qobject_unref(catalogue);
+    qobject_unref(configurations);
     g_rmdir(directory);
     g_free(directory);
     return result;

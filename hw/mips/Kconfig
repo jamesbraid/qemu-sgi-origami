@@ -34,6 +34,7 @@ config JAZZ
     select PARALLEL
     select DS1225Y
     select JAZZ_LED
+    select SGI_DESCRIPTION
 
 # The parts this fork models. They are built for the target that runs
 # them and for no other: nothing outside a big-endian 64-bit MIPS guest
@@ -46,6 +47,11 @@ config SGI_DEVICES
 config SGI_CATALOGUE
     bool
     select SGI_BOARD_MAC
+    select SGI_DESCRIPTION
+
+# What query-sgi-machines describes, and the properties that select from it.
+config SGI_DESCRIPTION
+    bool
 
 # The identity properties every SGI machine shares, built once for all targets.
 config SGI_BOARD_MAC

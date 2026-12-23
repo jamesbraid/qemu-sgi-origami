@@ -35,6 +35,7 @@
 #include "migration/vmstate.h"
 #include "hw/mips/sgi/sgi-board-mac.h"
 #include "hw/mips/sgi/net-cable.h"
+#include "hw/mips/sgi/sgi-selection.h"
 #include "hw/mips/sgi/sgi-storage.h"
 #include "qapi/visitor.h"
 
@@ -75,6 +76,8 @@ struct Altix350State {
     GHashTable *storage;
     char *topology_name;
     uint32_t nodes_requested;
+    /* population= and processor=. */
+    SGISelection selection;
 };
 
 static const VMStateDescription vmstate_altix350_tod = {
@@ -231,17 +234,10 @@ static const SGIModelTopology *altix350_resolve(Altix350State *s, Error **errp)
         sgi_model_find_product_topology("altix350", name);
 
     if (!chassis) {
-        g_autoptr(GString) known = g_string_new(NULL);
+        g_autofree char *known = sgi_machine_topology_names("altix350");
 
-        for (const SGIModelTopologyList *e = sgi_model_partial_topologies(); e;
-             e = e->next) {
-            if (sgi_model_topology_matches_product(e->value, "altix350")) {
-                g_string_append_printf(known, "%s%s", known->len ? ", " : "",
-                                       e->value->name);
-            }
-        }
         error_setg(errp, "altix350: unknown topology '%s'; the topologies "
-                   "are %s", name, known->str);
+                   "are %s", name, known);
         return NULL;
     }
     return sgi_model_resolve_population(chassis, s->nodes_requested, errp);
@@ -402,7 +398,7 @@ static unsigned altix350_check_flash(Altix350State *s,
                        "both back the flash", name);
         }
     }
-    sgi_storage_check(s->storage, name, "altix350", t, &error_fatal);
+    sgi_storage_check(s->storage, name, t, &error_fatal);
     if (bound) {
         sgi_storage_check_boot_prom(name, bios, bound, nodes, false,
                                     &error_fatal);
@@ -445,6 +441,7 @@ static void altix350_init(MachineState *machine)
         error_setg(&error_fatal,
                    "altix350: direct kernel loading is not supported");
     }
+    sgi_selection_check(&s->selection, machine, t->name, nodes, &error_fatal);
     cpus = altix350_population(t, machine->smp.cpus, &error_fatal);
     if (altix350_check_flash(s, t, nodes) == 0 && machine->firmware) {
         filename = qemu_find_file(QEMU_FILE_TYPE_BIOS, machine->firmware);
@@ -593,6 +590,7 @@ static void altix350_set_nodes(Object *obj, Visitor *v, const char *name,
 static void altix350_finalize(Object *obj)
 {
     g_free(ALTIX350_MACHINE(obj)->topology_name);
+    sgi_selection_cleanup(&ALTIX350_MACHINE(obj)->selection);
 }
 
 static void altix350_class_init(ObjectClass *oc, const void *data)
@@ -633,6 +631,8 @@ static void altix350_class_init(ObjectClass *oc, const void *data)
     object_class_property_set_description(oc, "nodes",
         "How many modules the topology builds; defaults to the most it "
         "prints");
+    sgi_selection_class_add_properties(oc,
+        offsetof(Altix350State, selection));
 }
 
 static const TypeInfo altix350_type = {

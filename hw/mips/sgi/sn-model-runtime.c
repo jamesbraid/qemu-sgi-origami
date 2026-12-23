@@ -7,8 +7,6 @@
 #include "qapi/error.h"
 #include "qapi/util.h"
 #include "qemu/cutils.h"
-#include "qemu/keyval.h"
-#include "qobject/qdict.h"
 #include "hw/mips/sgi/sgi-machines.h"
 #include "hw/nvram/sgi-elsc-nvram.h"
 
@@ -1063,39 +1061,6 @@ const SGIModelNodePopulation *sgi_model_default_population(
     return largest;
 }
 
-/*
- * A topology belongs to the product its catalogue record names, or, for a
- * hand-built record, the product its name starts with. The Origin 3200
- * topology belongs to the origin3000 machine, which its name does not
- * start with.
- */
-bool sgi_model_topology_matches_product(const SGIModelTopology *t,
-                                        const char *product)
-{
-    size_t len = strlen(product);
-    size_t name_len = strlen(t->name);
-
-    if (t->product && !strcmp(t->product, product)) {
-        return true;
-    }
-    return name_len >= len && !strncmp(t->name, product, len) &&
-           (t->name[len] == '\0' || t->name[len] == '-');
-}
-
-const SGIModelTopology *sgi_model_product_topology(
-    const SGIMachines *machines, const char *product, const char *name)
-{
-    const SGIModelTopologyList *entry;
-
-    for (entry = machines->topologies; entry; entry = entry->next) {
-        if (!strcmp(entry->value->name, name)) {
-            return sgi_model_topology_matches_product(entry->value, product) ?
-                   entry->value : NULL;
-        }
-    }
-    return NULL;
-}
-
 /* "1, 2, 3 or 4": a chassis's accepted node counts, for a refusal. */
 static char *sgi_model_accepted_node_counts(const SGIModelTopology *t)
 {
@@ -1268,130 +1233,6 @@ const SGIModelTopology *sgi_model_fit_processor_option(
         fitted->ip53_runtime = runtime;
     }
     return fitted;
-}
-
-/* The topology @product builds with no topology=, as its offerings name. */
-static const char *sgi_model_offered_default(const SGIMachines *machines,
-                                             const char *product)
-{
-    const SGIModelOfferingList *entry;
-
-    for (entry = machines->offerings; entry; entry = entry->next) {
-        if (g_str_equal(entry->value->product, product)) {
-            return entry->value->default_topology;
-        }
-    }
-    return NULL;
-}
-
-/* Whether @offering's per-node CPU counts are @text's ("4:2"). */
-static bool sgi_model_offering_has_population(
-    const SGIModelOffering *offering, const char *text)
-{
-    const uint32List *count;
-    const char *at = text;
-
-    for (count = offering->cpus_per_node; count; count = count->next) {
-        const char *end;
-        uint64_t value;
-
-        if (qemu_strtou64(at, &end, 10, &value) < 0 ||
-            value != count->value ||
-            (count->next ? *end != ':' : *end != '\0')) {
-            return false;
-        }
-        at = count->next ? end + 1 : end;
-    }
-    return true;
-}
-
-const SGIModelOffering *sgi_model_resolve_options(const SGIMachines *machines,
-                                                  const char *options,
-                                                  Error **errp)
-{
-    g_autoptr(QDict) args = keyval_parse(options, "type", NULL, errp);
-    const SGIModelOfferingList *entry;
-    const SGIModelTopology *chassis, *view;
-    const QDictEntry *option;
-    const char *product, *name, *nodes_text, *processor;
-    const char *population;
-    uint64_t nodes = 0;
-
-    if (!args) {
-        return NULL;
-    }
-    for (option = qdict_first(args); option;
-         option = qdict_next(args, option)) {
-        const char *key = qdict_entry_key(option);
-
-        if (!g_str_equal(key, "type") && !g_str_equal(key, "topology") &&
-            !g_str_equal(key, "nodes") && !g_str_equal(key, "processor") &&
-            !g_str_equal(key, "population")) {
-            error_setg(errp, "machine option '%s' is not part of a "
-                       "catalogue selection; give only the machine, "
-                       "topology=, nodes=, population= or processor=", key);
-            return NULL;
-        }
-    }
-    product = qdict_get_try_str(args, "type");
-    if (!product) {
-        error_setg(errp, "no machine named in '%s'", options);
-        return NULL;
-    }
-    name = qdict_get_try_str(args, "topology");
-    if (!name) {
-        name = sgi_model_offered_default(machines, product);
-        if (!name) {
-            error_setg(errp, "unknown machine '%s'", product);
-            return NULL;
-        }
-    }
-    nodes_text = qdict_get_try_str(args, "nodes");
-    if (nodes_text &&
-        (qemu_strtou64(nodes_text, NULL, 10, &nodes) < 0 || !nodes ||
-         nodes > UINT32_MAX)) {
-        error_setg(errp, "nodes must be a node board count, not '%s'",
-                   nodes_text);
-        return NULL;
-    }
-    chassis = sgi_model_product_topology(machines, product, name);
-    if (!chassis) {
-        error_setg(errp, "%s has no topology '%s'", product, name);
-        return NULL;
-    }
-    population = qdict_get_try_str(args, "population");
-    if (!population && qdict_haskey(args, "population")) {
-        error_setg(errp, "population must be a string");
-        return NULL;
-    }
-    view = sgi_model_resolve_population(chassis, nodes, errp);
-    if (!view) {
-        return NULL;
-    }
-    processor = qdict_get_try_str(args, "processor");
-    if (processor) {
-        if (!sgi_model_find_processor_option(view, processor, errp)) {
-            return NULL;
-        }
-    } else {
-        processor = view->nodes->value->cpu_slots->value->assembly->id;
-    }
-    for (entry = machines->offerings; entry; entry = entry->next) {
-        const SGIModelOffering *offering = entry->value;
-
-        if (g_str_equal(offering->product, product) &&
-            g_str_equal(offering->topology, chassis->name) &&
-            offering->nodes == QAPI_LIST_LENGTH(view->nodes) &&
-            g_str_equal(offering->processor->id, processor) &&
-            (!population ||
-             sgi_model_offering_has_population(offering, population))) {
-            return offering;
-        }
-    }
-    error_setg(errp, "topology '%s' with %zu node board%s is not offered",
-               chassis->name, QAPI_LIST_LENGTH(view->nodes),
-               QAPI_LIST_LENGTH(view->nodes) == 1 ? "" : "s");
-    return NULL;
 }
 
 bool sgi_model_io_board_has_io_flash(const SGIModelIoBoard *board)

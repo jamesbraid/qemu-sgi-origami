@@ -45,7 +45,7 @@ class ResolutionTests(unittest.TestCase):
             self.assertEqual(model["machine"]["emulation"]["lifecycle"], "implemented")
             self.assertTrue(model["components"])
 
-    def test_chimera_reference_offerings_resolve_but_do_not_export(self):
+    def test_reference_compositions_resolve_but_do_not_export(self):
         checked = _checked()
         references = {
             path.stem: model for path, model in checked

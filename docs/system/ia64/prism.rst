@@ -126,13 +126,12 @@ vanished is not *established*: run 5 changed nothing else, but it is one run.
 The count is an *approximation*.
 
 The machine builds its topology itself and reads the catalogue only for its
-graphics slot. The catalogue lists it as the offering ``prism-power.2-2``
-(``-machine prism,topology=prism-power,nodes=2``) so that the launcher and
+graphics slot. The catalogue lists it as the topology ``prism-power``
+(``-machine prism,topology=prism-power,nodes=2``) so that
 ``qemu-sgi-machine-init`` can make the two flash stores; the flash part
 refuses a store of another size. The XG2N's L1 letter is the catalogue's
 required slot 1 of ``l1-type-code`` (94, 98 or 108), given as
-``--set l1-type-code.1=108``, which the launcher writes as
-``l1-type-code.0=,l1-type-code.1=108``. The
+``-machine l1-type-code.0=,l1-type-code.1=108``. The
 base module's node board is the Altix 350's; the XG2N's board name is
 *unknown*, so the model gives it the same SHub 1 node (an *approximation*).
 
@@ -161,7 +160,7 @@ the XG2N and shows no L1 type letter (*established* as printed). The value 99
 *unknown*; a real Prism's L1 reply or its ``hinv`` output would settle it.
 
 ``l1-type-code`` has the shape of the other slotted settings
-(``chassis-eeprom``, ``board-eeprom``: :ref:`sgi-settings`): a list property,
+(``chassis-eeprom``, ``board-eeprom``: :ref:`sgi-properties`): a list property,
 one entry a module, set as ``l1-type-code.0=,l1-type-code.1=108`` (an empty
 entry is a gap, as the launcher writes one for the other slotted settings).
 Entry 1, the XG2N's, is the L1 type letter as a decimal integer: 108 (``l``),

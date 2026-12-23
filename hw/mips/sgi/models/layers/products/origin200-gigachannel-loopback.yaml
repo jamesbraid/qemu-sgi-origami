@@ -54,7 +54,6 @@ layer:
               - {product: rad4-km, fidelity: implemented, pairing: established}
   data:
     machine:
-      name: Origin 200 GIGAchannel loopback
       model_role: emulation-target
       firmware_config:
         machine_type: 1

@@ -136,7 +136,7 @@ typedef struct SN1NodeState {
     /*
      * The topology's Bedrock node record, set by the machine before
      * realize -- the compiled catalogue this node builds from
-     * (qapi/sgi-machines.json). The machine passes the I/O board's
+     * (qapi/sgi-topologies.json). The machine passes the I/O board's
      * fitted identity through properties before this node realizes.
      */
     const SGIModelNode *model_node;

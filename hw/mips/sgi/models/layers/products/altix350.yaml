@@ -21,7 +21,6 @@ layer:
   memory_kits_per_node: [selected-2g]
   data:
     machine:
-      name: Altix 350
       model_role: emulation-target
       emulation:
         machine_name: altix350
@@ -30,22 +29,10 @@ layer:
         profile: serial
         emulator_constraints: {accepted_bank_sizes_mib: [2048]}
         firmware_payload:
-          argument: -bios
-          path: firmware/snprom-10.54/shub1snprom.bin
           size: '0x600000'
-          sha256: 51ccf9ad830b85ee6c88d6d73d2512322a86454e63db51c57454679283a34617
           read_only: true
           views:
           - {name: reset-window, address: '0xffa00000', payload_offset: '0x0', size: '0x600000'}
           provenance: derived
           sources: ["qemu:docs/system/ia64/altix350.rst#altix350"]
           notes: The unmodified SGI SN PROM image the machine boots, from snprom 10.54 build 70399 (SAL 5.04).
-      harness:
-        console: l1-uart
-        launch_recipe: ia64
-        prom_dialogue: efi-shell
-        default_cpu_model: madison-1600-3m
-        netboot_adapter: none
-        default_topology: altix350
-        supported_guests: [linux]
-        install_media: [disk-image]

@@ -16,7 +16,6 @@ accessibility, size and determinism. They need no build.
 import copy
 import functools
 import hashlib
-import json
 import os
 import pathlib
 import re
@@ -27,9 +26,9 @@ import xml.etree.ElementTree as ET
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
+from sgi_model import catalogue
 from sgi_model import topology_diagram as td
 
-CATALOGUE = ROOT / "hw/mips/sgi/sgi-machines.json"
 PAGES = ROOT / "docs/system/mips/sgi"
 SVG = "{http://www.w3.org/2000/svg}"
 # The most a single diagram may weigh, as the manual's guide promises: 30 KiB,
@@ -38,15 +37,19 @@ MAX_BYTES = 30 * 1024
 BYTES_PER_BRICK = 1536
 
 
-def load():
-    with open(CATALOGUE, encoding="utf-8") as f:
-        return json.load(f)
-
-
-CAT = load()
+CAT = catalogue.load(ROOT)
 # What a bus of each catalogue type is called in a diagram; the rest are scsi.
 LABELS = {"ide": "ide", "sas": "sas"}
-TOPOLOGIES = {t["name"]: t for t in CAT["topologies"]}
+
+
+def drawn_record(cat, name):
+    """The records a diagram is drawn from: the board's topology and the
+    slots its description offers."""
+    t = cat["topologies"][name]
+    return {**t["build"], "board-slots": t["describe"].get("board-slots", [])}
+
+
+TOPOLOGIES = {name: drawn_record(CAT, name) for name in CAT["topologies"]}
 
 
 @functools.cache
@@ -57,7 +60,7 @@ def _svg(name):
 def expected(cat, name):
     """What the catalogue says topology ``name`` has, by kind, and the
     widget numbers it states, worked out here from the JSON alone."""
-    t = next(t for t in cat["topologies"] if t["name"] == name)
+    t = drawn_record(cat, name)
     boards = t["io-boards"]
     slots = {n for _, n, _ in slot_links(t)}
     modules = set()
@@ -96,7 +99,7 @@ def slot_links(t):
     labels = {b["label"] for b in t["io-boards"] if b.get("label")}
     xs = {s["label"]: s for s in t["xio-slots"]}
     names = list(dict.fromkeys(
-        [s["name"] for s in t.get("board-slots") or []] + list(xs)))
+        [s["name"] for s in t["board-slots"]] + list(xs)))
     out = []
     for n in names:
         if n in labels:
@@ -196,25 +199,19 @@ def edges(t):
     return sorted((k, *sorted((a, b)), str(w)) for k, a, b, w in out)
 
 
-def offered(cat, name):
-    """The device lines a topology's offerings give, as the picture lists
+def described(cat, name):
+    """The device lines a topology's description gives, as the picture lists
     them, or nothing where a board states PCI functions."""
-    t = next(t for t in cat["topologies"] if t["name"] == name)
+    t = cat["topologies"][name]["build"]
     if any(b.get("pci-functions") for b in t["io-boards"]):
         return set()
-    out = set()
-    for o in cat["offerings"]:
-        if o["topology"] != name:
-            continue
-        audio = o["devices"].get("audio")
-        if audio:
-            out.add(f"{audio['device']} audio")
-        out |= {f"{n['nic-model']} network" for n in o["networks"]}
-        out |= {f"{s['bus']} {LABELS.get(s['type'], 'scsi')}"
-                for s in o["scsi-adapters"]}
-        out |= {f"{s['name']} serial" for s in o["serial-lines"]
-                if s["kind"] != "record"}
-    return out
+    d = cat["topologies"][name]["describe"]
+    out = {f"{d['audio']['device']} audio"} if "audio" in d else set()
+    out |= {f"{n['nic-model']} network" for n in d["networks"]}
+    out |= {f"{s['bus']} {LABELS.get(s['type'], 'scsi')}"
+            for s in d["scsi-buses"]}
+    return out | {f"{s['name']} serial" for s in d["serial-lines"]
+                  if s["kind"] != "record"}
 
 
 def parse(markup):
@@ -265,7 +262,7 @@ def problems(drawn_cat, want_cat, name):
     if got_widgets != want_widgets:
         out.append(f"widgets: drew {got_widgets}, catalogue has "
                    f"{want_widgets}")
-    t = next(t for t in want_cat["topologies"] if t["name"] == name)
+    t = drawn_record(want_cat, name)
     if drawn_edges(root) != edges(t):
         out.append(f"links: drew {drawn_edges(root)}, catalogue gives "
                    f"{edges(t)}")
@@ -400,7 +397,7 @@ class DiagramMatchesCatalogue(unittest.TestCase):
                 devices = [[x.text for x in g.iter(SVG + "text")][1:]
                            for g in root.iter(SVG + "g")
                            if g.get("data-kind") == "devices"]
-                want = offered(CAT, name)
+                want = described(CAT, name)
                 self.assertEqual({d for box in devices for d in box}, want)
 
     def test_octane_and_o2_show_what_the_catalogue_offers(self):
@@ -419,7 +416,7 @@ class DiagramMatchesCatalogue(unittest.TestCase):
 class DiagramFollowsCatalogue(unittest.TestCase):
     def mutated(self, name, mutate):
         cat = copy.deepcopy(CAT)
-        mutate(next(t for t in cat["topologies"] if t["name"] == name))
+        mutate(cat["topologies"][name]["build"])
         return cat
 
     def test_a_changed_catalogue_fails_the_check_against_the_old_one(self):
@@ -471,11 +468,12 @@ class DiagramFollowsCatalogue(unittest.TestCase):
                 self.assertNotIn(f'data-id="{label}"', after)
 
     def test_dropping_an_ip30_widget_changes_the_diagram(self):
-        def drop(t):
-            t["board-slots"] = [s for s in t["board-slots"]
-                                if s["name"] != "widget-12"]
+        cat = copy.deepcopy(CAT)
+        octane = cat["topologies"]["octane"]["describe"]
+        octane["board-slots"] = [s for s in octane["board-slots"]
+                                 if s["name"] != "widget-12"]
         before = _svg("octane")
-        after = self.render_without("octane", drop)
+        after = td.svg(cat, "octane")
         self.assertIn("widget-12", before)
         self.assertNotIn("widget-12", after)
 
@@ -522,12 +520,12 @@ class PagesDrawWhatTheyCover(unittest.TestCase):
                 for arg in args:
                     drawn_tops |= set(td.topology_names(arg, CAT))
                 running = (PAGES / f"running-{page}.rst").read_text()
-                products = set(re.findall(
+                machines = set(re.findall(
                     r"^\.\. sgi-run:: machines (\w+)\s*$", running, re.M))
-                self.assertTrue(products)
-                offered_tops = {o["topology"] for o in CAT["offerings"]
-                                if o["product"] in products}
-                self.assertEqual(drawn_tops, offered_tops)
+                self.assertTrue(machines)
+                self.assertEqual(drawn_tops, {
+                    name for m in CAT["machines"] if m["name"] in machines
+                    for name in m["topologies"]})
 
     def test_a_diagram_may_draw_one_board_of_a_product(self):
         families = dict(td.running_doc.FAMILIES)
@@ -607,7 +605,7 @@ class DiagramQuality(unittest.TestCase):
         code = ("import sys,hashlib;sys.path.insert(0,sys.argv[1]);"
                 "from sgi_model import topology_diagram as t,running_doc as r;"
                 "c=r.load();print(hashlib.sha256('\\n'.join("
-                "t.svg(c,x['name']) for x in c['topologies']).encode())"
+                "t.svg(c,x) for x in c['topologies']).encode())"
                 ".hexdigest())")
         seed = "1" if os.environ.get("PYTHONHASHSEED") == "2" else "2"
         env = dict(os.environ, PYTHONHASHSEED=seed)

@@ -44,7 +44,6 @@ layer:
   - kit-512-at-banks-0-1
   data:
     machine:
-      name: Origin 300 routed NUMAlink and PCI expansion
       model_role: emulation-target
       notes: Two Origin 300 compute modules reach a PCI expansion module through an inferred eight-port
         SN1 router. This selects explicit numbered cables and the reviewed router revision inference.
@@ -168,10 +167,7 @@ layer:
           accepted_bank_sizes_mib:
           - 512
         firmware_payload:
-          argument: -bios
-          path: firmware/6.5.30/ip35prom.payload.bin
           size: '0x1686a8'
-          sha256: 554924380189a03a512156af2faa38344902f251b49fd5c80c253c23ecaff27b
           read_only: true
           views:
           - name: CPU reset view

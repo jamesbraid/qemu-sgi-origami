@@ -18,7 +18,7 @@
  * instead of at every launch.
  *
  * Every fixture topology below is built once, at type-registration time,
- * from plain arrays into the QAPI-generated list types qapi/sgi-machines.json
+ * from plain arrays into the QAPI-generated list types qapi/sgi-topologies.json
  * declares (hand-building a SGIModelTopology in C has no JSON to visit, so
  * nothing here goes through qobject_input_visitor. The list nodes just
  * point at the arrays' own elements, the same sharing the old
@@ -1688,7 +1688,7 @@ static SGIModelGraphicsPropertyList vbrick_test_placements = {
     .value = &vbrick_test_placement,
 };
 static SGIModelGraphicsProduct vbrick_test_v12 = {
-    .product = (char *)"v12", .name = (char *)"VPro V12",
+    .product = (char *)"v12",
     .description = (char *)"fixture product",
     .fidelity = SGI_MODEL_GRAPHICS_FIDELITY_IMPLEMENTED,
 };
@@ -1697,7 +1697,7 @@ static SGIModelGraphicsProductList vbrick_test_products = {
 };
 static SGIModelGraphicsFamily vbrick_test_family = {
     .family = SGI_MODEL_GRAPHICS_FAMILY_KIND_ODYSSEY,
-    .device = (char *)"sgi-odyssey", .name = (char *)"VPro",
+    .device = (char *)"sgi-odyssey",
     .products = &vbrick_test_products,
 };
 static SGIModelGraphicsFamilyList vbrick_test_families = {

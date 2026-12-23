@@ -2230,7 +2230,6 @@
               "device": "sgi-kona",
               "family": "kona",
               "gpu-property": "x-gpu",
-              "name": "InfiniteReality",
               "products": [
                 {
                   "assembly": "030-1129-002",
@@ -2239,7 +2238,6 @@
                   "limitations": [
                     "a GE14-2 presents the GE14-4's board words"
                   ],
-                  "name": "InfiniteReality2",
                   "pairing": "established",
                   "product": "ir2",
                   "settings": [
@@ -2335,7 +2333,6 @@
                     "presents the GE16-4 geometry board, since no InfiniteReality2E capture gives the GE16 variant",
                     "presents the TM7 as its 64 MB texture board, which is inferred"
                   ],
-                  "name": "InfiniteReality2E",
                   "pairing": "established",
                   "product": "ir2e",
                   "settings": [
@@ -2454,28 +2451,8 @@
         }
       ]
     },
-    "harness": {
-      "console": "ioc3-serial-a",
-      "default_cpu_model": "R10000",
-      "default_topology": "onyx2-deskside",
-      "install_media": [
-        "disk-image",
-        "netboot"
-      ],
-      "netboot_adapter": "ioc3-ethernet",
-      "prom_dialogue": "ip27-menu",
-      "provenance": "derived",
-      "sources": [
-        "query-sgi-machines: the node<N>-flash storage items, one per node board, that qemu-sgi-machine-init creates and a launch binds",
-        "qemu:hw/mips/sgi/models/layers/products/origin2000-rack.yaml the same IP27 PROM dialogue, console and disk bus as the Origin 2000 module"
-      ],
-      "supported_guests": [
-        "irix"
-      ]
-    },
     "kernel_ip": "IP27",
     "model_role": "emulation-target",
-    "name": "Onyx2 deskside with one InfiniteReality pipe",
     "notes": "Selected installation of two node boards, each with two processors and 256 MiB in two 128 MB banks, joined by the midplane's Null Router. IO1 holds a BaseIO-G with its MediaIO daughtercard; the graphics board set takes XIO4 directly, with a geometry board, one raster manager with texture memory and a display generator, and no Ktown, so the pipe's one-wire chain answers the geometry record alone. The other XIO slots are empty. This is a selected population, not a captured machine inventory. The full processor mode word is not the full CP0 Config register; only the reviewed low 25 bits transfer. Stock image configuration must agree and is never rewritten by descriptor generation."
   },
   "model_version": 1,

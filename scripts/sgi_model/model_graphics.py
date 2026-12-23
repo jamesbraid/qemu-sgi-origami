@@ -7,8 +7,8 @@ graphics pipe, the families, products and setting values each slot
 offers, the pipe the machine fits by default and the reason for every
 combination that does not fit. `graphics-products.yaml` beside the
 topologies holds each family's device, products and full value sets once,
-so a product's name and description and a value's description are the
-same wherever they appear. The result is the topology's
+so a product's description and a value's description are the same
+wherever they appear. The result is the topology's
 `machine.graphics`, which the compiler copies into the catalogue; QEMU
 checks every graphics -device against it and the launcher reads it.
 """
@@ -33,9 +33,9 @@ _FAMILIES = ("mgras", "odyssey", "kona", "psitech", "voyager", "lg1", "gr2")
 _FIDELITY = {"validated", "implemented", "approximated"}
 _PAIRING = {"established", "inferred"}
 
-_FAMILY_FIELDS = {"family", "device", "name", "products", "settings"}
+_FAMILY_FIELDS = {"family", "device", "products", "settings"}
 _FAMILY_OPTIONAL = {"gpu-property"}
-_PRODUCT_FIELDS = {"product", "name", "description"}
+_PRODUCT_FIELDS = {"product", "description"}
 _SETTING_FIELDS = {"name", "description", "values"}
 _VALUE_FIELDS = {"value", "description", "evidence"}
 _SECTION_FIELDS = {"max_pipes", "max_pipes_sources", "headless",
@@ -110,7 +110,6 @@ def load_graphics_products(model_root: pathlib.Path) -> dict[str, dict]:
                                       "or repeated")
             products[product] = {
                 "product": product,
-                "name": _string(item["name"], f"{label} product name"),
                 "description": _string(item["description"],
                                        f"{label} product description"),
             }
@@ -149,7 +148,6 @@ def load_graphics_products(model_root: pathlib.Path) -> dict[str, dict]:
         families[family] = {
             "family": family,
             "device": _string(raw["device"], f"{label} device"),
-            "name": _string(raw["name"], f"{label} name"),
             "products": products,
             "settings": settings,
             **({"gpu-property": _string(raw["gpu-property"],
@@ -463,7 +461,7 @@ def resolve_graphics(product_id: str, section: Any,
                                           "distinct products")
                 slot["families"].append({
                     "family": family["family"], "device": family["device"],
-                    "name": family["name"], "products": products,
+                    "products": products,
                     **({"gpu-property": family["gpu-property"]}
                        if "gpu-property" in family else {}),
                 })

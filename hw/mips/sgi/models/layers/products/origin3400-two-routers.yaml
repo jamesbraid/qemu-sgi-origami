@@ -49,7 +49,6 @@ layer:
       Every bundle ships two R-bricks, and this composition fits both.
   data:
     machine:
-      name: Origin 3400
       model_role: emulation-target
       notes: >-
         An Origin 3400 of 16 processors on the two R-bricks every bundle
@@ -71,21 +70,6 @@ layer:
         choice. The routers answer the model's synthetic diagnostics, which
         no hardware record settles.
       emulation:
-        # Starting the L2 is a launch choice resting on model runs, so the
-        # default is an approximation; l1-l2-link.rst lists what booted.
-        l2_controller:
-          default: "on"
-          rating: approximated
-          reason: >-
-            Starting the L2 is a launch choice backed by model runs, not a
-            hardware fact. The L2 is the shipped firmware under qemu-ppc
-            behind a model L1. On this topology the PROM reached its menu
-            with the daemon attached and printed ALL DIAGS PASSED, the
-            daemon's configuration listed the C-brick L1s and the I-brick,
-            and IRIX 6.5.30 booted and powered off with shutdown -p, which
-            ended QEMU with status 0.
-          provenance: measured-on-our-model
-          sources: ["qemu:docs/system/mips/sgi/hardware/l1-l2-link.rst"]
         bedrock_nodes:
           c0-bedrock: &cbrick-bedrock
             # Product code 0 in bits 15:12 is a C-brick to OpenBSD and the
@@ -173,10 +157,7 @@ layer:
         emulator_constraints:
           memory_fill: dimm-pairs
         firmware_payload:
-          argument: -bios
-          path: firmware/6.5.30/ip35prom.payload.bin
           size: "0x1686a8"
-          sha256: 554924380189a03a512156af2faa38344902f251b49fd5c80c253c23ecaff27b
           read_only: true
           views:
             - name: CPU reset view

@@ -4,7 +4,7 @@
  * product's machine class parents this one, which carries the family's
  * machine properties once (topology, debug-leds, junk-uart,
  * elsc-dip-switches) and the builder that reads an SGIModelTopology from the
- * compiled catalogue (qapi/sgi-machines.json, hw/mips/sgi/sgi-machines.c) to
+ * compiled catalogue (qapi/sgi-topologies.json, hw/mips/sgi/sgi-machines.c) to
  * construct one. Origin 200 is the first product on this base.
  */
 
@@ -77,13 +77,11 @@ void sgi_machine_class_add_storage(ObjectClass *oc);
 
 /*
  * Exposed for each product class file (sn0.c's origin200/origin2000, sn1.c's
- * origin300): the values for mc->default_cpus, max_cpus and min_cpus, and the
- * memory to give sgi_machine_class_set_default_ram() (not default_ram_size
- * itself), derived from the same topology the class names.
+ * origin300): the values for mc->default_cpus, and the memory to give
+ * sgi_machine_class_set_default_ram() (not default_ram_size itself), derived
+ * from the same topology the class names.
  */
 unsigned int sgi_machine_topology_default_cpus(const SGIModelTopology *t);
-unsigned int sgi_machine_product_max_cpus(const char *product);
-unsigned int sgi_machine_product_min_cpus(const char *product);
 uint64_t sgi_machine_topology_default_ram(const SGIModelTopology *t);
 
 /*

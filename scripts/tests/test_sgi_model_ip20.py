@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: BSD-3-Clause
 """The fixed Indigo R4000 product starts the stock PROM through -bios."""
 import copy
-import json
 import pathlib
 import sys
 import unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+from sgi_model import catalogue
 from sgi_model.model_compile import CompileError, compile_model
 from sgi_model.model_qemu import render_qemu_inputs
 from sgi_model.model_validation import load_checked_system_model, schema
@@ -27,58 +27,51 @@ class IP20CatalogueTests(unittest.TestCase):
         self.assertEqual(node["accepted_memory_mib"], [4, 8, 16, 32, 64, 128])
         self.assertEqual(node["flash"]["size"], 524288)
 
-    def test_offering(self):
-        catalogue = json.loads(
-            render_qemu_inputs(MODELS)["hw/mips/sgi/sgi-machines.json"])
-        offerings = [o for o in catalogue["offerings"]
-                     if o["topology"] == "indigo-ip20"]
-        self.assertEqual([(o["id"], o["smp"]) for o in offerings],
-                         [("indigo-ip20.1", 1)])
-        offering = offerings[0]
-        self.assertEqual(offering["target"], "mips64")
-        self.assertEqual(offering["product"], "indigo")
-        self.assertEqual(offering["machine-options"], "indigo")
-        self.assertEqual(offering["default-cpu-model"], "R4000")
-        self.assertEqual(offering["clock"], {
+    def described(self):
+        data = catalogue.parse(render_qemu_inputs(MODELS))
+        [machine] = [m for m in data["machines"] if m["name"] == "indigo"]
+        self.assertEqual((machine["target"], machine["default-topology"]),
+                         ("mips64", "indigo-ip20"))
+        return data["topologies"]["indigo-ip20"]["describe"]
+
+    def test_description(self):
+        topology = self.described()
+        self.assertEqual(topology["populations"], [[1]])
+        [processor] = topology["processors"]
+        self.assertEqual(processor["cpu-type"], "R4000")
+        self.assertEqual(topology["clock"], {
             "icount-shifts": [], "icount-off": True, "default-rtc": "host",
             "rtc": ["host", "vm"], "vm-needs-icount": False})
-        self.assertEqual(offering["memory-per-node-mib"],
-                         {"default": 32, "accepted": [4, 8, 16, 32, 64, 128]})
-        self.assertEqual(offering["firmware"], {
-            "argument": "-bios", "kind": "ip20-prom", "per-node-flash": False,
-            "asset": "assets/firmware/ip20prom-4.0.5d/ip20prom.bin",
-            "size": 524288,
-            "sha256": "e6e1f1ed90d5979ef5829f823c2a4ff65ea24c3273a2b065a8b71abeba97f82f"})
+        self.assertEqual(processor["memory"], {
+            "default-mib": 32, "accepted-mib": [4, 8, 16, 32, 64, 128]})
         # The PROM is EPROM, so the only store is the HPC1's 256-byte EEPROM.
-        self.assertEqual(offering["storage"], [
+        self.assertEqual(topology["firmware"], [
+            {"name": "boot-prom", "kind": "ip20-prom", "required": True,
+             "size": 524288}])
+        self.assertEqual(topology["stores"], [
             {"name": "nvram0", "size": 256, "read-only": False,
              "initial": "zero"}])
-        self.assertEqual(offering["init-inputs"], [])
-        self.assertEqual(offering["serial-lines"], [
+        self.assertEqual(topology["serial-lines"], [
             {"name": "serial-1", "chardev": "serial_1", "kind": "console",
              "node": 0, "serial": 0},
             {"name": "serial-2", "chardev": "serial_2",
              "kind": "second-port", "node": 0, "serial": 1}])
         # The PROM boots an install CD only in 512-byte blocks.
-        self.assertEqual(offering["scsi-adapters"], [
+        self.assertEqual(topology["scsi-buses"], [
             {"type": "scsi", "bus": "scsi.0", "targets": [1, 2, 3, 4, 5, 6, 7],
              "boot-target": 1, "cdrom-block-size": 512}])
         # The Seeq 8003 takes the machine's address, which the PROM reads
         # back from the EEPROM.
-        [network] = offering["networks"]
+        [network] = topology["networks"]
         self.assertEqual((network["kind"], network["nic-model"]),
                          ("seeq8003-ethernet", "seeq8003"))
         self.assertEqual(network["mac"]["machine-property"], "mac")
-        # Nothing the machine does not model is offered.
-        for field in ("resources", "settings", "setting-groups"):
-            self.assertEqual(offering[field], [])
+        # Nothing the machine does not model is described.
+        self.assertEqual(topology["properties"], [])
+        self.assertNotIn("properties", processor)
 
     def test_entry_board_has_two_head_slots(self):
-        topology = next(
-            t for t in json.loads(render_qemu_inputs(MODELS)[
-                "hw/mips/sgi/sgi-machines.json"])["topologies"]
-            if t["name"] == "indigo-ip20")
-        graphics = topology["graphics"]
+        graphics = self.described()["graphics"]
         self.assertEqual((graphics["max-pipes"], graphics["headless"]),
                          (2, True))
         self.assertEqual(
@@ -94,11 +87,7 @@ class IP20CatalogueTests(unittest.TestCase):
               [("lg1", "sgi-lg1", ["entry"])], False)])
 
     def test_express_board_takes_the_first_slot_only(self):
-        topology = next(
-            t for t in json.loads(render_qemu_inputs(MODELS)[
-                "hw/mips/sgi/sgi-machines.json"])["topologies"]
-            if t["name"] == "indigo-ip20")
-        head0, head1 = topology["graphics"]["slots"]
+        head0, head1 = self.described()["graphics"]["slots"]
         self.assertNotIn("refusals", head0)
         self.assertEqual(
             [(r["family"], "product" in r) for r in head1["refusals"]],

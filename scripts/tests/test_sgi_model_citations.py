@@ -120,7 +120,7 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual(classes("linux-ip35:9f613a321ea0 asm/sn/pic.h", homeless),
                          ["unknown-tree"])
         # Prose that merely opens with "word:" is not a tree citation.
-        self.assertEqual(classes("query-sgi-machines: the node flash items", self.registry),
+        self.assertEqual(classes("query-sgi-machines: the node flash stores", self.registry),
                          [])
 
     def test_qemu_citations(self):

@@ -23,7 +23,6 @@ layer:
   memory_kits_per_node: [kit-8192-at-banks-0-7-onyx350-observed]
   data:
     machine:
-      name: Onyx 350 captured module 001c01
       model_role: reference
       notes: >-
         Captured in a customized six-module system. This model records the

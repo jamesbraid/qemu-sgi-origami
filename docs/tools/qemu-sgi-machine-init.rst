@@ -7,7 +7,7 @@ QEMU SGI machine state creation tool
 Synopsis
 --------
 
-**qemu-sgi-machine-init** **--machine** *OPTIONS* [**--population** *SPLIT*] [**--boot-prom** *FILE*] [**--io-prom** *FILE*] [**--prom-variable** *NAME=VALUE*]... [**--skip-fsync**] *DIR*
+**qemu-sgi-machine-init** **--machine** *OPTIONS* [**--boot-prom** *FILE*] [**--io-prom** *FILE*] [**--prom-variable** *NAME=VALUE*]... [**--skip-fsync**] *DIR*
 
 **qemu-sgi-machine-init** **--machine help**
 
@@ -24,7 +24,7 @@ file per store into the new directory *DIR*, each named for the store and
 exactly the size the machine requires.
 
 The stores, their sizes and what each starts from come from the machine
-catalogue compiled into QEMU, the same document ``query-sgi-machines``
+descriptions compiled into QEMU, the ones ``query-sgi-machines``
 returns. The tool resolves *OPTIONS* with the code the machine uses for
 ``-M`` and builds each store's contents with the code the machine uses when
 it is started with no files. A machine started on the result therefore
@@ -40,22 +40,16 @@ Options
 
 .. option:: -M OPTIONS, --machine OPTIONS
 
-  The machine selection, exactly as ``--machine help`` lists it, for
-  example ``origin2000,topology=origin2000-deskside,nodes=2``. A selection
-  the machine would accept in another spelling is refused with the
-  catalogue's own spelling, so that one machine has one name. ``help``
-  lists every selection.
-
-.. option:: -p SPLIT, --population SPLIT
-
-  The processors fitted on each node, in node order and colon-separated,
-  as ``-M population=`` takes them: ``2`` or ``4`` for one Origin 300,
-  ``4:2`` for a pair. Counts are plain decimal numbers. It must be one that
-  the catalogue offers for the selection's topology and node count, though
-  ``--machine`` names only the first of them, and defaults to that first
-  one, the population the machine runs without ``-smp``. Only Origin 300
-  flash depends on it, so a machine run with a different processor count
-  needs state created for that count.
+  The machine selection as ``-M`` takes it: the machine type and any of
+  ``topology=``, ``nodes=``, ``population=`` and ``processor=``, for
+  example ``origin2000,topology=origin2000-deskside,nodes=2``. A processor
+  left out is the topology's default. A population left out is the first
+  the processor is fitted in, on the most node boards unless ``nodes=``
+  says fewer; start the machine with a ``-smp`` that matches it. ``help``
+  lists every configuration in full. The population and processor matter where the
+  flash depends on them: an Origin 300 marks its empty processor slots, and
+  an IP35 flash holds the processor's mode word, so a machine run with
+  others needs state created for them.
 
 .. option:: -b FILE, --boot-prom FILE
 

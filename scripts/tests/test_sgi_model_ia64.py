@@ -2,13 +2,13 @@
 """The Altix products run on qemu-system-ia64, not qemu-system-mips64."""
 import copy
 import functools
-import json
 import pathlib
 import shutil
 import sys
 import tempfile
 import unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+from sgi_model import catalogue
 from sgi_model.model_compile import CompileError, compile_model
 from sgi_model.model_qemu import render_qemu_inputs
 from sgi_model.model_validation import load_checked_system_model, schema
@@ -32,7 +32,7 @@ RINGS = {
 
 @functools.cache
 def shipped_catalogue():
-    return json.loads(render_qemu_inputs(MODELS)["hw/mips/sgi/sgi-machines.json"])
+    return catalogue.parse(render_qemu_inputs(MODELS))
 
 
 @functools.cache
@@ -45,8 +45,13 @@ def full_catalogue():
         for product in (copy_of / "layers/products").glob("altix*.yaml"):
             product.write_text(product.read_text().replace(
                 "lifecycle: planned", "lifecycle: implemented"))
-        return json.loads(render_qemu_inputs(copy_of)[
-            "hw/mips/sgi/sgi-machines.json"])
+        return catalogue.parse(render_qemu_inputs(copy_of))
+
+
+def configurations(data):
+    """Every configuration of @data, by id."""
+    return {c["id"]: c
+            for c in catalogue.configurations(catalogue.machines(data))}
 
 
 class IA64CatalogueTests(unittest.TestCase):
@@ -54,14 +59,8 @@ class IA64CatalogueTests(unittest.TestCase):
         return load_checked_system_model(MODELS / "altix350.yaml",
                                          model_schema=schema(MODELS))
 
-    def catalogue(self):
-        return shipped_catalogue()
-
-    def planned(self):
-        return full_catalogue()
-
-    def topology(self, catalogue, name):
-        return next(t for t in catalogue["topologies"] if t["name"] == name)
+    def topology(self, data, name):
+        return data["topologies"][name]["build"]
 
     def wiring(self, topology, row):
         """The row's cables as `module.port-module.port`, nodes counted
@@ -80,54 +79,44 @@ class IA64CatalogueTests(unittest.TestCase):
         self.assertEqual(node["accepted_memory_mib"], [2048])
         self.assertEqual(node["flash"]["size"], 6291456)
 
-    def test_offerings(self):
-        catalogue = self.catalogue()
-        offerings = [o for o in catalogue["offerings"]
-                     if o["topology"] == "altix350"]
-        self.assertEqual([(o["id"], o["smp"]) for o in offerings],
-                         [("altix350.1", 1), ("altix350.2", 2)])
-        for offering in offerings:
-            self.assertEqual(offering["target"], "ia64")
-            self.assertEqual(offering["machine-options"], "altix350")
-            self.assertEqual(offering["prom-dialogue"], "efi-shell")
-            self.assertEqual(offering["default-cpu-model"], "madison-1600-3m")
-            self.assertEqual(offering["memory-per-node-mib"],
-                             {"default": 2048, "accepted": [2048]})
-            self.assertEqual(offering["clock"], {
-                "icount-shifts": [], "icount-off": True, "rtc": ["host"],
-                "default-rtc": "host", "vm-needs-icount": False})
-            for field in ("resources", "settings", "setting-groups"):
-                self.assertEqual(offering[field], [])
-            # The one 8 MiB flash: the 6 MiB firmware and the PROM's variables.
-            self.assertEqual(offering["storage"], [{
-                "name": "node0-flash", "size": 8388608,
-                "read-only": False, "initial": "boot-prom"}])
-            self.assertEqual(offering["init-inputs"], [{
-                "name": "boot-prom", "kind": "altix350-prom",
-                "required": True}])
-            self.assertEqual(offering["firmware"]["argument"], "-bios")
-            self.assertEqual(offering["firmware"]["size"], 6291456)
-            self.assertEqual(
-                offering["firmware"]["sha256"],
-                "51ccf9ad830b85ee6c88d6d73d2512322a86454e63db51c57454679283a34617")
-            self.assertEqual([a["bus"] for a in offering["scsi-adapters"]],
-                             ["scsi.0", "scsi.1"])
-            self.assertEqual(offering["scsi-adapters"][0]["targets"],
-                             list(range(1, 16)))
-            self.assertEqual(offering["scsi-adapters"][0]["boot-target"], 1)
-            self.assertEqual(offering["scsi-adapters"][1]["targets"], [])
-            self.assertEqual(offering["serial-lines"], [
-                {"name": "l1", "chardev": "l1", "kind": "console",
-                 "node": 0, "serial": 0}])
-            self.assertEqual(offering["consoles"], [
-                {"kind": "console", "node": 0, "argument": "-serial chardev:l1",
-                 "launcher-name": "l1"}])
-            self.assertEqual(offering["hostid-source"], "address")
-            self.assertEqual(offering["networks"][0]["nic-model"], "bcm570x")
-            self.assertEqual(offering["networks"][0]["mac"], {
-                "derived": True, "machine-property": "mac", "offset": 0,
-                "default-address": "08:00:69:e1:00:00",
-                "default-provenance": "approximated"})
+    def test_description(self):
+        data = shipped_catalogue()
+        [machine] = [m for m in data["machines"] if m["name"] == "altix350"]
+        self.assertEqual((machine["target"], machine["default-topology"]),
+                         ("ia64", "altix350"))
+        described = data["topologies"]["altix350"]["describe"]
+        self.assertEqual(described["populations"], [[1], [2]])
+        [processor] = described["processors"]
+        self.assertEqual(processor["cpu-type"], "madison-1600-3m")
+        self.assertEqual(processor["memory"],
+                         {"default-mib": 2048, "accepted-mib": [2048]})
+        self.assertEqual(described["clock"], {
+            "icount-shifts": [], "icount-off": True, "rtc": ["host"],
+            "default-rtc": "host", "vm-needs-icount": False})
+        self.assertEqual(described["properties"], [])
+        # The one 8 MiB flash: the 6 MiB firmware and the PROM's variables.
+        self.assertEqual(described["stores"], [{
+            "name": "node0-flash", "size": 8388608,
+            "read-only": False, "initial": "boot-prom"}])
+        self.assertEqual(described["firmware"], [{
+            "name": "boot-prom", "kind": "snprom", "required": True,
+            "size": 6291456}])
+        self.assertEqual([a["bus"] for a in described["scsi-buses"]],
+                         ["scsi.0", "scsi.1"])
+        self.assertEqual(described["scsi-buses"][0]["targets"],
+                         list(range(1, 16)))
+        self.assertEqual(described["scsi-buses"][0]["boot-target"], 1)
+        self.assertEqual(described["scsi-buses"][1]["targets"], [])
+        self.assertEqual(described["serial-lines"], [
+            {"name": "l1", "chardev": "l1", "kind": "console",
+             "node": 0, "serial": 0}])
+        self.assertEqual(described["hostid-source"], "address")
+        [network] = described["networks"]
+        self.assertEqual(network["nic-model"], "bcm570x")
+        self.assertEqual(network["mac"], {
+            "derived": True, "machine-property": "mac", "offset": 0,
+            "default-address": "08:00:69:e1:00:00",
+            "default-provenance": "approximated"})
 
     def test_shared_asics_cite_contract_pages(self):
         components = {c["id"]: c for c in self.model()["components"]}
@@ -147,9 +136,9 @@ class IA64CatalogueTests(unittest.TestCase):
         with self.assertRaises(CompileError):
             compile_model(model)
 
-    def test_ring_offerings_follow_the_guide_figures(self):
-        catalogue = self.planned()
-        topology = self.topology(catalogue, "altix350-ring")
+    def test_ring_configurations_follow_the_guide_figures(self):
+        data = shipped_catalogue()
+        topology = self.topology(data, "altix350-ring")
         self.assertEqual(topology["product"], "altix350")
         self.assertEqual([m["initial-module-number"]
                           for m in topology["modules"]], list(range(1, 9)))
@@ -157,9 +146,9 @@ class IA64CatalogueTests(unittest.TestCase):
         self.assertEqual(topology["routers"], [])
         self.assertEqual([m["nodes"] for m in topology["modules"]],
                          [[i] for i in range(8)])
-        offerings = {o["nodes"]: o for o in catalogue["offerings"]
-                     if o["topology"] == "altix350-ring"}
-        self.assertEqual(sorted(offerings), list(RINGS))
+        rings = {c["nodes"]: c for c in configurations(data).values()
+                 if c["topology"]["name"] == "altix350-ring"}
+        self.assertEqual(sorted(rings), list(RINGS))
         for size, cables in RINGS.items():
             with self.subTest(modules=size):
                 row = next(r for r in topology["node-populations"]
@@ -167,54 +156,35 @@ class IA64CatalogueTests(unittest.TestCase):
                 self.assertEqual(row["grade"], "established")
                 self.assertEqual(row["routers"], [])
                 self.assertEqual(self.wiring(topology, row), sorted(cables))
-                offering = offerings[size]
-                self.assertEqual(offering["id"],
-                                 "altix350-ring." + "-".join(["2"] * size))
-                self.assertEqual(offering["machine-options"],
-                                 f"altix350,topology=altix350-ring,nodes={size}")
-                self.assertEqual(offering["smp"], 2 * size)
-                self.assertEqual([s["name"] for s in offering["storage"]],
+                ring = rings[size]
+                self.assertEqual(ring["population"], [2] * size)
+                self.assertEqual([s["name"] for s in ring["stores"]],
                                  [f"node{i}-flash" for i in range(size)])
-                self.assertTrue(offering["firmware"]["per-node-flash"])
                 self.assertEqual(
-                    [(c["kind"], c["node"], c["argument"])
-                     for c in offering["consoles"]],
-                    [("console", 0, "-serial chardev:l1")] +
-                    [("system-controller", i, f"-serial chardev:l1_node{i}")
+                    [(line["name"], line["kind"], line["node"],
+                      line["chardev"]) for line in ring["serial-lines"]],
+                    [("l1", "console", 0, "l1")] +
+                    [(f"l1-node{i}", "system-controller", i, f"l1_node{i}")
                      for i in range(1, size)])
-                self.assertEqual(
-                    [l["name"] for l in offering["serial-lines"]],
-                    ["l1"] + [f"l1-node{i}" for i in range(1, size)])
                 # Each riser's ISP12160 takes two buses and its NIC the
                 # next station address.
-                self.assertEqual([a["bus"] for a in offering["scsi-adapters"]],
+                self.assertEqual([a["bus"] for a in ring["scsi-buses"]],
                                  [f"scsi.{i}" for i in range(2 * size)])
                 self.assertEqual(
-                    [n["mac"]["offset"] for n in offering["networks"]],
+                    [n["mac"]["offset"] for n in ring["networks"]],
                     list(range(size)))
-                self.assertEqual([n["default"] for n in offering["networks"]],
+                self.assertEqual([n["default"] for n in ring["networks"]],
                                  [True] + [False] * (size - 1))
 
-    def test_single_module_offerings_keep_one_store_and_console(self):
-        offerings = [o for o in self.catalogue()["offerings"]
-                     if o["id"] in ("altix350.1", "altix350.2")]
-        self.assertEqual([o["id"] for o in offerings],
-                         ["altix350.1", "altix350.2"])
-        for offering in offerings:
-            self.assertEqual(len(offering["storage"]), 1)
-            self.assertFalse(offering["firmware"]["per-node-flash"])
-            self.assertEqual(len(offering["networks"]), 1)
-
     def planes(self):
-        catalogue = self.planned()
-        return {name: (self.topology(catalogue, name), next(
-            o for o in catalogue["offerings"] if o["topology"] == name))
-            for name in ("altix350-single-plane", "altix350-dual-plane")}
+        return {name: shipped_catalogue()["topologies"][name]
+                for name in ("altix350-single-plane", "altix350-dual-plane")}
 
     def test_sixteen_module_layouts(self):
         pairs = ["1.0-5.0", "2.0-6.0", "3.0-7.0", "4.0-8.0", "9.0-13.0",
                  "10.0-14.0", "11.0-15.0", "12.0-16.0"]
-        for name, (topology, offering) in self.planes().items():
+        for name, record in self.planes().items():
+            topology, described = record["build"], record["describe"]
             with self.subTest(layout=name):
                 self.assertEqual(len(topology["nodes"]), 16)
                 self.assertEqual(len(topology["modules"]), 16 + len(
@@ -222,14 +192,9 @@ class IA64CatalogueTests(unittest.TestCase):
                 [row] = topology["node-populations"]
                 self.assertEqual(row["nodes"], list(range(16)))
                 self.assertEqual(row["grade"], "inferred")
-                self.assertEqual(offering["nodes"], 16)
-                self.assertEqual(offering["smp"], 32)
-                self.assertEqual(offering["id"], name + "." + "-".join(["2"] * 16))
-                self.assertEqual(
-                    offering["machine-options"],
-                    f"altix350,topology={name},nodes=16")
-                self.assertEqual(len(offering["storage"]), 16)
-                self.assertEqual(len(offering["consoles"]), 16)
+                self.assertEqual(described["populations"], [[2] * 16])
+                self.assertEqual(len(described["stores"]), 16)
+                self.assertEqual(len(described["serial-lines"]), 16)
                 self.assertEqual(
                     [r["part"] for r in topology["routers"]],
                     [0x239] * len(topology["routers"]))
@@ -243,14 +208,14 @@ class IA64CatalogueTests(unittest.TestCase):
                 self.assertEqual(node_cables, sorted(pairs))
 
     def test_router_connectors_run_a_to_h_in_module_order(self):
-        routers = {name: topology["routers"] for name, (topology, _o)
-                   in self.planes().items()}
+        routers = {name: record["build"]["routers"]
+                   for name, record in self.planes().items()}
         self.assertEqual([len(r) for r in routers.values()], [1, 2])
         for name, expected in (
                 ("altix350-single-plane", [[5, 6, 7, 8, 9, 10, 11, 12]]),
                 ("altix350-dual-plane", [[5, 6, 7, 8, 9, 10, 11, 12],
                                          [1, 2, 3, 4, 13, 14, 15, 16]])):
-            topology = self.planes()[name][0]
+            topology = self.planes()[name]["build"]
             for router, modules in enumerate(expected):
                 cables = sorted(
                     (next(e["port"] for e in c["ends"] if e["kind"] == "router"),
@@ -263,34 +228,18 @@ class IA64CatalogueTests(unittest.TestCase):
                 self.assertEqual(cables, [(port, module, 1) for port, module
                                           in enumerate(modules, 1)])
 
-    def test_the_built_layouts_are_in_the_shipped_catalogue(self):
-        offerings = {o["id"] for o in self.catalogue()["offerings"]}
-        self.assertEqual(
-            {o for o in offerings if o.startswith("altix350-")},
-            {f"altix350-ring.{'-'.join(['2'] * n)}" for n in range(2, 9)} |
-            {f"altix350-{plane}.{'-'.join(['2'] * 16)}"
-             for plane in ("single-plane", "dual-plane")})
-
-    def test_multi_module_offerings_name_no_guest(self):
-        # Only PROM boots of them are recorded; the one module has Linux logins.
-        guests = {o["id"]: o["supported-guests"]
-                  for o in self.catalogue()["offerings"]
-                  if o["topology"].startswith("altix350")}
-        for identifier, names in guests.items():
-            with self.subTest(offering=identifier):
-                self.assertEqual(names, ["linux"] if identifier in (
-                    "altix350.1", "altix350.2") else [])
-        self.assertEqual(len(guests), 11)
-
     def test_the_committed_catalogue_lists_the_altix_machines(self):
-        # Reads the file the emulator embeds, not the renderer's output.
-        committed = json.loads(
-            (MODELS.parent / "sgi-machines.json").read_text())
-        self.assertTrue(committed["offerings"])
-        self.assertTrue(committed["topologies"])
+        # Reads the files the emulator embeds, not the renderer's output.
+        committed = catalogue.load(MODELS.parents[3])
         self.assertEqual(
-            sorted(o["id"] for o in committed["offerings"]
-                   if o["product"].startswith("altix")),
+            {m["name"]: sorted(m["topologies"]) for m in committed["machines"]
+             if m["name"].startswith("altix")},
+            {"altix330": ["altix330"], "altix3000": ["altix3300"],
+             "altix350": ["altix350", "altix350-dual-plane", "altix350-ring",
+                          "altix350-single-plane"]})
+        self.assertEqual(
+            sorted(c for c in configurations(committed)
+                   if c.startswith("altix")),
             ["altix330.1", "altix3300.2-2",
              "altix350-dual-plane.2-2-2-2-2-2-2-2-2-2-2-2-2-2-2-2",
              "altix350-ring.2-2", "altix350-ring.2-2-2",
@@ -299,38 +248,16 @@ class IA64CatalogueTests(unittest.TestCase):
              "altix350-ring.2-2-2-2-2-2-2-2",
              "altix350-single-plane.2-2-2-2-2-2-2-2-2-2-2-2-2-2-2-2",
              "altix350.1", "altix350.2"])
-        self.assertEqual(
-            sorted(t["name"] for t in committed["topologies"]
-                   if t["product"].startswith("altix")),
-            ["altix330", "altix3300", "altix350", "altix350-dual-plane",
-             "altix350-ring", "altix350-single-plane"])
 
     def test_planned_targets_are_not_in_the_shipped_catalogue(self):
-        catalogue = self.catalogue()
-        # The implemented Altixes are listed, so the checks below see input.
-        rings = [f"altix350-ring.{'-'.join(['2'] * n)}" for n in range(2, 9)]
-        planes = [f"altix350-{plane}.{'-'.join(['2'] * 16)}"
-                  for plane in ("single-plane", "dual-plane")]
-        self.assertEqual(sorted(o["id"] for o in catalogue["offerings"]
-                                if o["product"].startswith("altix")),
-                         sorted(["altix330.1", "altix3300.2-2", "altix350.1",
-                                 "altix350.2"]
-                                + rings + planes))
-        self.assertEqual(sorted(t["name"] for t in catalogue["topologies"]
-                                if t["product"].startswith("altix")),
-                         ["altix330", "altix3300", "altix350",
-                          "altix350-dual-plane", "altix350-ring",
-                          "altix350-single-plane"])
-        planned = ("altix3700bx2", "altix4700-iru")
-        self.assertFalse([o["id"] for o in catalogue["offerings"]
-                          if o["topology"] in planned])
-        self.assertFalse([t["name"] for t in catalogue["topologies"]
-                          if t["name"] in planned])
-        # Neither SHub 2 product is listed: the 4700 is planned and the 450
+        data = shipped_catalogue()
+        self.assertIn("altix3300", data["topologies"])
+        self.assertFalse({"altix3700bx2", "altix4700-iru"} &
+                         set(data["topologies"]))
+        # Neither SHub 2 machine is listed: the 4700 is planned and the 450
         # has no model input at all.
-        listed = ({o["product"] for o in catalogue["offerings"]} |
-                  {t["product"] for t in catalogue["topologies"]})
-        self.assertFalse({"altix4700", "altix450"} & listed)
+        self.assertFalse({"altix4700", "altix450"} &
+                         {m["name"] for m in data["machines"]})
         self.assertNotIn("altix450", PRODUCT_NAMES)
         self.assertEqual(sorted(n for n in IMPLEMENTED_TOPOLOGIES
                                 if n.startswith("altix")),
@@ -338,82 +265,50 @@ class IA64CatalogueTests(unittest.TestCase):
                           "altix350-dual-plane", "altix350-ring",
                           "altix350-single-plane"])
         self.assertNotIn("shub2", {n["asic-kind"] for t in
-                                   catalogue["topologies"]
-                                   for n in t["nodes"]})
+                                   data["topologies"].values()
+                                   for n in t["build"]["nodes"]})
 
-    def test_altix3300_is_in_the_shipped_catalogue(self):
-        catalogue = self.catalogue()
-        [offering] = [o for o in catalogue["offerings"]
-                      if o["product"] == "altix3000"]
-        self.assertEqual(offering["id"], "altix3300.2-2")
-        self.assertEqual(offering["machine-options"],
-                         "altix3000,topology=altix3300,nodes=2")
-        self.assertEqual([s["name"] for s in offering["storage"]],
-                         ["node0-flash", "node1-flash"])
-        self.assertIn("altix3300", [t["name"] for t in catalogue["topologies"]])
-
-    def test_altix330_is_in_the_shipped_catalogue_with_one_offering(self):
-        catalogue = self.catalogue()
-        topology = self.topology(catalogue, "altix330")
+    def test_altix330(self):
+        record = shipped_catalogue()["topologies"]["altix330"]
+        topology, described = record["build"], record["describe"]
         self.assertEqual(topology["product"], "altix330")
         self.assertTrue(topology["machine-default"])
         self.assertEqual(
             [(n["asic-kind"], len(n["cpu-slots"]), n["flash"]["size"])
              for n in topology["nodes"]], [("shub", 2, 6291456)])
-        self.assertEqual(topology["node-populations"][0][
-            "supported-cpu-populations"], [{"cpus-per-node": [1]}])
+        self.assertEqual(described["populations"], [[1]])
         self.assertEqual((topology["cables"], topology["routers"],
                           topology["crossbars"], topology["io-boards"]),
                          ([], [], [], []))
-        [offering] = [o for o in catalogue["offerings"]
-                      if o["product"] == "altix330"]
-        self.assertEqual(
-            (offering["id"], offering["smp"], offering["target"],
-             offering["machine-options"], offering["nodes"]),
-            ("altix330.1", 1, "ia64", "altix330", 1))
         # The SAS controller is the one part behind the PIC that is
-        # modelled: no NIC. The guest claim is RHEL 5.11 booted through the
-        # launcher, so install media stay unlisted.
-        self.assertEqual(offering["scsi-adapters"], [
+        # modelled: no NIC.
+        self.assertEqual(described["scsi-buses"], [
             {"type": "sas", "bus": "scsi.0", "targets": [0, 1, 2, 3],
              "boot-target": 1},
             {"type": "ide", "bus": "ide.0", "targets": [0]}])
-        self.assertEqual(
-            (offering["networks"], offering["supported-guests"],
-             offering["install-media"]),
-            ([], ["linux"], []))
-        self.assertEqual(offering["storage"], [{
+        self.assertEqual(described["networks"], [])
+        self.assertEqual(described["stores"], [{
             "name": "node0-flash", "size": 8388608,
             "read-only": False, "initial": "boot-prom"}])
-        self.assertEqual(offering["serial-lines"], [
+        self.assertEqual(described["serial-lines"], [
             {"name": "l1", "chardev": "l1", "kind": "console",
              "node": 0, "serial": 0}])
-        self.assertEqual(offering["memory-per-node-mib"],
-                         {"default": 2048, "accepted": [2048]})
-        self.assertEqual((offering["default-cpu-model"],
-                          offering["processor"]["id"]),
+        [processor] = described["processors"]
+        self.assertEqual((processor["id"], processor["cpu-type"]),
                          ("madison-1600-3m", "madison-1600-3m"))
-        self.assertEqual(
-            offering["firmware"]["sha256"],
-            "51ccf9ad830b85ee6c88d6d73d2512322a86454e63db51c57454679283a34617")
+        self.assertEqual(processor["memory"],
+                         {"default-mib": 2048, "accepted-mib": [2048]})
 
-    def test_only_the_altix330_lists_a_sas_bus(self):
-        for name, catalogue in (("shipped", self.catalogue()),
-                                ("planned", self.planned())):
-            sas = sorted(o["id"] for o in catalogue["offerings"]
-                         if any(a["type"] == "sas"
-                                for a in o["scsi-adapters"]))
-            with self.subTest(catalogue=name):
-                self.assertEqual(sas, ["altix330.1"])
-
-    def test_only_the_altix330_lists_an_ide_channel(self):
-        for name, catalogue in (("shipped", self.catalogue()),
-                                ("planned", self.planned())):
-            ide = sorted(o["id"] for o in catalogue["offerings"]
-                         if any(a["type"] == "ide"
-                                for a in o["scsi-adapters"]))
-            with self.subTest(catalogue=name):
-                self.assertEqual(ide, ["altix330.1"])
+    def test_only_the_altix330_lists_sas_and_ide_buses(self):
+        for label, data in (("shipped", shipped_catalogue()),
+                            ("planned", full_catalogue())):
+            for kind in ("sas", "ide"):
+                with self.subTest(catalogue=label, bus=kind):
+                    self.assertEqual(
+                        [name for name, record in data["topologies"].items()
+                         if any(bus["type"] == kind for bus in
+                                record["describe"]["scsi-buses"])],
+                        ["altix330"])
 
     def test_altix330_ide_controller_hangs_off_the_pic(self):
         components = {c["id"]: c for c in self.model330()["components"]}
@@ -479,8 +374,8 @@ class IA64CatalogueTests(unittest.TestCase):
                                          model_schema=schema(MODELS))
 
     def test_altix3300_brick(self):
-        catalogue = self.planned()
-        topology = self.topology(catalogue, "altix3300")
+        record = shipped_catalogue()["topologies"]["altix3300"]
+        topology, described = record["build"], record["describe"]
         self.assertEqual(topology["product"], "altix3000")
         self.assertTrue(topology["machine-default"])
         self.assertEqual([m["initial-module-number"]
@@ -507,25 +402,19 @@ class IA64CatalogueTests(unittest.TestCase):
         [row] = topology["node-populations"]
         self.assertEqual((row["grade"], row["nodes"], row["cables"]),
                          ("inferred", [0, 1], [0]))
-        [offering] = [o for o in catalogue["offerings"]
-                      if o["topology"] == "altix3300"]
-        self.assertEqual(offering["id"], "altix3300.2-2")
-        self.assertEqual(offering["machine-options"],
-                         "altix3000,topology=altix3300,nodes=2")
-        self.assertEqual(offering["target"], "ia64")
-        self.assertEqual(offering["smp"], 4)
-        self.assertEqual([s["name"] for s in offering["storage"]],
+        self.assertEqual(described["populations"], [[2, 2]])
+        self.assertEqual([s["name"] for s in described["stores"]],
                          ["node0-flash", "node1-flash"])
         # One L1 for the brick, one riser-less IO9 in the IX-brick.
-        self.assertEqual([c["kind"] for c in offering["consoles"]],
+        self.assertEqual([line["kind"] for line in described["serial-lines"]],
                          ["console"])
-        self.assertEqual([a["bus"] for a in offering["scsi-adapters"]],
+        self.assertEqual([a["bus"] for a in described["scsi-buses"]],
                          ["scsi.0", "scsi.1"])
-        self.assertEqual(len(offering["networks"]), 1)
+        self.assertEqual(len(described["networks"]), 1)
 
     def test_altix3700bx2_cr_brick(self):
-        catalogue = self.planned()
-        topology = self.topology(catalogue, "altix3700bx2")
+        record = full_catalogue()["topologies"]["altix3700bx2"]
+        topology, described = record["build"], record["describe"]
         self.assertEqual(topology["product"], "altix3000")
         self.assertFalse(topology.get("machine-default"))
         self.assertEqual([n["slot"] for n in topology["nodes"]], [0, 1, 2, 3])
@@ -560,15 +449,10 @@ class IA64CatalogueTests(unittest.TestCase):
              for c in topology["xio-cables"]],
             [[("node", 1, None), ("crossbar", 0, 0xa)],
              [("node", 3, None), ("crossbar", 0, 0xb)]])
-        [offering] = [o for o in catalogue["offerings"]
-                      if o["topology"] == "altix3700bx2"]
-        self.assertEqual(offering["id"], "altix3700bx2.2-2-2-2")
-        self.assertEqual(offering["machine-options"],
-                         "altix3000,topology=altix3700bx2,nodes=4")
-        self.assertEqual(offering["smp"], 8)
-        self.assertEqual([s["name"] for s in offering["storage"]],
+        self.assertEqual(described["populations"], [[2] * 4])
+        self.assertEqual([s["name"] for s in described["stores"]],
                          [f"node{n}-flash" for n in range(4)])
-        self.assertEqual([c["kind"] for c in offering["consoles"]],
+        self.assertEqual([line["kind"] for line in described["serial-lines"]],
                          ["console"])
 
     def test_altix3700bx2_is_planned_until_a_prom_reaches_the_shell(self):
@@ -576,8 +460,7 @@ class IA64CatalogueTests(unittest.TestCase):
                                           model_schema=schema(MODELS))
         self.assertEqual(model["machine"]["emulation"]["lifecycle"],
                          "planned")
-        self.assertNotIn("altix3700bx2", [t["name"] for t in
-                                          self.catalogue()["topologies"]])
+        self.assertNotIn("altix3700bx2", shipped_catalogue()["topologies"])
 
     def test_a_cr_brick_node_card_must_be_the_fixed_population(self):
         model = load_checked_system_model(MODELS / "altix3700bx2.yaml",
@@ -588,8 +471,7 @@ class IA64CatalogueTests(unittest.TestCase):
             compile_model(model)
 
     def test_altix4700_iru(self):
-        catalogue = self.planned()
-        topology = self.topology(catalogue, "altix4700-iru")
+        topology = self.topology(full_catalogue(), "altix4700-iru")
         self.assertEqual(topology["product"], "altix4700")
         self.assertTrue(topology["machine-default"])
         # One compute blade, two processors, a SHub 2 node.
@@ -617,60 +499,41 @@ class IA64CatalogueTests(unittest.TestCase):
         self.assertEqual(topology["crossbars"], [])
         self.assertEqual(topology["io-boards"], [])
 
-    def test_altix4700_offering(self):
-        catalogue = self.planned()
-        [offering] = [o for o in catalogue["offerings"]
-                      if o["product"] == "altix4700"]
-        self.assertEqual(offering["id"], "altix4700-iru.2")
-        self.assertEqual(offering["topology"], "altix4700-iru")
-        self.assertEqual(offering["machine-options"],
-                         "altix4700,topology=altix4700-iru,nodes=1")
-        self.assertEqual((offering["target"], offering["nodes"],
-                          offering["smp"]), ("ia64", 1, 2))
-        self.assertEqual(offering["default-cpu-model"], "madison-1600-3m")
-        self.assertEqual(offering["memory-per-node-mib"],
-                         {"default": 2048, "accepted": [2048]})
-        self.assertEqual(offering["clock"]["icount-shifts"], [])
-        self.assertTrue(offering["clock"]["icount-off"])
-        self.assertEqual(offering["hostid-source"], "address")
+    def test_altix4700_description(self):
+        data = full_catalogue()
+        described = data["topologies"]["altix4700-iru"]["describe"]
+        self.assertEqual(described["populations"], [[2]])
+        [processor] = described["processors"]
+        self.assertEqual(processor["cpu-type"], "madison-1600-3m")
+        self.assertEqual(processor["memory"],
+                         {"default-mib": 2048, "accepted-mib": [2048]})
+        self.assertEqual(described["clock"]["icount-shifts"], [])
+        self.assertTrue(described["clock"]["icount-off"])
+        self.assertEqual(described["hostid-source"], "address")
         # -bios is the only firmware input until the SHub 2 flash is read.
-        self.assertEqual(offering["storage"], [])
-        self.assertEqual(offering["init-inputs"], [])
-        self.assertEqual(offering["firmware"], {
-            "kind": "snprom", "argument": "-bios",
-            "asset": "assets/firmware/snprom-10.54/shub2snprom.bin",
-            "size": 12 * 1024 * 1024, "per-node-flash": False,
-            "sha256": ("3ea833181fda8968a5297043f2260d2f"
-                       "c255983ecca1d418292ee008b5e2c793")})
+        self.assertEqual(described["stores"], [])
+        self.assertEqual(described["firmware"], [{
+            "name": "boot-prom", "kind": "snprom", "required": True,
+            "size": 12 * 1024 * 1024}])
         # One L1 for the IRU; no base I/O blade, so no disk or NIC.
-        self.assertEqual(offering["consoles"], [
-            {"kind": "console", "node": 0, "argument": "-serial chardev:l1",
-             "launcher-name": "l1"}])
-        self.assertEqual(offering["scsi-adapters"], [])
-        self.assertEqual(offering["networks"], [])
-        self.assertEqual(offering["resources"], [])
+        self.assertEqual(described["serial-lines"], [
+            {"name": "l1", "chardev": "l1", "kind": "console",
+             "node": 0, "serial": 0}])
+        self.assertEqual(described["scsi-buses"], [])
+        self.assertEqual(described["networks"], [])
 
-    def test_the_first_machine_token_is_the_offering_product(self):
-        planned = self.planned()
-        # A product renamed in its model input drops out of the export, so
+    def test_every_machine_is_listed(self):
+        # A machine renamed in its model input drops out of the export, so
         # compare with a literal list, not the registry.
         self.assertEqual(
-            {o["product"] for o in planned["offerings"]},
+            {m["name"] for m in full_catalogue()["machines"]},
             {"o2", "fuel", "origin200", "origin2000", "origin300",
              "origin3000", "origin350", "onyx4", "onyx350", "tezro", "onyx2",
              "octane", "octane2", "o2plus", "magnum", "altix330", "altix350",
              "altix3000", "altix4700", "prism", "indigo"})
-        for name, catalogue in (("shipped", self.catalogue()),
-                                ("planned", planned)):
-            self.assertTrue(catalogue["offerings"])
-            for offering in catalogue["offerings"]:
-                with self.subTest(catalogue=name, offering=offering["id"]):
-                    self.assertEqual(
-                        offering["machine-options"].split(",")[0],
-                        offering["product"])
 
     def test_the_altix_models_name_their_machines(self):
-        # Model file, machine name, topology its offerings use, lifecycle.
+        # Model file, machine name, topology, lifecycle.
         planned = (("altix330", "altix330", "altix330", "implemented"),
                    ("altix350-ring", "altix350", "altix350-ring",
                     "implemented"),
@@ -680,7 +543,8 @@ class IA64CatalogueTests(unittest.TestCase):
                     "implemented"),
                    ("altix3700bx2", "altix3000", "altix3700bx2", "planned"),
                    ("altix4700-iru", "altix4700", "altix4700-iru", "planned"))
-        offerings = self.planned()["offerings"]
+        topologies = {m["name"]: m["topologies"]
+                      for m in full_catalogue()["machines"]}
         for file, machine, topology, lifecycle in planned:
             model = load_checked_system_model(MODELS / f"{file}.yaml",
                                               model_schema=schema(MODELS))
@@ -688,9 +552,7 @@ class IA64CatalogueTests(unittest.TestCase):
             with self.subTest(model=file):
                 self.assertEqual(emulation["machine_name"], machine)
                 self.assertEqual(emulation["lifecycle"], lifecycle)
-                self.assertTrue([o for o in offerings
-                                 if o["topology"] == topology and
-                                 o["product"] == machine])
+                self.assertIn(topology, topologies[machine])
 
     def test_altix4700_is_a_planned_product_without_a_450(self):
         self.assertEqual(PRODUCT_MODELS["altix4700"], "altix4700-iru")
@@ -765,50 +627,43 @@ class PrismCatalogueTests(unittest.TestCase):
         return load_checked_system_model(MODELS / "prism-power.yaml",
                                          model_schema=schema(MODELS))
 
-    def offering(self):
-        [offering] = [o for o in shipped_catalogue()["offerings"]
-                      if o["product"] == "prism"]
-        return offering
+    @staticmethod
+    def record():
+        return shipped_catalogue()["topologies"]["prism-power"]
 
-    def test_the_offering_is_two_modules_of_two_processors(self):
-        offering = self.offering()
-        self.assertEqual(
-            (offering["id"], offering["machine-options"], offering["target"],
-             offering["smp"], offering["nodes"], offering["topology"]),
-            ("prism-power.2-2", "prism,topology=prism-power,nodes=2", "ia64",
-             4, 2, "prism-power"))
-        self.assertEqual(offering["memory-per-node-mib"],
-                         {"default": 2048, "accepted": [2048]})
-        self.assertEqual([s["name"] for s in offering["storage"]],
+    def test_two_modules_of_two_processors(self):
+        described = self.record()["describe"]
+        self.assertEqual(described["populations"], [[2, 2]])
+        [processor] = described["processors"]
+        self.assertEqual(processor["memory"],
+                         {"default-mib": 2048, "accepted-mib": [2048]})
+        self.assertEqual([s["name"] for s in described["stores"]],
                          ["node0-flash", "node1-flash"])
         # Only the base module has I/O: the IO9's one controller and NIC.
-        self.assertEqual([a["bus"] for a in offering["scsi-adapters"]],
+        self.assertEqual([a["bus"] for a in described["scsi-buses"]],
                          ["scsi.0", "scsi.1"])
-        self.assertEqual(len(offering["networks"]), 1)
-        # Added with the launcher run that boots the T2/Linux ISO.
-        self.assertEqual(offering["supported-guests"], ["linux"])
-        self.assertEqual([(l["name"], l["node"])
-                          for l in offering["serial-lines"]],
+        self.assertEqual(len(described["networks"]), 1)
+        self.assertEqual([(line["name"], line["node"])
+                          for line in described["serial-lines"]],
                          [("l1", 0), ("l1-node1", 1)])
 
     def test_the_xg2n_l1_letter_is_a_required_slot_of_l1_type_code(self):
-        [entry] = self.offering()["settings"]
+        # The pipe is fitted by the graphics slot, so this is the only one.
+        [entry] = self.record()["describe"]["properties"]
         self.assertEqual(entry["name"], "l1-type-code")
         self.assertTrue(entry["required"])
         self.assertNotIn("default", entry)
         self.assertEqual(entry["values"], ["94", "98", "108"])
         self.assertEqual(entry["slots"]["keys"], ["1"])
         self.assertEqual(entry["slots"]["labels"], ["XG2N module L1"])
-        [definition] = [d for d in shipped_catalogue()["setting-definitions"]
+        [definition] = [d for d in shipped_catalogue()["properties"]
                         if d["name"] == "l1-type-code"]
         # The MIPS machines' plain integer; the slots make it the list.
         self.assertEqual(definition["target"], {
             "kind": "machine", "property": "l1-type-code", "form": "plain"})
 
     def test_the_pipe_is_a_catalogue_slot_on_the_tioca_bus(self):
-        [topology] = [t for t in shipped_catalogue()["topologies"]
-                      if t["name"] == "prism-power"]
-        graphics = topology["graphics"]
+        graphics = self.record()["describe"]["graphics"]
         self.assertEqual((graphics["max-pipes"], graphics["headless"]),
                          (1, True))
         [slot] = graphics["slots"]
@@ -835,13 +690,9 @@ class PrismCatalogueTests(unittest.TestCase):
         self.assertTrue(any("a real Prism carries an R420" in item
                             for item in x2["limitations"]))
         self.assertEqual([r["product"] for r in slot["refusals"]], ["x1"])
-        # Fitted unless headless, and no offering setting names it.
-        names = [s["name"] for s in self.offering()["settings"]]
-        self.assertEqual(names, ["l1-type-code"])
 
     def test_one_cable_joins_the_two_nodes(self):
-        [topology] = [t for t in shipped_catalogue()["topologies"]
-                      if t["name"] == "prism-power"]
+        topology = self.record()["build"]
         self.assertEqual(
             [[(e["index"], e["port"]) for e in c["ends"]]
              for c in topology["cables"]], [[(0, 0), (1, 0)]])

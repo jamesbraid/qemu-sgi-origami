@@ -1,87 +1,109 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * The compiled SGI machine catalogue: hw/mips/sgi/sgi-machines.json,
- * embedded into the emulator at build time and parsed into the
- * QAPI-generated types qapi/sgi-machines.json declares.
+ * The SGI machine catalogue: hw/mips/sgi/catalogue, embedded into the
+ * emulator at build time. Each topology has the record a machine builds
+ * from (qapi/sgi-topologies.json) and the public description
+ * query-sgi-machines returns (qapi/sgi-machines.json).
  */
 
 #ifndef HW_MIPS_SGI_SGI_MACHINES_H
 #define HW_MIPS_SGI_SGI_MACHINES_H
 
 #include "qapi/qapi-types-sgi-machines.h"
+#include "qapi/qapi-types-sgi-topologies.h"
 #include "qapi/error.h"
 
-/*
- * The catalogue version this reader understands: 3, under which every
- * topology name is unique, so a name selects one record and its board.
- * A reader of another version would take the first record of a name,
- * so it must refuse.
- */
-#define SGI_MACHINES_VERSION 3
+/* One machine type. */
+typedef struct SGIMachineEntry {
+    const char *name;
+    /* The emulator that runs its firmware: qemu-system-@target. */
+    const char *target;
+    /* What it builds with no topology=, or NULL where one must be named. */
+    const char *default_topology;
+} SGIMachineEntry;
+
+/* What machine class set-up reads of one topology, and its records' JSON. */
+typedef struct SGITopologyEntry {
+    const char *name;
+    const char *machine;
+    /* Every store any node count fits, NULL-terminated. */
+    const char *const *stores;
+    unsigned int min_cpus;
+    unsigned int max_cpus;
+    /* Whether sgi_model_machine_topology() of @machine is this one. */
+    bool describes_machine;
+    const char *describe;
+    const char *build;
+} SGITopologyEntry;
+
+/* Every machine type and topology, each ending with a NULL name. */
+const SGIMachineEntry *sgi_machine_entries(void);
+const SGITopologyEntry *sgi_topology_entries(void);
+
+/* The version of the description, and its property definitions' JSON. */
+const SGIMachinesSchema *sgi_machines_schema(void);
+const char *sgi_machines_properties(void);
+
+/* "a, b, c": the topologies machine type @machine builds, for a refusal. */
+char *sgi_machine_topology_names(const char *machine);
+
+/* The description of topology @name, parsed on first use, or NULL. */
+const SGITopology *sgi_topology_describe(const char *name);
+
+/* Processor module @id of @t, or its default when @id is NULL, or NULL. */
+const SGIProcessor *sgi_topology_processor(const SGITopology *t,
+                                           const char *id);
+
+/* Whether @a and @b are the same counts. */
+bool sgi_population_equal(const uint32List *a, const uint32List *b);
+
+/* Whether @list holds a population of exactly the counts of @cpus. */
+bool sgi_population_listed(const SGIPopulationList *list,
+                           const uint32List *cpus);
 
 /*
- * The whole catalogue, parsed on first use: slow, so machines use the
- * summaries below. Never NULL: a malformed embedded catalogue aborts.
+ * The first population @processor is fitted in, or the first of all @t's
+ * when it is NULL, on @nodes node boards or, when 0, on any number of them.
+ * NULL when there is none.
  */
-const SGIMachines *sgi_machines(void);
+uint32List *sgi_first_population(const SGITopology *t,
+                                 const SGIProcessor *processor,
+                                 unsigned int nodes);
 
-/*
- * Every record in order, partial: only the members the embed script lists
- * are set, the rest NULL or 0. sgi_model_find_topology() gives a whole one.
- */
-const SGIModelTopologyList *sgi_model_partial_topologies(void);
-const SGIModelOfferingList *sgi_model_partial_offerings(void);
+/* Whether a node board with @processor takes @mib MiB of memory. */
+bool sgi_processor_takes_memory(const SGIProcessor *processor, uint64_t mib);
 
-/* The catalogue's topology named @name, parsed on first use, or NULL. */
+/* "4:2", the population= spelling of @cpus. */
+char *sgi_population_text(const uint32List *cpus);
+
+/* The counts of a population= value, or NULL when it is not one. */
+uint32List *sgi_population_parse(const char *text);
+
+/* The build record of topology @name, parsed on first use, or NULL. */
 const SGIModelTopology *sgi_model_find_topology(const char *name);
 
-/*
- * The topology name a product boots with when topology= is omitted, or NULL
- * when @product has no unambiguous default: a topology named exactly like
- * @product is its default; a product with only one topology has an unambiguous
- * default regardless of its name.
- */
-const char *sgi_model_default_topology(const char *product);
+/* sgi_model_find_topology() if @machine builds @name, else NULL. */
+const SGIModelTopology *sgi_model_find_product_topology(const char *machine,
+                                                        const char *name);
+
+/* The topology @machine builds with no topology=, or NULL. */
+const char *sgi_model_default_topology(const char *machine);
 
 /*
- * The topology @product's -M machine class describes itself and sizes its
- * -smp and -m defaults from, whether or not the product also requires
- * topology=; NULL when the catalogue names none.
+ * The topology -M @machine describes itself and sizes its -smp and -m
+ * defaults from, whether or not it also requires topology=.
  */
-const SGIModelTopology *sgi_model_machine_topology(const char *product);
+const SGIModelTopology *sgi_model_machine_topology(const char *machine);
+
+/* The fewest or most processors any topology of @machine takes. */
+unsigned int sgi_machine_product_min_cpus(const char *machine);
+unsigned int sgi_machine_product_max_cpus(const char *machine);
 
 /*
  * Refuse endpoints whose runtime construction is not implemented, before
  * population selection can drop or misclassify their records.
  */
 bool sgi_model_check_runtime_endpoints(const SGIModelTopology *t, Error **errp);
-
-/*
- * Whether @t is one of @product's topologies: topology= is product-scoped,
- * so a name is @product itself or starts with "@product-".
- */
-bool sgi_model_topology_matches_product(const SGIModelTopology *t,
-                                        const char *product);
-
-/*
- * @machines' topology named @name if it is one of @product's, or NULL.
- * A topology name is unique in the catalogue, so it fixes the record,
- * its board included.
- */
-const SGIModelTopology *sgi_model_product_topology(
-    const SGIMachines *machines, const char *product, const char *name);
-
-/*
- * sgi_model_product_topology() on the embedded catalogue, parsing only one
- * record.
- */
-static inline const SGIModelTopology *sgi_model_find_product_topology(
-    const char *product, const char *name)
-{
-    const SGIModelTopology *t = sgi_model_find_topology(name);
-
-    return t && sgi_model_topology_matches_product(t, product) ? t : NULL;
-}
 
 /*
  * The topology a machine builds from chassis @chassis with @nodes node
@@ -134,23 +156,6 @@ void sgi_model_module_nvram_seed(const SGIModelTopology *t,
                                  const SGIModelModule *module,
                                  uint8_t *config, uint8_t *module_number,
                                  uint8_t *clock);
-
-/*
- * The offering a -M option string selects: "<machine>[,topology=T]
- * [,nodes=N][,processor=P]", resolved as the machine resolves it. The
- * product's offerings supply the default when topology= is absent. An
- * absent processor= selects the nodes' own part. Any other option is
- * refused, since the catalogue does not describe it. Offerings of one
- * topology, node count and processor differ only in CPU population, so
- * this returns the first; its storage and init-inputs describe them all.
- * The option string carries no CPU count, so for a topology with board
- * variants the offering may be any board's: those differ in more than
- * population, and a caller that needs one board must match the -smp
- * itself.
- */
-const SGIModelOffering *sgi_model_resolve_options(const SGIMachines *machines,
-                                                  const char *options,
-                                                  Error **errp);
 
 /*
  * The processor option @t offers under catalogue id @id, or NULL with

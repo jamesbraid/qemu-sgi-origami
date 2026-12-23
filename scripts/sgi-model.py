@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-3-Clause
-"""Generate the checked SGI system-model catalogue for QEMU."""
+"""Generate hw/mips/sgi/catalogue from the SGI machine models."""
 
 import argparse
 import pathlib
 import sys
 
-from sgi_model.model_qemu import generate_qemu_inputs, install_qemu_inputs
+from sgi_model.model_qemu import generate_qemu_inputs
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
@@ -16,18 +16,11 @@ def main() -> int:
     parser.add_argument("--inputs", type=pathlib.Path,
                         default=ROOT / "hw/mips/sgi/models",
                         help="model-input directory (default: %(default)s)")
-    parser.add_argument("--tree", type=pathlib.Path,
-                        help="QEMU tree receiving adopted generated files")
-    parser.add_argument("--output", type=pathlib.Path,
-                        help="write generated files directly to this directory")
+    parser.add_argument("--output", type=pathlib.Path, default=ROOT,
+                        help="tree to write to (default: this one)")
     args = parser.parse_args()
-    if args.tree is not None and args.output is not None:
-        parser.error("--tree and --output cannot be used together")
     try:
-        if args.output is not None:
-            outputs = generate_qemu_inputs(args.inputs, args.output)
-        else:
-            outputs = install_qemu_inputs(args.inputs, args.tree or ROOT)
+        outputs = generate_qemu_inputs(args.inputs, args.output)
     except (OSError, ValueError) as error:
         print(f"sgi-model: {error}", file=sys.stderr)
         return 1

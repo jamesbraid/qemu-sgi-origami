@@ -30,7 +30,6 @@ composition:
     provenance: derived
     sources: [Memory bank capacity fixture]
 machine:
-  name: Memory bank capacity reference
   generation: SN0
   board_ip: IP27
   architecture_ip: IP27

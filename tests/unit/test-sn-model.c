@@ -1,11 +1,8 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * Check the shipped hw/mips/sgi/sgi-machines.json topology once; sn-machine.c
- * trusts the compiler and golden data at machine launch. Parse the tracked
- * file with qobject_from_json() and qobject_input_visitor_new(), as
- * sgi-machines.c parses its embedded copy and hw/uefi/var-service-json.c
- * does. Link the host-only runtime projector to test population remapping;
- * it has no target MIPS dependencies.
+ * Check every topology of the embedded catalogue once; sn-machine.c trusts
+ * the compiler and golden data at machine launch. Link the host-only runtime
+ * projector to test population remapping; it has no target MIPS dependencies.
  */
 
 #include "qemu/osdep.h"
@@ -13,8 +10,7 @@
 #include "qapi/clone-visitor.h"
 #include "qapi/error.h"
 #include "hw/mips/sgi/sgi-machines.h"
-#include "qapi/qapi-types-sgi-machines.h"
-#include "qapi/qapi-visit-sgi-machines.h"
+#include "qapi/qapi-visit-sgi-topologies.h"
 #include "qapi/qobject-input-visitor.h"
 #include "qapi/util.h"
 #include "qobject/qjson.h"
@@ -699,33 +695,6 @@ static void check_bedrock_has_populated_io(const SGIModelTopology *t)
     }
 }
 
-static char *catalogue_path(void)
-{
-    return g_build_filename(g_test_get_dir(G_TEST_DIST), "..", "..", "hw",
-                            "mips", "sgi", "sgi-machines.json", NULL);
-}
-
-static SGIMachines *load_catalogue(void)
-{
-    g_autofree char *path = catalogue_path();
-    g_autofree char *contents = NULL;
-    g_autoptr(GError) local_error = NULL;
-    QObject *qobj;
-    Visitor *v;
-    SGIMachines *catalogue = NULL;
-
-    if (!g_file_get_contents(path, &contents, NULL, &local_error)) {
-        g_error("cannot read %s: %s", path, local_error->message);
-    }
-    qobj = qobject_from_json(contents, &error_abort);
-    v = qobject_input_visitor_new(qobj);
-    visit_type_SGIMachines(v, NULL, &catalogue, &error_abort);
-    visit_free(v);
-    qobject_unref(qobj);
-    g_assert_cmpuint(catalogue->version, ==, SGI_MACHINES_VERSION);
-    return catalogue;
-}
-
 static SGIModelTopology *parse_topology(const char *json)
 {
     QObject *qobj = qobject_from_json(json, &error_abort);
@@ -850,9 +819,7 @@ static void append_io9_board(SGIModelTopology *t, const char *id,
 
 static void test_io9_hosts_and_boards_follow_projected_attachments(void)
 {
-    g_autoptr(SGIMachines) catalogue = load_catalogue();
-    const SGIModelTopologyList *entry;
-    SGIModelTopology *t = NULL;
+    SGIModelTopology *t;
     const SGIModelNodePopulation *row;
     const SGIModelTopology *view;
     const SGIModelPciHostBridgeList *host;
@@ -863,13 +830,8 @@ static void test_io9_hosts_and_boards_follow_projected_attachments(void)
     Error *err = NULL;
     size_t count;
 
-    for (entry = catalogue->topologies; entry; entry = entry->next) {
-        if (g_str_equal(entry->value->name, "origin2000-rack")) {
-            t = QAPI_CLONE(SGIModelTopology, entry->value);
-            break;
-        }
-    }
-    g_assert_nonnull(t);
+    t = QAPI_CLONE(SGIModelTopology,
+                   sgi_model_find_topology("origin2000-rack"));
     row = t->node_populations->value;
     g_assert_cmpuint(QAPI_LIST_LENGTH(row->nodes), ==, 1);
     g_assert_cmpuint(row->nodes->value, ==, 0);
@@ -951,12 +913,10 @@ static void test_io9_hosts_and_boards_follow_projected_attachments(void)
 
 static void test_every_topology_is_well_formed(void)
 {
-    g_autoptr(SGIMachines) catalogue = load_catalogue();
-    const SGIModelTopologyList *entry;
     size_t topology_count = 0;
 
-    for (entry = catalogue->topologies; entry; entry = entry->next) {
-        const SGIModelTopology *t = entry->value;
+    for (const SGITopologyEntry *e = sgi_topology_entries(); e->name; e++) {
+        const SGIModelTopology *t = sgi_model_find_topology(e->name);
 
         topology_count++;
         g_assert_cmpuint(node_count(t), >, 0);
@@ -977,16 +937,8 @@ static void test_every_topology_is_well_formed(void)
 static void test_ip32_standalone_board(const void *data)
 {
     const char *name = data;
-    g_autoptr(SGIMachines) catalogue = load_catalogue();
-    const SGIModelTopologyList *entry;
-    const SGIModelTopology *topology = NULL;
+    const SGIModelTopology *topology = sgi_model_find_topology(name);
 
-    for (entry = catalogue->topologies; entry; entry = entry->next) {
-        if (g_str_equal(entry->value->name, name)) {
-            g_assert_null(topology);
-            topology = entry->value;
-        }
-    }
     g_assert_nonnull(topology);
     g_assert_cmpint(topology->generation, ==, SGI_MODEL_GENERATION_IP32);
     check_topology_ownership(topology);
@@ -1150,45 +1102,33 @@ static void test_io_peer_rejects_processors(void)
 
 static void test_existing_topologies_have_no_io_peers(void)
 {
-    g_autoptr(SGIMachines) catalogue = load_catalogue();
-    const SGIModelTopologyList *entry;
-
-    for (entry = catalogue->topologies; entry; entry = entry->next) {
+    for (const SGITopologyEntry *e = sgi_topology_entries(); e->name; e++) {
+        const SGIModelTopology *t = sgi_model_find_topology(e->name);
         const SGIModelModuleList *module;
 
-        if (g_str_equal(entry->value->name,
-                        "origin300-numalink-pci-expansion") ||
-            g_str_equal(entry->value->name, "origin300-pci-expansion")) {
+        if (g_str_equal(t->name, "origin300-numalink-pci-expansion") ||
+            g_str_equal(t->name, "origin300-pci-expansion")) {
             continue;
         }
-        g_assert_false(entry->value->has_io_peers);
-        g_assert_null(entry->value->io_peers);
-        for (module = entry->value->modules; module; module = module->next) {
+        g_assert_false(t->has_io_peers);
+        g_assert_null(t->io_peers);
+        for (module = t->modules; module; module = module->next) {
             g_assert_false(module->value->has_io_peers);
             g_assert_null(module->value->io_peers);
         }
     }
 }
 
-static void test_expansion_offering(void)
+static void test_expansion_topology(void)
 {
-    g_autoptr(SGIMachines) catalogue = load_catalogue();
-    const SGIModelTopologyList *entry;
-    const SGIModelTopology *t = NULL;
+    g_autoptr(SGIModelTopology) t = QAPI_CLONE(SGIModelTopology,
+        sgi_model_find_topology("origin300-pci-expansion"));
     SGIModelIoAssembly *a;
     const uint8List *port;
     static const uint8_t ports[] = { 8, 9, 12, 13 };
     unsigned int index = 0;
     Error *err = NULL;
 
-    for (entry = catalogue->topologies; entry; entry = entry->next) {
-        if (g_str_equal(entry->value->name,
-                        "origin300-pci-expansion")) {
-            t = entry->value;
-            break;
-        }
-    }
-    g_assert_nonnull(t);
     g_assert_cmpuint(node_count(t), ==, 1);
     g_assert_cmpuint(QAPI_LIST_LENGTH(t->io_peers), ==, 1);
     g_assert_cmpuint(QAPI_LIST_LENGTH(t->io_assemblies), ==, 1);
@@ -1236,23 +1176,15 @@ static void test_expansion_offering(void)
     g_assert_null(err);
 }
 
-static void test_expansion_storage_offering(void)
+static void test_expansion_storage(void)
 {
-    g_autoptr(SGIMachines) catalogue = load_catalogue();
-    SGIModelTopologyList *entry;
-    SGIModelTopology *topology = NULL;
+    g_autoptr(SGIModelTopology) topology = QAPI_CLONE(SGIModelTopology,
+        sgi_model_find_topology("origin300-pci-expansion"));
     SGIModelIoAssembly *assembly;
     SGIModelIoAssemblyList duplicate;
     Error *error = NULL;
     uint32_t owner;
 
-    for (entry = catalogue->topologies; entry; entry = entry->next) {
-        if (g_str_equal(entry->value->name, "origin300-pci-expansion")) {
-            topology = entry->value;
-            break;
-        }
-    }
-    g_assert_nonnull(topology);
     assembly = topology->io_assemblies->value;
     g_assert_true(assembly->has_configuration_storage);
     g_assert_cmpint(assembly->configuration_storage, ==,
@@ -1637,35 +1569,20 @@ static void test_xio_cable_view_refuses_bad_ends(void)
 
 static void test_l1_peer_population_preserved(void)
 {
-    /* The population cache borrows these records for process life. */
-    static SGIMachines *catalogue;
-    const SGIModelTopologyList *entry;
+    const SGIModelTopology *t =
+        sgi_model_find_topology("origin300-two-chassis");
 
-    catalogue = load_catalogue();
+    g_assert_true(t->has_l1_peer_links);
+    g_assert_cmpuint(QAPI_LIST_LENGTH(t->l1_peer_links), ==, 2);
+    for (const SGIModelNodePopulationList *row = t->node_populations; row;
+         row = row->next) {
+        const SGIModelTopology *view =
+            sgi_model_population_view(t, row->value, &error_abort);
 
-    for (entry = catalogue->topologies; entry; entry = entry->next) {
-        const SGIModelTopology *t = entry->value;
-        const SGIModelNodePopulationList *row;
-
-        if (!g_str_equal(t->name, "origin300-two-chassis")) {
-            continue;
-        }
-        g_assert_true(t->has_l1_peer_links);
-        g_assert_cmpuint(QAPI_LIST_LENGTH(t->l1_peer_links), ==, 2);
-        for (row = t->node_populations; row; row = row->next) {
-            Error *err = NULL;
-            const SGIModelTopology *view =
-                sgi_model_population_view(t, row->value, &err);
-
-            g_assert_null(err);
-            g_assert_nonnull(view);
-            g_assert_true(view->has_l1_peer_links);
-            g_assert_true(view->l1_peer_links == t->l1_peer_links);
-            g_assert_true(view->controllers == t->controllers);
-        }
-        return;
+        g_assert_true(view->has_l1_peer_links);
+        g_assert_true(view->l1_peer_links == t->l1_peer_links);
+        g_assert_true(view->controllers == t->controllers);
     }
-    g_assert_not_reached();
 }
 
 static void test_io_peer_population_preserved(void)
@@ -1714,23 +1631,19 @@ static void test_io_peer_population_rejects_missing_cable(void)
 
 static void test_tezro_requires_explicit_topology(void)
 {
-    g_autoptr(SGIMachines) catalogue = load_catalogue();
-    const SGIModelOfferingList *offering;
     const SGIModelTopology *one, *many, *ip59;
-    bool tezro_found = false;
 
     /*
      * One IP53 topology for each interface board, and one IP59 topology,
      * for the two/four-processor board only; each is named for what it is.
      */
-    one = sgi_model_product_topology(catalogue, "tezro",
-                                     "tezro-one-processor");
-    many = sgi_model_product_topology(catalogue, "tezro", "tezro-ip53");
-    ip59 = sgi_model_product_topology(catalogue, "tezro", "tezro-ip59");
+    one = sgi_model_find_product_topology("tezro", "tezro-one-processor");
+    many = sgi_model_find_product_topology("tezro", "tezro-ip53");
+    ip59 = sgi_model_find_product_topology("tezro", "tezro-ip59");
     g_assert_nonnull(one);
     g_assert_nonnull(many);
     g_assert_nonnull(ip59);
-    g_assert_null(sgi_model_product_topology(catalogue, "tezro", "tezro"));
+    g_assert_null(sgi_model_find_product_topology("tezro", "tezro"));
     g_assert_cmpstr(one->board, ==, "ip53");
     g_assert_cmpstr(many->board, ==, "ip53");
     g_assert_cmpstr(ip59->board, ==, "ip59");
@@ -1739,48 +1652,32 @@ static void test_tezro_requires_explicit_topology(void)
     g_assert_cmpuint(QAPI_LIST_LENGTH(many->pci_host_bridges), ==, 2);
     g_assert_false(one->has_machine_default);
     g_assert_true(many->has_machine_default && many->machine_default);
-    for (offering = catalogue->offerings; offering;
-         offering = offering->next) {
-        if (!strcmp(offering->value->product, "onyx350")) {
-            g_assert_null(offering->value->default_topology);
-        }
-        if (strcmp(offering->value->product, "tezro")) {
-            continue;
-        }
-        if (!strcmp(offering->value->topology, "tezro-ip53")) {
-            tezro_found = true;
-        }
-        g_assert_null(offering->value->default_topology);
-    }
-    g_assert_true(tezro_found);
+    g_assert_null(sgi_model_default_topology("tezro"));
+    g_assert_null(sgi_model_default_topology("onyx350"));
 }
 
 static void test_existing_population_views(void)
 {
-    /* Like the embedded catalogue, inputs outlive all cached projections. */
-    SGIMachines *catalogue = load_catalogue();
-    const SGIModelTopologyList *topology;
-
-    for (topology = catalogue->topologies; topology;
-         topology = topology->next) {
+    for (const SGITopologyEntry *e = sgi_topology_entries(); e->name; e++) {
+        const SGIModelTopology *t = sgi_model_find_topology(e->name);
         const SGIModelNodePopulationList *row;
 
-        for (row = topology->value->node_populations; row; row = row->next) {
+        for (row = t->node_populations; row; row = row->next) {
             const SGIModelTopology *view;
             Error *err = NULL;
 
             if (row->value->grade == SGI_MODEL_EVIDENCE_GRADE_UNKNOWN) {
                 continue;
             }
-            view = sgi_model_population_view(topology->value, row->value, &err);
+            view = sgi_model_population_view(t, row->value, &err);
             g_assert_null(err);
             g_assert_nonnull(view);
             g_assert_cmpuint(QAPI_LIST_LENGTH(view->nodes), ==,
                              QAPI_LIST_LENGTH(row->value->nodes));
             g_assert_cmpuint(QAPI_LIST_LENGTH(view->io_peers), ==,
-                             QAPI_LIST_LENGTH(topology->value->io_peers));
-            g_assert(view->io_assemblies == topology->value->io_assemblies);
-            g_assert(view->l1_management == topology->value->l1_management);
+                             QAPI_LIST_LENGTH(t->io_peers));
+            g_assert(view->io_assemblies == t->io_assemblies);
+            g_assert(view->l1_management == t->l1_management);
         }
     }
 }
@@ -1796,8 +1693,6 @@ static void test_io_peer_runtime_accepts_absent_and_empty(void)
     SGIModelCable cable = { .ends = &ends };
     SGIModelCableList cables = { .value = &cable };
     Error *err = NULL;
-    g_autoptr(SGIMachines) catalogue = load_catalogue();
-    const SGIModelTopologyList *entry;
 
     g_assert_true(sgi_model_check_runtime_endpoints(&topology, &err));
     g_assert_null(err);
@@ -1806,8 +1701,10 @@ static void test_io_peer_runtime_accepts_absent_and_empty(void)
     topology.cables = &cables;
     g_assert_true(sgi_model_check_runtime_endpoints(&topology, &err));
     g_assert_null(err);
-    for (entry = catalogue->topologies; entry; entry = entry->next) {
-        g_assert_true(sgi_model_check_runtime_endpoints(entry->value, &err));
+    for (const SGITopologyEntry *e = sgi_topology_entries(); e->name; e++) {
+        const SGIModelTopology *t = sgi_model_find_topology(e->name);
+
+        g_assert_true(sgi_model_check_runtime_endpoints(t, &err));
         g_assert_null(err);
     }
 }
@@ -1855,186 +1752,71 @@ static void test_sn1_runtime_rejects_shared_node_cable(void)
     error_free(err);
 }
 
-/*
- * sgi_model_population_view() caches each view by its row's address for
- * the process lifetime, so every resolution test shares one catalogue that
- * is never freed: a freed row's address could be reused by a later load.
- */
-static const SGIMachines *resolution_catalogue(void)
+/* What a launcher may ask for is exactly what the machine builds. */
+static void test_descriptions_match_build_records(void)
 {
-    static SGIMachines *catalogue;
+    for (const SGITopologyEntry *e = sgi_topology_entries(); e->name; e++) {
+        const SGITopology *d = sgi_topology_describe(e->name);
+        const SGIModelTopology *t = sgi_model_find_topology(e->name);
+        g_autoptr(GString) described = g_string_new(NULL);
+        g_autoptr(GString) built = g_string_new(NULL);
+        size_t largest =
+            QAPI_LIST_LENGTH(sgi_model_default_population(t)->nodes);
+        unsigned int defaults = 0;
 
-    if (!catalogue) {
-        catalogue = load_catalogue();
-    }
-    return catalogue;
-}
+        g_assert_cmpstr(d->name, ==, t->name);
+        g_assert_cmpstr(e->machine, ==, t->product);
+        /* The first population fits the node boards nodes= defaults to. */
+        g_assert_cmpuint(
+            QAPI_LIST_LENGTH(d->populations->value->u.cpus_per_node), ==,
+            largest);
+        for (const SGIPopulationList *p = d->populations; p; p = p->next) {
+            g_autofree char *text =
+                sgi_population_text(p->value->u.cpus_per_node);
 
-static const SGIModelOffering *resolve(const char *options, Error **errp)
-{
-    return sgi_model_resolve_options(resolution_catalogue(), options, errp);
-}
-
-static void assert_refused(const char *options, const char *message)
-{
-    Error *err = NULL;
-
-    g_assert_null(resolve(options, &err));
-    g_assert_nonnull(err);
-    g_assert_cmpstr(error_get_pretty(err), ==, message);
-    error_free(err);
-}
-
-/* Every offering's own -M value selects an offering with that value. */
-static void test_resolve_every_offering(void)
-{
-    const SGIModelOfferingList *entry;
-
-    for (entry = resolution_catalogue()->offerings; entry;
-         entry = entry->next) {
-        const SGIModelOffering *offering = entry->value;
-        const SGIModelOffering *resolved =
-            resolve(offering->machine_options, &error_abort);
-
-        g_assert_cmpstr(resolved->machine_options, ==,
-                        offering->machine_options);
-    }
-}
-
-static void test_resolve_selection(void)
-{
-    const SGIModelOffering *offering;
-
-    offering = resolve("origin2000,topology=origin2000-deskside,nodes=2",
-                       &error_abort);
-    g_assert_cmpstr(offering->topology, ==, "origin2000-deskside");
-    g_assert_cmpuint(offering->nodes, ==, 2);
-    g_assert_cmpuint(QAPI_LIST_LENGTH(offering->storage), ==, 6);
-    g_assert_cmpstr(offering->storage->value->name, ==, "node0-flash");
-
-    /* No topology= takes the product's default, no nodes= its largest. */
-    offering = resolve("origin2000", &error_abort);
-    g_assert_cmpstr(offering->machine_options, ==,
-                    "origin2000,topology=origin2000-rack,nodes=4");
-    offering = resolve("origin200,nodes=1", &error_abort);
-    g_assert_cmpstr(offering->machine_options, ==,
-                    "origin200,topology=origin200,nodes=1");
-    offering = resolve("origin300,topology=origin300-two-chassis",
-                       &error_abort);
-    g_assert_cmpuint(offering->nodes, ==, 2);
-    /* population= names one of two splits of the same CPU total. */
-    offering = resolve("origin300,topology=origin300-two-chassis,nodes=2,"
-                       "population=2:4", &error_abort);
-    g_assert_cmpuint(offering->cpus_per_node->value, ==, 2);
-    g_assert_cmpuint(offering->cpus_per_node->next->value, ==, 4);
-    offering = resolve("origin300,topology=origin300-two-chassis,nodes=2,"
-                       "population=4:2", &error_abort);
-    g_assert_cmpuint(offering->cpus_per_node->value, ==, 4);
-
-    /* Octane names its one node board like every other machine. */
-    offering = resolve("octane2", &error_abort);
-    g_assert_cmpstr(offering->machine_options, ==,
-                    "octane2,topology=octane2,nodes=1");
-    offering = resolve("octane", &error_abort);
-    g_assert_cmpstr(offering->machine_options, ==,
-                    "octane,topology=octane,nodes=1");
-}
-
-static void test_resolve_ip32_products(void)
-{
-    const SGIModelOffering *offering;
-
-    offering = resolve("o2", &error_abort);
-    g_assert_cmpstr(offering->topology, ==, "o2");
-    g_assert_cmpstr(offering->machine_options, ==, "o2");
-    offering = resolve("o2plus", &error_abort);
-    g_assert_cmpstr(offering->product, ==, "o2plus");
-    g_assert_cmpstr(offering->topology, ==, "o2plus");
-    g_assert_cmpstr(offering->machine_options, ==, "o2plus");
-
-    offering = resolve("o2,processor=r5000-200mhz-1mb", &error_abort);
-    g_assert_cmpstr(offering->id, ==, "o2.1.r5000-200mhz-1mb");
-    g_assert_cmpstr(offering->machine_options, ==,
-                    "o2,processor=r5000-200mhz-1mb");
-    /* Nothing says the O2+ never shipped another module. */
-    offering = resolve("o2plus,processor=r5000-200mhz-1mb", &error_abort);
-    g_assert_cmpstr(offering->id, ==, "o2plus.1.r5000-200mhz-1mb");
-    offering = resolve("o2plus,processor=r12000-300mhz-1mb", &error_abort);
-    g_assert_cmpstr(offering->id, ==, "o2plus.1.r12000-300mhz-1mb");
-    offering = resolve("o2plus", &error_abort);
-    g_assert_cmpstr(offering->id, ==, "o2plus.1");
-    assert_refused("o2,variant=o2plus", "machine option 'variant' is not "
-                   "part of a catalogue selection; give only the machine, "
-                   "topology=, nodes=, population= or processor=");
-    assert_refused("o2,topology=o2plus", "o2 has no topology 'o2plus'");
-    assert_refused("o2plus,topology=o2", "o2plus has no topology 'o2'");
-}
-
-/* The Indigo's two boards are two topologies, each with its own PROM. */
-static void test_resolve_indigo_boards(void)
-{
-    const SGIModelOffering *offering;
-
-    offering = resolve("indigo", &error_abort);
-    g_assert_cmpstr(offering->topology, ==, "indigo-ip20");
-    g_assert_cmpstr(offering->processor->part, ==, "R4000");
-    offering = resolve("indigo,topology=indigo-ip12", &error_abort);
-    g_assert_cmpstr(offering->id, ==, "indigo-ip12.1");
-    g_assert_cmpstr(offering->machine_options, ==,
-                    "indigo,topology=indigo-ip12");
-    g_assert_cmpstr(offering->processor->part, ==, "R3000A");
-    g_assert_nonnull(offering->firmware->asset);
-    g_assert_nonnull(strstr(offering->firmware->asset, "ip12prom"));
-    assert_refused("indigo,topology=indigo-ip21",
-                   "indigo has no topology 'indigo-ip21'");
-}
-
-/* Refusals carry the machine's own wording for the same selection. */
-static void test_resolve_refusals(void)
-{
-    assert_refused("origin2000,nodes=5",
-                   "topology 'origin2000-rack' fits 1, 2, 3 or 4 node "
-                   "boards, not 5");
-    assert_refused("origin200,topology=origin2000-rack",
-                   "origin200 has no topology 'origin2000-rack'");
-    assert_refused("origin2000,topology=origin200",
-                   "origin2000 has no topology 'origin200'");
-    assert_refused("pc", "unknown machine 'pc'");
-    assert_refused("origin2000,nodes=0",
-                   "nodes must be a node board count, not '0'");
-    assert_refused("origin2000,nodes=two",
-                   "nodes must be a node board count, not 'two'");
-    assert_refused("origin2000,baseio-preset=io6g",
-                   "machine option 'baseio-preset' is not part of a "
-                   "catalogue selection; give only the machine, "
-                   "topology=, nodes=, population= or processor=");
-    assert_refused("topology=origin200",
-                   "no machine named in 'topology=origin200'");
-}
-
-/* topology= names only the named product's own topologies. */
-static void test_resolve_product_scope(void)
-{
-    const SGIMachines *catalogue = resolution_catalogue();
-    const SGIModelTopologyList *entry;
-
-    for (entry = catalogue->topologies; entry; entry = entry->next) {
-        const SGIModelTopology *t = entry->value;
-        const SGIModelTopologyList *first = catalogue->topologies;
-
-        while (strcmp(first->value->name, t->name)) {
-            first = first->next;
+            g_string_append_printf(described, "%s ", text);
         }
-        g_assert_true(sgi_model_topology_matches_product(t, t->product));
-        /* A name is unique, so it finds exactly this record. */
-        g_assert_true(first->value == t);
-        g_assert_true(sgi_model_product_topology(catalogue, t->product,
-                                                 t->name) == t);
+        for (const SGIModelNodePopulationList *row = t->node_populations; row;
+             row = row->next) {
+            if (row->value->grade == SGI_MODEL_EVIDENCE_GRADE_UNKNOWN) {
+                continue;
+            }
+            for (const SGIModelCpuPopulationList *p =
+                 row->value->supported_cpu_populations; p; p = p->next) {
+                g_autofree char *text =
+                    sgi_population_text(p->value->cpus_per_node);
+                g_autoptr(uint32List) parsed = sgi_population_parse(text);
+
+                g_assert_true(sgi_population_listed(d->populations, parsed));
+                g_string_append_printf(built, "%s ", text);
+            }
+        }
+        g_assert_cmpuint(described->len, ==, built->len);
+        for (const SGIProcessorList *p = d->processors; p; p = p->next) {
+            defaults += p->value->q_default;
+            if (t->processor_options) {
+                g_assert_nonnull(sgi_model_find_processor_option(
+                    t, p->value->id, &error_abort));
+            }
+        }
+        g_assert_cmpuint(defaults, ==, 1);
     }
-    g_assert_null(sgi_model_product_topology(catalogue, "origin200",
-                                             "origin2000-rack"));
-    g_assert_null(sgi_model_product_topology(catalogue, "origin2000",
-                                             "no-such-topology"));
+}
+
+/* topology= names only the named machine's own topologies. */
+static void test_topology_machine_scope(void)
+{
+    for (const SGITopologyEntry *e = sgi_topology_entries(); e->name; e++) {
+        g_assert_true(sgi_model_find_product_topology(e->machine, e->name) ==
+                      sgi_model_find_topology(e->name));
+    }
+    g_assert_null(sgi_model_find_product_topology("origin200",
+                                                  "origin2000-rack"));
+    g_assert_null(sgi_model_find_product_topology("origin2000",
+                                                  "no-such-topology"));
+    g_assert_cmpstr(sgi_model_default_topology("origin2000"), ==,
+                    "origin2000-rack");
+    g_assert_null(sgi_model_default_topology("pc"));
 }
 
 /*
@@ -2042,157 +1824,118 @@ static void test_resolve_product_scope(void)
  * module's module<N>-nvram store by the runtime's own rules, and names an
  * IO9 board's DS1742 pair and an expansion module's configuration storage
  * for their owners. Every
- * Scalable Node offering's storage list, which the generator writes, must
- * name exactly the stores those rules number, in the same order.
+ * Scalable Node topology's described stores, which the generator writes, must
+ * name exactly the stores those rules number at each node count, in the same
+ * order.
  */
-static void test_storage_board_rules(void)
+static void check_storage_board_rules(const SGIModelTopology *t,
+                                      unsigned int nodes)
 {
-    const SGIMachines *catalogue = resolution_catalogue();
-    const SGIModelOfferingList *entry;
+    g_autoptr(GString) expected = g_string_new(NULL);
+    g_autoptr(GString) actual = g_string_new(NULL);
+    const SGIModelIoBoardList *board;
+    const SGIStoreList *item;
+    const SGIModelModuleList *module;
+    const SGIModelIoAssemblyList *assembly;
+    const SGIModelTopology *fitted;
 
-    for (entry = catalogue->offerings; entry; entry = entry->next) {
-        const SGIModelOffering *offering = entry->value;
-        const SGIModelTopology *t = sgi_model_product_topology(
-            catalogue, offering->product, offering->topology);
-        g_autoptr(GString) expected = g_string_new(NULL);
-        g_autoptr(GString) actual = g_string_new(NULL);
-        const SGIModelIoBoardList *board;
-        const SGIModelStorageItemList *item;
-        const SGIModelModuleList *module;
-        const SGIModelIoAssemblyList *assembly;
-        const SGIModelTopology *fitted;
+    if (t->nodes->value->asic_kind == SGI_MODEL_ASIC_KIND_HEART) {
+        return;
+    }
+    for (board = t->io_boards; board; board = board->next) {
+        if (sgi_model_io_board_has_io_flash(board->value)) {
+            g_string_append_printf(expected, "io%u-flash ",
+                sgi_model_io_board_index(
+                    t, board->value, sgi_model_io_board_has_io_flash));
+        }
+    }
+    for (board = t->io_boards; board; board = board->next) {
+        if (sgi_model_io_board_has_nvram(board->value)) {
+            unsigned int index = sgi_model_io_board_index(
+                t, board->value, sgi_model_io_board_has_nvram);
 
-        g_assert_nonnull(t);
-        if (t->nodes->value->asic_kind == SGI_MODEL_ASIC_KIND_HEART) {
+            g_string_append_printf(expected, "nvram%u nvram%u-clock ",
+                                   index, index);
+        }
+    }
+    /* The O2's DS1685 backs the NVRAM and clock of its one board. */
+    if (t->generation == SGI_MODEL_GENERATION_IP32) {
+        g_string_append(expected, "nvram0 nvram0-clock ");
+    }
+    /* The Magnum's DS1225Y is its one store, with no clock record. */
+    if (t->generation == SGI_MODEL_GENERATION_JAZZ) {
+        g_string_append(expected, "nvram0 ");
+    }
+    /* The Indigo's HPC1 serial EEPROM. */
+    if (t->generation == SGI_MODEL_GENERATION_IP20 ||
+        t->generation == SGI_MODEL_GENERATION_IP12) {
+        g_string_append(expected, "nvram0 ");
+    }
+    /* Module stores follow the nodes fitted. */
+    fitted = sgi_model_resolve_population(t, nodes,
+                                          &error_abort);
+    /* An IO9 board's DS1742 pair is named for the board. */
+    for (board = fitted->io_boards; board; board = board->next) {
+        if (board->value->has_ds1742 && board->value->ds1742) {
+            g_string_append_printf(expected,
+                                   "ds1742-%s-data ds1742-%s-clock ",
+                                   board->value->id, board->value->id);
+        }
+    }
+    /* An expansion module's configuration storage, for its module. */
+    for (assembly = fitted->io_assemblies; assembly;
+         assembly = assembly->next) {
+        const SGIModelModuleList *owner = fitted->modules;
+
+        if (!assembly->value->has_configuration_storage) {
             continue;
         }
-        for (board = t->io_boards; board; board = board->next) {
-            if (sgi_model_io_board_has_io_flash(board->value)) {
-                g_string_append_printf(expected, "io%u-flash ",
-                    sgi_model_io_board_index(
-                        t, board->value, sgi_model_io_board_has_io_flash));
-            }
+        for (size_t i = 0; i < assembly->value->module_index; i++) {
+            owner = owner->next;
         }
-        for (board = t->io_boards; board; board = board->next) {
-            if (sgi_model_io_board_has_nvram(board->value)) {
-                unsigned int index = sgi_model_io_board_index(
-                    t, board->value, sgi_model_io_board_has_nvram);
-
-                g_string_append_printf(expected, "nvram%u nvram%u-clock ",
-                                       index, index);
-            }
-        }
-        /* The O2's DS1685 backs the NVRAM and clock of its one board. */
-        if (t->generation == SGI_MODEL_GENERATION_IP32) {
-            g_string_append(expected, "nvram0 nvram0-clock ");
-        }
-        /* The Magnum's DS1225Y is its one store, with no clock record. */
-        if (t->generation == SGI_MODEL_GENERATION_JAZZ) {
-            g_string_append(expected, "nvram0 ");
-        }
-        /* The Indigo's HPC1 serial EEPROM. */
-        if (t->generation == SGI_MODEL_GENERATION_IP20 ||
-            t->generation == SGI_MODEL_GENERATION_IP12) {
-            g_string_append(expected, "nvram0 ");
-        }
-        /* Module stores follow the nodes this offering fits. */
-        fitted = sgi_model_resolve_population(t, offering->nodes,
-                                              &error_abort);
-        /* An IO9 board's DS1742 pair is named for the board. */
-        for (board = fitted->io_boards; board; board = board->next) {
-            if (board->value->has_ds1742 && board->value->ds1742) {
-                g_string_append_printf(expected,
-                                       "ds1742-%s-data ds1742-%s-clock ",
-                                       board->value->id, board->value->id);
-            }
-        }
-        /* An expansion module's configuration storage, for its module. */
-        for (assembly = fitted->io_assemblies; assembly;
-             assembly = assembly->next) {
-            const SGIModelModuleList *owner = fitted->modules;
-
-            if (!assembly->value->has_configuration_storage) {
-                continue;
-            }
-            for (size_t i = 0; i < assembly->value->module_index; i++) {
-                owner = owner->next;
-            }
-            g_assert_nonnull(owner);
-            g_string_append_printf(expected, "%s-flash ", owner->value->id);
-        }
-        for (module = fitted->modules; module; module = module->next) {
-            if (sgi_model_module_has_nvram(fitted, module->value)) {
-                g_string_append_printf(expected, "module%u-nvram ",
-                    sgi_model_module_nvram_index(fitted, module->value));
-            }
-        }
-        /* Each graphics slot an InfiniteReality pipe fits, its flash. */
-        for (SGIModelGraphicsSlotList *slot = t->graphics ?
-             t->graphics->slots : NULL; slot; slot = slot->next) {
-            for (SGIModelGraphicsFamilyList *f = slot->value->families; f;
-                 f = f->next) {
-                if (f->value->family == SGI_MODEL_GRAPHICS_FAMILY_KIND_KONA) {
-                    g_string_append_printf(expected, "%s-kona-flash ",
-                                           slot->value->name);
-                }
-            }
-        }
-        for (item = offering->storage; item; item = item->next) {
-            if (!g_str_has_prefix(item->value->name, "node")) {
-                g_string_append_printf(actual, "%s ", item->value->name);
-            }
-        }
-        g_assert_cmpstr(actual->str, ==, expected->str);
+        g_assert_nonnull(owner);
+        g_string_append_printf(expected, "%s-flash ", owner->value->id);
     }
+    for (module = fitted->modules; module; module = module->next) {
+        if (sgi_model_module_has_nvram(fitted, module->value)) {
+            g_string_append_printf(expected, "module%u-nvram ",
+                sgi_model_module_nvram_index(fitted, module->value));
+        }
+    }
+    /* Each graphics slot an InfiniteReality pipe fits, its flash. */
+    for (SGIModelGraphicsSlotList *slot = t->graphics ?
+         t->graphics->slots : NULL; slot; slot = slot->next) {
+        for (SGIModelGraphicsFamilyList *f = slot->value->families; f;
+             f = f->next) {
+            if (f->value->family == SGI_MODEL_GRAPHICS_FAMILY_KIND_KONA) {
+                g_string_append_printf(expected, "%s-kona-flash ",
+                                       slot->value->name);
+            }
+        }
+    }
+    for (item = sgi_topology_describe(t->name)->stores; item;
+         item = item->next) {
+        if (item->value->min_nodes <= nodes &&
+            !g_str_has_prefix(item->value->name, "node")) {
+            g_string_append_printf(actual, "%s ", item->value->name);
+        }
+    }
+    g_assert_cmpstr(actual->str, ==, expected->str);
 }
 
-/* One single-node topology record accepting each total in @totals. */
-static SGIModelTopology *variant_record(const char *name, bool machine_default,
-                                        const uint32_t *totals, size_t n)
+static void test_storage_board_rules(void)
 {
-    SGIModelTopology *t = g_new0(SGIModelTopology, 1);
-    SGIModelNodePopulation *row = g_new0(SGIModelNodePopulation, 1);
+    for (const SGITopologyEntry *e = sgi_topology_entries(); e->name; e++) {
+        const SGIModelTopology *t = sgi_model_find_topology(e->name);
 
-    t->name = g_strdup(name);
-    t->product = g_strdup("tezro");
-    t->has_machine_default = machine_default;
-    t->machine_default = machine_default;
-    QAPI_LIST_PREPEND(row->nodes, 0);
-    for (size_t i = n; i-- > 0;) {
-        SGIModelCpuPopulation *population = g_new0(SGIModelCpuPopulation, 1);
-
-        QAPI_LIST_PREPEND(population->cpus_per_node, totals[i]);
-        QAPI_LIST_PREPEND(row->supported_cpu_populations, population);
+        for (const SGIModelNodePopulationList *row =
+             t->node_populations; row; row = row->next) {
+            if (row->value->grade != SGI_MODEL_EVIDENCE_GRADE_UNKNOWN) {
+                check_storage_board_rules(t,
+                    QAPI_LIST_LENGTH(row->value->nodes));
+            }
+        }
     }
-    QAPI_LIST_PREPEND(t->node_populations, row);
-    return t;
-}
-
-/* A topology name finds the one record that has it, within its product. */
-static void test_product_topology_by_name(void)
-{
-    static const uint32_t one[] = { 1 }, many[] = { 4, 2 };
-    g_autoptr(SGIMachines) machines = g_new0(SGIMachines, 1);
-    SGIModelTopology *small = variant_record("tezro-one-processor", false,
-                                             one, 1);
-    SGIModelTopology *large = variant_record("tezro-ip53", true, many, 2);
-    SGIModelTopology *other = variant_record("tezro-rack-ip53", false, one, 1);
-
-    QAPI_LIST_PREPEND(machines->topologies, other);
-    QAPI_LIST_PREPEND(machines->topologies, large);
-    QAPI_LIST_PREPEND(machines->topologies, small);
-
-    g_assert(sgi_model_product_topology(machines, "tezro",
-                                        "tezro-one-processor") == small);
-    g_assert(sgi_model_product_topology(machines, "tezro",
-                                        "tezro-ip53") == large);
-    g_assert(sgi_model_product_topology(machines, "tezro",
-                                        "tezro-rack-ip53") == other);
-    g_assert_null(sgi_model_product_topology(machines, "tezro", "tezro"));
-    g_assert_null(sgi_model_product_topology(machines, "onyx350",
-                                             "tezro-ip53"));
-    g_assert_null(sgi_model_product_topology(machines, "tezro",
-                                             "tezro-none"));
 }
 
 int main(int argc, char **argv)
@@ -2221,8 +1964,6 @@ int main(int argc, char **argv)
     g_test_add_data_func("/sn-model/ownership/ip30-requires-module",
                          GUINT_TO_POINTER(SGI_MODEL_GENERATION_IP30),
                          test_modular_node_requires_owner);
-    g_test_add_func("/sn-model/product-topology-by-name",
-                    test_product_topology_by_name);
     g_test_add_func("/sn-model/tezro-requires-explicit-topology",
                     test_tezro_requires_explicit_topology);
     g_test_add_func("/sn-model/existing-population-views",
@@ -2249,10 +1990,10 @@ int main(int argc, char **argv)
                     test_io_peer_rejects_processors);
     g_test_add_func("/sn-model/io-peer/existing-topologies",
                     test_existing_topologies_have_no_io_peers);
-    g_test_add_func("/sn-model/io-peer/expansion-offering",
-                    test_expansion_offering);
-    g_test_add_func("/sn-model/io-peer/expansion-storage-offering",
-                    test_expansion_storage_offering);
+    g_test_add_func("/sn-model/io-peer/expansion-topology",
+                    test_expansion_topology);
+    g_test_add_func("/sn-model/io-peer/expansion-storage",
+                    test_expansion_storage);
     g_test_add_data_func("/sn-model/io-peer/runtime-refuses-peer", NULL,
                          test_io_peer_runtime_refusal);
     g_test_add_data_func("/sn-model/io-peer/runtime-refuses-module-only",
@@ -2263,16 +2004,10 @@ int main(int argc, char **argv)
                     test_io_peer_runtime_accepts_absent_and_empty);
     g_test_add_func("/sn-model/runtime-rejects-shared-node-cable",
                     test_sn1_runtime_rejects_shared_node_cable);
-    g_test_add_func("/sn-model/resolve/every-offering",
-                    test_resolve_every_offering);
-    g_test_add_func("/sn-model/resolve/selection", test_resolve_selection);
-    g_test_add_func("/sn-model/resolve/ip32-products",
-                    test_resolve_ip32_products);
-    g_test_add_func("/sn-model/resolve/indigo-boards",
-                    test_resolve_indigo_boards);
-    g_test_add_func("/sn-model/resolve/refusals", test_resolve_refusals);
-    g_test_add_func("/sn-model/resolve/product-scope",
-                    test_resolve_product_scope);
+    g_test_add_func("/sn-model/descriptions-match-build-records",
+                    test_descriptions_match_build_records);
+    g_test_add_func("/sn-model/topology-machine-scope",
+                    test_topology_machine_scope);
     g_test_add_func("/sn-model/storage-board-rules",
                     test_storage_board_rules);
     return g_test_run();

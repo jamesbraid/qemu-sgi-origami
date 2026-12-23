@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
  * Origin 300 ("SN1") CPU population-to-Bedrock-slot topology. A pure lookup
- * on the compiled catalogue's Bedrock node record (qapi/sgi-machines.json),
+ * on the compiled catalogue's Bedrock node record (qapi/sgi-topologies.json),
  * with no device state, so the node realizer and its regression test share
  * one implementation.
  */

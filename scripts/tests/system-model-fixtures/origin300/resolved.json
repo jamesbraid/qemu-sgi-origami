@@ -1293,16 +1293,13 @@
         ]
       },
       "firmware_payload": {
-        "argument": "-bios",
         "notes": "The four views alias one operator-supplied payload. This is emulator compatibility policy; it does not identify a fitted flash part, a physical reset decoder, a repeating mask, or any decode beyond each bounded payload-length view.",
-        "path": "firmware/6.5.30/ip35prom.payload.bin",
         "provenance": "derived",
         "read_only": true,
         "second_selection": {
           "address": "0x100_1a000000",
           "size": "0x0080_0000"
         },
-        "sha256": "554924380189a03a512156af2faa38344902f251b49fd5c80c253c23ecaff27b",
         "size": "0x1686a8",
         "sources": [
           "qemu:docs/system/mips/sgi/prom-image.rst#sgi-prom-image-carrier",
@@ -1433,51 +1430,8 @@
       }
     },
     "generation": "SN1",
-    "harness": {
-      "console": "l1-uart",
-      "default_cpu_model": "R14000",
-      "default_topology": "one-chassis",
-      "identity_inputs": [
-        "chassis-eeprom",
-        "board-eeprom",
-        "spd-eeprom",
-        "brick-serial",
-        "l1-debug-switches"
-      ],
-      "identity_record_slots": [
-        "node-board",
-        "io-board"
-      ],
-      "install_media": [
-        "disk-image",
-        "netboot"
-      ],
-      "netboot_adapter": "ioc3-ethernet",
-      "prom_dialogue": "ip35-l1-prompt",
-      "provenance": "derived",
-      "smdk": {
-        "diagnostic_mac_bootarg": false,
-        "discovery_prerequisites": [
-          "io8bt",
-          "xbg"
-        ],
-        "package_path": "assets/boot/smdk",
-        "requires_boot_flash": false,
-        "requires_network_identity": false,
-        "tftp_mode": "fixed"
-      },
-      "sources": [
-        "qemu:docs/system/mips/sgi/sn.rst#sgi-sn-launch-disk-bus",
-        "qemu:docs/system/mips/sgi/sn.rst#sgi-sn-launch-metadata"
-      ],
-      "supported_guests": [
-        "irix",
-        "smdk"
-      ]
-    },
     "kernel_ip": "IP27",
     "model_role": "emulation-target",
-    "name": "Origin 300",
     "notes": "One chassis is one Bedrock node with its NUMAlink 3 port cabled to nothing, so the fabric defers as CrayLink does on a one-node Origin 200. The board has no Crossbow chip, but the XBridge's own crossbar section is live: real Origin 300s report widget 0 as a crossbar (ASIC XBOW Rev 2) with the two PCI bridges at widgets 14 and 15, and a verbose PROM trace from one shows the Bedrock entering the crossbar at port 0xa. One published two-CPU board reports node inventory IP45_2CPU, part 030-1780-001 rev C, with processors A and C installed; the owner's manual and the scan-tools field guide both also name a four-processor configuration (108-0263-004's own \"IP45 4 CPU R14K 500MHZ 2MB\" FRU name), which fits the two remaining slots B and D on the same two processor interfaces. Other captured IP45 boards are 030-1779-001 rev C (500 MHz) and 030-1797-001 rev B (600 MHz), with IO-8 boards 030-1673-003. A second chassis over the NUMAlink cable is a later configuration and out of scope; one owner's two cabled Origin 300s appear as modules 001c01 and 001c02 at nasids 0 and 1, and OpenBSD trapped on them (OpenBSD boot captures)."
   },
   "model_version": 1,

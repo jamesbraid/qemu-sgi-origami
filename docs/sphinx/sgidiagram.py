@@ -2,10 +2,10 @@
 """A directive that draws the machine topologies of a platform page.
 
 ``.. sgi-diagram:: ip27`` (a platform, as on the running pages) or
-``.. sgi-diagram:: origin2000`` (one product) renders an inline SVG for
-each topology the machine catalogue (hw/mips/sgi/sgi-machines.json)
-offers for it, so the picture is rebuilt with the manual and cannot name
-a part the catalogue lacks. scripts/sgi_model/topology_diagram.py does the
+``.. sgi-diagram:: origin2000`` (one machine type) renders an inline SVG
+for each topology the machine catalogue (hw/mips/sgi/catalogue) has for
+it, so the picture is rebuilt with the manual and cannot name a part the
+catalogue lacks. scripts/sgi_model/topology_diagram.py does the
 drawing.
 """
 
@@ -23,8 +23,8 @@ class SgiDiagram(Directive):
 
     def run(self):
         env = self.state.document.settings.env
-        env.note_dependency(str(running_doc.CATALOGUE))
-        env.note_dependency(running_doc.__file__)
+        for path in running_doc.sources():
+            env.note_dependency(path)
         env.note_dependency(topology_diagram.__file__)
         try:
             markup = topology_diagram.render(self.arguments[0])

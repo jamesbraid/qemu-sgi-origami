@@ -1,0 +1,179 @@
+{
+ "describe": {
+  "name": "o2", "description": "SGI O2 (IP32)",
+  "populations": [[1]],
+  "processors": [
+   {
+    "id": "r10000-195mhz-1mb", "default": true, "cpu-type": "R10000", "clock-hz": 195000000, "cache-mib": 1,
+    "memory": {"accepted-mib": [32, 64, 96, 128, 256, 384, 512, 640, 768, 896, 1024], "default-mib": 1024},
+    "properties": [{"name": "big-endian", "required": false}]
+   },
+   {
+    "id": "r5000-200mhz-1mb", "default": false, "cpu-type": "R5000", "clock-hz": 200000000, "cache-mib": 1,
+    "prid": 8993,
+    "memory": {"accepted-mib": [32, 64, 96, 128, 256, 384, 512, 640, 768, 896, 1024], "default-mib": 1024},
+    "properties": [{"name": "big-endian", "required": false}]
+   },
+   {
+    "id": "r12000-270mhz-1mb", "default": false, "cpu-type": "R12000", "clock-hz": 270000000, "cache-mib": 1,
+    "prid": 3619,
+    "memory": {"accepted-mib": [32, 64, 96, 128, 256, 384, 512, 640, 768, 896, 1024], "default-mib": 1024}
+   },
+   {
+    "id": "r12000-300mhz-1mb", "default": false, "cpu-type": "R12000", "clock-hz": 300000000, "cache-mib": 1,
+    "prid": 3619,
+    "memory": {"accepted-mib": [32, 64, 96, 128, 256, 384, 512, 640, 768, 896, 1024], "default-mib": 1024}
+   },
+   {
+    "id": "r12000-400mhz-2mb", "default": false, "cpu-type": "R12000", "clock-hz": 400000000, "cache-mib": 2,
+    "prid": 3637,
+    "memory": {"accepted-mib": [32, 64, 96, 128, 256, 384, 512, 640, 768, 896, 1024], "default-mib": 1024}
+   }
+  ],
+  "dimms-per-node": 8,
+  "stores": [
+   {"name": "node0-flash", "size": 524288, "read-only": false, "initial": "boot-prom"},
+   {"name": "node0-flash-state", "size": 512, "read-only": false, "initial": "zero"},
+   {"name": "nvram0", "size": 512, "read-only": false, "initial": "zero"},
+   {"name": "nvram0-clock", "size": 24, "read-only": false, "initial": "zero"}
+  ],
+  "firmware": [{"name": "boot-prom", "kind": "ip32-prom", "required": true, "size": 524288, "property": "rom-image"}],
+  "board-slots": [
+   {
+    "name": "pci", "description": "the O2's PCI option slot, PCI device 3",
+    "placement": [{"name": "bus", "value": "mace.0"}, {"name": "addr", "value": "3"}],
+    "products": [
+     {
+      "product": "lsi53c810", "kind": "device", "device": "lsi53c810", "description": "an LSI 53C810 PCI SCSI card",
+      "properties": []
+     }
+    ]
+   },
+   {
+    "name": "flatpanel", "description": "the O2's flat-panel connector, on GBE's flat-panel I2C bus",
+    "placement": [{"name": "bus", "value": "i2cfp"}],
+    "products": [
+     {
+      "product": "1600sw-flat-panel-adapter", "kind": "device", "device": "sgi-o2-1600sw-flat-panel-adapter",
+      "description": "the 1600SW flat-panel adapter board",
+      "properties": []
+     }
+    ]
+   }
+  ],
+  "scsi-buses": [
+   {"type": "scsi", "bus": "aic0.0", "targets": [1, 2, 3, 4, 5, 6], "boot-target": 1},
+   {"type": "scsi", "bus": "aic1.0", "targets": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]}
+  ],
+  "networks": [
+   {
+    "kind": "mace-ethernet", "nic-model": "sgi-mace-eth", "nic-mac-option": "macaddr", "index": 0, "interface": "ec0",
+    "default": true, "required": false,
+    "mac": {"derived": true, "machine-property": "mac", "offset": 0, "default-address": "08:00:69:e1:00:00"}
+   }
+  ],
+  "serial-lines": [
+   {"name": "mace-a", "chardev": "mace_a", "kind": "console", "node": 0, "serial": 0},
+   {"name": "mace-b", "chardev": "mace_b", "kind": "second-port", "node": 0, "serial": 1}
+  ],
+  "properties": [
+   {"name": "password-clear-input", "required": false, "default": "0", "default-provenance": "approximated"},
+   {"name": "rom-at29c040a-protection", "required": false, "default": "disabled", "default-provenance": "approximated"},
+   {"name": "rom-at29c040a-lower-lock", "required": false, "default": "unlocked", "default-provenance": "approximated"},
+   {"name": "rom-at29c040a-upper-lock", "required": false, "default": "unlocked", "default-provenance": "approximated"},
+   {"name": "identity-eprom-file", "required": false},
+   {"name": "timer-cpu-time", "required": false, "default": "off", "default-provenance": "approximated"},
+   {"name": "idle-detect", "required": false, "default": "off", "default-provenance": "approximated"}
+  ],
+  "property-groups": [],
+  "audio": {"device": "sgi-mace", "output": true, "input": true},
+  "usb-input": false, "hostid-source": "o2",
+  "clock": {
+   "default-icount-shift": 3, "default-icount-sleep": true,
+   "icount-shifts": [3],
+   "icount-off": true, "icount-off-setting": "timer-cpu-time", "default-rtc": "vm",
+   "rtc": ["host", "vm"],
+   "vm-needs-icount": false
+  }
+ },
+ "build": {
+  "product": "o2", "generation": "ip32",
+  "nodes": [
+   {
+    "id": "crime", "asic-kind": "crime",
+    "cpu-slots": [
+     {
+      "interface": 0, "slot": 0,
+      "assembly": {
+       "id": "r10000-195mhz-1mb", "kind": "R10000", "clock-hz": 195000000, "cache-mib": 1, "mode-bits": 1672707
+      }
+     }
+    ],
+    "bank-mib": [128, 128, 128, 128, 128, 128, 128, 128],
+    "accepted-memory-mib": [32, 64, 96, 128, 256, 384, 512, 640, 768, 896, 1024],
+    "flash": {"kind": "operator-prom", "size": 524288},
+    "slave-role": false
+   }
+  ],
+  "modules": [],
+  "routers": [],
+  "cables": [],
+  "crossbars": [],
+  "xio-attachments": [],
+  "xio-slots": [],
+  "io-boards": [],
+  "controllers": [],
+  "console": 0, "junk-uart": -1,
+  "node-populations": [
+   {
+    "nodes": [0],
+    "routers": [],
+    "cables": [],
+    "xio-slots": [],
+    "supported-cpu-populations": [{"cpus-per-node": [1]}],
+    "grade": "inferred"
+   }
+  ],
+  "processor-options": [
+   {
+    "assembly": {
+     "id": "r10000-195mhz-1mb", "kind": "R10000", "clock-hz": 195000000, "cache-mib": 1, "mode-bits": 1672707
+    },
+    "accepted-memory-mib": [32, 64, 96, 128, 256, 384, 512, 640, 768, 896, 1024],
+    "cpus-per-node": [1]
+   },
+   {
+    "assembly": {
+     "id": "r5000-200mhz-1mb", "kind": "R5000", "clock-hz": 200000000, "cache-mib": 1, "prid": 8993, "fpu-prid": 8976
+    },
+    "accepted-memory-mib": [32, 64, 96, 128, 256, 384, 512, 640, 768, 896, 1024],
+    "cpus-per-node": [1]
+   },
+   {
+    "assembly": {
+     "id": "r12000-270mhz-1mb", "kind": "R12000", "clock-hz": 270000000, "cache-mib": 1, "mode-bits": 17926659,
+     "prid": 3619, "fpu-prid": 2304
+    },
+    "accepted-memory-mib": [32, 64, 96, 128, 256, 384, 512, 640, 768, 896, 1024],
+    "cpus-per-node": [1]
+   },
+   {
+    "assembly": {
+     "id": "r12000-300mhz-1mb", "kind": "R12000", "clock-hz": 300000000, "cache-mib": 1, "mode-bits": 17926659,
+     "prid": 3619, "fpu-prid": 2304
+    },
+    "accepted-memory-mib": [32, 64, 96, 128, 256, 384, 512, 640, 768, 896, 1024],
+    "cpus-per-node": [1]
+   },
+   {
+    "assembly": {
+     "id": "r12000-400mhz-2mb", "kind": "R12000", "clock-hz": 400000000, "cache-mib": 2, "mode-bits": 18517507,
+     "prid": 3637, "fpu-prid": 2304
+    },
+    "accepted-memory-mib": [32, 64, 96, 128, 256, 384, 512, 640, 768, 896, 1024],
+    "cpus-per-node": [1]
+   }
+  ],
+  "machine-default": true
+ }
+}

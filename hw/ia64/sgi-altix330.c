@@ -27,6 +27,7 @@
 #include "hw/pci/pci.h"
 #include "hw/scsi/scsi.h"
 #include "hw/mips/sgi/sgi-board-mac.h"
+#include "hw/mips/sgi/sgi-selection.h"
 #include "hw/mips/sgi/sgi-storage.h"
 
 #define TYPE_ALTIX330_MACHINE MACHINE_TYPE_NAME("altix330")
@@ -48,6 +49,7 @@ struct Altix330State {
     SGIBoardIdentityInputs identity;
     /* Catalogue storage item name -> the block node it binds (node0-flash). */
     GHashTable *storage;
+    SGISelection selection;
 };
 
 /*
@@ -130,6 +132,7 @@ static void altix330_init(MachineState *machine)
         error_setg(&error_fatal,
                    "altix330: direct kernel loading is not supported");
     }
+    sgi_selection_check(&s->selection, machine, "altix330", 1, &error_fatal);
     flash_node = sgi_storage_node(s->storage, "node0-flash");
     if (flash_node) {
         /* A bound node0-flash holds the PROM itself, so -bios is refused. */
@@ -214,6 +217,11 @@ static const char *const altix330_valid_cpu_types[] = {
     NULL
 };
 
+static void altix330_finalize(Object *obj)
+{
+    sgi_selection_cleanup(&ALTIX330_MACHINE(obj)->selection);
+}
+
 static void altix330_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
@@ -238,12 +246,15 @@ static void altix330_class_init(ObjectClass *oc, const void *data)
         offsetof(Altix330State, identity), NULL);
     sgi_storage_class_add_property(oc, offsetof(Altix330State, storage),
                                    "node0-flash");
+    sgi_selection_class_add_properties(oc,
+        offsetof(Altix330State, selection));
 }
 
 static const TypeInfo altix330_type = {
     .name = TYPE_ALTIX330_MACHINE,
     .parent = TYPE_MACHINE,
     .instance_size = sizeof(Altix330State),
+    .instance_finalize = altix330_finalize,
     .class_init = altix330_class_init,
 };
 
