@@ -253,6 +253,17 @@ static void hold_restart(QTestState *qts, bool hold)
                              "'x-test-hold-restart', 'value': %i}}", hold);
 }
 
+/* The reset disabled the RAM banks, so read the CPUs, not a mailbox. */
+static void wait_little(QTestState *qts)
+{
+    gint64 end = g_get_monotonic_time() + HELD_WAIT_US;
+
+    while (!order_is(qts, "little") && g_get_monotonic_time() < end) {
+        g_usleep(5000);
+    }
+    g_assert_true(order_is(qts, "little"));
+}
+
 /*
  * A set between the Bedrock's port reset and the machine reset it asks for
  * is applied after that reset, which runs the processors big-endian.
@@ -260,7 +271,6 @@ static void hold_restart(QTestState *qts, bool hold)
 static void test_set_during_port_reset(void)
 {
     QTestState *qts = start(&origin300, true);
-    SgiWait w;
 
     cont(qts);
     check_big_endian(qts);
@@ -269,14 +279,32 @@ static void test_set_during_port_reset(void)
     set_order(qts, "little");
     hold_restart(qts, false);
     qtest_qmp_eventwait(qts, "RESET");
-    /* The reset disabled the RAM banks, so read the CPUs, not a mailbox. */
-    sgi_wait_start(&w, "little-endian after the reset");
-    while (!order_is(qts, "little") && sgi_wait_continue(&w, 5000)) {
-        /* poll */
-    }
+    wait_little(qts);
     for (unsigned int cpu = 0; cpu < origin300.cpus; cpu++) {
         g_assert_false(cpu_is_big(qts, cpu));
     }
+    qtest_quit(qts);
+}
+
+/*
+ * A system_reset that finds the Bedrock's request still waiting is that
+ * reset: it applies the held set, and no second reset follows.
+ */
+static void test_set_during_port_reset_merged(void)
+{
+    QTestState *qts = start(&origin300, true);
+
+    cont(qts);
+    check_big_endian(qts);
+    hold_restart(qts, true);
+    qtest_writeq(qts, BEDROCK_LOCAL + NI_PORT_RESET, PORT_RESET_LOCAL);
+    set_order(qts, "little");
+    qtest_qmp_assert_success(qts, "{'execute': 'system_reset'}");
+    qtest_qmp_eventwait(qts, "RESET");
+    wait_little(qts);
+    hold_restart(qts, false);
+    g_usleep(G_TIME_SPAN_SECOND);
+    g_assert_true(order_is(qts, "little"));
     qtest_quit(qts);
 }
 
@@ -392,6 +420,8 @@ int main(int argc, char **argv)
     qtest_add_func("/mips64/sn1/restart-le/reset-vector", test_reset_vector);
     qtest_add_func("/mips64/sn1/restart-le/set-during-port-reset",
                    test_set_during_port_reset);
+    qtest_add_func("/mips64/sn1/restart-le/set-during-port-reset-merged",
+                   test_set_during_port_reset_merged);
     qtest_add_func("/mips64/sn1/restart-le/node-restart", test_node_restart);
     qtest_add_func("/mips64/sn1/restart-le/nmi-and-soft-reset",
                    test_nmi_and_soft_reset);

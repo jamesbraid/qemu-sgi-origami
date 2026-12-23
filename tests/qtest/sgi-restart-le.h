@@ -113,6 +113,9 @@ static void emit_stub(Code *c, unsigned int base, uint32_t done,
     emit(c, mips_nop());
 }
 
+/* Held tests give up inside meson's 60 s: a failure, not a TIMEOUT. */
+#define HELD_WAIT_US (20 * G_TIME_SPAN_SECOND)
+
 static uint32_t mailbox(QTestState *qts, unsigned int off, bool be)
 {
     uint8_t raw[4];

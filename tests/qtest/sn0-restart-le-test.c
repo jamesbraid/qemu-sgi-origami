@@ -423,6 +423,7 @@ static void hold_restart(QTestState *qts, bool hold)
 static void test_set_during_port_reset(void)
 {
     QTestState *qts = start(1, true, "");
+    gint64 end;
 
     check_big_endian(qts);
     hold_restart(qts, true);
@@ -431,7 +432,18 @@ static void test_set_during_port_reset(void)
     g_assert_true(order_is(qts, "big"));
     set_order(qts, "little");
     qtest_memset(qts, MAILBOX_PHYS, 0, 0x40);
+    /* stop and cont do not end the hold. */
+    qtest_qmp_assert_success(qts, "{'execute': 'stop'}");
+    qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+    g_usleep(G_TIME_SPAN_SECOND);
+    g_assert_true(order_is(qts, "big"));
     hold_restart(qts, false);
+    end = g_get_monotonic_time() + HELD_WAIT_US;
+    while (mailbox(qts, LE_BASE + W_MARKER, false) != LE_DONE &&
+           g_get_monotonic_time() < end) {
+        g_usleep(5000);
+    }
+    g_assert_cmphex(mailbox(qts, LE_BASE + W_MARKER, false), ==, LE_DONE);
     check_little_endian(qts, 1);
     g_assert_true(order_is(qts, "little"));
     qtest_quit(qts);

@@ -5849,8 +5849,11 @@ static void sgi_machine_module_start_bh(void *opaque)
     g_autoptr(GPtrArray) parts = NULL;
     size_t count;
 
-    /* A start owed twice, as a resumed machine may ask, runs once. */
-    if (!start->pending) {
+    /*
+     * A start owed twice, as a resumed machine may ask, runs once. A held one
+     * stays owed, whoever scheduled it.
+     */
+    if (!start->pending || s->x_test_hold_restart) {
         return;
     }
     modules = sgi_model_module_array(t->modules, &count);
@@ -5905,11 +5908,36 @@ static void sgi_machine_module_start(SGIMachineState *s, unsigned int module)
         return;
     }
     start->pending = true;
-    if (s->x_test_hold_restart) {
-        return;
-    }
     replay_bh_schedule_oneshot_event(qemu_get_aio_context(),
                                      sgi_machine_module_start_bh, start);
+}
+
+static bool sgi_machine_get_x_test_hold_restart(Object *obj, Error **errp)
+{
+    return SGI_MACHINE(obj)->x_test_hold_restart;
+}
+
+/* Releasing runs what was held: the module starts and the reset request. */
+static void sgi_machine_set_x_test_hold_restart(Object *obj, bool value,
+                                                Error **errp)
+{
+    SGIMachineState *s = SGI_MACHINE(obj);
+
+    s->x_test_hold_restart = value;
+    if (value) {
+        return;
+    }
+    for (unsigned int i = 0; i < s->start_count; i++) {
+        if (s->module_start[i].pending) {
+            replay_bh_schedule_oneshot_event(qemu_get_aio_context(),
+                                             sgi_machine_module_start_bh,
+                                             &s->module_start[i]);
+        }
+    }
+    if (s->held_reset) {
+        s->held_reset = false;
+        sn1_node_request_machine_reset();
+    }
 }
 
 static const VMStateDescription vmstate_sgi_machine_module_start = {
@@ -11012,6 +11040,11 @@ void sgi_machine_init(MachineState *machine)
 
     sgi_board_identity_resolve(&s->identity, sgi_machine_family(s), s->mac,
                                &error_fatal);
+    if (qtest_driver()) {
+        object_property_add_bool(OBJECT(s), "x-test-hold-restart",
+                                 sgi_machine_get_x_test_hold_restart,
+                                 sgi_machine_set_x_test_hold_restart);
+    }
 
     /*
      * Every device the builder realizes maps its regions with a commit of
@@ -11044,6 +11077,8 @@ static void sgi_machine_reset(MachineState *machine, ResetType type)
     bool restart = s->guest_restart;
 
     s->guest_restart = false;
+    /* This reset is the one a held Bedrock request would have asked for. */
+    s->held_reset = false;
     for (unsigned int i = 0; i < s->controller_count; i++) {
         SGIL1State *l1 = sgi_machine_behavioural_l1(s->controllers[i]);
 
@@ -11417,34 +11452,6 @@ static void sgi_machine_set_x_cpu_byte_order(Object *obj, const char *value,
         return;
     }
     sgi_machine_restart_cpus(s, value, errp);
-}
-
-static bool sgi_machine_get_x_test_hold_restart(Object *obj, Error **errp)
-{
-    return SGI_MACHINE(obj)->x_test_hold_restart;
-}
-
-/* Releasing runs what was held: the module starts and the reset request. */
-static void sgi_machine_set_x_test_hold_restart(Object *obj, bool value,
-                                                Error **errp)
-{
-    SGIMachineState *s = SGI_MACHINE(obj);
-
-    s->x_test_hold_restart = value;
-    if (value) {
-        return;
-    }
-    for (unsigned int i = 0; i < s->start_count; i++) {
-        if (s->module_start[i].pending) {
-            replay_bh_schedule_oneshot_event(qemu_get_aio_context(),
-                                             sgi_machine_module_start_bh,
-                                             &s->module_start[i]);
-        }
-    }
-    if (s->held_reset) {
-        s->held_reset = false;
-        sn1_node_request_machine_reset();
-    }
 }
 
 static void sgi_machine_get_x_restart_entry(Object *obj, Visitor *v,
@@ -12198,14 +12205,6 @@ static void sgi_machine_class_init(ObjectClass *oc, const void *data)
         "Not hardware: the physical RAM address (word-aligned, below 512 MiB) "
         "where an x-cpu-byte-order change starts the CPUs, through KSEG0. 0, "
         "the default, starts them at the reset vector.");
-
-    object_class_property_add_bool(oc, "x-test-hold-restart",
-                                   sgi_machine_get_x_test_hold_restart,
-                                   sgi_machine_set_x_test_hold_restart);
-    object_class_property_set_description(oc, "x-test-hold-restart",
-        "Test only: while on, a guest's restart stops the processors but "
-        "does not run them again (Origin 200 and 2000), or does not ask for "
-        "its machine reset (Origin 300 family). Turning it off runs it.");
 
     object_class_property_add_bool(oc, "origin300-l1cmd-compat",
                                    sgi_machine_get_origin300_l1cmd_compat,
