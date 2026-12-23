@@ -1804,7 +1804,9 @@ processors run in now, taken from Config bit 15. Setting the other value
 with ``qom-set`` on ``/machine``, with the machine running or stopped,
 restarts every processor of every node at once in that order, and the
 property reads the new value once they have, a moment after the set
-returns. Setting the value it already has does nothing. The restart flushes the translated
+returns. Setting the value it already has does nothing. A value set while a
+Hub's port reset or a controller's reset has not yet run the processors again
+is applied when it has, since that start resets them big-endian. The restart flushes the translated
 blocks, which are not keyed on byte order. The Hub, the Bridge, the
 Crossbow and RAM keep their state, and so does the PROM's work in them.
 The Hub's lines are driven again, and a processor the Hub has disabled
