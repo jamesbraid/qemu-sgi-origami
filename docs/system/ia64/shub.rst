@@ -248,21 +248,21 @@ core as a bus error. Access is little endian.
      - Stored words, reset 0. The PROM reads them first and merges.
    * - ``SH_X_REFRESH_CONTROL``
      - ``0x1_0001_0030``
-     - Stored word. A read before the first write is refused. The PROM writes
+     - Stored word, reset ``0x9c_c300`` (the 2.4 header's INIT). The PROM writes
        it during memory bring-up and reads it back from a routine outside the
        bring-up path (:re:`chips devices/shub/prom-reset.md#accesses-not-on-the-reset-path
        @a0754035dc21; software expectation; software`).
    * - ``SH_X_CFG``, ``SH_X_DQCT_CFG``, ``SH_MEM_RED_BLACK``,
        ``SH_MISC_MEM_CFG``, ``SH_PI_MD_RP_CRD_CTL``
      - ``0x1_0001_0020``, ``0028``, ``0058``, ``0060``, ``0078``
-     - Write-only: writes are accepted and ignored. Reads are refused.
+     - Stored words with the header's reset values and masks.
    * - ``md_reg_0003_0000``, ``SH_MD_DQRP_MMR_DIR_CONFIG``
      - ``0x1_0003_0000``, ``0x1_0005_0000``
      - Stored words, reset 0 (read-modify-write).
    * - The pattern registers ``md_bist_data_*`` (4 blocks, stride 0x1_0000), the
        directory access words
      - ``0x1_0003_8000``, ``0x1_0003_1000``, ``0x1_0005_1000``
-     - Write-only, accepted and ignored.
+     - Stored words with the header's masks. They start nothing.
    * - ``SH_MMRBIST_BASE``, ``SH_MMRBIST_ERR``
      - ``0x1_0002_0080``, ``0x1_0000_0080``
      - Stored words, reset 0. Nothing sets the failure bit (36) of the status.
@@ -301,8 +301,8 @@ core as a bus error. Access is little endian.
        node that reads 0 (*software expectation*: chips ``devices/shub_ii/README.md``,
        "Skips on a single node"). The other bits of an empty port are
        *unknown*; the model returns them as stored (*approximation*).
-   * - ``error_clear``, and the unnamed word at ``0x1_1007_1080``
-     - ``0x1c0_01f8``, ``0x1_1007_1080``
+   * - ``error_clear``
+     - ``0x1c0_01f8``
      - Write-only, accepted and ignored. Reads are refused.
    * - ``bte_length_status``, ``bte_source``, ``bte_destination``,
        ``bte_control``, ``bte_notify``, ``bte_interrupt`` (2 engines, stride
@@ -335,7 +335,8 @@ core as a bus error. Access is little endian.
        ``0x3b03f7`` (shub_id revision above 2) or ``0x3f1``, inside a set and
        restore of bit 24 of ``pi_reg_2001_0100``. A write of
        ``0x1_0001_0000_0000`` is refused: that is SAL_A's fatal-error exit,
-       taken when PAL reported a fault. It clears bits 11:0 and sets the
+       taken when PAL reported a fault, which one known cause explains (the
+       ALAT test, :ref:`altix350`). It clears bits 11:0 and sets the
        invalidate-acknowledge stall count and throttle to 1; that effect is
        not modelled.
    * - ``crb_nack_limit``, ``crb_timeout_prescale``, ``crb_timeout_skid``
@@ -435,8 +436,8 @@ core as a bus error. Access is little endian.
        is never delivered, so the word acts on nothing.
    * - PI-to-memory credit adjust
      - ``0x1_2005_0d80``, ``0x1_2006_0980``
-     - The first is write-only: the PROM writes ``0x88c``, and the effect is
-       *unknown*. The second reads 8 and takes no writes. The PROM tops up
+     - The first is stored, reset ``0x88c`` (the header's INIT, and *observed*),
+       which is what the PROM writes. The second reads 8 and takes no writes. The PROM tops up
        credits with a block transfer only when bits 5:0 read below 8.
    * - ``pio_write_status`` (2, stride 0x80)
      - ``0x1_2007_0200``
@@ -469,7 +470,18 @@ core as a bus error. Access is little endian.
    * - ``md_dqlp_dir_privilege_vector``, ``md_dqrp_dir_privilege_vector``,
        ``SH_IPI_ACCESS``
      - ``0x1_0003_0300``, ``0x1_0005_0300``, ``0x1_1006_0480``
-     - Stored words. A read before the first write is refused.
+     - Stored words, reset 0, 0 and all ones (the header's INIT).
+   * - The 421 registers of ``hw/ia64/sgi-shub-cells.c.inc``: tags, credits,
+       flow control, compare, debug, trigger, performance, profile, diagnostic
+       message, graphics and time stamp words
+     - Theirs
+     - Stored words. Offset, reset value and implemented bits are those of the
+       2.4 header. 174 of them were read on an Altix 350: no bit outside a mask
+       was ever set, and 85 words held the reset value (*observed*); the
+       others are credits, counters and status words the hardware or the PROM
+       changes. Nothing counts or changes here, an *approximation*. Fourteen
+       start something (a reset, a clock stop, a message, an injected error):
+       they read their reset value and refuse a write that is not 0.
    * - ``SH_JUNK_BUS_LED0``..``SH_JUNK_BUS_LED3`` (4, stride 0x1_0000)
      - ``0x7_fed0_0000``
      - 16-bit writes are stored. Reads are refused.
@@ -500,8 +512,7 @@ core as a bus error. Access is little endian.
        first is refused and the pair then needs a new first word. See Purge
        stores under Ratings.
 
-Every other offset is refused, including the rest of the memory and
-directory configuration the PROM writes.
+Every other offset is refused.
 
 Ratings
 -------
