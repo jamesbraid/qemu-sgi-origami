@@ -281,6 +281,46 @@ static void test_syscall_trace(void)
     g_assert_cmpuint(count_lines(trace, "mips_tlb_write "), ==, 1);
 }
 
+/* A debugger reads kernel addresses while the CPU runs user code. */
+
+#define USER_FLAG       0x700
+
+static void test_kernel_address_in_user_mode(void)
+{
+    static const char * const command[] = {
+        "gva2gpa 0xffffffff80000400",
+        "gva2gpa 0xa800000000000400",
+    };
+    g_autofree SN0Image *image = g_new0(SN0Image, 1);
+    g_autofree SN0Image *user = g_new0(SN0Image, 1);
+    g_autofree char *path = NULL;
+    QTestState *qts;
+
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+    syscall_trace_build_image(image);
+    sn0_emit_li(user, SN0_R_T0, SN0_USER_TEXT + USER_FLAG);
+    sn0_emit_i(user, SN0_OPC_ADDIU, 0, SN0_R_T1, 1);
+    sn0_emit_i(user, SN0_OPC_SW, SN0_R_T0, SN0_R_T1, 0);
+    sn0_emit_park(user);
+    path = sn0_image_write(image, "sn0-debug-user-mode");
+    qts = qtest_initf(MACHINE " -bios %s", path);
+    unlink(path);
+    qtest_memwrite(qts, SN0_USER_CODE, user->bytes, user->pos);
+
+    qtest_qmp_assert_success(qts, "{ 'execute': 'cont' }");
+    g_assert_cmpuint(sn0_wait_word(qts, 0, SN0_USER_PHYS + USER_FLAG), ==, 1);
+    qtest_qmp_assert_success(qts, "{ 'execute': 'stop' }");
+    for (unsigned int i = 0; i < ARRAY_SIZE(command); i++) {
+        g_autofree char *result = qtest_hmp(qts, "%s", command[i]);
+
+        g_assert_cmpstr(result, ==, "gpa: 0x400\r\n");
+    }
+    qtest_quit(qts);
+}
+
 /*
  * x-query-mips-tlb reads TLB and CP0 state on the selected CPU thread.
  * With Wired = 63, two tlbwr writes replace entry 63 and retain the first
@@ -847,6 +887,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sn0/cpu-registers/info-registers-cp0",
                    test_info_registers_cp0);
     qtest_add_func("/sn0/syscall-trace/one-syscall", test_syscall_trace);
+    qtest_add_func("/sn0/debug-translate/kernel-address-in-user-mode",
+                   test_kernel_address_in_user_mode);
     qtest_add_func("/sn0/tlb-query/live-and-shadow", test_query);
     qtest_add_func("/sn0/tlb-query/live-and-shadow-on-cpu2", test_query_cpu2);
     qtest_add_func("/sn0/debug-breakpoint/filtered-stop", test_filtered_stop);

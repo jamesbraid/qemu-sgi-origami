@@ -299,12 +299,17 @@ bool mips_cpu_translate_for_debug(CPUState *cs, vaddr addr,
 {
     CPUMIPSState *env = cpu_env(cs);
     MemTxAttrs attrs = MEMTXATTRS_UNSPECIFIED;
+    int mmu_idx = mips_env_mmu_index(env);
     hwaddr phys_addr;
     int prot;
 
+    /* A debugger may read kernel addresses while user code runs. */
+    if (mmu_idx == MIPS_HFLAG_UM || mmu_idx == MIPS_HFLAG_SM) {
+        mmu_idx = MIPS_HFLAG_KM;
+    }
     attrs.debug = true;
     if (get_physical_address(env, &phys_addr, &prot, addr, MMU_DATA_LOAD,
-                             mips_env_mmu_index(env), &attrs) != 0) {
+                             mmu_idx, &attrs) != 0) {
         return false;
     }
     *result = (TranslateForDebugResult) {
