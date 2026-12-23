@@ -1167,9 +1167,9 @@ Model limits
 
   - A recording starts with the hold of silence, and then trails the DMA
     positions by it.
-  - An input that delivers fewer frames than the sample clock owes is
-    padded with silence, so recordings have gaps rather than stretching.
-    A queue that runs dry waits out the hold again.
+  - A delivery later than the hold leaves a gap of the excess. An input
+    that then delivers fewer frames than the sample clock owes is padded
+    with silence, so recordings have gaps rather than stretching.
   - A host clock that runs fast fills the queue, and the delay grows to the
     queue's length before the voice drops frames.
   - A migration loses the queue, as it is host audio and not guest state,

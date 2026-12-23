@@ -1521,6 +1521,20 @@ static void test_wav_input_hold_length(void)
 }
 
 /*
+ * A 30 ms timer is too slow for the wav backend's 1024-frame voice, so the
+ * input falls steadily behind and the queue runs dry. Each shortfall is
+ * padded alone, with no second hold.
+ */
+static void test_wav_input_slow_host(void)
+{
+    WavInput in = wav_input_run("", 30000, false);
+
+    g_assert_cmpuint(in.heard, >, 16000);
+    g_assert_cmpuint(in.gaps, >, 0);
+    g_assert_cmpuint(in.longest, <, 441);
+}
+
+/*
  * Muting silences the host's output, however set, and leaves the card
  * consuming at its own rate: its position moves as far in a muted phase.
  */
@@ -1808,6 +1822,8 @@ int main(int argc, char **argv)
                    test_wav_input_hold_off);
     qtest_add_func("/sgi-rad1-pci/wav-input-hold-length",
                    test_wav_input_hold_length);
+    qtest_add_func("/sgi-rad1-pci/wav-input-slow-host",
+                   test_wav_input_slow_host);
     qtest_add_func("/sgi-rad1-pci/subcode-positions", test_subcode_positions);
     qtest_add_func("/sgi-rad1-pci/audio-out-trace", test_audio_out_trace);
     qtest_add_func("/sgi-rad1-pci/audio-out-queue", test_audio_out_queue);
