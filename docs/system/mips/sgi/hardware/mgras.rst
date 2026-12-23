@@ -6,19 +6,19 @@
 IMPACT: graphics boards
 =======================
 
-Used in :ref:`sgi-ip30` (Octane, Octane2) and :ref:`sgi-ip27` (Origin
-2000, and the Origin 200 with its GIGAchannel cabinet). IMPACT is SGI's
-:term:`XIO` graphics family for the Octane and the Origin 2000, Origin 200 and
-Onyx2, sold as SI, SI with texture, SSI and MXI and later as the E-series
-ESI, ESI with texture, ESSI and EMXI. Each board presents one XIO widget,
-built around the HQ4 host interface, with one or two GE11 or GE12 geometry
-engines, one or two RE4 raster engines, two PP1 pixel processors per
-raster engine, and on the textured boards one TE1 texture engine and its
-TRAM per raster engine. The ``product`` property picks the board; the
-default is ``si``. The ``octane``, ``octane2``, ``origin2000-deskside``,
-``origin2000-rack`` and ``origin200-gigachannel`` topologies offer it in their
-graphics slots (:ref:`sgi-ip30-graphics`, :ref:`sgi-sn-graphics-pipes`), and
-the overview of all three graphics families is :ref:`sgi-graphics`.
+Used in :ref:`sgi-ip30` (Octane, Octane2) and :ref:`sgi-ip27` (Origin 2000,
+and the Origin 200 with its GIGAchannel cabinet). IMPACT is SGI's :term:`XIO`
+graphics family for the Octane and the Origin 2000, Origin 200 and Onyx2, sold
+as SI, SI with texture, SSI and MXI and later as the E-series ESI, ESI with
+texture, ESSI and EMXI. Each board presents one XIO widget, built around the
+HQ4 host interface, with one or two GE11 or GE12 geometry engines, one or two
+RE4 raster engines, two PP1 pixel processors per raster engine, and on the
+textured boards one TE1 texture engine and its TRAM per raster engine. The
+``product`` property picks the board; the default is ``si``. The ``octane``,
+``octane2``, ``origin2000-deskside`` and ``origin2000-rack`` machines, and
+``origin200`` with a GIGAchannel cabinet, offer it in their graphics slots
+(:ref:`sgi-ip30-graphics`, :ref:`sgi-sn-graphics-pipes`), and the overview of
+all three graphics families is :ref:`sgi-graphics`.
 
 .. seealso::
 

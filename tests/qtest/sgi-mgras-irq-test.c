@@ -842,7 +842,7 @@ static void test_credit_uncounted_store_returns_nothing(void)
  * dropped it.
  */
 #define CREDIT_TWO_NODE_ARGS \
-    "-M onyx2,topology=onyx2-deskside,nodes=2,population=1:1," \
+    "-M onyx2-deskside,nodes=2,population=1:1," \
     "x-uncatalogued-graphics=on -smp 2 -m 128M -cpu R10000 " \
     "-device sgi-mgras,slot=io3,product=si"
 #define CREDIT_NODE1(reg)     (CREDIT_HUB(reg) + NODE_STRIDE)

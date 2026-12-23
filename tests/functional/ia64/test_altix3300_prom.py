@@ -19,7 +19,7 @@ import subprocess
 from qemu_test import QemuSystemTest, skipIfMissingEnv
 from qemu_test import wait_for_console_pattern
 
-MACHINE = 'altix3000,topology=altix3300,nodes=2'
+MACHINE = 'altix3000'
 
 
 class Altix3300Prom(QemuSystemTest):

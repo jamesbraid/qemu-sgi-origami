@@ -63,7 +63,7 @@ class LaunchTests(unittest.TestCase):
                       'origin300-state/node0-flash.raw,format=raw', argv)
         self.assertEqual(self.calls, [[
             '--machine',
-            'origin300,topology=origin300,nodes=1,population=2',
+            'origin300,nodes=1,population=2',
             '--boot-prom', self.firmware,
             f'{self.scratch}/origin300-state']])
 
@@ -82,20 +82,19 @@ class LaunchTests(unittest.TestCase):
             lib.launch_args(self.firmware, 3, self.scratch)
         self.assertEqual(self.calls, [])
 
-    def test_the_pair_adds_its_topology_and_second_flash(self):
+    def test_the_pair_adds_its_node_and_second_flash(self):
         machine, argv = lib.launch_args_two_chassis(
             self.firmware, (4, 2), self.scratch)
         self.assertEqual(self._props(machine), {
             'mac': lib.NETWORK_MAC,
-            'topology': 'origin300-two-chassis',
+            'nodes': '2',
             'population': '4:2'})
         self.assertEqual(argv[argv.index('-smp') + 1], '6')
         self.assertEqual(argv[argv.index('-m') + 1], '1024M')
         self.assertIn(f'if=pflash,index=1,file={self.scratch}/'
                       'origin300-state/node1-flash.raw,format=raw', argv)
         self.assertEqual(self.calls[0][:2], [
-            '--machine', 'origin300,topology=origin300-two-chassis,nodes=2,'
-            'population=4:2'])
+            '--machine', 'origin300,nodes=2,population=4:2'])
 
     def test_no_identity_or_spd_file_is_written(self):
         lib.launch_args_two_chassis(self.firmware, (4, 4), self.scratch)

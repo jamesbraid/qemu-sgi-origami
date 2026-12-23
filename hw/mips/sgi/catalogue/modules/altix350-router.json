@@ -1,0 +1,29 @@
+{
+ "type": {
+  "name": "altix350-router", "description": "an Altix 350 router", "nodes": 0,
+  "ports": ["1", "2", "3", "4", "5", "6", "7", "8"],
+  "processors": []
+ },
+ "root": "r",
+ "records": [
+  {
+   "name": "altix350-router", "product": "altix350", "generation": "ia64", "description": "an Altix 350 router",
+   "console": 0, "junk-uart": -1,
+   "node-populations": [],
+   "modules": [{"id": "@-brick", "serial": "", "initial-module-number": 17, "controller-index": -1, "nodes": []}],
+   "nodes": [],
+   "routers": [
+    {
+     "id": "@-router", "module-index": 0, "slot": 0, "part": 569, "revision": 1, "chip-inputs": 0,
+     "serial": 89358092030464
+    }
+   ],
+   "crossbars": [],
+   "io-boards": [],
+   "controllers": [],
+   "xio-attachments": [],
+   "xio-slots": [],
+   "cables": []
+  }
+ ]
+}

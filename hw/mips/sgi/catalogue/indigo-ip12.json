@@ -1,20 +1,40 @@
 {
- "describe": {
-  "name": "indigo-ip12", "description": "SGI Indigo R3000 (IP12)",
-  "populations": [[1]],
-  "processors": [
+ "build": {
+  "name": "indigo-ip12", "product": "indigo", "generation": "ip12", "description": "SGI Indigo R3000 (IP12)",
+  "nodes": [
    {
-    "id": "r3000a-33-0m", "default": true, "cpu-type": "R3000A", "clock-hz": 33000000, "cache-mib": 0,
-    "memory": {
-     "accepted-mib": [4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 64, 68, 72, 80, 96],
-     "default-mib": 32
-    },
-    "properties": [{"name": "aud1", "required": false, "default": "off", "default-provenance": "approximated"}]
+    "id": "pic1", "asic-kind": "pic1",
+    "cpu-slots": [
+     {
+      "interface": 0, "slot": 0,
+      "assembly": {"id": "r3000a-33-0m", "kind": "R3000A", "clock-hz": 33000000, "cache-mib": 0}
+     }
+    ],
+    "bank-mib": [32, 0, 0],
+    "accepted-memory-mib": [4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 64, 68, 72, 80, 96],
+    "flash": {"kind": "operator-prom", "size": 262144},
+    "slave-role": false
    }
   ],
-  "dimms-per-node": 4,
-  "stores": [{"name": "nvram0", "size": 256, "read-only": false, "initial": "zero"}],
-  "firmware": [{"name": "boot-prom", "kind": "ip12-prom", "required": true, "size": 262144}],
+  "modules": [],
+  "routers": [],
+  "cables": [],
+  "crossbars": [],
+  "xio-attachments": [],
+  "xio-slots": [],
+  "io-boards": [],
+  "controllers": [],
+  "console": 0, "junk-uart": -1,
+  "node-populations": [
+   {
+    "nodes": [0],
+    "routers": [],
+    "cables": [],
+    "xio-slots": [],
+    "supported-cpu-populations": [{"cpus-per-node": [1]}],
+    "grade": "inferred"
+   }
+  ],
   "graphics": {
    "max-pipes": 2, "headless": true,
    "slots": [
@@ -115,7 +135,10 @@
      ]
     }
    ]
-  },
+  }
+ },
+ "parts": {
+  "stores": [{"name": "nvram0", "size": 256, "read-only": false, "initial": "zero"}],
   "scsi-buses": [
    {"type": "scsi", "bus": "scsi.0", "targets": [1, 2, 3, 4, 5, 6, 7], "boot-target": 1, "cdrom-block-size": 512}
   ],
@@ -131,50 +154,7 @@
    {"name": "serial-2", "chardev": "serial_2", "kind": "second-port", "node": 0, "serial": 1}
   ],
   "properties": [],
-  "property-groups": [],
-  "usb-input": false, "hostid-source": "address",
-  "clock": {
-   "icount-shifts": [],
-   "icount-off": true, "default-rtc": "host",
-   "rtc": ["host", "vm"],
-   "vm-needs-icount": false
-  }
- },
- "build": {
-  "product": "indigo", "generation": "ip12",
-  "nodes": [
-   {
-    "id": "pic1", "asic-kind": "pic1",
-    "cpu-slots": [
-     {
-      "interface": 0, "slot": 0,
-      "assembly": {"id": "r3000a-33-0m", "kind": "R3000A", "clock-hz": 33000000, "cache-mib": 0}
-     }
-    ],
-    "bank-mib": [32, 0, 0],
-    "accepted-memory-mib": [4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 64, 68, 72, 80, 96],
-    "flash": {"kind": "operator-prom", "size": 262144},
-    "slave-role": false
-   }
-  ],
-  "modules": [],
-  "routers": [],
-  "cables": [],
-  "crossbars": [],
-  "xio-attachments": [],
-  "xio-slots": [],
-  "io-boards": [],
-  "controllers": [],
-  "console": 0, "junk-uart": -1,
-  "node-populations": [
-   {
-    "nodes": [0],
-    "routers": [],
-    "cables": [],
-    "xio-slots": [],
-    "supported-cpu-populations": [{"cpus-per-node": [1]}],
-    "grade": "inferred"
-   }
-  ]
+  "firmware": [{"name": "boot-prom", "kind": "ip12-prom", "required": true, "size": 262144}],
+  "property-groups": []
  }
 }

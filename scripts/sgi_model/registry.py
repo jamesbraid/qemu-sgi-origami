@@ -1,108 +1,124 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""The machine types and their authored model inputs."""
+"""The machine types and what each is built from."""
 
-PRODUCT_MODELS = {
-    "o2": "o2",
-    "o2plus": "o2plus",
-    "fuel": "fuel",
-    "origin200": "origin200",
-    "origin2000": "origin2000-rack",
-    "origin300": "origin300",
-    "origin3000": "origin3200",
-    "origin350": "origin350",
-    "onyx4": "onyx4",
-    "onyx350": "onyx350",
-    "tezro": "tezro",
-    "onyx2": "onyx2-rack",
-    "octane": "octane",
-    "octane2": "octane2",
-    "altix330": "altix330",
-    "altix350": "altix350",
-    "magnum": "magnum",
-    "altix3000": "altix3300",
-    "altix4700": "altix4700-iru",
-    "prism": "prism-power",
-    "indigo": "indigo",
+# The modules the Origin 3000 family is assembled from: any of its machines
+# takes any of them.
+_ORIGIN3000_MODULES = [
+    "c-brick", "cx-brick", "i-brick", "ix-brick", "p-brick", "px-brick",
+    "x-brick", "v-brick", "n-brick", "g-brick", "r-brick", "r-brick-six-port",
+    "metarouter", "repeat-router"]
+# How many processors each node board may have; one with none adds memory.
+_CBRICK_CPUS = [4, 2, 0]
+_CXBRICK_CPUS = [4, 0]
+
+# Every machine type: its fixed "builds", in the order QEMU tries them, or its
+# modules and the configurations their node boards come from ("nodes-from").
+MACHINES = {
+    "fuel": {"family": "fuel", "description": "SGI Fuel (IP34)",
+             "builds": ["fuel"]},
+    "indigo": {"family": "indigo",
+               "description": "SGI Indigo: R4000 (IP20) or R3000 (IP12)",
+               "builds": ["indigo-ip20", "indigo-ip12"]},
+    "o2": {"family": "o2", "description": "SGI O2 (IP32)", "builds": ["o2"]},
+    "o2plus": {"family": "o2plus", "description": "SGI O2+ (IP32)",
+               "builds": ["o2plus"]},
+    "octane": {"family": "octane", "description": "SGI Octane (IP30)",
+               "builds": ["octane"]},
+    "octane2": {"family": "octane2", "description": "SGI Octane2 (IP30)",
+                "builds": ["octane2"]},
+    "origin200": {
+        "family": "origin200", "description": "SGI Origin 200 (IP29)",
+        "nodes-from": ["origin200-dual"], "cpus": [2, 1],
+        "modules": ["origin200-module", "origin200-gigachannel-module",
+                    "origin200-gigachannel-loopback-module"]},
+    "origin2000-deskside": {
+        "family": "origin2000",
+        "description": "SGI Origin 2000 deskside (IP27)",
+        "builds": ["origin2000-deskside"], "modules": ["origin2000"]},
+    "origin2000-rack": {
+        "family": "origin2000",
+        "description": "SGI Origin 2000 rack module (IP27)",
+        "builds": ["origin2000-rack"], "modules": ["origin2000"]},
+    "onyx2-deskside": {
+        "family": "onyx2", "description": "SGI Onyx2 deskside (IP27), one "
+                                          "InfiniteReality pipe",
+        "builds": ["onyx2-deskside"], "modules": ["onyx2"]},
+    "onyx2-rack": {
+        "family": "onyx2", "description": "SGI Onyx2 rack (IP27), one "
+                                          "InfiniteReality pipe",
+        "builds": ["onyx2-rack"], "modules": ["onyx2"]},
+    "origin300": {
+        "family": "origin300", "description": "SGI Origin 300 (IP45)",
+        "nodes-from": ["origin300-two-chassis"], "cpus": [4, 2],
+        "modules": ["origin300-module", "numalink-module",
+                    "pci-expansion-module"]},
+    "origin3200": {
+        "family": "origin3000", "description": "SGI Origin 3200 (IP35)",
+        "nodes-from": ["origin3200"], "cpus": _CBRICK_CPUS,
+        "modules": _ORIGIN3000_MODULES},
+    "origin3400": {
+        "family": "origin3000", "description": "SGI Origin 3400 (IP35)",
+        "nodes-from": ["origin3200"], "cpus": _CBRICK_CPUS,
+        "modules": _ORIGIN3000_MODULES},
+    "origin3800": {
+        "family": "origin3000", "description": "SGI Origin 3800 (IP35)",
+        "nodes-from": ["origin3200"], "cpus": _CBRICK_CPUS,
+        "modules": _ORIGIN3000_MODULES},
+    "origin3900": {
+        "family": "origin3000",
+        "description": "SGI Origin 3900 (IP53 and IP59)",
+        "nodes-from": ["origin3900-ip53", "origin3900-ip59"],
+        "cpus": _CXBRICK_CPUS, "modules": _ORIGIN3000_MODULES},
+    "onyx3000": {
+        "family": "origin3000",
+        "description": "SGI Onyx 3000 (IP35), a V-brick",
+        "nodes-from": ["origin3200"], "cpus": _CBRICK_CPUS,
+        "modules": _ORIGIN3000_MODULES},
+    "onyx3400": {
+        "family": "origin3000",
+        "description": "SGI Onyx 3400 (IP35), two InfiniteReality3 pipes",
+        "nodes-from": ["origin3200"], "cpus": _CBRICK_CPUS,
+        "modules": _ORIGIN3000_MODULES},
+    "origin350": {
+        "family": "origin350", "description": "SGI Origin 350 (IP53 and IP59)",
+        "builds": ["origin350-ip53", "origin350-ip59"], "modules": ["origin350"]},
+    "onyx350": {
+        "family": "onyx350", "description": "SGI Onyx 350 (IP53 and IP59)",
+        "builds": ["onyx350-ip53", "onyx350-ip59"], "modules": ["onyx350"]},
+    "onyx4": {"family": "onyx4", "description": "SGI Onyx4 (IP59)",
+              "builds": ["onyx4"], "modules": ["onyx4"]},
+    "onyx4-g2": {
+        "family": "onyx4",
+        "description": "SGI Onyx4 (IP59) with a G2 graphics brick",
+        "builds": ["onyx4-g2"]},
+    # The two- and four-processor board is the one it has unless asked.
+    "tezro": {
+        "family": "tezro", "description": "SGI Tezro tower (IP53 and IP59)",
+        "builds": ["tezro-ip53", "tezro-one-processor", "tezro-ip59"],
+        "modules": ["tezro"]},
+    "tezro-rack": {
+        "family": "tezro", "description": "SGI Tezro rack (IP53 and IP59)",
+        "builds": ["tezro-rack-ip53", "tezro-rack-ip59"],
+        "modules": ["tezro"]},
+    "altix330": {"family": "altix330", "description": "SGI Altix 330 (IP67)",
+                 "builds": ["altix330"]},
+    "altix350": {
+        "family": "altix350", "description": "SGI Altix 350 (IP57)",
+        "nodes-from": ["altix350-single-plane"], "cpus": [2, 1],
+        "modules": ["altix350-module", "altix350-router"]},
+    "altix3000": {
+        "family": "altix3000",
+        "description": "SGI Altix 3300 (IP41), one C-brick and one IX-brick",
+        "builds": ["altix3300"]},
+    "prism": {
+        "family": "prism", "description": "SGI Prism, a base module and an "
+                                          "XG2N graphics module",
+        "builds": ["prism-power"]},
+    "magnum": {"family": "magnum",
+               "description": "MIPS Magnum R4000 (Jazz)",
+               "builds": ["magnum"]},
 }
-PRODUCT_NAMES = tuple(PRODUCT_MODELS)
-# Machines whose model input compiles but which no QEMU machine builds, so
-# the description does not list them.
-PLANNED_PRODUCTS = ("altix4700",)
-IMPLEMENTED_TOPOLOGIES = (
-    "o2", "o2plus",
-    "fuel",
-    "octane", "octane2", "origin200", "origin200-dual", "origin2000-rack", "origin300",
-    "origin2000-deskside", "origin200-gigachannel-loopback",
-    "origin300-two-chassis", "origin200-gigachannel", "onyx2-rack",
-    "origin3200",
-    "origin3200-two-ibricks",
-    "origin3200-xbrick",
-    "origin3200-with-pbrick",
-    "origin3200-with-pxbrick",
-    "origin3200-with-ixbrick",
-    "origin3400",
-    "origin3400-two-routers",
-    "origin3400-two-partitions",
-    "origin3800",
-    "origin3800-high-bandwidth",
-    "origin3800-64p",
-    "origin3800-128p",
-    "origin3800-256p",
-    "origin3800-288p",
-    "origin3800-320p",
-    "origin3800-352p",
-    "origin3800-384p",
-    "origin3800-416p",
-    "origin3800-448p",
-    "origin3800-480p",
-    "origin3800-512p",
-    "origin3900-ip53",
-    "origin3900-ip59",
-    "origin3900-memory-node",
-    "origin3900-with-ixbrick",
-    "origin3900-4cx",
-    "origin3900-6cx",
-    "origin3900-8cx",
-    "origin3900-10cx",
-    "origin3900-12cx",
-    "origin3900-14cx",
-    "origin3900-16cx",
-    "origin3900-18cx",
-    "origin3900-20cx",
-    "origin3900-22cx",
-    "origin3900-24cx",
-    "origin3900-26cx",
-    "origin3900-28cx",
-    "origin3900-30cx",
-    "origin3900-32cx",
-    "onyx3000",
-    "onyx3400-ir",
-    "onyx2-deskside",
-    "origin300-numalink-pci-expansion",
-    "origin300-pci-expansion",
-    "origin350-ip53",
-    "origin350-ip59",
-    "onyx4",
-    "onyx4-g2",
-    "onyx350-ip53",
-    "onyx350-ip59",
-    "tezro-one-processor",
-    "tezro-ip53",
-    "tezro-ip59",
-    "tezro-rack-ip53",
-    "tezro-rack-ip59",
-    "altix330",
-    "altix350",
-    "magnum",
-    "altix3300",
-    "altix350-ring",
-    "altix350-single-plane",
-    "altix350-dual-plane",
-    "prism-power",
-    "indigo-ip20",
-    "indigo-ip12",
-)
 
 # The compositions that declare variants, by file name, each compiling to
 # several topologies; every other composition compiles to the topology of
@@ -117,16 +133,8 @@ VARIANT_COMPOSITIONS = {
     "indigo": ("indigo-ip20", "indigo-ip12"),
 }
 
-# The authored compositions the implemented topologies compile from.
-IMPLEMENTED_COMPOSITIONS = frozenset(
-    name for name in IMPLEMENTED_TOPOLOGIES
-    if not any(name in names for names in VARIANT_COMPOSITIONS.values())
-) | frozenset(VARIANT_COMPOSITIONS)
-
 # Authored reference compositions are useful for comparing product topology,
 # but their unresolved hardware inputs keep them out of the runtime catalogue.
-PRODUCTS_REQUIRING_EXPLICIT_TOPOLOGY = ("onyx350", "tezro")
-
 REFERENCE_TOPOLOGIES = (
     "origin350-reference",
     "onyx350-base",
@@ -164,7 +172,7 @@ def ip53_runtime_profile(model: dict) -> tuple[str, str] | None:
         model.get("composition", {}).get("product"))
 
 
-# What the guest's host id derives from, by QEMU machine name: the system
+# What the guest's host id derives from, by machine family: the system
 # serial text, a serial per module, the station address, the O2's identity
 # chip, or nothing, for a machine with no identity inputs.
 HOSTID_SOURCES = {
@@ -183,10 +191,6 @@ HOSTID_SOURCES = {
 # The machines with an OHCI controller to put a keyboard and mouse on, read
 # off each machine's device tree.
 USB_INPUT = frozenset({"fuel", "origin300", "origin3000", "onyx350"})
-
-# The machines whose second IOC3 port a Wacom tablet can drive.
-TABLET = frozenset({"fuel", "origin300", "origin3000", "origin200",
-                    "origin2000", "onyx2"})
 
 _OCTANE_AUDIO = {"device": "sgi-rad1-octane", "output": True, "input": True}
 _O2_AUDIO = {"device": "sgi-mace", "output": True, "input": True}

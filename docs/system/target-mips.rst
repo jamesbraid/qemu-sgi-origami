@@ -84,7 +84,7 @@ The Loongson-3 virtual platform emulation supports:
 
 The SGI machines boot only through their own stock PROM image, given
 with ``-bios``; there is no direct kernel boot. Their pages cover each
-platform's topologies, processor and memory population, and boards:
+platform's machines, processor and memory population, and boards:
 
 .. toctree::
    :maxdepth: 2

@@ -512,20 +512,18 @@ static const char *mgras_gpu_property(void)
     static char *name;
     QTestState *local = NULL;
     QTestState *s;
-    g_autoptr(QDict) reply = NULL;
-    g_autoptr(QList) topologies = NULL;
+    g_autoptr(QList) configurations = NULL;
     const QListEntry *t, *s_entry, *f;
 
     if (name) {
         return name;
     }
     s = qts ? qts : (local = qtest_init("-M none"));
-    reply = qtest_qmp(s, "{'execute': 'query-sgi-machines'}");
-    topologies = sgi_described_topologies(qdict_get_qdict(reply, "return"));
-
-    QLIST_FOREACH_ENTRY(topologies, t) {
-        QDict *graphics = qdict_get_qdict(
-            qobject_to(QDict, qlist_entry_obj(t)), "graphics");
+    configurations = sgi_query_configurations(s);
+    QLIST_FOREACH_ENTRY(configurations, t) {
+        QDict *graphics = qdict_get_qdict(qdict_get_qdict(
+            qobject_to(QDict, qlist_entry_obj(t)), "configuration"),
+            "graphics");
 
         if (!graphics) {
             continue;

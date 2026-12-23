@@ -1,0 +1,53 @@
+{
+ "type": {
+  "name": "pci-expansion-module", "description": "an Origin 300 PCI expansion module", "nodes": 0,
+  "ports": ["link"],
+  "processors": []
+ },
+ "root": "expansion",
+ "records": [
+  {
+   "name": "pci-expansion-module", "product": "origin300", "generation": "sn1",
+   "description": "an Origin 300 PCI expansion module", "console": 0, "junk-uart": -1,
+   "node-populations": [],
+   "modules": [
+    {
+     "id": "@-enclosure", "serial": "", "initial-module-number": 3, "controller-index": 0,
+     "nodes": [],
+     "io-peers": [0]
+    }
+   ],
+   "nodes": [],
+   "routers": [],
+   "crossbars": [],
+   "io-boards": [],
+   "controllers": [{"id": "@-l1", "module-index": 0, "kind": "l1"}],
+   "io-peers": [
+    {
+     "id": "@-bedrock", "module-index": 0, "slot": 0, "asic-kind": "bedrock",
+     "identity": {
+      "serial": 89358092029442, "i2c-controller": false, "system-controller": false, "ni-revision": 2,
+      "widget-revision": 2
+     }
+    }
+   ],
+   "io-assemblies": [
+    {
+     "version": 1, "kind": "origin300-pci-expansion", "peer-index": 0, "module-index": 0, "controller-index": 0,
+     "placement": 2, "initial-node-number": 0, "bedrock-revision": 2, "xbridge-revision": 2,
+     "head-ports": [8, 9, 12, 13],
+     "controller-profile": "pci-expansion", "bic-identity": 49152, "main-power": "functional-experiment",
+     "initial-main-power": true, "configuration-storage": "bedrock-flash-experiment", "unconnected-uart": true,
+     "pending-register-experiment": true, "power-command-issuer": 1, "controller-startup": "bic-functional-experiment",
+     "intx-map": [
+      1, 5, 1, 5, 2, 6, 2, 6, 1, 5, 1, 5, 2, 6, 2, 6, 1, 5, 1, 5, 2, 6, 2, 6, 1, 5, 1, 5, 2, 6, 2, 6, 1, 5, 1, 5, 2, 6,
+      2, 6, 1, 5, 1, 5, 2, 6, 2, 6
+     ]
+    }
+   ],
+   "xio-attachments": [],
+   "xio-slots": [],
+   "cables": []
+  }
+ ]
+}

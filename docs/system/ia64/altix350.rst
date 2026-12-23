@@ -1504,21 +1504,22 @@ processor reads back the ``cr.lid`` bits 31:16 it was given.
 
 .. _altix350-multi-module:
 
-Multi-module topologies
------------------------
+Several modules
+---------------
 
-``-M altix350,topology=T,nodes=N`` builds N modules joined by NUMAlink 4
-cables. ``T`` is ``altix350`` (one module, the default), ``altix350-ring`` (2
-to 8 modules), ``altix350-single-plane`` or ``altix350-dual-plane`` (16
-modules each); ``nodes`` defaults to the most the topology prints and any
-other count is refused with the counts it does print. ``-smp`` and ``-m`` are
+``-M altix350 -smp N`` builds N / 2 modules joined by NUMAlink 4 cables: one
+module, a ring of 2 to 8, or 16 on two planes of routers, the layouts the
+guide prints. Another count of processors is refused with those counts. The
+single-plane layout of 16 modules, and any other, is built from modules
+(:ref:`sgi-composition`): sixteen ``altix350-module`` and one
+``altix350-router``. ``-smp`` and ``-m`` are
 totals: two processors and 2 GiB for every module of a ring or plane, one or
 two processors for a single module. QEMU refuses ``-numa`` ("NUMA is not
 supported by this machine-type"), since the PROM builds its own NUMA
 description from what it discovers.
 
 Each module has its own flash store, ``node0-flash`` to ``node15-flash``.
-Outside qtest a topology of several modules needs every store bound and
+Outside qtest a machine of several modules needs every store bound and
 refuses ``-bios``, which fills one flash only, and ``-drive if=pflash`` beside
 a bound ``node0-flash``. A qtest may start every module with an erased flash,
 or node 0 from a pflash drive: an *approximation*, since no source says how a
@@ -1526,17 +1527,14 @@ drive would name a later module.
 
 .. code-block:: shell
 
-   qemu-system-ia64 -M altix350,topology=altix350-ring,nodes=2,node0-flash=node0-flash,node1-flash=node1-flash \
+   qemu-system-ia64 -M altix350,node0-flash=node0-flash,node1-flash=node1-flash \
        -cpu madison-1600-3m -smp 4 -m 4G \
        -blockdev driver=raw,node-name=node0-flash,file.driver=file,file.filename=vm0/node0-flash.raw \
        -blockdev driver=raw,node-name=node1-flash,file.driver=file,file.filename=vm0/node1-flash.raw \
        -serial chardev:l1 -serial chardev:l1_node1 ...
 
-The machine reads each topology's cables, routers and module numbers from the
-catalogue, so the wiring below is the catalogue's and the qtests compare it with
-the printed tables. The catalogue lists the seven rings as the populations
-2:2 to 2:2:2:2:2:2:2:2 of ``altix350-ring``, and the two layouts of sixteen
-modules as ``altix350-single-plane`` and ``altix350-dual-plane``. Only PROM
+``hw/mips/sgi/sgi-compose.c`` holds the cabling below, and the qtests compare it
+with the printed tables. Only PROM
 boots of them are recorded, no guest.
 
 A module adds its L1 and two NUMAlink 4 connectors to the single module. The
@@ -1649,7 +1647,7 @@ Open
 Two-module PROM boots, each a measurement of the tree named, none of a real
 machine. All use the stock PROM (SAL 5.04, SHA256 ``51ccf9ad...4617``) written
 into both flash stores by ``qemu-sgi-machine-init``, ``-M
-altix350,topology=altix350-ring,nodes=2,node0-flash=...,node1-flash=...``,
+altix350,node0-flash=...,node1-flash=...``,
 ``-cpu madison-1600-3m -smp 4 -m 4G``, no ``-nic``, and one boot at a time.
 
 - This change, built from 0870946baf15, whose code is the same as this

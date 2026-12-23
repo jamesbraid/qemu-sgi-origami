@@ -66,7 +66,6 @@ typedef struct SGIGraphicsPipes {
     /* The chassis topology on SN machines, whose record graphics is. */
     const SGIModelTopology *topology;
     const SGIModelGraphics *graphics;
-    uint32_t nodes;
     /* x-uncatalogued-graphics=on: no checks and no default pipe. */
     bool uncatalogued;
     /* Created at init, realized or dropped at done. */
@@ -87,10 +86,10 @@ typedef struct SGIGraphicsPipes {
 
 /*
  * Check -vga and create topology @t's default pipe, unless @uncatalogued
- * or -vga none skips it. @nodes is the node boards the machine fits.
+ * or -vga none skips it.
  */
 bool sgi_graphics_pipes_init(SGIGraphicsPipes *p, const char *machine,
-                             const SGIModelTopology *t, uint32_t nodes,
+                             const SGIModelTopology *t,
                              bool uncatalogued, Error **errp);
 
 /*

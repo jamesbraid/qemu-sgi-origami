@@ -768,7 +768,7 @@ static void test_translation_entries_reset_clear(const void *data)
  * collapsing node 1 into node 0's RAM.
  */
 #define MACHINE_TWO_NODE \
-    "-M origin200,topology=origin200-dual -m 128M " \
+    "-M origin200,nodes=2 -m 128M " \
     "-smp 4"
 
 /* Widget 0xa, XIO address 0x100bc4000. */
@@ -3140,7 +3140,7 @@ static void assign_node1_number(QTestState *qts)
 static void test_each_node_has_its_own_board_identity(const void *data)
 {
     QTestState *qts = qtest_init(
-        "-M origin200,topology=origin200-dual -m 128M "
+        "-M origin200,nodes=2 -m 128M "
         "-smp 4");
     uint64_t node0;
     uint64_t node1;

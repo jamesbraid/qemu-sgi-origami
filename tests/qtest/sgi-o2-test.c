@@ -9403,7 +9403,7 @@ static void test_processor_selection(void)
         named = g_strdup_printf("%s,processor=%s", t.machine, products[i].id);
         bogus = g_strdup_printf("%s,processor=bogus", t.machine);
         assert_o2_banked_rejected(bogus, "1G", NULL, NULL,
-                                  "offers no processor 'bogus'");
+                                  "takes no processor 'bogus'");
         qts = qtest_initf("-M %s -cpu %s -nodefaults -S", named,
                           products[i].cpu);
         g_assert_cmpuint(o2_clock_property(qts, "/machine", "cpu-clock-hz"),

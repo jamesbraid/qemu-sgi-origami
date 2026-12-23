@@ -67,5 +67,4 @@ def compile_ip12(model: dict) -> dict:
     graphics = model["machine"].get("graphics")
     if graphics:
         topology["graphics"] = copy.deepcopy(graphics)
-        model_graphics.attach_slot_requirements(topology)
     return topology

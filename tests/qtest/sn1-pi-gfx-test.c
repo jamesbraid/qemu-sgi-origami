@@ -61,7 +61,7 @@
 #define SLOT_C 2
 
 #define ONE_NODE "-M origin300 -cpu R14000 -smp 2 "
-#define TWO_NODES "-M origin300,topology=origin300-two-chassis " \
+#define TWO_NODES "-M origin300,nodes=2 " \
                   "-cpu R14000 -smp 4 -m 1024 "
 #define IP53_NODE "-M origin350," \
                   "nvram0=sgi-ds1742-data-io9," \
@@ -279,7 +279,7 @@ static QTestState *start_ip53_vpro(void)
     quoted_data = g_shell_quote(data);
     quoted_clock = g_shell_quote(clock);
     qts = qtest_initf(
-        "-M tezro,topology=tezro-ip53,nvram0=sgi-ds1742-data-io9,"
+        "-M tezro,nvram0=sgi-ds1742-data-io9,"
         "nvram0-clock=sgi-ds1742-clock-io9 "
         "-cpu R16000,"
         "reset-mode=0x009bad85 "
@@ -309,7 +309,7 @@ static QTestState *start_routed(void)
     g_autofree char *prom = write_image();
     g_autofree char *quoted = g_shell_quote(prom);
     QTestState *qts = qtest_initf(
-        "-M origin3000,topology=origin3400 -cpu R12000 -smp 16 "
+        "-M origin3400 -cpu R12000 -smp 16 "
         SGI_UNRESERVED_RAM("16384M") " "
         RUN "-bios %s "
         "-device sgi-pi-gfx-test-head,id=head,"
@@ -671,7 +671,7 @@ static void test_routed_credit_return(void)
     g_autofree char *prom = write_image();
     g_autofree char *quoted = g_shell_quote(prom);
     QTestState *qts = qtest_initf(
-        "-M origin3000,topology=origin3400 -cpu R12000 -smp 16 "
+        "-M origin3400 -cpu R12000 -smp 16 "
         SGI_UNRESERVED_RAM("16384M") " "
         RUN "-bios %s -device sgi-pi-gfx-test-head,id=head,"
         "pi=/machine/node0/bedrock,widget=11", quoted);

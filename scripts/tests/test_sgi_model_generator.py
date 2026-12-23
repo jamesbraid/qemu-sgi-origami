@@ -17,18 +17,11 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 INPUTS = ROOT / "hw/mips/sgi/models"
-# The Origin 3000s with one L1 for each C-brick and a rack L2 port on it.
-ROUTERLESS_IP35 = {"onyx3000", "origin3200", "origin3200-two-ibricks",
-                   "origin3200-xbrick", "origin3200-with-pbrick",
-                   "origin3200-with-pxbrick", "origin3200-with-ixbrick"}
-ROUTED_IP35 = {"origin3400", "origin3400-two-partitions", "onyx3400-ir",
-               "origin3400-two-routers", "origin3800",
-               "origin3800-high-bandwidth", "origin3800-64p",
-               "origin3800-128p", "origin3800-256p", "origin3800-288p",
-               "origin3800-320p", "origin3800-352p", "origin3800-384p",
-               "origin3800-416p", "origin3800-448p", "origin3800-480p",
-               "origin3800-512p"}
-
+ONE_MODULE = (pathlib.Path(__file__).resolve().parent
+              / "system-model-fixtures/one-module")
+# The machines of C-bricks, without and with a router.
+ROUTERLESS_IP35 = {"onyx3000", "origin3200"}
+ROUTED_IP35 = {"origin3400", "onyx3400", "origin3800"}
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from sgi_model import catalogue
@@ -39,9 +32,12 @@ from sgi_model.model_validation import load_checked_system_model, schema
 from sgi_model.model_qemu import generate_qemu_inputs, render_qemu_inputs
 from sgi_model.model_validation import discover_model_paths
 from sgi_model.system_model import _layer
+from sgi_model import running_doc
+from sgi_model.model_emit import render_build
+from sgi_model.model_qemu import compile_topologies
+from sgi_model.modules import MODULE_TYPES
 from sgi_model.registry import (
-    IMPLEMENTED_TOPOLOGIES, PLANNED_PRODUCTS, PRODUCT_NAMES,
-    REFERENCE_TOPOLOGIES, check_clock_record, clock_record,
+    MACHINES, REFERENCE_TOPOLOGIES, check_clock_record, clock_record,
 )
 
 
@@ -57,21 +53,47 @@ def _catalogue():
     return catalogue.parse(_rendered())
 
 
+@functools.cache
 def _builds():
-    """Every build record, by topology name."""
-    return {name: record["build"]
-            for name, record in _catalogue()["topologies"].items()}
-
-
-def _descriptions():
-    """Every public record, by topology name."""
-    return {name: record["describe"]
-            for name, record in _catalogue()["topologies"].items()}
+    """Every configuration the catalogue is made from, as a build record."""
+    families = {name: spec["family"] for spec in MACHINES.values()
+                for name in spec.get("builds", ())}
+    for kind in MODULE_TYPES:
+        for name, _ids in kind["from"]:
+            families[name] = next(
+                spec["family"] for spec in MACHINES.values()
+                if kind["name"] in spec.get("modules", ()))
+    return {name: render_build(entry, families[name])
+            for name, entry in compile_topologies(INPUTS).items()}
 
 
 @functools.cache
-def _configurations():
-    return catalogue.configurations(catalogue.machines(_catalogue()))
+def _descriptions():
+    """What QEMU says of each machine's default configuration, with the name
+    of the build record it comes from; the manual keeps a copy that
+    tests/functional/mips64/test_sgi_manual_commands.py holds current."""
+    return running_doc.load(ROOT)["configurations"]
+
+
+def _record(spec):
+    """The build record @spec's node boards come from: all of a machine that
+    is not assembled from modules."""
+    machine, _, processor = spec.partition(":")
+    entry = MACHINES[machine]
+    records = [_builds()[name]
+               for name in entry.get("builds", entry.get("nodes-from"))]
+    if processor:
+        return next(record for record in records
+                    for slot in record["nodes"][0]["cpu-slots"]
+                    if slot["assembly"]["id"] == processor)
+    return records[0]
+
+
+def _fixed():
+    """Each description of a machine built from one record, with both."""
+    return [(name, description, _record(name))
+            for name, description in _descriptions().items()
+            if "builds" in MACHINES[name.partition(":")[0]]]
 
 
 class GeneratorTests(unittest.TestCase):
@@ -103,51 +125,39 @@ class GeneratorTests(unittest.TestCase):
         # guide 1073 printed page 3), so every topology defaults to 256 MiB
         # per node while the 64 MiB DIMM pair stays selectable
         # (007-3439-002 printed page 35).
-        fitted = [item for item in _configurations()
-                  if item["machine"] in ("origin2000", "onyx2")]
+        fitted = [item for item in _catalogue()["machines"]
+                  if MACHINES[item["name"]]["family"]
+                  in ("origin2000", "onyx2")]
         self.assertTrue(fitted)
         for item in fitted:
-            memory = item["processor"]["memory"]
-            with self.subTest(configuration=item["id"]):
-                self.assertEqual(memory["default-mib"], 256)
-                self.assertIn(64, memory["accepted-mib"])
-                self.assertIn(256, memory["accepted-mib"])
+            for processor in item["processors"]:
+                memory = processor["memory"]
+                with self.subTest(machine=item["name"],
+                                  processor=processor["id"]):
+                    self.assertEqual(memory["default-mib"], 256)
+                    self.assertIn(64, memory["accepted-mib"])
+                    self.assertIn(256, memory["accepted-mib"])
 
     def test_default_export_is_complete(self):
-        self.assertEqual(set(_builds()), set(IMPLEMENTED_TOPOLOGIES))
-        self.assertEqual(
-            {machine["name"] for machine in _catalogue()["machines"]},
-            set(PRODUCT_NAMES) - set(PLANNED_PRODUCTS))
-        expected = []
-        for name, topology in _builds().items():
-            # One configuration per processor option and accepted population
-            # its modules make, or per population where there is no choice.
-            options = [option["cpus-per-node"] for option in
-                       topology.get("processor-options", [])] or [None]
-            for row in topology["node-populations"]:
-                if row["grade"] == "unknown":
-                    continue
-                for population in row["supported-cpu-populations"]:
-                    counts = population["cpus-per-node"]
-                    for processor, fits in enumerate(options):
-                        if fits is not None and not set(counts) <= set(fits):
-                            continue
-                        expected.append((
-                            topology["product"], name,
-                            len(row["nodes"]), tuple(counts), processor))
-        self.assertEqual(sorted(
-            (item["machine"], item["topology"]["name"], item["nodes"],
-             tuple(item["population"]),
-             item["topology"]["processors"].index(item["processor"]))
-            for item in _configurations()), sorted(expected))
-        self.assertEqual(len({item["id"] for item in _configurations()}),
-                         len(expected))
+        self.assertEqual({machine["name"]
+                          for machine in _catalogue()["machines"]},
+                         set(MACHINES))
+        self.assertEqual(set(_catalogue()["builds"]),
+                         {name for spec in MACHINES.values()
+                          for name in spec.get("builds", ())})
+        self.assertEqual({name for spec in MACHINES.values()
+                          if "builds" not in spec
+                          for name in spec.get("modules", ())},
+                         {kind["name"] for kind in MODULE_TYPES})
+        for name, record in _catalogue()["builds"].items():
+            with self.subTest(build=name):
+                self.assertEqual(record["build"], _builds()[name])
 
     def test_every_authored_model_layer_has_supported_structure(self):
         layers = sorted((INPUTS / "layers").rglob("*.yaml"))
-        self.assertEqual(len(list(INPUTS.rglob("*.yaml"))), 303)
-        self.assertEqual(len(discover_model_paths(INPUTS)), 88)
-        self.assertEqual(len(layers), 180)
+        self.assertEqual(len(list(INPUTS.rglob("*.yaml"))), 193)
+        self.assertEqual(len(discover_model_paths(INPUTS)), 50)
+        self.assertEqual(len(layers), 141)
 
         for path in layers:
             with self.subTest(path=path.relative_to(INPUTS)):
@@ -301,12 +311,6 @@ class GraphicsPipeTests(unittest.TestCase):
                  self.topology("origin200-gigachannel")["graphics"]["slots"]]
         self.assertEqual(names, ["io6", "pci-5", "pci-6", "pci-7"])
 
-    def test_slots_need_their_node_count(self):
-        slots = {slot["name"]: slot for slot in
-                 self.topology("origin2000-rack")["graphics"]["slots"]}
-        self.assertNotIn("requires", slots["io3"])
-        self.assertEqual(slots["io12"]["requires"], {"min-nodes": 2})
-
     def test_carrier_slots_need_the_carrier(self):
         for name in ("origin2000-rack", "origin2000-deskside"):
             slots = {slot["name"]: slot for slot in
@@ -330,18 +334,6 @@ class GraphicsPipeTests(unittest.TestCase):
         section["slots"][0]["requires_board"] = {"product": "pci-carrier"}
         with self.assertRaisesRegex(ResolutionError, "product and a slot"):
             self.resolve(section)
-        topology = {"name": "t", "board-slots": [
-            {"name": "io2", "products": [{"product": "menet"}]}],
-            "graphics": {"slots": [
-                {"name": "a", "requires-board": {"product": "pci-carrier",
-                                                 "slot": "io2"}}]}}
-        with self.assertRaisesRegex(ValueError, "pci-carrier@io2"):
-            model_graphics.check_board_requirements(topology)
-        topology["board-slots"][0]["products"][0]["product"] = "pci-carrier"
-        model_graphics.check_board_requirements(topology)
-        topology["board-slots"] = []
-        topology["io-boards"] = [{"label": "io2", "preset": "pci-carrier"}]
-        model_graphics.check_board_requirements(topology)
 
     def test_pipe_limits(self):
         limits = {topology["name"]: topology["graphics"]["max-pipes"]
@@ -379,16 +371,6 @@ class GraphicsPipeTests(unittest.TestCase):
             self.resolve(section)
         section["slots"][0]["names"] = ["io2", "io3", "io4", "io5"]
         self.resolve(section)
-
-    def test_rack_second_pipe_needs_node_board_2(self):
-        slots = {slot["name"]: slot for slot in
-                 self.topology("onyx2-rack")["graphics"]["slots"]}
-        self.assertNotIn("requires", slots["io3"])
-        self.assertEqual(slots["io7"]["requires"], {"min-nodes": 2})
-        records = {board["label"]: board for board in
-                   self.topology("onyx2-rack")["io-boards"]}
-        self.assertEqual(records["io7"]["other-identity-parts"],
-                         records["io3"]["other-identity-parts"])
 
     def pipe_topology(self, *boards):
         return {"graphics": {"slots": [{"name": name} for name in
@@ -443,7 +425,7 @@ class GraphicsPipeTests(unittest.TestCase):
     def test_pci_placement(self):
         slots = {slot["name"]: slot for slot in
                  self.topology("origin200-dual")["graphics"]["slots"]}
-        self.assertEqual(slots["m0-pci-6"]["placement"],
+        self.assertEqual(slots["pci-6"]["placement"],
                          [{"name": "bus", "value": "pci"},
                           {"name": "addr", "value": "6"}])
 
@@ -544,66 +526,6 @@ class StorageTests(unittest.TestCase):
     """Every topology names the writable stores a launcher attaches and the
     images that create them."""
 
-    FIRMWARE = {
-        "octane": "ip30-prom", "octane2": "ip30-prom", "o2": "ip32-prom",
-        "o2plus": "ip32-prom", "magnum": "arc-prom",
-        "indigo-ip20": "ip20-prom", "indigo-ip12": "ip12-prom",
-        **dict.fromkeys(("altix330", "altix350", "altix3000", "prism"),
-                        "snprom"),
-        **dict.fromkeys(("origin200", "origin2000", "onyx2"), "ip27-prom"),
-    }
-
-    def test_stores_are_consistent(self):
-        for item in _configurations():
-            topology = item["topology"]
-            with self.subTest(configuration=item["id"]):
-                [boot, *others] = topology["firmware"]
-                self.assertEqual(
-                    (boot["name"], boot["kind"], boot["required"]),
-                    ("boot-prom", self.FIRMWARE.get(
-                        topology["name"], self.FIRMWARE.get(
-                            item["machine"], "ip35-prom")), True))
-                names = [store["name"] for store in item["stores"]]
-                self.assertEqual(len(names), len(set(names)))
-                # The Indigo's and the Magnum's PROMs are not flash.
-                self.assertEqual(
-                    [name for name in names if name.endswith("-flash")
-                     and name.startswith("node")],
-                    [] if item["machine"] in ("indigo", "magnum") else
-                    [f"node{index}-flash" for index in range(item["nodes"])])
-                if item["machine"] not in ("indigo", "magnum"):
-                    for name in names:
-                        if re.fullmatch("nvram[0-9]+", name):
-                            self.assertIn(f"{name}-clock", names)
-                images = {entry["name"] for entry in topology["firmware"]}
-                for store in item["stores"]:
-                    self.assertFalse(store["read-only"])
-                    self.assertIn(store["initial"], {
-                        "zero", "ip27-nvram", "controller-nvram",
-                        "kona-flash"} | images)
-
-    def test_two_node_origin2000_deskside(self):
-        item = next(item for item in _configurations()
-                    if item["topology"]["name"] == "origin2000-deskside"
-                    and item["nodes"] == 2)
-        self.assertEqual(item["topology"]["firmware"], [
-            {"name": "boot-prom", "kind": "ip27-prom", "required": True,
-             "size": 1048576},
-            {"name": "io-prom", "kind": "io6-prom", "required": True,
-             "property": "io-prom"}])
-        flash = {"size": 1048576, "read-only": False}
-        self.assertEqual(item["stores"], [
-            {"name": "node0-flash", **flash, "initial": "boot-prom"},
-            {"name": "node1-flash", **flash, "initial": "boot-prom",
-             "min-nodes": 2},
-            {"name": "io0-flash", **flash, "initial": "io-prom"},
-            {"name": "nvram0", "size": 32768, "read-only": False,
-             "initial": "ip27-nvram"},
-            {"name": "nvram0-clock", "size": 16, "read-only": False,
-             "initial": "zero"},
-            {"name": "module0-nvram", "size": 2048, "read-only": False,
-             "initial": "controller-nvram"}])
-
     def test_ioc3_timekeeper_starts_from_the_fresh_ip27_image(self):
         """An IOC3 Timekeeper with no backing installs the fresh IP27
         image, so a new machine's NVRAM file starts from it too. A
@@ -614,20 +536,13 @@ class StorageTests(unittest.TestCase):
             nvram = {item["initial"] for item in topology["stores"]
                      if item["name"].startswith("nvram")
                      and not item["name"].endswith("-clock")}
-            build = _builds()[name]
+            build = _record(name)
             expected = (
                 {"ip27-nvram"} if build["generation"] == "sn0" else
                 set() if build["nodes"][0]["asic-kind"] == "shub" else
                 {"zero"})
             with self.subTest(topology=name):
                 self.assertEqual(nvram, expected)
-
-    def test_origin200_dual_has_a_store_per_board(self):
-        topology = _descriptions()["origin200-dual"]
-        self.assertEqual([item["name"] for item in topology["stores"]],
-                         ["node0-flash", "node1-flash", "nvram0",
-                          "nvram0-clock", "nvram1", "nvram1-clock",
-                          "module0-nvram", "module1-nvram"])
 
     def test_module_controllers_have_a_configuration_nvram(self):
         """One store per module system controller: each Origin 200 module's
@@ -636,8 +551,7 @@ class StorageTests(unittest.TestCase):
         for name, topology in _descriptions().items():
             names = [item["name"] for item in topology["stores"]
                      if item["initial"] == "controller-nvram"]
-            expected = {"origin200-dual": 2}.get(
-                name, 1 if _builds()[name]["generation"] == "sn0" else 0)
+            expected = 1 if _record(name)["generation"] == "sn0" else 0
             with self.subTest(topology=name):
                 self.assertEqual(names, [f"module{index}-nvram"
                                          for index in range(expected)])
@@ -650,8 +564,8 @@ class StorageTests(unittest.TestCase):
         left to the preset."""
         targets = {"isp1040": list(range(1, 8)),
                    "isp12160": list(range(1, 16))}
-        for name, topology in _descriptions().items():
-            boards = _builds()[name]["io-boards"]
+        for name, topology, record in _fixed():
+            boards = record["io-boards"]
             listed = [function["kind"] for board in boards
                       for function in board.get("pci-functions", [])]
             if not listed:
@@ -670,28 +584,30 @@ class StorageTests(unittest.TestCase):
                 self.assertEqual(topology["scsi-buses"], expected)
 
     def test_descriptions_carry_the_facts_launchers_need(self):
-        """Every topology names what its host id derives from, how its
-        clock may be set and the serial lines a launch backs, with no two
-        lines at one -serial position."""
-        for name, topology in _descriptions().items():
-            with self.subTest(topology=name):
-                self.assertEqual(topology["hostid-source"] == "o2",
-                                 name in ("o2", "o2plus"))
-                self.assertIn(topology["hostid-source"],
-                              {"text", "module", "address", "o2", "none"})
-                positions = [line["serial"]
-                             for line in topology["serial-lines"]
+        """Every machine names what its host id derives from and how its
+        clock may be set, and its configuration the serial lines a launch
+        backs, with no two at one -serial position."""
+        for name, found in _descriptions().items():
+            with self.subTest(machine=name):
+                positions = [line["serial"] for line in found["serial-lines"]
                              if "serial" in line]
                 self.assertTrue(positions)
                 self.assertEqual(len(positions), len(set(positions)))
+        for machine in _catalogue()["machines"]:
+            name = machine["name"]
+            with self.subTest(machine=name):
+                self.assertEqual(machine["hostid-source"] == "o2",
+                                 name in ("o2", "o2plus"))
+                self.assertIn(machine["hostid-source"],
+                              {"text", "module", "address", "o2", "none"})
 
     def test_only_the_o2s_count_instructions_unasked(self):
         """The O2's identity chip needs counted time; without counting the
         O2 turns its CPU-time clock on instead."""
         optional = ("default-icount-shift", "default-icount-sleep",
                     "icount-off-setting")
-        clocks = {name: topology["clock"]
-                  for name, topology in _descriptions().items()}
+        clocks = {machine["name"]: machine["clock"]
+                  for machine in _catalogue()["machines"]}
         o2 = {"default-icount-shift": 3, "default-icount-sleep": True,
               "icount-shifts": [3], "icount-off": True,
               "icount-off-setting": "timer-cpu-time", "default-rtc": "vm",
@@ -744,12 +660,8 @@ class StorageTests(unittest.TestCase):
                 if name not in ROUTERLESS_IP35 | ROUTED_IP35:
                     self.assertEqual(links, [])
                     continue
-                controllers = [index for index, controller in
-                               enumerate(_builds()[name]["controllers"])
-                               if controller["id"].startswith("c")
-                               and controller["id"].endswith("-l1")]
                 self.assertEqual([line["controller"] for line in links],
-                                 controllers)
+                                 list(range(len(topology["population"]))))
                 self.assertEqual([line["property"] for line in links],
                                  [f"controller-l2-chardev.{i}"
                                   for i in range(len(links))])
@@ -851,7 +763,7 @@ class StorageTests(unittest.TestCase):
                     self.assertNotIn("property", line)
                     self.assertEqual(line["board"]["board-peers"], "on")
                 for line in cbricks:
-                    entry = _builds()[name]["controllers"][
+                    entry = _record(name)["controllers"][
                         line["controller"]]["l1"]["node-board"]
                     # One source: the model's node-board entry, whose part
                     # and revision are unknown and so not listed.
@@ -860,17 +772,13 @@ class StorageTests(unittest.TestCase):
                         {key: value for key, value in line["board"].items()
                          if key not in ("rack", "slot", "identity-index")}, {
                         "brick-type": "cbrick", "board-peers": "on",
-                        "node-board-name": entry["name"]})
+                        "node-board-name": entry["name"],
+                        # A 400 MHz R12000 processor module's code.
+                        "pimm0-psc": 2, "pimm1-psc": 2})
                 # The behavioural L1's rack 1 and the module's number.
                 self.assertEqual(
                     [(line["board"]["rack"], line["board"]["slot"])
                      for line in cbricks], [(1, 4), (1, 7)])
-                # What the firmware reads from each processor module.
-                for processor in topology["processors"]:
-                    self.assertEqual(processor["l1-module-code"], {
-                        "r12000-400mhz-8mb": 2, "r14000-500mhz-8mb": 1,
-                        "r14000-600mhz-8mb": 3, "r16000-800mhz-8mb": 5}[
-                            processor["id"]])
                 # Distinct node board serials, or the PROM merges the hubs.
                 self.assertEqual(
                     [line["board"]["identity-index"] for line in cbricks],
@@ -923,38 +831,6 @@ class StorageTests(unittest.TestCase):
                          ("enum", {"kind": "serial-lines"},
                           ["behavioural", "firmware"]))
 
-    def test_firmware_l1_lines_need_a_node_board_on_every_cbrick(self):
-        """No model entry for the node board lists no firmware lines, and an
-        entry on only some C-brick L1s is refused."""
-        from sgi_model.model_compile import CompileError
-        from sgi_model.describe import _l1_firmware_lines
-
-        def topology(boards):
-            return {"name": "t", "routers": [], "modules": [
-                        {"nodes": [0], "initial_module_number": 4},
-                        {"nodes": [1], "initial_module_number": 7}],
-                    "controllers": [
-                        {"kind": "L1", "module_index": i, "l1": {
-                            "profile": "cbrick", **(
-                                {"node_board": board} if board else {})}}
-                        for i, board in enumerate(boards)]}
-
-        def line(name, chardev, kind, node=0, serial=None, prop=None):
-            return {"name": name, "chardev": chardev, "kind": kind,
-                    "node": node}
-
-        entry = {"processors": 4, "name": "IP35", "part": "",
-                 "revision": ""}
-        lines = [line("l1", "l1", "console"),
-                 line("l1-node1", "l1_node1", "system-controller", 1)]
-        self.assertEqual(
-            _l1_firmware_lines(topology([None, None]), (0, 1), line, lines),
-            [])
-        with self.assertRaisesRegex(CompileError, "only some C-brick L1s"):
-            _l1_firmware_lines(topology([entry, None]), (0, 1), line, lines)
-        self.assertEqual(len(_l1_firmware_lines(
-            topology([entry, entry]), (0, 1), line, lines)), 6)
-
     def test_the_l2_controller_is_off_by_default(self):
         """Starting the L2 is a launch choice, not a fact of the machine."""
         for name, topology in _descriptions().items():
@@ -976,13 +852,13 @@ class StorageTests(unittest.TestCase):
                       if "board-slots" in item}
         self.assertEqual(with_slots, {
             "o2", "o2plus", "octane", "octane2", "onyx2-deskside",
-            "onyx2-rack", "origin200-gigachannel", "origin2000-deskside",
+            "onyx2-rack", "origin2000-deskside",
             "origin2000-rack"})
-        for topology in _descriptions().values():
-            if _builds()[topology["name"]]["generation"] in ("ip30", "ip32"):
+        for name, topology in _descriptions().items():
+            if _record(name)["generation"] in ("ip30", "ip32"):
                 continue
             for slot in topology.get("board-slots", []):
-                with self.subTest(topology=topology["name"],
+                with self.subTest(topology=name,
                                   slot=slot["name"]):
                     names = [item["product"] for item in slot["products"]]
                     if slot["name"] == "io1":
@@ -1007,12 +883,13 @@ class StorageTests(unittest.TestCase):
                             {"device"})
                         self.assertEqual(slot["placement"], [
                             {"name": "slot", "value": slot["name"]}])
-        # The rack's second Crossbow is on the node boards of its other half.
+        # The deskside has one Crossbow, the rack one for each two node boards.
         self.assertEqual(
-            [slot["name"]
-             for slot in _descriptions()["onyx2-rack"]["board-slots"]
-             if slot.get("min-nodes") == 2],
-            ["io8", "io9", "io10", "io11", "io12"])
+            {name: [slot["name"] for slot in _descriptions()[name]["board-slots"]]
+             for name in ("onyx2-deskside", "onyx2-rack")},
+            {"onyx2-deskside": ["io1", "io2", "io3", "io5", "io6"],
+             "onyx2-rack": ["io1", "io2", "io4", "io5", "io6",
+                            "io8", "io9", "io10", "io11", "io12"]})
 
     def test_octane_board_slots_list_the_pci_shoehorn_and_module(self):
         """An Octane lists a PCI shoehorn, empty, in each XIO slot a graphics
@@ -1077,7 +954,7 @@ class StorageTests(unittest.TestCase):
 
     def test_ip53_machines_list_the_io9_isp12160(self):
         for name, topology in _descriptions().items():
-            if _builds()[name]["product"] not in {"origin350", "onyx350",
+            if _record(name)["product"] not in {"origin350", "onyx350",
                                                   "tezro", "onyx4"}:
                 continue
             with self.subTest(topology=name):
@@ -1095,11 +972,11 @@ class StorageTests(unittest.TestCase):
                   "bcm5701": ("bcm5701-ethernet", "bcm570x", "tg"),
                   "mace": ("mace-ethernet", "sgi-mace-eth", "ec")}
         for name, topology in _descriptions().items():
-            if _builds()[name]["generation"] in ("ia64", "jazz", "ip20",
+            if _record(name)["generation"] in ("ia64", "jazz", "ip20",
                                                  "ip12"):
                 continue  # its record lists no I/O board
             listed = [function["kind"]
-                      for board in _builds()[name]["io-boards"]
+                      for board in _record(name)["io-boards"]
                       for function in board.get("pci-functions", [])
                       if function["kind"] == "bcm5701"]
             networks = topology["networks"]
@@ -1135,7 +1012,7 @@ class StorageTests(unittest.TestCase):
 
     def test_ip53_machines_list_the_io9_bcm5701(self):
         for name, topology in _descriptions().items():
-            if _builds()[name]["product"] not in {"origin350", "onyx350",
+            if _record(name)["product"] not in {"origin350", "onyx350",
                                                   "tezro", "onyx4"}:
                 continue
             with self.subTest(topology=name):
@@ -1187,17 +1064,6 @@ class Origin300TimekeeperTests(unittest.TestCase):
                         self.assertEqual(board.get("system-timekeeper"), policy)
                     else:
                         self.assertNotIn("system-timekeeper", board)
-            described = _descriptions()[topology["name"]]
-            nvram = [item for item in described["stores"]
-                     if item["name"].startswith("nvram")]
-            expected = []
-            for index in range(len(fitted)):
-                expected += [
-                    {"name": f"nvram{index}", "size": 32768,
-                     "read-only": False, "initial": "zero"},
-                    {"name": f"nvram{index}-clock", "size": 16,
-                     "read-only": False, "initial": "zero"}]
-            self.assertEqual(nvram, expected)
         pair = topologies["origin300-two-chassis"]
         self.assertEqual([board["id"] for board in pair["io-boards"]
                           if "system-timekeeper" in board],
@@ -1205,7 +1071,7 @@ class Origin300TimekeeperTests(unittest.TestCase):
 
     def test_origin300_timekeeper_rejects_empty_or_unknown_head(self):
         model = load_checked_system_model(
-            INPUTS / "origin300.yaml", model_schema=schema(INPUTS))
+            ONE_MODULE / "origin300.yaml", model_schema=schema(INPUTS))
         policy = {"kind": "m48t35-compatible", "year_base": 1968,
                   "initial_ip27_fixture": False}
         for head in ("xbridge-bridge-e", "absent", "ioc3"):
@@ -1254,7 +1120,7 @@ class FuelTests(unittest.TestCase):
              ("ioc3-b", "tablet", 0, 2)])
 
     def test_bedrock_console_lines_follow_the_machines_line_map(self):
-        """Every Origin 300 and Fuel console line is the one the machine
+        """Every Origin 300, Origin 3000 and Fuel console line is the one the machine
         reads: the L1 first in each node's block of five, then that
         node's IOC3 ports A and B (sgi_sn1_serial_line())."""
         header = (ROOT / "include/hw/mips/sgi/sn-machine.h").read_text()
@@ -1265,10 +1131,11 @@ class FuelTests(unittest.TestCase):
         offsets = {"l1": 0, "ioc3_a": 1, "ioc3_b": 2}
         seen = set()
         for name, topology in _descriptions().items():
-            if _builds()[name]["product"] not in ("origin300", "fuel"):
+            if _record(name)["product"] not in (
+                    "origin300", "origin3000", "fuel"):
                 continue
             for line in topology["serial-lines"]:
-                if line["kind"] == "record":
+                if line["kind"] == "record" or "serial" not in line:
                     continue
                 chardev = line["chardev"]
                 node = int(chardev[len("l1_node"):]) \
@@ -1401,22 +1268,6 @@ class FuelTests(unittest.TestCase):
                     expected["disable-empty-cpu-slots"] = product == "origin300"
                 self.assertEqual(topology["ip35-firmware"], expected)
 
-    def test_memory_only_board_has_its_own_topology(self):
-        """The Cx-brick sells a zero-processor node board (007-4572-001
-        page 13), and the catalogue lists one brick that mixes three
-        compute boards with one such board, as its own topology."""
-        self.assertEqual(
-            _descriptions()["origin3900-memory-node"]["populations"],
-            [[4, 4, 4, 0]])
-        topology = _builds()["origin3900-memory-node"]
-        roles = [node.get("role") for node in topology["nodes"]]
-        self.assertEqual(roles, [None, None, None, "memory"])
-        # No other topology carries a memory node.
-        for item in _builds().values():
-            if item["name"] != "origin3900-memory-node":
-                self.assertTrue(all("role" not in node
-                                    for node in item["nodes"]), item["name"])
-
     def test_two_routers_join_by_their_own_port_cables(self):
         """Each R-brick instance omits its port 1 and port 6 buses and the
         product authors one cable bus per router pair, so each router-to-
@@ -1442,72 +1293,6 @@ class FuelTests(unittest.TestCase):
                         if end[0] == "router"]
         self.assertEqual(len(router_ports), len(set(router_ports)))
 
-    def test_two_partition_origin3400_holds_one_id_per_cbrick(self):
-        """The minimum partitioned system (the partitioning datasheet): two
-        C-bricks on R-brick ports 2 and 3, an I-brick on each, partition
-        IDs 1 and 2 held by the C-brick controllers and none by the I/O or
-        router controllers."""
-        topology = _builds()["origin3400-two-partitions"]
-        self.assertEqual(
-            {c["id"]: c["l1"].get("partition")
-             for c in topology["controllers"] if c.get("l1")},
-            {"c0-l1": 1, "c1-l1": 2, "ibrick0-l1": None, "ibrick1-l1": None})
-        self.assertEqual(
-            [(cable["ends"][0]["index"], cable["ends"][1]["port"])
-             for cable in topology["cables"]], [(0, 2), (1, 3)])
-        self.assertEqual(len(topology["nodes"]), 2)
-        io7 = [b for b in topology["io-boards"] if b["preset"] == "io7"]
-        self.assertEqual(len(io7), 2)
-        # Nothing else carries a partition: no other product is partitioned.
-        for other in _builds().values():
-            if other["name"] == "origin3400-two-partitions":
-                continue
-            for controller in other["controllers"]:
-                self.assertNotIn("partition", controller.get("l1") or {})
-
-    def _origin3800_cables(self, name):
-        topology = _builds()[name]
-        self.assertEqual(len(topology["routers"]), 2)
-        self.assertEqual(len(topology["nodes"]), 8)
-        ends = {cable["name"]: [(end["kind"], end["index"], end["port"])
-                                for end in cable["ends"]]
-                for cable in topology["cables"]}
-        self.assertEqual(
-            sorted(value for name, value in ends.items()
-                   if not name.startswith("router-link")),
-            [[("node", node, 0), ("router", node // 4, 2 + node % 4)]
-             for node in range(8)])
-        router_ports = [end for value in ends.values() for end in value
-                        if end[0] == "router"]
-        self.assertEqual(len(router_ports), len(set(router_ports)))
-        return ends, router_ports
-
-    def test_origin3800_default_joins_two_routers_on_two_cables(self):
-        """The shipped 32-processor Origin 3800 joins its two eight-port
-        R-bricks with two cables, the guide's ten-cable drawing; the port
-        numbers, 1 to 1 and 6 to 6, are the cabling draft's (inferred).
-        Ports 7 and 8 stay unused. Every 32-processor bundle ships two
-        R-bricks, so there is no third."""
-        ends, router_ports = self._origin3800_cables("origin3800")
-        self.assertEqual(sorted(name for name in ends
-                                if name.startswith("router-link")),
-                         ["router-link-1", "router-link-6"])
-        for port in (1, 6):
-            self.assertEqual(ends["router-link-%d" % port],
-                             [("router", 0, port), ("router", 1, port)])
-        self.assertEqual(len(router_ports), 12)
-
-    def test_origin3800_high_bandwidth_adds_ports_7_and_8(self):
-        """The high-bandwidth fit adds two cables, 7 to 7 and 8 to 8, as the
-        cabling draft's 32-processor table has it (inferred); it is not an
-        orderable option."""
-        ends, router_ports = self._origin3800_cables(
-            "origin3800-high-bandwidth")
-        for port in (1, 6, 7, 8):
-            self.assertEqual(ends["router-link-%d" % port],
-                             [("router", 0, port), ("router", 1, port)])
-        self.assertEqual(len(router_ports), 16)
-
     def test_origin3400_routers_disable_ports_7_and_8(self):
         """Only the two-router Origin 3400 carries six-port R-bricks; every
         other router keeps all eight ports on (datasheet: R-brick)."""
@@ -1521,48 +1306,6 @@ class FuelTests(unittest.TestCase):
                                    "rbrick1-router": [7, 8]})
                 else:
                     self.assertEqual(set(disabled.values()) - {None}, set())
-
-    def test_later_node_ibricks_list_their_ioc3_lines_and_adapters(self):
-        """An I-brick on node n lists its IOC3 port A and record on the
-        machine's lines 5n+1 and 5n+3, and each SCSI adapter names its
-        host node; the first node's lines stay the fixed ones."""
-        for topology in ("origin3200-two-ibricks", "origin3400-two-partitions"):
-            described = _descriptions()[topology]
-            lines = {line["name"]: line for line in described["serial-lines"]}
-            self.assertEqual(
-                (lines["ioc3-a-node1"]["kind"], lines["ioc3-a-node1"]["serial"],
-                 lines["ioc3-a-node1"]["chardev"]),
-                ("second-port", 6, "ioc3_a_node1"), topology)
-            self.assertEqual(
-                (lines["ioc3-a-node1-record"]["kind"],
-                 lines["ioc3-a-node1-record"]["serial"],
-                 lines["ioc3-a-node1-record"]["chardev"]),
-                ("record", 8, "ioc3_a_node1_record"), topology)
-            self.assertNotIn("ioc3-b-node1", lines)
-            self.assertEqual([a.get("node") for a in described["scsi-buses"]],
-                             [0, 1], topology)
-        single = _descriptions()["origin3200"]
-        self.assertEqual([line["name"] for line in single["serial-lines"]
-                          if "node" in line["name"] and "ioc3" in line["name"]],
-                         [])
-
-    def test_second_ibrick_is_a_labelled_model_only_topology(self):
-        """An I-brick on each C-brick is in no source, so the description
-        says so, keeps widgets 14 and 15 on each I-brick, and names the I-bricks
-        by their host C-bricks (datasheet: a second I-brick)."""
-        self.assertEqual(
-            _descriptions()["origin3200-two-ibricks"]["populations"], [[4, 4]])
-        topology = _builds()["origin3200-two-ibricks"]
-        self.assertIn("not a documented configuration",
-                      topology["description"])
-        self.assertEqual(
-            sorted((a["crossbar-index"], a["node-index"], a["widget"])
-                   for a in topology["xio-attachments"]),
-            [(0, 0, 14), (0, 0, 15), (1, 1, 14), (1, 1, 15)])
-        self.assertEqual(
-            [(c["name"], [e["index"] for e in c["ends"]])
-             for c in topology["xio-cables"]],
-            [("c0-to-ibrick", [0, 0]), ("c1-to-ibrick2", [1, 1])])
 
     def test_host_gpu_is_a_board_fact_not_a_machine_property(self):
         """Host GPU drawing is a launch option: the catalogue names the
@@ -1590,7 +1333,7 @@ class FuelTests(unittest.TestCase):
         bedrock = ["bedrock-revision", "l1-type-code", "l1-revision"]
         records = ["chassis-eeprom", "board-eeprom"]
         with_kona = {
-            item["name"] for item in _builds().values()
+            name for name, item in _descriptions().items()
             if any(family["family"] == "kona"
                    for slot in (item.get("graphics") or {}).get("slots", [])
                    for family in slot["families"])}
@@ -1623,12 +1366,12 @@ class FuelTests(unittest.TestCase):
         }
         expected["o2plus"] = expected["o2"]
         for name, topology in _descriptions().items():
-            machine = _builds()[name]["product"]
+            machine = _record(name)["product"]
             names = [item["name"] for item in topology["properties"]]
             want = list(expected[machine])
             if name in ROUTERLESS_IP35 | ROUTED_IP35:
                 want.append("l2-controller")
-            if name == "onyx3400-ir":
+            if name == "onyx3400":
                 # The one origin3000 topology with a default pipe.
                 want.append("rm-count")
             if name in with_kona:
@@ -1642,50 +1385,42 @@ class FuelTests(unittest.TestCase):
             if machine not in ("altix330", "altix350", "altix3000",
                                "magnum", "prism", "indigo"):
                 want.append("idle-detect")
+            if "board-id-word" in _record(name)["nodes"][0].get(
+                    "bedrock", {}):
+                want.append("board-id-word")
+            part = topology["processor"].partition("-")[0]
+            if part == "r3000a":
+                want.append("aud1")
+            elif machine in ("o2", "o2plus"):
+                # The R12000's word and check stay big-endian.
+                if part != "r12000":
+                    want.append("big-endian")
+            elif part.startswith("r") and machine != "indigo":
+                want.append("prid")
+                if part == "r12000":
+                    want.append("fpu-id")
             defaults = {item["name"]: item.get("default")
                         for item in topology["properties"]}
             with self.subTest(topology=name):
                 self.assertEqual(names, want)
                 if "poll-sleep" in names:
                     # On from 128 processors unless set, as the machine does.
-                    [population] = {sum(row) >= 128
-                                    for row in topology["populations"]}
-                    self.assertEqual(defaults["poll-sleep"],
-                                     "on" if population else "off")
+                    self.assertEqual(
+                        defaults["poll-sleep"],
+                        "on" if sum(topology["population"]) >= 128 else "off")
                 for group in topology["property-groups"]:
                     self.assertLessEqual(set(group["members"]), set(names))
                 # No shipped machine is known to have the junk UART, so
                 # there is no default to show.
                 self.assertIsNone(defaults.get("junk-uart"))
-            for processor in topology["processors"]:
-                want = []
-                if "board-id-word" in _builds()[name]["nodes"][0].get(
-                        "bedrock", {}):
-                    want.append("board-id-word")
-                part = processor["cpu-type"]
-                if part == "R3000A":
-                    want.append("aud1")
-                elif machine in ("o2", "o2plus"):
-                    # The R12000's word and check stay big-endian.
-                    if part != "R12000":
-                        want.append("big-endian")
-                elif part.startswith("R") and machine not in (
-                        "magnum", "indigo"):
-                    want.append("prid")
-                    if part == "R12000":
-                        want.append("fpu-id")
-                with self.subTest(topology=name, processor=processor["id"]):
-                    self.assertEqual(
-                        [item["name"]
-                         for item in processor.get("properties", [])], want)
-            for item in self.uses(topology):
+            for item in topology["properties"]:
                 self.assertIn(item["name"], definitions)
                 if "slots" in item:
                     keys = item["slots"]["keys"]
                     self.assertEqual(len(keys), len(item["slots"]["labels"]))
                     self.assertEqual(len(keys), len(set(keys)))
         [modules] = [item for item in
-                     _descriptions()["onyx3400-ir"]["properties"]
+                     _descriptions()["onyx3400"]["properties"]
                      if item["name"] == "rm-count"]
         self.assertEqual((modules["default"], modules["default-provenance"]),
                          ("2", "inferred"))
@@ -1695,20 +1430,13 @@ class FuelTests(unittest.TestCase):
              if "default" in item],
             ["0", "disabled", "unlocked", "unlocked", "off", "off"])
 
-    @staticmethod
-    def uses(topology):
-        """Every property @topology and its processors take."""
-        return topology["properties"] + [
-            item for processor in topology["processors"]
-            for item in processor.get("properties", [])]
-
     def test_every_default_has_a_provenance_and_a_basis(self):
         """A default is shown with how well it is known and where it is
         read from; a property with no default shows neither."""
         from sgi_model.properties import DEFAULT_BASIS
         seen = set()
         for name, topology in _descriptions().items():
-            for item in self.uses(topology):
+            for item in topology["properties"]:
                 with self.subTest(topology=name, property=item["name"]):
                     if "default" in item:
                         self.assertIn(item["default-provenance"], {
@@ -1717,28 +1445,8 @@ class FuelTests(unittest.TestCase):
                         seen.add(item["name"])
                     else:
                         self.assertNotIn("default-provenance", item)
-        self.assertEqual(seen, set(DEFAULT_BASIS))
-
-    def test_board_id_word_default_is_the_chosen_options(self):
-        """The Origin 3000's C-brick processor options bring their own
-        board identity word, which the machine applies; the default shown
-        is that word, not the unfitted topology's."""
-        checked = 0
-        for name, topology in _descriptions().items():
-            words = {option["assembly"]["id"]: option["board-id-word"]
-                     for option in _builds()[name].get("processor-options", [])
-                     if "board-id-word" in option}
-            for processor in topology["processors"]:
-                if processor["id"] not in words:
-                    continue
-                default = next(item["default"]
-                               for item in processor["properties"]
-                               if item["name"] == "board-id-word")
-                with self.subTest(topology=name, processor=processor["id"]):
-                    self.assertEqual(default, str(words[processor["id"]]))
-                checked += 1
-        # Three options each on the Origin 3200, Origin 3400 and Onyx 3000.
-        self.assertEqual(checked, 9)
+        # The Altix 3300 alone has it, on another emulator.
+        self.assertEqual(seen, set(DEFAULT_BASIS) - {"io9-ethernet-first"})
 
     def test_origin2000_pipe_asks_for_the_baseio_g(self):
         """An Origin 2000's plain BaseIO has no keyboard or mouse port, so
@@ -1820,8 +1528,10 @@ class Origin350ClockPolicyTests(unittest.TestCase):
                     "initial-ip27-fixture": False})
                 self.assertNotIn("ds1742", board)
                 self.assertNotIn("ds1742-fresh-year-base", board)
-                stores = {item["name"]: item
-                          for item in _descriptions()[name]["stores"]}
+        for name in ("origin350", "onyx350", "onyx4", "tezro", "tezro-rack"):
+            stores = {item["name"]: item
+                      for item in _descriptions()[name]["stores"]}
+            with self.subTest(machine=name):
                 self.assertEqual(stores["nvram0"]["size"], 32768)
                 self.assertEqual(stores["nvram0-clock"]["size"], 16)
                 self.assertEqual(stores["nvram0"]["initial"], "zero")

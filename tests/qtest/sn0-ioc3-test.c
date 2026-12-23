@@ -2798,7 +2798,7 @@ static void assert_dual_ids(const char *options, const char *first,
                             const char *both)
 {
     g_autofree char *args = g_strdup_printf(
-        "-M origin200,topology=origin200-dual%s -smp 4 -m 128M", options);
+        "-M origin200,nodes=2%s -smp 4 -m 128M", options);
     QTestState *qts = qtest_init(args);
     g_autoptr(QDict) response = qtest_qmp(qts,
         "{'execute':'qom-get','arguments':{'path':'/machine',"
@@ -2814,7 +2814,7 @@ static void assert_dual_ids(const char *options, const char *first,
 
 static void test_dual_node_default_addresses_keep_the_serial(const void *data)
 {
-    QTestState *qts = qtest_init("-M origin200,topology=origin200-dual,"
+    QTestState *qts = qtest_init("-M origin200,nodes=2,"
                                  "emu-id=4095 -smp 4 -m 128M");
     g_autofree char *network = qtest_hmp(qts, "info network");
 
@@ -2851,11 +2851,11 @@ static void test_origin200_identity_refusals(const void *data)
         { "mac=52:54:00:12:34:56",
           "mac=52:54:00:12:34:56: this machine's station address must start "
           "08:00:69; use mac=08:00:69:12:34:56 or hostid=123456" },
-        { "topology=origin200-dual,mac=08:00:69:ff:ff:ff",
+        { "nodes=2,mac=08:00:69:ff:ff:ff",
           "node 1 of mac=08:00:69:ff:ff:ff would leave the 08:00:69 block, "
           "which this machine's station address must stay in; use "
           "mac=08:00:69:xx:xx:xx with room for the nodes, or a lower hostid" },
-        { "topology=origin200-dual,hostid=ffffff",
+        { "nodes=2,hostid=ffffff",
           "node 1 of mac=08:00:69:ff:ff:ff would leave the 08:00:69 block" },
         { "serial=F9N102J0,hostid=aabbcc",
           "serial F9N102J0 folds to 69e102a0 but hostid=aabbcc gives "
@@ -2912,7 +2912,7 @@ static void test_a_conflicting_nic_mac_is_refused(const void *data)
  */
 static void test_dual_node_addresses_follow_mac(const void *data)
 {
-    QTestState *qts = qtest_init("-M origin200,topology=origin200-dual,"
+    QTestState *qts = qtest_init("-M origin200,nodes=2,"
                                  "mac=08:00:69:00:00:10 -smp 4 -m 128M");
     g_autofree char *network = qtest_hmp(qts, "info network");
 
@@ -6104,7 +6104,7 @@ static void test_the_storage_survives_a_system_reset(const void *data)
 static QTestState *sn0_ioc3_shared_dual(void)
 {
     if (!shared_dual_qts) {
-        shared_dual_qts = qtest_init("-M origin200,topology=origin200-dual "
+        shared_dual_qts = qtest_init("-M origin200,nodes=2 "
                                      "-m 128 -smp 4");
     } else {
         qtest_system_reset(shared_dual_qts);

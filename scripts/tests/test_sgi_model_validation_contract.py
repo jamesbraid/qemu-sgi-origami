@@ -14,6 +14,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 INPUTS = ROOT / "hw/mips/sgi/models"
+ONE_MODULE = ROOT / "scripts/tests/system-model-fixtures/one-module"
 FIXTURES = pathlib.Path(__file__).with_name("system-model-fixtures")
 sys.path.insert(0, str(ROOT / "scripts"))
 
@@ -26,7 +27,7 @@ def load_checker():
 
 class CheckSystemModelTests(unittest.TestCase):
     def test_hardware_address_spaces_reject_emulator_metadata_and_duplicate_ids(self):
-        source = self.checker_module.load_system_model(INPUTS / "origin200.yaml")
+        source = self.checker_module.load_system_model(ONE_MODULE / "origin200.yaml")
         model = copy.deepcopy(source)
         model["address_spaces"][0]["emulation"] = {"carrier_base": "0x0"}
         self.assertDocumentFails(model, "schema:")
@@ -381,7 +382,7 @@ class CheckSystemModelTests(unittest.TestCase):
 
     def test_origin300_ioc3_mii_phy_identity(self):
         model = self.checker_module.load_system_model(
-            INPUTS / "origin300.yaml"
+            ONE_MODULE / "origin300.yaml"
         )
         validator = self.checker_module.jsonschema.Draft202012Validator(
             self.checker_module.schema(INPUTS)
@@ -420,7 +421,7 @@ class CheckSystemModelTests(unittest.TestCase):
 
     def test_shared_i2c_master_list_passes_schema_and_references(self):
         model = self.checker_module.load_system_model(
-            INPUTS / "origin200.yaml")
+            ONE_MODULE / "origin200.yaml")
         bus = next(item for item in model["buses"] if item["id"] == "i2c")
         del bus["master"]
         bus["masters"] = ["pcf8584", "sgi-elsc"]
@@ -478,7 +479,7 @@ class CheckSystemModelTests(unittest.TestCase):
 
     def test_component_identity_rejects_generic_revision(self):
         model = self.checker_module.load_system_model(
-            INPUTS / "origin200.yaml")
+            ONE_MODULE / "origin200.yaml")
         cpu = next(component for component in model["components"]
                    if component["id"] == "cpu0")
         cpu["identity"]["revision"] = 2
@@ -486,7 +487,7 @@ class CheckSystemModelTests(unittest.TestCase):
 
     def test_component_hardware_kind_is_an_identifier(self):
         model = self.checker_module.load_system_model(
-            INPUTS / "origin200.yaml"
+            ONE_MODULE / "origin200.yaml"
         )
         cpu = next(component for component in model["components"]
                    if component["id"] == "cpu0")
@@ -498,7 +499,7 @@ class CheckSystemModelTests(unittest.TestCase):
 
     def test_product_cannot_duplicate_assembly_memory_bank_rules(self):
         model = self.checker_module.load_system_model(
-            INPUTS / "origin200.yaml"
+            ONE_MODULE / "origin200.yaml"
         )
         model["machine"]["memory_banks"] = {
             "physical_banks": 4,
@@ -509,7 +510,7 @@ class CheckSystemModelTests(unittest.TestCase):
 
     def test_machine_rejects_repeated_node_count(self):
         model = self.checker_module.load_system_model(
-            INPUTS / "origin200.yaml"
+            ONE_MODULE / "origin200.yaml"
         )
         model["machine"]["nodes"] = model["composition"]["population"]["nodes"]
 
@@ -546,7 +547,7 @@ class CheckSystemModelTests(unittest.TestCase):
 
     def test_public_checker_does_not_require_datasheet_contract_paths(self):
         model = self.checker_module.load_system_model(
-            INPUTS / "origin300.yaml"
+            ONE_MODULE / "origin300.yaml"
         )
         bedrock = next(
             component for component in model["components"]
@@ -558,7 +559,7 @@ class CheckSystemModelTests(unittest.TestCase):
         self.assertDocumentPasses(model)
 
     def test_datasheet_contracts_accept_a_specs_page_and_label(self):
-        model = self.checker_module.load_system_model(INPUTS / "origin200.yaml")
+        model = self.checker_module.load_system_model(ONE_MODULE / "origin200.yaml")
         for contract in ("qemu:docs/system/mips/sgi/hardware/hub.rst",
                          "qemu:docs/system/mips/sgi/sn.rst#sgi-sn-topology"):
             with self.subTest(contract=contract):
@@ -576,7 +577,7 @@ class CheckSystemModelTests(unittest.TestCase):
                 self.assertDocumentFails(changed, "schema:")
 
     def test_datasheet_contracts_keep_nonempty_unique_path_shape(self):
-        model = self.checker_module.load_system_model(INPUTS / "origin200.yaml")
+        model = self.checker_module.load_system_model(ONE_MODULE / "origin200.yaml")
         hub = next(component for component in model["components"]
                    if component["id"] == "hub")
         original = hub["datasheet_contracts"]
@@ -599,7 +600,7 @@ class CheckSystemModelTests(unittest.TestCase):
         for label, remove in removals.items():
             with self.subTest(label=label):
                 model = self.checker_module.load_system_model(
-                    INPUTS / "origin200.yaml"
+                    ONE_MODULE / "origin200.yaml"
                 )
                 remove(model)
                 self.assertDocumentFails(model, "schema:")
@@ -617,7 +618,7 @@ class CheckSystemModelTests(unittest.TestCase):
 
     def test_other_implemented_machine_does_not_require_origin200_topology(self):
         model = self.checker_module.load_system_model(
-            INPUTS / "origin200.yaml"
+            ONE_MODULE / "origin200.yaml"
         )
         model["machine"]["emulation"]["machine_name"] = "other"
 
@@ -722,7 +723,7 @@ class CheckSystemModelTests(unittest.TestCase):
         for mutate, message in cases:
             with self.subTest(message=message):
                 model = self.checker_module.load_system_model(
-                    INPUTS / "origin200.yaml"
+                    ONE_MODULE / "origin200.yaml"
                 )
                 model["machine"]["emulation"]["profile"] = "schema-fixture"
                 add_direct_fields(model)
@@ -745,7 +746,7 @@ class CheckSystemModelTests(unittest.TestCase):
         for mutate in (semantic_bindings, runtime_topology):
             with self.subTest(mutate=mutate.__name__):
                 model = self.checker_module.load_system_model(
-                    INPUTS / "origin200.yaml"
+                    ONE_MODULE / "origin200.yaml"
                 )
                 model["machine"]["emulation"]["profile"] = "schema-fixture"
                 mutate(model)
@@ -753,7 +754,7 @@ class CheckSystemModelTests(unittest.TestCase):
 
     def test_optional_component_outside_supported_profile_is_rejected(self):
         model = self.checker_module.load_system_model(
-            INPUTS / "origin200.yaml"
+            ONE_MODULE / "origin200.yaml"
         )
         junk_uart = next(
             component for component in model["components"]
@@ -789,7 +790,7 @@ class CheckSystemModelTests(unittest.TestCase):
 
     def test_emulator_bank_size_must_fit_a_16_bit_field(self):
         model = self.checker_module.load_system_model(
-            INPUTS / "origin200.yaml"
+            ONE_MODULE / "origin200.yaml"
         )
         model["machine"]["emulation"]["emulator_constraints"][
             "accepted_bank_sizes_mib"
@@ -799,7 +800,7 @@ class CheckSystemModelTests(unittest.TestCase):
 
     def test_target_component_rejects_implementation_inventory(self):
         model = self.checker_module.load_system_model(
-            INPUTS / "origin200.yaml"
+            ONE_MODULE / "origin200.yaml"
         )
         model["components"][0]["modelled"] = "full"
 
@@ -807,7 +808,7 @@ class CheckSystemModelTests(unittest.TestCase):
 
     def test_target_interrupt_rejects_implementation_inventory(self):
         model = self.checker_module.load_system_model(
-            INPUTS / "origin200.yaml"
+            ONE_MODULE / "origin200.yaml"
         )
         model["interrupts"][0]["implementation_status"] = "implemented"
         model["interrupts"][0]["implementation_sources"] = ["qtest"]
@@ -1310,7 +1311,7 @@ class CheckSystemModelTests(unittest.TestCase):
 
     def test_strict_emulation_target_firmware_config_requires_sources(self):
         model = self.checker_module.load_system_model(
-            INPUTS / "origin200.yaml"
+            ONE_MODULE / "origin200.yaml"
         )
         model["machine"]["firmware_config"].pop("sources", None)
 
@@ -1318,7 +1319,7 @@ class CheckSystemModelTests(unittest.TestCase):
 
     def test_strict_evidence_rejects_unsourced_firmware_payload(self):
         model = self.checker_module.load_system_model(
-            INPUTS / "origin200.yaml"
+            ONE_MODULE / "origin200.yaml"
         )
         model["machine"]["emulation"]["firmware_payload"] = {
             "size": "0x20",
@@ -1347,7 +1348,7 @@ class CheckSystemModelTests(unittest.TestCase):
 
     def test_firmware_window_must_not_overlap_supported_memory(self):
         model = self.checker_module.load_system_model(
-            INPUTS / "origin200.yaml"
+            ONE_MODULE / "origin200.yaml"
         )
         flash = next(component for component in model["components"]
                      if component["id"] == "boot-flash")
@@ -1360,7 +1361,7 @@ class CheckSystemModelTests(unittest.TestCase):
 
     def test_firmware_payload_view_must_fit_supplied_bytes(self):
         model = self.checker_module.load_system_model(
-            INPUTS / "origin300.yaml"
+            ONE_MODULE / "origin300.yaml"
         )
         firmware = model["machine"]["emulation"]["firmware_payload"]
         firmware["views"][0]["payload_offset"] = firmware["size"]
@@ -1372,7 +1373,7 @@ class CheckSystemModelTests(unittest.TestCase):
 
     def test_firmware_second_selection_requires_address_and_size(self):
         model = self.checker_module.load_system_model(
-            INPUTS / "origin300.yaml"
+            ONE_MODULE / "origin300.yaml"
         )
         second_selection = model["machine"]["emulation"]["firmware_payload"][
             "second_selection"
@@ -1570,14 +1571,14 @@ class CheckSystemModelTests(unittest.TestCase):
 
     def test_node_asic_requires_processor_interface_facts(self):
         model = self.checker_module.load_system_model(
-            INPUTS / "origin200.yaml")
+            ONE_MODULE / "origin200.yaml")
         hub = next(c for c in model["components"] if c["id"] == "hub")
         hub.pop("node_asic", None)
         self.assertDocumentFails(model, "schema:")
 
     def test_node_asic_facts_describe_processor_interfaces(self):
         model = self.checker_module.load_system_model(
-            INPUTS / "origin200.yaml")
+            ONE_MODULE / "origin200.yaml")
         hub = next(c for c in model["components"] if c["id"] == "hub")
         self.assertEqual(
             hub["node_asic"],
@@ -1587,28 +1588,28 @@ class CheckSystemModelTests(unittest.TestCase):
 
     def test_node_asic_facts_reject_unsupported_processor_interface_count(self):
         model = self.checker_module.load_system_model(
-            INPUTS / "origin200.yaml")
+            ONE_MODULE / "origin200.yaml")
         hub = next(c for c in model["components"] if c["id"] == "hub")
         hub["node_asic"]["processor_interfaces"] = 0
         self.assertDocumentFails(model, "schema:")
 
     def test_node_asic_facts_reject_unknown_field(self):
         model = self.checker_module.load_system_model(
-            INPUTS / "origin200.yaml")
+            ONE_MODULE / "origin200.yaml")
         hub = next(c for c in model["components"] if c["id"] == "hub")
         hub["node_asic"]["ports"] = 1
         self.assertDocumentFails(model, "schema:")
 
     def test_node_asic_facts_are_rejected_off_a_node_asic_component(self):
         model = self.checker_module.load_system_model(
-            INPUTS / "origin200.yaml")
+            ONE_MODULE / "origin200.yaml")
         cpu = next(c for c in model["components"] if c["id"] == "cpu0")
         cpu["node_asic"] = {"processor_interfaces": 1, "cpus_per_interface": 2}
         self.assertDocumentFails(model, "schema:")
 
     def test_bedrock_node_asic_carries_two_processor_interfaces(self):
         model = self.checker_module.load_system_model(
-            INPUTS / "origin300.yaml")
+            ONE_MODULE / "origin300.yaml")
         bedrock = next(c for c in model["components"] if c["id"] == "bedrock")
         self.assertEqual(
             bedrock["node_asic"],
@@ -1650,7 +1651,7 @@ class CheckSystemModelTests(unittest.TestCase):
 
     def test_crossbar_kind_matches_the_xbridge_hardware_kind(self):
         model = self.checker_module.load_system_model(
-            INPUTS / "origin300.yaml")
+            ONE_MODULE / "origin300.yaml")
         xbridge_crossbar = next(
             c for c in model["components"] if c["id"] == "xbridge-crossbar")
         self.assertEqual(xbridge_crossbar["crossbar"], {"kind": "xbridge"})
@@ -1672,70 +1673,70 @@ class CheckSystemModelTests(unittest.TestCase):
 
     def test_pci_host_bridge_requires_a_head_count(self):
         model = self.checker_module.load_system_model(
-            INPUTS / "origin200.yaml")
+            ONE_MODULE / "origin200.yaml")
         bridge = next(c for c in model["components"] if c["id"] == "bridge")
         bridge.pop("pci_host_bridge", None)
         self.assertDocumentFails(model, "schema:")
 
     def test_bridge_carries_one_head(self):
         model = self.checker_module.load_system_model(
-            INPUTS / "origin200.yaml")
+            ONE_MODULE / "origin200.yaml")
         bridge = next(c for c in model["components"] if c["id"] == "bridge")
         self.assertEqual(bridge["pci_host_bridge"], {"heads": 1})
         self.assertDocumentPasses(model)
 
     def test_xbridge_carries_two_heads(self):
         model = self.checker_module.load_system_model(
-            INPUTS / "origin300.yaml")
+            ONE_MODULE / "origin300.yaml")
         xbridge = next(c for c in model["components"] if c["id"] == "xbridge")
         self.assertEqual(xbridge["pci_host_bridge"], {"heads": 2})
         self.assertDocumentPasses(model)
 
     def test_pci_host_bridge_rejects_zero_heads(self):
         model = self.checker_module.load_system_model(
-            INPUTS / "origin200.yaml")
+            ONE_MODULE / "origin200.yaml")
         bridge = next(c for c in model["components"] if c["id"] == "bridge")
         bridge["pci_host_bridge"]["heads"] = 0
         self.assertDocumentFails(model, "schema:")
 
     def test_pci_host_bridge_facts_are_rejected_off_other_kinds(self):
         model = self.checker_module.load_system_model(
-            INPUTS / "origin200.yaml")
+            ONE_MODULE / "origin200.yaml")
         hub = next(c for c in model["components"] if c["id"] == "hub")
         hub["pci_host_bridge"] = {"heads": 1}
         self.assertDocumentFails(model, "schema:")
 
     def test_system_controller_requires_a_declared_kind(self):
         model = self.checker_module.load_system_model(
-            INPUTS / "origin200.yaml")
+            ONE_MODULE / "origin200.yaml")
         elsc = next(c for c in model["components"] if c["id"] == "sgi-elsc")
         elsc.pop("system_controller", None)
         self.assertDocumentFails(model, "schema:")
 
     def test_origin_200_elsc_is_the_msc_system_controller(self):
         model = self.checker_module.load_system_model(
-            INPUTS / "origin200.yaml")
+            ONE_MODULE / "origin200.yaml")
         elsc = next(c for c in model["components"] if c["id"] == "sgi-elsc")
         self.assertEqual(elsc["system_controller"], {"kind": "msc"})
         self.assertDocumentPasses(model)
 
     def test_origin_300_l1_is_the_l1_system_controller(self):
         model = self.checker_module.load_system_model(
-            INPUTS / "origin300.yaml")
+            ONE_MODULE / "origin300.yaml")
         l1 = next(c for c in model["components"] if c["id"] == "l1")
         self.assertEqual(l1["system_controller"], {"kind": "l1"})
         self.assertDocumentPasses(model)
 
     def test_system_controller_rejects_unknown_kind(self):
         model = self.checker_module.load_system_model(
-            INPUTS / "origin200.yaml")
+            ONE_MODULE / "origin200.yaml")
         elsc = next(c for c in model["components"] if c["id"] == "sgi-elsc")
         elsc["system_controller"]["kind"] = "elsc"
         self.assertDocumentFails(model, "schema:")
 
     def test_system_controller_facts_are_rejected_off_other_kinds(self):
         model = self.checker_module.load_system_model(
-            INPUTS / "origin200.yaml")
+            ONE_MODULE / "origin200.yaml")
         hub = next(c for c in model["components"] if c["id"] == "hub")
         hub["system_controller"] = {"kind": "msc"}
         self.assertDocumentFails(model, "schema:")
@@ -1753,7 +1754,7 @@ class CheckSystemModelTests(unittest.TestCase):
 
     def test_origin_200_node_memory_carries_its_bank_geometry(self):
         model = self.checker_module.load_system_model(
-            INPUTS / "origin200.yaml")
+            ONE_MODULE / "origin200.yaml")
         node_memory = next(
             c for c in model["components"] if c["id"] == "node-memory")
         self.assertEqual(
@@ -1786,7 +1787,7 @@ class CheckSystemModelTests(unittest.TestCase):
 
     def test_memory_block_rejects_unknown_field(self):
         model = self.checker_module.load_system_model(
-            INPUTS / "origin200.yaml")
+            ONE_MODULE / "origin200.yaml")
         node_memory = next(
             c for c in model["components"] if c["id"] == "node-memory")
         node_memory["memory"]["rows"] = 2
@@ -1794,7 +1795,7 @@ class CheckSystemModelTests(unittest.TestCase):
 
     def test_memory_block_is_rejected_off_a_non_memory_component(self):
         model = self.checker_module.load_system_model(
-            INPUTS / "origin200.yaml")
+            ONE_MODULE / "origin200.yaml")
         hub = next(c for c in model["components"] if c["id"] == "hub")
         hub["memory"] = {"banks": 4}
         self.assertDocumentFails(model, "schema:")
@@ -1998,13 +1999,6 @@ class Origin3000BrickValidationTests(unittest.TestCase):
         self.assertFails(model, "component 'c0-bedrock' carries controller: "
                          "absent but is not a module")
 
-    def test_node_role_is_an_authored_enum(self):
-        model = self.model()
-        self.component(model, "c1-bedrock")["node_asic"]["role"] = "memory"
-        self.assertEqual(self.problems(model), [])
-        self.component(model, "c1-bedrock")["node_asic"]["role"] = "io"
-        self.assertFails(model, "schema:")
-
     def test_controller_owner_is_an_authored_enum(self):
         model = self.model()
         l1 = next(item for item in model["components"]
@@ -2056,27 +2050,6 @@ class Origin3000BrickValidationTests(unittest.TestCase):
                 self.assertEqual(self.problems(model), [])
                 controllers["ibrick-l1"]["node_board"][field] = ""
                 self.assertFails(model, "schema:")
-
-    def test_brick_l1_partition_belongs_to_a_cbrick_controller(self):
-        """A C-brick's controller holds the partition ID, 1 to 63; the I/O
-        brick follows its C-brick and holds none (the partitioning
-        datasheet)."""
-        model = self.model()
-        controllers = model["machine"]["emulation"]["l1_controllers"]
-        controllers["c0-l1"]["partition"] = 1
-        controllers["c1-l1"]["partition"] = 63
-        self.assertEqual(self.problems(model), [])
-        for bad in (0, 64, "1", True):
-            with self.subTest(partition=bad):
-                model = self.model()
-                model["machine"]["emulation"]["l1_controllers"]["c0-l1"][
-                    "partition"] = bad
-                self.assertFails(model, "partition")
-        model = self.model()
-        model["machine"]["emulation"]["l1_controllers"]["ibrick-l1"][
-            "partition"] = 1
-        self.assertFails(
-            model, "'ibrick-l1' L1 profile 'ibrick' holds no partition")
 
     def test_io7_has_no_ieee1394_absent_flag(self):
         model = self.model()
@@ -2159,13 +2132,13 @@ class ModelIOCacheTests(unittest.TestCase):
 
                 model_io.write_disk_cache(
                     "qemu-inputs",
-                    model_io.input_tree_digest(root, extra=["o2"]),
+                    model_io.input_tree_digest(root),
                     {"catalogue/machines.json": "[]"})
                 with mock.patch.object(
                     model_qemu, "compile_model",
                     side_effect=AssertionError("expected qemu-inputs cache hit"),
                 ):
-                    rendered = model_qemu.render_qemu_inputs(root, machines=("o2",))
+                    rendered = model_qemu.render_qemu_inputs(root)
                 self.assertEqual(rendered, {"catalogue/machines.json": "[]"})
 
 

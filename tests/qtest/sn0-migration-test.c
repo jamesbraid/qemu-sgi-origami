@@ -173,7 +173,7 @@
     "-m 128M " \
     "-smp 4"
 #define MACHINE_DUAL \
-    "-M origin200,topology=origin200-dual " DUAL_CHASSIS_TOPOLOGY
+    "-M origin200,nodes=2 " DUAL_CHASSIS_TOPOLOGY
 #define MACHINE_WITH_NET "-M origin200 -nic user,id=n0"
 
 /* The board identity part's one-wire register and slot widths. */

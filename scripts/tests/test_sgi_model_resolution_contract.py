@@ -21,6 +21,7 @@ import yaml
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 INPUTS = ROOT / "hw/mips/sgi/models"
+ONE_MODULE = ROOT / "scripts/tests/system-model-fixtures/one-module"
 FIXTURES = pathlib.Path(__file__).with_name("system-model-fixtures")
 sys.path.insert(0, str(ROOT / "scripts"))
 
@@ -61,17 +62,24 @@ class SystemModelResolutionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.resolver = load_resolver()
+        # load_layer_changes's own copytree source: staged once here instead
+        # of copying the model input tree on every one of its 16 rounds, with
+        # the one-module fixtures where a composition belongs.
+        cls._staged_machines = tempfile.mkdtemp(prefix="origami-machines-")
+        staged = pathlib.Path(cls._staged_machines)
+        shutil.copytree(INPUTS, staged, dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("*.json"))
+        for name in ("origin200", "origin300"):
+            shutil.copy(ONE_MODULE / f"{name}-product.yaml",
+                        staged / f"layers/products/{name}.yaml")
+            text = (ONE_MODULE / f"{name}.yaml").read_text()
+            (staged / f"{name}.yaml").write_text(
+                text.replace("../../../../hw/mips/sgi/models/", "")
+                .replace(f"{name}-product", f"layers/products/{name}"))
         cls._real_models = {
-            name: cls.resolver.load_system_model(
-                INPUTS / f"{name}.yaml")
+            name: cls.resolver.load_system_model(staged / f"{name}.yaml")
             for name in cls.REAL_COMPOSITIONS
         }
-        # load_layer_changes's own copytree source: staged once here instead
-        # of copying the model input tree on every one of its 16 rounds.
-        cls._staged_machines = tempfile.mkdtemp(prefix="origami-machines-")
-        shutil.copytree(INPUTS, cls._staged_machines,
-                        dirs_exist_ok=True,
-                        ignore=shutil.ignore_patterns("*.json"))
 
     @classmethod
     def tearDownClass(cls):
@@ -916,7 +924,7 @@ class SystemModelResolutionTests(unittest.TestCase):
                 self.resolver.load_system_model(path)
 
     def test_layers_remain_unique_and_required(self):
-        path = INPUTS / "origin200.yaml"
+        path = ONE_MODULE / "origin200.yaml"
         document = yaml.safe_load(path.read_text())
         for index, kind in enumerate(("architecture", "assembly", "module", "product")):
             layers = document["layers"]
@@ -1446,7 +1454,7 @@ class SystemModelResolutionTests(unittest.TestCase):
     def test_origin200_resolution_is_deterministic_and_complete(self):
         # Two independent fresh loads of the same real file, not real_model()'s
         # single cached copy: this is what tests the loader's own determinism.
-        path = INPUTS / "origin200.yaml"
+        path = ONE_MODULE / "origin200.yaml"
         first = self.resolver.load_system_model(path)
         second = self.resolver.load_system_model(path)
 
@@ -2147,12 +2155,10 @@ class SystemModelResolutionTests(unittest.TestCase):
                 self.assertNotIn("nodes", model["machine"])
 
     def test_origin200_profiles_do_not_author_implementation_inventory(self):
-        for name in ("origin200", "origin200-dual"):
-            with self.subTest(name=name):
-                product = yaml.safe_load((
-                    INPUTS / "layers" / "products" /
-                    f"{name}.yaml"
-                ).read_text())
+        for path in (ONE_MODULE / "origin200-product.yaml",
+                     INPUTS / "layers/products/origin200-dual.yaml"):
+            with self.subTest(path=path.name):
+                product = yaml.safe_load(path.read_text())
                 emulation = product["layer"]["data"]["machine"]["emulation"]
 
                 self.assertNotIn("source", emulation)
@@ -4151,7 +4157,7 @@ class CompositionVariantTests(unittest.TestCase):
             _resolver.load_system_model(path, "four-processor")
 
     def test_a_composition_without_variants_is_its_own_default(self):
-        model = _resolver.load_system_model(INPUTS / "origin300.yaml")
+        model = _resolver.load_system_model(ONE_MODULE / "origin300.yaml")
         self.assertNotIn("variant", model["composition"])
         self.assertIsNone(_resolver.model_variant(model))
         self.assertTrue(_resolver.is_default_variant(model))
@@ -4201,7 +4207,7 @@ class CompositionVariantTests(unittest.TestCase):
             [model["composition"]["board"] for model in models],
             ["ip53"] * 2)
         self.assertIsNone(_resolver.declared_board(
-            _resolver.load_system_model(INPUTS / "origin200.yaml")))
+            _resolver.load_system_model(ONE_MODULE / "origin200.yaml")))
 
     def test_a_board_must_be_named_by_all_or_none(self):
         changes = (

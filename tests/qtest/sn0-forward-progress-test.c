@@ -145,17 +145,27 @@ static void prepare_origin300(QTestState *qts)
                  ORIGIN300_MD_INSTALLED_PAIR0);
 }
 
+static unsigned int count_cpus(QTestState *qts)
+{
+    QDict *response = qtest_qmp(qts, "{ 'execute': 'query-cpus-fast' }");
+    unsigned int n = qlist_size(qdict_get_qlist(response, "return"));
+
+    qobject_unref(response);
+    return n;
+}
+
 /*
- * Enable banks 0 and 1, 512 MiB each, on both C-bricks under the synthetic
- * guest. Both nodes carry number 0 until firmware numbers them, so each
- * node's write goes through one of its own processors, 0 and 4.
+ * Enable banks 0 and 1, 512 MiB each, on every C-brick under the synthetic
+ * guest. Every node carries number 0 until firmware numbers them, so each
+ * node's write goes through its own first processor.
  */
 static void prepare_origin3000(QTestState *qts)
 {
+    unsigned int cpus = count_cpus(qts);
     uint8_t config[8];
 
     stq_be_p(config, 0x43);
-    for (unsigned int cpu = 0; cpu < 8; cpu += 4) {
+    for (unsigned int cpu = 0; cpu < cpus; cpu += 4) {
         g_assert_true(qtest_memwrite_cpu(qts, cpu, BEDROCK_MD_MEMORY_CONFIG,
                                          config, sizeof(config)));
     }
@@ -187,21 +197,34 @@ static const Recipe recipes[] = {
     { "o2plus", "-M o2plus,rom-at29c040a-protection=disabled,"
       "rom-at29c040a-lower-lock=unlocked,rom-at29c040a-upper-lock=unlocked "
       "-cpu " O2PLUS_CPU, 512 * 1024 },
-    { "origin2000", "-M origin2000", 0 },
-    { "onyx2", "-M onyx2", 0 },
+    { "origin2000-deskside", "-M origin2000-deskside", 0 },
+    { "origin2000-rack", "-M origin2000-rack", 0 },
+    { "onyx2-deskside", "-M onyx2-deskside", 0 },
+    { "onyx2-rack", "-M onyx2-rack", 0 },
     { "origin300", "-M origin300", 0x1686a8, prepare_origin300 },
-    { "origin3000", "-M origin3000 -cpu R12000", 0x1686a8,
-      prepare_origin3000 },
-    { "origin350", "-M origin350,topology=origin350-ip53,"
+    { "origin3200", "-M origin3200", 0x1686a8, prepare_origin3000 },
+    { "origin3400", "-M origin3400", 0x1686a8, prepare_origin3000 },
+    { "origin3800", "-M origin3800 -smp 16", 0x1686a8, prepare_origin3000 },
+    { "origin3900", "-M origin3900", 0x1686a8, prepare_origin3000 },
+    { "onyx3000", "-M onyx3000", 0x1686a8, prepare_origin3000 },
+    { "onyx3400", "-M onyx3400", 0x1686a8, prepare_origin3000 },
+    { "origin350", "-M origin350,"
       "nvram0=sgi-ds1742-data-io9,nvram0-clock=sgi-ds1742-clock-io9",
       16 * 1024 * 1024, prepare_ip53, 0, true },
-    { "onyx350", "-M onyx350,topology=onyx350-ip53,"
+    { "onyx350", "-M onyx350,"
       "nvram0=sgi-ds1742-data-io9,nvram0-clock=sgi-ds1742-clock-io9",
       16 * 1024 * 1024, prepare_ip53, 0, true },
-    { "tezro", "-M tezro,topology=tezro-ip53,"
+    { "onyx4-g2", "-M onyx4-g2,"
+      "nvram0=sgi-ds1742-data-io9,"
+      "nvram0-clock=sgi-ds1742-clock-io9",
+      16 * 1024 * 1024, prepare_ip53, 0, true },
+    { "tezro-rack", "-M tezro-rack,"
       "nvram0=sgi-ds1742-data-io9,nvram0-clock=sgi-ds1742-clock-io9",
       16 * 1024 * 1024, prepare_ip53, 0, true },
-    { "onyx4", "-M onyx4,topology=onyx4,"
+    { "tezro", "-M tezro,"
+      "nvram0=sgi-ds1742-data-io9,nvram0-clock=sgi-ds1742-clock-io9",
+      16 * 1024 * 1024, prepare_ip53, 0, true },
+    { "onyx4", "-M onyx4,"
       "nvram0=sgi-ds1742-data-io9,"
       "nvram0-clock=sgi-ds1742-clock-io9",
       16 * 1024 * 1024, prepare_ip53, 0, true },
@@ -679,15 +702,6 @@ static uint64_t slot_word(Run *r, unsigned int view, unsigned int slot,
                           unsigned int off)
 {
     return view_word(r, view, off + 8 * slot);
-}
-
-static unsigned int count_cpus(QTestState *qts)
-{
-    QDict *response = qtest_qmp(qts, "{ 'execute': 'query-cpus-fast' }");
-    unsigned int n = qlist_size(qdict_get_qlist(response, "return"));
-
-    qobject_unref(response);
-    return n;
 }
 
 /*

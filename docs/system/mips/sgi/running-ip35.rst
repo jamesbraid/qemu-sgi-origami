@@ -5,7 +5,9 @@
 Running the Origin 300, Fuel and Origin 3000
 ============================================
 
-The ``origin300``, ``fuel`` and ``origin3000`` machines build
+The ``origin300`` and ``fuel`` machines and the Origin 3000 family
+(``origin3200``, ``origin3400``, ``origin3800``, ``origin3900``,
+``onyx3000`` and ``onyx3400``) build
 :term:`Bedrock` node boards and boot a stock IP35 :term:`PROM`
 (:doc:`ip35`). ``-bios`` takes the firmware image the reader supplies, and
 the machine refuses an image of the wrong size; :doc:`prom-image` says
@@ -26,46 +28,62 @@ Selections
 ----------
 
 ``-m`` is the total memory, split evenly across the nodes, and each node's
-share must be one the table lists. ``-smp`` is the total processor count.
+share must be one the table lists. ``-smp`` is the total processor count,
+and picks the size of the machine. The Origin 300 and the Origin 3000
+family can also be put together brick by brick (:ref:`sgi-composition`).
 
 .. sgi-run:: machines origin300
 
 .. sgi-run:: machines fuel
 
-.. sgi-run:: machines origin3000
+.. sgi-run:: machines origin3200
+
+.. sgi-run:: machines origin3400
+
+.. sgi-run:: machines origin3800
+
+.. sgi-run:: machines origin3900
+
+.. sgi-run:: machines onyx3000
+
+.. sgi-run:: machines onyx3400
 
 Inputs and devices
 ------------------
-
-.. sgi-run:: facts origin300
-
-.. sgi-run:: facts fuel
-
-.. sgi-run:: facts origin3000
 
 .. sgi-run:: inputs origin300
 
 .. sgi-run:: inputs fuel
 
-.. sgi-run:: inputs origin3000
+.. sgi-run:: inputs origin3200
 
-A topology with more than one node adds ``node1-flash``, ``nvram1`` and
+.. sgi-run:: inputs origin3400
+
+.. sgi-run:: inputs origin3800
+
+.. sgi-run:: inputs origin3900
+
+.. sgi-run:: inputs onyx3000
+
+.. sgi-run:: inputs onyx3400
+
+A machine with more than one node board adds ``node1-flash``, ``nvram1`` and
 ``nvram1-clock`` and so on; the generated commands below include every
 store of the selection they show.
 
 Start the PROM
 --------------
 
-For each machine's default selection, these pairs create the stores from
-the PROM image ``ip35prom.img`` and start the machine on them with the
-console on the terminal. The console is the first ``-serial``; the
-inputs tables above list the serial lines that follow it.
+For the default configuration of each machine, these pairs create the stores
+from the PROM image ``ip35prom.img`` and start the machine on them with the
+console on the terminal. The console is the first ``-serial``; the inputs
+tables above list the serial lines that follow it.
 
 .. sgi-run:: launch origin300
 
 .. sgi-run:: launch fuel
 
-.. sgi-run:: launch origin3000
+.. sgi-run:: launch origin3200
 
 Boot a disk
 -----------
@@ -76,11 +94,11 @@ boot flash bound as a pflash drive instead of the stores below. This
 command starts an Origin 300 on the stores with such a disk, which the
 reader installed::
 
-    qemu-sgi-machine-init --machine origin300,topology=origin300,nodes=1 \
+    qemu-sgi-machine-init --machine origin300 \
         --boot-prom ip35prom.img state
 
     qemu-system-mips64 \
-        -M origin300,topology=origin300,nodes=1,node0-flash=node0-flash,\
+        -M origin300,node0-flash=node0-flash,\
     nvram0=nvram0,nvram0-clock=nvram0-clock \
         -cpu R14000 -smp 4 -m 512M \
         -blockdev driver=file,filename=state/node0-flash.raw,node-name=node0-flash \
@@ -91,11 +109,13 @@ reader installed::
         -nic user -display none -serial stdio -monitor none
 
 The catalogue lists no graphics head for the Origin 300. The tables
-below list the heads the Fuel and the Origin 3000 topologies fit.
+below list the heads the Fuel and the Onyx 3000 machines fit.
 
 Graphics
 --------
 
 .. sgi-run:: graphics fuel
 
-.. sgi-run:: graphics origin3000
+.. sgi-run:: graphics onyx3000
+
+.. sgi-run:: graphics onyx3400

@@ -15,7 +15,7 @@ from lib_sgi_roms import CONFIGS, read_suite
 
 CONFIG_ARGS = {
     'default': [],
-    '4cpu-2node': ['-M', 'topology=origin200-dual', '-m', '128',
+    '4cpu-2node': ['-m', '128',
                   '-smp', '4', '-accel', 'tcg,thread=multi'],
     'icount': ['-icount', 'shift=3,align=off,sleep=off'],
 }

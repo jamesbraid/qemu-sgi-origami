@@ -53,7 +53,7 @@
  * the synthesized one is off here: both Hubs start on the reset number.
  */
 #define MACHINE_TWO_NODE \
-    "-M origin200,topology=origin200-dual -m 128M " \
+    "-M origin200,nodes=2 -m 128M " \
     "-smp 4"
 
 /*

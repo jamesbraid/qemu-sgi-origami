@@ -63,7 +63,7 @@
  * the Hub of the first node slot.
  */
 #define DESKSIDE_ARGS \
-    "-M onyx2,topology=onyx2-deskside,nodes=2,population=1:1 " \
+    "-M onyx2-deskside,nodes=2,population=1:1 " \
     "-smp 2 -m 128M -cpu R10000 " \
     "-accel tcg,thread=multi -no-reboot -no-shutdown -S " \
     "-device sgi-kona,id=kona0,slot=io4,product=ir2,geometry=ge14-4," \

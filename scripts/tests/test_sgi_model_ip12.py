@@ -12,6 +12,14 @@ from sgi_model.model_validation import load_checked_system_model, schema
 MODELS = pathlib.Path(__file__).resolve().parents[2] / "hw/mips/sgi/models"
 
 
+def described(machine, build=None):
+    """What the catalogue says of @machine, built as @build."""
+    data = catalogue.parse(render_qemu_inputs(MODELS))
+    [entry] = [m for m in data["machines"] if m["name"] == machine]
+    record = data["builds"][build or machine]
+    return {**entry, **record["parts"], "build": record["build"]}
+
+
 class IP12CatalogueTests(unittest.TestCase):
     def model(self):
         return load_checked_system_model(MODELS / "indigo.yaml",
@@ -37,14 +45,12 @@ class IP12CatalogueTests(unittest.TestCase):
         self.assertNotIn(60, accepted)
         self.assertNotIn(100, accepted)
 
-    def described(self):
-        data = catalogue.parse(render_qemu_inputs(MODELS))
-        return data["topologies"]["indigo-ip12"]["describe"]
-
     def test_description(self):
-        topology = self.described()
-        self.assertEqual(topology["populations"], [[1]])
-        [processor] = topology["processors"]
+        topology = described("indigo", "indigo-ip12")
+        self.assertEqual(topology["target"], "mips64")
+        self.assertEqual(topology["sizes"], [{"smp": 1, "nodes": 1}])
+        [processor] = [p for p in topology["processors"]
+                       if p["cpu-type"] == "R3000A"]
         self.assertEqual(processor["cpu-type"], "R3000A")
         self.assertEqual(topology["clock"], {
             "icount-shifts": [], "icount-off": True, "default-rtc": "host",
@@ -66,12 +72,9 @@ class IP12CatalogueTests(unittest.TestCase):
         self.assertEqual((network["kind"], network["nic-model"]),
                          ("seeq8003-ethernet", "seeq8003"))
         self.assertEqual(topology["properties"], [])
-        self.assertEqual(processor["properties"], [
-            {"name": "aud1", "default": "off",
-             "default-provenance": "approximated", "required": False}])
 
     def test_graphics_has_two_head_slots(self):
-        graphics = self.described()["graphics"]
+        graphics = described("indigo", "indigo-ip12")["build"]["graphics"]
         self.assertEqual((graphics["max-pipes"], graphics["headless"]),
                          (2, True))
         self.assertEqual(
@@ -86,13 +89,10 @@ class IP12CatalogueTests(unittest.TestCase):
               [("lg1", ["entry"])], False)])
 
     def test_one_machine_two_boards(self):
-        data = catalogue.parse(render_qemu_inputs(MODELS))
-        # The IP20 board is the default; the IP12 board names its topology.
+        # The IP20 board is the default; the R3000A selects the IP12.
         self.assertEqual(
-            [m for m in data["machines"] if m["name"].startswith("indigo")],
-            [{"name": "indigo", "target": "mips64",
-              "default-topology": "indigo-ip20",
-              "topologies": ["indigo-ip20", "indigo-ip12"]}])
+            [p["id"] for p in described("indigo", "indigo-ip12")["processors"]],
+            ["r4000-100-1m", "r3000a-33-0m"])
 
     def test_fixed_inventory_and_population_are_required(self):
         for identifier in ("pic1", "hpc1", "int2", "scc", "rtc", "scsi",

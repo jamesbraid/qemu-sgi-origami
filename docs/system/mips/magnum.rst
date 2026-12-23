@@ -119,7 +119,7 @@ disk at id 0, each size below was started once:
 ========================= ===================================================
 
 The catalogue offers 64, 128 and 192 MiB and defaults to 128. A machine
-started with ``topology=``, ``nodes=``, ``population=`` or ``processor=`` takes
+started with ``nodes=``, ``population=`` or ``processor=`` takes
 only those; plain ``-M magnum`` takes any size up to 256 MiB. The sizes
 between the ones listed were not tried, and whether the PROM's 64 MiB step
 is its rule or a coincidence of the sizes tried is *unknown*. Why 224 and 256

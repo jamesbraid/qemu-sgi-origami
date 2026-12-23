@@ -1285,7 +1285,7 @@ sends DMA and interrupts as packets that name the source widget, the
 head's control bits 3:0, and, for DMA, the requesting slot. Inbound
 packets to a head are delivered through the chip's XIO space. A packet
 that would re-enter a transfer already in progress from the same source
-is refused with ``LOG_GUEST_ERROR``. The Origin 300 topologies that route
+is refused with ``LOG_GUEST_ERROR``. The Origin 300s that route
 I/O through the modelled :term:`NUMAlink` fabric use this mode.
 
 Super Bridge mode

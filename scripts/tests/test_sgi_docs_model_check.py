@@ -31,40 +31,37 @@ R16A = assembly('r16000-700mhz-4mb', 'R16000', 0xf50, 0x9bad85, 700, 4)
 R16B = assembly('r16000-1000mhz-16mb', 'R16000', 0xf50, 0xedb385, 1000, 16)
 
 
-def machine(name, *topologies):
-    return {'name': name, 'topologies': list(topologies),
-            'default-topology': topologies[0]}
+def machine(name, *assemblies, **parts):
+    return {'name': name, **parts, 'processors': [
+        {'id': a['id'], 'cpu-type': a['kind']} for a in assemblies]}
 
 
-def topology(slots=(), options=(), **extra):
-    kinds = dict.fromkeys(a['kind'] for a in [*slots, *options])
-    return {
-        'describe': {'processors': [{'cpu-type': kind} for kind in kinds]},
-        'build': dict(
-            nodes=[{'cpu-slots': [{'assembly': a} for a in slots]}],
-            **{'processor-options': [
-                {'assembly': a,
-                 'cpus-per-node': [2] if a['kind'] == 'R12000' else [1, 2]}
-                for a in options]}, **extra)}
+def record(slots=(), options=(), **extra):
+    return dict(
+        nodes=[{'cpu-slots': [{'assembly': a} for a in slots]}],
+        **{'processor-options': [
+            {'assembly': a,
+             'cpus-per-node': [2] if a['kind'] == 'R12000' else [1, 2]}
+            for a in options]}, **extra)
 
 
 ODYSSEY = {'slots': [{'families': [{'device': 'sgi-odyssey'}]}]}
+R14 = dict(R10, id='r14000-500mhz-2mb', kind='R14000')
 CATALOGUE = {
     'machines': [
-        machine('origin200', 'origin200', 'origin200-dual'),
-        machine('origin350', 'origin350', 'origin350-two'),
-        machine('fuel', 'fuel'),
-        machine('octane2', 'octane2'),
+        machine('origin200', R10, R12, modules=['origin200-module']),
+        machine('origin350', R16A, R16B, builds=['origin350', 'origin350-b']),
+        machine('fuel', R14, builds=['fuel']),
+        machine('octane2', R12, builds=['octane2']),
     ],
-    'topologies': {
-        'origin200': topology([R10], [R10, R12]),
-        'origin200-dual': topology([R10], [R10, R12]),
-        'origin350': topology([R16A]),
-        'origin350-two': topology([R16B]),
-        'fuel': topology([dict(R10, kind='R14000')],
-                         controllers=[{'l1': {'reported-type': 0x41}}],
-                         **{'ip35-firmware': {'machine-type': 2}}),
-        'octane2': topology([R12], graphics=ODYSSEY),
+    'modules': {'origin200-module': {'records': [record([R10], [R10, R12])]}},
+    'builds': {
+        'origin350': {'build': record([R16A])},
+        'origin350-b': {'build': record([R16B])},
+        'fuel': {'build': record(
+            [R14], controllers=[{'l1': {'reported-type': 0x41}}],
+            **{'ip35-firmware': {'machine-type': 2}})},
+        'octane2': {'build': record([R12], graphics=ODYSSEY)},
     },
 }
 
@@ -80,9 +77,9 @@ def table(*rows):
 
 GOOD = {
     'machines': table(
-        ('Machine', 'Topologies (default first)'),
-        ('``origin200``', '``origin200``, ``origin200-dual``'),
-        ('``fuel``', '``fuel``')),
+        ('Machine', 'Processors'),
+        ('``origin200``', 'one to four'),
+        ('``fuel``', 'one')),
     'default-cpu': table(
         ('Products', 'Default ``-cpu``'),
         ('``origin200``', 'R10000, or R12000 with ``processor=``'),
@@ -107,15 +104,16 @@ GOOD = {
          'Flash machine type'),
         ('Fuel', '``0x4004``', '``0x41`` (``A``)', 'none', '2')),
     'ip53': table(
-        ('Machine and topology', 'Processors', 'Memory', 'Cache each',
+        ('Machine', 'Processors', 'Memory', 'Cache each',
          'Reset mode'),
         ('``origin350``', 'four 700 MHz R16000', '2 GiB', '4 MiB',
          '``0x009bad85``')),
     'graphics': table(
         ('Board', 'QEMU device', 'Machines'),
         ('VPro', '``sgi-odyssey``', '``octane2``')),
-    'command': 'Run ``-M origin200,topology=origin200-dual`` to start.\n',
-    'prose': 'The ``origin200`` machine and the ``origin200-dual`` topology.\n',
+    'command': 'Run ``-M origin200,processor=r12000-270mhz-4mb,'
+               'modules.0.type=origin200-module,modules.0.at=1`` to start.\n',
+    'prose': 'The ``origin200`` machine and the ``origin200-module`` module.\n',
 }
 
 
@@ -154,16 +152,6 @@ class DocsModelCheckTests(unittest.TestCase):
     def test_unknown_machine_in_table(self):
         self.assertFlags('machines', '``fuel``', '``fuel2``',
                          '``fuel2`` is not a machine')
-
-    def test_topology_of_another_machine(self):
-        self.assertFlags('machines', '``origin200-dual``', '``fuel``',
-                         '``fuel`` is listed under ``origin200``')
-
-    def test_default_topology_first(self):
-        self.assertFlags('machines',
-                         '``origin200``, ``origin200-dual``',
-                         '``origin200-dual``, ``origin200``',
-                         'lists ``origin200-dual`` first')
 
     def test_default_cpu(self):
         self.assertFlags('default-cpu', 'R14000', 'R12000',
@@ -207,15 +195,16 @@ class DocsModelCheckTests(unittest.TestCase):
         self.assertFlags('ip53', '4 MiB', '8 MiB', '8 MiB cache')
         self.assertFlags('ip53', '0x009bad85', '0x009bad86', 'reset mode')
 
-    def test_ip53_inputs_use_every_topology_of_a_machine(self):
+    def test_ip53_inputs_use_every_processor_of_a_machine(self):
         text = GOOD['ip53'].replace('four 700 MHz', 'four 1000 MHz') \
             .replace('4 MiB', '16 MiB').replace('0x009bad85', '0x00edb385')
         self.assertEqual(check.check_pages({'p': text}, self.cat()), [])
 
     def test_o2_identity_row(self):
         cat = check.Catalogue({
-            'machines': [machine('o2plus', 'o2plus')],
-            'topologies': {'o2plus': topology([dict(R12, prid=0xe35)])}})
+            'machines': [machine('o2plus', R12, builds=['o2plus'])],
+            'modules': {},
+            'builds': {'o2plus': {'build': record([dict(R12, prid=0xe35)])}}})
         page = table(('Item', 'Published machines', '``o2``'),
                      ('R12000 identity (PRId)', '``0xe23``',
                       '``0xe35`` and FPU ``0x900``'))
@@ -230,8 +219,9 @@ class DocsModelCheckTests(unittest.TestCase):
                          '``fuel`` is listed')
 
     def test_graphics_board_missing_machine(self):
-        cat = check.Catalogue(dict(CATALOGUE, topologies={
-            **CATALOGUE['topologies'], 'fuel': topology(graphics=ODYSSEY)}))
+        cat = check.Catalogue(dict(CATALOGUE, builds={
+            **CATALOGUE['builds'],
+            'fuel': {'build': record([R14], graphics=ODYSSEY)}}))
         out = check.check_pages({'p': GOOD['graphics']}, cat)
         self.assertIn('offers ``sgi-odyssey`` on ``fuel``', '\n'.join(out))
 
@@ -245,29 +235,19 @@ class DocsModelCheckTests(unittest.TestCase):
                          '"-M origin201" names no machine')
         self.assertFlags('command', '-M origin200', '-M origin200-r4000',
                          '"-M origin200-r4000" names no machine')
-        self.assertFlags('command', 'origin200-dual', 'fuel',
-                         'topology ``fuel`` is not one of ``origin200``')
+        self.assertFlags('command', 'r12000-270mhz-4mb', 'r14000-500mhz-2mb',
+                         '``origin200`` takes no processor')
+        self.assertFlags('command', 'type=origin200-module', 'type=c-brick',
+                         '``origin200`` takes no module ``c-brick``')
+        self.assertFlags('command', 'processor=r12000-270mhz-4mb',
+                         'topology=origin200', 'no machine has a topology')
 
     def test_prose_names(self):
-        self.assertFlags('prose', 'origin200-dual', 'origin200-trio',
-                         '``origin200-trio`` is called a machine')
-
-    def test_topology_names(self):
-        text = 'The ``origin2000-xpress`` topology and the ``fuel`` machine.\n'
-        out = '\n'.join(check.check_pages({'p': text}, self.cat()))
-        self.assertIn('``origin2000-xpress`` is called a topology', out)
-        text = '``origin350`` is a topology of the ``origin350`` product.\n'
-        out = '\n'.join(check.check_pages({'p': text}, self.cat()))
-        self.assertEqual(out, '')
-        text = ('Use topology ``origin350-ip53``, ``origin200-dual`` and '
-                '``origin350`` topologies.\n')
-        out = '\n'.join(check.check_pages({'p': text}, self.cat()))
-        self.assertIn('``origin350-ip53`` is called a topology', out)
-
-    def test_topology_names_across_a_line_break(self):
-        text = 'Both record the\n``origin2000-xpress``\ntopologies too.\n'
-        out = '\n'.join(check.check_pages({'p': text}, self.cat()))
-        self.assertIn('p:2: ``origin2000-xpress`` is called a topology', out)
+        self.assertFlags('prose', 'origin200-module', 'origin200-trio',
+                         '``origin200-trio`` is called a machine or module')
+        # A machine's fixed configuration has no name of its own.
+        self.assertFlags('prose', 'origin200-module', 'origin350-b',
+                         '``origin350-b`` is called a machine or module')
 
     def test_machine_option_is_not_a_machine(self):
         text = 'The ``origin300-compat`` machine option turns it on.\n'

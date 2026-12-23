@@ -3359,7 +3359,7 @@
               ]
             }
           ],
-          "name": "m0-pci-5",
+          "name": "pci-5",
           "placement": [
             {
               "name": "bus",
@@ -3396,7 +3396,7 @@
               ]
             }
           ],
-          "name": "m0-pci-6",
+          "name": "pci-6",
           "placement": [
             {
               "name": "bus",
@@ -3433,7 +3433,7 @@
               ]
             }
           ],
-          "name": "m0-pci-7",
+          "name": "pci-7",
           "placement": [
             {
               "name": "bus",

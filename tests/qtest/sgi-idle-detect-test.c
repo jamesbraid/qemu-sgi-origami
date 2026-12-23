@@ -667,12 +667,12 @@ static const IdleFamily families[] = {
       "-bios %s", PROM_SIZE, setup_bedrock },
     { "origin3000", "-M origin3000,idle-detect=on -cpu R12000 -smp 8 -m 8192 "
       "-bios %s", PROM_SIZE, setup_bedrock },
-    { "origin350", "-M origin350,topology=origin350-ip53,idle-detect=on,"
+    { "origin350", "-M origin350,idle-detect=on,"
       "nvram0=sgi-ds1742-data-io9,nvram0-clock=sgi-ds1742-clock-io9 -smp 4 "
       "%s", 16 * MiB, setup_ip53, true },
-    { "fuel", "-M fuel,topology=fuel,nodes=1,idle-detect=on -cpu R14000 "
+    { "fuel", "-M fuel,nodes=1,idle-detect=on -cpu R14000 "
       "-smp 1 -m 512M -bios %s", PROM_SIZE, setup_bedrock },
-    { "tezro", "-M tezro,topology=tezro-ip53,idle-detect=on,"
+    { "tezro", "-M tezro,idle-detect=on,"
       "nvram0=sgi-ds1742-data-io9,nvram0-clock=sgi-ds1742-clock-io9 "
       "%s", 16 * MiB, setup_ip53, true },
     { "octane", "-M octane,idle-detect=on,x-heart-bank-wrap=on -m 128M "
@@ -1611,9 +1611,11 @@ static void test_flash_wait_refuses(void)
 static void test_every_machine_offers(void)
 {
     static const char *const machines[] = {
-        "origin200", "origin2000", "onyx2", "origin300", "origin3000",
-        "origin350", "onyx4", "onyx350", "tezro", "fuel", "octane",
-        "octane2", "o2", "o2plus",
+        "octane", "octane2", "o2", "o2plus", "fuel", "origin200",
+        "origin2000-deskside", "origin2000-rack", "onyx2-deskside",
+        "onyx2-rack", "origin300", "origin3200", "origin3400", "origin3800",
+        "origin3900", "onyx3000", "onyx3400", "origin350", "onyx350", "onyx4",
+        "onyx4-g2", "tezro", "tezro-rack",
     };
     QTestState *qts = qtest_init("-machine none");
 

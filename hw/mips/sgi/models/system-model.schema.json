@@ -349,20 +349,6 @@
               "type": "boolean",
               "description": "Whether this topology's SN1 Routers answer the model's synthetic diagnostics."
             },
-            "router_roles": {
-              "type": "array",
-              "description": "The role nibble an L1 drives onto an SN1 Router's role pins, keyed by router component: 14 (0xe) a MetaRouter, 12 (0xc) a repeat router. A router not listed is ordinary (0xf).",
-              "items": {
-                "type": "object",
-                "required": ["component", "role", "reason"],
-                "additionalProperties": false,
-                "properties": {
-                  "component": { "$ref": "#/$defs/identifier" },
-                  "role": { "enum": [12, 14] },
-                  "reason": { "type": "string", "minLength": 1 }
-                }
-              }
-            },
             "option_intx_maps": {
               "type": "object",
               "additionalProperties": {
@@ -549,20 +535,6 @@
                 "properties": {
                   "component": { "$ref": "#/$defs/identifier" },
                   "number": { "type": "integer", "minimum": 1, "maximum": 255 },
-                  "reason": { "type": "string", "minLength": 1 }
-                }
-              }
-            },
-            "rack_numbers": {
-              "type": "array",
-              "description": "Rack numbers for an implemented SN1 target whose bricks carry L1 controllers, keyed by rack chassis component. A module takes the number of its nearest numbered chassis ancestor, as the rack setting of each of its L1s; initial_module_numbers stays the bay. Absent, every brick is in rack 1 and uniqueness is by bay alone. Present, uniqueness is by rack and bay, and every rack holds a module and every module sits in a numbered rack. The resolver further restricts a number to the 64 the PROM's module-identifier encoder accepts.",
-              "items": {
-                "type": "object",
-                "required": ["component", "number", "reason"],
-                "additionalProperties": false,
-                "properties": {
-                  "component": { "$ref": "#/$defs/identifier" },
-                  "number": { "type": "integer", "minimum": 1, "maximum": 1023 },
                   "reason": { "type": "string", "minLength": 1 }
                 }
               }
@@ -1569,11 +1541,7 @@
       "description": "A node ASIC's processor-facing capacity: Hub carries one processor interface of two CPUs, Bedrock two interfaces of two CPUs each.",
       "properties": {
         "processor_interfaces": { "type": "integer", "minimum": 1 },
-        "cpus_per_interface": { "type": "integer", "minimum": 1 },
-        "role": {
-          "enum": ["compute", "memory"],
-          "description": "What the node contributes: processors and memory (compute, the default), or memory and no processors. A memory node is accepted only on a board layer whose population allows a node with no processors."
-        }
+        "cpus_per_interface": { "type": "integer", "minimum": 1 }
       }
     },
 
@@ -1780,12 +1748,6 @@
         },
         "profile": {
           "enum": ["cbrick", "ibrick", "nbrick", "vbrick", "g2brick", "pbrick", "pxbrick", "ixbrick"]
-        },
-        "partition": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 63,
-          "description": "The partition ID a C-brick controller holds; absent for none."
         },
         "provenance": {
           "$ref": "#/$defs/fact-provenance"

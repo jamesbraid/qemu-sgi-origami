@@ -1,41 +1,7 @@
 {
- "describe": {
-  "name": "altix3300", "description": "SGI Altix 3300 (IP41), one C-brick and one IX-brick",
-  "populations": [[2, 2]],
-  "processors": [
-   {
-    "id": "madison-1600-3m", "default": true, "cpu-type": "madison-1600-3m", "clock-hz": 1600000000, "cache-mib": 3,
-    "memory": {"accepted-mib": [2048], "default-mib": 2048}
-   }
-  ],
-  "dimms-per-node": 1,
-  "stores": [
-   {"name": "node0-flash", "size": 8388608, "read-only": false, "initial": "boot-prom"},
-   {"name": "node1-flash", "size": 8388608, "read-only": false, "initial": "boot-prom"}
-  ],
-  "firmware": [{"name": "boot-prom", "kind": "snprom", "required": true, "size": 6291456}],
-  "scsi-buses": [
-   {"type": "scsi", "bus": "scsi.0", "targets": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], "boot-target": 1},
-   {"type": "scsi", "bus": "scsi.1", "targets": []}
-  ],
-  "networks": [
-   {
-    "kind": "bcm5701-ethernet", "nic-model": "bcm570x", "nic-mac-option": "macaddr", "index": 0, "interface": "eth0",
-    "default": true, "required": false,
-    "mac": {
-     "derived": true, "machine-property": "mac", "offset": 0, "default-address": "08:00:69:e1:00:00",
-     "default-provenance": "approximated"
-    }
-   }
-  ],
-  "serial-lines": [{"name": "l1", "chardev": "l1", "kind": "console", "node": 0, "serial": 0}],
-  "properties": [{"name": "io9-ethernet-first", "required": false, "default": "off", "default-provenance": "inferred"}],
-  "property-groups": [],
-  "usb-input": false, "hostid-source": "address",
-  "clock": {"icount-shifts": [], "icount-off": true, "default-rtc": "host", "rtc": ["host"], "vm-needs-icount": false}
- },
  "build": {
-  "product": "altix3000", "generation": "ia64",
+  "name": "altix3300", "product": "altix3000", "generation": "ia64",
+  "description": "SGI Altix 3300 (IP41), one C-brick and one IX-brick",
   "nodes": [
    {
     "id": "cbrick-node0-shub", "asic-kind": "shub", "module-index": 0, "slot": 0,
@@ -102,7 +68,30 @@
   "xio-cables": [
    {"name": "node0-xio", "ends": [{"kind": "node", "index": 0}, {"kind": "crossbar", "index": 0, "port": 10}]},
    {"name": "node1-xio", "ends": [{"kind": "node", "index": 1}, {"kind": "crossbar", "index": 0, "port": 11}]}
+  ]
+ },
+ "parts": {
+  "stores": [
+   {"name": "node0-flash", "size": 8388608, "read-only": false, "initial": "boot-prom"},
+   {"name": "node1-flash", "size": 8388608, "read-only": false, "initial": "boot-prom"}
   ],
-  "machine-default": true
+  "scsi-buses": [
+   {"type": "scsi", "bus": "scsi.0", "targets": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], "boot-target": 1},
+   {"type": "scsi", "bus": "scsi.1", "targets": []}
+  ],
+  "networks": [
+   {
+    "kind": "bcm5701-ethernet", "nic-model": "bcm570x", "nic-mac-option": "macaddr", "index": 0, "interface": "eth0",
+    "default": true, "required": false,
+    "mac": {
+     "derived": true, "machine-property": "mac", "offset": 0, "default-address": "08:00:69:e1:00:00",
+     "default-provenance": "approximated"
+    }
+   }
+  ],
+  "serial-lines": [{"name": "l1", "chardev": "l1", "kind": "console", "node": 0, "serial": 0}],
+  "properties": [{"name": "io9-ethernet-first", "required": false, "default": "off", "default-provenance": "inferred"}],
+  "firmware": [{"name": "boot-prom", "kind": "snprom", "required": true, "size": 6291456}],
+  "property-groups": []
  }
 }

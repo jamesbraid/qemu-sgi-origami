@@ -59,7 +59,7 @@ static const char mm_dual_router[] =
     "1.1-R2.1 2.1-R2.2 3.1-R2.3 4.1-R2.4 13.1-R2.5 14.1-R2.6 15.1-R2.7 "
     "16.1-R2.8";
 
-static QTestState *mm_start_extra(const char *topology, unsigned nodes,
+static QTestState *mm_start_extra(const char *machine, unsigned nodes,
                                   const char *extra)
 {
     unimp_log_new();
@@ -67,16 +67,15 @@ static QTestState *mm_start_extra(const char *topology, unsigned nodes,
      * The tests touch a few pages, so the RAM is not reserved: a host with
      * less memory than a 16-module layout's 32 GiB refuses a reserved one.
      */
-    return qtest_initf("-machine altix350,topology=%s,nodes=%u,"
-                       "memory-backend=mm-ram -object memory-backend-ram,"
-                       "id=mm-ram,size=%uM,reserve=off -smp %u "
-                       "-d unimp -D %s %s", topology, nodes, 2048 * nodes,
-                       2 * nodes, unimp_log, extra);
+    return qtest_initf("-machine %s,memory-backend=mm-ram "
+                       "-object memory-backend-ram,id=mm-ram,size=%uM,"
+                       "reserve=off -smp %u -d unimp -D %s %s", machine,
+                       2048 * nodes, 2 * nodes, unimp_log, extra);
 }
 
-static QTestState *mm_start(const char *topology, unsigned nodes)
+static QTestState *mm_start(const char *machine, unsigned nodes)
 {
-    return mm_start_extra(topology, nodes, "");
+    return mm_start_extra(machine, nodes, "");
 }
 
 typedef struct MMShared {
@@ -93,7 +92,7 @@ static QTestState *mm_shared_ring(unsigned nodes)
 
     g_assert(nodes == 3 || nodes == 4);
     if (!slot->qts) {
-        slot->qts = mm_start("altix350-ring", nodes);
+        slot->qts = mm_start("altix350", nodes);
         slot->log_path = g_strdup(unimp_log);
     } else {
         qtest_system_reset(slot->qts);
@@ -183,14 +182,16 @@ static char *mm_end_name(QTestState *qts, const char *cable, unsigned end)
     g_autofree char *prop = g_strdup_printf("end%u", end);
     g_autofree char *index = g_strdup_printf("end%u-index", end);
     g_autofree char *target = mm_qom_str(qts, path, prop);
-    unsigned number;
+    unsigned number = 0;
 
     if (sscanf(target, "/machine/node%u/shub", &number) == 1) {
         return g_strdup_printf("%u.%" PRId64, number + 1,
                                mm_qom_int(qts, path, index));
     }
-    g_assert_cmpint(sscanf(target, "/machine/r%u-router", &number), ==, 1);
-    return g_strdup_printf("R%u.%" PRId64, number,
+    /* The two routers are r0 and r1; one alone is r. */
+    g_assert_true(sscanf(target, "/machine/r%u-router", &number) == 1 ||
+                  g_str_equal(target, "/machine/r-router"));
+    return g_strdup_printf("R%u.%" PRId64, number + 1,
                            mm_qom_int(qts, path, index));
 }
 
@@ -470,15 +471,14 @@ static void mm_assert_numbered(QTestState *qts, unsigned nodes)
  * One start per layout: parts, printed cables, identities, then numbering over
  * the cables, where a miswired cable reaches the wrong module.
  */
-static void mm_check_layout(const char *topology, unsigned nodes,
+static void mm_check_layout(const char *machine, unsigned nodes,
                             const char *const *lists, unsigned count,
                             unsigned routers)
 {
     g_autoptr(GArray) edges = mm_graph(lists, count);
-    bool shared = !strcmp(topology, "altix350-ring") &&
-                  (nodes == 3 || nodes == 4);
+    bool shared = nodes == 3 || nodes == 4;
     QTestState *qts = shared ? mm_shared_ring(nodes) :
-                               mm_start(topology, nodes);
+                               mm_start(machine, nodes);
     unsigned unimp_before = unimp_count();
     uint64_t route, word;
     unsigned port;
@@ -494,7 +494,9 @@ static void mm_check_layout(const char *topology, unsigned nodes,
     mm_number_modules(qts, edges, nodes);
     mm_assert_numbered(qts, nodes);
     for (unsigned r = 0; r < routers; r++) {
-        g_autofree char *l1 = g_strdup_printf("/machine/r%u-router-l1", r + 1);
+        g_autofree char *l1 = routers == 1 ?
+            g_strdup("/machine/r-router-l1") :
+            g_strdup_printf("/machine/r%u-router-l1", r);
 
         g_assert_cmpint(mm_qom_int(qts, l1, "bay"), ==, 17 + r);
         /* A router answers its chip word: part 0x239 and the arrival port. */
@@ -515,22 +517,28 @@ static void test_multi_ring(const void *data)
 {
     unsigned n = GPOINTER_TO_UINT(data);
 
-    mm_check_layout("altix350-ring", n, &mm_rings[n], 1, 0);
+    mm_check_layout("altix350", n, &mm_rings[n], 1, 0);
 }
 
 static void test_multi_single_plane(void)
 {
     const char *const lists[] = { mm_pairs, mm_single_router };
 
-    mm_check_layout("altix350-single-plane", 16, lists, 2, 1);
+    mm_check_layout("altix350", 16, lists, 2, 1);
 }
 
 static void test_multi_dual_plane(void)
 {
     const char *const lists[] = { mm_pairs, mm_single_router,
                                   mm_dual_router };
+    g_autoptr(GString) machine = g_string_new("altix350");
 
-    mm_check_layout("altix350-dual-plane", 16, lists, 3, 2);
+    for (unsigned i = 0; i < 18; i++) {
+        g_string_append_printf(machine, ",modules.%u.type=altix350-%s,"
+                               "modules.%u.at=%u", i,
+                               i < 16 ? "module" : "router", i, i + 1);
+    }
+    mm_check_layout(machine->str, 16, lists, 3, 2);
 }
 
 /* Until the PROM numbers the SHubs every claim collides and none answers. */
@@ -566,21 +574,21 @@ static void test_multi_cable_down(void)
 
     mm_number_modules(qts, edges, 4);
     qtest_qmp_assert_success(qts, "{'execute': 'qom-set', 'arguments': "
-        "{'path': '/machine/cable-1-0-2-0', 'property': 'down', "
+        "{'path': '/machine/m0-0-m1-0-cable', 'property': 'down', "
         "'value': true}}");
     g_assert_cmphex(qtest_readq(qts, MM_GLOBAL(2) + SHUB_SCRATCH2), ==, word);
     qtest_qmp_assert_success(qts, "{'execute': 'qom-set', 'arguments': "
-        "{'path': '/machine/cable-2-1-4-1', 'property': 'down', "
+        "{'path': '/machine/m1-1-m3-1-cable', 'property': 'down', "
         "'value': true}}");
     g_assert_cmphex(qtest_readq(qts, MM_GLOBAL(2) + SHUB_SCRATCH2), ==, 0);
     assert_unmodelled(qts);
     qtest_qmp_assert_success(qts, "{'execute': 'qom-set', 'arguments': "
-        "{'path': '/machine/cable-2-1-4-1', 'property': 'down', "
+        "{'path': '/machine/m1-1-m3-1-cable', 'property': 'down', "
         "'value': false}}");
     g_assert_cmphex(qtest_readq(qts, MM_GLOBAL(2) + SHUB_SCRATCH2), ==, word);
     /* Restore cable state because system_reset does not reset cables. */
     qtest_qmp_assert_success(qts, "{'execute': 'qom-set', 'arguments': "
-        "{'path': '/machine/cable-1-0-2-0', 'property': 'down', "
+        "{'path': '/machine/m0-0-m1-0-cable', 'property': 'down', "
         "'value': false}}");
 }
 
@@ -597,29 +605,16 @@ static char *mm_big_ram(const char *machine, unsigned smp, unsigned mib)
 
 static void test_multi_refusals(void)
 {
-    const char *ring = "-machine altix350,topology=altix350-ring";
+    const char *ring = "-machine altix350";
     g_autofree char *args = NULL;
 
-    args = mm_big_ram("-machine altix350,topology=altix350-ring,nodes=9", 18,
-                      18432);
-    expect_startup_error(args, "fits 2, 3, 4, 5, 6, 7 or 8 node boards, "
-                         "not 9");
-    args = g_strdup_printf("%s,nodes=1 -smp 2", ring);
-    expect_startup_error(args, "not 1");
-    args = mm_big_ram("-machine altix350,topology=altix350-single-plane,"
-                      "nodes=9", 18, 18432);
-    expect_startup_error(args, "fits 16 node boards, not 9");
-    args = mm_big_ram("-machine altix350,topology=altix350-dual-plane,"
-                      "nodes=15", 30, 30720);
-    expect_startup_error(args, "fits 16 node boards, not 15");
-    expect_startup_error("-machine altix350,nodes=2 -smp 4 -m 4096",
-                         "topology 'altix350' fits 1 node board, not 2");
-    expect_startup_error("-machine altix350,topology=bogus",
-                         "unknown topology 'bogus'");
+    args = mm_big_ram("-machine altix350,nodes=9", 18, 18432);
+    expect_startup_error(args, "16 node boards, not 9, unless modules= "
+                         "lays it out");
     args = g_strdup_printf("%s,nodes=2 -smp 4 -m 2048", ring);
-    expect_startup_error(args, "requires exactly 4096 MiB RAM");
+    expect_startup_error(args, "take exactly 4096 MiB of RAM");
     args = g_strdup_printf("%s,nodes=2 -smp 2 -m 4096", ring);
-    expect_startup_error(args, "takes -smp 4, not 2");
+    expect_startup_error(args, "takes 4 processors, not 2");
     args = g_strdup_printf("%s,nodes=2 -smp 4 -m 4096 -numa node,nodeid=0",
                            ring);
     /* QEMU refuses it: no processor is described to place on a NUMA node. */
@@ -632,7 +627,7 @@ static void test_multi_refusals(void)
     expect_startup_error("-machine altix350,node1-flash=x", "has no "
                          "node1-flash");
     expect_startup_error("-machine altix350,node0-flash=x -smp 3",
-                         "takes -smp 1 or 2, not 3");
+                         "or 32 processors, not 3");
 }
 
 /* One device of "info qtree": its type, the buses above it and its mac. */
@@ -753,7 +748,7 @@ static void test_multi_risers(void)
                                flash[i]);
     }
     unimp_log_new();
-    qts = qtest_initf("-machine altix350,topology=altix350-ring,nodes=3,"
+    qts = qtest_initf("-machine altix350,nodes=3,"
                       "node0-flash=node0-flash,node1-flash=node1-flash,"
                       "node2-flash=node2-flash -smp 6 -m 6144 -d unimp -D %s "
                       "%s-nic user,model=bcm570x -nic user,model=bcm570x "

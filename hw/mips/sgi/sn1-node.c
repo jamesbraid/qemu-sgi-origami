@@ -2459,15 +2459,16 @@ static bool sn1_node_uses_r16000(const SN1NodeState *node,
 static bool sn1_node_validate_processors(SN1NodeState *node,
                                         MachineState *machine, Error **errp)
 {
-    bool r16000 = sn1_node_uses_r16000(node, machine);
-
-    if (r16000) {
-        const SGIModelProcessor *first = node->nr_cpus ?
-            sn1_cpu_processor(node->model_node, 0) : NULL;
-        uint64_t expected_clock = first ? first->clock_hz : 0;
-        unsigned int expected_cache_mib = first ? first->cache_mib : 0;
-        uint32_t expected_mode = first ? first->mode_bits : 0;
-        bool expected_has_prid = first && first->has_prid;
+    if (!node->nr_cpus) {
+        return true;
+    }
+    if (sn1_node_uses_r16000(node, machine)) {
+        const SGIModelProcessor *first =
+            sn1_cpu_processor(node->model_node, 0);
+        uint64_t expected_clock = first->clock_hz;
+        unsigned int expected_cache_mib = first->cache_mib;
+        uint32_t expected_mode = first->mode_bits;
+        bool expected_has_prid = first->has_prid;
         uint32_t expected_prid = expected_has_prid ? first->prid : 0;
 
         /*
@@ -2475,7 +2476,7 @@ static bool sn1_node_validate_processors(SN1NodeState *node,
          * every slot, and the generator ties it to the board; each processor
          * must be that one, as the first names it.
          */
-        if (first && !first->has_mode_bits) {
+        if (!first->has_mode_bits) {
             error_setg(errp, TYPE_SGI_SN1_NODE " R16000 processor 0 has no "
                        "catalogued reset-mode word");
             return false;
@@ -2519,7 +2520,7 @@ static bool sn1_node_validate_processors(SN1NodeState *node,
      * A C-brick PIMM carries an R12000 or an R14000 (108-0266-001 printed
      * page 28); the Origin 3200's selected fit is a 400 MHz R12000.
      */
-    if (sn1_node_is_ip35(node) && node->nr_cpus &&
+    if (sn1_node_is_ip35(node) &&
         !strcmp(sn1_cpu_processor(node->model_node, 0)->kind, "R12000")) {
         if (strcmp(machine->cpu_type, MIPS_CPU_TYPE_NAME("R12000"))) {
             error_setg(errp, TYPE_SGI_SN1_NODE " R12000 board requires "

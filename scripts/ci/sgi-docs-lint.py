@@ -130,8 +130,8 @@ SENTENCE_END = re.compile(r'(?<=[.;:])\s+(?=[A-Z`*(])|\s+(?=-\s)')
 CATALOGUE = 'hw/mips/sgi/catalogue'
 # A literal in a "Used in" paragraph is checked when it starts with the
 # name of a machine family (origin, onyx, ...) or is followed by "machine"
-# or "topology". Other literals are device ids and presets.
-MACHINE_WORDS = ('machine', 'machines', 'topology', 'topologies')
+# or "module". Other literals are device ids and presets.
+MACHINE_WORDS = ('machine', 'machines', 'module', 'modules', 'topology')
 PRODUCT_NUMBER = re.compile(r'\b(?:Origin|Onyx) ?\d+\b', re.I)
 
 # Text that points at material outside this repository or at the
@@ -487,17 +487,23 @@ def lint_terms(rel, text, terms):
 
 
 def catalogue(root):
-    """Return (machine and topology names, product names with a number)
-    that the model offers, or None if the catalogue is absent."""
+    """Return (machine and module names, machine families, product names
+    with a number) that the model offers, or None if the catalogue is
+    absent."""
     if not (root / CATALOGUE).exists():
         return None
     data = sgi_catalogue.load(root)
-    names = {m['name'] for m in data['machines']} | set(data['topologies'])
+    names = {m['name'] for m in data['machines']} | set(sgi_catalogue.ALIASES)
+    families = {re.match(r'[a-z]+', n).group(0) for n in names}
+    names |= set(data['modules'])
     products = set()
-    for text in [*names, *(t['describe']['description']
-                           for t in data['topologies'].values())]:
+    for text in [*names, *(item['description'] for item in data['machines']),
+                 *(item['type']['description']
+                   for item in data['modules'].values()),
+                 *(item['build']['description']
+                   for item in data['builds'].values())]:
         products.update(product_numbers(text))
-    return names, products
+    return names, families, products
 
 
 def used_in_paragraph(lines):
@@ -514,8 +520,7 @@ def lint_used_in(rel, text, cat):
     found = used_in_paragraph(text.split('\n'))
     if not found or cat is None:
         return out
-    names, products = cat
-    families = {re.match(r'[a-z]+', n).group(0) for n in names}
+    names, families, products = cat
     first, para = found
 
     def add(offset, what):

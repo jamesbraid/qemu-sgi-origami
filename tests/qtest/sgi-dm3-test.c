@@ -10,6 +10,7 @@
 #include "libqtest.h"
 #include "qobject/qdict.h"
 #include "qobject/qstring.h"
+#include "sgi-compositions.h"
 #include "sgi-launch.h"
 #include "sgi-test.h"
 
@@ -56,14 +57,14 @@ typedef struct Board {
 } Board;
 
 static const Board tezro = {
-    "tezro", "tezro,topology=tezro-ip53,nvram0=sgi-ds1742-data-io9,"
+    "tezro", "tezro,nvram0=sgi-ds1742-data-io9,"
     "nvram0-clock=sgi-ds1742-clock-io9",
     "-cpu R16000,reset-mode=0x009bad85 -smp 4 -m 4G", 13, 10,
     "030-1927-003", "B",
 };
 
 static const Board onyx350 = {
-    "onyx350", "onyx350,topology=onyx350-ip53,nvram0=sgi-ds1742-data-io9,"
+    "onyx350", "onyx350,nvram0=sgi-ds1742-data-io9,"
     "nvram0-clock=sgi-ds1742-clock-io9",
     "-cpu R16000,reset-mode=0x009caf85 -smp 4 -m 8G", 12, 11,
     "030-1927-004", "A",
@@ -506,29 +507,29 @@ static void test_refusals(void)
     static const char *const one_cpu =
         "-cpu R16000,reset-mode=0x009bad85 -smp 1 -m 4G";
     g_autofree char *one = g_strdup_printf(
-        "tezro,topology=tezro-one-processor%s", io9);
+        "tezro%s", io9);
     g_autofree char *rack = g_strdup_printf(
-        "tezro,topology=tezro-rack-ip53%s", io9);
+        "tezro-rack%s", io9);
     g_autofree char *args = NULL;
 
     /* Each machine's board has its own widget. */
     args = ip53_args(tezro.cpu, "-device sgi-dm3,slot=widget-12");
-    refused(tezro.machine, args, "the DM3 of topology 'tezro-ip53' is at "
+    refused(tezro.machine, args, "the DM3 of 'tezro' is at "
             "widget-13, not widget-12");
     g_clear_pointer(&args, g_free);
     args = ip53_args(onyx350.cpu, "-device sgi-dm3,slot=widget-13");
-    refused(onyx350.machine, args, "the DM3 of topology 'onyx350-ip53' is at "
+    refused(onyx350.machine, args, "the DM3 of 'onyx350' is at "
             "widget-12, not widget-13");
     g_clear_pointer(&args, g_free);
     /* The guide lists the board for 2 and 4 processors only. */
     args = ip53_args(one_cpu, "-device sgi-dm3,slot=widget-13");
     refused(one, args,
-            "no source places the DM3 on topology 'tezro-one-processor'");
+            "no source places the DM3 on 'tezro' with 1 processor");
     g_clear_pointer(&args, g_free);
     /* The rack's slot and widget are unknown. */
     args = ip53_args(tezro.cpu, "-device sgi-dm3,slot=widget-13");
     refused(rack, args,
-            "no source places the DM3 on topology 'tezro-rack-ip53'");
+            "no source places the DM3 on 'tezro-rack' with 4 processors");
     g_clear_pointer(&args, g_free);
     /* A V12 and the board are exclusive on the Onyx 350. */
     args = ip53_args(onyx350.cpu,
@@ -546,7 +547,7 @@ static void test_refusals(void)
     args = ip53_args(tezro.cpu,
                      "-device sgi-dm3,slot=widget-13 "
                      "-device sgi-odyssey,slot=widget-13,product=v12");
-    refused(tezro.machine, args, "topology 'tezro-ip53' has no "
+    refused(tezro.machine, args, "topology 'tezro' has no "
             "graphics slot widget-13");
     g_clear_pointer(&args, g_free);
     /* One board per machine. */
@@ -575,23 +576,23 @@ static void test_other_machines(void)
                                      "-device sgi-dm3,slot=io2");
 
     refused("octane2", octane, "fits only the widget");
-    refused("onyx2,topology=onyx2-deskside",
+    refused("onyx2-deskside",
             "-smp 2 -m 128M -device sgi-dm3,slot=io2",
             "fits only the widget");
     /* Claiming the board is the machine's act, not a property. */
     refused("octane2", octane_claimed, "claimed");
-    refused("onyx2,topology=onyx2-deskside",
+    refused("onyx2-deskside",
             "-smp 2 -m 128M -device sgi-dm3,slot=io2,claimed=on", "claimed");
     refused("origin300", o300, "has no XIO slots");
-    refused("origin3000,topology=origin3200", o3k, "has no XIO slots");
+    refused("origin3200", o3k, "has no XIO slots");
     /* An I-brick's bridges are no X-brick's slots. */
-    refused("origin3000,topology=origin3200-with-ixbrick", ixbrick,
+    refused(ORIGIN3200_WITH_IXBRICK, ixbrick,
             "has no XIO slots");
 }
 
 /* The Origin 3000's X-brick: a node reads its XBridge's ports at widget w. */
 #define XBRICK_WIDGET(w) (SPACE_IO + (uint64_t)(w) * 0x1000000)
-#define XBRICK_ARGS "-M origin3000,topology=origin3200-xbrick -cpu R12000 " \
+#define XBRICK_ARGS "-M " ORIGIN3200_XBRICK " -cpu R12000 " \
     "-smp 8 -m 8192 -nodefaults -display none -S -bios "
 
 /*
@@ -682,7 +683,7 @@ static void xbrick_refused(const char *devices, const char *message)
     g_autofree char *args = g_strdup_printf(
         "-cpu R12000 -smp 8 -m 8192 -bios %s %s", prom_path, devices);
 
-    refused("origin3000,topology=origin3200-xbrick", args, message);
+    refused(ORIGIN3200_XBRICK, args, message);
 }
 
 /* Only the X-brick's four widgets take the board, and only one board. */
@@ -703,7 +704,7 @@ static void test_xbrick_refusals(void)
         g_autofree char *args = g_strdup_printf(
             "-cpu R12000 -smp 8 -m 8192 -bios %s", prom_path);
 
-        refused_device("origin3000,topology=origin3200-xbrick", args,
+        refused_device(ORIGIN3200_XBRICK, args,
                        "sgi-dm3,slot=widget- 8",
                        "takes the DM3 at widget-8, -9, -12 or -13, "
                        "not widget- 8");

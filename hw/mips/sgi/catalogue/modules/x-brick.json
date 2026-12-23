@@ -1,0 +1,34 @@
+{
+ "type": {
+  "name": "x-brick", "description": "an XIO expansion brick, its slots empty", "letter": "x", "nodes": 0,
+  "ports": ["a", "b"],
+  "processors": []
+ },
+ "root": "xbrick",
+ "records": [
+  {
+   "name": "x-brick", "product": "origin3000", "generation": "sn1",
+   "description": "an XIO expansion brick, its slots empty", "console": 0, "junk-uart": -1,
+   "node-populations": [],
+   "modules": [
+    {"id": "@-brick", "serial": "", "initial-module-number": 11, "controller-index": 0, "nodes": [], "brick-type": "X"}
+   ],
+   "nodes": [],
+   "routers": [],
+   "crossbars": [{"id": "@-xbridge-crossbar", "module-index": 0, "kind": "xbridge", "widget-revision": 2}],
+   "io-boards": [],
+   "controllers": [
+    {
+     "id": "@-l1", "module-index": 0, "kind": "l1",
+     "l1": {"profile": "vbrick", "revision": {"major": 1, "minor": 44, "patch": 0}}
+    }
+   ],
+   "xio-attachments": [
+    {"crossbar-index": 0, "widget": 14, "node-index": 0},
+    {"crossbar-index": 0, "widget": 15, "node-index": 0}
+   ],
+   "xio-slots": [],
+   "cables": []
+  }
+ ]
+}

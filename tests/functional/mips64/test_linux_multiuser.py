@@ -23,7 +23,7 @@ generic/gentoo/<sha>/gentoo-rootfs.img). Guarded by @skipBigDataTest()
 the same guards test_openbsd_net_transfer.py keeps.
 
 The machine matches the verified milestone boot: -M
-origin200,topology=origin200-dual -cpu R10000 -m 256 (128 MiB per node),
+origin200,nodes=2 -cpu R10000 -m 256 (128 MiB per node),
 -smp 4, -accel tcg,thread=multi, -snapshot
 so the 2 GiB disk stays read-only -- with the kernel now loaded through
 the real PROM's own netboot path rather than -kernel directly (lib_prom's

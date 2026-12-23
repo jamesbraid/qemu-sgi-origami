@@ -1,138 +1,201 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * Every machine query-sgi-machines says this emulator builds: each topology
- * with each of its processors in each population, composed as a launcher
- * composes it.
+ * Every standard size with each processor that comes in it, and the tests'
+ * compositions, as a launcher resolves them with check-sgi-machine.
  */
 #ifndef SGI_CONFIGURATIONS_H
 #define SGI_CONFIGURATIONS_H
 
+#include "libqtest.h"
+#include "qapi/error.h"
+#include "qemu/keyval.h"
 #include "qobject/qdict.h"
 #include "qobject/qlist.h"
 #include "qobject/qnum.h"
+#include "qobject/qstring.h"
+#include "sgi-compositions.h"
 
-/* The topologies of @machines, a query-sgi-machines answer: a new list. */
-static inline QList *sgi_described_topologies(QDict *machines)
+static inline QDict *sgi_check(QTestState *qts, QDict *arguments)
 {
-    QList *all = qlist_new();
-    const QListEntry *m, *t;
+    g_autoptr(QDict) reply = qtest_qmp(qts,
+        "{'execute':'check-sgi-machine','arguments':%p}",
+        qobject_ref(arguments));
 
-    QLIST_FOREACH_ENTRY(qdict_get_qlist(machines, "machines"), m) {
-        QLIST_FOREACH_ENTRY(qdict_get_qlist(qobject_to(QDict,
-                                qlist_entry_obj(m)), "topologies"), t) {
-            qlist_append_obj(all, qobject_ref(qlist_entry_obj(t)));
-        }
-    }
-    return all;
+    g_assert_true(qdict_haskey(reply, "return"));
+    return qobject_ref(qdict_get_qdict(reply, "return"));
 }
 
-/* The entries of @list a machine of @nodes node boards has. */
-static inline QList *sgi_configuration_fitted(QList *list, int64_t nodes)
+/* An -M value as check-sgi-machine's arguments. */
+static inline QDict *sgi_composition_arguments(const char *options)
 {
-    QList *fitted = qlist_new();
-    const QListEntry *e;
+    QDict *arguments = keyval_parse(options, "machine", NULL, &error_abort);
+    const QListEntry *m, *n;
 
-    QLIST_FOREACH_ENTRY(list, e) {
-        QDict *item = qobject_to(QDict, qlist_entry_obj(e));
+    QLIST_FOREACH_ENTRY(qdict_get_qlist(arguments, "modules"), m) {
+        QDict *module = qobject_to(QDict, qlist_entry_obj(m));
+        const char *partition = qdict_get_try_str(module, "partition");
 
-        if (qdict_get_try_int(item, "min-nodes", 1) <= nodes) {
-            qlist_append(fitted, qobject_ref(item));
+        if (partition) {
+            qdict_put_int(module, "partition", atoi(partition));
+        }
+        if (qdict_haskey(module, "nodes")) {
+            QList *nodes = qlist_new();
+
+            QLIST_FOREACH_ENTRY(qdict_get_qlist(module, "nodes"), n) {
+                qlist_append_int(nodes, atoi(qstring_get_str(
+                    qobject_to(QString, qlist_entry_obj(n)))));
+            }
+            qdict_put(module, "nodes", nodes);
         }
     }
-    return fitted;
+    return arguments;
 }
 
 /*
- * One machine: its "id" ("origin300.4-2", with the processor's id where the
- * topology takes several), "machine", "options" (the -M value), "cpu",
- * "smp", "nodes", "population", "memory" (per node), its "stores", "scsi-buses",
- * "networks" and "serial-lines", and its "topology" and "processor" records.
+ * One machine as a launch needs it: "arguments" are check-sgi-machine's and
+ * "configuration" its answer. NULL if the check refuses it.
  */
-static inline QDict *sgi_configuration(QDict *machine, QDict *topology,
-                                       QDict *processor, QList *population)
+static inline QDict *sgi_configuration(QTestState *qts, QDict *machine,
+                                       QDict *processor, const char *name,
+                                       const char *options, QDict *arguments)
 {
-    static const char *const fitted[] = {
-        "stores", "scsi-buses", "networks", "serial-lines"
+    static const char *const parts[] = {
+        "population", "stores", "scsi-buses", "networks", "serial-lines"
     };
-    const char *name = qdict_get_str(topology, "name");
-    const char *id = qdict_get_str(processor, "id");
-    int64_t nodes = qlist_size(population), smp = 0;
-    g_autoptr(GString) split = g_string_new(NULL);
+    g_autoptr(QDict) answer = sgi_check(qts, arguments);
+    QDict *found = qdict_get_qdict(answer, "configuration");
     g_autoptr(GString) label = g_string_new(name);
-    g_autofree char *options = NULL;
-    QDict *c = qdict_new();
     const QListEntry *e;
+    int64_t smp = 0;
+    QDict *c;
 
-    QLIST_FOREACH_ENTRY(population, e) {
+    if (!found) {
+        return NULL;
+    }
+    c = qdict_new();
+    QLIST_FOREACH_ENTRY(qdict_get_qlist(found, "population"), e) {
         int64_t cpus = qnum_get_int(qobject_to(QNum, qlist_entry_obj(e)));
 
-        g_string_append_printf(split, "%s%" PRId64, split->len ? ":" : "",
-                               cpus);
+        g_string_append_printf(label, "%c%" PRId64, smp ? '-' : '.', cpus);
         smp += cpus;
     }
-    g_string_append_printf(label, ".%s", split->str);
-    g_strdelimit(label->str + strlen(name), ":", '-');
-    if (qlist_size(qdict_get_qlist(topology, "processors")) > 1) {
-        g_string_append_printf(label, ".%s", id);
+    if (qlist_size(qdict_get_qlist(machine, "processors")) > 1) {
+        g_string_append_printf(label, ".%s", qdict_get_str(processor, "id"));
     }
-    options = g_strdup_printf(
-        "%s,topology=%s,nodes=%" PRId64 ",population=%s,processor=%s",
-        qdict_get_str(machine, "name"), name, nodes, split->str, id);
+    for (size_t i = 0; i < G_N_ELEMENTS(parts); i++) {
+        qdict_put(c, parts[i], qobject_ref(qdict_get_qlist(found, parts[i])));
+    }
     qdict_put_str(c, "id", label->str);
+    qdict_put_str(c, "name", name);
     qdict_put_str(c, "machine", qdict_get_str(machine, "name"));
+    qdict_put(c, "arguments", qobject_ref(arguments));
     qdict_put_str(c, "options", options);
     qdict_put_str(c, "cpu", qdict_get_str(processor, "cpu-type"));
     qdict_put_int(c, "smp", smp);
-    qdict_put_int(c, "nodes", nodes);
-    qdict_put(c, "population", qobject_ref(population));
+    qdict_put_int(c, "nodes", qlist_size(qdict_get_qlist(c, "population")));
     qdict_put(c, "memory", qobject_ref(qdict_get_qdict(processor, "memory")));
-    qdict_put(c, "topology", qobject_ref(topology));
     qdict_put(c, "processor", qobject_ref(processor));
-    for (size_t i = 0; i < G_N_ELEMENTS(fitted); i++) {
-        qdict_put(c, fitted[i], sgi_configuration_fitted(
-            qdict_get_qlist(topology, fitted[i]), nodes));
-    }
+    qdict_put(c, "configuration", qobject_ref(found));
     return c;
 }
 
-/* Every configuration of @machines, a query-sgi-machines answer. */
-static inline QList *sgi_configurations(QDict *machines)
+static inline void sgi_add_standard(QTestState *qts, QList *all,
+                                    QDict *machine)
 {
-    QList *all = qlist_new();
-    const QListEntry *m, *t, *p, *n;
+    const char *name = qdict_get_str(machine, "name");
+    const QListEntry *s, *p;
 
-    QLIST_FOREACH_ENTRY(qdict_get_qlist(machines, "machines"), m) {
-        QDict *machine = qobject_to(QDict, qlist_entry_obj(m));
+    QLIST_FOREACH_ENTRY(qdict_get_qlist(machine, "sizes"), s) {
+        QDict *size = qobject_to(QDict, qlist_entry_obj(s));
 
-        QLIST_FOREACH_ENTRY(qdict_get_qlist(machine, "topologies"), t) {
-            QDict *topology = qobject_to(QDict, qlist_entry_obj(t));
+        QLIST_FOREACH_ENTRY(qdict_get_qlist(machine, "processors"), p) {
+            QDict *processor = qobject_to(QDict, qlist_entry_obj(p));
+            const char *id = qdict_get_str(processor, "id");
+            int64_t nodes = qdict_get_int(size, "nodes");
+            g_autoptr(QDict) arguments = qdict_new();
+            g_autofree char *options = g_strdup_printf(
+                "%s,nodes=%" PRId64 ",processor=%s", name, nodes, id);
+            QDict *c;
 
-            QLIST_FOREACH_ENTRY(qdict_get_qlist(topology, "processors"), p) {
-                QDict *processor = qobject_to(QDict, qlist_entry_obj(p));
-                QList *populations = qdict_get_qlist(processor,
-                                                     "populations");
-
-                if (!populations) {
-                    populations = qdict_get_qlist(topology, "populations");
-                }
-                QLIST_FOREACH_ENTRY(populations, n) {
-                    qlist_append(all, sgi_configuration(
-                        machine, topology, processor,
-                        qobject_to(QList, qlist_entry_obj(n))));
-                }
+            qdict_put_str(arguments, "machine", name);
+            qdict_put_int(arguments, "smp", qdict_get_int(size, "smp"));
+            qdict_put_int(arguments, "nodes", nodes);
+            qdict_put_str(arguments, "processor", id);
+            c = sgi_configuration(qts, machine, processor, name, options,
+                                  arguments);
+            if (c) {
+                qlist_append(all, c);
+            } else {
+                g_assert_false(qdict_get_bool(processor, "default"));
             }
         }
     }
-    return all;
 }
 
-/* Every configuration the emulator under test reports. */
+static inline void sgi_add_composition(QTestState *qts, QList *all,
+                                       QList *machines, const char *id,
+                                       const char *options)
+{
+    g_autoptr(QDict) arguments = sgi_composition_arguments(options);
+    const QListEntry *m, *p;
+
+    QLIST_FOREACH_ENTRY(machines, m) {
+        QDict *machine = qobject_to(QDict, qlist_entry_obj(m));
+
+        if (!g_str_equal(qdict_get_str(machine, "name"),
+                         qdict_get_str(arguments, "machine"))) {
+            continue;
+        }
+        QLIST_FOREACH_ENTRY(qdict_get_qlist(machine, "processors"), p) {
+            QDict *processor = qobject_to(QDict, qlist_entry_obj(p));
+
+            if (qdict_get_bool(processor, "default")) {
+                QDict *c = sgi_configuration(qts, machine, processor, id,
+                                             options, arguments);
+
+                g_assert_nonnull(c);
+                qdict_put_str(c, "id", id);
+                qlist_append(all, c);
+            }
+        }
+    }
+}
+
+/* Every configuration the emulator under test reports, and the others. */
 static inline QList *sgi_query_configurations(QTestState *qts)
 {
-    QDict *reply = qtest_qmp(qts, "{'execute':'query-sgi-machines'}");
-    QList *all = sgi_configurations(qdict_get_qdict(reply, "return"));
+    static const struct {
+        const char *id, *options;
+    } compositions[] = {
+        { "origin200-gigachannel", ORIGIN200_GIGACHANNEL },
+        { "origin200-gigachannel-loopback", ORIGIN200_GIGACHANNEL_LOOPBACK },
+        { "origin300-pci-expansion", ORIGIN300_PCI_EXPANSION },
+        { "origin300-numalink-pci-expansion",
+          ORIGIN300_NUMALINK_PCI_EXPANSION },
+        { "origin3200-two-ibricks", ORIGIN3200_TWO_IBRICKS },
+        { "origin3200-with-ixbrick", ORIGIN3200_WITH_IXBRICK },
+        { "origin3200-with-pbrick", ORIGIN3200_WITH_PBRICK },
+        { "origin3200-with-pxbrick", ORIGIN3200_WITH_PXBRICK },
+        { "origin3200-xbrick", ORIGIN3200_XBRICK },
+        { "origin3400-two-partitions", ORIGIN3400_TWO_PARTITIONS },
+        { "origin3400-two-routers", ORIGIN3400_TWO_ROUTERS },
+        { "origin3800-high-bandwidth", ORIGIN3800_HIGH_BANDWIDTH },
+        { "origin3900-memory-node", ORIGIN3900_MEMORY_NODE },
+        { "origin3900-with-ixbrick", ORIGIN3900_WITH_IXBRICK },
+    };
+    g_autoptr(QDict) reply = qtest_qmp(qts, "{'execute':'query-sgi-machines'}");
+    QList *machines = qdict_get_qlist(qdict_get_qdict(reply, "return"),
+                                      "machines");
+    QList *all = qlist_new();
+    const QListEntry *m;
 
-    qobject_unref(reply);
+    QLIST_FOREACH_ENTRY(machines, m) {
+        sgi_add_standard(qts, all, qobject_to(QDict, qlist_entry_obj(m)));
+    }
+    for (size_t i = 0; i < G_N_ELEMENTS(compositions); i++) {
+        sgi_add_composition(qts, all, machines, compositions[i].id,
+                            compositions[i].options);
+    }
     return all;
 }
 

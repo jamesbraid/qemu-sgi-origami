@@ -11,7 +11,7 @@ Used in :ref:`sgi-ip35` (Origin 300 and Fuel), :ref:`sgi-ip53` (Origin
 module (:doc:`pci-expansion`) and :term:`NUMAlink` module
 (:ref:`sgi-bricks-numalink-module`), and the Origin 3000 and Onyx 3000
 C-, I-, N-, V-, R- and CX-bricks (:ref:`sgi-bricks`), which the
-``origin3000`` machine's topologies build.
+machines of that family build.
 
 .. seealso::
 

@@ -130,7 +130,7 @@ static const uint64_t window_offset[8] = {
 #define MEM_PLANT_NODE1     0x5555666677778888ULL
 
 #define MACHINE_DUAL \
-    "-M origin200,topology=origin200-dual -m 128M " \
+    "-M origin200,nodes=2 -m 128M " \
     "-smp 4"
 
 /*
@@ -550,7 +550,7 @@ static void test_link_status_follows_the_fabric(const void *data)
                     ==, NI_STATUS_LINK_UP);
 
     /* A link that came up and then went down failed: reason bit zero. */
-    cable_set_down(qts, "peer-craylink", true);
+    cable_set_down(qts, "node0-0-node1-0-cable", true);
     g_assert_cmphex(qtest_readq(qts, HUB_BY_NODE + NI_STATUS) &
                     NI_STATUS_LINK, ==, 0);
     g_assert_cmphex(qtest_readq(qts, hub1 + NI_STATUS) & NI_STATUS_LINK,
@@ -564,7 +564,7 @@ static void test_link_status_follows_the_fabric(const void *data)
     g_assert_cmphex(qtest_readq(qts, HUB_BY_NODE + NI_STATUS) &
                     NI_STATUS_LINK, ==, NI_STATUS_NEVER_OUT_OF_RESET);
 
-    cable_set_down(qts, "peer-craylink", false);
+    cable_set_down(qts, "node0-0-node1-0-cable", false);
     g_assert_cmphex(qtest_readq(qts, HUB_BY_NODE + NI_STATUS) &
                     NI_STATUS_LINK, ==, NI_STATUS_LINK_UP);
 

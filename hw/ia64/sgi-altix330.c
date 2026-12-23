@@ -132,7 +132,8 @@ static void altix330_init(MachineState *machine)
         error_setg(&error_fatal,
                    "altix330: direct kernel loading is not supported");
     }
-    sgi_selection_check(&s->selection, machine, "altix330", 1, &error_fatal);
+    sgi_machine_build_free(sgi_selection_build(&s->selection, machine,
+                                               &error_fatal));
     flash_node = sgi_storage_node(s->storage, "node0-flash");
     if (flash_node) {
         /* A bound node0-flash holds the PROM itself, so -bios is refused. */
@@ -212,10 +213,10 @@ static void altix330_init(MachineState *machine)
     altix330_add_ide(s, pic);
 }
 
-static const char *const altix330_valid_cpu_types[] = {
-    "madison-1600-3m-ia64-cpu",
-    NULL
-};
+static void altix330_instance_init(Object *obj)
+{
+    sgi_selection_init(MACHINE(obj));
+}
 
 static void altix330_finalize(Object *obj)
 {
@@ -226,13 +227,9 @@ static void altix330_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
 
-    mc->desc = "SGI Altix 330";
+    sgi_selection_class_init(oc, offsetof(Altix330State, selection),
+                             "-ia64-cpu");
     mc->init = altix330_init;
-    mc->default_cpu_type = "madison-1600-3m-ia64-cpu";
-    mc->valid_cpu_types = altix330_valid_cpu_types;
-    mc->default_cpus = 1;
-    mc->min_cpus = 1;
-    mc->max_cpus = 2;
     mc->default_ram_size = 2 * GiB;
     mc->default_ram_id = "altix330.ram";
     mc->no_floppy = true;
@@ -246,14 +243,13 @@ static void altix330_class_init(ObjectClass *oc, const void *data)
         offsetof(Altix330State, identity), NULL);
     sgi_storage_class_add_property(oc, offsetof(Altix330State, storage),
                                    "node0-flash");
-    sgi_selection_class_add_properties(oc,
-        offsetof(Altix330State, selection));
 }
 
 static const TypeInfo altix330_type = {
     .name = TYPE_ALTIX330_MACHINE,
     .parent = TYPE_MACHINE,
     .instance_size = sizeof(Altix330State),
+    .instance_init = altix330_instance_init,
     .instance_finalize = altix330_finalize,
     .class_init = altix330_class_init,
 };

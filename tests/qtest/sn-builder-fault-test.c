@@ -7,7 +7,7 @@
  * all to probe generic QOM/HMP behavior, so leaving "activate" off makes
  * mc->init a no-op there, the same as the "none" machine.
  * SGIMachineClass.test_topology hands each fixture's topology straight to
- * sgi_machine_init, bypassing the topology= name lookup, since the compiled
+ * sgi_machine_init, bypassing the machine-name lookup, since the compiled
  * catalogue never carries a fixture's own descriptor.
  *
  * This file used to also carry sn-builder-fault-test, a fixture that called
@@ -35,12 +35,14 @@
 #include "hw/core/qdev-clock.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/sysbus.h"
+#include "hw/mips/sgi/sgi-machines.h"
 #include "hw/mips/sgi/sn-machine.h"
 #include "hw/mips/sgi/sn1-node.h"
 #include "hw/mips/sgi/sn1-fabric.h"
 #include "hw/misc/sgi-sn1-router.h"
 #include "system/memory.h"
 #include "cpu.h"
+#include "sgi-compositions.h"
 
 /*
  * Fixture lists are built once at type registration and live as long as the
@@ -534,7 +536,7 @@ static SGIModelTopology console_test_topology = {
  * topology is console_test_topology, so an activated instance goes through
  * the real node, bridge and IOC3 construction sgi_machine_
  * compute_serial_line() feeds, instead of a validator-only stand-in.
- * test_topology bypasses the topology= name lookup, since the compiled
+ * test_topology bypasses the machine-name lookup, since the compiled
  * catalogue never carries a fixture's own descriptor.
  *
  * "activate" turns on the real builder the way every other qtest-only
@@ -2993,7 +2995,6 @@ static SGIModelController origin300_config_unused_controller = {
 static SGIModelControllerList origin300_config_unused_controllers = {
     .value = &origin300_config_unused_controller,
 };
-static bool origin300_config_unused_l1;
 static bool origin300_config_activate;
 static void (*origin300_config_parent_init)(MachineState *machine);
 
@@ -3005,26 +3006,36 @@ static void origin300_config_set_activate(Object *obj, bool value, Error **errp)
 static void origin300_config_set_unused_l1(Object *obj, bool value,
                                            Error **errp)
 {
-    origin300_config_unused_l1 = value;
+    if (value) {
+        origin300_config_unused_controller.l1 = &origin300_config_l1;
+        origin300_config_controllers.next =
+            &origin300_config_unused_controllers;
+    }
 }
 
 static void origin300_config_init(MachineState *machine)
 {
     if (origin300_config_activate) {
-        if (origin300_config_unused_l1) {
-            origin300_config_unused_controller.l1 = &origin300_config_l1;
-            origin300_config_controllers.next =
-                &origin300_config_unused_controllers;
-        }
         origin300_config_parent_init(machine);
     }
+}
+
+/* The record of an Origin 300: two chassis of @modules, or the default. */
+static const SGIModelTopology *origin300_record(SGIModuleList *modules)
+{
+    SGIMachineRequest request = {
+        .modules = modules, .cpus = modules ? 4 : 0,
+    };
+
+    return sgi_machine_build_or_error("origin300", &request,
+                                      &error_abort)->record;
 }
 
 static void origin300_config_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
     SGIMachineClass *smc = SGI_MACHINE_CLASS(oc);
-    const SGIModelTopology *source = sgi_model_find_topology("origin300");
+    const SGIModelTopology *source = origin300_record(NULL);
 
     origin300_config_topology = *source;
     origin300_config_topology.name = (char *)"sn-builder-origin300-config-test";
@@ -3135,7 +3146,7 @@ static void expansion_test_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
     SGIMachineClass *smc = SGI_MACHINE_CLASS(oc);
-    const SGIModelTopology *compute = sgi_model_find_topology("origin300");
+    const SGIModelTopology *compute = origin300_record(NULL);
     SGIModelTopology *t = g_memdup2(compute, sizeof(*t));
     SGIModelModule *module = g_new0(SGIModelModule, 1);
     SGIModelController *controller = g_new0(SGIModelController, 1);
@@ -3225,16 +3236,8 @@ static void expansion_test_class_init(ObjectClass *oc, const void *data)
     management->attachments->value->owner = 1;
     t->l1_management = management;
     smc->test_topology = t;
-    smc->product = "origin300";
-    smc->default_topology = "origin300";
     mc->desc = "synthetic Origin 300 expansion builder fixture";
     mc->init = expansion_test_machine_init;
-    mc->valid_cpu_types = bedrock_test_r14000_cpu_types;
-    mc->default_cpus = sgi_machine_topology_default_cpus(compute);
-    mc->min_cpus = mc->default_cpus;
-    mc->max_cpus = sgi_machine_product_max_cpus("origin300");
-    sgi_machine_class_set_default_ram(
-        mc, sgi_machine_topology_default_ram(compute));
     mc->default_ram_id = "sn-builder-expansion-test.ram";
     object_class_property_add_bool(oc, "activate", NULL,
                                    expansion_test_set_activate);
@@ -3250,9 +3253,28 @@ static void expansion_test_class_init(ObjectClass *oc, const void *data)
 
 static const TypeInfo expansion_test_type = {
     .name = TYPE_SN_BUILDER_EXPANSION_TEST,
-    .parent = TYPE_SGI_SN_MACHINE,
+    .parent = MACHINE_TYPE_NAME("origin300"),
     .class_init = expansion_test_class_init,
 };
+
+/* Two Origin 300s and a PCI expansion module on a NUMAlink module. */
+static const SGIModelTopology *routed_memory_source(void)
+{
+    static const char *const fitted[][2] = {
+        { "origin300-module", "1" }, { "origin300-module", "2" },
+        { "pci-expansion-module", "3" }, { "numalink-module", "20" },
+    };
+    SGIModuleList *modules = NULL, **tail = &modules;
+
+    for (unsigned i = 0; i < ARRAY_SIZE(fitted); i++) {
+        SGIModule *module = g_new0(SGIModule, 1);
+
+        module->type = g_strdup(fitted[i][0]);
+        module->at = g_strdup(fitted[i][1]);
+        QAPI_LIST_APPEND(tail, module);
+    }
+    return origin300_record(modules);
+}
 
 /* QMP has no child-release command. Keep this operation test-only. */
 static bool routed_cleanup_activate;
@@ -3278,9 +3300,9 @@ static void routed_cleanup_release_child(Object *obj, const char *value,
     Object *child = parent ?
         object_resolve_path_component(parent, value) : NULL;
 
-    if (!child || (!g_str_equal(value, "master-route") &&
-                   !g_str_equal(value, "slave-route") &&
-                   !g_str_equal(value, "expansion-cable") &&
+    if (!child || (!g_str_equal(value, ROUTED_NODE0_CABLE) &&
+                   !g_str_equal(value, ROUTED_NODE1_CABLE) &&
+                   !g_str_equal(value, ROUTED_EXPANSION_CABLE) &&
                    !g_str_equal(value, "router"))) {
         error_setg(errp, "unsupported cleanup child '%s'", value);
         return;
@@ -3292,6 +3314,7 @@ static void routed_cleanup_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
 
+    SGI_MACHINE_CLASS(oc)->test_topology = routed_memory_source();
     routed_cleanup_parent_init = mc->init;
     mc->init = routed_cleanup_init;
     object_class_property_add_bool(oc, "activate", NULL,
@@ -3304,6 +3327,41 @@ static const TypeInfo routed_cleanup_type = {
     .name = MACHINE_TYPE_NAME("sn-builder-routed-cleanup-test"),
     .parent = MACHINE_TYPE_NAME("origin300"),
     .class_init = routed_cleanup_class_init,
+};
+
+/* Keep the probe admission confined to an explicit test machine. */
+static bool memory_test_activate;
+static void (*memory_test_parent_init)(MachineState *machine);
+
+static void memory_test_set_activate(Object *obj, bool value, Error **errp)
+{
+    memory_test_activate = value;
+}
+
+static void memory_test_init(MachineState *machine)
+{
+    if (memory_test_activate) {
+        memory_test_parent_init(machine);
+    }
+}
+
+static void memory_test_class_init(ObjectClass *oc, const void *data)
+{
+    MachineClass *mc = MACHINE_CLASS(oc);
+
+    SGI_MACHINE_CLASS(oc)->test_topology = routed_memory_source();
+    memory_test_parent_init = mc->init;
+    mc->init = memory_test_init;
+    mc->desc = "Routed CPU memory test fixture";
+    machine_class_allow_dynamic_sysbus_dev(mc, "sgi-board-test-fixture");
+    object_class_property_add_bool(oc, "activate", NULL,
+                                   memory_test_set_activate);
+}
+
+static const TypeInfo memory_test_type = {
+    .name = MACHINE_TYPE_NAME("sn1-memory-test"),
+    .parent = MACHINE_TYPE_NAME("origin300"),
+    .class_init = memory_test_class_init,
 };
 
 /* Synthetic two-router chain; it makes no product-topology claim. */
@@ -3326,8 +3384,7 @@ static void routed_memory_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
     SGIMachineClass *smc = SGI_MACHINE_CLASS(oc);
-    const SGIModelTopology *source = sgi_model_find_topology(
-        "origin300-numalink-pci-expansion");
+    const SGIModelTopology *source = routed_memory_source();
     SGIModelTopology *t = g_memdup2(source, sizeof(*t));
     SGIModelNodeList **node_tail = &t->nodes;
     SGIModelModuleList **module_tail = &t->modules;
@@ -3399,7 +3456,7 @@ static void routed_memory_class_init(ObjectClass *oc, const void *data)
             SGIModelLinkEnd *endpoint =
                 g_memdup2(end->value, sizeof(*endpoint));
 
-            if (g_str_equal(cable->name, "slave-route") &&
+            if (g_str_equal(cable->name, ROUTED_NODE1_CABLE) &&
                 endpoint->kind == SGI_MODEL_LINK_END_KIND_ROUTER) {
                 endpoint->index = 1;
             }
@@ -3475,9 +3532,9 @@ static void routed_memory_public_class_init(ObjectClass *oc, const void *data)
                 g_memdup2(end->value, sizeof(*endpoint));
 
             if (endpoint->kind == SGI_MODEL_LINK_END_KIND_ROUTER) {
-                if (g_str_equal(cable->name, "master-route")) {
+                if (g_str_equal(cable->name, ROUTED_NODE0_CABLE)) {
                     endpoint->port = 2;
-                } else if (g_str_equal(cable->name, "slave-route")) {
+                } else if (g_str_equal(cable->name, ROUTED_NODE1_CABLE)) {
                     endpoint->port = 3;
                 } else if (g_str_equal(cable->name, "inter-router")) {
                     endpoint->port = endpoint->index ? 7 : 5;
@@ -3626,6 +3683,7 @@ static void sn_builder_fault_test_register_types(void)
     type_register_static(&origin300_config_type);
     type_register_static(&expansion_test_type);
     type_register_static(&routed_cleanup_type);
+    type_register_static(&memory_test_type);
     type_register_static(&routed_memory_type);
     type_register_static(&routed_memory_public_type);
 }

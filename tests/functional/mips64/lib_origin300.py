@@ -68,8 +68,8 @@ def _run_machine_init(args):
         raise RuntimeError(f'{tool} failed: {result.stderr.strip()}')
 
 
-def _create_boot_flash(firmware_path, topology, populations, scratch):
-    """Create a new machine's state for topology with populations, the
+def _create_boot_flash(firmware_path, populations, scratch):
+    """Create a new machine's state for populations, the
     per-node processor counts, in scratch/origin300-state, replacing any
     an earlier launch made there. Returns each node's boot flash path.
 
@@ -86,7 +86,7 @@ def _create_boot_flash(firmware_path, topology, populations, scratch):
     shutil.rmtree(state, ignore_errors=True)
     _run_machine_init([
         '--machine',
-        f'origin300,topology={topology},nodes={len(populations)},'
+        f'origin300,nodes={len(populations)},'
         f'population={":".join(map(str, populations))}',
         '--boot-prom', firmware_path, state])
 
@@ -121,9 +121,8 @@ def launch_args(firmware_path, cpus, scratch):
     same idiom test_sn0_port_reset.py and test_sn0_elsc_reset.py use for
     origin200,debug-leds=off.
     """
-    boot_flash, = _create_boot_flash(firmware_path, 'origin300', (cpus,),
-                                     scratch)
-    return _launch_args(boot_flash, cpus)
+    flashes = _create_boot_flash(firmware_path, (cpus,), scratch)
+    return _launch_args(flashes[0], cpus)
 
 
 def _launch_args(boot_flash, cpus):
@@ -141,7 +140,7 @@ def _launch_args(boot_flash, cpus):
 
 def launch_args_two_chassis(firmware_path, populations, scratch):
     """The -M property string and argv fragment for the two-chassis
-    Origin 300 (topology=origin300-two-chassis), each chassis with its
+    Origin 300, each chassis with its
     own boot flash seeded for its own processor count.
 
     populations is the per-node processor counts in node order, (4, 4)
@@ -150,11 +149,10 @@ def launch_args_two_chassis(firmware_path, populations, scratch):
     NETWORK_MAC. Node 1's L1 console is serial line 5, left unconnected
     here; the master's is line 0.
     """
-    flashes = _create_boot_flash(firmware_path, 'origin300-two-chassis',
-                                 populations, scratch)
+    flashes = _create_boot_flash(firmware_path, populations, scratch)
     machine, argv = _launch_args(flashes[0], populations[0])
 
-    machine = ','.join([machine, 'topology=origin300-two-chassis',
+    machine = ','.join([machine, f'nodes={len(populations)}',
                         'population=' + ':'.join(map(str, populations))])
     argv[argv.index('-m') + 1] = '1024M'
     argv[argv.index('-smp') + 1] = str(sum(populations))

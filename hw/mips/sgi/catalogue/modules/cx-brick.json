@@ -1,0 +1,455 @@
+{
+ "type": {
+  "name": "cx-brick", "description": "an Origin 3900 Cx-brick: four node boards and a router", "letter": "c",
+  "nodes": 4,
+  "ports": ["1", "6", "7", "8", "xio0", "xio1", "xio2", "xio3"],
+  "processors": [
+   {
+    "id": "r16000-700mhz-8mb", "default": true, "cpu-type": "R16000", "clock-hz": 700000000, "cache-mib": 8,
+    "cpus-per-node": [4, 0],
+    "memory": {"accepted-mib": [1024, 2048, 3072, 4096, 5120, 6144, 7168, 8192], "default-mib": 2048}
+   },
+   {
+    "id": "r16000-1000mhz-16mb", "default": false, "cpu-type": "R16000", "clock-hz": 1000000000, "cache-mib": 16,
+    "cpus-per-node": [4, 0],
+    "memory": {"accepted-mib": [1024, 2048, 3072, 4096, 5120, 6144, 7168, 8192], "default-mib": 2048}
+   }
+  ]
+ },
+ "root": "cx",
+ "records": [
+  {
+   "name": "cx-brick", "product": "origin3000", "generation": "sn1",
+   "description": "an Origin 3900 Cx-brick: four node boards and a router", "console": 0, "junk-uart": -1,
+   "ip35-firmware": {"machine-type": 0, "cpu-mode-word": 1419554181},
+   "board": "ip53",
+   "node-populations": [],
+   "modules": [
+    {"id": "@-chassis", "serial": "", "initial-module-number": 7, "controller-index": 0, "nodes": [0, 1, 2, 3]}
+   ],
+   "nodes": [
+    {
+     "id": "@-node0-bedrock", "module-index": 0, "slot": 0, "asic-kind": "bedrock",
+     "identity": {
+      "serial": 89358092029440, "i2c-controller": false, "system-controller": false, "ni-revision": 2,
+      "widget-revision": 2, "clock-hz": 200000000
+     },
+     "cpu-slots": [
+      {
+       "interface": 0, "slot": 0,
+       "assembly": {
+        "id": "r16000-700mhz-8mb", "kind": "R16000", "clock-hz": 700000000, "cache-mib": 8, "mode-bits": 10268037
+       }
+      },
+      {
+       "interface": 0, "slot": 1,
+       "assembly": {
+        "id": "r16000-700mhz-8mb", "kind": "R16000", "clock-hz": 700000000, "cache-mib": 8, "mode-bits": 10268037
+       }
+      },
+      {
+       "interface": 1, "slot": 0,
+       "assembly": {
+        "id": "r16000-700mhz-8mb", "kind": "R16000", "clock-hz": 700000000, "cache-mib": 8, "mode-bits": 10268037
+       }
+      },
+      {
+       "interface": 1, "slot": 1,
+       "assembly": {
+        "id": "r16000-700mhz-8mb", "kind": "R16000", "clock-hz": 700000000, "cache-mib": 8, "mode-bits": 10268037
+       }
+      }
+     ],
+     "bank-mib": [1024, 1024, 0, 0, 0, 0, 0, 0],
+     "accepted-memory-mib": [1024, 2048, 3072, 4096, 5120, 6144, 7168, 8192],
+     "flash": {"kind": "am29f080", "size": 1476264},
+     "slave-role": false,
+     "bedrock": {"board-id-word": 1, "local-region": 0, "initiator-region": 0, "installed-bank-mask": 3},
+     "board-kind": "ip53-cx"
+    },
+    {
+     "id": "@-node1-bedrock", "module-index": 0, "slot": 1, "asic-kind": "bedrock",
+     "identity": {
+      "serial": 89358092029441, "i2c-controller": false, "system-controller": false, "ni-revision": 2,
+      "widget-revision": 2, "clock-hz": 200000000
+     },
+     "cpu-slots": [
+      {
+       "interface": 0, "slot": 0,
+       "assembly": {
+        "id": "r16000-700mhz-8mb", "kind": "R16000", "clock-hz": 700000000, "cache-mib": 8, "mode-bits": 10268037
+       }
+      },
+      {
+       "interface": 0, "slot": 1,
+       "assembly": {
+        "id": "r16000-700mhz-8mb", "kind": "R16000", "clock-hz": 700000000, "cache-mib": 8, "mode-bits": 10268037
+       }
+      },
+      {
+       "interface": 1, "slot": 0,
+       "assembly": {
+        "id": "r16000-700mhz-8mb", "kind": "R16000", "clock-hz": 700000000, "cache-mib": 8, "mode-bits": 10268037
+       }
+      },
+      {
+       "interface": 1, "slot": 1,
+       "assembly": {
+        "id": "r16000-700mhz-8mb", "kind": "R16000", "clock-hz": 700000000, "cache-mib": 8, "mode-bits": 10268037
+       }
+      }
+     ],
+     "bank-mib": [1024, 1024, 0, 0, 0, 0, 0, 0],
+     "accepted-memory-mib": [1024, 2048, 3072, 4096, 5120, 6144, 7168, 8192],
+     "flash": {"kind": "am29f080", "size": 1476264},
+     "slave-role": true,
+     "bedrock": {"board-id-word": 1, "local-region": 0, "initiator-region": 0, "installed-bank-mask": 3},
+     "board-kind": "ip53-cx"
+    },
+    {
+     "id": "@-node2-bedrock", "module-index": 0, "slot": 2, "asic-kind": "bedrock",
+     "identity": {
+      "serial": 89358092029442, "i2c-controller": false, "system-controller": false, "ni-revision": 2,
+      "widget-revision": 2, "clock-hz": 200000000
+     },
+     "cpu-slots": [
+      {
+       "interface": 0, "slot": 0,
+       "assembly": {
+        "id": "r16000-700mhz-8mb", "kind": "R16000", "clock-hz": 700000000, "cache-mib": 8, "mode-bits": 10268037
+       }
+      },
+      {
+       "interface": 0, "slot": 1,
+       "assembly": {
+        "id": "r16000-700mhz-8mb", "kind": "R16000", "clock-hz": 700000000, "cache-mib": 8, "mode-bits": 10268037
+       }
+      },
+      {
+       "interface": 1, "slot": 0,
+       "assembly": {
+        "id": "r16000-700mhz-8mb", "kind": "R16000", "clock-hz": 700000000, "cache-mib": 8, "mode-bits": 10268037
+       }
+      },
+      {
+       "interface": 1, "slot": 1,
+       "assembly": {
+        "id": "r16000-700mhz-8mb", "kind": "R16000", "clock-hz": 700000000, "cache-mib": 8, "mode-bits": 10268037
+       }
+      }
+     ],
+     "bank-mib": [1024, 1024, 0, 0, 0, 0, 0, 0],
+     "accepted-memory-mib": [1024, 2048, 3072, 4096, 5120, 6144, 7168, 8192],
+     "flash": {"kind": "am29f080", "size": 1476264},
+     "slave-role": true,
+     "bedrock": {"board-id-word": 1, "local-region": 0, "initiator-region": 0, "installed-bank-mask": 3},
+     "board-kind": "ip53-cx"
+    },
+    {
+     "id": "@-node3-bedrock", "module-index": 0, "slot": 3, "asic-kind": "bedrock",
+     "identity": {
+      "serial": 89358092029443, "i2c-controller": false, "system-controller": false, "ni-revision": 2,
+      "widget-revision": 2, "clock-hz": 200000000
+     },
+     "cpu-slots": [
+      {
+       "interface": 0, "slot": 0,
+       "assembly": {
+        "id": "r16000-700mhz-8mb", "kind": "R16000", "clock-hz": 700000000, "cache-mib": 8, "mode-bits": 10268037
+       }
+      },
+      {
+       "interface": 0, "slot": 1,
+       "assembly": {
+        "id": "r16000-700mhz-8mb", "kind": "R16000", "clock-hz": 700000000, "cache-mib": 8, "mode-bits": 10268037
+       }
+      },
+      {
+       "interface": 1, "slot": 0,
+       "assembly": {
+        "id": "r16000-700mhz-8mb", "kind": "R16000", "clock-hz": 700000000, "cache-mib": 8, "mode-bits": 10268037
+       }
+      },
+      {
+       "interface": 1, "slot": 1,
+       "assembly": {
+        "id": "r16000-700mhz-8mb", "kind": "R16000", "clock-hz": 700000000, "cache-mib": 8, "mode-bits": 10268037
+       }
+      }
+     ],
+     "bank-mib": [1024, 1024, 0, 0, 0, 0, 0, 0],
+     "accepted-memory-mib": [1024, 2048, 3072, 4096, 5120, 6144, 7168, 8192],
+     "flash": {"kind": "am29f080", "size": 1476264},
+     "slave-role": true,
+     "bedrock": {"board-id-word": 1, "local-region": 0, "initiator-region": 0, "installed-bank-mask": 3},
+     "board-kind": "ip53-cx"
+    }
+   ],
+   "routers": [
+    {
+     "id": "@-router", "module-index": 0, "slot": 0, "part": 12311, "revision": 1, "chip-inputs": 0,
+     "serial": 89358092030464, "synthetic-diagnostics": true,
+     "node-ports": [2, 3, 4, 5]
+    }
+   ],
+   "crossbars": [],
+   "io-boards": [],
+   "controllers": [
+    {
+     "id": "@-l1", "module-index": 0, "kind": "l1",
+     "l1": {
+      "reported-type": 54,
+      "revision": {"major": 1, "minor": 44, "patch": 0},
+      "cpu-context": {"cpu-mode-word": 1419554181, "cpu-clock-hz": 700000000, "hub-clock-hz": 200000000}
+     },
+     "owner": "module", "profile": "cx-brick"
+    }
+   ],
+   "xio-attachments": [],
+   "xio-slots": [],
+   "cables": [
+    {
+     "name": "@-node0-router-link", "kind": "midplane",
+     "ends": [{"kind": "router", "index": 0, "port": 2}, {"kind": "node", "index": 0, "port": 0}]
+    },
+    {
+     "name": "@-node1-router-link", "kind": "midplane",
+     "ends": [{"kind": "router", "index": 0, "port": 3}, {"kind": "node", "index": 1, "port": 0}]
+    },
+    {
+     "name": "@-node2-router-link", "kind": "midplane",
+     "ends": [{"kind": "router", "index": 0, "port": 4}, {"kind": "node", "index": 2, "port": 0}]
+    },
+    {
+     "name": "@-node3-router-link", "kind": "midplane",
+     "ends": [{"kind": "router", "index": 0, "port": 5}, {"kind": "node", "index": 3, "port": 0}]
+    }
+   ]
+  },
+  {
+   "name": "cx-brick", "product": "origin3000", "generation": "sn1",
+   "description": "an Origin 3900 Cx-brick: four node boards and a router", "console": 0, "junk-uart": -1,
+   "ip35-firmware": {"machine-type": 0, "cpu-mode-word": 1257091973},
+   "board": "ip59",
+   "node-populations": [],
+   "modules": [
+    {"id": "@-chassis", "serial": "", "initial-module-number": 7, "controller-index": 0, "nodes": [0, 1, 2, 3]}
+   ],
+   "nodes": [
+    {
+     "id": "@-node0-bedrock", "module-index": 0, "slot": 0, "asic-kind": "bedrock",
+     "identity": {
+      "serial": 89358092029440, "i2c-controller": false, "system-controller": false, "ni-revision": 2,
+      "widget-revision": 2, "clock-hz": 200000000
+     },
+     "cpu-slots": [
+      {
+       "interface": 0, "slot": 0,
+       "assembly": {
+        "id": "r16000-1000mhz-16mb", "kind": "R16000", "clock-hz": 1000000000, "cache-mib": 16, "mode-bits": 15577989,
+        "cache-clock-hz": 333000000
+       }
+      },
+      {
+       "interface": 0, "slot": 1,
+       "assembly": {
+        "id": "r16000-1000mhz-16mb", "kind": "R16000", "clock-hz": 1000000000, "cache-mib": 16, "mode-bits": 15577989,
+        "cache-clock-hz": 333000000
+       }
+      },
+      {
+       "interface": 1, "slot": 0,
+       "assembly": {
+        "id": "r16000-1000mhz-16mb", "kind": "R16000", "clock-hz": 1000000000, "cache-mib": 16, "mode-bits": 15577989,
+        "cache-clock-hz": 333000000
+       }
+      },
+      {
+       "interface": 1, "slot": 1,
+       "assembly": {
+        "id": "r16000-1000mhz-16mb", "kind": "R16000", "clock-hz": 1000000000, "cache-mib": 16, "mode-bits": 15577989,
+        "cache-clock-hz": 333000000
+       }
+      }
+     ],
+     "bank-mib": [1024, 1024, 0, 0, 0, 0, 0, 0],
+     "accepted-memory-mib": [1024, 2048, 3072, 4096, 5120, 6144, 7168, 8192],
+     "flash": {"kind": "am29f080", "size": 1476264},
+     "slave-role": false,
+     "bedrock": {"board-id-word": 1, "local-region": 0, "initiator-region": 0, "installed-bank-mask": 3},
+     "board-kind": "ip53-cx"
+    },
+    {
+     "id": "@-node1-bedrock", "module-index": 0, "slot": 1, "asic-kind": "bedrock",
+     "identity": {
+      "serial": 89358092029441, "i2c-controller": false, "system-controller": false, "ni-revision": 2,
+      "widget-revision": 2, "clock-hz": 200000000
+     },
+     "cpu-slots": [
+      {
+       "interface": 0, "slot": 0,
+       "assembly": {
+        "id": "r16000-1000mhz-16mb", "kind": "R16000", "clock-hz": 1000000000, "cache-mib": 16, "mode-bits": 15577989,
+        "cache-clock-hz": 333000000
+       }
+      },
+      {
+       "interface": 0, "slot": 1,
+       "assembly": {
+        "id": "r16000-1000mhz-16mb", "kind": "R16000", "clock-hz": 1000000000, "cache-mib": 16, "mode-bits": 15577989,
+        "cache-clock-hz": 333000000
+       }
+      },
+      {
+       "interface": 1, "slot": 0,
+       "assembly": {
+        "id": "r16000-1000mhz-16mb", "kind": "R16000", "clock-hz": 1000000000, "cache-mib": 16, "mode-bits": 15577989,
+        "cache-clock-hz": 333000000
+       }
+      },
+      {
+       "interface": 1, "slot": 1,
+       "assembly": {
+        "id": "r16000-1000mhz-16mb", "kind": "R16000", "clock-hz": 1000000000, "cache-mib": 16, "mode-bits": 15577989,
+        "cache-clock-hz": 333000000
+       }
+      }
+     ],
+     "bank-mib": [1024, 1024, 0, 0, 0, 0, 0, 0],
+     "accepted-memory-mib": [1024, 2048, 3072, 4096, 5120, 6144, 7168, 8192],
+     "flash": {"kind": "am29f080", "size": 1476264},
+     "slave-role": true,
+     "bedrock": {"board-id-word": 1, "local-region": 0, "initiator-region": 0, "installed-bank-mask": 3},
+     "board-kind": "ip53-cx"
+    },
+    {
+     "id": "@-node2-bedrock", "module-index": 0, "slot": 2, "asic-kind": "bedrock",
+     "identity": {
+      "serial": 89358092029442, "i2c-controller": false, "system-controller": false, "ni-revision": 2,
+      "widget-revision": 2, "clock-hz": 200000000
+     },
+     "cpu-slots": [
+      {
+       "interface": 0, "slot": 0,
+       "assembly": {
+        "id": "r16000-1000mhz-16mb", "kind": "R16000", "clock-hz": 1000000000, "cache-mib": 16, "mode-bits": 15577989,
+        "cache-clock-hz": 333000000
+       }
+      },
+      {
+       "interface": 0, "slot": 1,
+       "assembly": {
+        "id": "r16000-1000mhz-16mb", "kind": "R16000", "clock-hz": 1000000000, "cache-mib": 16, "mode-bits": 15577989,
+        "cache-clock-hz": 333000000
+       }
+      },
+      {
+       "interface": 1, "slot": 0,
+       "assembly": {
+        "id": "r16000-1000mhz-16mb", "kind": "R16000", "clock-hz": 1000000000, "cache-mib": 16, "mode-bits": 15577989,
+        "cache-clock-hz": 333000000
+       }
+      },
+      {
+       "interface": 1, "slot": 1,
+       "assembly": {
+        "id": "r16000-1000mhz-16mb", "kind": "R16000", "clock-hz": 1000000000, "cache-mib": 16, "mode-bits": 15577989,
+        "cache-clock-hz": 333000000
+       }
+      }
+     ],
+     "bank-mib": [1024, 1024, 0, 0, 0, 0, 0, 0],
+     "accepted-memory-mib": [1024, 2048, 3072, 4096, 5120, 6144, 7168, 8192],
+     "flash": {"kind": "am29f080", "size": 1476264},
+     "slave-role": true,
+     "bedrock": {"board-id-word": 1, "local-region": 0, "initiator-region": 0, "installed-bank-mask": 3},
+     "board-kind": "ip53-cx"
+    },
+    {
+     "id": "@-node3-bedrock", "module-index": 0, "slot": 3, "asic-kind": "bedrock",
+     "identity": {
+      "serial": 89358092029443, "i2c-controller": false, "system-controller": false, "ni-revision": 2,
+      "widget-revision": 2, "clock-hz": 200000000
+     },
+     "cpu-slots": [
+      {
+       "interface": 0, "slot": 0,
+       "assembly": {
+        "id": "r16000-1000mhz-16mb", "kind": "R16000", "clock-hz": 1000000000, "cache-mib": 16, "mode-bits": 15577989,
+        "cache-clock-hz": 333000000
+       }
+      },
+      {
+       "interface": 0, "slot": 1,
+       "assembly": {
+        "id": "r16000-1000mhz-16mb", "kind": "R16000", "clock-hz": 1000000000, "cache-mib": 16, "mode-bits": 15577989,
+        "cache-clock-hz": 333000000
+       }
+      },
+      {
+       "interface": 1, "slot": 0,
+       "assembly": {
+        "id": "r16000-1000mhz-16mb", "kind": "R16000", "clock-hz": 1000000000, "cache-mib": 16, "mode-bits": 15577989,
+        "cache-clock-hz": 333000000
+       }
+      },
+      {
+       "interface": 1, "slot": 1,
+       "assembly": {
+        "id": "r16000-1000mhz-16mb", "kind": "R16000", "clock-hz": 1000000000, "cache-mib": 16, "mode-bits": 15577989,
+        "cache-clock-hz": 333000000
+       }
+      }
+     ],
+     "bank-mib": [1024, 1024, 0, 0, 0, 0, 0, 0],
+     "accepted-memory-mib": [1024, 2048, 3072, 4096, 5120, 6144, 7168, 8192],
+     "flash": {"kind": "am29f080", "size": 1476264},
+     "slave-role": true,
+     "bedrock": {"board-id-word": 1, "local-region": 0, "initiator-region": 0, "installed-bank-mask": 3},
+     "board-kind": "ip53-cx"
+    }
+   ],
+   "routers": [
+    {
+     "id": "@-router", "module-index": 0, "slot": 0, "part": 12311, "revision": 1, "chip-inputs": 0,
+     "serial": 89358092030464, "synthetic-diagnostics": true,
+     "node-ports": [2, 3, 4, 5]
+    }
+   ],
+   "crossbars": [],
+   "io-boards": [],
+   "controllers": [
+    {
+     "id": "@-l1", "module-index": 0, "kind": "l1",
+     "l1": {
+      "node-board": {"processors": 4, "name": "IP59_4CPU", "part": "030-1989-003", "revision": "-C"},
+      "reported-type": 54,
+      "revision": {"major": 1, "minor": 44, "patch": 0},
+      "cpu-context": {"cpu-mode-word": 1257091973, "cpu-clock-hz": 1000000000, "hub-clock-hz": 200000000}
+     },
+     "owner": "module", "profile": "cx-brick"
+    }
+   ],
+   "xio-attachments": [],
+   "xio-slots": [],
+   "cables": [
+    {
+     "name": "@-node0-router-link", "kind": "midplane",
+     "ends": [{"kind": "router", "index": 0, "port": 2}, {"kind": "node", "index": 0, "port": 0}]
+    },
+    {
+     "name": "@-node1-router-link", "kind": "midplane",
+     "ends": [{"kind": "router", "index": 0, "port": 3}, {"kind": "node", "index": 1, "port": 0}]
+    },
+    {
+     "name": "@-node2-router-link", "kind": "midplane",
+     "ends": [{"kind": "router", "index": 0, "port": 4}, {"kind": "node", "index": 2, "port": 0}]
+    },
+    {
+     "name": "@-node3-router-link", "kind": "midplane",
+     "ends": [{"kind": "router", "index": 0, "port": 5}, {"kind": "node", "index": 3, "port": 0}]
+    }
+   ]
+  }
+ ]
+}

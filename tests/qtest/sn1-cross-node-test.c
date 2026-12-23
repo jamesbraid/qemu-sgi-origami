@@ -17,13 +17,14 @@
 #include "qemu/timer.h"
 #include "qobject/qdict.h"
 #include "qobject/qnum.h"
+#include "sgi-compositions.h"
 #include "sgi-test.h"
 #include "sgi-wait.h"
 #include "sgi-mips-emit.h"
 #include "sgi-migrate.h"
 #include "sgi-l1-test.h"
 
-#define MACHINE_ARGS "-M origin300,topology=origin300-two-chassis " \
+#define MACHINE_ARGS "-M origin300,nodes=2 " \
                      "-cpu R14000 -smp 4 -m 1024"
 
 #define NODE_SHIFT 33
@@ -41,7 +42,7 @@
 #define MD_BANK1_BASE UINT64_C(0x40000000)
 #define REVISION_NODE_SHIFT 32
 #define REVISION_NODE_MASK (UINT64_C(0xff) << REVISION_NODE_SHIFT)
-#define CABLE_PATH "/machine/numalink-cable"
+#define CABLE_PATH "/machine/module0-0-module1-0-cable"
 
 #define PROBE UINT64_C(0x1000)
 #define WORD0 UINT64_C(0x0000000000000a00)
@@ -576,7 +577,7 @@ static void test_routed_hub_special_decoding(void)
     g_assert_cmpint(ftruncate(fd, 16 * 1024 * 1024), ==, 0);
     g_assert_cmpint(close(fd), ==, 0);
     qts = qtest_initf(
-        "-M origin300,topology=origin300-numalink-pci-expansion,"
+        "-M " ORIGIN300_NUMALINK_PCI_EXPANSION ","
         "expansion-storage.0=expansion-enclosure=cfg "
         "-cpu R14000 -smp 4 -m 1G -bios %s "
         "-drive if=none,id=cfg,file=%s,format=raw",
@@ -748,8 +749,8 @@ static void check_remote_bte_interrupt(QTestState *qts, bool connected)
 
 static void test_bte_memory_route(const void *data)
 {
-    const char *topology = data;
-    bool routed = strstr(topology, "expansion") != NULL;
+    const char *machine = data;
+    bool routed = strstr(machine, "expansion") != NULL;
     g_autofree char *image = NULL;
     g_autoptr(GError) error = NULL;
     uint8_t bytes[256], result[256];
@@ -762,10 +763,10 @@ static void test_bte_memory_route(const void *data)
     g_assert_cmpint(ftruncate(fd, 16 * 1024 * 1024), ==, 0);
     g_assert_cmpint(close(fd), ==, 0);
     qts = qtest_initf(
-        "-M origin300,topology=%s%s -cpu R14000 -smp 4 -m 1G -bios %s "
+        "-M %s%s -cpu R14000 -smp 4 -m 1G -bios %s "
         "-drive if=none,id=cfg,file=%s,format=raw "
         "-nodefaults -display none -d guest_errors",
-        topology, routed ? ",expansion-storage.0=expansion-enclosure=cfg" : "",
+        machine, routed ? ",expansion-storage.0=expansion-enclosure=cfg" : "",
         prom_path, image);
     bte_cpu_writeq(qts, 2, BEDROCK_LOCAL + LB_REVISION, UINT64_C(2) << 32);
     for (unsigned node = 0; node < 2; node++) {
@@ -814,7 +815,7 @@ static void test_bte_memory_route(const void *data)
                                     source, sizeof(source));
                     g_test_message("%s node%u BTE%u %s %s "
                                    "remote data/notification OK",
-                                   topology, node, engine,
+                                   machine, node, engine,
                                    named ? "named" : "local",
                                    zero ? "zero" : "copy");
                 }
@@ -894,7 +895,7 @@ static void test_bte_memory_route(const void *data)
                     g_assert_cmphex(bte_cpu_readq(qts, (1 - node) * 2,
                         peer + 0x70000), ==, notify_marker);
                     g_test_message("%s node%u BTE%u %s sparse bank1 %s OK",
-                                   topology, node, engine,
+                                   machine, node, engine,
                                    named ? "named" : "local",
                                    zero ? "zero" : "copy");
                 }
@@ -916,7 +917,7 @@ static void test_bte_memory_route(const void *data)
         notification = bte_cpu_readq(qts, node * 2, own + 0x30000);
         g_test_message("%s node%u named-register local copy status 0x%"
                        PRIx64 " notification 0x%" PRIx64,
-                       topology, node, status, notification);
+                       machine, node, status, notification);
         g_assert_cmphex(status, ==, 0);
         g_assert_cmphex(notification, ==, 0);
         g_assert_true(qtest_memread_cpu(qts, node * 2, own + 0x20000,
@@ -990,7 +991,7 @@ static void test_bte_memory_route(const void *data)
     g_assert_cmpmem(result, sizeof(result), bytes, sizeof(bytes));
     qtest_qmp_assert_success(qts, "{'execute':'qom-set','arguments':{"
         "'path':%s,'property':'down','value':true}}",
-        routed ? "/machine/master-route" : CABLE_PATH);
+        routed ? "/machine/" ROUTED_NODE0_CABLE : CABLE_PATH);
     check_remote_pi_interrupt(qts, false);
     check_remote_bte_interrupt(qts, false);
     for (unsigned node = 0; node < 2; node++) {
@@ -1080,10 +1081,10 @@ static void unpowered_program_node(QTestState *qts, unsigned int node,
  * pattern resident in node 1 and another at the base of node 0. The
  * expansion topology puts a router between them.
  */
-static QTestState *unpowered_start(const char *topology, char **image,
+static QTestState *unpowered_start(const char *machine, char **image,
                                    const char *extra)
 {
-    bool routed = strstr(topology, "expansion") != NULL;
+    bool routed = strstr(machine, "expansion") != NULL;
     g_autoptr(GError) error = NULL;
     uint8_t source[128], resident[128];
     QTestState *qts;
@@ -1095,10 +1096,10 @@ static QTestState *unpowered_start(const char *topology, char **image,
     g_assert_cmpint(ftruncate(fd, 16 * 1024 * 1024), ==, 0);
     g_assert_cmpint(close(fd), ==, 0);
     qts = qtest_initf(
-        "-M origin300,topology=%s%s -cpu R14000 -smp 4 -m 1G -bios %s "
+        "-M %s%s -cpu R14000 -smp 4 -m 1G -bios %s "
         "-drive if=none,id=cfg,file=%s,format=raw "
         "-nodefaults -display none -d guest_errors %s",
-        topology, routed ? ",expansion-storage.0=expansion-enclosure=cfg" : "",
+        machine, routed ? ",expansion-storage.0=expansion-enclosure=cfg" : "",
         prom_path, *image, extra);
     bte_cpu_writeq(qts, 2, BEDROCK_LOCAL + LB_REVISION, UINT64_C(2) << 32);
     unpowered_program_node(qts, 0, routed);
@@ -1238,8 +1239,8 @@ static void test_unpowered_first_node_survives_migration(void)
     QTestState *from, *to;
 
     g_assert_no_error(error);
-    from = unpowered_start("origin300-two-chassis", &from_image, "");
-    to = unpowered_start("origin300-two-chassis", &to_image,
+    from = unpowered_start("origin300,nodes=2", &from_image, "");
+    to = unpowered_start("origin300,nodes=2", &to_image,
                          "-incoming defer");
     g_assert_cmphex(cpu_read_ok(from, 2, NODE(0) + 0x10000), ==,
                     UINT64_C(0x8080808080808080));
@@ -1338,9 +1339,9 @@ static void test_reset_view_is_each_nodes_own(void)
  * The Origin 3200's 512 MiB bank 0 covers the reset address, so the page is
  * RAM on both nodes; each node's copy carries its own marker.
  */
-#define ORIGIN3200_ARGS "-M origin3000,topology=origin3200 " \
+#define ORIGIN3200_ARGS "-M origin3200 " \
                         "-cpu R12000 -smp 8 -m 2048"
-#define ORIGIN3200_SMALL_ARGS "-M origin3000,topology=origin3200 " \
+#define ORIGIN3200_SMALL_ARGS "-M origin3200 " \
                               "-cpu R12000 -smp 8 -m 1024"
 /* Bank 0 alone, 512 MiB (size code 4), no bank swap. */
 #define MD_BANK0_512MB UINT64_C(0x41)
@@ -1429,7 +1430,7 @@ static void test_cbrick_dimm_fill(const void *data)
     const DimmFillCase *fill = data;
     g_autofree char *quoted = g_shell_quote(prom_path);
     g_autofree char *ram = dimm_fill_ram(fill->per_node_mib * 2);
-    QTestState *qts = qtest_initf("-M origin3000,topology=origin3200 "
+    QTestState *qts = qtest_initf("-M origin3200 "
                                   "-cpu R12000 -smp 8 %s -bios %s",
                                   ram, quoted);
 
@@ -1445,7 +1446,7 @@ static void test_two_processor_cbrick_dimm_fill(const void *data)
 {
     const DimmFillCase *fill = data;
     g_autofree char *quoted = g_shell_quote(prom_path);
-    QTestState *qts = qtest_initf("-M origin3000,topology=origin3200 "
+    QTestState *qts = qtest_initf("-M origin3200 "
                                   "-cpu R12000 -smp 4 -m %uM -bios %s",
                                   fill->per_node_mib * 2, quoted);
 
@@ -1472,7 +1473,7 @@ static void test_cx_dimm_fill(const void *data)
     const DimmFillCase *fill = data;
     g_autofree char *quoted = g_shell_quote(prom_path);
     g_autofree char *ram = dimm_fill_ram(fill->per_node_mib * 4);
-    QTestState *qts = qtest_initf("-M origin3000,topology=origin3900-ip53,"
+    QTestState *qts = qtest_initf("-M origin3900,"
                                   "nodes=4 -cpu R16000 -smp 16 %s -bios %s",
                                   ram, quoted);
 
@@ -1486,7 +1487,7 @@ static void test_cx_half_gib_node_refused(void)
     g_autofree char *quoted = g_shell_quote(prom_path);
     g_autofree char *binary = g_shell_quote(qtest_qemu_binary(NULL));
     g_autofree char *command = g_strdup_printf(
-        "timeout 60 %s -M origin3000,topology=origin3900-ip53,nodes=4 "
+        "timeout 60 %s -M origin3900,nodes=4 "
         "-cpu R16000 -smp 16 -m 2048M -bios %s -S -display none",
         binary, quoted);
     g_autofree char *err = NULL;
@@ -1504,7 +1505,7 @@ static void test_cbrick_unrepresentable_memory_refused(void)
     g_autofree char *quoted = g_shell_quote(prom_path);
     g_autofree char *binary = g_shell_quote(qtest_qemu_binary(NULL));
     g_autofree char *command = g_strdup_printf(
-        "timeout 60 %s -M origin3000,topology=origin3200 -cpu R12000 "
+        "timeout 60 %s -M origin3200 -cpu R12000 "
         "-smp 8 -m 15360M -bios %s -S -display none",
         binary, quoted);
     g_autofree char *err = NULL;
@@ -1523,7 +1524,7 @@ static void test_cbrick_unrepresentable_memory_refused(void)
  * router port of node 0, node 0's page answers. An Origin 3400's node 1 is
  * on router port 3 and node 0 on port 2, so its route to number 0 is turn 7.
  */
-#define ORIGIN3400_ARGS "-M origin3000,topology=origin3400 " \
+#define ORIGIN3400_ARGS "-M origin3400 " \
                         "-cpu R12000 -smp 16 -m 4096M"
 #define NI_LOCAL_ROUTE(number) (UINT64_C(0x681000) + (number) * 8)
 #define ROUTED_PROBE UINT64_C(0x10000)
@@ -1726,7 +1727,7 @@ static void test_router_l1_power_follows_the_switch(void)
  * number 1 with turn 5 (in on port 6, out on port 3); its exit links' fields
  * for those numbers stay unwritten.
  */
-#define TWO_ROUTER_ARGS "-M origin3000,topology=origin3400-two-routers " \
+#define TWO_ROUTER_ARGS "-M " ORIGIN3400_TWO_ROUTERS " " \
                         "-cpu R12000 -smp 16 -m 4096M"
 #define ROUTER_LOCAL_TABLE(link, number) \
     (router_link_bank[(link) - 1] + UINT64_C(0x200) + (number) * 8)
@@ -1808,7 +1809,7 @@ static void test_two_routers_route_by_entry_link(void)
  * 2. Node 5, on router 1 port 3, reaches number 1 by port 7: hub turn 4, and
  * router 1's link-3 field (3 - 7) mod 8 = 4.
  */
-#define ORIGIN3800_ARGS "-M origin3000,topology=origin3800-high-bandwidth " \
+#define ORIGIN3800_ARGS "-M " ORIGIN3800_HIGH_BANDWIDTH " " \
                         "-cpu R12000 -smp 32 -m 8192M"
 
 static QTestState *shared_o3800_qts;
@@ -3221,12 +3222,12 @@ static QTestState *option_start(bool selected, char **image, const char *extra)
     g_assert_cmpint(ftruncate(fd, 16 * 1024 * 1024), ==, 0);
     g_assert_cmpint(close(fd), ==, 0);
     qts = qtest_initf(
-        "-M origin300,topology=%s%s -cpu R14000 -smp 4 -m 1G -bios %s "
+        "-M %s%s -cpu R14000 -smp 4 -m 1G -bios %s "
         "-drive if=none,id=cfg,file=%s,format=raw "
         "-device sgi-compute-option-intx-fixture,id=opt%s "
         "-nodefaults -display none %s",
-        selected ? "origin300-numalink-pci-expansion" :
-                   "origin300-two-chassis",
+        selected ? ORIGIN300_NUMALINK_PCI_EXPANSION :
+                   "origin300,nodes=2",
         selected ? ",expansion-storage.0=expansion-enclosure=cfg" : "",
         prom_path, *image, extra[0] == ',' ? extra : "",
         extra[0] == '-' ? extra : "");
@@ -5078,7 +5079,7 @@ static void test_l1_reset_restarts_its_node(const void *data)
  * is set through the property that any writer may set, as the console
  * refuses to disable a node while the brick is powered.
  */
-#define ORIGIN3900_ARGS "-M origin3000,topology=origin3900-ip53,nodes=4 " \
+#define ORIGIN3900_ARGS "-M origin3900,nodes=4 " \
                         "-cpu R16000 -smp 16 -m 4096"
 
 typedef struct CxResetCase {
@@ -5792,7 +5793,7 @@ static void test_reset_rearms_in_one_rebuild(void)
  * qtest reaches it as the PROM would, over the router with a vector access
  * from node 0.
  */
-#define MEMORY_NODE_ARGS "-M origin3000,topology=origin3900-memory-node " \
+#define MEMORY_NODE_ARGS "-M " ORIGIN3900_MEMORY_NODE " " \
                          "-cpu R16000 -smp 12 -m 4096"
 #define MEMORY_NODE 3
 #define MEMORY_NODE_ROUTE UINT64_C(5)
@@ -5936,7 +5937,7 @@ static void test_processorless_node_power_up_owes_no_start(void)
  * bridge's interrupt enable stands for the state the PROM finds again.
  */
 #define TWO_PARTITIONS_ARGS \
-    "-M origin3000,topology=origin3400-two-partitions " \
+    "-M " ORIGIN3400_TWO_PARTITIONS " " \
     "-cpu R12000 -smp 8 -m 1024"
 
 /* Each node's own processor 0 reaches its bridge on widget 15, locally. */
@@ -6224,21 +6225,21 @@ int main(int argc, char **argv)
     qtest_add_func("sn1/cross-node/routed-hub-special-decoding",
                    test_routed_hub_special_decoding);
     qtest_add_data_func("sn1/cross-node/bte-memory/direct",
-                        "origin300-two-chassis", test_bte_memory_route);
+                        "origin300,nodes=2", test_bte_memory_route);
     qtest_add_data_func("sn1/cross-node/bte-memory/routed",
-                        "origin300-numalink-pci-expansion",
+                        ORIGIN300_NUMALINK_PCI_EXPANSION,
                         test_bte_memory_route);
     qtest_add_data_func("sn1/cross-node/unpowered-node-memory-is-absent/"
-                        "direct", "origin300-two-chassis",
+                        "direct", "origin300,nodes=2",
                         test_unpowered_node_memory_is_absent);
     qtest_add_data_func("sn1/cross-node/unpowered-node-memory-is-absent/"
-                        "routed", "origin300-numalink-pci-expansion",
+                        "routed", ORIGIN300_NUMALINK_PCI_EXPANSION,
                         test_unpowered_node_memory_is_absent);
     qtest_add_data_func("sn1/cross-node/unpowered-node-survives-migration/"
-                        "direct", "origin300-two-chassis",
+                        "direct", "origin300,nodes=2",
                         test_unpowered_node_survives_migration);
     qtest_add_data_func("sn1/cross-node/unpowered-node-survives-migration/"
-                        "routed", "origin300-numalink-pci-expansion",
+                        "routed", ORIGIN300_NUMALINK_PCI_EXPANSION,
                         test_unpowered_node_survives_migration);
     qtest_add_func("sn1/cross-node/unpowered-first-node-survives-migration",
                    test_unpowered_first_node_survives_migration);

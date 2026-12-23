@@ -1098,24 +1098,15 @@ static void test_refusals(void)
         "60M", "-display", "none", "-S", "-qmp", "stdio", NULL,
     };
 
-    /* topology= must agree with -cpu, and the IP20 board's test device
+    /* processor= must agree with -cpu, and the IP20 board's test device
      * stays off this board outside qtest. */
     const char *cpu_clash[] = {
-        qtest_qemu_binary(NULL), "-M", "indigo,topology=indigo-ip12",
-        "-bios", prom, "-display", "none", "-S", "-qmp", "stdio", NULL,
-    };
-    const char *topology_clash[] = {
-        qtest_qemu_binary(NULL), "-M", "indigo,topology=indigo-ip20",
-        "-cpu", "R3000A", "-bios", prom, "-display", "none", "-S",
-        "-qmp", "stdio", NULL,
-    };
-    const char *no_topology[] = {
-        qtest_qemu_binary(NULL), "-M", "indigo,topology=indigo-ip99",
-        "-cpu", "R3000A", "-bios", prom, "-display", "none", "-S",
+        qtest_qemu_binary(NULL), "-M", "indigo,processor=r3000a-33-0m",
+        "-cpu", "R4000", "-bios", prom, "-display", "none", "-S",
         "-qmp", "stdio", NULL,
     };
     const char *mc_test_device[] = {
-        qtest_qemu_binary(NULL), "-M", "indigo,topology=indigo-ip12",
+        qtest_qemu_binary(NULL), "-M", "indigo,processor=r3000a-33-0m",
         "-cpu", "R3000A", "-bios", prom, "-device", "sgi-mc-gdma-test",
         "-display", "none", "-S", "-qmp", "stdio", NULL,
     };
@@ -1124,14 +1115,8 @@ static void test_refusals(void)
     g_assert_true(g_file_set_contents(small, (char *)image, PROM_SIZE / 2,
                                       NULL));
     assert_qtest_launch_rejected(cpu_clash,
-                                 "indigo: topology=indigo-ip12 takes -cpu "
-                                 "R3000A");
-    assert_qtest_launch_rejected(topology_clash,
-                                 "indigo: topology=indigo-ip20 takes -cpu "
-                                 "R4000");
-    assert_qtest_launch_rejected(no_topology,
-                                 "indigo has no topology 'indigo-ip99': it "
-                                 "has indigo-ip20, indigo-ip12");
+                                 "processor 'r3000a-33-0m' is an R3000A, "
+                                 "but -cpu names R4000");
     assert_launch_rejected(mc_test_device,
                            "indigo: sgi-mc-gdma-test is a qtest device on "
                            "the -cpu R3000A board");
@@ -1145,28 +1130,6 @@ static void test_refusals(void)
                                  "4, 8, 12, 16");
     unlink(prom);
     unlink(small);
-    rmdir(dir);
-}
-
-/* topology= names the board the catalogue lists for -cpu R3000A. */
-static void test_topology_names_the_board(void)
-{
-    g_autofree char *dir = g_dir_make_tmp("sgi-indigo-r3000-XXXXXX", NULL);
-    g_autofree char *prom = NULL;
-    QTestState *qts;
-    QDict *rsp;
-
-    begin();
-    prom = write_prom(dir);
-    qts = qtest_initf("-M indigo,topology=indigo-ip12 -cpu R3000A -bios %s "
-                      "-S", prom);
-    rsp = qtest_qmp(qts, "{'execute': 'qom-get', 'arguments': "
-                    "{'path': '/machine', 'property': 'topology'}}");
-    g_assert_cmpstr(qdict_get_str(rsp, "return"), ==, "indigo-ip12");
-    qobject_unref(rsp);
-    g_assert_cmphex(qtest_readl(qts, PROM_BASE), ==, RESET_JUMP);
-    qtest_quit(qts);
-    unlink(prom);
     rmdir(dir);
 }
 
@@ -1210,6 +1173,5 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-indigo-r3000/eaddr-store", test_eaddr_store);
     qtest_add_func("/sgi-indigo-r3000/ram-sizing", test_ram_sizing);
     qtest_add_func("/sgi-indigo-r3000/refusals", test_refusals);
-    qtest_add_func("/sgi-indigo-r3000/topology", test_topology_names_the_board);
     return g_test_run();
 }

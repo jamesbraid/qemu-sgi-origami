@@ -2,7 +2,8 @@
  * SPDX-License-Identifier: BSD-3-Clause
  *
  * SGI Altix 350: modules of a SHub 1, one or two Madison processors and an IO9
- * card each, cabled as the topology says. Undescribed accesses are refused.
+ * card each, cabled as the machine description says. Undescribed accesses are
+ * refused.
  */
 
 #include "qemu/osdep.h"
@@ -74,10 +75,9 @@ struct Altix350State {
     SGIBoardIdentityInputs identity;
     /* Catalogue storage item name -> the block node it binds (node0-flash). */
     GHashTable *storage;
-    char *topology_name;
-    uint32_t nodes_requested;
-    /* population= and processor=. */
+    /* What the machine properties ask for, and the machine they give. */
     SGISelection selection;
+    SGIMachineBuild *build;
 };
 
 static const VMStateDescription vmstate_altix350_tod = {
@@ -226,49 +226,13 @@ static void altix350_add_io9_riser(Altix350State *s, SGISN2NodeState *node,
     sgi_pic_wire_prom_intx(pic, 0, OBJECT(s), name);
 }
 
-/* The catalogue's altix350 topology @name, resolved to its @nodes modules. */
+/* The machine's record, worked out on first use. */
 static const SGIModelTopology *altix350_resolve(Altix350State *s, Error **errp)
 {
-    const char *name = s->topology_name ? s->topology_name : "altix350";
-    const SGIModelTopology *chassis =
-        sgi_model_find_product_topology("altix350", name);
-
-    if (!chassis) {
-        g_autofree char *known = sgi_machine_topology_names("altix350");
-
-        error_setg(errp, "altix350: unknown topology '%s'; the topologies "
-                   "are %s", name, known);
-        return NULL;
+    if (!s->build) {
+        s->build = sgi_selection_build(&s->selection, MACHINE(s), errp);
     }
-    return sgi_model_resolve_population(chassis, s->nodes_requested, errp);
-}
-
-/* The processors a module holds for -smp @cpus, in module order. */
-static const SGIModelCpuPopulation *altix350_population(
-    const SGIModelTopology *t, unsigned cpus, Error **errp)
-{
-    const SGIModelNodePopulation *row = t->node_populations->value;
-    g_autoptr(GString) accepted = g_string_new(NULL);
-    const uint32List *n;
-
-    for (const SGIModelCpuPopulationList *e = row->supported_cpu_populations;
-         e; e = e->next) {
-        unsigned total = 0;
-
-        for (n = e->value->cpus_per_node; n; n = n->next) {
-            total += n->value;
-        }
-        if (total == cpus) {
-            return e->value;
-        }
-        g_string_append_printf(accepted, "%s%u", accepted->len ? " or " : "",
-                               total);
-    }
-    error_setg(errp, "altix350: topology '%s' with %zu module%s takes -smp "
-               "%s, not %u", t->name, QAPI_LIST_LENGTH(t->nodes),
-               QAPI_LIST_LENGTH(t->nodes) == 1 ? "" : "s", accepted->str,
-               cpus);
-    return NULL;
+    return s->build ? s->build->record : NULL;
 }
 
 /* The catalogue's module number of the module holding @node, else bay 1. */
@@ -371,8 +335,7 @@ static void altix350_add_cables(Altix350State *s, const SGIModelTopology *t,
 }
 
 /* A bound node<N>-flash is the PROM itself; -bios fills one flash only. */
-static unsigned altix350_check_flash(Altix350State *s,
-                                     const SGIModelTopology *t, unsigned nodes)
+static unsigned altix350_check_flash(Altix350State *s, unsigned nodes)
 {
     const char *name = MACHINE_GET_CLASS(s)->name;
     bool bios = !!MACHINE(s)->firmware;
@@ -398,7 +361,7 @@ static unsigned altix350_check_flash(Altix350State *s,
                        "both back the flash", name);
         }
     }
-    sgi_storage_check(s->storage, name, t, &error_fatal);
+    sgi_storage_check(s->storage, name, s->build, &error_fatal);
     if (bound) {
         sgi_storage_check_boot_prom(name, bios, bound, nodes, false,
                                     &error_fatal);
@@ -418,7 +381,6 @@ static void altix350_init(MachineState *machine)
     g_autofree char *image = NULL;
     gsize image_len = 0;
     const SGIModelTopology *t = altix350_resolve(s, &error_fatal);
-    const SGIModelCpuPopulation *cpus;
     const uint32List *per_node;
     SGISN2Fabric *fabric;
     DeviceState *node[ALTIX350_MAX_MODULES] = { };
@@ -427,13 +389,12 @@ static void altix350_init(MachineState *machine)
     unsigned routers = QAPI_LIST_LENGTH(t->routers), r;
 
     if (nodes > ALTIX350_MAX_MODULES || routers > ARRAY_SIZE(router)) {
-        error_setg(&error_fatal, "altix350: topology '%s' is larger than "
-                   "the machine builds", t->name);
+        error_setg(&error_fatal, "altix350: %u modules with processors and %u "
+                   "routers are more than the machine builds", nodes, routers);
     }
     if (machine->ram_size != nodes * ALTIX350_NODE_RAM) {
-        error_setg(&error_fatal, "altix350: topology '%s' with %u module%s "
-                   "requires exactly %u MiB RAM, 2 GiB a module", t->name,
-                   nodes, nodes == 1 ? "" : "s",
+        error_setg(&error_fatal, "altix350: %u module%s take exactly %u MiB "
+                   "of RAM, 2 GiB each", nodes, nodes == 1 ? "" : "s",
                    (unsigned)(nodes * ALTIX350_NODE_RAM / MiB));
     }
     if (machine->kernel_filename || machine->initrd_filename ||
@@ -441,9 +402,7 @@ static void altix350_init(MachineState *machine)
         error_setg(&error_fatal,
                    "altix350: direct kernel loading is not supported");
     }
-    sgi_selection_check(&s->selection, machine, t->name, nodes, &error_fatal);
-    cpus = altix350_population(t, machine->smp.cpus, &error_fatal);
-    if (altix350_check_flash(s, t, nodes) == 0 && machine->firmware) {
+    if (altix350_check_flash(s, nodes) == 0 && machine->firmware) {
         filename = qemu_find_file(QEMU_FILE_TYPE_BIOS, machine->firmware);
         if (!filename) {
             error_setg(&error_fatal, "altix350: cannot find -bios file '%s'",
@@ -465,7 +424,7 @@ static void altix350_init(MachineState *machine)
     s->nics = !!qemu_find_nic_info("bcm570x", false, NULL);
 
     /* Each module's L1 serves its node's 16550 and takes the next -serial. */
-    per_node = cpus->cpus_per_node;
+    per_node = s->build->population;
     for (unsigned i = 0; i < nodes; i++, per_node = per_node->next) {
         g_autofree char *l1_name = g_strdup_printf("node%u-l1", i);
         g_autofree char *node_name = g_strdup_printf("node%u", i);
@@ -496,7 +455,7 @@ static void altix350_init(MachineState *machine)
     }
 
     fabric = sgi_sn2_fabric_new(memory);
-    per_node = cpus->cpus_per_node;
+    per_node = s->build->population;
     for (unsigned i = 0; i < nodes; i++, per_node = per_node->next) {
         Altix350Module *m = &s->module[i];
         g_autofree char *flash = g_strdup_printf("node%u-flash", i);
@@ -536,60 +495,25 @@ static void altix350_init(MachineState *machine)
     }
 }
 
-static const char *const altix350_valid_cpu_types[] = {
-    "madison-1600-3m-ia64-cpu",
-    NULL
-};
-
-static char *altix350_get_topology(Object *obj, Error **errp)
+/* Without -m, each module fits its 2 GiB. */
+static bool altix350_create_memdev(MachineState *machine, const char *path,
+                                   Error **errp)
 {
-    Altix350State *s = ALTIX350_MACHINE(obj);
+    const SGIModelTopology *t = altix350_resolve(ALTIX350_MACHINE(machine),
+                                                 errp);
 
-    return g_strdup(s->topology_name ? s->topology_name : "altix350");
+    return t && sgi_selection_create_memdev(machine, path, sgi_model_ram(t),
+                                            errp);
 }
 
-static void altix350_set_topology(Object *obj, const char *value, Error **errp)
+static void altix350_instance_init(Object *obj)
 {
-    Altix350State *s = ALTIX350_MACHINE(obj);
-
-    g_free(s->topology_name);
-    s->topology_name = g_strdup(value);
-}
-
-/* nodes= names a row of the topology; absent, the row with most modules. */
-static void altix350_get_nodes(Object *obj, Visitor *v, const char *name,
-                               void *opaque, Error **errp)
-{
-    Altix350State *s = ALTIX350_MACHINE(obj);
-    const SGIModelTopology *chassis = sgi_model_find_product_topology(
-        "altix350", s->topology_name ? s->topology_name : "altix350");
-    const SGIModelNodePopulation *row =
-        chassis ? sgi_model_default_population(chassis) : NULL;
-    uint32_t value = s->nodes_requested ? s->nodes_requested :
-                     row ? QAPI_LIST_LENGTH(row->nodes) : 0;
-
-    visit_type_uint32(v, name, &value, errp);
-}
-
-static void altix350_set_nodes(Object *obj, Visitor *v, const char *name,
-                               void *opaque, Error **errp)
-{
-    Altix350State *s = ALTIX350_MACHINE(obj);
-    uint32_t value;
-
-    if (!visit_type_uint32(v, name, &value, errp)) {
-        return;
-    }
-    if (!value) {
-        error_setg(errp, "nodes must be at least 1");
-        return;
-    }
-    s->nodes_requested = value;
+    sgi_selection_init(MACHINE(obj));
 }
 
 static void altix350_finalize(Object *obj)
 {
-    g_free(ALTIX350_MACHINE(obj)->topology_name);
+    sgi_machine_build_free(ALTIX350_MACHINE(obj)->build);
     sgi_selection_cleanup(&ALTIX350_MACHINE(obj)->selection);
 }
 
@@ -597,14 +521,11 @@ static void altix350_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
 
-    mc->desc = "SGI Altix 350";
+    sgi_selection_class_init(oc, offsetof(Altix350State, selection),
+                             "-ia64-cpu");
     mc->init = altix350_init;
-    mc->default_cpu_type = "madison-1600-3m-ia64-cpu";
-    mc->valid_cpu_types = altix350_valid_cpu_types;
-    mc->default_cpus = 1;
-    mc->min_cpus = 1;
-    mc->max_cpus = 2 * ALTIX350_MAX_MODULES;
-    mc->default_ram_size = 2 * GiB;
+    mc->default_ram_size = SGI_RAM_UNSET;
+    mc->create_default_memdev = altix350_create_memdev;
     mc->default_ram_id = "altix350.ram";
     mc->no_floppy = true;
     mc->no_cdrom = true;
@@ -615,30 +536,15 @@ static void altix350_class_init(ObjectClass *oc, const void *data)
         "from emu-id)");
     sgi_board_identity_class_add_properties(oc,
         offsetof(Altix350State, identity), NULL);
-    for (unsigned i = 0; i < ALTIX350_MAX_MODULES; i++) {
-        g_autofree char *flash = g_strdup_printf("node%u-flash", i);
-
-        sgi_storage_class_add_property(oc, offsetof(Altix350State, storage),
-                                       flash);
-    }
-    object_class_property_add_str(oc, "topology", altix350_get_topology,
-                                  altix350_set_topology);
-    object_class_property_set_description(oc, "topology",
-        "The wiring: altix350 (one module), altix350-ring, "
-        "altix350-single-plane or altix350-dual-plane");
-    object_class_property_add(oc, "nodes", "uint32", NULL, altix350_get_nodes,
-                              altix350_set_nodes, NULL, NULL);
-    object_class_property_set_description(oc, "nodes",
-        "How many modules the topology builds; defaults to the most it "
-        "prints");
-    sgi_selection_class_add_properties(oc,
-        offsetof(Altix350State, selection));
+    sgi_storage_class_add_machine(oc, offsetof(Altix350State, storage),
+                                  mc->name);
 }
 
 static const TypeInfo altix350_type = {
     .name = TYPE_ALTIX350_MACHINE,
     .parent = TYPE_MACHINE,
     .instance_size = sizeof(Altix350State),
+    .instance_init = altix350_instance_init,
     .instance_finalize = altix350_finalize,
     .class_init = altix350_class_init,
 };

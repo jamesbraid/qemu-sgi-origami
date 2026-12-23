@@ -6,14 +6,14 @@
 L1 board: ColdFire controller board
 ===================================
 
-Used in the Origin 3200 and Onyx 3000 topologies that list the
-``l1-controller`` property, when it is ``firmware`` (:doc:`l1`). The board is
-the controller of the Origin 3000 C-, I- and R-bricks (:ref:`sgi-bricks`). It
-has its own processor, so it runs as a stand-alone machine of
-``qemu-system-m68k`` and not inside a MIPS machine; the launcher starts one
-for each C-brick and for an I-brick with a single C-brick, and joins each C-brick
-board to the MIPS machine over the node link and the signal link. No R-brick
-or Cx-brick runs a board.
+Used in the Origin 3000 and Onyx 3000 machines without an R-brick or Cx-brick,
+which list the ``l1-controller`` property, when it is ``firmware``
+(:doc:`l1`). The board is the controller of the Origin 3000 C-, I- and
+R-bricks (:ref:`sgi-bricks`). It has its own processor, so it runs as a
+stand-alone machine of ``qemu-system-m68k`` and not inside a MIPS machine; the
+launcher starts one for each C-brick and for an I-brick with a single C-brick,
+and joins each C-brick board to the MIPS machine over the node link and the
+signal link. No R-brick or Cx-brick runs a board.
 
 .. seealso::
 

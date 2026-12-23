@@ -611,44 +611,9 @@ static const TypeInfo board_test_fixture_type = {
     .class_init = board_test_fixture_class_init,
 };
 
-/* Keep the probe admission confined to an explicit test machine. */
-static bool memory_test_activate;
-static void (*memory_test_parent_init)(MachineState *machine);
-
-static void memory_test_set_activate(Object *obj, bool value, Error **errp)
-{
-    memory_test_activate = value;
-}
-
-static void memory_test_init(MachineState *machine)
-{
-    if (memory_test_activate) {
-        memory_test_parent_init(machine);
-    }
-}
-
-static void memory_test_class_init(ObjectClass *oc, const void *data)
-{
-    MachineClass *mc = MACHINE_CLASS(oc);
-
-    memory_test_parent_init = mc->init;
-    mc->init = memory_test_init;
-    mc->desc = "Routed CPU memory test fixture";
-    machine_class_allow_dynamic_sysbus_dev(mc, TYPE_SGI_BOARD_TEST_FIXTURE);
-    object_class_property_add_bool(oc, "activate", NULL,
-                                   memory_test_set_activate);
-}
-
-static const TypeInfo memory_test_type = {
-    .name = MACHINE_TYPE_NAME("sn1-memory-test"),
-    .parent = MACHINE_TYPE_NAME("origin300"),
-    .class_init = memory_test_class_init,
-};
-
 static void board_test_fixture_register_types(void)
 {
     type_register_static(&board_test_fixture_type);
-    type_register_static(&memory_test_type);
 }
 
 type_init(board_test_fixture_register_types)

@@ -59,8 +59,8 @@ BOOT_TIMEOUT_SECONDS = 840
 # ON, because reading those codes is that module's whole pass condition.
 MACHINES = {
     'origin200': 'origin200,debug-leds=off',
-    'origin200_dual': 'origin200,topology=origin200-dual,debug-leds=off',
-    'origin2000': 'origin2000',
+    'origin200_dual': 'origin200,nodes=2,debug-leds=off',
+    'origin2000': 'origin2000-rack',
     'origin300': 'origin300',
 }
 

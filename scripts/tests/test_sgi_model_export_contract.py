@@ -28,29 +28,23 @@ from sgi_model.system_model import load_system_model
 # Presets whose builder fits an OHCI, and the PCI function kinds that are one.
 OHCI_PRESETS = {"io7", "io8", "fuel"}
 OHCI_KINDS = {"lucent-ohci", "nec-ohci"}
-# Topologies that say usb but build no OHCI, so the launcher's keyboard has no
-# bus. Fixing one means removing it from this set.
-USB_FLAG_GAPS = {("origin3000", "origin3900-with-ixbrick")}
+# An IX-brick's OHCI is not modelled, though its machine type says usb.
+USB_FLAG_GAPS = {("origin3000", "ix-brick")}
 
 
-ORIGIN300 = {"origin300", "origin300-numalink-pci-expansion",
-             "origin300-pci-expansion", "origin300-two-chassis"}
-
-
-def usb_flag_gaps(topologies):
-    """(machine, topology) pairs whose description says usb-input and whose
-    build record has no OHCI function."""
+def usb_flag_gaps(records):
+    """(family, name) of each record with base I/O whose machine says
+    usb-input and which has no OHCI function."""
     gaps = set()
-    for name, topology in topologies.items():
-        if not topology["describe"]["usb-input"]:
+    for usb, record in records:
+        boards = [b for b in record["io-boards"] if b["populated"]]
+        if not usb or not boards:
             continue
-        boards = [b for b in topology["build"]["io-boards"]
-                  if b["populated"]]
         if not any(b["preset"] in OHCI_PRESETS
                    or OHCI_KINDS & {f["kind"] for f in
                                     b.get("pci-functions") or []}
                    for b in boards):
-            gaps.add((topology["build"]["product"], name))
+            gaps.add((record["product"], record["name"]))
     return gaps
 
 
@@ -116,29 +110,36 @@ class LauncherBoundaryTests(unittest.TestCase):
 
 class UsbFlagTests(unittest.TestCase):
     @staticmethod
-    def topologies(usb, preset, kinds):
-        return {"t": {
-            "describe": {"usb-input": usb},
-            "build": {"product": "m", "io-boards": [{
-                "populated": True, "preset": preset,
-                "pci-functions": [{"kind": k} for k in kinds]}]}}}
+    def records(usb, preset, kinds):
+        return [(usb, {"name": "t", "product": "m", "io-boards": [{
+            "populated": True, "preset": preset,
+            "pci-functions": [{"kind": k} for k in kinds]}]})]
 
     def test_usb_needs_an_ohci_function_or_a_board_that_has_one(self):
         for preset, kinds in (("io8", []), ("pic", ["nec-ohci"]),
                               ("pic", ["lucent-ohci"])):
             with self.subTest(preset=preset, kinds=kinds):
                 self.assertEqual(
-                    usb_flag_gaps(self.topologies(True, preset, kinds)), set())
+                    usb_flag_gaps(self.records(True, preset, kinds)), set())
         # The rule asks for an OHCI function; an EHCI alone does not meet it.
         self.assertEqual(
-            usb_flag_gaps(self.topologies(True, "pic", ["nec-ehci", "ioc4"])),
+            usb_flag_gaps(self.records(True, "pic", ["nec-ehci", "ioc4"])),
             {("m", "t")})
         self.assertEqual(
-            usb_flag_gaps(self.topologies(False, "pic", ["ioc4"])), set())
+            usb_flag_gaps(self.records(False, "pic", ["ioc4"])), set())
 
     def test_shipped_usb_flags_have_an_ohci_to_use(self):
-        self.assertEqual(
-            usb_flag_gaps(catalogue.load(ROOT)["topologies"]), USB_FLAG_GAPS)
+        shipped = catalogue.load(ROOT)
+        records = []
+        for machine in shipped["machines"]:
+            usb = machine["usb-input"]
+            records += [(usb, shipped["builds"][name]["build"])
+                        for name in machine.get("builds", ())]
+            records += [(usb, record) for name in machine.get("modules", ())
+                        for record in shipped["modules"][name]["records"]
+                        if name in ("i-brick", "ix-brick")
+                        or record["nodes"]]
+        self.assertEqual(usb_flag_gaps(records), USB_FLAG_GAPS)
 
 
 class ExportTests(unittest.TestCase):
@@ -156,39 +157,10 @@ class ExportTests(unittest.TestCase):
         rendered = render_qemu_inputs(INPUTS)
         self.assertEqual(
             {str(path.relative_to(ROOT)) for path in
-             (ROOT / catalogue.CATALOGUE_DIR).iterdir()}, set(rendered))
+             (ROOT / catalogue.CATALOGUE_DIR).rglob("*.json")}, set(rendered))
         for relative, expected in rendered.items():
             with self.subTest(path=relative):
                 self.assertEqual((ROOT / relative).read_text(), expected)
-
-    def test_selected_export_is_complete_and_repeatable(self):
-        with tempfile.TemporaryDirectory() as directory:
-            tree = pathlib.Path(directory)
-            paths = generate_qemu_inputs(INPUTS, tree, machines=("origin300",))
-            self.assertEqual(
-                {p.name for p in paths},
-                {"machines.json", "properties.json"} |
-                {f"{name}.json" for name in ORIGIN300})
-            before = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in paths}
-            generate_qemu_inputs(INPUTS, tree, machines=("origin300",))
-            self.assertEqual(before, {p: (p.read_bytes(), p.stat().st_mtime_ns)
-                                      for p in paths})
-
-    def test_default_topology_follows_the_products_base_composition(self):
-        # Origin 2000's default is named for its module, not the product,
-        # so a second compiled topology must not make its default ambiguous.
-        product_models = {
-            "origin2000": {"composition": {"product": "origin2000-rack"}}
-        }
-        model_qemu._check_default_topology(
-            [{"name": "origin2000-rack"}, {"name": "origin2000-pci-shoehorn"}],
-            {"origin2000-rack": "origin2000",
-             "origin2000-pci-shoehorn": "origin2000"}, product_models)
-        with self.assertRaisesRegex(ValueError, "default"):
-            model_qemu._check_default_topology(
-                [{"name": "origin2000-a"}, {"name": "origin2000-b"}],
-                {"origin2000-a": "origin2000", "origin2000-b": "origin2000"},
-                {"origin2000": {"composition": {"product": "origin2000"}}})
 
     def test_a_full_export_removes_a_dropped_topology(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -209,32 +181,19 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(targets.pop("prism"), "ia64")
         self.assertEqual(set(targets.values()), {"mips64"})
 
-    def test_graphics_profiles_are_in_the_origin300_export(self):
-        outputs = render_qemu_inputs(INPUTS, machines=("origin300",))
-        self.assertEqual(set(catalogue.parse(outputs)["topologies"]),
-                         ORIGIN300)
-
     def test_planned_target_stays_out_of_the_export(self):
-        # A planned target compiles but the emulator cannot build it yet,
-        # so the export leaves it out.
+        # A planned target compiles but the emulator cannot build it yet, so
+        # the catalogue may not need it.
         selected = []
         for path, model in self.checked_models:
-            if path.name == "origin300-two-chassis.yaml":
+            if path.name == "fuel.yaml":
                 model = copy.deepcopy(model)
                 model["machine"]["emulation"]["lifecycle"] = "planned"
             selected.append((path, model))
         with mock.patch.object(model_qemu, "load_checked_system_models",
                                return_value=selected):
-            outputs = render_qemu_inputs(INPUTS, machines=("origin300",))
-        self.assertEqual(set(catalogue.parse(outputs)["topologies"]),
-                         ORIGIN300 - {"origin300-two-chassis"})
-
-    def test_bad_selection_does_not_create_destination(self):
-        with tempfile.TemporaryDirectory() as directory:
-            destination = pathlib.Path(directory) / "absent"
-            with self.assertRaisesRegex(ValueError, "unsupported QEMU machine"):
-                generate_qemu_inputs(ROOT, destination, machines=("unknown",))
-            self.assertFalse(destination.exists())
+            with self.assertRaisesRegex(ValueError, r"no model of \['fuel'\]"):
+                render_qemu_inputs(INPUTS)
 
     def test_origin2000_graphics_module_hubs_report_ni_revision_5(self):
         """The Origin 2000 rack model selects Hub NI revision 5.
@@ -244,28 +203,22 @@ class ExportTests(unittest.TestCase):
         must compile to revision 5. Origin 200's Hubs use the same
         node-board model and retain the baseline revision 3.
         """
-        outputs = render_qemu_inputs(INPUTS, machines=("origin2000", "origin200"))
-        topologies = catalogue.parse(outputs)["topologies"]
+        topologies = model_qemu.compile_topologies(INPUTS)
 
         graphics_hubs = {
-            node["id"]: node["identity"]["ni-revision"]
-            for node in topologies["origin2000-rack"]["build"]["nodes"]
+            node["id"]: node["identity"]["ni_revision"]
+            for node in topologies["origin2000-rack"]["nodes"]
         }
         self.assertEqual(graphics_hubs, {
             "node-board-1-hub": 5, "node-board-2-hub": 5,
             "node-board-3-hub": 5, "node-board-4-hub": 5,
         })
 
-        for name in ("origin200", "origin200-dual"):
-            baseline_hubs = {
-                node["id"]: node["identity"]["ni-revision"]
-                for node in topologies[name]["build"]["nodes"]
-            }
-            self.assertTrue(baseline_hubs, f"{name} compiled no nodes")
-            self.assertTrue(
-                all(revision == 3 for revision in baseline_hubs.values()),
-                f"{name} Hub(s) {baseline_hubs} should stay at the unoverridden "
-                "general baseline")
+        baseline_hubs = {
+            node["id"]: node["identity"]["ni_revision"]
+            for node in topologies["origin200-dual"]["nodes"]}
+        self.assertTrue(baseline_hubs)
+        self.assertEqual(set(baseline_hubs.values()), {3})
 
     def test_origin200_gigachannel_hub_reports_ni_revision_5(self):
         """The GIGAchannel Origin 200 selects Hub NI revision 5 (Hub 2.3).
@@ -274,12 +227,10 @@ class ExportTests(unittest.TestCase):
         5, and the IRIX SI Viz attach declines the head on a lower master
         Hub, so the default 3 left IMPACT unconfigured after install.
         """
-        outputs = render_qemu_inputs(INPUTS, machines=("origin200",))
-        topologies = catalogue.parse(outputs)["topologies"]
-
+        topologies = model_qemu.compile_topologies(INPUTS)
         hubs = {
-            node["id"]: node["identity"]["ni-revision"]
-            for node in topologies["origin200-gigachannel"]["build"]["nodes"]
+            node["id"]: node["identity"]["ni_revision"]
+            for node in topologies["origin200-gigachannel"]["nodes"]
         }
         self.assertEqual(hubs, {"base-hub": 5})
 

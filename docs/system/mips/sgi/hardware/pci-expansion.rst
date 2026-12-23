@@ -625,9 +625,8 @@ Origin 300 PCI expansion module
 
 The module adds six PCI buses to an Origin 300 over NUMAlink. QEMU builds
 it as ``sgi-origin300-pci-expansion-module``. The type is not
-user-creatable. The ``origin300`` machine builds it from its
-``origin300-pci-expansion`` and ``origin300-numalink-pci-expansion``
-topologies (:ref:`sgi-ip35-numalink`). Page
+user-creatable. The ``origin300`` machine builds it for a
+``pci-expansion-module`` (:ref:`sgi-ip35-numalink`). Page
 numbers below are printed pages.
 
 .. list-table::
@@ -780,14 +779,14 @@ the guest-visible reads, writes, DMA and interrupt packets between the
 compute node and the six heads. It does not model packet commands,
 credits, ordering, timeouts, retry or the BIC's routing tables.
 
-The ``origin300-numalink-pci-expansion`` topology builds the routed
-connection. It joins two Origin 300 compute modules and the expansion
-module through one logical eight-port SN1 router, with the compute modules
-on router ports 1 and 6 and the expansion module on port 4 (:doc:`sn1-router`).
-That cabling is an *approximation*: the manual allows an expansion module
-on ports 2 to 5 and base modules on any port, and the router's diagnostics
-are synthetic. The router L1 refuses compute lifecycle commands, and USB
-to the rack L2 controller and the inter-module reset are not modelled.
+A ``numalink-module`` makes the connection a routed one. It joins two Origin
+300 compute modules and the expansion module through one logical eight-port
+SN1 router, with the compute modules on router ports 1 and 6 and the expansion
+module on port 4 (:doc:`sn1-router`). That cabling is an *approximation*: the
+manual allows an expansion module on ports 2 to 5 and base modules on any
+port, and the router's diagnostics are synthetic. The router L1 refuses
+compute lifecycle commands, and USB to the rack L2 controller and the
+inter-module reset are not modelled.
 
 A processor reaches the BIC's register block, its I/O space and the views
 of its three XBridges through the node number the machine assigns. A
@@ -805,7 +804,7 @@ machine selects it, those two words are readable through the BIC's remote
 register window as eight-byte aligned accesses. Whether a real BIC answers
 the same values is *unknown*, and a revision-matched register capture would
 settle it. The topology's ``bic-functional-experiment`` controller-startup
-selection enables this view, and both shipped expansion topologies carry
+selection enables this view, and the expansion module's record carries
 it. Without it the processor-interface registers keep their access
 refusal. Only the CPU-present A and B words of each interface, at offsets
 ``0x40``, ``0x48``, ``0x200040`` and ``0x200048``, are reachable, and only
@@ -845,7 +844,7 @@ The module's L1 takes three machine properties, each a list whose entries
 begin with the zero-based index of the controller in the selected
 topology. They apply to expansion controllers only, and an index that
 names a compute controller is refused, except for the brick serial in
-the routed topologies. A malformed entry, an index beyond the topology and a
+a routed machine. A malformed entry, an index beyond the topology and a
 second entry for the same controller (and component) are refused.
 
 ``controller-brick-serial.N=<index>=<serial>``
@@ -881,7 +880,7 @@ serial:
 
 .. code-block:: shell
 
-   -M origin300,topology=origin300-pci-expansion,controller-brick-serial.0=1=EXP-A
+   -M origin300,modules.0.type=origin300-module,modules.0.at=1,modules.1.type=pci-expansion-module,modules.1.at=2,controller-brick-serial.0=1=EXP-A
 
 .. _sgi-pci-expansion-storage:
 
@@ -899,11 +898,11 @@ a decode error. The model supplies no image and no contents. No source says
 a BIC carries flash or gives its size.
 
 The image is bound with the machine property named ``<module>-flash``,
-which is ``expansion-enclosure-flash`` for the shipped topologies
+which is ``expansion-enclosure-flash``
 (:ref:`sgi-sn-storage`)::
 
   -blockdev driver=raw,node-name=cfg,file.driver=file,file.filename=cfg.raw \
-  -M origin300,topology=origin300-pci-expansion,expansion-enclosure-flash=cfg
+  -M origin300,modules.0.type=origin300-module,modules.0.at=1,modules.1.type=pci-expansion-module,modules.1.at=2,expansion-enclosure-flash=cfg
 
 The deprecated ``expansion-storage=<module-id>=<drive-id>`` form binds the
 same image. Giving both is refused, as are an empty field, an extra
@@ -981,9 +980,8 @@ Model limits
   gets no SuperIO connection from this code.
 - A host keystroke reaches every IOC3 keyboard on a machine, so a Cad Duo
   duplicates the onboard chip's input.
-- In the ``origin300-pci-expansion`` topology the module is a
-  synchronous link to one compute node. In the
-  ``origin300-numalink-pci-expansion`` topology it is reached through one
+- Cabled to one compute module, the module is a synchronous link to that
+  node. With a ``numalink-module`` it is reached through one
   modelled SN1 router (:doc:`sn1-router`). Neither models packet
   encoding, an L2 path or a discovery record beyond the identity the
   machine supplies.

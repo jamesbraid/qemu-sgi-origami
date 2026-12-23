@@ -419,6 +419,8 @@ test_env.set('G_TEST_BUILDDIR', meson.current_build_dir())
 if is_variable('sgi_machines_embed_c')
   tests += {'test-sn-model': ['../../hw/mips/sgi/sn-model-runtime.c',
                               '../../hw/mips/sgi/sgi-machines.c',
+                              '../../hw/mips/sgi/sgi-compose.c',
+                              '../../hw/mips/sgi/sgi-describe.c',
                               sgi_machines_embed_c]}
 endif
 

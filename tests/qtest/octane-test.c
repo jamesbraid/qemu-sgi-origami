@@ -6199,14 +6199,14 @@ static void test_default_nic_and_disk(void)
 }
 
 /*
- * topology= and nodes= resolve through the shared catalogue resolver, so
- * Octane refuses a node count or topology its catalogue does not list as
- * the SN machines do, and reports the count it builds.
+ * nodes= resolves through the shared catalogue resolver, so Octane refuses a
+ * count it does not come in as the SN machines do, and reports the one it
+ * builds.
  */
-static void test_topology_and_nodes(void)
+static void test_nodes(void)
 {
     g_autofree char *bios = g_strdup_printf("-bios %s", flash_path);
-    QTestState *qts = octane_start_args("-M octane,topology=octane,nodes=1");
+    QTestState *qts = octane_start_args("-M octane,nodes=1");
     g_autoptr(QDict) nodes = qtest_qmp(qts,
         "{'execute': 'qom-get', 'arguments': "
         "{'path': '/machine', 'property': 'nodes'}}");
@@ -6214,10 +6214,7 @@ static void test_topology_and_nodes(void)
     g_assert_cmpint(qdict_get_int(nodes, "return"), ==, 1);
     octane_finish(qts);
     octane_storage_rejected("octane,nodes=2", bios,
-                            "topology 'octane' fits 1 node board, not 2");
-    octane_storage_rejected("octane,topology=octane2", bios,
-                            "octane: unknown topology 'octane2'; known "
-                            "topologies: octane");
+                            "octane takes 1 node board, not 2");
 }
 
 static bool octane_machine_bool(QTestState *qts, const char *property)
@@ -7668,7 +7665,7 @@ int main(int argc, char **argv)
     qtest_add_data_func("/octane/storage/nvram-legacy-drive",
                         GINT_TO_POINTER(2), test_storage_nvram);
     qtest_add_func("/octane/storage/refusals", test_storage_refusals);
-    qtest_add_func("/octane/topology-and-nodes", test_topology_and_nodes);
+    qtest_add_func("/octane/nodes", test_nodes);
     qtest_add_func("/octane/cpu-type", test_cpu_type);
     qtest_add_func("/octane/kernel-refused", test_kernel_refused);
     qtest_add_func("/octane/default-nic-and-disk", test_default_nic_and_disk);

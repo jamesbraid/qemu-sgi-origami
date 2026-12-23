@@ -352,8 +352,9 @@ class MachinesTests(unittest.TestCase):
         self.assertEqual(lib_prom.MACHINES['origin200'],
                          'origin200,debug-leds=off')
         self.assertEqual(lib_prom.MACHINES['origin200_dual'],
-                         'origin200,topology=origin200-dual,debug-leds=off')
-        self.assertEqual(lib_prom.MACHINES['origin2000'], 'origin2000')
+                         'origin200,nodes=2,debug-leds=off')
+        self.assertEqual(lib_prom.MACHINES['origin2000'],
+                         'origin2000-rack')
         self.assertEqual(lib_prom.MACHINES['origin300'], 'origin300')
 
 

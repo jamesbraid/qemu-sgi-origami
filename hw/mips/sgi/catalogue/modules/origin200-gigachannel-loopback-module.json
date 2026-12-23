@@ -1,0 +1,228 @@
+{
+ "type": {
+  "name": "origin200-gigachannel-loopback-module",
+  "description": "an Origin 200 module converted for a GIGAchannel cabinet, with none cabled", "nodes": 1,
+  "ports": [],
+  "processors": [
+   {
+    "id": "r10000-180mhz-1mb", "default": true, "cpu-type": "R10000", "clock-hz": 180000000, "cache-mib": 1,
+    "prid": 2342,
+    "cpus-per-node": [2, 1],
+    "memory": {
+     "accepted-mib": [
+      64, 128, 192, 256, 320, 384, 448, 512, 576, 640, 704, 768, 832, 896, 1024, 1088, 1152, 1216, 1280, 1536, 1600,
+      1664, 2048
+     ],
+     "default-mib": 64
+    }
+   },
+   {
+    "id": "r10000-180mhz-2mb", "default": false, "cpu-type": "R10000", "clock-hz": 180000000, "cache-mib": 2,
+    "prid": 2342,
+    "cpus-per-node": [2, 1],
+    "memory": {
+     "accepted-mib": [
+      64, 128, 192, 256, 320, 384, 448, 512, 576, 640, 704, 768, 832, 896, 1024, 1088, 1152, 1216, 1280, 1536, 1600,
+      1664, 2048
+     ],
+     "default-mib": 64
+    }
+   },
+   {
+    "id": "r10000-225mhz-2mb", "default": false, "cpu-type": "R10000", "clock-hz": 225000000, "cache-mib": 2,
+    "prid": 2356,
+    "cpus-per-node": [2],
+    "memory": {
+     "accepted-mib": [
+      64, 128, 192, 256, 320, 384, 448, 512, 576, 640, 704, 768, 832, 896, 960, 1024, 1088, 1152, 1216, 1280, 1344,
+      1408, 1536, 1600, 1664, 1792, 2048
+     ],
+     "default-mib": 64
+    }
+   },
+   {
+    "id": "r12000-270mhz-4mb", "default": false, "cpu-type": "R12000", "clock-hz": 270000000, "cache-mib": 4,
+    "prid": 3619,
+    "cpus-per-node": [2],
+    "memory": {
+     "accepted-mib": [
+      64, 128, 192, 256, 320, 384, 448, 512, 576, 640, 704, 768, 832, 896, 960, 1024, 1088, 1152, 1216, 1280, 1344,
+      1408, 1536, 1600, 1664, 1792, 2048
+     ],
+     "default-mib": 64
+    }
+   }
+  ]
+ },
+ "root": "base",
+ "records": [
+  {
+   "name": "origin200-gigachannel-loopback-module", "product": "origin200", "generation": "sn0",
+   "description": "an Origin 200 module converted for a GIGAchannel cabinet, with none cabled", "console": 0,
+   "junk-uart": 0,
+   "ip27-firmware": {"machine-type": 1, "flash-read-cycles": 15, "flash-write-cycles": 4},
+   "processor-options": [
+    {
+     "assembly": {
+      "id": "r10000-180mhz-1mb", "kind": "R10000", "prid": 2342, "fpu-prid": 2304, "clock-hz": 180000000,
+      "cache-clock-hz": 120000000, "cache-mib": 1, "mode-bits": 303146885
+     },
+     "accepted-memory-mib": [
+      64, 128, 192, 256, 320, 384, 448, 512, 576, 640, 704, 768, 832, 896, 1024, 1088, 1152, 1216, 1280, 1536, 1600,
+      1664, 2048
+     ],
+     "cpus-per-node": [1, 2]
+    },
+    {
+     "assembly": {
+      "id": "r10000-180mhz-2mb", "kind": "R10000", "prid": 2342, "fpu-prid": 2304, "clock-hz": 180000000,
+      "cache-clock-hz": 180000000, "cache-mib": 2, "mode-bits": 269133701
+     },
+     "accepted-memory-mib": [
+      64, 128, 192, 256, 320, 384, 448, 512, 576, 640, 704, 768, 832, 896, 1024, 1088, 1152, 1216, 1280, 1536, 1600,
+      1664, 2048
+     ],
+     "cpus-per-node": [1, 2]
+    },
+    {
+     "assembly": {
+      "id": "r10000-225mhz-2mb", "kind": "R10000", "prid": 2356, "fpu-prid": 2304, "clock-hz": 225000000,
+      "cache-clock-hz": 225000000, "cache-mib": 2, "mode-bits": 302688645
+     },
+     "accepted-memory-mib": [
+      64, 128, 192, 256, 320, 384, 448, 512, 576, 640, 704, 768, 832, 896, 960, 1024, 1088, 1152, 1216, 1280, 1344,
+      1408, 1536, 1600, 1664, 1792, 2048
+     ],
+     "cpus-per-node": [2]
+    },
+    {
+     "assembly": {
+      "id": "r12000-270mhz-4mb", "kind": "R12000", "prid": 3619, "fpu-prid": 2304, "clock-hz": 270000000,
+      "cache-clock-hz": 180000000, "cache-mib": 4, "mode-bits": 303278981
+     },
+     "accepted-memory-mib": [
+      64, 128, 192, 256, 320, 384, 448, 512, 576, 640, 704, 768, 832, 896, 960, 1024, 1088, 1152, 1216, 1280, 1344,
+      1408, 1536, 1600, 1664, 1792, 2048
+     ],
+     "cpus-per-node": [2]
+    }
+   ],
+   "board": "ip29",
+   "node-populations": [],
+   "modules": [{"id": "@-cpu-module", "serial": "", "initial-module-number": 0, "controller-index": -1, "nodes": [0]}],
+   "nodes": [
+    {
+     "id": "@-hub", "module-index": 0, "slot": 0, "asic-kind": "hub",
+     "identity": {
+      "serial": 89358092029440, "i2c-controller": true, "system-controller": true, "ni-revision": 3,
+      "widget-revision": 1
+     },
+     "cpu-slots": [
+      {
+       "interface": 0, "slot": 0,
+       "assembly": {
+        "id": "r10000-180mhz-1mb", "kind": "R10000", "prid": 2342, "fpu-prid": 2304, "clock-hz": 180000000,
+        "cache-clock-hz": 120000000, "cache-mib": 1, "mode-bits": 303146885
+       }
+      },
+      {
+       "interface": 0, "slot": 1,
+       "assembly": {
+        "id": "r10000-180mhz-1mb", "kind": "R10000", "prid": 2342, "fpu-prid": 2304, "clock-hz": 180000000,
+        "cache-clock-hz": 120000000, "cache-mib": 1, "mode-bits": 303146885
+       }
+      }
+     ],
+     "bank-mib": [64, 0, 0, 0, 0, 0, 0, 0],
+     "accepted-memory-mib": [
+      64, 128, 192, 256, 320, 384, 448, 512, 576, 640, 704, 768, 832, 896, 1024, 1088, 1152, 1216, 1280, 1536, 1600,
+      1664, 2048
+     ],
+     "flash": {"kind": "am29f080", "size": 1048576},
+     "slave-role": false
+    }
+   ],
+   "routers": [],
+   "crossbars": [],
+   "io-boards": [
+    {
+     "id": "@io", "module-index": 0, "preset": "ip29-io-crosstown", "carrier": "onboard", "populated": true,
+     "other-identity-parts": [],
+     "attachment": 0, "part": "030-1244-001", "revision": 4, "serial": 89358092026368, "ioc3-serial": 103853732483072
+    }
+   ],
+   "controllers": [],
+   "xio-attachments": [{"crossbar-index": -1, "widget": 8, "node-index": 0}],
+   "xio-slots": [],
+   "cables": [],
+   "graphics": {
+    "max-pipes": 1, "headless": true,
+    "slots": [
+     {
+      "name": "pci-5", "description": "PCI option slot, device 5, on the system board's Bridge",
+      "placement": [{"name": "bus", "value": "pci"}, {"name": "addr", "value": "5"}],
+      "changeable": false,
+      "families": [
+       {
+        "family": "psitech", "device": "psitech-rad4",
+        "products": [
+         {
+          "product": "rad4", "description": "PCI 12d1:0104", "fidelity": "validated", "pairing": "established",
+          "settings": []
+         },
+         {
+          "product": "rad4-km", "description": "PCI 12d1:0105, keyboard and mouse", "fidelity": "implemented",
+          "pairing": "established",
+          "settings": []
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "name": "pci-6", "description": "PCI option slot, device 6, on the system board's Bridge",
+      "placement": [{"name": "bus", "value": "pci"}, {"name": "addr", "value": "6"}],
+      "changeable": false,
+      "families": [
+       {
+        "family": "psitech", "device": "psitech-rad4",
+        "products": [
+         {
+          "product": "rad4", "description": "PCI 12d1:0104", "fidelity": "implemented", "pairing": "established",
+          "settings": []
+         },
+         {
+          "product": "rad4-km", "description": "PCI 12d1:0105, keyboard and mouse", "fidelity": "implemented",
+          "pairing": "established",
+          "settings": []
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "name": "pci-7", "description": "PCI option slot, device 7, on the system board's Bridge",
+      "placement": [{"name": "bus", "value": "pci"}, {"name": "addr", "value": "7"}],
+      "changeable": false,
+      "families": [
+       {
+        "family": "psitech", "device": "psitech-rad4",
+        "products": [
+         {
+          "product": "rad4", "description": "PCI 12d1:0104", "fidelity": "implemented", "pairing": "established",
+          "settings": []
+         },
+         {
+          "product": "rad4-km", "description": "PCI 12d1:0105, keyboard and mouse", "fidelity": "implemented",
+          "pairing": "established",
+          "settings": []
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}

@@ -1323,13 +1323,11 @@ static void test_refusals(void)
     g_autofree char *args = NULL;
 
     expect_startup_error(PRISM_108 ",nodes=3", "",
-                         "prism: nodes=3 is not supported");
-    expect_startup_error(PRISM_108 ",topology=prism-team", "",
-                         "topology 'prism-team' is not supported");
+                         "prism takes 2 node boards, not 3");
     expect_startup_error(PRISM_108 "", "-m 2G",
                          "prism: the machine requires exactly 4 GiB RAM");
     expect_startup_error(PRISM_108 "", "-smp 2",
-                         "Invalid SMP CPUs 2");
+                         "prism takes 4 processors, not 2");
     expect_startup_error(PRISM_108 "", "-smp 8",
                          "Invalid SMP CPUs 8");
     expect_startup_error(PRISM_108 "",

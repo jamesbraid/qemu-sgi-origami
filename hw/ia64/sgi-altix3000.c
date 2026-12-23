@@ -33,7 +33,7 @@
 #include "hw/mips/sgi/sgi-board-tod.h"
 #include "hw/pci-host/sgi-pic.h"
 
-#define TYPE_ALTIX3000_MACHINE MACHINE_TYPE_NAME("altix3000")
+#define TYPE_ALTIX3000_MACHINE MACHINE_TYPE_NAME("altix3000-common")
 OBJECT_DECLARE_SIMPLE_TYPE(Altix3000State, ALTIX3000_MACHINE)
 
 #define ALTIX3000_MAX_NODES 4
@@ -85,10 +85,8 @@ static const char *const altix3000_pic_names[PIC_COUNT] = {
 
 struct Altix3000State {
     MachineState parent_obj;
+    /* The machine type's. */
     const Altix3000Topology *topology;
-    /* nodes= as given; init refuses a count the topology lacks. */
-    uint32_t nodes;
-    bool nodes_given;
     bool io9_ethernet_first;
     MemoryRegion node_ram[ALTIX3000_MAX_NODES];
     DeviceState *l1;
@@ -99,8 +97,9 @@ struct Altix3000State {
     SGIBoardIdentityInputs identity;
     /* Catalogue storage item name -> the block node it binds (node0-flash). */
     GHashTable *storage;
-    /* population= and processor=. */
+    /* What the machine properties ask for, and the machine they give. */
     SGISelection selection;
+    SGIMachineBuild *build;
 };
 
 static DeviceState *altix3000_new_pic(Altix3000State *s, unsigned which)
@@ -275,7 +274,6 @@ static char *altix3000_flash_names(unsigned nodes)
 static void altix3000_check_flash(Altix3000State *s, const char *const flash[])
 {
     const char *name = MACHINE_GET_CLASS(s)->name;
-    const SGIModelTopology *t = sgi_model_find_topology(s->topology->name);
     g_autofree char *names = altix3000_flash_names(s->topology->nodes);
     unsigned bound = 0;
 
@@ -291,12 +289,12 @@ static void altix3000_check_flash(Altix3000State *s, const char *const flash[])
         error_setg(&error_fatal, "%s: node0-flash and -drive if=pflash both "
                    "back the flash", name);
     }
-    if (s->storage && !t) {
-        error_setg(&error_fatal, "%s: the %s topology is not in the "
-                   "catalogue, so no flash store can be checked or bound",
-                   name, s->topology->name);
+    if (s->build) {
+        sgi_storage_check(s->storage, name, s->build, &error_fatal);
+    } else if (s->storage) {
+        error_setg(&error_fatal, "%s is not in the catalogue, so no flash "
+                   "store can be checked or bound", name);
     }
-    sgi_storage_check(s->storage, name, t, &error_fatal);
     /* Only a qtest may start with no PROM: the generic tests build bare. */
     if (bound < s->topology->nodes && !qtest_enabled()) {
         error_setg(&error_fatal, "%s: bind %s, each holding the PROM", name,
@@ -308,35 +306,30 @@ static void altix3000_init(MachineState *machine)
 {
     Altix3000State *s = ALTIX3000_MACHINE(machine);
     MemoryRegion *memory = get_system_memory();
+    const char *name = MACHINE_GET_CLASS(s)->name;
     const unsigned nodes = s->topology->nodes;
     const char *flash[ALTIX3000_MAX_NODES];
     SGISN2NodeState *node[ALTIX3000_MAX_NODES];
     SGISN2Fabric *fabric = sgi_sn2_fabric_new(memory);
 
-    if (s->nodes_given && s->nodes != nodes) {
-        error_setg(&error_fatal, "altix3000: nodes=%u is not supported; the "
-                   "%s topology has %u nodes", s->nodes, s->topology->name,
-                   nodes);
-    }
     if (machine->ram_size != nodes * ALTIX3000_NODE_RAM) {
         error_setg(&error_fatal,
-                   "altix3000: the machine requires exactly %u GiB RAM",
-                   nodes * 2);
+                   "%s: the machine requires exactly %u GiB RAM",
+                   name, nodes * 2);
     }
-    if (machine->smp.cpus != nodes * 2) {
-        error_setg(&error_fatal, "altix3000: the %s topology requires -smp %u",
-                   s->topology->name, nodes * 2);
+    if (sgi_machine_entry(name)) {
+        s->build = sgi_selection_build(&s->selection, machine, &error_fatal);
     }
-    sgi_selection_check(&s->selection, machine, s->topology->name, nodes,
-                        &error_fatal);
     if (machine->kernel_filename || machine->initrd_filename ||
         (machine->kernel_cmdline && machine->kernel_cmdline[0])) {
         error_setg(&error_fatal,
-                   "altix3000: direct kernel loading is not supported");
+                   "%s: direct kernel loading is not supported",
+                   name);
     }
     if (!machine->cpu_type) {
         error_setg(&error_fatal,
-                   "altix3000: an Itanium 2 CPU model is required");
+                   "%s: an Itanium 2 CPU model is required",
+                   name);
     }
     for (unsigned i = 0; i < nodes; i++) {
         g_autofree char *item = g_strdup_printf("node%u-flash", i);
@@ -373,11 +366,11 @@ static void altix3000_init(MachineState *machine)
     qemu_register_resettable(OBJECT(s->l1));
 
     for (unsigned i = 0; i < nodes; i++) {
-        g_autofree char *name = g_strdup_printf("node%u", i);
+        g_autofree char *child = g_strdup_printf("node%u", i);
         g_autofree char *ram = g_strdup_printf("altix3000.node%u.ram", i);
 
         node[i] = SGI_SN2_NODE(qdev_new(TYPE_SGI_SN2_NODE));
-        object_property_add_child(OBJECT(machine), name, OBJECT(node[i]));
+        object_property_add_child(OBJECT(machine), child, OBJECT(node[i]));
         /* Node i's memory is the i-th 2 GiB of the machine's RAM. */
         memory_region_init_alias(&s->node_ram[i], OBJECT(machine), ram,
                                  machine->ram, i * ALTIX3000_NODE_RAM,
@@ -421,46 +414,6 @@ static const char *const altix3000_valid_cpu_types[] = {
     NULL
 };
 
-static char *altix3000_get_topology(Object *obj, Error **errp)
-{
-    return g_strdup(ALTIX3000_MACHINE(obj)->topology->name);
-}
-
-static void altix3000_set_topology(Object *obj, const char *value,
-                                   Error **errp)
-{
-    Altix3000State *s = ALTIX3000_MACHINE(obj);
-
-    for (unsigned i = 0; i < ARRAY_SIZE(altix3000_topologies); i++) {
-        if (!strcmp(value, altix3000_topologies[i].name)) {
-            s->topology = &altix3000_topologies[i];
-            return;
-        }
-    }
-    error_setg(errp, "altix3000: topology '%s' is not supported; the "
-               "topologies are %s and %s", value, altix3000_topologies[0].name,
-               altix3000_topologies[1].name);
-}
-
-static void altix3000_get_nodes(Object *obj, Visitor *v, const char *name,
-                                void *opaque, Error **errp)
-{
-    Altix3000State *s = ALTIX3000_MACHINE(obj);
-    uint32_t value = s->nodes_given ? s->nodes : s->topology->nodes;
-
-    visit_type_uint32(v, name, &value, errp);
-}
-
-static void altix3000_set_nodes(Object *obj, Visitor *v, const char *name,
-                                void *opaque, Error **errp)
-{
-    Altix3000State *s = ALTIX3000_MACHINE(obj);
-
-    if (visit_type_uint32(v, name, &s->nodes, errp)) {
-        s->nodes_given = true;
-    }
-}
-
 static bool altix3000_get_io9_ethernet_first(Object *obj, Error **errp)
 {
     return ALTIX3000_MACHINE(obj)->io9_ethernet_first;
@@ -474,13 +427,15 @@ static void altix3000_set_io9_ethernet_first(Object *obj, bool value,
 
 static void altix3000_instance_init(Object *obj)
 {
-    Altix3000State *s = ALTIX3000_MACHINE(obj);
+    const char *name = MACHINE_GET_CLASS(obj)->name;
 
-    s->topology = &altix3000_topologies[0];
+    ALTIX3000_MACHINE(obj)->topology =
+        &altix3000_topologies[g_str_equal(name, "altix3700bx2")];
 }
 
 static void altix3000_finalize(Object *obj)
 {
+    sgi_machine_build_free(ALTIX3000_MACHINE(obj)->build);
     sgi_selection_cleanup(&ALTIX3000_MACHINE(obj)->selection);
 }
 
@@ -488,29 +443,12 @@ static void altix3000_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
 
-    mc->desc = "SGI Altix 3000";
     mc->init = altix3000_init;
-    mc->default_cpu_type = "madison-1600-3m-ia64-cpu";
-    mc->valid_cpu_types = altix3000_valid_cpu_types;
-    mc->default_cpus = 4;
-    mc->min_cpus = 4;
-    mc->max_cpus = 2 * ALTIX3000_MAX_NODES;
-    mc->default_ram_size = 2 * ALTIX3000_NODE_RAM;
     mc->default_ram_id = "altix3000.ram";
     mc->no_floppy = true;
     mc->no_cdrom = true;
     mc->no_parallel = true;
     mc->no_serial = true;
-    object_class_property_add_str(oc, "topology", altix3000_get_topology,
-                                  altix3000_set_topology);
-    object_class_property_set_description(oc, "topology",
-        "Catalogue topology to build: altix3300 (default) or altix3700bx2");
-    object_class_property_add(oc, "nodes", "uint32", NULL, altix3000_get_nodes,
-                              altix3000_set_nodes, NULL, NULL);
-    object_class_property_set_description(oc, "nodes",
-        "SHub nodes to fit: the topology's own, 2 or 4");
-    sgi_selection_class_add_properties(oc,
-        offsetof(Altix3000State, selection));
     object_class_property_add_bool(oc, "io9-ethernet-first",
                                    altix3000_get_io9_ethernet_first,
                                    altix3000_set_io9_ethernet_first);
@@ -530,18 +468,45 @@ static void altix3000_class_init(ObjectClass *oc, const void *data)
     }
 }
 
-static const TypeInfo altix3000_type = {
-    .name = TYPE_ALTIX3000_MACHINE,
-    .parent = TYPE_MACHINE,
-    .instance_size = sizeof(Altix3000State),
-    .instance_init = altix3000_instance_init,
-    .instance_finalize = altix3000_finalize,
-    .class_init = altix3000_class_init,
-};
-
-static void altix3000_register_types(void)
+static void altix3300_class_init(ObjectClass *oc, const void *data)
 {
-    type_register_static(&altix3000_type);
+    sgi_selection_class_init(oc, offsetof(Altix3000State, selection),
+                             "-ia64-cpu");
+    MACHINE_CLASS(oc)->default_ram_size = 2 * ALTIX3000_NODE_RAM;
 }
 
-type_init(altix3000_register_types)
+/* One configuration, and not in the catalogue: it cannot boot yet. */
+static void altix3700bx2_class_init(ObjectClass *oc, const void *data)
+{
+    MachineClass *mc = MACHINE_CLASS(oc);
+
+    mc->desc = "SGI Altix 3700 Bx2 CR-brick and IX-brick";
+    mc->default_cpu_type = "madison-1600-3m-ia64-cpu";
+    mc->valid_cpu_types = altix3000_valid_cpu_types;
+    mc->default_cpus = mc->min_cpus = mc->max_cpus = 2 * ALTIX3000_MAX_NODES;
+    mc->default_ram_size = ALTIX3000_MAX_NODES * ALTIX3000_NODE_RAM;
+}
+
+static const TypeInfo altix3000_types[] = {
+    {
+        .name = TYPE_ALTIX3000_MACHINE,
+        .parent = TYPE_MACHINE,
+        .abstract = true,
+        .instance_size = sizeof(Altix3000State),
+        .instance_init = altix3000_instance_init,
+        .instance_finalize = altix3000_finalize,
+        .class_init = altix3000_class_init,
+    },
+    {
+        .name = MACHINE_TYPE_NAME("altix3000"),
+        .parent = TYPE_ALTIX3000_MACHINE,
+        .class_init = altix3300_class_init,
+    },
+    {
+        .name = MACHINE_TYPE_NAME("altix3700bx2"),
+        .parent = TYPE_ALTIX3000_MACHINE,
+        .class_init = altix3700bx2_class_init,
+    },
+};
+
+DEFINE_TYPES(altix3000_types)

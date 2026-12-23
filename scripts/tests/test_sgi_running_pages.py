@@ -82,7 +82,7 @@ class RunningPageTests(unittest.TestCase):
                 rd.render("launch", machine)
 
     def test_the_indigo_has_no_generated_launch(self):
-        for board in ("indigo:indigo-ip20", "indigo:indigo-ip12"):
+        for board in ("indigo:r4000-100-1m", "indigo:r3000a-33-0m"):
             with self.subTest(board=board), self.assertRaises(ValueError):
                 rd.render("launch", board)
 
@@ -92,7 +92,7 @@ class RunningPageTests(unittest.TestCase):
 
     def test_a_stale_command_is_caught(self):
         stale = ("::\n\n    qemu-system-mips64 -M origin200,"
-                 "topology=origin200-quad -bios ip27prom.img\n"
+                 "nodes=4 -bios ip27prom.img\n"
                  "    qemu-system-mips64 -M origin200 -cpu R12000 "
                  "-bios ip27prom.img\n"
                  "    qemu-system-mips64 -M origin200 -m 100M "
@@ -115,7 +115,7 @@ class RunningPageTests(unittest.TestCase):
         finally:
             rd.FAMILIES.clear()
             rd.FAMILIES.update(families)
-        self.assertTrue(any("indigo-ip12" in p for p in problems), problems)
+        self.assertTrue(any("r3000a-33-0m" in p for p in problems), problems)
 
     def test_cpu_picks_the_board_a_command_is_checked_against(self):
         # 12 MiB is a legal IP12 size and not an IP20 one.
@@ -127,40 +127,27 @@ class RunningPageTests(unittest.TestCase):
             cmd % ("-cpu R4000", 20), "r4000", CAT))
 
     def test_a_board_page_lists_only_its_board(self):
-        text = rd.render("facts", "indigo:indigo-ip12", CAT)
-        self.assertIn("names R3000A", text)
+        text = rd.render("machines", "indigo:r3000a-33-0m", CAT)
+        self.assertIn("R3000A 33 MHz", text)
         self.assertNotIn("R4000", text)
-        self.assertIn("builds ``indigo-ip12``.", text)
-        self.assertIn("and is the default.",
-                      rd.render("facts", "indigo:indigo-ip20", CAT))
-
-    def test_a_page_may_cover_one_board_of_a_machine(self):
-        cat = two_board_machine()
-        facts = rd.render("facts", "demo:indigo-ip12", cat)
-        self.assertIn("``-cpu R3000A`` builds ``indigo-ip12``.", facts)
-        self.assertNotIn("indigo-ip20", facts)
-        self.assertIn("and is the default.",
-                      rd.render("facts", "demo:indigo-ip20", cat))
-        with self.assertRaises(ValueError):
-            rd.render("facts", "demo:no-such-board", cat)
 
     def test_boards_split_across_pages_must_all_have_one(self):
         cat = two_board_machine()
         run = ".. sgi-run:: %s demo:%s\n"
-        pages = {"page-a": "".join(run % (k, "indigo-ip20")
+        pages = {"page-a": "".join(run % (k, "r4000-100-1m")
                                    for k in ("machines", "inputs")),
-                 "page-b": "".join(run % (k, "indigo-ip12")
+                 "page-b": "".join(run % (k, "r3000a-33-0m")
                                    for k in ("machines", "inputs"))}
         families = dict(rd.FAMILIES)
         try:
             rd.FAMILIES.clear()
-            rd.FAMILIES.update({"page-a": ("demo:indigo-ip20",),
-                                "page-b": ("demo:indigo-ip12",)})
+            rd.FAMILIES.update({"page-a": ("demo:r4000-100-1m",),
+                                "page-b": ("demo:r3000a-33-0m",)})
             self.assertEqual(rd.coverage_problems(pages, cat), [])
             rd.FAMILIES["page-b"] = ()
-            self.assertTrue(any("indigo-ip12" in p for p in
+            self.assertTrue(any("r3000a-33-0m" in p for p in
                                 rd.coverage_problems(pages, cat)))
-            rd.FAMILIES["page-b"] = ("demo:indigo-ip12", "demo")
+            rd.FAMILIES["page-b"] = ("demo:r3000a-33-0m", "demo")
             self.assertTrue(any("listed for" in p for p in
                                 rd.coverage_problems(pages, cat)))
         finally:
@@ -182,20 +169,16 @@ class RunningPageTests(unittest.TestCase):
         self.assertEqual(rd.test_suite("sgi_manual_commands"), "quick")
         self.assertIsNone(rd.test_suite("no_such_test"))
 
-    def test_facts_follow_the_catalogue(self):
-        cat = {"machines": [{"name": "p", "target": "mips64",
-                             "default-topology": "t", "topologies": ["t"]}],
-               "topologies": {"t": copy.deepcopy(CAT["topologies"]["fuel"])}}
-        [processor] = cat["topologies"]["t"]["describe"]["processors"]
-        processor["cpu-type"] = "R12000"
-        processor["memory"]["accepted-mib"] = [256]
-        text = rd.render("facts", "p", cat)
-        self.assertIn("names R12000", text)
-        self.assertIn("exactly 256 MiB", text)
-        processor["cpu-type"] = "R14000"
-        self.assertIn("names R14000", rd.render("facts", "p", cat))
-        del cat["machines"][0]["default-topology"]
-        self.assertIn("no default topology", rd.render("facts", "p", cat))
+    def test_the_machines_table_follows_the_catalogue(self):
+        cat = copy.deepcopy(CAT)
+        [processor] = rd.machine_entry(cat, "fuel")["processors"]
+        processor.update({"cpu-type": "R12000", "clock-hz": 300000000})
+        processor["memory"].update({"accepted-mib": [256],
+                                    "default-mib": 256})
+        cat["sizes"]["fuel"] = [{"smp": 3, "nodes": 2}, {"smp": 3, "nodes": 1}]
+        text = rd.render("machines", "fuel", cat)
+        for cell in ("R12000 300 MHz", "3 (2 or 1)", "- 256\n"):
+            self.assertIn(cell, text)
 
     def test_continuation_lines_join_as_the_shell_does(self):
         text = "::\n\n    qemu-system-mips64 -M o2,a=1,\\\n    b=2 \\\n        -m 1G\n"

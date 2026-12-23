@@ -41,7 +41,6 @@
 #define TYPE_PRISM_MACHINE MACHINE_TYPE_NAME("prism")
 OBJECT_DECLARE_SIMPLE_TYPE(PrismState, PRISM_MACHINE)
 
-#define PRISM_TOPOLOGY "prism-power"
 #define PRISM_NODES 2
 #define PRISM_NODE_RAM (2 * GiB)
 /* The base compute module's L1 letter: the one its PIC attach accepts. */
@@ -61,7 +60,6 @@ enum { MODULE_BASE, MODULE_XG2N };
 
 struct PrismState {
     MachineState parent_obj;
-    uint32_t nodes;
     /* l1-type-code as given, one entry a module, and the XG2N's code. */
     strList *l1_type_list;
     uint32_t l1_type_code;
@@ -73,8 +71,9 @@ struct PrismState {
     SGIBoardIdentityInputs identity;
     /* Catalogue storage item name -> the block node it binds (node0-flash). */
     GHashTable *storage;
-    /* population= and processor=. */
+    /* What the machine properties ask for, and the machine they give. */
     SGISelection selection;
+    SGIMachineBuild *build;
     /* The XG2N's R350 pipe: the catalogue's one slot, fitted by default. */
     SGIGraphicsPipes pipes;
     Notifier machine_done;
@@ -250,12 +249,8 @@ static void prism_machine_done(Notifier *notifier, void *data)
 
 static void prism_init_graphics(PrismState *s)
 {
-    const SGIModelTopology *t =
-        sgi_model_find_product_topology("prism", PRISM_TOPOLOGY);
-
-    g_assert(t);
-    if (!sgi_graphics_pipes_init(&s->pipes, MACHINE_GET_CLASS(s)->name, t,
-                                 PRISM_NODES, false, &error_fatal)) {
+    if (!sgi_graphics_pipes_init(&s->pipes, MACHINE_GET_CLASS(s)->name,
+                                 s->build->record, false, &error_fatal)) {
         return;
     }
     s->machine_done.notify = prism_machine_done;
@@ -283,13 +278,7 @@ static void prism_init(MachineState *machine)
                    "%d, the XG2N's L1: 108 ('l'), 94 ('^') or 98 ('b')",
                    MODULE_XG2N);
     }
-    if (s->nodes != PRISM_NODES) {
-        error_setg(&error_fatal, "prism: nodes=%u is not supported; the %s "
-                   "topology has %u nodes", s->nodes, PRISM_TOPOLOGY,
-                   PRISM_NODES);
-    }
-    sgi_selection_check(&s->selection, machine, PRISM_TOPOLOGY, PRISM_NODES,
-                        &error_fatal);
+    s->build = sgi_selection_build(&s->selection, machine, &error_fatal);
     if (machine->ram_size != PRISM_NODES * PRISM_NODE_RAM) {
         error_setg(&error_fatal, "prism: the machine requires exactly 4 GiB "
                    "RAM, 2 GiB a node");
@@ -383,31 +372,6 @@ static void prism_init(MachineState *machine)
     prism_add_io9(s, prism_add_pic(s, SGI_SN2_NODE(node[MODULE_BASE])));
 }
 
-static const char *const prism_valid_cpu_types[] = {
-    "madison-1600-3m-ia64-cpu",
-    NULL
-};
-
-static char *prism_get_topology(Object *obj, Error **errp)
-{
-    return g_strdup(PRISM_TOPOLOGY);
-}
-
-static void prism_set_topology(Object *obj, const char *value, Error **errp)
-{
-    if (strcmp(value, PRISM_TOPOLOGY)) {
-        error_setg(errp, "prism: topology '%s' is not supported; the only "
-                   "topology is %s", value, PRISM_TOPOLOGY);
-    }
-}
-
-/* init refuses a count the topology lacks. */
-static void prism_visit_nodes(Object *obj, Visitor *v, const char *name,
-                              void *opaque, Error **errp)
-{
-    visit_type_uint32(v, name, &PRISM_MACHINE(obj)->nodes, errp);
-}
-
 static void prism_get_l1_type_code(Object *obj, Visitor *v, const char *name,
                                    void *opaque, Error **errp)
 {
@@ -449,15 +413,11 @@ static void prism_set_l1_type_code(Object *obj, Visitor *v, const char *name,
     s->l1_type_given = code;
 }
 
-static void prism_instance_init(Object *obj)
-{
-    PRISM_MACHINE(obj)->nodes = PRISM_NODES;
-}
-
 static void prism_instance_finalize(Object *obj)
 {
     sgi_graphics_pipes_cleanup(&PRISM_MACHINE(obj)->pipes);
     qapi_free_strList(PRISM_MACHINE(obj)->l1_type_list);
+    sgi_machine_build_free(PRISM_MACHINE(obj)->build);
     sgi_selection_cleanup(&PRISM_MACHINE(obj)->selection);
 }
 
@@ -466,13 +426,9 @@ static void prism_class_init(ObjectClass *oc, const void *data)
     MachineClass *mc = MACHINE_CLASS(oc);
     HotplugHandlerClass *hc = HOTPLUG_HANDLER_CLASS(oc);
 
-    mc->desc = "SGI Prism";
+    sgi_selection_class_init(oc, offsetof(PrismState, selection),
+                             "-ia64-cpu");
     mc->init = prism_init;
-    mc->default_cpu_type = "madison-1600-3m-ia64-cpu";
-    mc->valid_cpu_types = prism_valid_cpu_types;
-    mc->default_cpus = 4;
-    mc->min_cpus = 4;
-    mc->max_cpus = 4;
     mc->default_ram_size = PRISM_NODES * PRISM_NODE_RAM;
     mc->default_ram_id = "prism.ram";
     mc->no_floppy = true;
@@ -483,15 +439,6 @@ static void prism_class_init(ObjectClass *oc, const void *data)
     mc->get_hotplug_handler = prism_get_hotplug_handler;
     hc->pre_plug = prism_pre_plug;
     hc->plug = prism_plug;
-    object_class_property_add_str(oc, "topology", prism_get_topology,
-                                  prism_set_topology);
-    object_class_property_set_description(oc, "topology",
-        "Catalogue topology to build: prism-power, the only one");
-    object_class_property_add(oc, "nodes", "uint32", NULL, prism_visit_nodes,
-                              prism_visit_nodes, NULL, NULL);
-    object_class_property_set_description(oc, "nodes",
-        "Nodes to fit: 2, the base module's and the XG2N's");
-    sgi_selection_class_add_properties(oc, offsetof(PrismState, selection));
     object_class_property_add(oc, "l1-type-code", "strList", NULL,
                               prism_get_l1_type_code, prism_set_l1_type_code,
                               NULL, NULL);
@@ -516,7 +463,6 @@ static const TypeInfo prism_type = {
     .name = TYPE_PRISM_MACHINE,
     .parent = TYPE_MACHINE,
     .instance_size = sizeof(PrismState),
-    .instance_init = prism_instance_init,
     .instance_finalize = prism_instance_finalize,
     .class_init = prism_class_init,
     .interfaces = (const InterfaceInfo[]) {

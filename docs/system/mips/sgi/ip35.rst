@@ -109,10 +109,10 @@ The stock firmware is :src:`ip35-prom-6.210`. What it does is a
 Machines
 ========
 
-Each machine builds one or two Bedrock nodes. ``-M <machine>,topology=``
-selects a wiring the catalogue lists. An unknown name, such as
-``topology=help``, makes the machine print the topologies it accepts and
-exit.
+``origin300`` builds one or two Bedrock nodes and ``fuel`` one.
+:ref:`sgi-sn-topology` describes how ``-smp`` picks a size, and
+:ref:`sgi-composition` how an Origin 300 or Origin 3000 is put together from
+modules.
 
 .. _sgi-ip35-products:
 
@@ -123,18 +123,18 @@ Products
    :header-rows: 1
 
    * - Machine
-     - Topologies
+     - Modules
      - Processors
      - Memory
      - Node board
    * - ``origin300``
-     - ``origin300`` (default), ``origin300-two-chassis``,
-       ``origin300-pci-expansion``, ``origin300-numalink-pci-expansion``
+     - one or two ``origin300-module``, a ``pci-expansion-module`` and a
+       ``numalink-module``
      - two or four R14000 per chassis, 500 MHz, 2 MiB secondary cache
      - 512 MiB per chassis
      - IP45
    * - ``fuel``
-     - ``fuel``
+     - one unit
      - one R14000, 500 MHz, 2 MiB
      - 512 MiB
      - IP34 ``030-1707-003`` revision G
@@ -179,7 +179,7 @@ published two-processor board does.
 Memory
 ------
 
-Each topology fixes one memory population per node, and ``-m`` must name
+Each machine fixes one memory population per node, and ``-m`` must name
 its total (an Origin 3000 C-brick's choice is described below the table).
 The bank positions are model choices unless stated.
 
@@ -279,9 +279,10 @@ Supported devices
 - BIC on the Origin 300 PCI expansion module: :doc:`hardware/bic`
 - SN1 router: :doc:`hardware/sn1-router`
 - Origin 300 PCI expansion module: :doc:`hardware/pci-expansion`
-- Origin 3000 :term:`bricks <brick>`, built by ``-M origin3000``, and the
-  :term:`NUMAlink` module, a reference composition, including the I-brick's
-  TSB12LV22 (:doc:`hardware/tsb12lv22`): :doc:`hardware/bricks`
+- Origin 3000 :term:`bricks <brick>`, built by the Origin 3000 and Onyx 3000
+  machines, and the :term:`NUMAlink` module, a reference composition,
+  including the I-brick's TSB12LV22 (:doc:`hardware/tsb12lv22`):
+  :doc:`hardware/bricks`
 - R14000 processor: :doc:`hardware/r10000`
 - VPro graphics: :doc:`hardware/odyssey` and :doc:`hardware/graphics`
 - The IP53 board's devices: :ref:`sgi-ip53-devices`
@@ -345,17 +346,17 @@ board carries a DS1742W (:ref:`sgi-ip35-fuel`).
 Topology diagrams
 -----------------
 
-Each diagram is drawn from the machine catalogue when the manual is
-built, one per topology, and shows every part the topology can hold;
-``nodes=`` fits a smaller number of node boards. The Origin 300 heads at
+Each diagram is drawn from the machine catalogue when the manual is built, one
+for each fixed configuration and module type, and shows every part it can
+hold; ``nodes=`` fits a smaller number of node boards. The Origin 300 heads at
 widgets 14 and 15 and the Fuel's VPro slot at widget 13 are stated in
-:ref:`sgi-ip35-components` and :ref:`sgi-ip35-fuel` with the ratings
-given there. A cabled C-brick has no labelled link to its XBridge: the
-diagram draws the :term:`XIO` cable, and the node's two entries as the XBridge's
-heads E and F, widgets 14 and 15 (*inferred*, :ref:`sgi-bricks-ibrick`).
-A head with no board ends in a dot. A G-brick pipe's widget 11 behind an
-I-brick or an X-brick is *observed*; behind an N-brick it is the catalogue's
-choice, and the hardware value is *unknown* (:ref:`sgi-bricks-gbrick`).
+:ref:`sgi-ip35-components` and :ref:`sgi-ip35-fuel` with the ratings given
+there. A cabled C-brick has no labelled link to its XBridge: the diagram draws
+the :term:`XIO` cable, and the node's two entries as the XBridge's heads E and
+F, widgets 14 and 15 (*inferred*, :ref:`sgi-bricks-ibrick`). A head with no
+board ends in a dot. A G-brick pipe's widget 11 behind an I-brick or an
+X-brick is *observed*; behind an N-brick it is the catalogue's choice, and the
+hardware value is *unknown* (:ref:`sgi-bricks-gbrick`).
 
 .. sgi-diagram:: ip35
 
@@ -416,7 +417,7 @@ also keeps a mask of ``0xf000`` requiring ``0x4000``, so a
   changes (:ref:`sgi-identity`). The real format is *unknown*. Setting ``brick-serial`` on the ``sgi-l1`` device, for example
   with ``-global``, replaces it.
 - L1 system serial: every Bedrock machine but the Fuel (the Origin 300
-  family, the Origin 3000 and Onyx 3000 topologies, the IP53 machines and
+  family, the Origin 3000 and Onyx 3000 machines, the IP53 machines and
   the Tezro) gives all its L1s the same system serial. With ``emu-id=N`` it is
   ``LEMU``, the kind digit, ``N`` as four digits and ``0``, ten characters, a
   model choice; with no input ``LEMU100000``. ``serial=`` gives any text of up
@@ -927,12 +928,10 @@ explains all four indices as driver policy. The traces on the modelled
 revision G board are *unknown*. A schematic or an interrupt trace on an
 identified revision G Fuel would settle them.
 
-The option slots on the compute module's head E use one map on
-``origin300``, ``origin300-two-chassis``, ``origin300-pci-expansion`` and
-``origin300-numalink-pci-expansion``, because the riser belongs to the
-compute module, not to the topology (*inferred*: the chips note covers a base
-Origin 300 only). INTA and INTC of device 1 reach head E
-input 1 and INTB and INTD input 5. Device 2 uses inputs 2 and 6.
+The option slots on the compute module's head E use one map however the module
+is cabled, because the riser belongs to the compute module (*inferred*: the
+chips note covers a base Origin 300 only). INTA and INTC of device 1 reach
+head E input 1 and INTB and INTD input 5. Device 2 uses inputs 2 and 6.
 
 OpenBSD prints interrupt 1 for the card it finds at device 1 and 2 for the
 one at device 2 on widget 14 (:src:`marc-openbsd-sgi-125897882029839 lines
@@ -1003,12 +1002,12 @@ table against a physical board.
 
 .. _sgi-ip35-numalink:
 
-Origin 300 NUMAlink module and routed topologies
-================================================
+Origin 300 NUMAlink module and cabled chassis
+=============================================
 
-The Origin 300 topologies beyond one chassis:
+Without ``cables=``, Origin 300 modules are cabled in one of three ways:
 
-``origin300-two-chassis``
+Two ``origin300-module``, or ``-smp 8``
   Two complete base modules, each with its own IP45 board, Bedrock,
   XBridge, IO-8 and L1, joined LINK connector to LINK connector by one
   NUMAlink 3 cable with no router, as the guide's "Connecting Two
@@ -1021,7 +1020,7 @@ The Origin 300 topologies beyond one chassis:
   between 4+2 and 2+4. The stock PROM numbers the nodes itself at every
   boot.
 
-``origin300-pci-expansion``
+One ``origin300-module`` and a ``pci-expansion-module``
   One base module cabled from its LINK connector to a PCI expansion
   module (:src:`007-4499-002 p. 12`), *established*. The expansion's
   Bedrock interface card (:doc:`hardware/bic`) has no processors or
@@ -1031,7 +1030,7 @@ The Origin 300 topologies beyond one chassis:
   power, register visibility, interrupt map and identity are
   each an *approximation* listed on :doc:`hardware/pci-expansion`.
 
-``origin300-numalink-pci-expansion``
+Two ``origin300-module``, a ``pci-expansion-module`` and a ``numalink-module``
   Two base modules and a PCI expansion module through one logical
   eight-port SN1 router (:doc:`hardware/sn1-router`). The cables are
   selections: the first module's LINK to router port 1, the second's to
@@ -1137,12 +1136,8 @@ Origin 3000 brick compositions
 
 The Origin 3000 servers are built from C-bricks, whose IP35 board
 carries a Bedrock, and separate I/O and router bricks
-(:doc:`hardware/bricks`). ``-M origin3000`` builds the Origin 3200 and its
-X-, P-, PX- and IX-brick variants, the Origin 3400 (one R-brick, two
-six-port R-bricks, two partitions), the Onyx 3000, the Onyx 3400 with
-InfiniteReality3, the Origin 3800 from 32 to 512 processors and the Origin
-3900 of one Cx-brick and of four to 32. The shared builder's rules for a
-brick composition are described here.
+(:doc:`hardware/bricks`). :ref:`sgi-composition` gives the options that
+list them. The shared builder's rules for the result are described here.
 
 An Origin 3000 C-brick's IP35 board has no XBridge: an XIO cable joins
 its Bedrock to port A or B of the XBridge in an I/O brick. The builder
@@ -1187,10 +1182,10 @@ port. Its two outer PICs are boards on the crossbar's ports 0xc and 0xd,
 because the builder takes no XIO cable between two PICs
 (:ref:`sgi-sn-family-ixpx`).
 
-The ``origin3200-xbrick`` topology leaves the X-brick's four slots, widgets 8,
-9, 12 and 13, empty. ``-device sgi-dm3,slot=widget-N``, with N one of those
-four, fits a DM3 video board in one, and the chip's host node decodes that
-widget once the board takes it (:doc:`hardware/dm3`).
+An ``x-brick`` module's four slots, widgets 8, 9, 12 and 13, start empty.
+``-device sgi-dm3,slot=widget-N``, with N one of those four, fits a DM3 video
+board in one, and the chip's host node decodes that widget once the board
+takes it (:doc:`hardware/dm3`).
 
 A G-brick pipe record at such a port is a slot, named by the record's
 label, that ``-device sgi-kona,slot=<label>`` claims after machine init,
@@ -1272,9 +1267,8 @@ be left out.
      - 16 bytes
      - zero
 
-A two-node topology adds ``node1-flash``, ``nvram1`` and
-``nvram1-clock``. Both topologies with a PCI expansion module add
-``expansion-enclosure-flash``, 16 MiB, starting from zero.
+A second chassis adds ``node1-flash``, ``nvram1`` and ``nvram1-clock``. A PCI
+expansion module adds ``expansion-enclosure-flash``, 16 MiB, starting from zero.
 :ref:`sgi-sn-storage` describes how stores bind.
 
 Where the processor's reset fetch reaches flash, which flash part is
@@ -1393,7 +1387,7 @@ the stores once per machine, naming the selection as
 
 .. code-block:: shell
 
-   qemu-sgi-machine-init --machine origin300,topology=origin300,nodes=1 \
+   qemu-sgi-machine-init --machine origin300 \
        --boot-prom ip35prom.img state
 
 Then start the machine on them. For the Origin 300:
@@ -1419,7 +1413,7 @@ the start of ``-M`` change (the IP53 products are on
      - Start of ``-M``
      - PROM reports
    * - Fuel
-     - ``fuel,topology=fuel,nodes=1``
+     - ``fuel``
      - ``fuel``
      - one processor, 512 MB
 
@@ -1446,10 +1440,10 @@ V12 as its VPro options (:src:`007-4480-001 p. 42`), *established*, so
 ``product=v10`` is offered too. The guide lists no V6 or V8, and those
 need ``x-uncatalogued-graphics=on``.
 
-The other IP35 topologies have no graphics slot, and the IP53 products'
-optional V12 is on :ref:`sgi-ip53-graphics`. :ref:`sgi-sn-graphics-pipes`
-describes how slots, defaults and refusals work, and
-:doc:`hardware/odyssey` describes the board.
+The Origin 300 and Origin 3000 servers have no graphics slot, and the IP53
+products' optional V12 is on :ref:`sgi-ip53-graphics`.
+:ref:`sgi-sn-graphics-pipes` describes how slots, defaults and refusals work,
+and :doc:`hardware/odyssey` describes the board.
 
 .. _sgi-ip35-unknowns:
 

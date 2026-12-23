@@ -52,7 +52,7 @@
     "-M origin200 -m 64M -smp 2 -cpu R10000 -accel tcg,thread=multi " \
     "-no-reboot -no-shutdown -S "
 #define TWO_NODES \
-    "-M origin200,topology=origin200-dual " SN0_TWO_NODE_TOPOLOGY \
+    "-M origin200,nodes=2 " SN0_TWO_NODE_TOPOLOGY \
     " -cpu R10000 -accel tcg,thread=multi -no-reboot -no-shutdown -S "
 /*
  * The head's own port, node 0's widget 0xe small window, placed over the

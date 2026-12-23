@@ -190,26 +190,15 @@ typedef struct SGIMachineAssemblyOwnership {
 struct SGIMachineState {
     MachineState parent_obj;
 
-    char *topology_name;
-    /*
-     * population= and processor=. A two-chassis Origin 300 fits six as 4:2
-     * or 2:4; without a population -smp must match only one. With no
-     * processor every node fits its own part.
-     */
+    /* What the machine properties ask for. */
     SGISelection selection;
-    /* The processor every node fits, resolved at realize. */
-    const SGIModelProcessor *processor;
-    /* Its option record, or NULL where the topology offers no choice. */
-    const SGIModelProcessorOption *processor_option;
-    /*
-     * nodes=: how many node boards the chassis fits, in SGI's fill
-     * order; 0 until set, which fits the topology's largest row.
-     */
-    uint32_t nodes_requested;
-    /* The topology this machine builds: one row of its chassis. */
+    /* The machine they give with -smp build_cpus. */
+    SGIMachineBuild *build;
+    unsigned int build_cpus;
+    /* The record this machine builds: @build's. */
     const SGIModelTopology *view;
-    /* The chassis record @view is a row of. */
-    const SGIModelTopology *view_chassis;
+    /* The processor every node fits, or NULL for each node's own. */
+    const SGIModelProcessor *processor;
     char *baseio_preset;
     /* io-prom: an original I/O PROM image for the BASEIO flash parts. */
     char *io_prom;
@@ -1517,56 +1506,6 @@ static bool sgi_machine_set_expansion_inputs(SGIMachineState *s,
 /* ---- Topology resolution and the CPU-population contract ---- */
 
 /*
- * The compiled catalogue holds every product's topologies in one list,
- * so a name match alone is not enough: topology= is product-scoped
- * (origin200 never builds origin2000's wiring). A topology name is
- * unique, so it fixes the record, board included; -smp only picks a
- * population of that record.
- */
-static const SGIModelTopology *sgi_machine_chassis(MachineState *machine)
-{
-    SGIMachineState *s = SGI_MACHINE(machine);
-    SGIMachineClass *smc = SGI_MACHINE_GET_CLASS(machine);
-    const char *name;
-
-    if (smc->test_topology) {
-        return smc->test_topology;
-    }
-
-    name = s->topology_name ? s->topology_name : smc->default_topology;
-    if (!name || !smc->product) {
-        return NULL;
-    }
-    return sgi_model_find_product_topology(smc->product, name);
-}
-
-/*
- * Whether the topology's IP53 runtime profile applies: always for a
- * catalogue topology that carries one, never for a qtest fixture topology,
- * which builds IP53 boards without it.
- */
-static bool sgi_machine_ip53_runtime_policy(
-    SGIMachineState *s, SGIMachineClass *smc, const SGIModelTopology *t,
-    bool *allow_ip53_runtime, Error **errp)
-{
-    bool onyx350 = g_strcmp0(smc->product, "onyx350") == 0;
-    bool tezro = g_strcmp0(smc->product, "tezro") == 0;
-
-    if (onyx350 && !s->topology_name) {
-        error_setg(errp, "Onyx 350 runtime profile requires explicit "
-                   "topology selection");
-        return false;
-    }
-    if (tezro && !s->topology_name) {
-        error_setg(errp, "Tezro runtime profile requires explicit topology selection");
-        return false;
-    }
-    *allow_ip53_runtime = !(smc->test_topology && qtest_enabled()) &&
-                          t->ip53_runtime != NULL;
-    return true;
-}
-
-/*
  * The controllers whose L1 can take an L2 link: an expansion controller's,
  * and a controller that no module owns and exactly one Bedrock node names,
  * whose L1 that node builds. A module-owned L1 serves several boards and is
@@ -1920,64 +1859,72 @@ static bool sgi_machine_crossbar_host(const SGIModelTopology *t,
     return false;
 }
 
-/*
- * The topology this machine builds: the chassis topology= names, with
- * the node-population row nodes= selects, or its largest by default. A
- * row resting on unsettled evidence is refused, not built on a guess.
- */
+/* A qtest fixture's own topology, populated as the launch asks. */
+static SGIMachineBuild *sgi_machine_build_fixture(MachineState *machine,
+                                                  Error **errp)
+{
+    SGIMachineState *s = SGI_MACHINE(machine);
+    const SGIModelTopology *t = SGI_MACHINE_GET_CLASS(machine)->test_topology;
+    g_autoptr(uint32List) population = s->selection.population ?
+        sgi_population_parse(s->selection.population) : NULL;
+    SGIMachineRequest request = {
+        .cpus = machine->smp.cpus,
+        .nodes = s->selection.nodes,
+        .population = population,
+        .processor = s->selection.processor,
+    };
+    SGIMachineBuild *build;
+
+    if (!machine->smp.sockets) {
+        machine->smp.sockets = machine->smp.max_cpus;
+    }
+    if (!sgi_model_validate(t, errp)) {
+        return NULL;
+    }
+    build = sgi_machine_build_record(t, &request, errp);
+    if (!build && errp && !*errp) {
+        error_setg(errp, "topology '%s' has no configuration of %u CPUs",
+                   t->name, machine->smp.cpus);
+    }
+    return build;
+}
+
+/* The record this machine is built from, worked out again if -smp changes. */
 static const SGIModelTopology *sgi_machine_resolve(MachineState *machine,
                                                    Error **errp)
 {
+    ERRP_GUARD();
     SGIMachineState *s = SGI_MACHINE(machine);
     SGIMachineClass *smc = SGI_MACHINE_GET_CLASS(machine);
-    const SGIModelTopology *chassis = sgi_machine_chassis(machine);
-    bool allow_ip53_runtime;
-    bool allow_ip53_fixture = smc->test_topology && qtest_enabled();
+    bool fixture = smc->test_topology && qtest_enabled();
+    g_autoptr(SGIMachineBuild) build = NULL;
+    const SGIModelTopology *t;
 
     QEMU_BUILD_BUG_ON(SGI_MODEL_L1_CX_BOARDS != SGI_L1_CX_BOARDS);
     QEMU_BUILD_BUG_ON(SGI_MODEL_SN1_ROUTER_PORTS != SGI_SN1_ROUTER_PORTS);
     QEMU_BUILD_BUG_ON(SGI_MODEL_XIO_WIDGETS != SGI_XIO_WIDGETS);
-    if (!chassis) {
-        error_setg(errp, "unknown topology");
+    if (s->build && (s->build_cpus == machine->smp.cpus ||
+                     phase_check(PHASE_MACHINE_INITIALIZED))) {
+        return s->build->record;
+    }
+    build = smc->test_topology ? sgi_machine_build_fixture(machine, errp) :
+                                 sgi_selection_build(&s->selection, machine,
+                                                     errp);
+    if (!build) {
         return NULL;
     }
-    if (!sgi_model_check_runtime_endpoints(chassis, errp) ||
-        !sgi_model_refuse_unbuilt_records(chassis, errp) ||
-        !sgi_model_validate_module_controllers(chassis, errp) ||
-        !sgi_model_validate_xio_cables(chassis, errp) ||
-        !sgi_model_validate_router_ports(chassis, errp) ||
-        !sgi_machine_ip53_runtime_policy(
-            s, smc, chassis, &allow_ip53_runtime, errp)) {
-        return NULL;
-    }
-    if (!s->view || s->view_chassis != chassis) {
-        s->view = sgi_model_resolve_population(chassis, s->nodes_requested,
-                                               errp);
-        s->view_chassis = chassis;
-        /*
-         * A Bedrock board's processors are soldered on, so the module
-         * processor= names comes with its own flash word and node board.
-         * A name the topology does not offer is refused where the
-         * processor is resolved, with the names it does.
-         */
-        if (s->view && s->selection.processor &&
-            s->view->generation == SGI_MODEL_GENERATION_SN1) {
-            const SGIModelProcessorOption *option =
-                sgi_model_find_processor_option(
-                    s->view, s->selection.processor, NULL);
-
-            if (option) {
-                s->view = sgi_model_fit_processor_option(s->view, option);
-            }
-        }
-    }
-    if (!s->view || !sgi_model_preflight_io_descriptors(
-            s->view, allow_ip53_fixture, allow_ip53_runtime,
+    t = build->record;
+    if (!sgi_model_validate(t, errp) ||
+        !sgi_model_preflight_io_descriptors(
+            t, fixture, !fixture && t->ip53_runtime,
             !g_strcmp0(smc->product, "tezro") ||
             !g_strcmp0(smc->product, "onyx4"), errp)) {
-        s->view = NULL;
         return NULL;
     }
+    sgi_machine_build_free(s->build);
+    s->build = g_steal_pointer(&build);
+    s->build_cpus = machine->smp.cpus;
+    s->view = s->build->record;
     return s->view;
 }
 
@@ -1987,111 +1934,18 @@ static const SGIModelTopology *sgi_machine_topology(MachineState *machine)
 }
 
 /*
- * -smp defaults to the product's default topology and its most node
- * boards, whatever nodes= says: the machine cannot tell a default from an
- * explicit value. (-m can: see sgi_machine_settle_default_ram().) A
- * refusal says so when nodes= asked for fewer.
+ * Without -m, fit every node board of the selected machine with the memory
+ * its catalogue gives each. This runs before QEMU sizes the default RAM
+ * backend from ram_size.
  */
-static const char *sgi_machine_nodes_hint(MachineState *machine)
-{
-    SGIMachineState *s = SGI_MACHINE(machine);
-    const SGIModelTopology *chassis = sgi_machine_chassis(machine);
-    const SGIModelNodePopulation *largest =
-        chassis ? sgi_model_default_population(chassis) : NULL;
-
-    if (!s->nodes_requested || !largest ||
-        s->nodes_requested == QAPI_LIST_LENGTH(largest->nodes)) {
-        return "";
-    }
-    return "; -smp defaults to the most node boards, so give it with nodes=";
-}
-
-/*
- * A marker, not a size: what default_ram_size holds so that an absent -m
- * can be told from every explicit one. It is the largest value QEMU's 8 KiB
- * rounding of -m leaves unchanged, so no sensible -m reaches it. The one
- * collision left is an explicit -m of exactly this many bytes (16 EiB less
- * 8 KiB), which reads as absent where the parent refused it. Until the
- * machine settles it before RAM is sized, -preconfig's qom-get of memory,
- * and the -numa memdev size check that runs first, show this value.
- */
-#define SGI_RAM_UNSET (UINT64_MAX & ~(UINT64_C(8192) - 1))
-
-static uint64_t sgi_machine_nodes_ram(const SGIModelTopology *t);
-
-void sgi_machine_class_set_default_ram(MachineClass *mc, uint64_t bytes)
-{
-    SGI_MACHINE_CLASS(mc)->fallback_ram_size = bytes;
-    mc->default_ram_size = SGI_RAM_UNSET;
-}
-
-/*
- * Without -m, fit every node board the selected topology and nodes= build
- * with the memory its catalogue gives each, not the product's default
- * topology's total. A class's default_ram_size is SGI_RAM_UNSET (see
- * sgi_machine_class_set_default_ram()), so QEMU leaves that in ram_size
- * when -m is absent. This runs before QEMU sizes the default RAM backend
- * from ram_size. The boards have no memory hotplug, so -m maxmem= and
- * slots= are refused here; with no size beside them QEMU's own check
- * refuses them first, against the marker.
- */
-static bool sgi_machine_settle_default_ram(MachineState *machine,
-                                           Error **errp)
-{
-    SGIMachineClass *smc = SGI_MACHINE_GET_CLASS(machine);
-    const SGIModelTopology *t;
-
-    /*
-     * A memory backend replaces ram_size but leaves maxram_size at the
-     * marker QEMU copied from default_ram_size: no maxmem was given.
-     */
-    if (machine->maxram_size == SGI_RAM_UNSET) {
-        machine->maxram_size = machine->ram_size;
-    }
-    if (machine->ram_slots || machine->maxram_size != machine->ram_size) {
-        error_setg(errp, "%s: the memory has no hotplug, so -m maxmem= and "
-                   "slots= are not supported",
-                   MACHINE_GET_CLASS(machine)->name);
-        return false;
-    }
-    if (machine->ram_size != SGI_RAM_UNSET) {
-        return true;
-    }
-    t = sgi_machine_topology(machine);
-    machine->ram_size = t ? sgi_machine_nodes_ram(t) : smc->fallback_ram_size;
-    machine->maxram_size = machine->ram_size;
-    return true;
-}
-
 static bool sgi_machine_create_default_memdev(MachineState *machine,
                                               const char *path, Error **errp)
 {
-    SGIMachineClass *smc = SGI_MACHINE_GET_CLASS(machine);
+    const SGIModelTopology *t = sgi_machine_topology(machine);
 
-    if (!sgi_machine_settle_default_ram(machine, errp)) {
-        return false;
-    }
-    return smc->parent_create_default_memdev(machine, path, errp);
-}
-
-/* The one row a machine's own built topology holds. */
-static const SGIModelNodePopulation *sgi_machine_view_row(
-    const SGIModelTopology *t)
-{
-    g_assert(t->node_populations);
-    return t->node_populations->value;
-}
-
-static unsigned int sgi_machine_population_total(
-    const SGIModelCpuPopulation *population)
-{
-    unsigned int total = 0;
-    const uint32List *entry;
-
-    for (entry = population->cpus_per_node; entry; entry = entry->next) {
-        total += entry->value;
-    }
-    return total;
+    /* sgi_machine_realize() refuses a machine with no record. */
+    return sgi_selection_create_memdev(machine, path,
+                                       t ? sgi_model_ram(t) : 64 * MiB, errp);
 }
 
 /*
@@ -2142,42 +1996,6 @@ static const SGIModelModule *sgi_machine_node_module(const SGIModelTopology *t,
         }
     }
     return NULL;
-}
-
-/* The memory every node of @t fits, summed over its banks. */
-static uint64_t sgi_machine_nodes_ram(const SGIModelTopology *t)
-{
-    g_autofree const SGIModelNode **nodes = NULL;
-    uint64_t total_mib = 0;
-    size_t node_count, i;
-
-    nodes = sgi_model_node_array(t->nodes, &node_count);
-    for (i = 0; i < node_count; i++) {
-        g_autofree uint64_t *bank_mib = NULL;
-        size_t bank_count, b;
-
-        bank_mib = sgi_model_array_uint64(nodes[i]->bank_mib, &bank_count);
-        for (b = 0; b < bank_count; b++) {
-            total_mib += bank_mib[b];
-        }
-    }
-    return total_mib * MiB;
-}
-
-uint64_t sgi_machine_topology_default_ram(const SGIModelTopology *chassis)
-{
-    return sgi_machine_nodes_ram(sgi_model_population_view(
-        chassis, sgi_model_default_population(chassis), &error_abort));
-}
-
-unsigned int sgi_machine_topology_default_cpus(
-    const SGIModelTopology *chassis)
-{
-    const SGIModelNodePopulation *row = sgi_model_default_population(chassis);
-
-    g_assert(row && row->supported_cpu_populations);
-    return sgi_machine_population_total(
-        row->supported_cpu_populations->value);
 }
 
 /* A topology's own first node: every product measured has at least one. */
@@ -2236,101 +2054,6 @@ static size_t sgi_machine_topology_crossbar_count(const SGIModelTopology *t)
 }
 
 /*
- * Every R10000 and R14000 is a single-core socket, so -smp N names a
- * total, never a shape: which node each of the N sockets sits on comes
- * from the topology's own accepted population, the way the population
- * table already records it. Find the population whose total is
- * total_cpus, and whose per-node counts are @named's when @named is
- * given; *second names a second match so the caller can refuse an
- * ambiguous total instead of guessing between them.
- */
-static const SGIModelCpuPopulation *sgi_machine_find_population_by_total(
-    const SGIModelTopology *t, unsigned int total_cpus,
-    const char *named, const SGIModelCpuPopulation **second)
-{
-    size_t node_count = sgi_machine_topology_node_count(t);
-    g_autoptr(uint32List) counts = named ? sgi_population_parse(named) : NULL;
-    const SGIModelCpuPopulation *match = NULL;
-    const SGIModelCpuPopulationList *entry;
-
-    *second = NULL;
-    for (entry = sgi_machine_view_row(t)->supported_cpu_populations; entry;
-         entry = entry->next) {
-        const SGIModelCpuPopulation *population = entry->value;
-        g_autofree unsigned int *cpus_per_node = NULL;
-        size_t population_node_count;
-
-        cpus_per_node = sgi_model_array_uint32(population->cpus_per_node,
-                                               &population_node_count);
-        if (population_node_count != node_count) {
-            continue;
-        }
-        if (sgi_machine_population_total(population) != total_cpus) {
-            continue;
-        }
-        if (named && !sgi_population_equal(population->cpus_per_node,
-                                           counts)) {
-            continue;
-        }
-        if (!match) {
-            match = population;
-        } else {
-            *second = population;
-            break;
-        }
-    }
-    return match;
-}
-
-/* The smallest total @row accepts above @last, if below *@next. */
-static void sgi_machine_next_total(const SGIModelNodePopulation *row,
-                                   unsigned int last, unsigned int *next)
-{
-    const SGIModelCpuPopulationList *entry;
-
-    for (entry = row->supported_cpu_populations; entry; entry = entry->next) {
-        unsigned int total = sgi_machine_population_total(entry->value);
-
-        if (total > last && total < *next) {
-            *next = total;
-        }
-    }
-}
-
-/*
- * "1, 2 or 4": the totals @t accepts with its node count, for a
- * refusal message.
- */
-static char *sgi_machine_accepted_totals(const char *product,
-                                         const SGIModelTopology *t)
-{
-    GString *out = g_string_new(NULL);
-    unsigned int last = 0;
-
-    /* Each pass appends the next larger total, so each appears once. */
-    for (;;) {
-        unsigned int next = UINT_MAX;
-
-        sgi_machine_next_total(sgi_machine_view_row(t), last, &next);
-        if (next == UINT_MAX) {
-            break;
-        }
-        g_string_append_printf(out, "%s%u", out->len ? ", " : "", next);
-        last = next;
-    }
-    /* The last separator reads "or": "1, 2 or 4". */
-    {
-        char *comma = strrchr(out->str, ',');
-
-        if (comma) {
-            g_string_erase(out, comma - out->str, 1);
-            g_string_insert(out, comma - out->str, " or");
-        }
-    }
-    return g_string_free(out, false);
-}
-
-/*
  * An IP35 node asked for a size other than its model's fit gets the DIMM
  * pairs that make it; the model's own size keeps the model's banks.
  */
@@ -2366,14 +2089,10 @@ static bool sgi_machine_fit_ip35_banks(const SGIModelTopology *t,
 static const CPUArchIdList *sgi_machine_possible_cpu_arch_ids(
     MachineState *machine)
 {
-    const SGIModelTopology *t = sgi_machine_topology(machine);
+    SGIMachineState *s = SGI_MACHINE(machine);
     unsigned int max_cpus = machine->smp.max_cpus;
-    unsigned int node_count = t ? sgi_machine_topology_node_count(t) : 1;
-    const SGIModelCpuPopulation *population = NULL;
-    g_autofree unsigned int *cpus_per_node = NULL;
-    g_autofree unsigned int *node_of = NULL;
-    size_t population_node_count = 0;
-    unsigned int node_index, slice, index;
+    const uint32List *cpus = NULL;
+    unsigned int node = 0, fitted = 0;
 
     if (machine->possible_cpus) {
         assert(machine->possible_cpus->len == max_cpus);
@@ -2382,43 +2101,16 @@ static const CPUArchIdList *sgi_machine_possible_cpu_arch_ids(
     machine->possible_cpus = g_malloc0(sizeof(CPUArchIdList) +
                                        sizeof(CPUArchId) * max_cpus);
     machine->possible_cpus->len = max_cpus;
-
-    if (t) {
-        const SGIModelCpuPopulation *second;
-
-        population = sgi_machine_find_population_by_total(
-            t, max_cpus, SGI_MACHINE(machine)->selection.population, &second);
-    }
-    if (population) {
-        cpus_per_node = sgi_model_array_uint32(population->cpus_per_node,
-                                               &population_node_count);
+    if (sgi_machine_topology(machine)) {
+        cpus = s->build->population;
     }
 
     /*
-     * One node per slot in the selected population's order, then node 0
-     * for whatever -smp overshoots it (an unrecognized total or a
-     * second matching population): sgi_machine_realize reports the
-     * mismatch clearly, so this table just needs to be complete for
-     * NUMA parsing to reject from meanwhile. Every socket is its own
-     * arch-id slot; core and thread are always 0.
+     * Each node's processors in node order, then node 0 for any past them:
+     * sgi_machine_realize() refuses a machine that has none to match, so the
+     * table only needs to be complete for NUMA parsing until then.
      */
-    node_of = g_new0(unsigned int, max_cpus);
-    index = 0;
-    if (population) {
-        for (node_index = 0; node_index < node_count &&
-             node_index < population_node_count && index < max_cpus;
-             node_index++) {
-            for (slice = 0; slice < cpus_per_node[node_index]
-                 && index < max_cpus; slice++, index++) {
-                node_of[index] = node_index;
-            }
-        }
-    }
-    for (; index < max_cpus; index++) {
-        node_of[index] = 0;
-    }
-
-    for (index = 0; index < max_cpus; index++) {
+    for (unsigned int index = 0; index < max_cpus; index++) {
         CPUArchId *slot = &machine->possible_cpus->cpus[index];
 
         slot->type = machine->cpu_type;
@@ -2431,7 +2123,13 @@ static const CPUArchIdList *sgi_machine_possible_cpu_arch_ids(
         slot->props.has_thread_id = true;
         slot->props.thread_id = 0;
         slot->props.has_node_id = true;
-        slot->props.node_id = node_of[index];
+        while (cpus && fitted == cpus->value) {
+            cpus = cpus->next;
+            fitted = 0;
+            node++;
+        }
+        slot->props.node_id = cpus ? node : 0;
+        fitted++;
     }
     return machine->possible_cpus;
 }
@@ -2933,38 +2631,6 @@ static bool sgi_machine_nvram_backing(SGIMachineState *s,
  * and names the port the Bridge links to.
  */
 /*
- * Whether @board is an onboard Ethernet: the IP29 I/O of an Origin 200
- * node, the BaseIO card of an Origin 2000 or Onyx2, an Origin 3000
- * I-brick's IO7, or an IP53 IO9 board that fits its BCM5701. Add-in cards
- * such as MENET and the MediaIO's second IOC3 keep taking -nic.
- */
-static bool sgi_machine_onboard_ethernet(const SGIModelIoBoard *board)
-{
-    const SGIModelPciFunctionList *entry;
-
-    switch (board->preset) {
-    case SGI_MODEL_IO_BOARD_PRESET_IP29_IO:
-    case SGI_MODEL_IO_BOARD_PRESET_IP29_IO_CROSSTOWN:
-    case SGI_MODEL_IO_BOARD_PRESET_IO6:
-    case SGI_MODEL_IO_BOARD_PRESET_IO6G:
-    case SGI_MODEL_IO_BOARD_PRESET_IO7:
-        return board->populated;
-    case SGI_MODEL_IO_BOARD_PRESET_IO9:
-        if (!board->populated) {
-            return false;
-        }
-        for (entry = board->pci_functions; entry; entry = entry->next) {
-            if (entry->value->kind == SGI_MODEL_PCI_FUNCTION_KIND_BCM5701) {
-                return true;
-            }
-        }
-        return false;
-    default:
-        return false;
-    }
-}
-
-/*
  * The station address of @t's I/O board @board_index: mac=, or the
  * shared default, plus how many onboard Ethernets come before it, as
  * each Bedrock node takes node 0's address plus its index.
@@ -2978,7 +2644,7 @@ static char *sgi_machine_onboard_mac(SGIMachineState *s,
 
     for (unsigned int i = 0; i < board_index && entry;
          i++, entry = entry->next) {
-        ethernet += sgi_machine_onboard_ethernet(entry->value);
+        ethernet += sgi_describe_ethernet(entry->value, NULL);
     }
     return sgi_board_mac(s->mac, &s->identity.id, ethernet, errp);
 }
@@ -3546,11 +3212,10 @@ static void sgi_machine_fill_pipe_record(SGIMachineState *s,
     qdev_prop_set_uint32(dev, "fabric-hub-widget",
                          sgi_machine_kona_hub_widget(
                              s, t, s->pipe_record_attachment[index]));
-    position = sgi_graphics_slot_position(
-        sgi_machine_chassis(MACHINE(s))->graphics, name);
+    position = sgi_graphics_slot_position(t->graphics, name);
     if (position >= 0) {
-        int shared = sgi_machine_pipe_shared_position(
-            s, t, sgi_machine_chassis(MACHINE(s))->graphics, index);
+        int shared = sgi_machine_pipe_shared_position(s, t, t->graphics,
+                                                      index);
 
         qdev_prop_set_uint8(dev, "identity-index", position);
         if (shared >= 0 && shared != position) {
@@ -8506,10 +8171,13 @@ static bool sgi_machine_resolve_config(SGIMachineState *s,
                  node->board_kind != SGI_MODEL_BOARD_KIND_IP53_CX) ||
                 !t->ip35_firmware ||
                 context->cpu_mode_word != t->ip35_firmware->cpu_mode_word ||
-                !processor || !processor->has_mode_bits ||
-                (context->cpu_mode_word & 0x01ffffff) !=
-                (processor->mode_bits & 0x01ffffff) ||
-                context->cpu_clock_hz != processor->clock_hz ||
+                /* A board with memory only has no processor to match. */
+                (!processor && node->role != SGI_MODEL_NODE_ROLE_MEMORY) ||
+                (processor &&
+                 (!processor->has_mode_bits ||
+                  (context->cpu_mode_word & 0x01ffffff) !=
+                  (processor->mode_bits & 0x01ffffff) ||
+                  context->cpu_clock_hz != processor->clock_hz)) ||
                 !node->identity || !node->identity->has_clock_hz ||
                 context->hub_clock_hz != node->identity->clock_hz ||
                 !context->cpu_clock_hz || !context->hub_clock_hz ||
@@ -8641,70 +8309,6 @@ static bool sgi_machine_resolve_config(SGIMachineState *s,
     return true;
 }
 
-/*
- * The processor every node fits: processor='s option, or the nodes' own
- * part. Where the topology offers a choice, -cpu must name the chosen
- * module's part, since the catalogue profile and the flash configuration
- * block both describe that part.
- */
-static bool sgi_machine_resolve_processor(SGIMachineState *s,
-                                          const SGIModelTopology *t,
-                                          Error **errp)
-{
-    MachineState *machine = MACHINE(s);
-    const char *name = MACHINE_GET_CLASS(s)->name;
-    const SGIModelCpuSlotList *slots = sgi_machine_topology_node0(t)->cpu_slots;
-    g_autofree char *cpu_model = NULL;
-
-    s->processor = slots ? slots->value->assembly : NULL;
-    s->processor_option = t->processor_options ?
-                          t->processor_options->value : NULL;
-    if (s->selection.processor &&
-        (s->processor_option || !s->processor ||
-         !g_str_equal(s->selection.processor, s->processor->id))) {
-        s->processor_option = sgi_model_find_processor_option(
-            t, s->selection.processor, errp);
-        if (!s->processor_option) {
-            error_prepend(errp, "%s: ", name);
-            return false;
-        }
-        s->processor = s->processor_option->assembly;
-    }
-    if (!s->processor_option) {
-        return true;
-    }
-    cpu_model = cpu_model_from_type(machine->cpu_type);
-    if (!g_str_equal(cpu_model, s->processor->kind)) {
-        error_setg(errp, "%s: processor '%s' is an %s, but -cpu names %s; "
-                   "pass -cpu %s, or name a module of that part with "
-                   "processor=", name, s->processor->id, s->processor->kind,
-                   cpu_model, s->processor->kind);
-        return false;
-    }
-    return true;
-}
-
-/*
- * Whether processor='s module comes with @cpus processors on a node: a
- * real Origin 200 shows each module only in the sizes its option lists.
- */
-static bool sgi_machine_processor_fits(const SGIMachineState *s,
-                                       unsigned int cpus)
-{
-    const uint32List *entry;
-
-    if (!s->processor_option) {
-        return true;
-    }
-    for (entry = s->processor_option->cpus_per_node; entry;
-         entry = entry->next) {
-        if (entry->value == cpus) {
-            return true;
-        }
-    }
-    return false;
-}
-
 /* The poll-sleep setting: what was set, else on from enough processors. */
 static bool sgi_machine_poll_sleep(const SGIMachineState *s)
 {
@@ -8714,10 +8318,10 @@ static bool sgi_machine_poll_sleep(const SGIMachineState *s)
 
 static bool sgi_machine_realize(MachineState *machine, Error **errp)
 {
+    ERRP_GUARD();
     SGIMachineState *s = SGI_MACHINE(machine);
     SGIMachineClass *smc = SGI_MACHINE_GET_CLASS(machine);
     MachineClass *mc = MACHINE_GET_CLASS(machine);
-    Error *local_err = NULL;
     const SGIModelTopology *t;
     const SN0ModelMemory *node_memory =
         smc->node_memory ? smc->node_memory : &sn0_hub_memory;
@@ -8736,35 +8340,19 @@ static bool sgi_machine_realize(MachineState *machine, Error **errp)
     size_t io_board_count = 0, crossbar_count = 0, node_count_check;
     uint64_t ram_offset = 0;
     SGIModelAsicKind kind;
-    bool allow_ip53_runtime = false;
     bool allow_ip53_fixture = smc->test_topology && qtest_enabled();
+    bool allow_ip53_runtime;
 
-    if (!sgi_machine_settle_default_ram(machine, errp)) {
-        return false;
-    }
-    t = sgi_machine_resolve(machine, &local_err);
-    if (!t && sgi_machine_chassis(machine)) {
-        error_propagate_prepend(errp, local_err, "%s: ", mc->name);
-        return false;
-    }
+    t = sgi_machine_resolve(machine, errp);
     if (!t) {
-        g_autofree char *names = sgi_machine_topology_names(smc->product);
-
-        error_free(local_err);
-        error_setg(errp, "%s: unknown topology '%s'; known topologies: %s",
-                  mc->name, s->topology_name ? s->topology_name : "(none)",
-                  names);
         return false;
     }
-    if (!sgi_machine_ip53_runtime_policy(
-            s, smc, t, &allow_ip53_runtime, errp)) {
-        return false;
-    }
+    allow_ip53_runtime = !allow_ip53_fixture && t->ip53_runtime;
     if (!sgi_model_validate_board_kinds(
             t, allow_ip53_fixture || allow_ip53_runtime,
             allow_ip53_runtime, errp) ||
         !sgi_machine_resolve_config(s, t, errp) ||
-        !sgi_storage_check(s->storage, mc->name, t, errp)) {
+        !sgi_storage_check(s->storage, mc->name, s->build, errp)) {
         return false;
     }
     s->ip53_fingerprint_enabled = sgi_model_topology_has_ip53(t);
@@ -8773,9 +8361,11 @@ static bool sgi_machine_realize(MachineState *machine, Error **errp)
         !sgi_machine_validate_pbay_links(s, t, errp) ||
         !sgi_machine_validate_l1_links(s, t, errp) ||
         !sgi_machine_validate_expansion_storage(s, t, errp) ||
-        !sgi_machine_resolve_processor(s, t, errp)) {
+        (s->build->option &&
+         !sgi_selection_check_cpu(s->build, machine, errp))) {
         return false;
     }
+    s->processor = s->build->processor;
     if (s->processor) {
         node_memory = sn0_model_board_memory(node_memory,
                                              s->processor->clock_hz);
@@ -8808,8 +8398,8 @@ static bool sgi_machine_realize(MachineState *machine, Error **errp)
         return false;
     }
     if (machine->numa_state && machine->numa_state->num_nodes) {
-        error_setg(errp, "%s: -numa is refused; topology= selects the "
-                  "wiring, -smp and -m select the population within it",
+        error_setg(errp, "%s: -numa is refused; -smp and -m choose the "
+                  "processors and memory of the node boards",
                   mc->name);
         return false;
     }
@@ -8843,57 +8433,14 @@ static bool sgi_machine_realize(MachineState *machine, Error **errp)
     requested = g_new0(unsigned int, node_count);
     nodes = sgi_model_node_array(t->nodes, &node_count_check);
     g_assert(node_count_check == node_count);
-    {
-        const SGIModelCpuPopulation *population;
-        const SGIModelCpuPopulation *second;
-        g_autofree unsigned int *cpus_per_node = NULL;
-        size_t population_node_count;
-
-        population = sgi_machine_find_population_by_total(
-            t, machine->smp.cpus, s->selection.population, &second);
-        if (second) {
-            error_setg(errp, "%s: topology '%s' accepts %u CPUs as more "
-                      "than one population; name one with population=, "
-                      "per-node counts in node order such as 4:2",
-                      mc->name, t->name, machine->smp.cpus);
+    node_index = 0;
+    for (const uint32List *cpus = s->build->population; cpus;
+         cpus = cpus->next, node_index++) {
+        requested[node_index] = cpus->value;
+        if (sgi_model_node_is_memory(nodes[node_index]) && cpus->value) {
+            error_setg(errp, "%s: topology '%s' population fits processors "
+                       "to memory node %u", mc->name, t->name, node_index);
             return false;
-        }
-        if (!population && s->selection.population) {
-            error_setg(errp, "%s: topology '%s' accepts no population %s "
-                      "of %u CPUs", mc->name, t->name,
-                      s->selection.population, machine->smp.cpus);
-            return false;
-        }
-        if (!population) {
-            g_autofree char *totals =
-                sgi_machine_accepted_totals(smc->product, t);
-
-            error_setg(errp, "%s: topology '%s' accepts %s CPUs, not %u%s",
-                      mc->name, t->name, totals, machine->smp.cpus,
-                      sgi_machine_nodes_hint(machine));
-            return false;
-        }
-        cpus_per_node = sgi_model_array_uint32(population->cpus_per_node,
-                                               &population_node_count);
-        for (node_index = 0; node_index < node_count &&
-             node_index < population_node_count; node_index++) {
-            requested[node_index] = cpus_per_node[node_index];
-            if (sgi_model_node_is_memory(nodes[node_index])) {
-                if (requested[node_index]) {
-                    error_setg(errp, "%s: topology '%s' population fits "
-                               "processors to memory node %u", mc->name,
-                               t->name, node_index);
-                    return false;
-                }
-                continue;
-            }
-            if (!sgi_machine_processor_fits(s, requested[node_index])) {
-                error_setg(errp, "%s: no %u-processor module of processor "
-                          "'%s' is known; give -smp a population its "
-                          "modules make", mc->name, requested[node_index],
-                          s->processor->id);
-                return false;
-            }
         }
     }
 
@@ -8939,7 +8486,7 @@ static bool sgi_machine_realize(MachineState *machine, Error **errp)
                 size_t accepted_count, i;
                 g_autofree uint64_t *accepted =
                     sgi_model_node_accepted_mib(nodes[node_index],
-                                                s->processor_option,
+                                                s->build->option,
                                                 &accepted_count);
                 bool found = false;
 
@@ -8970,7 +8517,7 @@ static bool sgi_machine_realize(MachineState *machine, Error **errp)
                 if (!found) {
                     g_autofree char *accepted_text =
                         sgi_model_accepted_memory(nodes[node_index],
-                                                  s->processor_option);
+                                                  s->build->option);
 
                     error_setg(errp, "%s: topology '%s' node %u has "
                                "unsupported descriptor memory size of %" PRIu64
@@ -9003,16 +8550,15 @@ static bool sgi_machine_realize(MachineState *machine, Error **errp)
             }
 
             refused = sgi_model_refuse_memory_population(
-                t, s->processor_option,
+                t, s->build->option,
                 machine->ram_size / node_count / MiB);
             if (refused) {
                 g_autofree char *accepted =
-                    sgi_model_accepted_memory(refused, s->processor_option);
+                    sgi_model_accepted_memory(refused, s->build->option);
 
                 error_setg(errp, "%s: topology '%s' does not accept %" PRIu64
-                           " MiB per node, only %s MiB%s", mc->name, t->name,
-                           machine->ram_size / node_count / MiB, accepted,
-                           sgi_machine_nodes_hint(machine));
+                           " MiB per node, only %s MiB", mc->name, t->name,
+                           machine->ram_size / node_count / MiB, accepted);
                 return false;
             }
             for (node_index = 0; node_index < node_count; node_index++) {
@@ -10246,8 +9792,9 @@ static void sgi_machine_done(Notifier *notifier, void *data)
 static char *sgi_machine_slot_needs_node(MachineState *machine,
                                          const char *name)
 {
-    const SGIModelTopology *chassis = sgi_machine_chassis(machine);
     const SGIModelTopology *t = sgi_machine_topology(machine);
+    /* A machine assembled from modules has no record with more slots. */
+    const SGIModelTopology *chassis = sgi_model_find_topology(t->name);
     const SGIModelNodePopulationList *row;
     const SGIModelNodePopulation *smallest = NULL;
     const SGIModelXioSlotList *slot;
@@ -10255,7 +9802,8 @@ static char *sgi_machine_slot_needs_node(MachineState *machine,
     g_autofree const SGIModelNode **nodes = NULL;
     size_t node_count;
 
-    for (slot = chassis->xio_slots; slot; slot = slot->next, position++) {
+    for (slot = chassis ? chassis->xio_slots : NULL; slot;
+         slot = slot->next, position++) {
         if (g_str_equal(slot->value->label, name)) {
             break;
         }
@@ -10456,8 +10004,9 @@ static SGIXioLink *sgi_machine_claim_pic_pipe(SGIMachineState *s,
 }
 
 /*
- * A DM3 claiming PIC widget @name: 13 on a Tezro, 12 on an Onyx 350. No
- * source places it on another topology (dm3.rst, "Placement"), so they refuse.
+ * A DM3 claiming PIC widget @name: 13 on a Tezro, 12 on an Onyx 350, each
+ * with two processors or more. No source places it on another machine
+ * (dm3.rst, "Placement"), so they refuse.
  */
 static SGIXioLink *sgi_machine_claim_pic_video(SGIMachineState *s,
                                                Object *board,
@@ -10465,18 +10014,17 @@ static SGIXioLink *sgi_machine_claim_pic_video(SGIMachineState *s,
                                                SGIXioSlotPlace *place,
                                                Error **errp)
 {
-    /* Keyed by topology name; the catalogue does not describe option boards. */
+    /* The catalogue does not describe option boards. */
     static const struct {
-        const char *topology;
+        const char *machine;
         unsigned int widget;
         const char *part;
     } dm3_slots[] = {
-        { "tezro-ip53", 13, SGI_DM3_TEZRO_PART },
-        { "tezro-ip59", 13, SGI_DM3_TEZRO_PART },
-        { "onyx350-ip53", 12, SGI_DM3_ONYX350_PART },
-        { "onyx350-ip59", 12, SGI_DM3_ONYX350_PART },
+        { "tezro", 13, SGI_DM3_TEZRO_PART },
+        { "onyx350", 12, SGI_DM3_ONYX350_PART },
     };
-    const char *topology = sgi_machine_topology(MACHINE(s))->name;
+    const char *machine = MACHINE_GET_CLASS(s)->name;
+    unsigned int cpus = MACHINE(s)->smp.cpus;
     g_autofree char *link_name = g_strdup_printf("%s-link", name);
     g_autofree char *part = NULL;
     unsigned int widget;
@@ -10484,19 +10032,19 @@ static SGIXioLink *sgi_machine_claim_pic_video(SGIMachineState *s,
     size_t i;
 
     for (i = 0; i < ARRAY_SIZE(dm3_slots); i++) {
-        if (g_str_equal(topology, dm3_slots[i].topology)) {
+        if (g_str_equal(machine, dm3_slots[i].machine) && cpus > 1) {
             break;
         }
     }
     if (i == ARRAY_SIZE(dm3_slots)) {
-        error_setg(errp, "no source places the DM3 on topology '%s'",
-                   topology);
+        error_setg(errp, "no source places the DM3 on '%s' with %u "
+                   "processor%s", machine, cpus, cpus == 1 ? "" : "s");
         return NULL;
     }
     if (qemu_strtoui(name + strlen("widget-"), NULL, 10, &widget) ||
         widget != dm3_slots[i].widget) {
-        error_setg(errp, "the DM3 of topology '%s' is at widget-%u, not %s",
-                   topology, dm3_slots[i].widget, name);
+        error_setg(errp, "the DM3 of '%s' is at widget-%u, not %s",
+                   machine, dm3_slots[i].widget, name);
         return NULL;
     }
     if (s->pic_video) {
@@ -10836,14 +10384,11 @@ static const char *sgi_machine_pipe_host(void *opaque, DeviceState *dev)
  */
 static bool sgi_machine_init_graphics(SGIMachineState *s, Error **errp)
 {
-    const SGIModelTopology *t = sgi_machine_topology(MACHINE(s));
-
     s->pipes.host_node = sgi_machine_pipe_host;
     s->pipes.opaque = s;
     s->pipes.default_rm_count = s->rm_count;
     return sgi_graphics_pipes_init(&s->pipes, MACHINE_GET_CLASS(s)->name,
-                                   sgi_machine_chassis(MACHINE(s)),
-                                   QAPI_LIST_LENGTH(t->nodes),
+                                   sgi_machine_topology(MACHINE(s)),
                                    s->uncatalogued_graphics, errp);
 }
 
@@ -11100,12 +10645,7 @@ static void sgi_machine_reset(MachineState *machine, ResetType type)
 
 /* ---- Machine properties (once, on the family base) ---- */
 
-/*
- * The topology, its node count and its processor population choose what
- * the machine builds, and the machine keeps reading them afterwards (a
- * system reset walks the built topology). Once it is built, a change
- * would describe a machine that does not exist, so it is refused.
- */
+/* Refuse to change what the machine was built from once it is built. */
 static bool sgi_machine_built(const char *name, Error **errp)
 {
     if (phase_check(PHASE_MACHINE_INITIALIZED)) {
@@ -11127,60 +10667,6 @@ static void sgi_machine_set_uncatalogued_graphics(Object *obj, bool value,
         return;
     }
     SGI_MACHINE(obj)->uncatalogued_graphics = value;
-}
-
-static char *sgi_machine_get_topology(Object *obj, Error **errp)
-{
-    SGIMachineState *s = SGI_MACHINE(obj);
-
-    return g_strdup(s->topology_name ? s->topology_name : "");
-}
-
-static void sgi_machine_set_topology(Object *obj, const char *value,
-                                     Error **errp)
-{
-    SGIMachineState *s = SGI_MACHINE(obj);
-
-    if (sgi_machine_built("topology", errp)) {
-        return;
-    }
-    g_free(s->topology_name);
-    s->topology_name = g_strdup(value);
-    s->view = NULL;
-}
-
-static void sgi_machine_get_nodes(Object *obj, Visitor *v, const char *name,
-                                  void *opaque, Error **errp)
-{
-    SGIMachineState *s = SGI_MACHINE(obj);
-    uint32_t value = s->nodes_requested;
-
-    if (!value) {
-        const SGIModelTopology *chassis = sgi_machine_chassis(MACHINE(obj));
-        const SGIModelNodePopulation *row =
-            chassis ? sgi_model_default_population(chassis) : NULL;
-
-        value = row ? QAPI_LIST_LENGTH(row->nodes) : 0;
-    }
-    visit_type_uint32(v, name, &value, errp);
-}
-
-static void sgi_machine_set_nodes(Object *obj, Visitor *v, const char *name,
-                                  void *opaque, Error **errp)
-{
-    SGIMachineState *s = SGI_MACHINE(obj);
-    uint32_t value;
-
-    if (sgi_machine_built(name, errp) ||
-        !visit_type_uint32(v, name, &value, errp)) {
-        return;
-    }
-    if (!value) {
-        error_setg(errp, "nodes must be at least 1");
-        return;
-    }
-    s->nodes_requested = value;
-    s->view = NULL;
 }
 
 /*
@@ -11652,32 +11138,14 @@ static char *sgi_machine_get_routes(Object *obj, Error **errp)
 
 /* ---- Writable storage bound through machine properties ---- */
 
-void sgi_machine_class_add_storage(ObjectClass *oc)
-{
-    sgi_storage_class_add_machine(oc, offsetof(SGIMachineState, storage),
-                                  SGI_MACHINE_CLASS(oc)->product);
-}
-
 static void sgi_machine_instance_init(Object *obj)
 {
     MachineState *machine = MACHINE(obj);
-    SGIMachineClass *smc = SGI_MACHINE_GET_CLASS(obj);
-    const SGIModelTopology *t = smc->default_topology ?
-        sgi_model_find_product_topology(smc->product,
-                                        smc->default_topology) : NULL;
 
     /* On an Origin 200 the decoded codes only clutter the log. */
-    SGI_MACHINE(obj)->debug_leds = g_strcmp0(smc->product, "origin200") != 0;
-    /*
-     * With no -smp at all QEMU leaves smp.sockets at 1 beside the class's
-     * default_cpus; the product's default population is that many
-     * single-core sockets, which is what -smp N would have said.
-     */
-    if (t) {
-        machine->smp.sockets = sgi_machine_topology_default_cpus(t);
-        machine->smp.cores = 1;
-        machine->smp.threads = 1;
-    }
+    SGI_MACHINE(obj)->debug_leds =
+        g_strcmp0(SGI_MACHINE_GET_CLASS(obj)->product, "origin200") != 0;
+    sgi_selection_init(machine);
 }
 
 static void sgi_machine_instance_finalize(Object *obj)
@@ -11763,7 +11231,7 @@ static void sgi_machine_instance_finalize(Object *obj)
     g_free(s->board_links);
     g_free(s->slot_links);
     g_free(s->slot_claimed);
-    g_free(s->topology_name);
+    sgi_machine_build_free(s->build);
     sgi_selection_cleanup(&s->selection);
     g_free(s->baseio_preset);
     g_free(s->io_prom);
@@ -11869,7 +11337,6 @@ static void sgi_machine_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
     SGIXioSlotsClass *xc = SGI_XIO_SLOTS_CLASS(oc);
-    SGIMachineClass *smc = SGI_MACHINE_CLASS(oc);
     HotplugHandlerClass *hc = HOTPLUG_HANDLER_CLASS(oc);
 
     xc->claim = sgi_machine_claim_xio_slot;
@@ -11878,7 +11345,6 @@ static void sgi_machine_class_init(ObjectClass *oc, const void *data)
     hc->pre_plug = sgi_machine_pre_plug;
     hc->plug = sgi_machine_plug;
 
-    smc->parent_create_default_memdev = mc->create_default_memdev;
     mc->create_default_memdev = sgi_machine_create_default_memdev;
     mc->init = sgi_machine_init;
     mc->reset = sgi_machine_reset;
@@ -11893,6 +11359,7 @@ static void sgi_machine_class_init(ObjectClass *oc, const void *data)
      */
     mc->no_parallel = true;
     mc->block_default_type = IF_SCSI;
+    mc->default_ram_size = SGI_RAM_UNSET;
     /* Node memory is memdev-backed -numa nodes; bare mem= has no backend. */
     mc->numa_mem_supported = false;
     /*
@@ -11921,26 +11388,6 @@ static void sgi_machine_class_init(ObjectClass *oc, const void *data)
     machine_class_allow_dynamic_sysbus_dev(mc,
                                          "sgi-compute-option-intx-fixture");
 #endif
-
-    object_class_property_add_str(oc, "topology", sgi_machine_get_topology,
-                                  sgi_machine_set_topology);
-    object_class_property_set_description(oc, "topology",
-        "Select the product's wiring: nodes, modules, cabling and I/O "
-        "population. Defaults to the product's shipped configuration; "
-        "an unrecognized name (including 'help') reports every topology "
-        "this product accepts.");
-
-    object_class_property_add(oc, "nodes", "uint32", NULL,
-                              sgi_machine_get_nodes,
-                              sgi_machine_set_nodes, NULL, NULL);
-    object_class_property_set_description(oc, "nodes",
-        "How many node boards the chassis fits, in the order SGI fills "
-        "its node slots (n1, then n2, and so on). Defaults to the most "
-        "the topology accepts; the count decides the Routers fitted and "
-        "which XIO slots work.");
-
-    sgi_selection_class_add_properties(oc,
-        offsetof(SGIMachineState, selection));
 
     object_class_property_add_bool(oc, "x-uncatalogued-graphics",
                                    sgi_machine_get_uncatalogued_graphics,
@@ -12117,110 +11564,51 @@ static void sgi_machine_class_init(ObjectClass *oc, const void *data)
 
 /* ---- Product classes ---- */
 
-static const char * const sgi_sn0_r10000_cpu_types[] = {
-    MIPS_CPU_TYPE_NAME("R10000"),
-    NULL,
-};
-
-/* The Origin 200 takes R12000 modules too, through processor=. */
-static const char * const sgi_origin200_cpu_types[] = {
-    MIPS_CPU_TYPE_NAME("R10000"),
-    MIPS_CPU_TYPE_NAME("R12000"),
-    NULL,
-};
-
-/*
- * With no -cpu, the part of the processor module processor= names, so the
- * option alone selects an R12000 module; an unknown name falls back to the
- * shipped R10000 and realize refuses it with the names it accepts.
- */
-static const char *origin200_get_default_cpu_type(const MachineState *ms)
+static const char *sgi_machine_default_cpu_type(const MachineState *ms)
 {
-    SGIMachineState *s = SGI_MACHINE(ms);
-    const SGIModelTopology *t;
-    const SGIModelProcessorOptionList *entry;
-
-    if (!s->selection.processor) {
-        return sgi_origin200_cpu_types[0];
+    /* A qtest fixture is no catalogue machine and has no processors there. */
+    if (SGI_MACHINE_GET_CLASS(ms)->test_topology) {
+        return MACHINE_GET_CLASS(ms)->default_cpu_type;
     }
-    t = sgi_model_find_product_topology(
-        "origin200", s->topology_name ? s->topology_name :
-        SGI_MACHINE_GET_CLASS(s)->default_topology);
-    for (entry = t ? t->processor_options : NULL; entry;
-         entry = entry->next) {
-        if (g_str_equal(entry->value->assembly->id, s->selection.processor) &&
-            g_str_equal(entry->value->assembly->kind, "R12000")) {
-            return sgi_origin200_cpu_types[1];
-        }
-    }
-    return sgi_origin200_cpu_types[0];
+    return sgi_selection_cpu_type(&SGI_MACHINE(ms)->selection,
+                                  MACHINE_GET_CLASS(ms));
 }
 
-const char *sgi_machine_processor_cpu_type(const MachineState *ms,
-                                           const char *product,
-                                           const char *fallback)
+void sgi_machine_class_set_product(ObjectClass *oc, const char *family)
 {
-    SGIMachineState *s = SGI_MACHINE(ms);
-    const SGIModelTopology *t;
-    const SGIModelProcessorOptionList *entry;
+    MachineClass *mc = MACHINE_CLASS(oc);
 
-    if (!s->selection.processor) {
-        return fallback;
-    }
-    t = sgi_model_find_product_topology(
-        product, s->topology_name ? s->topology_name :
-        SGI_MACHINE_GET_CLASS(s)->default_topology);
-    for (entry = t ? t->processor_options : NULL; entry;
-         entry = entry->next) {
-        if (g_str_equal(entry->value->assembly->id, s->selection.processor)) {
-            g_autofree char *name = g_strdup_printf(
-                MIPS_CPU_TYPE_NAME("%s"), entry->value->assembly->kind);
-
-            return g_intern_string(name);
-        }
-    }
-    return fallback;
+    SGI_MACHINE_CLASS(oc)->product = family;
+    sgi_selection_class_init(oc, offsetof(SGIMachineState, selection),
+                             MIPS_CPU_TYPE_SUFFIX);
+    mc->get_default_cpu_type = sgi_machine_default_cpu_type;
+    sgi_board_cdrom_class_init(mc);
+    sgi_storage_class_add_machine(oc, offsetof(SGIMachineState, storage),
+                                  mc->name);
 }
 
 static void origin200_class_init(ObjectClass *oc, const void *data)
 {
-    MachineClass *mc = MACHINE_CLASS(oc);
-    SGIMachineClass *smc = SGI_MACHINE_CLASS(oc);
-    const SGIModelTopology *t = sgi_model_machine_topology("origin200");
-
-    g_assert(t);
-    smc->product = "origin200";
-    smc->default_topology = t->name;
-    smc->node_memory = &sn0_hub_memory;
-    mc->desc = t->description;
-    mc->valid_cpu_types = sgi_origin200_cpu_types;
-    mc->get_default_cpu_type = origin200_get_default_cpu_type;
-    mc->default_cpus = sgi_machine_topology_default_cpus(t);
-    mc->max_cpus = sgi_machine_product_max_cpus("origin200");
-    sgi_machine_class_set_default_ram(
-        mc, sgi_machine_topology_default_ram(t));
-    mc->default_ram_id = "sn0.node0.ram";
-    sgi_board_cdrom_class_init(mc);
-    sgi_machine_class_add_storage(oc);
+    SGI_MACHINE_CLASS(oc)->node_memory = &sn0_hub_memory;
+    MACHINE_CLASS(oc)->default_ram_id = "sn0.node0.ram";
+    sgi_machine_class_set_product(oc, "origin200");
 }
 
+/*
+ * Onyx2 is Origin 2000 silicon with a BaseIO-G and KONA pipes, and on the
+ * deskside a midplane whose node slots drive different Hub slot bits.
+ */
 static void origin2000_class_init(ObjectClass *oc, const void *data)
 {
-    MachineClass *mc = MACHINE_CLASS(oc);
-    SGIMachineClass *smc = SGI_MACHINE_CLASS(oc);
-    const SGIModelTopology *t = sgi_model_machine_topology("origin2000");
-
-    g_assert(t);
-    smc->product = "origin2000";
-    smc->default_topology = t->name;
-    smc->node_memory = &sn0_ip27_memory;
-    mc->desc = t->description;
-    mc->valid_cpu_types = sgi_sn0_r10000_cpu_types;
-    mc->default_cpus = sgi_machine_topology_default_cpus(t);
-    mc->max_cpus = sgi_machine_product_max_cpus("origin2000");
-    sgi_machine_class_set_default_ram(
-        mc, sgi_machine_topology_default_ram(t));
-    mc->default_ram_id = "sn0.ram";
+    SGI_MACHINE_CLASS(oc)->node_memory = &sn0_ip27_memory;
+    MACHINE_CLASS(oc)->default_ram_id = "sn0.ram";
+    sgi_machine_class_set_product(oc, data);
+    if (g_str_has_suffix(MACHINE_CLASS(oc)->name, "-rack")) {
+        MACHINE_CLASS(oc)->alias = data;
+    }
+    if (g_str_equal(data, "onyx2")) {
+        return;
+    }
 
     object_class_property_add_str(oc, "baseio-preset",
                                   sgi_machine_get_baseio_preset,
@@ -12229,44 +11617,7 @@ static void origin2000_class_init(ObjectClass *oc, const void *data)
         "Select the BaseIO card variant this product's I/O board builds: "
         "'io6' (the plain card, the default) or 'io6g' (adds the MediaIO "
         "daughtercard's second IOC3 and both chips' keyboard/mouse pair).");
-    sgi_board_cdrom_class_init(mc);
-    sgi_machine_class_add_storage(oc);
 }
-
-/*
- * Onyx2 is Origin 2000 silicon: the same IP27 node boards, memory and
- * stock PROM, told apart only by the hardware its topologies fit (a
- * BaseIO-G and KONA pipes, and on the deskside a midplane whose node
- * slots drive different Hub slot bits). The rack is its default.
- */
-static void onyx2_class_init(ObjectClass *oc, const void *data)
-{
-    MachineClass *mc = MACHINE_CLASS(oc);
-    SGIMachineClass *smc = SGI_MACHINE_CLASS(oc);
-    const SGIModelTopology *t = sgi_model_machine_topology("onyx2");
-
-    g_assert(t);
-    smc->product = "onyx2";
-    smc->default_topology = t->name;
-    smc->node_memory = &sn0_ip27_memory;
-    mc->desc = t->description;
-    mc->valid_cpu_types = sgi_sn0_r10000_cpu_types;
-    mc->default_cpus = sgi_machine_topology_default_cpus(t);
-    mc->max_cpus = sgi_machine_product_max_cpus("onyx2");
-    sgi_machine_class_set_default_ram(
-        mc, sgi_machine_topology_default_ram(t));
-    mc->default_ram_id = "sn0.ram";
-    sgi_board_cdrom_class_init(mc);
-    sgi_machine_class_add_storage(oc);
-}
-
-/*
- * A bare -M origin2000, with no -smp at all, never runs smp_parse: the
- * generic machine_initfn default of one socket survives unless this
- * preset corrects it before realize's own validation runs. Every other
- * product's default topology is one node, where one socket is already
- * right.
- */
 
 static const TypeInfo sgi_machine_types[] = {
     {
@@ -12290,14 +11641,28 @@ static const TypeInfo sgi_machine_types[] = {
         .class_init = origin200_class_init,
     },
     {
-        .name          = MACHINE_TYPE_NAME("origin2000"),
-        .parent        = TYPE_SGI_SN_MACHINE,
-        .class_init    = origin2000_class_init,
+        .name       = MACHINE_TYPE_NAME("origin2000-deskside"),
+        .parent     = TYPE_SGI_SN_MACHINE,
+        .class_init = origin2000_class_init,
+        .class_data = "origin2000",
     },
     {
-        .name          = MACHINE_TYPE_NAME("onyx2"),
-        .parent        = TYPE_SGI_SN_MACHINE,
-        .class_init    = onyx2_class_init,
+        .name       = MACHINE_TYPE_NAME("origin2000-rack"),
+        .parent     = TYPE_SGI_SN_MACHINE,
+        .class_init = origin2000_class_init,
+        .class_data = "origin2000",
+    },
+    {
+        .name       = MACHINE_TYPE_NAME("onyx2-deskside"),
+        .parent     = TYPE_SGI_SN_MACHINE,
+        .class_init = origin2000_class_init,
+        .class_data = "onyx2",
+    },
+    {
+        .name       = MACHINE_TYPE_NAME("onyx2-rack"),
+        .parent     = TYPE_SGI_SN_MACHINE,
+        .class_init = origin2000_class_init,
+        .class_data = "onyx2",
     },
 };
 

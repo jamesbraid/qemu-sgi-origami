@@ -22,6 +22,7 @@
 #include "libqtest.h"
 #include "qobject/qdict.h"
 #include "qobject/qlist.h"
+#include "sgi-compositions.h"
 #include "sgi-test.h"
 #include "sgi-launch.h"
 
@@ -87,7 +88,7 @@ static const MenetCase placed_case = {
 };
 /* The GIGAchannel cabinet's io3 position: Crossbow link C, widget 12. */
 static const MenetCase gigachannel_case = {
-    "-M origin200,topology=origin200-gigachannel -display none "
+    "-M " ORIGIN200_GIGACHANNEL " -display none "
     "-device sgi-xio-baseio,preset=menet,slot=io3", 12,
     "/machine/module1/io3/baseio",
 };

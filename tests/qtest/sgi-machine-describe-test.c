@@ -1,14 +1,14 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * query-sgi-machines and check-sgi-machine, and the machine properties
- * that select what they describe: topology=, nodes=, population= and
- * processor=.
+ * query-sgi-machines, check-sgi-machine and the machine properties that
+ * select what they describe.
  */
 
 #include "qemu/osdep.h"
 #include "libqtest.h"
 #include "qapi/error.h"
 #include "qobject/qjson.h"
+#include "qemu/units.h"
 #include "sgi-configurations.h"
 #include "sgi-launch.h"
 #include "sgi-o2-product-fixture.h"
@@ -22,41 +22,175 @@ static QDict *describe(void)
     return qobject_ref(qdict_get_qdict(reply, "return"));
 }
 
-static QList *check(QDict *arguments)
+static QDict *from_json(const char *arguments)
 {
-    g_autoptr(QDict) reply = qtest_qmp(none,
-        "{'execute':'check-sgi-machine','arguments':%p}", arguments);
-
-    return qobject_ref(qdict_get_qlist(qdict_get_qdict(reply, "return"),
-                                       "problems"));
+    return qobject_to(QDict, qobject_from_json(arguments, &error_abort));
 }
 
 static void test_description(void)
 {
-    g_autoptr(QDict) machines = describe();
-    QDict *schema = qdict_get_qdict(machines, "schema");
-    const QListEntry *m, *t;
+    g_autoptr(QDict) description = describe();
+    QDict *schema = qdict_get_qdict(description, "schema");
+    g_autoptr(GHashTable) types = g_hash_table_new(g_str_hash, g_str_equal);
+    const QListEntry *e, *p;
 
-    g_assert_cmpint(qdict_get_int(schema, "major"), ==, 4);
-    g_assert_cmpstr(qdict_get_str(machines, "target"), ==, qtest_get_arch());
-    g_assert_false(qlist_empty(qdict_get_qlist(machines, "machines")));
-    QLIST_FOREACH_ENTRY(qdict_get_qlist(machines, "machines"), m) {
-        QDict *machine = qobject_to(QDict, qlist_entry_obj(m));
-        const char *name = qdict_get_str(machine, "name");
-        const char *first = qdict_get_try_str(machine, "default-topology");
-        bool found = !first;
+    g_assert_cmpint(qdict_get_int(schema, "major"), ==, 5);
+    g_assert_cmpstr(qdict_get_str(description, "target"), ==,
+                    qtest_get_arch());
+    QLIST_FOREACH_ENTRY(qdict_get_qlist(description, "modules"), e) {
+        QDict *type = qobject_to(QDict, qlist_entry_obj(e));
 
-        g_assert_true(qtest_has_machine(name));
-        QLIST_FOREACH_ENTRY(qdict_get_qlist(machine, "topologies"), t) {
-            QDict *topology = qobject_to(QDict, qlist_entry_obj(t));
+        g_hash_table_add(types, (gpointer)qdict_get_str(type, "name"));
+        g_assert_cmpint(qdict_get_int(type, "nodes") > 0, ==,
+                        !qlist_empty(qdict_get_qlist(type, "processors")));
+    }
+    g_assert_false(qlist_empty(qdict_get_qlist(description, "machines")));
+    QLIST_FOREACH_ENTRY(qdict_get_qlist(description, "machines"), e) {
+        QDict *machine = qobject_to(QDict, qlist_entry_obj(e));
+        unsigned int defaults = 0;
 
-            found |= !g_strcmp0(qdict_get_str(topology, "name"), first);
+        g_assert_true(qtest_has_machine(qdict_get_str(machine, "name")));
+        g_assert_false(qlist_empty(qdict_get_qlist(machine, "sizes")));
+        QLIST_FOREACH_ENTRY(qdict_get_qlist(machine, "processors"), p) {
+            defaults += qdict_get_bool(qobject_to(QDict, qlist_entry_obj(p)),
+                                       "default");
         }
-        g_assert_true(found);
+        g_assert_cmpuint(defaults, ==, 1);
+        if (qdict_haskey(machine, "modules")) {
+            QLIST_FOREACH_ENTRY(qdict_get_qlist(machine, "modules"), p) {
+                g_assert_true(g_hash_table_contains(types, qstring_get_str(
+                    qobject_to(QString, qlist_entry_obj(p)))));
+            }
+        }
     }
 }
 
-/* Each configuration described passes the check, with each memory size. */
+/* The O2's identity chip needs counted time; the Indigos run without it. */
+static void test_default_clocks(void)
+{
+    static const struct {
+        const char *machine;
+        const char *clock;
+    } expected[] = {
+        { "indigo", "{'icount-shifts':[], 'icount-off':true,"
+          " 'default-rtc':'host', 'rtc':['host', 'vm'],"
+          " 'vm-needs-icount':false}" },
+        { "o2", "{'default-icount-shift':3, 'default-icount-sleep':true,"
+          " 'icount-shifts':[3], 'icount-off':true,"
+          " 'icount-off-setting':'timer-cpu-time', 'default-rtc':'vm',"
+          " 'rtc':['host', 'vm'], 'vm-needs-icount':false}" },
+    };
+    g_autoptr(QDict) description = describe();
+    unsigned int checked = 0;
+    const QListEntry *e;
+
+    QLIST_FOREACH_ENTRY(qdict_get_qlist(description, "machines"), e) {
+        QDict *machine = qobject_to(QDict, qlist_entry_obj(e));
+
+        for (size_t i = 0; i < G_N_ELEMENTS(expected); i++) {
+            if (g_str_equal(qdict_get_str(machine, "name"),
+                            expected[i].machine)) {
+                g_autoptr(QDict) want = from_json(expected[i].clock);
+
+                g_test_message("%s", expected[i].machine);
+                g_assert_true(qobject_is_equal(QOBJECT(want),
+                                               qdict_get(machine, "clock")));
+                checked++;
+            }
+        }
+    }
+    g_assert_cmpuint(checked, ==, G_N_ELEMENTS(expected));
+}
+
+/* A graphics slot's carrier is a board some slot of the machine takes. */
+static void check_requirements(QDict *found)
+{
+    QDict *graphics = qdict_get_qdict(found, "graphics");
+    const QListEntry *s, *b, *p;
+
+    if (!graphics) {
+        return;
+    }
+    QLIST_FOREACH_ENTRY(qdict_get_qlist(graphics, "slots"), s) {
+        QDict *need = qdict_get_qdict(qobject_to(QDict, qlist_entry_obj(s)),
+                                      "requires-board");
+        bool taken = !need;
+
+        if (need) {
+            QLIST_FOREACH_ENTRY(qdict_get_qlist(found, "board-slots"), b) {
+                QDict *slot = qobject_to(QDict, qlist_entry_obj(b));
+
+                if (!g_str_equal(qdict_get_str(slot, "name"),
+                                 qdict_get_str(need, "slot"))) {
+                    continue;
+                }
+                QLIST_FOREACH_ENTRY(qdict_get_qlist(slot, "products"), p) {
+                    taken |= g_str_equal(
+                        qdict_get_str(qobject_to(QDict, qlist_entry_obj(p)),
+                                      "product"),
+                        qdict_get_str(need, "product"));
+                }
+            }
+        }
+        g_assert_true(taken);
+    }
+}
+
+/* The location of the module that holds node board @node of @found. */
+static const char *node_at(QDict *found, uint64_t node)
+{
+    const QListEntry *e;
+
+    QLIST_FOREACH_ENTRY(qdict_get_qlist(found, "modules"), e) {
+        QDict *module = qobject_to(QDict, qlist_entry_obj(e));
+        uint64_t boards = qdict_haskey(module, "nodes") ?
+            qlist_size(qdict_get_qlist(module, "nodes")) : 0;
+
+        if (node < boards) {
+            return qdict_get_str(module, "at");
+        }
+        node -= boards;
+    }
+    g_assert_not_reached();
+}
+
+/*
+ * Node boards are numbered in the order of the modules. The flash stores and
+ * the system controllers' lines named by number belong to those same boards.
+ */
+static void check_numbering(QDict *found)
+{
+    const QListEntry *e;
+
+    QLIST_FOREACH_ENTRY(qdict_get_qlist(found, "stores"), e) {
+        QDict *store = qobject_to(QDict, qlist_entry_obj(e));
+        unsigned int node;
+        int end = 0;
+
+        if (qdict_haskey(store, "at") &&
+            sscanf(qdict_get_str(store, "name"), "node%u-flash%n", &node,
+                   &end) == 1 && end) {
+            g_assert_cmpstr(qdict_get_str(store, "at"), ==,
+                            node_at(found, node));
+        }
+    }
+    QLIST_FOREACH_ENTRY(qdict_get_qlist(found, "serial-lines"), e) {
+        QDict *line = qobject_to(QDict, qlist_entry_obj(e));
+        unsigned int node;
+
+        if (qdict_haskey(line, "at") &&
+            sscanf(qdict_get_str(line, "name"), "l1-node%u", &node) == 1) {
+            g_assert_cmpuint(node, ==, qdict_get_int(line, "node"));
+            g_assert_cmpstr(qdict_get_str(line, "at"), ==,
+                            node_at(found, node));
+        }
+    }
+}
+
+/*
+ * Each configuration passes the check with each memory size. The modules and
+ * cables an answer names give the same answer when asked for.
+ */
 static void test_described_pass(void)
 {
     g_autoptr(QList) configurations = sgi_query_configurations(none);
@@ -64,23 +198,37 @@ static void test_described_pass(void)
 
     QLIST_FOREACH_ENTRY(configurations, e) {
         QDict *c = qobject_to(QDict, qlist_entry_obj(e));
+        QDict *arguments = qdict_get_qdict(c, "arguments");
+        QDict *found = qdict_get_qdict(c, "configuration");
 
+        g_test_message("%s", qdict_get_str(c, "id"));
+        check_requirements(found);
         QLIST_FOREACH_ENTRY(qdict_get_qlist(qdict_get_qdict(c, "memory"),
                                             "accepted-mib"), size) {
-            QDict *arguments = qdict_new();
-            g_autoptr(QList) problems = NULL;
+            g_autoptr(QDict) sized = qdict_clone_shallow(arguments);
+            g_autoptr(QDict) answer = NULL;
 
-            qdict_put_str(arguments, "machine", qdict_get_str(c, "machine"));
-            qdict_put_str(arguments, "topology", qdict_get_str(
-                qdict_get_qdict(c, "topology"), "name"));
-            qdict_put_str(arguments, "processor", qdict_get_str(
-                qdict_get_qdict(c, "processor"), "id"));
-            qdict_put(arguments, "population",
-                      qobject_ref(qdict_get_qlist(c, "population")));
-            qdict_put_obj(arguments, "memory-per-node-mib",
+            qdict_put_obj(sized, "memory-per-node-mib",
                           qobject_ref(qlist_entry_obj(size)));
-            problems = check(arguments);
-            g_assert_true(qlist_empty(problems));
+            answer = sgi_check(none, sized);
+            g_assert_true(qlist_empty(qdict_get_qlist(answer, "problems")));
+        }
+        if (qdict_haskey(found, "modules")) {
+            g_autoptr(QDict) written = qdict_new();
+            g_autoptr(QDict) answer = NULL;
+
+            check_numbering(found);
+            qdict_put_str(written, "machine", qdict_get_str(c, "machine"));
+            qdict_put_str(written, "processor",
+                          qdict_get_str(found, "processor"));
+            qdict_put(written, "modules",
+                      qobject_ref(qdict_get_qlist(found, "modules")));
+            qdict_put(written, "cables",
+                      qobject_ref(qdict_get_qlist(found, "cables")));
+            answer = sgi_check(none, written);
+            g_assert_true(qobject_is_equal(
+                QOBJECT(qdict_get_qdict(answer, "configuration")),
+                QOBJECT(found)));
         }
     }
 }
@@ -89,23 +237,30 @@ typedef struct Problem {
     const char *arguments;
     const char *code;       /* NULL when the machine would build */
     const char *part;
+    const char *message;    /* where the wording is what matters */
 } Problem;
 
 static void check_problems(const Problem *cases, size_t count)
 {
     for (size_t i = 0; i < count; i++) {
-        g_autoptr(QList) problems = check(qobject_to(QDict,
-            qobject_from_json(cases[i].arguments, &error_abort)));
+        g_autoptr(QDict) arguments = from_json(cases[i].arguments);
+        g_autoptr(QDict) answer = sgi_check(none, arguments);
+        QList *problems = qdict_get_qlist(answer, "problems");
         QDict *problem = qobject_to(QDict, qlist_peek(problems));
 
         g_test_message("%s", cases[i].arguments);
         g_assert_cmpuint(qlist_size(problems), ==, cases[i].code ? 1 : 0);
+        g_assert_cmpint(qdict_haskey(answer, "configuration"), ==, !problem);
         if (problem) {
             g_assert_cmpstr(qdict_get_str(problem, "code"), ==,
                             cases[i].code);
             g_assert_cmpstr(qdict_get_str(problem, "part"), ==,
                             cases[i].part);
             g_assert_cmpstr(qdict_get_str(problem, "message"), !=, "");
+            if (cases[i].message) {
+                g_assert_cmpstr(qdict_get_str(problem, "message"), ==,
+                                cases[i].message);
+            }
         }
     }
 }
@@ -118,10 +273,14 @@ static void test_problems(void)
     static const Problem mips64[] = {
         /* Another target's machine does not exist in this emulator. */
         { "{'machine':'altix350'}", "unknown-machine", "altix350" },
-        { "{'machine':'tezro'}", "unknown-topology", "tezro" },
-        { "{'machine':'octane','topology':'octane2'}", "unknown-topology",
-          "octane2" },
-        { "{'machine':'origin300','population':[3]}", "population", "3" },
+        { "{'machine':'origin300','population':[3]}", "population", "0" },
+        { "{'machine':'octane','smp':3}", "population", "3" },
+        { "{'machine':'octane','smp':0}", "population", "0" },
+        { "{'machine':'octane','nodes':0}", "population", "0" },
+        { "{'machine':'octane','processor':''}", "processor", "" },
+        /* No one-processor IP59 node board is known. */
+        { "{'machine':'tezro','smp':1,'processor':'r16000-1000mhz-16mb'}",
+          "population", "1" },
         { "{'machine':'octane','processor':'r5000-200mhz-1mb'}",
           "processor", "r5000-200mhz-1mb" },
         { "{'machine':'octane','memory-per-node-mib':65}", "memory", "65" },
@@ -141,61 +300,427 @@ static void test_problems(void)
         { "{'machine':'octane','boards':[{'slot':'widget-9',"
           "'product':'menet'}]}", "board", "widget-9" },
         /* The carrier's PCI slots exist only with the carrier fitted. */
-        { "{'machine':'origin2000','topology':'origin2000-rack',"
+        { "{'machine':'origin2000-rack',"
           "'graphics':[{'slot':'io2-pci-1','family':'psitech',"
           "'product':'rad4-km'}]}", "graphics-slot", "io2-pci-1" },
-        { "{'machine':'origin2000','topology':'origin2000-rack',"
+        { "{'machine':'origin2000-rack',"
           "'graphics':[{'slot':'io2-pci-1','family':'psitech',"
           "'product':'rad4-km'}],'boards':[{'slot':'io2',"
           "'product':'pci-carrier'}]}", NULL },
         /* One node board leaves half the rack's XIO slots without a Hub. */
-        { "{'machine':'onyx2','population':[2],'boards':[{'slot':'io12',"
+        { "{'machine':'onyx2-rack','population':[2],'boards':[{'slot':'io12',"
           "'product':'menet'}]}", "board-slot", "io12" },
-        { "{'machine':'onyx2','boards':[{'slot':'io12',"
+        { "{'machine':'onyx2-rack','boards':[{'slot':'io12',"
           "'product':'menet'}]}", NULL },
         /* A module not fitted in the topology's first population. */
         { "{'machine':'origin200','processor':'r12000-270mhz-4mb'}", NULL },
         { "{'machine':'octane'}", NULL },
     };
 
+    static const Problem ia64[] = {
+        { "{'machine':'altix330','smp':3}", "population", "3" },
+        /* A ring closes over two to eight modules; more need a router. */
+        { "{'machine':'altix350','modules':["
+          "{'type':'altix350-module','at':'1'},"
+          "{'type':'altix350-module','at':'2'},"
+          "{'type':'altix350-module','at':'3'}]}", NULL },
+        { "{'machine':'altix350','modules':["
+          "{'type':'altix350-module','at':'1'},"
+          "{'type':'c-brick','at':'001c04'}]}", "module", "001c04" },
+    };
+
     check_problems(any, G_N_ELEMENTS(any));
+    if (g_str_equal(qtest_get_arch(), "ia64")) {
+        check_problems(ia64, G_N_ELEMENTS(ia64));
+    }
     if (g_str_equal(qtest_get_arch(), "mips64")) {
         check_problems(mips64, G_N_ELEMENTS(mips64));
     }
 }
 
+#define C(at) "{'type':'c-brick','at':'" at "'}"
+#define I14 "{'type':'i-brick','at':'001i14'}"
+#define R20 "{'type':'r-brick-six-port','at':'001r20'}"
+#define O3200(modules, cables) "{'machine':'origin3200','modules':[" modules \
+    "],'cables':[" cables "]}"
+#define CABLE(a, b) "{'ends':['" a "','" b "']}"
+
+/* Which module, port or cable of a composition is wrong. */
+static void test_composition_problems(void)
+{
+    static const Problem cases[] = {
+        { "{'machine':'octane','modules':[" C("001c04") "]}", "module",
+          "octane" },
+        { "{'machine':'origin3200','modules':[{'type':'q-brick',"
+          "'at':'001q04'}]}", "module", "001q04" },
+        { "{'machine':'origin3200','modules':[{'type':'c-brick','at':'4'}]}",
+          "module", "4" },
+        { "{'machine':'origin3200','modules':[" C("001c04") "," C("001c04")
+          "," I14 "]}", "module", "001c04" },
+        { "{'machine':'origin3200','modules':[" I14 "]}", "module", "0" },
+        { "{'machine':'origin3200','modules':[{'type':'c-brick',"
+          "'at':'001c04','nodes':[4,4]}]}", "module", "001c04" },
+        { "{'machine':'origin3200','modules':[{'type':'c-brick',"
+          "'at':'001c04','nodes':[3]}]}", "population", "001c04" },
+        { "{'machine':'origin3200','smp':8,'modules':[" C("001c04") ","
+          I14 "]}", "population", "4" },
+        /* One C-brick has one XIO port. */
+        { "{'machine':'origin3200','modules':[" C("001c04") "," I14 ","
+          "{'type':'p-brick','at':'001p11'}]}", "cable", "001p11/a" },
+        { O3200(C("001c04") "," C("001c07") "," I14,
+                CABLE("001c04/link", "001c07/link") ","
+                CABLE("001c04/xio", "001i14/c")), "cable", "001i14/c" },
+        { O3200(C("001c04") "," C("001c07") "," I14,
+                CABLE("001c04/link", "001c09/link")), "cable",
+          "001c09/link" },
+        { O3200(C("001c04") "," C("001c07") "," I14,
+                CABLE("001c04/link", "001c07/link") ","
+                CABLE("001c04/link", "001c07/link") ","
+                CABLE("001c04/xio", "001i14/a")), "cable", "001c04/link" },
+        { O3200(C("001c04") "," C("001c07") "," I14,
+                CABLE("001c04/link", "001i14/a")), "cable",
+          "001c04/link-001i14/a" },
+        /* An R-brick takes a C-brick on ports 2 to 5 only, and only four. */
+        { O3200(C("001c04") "," C("001c07") "," R20 "," I14,
+                CABLE("001c04/link", "001r20/1") ","
+                CABLE("001c07/link", "001r20/2") ","
+                CABLE("001c04/xio", "001i14/a")), "cable",
+          "001c04/link-001r20/1", "port 1 of the r-brick-six-port at 001r20 "
+          "takes no c-brick; the one at 001c04 goes on a port of 2, 3, 4, 5" },
+        { "{'machine':'origin300','modules':["
+          "{'type':'origin300-module','at':'1'},"
+          "{'type':'origin300-module','at':'4'},"
+          "{'type':'pci-expansion-module','at':'2'},"
+          "{'type':'numalink-module','at':'3'}],'cables':["
+          CABLE("1/link", "3/1") "," CABLE("4/link", "3/4") ","
+          CABLE("2/link", "3/6") "]}", "cable", "2/link-3/6" },
+        /* What the composed machines do not model. */
+        { "{'machine':'origin300','modules':["
+          "{'type':'origin300-module','at':'1'},"
+          "{'type':'pci-expansion-module','at':'2'},"
+          "{'type':'pci-expansion-module','at':'3'}]}", "module", "3" },
+        { "{'machine':'origin3200','modules':[" C("001c04") "," C("001c07")
+          ",{'type':'ix-brick','at':'001i14'},"
+          "{'type':'px-brick','at':'001p18'}]}", "module", "001p18" },
+        { "{'machine':'origin3200','modules':[" C("001c04")
+          ",{'type':'cx-brick','at':'001c07'}," I14 "]}", "module",
+          "001c07" },
+        { "{'machine':'origin300','modules':["
+          "{'type':'origin300-module','at':'1'},"
+          "{'type':'origin300-module','at':'2'},"
+          "{'type':'origin300-module','at':'3'},"
+          "{'type':'numalink-module','at':'4'}],'cables':["
+          CABLE("1/link", "4/1") "," CABLE("2/link", "4/6") ","
+          CABLE("3/link", "4/7") "]}", "population", "4:4:4" },
+        /* Both of a G-brick's pipes are cabled. */
+        { O3200(C("001c04") "," I14 ",{'type':'g-brick','at':'001g20'}",
+                CABLE("001c04/xio", "001i14/a") ","
+                CABLE("001i14/b", "001g20/pipe0")), "cable",
+          "001g20/pipe1" },
+        { "{'machine':'origin3200','modules':[" C("001c04") "," R20 ","
+          I14 "]}", "module", "001r20" },
+        /* The board with the console has a processor. */
+        { "{'machine':'origin3200','modules':[{'type':'c-brick',"
+          "'at':'001c04','nodes':[0]}," C("001c07") "," I14 "]}",
+          "population", "001c04" },
+        /* An IX-brick hosts no graphics pipe. */
+        { O3200(C("001c04") ",{'type':'ix-brick','at':'001i14'},"
+                "{'type':'g-brick','at':'001g20'}",
+                CABLE("001c04/xio", "001i14/a") ","
+                CABLE("001i14/b", "001g20/pipe0")), "cable",
+          "001i14/b-001g20/pipe0" },
+        { "{'machine':'origin3200','modules':[" C("001c04") "," C("001c07")
+          "," C("001c10") "," C("001c21") "," C("001c24") "," C("001c27")
+          "," R20 "," I14 "]}", "module", "001c24",
+          "6 C-bricks need 2 R-bricks, not 1: each takes four" },
+        /* A C-brick, and an I-brick, no cable reaches. */
+        { O3200(C("001c04") "," C("001c07") "," I14,
+                CABLE("001c04/xio", "001i14/a")), "cable", "001c07" },
+        { O3200(C("001c04") "," C("001c07") "," I14,
+                CABLE("001c04/link", "001c07/link")), "cable", "001i14" },
+        /* The PROM has no number for rack 39 or unit 64, nor an L1 for 63. */
+        { "{'machine':'origin3200','modules':[" C("039c04") "," I14 "]}",
+          "module", "039c04" },
+        { "{'machine':'origin3900','modules':[{'type':'cx-brick',"
+          "'at':'001c61'}," I14 "]}", "module", "001c61" },
+        { "{'machine':'origin3200','modules':[" C("001c63") "," I14 "]}",
+          "module", "001c63" },
+        /* No cables at all are not the standard ones. */
+        { O3200(C("001c04") "," I14, ""), "cable", "001i14" },
+        { "{'machine':'origin2000-rack','cables':[]}", NULL },
+        /* A Cx-brick's four node boards take the units from its own up. */
+        { "{'machine':'origin3900','modules':[{'type':'cx-brick',"
+          "'at':'001c07'},{'type':'cx-brick','at':'001c10'}," I14 "]}",
+          "module", "001c10" },
+        /* A machine modelled as one module takes that one, written out. */
+        { "{'machine':'origin2000-rack','modules':[{'type':'origin2000',"
+          "'at':'1','nodes':[2,1]}]}", NULL },
+        { "{'machine':'origin2000-rack','modules':[{'type':'origin2000',"
+          "'at':'1'},{'type':'origin2000','at':'2'}]}", "module", "2" },
+        { "{'machine':'onyx2-rack','smp':8,'modules':[{'type':'onyx2',"
+          "'at':'1','nodes':[2,2]}]}", "population", "2:2" },
+        { "{'machine':'origin350','modules':[{'type':'onyx350','at':'1'}]}",
+          "module", "1" },
+    };
+
+    check_problems(cases, G_N_ELEMENTS(cases));
+}
+
+/* The exact payload every IP35 machine's -bios must be. */
+#define IP35_PROM_SIZE 1476264
+
+/* The processors on each node board, as "4-2-0". */
+static char *population_text(QDict *c)
+{
+    GString *text = g_string_new(NULL);
+    const QListEntry *e;
+
+    QLIST_FOREACH_ENTRY(qdict_get_qlist(c, "population"), e) {
+        g_string_append_printf(text, "%s%" PRId64, text->len ? "-" : "",
+            qnum_get_int(qobject_to(QNum, qlist_entry_obj(e))));
+    }
+    return g_string_free(text, false);
+}
+
+/* Start -M @options with no -smp and count its processors. */
+static void assert_processors(const char *options, unsigned int count)
+{
+    off_t size = g_str_has_prefix(options, "origin200") ? 1 * MiB :
+                 g_str_has_prefix(options, "altix350") ? 6 * MiB :
+                 IP35_PROM_SIZE;
+    g_autofree char *prom = NULL;
+    g_autoptr(QDict) cpus = NULL;
+    QTestState *qts;
+    int fd = g_file_open_tmp("sgi-prom-XXXXXX", &prom, NULL);
+
+    g_assert_cmpint(fd, >=, 0);
+    g_assert_cmpint(ftruncate(fd, size), ==, 0);
+    close(fd);
+    g_test_message("%s", options);
+    qts = qtest_initf("-M %s -bios %s -nodefaults -S", options, prom);
+    cpus = qtest_qmp(qts, "{'execute':'query-cpus-fast'}");
+    g_assert_cmpuint(qlist_size(qdict_get_qlist(cpus, "return")), ==, count);
+    qtest_quit(qts);
+    unlink(prom);
+}
+
+/* Machines no standard size covers are built as asked for. */
+static void test_compositions_build(void)
+{
+    static const struct {
+        const char *options, *population, *smp, *memory;
+        unsigned int cables, io_bricks;
+    } cases[] = {
+        /* Six C-bricks: four on the first R-brick, two on the second. */
+        { "origin3800" SGI_MODULE(0, "c-brick", "001c10")
+          SGI_MODULE(1, "c-brick", "001c13") SGI_MODULE(2, "c-brick", "001c16")
+          SGI_MODULE(3, "c-brick", "001c21") SGI_MODULE(4, "c-brick", "001c24")
+          SGI_MODULE(5, "c-brick", "001c29") SGI_MODULE(6, "i-brick", "001i14")
+          SGI_MODULE(7, "r-brick", "001r19") SGI_MODULE(8, "r-brick", "001r27"),
+          "4-4-4-4-4-4", "24", "3072", 9, 1 },
+        { "origin3400,population=4:2:4:2", "4-2-4-2", "12", "2048",
+          5, 1 },
+        /* A C-brick with memory and no processors. */
+        { "origin3400" SGI_MODULE(0, "c-brick", "001c04")
+          SGI_MODULE(1, "c-brick", "001c07") ",modules.1.nodes.0=0"
+          SGI_MODULE(2, "i-brick", "001i16") SGI_MODULE(3, "r-brick", "001r20"),
+          "4-0", "4", "1024", 3, 1 },
+        /* A second and a third I/O brick on a machine of three C-bricks. */
+        { "origin3400" SGI_MODULE(0, "c-brick", "001c04")
+          SGI_MODULE(1, "c-brick", "001c07") SGI_MODULE(2, "c-brick", "001c10")
+          SGI_MODULE(3, "i-brick", "001i16") SGI_MODULE(4, "p-brick", "001p24")
+          SGI_MODULE(5, "x-brick", "001x28") SGI_MODULE(6, "r-brick", "001r20"),
+          "4-4-4", "12", "1536", 6, 3 },
+    };
+
+    for (size_t i = 0; i < G_N_ELEMENTS(cases); i++) {
+        g_autofree char *prom = NULL;
+        QTestState *qts;
+        g_autoptr(QDict) cpus = NULL;
+        int fd = g_file_open_tmp("sgi-prom-XXXXXX", &prom, NULL);
+
+        g_assert_cmpint(fd, >=, 0);
+        g_assert_cmpint(ftruncate(fd, IP35_PROM_SIZE), ==, 0);
+        close(fd);
+        if (strstr(cases[i].options, "modules")) {
+            g_autoptr(QDict) asked =
+                sgi_composition_arguments(cases[i].options);
+            g_autoptr(QDict) answer = sgi_check(none, asked);
+            QDict *found = qdict_get_qdict(answer, "configuration");
+            g_autofree char *population = NULL;
+            unsigned int io_bricks = 0;
+            const QListEntry *e;
+
+            g_assert_nonnull(found);
+            population = population_text(found);
+            g_assert_cmpstr(population, ==, cases[i].population);
+            g_assert_cmpuint(qlist_size(qdict_get_qlist(found, "cables")), ==,
+                             cases[i].cables);
+            QLIST_FOREACH_ENTRY(qdict_get_qlist(found, "modules"), e) {
+                const char *type = qdict_get_str(
+                    qobject_to(QDict, qlist_entry_obj(e)), "type");
+
+                io_bricks += g_str_equal(type, "i-brick") ||
+                             g_str_equal(type, "p-brick") ||
+                             g_str_equal(type, "x-brick");
+            }
+            g_assert_cmpuint(io_bricks, ==, cases[i].io_bricks);
+        }
+        qts = qtest_initf("-M %s -smp %s -m %s -bios %s -nodefaults -S",
+                          cases[i].options, cases[i].smp, cases[i].memory,
+                          prom);
+        cpus = qtest_qmp(qts, "{'execute':'query-cpus-fast'}");
+        g_assert_cmpuint(qlist_size(qdict_get_qlist(cpus, "return")), ==,
+                         atoi(cases[i].smp));
+        qtest_quit(qts);
+        unlink(prom);
+    }
+}
+
+/* An -M value for the bricks at @locations, separated by spaces. */
+static char *bricks_at(const char *machine, const char *locations)
+{
+    g_auto(GStrv) at = g_strsplit(locations, " ", -1);
+    GString *options = g_string_new(machine);
+
+    for (unsigned int i = 0; at[i]; i++) {
+        g_string_append_printf(options, ",modules.%u.type=%s,modules.%u.at=%s",
+                               i, g_str_has_suffix(at[i], "r38") ?
+                               "metarouter" : at[i][3] == 'c' ? "c-brick" :
+                               at[i][3] == 'i' ? "i-brick" : "r-brick",
+                               i, at[i]);
+    }
+    return g_string_free(options, false);
+}
+
+/* Where bricks may be with no cables listed, checked and launched. */
+static void test_brick_locations(void)
+{
+#define RACK(n) n "c10 " n "r19 " n "r27 "
+#define UNCABLED(why) "these modules have no standard cabling: " why \
+    "; list the cables"
+    static const struct {
+        const char *at, *message;
+    } cases[] = {
+        { RACK("001") RACK("002") "101i20", NULL },
+        /* Not the racks the standard cabling is drawn for. */
+        { RACK("001") RACK("003") "101i20",
+          UNCABLED("2 racks need R-bricks in rack 002") },
+        { RACK("001") RACK("011") "101i20",
+          UNCABLED("2 racks need R-bricks in rack 002") },
+        { RACK("001") RACK("008") "101i20",
+          UNCABLED("2 racks need R-bricks in rack 002") },
+        { RACK("001") RACK("002") RACK("003") RACK("004") RACK("005")
+          RACK("006") RACK("007") RACK("008")
+          "002r38 003r38 012r38 013r38 101i20",
+          UNCABLED("8 racks need R-bricks in rack 011") },
+        /* A compute rack takes an I-brick, and an I/O rack a C-brick. */
+        { "001c10 001i20", NULL },
+        { "101c10 101i20", NULL },
+        { "001c40 001i62", NULL },
+        { "001c62 001i40", NULL },
+        { "001c63 001i14", "001c63 is not a module number" },
+    };
+
+    for (size_t i = 0; i < G_N_ELEMENTS(cases); i++) {
+        g_autofree char *options = bricks_at("origin3800", cases[i].at);
+        g_autoptr(QDict) asked = sgi_composition_arguments(options);
+        g_autoptr(QDict) answer = sgi_check(none, asked);
+        QDict *problem = qobject_to(QDict, qlist_peek(
+            qdict_get_qlist(answer, "problems")));
+
+        g_test_message("%s", cases[i].at);
+        if (cases[i].message) {
+            const char *args[] = {
+                qtest_qemu_binary(NULL), "-M", options, "-nodefaults",
+                "-display", "none", "-S", "-qmp", "stdio", "-accel", "qtest",
+                NULL,
+            };
+
+            g_assert_nonnull(problem);
+            g_assert_cmpstr(qdict_get_str(problem, "message"), ==,
+                            cases[i].message);
+            assert_launch_rejected(args, cases[i].message);
+        } else {
+            g_assert_null(problem);
+            assert_processors(options, strstr(cases[i].at, "002") ? 8 : 4);
+        }
+    }
+#undef RACK
+#undef UNCABLED
+}
+
+/* With no -smp, the processors are those of the rest of the selection. */
+static void test_processors_follow(void)
+{
+    static const struct {
+        const char *arch, *machine;
+        unsigned int processors;
+    } cases[] = {
+        { "mips64", "origin3400" SGI_MODULE(0, "c-brick", "001c04")
+          SGI_MODULE(1, "i-brick", "001i16") ",modules.0.nodes.0=2", 2 },
+        { "mips64", "origin3800,nodes=8", 32 },
+        { "mips64", "origin3400,population=4:2:4:2", 12 },
+        /* Here the default is the one processor that -smp 1 asks for. */
+        { "mips64", "origin200" SGI_MODULE(0, "origin200-module", "1")
+          SGI_MODULE(1, "origin200-module", "2"), 4 },
+        { "ia64", "altix350" SGI_MODULE(0, "altix350-module", "1"), 2 },
+    };
+
+    for (size_t i = 0; i < G_N_ELEMENTS(cases); i++) {
+        if (g_str_equal(cases[i].arch, qtest_get_arch())) {
+            assert_processors(cases[i].machine, cases[i].processors);
+        }
+    }
+}
+
 /*
- * The selection properties of a machine type with one topology: each value
- * is checked, though there is only one of most.
+ * The selection properties of a machine type that is one fixed unit: each
+ * value is checked, though there is only one of most.
  */
 static void test_selection_refused(void)
 {
     static const struct {
         const char *arch, *machine, *smp, *message;
     } cases[] = {
-        { "mips64", "octane,topology=octane2", "1",
-          "unknown topology 'octane2'" },
-        { "mips64", "octane,nodes=2", "1", "node board, not 2" },
-        { "mips64", "octane,population=3", "3", "octane" },
+        { "mips64", "octane,nodes=2", "1", "takes 1 node board, not 2" },
+        { "mips64", "octane,nodes=0", "1", "nodes must be at least 1" },
+        { "mips64", "octane,processor=", "1", "takes no processor ''" },
+        { "mips64", "origin200" SGI_MODULE(0, "origin200-module", "1")
+          SGI_MODULE(1, "origin200-module", "2"), "1", "not the 1 asked for" },
+        { "mips64", "octane,population=1:1", "2",
+          "octane takes no population '1:1'" },
         { "mips64", "octane,population=2", "1",
-          "population=2 and -smp 1 disagree" },
+          "population '2' is 2 processors on 1 node board" },
         { "mips64", "octane,processor=r5000-200mhz-1mb", "1",
-          "offers no processor 'r5000-200mhz-1mb'" },
-        { "mips64", "indigo,population=2", "1", "accepts no population 2" },
+          "takes no processor 'r5000-200mhz-1mb'" },
+        { "mips64", "indigo,population=2", "1",
+          "population '2' is 2 processors on 1 node board" },
         { "mips64", "octane,population=02", "2",
-          "accepts no population 02" },
+          "population '02' is not the processors on each node board" },
         { "mips64", "origin200,population=02", "2",
-          "accepts no population 02" },
+          "population '02' is not the processors on each node board" },
+        { "mips64", "fuel" SGI_MODULE(0, "c-brick", "001c04"), "1",
+          "Property 'fuel-machine.modules' not found" },
+        { "mips64", "tezro" SGI_MODULE(0, "c-brick", "001c04"), "4",
+          "tezro takes no module 'c-brick'; it takes tezro" },
+        { "mips64", "onyx2-rack" SGI_MODULE(0, "onyx2", "1")
+          SGI_MODULE(1, "onyx2", "2"), "4",
+          "onyx2-rack of more than one module is not modelled" },
+        { "mips64", "origin2000-rack" SGI_MODULE(0, "origin2000", "2"), "4",
+          "the only module of origin2000-rack is at 1, not 2" },
+        { "mips64", "origin2000-rack" SGI_MODULE(0, "origin2000", "1")
+          ",cables.0.ends.0=1/0,cables.0.ends.1=1/1", "4",
+          "origin2000-rack has no modules to cable together" },
+        { "mips64", "origin3200" SGI_MODULE(0, "c-brick", "001x04"), "4",
+          "001x04 is not the location of a c-brick" },
         { "mips64el", "magnum,nodes=1,memory.size=256M", "1",
           "does not take this much memory" },
-        { "mips64el", "magnum,topology=octane", "1",
-          "unknown topology 'octane'" },
-        { "mips64el", "magnum,nodes=2", "1", "node board, not 2" },
-        { "ia64", "altix330,topology=altix350", "2",
-          "unknown topology 'altix350'" },
-        { "ia64", "altix330,population=1", "2",
-          "population=1 and -smp 2 disagree" },
-        { "ia64", "altix330,population=x", "2", "accepts no population x" },
+        { "mips64el", "magnum,nodes=2", "1", "takes 1 node board, not 2" },
+        { "ia64", "altix350,population=1", "2",
+          "population '1' is 1 processor on 1 node board" },
+        { "ia64", "altix350,population=x", "2",
+          "population 'x' is not the processors on each node board" },
     };
 
     for (size_t i = 0; i < G_N_ELEMENTS(cases); i++) {
@@ -230,16 +755,15 @@ static void append_properties(GString *text, QList *properties)
  */
 static bool start_boards(QDict *c, unsigned int nth)
 {
-    g_autoptr(QList) slots = sgi_configuration_fitted(
-        qdict_get_qlist(qdict_get_qdict(c, "topology"), "board-slots"),
-        qdict_get_int(c, "nodes"));
+    QDict *found = qdict_get_qdict(c, "configuration");
+    QList *slots = qdict_get_qlist(found, "board-slots");
     g_autoptr(GString) machine = g_string_new(qdict_get_str(c, "options"));
     g_autoptr(GString) devices = g_string_new(NULL);
-    g_autoptr(QList) problems = NULL;
-    QDict *firmware = qobject_to(QDict, qlist_peek(qdict_get_qlist(
-        qdict_get_qdict(c, "topology"), "firmware")));
+    g_autoptr(QDict) arguments = NULL;
+    g_autoptr(QDict) answer = NULL;
+    QDict *firmware = qobject_to(QDict, qlist_peek(
+        qdict_get_qlist(found, "firmware")));
     g_autofree char *prom = NULL;
-    QDict *arguments = qdict_new();
     QList *boards = qlist_new();
     const QListEntry *s, *p;
     int fd;
@@ -273,17 +797,12 @@ static bool start_boards(QDict *c, unsigned int nth)
     }
     if (qlist_empty(boards)) {
         qobject_unref(boards);
-        qobject_unref(arguments);
         return false;
     }
-    qdict_put_str(arguments, "machine", qdict_get_str(c, "machine"));
-    qdict_put_str(arguments, "topology", qdict_get_str(
-        qdict_get_qdict(c, "topology"), "name"));
-    qdict_put(arguments, "population",
-              qobject_ref(qdict_get_qlist(c, "population")));
+    arguments = qdict_clone_shallow(qdict_get_qdict(c, "arguments"));
     qdict_put(arguments, "boards", boards);
-    problems = check(arguments);
-    g_assert_true(qlist_empty(problems));
+    answer = sgi_check(none, arguments);
+    g_assert_true(qlist_empty(qdict_get_qlist(answer, "problems")));
     fd = g_file_open_tmp("sgi-prom-XXXXXX", &prom, NULL);
     g_assert_cmpint(fd, >=, 0);
     g_assert_cmpint(ftruncate(fd, qdict_get_int(firmware, "size")), ==, 0);
@@ -311,12 +830,11 @@ static void test_boards_start(void)
 
     QLIST_FOREACH_ENTRY(configurations, e) {
         QDict *c = qobject_to(QDict, qlist_entry_obj(e));
-        QDict *topology = qdict_get_qdict(c, "topology");
 
-        if (qdict_haskey(topology, "board-slots") &&
+        if (qdict_haskey(qdict_get_qdict(c, "configuration"), "board-slots") &&
             qdict_get_bool(qdict_get_qdict(c, "processor"), "default") &&
             g_hash_table_add(seen, g_strdup_printf("%s %" PRId64,
-                qdict_get_str(topology, "name"), qdict_get_int(c, "nodes")))) {
+                qdict_get_str(c, "name"), qdict_get_int(c, "nodes")))) {
             for (unsigned int nth = 0; start_boards(c, nth); nth++) {
                 g_test_message("%s, board %u", qdict_get_str(c, "id"), nth);
             }
@@ -356,7 +874,17 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-machine-describe/problems", test_problems);
     qtest_add_func("/sgi-machine-describe/selection-refused",
                    test_selection_refused);
+    qtest_add_func("/sgi-machine-describe/processors-follow",
+                   test_processors_follow);
     if (g_str_equal(qtest_get_arch(), "mips64")) {
+        qtest_add_func("/sgi-machine-describe/default-clocks",
+                       test_default_clocks);
+        qtest_add_func("/sgi-machine-describe/composition-problems",
+                       test_composition_problems);
+        qtest_add_func("/sgi-machine-describe/brick-locations",
+                       test_brick_locations);
+        qtest_add_func("/sgi-machine-describe/compositions-build",
+                       test_compositions_build);
         qtest_add_func("/sgi-machine-describe/boards-start",
                        test_boards_start);
         qtest_add_func("/sgi-machine-describe/o2-rom-alone",

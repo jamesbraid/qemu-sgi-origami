@@ -1,0 +1,20 @@
+{
+ "type": {
+  "name": "onyx350", "description": "an Onyx 350 module", "nodes": 1,
+  "ports": [],
+  "processors": [
+   {
+    "id": "r16000-800mhz-8mb", "default": true, "cpu-type": "R16000", "clock-hz": 800000000, "cache-mib": 8,
+    "cpus-per-node": [4],
+    "memory": {"accepted-mib": [8192], "default-mib": 8192}
+   },
+   {
+    "id": "r16000-1000mhz-16mb", "default": false, "cpu-type": "R16000", "clock-hz": 1000000000, "cache-mib": 16,
+    "cpus-per-node": [4],
+    "memory": {"accepted-mib": [8192], "default-mib": 8192}
+   }
+  ]
+ },
+ "root": "",
+ "records": []
+}

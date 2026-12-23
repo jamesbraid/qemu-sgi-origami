@@ -11,7 +11,7 @@
 #include "qobject/qjson.h"
 #include "qobject/qobject.h"
 #include "hw/core/boards.h"
-#include "hw/mips/sgi/sgi-selection.h"
+#include "hw/mips/sgi/sgi-machines.h"
 
 /* Whether this emulator both runs @m's firmware and was built with it. */
 static bool sgi_machine_registered(const SGIMachineEntry *m)
@@ -20,22 +20,6 @@ static bool sgi_machine_registered(const SGIMachineEntry *m)
 
     return g_str_equal(m->target, target_name()) &&
            object_class_by_name(type);
-}
-
-static SGIMachine *sgi_machine_describe(const SGIMachineEntry *m)
-{
-    SGIMachine *machine = g_new0(SGIMachine, 1);
-    SGITopologyList **tail = &machine->topologies;
-
-    machine->name = g_strdup(m->name);
-    machine->default_topology = g_strdup(m->default_topology);
-    for (const SGITopologyEntry *t = sgi_topology_entries(); t->name; t++) {
-        if (g_str_equal(t->machine, m->name)) {
-            QAPI_LIST_APPEND(tail, QAPI_CLONE(SGITopology,
-                                              sgi_topology_describe(t->name)));
-        }
-    }
-    return machine;
 }
 
 SGIMachines *qmp_query_sgi_machines(Error **errp)
@@ -50,96 +34,16 @@ SGIMachines *qmp_query_sgi_machines(Error **errp)
     machines->target = g_strdup(target_name());
     for (const SGIMachineEntry *m = sgi_machine_entries(); m->name; m++) {
         if (sgi_machine_registered(m)) {
-            QAPI_LIST_APPEND(tail, sgi_machine_describe(m));
+            QAPI_LIST_APPEND(tail, QAPI_CLONE(SGIMachine,
+                                              sgi_machine_describe(m)));
         }
     }
+    machines->modules = sgi_module_types(target_name());
     visit_type_SGIPropertyDefinitionList(v, NULL, &machines->properties,
                                          &error_abort);
     visit_free(v);
     qobject_unref(properties);
     return machines;
-}
-
-static void G_GNUC_PRINTF(4, 5)
-sgi_problem(SGIMachineCheck *check, SGIMachineProblemCode code,
-            const char *part, const char *format, ...)
-{
-    SGIMachineProblem *problem = g_new0(SGIMachineProblem, 1);
-    SGIMachineProblemList **tail = &check->problems;
-    va_list args;
-
-    while (*tail) {
-        tail = &(*tail)->next;
-    }
-    va_start(args, format);
-    problem->code = code;
-    problem->part = g_strdup(part);
-    problem->message = g_strdup_vprintf(format, args);
-    va_end(args);
-    QAPI_LIST_APPEND(tail, problem);
-}
-
-static const SGITopology *sgi_check_topology(SGIMachineCheck *check,
-                                             const char *machine,
-                                             const char *topology)
-{
-    const SGIMachineEntry *m = sgi_machine_entries();
-    g_autofree char *names = NULL;
-
-    while (m->name && !g_str_equal(m->name, machine)) {
-        m++;
-    }
-    if (!m->name || !sgi_machine_registered(m)) {
-        sgi_problem(check, SGI_MACHINE_PROBLEM_CODE_UNKNOWN_MACHINE, machine,
-                    "qemu-system-%s has no SGI machine type '%s'",
-                    target_name(), machine);
-        return NULL;
-    }
-    topology = topology ? topology : m->default_topology;
-    for (const SGITopologyEntry *t = sgi_topology_entries(); t->name; t++) {
-        if (topology && g_str_equal(t->name, topology) &&
-            g_str_equal(t->machine, machine)) {
-            return sgi_topology_describe(topology);
-        }
-    }
-    names = sgi_machine_topology_names(machine);
-    sgi_problem(check, SGI_MACHINE_PROBLEM_CODE_UNKNOWN_TOPOLOGY,
-                topology ? topology : machine,
-                topology ? "%s does not build topology '%s'; it builds %s" :
-                "%s has no default topology%s; name one of %s", machine,
-                topology ? topology : "", names);
-    return NULL;
-}
-
-static void sgi_check_processor(SGIMachineCheck *check, const SGITopology *t,
-                                const char *id, const uint32List *population,
-                                const uint32_t *memory)
-{
-    const SGIProcessor *processor = sgi_topology_processor(t, id);
-    g_autofree char *text = sgi_population_text(population);
-
-    if (!sgi_population_listed(t->populations, population)) {
-        sgi_problem(check, SGI_MACHINE_PROBLEM_CODE_POPULATION, text,
-                    "topology '%s' accepts no population %s", t->name, text);
-    }
-    if (!processor) {
-        sgi_problem(check, SGI_MACHINE_PROBLEM_CODE_PROCESSOR, id,
-                    "topology '%s' takes no processor '%s'", t->name, id);
-        return;
-    }
-    if (processor->has_populations &&
-        !sgi_population_listed(processor->populations, population)) {
-        sgi_problem(check, SGI_MACHINE_PROBLEM_CODE_POPULATION, text,
-                    "topology '%s' accepts no population %s of processor "
-                    "'%s'", t->name, text, processor->id);
-    }
-    if (memory && !sgi_processor_takes_memory(processor, *memory)) {
-        g_autofree char *part = g_strdup_printf("%u", *memory);
-
-        sgi_problem(check, SGI_MACHINE_PROBLEM_CODE_MEMORY, part,
-                    "a node board of topology '%s' does not take %u MiB",
-                    t->name, *memory);
-    }
 }
 
 static bool sgi_board_fitted(const SGICheckBoardList *boards,
@@ -192,12 +96,12 @@ static bool sgi_graphics_offered(const SGIModelGraphicsSlot *slot,
     return false;
 }
 
-static void sgi_check_pipe(SGIMachineCheck *check, const SGITopology *t,
-                           const SGICheckGraphics *pipe, unsigned int nodes,
+static void sgi_check_pipe(SGIMachineProblemList **problems,
+                           const SGIModelGraphics *graphics,
+                           const SGICheckGraphics *pipe,
                            const SGICheckBoardList *boards)
 {
-    const SGIModelGraphicsSlotList *s = t->graphics ? t->graphics->slots :
-                                                      NULL;
+    const SGIModelGraphicsSlotList *s = graphics ? graphics->slots : NULL;
     const SGIModelGraphicsSlot *slot;
     const char *reason;
 
@@ -205,53 +109,42 @@ static void sgi_check_pipe(SGIMachineCheck *check, const SGITopology *t,
         s = s->next;
     }
     if (!s) {
-        sgi_problem(check, SGI_MACHINE_PROBLEM_CODE_GRAPHICS_SLOT, pipe->slot,
-                    "topology '%s' has no graphics slot '%s'", t->name,
-                    pipe->slot);
+        sgi_machine_problem(problems, SGI_MACHINE_PROBLEM_CODE_GRAPHICS_SLOT,
+                            pipe->slot, "the machine has no graphics slot "
+                            "'%s'", pipe->slot);
         return;
     }
     slot = s->value;
-    if (slot->requires && slot->requires->has_min_nodes &&
-        nodes < slot->requires->min_nodes) {
-        sgi_problem(check, SGI_MACHINE_PROBLEM_CODE_GRAPHICS_SLOT, pipe->slot,
-                    "graphics slot '%s' needs %u node boards, not %u",
-                    pipe->slot, slot->requires->min_nodes, nodes);
-    }
     if (slot->requires_board &&
         !sgi_board_fitted(boards, slot->requires_board->slot,
                           slot->requires_board->product)) {
-        sgi_problem(check, SGI_MACHINE_PROBLEM_CODE_GRAPHICS_SLOT, pipe->slot,
-                    "graphics slot '%s' needs a %s in slot %s", pipe->slot,
-                    slot->requires_board->product,
-                    slot->requires_board->slot);
+        sgi_machine_problem(problems, SGI_MACHINE_PROBLEM_CODE_GRAPHICS_SLOT,
+                            pipe->slot, "graphics slot '%s' needs a %s in "
+                            "slot %s", pipe->slot,
+                            slot->requires_board->product,
+                            slot->requires_board->slot);
     }
     reason = sgi_graphics_reason(slot, pipe);
     if (reason || !sgi_graphics_offered(slot, pipe)) {
-        sgi_problem(check, SGI_MACHINE_PROBLEM_CODE_GRAPHICS_BOARD, pipe->slot,
-                    "graphics slot '%s' takes no %s %s%s%s", pipe->slot,
-                    pipe->family, pipe->product, reason ? ": " : "",
-                    reason ? reason : "");
+        sgi_machine_problem(problems, SGI_MACHINE_PROBLEM_CODE_GRAPHICS_BOARD,
+                            pipe->slot, "graphics slot '%s' takes no %s "
+                            "%s%s%s", pipe->slot, pipe->family, pipe->product,
+                            reason ? ": " : "", reason ? reason : "");
     }
 }
 
-static void sgi_check_board(SGIMachineCheck *check, const SGITopology *t,
-                            const SGICheckBoard *board, unsigned int nodes)
+static void sgi_check_board(SGIMachineProblemList **problems,
+                            const SGIModelBoardSlotList *s,
+                            const SGICheckBoard *board)
 {
-    const SGIModelBoardSlotList *s = t->board_slots;
-
     while (s && !g_str_equal(s->value->name, board->slot)) {
         s = s->next;
     }
     if (!s) {
-        sgi_problem(check, SGI_MACHINE_PROBLEM_CODE_BOARD_SLOT, board->slot,
-                    "topology '%s' has no board slot '%s'", t->name,
-                    board->slot);
+        sgi_machine_problem(problems, SGI_MACHINE_PROBLEM_CODE_BOARD_SLOT,
+                            board->slot, "the machine has no board slot '%s'",
+                            board->slot);
         return;
-    }
-    if (s->value->has_min_nodes && nodes < s->value->min_nodes) {
-        sgi_problem(check, SGI_MACHINE_PROBLEM_CODE_BOARD_SLOT, board->slot,
-                    "board slot '%s' needs %u node boards, not %u",
-                    board->slot, s->value->min_nodes, nodes);
     }
     for (const SGIModelBoardProductList *p = s->value->products; p;
          p = p->next) {
@@ -259,12 +152,13 @@ static void sgi_check_board(SGIMachineCheck *check, const SGITopology *t,
             return;
         }
     }
-    sgi_problem(check, SGI_MACHINE_PROBLEM_CODE_BOARD, board->slot,
-                "board slot '%s' takes no '%s'", board->slot, board->product);
+    sgi_machine_problem(problems, SGI_MACHINE_PROBLEM_CODE_BOARD, board->slot,
+                        "board slot '%s' takes no '%s'", board->slot,
+                        board->product);
 }
 
 /* A slot takes one board, whether a graphics pipe or another. */
-static void sgi_check_slot_use(SGIMachineCheck *check,
+static void sgi_check_slot_use(SGIMachineProblemList **problems,
                                const SGICheckGraphicsList *graphics,
                                const SGICheckBoardList *boards)
 {
@@ -272,55 +166,117 @@ static void sgi_check_slot_use(SGIMachineCheck *check,
 
     for (; graphics; graphics = graphics->next) {
         if (!g_hash_table_add(used, graphics->value->slot)) {
-            sgi_problem(check, SGI_MACHINE_PROBLEM_CODE_GRAPHICS_SLOT,
-                        graphics->value->slot, "slot '%s' is given twice",
-                        graphics->value->slot);
+            sgi_machine_problem(problems,
+                                SGI_MACHINE_PROBLEM_CODE_GRAPHICS_SLOT,
+                                graphics->value->slot, "slot '%s' is given "
+                                "twice", graphics->value->slot);
         }
     }
     for (; boards; boards = boards->next) {
         if (!g_hash_table_add(used, boards->value->slot)) {
-            sgi_problem(check, SGI_MACHINE_PROBLEM_CODE_BOARD_SLOT,
-                        boards->value->slot, "slot '%s' is given twice",
-                        boards->value->slot);
+            sgi_machine_problem(problems, SGI_MACHINE_PROBLEM_CODE_BOARD_SLOT,
+                                boards->value->slot, "slot '%s' is given "
+                                "twice", boards->value->slot);
         }
     }
 }
 
+static void sgi_check_memory(SGIMachineProblemList **problems,
+                             const SGIMachineBuild *build, uint32_t mib)
+{
+    const SGIProcessor *processor =
+        sgi_machine_processor(build->machine, build->processor->id);
+    g_autofree char *part = g_strdup_printf("%u", mib);
+
+    if (!sgi_processor_takes_memory(processor, mib)) {
+        sgi_machine_problem(problems, SGI_MACHINE_PROBLEM_CODE_MEMORY, part,
+                            "a node board of the %s does not take %u MiB",
+                            build->machine->name, mib);
+    }
+}
+
+/* @parts with the choices that led to them, taking over what both hold. */
+static SGIConfiguration *sgi_check_configuration(SGIMachineBuild *build,
+                                                 SGIMachineParts *parts,
+                                                 uint32_t memory)
+{
+    SGIConfiguration *c = g_new0(SGIConfiguration, 1);
+
+    *qapi_SGIConfiguration_base(c) = *parts;
+    g_free(parts);
+    c->population = g_steal_pointer(&build->population);
+    c->processor = g_strdup(build->processor->id);
+    c->memory_per_node_mib = memory;
+    c->has_modules = c->has_cables = build->modules;
+    c->modules = g_steal_pointer(&build->modules);
+    c->cables = g_steal_pointer(&build->cables);
+    return c;
+}
+
 SGIMachineCheck *qmp_check_sgi_machine(
-    const char *machine, const char *topology, bool has_population,
-    uint32List *population, const char *processor, bool has_memory,
-    uint32_t memory, bool has_graphics, SGICheckGraphicsList *graphics,
-    bool has_boards, SGICheckBoardList *boards, Error **errp)
+    const char *machine, bool has_smp, uint32_t smp, bool has_nodes,
+    uint32_t nodes, bool has_population, uint32List *population,
+    const char *processor, bool has_memory, uint32_t memory, bool has_modules,
+    SGIModuleList *modules, bool has_cables, SGICableList *cables,
+    bool has_graphics, SGICheckGraphicsList *graphics, bool has_boards,
+    SGICheckBoardList *boards, Error **errp)
 {
     SGIMachineCheck *check = g_new0(SGIMachineCheck, 1);
-    const SGITopology *t = sgi_check_topology(check, machine, topology);
-    unsigned int nodes;
+    SGIMachineRequest request = {
+        .cpus = smp, .nodes = nodes, .population = population,
+        .processor = processor, .modules = modules,
+        .has_cables = has_cables, .cables = cables,
+    };
+    const SGIMachineEntry *m = sgi_machine_entry(machine);
+    g_autoptr(SGIMachineBuild) build = NULL;
+    SGIMachineParts *parts;
+    unsigned int most;
 
-    if (!t) {
+    if (!m || !sgi_machine_registered(m)) {
+        sgi_machine_problem(&check->problems,
+                            SGI_MACHINE_PROBLEM_CODE_UNKNOWN_MACHINE, machine,
+                            "qemu-system-%s has no SGI machine type '%s'",
+                            target_name(), machine);
         return check;
     }
-    if (!has_population) {
-        population = sgi_first_population(
-            t, sgi_topology_processor(t, processor), 0);
+    if ((has_smp && !smp) || (has_nodes && !nodes)) {
+        sgi_machine_problem(&check->problems,
+                            SGI_MACHINE_PROBLEM_CODE_POPULATION, "0",
+                            "%s must be at least 1",
+                            has_smp && !smp ? "smp" : "nodes");
+        return check;
     }
-    nodes = QAPI_LIST_LENGTH(population);
-    sgi_check_processor(check, t, processor, population,
-                        has_memory ? &memory : NULL);
-    if (t->graphics && QAPI_LIST_LENGTH(graphics) > t->graphics->max_pipes) {
+    build = sgi_machine_build(machine, &request, &check->problems);
+    if (!build) {
+        return check;
+    }
+    if (has_memory) {
+        sgi_check_memory(&check->problems, build, memory);
+    }
+    parts = sgi_describe_parts(build);
+    most = parts->graphics ? parts->graphics->max_pipes : 0;
+    if (parts->graphics && QAPI_LIST_LENGTH(graphics) > most) {
         g_autofree char *part = g_strdup_printf("%zu",
                                                 QAPI_LIST_LENGTH(graphics));
 
-        sgi_problem(check, SGI_MACHINE_PROBLEM_CODE_GRAPHICS_SLOT, part,
-                    "topology '%s' takes at most %u graphics pipe%s", t->name,
-                    t->graphics->max_pipes,
-                    t->graphics->max_pipes == 1 ? "" : "s");
+        sgi_machine_problem(&check->problems,
+                            SGI_MACHINE_PROBLEM_CODE_GRAPHICS_SLOT, part,
+                            "the machine takes at most %u graphics pipe%s",
+                            most, most == 1 ? "" : "s");
     }
-    sgi_check_slot_use(check, graphics, boards);
+    sgi_check_slot_use(&check->problems, graphics, boards);
     for (const SGICheckGraphicsList *g = graphics; g; g = g->next) {
-        sgi_check_pipe(check, t, g->value, nodes, boards);
+        sgi_check_pipe(&check->problems, parts->graphics, g->value, boards);
     }
     for (const SGICheckBoardList *b = boards; b; b = b->next) {
-        sgi_check_board(check, t, b->value, nodes);
+        sgi_check_board(&check->problems, parts->board_slots, b->value);
     }
+    if (check->problems) {
+        qapi_free_SGIMachineParts(parts);
+        return check;
+    }
+    check->configuration = sgi_check_configuration(
+        build, parts, has_memory ? memory :
+        sgi_model_node_mib(build->record->nodes->value));
     return check;
 }

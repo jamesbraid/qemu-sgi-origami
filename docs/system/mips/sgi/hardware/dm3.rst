@@ -2553,26 +2553,26 @@ The model
 ``-device sgi-dm3,slot=widget-13`` fits the board in the second XIO
 connector of a Tezro, and ``-device sgi-dm3,slot=widget-12`` in the XIO
 connector of an Onyx 350 module (:ref:`sgi-dm3-placement`), on the crossbar of
-the PIC that owns widget 0. The ``tezro-ip53`` and ``tezro-ip59`` topologies
-take it at widget 13, beside the optional V12 at widget 12, and the
-``onyx350-ip53`` and ``onyx350-ip59`` topologies at widget 12, where it
-excludes a V12. The IP59 topologies reuse the IP53 widgets, an
+the PIC that owns widget 0. ``tezro`` takes it at widget 13 with
+its two/four-processor board, beside the optional V12 at widget 12, and
+``onyx350`` at widget 12, where it
+excludes a V12. The IP59 boards reuse the IP53 widgets, an
 *approximation*: no capture shows a DM3 with an IP59 node board.
 
 On the Origin 3000, ``-device sgi-dm3,slot=widget-8``, ``widget-9``,
 ``widget-12`` or ``widget-13`` fits the board in a port of the X-brick's
-:term:`XBridge` (the ``origin3200-xbrick`` topology). Those are the four
-widgets the kernel's slot table names, and the X-brick is the brick the page
-rates *inferred* (:ref:`sgi-dm3-placement`). The model takes any of the four
-and has no default, because no source says which one a DM3 takes: the slot is
-an *approximation*. A processor of the node whose cable reaches the X-brick reads
-the board at that widget through the node's own widget decode, and the node
-decodes no other slot widget. The machine refuses the X-brick's cable port and
-its other Crosstown2 port, a second board, any other widget or spelling of
-one (``widget-08`` is not a slot), and the one-processor Tezro, the Tezro rack, the
-Origin 350, every Origin 3000 topology without an X-brick, the Onyx 3000 (the
-catalogue has no Onyx 3000 with an X-brick) and every other machine, because no
-source places the board there.
+:term:`XBridge` (the ``x-brick`` module, :ref:`sgi-composition`). Those are
+the four widgets the kernel's slot table names, and the X-brick is the brick
+the page rates *inferred* (:ref:`sgi-dm3-placement`). The model takes any of
+the four and has no default, because no source says which one a DM3 takes: the
+slot is an *approximation*. A processor of the node whose cable reaches the
+X-brick reads the board at that widget through the node's own widget decode,
+and the node decodes no other slot widget. The machine refuses the X-brick's
+cable port and its other Crosstown2 port, a second board, any other widget or
+spelling of one (``widget-08`` is not a slot), and the one-processor Tezro,
+the Tezro rack, the Origin 350, every Origin 3000 topology without an X-brick,
+the Onyx 3000 (the catalogue has no Onyx 3000 with an X-brick) and every other
+machine, because no source places the board there.
 
 The model is ``hw/misc/sgi-xt-digvid.c``, whose ``sgi-dm3`` type is the DM2's
 (:doc:`xt-digvid`) with one change: the identity text names a DM3 board
@@ -2691,8 +2691,8 @@ word the PROM writes, the map RAM stores, the identity text the driver
 requires with each machine's default assembly, the link state across a reset and the error interrupt's arrival in
 the Bedrock; the V12 beside the board on the Tezro; each refusal above; and
 that the Octane2, the Onyx2, the Origin 300 and an Origin 3000 without an
-X-brick refuse the board, and that no property lets a user claim it. On the
-``origin3200-xbrick`` topology it checks that a processor reads the board's
+X-brick refuse the board, and that no property lets a user claim it. On an
+Origin 3200 with an X-brick it checks that a processor reads the board's
 identification at each of the four widgets, and that the cable's port, the
 other Crosstown2 port, a second board and a slot name that is no widget are
 refused.

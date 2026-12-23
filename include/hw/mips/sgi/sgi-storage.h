@@ -30,14 +30,14 @@ void sgi_storage_class_add_machine(ObjectClass *oc, size_t offset,
 const char *sgi_storage_node(GHashTable *bindings, const char *name);
 
 /*
- * Check every binding against @t's described stores before anything is
+ * Check every binding against @build's described stores before anything is
  * built: the description must list the item, the node must exist, back
  * no other item and be the item's size. A clock record need only hold its
  * record, since the model keeps it in a small file the block layer rounds
  * up to a whole sector. @machine prefixes each refusal.
  */
 bool sgi_storage_check(GHashTable *bindings, const char *machine,
-                       const SGIModelTopology *t, Error **errp);
+                       const SGIMachineBuild *build, Error **errp);
 
 /*
  * The boot-PROM rule every SGI machine applies, given whether -bios was

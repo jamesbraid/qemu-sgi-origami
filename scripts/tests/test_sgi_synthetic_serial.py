@@ -18,6 +18,7 @@ from sgi_model import synthetic_serial as ss
 
 HEADER = ROOT / "include/hw/mips/sgi/sgi-synthetic-serial.h"
 MODELS = ROOT / "hw/mips/sgi/models"
+ONE_MODULE = ROOT / "scripts/tests/system-model-fixtures/one-module"
 
 
 class SyntheticSerialTests(unittest.TestCase):
@@ -170,9 +171,11 @@ class CatalogueMarkerTests(unittest.TestCase):
         cls.compile_model = staticmethod(compile_model)
         model_schema = schema(MODELS)
         cls.models = {
-            name: load_checked_system_model(MODELS / f"{name}.yaml",
-                                            model_schema=model_schema)
-            for name in ("origin200", "origin2000-rack", "octane")}
+            path.stem: load_checked_system_model(path,
+                                                 model_schema=model_schema)
+            for path in (ONE_MODULE / "origin200.yaml",
+                         MODELS / "origin2000-rack.yaml",
+                         MODELS / "octane.yaml")}
 
     def model(self, name):
         return copy.deepcopy(self.models[name])

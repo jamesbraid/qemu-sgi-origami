@@ -1,0 +1,40 @@
+{
+ "type": {
+  "name": "n-brick", "description": "a brick of three crossbars that host G-brick pipes", "letter": "n", "nodes": 0,
+  "ports": ["a0", "b0", "a1", "b1", "a2", "b2"],
+  "processors": []
+ },
+ "root": "nbrick",
+ "records": [
+  {
+   "name": "n-brick", "product": "origin3000", "generation": "sn1",
+   "description": "a brick of three crossbars that host G-brick pipes", "console": 0, "junk-uart": -1,
+   "node-populations": [],
+   "modules": [{"id": "@-brick", "serial": "", "initial-module-number": 22, "controller-index": 0, "nodes": []}],
+   "nodes": [],
+   "routers": [],
+   "crossbars": [
+    {"id": "@-xbridge0-crossbar", "module-index": 0, "kind": "xbridge", "widget-revision": 2},
+    {"id": "@-xbridge1-crossbar", "module-index": 0, "kind": "xbridge", "widget-revision": 2},
+    {"id": "@-xbridge2-crossbar", "module-index": 0, "kind": "xbridge", "widget-revision": 2}
+   ],
+   "io-boards": [],
+   "controllers": [
+    {
+     "id": "@-l1", "module-index": 0, "kind": "l1",
+     "l1": {"profile": "nbrick", "revision": {"major": 1, "minor": 44, "patch": 0}}
+    }
+   ],
+   "xio-attachments": [
+    {"crossbar-index": 0, "widget": 14, "node-index": 0},
+    {"crossbar-index": 0, "widget": 15, "node-index": 0},
+    {"crossbar-index": 1, "widget": 14, "node-index": 0},
+    {"crossbar-index": 1, "widget": 15, "node-index": 0},
+    {"crossbar-index": 2, "widget": 14, "node-index": 0},
+    {"crossbar-index": 2, "widget": 15, "node-index": 0}
+   ],
+   "xio-slots": [],
+   "cables": []
+  }
+ ]
+}

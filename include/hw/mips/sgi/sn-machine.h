@@ -2,10 +2,8 @@
 /*
  * The abstract SGI Scalable Node family machine (QOM "sgi-sn-machine"): every
  * product's machine class parents this one, which carries the family's
- * machine properties once (topology, debug-leds, junk-uart,
- * elsc-dip-switches) and the builder that reads an SGIModelTopology from the
- * compiled catalogue (qapi/sgi-topologies.json, hw/mips/sgi/sgi-machines.c) to
- * construct one. Origin 200 is the first product on this base.
+ * machine properties once and the builder that constructs the machine an
+ * SGIModelTopology (qapi/sgi-topologies.json) records.
  */
 
 #ifndef HW_MIPS_SGI_SN_MACHINE_H
@@ -27,34 +25,18 @@ struct SGIMachineClass {
     MachineClass parent_class;
 
     /* < public > */
-    /* The product name topology= and the harness key off ("origin200"). */
+    /* The family whose code builds it ("origin3000"). */
     const char *product;
-    /* The topology name topology= selects when the user names none. */
-    const char *default_topology;
     /*
      * The SN0 node board's bank wiring and sizes (sn0.h): Origin 200's IP29
      * or Origin 2000's IP27. NULL, as a fixture leaves it, is IP29.
      */
     const struct SN0ModelMemory *node_memory;
     /*
-     * A fixture's descriptor, bypassing the name lookup in the compiled
-     * catalogue entirely. Set only by a qtest machine type that needs the
-     * real builder over a topology no product ships (a non-default console
-     * node, say); every shipping product leaves this NULL and resolves
-     * topology= against the compiled catalogue instead.
+     * The record to build, in place of what the machine properties select.
+     * Only a qtest machine type sets it, for a shape no product has.
      */
     const SGIModelTopology *test_topology;
-    /*
-     * The product's default topology's memory, for a topology that fails
-     * to resolve; default_ram_size itself holds a marker.
-     */
-    uint64_t fallback_ram_size;
-    /*
-     * The default RAM backend's creator, which the machine runs after it
-     * has settled the default memory size.
-     */
-    bool (*parent_create_default_memdev)(MachineState *ms, const char *path,
-                                         Error **errp);
 };
 
 /*
@@ -70,36 +52,11 @@ void sgi_machine_init(MachineState *machine);
 bool sgi_machine_ip53_runtime_enabled(MachineState *machine);
 
 /*
- * Register the storage properties (node<N>-flash, io<N>-flash, nvram<N>,
- * nvram<N>-clock) a product class binds. Call once smc->product is set.
+ * Describe the machine type's class from its catalogue entry, and add the
+ * properties that select and store what it builds. @family names the code
+ * that builds it. Every product's class init calls this.
  */
-void sgi_machine_class_add_storage(ObjectClass *oc);
-
-/*
- * Exposed for each product class file (sn0.c's origin200/origin2000, sn1.c's
- * origin300): the values for mc->default_cpus, and the memory to give
- * sgi_machine_class_set_default_ram() (not default_ram_size itself), derived
- * from the same topology the class names.
- */
-unsigned int sgi_machine_topology_default_cpus(const SGIModelTopology *t);
-uint64_t sgi_machine_topology_default_ram(const SGIModelTopology *t);
-
-/*
- * Give a product class the memory its default topology fits, to be settled
- * to the selected topology's own when -m is absent. Replaces setting
- * default_ram_size, which holds a marker so the machine can tell no -m from
- * any explicit one.
- */
-void sgi_machine_class_set_default_ram(MachineClass *mc, uint64_t bytes);
-
-/*
- * The CPU type of the processor option @ms's processor= names in @product's
- * selected topology, or @fallback when none is named or offered: the part a
- * machine fits by default, so that processor= alone selects its module.
- */
-const char *sgi_machine_processor_cpu_type(const MachineState *ms,
-                                           const char *product,
-                                           const char *fallback);
+void sgi_machine_class_set_product(ObjectClass *oc, const char *family);
 
 /*
  * Copies the machine's chassis-eeprom/board-eeprom/spd-eeprom identity-record

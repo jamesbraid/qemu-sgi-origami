@@ -28,15 +28,17 @@ V-brick and X-brick, and so does the NUMAlink module
 the three-:term:`PIC` enclosure; the outer PICs are boards a composition
 fits on the middle PIC's ports (:ref:`sgi-sn-family-ixpx`).
 
-``-M origin3000`` builds the Origin 3200 (:ref:`sgi-sn-origin3200`) and its
-variants with a second I-brick, an X-, P-, PX- or IX-brick; the Origin 3400
-with one R-brick, with two six-port R-bricks and as two partitions; the
-Onyx 3000 with a V-brick (:ref:`sgi-sn-family-vbrick`); the Onyx 3400 with
-InfiniteReality3 (:ref:`sgi-sn-onyx3400-ir`); the Origin 3800 from 32 to
-512 processors (:ref:`topologies <sgi-sn-origin3800>`); and the Origin 3900 of one
-Cx-brick and of four to 32 (:ref:`sgi-sn-origin3900-cx-sizes`). The
+The standard sizes are the ``origin3200`` (:ref:`sgi-sn-origin3200`), the
+``origin3400`` with one R-brick, the ``onyx3000`` with a V-brick
+(:ref:`sgi-sn-family-vbrick`), the ``onyx3400`` with InfiniteReality3
+(:ref:`sgi-sn-onyx3400-ir`), the ``origin3800`` of 32 to 512 processors
+(:ref:`sizes <sgi-sn-origin3800>`) and the ``origin3900`` of one
+Cx-brick and of four to 32 (:ref:`sgi-sn-origin3900-cx-sizes`). Any of them
+takes a list of bricks and cables instead (:ref:`sgi-composition`), which is
+how the machines below with a second I-brick, an X-, P-, PX- or IX-brick, two
+partitions or two R-bricks are built. The
 compositions ``origin3200-dbrick``, ``origin3200-pbrick`` (the chained
-P-brick), ``onyx3400`` and the Origin 300 NUMAlink module are
+P-brick), ``onyx3400.yaml`` and the Origin 300 NUMAlink module are
 hardware-only reference models, which the compiler refuses to compile.
 Facts are rated as described in :ref:`sgi-ratings`.
 
@@ -291,12 +293,9 @@ Origin 300 capture. The L1 board lines report one PIMM for a two-processor
 C-brick, as the hardware has.
 
 The sold single-C-brick systems of 2 and 4 processors (:src:`007-4311-002
-p. 74`) exist but are not offered: the Origin 3200 topology keeps two
-nodes, so no one-node topology exists. The other Origin 3200 entries and
-the Origin 3400 keep four processors a C-brick.
+p. 74`) are not standard sizes. ``modules`` builds them.
 
-The entry is the ``origin3000`` machine, topology ``origin3200``. Its
-C-brick values the sources do not settle are model choices:
+The C-brick values the sources do not settle are model choices:
 
 * The board-identification word is ``0x2``. Product code 0 in bits 15:12
   is a C-brick (*software expectation*, OpenBSD ``ip27.h``). The low nibble 2
@@ -363,15 +362,12 @@ Model limits:
 C-brick with 600 MHz R14000 processors
 --------------------------------------
 
-``-M origin3000,topology=origin3200,processor=r14000-600mhz-8mb``,
-``topology=origin3400,processor=r14000-600mhz-8mb`` and
-``topology=onyx3000,processor=r14000-600mhz-8mb`` are the Origin
-3200, Origin 3400 and Onyx 3000 entries with every C-brick fitted with
-four 600 MHz R14000s and 8 MB secondary caches (``-cpu R14000``, processor
-``r14000-600mhz-8mb``). Everything else, the bricks, the cabling, the
-memory and the I/O, is the R12000 entry's. The Onyx 3400 with
-InfiniteReality3 is not offered with this processor, and no other clock,
-cache size or part is. The 500 MHz option is a separate entry
+``-M origin3200,processor=r14000-600mhz-8mb`` is the Origin 3200 with every
+C-brick fitted with four 600 MHz R14000s and 8 MB secondary caches
+(``-cpu R14000``, processor ``r14000-600mhz-8mb``). Everything else, the
+bricks, the cabling, the memory and the I/O, is the R12000 entry's. Every
+machine built of C-bricks takes the processor, and no other clock, cache size
+or part is offered. The 500 MHz option is a separate entry
 (:ref:`sgi-sn-cbrick-r14000-500mhz`).
 
 The processor is a PIMM SGI documents and inventories capture. Established
@@ -431,15 +427,12 @@ C-brick status are all *unknown*.
 C-brick with 500 MHz R14000 processors
 --------------------------------------
 
-``-M origin3000,topology=origin3200,processor=r14000-500mhz-8mb``,
-``topology=origin3400,processor=r14000-500mhz-8mb`` and
-``topology=onyx3000,processor=r14000-500mhz-8mb`` are the Origin
-3200, Origin 3400 and Onyx 3000 entries with every C-brick fitted with
-four 500 MHz R14000s and 8 MB secondary caches (``-cpu R14000``, processor
-``r14000-500mhz-8mb``). Everything else is the R12000 entry's. The Onyx 3400
-with InfiniteReality3 is not offered with this processor, and no other
-clock, cache size or part is. No topology mixes 500 MHz R14000 and 400 MHz
-R12000 C-bricks.
+``-M origin3200,processor=r14000-500mhz-8mb`` is the Origin 3200 with every
+C-brick fitted with four 500 MHz R14000s and 8 MB secondary caches
+(``-cpu R14000``, processor ``r14000-500mhz-8mb``). Everything else is the
+R12000 entry's. Every machine built of C-bricks takes the processor, and no
+other clock, cache size or part is offered. No machine mixes 500 MHz R14000
+and 400 MHz R12000 C-bricks.
 
 The processor is a PIMM SGI documents. Established (*established*):
 
@@ -501,10 +494,19 @@ generator and a per-node CPU type in the machine.
 Two partitions of an Origin 3400
 --------------------------------
 
-``-M origin3000,topology=origin3400-two-partitions`` is the smallest
-partitioned system the configuration guide lists as valid: two C-bricks on
+The smallest
+partitioned system the configuration guide lists as valid is two C-bricks on
 router ports 2 and 3 of one R-brick, an I-brick on each C-brick, and the
-partition IDs 1 and 2 held by the two C-brick controllers. A C-brick's
+partition IDs 1 and 2 held by the two C-brick controllers::
+
+  -M origin3400,\
+     modules.0.type=c-brick,modules.0.at=001c04,modules.0.partition=1,\
+     modules.1.type=c-brick,modules.1.at=001c07,modules.1.partition=2,\
+     modules.2.type=i-brick,modules.2.at=001i16,\
+     modules.3.type=i-brick,modules.3.at=001i18,\
+     modules.4.type=r-brick,modules.4.at=001r20 -smp 8
+
+ A C-brick's
 controller answers its ID to the stock PROM's partition request and prints
 it in the ``brick`` line; the R-brick prints ``N/A`` and refuses ``brick
 partition``.
@@ -524,7 +526,7 @@ disk copy. A model run of stock PROM 6.210 reached the System Maintenance
 Menu in both partitions, and IRIX 6.5.30 booted to a root login in both,
 each from its own copy of one installed disk; rebooting the second
 partition left the first running. IRIX reports partitioning as not enabled
-in both, and the second partition's ``topology`` shows no router (*open*).
+in both, and IRIX's ``topology`` command shows no router in the second (*open*).
 Both are model runs, not hardware observations.
 
 The product combination, the IDs 1 and 2 and the absent L2 are
@@ -533,7 +535,7 @@ are a valid configuration, not that a two-C-brick system ships with an
 R-brick, and it names no ID for a particular brick. With no L2 link the
 controller answers 0 to the partition-record request, so the PROM never
 fetches a record and takes the ID from the controller alone. The launcher
-starts the shipped L2 for this topology by default
+starts the shipped L2 for this machine by default
 (:doc:`l1-l2-link`).
 
 .. _sgi-sn-cbrick-r16000:
@@ -541,10 +543,8 @@ starts the shipped L2 for this topology by default
 C-brick with 800 MHz R16000 processors
 --------------------------------------
 
-``-M origin3000,topology=origin3200,processor=r16000-800mhz-8mb``,
-``topology=origin3400,processor=r16000-800mhz-8mb`` and
-``topology=onyx3000,processor=r16000-800mhz-8mb`` are the Origin 3200,
-Origin 3400 and Onyx 3000 entries with every C-brick fitted with four
+``-M origin3200,processor=r16000-800mhz-8mb`` is the Origin 3200 with every
+C-brick fitted with four
 800 MHz R16000s and 8 MB secondary caches (``-cpu R16000``, processor ``r16000-800mhz-8mb``).
 Everything else, the bricks, the cabling, the memory and the I/O, is the
 R12000 entry's.
@@ -589,22 +589,21 @@ C-brick presents.
 Origin 3200 with an I-brick on each C-brick
 -------------------------------------------
 
-``-M origin3000,topology=origin3200-two-ibricks`` is the ``origin3200``
-brick set with a second I-brick on the second C-brick's ``XIO (II)``
-connector. It is model only: no source documents it and no inventory shows
-it, and its description says so. The guide allows two I/O
-bricks of which one is an I-brick (:src:`007-4311-002 p. 87`) but names no
-second I-brick. Each I-brick keeps widgets 14 and 15 and is told apart by
-its host C-brick's module, as the Origin 300 two-module inventories name
-theirs (*inferred*). The second I-brick's rack slot (U11) and its port A
-are model choices (*approximation*).
+An ``i-brick`` beside each of two C-bricks in ``modules`` is the
+``origin3200`` brick set with a second I-brick on the second C-brick's
+``XIO (II)`` connector. It is model only: no source documents it and no
+inventory shows it. The guide allows two I/O bricks of which one is an I-brick
+(:src:`007-4311-002 p. 87`) but names no second I-brick. Each I-brick keeps
+widgets 14 and 15 and is told apart by its host C-brick's module, as the
+Origin 300 two-module inventories name theirs (*inferred*). The second
+I-brick's port A is a model choice (*approximation*).
 
 The stock IP35 PROM 6.210 finds 2 nodes and 8 CPUs and passes its
 diagnostics, and ``hinv -v`` lists an ``IBRICK Bridge`` pair under each of
 modules ``001c04`` and ``001c07``. The PROM names a node by its base I/O
 identity when the node's own is unreadable, so two I-bricks must not share
 one: the builder gives each I-brick L1 its module index as ``identity-index``
-whenever a topology has more than one, and the topology gives each I-brick a
+whenever a machine has more than one, and gives each I-brick a
 distinct synthetic XBridge and IOC3 serial. Without that the PROM prints the
 same hub NIC on both nodes and finds one object. What a real second I-brick
 or a dual-hosted one shows is *unknown*.
@@ -614,18 +613,15 @@ or a dual-hosted one shows is *unknown*.
 Onyx 3400 with InfiniteReality3 machine
 ---------------------------------------
 
-``-M origin3000,topology=onyx3400-ir`` builds the Figure 1-10 brick set
-of the Onyx 3000 graphics guide (:src:`007-4264-002 p. 27`) as a
-catalogue entry, ``onyx3400-ir``. The ``onyx3400`` composition stays the
-reference of the same brick set. The machine has four C-bricks on ports
-2 to 5 of one R-brick, an I-brick on c0's ``XIO (II)`` connector, an
-N-brick whose first three chips carry c1 to c3, and two G-bricks. It has
-16 R12000s, four per C-brick, and 16384 MB. The stock PROM 6.210 finds 4
-nodes, 16 CPUs and one router, and its diagnostics summary reads ``ALL
-DIAGS PASSED``. Its ``hinv -v`` lists the four node boards, the
-I-brick's two heads, the router, an XBow for each C-brick and, for the
-pipe that is fitted, a ``KONA Graphics Board`` under the module of the
-C-brick that reaches it.
+``-M onyx3400`` builds the Figure 1-10 brick set of the Onyx 3000 graphics
+guide (:src:`007-4264-002 p. 27`). The machine has four C-bricks on ports 2 to
+5 of one R-brick, an I-brick on c0's ``XIO (II)`` connector, an N-brick whose
+first three chips carry c1 to c3, and two G-bricks. It has 16 R12000s, four
+per C-brick, and 16384 MB. The stock PROM 6.210 finds 4 nodes, 16 CPUs and one
+router, and its diagnostics summary reads ``ALL DIAGS PASSED``. Its
+``hinv -v`` lists the four node boards, the I-brick's two heads, the router,
+an XBow for each C-brick and, for the pipe that is fitted, a
+``KONA Graphics Board`` under the module of the C-brick that reaches it.
 
 All four pipes are cabled: the I-brick's second port (port B) carries
 pipe 0 of G-brick 0, and the N-brick's first three chips carry pipe 1 of
@@ -641,9 +637,8 @@ Choices the sources do not settle, each an *approximation*:
   L2 is an opt-in link to the C-brick L1s (:doc:`l1-l2-link`); an R-brick's
   own L1 takes no L2 link. The C-brick L1s are not peers of each other.
 * The C-bricks are fitted like the Origin 3200's: four 400 MHz R12000s
-  with 8 MB caches and 4096 MB by default. This topology's product offers
-  only four processors a C-brick, so Figure 1-10's two-processor C-bricks are
-  not expressible here.
+  with 8 MB caches and 4096 MB by default. Figure 1-10's two-processor
+  C-bricks take a ``modules`` list.
 * The N-brick's XBridge presents the revision the model's XBridge
   presents, as the I-brick's does.
 * Module numbers of the bricks.
@@ -718,7 +713,7 @@ on its own Bedrock's ``xio-ii`` bus. The composition cables an I-brick to
 node board 0's XIO connector at its port A, a choice of the composition
 (*approximation*).
 
-``-M origin3000,topology=origin3900-ip53,nodes=4 -cpu R16000`` builds it. No
+``-M origin3900 -smp 16`` builds it. No
 source read fixes the CX-brick's processors, node board part, router
 ports, NASIDs, widget numbers or L1 type character, so the model chooses
 each, an *approximation*:
@@ -747,8 +742,8 @@ an IO9, and the CX node board has none of these.
 CX-brick with a memory-only node board
 --------------------------------------
 
-``-M origin3000,topology=origin3900-memory-node -cpu R16000`` is the
-``origin3900-ip53`` brick set with node board 3 fitted with no processors. The
+``modules.0.nodes`` of 4, 4, 4 and 0 is the one-brick ``origin3900``
+with node board 3 fitted with no processors (:ref:`sgi-composition`). The
 addendum allows a brick to mix four-processor and zero-processor boards
 (*established*, :src:`007-4572-001 p. 13`), and the zero-processor board
 keeps its Bedrock, eight DIMM slots, router link and XIO connection
@@ -818,21 +813,20 @@ Limits:
 Origin 3900 of four to 32 Cx-bricks
 -----------------------------------
 
-``topology=origin3900-<n>cx`` builds *n* Cx-bricks for every even *n* from 4
-to 32 (64 to 512 processors, 4 *n* node boards, 2048 MB a board by default,
-``-m`` as for one Cx-brick), each fitted
-as the one-Cx-brick ``origin3900-ip53`` is, with one I-brick on node board 0
-of the first Cx-brick. Each is generated from a plan file like the Origin
-3800 topologies. One I-brick stands in for the IX-brick each real partition
-has (*established*, :src:`007-4426-001 p. 3`); the guide's placement of I/O
-bricks above the Cx-bricks is not modelled. At 8 or fewer Cx-bricks the
-bricks are in one unnumbered rack. From 10 they sit in numbered racks: the
-Cx-bricks in racks 001 to 004 in partitions of eight (bays 7 and 11 of
-each rack, then 15 and 19, and so on), and above 16 the R-bricks in router
-racks 101 and 102 (:src:`007-4426-001 Figure 1-2`). Which unit holds which
-R-brick is a model choice. The guide's Table 2-1 (:src:`007-4653-001 p. 46`)
-gives 2 racks at 8 Cx-bricks and 2 or 3 at 10 and 12, where the plans use one
-unnumbered rack at 8 and four racks at 10 and 12 (*approximation*).
+``-M origin3900 -smp N`` builds N / 16 Cx-bricks for every even count from 4
+to 32 (64 to 512 processors, four node boards a brick, 2048 MB a board by
+default, ``-m`` as for one Cx-brick), each fitted as the single one is, with
+one I-brick on node board 0 of the first Cx-brick. One I-brick stands in for
+the IX-brick each real partition has (*established*,
+:src:`007-4426-001 p. 3`); the guide's placement of I/O bricks above the
+Cx-bricks is not modelled. At 8 or fewer Cx-bricks the bricks are in one
+unnumbered rack. From 10 they sit in numbered racks: the Cx-bricks in racks
+001 to 004 in partitions of eight (bays 7 and 11 of each rack, then 15 and 19,
+and so on), and above 16 the R-bricks in router racks 101 and 102
+(:src:`007-4426-001 Figure 1-2`). Which unit holds which R-brick is a model
+choice. The guide's Table 2-1 (:src:`007-4653-001 p. 46`) gives 2 racks at 8
+Cx-bricks and 2 or 3 at 10 and 12, where the model uses one unnumbered rack at
+8 and four racks at 10 and 12 (*approximation*).
 
 What the manuals fix (*established*):
 
@@ -841,7 +835,7 @@ What the manuals fix (*established*):
   rear panel letters its ports A to H against 1 to 8
   (:src:`007-4572-001 pp. 4, 5, 11` and :src:`007-4653-001 p. 100`). That a
   connector's number is its router's port number is *inferred*, and so is
-  node board *n* on port *n* + 2, as in ``origin3900-ip53``.
+  node board *n* on port *n* + 2.
 * Ports A and F each connect to another Cx-brick, and G and H to R-bricks,
   or with four Cx-bricks to other Cx-bricks (:src:`007-4572-001 p. 14` and
   :src:`007-4653-001 p. 60`). That both go to the same partner, A to A and F
@@ -874,8 +868,8 @@ captions ports 1, 6, 7 and 8 "R to R" and ports 2 to 5 "R to R and C to R"
 (:src:`007-4653-001 p. 100`); the second four are the ports that carry the
 USB signals a C-brick needs (:src:`007-4311-002 p. 36`), so the captions bind
 C-bricks, and the same page names Cx-bricks under both. Table 2-1 forces Cx
-cables onto ports 1, 6, 7 and 8 at 6 to 16 Cx-bricks, which the plans do with
-the least number. At 18 to 32 the plans put Cx-bricks on ports 1 to 4 and
+cables onto ports 1, 6, 7 and 8 at 6 to 16 Cx-bricks, which the model does with
+the least number. At 18 to 32 the model puts Cx-bricks on ports 1 to 4 and
 the uplinks on 5 to 8, the reverse of the captions. Which layout the
 hardware uses is *unknown*; a replay of the stock PROM's number walk, outside
 QEMU, numbers both layouts alike.
@@ -885,15 +879,14 @@ of the stock PROM's number walk, route calculation and deadlock check, outside
 QEMU, accepts the graphs and rejects an A-to-F pairing above 128 processors,
 and an R-brick without the role. Every R-brick has the MetaRouter role,
 ``0xe`` (see :ref:`sgi-sn1-router-role`); that mapping is *inferred*. The
-Cx-brick routers stay ordinary. The topology plan refuses an R-brick that
-cables a Cx-brick without the role, a Cx-brick router with any role, and a
-Cx-brick cable on any port but 1, 6, 7 or 8. The R-brick's L1 holds the
+Cx-brick routers stay ordinary. A Cx-brick offers no port but 1, 6, 7 and 8
+to a cable. The R-brick's L1 holds the
 role and writes it to the router at each release (:ref:`sgi-l1-router-role`).
 
 Unknown: the real R-brick port of each cable, which node board sits on
 which of the Cx ports 2 to 5, the rack unit and role of each R-brick, and
-the real NASID map. Odd counts of Cx-bricks, and counts above 32, are not
-built.
+the real NASID map. Odd counts of Cx-bricks have no standard cabling, and
+more than 32 Cx-bricks are not built.
 
 Limits. The qtests (``sn/builder/origin3900-<n>cx/cables``) check what the
 replay result fixes at cable level: each router's cabled ports, every cable
@@ -1203,8 +1196,8 @@ the composition (*approximation*). The first C-brick carries the I-brick,
 as in ``origin3200``.
 
 The machine builder checks the four links like any other cable, then
-refuses to build them, so the chained P-brick is not built; the topology
-builds the flattened form instead (:ref:`sgi-sn-origin3200-pbrick`). The
+refuses to build them, so the chained P-brick is not built; the ``p-brick``
+module is the flattened form instead (:ref:`sgi-sn-origin3200-pbrick`). The
 XBridge model takes one host port, and a downstream chip's mode is not
 given by any source cited here (*unknown*). Also *unknown* are whether U1 and U2 present each head
 on its own link, which head rides which link, the PCI device number of
@@ -1290,16 +1283,14 @@ Model limits:
   Cx-brick node board is an IP53 board of its own kind, cabled like an IP35
   C-brick, and is accepted (:ref:`sgi-sn-origin3900-ixbrick`).
 * The middle PIC's own heads carry no device, and the model logs that
-  at build time. Only the IX-brick topologies fit the IX-brick's IO9, on an
+  at build time. Only the ``ix-brick`` fits the IX-brick's IO9, on an
   outer PIC (:ref:`sgi-sn-origin3200-ixbrick`,
   :ref:`sgi-sn-origin3900-ixbrick`); the builder's
   own enclosure leaves bus 1 slot 1 empty.
-* The catalogue has each brick on a C-brick's XIO (II) connector in an
-  Origin 3200: ``origin3200-with-pxbrick`` and ``origin3200-with-ixbrick``
-  (:ref:`sgi-sn-origin3200-pxbrick`, :ref:`sgi-sn-origin3200-ixbrick`).
-  The PX-brick topology is inferred, since no source pairs one with an IP35
-  C-brick. In both, the outer PICs are boards on the middle PIC's ports.
-  The builder test also builds the enclosures alone.
+* A PX-brick on a C-brick (:ref:`sgi-sn-origin3200-pxbrick`) is inferred,
+  since no source pairs one with an IP35 C-brick. In it and the IX-brick
+  (:ref:`sgi-sn-origin3200-ixbrick`), the outer PICs are boards on the middle
+  PIC's ports. The builder test also builds the enclosures alone.
 
 .. _sgi-bricks-rbrick:
 
@@ -1336,17 +1327,13 @@ controller makes the ASIC refuse two ports is *unknown*.
 
 Catalogue: ``modules/r-brick.yaml``. It describes the chassis, one :term:`SN1`
 router component with eight ports, an L1 and a USB hub, the eight port
-connectors, each with a cable bus a composition attaches the far end to,
-and a fabric bus for each. The router's ``node_ports`` names ports 2 to 5.
-Resolution refuses a node cabled to any other port, and the builder
-refuses such a cable in a topology it is handed, with the message "node
-'<id>' is cabled to router '<id>' port <n>; it takes a node only on
-ports 2, 3, 4, 5". A cable to another router may use any port. The layer
-sets no L1 brick-type character: the router L1 profile answers ``R``
-(``0x52``) for every router's controller, which is what the stock IP35
-PROM 6.210 and IRIX 6.5.30 expect, *software expectation*, not a capture
-of a fitted R-brick. The SN1 router device that the Origin 300 routed
-topology builds is described in :doc:`sn1-router`.
+connectors, each with a cable bus a composition attaches the far end to, and a
+fabric bus for each. The router's ``node_ports`` names ports 2 to 5. A node
+cabled to any other port is refused. A cable to another router may use any
+port. The layer sets no L1 brick-type character: the router L1 profile answers
+``R`` (``0x52``) for every router's controller, which is what the stock IP35
+PROM 6.210 and IRIX 6.5.30 expect, *software expectation*, not a capture of a
+fitted R-brick. The SN1 router device is described in :doc:`sn1-router`.
 
 ``modules/r-brick-six-port.yaml`` is the same chassis with the router's
 ``disabled_ports`` set to 7 and 8, the R-brick the Origin 3400 ships. That
@@ -1359,16 +1346,12 @@ on ports 1 and 6). The model keeps the setting fixed in the catalogue
 (*approximation*): the L1's ``router 6 port`` and ``router 8 port``
 commands and the authenticator do not change it, since how the controller
 makes the ASIC refuse the ports is *unknown*. A disabled port takes no
-cable: resolution refuses one, the builder refuses it in a topology it is
-handed, and the router device refuses to link a cable to it through
-``disabled-ports``. Only ``origin3400-two-routers`` uses the six-port
-module, the one Origin 3400 composition whose guide drawing names the
-R-brick pair; ``origin3400`` and the other compositions keep an eight-port
+cable: ``check-sgi-machine`` and the machine refuse one, and the router device
+refuses to link a cable to it through
+``disabled-ports``. The standard Origin 3400 keeps an eight-port
 router with ports 7 and 8 uncabled, which a guest cannot tell apart. What
 a cable plugged into a disabled port sees on hardware is *unknown*, so the
-model reads such a port as never cabled. The six-port variant is not an
-option: the Origin 3400's R-bricks are six-port as shipped, so the setting
-is a fact of that topology and no launcher input.
+model reads such a port as never cabled.
 
 The ``origin3400`` composition is the guide's 8- to 16-processor
 interconnect drawn with one R-brick (:src:`007-4311-002 p. 55`): four
@@ -1388,20 +1371,16 @@ Origin 3200 forbids an R-brick.
 
 .. _sgi-sn-origin3400-two-routers:
 
-``-M origin3000,topology=origin3400-two-routers`` is the same four
-C-bricks on the two R-bricks every bundle ships: C-bricks 0 and 1 on ports
-2 and 3 of the first, C-bricks 2 and 3 on ports 2 and 3 of the second, and
-two cables between the routers, port 1 to port 1 and port 6 to port 6. The
-guide reserves ports 1, 6, 7 and 8 for R-brick links
-(:src:`007-4311-002 pp. 36-37`) and draws two cables between the two
-R-bricks of its 32-processor interconnect (:src:`007-4311-002 p. 56`) but
-numbers no ports, so the port pairing and the C-bricks' ports are
-model choices (*approximation*). The R-bricks are six-port ones, with
-ports 7 and 8 off. They take rack slots 19 and 25,
-where the published Origin 3400 inventory places its two. The catalogue
-expresses each router-to-router cable as a product bus that both routers
-join at their port number, and each R-brick instance omits its own port 1
-and port 6 buses (``omit_buses``), so no router port is on two cables.
+An Origin 3400 whose ``modules`` are four C-bricks, an I-brick and two
+``r-brick-six-port`` has the two R-bricks every bundle ships: C-bricks 0 and 1
+on ports 2 and 3 of the first, C-bricks 2 and 3 on ports 2 and 3 of the
+second, and two cables between the routers, port 1 to port 1 and port 6 to
+port 6. The guide reserves ports 1, 6, 7 and 8 for R-brick links
+(:src:`007-4311-002 pp. 36-37`) and draws two cables between the two R-bricks
+of its 32-processor interconnect (:src:`007-4311-002 p. 56`) but numbers no
+ports, so the port pairing and the C-bricks' ports are model choices
+(*approximation*). The published Origin 3400 inventory places its two in rack
+slots 19 and 25.
 
 The stock IP35 PROM 6.210 finds 6 objects (4 hubs, 2 routers), 16
 processors, 16384 MB and both routers, passes its diagnostics and reaches
@@ -1416,7 +1395,7 @@ modules ``001c04`` and ``001c10`` with active ports 1, 2, 3 and 6.
 
 .. _sgi-sn-origin3800:
 
-``-M origin3000,topology=origin3800`` is an Origin 3800 of one compute rack
+``-M origin3800 -smp 32``, its default, is an Origin 3800 of one compute rack
 at 32 processors: eight four-processor C-bricks, four on ports 2 to 5 of
 each of two eight-port R-bricks, the routers joined by two cables, port 1 to
 1 and 6 to 6, and an I-brick on the first C-brick. The guide establishes the
@@ -1432,20 +1411,21 @@ the R-bricks 19 and 27. The I-brick is model-only (*approximation*): a real
 Origin 3800 puts its I-bricks in a separate I/O rack, and which C-brick XIO
 port that rack's cables reach is unknown. Each C-brick is fitted as the
 Origin 3400's is, with 4096 MB by default. A model run of stock IRIX 6.5.30
-boots this topology from an installed disk to a root login with 32
+boots this machine from an installed disk to a root login with 32
 processors and 32768 MB, and ``hinv -v`` lists both routers; it needed a
 40 GiB container, and the PROM memory test dominates the 24 minutes to the
 menu. It is a single model run, not a hardware observation.
 
-``topology=origin3800-high-bandwidth`` adds the four-cable fit, which also
-joins ports 7 to 7 and 8 to 8. That the extra cables use equal port numbers
-is the draft's table (*inferred*) and the fit is not an orderable option.
+The high-bandwidth fit has four cables between the routers and also joins
+ports 7 to 7 and 8 to 8. It takes a ``cables`` list. That the extra cables use
+equal port numbers is the draft's table (*inferred*) and the fit is not an
+orderable option.
 
 .. _sgi-sn-origin3800-64p:
 
-``topology=origin3800-64p`` is an Origin 3800 of two compute racks, 001 and
+``-smp 64`` is an Origin 3800 of two compute racks, 001 and
 002, and 64 processors: 16 four-processor C-bricks, four R-bricks and an
-I-brick in I/O rack 101. It is the first topology to number its racks
+I-brick in I/O rack 101. It is the first size to number its racks
 (:ref:`below <sgi-sn-rack-numbers>`). Each compute rack repeats the one-rack
 layout: C-bricks at bays 10, 13, 16 and 21 on ports 2 to 5 of the unit-19
 R-brick and at 24, 29, 32 and 35 on ports 2 to 5 of the unit-27 R-brick, so
@@ -1466,12 +1446,12 @@ numbering rule for the first I/O rack and is *inferred*. Which C-brick the
 I-brick's cable reaches is *unknown*: the cabling guide's I/O chapter is
 empty and its example drawing is not a rule. The model cables it to the
 first C-brick, 001c10, on that brick's XIO (II) connector and the I-brick's
-XIO 10 (*approximation*, a model choice), as the one-rack topologies do.
+XIO 10 (*approximation*, a model choice), as in one rack.
 
 Each C-brick holds 1024 MB in one pair of 512 MB DIMMs, two 512 MB banks
 (*approximation*): the bundles ship C-bricks without memory, and the stock
 PROM's memory test grows with installed memory, so the default total is 16
-GiB. ``-m 65536`` selects the 4096 MB fit the one-rack topologies use, and any
+GiB. ``-m 65536`` selects the 4096 MB fit of one rack, and any
 other whole-pair total from 512 MiB a C-brick is accepted as on the Origin
 3200.
 
@@ -1479,18 +1459,17 @@ One manual run of the stock PROM on the 1024 MB fit (on the model: a single
 run, not repeated) found 20 objects (16 hubs and four routers) on 16 nodes
 with 64 processors and reached the System Maintenance Menu with all
 diagnostics passing, in about 54 minutes. The capture has caveats. The run
-used a local, uncommitted patch that added this topology, not the committed
-topology. The 54 minutes is the capture's own annotation, not a clocked
+used a local, uncommitted patch that added this size, not the present
+cabling code. The 54 minutes is the capture's own annotation, not a clocked
 trace. Ports 6 and 8 printed ``UNUSED`` in the master router's port-type
 table, although the fabric graph listed every link. The run also named the
 second rack 001, because racks were not yet numbered, so it says nothing
 about how the PROM treats rack 002. No check boots the stock PROM on this
-topology; a boot is a manual run. The catalogue launch test builds the
-machine and runs no guest code.
+size; a boot is a manual run.
 
 .. _sgi-sn-origin3800-128p:
 
-``topology=origin3800-128p`` is the same layout at four compute racks, 001
+``-smp 128`` is the same layout at four compute racks, 001
 to 004, 128 processors and 32 C-bricks on eight R-bricks, with the I-brick in
 rack 101. Each rack is wired as above, and the racks join as the cabling
 draft's 128-processor table has them: port 7 to port 7 between racks 001 and
@@ -1506,7 +1485,7 @@ guest has run on it, so the PROM's behaviour on this graph is *unknown*.
 
 .. _sgi-sn-origin3800-256p:
 
-``topology=origin3800-256p`` is the first topology with MetaRouters: eight
+``-smp 256`` is the first size with MetaRouters: eight
 compute racks, 001 to 004 and 011 to 014, 256 processors, 64 C-bricks on 16
 rack R-bricks, and four MetaRouters at unit 38 of racks 002, 003, 012 and
 013, which makes 20 routers and, with the 64 C-brick cables, 104 cables.
@@ -1531,16 +1510,15 @@ rack-router uplinks. In a replay of the number walk over this wiring the
 stock PROM accepts the graph only with exactly this role and refuses it
 with the four ordinary or as repeat routers (*software expectation*). The
 rules the replay shows the PROM enforcing, that a MetaRouter has no hub on
-any port, hold here, and the topology plan refuses a role on a router that
-has a C-brick. Memory is the 1024 MB fit, 64 GiB in all. Only the build is
+any port, hold here. Memory is the 1024 MB fit, 64 GiB in all. Only the build is
 checked: the PROM's route calculation, table distribution and global
 barrier on this graph have not run, so whether it boots is *unknown*.
 Construction took about 9 s and 6.8 GiB peak resident in three runs on an
 optimised build with the qtest accelerator, on a host with a load average
-near 60; the 128-processor topology took about 2.9 s and 3.0 GiB under the
+near 60; the 128-processor size took about 2.9 s and 3.0 GiB under the
 same load.
 
-``topology=origin3800-288p`` adds a ninth compute rack, 005, to the
+``-smp 288`` adds a ninth compute rack, 005, to the
 256-processor layout: 72 C-bricks on 18 rack R-bricks and six MetaRouters at
 unit 38 of racks 002, 003, 004, 012, 013 and 014, 24 routers and 118 cables.
 The wiring is the cabling draft's Table 2-24 (printed pp. 2-85 to 2-89), port
@@ -1567,7 +1545,7 @@ processors: the rack and the cable are *inferred*, and no source places I/O
 racks at this size. Memory is the 1024 MB fit, 72 GiB in all. Only the build
 is checked, and no guest has run on it.
 
-``topology=origin3800-320p`` adds a tenth compute rack, 015, to the
+``-smp 320`` adds a tenth compute rack, 015, to the
 288-processor layout: 80 C-bricks on 20 rack R-bricks and six MetaRouters at
 unit 38 of racks 002, 003, 004, 012, 013 and 014, 26 routers and 132 cables.
 The wiring is the cabling draft's Table 2-25 (printed pp. 2-91 to 2-96), port
@@ -1589,7 +1567,7 @@ processors: the rack and the cable are *inferred*, and no source places I/O
 racks at this size. Memory is the 1024 MB fit, 80 GiB in all. Only the build
 is checked, and no guest has run on it.
 
-``topology=origin3800-352p`` adds an eleventh compute rack, 006, to the
+``-smp 352`` adds an eleventh compute rack, 006, to the
 320-processor layout: 88 C-bricks on 22 rack R-bricks and eight MetaRouters at
 unit 38 of racks 002, 003, 004, 005, 012, 013, 014 and 015, 30 routers and 148
 cables. The wiring is the cabling draft's Table 2-26 (printed pp. 2-98 to
@@ -1612,7 +1590,7 @@ processors: the rack and the cable are *inferred*, and no source places I/O
 racks at this size. Memory is the 1024 MB fit, 88 GiB in all. Only the build
 is checked, and no guest has run on it.
 
-``topology=origin3800-384p`` adds a twelfth compute rack, 016, to the
+``-smp 384`` adds a twelfth compute rack, 016, to the
 352-processor layout: 96 C-bricks on 24 rack R-bricks and eight MetaRouters at
 unit 38 of racks 002, 003, 004, 005, 012, 013, 014 and 015, 32 routers and 164
 cables. The wiring is the cabling draft's Table 2-27 (printed pp. 2-106 to
@@ -1634,7 +1612,7 @@ processors: the rack and the cable are *inferred*, and no source places I/O
 racks at this size. Memory is the 1024 MB fit, 96 GiB in all. Only the build
 is checked, and no guest has run on it.
 
-``topology=origin3800-416p`` is an *approximation* of the 416-processor
+``-smp 416`` is an *approximation* of the 416-processor
 system: 13 compute racks, 001 to 007 and 011 to 016, 104 C-bricks on 26 rack
 R-bricks and ten unit-38 routers, 36 routers in all, and 184 cables. The
 unit-38 routers in racks 002, 003, 005, 006, 012, 013, 015 and 016 are
@@ -1664,7 +1642,7 @@ Only the build is checked, and no guest has run on it.
 Launching it under malloc perturbation needs far more memory than the 16 or
 24 GiB of a CI runner has.
 
-``topology=origin3800-448p`` adds rack 017 to the 416-processor layout: 112
+``-smp 448`` adds rack 017 to the 416-processor layout: 112
 C-bricks on 28 rack R-bricks and ten unit-38 routers, 38 routers and 200
 cables, Table 2-29 (printed pp. 2-123 to 2-131). Rack 017, like 007, has no
 neighbour. Its routers uplink to the unit-38 routers of racks 016 (port 3) and
@@ -1681,7 +1659,7 @@ Only the build is checked, and no guest has run on it.
 Launching it under malloc perturbation needs far more memory than the 16 or
 24 GiB of a CI runner has.
 
-``topology=origin3800-480p`` adds rack 008 to rack 007's neighbour pairing:
+``-smp 480`` adds rack 008 to rack 007's neighbour pairing:
 120 C-bricks on 30 rack R-bricks and twelve unit-38 routers, 42 routers and
 222 cables, Table 2-30 (printed pp. 2-133 to 2-142). The rack routers' uplinks
 move: racks 005 to 008 and 015 to 017 reach the unit-38 routers of racks 006,
@@ -1698,7 +1676,7 @@ Only the build is checked, and no guest has run on it.
 Launching it under malloc perturbation needs far more memory than the 16 or
 24 GiB of a CI runner has.
 
-``topology=origin3800-512p`` is the largest the manuals describe: 16 compute
+``-smp 512`` is the largest the manuals describe: 16 compute
 racks, 001 to 008 and 011 to 018, 128 C-bricks on 32 rack R-bricks and twelve
 unit-38 routers, 44 routers and 240 cables, Table 2-31 (printed pp. 2-145 to
 2-155). It adds rack 018, which joins rack 017 on port 7, and port 6 between
@@ -1717,7 +1695,7 @@ Launching it under malloc perturbation needs far more memory than the 16 or
 24 GiB of a CI runner has.
 
 Sizes not built, and why. 48 processors is rejected by the stock PROM, and so
-is the 128-processor table with MetaRouters (``origin3800-128p`` is the other
+is the 128-processor table with MetaRouters (``-smp 128`` uses the other
 128-processor table). 80, 96 and 112 processors have no shipped drawing, and
 112 has two draft layouts with no rule for choosing. 160 to 224 processors
 differ between the draft and the drawing in router or cable counts. The Origin
@@ -1727,65 +1705,51 @@ cabling source.
 
 .. _sgi-sn-rack-numbers:
 
-A topology may number its racks with ``machine.emulation.rack_numbers``, a
-list of ``{component, number, reason}`` entries that name rack chassis
-components. A module takes the number of its nearest numbered chassis
-ancestor, and ``initial_module_numbers`` stays the bay. That a brick's L1
+A brick's location starts with its rack, and the number after the letter is
+its bay. That a brick's L1
 keeps a rack number beside its bay, and that the PROM turns the pair into a
 module identifier, is *established* by a replay of the PROM's encoder. The
-model checks these rules only when racks are numbered:
+rules:
 
 * The number is one of the 64 the encoder accepts: 001 to 008, 011 to 018,
   021 to 028, 031 to 038, and 101 to 104, 111 to 114 and so on to 171 to
   174 (*established*, same replay). The L1 stores other numbers and the
   PROM then fails to build an identifier for that brick.
 * The bay is 1 to 39, the range the Origin 300 L1 package's ``brick slot``
-  command accepts (*established* for that package; which L1 package an
-  Origin 3800 uses is *unknown*). A (rack, bay) pair is unique, so two
-  racks may both have a bay 10. A Cx-brick has one L1 and the router is
-  managed through it (*established*, :src:`007-4572-001 pp. 5, 10`). Every
-  link of it, the router window behind its fifth port included, answers
+  command accepts (*established* for that package; which L1 package an Origin
+  3800 uses is *unknown*). ``modules`` takes a bay up to 62: the PROM encodes
+  63 too, but an L1 uses it for no bay. A (rack, bay) pair is
+  unique, so two racks may both have a bay 10. A Cx-brick has one L1 and the
+  router is managed through it (*established*, :src:`007-4572-001 pp. 5, 10`).
+  Every link of it, the router window behind its fifth port included, answers
   ``0x0003`` with the brick's rack, its own bay and letter ``6``, and
   ``0x000e`` with the link's position, 0 to 3 for the node boards and 4 for
   the router (*inferred*: what a fitted Cx-brick's controller sends has not
-  been captured). For letter ``6`` the stock PROM adds the position's low
-  two bits to the bay and names position 4 the router, so a Cx-brick at bay
-  *b* holds modules *b* to *b* + 3 (software expectation, from the PROM
-  6.210 and 6.211 images). A link that does not answer leaves a negative
-  module identifier, and two such links count as one repeated module. The
-  model claims the four bays, which the guide's Cx-bricks 4U apart leave
-  free.
-* Every numbered rack holds a module and every module sits in a numbered
-  rack. This is a rule of the model's schema (*approximation*).
+  been captured). For letter ``6`` the stock PROM adds the position's low two
+  bits to the bay and names position 4 the router, so a Cx-brick at bay *b*
+  holds modules *b* to *b* + 3 (software expectation, from the PROM 6.210 and
+  6.211 images). A link that does not answer leaves a negative module
+  identifier, and two such links count as one repeated module. The model
+  claims the four bays, which the guide's Cx-bricks 4U apart leave free.
 * For the Origin 3800, a compute rack (number below 100) holds only C- and
   R-bricks, at most eight C-bricks and three R-bricks, and an I/O rack
   (number 100 and up) holds only I-, P-, X- and D-bricks, at most eight.
   These limits are *established* by the cabling guide's rack tables and
-  :src:`007-4311-002 p. 93`. The third R-brick is the MetaRouter slot.
+  :src:`007-4311-002 p. 93`. The third R-brick is the MetaRouter slot. The
+  standard sizes keep to them. A ``modules`` list is not held to them: it may
+  put an I-brick in rack 001, a C-brick in rack 101 or a brick above bay 39.
+  The models run that, which does not say SGI sold it.
 
-Topologies that number no rack keep the module number rules above
-unchanged: unique across the whole system, 1 to 255. Only the Origin 3800
-topologies from ``origin3800-64p`` up and ``origin3900-10cx`` to
-``origin3900-32cx`` number their racks, and the compiled catalogue carries
-no rack field for any other topology. A numbered topology's module records
-carry ``rack``, an optional member of the catalogue's QAPI module record.
-The machine builder gives every SN1 L1
-its module's rack beside its bay: the C-brick, I-brick, R-brick, V-brick,
-Cx-brick (and its router port) and expansion controllers all take it, and a
-module with no rack leaves the L1's default, rack 1. The L1 answers that
-rack and bay in its ``0x0002`` and ``0x0003`` replies and routes traffic
-between L1s by them. The rack and bay are properties set when the machine is
-built, and the L1 already migrates them, so the rack adds no state of its
-own. The builder refuses a machine in which two L1s would answer the same
-rack and bay, in an unnumbered topology as well (both are then in rack 1).
-That is a rule of the model, because two controllers at one location would
-answer one address (*inferred*). It is stricter than the check it replaces,
-which covered V-bricks only, for every topology; no shipped topology repeats
-a location, as the catalogue launch test shows. A Cx-brick also claims its
-number plus one to three for its other node boards, which the stock PROM
-refuses to share with another module, in an unnumbered topology as in a
-numbered rack, and the model compiler refuses a collision there. Its
-router window shares the brick's own number. Where the V-brick's graphics bay is reported to its host
+The machine builder gives every SN1 L1 its module's rack beside its bay: the
+C-brick, I-brick, R-brick, V-brick, Cx-brick (and its router port) and
+expansion controllers all take it, and a module with no rack (a chassis)
+leaves the L1's default, rack 1. The L1 answers that rack and bay in its
+``0x0002`` and ``0x0003`` replies and routes traffic between L1s by them. The
+rack and bay are properties set when the machine is built, and the L1 already
+migrates them, so the rack adds no state of its own. The builder refuses a
+machine in which two L1s would answer the same rack and bay. That is a rule of
+the model, because two controllers at one location would answer one address
+(*inferred*). Where the V-brick's graphics bay is reported to its host
 C-brick's L1, the host's rack is used, so a V-brick in a different rack from
 its host is not modelled.
 
@@ -1845,7 +1809,7 @@ it.
 Onyx 3000 V-brick machine
 -------------------------
 
-The ``onyx3000`` topology (``-M origin3000,topology=onyx3000``) puts the
+``-M onyx3000`` puts the
 I-brick on the first C-brick and a one-pipe V-brick on the second, with
 the cable on the midplane XBridge's port A and the V12 on its Crosstalk
 port 8. Both ports are the composition's choices (*approximation*).
@@ -1926,14 +1890,12 @@ carry no board: no board the brick supports has a reviewed model.
 
 An Origin 3200 C-brick has one ``XIO (II)`` connector (*established*,
 :src:`007-4240-002 p. 125`). With the I-brick on the first C-brick, an
-X-brick hangs off the second, and ``-M origin3000,topology=origin3200-xbrick``
-is that composition. The owner's guide allows the X-brick in an
-Origin 3200 and places it between the I-brick and the top C-brick
-(:src:`007-4240-002 pp. 15, 149`, *established* as product description).
-The model cables it at port A and puts it in rack slot U11 as choices
-(*approximation*). Whether rear connector ``XIO 10`` or ``XIO 11`` is
-port A is *unknown*, because the two guides disagree. A source that ties a
-connector label to a port would settle it.
+``x-brick`` module hangs off the second. The owner's guide allows the X-brick
+in an Origin 3200 and places it between the I-brick and the top C-brick
+(:src:`007-4240-002 pp. 15, 149`, *established* as product description). The
+model cables it at port A, a choice (*approximation*). Whether rear connector
+``XIO 10`` or ``XIO 11`` is port A is *unknown*, because the two guides
+disagree. A source that ties a connector label to a port would settle it.
 
 The brick's L1 is the L1 model's X personality, which the ``vbrick``
 profile implements: it answers brick type ``X`` (``0x58``, Linux
@@ -1961,19 +1923,18 @@ answers at its slot ports.
 Origin 3200 with a P-brick
 --------------------------
 
-``-M origin3000,topology=origin3200-with-pbrick`` is the ``origin3200``
-brick set with a P-brick on the second C-brick's ``XIO (II)`` connector,
-the first C-brick keeping the I-brick. The owner's guide lists the P-brick
-in an Origin 3200 (:src:`007-4240-002 p. 15`, *established* as product
-description). Port A as the host port and rack slot U11 are model choices
-(*approximation*), and which rear connector is port A is *unknown*.
+A ``p-brick`` module in an ``origin3200`` goes on the second C-brick's
+``XIO (II)`` connector, the first C-brick keeping the I-brick. The owner's
+guide lists the P-brick in an Origin 3200 (:src:`007-4240-002 p. 15`,
+*established* as product description). Port A as the host port is a model
+choice (*approximation*), and which rear connector is port A is *unknown*.
 
 The brick has three XBridges: U0 serves buses 3 and 4 and takes the
 Crosstown2 cable, U1 serves buses 1 and 2, U2 serves buses 5 and 6, and U0's
 ports 8, 9, C and D run to the other chips' heads (*established* as drawn,
 :src:`108-0240-002 pp. 2-30, 2-31`, Figure 2-24). The builder refuses a
 cable between two crossbars, since no reviewed contract gives the
-downstream chips' mode. The topology therefore builds what the guest is
+downstream chips' mode. The module therefore builds what the guest is
 inferred to see: U0's crossbar at widget 10, its two PCI heads at widgets
 15 and 14 (buses 3 and 4), and one bridge widget each at U0's ports 8, 9,
 C and D (buses 2, 1, 5 and 6), the same six-widget view as the Origin 300
@@ -1985,7 +1946,7 @@ cabling draft for three of four and *inferred* for the fourth.
 The four downstream bridges are the Origin 2000 PCI carrier's :term:`Bridge` with
 its empty slots, a stand-in (*approximation*): the stock PROM prints them
 as ``PCI_XIO`` bridges of revision 3 where a real P-brick is expected to
-print its own bridges, so the PROM's inventory of this topology differs
+print its own bridges, so the PROM's inventory of this machine differs
 from hardware in that name and revision. The twelve PCI slots are empty and
 the slot to PCI device numbering is *unknown*. The L1 is the ``pbrick``
 profile, answering ``P`` (*approximation*, :ref:`sgi-l1-origin3000`). The
@@ -1999,12 +1960,11 @@ composition keeps the chained form for the record.
 Origin 3200 with a PX-brick
 ---------------------------
 
-``-M origin3000,topology=origin3200-with-pxbrick`` is the ``origin3200``
-brick set with a PX-brick on the second C-brick's ``XIO (II)`` connector,
-the first C-brick keeping the I-brick. The PX-brick addendum describes the
-brick (:src:`007-4605-001 pp. 4, 6`, *established* as product description),
-but no source puts one on an IP35 C-brick: that pairing is *inferred*, and so
-are port A as the host port and rack slot U11 (*approximation*).
+A ``px-brick`` module in an ``origin3200`` goes on the second C-brick's
+``XIO (II)`` connector, the first C-brick keeping the I-brick. The PX-brick
+addendum describes the brick (:src:`007-4605-001 pp. 4, 6`, *established* as
+product description), but no source puts one on an IP35 C-brick: that pairing
+is *inferred*, and so is port A as the host port (*approximation*).
 
 The enclosure is three PIC ASICs. The middle one takes the cable and
 carries the lower and upper PICs on its ports C and D, one link each, with
@@ -2037,7 +1997,7 @@ Origin 3900 host.
 Origin 3200 with an IX-brick
 ----------------------------
 
-``-M origin3000,topology=origin3200-with-ixbrick`` is the PX-brick topology
+An ``ix-brick`` module in an ``origin3200`` is the PX-brick
 (:ref:`sgi-sn-origin3200-pxbrick`) with the IO9 base I/O card on the lower
 PIC's first head, behind widget 12 as PCI bus 1. The parts and their PCI
 devices are the IX-brick note's: the IOC4, with its serial ports and ATA
@@ -2081,8 +2041,8 @@ PX-brick's, and the L1's ``=`` is a *software expectation*.
 Origin 3900 with an IX-brick
 ----------------------------
 
-``-M origin3000,topology=origin3900-with-ixbrick -cpu R16000`` is the
-``origin3900-ip53`` Cx-brick with an IX-brick in place of the I-brick, cabled
+A ``cx-brick`` and an ``ix-brick`` in ``modules`` are the ``origin3900`` of one
+Cx-brick with an IX-brick in place of the I-brick, cabled
 from node board 0's XIO connector to the brick's port A. A standalone
 partition has at least one I- or IX-brick (*established*,
 :src:`007-4426-001 p. 3`), and the Cx-brick takes an IX-brick
@@ -2099,7 +2059,7 @@ built by the C-brick path and none of the Origin 350's IP53 runtime profile
 applies. The enclosure's interrupts go to the Bedrock of the board its cable
 comes from, as on a C-brick; no source covers a Cx-brick, so that is
 *inferred*. The Cx-brick's one L1 reaches the IX-brick's L1 as the I-brick's
-on ``origin3900-ip53``. The machine netboots through the IO9's Ethernet,
+on a Cx-brick. The machine netboots through the IO9's Ethernet,
 the only interface it has.
 
 On the model, the stock PROM 6.210 reports 4 nodes, 16 CPUs, 8192 MB and 1
@@ -2116,8 +2076,8 @@ view, as the IP53 runtime profiles do, and the PROM's device-window writes
 are among them, and it sets the identity bit the PROM requires (*inferred*;
 :ref:`sgi-pic-word-view`). IRIX 6.5.30 on the model reaches its login
 prompt with the right date and lists 16 R16000 CPUs in ``hinv``. As on the
-Origin 3200 topology, the IO9 carries the
-DS1744-compatible timekeeper above, so the topology has an NVRAM store with
+Origin 3200, the IO9 carries the
+DS1744-compatible timekeeper above, so the machine has an NVRAM store with
 its clock record.
 
 Not modelled: a second I/O brick on one Cx-brick. The Cx-brick's L1 links
@@ -2130,8 +2090,8 @@ their device numbers with nothing at device 2, and that only node board 0's
 Bedrock reaches widgets 12, 13 and 15.
 
 The IOC4's four serial ports take the attached node's ``-serial`` lines 1
-to 4. The catalogue lists only the L1 for the IX-brick's node on this
-topology, so a launcher backs no IOC4 port: a limit of the catalogue, not
+to 4. ``check-sgi-machine`` lists only the L1 for the IX-brick's node on this
+machine, so a launcher backs no IOC4 port: a limit of the catalogue, not
 of the model.
 
 .. _sgi-bricks-numalink-module:
@@ -2167,7 +2127,7 @@ base modules in ``origin300-numalink-module.yaml`` (a reference model that
 cannot compile or run). The layer has the enclosure, an SN1 router
 component with eight ports, an L1, a USB hub, and connectors 1 to 8 on
 fabric buses. It selects no ASIC revision and no cable between bases and
-ports. The runnable routed topology ``origin300-numalink-pci-expansion``
+ports. The ``numalink-module`` of an Origin 300
 does not use this layer. It builds one ``sgi-sn1-router`` directly and
 cables its ports 1, 4 and 6 to two base modules and an expansion module.
 
@@ -2196,7 +2156,7 @@ Model limits
   whose letter a source or the stock firmware establishes: ``4`` (IP45),
   ``C`` (IP35), ``P``, ``X``, ``#`` (PX-brick) and ``=`` (IX-brick). Other
   bricks take their letter from their L1 profile, not from the layer.
-- The layers describe topology and identity, not behaviour. They carry no
+- The layers describe wiring and identity, not behaviour. They carry no
   register map, reset value, link timing or interrupt route for any brick.
   Router tables and Crosstown2 speed selection are not modelled, and each
   brick's L1 requests are answered by its profile
@@ -2242,45 +2202,29 @@ Figure 2-24 links, two slots on each chip's buses), that each brick hangs
 off the second C-brick of its Origin 3200 composition, that the X-brick
 counts against the I/O-brick limit.
 
-``scripts/tests/test_sgi_model_rack_numbers.py`` checks the ``rack_numbers``
-schema and each rule above on the Origin 3800 with its bricks moved into
-numbered racks: a rejection for an invalid rack number, a repeated rack or
-rack number, a bay of 0 or 40, a repeated (rack, bay) pair, a module outside
-any numbered rack, an empty rack, an I-brick in a compute rack, a C-brick in
-an I/O rack, a brick with no letter and too many C-, R- or I/O bricks, and
-acceptance of two racks that share a bay. It also checks that the Origin
-2000 module number rules and the unnumbered SN1 rules are unchanged, that a
-Cx-brick claims only its own bay in a numbered rack, with Cx-bricks 4U apart
-and one at bay 39 accepted (unnumbered: its number plus four, and none passes
-255), that a null
-``rack_numbers`` leaves the module number rules in force, that a module
-record carries ``rack`` only in a numbered topology, that the QAPI module
-record has the optional ``rack`` member that record uses and that only the
-multi-rack topologies number a rack. ``tests/unit/test-sn-model.c`` parses a module
+``tests/qtest/sgi-machine-describe-test.c`` checks what a list of bricks and
+cables is refused for. ``tests/unit/test-sn-model.c`` parses a module
 record with and without ``rack``.
 
 The C-brick fixtures ``racks-same-bay``, ``racks-unnumbered`` and
-``racks-router`` in ``sn-builder-test.c`` check that two C-bricks at bay 10
-in racks 1 and 2 are built with those racks, answer ``(1 << 6) | 10`` and
-``(2 << 6) | 10`` to the identity request, that an unnumbered topology and
-a fixture with no bay keep rack 1, and that an R-brick's L1 takes its
-module's rack. The refusal cases ``racks-duplicate``,
-``racks-unnumbered-duplicate`` and ``racks-router-duplicate`` check that
-one rack and bay on two L1s is refused. The Cx-brick fixtures ``-racked``
-and ``-racked-router`` check the Cx-brick's L1 and the router-profile L1
-behind its fifth port, at the brick's own bay. The fixtures ``racks-ibrick``
-and ``racks-vbrick`` give the I/O brick module a controller of that profile
-in rack 3, and the expansion fixture's ``located`` property does the same
-for the Origin 300 PCI expansion's controller. The catalogue's Origin 3200
-two-I-brick and Onyx 3000 topologies check that an unnumbered I-brick and
-V-brick stay in rack 1. One site has no fixture: the experimental V-brick preset an
-Origin 300 topology can name (the ``vbrick-discovery-reference`` L1). No
-shipped topology uses it, it is refused beside XIO cables, and building it
-needs the preset's graphics bridge, so it is covered by inspection: it sets
-its location through the same function as the others.
-``sgi-l1-o3k-test`` checks that two controllers at one bay in different
-racks answer their own rack, list themselves by rack in a broadcast and
-print their own rack.
+``racks-router`` in ``sn-builder-test.c`` check that two C-bricks at bay 10 in
+racks 1 and 2 are built with those racks, answer ``(1 << 6) | 10`` and
+``(2 << 6) | 10`` to the identity request, that a fixture with no rack and one
+with no bay keep rack 1, and that an R-brick's L1 takes its module's rack. The
+refusal cases ``racks-duplicate``, ``racks-unnumbered-duplicate`` and
+``racks-router-duplicate`` check that one rack and bay on two L1s is refused.
+The Cx-brick fixtures ``-racked`` and ``-racked-router`` check the Cx-brick's
+L1 and the router-profile L1 behind its fifth port, at the brick's own bay.
+The fixtures ``racks-ibrick`` and ``racks-vbrick`` give the I/O brick module a
+controller of that profile in rack 3, and the expansion fixture's ``located``
+property does the same for the Origin 300 PCI expansion's controller. One site
+has no fixture: the experimental V-brick preset an Origin 300 record can name
+(the ``vbrick-discovery-reference`` L1). No machine uses it, it is refused
+beside XIO cables, and building it needs the preset's graphics bridge, so it
+is covered by inspection: it sets its location through the same function as
+the others. ``sgi-l1-o3k-test`` checks that two controllers at one bay in
+different racks answer their own rack, list themselves by rack in a broadcast
+and print their own rack.
 
 ``tests/qtest/sn-builder-test.c`` builds the C-brick fixtures from
 ``tests/qtest/sn-builder-fault-test.c``. ``sn/builder/cbrick/origin3200-xbrick-slots``

@@ -1,130 +1,7 @@
 {
- "describe": {
-  "name": "onyx4-g2", "description": "Onyx 4 host, IP59 node board, G2 graphics brick",
-  "populations": [[4]],
-  "processors": [
-   {
-    "id": "r16000-1000mhz-16mb", "default": true, "cpu-type": "R16000", "clock-hz": 1000000000, "cache-mib": 16,
-    "memory": {"accepted-mib": [8192], "default-mib": 8192},
-    "properties": [
-     {"name": "board-id-word", "required": false, "default": "8193", "default-provenance": "approximated"},
-     {"name": "prid", "required": false}
-    ]
-   }
-  ],
-  "dimms-per-node": 8,
-  "stores": [
-   {"name": "node0-flash", "size": 16777216, "read-only": false, "initial": "boot-prom"},
-   {"name": "nvram0", "size": 32768, "read-only": false, "initial": "zero"},
-   {"name": "nvram0-clock", "size": 16, "read-only": false, "initial": "zero"}
-  ],
-  "firmware": [{"name": "boot-prom", "kind": "ip35-prom", "required": true, "size": 1476264}],
-  "graphics": {
-   "max-pipes": 2, "headless": true,
-   "slots": [
-    {
-     "name": "g2-pipe-0", "description": "G2 pipe 0, PCI device 1 on head 0 of the G2's PIC",
-     "placement": [{"name": "bus", "value": "pic-g2-head-0.0"}, {"name": "addr", "value": "1"}],
-     "changeable": false,
-     "families": [
-      {
-       "family": "voyager", "device": "ati-r300",
-       "products": [
-        {
-         "product": "x1", "description": "R300, PCI 1002:4e47", "fidelity": "implemented", "pairing": "established",
-         "settings": []
-        },
-        {
-         "product": "x2", "description": "R350, PCI 1002:4e4b, 256 MB frame buffer", "fidelity": "implemented",
-         "limitations": ["the X2's PCI device ID is inferred from the chip family; no inventory shows one"],
-         "pairing": "inferred",
-         "settings": []
-        }
-       ]
-      }
-     ],
-     "refusals": [
-      {
-       "family": "voyager", "product": "x3",
-       "reason": "the R420 is the Prism's FireGL X3-256: the IRIX driver and the Onyx 4's documents name the X1 and X2 only, so an R420 here has no software and no evidence"
-      }
-     ]
-    },
-    {
-     "name": "g2-pipe-1", "description": "G2 pipe 1, PCI device 1 on head 1 of the G2's PIC",
-     "placement": [{"name": "bus", "value": "pic-g2-head-1.0"}, {"name": "addr", "value": "1"}],
-     "changeable": false,
-     "families": [
-      {
-       "family": "voyager", "device": "ati-r300",
-       "products": [
-        {
-         "product": "x1", "description": "R300, PCI 1002:4e47", "fidelity": "implemented", "pairing": "established",
-         "settings": []
-        },
-        {
-         "product": "x2", "description": "R350, PCI 1002:4e4b, 256 MB frame buffer", "fidelity": "implemented",
-         "limitations": ["the X2's PCI device ID is inferred from the chip family; no inventory shows one"],
-         "pairing": "inferred",
-         "settings": []
-        }
-       ]
-      }
-     ],
-     "refusals": [
-      {
-       "family": "voyager", "product": "x3",
-       "reason": "the R420 is the Prism's FireGL X3-256: the IRIX driver and the Onyx 4's documents name the X1 and X2 only, so an R420 here has no software and no evidence"
-      }
-     ]
-    }
-   ]
-  },
-  "scsi-buses": [
-   {"type": "scsi", "bus": "scsi.0", "targets": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], "boot-target": 1}
-  ],
-  "networks": [
-   {
-    "kind": "bcm5701-ethernet", "nic-model": "bcm570x", "nic-mac-option": "macaddr", "index": 0, "interface": "tg0",
-    "default": true, "required": false,
-    "mac": {
-     "derived": true, "machine-property": "mac", "offset": 0, "default-address": "08:00:69:e1:00:00",
-     "required-prefix": "08:00:69"
-    }
-   }
-  ],
-  "serial-lines": [
-   {"name": "l1", "chardev": "l1", "kind": "console", "node": 0, "serial": 0},
-   {"name": "ioc4-serial-0", "chardev": "ioc4_serial_0", "kind": "second-port", "node": 0, "serial": 1},
-   {"name": "ioc4-serial-1", "chardev": "ioc4_serial_1", "kind": "second-port", "node": 0, "serial": 2},
-   {"name": "ioc4-serial-2", "chardev": "ioc4_serial_2", "kind": "second-port", "node": 0, "serial": 3},
-   {"name": "ioc4-serial-3", "chardev": "ioc4_serial_3", "kind": "second-port", "node": 0, "serial": 4}
-  ],
-  "properties": [
-   {"name": "bedrock-revision", "required": false},
-   {"name": "l1-type-code", "required": false},
-   {"name": "l1-revision", "required": false},
-   {
-    "name": "chassis-eeprom", "required": false,
-    "slots": {"scope": "board", "keys": ["0"], "labels": ["node 0 node-board"]}
-   },
-   {
-    "name": "board-eeprom", "required": false,
-    "slots": {"scope": "board", "keys": ["0"], "labels": ["node 0 node-board"]}
-   },
-   {"name": "idle-detect", "required": false, "default": "off", "default-provenance": "approximated"}
-  ],
-  "property-groups": [],
-  "usb-input": false, "hostid-source": "text",
-  "clock": {
-   "icount-shifts": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
-   "icount-off": true, "default-rtc": "vm",
-   "rtc": ["host", "vm"],
-   "vm-needs-icount": false
-  }
- },
  "build": {
-  "product": "onyx4", "generation": "sn1",
+  "name": "onyx4-g2", "product": "onyx4", "generation": "sn1",
+  "description": "Onyx 4 host, IP59 node board, G2 graphics brick",
   "nodes": [
    {
     "id": "bedrock", "module-index": 0, "slot": 0, "asic-kind": "bedrock",
@@ -233,6 +110,67 @@
    "attachments": [{"issuer": 0, "owner": 1}]
   },
   "ip35-firmware": {"machine-type": 0, "cpu-mode-word": 1257091973},
+  "graphics": {
+   "max-pipes": 2, "headless": true,
+   "slots": [
+    {
+     "name": "g2-pipe-0", "description": "G2 pipe 0, PCI device 1 on head 0 of the G2's PIC",
+     "placement": [{"name": "bus", "value": "pic-g2-head-0.0"}, {"name": "addr", "value": "1"}],
+     "changeable": false,
+     "families": [
+      {
+       "family": "voyager", "device": "ati-r300",
+       "products": [
+        {
+         "product": "x1", "description": "R300, PCI 1002:4e47", "fidelity": "implemented", "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "x2", "description": "R350, PCI 1002:4e4b, 256 MB frame buffer", "fidelity": "implemented",
+         "limitations": ["the X2's PCI device ID is inferred from the chip family; no inventory shows one"],
+         "pairing": "inferred",
+         "settings": []
+        }
+       ]
+      }
+     ],
+     "refusals": [
+      {
+       "family": "voyager", "product": "x3",
+       "reason": "the R420 is the Prism's FireGL X3-256: the IRIX driver and the Onyx 4's documents name the X1 and X2 only, so an R420 here has no software and no evidence"
+      }
+     ]
+    },
+    {
+     "name": "g2-pipe-1", "description": "G2 pipe 1, PCI device 1 on head 1 of the G2's PIC",
+     "placement": [{"name": "bus", "value": "pic-g2-head-1.0"}, {"name": "addr", "value": "1"}],
+     "changeable": false,
+     "families": [
+      {
+       "family": "voyager", "device": "ati-r300",
+       "products": [
+        {
+         "product": "x1", "description": "R300, PCI 1002:4e47", "fidelity": "implemented", "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "x2", "description": "R350, PCI 1002:4e4b, 256 MB frame buffer", "fidelity": "implemented",
+         "limitations": ["the X2's PCI device ID is inferred from the chip family; no inventory shows one"],
+         "pairing": "inferred",
+         "settings": []
+        }
+       ]
+      }
+     ],
+     "refusals": [
+      {
+       "family": "voyager", "product": "x3",
+       "reason": "the R420 is the Prism's FireGL X3-256: the IRIX driver and the Onyx 4's documents name the X1 and X2 only, so an R420 here has no software and no evidence"
+      }
+     ]
+    }
+   ]
+  },
   "ip53-runtime": {
    "pic-profile": "pic-rev3-bedrock-compat", "l1-irouter-compat": true, "host-widget": 11,
    "node-boards": [{"processors": 4, "name": "IP59_4CPU", "part": "030-1989-003", "revision": "-C"}]

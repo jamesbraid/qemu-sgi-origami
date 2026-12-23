@@ -5,7 +5,7 @@
  *
  * A serial no real part supplied is invented, and an inventory listing
  * from the emulator must never pass for a physical machine's. For each
- * catalogued topology this walks the whole QOM tree and checks:
+ * described machine this walks the whole QOM tree and checks:
  *
  *  - every one-wire part's 48-bit ROM serial carries "QEMU" in its top 32
  *    bits, or, on a UniqueWare part, "EMU" below the 12-bit customer code,
@@ -27,11 +27,11 @@
  * midplane parts too. The scheme's values are repeated here as literals,
  * not taken from the header that defines them.
  *
- * The topologies come from the description the binary carries
+ * The machines come from the description the binary carries
  * (query-sgi-machines), so a new one is checked without editing this file.
  * Each runs its largest configuration: the most nodes, then the most
  * processors. A few need launch inputs the description leaves out;
- * those are listed below, and an entry naming no described topology fails
+ * those are listed below, and an entry naming no described machine fails
  * the test. One more case fits two MGRAS boards and a KONA pipe by slot
  * name, so per-slot graphics serials are checked as well.
  */
@@ -59,91 +59,36 @@
 #define STORAGE_BINDING ",expansion-storage.0=expansion-enclosure=cfg"
 #define BOOT_FLASH_IP35 (16 * 1024 * 1024)
 
-/* Launch inputs a topology needs that its description leaves out. */
-typedef struct TopologyExtra {
-    const char *topology;
+#define IO9_TIMEKEEPER ",nvram0=sgi-ds1742-data-io9," \
+    "nvram0-clock=sgi-ds1742-clock-io9"
+
+/* Launch inputs a machine needs that its description leaves out. */
+typedef struct LaunchExtra {
+    const char *name;
     const char *machine_options;   /* appended to -M */
     bool storage;                  /* binds the expansion configuration */
     bool io9;                      /* needs IO9 timekeeper backends */
-    bool unmarked;                 /* exposes no synthetic identity */
-} TopologyExtra;
+} LaunchExtra;
 
-static const TopologyExtra topology_extras[] = {
+static const LaunchExtra launch_extras[] = {
     { "fuel", FUEL_IDENTITY },
-    { "origin350-ip53", ",nvram0=sgi-ds1742-data-io9,"
-      "nvram0-clock=sgi-ds1742-clock-io9", .io9 = true },
-    { "origin350-ip59", ",nvram0=sgi-ds1742-data-io9,"
-      "nvram0-clock=sgi-ds1742-clock-io9", .io9 = true },
-    { "onyx350-ip53", ",nvram0=sgi-ds1742-data-io9,"
-      "nvram0-clock=sgi-ds1742-clock-io9", .io9 = true },
-    { "onyx350-ip59", ",nvram0=sgi-ds1742-data-io9,"
-      "nvram0-clock=sgi-ds1742-clock-io9", .io9 = true },
-    { "onyx4", ",nvram0=sgi-ds1742-data-io9,"
-      "nvram0-clock=sgi-ds1742-clock-io9", .io9 = true },
-    { "onyx4-g2", ",nvram0=sgi-ds1742-data-io9,"
-      "nvram0-clock=sgi-ds1742-clock-io9", .io9 = true },
-    { "tezro-rack-ip53", ",nvram0=sgi-ds1742-data-io9,"
-      "nvram0-clock=sgi-ds1742-clock-io9", .io9 = true },
-    { "tezro-rack-ip59", ",nvram0=sgi-ds1742-data-io9,"
-      "nvram0-clock=sgi-ds1742-clock-io9", .io9 = true },
-    { "tezro-one-processor", ",nvram0=sgi-ds1742-data-io9,"
-      "nvram0-clock=sgi-ds1742-clock-io9", .io9 = true },
-    { "tezro-ip53", ",nvram0=sgi-ds1742-data-io9,"
-      "nvram0-clock=sgi-ds1742-clock-io9", .io9 = true },
-    { "tezro-ip59", ",nvram0=sgi-ds1742-data-io9,"
-      "nvram0-clock=sgi-ds1742-clock-io9", .io9 = true },
-    { "origin300-numalink-pci-expansion",
-      STORAGE_BINDING, true },
+    { "origin350", IO9_TIMEKEEPER, .io9 = true },
+    { "onyx350", IO9_TIMEKEEPER, .io9 = true },
+    { "onyx4", IO9_TIMEKEEPER, .io9 = true },
+    { "onyx4-g2", IO9_TIMEKEEPER, .io9 = true },
+    { "tezro", IO9_TIMEKEEPER, .io9 = true },
+    { "tezro-rack", IO9_TIMEKEEPER, .io9 = true },
+    { "origin300-numalink-pci-expansion", STORAGE_BINDING, true },
     { "origin300-pci-expansion", STORAGE_BINDING, true },
-    /*
-     * The Origin 3000 bricks carry no one-wire part and their L1
-     * profiles synthesize their records, so nothing here is marked.
-     */
-    { "origin3200", "", .unmarked = true },
-    { "origin3200-two-ibricks", "", .unmarked = true },
-    { "origin3200-xbrick", "", .unmarked = true },
-    { "origin3200-with-pbrick", "", .unmarked = true },
-    { "origin3200-with-pxbrick", "", .unmarked = true },
-    { "origin3200-with-ixbrick", "", .unmarked = true },
-    { "origin3400", "", .unmarked = true },
-    { "origin3400-two-routers", "", .unmarked = true },
-    { "origin3800", "", .unmarked = true },
-    { "origin3800-high-bandwidth", "", .unmarked = true },
-    { "origin3800-64p", "", .unmarked = true },
-    { "origin3800-128p", "", .unmarked = true },
-    { "origin3800-256p", "", .unmarked = true },
-    { "origin3800-288p", "", .unmarked = true },
-    { "origin3800-320p", "", .unmarked = true },
-    { "origin3800-352p", "", .unmarked = true },
-    { "origin3800-384p", "", .unmarked = true },
-    { "origin3800-416p", "", .unmarked = true },
-    { "origin3800-448p", "", .unmarked = true },
-    { "origin3800-480p", "", .unmarked = true },
-    { "origin3800-512p", "", .unmarked = true },
-    { "origin3400-two-partitions", "", .unmarked = true },
-    { "origin3900-ip53", "", .unmarked = true },
-    { "origin3900-ip59", "", .unmarked = true },
-    { "origin3900-memory-node", "", .unmarked = true },
-    { "origin3900-with-ixbrick", "", .unmarked = true },
-    { "origin3900-4cx", "", .unmarked = true },
-    { "origin3900-6cx", "", .unmarked = true },
-    { "origin3900-8cx", "", .unmarked = true },
-    { "origin3900-10cx", "", .unmarked = true },
-    { "origin3900-12cx", "", .unmarked = true },
-    { "origin3900-14cx", "", .unmarked = true },
-    { "origin3900-16cx", "", .unmarked = true },
-    { "origin3900-18cx", "", .unmarked = true },
-    { "origin3900-20cx", "", .unmarked = true },
-    { "origin3900-22cx", "", .unmarked = true },
-    { "origin3900-24cx", "", .unmarked = true },
-    { "origin3900-26cx", "", .unmarked = true },
-    { "origin3900-28cx", "", .unmarked = true },
-    { "origin3900-30cx", "", .unmarked = true },
-    { "origin3900-32cx", "", .unmarked = true },
-    /* The Origin 3200's bricks again, with a V12 beside them. */
-    { "onyx3000", "", .unmarked = true },
-    /* Its only one-wire parts were the KONA pipe's, which the engine now owns. */
-    { "onyx3400-ir", "", .unmarked = true },
+};
+
+/*
+ * The Origin 3000 bricks have no one-wire part to mark: their L1 profiles
+ * make their records, and the KONA pipe's parts are its engine's.
+ */
+static const char *const unmarked_machines[] = {
+    "origin3200", "origin3400", "origin3800", "origin3900", "onyx3000",
+    "onyx3400", NULL
 };
 
 typedef struct MachineCase {
@@ -154,6 +99,7 @@ typedef struct MachineCase {
     bool storage;          /* binds the expansion configuration storage */
     bool io9;              /* needs IO9 timekeeper backends */
     bool unmarked;         /* exposes no synthetic identity */
+    bool checks_serial;    /* its host id is compared for serial 42 */
     unsigned int nodes;    /* the catalogue's node count, 0 if not listed */
     unsigned int networks; /* onboard Ethernets the catalogue lists */
     unsigned int derived;  /* of those, how many follow the identity */
@@ -540,8 +486,7 @@ static bool case_checks_serial(const char *name)
 {
     static const char * const names[] = {
         "fuel", "origin3200", "origin3400-two-routers", "onyx3000",
-        "origin350-ip53", "onyx350-ip53", "origin3900-ip53",
-        "tezro-ip53", "tezro-rack-ip53",
+        "origin350", "onyx350", "origin3900", "tezro", "tezro-rack",
     };
 
     for (size_t i = 0; i < G_N_ELEMENTS(names); i++) {
@@ -555,7 +500,8 @@ static bool case_checks_serial(const char *name)
 /* Representative families for determinism (42 == 42), uniqueness and 0. */
 static bool case_checks_serial_full(const char *name)
 {
-    return g_str_equal(name, "fuel") || g_str_equal(name, "origin3200");
+    return g_str_equal(name, "fuel.1") ||
+           g_str_equal(name, "origin3200.4-4.r12000-400mhz-8mb");
 }
 
 static void check_serial_hostid_42(QTestState *qts, const Inventory *inv,
@@ -655,12 +601,12 @@ static void test_machine_serials(const void *data)
                           io9_drives ? io9_drives : "");
     }
     walk(qts, &inv, "/machine");
-    if (case_checks_serial(c->name)) {
+    if (c->checks_serial) {
         g_assert_false(c->ip32);
         g_assert_cmpuint(c->networks, >, 0);
         check_serial_hostid_42(qts, &inv, c);
     }
-    if (g_str_equal(c->name, "origin300-two-chassis")) {
+    if (g_str_equal(c->name, "origin300.2-2")) {
         /* Hub-only routes property must return an error on Bedrock, not crash. */
         g_autoptr(QDict) routes = qtest_qmp(qts,
             "{'execute': 'qom-get', 'arguments': "
@@ -876,7 +822,7 @@ static void test_node_offsets(void)
 {
     MachineCase c = {
         .name = (char *)"origin300-two-chassis",
-        .args = (char *)"origin300,topology=origin300-two-chassis,nodes=2 "
+        .args = (char *)"origin300,nodes=2 "
                         "-cpu R14000 -smp 8 -m 1024M",
         .ip35 = true,
     };
@@ -926,25 +872,14 @@ static void test_node_offsets(void)
     }
 }
 
-static const TopologyExtra *topology_extra(const char *topology)
+static const LaunchExtra *launch_extra(const char *name)
 {
-    for (size_t i = 0; i < G_N_ELEMENTS(topology_extras); i++) {
-        if (g_str_equal(topology_extras[i].topology, topology)) {
-            return &topology_extras[i];
+    for (size_t i = 0; i < G_N_ELEMENTS(launch_extras); i++) {
+        if (g_str_equal(launch_extras[i].name, name)) {
+            return &launch_extras[i];
         }
     }
     return NULL;
-}
-
-/* Whether @a has more nodes, or as many and more processors, than @b. */
-static bool larger_configuration(QDict *a, QDict *b)
-{
-    int64_t a_nodes = qdict_get_int(a, "nodes");
-    int64_t b_nodes = qdict_get_int(b, "nodes");
-
-    return a_nodes > b_nodes ||
-           (a_nodes == b_nodes &&
-            qdict_get_int(a, "smp") > qdict_get_int(b, "smp"));
 }
 
 static bool boot_flash_is_ip35(QDict *configuration)
@@ -961,88 +896,81 @@ static bool boot_flash_is_ip35(QDict *configuration)
     return false;
 }
 
-static gint compare_names(gconstpointer a, gconstpointer b, gpointer unused)
-{
-    return strcmp(a, b);
-}
-
-/* Representative topologies for quick runs; thorough tests every one. */
-static const char * const quick_topologies[] = {
-    "fuel", "o2", "octane", "origin200-dual", "origin2000-deskside",
-    "origin300-two-chassis", "origin3200", "origin3900-ip53", "tezro-ip53",
+/* Representative machines for quick runs; thorough tests every one. */
+static const char * const quick_ids[] = {
+    "fuel.1", "o2.1.r10000-195mhz-1mb", "octane.1",
+    "origin200.2-2.r10000-180mhz-1mb", "origin2000-deskside.2-2-2-2",
+    "origin300.2-2", "origin3200.4-4.r12000-400mhz-8mb",
+    "origin3900.4-4-4-4.r16000-700mhz-8mb", "tezro.4.r16000-700mhz-4mb",
+    NULL
 };
 
-static bool topology_is_quick(const char *name)
+static gboolean is_value(gpointer key, gpointer value, gpointer wanted)
 {
-    for (size_t i = 0; i < G_N_ELEMENTS(quick_topologies); i++) {
-        if (g_str_equal(name, quick_topologies[i])) {
-            return true;
-        }
-    }
-    return false;
+    return value == wanted;
 }
 
-/* One case per described topology, from its largest configuration. */
+/*
+ * One case per number of node boards, with as many processors as fit, and
+ * one per other processor.
+ */
 static GPtrArray *described_cases(void)
 {
     QTestState *qts = qtest_init("-M none");
     g_autoptr(QList) configurations = sgi_query_configurations(qts);
-    g_autoptr(GHashTable) largest = g_hash_table_new_full(
-        g_str_hash, g_str_equal, g_free, NULL);
     g_autoptr(GHashTable) known = g_hash_table_new(g_str_hash, g_str_equal);
-    g_autoptr(GList) topologies = NULL;
+    g_autoptr(GHashTable) chosen = g_hash_table_new_full(
+        g_str_hash, g_str_equal, g_free, NULL);
     GPtrArray *cases = g_ptr_array_new();
     const QListEntry *entry;
 
     QLIST_FOREACH_ENTRY(configurations, entry) {
         QDict *c = qobject_to(QDict, qlist_entry_obj(entry));
-        const char *name = qdict_get_str(qdict_get_qdict(c, "topology"),
-                                         "name");
-        QDict *best = g_hash_table_lookup(largest, name);
+        QDict *processor = qdict_get_qdict(c, "processor");
+        const char *name = qdict_get_str(c, "name");
+        g_autofree char *kind = qdict_get_bool(processor, "default") ?
+            g_strdup_printf("%s %" PRId64, name, qdict_get_int(c, "nodes")) :
+            g_strdup_printf("%s %s", name, qdict_get_str(processor, "id"));
+        QDict *best = g_hash_table_lookup(chosen, kind);
 
-        /* The Indigo has no serial part; its tests cover its inputs. */
-        if (g_str_equal(qdict_get_str(c, "machine"), "indigo") ||
-            g_str_equal(qdict_get_str(c, "machine"), "indigo-r3000")) {
-            continue;
-        }
         g_hash_table_add(known, (gpointer)name);
-        if (!best || larger_configuration(c, best)) {
-            g_hash_table_insert(largest, g_strdup(name), c);
+        g_hash_table_add(known, (gpointer)qdict_get_str(c, "id"));
+        /* The Indigo has no serial part; its tests cover its inputs. */
+        if (!g_str_equal(name, "indigo") &&
+            (!best || qdict_get_int(c, "smp") > qdict_get_int(best, "smp"))) {
+            g_hash_table_insert(chosen, g_steal_pointer(&kind), c);
         }
     }
-    for (size_t i = 0; i < G_N_ELEMENTS(topology_extras); i++) {
-        if (!g_hash_table_contains(known, topology_extras[i].topology)) {
-            g_error("launch extra names topology %s, which the emulator "
-                    "does not describe", topology_extras[i].topology);
-        }
+    for (size_t i = 0; i < G_N_ELEMENTS(launch_extras); i++) {
+        g_assert_true(g_hash_table_contains(known, launch_extras[i].name));
     }
-    for (size_t i = 0; i < G_N_ELEMENTS(quick_topologies); i++) {
-        if (!g_hash_table_contains(known, quick_topologies[i])) {
-            g_error("quick topology %s is not described",
-                    quick_topologies[i]);
-        }
+    for (size_t i = 0; quick_ids[i]; i++) {
+        g_assert_true(g_hash_table_contains(known, quick_ids[i]));
     }
-    topologies = g_list_sort_with_data(g_hash_table_get_keys(largest),
-                                       compare_names, NULL);
-    for (GList *t = topologies; t; t = t->next) {
-        QDict *configuration = g_hash_table_lookup(largest, t->data);
-        const TopologyExtra *extra = topology_extra(t->data);
+    QLIST_FOREACH_ENTRY(configurations, entry) {
+        QDict *configuration = qobject_to(QDict, qlist_entry_obj(entry));
+        const char *name = qdict_get_str(configuration, "name");
+        const char *id = qdict_get_str(configuration, "id");
+        const LaunchExtra *extra = launch_extra(name);
         QDict *memory = qdict_get_qdict(configuration, "memory");
         MachineCase *c;
         const QListEntry *net;
 
         if (sgi_launch_is_thorough_only(qdict_get_int(configuration, "smp")) ||
-            (!g_test_slow() && !topology_is_quick(t->data))) {
+            (!g_test_slow() && !g_strv_contains(quick_ids, id)) ||
+            !g_hash_table_find(chosen, is_value, configuration)) {
             continue;
         }
         c = g_new0(MachineCase, 1);
-        c->name = g_strdup(t->data);
+        c->name = g_strdup(id);
         c->nodes = qdict_get_int(configuration, "nodes");
         c->ip35 = boot_flash_is_ip35(configuration);
         c->ip32 = g_str_has_prefix(qdict_get_str(configuration, "machine"), "o2");
         c->storage = extra && extra->storage;
         c->io9 = extra && extra->io9;
-        c->unmarked = extra && extra->unmarked;
+        c->unmarked = g_strv_contains(unmarked_machines, qdict_get_str(
+            configuration, "machine"));
+        c->checks_serial = case_checks_serial(name);
         QLIST_FOREACH_ENTRY(qdict_get_qlist(configuration, "networks"), net) {
             QDict *mac = qdict_get_qdict(qobject_to(QDict,
                                          qlist_entry_obj(net)), "mac");
@@ -1084,7 +1012,7 @@ static GPtrArray *described_cases(void)
  */
 static MachineCase slot_graphics_case = {
     .name = (char *)"origin2000-slot-graphics",
-    .args = (char *)"origin2000,topology=origin2000-rack,"
+    .args = (char *)"origin2000-rack,"
             "x-uncatalogued-graphics=on -cpu R10000 "
             "-smp 8 -m 256M "
             "-device sgi-mgras,slot=io2,board-record=on "

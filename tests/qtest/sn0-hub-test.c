@@ -328,7 +328,7 @@ static void hub_reset(void)
 static QTestState *qtest_init_dual_node(void)
 {
     return qtest_init(
-        "-M origin200,topology=origin200-dual -m 128M "
+        "-M origin200,nodes=2 -m 128M "
         "-smp 4");
 }
 
@@ -389,7 +389,7 @@ static void assert_dual_node_master_slave_sense(QTestState *qts)
 static void test_dual_node_master_slave_sense(const void *data)
 {
     QTestState *qts = qtest_init(
-        "-M origin200,topology=origin200-dual -m 128M "
+        "-M origin200,nodes=2 -m 128M "
         "-smp 4");
 
     sn0_program_nasid(qts, 1);
@@ -511,7 +511,7 @@ static void test_origin2000_slot_and_processor_identity(const void *data)
 static void test_origin2000_one_node_reads_node_slot_one(const void *data)
 {
     QTestState *qts = qtest_init(
-        "-M origin2000,topology=origin2000-deskside,nodes=1 -smp 2 -m 64M");
+        "-M origin2000-deskside,nodes=1 -smp 2 -m 64M");
 
     g_assert_cmphex(pi_cpu_readq(qts, 0, MD_SLOT_ID_USTAT) & MD_SLOT_ID_MASK,
                     ==, 7);
@@ -531,7 +531,7 @@ static void test_origin2000_one_node_reads_node_slot_one(const void *data)
 static void test_onyx2_deskside_reads_its_own_slot_bits(const void *data)
 {
     QTestState *qts = qtest_init(
-        "-M onyx2,topology=onyx2-deskside -smp 4 -m 128M");
+        "-M onyx2-deskside -smp 4 -m 128M");
     static const uint8_t expected[] = { 3, 3, 2, 2 };
 
     for (unsigned int cpu = 0; cpu < G_N_ELEMENTS(expected); cpu++) {
@@ -551,7 +551,7 @@ static void test_onyx2_deskside_reads_its_own_slot_bits(const void *data)
 static void test_origin2000_two_node_deskside(const void *data)
 {
     QTestState *qts = qtest_init(
-        "-M origin2000,topology=origin2000-deskside,nodes=2 -smp 4 -m 128M");
+        "-M origin2000-deskside,nodes=2 -smp 4 -m 128M");
     static const uint8_t expected[] = { 7, 7, 6, 6 };
     unsigned int node;
 
@@ -1137,7 +1137,7 @@ static void test_addressing_mode(const void *data)
 static void test_network_link_presence(const void *data)
 {
     QTestState *qts = qtest_init(
-        "-M origin200,topology=origin200-dual -m 128M "
+        "-M origin200,nodes=2 -m 128M "
         "-smp 4");
     unsigned int node;
 
@@ -1515,7 +1515,7 @@ static void test_the_search_reads_a_valid_identity(const void *data)
 static void test_each_hub_carries_its_own_identity(const void *data)
 {
     QTestState *qts = qtest_init(
-        "-M origin200,topology=origin200-dual -m 128M "
+        "-M origin200,nodes=2 -m 128M "
         "-smp 4");
     uint64_t node0, node1;
 
@@ -1802,7 +1802,7 @@ static void test_origin200_hub_holds_the_pimm_record(const void *data)
 static void test_dual_origin200_pimm_records_are_per_node(const void *data)
 {
     QTestState *qts = qtest_init(
-        "-M origin200,topology=origin200-dual -m 128M -smp 4");
+        "-M origin200,nodes=2 -m 128M -smp 4");
     uint8_t expected[64];
 
     sn0_program_nasid(qts, 1);
@@ -2281,7 +2281,7 @@ static void test_an_absent_processor_enable_reaches_no_processor(
     build_cpu_enable_heartbeat_image(image);
     path = sn0_image_write(image, "sn0-hub-absent-slice");
     qts = qtest_initf(
-        "-M origin2000,topology=origin2000-deskside,nodes=2,population=1:1 "
+        "-M origin2000-deskside,nodes=2,population=1:1 "
         "-smp 2 -m 128M -bios %s -accel tcg,thread=multi -S -no-shutdown",
         path);
     unlink(path);
@@ -4351,7 +4351,7 @@ static void test_onyx2_deskside_n1_has_no_midplane(const void *data)
 {
     uint64_t module_rom = ONEWIRE_FAMILY_DS2502 | (0x51454d555900ULL << 8);
     QTestState *qts = qtest_init(
-        "-M onyx2,topology=onyx2-deskside -smp 4 -m 128M -display none");
+        "-M onyx2-deskside -smp 4 -m 128M -display none");
     uint64_t roms[4];
 
     module_rom |= (uint64_t)onewire_crc8(module_rom, 7) << 56;
@@ -4933,7 +4933,7 @@ static void test_pi_pending_reaches_cpu_cause(const void *data)
         { PI_INT_PEND1, PI_INT_MASK1_A, PI_INT_MASK1_B, 70, 0x800 },
     };
     QTestState *qts = qtest_init(
-        "-M origin200,topology=origin200-dual -m 128M "
+        "-M origin200,nodes=2 -m 128M "
         "-smp 4");
 
     for (unsigned int phase = 0; phase < 2; phase++) {
@@ -5764,7 +5764,7 @@ static void test_llp_port_registers(const void *data)
 static void test_llp_port_error_clear_contract(const void *data)
 {
     QTestState *qts = qtest_init(
-        "-M origin200,topology=origin200-dual -m 128M "
+        "-M origin200,nodes=2 -m 128M "
         "-smp 4 "
         "-device sgi-hub-test,id=hub-errors,hub=/machine/node1/hub");
     const uint64_t node0 = HUB_BY_NODE;
@@ -7147,7 +7147,7 @@ static void bte_reset_write(GString *args, unsigned int cpu,
 static void test_bte_routing_follows_nasid(const void *data)
 {
     g_autoptr(GString) args = g_string_new(
-        "-M origin200,topology=origin200-dual -m 128M "
+        "-M origin200,nodes=2 -m 128M "
         "-smp 4");
     const uint64_t src = 0x00800000;
     const uint64_t dst = 0x00900000;
@@ -7329,7 +7329,7 @@ int main(int argc, char **argv)
                         "-M origin200",
                         test_a_node_with_no_link_reads_down);
     qtest_add_data_func("sn0/hub/a-one-node-origin2000-link-reads-down",
-                        "-M origin2000,topology=origin2000-deskside,nodes=1 -smp 2",
+                        "-M origin2000-deskside,nodes=1 -smp 2",
                         test_a_node_with_no_link_reads_down);
     qtest_add_data_func("sn0/hub/processor-number", NULL,
                         test_processor_number);

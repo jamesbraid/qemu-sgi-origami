@@ -361,7 +361,6 @@ bool sgi_graphics_check_pipe(SGIGraphicsPipes *pipes, DeviceState *dev,
     const char *machine = pipes->machine;
     const SGIModelTopology *t = pipes->topology;
     const SGIModelGraphics *g = pipes->graphics;
-    uint32_t nodes = pipes->nodes;
     const char *device = sgi_graphics_devices[family];
     const SGIModelGraphicsSlot *slot;
     const SGIModelGraphicsFamily *offer;
@@ -411,13 +410,6 @@ bool sgi_graphics_check_pipe(SGIGraphicsPipes *pipes, DeviceState *dev,
     }
     name = slot->name;
 
-    if (slot->requires && slot->requires->has_min_nodes &&
-        nodes < slot->requires->min_nodes) {
-        error_setg(errp, "%s: graphics slot %s of topology '%s' exists from "
-                   "nodes=%" PRIu32 ", and this machine fits %" PRIu32,
-                   machine, name, t->name, slot->requires->min_nodes, nodes);
-        return false;
-    }
     if (pipes->fitted->len >= g->max_pipes) {
         const SGIGraphicsFitted *first = g_ptr_array_index(pipes->fitted, 0);
 
@@ -672,7 +664,7 @@ static void sgi_graphics_fitted_free(gpointer data)
 }
 
 bool sgi_graphics_pipes_init(SGIGraphicsPipes *p, const char *machine,
-                             const SGIModelTopology *t, uint32_t nodes,
+                             const SGIModelTopology *t,
                              bool uncatalogued, Error **errp)
 {
     const SGIModelGraphicsSlot *slot;
@@ -681,7 +673,6 @@ bool sgi_graphics_pipes_init(SGIGraphicsPipes *p, const char *machine,
     p->machine = machine;
     p->topology = t;
     p->graphics = t ? t->graphics : NULL;
-    p->nodes = nodes;
     p->uncatalogued = uncatalogued;
     p->fitted = g_ptr_array_new_with_free_func(sgi_graphics_fitted_free);
     if (uncatalogued) {

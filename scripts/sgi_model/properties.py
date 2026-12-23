@@ -1,19 +1,15 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""The properties a machine takes beyond its topology and parts.
+"""The properties a machine takes beyond its size and fitted parts.
 
 PROPERTY_DEFINITIONS says once what each property is: its kind, the QEMU
 option that sets it, the part of the machine it describes and the limits
-on its value. `topology_properties` and `processor_properties` say which
-of them one topology takes, under which slot keys, and what QEMU does
-when they are absent.
+on its value. Which of them one machine takes, under which slot keys and
+with which default, depends on what is fitted: hw/mips/sgi/sgi-describe.c
+works it out.
 """
 
 from __future__ import annotations
-
-# Keep equal to SGI_POLL_SLEEP_DEFAULT_ON_CPUS in
-# include/hw/mips/sgi/sn-poll-sleep.h.
-POLL_SLEEP_DEFAULT_ON_CPUS = 128
 
 _TEXT = r"[!-+--~]+"          # printable, no space or comma
 _L1_REVISION = r"[0-9]+\.[0-9]+\.[0-9]+"
@@ -202,29 +198,11 @@ PROPERTY_DEFINITIONS: list[dict] = [
                 values=["dg5-2", "dg5-8", "dg5-2-gvo"]),
 ]
 
-# The firmware's own names for the switch values; a launch ORs the
-# ones it names.
-DIP_SWITCH_NAMES = {
-    "no-diag": 0x01, "heavy-diag": 0x02, "mfg-diag": 0x03, "verbose": 0x04,
-    "global-pod": 0x08, "local-pod": 0x10, "no-mem-pod": 0x18,
-    "default-env": 0x20, "bypass-io6": 0x40, "no-global-master": 0x80,
-}
-_DIP_SWITCH_NOTES = {
-    "no-diag": "skip the PROM's power-on diagnostics",
-    "global-pod": "stop in power-on diagnostics mode on a machine of several "
-                  "node boards, which arbitrates across its modules",
-    "local-pod": "stop in power-on diagnostics mode on a machine of one node "
-                 "board",
-}
-
-# Where each default comes from, and how well that is known. The mark is
-# the manual page's word for the fact, for the value a description shows.
-# DEFAULT_BASIS says where the value is read from; the properties page
-# prints it. A default whose value has no entry here is refused, so a new
-# default needs its basis written down or must be left out.
+# Where the value of each default is read from, for the properties page. A
+# default without an entry fails tests/qtest/sgi-machine-describe-test.
 DEFAULT_BASIS = {
     "board-id-word": (
-        "The topology's :term:`Bedrock` record in the model file, or for an Origin "
+        "The node's Bedrock record in the model file, or for an Origin "
         "3000 the board-id-word of the processor option it "
         "selects. The C-brick words are marked in "
         "hardware/bricks.rst; the other machines' in the board identity "
@@ -256,7 +234,7 @@ DEFAULT_BASIS = {
         "snippets print (hardware/hal1.rst). Software cannot tell the two "
         "apart."),
     "debug-switches": (
-        "The sgi-l1 device's own default; the stock :term:`PROM`'s read of the "
+        "The sgi-l1 device's own default; the stock PROM's read of the "
         "word is marked in hardware/l1.rst."),
     "password-clear-input": (
         "The level the release boot matrix and recent model runs use, 0, so "
@@ -306,224 +284,3 @@ DEFAULT_BASIS = {
         "(hardware/l1-l2-link.rst, which also lists the topologies the "
         "PROM has booted with one)."),
 }
-
-
-def default_provenance(machine: str, name: str, value: str) -> str:
-    """How well @value is known as @machine's default for property @name:
-    established, inferred, approximated, per DEFAULT_BASIS."""
-    if name == "board-id-word":
-        if machine == "origin3000":
-            # The 400 MHz row (2) and the 500 and 800 MHz PIMMs (1, 5) are
-            # model choices; the 600 MHz PIMM's 3 is inferred.
-            return {"1": "approximated", "2": "approximated",
-                    "3": "inferred", "5": "approximated"}[value]
-        return "approximated"
-    if name == "prid" and machine == "origin3000":
-        # The R14000 revisions are established for the part; the R12000's
-        # follows from the printed revision.
-        return {"0xf14": "established", "0xf24": "established",
-                "0xe35": "inferred"}[value]
-    if name in ("prid", "fpu-id", "rm-count"):
-        return "inferred"
-    if name == "io9-ethernet-first":
-        # One Usenet capture: observed, which this vocabulary lacks.
-        return "inferred"
-    if name == "aud1":
-        # A model choice: which board revision gives which revision is unknown.
-        return "approximated"
-    if name in ("flash-select", "flash-strap", "debug-switches",
-                "origin300-l1cmd-compat", "l1-controller", "l2-controller",
-                "gpu", "idle-detect", "poll-sleep", "timer-cpu-time"):
-        return "approximated"
-    # The state every working O2+ IRIX boot has used; the fitted one is unknown.
-    if name in ("password-clear-input", "rom-at29c040a-protection",
-                "rom-at29c040a-lower-lock",
-                "rom-at29c040a-upper-lock"):
-        return "approximated"
-    raise KeyError(f"no basis for the default of {name} on {machine}")
-
-
-# Every machine whose processors idle-detect can park.
-_MIPS_MACHINES = ("origin200", "origin2000", "onyx2", "origin300", "fuel",
-                  "origin3000", "origin350", "onyx350", "onyx4", "tezro",
-                  "octane", "octane2", "o2", "o2plus")
-
-# The boards whose identity records the L1 takes, one chassis-eeprom and one
-# board-eeprom each. A two-chassis Origin 300 has an L1 for each chassis; an
-# Onyx4's G2 brick has an L1 too, but no record of its own.
-_IDENTITY_RECORDS = {
-    "fuel": 1, "origin300": 2,
-    "origin350": 1, "onyx350": 1, "onyx4": 1, "tezro": 1,
-}
-
-
-def _slots(scope: str, keys: list[str], labels: list[str]) -> dict:
-    return {"scope": scope, "keys": keys, "labels": labels}
-
-
-def _use(name: str, **fields) -> dict:
-    return {"name": name, "required": fields.pop("required", False),
-            **fields}
-
-
-def _identity_records(machine: str, topology: dict) -> list[dict]:
-    """chassis-eeprom and board-eeprom, keyed by the boards that take one."""
-    count = _IDENTITY_RECORDS[machine]
-    if machine == "origin300":
-        count *= sum(controller["kind"] == "L1"
-                     for controller in topology["controllers"])
-    keys = [str(i) for i in range(count)]
-    labels = ["node 0 node-board"] if count == 1 else [
-        f"node {i // 2} {'node-board' if i % 2 == 0 else 'io-board'}"
-        for i in range(count)]
-    return [_use("chassis-eeprom", slots=_slots("board", keys, labels)),
-            _use("board-eeprom", slots=_slots("board", keys, labels))]
-
-
-def _spd_records(dimms_per_node: int, nodes: int) -> dict:
-    count = dimms_per_node * nodes
-    return _use("spd-eeprom", slots=_slots(
-        "dimm", [str(i) for i in range(count)],
-        [f"node {i // dimms_per_node} DIMM {i % dimms_per_node}"
-         for i in range(count)]))
-
-
-def _expansion_records(topology: dict) -> list[dict]:
-    keys = [str(record["controller_index"])
-            for record in topology.get("io_assemblies", [])
-            if record.get("kind") == "ORIGIN300_PCI_EXPANSION"]
-    if not keys:
-        return []
-    return [
-        _use("controller-brick-serial", slots=_slots(
-            "controller", keys, [f"expansion controller {k}" for k in keys])),
-        _use("controller-board-eeprom", slots=_slots(
-            "controller-component",
-            [f"{c}/{k}" for c in keys for k in range(4)],
-            [f"expansion controller {c} component {k}"
-             for c in keys for k in range(4)]))]
-
-
-def _dip_switches() -> dict:
-    return _use("dip-switches", choices=[
-        {"name": name, "value": value,
-         "description": _DIP_SWITCH_NOTES.get(
-             name, f"the firmware's {name} switch")}
-        for name, value in DIP_SWITCH_NAMES.items()])
-
-
-def _hex(value: int | None) -> dict:
-    return {} if value is None else {"default": f"{value:#x}"}
-
-
-def _rate(machine: str, uses: list[dict]) -> list[dict]:
-    for use in uses:
-        if "default" in use:
-            use["default-provenance"] = default_provenance(
-                machine, use["name"], use["default"])
-    return uses
-
-
-def processor_properties(machine: str, topology: dict,
-                         choice: dict) -> list[dict]:
-    """The properties whose presence or default depends on the fitted
-    processor @choice."""
-    assembly = choice["assembly"]
-    part = assembly["kind"]
-    uses = []
-    if topology["generation"] in ("SN1",):
-        # A PIMM brings its own board identity word.
-        board_id = choice.get("board_id_word")
-        if board_id is None:
-            board_id = topology["nodes"][0].get("bedrock", {}).get(
-                "board_id_word")
-        uses.append(_use("board-id-word", **(
-            {} if board_id is None else {"default": str(board_id)})))
-    if topology["generation"] in ("SN0", "SN1", "IP30"):
-        uses.append(_use("prid", **_hex(assembly.get("prid"))))
-        if part == "R12000":
-            uses.append(_use("fpu-id", **_hex(assembly.get("fpu_prid"))))
-    if topology["generation"] == "IP32" and part != "R12000":
-        # The R12000's word and its check stay big-endian.
-        uses.append(_use("big-endian"))
-    if topology["generation"] == "IP12":
-        uses.append(_use("aud1", default="off"))
-    return _rate(machine, uses)
-
-
-def topology_properties(machine: str, topology: dict,
-                        dimms_per_node: int, nodes: int, cpus: int,
-                        serial_lines: list[dict]
-                        ) -> tuple[list[dict], list[dict]]:
-    """The properties and property groups every processor of @topology
-    takes. @nodes and @cpus are the largest population's."""
-    generation = topology["generation"]
-    uses: list[dict] = []
-    groups: list[dict] = []
-    if generation == "SN0":
-        uses.append(_dip_switches())
-    elif generation == "SN1":
-        uses += [_use("bedrock-revision"), _use("l1-type-code"),
-                 _use("l1-revision")]
-    elif generation == "IP30":
-        flash = topology["nodes"][0]["flash"]
-        uses += [_use(name, default="on" if flash.get(name[6:]) else "off")
-                 for name in ("flash-select", "flash-strap")]
-    elif generation == "IP32":
-        uses += [_use("password-clear-input", default="0"),
-                 _use("rom-at29c040a-protection", default="disabled"),
-                 _use("rom-at29c040a-lower-lock", default="unlocked"),
-                 _use("rom-at29c040a-upper-lock", default="unlocked"),
-                 _use("identity-eprom-file"),
-                 _use("timer-cpu-time", default="off")]
-    if machine in ("origin300", "fuel"):
-        uses.append(_use("ioc3-subsystem-id"))
-    if machine in _IDENTITY_RECORDS:
-        uses += _identity_records(machine, topology)
-    if machine == "origin300":
-        uses += [_spd_records(dimms_per_node, nodes), _use("brick-serial"),
-                 _use("debug-switches", default="0"),
-                 _use("origin300-l1cmd-compat", default="off")]
-        uses += _expansion_records(topology)
-    elif machine == "fuel":
-        uses.append(_use("fuel-mac-eeprom"))
-        groups.append({"name": "fuel-node-records",
-                       "members": ["chassis-eeprom", "board-eeprom"],
-                       "rule": "all-or-none"})
-        for use in uses:
-            if use["name"] in groups[0]["members"]:
-                use["group"] = "fuel-node-records"
-    elif machine == "origin3000":
-        uses.append(_use("poll-sleep", default="on" if
-                         cpus >= POLL_SLEEP_DEFAULT_ON_CPUS else "off"))
-    elif machine == "altix3000":
-        uses.append(_use("io9-ethernet-first", default="off"))
-    elif machine == "prism":
-        # Entry 1 of the machine's l1-type-code list is the XG2N's.
-        uses.append(_use(
-            "l1-type-code", required=True, values=["94", "98", "108"],
-            slots=_slots("board", ["1"], ["XG2N module L1"])))
-    lines = {line.get("setting") for line in serial_lines}
-    if "l2-controller" in lines:
-        uses.append(_use("l2-controller", default="off"))
-    if "l1-controller" in lines:
-        uses.append(_use("l1-controller", default="behavioural"))
-    if topology["junk_uart"] != -1:
-        # Off unless a launch fits it, so there is no default to mark.
-        uses.append(_use("junk-uart"))
-    slots = (topology.get("graphics") or {}).get("slots", [])
-    pipe = next((slot["default"] for slot in slots if slot.get("default")),
-                {})
-    count = next((setting["value"] for setting in pipe.get("settings", [])
-                  if setting["name"] == "rm-count"), None)
-    if machine == "origin3000" and count is not None:
-        # The default pipe's raster managers; a pipe -device sets its own.
-        uses.append(_use("rm-count", default=count))
-    if any(family["family"] == "kona" for slot in slots
-           for family in slot["families"]):
-        # The power-up depth unless a launch asks, which has no name.
-        uses.append(_use("pixel-depth"))
-        uses.append(_use("display"))
-    if machine in _MIPS_MACHINES:
-        uses.append(_use("idle-detect", default="off"))
-    return _rate(machine, uses), groups

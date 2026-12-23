@@ -162,7 +162,7 @@ model choice, *approximation*.
 Two device properties set an initial value: ``initial-latch-set`` and
 ``initial-latch``. With ``initial-latch-set`` off, reset leaves both bytes
 unknown. With it on, reset loads ``initial-latch`` into both bytes and
-marks them valid. Both shipped topologies leave it off, so the latch is unknown
+marks them valid. The Origin 300 leaves it off, so the latch is unknown
 until the L1 writes it. The initial value is a model input, not a
 hardware reset value.
 
@@ -234,13 +234,13 @@ the processor-absence words described under
 Reset
 -----
 
-When controller start-up or main power is selected, the board interface
-and the L1 are both registered as resettable with the machine. Both
-shipped topologies select both. The BIC enters reset first and restores the initial latch. The
-L1 enters reset next and marks start-up pending. The write itself happens
-in the L1's hold phase, after all devices have entered reset, so the
-latch is written after it is cleared. A reset of the BIC alone restores the
-initial latch with no write. A reset of the L1 alone repeats the writes.
+When controller start-up or main power is selected, the board interface and
+the L1 are both registered as resettable with the machine. The Origin 300
+selects both. The BIC enters reset first and restores the initial latch. The
+L1 enters reset next and marks start-up pending. The write itself happens in
+the L1's hold phase, after all devices have entered reset, so the latch is
+written after it is cleared. A reset of the BIC alone restores the initial
+latch with no write. A reset of the L1 alone repeats the writes.
 
 Synthetic UART
 ==============

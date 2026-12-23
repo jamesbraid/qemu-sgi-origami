@@ -16,12 +16,13 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from sgi_model.model_composition import validate_initialization_policy
-from sgi_model import catalogue
+from sgi_model import describe
 from sgi_model.model_compile import CompileError, compile_model
-from sgi_model.model_emit import render_catalogue
+from sgi_model.model_emit import render_build
 from sgi_model.model_validation import check_schema, load_checked_system_model, schema
 from sgi_model.exceptions import ResolutionError
-from sgi_model.registry import PRODUCT_MODELS
+
+ONE_MODULE = ROOT / "scripts/tests/system-model-fixtures/one-module"
 
 
 class IP53RuntimeExportTests(unittest.TestCase):
@@ -74,8 +75,7 @@ class IP53RuntimeExportTests(unittest.TestCase):
         topology["pci_host_bridges"][0]["compatibility_profile"] = \
             "pic-rev3-bedrock"
         with self.assertRaisesRegex(CompileError, "qtest-only"):
-            render_catalogue([model], compiled=[topology],
-                             product_models={"origin350": model})
+            render_build(topology, "origin350")
 
     def test_r16000_identity_fields_are_limited_to_r16000_cpu(self):
         full_schema = schema(ROOT / "hw/mips/sgi/models")
@@ -114,11 +114,6 @@ class IP53RuntimeExportTests(unittest.TestCase):
                     model_schema=model_schema, variant=variant)
                 self.assertEqual(model["composition"]["product"], product)
 
-    @staticmethod
-    def rendered(models, product_models):
-        return catalogue.parse(render_catalogue(
-            models, product_models=product_models))
-
     def test_tezro_and_rack_compile_as_explicit_ip53_profiles(self):
         model_schema = schema(ROOT / "hw/mips/sgi/models")
         # Each Tezro interface board is a variant of the tezro composition,
@@ -131,7 +126,6 @@ class IP53RuntimeExportTests(unittest.TestCase):
             None: ("tezro-rack", "tezro-rack-ip53",
                    {"populations": [[1], [2], [4]], "pics": 1}),
         }
-        models = []
         for variant, (stem, name, facts) in expected.items():
             with self.subTest(name=name, variant=variant):
                 model = load_checked_system_model(
@@ -188,50 +182,24 @@ class IP53RuntimeExportTests(unittest.TestCase):
                     self.assertEqual(sum(
                         slot["assembly"] is not None
                         for slot in topology["nodes"][0]["cpu_slots"]), 1)
-                models.append(model)
-
-        product_models = {
-            product: load_checked_system_model(
-                ROOT / "hw/mips/sgi/models" / f"{filename}.yaml",
-                model_schema=model_schema)
-            for product, filename in PRODUCT_MODELS.items()
-        }
-        data = self.rendered(models, product_models)
-        # Every population of each board, and the two 800 MHz parts the
-        # four-processor boards also take.
-        self.assertEqual(
-            sorted((item["topology"]["name"], tuple(item["population"]))
-                   for item in catalogue.configurations(
-                       catalogue.machines(data))),
-            sorted([(name, tuple(population))
-                    for _stem, name, facts in expected.values()
-                    for population in facts["populations"]] +
-                   [("tezro-ip53", (4,))] * 2 +
-                   [("tezro-rack-ip53", (4,))] * 2),
-        )
-        tezro = [data["topologies"][name]["build"]
-                 for name in ("tezro-one-processor", "tezro-ip53")]
-        self.assertEqual([item.get("machine-default", False) for item in tezro],
-                         [False, True])
+                # Every population of the board, and the two 800 MHz parts the
+                # four-processor boards also take.
+                self.assertEqual(
+                    [size["smp"] for size in describe._sizes([topology])],
+                    [sum(population) for population in facts["populations"]])
+                self.assertEqual(
+                    len(describe.processors([topology])),
+                    1 if variant == "one-processor" else 3)
 
     def test_ip53_board_identity_projects_without_changing_origin300(self):
         model_schema = schema(ROOT / "hw/mips/sgi/models")
-        product_models = {
-            product: load_checked_system_model(
-                ROOT / "hw/mips/sgi/models" / f"{filename}.yaml",
-                model_schema=model_schema)
-            for product, filename in PRODUCT_MODELS.items()
-        }
         for filename, expected, l1_type in (
-                ("origin350.yaml", 0x2001, 0x37),
-                ("origin300.yaml", 0x8001, 0x34)):
-            with self.subTest(filename=filename):
+                (ROOT / "hw/mips/sgi/models/origin350.yaml", 0x2001, 0x37),
+                (ONE_MODULE / "origin300.yaml", 0x8001, 0x34)):
+            with self.subTest(filename=filename.name):
                 model = load_checked_system_model(
-                    ROOT / "hw/mips/sgi/models" / filename,
-                    model_schema=model_schema)
-                [record] = self.rendered(
-                    [model], product_models)["topologies"].values()
-                topology = record["build"]
+                    filename, model_schema=model_schema)
+                topology = render_build(compile_model(model), filename.stem)
                 word = topology["nodes"][0]["bedrock"]["board-id-word"]
                 self.assertEqual(word, expected)
                 controllers = topology["controllers"]
@@ -239,7 +207,7 @@ class IP53RuntimeExportTests(unittest.TestCase):
                 self.assertEqual(controllers[0]["kind"], "l1")
                 self.assertEqual(controllers[0]["l1"]["reported-type"],
                                  l1_type)
-                if filename == "origin350.yaml":
+                if filename.name == "origin350.yaml":
                     self.assertEqual((word >> 12) & 0xF, 2)
                     self.assertEqual(word & 0xFFF, 1)
                     self.assertEqual(topology["modules"][0]["nodes"], [0])
@@ -254,7 +222,7 @@ class IP53RuntimeExportTests(unittest.TestCase):
         self.assertEqual(experiment["machine"]["firmware_config"][
             "processor_reset_mode"], 0x009bad85)
         legacy = load_checked_system_model(
-            ROOT / "hw/mips/sgi/models/origin200.yaml",
+            ONE_MODULE / "origin200.yaml",
             model_schema=model_schema)
         invalid = copy.deepcopy(legacy)
         invalid["machine"]["firmware_config"]["processor_reset_mode"] = 0x009cad85

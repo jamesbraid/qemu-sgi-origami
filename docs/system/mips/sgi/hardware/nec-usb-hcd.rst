@@ -6,7 +6,7 @@
 NEC 1033:0035 and 1033:00e0: USB host controllers
 =================================================
 
-Used in the Onyx 350 (:ref:`sgi-ip35-onyx350`), both topologies. The
+Used in the Onyx 350 (:ref:`sgi-ip35-onyx350`), with either node board. The
 factory four-port USB card is read to carry these functions, *inferred*, and
 the catalogue places them at device 2 of the IO9 head, see
 :ref:`sgi-nec-usb-hcd-placement`.

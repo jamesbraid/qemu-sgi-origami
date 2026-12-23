@@ -4,7 +4,7 @@
 
     scripts/ci/sgi-docs-model-check.py [--root DIR] [--coverage]
 
-The pages state machine names, topologies, processor identification words,
+The pages state machine names, module types, processor identification words,
 reset mode words and which board goes in which machine. The catalogue
 (hw/mips/sgi/catalogue) is what the emulator builds, generated from the
 model inputs under hw/mips/sgi/models/. This reads the list-tables and
@@ -103,44 +103,61 @@ def plain(cell):
 
 class Catalogue:
     def __init__(self, data, model_names=()):
-        self.topologies = {name: t['build']
-                           for name, t in data['topologies'].items()}
-        self.processors = {name: t['describe']['processors']
-                           for name, t in data['topologies'].items()}
         self.machines = {m['name']: m for m in data['machines']}
-        # Every name a page may use for a machine, topology or composition.
-        self.known = (set(self.machines) | set(self.topologies) |
-                      set(model_names))
+        self.aliases = {alias: self.machines[name]
+                        for alias, name in catalogue.ALIASES.items()
+                        if name in self.machines}
+        self.modules = {name: item['records']
+                        for name, item in data['modules'].items()}
+        self.builds = {name: [item['build']]
+                       for name, item in data['builds'].items()}
+        # Every name a page may use for a machine, module or composition;
+        # a fixed configuration of a machine has no name in the interface.
+        self.known = ((set(model_names) - set(self.builds)) |
+                      set(self.machines) | set(self.modules) |
+                      set(self.aliases))
 
-    def topology_names(self, name):
-        """Topologies a machine type or a topology name stands for."""
-        if name in self.machines:
-            return self.machines[name]['topologies']
-        return [name] if name in self.topologies else []
+    def boards(self, name):
+        """The build records a machine type's parts come from."""
+        machine = self.machines.get(name, {})
+        return [record for item in machine.get('builds', ())
+                for record in self.builds[item]] + [
+                    record for item in machine.get('modules', ())
+                    for record in self.modules[item]]
 
-    def topologies_of(self, name):
-        return [self.topologies[t] for t in self.topology_names(name)]
-
-    def default_topology(self, machine):
-        return self.machines[machine].get('default-topology')
+    def options(self, name):
+        """The CPU assemblies a machine can fit, with their counts if the
+        record gives any."""
+        ids = {p['id'] for p in self.machines[name]['processors']}
+        for t in self.boards(name):
+            fitted = [slot['assembly'] for node in t.get('nodes', [])
+                      for slot in node.get('cpu-slots', [])
+                      if 'assembly' in slot]
+            for option in [*({'assembly': a} for a in fitted),
+                           *t.get('processor-options', [])]:
+                if option['assembly']['id'] in ids:
+                    yield option
 
     def assemblies(self, name):
-        """The CPU assemblies a machine or topology can fit."""
-        out = []
-        for t in self.topologies_of(name):
-            for node in t.get('nodes', []):
-                for slot in node.get('cpu-slots', []):
-                    if 'assembly' in slot:
-                        out.append(slot['assembly'])
-            for option in t.get('processor-options', []):
-                if 'assembly' in option:
-                    out.append(option['assembly'])
-        return out
+        return [option['assembly'] for option in self.options(name)]
+
+    def default_boards(self, name):
+        """The build record a machine starts from: the first that takes the
+        processor it comes with."""
+        ident = self.machines[name]['processors'][0]['id']
+        for t in self.boards(name):
+            ids = {slot['assembly']['id'] for node in t.get('nodes', [])
+                   for slot in node.get('cpu-slots', [])
+                   if 'assembly' in slot}
+            ids |= {option['assembly']['id']
+                    for option in t.get('processor-options', [])}
+            if ident in ids:
+                return t
+        return {}
 
     def parts(self, name):
-        """The CPU types a machine or topology takes."""
-        return {p['cpu-type'] for t in self.topology_names(name)
-                for p in self.processors[t]}
+        """The CPU types a machine takes."""
+        return {p['cpu-type'] for p in self.machines[name]['processors']}
 
 
 def machine_of(cat, display):
@@ -173,45 +190,7 @@ def check_machine_names(table, cat):
             if NAME.fullmatch(word) and word not in cat.known and \
                     re.match(r'(origin|onyx|octane|fuel|tezro|o2)', word):
                 out.append(f'{table.page}:{line}: ``{word}`` is not a '
-                           f'machine, topology or composition in the model')
-    return out
-
-
-def check_topology_column(table, cat):
-    """Topologies listed beside a machine belong to it; "default" holds."""
-    out = []
-    column = 1
-    for line, cells in table.rows:
-        machines = [w for w in literals(cells[0]) if w in cat.machines]
-        if not machines:
-            continue
-        machine = machines[0]
-        text = cells[column]
-        listed = []
-        for m in LITERAL.finditer(text):
-            word = m.group(1)
-            if not NAME.fullmatch(word):
-                continue
-            listed.append(word)
-            belongs = cat.topology_names(machine)
-            if word not in belongs:
-                out.append(f'{table.page}:{line}: ``{word}`` is listed '
-                           f'under ``{machine}`` but the model has '
-                           f'{", ".join(belongs)}')
-        default = cat.default_topology(machine)
-        if listed and default:
-            if '(default)' in text:
-                marked = re.search(r'``([^`]+)``\s*\(default\)', text)
-                if marked and marked.group(1) != default:
-                    out.append(f'{table.page}:{line}: page makes '
-                               f'``{marked.group(1)}`` the default '
-                               f'topology of ``{machine}``, model has '
-                               f'``{default}``')
-            elif 'default first' in ' '.join(table.header):
-                if listed[0] != default:
-                    out.append(f'{table.page}:{line}: page lists '
-                               f'``{listed[0]}`` first for ``{machine}``, '
-                               f'model default is ``{default}``')
+                           f'machine, module or composition in the model')
     return out
 
 
@@ -219,8 +198,7 @@ def check_default_cpu(table, cat):
     """The default -cpu column names the parts the listed machines fit."""
     out = []
     for line, cells in table.rows:
-        machines = [w for w in literals(cells[0])
-                    if w in cat.machines or w in cat.topologies]
+        machines = [w for w in literals(cells[0]) if w in cat.machines]
         if not machines:
             continue
         named = {p for p in PARTS if p in cells[-1]}
@@ -276,9 +254,10 @@ def check_processor_options(table, cat):
     """The processor= table: part, revision, PRId, cache and mode word."""
     out = []
     options = {}
-    for t in cat.topologies.values():
-        for option in t.get('processor-options', []):
-            options[option['assembly']['id']] = option
+    for machine in cat.machines:
+        for option in cat.options(machine):
+            if 'cpus-per-node' in option:
+                options[option['assembly']['id']] = option
     for line, cells in table.rows:
         ident = (literals(cells[0]) or [''])[0]
         if ident not in options:
@@ -339,10 +318,9 @@ def check_ip35_identity(table, cat):
         machine = machine_of(cat, cells[0])
         if not machine:
             continue
-        topology = cat.topologies[cat.default_topology(machine) or
-                                  cat.topology_names(machine)[0]]
-        l1 = (topology.get('controllers') or [{}])[0].get('l1', {})
-        firmware = topology.get('ip35-firmware', {})
+        boards = cat.default_boards(machine)
+        l1 = (boards.get('controllers') or [{}])[0].get('l1', {})
+        firmware = boards.get('ip35-firmware', {})
         cpu_findings_row(out, table, line, f'L1 type of {cells[0]}',
                          hexes(cells[2]), {l1.get('reported-type')})
         doc_rev = cells[3].strip()
@@ -362,8 +340,7 @@ def check_ip53_inputs(table, cat):
     """Clock, cache and reset mode word of the IP53 and IP59 machines."""
     out = []
     for line, cells in table.rows:
-        names = [w for w in literals(cells[0])
-                 if w in cat.machines or w in cat.topologies]
+        names = [w for w in literals(cells[0]) if w in cat.machines]
         if not names:
             continue
         assemblies = cat.assemblies(names[0])
@@ -393,15 +370,13 @@ def fmt_set(values):
 
 
 def graphics_devices(cat):
-    """Map each graphics device to the machine and topology names offering it."""
+    """Map each graphics device to the machines offering it."""
     out = {}
-    machine_of_topology = {t: m for m in cat.machines
-                           for t in cat.topology_names(m)}
-    for name, t in cat.topologies.items():
-        for slot in t.get('graphics', {}).get('slots', []):
-            for family in slot.get('families', []):
-                names = out.setdefault(family['device'], set())
-                names.update({name, machine_of_topology[name]})
+    for name in cat.machines:
+        for t in cat.boards(name):
+            for slot in t.get('graphics', {}).get('slots', []):
+                for family in slot.get('families', []):
+                    out.setdefault(family['device'], set()).add(name)
     return out
 
 
@@ -413,9 +388,7 @@ def check_graphics_boards(table, cat):
         device = (literals(cells[1]) or [''])[0]
         if device not in devices:
             continue
-        listed = [w for w in literals(cells[2])
-                  if w in cat.known and (w in cat.machines or
-                                         w in cat.topologies)]
+        listed = [w for w in literals(cells[2]) if w in cat.machines]
         # "only on request" names a board a user adds with -device; the
         # catalogue lists the boards a machine offers, so it cannot confirm
         # that.
@@ -432,9 +405,8 @@ def check_graphics_boards(table, cat):
         rest = re.sub(r'only on request|and|[,;\s]', '', rest)
         if not rest:
             for name in sorted(devices[device]):
-                if name in cat.machines and name not in listed and \
-                        not any(t in listed for t in
-                                cat.topology_names(name)):
+                # A brick with graphics fits any machine made of bricks.
+                if 'builds' in cat.machines[name] and name not in listed:
                     out.append(f'{table.page}:{line}: the model offers '
                                f'``{device}`` on ``{name}``, which the '
                                f'Machines column does not list')
@@ -448,11 +420,8 @@ def header_is(table, *words):
 
 HANDLERS = (
     ('machine names', lambda t: plain(t.header[0]) in (
-        'Machine', 'Machines', 'Products', 'Machine and topology',
-        'Selection'), check_machine_names),
-    ('topologies of a machine', lambda t: header_is(
-        t, 'Machine') and len(t.header) > 1 and
-        plain(t.header[1]).startswith('Topologies'), check_topology_column),
+        'Machine', 'Machines', 'Products', 'Selection'),
+     check_machine_names),
     ('default -cpu', lambda t: plain(t.header[-1]) == 'Default -cpu',
      check_default_cpu),
     ('CPU type to machines', lambda t: header_is(t, 'CPU type', 'Machines'),
@@ -467,47 +436,54 @@ HANDLERS = (
         t, 'Product', 'Board word', 'L1 type', 'L1 revision'),
      check_ip35_identity),
     ('IP53 inputs', lambda t: header_is(
-        t, 'Machine and topology', 'Processors', 'Memory', 'Cache each',
+        t, 'Machine', 'Processors', 'Memory', 'Cache each',
         'Reset mode'), check_ip53_inputs),
     ('graphics boards', lambda t: header_is(
         t, 'Board', 'QEMU device', 'Machines'), check_graphics_boards),
 )
 
-# A machine on a command line: -M NAME[,topology=T...] in a literal.
-COMMAND = re.compile(r'-M\s+([a-z][a-z0-9-]*)((?:,[a-z-]+=[A-Za-z0-9._-]+)*)')
+# A machine on a command line: -M NAME[,option=value...] in a literal.
+COMMAND = re.compile(
+    r'-M\s+([a-z][a-z0-9-]*)((?:,[a-z0-9.-]+=[A-Za-z0-9._:/-]+)*)')
 
 
 def check_commands(page, text, cat):
-    """Machine and topology names on documented -M command lines."""
+    """Names of machines, processors and modules on documented -M command
+    lines."""
     out = []
     for n, line in enumerate(text.split('\n'), 1):
         for m in COMMAND.finditer(line):
             machine, options = m.group(1), m.group(2)
             if machine == 'none':
                 continue
-            if machine not in cat.machines:
+            entry = cat.machines.get(machine, cat.aliases.get(machine))
+            if not entry:
                 out.append(f'{page}:{n}: "-M {machine}" names no machine '
                            f'the model offers')
                 continue
-            topology = re.search(r',topology=([A-Za-z0-9-]+)', options)
-            if topology:
-                belongs = cat.topology_names(machine)
-                if topology.group(1) not in belongs and \
-                        topology.group(1) != 'help':
-                    out.append(f'{page}:{n}: topology '
-                               f'``{topology.group(1)}`` is not one of '
-                               f'``{machine}``\'s topologies: '
-                               f'{", ".join(sorted(belongs))}')
+            has = {'processor': {p['id'] for p in entry['processors']},
+                   'module': set(entry.get('modules', ()))}
+            for key, value in re.findall(r',([^=]+)=([^,]+)', options):
+                what = 'module' if re.fullmatch(r'modules\.\d+\.type', key) \
+                    else key
+                if what in has and value not in has[what] | {'help'}:
+                    out.append(f'{page}:{n}: ``{machine}`` takes no {what} '
+                               f'``{value}``; it takes '
+                               f'{", ".join(sorted(has[what])) or "none"}')
+                elif what == 'topology':
+                    out.append(f'{page}:{n}: no machine has a topology '
+                               f'option')
     return out
 
 
 MACHINE_WORDS = re.compile(
-    r'``([a-z][a-z0-9-]*)``\s+(?:machine|topology)\b(?!\s+option)'
-    r'|\b(?:machine|topology)\s+``([a-z][a-z0-9-]*)``')
+    r'``([a-z][a-z0-9-]*)``\s+(?:machine|topology|topologies|module)\b'
+    r'(?!\s+option)'
+    r'|\b(?:machine|topology|module)\s+``([a-z][a-z0-9-]*)``')
 
 
 def check_prose_names(page, text, cat):
-    """Literals the text calls a machine or topology exist in the model."""
+    """Literals the text calls a machine or module exist in the model."""
     out = []
     for n, line in enumerate(text.split('\n'), 1):
         for m in MACHINE_WORDS.finditer(line):
@@ -515,40 +491,7 @@ def check_prose_names(page, text, cat):
             if word not in cat.known and re.match(
                     r'(origin|onyx|octane|fuel|tezro|o2)', word):
                 out.append(f'{page}:{n}: ``{word}`` is called a machine or '
-                           f'topology but is not in the model')
-    return out
-
-
-TOPOLOGY_WORDS = re.compile(
-    r'``([a-z][a-z0-9-]*)``(?:,? and ``[a-z][a-z0-9-]*``)*'
-    r'\s+(?:(?:is|are) an? |(?:is|are) the )?topolog(?:y|ies)\b'
-    r'(?!\s+option)'
-    r'|\btopology\s+``([a-z][a-z0-9-]*)``')
-
-
-def check_topology_names(page, text, cat):
-    """A literal the text calls a topology is a topology the catalogue
-    offers, not a machine, a reference composition or a layer name.
-    The text is joined across line breaks so a wrapped phrase counts."""
-    out = []
-    joined = re.sub(r'[ \t]*\n[ \t]*', ' ', text)
-    breaks = [m for m in re.finditer(r'[ \t]*\n[ \t]*', text)]
-    shifts = [(m.start(), m.end()) for m in breaks]
-    cuts = []
-    delta = 0
-    for a, b in shifts:
-        cuts.append(a - delta)
-        delta += (b - a) - 1
-    for m in TOPOLOGY_WORDS.finditer(joined):
-        line = 1 + sum(1 for c in cuts if c < m.start())
-        for word in LITERAL.findall(m.group(0)):
-            if word in cat.topologies or word == 'help' or \
-                    not re.match(r'(origin|onyx|octane|fuel|tezro|o2)',
-                                 word):
-                continue
-            out.append(f'{page}:{line}: ``{word}`` is called a topology '
-                       f'but the catalogue offers no topology of that '
-                       f'name')
+                           f'module but is not in the model')
     return out
 
 
@@ -568,7 +511,6 @@ def check_pages(pages, cat, covered=None):
                         covered.append((label, page, table.line))
         out += check_commands(page, text, cat)
         out += check_prose_names(page, text, cat)
-        out += check_topology_names(page, text, cat)
     return out
 
 

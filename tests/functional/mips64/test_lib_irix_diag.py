@@ -521,7 +521,7 @@ class LaunchArgsTests(unittest.TestCase):
 
             def pair(firmware, populations, _scratch):
                 calls.append(('pair', firmware, populations))
-                return 'origin300,topology=origin300-two-chassis', [
+                return 'origin300,nodes=2', [
                     '-accel', 'a', '-cpu', 'c', '-smp', '8', '-m', '1024M',
                     '-drive', 'if=pflash,index=1']
 
@@ -539,7 +539,7 @@ class LaunchArgsTests(unittest.TestCase):
             ('one', '/a/prom', 4),
             ('one', '/a/prom', 2),
             ('pair', '/a/prom', (4, 4))])
-        self.assertIn('topology=origin300-two-chassis', machine)
+        self.assertIn('nodes=2', machine)
         self.assertEqual(argv[argv.index('-smp') + 1], '8')
         self.assertEqual(argv[argv.index('-m') + 1], '1024')
         self.assertIn('if=pflash,index=1', argv)

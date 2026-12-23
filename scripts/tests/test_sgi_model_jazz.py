@@ -13,6 +13,14 @@ from sgi_model.model_validation import load_checked_system_model, schema
 MODELS = pathlib.Path(__file__).resolve().parents[2] / "hw/mips/sgi/models"
 
 
+def described(machine, build=None):
+    """What the catalogue says of @machine, built as @build."""
+    data = catalogue.parse(render_qemu_inputs(MODELS))
+    [entry] = [m for m in data["machines"] if m["name"] == machine]
+    record = data["builds"][build or machine]
+    return {**entry, **record["parts"], "build": record["build"]}
+
+
 class JazzCatalogueTests(unittest.TestCase):
     def model(self):
         return load_checked_system_model(MODELS / "magnum.yaml",
@@ -29,13 +37,9 @@ class JazzCatalogueTests(unittest.TestCase):
         self.assertEqual(node["flash"]["size"], 262144)
 
     def test_description(self):
-        data = catalogue.parse(render_qemu_inputs(MODELS))
-        self.assertEqual(
-            [m for m in data["machines"] if m["name"] == "magnum"],
-            [{"name": "magnum", "target": "mips64el",
-              "default-topology": "magnum", "topologies": ["magnum"]}])
-        topology = data["topologies"]["magnum"]["describe"]
-        self.assertEqual(topology["populations"], [[1]])
+        topology = described("magnum")
+        self.assertEqual(topology["target"], "mips64el")
+        self.assertEqual(topology["sizes"], [{"smp": 1, "nodes": 1}])
         [processor] = topology["processors"]
         self.assertEqual(processor["cpu-type"], "R4000")
         self.assertEqual(processor["memory"], {
@@ -71,7 +75,6 @@ class JazzCatalogueTests(unittest.TestCase):
             "default": True, "required": False,
             "mac": {"derived": True, "emu-id-prefix": "52:54:00"}}])
         self.assertEqual(topology["properties"], [])
-        self.assertNotIn("properties", processor)
 
     def test_fixed_inventory_and_population_are_required(self):
         for identifier in ("rc4030", "esp", "nvram", "ethernet", "serial-b"):

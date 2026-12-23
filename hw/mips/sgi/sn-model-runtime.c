@@ -1,23 +1,16 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * Validate machine endpoints, resolve a machine selection to the catalogue
- * topology it builds, and project structural population views.
+ * Validate machine endpoints, project structural population views and fit a
+ * chosen processor.
  */
 #include "qemu/osdep.h"
 #include "qapi/error.h"
+#include "qapi/clone-visitor.h"
+#include "qapi/qapi-visit-sgi-topologies.h"
 #include "qapi/util.h"
 #include "qemu/cutils.h"
 #include "hw/mips/sgi/sgi-machines.h"
 #include "hw/nvram/sgi-elsc-nvram.h"
-
-/* The @index'th element of a QAPI list, which the caller has range-checked. */
-#define SGI_MODEL_NTH(list, index) ({                                  \
-    typeof_strip_qual(list) nth_ = (list);                              \
-    for (size_t i_ = 0; i_ < (index); i_++) {                           \
-        nth_ = nth_->next;                                              \
-    }                                                                   \
-    nth_->value;                                                        \
-})
 
 static bool sgi_model_check_xio_cables(const SGIModelTopology *t,
                                        Error **errp);
@@ -644,6 +637,33 @@ static bool sgi_model_check_row(const SGIModelTopology *t,
     return true;
 }
 
+/* The XIO slot a pipe in @slot goes in, or NULL for one on another bus. */
+static const char *sgi_model_graphics_place(const SGIModelGraphicsSlot *slot)
+{
+    const SGIModelGraphicsPropertyList *p = slot->placement;
+
+    while (p && !g_str_equal(p->value->name, "slot")) {
+        p = p->next;
+    }
+    return p ? p->value->value : NULL;
+}
+
+/* Whether @t has an XIO slot, empty or holding its own board, @label. */
+static bool sgi_model_has_place(const SGIModelTopology *t, const char *label)
+{
+    for (const SGIModelXioSlotList *s = t->xio_slots; s; s = s->next) {
+        if (g_str_equal(s->value->label, label)) {
+            return true;
+        }
+    }
+    for (const SGIModelIoBoardList *b = t->io_boards; b; b = b->next) {
+        if (b->value->label && g_str_equal(b->value->label, label)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /*
  * The view shares every record it keeps unchanged with the catalogue
  * (nodes, Routers, Crossbows, boards, controllers) and copies only those
@@ -759,10 +779,7 @@ static SGIModelTopology *sgi_model_build_view(const SGIModelTopology *t,
     view->ip35_firmware = t->ip35_firmware;
     view->has_processor_options = t->has_processor_options;
     view->processor_options = t->processor_options;
-    view->graphics = t->graphics;
     view->ip53_runtime = t->ip53_runtime;
-    view->has_machine_default = t->has_machine_default;
-    view->machine_default = t->machine_default;
     view->board = t->board;
     view->console = node_map[t->console];
     view->junk_uart = sgi_model_kept(node_map, node_total, t->junk_uart) ?
@@ -977,6 +994,23 @@ static SGIModelTopology *sgi_model_build_view(const SGIModelTopology *t,
         }
     }
 
+    if (t->graphics) {
+        SGIModelGraphicsSlotList **tail;
+        const SGIModelGraphicsSlotList *slot;
+
+        view->graphics = g_memdup2(t->graphics, sizeof(*t->graphics));
+        view->graphics->slots = NULL;
+        tail = &view->graphics->slots;
+        for (slot = t->graphics->slots; slot; slot = slot->next) {
+            const char *place = sgi_model_graphics_place(slot->value);
+
+            if (!place || !sgi_model_has_place(t, place) ||
+                sgi_model_has_place(view, place)) {
+                QAPI_LIST_APPEND(tail, slot->value);
+            }
+        }
+    }
+
     /* The view's own one row, in its own positions. */
     own = g_new0(SGIModelNodePopulation, 1);
     {
@@ -1033,206 +1067,60 @@ const SGIModelTopology *sgi_model_population_view(
     return view;
 }
 
-const SGIModelNodePopulation *sgi_model_find_population(
-    const SGIModelTopology *t, unsigned int nodes)
+static void sgi_model_fit_node(SGIModelNode *node,
+                               const SGIModelProcessorOption *option)
 {
-    const SGIModelNodePopulationList *entry;
+    bool fitted = false;
 
-    for (entry = t->node_populations; entry; entry = entry->next) {
-        if (QAPI_LIST_LENGTH(entry->value->nodes) == nodes) {
-            return entry->value;
+    /* Every slot that holds a processor gets this one. */
+    for (SGIModelCpuSlotList *slot = node->cpu_slots; slot;
+         slot = slot->next) {
+        if (slot->value->assembly) {
+            qapi_free_SGIModelProcessor(slot->value->assembly);
+            slot->value->assembly = QAPI_CLONE(SGIModelProcessor,
+                                               option->assembly);
+            fitted = true;
         }
     }
-    return NULL;
-}
-
-const SGIModelNodePopulation *sgi_model_default_population(
-    const SGIModelTopology *t)
-{
-    const SGIModelNodePopulationList *entry;
-    const SGIModelNodePopulation *largest = NULL;
-
-    for (entry = t->node_populations; entry; entry = entry->next) {
-        if (!largest || QAPI_LIST_LENGTH(entry->value->nodes) >
-                        QAPI_LIST_LENGTH(largest->nodes)) {
-            largest = entry->value;
-        }
-    }
-    return largest;
-}
-
-/* "1, 2, 3 or 4": a chassis's accepted node counts, for a refusal. */
-static char *sgi_model_accepted_node_counts(const SGIModelTopology *t)
-{
-    GString *out = g_string_new(NULL);
-    const SGIModelNodePopulationList *entry;
-
-    for (entry = t->node_populations; entry; entry = entry->next) {
-        if (out->len) {
-            g_string_append(out, entry->next ? ", " : " or ");
-        }
-        g_string_append_printf(out, "%zu",
-                               QAPI_LIST_LENGTH(entry->value->nodes));
-    }
-    return g_string_free(out, false);
-}
-
-const SGIModelTopology *sgi_model_resolve_population(
-    const SGIModelTopology *chassis, unsigned int nodes, Error **errp)
-{
-    const SGIModelNodePopulation *row;
-
-    if (!sgi_model_check_runtime_endpoints(chassis, errp)) {
-        return NULL;
-    }
-    row = nodes ? sgi_model_find_population(chassis, nodes) :
-        sgi_model_default_population(chassis);
-    if (!row) {
-        g_autofree char *counts = sgi_model_accepted_node_counts(chassis);
-
-        error_setg(errp, "topology '%s' fits %s node board%s, not %u",
-                   chassis->name, counts,
-                   g_str_equal(counts, "1") ? "" : "s", nodes);
-        return NULL;
-    }
-    if (row->grade == SGI_MODEL_EVIDENCE_GRADE_UNKNOWN) {
-        size_t count = QAPI_LIST_LENGTH(row->nodes);
-
-        error_setg(errp, "topology '%s' with %zu node board%s rests on "
-                   "evidence that does not settle its wiring; it is not "
-                   "built", chassis->name, count, count == 1 ? "" : "s");
-        return NULL;
-    }
-    return sgi_model_population_view(chassis, row, errp);
-}
-
-const SGIModelProcessorOption *sgi_model_find_processor_option(
-    const SGIModelTopology *t, const char *id, Error **errp)
-{
-    const SGIModelProcessorOptionList *entry;
-    GString *ids;
-
-    for (entry = t->processor_options; entry; entry = entry->next) {
-        if (g_str_equal(entry->value->assembly->id, id)) {
-            return entry->value;
-        }
-    }
-    if (!t->processor_options) {
-        error_setg(errp, "topology '%s' offers no processor choice", t->name);
-        return NULL;
-    }
-    ids = g_string_new(NULL);
-    for (entry = t->processor_options; entry; entry = entry->next) {
-        g_string_append_printf(ids, "%s%s", ids->len ? ", " : "",
-                               entry->value->assembly->id);
-    }
-    error_setg(errp, "topology '%s' offers no processor '%s'; it offers %s",
-               t->name, id, ids->str);
-    g_string_free(ids, true);
-    return NULL;
-}
-
-/*
- * A node whose fitted processors @option replaces: every slot that holds
- * one gets the option's assembly, so the board's slots stay as wired.
- */
-static SGIModelNode *sgi_model_fit_node(const SGIModelNode *node,
-                                        const SGIModelProcessorOption *option)
-{
-    SGIModelProcessor *fitted = option->assembly;
-    SGIModelNode *copy = g_memdup2(node, sizeof(*node));
-    SGIModelCpuSlotList **tail;
-    const SGIModelCpuSlotList *entry;
-
     /* A C-brick's PIMM sets the board identity its Bedrock reports. */
-    if (option->has_board_id_word && node->bedrock) {
-        copy->bedrock = g_memdup2(node->bedrock, sizeof(*node->bedrock));
-        copy->bedrock->has_board_id_word = true;
-        copy->bedrock->board_id_word = option->board_id_word;
+    if (fitted && option->has_board_id_word && node->bedrock) {
+        node->bedrock->has_board_id_word = true;
+        node->bedrock->board_id_word = option->board_id_word;
     }
-    copy->cpu_slots = NULL;
-    tail = &copy->cpu_slots;
-    for (entry = node->cpu_slots; entry; entry = entry->next) {
-        SGIModelCpuSlot *slot = g_memdup2(entry->value, sizeof(*slot));
-
-        if (slot->assembly) {
-            slot->assembly = fitted;
-        }
-        QAPI_LIST_APPEND(tail, slot);
-    }
-    return copy;
 }
 
-const SGIModelTopology *sgi_model_fit_processor_option(
-    const SGIModelTopology *view, const SGIModelProcessorOption *option)
+void sgi_model_fit_processor_option(SGIModelTopology *t,
+                                    const SGIModelProcessorOption *option)
 {
-    SGIModelTopology *fitted = g_memdup2(view, sizeof(*view));
-    SGIModelProcessor *assembly = option->assembly;
-    const SGIModelNodeList *node;
-    const SGIModelControllerList *controller;
-    SGIModelNodeList **node_tail = &fitted->nodes;
-    SGIModelControllerList **controller_tail = &fitted->controllers;
-
-    fitted->nodes = NULL;
-    for (node = view->nodes; node; node = node->next) {
-        const SGIModelCpuSlotList *slot = node->value->cpu_slots;
-        bool replaced = false;
-
-        for (; slot; slot = slot->next) {
-            replaced |= slot->value->assembly != NULL;
-        }
-        QAPI_LIST_APPEND(node_tail, replaced ?
-                         sgi_model_fit_node(node->value, option) :
-                         node->value);
+    for (SGIModelNodeList *node = t->nodes; node; node = node->next) {
+        sgi_model_fit_node(node->value, option);
     }
-
-    if (option->has_firmware_word && view->ip35_firmware) {
-        SGIModelIp35FirmwareConfig *firmware =
-            g_memdup2(view->ip35_firmware, sizeof(*firmware));
-
-        firmware->cpu_mode_word = option->firmware_word;
-        fitted->ip35_firmware = firmware;
+    if (option->has_firmware_word && t->ip35_firmware) {
+        t->ip35_firmware->cpu_mode_word = option->firmware_word;
     }
-
     /* An L1's CPU context repeats the flash word and the processor clock. */
-    fitted->controllers = NULL;
-    for (controller = view->controllers; controller;
-         controller = controller->next) {
-        SGIModelController *copy = controller->value;
+    for (SGIModelControllerList *c = t->controllers; c; c = c->next) {
+        SGIModelL1CPUContext *context = c->value->l1 ?
+                                        c->value->l1->cpu_context : NULL;
 
-        if (copy->l1 && copy->l1->cpu_context) {
-            SGIModelL1CPUContext *context =
-                g_memdup2(copy->l1->cpu_context, sizeof(*context));
-
-            copy = g_memdup2(copy, sizeof(*copy));
-            copy->l1 = g_memdup2(copy->l1, sizeof(*copy->l1));
-            copy->l1->cpu_context = context;
+        if (context) {
             if (option->has_firmware_word) {
                 context->cpu_mode_word = option->firmware_word;
             }
-            context->cpu_clock_hz = assembly->clock_hz;
+            context->cpu_clock_hz = option->assembly->clock_hz;
         }
-        QAPI_LIST_APPEND(controller_tail, copy);
     }
+    if (option->node_board && t->ip53_runtime) {
+        SGIModelIp53NodeBoardList *board = t->ip53_runtime->node_boards;
 
-    if (option->node_board && view->ip53_runtime) {
-        SGIModelIp53Runtime *runtime =
-            g_memdup2(view->ip53_runtime, sizeof(*runtime));
-        const SGIModelIp53NodeBoardList *board;
-        SGIModelIp53NodeBoardList **board_tail = &runtime->node_boards;
-
-        runtime->has_node_boards = true;
-        runtime->node_boards = NULL;
-        for (board = view->ip53_runtime->node_boards; board;
-             board = board->next) {
-            QAPI_LIST_APPEND(board_tail,
-                             board->value->processors ==
-                             option->node_board->processors ?
-                             option->node_board : board->value);
+        for (; board; board = board->next) {
+            if (board->value->processors == option->node_board->processors) {
+                qapi_free_SGIModelIp53NodeBoard(board->value);
+                board->value = QAPI_CLONE(SGIModelIp53NodeBoard,
+                                          option->node_board);
+            }
         }
-        fitted->ip53_runtime = runtime;
     }
-    return fitted;
 }
 
 bool sgi_model_io_board_has_io_flash(const SGIModelIoBoard *board)
@@ -1759,8 +1647,8 @@ bool sgi_model_validate_module_controllers(const SGIModelTopology *t,
     return true;
 }
 
-static bool sgi_model_router_takes_node(const SGIModelRouter *router,
-                                        unsigned int port)
+bool sgi_model_router_takes_node(const SGIModelRouter *router,
+                                 unsigned int port)
 {
     const uint8List *entry;
 
@@ -1855,6 +1743,15 @@ bool sgi_model_validate_router_ports(const SGIModelTopology *t, Error **errp)
         }
     }
     return true;
+}
+
+bool sgi_model_validate(const SGIModelTopology *t, Error **errp)
+{
+    return sgi_model_check_runtime_endpoints(t, errp) &&
+           sgi_model_refuse_unbuilt_records(t, errp) &&
+           sgi_model_validate_module_controllers(t, errp) &&
+           sgi_model_validate_xio_cables(t, errp) &&
+           sgi_model_validate_router_ports(t, errp);
 }
 
 static bool sgi_model_enclosure_board_preset(SGIModelIoBoardPreset preset)

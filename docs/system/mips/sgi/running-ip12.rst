@@ -21,18 +21,15 @@ line (:ref:`sgi-ip12-firmware`). Qtests start the machine on stand-in images
 Selections
 ----------
 
-The catalogue selects this board as ``-M indigo,topology=indigo-ip12`` with
-``-cpu R3000A``. ``-M indigo -cpu R3000A`` builds the same machine, and a
-``topology=`` that disagrees with ``-cpu`` is refused.
+``-M indigo,processor=r3000a-33-0m`` selects this board, and so does
+``-M indigo -cpu R3000A``. The two together must agree.
 
-.. sgi-run:: machines indigo:indigo-ip12
-
-.. sgi-run:: facts indigo:indigo-ip12
+.. sgi-run:: machines indigo:r3000a-33-0m
 
 Inputs and devices
 ------------------
 
-.. sgi-run:: inputs indigo:indigo-ip12
+.. sgi-run:: inputs indigo:r3000a-33-0m
 
 The machine refuses to start without ``-bios``, and refuses an image that
 is not 262144 bytes.

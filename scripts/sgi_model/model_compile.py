@@ -2003,71 +2003,6 @@ def _bedrock_board_kind(components: dict[str, dict], node: dict,
     return hardware_kind
 
 
-def _product_fits_no_processors(model: dict) -> bool:
-    """Whether the product's node board is sold with no processors, as the
-    Cx-brick's board is (none or four), which it lists in node_cpu_counts."""
-    counts = (model["composition"].get("topology") or {}).get(
-        "node_cpu_counts")
-    return isinstance(counts, list) and 0 in counts
-
-
-def _compile_memory_node(model: dict, components: dict[str, dict],
-                         entry: dict, position: int, node_count: int,
-                         node: dict, node_asic: dict, asic_kind: str,
-                         board_kind: str | None, role: str) -> dict:
-    """A node board with a Bedrock and memory and no processor.
-
-    The console node runs the PROM, so it needs processors. The board layer
-    must be one the product sells with none; the Cx-brick's IP53 board is
-    the first.
-    """
-    if position == 0:
-        raise CompileError(
-            f"memory node '{node['id']}' cannot be the console node")
-    if not _product_fits_no_processors(model):
-        raise CompileError(
-            f"memory node '{node['id']}': board layer "
-            f"'{model['composition'].get('assembly')}' does not allow a node "
-            "with no processors")
-    if asic_kind != "bedrock":
-        raise CompileError(
-            f"memory node '{node['id']}' is not a Bedrock node")
-    if model["composition"]["population"]["cpus_per_node"][position]:
-        raise CompileError(
-            f"memory node '{node['id']}' is given processors by the "
-            "population")
-    banks = _node_bank_mib(model, position, node_count)
-    if not any(banks):
-        raise CompileError(
-            f"memory node '{node['id']}' has no populated memory bank")
-    # The node's processor slots stay empty: the wiring is the board's, and
-    # no processor is fitted.
-    compiled = {
-        "id": node["id"],
-        "module_index": entry["module_index"],
-        "slot": entry["slot"],
-        "hub_slot_bits": entry["hub_slot_bits"],
-        "asic_kind": _ASIC_RECORD_KIND[asic_kind],
-        "identity": _node_identity(model, components, node, asic_kind,
-                                   position, board_kind),
-        "bedrock": _bedrock_configuration(model, node, banks),
-        "cpu_slots": [
-            {"interface": interface, "slot": slot, "assembly": None}
-            for interface in range(_integer(node_asic, "processor_interfaces",
-                                            "node_asic", 8))
-            for slot in range(_integer(node_asic, "cpus_per_interface",
-                                       "node_asic", 8))],
-        "bank_mib": banks,
-        "accepted_memory_mib": _accepted_memory_mib(model),
-        "flash": _flash(model, components, asic_kind, entry["board_id"]),
-        "slave_role": position != 0,
-        "role": "memory",
-    }
-    if board_kind is not None:
-        compiled["board_kind"] = board_kind
-    return compiled
-
-
 def _compile_node(model: dict, components: dict[str, dict], entry: dict,
                    position: int, node_count: int) -> dict:
     node = entry["component"]
@@ -2084,16 +2019,9 @@ def _compile_node(model: dict, components: dict[str, dict], entry: dict,
     board_kind = (_bedrock_board_kind(components, node,
                                       model["machine"].get("board_ip"))
                   if asic_kind == "bedrock" else None)
-    role = node_asic.get("role", "compute")
     selected = model["composition"]["population"]["cpus_per_node"]
     if position >= len(selected):
         raise CompileError("population.cpus_per_node does not cover every node")
-    if role == "memory" or (selected[position] == 0 and
-                            _product_fits_no_processors(model)):
-        return _compile_memory_node(model, components, entry, position,
-                                    node_count, node, node_asic, asic_kind,
-                                    board_kind, role)
-
     cpus = _node_cpus(model, components, node, asic_kind, entry["board_id"])
     if not cpus:
         raise CompileError(f"node '{node['id']}' has no populated CPU component")
@@ -3462,29 +3390,6 @@ def _compile_pic_io_records(model: dict, graph: dict,
     return host_records, io9_boards, host_attachments
 
 
-def _module_rack(model: dict, module_id: str) -> int | None:
-    """The rack number of the nearest numbered chassis above a module.
-
-    None when the model numbers no racks, so an unnumbered topology
-    compiles to the record it always did. validate_rack_numbers has already
-    required every module of a numbered topology to sit in a numbered rack.
-    """
-    numbers = {item["component"]: item["number"] for item in
-               model["machine"].get("emulation", {}).get("rack_numbers", [])
-               or []}
-    if not numbers:
-        return None
-    components = _components_by_id(model)
-    seen: set[str] = set()
-    parent = components.get(module_id, {}).get("parent")
-    while parent in components and parent not in seen:
-        if parent in numbers:
-            return numbers[parent]
-        seen.add(parent)
-        parent = components[parent].get("parent")
-    raise CompileError(f"module '{module_id}' is not in a numbered rack")
-
-
 def _compile_module(model: dict, module_id: str, module_index: int,
                      node_entries: list[dict], controllers: list[dict],
                      io_peer_entries: list[dict]) -> dict:
@@ -3517,9 +3422,6 @@ def _compile_module(model: dict, module_id: str, module_index: int,
     if peers:
         record["io_peers"] = peers
     root = _components_by_id(model).get(module_id, {})
-    rack = _module_rack(model, module_id)
-    if rack is not None:
-        record["rack"] = rack
     if "brick_type" in root:
         record["brick_type"] = root["brick_type"]
     if root.get("controller") == "absent":
@@ -3535,8 +3437,7 @@ def _compile_module(model: dict, module_id: str, module_index: int,
     return record
 
 
-def _compile_router(model: dict, entry: dict, router_index: int,
-                    roles: dict[str, int]) -> dict:
+def _compile_router(model: dict, entry: dict, router_index: int) -> dict:
     router = entry["component"]
     router_asic = router.get("router_asic")
     if not isinstance(router_asic, dict):
@@ -3571,25 +3472,7 @@ def _compile_router(model: dict, entry: dict, router_index: int,
            if "node_ports" in router_asic else {}),
         **({"disabled_ports": sorted(router_asic["disabled_ports"])}
            if "disabled_ports" in router_asic else {}),
-        **({"role": roles[router["id"]]} if router["id"] in roles else {}),
     }
-
-
-def _router_roles(model: dict, routers: list[dict]) -> dict[str, int]:
-    """The authored router roles by component, each naming a router."""
-    entries = model["machine"].get("emulation", {}).get("router_roles", [])
-    roles: dict[str, int] = {}
-    for entry in entries:
-        if entry["component"] in roles:
-            raise CompileError(
-                f"router role repeats component '{entry['component']}'")
-        roles[entry["component"]] = entry["role"]
-    if roles and model["machine"]["generation"] != "SN1":
-        raise CompileError("router roles require SN1 Routers")
-    unknown = set(roles) - {entry["component"]["id"] for entry in routers}
-    if unknown:
-        raise CompileError(f"router role names no router: {min(unknown)}")
-    return roles
 
 
 def _crossbar_module_index(components: dict[str, dict], modules: dict[str, int],
@@ -4031,8 +3914,7 @@ def compile_model(model: dict) -> dict:
             raise CompileError("I/O-only Bedrock peers require generation SN1")
         io_peers = [_compile_io_peer(model, components, entry, node_count + position)
                     for position, entry in enumerate(graph["io_peers"])]
-        roles = _router_roles(model, graph["routers"])
-        routers = [_compile_router(model, entry, index, roles)
+        routers = [_compile_router(model, entry, index)
                    for index, entry in enumerate(graph["routers"])]
         if machine.get("emulation", {}).get("synthetic_router_diagnostics"):
             if generation != "SN1" or not routers:
@@ -4190,6 +4072,8 @@ def compile_model(model: dict) -> dict:
     node_populations = _compile_node_populations(
         model, graph, nodes, io_boards, xio_attachments, xio_slots,
         supported_cpu_populations)
+    # The first row is what the machine fits by default: every node board.
+    node_populations.sort(key=lambda row: len(row["nodes"]) != node_count)
 
     board_ids = [board["id"] for board in io_boards]
     for cable in xio_cables:
@@ -4263,7 +4147,6 @@ def compile_model(model: dict) -> dict:
                     topology["ip35_firmware"]))
     if machine.get("graphics"):
         topology["graphics"] = copy_data(machine["graphics"])
-        model_graphics.attach_slot_requirements(topology)
         try:
             model_graphics.check_pipe_serials(topology)
         except ValueError as exc:
@@ -4382,10 +4265,6 @@ def _attach_ip53_l1_cpu_context(model: dict, nodes: list[dict],
         if node.get("board_kind") not in ("ip53", "ip53-cx"):
             raise CompileError(
                 "processor_firmware_word requires an IP53 Bedrock node")
-        if node.get("role") == "memory":
-            # No processor, so no context; the brick's compute boards
-            # supply the L1's.
-            continue
         assembly = next((slot["assembly"] for slot in node["cpu_slots"]
                          if slot.get("assembly") is not None), None)
         if not assembly:

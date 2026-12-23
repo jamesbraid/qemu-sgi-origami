@@ -2085,12 +2085,10 @@ void qtest_cb_for_every_machine(void (*cb)(const char *machine),
         if (!strncmp("xenfv", machines[i].name, 5) ||
             g_str_equal("xenpv", machines[i].name) ||
             g_str_equal("xenpvh", machines[i].name) ||
-            g_str_equal("origin300", machines[i].name) ||
-            g_str_equal("origin3000", machines[i].name) ||
-            g_str_equal("origin350", machines[i].name) ||
-            g_str_equal("onyx350", machines[i].name) ||
-            g_str_equal("onyx4", machines[i].name) ||
-            g_str_equal("tezro", machines[i].name) ||
+            g_str_has_prefix(machines[i].name, "origin3") ||
+            g_str_has_prefix(machines[i].name, "onyx3") ||
+            g_str_has_prefix(machines[i].name, "onyx4") ||
+            g_str_has_prefix(machines[i].name, "tezro") ||
             g_str_equal("indigo", machines[i].name) ||
             g_str_equal("octane", machines[i].name) ||
             g_str_equal("octane2", machines[i].name) ||

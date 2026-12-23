@@ -11,7 +11,7 @@ Used in :ref:`sgi-ip35` (Origin 300 and Fuel), :ref:`sgi-ip53` (Origin
 module (:doc:`pci-expansion`) and :term:`NUMAlink` module
 (:ref:`sgi-bricks-numalink-module`), and the Origin 3000 and Onyx 3000
 C-, I-, N-, V-, R- and CX-bricks (:ref:`sgi-bricks`), which the
-``origin3000`` machine's topologies build.
+machines of that family build.
 
 .. seealso::
 
@@ -74,15 +74,14 @@ controller in the selected topology, the same numbering as
   list the links. A line names the ``l2-controller`` property
   (:ref:`sgi-properties`), which selects the lines rather than setting a
   QEMU option: a launch binds only the lines whose property is on. It is off
-  by default everywhere. Every Origin 3200, 3400 and 3800
-  topology, ``onyx3000`` and ``onyx3400-ir`` list it.
+  by default everywhere. Every machine made of C-bricks lists it.
   The owner's guides split the cases by rack height: the L2 is
   included with every tall rack that holds C-bricks, optional in a short
   rack, and required with an R-brick (:src:`007-4311-002 p. 42`,
   :src:`007-4240-002 p. 6, 15, 75, 82-83`, :src:`007-4264-002 p. 24, 26,
   96`, :src:`007-4653-001 p. 116` for the Origin 3900), *established*.
   The catalogue takes a rack with no routers to be a short rack, which
-  holds for every current topology. An Origin 3400 holds an L2 as
+  holds for every standard size. An Origin 3400 holds an L2 as
   standard (:src:`007-4311-002 p. 42`, *established*), as does every rack
   with an R-brick, but whether a launch starts one is a launch choice, so
   the default is an *approximation*. The L2 is the shipped firmware
@@ -95,7 +94,7 @@ controller in the selected topology, the same numbering as
   32-processor Origin 3800 only. The others reached the PROM menu and no
   further. Apart from timing, NIC ids and the interleaving of one
   boot line, the console output matched a run without the L2. The larger
-  Origin 3800 topologies have never been booted with it.
+  Origin 3800 sizes have never been booted with it.
 
 ``controller-l2-partition-flag.N=<index>=<0 to 3>``
   Sets ``l2-partition-flag`` on that controller's L1. It needs no
@@ -112,13 +111,13 @@ controller in the selected topology, the same numbering as
 
 All accept an expansion controller and a controller that no module owns
 and exactly one compute node names, which is a C-brick's L1 in the
-Origin 3000 topologies. A module-owned L1 serves several boards, so an
+Origin 3000. A module-owned L1 serves several boards, so an
 entry for one, or for an index beyond the topology, is refused. For
 example, the two-partition Origin 3400 gives its first partition a link
 and a nonzero setting with::
 
    -chardev socket,id=l2a,path=l2.sock \
-   -M origin3000,topology=origin3400-two-partitions,controller-l2-chardev.0=0=l2a,controller-l2-partition-flag.0=0=1
+   -M origin3400,modules.0.type=c-brick,modules.0.at=001c04,modules.0.partition=1,...,controller-l2-chardev.0=0=l2a,controller-l2-partition-flag.0=0=1
 
 Setting ``controller-l2-chardev`` blocks migration for the reason given
 under Limits; ``controller-pbay-chardev`` blocks it because the bay's state

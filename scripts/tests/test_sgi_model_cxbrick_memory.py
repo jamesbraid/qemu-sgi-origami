@@ -20,8 +20,6 @@ FILLS = {
     6144: [1024, 1024, 512, 512], 7168: [1024, 1024, 1024, 512],
     8192: [1024, 1024, 1024, 1024],
 }
-CX_TOPOLOGIES = {"origin3900-ip53", "origin3900-ip59", "origin3900-memory-node"
-                 } | {f"origin3900-{n}cx" for n in range(4, 33, 2)}
 
 
 class CxBrickMemoryTests(unittest.TestCase):
@@ -37,12 +35,10 @@ class CxBrickMemoryTests(unittest.TestCase):
                             for size in banks))
 
     def test_catalogue_offers_every_fill_and_keeps_the_default(self):
-        for name in CX_TOPOLOGIES:
-            topology = CATALOGUE["topologies"][name]["describe"]
-            for processor in topology["processors"]:
-                self.assertEqual(processor["memory"], {
-                    "accepted-mib": list(self.layouts),
-                    "default-mib": 2048}, name)
+        for processor in CATALOGUE["modules"]["cx-brick"]["type"][
+                "processors"]:
+            self.assertEqual(processor["memory"], {
+                "accepted-mib": list(self.layouts), "default-mib": 2048})
 
 
 if __name__ == "__main__":

@@ -24,6 +24,7 @@
 #include "qemu/bswap.h"
 #include "libqtest.h"
 #include "qobject/qdict.h"
+#include "sgi-compositions.h"
 #include "sgi-launch.h"
 #include "sgi-prom-container.h"
 #include "sgi-test.h"
@@ -79,8 +80,8 @@
 #define FLASH_ID_MANUFACTURER 0x0001
 #define FLASH_ID_DEVICE 0x22da
 
-#define GIGACHANNEL "-M origin200,topology=origin200-gigachannel"
-#define LOOPBACK "-M origin200,topology=origin200-gigachannel-loopback"
+#define GIGACHANNEL "-M " ORIGIN200_GIGACHANNEL
+#define LOOPBACK "-M " ORIGIN200_GIGACHANNEL_LOOPBACK
 #define PLAIN "-M origin200"
 
 /*
@@ -94,7 +95,7 @@ static const struct {
     const char *drive;
     const char *board;
 } io_prom_boards[] = {
-    { "origin200,topology=origin200-gigachannel", "",
+    { ORIGIN200_GIGACHANNEL, "",
       "sgi-gigachannel-flash0", "sgi-gigachannel" },
     { "origin2000", "-smp 8 -m 256M", "sgi-baseio-flash0", "sgi-xio-baseio" },
 };
@@ -448,7 +449,7 @@ static void test_fifth_cabinet_slot_refused(void)
 {
     const char *const args[] = {
         qtest_qemu_binary(NULL), "-M",
-        "origin200,topology=origin200-gigachannel",
+        ORIGIN200_GIGACHANNEL,
         "-display", "none", "-accel", "qtest", "-qmp", "stdio",
         "-device", "sgi-ioc3,bus=" CABINET_BUS ",addr=4", NULL,
     };

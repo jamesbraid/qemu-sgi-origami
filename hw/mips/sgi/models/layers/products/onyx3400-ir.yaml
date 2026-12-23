@@ -70,6 +70,7 @@ layer:
                 fidelity: approximated
                 limitations:
                   - "a published Onyx 3000 inventory shows this pipe at widget 11 of an I-brick with GE16-4 030-1398-002 rev B and raster and texture boards 030-1402-002 and 030-1588-002; the pipe device presents that GE16-4 but still the Onyx2 rack's -001 raster and texture parts and its trailing board word 0xf9311002, where the capture's gfxinfo prints f9191002 (pipe 0) and f9391002 (pipe 1), so a guest reads a combination never captured"
+                  - "no pipe behind an N-brick is captured, so its position there is inferred"
                 pairing: established
                 assembly: "030-1398-002"
                 settings:

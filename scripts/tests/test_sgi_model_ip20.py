@@ -12,6 +12,14 @@ from sgi_model.model_validation import load_checked_system_model, schema
 MODELS = pathlib.Path(__file__).resolve().parents[2] / "hw/mips/sgi/models"
 
 
+def described(machine, build=None):
+    """What the catalogue says of @machine, built as @build."""
+    data = catalogue.parse(render_qemu_inputs(MODELS))
+    [entry] = [m for m in data["machines"] if m["name"] == machine]
+    record = data["builds"][build or machine]
+    return {**entry, **record["parts"], "build": record["build"]}
+
+
 class IP20CatalogueTests(unittest.TestCase):
     def model(self):
         return load_checked_system_model(MODELS / "indigo.yaml",
@@ -27,17 +35,12 @@ class IP20CatalogueTests(unittest.TestCase):
         self.assertEqual(node["accepted_memory_mib"], [4, 8, 16, 32, 64, 128])
         self.assertEqual(node["flash"]["size"], 524288)
 
-    def described(self):
-        data = catalogue.parse(render_qemu_inputs(MODELS))
-        [machine] = [m for m in data["machines"] if m["name"] == "indigo"]
-        self.assertEqual((machine["target"], machine["default-topology"]),
-                         ("mips64", "indigo-ip20"))
-        return data["topologies"]["indigo-ip20"]["describe"]
-
     def test_description(self):
-        topology = self.described()
-        self.assertEqual(topology["populations"], [[1]])
-        [processor] = topology["processors"]
+        topology = described("indigo", "indigo-ip20")
+        self.assertEqual(topology["target"], "mips64")
+        self.assertEqual(topology["sizes"], [{"smp": 1, "nodes": 1}])
+        [processor] = [p for p in topology["processors"]
+                       if p["default"]]
         self.assertEqual(processor["cpu-type"], "R4000")
         self.assertEqual(topology["clock"], {
             "icount-shifts": [], "icount-off": True, "default-rtc": "host",
@@ -68,10 +71,9 @@ class IP20CatalogueTests(unittest.TestCase):
         self.assertEqual(network["mac"]["machine-property"], "mac")
         # Nothing the machine does not model is described.
         self.assertEqual(topology["properties"], [])
-        self.assertNotIn("properties", processor)
 
     def test_entry_board_has_two_head_slots(self):
-        graphics = self.described()["graphics"]
+        graphics = described("indigo", "indigo-ip20")["build"]["graphics"]
         self.assertEqual((graphics["max-pipes"], graphics["headless"]),
                          (2, True))
         self.assertEqual(
@@ -87,7 +89,7 @@ class IP20CatalogueTests(unittest.TestCase):
               [("lg1", "sgi-lg1", ["entry"])], False)])
 
     def test_express_board_takes_the_first_slot_only(self):
-        head0, head1 = self.described()["graphics"]["slots"]
+        head0, head1 = described("indigo", "indigo-ip20")["build"]["graphics"]["slots"]
         self.assertNotIn("refusals", head0)
         self.assertEqual(
             [(r["family"], "product" in r) for r in head1["refusals"]],

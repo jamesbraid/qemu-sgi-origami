@@ -7,7 +7,7 @@ layer:
   topology:
     min_nodes: 1
     max_nodes: 1
-    supported_cpu_populations: [[1]]
+    supported_cpu_populations: [[1], [2]]
     provenance: derived
     sources: ["qemu:docs/system/ia64/altix330.rst#altix330"]
   population:

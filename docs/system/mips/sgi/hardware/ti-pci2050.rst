@@ -6,7 +6,7 @@
 TI PCI2050: PCI-to-PCI bridge
 =============================
 
-Used in :ref:`sgi-ip53`: the Tezro tower (topology ``tezro-ip53``) carries
+Used in :ref:`sgi-ip53`: the Tezro tower with an IP53 board carries
 one at device 2 of its IO9 head, with the audio controller behind it.
 The PCI2050 is Texas Instruments' 33 MHz conventional PCI-to-PCI bridge,
 with the PCI identity ``104c:ac28``. QEMU models it as ``ti-pci2050``
@@ -143,7 +143,7 @@ platforms/ip35/tezro-ti-bridge.md#what-irix-writes-established-as-driver-code-no
 Placement on the Tezro tower
 ============================
 
-The ``tezro-ip53`` topology builds the bridge at device 2 of the IO9 head
+The IP53 ``tezro`` builds the bridge at device 2 of the IO9 head
 (:term:`PIC` widget 15, head 0) and the ICE1724 as the :doc:`sgi-dm8` ``ac97`` variant
 at device 2 of the bridge's secondary bus. The catalogue records the
 placement with the ``behind`` field, accepted on the IO9 only: ``pci_device``
@@ -205,8 +205,8 @@ is B or D is refused. Each fact of the placement has its own rating:
      - *approximation*: the catalogue generator computes the head pin and
        the PIC input from the two rules, not from a capture of the board,
        and the machine builder checks both again
-   * - The part is built on ``tezro-ip53`` only
-     - *approximation*: whether the 1 GHz ``tezro-ip59`` boards carry it is
+   * - The part is built on the tower's two/four-processor IP53 board only
+     - *approximation*: whether the 1 GHz IP59 boards carry it is
        *unknown*, the one-processor board has no capture, and the two rack
        captures show neither the bridge nor the controller
        (:re:`chips platforms/ip53/product-configurations.md#short-answers

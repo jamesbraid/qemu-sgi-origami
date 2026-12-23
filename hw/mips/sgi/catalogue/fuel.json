@@ -1,102 +1,6 @@
 {
- "describe": {
-  "name": "fuel", "description": "SGI Fuel (IP34)",
-  "populations": [[1]],
-  "processors": [
-   {
-    "id": "r14000-500mhz-2mb", "default": true, "cpu-type": "R14000", "clock-hz": 500000000, "cache-mib": 2,
-    "prid": 3875,
-    "memory": {"accepted-mib": [512], "default-mib": 512},
-    "properties": [
-     {"name": "board-id-word", "required": false, "default": "16388", "default-provenance": "approximated"},
-     {"name": "prid", "required": false, "default": "0xf23", "default-provenance": "inferred"}
-    ]
-   }
-  ],
-  "dimms-per-node": 2,
-  "stores": [
-   {"name": "node0-flash", "size": 16777216, "read-only": false, "initial": "boot-prom"},
-   {"name": "nvram0", "size": 32768, "read-only": false, "initial": "zero"},
-   {"name": "nvram0-clock", "size": 16, "read-only": false, "initial": "zero"}
-  ],
-  "firmware": [{"name": "boot-prom", "kind": "ip35-prom", "required": true, "size": 1476264}],
-  "graphics": {
-   "max-pipes": 1, "headless": false, "headless-refused": "every Fuel has its VPro graphics slot at widget 13",
-   "slots": [
-    {
-     "name": "widget-13", "description": "the graphics connector at XBridge widget 13",
-     "placement": [{"name": "slot", "value": "widget-13"}],
-     "changeable": false,
-     "families": [
-      {
-       "family": "odyssey", "device": "sgi-odyssey",
-       "products": [
-        {
-         "product": "v10", "description": "second generation, 32 MB board memory", "fidelity": "implemented",
-         "pairing": "established", "assembly": "030-1725",
-         "settings": []
-        },
-        {
-         "product": "v12", "description": "second generation, 128 MB board memory", "fidelity": "implemented",
-         "pairing": "established", "assembly": "030-1726",
-         "settings": []
-        }
-       ],
-       "gpu-property": "x-gpu"
-      }
-     ],
-     "default": {"family": "odyssey", "product": "v12", "settings": []}
-    }
-   ]
-  },
-  "scsi-buses": [
-   {"type": "scsi", "bus": "scsi.0", "targets": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], "boot-target": 1}
-  ],
-  "networks": [
-   {
-    "kind": "ioc3-ethernet", "nic-model": "sgi-ioc3-eth", "nic-mac-option": "macaddr", "index": 0, "interface": "ef0",
-    "default": true, "required": false,
-    "mac": {"derived": true, "machine-property": "mac", "offset": 0, "default-address": "08:00:69:e1:00:00"}
-   }
-  ],
-  "serial-lines": [
-   {"name": "l1", "chardev": "l1", "kind": "console", "node": 0, "serial": 0},
-   {"name": "ioc3-a", "chardev": "ioc3_a", "kind": "second-port", "node": 0, "serial": 1},
-   {"name": "ioc3-b", "chardev": "ioc3_b", "kind": "tablet", "node": 0, "serial": 2},
-   {"name": "ioc3-a-record", "chardev": "ioc3_a_record", "kind": "record", "node": 0, "serial": 3},
-   {"name": "ioc3-b-record", "chardev": "ioc3_b_record", "kind": "record", "node": 0, "serial": 4}
-  ],
-  "properties": [
-   {"name": "bedrock-revision", "required": false},
-   {"name": "l1-type-code", "required": false},
-   {"name": "l1-revision", "required": false},
-   {"name": "ioc3-subsystem-id", "required": false},
-   {
-    "name": "chassis-eeprom", "required": false,
-    "slots": {"scope": "board", "keys": ["0"], "labels": ["node 0 node-board"]},
-    "group": "fuel-node-records"
-   },
-   {
-    "name": "board-eeprom", "required": false,
-    "slots": {"scope": "board", "keys": ["0"], "labels": ["node 0 node-board"]},
-    "group": "fuel-node-records"
-   },
-   {"name": "fuel-mac-eeprom", "required": false},
-   {"name": "idle-detect", "required": false, "default": "off", "default-provenance": "approximated"}
-  ],
-  "property-groups": [
-   {"name": "fuel-node-records", "members": ["chassis-eeprom", "board-eeprom"], "rule": "all-or-none"}
-  ],
-  "usb-input": true, "hostid-source": "address",
-  "clock": {
-   "icount-shifts": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
-   "icount-off": true, "default-rtc": "vm",
-   "rtc": ["host", "vm"],
-   "vm-needs-icount": false
-  }
- },
  "build": {
-  "product": "fuel", "generation": "sn1",
+  "name": "fuel", "product": "fuel", "generation": "sn1", "description": "SGI Fuel (IP34)",
   "nodes": [
    {
     "id": "bedrock", "module-index": 0, "slot": 0, "asic-kind": "bedrock",
@@ -178,6 +82,35 @@
    }
   ],
   "ip35-firmware": {"machine-type": 2, "cpu-mode-word": 1419422085, "disable-empty-cpu-slots": false},
-  "machine-default": true, "board": "ip34"
+  "graphics": {
+   "max-pipes": 1, "headless": false, "headless-refused": "every Fuel has its VPro graphics slot at widget 13",
+   "slots": [
+    {
+     "name": "widget-13", "description": "the graphics connector at XBridge widget 13",
+     "placement": [{"name": "slot", "value": "widget-13"}],
+     "changeable": false,
+     "families": [
+      {
+       "family": "odyssey", "device": "sgi-odyssey",
+       "products": [
+        {
+         "product": "v10", "description": "second generation, 32 MB board memory", "fidelity": "implemented",
+         "pairing": "established", "assembly": "030-1725",
+         "settings": []
+        },
+        {
+         "product": "v12", "description": "second generation, 128 MB board memory", "fidelity": "implemented",
+         "pairing": "established", "assembly": "030-1726",
+         "settings": []
+        }
+       ],
+       "gpu-property": "x-gpu"
+      }
+     ],
+     "default": {"family": "odyssey", "product": "v12", "settings": []}
+    }
+   ]
+  },
+  "board": "ip34"
  }
 }

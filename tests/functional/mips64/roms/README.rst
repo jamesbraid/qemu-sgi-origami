@@ -6,7 +6,7 @@ Bare-metal MIPS regression ROMs
 These GPL-2.0-or-later programs test CPU and machine behavior without
 proprietary firmware. The ``suite`` manifest lists each required ROM, CPU and
 machine. R10000 cases run on ``origin200``; R4000 and R14000 cases run on
-``malta``. Four-CPU cases use ``origin200-dual``. Instruction-counting cases
+``malta``. Four-CPU cases use two ``origin200`` modules. Instruction-counting cases
 specify their ``-icount`` configuration in the manifest.
 
 Build and run

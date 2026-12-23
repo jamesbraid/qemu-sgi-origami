@@ -5,6 +5,7 @@
 #include "qobject/qnum.h"
 #include "qemu/bswap.h"
 #include "qemu/units.h"
+#include "sgi-compositions.h"
 #include "sgi-test.h"
 #include "sgi-migrate.h"
 #include "sgi-l1-test.h"
@@ -192,7 +193,7 @@ static void test_experimental_status_write(void)
     g_assert_cmpint(ftruncate(fd, 1476264), ==, 0);
     g_assert_cmpint(close(fd), ==, 0);
     s = qtest_initf(
-        "-M origin300,topology=origin300-numalink-pci-expansion,"
+        "-M " ORIGIN300_NUMALINK_PCI_EXPANSION ","
         "expansion-storage.0=expansion-enclosure=cfg "
         "-cpu R14000 -smp 4 -m 1G -bios %s "
         "-drive if=none,id=cfg,file=%s,format=raw "
@@ -373,11 +374,11 @@ static void test_experimental_status_write(void)
         experimental_status_vector_from(s, 2, 0x600000, 0, false, 0, true),
         6, 0);
     qtest_qmp_assert_success(s, "{'execute':'qom-set','arguments':{"
-        "'path':'/machine/slave-route','property':'down','value':true}}");
+        "'path':'/machine/" ROUTED_NODE1_CABLE "','property':'down','value':true}}");
     assert_experimental_status(
         experimental_status_vector(s, 0, 0, false, 0, true), 1, 6);
     qtest_qmp_assert_success(s, "{'execute':'qom-set','arguments':{"
-        "'path':'/machine/slave-route','property':'down','value':false}}");
+        "'path':'/machine/" ROUTED_NODE1_CABLE "','property':'down','value':false}}");
     g_assert_cmphex(experimental_status_vector(s, 0, 0, false, 0, true),
                     ==, vector_status);
     for (unsigned i = 0; i < G_N_ELEMENTS(values); i++) {
@@ -502,7 +503,7 @@ static void test_experimental_status_write(void)
     socket = g_build_filename(dir, "socket", NULL);
     uri = g_strdup_printf("unix:%s", socket);
     to = qtest_initf(
-        "-M origin300,topology=origin300-numalink-pci-expansion,"
+        "-M " ORIGIN300_NUMALINK_PCI_EXPANSION ","
         "expansion-storage.0=expansion-enclosure=cfg "
         "-cpu R14000 -smp 4 -m 1G -bios %s "
         "-drive if=none,id=cfg,file=%s,format=raw "
@@ -675,7 +676,7 @@ static void test_experimental_local_reset(void)
     g_assert_cmpint(ftruncate(fd, 1476264), ==, 0);
     g_assert_cmpint(close(fd), ==, 0);
     s = qtest_initf(
-        "-M origin300,topology=origin300-numalink-pci-expansion,"
+        "-M " ORIGIN300_NUMALINK_PCI_EXPANSION ","
         "expansion-storage.0=expansion-enclosure=cfg "
         "-cpu R14000 -smp 4 -m 1G -bios %s "
         "-drive if=none,id=cfg,file=%s,format=raw "
@@ -748,7 +749,7 @@ static void test_experimental_local_reset(void)
     socket = g_build_filename(dir, "socket", NULL);
     uri = g_strdup_printf("unix:%s", socket);
     to = qtest_initf(
-        "-M origin300,topology=origin300-numalink-pci-expansion,"
+        "-M " ORIGIN300_NUMALINK_PCI_EXPANSION ","
         "expansion-storage.0=expansion-enclosure=cfg "
         "-cpu R14000 -smp 4 -m 1G -bios %s "
         "-drive if=none,id=cfg,file=%s,format=raw "
@@ -808,7 +809,7 @@ static void test_experimental_port_errors(void)
     g_assert_cmpint(ftruncate(fd, 1476264), ==, 0);
     g_assert_cmpint(close(fd), ==, 0);
     s = qtest_initf(
-        "-M origin300,topology=origin300-numalink-pci-expansion,"
+        "-M " ORIGIN300_NUMALINK_PCI_EXPANSION ","
         "expansion-storage.0=expansion-enclosure=cfg "
         "-cpu R14000 -smp 4 -m 1G -bios %s "
         "-drive if=none,id=cfg,file=%s,format=raw "
@@ -850,7 +851,7 @@ static void test_experimental_port_errors(void)
                                                    true), ==, status);
         g_assert_cmphex(get(s, "route"), ==, route);
         qtest_qmp_assert_success(s, "{'execute':'qom-set','arguments':{"
-            "'path':'/machine/master-route','property':'down','value':true}}");
+            "'path':'/machine/" ROUTED_NODE0_CABLE "','property':'down','value':true}}");
         experimental_readq(s, 0, lb + 0xc038);
         experimental_writeq(s, 0, lb + 0xc030, sentinel);
         experimental_writeq(s, 0, lb + 0xc008, 0);
@@ -859,7 +860,7 @@ static void test_experimental_port_errors(void)
         g_assert_cmphex(experimental_readq(s, 0, lb + 0xc020), ==, 0);
         g_assert_cmphex(experimental_readq(s, 0, lb + 0xc030), ==, sentinel);
         qtest_qmp_assert_success(s, "{'execute':'qom-set','arguments':{"
-            "'path':'/machine/master-route','property':'down','value':false}}");
+            "'path':'/machine/" ROUTED_NODE0_CABLE "','property':'down','value':false}}");
         g_assert_cmphex(experimental_status_vector(s, bank[0] + 8, 0,
                                                    false, 0, true), ==, 0);
         qtest_qmp_assert_success(s, "{'execute':'system_reset'}");
@@ -891,7 +892,7 @@ static void test_experimental_zero_reset_restore(void)
     g_assert_cmpint(ftruncate(fd, 1476264), ==, 0);
     g_assert_cmpint(close(fd), ==, 0);
     s = qtest_initf(
-        "-M origin300,topology=origin300-numalink-pci-expansion,"
+        "-M " ORIGIN300_NUMALINK_PCI_EXPANSION ","
         "expansion-storage.0=expansion-enclosure=cfg "
         "-cpu R14000 -smp 4 -m 1G -bios %s "
         "-drive if=none,id=cfg,file=%s,format=raw "
@@ -2010,7 +2011,7 @@ static void test_route_table_words_synthetic(void)
     g_assert_cmpint(ftruncate(fd, 1476264), ==, 0);
     g_assert_cmpint(close(fd), ==, 0);
     s = qtest_initf(
-        "-M origin300,topology=origin300-numalink-pci-expansion,"
+        "-M " ORIGIN300_NUMALINK_PCI_EXPANSION ","
         "expansion-storage.0=expansion-enclosure=cfg "
         "-cpu R14000 -smp 4 -m 1G -bios %s "
         "-drive if=none,id=cfg,file=%s,format=raw "
@@ -2153,7 +2154,7 @@ static void test_migration_profile_mismatch(const void *data)
         g_assert_cmpint(ftruncate(fd, 16 * MiB), ==, 0);
         g_assert_cmpint(close(fd), ==, 0);
         args = g_strdup_printf(
-            "-M origin300,topology=origin300-numalink-pci-expansion,"
+            "-M " ORIGIN300_NUMALINK_PCI_EXPANSION ","
             "expansion-storage.0=expansion-enclosure=cfg "
             "-cpu R14000 -smp 4 -m 1G -bios %s "
             "-drive if=none,id=cfg,file=%s,format=raw "
@@ -2173,7 +2174,7 @@ static void test_migration_profile_mismatch(const void *data)
     if (synthetic) {
         g_free(args);
         args = g_strdup_printf(
-            "-M origin300,topology=origin300-numalink-pci-expansion,"
+            "-M " ORIGIN300_NUMALINK_PCI_EXPANSION ","
             "expansion-storage.0=expansion-enclosure=cfg "
             "-cpu R14000 -smp 4 -m 1G -bios %s "
             "-drive if=none,id=cfg,file=%s,format=raw "

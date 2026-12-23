@@ -1,69 +1,7 @@
 {
- "describe": {
-  "name": "origin350-ip59", "description": "SGI Origin 350 (IP59), approximate software profile",
-  "populations": [[4]],
-  "processors": [
-   {
-    "id": "r16000-1000mhz-16mb", "default": true, "cpu-type": "R16000", "clock-hz": 1000000000, "cache-mib": 16,
-    "memory": {"accepted-mib": [2048], "default-mib": 2048},
-    "properties": [
-     {"name": "board-id-word", "required": false, "default": "8193", "default-provenance": "approximated"},
-     {"name": "prid", "required": false}
-    ]
-   }
-  ],
-  "dimms-per-node": 2,
-  "stores": [
-   {"name": "node0-flash", "size": 16777216, "read-only": false, "initial": "boot-prom"},
-   {"name": "nvram0", "size": 32768, "read-only": false, "initial": "zero"},
-   {"name": "nvram0-clock", "size": 16, "read-only": false, "initial": "zero"}
-  ],
-  "firmware": [{"name": "boot-prom", "kind": "ip35-prom", "required": true, "size": 1476264}],
-  "scsi-buses": [
-   {"type": "scsi", "bus": "scsi.0", "targets": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], "boot-target": 1}
-  ],
-  "networks": [
-   {
-    "kind": "bcm5701-ethernet", "nic-model": "bcm570x", "nic-mac-option": "macaddr", "index": 0, "interface": "tg0",
-    "default": true, "required": false,
-    "mac": {
-     "derived": true, "machine-property": "mac", "offset": 0, "default-address": "08:00:69:e1:00:00",
-     "required-prefix": "08:00:69"
-    }
-   }
-  ],
-  "serial-lines": [
-   {"name": "l1", "chardev": "l1", "kind": "console", "node": 0, "serial": 0},
-   {"name": "ioc4-serial-0", "chardev": "ioc4_serial_0", "kind": "second-port", "node": 0, "serial": 1},
-   {"name": "ioc4-serial-1", "chardev": "ioc4_serial_1", "kind": "second-port", "node": 0, "serial": 2},
-   {"name": "ioc4-serial-2", "chardev": "ioc4_serial_2", "kind": "second-port", "node": 0, "serial": 3},
-   {"name": "ioc4-serial-3", "chardev": "ioc4_serial_3", "kind": "second-port", "node": 0, "serial": 4}
-  ],
-  "properties": [
-   {"name": "bedrock-revision", "required": false},
-   {"name": "l1-type-code", "required": false},
-   {"name": "l1-revision", "required": false},
-   {
-    "name": "chassis-eeprom", "required": false,
-    "slots": {"scope": "board", "keys": ["0"], "labels": ["node 0 node-board"]}
-   },
-   {
-    "name": "board-eeprom", "required": false,
-    "slots": {"scope": "board", "keys": ["0"], "labels": ["node 0 node-board"]}
-   },
-   {"name": "idle-detect", "required": false, "default": "off", "default-provenance": "approximated"}
-  ],
-  "property-groups": [],
-  "usb-input": false, "hostid-source": "text",
-  "clock": {
-   "icount-shifts": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
-   "icount-off": true, "default-rtc": "vm",
-   "rtc": ["host", "vm"],
-   "vm-needs-icount": false
-  }
- },
  "build": {
-  "product": "origin350", "generation": "sn1",
+  "name": "origin350-ip59", "product": "origin350", "generation": "sn1",
+  "description": "SGI Origin 350 (IP59), approximate software profile",
   "nodes": [
    {
     "id": "bedrock", "module-index": 0, "slot": 0, "asic-kind": "bedrock",

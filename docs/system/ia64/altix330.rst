@@ -401,8 +401,8 @@ Model limits
   its bus (:ref:`altix330-disks`).
 - No L2, and the L1's answers are the 350's (*approximation*).
 - One module only, and no NUMAlink peer.
-- The catalogue lists one population, one processor, the only one that has
-  run. ``-smp 2`` builds without ``population=``.
+- Only one processor has run. ``-smp 2`` builds, and no firmware has been
+  tried on it.
 - ``emu-id`` and ``mac`` are accepted and range-checked, as on the Altix 350,
   so a launch can give them. Nothing reads them: the machine has no NIC, and
   the L1 takes no serial from them, so the PROM's warning that it cannot

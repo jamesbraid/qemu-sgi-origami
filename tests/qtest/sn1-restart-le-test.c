@@ -71,11 +71,11 @@ static const Machine origin300 = {
     "origin300 -cpu R14000 -smp 2", PROM_SIZE, 2, MD_ORIGIN300, false
 };
 static const Machine origin300_two_nodes = {
-    "origin300,topology=origin300-two-chassis -cpu R14000 -smp 4", PROM_SIZE,
+    "origin300,nodes=2 -cpu R14000 -smp 4", PROM_SIZE,
     4, MD_ORIGIN300, false
 };
 static const Machine origin350 = {
-    "origin350,topology=origin350-ip53,nvram0=sgi-ds1742-data-io9,"
+    "origin350,nvram0=sgi-ds1742-data-io9,"
     "nvram0-clock=sgi-ds1742-clock-io9 -smp 4", IP53_PROM_SIZE, 4, MD_IP53,
     true
 };

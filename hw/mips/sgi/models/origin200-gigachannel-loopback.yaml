@@ -2,7 +2,7 @@
 # An Origin 200 converted for a GIGAchannel cabinet and running in loopback:
 # the Crosstown board fitted in place of the XTalk jumper, one XIO cable from
 # its own XIO A to its own XIO B, and no cabinet.
-# Launch it with -M origin200,topology=origin200-gigachannel-loopback.
+# The machine takes it as an origin200-gigachannel-loopback-module.
 configuration_version: 1
 layers:
   - layers/architectures/sn0.yaml

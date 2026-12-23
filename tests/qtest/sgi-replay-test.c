@@ -90,7 +90,7 @@ static const ReplayHead replay_heads[] = {
          * widget 0xf.
          */
         .codename = "sgi-mgras",
-        .machine = "-M origin2000,topology=origin2000-deskside,nodes=1 "
+        .machine = "-M origin2000-deskside,nodes=1 "
                    "-smp 2 -m 256M -global sgi-mgras.x-engine-inline=on "
                    "-device sgi-mgras,slot=io3",
         .mmio_base = SPACE_IO + (0xfULL << 24),
@@ -174,7 +174,7 @@ static const ReplayHead replay_heads[] = {
          * captures of the texture path.
          */
         .codename = "sgi-mgras-si-t",
-        .machine = "-M origin2000,topology=origin2000-deskside,nodes=1 "
+        .machine = "-M origin2000-deskside,nodes=1 "
                    "-smp 2 -m 256M -global sgi-mgras.x-engine-inline=on "
                    "-device sgi-mgras,slot=io3,product=si-t",
         .mmio_base = SPACE_IO + (0xfULL << 24),
@@ -194,7 +194,7 @@ static const ReplayHead replay_heads[] = {
          * colour-buffer slots 2 and 3 a deep GL window draws into.
          */
         .codename = "sgi-mgras-ssi",
-        .machine = "-M origin2000,topology=origin2000-deskside,nodes=1 "
+        .machine = "-M origin2000-deskside,nodes=1 "
                    "-smp 2 -m 256M -global sgi-mgras.x-engine-inline=on "
                    "-device sgi-mgras,slot=io3,product=ssi",
         .mmio_base = SPACE_IO + (0xfULL << 24),

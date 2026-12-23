@@ -97,7 +97,7 @@ The machine refuses:
 - a missing ``l1-type-code`` entry for the XG2N (module 1), any value but 108,
   94 and 98, a value for any other module, and the bare ``l1-type-code=108``
   (below);
-- ``nodes`` other than 2 and any topology but ``prism-power``;
+- ``nodes`` other than 2;
 - any ``-m`` other than 4 GiB (2 GiB a node, an *approximation*) and any
   ``-smp`` other than 4, two processors on each node;
 - ``-numa``, with the generic message of a machine that has no NUMA support,
@@ -125,9 +125,8 @@ in runs 1 and 4, and that exit did not recur with two in run 5. Why the store
 vanished is not *established*: run 5 changed nothing else, but it is one run.
 The count is an *approximation*.
 
-The machine builds its topology itself and reads the catalogue only for its
-graphics slot. The catalogue lists it as the topology ``prism-power``
-(``-machine prism,topology=prism-power,nodes=2``) so that
+The machine builds its wiring itself and reads the catalogue only for its
+graphics slot. The catalogue describes it so that
 ``qemu-sgi-machine-init`` can make the two flash stores; the flash part
 refuses a store of another size. The XG2N's L1 letter is the catalogue's
 required slot 1 of ``l1-type-code`` (94, 98 or 108), given as

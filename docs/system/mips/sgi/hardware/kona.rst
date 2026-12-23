@@ -1825,7 +1825,7 @@ engine's drawing is covered by its cargo tests in ``subprojects/sgi-engines/crat
 - ``tests/qtest/sn0-onyx2-test.c``, ``sgi-graphics-pipes-test.c``,
   ``sn0-display-heads-test.c``, ``sgi-replay-test.c``,
   ``sgi-migration-roundtrip-test.c`` and
-  ``sgi-synthetic-serial-test.c``: the pipe in Onyx2 topologies, the
+  ``sgi-synthetic-serial-test.c``: the pipe in the Onyx2, the
   catalogue's products, screendump, recorded command replays, migration
   and synthetic serials.
 - ``tests/functional/mips64/test_onyx2_deskside_prom.py`` and

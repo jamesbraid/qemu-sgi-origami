@@ -16,6 +16,7 @@
 #include "qobject/qdict.h"
 #include "qobject/qlist.h"
 #include "qobject/qstring.h"
+#include "sgi-compositions.h"
 #include "sgi-test.h"
 #include "sgi-launch.h"
 
@@ -745,9 +746,9 @@ static void test_refusals(void)
         { "origin3000," OPTIONS ",controller-l2-partition-flag.0=0=1", "",
           "takes no L2, power-bay or partition option" },
         /* A partitioned machine, and one that needs routers. */
-        { "origin3000,topology=origin3400-two-partitions," OPTIONS, "",
+        { ORIGIN3400_TWO_PARTITIONS "," OPTIONS, "",
           "unpartitioned topology" },
-        { "origin3000,topology=origin3400," OPTIONS, "",
+        { "origin3400," OPTIONS, "",
           "no routers, L1 management" },
         { "origin3000," OPTIONS, "-accel tcg -icount shift=0",
           "-icount is not allowed" },

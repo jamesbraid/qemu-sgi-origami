@@ -6,13 +6,11 @@
 SN1 router: NUMAlink router
 ===========================
 
-Used in :ref:`sgi-ip35` (the Origin 300 NUMAlink module, in the
-``origin300-numalink-pci-expansion`` topology). The Origin 3000 R-brick
-and CX-brick router board (:ref:`sgi-bricks`) are eight-port NUMAlink
-routers too. No cited source names their router ASIC, so that they
-carry this part is *unknown*. The ``origin3000`` machine's
-``origin3400``, ``onyx3400-ir``, ``origin3900-ip53`` and ``origin3900-ip59`` topologies build this
-model for them, an *approximation*.
+Used in :ref:`sgi-ip35` (the Origin 300 NUMAlink module). The Origin 3000
+R-brick and CX-brick router board (:ref:`sgi-bricks`) are eight-port NUMAlink
+routers too. No cited source names their router ASIC, so that they carry this
+part is *unknown*. The Origin 3000 family's R-brick, Cx-brick and MetaRouter
+modules build this model, an *approximation*.
 
 .. seealso::
 
@@ -22,21 +20,19 @@ model for them, an *approximation*.
 
    - Router (:doc:`router`): the :term:`SN0` interconnect router.
 
-The SN1 router is the eight-port NUMAlink switch of the SN1 interconnect.
-In an Origin 300 system two base modules can be cabled to each other
-directly, *established* :src:`007-4499-002 pp. 12, 36, 52`. A larger system joins
-two to eight base modules and up to four PCI expansion modules through
-the NUMAlink module's eight ports, *established*
-:src:`007-4498-002 pp. 2, 10, 93, 98`. QEMU's one routed topology uses
-three of those ports. QEMU models it as the ``sgi-sn1-router`` type in
-``hw/misc/sgi-sn1-router.c``, with the interface in
+The SN1 router is the eight-port NUMAlink switch of the SN1 interconnect. In
+an Origin 300 system two base modules can be cabled to each other directly,
+*established* :src:`007-4499-002 pp. 12, 36, 52`. A larger system joins two to
+eight base modules and up to four PCI expansion modules through the NUMAlink
+module's eight ports, *established* :src:`007-4498-002 pp. 2, 10, 93, 98`.
+QEMU's one routed topology uses three of those ports. QEMU models it as the
+``sgi-sn1-router`` type in ``hw/misc/sgi-sn1-router.c``, with the interface in
 ``include/hw/misc/sgi-sn1-router.h``. The SN1 machine builder in
-``hw/mips/sgi/sn-machine.c`` creates one per router in the topology and
-joins its numbered ports to :term:`Bedrock` nodes and I/O peers with
-``sgi-net-cable`` objects (``port1-cable`` to ``port8-cable``). Only the
-topology ``origin300-numalink-pci-expansion`` has a router. An ordinary
-Origin 300 does not acquire one. This is the SN1 router, not the six-port
-Origin 2000 router in :doc:`router`.
+``hw/mips/sgi/sn-machine.c`` creates one per router in the topology and joins
+its numbered ports to :term:`Bedrock` nodes and I/O peers with
+``sgi-net-cable`` objects (``port1-cable`` to ``port8-cable``). An Origin 300
+has one only when its modules include a ``numalink-module``. This is the SN1
+router, not the six-port Origin 2000 router in :doc:`router`.
 
 The router has no window in any processor's address space: the machine
 does not map its register region, so a processor never reaches it. Guests reach
@@ -96,16 +92,15 @@ a NUMAlink module, or a manufacturer document for it, would settle them.
 No measurement of the part exists, so this page has no measurements
 section.
 
-The topology ``origin300-numalink-pci-expansion`` (machine options
-``origin300,topology=origin300-numalink-pci-expansion,nodes=2``) is an
-explicit model choice, an *approximation*. It cables the first base
-module to router port 1, the second to port 6 and the PCI expansion
-module to port 4. The manual allows an expansion module only on
-connectors 2 to 5, so port 4 is permitted, and base modules on any of
-the eight :src:`007-4498-002 pp. 10-11, 96, 132-133`, *established*. It
-gives no map from connectors to ASIC links. The router owns no memory and no
-processors. Each router sits in its own module with a module L1 controller
-(brick type ``router``) and an L1 UART.
+The standard cabling of two ``origin300-module``, a ``pci-expansion-module``
+and a ``numalink-module`` is a model choice, an *approximation*. It cables the
+first base module to router port 1, the second to port 6 and the PCI expansion
+module to port 4. The manual allows an expansion module only on connectors 2
+to 5, so port 4 is permitted, and base modules on any of the eight
+:src:`007-4498-002 pp. 10-11, 96, 132-133`, *established*. It gives no map
+from connectors to ASIC links. The router owns no memory and no processors.
+Each router sits in its own module with a module L1 controller (brick type
+``router``) and an L1 UART.
 
 The ``sgi-sn1-router`` device is also user creatable for tests. It has the
 following properties.
@@ -137,24 +132,18 @@ following properties.
 ``l1-uart``
   Link to a realized ``sgi-l1-uart``, which backs the UART window below.
 
-Two profiles exist, an *approximation* in both. The machine builder
-selects the diagnostic profile, through the topology record's
-``synthetic-diagnostics`` flag, for every router of the ``origin300``
-expansion topology and of the Origin 3400, Origin 3800 and Origin 3900
-topologies (the ``origin3400*``, ``origin3800*`` and ``origin3900*``
-entries, both routers of ``origin3400-two-routers`` and ``origin3800``
-every router of the multi-rack topologies from ``origin3800-64p`` up
-to ``origin3800-512p`` included). The Origin 2000, Onyx 2 and Onyx 3400
-topologies do not set the flag. A router created with
-``-device``, and the R-brick router of the ``onyx3400-ir`` topology, get the
-ordinary profile, so the 4-bit route table rule below applies to them and to
-no other catalogue router: the diagnostic profile keeps whole 64-bit table
-words, because the experiments it supports write and read them back. Which
-profile the silicon matches is *unknown*; a qtest pins each profile's table
-behaviour. The profile is fixed before realize and migration refuses a
-mismatch. The diagnostic profile accepts more registers and masks some of
-them. The ordinary profile keeps each route table entry to its 4-bit field,
-stores full words elsewhere, and refuses everything outside the public
+Two profiles exist, an *approximation* in both. The machine builder selects
+the diagnostic profile, through the topology record's
+``synthetic-diagnostics`` flag, for the router of every module that has one.
+The Origin 2000 and Onyx2 do not set the flag. A router created with
+``-device`` gets the ordinary profile, so the 4-bit route table rule below
+applies to it and to no router of a machine: the diagnostic profile keeps
+whole 64-bit table words, because the experiments it supports write and read
+them back. Which profile the silicon matches is *unknown*; a qtest pins each
+profile's table behaviour. The profile is fixed before realize and migration
+refuses a mismatch. The diagnostic profile accepts more registers and masks
+some of them. The ordinary profile keeps each route table entry to its 4-bit
+field, stores full words elsewhere, and refuses everything outside the public
 layout. Both are bounded model policy, not statements about the silicon.
 
 SN2 mode is a third behaviour, which lets an Altix SHub reach the router as a
@@ -641,8 +630,8 @@ Model limits
 - Routing follows the rule above, not a known hardware rule. The global
   route table, the protection bits and active barriers have no effect. A
   MetaRouter or repeat router routes like an ordinary router;
-  the topologies from ``origin3800-256p`` up set the MetaRouter role
-  on their unit-38 routers, and from ``origin3800-416p`` the repeat-router
+  an Origin 3800 of 256 processors or more has the MetaRouter role
+  on its unit-38 routers, and from 416 processors the repeat-router
   role on some of them.
 - In a machine, a Bedrock's port reset delivers a warm reset to the router
   and the router only passes it on; see :ref:`sgi-sn1-router-warm-reset`.

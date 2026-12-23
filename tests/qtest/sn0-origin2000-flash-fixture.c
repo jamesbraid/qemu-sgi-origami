@@ -31,7 +31,7 @@ static void sn0_flash_test_realize(DeviceState *dev, Error **errp)
         return;
     }
     if (!object_dynamic_cast(OBJECT(current_machine),
-                             MACHINE_TYPE_NAME("origin2000"))) {
+                             MACHINE_TYPE_NAME("origin2000-rack"))) {
         error_setg(errp, TYPE_SN0_FLASH_TEST " requires Origin 2000");
         return;
     }

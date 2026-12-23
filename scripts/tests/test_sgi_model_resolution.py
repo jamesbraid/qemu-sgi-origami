@@ -15,9 +15,8 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 from sgi_model.model_compile import CompileError, compile_model
 from sgi_model.model_validation import discover_model_paths, load_checked_system_models
-from sgi_model.registry import (
-    IMPLEMENTED_COMPOSITIONS, IMPLEMENTED_TOPOLOGIES, REFERENCE_TOPOLOGIES,
-)
+from sgi_model.model_qemu import catalogue_sources
+from sgi_model.registry import REFERENCE_TOPOLOGIES
 
 
 @functools.cache
@@ -30,16 +29,11 @@ class ResolutionTests(unittest.TestCase):
     def test_every_implemented_input_resolves_and_compiles(self):
         checked = _checked()
         compiled = {
-            compile_model(model)["name"]: model
-            for path, model in checked
-            if path.stem in IMPLEMENTED_COMPOSITIONS
+            compile_model(model)["name"]: model for _path, model in checked
+            if model["machine"]["model_role"] == "emulation-target"
+            and model["machine"]["emulation"]["lifecycle"] == "implemented"
         }
-        self.assertEqual(set(compiled), set(IMPLEMENTED_TOPOLOGIES))
-        # Both sets come from the registry, so pin the Altix ones by hand.
-        self.assertEqual([n for n in sorted(compiled) if n.startswith("altix")],
-                         ["altix330", "altix3300", "altix350",
-                          "altix350-dual-plane", "altix350-ring",
-                          "altix350-single-plane"])
+        self.assertEqual(set(compiled), catalogue_sources())
         for name, model in compiled.items():
             self.assertEqual(model["machine"]["model_role"], "emulation-target")
             self.assertEqual(model["machine"]["emulation"]["lifecycle"], "implemented")
@@ -52,7 +46,7 @@ class ResolutionTests(unittest.TestCase):
             if path.stem in REFERENCE_TOPOLOGIES
         }
         self.assertEqual(set(references), set(REFERENCE_TOPOLOGIES))
-        self.assertFalse(set(REFERENCE_TOPOLOGIES) & set(IMPLEMENTED_TOPOLOGIES))
+        self.assertFalse(set(REFERENCE_TOPOLOGIES) & catalogue_sources())
         for name, model in references.items():
             with self.subTest(topology=name):
                 self.assertEqual(model["machine"]["model_role"], "reference")

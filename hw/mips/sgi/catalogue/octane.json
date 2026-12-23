@@ -1,28 +1,83 @@
 {
- "describe": {
-  "name": "octane", "description": "SGI Octane (IP30)",
-  "populations": [[1], [2]],
-  "processors": [
+ "build": {
+  "name": "octane", "product": "octane", "generation": "ip30", "description": "SGI Octane (IP30)",
+  "nodes": [
    {
-    "id": "r10000-195mhz-1mb", "default": true, "cpu-type": "R10000", "clock-hz": 195000000, "cache-mib": 1,
-    "prid": 2343,
-    "memory": {
-     "accepted-mib": [
-      64, 128, 192, 256, 320, 384, 448, 512, 576, 640, 704, 768, 832, 896, 960, 1024, 1088, 1152, 1216, 1280, 1344,
-      1408, 1536, 1600, 1664, 1792, 2048
-     ],
-     "default-mib": 128
+    "id": "heart", "module-index": 0, "slot": 0, "asic-kind": "heart",
+    "heart": {
+     "widget-revision": 4, "widget-id-64": 1275072621, "bridge-widget-revision": 3,
+     "board-records": [
+      {
+       "role": "processor", "barcode": "EMUU00", "part": "030-0888-004", "revision": "B", "name": "PM10",
+       "two-processor-name": "PM20", "two-processor-part": "030-0890-003", "two-processor-revision": "D",
+       "serial": 89358092031232
+      },
+      {
+       "role": "system-board", "barcode": "EMUN00", "part": "030-0887-003", "revision": "F", "name": "IP30",
+       "serial": 89358092029440
+      },
+      {
+       "role": "frontplane", "barcode": "EMUF00", "part": "030-0891-003", "revision": "A", "name": "FP1",
+       "serial": 89358092027392
+      },
+      {
+       "role": "power-supply", "barcode": "EMUS00", "part": "060-0028-003", "revision": "A", "name": "PWR.SPPLY.SR",
+       "serial": 89358092030720
+      }
+     ]
     },
-    "properties": [{"name": "prid", "required": false, "default": "0x927", "default-provenance": "inferred"}]
+    "cpu-slots": [
+     {
+      "interface": 0, "slot": 0,
+      "assembly": {"id": "r10000-195mhz-1mb", "kind": "R10000", "clock-hz": 195000000, "cache-mib": 1, "prid": 2343}
+     },
+     {
+      "interface": 0, "slot": 1,
+      "assembly": {"id": "r10000-195mhz-1mb", "kind": "R10000", "clock-hz": 195000000, "cache-mib": 1, "prid": 2343}
+     }
+    ],
+    "bank-mib": [128, 0, 0, 0],
+    "accepted-memory-mib": [
+     64, 128, 192, 256, 320, 384, 448, 512, 576, 640, 704, 768, 832, 896, 960, 1024, 1088, 1152, 1216, 1280, 1344,
+     1408, 1536, 1600, 1664, 1792, 2048
+    ],
+    "accepted-bank-mib": [64, 128, 256, 512],
+    "banks-descending": false,
+    "flash": {"kind": "operator-prom", "size": 1048576, "select": false, "strap": false},
+    "slave-role": false
    }
   ],
-  "dimms-per-node": 2,
-  "stores": [
-   {"name": "node0-flash", "size": 1048576, "read-only": false, "initial": "boot-prom"},
-   {"name": "nvram0", "size": 512, "read-only": false, "initial": "zero"},
-   {"name": "nvram0-clock", "size": 24, "read-only": false, "initial": "zero"}
+  "modules": [
+   {"id": "implicit-module", "serial": "", "initial-module-number": 0, "controller-index": -1, "nodes": [0]}
   ],
-  "firmware": [{"name": "boot-prom", "kind": "ip30-prom", "required": true, "size": 1048576}],
+  "routers": [],
+  "cables": [],
+  "crossbars": [{"id": "crossbow", "module-index": 0, "kind": "xbow", "widget-revision": 4}],
+  "xio-attachments": [
+   {"crossbar-index": 0, "widget": 8, "node-index": 0},
+   {"crossbar-index": 0, "widget": 15, "node-index": 0}
+  ],
+  "xio-slots": [],
+  "io-boards": [
+   {
+    "id": "ip30-board", "module-index": 0, "preset": "ip30", "carrier": "onboard", "populated": true,
+    "other-identity-parts": [],
+    "attachment": 0, "part": "030-0887-003", "revision": 3, "serial": 89358092029440, "ioc3-serial": 103853732483072,
+    "system-timekeeper": {"kind": "ds1685", "initial-ip27-fixture": false}
+   }
+  ],
+  "controllers": [],
+  "console": 0, "junk-uart": -1,
+  "node-populations": [
+   {
+    "nodes": [0],
+    "routers": [],
+    "cables": [],
+    "xio-slots": [],
+    "supported-cpu-populations": [{"cpus-per-node": [1]}, {"cpus-per-node": [2]}],
+    "grade": "established"
+   }
+  ],
   "graphics": {
    "max-pipes": 1, "headless": true,
    "slots": [
@@ -294,7 +349,14 @@
      ]
     }
    ]
-  },
+  }
+ },
+ "parts": {
+  "stores": [
+   {"name": "node0-flash", "size": 1048576, "read-only": false, "initial": "boot-prom"},
+   {"name": "nvram0", "size": 512, "read-only": false, "initial": "zero"},
+   {"name": "nvram0-clock", "size": 24, "read-only": false, "initial": "zero"}
+  ],
   "board-slots": [
    {
     "name": "widget-9", "description": "an XIO slot",
@@ -398,95 +460,7 @@
    {"name": "flash-strap", "required": false, "default": "off", "default-provenance": "approximated"},
    {"name": "idle-detect", "required": false, "default": "off", "default-provenance": "approximated"}
   ],
-  "property-groups": [],
-  "audio": {"device": "sgi-rad1-octane", "output": true, "input": true},
-  "usb-input": false, "hostid-source": "address",
-  "clock": {
-   "icount-shifts": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
-   "icount-off": true, "default-rtc": "host",
-   "rtc": ["host", "vm"],
-   "vm-needs-icount": false
-  }
- },
- "build": {
-  "product": "octane", "generation": "ip30",
-  "nodes": [
-   {
-    "id": "heart", "module-index": 0, "slot": 0, "asic-kind": "heart",
-    "heart": {
-     "widget-revision": 4, "widget-id-64": 1275072621, "bridge-widget-revision": 3,
-     "board-records": [
-      {
-       "role": "processor", "barcode": "EMUU00", "part": "030-0888-004", "revision": "B", "name": "PM10",
-       "two-processor-name": "PM20", "two-processor-part": "030-0890-003", "two-processor-revision": "D",
-       "serial": 89358092031232
-      },
-      {
-       "role": "system-board", "barcode": "EMUN00", "part": "030-0887-003", "revision": "F", "name": "IP30",
-       "serial": 89358092029440
-      },
-      {
-       "role": "frontplane", "barcode": "EMUF00", "part": "030-0891-003", "revision": "A", "name": "FP1",
-       "serial": 89358092027392
-      },
-      {
-       "role": "power-supply", "barcode": "EMUS00", "part": "060-0028-003", "revision": "A", "name": "PWR.SPPLY.SR",
-       "serial": 89358092030720
-      }
-     ]
-    },
-    "cpu-slots": [
-     {
-      "interface": 0, "slot": 0,
-      "assembly": {"id": "cpu0", "kind": "R10000", "clock-hz": 195000000, "cache-mib": 1, "prid": 2343}
-     },
-     {
-      "interface": 0, "slot": 1,
-      "assembly": {"id": "cpu0", "kind": "R10000", "clock-hz": 195000000, "cache-mib": 1, "prid": 2343}
-     }
-    ],
-    "bank-mib": [128, 0, 0, 0],
-    "accepted-memory-mib": [
-     64, 128, 192, 256, 320, 384, 448, 512, 576, 640, 704, 768, 832, 896, 960, 1024, 1088, 1152, 1216, 1280, 1344,
-     1408, 1536, 1600, 1664, 1792, 2048
-    ],
-    "accepted-bank-mib": [64, 128, 256, 512],
-    "banks-descending": false,
-    "flash": {"kind": "operator-prom", "size": 1048576, "select": false, "strap": false},
-    "slave-role": false
-   }
-  ],
-  "modules": [
-   {"id": "implicit-module", "serial": "", "initial-module-number": 0, "controller-index": -1, "nodes": [0]}
-  ],
-  "routers": [],
-  "cables": [],
-  "crossbars": [{"id": "crossbow", "module-index": 0, "kind": "xbow", "widget-revision": 4}],
-  "xio-attachments": [
-   {"crossbar-index": 0, "widget": 8, "node-index": 0},
-   {"crossbar-index": 0, "widget": 15, "node-index": 0}
-  ],
-  "xio-slots": [],
-  "io-boards": [
-   {
-    "id": "ip30-board", "module-index": 0, "preset": "ip30", "carrier": "onboard", "populated": true,
-    "other-identity-parts": [],
-    "attachment": 0, "part": "030-0887-003", "revision": 3, "serial": 89358092029440, "ioc3-serial": 103853732483072,
-    "system-timekeeper": {"kind": "ds1685", "initial-ip27-fixture": false}
-   }
-  ],
-  "controllers": [],
-  "console": 0, "junk-uart": -1,
-  "node-populations": [
-   {
-    "nodes": [0],
-    "routers": [],
-    "cables": [],
-    "xio-slots": [],
-    "supported-cpu-populations": [{"cpus-per-node": [1]}, {"cpus-per-node": [2]}],
-    "grade": "established"
-   }
-  ],
-  "machine-default": true
+  "firmware": [{"name": "boot-prom", "kind": "ip30-prom", "required": true, "size": 1048576}],
+  "property-groups": []
  }
 }

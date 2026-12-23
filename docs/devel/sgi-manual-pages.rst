@@ -73,11 +73,11 @@ that each named test exists, and
 ``tests/functional/mips64/test_sgi_manual_commands.py`` starts each
 command on a built emulator.
 
-A platform page draws its topologies with ``.. sgi-diagram:: <platform or
+A platform page draws its machines with ``.. sgi-diagram:: <platform or
 product>`` in a short "Topology diagrams" section. The argument is a
 platform (``ip27``, as the running pages name them) or a catalogue
-product. The directive renders one inline SVG for each topology the
-catalogue offers for it when the manual is built
+product. The directive renders one inline SVG for each build record the
+catalogue has for it when the manual is built
 (``scripts/sgi_model/topology_diagram.py``), so the structure cannot
 drift from the catalogue. It draws the nodes, routers, crossbars, PCI
 host bridges, I/O boards, slots, modules and controllers the catalogue
@@ -235,8 +235,8 @@ under ``docs/system/mips/sgi/``:
   ``:doc:``, each platform page its "Used in" paragraph links;
 - machines in the "Used in" paragraph that exist in
   ``hw/mips/sgi/catalogue/``: a literal that starts with a machine
-  family or is followed by "machine" or "topology", and a numbered product
-  such as "Origin 3000", must be a machine or topology the catalogue describes;
+  family or is followed by "machine" or "module", and a numbered product
+  such as "Origin 3000", must be a machine or module the catalogue describes;
   a part no machine fits says "Used in no machine";
 - no pointer to material outside this repository, in the pages and in the
   comments of ``hw/mips/sgi/`` and ``hw/*/sgi-*``: a path under ``refs/``,
