@@ -809,6 +809,33 @@ static void run_request(void)
     run_request_with(0);
 }
 
+/* A buffer's two lists, the first with bit 48, play one frame out. */
+static void test_dma_frame_pair(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("galileo-pair-XXXXXX", NULL);
+    g_autofree char *path = g_build_filename(dir, "out.y4m", NULL);
+    g_autofree char *opt = g_strdup_printf(
+        "-device sgi-video-file-sink,id=rec,path=%s "
+        "-device sgi-galileo,slot=widget-10,id=galileo,"
+        "out-sink=rec", path);
+
+    start(opt);
+    dma_prepare(NULL);
+    run_request_with(LIST_FIRST);
+    g_assert_cmpuint(sink_get("frames"), ==, 0);
+    run_request();
+    g_assert_cmpuint(sink_get("frames"), ==, 1);
+    run_request_with(LIST_FIRST);
+    run_request();
+    g_assert_cmpuint(sink_get("frames"), ==, 2);
+    /* A list without the bit is a whole buffer. */
+    run_request();
+    g_assert_cmpuint(sink_get("frames"), ==, 3);
+    finish(qts);
+    g_unlink(path);
+    g_rmdir(dir);
+}
+
 /* The events and counters are playback's; the bytes land at the end. */
 static void test_capture_transfer(void)
 {
@@ -1524,6 +1551,7 @@ static const struct {
     { "field-phase", test_field_phase, false },
     { "reset", test_reset, true },
     { "dma-transfer", test_dma_transfer, false },
+    { "dma-frame-pair", test_dma_frame_pair, false },
     { "dma-interrupt", test_dma_interrupt, true },
     { "dma-trigger", test_dma_trigger, false },
     { "dma-error", test_dma_error, false },
