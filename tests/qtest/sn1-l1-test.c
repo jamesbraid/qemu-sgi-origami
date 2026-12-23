@@ -5603,7 +5603,7 @@ static void test_onyx4_g2_type_request(void)
 {
     g_autofree char *flash = NULL, *data = NULL, *clock = NULL;
     static const struct {
-        const char *topology;
+        const char *machine;
         bool g2;
     } runs[] = { { "onyx4-g2", true }, { "onyx4", false } };
     uint8_t request[] = { 0x10, 0x0f, 0xff, 0xf0, 6, 0, 3, 0 };
@@ -5625,13 +5625,13 @@ static void test_onyx4_g2_type_request(void)
 
     for (unsigned int i = 0; i < G_N_ELEMENTS(runs); i++) {
         QTestState *s = qtest_initf(
-            "-M onyx4,topology=%s,nvram0=sgi-ds1742-data-io9,"
+            "-M %s,nvram0=sgi-ds1742-data-io9,"
             "nvram0-clock=sgi-ds1742-clock-io9 -m 8G -smp 4 "
             "-cpu R16000,reset-mode=0x00edb385 "
             "-drive if=pflash,index=0,file=%s,format=raw "
             "-drive if=none,id=sgi-ds1742-data-io9,file=%s,format=raw "
             "-drive if=none,id=sgi-ds1742-clock-io9,file=%s,format=raw "
-            "-display none -S", runs[i].topology, flash, data, clock);
+            "-display none -S", runs[i].machine, flash, data, clock);
 
         qtest_sysbus_mmio_map(s, "/machine/node0/l1-uart", 0, BASE);
         set_destination(request, 0x0ffff006);
@@ -5677,13 +5677,13 @@ static void test_machine_node_board_profiles(void)
         { "origin350", "2G", 4, "0x009bad85", "0x400000",
           "IP53_4CPU", "030-1868-001", "-C", 0x37, { 1, 18, 5 },
           0x589bad85, 700, 200 },
-        { "onyx350,topology=onyx350-ip53", "8G", 4,
+        { "onyx350", "8G", 4,
           "0x009caf85", "0x800000", "IP53_4CPU", "030-2013-001", "-D",
           0x38, { 1, 18, 5 }, 0x549caf85, 800, 200 },
-        { "tezro,topology=tezro-one-processor", "4G", 1,
+        { "tezro", "4G", 1,
           "0x009bad85", "0x400000", NULL, NULL, NULL, 0x39,
           { 1, 48, 1 }, 0x589bad85, 700, 200 },
-        { "tezro,topology=tezro-one-processor,l1-type-code=55", "4G", 1,
+        { "tezro,l1-type-code=55", "4G", 1,
           "0x009bad85", "0x400000", NULL, NULL, NULL, 0x37,
           { 1, 48, 1 }, 0x589bad85, 700, 200 },
         /*
@@ -5693,19 +5693,19 @@ static void test_machine_node_board_profiles(void)
          * the generic record. The rack's first enclosure takes the
          * tower's record for its processor count.
          */
-        { "tezro,topology=tezro-ip53", "4G", 4,
+        { "tezro", "4G", 4,
           "0x009bad85", "0x400000", "IP53_4CPU", "030-1868-001", "-C", 0x39,
           { 1, 48, 1 }, 0x589bad85, 700, 200 },
-        { "tezro,topology=tezro-ip53", "4G", 2,
+        { "tezro", "4G", 2,
           "0x009bad85", "0x400000", "IP53_2CPU", "030-1869-001", "-C", 0x39,
           { 1, 48, 1 }, 0x589bad85, 700, 200 },
-        { "tezro,topology=tezro-rack-ip53", "4G", 1,
+        { "tezro-rack", "4G", 1,
           "0x009bad85", "0x400000", NULL, NULL, NULL, 0x51,
           { 1, 48, 1 }, 0x589bad85, 700, 200 },
-        { "tezro,topology=tezro-rack-ip53", "4G", 4,
+        { "tezro-rack", "4G", 4,
           "0x009bad85", "0x400000", "IP53_4CPU", "030-1868-001", "-C", 0x51,
           { 1, 48, 1 }, 0x589bad85, 700, 200 },
-        { "tezro,topology=tezro-rack-ip53", "4G", 2,
+        { "tezro-rack", "4G", 2,
           "0x009bad85", "0x400000", "IP53_2CPU", "030-1869-001", "-C", 0x51,
           { 1, 48, 1 }, 0x589bad85, 700, 200 },
         /*
@@ -5713,45 +5713,45 @@ static void test_machine_node_board_profiles(void)
          * offer them with processor=): their own part, flash word and
          * clock in the node-board and CPU context records.
          */
-        { "origin350,topology=origin350-ip53,processor=r16000-800mhz-8mb-rev22",
+        { "origin350,processor=r16000-800mhz-8mb-rev22",
           "2G", 4, "0x009caf85", "0x800000", "IP53_4CPU", "030-1959-003",
           "-C", 0x37, { 1, 18, 5 }, 0x549caf85, 800, 200 },
-        { "tezro,topology=tezro-ip53,processor=r16000-800mhz-4mb-rev22", "4G", 4,
+        { "tezro,processor=r16000-800mhz-4mb-rev22", "4G", 4,
           "0x009baf85", "0x400000", "IP53_4CPU", "030-1956-002", "-C", 0x39,
           { 1, 48, 1 }, 0x549baf85, 800, 200 },
-        { "tezro,topology=tezro-ip53,processor=r16000-800mhz-8mb-rev22", "4G", 4,
+        { "tezro,processor=r16000-800mhz-8mb-rev22", "4G", 4,
           "0x009caf85", "0x800000", "IP53_4CPU", "030-1959-003", "-C", 0x39,
           { 1, 48, 1 }, 0x549caf85, 800, 200 },
-        { "tezro,topology=tezro-rack-ip53,processor=r16000-800mhz-4mb-rev22",
+        { "tezro-rack,processor=r16000-800mhz-4mb-rev22",
           "4G", 4, "0x009baf85", "0x400000", "IP53_4CPU", "030-1956-002",
           "-C", 0x51, { 1, 48, 1 }, 0x549baf85, 800, 200 },
-        { "tezro,topology=tezro-rack-ip53,processor=r16000-800mhz-8mb-rev22",
+        { "tezro-rack,processor=r16000-800mhz-8mb-rev22",
           "4G", 4, "0x009caf85", "0x800000", "IP53_4CPU", "030-1959-003",
           "-C", 0x51, { 1, 48, 1 }, 0x549caf85, 800, 200 },
         /*
          * The IP59 node boards: the captured four-processor record, and
          * the two-processor one where the topology fits two.
          */
-        { "origin350,topology=origin350-ip59", "2G", 4,
+        { "origin350,processor=r16000-1000mhz-16mb", "2G", 4,
           "0x00edb385", "0x1000000", "IP59_4CPU", "030-1989-003", "-C", 0x37,
           { 1, 18, 5 }, 0x4aedb385, 1000, 200 },
-        { "onyx350,topology=onyx350-ip59", "8G", 4,
+        { "onyx350,processor=r16000-1000mhz-16mb", "8G", 4,
           "0x00edb385", "0x1000000", "IP59_4CPU", "030-1989-003", "-C", 0x38,
           { 1, 18, 5 }, 0x4aedb385, 1000, 200 },
-        { "onyx4,topology=onyx4", "8G", 4,
+        { "onyx4", "8G", 4,
           "0x00edb385", "0x1000000", "IP59_4CPU", "030-1989-003", "-C", 0x37,
           { 1, 18, 5 }, 0x4aedb385, 1000, 200 },
-        { "tezro,topology=tezro-ip59", "4G", 4,
+        { "tezro,processor=r16000-1000mhz-16mb", "4G", 4,
           "0x00edb385", "0x1000000", "IP59_4CPU", "030-1989-003", "-C", 0x39,
           { 1, 48, 1 }, 0x4aedb385, 1000, 200 },
-        { "tezro,topology=tezro-ip59", "4G", 2,
+        { "tezro,processor=r16000-1000mhz-16mb", "4G", 2,
           "0x00edb385", "0x1000000", "IP59_2CPU", "030-2059-002", "A", 0x39,
           { 1, 48, 1 }, 0x4aedb385, 1000, 200 },
-        { "tezro,topology=tezro-rack-ip59", "4G", 4,
+        { "tezro-rack,processor=r16000-1000mhz-16mb", "4G", 4,
           "0x00edb385", "0x1000000", "IP59_4CPU", "030-1989-003", "-C", 0x51,
           { 1, 48, 1 }, 0x4aedb385, 1000, 200 },
         /* The rack Tezro is where the two-processor board was captured. */
-        { "tezro,topology=tezro-rack-ip59", "4G", 2,
+        { "tezro-rack,processor=r16000-1000mhz-16mb", "4G", 2,
           "0x00edb385", "0x1000000", "IP59_2CPU", "030-2059-002", "A", 0x51,
           { 1, 48, 1 }, 0x4aedb385, 1000, 200 },
     };
@@ -5852,7 +5852,7 @@ static void test_machine_node_board_profiles(void)
 
     {
         const char *machine =
-            "tezro,topology=tezro-one-processor,l1-revision=2.3.4";
+            "tezro,l1-revision=2.3.4";
         uint8_t reply[160];
 
         s = qtest_initf("-M %s,"
@@ -5994,15 +5994,15 @@ static void test_machine_cpu_context_global_overrides(void)
         { "origin350,nvram0=sgi-ds1742-data-io9,"
           "nvram0-clock=sgi-ds1742-clock-io9", "2G", "4",
           "R16000,reset-mode=0x009bad85" },
-        { "onyx350,topology=onyx350-ip53,"
+        { "onyx350,"
           "nvram0=sgi-ds1742-data-io9,"
           "nvram0-clock=sgi-ds1742-clock-io9", "8G",
           "4", "R16000,reset-mode=0x009caf85" },
-        { "tezro,topology=tezro-one-processor,"
+        { "tezro,"
           "nvram0=sgi-ds1742-data-io9,"
           "nvram0-clock=sgi-ds1742-clock-io9", "4G", "1",
           "R16000,reset-mode=0x009bad85" },
-        { "onyx4,topology=onyx4,"
+        { "onyx4,"
           "nvram0=sgi-ds1742-data-io9,"
           "nvram0-clock=sgi-ds1742-clock-io9",
           "8G", "4", "R16000,"
@@ -6108,16 +6108,16 @@ static void test_ip53_cpu_context_migration(void)
     } profiles[] = {
         { "origin350", "2G", 4, "0x009bad85", "0x400000", 700,
           0x589bad85, "IP53_4CPU", "030-1868-001", "-C" },
-        { "onyx350,topology=onyx350-ip53", "8G", 4, "0x009caf85",
+        { "onyx350", "8G", 4, "0x009caf85",
           "0x800000", 800, 0x549caf85, "IP53_4CPU", "030-2013-001",
           "-D" },
-        { "tezro,topology=tezro-one-processor", "4G", 1, "0x009bad85",
+        { "tezro", "4G", 1, "0x009bad85",
           "0x400000", 700, 0x589bad85, NULL, NULL, NULL },
-        { "tezro,topology=tezro-ip53", "4G", 4, "0x009bad85",
+        { "tezro", "4G", 4, "0x009bad85",
           "0x400000", 700, 0x589bad85, "IP53_4CPU", "030-1868-001", "-C" },
-        { "tezro,topology=tezro-rack-ip53", "4G", 1, "0x009bad85",
+        { "tezro-rack", "4G", 1, "0x009bad85",
           "0x400000", 700, 0x589bad85, NULL, NULL, NULL },
-        { "onyx4,topology=onyx4", "8G", 4,
+        { "onyx4", "8G", 4,
           "0x00edb385", "0x1000000", 1000, 0x4aedb385, "IP59_4CPU",
           "030-1989-003", "-C" },
     };
@@ -6276,7 +6276,7 @@ static QTestState *start_tezro_revision_profile(const char *incoming,
                                                 const char *data,
                                                 const char *clock)
 {
-    return qtest_initf("-M tezro,topology=tezro-one-processor,"
+    return qtest_initf("-M tezro,"
                        "nvram0=sgi-ds1742-data-io9,"
                        "nvram0-clock=sgi-ds1742-clock-io9 "
                        "-m 4G -smp 1 -cpu R16000,"

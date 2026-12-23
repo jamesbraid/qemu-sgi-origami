@@ -33,7 +33,7 @@ class CBrickMemoryTests(unittest.TestCase):
         self.assertEqual(len(self.layouts), 15)
 
     def test_catalogue_offers_every_fill_on_the_origin_3200(self):
-        topology = CATALOGUE["topologies"]["origin3200"]["describe"]
+        topology = CATALOGUE["modules"]["c-brick"]["type"]
         self.assertTrue(topology["processors"])
         for processor in topology["processors"]:
             self.assertEqual(processor["memory"], {
@@ -41,10 +41,9 @@ class CBrickMemoryTests(unittest.TestCase):
 
 
 class CBrickProcessorTests(unittest.TestCase):
-    def test_origin_3200_offers_two_and_four_processor_c_bricks(self):
-        topology = CATALOGUE["topologies"]["origin3200"]["describe"]
-        self.assertEqual(sorted(topology["populations"]),
-                         [[2, 2], [4, 2], [4, 4]])
+    def test_a_c_brick_has_two_four_or_no_processors(self):
+        for processor in CATALOGUE["modules"]["c-brick"]["type"]["processors"]:
+            self.assertEqual(processor["cpus-per-node"], [4, 2, 0])
 
 
 if __name__ == "__main__":

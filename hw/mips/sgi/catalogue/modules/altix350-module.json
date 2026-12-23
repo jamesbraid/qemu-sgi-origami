@@ -1,0 +1,50 @@
+{
+ "type": {
+  "name": "altix350-module", "description": "an Altix 350 compute module", "nodes": 1,
+  "ports": ["link0", "link1"],
+  "processors": [
+   {
+    "id": "madison-1600-3m", "default": true, "cpu-type": "madison-1600-3m", "clock-hz": 1600000000, "cache-mib": 3,
+    "cpus-per-node": [2, 1],
+    "memory": {"accepted-mib": [2048], "default-mib": 2048}
+   }
+  ]
+ },
+ "root": "m",
+ "records": [
+  {
+   "name": "altix350-module", "product": "altix350", "generation": "ia64",
+   "description": "an Altix 350 compute module", "console": 0, "junk-uart": -1,
+   "node-populations": [],
+   "modules": [
+    {"id": "@-compute-module", "serial": "", "initial-module-number": 1, "controller-index": -1, "nodes": [0]}
+   ],
+   "nodes": [
+    {
+     "id": "@-shub", "asic-kind": "shub", "module-index": 0, "slot": 0,
+     "cpu-slots": [
+      {
+       "interface": 0, "slot": 0,
+       "assembly": {"id": "madison-1600-3m", "kind": "MADISON", "clock-hz": 1600000000, "cache-mib": 3}
+      },
+      {
+       "interface": 0, "slot": 1,
+       "assembly": {"id": "madison-1600-3m", "kind": "MADISON", "clock-hz": 1600000000, "cache-mib": 3}
+      }
+     ],
+     "bank-mib": [2048],
+     "accepted-memory-mib": [2048],
+     "flash": {"kind": "operator-prom", "size": 6291456},
+     "slave-role": false
+    }
+   ],
+   "routers": [],
+   "crossbars": [],
+   "io-boards": [],
+   "controllers": [],
+   "xio-attachments": [],
+   "xio-slots": [],
+   "cables": []
+  }
+ ]
+}

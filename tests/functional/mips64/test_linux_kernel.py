@@ -154,8 +154,7 @@ def _timeout_multiplier():
 
 def machine_props(cpus):
     """The -M origin200,... property string for a one-, two-, or
-    four-CPU cell: four CPUs need the two-node topology, named
-    explicitly since topology= no longer follows from -smp alone.
+    four-CPU cell: four CPUs need two nodes.
     """
     return MACHINES['origin200_dual' if cpus == 4 else 'origin200']
 

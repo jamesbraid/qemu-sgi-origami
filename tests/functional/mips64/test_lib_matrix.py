@@ -278,13 +278,13 @@ class QemuArgsTest(unittest.TestCase):
 
     def test_machine_props_one_node(self):
         # Every cell boots the real PROM; a one-node cell needs no
-        # topology= (origin200's default already names it).
+        # nodes= (one is origin200's default).
         self.assertEqual(machine_props(make_cell(nodes=1)),
                          'origin200,debug-leds=on')
 
     def test_machine_props_two_node(self):
         self.assertEqual(machine_props(make_cell(nodes=2)),
-                         'origin200,topology=origin200-dual,debug-leds=on')
+                         'origin200,nodes=2,debug-leds=on')
 
     def test_icount_regime(self):
         args = qemu_args(make_cell(accel='icount'))

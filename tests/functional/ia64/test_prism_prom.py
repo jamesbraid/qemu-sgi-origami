@@ -74,7 +74,7 @@ class PrismProm(QemuSystemTest):
         if not os.path.exists(tool):
             self.skipTest('qemu-sgi-machine-init is not built')
         done = subprocess.run(
-            [tool, '--machine', 'altix350,topology=altix350-ring,nodes=2',
+            [tool, '--machine', 'altix350,nodes=2',
              '--boot-prom', prom, state],
             capture_output=True, text=True, check=False)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)

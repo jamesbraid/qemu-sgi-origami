@@ -17,16 +17,17 @@
 #include "qemu/timer.h"
 #include "libqtest.h"
 #include "qobject/qdict.h"
+#include "sgi-compositions.h"
 #include "sn0-user-image.h"
 #include "sgi-test.h"
 #include "sgi-migrate.h"
 
 #define MACHINE_ARGS \
-    "-M origin200,topology=origin200-dual " SN0_TWO_NODE_TOPOLOGY \
+    "-M origin200,nodes=2 " SN0_TWO_NODE_TOPOLOGY \
     " -cpu R10000 -accel tcg,thread=multi -S -no-shutdown"
 /* The same machine with no processor running, for the controllers alone. */
 #define IDLE_MACHINE_ARGS \
-    "-M origin200,topology=origin200-dual " SN0_TWO_NODE_TOPOLOGY \
+    "-M origin200,nodes=2 " SN0_TWO_NODE_TOPOLOGY \
     " -no-shutdown"
 
 #define HUB_BY_NODE         (SPACE_IO + 0x01800000)
@@ -808,7 +809,7 @@ static void cabinet_write(QTestState *qts, uint64_t offset, uint32_t value)
  */
 static void test_cabinet_follows_its_module(void)
 {
-    QTestState *qts = qtest_init("-M origin200,topology=origin200-gigachannel "
+    QTestState *qts = qtest_init("-M " ORIGIN200_GIGACHANNEL " "
                                  "-no-shutdown");
     const uint32_t id_before = cabinet_read(qts, 0);
 

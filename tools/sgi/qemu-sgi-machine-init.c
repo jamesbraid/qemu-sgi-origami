@@ -2,7 +2,7 @@
 /*
  * qemu-sgi-machine-init: create a new SGI machine's writable state.
  *
- * The machine description lists, for every topology, the writable
+ * The machine description lists, for every machine, the writable
  * stores the machine attaches and the images their initial contents
  * are built from. This tool resolves a selection with the same
  * code the machine uses and builds those contents with the same code the
@@ -15,6 +15,8 @@
 #include "qemu/osdep.h"
 #include <getopt.h>
 #include "qapi/error.h"
+#include "qapi/qapi-visit-sgi-machines.h"
+#include "qapi/qobject-input-visitor.h"
 #include "qemu/error-report.h"
 #include "qemu/cutils.h"
 #include "qemu/help-texts.h"
@@ -55,10 +57,11 @@ static void usage(FILE *out)
             "Create the directory DIR holding every writable store the SGI\n"
             "machine selected by OPTIONS attaches, one DIR/<name>.raw file\n"
             "per store, with the contents a new machine starts from.\n"
-            "OPTIONS is what -M takes: a machine and any of topology=,\n"
-            "nodes=, population= and processor=.\n"
+            "OPTIONS is what -M takes: a machine and any of nodes=,\n"
+            "population=, processor=, modules and cables.\n"
             "\n"
             "  -M, --machine OPTIONS  the machine, or 'help' to list them\n"
+            "  -s, --smp N            its processors, as -smp takes them\n"
             "  -b, --boot-prom FILE   the node boot PROM image\n"
             "  -i, --io-prom FILE     the BASEIO or GIGAchannel I/O PROM image\n"
             "  -e, --prom-variable NAME=VALUE\n"
@@ -91,137 +94,97 @@ static void usage_error(const char *fmt, ...)
 typedef struct Selection {
     /* --machine as given, for messages. */
     const char *options;
-    const SGITopology *described;
-    /* The build record with the node boards the selection fits. */
-    const SGIModelTopology *topology;
-    const SGIProcessor *processor;
-    const uint32List *cpus;
-    uint32_t nodes;
+    SGIMachineBuild *build;
+    SGIMachineParts *parts;
 } Selection;
 
 static void list_machines(void)
 {
-    for (const SGITopologyEntry *t = sgi_topology_entries(); t->name; t++) {
-        g_autofree char *options =
-            g_strdup_printf("%s,topology=%s", t->machine, t->name);
-
-        printf("%-56s %s\n", options,
-               sgi_topology_describe(t->name)->description);
+    for (const SGIMachineEntry *m = sgi_machine_entries(); m->name; m++) {
+        printf("%-20s %s\n", m->name, sgi_machine_describe(m)->description);
     }
 }
 
-static void append_populations(const Selection *s, unsigned int nodes,
-                               Error **errp)
+/* Read the choices in @args, which -M would take, into @request. */
+static bool parse_request(QDict *args, SGIMachineRequest *request,
+                          Error **errp)
 {
-    const SGIPopulationList *p = s->processor->has_populations ?
-        s->processor->populations : s->described->populations;
+    ERRP_GUARD();
+    const char *population = qdict_get_try_str(args, "population");
+    g_autofree char *type = NULL, *text = NULL, *processor = NULL;
+    SGIModuleList *modules = NULL;
+    SGICableList *cables = NULL;
+    bool given = false;
+    Visitor *v = qobject_input_visitor_new_keyval(QOBJECT(args));
 
-    error_append_hint(errp, "It takes");
-    for (; p; p = p->next) {
-        const uint32List *cpus = p->value->u.cpus_per_node;
-
-        if (!nodes || QAPI_LIST_LENGTH(cpus) == nodes) {
-            g_autofree char *text = sgi_population_text(cpus);
-
-            error_append_hint(errp, " %s", text);
+    visit_start_struct(v, NULL, NULL, 0, &error_abort);
+    visit_type_str(v, "type", &type, &error_abort);
+    if (visit_optional(v, "nodes", &given) &&
+        !visit_type_uint32(v, "nodes", &request->nodes, errp)) {
+        goto out;
+    }
+    if (visit_optional(v, "population", &given) &&
+        visit_type_str(v, "population", &text, errp)) {
+        request->population = sgi_population_parse(population);
+        if (!request->population) {
+            error_setg(errp, "population '%s' is not the processors on each "
+                       "node board, colon-separated (4:2)", population);
         }
     }
-    error_append_hint(errp, "\n");
+    if (!*errp && visit_optional(v, "processor", &given) &&
+        visit_type_str(v, "processor", &processor, errp)) {
+        request->processor = g_steal_pointer(&processor);
+    }
+    if (!*errp && visit_optional(v, "modules", &given) &&
+        visit_type_SGIModuleList(v, "modules", &modules, errp)) {
+        request->modules = modules;
+    }
+    if (!*errp && visit_optional(v, "cables", &request->has_cables) &&
+        visit_type_SGICableList(v, "cables", &cables, errp)) {
+        request->cables = cables;
+    }
+    if (!*errp) {
+        visit_check_struct(v, errp);
+    }
+out:
+    visit_end_struct(v, NULL);
+    visit_free(v);
+    return !*errp;
 }
 
-static bool resolve_population(Selection *s, QDict *args, Error **errp)
+/* Resolve @options and @cpus as the machine resolves -M and -smp. */
+static bool resolve_machine(Selection *s, const char *options,
+                            unsigned int cpus, Error **errp)
 {
-    const char *text = qdict_get_try_str(args, "population");
-    const char *nodes_text = qdict_get_try_str(args, "nodes");
-    unsigned int nodes = 0;
-
-    if (nodes_text && (qemu_strtoui(nodes_text, NULL, 10, &nodes) < 0 ||
-                       !nodes)) {
-        error_setg(errp, "nodes must be a node board count, not '%s'",
-                   nodes_text);
-        return false;
-    }
-    if (text) {
-        /* Kept: the selection lives as long as the program. */
-        s->cpus = sgi_population_parse(text);
-        if (!s->cpus || (nodes && QAPI_LIST_LENGTH(s->cpus) != nodes) ||
-            !sgi_population_listed(s->described->populations, s->cpus) ||
-            (s->processor->has_populations &&
-             !sgi_population_listed(s->processor->populations, s->cpus))) {
-            error_setg(errp, "topology '%s' takes no population '%s'",
-                       s->described->name, text);
-            append_populations(s, nodes, errp);
-            return false;
-        }
-    } else {
-        s->cpus = sgi_first_population(s->described, s->processor, nodes);
-        if (!s->cpus) {
-            error_setg(errp, "topology '%s' does not fit %u node board%s",
-                       s->described->name, nodes, nodes == 1 ? "" : "s");
-            return false;
-        }
-    }
-    s->nodes = QAPI_LIST_LENGTH(s->cpus);
-    return true;
-}
-
-/* Resolve @options, which -M would take, as the machine resolves them. */
-static bool resolve_machine(Selection *s, const char *options, Error **errp)
-{
-    static const char *const known[] = {
-        "type", "topology", "nodes", "population", "processor", NULL
-    };
     g_autoptr(QDict) args = keyval_parse(options, "type", NULL, errp);
-    const char *machine, *name, *processor;
-    const SGIModelTopology *chassis;
+    /* What the request points at is kept as long as the program runs. */
+    SGIMachineRequest request = { .cpus = cpus };
+    const char *machine;
 
     if (!args) {
         return false;
-    }
-    for (const QDictEntry *option = qdict_first(args); option;
-         option = qdict_next(args, option)) {
-        const char *key = qdict_entry_key(option);
-
-        if (!g_strv_contains(known, key) || !qdict_get_try_str(args, key)) {
-            error_setg(errp, "machine option '%s' selects no stores; give "
-                       "only the machine, topology=, nodes=, population= or "
-                       "processor=", key);
-            return false;
-        }
     }
     machine = qdict_get_try_str(args, "type");
     if (!machine) {
         error_setg(errp, "no machine named in '%s'", options);
         return false;
     }
-    name = qdict_get_try_str(args, "topology");
-    name = name ? name : sgi_model_default_topology(machine);
-    chassis = name ? sgi_model_find_product_topology(machine, name) : NULL;
-    if (!chassis) {
-        g_autofree char *names = sgi_machine_topology_names(machine);
-
-        if (!*names) {
-            error_setg(errp, "unknown machine '%s'", machine);
-        } else {
-            error_setg(errp, "%s has no topology '%s'; it has %s", machine,
-                       name ? name : "(none)", names);
-        }
+    if (!sgi_machine_entry(machine)) {
+        error_setg(errp, "unknown machine '%s'", machine);
+        return false;
+    }
+    if (!parse_request(args, &request, errp)) {
+        error_append_hint(errp, "Give only the machine, nodes=, population=, "
+                          "processor=, modules and cables: no other option "
+                          "selects a store.\n");
         return false;
     }
     s->options = options;
-    s->described = sgi_topology_describe(name);
-    processor = qdict_get_try_str(args, "processor");
-    s->processor = sgi_topology_processor(s->described, processor);
-    if (!s->processor) {
-        error_setg(errp, "topology '%s' offers no processor '%s'", name,
-                   processor);
-        return false;
+    s->build = sgi_machine_build_or_error(machine, &request, errp);
+    if (s->build) {
+        s->parts = sgi_describe_parts(s->build);
     }
-    if (!resolve_population(s, args, errp)) {
-        return false;
-    }
-    s->topology = sgi_model_resolve_population(chassis, s->nodes, errp);
-    return s->topology;
+    return s->build;
 }
 
 /* The file supplied for the firmware @name, or NULL. */
@@ -236,31 +199,12 @@ static const char *input_path(const InitInputs *inputs, const char *name)
     return NULL;
 }
 
-/* The next store the selection fits, or NULL after the last. */
-static const SGIStore *next_store(const Selection *s,
-                                  const SGIStoreList **entry)
-{
-    while (*entry && (*entry)->value->min_nodes > s->nodes) {
-        *entry = (*entry)->next;
-    }
-    if (*entry) {
-        const SGIStore *item = (*entry)->value;
-
-        *entry = (*entry)->next;
-        return item;
-    }
-    return NULL;
-}
-
 /* The firmware @name, if one of the selection's stores starts from it. */
 static const SGIFirmware *find_firmware(const Selection *s, const char *name)
 {
-    const SGIStoreList *entry = s->described->stores;
-    const SGIStore *item;
-
-    while ((item = next_store(s, &entry))) {
-        if (g_str_equal(SGIStoreInitial_str(item->initial), name)) {
-            const SGIFirmwareList *f = s->described->firmware;
+    for (const SGIStoreList *e = s->parts->stores; e; e = e->next) {
+        if (g_str_equal(SGIStoreInitial_str(e->value->initial), name)) {
+            const SGIFirmwareList *f = s->parts->firmware;
 
             while (f && !g_str_equal(f->value->name, name)) {
                 f = f->next;
@@ -429,9 +373,9 @@ static const SGIModelModule *nvram_module(const SGIModelTopology *t,
 static void disable_empty_cpu_slots(const SGIStore *item, const Selection *s,
                                     uint8_t *buf)
 {
-    const SGIModelTopology *t = s->topology;
+    const SGIModelTopology *t = s->build->record;
     const SGIModelNodeList *node = t->nodes;
-    const uint32List *cpus = s->cpus;
+    const uint32List *cpus = s->build->population;
     unsigned int index;
     int end = 0, matched;
 
@@ -461,7 +405,7 @@ static void build_item(const SGIStore *item, const Selection *s,
                        const InitInputs *inputs, const struct tm *now,
                        uint8_t *buf)
 {
-    const SGIModelTopology *t = s->topology;
+    const SGIModelTopology *t = s->build->record;
     const uint8_t *data;
     size_t length;
     SGIIP27FlashValues values;
@@ -687,31 +631,20 @@ static bool create_machine(const Selection *s, const InitInputs *inputs,
     g_autofree char *base = NULL;
     g_autofree char *tmp = NULL;
     const SGIStoreList *entry;
-    const SGIStore *item;
-    const SGIModelTopology *t = s->topology;
-    const SGIModelProcessor *cpu;
+    const SGIModelTopology *t = s->build->record;
+    const SGIModelProcessor *cpu = s->build->processor;
     bool published = false, ok = false;
     uint32_t ip35_mode_word = 0;
     time_t seconds = time(NULL);
     struct tm now;
     Error *sync_err = NULL;
 
-    cpu = t->nodes->value->cpu_slots->value->assembly;
     if (t->ip35_firmware) {
         ip35_mode_word = t->ip35_firmware->cpu_mode_word;
     }
-    if (t->processor_options) {
-        const SGIModelProcessorOption *option =
-            sgi_model_find_processor_option(t, s->processor->id, errp);
-
-        if (!option) {
-            return false;
-        }
-        cpu = option->assembly;
-        /* A module whose word differs from the topology's carries its own. */
-        if (option->has_firmware_word) {
-            ip35_mode_word = option->firmware_word;
-        }
+    /* A module whose word differs from the topology's carries its own. */
+    if (s->build->option && s->build->option->has_firmware_word) {
+        ip35_mode_word = s->build->option->firmware_word;
     }
     if (!check_absent(dir, errp)) {
         return false;
@@ -720,8 +653,8 @@ static bool create_machine(const Selection *s, const InitInputs *inputs,
     base = g_path_get_basename(dir);
 
     /* Read every image first: a bad one should not get as far as a file. */
-    entry = s->described->stores;
-    while ((item = next_store(s, &entry))) {
+    for (entry = s->parts->stores; entry; entry = entry->next) {
+        const SGIStore *item = entry->value;
         const char *name = SGIStoreInitial_str(item->initial);
         const SGIFirmware *input;
         SGIPromImage *image;
@@ -789,8 +722,8 @@ static bool create_machine(const Selection *s, const InitInputs *inputs,
         return false;
     }
 
-    entry = s->described->stores;
-    while ((item = next_store(s, &entry))) {
+    for (entry = s->parts->stores; entry; entry = entry->next) {
+        const SGIStore *item = entry->value;
         const char *initial = SGIStoreInitial_str(item->initial);
         g_autofree uint8_t *buf = g_malloc(item->size);
         g_autofree char *file = g_strdup_printf("%s.raw", item->name);
@@ -821,10 +754,9 @@ static bool create_machine(const Selection *s, const InitInputs *inputs,
 out:
     if (!published) {
         /* Take back every file this run created, and the directory. */
-        entry = s->described->stores;
-        while ((item = next_store(s, &entry))) {
+        for (entry = s->parts->stores; entry; entry = entry->next) {
             g_autofree char *file =
-                g_strdup_printf("%s/%s.raw", tmp, item->name);
+                g_strdup_printf("%s/%s.raw", tmp, entry->value->name);
 
             unlink(file);
         }
@@ -860,6 +792,7 @@ int main(int argc, char **argv)
 {
     static const struct option long_options[] = {
         { "machine", required_argument, NULL, 'M' },
+        { "smp", required_argument, NULL, 's' },
         { "boot-prom", required_argument, NULL, 'b' },
         { "io-prom", required_argument, NULL, 'i' },
         { "prom-variable", required_argument, NULL, 'e' },
@@ -873,16 +806,22 @@ int main(int argc, char **argv)
     Selection selection = { 0 };
     const char *machine = NULL;
     const char *print_file = NULL;
+    unsigned int cpus = 0;
     g_autofree char *dir = NULL;
     Error *err = NULL;
     int c;
 
     error_init(argv[0]);
-    while ((c = getopt_long(argc, argv, "+M:b:i:e:hV", long_options,
+    while ((c = getopt_long(argc, argv, "+M:s:b:i:e:hV", long_options,
                             NULL)) != -1) {
         switch (c) {
         case 'M':
             machine = optarg;
+            break;
+        case 's':
+            if (qemu_strtoui(optarg, NULL, 10, &cpus) < 0 || !cpus) {
+                usage_error("--smp takes a processor count, not '%s'", optarg);
+            }
             break;
         case 'b':
             inputs.boot_prom = optarg;
@@ -965,7 +904,7 @@ int main(int argc, char **argv)
         dir[strlen(dir) - 1] = '\0';
     }
 
-    if (!resolve_machine(&selection, machine, &err) ||
+    if (!resolve_machine(&selection, machine, cpus, &err) ||
         !check_inputs(&selection, &inputs, &err) ||
         !create_machine(&selection, &inputs, dir, &err)) {
         error_report_err(err);

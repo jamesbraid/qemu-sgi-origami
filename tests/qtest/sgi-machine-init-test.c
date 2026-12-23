@@ -32,7 +32,7 @@
 #define IP30_FLASH_SIZE (1024 * 1024)
 #define IP30_PROM_SIZE 0x9a3c4
 
-#define O2K_DESKSIDE "origin2000,topology=origin2000-deskside,nodes=2"
+#define O2K_DESKSIDE "origin2000-deskside,nodes=2"
 
 static char *scratch;
 
@@ -219,7 +219,7 @@ static void assert_module_nvram(const char *dir, uint8_t config,
 static void test_origin200(void)
 {
     static const unsigned int cpus[] = { 0 };
-    const char *machine = "origin200,topology=origin200,nodes=1";
+    const char *machine = "origin200,nodes=1";
     g_autofree char *prom = make_prom("o200-prom", IP27_PROM_SIZE, true);
     char *dir = create_state("o200", machine, prom, NULL);
     g_autofree char *attached = attach_state(machine, dir);
@@ -282,7 +282,7 @@ static void test_origin2000(void)
 static void test_origin300(void)
 {
     static const unsigned int cpus[] = { 0 };
-    const char *machine = "origin300,topology=origin300,nodes=1";
+    const char *machine = "origin300,nodes=1";
     g_autofree char *prom = make_prom("o300-prom", IP35_PROM_SIZE, false);
     char *dir = create_state("o300", machine, prom, NULL);
     g_autofree char *attached = attach_state(machine, dir);
@@ -309,7 +309,7 @@ static void test_origin300(void)
 static void test_fuel(void)
 {
     static const unsigned int cpus[] = { 0 };
-    const char *machine = "fuel,topology=fuel,nodes=1";
+    const char *machine = "fuel,nodes=1";
     g_autofree char *prom = make_prom("fuel-prom", IP35_PROM_SIZE, false);
     char *dir = create_state("fuel", machine, prom, NULL);
     g_autofree char *attached = attach_state(machine, dir);
@@ -340,8 +340,8 @@ static void test_octane(gconstpointer data)
 {
     static const unsigned int cpus[] = { 0 };
     bool octane2 = GPOINTER_TO_INT(data);
-    const char *machine = octane2 ? "octane2,topology=octane2,nodes=1" :
-                                    "octane,topology=octane,nodes=1";
+    const char *machine = octane2 ? "octane2,nodes=1" :
+                                    "octane,nodes=1";
     const char *cpu = octane2 ? "-cpu R12000 -m 256M" : "-cpu R10000 -m 128M";
     g_autofree char *prom = make_prom("ip30-prom", IP30_PROM_SIZE, false);
     char *dir = create_state("ip30", machine, prom, NULL);

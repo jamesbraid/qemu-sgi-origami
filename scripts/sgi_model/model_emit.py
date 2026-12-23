@@ -1,24 +1,26 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Emit the generated machine data QEMU embeds.
+"""Emit the generated machine data QEMU embeds in hw/mips/sgi/catalogue.
 
-`model_compile.compile_model` makes one record per configuration. Each
-becomes `hw/mips/sgi/catalogue/TOPOLOGY.json`: `build`, the private record
-the machine builders read (`SGIModelTopology` in qapi/sgi-topologies.json),
-and `describe`, the public one (`SGITopology` in qapi/sgi-machines.json).
-`machines.json` lists the machine types and `properties.json` what each
-property is. One file per topology keeps a change to one machine out of
-every other machine's file.
+`machines.json` lists the machine types (`SGIMachine` in
+qapi/sgi-machines.json) and what each is built from. A fixed configuration
+has a file of its own: `build` is the record the machine builders read
+(`SGIModelTopology` in qapi/sgi-topologies.json), and `parts` what a launch
+may choose where the record does not say. `modules/TYPE.json` is one of the
+modules QEMU assembles larger machines from, and `properties.json` says what
+each property is.
 """
 
 from __future__ import annotations
 
-import json
+import copy
 
-from .catalogue import CATALOGUE_DIR, SHARED
-from .model_compile import CompileError, compile_model
-from .registry import EMULATOR_TARGETS
-from .system_model import model_variant
+from .catalogue import CATALOGUE_DIR, dense
+from .describe import describe_machine, fixed_parts, processor_id
+from .model_compile import CompileError
+from .modules import module_types
+from .properties import PROPERTY_DEFINITIONS
+from .registry import EMULATOR_TARGETS, MACHINES
 
 
 def _strip_none(value):
@@ -137,8 +139,6 @@ def _node(raw: dict) -> dict:
         node["option-intx-map"] = raw["option_intx_map"].copy()
     if "bedrock" in raw:
         node["bedrock"] = _kebab_keys(raw["bedrock"])
-    if raw.get("role") == "memory":
-        node["role"] = "memory"
     if raw.get("board_kind") in ("ip53", "ip35", "ip53-cx"):
         node["board-kind"] = raw["board_kind"]
     return node
@@ -167,7 +167,6 @@ def _router(raw: dict) -> dict:
         **({"node-ports": raw["node_ports"]} if "node_ports" in raw else {}),
         **({"disabled-ports": raw["disabled_ports"]}
            if "disabled_ports" in raw else {}),
-        **({"role": raw["role"]} if "role" in raw else {}),
     }
 
 
@@ -364,8 +363,16 @@ def _controller(raw: dict) -> dict:
     return controller
 
 
-def _render_topology(topology: dict, machine_name: str,
-                     machine_default: bool = False) -> dict:
+def _name_processors(topology: dict) -> None:
+    """Give every processor the id `processor=` takes."""
+    slots = [slot for node in topology["nodes"] for slot in node["cpu_slots"]]
+    for item in slots + topology.get("processor_options", []):
+        if item["assembly"]:
+            item["assembly"] = {**item["assembly"],
+                                "id": processor_id(item["assembly"])}
+
+
+def render_build(topology: dict, family: str) -> dict:
     """One `compile_model` entry as the catalogue's `topologies` JSON shape,
     trimmed to what the catalogue output rule keeps: member names
     kebab-cased, enumerations lower-cased, every device-internal fact
@@ -373,12 +380,17 @@ def _render_topology(topology: dict, machine_name: str,
     NVRAM geometry, a crossbar's manufacturer or part id, a Router's port
     count, a flash's named views, an XIO attachment's decode mask and
     discovery widget) left for the device model that already owns it.
-    `product` scopes topology= selection. Products with several profiles
-    cannot use topology name alone to choose one at runtime.
+    `product` is @family, which names the code that builds it.
     """
+    if any(host.get("compatibility_profile") == "pic-rev3-bedrock"
+           for host in topology.get("pci_host_bridges", [])):
+        raise CompileError(
+            f"'{topology['name']}' has the qtest-only PIC profile")
+    topology = copy.deepcopy(topology)
+    _name_processors(topology)
     result = {
         "name": topology["name"],
-        "product": machine_name,
+        "product": family,
         "generation": _enum(topology["generation"]),
         "description": topology["description"],
         "nodes": [_node(node) for node in topology["nodes"]],
@@ -428,11 +440,10 @@ def _render_topology(topology: dict, machine_name: str,
         result["graphics"] = _kebab_keys(topology["graphics"])
     if "ip53_runtime" in topology:
         result["ip53-runtime"] = _kebab_keys(topology["ip53_runtime"])
-    if machine_default:
-        result["machine-default"] = True
     if "board" in topology:
         result["board"] = topology["board"]
-    return result
+    return _strip_none(result)
+
 
 def _node_population(raw: dict) -> dict:
     """One node-population row. compile_model represents each accepted
@@ -456,88 +467,31 @@ def _node_population(raw: dict) -> dict:
     }
 
 
-_LINE_WIDTH = 120
-
-
-def _dense(value, indent: int = 0, used: int = 0) -> str:
-    """JSON with every object or list that fits a line on one line, and
-    neighbouring plain values sharing a line where they do not."""
-    text = json.dumps(value, ensure_ascii=False)
-    if (not isinstance(value, (dict, list)) or not value
-            or indent + used + len(text) < _LINE_WIDTH):
-        return text
-    if isinstance(value, dict):
-        items = [(json.dumps(key) + ": ", item) for key, item in value.items()]
-    else:
-        items = [("", item) for item in value]
-    lines: list[str] = []
-    joinable = False
-    for name, item in items:
-        plain = not isinstance(item, (dict, list))
-        text = name + _dense(item, indent + 1, len(name))
-        if (joinable and plain and
-                indent + len(lines[-1]) + len(text) + 4 < _LINE_WIDTH):
-            lines[-1] += f", {text}"
-        else:
-            lines.append(text)
-        joinable = plain
-    pad = "\n" + " " * (indent + 1)
-    ends = "{}" if isinstance(value, dict) else "[]"
-    return (ends[0] + pad + f",{pad}".join(lines) + "\n" + " " * indent
-            + ends[1])
-
-
-def default_topology(machine: str, product_models: dict[str, dict]
-                     ) -> str | None:
-    """The topology QEMU builds when no topology= is given, if any."""
-    from .registry import PRODUCTS_REQUIRING_EXPLICIT_TOPOLOGY
-
-    if machine in PRODUCTS_REQUIRING_EXPLICIT_TOPOLOGY:
-        return None
-    return product_models[machine]["composition"]["product"]
-
-
-def render_catalogue(models: list[dict], *,
-                     product_models: dict[str, dict],
-                     compiled: list[dict] | None = None) -> dict[str, str]:
-    """Every generated file by its path in the tree. `models` is every
-    emulation-target configuration's resolved system model and `compiled`
-    the same configurations already compiled."""
-    from .describe import describe_topology
-    from .properties import PROPERTY_DEFINITIONS
-
+def render_catalogue(compiled: dict[str, dict]) -> dict[str, str]:
+    """Every generated file by its path in the tree, from every compiled
+    configuration by name."""
     files = {}
-    machines: dict[str, dict] = {}
-    for index, model in enumerate(models):
-        topology = (compiled[index] if compiled is not None
-                    else compile_model(model))
-        name = topology["name"]
-        if any(host.get("compatibility_profile") == "pic-rev3-bedrock"
-               for host in topology.get("pci_host_bridges", [])):
-            raise CompileError(f"'{name}' has the qtest-only PIC profile")
-        machine = model["machine"]["emulation"]["machine_name"]
-        # The -M machine describes itself from its product's own base
-        # model, whether or not the product also requires topology=; of a
-        # composition's board variants, from its default one.
-        base = product_models[machine]
-        build = _strip_none(_render_topology(
-            topology, machine, name == base["composition"]["product"]
-            and model_variant(model) == model_variant(base)))
-        described = _strip_none(describe_topology(model, topology, build))
-        # The description holds these; the build record would repeat them.
-        for shared in SHARED:
-            build.pop(shared, None)
-        files[f"{CATALOGUE_DIR}/{name}.json"] = _dense(
-            {"describe": described, "build": build}) + "\n"
-        default = default_topology(machine, product_models)
-        entry = machines.setdefault(machine, {
-            "name": machine,
-            "target": EMULATOR_TARGETS.get(topology["generation"], "mips64"),
-            **({"default-topology": default} if default else {}),
-            "topologies": []})
-        entry["topologies"].append(name)
-    files[f"{CATALOGUE_DIR}/machines.json"] = _dense(
-        list(machines.values())) + "\n"
-    files[f"{CATALOGUE_DIR}/properties.json"] = _dense(
-        PROPERTY_DEFINITIONS) + "\n"
-    return files
+    machines = []
+    builds = {}
+    for name, spec in MACHINES.items():
+        sources = [compiled[source]
+                   for source in spec.get("builds", spec.get("nodes-from"))]
+        machines.append({
+            **_strip_none(describe_machine(name, spec, sources)),
+            "target": EMULATOR_TARGETS.get(sources[0]["generation"],
+                                           "mips64"),
+            **({"builds": spec["builds"]} if "builds" in spec else {})})
+        builds.update({source: spec["family"]
+                       for source in spec.get("builds", ())})
+    for name, family in builds.items():
+        parts = fixed_parts(compiled[name])
+        build = render_build(compiled[name], family)
+        files[name] = {
+            "build": build,
+            **({"parts": parts} if parts else {})}
+    for module in module_types(compiled, render_build):
+        files[f"modules/{module['type']['name']}"] = module
+    files["machines"] = machines
+    files["properties"] = PROPERTY_DEFINITIONS
+    return {f"{CATALOGUE_DIR}/{name}.json": dense(content) + "\n"
+            for name, content in files.items()}

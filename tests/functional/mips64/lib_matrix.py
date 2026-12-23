@@ -195,19 +195,19 @@ _MEM_RE = re.compile(r'^(\d+)([A-Za-z]*)$')
 def machine_props(cell):
     """Build the -M origin200,... machine property string for a cell.
 
-    topology= names the wiring a multi-node cell needs; every cell in
+    nodes= names the boards a multi-node cell needs; every cell in
     the manifest boots the real PROM, the only firmware the machine has.
     """
     if cell.nodes == 1:
         return 'origin200,debug-leds=on'
-    return 'origin200,topology=origin200-dual,debug-leds=on'
+    return 'origin200,nodes=2,debug-leds=on'
 
 
 def qemu_args(cell):
     """Build the QEMU args that follow -M for a cell: accelerator (plus
     icount, for the icount regime, or the round-robin kick period, for
     wallclock/roundrobin above one CPU), -m and -smp. A multi-node cell
-    splits -m evenly across the nodes topology= already named -- -numa
+    splits -m evenly across the nodes nodes= already named -- -numa
     is refused, so there is no per-node memory backend to build here.
     """
     args = list(_ACCEL_ARGS[cell.accel])

@@ -74,34 +74,29 @@ Family summary
      - two C-bricks joined LINK to LINK by NUMAlink 3, no R-brick
        (*established*, :src:`007-4240-002 pp. 124-125`;
        :src:`007-4311-002 p. 87`)
-     - ``origin3200`` catalogue entry and its X-, P-, PX- and IX-brick
-       variants, built by ``-M origin3000`` (:ref:`sgi-sn-origin3200`)
+     - ``origin3200`` (:ref:`sgi-sn-origin3200`)
    * - Origin 3400
      - SN1, IP35 platform, C-bricks
      - NUMAlink 3 through R-bricks (*established*,
        :src:`007-4311-002 pp. 76-78`)
-     - ``origin3400``, ``origin3400-two-routers`` and
-       ``origin3400-two-partitions``, built by ``-M origin3000``
+     - ``origin3400``
    * - Origin 3800
      - SN1, IP35 platform, C-bricks
      - NUMAlink 3 through R-bricks (*established*,
        :src:`007-4311-002 pp. 79-80`)
-     - ``origin3800`` and ``origin3800-<n>p`` for 64 to 512 processors,
-       built by ``-M origin3000`` (:ref:`topologies <sgi-sn-origin3800>`)
+     - ``origin3800``, 16 to 512 processors (:ref:`sgi-sn-origin3800`)
    * - Onyx 3000
      - SN1, IP35 platform, C-bricks with G-brick or V-brick graphics
        (*established*, :src:`007-4264-002 pp. 8, 10`)
      - as the Origin 3000 servers
-     - ``onyx3000`` and ``onyx3400-ir``, built by ``-M origin3000``
+     - ``onyx3000`` and ``onyx3400``
    * - Origin 3900, Onyx 3900
      - SN1, CX-brick with one to four IP53 node boards
        (*established*, :src:`007-4426-001 p. xi`;
        :src:`007-4572-001 pp. 1, 3`)
      - NUMAlink 3 through the CX-brick's own router board
        (*established*, :src:`007-4572-001 pp. 4-5`)
-     - ``origin3900-ip53`` and ``origin3900-ip59`` for one Cx-brick,
-       ``origin3900-with-ixbrick`` for one with an IX-brick,
-       ``origin3900-<n>cx`` for four to 32, built by ``-M origin3000``
+     - ``origin3900``, one to 32 Cx-bricks
        (:ref:`sgi-sn-origin3900-cx-sizes`); no Onyx 3900
    * - Origin 350, Onyx 350, Tezro, Onyx4
      - SN1, IP35 platform, IP53 board
@@ -117,9 +112,8 @@ grows to eight four-processor C-bricks and the Origin 3800 to 128
 equivalent of four C-bricks and one R-brick (*established*,
 :src:`007-4572-001 pp. 1, 3`). The Onyx 3000 is *observed* in one
 published 12-processor inventory (:src:`nekonomicon-16719632`). The
-``origin3000`` machine builds these systems from :term:`brick`
-layers; :doc:`hardware/bricks` describes each brick and the catalogue
-layers that record them.
+machines of the family are assembled from :term:`brick` types
+(:ref:`sgi-composition`); :doc:`hardware/bricks` describes each brick.
 
 A Hub carries two processors on one processor interface
 (*established*, :src:`007-3439-002 Figure 2-1`). A Bedrock carries up to
@@ -133,13 +127,13 @@ pages rate and cite each of these.
 
 The Onyx2 is Origin 2000 silicon with graphics: the same IP27 node
 boards, memory and stock :term:`PROM`, told apart only by the hardware its
-topologies fit. The IP53 machines are software profiles of one capture
+machines fit. The IP53 machines are software profiles of one capture
 or manual each, not qualified models of every configuration of the
 product (:ref:`sgi-ip35-ip53`). The machine classes are in
 ``hw/mips/sgi/sn-machine.c`` with the SN0 node in ``hw/mips/sgi/sn0.c``,
 and in ``hw/mips/sgi/sn1.c`` with the SN1 node in
 ``hw/mips/sgi/sn1-node.c``. Every class parents ``sgi-sn`` and takes the
-same ``topology=`` contract and compiled catalogue. Only the node device
+same options and compiled catalogue. Only the node device
 is generation-specific.
 
 .. _sgi-sn-shared-model:
@@ -159,116 +153,155 @@ points and configuration block (:doc:`prom-image`).
 The catalogue
 -------------
 
-The catalogue is the directory ``hw/mips/sgi/catalogue/``, one file for each
-topology, generated from the model files and embedded in the emulator. Each
-file has two parts:
+The catalogue is the directory ``hw/mips/sgi/catalogue/``, generated from
+the model files and embedded in the emulator:
 
-- ``build`` is what the builder reads (``SGIModelTopology`` in
-  ``qapi/sgi-topologies.json``). It names every node, module, fabric link,
-  I/O board and controller, and stays inside QEMU.
-  ``hw/mips/sgi/sgi-machines.c`` parses each machine class's default
-  topology at start, and others on demand.
-- ``describe`` is what can be configured (``SGITopology`` in
-  ``qapi/sgi-machines.json``): the accepted processor populations, the
-  processors with the memory each takes, every writable store with its size
-  and starting contents, the firmware images, the SCSI buses, networks and
-  serial lines, the graphics and board slots, and the properties.
+- ``machines.json`` lists the machine types with their processors and, for
+  a machine that is one fixed unit, its sizes.
+- A file per configuration of such a machine holds its build record
+  (``SGIModelTopology`` in ``qapi/sgi-topologies.json``). It names every
+  node, module, fabric link, I/O board and controller, and stays inside
+  QEMU.
+- ``modules/`` holds the same for each brick or chassis that a larger
+  machine is assembled from. ``hw/mips/sgi/sgi-compose.c`` joins them into
+  one build record when the machine is created.
 
-The ``query-sgi-machines`` QMP command returns the descriptions of the
-machines the running binary registers, so a package build can read them from
-the binary it ships. They hold no launch policy: the disk to boot, the guest,
-the PROM dialogue and the display are the caller's. ``check-sgi-machine``
-takes one choice of topology, population, processor, memory, pipes and boards
-and returns what is wrong with it, before a launch.
+The ``query-sgi-machines`` QMP command describes the machines the running
+binary registers and the module types they take (``SGIMachine`` and
+``SGIModuleType`` in ``qapi/sgi-machines.json``), so a package build can read
+them from the binary it ships. They hold no launch policy: the disk to boot,
+the guest, the PROM dialogue and the display are the caller's.
+``check-sgi-machine`` takes one machine as it would be launched. It returns
+what is wrong with it, or its full configuration: the memory each processor
+takes, every writable store with its size and starting contents, the firmware
+images, the SCSI buses, networks and serial lines, the graphics and board
+slots, and the properties.
 
 .. _sgi-sn-topology:
 
-Products and topology
-=====================
+Choosing the size of a machine
+==============================
 
-A product's ``topology=`` machine property selects which configuration
-of it to build. ``-smp``, ``-m`` and ``-cpu`` then select and validate a
-population within that wiring. Topologies are product-scoped:
-``origin200`` never builds the ``origin2000`` wiring. The compiled
-descriptor carries more topologies than any one launch needs, and each
-platform page lists the ones its products accept
-(:ref:`sgi-ip27-topologies`, :ref:`sgi-ip35-products`,
-:ref:`sgi-ip53-products`). Naming a topology
-that is not one of the product's own, or any other unknown name,
-including ``topology=help``, makes the machine report every topology
-that product accepts and exit, since QEMU has no generic help path for a
-property value.
+A machine type is one product in one chassis: ``origin2000-rack`` and
+``origin2000-deskside`` are two. ``-smp`` picks its size and ``processor=``
+one of the processor modules it was sold with::
 
-A launch without ``topology=`` builds the product's default topology,
-except for ``onyx350`` and ``tezro``. Those two refuse a launch that
-does not name one: ``onyx350-ip53`` or ``-ip59``, or a Tezro topology.
-A topology name is unique and fixes the node board: the
-Origin 350, Onyx 350, Tezro, rack Tezro and Origin 3900 each have an
-``-ip53`` topology (``origin350-ip53``, ``onyx350-ip53``, ``tezro-ip53``,
-``tezro-rack-ip53``, ``origin3900-ip53``), the IP53 board, and an
-``-ip59`` twin, the 1 GHz IP59,
-at the same memory, and ``onyx4`` builds only the IP59
-(:ref:`sgi-ip59-profiles`). ``-smp`` picks a population of the one record
-the name selects; the Tezro's one-processor interface board is its own
-topology, ``tezro-one-processor``. An IP53 machine fits the processors each record lists and refuses any other
-population, memory size or processor, and a ``maxcpus`` above ``-smp``
-(:ref:`sgi-ip53-serial-profiles`).
-
-Each topology describes one chassis. Its catalogue record carries a
-node-population row for each count of node boards it accepts. The
-``nodes`` machine property picks the row and defaults to the largest. The
-row decides which Routers and cables exist and which XIO slots a board
-fitted at launch may use. A slot the row cannot use is refused with the
-node board it needs. A count no row accepts is refused with the counts
-that exist, and a row whose evidence does not settle its wiring is
-refused rather than built. ``nodes`` is part of the machine
-configuration: a snapshot restores only into a machine with the same
-value. An absent node board has no node controller, processors or boot
-flash.
-
-``-smp`` and ``-m`` choose the population:
+  -M origin3800 -smp 512
+  -M origin3900,processor=r16000-1000mhz-16mb -smp 16
 
 - Every processor is its own single-core socket. ``-smp N`` alone names
   the count, and ``cores=`` or ``threads=`` is refused. A ``sockets=``
   that differs from ``maxcpus`` is refused. ``-smp N,maxcpus=M`` is
-  accepted.
-- The topology accepts a set of per-node processor counts, its accepted
-  populations. ``-smp N`` picks the one accepted population whose total is
-  N (``sgi_machine_find_population_by_total()``). Nothing splits N evenly.
-  On a two-node ``origin2000-rack``, ``-smp 3`` builds 2:1, the only
-  population of 3. A total that two populations make is refused until
-  ``population=`` names one, as per-node counts in node order such as
-  ``4:2``. A total no population makes is refused with the totals that
-  exist.
-- ``-smp`` keeps the product's default, which fits its most node boards.
-  The machine cannot tell a default from an explicit value, so a launch
-  with fewer node boards names it.
-- ``-m`` splits evenly across nodes, and each node's share must be one of
-  that node board's accepted sizes. A refused size is reported with the
-  per-node sizes that are accepted. Without ``-m`` every node gets the
-  topology's default memory.
-- A topology whose descriptor gives its nodes different bank totals is
-  refused, except an IP53 profile. An IP53 profile fixes each node's
-  memory in its descriptor, requires the descriptor's processor
-  population, and requires ``-m`` to match the sum.
-- ``-cpu`` is checked against the product's valid CPU types: R10000 for
-  ``origin2000`` and ``onyx2``, R10000 and R12000 for ``origin200``,
-  R14000 for ``origin300`` and ``fuel``, and R16000 for the IP53
-  machines.
+  accepted up to the most processors the machine holds, except on the IP53
+  machines. An ``onyx2-deskside`` holds four.
+- Without ``-smp``, ``modules``, ``population=`` and ``nodes=`` give the
+  count, or else it is the machine's first size.
+- Each machine has standard sizes, which ``query-sgi-machines`` and the
+  platform pages list (:ref:`sgi-ip27-sizes`, :ref:`sgi-ip35-products`,
+  :ref:`sgi-ip53-products`). A count that no size has is refused with the
+  counts that exist.
+- ``nodes=`` picks between sizes with the same number of processors, and
+  ``population=`` names the processors on each node board, in node order:
+  ``4:2`` is four on the first board and two on the second. A ``0`` is a
+  board with memory only. Without it, an uneven count puts the extra pair
+  on the first boards.
+- ``-m`` splits evenly across the node boards, and each board's share must
+  be one of the sizes its processor module accepts. A refused size is
+  reported with the sizes that are accepted. Without ``-m`` every board gets
+  the machine's default.
+- ``-cpu`` is not needed, since the processor module brings its CPU type.
+  One that differs is refused.
 
-The abstract base refuses ``-numa`` outright: ``topology=`` already
-selects the wiring, and ``-smp`` and ``-m`` select the population within
-it, so a NUMA node list would either repeat that or contradict it. Every
-product also refuses ``-kernel``. A guest reaches its kernel or
-standalone program through the PROM's own TFTP netboot or a disk image,
-the same as on real hardware. These rules apply to every product through
-the shared builder.
+The machine has one processor module and one memory size: a mix of either
+is not modelled. An absent node board has no node controller, processors or
+boot flash. The choices are part of the machine configuration, so a snapshot
+restores only into a machine with the same ones.
 
-The accepted node counts, populations and memory sizes of each product
-are on the platform pages: :ref:`sgi-ip27-topologies`,
-:ref:`sgi-ip27-processors`, :ref:`sgi-ip27-memory`, :ref:`sgi-ip35-products`,
-:ref:`sgi-ip35-memory`, :ref:`sgi-ip53-products` and
-:ref:`sgi-ip53-memory`.
+The abstract base refuses ``-numa`` outright, since the node boards already
+are the NUMA nodes. Every product also refuses ``-kernel``. A guest reaches
+its kernel or standalone program through the PROM's own TFTP netboot or a
+disk image, the same as on real hardware.
+
+.. _sgi-composition:
+
+Building a machine from modules
+===============================
+
+The Origin 200, Origin 300 and Origin 3000 family, and the Altix 350, are
+assembled from bricks or chassis and the cables between them. A standard
+size is a short way to ask for such a list. ``modules`` gives another one, to
+fit an extra I/O brick, a partly filled rack or other cabling. This is an
+Origin 3400 of a full C-brick and a half-filled one::
+
+  -M origin3400,\
+     modules.0.type=c-brick,modules.0.at=001c04,\
+     modules.1.type=c-brick,modules.1.at=001c07,modules.1.nodes.0=2,\
+     modules.2.type=i-brick,modules.2.at=001i14,\
+     modules.3.type=r-brick,modules.3.at=001r19 -smp 6
+
+Each module has:
+
+- ``type``, one of the machine's module types. Any machine of the Origin
+  3000 family takes any of that family's bricks.
+- ``at``, where it is. A brick's place is rack, letter and unit as its L1
+  shows them, ``001c04``. The rack ends in a digit from 1 to 8 (up to 38) or
+  is 101 to 174 ending in 1 to 4, since the PROM has no number for a module
+  in any other. The unit is 01 to 62. A chassis is a number.
+- ``nodes``, the processors on each of its node boards. Boards without it
+  share the rest of ``-smp``, or have as many as fit without it.
+- ``partition``, the partition number a C-brick's L1 holds.
+
+Node boards are numbered in the order the modules are listed. The first one
+runs the console and needs a processor.
+
+Without ``cables``, modules that match a cabling SGI's manuals print are
+cabled that way, and each I/O brick goes to the next node board. Others are
+refused with what is missing. ``cables`` lists every cable by its two ends,
+each a module's location and a port of it, and replaces the standard ones::
+
+  cables.0.ends.0=001c04/link,cables.0.ends.1=001r19/2,\
+  cables.1.ends.0=001c07/link,cables.1.ends.1=001r19/3,\
+  cables.2.ends.0=001c04/xio,cables.2.ends.1=001i14/a
+
+.. list-table::
+   :header-rows: 1
+
+   * - Module type
+     - Ports
+   * - ``c-brick``
+     - ``link`` (NUMAlink), ``xio`` (its I/O brick)
+   * - ``cx-brick``
+     - ``1``, ``6``, ``7``, ``8`` of its router; ``xio0`` to ``xio3``, one a
+       node board
+   * - ``r-brick``, ``metarouter``, ``repeat-router``
+     - ``1`` to ``8``; node boards go on ``2`` to ``5`` only
+   * - ``r-brick-six-port``
+     - ``1`` to ``6``, as above
+   * - ``i-brick``, ``p-brick``, ``x-brick``, ``v-brick``
+     - ``a`` (its node board), ``b`` (a graphics pipe)
+   * - ``ix-brick``, ``px-brick``
+     - ``a``
+   * - ``n-brick``
+     - ``a0``, ``b0`` to ``a2``, ``b2``, a pair for each crossbar
+   * - ``g-brick``
+     - ``pipe0``, ``pipe1``, both of which are cabled
+   * - ``origin200-module``, ``origin300-module``, ``pci-expansion-module``
+     - ``link``
+   * - ``numalink-module``
+     - ``1`` to ``8``; an expansion module goes on ``2`` to ``5``
+   * - ``altix350-module``
+     - ``link0``, ``link1``
+   * - ``altix350-router``
+     - ``1`` to ``8``
+
+``check-sgi-machine`` takes the same lists and names the module, port or
+cable that is wrong. These are not modelled, and it says so: C-bricks and
+Cx-bricks in one machine, and more than one IX-brick or PX-brick, Origin 300
+expansion module, or two Altix 350 routers.
+
+The Origin 2000, Onyx2, Origin 350, Onyx 350, Onyx4 and Tezro are modelled as
+one module, though several of the real ones can be cabled together. ``modules``
+takes that one, with ``1`` for its place, and refuses a second.
 
 .. _sgi-sn-graphics-pipes:
 
@@ -288,10 +321,10 @@ PsiTech or ATI card is a PCI card placed with ``bus=`` and ``addr=``.
 further settings, ``geometry``, ``rm-type``, ``rm-count``,
 ``texture-mb`` and ``display``, as properties of the same names::
 
-    -M origin200,topology=origin200-gigachannel -device sgi-mgras,slot=io6,product=si-t
-    -M onyx2,topology=onyx2-deskside -device sgi-kona,slot=io4,product=ir2,geometry=ge14-2,display=dg5-2
+    -M origin200,modules.0.type=origin200-gigachannel-module,modules.0.at=1 -device sgi-mgras,slot=io6,product=si-t
+    -M onyx2-deskside -device sgi-kona,slot=io4,product=ir2,geometry=ge14-2,display=dg5-2
     -M origin200 -device psitech-rad4,bus=pci,addr=5,product=rad4
-    -M onyx4,topology=onyx4-g2 -device ati-r300,bus=pic-g2-head-0.0,addr=1,product=x1
+    -M onyx4-g2 -device ati-r300,bus=pic-g2-head-0.0,addr=1,product=x1
 
 ``query-sgi-machines`` lists, under each topology's ``graphics`` record,
 every slot QEMU can put a pipe in, with a plain description, the
@@ -361,7 +394,7 @@ replaces the default or the launch has none.
 ``-vga none`` and ``-nodefaults`` skip the default pipe. With no pipe
 ``-device``, every topology then starts with no graphics. The machine
 cannot tell the two options apart, so it refuses neither. The
-catalogue's ``headless`` flag only tells a launcher which topologies to
+catalogue's ``headless`` flag only tells a launcher which machines to
 offer without graphics, with the reason in ``headless-refused`` where it
 is false. The machine itself does not enforce it. No SGI machine takes a
 PC display adapter, so a ``-vga`` value the machine can tell from the
@@ -442,7 +475,7 @@ machine to carry a board in a slot or combination no SGI system had, such
 as the InfiniteReality pipe the KONA qtests fit to an Origin 2000.
 
 Each topology's ``max-pipes`` says how many pipes it builds at once: four
-on ``onyx3400-ir``, two on ``onyx2-rack`` (``io3`` and, from two node
+on ``onyx3400``, two on ``onyx2-rack`` (``io3`` and, from two node
 boards, ``io7``, the graphics module's second pipe) and two on
 ``onyx4-g2`` (one on each head of the G2's PIC), one everywhere else.
 A second pipe takes another slot with a second ``-device``. A node board
@@ -455,7 +488,7 @@ Each pipe presents serials of its own. A pipe slot's records take
 graphics serial instances sixteen per slot, numbered by the slot's place
 in the catalogue's slot list, not by the order the pipes are given in:
 the geometry board takes the pipe record's own serial (G0, G16, G32 and
-G48 on ``onyx3400-ir``), and the raster, texture and display boards the
+G48 on ``onyx3400``), and the raster, texture and display boards the
 slot's later instances. A board two pipes share keeps one serial: the
 Onyx2 rack's ``io7`` lists the graphics module's Ktown with ``io3``'s
 serial. Whether a real second pipe's chain lists the Ktown at all is
@@ -519,11 +552,11 @@ configuration is bound through the machine property of the same name,
 which takes a ``-blockdev`` node name or a ``-drive`` id. The property
 stands for the backing device's own ``drive`` property, as ``pflash0``
 does on the PC machines, but is applied when the builder creates the
-device, since ``topology=`` and ``nodes=`` decide which devices exist::
+device, since ``-smp`` and ``nodes=`` decide which devices exist::
 
   -blockdev driver=raw,node-name=node0-flash,file.driver=file,file.filename=node0-flash.raw \
   -blockdev driver=raw,node-name=node1-flash,file.driver=file,file.filename=node1-flash.raw \
-  -M origin2000,topology=origin2000-deskside,nodes=2,node0-flash=node0-flash,node1-flash=node1-flash
+  -M origin2000-deskside,nodes=2,node0-flash=node0-flash,node1-flash=node1-flash
 
 Before building anything the machine refuses a property the selected
 configuration lists no item for, a name that is no block node or drive,
@@ -562,13 +595,13 @@ and a backing whose size is not the item's size.
        used as they are. Only a store with no file starts from the
        controller's first power-up state.
    * - ``<module>-flash``
-     - ``origin300`` PCI expansion topologies
+     - ``origin300`` with a PCI expansion module
      - The 16 MiB configuration storage of expansion module
        ``<module>`` (:ref:`sgi-pci-expansion-storage`). A new machine's
        starts blank.
    * - ``<slot>-kona-flash``
      - ``onyx2`` slots ``io3``, ``io4`` and ``io7``;
-       ``onyx3400-ir`` slots ``gbrick<G>-pipe<P>-pipe``
+       ``onyx3400`` slots ``gbrick<G>-pipe<P>-pipe``
      - The 512 KiB flash EEPROM of the InfiniteReality pipe in that slot,
        flash offset n at file offset n (:doc:`hardware/kona`). The
        machine gives it to whichever ``sgi-kona`` sits in the slot, the
@@ -676,8 +709,8 @@ widget-facing device, then re-parents the board under
 puts it.
 
 A topology's catalogue places its own boards: the BaseIO in every Origin
-2000 and Onyx2 and the GIGAchannel's cabinet Bridge. The ``onyx2-deskside`` and ``onyx2-rack``
-topologies also record the KONA pipe's slot
+2000 and Onyx2 and the GIGAchannel's cabinet Bridge. ``onyx2-deskside``
+and ``onyx2-rack`` also record the KONA pipe's slot
 (:ref:`sgi-onyx2-graphics-module`), but that slot starts empty and the
 pipe is fitted as a graphics pipe (:ref:`sgi-sn-graphics-pipes`). Every
 other XIO slot a topology names is empty, and a board is fitted
@@ -685,7 +718,7 @@ there at launch by name::
 
   -M origin2000 -device sgi-mgras,slot=io3
   -M origin2000 -device sgi-xio-baseio,preset=menet,slot=io5
-  -M origin200,topology=origin200-gigachannel \
+  -M origin200,modules.0.type=origin200-gigachannel-module,modules.0.at=1 \
       -device sgi-xio-baseio,preset=mscsi,slot=io2
 
 ``slot=`` takes the slot's label (``io2`` to ``io12`` on an Origin 2000

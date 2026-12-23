@@ -2,9 +2,8 @@
 # SPDX-License-Identifier: BSD-3-Clause
 """Emit hw/mips/sgi/catalogue as C tables whose JSON parses in pieces.
 
-Every topology keeps its two records as compact JSON strings, so a reader
-parses only the ones it needs. What machine class set-up reads from every
-topology is spelled as C beside them.
+Every record stays a compact JSON string, so a reader parses only the ones
+it needs. The names a reader looks records up by are spelled as C.
 """
 
 import argparse
@@ -26,7 +25,7 @@ _CHUNK = 100
 
 def c_string(text: str) -> str:
     """Spell ASCII text as adjacent C string literals."""
-    chunks = [text[i:i + _CHUNK] for i in range(0, len(text), _CHUNK)]
+    chunks = [text[i:i + _CHUNK] for i in range(0, max(len(text), 1), _CHUNK)]
     return "\n".join(
         '    "' + "".join(_LITERAL[ord(c)] for c in chunk) + '"'
         for chunk in chunks).strip()
@@ -36,40 +35,54 @@ def c_json(value) -> str:
     return c_string(json.dumps(value, separators=(",", ":")))
 
 
-def topology_entry(name: str, machine: str, record: dict) -> str:
-    describe, build = record["describe"], record["build"]
-    cpus = [sum(row) for row in describe["populations"]]
-    stores = "".join(f"{c_string(store['name'])}, "
-                     for store in describe["stores"])
-    return "\n".join([
-        "    {",
-        f"    .name = {c_string(name)},",
-        f"    .machine = {c_string(machine)},",
-        f"    .stores = (const char *const []) {{ {stores}NULL }},",
-        f"    .min_cpus = {min(cpus)}, .max_cpus = {max(cpus)},",
-        "    .describes_machine = "
-        f"{'true' if build.get('machine-default') else 'false'},",
-        f"    .describe = {c_json(describe)},",
-        f"    .build = {c_json(build)},",
-        "    },"])
+def c_names(names) -> str:
+    """A NULL-terminated array of @names, or NULL for no such array."""
+    if names is None:
+        return "NULL"
+    return "(const char *const []) { " + "".join(
+        f"{c_string(name)}, " for name in names) + "NULL }"
 
 
-def machine_entry(machine: dict) -> str:
-    default = machine.get("default-topology")
-    return (f"    {{ .name = {c_string(machine['name'])}, "
-            f".target = {c_string(machine['target'])}, .default_topology = "
-            f"{c_string(default) if default else 'NULL'} }},")
+def c_table(kind: str, name: str, entries: list[dict[str, str]]) -> str:
+    """An array of @kind ending with an empty entry."""
+    lines = [f"static const {kind} {name}[] = {{"]
+    for entry in entries:
+        lines += ["    {", *(f"    .{key} = {value},"
+                             for key, value in entry.items()), "    },"]
+    return "\n".join([*lines, "    { }", "};"])
+
+
+def machine_entry(machine: dict) -> dict[str, str]:
+    describe = {key: value for key, value in machine.items()
+                if key not in ("target", "builds")}
+    return {"name": c_string(machine["name"]),
+            "target": c_string(machine["target"]),
+            "builds": c_names(machine.get("builds")),
+            "modules": c_names(machine.get("modules")),
+            "describe": c_json(describe)}
+
+
+def build_entry(name: str, record: dict) -> dict[str, str]:
+    return {"name": c_string(name), "build": c_json(record["build"]),
+            "parts": c_json(record["parts"]) if "parts" in record else "NULL"}
+
+
+def module_entry(name: str, module: dict) -> dict[str, str]:
+    records = "".join(f"{c_json(record)},\n    "
+                      for record in module["records"])
+    return {"name": c_string(name), "root": c_string(module["root"]),
+            "type": c_json(module["type"]),
+            "records": f"(const char *const []) {{ {records}NULL }}"}
 
 
 def render(data: dict) -> str:
     return "\n".join([
-        "static const SGIMachineEntry sgi_machine_table[] = {",
-        *(machine_entry(machine) for machine in data["machines"]),
-        "    { }\n};",
-        "static const SGITopologyEntry sgi_topology_table[] = {",
-        *(topology_entry(name, machine["name"], data["topologies"][name])
-          for machine in data["machines"] for name in machine["topologies"]),
-        "    { }\n};",
+        c_table("SGIMachineEntry", "sgi_machine_table",
+                [machine_entry(machine) for machine in data["machines"]]),
+        c_table("SGIBuildEntry", "sgi_build_table",
+                [build_entry(*item) for item in data["builds"].items()]),
+        c_table("SGIModuleEntry", "sgi_module_table",
+                [module_entry(*item) for item in data["modules"].items()]),
         "static const SGIMachinesSchema sgi_schema = "
         f"{{ {catalogue.SCHEMA['major']}, {catalogue.SCHEMA['minor']} }};",
         "static const char sgi_properties_json[] =",
@@ -87,7 +100,7 @@ def main() -> None:
     opts.output.write_text(render(catalogue.load(opts.tree)),
                            encoding="ascii")
     if opts.depfile:
-        read = [*sorted((opts.tree / catalogue.CATALOGUE_DIR).glob("*.json")),
+        read = [*sorted((opts.tree / catalogue.CATALOGUE_DIR).rglob("*.json")),
                 catalogue.__file__]
         opts.depfile.write_text(
             f"{opts.output}: {' '.join(map(str, read))}\n", encoding="utf-8")

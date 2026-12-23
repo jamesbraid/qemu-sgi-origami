@@ -14,7 +14,7 @@
 
 #define RACK_ARGS     "-M onyx2 -display none"
 #define DESKSIDE_ARGS \
-    "-M onyx2,topology=onyx2-deskside -smp 4 -m 128M -display none"
+    "-M onyx2-deskside -smp 4 -m 128M -display none"
 
 #define WIDGET_SIZE   UINT64_C(0x1000000)
 #define WIDGET_ID     4

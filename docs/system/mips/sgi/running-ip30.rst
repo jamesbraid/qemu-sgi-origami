@@ -23,10 +23,6 @@ Selections
 
 ``-m`` takes any memory size from the table.
 
-.. sgi-run:: facts octane
-
-.. sgi-run:: facts octane2
-
 Inputs and devices
 ------------------
 

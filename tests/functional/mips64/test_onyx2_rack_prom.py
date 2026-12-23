@@ -32,9 +32,9 @@ class Onyx2RackProm(QemuSystemTest):
     def test_hinv_names_the_rack_slots(self):
         prom = self.ASSET_PROM.fetch()
 
-        self.set_machine('onyx2')
+        self.set_machine('onyx2-rack')
         self.vm.set_console()
-        self.vm.set_machine('onyx2,debug-leds=off')
+        self.vm.set_machine('onyx2-rack,debug-leds=off')
         # The test harness passes -vga none, which skips the machine's
         # default pipe, and hinv must list the pipe, so fit it here.
         self.vm.add_args('-device', 'sgi-kona,slot=io3')

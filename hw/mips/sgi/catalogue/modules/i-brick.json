@@ -1,0 +1,40 @@
+{
+ "type": {
+  "name": "i-brick", "description": "the base I/O brick", "letter": "i", "nodes": 0,
+  "ports": ["a", "b"],
+  "processors": []
+ },
+ "root": "ibrick",
+ "records": [
+  {
+   "name": "i-brick", "product": "origin3000", "generation": "sn1", "description": "the base I/O brick", "console": 0,
+   "junk-uart": -1,
+   "node-populations": [],
+   "modules": [{"id": "@-brick", "serial": "", "initial-module-number": 14, "controller-index": 0, "nodes": []}],
+   "nodes": [],
+   "routers": [],
+   "crossbars": [{"id": "@-xbridge-crossbar", "module-index": 0, "kind": "xbridge", "widget-revision": 2}],
+   "io-boards": [
+    {
+     "id": "@-xbridge-bridge-f", "module-index": 0, "preset": "io7", "carrier": "machine-placed", "populated": true,
+     "other-identity-parts": [],
+     "attachment": 1,
+     "system-timekeeper": {"kind": "m48t35-compatible", "year-base": 1968, "initial-ip27-fixture": false},
+     "fibre-channel": true, "ioc3-subsystem-id": 65535, "mac-source": "none"
+    }
+   ],
+   "controllers": [
+    {
+     "id": "@-l1", "module-index": 0, "kind": "l1",
+     "l1": {"profile": "ibrick", "revision": {"major": 1, "minor": 44, "patch": 0}}
+    }
+   ],
+   "xio-attachments": [
+    {"crossbar-index": 0, "widget": 14, "node-index": 0},
+    {"crossbar-index": 0, "widget": 15, "node-index": 0}
+   ],
+   "xio-slots": [],
+   "cables": []
+  }
+ ]
+}

@@ -1504,6 +1504,9 @@
 #     keeps beside the bay; omitted when the topology does not number
 #     its racks, and every L1 then keeps its default rack 1
 #
+# @at: location of the machine's module this is; absent on a machine
+#     that is not assembled from modules
+#
 # @controller-index: position in the topology's own @controllers list,
 #     or -1 when the module has no shared controller: either its nodes
 #     each carry their own (Origin 200, @controller absent) or it has
@@ -1536,6 +1539,7 @@
             'serial': 'str',
             'initial-module-number': 'uint8',
             '*rack': 'uint16',
+            '*at': 'str',
             'controller-index': 'int',
             '*controller': 'SGIModelModuleController',
             '*brick-type': 'str',
@@ -1778,12 +1782,10 @@
 # One chassis a product ships in: its wiring with every node slot
 # fitted, and the counts of node boards it accepts.
 #
-# @name: catalogue name of this topology (``topology=`` selects it)
+# @name: catalogue name of this topology, or the machine type's for
+#     one assembled from modules
 #
-# @product: which product this topology is a configuration of (``-M``
-#     value); not a device or wiring fact, but what a loaded catalogue
-#     needs to pick a product's default topology without a second,
-#     hand-authored table
+# @product: the family whose code builds it (``origin3000``)
 #
 # @generation: which Scalable Node generation this topology's node
 #     boards belong to
@@ -1855,11 +1857,6 @@
 # @ip53-runtime: how the topology runs as an IP53 runtime profile;
 #     absent where it is not one
 #
-# @machine-default: whether the ``-M`` machine of @product takes its
-#     description and its -smp and -m defaults from this topology.
-#     One topology of each product sets it, including a product that
-#     requires ``topology=``; absent means false
-#
 # @board: the board this record builds on every node, named by its
 #     IP number in lower case (``ip53``, ``ip59``).  Every SN0 and SN1
 #     record names one.  Not the platform @generation, and not the
@@ -1896,5 +1893,4 @@
             '*processor-options': ['SGIModelProcessorOption'],
             '*graphics': 'SGIModelGraphics',
             '*ip53-runtime': 'SGIModelIp53Runtime',
-            '*machine-default': 'bool',
             '*board': 'str' } }

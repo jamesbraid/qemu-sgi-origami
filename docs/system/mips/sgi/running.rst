@@ -156,8 +156,7 @@ Checked by tests:
 - ``tests/functional/mips64/test_sgi_manual_commands.py`` starts every
   command written in these pages, and every generated one, on the built
   emulator with placeholder files, paused at reset. It also checks the
-  refusals the pages state: ``-kernel`` is refused, and a product with no
-  default topology refuses a launch without ``topology=``. The
+  refusal the pages state: ``-kernel`` is refused. The
   placeholders are zero-filled, so this shows that QEMU accepts the
   options and creates the machine. It does not show that a guest boots.
 

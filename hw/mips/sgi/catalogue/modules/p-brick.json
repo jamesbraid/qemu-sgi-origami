@@ -1,0 +1,65 @@
+{
+ "type": {
+  "name": "p-brick", "description": "a PCI expansion brick", "letter": "p", "nodes": 0,
+  "ports": ["a", "b"],
+  "processors": []
+ },
+ "root": "pbrick",
+ "records": [
+  {
+   "name": "p-brick", "product": "origin3000", "generation": "sn1", "description": "a PCI expansion brick",
+   "console": 0, "junk-uart": -1,
+   "node-populations": [],
+   "modules": [
+    {"id": "@-brick", "serial": "", "initial-module-number": 11, "controller-index": 0, "nodes": [], "brick-type": "P"}
+   ],
+   "nodes": [],
+   "routers": [],
+   "crossbars": [{"id": "@-xbridge-crossbar", "module-index": 0, "kind": "xbridge", "widget-revision": 2}],
+   "io-boards": [
+    {
+     "id": "@-w8", "module-index": 0, "preset": "pci-carrier", "carrier": "xio-slot", "populated": true,
+     "other-identity-parts": [],
+     "attachment": 2, "part": "030-1062-002", "revision": 3, "serial": 89358092033024
+    },
+    {
+     "id": "@-w9", "module-index": 0, "preset": "pci-carrier", "carrier": "xio-slot", "populated": true,
+     "other-identity-parts": [],
+     "attachment": 3, "part": "030-1062-002", "revision": 3, "serial": 89358092033025
+    },
+    {
+     "id": "@-wc", "module-index": 0, "preset": "pci-carrier", "carrier": "xio-slot", "populated": true,
+     "other-identity-parts": [],
+     "attachment": 4, "part": "030-1062-002", "revision": 3, "serial": 89358092033026
+    },
+    {
+     "id": "@-wd", "module-index": 0, "preset": "pci-carrier", "carrier": "xio-slot", "populated": true,
+     "other-identity-parts": [],
+     "attachment": 5, "part": "030-1062-002", "revision": 3, "serial": 89358092033027
+    }
+   ],
+   "controllers": [
+    {
+     "id": "@-l1", "module-index": 0, "kind": "l1",
+     "l1": {"profile": "pbrick", "revision": {"major": 1, "minor": 44, "patch": 0}}
+    }
+   ],
+   "xio-attachments": [
+    {"crossbar-index": 0, "widget": 14, "node-index": 0},
+    {"crossbar-index": 0, "widget": 15, "node-index": 0},
+    {"crossbar-index": 0, "widget": 8, "node-index": 0},
+    {"crossbar-index": 0, "widget": 9, "node-index": 0},
+    {"crossbar-index": 0, "widget": 12, "node-index": 0},
+    {"crossbar-index": 0, "widget": 13, "node-index": 0}
+   ],
+   "xio-slots": [],
+   "cables": [],
+   "xio-cables": [
+    {"name": "@-to-w9", "ends": [{"kind": "crossbar", "index": 0, "port": 9}, {"kind": "io-board", "index": 1}]},
+    {"name": "@-to-w8", "ends": [{"kind": "crossbar", "index": 0, "port": 8}, {"kind": "io-board", "index": 0}]},
+    {"name": "@-to-wc", "ends": [{"kind": "crossbar", "index": 0, "port": 12}, {"kind": "io-board", "index": 2}]},
+    {"name": "@-to-wd", "ends": [{"kind": "crossbar", "index": 0, "port": 13}, {"kind": "io-board", "index": 3}]}
+   ]
+  }
+ ]
+}

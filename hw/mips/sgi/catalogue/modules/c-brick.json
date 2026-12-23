@@ -1,0 +1,158 @@
+{
+ "type": {
+  "name": "c-brick", "description": "an Origin 3000 C-brick: one node board", "letter": "c", "nodes": 1,
+  "ports": ["link", "xio"],
+  "processors": [
+   {
+    "id": "r12000-400mhz-8mb", "default": true, "cpu-type": "R12000", "clock-hz": 400000000, "cache-mib": 8,
+    "prid": 3637,
+    "cpus-per-node": [4, 2, 0],
+    "memory": {
+     "accepted-mib": [512, 1024, 1536, 2048, 2560, 3072, 3584, 4096, 4608, 5120, 5632, 6144, 6656, 7168, 8192],
+     "default-mib": 4096
+    }
+   },
+   {
+    "id": "r14000-500mhz-8mb", "default": false, "cpu-type": "R14000", "clock-hz": 500000000, "cache-mib": 8,
+    "prid": 3860,
+    "cpus-per-node": [4, 2, 0],
+    "memory": {
+     "accepted-mib": [512, 1024, 1536, 2048, 2560, 3072, 3584, 4096, 4608, 5120, 5632, 6144, 6656, 7168, 8192],
+     "default-mib": 4096
+    }
+   },
+   {
+    "id": "r14000-600mhz-8mb", "default": false, "cpu-type": "R14000", "clock-hz": 600000000, "cache-mib": 8,
+    "prid": 3876,
+    "cpus-per-node": [4, 2, 0],
+    "memory": {
+     "accepted-mib": [512, 1024, 1536, 2048, 2560, 3072, 3584, 4096, 4608, 5120, 5632, 6144, 6656, 7168, 8192],
+     "default-mib": 4096
+    }
+   },
+   {
+    "id": "r16000-800mhz-8mb", "default": false, "cpu-type": "R16000", "clock-hz": 800000000, "cache-mib": 8,
+    "cpus-per-node": [4, 2, 0],
+    "memory": {
+     "accepted-mib": [512, 1024, 1536, 2048, 2560, 3072, 3584, 4096, 4608, 5120, 5632, 6144, 6656, 7168, 8192],
+     "default-mib": 4096
+    }
+   }
+  ]
+ },
+ "root": "c",
+ "records": [
+  {
+   "name": "c-brick", "product": "origin3000", "generation": "sn1",
+   "description": "an Origin 3000 C-brick: one node board", "console": 0, "junk-uart": -1,
+   "ip35-firmware": {"machine-type": 0, "cpu-mode-word": 1410639749},
+   "processor-options": [
+    {
+     "assembly": {
+      "id": "r12000-400mhz-8mb", "kind": "R12000", "prid": 3637, "fpu-prid": 2357, "clock-hz": 400000000,
+      "cache-clock-hz": 266000000, "cache-mib": 8, "mode-bits": 1353605
+     },
+     "accepted-memory-mib": [512, 1024, 1536, 2048, 2560, 3072, 3584, 4096, 4608, 5120, 5632, 6144, 6656, 7168, 8192],
+     "cpus-per-node": [2, 4]
+    },
+    {
+     "assembly": {
+      "id": "r14000-500mhz-8mb", "kind": "R14000", "clock-hz": 500000000, "cache-clock-hz": 250000000, "cache-mib": 8,
+      "mode-bits": 10267013, "prid": 3860, "fpu-prid": 0
+     },
+     "accepted-memory-mib": [512, 1024, 1536, 2048, 2560, 3072, 3584, 4096, 4608, 5120, 5632, 6144, 6656, 7168, 8192],
+     "cpus-per-node": [2, 4],
+     "firmware-word": 1419553157, "board-id-word": 1
+    },
+    {
+     "assembly": {
+      "id": "r14000-600mhz-8mb", "kind": "R14000", "clock-hz": 600000000, "cache-clock-hz": 300000000, "cache-mib": 8,
+      "mode-bits": 10267525, "prid": 3876, "fpu-prid": 0
+     },
+     "accepted-memory-mib": [512, 1024, 1536, 2048, 2560, 3072, 3584, 4096, 4608, 5120, 5632, 6144, 6656, 7168, 8192],
+     "cpus-per-node": [2, 4],
+     "firmware-word": 1419553669, "board-id-word": 3
+    },
+    {
+     "assembly": {
+      "id": "r16000-800mhz-8mb", "kind": "R16000", "clock-hz": 800000000, "cache-clock-hz": 400000000, "cache-mib": 8,
+      "mode-bits": 10268549
+     },
+     "accepted-memory-mib": [512, 1024, 1536, 2048, 2560, 3072, 3584, 4096, 4608, 5120, 5632, 6144, 6656, 7168, 8192],
+     "cpus-per-node": [2, 4],
+     "firmware-word": 1453109125, "board-id-word": 5
+    }
+   ],
+   "board": "ip35",
+   "node-populations": [],
+   "modules": [
+    {
+     "id": "@-chassis", "serial": "", "initial-module-number": 4, "controller-index": 0,
+     "nodes": [0],
+     "brick-type": "C"
+    }
+   ],
+   "nodes": [
+    {
+     "id": "@-bedrock", "module-index": 0, "slot": 0, "asic-kind": "bedrock",
+     "identity": {
+      "serial": 89358092029440, "i2c-controller": false, "system-controller": false, "ni-revision": 2,
+      "widget-revision": 2
+     },
+     "cpu-slots": [
+      {
+       "interface": 0, "slot": 0,
+       "assembly": {
+        "id": "r12000-400mhz-8mb", "kind": "R12000", "prid": 3637, "fpu-prid": 2357, "clock-hz": 400000000,
+        "cache-clock-hz": 266000000, "cache-mib": 8, "mode-bits": 1353605
+       }
+      },
+      {
+       "interface": 0, "slot": 1,
+       "assembly": {
+        "id": "r12000-400mhz-8mb", "kind": "R12000", "prid": 3637, "fpu-prid": 2357, "clock-hz": 400000000,
+        "cache-clock-hz": 266000000, "cache-mib": 8, "mode-bits": 1353605
+       }
+      },
+      {
+       "interface": 1, "slot": 0,
+       "assembly": {
+        "id": "r12000-400mhz-8mb", "kind": "R12000", "prid": 3637, "fpu-prid": 2357, "clock-hz": 400000000,
+        "cache-clock-hz": 266000000, "cache-mib": 8, "mode-bits": 1353605
+       }
+      },
+      {
+       "interface": 1, "slot": 1,
+       "assembly": {
+        "id": "r12000-400mhz-8mb", "kind": "R12000", "prid": 3637, "fpu-prid": 2357, "clock-hz": 400000000,
+        "cache-clock-hz": 266000000, "cache-mib": 8, "mode-bits": 1353605
+       }
+      }
+     ],
+     "bank-mib": [512, 512, 512, 512, 512, 512, 512, 512],
+     "accepted-memory-mib": [512, 1024, 1536, 2048, 2560, 3072, 3584, 4096, 4608, 5120, 5632, 6144, 6656, 7168, 8192],
+     "flash": {"kind": "am29f080", "size": 1476264},
+     "slave-role": false,
+     "bedrock": {"board-id-word": 2, "local-region": 0, "initiator-region": 0, "installed-bank-mask": 255},
+     "board-kind": "ip35"
+    }
+   ],
+   "routers": [],
+   "crossbars": [],
+   "io-boards": [],
+   "controllers": [
+    {
+     "id": "@-l1", "module-index": 0, "kind": "l1",
+     "l1": {
+      "profile": "cbrick",
+      "node-board": {"processors": 4, "name": "IP35", "part": "", "revision": ""},
+      "revision": {"major": 1, "minor": 44, "patch": 0}
+     }
+    }
+   ],
+   "xio-attachments": [],
+   "xio-slots": [],
+   "cables": []
+  }
+ ]
+}

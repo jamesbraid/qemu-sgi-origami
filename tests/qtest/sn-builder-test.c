@@ -1,8 +1,7 @@
 /*
  * The format-2 builder (sn-machine.c): the command-line contract every
  * product shares: -numa refused, an unsupported -smp or -m population
- * rejected, and a topology belonging to a different product refused;
- * checked against the real Origin 200, Origin 200 (dual), Origin 2000 and
+ * rejected; checked against the real Origin 200, Origin 200 (dual), Origin 2000 and
  * Origin 2000 (one-node) machines, whose every accepted population is also
  * checked to build. The console field test drives
  * tests/qtest/sn-builder-fault-test.c's sn-builder-console-test machine, a
@@ -37,6 +36,7 @@
 #include "qobject/qlist.h"
 #include "qobject/qnum.h"
 #include "qobject/qstring.h"
+#include "sgi-compositions.h"
 #include "sgi-test.h"
 #include "sgi-migrate.h"
 #include "sgi-l1-test.h"
@@ -1246,7 +1246,7 @@ static void test_board_selection_refusals(const void *data)
     const char *ip53[] = {
         qtest_qemu_binary(NULL), "-M",
         "sn-builder-bedrock-test,construction-fault=ip53",
-        "-m", "128M", "-smp", "2", "-cpu", "R14000",
+        "-m", "128M", "-smp", "1", "-cpu", "R14000",
         "-bios", "/dev/null", "-drive", NULL, "-drive", NULL,
         "-display", "none", NULL
     };
@@ -1335,29 +1335,7 @@ static void test_unsupported_smp_population_rejected(const void *data)
         "-display", "none", NULL
     };
 
-    assert_qemu_rejects(args,
-                        "topology 'origin200' accepts 1 or 2 CPUs, not 3");
-}
-
-static void test_topology_from_another_product_refused(const void *data)
-{
-    /*
- * The compiled catalogue holds every product's topologies in one list;
- * topology= names one by string alone, so sgi_machine_topology() also checks
- * the resolved entry against this machine's own product
- * (sgi_machine_topology_matches_product) before handing it back. Origin
- * 2000's "origin2000-rack" descriptor exists and resolves by name just as
- * well for Origin 200's product class, so without that check Origin 200
- * would build Origin 2000's four-node wiring under its own product. The
- * product mismatch is refused the way any other unknown name is:
- * sgi_machine_topology() returns NULL either way.
- */
-    const char *args[] = {
-        qtest_qemu_binary(NULL), "-M", "origin200,topology=origin2000-rack",
-        "-display", "none", NULL
-    };
-
-    assert_qemu_rejects(args, "unknown topology 'origin2000-rack'");
+    assert_qemu_rejects(args, "origin200 takes 1, 2 or 4 processors, not 3");
 }
 
 /*
@@ -1419,7 +1397,7 @@ static void test_origin200_dual_accepts_its_populations(const void *data)
         if (i != 0 && i != ARRAY_SIZE(mib_per_node) - 1 && !g_test_slow()) {
             continue;
         }
-        args = g_strdup_printf("-M origin200,topology=origin200-dual -smp 4 "
+        args = g_strdup_printf("-M origin200,nodes=2 -smp 4 "
                                "-m %uM -display none", mib_per_node[i] * 2);
         qts = qtest_init(args);
 
@@ -1467,32 +1445,22 @@ static void test_origin300_two_chassis_population(const void *data)
     g_assert_cmpint(close(fd), ==, 0);
     bios = g_strdup_printf("-bios %s", path);
 
-    {
-        const char *args[] = {
-            qtest_qemu_binary(NULL), "-M",
-            "origin300,topology=origin300-two-chassis", "-cpu", "R14000",
-            "-smp", "6", "-m", "1024", "-bios", path, "-display", "none",
-            NULL
-        };
-
-        assert_qemu_rejects(args, "name one with population=");
-    }
-    qts = qtest_initf("-M origin300,topology=origin300-two-chassis,"
-                      "population=4:2 -cpu R14000 -smp 6 -m 1024 %s "
+    /* The first chassis has the odd pair unless population= moves it. */
+    qts = qtest_initf("-M origin300,nodes=2 -cpu R14000 -smp 6 -m 1024 %s "
                       "-display none", bios);
     count_cpus_per_node(qts, counts, 2);
     g_assert_cmpuint(counts[0], ==, 4);
     g_assert_cmpuint(counts[1], ==, 2);
     qtest_quit(qts);
     if (g_test_slow()) {
-        qts = qtest_initf("-M origin300,topology=origin300-two-chassis,"
+        qts = qtest_initf("-M origin300,nodes=2,"
                           "population=2:4 -cpu R14000 -smp 6 -m 1024 %s "
                           "-display none", bios);
         count_cpus_per_node(qts, counts, 2);
         g_assert_cmpuint(counts[0], ==, 2);
         g_assert_cmpuint(counts[1], ==, 4);
         qtest_quit(qts);
-        qts = qtest_initf("-M origin300,topology=origin300-two-chassis "
+        qts = qtest_initf("-M origin300,nodes=2 "
                           "-cpu R14000 -smp 8 -m 1024 %s -display none", bios);
         count_cpus_per_node(qts, counts, 2);
         g_assert_cmpuint(counts[0], ==, 4);
@@ -1518,7 +1486,7 @@ static void test_origin2000_one_node_accepts_its_populations(const void *data)
      * out, the machine fits this topology's own 256 MiB per node.
      */
     QTestState *qts = qtest_init(
-        "-M origin2000,topology=origin2000-deskside,nodes=1 -smp 2 -m 64M "
+        "-M origin2000-deskside,nodes=1 -smp 2 -m 64M "
         "-display none");
 
     qtest_quit(qts);
@@ -1541,12 +1509,12 @@ static void test_ip27_chassis_default_to_256_mib_per_node(const void *data)
         unsigned int nodes;
         bool quick;
     } cases[] = {
-        { "-M origin2000,topology=origin2000-rack -smp 8", 4, false },
-        { "-M origin2000,topology=origin2000-deskside -smp 8", 4, false },
-        { "-M onyx2,topology=onyx2-rack -smp 8", 4, true },
-        { "-M onyx2,topology=onyx2-deskside -smp 4", 2, false },
-        { "-M onyx2,topology=onyx2-deskside,nodes=1 -smp 2", 1, false },
-        { "-M origin2000,topology=origin2000-rack,nodes=2 -smp 4", 2, true },
+        { "-M origin2000-rack -smp 8", 4, false },
+        { "-M origin2000-deskside -smp 8", 4, false },
+        { "-M onyx2-rack -smp 8", 4, true },
+        { "-M onyx2-deskside -smp 4", 2, false },
+        { "-M onyx2-deskside,nodes=1 -smp 2", 1, false },
+        { "-M origin2000-rack,nodes=2 -smp 4", 2, true },
     };
     size_t i;
 
@@ -1572,7 +1540,7 @@ static void test_ip27_chassis_default_to_256_mib_per_node(const void *data)
 
     /* 1 GiB is the rack's default total, and here two nodes' 512 MiB each. */
     if (g_test_slow()) {
-        QTestState *qts = qtest_init("-M onyx2,topology=onyx2-deskside "
+        QTestState *qts = qtest_init("-M onyx2-deskside "
                                      "-smp 4 -m 1G -display none");
         g_autoptr(QDict) memory = qtest_qmp(qts,
             "{'execute':'query-memory-size-summary'}");
@@ -1594,11 +1562,11 @@ static void test_ip27_chassis_default_to_256_mib_per_node(const void *data)
 static void test_ip27_memory_has_no_hotplug(const void *data)
 {
     const char *with_size[] = {
-        qtest_qemu_binary(NULL), "-M", "onyx2,topology=onyx2-deskside",
+        qtest_qemu_binary(NULL), "-M", "onyx2-deskside",
         "-smp", "4", "-m", "512M,maxmem=2G,slots=1", "-display", "none", NULL
     };
     const char *without_size[] = {
-        qtest_qemu_binary(NULL), "-M", "onyx2,topology=onyx2-deskside",
+        qtest_qemu_binary(NULL), "-M", "onyx2-deskside",
         "-smp", "4", "-m", "maxmem=2G,slots=1", "-display", "none", NULL
     };
     /*
@@ -1608,7 +1576,7 @@ static void test_ip27_memory_has_no_hotplug(const void *data)
      */
     const char *huge[] = {
         qtest_qemu_binary(NULL), "-M",
-        "onyx2,topology=onyx2-deskside,memory-backend=sgi-ram",
+        "onyx2-deskside,memory-backend=sgi-ram",
         "-smp", "4", "-object",
         "memory-backend-ram,id=sgi-ram,size=16384M,reserve=off",
         "-display", "none", NULL
@@ -1622,7 +1590,7 @@ static void test_ip27_memory_has_no_hotplug(const void *data)
         };
         assert_qemu_rejects_batch(specs, ARRAY_SIZE(specs));
     }
-    qtest_quit(qtest_init("-M onyx2,topology=onyx2-deskside,memory-backend=m0 "
+    qtest_quit(qtest_init("-M onyx2-deskside,memory-backend=m0 "
                           "-smp 4 -object memory-backend-ram,id=m0,size=512M "
                           "-display none"));
 }
@@ -1638,8 +1606,8 @@ static void test_onyx2_accepts_256_mib_per_node(const void *data)
         const char *machine;
         unsigned int nodes;
     } cases[] = {
-        { "-M onyx2,topology=onyx2-deskside,nodes=1 -smp 2 -m 256M", 1 },
-        { "-M onyx2,topology=onyx2-deskside,nodes=2 -smp 4 -m 512M", 2 },
+        { "-M onyx2-deskside,nodes=1 -smp 2 -m 256M", 1 },
+        { "-M onyx2-deskside,nodes=2 -smp 4 -m 512M", 2 },
         { "-M onyx2,nodes=1 -smp 2 -m 256M", 1 },
         { "-M onyx2,nodes=4 -smp 8 -m 1G", 4 },
     };
@@ -1720,20 +1688,20 @@ static void test_ip27_nodes_take_up_to_4_gib(const void *data)
         const unsigned int *banks;
         unsigned int count;
     } cases[] = {
-        { "-M origin2000,topology=origin2000-deskside,nodes=1 -smp 2 -m 1G",
+        { "-M origin2000-deskside,nodes=1 -smp 2 -m 1G",
           1, one_gib, G_N_ELEMENTS(one_gib) },
         { "-M origin2000,nodes=1 -smp 2 -m 3G",
           1, three_gib, G_N_ELEMENTS(three_gib) },
-        { "-M onyx2,topology=onyx2-deskside,nodes=1 -smp 2 -m 1G",
+        { "-M onyx2-deskside,nodes=1 -smp 2 -m 1G",
           1, one_gib, G_N_ELEMENTS(one_gib) },
-        { "-M onyx2,topology=onyx2-deskside,nodes=1 -smp 2 -m 4G",
+        { "-M onyx2-deskside,nodes=1 -smp 2 -m 4G",
           1, four_gib, G_N_ELEMENTS(four_gib) },
         { "-M onyx2,nodes=2 -smp 4 -m 8G",
           2, four_gib, G_N_ELEMENTS(four_gib) },
     };
     const char *beyond[] = {
         qtest_qemu_binary(NULL), "-M",
-        "origin2000,topology=origin2000-deskside,nodes=1", "-smp", "2",
+        "origin2000-deskside,nodes=1", "-smp", "2",
         "-m", "4160M", "-display", "none", NULL
     };
     size_t i;
@@ -1761,7 +1729,7 @@ static void test_origin2000_one_node_has_two_cpus_on_node_zero(
     const void *data)
 {
     QTestState *qts = ro_pool_getf(
-        "-M origin2000,topology=origin2000-deskside,nodes=1 -smp 2 -m 64M "
+        "-M origin2000-deskside,nodes=1 -smp 2 -m 64M "
         "-display none");
     g_autoptr(QDict) response = qtest_qmp(qts,
         "{'execute': 'query-cpus-fast'}");
@@ -1899,14 +1867,14 @@ static void test_origin2000_deskside_slots(const void *data)
         const char *slot;
         const char *crossbow;
     } cases[] = {
-        { "-M origin2000,topology=origin2000-deskside,nodes=1 -smp 2 -m 64M "
+        { "-M origin2000-deskside,nodes=1 -smp 2 -m 64M "
           "-display none -device sgi-xio-baseio,preset=mscsi,slot=io4",
           "io4", "crossbow0" },
-        { "-M origin2000,topology=origin2000-deskside,nodes=2 -smp 4 "
+        { "-M origin2000-deskside,nodes=2 -smp 4 "
           "-m 128M -display none "
           "-device sgi-xio-baseio,preset=mscsi,slot=io4",
           "io4", "crossbow0" },
-        { "-M origin2000,topology=origin2000-deskside,nodes=2 -smp 4 "
+        { "-M origin2000-deskside,nodes=2 -smp 4 "
           "-m 128M -display none "
           "-device sgi-xio-baseio,preset=menet,slot=io8",
           "io8", "crossbow1" },
@@ -1938,9 +1906,9 @@ static void test_origin2000_deskside_baseio_follows_the_preset(
         const char *args;
         const char *preset;
     } cases[] = {
-        { "-M origin2000,topology=origin2000-deskside,nodes=1 -smp 2 -m 64M "
+        { "-M origin2000-deskside,nodes=1 -smp 2 -m 64M "
           "-display none", "io6" },
-        { "-M origin2000,topology=origin2000-deskside,nodes=1,"
+        { "-M origin2000-deskside,nodes=1,"
           "baseio-preset=io6g -smp 2 -m 64M -display none", "io6g" },
     };
     size_t i;
@@ -2069,11 +2037,11 @@ static void test_no_mgras_without_a_catalogue_record(const void *data)
 {
     static const char *const machines[] = {
         "-M origin2000 -display none",
-        "-M origin2000,topology=origin2000-deskside,nodes=1 -smp 2 -m 64M "
+        "-M origin2000-deskside,nodes=1 -smp 2 -m 64M "
         "-display none",
         "-M onyx2 -display none",
-        "-M onyx2,topology=onyx2-deskside -smp 4 -m 128M -display none",
-        "-M origin200,topology=origin200-gigachannel -display none",
+        "-M onyx2-deskside -smp 4 -m 128M -display none",
+        "-M " ORIGIN200_GIGACHANNEL " -display none",
     };
     size_t i;
 
@@ -2088,7 +2056,7 @@ static void test_no_mgras_without_a_catalogue_record(const void *data)
 static void test_mgras_in_a_gigachannel_cabinet(const void *data)
 {
     QTestState *qts = qtest_init(
-        "-M origin200,topology=origin200-gigachannel -display none "
+        "-M " ORIGIN200_GIGACHANNEL " -display none "
         "-device sgi-mgras,slot=io6");
 
     assert_mgras_at_widget(qts, "/machine/module1", "io6",
@@ -3195,7 +3163,7 @@ static void test_ip53_descriptor_memory_refusals(void)
           "board-kind on a non-Bedrock node" },
         { "ip53-asymmetric-accepted-mismatch", "48M", "2",
           "node 1 has unsupported descriptor memory size of 16 MiB" },
-        { "ip53-asymmetric", "48M", "1", "accepts 2 CPUs, not 1" },
+        { "ip53-asymmetric", "48M", "1", "has no configuration of 1 CPUs" },
     };
 
     char *machines[G_N_ELEMENTS(cases)];
@@ -3289,18 +3257,13 @@ static void test_ip53_runtime_permission_refusals(void)
         const char *cpu;
         const char *message;
     } cases[] = {
-        { "onyx350", "8G", "4", "R16000",
-          "Onyx 350 runtime profile requires explicit "
-          "topology selection" },
-        { "tezro", "4G", "4", "R16000",
-          "Tezro runtime profile requires explicit topology selection" },
         /* The runtime profile applies by itself; there is no option. */
         { "origin350,ip53-experimental=on", "2G", "4", "R16000",
           "ip53-experimental' not found" },
-        { "onyx4,topology=onyx4-g2n", "8G", "4", "R16000",
-          "unknown topology" },
-        { "origin350,topology=origin300-pci-expansion", "2G", "4", "R16000",
-          "unknown topology" },
+        /* One fixed unit takes no other machine's modules. */
+        { "origin350" SGI_MODULE(0, "origin300-module", "0"), "2G", "4",
+          "R16000", "origin350 takes no module 'origin300-module'; it takes "
+          "origin350" },
     };
 
     const char *argvs[G_N_ELEMENTS(cases)][12];
@@ -3404,7 +3367,7 @@ static void test_ip53_runtime_construction(void)
     g_assert_cmpint(ftruncate(clock_fd, 16), ==, 0);
     g_assert_cmpint(close(clock_fd), ==, 0);
     qts = qtest_initf(
-        "-M origin350,topology=origin350-ip53,"
+        "-M origin350,"
         "nvram0=sgi-ds1742-data-io9,"
         "nvram0-clock=sgi-ds1742-clock-io9 -m 2G -smp 4 "
         "-cpu R16000,"
@@ -3666,7 +3629,7 @@ static void test_onyx4_g2_pipes(void)
 {
     IP53RuntimeTestFixture *fixture =
         ip53_runtime_test_start_with_binary_profile(
-        NULL, "onyx4,topology=onyx4-g2",
+        NULL, "onyx4-g2",
         "-device ati-r300,bus=pic-g2-head-0.0,addr=1,product=x1 "
         "-device ati-r300,bus=pic-g2-head-1.0,addr=1,product=x2",
         "4", "8G", "0x00edb385");
@@ -3698,7 +3661,7 @@ static void test_tezro_two_four_processor_board_builds_two_pic_hosts(void)
 {
     IP53RuntimeTestFixture *fixture =
         ip53_runtime_test_start_with_binary_profile(
-        NULL, "tezro,topology=tezro-ip53", NULL,
+        NULL, "tezro", NULL,
         "4", "4G", "0x009bad85");
     g_autofree char *pic_b = qom_child_type(fixture->qts, "/machine",
                                            "pic-pic-xio-b");
@@ -3790,7 +3753,7 @@ static void test_tezro_two_four_processor_board_builds_two_pic_hosts(void)
 #define TEZRO_LINK_STATUS_CLEAR 0x2c
 #define TEZRO_LINK_RESET 0x34
 #define TEZRO_LINK_AUX 0x3c
-#define TEZRO_MULTI_MACHINE "tezro,topology=tezro-ip53"
+#define TEZRO_MULTI_MACHINE "tezro"
 
 static IP53RuntimeTestFixture *tezro_multi_start(void)
 {
@@ -4063,7 +4026,7 @@ static void test_tezro_one_processor_board_has_one_pic(void)
 {
     IP53RuntimeTestFixture *fixture =
         ip53_runtime_test_start_with_binary_profile(
-        NULL, "tezro,topology=tezro-one-processor", NULL,
+        NULL, "tezro", NULL,
         "1", "4G", "0x009bad85");
     QTestState *qts = fixture->qts;
     uint32_t word = 0;
@@ -4245,18 +4208,18 @@ static void test_tezro_free_head_intx_masked(void)
 static void test_tezro_board_follows_topology(void)
 {
     static const struct {
-        const char *topology;
+        const char *machine;
         const char *cpus;
         bool second_pic;
     } boards[] = {
-        { "tezro-one-processor", "1", false },
-        { "tezro-ip53", "2", true },
-        { "tezro-ip53", "4", true },
+        { "tezro", "1", false },
+        { "tezro", "2", true },
+        { "tezro", "4", true },
     };
 
     for (size_t i = 0; i < G_N_ELEMENTS(boards); i++) {
         g_autofree char *machine = g_strdup_printf(
-            "tezro,topology=%s", boards[i].topology);
+            "%s", boards[i].machine);
         QTestState *qts = ip53_ro_pool_get(machine, NULL, boards[i].cpus,
                                            "4G", "0x009bad85", true);
         g_autofree char *pic_b = qom_child_type(qts, "/machine",
@@ -4279,8 +4242,8 @@ static void test_tezro_v12_on_both_boards(void)
         const char *machine;
         const char *cpus;
     } boards[] = {
-        { "tezro,topology=tezro-one-processor", "1" },
-        { "tezro,topology=tezro-ip53", "4" },
+        { "tezro", "1" },
+        { "tezro", "4" },
     };
 
     for (size_t i = 0; i < G_N_ELEMENTS(boards); i++) {
@@ -4300,17 +4263,17 @@ static void test_tezro_v12_on_both_boards(void)
 static void test_tezro_named_serial_profiles_build(void)
 {
     static const struct {
-        const char *topology;
+        const char *machine;
         const char *cpus;
     } profiles[] = {
-        { "tezro-one-processor", "1" },
-        { "tezro-ip53", "4" },
-        { "tezro-rack-ip53", "1" },
+        { "tezro", "1" },
+        { "tezro", "4" },
+        { "tezro-rack", "1" },
     };
 
     for (size_t i = 0; i < G_N_ELEMENTS(profiles); i++) {
         g_autofree char *machine = g_strdup_printf(
-            "tezro,topology=%s", profiles[i].topology);
+            "%s", profiles[i].machine);
         QTestState *qts = ip53_ro_pool_get(machine, NULL, profiles[i].cpus,
                                            "4G", "0x009bad85", true);
         g_autofree char *pic = qom_child_type(
@@ -4348,9 +4311,9 @@ static void test_ip53_bcm5701_takes_machine_mac(void)
         uint64_t default_mac;
     } products[] = {
         { "origin350", "2G", "0x009bad85", UINT64_C(0x080069e10000) },
-        { "onyx350,topology=onyx350-ip53", "8G",
+        { "onyx350", "8G",
           "0x009caf85", UINT64_C(0x080069e10000) },
-        { "tezro,topology=tezro-ip53", "4G",
+        { "tezro", "4G",
           "0x009bad85", UINT64_C(0x080069e10000) },
     };
 
@@ -4398,34 +4361,34 @@ static void test_ip53_populations_fit_their_r16000s(void)
         unsigned int cpu_count;
         bool quick;
     } profiles[] = {
-        { "origin350,topology=origin350-ip53", "4", "2G", 0x009bad85,
+        { "origin350", "4", "2G", 0x009bad85,
           4 * MiB, 700000000, 4, false },
-        { "onyx350,topology=onyx350-ip53", "4", "8G", 0x009caf85,
+        { "onyx350", "4", "8G", 0x009caf85,
           8 * MiB, 800000000, 4, false },
-        { "tezro,topology=tezro-one-processor", "1", "4G", 0x009bad85,
+        { "tezro", "1", "4G", 0x009bad85,
           4 * MiB, 700000000, 1, false },
-        { "tezro,topology=tezro-ip53", "4", "4G", 0x009bad85,
+        { "tezro", "4", "4G", 0x009bad85,
           4 * MiB, 700000000, 4, false },
-        { "tezro,topology=tezro-ip53", "2", "4G", 0x009bad85,
+        { "tezro", "2", "4G", 0x009bad85,
           4 * MiB, 700000000, 2, false },
-        { "tezro,topology=tezro-rack-ip53", "1", "4G", 0x009bad85,
+        { "tezro-rack", "1", "4G", 0x009bad85,
           4 * MiB, 700000000, 1, true },
-        { "tezro,topology=tezro-rack-ip53", "2", "4G", 0x009bad85,
+        { "tezro-rack", "2", "4G", 0x009bad85,
           4 * MiB, 700000000, 2, false },
-        { "tezro,topology=tezro-rack-ip53", "4", "4G", 0x009bad85,
+        { "tezro-rack", "4", "4G", 0x009bad85,
           4 * MiB, 700000000, 4, false },
         /* The IP59 node boards: 1 GHz R16000 with a 16 MiB cache. */
-        { "origin350,topology=origin350-ip59", "4", "2G", 0x00edb385,
+        { "origin350,processor=r16000-1000mhz-16mb", "4", "2G", 0x00edb385,
           16 * MiB, 1000000000, 4, true },
-        { "onyx350,topology=onyx350-ip59", "4", "8G", 0x00edb385,
+        { "onyx350,processor=r16000-1000mhz-16mb", "4", "8G", 0x00edb385,
           16 * MiB, 1000000000, 4, false },
-        { "tezro,topology=tezro-ip59", "4", "4G", 0x00edb385,
+        { "tezro,processor=r16000-1000mhz-16mb", "4", "4G", 0x00edb385,
           16 * MiB, 1000000000, 4, false },
-        { "tezro,topology=tezro-ip59", "2", "4G", 0x00edb385,
+        { "tezro,processor=r16000-1000mhz-16mb", "2", "4G", 0x00edb385,
           16 * MiB, 1000000000, 2, false },
-        { "tezro,topology=tezro-rack-ip59", "2", "4G", 0x00edb385,
+        { "tezro-rack,processor=r16000-1000mhz-16mb", "2", "4G", 0x00edb385,
           16 * MiB, 1000000000, 2, false },
-        { "onyx4,topology=onyx4", "4", "8G", 0x00edb385,
+        { "onyx4", "4", "8G", 0x00edb385,
           16 * MiB, 1000000000, 4, false },
     };
 
@@ -4464,7 +4427,7 @@ static IP53RuntimeTestFixture *ip53_onyx350_runtime_test_start(
     const char *extra)
 {
     return ip53_runtime_test_start_with_binary_profile(
-        NULL, "onyx350,topology=onyx350-ip53",
+        NULL, "onyx350",
         extra, "4", "8G", "0x009caf85");
 }
 
@@ -4664,7 +4627,7 @@ static void test_ip53_integrated_bte_reset_overlap(void)
 static void test_ip53_static_bcm5701_nic_none(void)
 {
     IP53RuntimeTestFixture *fixture = ip53_runtime_test_start(
-        "origin350,topology=origin350-ip53",
+        "origin350",
         "-nic none");
 
     ip53_bcm_assert_static_device(fixture->qts);
@@ -4695,7 +4658,7 @@ static void test_ip53_static_bcm5701_network_backend(void)
                           sockets[1]);
     /* The machine's mac= is the board identity the -nic must match. */
     fixture = ip53_runtime_test_start(
-        "origin350,topology=origin350-ip53,"
+        "origin350,"
         "mac=52:54:00:bc:57:01", nic);
     close(sockets[1]);
     ip53_bcm_assert_static_device(fixture->qts);
@@ -4949,7 +4912,7 @@ static void test_ip53_bcm5701_direct64_tx(const void *opaque)
     nic = g_strdup_printf("-nic socket,fd=%d,mac=52:54:00:bc:57:01",
                           sockets[1]);
     fixture = ip53_runtime_test_start(
-        "origin350,topology=origin350-ip53,"
+        "origin350,"
         "mac=52:54:00:bc:57:01", nic);
     close(sockets[1]);
     qtest_system_reset(fixture->qts);
@@ -5639,9 +5602,9 @@ static void test_tezro_other_topologies_have_no_audio_card(void)
         const char *cpus;
         const char *reset_word;
     } others[] = {
-        { "tezro,topology=tezro-ip59", "4", "0x00edb385" },
-        { "tezro,topology=tezro-one-processor", "1", "0x009bad85" },
-        { "tezro,topology=tezro-rack-ip53", "2", "0x009bad85" },
+        { "tezro,processor=r16000-1000mhz-16mb", "4", "0x00edb385" },
+        { "tezro", "1", "0x009bad85" },
+        { "tezro-rack", "2", "0x009bad85" },
     };
 
     for (size_t i = 0; i < G_N_ELEMENTS(others); i++) {
@@ -5801,7 +5764,7 @@ static void test_ip53_runtime_pxbow_migration(const void *opaque)
 static void test_ip53_l1_reported_type(void)
 {
     IP53RuntimeTestFixture *fixture = ip53_runtime_test_start(
-        "origin350,topology=origin350-ip53",
+        "origin350",
         NULL);
     const uint64_t uart = NASID_TEST_HUB_LOCAL_REGISTERS + 0x80;
     const uint8_t request[] = { 0x10, 0, 4, 0x10, 6, 0, 3, 0 };
@@ -6092,11 +6055,11 @@ static void ip53_check_host_widget(QTestState *qts, uint64_t expect,
 static void test_ip53_onyx350_host_widget(void)
 {
     ip53_check_host_widget(
-        ip53_ro_pool_get("onyx350,topology=onyx350-ip53", NULL,
+        ip53_ro_pool_get("onyx350", NULL,
                          "4", "8G", "0x009caf85", true),
         0xb, "/machine/pic-pic", NULL);
     ip53_check_host_widget(
-        ip53_ro_pool_get("onyx350,topology=onyx350-ip59", NULL,
+        ip53_ro_pool_get("onyx350,processor=r16000-1000mhz-16mb", NULL,
                          "4", "8G", "0x00edb385", true),
         0xb, "/machine/pic-pic", NULL);
 }
@@ -6107,11 +6070,11 @@ static void test_ip53_other_products_host_widget(void)
         ip53_ro_pool_get("origin350", NULL, "4", "2G", "0x009bad85", true),
         0xb, "/machine/pic-pic", NULL);
     ip53_check_host_widget(
-        ip53_ro_pool_get("origin350,topology=origin350-ip59", NULL,
+        ip53_ro_pool_get("origin350,processor=r16000-1000mhz-16mb", NULL,
                          "4", "2G", "0x00edb385", true),
         0xb, "/machine/pic-pic", NULL);
     ip53_check_host_widget(
-        ip53_ro_pool_get("tezro,topology=tezro-ip53", NULL,
+        ip53_ro_pool_get("tezro", NULL,
                          "4", "4G", "0x009bad85", true),
         0xa, "/machine/pic-pic-xio-f", "/machine/pic-pic-xio-b");
 }
@@ -6231,12 +6194,12 @@ static void test_ip53_widget_zero_reports_revision_three(void)
         const char *memory;
         const char *mode;
     } compositions[] = {
-        { "origin350,topology=origin350-ip53", "4", "2G", "0x009bad85" },
-        { "onyx350,topology=onyx350-ip53", "4", "8G", "0x009caf85" },
-        { "tezro,topology=tezro-one-processor", "1", "4G", "0x009bad85" },
-        { "tezro,topology=tezro-ip53", "4", "4G", "0x009bad85" },
-        { "tezro,topology=tezro-rack-ip53", "1", "4G", "0x009bad85" },
-        { "onyx4,topology=onyx4", "4", "8G", "0x00edb385" },
+        { "origin350", "4", "2G", "0x009bad85" },
+        { "onyx350", "4", "8G", "0x009caf85" },
+        { "tezro", "1", "4G", "0x009bad85" },
+        { "tezro", "4", "4G", "0x009bad85" },
+        { "tezro-rack", "1", "4G", "0x009bad85" },
+        { "onyx4", "4", "8G", "0x00edb385" },
     };
 
     for (size_t i = 0; i < G_N_ELEMENTS(compositions); i++) {
@@ -6659,28 +6622,26 @@ static void test_ip53_runtime_cpu_property_refusals(void)
           "Invalid SMP CPUs 8. The max CPUs supported by machine "
           "'origin350' is 4" },
         /* maxcpus would fit sockets the runtime profile never checked. */
-        { "tezro,topology=tezro-one-processor", "4G", "1,maxcpus=4",
+        { "tezro", "4G", "1,maxcpus=4",
           "fits only the -smp 1 processors; maxcpus=4" },
-        { "tezro,topology=tezro-ip53", "4G", "2,maxcpus=4",
+        { "tezro", "4G", "2,maxcpus=4",
           "fits only the -smp 2 processors; maxcpus=4" },
-        /* A count the topology does not accept lists the ones it does. */
-        { "tezro,topology=tezro-ip53", "4G", "3",
-          "topology 'tezro-ip53' accepts 2 or 4 CPUs, not 3" },
-        /* The topology name fixes the board, so board= is gone. */
-        { "tezro,topology=tezro-ip53,board=ip35", "4G", "4",
+        /* A count the machine does not accept lists the ones it does. */
+        { "tezro", "4G", "3",
+          "tezro takes 1, 2 or 4 processors, not 3" },
+        /* The processors fix the board, so board= is gone. */
+        { "tezro,board=ip35", "4G", "4",
           "Property 'tezro-machine.board' not found" },
         /* No source gives the Onyx 4 host an IP53 processor tuple. */
         { "onyx4,board=ip53", "8G", "4",
           "Property 'onyx4-machine.board' not found" },
         /* No one-processor IP59 board identity is known. */
-        { "tezro,topology=tezro-ip59", "4G", "1",
-          "topology 'tezro-ip59' accepts 2 or 4 CPUs, not 1" },
-        { "tezro,topology=tezro-rack-ip59", "4G", "1",
-          "topology 'tezro-rack-ip59' accepts 2 or 4 CPUs, not 1" },
-        /* An unknown name lists every topology of the product. */
-        { "tezro,topology=tezro-none", "4G", "1",
-          "known topologies: tezro-rack-ip53, tezro-rack-ip59, "
-          "tezro-one-processor, tezro-ip53, tezro-ip59\n" },
+        { "tezro,processor=r16000-1000mhz-16mb", "4G", "1",
+          "tezro with processor r16000-1000mhz-16mb takes 2 or 4 "
+          "processors, not 1" },
+        { "tezro-rack,processor=r16000-1000mhz-16mb", "4G", "1",
+          "tezro-rack with processor r16000-1000mhz-16mb takes 2 or 4 "
+          "processors, not 1" },
     };
     enum {
         TOTAL = G_N_ELEMENTS(cases) + G_N_ELEMENTS(globals) +
@@ -6955,7 +6916,7 @@ static void test_origin300_two_chassis_refuses_an_uneven_record_list(
 {
     const char *args[] = {
         qtest_qemu_binary(NULL), "-M",
-        "origin300,topology=origin300-two-chassis,"
+        "origin300,nodes=2,"
         "chassis-eeprom.0=/nonexistent/a,chassis-eeprom.1=/nonexistent/b,"
         "chassis-eeprom.2=/nonexistent/c",
         "-cpu", "R14000", "-smp", "4", "-m", "1024",
@@ -7008,7 +6969,7 @@ static void test_expansion_storage_binding_required(void)
 {
     const char *args[] = {
         qtest_qemu_binary(NULL), "-M",
-        "origin300,topology=origin300-pci-expansion",
+        ORIGIN300_PCI_EXPANSION,
         "-cpu", "R14000", "-smp", "2", "-m", "512M", "-S",
         "-nodefaults", "-display", "none", NULL
     };
@@ -7018,7 +6979,7 @@ static void test_expansion_storage_binding_required(void)
 }
 
 #define STORAGE_TOPOLOGY \
-    "origin300,topology=origin300-pci-expansion"
+    ORIGIN300_PCI_EXPANSION
 #define STORAGE_BINDING "expansion-storage.0=expansion-enclosure=cfg"
 
 static char *expansion_storage_image(off_t size)
@@ -7076,13 +7037,12 @@ static void test_routed_expansion_population(const void *opaque)
     g_autofree char *prom = expansion_prom();
     unsigned counts[2];
     QTestState *qts = qtest_initf(
-        "-M origin300,topology="
-        "origin300-numalink-pci-expansion,"
-        "population=%s," STORAGE_BINDING " "
+        "-M " ORIGIN300_NUMALINK_PCI_EXPANSION ","
+        "modules.0.nodes.0=%u,modules.1.nodes.0=%u," STORAGE_BINDING " "
         "-cpu R14000 -smp %u -m 1024M -bios %s "
         "-drive if=none,id=cfg,file=%s,format=raw "
         "-nodefaults -display none -S",
-        c->population, c->cpus, prom, image);
+        c->node0, c->node1, c->cpus, prom, image);
 
     count_cpus_per_node(qts, counts, 2);
     g_assert_cmpuint(counts[0], ==, c->node0);
@@ -7115,7 +7075,7 @@ static void test_expansion_storage_input_refusals(void)
         const char *machine;
         const char *message;
     } cases[] = {
-        { "origin300,topology=origin300," STORAGE_BINDING,
+        { "origin300," STORAGE_BINDING,
           "binding requires selection" },
         { STORAGE_TOPOLOGY ",expansion-storage.0=unknown=cfg",
           "names an unselected module" },
@@ -7361,7 +7321,7 @@ static void test_expansion_compute_board_identity(void)
         g_assert_cmphex(ldq_be_p(bytes), ==, 0x8001);
     }
     qtest_qmp_assert_success(qts,
-        "{'execute':'qom-set','arguments':{'path':'/machine/expansion-cable',"
+        "{'execute':'qom-set','arguments':{'path':'/machine/" EXPANSION_CABLE "',"
         "'property':'down','value':true}}");
     for (unsigned cpu = 0; cpu < 2; cpu++) {
         g_assert_true(qtest_memread_cpu(qts, cpu, UINT64_C(0x10234000000),
@@ -7646,8 +7606,7 @@ static void test_expansion_six_head_pio(void)
     g_assert_cmpint(fd, >=, 0);
     g_assert_cmpint(close(fd), ==, 0);
     qts = qtest_initf(
-        "-M origin300,topology="
-        "origin300-pci-expansion,%s "
+        "-M " ORIGIN300_PCI_EXPANSION ",%s "
         "-cpu R14000 -smp 2 -m 512M -S "
         "-drive if=none,id=cfg,file=%s,format=raw,readonly=off "
         "-bios %s -nodefaults -display none -d guest_errors -D %s",
@@ -7762,8 +7721,7 @@ static void test_expansion_composed_adapters(void)
         }
     }
     qts = qtest_initf(
-        "-M origin300,topology="
-        "origin300-pci-expansion,%s "
+        "-M " ORIGIN300_PCI_EXPANSION ",%s "
         "-cpu R14000 -smp 2 -m 512M -S "
         "-drive if=none,id=cfg,file=%s,format=raw,readonly=off "
         "-bios %s -nodefaults -display none -d guest_errors,unimp -D %s %s",
@@ -7925,8 +7883,7 @@ static void test_expansion_dma_memory_decode(void)
     g_assert_cmpint(fd, >=, 0);
     g_assert_cmpint(close(fd), ==, 0);
     qts = qtest_initf(
-        "-M origin300,topology="
-        "origin300-pci-expansion,%s "
+        "-M " ORIGIN300_PCI_EXPANSION ",%s "
         "-cpu R14000 -smp 2 -m 512M -S "
         "-drive if=none,id=cfg,file=%s,format=raw,readonly=off "
         "-bios %s -nodefaults -display none -d guest_errors -D %s "
@@ -8060,10 +8017,9 @@ static void test_compute_memory_projection(gconstpointer opaque)
         "-drive if=none,id=cfg,file=%s,format=raw,readonly=off", image) :
         g_strdup("");
     QTestState *qts = qtest_initf(
-        "-M origin300%s -cpu R14000 -smp %u -m 512M -S %s -bios %s "
-        "-nodefaults -display none", expansion ? ",topology="
-        "origin300-pci-expansion," STORAGE_BINDING :
-        "", cpus, drive, prom);
+        "-M %s -cpu R14000 -smp %u -m 512M -S %s -bios %s "
+        "-nodefaults -display none", expansion ?
+        STORAGE_TOPOLOGY "," STORAGE_BINDING : "origin300", cpus, drive, prom);
 
     if (expansion) {
         expansion_vector(qts, EXPANSION_LB_REVISION, true, UINT64_C(1) << 32);
@@ -8185,8 +8141,7 @@ static void test_compute_uart_with_expansion(gconstpointer opaque)
         expansion_storage_image(16 * 1024 * 1024) : NULL;
     g_autofree char *prom = expansion_prom();
     g_autofree char *machine = expansion ? g_strdup_printf(
-        "origin300,topology="
-        "origin300-pci-expansion,%s",
+        ORIGIN300_PCI_EXPANSION ",%s",
         STORAGE_BINDING) : g_strdup("origin300");
     g_autofree char *drive = expansion ? g_strdup_printf(
         "-drive if=none,id=cfg,file=%s,format=raw,readonly=off", image) :
@@ -8262,8 +8217,7 @@ static void test_expansion_pending_registers(gconstpointer opaque)
     g_autofree char *prom = expansion_prom();
     uint8_t bytes[8];
     QTestState *qts = qtest_initf(
-        "-M origin300,topology="
-        "origin300-pci-expansion,%s "
+        "-M " ORIGIN300_PCI_EXPANSION ",%s "
         "-cpu R14000 -smp %u -m 512M -S "
         "-drive if=none,id=cfg,file=%s,format=raw,readonly=off "
         "-bios %s -nodefaults -display none",
@@ -8301,8 +8255,7 @@ static void test_expansion_unconnected_uart(gconstpointer opaque)
     const uint64_t uart = UINT64_C(0x10230000080);
     uint8_t bytes[8];
     QTestState *qts = qtest_initf(
-        "-M origin300,topology="
-        "origin300-pci-expansion,%s "
+        "-M " ORIGIN300_PCI_EXPANSION ",%s "
         "-cpu R14000 -smp %u -m 512M -S "
         "-drive if=none,id=cfg,file=%s,format=raw,readonly=off "
         "-bios %s -nodefaults -display none",
@@ -8499,8 +8452,7 @@ static QTestState *expansion_lifecycle_start(const char *prom,
                                              const char *extra)
 {
     QTestState *qts = qtest_initf(
-        "-M origin300,topology="
-        "origin300-pci-expansion," STORAGE_BINDING
+        "-M " ORIGIN300_PCI_EXPANSION "," STORAGE_BINDING
         ",controller-brick-serial.0=1=EXP-LIFECYCLE "
         "-device sgi-l1-uart,id=serial-expansion,controller=/machine/module1/l1 "
         "-device sgi-bridge-dma-test,bus=expansion0-u0-head-e.0,addr=1 "
@@ -8702,7 +8654,7 @@ static void test_expansion_composed_lifecycle(gconstpointer opaque)
 }
 
 #define ROUTED_TOPOLOGY \
-    "origin300,topology=origin300-numalink-pci-expansion"
+    ORIGIN300_NUMALINK_PCI_EXPANSION
 
 static uint64_t routed_uart_read(void *opaque, uint64_t offset);
 static void routed_uart_write(void *opaque, uint64_t offset, uint64_t value);
@@ -9163,8 +9115,9 @@ static void test_routed_attachment_lock(void)
     for (unsigned i = 0; i < G_N_ELEMENTS(links); i++) {
         g_autofree char *before = qom_get_str(qts, links[i].path,
                                              links[i].property);
-        const char *other = g_str_equal(before, "/machine/master-route") ?
-            "/machine/slave-route" : "/machine/master-route";
+        const char *other =
+            g_str_equal(before, "/machine/" ROUTED_NODE0_CABLE) ?
+            "/machine/" ROUTED_NODE1_CABLE : "/machine/" ROUTED_NODE0_CABLE;
         g_autofree char *after = NULL;
 
         routed_set_link(qts, links[i].path, links[i].property, before, false);
@@ -9176,9 +9129,9 @@ static void test_routed_attachment_lock(void)
     }
     /* Rejected replacement must preserve the original cable notification. */
     for (unsigned i = 0; i < 2; i++) {
-        routed_set_bool(qts, "/machine/master-route", "down", true);
+        routed_set_bool(qts, "/machine/" ROUTED_NODE0_CABLE, "down", true);
         routed_memory_check(qts, false);
-        routed_set_bool(qts, "/machine/master-route", "down", false);
+        routed_set_bool(qts, "/machine/" ROUTED_NODE0_CABLE, "down", false);
         routed_memory_check(qts, true);
     }
     qtest_quit(qts);
@@ -9250,7 +9203,6 @@ static void test_routed_memory_cleanup(const void *data)
     }
     qts = qtest_initf(
         "-M sn-builder-routed-cleanup-test,activate=on,"
-        "topology=origin300-numalink-pci-expansion,"
         STORAGE_BINDING " -cpu R14000 -smp 4 -m 1G -S -bios %s "
         "-drive if=none,id=cfg,file=%s,format=raw "
         "-nodefaults -display none %s", prom, image,
@@ -9284,7 +9236,8 @@ static void test_routed_memory_cleanup(const void *data)
     }
     if (release_children) {
         static const char *children[] = {
-            "master-route", "slave-route", "expansion-cable", "router",
+            ROUTED_NODE0_CABLE, ROUTED_NODE1_CABLE, ROUTED_EXPANSION_CABLE,
+            "router",
         };
 
         for (unsigned i = 0; i < G_N_ELEMENTS(children); i++) {
@@ -9431,13 +9384,14 @@ static void test_routed_composer(const void *data)
     };
     static const unsigned bays[] = { 3, 1, 20, 2 };
     static const char *serials[] = { "EXP", "BASE-A", "ROUTER", "BASE-B" };
+    static const char *synthetic[] = { "EMUM02", "EMUM00", "EMUM03", "EMUM01" };
     bool targeted = GPOINTER_TO_INT(data);
     g_autofree char *prom = expansion_prom();
     g_autofree char *image = expansion_storage_image(16 * 1024 * 1024);
     const char *options = targeted ?
-        ",controller-brick-serial.0=0=EXP,controller-brick-serial.1=1=BASE-A,"
-        "controller-brick-serial.2=2=ROUTER,"
-        "controller-brick-serial.3=3=BASE-B" :
+        ",controller-brick-serial.0=0=BASE-A,"
+        "controller-brick-serial.1=1=BASE-B,controller-brick-serial.2=2=EXP,"
+        "controller-brick-serial.3=3=ROUTER" :
         "";
     QTestState *qts = qtest_initf(
         "-M " ROUTED_TOPOLOGY "," STORAGE_BINDING "%s "
@@ -9459,8 +9413,8 @@ static void test_routed_composer(const void *data)
     g_assert_cmpstr(peer, ==, "");
     for (unsigned i = 0; i < G_N_ELEMENTS(paths); i++) {
         g_autofree char *serial = qom_get_str(qts, paths[i], "brick-serial");
-        g_autofree char *synthetic = g_strdup_printf("EMUM%02u", i);
-        g_assert_cmpstr(serial, ==, targeted ? serials[i] : synthetic);
+
+        g_assert_cmpstr(serial, ==, targeted ? serials[i] : synthetic[i]);
         g_assert_cmpuint(qom_get_uint(qts, paths[i], "bay"), ==, bays[i]);
     }
     stl_be_p(request + 1, (0x54u << 12) | 6);
@@ -9767,11 +9721,10 @@ static void test_expansion_compute_dma(const void *data)
         "-drive if=none,id=cfg,file=%s,format=raw,readonly=off", image) :
         g_strdup("");
     QTestState *qts = qtest_initf(
-        "-M origin300%s -cpu R14000 -smp 2 -m 512M -S %s -bios %s "
+        "-M %s -cpu R14000 -smp 2 -m 512M -S %s -bios %s "
         "-device sgi-bridge-dma-test,bus=head-f.0,addr=2 "
-        "-nodefaults -display none", expansion ? ",topology="
-        "origin300-pci-expansion," STORAGE_BINDING :
-        "", drive, prom);
+        "-nodefaults -display none", expansion ?
+        STORAGE_TOPOLOGY "," STORAGE_BINDING : "origin300", drive, prom);
     uint8_t bytes[8], expected[8], untouched[8];
 
     if (expansion) {
@@ -10277,28 +10230,41 @@ static void test_expansion_controller_locations(void)
     g_autofree char *prom = expansion_prom();
     g_autofree char *image = expansion_storage_image(16 * 1024 * 1024);
     const uint64_t uart = NASID_TEST_HUB_LOCAL_REGISTERS + 0x80;
-    const uint32_t destinations[] = { 0x00041006, 0x4ffff006, 0x00042006 };
-    const uint32_t coordinates[] = { 0x41, 0x42, 0x42 };
+    static const struct {
+        const char *machine;
+        unsigned int cpus;
+        uint32_t bay;
+    } machines[] = {
+        { ORIGIN300_NUMALINK_PCI_EXPANSION, 4, 3 },
+        { ORIGIN300_PCI_EXPANSION, 2, 2 },
+    };
     const uint32_t types[] = { 0x34, 0x25, 0x25 };
-    QTestState *qts = qtest_initf(
-        "-M origin300,topology="
-        "origin300-pci-expansion," STORAGE_BINDING
-        " -cpu R14000 -bios %s -nodefaults -display none "
-        "-drive if=none,id=cfg,file=%s,format=raw,readonly=off", prom, image);
+    QTestState *qts = NULL;
 
-    for (unsigned i = 0; i < G_N_ELEMENTS(destinations); i++) {
+    for (unsigned i = 0; i < G_N_ELEMENTS(machines) * 3; i++) {
+        uint32_t coordinate = 0x40 + (i % 3 ? machines[i / 3].bay : 1);
         uint8_t request[8] = { 0x10 }, reply[32];
         uint8_t expected[16] = { 0x30, 0, 0, 0, 0, 2 };
 
-        stl_be_p(request + 1, destinations[i]);
+        if (i % 3 == 0) {
+            if (qts) {
+                qtest_quit(qts);
+            }
+            qts = qtest_initf("-M %s," STORAGE_BINDING " -cpu R14000 "
+                "-smp %u -bios %s -nodefaults -display none "
+                "-drive if=none,id=cfg,file=%s,format=raw",
+                machines[i / 3].machine, machines[i / 3].cpus, prom, image);
+        }
+        stl_be_p(request + 1, i % 3 == 1 ? 0x4ffff006 :
+                              coordinate << 12 | 6);
         stw_be_p(request + 5, 3);
-        stl_be_p(expected + 7, coordinates[i]);
-        stl_be_p(expected + 12, types[i]);
+        stl_be_p(expected + 7, coordinate);
+        stl_be_p(expected + 12, types[i % 3]);
         sgi_l1_test_send(qts, uart, request, sizeof(request), false);
         g_assert_cmpuint(sgi_l1_test_receive(qts, uart, reply, sizeof(reply)),
                          ==, sizeof(expected));
         g_test_message("destination 0x%08x: coordinates 0x%x, type 0x%x",
-                       destinations[i], ldl_be_p(reply + 7),
+                       ldl_be_p(request + 1), ldl_be_p(reply + 7),
                        ldl_be_p(reply + 12));
         g_assert_cmpmem(reply, sizeof(expected), expected, sizeof(expected));
     }
@@ -11463,13 +11429,13 @@ static QTestState *origin3200_start(char **prom)
     return origin3200_start_with(prom, "");
 }
 
-static QTestState *origin3000_ro_pool_get(const char *topology, const char *cpu,
+static QTestState *origin3000_ro_pool_get(const char *machine, const char *cpu,
                                           unsigned int smp, unsigned int mib)
 {
     return ro_pool_getf(
-        "-M origin3000,topology=%s -cpu %s -smp %u "
+        "-M %s -cpu %s -smp %u "
         SGI_UNRESERVED_RAM("%uM") " -bios %s -nodefaults -display none",
-        topology, cpu, smp, mib, shared_blank_file(ORIGIN3200_PROM_SIZE));
+        machine, cpu, smp, mib, shared_blank_file(ORIGIN3200_PROM_SIZE));
 }
 
 /*
@@ -11484,7 +11450,7 @@ static void test_origin3200_cpu_populations(void)
     } cases[] = { { 4, { 2, 2 } }, { 6, { 4, 2 } }, { 8, { 4, 4 } } };
     const char *prom = shared_blank_file(ORIGIN3200_PROM_SIZE);
     const char *rejected[] = {
-        qtest_qemu_binary(NULL), "-M", "origin3000,topology=origin3200",
+        qtest_qemu_binary(NULL), "-M", "origin3200",
         "-cpu", "R12000", "-smp", "5", "-m", "1024", "-bios", prom,
         "-display", "none", NULL
     };
@@ -11501,7 +11467,7 @@ static void test_origin3200_cpu_populations(void)
         g_assert_cmpuint(counts[0], ==, cases[i].counts[0]);
         g_assert_cmpuint(counts[1], ==, cases[i].counts[1]);
     }
-    assert_qemu_rejects(rejected, "accepts 4, 6 or 8 CPUs, not 5");
+    assert_qemu_rejects(rejected, "processors, not 5");
 }
 
 /* Each brick's L1 runs its brick's profile and reaches its neighbours. */
@@ -11936,9 +11902,9 @@ static void test_origin3400_routed_bricks(void)
 static void test_origin3400_two_routers_cables(void)
 {
     static const char *const routers[] = {
-        "/machine/module4/router", "/machine/module5/router",
+        "/machine/module5/router", "/machine/module6/router",
     };
-    QTestState *qts = origin3000_ro_pool_get("origin3400-two-routers", "R12000",
+    QTestState *qts = origin3000_ro_pool_get(ORIGIN3400_TWO_ROUTERS, "R12000",
                                              16, 2048);
     for (unsigned int port = 1; port <= 8; port++) {
         g_autofree char *name = g_strdup_printf("port%u-cable", port);
@@ -11947,7 +11913,8 @@ static void test_origin3400_two_routers_cables(void)
 
         if (port == 1 || port == 6) {
             g_autofree char *cable =
-                g_strdup_printf("/machine/router-link-%u", port);
+                g_strdup_printf("/machine/rbrick0-%u-rbrick1-%u-cable", port,
+                                port);
 
             g_assert_cmpstr(first, ==, cable);
             g_assert_cmpstr(second, ==, cable);
@@ -11971,9 +11938,9 @@ static void test_origin3400_two_routers_cables(void)
 static void test_origin3400_six_port_routers(void)
 {
     static const char *const routers[] = {
-        "/machine/module4/router", "/machine/module5/router",
+        "/machine/module5/router", "/machine/module6/router",
     };
-    QTestState *qts = origin3000_ro_pool_get("origin3400-two-routers", "R12000",
+    QTestState *qts = origin3000_ro_pool_get(ORIGIN3400_TWO_ROUTERS, "R12000",
                                              16, 2048);
 
     for (unsigned int r = 0; r < G_N_ELEMENTS(routers); r++) {
@@ -11983,7 +11950,7 @@ static void test_origin3400_six_port_routers(void)
             g_autofree char *name = g_strdup_printf("port%u-cable", port);
             g_autoptr(QDict) reply = qtest_qmp(qts,
                 "{'execute':'qom-set','arguments':{'path':%s,"
-                "'property':%s,'value':'/machine/router-link-1'}}",
+                "'property':%s,'value':'/machine/rbrick0-1-rbrick1-1-cable'}}",
                 routers[r], name);
             g_autofree char *want = g_strdup_printf("port %u is disabled",
                                                     port);
@@ -11994,7 +11961,7 @@ static void test_origin3400_six_port_routers(void)
         }
     }
     qts = origin3000_ro_pool_get("origin3400", "R12000", 16, 2048);
-    g_assert_cmphex(qom_get_uint(qts, "/machine/module4/router",
+    g_assert_cmphex(qom_get_uint(qts, "/machine/module5/router",
                                  "disabled-ports"), ==, 0);
 }
 
@@ -12007,7 +11974,7 @@ static void test_origin3400_six_port_routers(void)
  */
 static void test_origin3400_two_partitions(void)
 {
-    QTestState *qts = origin3000_ro_pool_get("origin3400-two-partitions",
+    QTestState *qts = origin3000_ro_pool_get(ORIGIN3400_TWO_PARTITIONS,
                                              "R12000", 8, 1024);
     g_autofree char *io0 = NULL, *io1 = NULL;
 
@@ -12039,7 +12006,7 @@ static void test_origin3400_l2_link_wiring(void)
         QTestState *qts;
 
         qts = qtest_initf("-chardev socket,id=l2a,path=%s "
-                          "-M origin3000,topology=origin3400-two-partitions,"
+                          "-M " ORIGIN3400_TWO_PARTITIONS ","
                           "controller-l2-chardev.0=%u=l2a,"
                           "controller-l2-partition-flag.0=%u=%u "
                           "-cpu R12000 -smp 8 -m 1024 -bios %s -nodefaults "
@@ -12091,7 +12058,7 @@ static void test_origin3400_l2_link_refusals(void)
 
     for (unsigned i = 0; i < G_N_ELEMENTS(cases); i++) {
         machines[i] = g_strdup_printf(
-            "origin3000,topology=origin3400-two-partitions,%s",
+            ORIGIN3400_TWO_PARTITIONS ",%s",
             cases[i].input);
         argvs[i][0] = qtest_qemu_binary(NULL);
         argvs[i][1] = "-M";
@@ -12172,7 +12139,7 @@ static void test_origin3400_pbay_link_wiring(void)
                       "-chardev socket,id=con,fd=%d -serial chardev:con "
                       "-global sgi-l1.pbay-tick-us=200 "
                       "-global sgi-l1.pbay-poll-ms=50 "
-                      "-M origin3000,topology=origin3400-two-partitions,"
+                      "-M " ORIGIN3400_TWO_PARTITIONS ","
                       "controller-pbay-chardev.0=0=pbay "
                       "-cpu R12000 -smp 8 -m 1024 -bios %s -nodefaults "
                       "-display none", link[0], link[1], console[0], prom);
@@ -12232,7 +12199,7 @@ static void test_origin3400_pbay_link_refusals(void)
 
     for (unsigned i = 0; i < G_N_ELEMENTS(cases); i++) {
         machines[i] = g_strdup_printf(
-            "origin3000,topology=origin3400-two-partitions,%s",
+            ORIGIN3400_TWO_PARTITIONS ",%s",
             cases[i].input);
         argvs[i][0] = qtest_qemu_binary(NULL);
         argvs[i][1] = "-M";
@@ -12293,7 +12260,7 @@ static void test_origin3400_l2_link_migration_blocker(void)
 
     g_assert_no_error(error);
     qts = qtest_initf("-chardev socket,id=l2a,path=%s,server=on,wait=off "
-                      "-M origin3000,topology=origin3400-two-partitions,"
+                      "-M " ORIGIN3400_TWO_PARTITIONS ","
                       "controller-l2-chardev.0=0=l2a "
                       "-cpu R12000 -smp 8 -m 1024 -bios %s -nodefaults "
                       "-display none", socket, prom);
@@ -12304,7 +12271,7 @@ static void test_origin3400_l2_link_migration_blocker(void)
     qobject_unref(reply);
     qtest_quit(qts);
 
-    qts = qtest_initf("-M origin3000,topology=origin3400-two-partitions "
+    qts = qtest_initf("-M " ORIGIN3400_TWO_PARTITIONS " "
                       "-cpu R12000 -smp 8 -m 1024 -bios %s -nodefaults "
                       "-display none", prom);
     reply = qtest_qmp(qts,
@@ -12327,12 +12294,12 @@ static void test_origin3400_l2_link_migration_blocker(void)
  * cable is one cable object at both routers, and no router port is on two
  * cables.
  */
-static void origin3800_cables(const char *topology, bool four_cables)
+static void origin3800_cables(const char *machine, bool four_cables)
 {
     static const char *const routers[] = {
-        "/machine/module8/router", "/machine/module9/router",
+        "/machine/module9/router", "/machine/module10/router",
     };
-    QTestState *qts = origin3000_ro_pool_get(topology, "R12000", 32, 4096);
+    QTestState *qts = origin3000_ro_pool_get(machine, "R12000", 32, 4096);
 
     for (unsigned int port = 1; port <= 8; port++) {
         g_autofree char *name = g_strdup_printf("port%u-cable", port);
@@ -12341,7 +12308,8 @@ static void origin3800_cables(const char *topology, bool four_cables)
 
         if (port == 1 || port == 6 || (four_cables && port >= 7)) {
             g_autofree char *cable =
-                g_strdup_printf("/machine/router-link-%u", port);
+                g_strdup_printf("/machine/rbrick0-%u-rbrick1-%u-cable", port,
+                                port);
 
             g_assert_cmpstr(first, ==, cable);
             g_assert_cmpstr(second, ==, cable);
@@ -12364,7 +12332,7 @@ static void test_origin3800_cables(void)
 
 static void test_origin3800_high_bandwidth_cables(void)
 {
-    origin3800_cables("origin3800-high-bandwidth", true);
+    origin3800_cables(ORIGIN3800_HIGH_BANDWIDTH, true);
 }
 
 /*
@@ -12388,7 +12356,7 @@ static void test_origin3800_64p_racks(void)
     const QListEntry *entry;
     unsigned int nodes = 0, modules = 0;
 
-    qts = qtest_initf("-M origin3000,topology=origin3800-64p "
+    qts = qtest_initf("-M origin3800 "
                       "-cpu R12000 -smp 64 " SGI_UNRESERVED_RAM("8192M")
                       " -bios %s -nodefaults -display none", prom);
 
@@ -12404,17 +12372,17 @@ static void test_origin3800_64p_racks(void)
         /* Below 128 processors poll-sleep stays off. */
         g_assert_false(qom_get_bool(qts, node_path, "poll-sleep"));
     }
-    /* Four R-bricks: units 19 and 27 of each rack, then the I-brick. */
+    /* The I-brick, then four R-bricks: units 19 and 27 of each rack. */
     for (unsigned int router = 0; router < 4; router++) {
         g_autofree char *l1 = g_strdup_printf("/machine/module%u/l1",
-                                              16 + router);
+                                              17 + router);
         unsigned int rack = 1 + router / 2, bay = router % 2 ? 27 : 19;
 
         expect_l1_location(qts, l1, rack, bay);
         g_assert_true(g_hash_table_add(seen,
                           GUINT_TO_POINTER((rack << 6) | bay)));
     }
-    expect_l1_location(qts, "/machine/module20/l1", 101, 20);
+    expect_l1_location(qts, "/machine/module16/l1", 101, 20);
     g_assert_true(g_hash_table_add(seen,
                       GUINT_TO_POINTER((101 << 6) | 20)));
     g_assert_cmpuint(g_hash_table_size(seen), ==, 21);
@@ -12468,9 +12436,9 @@ static void expect_router_links(QTestState *qts, unsigned int nodes,
             (RouterLink){ 2 * (i / 2), i % 2 ? 6 : 1, 2 * (i / 2) + 1,
                           i % 2 ? 6 : 1 } : links[i - 2 * rack_count];
         g_autofree char *a = g_strdup_printf("/machine/module%u/router",
-                                             nodes + link.a);
+                                             nodes + 1 + link.a);
         g_autofree char *b = g_strdup_printf("/machine/module%u/router",
-                                             nodes + link.b);
+                                             nodes + 1 + link.b);
         g_autofree char *an = g_strdup_printf("port%u-cable", link.a_port);
         g_autofree char *bn = g_strdup_printf("port%u-cable", link.b_port);
         g_autofree char *cable = qom_get_str(qts, a, an);
@@ -12487,7 +12455,7 @@ static void expect_router_links(QTestState *qts, unsigned int nodes,
  * given; those in a repeat rack have role 0xc, the others 0xe. A rack router
  * has ports 1 to 6 cabled and every router the ports the table's links name.
  */
-static void origin3800_racks(const char *topology, const unsigned int *racks,
+static void origin3800_racks(const char *machine, const unsigned int *racks,
                              unsigned int rack_count,
                              const unsigned int *meta_racks,
                              unsigned int meta_count,
@@ -12518,9 +12486,9 @@ static void origin3800_racks(const char *topology, const unsigned int *racks,
         router_ports[links[i].a] |= 1u << links[i].a_port;
         router_ports[links[i].b] |= 1u << links[i].b_port;
     }
-    qts = qtest_initf("-M origin3000,topology=%s -cpu R12000 -smp %u "
+    qts = qtest_initf("-M %s -cpu R12000 -smp %u "
                       "%s -bios %s -nodefaults -display none",
-                      topology, 4 * nodes, ram, prom);
+                      machine, 4 * nodes, ram, prom);
     for (unsigned int node = 0; node < nodes; node++) {
         g_autofree char *l1 = g_strdup_printf("/machine/node%u/l1", node);
         g_autofree char *path = g_strdup_printf("/machine/node%u", node);
@@ -12533,10 +12501,10 @@ static void origin3800_racks(const char *topology, const unsigned int *racks,
         g_assert_true(g_hash_table_add(seen,
                           GUINT_TO_POINTER((rack << 6) | bay)));
     }
-    /* The R-bricks follow the C-bricks: rack routers, then MetaRouters. */
+    /* C-bricks, the I-brick, rack routers, then MetaRouters. */
     for (unsigned int router = 0; router < router_count; router++) {
         g_autofree char *module = g_strdup_printf("/machine/module%u",
-                                                  nodes + router);
+                                                  nodes + 1 + router);
         g_autofree char *l1 = g_strdup_printf("%s/l1", module);
         g_autofree char *chip = g_strdup_printf("%s/router", module);
         g_autofree char *serial = NULL, *expected = NULL;
@@ -12580,7 +12548,7 @@ static void origin3800_racks(const char *topology, const unsigned int *racks,
         }
     }
     expect_router_links(qts, nodes, rack_count, links, link_count);
-    ibrick_l1 = g_strdup_printf("/machine/module%u/l1", nodes + router_count);
+    ibrick_l1 = g_strdup_printf("/machine/module%u/l1", nodes);
     expect_l1_location(qts, ibrick_l1, 101, 20);
     g_assert_true(g_hash_table_add(seen,
                       GUINT_TO_POINTER((101 << 6) | 20)));
@@ -12607,7 +12575,7 @@ static void test_origin3800_128p_racks(void)
         { 0, 8, 4, 8 }, { 1, 8, 5, 8 }, { 2, 8, 6, 8 }, { 3, 8, 7, 8 },
     };
 
-    origin3800_racks("origin3800-128p", racks, 4, NULL, 0,
+    origin3800_racks("origin3800", racks, 4, NULL, 0,
                      NULL, 0,
                      SGI_UNRESERVED_RAM("32768M"), links, ARRAY_SIZE(links));
 }
@@ -12627,7 +12595,7 @@ static void test_origin3800_256p_racks(void)
         { 14, 8, 19, 3 }, { 10, 8, 19, 4 }, { 3, 8, 19, 7 }, { 7, 8, 19, 8 },
     };
 
-    origin3800_racks("origin3800-256p", racks, 8, metas, 4,
+    origin3800_racks("origin3800", racks, 8, metas, 4,
                      NULL, 0,
                      SGI_UNRESERVED_RAM("65536M"), links, ARRAY_SIZE(links));
 }
@@ -12654,7 +12622,7 @@ static void test_origin3800_288p_racks(void)
         { 22, 3, 14, 8 },
     };
 
-    origin3800_racks("origin3800-288p", racks, 9, metas, 6,
+    origin3800_racks("origin3800", racks, 9, metas, 6,
                      NULL, 0,
                      SGI_UNRESERVED_RAM("73728M"), links, ARRAY_SIZE(links));
 }
@@ -12682,7 +12650,7 @@ static void test_origin3800_320p_racks(void)
         { 25, 3, 18, 8 },
     };
 
-    origin3800_racks("origin3800-320p", racks, 10, metas, 6,
+    origin3800_racks("origin3800", racks, 10, metas, 6,
                      NULL, 0,
                      SGI_UNRESERVED_RAM("81920M"), links, ARRAY_SIZE(links));
 }
@@ -12694,7 +12662,7 @@ static void test_origin3800_352p_racks(void)
         1, 2, 3, 4, 11, 12, 13, 14, 5, 6, 15,
     };
     static const unsigned int metas[] = {
-        2, 3, 4, 12, 13, 14, 5, 15,
+        2, 3, 4, 5, 12, 13, 14, 15,
     };
     /* Port 7 joins neighbouring racks; port 8 goes up to a MetaRouter. */
     static const RouterLink links[] = {
@@ -12702,17 +12670,17 @@ static void test_origin3800_352p_racks(void)
         { 8, 7, 10, 7 }, { 9, 7, 11, 7 }, { 12, 7, 14, 7 },
         { 13, 7, 15, 7 }, { 16, 7, 18, 7 }, { 17, 7, 19, 7 },
         { 22, 7, 13, 8 }, { 23, 7, 15, 8 }, { 24, 7, 21, 8 },
-        { 0, 8, 22, 3 }, { 1, 8, 25, 7 }, { 2, 8, 23, 3 }, { 3, 8, 26, 7 },
-        { 5, 8, 25, 8 }, { 7, 8, 26, 8 }, { 8, 8, 25, 4 }, { 10, 8, 26, 4 },
-        { 17, 8, 27, 8 }, { 19, 8, 29, 8 }, { 22, 1, 24, 1 },
+        { 0, 8, 22, 3 }, { 1, 8, 26, 7 }, { 2, 8, 23, 3 }, { 3, 8, 27, 7 },
+        { 5, 8, 26, 8 }, { 7, 8, 27, 8 }, { 8, 8, 26, 4 }, { 10, 8, 27, 4 },
+        { 17, 8, 28, 8 }, { 19, 8, 29, 8 }, { 22, 1, 24, 1 },
         { 22, 2, 24, 2 }, { 22, 4, 4, 8 }, { 22, 8, 9, 8 },
-        { 23, 1, 28, 1 }, { 23, 4, 6, 8 }, { 23, 8, 11, 8 },
-        { 24, 4, 16, 8 }, { 25, 1, 27, 1 }, { 25, 2, 27, 2 },
-        { 25, 3, 12, 8 }, { 26, 1, 29, 1 }, { 26, 3, 14, 8 },
-        { 27, 3, 20, 8 }, { 28, 4, 18, 8 },
+        { 23, 1, 25, 1 }, { 23, 4, 6, 8 }, { 23, 8, 11, 8 },
+        { 24, 4, 16, 8 }, { 26, 1, 28, 1 }, { 26, 2, 28, 2 },
+        { 26, 3, 12, 8 }, { 27, 1, 29, 1 }, { 27, 3, 14, 8 },
+        { 28, 3, 20, 8 }, { 25, 4, 18, 8 },
     };
 
-    origin3800_racks("origin3800-352p", racks, 11, metas, 8,
+    origin3800_racks("origin3800", racks, 11, metas, 8,
                      NULL, 0,
                      SGI_UNRESERVED_RAM("90112M"), links, ARRAY_SIZE(links));
 }
@@ -12724,7 +12692,7 @@ static void test_origin3800_384p_racks(void)
         1, 2, 3, 4, 11, 12, 13, 14, 5, 6, 15, 16,
     };
     static const unsigned int metas[] = {
-        2, 3, 4, 12, 13, 14, 5, 15,
+        2, 3, 4, 5, 12, 13, 14, 15,
     };
     /* Port 7 joins neighbouring racks; port 8 goes up to a MetaRouter. */
     static const RouterLink links[] = {
@@ -12732,19 +12700,19 @@ static void test_origin3800_384p_racks(void)
         { 8, 7, 10, 7 }, { 9, 7, 11, 7 }, { 12, 7, 14, 7 },
         { 13, 7, 15, 7 }, { 16, 7, 18, 7 }, { 17, 7, 19, 7 },
         { 20, 7, 22, 7 }, { 21, 7, 23, 7 }, { 24, 7, 13, 8 },
-        { 25, 7, 15, 8 }, { 26, 7, 21, 8 }, { 30, 7, 23, 8 },
-        { 0, 8, 24, 3 }, { 1, 8, 27, 7 }, { 2, 8, 25, 3 }, { 3, 8, 28, 7 },
-        { 5, 8, 27, 8 }, { 7, 8, 28, 8 }, { 8, 8, 27, 4 }, { 10, 8, 28, 4 },
-        { 17, 8, 29, 8 }, { 19, 8, 31, 8 }, { 24, 1, 26, 1 },
+        { 25, 7, 15, 8 }, { 26, 7, 21, 8 }, { 27, 7, 23, 8 },
+        { 0, 8, 24, 3 }, { 1, 8, 28, 7 }, { 2, 8, 25, 3 }, { 3, 8, 29, 7 },
+        { 5, 8, 28, 8 }, { 7, 8, 29, 8 }, { 8, 8, 28, 4 }, { 10, 8, 29, 4 },
+        { 17, 8, 30, 8 }, { 19, 8, 31, 8 }, { 24, 1, 26, 1 },
         { 24, 2, 26, 2 }, { 24, 4, 4, 8 }, { 24, 8, 9, 8 },
-        { 25, 1, 30, 1 }, { 25, 2, 30, 2 }, { 25, 4, 6, 8 },
-        { 25, 8, 11, 8 }, { 26, 4, 16, 8 }, { 27, 1, 29, 1 },
-        { 27, 2, 29, 2 }, { 27, 3, 12, 8 }, { 28, 1, 31, 1 },
-        { 28, 2, 31, 2 }, { 28, 3, 14, 8 }, { 29, 3, 20, 8 },
-        { 30, 4, 18, 8 }, { 31, 3, 22, 8 },
+        { 25, 1, 27, 1 }, { 25, 2, 27, 2 }, { 25, 4, 6, 8 },
+        { 25, 8, 11, 8 }, { 26, 4, 16, 8 }, { 28, 1, 30, 1 },
+        { 28, 2, 30, 2 }, { 28, 3, 12, 8 }, { 29, 1, 31, 1 },
+        { 29, 2, 31, 2 }, { 29, 3, 14, 8 }, { 30, 3, 20, 8 },
+        { 27, 4, 18, 8 }, { 31, 3, 22, 8 },
     };
 
-    origin3800_racks("origin3800-384p", racks, 12, metas, 8,
+    origin3800_racks("origin3800", racks, 12, metas, 8,
                      NULL, 0,
                      SGI_UNRESERVED_RAM("98304M"), links, ARRAY_SIZE(links));
 }
@@ -12756,7 +12724,7 @@ static void test_origin3800_416p_racks(void)
         1, 2, 3, 4, 11, 12, 13, 14, 5, 6, 7, 15, 16,
     };
     static const unsigned int metas[] = {
-        2, 3, 4, 12, 13, 14, 5, 6, 15, 16,
+        2, 3, 4, 6, 5, 12, 13, 14, 16, 15,
     };
     static const unsigned int repeats[] = {
         4, 14,
@@ -12767,22 +12735,22 @@ static void test_origin3800_416p_racks(void)
         { 8, 7, 10, 7 }, { 9, 7, 11, 7 }, { 12, 7, 14, 7 },
         { 13, 7, 15, 7 }, { 16, 7, 18, 7 }, { 17, 7, 19, 7 },
         { 22, 7, 24, 7 }, { 23, 7, 25, 7 }, { 26, 7, 13, 8 },
-        { 27, 7, 15, 8 }, { 0, 8, 26, 3 }, { 1, 8, 29, 7 }, { 2, 8, 27, 3 },
-        { 3, 8, 30, 7 }, { 5, 8, 29, 8 }, { 7, 8, 30, 8 }, { 8, 8, 29, 4 },
-        { 10, 8, 30, 4 }, { 16, 8, 33, 3 }, { 17, 8, 35, 7 },
-        { 19, 8, 34, 7 }, { 21, 8, 35, 8 }, { 22, 8, 35, 4 },
+        { 27, 7, 15, 8 }, { 0, 8, 26, 3 }, { 1, 8, 31, 7 }, { 2, 8, 27, 3 },
+        { 3, 8, 32, 7 }, { 5, 8, 31, 8 }, { 7, 8, 32, 8 }, { 8, 8, 31, 4 },
+        { 10, 8, 32, 4 }, { 16, 8, 29, 3 }, { 17, 8, 34, 7 },
+        { 19, 8, 35, 7 }, { 21, 8, 34, 8 }, { 22, 8, 34, 4 },
         { 26, 1, 28, 8 }, { 26, 2, 28, 1 }, { 26, 4, 4, 8 },
-        { 26, 5, 28, 2 }, { 26, 8, 9, 8 }, { 27, 1, 32, 1 },
-        { 27, 2, 32, 2 }, { 27, 4, 6, 8 }, { 27, 8, 11, 8 },
-        { 28, 4, 33, 1 }, { 28, 5, 33, 2 }, { 28, 6, 33, 5 },
-        { 29, 1, 31, 4 }, { 29, 2, 31, 5 }, { 29, 3, 12, 8 },
-        { 29, 5, 31, 6 }, { 30, 1, 34, 1 }, { 30, 2, 34, 2 },
-        { 30, 3, 14, 8 }, { 31, 1, 35, 2 }, { 31, 2, 35, 5 },
-        { 31, 8, 35, 1 }, { 32, 3, 18, 8 }, { 32, 8, 25, 8 },
-        { 33, 4, 20, 8 }, { 33, 8, 23, 8 }, { 34, 4, 24, 8 },
+        { 26, 5, 28, 2 }, { 26, 8, 9, 8 }, { 27, 1, 30, 1 },
+        { 27, 2, 30, 2 }, { 27, 4, 6, 8 }, { 27, 8, 11, 8 },
+        { 28, 4, 29, 1 }, { 28, 5, 29, 2 }, { 28, 6, 29, 5 },
+        { 31, 1, 33, 4 }, { 31, 2, 33, 5 }, { 31, 3, 12, 8 },
+        { 31, 5, 33, 6 }, { 32, 1, 35, 1 }, { 32, 2, 35, 2 },
+        { 32, 3, 14, 8 }, { 33, 1, 34, 2 }, { 33, 2, 34, 5 },
+        { 33, 8, 34, 1 }, { 30, 3, 18, 8 }, { 30, 8, 25, 8 },
+        { 29, 4, 20, 8 }, { 29, 8, 23, 8 }, { 35, 4, 24, 8 },
     };
 
-    origin3800_racks("origin3800-416p", racks, 13, metas, 10,
+    origin3800_racks("origin3800", racks, 13, metas, 10,
                      repeats, 2,
                      SGI_UNRESERVED_RAM("106496M"), links, ARRAY_SIZE(links));
 }
@@ -12794,7 +12762,7 @@ static void test_origin3800_448p_racks(void)
         1, 2, 3, 4, 11, 12, 13, 14, 5, 6, 7, 15, 16, 17,
     };
     static const unsigned int metas[] = {
-        2, 3, 4, 12, 13, 14, 5, 6, 15, 16,
+        2, 3, 4, 6, 5, 12, 13, 14, 16, 15,
     };
     static const unsigned int repeats[] = {
         4, 14,
@@ -12805,24 +12773,24 @@ static void test_origin3800_448p_racks(void)
         { 8, 7, 10, 7 }, { 9, 7, 11, 7 }, { 12, 7, 14, 7 },
         { 13, 7, 15, 7 }, { 16, 7, 18, 7 }, { 17, 7, 19, 7 },
         { 22, 7, 24, 7 }, { 23, 7, 25, 7 }, { 28, 7, 13, 8 },
-        { 29, 7, 15, 8 }, { 30, 7, 35, 6 }, { 35, 7, 27, 8 },
-        { 0, 8, 28, 3 }, { 1, 8, 31, 7 }, { 2, 8, 29, 3 }, { 3, 8, 32, 7 },
-        { 5, 8, 31, 8 }, { 7, 8, 32, 8 }, { 8, 8, 31, 4 }, { 10, 8, 32, 4 },
-        { 16, 8, 35, 3 }, { 17, 8, 37, 7 }, { 19, 8, 36, 7 },
-        { 21, 8, 37, 8 }, { 22, 8, 37, 4 }, { 28, 1, 30, 8 },
+        { 29, 7, 15, 8 }, { 30, 7, 31, 6 }, { 31, 7, 27, 8 },
+        { 0, 8, 28, 3 }, { 1, 8, 33, 7 }, { 2, 8, 29, 3 }, { 3, 8, 34, 7 },
+        { 5, 8, 33, 8 }, { 7, 8, 34, 8 }, { 8, 8, 33, 4 }, { 10, 8, 34, 4 },
+        { 16, 8, 31, 3 }, { 17, 8, 36, 7 }, { 19, 8, 37, 7 },
+        { 21, 8, 36, 8 }, { 22, 8, 36, 4 }, { 28, 1, 30, 8 },
         { 28, 2, 30, 1 }, { 28, 4, 4, 8 }, { 28, 5, 30, 2 },
-        { 28, 6, 30, 3 }, { 28, 8, 9, 8 }, { 29, 1, 34, 1 },
-        { 29, 2, 34, 2 }, { 29, 4, 6, 8 }, { 29, 8, 11, 8 },
-        { 30, 4, 35, 1 }, { 30, 5, 35, 2 }, { 30, 6, 35, 5 },
-        { 31, 1, 33, 4 }, { 31, 2, 33, 5 }, { 31, 3, 12, 8 },
-        { 31, 5, 33, 6 }, { 31, 6, 33, 7 }, { 32, 1, 36, 1 },
-        { 32, 2, 36, 2 }, { 32, 3, 14, 8 }, { 33, 1, 37, 2 },
-        { 33, 2, 37, 5 }, { 33, 3, 37, 6 }, { 33, 8, 37, 1 },
-        { 34, 3, 18, 8 }, { 34, 8, 25, 8 }, { 35, 4, 20, 8 },
-        { 35, 8, 23, 8 }, { 36, 4, 24, 8 }, { 37, 3, 26, 8 },
+        { 28, 6, 30, 3 }, { 28, 8, 9, 8 }, { 29, 1, 32, 1 },
+        { 29, 2, 32, 2 }, { 29, 4, 6, 8 }, { 29, 8, 11, 8 },
+        { 30, 4, 31, 1 }, { 30, 5, 31, 2 }, { 30, 6, 31, 5 },
+        { 33, 1, 35, 4 }, { 33, 2, 35, 5 }, { 33, 3, 12, 8 },
+        { 33, 5, 35, 6 }, { 33, 6, 35, 7 }, { 34, 1, 37, 1 },
+        { 34, 2, 37, 2 }, { 34, 3, 14, 8 }, { 35, 1, 36, 2 },
+        { 35, 2, 36, 5 }, { 35, 3, 36, 6 }, { 35, 8, 36, 1 },
+        { 32, 3, 18, 8 }, { 32, 8, 25, 8 }, { 31, 4, 20, 8 },
+        { 31, 8, 23, 8 }, { 37, 4, 24, 8 }, { 36, 3, 26, 8 },
     };
 
-    origin3800_racks("origin3800-448p", racks, 14, metas, 10,
+    origin3800_racks("origin3800", racks, 14, metas, 10,
                      repeats, 2,
                      SGI_UNRESERVED_RAM("114688M"), links, ARRAY_SIZE(links));
 }
@@ -12834,7 +12802,7 @@ static void test_origin3800_480p_racks(void)
         1, 2, 3, 4, 11, 12, 13, 14, 5, 6, 7, 8, 15, 16, 17,
     };
     static const unsigned int metas[] = {
-        2, 3, 4, 12, 13, 14, 5, 6, 7, 15, 16, 17,
+        2, 3, 4, 5, 6, 7, 12, 13, 14, 15, 16, 17,
     };
     static const unsigned int repeats[] = {
         4, 14, 5, 15,
@@ -12846,28 +12814,28 @@ static void test_origin3800_480p_racks(void)
         { 13, 7, 15, 7 }, { 16, 7, 18, 7 }, { 17, 7, 19, 7 },
         { 20, 7, 22, 7 }, { 21, 7, 23, 7 }, { 24, 7, 26, 7 },
         { 25, 7, 27, 7 }, { 30, 7, 13, 8 }, { 31, 7, 15, 8 },
-        { 32, 7, 37, 6 }, { 37, 7, 29, 8 }, { 0, 8, 30, 3 },
-        { 1, 8, 33, 7 }, { 2, 8, 31, 3 }, { 3, 8, 34, 7 }, { 5, 8, 33, 8 },
-        { 7, 8, 34, 8 }, { 8, 8, 33, 4 }, { 10, 8, 34, 4 },
-        { 16, 8, 37, 3 }, { 17, 8, 40, 7 }, { 18, 8, 38, 3 },
+        { 32, 7, 34, 6 }, { 34, 7, 29, 8 }, { 0, 8, 30, 3 },
+        { 1, 8, 36, 7 }, { 2, 8, 31, 3 }, { 3, 8, 37, 7 }, { 5, 8, 36, 8 },
+        { 7, 8, 37, 8 }, { 8, 8, 36, 4 }, { 10, 8, 37, 4 },
+        { 16, 8, 34, 3 }, { 17, 8, 40, 7 }, { 18, 8, 35, 3 },
         { 19, 8, 41, 7 }, { 21, 8, 40, 8 }, { 23, 8, 41, 8 },
         { 24, 8, 40, 4 }, { 26, 8, 41, 4 }, { 30, 1, 32, 8 },
         { 30, 2, 32, 1 }, { 30, 4, 4, 8 }, { 30, 5, 32, 2 },
-        { 30, 6, 32, 3 }, { 30, 8, 9, 8 }, { 31, 1, 36, 8 },
-        { 31, 2, 36, 1 }, { 31, 4, 6, 8 }, { 31, 5, 36, 2 },
-        { 31, 8, 11, 8 }, { 32, 4, 37, 1 }, { 32, 5, 37, 2 },
-        { 32, 6, 37, 5 }, { 33, 1, 35, 4 }, { 33, 2, 35, 5 },
-        { 33, 3, 12, 8 }, { 33, 5, 35, 6 }, { 33, 6, 35, 7 },
-        { 34, 1, 39, 4 }, { 34, 2, 39, 5 }, { 34, 3, 14, 8 },
-        { 34, 5, 39, 6 }, { 35, 1, 40, 2 }, { 35, 2, 40, 5 },
-        { 35, 3, 40, 6 }, { 35, 8, 40, 1 }, { 36, 4, 38, 1 },
-        { 36, 5, 38, 2 }, { 36, 6, 38, 5 }, { 37, 4, 20, 8 },
-        { 37, 8, 25, 8 }, { 38, 4, 22, 8 }, { 38, 8, 27, 8 },
+        { 30, 6, 32, 3 }, { 30, 8, 9, 8 }, { 31, 1, 33, 8 },
+        { 31, 2, 33, 1 }, { 31, 4, 6, 8 }, { 31, 5, 33, 2 },
+        { 31, 8, 11, 8 }, { 32, 4, 34, 1 }, { 32, 5, 34, 2 },
+        { 32, 6, 34, 5 }, { 36, 1, 38, 4 }, { 36, 2, 38, 5 },
+        { 36, 3, 12, 8 }, { 36, 5, 38, 6 }, { 36, 6, 38, 7 },
+        { 37, 1, 39, 4 }, { 37, 2, 39, 5 }, { 37, 3, 14, 8 },
+        { 37, 5, 39, 6 }, { 38, 1, 40, 2 }, { 38, 2, 40, 5 },
+        { 38, 3, 40, 6 }, { 38, 8, 40, 1 }, { 33, 4, 35, 1 },
+        { 33, 5, 35, 2 }, { 33, 6, 35, 5 }, { 34, 4, 20, 8 },
+        { 34, 8, 25, 8 }, { 35, 4, 22, 8 }, { 35, 8, 27, 8 },
         { 39, 1, 41, 2 }, { 39, 2, 41, 5 }, { 39, 8, 41, 1 },
         { 40, 3, 28, 8 },
     };
 
-    origin3800_racks("origin3800-480p", racks, 15, metas, 12,
+    origin3800_racks("origin3800", racks, 15, metas, 12,
                      repeats, 4,
                      SGI_UNRESERVED_RAM("122880M"), links, ARRAY_SIZE(links));
 }
@@ -12879,7 +12847,7 @@ static void test_origin3800_512p_racks(void)
         1, 2, 3, 4, 11, 12, 13, 14, 5, 6, 7, 8, 15, 16, 17, 18,
     };
     static const unsigned int metas[] = {
-        2, 3, 4, 12, 13, 14, 5, 6, 7, 15, 16, 17,
+        2, 3, 4, 5, 6, 7, 12, 13, 14, 15, 16, 17,
     };
     static const unsigned int repeats[] = {
         4, 14, 5, 15,
@@ -12891,30 +12859,30 @@ static void test_origin3800_512p_racks(void)
         { 13, 7, 15, 7 }, { 16, 7, 18, 7 }, { 17, 7, 19, 7 },
         { 20, 7, 22, 7 }, { 21, 7, 23, 7 }, { 24, 7, 26, 7 },
         { 25, 7, 27, 7 }, { 28, 7, 30, 7 }, { 29, 7, 31, 7 },
-        { 32, 7, 13, 8 }, { 33, 7, 15, 8 }, { 34, 7, 39, 6 },
-        { 38, 7, 40, 6 }, { 39, 7, 29, 8 }, { 40, 7, 31, 8 },
-        { 0, 8, 32, 3 }, { 1, 8, 35, 7 }, { 2, 8, 33, 3 }, { 3, 8, 36, 7 },
-        { 5, 8, 35, 8 }, { 7, 8, 36, 8 }, { 8, 8, 35, 4 }, { 10, 8, 36, 4 },
-        { 16, 8, 39, 3 }, { 17, 8, 42, 7 }, { 18, 8, 40, 3 },
+        { 32, 7, 13, 8 }, { 33, 7, 15, 8 }, { 34, 7, 36, 6 },
+        { 35, 7, 37, 6 }, { 36, 7, 29, 8 }, { 37, 7, 31, 8 },
+        { 0, 8, 32, 3 }, { 1, 8, 38, 7 }, { 2, 8, 33, 3 }, { 3, 8, 39, 7 },
+        { 5, 8, 38, 8 }, { 7, 8, 39, 8 }, { 8, 8, 38, 4 }, { 10, 8, 39, 4 },
+        { 16, 8, 36, 3 }, { 17, 8, 42, 7 }, { 18, 8, 37, 3 },
         { 19, 8, 43, 7 }, { 21, 8, 42, 8 }, { 23, 8, 43, 8 },
         { 24, 8, 42, 4 }, { 26, 8, 43, 4 }, { 32, 1, 34, 8 },
         { 32, 2, 34, 1 }, { 32, 4, 4, 8 }, { 32, 5, 34, 2 },
-        { 32, 6, 34, 3 }, { 32, 8, 9, 8 }, { 33, 1, 38, 8 },
-        { 33, 2, 38, 1 }, { 33, 4, 6, 8 }, { 33, 5, 38, 2 },
-        { 33, 6, 38, 3 }, { 33, 8, 11, 8 }, { 34, 4, 39, 1 },
-        { 34, 5, 39, 2 }, { 34, 6, 39, 5 }, { 35, 1, 37, 4 },
-        { 35, 2, 37, 5 }, { 35, 3, 12, 8 }, { 35, 5, 37, 6 },
-        { 35, 6, 37, 7 }, { 36, 1, 41, 4 }, { 36, 2, 41, 5 },
-        { 36, 3, 14, 8 }, { 36, 5, 41, 6 }, { 36, 6, 41, 7 },
-        { 37, 1, 42, 2 }, { 37, 2, 42, 5 }, { 37, 3, 42, 6 },
-        { 37, 8, 42, 1 }, { 38, 4, 40, 1 }, { 38, 5, 40, 2 },
-        { 38, 6, 40, 5 }, { 39, 4, 20, 8 }, { 39, 8, 25, 8 },
-        { 40, 4, 22, 8 }, { 40, 8, 27, 8 }, { 41, 1, 43, 2 },
+        { 32, 6, 34, 3 }, { 32, 8, 9, 8 }, { 33, 1, 35, 8 },
+        { 33, 2, 35, 1 }, { 33, 4, 6, 8 }, { 33, 5, 35, 2 },
+        { 33, 6, 35, 3 }, { 33, 8, 11, 8 }, { 34, 4, 36, 1 },
+        { 34, 5, 36, 2 }, { 34, 6, 36, 5 }, { 38, 1, 40, 4 },
+        { 38, 2, 40, 5 }, { 38, 3, 12, 8 }, { 38, 5, 40, 6 },
+        { 38, 6, 40, 7 }, { 39, 1, 41, 4 }, { 39, 2, 41, 5 },
+        { 39, 3, 14, 8 }, { 39, 5, 41, 6 }, { 39, 6, 41, 7 },
+        { 40, 1, 42, 2 }, { 40, 2, 42, 5 }, { 40, 3, 42, 6 },
+        { 40, 8, 42, 1 }, { 35, 4, 37, 1 }, { 35, 5, 37, 2 },
+        { 35, 6, 37, 5 }, { 36, 4, 20, 8 }, { 36, 8, 25, 8 },
+        { 37, 4, 22, 8 }, { 37, 8, 27, 8 }, { 41, 1, 43, 2 },
         { 41, 2, 43, 5 }, { 41, 3, 43, 6 }, { 41, 8, 43, 1 },
         { 42, 3, 28, 8 }, { 43, 3, 30, 8 },
     };
 
-    origin3800_racks("origin3800-512p", racks, 16, metas, 12,
+    origin3800_racks("origin3800", racks, 16, metas, 12,
                      repeats, 4,
                      SGI_UNRESERVED_RAM("131072M"), links, ARRAY_SIZE(links));
 }
@@ -12922,8 +12890,8 @@ static void test_origin3800_512p_racks(void)
 /*
  * The catalogue's Origin 3900 of 4 to 32 Cx-bricks. The table below is
  * written from the partitioning guide's figures; the R-brick ports are the
- * model's choice. Modules 0 to n - 1 are the Cx-bricks, then the R-bricks,
- * each in the order of their ids as text (cx10 before cx2), then the I-brick.
+ * model's choice. The Cx-bricks are modules 0 to n - 1, the I-brick is module
+ * n and the R-bricks follow in the order of their numbers.
  */
 typedef struct CxCable {
     unsigned int cx_or_r, port, peer_cx_or_r, peer_port;
@@ -12934,62 +12902,21 @@ typedef struct CxCable {
 
 static unsigned int cx_rbrick_count(unsigned int n)
 {
-    return n == 4 ? 0 : n <= 8 ? 2 : 4;
+    return n == 4 ? 0 : n <= 8 ? 2 : n <= 16 ? 4 : 2 * ((n + 3) / 4) + 8;
 }
 
-static gint cx_id_text_order(gconstpointer a, gconstpointer b)
-{
-    return strcmp(*(const char * const *)a, *(const char * const *)b);
-}
-
-/* The ids of the R-bricks the topology has, in module order. */
-static void cx_rbrick_ids(unsigned int n, unsigned int *ids, unsigned int *nr)
-{
-    g_autoptr(GPtrArray) names = g_ptr_array_new_with_free_func(g_free);
-    unsigned int cols = (n + 3) / 4, count = 0;
-
-    if (n <= 16) {
-        for (unsigned int j = 0; j < cx_rbrick_count(n); j++) {
-            g_ptr_array_add(names, g_strdup_printf("rbrick%u", j));
-        }
-    } else {
-        for (unsigned int j = 0; j < cols; j++) {
-            g_ptr_array_add(names, g_strdup_printf("rbrick%u", j));
-            g_ptr_array_add(names, g_strdup_printf("rbrick%u", 8 + j));
-        }
-        for (unsigned int j = 16; j < 24; j++) {
-            g_ptr_array_add(names, g_strdup_printf("rbrick%u", j));
-        }
-    }
-    g_ptr_array_sort(names, cx_id_text_order);
-    for (; count < names->len; count++) {
-        ids[count] = atoi((const char *)names->pdata[count] + 6);
-    }
-    *nr = count;
-}
-
+/* Above 16 Cx-bricks R-bricks 0 and 8 start the level-2 planes, 16 level 3. */
 static unsigned int cx_module(unsigned int n, unsigned int who)
 {
-    unsigned int ids[24], nr;
+    unsigned int cols = (n + 3) / 4, id = who - 0x100;
 
     if (who < 0x100) {
-        g_autofree char *mine = g_strdup_printf("cx%u", who);
-        unsigned int before = 0;
-
-        for (unsigned int j = 0; j < n; j++) {
-            g_autofree char *other = g_strdup_printf("cx%u", j);
-
-            before += strcmp(other, mine) < 0;
-        }
-        return before;
+        return who;
     }
-    cx_rbrick_ids(n, ids, &nr);
-    for (unsigned int i = 0; i < nr; i++) {
-        if (ids[i] == who - 0x100) {
-            return n + i;
-        }
+    if (n <= 16 || id < 8) {
+        return n + 1 + id;
     }
-    g_assert_not_reached();
+    return n + 1 + (id < 16 ? cols + id - 8 : 2 * cols + id - 16);
 }
 
 /* The external cables of n Cx-bricks, as the guide draws their sizes. */
@@ -13052,29 +12979,26 @@ static void origin3900_cx(unsigned int n)
         return;
     }
 
-    g_autofree char *topology = g_strdup_printf("origin3900-%ucx", n);
     g_autofree char *ram = g_strdup_printf(SGI_UNRESERVED_RAM("%uM"),
                                            1024 * 4 * n);
     g_autofree char *prom = zero_prom_file("sn-builder-o3900-cx-XXXXXX");
     g_autofree unsigned int *per_node = g_new0(unsigned int, 4 * n);
-    unsigned int ids[24], nr, count, routers, total = 0;
+    unsigned int count, total = 0;
     CxCable cables[192];
     QTestState *qts;
 
-    cx_rbrick_ids(n, ids, &nr);
     count = cx_cables(n, cables);
     g_assert_cmpuint(count, <=, G_N_ELEMENTS(cables));
-    routers = n + nr;
-    g_assert_cmpuint(nr, ==, n <= 16 ? cx_rbrick_count(n) :
-                     2 * ((n + 3) / 4) + 8);
-    qts = qtest_initf("-M origin3000,topology=%s -cpu R16000 -smp %u "
-                      "%s -bios %s -nodefaults -display none",
-                      topology, 16 * n, ram, prom);
-    for (unsigned int router = 0; router < routers; router++) {
+    qts = qtest_initf("-M origin3900 -cpu R16000 -smp %u "
+                      "%s -bios %s -nodefaults -display none", 16 * n, ram, prom);
+    for (unsigned int router = 0; router <= n + cx_rbrick_count(n); router++) {
         g_autofree char *chip = g_strdup_printf("/machine/module%u/router",
                                                 router);
         unsigned int expected_ports = 0, cabled = 0;
 
+        if (router == n) {
+            continue;
+        }
         for (unsigned int i = 0; i < count; i++) {
             expected_ports += (cx_module(n, cables[i].cx_or_r) == router) +
                               (cx_module(n, cables[i].peer_cx_or_r) == router);
@@ -13186,7 +13110,7 @@ static void test_origin3900_cx(gconstpointer data)
  */
 static void test_onyx3400_ir_io_brick_l1s(void)
 {
-    QTestState *qts = origin3000_ro_pool_get("onyx3400-ir", "R12000", 16, 2048);
+    QTestState *qts = origin3000_ro_pool_get("onyx3400", "R12000", 16, 2048);
     static const unsigned int gfx_bays[] = { 25, 25, 28, 28 };
     g_autofree char *c0_io = NULL, *c1_io = NULL, *c2_io = NULL,
                     *c3_io = NULL;
@@ -13267,7 +13191,7 @@ static void test_onyx3000_vbrick_l1_and_heads(void)
  */
 static void test_origin3900_cx_brick(void)
 {
-    QTestState *qts = origin3000_ro_pool_get("origin3900-ip53", "R16000", 16,
+    QTestState *qts = origin3000_ro_pool_get("origin3900", "R16000", 16,
                                              4096);
 
     {
@@ -13310,7 +13234,7 @@ static void test_origin3900_cx_brick(void)
     }
     /* The machine's l1-revision replaces it, as on the other bricks. */
     qts = ro_pool_getf(
-        "-M origin3000,topology=origin3900-ip53,l1-revision=1.9.3 "
+        "-M origin3900,l1-revision=1.9.3 "
         "-cpu R16000 -smp 16 " SGI_UNRESERVED_RAM("4096M")
         " -bios %s -nodefaults -display none",
         shared_blank_file(ORIGIN3200_PROM_SIZE));
@@ -13334,7 +13258,7 @@ static QTestState *origin3900_memory_node_start(char **prom)
                     ORIGIN3200_PROM_SIZE);
     g_assert_cmpint(close(fd), ==, 0);
     return qtest_initf(
-        "-M origin3000,topology=origin3900-memory-node -cpu R16000 "
+        "-M " ORIGIN3900_MEMORY_NODE " -cpu R16000 "
         "-smp 12 -m 4096 -bios %s -nodefaults -display none -S", *prom);
 }
 
@@ -13425,7 +13349,7 @@ static void test_origin3200_two_ibricks(void)
     g_assert_cmpint(write(fd, image, ORIGIN3200_PROM_SIZE), ==,
                     ORIGIN3200_PROM_SIZE);
     g_assert_cmpint(close(fd), ==, 0);
-    qts = qtest_initf("-M origin3000,topology=origin3200-two-ibricks "
+    qts = qtest_initf("-M " ORIGIN3200_TWO_IBRICKS " "
                       "-cpu R12000 -smp 8 -m 1024 -bios %s -nodefaults "
                       "-display none -S", prom);
     for (unsigned int node = 0; node < 2; node++) {
@@ -13468,7 +13392,7 @@ static void test_origin3200_two_ibricks(void)
      * One I-brick keeps the shared index, so the single-I-brick entry is
      * unchanged.
      */
-    qts = qtest_initf("-M origin3000,topology=origin3200 -cpu R12000 "
+    qts = qtest_initf("-M origin3200 -cpu R12000 "
                       "-smp 8 -m 1024 -bios %s -nodefaults -display none -S",
                       prom);
     g_assert_cmpuint(qom_get_uint(qts, "/machine/module2/l1",
@@ -13526,7 +13450,7 @@ static void test_origin3200_xbrick(void)
     QTestState *qts;
     uint32_t identity = 0;
 
-    qts = qtest_initf("-M origin3000,topology=origin3200-xbrick "
+    qts = qtest_initf("-M " ORIGIN3200_XBRICK " "
                       "-cpu R12000 -smp 8 -m 1024 -bios %s -nodefaults "
                       "-display none -S", prom);
     for (unsigned int node = 0; node < 2; node++) {
@@ -13569,10 +13493,10 @@ static void test_origin3200_pbrick(void)
     QTestState *qts;
     uint32_t identity = 0;
 
-    qts = qtest_initf("-M origin3000,topology=origin3200-with-pbrick "
+    qts = qtest_initf("-M " ORIGIN3200_WITH_PBRICK " "
                       "-cpu R12000 -smp 8 -m 8192 -bios %s -nodefaults "
                       "-display none -S", prom);
-    g_assert_cmpstr(qom_get_str(qts, "/machine/module2/l1", "brick-type"), ==,
+    g_assert_cmpstr(qom_get_str(qts, "/machine/module3/l1", "brick-type"), ==,
                     "pbrick");
     g_assert_true(cbrick_bedrock_links(qts, "node1", 0xa));
     for (unsigned int i = 0; i < G_N_ELEMENTS(bridges); i++) {
@@ -13603,20 +13527,20 @@ static void test_origin3200_pxbrick(void)
     g_autofree char *prom = zero_prom_file("sn-builder-pxbrick-prom-XXXXXX");
     QTestState *qts;
 
-    qts = qtest_initf("-M origin3000,topology=origin3200-with-pxbrick "
+    qts = qtest_initf("-M " ORIGIN3200_WITH_PXBRICK " "
                       "-cpu R12000 -smp 8 -m 1024 -bios %s -nodefaults "
                       "-display none -S", prom);
-    g_assert_cmpstr(qom_get_str(qts, "/machine/module2/l1", "brick-type"), ==,
+    g_assert_cmpstr(qom_get_str(qts, "/machine/module3/l1", "brick-type"), ==,
                     "pxbrick");
-    g_assert_cmpstr(qom_child_type(qts, "/machine/module2", "pic"), ==,
+    g_assert_cmpstr(qom_child_type(qts, "/machine/module3", "pic"), ==,
                     "sgi-pic");
     /* A PIC crossbar on the II makes the link read up, as an XBridge does. */
     g_assert_true(qtest_qom_get_bool(qts, "/machine/node1/bedrock",
                                      "xio-peer"));
     /* The outer PICs are the topology's two boards, each its own chip. */
-    g_assert_cmpstr(qom_child_type(qts, "/machine/module2", "pxbrick-wc"),
+    g_assert_cmpstr(qom_child_type(qts, "/machine/module3", "pxbrick-wc"),
                     ==, "sgi-pic");
-    g_assert_cmpstr(qom_child_type(qts, "/machine/module2", "pxbrick-wd"),
+    g_assert_cmpstr(qom_child_type(qts, "/machine/module3", "pxbrick-wd"),
                     ==, "sgi-pic");
     /* Only the C-brick the cable joins reaches the enclosure's widgets. */
     for (unsigned int w = 0xc; w <= 0xd; w++) {
@@ -13709,12 +13633,12 @@ static void test_origin3200_ixbrick(void)
     bool timekeeper = false;
     QTestState *qts;
 
-    qts = qtest_initf("-M origin3000,topology=origin3200-with-ixbrick "
+    qts = qtest_initf("-M " ORIGIN3200_WITH_IXBRICK " "
                       "-cpu R12000 -smp 8 -m 1024 -bios %s -nodefaults "
                       "-rtc clock=vm -display none -S", prom);
-    g_assert_cmpstr(qom_get_str(qts, "/machine/module2/l1", "brick-type"), ==,
+    g_assert_cmpstr(qom_get_str(qts, "/machine/module3/l1", "brick-type"), ==,
                     "ixbrick");
-    g_assert_cmpstr(qom_child_type(qts, "/machine/module2", "ixbrick-wc"),
+    g_assert_cmpstr(qom_child_type(qts, "/machine/module3", "ixbrick-wc"),
                     ==, "sgi-pic");
     for (unsigned int i = 0; i < G_N_ELEMENTS(parts); i++) {
         g_autofree char *name = g_strdup_printf("io9-ixbrick-wc-%s",
@@ -13731,7 +13655,7 @@ static void test_origin3200_ixbrick(void)
     /* Device 2 is the daughtercard slot: no function, and none on the PX. */
     g_assert_null(qom_child_type(qts, "/machine", "io9-ixbrick-wc-d2-f0"));
     /* The outer PIC without the IO9 carries no function. */
-    g_assert_cmpstr(qom_child_type(qts, "/machine/module2", "ixbrick-wd"),
+    g_assert_cmpstr(qom_child_type(qts, "/machine/module3", "ixbrick-wd"),
                     ==, "sgi-pic");
     g_assert_cmpstr(qom_child_type(qts, "/machine", "ds1744-ixbrick-wc"), ==,
                     "ds1744");
@@ -13762,7 +13686,7 @@ static void test_origin3900_ixbrick(void)
     };
     QTestState *qts;
 
-    qts = qtest_initf("-M origin3000,topology=origin3900-with-ixbrick "
+    qts = qtest_initf("-M " ORIGIN3900_WITH_IXBRICK " "
                       "-cpu R16000 -smp 16 -m 4096 -bios %s -nodefaults "
                       "-rtc clock=vm -display none -S", prom);
     g_assert_cmpstr(qom_get_str(qts, "/machine/module1/l1", "brick-type"), ==,
@@ -13810,7 +13734,7 @@ static void test_origin3900_ixbrick(void)
 static void test_router_l1_board_records(void)
 {
     static const struct {
-        const char *topology;
+        const char *machine;
         const char *cpu;
         unsigned int smp;
         unsigned int mib;
@@ -13818,18 +13742,18 @@ static void test_router_l1_board_records(void)
         const char *board;
     } cases[] = {
         { "origin3400", "R12000", 16, 2048,
-          "/machine/module4/l1", "rbrick" },
-        { "origin3400-two-routers", "R12000", 16, 2048,
-          "/machine/module4/l1", "rbrick" },
-        { "origin3400-two-routers", "R12000", 16, 2048,
           "/machine/module5/l1", "rbrick" },
-        { "origin3800", "R12000", 32, 4096,
-          "/machine/module8/l1", "rbrick" },
+        { ORIGIN3400_TWO_ROUTERS, "R12000", 16, 2048,
+          "/machine/module5/l1", "rbrick" },
+        { ORIGIN3400_TWO_ROUTERS, "R12000", 16, 2048,
+          "/machine/module6/l1", "rbrick" },
         { "origin3800", "R12000", 32, 4096,
           "/machine/module9/l1", "rbrick" },
-        { "origin3900-ip53", "R16000", 16, 4096,
+        { "origin3800", "R12000", 32, 4096,
+          "/machine/module10/l1", "rbrick" },
+        { "origin3900", "R16000", 16, 4096,
           "/machine/module0/router-l1", "cxbrick" },
-        { "origin3900-ip59", "R16000", 16, 4096,
+        { "origin3900,processor=r16000-1000mhz-16mb", "R16000", 16, 4096,
           "/machine/module0/router-l1", "cxbrick" },
     };
     g_autofree char *expansion_prom_path = expansion_prom();
@@ -13839,14 +13763,14 @@ static void test_router_l1_board_records(void)
     for (size_t i = 0; i < G_N_ELEMENTS(cases); i++) {
         g_autofree char *profile = NULL, *board = NULL;
 
-        qts = origin3000_ro_pool_get(cases[i].topology, cases[i].cpu,
+        qts = origin3000_ro_pool_get(cases[i].machine, cases[i].cpu,
                                      cases[i].smp, cases[i].mib);
         profile = qom_get_str(qts, cases[i].router_l1, "brick-type");
         board = qom_get_str(qts, cases[i].router_l1, "router-board");
         g_assert_cmpstr(profile, ==, "router");
         g_assert_cmpstr(board, ==, cases[i].board);
         assert_serial_fits_router_scratch(qts, cases[i].router_l1);
-        g_test_message("%s: %" PRIu64 " MiB resident", cases[i].topology,
+        g_test_message("%s: %" PRIu64 " MiB resident", cases[i].machine,
                        process_rss_kib(qts) / 1024);
     }
     qts = qtest_initf(
@@ -13879,17 +13803,18 @@ static void test_router_l1_board_records(void)
 static void test_origin3900_ip59_cx_brick(void)
 {
     static const struct {
-        const char *topology;
+        const char *machine;
         const char *board_name;
         uint32_t reset_mode;
         uint64_t clock_hz;
     } bricks[] = {
-        { "origin3900-ip53", "", 0x009cad85, 700000000 },
-        { "origin3900-ip59", "IP59_4CPU", 0x00edb385, 1000000000 },
+        { "origin3900", "", 0x009cad85, 700000000 },
+        { "origin3900,processor=r16000-1000mhz-16mb", "IP59_4CPU",
+          0x00edb385, 1000000000 },
     };
 
     for (size_t i = 0; i < G_N_ELEMENTS(bricks); i++) {
-        QTestState *qts = origin3000_ro_pool_get(bricks[i].topology, "R16000",
+        QTestState *qts = origin3000_ro_pool_get(bricks[i].machine, "R16000",
                                                  16, 4096);
         g_autoptr(QDict) response = qtest_qmp(
             qts, "{'execute':'query-cpus-fast'}");
@@ -13947,7 +13872,7 @@ static char *cbrick_ram_args(const char *mib)
 static void test_cbrick_r16000_approximation(void)
 {
     static const struct {
-        const char *topology;
+        const char *machine;
         const char *smp;
         const char *memory;
         unsigned int cpus;
@@ -13969,8 +13894,8 @@ static void test_cbrick_r16000_approximation(void)
     for (size_t i = 0; i < G_N_ELEMENTS(cases); i++) {
         g_autofree char *ram = cbrick_ram_args(cases[i].memory);
         QTestState *qts = qtest_initf(
-            "-M origin3000,topology=%s -cpu R16000 -smp %s %s -bios %s "
-            "-nodefaults -display none", cases[i].topology, cases[i].smp,
+            "-M %s -cpu R16000 -smp %s %s -bios %s "
+            "-nodefaults -display none", cases[i].machine, cases[i].smp,
             ram, prom);
         g_autoptr(QDict) response = qtest_qmp(
             qts, "{'execute':'query-cpus-fast'}");
@@ -14009,7 +13934,7 @@ static void test_cbrick_r16000_refuses_the_r12000(void)
                              &error);
     const char *args[] = {
         qtest_qemu_binary(NULL), "-M",
-        "origin3000,topology=origin3200,processor=r16000-800mhz-8mb",
+        "origin3200,processor=r16000-800mhz-8mb",
         "-cpu", "R12000", "-smp", "8", "-m", "1024", "-bios", NULL,
         "-nodefaults", "-display", "none", NULL
     };
@@ -14038,7 +13963,7 @@ static void test_cbrick_r16000_refuses_the_r12000(void)
 static void test_cbrick_r14000_600mhz(void)
 {
     static const struct {
-        const char *topology;
+        const char *machine;
         const char *smp;
         const char *memory;
         unsigned int cpus;
@@ -14060,8 +13985,8 @@ static void test_cbrick_r14000_600mhz(void)
     for (size_t i = 0; i < G_N_ELEMENTS(cases); i++) {
         g_autofree char *ram = cbrick_ram_args(cases[i].memory);
         QTestState *qts = qtest_initf(
-            "-M origin3000,topology=%s -cpu R14000 -smp %s %s -bios %s "
-            "-nodefaults -display none", cases[i].topology, cases[i].smp,
+            "-M %s -cpu R14000 -smp %s %s -bios %s "
+            "-nodefaults -display none", cases[i].machine, cases[i].smp,
             ram, prom);
         g_autoptr(QDict) response = qtest_qmp(
             qts, "{'execute':'query-cpus-fast'}");
@@ -14108,7 +14033,7 @@ static void test_cbrick_r14000_600mhz(void)
 static void test_cbrick_r14000_500mhz(void)
 {
     static const struct {
-        const char *topology;
+        const char *machine;
         const char *smp;
         const char *memory;
         unsigned int cpus;
@@ -14130,8 +14055,8 @@ static void test_cbrick_r14000_500mhz(void)
     for (size_t i = 0; i < G_N_ELEMENTS(cases); i++) {
         g_autofree char *ram = cbrick_ram_args(cases[i].memory);
         QTestState *qts = qtest_initf(
-            "-M origin3000,topology=%s -cpu R14000 -smp %s %s -bios %s "
-            "-nodefaults -display none", cases[i].topology, cases[i].smp,
+            "-M %s -cpu R14000 -smp %s %s -bios %s "
+            "-nodefaults -display none", cases[i].machine, cases[i].smp,
             ram, prom);
         g_autoptr(QDict) response = qtest_qmp(
             qts, "{'execute':'query-cpus-fast'}");
@@ -14169,7 +14094,7 @@ static void test_cbrick_r14000_500mhz(void)
 static void test_cbrick_r14000_refuses_other_parts(void)
 {
     static const struct {
-        const char *topology;
+        const char *machine;
         const char *cpu;
         const char *error;
     } cases[] = {
@@ -14187,16 +14112,13 @@ static void test_cbrick_r14000_refuses_other_parts(void)
     };
 
     const char *prom = shared_blank_file(ORIGIN3200_PROM_SIZE);
-    char *machines[G_N_ELEMENTS(cases)];
     const char *argvs[G_N_ELEMENTS(cases)][15];
     RejectSpec specs[G_N_ELEMENTS(cases)];
 
     for (size_t i = 0; i < G_N_ELEMENTS(cases); i++) {
-        machines[i] = g_strdup_printf(
-            "origin3000,topology=%s", cases[i].topology);
         argvs[i][0] = qtest_qemu_binary(NULL);
         argvs[i][1] = "-M";
-        argvs[i][2] = machines[i];
+        argvs[i][2] = cases[i].machine;
         argvs[i][3] = "-cpu";
         argvs[i][4] = cases[i].cpu;
         argvs[i][5] = "-smp";
@@ -14211,12 +14133,9 @@ static void test_cbrick_r14000_refuses_other_parts(void)
         argvs[i][14] = NULL;
         specs[i].args = argvs[i];
         specs[i].message = cases[i].error;
-        specs[i].label = cases[i].topology;
+        specs[i].label = cases[i].machine;
     }
     assert_qemu_rejects_batch(specs, G_N_ELEMENTS(cases));
-    for (size_t i = 0; i < G_N_ELEMENTS(cases); i++) {
-        g_free(machines[i]);
-    }
 }
 
 /*
@@ -14257,25 +14176,25 @@ static void test_origin3200_io7_ieee1394(void)
 static void test_ibrick_products_fit_ieee1394(void)
 {
     static const struct {
-        const char *topology;
+        const char *machine;
         const char *cpu;
         unsigned int smp;
         unsigned int mib;
     } products[] = {
         { "origin3200", "R12000", 8, 1024 },
         { "origin3400", "R12000", 16, 2048 },
-        { "origin3400-two-routers", "R12000", 16, 2048 },
+        { ORIGIN3400_TWO_ROUTERS, "R12000", 16, 2048 },
         { "origin3800", "R12000", 32, 4096 },
-        { "origin3800-high-bandwidth", "R12000", 32, 4096 },
+        { ORIGIN3800_HIGH_BANDWIDTH, "R12000", 32, 4096 },
         { "onyx3000", "R12000", 8, 1024 },
-        { "onyx3400-ir", "R12000", 16, 2048 },
-        { "origin3900-ip53", "R16000", 16, 4096 },
-        { "origin3900-ip59", "R16000", 16, 4096 },
+        { "onyx3400", "R12000", 16, 2048 },
+        { "origin3900", "R16000", 16, 4096 },
+        { "origin3900,processor=r16000-1000mhz-16mb", "R16000", 16, 4096 },
     };
 
     for (size_t i = 0; i < G_N_ELEMENTS(products); i++) {
         QTestState *qts = origin3000_ro_pool_get(
-            products[i].topology, products[i].cpu,
+            products[i].machine, products[i].cpu,
             products[i].smp, products[i].mib);
         QDict *response = qtest_qmp(qts, "{ 'execute': 'qom-list',"
                                          " 'arguments': { 'path': "
@@ -14283,7 +14202,7 @@ static void test_ibrick_products_fit_ieee1394(void)
         const QListEntry *entry;
         unsigned int io7s = 0;
 
-        g_test_message("topology %s", products[i].topology);
+        g_test_message("%s", products[i].machine);
         for (entry = qlist_first(qdict_get_qlist(response, "return"));
              entry; entry = qlist_next(entry)) {
             QDict *item = qobject_to(QDict, qlist_entry_obj(entry));
@@ -15580,7 +15499,7 @@ static void test_enclosure_prom_reset_values(const void *data)
 static QTestState *ixbrick_migration_start(const char *prom, bool previous)
 {
     g_autofree char *args = g_strdup_printf(
-        "-M origin3000,topology=origin3200-with-ixbrick -cpu R12000 -smp 8 "
+        "-M " ORIGIN3200_WITH_IXBRICK " -cpu R12000 -smp 8 "
         "-m 1024 -bios %s -nodefaults -display none -S%s", prom,
         previous ? "" : " -incoming defer");
 
@@ -16177,7 +16096,7 @@ static void test_origin300_two_chassis_l1s_are_peers(const void *data)
     g_assert_no_error(error);
     g_assert_cmpint(write(fd, image, PROM_SIZE), ==, (ssize_t)PROM_SIZE);
     g_assert_cmpint(close(fd), ==, 0);
-    qts = qtest_initf("-M origin300,topology=origin300-two-chassis "
+    qts = qtest_initf("-M origin300,nodes=2 "
                       "-cpu R14000 -smp 4 -m 1024 -bios %s -nodefaults "
                       "-display none", path);
     peer0 = qom_get_str(qts, "/machine/node0/l1", "peer");
@@ -16189,15 +16108,14 @@ static void test_origin300_two_chassis_l1s_are_peers(const void *data)
 }
 
 /*
- * A node-population row the builder cannot make is refused before any
- * node is built: one leaving out the node that controls an I/O board,
- * and one graded unknown, whose evidence does not settle its wiring.
+ * A node-population row that leaves out the node controlling an I/O board is
+ * refused before any node is built.
  */
 static void test_unbuildable_rows_rejected(const void *data)
 {
     const char *console[] = {
         qtest_qemu_binary(NULL), "-M",
-        "sn-builder-console-test,activate=on,nodes=1",
+        "sn-builder-console-test,activate=on",
         "-m", "128M", "-smp", "1", "-cpu", "R10000",
         "-bios", "/dev/null", "-display", "none", NULL
     };
@@ -16235,7 +16153,7 @@ static void test_origin200_processor_choices(const void *data)
     };
     const char *no_choice[] = {
         qtest_qemu_binary(NULL), "-M",
-        "origin2000,topology=origin2000-deskside,nodes=1,"
+        "origin2000-deskside,nodes=1,"
         "processor=r10000-225mhz-2mb", "-smp", "2", "-m", "256M",
         "-display", "none", NULL
     };
@@ -16247,18 +16165,18 @@ static void test_origin200_processor_choices(const void *data)
 
     {
         const RejectSpec specs[] = {
-            { unknown, "topology 'origin200' offers no processor "
-              "'r12000-300mhz-8mb'; it offers r10000-180mhz-1mb, "
+            { unknown, "origin200 takes no processor "
+              "'r12000-300mhz-8mb'; it takes r10000-180mhz-1mb, "
               "r10000-180mhz-2mb, r10000-225mhz-2mb, "
               "r12000-270mhz-4mb", "unknown" },
             { wrong_cpu, "processor 'r12000-270mhz-4mb' is an "
               "R12000, but -cpu names R10000", "wrong-cpu" },
             { default_wrong_cpu, "processor 'r10000-180mhz-1mb' is "
               "an R10000, but -cpu names R12000", "default-wrong-cpu" },
-            { one_cpu, "no 1-processor module of processor "
-              "'r10000-225mhz-2mb' is known", "one-cpu" },
-            { no_choice, "topology 'origin2000-deskside' offers no "
-              "processor choice", "no-choice" },
+            { one_cpu, "processor 'r10000-225mhz-2mb' comes 2 to a "
+              "node board, not 1", "one-cpu" },
+            { no_choice, "origin2000-deskside takes no processor "
+              "'r10000-225mhz-2mb'", "no-choice" },
             { beyond_four_banks, "topology 'origin200' does not "
               "accept 2112 MiB per node, only 64, 128, 192, 256, "
               "320, 384, 448, 512, 576, 640, 704, 768, 832, 896, "
@@ -16272,7 +16190,7 @@ static void test_origin200_processor_choices(const void *data)
                      "-m 1024M -display none");
     qtest_quit(qts);
     if (g_test_slow()) {
-        qts = qtest_init("-M origin200,topology=origin200-dual,"
+        qts = qtest_init("-M origin200,nodes=2,"
                          "processor=r12000-270mhz-4mb -smp 4 -m 2048M "
                          "-display none");
         qtest_quit(qts);
@@ -16748,8 +16666,6 @@ int main(int argc, char **argv)
                         test_pic_io9_descriptor_refusals);
     qtest_add_data_func("sn/builder/unsupported-smp-population-rejected",
                         NULL, test_unsupported_smp_population_rejected);
-    qtest_add_data_func("sn/builder/topology-from-another-product-refused",
-                        NULL, test_topology_from_another_product_refused);
     qtest_add_data_func("sn/builder/console-node-gets-serial-line-zero", NULL,
                         test_console_field_puts_its_node_on_serial_line_zero);
     qtest_add_data_func("sn/builder/unsupported-memory-population-rejected",

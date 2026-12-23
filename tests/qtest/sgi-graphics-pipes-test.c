@@ -12,6 +12,7 @@
 
 #include "qemu/osdep.h"
 #include "libqtest.h"
+#include "sgi-compositions.h"
 #include "sgi-configurations.h"
 #include "qemu/bswap.h"
 #include "qobject/qdict.h"
@@ -36,7 +37,7 @@ static char *octane_flash;
 static char *sn1_prom;
 static char *ip53_data;
 static char *ip53_clock;
-static QList *topologies;
+static QList *configurations;
 static GHashTable *offered_slots;
 static GHashTable *offered_products;
 static GHashTable *offered_settings;
@@ -54,19 +55,19 @@ static bool offered_seen(GHashTable *table, const char *key)
     return table && g_hash_table_contains(table, key);
 }
 
-static void mark_offered_pipe(const char *topology, const char *slot,
+static void mark_offered_pipe(const char *name, const char *slot,
                               const char *device, const char *product)
 {
-    g_autofree char *skey = g_strdup_printf("%s/%s", topology, slot);
+    g_autofree char *skey = g_strdup_printf("%s/%s", name, slot);
     g_autofree char *pkey = g_strdup_printf("%s/%s", device, product);
 
     offered_mark(&offered_slots, skey);
     offered_mark(&offered_products, pkey);
 }
 
-/* How to launch each topology that has a graphics record. */
+/* How to launch each machine that has a graphics record. */
 typedef struct Launch {
-    const char *topology;
+    const char *name;
     const char *machine;
     const char *extra;
     enum { NO_BIOS, OCTANE_FLASH, SN1_PROM } bios;
@@ -78,38 +79,38 @@ typedef struct Launch {
 
 static const Launch launches[] = {
     { "origin200", "origin200", "", NO_BIOS, NULL },
-    { "origin200-dual", "origin200,topology=origin200-dual",
+    { "origin200-dual", "origin200,nodes=2",
       "-smp 4 -m 128M", NO_BIOS, NULL },
-    { "origin200-gigachannel", "origin200,topology=origin200-gigachannel",
+    { "origin200-gigachannel", ORIGIN200_GIGACHANNEL,
       "", NO_BIOS, NULL },
     { "origin200-gigachannel-loopback",
-      "origin200,topology=origin200-gigachannel-loopback", "", NO_BIOS,
+      ORIGIN200_GIGACHANNEL_LOOPBACK, "", NO_BIOS,
       NULL },
-    { "origin2000-deskside", "origin2000,topology=origin2000-deskside",
+    { "origin2000-deskside", "origin2000-deskside",
       "-smp 8", NO_BIOS, NULL },
-    { "origin2000-rack", "origin2000", "-smp 8", NO_BIOS, NULL },
-    { "onyx2-deskside", "onyx2,topology=onyx2-deskside",
+    { "origin2000-rack", "origin2000-rack", "-smp 8", NO_BIOS, NULL },
+    { "onyx2-deskside", "onyx2-deskside",
       "-smp 4 -m 128M", NO_BIOS, "/machine/module0/io4" },
-    { "onyx2-rack", "onyx2", "", NO_BIOS, "/machine/module0/io3" },
+    { "onyx2-rack", "onyx2-rack", "", NO_BIOS, "/machine/module0/io3" },
     { "octane", "octane", "-m 128M -cpu R10000", OCTANE_FLASH,
       "/machine/module0/widget-11" },
     { "octane2", "octane2", "-m 256M -cpu " OCTANE2_CPU, OCTANE_FLASH,
       "/machine/module0/widget-11" },
     { "fuel", "fuel", "-cpu R14000 -smp 1 -m 512M",
       SN1_PROM, "/machine/module0/graphics-slot" },
-    { "onyx350-ip53", "onyx350,topology=onyx350-ip53,"
+    { "onyx350", "onyx350,"
       "nvram0=sgi-ds1742-data-io9,"
       "nvram0-clock=sgi-ds1742-clock-io9",
       "-cpu R16000,reset-mode=0x009caf85"
       " -smp 4 -m 8G", SN1_PROM, NULL, true },
-    { "tezro-ip53", "tezro,topology=tezro-ip53,"
+    { "tezro", "tezro,"
       "nvram0=sgi-ds1742-data-io9,"
       "nvram0-clock=sgi-ds1742-clock-io9",
       "-cpu R16000,reset-mode=0x009bad85"
       " -smp 4 -m 4G", SN1_PROM, NULL, true },
-    { "onyx3400-ir", "origin3000,topology=onyx3400-ir",
+    { "onyx3400-ir", "onyx3400",
       "-cpu R12000 -smp 16 " SGI_UNRESERVED_RAM("16384M"), SN1_PROM,
-      "/machine/module5/gbrick0-pipe0-pipe" },
+      "/machine/module6/gbrick0-pipe0-pipe" },
 };
 
 static const Launch origin300 = {
@@ -117,35 +118,35 @@ static const Launch origin300 = {
 };
 
 static const Launch origin2000_one_node = {
-    "origin2000-rack", "origin2000,nodes=1", "-smp 2 -m 64M", NO_BIOS, NULL,
+    "origin2000-rack", "origin2000-rack,nodes=1", "-smp 2 -m 64M", NO_BIOS, NULL,
 };
 
 static const Launch onyx350_ip59 = {
-    "onyx350-ip59", "onyx350,topology=onyx350-ip59,"
+    "onyx350-ip59", "onyx350,processor=r16000-1000mhz-16mb,"
     "nvram0=sgi-ds1742-data-io9,nvram0-clock=sgi-ds1742-clock-io9",
     "-cpu R16000,reset-mode=0x00edb385 -smp 4 -m 8G", SN1_PROM, NULL, true,
 };
 
 static const Launch tezro_ip59 = {
-    "tezro-ip59", "tezro,topology=tezro-ip59,"
+    "tezro-ip59", "tezro,processor=r16000-1000mhz-16mb,"
     "nvram0=sgi-ds1742-data-io9,nvram0-clock=sgi-ds1742-clock-io9",
     "-cpu R16000,reset-mode=0x00edb385 -smp 4 -m 4G", SN1_PROM, NULL, true,
 };
 
 static const Launch tezro_one_processor = {
-    "tezro-one-processor", "tezro,topology=tezro-one-processor,"
+    "tezro-one-processor", "tezro,"
     "nvram0=sgi-ds1742-data-io9,nvram0-clock=sgi-ds1742-clock-io9",
     "-cpu R16000,reset-mode=0x009bad85 -smp 1 -m 4G", SN1_PROM, NULL, true,
 };
 
-static const Launch *launch_for(const char *topology)
+static const Launch *launch_for(const char *name)
 {
     for (size_t i = 0; i < G_N_ELEMENTS(launches); i++) {
-        if (g_str_equal(launches[i].topology, topology)) {
+        if (g_str_equal(launches[i].name, name)) {
             return &launches[i];
         }
     }
-    g_error("no launch listed for topology %s", topology);
+    g_error("no launch listed for %s", name);
 }
 
 static const char *bios_path(const Launch *l)
@@ -224,22 +225,52 @@ static QDict *find(QList *list, const char *key, const char *value)
     return NULL;
 }
 
-static QDict *topology_record(const char *name)
+/* What check-sgi-machine answers for the machine launch @name starts. */
+static QDict *machine_record(const char *name)
 {
-    QDict *t = find(topologies, "name", name);
+    /* The launches that are not their machine's default configuration. */
+    static const struct {
+        const char *launch, *machine, *processor;
+        int smp;
+    } others[] = {
+        { "origin200-dual", "origin200", NULL, 4 },
+        { "onyx3400-ir", "onyx3400" },
+        { "onyx350-ip59", "onyx350", "r16000-1000mhz-16mb" },
+        { "tezro-ip59", "tezro", "r16000-1000mhz-16mb" },
+        { "tezro-one-processor", "tezro", NULL, 1 },
+    };
+    const char *machine = name, *processor = NULL;
+    const QListEntry *e;
+    int smp = 0;
 
-    g_assert_nonnull(t);
-    return t;
+    for (size_t i = 0; i < G_N_ELEMENTS(others); i++) {
+        if (g_str_equal(others[i].launch, name)) {
+            machine = others[i].machine;
+            processor = others[i].processor;
+            smp = others[i].smp;
+        }
+    }
+    QLIST_FOREACH_ENTRY(configurations, e) {
+        QDict *c = qobject_to(QDict, qlist_entry_obj(e));
+
+        if (g_str_equal(qdict_get_str(c, "name"), machine) &&
+            (!smp || qdict_get_int(c, "smp") == smp) &&
+            (!processor || g_str_equal(qdict_get_str(qdict_get_qdict(
+                               c, "processor"), "id"), processor))) {
+            return qdict_get_qdict(c, "configuration");
+        }
+    }
+    g_assert_not_reached();
 }
 
-static QDict *graphics_record(const char *topology)
+static QDict *graphics_record(const char *name)
 {
-    return qdict_get_qdict(topology_record(topology), "graphics");
+    return qdict_get_qdict(machine_record(name), "graphics");
 }
 
-static QDict *slot_record(const char *topology, const char *slot)
+static QDict *slot_record(const char *name, const char *slot)
 {
-    QDict *s = find(qdict_get_qlist(graphics_record(topology), "slots"),
+    QDict *s = find(qdict_get_qlist(graphics_record(name), "slots"),
                     "name", slot);
 
     g_assert_nonnull(s);
@@ -256,7 +287,7 @@ static QDict *product_record(QDict *slot, const char *family,
 }
 
 /* The -device that fits the board @slot's requires-board names, or "". */
-static char *board_for(const char *topology, QDict *slot)
+static char *board_for(const char *name, QDict *slot)
 {
     QDict *need = qobject_to(QDict, qdict_get(slot, "requires-board"));
     QDict *board, *product;
@@ -264,7 +295,7 @@ static char *board_for(const char *topology, QDict *slot)
     if (!need) {
         return g_strdup("");
     }
-    board = find(qdict_get_qlist(topology_record(topology), "board-slots"),
+    board = find(qdict_get_qlist(machine_record(name), "board-slots"),
                  "name", qdict_get_str(need, "slot"));
     g_assert_nonnull(board);
     product = find(qdict_get_qlist(board, "products"), "product",
@@ -396,14 +427,14 @@ static const char *device_for(const char *family)
 }
 
 /*
- * What the first implementation lists: which topologies a launcher offers
+ * What the first implementation lists: which machines a launcher offers
  * without graphics and why not the rest, each default, the refusals a
  * launcher shows, and nothing QEMU does not build.
  */
 static void test_catalogue_records(void)
 {
     static const struct {
-        const char *topology;
+        const char *name;
         bool headless;
         const char *reason;
     } headless[] = {
@@ -423,8 +454,8 @@ static void test_catalogue_records(void)
           "SGI sold no Onyx2 without an InfiniteReality pipe, and an Onyx2 "
           "with no pipe is an Origin 2000, so use origin2000-deskside or "
           "origin2000-rack" },
-        { "onyx350-ip53", true, NULL },
-        { "tezro-ip53", true, NULL },
+        { "onyx350", true, NULL },
+        { "tezro", true, NULL },
         { "fuel", false,
           "every Fuel has its VPro graphics slot at widget 13" },
     };
@@ -435,11 +466,11 @@ static void test_catalogue_records(void)
     QDict *slot, *product;
 
     for (size_t i = 0; i < G_N_ELEMENTS(headless); i++) {
-        QDict *g = graphics_record(headless[i].topology);
+        QDict *g = graphics_record(headless[i].name);
 
         g_assert_nonnull(g);
         g_assert_cmpint(qdict_get_int(g, "max-pipes"), ==,
-                        g_str_equal(headless[i].topology, "onyx2-rack") ?
+                        g_str_equal(headless[i].name, "onyx2-rack") ?
                         2 : 1);
         g_assert_cmpint(qdict_get_bool(g, "headless"), ==,
                         headless[i].headless);
@@ -453,12 +484,13 @@ static void test_catalogue_records(void)
     g_assert_cmpint(qdict_get_int(graphics_record("onyx3400-ir"),
                                   "max-pipes"), ==, 4);
     /* The Origin 300's XIO connector is a cable port, not a slot. */
-    g_assert_null(qdict_get(topology_record("origin300"), "graphics"));
+    g_assert_null(qdict_get(machine_record("origin300"), "graphics"));
 
     /* Nothing QEMU does not build appears, offered or refused. */
-    QLIST_FOREACH_ENTRY(topologies, e) {
-        QDict *t = qobject_to(QDict, qlist_entry_obj(e));
-        QDict *g = qdict_get_qdict(t, "graphics");
+    QLIST_FOREACH_ENTRY(configurations, e) {
+        QDict *c = qobject_to(QDict, qlist_entry_obj(e));
+        QDict *g = qdict_get_qdict(qdict_get_qdict(c, "configuration"),
+                                   "graphics");
         g_autoptr(GString) text = NULL;
 
         if (!g) {
@@ -549,7 +581,7 @@ static void test_catalogue_records(void)
     g_assert_cmpstr(qdict_get_str(qdict_get_qdict(slot, "default"),
                                   "product"), ==, "v12");
     for (size_t i = 0; i < 2; i++) {
-        static const char *const tezro[] = { "tezro-ip53", "tezro-ip59" };
+        static const char *const tezro[] = { "tezro", "tezro-ip59" };
 
         slot = slot_record(tezro[i], "widget-12");
         g_assert_null(product_record(slot, "odyssey", "v10"));
@@ -567,7 +599,7 @@ static void test_catalogue_records(void)
     g_assert_cmpstr(refusal_reason(slot, "odyssey", "v10", NULL, NULL), ==,
                     "the Onyx 3000 guide describes the V-brick with V12 "
                     "boards");
-    g_assert_nonnull(refusal_reason(slot_record("onyx350-ip53", "widget-12"),
+    g_assert_nonnull(refusal_reason(slot_record("onyx350", "widget-12"),
                                     "odyssey", "v10", NULL, NULL));
     g_assert_nonnull(refusal_reason(slot_record("onyx350-ip59", "widget-12"),
                                     "odyssey", "v10", NULL, NULL));
@@ -576,10 +608,6 @@ static void test_catalogue_records(void)
     g_assert_cmpstr(refusal_reason(slot, "kona", NULL, NULL, NULL), ==,
                     "an Origin 2000 with an InfiniteReality pipe is an "
                     "Onyx2, so use onyx2-rack");
-    g_assert_cmpint(qdict_get_int(qdict_get_qdict(
-        slot_record("origin2000-rack", "io7"), "requires"), "min-nodes"),
-        ==, 2);
-    g_assert_false(qdict_haskey(slot, "requires"));
     slot = slot_record("origin200-gigachannel", "io6");
     g_assert_cmpstr(refusal_reason(slot, "kona", NULL, NULL, NULL), ==,
                     "SGI did not offer InfiniteReality on the Origin 200, "
@@ -590,7 +618,7 @@ static void test_catalogue_records(void)
         ==, "validated");
     {
         g_autofree char *where = placement(slot_record("origin200-dual",
-                                                       "m0-pci-6"));
+                                                       "pci-6"));
 
         g_assert_cmpstr(where, ==, "bus=pci,addr=6");
     }
@@ -623,7 +651,7 @@ static void test_catalogue_records(void)
 static void test_default(const void *data)
 {
     const Launch *l = data;
-    QDict *g = graphics_record(l->topology);
+    QDict *g = graphics_record(l->name);
     QTestState *qts = start(l, "");
     const QListEntry *e;
 
@@ -636,7 +664,7 @@ static void test_default(const void *data)
 
             g_assert_nonnull(l->default_path);
             assert_pipe(qts, l->default_path, device, pipe);
-            mark_offered_pipe(l->topology, qdict_get_str(slot, "name"), device,
+            mark_offered_pipe(l->name, qdict_get_str(slot, "name"), device,
                               qdict_get_str(pipe, "product"));
         }
     }
@@ -647,7 +675,7 @@ static void test_default(const void *data)
                                                 qdict_get_str(slot, "name"));
         g_autofree char *type = NULL;
 
-        if (l->default_path || qdict_haskey(slot, "requires") ||
+        if (l->default_path ||
             !g_str_has_prefix(qdict_get_str(slot, "name"), "io")) {
             continue;
         }
@@ -658,18 +686,18 @@ static void test_default(const void *data)
 }
 
 /*
- * -vga none skips the default on every topology, whatever the catalogue's
+ * -vga none skips the default on every machine, whatever the catalogue's
  * headless flag tells a launcher; -nographic does not.
  */
 static void test_vga_none(void)
 {
-    static const char *const topologies[] = {
+    static const char *const names[] = {
         "octane", "octane2", "origin2000-rack", "origin200",
         "onyx2-deskside", "onyx2-rack", "fuel",
     };
 
-    for (size_t i = 0; i < G_N_ELEMENTS(topologies); i++) {
-        const Launch *l = launch_for(topologies[i]);
+    for (size_t i = 0; i < G_N_ELEMENTS(names); i++) {
+        const Launch *l = launch_for(names[i]);
         QTestState *qts = start(l, "-vga none");
         g_autofree char *type = qom_type(qts, l->default_path ?
                                          l->default_path :
@@ -708,12 +736,12 @@ static void test_vga_none(void)
 /* Every other -vga value is refused on every SGI machine. */
 static void test_vga_other_refused(void)
 {
-    static const char *const topologies[] = {
+    static const char *const names[] = {
         "octane", "onyx2-deskside", "origin200", "fuel",
     };
 
-    for (size_t i = 0; i < G_N_ELEMENTS(topologies); i++) {
-        assert_refused(launch_for(topologies[i]), "-vga std",
+    for (size_t i = 0; i < G_N_ELEMENTS(names); i++) {
+        assert_refused(launch_for(names[i]), "-vga std",
                        "-vga std is not a display an SGI machine takes; use "
                        "-vga none for no graphics, or a graphics -device "
                        "such as sgi-mgras");
@@ -723,7 +751,7 @@ static void test_vga_other_refused(void)
 /* Each refusal carries what the design's table says it does. */
 static void test_refusals(void)
 {
-    /* No slot given: the topology's graphics slots. */
+    /* No slot given: the machine's graphics slots. */
     assert_refused(launch_for("octane"), "-device sgi-mgras",
                    "sgi-mgras needs slot= naming one of the graphics slots "
                    "of topology 'octane': widget-11 (slot=widget-11), "
@@ -752,8 +780,8 @@ static void test_refusals(void)
                    "(bus=pci,addr=5)");
     assert_refused(launch_for("origin200-gigachannel"),
                    "-device sgi-mgras,slot=io3",
-                   "topology 'origin200-gigachannel' has no graphics slot "
-                   "io3; its graphics slots are io6 (slot=io6)");
+                   "topology 'origin200' has no graphics slot io3; its "
+                   "graphics slots are io6 (slot=io6)");
     /* A family the slot does not take, with the record's reason. */
     assert_refused(launch_for("origin2000-rack"),
                    "-device sgi-kona,slot=io3",
@@ -802,11 +830,11 @@ static void test_refusals(void)
                    "-device sgi-odyssey,slot=widget-13,product=v8",
                    "graphics slot widget-13 of topology 'fuel' does not "
                    "offer sgi-odyssey product=v8; it offers v10 and v12");
-    assert_refused(launch_for("tezro-ip53"),
+    assert_refused(launch_for("tezro"),
                    "-device sgi-odyssey,slot=widget-12,product=v6",
-                   "graphics slot widget-12 of topology 'tezro-ip53' does "
+                   "graphics slot widget-12 of topology 'tezro' does "
                    "not offer sgi-odyssey product=v6; it offers v12");
-    assert_refused(launch_for("tezro-ip53"),
+    assert_refused(launch_for("tezro"),
                    "-device sgi-odyssey,slot=widget-12,product=v10",
                    "does not offer sgi-odyssey product=v10; it offers v12: "
                    "the Tezro specification lists the V12; the one Tezro V10 "
@@ -840,7 +868,7 @@ static void test_refusals(void)
                    "-device sgi-kona,slot=io4,product=ir2e,geometry=ge14-4",
                    "does not offer sgi-kona product=ir2e with "
                    "geometry=ge14-4; it offers ge16-4");
-    /* More pipes than the topology builds. */
+    /* More pipes than the machine builds. */
     assert_refused(launch_for("octane"),
                    "-device sgi-mgras,slot=widget-9 "
                    "-device sgi-mgras,slot=widget-10",
@@ -848,9 +876,8 @@ static void test_refusals(void)
                    "widget-9 already holds one");
     /* A slot this machine's node boards do not fit. */
     assert_refused(&origin2000_one_node, "-device sgi-mgras,slot=io7",
-                   "graphics slot io7 of topology 'origin2000-rack' exists "
-                   "from nodes=2, and this machine fits 1");
-    /* A topology with no graphics record. */
+                   "topology 'origin2000-rack' has no graphics slot io7");
+    /* A machine with no graphics record. */
     assert_refused(&origin300, "-device sgi-odyssey,slot=widget-11",
                    "topology 'origin300' has no graphics slots, so it takes "
                    "no sgi-odyssey");
@@ -864,13 +891,13 @@ static void test_refusals(void)
 static void test_offered(const void *data)
 {
     const Launch *l = data;
-    QDict *g = graphics_record(l->topology);
+    QDict *g = graphics_record(l->name);
     const QListEntry *s, *f, *p, *v;
 
     QLIST_FOREACH_ENTRY(qdict_get_qlist(g, "slots"), s) {
         QDict *slot = qobject_to(QDict, qlist_entry_obj(s));
         const char *slot_name = qdict_get_str(slot, "name");
-        g_autofree char *skey = g_strdup_printf("%s/%s", l->topology,
+        g_autofree char *skey = g_strdup_printf("%s/%s", l->name,
                                                 slot_name);
         g_autofree char *where = placement(slot);
         bool slot_tried = offered_seen(offered_slots, skey);
@@ -917,7 +944,7 @@ static void test_offered(const void *data)
                 if (!need_prod && !need_setting) {
                     continue;
                 }
-                carrier = board_for(l->topology, slot);
+                carrier = board_for(l->name, slot);
                 base = g_strdup_printf("%s-device %s,id=pipe,%s,product=%s",
                                        carrier, device, where, name);
                 if (need_prod) {
@@ -930,7 +957,7 @@ static void test_offered(const void *data)
                     }
                     qtest_quit(qts);
                     slot_tried = true;
-                    mark_offered_pipe(l->topology, slot_name, device, name);
+                    mark_offered_pipe(l->name, slot_name, device, name);
                 }
                 QLIST_FOREACH_ENTRY(qdict_get_qlist(product, "settings"), v) {
                     QDict *setting = qobject_to(QDict, qlist_entry_obj(v));
@@ -985,15 +1012,15 @@ static char *temporary(const char *name, gsize size, uint8_t fill)
  */
 static void test_ip53_v12(void)
 {
-    static const char *const topologies[] = {
-        "onyx350-ip53", "tezro-ip53",
+    static const char *const names[] = {
+        "onyx350", "tezro",
     };
     const uint64_t vpro = SPACE_IO + UINT64_C(12) * UINT64_C(0x1000000);
     const uint64_t bedrock = SPACE_IO + UINT64_C(0x01800000);
     const uint64_t bit = UINT64_C(1) << 5;
 
-    for (size_t i = 0; i < G_N_ELEMENTS(topologies); i++) {
-        const Launch *l = launch_for(topologies[i]);
+    for (size_t i = 0; i < G_N_ELEMENTS(names); i++) {
+        const Launch *l = launch_for(names[i]);
         /* The host's crossbar widget: 11 on the Onyx 350, 10 on a Tezro. */
         const uint32_t host = i ? 10u : 11u;
         QTestState *qts = start(l, "");
@@ -1046,7 +1073,7 @@ static void test_ip53_v12(void)
         qtest_writel(qts, vpro + 0x101c, 0x200);
         g_assert_cmphex(qtest_readq(qts, bedrock + 0x98) & bit, ==, 0);
         qtest_quit(qts);
-        mark_offered_pipe(topologies[i], "widget-12", "sgi-odyssey", "v12");
+        mark_offered_pipe(names[i], "widget-12", "sgi-odyssey", "v12");
     }
 }
 
@@ -1120,7 +1147,7 @@ static void test_multi_onyx3400_ir(void)
     qts = start(l, all->str);
     for (unsigned k = 0; k < G_N_ELEMENTS(gbrick_slots); k++) {
         g_autofree char *path = g_strdup_printf("/machine/module%u/%s",
-                                                5 + k / 2, gbrick_slots[k]);
+                                                6 + k / 2, gbrick_slots[k]);
         g_autofree char *type = qom_type(qts, path);
         uint32_t id = cpu_readl(qts, 4 * k, GBRICK_PIPE_WIDGET(GBRICK_PIPE_ID));
 
@@ -1142,7 +1169,7 @@ static void test_multi_onyx3400_ir(void)
     five = g_strdup_printf("%s -device sgi-kona,slot=gbrick0-pipe0-pipe",
                            all->str);
     assert_refused(l, five,
-                   "topology 'onyx3400-ir' builds at most 4 graphics pipes, "
+                   "topology 'onyx3400' builds at most 4 graphics pipes, "
                    "and gbrick0-pipe0-pipe already holds one");
     assert_refused(l, "-device sgi-kona,slot=gbrick0-pipe0-pipe "
                    "-device sgi-kona,slot=gbrick1-pipe0-pipe "
@@ -1175,7 +1202,7 @@ static void test_multi_onyx3400_ir_slot_flash(void)
         "-machine gbrick0-pipe0-pipe-kona-flash=pipeflash", small);
     g_autofree char *device = g_strdup_printf(
         "%s -device sgi-kona,slot=gbrick0-pipe0-pipe", bound);
-    const char *path = "/machine/module5/gbrick0-pipe0-pipe";
+    const char *path = "/machine/module6/gbrick0-pipe0-pipe";
     char *drive;
     QTestState *qts;
 
@@ -1241,7 +1268,7 @@ static void test_multi_rm_count(void)
                    "raster managers; only pipe 0 takes four");
     qts = start(l, "-device sgi-kona,slot=gbrick0-pipe0-pipe,rm-count=4 "
                 "-device sgi-kona,slot=gbrick0-pipe1-pipe,rm-count=2");
-    count = qom_text(qts, "/machine/module5/gbrick0-pipe1-pipe", "rm-count");
+    count = qom_text(qts, "/machine/module6/gbrick0-pipe1-pipe", "rm-count");
     g_assert_cmpstr(count, ==, "2");
     qtest_quit(qts);
 }
@@ -1261,7 +1288,7 @@ static void test_default_pipe_rm_count(void)
     g_assert_cmpstr(count, ==, "2");
     qtest_quit(qts);
 
-    l.machine = "origin3000,topology=onyx3400-ir,rm-count=4";
+    l.machine = "onyx3400,rm-count=4";
     qts = start(&l, "");
     g_free(count);
     count = qom_text(qts, l.default_path, "rm-count");
@@ -1291,7 +1318,7 @@ static void test_default_pipe_global(void)
                    "default pipe property 'rm-count' is set by the catalogue "
                    "and cannot be overridden with -global sgi-kona.rm-count");
     /* The machine option is no hint once the launch has used it. */
-    with_option.machine = "origin3000,topology=onyx3400-ir,rm-count=2";
+    with_option.machine = "onyx3400,rm-count=2";
     assert_refused(&with_option, "-global sgi-kona.rm-count=4",
                    "Name the pipe with -device.\n");
     qts = start(l, "-global sgi-kona.rm-count=4 "
@@ -1455,7 +1482,7 @@ static void test_geometry_board_part(void)
  */
 static void test_onyx3400_ir_config_answer(void)
 {
-    const char *path = "/machine/module5/gbrick0-pipe0-pipe";
+    const char *path = "/machine/module6/gbrick0-pipe0-pipe";
     const uint64_t page = 0x320000;
     QTestState *qts = start(launch_for("onyx3400-ir"),
                             "-device sgi-kona,slot=gbrick0-pipe0-pipe");
@@ -1501,7 +1528,7 @@ static void test_ip53_kona(void)
         { "ir3", "030-1398-002 rev B", 1 },
         { "ir4", "030-1398-002 rev B", 2 },
     };
-    const Launch *l = launch_for("onyx350-ip53");
+    const Launch *l = launch_for("onyx350");
     const uint64_t pipe = SPACE_IO + UINT64_C(10) * UINT64_C(0x1000000);
     QTestState *qts = start(l, "");
 
@@ -1550,7 +1577,7 @@ static void test_ip53_kona(void)
         board = geometry_board(qts, pipe);
         g_assert_cmpstr(board, ==, cases[i].board);
         qtest_quit(qts);
-        mark_offered_pipe("onyx350-ip53", "widget-10", "sgi-kona",
+        mark_offered_pipe("onyx350", "widget-10", "sgi-kona",
                           cases[i].product);
     }
     /* One pipe at most: a V12 beside the InfiniteReality pipe is refused. */
@@ -1566,12 +1593,12 @@ static void test_ip53_kona(void)
 static void test_odyssey_worker_dma(void)
 {
     static const Launch onyx3000 = {
-        "onyx3000", "origin3000,topology=onyx3000",
+        "onyx3000", "onyx3000",
         "-cpu R12000 -smp 8 -m 8192", SN1_PROM,
     };
     /* The V-brick's pipe hangs off node 1, which processor 4 reaches. */
     static const struct {
-        const char *topology;
+        const char *name;
         const Launch *own;
         const char *device;
         unsigned widget;
@@ -1579,9 +1606,9 @@ static void test_odyssey_worker_dma(void)
         const char *path;
     } boards[] = {
         { "fuel", NULL, "", 13, 0, "/machine/module0/graphics-slot" },
-        { "onyx350-ip53", NULL, "-device sgi-odyssey,slot=widget-12", 12, 0,
+        { "onyx350", NULL, "-device sgi-odyssey,slot=widget-12", 12, 0,
           "/machine/module0/widget-12" },
-        { "tezro-ip53", NULL, "-device sgi-odyssey,slot=widget-12", 12, 0,
+        { "tezro", NULL, "-device sgi-odyssey,slot=widget-12", 12, 0,
           "/machine/module0/widget-12" },
         { NULL, &onyx350_ip59, "-device sgi-odyssey,slot=widget-12", 12, 0,
           "/machine/module0/widget-12" },
@@ -1604,7 +1631,7 @@ static void test_odyssey_worker_dma(void)
         close(fd);
         more = g_strdup_printf("%s -d guest_errors -D %s", boards[i].device,
                                log);
-        qts = start(boards[i].own ?: launch_for(boards[i].topology), more);
+        qts = start(boards[i].own ?: launch_for(boards[i].name), more);
         if (boards[i].path) {
             g_autofree char *inline_mode = qom_text(qts, boards[i].path,
                                                     "x-engine-inline");
@@ -1640,11 +1667,11 @@ static void test_odyssey_worker_dma(void)
 #define RACK_N2_CPU          2
 
 static const Launch onyx2_rack_one_node = {
-    "onyx2-rack", "onyx2,nodes=1", "-smp 2", NO_BIOS, NULL,
+    "onyx2-rack", "onyx2-rack,nodes=1", "-smp 2", NO_BIOS, NULL,
 };
 
 static const Launch onyx2_rack_two_nodes = {
-    "onyx2-rack", "onyx2,nodes=2", "-smp 4", NO_BIOS, NULL,
+    "onyx2-rack", "onyx2-rack,nodes=2", "-smp 4", NO_BIOS, NULL,
 };
 
 /*
@@ -1665,8 +1692,7 @@ static void test_multi_onyx2_rack(void)
 
     assert_refused(&onyx2_rack_one_node,
                    "-device sgi-kona,slot=io7,product=ir3",
-                   "graphics slot io7 of topology 'onyx2-rack' exists from "
-                   "nodes=2, and this machine fits 1");
+                   "topology 'onyx2-rack' has no graphics slot io7");
     qts = start(&onyx2_rack_two_nodes,
                 "-device sgi-kona,slot=io3,product=ir3 "
                 "-device sgi-kona,slot=io7,product=ir3,rm-count=2");
@@ -1819,7 +1845,6 @@ static void test_multi_reset(void)
 int main(int argc, char **argv)
 {
     QTestState *qts;
-    QDict *reply;
     int result;
 
     g_test_init(&argc, &argv, NULL);
@@ -1829,9 +1854,7 @@ int main(int argc, char **argv)
     ip53_clock = temporary("sgi-pipes-ip53-clock-XXXXXX", 16, 0);
 
     qts = qtest_init("-M none");
-    reply = qtest_qmp(qts, "{'execute':'query-sgi-machines'}");
-    topologies = sgi_described_topologies(qdict_get_qdict(reply, "return"));
-    qobject_unref(reply);
+    configurations = sgi_query_configurations(qts);
     qtest_quit(qts);
 
     qtest_add_func("/sgi-graphics-pipes/catalogue", test_catalogue_records);
@@ -1865,9 +1888,9 @@ int main(int argc, char **argv)
                    test_multi_onyx2_rack);
     for (size_t i = 0; i < G_N_ELEMENTS(launches); i++) {
         g_autofree char *path = g_strdup_printf(
-            "/sgi-graphics-pipes/default/%s", launches[i].topology);
+            "/sgi-graphics-pipes/default/%s", launches[i].name);
         g_autofree char *offered = g_strdup_printf(
-            "/sgi-graphics-pipes/offered/%s", launches[i].topology);
+            "/sgi-graphics-pipes/offered/%s", launches[i].name);
 
         qtest_add_data_func(path, &launches[i], test_default);
         qtest_add_data_func(offered, &launches[i], test_offered);
@@ -1876,7 +1899,7 @@ int main(int argc, char **argv)
     g_clear_pointer(&offered_slots, g_hash_table_destroy);
     g_clear_pointer(&offered_products, g_hash_table_destroy);
     g_clear_pointer(&offered_settings, g_hash_table_destroy);
-    qobject_unref(topologies);
+    qobject_unref(configurations);
     unlink(octane_flash);
     unlink(sn1_prom);
     unlink(ip53_data);

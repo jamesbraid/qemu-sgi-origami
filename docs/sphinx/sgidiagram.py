@@ -3,7 +3,7 @@
 
 ``.. sgi-diagram:: ip27`` (a platform, as on the running pages) or
 ``.. sgi-diagram:: origin2000`` (one machine type) renders an inline SVG
-for each topology the machine catalogue (hw/mips/sgi/catalogue) has for
+for each build record the machine catalogue (hw/mips/sgi/catalogue) has for
 it, so the picture is rebuilt with the manual and cannot name a part the
 catalogue lacks. scripts/sgi_model/topology_diagram.py does the
 drawing.

@@ -1,0 +1,15 @@
+{
+ "type": {
+  "name": "onyx4", "description": "an Onyx4 host module", "nodes": 1,
+  "ports": [],
+  "processors": [
+   {
+    "id": "r16000-1000mhz-16mb", "default": true, "cpu-type": "R16000", "clock-hz": 1000000000, "cache-mib": 16,
+    "cpus-per-node": [4],
+    "memory": {"accepted-mib": [8192], "default-mib": 8192}
+   }
+  ]
+ },
+ "root": "",
+ "records": []
+}

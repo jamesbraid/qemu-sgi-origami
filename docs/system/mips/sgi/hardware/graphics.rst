@@ -31,7 +31,7 @@ machine pages cite. Facts are rated as described in :ref:`sgi-ratings`.
    * - IMPACT (SI, SSI, MXI and the E-series boards), called MGRAS
      - ``sgi-mgras``
      - ``octane``, ``octane2``, ``origin2000-deskside``,
-       ``origin2000-rack``, ``origin200-gigachannel``
+       ``origin2000-rack``, ``origin200`` with a GIGAchannel cabinet
      - :ref:`sgi-mgras`
    * - VPro (V6, V8, V10, V12), called Odyssey
      - ``sgi-odyssey``
@@ -39,16 +39,15 @@ machine pages cite. Facts are rated as described in :ref:`sgi-ratings`.
      - :ref:`sgi-odyssey`
    * - InfiniteReality pipe, called KONA
      - ``sgi-kona``
-     - ``onyx2`` and the Origin 2000 and Onyx2 topologies whose
-       catalogue offers a pipe
+     - ``onyx2-rack``, ``onyx2-deskside``, ``onyx3400``, ``onyx350``
      - :ref:`sgi-kona`
    * - PsiTech RAD1, a PCI card
      - ``psitech-rad1``
-     - Origin 200 topologies
+     - ``origin200``
      - :ref:`sgi-psitech-rad1`
    * - PsiTech RAD4 and RAD4-KM, PCI cards
      - ``psitech-rad4``
-     - Origin 200 topologies
+     - ``origin200``, ``origin2000-deskside``, ``origin2000-rack``
      - :ref:`sgi-psitech-rad4`
 
 The slots each machine offers are on :ref:`sgi-ip30-graphics` and

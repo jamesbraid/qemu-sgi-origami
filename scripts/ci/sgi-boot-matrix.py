@@ -427,7 +427,8 @@ def boot_one(args):
         state = work / 'machine'
         shutil.rmtree(state, ignore_errors=True)
         init = [str(bindir / ('qemu-sgi-machine-init' + EXE)),
-                '--machine', boot['machine'], '--boot-prom', str(prom)]
+                '--machine', boot['machine'], '--smp', str(boot['smp']),
+                '--boot-prom', str(prom)]
         if boot.get('io_prom'):
             init += ['--io-prom', str(objs[family['io_prom']])]
         subprocess.run(init + [str(state)], check=True)

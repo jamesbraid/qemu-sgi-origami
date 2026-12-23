@@ -15,6 +15,7 @@
 #include "qemu/osdep.h"
 #include "qemu/bswap.h"
 #include "libqtest.h"
+#include "sgi-compositions.h"
 #include "sgi-launch.h"
 #include "sgi-test.h"
 
@@ -161,16 +162,16 @@ static const IdentityCase identity_cases[] = {
         false, 1, { ip29_record },
     },
     {
-        "gigachannel-ip29", "-M origin200,topology=origin200-gigachannel",
+        "gigachannel-ip29", "-M " ORIGIN200_GIGACHANNEL,
         false, 2, { ip29_record, crosstown_record }, 9,
     },
     {
-        "gigachannel-cabinet", "-M origin200,topology=origin200-gigachannel",
+        "gigachannel-cabinet", "-M " ORIGIN200_GIGACHANNEL,
         false, 1, { gigachannel_record },
     },
     {
         "gigachannel-loopback",
-        "-M origin200,topology=origin200-gigachannel-loopback",
+        "-M " ORIGIN200_GIGACHANNEL_LOOPBACK,
         false, 2, { ip29_record, crosstown_record },
     },
 };
@@ -297,7 +298,7 @@ static const BoardCase board_cases[] = {
     },
     {
         "mscsi",
-        "-M origin200,topology=origin200-gigachannel -display none "
+        "-M " ORIGIN200_GIGACHANNEL " -display none "
         "-device sgi-xio-baseio,preset=mscsi,slot=io2",
         11, mscsi_record, "030-1243-001", "MSCSI", 3,
     },

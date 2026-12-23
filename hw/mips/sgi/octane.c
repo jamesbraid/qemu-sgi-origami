@@ -102,11 +102,9 @@ typedef struct OctaneMachineState {
     uint8_t banks_set;
     const SGIModelTopology *model;
     const SGIModelNode *node;
-    char *topology_name;
-    /* nodes=, or zero for the topology's largest row. */
-    uint32_t nodes_requested;
-    /* population= and processor=. */
+    /* What the machine properties ask for, and the machine they give. */
     SGISelection selection;
+    SGIMachineBuild *build;
     /*
      * Graphics pipes (docs/system/mips/sgi/ip30.rst, Graphics): each is a
      * -device in one of the four graphics ports, by its slot name, or the
@@ -143,62 +141,6 @@ typedef struct OctaneMachineState {
     /* emu-id=, serial= and hostid=, and what they come to. */
     SGIBoardIdentityInputs identity;
 } OctaneMachineState;
-
-/* Whether @t is a topology this machine can build: one HEART node. */
-static bool octane_ip30_topology(const SGIModelTopology *t)
-{
-    return t->generation == SGI_MODEL_GENERATION_IP30 && t->nodes &&
-           !t->nodes->next && t->nodes->value->heart;
-}
-
-/*
- * The topology the machine builds: the chassis topology= names, or the
- * product's default, with the node-population row nodes= selects. This is
- * the resolution the SN machines and qemu-sgi-machine-init use.
- */
-static const SGIModelTopology *octane_model(const char *product,
-                                           const char *name,
-                                           unsigned int nodes, Error **errp)
-{
-    const char *selected = name ? name : sgi_model_default_topology(product);
-    const SGIModelTopology *chassis = selected ?
-        sgi_model_find_product_topology(product, selected) : NULL;
-    const SGIModelTopology *model;
-
-    if (!chassis) {
-        g_autofree char *names = sgi_machine_topology_names(product);
-
-        error_setg(errp, "%s: unknown topology '%s'; known topologies: %s",
-                   product, selected ? selected : "(none)", names);
-        return NULL;
-    }
-    model = sgi_model_resolve_population(chassis, nodes, errp);
-    if (model && !octane_ip30_topology(model)) {
-        error_setg(errp, "%s requires its checked IP30 topology", product);
-        return NULL;
-    }
-    return model;
-}
-
-/* The product's default topology, which the compiled catalogue carries. */
-static const SGIModelTopology *octane_default_model(const char *product)
-{
-    const SGIModelTopology *model = octane_model(product, NULL, 0, NULL);
-
-    g_assert(model);
-    return model;
-}
-
-static uint64_t octane_model_ram(const SGIModelNode *node)
-{
-    uint64_t total = 0;
-    uint64List *bank;
-
-    for (bank = node->bank_mib; bank; bank = bank->next) {
-        total += bank->value * MiB;
-    }
-    return total;
-}
 
 static const SGIModelBoardRecord *octane_board_record(OctaneMachineState *s,
                                                      const char *role,
@@ -571,7 +513,7 @@ static bool octane_storage_backing(OctaneMachineState *s, const char *product,
     MachineState *machine = MACHINE(s);
     const char *node;
 
-    if (!sgi_storage_check(s->storage, product, s->model, errp)) {
+    if (!sgi_storage_check(s->storage, product, s->build, errp)) {
         return false;
     }
     node = sgi_storage_node(s->storage, "node0-flash");
@@ -694,7 +636,6 @@ static bool octane_realize(MachineState *machine, bool octane2, Error **errp)
     MemoryRegion *long_view = g_new0(MemoryRegion, 1);
     MemoryRegion *mid_view = g_new0(MemoryRegion, 1);
     MIPSCPU *cpus[HEART_PROCESSORS] = { };
-    unsigned int fitted = 0;
     Clock *cpuclk;
     const SGIModelProcessor *processor;
     const SGIModelBoardRecord *system_board;
@@ -709,27 +650,14 @@ static bool octane_realize(MachineState *machine, bool octane2, Error **errp)
                    product);
         return false;
     }
-    s->model = octane_model(product, s->topology_name, s->nodes_requested,
-                            errp);
-    if (!s->model) {
+    s->build = sgi_selection_build(&s->selection, machine, errp);
+    if (!s->build) {
         return false;
     }
-    if (!sgi_selection_check(&s->selection, machine, s->model->name,
-                             QAPI_LIST_LENGTH(s->model->nodes), errp)) {
-        return false;
-    }
+    s->model = s->build->record;
     s->node = s->model->nodes->value;
     processor = s->node->cpu_slots->value->assembly;
 
-    for (const SGIModelCpuSlotList *slot = s->node->cpu_slots; slot;
-         slot = slot->next) {
-        fitted += slot->value->assembly != NULL;
-    }
-    if (machine->smp.cpus > fitted) {
-        error_setg(errp, "%s supports %u CPU%s, not %u", product, fitted,
-                   fitted == 1 ? "" : "s", machine->smp.cpus);
-        return false;
-    }
     if (!octane_fit_memory(s, product, machine->ram_size, errp)) {
         return false;
     }
@@ -1245,8 +1173,7 @@ static void octane_machine_done(Notifier *notifier, void *data)
 static void octane_init_graphics(OctaneMachineState *s, Error **errp)
 {
     if (!sgi_graphics_pipes_init(&s->pipes, MACHINE_GET_CLASS(s)->name,
-                                 s->model, QAPI_LIST_LENGTH(s->model->nodes),
-                                 s->uncatalogued_graphics, errp)) {
+                                 s->model, s->uncatalogued_graphics, errp)) {
         return;
     }
     s->machine_done.notify = octane_machine_done;
@@ -1273,61 +1200,14 @@ static void octane2_init(MachineState *machine)
     octane_init_graphics((OctaneMachineState *)machine, &error_fatal);
 }
 
-static char *octane_get_topology(Object *obj, Error **errp)
-{
-    OctaneMachineState *s = (OctaneMachineState *)obj;
-
-    return g_strdup(s->topology_name ? s->topology_name : s->model->name);
-}
-
-static void octane_set_topology(Object *obj, const char *name, Error **errp)
-{
-    OctaneMachineState *s = (OctaneMachineState *)obj;
-
-    if (phase_check(PHASE_MACHINE_INITIALIZED)) {
-        error_setg(errp, "topology cannot change once the machine is built");
-        return;
-    }
-    g_free(s->topology_name);
-    s->topology_name = g_strdup(name);
-}
-
-static void octane_get_nodes(Object *obj, Visitor *v, const char *name,
-                             void *opaque, Error **errp)
-{
-    OctaneMachineState *s = (OctaneMachineState *)obj;
-    uint32_t value = s->nodes_requested ? s->nodes_requested :
-                     QAPI_LIST_LENGTH(s->model->nodes);
-
-    visit_type_uint32(v, name, &value, errp);
-}
-
-static void octane_set_nodes(Object *obj, Visitor *v, const char *name,
-                             void *opaque, Error **errp)
-{
-    OctaneMachineState *s = (OctaneMachineState *)obj;
-    uint32_t value;
-
-    if (phase_check(PHASE_MACHINE_INITIALIZED)) {
-        error_setg(errp, "%s cannot change once the machine is built", name);
-        return;
-    }
-    if (!visit_type_uint32(v, name, &value, errp)) {
-        return;
-    }
-    if (!value) {
-        error_setg(errp, "nodes must be at least 1");
-        return;
-    }
-    s->nodes_requested = value;
-}
-
-static void octane_instance_init_common(Object *obj, const char *product)
+static void octane_instance_init(Object *obj)
 {
     OctaneMachineState *s = (OctaneMachineState *)obj;
     uint64List *default_bank;
 
-    s->model = octane_default_model(product);
+    sgi_selection_init(MACHINE(obj));
+    /* What the properties default to; the launch may choose another. */
+    s->model = sgi_model_find_topology(MACHINE_GET_CLASS(obj)->name);
     s->node = s->model->nodes->value;
     /* The catalogue's wiring, which a launcher may override. */
     s->flash_select = s->node->flash->has_select && s->node->flash->select;
@@ -1340,21 +1220,11 @@ static void octane_instance_init_common(Object *obj, const char *product)
     }
 }
 
-static void octane_instance_init(Object *obj)
-{
-    octane_instance_init_common(obj, "octane");
-}
-
-static void octane2_instance_init(Object *obj)
-{
-    octane_instance_init_common(obj, "octane2");
-}
-
 static void octane_instance_finalize(Object *obj)
 {
     OctaneMachineState *s = (OctaneMachineState *)obj;
 
-    g_free(s->topology_name);
+    sgi_machine_build_free(s->build);
     sgi_selection_cleanup(&s->selection);
     sgi_graphics_pipes_cleanup(&s->pipes);
     g_free(s->mac);
@@ -1456,8 +1326,6 @@ static void octane_class_add_properties(ObjectClass *oc, const char *product)
     }
     sgi_storage_class_add_machine(oc, offsetof(OctaneMachineState, storage),
                                   product);
-    sgi_selection_class_add_properties(oc,
-        offsetof(OctaneMachineState, selection));
 }
 
 /*
@@ -1470,20 +1338,9 @@ static void octane_class_init(ObjectClass *oc, const void *data)
     SGIXioSlotsClass *xc = SGI_XIO_SLOTS_CLASS(oc);
     HotplugHandlerClass *hc = HOTPLUG_HANDLER_CLASS(oc);
     const char *product = data;
-    const SGIModelTopology *t = octane_default_model(product);
-    const SGIModelProcessor *processor =
-        t->nodes->value->cpu_slots->value->assembly;
-    const char **cpu_types = g_new0(const char *, 2);
 
-    object_class_property_add_str(oc, "topology", octane_get_topology,
-                                  octane_set_topology);
-    object_class_property_set_description(oc, "topology",
-        "Catalogue topology to build (query-sgi-machines lists them)");
-    object_class_property_add(oc, "nodes", "uint32", NULL, octane_get_nodes,
-                              octane_set_nodes, NULL, NULL);
-    object_class_property_set_description(oc, "nodes",
-        "Node boards to fit: 1, the one HEART node board");
-
+    sgi_selection_class_init(oc, offsetof(OctaneMachineState, selection),
+                             MIPS_CPU_TYPE_SUFFIX);
     object_class_property_add_bool(oc, "flash-select",
                                    octane_get_flash_select,
                                    octane_set_flash_select);
@@ -1505,16 +1362,9 @@ static void octane_class_init(ObjectClass *oc, const void *data)
     sgi_board_identity_class_add_properties(oc,
         offsetof(OctaneMachineState, identity), octane_hostids);
 
-    /* The catalogue's processor part is the one CPU type the board takes. */
-    cpu_types[0] = g_strconcat(processor->kind, MIPS_CPU_TYPE_SUFFIX, NULL);
-    mc->desc = t->description;
     mc->init = g_str_equal(product, "octane2") ? octane2_init : octane_init;
     mc->reset = octane_reset;
-    mc->valid_cpu_types = cpu_types;
-    mc->default_cpu_type = cpu_types[0];
-    mc->default_cpus = 1;
-    mc->max_cpus = sgi_machine_product_max_cpus(product);
-    mc->default_ram_size = octane_model_ram(t->nodes->value);
+    mc->default_ram_size = sgi_model_ram(sgi_model_find_topology(product));
     /* -nic and an unqualified -drive reach the onboard IOC3 and ISP. */
     mc->default_nic = "sgi-ioc3-eth";
     mc->block_default_type = IF_SCSI;
@@ -1560,7 +1410,7 @@ static const TypeInfo octane_machine_types[] = {
         .name = MACHINE_TYPE_NAME("octane2"),
         .parent = TYPE_MACHINE,
         .instance_size = sizeof(OctaneMachineState),
-        .instance_init = octane2_instance_init,
+        .instance_init = octane_instance_init,
         .instance_finalize = octane_instance_finalize,
         .class_init = octane_class_init,
         .class_data = "octane2",

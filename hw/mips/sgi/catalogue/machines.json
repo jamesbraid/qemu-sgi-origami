@@ -1,58 +1,1012 @@
 [
- {"name": "altix330", "target": "ia64", "default-topology": "altix330", "topologies": ["altix330"]},
- {"name": "altix3000", "target": "ia64", "default-topology": "altix3300", "topologies": ["altix3300"]},
  {
-  "name": "altix350", "target": "ia64", "default-topology": "altix350",
-  "topologies": ["altix350-dual-plane", "altix350-ring", "altix350-single-plane", "altix350"]
- },
- {"name": "fuel", "target": "mips64", "default-topology": "fuel", "topologies": ["fuel"]},
- {
-  "name": "indigo", "target": "mips64", "default-topology": "indigo-ip20",
-  "topologies": ["indigo-ip20", "indigo-ip12"]
- },
- {"name": "magnum", "target": "mips64el", "default-topology": "magnum", "topologies": ["magnum"]},
- {"name": "o2", "target": "mips64", "default-topology": "o2", "topologies": ["o2"]},
- {"name": "o2plus", "target": "mips64", "default-topology": "o2plus", "topologies": ["o2plus"]},
- {"name": "octane", "target": "mips64", "default-topology": "octane", "topologies": ["octane"]},
- {"name": "octane2", "target": "mips64", "default-topology": "octane2", "topologies": ["octane2"]},
- {
-  "name": "onyx2", "target": "mips64", "default-topology": "onyx2-rack",
-  "topologies": ["onyx2-deskside", "onyx2-rack"]
- },
- {
-  "name": "origin3000", "target": "mips64", "default-topology": "origin3200",
-  "topologies": [
-   "onyx3000", "onyx3400-ir", "origin3200-two-ibricks", "origin3200-with-ixbrick", "origin3200-with-pbrick",
-   "origin3200-with-pxbrick", "origin3200-xbrick", "origin3200", "origin3400-two-partitions", "origin3400-two-routers",
-   "origin3400", "origin3800-128p", "origin3800-256p", "origin3800-288p", "origin3800-320p", "origin3800-352p",
-   "origin3800-384p", "origin3800-416p", "origin3800-448p", "origin3800-480p", "origin3800-512p", "origin3800-64p",
-   "origin3800-high-bandwidth", "origin3800", "origin3900-10cx", "origin3900-12cx", "origin3900-14cx",
-   "origin3900-16cx", "origin3900-18cx", "origin3900-20cx", "origin3900-22cx", "origin3900-24cx", "origin3900-26cx",
-   "origin3900-28cx", "origin3900-30cx", "origin3900-32cx", "origin3900-4cx", "origin3900-6cx", "origin3900-8cx",
-   "origin3900-memory-node", "origin3900-with-ixbrick", "origin3900-ip53", "origin3900-ip59"
-  ]
- },
- {"name": "onyx350", "target": "mips64", "topologies": ["onyx350-ip53", "onyx350-ip59"]},
- {"name": "onyx4", "target": "mips64", "default-topology": "onyx4", "topologies": ["onyx4", "onyx4-g2"]},
- {
-  "name": "origin200", "target": "mips64", "default-topology": "origin200",
-  "topologies": ["origin200-dual", "origin200-gigachannel-loopback", "origin200-gigachannel", "origin200"]
+  "name": "fuel", "description": "SGI Fuel (IP34)",
+  "sizes": [{"smp": 1, "nodes": 1}],
+  "processors": [
+   {
+    "id": "r14000-500mhz-2mb", "default": true, "cpu-type": "R14000", "clock-hz": 500000000, "cache-mib": 2,
+    "prid": 3875,
+    "cpus-per-node": [1],
+    "memory": {"accepted-mib": [512], "default-mib": 512}
+   }
+  ],
+  "usb-input": true, "hostid-source": "address",
+  "clock": {
+   "icount-shifts": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+   "icount-off": true, "default-rtc": "vm",
+   "rtc": ["host", "vm"],
+   "vm-needs-icount": false
+  },
+  "target": "mips64",
+  "builds": ["fuel"]
  },
  {
-  "name": "origin2000", "target": "mips64", "default-topology": "origin2000-rack",
-  "topologies": ["origin2000-deskside", "origin2000-rack"]
+  "name": "indigo", "description": "SGI Indigo: R4000 (IP20) or R3000 (IP12)",
+  "sizes": [{"smp": 1, "nodes": 1}],
+  "processors": [
+   {
+    "id": "r4000-100-1m", "default": true, "cpu-type": "R4000", "clock-hz": 100000000, "cache-mib": 1,
+    "cpus-per-node": [1],
+    "memory": {"accepted-mib": [4, 8, 16, 32, 64, 128], "default-mib": 32}
+   },
+   {
+    "id": "r3000a-33-0m", "default": false, "cpu-type": "R3000A", "clock-hz": 33000000, "cache-mib": 0,
+    "cpus-per-node": [1],
+    "memory": {
+     "accepted-mib": [4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 64, 68, 72, 80, 96],
+     "default-mib": 32
+    }
+   }
+  ],
+  "usb-input": false, "hostid-source": "address",
+  "clock": {
+   "icount-shifts": [],
+   "icount-off": true, "default-rtc": "host",
+   "rtc": ["host", "vm"],
+   "vm-needs-icount": false
+  },
+  "target": "mips64",
+  "builds": ["indigo-ip20", "indigo-ip12"]
  },
  {
-  "name": "origin300", "target": "mips64", "default-topology": "origin300",
-  "topologies": ["origin300-numalink-pci-expansion", "origin300-pci-expansion", "origin300-two-chassis", "origin300"]
+  "name": "o2", "description": "SGI O2 (IP32)",
+  "sizes": [{"smp": 1, "nodes": 1}],
+  "processors": [
+   {
+    "id": "r10000-195mhz-1mb", "default": true, "cpu-type": "R10000", "clock-hz": 195000000, "cache-mib": 1,
+    "cpus-per-node": [1],
+    "memory": {"accepted-mib": [32, 64, 96, 128, 256, 384, 512, 640, 768, 896, 1024], "default-mib": 1024}
+   },
+   {
+    "id": "r5000-200mhz-1mb", "default": false, "cpu-type": "R5000", "clock-hz": 200000000, "cache-mib": 1,
+    "prid": 8993,
+    "cpus-per-node": [1],
+    "memory": {"accepted-mib": [32, 64, 96, 128, 256, 384, 512, 640, 768, 896, 1024], "default-mib": 1024}
+   },
+   {
+    "id": "r12000-270mhz-1mb", "default": false, "cpu-type": "R12000", "clock-hz": 270000000, "cache-mib": 1,
+    "prid": 3619,
+    "cpus-per-node": [1],
+    "memory": {"accepted-mib": [32, 64, 96, 128, 256, 384, 512, 640, 768, 896, 1024], "default-mib": 1024}
+   },
+   {
+    "id": "r12000-300mhz-1mb", "default": false, "cpu-type": "R12000", "clock-hz": 300000000, "cache-mib": 1,
+    "prid": 3619,
+    "cpus-per-node": [1],
+    "memory": {"accepted-mib": [32, 64, 96, 128, 256, 384, 512, 640, 768, 896, 1024], "default-mib": 1024}
+   },
+   {
+    "id": "r12000-400mhz-2mb", "default": false, "cpu-type": "R12000", "clock-hz": 400000000, "cache-mib": 2,
+    "prid": 3637,
+    "cpus-per-node": [1],
+    "memory": {"accepted-mib": [32, 64, 96, 128, 256, 384, 512, 640, 768, 896, 1024], "default-mib": 1024}
+   }
+  ],
+  "audio": {"device": "sgi-mace", "output": true, "input": true},
+  "usb-input": false, "hostid-source": "o2",
+  "clock": {
+   "default-icount-shift": 3, "default-icount-sleep": true,
+   "icount-shifts": [3],
+   "icount-off": true, "icount-off-setting": "timer-cpu-time", "default-rtc": "vm",
+   "rtc": ["host", "vm"],
+   "vm-needs-icount": false
+  },
+  "target": "mips64",
+  "builds": ["o2"]
  },
  {
-  "name": "origin350", "target": "mips64", "default-topology": "origin350-ip53",
-  "topologies": ["origin350-ip53", "origin350-ip59"]
+  "name": "o2plus", "description": "SGI O2+ (IP32)",
+  "sizes": [{"smp": 1, "nodes": 1}],
+  "processors": [
+   {
+    "id": "r12000-400mhz-2mb", "default": true, "cpu-type": "R12000", "clock-hz": 400000000, "cache-mib": 2,
+    "prid": 3637,
+    "cpus-per-node": [1],
+    "memory": {"accepted-mib": [32, 64, 96, 128, 256, 384, 512, 640, 768, 896, 1024], "default-mib": 1024}
+   },
+   {
+    "id": "r10000-195mhz-1mb", "default": false, "cpu-type": "R10000", "clock-hz": 195000000, "cache-mib": 1,
+    "cpus-per-node": [1],
+    "memory": {"accepted-mib": [32, 64, 96, 128, 256, 384, 512, 640, 768, 896, 1024], "default-mib": 1024}
+   },
+   {
+    "id": "r5000-200mhz-1mb", "default": false, "cpu-type": "R5000", "clock-hz": 200000000, "cache-mib": 1,
+    "prid": 8993,
+    "cpus-per-node": [1],
+    "memory": {"accepted-mib": [32, 64, 96, 128, 256, 384, 512, 640, 768, 896, 1024], "default-mib": 1024}
+   },
+   {
+    "id": "r12000-270mhz-1mb", "default": false, "cpu-type": "R12000", "clock-hz": 270000000, "cache-mib": 1,
+    "prid": 3619,
+    "cpus-per-node": [1],
+    "memory": {"accepted-mib": [32, 64, 96, 128, 256, 384, 512, 640, 768, 896, 1024], "default-mib": 1024}
+   },
+   {
+    "id": "r12000-300mhz-1mb", "default": false, "cpu-type": "R12000", "clock-hz": 300000000, "cache-mib": 1,
+    "prid": 3619,
+    "cpus-per-node": [1],
+    "memory": {"accepted-mib": [32, 64, 96, 128, 256, 384, 512, 640, 768, 896, 1024], "default-mib": 1024}
+   }
+  ],
+  "audio": {"device": "sgi-mace", "output": true, "input": true},
+  "usb-input": false, "hostid-source": "o2",
+  "clock": {
+   "default-icount-shift": 3, "default-icount-sleep": true,
+   "icount-shifts": [3],
+   "icount-off": true, "icount-off-setting": "timer-cpu-time", "default-rtc": "vm",
+   "rtc": ["host", "vm"],
+   "vm-needs-icount": false
+  },
+  "target": "mips64",
+  "builds": ["o2plus"]
  },
- {"name": "prism", "target": "ia64", "default-topology": "prism-power", "topologies": ["prism-power"]},
  {
-  "name": "tezro", "target": "mips64",
-  "topologies": ["tezro-rack-ip53", "tezro-rack-ip59", "tezro-one-processor", "tezro-ip53", "tezro-ip59"]
+  "name": "octane", "description": "SGI Octane (IP30)",
+  "sizes": [{"smp": 1, "nodes": 1}, {"smp": 2, "nodes": 1}],
+  "processors": [
+   {
+    "id": "r10000-195mhz-1mb", "default": true, "cpu-type": "R10000", "clock-hz": 195000000, "cache-mib": 1,
+    "prid": 2343,
+    "cpus-per-node": [2, 1],
+    "memory": {
+     "accepted-mib": [
+      64, 128, 192, 256, 320, 384, 448, 512, 576, 640, 704, 768, 832, 896, 960, 1024, 1088, 1152, 1216, 1280, 1344,
+      1408, 1536, 1600, 1664, 1792, 2048
+     ],
+     "default-mib": 128
+    }
+   }
+  ],
+  "audio": {"device": "sgi-rad1-octane", "output": true, "input": true},
+  "usb-input": false, "hostid-source": "address",
+  "clock": {
+   "icount-shifts": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+   "icount-off": true, "default-rtc": "host",
+   "rtc": ["host", "vm"],
+   "vm-needs-icount": false
+  },
+  "target": "mips64",
+  "builds": ["octane"]
+ },
+ {
+  "name": "octane2", "description": "SGI Octane2 (IP30)",
+  "sizes": [{"smp": 1, "nodes": 1}, {"smp": 2, "nodes": 1}],
+  "processors": [
+   {
+    "id": "r12000-360mhz-2mb", "default": true, "cpu-type": "R12000", "clock-hz": 360000000, "cache-mib": 2,
+    "prid": 3637,
+    "cpus-per-node": [2, 1],
+    "memory": {
+     "accepted-mib": [
+      64, 128, 192, 256, 320, 384, 448, 512, 576, 640, 704, 768, 832, 896, 960, 1024, 1088, 1152, 1216, 1280, 1344,
+      1408, 1472, 1536, 1600, 1664, 1728, 1792, 1856, 1920, 2048, 2112, 2176, 2240, 2304, 2368, 2432, 2496, 2560, 2624,
+      2688, 2752, 2816, 2880, 2944, 3072, 3136, 3200, 3264, 3328, 3392, 3456, 3584, 3648, 3712, 3840, 4096, 4160, 4224,
+      4288, 4352, 4416, 4480, 4608, 4672, 4736, 4864, 5120, 5184, 5248, 5376, 5632, 6144, 6208, 6272, 6400, 6656, 7168,
+      8192
+     ],
+     "default-mib": 256
+    }
+   }
+  ],
+  "audio": {"device": "sgi-rad1-octane", "output": true, "input": true},
+  "usb-input": false, "hostid-source": "address",
+  "clock": {
+   "icount-shifts": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+   "icount-off": true, "default-rtc": "host",
+   "rtc": ["host", "vm"],
+   "vm-needs-icount": false
+  },
+  "target": "mips64",
+  "builds": ["octane2"]
+ },
+ {
+  "name": "origin200", "description": "SGI Origin 200 (IP29)",
+  "sizes": [],
+  "processors": [
+   {
+    "id": "r10000-180mhz-1mb", "default": true, "cpu-type": "R10000", "clock-hz": 180000000, "cache-mib": 1,
+    "prid": 2342,
+    "cpus-per-node": [2, 1],
+    "memory": {
+     "accepted-mib": [
+      64, 128, 192, 256, 320, 384, 448, 512, 576, 640, 704, 768, 832, 896, 1024, 1088, 1152, 1216, 1280, 1536, 1600,
+      1664, 2048
+     ],
+     "default-mib": 64
+    }
+   },
+   {
+    "id": "r10000-180mhz-2mb", "default": false, "cpu-type": "R10000", "clock-hz": 180000000, "cache-mib": 2,
+    "prid": 2342,
+    "cpus-per-node": [2, 1],
+    "memory": {
+     "accepted-mib": [
+      64, 128, 192, 256, 320, 384, 448, 512, 576, 640, 704, 768, 832, 896, 1024, 1088, 1152, 1216, 1280, 1536, 1600,
+      1664, 2048
+     ],
+     "default-mib": 64
+    }
+   },
+   {
+    "id": "r10000-225mhz-2mb", "default": false, "cpu-type": "R10000", "clock-hz": 225000000, "cache-mib": 2,
+    "prid": 2356,
+    "cpus-per-node": [2],
+    "memory": {
+     "accepted-mib": [
+      64, 128, 192, 256, 320, 384, 448, 512, 576, 640, 704, 768, 832, 896, 960, 1024, 1088, 1152, 1216, 1280, 1344,
+      1408, 1536, 1600, 1664, 1792, 2048
+     ],
+     "default-mib": 64
+    }
+   },
+   {
+    "id": "r12000-270mhz-4mb", "default": false, "cpu-type": "R12000", "clock-hz": 270000000, "cache-mib": 4,
+    "prid": 3619,
+    "cpus-per-node": [2],
+    "memory": {
+     "accepted-mib": [
+      64, 128, 192, 256, 320, 384, 448, 512, 576, 640, 704, 768, 832, 896, 960, 1024, 1088, 1152, 1216, 1280, 1344,
+      1408, 1536, 1600, 1664, 1792, 2048
+     ],
+     "default-mib": 64
+    }
+   }
+  ],
+  "modules": ["origin200-module", "origin200-gigachannel-module", "origin200-gigachannel-loopback-module"],
+  "usb-input": false, "hostid-source": "address",
+  "clock": {
+   "icount-shifts": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+   "icount-off": true, "default-rtc": "vm",
+   "rtc": ["host", "vm"],
+   "vm-needs-icount": false
+  },
+  "target": "mips64"
+ },
+ {
+  "name": "origin2000-deskside", "description": "SGI Origin 2000 deskside (IP27)",
+  "sizes": [
+   {"smp": 8, "nodes": 4},
+   {"smp": 4, "nodes": 4},
+   {"smp": 5, "nodes": 4},
+   {"smp": 6, "nodes": 4},
+   {"smp": 7, "nodes": 4},
+   {"smp": 2, "nodes": 1},
+   {"smp": 1, "nodes": 1},
+   {"smp": 4, "nodes": 2},
+   {"smp": 2, "nodes": 2},
+   {"smp": 3, "nodes": 2},
+   {"smp": 6, "nodes": 3},
+   {"smp": 3, "nodes": 3},
+   {"smp": 4, "nodes": 3},
+   {"smp": 5, "nodes": 3}
+  ],
+  "processors": [
+   {
+    "id": "r10000-180mhz-1mb", "default": true, "cpu-type": "R10000", "clock-hz": 180000000, "cache-mib": 1,
+    "prid": 2342,
+    "cpus-per-node": [2, 1],
+    "memory": {
+     "accepted-mib": [
+      64, 128, 192, 256, 320, 384, 448, 512, 576, 640, 704, 768, 832, 896, 960, 1024, 1088, 1152, 1216, 1280, 1344,
+      1408, 1472, 1536, 1600, 1664, 1728, 1792, 1856, 1920, 1984, 2048, 2112, 2176, 2240, 2304, 2368, 2432, 2496, 2560,
+      2624, 2688, 2752, 2816, 2880, 2944, 3072, 3136, 3200, 3264, 3328, 3584, 3648, 3712, 4096
+     ],
+     "default-mib": 256
+    }
+   }
+  ],
+  "modules": ["origin2000"],
+  "max-modules": 1,
+  "audio": {"device": "sgi-rad1-audio", "output": true, "input": true, "requires-product": "io6g"},
+  "usb-input": false, "hostid-source": "module",
+  "clock": {
+   "icount-shifts": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+   "icount-off": true, "default-rtc": "vm",
+   "rtc": ["host", "vm"],
+   "vm-needs-icount": false
+  },
+  "target": "mips64",
+  "builds": ["origin2000-deskside"]
+ },
+ {
+  "name": "origin2000-rack", "description": "SGI Origin 2000 rack module (IP27)",
+  "sizes": [
+   {"smp": 8, "nodes": 4},
+   {"smp": 4, "nodes": 4},
+   {"smp": 5, "nodes": 4},
+   {"smp": 6, "nodes": 4},
+   {"smp": 7, "nodes": 4},
+   {"smp": 2, "nodes": 1},
+   {"smp": 1, "nodes": 1},
+   {"smp": 4, "nodes": 2},
+   {"smp": 2, "nodes": 2},
+   {"smp": 3, "nodes": 2},
+   {"smp": 6, "nodes": 3},
+   {"smp": 3, "nodes": 3},
+   {"smp": 4, "nodes": 3},
+   {"smp": 5, "nodes": 3}
+  ],
+  "processors": [
+   {
+    "id": "r10000-180mhz-1mb", "default": true, "cpu-type": "R10000", "clock-hz": 180000000, "cache-mib": 1,
+    "prid": 2342,
+    "cpus-per-node": [2, 1],
+    "memory": {
+     "accepted-mib": [
+      64, 128, 192, 256, 320, 384, 448, 512, 576, 640, 704, 768, 832, 896, 960, 1024, 1088, 1152, 1216, 1280, 1344,
+      1408, 1472, 1536, 1600, 1664, 1728, 1792, 1856, 1920, 1984, 2048, 2112, 2176, 2240, 2304, 2368, 2432, 2496, 2560,
+      2624, 2688, 2752, 2816, 2880, 2944, 3072, 3136, 3200, 3264, 3328, 3584, 3648, 3712, 4096
+     ],
+     "default-mib": 256
+    }
+   }
+  ],
+  "modules": ["origin2000"],
+  "max-modules": 1,
+  "audio": {"device": "sgi-rad1-audio", "output": true, "input": true, "requires-product": "io6g"},
+  "usb-input": false, "hostid-source": "module",
+  "clock": {
+   "icount-shifts": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+   "icount-off": true, "default-rtc": "vm",
+   "rtc": ["host", "vm"],
+   "vm-needs-icount": false
+  },
+  "target": "mips64",
+  "builds": ["origin2000-rack"]
+ },
+ {
+  "name": "onyx2-deskside", "description": "SGI Onyx2 deskside (IP27), one InfiniteReality pipe",
+  "sizes": [
+   {"smp": 4, "nodes": 2},
+   {"smp": 2, "nodes": 2},
+   {"smp": 3, "nodes": 2},
+   {"smp": 2, "nodes": 1},
+   {"smp": 1, "nodes": 1}
+  ],
+  "processors": [
+   {
+    "id": "r10000-180mhz-1mb", "default": true, "cpu-type": "R10000", "clock-hz": 180000000, "cache-mib": 1,
+    "prid": 2342,
+    "cpus-per-node": [2, 1],
+    "memory": {
+     "accepted-mib": [
+      64, 128, 192, 256, 320, 384, 448, 512, 576, 640, 704, 768, 832, 896, 960, 1024, 1088, 1152, 1216, 1280, 1344,
+      1408, 1472, 1536, 1600, 1664, 1728, 1792, 1856, 1920, 1984, 2048, 2112, 2176, 2240, 2304, 2368, 2432, 2496, 2560,
+      2624, 2688, 2752, 2816, 2880, 2944, 3072, 3136, 3200, 3264, 3328, 3584, 3648, 3712, 4096
+     ],
+     "default-mib": 256
+    }
+   }
+  ],
+  "modules": ["onyx2"],
+  "max-modules": 1,
+  "audio": {"device": "sgi-rad1-audio", "output": true, "input": true},
+  "usb-input": false, "hostid-source": "module",
+  "clock": {
+   "icount-shifts": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+   "icount-off": true, "default-rtc": "vm",
+   "rtc": ["host", "vm"],
+   "vm-needs-icount": false
+  },
+  "target": "mips64",
+  "builds": ["onyx2-deskside"]
+ },
+ {
+  "name": "onyx2-rack", "description": "SGI Onyx2 rack (IP27), one InfiniteReality pipe",
+  "sizes": [
+   {"smp": 8, "nodes": 4},
+   {"smp": 4, "nodes": 4},
+   {"smp": 5, "nodes": 4},
+   {"smp": 6, "nodes": 4},
+   {"smp": 7, "nodes": 4},
+   {"smp": 2, "nodes": 1},
+   {"smp": 1, "nodes": 1},
+   {"smp": 4, "nodes": 2},
+   {"smp": 2, "nodes": 2},
+   {"smp": 3, "nodes": 2},
+   {"smp": 6, "nodes": 3},
+   {"smp": 3, "nodes": 3},
+   {"smp": 4, "nodes": 3},
+   {"smp": 5, "nodes": 3}
+  ],
+  "processors": [
+   {
+    "id": "r10000-180mhz-1mb", "default": true, "cpu-type": "R10000", "clock-hz": 180000000, "cache-mib": 1,
+    "prid": 2342,
+    "cpus-per-node": [2, 1],
+    "memory": {
+     "accepted-mib": [
+      64, 128, 192, 256, 320, 384, 448, 512, 576, 640, 704, 768, 832, 896, 960, 1024, 1088, 1152, 1216, 1280, 1344,
+      1408, 1472, 1536, 1600, 1664, 1728, 1792, 1856, 1920, 1984, 2048, 2112, 2176, 2240, 2304, 2368, 2432, 2496, 2560,
+      2624, 2688, 2752, 2816, 2880, 2944, 3072, 3136, 3200, 3264, 3328, 3584, 3648, 3712, 4096
+     ],
+     "default-mib": 256
+    }
+   }
+  ],
+  "modules": ["onyx2"],
+  "max-modules": 1,
+  "audio": {"device": "sgi-rad1-audio", "output": true, "input": true},
+  "usb-input": false, "hostid-source": "module",
+  "clock": {
+   "icount-shifts": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+   "icount-off": true, "default-rtc": "vm",
+   "rtc": ["host", "vm"],
+   "vm-needs-icount": false
+  },
+  "target": "mips64",
+  "builds": ["onyx2-rack"]
+ },
+ {
+  "name": "origin300", "description": "SGI Origin 300 (IP45)",
+  "sizes": [],
+  "processors": [
+   {
+    "id": "r14000-500mhz-2mb", "default": true, "cpu-type": "R14000", "clock-hz": 500000000, "cache-mib": 2,
+    "prid": 3876,
+    "cpus-per-node": [4, 2],
+    "memory": {"accepted-mib": [512], "default-mib": 512}
+   }
+  ],
+  "modules": ["origin300-module", "numalink-module", "pci-expansion-module"],
+  "usb-input": true, "hostid-source": "text",
+  "clock": {
+   "icount-shifts": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+   "icount-off": true, "default-rtc": "vm",
+   "rtc": ["host", "vm"],
+   "vm-needs-icount": false
+  },
+  "target": "mips64"
+ },
+ {
+  "name": "origin3200", "description": "SGI Origin 3200 (IP35)",
+  "sizes": [],
+  "processors": [
+   {
+    "id": "r12000-400mhz-8mb", "default": true, "cpu-type": "R12000", "clock-hz": 400000000, "cache-mib": 8,
+    "prid": 3637,
+    "cpus-per-node": [4, 2, 0],
+    "memory": {
+     "accepted-mib": [512, 1024, 1536, 2048, 2560, 3072, 3584, 4096, 4608, 5120, 5632, 6144, 6656, 7168, 8192],
+     "default-mib": 4096
+    }
+   },
+   {
+    "id": "r14000-500mhz-8mb", "default": false, "cpu-type": "R14000", "clock-hz": 500000000, "cache-mib": 8,
+    "prid": 3860,
+    "cpus-per-node": [4, 2, 0],
+    "memory": {
+     "accepted-mib": [512, 1024, 1536, 2048, 2560, 3072, 3584, 4096, 4608, 5120, 5632, 6144, 6656, 7168, 8192],
+     "default-mib": 4096
+    }
+   },
+   {
+    "id": "r14000-600mhz-8mb", "default": false, "cpu-type": "R14000", "clock-hz": 600000000, "cache-mib": 8,
+    "prid": 3876,
+    "cpus-per-node": [4, 2, 0],
+    "memory": {
+     "accepted-mib": [512, 1024, 1536, 2048, 2560, 3072, 3584, 4096, 4608, 5120, 5632, 6144, 6656, 7168, 8192],
+     "default-mib": 4096
+    }
+   },
+   {
+    "id": "r16000-800mhz-8mb", "default": false, "cpu-type": "R16000", "clock-hz": 800000000, "cache-mib": 8,
+    "cpus-per-node": [4, 2, 0],
+    "memory": {
+     "accepted-mib": [512, 1024, 1536, 2048, 2560, 3072, 3584, 4096, 4608, 5120, 5632, 6144, 6656, 7168, 8192],
+     "default-mib": 4096
+    }
+   }
+  ],
+  "modules": [
+   "c-brick", "cx-brick", "i-brick", "ix-brick", "p-brick", "px-brick", "x-brick", "v-brick", "n-brick", "g-brick",
+   "r-brick", "r-brick-six-port", "metarouter", "repeat-router"
+  ],
+  "usb-input": true, "hostid-source": "text",
+  "clock": {
+   "icount-shifts": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+   "icount-off": true, "default-rtc": "vm",
+   "rtc": ["host", "vm"],
+   "vm-needs-icount": false
+  },
+  "target": "mips64"
+ },
+ {
+  "name": "origin3400", "description": "SGI Origin 3400 (IP35)",
+  "sizes": [],
+  "processors": [
+   {
+    "id": "r12000-400mhz-8mb", "default": true, "cpu-type": "R12000", "clock-hz": 400000000, "cache-mib": 8,
+    "prid": 3637,
+    "cpus-per-node": [4, 2, 0],
+    "memory": {
+     "accepted-mib": [512, 1024, 1536, 2048, 2560, 3072, 3584, 4096, 4608, 5120, 5632, 6144, 6656, 7168, 8192],
+     "default-mib": 4096
+    }
+   },
+   {
+    "id": "r14000-500mhz-8mb", "default": false, "cpu-type": "R14000", "clock-hz": 500000000, "cache-mib": 8,
+    "prid": 3860,
+    "cpus-per-node": [4, 2, 0],
+    "memory": {
+     "accepted-mib": [512, 1024, 1536, 2048, 2560, 3072, 3584, 4096, 4608, 5120, 5632, 6144, 6656, 7168, 8192],
+     "default-mib": 4096
+    }
+   },
+   {
+    "id": "r14000-600mhz-8mb", "default": false, "cpu-type": "R14000", "clock-hz": 600000000, "cache-mib": 8,
+    "prid": 3876,
+    "cpus-per-node": [4, 2, 0],
+    "memory": {
+     "accepted-mib": [512, 1024, 1536, 2048, 2560, 3072, 3584, 4096, 4608, 5120, 5632, 6144, 6656, 7168, 8192],
+     "default-mib": 4096
+    }
+   },
+   {
+    "id": "r16000-800mhz-8mb", "default": false, "cpu-type": "R16000", "clock-hz": 800000000, "cache-mib": 8,
+    "cpus-per-node": [4, 2, 0],
+    "memory": {
+     "accepted-mib": [512, 1024, 1536, 2048, 2560, 3072, 3584, 4096, 4608, 5120, 5632, 6144, 6656, 7168, 8192],
+     "default-mib": 4096
+    }
+   }
+  ],
+  "modules": [
+   "c-brick", "cx-brick", "i-brick", "ix-brick", "p-brick", "px-brick", "x-brick", "v-brick", "n-brick", "g-brick",
+   "r-brick", "r-brick-six-port", "metarouter", "repeat-router"
+  ],
+  "usb-input": true, "hostid-source": "text",
+  "clock": {
+   "icount-shifts": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+   "icount-off": true, "default-rtc": "vm",
+   "rtc": ["host", "vm"],
+   "vm-needs-icount": false
+  },
+  "target": "mips64"
+ },
+ {
+  "name": "origin3800", "description": "SGI Origin 3800 (IP35)",
+  "sizes": [],
+  "processors": [
+   {
+    "id": "r12000-400mhz-8mb", "default": true, "cpu-type": "R12000", "clock-hz": 400000000, "cache-mib": 8,
+    "prid": 3637,
+    "cpus-per-node": [4, 2, 0],
+    "memory": {
+     "accepted-mib": [512, 1024, 1536, 2048, 2560, 3072, 3584, 4096, 4608, 5120, 5632, 6144, 6656, 7168, 8192],
+     "default-mib": 4096
+    }
+   },
+   {
+    "id": "r14000-500mhz-8mb", "default": false, "cpu-type": "R14000", "clock-hz": 500000000, "cache-mib": 8,
+    "prid": 3860,
+    "cpus-per-node": [4, 2, 0],
+    "memory": {
+     "accepted-mib": [512, 1024, 1536, 2048, 2560, 3072, 3584, 4096, 4608, 5120, 5632, 6144, 6656, 7168, 8192],
+     "default-mib": 4096
+    }
+   },
+   {
+    "id": "r14000-600mhz-8mb", "default": false, "cpu-type": "R14000", "clock-hz": 600000000, "cache-mib": 8,
+    "prid": 3876,
+    "cpus-per-node": [4, 2, 0],
+    "memory": {
+     "accepted-mib": [512, 1024, 1536, 2048, 2560, 3072, 3584, 4096, 4608, 5120, 5632, 6144, 6656, 7168, 8192],
+     "default-mib": 4096
+    }
+   },
+   {
+    "id": "r16000-800mhz-8mb", "default": false, "cpu-type": "R16000", "clock-hz": 800000000, "cache-mib": 8,
+    "cpus-per-node": [4, 2, 0],
+    "memory": {
+     "accepted-mib": [512, 1024, 1536, 2048, 2560, 3072, 3584, 4096, 4608, 5120, 5632, 6144, 6656, 7168, 8192],
+     "default-mib": 4096
+    }
+   }
+  ],
+  "modules": [
+   "c-brick", "cx-brick", "i-brick", "ix-brick", "p-brick", "px-brick", "x-brick", "v-brick", "n-brick", "g-brick",
+   "r-brick", "r-brick-six-port", "metarouter", "repeat-router"
+  ],
+  "usb-input": true, "hostid-source": "text",
+  "clock": {
+   "icount-shifts": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+   "icount-off": true, "default-rtc": "vm",
+   "rtc": ["host", "vm"],
+   "vm-needs-icount": false
+  },
+  "target": "mips64"
+ },
+ {
+  "name": "origin3900", "description": "SGI Origin 3900 (IP53 and IP59)",
+  "sizes": [],
+  "processors": [
+   {
+    "id": "r16000-700mhz-8mb", "default": true, "cpu-type": "R16000", "clock-hz": 700000000, "cache-mib": 8,
+    "cpus-per-node": [4, 0],
+    "memory": {"accepted-mib": [1024, 2048, 3072, 4096, 5120, 6144, 7168, 8192], "default-mib": 2048}
+   },
+   {
+    "id": "r16000-1000mhz-16mb", "default": false, "cpu-type": "R16000", "clock-hz": 1000000000, "cache-mib": 16,
+    "cpus-per-node": [4, 0],
+    "memory": {"accepted-mib": [1024, 2048, 3072, 4096, 5120, 6144, 7168, 8192], "default-mib": 2048}
+   }
+  ],
+  "modules": [
+   "c-brick", "cx-brick", "i-brick", "ix-brick", "p-brick", "px-brick", "x-brick", "v-brick", "n-brick", "g-brick",
+   "r-brick", "r-brick-six-port", "metarouter", "repeat-router"
+  ],
+  "usb-input": true, "hostid-source": "text",
+  "clock": {
+   "icount-shifts": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+   "icount-off": true, "default-rtc": "vm",
+   "rtc": ["host", "vm"],
+   "vm-needs-icount": false
+  },
+  "target": "mips64"
+ },
+ {
+  "name": "onyx3000", "description": "SGI Onyx 3000 (IP35), a V-brick",
+  "sizes": [],
+  "processors": [
+   {
+    "id": "r12000-400mhz-8mb", "default": true, "cpu-type": "R12000", "clock-hz": 400000000, "cache-mib": 8,
+    "prid": 3637,
+    "cpus-per-node": [4, 2, 0],
+    "memory": {
+     "accepted-mib": [512, 1024, 1536, 2048, 2560, 3072, 3584, 4096, 4608, 5120, 5632, 6144, 6656, 7168, 8192],
+     "default-mib": 4096
+    }
+   },
+   {
+    "id": "r14000-500mhz-8mb", "default": false, "cpu-type": "R14000", "clock-hz": 500000000, "cache-mib": 8,
+    "prid": 3860,
+    "cpus-per-node": [4, 2, 0],
+    "memory": {
+     "accepted-mib": [512, 1024, 1536, 2048, 2560, 3072, 3584, 4096, 4608, 5120, 5632, 6144, 6656, 7168, 8192],
+     "default-mib": 4096
+    }
+   },
+   {
+    "id": "r14000-600mhz-8mb", "default": false, "cpu-type": "R14000", "clock-hz": 600000000, "cache-mib": 8,
+    "prid": 3876,
+    "cpus-per-node": [4, 2, 0],
+    "memory": {
+     "accepted-mib": [512, 1024, 1536, 2048, 2560, 3072, 3584, 4096, 4608, 5120, 5632, 6144, 6656, 7168, 8192],
+     "default-mib": 4096
+    }
+   },
+   {
+    "id": "r16000-800mhz-8mb", "default": false, "cpu-type": "R16000", "clock-hz": 800000000, "cache-mib": 8,
+    "cpus-per-node": [4, 2, 0],
+    "memory": {
+     "accepted-mib": [512, 1024, 1536, 2048, 2560, 3072, 3584, 4096, 4608, 5120, 5632, 6144, 6656, 7168, 8192],
+     "default-mib": 4096
+    }
+   }
+  ],
+  "modules": [
+   "c-brick", "cx-brick", "i-brick", "ix-brick", "p-brick", "px-brick", "x-brick", "v-brick", "n-brick", "g-brick",
+   "r-brick", "r-brick-six-port", "metarouter", "repeat-router"
+  ],
+  "usb-input": true, "hostid-source": "text",
+  "clock": {
+   "icount-shifts": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+   "icount-off": true, "default-rtc": "vm",
+   "rtc": ["host", "vm"],
+   "vm-needs-icount": false
+  },
+  "target": "mips64"
+ },
+ {
+  "name": "onyx3400", "description": "SGI Onyx 3400 (IP35), two InfiniteReality3 pipes",
+  "sizes": [],
+  "processors": [
+   {
+    "id": "r12000-400mhz-8mb", "default": true, "cpu-type": "R12000", "clock-hz": 400000000, "cache-mib": 8,
+    "prid": 3637,
+    "cpus-per-node": [4, 2, 0],
+    "memory": {
+     "accepted-mib": [512, 1024, 1536, 2048, 2560, 3072, 3584, 4096, 4608, 5120, 5632, 6144, 6656, 7168, 8192],
+     "default-mib": 4096
+    }
+   },
+   {
+    "id": "r14000-500mhz-8mb", "default": false, "cpu-type": "R14000", "clock-hz": 500000000, "cache-mib": 8,
+    "prid": 3860,
+    "cpus-per-node": [4, 2, 0],
+    "memory": {
+     "accepted-mib": [512, 1024, 1536, 2048, 2560, 3072, 3584, 4096, 4608, 5120, 5632, 6144, 6656, 7168, 8192],
+     "default-mib": 4096
+    }
+   },
+   {
+    "id": "r14000-600mhz-8mb", "default": false, "cpu-type": "R14000", "clock-hz": 600000000, "cache-mib": 8,
+    "prid": 3876,
+    "cpus-per-node": [4, 2, 0],
+    "memory": {
+     "accepted-mib": [512, 1024, 1536, 2048, 2560, 3072, 3584, 4096, 4608, 5120, 5632, 6144, 6656, 7168, 8192],
+     "default-mib": 4096
+    }
+   },
+   {
+    "id": "r16000-800mhz-8mb", "default": false, "cpu-type": "R16000", "clock-hz": 800000000, "cache-mib": 8,
+    "cpus-per-node": [4, 2, 0],
+    "memory": {
+     "accepted-mib": [512, 1024, 1536, 2048, 2560, 3072, 3584, 4096, 4608, 5120, 5632, 6144, 6656, 7168, 8192],
+     "default-mib": 4096
+    }
+   }
+  ],
+  "modules": [
+   "c-brick", "cx-brick", "i-brick", "ix-brick", "p-brick", "px-brick", "x-brick", "v-brick", "n-brick", "g-brick",
+   "r-brick", "r-brick-six-port", "metarouter", "repeat-router"
+  ],
+  "usb-input": true, "hostid-source": "text",
+  "clock": {
+   "icount-shifts": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+   "icount-off": true, "default-rtc": "vm",
+   "rtc": ["host", "vm"],
+   "vm-needs-icount": false
+  },
+  "target": "mips64"
+ },
+ {
+  "name": "origin350", "description": "SGI Origin 350 (IP53 and IP59)",
+  "sizes": [{"smp": 4, "nodes": 1}],
+  "processors": [
+   {
+    "id": "r16000-700mhz-4mb", "default": true, "cpu-type": "R16000", "clock-hz": 700000000, "cache-mib": 4,
+    "prid": 3905,
+    "cpus-per-node": [4],
+    "memory": {"accepted-mib": [2048], "default-mib": 2048}
+   },
+   {
+    "id": "r16000-800mhz-8mb-rev22", "default": false, "cpu-type": "R16000", "clock-hz": 800000000, "cache-mib": 8,
+    "prid": 3906,
+    "cpus-per-node": [4],
+    "memory": {"accepted-mib": [2048], "default-mib": 2048}
+   },
+   {
+    "id": "r16000-1000mhz-16mb", "default": false, "cpu-type": "R16000", "clock-hz": 1000000000, "cache-mib": 16,
+    "cpus-per-node": [4],
+    "memory": {"accepted-mib": [2048], "default-mib": 2048}
+   }
+  ],
+  "modules": ["origin350"],
+  "max-modules": 1, "usb-input": false, "hostid-source": "text",
+  "clock": {
+   "icount-shifts": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+   "icount-off": true, "default-rtc": "vm",
+   "rtc": ["host", "vm"],
+   "vm-needs-icount": false
+  },
+  "target": "mips64",
+  "builds": ["origin350-ip53", "origin350-ip59"]
+ },
+ {
+  "name": "onyx350", "description": "SGI Onyx 350 (IP53 and IP59)",
+  "sizes": [{"smp": 4, "nodes": 1}],
+  "processors": [
+   {
+    "id": "r16000-800mhz-8mb", "default": true, "cpu-type": "R16000", "clock-hz": 800000000, "cache-mib": 8,
+    "cpus-per-node": [4],
+    "memory": {"accepted-mib": [8192], "default-mib": 8192}
+   },
+   {
+    "id": "r16000-1000mhz-16mb", "default": false, "cpu-type": "R16000", "clock-hz": 1000000000, "cache-mib": 16,
+    "cpus-per-node": [4],
+    "memory": {"accepted-mib": [8192], "default-mib": 8192}
+   }
+  ],
+  "modules": ["onyx350"],
+  "max-modules": 1, "usb-input": true, "hostid-source": "text",
+  "clock": {
+   "icount-shifts": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+   "icount-off": true, "default-rtc": "vm",
+   "rtc": ["host", "vm"],
+   "vm-needs-icount": false
+  },
+  "target": "mips64",
+  "builds": ["onyx350-ip53", "onyx350-ip59"]
+ },
+ {
+  "name": "onyx4", "description": "SGI Onyx4 (IP59)",
+  "sizes": [{"smp": 4, "nodes": 1}],
+  "processors": [
+   {
+    "id": "r16000-1000mhz-16mb", "default": true, "cpu-type": "R16000", "clock-hz": 1000000000, "cache-mib": 16,
+    "cpus-per-node": [4],
+    "memory": {"accepted-mib": [8192], "default-mib": 8192}
+   }
+  ],
+  "modules": ["onyx4"],
+  "max-modules": 1, "usb-input": false, "hostid-source": "text",
+  "clock": {
+   "icount-shifts": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+   "icount-off": true, "default-rtc": "vm",
+   "rtc": ["host", "vm"],
+   "vm-needs-icount": false
+  },
+  "target": "mips64",
+  "builds": ["onyx4"]
+ },
+ {
+  "name": "onyx4-g2", "description": "SGI Onyx4 (IP59) with a G2 graphics brick",
+  "sizes": [{"smp": 4, "nodes": 1}],
+  "processors": [
+   {
+    "id": "r16000-1000mhz-16mb", "default": true, "cpu-type": "R16000", "clock-hz": 1000000000, "cache-mib": 16,
+    "cpus-per-node": [4],
+    "memory": {"accepted-mib": [8192], "default-mib": 8192}
+   }
+  ],
+  "usb-input": false, "hostid-source": "text",
+  "clock": {
+   "icount-shifts": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+   "icount-off": true, "default-rtc": "vm",
+   "rtc": ["host", "vm"],
+   "vm-needs-icount": false
+  },
+  "target": "mips64",
+  "builds": ["onyx4-g2"]
+ },
+ {
+  "name": "tezro", "description": "SGI Tezro tower (IP53 and IP59)",
+  "sizes": [{"smp": 4, "nodes": 1}, {"smp": 2, "nodes": 1}, {"smp": 1, "nodes": 1}],
+  "processors": [
+   {
+    "id": "r16000-700mhz-4mb", "default": true, "cpu-type": "R16000", "clock-hz": 700000000, "cache-mib": 4,
+    "prid": 3905,
+    "cpus-per-node": [4, 2, 1],
+    "memory": {"accepted-mib": [4096], "default-mib": 4096}
+   },
+   {
+    "id": "r16000-800mhz-4mb-rev22", "default": false, "cpu-type": "R16000", "clock-hz": 800000000, "cache-mib": 4,
+    "prid": 3906,
+    "cpus-per-node": [4],
+    "memory": {"accepted-mib": [4096], "default-mib": 4096}
+   },
+   {
+    "id": "r16000-800mhz-8mb-rev22", "default": false, "cpu-type": "R16000", "clock-hz": 800000000, "cache-mib": 8,
+    "prid": 3906,
+    "cpus-per-node": [4],
+    "memory": {"accepted-mib": [4096], "default-mib": 4096}
+   },
+   {
+    "id": "r16000-1000mhz-16mb", "default": false, "cpu-type": "R16000", "clock-hz": 1000000000, "cache-mib": 16,
+    "cpus-per-node": [4, 2],
+    "memory": {"accepted-mib": [4096], "default-mib": 4096}
+   }
+  ],
+  "modules": ["tezro"],
+  "max-modules": 1, "usb-input": false, "hostid-source": "text",
+  "clock": {
+   "icount-shifts": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+   "icount-off": true, "default-rtc": "vm",
+   "rtc": ["host", "vm"],
+   "vm-needs-icount": false
+  },
+  "target": "mips64",
+  "builds": ["tezro-ip53", "tezro-one-processor", "tezro-ip59"]
+ },
+ {
+  "name": "tezro-rack", "description": "SGI Tezro rack (IP53 and IP59)",
+  "sizes": [{"smp": 1, "nodes": 1}, {"smp": 2, "nodes": 1}, {"smp": 4, "nodes": 1}],
+  "processors": [
+   {
+    "id": "r16000-700mhz-4mb", "default": true, "cpu-type": "R16000", "clock-hz": 700000000, "cache-mib": 4,
+    "prid": 3905,
+    "cpus-per-node": [4, 2, 1],
+    "memory": {"accepted-mib": [4096], "default-mib": 4096}
+   },
+   {
+    "id": "r16000-800mhz-4mb-rev22", "default": false, "cpu-type": "R16000", "clock-hz": 800000000, "cache-mib": 4,
+    "prid": 3906,
+    "cpus-per-node": [4],
+    "memory": {"accepted-mib": [4096], "default-mib": 4096}
+   },
+   {
+    "id": "r16000-800mhz-8mb-rev22", "default": false, "cpu-type": "R16000", "clock-hz": 800000000, "cache-mib": 8,
+    "prid": 3906,
+    "cpus-per-node": [4],
+    "memory": {"accepted-mib": [4096], "default-mib": 4096}
+   },
+   {
+    "id": "r16000-1000mhz-16mb", "default": false, "cpu-type": "R16000", "clock-hz": 1000000000, "cache-mib": 16,
+    "cpus-per-node": [4, 2],
+    "memory": {"accepted-mib": [4096], "default-mib": 4096}
+   }
+  ],
+  "modules": ["tezro"],
+  "max-modules": 1, "usb-input": false, "hostid-source": "text",
+  "clock": {
+   "icount-shifts": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+   "icount-off": true, "default-rtc": "vm",
+   "rtc": ["host", "vm"],
+   "vm-needs-icount": false
+  },
+  "target": "mips64",
+  "builds": ["tezro-rack-ip53", "tezro-rack-ip59"]
+ },
+ {
+  "name": "altix330", "description": "SGI Altix 330 (IP67)",
+  "sizes": [{"smp": 1, "nodes": 1}, {"smp": 2, "nodes": 1}],
+  "processors": [
+   {
+    "id": "madison-1600-3m", "default": true, "cpu-type": "madison-1600-3m", "clock-hz": 1600000000, "cache-mib": 3,
+    "cpus-per-node": [2, 1],
+    "memory": {"accepted-mib": [2048], "default-mib": 2048}
+   }
+  ],
+  "usb-input": false, "hostid-source": "address",
+  "clock": {"icount-shifts": [], "icount-off": true, "default-rtc": "host", "rtc": ["host"], "vm-needs-icount": false},
+  "target": "ia64",
+  "builds": ["altix330"]
+ },
+ {
+  "name": "altix350", "description": "SGI Altix 350 (IP57)",
+  "sizes": [],
+  "processors": [
+   {
+    "id": "madison-1600-3m", "default": true, "cpu-type": "madison-1600-3m", "clock-hz": 1600000000, "cache-mib": 3,
+    "cpus-per-node": [2, 1],
+    "memory": {"accepted-mib": [2048], "default-mib": 2048}
+   }
+  ],
+  "modules": ["altix350-module", "altix350-router"],
+  "usb-input": false, "hostid-source": "address",
+  "clock": {"icount-shifts": [], "icount-off": true, "default-rtc": "host", "rtc": ["host"], "vm-needs-icount": false},
+  "target": "ia64"
+ },
+ {
+  "name": "altix3000", "description": "SGI Altix 3300 (IP41), one C-brick and one IX-brick",
+  "sizes": [{"smp": 4, "nodes": 2}],
+  "processors": [
+   {
+    "id": "madison-1600-3m", "default": true, "cpu-type": "madison-1600-3m", "clock-hz": 1600000000, "cache-mib": 3,
+    "cpus-per-node": [2],
+    "memory": {"accepted-mib": [2048], "default-mib": 2048}
+   }
+  ],
+  "usb-input": false, "hostid-source": "address",
+  "clock": {"icount-shifts": [], "icount-off": true, "default-rtc": "host", "rtc": ["host"], "vm-needs-icount": false},
+  "target": "ia64",
+  "builds": ["altix3300"]
+ },
+ {
+  "name": "prism", "description": "SGI Prism, a base module and an XG2N graphics module",
+  "sizes": [{"smp": 4, "nodes": 2}],
+  "processors": [
+   {
+    "id": "madison-1600-3m", "default": true, "cpu-type": "madison-1600-3m", "clock-hz": 1600000000, "cache-mib": 3,
+    "cpus-per-node": [2],
+    "memory": {"accepted-mib": [2048], "default-mib": 2048}
+   }
+  ],
+  "usb-input": false, "hostid-source": "address",
+  "clock": {"icount-shifts": [], "icount-off": true, "default-rtc": "host", "rtc": ["host"], "vm-needs-icount": false},
+  "target": "ia64",
+  "builds": ["prism-power"]
+ },
+ {
+  "name": "magnum", "description": "MIPS Magnum R4000 (Jazz)",
+  "sizes": [{"smp": 1, "nodes": 1}],
+  "processors": [
+   {
+    "id": "r4000-100mhz", "default": true, "cpu-type": "R4000", "clock-hz": 100000000, "cache-mib": 0,
+    "cpus-per-node": [1],
+    "memory": {"accepted-mib": [64, 128, 192], "default-mib": 128}
+   }
+  ],
+  "usb-input": false, "hostid-source": "none",
+  "clock": {
+   "icount-shifts": [],
+   "icount-off": true, "default-rtc": "host",
+   "rtc": ["host", "vm"],
+   "vm-needs-icount": false
+  },
+  "target": "mips64el",
+  "builds": ["magnum"]
  }
 ]

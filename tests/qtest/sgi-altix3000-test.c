@@ -51,7 +51,7 @@
 #define IX_BOTTOM 12
 #define IX_TOP 13
 #define IX_MIDDLE 15
-#define MACHINE "altix3000,topology=altix3300,nodes=2"
+#define MACHINE "altix3000,nodes=2"
 #define SIZES "-smp 4 " SGI_UNRESERVED_RAM("4096M")
 
 static char *flash_path[2];
@@ -553,7 +553,7 @@ static void test_pic_error_interrupt_host(void)
 }
 
 /* The 3700 Bx2: a CR-brick of four nodes and two routers; XIO on nodes 1, 3. */
-#define BX2_MACHINE "altix3000,topology=altix3700bx2,nodes=4"
+#define BX2_MACHINE "altix3700bx2"
 #define BX2_SIZES "-smp 8 " SGI_UNRESERVED_RAM("8192M")
 #define BX2_BRICK_TYPE 0x40
 #define ROUTER_PART 0x239
@@ -968,25 +968,16 @@ static void test_refusals(void)
                          "NUMA is not supported by this machine-type");
     expect_startup_error("altix3000", "-m 2G",
                          "the machine requires exactly 4 GiB RAM");
-    expect_startup_error("altix3000,topology=altix350", "",
-                         "topology 'altix350' is not supported");
     expect_startup_error("altix3000,nodes=3", "",
-                         "nodes=3 is not supported");
+                         "altix3000 takes 2 node boards, not 3");
     expect_startup_error("altix3000,nodes=0", "",
-                         "nodes=0 is not supported");
-    expect_startup_error("altix3000,topology=altix3700bx2,nodes=2",
-                         "-smp 8 " SGI_UNRESERVED_RAM("8192M"),
-                         "nodes=2 is not supported; the altix3700bx2 "
-                         "topology has 4 nodes");
-    expect_startup_error("altix3000,topology=altix3700bx2", "-smp 8",
+                         "nodes must be at least 1");
+    expect_startup_error("altix3700bx2", "-m 4G",
                          "the machine requires exactly 8 GiB RAM");
-    expect_startup_error("altix3000,topology=altix3700bx2",
-                         SGI_UNRESERVED_RAM("8192M"),
-                         "the altix3700bx2 topology requires -smp 8");
+    expect_startup_error("altix3700bx2", "-smp 4",
+                         "Invalid SMP CPUs 4");
     expect_startup_error("altix3000", "-smp 8",
-                         "the altix3300 topology requires -smp 4");
-    expect_startup_error("altix3000,topology=altix3000", "",
-                         "topology 'altix3000' is not supported");
+                         "The max CPUs supported by machine 'altix3000' is 4");
     /* Outside qtest a bare machine is refused: it has no PROM. */
     expect_startup_error("altix3000", "",
                          "bind node0-flash and node1-flash");
@@ -1006,7 +997,7 @@ static void test_refusals(void)
                          "both name 'node0-flash'");
     g_clear_pointer(&args, g_free);
     expect_startup_error("altix3000", "-smp 2",
-                         "Invalid SMP CPUs 2");
+                         "altix3000 takes 4 processors, not 2");
     /* A third and fourth store are the Bx2's: the 3300 has no node3-flash. */
     args = g_strdup_printf("-blockdev driver=raw,node-name=node3-flash,"
                            "file.driver=file,file.filename=%s", flash_path[0]);
@@ -1018,9 +1009,9 @@ static void test_refusals(void)
                            " -blockdev driver=raw,"
                            "node-name=node0-flash,file.driver=file,"
                            "file.filename=%s", flash_path[0]);
-    expect_startup_error("altix3000,topology=altix3700bx2,"
+    expect_startup_error("altix3700bx2,"
                          "node0-flash=node0-flash", args,
-                         "topology is not in the catalogue");
+                         "altix3700bx2 is not in the catalogue");
     g_clear_pointer(&args, g_free);
 }
 

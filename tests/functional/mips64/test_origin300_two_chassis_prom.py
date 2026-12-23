@@ -4,8 +4,7 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 """Two Origin 300 chassis joined by one NUMAlink cable, each with its own
-four processors, boot flash, identity records and L1
-(topology=origin300-two-chassis). Each chassis's stock IP35 PROM runs from
+four processors, boot flash, identity records and L1. Each chassis's stock IP35 PROM runs from
 its own flash; the PROMs find each other through NUMAlink discovery, the
 master reports "8 CPUs on 2 nodes found" and "ALL DIAGS PASSED" and
 reaches the System Maintenance Menu on its console, while the slave

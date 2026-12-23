@@ -215,9 +215,9 @@ static uint64_t bql_acquisitions(QTestState *s)
     return total;
 }
 
-#define PAIR_ARGS "-M origin300,topology=origin300-two-chassis -cpu R14000 " \
+#define PAIR_ARGS "-M origin300,nodes=2 -cpu R14000 " \
                   "-smp 4 -m 1024 -accel tcg,thread=multi -no-shutdown -S"
-#define ROUTED_ARGS "-M origin3000,topology=origin3400 -cpu R12000 -smp 16 " \
+#define ROUTED_ARGS "-M origin3400 -cpu R12000 -smp 16 " \
                     SGI_UNRESERVED_RAM("16384M") " -accel tcg,thread=multi " \
                     "-no-shutdown -S"
 #define LB_LOCAL (BEDROCK_LOCAL + BEDROCK_LB)
@@ -441,7 +441,7 @@ static void test_polled_read_lock(const void *data)
     if (r->routed) {
         g_autofree char *quoted = g_shell_quote(prom);
 
-        s = qtest_initf("-M origin3000,topology=origin3400,poll-sleep=%s "
+        s = qtest_initf("-M origin3400,poll-sleep=%s "
                         "-cpu R12000 -smp 16 " SGI_UNRESERVED_RAM("16384M")
                         " -bios %s -accel tcg,thread=multi -no-shutdown -S",
                         r->poll_sleep ? "on" : "off", quoted);

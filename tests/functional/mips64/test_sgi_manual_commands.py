@@ -118,6 +118,12 @@ class SgiManualCommands(QemuBaseTest):
                                           self.catalogue)))
         self.fail_with(problems)
 
+    def test_the_pages_have_what_qemu_says(self):
+        self.assertEqual(json.loads(rd.CONFIGURATIONS.read_text()),
+                         rd.capture(self.qemu_bin),
+                         'run scripts/sgi_model/running_doc.py '
+                         'qemu-system-mips64')
+
     @staticmethod
     def is_ip32(machine):
         """True for the O2s, which these tests leave out for now."""
@@ -131,12 +137,10 @@ class SgiManualCommands(QemuBaseTest):
         self.fail_with([f'-M help lists no {p}' for p in missing])
 
     def refusal(self, machine, extra, directory):
-        """QEMU's complaint when the machine's default selection is
-        started with extra arguments, or None if it started."""
-        options = rd.selection(
-            rd.default_configuration(self.catalogue, machine))
+        """QEMU's complaint when the machine is started with extra
+        arguments, or None if it started."""
         done = subprocess.run(
-            [self.qemu_bin, '-M', options, '-bios', 'ip35prom.img',
+            [self.qemu_bin, '-M', machine, '-bios', 'ip35prom.img',
              *extra, '-display', 'none', '-monitor', 'none', '-S',
              '-qmp', 'stdio', '-serial', 'null'],
             cwd=directory, input=QMP_SCRIPT, capture_output=True,
@@ -144,8 +148,7 @@ class SgiManualCommands(QemuBaseTest):
         return None if self.status(done) == 'prelaunch' else done.stderr
 
     def test_the_refusals_the_pages_state(self):
-        """The pages say every machine refuses -kernel, and that a machine
-        with no default topology refuses a launch without topology=. The
+        """The pages say every machine refuses -kernel. The
         O2 refuses -kernel too, but this test leaves it out for now."""
         problems = []
         with tempfile.TemporaryDirectory(dir=self.workdir) as tmp:
@@ -159,15 +162,6 @@ class SgiManualCommands(QemuBaseTest):
                 if not said or '-kernel' not in said:
                     problems.append(f'{machine} did not refuse -kernel: '
                                     f'{said}')
-                if not rd.default_topology(self.catalogue, machine):
-                    done = subprocess.run(
-                        [self.qemu_bin, '-M', machine, '-bios',
-                         'ip35prom.img', '-display', 'none', '-S'],
-                        cwd=directory, capture_output=True, text=True,
-                        timeout=60)
-                    if done.returncode == 0 or 'topology' not in done.stderr:
-                        problems.append(f'{machine} started without '
-                                        'topology=')
         self.fail_with(problems)
 
 

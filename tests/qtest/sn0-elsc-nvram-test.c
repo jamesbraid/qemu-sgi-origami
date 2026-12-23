@@ -359,7 +359,7 @@ static void test_two_module_stores(const void *data)
     image[NVRAM_MODULE] = 9;
     store_create(&first, NULL);
     store_create(&second, image);
-    qts = qtest_initf("-M origin200,topology=origin200-dual,nodes=2,"
+    qts = qtest_initf("-M origin200,nodes=2,"
                       "module0-nvram=a,module1-nvram=b -smp 4 -m 128M "
                       "-blockdev driver=raw,node-name=a,file.driver=file,"
                       "file.filename=%s "
@@ -390,7 +390,7 @@ static void test_two_module_stores(const void *data)
  */
 static void test_slave_module_store_seed(const void *data)
 {
-    QTestState *qts = qtest_init("-M origin200,topology=origin200-dual,"
+    QTestState *qts = qtest_init("-M origin200,nodes=2,"
                                  "nodes=2 -smp 4 -m 128M");
 
     hub_cpu = 2;

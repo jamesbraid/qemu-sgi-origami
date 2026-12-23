@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 sgi-replay 3
 head sgi-mgras
-machine -M origin2000,topology=origin2000-deskside,nodes=1 -smp 2 -m 256M -device sgi-mgras,slot=io3
+machine -M origin2000-deskside,nodes=1 -smp 2 -m 256M -device sgi-mgras,slot=io3
 # dma-image-transfer.replay with the page table's control word naming XIO
 # widget 9 (bits 19:16), so the table and the pixels are fetched through
 # the fabric by the engine's own thread. The two source bytes are colour

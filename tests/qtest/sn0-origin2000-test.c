@@ -1989,8 +1989,8 @@ static void test_missing_firmware(void)
     };
 
     /* A normal launch must fail; qtest deliberately permits empty flash. */
-    assert_launch_rejected(args, "origin2000: no boot PROM: pass -bios, or "
-                                 "bind node<N>-flash for every node");
+    assert_launch_rejected(args, "origin2000-rack: no boot PROM: pass -bios, "
+                                 "or bind node<N>-flash for every node");
 }
 
 static void test_flash_fixture_isolation(void)
@@ -2638,7 +2638,7 @@ static void test_xbow_absent_links(void)
 static void test_onyx2_deskside_machine_restart(void)
 {
     QTestState *qts = qtest_init(
-        "-M onyx2,topology=onyx2-deskside -smp 4 -m 128M -display none");
+        "-M onyx2-deskside -smp 4 -m 128M -display none");
     SgiWait w;
 
     for (unsigned int node = 0; node < 2; node++) {

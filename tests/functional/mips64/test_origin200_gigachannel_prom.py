@@ -4,12 +4,12 @@
 # cabinet, and on the same converted module in loopback
 #
 # SPDX-License-Identifier: BSD-3-Clause
-"""On QEMU's origin200-gigachannel topology, the stock IP27 PROM 6.156
+"""On an Origin 200 with a GIGAchannel cabinet, the stock IP27 PROM 6.156
 prints the XBOX load line and loads the supplied BASEIO PROM image from
 the cabinet flash. The test checks the flash build's BASEIO PROM banner
 and passing diagnostics. Without a flash image, it checks the XBOX load
 line, a bus error in the flash window, a retry from the internal copy,
-and passing diagnostics. On the loopback topology, it checks the plain
+and passing diagnostics. On the loopback module, it checks the plain
 load line and passing diagnostics.
 """
 
@@ -35,12 +35,13 @@ PROM_SHA256 = (
 
 class _Origin200GigachannelProm:
 
-    def launch(self, topology, smp, mem, *extra):
+    def launch(self, module, smp, mem, *extra):
         prom = self.ASSET_FIRMWARE.fetch()
 
         self.set_machine('origin200')
         self.vm.set_console()
-        self.vm.set_machine(f'origin200,topology={topology},debug-leds=off')
+        self.vm.set_machine(f'origin200,modules.0.type={module},'
+                            'modules.0.at=1,debug-leds=off')
         self.vm.add_args('-accel', 'tcg,thread=multi', '-smp', str(smp),
                          '-m', mem, '-bios', str(prom), *extra)
         launch_paused(self.vm)
@@ -63,7 +64,7 @@ class Origin200GigachannelPromFlash(_Origin200GigachannelProm,
             part.write(contents)
             part.write(b'\xff' * (BASEIO_FLASH_SIZE - len(contents)))
 
-        self.launch('origin200-gigachannel', 2, '128M', '-drive',
+        self.launch('origin200-gigachannel-module', 2, '128M', '-drive',
                     f'if=none,id=sgi-gigachannel-flash0,file={flash},'
                     'format=raw')
         wait_for_console_pattern(
@@ -84,7 +85,7 @@ class Origin200GigachannelProm(_Origin200GigachannelProm,
 
     @skipIfMissingEnv('QEMU_TEST_SGI_ASSET_DIR')
     def test_cabinet_takes_the_xbox_path(self):
-        self.launch('origin200-gigachannel', 2, '128M')
+        self.launch('origin200-gigachannel-module', 2, '128M')
         wait_for_console_pattern(
             self, 'Loading BASEIO prom from XBOX Flashprom',
             failure_message='resulted in an exception')
@@ -95,7 +96,7 @@ class Origin200GigachannelProm(_Origin200GigachannelProm,
 
     @skipIfMissingEnv('QEMU_TEST_SGI_ASSET_DIR')
     def test_loopback_takes_the_plain_path(self):
-        self.launch('origin200-gigachannel-loopback', 1, '64M')
+        self.launch('origin200-gigachannel-loopback-module', 1, '64M')
         wait_for_console_pattern(self, 'Loading BASEIO prom ....',
                                  failure_message='XBOX')
         wait_for_console_pattern(self, 'ALL DIAGS PASSED')

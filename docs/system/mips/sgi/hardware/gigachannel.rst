@@ -6,8 +6,9 @@
 GIGAchannel: XIO expansion cabinet
 ==================================
 
-Used in :ref:`sgi-ip27` (the Origin 200, ``origin200-gigachannel`` and
-``origin200-gigachannel-loopback`` topologies).
+Used in :ref:`sgi-ip27` (the Origin 200, with the
+``origin200-gigachannel-module`` and
+``origin200-gigachannel-loopback-module`` modules).
 
 .. seealso::
 
@@ -21,9 +22,10 @@ conversion the module's own :term:`Hub` reaches its own IP29 Bridge only through
 cabinet's Crossbow. The node cannot boot without either the cabinet or a
 loopback cable :src:`007-3708-002 pp. 19-24, 63`.
 
-QEMU builds the cabinet for ``-M origin200,topology=origin200-gigachannel``
-and the converted module without a cabinet for
-``topology=origin200-gigachannel-loopback`` (:ref:`sgi-sn-gigachannel`).
+QEMU builds the cabinet for
+``-M origin200,modules.0.type=origin200-gigachannel-module,modules.0.at=1``
+and the converted module without a cabinet for the type
+``origin200-gigachannel-loopback-module`` (:ref:`sgi-sn-gigachannel`).
 The cabinet's own I/O is the type ``sgi-gigachannel`` in
 ``hw/mips/sgi/board-gigachannel.c``: a Bridge at widget revision 4, the
 board record firmware reads from it, a BASEIO :term:`PROM` flash part and one

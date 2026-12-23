@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
  * Launch every machine query-sgi-machines describes from its description
- * alone: each topology, population and processor, with its stores and
- * memory. All launches use -nodefaults. A topology with
+ * alone: each size and processor, with its stores and
+ * memory. All launches use -nodefaults. A machine with
  * graphics slots is launched again with a pipe in its first slot and the
  * graphics record's machine-properties. A required input the description
  * omits fails here, as does an unlisted SCSI adapter the machine builds.
@@ -23,7 +23,7 @@ static char *directory;
 
 typedef struct Launch {
     QDict *configuration;
-    /* With a pipe from the topology's graphics record. */
+    /* With a pipe from the machine's graphics record. */
     bool pipe;
     /*
      * With a backend on every listed network, each by a -net nic naming
@@ -69,41 +69,31 @@ static void append_properties(GString *out, QList *properties)
 }
 
 /*
- * The first slot of @graphics that exists at @nodes, and the -device for
- * its first family's first product, which takes every setting's default.
+ * The -device for the first slot of @graphics and its first family's first
+ * product, which takes every setting's default.
  */
-static char *first_pipe(QDict *graphics, int64_t nodes)
+static char *first_pipe(QDict *graphics)
 {
-    const QListEntry *e;
+    QDict *slot = qobject_to(QDict, qlist_peek(
+        qdict_get_qlist(graphics, "slots")));
+    QDict *family = qobject_to(QDict, qlist_peek(
+        qdict_get_qlist(slot, "families")));
+    QDict *product = qobject_to(QDict, qlist_peek(
+        qdict_get_qlist(family, "products")));
+    GString *device = g_string_new(qdict_get_str(family, "device"));
 
-    QLIST_FOREACH_ENTRY(qdict_get_qlist(graphics, "slots"), e) {
-        QDict *slot = qobject_to(QDict, qlist_entry_obj(e));
-        QDict *requires = qdict_get_qdict(slot, "requires");
-        QDict *family = qobject_to(QDict, qlist_peek(
-            qdict_get_qlist(slot, "families")));
-        QDict *product = qobject_to(QDict, qlist_peek(
-            qdict_get_qlist(family, "products")));
-        GString *device;
-
-        if (requires && qdict_haskey(requires, "min-nodes") &&
-            qdict_get_int(requires, "min-nodes") > nodes) {
-            continue;
-        }
-        device = g_string_new(qdict_get_str(family, "device"));
-        append_properties(device, qdict_get_qlist(slot, "placement"));
-        g_string_append_printf(device, ",product=%s",
-                               qdict_get_str(product, "product"));
-        return g_string_free(device, false);
-    }
-    return NULL;
+    append_properties(device, qdict_get_qlist(slot, "placement"));
+    g_string_append_printf(device, ",product=%s",
+                           qdict_get_str(product, "product"));
+    return g_string_free(device, false);
 }
 
 /* A -device for each board slot's first product, placed as listed. */
-static void append_board_cards(GPtrArray *args, QDict *topology)
+static void append_board_cards(GPtrArray *args, QDict *found)
 {
     const QListEntry *e;
 
-    QLIST_FOREACH_ENTRY(qdict_get_qlist(topology, "board-slots"), e) {
+    QLIST_FOREACH_ENTRY(qdict_get_qlist(found, "board-slots"), e) {
         QDict *slot = qobject_to(QDict, qlist_entry_obj(e));
         QDict *product = qobject_to(QDict, qlist_peek(
             qdict_get_qlist(slot, "products")));
@@ -437,13 +427,13 @@ static void test_launch(const void *opaque)
 {
     const Launch *l = opaque;
     QDict *o = l->configuration;
-    QDict *topology = qdict_get_qdict(o, "topology");
+    QDict *found = qdict_get_qdict(o, "configuration");
     int64_t nodes = qdict_get_int(o, "nodes");
-    QDict *graphics = qdict_get_qdict(topology, "graphics");
+    QDict *graphics = qdict_get_qdict(found, "graphics");
     QDict *machine_properties = graphics ?
         qdict_get_qdict(graphics, "machine-properties") : NULL;
     QDict *firmware = qobject_to(QDict, qlist_peek(
-        qdict_get_qlist(topology, "firmware")));
+        qdict_get_qlist(found, "firmware")));
     const char *rom_property = qdict_get_try_str(firmware, "property");
     bool prom_stored = false;
     /*
@@ -452,7 +442,8 @@ static void test_launch(const void *opaque)
      * whatever the description says.
      */
     bool mediaio = l->pipe &&
-                   g_str_equal(qdict_get_str(o, "machine"), "origin2000");
+                   g_str_has_prefix(qdict_get_str(o, "machine"),
+                                    "origin2000");
     g_autoptr(GString) machine = g_string_new(
         qdict_get_str(o, "options"));
     g_autoptr(GPtrArray) args = g_ptr_array_new_with_free_func(g_free);
@@ -492,7 +483,7 @@ static void test_launch(const void *opaque)
         g_ptr_array_add(files, path);
     }
     if (l->pipe) {
-        char *device = first_pipe(graphics, nodes);
+        char *device = first_pipe(graphics);
 
         g_assert_nonnull(device);
         if (machine_properties) {
@@ -555,7 +546,7 @@ static void test_launch(const void *opaque)
         append_scsi_targets(args, o);
     }
     if (l->board_card) {
-        append_board_cards(args, topology);
+        append_board_cards(args, found);
     }
     g_ptr_array_add(args, NULL);
 
@@ -896,8 +887,8 @@ static void run_launch(const void *opaque)
 /* Representative machines for quick runs; thorough tests every one. */
 static const char * const quick_ids[] = {
     "fuel.1",
-    "indigo-ip12.1",
-    "indigo-ip20.1",
+    "indigo.1.r3000a-33-0m",
+    "indigo.1.r4000-100-1m",
     "o2.1.r12000-400mhz-2mb",
     "o2.1.r5000-200mhz-1mb",
     "o2plus.1.r12000-400mhz-2mb",
@@ -905,21 +896,21 @@ static const char * const quick_ids[] = {
     "octane2.2",
     "onyx2-deskside.1",
     "onyx2-rack.2-2-2-2",
-    "onyx350-ip53.4",
+    "onyx350.4.r16000-800mhz-8mb",
     "onyx4-g2.4",
-    "origin200-dual.2-2.r10000-180mhz-1mb",
-    "origin200-gigachannel.2.r10000-180mhz-1mb",
+    "origin200.2-2.r10000-180mhz-1mb",
+    "origin200-gigachannel",
     "origin2000-deskside.1",
     "origin2000-rack.2-2-2-2",
     "origin300.2",
-    "origin300-numalink-pci-expansion.2-2",
-    "origin350-ip59.4",
-    "tezro-ip53.4.r16000-700mhz-4mb",
+    "origin300-numalink-pci-expansion",
+    "origin350.4.r16000-1000mhz-16mb",
+    "tezro.4.r16000-700mhz-4mb",
     "onyx3000.4-4.r12000-400mhz-8mb",
-    "onyx3400-ir.4-4-4-4",
-    "origin3200-two-ibricks.4-4",
-    "origin3400-two-partitions.4-4",
-    "origin3900-ip53.4-4-4-4",
+    "onyx3400.4-4-4-4.r12000-400mhz-8mb",
+    "origin3200-two-ibricks",
+    "origin3400-two-partitions",
+    "origin3900.4-4-4-4.r16000-700mhz-8mb",
 };
 
 static bool id_is_quick(const char *id)
@@ -942,7 +933,8 @@ static void add_launch(const char *path, Launch *l,
 int main(int argc, char **argv)
 {
     g_autoptr(GHashTable) seen = g_hash_table_new(g_str_hash, g_str_equal);
-    g_autoptr(GHashTable) piped = g_hash_table_new(g_str_hash, g_str_equal);
+    g_autoptr(GHashTable) piped = g_hash_table_new_full(
+        g_str_hash, g_str_equal, g_free, NULL);
     g_autoptr(GHashTable) o2_mem_tested =
         g_hash_table_new(g_str_hash, g_str_equal);
     g_autoptr(GPtrArray) launches = g_ptr_array_new_with_free_func(g_free);
@@ -959,14 +951,15 @@ int main(int argc, char **argv)
     qtest_quit(qts);
 
     /*
-     * A pipe goes in once per topology, on its first configuration: what a
-     * pipe needs is the topology's, not the population's.
+     * A pipe goes in once per machine and processor: what a pipe needs does
+     * not change with the size.
      */
     QLIST_FOREACH_ENTRY(configurations, e) {
         QDict *o = qobject_to(QDict, qlist_entry_obj(e));
         const char *id = qdict_get_str(o, "id");
-        QDict *described = qdict_get_qdict(o, "topology");
-        const char *topology = qdict_get_str(described, "name");
+        g_autofree char *kind = g_strdup_printf("%s %s",
+            qdict_get_str(o, "name"),
+            qdict_get_str(qdict_get_qdict(o, "processor"), "id"));
         const char *type = qdict_get_str(o, "machine");
         QDict *graphics;
         bool is_o2;
@@ -980,12 +973,11 @@ int main(int argc, char **argv)
         Launch *base = g_new0(Launch, 1);
         g_autofree char *base_path = NULL;
 
-        graphics = qdict_get_qdict(described, "graphics");
+        graphics = qdict_get_qdict(qdict_get_qdict(o, "configuration"),
+                                   "graphics");
         base->configuration = o;
-        if (graphics && !g_hash_table_contains(piped, topology)) {
-            g_hash_table_add(piped, (gpointer)topology);
-            base->pipe = true;
-        }
+        base->pipe = graphics &&
+                     g_hash_table_add(piped, g_steal_pointer(&kind));
         base->l2_links = count_l2_links(o) > 0;
         base->all_networks = qlist_size(qdict_get_qlist(o, "networks")) > 1;
         if (is_o2) {

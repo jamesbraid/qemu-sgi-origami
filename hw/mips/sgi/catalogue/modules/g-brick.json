@@ -1,0 +1,222 @@
+{
+ "type": {
+  "name": "g-brick", "description": "a graphics brick with two InfiniteReality3 pipes", "letter": "g", "nodes": 0,
+  "ports": ["pipe0", "pipe1"],
+  "processors": []
+ },
+ "root": "gbrick",
+ "records": [
+  {
+   "name": "g-brick", "product": "origin3000", "generation": "sn1",
+   "description": "a graphics brick with two InfiniteReality3 pipes", "console": 0, "junk-uart": -1,
+   "node-populations": [],
+   "modules": [
+    {
+     "id": "@-chassis", "serial": "", "initial-module-number": 25, "controller-index": -1,
+     "nodes": [],
+     "controller": "absent"
+    }
+   ],
+   "nodes": [],
+   "routers": [],
+   "crossbars": [],
+   "io-boards": [
+    {
+     "id": "@-pipe0-pipe", "module-index": 0, "preset": "kona", "carrier": "xio-slot", "populated": true,
+     "other-identity-parts": [],
+     "label": "@-pipe0-pipe", "part": "030-1398-002", "revision": 0, "serial": 89358092027648
+    },
+    {
+     "id": "@-pipe1-pipe", "module-index": 0, "preset": "kona", "carrier": "xio-slot", "populated": true,
+     "other-identity-parts": [],
+     "label": "@-pipe1-pipe", "part": "030-1398-002", "revision": 0, "serial": 89358092027664
+    }
+   ],
+   "controllers": [],
+   "xio-attachments": [],
+   "xio-slots": [],
+   "cables": [],
+   "graphics": {
+    "max-pipes": 2, "headless": false,
+    "headless-refused": "an Onyx 3400 with InfiniteReality is sold with G-bricks; a system with none is an Origin 3400, so use origin3400",
+    "slots": [
+     {
+      "name": "@-pipe0-pipe", "description": "G-brick pipe 0",
+      "placement": [{"name": "slot", "value": "@-pipe0-pipe"}],
+      "changeable": false,
+      "families": [
+       {
+        "family": "kona", "device": "sgi-kona",
+        "products": [
+         {
+          "product": "ir3",
+          "description": "GE16-4 geometry board, RM10 raster managers (RM9 in configmon), 256 MB texture per RM",
+          "fidelity": "approximated",
+          "limitations": [
+           "a published Onyx 3000 inventory shows this pipe at widget 11 of an I-brick with GE16-4 030-1398-002 rev B and raster and texture boards 030-1402-002 and 030-1588-002; the pipe device presents that GE16-4 but still the Onyx2 rack's -001 raster and texture parts and its trailing board word 0xf9311002, where the capture's gfxinfo prints f9191002 (pipe 0) and f9391002 (pipe 1), so a guest reads a combination never captured",
+           "no pipe behind an N-brick is captured, so its position there is inferred"
+          ],
+          "pairing": "established", "assembly": "030-1398-002",
+          "settings": [
+           {
+            "name": "geometry", "description": "geometry board",
+            "values": [{"value": "ge16-4", "description": "GE16-4, four geometry engines", "evidence": "030-1398-001"}],
+            "default": "ge16-4", "changeable": false
+           },
+           {
+            "name": "rm-type", "description": "raster-manager board",
+            "values": [
+             {
+              "value": "rm9", "description": "RM9; gfxinfo names the InfiniteReality3 board RM10",
+              "evidence": "030-1402-001"
+             }
+            ],
+            "default": "rm9", "changeable": false
+           },
+           {
+            "name": "rm-count", "description": "raster-manager boards in the pipe",
+            "values": [
+             {"value": "1", "description": "one raster manager"},
+             {"value": "2", "description": "two raster managers"},
+             {"value": "4", "description": "four raster managers"}
+            ],
+            "default": "1", "changeable": false
+           },
+           {
+            "name": "texture-mb", "description": "texture memory on each raster manager, in MB",
+            "values": [{"value": "256", "description": "256 MB", "evidence": "030-1588-001"}],
+            "default": "256", "changeable": false
+           },
+           {
+            "name": "display", "description": "display generator board",
+            "values": [
+             {"value": "dg5-2", "description": "DG5-2, 2 channels", "evidence": "030-1055-001"},
+             {"value": "dg5-8", "description": "DG5-8, 8 channels", "evidence": "030-1087-001"},
+             {
+              "value": "dg5-2-gvo",
+              "description": "DG5-2 with GVO option channel, 2 channels, GVO output on its own console",
+              "evidence": "030-1242-001"
+             }
+            ],
+            "default": "dg5-2", "changeable": false
+           }
+          ]
+         }
+        ],
+        "gpu-property": "x-gpu"
+       }
+      ],
+      "refusals": [
+       {
+        "family": "kona", "product": "ir2",
+        "reason": "the G-brick pipe layer is an InfiniteReality3 pipe, and no other revision is modelled for the G-brick"
+       },
+       {
+        "family": "kona", "product": "ir2e",
+        "reason": "the G-brick pipe layer is an InfiniteReality3 pipe, and no other revision is modelled for the G-brick"
+       },
+       {
+        "family": "kona", "product": "ir4",
+        "reason": "not yet modelled on this topology: the Onyx 3000 manual (007-4264-002 pp. 39-43) and the InfiniteReality4 addendum (007-4525-001, printed pages 1-4) list InfiniteReality4 for the G-brick, but no capture places one in this configuration and the G-brick pipe layer models InfiniteReality3 only"
+       }
+      ],
+      "default": {
+       "family": "kona", "product": "ir3",
+       "settings": [
+        {"name": "geometry", "value": "ge16-4"},
+        {"name": "rm-type", "value": "rm9"},
+        {"name": "rm-count", "value": "2"},
+        {"name": "texture-mb", "value": "256"},
+        {"name": "display", "value": "dg5-2"}
+       ]
+      }
+     },
+     {
+      "name": "@-pipe1-pipe", "description": "G-brick pipe 1",
+      "placement": [{"name": "slot", "value": "@-pipe1-pipe"}],
+      "changeable": false,
+      "families": [
+       {
+        "family": "kona", "device": "sgi-kona",
+        "products": [
+         {
+          "product": "ir3",
+          "description": "GE16-4 geometry board, RM10 raster managers (RM9 in configmon), 256 MB texture per RM",
+          "fidelity": "approximated",
+          "limitations": [
+           "no N-brick pipe is captured, so the pipe's position behind one is inferred; the GE16-4 part is the one a published Onyx 3000 inventory shows on I-brick and X-brick pipes; the pipe device presents that GE16-4 but still the Onyx2 rack's -001 raster and texture parts and its trailing board word 0xf9311002 (the capture prints f9191002 and f9391002 on its two pipes), a combination never captured"
+          ],
+          "pairing": "inferred", "assembly": "030-1398-002",
+          "settings": [
+           {
+            "name": "geometry", "description": "geometry board",
+            "values": [{"value": "ge16-4", "description": "GE16-4, four geometry engines", "evidence": "030-1398-001"}],
+            "default": "ge16-4", "changeable": false
+           },
+           {
+            "name": "rm-type", "description": "raster-manager board",
+            "values": [
+             {
+              "value": "rm9", "description": "RM9; gfxinfo names the InfiniteReality3 board RM10",
+              "evidence": "030-1402-001"
+             }
+            ],
+            "default": "rm9", "changeable": false
+           },
+           {
+            "name": "rm-count", "description": "raster-manager boards in the pipe",
+            "values": [
+             {"value": "1", "description": "one raster manager"},
+             {"value": "2", "description": "two raster managers"}
+            ],
+            "default": "1", "changeable": false
+           },
+           {
+            "name": "texture-mb", "description": "texture memory on each raster manager, in MB",
+            "values": [{"value": "256", "description": "256 MB", "evidence": "030-1588-001"}],
+            "default": "256", "changeable": false
+           },
+           {
+            "name": "display", "description": "display generator board",
+            "values": [
+             {"value": "dg5-2", "description": "DG5-2, 2 channels", "evidence": "030-1055-001"},
+             {"value": "dg5-8", "description": "DG5-8, 8 channels", "evidence": "030-1087-001"},
+             {
+              "value": "dg5-2-gvo",
+              "description": "DG5-2 with GVO option channel, 2 channels, GVO output on its own console",
+              "evidence": "030-1242-001"
+             }
+            ],
+            "default": "dg5-2", "changeable": false
+           }
+          ]
+         }
+        ],
+        "gpu-property": "x-gpu"
+       }
+      ],
+      "refusals": [
+       {
+        "family": "kona", "product": "ir2",
+        "reason": "the G-brick pipe layer is an InfiniteReality3 pipe, and no other revision is modelled for the G-brick"
+       },
+       {
+        "family": "kona", "product": "ir2e",
+        "reason": "the G-brick pipe layer is an InfiniteReality3 pipe, and no other revision is modelled for the G-brick"
+       },
+       {
+        "family": "kona", "product": "ir3",
+        "settings": [{"name": "rm-count", "value": "4"}],
+        "reason": "a G-brick's pipe 1 takes one or two raster managers; only pipe 0 takes four"
+       },
+       {
+        "family": "kona", "product": "ir4",
+        "reason": "not yet modelled on this topology: the Onyx 3000 manual (007-4264-002 pp. 39-43) and the InfiniteReality4 addendum (007-4525-001, printed pages 1-4) list InfiniteReality4 for the G-brick, but no capture places one in this configuration and the G-brick pipe layer models InfiniteReality3 only"
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}

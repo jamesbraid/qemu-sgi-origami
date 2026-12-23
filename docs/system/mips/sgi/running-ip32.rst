@@ -25,10 +25,6 @@ Selections
 
 .. sgi-run:: machines o2plus
 
-.. sgi-run:: facts o2
-
-.. sgi-run:: facts o2plus
-
 ``o2plus`` takes ``-cpu R12000``, whose properties :ref:`sgi-ip32-o2plus`
 describes.
 

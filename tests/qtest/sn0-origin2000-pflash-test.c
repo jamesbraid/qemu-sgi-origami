@@ -484,11 +484,11 @@ static void test_launch_selection(gconstpointer data)
      */
     if (which == 1) {
         g_assert_cmpint(WEXITSTATUS(status), !=, 0);
-        g_assert_nonnull(strstr(error_output, "origin2000: 1 of 4 boot "
-                                "flashes are bound"));
+        g_assert_nonnull(strstr(error_output, "origin2000-rack: 1 of 4 "
+                                "boot flashes are bound"));
     } else if (which == 2) {
         g_assert_cmpint(WEXITSTATUS(status), !=, 0);
-        g_assert_nonnull(strstr(error_output, "origin2000: -bios has no "
+        g_assert_nonnull(strstr(error_output, "origin2000-rack: -bios has no "
                                 "unbound boot flash to fill"));
     } else if (which == 3) {
         g_assert_cmpint(WEXITSTATUS(status), !=, 0);

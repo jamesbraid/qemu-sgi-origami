@@ -1,0 +1,59 @@
+{
+ "type": {
+  "name": "ix-brick", "description": "the PCI-X base I/O brick", "letter": "i", "nodes": 0,
+  "ports": ["a", "b"],
+  "processors": []
+ },
+ "root": "ixbrick",
+ "records": [
+  {
+   "name": "ix-brick", "product": "origin3000", "generation": "sn1", "description": "the PCI-X base I/O brick",
+   "console": 0, "junk-uart": -1,
+   "node-populations": [],
+   "modules": [
+    {"id": "@-brick", "serial": "", "initial-module-number": 11, "controller-index": 0, "nodes": [], "brick-type": "="}
+   ],
+   "nodes": [],
+   "routers": [],
+   "crossbars": [{"id": "@-pic-crossbar", "module-index": 0, "kind": "pic", "widget-revision": 5}],
+   "io-boards": [
+    {
+     "id": "@-wc", "module-index": 0, "preset": "pic", "carrier": "machine-placed", "populated": true,
+     "other-identity-parts": [],
+     "attachment": 1, "pci-head": 0, "part": "NOTOBSERVED0", "revision": 5, "serial": 89358092033026,
+     "system-timekeeper": {"kind": "ds1744", "year-base": 1968, "initial-ip27-fixture": false},
+     "pci-functions": [
+      {
+       "kind": "ioc4", "revision": 83, "pci-device": 1, "pci-function": 0, "intx-pin": "inta", "pic-input": 0,
+       "clock-hz": 66666667, "serial-dma-experimental": true
+      },
+      {"kind": "isp12160", "revision": 6, "pci-device": 3, "pci-function": 0, "intx-pin": "inta", "pic-input": 2},
+      {"kind": "bcm5701", "revision": 0, "pci-device": 4, "pci-function": 0, "intx-pin": "inta", "pic-input": 3}
+     ]
+    },
+    {
+     "id": "@-wd", "module-index": 0, "preset": "pic", "carrier": "machine-placed", "populated": true,
+     "other-identity-parts": [],
+     "attachment": 2, "part": "NOTOBSERVED0", "revision": 5, "serial": 89358092033027
+    }
+   ],
+   "controllers": [
+    {
+     "id": "@-l1", "module-index": 0, "kind": "l1",
+     "l1": {"profile": "ixbrick", "revision": {"major": 1, "minor": 44, "patch": 0}}
+    }
+   ],
+   "xio-attachments": [
+    {"crossbar-index": 0, "widget": 15, "node-index": 0},
+    {"crossbar-index": 0, "widget": 12, "node-index": 0},
+    {"crossbar-index": 0, "widget": 13, "node-index": 0}
+   ],
+   "xio-slots": [],
+   "cables": [],
+   "xio-cables": [
+    {"name": "@-to-wc", "ends": [{"kind": "crossbar", "index": 0, "port": 12}, {"kind": "io-board", "index": 0}]},
+    {"name": "@-to-wd", "ends": [{"kind": "crossbar", "index": 0, "port": 13}, {"kind": "io-board", "index": 1}]}
+   ]
+  }
+ ]
+}

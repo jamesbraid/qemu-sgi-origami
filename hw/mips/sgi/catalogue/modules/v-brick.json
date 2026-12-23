@@ -1,0 +1,69 @@
+{
+ "type": {
+  "name": "v-brick", "description": "a graphics brick with one V12 pipe", "letter": "x", "nodes": 0,
+  "ports": ["a", "b"],
+  "processors": []
+ },
+ "root": "vbrick",
+ "records": [
+  {
+   "name": "v-brick", "product": "origin3000", "generation": "sn1",
+   "description": "a graphics brick with one V12 pipe", "console": 0, "junk-uart": -1,
+   "node-populations": [],
+   "modules": [{"id": "@-brick", "serial": "", "initial-module-number": 10, "controller-index": 0, "nodes": []}],
+   "nodes": [],
+   "routers": [],
+   "crossbars": [{"id": "@-xbridge-crossbar", "module-index": 0, "kind": "xbridge", "widget-revision": 2}],
+   "io-boards": [
+    {
+     "id": "@-v12", "module-index": 0, "preset": "odyssey", "carrier": "machine-placed", "populated": true,
+     "other-identity-parts": [],
+     "attachment": 2, "part": "", "revision": 10, "serial": 89358092029442
+    }
+   ],
+   "controllers": [
+    {
+     "id": "@-l1", "module-index": 0, "kind": "l1",
+     "l1": {"profile": "vbrick", "revision": {"major": 1, "minor": 44, "patch": 0}}
+    }
+   ],
+   "xio-attachments": [
+    {"crossbar-index": 0, "widget": 14, "node-index": 0},
+    {"crossbar-index": 0, "widget": 15, "node-index": 0},
+    {"crossbar-index": 0, "widget": 8, "node-index": 0}
+   ],
+   "xio-slots": [],
+   "cables": [],
+   "xio-cables": [
+    {"name": "@-to-v12", "ends": [{"kind": "crossbar", "index": 0, "port": 8}, {"kind": "io-board", "index": 0}]}
+   ],
+   "graphics": {
+    "max-pipes": 1, "headless": false, "headless-refused": "the V-brick exists to hold its V12 pipe",
+    "slots": [
+     {
+      "name": "@-v12", "description": "the V-brick's V12 board on XBridge Crosstalk port 8",
+      "placement": [{"name": "slot", "value": "@-v12"}],
+      "changeable": false,
+      "families": [
+       {
+        "family": "odyssey", "device": "sgi-odyssey",
+        "products": [
+         {
+          "product": "v12", "description": "second generation, 128 MB board memory", "fidelity": "implemented",
+          "pairing": "established", "assembly": "030-1726",
+          "settings": []
+         }
+        ],
+        "gpu-property": "x-gpu"
+       }
+      ],
+      "refusals": [
+       {"family": "odyssey", "product": "v10", "reason": "the Onyx 3000 guide describes the V-brick with V12 boards"}
+      ],
+      "default": {"family": "odyssey", "product": "v12", "settings": []}
+     }
+    ]
+   }
+  }
+ ]
+}

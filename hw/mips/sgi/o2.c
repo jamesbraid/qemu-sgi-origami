@@ -139,7 +139,9 @@ typedef struct O2MachineState {
     bool rom_at29c040a;
     bool banked_ram;
     bool product;
+    /* What the machine properties ask for, and the machine they give. */
     SGISelection selection;
+    SGIMachineBuild *build;
     bool test_properties_set;
     bool reset_low_ram_approx;
     bool empty_renderer_status;
@@ -1686,11 +1688,6 @@ static void o2_set_identity_inputs(DeviceState *mace, O2MachineState *s,
     }
 }
 
-static const SGIModelTopology *o2_topology(const char *product)
-{
-    return sgi_model_find_product_topology(product, product);
-}
-
 /*
  * The NVRAM, clock record and boot flash the machine keeps in files are the
  * catalogue's node0-flash, node0-flash-state, nvram0 and nvram0-clock items.
@@ -1698,22 +1695,20 @@ static const SGIModelTopology *o2_topology(const char *product)
  */
 static bool o2_check_storage(O2MachineState *s, Error **errp)
 {
-    const char *product = MACHINE_GET_CLASS(s)->name;
-    const SGIModelTopology *chassis = o2_topology(product);
-    const SGIModelTopology *model = chassis ?
-        sgi_model_resolve_population(chassis, 0, errp) : NULL;
-
-    if (!model || !sgi_selection_check(&s->selection, MACHINE(s), model->name,
-                                       QAPI_LIST_LENGTH(model->nodes), errp)) {
+    s->build = sgi_selection_build(&s->selection, MACHINE(s), errp);
+    if (!s->build ||
+        !sgi_selection_check_cpu(s->build, MACHINE(s), errp)) {
         return false;
     }
-    return sgi_storage_check(s->storage, product, model, errp);
+    return sgi_storage_check(s->storage, MACHINE_GET_CLASS(s)->name,
+                             s->build, errp);
 }
 
 static void o2_instance_finalize(Object *obj)
 {
     O2MachineState *s = (O2MachineState *)obj;
 
+    sgi_machine_build_free(s->build);
     sgi_selection_cleanup(&s->selection);
     if (s->private_timer) {
         timer_free(s->private_timer);
@@ -1762,36 +1757,6 @@ static void o2_test_device_reset(void *opaque, int n, int level)
     if (level) {
         device_cold_reset(DEVICE(opaque));
     }
-}
-
-/* The processor module processor= names, else the product's default. */
-static const SGIModelProcessorOption *o2_find_option(
-    const O2MachineState *s, Error **errp)
-{
-    const SGIModelTopology *t = o2_topology(MACHINE_GET_CLASS(s)->name);
-
-    if (s->selection.processor) {
-        return sgi_model_find_processor_option(t, s->selection.processor, errp);
-    }
-    return t->processor_options->value;
-}
-
-static const SGIModelProcessor *o2_selected_processor(O2MachineState *s,
-                                                      MachineState *machine)
-{
-    const SGIModelProcessorOption *option = o2_find_option(s, &error_fatal);
-    const SGIModelProcessor *processor = option->assembly;
-    g_autofree char *cpu_model = cpu_model_from_type(machine->cpu_type);
-    const char *product = MACHINE_GET_CLASS(s)->name;
-
-    if (!g_str_equal(cpu_model, processor->kind)) {
-        error_report("%s: processor '%s' is an %s, but -cpu names %s; pass "
-                     "-cpu %s, or name a module of that part with processor=",
-                     product, processor->id, processor->kind, cpu_model,
-                     processor->kind);
-        exit(1);
-    }
-    return processor;
 }
 
 /* Apply the module's PRId, FPU id and reset word; refuse a -cpu moving them. */
@@ -2277,7 +2242,7 @@ static void o2_init(MachineState *machine)
         }
     }
 
-    processor = o2_selected_processor(s, machine);
+    processor = s->build->processor;
     if (!s->product && !g_str_equal(processor->kind, "R10000")) {
         error_report("o2 register-test-profile requires an R10000");
         exit(1);
@@ -2719,52 +2684,11 @@ static void o2_add_test_properties(Object *obj)
                              o2_set_prom_id_word);
 }
 
-/* The CPU types of the parts @t offers, each once, NULL-terminated. */
-static const char **o2_cpu_types(const SGIModelTopology *t)
-{
-    const char **types;
-    unsigned count = 0;
-    unsigned n = 0;
-
-    for (const SGIModelProcessorOptionList *o = t->processor_options; o;
-         o = o->next) {
-        n++;
-    }
-    types = g_new0(const char *, n + 1);
-
-    for (const SGIModelProcessorOptionList *o = t->processor_options; o;
-         o = o->next) {
-        char *type = g_strconcat(o->value->assembly->kind,
-                                 MIPS_CPU_TYPE_SUFFIX, NULL);
-        unsigned i;
-
-        for (i = 0; i < count && !g_str_equal(types[i], type); i++) {
-        }
-        if (i < count) {
-            g_free(type);
-            continue;
-        }
-        types[count++] = type;
-    }
-    return types;
-}
-
 /* With no -cpu, the part of the module processor= names. */
 static const char *o2_get_default_cpu_type(const MachineState *ms)
 {
-    O2MachineState *s = (O2MachineState *)ms;
-    MachineClass *mc = MACHINE_GET_CLASS(ms);
-    const SGIModelProcessorOption *option = o2_find_option(s, NULL);
-
-    for (const char * const *type = mc->valid_cpu_types; option && *type;
-         type++) {
-        g_autofree char *model = cpu_model_from_type(*type);
-
-        if (g_str_equal(model, option->assembly->kind)) {
-            return *type;
-        }
-    }
-    return mc->valid_cpu_types[0];
+    return sgi_selection_cpu_type(&((O2MachineState *)ms)->selection,
+                                  MACHINE_GET_CLASS(ms));
 }
 
 static bool o2_get_register_test_profile(Object *obj, Error **errp)
@@ -2789,13 +2713,10 @@ static void o2_set_register_test_profile(Object *obj, bool value, Error **errp)
 static void o2_class_init(ObjectClass *oc, const void *data)
 {
     const char *product = data;
-    const SGIModelTopology *t = o2_topology(product);
-    const char **cpu_types;
     MachineClass *mc = MACHINE_CLASS(oc);
 
-    g_assert(t && t->processor_options);
-    /* The catalogue's offered parts are the CPU types the board takes. */
-    cpu_types = o2_cpu_types(t);
+    sgi_selection_class_init(oc, offsetof(O2MachineState, selection),
+                             MIPS_CPU_TYPE_SUFFIX);
     /* The other products are presets of the base one, with no test profile. */
     if (g_str_equal(product, "o2")) {
         object_class_property_add_bool(oc, "register-test-profile",
@@ -2844,17 +2765,12 @@ static void o2_class_init(ObjectClass *oc, const void *data)
         "identity line in the vCPU thread's CPU time, so a host stall does "
         "not stretch the guest's delay loops or end a flash byte load. "
         "Needs -icount off.");
-    mc->desc = t->description;
     sgi_machine_class_add_idle_detect(oc,
         offsetof(O2MachineState, idle_detect));
     mc->init = o2_init;
     mc->reset = o2_reset;
     mc->hotplug_allowed = o2_hotplug_allowed;
-    mc->valid_cpu_types = cpu_types;
-    mc->default_cpu_type = cpu_types[0];
     mc->get_default_cpu_type = o2_get_default_cpu_type;
-    mc->default_cpus = 1;
-    mc->max_cpus = 1;
     mc->default_ram_size = O2_RAM_BANKED_SIZE;
     mc->default_ram_id = "o2.ram";
     mc->default_nic = "sgi-mace-eth";
@@ -2867,8 +2783,6 @@ static void o2_class_init(ObjectClass *oc, const void *data)
     sgi_board_cdrom_class_init(mc);
     sgi_storage_class_add_machine(oc, offsetof(O2MachineState, storage),
                                   product);
-    sgi_selection_class_add_properties(oc,
-        offsetof(O2MachineState, selection));
     sgi_board_mac_class_add_property(oc, offsetof(O2MachineState, mac),
         "Station address, held in the first six bytes of the identity "
         "chip's memory in reverse order, as IRIX reads it; it sets the host "

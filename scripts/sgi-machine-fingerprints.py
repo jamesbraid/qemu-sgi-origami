@@ -4,10 +4,14 @@
 
 A fingerprint is a SHA-256 over the machine's QOM tree, walked from
 /machine under -S -accel qtest after the machine is launched from the
-emulator's own description alone (query-sgi-machines): one zeroed file per
-store, the default memory and the described processors. Two builds with the
-same fingerprints build the same machines, so a change that only moves data
-can be shown to have changed none.
+emulator's own description alone (query-sgi-machines and check-sgi-machine):
+one zeroed file per store and the default memory. Two builds with the same
+fingerprints build the same machines, so a change that only moves data can be
+shown to have changed none.
+
+By default every standard size of every machine is captured with every
+processor. --requests names a JSON file of others instead: check-sgi-machine's
+arguments by the id each is reported under.
 
     sgi-machine-fingerprints.py capture QEMU OUT.json [--dump-dir DIR]
     sgi-machine-fingerprints.py compare OLD.json NEW.json
@@ -27,9 +31,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from sgi_model import catalogue  # noqa: E402
 
 UNRESERVED_RAM = ["-object",
                   "memory-backend-ram,id=sgi-ram,size=%dM,reserve=off",
@@ -118,14 +119,56 @@ def canonical(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
-def described(binary):
+def standard_requests(q):
+    """A request for each size and processor of each machine, by id."""
+    return {
+        f"{m['name']}.{size['smp']}.{size['nodes']}.{processor['id']}":
+        {"machine": m["name"], "processor": processor["id"], **size}
+        for m in q.call("query-sgi-machines")["return"]["machines"]
+        for size in m["sizes"] for processor in m["processors"]}
+
+
+def described(binary, requests):
+    """(id, request, configuration) of each of @requests, or of each
+    standard machine, whose sizes and processors may not all combine."""
     q = Qmp([binary, "-M", "none", "-nodefaults", "-display", "none", "-S",
              "-accel", "qtest", "-qmp", "stdio"])
     try:
-        machines = q.call("query-sgi-machines")["return"]["machines"]
-        return catalogue.configurations(machines)
+        found = []
+        for ident, request in (requests or standard_requests(q)).items():
+            reply = q.call("check-sgi-machine", request)
+            check = reply.get("return") or {
+                "problems": [{"message": reply["error"]["desc"]}]}
+            if "configuration" in check:
+                found.append((ident, request, check["configuration"]))
+            elif requests:
+                raise SystemExit(f"{ident}: {check['problems'][0]['message']}")
+        return found
     finally:
         q.close()
+
+
+def machine_option(request):
+    """The -M option that asks for @request."""
+    options = [request["machine"]]
+
+    def add(name, value):
+        if isinstance(value, dict):
+            value = value.items()
+        elif isinstance(value, list):
+            value = enumerate(value)
+        else:
+            options.append(f"{name}={value}")
+            return
+        for key, item in value:
+            add(f"{name}.{key}", item)
+
+    for name in ("nodes", "processor", "modules", "cables"):
+        if name in request:
+            add(name, request[name])
+    if "population" in request:
+        add("population", ":".join(map(str, request["population"])))
+    return ",".join(options)
 
 
 def normalise(text, directory):
@@ -161,9 +204,9 @@ def walk(q, directory, path="/machine"):
     return lines
 
 
-def launch_arguments(binary, configuration, directory):
-    """The command line of @configuration, its files made in @directory."""
-    machine = configuration["options"]
+def launch_arguments(binary, request, configuration, directory):
+    """The command line of @request, its files made in @directory."""
+    machine = machine_option(request)
     args = [binary]
 
     def make(name, size):
@@ -184,7 +227,7 @@ def launch_arguments(binary, configuration, directory):
                  f"file.filename={make(name, item['size'])}" +
                  (",read-only=on" if item["read-only"] else "")]
     stored = any(s["initial"] == "boot-prom" for s in configuration["stores"])
-    firmware = configuration["topology"]["firmware"][0]
+    firmware = configuration["firmware"][0]
     if "property" in firmware:
         machine += f",{firmware['property']}={make('prom', firmware['size'])}"
     elif not stored:
@@ -194,25 +237,23 @@ def launch_arguments(binary, configuration, directory):
             machine += (f",{n['mac']['machine-property']}="
                         f"{n['mac']['default-address']}")
             break
-    memory = (configuration["processor"]["memory"]["default-mib"] *
-              configuration["nodes"])
+    memory = (configuration["memory-per-node-mib"] *
+              len(configuration["population"]))
     ram = (["-m", f"{memory}M"] if memory <= 16 * 1024 else
            [UNRESERVED_RAM[0], UNRESERVED_RAM[1] % memory,
             *UNRESERVED_RAM[2:]])
     return args + ["-M", machine,
-                   "-cpu", configuration["processor"]["cpu-type"],
-                   "-smp", str(configuration["smp"]), *ram, "-nodefaults",
-                   "-display", "none", "-S", "-accel", "qtest",
+                   "-smp", str(sum(configuration["population"])), *ram,
+                   "-nodefaults", "-display", "none", "-S", "-accel", "qtest",
                    # The Indigo's clock shows the time it was started at.
                    "-rtc", "base=2000-01-01", "-qmp", "stdio"]
 
 
 def fingerprint(job):
-    binary, configuration, dump_dir = job
-    ident = configuration["id"]
+    binary, dump_dir, ident, request, configuration = job
     directory = tempfile.mkdtemp(prefix="sgi-fp-")
     try:
-        q = Qmp(launch_arguments(binary, configuration, directory))
+        q = Qmp(launch_arguments(binary, request, configuration, directory))
         try:
             text = "\n".join(sorted(walk(q, directory))) + "\n"
         finally:
@@ -222,15 +263,16 @@ def fingerprint(job):
     finally:
         shutil.rmtree(directory, ignore_errors=True)
     if dump_dir:
-        # The largest machines' ids are longer than a file name may be.
-        name = ident if len(ident) < 200 else f"{ident[:180]}-{sha(ident)[:8]}"
-        pathlib.Path(dump_dir, f"{name}.txt").write_text(text)
+        pathlib.Path(dump_dir, f"{ident}.txt").write_text(text)
     return ident, {"qom": sha(text)}
 
 
 def capture(args):
-    jobs = [(args.qemu, c, args.dump_dir) for c in described(args.qemu)
-            if re.search(args.only, c["id"])]
+    requests = (json.loads(args.requests.read_text())
+                if args.requests else None)
+    jobs = [(args.qemu, args.dump_dir, *found)
+            for found in described(args.qemu, requests)
+            if re.search(args.only, found[0])]
     results = {}
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
         for ident, result in pool.map(fingerprint, jobs):
@@ -268,6 +310,8 @@ def main():
     c.add_argument("--jobs", type=int, default=os.cpu_count())
     c.add_argument("--only", default="",
                    help="regular expression on the machine's id")
+    c.add_argument("--requests", type=pathlib.Path,
+                   help="JSON file of the machines to capture")
     c.add_argument("--dump-dir", help="also write each QOM dump here")
     k = sub.add_parser("compare")
     k.add_argument("old")

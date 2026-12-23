@@ -89,7 +89,7 @@ static const uint64_t window_offset[8] = {
 
 #define MACHINE_SINGLE      "-M origin200 -m 128M" CARDS("pci", 0)
 #define MACHINE_DUAL \
-    "-M origin200,topology=origin200-dual -m 128M -smp 4" CARDS("pci.1", 1)
+    "-M origin200,nodes=2 -m 128M -smp 4" CARDS("pci.1", 1)
 
 /* RAM well clear of what the PROM and the base I/O functions use. */
 #define TARGET              0x00c00000ULL

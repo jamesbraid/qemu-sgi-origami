@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
  * The SGI machine catalogue: hw/mips/sgi/catalogue, embedded into the
- * emulator at build time. Each topology has the record a machine builds
- * from (qapi/sgi-topologies.json) and the public description
- * query-sgi-machines returns (qapi/sgi-machines.json).
+ * emulator at build time. A machine type is either built from one of a few
+ * fixed records (qapi/sgi-topologies.json) or assembled from modules.
+ * qapi/sgi-machines.json is the public side.
  */
 
 #ifndef HW_MIPS_SGI_SGI_MACHINES_H
@@ -18,60 +18,133 @@ typedef struct SGIMachineEntry {
     const char *name;
     /* The emulator that runs its firmware: qemu-system-@target. */
     const char *target;
-    /* What it builds with no topology=, or NULL where one must be named. */
-    const char *default_topology;
+    /* Its fixed records, or NULL for a machine assembled from @modules. */
+    const char *const *builds;
+    const char *const *modules;
+    /* Its SGIMachine, without @sizes when it is assembled. */
+    const char *describe;
 } SGIMachineEntry;
 
-/* What machine class set-up reads of one topology, and its records' JSON. */
-typedef struct SGITopologyEntry {
+/* One fixed record. */
+typedef struct SGIBuildEntry {
     const char *name;
-    const char *machine;
-    /* Every store any node count fits, NULL-terminated. */
-    const char *const *stores;
-    unsigned int min_cpus;
-    unsigned int max_cpus;
-    /* Whether sgi_model_machine_topology() of @machine is this one. */
-    bool describes_machine;
-    const char *describe;
     const char *build;
-} SGITopologyEntry;
+    /* Its SGIMachineParts, or NULL for sgi_describe_parts() to work out. */
+    const char *parts;
+} SGIBuildEntry;
 
-/* Every machine type and topology, each ending with a NULL name. */
+/* One module type: what its parts are named for, and a record per board. */
+typedef struct SGIModuleEntry {
+    const char *name;
+    const char *root;
+    const char *type;
+    const char *const *records;
+} SGIModuleEntry;
+
+/* A machine asked for. Zero and NULL members are left to the machine. */
+typedef struct SGIMachineRequest {
+    unsigned int cpus;
+    unsigned int nodes;
+    const uint32List *population;
+    const char *processor;
+    const SGIModuleList *modules;
+    /* Whether @cables, which may be empty, replace the standard ones. */
+    bool has_cables;
+    const SGICableList *cables;
+} SGIMachineRequest;
+
+/* The one exact machine a request gives. */
+typedef struct SGIMachineBuild {
+    const SGIMachineEntry *machine;
+    /* The record it is built from, with its processors fitted. */
+    SGIModelTopology *record;
+    uint32List *population;
+    /* Its processors, and the choice that brought them where there is one. */
+    const SGIModelProcessor *processor;
+    const SGIModelProcessorOption *option;
+    /* What it is assembled from; NULL for a fixed machine. */
+    SGIModuleList *modules;
+    SGICableList *cables;
+    /* The fixed record's SGIMachineParts, or NULL. */
+    const SGIMachineParts *parts;
+} SGIMachineBuild;
+
+/* Every machine type, ending with a NULL name. */
 const SGIMachineEntry *sgi_machine_entries(void);
-const SGITopologyEntry *sgi_topology_entries(void);
+
+/* Machine type @name, or NULL. */
+const SGIMachineEntry *sgi_machine_entry(const char *name);
+
+/* The description of @m, parsed on first use. */
+const SGIMachine *sgi_machine_describe(const SGIMachineEntry *m);
+
+/* The module types the machines of qemu-system-@target are assembled from. */
+SGIModuleTypeList *sgi_module_types(const char *target);
 
 /* The version of the description, and its property definitions' JSON. */
 const SGIMachinesSchema *sgi_machines_schema(void);
 const char *sgi_machines_properties(void);
 
-/* "a, b, c": the topologies machine type @machine builds, for a refusal. */
-char *sgi_machine_topology_names(const char *machine);
+/*
+ * The machine @request asks of machine type @machine, or NULL with why not
+ * added to @problems. Free it with sgi_machine_build_free().
+ */
+SGIMachineBuild *sgi_machine_build(const char *machine,
+                                   const SGIMachineRequest *request,
+                                   SGIMachineProblemList **problems);
 
-/* The description of topology @name, parsed on first use, or NULL. */
-const SGITopology *sgi_topology_describe(const char *name);
-
-/* Processor module @id of @t, or its default when @id is NULL, or NULL. */
-const SGIProcessor *sgi_topology_processor(const SGITopology *t,
-                                           const char *id);
-
-/* Whether @a and @b are the same counts. */
-bool sgi_population_equal(const uint32List *a, const uint32List *b);
-
-/* Whether @list holds a population of exactly the counts of @cpus. */
-bool sgi_population_listed(const SGIPopulationList *list,
-                           const uint32List *cpus);
+/* sgi_machine_build(), with the first problem as an error. */
+SGIMachineBuild *sgi_machine_build_or_error(const char *machine,
+                                            const SGIMachineRequest *request,
+                                            Error **errp);
 
 /*
- * The first population @processor is fitted in, or the first of all @t's
- * when it is NULL, on @nodes node boards or, when 0, on any number of them.
- * NULL when there is none.
+ * The configuration of fixed record @t that @request asks for, the first
+ * there is where it leaves a choice. NULL without an error when @t has none.
  */
-uint32List *sgi_first_population(const SGITopology *t,
-                                 const SGIProcessor *processor,
-                                 unsigned int nodes);
+SGIMachineBuild *sgi_machine_build_record(const SGIModelTopology *t,
+                                          const SGIMachineRequest *request,
+                                          Error **errp);
+void sgi_machine_build_free(SGIMachineBuild *build);
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(SGIMachineBuild, sgi_machine_build_free)
 
-/* Whether a node board with @processor takes @mib MiB of memory. */
+/* Add a problem to the end of @problems. */
+void G_GNUC_PRINTF(4, 5) sgi_machine_problem(SGIMachineProblemList **problems,
+                                             SGIMachineProblemCode code,
+                                             const char *part,
+                                             const char *format, ...);
+
+/* What a launch may choose about @build: its stores, buses, slots and so on. */
+SGIMachineParts *sgi_describe_parts(const SGIMachineBuild *build);
+
+/* The stores of a machine of record @t, or of one module of its record. */
+SGIStoreList *sgi_describe_stores(const SGIModelTopology *t);
+
+/*
+ * Whether @board has an Ethernet that takes the machine's address plus its
+ * place among them, with in @bcm5701, unless NULL, whether that is a BCM5701.
+ */
+bool sgi_describe_ethernet(const SGIModelIoBoard *board, bool *bcm5701);
+
+/* Every store of any machine of type @m, NULL-terminated. */
+char **sgi_machine_store_names(const SGIMachineEntry *m);
+
+/* The fixed record @name, parsed on first use, or NULL. */
+const SGIModelTopology *sgi_model_find_topology(const char *name);
+
+/* The processors @m has with no -smp, and the most any -smp can ask for. */
+unsigned int sgi_machine_default_cpus(const SGIMachineEntry *m);
+unsigned int sgi_machine_max_cpus(const SGIMachineEntry *m);
+
+/* Processor @id of @m, or its default when @id is NULL, or NULL. */
+const SGIProcessor *sgi_machine_processor(const SGIMachineEntry *m,
+                                          const char *id);
+
+/* Whether a node board of @processor's takes @mib of memory. */
 bool sgi_processor_takes_memory(const SGIProcessor *processor, uint64_t mib);
+
+/* Memory the record gives @node, in MiB. */
+uint64_t sgi_model_node_mib(const SGIModelNode *node);
 
 /* "4:2", the population= spelling of @cpus. */
 char *sgi_population_text(const uint32List *cpus);
@@ -79,42 +152,11 @@ char *sgi_population_text(const uint32List *cpus);
 /* The counts of a population= value, or NULL when it is not one. */
 uint32List *sgi_population_parse(const char *text);
 
-/* The build record of topology @name, parsed on first use, or NULL. */
-const SGIModelTopology *sgi_model_find_topology(const char *name);
-
-/* sgi_model_find_topology() if @machine builds @name, else NULL. */
-const SGIModelTopology *sgi_model_find_product_topology(const char *machine,
-                                                        const char *name);
-
-/* The topology @machine builds with no topology=, or NULL. */
-const char *sgi_model_default_topology(const char *machine);
-
-/*
- * The topology -M @machine describes itself and sizes its -smp and -m
- * defaults from, whether or not it also requires topology=.
- */
-const SGIModelTopology *sgi_model_machine_topology(const char *machine);
-
-/* The fewest or most processors any topology of @machine takes. */
-unsigned int sgi_machine_product_min_cpus(const char *machine);
-unsigned int sgi_machine_product_max_cpus(const char *machine);
-
 /*
  * Refuse endpoints whose runtime construction is not implemented, before
  * population selection can drop or misclassify their records.
  */
 bool sgi_model_check_runtime_endpoints(const SGIModelTopology *t, Error **errp);
-
-/*
- * The topology a machine builds from chassis @chassis with @nodes node
- * boards, or with its most node boards when @nodes is zero: the
- * population view of the matching row. NULL with @errp set when an
- * endpoint is not implemented, no row fits @nodes, or the row rests on
- * unknown evidence. The machine and standalone tools resolve through
- * this one function, so they agree on what a selection builds.
- */
-const SGIModelTopology *sgi_model_resolve_population(
-    const SGIModelTopology *chassis, unsigned int nodes, Error **errp);
 
 /*
  * Whether @board fits a BASEIO PROM flash (an io<N>-flash store) or a
@@ -158,29 +200,12 @@ void sgi_model_module_nvram_seed(const SGIModelTopology *t,
                                  uint8_t *clock);
 
 /*
- * The processor option @t offers under catalogue id @id, or NULL with
- * @errp naming the ids it does offer.
+ * Fit @option's processor to @t: a Bedrock topology's soldered-on processors
+ * are its option's, and so are the flash word, board identity word and node
+ * board that go with them.
  */
-const SGIModelProcessorOption *sgi_model_find_processor_option(
-    const SGIModelTopology *t, const char *id, Error **errp);
-
-/*
- * @view as built with @option's processor fitted: a Bedrock topology's
- * soldered-on processors are its option's, and so are the flash word and
- * node board that go with them. The option's own firmware word and node
- * board replace the topology's where it carries them. @view comes from
- * sgi_model_resolve_population() and is not modified.
- */
-const SGIModelTopology *sgi_model_fit_processor_option(
-    const SGIModelTopology *view, const SGIModelProcessorOption *option);
-
-/* @t's node-population row fitting exactly @nodes node boards, or NULL. */
-const SGIModelNodePopulation *sgi_model_find_population(
-    const SGIModelTopology *t, unsigned int nodes);
-
-/* @t's row with the most node boards: what a machine fits by default. */
-const SGIModelNodePopulation *sgi_model_default_population(
-    const SGIModelTopology *t);
+void sgi_model_fit_processor_option(SGIModelTopology *t,
+                                    const SGIModelProcessorOption *option);
 
 /*
  * The topology a machine builds for @row of chassis @t: only the row's
@@ -197,6 +222,15 @@ const SGIModelNodePopulation *sgi_model_default_population(
 const SGIModelTopology *sgi_model_population_view(
     const SGIModelTopology *t, const SGIModelNodePopulation *row,
     Error **errp);
+
+/* The @index'th element of a QAPI list, which the caller has range-checked. */
+#define SGI_MODEL_NTH(list, index) ({                                  \
+    typeof_strip_qual(list) nth_ = (list);                              \
+    for (size_t i_ = 0; i_ < (index); i_++) {                           \
+        nth_ = nth_->next;                                              \
+    }                                                                   \
+    nth_->value;                                                        \
+})
 
 /* Hardware link and port bounds checked by pure topology validation. */
 #define SGI_MODEL_L1_CX_BOARDS     4
@@ -257,10 +291,16 @@ const SGIModelNode *sgi_model_refuse_memory_population(
 char *sgi_model_accepted_memory(
     const SGIModelNode *node, const SGIModelProcessorOption *option);
 
-/* Pure topology preflight validators run before machine construction. */
+/*
+ * Pure topology preflight validators run before machine construction. The
+ * first runs all that do not depend on the machine type.
+ */
+bool sgi_model_validate(const SGIModelTopology *t, Error **errp);
 bool sgi_model_refuse_unbuilt_records(const SGIModelTopology *t, Error **errp);
 bool sgi_model_validate_module_controllers(const SGIModelTopology *t,
                                            Error **errp);
+bool sgi_model_router_takes_node(const SGIModelRouter *router,
+                                 unsigned int port);
 bool sgi_model_validate_router_ports(const SGIModelTopology *t, Error **errp);
 bool sgi_model_validate_xio_cables(const SGIModelTopology *t, Error **errp);
 bool sgi_model_validate_board_kinds(const SGIModelTopology *t,

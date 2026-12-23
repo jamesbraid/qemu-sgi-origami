@@ -24,7 +24,7 @@ def tables(source):
             re.MULTILINE | re.DOTALL):
         found[name] = [
             {field: c_text(value) for field, value in re.findall(
-                rf"\.(\w+) = ((?:{STRING}\s*)+|\([^{{]*{{.*?}}|[\w-]+)",
+                rf"\.(\w+) = ((?:{STRING}\s*)+|\([^{{]*{{(?:{STRING}|[^}}])*}}|[\w-]+)",
                 entry, re.DOTALL)}
             for entry in re.split(r"^    {", body, flags=re.MULTILINE)[1:]
         ] or c_text(body)
@@ -32,9 +32,10 @@ def tables(source):
 
 
 def c_text(value):
-    parts = re.findall(STRING, value)
     if value.lstrip().startswith("("):
-        return [ast.literal_eval(part) for part in parts]
+        return [c_text(part)
+                for part in re.findall(rf"(?:{STRING}\s*)+", value)]
+    parts = re.findall(STRING, value)
     return "".join(map(ast.literal_eval, parts)) if parts else value.strip()
 
 
@@ -51,41 +52,43 @@ class EmbedTests(unittest.TestCase):
             cls.depfile = dep.read_text(encoding="utf-8")
         cls.catalogue = catalogue.load(ROOT)
 
-    def test_every_topology_keeps_both_records(self):
-        got = {row["name"]: {"describe": json.loads(row["describe"]),
-                             "build": json.loads(row["build"])}
-               for row in self.tables["sgi_topology_table"][:-1]}
-        self.assertEqual(got, self.catalogue["topologies"])
-
-    def test_machines_and_their_topologies_are_listed(self):
-        got = [(row["name"], row["target"],
-                None if row["default_topology"] == "NULL"
-                else row["default_topology"])
-               for row in self.tables["sgi_machine_table"][:-1]]
-        self.assertEqual(got, [
-            (m["name"], m["target"], m.get("default-topology"))
-            for m in self.catalogue["machines"]])
+    def test_every_fixed_configuration_is_embedded(self):
         self.assertEqual(
-            [(row["machine"], row["name"])
-             for row in self.tables["sgi_topology_table"][:-1]],
-            [(m["name"], name) for m in self.catalogue["machines"]
-             for name in m["topologies"]])
+            {row["name"]: {key: json.loads(row[key])
+                           for key in ("build", "parts") if row[key] != "NULL"}
+             for row in self.tables["sgi_build_table"][:-1]},
+            self.catalogue["builds"])
 
-    def test_class_set_up_facts_match_the_description(self):
-        for row in self.tables["sgi_topology_table"][:-1]:
-            describe = self.catalogue["topologies"][row["name"]]["describe"]
-            cpus = [sum(p) for p in describe["populations"]]
-            self.assertEqual(
-                (row["min_cpus"], row["max_cpus"], row["stores"]),
-                (str(min(cpus)), str(max(cpus)),
-                 [s["name"] for s in describe["stores"]]), row["name"])
+    def test_every_module_type_is_embedded(self):
+        self.assertEqual(
+            {row["name"]: {"root": row["root"],
+                           "type": json.loads(row["type"]),
+                           "records": [json.loads(record)
+                                       for record in row["records"]]}
+             for row in self.tables["sgi_module_table"][:-1]},
+            self.catalogue["modules"])
+
+    def test_machines_name_what_they_are_made_of(self):
+        def names(row, key):
+            return {} if row[key] == "NULL" else {key: row[key]}
+
+        self.assertEqual(
+            [{**json.loads(row["describe"]), "target": row["target"],
+              **names(row, "builds")}
+             for row in self.tables["sgi_machine_table"][:-1]],
+            self.catalogue["machines"])
+        self.assertEqual(
+            [names(row, "modules")
+             for row in self.tables["sgi_machine_table"][:-1]],
+            [{key: machine[key] for key in ("modules",) if key in machine}
+             for machine in self.catalogue["machines"]])
 
     def test_the_property_table_is_embedded(self):
         self.assertEqual(json.loads(self.tables["sgi_properties_json"]),
                          self.catalogue["properties"])
 
     def test_the_depfile_names_every_data_file(self):
-        for path in (ROOT / catalogue.CATALOGUE_DIR).glob("*.json"):
+        for path in (ROOT / catalogue.CATALOGUE_DIR).rglob("*.json"):
             self.assertIn(str(path), self.depfile)
 
 

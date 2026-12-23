@@ -1,45 +1,6 @@
 {
- "describe": {
-  "name": "magnum", "description": "MIPS Magnum R4000 (Jazz)",
-  "populations": [[1]],
-  "processors": [
-   {
-    "id": "r4000-100mhz", "default": true, "cpu-type": "R4000", "clock-hz": 100000000, "cache-mib": 0,
-    "memory": {"accepted-mib": [64, 128, 192], "default-mib": 128}
-   }
-  ],
-  "dimms-per-node": 1,
-  "stores": [
-   {
-    "name": "nvram0", "size": 8192, "read-only": false, "initial": "zero",
-    "bind": {"kind": "global", "device": "ds1225y", "property": "filename", "form": "plain"}
-   }
-  ],
-  "firmware": [{"name": "boot-prom", "kind": "arc-prom", "required": true, "size": 262144}],
-  "scsi-buses": [{"type": "scsi", "bus": "scsi.0", "targets": [0, 1, 2, 3, 4, 5, 6], "boot-target": 0}],
-  "networks": [
-   {
-    "kind": "dp83932-ethernet", "nic-model": "dp83932", "nic-mac-option": "macaddr", "index": 0, "default": true,
-    "required": false,
-    "mac": {"derived": true, "emu-id-prefix": "52:54:00"}
-   }
-  ],
-  "serial-lines": [
-   {"name": "jazz-a", "chardev": "jazz_a", "kind": "console", "node": 0, "serial": 0},
-   {"name": "jazz-b", "chardev": "jazz_b", "kind": "second-port", "node": 0, "serial": 1}
-  ],
-  "properties": [],
-  "property-groups": [],
-  "usb-input": false, "hostid-source": "none",
-  "clock": {
-   "icount-shifts": [],
-   "icount-off": true, "default-rtc": "host",
-   "rtc": ["host", "vm"],
-   "vm-needs-icount": false
-  }
- },
  "build": {
-  "product": "magnum", "generation": "jazz",
+  "name": "magnum", "product": "magnum", "generation": "jazz", "description": "MIPS Magnum R4000 (Jazz)",
   "nodes": [
    {
     "id": "rc4030", "asic-kind": "rc4030",
@@ -73,7 +34,29 @@
     "supported-cpu-populations": [{"cpus-per-node": [1]}],
     "grade": "inferred"
    }
+  ]
+ },
+ "parts": {
+  "stores": [
+   {
+    "name": "nvram0", "size": 8192, "read-only": false, "initial": "zero",
+    "bind": {"kind": "global", "device": "ds1225y", "property": "filename", "form": "plain"}
+   }
   ],
-  "machine-default": true
+  "scsi-buses": [{"type": "scsi", "bus": "scsi.0", "targets": [0, 1, 2, 3, 4, 5, 6], "boot-target": 0}],
+  "networks": [
+   {
+    "kind": "dp83932-ethernet", "nic-model": "dp83932", "nic-mac-option": "macaddr", "index": 0, "default": true,
+    "required": false,
+    "mac": {"derived": true, "emu-id-prefix": "52:54:00"}
+   }
+  ],
+  "serial-lines": [
+   {"name": "jazz-a", "chardev": "jazz_a", "kind": "console", "node": 0, "serial": 0},
+   {"name": "jazz-b", "chardev": "jazz_b", "kind": "second-port", "node": 0, "serial": 1}
+  ],
+  "properties": [],
+  "firmware": [{"name": "boot-prom", "kind": "arc-prom", "required": true, "size": 262144}],
+  "property-groups": []
  }
 }

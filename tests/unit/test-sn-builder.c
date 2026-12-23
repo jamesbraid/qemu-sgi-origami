@@ -137,16 +137,17 @@ static bool run_preflight(const SGIModelTopology *chassis, unsigned int nodes,
                           bool allow_ip53_fixture, bool allow_ip53_runtime,
                           bool second_pic, Error **errp)
 {
+    const SGIModelNodePopulationList *row = chassis->node_populations;
     const SGIModelTopology *view;
 
-    if (!sgi_model_check_runtime_endpoints(chassis, errp) ||
-        !sgi_model_refuse_unbuilt_records(chassis, errp) ||
-        !sgi_model_validate_module_controllers(chassis, errp) ||
-        !sgi_model_validate_xio_cables(chassis, errp) ||
-        !sgi_model_validate_router_ports(chassis, errp)) {
+    if (!sgi_model_validate(chassis, errp)) {
         return false;
     }
-    view = sgi_model_resolve_population(chassis, nodes, errp);
+    while (nodes && QAPI_LIST_LENGTH(row->value->nodes) != nodes) {
+        row = row->next;
+        g_assert_nonnull(row);
+    }
+    view = sgi_model_population_view(chassis, row->value, errp);
     if (!view ||
         !sgi_model_preflight_io_descriptors(view, allow_ip53_fixture,
                                             allow_ip53_runtime,
@@ -1449,30 +1450,6 @@ static void test_unbuilt_and_row_refusals(void)
         ctx.t, 0, true, false, false,
         "module 'module-n1' names L1 brick type 'C'; brick types from the "
         "catalogue are not built yet");
-
-    /* Unknown population row is refused before construction. */
-    init_two_bedrock_base(&ctx);
-    {
-        SGIModelNodePopulationList *entry =
-            test_new0(SGIModelNodePopulationList);
-        SGIModelNodePopulation *row = test_new0(SGIModelNodePopulation);
-        SGIModelCpuPopulationList *cpu_entry =
-            test_new0(SGIModelCpuPopulationList);
-        SGIModelCpuPopulation *cpu = test_new0(SGIModelCpuPopulation);
-
-        row->nodes = make_uint32_list((unsigned int[]){ 0 }, 1);
-        cpu->cpus_per_node = make_uint32_list((unsigned int[]){ 1 }, 1);
-        cpu_entry->value = cpu;
-        row->supported_cpu_populations = cpu_entry;
-        row->grade = SGI_MODEL_EVIDENCE_GRADE_UNKNOWN;
-        entry->value = row;
-        entry->next = ctx.t->node_populations;
-        ctx.t->node_populations = entry;
-        assert_preflight_refuses(
-            ctx.t, 1, true, false, false,
-            "topology 'sn-builder-bedrock-test' with 1 node board rests on "
-            "evidence that does not settle its wiring; it is not built");
-    }
 
     /* Row omitting a node required by an I/O board is refused. */
     {

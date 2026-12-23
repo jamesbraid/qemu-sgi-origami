@@ -41,15 +41,16 @@ Options
 .. option:: -M OPTIONS, --machine OPTIONS
 
   The machine selection as ``-M`` takes it: the machine type and any of
-  ``topology=``, ``nodes=``, ``population=`` and ``processor=``, for
-  example ``origin2000,topology=origin2000-deskside,nodes=2``. A processor
-  left out is the topology's default. A population left out is the first
-  the processor is fitted in, on the most node boards unless ``nodes=``
-  says fewer; start the machine with a ``-smp`` that matches it. ``help``
-  lists every configuration in full. The population and processor matter where the
-  flash depends on them: an Origin 300 marks its empty processor slots, and
-  an IP35 flash holds the processor's mode word, so a machine run with
-  others needs state created for them.
+  ``nodes=``, ``population=``, ``processor=``, ``modules`` and ``cables``, for
+  example ``origin2000-deskside,nodes=2``. What is left out is the machine's
+  default. ``help`` lists the machines. The population and processor matter
+  where the flash depends on them: an Origin 300 marks its empty processor
+  slots, and an IP35 flash holds the processor's mode word, so a machine run
+  with others needs state created for them.
+
+.. option:: -s N, --smp N
+
+  The number of processors, as ``-smp`` takes it.
 
 .. option:: -b FILE, --boot-prom FILE
 
@@ -195,11 +196,11 @@ Using the result
 Attach each file as a block node named for its store and bind it through
 the machine property of the same name::
 
-  qemu-sgi-machine-init --machine origin2000,topology=origin2000-deskside,nodes=2 \
+  qemu-sgi-machine-init --machine origin2000-deskside,nodes=2 \
       --boot-prom ip27prom.img --io-prom io6prom.img vm0
 
   qemu-system-mips64 \
-      -M origin2000,topology=origin2000-deskside,nodes=2,node0-flash=node0-flash,node1-flash=node1-flash,io0-flash=io0-flash,nvram0=nvram0,nvram0-clock=nvram0-clock,module0-nvram=module0-nvram \
+      -M origin2000-deskside,nodes=2,node0-flash=node0-flash,node1-flash=node1-flash,io0-flash=io0-flash,nvram0=nvram0,nvram0-clock=nvram0-clock,module0-nvram=module0-nvram \
       -blockdev driver=raw,node-name=node0-flash,file.driver=file,file.filename=vm0/node0-flash.raw \
       -blockdev driver=raw,node-name=node1-flash,file.driver=file,file.filename=vm0/node1-flash.raw \
       -blockdev driver=raw,node-name=io0-flash,file.driver=file,file.filename=vm0/io0-flash.raw \

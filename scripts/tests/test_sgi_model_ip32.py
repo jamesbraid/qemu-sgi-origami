@@ -21,6 +21,12 @@ def _catalogue():
     return catalogue.parse(render_qemu_inputs(MODELS))
 
 
+def described(name):
+    [entry] = [m for m in _catalogue()["machines"] if m["name"] == name]
+    record = _catalogue()["builds"][name]
+    return {**entry, **record["parts"], "build": record["build"]}
+
+
 class IP32CatalogueTests(unittest.TestCase):
     def model(self):
         return load_checked_system_model(MODELS / "o2.yaml", model_schema=schema(MODELS))
@@ -48,22 +54,20 @@ class IP32CatalogueTests(unittest.TestCase):
                 ("o2plus", ["r12000-400mhz-2mb", "r10000-195mhz-1mb",
                             "r5000-200mhz-1mb", "r12000-270mhz-1mb",
                             "r12000-300mhz-1mb"])):
-            record = _catalogue()["topologies"][name]
-            described = record["describe"]["processors"]
+            found = described(name)
             with self.subTest(machine=name):
                 self.assertEqual([o["assembly"]["id"] for o in
-                                  record["build"]["processor-options"]],
+                                  found["build"]["processor-options"]],
                                  processors)
-                self.assertEqual([p["id"] for p in described], processors)
-                self.assertEqual([p["default"] for p in described],
+                self.assertEqual([p["id"] for p in found["processors"]], processors)
+                self.assertEqual([p["default"] for p in found["processors"]],
                                  [True] + [False] * 4)
-                for processor in described:
+                for processor in found["processors"]:
                     self.assertEqual(processor["memory"], {
                         "default-mib": 1024, "accepted-mib": ACCEPTED})
 
     def test_r5000_module_carries_no_strap_properties(self):
-        record = _catalogue()["topologies"]["o2"]
-        assembly = record["build"]["processor-options"][1]["assembly"]
+        assembly = described("o2")["build"]["processor-options"][1]["assembly"]
         self.assertEqual(assembly, {
             "id": "r5000-200mhz-1mb", "kind": "R5000", "clock-hz": 200000000,
             "cache-mib": 1, "prid": 0x2321, "fpu-prid": 0x2310})
@@ -73,10 +77,7 @@ class IP32CatalogueTests(unittest.TestCase):
 
     def test_no_property_is_required(self):
         for name in ("o2", "o2plus"):
-            described = _catalogue()["topologies"][name]["describe"]
-            uses = described["properties"] + [
-                use for p in described["processors"]
-                for use in p.get("properties", [])]
+            uses = described(name)["properties"]
             self.assertTrue(uses)
             self.assertFalse([u["name"] for u in uses if u["required"]])
 
@@ -100,17 +101,6 @@ class IP32CatalogueTests(unittest.TestCase):
         self.assertEqual(definition["target"], {
             "kind": "global", "device": "mips64-cpu",
             "property": "big-endian", "form": "plain"})
-        for name, record in _catalogue()["topologies"].items():
-            for processor in record["describe"]["processors"]:
-                entry = [e for e in processor.get("properties", [])
-                         if e["name"] == "big-endian"]
-                # An R12000's word and its check stay big-endian. Elsewhere it
-                # is optional with no default: the shipped O2 is big-endian
-                # because the CPU property is.
-                want = [{"name": "big-endian", "required": False}] if (
-                    name in ("o2", "o2plus") and
-                    processor["cpu-type"] != "R12000") else []
-                self.assertEqual(entry, want, (name, processor["id"]))
 
     def test_r5000_carries_no_reset_mode(self):
         for field, value in (("reset_mode_bits", "0x00198603"),
@@ -123,30 +113,29 @@ class IP32CatalogueTests(unittest.TestCase):
                 compile_model(model)
 
     def test_description(self):
-        record = _catalogue()["topologies"]["o2"]
-        self.assertNotIn("module-index", record["build"]["nodes"][0])
-        self.assertNotIn("slot", record["build"]["nodes"][0])
-        described = record["describe"]
+        o2 = described("o2")
+        self.assertNotIn("module-index", o2["build"]["nodes"][0])
+        self.assertNotIn("slot", o2["build"]["nodes"][0])
         self.assertEqual(
-            [(i["name"], i["size"], i["initial"]) for i in described["stores"]],
+            [(i["name"], i["size"], i["initial"]) for i in o2["stores"]],
             [("node0-flash", 524288, "boot-prom"),
              ("node0-flash-state", 512, "zero"),
              ("nvram0", 512, "zero"), ("nvram0-clock", 24, "zero")])
-        self.assertEqual(described["firmware"], [{
+        self.assertEqual(o2["firmware"], [{
             "name": "boot-prom", "kind": "ip32-prom", "required": True,
             "size": 524288, "property": "rom-image"}])
         self.assertEqual(
             [(line["name"], line["kind"])
-             for line in described["serial-lines"]],
+             for line in o2["serial-lines"]],
             [("mace-a", "console"), ("mace-b", "second-port")])
-        self.assertEqual([a["bus"] for a in described["scsi-buses"]],
+        self.assertEqual([a["bus"] for a in o2["scsi-buses"]],
                          ["aic0.0", "aic1.0"])
-        self.assertEqual([a["targets"] for a in described["scsi-buses"]],
+        self.assertEqual([a["targets"] for a in o2["scsi-buses"]],
                          [list(range(1, 7)), list(range(1, 16))])
-        self.assertEqual(described["scsi-buses"][0]["boot-target"], 1)
-        self.assertEqual(described["hostid-source"], "o2")
-        self.assertEqual(described["networks"][0]["nic-model"], "sgi-mace-eth")
-        self.assertEqual(described["networks"][0]["mac"], {
+        self.assertEqual(o2["scsi-buses"][0]["boot-target"], 1)
+        self.assertEqual(o2["hostid-source"], "o2")
+        self.assertEqual(o2["networks"][0]["nic-model"], "sgi-mace-eth")
+        self.assertEqual(o2["networks"][0]["mac"], {
             "derived": True, "machine-property": "mac", "offset": 0,
             "default-address": "08:00:69:e1:00:00"})
 
@@ -163,14 +152,10 @@ class IP32CatalogueTests(unittest.TestCase):
         self.assertEqual(cpu["mode_bits"], 0x011a8e03)
         # The board fits the module's part; the launcher passes nothing.
         self.assertNotIn("required_properties", cpu)
-        self.assertEqual(
-            {m["name"]: m["topologies"] for m in _catalogue()["machines"]
-             if m["name"].startswith("o2")},
-            {"o2": ["o2"], "o2plus": ["o2plus"]})
         # Only the names and the processor fitted by default differ.
-        o2, plus = ({k: v for k, v in
-                     _catalogue()["topologies"][name]["describe"].items()
-                     if k not in ("name", "description", "processors")}
+        o2, plus = ({k: v for k, v in described(name).items()
+                     if k not in ("name", "description", "processors",
+                                  "builds", "build")}
                     for name in ("o2", "o2plus"))
         self.assertEqual(plus, o2)
         cpu_model = next(c for c in model["components"] if c["id"] == "cpu0")

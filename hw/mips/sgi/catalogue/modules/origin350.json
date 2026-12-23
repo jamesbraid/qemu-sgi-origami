@@ -1,0 +1,27 @@
+{
+ "type": {
+  "name": "origin350", "description": "an Origin 350 module", "nodes": 1,
+  "ports": [],
+  "processors": [
+   {
+    "id": "r16000-700mhz-4mb", "default": true, "cpu-type": "R16000", "clock-hz": 700000000, "cache-mib": 4,
+    "prid": 3905,
+    "cpus-per-node": [4],
+    "memory": {"accepted-mib": [2048], "default-mib": 2048}
+   },
+   {
+    "id": "r16000-800mhz-8mb-rev22", "default": false, "cpu-type": "R16000", "clock-hz": 800000000, "cache-mib": 8,
+    "prid": 3906,
+    "cpus-per-node": [4],
+    "memory": {"accepted-mib": [2048], "default-mib": 2048}
+   },
+   {
+    "id": "r16000-1000mhz-16mb", "default": false, "cpu-type": "R16000", "clock-hz": 1000000000, "cache-mib": 16,
+    "cpus-per-node": [4],
+    "memory": {"accepted-mib": [2048], "default-mib": 2048}
+   }
+  ]
+ },
+ "root": "",
+ "records": []
+}

@@ -41,22 +41,20 @@ Machine
 
 .. code-block:: shell
 
-   qemu-system-ia64 -M altix3000,topology=altix3300,nodes=2,node0-flash=node0-flash,node1-flash=node1-flash,emu-id=N \
+   qemu-system-ia64 -M altix3000,node0-flash=node0-flash,node1-flash=node1-flash,emu-id=N \
      -cpu madison-1600-3m -smp 4 -m 4096 \
      -blockdev driver=raw,node-name=node0-flash,file.driver=file,file.filename=node0-flash.raw \
      -blockdev driver=raw,node-name=node1-flash,file.driver=file,file.filename=node1-flash.raw \
      -chardev socket,id=l1,... -serial chardev:l1
 
-``topology`` accepts ``altix3300`` and ``altix3700bx2``, and ``nodes`` accepts the
-topology's own count, 2 or 4: a C-brick has two nodes, and how C-bricks are
+The ``altix3000`` machine is an Altix 3300 of two nodes, and ``altix3700bx2`` a
+3700 Bx2 of four: a C-brick has two nodes, and how C-bricks are
 cabled to each other is *unknown*. ``-smp`` is 4,
 two processors on each node, and ``-m`` is exactly 4 GiB. The one CPU model is
 the Madison at 1.6 GHz with 3 MiB of cache; that the 3300 offers it is an
 *approximation*, since its processor options are not read. The machine refuses
 direct kernel loading and ``-numa``: the machine core refuses ``-numa``,
-because the machine has no NUMA hooks. ``topology=`` selects the wiring and
-``-smp`` and ``-m`` the population within it, so a host ``-numa`` layout would
-be a second, unchecked description of the same topology.
+because the machine has no NUMA hooks.
 
 ``emu-id`` and ``mac`` give the IO9's Ethernet address as on the Altix 350.
 ``io9-ethernet-first`` is a boolean property, off by default, that swaps the
@@ -224,10 +222,8 @@ Catalogue
 Altix 3300 catalogue entry
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The product is ``altix3000``, the machine type, as ``origin3000`` serves the
-Origin 3200, 3400 and 3800 topologies. Its one topology, ``altix3300``, is the
-machine default, with one population of two processors on each of two nodes:
-``altix3000,topology=altix3300,nodes=2,population=2:2``.
+The machine type ``altix3000`` has one configuration, two processors on each of
+two nodes.
 
 The topology is one C-brick and one IX-brick. The C-brick has two SHub 1 nodes,
 two processors and 2 GiB each, and one L1. The IX-brick carries the IO9 base I/O
@@ -271,14 +267,13 @@ not), and takes no figure from the guide directly.
 
 .. code-block:: shell
 
-   qemu-system-ia64 -M altix3000,topology=altix3700bx2,nodes=4,node0-flash=node0-flash,...,node3-flash=node3-flash \
+   qemu-system-ia64 -M altix3700bx2,node0-flash=node0-flash,...,node3-flash=node3-flash \
      -cpu madison-1600-3m -smp 8 -m 8192 -blockdev ... -chardev socket,id=l1,... -serial chardev:l1
 
-``-smp`` is 8 and ``-m`` is exactly 8 GiB; the machine refuses any other size
-for the topology, and ``nodes`` accepts only the topology's own 4. All four
-stores, ``node0-flash`` to ``node3-flash``, are bound outside qtest, each
-holding the PROM. The machine builds the nodes, the PICs and the IO9 as for the
-3300 above. What the topology adds is below.
+``-smp`` is 8 and ``-m`` is exactly 8 GiB; the machine refuses any other size.
+All four stores, ``node0-flash`` to ``node3-flash``, are bound outside qtest,
+each holding the PROM. The machine builds the nodes, the PICs and the IO9 as
+for the 3300 above. What it adds is below.
 
 CR-brick
 ~~~~~~~~
@@ -405,8 +400,9 @@ port A.
 Altix 3700 Bx2 catalogue entry
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The topology is ``altix3700bx2`` of the product ``altix3000``, with one
-population: ``altix3000,topology=altix3700bx2,nodes=4,population=2:2:2:2``. The catalogue module is
+``altix3700bx2`` has one configuration, two processors on each of four nodes.
+It cannot boot a guest yet, so ``query-sgi-machines`` leaves it out and the
+catalogue file is not generated. The model's module is
 ``altix-cr-brick`` (four nodes, two routers, the eight cables and one L1) and
 the IX-brick module is the 3300's; the assembly is ``ip57``, a bare IP57 node
 card. The rear connectors are catalogued and recorded empty. The catalogue lists
@@ -432,7 +428,7 @@ Reset
 
 A machine reset enters the brick's L1 first (on the Bx2 the two routers' L1s
 follow it), then the SHubs, then on the Bx2 the two routers, and holds each
-processor once (in a model run on both topologies;
+processor once (in a model run on both machines;
 ``tests/qtest/sgi-altix3000-test.c`` reads the order from the
 ``resettable_phase_enter_exec`` and ``resettable_phase_hold_exec`` trace
 events). An L1 is on no bus, so the board registers it for reset itself, ahead
@@ -644,19 +640,18 @@ Behaviours and their ratings
 Open
 ----
 
-The stock PROM reached ``Shell>`` on 20 of 20 launcher boots of the
-``altix3300`` topology on this tree (in a model run; ``-machine
-altix3000,topology=altix3300,nodes=2``, ``-smp 4 -m 4096``, QEMU ``8de7cc216bd``, one
-PROM image, no ``-d`` options). Launch to ``Shell>`` took 58 to 96 s, median
-72 s, on a shared host. All 20 consoles show ``Found 2 objects (2 chipsets, 0
-routers, 0 iochipsets)``, ``4 CPUs on 2 nodes found.``, the EFI boot manager's
-1 C-brick, 2 nodes, 4 CPUs, 1 I/O brick and 4 GB, and an I/O topology table of
-six IXbrick PCI segments on widgets 12, 13 and 15 of both nodes. None showed a
-PAL fault, a ``Timed out waiting`` line or a stop short of ``Shell>``. Twenty
-boots on one build and one PROM do not bound a rarer fault. Nothing past
-``Shell>`` was driven in these boots.
-``tests/functional/ia64/test_altix3300_prom.py`` runs the same boot and needs
-the PROM image in ``ALTIX3300_PROM``.
+The stock PROM reached ``Shell>`` on 20 of 20 launcher boots of the 3300 on
+this tree (in a model run; ``-machine altix3000``, ``-smp 4 -m 4096``, QEMU
+``8de7cc216bd``, one PROM image, no ``-d`` options). Launch to ``Shell>`` took
+58 to 96 s, median 72 s, on a shared host. All 20 consoles show
+``Found 2 objects (2 chipsets, 0 routers, 0 iochipsets)``,
+``4 CPUs on 2 nodes found.``, the EFI boot manager's 1 C-brick, 2 nodes, 4
+CPUs, 1 I/O brick and 4 GB, and an I/O topology table of six IXbrick PCI
+segments on widgets 12, 13 and 15 of both nodes. None showed a PAL fault, a
+``Timed out waiting`` line or a stop short of ``Shell>``. Twenty boots on one
+build and one PROM do not bound a rarer fault. Nothing past ``Shell>`` was
+driven in these boots. ``tests/functional/ia64/test_altix3300_prom.py`` runs
+the same boot and needs the PROM image in ``ALTIX3300_PROM``.
 
 Linux has been started on this machine in nine recorded login runs plus one
 reboot run (``-smp 4 -m 4096``, stock PROM). Eight of the nine login runs were

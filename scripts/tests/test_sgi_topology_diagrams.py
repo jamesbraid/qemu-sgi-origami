@@ -3,10 +3,11 @@
 """Keep the topology diagrams of the SGI platform pages in step with the
 machine catalogue.
 
-The pages draw each topology with ``.. sgi-diagram::`` when the manual is
-built (scripts/sgi_model/topology_diagram.py). These tests read the
+The pages draw each fixed machine and each module type with
+``.. sgi-diagram::`` when the manual is built
+(scripts/sgi_model/topology_diagram.py). These tests read the
 catalogue's JSON directly, work out for themselves which nodes, routers,
-crossbars, boards, slots, cables and widgets each topology has, and check
+crossbars, boards, slots, cables and widgets each one has, and check
 that the picture names exactly those: none missing and none added. They
 also check that changing the catalogue changes the picture, that every
 platform page draws every product it covers, and the picture's
@@ -37,19 +38,38 @@ MAX_BYTES = 30 * 1024
 BYTES_PER_BRICK = 1536
 
 
-CAT = catalogue.load(ROOT)
+CAT = td.running_doc.load(ROOT)
 # What a bus of each catalogue type is called in a diagram; the rest are scsi.
 LABELS = {"ide": "ide", "sas": "sas"}
 
 
+def parts(cat, name):
+    """What the catalogue, or else QEMU, says fixed machine @name has beyond
+    its build record."""
+    found = {}
+    for machine in cat["machines"]:
+        if name in machine.get("builds", ()) and "audio" in machine:
+            found["audio"] = machine["audio"]
+    if name in cat["builds"]:
+        found.update(cat["builds"][name].get("parts")
+                     or cat["configurations"].get(name, {}))
+    return found
+
+
 def drawn_record(cat, name):
-    """The records a diagram is drawn from: the board's topology and the
-    slots its description offers."""
-    t = cat["topologies"][name]
-    return {**t["build"], "board-slots": t["describe"].get("board-slots", [])}
+    """The records a diagram is drawn from: the board's own and the slots its
+    description offers."""
+    return {**catalogue.records(cat)[name],
+            "board-slots": parts(cat, name).get("board-slots", [])}
 
 
-TOPOLOGIES = {name: drawn_record(CAT, name) for name in CAT["topologies"]}
+TOPOLOGIES = {name: drawn_record(CAT, name)
+              for name in catalogue.records(CAT)}
+
+
+def on_bedrock(t):
+    """Whether @t is for Bedrock nodes: the only modules without a node."""
+    return not t["nodes"] or t["nodes"][0]["asic-kind"] == "bedrock"
 
 
 @functools.cache
@@ -125,7 +145,7 @@ def board_entries(t):
     if t.get("pci-host-bridges"):
         return []
     atts, boards = t["xio-attachments"], t["io-boards"]
-    if t["nodes"][0]["asic-kind"] == "bedrock":
+    if on_bedrock(t):
         return [(b["attachment"], b["id"]) for b in boards
                 if isinstance(b.get("attachment"), int)
                 and 0 <= b["attachment"] < len(atts)]
@@ -157,7 +177,7 @@ def edges(t):
     atts, out = t["xio-attachments"], []
     node = lambda i: t["nodes"][i]["id"]
     xbar = lambda i: t["crossbars"][i]["id"]
-    bedrock = t["nodes"][0]["asic-kind"] == "bedrock"
+    bedrock = on_bedrock(t)
     used = {i for i, _ in board_entries(t)}
     seen = set()
     for i, a in enumerate(atts):
@@ -202,10 +222,10 @@ def edges(t):
 def described(cat, name):
     """The device lines a topology's description gives, as the picture lists
     them, or nothing where a board states PCI functions."""
-    t = cat["topologies"][name]["build"]
-    if any(b.get("pci-functions") for b in t["io-boards"]):
+    t = catalogue.records(cat)[name]
+    d = parts(cat, name)
+    if not d or any(b.get("pci-functions") for b in t["io-boards"]):
         return set()
-    d = cat["topologies"][name]["describe"]
     out = {f"{d['audio']['device']} audio"} if "audio" in d else set()
     out |= {f"{n['nic-model']} network" for n in d["networks"]}
     out |= {f"{s['bus']} {LABELS.get(s['type'], 'scsi')}"
@@ -336,18 +356,14 @@ class DiagramMatchesCatalogue(unittest.TestCase):
         # A cabled Bedrock's attachment entries are widgets 14 and 15 of
         # its XBridge (heads E and F), not a labelled link from the node:
         # the node reaches the crossbar by its XIO cable alone.
-        for n in ("origin3400", "onyx3400-ir", "origin3200", "origin3800"):
-            got = drawn_edges(parse(_svg(n)))
-            xb = "ibrick-xbridge-crossbar"
-            self.assertIn(("widget", xb, xb, "14"), got, n)
-            self.assertIn(("widget", *sorted((xb, "ibrick-xbridge-bridge-f")),
-                           "15"), got, n)
-            self.assertFalse([e for e in got if e[0] == "widget"
-                              and "c0-bedrock" in e[1:3]], n)
-            self.assertIn(("xio-cable", *sorted(("c0-bedrock", xb)),
-                           "c0-to-ibrick"), got, n)
-        # The N-bricks of onyx3400-ir show both heads without a board.
-        got = drawn_edges(parse(_svg("onyx3400-ir")))
+        got = drawn_edges(parse(_svg("i-brick")))
+        xb = "ibrick-xbridge-crossbar"
+        self.assertIn(("widget", xb, xb, "14"), got)
+        self.assertIn(("widget", *sorted((xb, "ibrick-xbridge-bridge-f")),
+                       "15"), got)
+        self.assertEqual(drawn_edges(parse(_svg("c-brick"))), [])
+        # An N-brick shows both heads of each crossbar without a board.
+        got = drawn_edges(parse(_svg("n-brick")))
         for k in range(3):
             xb = f"nbrick-xbridge{k}-crossbar"
             for w in ("14", "15"):
@@ -355,10 +371,10 @@ class DiagramMatchesCatalogue(unittest.TestCase):
 
     def test_origin300_and_fuel_heads_are_the_ones_the_pages_state(self):
         # ip35.rst: heads E and F at widgets 14 and 15; Fuel VPro at 13.
-        self.assertEqual(self.widgets_of("origin300", "bedrock",
-                                         "xbridge-bridge-e"), [14])
-        self.assertEqual(self.widgets_of("origin300", "bedrock",
-                                         "xbridge-bridge-f"), [15])
+        self.assertEqual(self.widgets_of("origin300-module", "module-bedrock",
+                                         "module-xbridge-bridge-e"), [14])
+        self.assertEqual(self.widgets_of("origin300-module", "module-bedrock",
+                                         "module-xbridge-bridge-f"), [15])
         self.assertEqual(self.widgets_of("fuel", "bedrock", "vpro-v12"), [13])
 
     def test_names_are_text_not_paths(self):
@@ -416,7 +432,8 @@ class DiagramMatchesCatalogue(unittest.TestCase):
 class DiagramFollowsCatalogue(unittest.TestCase):
     def mutated(self, name, mutate):
         cat = copy.deepcopy(CAT)
-        mutate(cat["topologies"][name]["build"])
+        mutate(cat["builds"][name]["build"] if name in cat["builds"]
+               else cat["modules"][name]["records"][0])
         return cat
 
     def test_a_changed_catalogue_fails_the_check_against_the_old_one(self):
@@ -469,7 +486,7 @@ class DiagramFollowsCatalogue(unittest.TestCase):
 
     def test_dropping_an_ip30_widget_changes_the_diagram(self):
         cat = copy.deepcopy(CAT)
-        octane = cat["topologies"]["octane"]["describe"]
+        octane = cat["builds"]["octane"]["parts"]
         octane["board-slots"] = [s for s in octane["board-slots"]
                                  if s["name"] != "widget-12"]
         before = _svg("octane")
@@ -479,8 +496,8 @@ class DiagramFollowsCatalogue(unittest.TestCase):
 
     def test_dropping_a_cable_node_or_attachment_changes_the_diagram(self):
         cases = (
-            ("origin3400", lambda t: t.update(cables=t["cables"][1:]),
-             "rbrick-port-2-cable"),
+            ("cx-brick", lambda t: t.update(cables=t["cables"][1:]),
+             "cx-node0-router-link"),
             ("tezro-ip53", lambda t: t.update(
                 **{"xio-attachments": t["xio-attachments"][:1],
                    "pci-host-bridges": t["pci-host-bridges"][:1],
@@ -521,18 +538,19 @@ class PagesDrawWhatTheyCover(unittest.TestCase):
                     drawn_tops |= set(td.topology_names(arg, CAT))
                 running = (PAGES / f"running-{page}.rst").read_text()
                 machines = set(re.findall(
-                    r"^\.\. sgi-run:: machines (\w+)\s*$", running, re.M))
+                    r"^\.\. sgi-run:: machines ([\w-]+)", running, re.M))
                 self.assertTrue(machines)
                 self.assertEqual(drawn_tops, {
                     name for m in CAT["machines"] if m["name"] in machines
-                    for name in m["topologies"]})
+                    for name in m.get("builds") or m["modules"]})
 
     def test_a_diagram_may_draw_one_board_of_a_product(self):
         families = dict(td.running_doc.FAMILIES)
         try:
-            td.running_doc.FAMILIES["running-board"] = ("octane:octane",)
-            self.assertEqual(td.topology_names("board", CAT), ["octane"])
-            td.running_doc.FAMILIES["running-board"] = ("octane:nowhere",)
+            td.running_doc.FAMILIES["running-board"] = ("indigo:r4000-100-1m",)
+            self.assertEqual(td.topology_names("board", CAT),
+                             ["indigo-ip20"])
+            td.running_doc.FAMILIES["running-board"] = ("indigo:nowhere",)
             self.assertEqual(td.topology_names("board", CAT), [])
         finally:
             td.running_doc.FAMILIES.clear()
@@ -605,7 +623,7 @@ class DiagramQuality(unittest.TestCase):
         code = ("import sys,hashlib;sys.path.insert(0,sys.argv[1]);"
                 "from sgi_model import topology_diagram as t,running_doc as r;"
                 "c=r.load();print(hashlib.sha256('\\n'.join("
-                "t.svg(c,x) for x in c['topologies']).encode())"
+                "t.svg(c,x) for x in t.catalogue.records(c)).encode())"
                 ".hexdigest())")
         seed = "1" if os.environ.get("PYTHONHASHSEED") == "2" else "2"
         env = dict(os.environ, PYTHONHASHSEED=seed)

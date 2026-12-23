@@ -90,14 +90,11 @@ void sgi_storage_class_add_property(ObjectClass *oc, size_t offset,
 void sgi_storage_class_add_machine(ObjectClass *oc, size_t offset,
                                    const char *machine)
 {
-    for (const SGITopologyEntry *t = sgi_topology_entries(); t->name; t++) {
-        if (!g_str_equal(t->machine, machine)) {
-            continue;
-        }
-        for (const char *const *name = t->stores; *name; name++) {
-            if (!object_class_property_find(oc, *name)) {
-                sgi_storage_class_add_property(oc, offset, *name);
-            }
+    g_auto(GStrv) names = sgi_machine_store_names(sgi_machine_entry(machine));
+
+    for (char **name = names; *name; name++) {
+        if (!object_class_property_find(oc, *name)) {
+            sgi_storage_class_add_property(oc, offset, *name);
         }
     }
 }
@@ -107,19 +104,14 @@ const char *sgi_storage_node(GHashTable *bindings, const char *name)
     return bindings ? g_hash_table_lookup(bindings, name) : NULL;
 }
 
-/* Store @name of the configuration @t builds, or NULL. */
-static const SGIStore *sgi_storage_item(const SGIModelTopology *t,
+/* Store @name of @stores, or NULL. */
+static const SGIStore *sgi_storage_item(const SGIStoreList *stores,
                                         const char *name)
 {
-    size_t nodes = QAPI_LIST_LENGTH(t->nodes);
-    const SGIStoreList *item = sgi_topology_describe(t->name)->stores;
-
-    for (; item; item = item->next) {
-        if (g_str_equal(item->value->name, name)) {
-            return item->value->min_nodes <= nodes ? item->value : NULL;
-        }
+    while (stores && !g_str_equal(stores->value->name, name)) {
+        stores = stores->next;
     }
-    return NULL;
+    return stores ? stores->value : NULL;
 }
 
 /*
@@ -146,8 +138,9 @@ static gint sgi_storage_compare_names(gconstpointer a, gconstpointer b)
 }
 
 bool sgi_storage_check(GHashTable *bindings, const char *machine,
-                       const SGIModelTopology *t, Error **errp)
+                       const SGIMachineBuild *build, Error **errp)
 {
+    g_autoptr(SGIMachineParts) parts = NULL;
     g_autoptr(GHashTable) claimed = NULL;
     g_autoptr(GPtrArray) names = NULL;
     GHashTableIter iter;
@@ -157,6 +150,7 @@ bool sgi_storage_check(GHashTable *bindings, const char *machine,
     if (!bindings) {
         return true;
     }
+    parts = sgi_describe_parts(build);
     /* In name order, so a refusal names the same items every run. */
     names = g_ptr_array_new();
     g_hash_table_iter_init(&iter, bindings);
@@ -168,18 +162,17 @@ bool sgi_storage_check(GHashTable *bindings, const char *machine,
     for (i = 0; i < names->len; i++) {
         const char *name = g_ptr_array_index(names, i);
         const char *node = g_hash_table_lookup(bindings, name);
-        const SGIStore *item = sgi_storage_item(t, name);
+        const SGIStore *item = sgi_storage_item(parts->stores, name);
         bool clock = g_str_has_suffix(name, "-clock");
         const char *other;
         BlockDriverState *bs;
         int64_t length;
 
         if (!item) {
-            size_t nodes = QAPI_LIST_LENGTH(t->nodes);
+            unsigned int boards = QAPI_LIST_LENGTH(build->population);
 
-            error_setg(errp, "%s: topology '%s' with %zu node board%s has "
-                       "no %s", machine, t->name, nodes,
-                       nodes == 1 ? "" : "s", name);
+            error_setg(errp, "%s: this machine, with %u node board%s, has no "
+                       "%s", machine, boards, boards == 1 ? "" : "s", name);
             return false;
         }
         bs = bdrv_lookup_bs(node, node, NULL);

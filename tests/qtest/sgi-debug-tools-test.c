@@ -12,7 +12,7 @@
     "-M origin200 -m 128M -cpu R10000 -accel tcg,thread=multi -S"
 #define SINGLE_MACHINE  MACHINE
 #define FOUR_CPU_MACHINE \
-    "-M origin200,topology=origin200-dual " SN0_TWO_NODE_TOPOLOGY \
+    "-M origin200,nodes=2 " SN0_TWO_NODE_TOPOLOGY \
     " -cpu R10000 -accel tcg,thread=multi -S"
 
 #define HANDLER         0x400

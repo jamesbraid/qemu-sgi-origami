@@ -368,24 +368,6 @@ def _requires_board(raw: Any, slot: dict, label: str) -> dict:
     return {"product": product, "slot": board_slot}
 
 
-def check_board_requirements(topology: dict) -> None:
-    """Refuse a slot that needs a board its topology cannot fit: the named
-    board slot takes the product, or the topology already builds it there."""
-    fitted = {(slot["name"], item["product"])
-              for slot in topology.get("board-slots", [])
-              for item in slot["products"]}
-    fitted |= {(board.get("label"), board.get("preset"))
-               for board in topology.get("io-boards", [])}
-    for slot in (topology.get("graphics") or {}).get("slots", []):
-        need = slot.get("requires-board")
-        if need and (need["slot"], need["product"]) not in fitted:
-            raise ValueError(
-                f"topology '{topology['name']}' graphics slot "
-                f"'{slot['name']}' requires board {need['product']}@"
-                f"{need['slot']}, which the topology neither fits nor "
-                "takes")
-
-
 def resolve_graphics(product_id: str, section: Any,
                      families: dict[str, dict]) -> dict:
     """The topology's graphics record from a product's `graphics` section."""
@@ -615,25 +597,6 @@ def check_catalogue(topologies: list[dict]) -> None:
                                     "slot offers")
 
 
-def _pipe_record_nodes(topology: dict) -> dict[str, int]:
-    """The node each KONA pipe record's attachment names, by its label.
-    Past each node's own first Crossbow entry, the XIO attachments place
-    the topology's boards in order."""
-    boards = topology.get("io_boards", [])
-    seen: set[int] = set()
-    nodes = {}
-    board = 0
-    for attachment in topology.get("xio_attachments", []):
-        node = attachment["node_index"]
-        if attachment["crossbar_index"] >= 0 and node not in seen:
-            seen.add(node)
-            continue
-        if board < len(boards) and boards[board].get("board_kind") == "KONA":
-            nodes[boards[board].get("label")] = node
-        board += 1
-    return nodes
-
-
 # The one-wire records one KONA pipe presents past its geometry board:
 # instances 1 to 11 of its slot's sixteen (hw/misc/sgi-kona.c).
 _KONA_RECORDS = 12
@@ -681,32 +644,3 @@ def check_pipe_serials(topology: dict) -> None:
             raise ValueError(
                 f"pipe record '{board['id']}' presents serial {serial:#x}, "
                 f"which '{serials[serial]}' already presents")
-
-
-def attach_slot_requirements(topology: dict) -> None:
-    """Give each XIO slot the node count it exists from: a slot whose
-    Crossbow port, or whose pipe record's attachment, belongs to a node
-    board that the smaller node populations do not fit is there only from
-    that many nodes."""
-    graphics = topology.get("graphics")
-    if not graphics:
-        return
-    labels = [slot.get("label") for slot in topology.get("xio_slots", [])]
-    records = _pipe_record_nodes(topology)
-    populations = topology.get("node_populations", [])
-    smallest = min((len(row["nodes"]) for row in populations), default=0)
-    for slot in graphics["slots"]:
-        placement = {item["name"]: item["value"] for item in slot["placement"]}
-        name = placement.get("slot")
-        if name in records:
-            counts = [len(row["nodes"]) for row in populations
-                      if records[name] in row["nodes"]]
-        elif name is not None and name in labels:
-            index = labels.index(name)
-            counts = [len(row["nodes"]) for row in populations
-                      if any(item["slot"] == index
-                             for item in row.get("xio_slots", []))]
-        else:
-            continue
-        if counts and min(counts) > smallest:
-            slot["requires"] = {"min_nodes": min(counts)}

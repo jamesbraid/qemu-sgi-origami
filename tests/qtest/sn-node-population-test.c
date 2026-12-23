@@ -67,17 +67,17 @@ static const PopulationCase population_cases[] = {
       4, 2, { "r1-node1", "r1-node2", "r1-r2", "r2-node3", "r2-node4" },
       0x0700, 0x0600 },
     { "origin2000-deskside/1",
-      "-M origin2000,topology=origin2000-deskside,nodes=1 -smp 2 -m 64M",
+      "-M origin2000-deskside,nodes=1 -smp 2 -m 64M",
       1, 0, { NULL }, 0x0300, 0 },
     { "origin2000-deskside/2",
-      "-M origin2000,topology=origin2000-deskside,nodes=2 -smp 4 -m 128M",
+      "-M origin2000-deskside,nodes=2 -smp 4 -m 128M",
       2, 0, { "null-router", NULL }, 0x0300, 0x0400 },
     { "origin2000-deskside/3",
-      "-M origin2000,topology=origin2000-deskside,nodes=3 -smp 6 -m 768M",
+      "-M origin2000-deskside,nodes=3 -smp 6 -m 768M",
       3, 2, { "r1-node1", "r1-node2", "r1-r2", "r2-node3", NULL },
       0x0700, 0x0400 },
     { "origin2000-deskside/4",
-      "-M origin2000,topology=origin2000-deskside,nodes=4 -smp 8 -m 1G",
+      "-M origin2000-deskside,nodes=4 -smp 8 -m 1G",
       4, 2, { "r1-node1", "r1-node2", "r1-r2", "r2-node3", "r2-node4" },
       0x0700, 0x0600 },
     { "onyx2-rack/1",
@@ -95,10 +95,10 @@ static const PopulationCase population_cases[] = {
       4, 2, { "r1-node1", "r1-node2", "r1-r2", "r2-node3", "r2-node4" },
       0x8700, 0x0600 },
     { "onyx2-deskside/1",
-      "-M onyx2,topology=onyx2-deskside,nodes=1 -smp 2 -m 64M",
+      "-M onyx2-deskside,nodes=1 -smp 2 -m 64M",
       1, 0, { NULL }, 0x8500, 0 },
     { "onyx2-deskside/2",
-      "-M onyx2,topology=onyx2-deskside,nodes=2 -smp 4 -m 128M",
+      "-M onyx2-deskside,nodes=2 -smp 4 -m 128M",
       2, 0, { "null-router", NULL }, 0x8700, 0 },
 };
 
@@ -332,10 +332,10 @@ static void assert_default_nodes(const char *args, unsigned int expected)
 static void test_default_is_the_most(const void *data)
 {
     assert_default_nodes("-M origin2000 -smp 8", 4);
-    assert_default_nodes("-M origin2000,topology=origin2000-deskside -smp 8 "
+    assert_default_nodes("-M origin2000-deskside -smp 8 "
                          "-m 1G", 4);
     assert_default_nodes("-M onyx2 -smp 8", 4);
-    assert_default_nodes("-M onyx2,topology=onyx2-deskside -smp 4 -m 128M",
+    assert_default_nodes("-M onyx2-deskside -smp 4 -m 128M",
                          2);
 }
 
@@ -467,27 +467,26 @@ static void test_refusals(const void *data)
 {
     /* A count with no row. */
     assert_refused("-M origin2000,nodes=5 -smp 8",
-                   "topology 'origin2000-rack' fits 1, 2, 3 or 4 node "
-                   "boards, not 5");
-    assert_refused("-M onyx2,topology=onyx2-deskside,nodes=3 -smp 4",
-                   "topology 'onyx2-deskside' fits 1 or 2 node boards, not 3");
+                   "origin2000-rack takes 1, 2, 3 or 4 node boards, not 5");
+    assert_refused("-M onyx2-deskside,nodes=3 -smp 4",
+                   "onyx2-deskside takes 1 or 2 node boards, not 3");
     assert_refused("-M origin2000,nodes=0", "nodes must be at least 1");
 
     /* A processor count outside the row's range, one or two per node. */
     assert_refused("-M origin2000,nodes=1 -smp 4 -m 64M",
-                   "topology 'origin2000-rack' accepts 1 or 2 CPUs, not 4");
-    assert_refused("-M origin2000,topology=origin2000-deskside,nodes=3 "
+                   "origin2000-rack takes 1 or 2 processors, not 4");
+    assert_refused("-M origin2000-deskside,nodes=3 "
                    "-smp 8 -m 768M",
-                   "topology 'origin2000-deskside' accepts 3, 4, 5 or 6 "
-                   "CPUs, not 8");
-    assert_refused("-M onyx2,topology=onyx2-deskside,nodes=2 -smp 1 -m 128M",
-                   "topology 'onyx2-deskside' accepts 2, 3 or 4 CPUs, not 1");
+                   "origin2000-deskside takes 3, 4, 5 or 6 processors, "
+                   "not 8");
+    assert_refused("-M onyx2-deskside,nodes=2 -smp 1 -m 128M",
+                   "onyx2-deskside takes 2, 3 or 4 processors, not 1");
 
     /*
      * An XIO slot the row cannot use names the node board it needs:
      * IO7 to IO12 are Crossbow 1's, which only node board 2 reaches.
      */
-    assert_refused("-M origin2000,topology=origin2000-deskside,nodes=1 "
+    assert_refused("-M origin2000-deskside,nodes=1 "
                    "-smp 2 -m 64M -device sgi-xio-baseio,preset=mscsi,"
                    "slot=io7",
                    "XIO slot io7 of topology 'origin2000-deskside' needs "

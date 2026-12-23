@@ -1,19 +1,70 @@
 {
- "describe": {
-  "name": "prism-power", "description": "SGI Prism, a base module and an XG2N graphics module",
-  "populations": [[2, 2]],
-  "processors": [
+ "build": {
+  "name": "prism-power", "product": "prism", "generation": "ia64",
+  "description": "SGI Prism, a base module and an XG2N graphics module",
+  "nodes": [
    {
-    "id": "madison-1600-3m", "default": true, "cpu-type": "madison-1600-3m", "clock-hz": 1600000000, "cache-mib": 3,
-    "memory": {"accepted-mib": [2048], "default-mib": 2048}
+    "id": "m1-shub", "asic-kind": "shub", "module-index": 0, "slot": 0,
+    "cpu-slots": [
+     {
+      "interface": 0, "slot": 0,
+      "assembly": {"id": "madison-1600-3m", "kind": "MADISON", "clock-hz": 1600000000, "cache-mib": 3}
+     },
+     {
+      "interface": 0, "slot": 1,
+      "assembly": {"id": "madison-1600-3m", "kind": "MADISON", "clock-hz": 1600000000, "cache-mib": 3}
+     }
+    ],
+    "bank-mib": [2048],
+    "accepted-memory-mib": [2048],
+    "flash": {"kind": "operator-prom", "size": 6291456},
+    "slave-role": false
+   },
+   {
+    "id": "m2-shub", "asic-kind": "shub", "module-index": 1, "slot": 0,
+    "cpu-slots": [
+     {
+      "interface": 0, "slot": 0,
+      "assembly": {"id": "madison-1600-3m", "kind": "MADISON", "clock-hz": 1600000000, "cache-mib": 3}
+     },
+     {
+      "interface": 0, "slot": 1,
+      "assembly": {"id": "madison-1600-3m", "kind": "MADISON", "clock-hz": 1600000000, "cache-mib": 3}
+     }
+    ],
+    "bank-mib": [2048],
+    "accepted-memory-mib": [2048],
+    "flash": {"kind": "operator-prom", "size": 6291456},
+    "slave-role": false
    }
   ],
-  "dimms-per-node": 1,
-  "stores": [
-   {"name": "node0-flash", "size": 8388608, "read-only": false, "initial": "boot-prom"},
-   {"name": "node1-flash", "size": 8388608, "read-only": false, "initial": "boot-prom"}
+  "modules": [
+   {"id": "m1-compute-module", "serial": "", "initial-module-number": 1, "controller-index": -1, "nodes": [0]},
+   {"id": "m2-xg2n-module", "serial": "", "initial-module-number": 2, "controller-index": -1, "nodes": [1]}
   ],
-  "firmware": [{"name": "boot-prom", "kind": "snprom", "required": true, "size": 6291456}],
+  "routers": [],
+  "cables": [
+   {
+    "name": "cable-1-0-2-0", "kind": "cable",
+    "ends": [{"kind": "node", "index": 0, "port": 0}, {"kind": "node", "index": 1, "port": 0}]
+   }
+  ],
+  "crossbars": [],
+  "xio-attachments": [],
+  "xio-slots": [],
+  "io-boards": [],
+  "controllers": [],
+  "console": 0, "junk-uart": -1,
+  "node-populations": [
+   {
+    "nodes": [0, 1],
+    "routers": [],
+    "cables": [0],
+    "xio-slots": [],
+    "supported-cpu-populations": [{"cpus-per-node": [2, 2]}],
+    "grade": "inferred"
+   }
+  ],
   "graphics": {
    "max-pipes": 1, "headless": true,
    "slots": [
@@ -155,7 +206,13 @@
      }
     }
    ]
-  },
+  }
+ },
+ "parts": {
+  "stores": [
+   {"name": "node0-flash", "size": 8388608, "read-only": false, "initial": "boot-prom"},
+   {"name": "node1-flash", "size": 8388608, "read-only": false, "initial": "boot-prom"}
+  ],
   "scsi-buses": [
    {"type": "scsi", "bus": "scsi.0", "targets": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], "boot-target": 1},
    {"type": "scsi", "bus": "scsi.1", "targets": []}
@@ -181,75 +238,7 @@
     "slots": {"scope": "board", "keys": ["1"], "labels": ["XG2N module L1"]}
    }
   ],
-  "property-groups": [],
-  "usb-input": false, "hostid-source": "address",
-  "clock": {"icount-shifts": [], "icount-off": true, "default-rtc": "host", "rtc": ["host"], "vm-needs-icount": false}
- },
- "build": {
-  "product": "prism", "generation": "ia64",
-  "nodes": [
-   {
-    "id": "m1-shub", "asic-kind": "shub", "module-index": 0, "slot": 0,
-    "cpu-slots": [
-     {
-      "interface": 0, "slot": 0,
-      "assembly": {"id": "madison-1600-3m", "kind": "MADISON", "clock-hz": 1600000000, "cache-mib": 3}
-     },
-     {
-      "interface": 0, "slot": 1,
-      "assembly": {"id": "madison-1600-3m", "kind": "MADISON", "clock-hz": 1600000000, "cache-mib": 3}
-     }
-    ],
-    "bank-mib": [2048],
-    "accepted-memory-mib": [2048],
-    "flash": {"kind": "operator-prom", "size": 6291456},
-    "slave-role": false
-   },
-   {
-    "id": "m2-shub", "asic-kind": "shub", "module-index": 1, "slot": 0,
-    "cpu-slots": [
-     {
-      "interface": 0, "slot": 0,
-      "assembly": {"id": "madison-1600-3m", "kind": "MADISON", "clock-hz": 1600000000, "cache-mib": 3}
-     },
-     {
-      "interface": 0, "slot": 1,
-      "assembly": {"id": "madison-1600-3m", "kind": "MADISON", "clock-hz": 1600000000, "cache-mib": 3}
-     }
-    ],
-    "bank-mib": [2048],
-    "accepted-memory-mib": [2048],
-    "flash": {"kind": "operator-prom", "size": 6291456},
-    "slave-role": false
-   }
-  ],
-  "modules": [
-   {"id": "m1-compute-module", "serial": "", "initial-module-number": 1, "controller-index": -1, "nodes": [0]},
-   {"id": "m2-xg2n-module", "serial": "", "initial-module-number": 2, "controller-index": -1, "nodes": [1]}
-  ],
-  "routers": [],
-  "cables": [
-   {
-    "name": "cable-1-0-2-0", "kind": "cable",
-    "ends": [{"kind": "node", "index": 0, "port": 0}, {"kind": "node", "index": 1, "port": 0}]
-   }
-  ],
-  "crossbars": [],
-  "xio-attachments": [],
-  "xio-slots": [],
-  "io-boards": [],
-  "controllers": [],
-  "console": 0, "junk-uart": -1,
-  "node-populations": [
-   {
-    "nodes": [0, 1],
-    "routers": [],
-    "cables": [0],
-    "xio-slots": [],
-    "supported-cpu-populations": [{"cpus-per-node": [2, 2]}],
-    "grade": "inferred"
-   }
-  ],
-  "machine-default": true
+  "firmware": [{"name": "boot-prom", "kind": "snprom", "required": true, "size": 6291456}],
+  "property-groups": []
  }
 }

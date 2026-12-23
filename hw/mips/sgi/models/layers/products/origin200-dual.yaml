@@ -37,7 +37,7 @@ layer:
     max_pipes: 1
     headless: true
     slots:
-      - name: m0-pci-5
+      - name: pci-5
         description: "PCI option slot, device 5, on the system board's Bridge"
         placement: {bus: pci, addr: "{number}"}
         families:
@@ -45,7 +45,7 @@ layer:
             products:
               - {product: rad4, fidelity: validated, pairing: established}
               - {product: rad4-km, fidelity: implemented, pairing: established}
-      - names: [m0-pci-6, m0-pci-7]
+      - names: [pci-6, pci-7]
         description: "PCI option slot, device {number}, on the system board's Bridge"
         placement: {bus: pci, addr: "{number}"}
         families:

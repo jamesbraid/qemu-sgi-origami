@@ -29,10 +29,11 @@ static const CdProperty props[] = {
 
 /* Every product class, including those a bare launch here cannot start. */
 static const char *const products[] = {
-    "octane", "octane2", "o2", "o2plus",
-    "origin200", "origin2000", "onyx2",
-    "origin300", "origin3000", "origin350", "onyx4", "onyx350",
-    "tezro", "fuel",
+    "octane", "octane2", "o2", "o2plus", "fuel", "origin200",
+    "origin2000-deskside", "origin2000-rack", "onyx2-deskside",
+    "onyx2-rack", "origin300", "origin3200", "origin3400", "origin3800",
+    "origin3900", "onyx3000", "onyx3400", "origin350", "onyx350", "onyx4",
+    "onyx4-g2", "tezro", "tezro-rack",
 };
 
 static char *medium_path;

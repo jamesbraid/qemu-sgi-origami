@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Draw the machine topologies of the SGI manual from the catalogue.
+"""Draw the machines of the SGI manual from the catalogue.
 
-``.. sgi-diagram:: ip27`` (or a machine type such as
-``origin2000``) in a platform page renders one inline SVG per topology the
-catalogue has for it, from hw/mips/sgi/catalogue, in
-docs/sphinx/sgidiagram.py.
+``.. sgi-diagram:: ip27`` (or a machine type such as ``origin2000-rack``) in
+a platform page renders one inline SVG per board set the catalogue has for
+it, from hw/mips/sgi/catalogue, in docs/sphinx/sgidiagram.py. A machine
+assembled from modules gets one per module type: the cables between the
+modules are the user's to choose.
 The picture is rebuilt each time the manual is built, so it cannot name a
 node, board or widget the catalogue lacks, and it draws every one the
 catalogue has.
@@ -28,9 +29,9 @@ What is drawn, and from which catalogue field:
 - A link from a crossbar to each slot (``xio-slots`` and
   ``board-slots``), labelled by the slot's own widget line; a slot a board
   fills is the board.
-- Where no I/O board states PCI functions, the devices the topology
-  describes, in a box with no link: the catalogue does not say where they
-  attach.
+- Where no I/O board of a fixed machine states PCI functions, the devices
+  the machine describes, in a box with no link: the catalogue does not say
+  where they attach.
 
 Nothing else is drawn. The text is real text and the colours are a small
 fixed palette that keeps three to one against white and near-black, with
@@ -43,7 +44,7 @@ from __future__ import annotations
 import html
 import re
 
-from sgi_model import running_doc
+from sgi_model import catalogue, running_doc
 
 # Shown for the ASIC and crossbar kinds the catalogue names.
 ASIC_NAMES = {"heart": "HEART", "hub": "Hub", "bedrock": "Bedrock",
@@ -146,13 +147,33 @@ def machines_of(argument, cat):
 
 
 def topology_names(argument, cat):
+    """The fixed configurations and the module types an argument's machines
+    are made of."""
     names = []
     for spec in machines_of(argument, cat):
-        machine, _, board = spec.partition(":")
-        for name in running_doc.topologies(cat, machine):
-            if board in ("", name) and name not in names:
+        machine, _, processor = spec.partition(":")
+        entry = running_doc.machine_entry(cat, machine)
+        for name in entry.get("builds") or entry["modules"]:
+            if processor in ("", first_processor(cat, name)) \
+                    and name not in names:
                 names.append(name)
     return names
+
+
+def first_processor(cat, name):
+    [node, *_rest] = catalogue.records(cat)[name]["nodes"] or [None]
+    return node and node["cpu-slots"][0]["assembly"]["id"]
+
+
+def described(cat, name):
+    """What a fixed machine offers that its build record leaves out."""
+    item = cat["builds"].get(name)
+    if item is None:
+        return {}
+    audio = next((m["audio"] for m in cat["machines"]
+                  if name in m.get("builds", ()) and "audio" in m), None)
+    return {**({"audio": audio} if audio else {}),
+            **(item.get("parts") or cat["configurations"].get(name, {}))}
 
 
 def described_devices(topology):
@@ -167,12 +188,12 @@ def described_devices(topology):
 
     if "audio" in topology:
         add(f"{topology['audio']['device']} audio")
-    for n in topology["networks"]:
+    for n in topology.get("networks", []):
         add(f"{n['nic-model']} network")
-    for s in topology["scsi-buses"]:
+    for s in topology.get("scsi-buses", []):
         kind = s["type"] if s["type"] in ("ide", "sas") else "scsi"
         add(f"{s['bus']} {kind}")
-    for line in topology["serial-lines"]:
+    for line in topology.get("serial-lines", []):
         if line["kind"] != "record":
             add(f"{line['name']} serial")
     return out
@@ -194,8 +215,8 @@ def _slot_graphics(topo):
 def build(cat, name):
     """The boxes and links of one topology, laid out in no particular
     place yet."""
-    topo = cat["topologies"][name]["build"]
-    described = cat["topologies"][name]["describe"]
+    topo = catalogue.records(cat)[name]
+    offered = described(cat, name)
     d = Diagram(name)
     modules = topo["modules"]
     show_bands = not (len(modules) == 1
@@ -289,7 +310,8 @@ def build(cat, name):
     # - A topology with PCI host bridges names its entries through them.
     atts = topo["xio-attachments"]
     named = set()
-    asic = topo["nodes"][0]["asic-kind"]
+    # Only bricks for Bedrock nodes come without a node of their own.
+    asic = topo["nodes"][0]["asic-kind"] if topo["nodes"] else "bedrock"
 
     def widget_edge(a, b, att_i):
         att = atts[att_i]
@@ -365,7 +387,7 @@ def build(cat, name):
     xs = {s["label"]: s for s in topo["xio-slots"]}
     gfx = _slot_graphics(topo)
     slot_names = list(dict.fromkeys(
-        [s["name"] for s in described.get("board-slots", [])] + list(xs)))
+        [s["name"] for s in offered.get("board-slots", [])] + list(xs)))
     def fan_out(slot):
         # Slots of one crossbar together, in widget order.
         if slot in xs:
@@ -398,7 +420,7 @@ def build(cat, name):
 
     # Boards that state no PCI functions leave the devices to the description.
     if not any(b.get("pci-functions") for b in topo["io-boards"]):
-        devices = described_devices(described)
+        devices = described_devices(offered)
         if devices:
             lines = [("Devices described", True)]
             lines += [(x, False) for x in devices]
@@ -696,14 +718,14 @@ def svg(cat, name):
     d = build(cat, name)
     width, height, bands, col_x, col_w, arc_depth = layout(d)
     pts = anchors(d)
-    topo = cat["topologies"][name]["build"]
+    topo = catalogue.records(cat)[name]
     uid = "sgid-" + re.sub(r"[^A-Za-z0-9_-]", "-", name)
     out = [f'<svg xmlns="http://www.w3.org/2000/svg" class="sgid" '
            f'role="img" aria-labelledby="{uid}-t {uid}-d" '
            f'viewBox="0 0 {num(width)} {num(height)}" width="{num(width)}" '
            f'style="max-width:100%;height:auto">',
-           f"<title id=\"{uid}-t\">{esc(topo['description'])}: topology "
-           f"{esc(name)}</title>",
+           f"<title id=\"{uid}-t\">{esc(name)}: "
+           f"{esc(topo['description'])}</title>",
            f'<desc id="{uid}-d">{esc(describe(d))}</desc>',
            f"<style>{STYLESHEET}</style>"]
 
@@ -818,13 +840,14 @@ def svg(cat, name):
 
 
 def render(argument, cat=None):
-    """The HTML for a ``sgi-diagram`` directive: one diagram per topology,
-    each in a ``details`` element that starts open so a printed or static
-    copy shows every one, and a reader can fold the ones they skip."""
+    """The HTML for a ``sgi-diagram`` directive: one diagram per fixed
+    configuration or module type, each in a ``details`` element that starts
+    open so a printed or static copy shows every one, and a reader can fold
+    the ones they skip."""
     cat = cat or running_doc.load()
     out = []
     for name in topology_names(argument, cat):
-        topo = cat["topologies"][name]["build"]
+        topo = catalogue.records(cat)[name]
         out.append(f'<details class="sgi-diagram" open>'
                    f"<summary><code>{esc(name)}</code>: "
                    f"{esc(topo['description'])}</summary>\n"

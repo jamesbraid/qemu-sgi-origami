@@ -556,7 +556,7 @@ static void test_uncached_low_memory_is_the_readers(void)
     prom = write_prom(image);
 
     quoted = g_shell_quote(prom);
-    s = qtest_initf("-M origin300,topology=origin300-two-chassis -cpu R14000 "
+    s = qtest_initf("-M origin300,nodes=2 -cpu R14000 "
                     "-smp 4 -m 1024 -bios %s -accel tcg,thread=multi "
                     "-no-shutdown -S", quoted);
     qtest_writeq(s, SPACE_IO + UINT64_C(0x01800000) + MD_MEMORY_CONFIG,

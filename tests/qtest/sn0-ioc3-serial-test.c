@@ -3160,7 +3160,7 @@ static void test_an_unbacked_receive_ring_raises_the_pci_error(
  * as the dual-node model test.
  */
 #define DUAL_IO_ARGS \
-    "-M origin200,topology=origin200-dual " \
+    "-M origin200,nodes=2 " \
     "-m 128M " \
     "-smp 4"
 

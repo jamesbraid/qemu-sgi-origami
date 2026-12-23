@@ -32,7 +32,7 @@
 #define MACHINE_SINGLE \
     "-M origin200 -m 128M -cpu R10000 -accel tcg,thread=multi -S"
 #define MACHINE_DUAL \
-    "-M origin200,topology=origin200-dual -m 128M " \
+    "-M origin200,nodes=2 -m 128M " \
     "-smp 4"
 
 static void write_register(QTestState *qts, unsigned int cpu, uint64_t addr,

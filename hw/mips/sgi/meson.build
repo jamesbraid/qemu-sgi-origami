@@ -17,7 +17,8 @@ sgi_machines_embed_c = custom_target('sgi-machines-embed.c.inc',
 # the same mips_ss.add() call: meson adds a custom_target's own output
 # directory to the include path of whatever target its result feeds into.
 sgi_description = [files('sgi-machines.c', 'sgi-machines-qmp.c',
-                         'machine-selection.c'),
+                         'sgi-compose.c', 'sgi-describe.c',
+                         'sn-model-runtime.c', 'machine-selection.c'),
                    sgi_machines_embed_c]
 mips_ss.add(when: 'CONFIG_SGI_DESCRIPTION', if_true: sgi_description)
 mips_ss.add(when: 'CONFIG_SGI_BOARD_CDROM', if_true: files('board-cdrom.c'))

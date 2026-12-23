@@ -755,7 +755,7 @@ FLAVOURS = {
     ),
     'origin200_dual': Flavour(
         title='Origin 200, two chassis: an IP29 system board IOC3 in each',
-        machine='origin200,topology=origin200-dual,debug-leds=off', nodes=2,
+        machine='origin200,nodes=2,debug-leds=off', nodes=2,
         hinv_facts=_O200_BOARD_FACTS + (
             ('second chassis IOC3 serial ports',
              r'IOC3/IOC4 serial port: tty3\b'),
@@ -789,7 +789,7 @@ FLAVOURS = {
         title='Origin 2000 one-node deskside: the BaseIO-G, with MediaIO',
         # The stock deskside fits a plain BaseIO; baseio-preset=io6g asks
         # for the BaseIO-G, our custom configuration.
-        machine='origin2000,topology=origin2000-deskside,nodes=1,'
+        machine='origin2000-deskside,nodes=1,'
                 'baseio-preset=io6g,debug-leds=off',
         nodes=1,
         hinv_facts=(

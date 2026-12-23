@@ -11,7 +11,7 @@ Used in :ref:`sgi-ip35` (Origin 300 and Fuel), :ref:`sgi-ip53` (Origin
 module (:doc:`pci-expansion`) and :term:`NUMAlink` module
 (:ref:`sgi-bricks-numalink-module`), and the Origin 3000 and Onyx 3000
 C-, I-, N-, V-, R- and CX-bricks (:ref:`sgi-bricks`), which the
-``origin3000`` machine's topologies build.
+machines of that family build.
 
 .. seealso::
 
@@ -1062,7 +1062,7 @@ are not modelled.
 Query router
 ------------
 
-For the Origin 300 PCI expansion topologies the machine registers each
+For an Origin 300 with a PCI expansion module the machine registers each
 controller with a synthetic owner registry and declares which owners can
 reach which. A type-0 request with concrete coordinates that match
 exactly one reachable associated owner is served by that owner and the
@@ -1290,34 +1290,30 @@ controller on the Origin 3000. Its ``nmi`` lines reach the node's NMI split.
 ``power-good`` and ``node-reset-state`` are not driven by the machine
 (*approximation*: nothing reads them yet).
 
-**Catalogue.** The topologies that accept the mode
-(``onyx3000``, ``origin3200``, ``origin3200-two-ibricks`` and the
-``origin3200-xbrick``, ``-with-pbrick``, ``-with-pxbrick`` and
-``-with-ixbrick`` variants) list, for each C-brick controller, an ``l1-node-link`` line (transport 0) and an
-``l1-signals`` line, which bind the two options above, and for each pair of
+**Catalogue.** A machine of C-bricks and no R-brick accepts the mode. It
+lists, for each C-brick controller, an ``l1-node-link`` line (transport 0) and
+an ``l1-signals`` line, which bind the two options above, and for each pair of
 such controllers the topology cables together an ``l1-cable`` line, channel 0
 at both ends (*inferred*). Each firmware controller, a C-brick's or an
 I-brick's, also has an ``l1-board`` line, which binds nothing: it names the
 firmware package and the board's ``-machine`` properties, including the rack
 and slot the behavioural L1 reports and an ``identity-index``, so that each
-brick's synthetic board serial differs (the PROM takes two hubs with one serial
-for one). The line also says, as fields of its own, whether the board's brick
-has a station address (only the I-brick does, and only such a board takes the
-identity options ``emu-id`` and ``mac``) and which system serials its firmware
-keeps (``system-serial-pattern``; a C-brick keeps only the letter ``L``, a
-*software expectation* from runs of the stock firmware on the model; an
-I-brick keeps ``L`` to ``R``, from runs of the same kind). An
-I-brick with exactly one C-brick
-cabled to its crossbar has an ``l1-board`` line, a console line and an
-``l1-cable`` line from that C-brick's channel 1 to its own channel 0
-(*inferred*, from the firmware's slot labels), and no node or signal link. The
-machine still builds that I-brick's behavioural L1, which nothing wires to
-and which does no harm. The board's node-board name,
-the prefix ``IP35`` the firmware classifies a C-brick by (*software
-expectation*), comes from the topology's C-brick controller entry; the model
-states no part or revision for it (*unknown*), so the properties carry none.
-The behavioural controller is not given that entry and reports what it did.
-These lines and the controller's
+brick's synthetic board serial differs (the PROM takes two hubs with one
+serial for one). The line also says, as fields of its own, whether the board's
+brick has a station address (only the I-brick does, and only such a board
+takes the identity options ``emu-id`` and ``mac``) and which system serials
+its firmware keeps (``system-serial-pattern``; a C-brick keeps only the letter
+``L``, a *software expectation* from runs of the stock firmware on the model;
+an I-brick keeps ``L`` to ``R``, from runs of the same kind). An I-brick with
+exactly one C-brick cabled to its crossbar has an ``l1-board`` line, a console
+line and an ``l1-cable`` line from that C-brick's channel 1 to its own channel
+0 (*inferred*, from the firmware's slot labels), and no node or signal link.
+The machine still builds that I-brick's behavioural L1, which nothing wires to
+and which does no harm. The board's node-board name, the prefix ``IP35`` the
+firmware classifies a C-brick by (*software expectation*), comes from the
+topology's C-brick controller entry; the model states no part or revision for
+it (*unknown*), so the properties carry none. The behavioural controller is
+not given that entry and reports what it did. These lines and the controller's
 console line name the ``l1-controller`` property, ``behavioural`` by default
 (today's behaviour) or ``firmware``, which a launcher honours by running the
 board. The machine itself takes only the two options.

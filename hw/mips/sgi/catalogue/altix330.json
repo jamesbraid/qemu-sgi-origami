@@ -1,29 +1,6 @@
 {
- "describe": {
-  "name": "altix330", "description": "SGI Altix 330 (IP67)",
-  "populations": [[1]],
-  "processors": [
-   {
-    "id": "madison-1600-3m", "default": true, "cpu-type": "madison-1600-3m", "clock-hz": 1600000000, "cache-mib": 3,
-    "memory": {"accepted-mib": [2048], "default-mib": 2048}
-   }
-  ],
-  "dimms-per-node": 1,
-  "stores": [{"name": "node0-flash", "size": 8388608, "read-only": false, "initial": "boot-prom"}],
-  "firmware": [{"name": "boot-prom", "kind": "snprom", "required": true, "size": 6291456}],
-  "scsi-buses": [
-   {"type": "sas", "bus": "scsi.0", "targets": [0, 1, 2, 3], "boot-target": 1},
-   {"type": "ide", "bus": "ide.0", "targets": [0]}
-  ],
-  "networks": [],
-  "serial-lines": [{"name": "l1", "chardev": "l1", "kind": "console", "node": 0, "serial": 0}],
-  "properties": [],
-  "property-groups": [],
-  "usb-input": false, "hostid-source": "address",
-  "clock": {"icount-shifts": [], "icount-off": true, "default-rtc": "host", "rtc": ["host"], "vm-needs-icount": false}
- },
  "build": {
-  "product": "altix330", "generation": "ia64",
+  "name": "altix330", "product": "altix330", "generation": "ia64", "description": "SGI Altix 330 (IP67)",
   "nodes": [
    {
     "id": "shub", "asic-kind": "shub",
@@ -58,10 +35,21 @@
     "routers": [],
     "cables": [],
     "xio-slots": [],
-    "supported-cpu-populations": [{"cpus-per-node": [1]}],
+    "supported-cpu-populations": [{"cpus-per-node": [1]}, {"cpus-per-node": [2]}],
     "grade": "inferred"
    }
+  ]
+ },
+ "parts": {
+  "stores": [{"name": "node0-flash", "size": 8388608, "read-only": false, "initial": "boot-prom"}],
+  "scsi-buses": [
+   {"type": "sas", "bus": "scsi.0", "targets": [0, 1, 2, 3], "boot-target": 1},
+   {"type": "ide", "bus": "ide.0", "targets": [0]}
   ],
-  "machine-default": true
+  "networks": [],
+  "serial-lines": [{"name": "l1", "chardev": "l1", "kind": "console", "node": 0, "serial": 0}],
+  "properties": [],
+  "firmware": [{"name": "boot-prom", "kind": "snprom", "required": true, "size": 6291456}],
+  "property-groups": []
  }
 }

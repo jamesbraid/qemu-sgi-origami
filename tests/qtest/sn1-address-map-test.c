@@ -13,6 +13,7 @@
 #include "qobject/qlist.h"
 #include <poll.h>
 #include <sys/socket.h>
+#include "sgi-compositions.h"
 #include "sgi-migrate.h"
 #include "sgi-prom-container.h"
 #include "sgi-test.h"
@@ -3576,7 +3577,7 @@ static void test_io8_mac_property(const void *data)
     qtest_quit(qts);
 
     /* Each further chassis takes the next address. */
-    qts = qtest_initf("-M origin300,topology=origin300-two-chassis,"
+    qts = qtest_initf("-M origin300,nodes=2,"
                       "mac=02:00:5d:aa:bb:cc -cpu R14000 -smp 4 -m 1024 "
                       "-bios %s -S", quoted);
     g_free(mac);
@@ -3622,7 +3623,7 @@ static void test_mac_rejects(const void *data)
           "mac must be a nonzero unicast address" },
         { "origin300,mac=02:00:5d:aa:bb", "2", "512",
           "mac must be a nonzero unicast address" },
-        { "origin300,topology=origin300-two-chassis,mac=fe:ff:ff:ff:ff:ff",
+        { "origin300,nodes=2,mac=fe:ff:ff:ff:ff:ff",
           "4", "1024", "mac leaves node 1 without a unicast address" },
     };
 
@@ -4567,8 +4568,8 @@ static void test_nodes_fixed_once_built(const void *data)
                             "cannot change once the machine is built"));
     qobject_unref(resp);
     resp = qtest_qmp(qts, "{'execute':'qom-set', 'arguments':{"
-                     "'path':'/machine', 'property':'topology', "
-                     "'value':'origin300-two-chassis'}}");
+                     "'path':'/machine', 'property':'modules', "
+                     "'value':[{'type':'origin300-module','at':'0'}]}}");
     g_assert_true(qdict_haskey(resp, "error"));
     qobject_unref(resp);
     qtest_system_reset(qts);
@@ -4949,8 +4950,8 @@ static void test_own_node_ii_handshake(const void *data)
     unsigned own = config & 3;
     bool routed = config & 4;
     bool control = config & 8;
-    const char *topology = routed ?
-        "origin300-numalink-pci-expansion" : "origin300-two-chassis";
+    const char *machine = routed ?
+        ORIGIN300_NUMALINK_PCI_EXPANSION : "origin300,nodes=2";
     g_autofree char *prom = NULL;
     g_autofree char *image = NULL;
     g_autoptr(GError) error = NULL;
@@ -4969,10 +4970,10 @@ static void test_own_node_ii_handshake(const void *data)
     g_assert_cmpint(ftruncate(fd, 16 * MiB), ==, 0);
     g_assert_cmpint(close(fd), ==, 0);
     qts = qtest_initf(
-        "-M origin300,topology=%s%s -cpu R14000 -smp 4 -m 1G -bios %s "
+        "-M %s%s -cpu R14000 -smp 4 -m 1G -bios %s "
         "-drive if=none,id=cfg,file=%s,format=raw "
         "-accel tcg,thread=multi -no-shutdown -nodefaults -display none -S",
-        topology, routed ? ",expansion-storage.0=expansion-enclosure=cfg" : "",
+        machine, routed ? ",expansion-storage.0=expansion-enclosure=cfg" : "",
         prom, image);
     stq_be_p(bytes, (uint64_t)own << 32);
     g_assert_true(qtest_memwrite_cpu(qts, 2, BEDROCK_LOCAL + BEDROCK_LB,
@@ -5046,7 +5047,7 @@ static void test_own_node_ii_handshake(const void *data)
         g_test_message("%s NASID %u CPU %u slot %u iterations %" PRIu64
                        " signature 0x%" PRIx64 " phase %" PRIu64
                        " instruction result 0x%" PRIx64,
-                       topology, nasid, cpu, (cpu & 1) * 2,
+                       machine, nasid, cpu, (cpu & 1) * 2,
                        cpu_gpr(qts, cpu, "s3"), cpu_gpr(qts, cpu, "s2"),
                        cpu_gpr(qts, cpu, "s4"), cpu_gpr(qts, cpu, "v1"));
         g_assert_cmphex(cpu_gpr(qts, cpu, "v1"), ==, 0x2200 + nasid);
@@ -5091,7 +5092,7 @@ static void test_routed_cpu_number_read_is_per_cpu(const void *data)
     g_assert_cmpint(close(fd), ==, 0);
     for (unsigned renumber = 0; renumber < 2; renumber++) {
         QTestState *qts = qtest_initf(
-            "-M origin300,topology=origin300-numalink-pci-expansion,"
+            "-M " ORIGIN300_NUMALINK_PCI_EXPANSION ","
             "expansion-storage.0=expansion-enclosure=cfg "
             "-cpu R14000 -smp 4 -m 1G -bios %s "
             "-drive if=none,id=cfg,file=%s,format=raw "
@@ -5161,7 +5162,7 @@ static void test_remote_ram_cross_page_execution(const void *data)
         0x00000000,
     };
     uint8_t bytes[sizeof(code)];
-    const char *topology = data;
+    const char *machine = data;
     int fd;
     QTestState *qts;
 
@@ -5176,18 +5177,18 @@ static void test_remote_ram_cross_page_execution(const void *data)
     g_assert_cmpint(ftruncate(fd, 16 * MiB), ==, 0);
     g_assert_cmpint(close(fd), ==, 0);
     qts = qtest_initf(
-        "-M origin300,topology=%s%s "
+        "-M %s%s "
         "-cpu R14000 -smp 4 -m 1G -bios %s "
         "-drive if=none,id=cfg,file=%s,format=raw "
         "-accel tcg,thread=multi -no-shutdown -nodefaults -display none -S",
-        topology, strstr(topology, "expansion") ?
+        machine, strstr(machine, "expansion") ?
         ",expansion-storage.0=expansion-enclosure=cfg" : "", prom, image);
 
     /* Each CPU executes from its peer, independent of its local PI slice. */
     stq_be_p(bytes, UINT64_C(1) << 32);
     g_assert_true(qtest_memwrite_cpu(qts, 2, BEDROCK_LOCAL + BEDROCK_LB,
                                     bytes, 8));
-    if (strstr(topology, "expansion")) {
+    if (strstr(machine, "expansion")) {
         /* Turns five and three connect the two compute nodes. */
         stq_be_p(bytes, 5);
         g_assert_true(qtest_memwrite_cpu(qts, 0,
@@ -5230,7 +5231,7 @@ static void test_remote_ram_cross_page_execution(const void *data)
 
         g_test_message("%s CPU %u target node %" PRIu64
                        " delay-slot result 0x%" PRIx64,
-                       topology, cpu, target, cpu_gpr(qts, cpu, "s3"));
+                       machine, cpu, target, cpu_gpr(qts, cpu, "s3"));
         g_assert_cmphex(cpu_gpr(qts, cpu, "t3"), ==,
                        (target << 27) | 0x1005f);
         g_assert_cmphex(cpu_gpr(qts, cpu, "s3"), ==, expected);
@@ -5367,7 +5368,7 @@ static QTestState *routed_memory_start_machine_type(const char *prom,
     const char *image, const char *extra, bool two_routers, bool public_ports)
 {
     QTestState *qts = qtest_initf(
-        "-M %s,activate=on,topology=origin300-numalink-pci-expansion,"
+        "-M %s,activate=on,"
         "expansion-storage.0=expansion-enclosure=cfg "
         "-cpu R14000 -smp 4 -m 1G -bios %s "
         "-drive if=none,id=cfg,file=%s,format=%s "
@@ -5443,10 +5444,12 @@ static QTestState *routed_memory_acquire_cb(enum RoutedMemoryPromKind prom_kind,
 
             routed_memory_pool[i].last_used = ++routed_memory_pool_use;
             qtest_qmp_assert_success(qts,
-                "{'execute':'qom-set','arguments':{'path':'/machine/master-route',"
+                "{'execute':'qom-set','arguments':{"
+                "'path':'/machine/" ROUTED_NODE0_CABLE "',"
                 "'property':'down','value':false}}");
             qtest_qmp_assert_success(qts,
-                "{'execute':'qom-set','arguments':{'path':'/machine/slave-route',"
+                "{'execute':'qom-set','arguments':{"
+                "'path':'/machine/" ROUTED_NODE1_CABLE "',"
                 "'property':'down','value':false}}");
             if (two_routers) {
                 qtest_qmp_assert_success(qts,
@@ -5654,7 +5657,8 @@ static void test_routed_memory_cached_refusal(const void *data)
         qtest_qmp_assert_success(qts,
             "{'execute':'qom-set','arguments':{'path':%s,"
             "'property':'down','value':true}}",
-            mutation == 2 ? "/machine/master-route" : "/machine/slave-route");
+            mutation == 2 ? "/machine/" ROUTED_NODE0_CABLE :
+                            "/machine/" ROUTED_NODE1_CABLE);
         break;
     case 4:
         routed_memory_writeq(qts, 0, BEDROCK_LOCAL + BEDROCK_LB,
@@ -6372,7 +6376,8 @@ static void test_routed_memory_notifications(const void *data)
     const uint64_t page = 0x400000;
     const uint64_t marker = UINT64_C(0x123456789abcdef0);
     const char *cables[] = {
-        "master-route", "slave-route", "expansion-cable", "inter-router",
+        ROUTED_NODE0_CABLE, ROUTED_NODE1_CABLE, ROUTED_EXPANSION_CABLE,
+        "inter-router",
     };
     RoutedMemoryResult result;
 
@@ -6528,7 +6533,7 @@ static void test_routed_instruction_translation(const void *data)
     g_assert_cmpint(close(fd), ==, 0);
     quoted = g_shell_quote(log_path);
     qts = qtest_initf(
-        "-M origin300,topology=origin300-numalink-pci-expansion,"
+        "-M " ORIGIN300_NUMALINK_PCI_EXPANSION ","
         "expansion-storage.0=expansion-enclosure=cfg "
         "-cpu R14000 -smp 4 -m 1G -bios %s "
         "-drive if=none,id=cfg,file=%s,format=raw "
@@ -6646,8 +6651,8 @@ static void test_mmio_execution_state(const void *data)
     unsigned config = GPOINTER_TO_UINT(data);
     unsigned own = config & 3;
     bool routed = config & 4;
-    const char *topology = routed ?
-        "origin300-numalink-pci-expansion" : "origin300-two-chassis";
+    const char *machine = routed ?
+        ORIGIN300_NUMALINK_PCI_EXPANSION : "origin300,nodes=2";
     const uint32_t probe[] = {
         0x34111200 | own, 0x34125678, 0x34130000,
         0x3c109200, 0x0010803c, 0x3c080160, 0x02088025, 0x36108010,
@@ -6683,10 +6688,10 @@ static void test_mmio_execution_state(const void *data)
     g_assert_cmpint(ftruncate(fd, 16 * MiB), ==, 0);
     g_assert_cmpint(close(fd), ==, 0);
     qts = qtest_initf(
-        "-M origin300,topology=%s%s -cpu R14000 -smp 4 -m 1G -bios %s "
+        "-M %s%s -cpu R14000 -smp 4 -m 1G -bios %s "
         "-drive if=none,id=cfg,file=%s,format=raw "
         "-accel tcg,thread=multi -no-shutdown -nodefaults -display none -S",
-        topology, routed ? ",expansion-storage.0=expansion-enclosure=cfg" : "",
+        machine, routed ? ",expansion-storage.0=expansion-enclosure=cfg" : "",
         prom, image);
     stq_be_p(bytes, (uint64_t)own << 32);
     g_assert_true(qtest_memwrite_cpu(qts, 2, BEDROCK_LOCAL + BEDROCK_LB,
@@ -6738,7 +6743,7 @@ static void test_mmio_execution_state(const void *data)
     g_assert_cmphex(cpu_gpr(qts, 2, "s3"), ==, 0);
     {
         g_autofree char *regs = qtest_hmp(qts, "info registers 2");
-        g_test_message("%s own=%u before MMIO %s", topology, own, regs);
+        g_test_message("%s own=%u before MMIO %s", machine, own, regs);
     }
     stq_be_p(bytes, 1);
     g_assert_true(qtest_memwrite_cpu(qts, 2,
@@ -6748,7 +6753,7 @@ static void test_mmio_execution_state(const void *data)
     stop_vm(qts);
     {
         g_autofree char *regs = qtest_hmp(qts, "info registers 2");
-        g_test_message("%s own=%u after MMIO %s", topology, own, regs);
+        g_test_message("%s own=%u after MMIO %s", machine, own, regs);
     }
     assert_mmio_execution_guards(qts, own);
     g_assert_cmphex(cpu_gpr(qts, 2, "s3"), ==, 7);
@@ -7711,11 +7716,11 @@ int main(int argc, char **argv)
                         NULL, test_routed_cpu_number_read_is_per_cpu);
     qtest_add_data_func(
                         "sn1/address-map/routed-remote-ram-cross-page-execution",
-                        "origin300-numalink-pci-expansion",
+                        ORIGIN300_NUMALINK_PCI_EXPANSION,
                         test_remote_ram_cross_page_execution);
     qtest_add_data_func(
                         "sn1/address-map/direct-remote-ram-cross-page-execution",
-                        "origin300-two-chassis",
+                        "origin300,nodes=2",
                         test_remote_ram_cross_page_execution);
     qtest_add_data_func("sn1/address-map/mmio-execution-state/direct-node1",
                         GUINT_TO_POINTER(1), test_mmio_execution_state);

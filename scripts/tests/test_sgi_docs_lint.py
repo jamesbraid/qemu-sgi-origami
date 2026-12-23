@@ -37,20 +37,21 @@ STORAGE = '/' + 'stor' + 'age'
 
 CATALOGUE = {
     'machines': [
-        {'name': 'origin200', 'topologies': ['origin200-dual']},
-        {'name': 'onyx2', 'topologies': ['onyx2-deskside']},
+        {'name': 'origin200', 'description': 'Origin 200 server',
+         'modules': ['origin200-module']},
+        {'name': 'onyx2-deskside', 'description': 'Onyx2 deskside',
+         'builds': ['onyx2-deskside']},
     ],
     'properties': [],
-    'origin200-dual': {'describe': {'description': 'Origin 200, dual'},
-                       'build': {}},
-    'onyx2-deskside': {'describe': {'description': 'Onyx2 deskside'},
-                       'build': {}},
+    'modules/origin200-module': {
+        'type': {'description': 'an Origin 200 module'}},
+    'onyx2-deskside': {'build': {'description': 'Onyx2 deskside'}},
 }
 
 
 def write_catalogue(root, catalogue=CATALOGUE):
     path = root / lint.CATALOGUE
-    path.mkdir(parents=True)
+    (path / 'modules').mkdir(parents=True)
     for name, record in catalogue.items():
         (path / f'{name}.json').write_text(json.dumps(record))
 
@@ -468,8 +469,9 @@ Glossary
         for ok in ('Used in no machine.',
                    'Used in :ref:`sgi-ip27` (Origin 200, Onyx2 and Origin 200).',
                    'Used in :ref:`sgi-ip27`: the ``origin200`` and the\n'
-                   '``origin200-dual`` machines.',
-                   'Used in :ref:`sgi-ip27`; the ``onyx2-deskside`` topology.',
+                   '``onyx2-deskside`` machines.',
+                   'Used in :ref:`sgi-ip27`; the ``origin200-module`` module.',
+                   'Used in :ref:`sgi-ip27`; the ``onyx2-deskside`` machine.',
                    'Used in :ref:`sgi-ip27`. The ``sgi-demo`` device and the\n'
                    '``io7`` preset are not machines.'):
             self.assertEqual(self.used_in(ok), '', ok)

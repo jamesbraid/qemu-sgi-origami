@@ -8,16 +8,18 @@
 # ************
 #
 # What each SGI machine type this emulator registers can be configured
-# as: the topologies it builds, and for each the processor
-# populations, processors and memory it accepts, the stores and
-# firmware it needs, and its buses, networks, serial lines, slots and
+# as.  A machine type is a product.  ``-M MACHINE -smp N`` builds its
+# standard configuration with N processors; ``processor=ID`` picks the
+# processor module and ``population=A:B`` or ``nodes=N`` picks between
+# standard configurations with as many processors.  A machine made of
+# modules also takes ``modules`` and ``cables``, which list its bricks
+# and how they are joined.
+#
+# The query-sgi-machines command describes the products and modules,
+# and check-sgi-machine turns one request into the exact machine: its
+# stores, firmware, buses, networks, serial lines, slots and
 # properties.  Retail product names, launch recipes and command lines
 # are a launcher's own.
-#
-# A machine is built with ``-M MACHINE,topology=NAME,nodes=N,
-# population=A:B,processor=ID``, where N is the length of the chosen
-# population and A:B its counts, with ``-smp`` their sum, ``-cpu`` the
-# processor's @cpu-type and ``-m`` the memory of all N nodes.
 ##
 
 ##
@@ -239,19 +241,6 @@
             'reason': 'str' } }
 
 ##
-# @SGIModelGraphicsRequirement:
-#
-# The conditions under which a slot exists.
-#
-# @min-nodes: the slot's Crossbow port belongs to a node board the
-#     machine fits only from this many nodes (``nodes=``)
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelGraphicsRequirement',
-  'data': { '*min-nodes': 'uint32' } }
-
-##
 # @SGIModelBoardRequirement:
 #
 # A board a slot needs fitted before it exists, named as a launcher
@@ -280,13 +269,10 @@
 #
 # @default: the pipe the machine fits here when no SGI graphics
 #     ``-device`` and no ``-vga none`` is given; at most one slot of a
-#     topology has one
+#     machine has one
 #
 # @changeable: whether the pipe in this slot may be added, removed or
 #     replaced between boots of one machine
-#
-# @requires: the conditions under which the slot exists; absent when
-#     it always does
 #
 # @requires-board: the board the slot sits on; a launcher lists and
 #     accepts the slot only with that board fitted, and fits the board
@@ -297,6 +283,9 @@
 #
 # @refusals: the combinations the slot does not take, with reasons
 #
+# @at: location of the module it is in; absent for a machine that is
+#     not made of modules
+#
 # Since: 11.2
 ##
 { 'struct': 'SGIModelGraphicsSlot',
@@ -305,16 +294,16 @@
             'placement': ['SGIModelGraphicsProperty'],
             '*default': 'SGIModelGraphicsPipe',
             'changeable': 'bool',
-            '*requires': 'SGIModelGraphicsRequirement',
             '*requires-board': 'SGIModelBoardRequirement',
             'families': ['SGIModelGraphicsFamily'],
+            '*at': 'str',
             '*refusals': ['SGIModelGraphicsRefusal'] } }
 
 ##
 # @SGIModelGraphicsMachineProperties:
 #
 # Machine properties a launch sets whenever it fits a graphics pipe,
-# because the topology's own default for them does not suit one.
+# because the machine's own default for them does not suit one.
 #
 # @properties: each ``-M`` property and its value
 #
@@ -329,14 +318,14 @@
 ##
 # @SGIModelGraphics:
 #
-# The graphics pipes a topology takes.  Each pipe is a ``-device`` of
+# The graphics pipes a machine takes.  Each pipe is a ``-device`` of
 # its family's device type, and QEMU refuses one this record does not
 # offer.
 #
-# @max-pipes: most pipes the topology builds at once
+# @max-pipes: most pipes the machine builds at once
 #
-# @headless: whether a launcher offers this topology without
-#     graphics.  QEMU itself starts any topology with no pipe on
+# @headless: whether a launcher offers this machine without
+#     graphics.  QEMU itself starts any machine with no pipe on
 #     ``-vga none`` or ``-nodefaults`` and never refuses one by this
 #     flag.
 #
@@ -417,9 +406,6 @@
 #     (slot=io5; bus=mace.0 and addr=3); absent when no board here is
 #     a ``-device``
 #
-# @min-nodes: fewest node boards the slot exists with; absent when it
-#     always does
-#
 # @products: the products the slot takes
 #
 # Since: 11.2
@@ -429,7 +415,6 @@
             'description': 'str',
             '*default': 'str',
             '*placement': ['SGIModelGraphicsProperty'],
-            '*min-nodes': 'uint32',
             'products': ['SGIModelBoardProduct'] } }
 
 ##
@@ -458,7 +443,7 @@
 # @cpu: a ``-cpu`` property of the fitted processor part
 #
 # @serial-lines: no property of its own: a switch that turns on the
-#     topology's @serial-lines whose @setting names it, each of which
+#     machine's @serial-lines whose @setting names it, each of which
 #     carries the property that binds it, except a console line a
 #     companion backs, an @l1-board line and an @l1-cable line, which
 #     bind none
@@ -552,7 +537,7 @@
 ##
 # @SGIPropertyDefinition:
 #
-# What a property is, given once for every topology that takes it.
+# What a property is, given once for every machine that takes it.
 #
 # @name: the property's name, ``[a-z][a-z0-9-]*``
 #
@@ -635,7 +620,7 @@
 ##
 # @SGIPropertyUse:
 #
-# One property a topology or processor takes.
+# One property a machine takes.
 #
 # @name: the @SGIPropertyDefinition it is
 #
@@ -691,26 +676,14 @@
             'rule': 'SGIPropertyGroupRule' } }
 
 ##
-# @SGIPopulation:
-#
-# The processors on each fitted node board, in node order.  A node
-# board without processors, which only adds memory, counts 0.
-#
-# @cpus-per-node: one count per node board
-#
-# Since: 11.2
-##
-{ 'alternate': 'SGIPopulation',
-  'data': { 'cpus-per-node': ['uint32'] } }
-
-##
 # @SGIProcessorMemory:
 #
 # The memory each node board takes with one processor.
 #
 # @accepted-mib: every size in MiB the node accepts
 #
-# @default-mib: the size ``-m`` left out gives it
+# @default-mib: the size ``-m`` left out gives it in the smallest
+#     configuration; a large one may start with less
 #
 # Since: 11.2
 ##
@@ -721,7 +694,7 @@
 ##
 # @SGIProcessor:
 #
-# One processor module a topology takes, the same on every node board.
+# One processor module a machine takes, the same on every node board.
 #
 # @id: the module's stable name, which ``processor=`` takes
 #
@@ -737,20 +710,10 @@
 #
 # @prid: the processor revision register; absent when unknown
 #
-# @l1-module-code: the code a C-brick's L1 firmware reads from a
-#     module of this processor.  A launch that runs that firmware sets
-#     ``pimm0-psc`` on the board of a node with any processor and
-#     ``pimm1-psc`` on one with more than two.  Absent when no code is
-#     known or no L1 runs as firmware
-#
-# @populations: the populations it is fitted in; absent for all of the
-#     topology's
+# @cpus-per-node: how many processors a node board fitted with it may
+#     have; 0 is a node board that only adds memory
 #
 # @memory: the memory each node board takes with it
-#
-# @properties: properties that apply only with this processor, or
-#     whose default it sets; each takes the place of the topology's
-#     property of the same name
 #
 # Since: 11.2
 ##
@@ -761,10 +724,8 @@
             'clock-hz': 'uint64',
             'cache-mib': 'uint32',
             '*prid': 'uint32',
-            '*l1-module-code': 'uint8',
-            '*populations': ['SGIPopulation'],
-            'memory': 'SGIProcessorMemory',
-            '*properties': ['SGIPropertyUse'] } }
+            'cpus-per-node': ['uint32'],
+            'memory': 'SGIProcessorMemory' } }
 
 ##
 # @SGIFirmwareKind:
@@ -874,8 +835,8 @@
 #     plain file of exactly @size bytes and passes its path as @bind's
 #     target, which is a @global
 #
-# @min-nodes: the fewest node boards the store exists with; absent
-#     when every machine of the topology has it
+# @at: location of the module it is in; absent for a machine that is
+#     not made of modules
 #
 # Since: 11.2
 ##
@@ -884,13 +845,13 @@
             'size': 'uint64',
             'read-only': 'bool',
             'initial': 'SGIStoreInitial',
-            '*bind': 'SGIPropertyTarget',
-            '*min-nodes': 'uint32' } }
+            '*at': 'str',
+            '*bind': 'SGIPropertyTarget' } }
 
 ##
 # @SGIScsiBus:
 #
-# One disk bus of a SCSI or IDE host adapter the topology's I/O boards
+# One disk bus of a SCSI or IDE host adapter the machine's I/O boards
 # carry.
 #
 # @type: bus protocol: scsi, fc-loop for a Fibre Channel private
@@ -908,16 +869,12 @@
 #     takes the next free id of @targets.  Absent when the adapter
 #     takes no disk
 #
-# @node: position in the owning topology's @nodes list of the node
-#     whose I/O brick or expansion carries the adapter; absent when
-#     the adapter's board does not name its host
+# @at: location of the module it is in; absent for a machine that is
+#     not made of modules
 #
 # @cdrom-block-size: the logical and physical block size, in bytes,
 #     the PROM needs of a scsi-cd on this adapter.  Absent when the
 #     drive's own 2048 bytes serve
-#
-# @min-nodes: the fewest node boards the bus exists with; absent when
-#     every machine of the topology has it
 #
 # Since: 11.2
 ##
@@ -926,9 +883,8 @@
             'bus': 'str',
             'targets': ['uint32'],
             '*boot-target': 'uint32',
-            '*node': 'uint32',
-            '*cdrom-block-size': 'uint32',
-            '*min-nodes': 'uint32' } }
+            '*at': 'str',
+            '*cdrom-block-size': 'uint32' } }
 
 ##
 # @SGINetworkMac:
@@ -994,7 +950,7 @@
 ##
 # @SGINetwork:
 #
-# One onboard Ethernet a topology's I/O boards carry, in the order
+# One onboard Ethernet a machine's I/O boards carry, in the order
 # QEMU builds them.  A launcher binds a backend to it with ``-netdev
 # <backend>,id=<ID> -net nic,model=<nic-model>,netdev=<ID>``; a
 # ``-net nic`` naming no model binds the next unbound onboard
@@ -1027,8 +983,8 @@
 #
 # @mac: where its station address comes from
 #
-# @min-nodes: the fewest node boards the adapter exists with; absent
-#     when every machine of the topology has it
+# @at: location of the module it is in; absent for a machine that is
+#     not made of modules
 #
 # Since: 11.2
 ##
@@ -1040,8 +996,8 @@
             '*interface': 'str',
             'default': 'bool',
             'required': 'bool',
-            'mac': 'SGINetworkMac',
-            '*min-nodes': 'uint32' } }
+            '*at': 'str',
+            'mac': 'SGINetworkMac' } }
 
 ##
 # @SGIHostidSource:
@@ -1202,9 +1158,7 @@
 # The properties of the ``sgi-l1-board`` machine that runs a C-brick's
 # or an I-brick's L1 firmware, each as the board's ``-machine`` option
 # spells it, other than the serial and an I-brick's station address,
-# which a launch supplies, and a C-brick's processor module codes,
-# which
-# @SGIProcessor's @l1-module-code gives.
+# which a launch supplies.
 #
 # @brick-type: ``cbrick`` or ``ibrick``
 #
@@ -1226,6 +1180,12 @@
 # @nic-index: how many onboard Ethernets the machine numbers before
 #     the I-brick's, the offset of its station address; absent when 0
 #
+# @pimm0-psc: the code the firmware reads from a C-brick's first
+#     processor module; absent when the module is not fitted or its
+#     code is not known
+#
+# @pimm1-psc: the same for the second processor module
+#
 # Since: 11.2
 ##
 { 'struct': 'SGIL1Board',
@@ -1235,7 +1195,9 @@
             'rack': 'uint32',
             'slot': 'uint32',
             '*identity-index': 'uint8',
-            '*nic-index': 'uint8' } }
+            '*nic-index': 'uint8',
+            '*pimm0-psc': 'uint8',
+            '*pimm1-psc': 'uint8' } }
 
 ##
 # @SGISerialLine:
@@ -1248,8 +1210,11 @@
 #
 # @kind: the role it plays
 #
-# @node: position in the owning topology's @nodes list this line
-#     serves
+# @node: the node board this line serves, counted through the
+#     machine's @modules
+#
+# @at: location of the module it is in; absent for a machine that is
+#     not made of modules
 #
 # @serial: the zero-based ``-serial`` position the machine reads this
 #     line from; absent for a line bound by @property
@@ -1261,7 +1226,7 @@
 #     ``controller-l2-chardev.N=CONTROLLER=CHARDEV``, numbering N over
 #     the entries it actually sets
 #
-# @controller: position in the owning topology's @controllers list of
+# @controller: number of
 #     the controller whose L1 the line reaches; present on an @l2-link
 #     line, on the L1 firmware's lines and on the console line a
 #     firmware L1 backs
@@ -1270,16 +1235,13 @@
 #     only when it turns that property on; absent for a line every
 #     launch may back
 #
-# @min-nodes: the fewest node boards the line exists with; absent when
-#     every machine of the topology has it
-#
 # @transport: the node UART window of an @l1-node-link line; a
 #     C-brick has one, 0
 #
 # @channel: the peer-link channel of the board on @controller that an
 #     @l1-cable line uses
 #
-# @peer: position in the topology's @controllers list of the
+# @peer: number of the
 #     controller at the other end of an @l1-cable line
 #
 # @peer-channel: the channel the controller at the other end uses
@@ -1304,6 +1266,7 @@
             'chardev': 'str',
             'kind': 'SGISerialKind',
             'node': 'uint32',
+            '*at': 'str',
             '*serial': 'uint32',
             '*property': 'str',
             '*controller': 'uint32',
@@ -1315,28 +1278,81 @@
             '*firmware-package': 'uint32',
             '*board': 'SGIL1Board',
             '*station-address': 'bool',
-            '*system-serial-pattern': 'str',
-            '*min-nodes': 'uint32' } }
+            '*system-serial-pattern': 'str' } }
 
 ##
-# @SGITopology:
+# @SGIModule:
 #
-# One way a machine type is built, and everything a launch may choose
-# about it.
+# One module of a machine: a brick, or a numbered chassis.
 #
-# @name: the ``topology=`` value; unique among all machine types
+# @type: the @SGIModuleType it is
 #
-# @description: the configuration in words
+# @at: its location: rack, letter and unit for a brick (001c04), or
+#     the module's number for a type with no letter
 #
-# @populations: every processor population it accepts.  The number of
-#     counts is the number of node boards (``nodes=``).  The first has
-#     the most.  A launch always gives ``-smp``, the sum of its
-#     counts: QEMU's own default is the machine type's, not the
-#     topology's
+# @nodes: processors on each of its node boards, 0 for one that only
+#     adds memory; absent for an even share of the processors asked
+#     for, for as many as the type comes with where they do not
+#     divide that way, or for a module with no node boards
 #
-# @processors: the processor modules it takes
+# @partition: the partition number a C-brick's L1 holds; absent for
+#     none
 #
-# @dimms-per-node: DIMMs on each node board in the default memory
+# Since: 11.2
+##
+{ 'struct': 'SGIModule',
+  'data': { 'type': 'str',
+            'at': 'str',
+            '*nodes': ['uint32'],
+            '*partition': 'uint8' } }
+
+##
+# @SGICable:
+#
+# One cable between two modules.
+#
+# @ends: the two ports it joins, each a module's location, a slash and
+#     one of its type's @ports (001c04/link)
+#
+# Since: 11.2
+##
+{ 'struct': 'SGICable', 'data': { 'ends': ['str'] } }
+
+##
+# @SGIModuleType:
+#
+# A kind of module machines are assembled from.
+#
+# @name: the type's name, which @SGIModule's @type takes
+#
+# @description: the module in words
+#
+# @letter: the letter in its location; absent for a module that is
+#     only numbered
+#
+# @nodes: how many node boards it holds; a module of a machine with
+#     @max-modules 1 may have fewer
+#
+# @processors: the processor modules its node boards take, the first
+#     by default; empty for a module with no node boards.  A machine
+#     has one processor, so every node board in it must take that
+#
+# @ports: the ports a cable can join
+#
+# Since: 11.2
+##
+{ 'struct': 'SGIModuleType',
+  'data': { 'name': 'str',
+            'description': 'str',
+            '*letter': 'str',
+            'nodes': 'uint32',
+            'processors': ['SGIProcessor'],
+            'ports': ['str'] } }
+
+##
+# @SGIMachineParts:
+#
+# What a launch may choose about one exact machine.
 #
 # @stores: every persistent store
 #
@@ -1356,6 +1372,81 @@
 #
 # @property-groups: properties that go together
 #
+# Since: 11.2
+##
+{ 'struct': 'SGIMachineParts',
+  'data': { 'stores': ['SGIStore'],
+            'firmware': ['SGIFirmware'],
+            '*graphics': 'SGIModelGraphics',
+            '*board-slots': ['SGIModelBoardSlot'],
+            'scsi-buses': ['SGIScsiBus'],
+            'networks': ['SGINetwork'],
+            'serial-lines': ['SGISerialLine'],
+            'properties': ['SGIPropertyUse'],
+            'property-groups': ['SGIPropertyGroup'] } }
+
+##
+# @SGIConfiguration:
+#
+# One exact machine, with every standard choice written out.  Asking
+# for its @modules and @cables gives the same machine again.
+#
+# @population: processors on each node board, in node order; ``-smp``
+#     is their sum
+#
+# @processor: the @SGIProcessor @id of its processors
+#
+# @memory-per-node-mib: memory of each node board
+#
+# @modules: its modules, whose node boards are numbered in this order;
+#     absent for a machine that is not made of modules
+#
+# @cables: every cable between them, present with @modules
+#
+# Since: 11.2
+##
+{ 'struct': 'SGIConfiguration',
+  'base': 'SGIMachineParts',
+  'data': { 'population': ['uint32'],
+            'processor': 'str',
+            'memory-per-node-mib': 'uint32',
+            '*modules': ['SGIModule'],
+            '*cables': ['SGICable'] } }
+
+##
+# @SGIMachineSize:
+#
+# A standard configuration of a machine.
+#
+# @smp: its processors, as ``-smp`` takes them
+#
+# @nodes: its node boards
+#
+# Since: 11.2
+##
+{ 'struct': 'SGIMachineSize', 'data': { 'smp': 'uint32', 'nodes': 'uint32' } }
+
+##
+# @SGIMachine:
+#
+# One ``-M`` machine type.
+#
+# @name: the type's name
+#
+# @description: the product in words
+#
+# @sizes: its standard configurations.  The first is what it builds
+#     when nothing is asked for
+#
+# @processors: the processor modules its standard node boards take
+#
+# @modules: the module types its ``modules`` takes; absent for a
+#     machine that is not made of modules
+#
+# @max-modules: the most modules it takes: 1 for a machine modelled as
+#     a single module at location 1, with no ports to cable.  Absent
+#     where only its modules' ports limit it
+#
 # @audio: the audio device; absent for none
 #
 # @usb-input: whether there is a USB controller to put a keyboard and
@@ -1367,44 +1458,17 @@
 #
 # Since: 11.2
 ##
-{ 'struct': 'SGITopology',
+{ 'struct': 'SGIMachine',
   'data': { 'name': 'str',
             'description': 'str',
-            'populations': ['SGIPopulation'],
+            'sizes': ['SGIMachineSize'],
             'processors': ['SGIProcessor'],
-            'dimms-per-node': 'uint32',
-            'stores': ['SGIStore'],
-            'firmware': ['SGIFirmware'],
-            '*graphics': 'SGIModelGraphics',
-            '*board-slots': ['SGIModelBoardSlot'],
-            'scsi-buses': ['SGIScsiBus'],
-            'networks': ['SGINetwork'],
-            'serial-lines': ['SGISerialLine'],
-            'properties': ['SGIPropertyUse'],
-            'property-groups': ['SGIPropertyGroup'],
+            '*modules': ['str'],
+            '*max-modules': 'uint32',
             '*audio': 'SGIAudio',
             'usb-input': 'bool',
             'hostid-source': 'SGIHostidSource',
             'clock': 'SGIClock' } }
-
-##
-# @SGIMachine:
-#
-# One ``-M`` machine type.
-#
-# @name: the type's name
-#
-# @default-topology: what it builds when ``topology=`` is left out;
-#     absent when ``topology=`` must be given
-#
-# @topologies: every topology it builds
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIMachine',
-  'data': { 'name': 'str',
-            '*default-topology': 'str',
-            'topologies': ['SGITopology'] } }
 
 ##
 # @SGIMachinesSchema:
@@ -1425,13 +1489,15 @@
 #
 # Every SGI machine type this emulator registers.
 #
-# @schema: the version of this description, 4.0
+# @schema: the version of this description, 5.0
 #
 # @target: the emulator's target (``mips64``)
 #
 # @machines: the machine types
 #
-# @properties: what each property a topology or processor lists is
+# @modules: the module types they are assembled from
+#
+# @properties: what each property a configuration lists is
 #
 # Since: 11.2
 ##
@@ -1439,6 +1505,7 @@
   'data': { 'schema': 'SGIMachinesSchema',
             'target': 'str',
             'machines': ['SGIMachine'],
+            'modules': ['SGIModuleType'],
             'properties': ['SGIPropertyDefinition'] } }
 
 ##
@@ -1488,17 +1555,21 @@
 #
 # @unknown-machine: no such SGI machine type here
 #
-# @unknown-topology: the machine type does not build the topology, or
-#     needs one named
+# @population: no configuration of the machine, or no node board, is
+#     fitted that way
 #
-# @population: the topology, or the processor, is not fitted that way
-#
-# @processor: the topology does not take the processor
+# @processor: the machine does not take the processor
 #
 # @memory: a node board does not take that much memory
 #
+# @module: a module the machine does not take, or takes nowhere or not
+#     there, or a set of modules that makes no machine
+#
+# @cable: a cable or port that does not exist, is used twice or joins
+#     what cannot be joined
+#
 # @graphics-slot: no such graphics slot, not on this machine, given
-#     twice, or more pipes than the topology takes
+#     twice, or more pipes than the machine takes
 #
 # @graphics-board: the slot does not take the pipe
 #
@@ -1510,8 +1581,8 @@
 # Since: 11.2
 ##
 { 'enum': 'SGIMachineProblemCode',
-  'data': ['unknown-machine', 'unknown-topology', 'population',
-           'processor', 'memory', 'graphics-slot', 'graphics-board',
+  'data': ['unknown-machine', 'population', 'processor', 'memory',
+           'module', 'cable', 'graphics-slot', 'graphics-board',
            'board-slot', 'board'] }
 
 ##
@@ -1521,8 +1592,9 @@
 #
 # @code: the kind of problem
 #
-# @part: the value at fault: a machine, topology, processor or slot
-#     name, a population or a memory size
+# @part: the value at fault: a machine, processor or slot name, a
+#     population, a memory size, a module's location, or its location
+#     and port (001r19/9)
 #
 # @message: the problem in words
 #
@@ -1540,29 +1612,41 @@
 #
 # @problems: every problem found; empty when the machine would build
 #
+# @configuration: the machine; absent when there are problems
+#
 # Since: 11.2
 ##
 { 'struct': 'SGIMachineCheck',
-  'data': { 'problems': ['SGIMachineProblem'] } }
+  'data': { 'problems': ['SGIMachineProblem'],
+            '*configuration': 'SGIConfiguration' } }
 
 ##
 # @check-sgi-machine:
 #
-# Say whether this emulator builds an SGI machine of these parts,
-# without building it.  It does not check that no node board controls
-# two graphics pipes, which QEMU refuses only at launch.
+# Say whether this emulator builds an SGI machine of these parts, and
+# describe it, without building it.  It does not check that no node
+# board controls two graphics pipes, which QEMU refuses only at
+# launch.
 #
 # @machine: the ``-M`` machine type
 #
-# @topology: its topology; the default one when absent
+# @smp: its processors; the sum of @population or of the @nodes of
+#     @modules when they are given, else the machine's first size's
 #
-# @population: processors on each node board; the first the processor
-#     is fitted in when absent
+# @nodes: its node boards, to pick between configurations with as many
+#     processors
+#
+# @population: processors on each node board
 #
 # @processor: processor module; the default one when absent
 #
 # @memory-per-node-mib: memory of each node board; the default when
 #     absent
+#
+# @modules: its modules; the standard ones when absent
+#
+# @cables: every cable between them, an empty list for none; the
+#     standard ones when absent
 #
 # @graphics: the graphics pipes fitted
 #
@@ -1572,10 +1656,13 @@
 ##
 { 'command': 'check-sgi-machine',
   'data': { 'machine': 'str',
-            '*topology': 'str',
+            '*smp': 'uint32',
+            '*nodes': 'uint32',
             '*population': ['uint32'],
             '*processor': 'str',
             '*memory-per-node-mib': 'uint32',
+            '*modules': ['SGIModule'],
+            '*cables': ['SGICable'],
             '*graphics': ['SGICheckGraphics'],
             '*boards': ['SGICheckBoard'] },
   'returns': 'SGIMachineCheck' }

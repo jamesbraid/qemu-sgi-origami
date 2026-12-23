@@ -51,7 +51,7 @@ master bit is set. It takes the settings of the bridge's own
 head device, since a requester behind a conventional PCI bridge reaches the
 head as the bridge (QEMU's rule; that the PIC does the same is *inferred*).
 Its ``INTA#`` reaches the head through the bridge's interrupt swizzle.
-The ``tezro-ip53`` topology has it this way as the tower's audio card
+The IP53 ``tezro`` has it this way as the tower's audio card
 (:ref:`sgi-ti-pci2050-placement`), with no audio backend of its own: the
 machine builder takes no ``-device``, so host samples use QEMU's default
 audio backend.
@@ -310,6 +310,6 @@ reset values the IRIX audio driver reads, its AC'97 cycles, the DMA swap
 setting a bridged requester takes, the failed DMA with the bridge's bus
 master bit clear, the playback interrupt and its head line, the bridge's
 command register gating the registers, and migration.
-``tests/qtest/sn-builder-test.c`` builds the ``tezro-ip53`` machine and
+``tests/qtest/sn-builder-test.c`` builds the ``tezro`` machine and
 checks the bridge, the card behind it and its interrupt reaching PIC input
 1 of head 0.

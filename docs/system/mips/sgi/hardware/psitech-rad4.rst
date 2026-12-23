@@ -22,7 +22,7 @@ look-up table, overlay, gamma and cursor) is the Rust crate
 library (``HAVE_SGI_GPU``) has no ``psitech-rad4``. The RAD4-KM keyboard and
 mouse controller is a child device, ``psitech-rad4-km`` in
 ``hw/input/psitech-rad4-km.c``. QEMU offers the card on the Origin 200
-topologies and, in a PCI Carrier Assembly fitted at ``io2``, on the Origin
+and, in a PCI Carrier Assembly fitted at ``io2``, on the Origin
 2000 (:ref:`sgi-sn-graphics-pipes`).
 Both products on the Origin 2000 are *established*: the guide names the
 RAD4-KM as its primary display and the RAD4 as an additional head

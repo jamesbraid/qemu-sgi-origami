@@ -409,20 +409,20 @@ static void mips_jazz_init(MachineState *machine,
 static
 void mips_magnum_init(MachineState *machine)
 {
-    const SGISelection *selection =
-        &((MagnumMachineState *)machine)->selection;
-    const SGITopology *t = sgi_topology_describe("magnum");
+    MagnumMachineState *s = (MagnumMachineState *)machine;
+    SGISelection *selection = &s->selection;
+    const SGIProcessor *processor = sgi_machine_processor(
+        sgi_machine_entry("magnum"), selection->processor);
+    bool described = selection->nodes || selection->population ||
+                     selection->processor;
 
-    sgi_selection_check(selection, machine, "magnum", 1, &error_fatal);
+    sgi_machine_build_free(sgi_selection_build(selection, machine,
+                                               &error_fatal));
     /* A machine named by its description has a memory size its PROM takes. */
-    if ((selection->topology || selection->nodes || selection->population ||
-         selection->processor) &&
+    if (described &&
         (machine->ram_size % MiB ||
-         !sgi_processor_takes_memory(
-             sgi_topology_processor(t, selection->processor),
-             machine->ram_size / MiB))) {
-        error_report("magnum: topology 'magnum' does not take this much "
-                     "memory");
+         !sgi_processor_takes_memory(processor, machine->ram_size / MiB))) {
+        error_report("magnum does not take this much memory");
         exit(EXIT_FAILURE);
     }
     mips_jazz_init(machine, JAZZ_MAGNUM);

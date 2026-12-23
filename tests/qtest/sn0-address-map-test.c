@@ -83,7 +83,7 @@ static void flash_command(QTestState *qts, uint32_t offset, uint8_t value)
 #define NODE0_RBOOT (SPACE_HUB + NODE0 + RBOOT_OFFSET)
 
 #define SN0_DUAL_CHASSIS_FIRMWARE_ARGS \
-    "-M origin200,topology=origin200-dual -m 128M " \
+    "-M origin200,nodes=2 -m 128M " \
     "-smp 4"
 
 #define FIELD_MODE      0x04
@@ -260,7 +260,7 @@ typedef struct FlashConfigureCase {
  * block's byte sum is kept.
  */
 static const FlashConfigureCase flash_configure_cases[] = {
-    { "origin2000,topology=origin2000-deskside,nodes=1 -smp 2 -m 256M",
+    { "origin2000-deskside,nodes=1 -smp 2 -m 256M",
       0, 8, 1, 0x1211a785, 180000000 },
     { "origin200", 1, 15, 4, 0x1211a785, 180000000 },
     /* Tap 8, 1:1 cache clock, 2 MiB. */
@@ -870,7 +870,7 @@ static void test_1792m_memory_at_270mhz(const void *data)
 static void test_origin2000_256m_memory(const void *data)
 {
     QTestState *qts = qtest_init(
-        "-M origin2000,topology=origin2000-deskside,nodes=1 -smp 2 -m 256M");
+        "-M origin2000-deskside,nodes=1 -smp 2 -m 256M");
 
     check_128m_banks(qts, 2);
 
@@ -1066,7 +1066,7 @@ static uint64_t qom_get_u64(QTestState *qts, const char *path,
  */
 static void test_dual_2048m_split_on_both_nodes(const void *data)
 {
-    QTestState *qts = qtest_init("-M origin200,topology=origin200-dual "
+    QTestState *qts = qtest_init("-M origin200,nodes=2 "
                                  "-smp 4 -m 4096M");
     unsigned int node, slice;
 
@@ -1109,7 +1109,7 @@ static void test_dual_2048m_split_on_both_nodes(const void *data)
 static void test_origin2000_4096m_memory(const void *data)
 {
     QTestState *qts = qtest_init(
-        "-M origin2000,topology=origin2000-deskside,nodes=1 -smp 2 -m 4G");
+        "-M origin2000-deskside,nodes=1 -smp 2 -m 4G");
 
     check_512m_banks(qts, 8, 0x4096000000000000ULL);
     check_ram(qts, FLASH_RESET + CONFIG_MAGIC_OFF, BANK0_FLASH_RAM_PATTERN);
@@ -1597,8 +1597,8 @@ static const char *const reject_non_r10000_cpu_args[] = {
     "-M", "origin200", "-cpu", "R4000", "-display", "none", NULL
 };
 
-static const char *const reject_numa_on_dual_topology_args[] = {
-    "-M", "origin200,topology=origin200-dual", "-m", "128M",
+static const char *const reject_numa_on_dual_args[] = {
+    "-M", "origin200,nodes=2", "-m", "128M",
     "-object", "memory-backend-ram,id=ram0,size=64M",
     "-object", "memory-backend-ram,id=ram1,size=64M",
     "-numa", "node,nodeid=0,cpus=0-1,memdev=ram0",
@@ -1607,17 +1607,17 @@ static const char *const reject_numa_on_dual_topology_args[] = {
 };
 
 static const char *const reject_invalid_node_memory_args[] = {
-    "-M", "origin200,topology=origin200-dual", "-m", "36M", "-smp", "4",
+    "-M", "origin200,nodes=2", "-m", "36M", "-smp", "4",
     "-display", "none", NULL
 };
 
 static const char *const
-reject_dual_population_on_one_node_topology_args[] = {
-    "-M", "origin200", "-smp", "4", "-display", "none", NULL
+reject_dual_population_on_one_node_args[] = {
+    "-M", "origin200,nodes=1", "-smp", "4", "-display", "none", NULL
 };
 
-static const char *const reject_three_cores_one_socket_args[] = {
-    "-M", "origin200", "-smp", "3,sockets=1,cores=3,threads=1",
+static const char *const reject_two_cores_one_socket_args[] = {
+    "-M", "origin200", "-smp", "2,sockets=1,cores=2,threads=1",
     "-display", "none", NULL
 };
 
@@ -1627,7 +1627,7 @@ static const char *const reject_three_single_core_sockets_args[] = {
 };
 
 static const char *const reject_uneven_no_numa_split_args[] = {
-    "-M", "origin200,topology=origin200-dual", "-m", "129M", "-smp", "4",
+    "-M", "origin200,nodes=2", "-m", "129M", "-smp", "4",
     "-display", "none", NULL
 };
 
@@ -1661,10 +1661,10 @@ static const MachineRejectionCase machine_rejection_cases[] = {
         .message = "Invalid CPU model: R4000",
     },
     {
-        .subtest = "reject-numa-on-dual-topology",
-        .args = reject_numa_on_dual_topology_args,
-        .message = "origin200: -numa is refused; topology= selects the "
-                   "wiring, -smp and -m select the population within it",
+        .subtest = "reject-numa-on-dual",
+        .args = reject_numa_on_dual_args,
+        .message = "origin200: -numa is refused; -smp and -m choose the "
+                   "processors and memory of the node boards",
     },
     /*
  * 18 MiB per node is not one of origin200-dual's accepted populations
@@ -1674,25 +1674,22 @@ static const MachineRejectionCase machine_rejection_cases[] = {
     {
         .subtest = "reject-invalid-node-memory",
         .args = reject_invalid_node_memory_args,
-        .message = "topology 'origin200-dual' does not accept 18 MiB "
+        .message = "topology 'origin200' does not accept 18 MiB "
                    "per node",
         .needs_config_fixture = true,
     },
     /*
- * topology= selects the wiring explicitly now; naming the dual topology's
- * four-processor population alone does not switch the default one-node
- * topology to the two-node one that accepts it. The two-chassis topology
- * must be named.
+ * nodes= is binding: one chassis does not grow a second for processors it
+ * cannot hold.
  */
     {
-        .subtest = "reject-dual-population-on-one-node-topology",
-        .args = reject_dual_population_on_one_node_topology_args,
-        .message = "origin200: topology 'origin200' accepts 1 or 2 "
-                   "CPUs, not 4",
+        .subtest = "reject-dual-population-on-one-node",
+        .args = reject_dual_population_on_one_node_args,
+        .message = "origin200 takes 1 or 2 processors, not 4",
     },
     {
-        .subtest = "reject-three-cores-one-socket",
-        .args = reject_three_cores_one_socket_args,
+        .subtest = "reject-two-cores-one-socket",
+        .args = reject_two_cores_one_socket_args,
         .message = "origin200: every processor is its own single-core "
                    "socket; pass -smp N alone, not cores= or threads=",
     },
@@ -1704,13 +1701,12 @@ static const MachineRejectionCase machine_rejection_cases[] = {
     {
         .subtest = "reject-three-single-core-sockets",
         .args = reject_three_single_core_sockets_args,
-        .message = "origin200: topology 'origin200' accepts 1 or 2 "
-                   "CPUs, not 3",
+        .message = "origin200 takes 1, 2 or 4 processors, not 3",
     },
     {
         .subtest = "reject-uneven-no-numa-split",
         .args = reject_uneven_no_numa_split_args,
-        .message = "origin200: topology 'origin200-dual' splits -m "
+        .message = "origin200: topology 'origin200' splits -m "
                    "evenly across 2 nodes",
     },
     /*
@@ -1728,14 +1724,14 @@ static const MachineRejectionCase machine_rejection_cases[] = {
     },
     /*
  * -numa is refused outright now, even the one-node form that used to pick a
- * memory backend explicitly: topology= names the wiring and -smp/-m name the
+ * memory backend explicitly: -smp, -m and nodes= name the
  * population, so a NUMA description is never needed.
  */
     {
         .subtest = "reject-one-node-numa",
         .args = reject_one_node_numa_args,
-        .message = "origin200: -numa is refused; topology= selects the "
-                   "wiring, -smp and -m select the population within it",
+        .message = "origin200: -numa is refused; -smp and -m choose the "
+                   "processors and memory of the node boards",
     },
 };
 

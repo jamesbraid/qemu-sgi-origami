@@ -56,7 +56,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lib_input
 from lib_mgras_greeter import GREETER_SCREEN_CHECKS
 from lib_mgras_regions import DESKTOP_COLOR_CHECKS
-from lib_prom import (FORK_ROOT, MACHINES, drive_console, run_record,
+from lib_prom import (FORK_ROOT, drive_console, run_record,
                       utc_now)
 from lib_screen import ScreenCheckError, poll_screendump_until_checks_pass
 
@@ -79,8 +79,7 @@ DISK_REL = os.path.join('irix', RELEASE, 'root-si.qcow2')
 # board into the empty IO3 slot. The earlier four-node greeter boot could
 # hit a Crossbow link-reset race; QEMU 2324ead1d3 fixed it before this
 # profile was qualified.
-MACHINE = (MACHINES['origin2000'] +
-           ',topology=origin2000-deskside,nodes=1,baseio-preset=io6g,'
+MACHINE = ('origin2000-deskside,nodes=1,baseio-preset=io6g,'
            'debug-leds=off')
 SI_ARGS = ('-device', 'sgi-mgras,slot=io3')
 SMP = '2'

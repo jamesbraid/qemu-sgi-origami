@@ -8,9 +8,8 @@ from . import synthetic_serial
 from .model_compile import CompileError
 from .model_shared import num
 
-_PRODUCTS = {"altix330", "altix350", "altix350-ring", "altix350-single-plane",
-             "altix350-dual-plane", "altix3300", "altix3700bx2",
-             "altix4700-iru", "prism-power"}
+_PRODUCTS = {"altix330", "altix350-single-plane", "altix3300",
+             "altix3700bx2", "altix4700-iru", "prism-power"}
 # What each fixed board carries below it, by the board's hardware kind.
 _BOARDS = {
     "ip57": Counter({"ip57": 1, "madison": 2, "shub": 1, "pic": 1, "ioc4": 1,
@@ -192,11 +191,10 @@ def compile_ia64(model: dict) -> dict:
             population.get("memory_mib_per_node") != [2048] * count or
             population.get("memory_bank_mib_per_node") != [[2048]] * count or
             emulation["emulator_constraints"]["accepted_bank_sizes_mib"]
-            != [2048] or (product == "altix350" and supported != [[1], [2]])
-            or (product == "altix330" and supported != [[1]])):
-        raise CompileError("Altix products require two processors and "
-                           "exactly 2048 MiB per node, and one or two "
-                           "processors on the single module (one on a 330)")
+            != [2048]
+            or (product == "altix330" and supported != [[1], [2]])):
+        raise CompileError("Altix products require two processors (one or two "
+                           "on a 330) and exactly 2048 MiB per node")
     variant = next(v for part in model["processors"]
                    if part["part"] == "madison" for v in part["variants"])
     clock, cache = variant["clock_mhz"], variant["cache_mib"]
@@ -223,7 +221,7 @@ def compile_ia64(model: dict) -> dict:
                       if c["kind"] == "storage-hba"],
         "supported_cpu_populations": supported,
     }
-    if count == 1 and product in ("altix330", "altix350"):
+    if product == "altix330":
         result["node_populations"] = _populations(
             model, [], [], 1, supported)
         result["nic_nodes"] = [0] * sum(

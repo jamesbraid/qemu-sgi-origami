@@ -22,6 +22,7 @@
 #include "libqtest.h"
 #include "qobject/qdict.h"
 #include "qobject/qlist.h"
+#include "sgi-compositions.h"
 #include "sgi-test.h"
 #include "sgi-launch.h"
 
@@ -56,7 +57,7 @@ static const MscsiCase device_case = {
 };
 
 #define PLACED_ARGS \
-    "-M origin200,topology=origin200-gigachannel -display none " \
+    "-M " ORIGIN200_GIGACHANNEL " -display none " \
     "-device sgi-xio-baseio,preset=mscsi,slot=io2 " \
     "-device sgi-xio-baseio,preset=menet,slot=io3 " \
     "-device sgi-xio-baseio,preset=mscsi,slot=io4"

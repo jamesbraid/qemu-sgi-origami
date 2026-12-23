@@ -8,35 +8,38 @@ Machine model vocabulary
 The SGI machine catalogue, ``query-sgi-machines`` and the ``-M`` options
 use these words with one meaning each.
 
-Product
-  The ``-M`` machine name, such as ``origin350`` or ``tezro``. A product
-  builds one of its topologies.
+Machine type
+  The ``-M`` name, such as ``origin350`` or ``tezro``: one product in one
+  chassis. Its size, processors and boards are options.
+
+Module type
+  A brick or chassis that a machine is assembled from, such as ``c-brick``
+  or ``origin300-module`` (:ref:`sgi-composition`).
 
 Topology
-  One selectable wiring of a product, chosen with ``topology=``: its
-  chassis or bricks, node boards, cabling and I/O. ``tezro-rack-ip53`` is a
-  topology of the ``tezro`` product, and ``origin3900-ip53`` one of
-  ``origin3000``.
+  The wiring a machine is built with: its chassis or bricks, node boards,
+  cabling and I/O. ``-smp``, ``processor=`` and ``modules`` decide it, and
+  QEMU's messages name it after its build record.
 
 Record
-  What the catalogue holds for one topology, in two parts. The build record
-  (``SGIModelTopology``) is what the machine is wired from and stays inside
-  QEMU. The description (``SGITopology``) is what ``query-sgi-machines``
-  returns: what a launch may choose and must supply. A topology name is
-  unique, so it names one record, its board and its interface board
-  included.
+  The build record (``SGIModelTopology``) a machine is wired from. A machine
+  that is one fixed unit has one record for each board or processor it was
+  sold with, such as ``tezro-ip53``. A larger machine's is assembled when it
+  is created and named after the machine type. Records stay inside QEMU:
+  ``query-sgi-machines`` and ``check-sgi-machine`` say what a launch may
+  choose and must supply.
 
 Board
   The node board every node of a record carries, named by its :term:`IP number`
   in lower case (``ip53``, ``ip59``). A record builds one board on every
-  node, and the topology name fixes it. The board is not the platform generation
-  (``generation``: :term:`SN0`, :term:`SN1`, IP30 or IP32) and not the node-board
-  identity record below.
+  node, and the processor chosen decides which. The board is not the platform
+  generation (``generation``: :term:`SN0`, :term:`SN1`, IP30 or IP32) and not
+  the node-board identity record below.
 
 Interface board
   A board the processor count chooses, not the caller: the Tezro's
   one-processor and two/four-processor interface boards. ``-smp`` picks
-  among a topology's records for one board by the CPU totals each
+  among a machine's records for one board by the CPU totals each
   accepts, so those totals never overlap.
 
 Variant
@@ -65,8 +68,6 @@ Runtime profile
   identities. It applies to IP53 and IP59 boards alike.
 
 Configuration
-  One machine a topology can be built as: a processor population, one of
-  the topology's processors, and the node count the population implies.
-  ``-M`` names it with ``topology=``, ``nodes=``, ``population=`` and
-  ``processor=``; ``-smp`` is the population's total. A processor that is
-  only sold in some of the populations lists its own.
+  One machine as ``check-sgi-machine`` returns it: the processors on each
+  node board, the processor module, the memory and, for a machine of
+  modules, the modules and cables.

@@ -7,6 +7,7 @@
  */
 #include "qemu/osdep.h"
 #include "libqtest.h"
+#include "sgi-compositions.h"
 #include "sgi-configurations.h"
 #include "qobject/qdict.h"
 #include "qobject/qlist.h"
@@ -18,9 +19,9 @@
 #define SN0_FLASH_MARK 0x100
 #define SN0_FLASH_PROBE 0x8000
 
-#define O2K_DESKSIDE "origin2000,topology=origin2000-deskside,nodes=2"
+#define O2K_DESKSIDE "origin2000-deskside,nodes=2"
 #define O2K_DESKSIDE_SIZE "-smp 4 -m 128M"
-#define O200_GIGACHANNEL "origin200,topology=origin200-gigachannel"
+#define O200_GIGACHANNEL ORIGIN200_GIGACHANNEL
 #define O200_SIZE "-m 64M"
 
 /* Origin 300's 16 MiB two-position flash and the PROM image -bios takes. */
@@ -185,8 +186,8 @@ static void test_sn0_node_flash_partly_bound_needs_bios(void)
         "-blockdev", node0, NULL,
     };
 
-    assert_launch_rejected(args, "origin2000: 1 of 2 boot flashes are bound; "
-                           "pass -bios to fill the rest, or bind "
+    assert_launch_rejected(args, "origin2000-deskside: 1 of 2 boot flashes are "
+                           "bound; pass -bios to fill the rest, or bind "
                            "node<N>-flash for every node");
     g_assert_cmpint(g_unlink(path0), ==, 0);
 }
@@ -242,7 +243,7 @@ static void test_sn0_node_flash_refusals(void)
                     "origin200: node0-flash names 'missing', which is no "
                     "block node or drive");
     assert_rejected("origin200,node1-flash=flash", "-blockdev", right_node,
-                    "origin200: topology 'origin200' with 1 node board has "
+                    "origin200: this machine, with 1 node board, has "
                     "no node1-flash");
     assert_launch_rejected(both, "node0-flash and -drive if=pflash,unit=0 "
                            "both back node 0's flash");
@@ -272,7 +273,7 @@ static void test_machine_help_lists_storage(void)
     static const char *const fuel_props[] = { "nvram0=", NULL };
     static const char *const octane_props[] = {
         "node0-flash=", "nvram0-clock=", "x-uncatalogued-graphics=",
-        "bank3-size=", "flash-strap=", "topology=", "nodes=", NULL,
+        "bank3-size=", "flash-strap=", "nodes=", NULL,
     };
     static const char *const octane2_props[] = {
         "nvram0=", "bank0-size=", NULL,
@@ -389,19 +390,19 @@ static QDict *property_definition(QList *definitions, const char *name)
 }
 
 /*
- * Every serial line of @topology that property @setting turns on binds
+ * Every serial line of @described that property @setting turns on binds
  * through a property the machine type has, and at least one line names it.
  * Only the firmware L1's own console lines (named l1*), its l1-board and
  * its l1-cable lines have none.
  */
-static void check_serial_line_properties(QTestState *qts, QDict *topology,
+static void check_serial_line_properties(QTestState *qts, QDict *described,
                                          const char *setting,
                                          const char *machine)
 {
     const QListEntry *line;
     unsigned int lines = 0;
 
-    QLIST_FOREACH_ENTRY(qdict_get_qlist(topology, "serial-lines"), line) {
+    QLIST_FOREACH_ENTRY(qdict_get_qlist(described, "serial-lines"), line) {
         QDict *l = qobject_to(QDict, qlist_entry_obj(line));
         g_autofree char *found = NULL;
         const char *property;
@@ -425,8 +426,7 @@ static void check_serial_line_properties(QTestState *qts, QDict *topology,
         base = g_strndup(property, strcspn(property, "."));
         found = property_type(qts, machine, base);
         if (!found) {
-            g_error("%s: line %s of %s names property %s, which %s lacks",
-                    qdict_get_str(topology, "name"),
+            g_error("line %s of %s names property %s, which %s lacks",
                     qdict_get_str(l, "name"), setting, property, machine);
         }
         lines++;
@@ -440,7 +440,7 @@ static void check_serial_line_properties(QTestState *qts, QDict *topology,
  * set, so a launcher can take the list instead of keeping its own.
  */
 static unsigned int check_properties(QTestState *qts, QList *definitions,
-                                     QDict *topology, const char *machine,
+                                     QDict *described, const char *machine,
                                      const char *cpu_type, QList *uses)
 {
     unsigned int checked = 0;
@@ -463,7 +463,7 @@ static unsigned int check_properties(QTestState *qts, QList *definitions,
             /* Each line names its own property; the target carries none. */
             g_assert_false(qdict_haskey(target, "property"));
             g_assert_false(qdict_haskey(target, "form"));
-            check_serial_line_properties(qts, topology, name, machine);
+            check_serial_line_properties(qts, described, name, machine);
             continue;
         }
         form = qdict_get_str(target, "form");
@@ -486,8 +486,8 @@ static unsigned int check_properties(QTestState *qts, QList *definitions,
                         qdict_haskey(use, "default-provenance"));
         found = property_type(qts, type, property);
         if (!found) {
-            g_error("%s lists %s, whose property %s %s lacks",
-                    qdict_get_str(topology, "name"), name, property, type);
+            g_error("%s lists %s, whose property %s %s lacks", machine, name,
+                    property, type);
         }
         if (!g_str_equal(form, "plain")) {
             g_assert_true(g_str_equal(found, "strList") ||
@@ -507,32 +507,20 @@ static void test_described_properties_exist(void)
 {
     QDict *description;
     QTestState *qts = none_qts(&description);
+    g_autoptr(QList) configurations = sgi_query_configurations(qts);
     QList *definitions = qdict_get_qlist(description, "properties");
-    const QListEntry *m, *t, *p;
+    const QListEntry *e;
     unsigned int checked = 0;
 
-    QLIST_FOREACH_ENTRY(qdict_get_qlist(description, "machines"), m) {
-        QDict *machine = qobject_to(QDict, qlist_entry_obj(m));
+    QLIST_FOREACH_ENTRY(configurations, e) {
+        QDict *c = qobject_to(QDict, qlist_entry_obj(e));
+        QDict *found = qdict_get_qdict(c, "configuration");
         g_autofree char *type = g_strdup_printf(
-            "%s-machine", qdict_get_str(machine, "name"));
+            "%s-machine", qdict_get_str(c, "machine"));
 
-        QLIST_FOREACH_ENTRY(qdict_get_qlist(machine, "topologies"), t) {
-            QDict *topology = qobject_to(QDict, qlist_entry_obj(t));
-
-            checked += check_properties(qts, definitions, topology, type, NULL,
-                                        qdict_get_qlist(topology,
-                                                        "properties"));
-            QLIST_FOREACH_ENTRY(qdict_get_qlist(topology, "processors"), p) {
-                QDict *processor = qobject_to(QDict, qlist_entry_obj(p));
-
-                if (qdict_haskey(processor, "properties")) {
-                    checked += check_properties(
-                        qts, definitions, topology, type,
-                        qdict_get_str(processor, "cpu-type"),
-                        qdict_get_qlist(processor, "properties"));
-                }
-            }
-        }
+        checked += check_properties(qts, definitions, found, type,
+                                    qdict_get_str(c, "cpu"),
+                                    qdict_get_qlist(found, "properties"));
     }
     g_assert_cmpuint(checked, >, 0);
 }
@@ -542,13 +530,14 @@ static void test_gpu_properties_exist(void)
 {
     QDict *description;
     QTestState *qts = none_qts(&description);
-    g_autoptr(QList) topologies = sgi_described_topologies(description);
-    const QListEntry *t, *s, *f;
+    g_autoptr(QList) configurations = sgi_query_configurations(qts);
+    const QListEntry *e, *s, *f;
     unsigned int boards = 0;
 
-    QLIST_FOREACH_ENTRY(topologies, t) {
-        QDict *graphics = qdict_get_qdict(
-            qobject_to(QDict, qlist_entry_obj(t)), "graphics");
+    QLIST_FOREACH_ENTRY(configurations, e) {
+        QDict *graphics = qdict_get_qdict(qdict_get_qdict(
+            qobject_to(QDict, qlist_entry_obj(e)), "configuration"),
+            "graphics");
 
         if (!graphics) {
             continue;
@@ -582,13 +571,13 @@ static void test_shared_node_refused(void)
 
     const char *args[] = {
         qtest_qemu_binary(NULL), "-M",
-        "origin2000,topology=origin2000-deskside,nodes=2,"
+        "origin2000-deskside,nodes=2,"
         "node0-flash=flash,node1-flash=flash", "-smp", "4", "-m", "128M",
         "-display", "none", "-S", "-qmp", "stdio", "-blockdev", node, NULL,
     };
 
-    assert_launch_rejected(args, "origin2000: node0-flash and node1-flash "
-                           "both name 'flash'");
+    assert_launch_rejected(args, "origin2000-deskside: node0-flash and "
+                           "node1-flash both name 'flash'");
     g_assert_cmpint(g_unlink(path), ==, 0);
 }
 
@@ -837,7 +826,7 @@ static void test_io_flash_refusals(void)
                     small_node, "origin200: io0-flash is 524288 bytes; it "
                     "must be exactly 1048576");
     assert_rejected("origin200,io0-flash=io0", "-blockdev", right_node,
-                    "origin200: topology 'origin200' with 1 node board has "
+                    "origin200: this machine, with 1 node board, has "
                     "no io0-flash");
     assert_launch_rejected(both, "origin200: io0-flash and -drive "
                            "id=sgi-gigachannel-flash0 both back the same "
@@ -966,7 +955,7 @@ static void test_nvram_refusals(void)
                     empty_node, "origin200: nvram0-clock is 0 bytes; it "
                     "must be at least 16");
     assert_rejected("origin200,nvram1=nv", "-blockdev", stores.nvram_node,
-                    "origin200: topology 'origin200' with 1 node board has "
+                    "origin200: this machine, with 1 node board, has "
                     "no nvram1");
     {
         const char *clock_only[] = {
@@ -1063,7 +1052,7 @@ static void test_module_nvram_refusals(void)
                     "origin200: module0-nvram is 1024 bytes; it must be "
                     "exactly 2048");
     assert_rejected("origin200,module1-nvram=mnv", "-blockdev", small_node,
-                    "origin200: topology 'origin200' with 1 node board has "
+                    "origin200: this machine, with 1 node board, has "
                     "no module1-nvram");
     g_assert_cmpint(g_unlink(small), ==, 0);
 }
@@ -1071,7 +1060,7 @@ static void test_module_nvram_refusals(void)
 #define DS1742_CLOCK_SIZE 16
 
 /* Onyx 350 selects a DS1744-compatible IO9 timekeeper through nvram0. */
-#define ONYX350 "onyx350,topology=onyx350-ip53"
+#define ONYX350 "onyx350"
 #define DS1744_SIZE 32768
 
 static void test_ds1744_bound(void)
@@ -1096,7 +1085,7 @@ static void test_ds1744_bound(void)
 }
 
 /* An Origin 300 PCI expansion module's configuration storage. */
-#define EXPANSION "origin300,topology=origin300-pci-expansion"
+#define EXPANSION ORIGIN300_PCI_EXPANSION
 
 static void test_expansion_flash_bound(void)
 {

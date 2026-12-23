@@ -67,7 +67,7 @@ typedef struct IndigoEmptyGio {
     unsigned logged;
 } IndigoEmptyGio;
 
-/* Which board -cpu picked; set once the machine initialises. */
+/* The board processor= picked; set once the machine initialises. */
 typedef enum IndigoBoard {
     INDIGO_BOARD_IP20,
     INDIGO_BOARD_IP12,
@@ -76,9 +76,9 @@ typedef enum IndigoBoard {
 typedef struct IndigoMachineState {
     MachineState parent;
     IndigoBoard board;
-    char *topology;
-    /* nodes=, population= and processor=. */
+    /* What the machine properties ask for, and the machine they give. */
     SGISelection selection;
+    SGIMachineBuild *build;
     MemoryRegion ram_alias;
     MemoryRegion prom;
     MemoryRegion gio_graphics;
@@ -109,7 +109,7 @@ typedef struct IndigoMachineState {
 } IndigoMachineState;
 
 /* Refuse -kernel, a bad identity or store, and a RAM size the board lacks. */
-void indigo_check_launch(MachineState *machine, const SGIModelTopology *t);
+void indigo_check_launch(MachineState *machine);
 /* -bios as a read-only PROM of exactly @size bytes at 0x1fc00000. */
 void indigo_load_prom(IndigoMachineState *s, uint64_t size);
 void indigo_cpu_reset(void *opaque);

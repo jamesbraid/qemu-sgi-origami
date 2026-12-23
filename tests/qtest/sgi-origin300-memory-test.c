@@ -64,7 +64,7 @@ static void test_one_chassis(void)
 static void test_two_chassis(void)
 {
     g_autofree char *prom = make_prom();
-    QTestState *qts = qtest_initf("-M origin300,topology=origin300-two-chassis"
+    QTestState *qts = qtest_initf("-M origin300,nodes=2"
                                   " -cpu R14000 -smp 4 -m 1024 "
                                   "-display none -nodefaults -S -bios %s",
                                   prom);

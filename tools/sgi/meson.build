@@ -9,6 +9,8 @@ if have_system and is_variable('sgi_machines_embed_c')
   qemu_sgi_machine_init = executable('qemu-sgi-machine-init',
     files('qemu-sgi-machine-init.c',
           '../../hw/mips/sgi/sgi-machines.c',
+          '../../hw/mips/sgi/sgi-compose.c',
+          '../../hw/mips/sgi/sgi-describe.c',
           '../../hw/mips/sgi/sn-model-runtime.c',
           '../../hw/mips/sgi/prom-image.c',
           '../../hw/mips/sgi/initial-flash.c',

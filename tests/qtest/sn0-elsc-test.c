@@ -337,7 +337,7 @@ static void test_read_switches_roundtrip(const void *data)
     qtest_quit(qts);
 
     qts = qtest_init(
-        "-M origin200,topology=origin200-dual -m 128M "
+        "-M origin200,nodes=2 -m 128M "
         "-smp 4 "
         "-machine elsc-dip-switches=16");
 
@@ -1010,7 +1010,7 @@ static void assert_aux_captured(QTestState *qts, const char *id,
 static void test_two_towers_only_master_aux_active(const void *data)
 {
     QTestState *qts = qtest_init(
-        "-M origin200,topology=origin200-dual -m 128M "
+        "-M origin200,nodes=2 -m 128M "
         "-smp 4 "
         "-serial null -serial null "
         "-chardev ringbuf,id=aux0,size=4096 -serial chardev:aux0 "
@@ -1050,7 +1050,7 @@ static void test_two_towers_only_master_aux_active(const void *data)
 static void test_two_towers_share_master_grant_ring(const void *data)
 {
     QTestState *qts = qtest_init(
-        "-M origin200,topology=origin200-dual -m 128M "
+        "-M origin200,nodes=2 -m 128M "
         "-smp 4");
     g_autofree char *out = NULL;
     const unsigned int master_cpu = 0;
@@ -1194,7 +1194,7 @@ static void test_two_towers_share_master_grant_ring(const void *data)
 static void test_two_towers_reset_keeps_cpu3_grant_live(const void *data)
 {
     QTestState *qts = qtest_init(
-        "-M origin200,topology=origin200-dual -m 128M "
+        "-M origin200,nodes=2 -m 128M "
         "-smp 4");
     const unsigned int master_cpu = 0;
     const unsigned int slave_cpu = 3;
@@ -1278,7 +1278,7 @@ static void test_two_towers_reset_keeps_cpu3_grant_live(const void *data)
 static void test_two_towers_ring_turns_in_five_ticks(const void *data)
 {
     QTestState *qts = qtest_init(
-        "-M origin200,topology=origin200-dual -m 128M "
+        "-M origin200,nodes=2 -m 128M "
         "-smp 4");
     const unsigned int master_cpu = 0;
     const unsigned int slave_cpu = 2;
@@ -3802,7 +3802,7 @@ static unsigned int elsc_transact_slave(QTestState *qts, const uint8_t *req,
 static void test_two_towers_slave_power_off(const void *data)
 {
     QTestState *qts = qtest_init(
-        "-M origin200,topology=origin200-dual -m 128M -smp 4 -no-shutdown");
+        "-M origin200,nodes=2 -m 128M -smp 4 -no-shutdown");
     uint8_t req[16], resp[RESP_CAP];
     unsigned req_len, resp_len;
 

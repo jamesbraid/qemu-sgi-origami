@@ -11,12 +11,12 @@
 #include "qobject/qdict.h"
 #include "exec/memattrs.h"
 #include "hw/pci/pci_regs.h"
+#include "sgi-compositions.h"
 #include "sgi-test.h"
 #include "sgi-migrate.h"
 #include <sys/socket.h>
 #include <netinet/in.h>
 
-#define TOPOLOGY "origin300-numalink-pci-expansion"
 #define MAC "52:54:00:12:34:56"
 #define NODE(n) ((uint64_t)(n) << 33)
 #define BEDROCK_LOCAL (SPACE_IO + UINT64_C(0x01000000))
@@ -450,7 +450,7 @@ static void acquire_tigon_guest(Tigon *t, const Placement *p, int *sv_out,
             g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
             socket_timeout(sv[0]);
             pool->qts = qtest_initf(
-                "-M origin300,topology=" TOPOLOGY
+                "-M " ORIGIN300_NUMALINK_PCI_EXPANSION
                 ",expansion-storage.0=expansion-enclosure=cfg "
                 "-cpu R14000 -smp 4 -m 1G -bios %s -nodefaults -display none "
                 "-drive if=none,id=cfg,file=%s,format=raw "
@@ -478,7 +478,7 @@ static void acquire_tigon_guest(Tigon *t, const Placement *p, int *sv_out,
         g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
         socket_timeout(sv[0]);
         t->qts = qtest_initf(
-            "-M origin300,topology=" TOPOLOGY
+            "-M " ORIGIN300_NUMALINK_PCI_EXPANSION
             ",expansion-storage.0=expansion-enclosure=cfg "
             "-cpu R14000 -smp 4 -m 1G -bios %s -nodefaults -display none "
             "-drive if=none,id=cfg,file=%s,format=raw "
@@ -490,7 +490,7 @@ static void acquire_tigon_guest(Tigon *t, const Placement *p, int *sv_out,
         *sv_out = sv[0];
     } else {
         t->qts = qtest_initf(
-            "-M origin300,topology=" TOPOLOGY
+            "-M " ORIGIN300_NUMALINK_PCI_EXPANSION
             ",expansion-storage.0=expansion-enclosure=cfg "
             "-cpu R14000 -smp 4 -m 1G -bios %s -nodefaults -display none "
             "-drive if=none,id=cfg,file=%s,format=raw "
@@ -915,7 +915,7 @@ static void test_mem64_other_head(void)
     g_assert_cmpint(ftruncate(fd, 16 * 1024 * 1024), ==, 0);
     g_assert_cmpint(close(fd), ==, 0);
     t.qts = qtest_initf(
-        "-M origin300,topology=" TOPOLOGY
+        "-M " ORIGIN300_NUMALINK_PCI_EXPANSION
         ",expansion-storage.0=expansion-enclosure=cfg "
         "-cpu R14000 -smp 4 -m 1G -bios %s -nodefaults -display none "
         "-drive if=none,id=cfg,file=%s,format=raw "
@@ -965,7 +965,7 @@ static void test_mem64_overlapping_bars(void)
     g_assert_cmpint(ftruncate(fd, 16 * 1024 * 1024), ==, 0);
     g_assert_cmpint(close(fd), ==, 0);
     t.qts = qtest_initf(
-        "-M origin300,topology=" TOPOLOGY
+        "-M " ORIGIN300_NUMALINK_PCI_EXPANSION
         ",expansion-storage.0=expansion-enclosure=cfg "
         "-cpu R14000 -smp 4 -m 1G -bios %s -nodefaults -display none "
         "-drive if=none,id=cfg,file=%s,format=raw "
@@ -1020,7 +1020,7 @@ static void test_mem64_failed_read(void)
     g_assert_cmpint(ftruncate(fd, 16 * 1024 * 1024), ==, 0);
     g_assert_cmpint(close(fd), ==, 0);
     t.qts = qtest_initf(
-        "-M origin300,topology=" TOPOLOGY
+        "-M " ORIGIN300_NUMALINK_PCI_EXPANSION
         ",expansion-storage.0=expansion-enclosure=cfg "
         "-cpu R14000 -smp 4 -m 1G -bios %s -nodefaults -display none "
         "-drive if=none,id=cfg,file=%s,format=raw "
@@ -1079,7 +1079,7 @@ static void test_mem64_write_callback(void)
     g_assert_cmpint(ftruncate(fd, 16 * 1024 * 1024), ==, 0);
     g_assert_cmpint(close(fd), ==, 0);
     t.qts = qtest_initf(
-        "-M origin300,topology=" TOPOLOGY
+        "-M " ORIGIN300_NUMALINK_PCI_EXPANSION
         ",expansion-storage.0=expansion-enclosure=cfg "
         "-cpu R14000 -smp 4 -m 1G -bios %s -nodefaults -display none "
         "-drive if=none,id=cfg,file=%s,format=raw "
@@ -1142,7 +1142,7 @@ static void test_mem64_narrow_card(void)
     g_assert_cmpint(ftruncate(fd, 16 * 1024 * 1024), ==, 0);
     g_assert_cmpint(close(fd), ==, 0);
     t.qts = qtest_initf(
-        "-M origin300,topology=" TOPOLOGY
+        "-M " ORIGIN300_NUMALINK_PCI_EXPANSION
         ",expansion-storage.0=expansion-enclosure=cfg "
         "-cpu R14000 -smp 4 -m 1G -bios %s -nodefaults -display none "
         "-drive if=none,id=cfg,file=%s,format=raw "
@@ -1275,7 +1275,7 @@ static void test_direct_then_page_dma_readback(void)
     g_assert_cmpint(fd, >=, 0);
     g_assert_cmpint(close(fd), ==, 0);
     t.qts = qtest_initf(
-        "-M origin300,topology=" TOPOLOGY
+        "-M " ORIGIN300_NUMALINK_PCI_EXPANSION
         ",expansion-storage.0=expansion-enclosure=cfg "
         "-cpu R14000 -smp 4 -m 1G -bios %s -nodefaults -display none "
         "-drive if=none,id=cfg,file=%s,format=raw "
@@ -1408,7 +1408,7 @@ static void test_direct_dma_write(void)
     g_assert_cmpint(fd, >=, 0);
     g_assert_cmpint(close(fd), ==, 0);
     t.qts = qtest_initf(
-        "-M origin300,topology=" TOPOLOGY
+        "-M " ORIGIN300_NUMALINK_PCI_EXPANSION
         ",expansion-storage.0=expansion-enclosure=cfg "
         "-cpu R14000 -smp 4 -m 1G -bios %s -nodefaults -display none "
         "-drive if=none,id=cfg,file=%s,format=raw "
@@ -1684,7 +1684,7 @@ static void test_direct_dma_write(void)
     socket = g_build_filename(directory, "migration.sock", NULL);
     uri = g_strdup_printf("unix:%s", socket);
     dest.qts = qtest_initf(
-        "-M origin300,topology=" TOPOLOGY
+        "-M " ORIGIN300_NUMALINK_PCI_EXPANSION
         ",expansion-storage.0=expansion-enclosure=cfg "
         "-cpu R14000 -smp 4 -m 1G -bios %s -nodefaults -display none "
         "-drive if=none,id=cfg,file=%s,format=raw "
@@ -1983,7 +1983,7 @@ static void test_generic_wide_64bit_dma_write(void)
                 pool_dma_h2_d2_storage =
                     create_storage_file("sn1-generic-wide64-pool-XXXXXX");
                 pool_dma_h2_d2 = qtest_initf(
-                    "-M origin300,topology=" TOPOLOGY
+                    "-M " ORIGIN300_NUMALINK_PCI_EXPANSION
                     ",expansion-storage.0=expansion-enclosure=cfg "
                     "-cpu R14000 -smp 4 -m 1G -bios %s -nodefaults -display none "
                     "-drive if=none,id=cfg,file=%s,format=raw "
@@ -1998,7 +1998,7 @@ static void test_generic_wide_64bit_dma_write(void)
         } else {
             storage = create_storage_file("sn1-generic-wide64-XXXXXX");
             t.qts = qtest_initf(
-                "-M origin300,topology=" TOPOLOGY
+                "-M " ORIGIN300_NUMALINK_PCI_EXPANSION
                 ",expansion-storage.0=expansion-enclosure=cfg "
                 "-cpu R14000 -smp 4 -m 1G -bios %s -nodefaults -display none "
                 "-drive if=none,id=cfg,file=%s,format=raw "
@@ -2582,7 +2582,7 @@ static void test_pci_state_width_migration(void)
     g_assert_cmpint(close(fd), ==, 0);
 
     t.qts = qtest_initf(
-        "-M origin300,topology=" TOPOLOGY
+        "-M " ORIGIN300_NUMALINK_PCI_EXPANSION
         ",expansion-storage.0=expansion-enclosure=cfg "
         "-cpu R14000 -smp 4 -m 1G -bios %s -nodefaults -display none "
         "-drive if=none,id=cfg,file=%s,format=raw "
@@ -2611,7 +2611,7 @@ static void test_pci_state_width_migration(void)
     socket = g_build_filename(directory, "migration.sock", NULL);
     uri = g_strdup_printf("unix:%s", socket);
     dest.qts = qtest_initf(
-        "-M origin300,topology=" TOPOLOGY
+        "-M " ORIGIN300_NUMALINK_PCI_EXPANSION
         ",expansion-storage.0=expansion-enclosure=cfg "
         "-cpu R14000 -smp 4 -m 1G -bios %s -nodefaults -display none "
         "-drive if=none,id=cfg,file=%s,format=raw "

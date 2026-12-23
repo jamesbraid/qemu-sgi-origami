@@ -1,0 +1,31 @@
+{
+ "type": {
+  "name": "r-brick-six-port", "description": "a router brick with ports 7 and 8 disabled", "letter": "r", "nodes": 0,
+  "ports": ["1", "2", "3", "4", "5", "6"],
+  "processors": []
+ },
+ "root": "rbrick",
+ "records": [
+  {
+   "name": "r-brick-six-port", "product": "origin3000", "generation": "sn1",
+   "description": "a router brick with ports 7 and 8 disabled", "console": 0, "junk-uart": -1,
+   "node-populations": [],
+   "modules": [{"id": "@-brick", "serial": "", "initial-module-number": 19, "controller-index": 0, "nodes": []}],
+   "nodes": [],
+   "routers": [
+    {
+     "id": "@-router", "module-index": 0, "slot": 0, "part": 12311, "revision": 1, "chip-inputs": 0,
+     "serial": 89358092030464, "synthetic-diagnostics": true,
+     "node-ports": [2, 3, 4, 5],
+     "disabled-ports": [7, 8]
+    }
+   ],
+   "crossbars": [],
+   "io-boards": [],
+   "controllers": [{"id": "@-l1", "module-index": 0, "kind": "l1"}],
+   "xio-attachments": [],
+   "xio-slots": [],
+   "cables": []
+  }
+ ]
+}

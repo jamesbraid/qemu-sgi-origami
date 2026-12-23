@@ -20,14 +20,12 @@ Qtests start the machine on stand-in images (:ref:`sgi-running`).
 Selections
 ----------
 
-.. sgi-run:: machines indigo:indigo-ip20
-
-.. sgi-run:: facts indigo:indigo-ip20
+.. sgi-run:: machines indigo:r4000-100-1m
 
 Inputs and devices
 ------------------
 
-.. sgi-run:: inputs indigo:indigo-ip20
+.. sgi-run:: inputs indigo:r4000-100-1m
 
 The machine refuses to start without ``-bios``, and refuses an image that
 is not 524288 bytes.

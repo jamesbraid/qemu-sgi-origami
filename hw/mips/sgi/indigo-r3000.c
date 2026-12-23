@@ -222,7 +222,7 @@ void indigo_r3000_plugged(IndigoMachineState *s)
 void indigo_r3000_init(MachineState *machine)
 {
     IndigoMachineState *s = (IndigoMachineState *)machine;
-    const SGIModelTopology *t = sgi_model_find_topology("indigo-ip12");
+    const SGIModelTopology *t = s->build->record;
     const SGIModelNode *node = t->nodes->value;
     const SGIModelProcessor *processor = node->cpu_slots->value->assembly;
     DeviceState *cpu_dev;
@@ -233,10 +233,10 @@ void indigo_r3000_init(MachineState *machine)
     Clock *cpuclk;
     bool valid;
 
-    indigo_check_launch(machine, t);
+    indigo_check_launch(machine);
     indigo_load_prom(s, node->flash->size);
-    sgi_graphics_pipes_init(&s->pipes, MACHINE_GET_CLASS(s)->name, t, 1,
-                            false, &error_fatal);
+    sgi_graphics_pipes_init(&s->pipes, MACHINE_GET_CLASS(s)->name, t, false,
+                            &error_fatal);
 
     cpuclk = clock_new(OBJECT(machine), "cpu-refclk");
     clock_set_hz(cpuclk, processor->clock_hz);
