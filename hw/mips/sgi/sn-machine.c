@@ -357,6 +357,8 @@ struct SGIMachineState {
     /* A guest or controller asked for the reset under way: no AC cycle. */
     bool guest_restart;
     unsigned int restart_module;
+    /* An x-cpu-byte-order value set while a start was owed, or NULL. */
+    const char *owed_byte_order;
     VMChangeStateEntry *module_start_vm_state;
     bool module_starts_registered;
     /*
@@ -5652,6 +5654,27 @@ typedef struct SGIMachineRestart {
     int outstanding;
 } SGIMachineRestart;
 
+/* A port or controller reset whose start has not run the processors yet. */
+static bool sgi_machine_start_owed(SGIMachineState *s)
+{
+    const SGIModelTopology *t = sgi_machine_topology(MACHINE(s));
+
+    /* Only Hub machines start this way; a Bedrock resets itself. */
+    if (!t || sgi_machine_topology_node0(t)->asic_kind !=
+              SGI_MODEL_ASIC_KIND_HUB) {
+        return false;
+    }
+    for (unsigned int i = 0; i < s->start_count; i++) {
+        if (s->module_start[i].pending) {
+            return true;
+        }
+    }
+    return s->guest_restart;
+}
+
+static void sgi_machine_set_x_cpu_byte_order(Object *obj, const char *value,
+                                             Error **errp);
+
 /*
  * The rest of a cold start: the @parts reset, and the processors run again
  * if the node's module has power when the start gets here. Nothing else is
@@ -5722,6 +5745,11 @@ static void sgi_machine_restart_finish_bh(void *opaque)
         for (slice = 0; slice < node->nr_cpus; slice++) {
             sgi_hub_set_cpu_enable(&node->hub, slice, true, true);
         }
+    }
+    if (s->owed_byte_order && !sgi_machine_start_owed(s)) {
+        const char *order = g_steal_pointer(&s->owed_byte_order);
+
+        sgi_machine_set_x_cpu_byte_order(OBJECT(s), order, &error_abort);
     }
 out:
     g_ptr_array_unref(r->parts);
@@ -11078,6 +11106,8 @@ static void sgi_machine_reset(MachineState *machine, ResetType type)
     s->ac_cycle = true;
     qemu_devices_reset(type);
     s->ac_cycle = false;
+    /* Only here: a guest's restart returned above and keeps it. */
+    s->owed_byte_order = NULL;
     /* The start-up powers every module up. */
     sgi_machine_sync_power(s);
     /* A start scheduled before the reset has been made by it. */
@@ -11352,6 +11382,12 @@ static void sgi_machine_set_x_cpu_byte_order(Object *obj, const char *value,
     if (!first || !phase_check(PHASE_MACHINE_READY)) {
         error_setg(errp, "x-cpu-byte-order needs a running machine with "
                    "processors");
+        return;
+    }
+    /* The owed start's power-off resets would undo it: apply it afterwards. */
+    if (sgi_machine_start_owed(s) &&
+        (!strcmp(value, "big") || !strcmp(value, "little"))) {
+        s->owed_byte_order = !strcmp(value, "big") ? "big" : "little";
         return;
     }
     sgi_cpu_restart(CPU(first), value, s->restart_entry,
