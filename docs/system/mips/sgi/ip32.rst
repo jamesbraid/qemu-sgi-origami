@@ -165,6 +165,21 @@ R12000 modules, and ``o2plus`` every one of those but the R5000 and the
 R10000. :doc:`ip32-cpu-modules` records what is known of
 each module, the 66.67 MHz ruling and the open items.
 
+.. _sgi-ip32-clock:
+
+Time
+----
+
+The catalogue's default counts instructions at shift 3 and holds the
+guest's time to the wall clock: a launch that names no counting options
+passes ``-icount shift=3,align=on,sleep=on``. With ``align=off,sleep=off``
+IRIX 6.5.30 ran at 2.1 times the wall clock idle and 4.1 times with a busy
+loop, and with ``sleep=on`` alone 1.6 and 3.3 times, so the idle guest keeps
+executing instructions (measured on the model). With ``align=on`` it ran at
+1.04 and 0.99 times, and the median boot to a serial login over three runs
+took 93 s instead of 88 s (measured on a loaded host). The 8 ns an
+instruction stands for no measured speed of the board (*approximation*).
+
 .. _sgi-ip32-byte-order:
 
 CPU byte order
