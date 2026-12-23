@@ -95,8 +95,8 @@ A head is one graphic console (at most 16384 pixels each way; a larger mode
 shows nothing), numbered from 0 in console order; the number of
 a removed head goes to the next head added, except a test head's. The SGI scanout is a head whose reference frame is the console's
 surface. A console of a 2D device that completes a hardware update before
-``qemu_console_hw_update()`` returns (the VGA family, Cirrus, Bochs, ramfb,
-virtio-gpu without GL) is a surface head. Every other graphic console is
+``qemu_console_hw_update()`` returns (the VGA family, Cirrus, Bochs, ramfb, the
+G364, virtio-gpu without GL) is a surface head. Every other graphic console is
 announced as ``UNSUPPORTED``, because a listener cannot see when a deferred
 update, qxl's, finishes. With ``x-test`` a test head is head 0 and the consoles follow it.
 
