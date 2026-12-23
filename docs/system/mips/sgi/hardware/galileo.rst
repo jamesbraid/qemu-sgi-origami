@@ -283,8 +283,8 @@ are 8 bytes wide (*software expectation*).
      - start offset in the first page, page list address
      - a write of the list address, which the driver makes after the offset,
        queues a request. Bits 39:0 are the GIO address of the page list
-       (*software expectation*); the driver also sets bit 48 on the first
-       request of a transfer, which the model ignores (*unknown*)
+       (*software expectation*); the driver also sets bit 48 on a buffer's
+       first list, which the model uses to send one frame per buffer (below)
    * - ``0x300``
      - status
      - bits are set by the model and cleared by writing them back
@@ -378,13 +378,23 @@ first, at 8 bits (*approximation*: NTSC only). With the ``out-sink`` link it
 goes to a video sink (:ref:`sgi-video-io`); without one it is read and
 dropped.
 
+Playback queues a buffer's two lists the way capture does, the first with bit
+48 set (*software expectation*; on the model, Smoke 5.0 Output Clip's lists
+alternate with and without the bit). A request whose list has the bit sends no
+frame and the next one sends it, so the sink gets one frame per buffer, at the
+frame rate; a list without the bit is a whole buffer (*approximation*). Two
+things the sink's picture depends on are *unknown*: whether each list carries
+the whole frame or one field's lines (the model reads a whole frame from
+each), and which field the parity bit names and which field a frame starts on
+(the bottom-field-first tag above is a choice, not a finding).
+
 Smoke 5.0 runs on the model, not on hardware: with a ``Vtr`` line for live
 video, Output Clip (SHIFT+F9) and Process reach "Press pen to start". After
 the click the driver queues requests back to back, with about 3 percent of
 them followed by an abort and a set-up again (the driver's error recovery).
-When the guest keeps up the sink gets about 190 black frames of preroll, the
-clip's first frame for about 300 frames, then its 20 frames, and Output Clip
-ends at the clip's duration. That does not happen reliably: at the default
+When the guest keeps up the sink gets the clip's 20 pictures one each at the
+frame period, the first held for about a second, then black (seen in one
+run). That does not happen reliably: at the default
 field period the emulated guest often stops queuing requests during preroll,
 the sink gets black frames or the last buffer, and Output Clip ends silently
 with the timecode at preroll; with ``field-period-ns=33366666`` the clip ran
@@ -715,8 +725,9 @@ pattern (across a page boundary, with the bytes around the frame untouched),
 the box stepping between frames and once per marked pair, stop, the trigger
 abort, bit 9 on an unreachable list or a stride under a pixel, a Y4M file in
 colour looping, a reset that restarts the frame count, and a migration before
-the end of DMA after which the frame count carries on. ``playback-no-write``
-checks the other way: a playback setup word, with bit 10 clear, writes nothing
+the end of DMA after which the frame count carries on. ``dma-frame-pair``
+checks that a playback buffer's two lists send one frame to the sink.
+``playback-no-write`` checks the other way: a playback setup word, with bit 10 clear, writes nothing
 into the pages of its list. ``tests/unit/test-sgi-video-source.c`` checks the
 pattern and the Y4M reader, including a colour frame in each layout.
 

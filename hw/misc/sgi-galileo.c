@@ -753,11 +753,12 @@ static bool gal_request_run(GalState *s, unsigned c, const GalReq *rq)
         dst += n;
         off = 0;
     }
+    /* A buffer's first list carries bit 48: one frame per pair. */
+    if (rq->page_list >> 48 & 1) {
+        return true;
+    }
     if (capture) {
-        /* A buffer's first list carries bit 48: one frame per pair. */
-        if (!(rq->page_list >> 48 & 1)) {
-            s->capture_frame++;
-        }
+        s->capture_frame++;
     } else {
         gal_put_frame(s, buf, stride, lines);
     }
