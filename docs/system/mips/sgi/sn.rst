@@ -630,15 +630,15 @@ facts. The catalogue-launch qtest checks that each listed chardev
 reaches that I-brick's IOC3 as the port's console and record, and that
 each adapter's bus is the one under that node's I-brick.
 
-``debug-leds`` (shows the firmware's decoded boot-progress indicator,
-on by default) and ``elsc-dip-switches`` (the eight physical DIP
-switches a node's embedded system controller reports to firmware) apply
-to IP27 machines. ``debug-leds`` stays inert on IP35, which has no
-counterpart of the Hub's trace event. The identification records an
-L1 serves come from ``chassis-eeprom``, ``board-eeprom`` and
-``spd-eeprom``, each a list of files holding one record per file
-(:doc:`hardware/l1`). Expansion module controllers take their own
-inputs (:ref:`sgi-pci-expansion-controller-inputs`).
+``debug-leds`` (shows the firmware's decoded boot-progress indicator, on by
+default except on the Origin 200) and ``elsc-dip-switches`` (the eight
+physical DIP switches a node's embedded system controller reports to firmware)
+apply to IP27 machines. ``debug-leds`` stays inert on IP35, which has no
+counterpart of the Hub's trace event. The identification records an L1 serves
+come from ``chassis-eeprom``, ``board-eeprom`` and ``spd-eeprom``, each a list
+of files holding one record per file (:doc:`hardware/l1`). Expansion module
+controllers take their own inputs
+(:ref:`sgi-pci-expansion-controller-inputs`).
 
 .. _sgi-sn-board-devices:
 

@@ -1868,7 +1868,7 @@ with the console on standard output:
 
 .. code-block:: shell
 
-   qemu-system-mips64 -M origin200,debug-leds=off -bios ip27prom.img \
+   qemu-system-mips64 -M origin200 -bios ip27prom.img \
        -display none -serial stdio -monitor none
 
    qemu-system-mips64 -M onyx2 -bios ip27prom.img \
@@ -1928,8 +1928,8 @@ Launch notes, emulator choices rather than hardware facts:
   two write-only lines recording what each IOC3 port sent
   (:ref:`sgi-sn-serial-order`). The bring-up UART exists only with
   ``junk-uart=on``.
-- ``debug-leds`` (on by default) logs the firmware's decoded
-  boot-progress codes; ``debug-leds=off`` quiets them.
+- ``debug-leds`` (on by default, except on the Origin 200) logs the firmware's
+  decoded boot-progress codes; ``debug-leds=off`` quiets them.
   ``elsc-dip-switches`` sets the controller's eight DIP switches.
 - The boot disk attaches to ``scsi.0``, the first onboard SCSI
   controller, and the netboot adapter is the IOC3's Ethernet. Complete

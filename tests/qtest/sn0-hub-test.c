@@ -2630,7 +2630,7 @@ static void test_md_indicator_shown_by_default(const void *data)
     g_assert_cmpint(fd, >=, 0);
     close(fd);
 
-    qts = qtest_initf("-M origin200 -D %s", log);
+    qts = qtest_initf("-M origin2000 -D %s", log);
     qtest_writeq(qts, HUB_LOCAL + MD_INDICATOR_0, 0x01);
     qtest_quit(qts);
 
@@ -2644,7 +2644,7 @@ static void test_md_indicator_shown_by_default(const void *data)
     g_assert_cmpint(g_unlink(log), ==, 0);
 }
 
-static void test_sn00_indicator_shown_by_default(const void *data)
+static void test_sn00_indicator_shown(const void *data)
 {
     g_autofree char *log = g_strdup_printf("%s/sn0-sn00-led-XXXXXX.log",
                                            g_get_tmp_dir());
@@ -2656,7 +2656,7 @@ static void test_sn00_indicator_shown_by_default(const void *data)
     g_assert_cmpint(fd, >=, 0);
     close(fd);
 
-    qts = qtest_initf("-M origin200 -D %s", log);
+    qts = qtest_initf("-M origin200,debug-leds=on -D %s", log);
     qtest_writeq(qts, HUB_LOCAL + MD_SN00_INDICATOR_0, 0x01);
     qtest_writeq(qts, HUB_LOCAL + MD_SN00_INDICATOR_1, 0x02);
     g_assert_cmphex(qtest_readq(qts, HUB_LOCAL + MD_SN00_INDICATOR_0), ==, 0);
@@ -2674,7 +2674,7 @@ static void test_sn00_indicator_shown_by_default(const void *data)
     g_assert_cmpint(g_unlink(log), ==, 0);
 }
 
-/* ... and stays silent when told to be. */
+/* ... and stays silent when told to be, as an Origin 200 is by default. */
 static void test_md_indicator_suppressed(const void *data)
 {
     g_autofree char *log = g_strdup_printf("%s/sn0-led-off-XXXXXX.log", g_get_tmp_dir());
@@ -2685,7 +2685,7 @@ static void test_md_indicator_suppressed(const void *data)
     g_assert_cmpint(fd, >=, 0);
     close(fd);
 
-    qts = qtest_initf("-M origin200,debug-leds=off -D %s", log);
+    qts = qtest_initf("-M %s -D %s", (const char *)data, log);
     qtest_writeq(qts, HUB_LOCAL + MD_INDICATOR_0, 0x01);
     qtest_quit(qts);
 
@@ -7355,9 +7355,12 @@ int main(int argc, char **argv)
                         test_md_indicator_registers);
     qtest_add_data_func("sn0/hub/md-indicator-shown-by-default", NULL,
                         test_md_indicator_shown_by_default);
-    qtest_add_data_func("sn0/hub/sn00-indicator-shown-by-default", NULL,
-                        test_sn00_indicator_shown_by_default);
-    qtest_add_data_func("sn0/hub/md-indicator-suppressed", NULL,
+    qtest_add_data_func("sn0/hub/sn00-indicator-shown", NULL,
+                        test_sn00_indicator_shown);
+    qtest_add_data_func("sn0/hub/md-indicator-suppressed",
+                        "origin2000,debug-leds=off",
+                        test_md_indicator_suppressed);
+    qtest_add_data_func("sn0/hub/md-indicator-off-on-origin200", "origin200",
                         test_md_indicator_suppressed);
     qtest_add_data_func("sn0/hub/first-processor-match-read-is-not-parked",
                         NULL, test_first_processor_match_read_is_not_parked);
