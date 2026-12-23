@@ -32,6 +32,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(Altix4700State, ALTIX4700_MACHINE)
 #define ALTIX4700_PROM_SIZE (12 * MiB)
 /* The IRU's L1 type letter is 'c'; its rack and slot numbers are a guess. */
 #define ALTIX4700_BRICK_TYPE 'c'
+/* SGI's L1 board code for the IP63 blade, one of four the PROM accepts. */
+#define ALTIX4700_BOARD_TYPE 0x0200
 #define ALTIX4700_RACK 1
 #define ALTIX4700_BAY 1
 #define ALTIX4700_PARTITION 0
@@ -99,6 +101,7 @@ static void altix4700_init(MachineState *machine)
     }
     qdev_prop_set_uint32(l1, "cpus", machine->smp.cpus);
     qdev_prop_set_uint32(l1, "brick-type", ALTIX4700_BRICK_TYPE);
+    qdev_prop_set_uint32(l1, "board-type", ALTIX4700_BOARD_TYPE);
     qdev_prop_set_uint32(l1, "rack", ALTIX4700_RACK);
     qdev_prop_set_uint32(l1, "bay", ALTIX4700_BAY);
     qdev_prop_set_uint32(l1, "partition", ALTIX4700_PARTITION);
