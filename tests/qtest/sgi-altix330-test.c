@@ -90,15 +90,15 @@ static void test_two_processors(void)
     qtest_quit(qts);
 }
 
-/* NASID 0, revision 3 in bits 31:28, like every SHub 1 node. */
+/* NASID 0, revision 3 in bits 31:28, over the chip's own identity bits. */
 static void test_shub_revision(void)
 {
     QTestState *qts = altix330_start("");
 
     g_assert_cmphex(qtest_readq(qts, SHUB_LOCAL_MMR + SHUB_SHUB_ID), ==,
-                    0x30000000ULL);
+                    0x34363049ULL);
     g_assert_cmphex(qtest_readq(qts, SHUB_GLOBAL_MMR + SHUB_SHUB_ID), ==,
-                    0x30000000ULL);
+                    0x34363049ULL);
     qtest_quit(qts);
 }
 
