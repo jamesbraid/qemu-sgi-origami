@@ -1166,7 +1166,7 @@ Model limits
   analog input included.
 
   - A recording starts with the hold of silence, and then trails the DMA
-    positions by it.
+    positions by it. A rate change starts a new hold.
   - A delivery later than the hold leaves a gap of the excess. An input
     that then delivers fewer frames than the sample clock owes is padded
     with silence, so recordings have gaps rather than stretching.

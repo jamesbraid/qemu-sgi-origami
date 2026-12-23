@@ -4296,6 +4296,56 @@ static void test_rad_clock_midstream(void)
     octane_finish(qts);
 }
 
+/*
+ * A rate change swaps the input's host voice. Frames still held from the old
+ * voice were sampled at the old rate, so none of them reaches the ring.
+ */
+static void test_rad_input_retune(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("octane-rad-in-XXXXXX", NULL);
+    g_autofree char *in = g_build_filename(dir, "in.wav", NULL);
+    g_autofree char *out = g_build_filename(dir, "out.wav", NULL);
+    g_autofree char *extra =
+        g_strdup_printf("-audiodev wav,id=radin,path=%s,input-path=%s,"
+                        "input-loop=on "
+                        "-global sgi-rad1-octane.audiodev=radin", out, in);
+    static const uint8_t header[44] = {
+        'R', 'I', 'F', 'F', 0x24, 0x10, 0, 0, 'W', 'A', 'V', 'E',
+        'f', 'm', 't', ' ', 16, 0, 0, 0, 1, 0, 2, 0, 0x44, 0xac, 0, 0,
+        0x10, 0xb1, 2, 0, 4, 0, 16, 0, 'd', 'a', 't', 'a', 0, 0x10, 0, 0,
+    };
+    uint8_t wav[44 + 4096], ring[4096];
+    uint32_t from, to;
+    QTestState *qts;
+
+    memcpy(wav, header, sizeof(header));
+    memset(wav + 44, 0x22, 4096);
+    g_assert_true(g_file_set_contents(in, (char *)wav, sizeof(wav), NULL));
+
+    qts = octane_start_args_fresh_64(extra);
+    qtest_qmp_assert_success(qts, "{'execute':'cont'}");
+    octane_rad_clock_start(qts, false, true);
+    qtest_clock_step(qts, 200000000);
+    qtest_memread(qts, RAM + 0xb000, ring, sizeof(ring));
+    g_assert_cmphex(ldl_be_p(ring), !=, 0);
+
+    octane_rad_cg_load(qts, RAD_CG_IN_MUX, 0x20000207, 0x0068ff6d,
+                       RAD_CG_IN_SELECT);
+    from = octane_rad_in_frames(qts);
+    qtest_clock_step(qts, 20000000);
+    to = octane_rad_in_frames(qts);
+    qtest_memread(qts, RAM + 0xb000, ring, sizeof(ring));
+    g_assert_cmpuint(to - from, >=, 440);
+    for (uint32_t i = from; i != to; i++) {
+        g_assert_cmphex(ldl_be_p(ring + i % 512 * 8), ==, 0);
+    }
+
+    octane_finish(qts);
+    g_assert_cmpint(g_unlink(in), ==, 0);
+    g_assert_cmpint(g_unlink(out), ==, 0);
+    g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
 /* Reset puts the 44.1 kHz stand-in back and clears the generator words. */
 static void test_rad_clock_reset(void)
 {
@@ -7585,6 +7635,7 @@ int main(int argc, char **argv)
     qtest_add_func("/octane/rad-clock-generators", test_rad_clock_generators);
     qtest_add_func("/octane/rad-clock-no-select", test_rad_clock_no_select);
     qtest_add_func("/octane/rad-clock-midstream", test_rad_clock_midstream);
+    qtest_add_func("/octane/rad-input-retune", test_rad_input_retune);
     qtest_add_func("/octane/rad-clock-reset", test_rad_clock_reset);
     qtest_add_func("/octane/rad-clock-migration", test_rad_clock_migration);
     qtest_add_func("/octane/rad-tone-sweep", test_rad_tone_sweep);
