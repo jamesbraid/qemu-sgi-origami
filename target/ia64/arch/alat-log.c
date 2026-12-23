@@ -8,36 +8,34 @@
 #include "qemu/atomic.h"
 #include "alat-log.h"
 
-uint64_t ia64_alat_granules(uint64_t ram, uint64_t size)
+static unsigned ia64_alat_granule(uint64_t ram)
+{
+    return (ram >> IA64_ALAT_GRANULE_BITS) % IA64_ALAT_GRANULES;
+}
+
+bool ia64_alat_log_touched(const IA64AlatLog *log, uint64_t seen,
+                           uint64_t ram, uint64_t size)
 {
     if (ram == UINT64_MAX || size == 0) {
-        return UINT64_MAX;
+        return true;
     }
-    return UINT64_C(1) << ((ram >> 30) & 63) |
-           UINT64_C(1) << (((ram + size - 1) >> 30) & 63);
+    return qatomic_read(&log->granule_last[ia64_alat_granule(ram)]) > seen ||
+           qatomic_read(&log->granule_last[
+                            ia64_alat_granule(ram + size - 1)]) > seen;
 }
 
 /* Lapped: drop the entries in a granule written since @seen, or false. */
-static bool ia64_alat_log_replay_chunks(const IA64AlatLog *log, uint64_t seen,
+static bool ia64_alat_log_replay_lapped(const IA64AlatLog *log, uint64_t seen,
                                         const IA64AlatSink *sink, bool *lost)
 {
-    uint64_t first = seen / 2 / IA64_ALAT_STORE_LOG, last, c, mask = 0;
-
-    last = (qatomic_load_acquire(&log->sequence) + 1) / 2 /
-           IA64_ALAT_STORE_LOG;
-    if (last - first >= IA64_ALAT_CHUNKS - 1) {
+    /*
+     * The caller's acquire of the sequence makes every store up to it visible
+     * here. A later one can only raise these values, which drops more.
+     */
+    if (qatomic_read(&log->any_last) > seen) {
         return false;
     }
-    for (c = first; c <= last; c++) {
-        mask |= qatomic_read(&log->chunk_mask[c % IA64_ALAT_CHUNKS]);
-    }
-    smp_rmb();          /* the mask reads above, then the lap recheck */
-    last = (qatomic_load_acquire(&log->sequence) + 1) / 2 /
-           IA64_ALAT_STORE_LOG;
-    if (last - first >= IA64_ALAT_CHUNKS - 1) {
-        return false;
-    }
-    if (sink->granules(sink->opaque, mask)) {
+    if (sink->lapped(sink->opaque, log, seen)) {
         *lost = true;
     }
     return true;
@@ -58,19 +56,16 @@ void ia64_alat_log_begin(IA64AlatLog *log, bool peers, bool probed,
         /* A store whose page would fault writes nothing. */
         ram = IA64_ALAT_LOG_NONE;
     }
-    if (peers) {
-        uint64_t *mask = &log->chunk_mask[sequence / 2 / IA64_ALAT_STORE_LOG %
-                                          IA64_ALAT_CHUNKS];
-        uint64_t bits = ram == IA64_ALAT_LOG_NONE ? 0 :
-                        ia64_alat_granules(ram, size);
-
-        /* A chunk's first store restarts its mask; readers recheck laps. */
-        qatomic_set(mask, ((sequence / 2) % IA64_ALAT_STORE_LOG ?
-                           qatomic_read(mask) : 0) | bits);
+    if (size == IA64_ALAT_LOG_ANY) {
+        qatomic_set(&log->any_last, sequence + 1);
+    } else if (ram != IA64_ALAT_LOG_NONE) {
+        qatomic_set(&log->granule_last[ia64_alat_granule(ram)], sequence + 1);
+        qatomic_set(&log->granule_last[ia64_alat_granule(ram + size - 1)],
+                    sequence + 1);
     }
     qatomic_set(&log->slot[slot].ram_addr, ram);
     qatomic_set(&log->slot[slot].size, size);
-    /* The log slot is visible before the odd sequence that names it, */
+    /* The log is visible before the odd sequence that names the store, */
     smp_wmb();
     qatomic_set(&log->sequence, sequence + 1);
     /* and the odd sequence before the faultable RAM store. */
@@ -108,7 +103,7 @@ bool ia64_alat_log_replay(const IA64AlatLog *log, uint64_t *seen_p,
     seq &= ~1ULL;
     count = (seq - seen) / 2 + inflight;
     if (count > IA64_ALAT_STORE_LOG) {
-        clear = !ia64_alat_log_replay_chunks(log, seen, sink, lost);
+        clear = !ia64_alat_log_replay_lapped(log, seen, sink, lost);
         count = 0;
     }
     for (k = 0; !clear && k < count; k++) {
@@ -132,7 +127,7 @@ bool ia64_alat_log_replay(const IA64AlatLog *log, uint64_t *seen_p,
         smp_rmb();          /* the slot reads above, then the recheck */
         if ((qatomic_load_acquire(&log->sequence) + 1) / 2 - seen / 2 >=
             IA64_ALAT_STORE_LOG) {
-            clear = !ia64_alat_log_replay_chunks(log, seen, sink, lost);
+            clear = !ia64_alat_log_replay_lapped(log, seen, sink, lost);
         }
     }
     *seen_p = seq;

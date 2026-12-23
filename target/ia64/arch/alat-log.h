@@ -6,10 +6,11 @@
 #ifndef IA64_ALAT_LOG_H
 #define IA64_ALAT_LOG_H
 
-/* Completed stores a CPU remembers for others; more behind means clear all. */
+/* Stores a CPU remembers exactly; a reader further behind goes by granule. */
 #define IA64_ALAT_STORE_LOG 1024
-/* Chunks of that many stores whose RAM granules a CPU keeps; see replay. */
-#define IA64_ALAT_CHUNKS 64
+/* RAM granules (address modulo 64 GiB) whose last store a CPU remembers. */
+#define IA64_ALAT_GRANULE_BITS 24
+#define IA64_ALAT_GRANULES 4096
 
 #define IA64_ALAT_LOG_ANY 0            /* size 0: range unknown */
 #define IA64_ALAT_LOG_NONE UINT64_MAX  /* ram_addr: no RAM changed */
@@ -25,20 +26,29 @@ typedef struct IA64AlatLog {
         uint64_t ram_addr;
         uint32_t size;
     } slot[IA64_ALAT_STORE_LOG];
-    /* Per chunk of the log, the 1 GiB RAM granules (mod 64) its stores hit. */
-    uint64_t chunk_mask[IA64_ALAT_CHUNKS];
+    /*
+     * The odd sequence of the last store to each granule, and of the last one
+     * whose range is unknown. They only grow, so a reader any distance behind
+     * can tell whether a store it has not seen was to a granule.
+     */
+    uint64_t granule_last[IA64_ALAT_GRANULES];
+    uint64_t any_last;
 } IA64AlatLog;
 
 /* A reader's ALAT: drop what a store of [ram, ram + size) hits. */
 typedef struct IA64AlatSink {
     void *opaque;
     bool (*store)(void *opaque, uint64_t ram, uint64_t size);
-    /* Drop the entries in any granule of @mask. */
-    bool (*granules)(void *opaque, uint64_t mask);
+    /* Drop the entries ia64_alat_log_touched() reports for @log and @seen. */
+    bool (*lapped)(void *opaque, const IA64AlatLog *log, uint64_t seen);
 } IA64AlatSink;
 
-/* The 1 GiB RAM granules (mod 64) a range touches; all for an unknown one. */
-uint64_t ia64_alat_granules(uint64_t ram, uint64_t size);
+/*
+ * Whether @log holds a store after @seen to a granule of [ram, ram + size);
+ * true if the range is unknown (@ram is UINT64_MAX).
+ */
+bool ia64_alat_log_touched(const IA64AlatLog *log, uint64_t seen,
+                           uint64_t ram, uint64_t size);
 
 /*
  * Open a store: @peers is false for a lone CPU, @probed whether the probe
