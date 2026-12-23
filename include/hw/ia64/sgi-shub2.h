@@ -15,25 +15,46 @@ OBJECT_DECLARE_SIMPLE_TYPE(SGIShub2State, SGI_SHUB2)
 #define SGI_SHUB2_MMR_SIZE 0x100000000ULL
 
 /* Words firmware stores and reads back, one slot per instance of a row. */
-#define SGI_SHUB2_STORE_SLOTS 2850
+#define SGI_SHUB2_STORE_SLOTS 3837
 
 /* Bytes of L1 reply held behind the word the firmware is looking at. */
 #define SGI_SHUB2_L1_RX_SIZE 512
 
+/*
+ * The board's flash fills the last 16 MiB of both windows, and the last 12 MiB
+ * of it is the PROM the processors see at the reset window.
+ */
+#define SGI_SHUB2_FLASH_BASE  0xff000000ULL
+#define SGI_SHUB2_FLASH_SIZE  0x1000000ULL
+#define SGI_SHUB2_FLASH_IMAGE 0x400000ULL
+
 /* Where the board maps the local window, and the global one at NASID 0. */
 #define SGI_SHUB2_LOCAL_MMR_BASE  0x200000000ULL
 #define SGI_SHUB2_GLOBAL_MMR_BASE 0x300000000ULL
+
+/* Block transfer engines. */
+#define SGI_SHUB2_BTES 4
+
+typedef struct SGIShub2Bte {
+    uint64_t csr;
+    uint64_t addr[3];       /* source, destination, notification */
+} SGIShub2Bte;
 
 struct SGIShub2State {
     SysBusDevice parent_obj;
 
     MemoryRegion local_mmr;
     MemoryRegion global_mmr;
+    MemoryRegion flash;
+    MemoryRegion flash_local;
+    MemoryRegion flash_global;
 
     /* Properties: the address mode, the node's processors and the L1 link. */
     uint8_t address_mode;
     CPUState *slice_cpu[2];
     CharFrontend l1_chr;
+    MemoryRegion *dma_mr;
+    AddressSpace dma_as;
 
     uint64_t node_word;
     NotifierList nasid_notifiers;
@@ -46,6 +67,10 @@ struct SGIShub2State {
     uint64_t rtc_ctl;
     int64_t rtc_base_ns;
     uint64_t rtc_base_count;
+    uint64_t mbist_ctl;
+    uint8_t lbi_ctl;
+    uint64_t event;
+    SGIShub2Bte bte[SGI_SHUB2_BTES];
 
     /* L1 reply bytes, and the word the firmware is looking at. */
     uint8_t l1_rx[SGI_SHUB2_L1_RX_SIZE];
@@ -55,6 +80,12 @@ struct SGIShub2State {
     /* Not migrated: only keeps the log to one line. */
     bool l1_tx_noted;
 };
+
+/*
+ * The flash array: 16 MiB, erased at realize and kept over a reset. The board
+ * puts the PROM image in it and maps its top as the reset window.
+ */
+MemoryRegion *sgi_shub2_flash(SGIShub2State *s);
 
 /* The NASID in the node identification word now. */
 unsigned sgi_shub2_nasid(SGIShub2State *s);

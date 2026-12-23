@@ -7,12 +7,13 @@ SHub 2: node controller
 
 The ``sgi-shub2`` device is the node controller of the second chip generation
 of the Itanium 2 NUMAlink machines, the one in the Altix 4700 and Altix 450
-(the 4700's compute blades are SHub 2 based, *established*). No machine uses
-it. It exists as a device and as the ``x-shub2-test`` test fixture, and it
-models the rows that identify the chip and the node, the local registers
-the firmware uses before its first console message, and the four words of its
-link to the L1 controller. Every other offset is refused and logged, never
-answered. It is a separate device from the SHub 1
+(the 4700's compute blades are SHub 2 based, *established*). The Altix 4700
+machine (:ref:`altix4700`) and the ``x-shub2-test`` test fixture use it. It
+models the rows that identify the chip and the node, the registers the firmware
+uses up to the EFI shell, the four words of its link to the L1 controller, the
+board's flash, the block transfer engines and the interprocessor interrupt.
+Every other register the chip has is storage. An offset with no register is
+refused and logged, never answered. It is a separate device from the SHub 1
 (:ref:`sgi-shub`): the two share no registers, no reset values and no ratings.
 
 Facts are rated *established*, *observed*, *software expectation*,
@@ -44,6 +45,11 @@ Sources
   ``SH2_EVENT_OCCURRED_ALIAS``, ``SH2_IPI_ACCESS0`` to ``3`` and
   ``SH2_REAL_JUNK_BUS_LED0`` to ``3``. A register without a Linux name below
   has a description and an offset only.
+
+- SGI's register description for its SHub 2 diagnostics (the ``shub2_01`` set),
+  which names every register, its offset and its fields. The offsets and the
+  names below that begin ``SH2_`` and are not in Linux come from it. Its reset
+  column is zero throughout, so it settles no reset value.
 
 Address map
 -----------
@@ -81,11 +87,18 @@ Board connections
     them alone, and reads 0 with none linked. Slice i is the numbering the
     firmware tests (*inferred*).
 
+``dma-memory``
+    Link to the memory the block transfer engines reach. Without it every
+    transfer ends with the error bit.
+
 ``chardev``
     Chardev property, unset by default: the L1 link. The four link words
     send to it and receive from it. With none set the device has no L1 (see
     the L1 link rows below). The ``x-shub2-test`` fixture takes the id of a
     ``-chardev`` in its own ``l1-chardev`` property.
+
+``sgi_shub2_flash()`` returns the flash array: the board puts the PROM image in
+its last 12 MiB and maps those at the reset window.
 
 ``sgi_shub2_nasid()`` returns the NASID now in the node identification word.
 ``sgi_shub2_add_nasid_notifier()`` adds a notifier that runs with the device
@@ -95,7 +108,8 @@ accepts, and on reset.
 Register map
 ------------
 
-Every row is 64 bits wide and little endian, except the progress ports.
+Every row is 64 bits wide and little endian, except the progress ports and the
+two byte registers in front of the flash.
 Offsets are window offsets. The rows follow chips ``devices/shub/shub2.md`` at
 the commit under Sources.
 
@@ -141,8 +155,10 @@ Identity rows
        the reset value is an *approximation*, as for the SHub 1's NASID 0
    * - ``0x2002_0010``
      - Slice presence (M2b)
-     - Bit k reads 1 for each linked ``slice<k>-cpu``, k = 0 and 1, and does
-       not change. Writes are refused.
+     - Bit k reads 1 for each linked ``slice<k>-cpu``, k = 0 and 1, and bit 2
+       with either; it does not change. Writes are refused. Bit 2 is the
+       CPUs-ready bit, which a SHub 1's word has there (*observed* on an Altix
+       350).
      - *approximation*; the meaning is *inferred* from the firmware's use
 
 The sharing fields and the range check are stored and read back. The model
@@ -154,8 +170,9 @@ Local rows
 
 A *plain* row is 64-bit storage that reads 0 from reset and returns what was
 written. Its reset value is an *approximation* wherever it is listed so: no
-SHub 2 reset value is established. A row *refused until written* has no reset
-value at all and is described under Refusals.
+SHub 2 reset value is established. A *named* row is the same storage, for a
+register the model gives no behaviour; a read of one before its first write
+also logs that the 0 is not a known value.
 
 .. list-table::
    :header-rows: 1
@@ -235,7 +252,7 @@ value at all and is described under Refusals.
      - the accesses a *software expectation*; reset 0 an *approximation*
    * - ``0x1006_8200`` (``SH2_MCAST_INV_CONFIG``)
      - Multicast invalidate configuration, written 0 by the table writer
-     - Refused until written, then plain.
+     - Named.
      - the write a *software expectation*; stored only, an *approximation*
    * - ``0x101d_0c00``
      - Firmware's address-table row pointer
@@ -256,30 +273,30 @@ value at all and is described under Refusals.
    * - ``0x1002_0000``, ``0x1_00d8``, ``0x1006_0c00`` + ``0x80`` * n, n = 0 to 3
        (``SH2_IPI_ACCESS0`` to ``3``)
      - Junk-bus timing, PIO request credit depth, IPI access words
-     - Refused until written, then plain.
+     - Named.
      - accepted writes a *software expectation*
    * - ``0x2011_0008`` (``SH2_FIRMWARE_REMAP``)
      - Remap enable (bit 60) and offset (32:24), written when the firmware
        shadows its image (``devices/shub/shub2-to-shell.md`` section 3)
-     - Refused until written, then plain; no remap happens.
+     - Named; no remap happens.
      - the write a *software expectation*; the meaning *inferred*; stored only, an
        *approximation*; the effect on flash accesses *unknown*
    * - ``0x3_1000``, ``0x5_1000``
      - Directory access word of each port, ``6 << 55`` written before the
        copy of the SAL (``devices/shub/shub2-to-shell.md`` section 3)
-     - Refused until written, then plain.
+     - Named.
      - the write a *software expectation*; the meaning *inferred*; stored only, an
        *approximation*
    * - ``0x1000_0400``
-     - Word set to 1 at the start of the second stage and in the PMI set-up
-       (``devices/shub/shub2-to-shell.md`` section 4); no name is known
-     - Refused until written, then plain.
+     - ``SH2_IPI_INT_ENABLE``, set to 1 at the start of the second stage and in
+       the PMI set-up (``devices/shub/shub2-to-shell.md`` section 4)
+     - Named.
      - the write a *software expectation*; the meaning *unknown*; stored only, an
        *approximation*
    * - ``0x1006_4380``, ``0x1006_4400``
      - ``OB_LA_START_ADDRESS`` and ``OB_LA_END_ADDRESS``, which the node
        set-up method writes (``devices/shub/shub2.md``, section 3)
-     - Refused until written, then plain.
+     - Named.
      - the writes a *software expectation*; the meaning and values *unknown*; stored
        only, an *approximation*
    * - 27 pairs from ``0x1000_0480`` to ``0x1000_1a00``, listed below
@@ -290,17 +307,40 @@ value at all and is described under Refusals.
      - the stores a *software expectation*; reset 0 an *approximation*; the
        field layout is *inferred*
    * - ``0x1001_0000`` (``SH2_EVENT_OCCURRED``), ``0x1001_0080``
-     - The UART event words the PROM reads (``devices/shub/shub2.md``,
-       section 3): bit 32 receive, bit 31 transmit
-     - Read 0. A write is refused.
-     - the reads *inferred*; no event is ever raised, an *approximation*
-       (hardware sets the bits with the L1 UART); whether the PROM polls
-       them for an L1 reply later is *unknown*
+       (``SH2_EVENT_OVERFLOW``)
+     - Pending events and those that came twice. Bits 31 and 32 are the L1
+       mailbox's two interrupts, bit 28 the interprocessor interrupt
+     - A one written to the first word sets a bit, as on the SHub 1, and an
+       accepted interprocessor interrupt sets bit 28. No other source raises
+       one: the L1 words are polled. The second reads 0 and takes no write.
+     - *approximation*
    * - ``0x1001_0008`` (``SH2_EVENT_OCCURRED_ALIAS``), ``0x1001_0088``
-     - Event clear, and the word ``0x80`` above it
-     - A write is accepted and logged as ``sgi-shub2: event clear at 0x...
-       value 0x...``. A read is refused.
-     - the writes a *software expectation*; what they clear is *inferred*
+     - Aliases of the two event words
+     - Each reads its word. A write clears the bits written as 1 and is logged
+       as ``sgi-shub2: event clear at 0x... value 0x...``.
+     - the writes a *software expectation*; the clear is *inferred* from the
+       SHub 1's
+   * - ``0x1000_0380`` (``SH2_IPI_INT``)
+     - Interprocessor interrupt: send bit 63, vector 59:52, processor id 19:4,
+       type 2:0
+     - Raises the vector, or an INIT for type 5, on this node's processor with
+       that id. Anything else is refused.
+     - the fields are SGI's and Linux's; that only the node's own processors
+       answer is an *approximation*, there being one node
+   * - ``0x1006_1400`` + ``8`` * n, n = 0 to 127 (``SH2_NODE_PRESENT_TABLE``)
+     - One presence bit for each node
+     - Plain.
+     - the length is the PROM's, a *software expectation*
+   * - ``0x2007_0200``, ``0x2007_0600``, each 4 words ``0x80`` apart, and their
+       aliases 8 above
+     - PIO write status
+     - Read bit 63, writes OK, with none pending. Writes change nothing.
+     - *approximation*: every write completes at once
+   * - ``0x2_0088`` (``SH2_MMRBIST_CTL``)
+     - Memory self-test control
+     - A run ends inside the write and passes: the go, fail and reset bits
+       (40, 41 and 44) clear and idle (42) sets. No memory is written.
+     - the bits are SGI's and the SHub 1's; no failure is an *approximation*
    * - ``0x5003_15e0``, ``0x5003_15f0``, ``0x5003_1590``, ``0x5003_15b0``
      - Per-slice words the processor lookup reads before any write
      - Plain. Reading 0 sends the lookup to its fallback, the first present
@@ -331,10 +371,25 @@ value at all and is described under Refusals.
      - Plain; they read 0, which with the link words reads as link down.
      - the accesses a *software expectation*; reset 0 an *approximation*
    * - The initial-write offsets listed below, 185 in all
-     - Firmware words and registers the local master writes once at start
-     - Refused until written, then plain.
+     - Registers the local master writes once at start
+     - 26 are write-1-to-clear aliases (below); the rest are named.
      - accepted writes a *software expectation*; every offset was compared
        with the image's tables by chips review
+   * - Error summary, error overflow and status registers with an ``_ALIAS``
+     - The alias is 8 above its register, except ``SH2_BT_ERROR_SUMMARY`` and
+       ``SH2_BT_ERROR_OVERFLOW``, whose aliases are ``0x80`` below
+     - The alias reads its register and clears the bits written as 1.
+     - offsets SGI's; write 1 to clear is stated for the ``BT`` pair and
+       *inferred* for the rest, where the SHub 1's do so (*observed*)
+   * - ``SH2_SCRATCH`` aliases other than those above
+     - 8 above each scratch register
+     - Read the register. A write is refused: what it does is *unknown*.
+     - *approximation*
+   * - Every other register SGI names (``hw/ia64/sgi-shub2-regs.c.inc``)
+     - Memory, directory, credit, permission, timeout and error registers
+     - Named.
+     - the offsets are SGI's; that the values have no effect is an
+       *approximation*
 
 The 27 interrupt pairs are, as configuration and enable offsets in the
 ``0x1000_xxxx`` range: ``0480/0500``, ``0580/0600``, ``0680/0700``,
@@ -381,21 +436,55 @@ The values the firmware writes are not modelled: the registers are storage.
 Offsets below ``0x1_0000``, such as ``0xd8``, are literal offsets and not the
 memory configuration registers at ``0x1_0000`` and above.
 
-Deferred rows. These belong to later packages and are refused here unless
-this page lists them above: the memory configuration, directory and self-test registers,
-including the memory engine's command word at ``0x2_0088`` (the firmware sets
-its bit 50); the credit register at ``0x1_00d8`` is storage here, and whether
-it reads back 2 after the firmware's write is a test of the package that
-reaches the jump into EFI; the L1-supplied low 16 bits of the debug word at
-``0x101d_0380``; ``0x2000_0000`` and ``0x2001_0018``; the
-network link words at ``0x5000_0000`` and ``0x5000_0010``; the PMI
-writes at ``0x1000_0880`` and above beyond the pairs listed; the four-entry tables at ``0x1006_0000``,
-``0x1006_0280`` and ``0x1006_0480``; the ``0x5003_1240`` and ``0x5003_1580``
-words; the vector engine; ``SH2_IPI_INT``, ``SH2_EVENT_OCCURRED`` and the
-other Linux rows; and the purge. The offsets ``0xb8`` and ``0xc0`` are also
-the memory error summary and its alias (chips ``devices/shub/shub2.md`` at
-``43d1fe04``, section 4), but ``0xc0`` is an initial-write row here, refused
-until written, so the memory-test package must reclassify both.
+Block transfer engines
+~~~~~~~~~~~~~~~~~~~~~~
+
+Four engines, n = 0 to 3, at ``0x3004_0000`` + ``0x1_0000`` * n. The PROM uses
+one while it sets up memory and Linux's ``bte_copy()`` uses them all.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 14 40 46
+
+   * - Offset
+     - What it is
+     - Model behavior
+   * - ``+0``
+     - Control and status: length in 128-byte lines 15:0, error 16, busy 20,
+       zero fill 24, notify 28, PIO modes 32 and 33
+     - A write with busy set runs the whole transfer. It leaves busy and the
+       length 0, and error set if an address reached no memory.
+   * - ``+0x80``, ``+0x100``, ``+0x180``
+     - Source, destination and notification address, bits 53:7
+     - Storage of those bits.
+   * - ``0x3002_0100``
+     - ``SH2_BT_ENG_ERROR_STAT``
+     - The error bit of engine n at bit 8n + 1; the rest reads 0.
+
+An address has the NASID from bit 40, a quarter of the node's memory in bits
+37:36 and the offset in it below (Linux's ``SH2_TIO_PHYS_TO_DMA``, a *software
+expectation*). With the notify bit the engine writes its final control word to
+the notification address. That it does so on hardware is *inferred*: Linux
+waits for the word to change and tests its bit 16. The error code hardware puts
+in bits 41:36 is *unknown* and reads 0. A PIO mode sets the error bit. No
+interrupt is raised.
+
+Flash
+~~~~~
+
+The board's 16 MiB flash answers at ``0xff00_0000`` of both windows, and its
+last 12 MiB at the processors' reset window. Two byte registers of the FPGA
+between it and the junk bus (SGI's diagnostics call it the LBI) come first:
+
+- ``0xf004_0000``: bit 0 enables writes to the flash; stored.
+- ``0xf004_0008``: status, read-only 0, which the PROM takes as flash that is
+  written in 16-bit words, with no error.
+
+With writes enabled the PROM stores data directly and ``0xffff`` to erase, with
+no command cycles, and the model does the same; without, a write is refused.
+All of this is a *software expectation*, read from the PROM's flash routines
+(SAL 1.54). The array is erased at start, keeps its contents over a reset and
+is not saved to a file.
 
 L1 link rows
 ~~~~~~~~~~~~
@@ -463,10 +552,9 @@ device qtests. The firmware's error path for a silent L1 is not read for
 SHub 2.
 
 What a machine must supply is an L1 that answers: the firmware's requests and
-the frames they use are the L1 device's (:ref:`sgi-sn2-l1`), and the device
-needs no change. The node builder today refuses a SHub 2 node and gives an L1
-link only to the SHub 1's junk-bus UART. For a SHub 2 node it must realize the
-hub with this property set to the L1 link's chardev and add no UART.
+the frames they use are the L1 device's (:ref:`sgi-sn2-l1`). The node builder
+realizes a SHub 2 node's hub with this property set to the L1 link's chardev and
+adds no UART.
 
 Refusals
 --------
@@ -476,7 +564,7 @@ model. The failure is ``MEMTX_DECODE_ERROR`` where no row is at the offset, and
 ``MEMTX_ERROR`` where a row is but the access is not one it takes: a width other
 than 8 bytes (16 bits for a progress port), a write to a read-only row, a read
 of a write-only row, a value the row does not take, a read of the L1 receive
-word with none waiting, or a read of a row that is refused until written. Each refusal logs one line under
+word with none waiting, or a flash write that is not enabled. Each refusal logs one line under
 ``-d unimp``, of the form ``sgi-shub2: unsupported write at 0x... size N value
 0x...: reason``. Nothing is stored, a refused read returns no made-up value,
 and the processor sees the same bus error as for any other refused access:
@@ -484,24 +572,14 @@ and the processor sees the same bus error as for any other refused access:
 processor checkstop for either code.
 This is instrumentation, not a claim about the chip's error response.
 
-*Refused until written.* The firmware writes the registers listed as such
-without ever reading them, and nothing says what they hold at reset, so the
-model has no value to give. Each keeps a valid flag, clear at reset: a read
-before the first accepted write is refused with ``register not written yet``,
-and after it the row returns what was written. A reset clears the flag
-again. A refused write does not set it. The refusal is a *software
-expectation* (no read is on the firmware's path) and the lack of a reset value
-is *unknown*.
-
 Reset and migration
 -------------------
 
 A reset sets the node identification word to 0, which returns the global window
 to its base address and runs the notifiers, and returns every plain row, the
-election word, the locks, the clock control and the counter to 0. It clears
-the valid flag of every row that is refused until written, and drops the L1
-reply queue and the word held. Progress and event
-writes leave no state. The device state is saved with a
+election word, the locks, the events, the transfer engines, the clock control
+and the counter to 0. It drops the L1 reply queue and the word held, and clears
+the flash's write enable but not the flash. Progress writes leave no state. The device state is saved with a
 ``VMStateDescription`` holding the node identification word, every stored word
 and valid flag, the election word, the locks, the clock control and the
 counter's base time and count, and the L1 reply queue and the word held, and a
@@ -517,15 +595,14 @@ Model limits
   rules, the counter's rate, width and stopped value, and the progress copy
   are each an *approximation*. The model's value is stated in
   the table; what the chip returns is *unknown*.
-- **Not modelled.** Every other register: the memory and directory
-  registers, the network interface link words, the vector engine, the Linux
-  interrupt, event and purge rows, and the remote region. Each is refused.
-  The interrupt pairs are storage and raise nothing, and the initial-write
-  registers have no effect. No remote region, DMA memory link or cable exists
+- **Not modelled.** What the named registers do: the memory and directory
+  configuration, the network links, the vector engine, permissions, timeouts
+  and errors. The purge registers and the remote region are refused.
+  The interrupt pairs are storage and raise nothing. No cable exists
   on the device. The L1 link has no timing: a word goes out at once and a
   reply word is ready as soon as its bytes arrive.
-- **Properties.** ``chardev`` and ``address-mode`` (and the two slice links)
-  are the only ones.
+- **Properties.** ``chardev`` and ``address-mode`` (and the memory and slice
+  links) are the only ones.
 - **Progress and event writes** go to the ``-d unimp`` log, the only log
   channel the device has, because ``hw/ia64`` has no trace events.
 
@@ -533,8 +610,7 @@ One node
 --------
 
 The Altix 4700 and 450 model is one node until the SHub 2 neighbour behaviour
-is read, and the SHub 2 has no network port. The acceptance of the 4700 is
-one node, to the firmware's first console request. Not read, and each would
+is read, and the SHub 2 has no network port. Not read, and each would
 unblock a SHub 2 network package:
 
 - the crawl with a neighbour;
@@ -571,8 +647,11 @@ write, and that a refused write leaves the NASID and the window alone; that a
 reset returns both; slice presence for each link combination and for no
 links; that an unlisted offset fails with a decode error and a
 wrong width with a bus error, each logging one line; that both windows answer
-every row alike; and that the device refuses to realize with an address mode
-above 4.
+every row alike; that named words read 0, store and reset; that error aliases
+read and clear their register; the self-test control; the flash and its write
+enable; and that the device refuses to realize with an address mode
+above 4. ``tests/qtest/sgi-altix4700-test.c`` runs a fill, a copy, a notification
+and a failure on the transfer engines.
 
 The local rows are tested against offsets listed from the chips page, not
 read back from the model. Storage and initial-write rows read 0 or refuse a
