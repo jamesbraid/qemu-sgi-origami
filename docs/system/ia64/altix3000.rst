@@ -725,8 +725,10 @@ With both SHub fixes applied locally on the later build, five runs on the Altix
   2 nodes, 4 CPUs, 1 I/O brick and 4 GB);
 - three ended 7 to 13 s in with the PROM's fatal-error exit, ``PAL reported a
   fault``, a store to ``0x1_2000_0000`` after the processor self-test's
-  training-register writes. It happens with or without those SHub changes, and
-  its cause is *unknown*;
+  training-register writes. It happens with or without those SHub changes. The
+  16-module Altix 350 took the same exit because the model's ALAT store log
+  dropped whole tables (:ref:`altix350`, "ALAT"), since corrected; that these
+  three had that cause is *inferred*, and the runs were not repeated;
 - one stalled for the whole 20 minutes. Node 0 printed ``Timed out waiting for
   module/001c01/slab/0/node reason: Chipset not done yet``, and node 1 then
   initialised node 0 as a headless node. A node claimed before its own first
