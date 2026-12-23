@@ -286,8 +286,8 @@ static void test_headless_nodes_have_no_slices(void)
     QTestState *qts = qtest_init("-machine x-sn2-node-test,cpus=2:1:0 "
                                  "-smp 3");
 
-    g_assert_cmphex(shub_read(qts, 0, SLICE_PRESENT), ==, 3);
-    g_assert_cmphex(shub_read(qts, 1, SLICE_PRESENT), ==, 1);
+    g_assert_cmphex(shub_read(qts, 0, SLICE_PRESENT), ==, 7);
+    g_assert_cmphex(shub_read(qts, 1, SLICE_PRESENT), ==, 5);
     g_assert_cmphex(shub_read(qts, 2, SLICE_PRESENT), ==, 0);
     qtest_quit(qts);
 }

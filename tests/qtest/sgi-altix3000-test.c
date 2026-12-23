@@ -185,7 +185,7 @@ static void test_internal_link(void)
     for (unsigned port = 0; port < 2; port++) {
         g_assert_cmphex(qtest_readq(qts, LOCAL + NI_LLP_STAT +
                                     port * NI_STRIDE) & 0xf, ==,
-                        port ? 0 : 9);
+                        port ? 3 : 9);
     }
     /* Node 1 answers its chip word: a SHub 1, still at NASID 0 after reset. */
     g_assert_true(vec_request(qts, ROUTE_END, CHIP_WORD, false, 0, &word));
@@ -196,7 +196,7 @@ static void test_internal_link(void)
         uint64_t status = NODE_WINDOW(NODE1_NASID) + NI_LLP_STAT +
                           port * NI_STRIDE;
 
-        g_assert_cmphex(qtest_readq(qts, status) & 0xf, ==, port ? 0 : 9);
+        g_assert_cmphex(qtest_readq(qts, status) & 0xf, ==, port ? 3 : 9);
     }
     /* The cable down takes node 1 off the network. */
     qtest_qmp_assert_success(qts, "{'execute': 'qom-set', 'arguments': "
