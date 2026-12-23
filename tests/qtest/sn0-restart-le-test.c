@@ -409,6 +409,52 @@ static void test_soft_reset_keeps_order(void)
     qtest_quit(qts);
 }
 
+static void hold_restart(QTestState *qts, bool hold)
+{
+    qtest_qmp_assert_success(qts, "{'execute': 'qom-set', 'arguments': "
+                             "{'path': '/machine', 'property': "
+                             "'x-test-hold-restart', 'value': %i}}", hold);
+}
+
+/*
+ * A harness sets the order as soon as it reads big after a port reset, here
+ * before the start has run the processors: the set is applied after it.
+ */
+static void test_set_during_port_reset(void)
+{
+    QTestState *qts = start(1, true, "");
+
+    check_big_endian(qts);
+    hold_restart(qts, true);
+    qtest_writeq(qts, HUB_LOCAL + NI_PORT_RESET, 0x81);
+    qtest_qmp_eventwait(qts, "RESET");
+    g_assert_true(order_is(qts, "big"));
+    set_order(qts, "little");
+    qtest_memset(qts, MAILBOX_PHYS, 0, 0x40);
+    hold_restart(qts, false);
+    check_little_endian(qts, 1);
+    g_assert_true(order_is(qts, "little"));
+    qtest_quit(qts);
+}
+
+/* The machine's own reset drops a held set. */
+static void test_set_during_port_reset_dropped(void)
+{
+    QTestState *qts = start(1, true, "");
+
+    check_big_endian(qts);
+    hold_restart(qts, true);
+    qtest_writeq(qts, HUB_LOCAL + NI_PORT_RESET, 0x81);
+    qtest_qmp_eventwait(qts, "RESET");
+    set_order(qts, "little");
+    qtest_memset(qts, MAILBOX_PHYS, 0, 0x40);
+    qtest_qmp_assert_success(qts, "{'execute': 'system_reset'}");
+    hold_restart(qts, false);
+    check_big_endian(qts);
+    g_assert_true(order_is(qts, "big"));
+    qtest_quit(qts);
+}
+
 static void test_refusals(void)
 {
     QTestState *qts = start(1, false, "");
@@ -452,6 +498,10 @@ int main(int argc, char **argv)
                    test_flash_word_restart);
     qtest_add_func("/mips64/sn0/restart-le/soft-reset",
                    test_soft_reset_keeps_order);
+    qtest_add_func("/mips64/sn0/restart-le/set-during-port-reset",
+                   test_set_during_port_reset);
+    qtest_add_func("/mips64/sn0/restart-le/set-during-port-reset-dropped",
+                   test_set_during_port_reset_dropped);
     qtest_add_func("/mips64/sn0/restart-le/refusals", test_refusals);
     return g_test_run();
 }
