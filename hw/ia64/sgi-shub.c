@@ -165,9 +165,6 @@ typedef enum {
 /* SH_FSB_VGA_REMAP, from the 2.4 header; not yet in the generated list. */
 #define SHUB_FSB_VGA_REMAP 0x120010180ULL
 
-/* An LB register the PROM writes once; the page gives it no name. */
-#define SHUB_UNNAMED_1007_1080 0x110071080ULL
-
 /* The II block is reached at global offset 0x1800000 plus its register. */
 #define II_REG(r) (0x1800000ULL + (r))
 
@@ -274,7 +271,6 @@ static const ShubRegSpec shub_regs[] = {
     { K_STORE, II_REG(SHUB_II_ITTE), SHUB_II_ITTE_COUNT, SHUB_II_ITTE_STRIDE,
       SHUB_SLOT_ITTE, SHUB_II_ITTE_KEEP },
     { K_PIO_ERR_HOLE, SHUB_LB_HOLE_0608, 1, 0, 0 },
-    { K_WRITE_ONLY, 0x120050d80ULL, 1, 0, 0 },
     { K_STORE, 0x150000010ULL, 2, 0x2000, SHUB_SLOT_LLP_RESET_EN },
     { K_NI_STAT, SHUB_NI_BLOCK, 2, SHUB_NI_STRIDE, 0 },
     { K_NI_ERR, SHUB_NI_BLOCK + 0x48, 2, SHUB_NI_STRIDE, 0 },
@@ -304,9 +300,6 @@ static const ShubRegSpec shub_regs[] = {
     { K_LED, SHUB_JUNK_BUS_LED, SHUB_JUNK_BUS_LED_COUNT,
       SHUB_JUNK_BUS_LED_STRIDE, 0 },
     { K_CHIP_ID, SHUB_MD_REG_0000_0000, 1, 0, 0 },
-    { K_WRITE_ONLY, SHUB_JUNK_BUS_TIME, 1, 0, 0 },
-    { K_WRITE_ONLY, SHUB_MD_REG_0003_0400, 1, 0, 0 },
-    { K_WRITE_ONLY, SHUB_MD_REG_0005_0400, 1, 0, 0 },
     { K_STORE, SHUB_PIO_RQ_CRD_CTL, 1, 0, SHUB_SLOT_MD_0068 },
     /* Memory bring-up: devices/shub/memory-init.md in the chips repository. */
     { K_STORE, SHUB_X_DIMM_CFG, 1, 0, SHUB_SLOT_MD_BANK_CFG },
@@ -321,21 +314,6 @@ static const ShubRegSpec shub_regs[] = {
     { K_STORE, SHUB_MMRBIST_ERR, 1, 0, SHUB_SLOT_MBIST_STATUS },
     { K_STORE, SHUB_MMRBIST_BASE, 1, 0, SHUB_SLOT_MBIST_CMD },
     { K_MBIST_CTL, SHUB_MMRBIST_CTL, 1, 0, SHUB_SLOT_MBIST_CTL },
-    { K_WRITE_ONLY, SHUB_X_CFG, 1, 0, 0 },
-    { K_WRITE_ONLY, SHUB_X_DQCT_CFG, 1, 0, 0 },
-    { K_WRITE_ONLY, SHUB_MEM_RED_BLACK, 1, 0, 0 },
-    { K_WRITE_ONLY, SHUB_MISC_MEM_CFG, 1, 0, 0 },
-    { K_WRITE_ONLY, SHUB_PI_MD_RP_CRD_CTL, 1, 0, 0 },
-    { K_WRITE_ONLY, SHUB_MD_DQLP_MMR_XBIST_H, SHUB_MD_DQLP_MMR_XBIST_H_COUNT,
-      SHUB_MD_DQLP_MMR_XBIST_H_STRIDE, 0 },
-    { K_WRITE_ONLY, SHUB_MD_DQLP_MMR_XBIST_L, SHUB_MD_DQLP_MMR_XBIST_L_COUNT,
-      SHUB_MD_DQLP_MMR_XBIST_L_STRIDE, 0 },
-    { K_WRITE_ONLY, SHUB_MD_DQLP_MMR_YBIST_H, SHUB_MD_DQLP_MMR_YBIST_H_COUNT,
-      SHUB_MD_DQLP_MMR_YBIST_H_STRIDE, 0 },
-    { K_WRITE_ONLY, SHUB_MD_DQLP_MMR_YBIST_L, SHUB_MD_DQLP_MMR_YBIST_L_COUNT,
-      SHUB_MD_DQLP_MMR_YBIST_L_STRIDE, 0 },
-    { K_WRITE_ONLY, SHUB_MD_DIR_ACCESS_LP, 1, 0, 0 },
-    { K_WRITE_ONLY, SHUB_MD_DIR_ACCESS_RP, 1, 0, 0 },
     { K_CLK_SEL, SHUB_JTAG_CONFIG, 1, 0, 0 },
     /* The rest of the I/O interface: plain cells (PROM I/O interface notes). */
     { K_STORE, II_REG(SHUB_II_WIDGET_ID), 1, 0, SHUB_SLOT_II + 0 },
@@ -428,7 +406,6 @@ static const ShubRegSpec shub_regs[] = {
     { K_STORE, 0x150020480, 1, 0, SHUB_SLOT_TOPO + 727 },
     { K_STORE, 0x150021480, 1, 0, SHUB_SLOT_TOPO + 728 },
     { K_WRITE_ONLY, II_REG(SHUB_II_ERROR_CLEAR), 1, 0, 0 },
-    { K_WRITE_ONLY, SHUB_UNNAMED_1007_1080, 1, 0, 0 },
     /* The two block transfer engines of the I/O interface. */
     { K_BTE_LEN, II_REG(SHUB_II_BTE_LENGTH_STATUS),
       SHUB_II_BTE_LENGTH_STATUS_COUNT, SHUB_II_BTE_LENGTH_STATUS_STRIDE,
@@ -830,7 +807,17 @@ static const hwaddr shub_blind_cells[] = {
     0x150040618, 0x150040628, 0x150040638, 0x150040640, 0x150040650,
     0x150040660, 0x150040670, 0x150040680, 0x150040690,
 };
-QEMU_BUILD_BUG_ON(ARRAY_SIZE(shub_blind_cells) != SGI_SHUB_BLIND_CELLS);
+
+/* Registers only stored, with SGI's reset value and implemented bits. */
+static const struct {
+    hwaddr offset;
+    uint64_t reset;
+    uint64_t keep;
+} shub_named_cells[] = {
+#include "sgi-shub-cells.c.inc"
+};
+QEMU_BUILD_BUG_ON(ARRAY_SIZE(shub_blind_cells) + ARRAY_SIZE(shub_named_cells) !=
+                  SGI_SHUB_BLIND_CELLS);
 
 /*
  * Error words a write of ones clears. An alias sits 8 above its register and
@@ -875,6 +862,7 @@ typedef struct ShubCellRule {
     uint64_t keep;
     bool clears;        /* a one clears its bit */
     bool alias;         /* the register 8 below reads this cell */
+    bool starts;        /* a write starts something the model lacks */
 } ShubCellRule;
 
 static ShubCellRule shub_cell_rule[SGI_SHUB_BLIND_CELLS];
@@ -899,6 +887,15 @@ static void shub_blind_table_build(void)
         *key = shub_blind_cells[i];
         g_hash_table_insert(shub_blind_table, key, GINT_TO_POINTER(i + 1));
         shub_cell_rule[i].keep = UINT64_MAX;
+    }
+    for (unsigned i = 0; i < ARRAY_SIZE(shub_named_cells); i++) {
+        unsigned cell = ARRAY_SIZE(shub_blind_cells) + i;
+        int64_t *key = g_new(int64_t, 1);
+
+        *key = shub_named_cells[i].offset;
+        g_hash_table_insert(shub_blind_table, key, GINT_TO_POINTER(cell + 1));
+        shub_cell_rule[cell].keep = shub_named_cells[i].keep;
+        shub_cell_rule[cell].starts = !shub_named_cells[i].keep;
     }
     for (unsigned i = 0; i < ARRAY_SIZE(shub_alias_cells); i++) {
         shub_cell_rule[shub_blind_find(shub_alias_cells[i])].clears = true;
@@ -925,6 +922,10 @@ static int shub_aliased_cell(hwaddr offset)
 static void shub_blind_reset(SGIShubState *s)
 {
     memset(s->blind_cell, 0, sizeof(s->blind_cell));
+    for (unsigned i = 0; i < ARRAY_SIZE(shub_named_cells); i++) {
+        s->blind_cell[ARRAY_SIZE(shub_blind_cells) + i] =
+            shub_named_cells[i].reset;
+    }
     s->blind_cell[shub_blind_find(0x110040100)] = 0x1f;
     s->blind_cell[shub_blind_find(0x110040180)] = 0x1f;
     s->blind_cell[shub_blind_find(0x110060000)] = UINT64_MAX;
@@ -953,6 +954,9 @@ static MemTxResult shub_blind(SGIShubState *s, hwaddr offset, unsigned size,
     }
     if (!write) {
         *data = s->blind_cell[cell];
+    } else if (shub_cell_rule[cell].starts && value) {
+        return shub_unmodelled(offset, size, true, value,
+                               "what the write starts is not modelled");
     } else if (shub_cell_rule[cell].clears) {
         s->blind_cell[cell] &= ~value;
     } else {
@@ -1675,8 +1679,12 @@ static void shub_reset_hold(Object *obj, ResetType type)
         s->slot[i].valid = true;
     }
     s->slot[SHUB_SLOT_PTC_0].valid = false;
-    /* The PROM writes it before it reads it. */
-    s->slot[SHUB_SLOT_MD_REFRESH_0].valid = false;
+    /* The 2.4 header's reset values. */
+    s->slot[SHUB_SLOT_MD_REFRESH_0].value = 0x9cc300;
+    s->slot[SHUB_SLOT_PRIV0].valid = true;
+    s->slot[SHUB_SLOT_PRIV1].valid = true;
+    s->slot[SHUB_SLOT_IPI_ACCESS].value = UINT64_MAX;
+    s->slot[SHUB_SLOT_IPI_ACCESS].valid = true;
     /* A transfer needs its addresses written first, so the guards can refuse. */
     for (unsigned n = 0; n < 2; n++) {
         s->slot[SHUB_SLOT_BTE_SRC + n].valid = false;
@@ -1873,8 +1881,8 @@ static const VMStateDescription vmstate_shub_slot = {
 
 static const VMStateDescription shub_vmstate = {
     .name = "sgi-shub",
-    .version_id = 1,
-    .minimum_version_id = 1,
+    .version_id = 2,
+    .minimum_version_id = 2,
     .post_load = shub_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT64(shub_id, SGIShubState),
