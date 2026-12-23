@@ -1417,6 +1417,63 @@ static unsigned wav_runs(const char *path, bool *audible, size_t *frames,
  * Muting silences the host's output, however set, and leaves the card
  * consuming at its own rate: its position moves as far in a muted phase.
  */
+/*
+ * A host input delivers in audio timer periods, behind the sample clock the
+ * engine fills the ring at. The ring must still hold the input unbroken.
+ */
+static void test_wav_input_continuous(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("sgi-rad1-in-XXXXXX", NULL);
+    g_autofree char *in = g_build_filename(dir, "in.wav", NULL);
+    g_autofree char *out = g_build_filename(dir, "out.wav", NULL);
+    g_autofree char *extra = g_strdup_printf("-audiodev wav,id=hostaudio,"
+                                             "path=%s,input-path=%s,"
+                                             "input-loop=on,timer-period=20000",
+                                             out, in);
+    static const uint8_t header[44] = {
+        'R', 'I', 'F', 'F', 0x24, 0x10, 0, 0, 'W', 'A', 'V', 'E',
+        'f', 'm', 't', ' ', 16, 0, 0, 0, 1, 0, 2, 0, 0x44, 0xac, 0, 0,
+        0x10, 0xb1, 2, 0, 4, 0, 16, 0, 'd', 'a', 't', 'a', 0, 0x10, 0, 0,
+    };
+    uint8_t wav[44 + 4096], ring[32768];
+    unsigned frames = sizeof(ring) / 8, got = 0, gaps = 0, heard = 0;
+    uint64_t at;
+    Rad r;
+
+    memcpy(wav, header, sizeof(header));
+    memset(wav + 44, 0x22, 4096);
+    g_assert_true(g_file_set_contents(in, (char *)wav, sizeof(wav), NULL));
+
+    r = rad_boot_with("sgi-rad1-audio,audiodev=hostaudio", extra);
+    at = guest_alloc(&alloc, sizeof(ring));
+    /* The output starts the audio timer; the input opens late in a period. */
+    chan_start(&r, &ANALOG_OUT, guest_alloc(&alloc, sizeof(ring)),
+               sizeof(ring));
+    qtest_clock_step(r.qts, MS(59));
+    chan_start(&r, &ANALOG_IN, at, sizeof(ring));
+    for (int i = 0; i < 100; i++) {
+        unsigned now;
+
+        qtest_clock_step(r.qts, MS(7));
+        now = field(rd(&r, ANALOG_IN.pos_a), 18);
+        qtest_memread(r.qts, at, ring, sizeof(ring));
+        for (; got != now; got = (got + 1) & 0x3fff) {
+            if (ldl_le_p(ring + got % frames * 8)) {
+                heard++;
+            } else if (heard) {
+                gaps++;
+            }
+        }
+    }
+    rad_quit(&r);
+    unlink(in);
+    unlink(out);
+    rmdir(dir);
+
+    g_assert_cmpuint(heard, >, 16000);
+    g_assert_cmpuint(gaps, ==, 0);
+}
+
 static void test_wav_mute(bool startup, const char *opts)
 {
     g_autofree char *dir = g_dir_make_tmp("sgi-rad1-mute-XXXXXX", NULL);
@@ -1695,6 +1752,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-rad1-pci/status-stall-rings",
                    test_status_stall_rings);
     qtest_add_func("/sgi-rad1-pci/positions", test_positions);
+    qtest_add_func("/sgi-rad1-pci/wav-input-continuous",
+                   test_wav_input_continuous);
     qtest_add_func("/sgi-rad1-pci/subcode-positions", test_subcode_positions);
     qtest_add_func("/sgi-rad1-pci/audio-out-trace", test_audio_out_trace);
     qtest_add_func("/sgi-rad1-pci/audio-out-queue", test_audio_out_queue);
