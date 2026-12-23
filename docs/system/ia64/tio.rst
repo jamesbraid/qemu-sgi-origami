@@ -154,20 +154,21 @@ are those of the chips README.
      - as the status word
    * - ``0xd000_0000`` and ``0xd000_2000``
      - link status of port 0 and port 1
-     - read-only: 9 when the port has a neighbour over an up cable, else 0; a
+     - read-only: 9 when the port has a neighbour over an up cable, else 3; a
        write is refused. The PROM tests the low nibble of port 0
      - low nibble of port 0 *software expectation*; the rest of the word and
-       port 1 *approximation* (the SHub's own link word reads 9 when linked)
+       port 1 *approximation* (a real SHub 1's own link word reads 9 when
+       linked, and most often 3 when not)
    * - ``0xd000_1040`` + 0x10 k and ``0xd000_3040`` + 0x10 k, k < 4
-     - link-quality words of port 0 and port 1
-     - read-only: ``0x1_0000`` when the port has a neighbour over an up cable,
-       else 0, with one log line marked as an approximation; a write is
+     - link credit words of port 0 and port 1
+     - read-only: ``0x1817_1800`` when the port has a neighbour over an up
+       cable, else ``0x1800``, with one log line marked as an approximation; a write is
        refused. A model run of the PROM made eight refused reads of the first
        word of port 0; the SHub's port probe reads all four, so the other
        words are the same layout, unseen
      - the access *software expectation*; that a TIO's port block has the
        SHub's layout is *inferred* (the low offsets are equal); the value is
-       *approximation*, the SHub model's rule; what a TIO returns is *unknown*
+       *approximation*, what a real SHub 1 reads; what a TIO returns is *unknown*
    * - ``0x9003_8000``
      - controller word link, transmit word
      - an 8-byte write sends its eight bytes, first byte from bits 7:0, to the
@@ -419,7 +420,7 @@ misaligned offset or a direction it does not take fails with a bus error
      - 0, one log line
      - *approximation*; hardware *unknown*
    * - read of port 1's link status with no cable
-     - 0
+     - 3
      - *approximation*
    * - read of ``0x9001_0000`` or ``0x9001_0080``
      - 0
@@ -488,7 +489,7 @@ Tests
 the identity word for three revisions and its refusal to be written, the
 ``node_id`` read-modify-write, a NASID installed and moved by vector request
 and reached by address, the two route nibbles and a third that gets no reply,
-the link status and link-quality words of both ports with the cable up, down
+the link status and link credit words of both ports with the cable up, down
 and absent, the controller status word, the controller word link over a unix socket and
 without one, the clear of bit 35 in the port status
 word, the corelet ID word and widths of a linked and of absent corelets, the
