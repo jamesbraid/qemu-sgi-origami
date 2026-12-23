@@ -120,7 +120,8 @@ static bool ia64_alat_invalidate_remote(CPUIA64State *env, uint64_t ram,
 }
 
 /* Drop the entries in a granule a lapped log says the writer touched. */
-static bool ia64_alat_sink_granules(void *opaque, uint64_t mask)
+static bool ia64_alat_sink_lapped(void *opaque, const IA64AlatLog *log,
+                                  uint64_t seen)
 {
     CPUIA64State *env = opaque;
     uint32_t occupied = env->alat_state.alat_occupied;
@@ -131,7 +132,7 @@ static bool ia64_alat_sink_granules(void *opaque, uint64_t mask)
         IA64AlatEntry *entry = &env->alat_state.alat[i];
 
         occupied &= occupied - 1;
-        if (mask & ia64_alat_granules(entry->ram_addr, entry->size)) {
+        if (ia64_alat_log_touched(log, seen, entry->ram_addr, entry->size)) {
             ia64_alat_invalidate_entry(env, entry);
             hit = true;
         }
@@ -152,7 +153,7 @@ static bool ia64_alat_sink_store(void *opaque, uint64_t ram, uint64_t size)
 static bool ia64_alat_sync_remote(CPUIA64State *env)
 {
     const IA64AlatSink sink = {
-        env, ia64_alat_sink_store, ia64_alat_sink_granules
+        env, ia64_alat_sink_store, ia64_alat_sink_lapped
     };
     CPUState *self = env_cpu(env);
     CPUState *cs;
