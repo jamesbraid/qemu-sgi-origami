@@ -11871,7 +11871,8 @@ static void sgi_machine_instance_init(Object *obj)
         sgi_model_find_product_topology(smc->product,
                                         smc->default_topology) : NULL;
 
-    SGI_MACHINE(obj)->debug_leds = true;
+    /* On an Origin 200 the decoded codes only clutter the log. */
+    SGI_MACHINE(obj)->debug_leds = g_strcmp0(smc->product, "origin200") != 0;
     /*
      * With no -smp at all QEMU leaves smp.sockets at 1 beside the class's
      * default_cpus; the product's default population is that many
@@ -12179,8 +12180,8 @@ static void sgi_machine_class_init(ObjectClass *oc, const void *data)
     object_class_property_add_bool(oc, "debug-leds", sgi_machine_get_debug_leds,
                                    sgi_machine_set_debug_leds);
     object_class_property_set_description(oc, "debug-leds",
-        "Show the firmware's boot-progress indicator, decoded. On by "
-        "default; the codes go to the log destination.");
+        "Show the firmware's boot-progress indicator, decoded; the codes go "
+        "to the log destination. On by default except on the Origin 200.");
 
     object_class_property_add_bool(oc, "junk-uart", sgi_machine_get_junk_uart,
                                    sgi_machine_set_junk_uart);
