@@ -246,6 +246,40 @@ static void test_reset_vector(void)
     qtest_quit(qts);
 }
 
+static void hold_restart(QTestState *qts, bool hold)
+{
+    qtest_qmp_assert_success(qts, "{'execute': 'qom-set', 'arguments': "
+                             "{'path': '/machine', 'property': "
+                             "'x-test-hold-restart', 'value': %i}}", hold);
+}
+
+/*
+ * A set between the Bedrock's port reset and the machine reset it asks for
+ * is applied after that reset, which runs the processors big-endian.
+ */
+static void test_set_during_port_reset(void)
+{
+    QTestState *qts = start(&origin300, true);
+    SgiWait w;
+
+    cont(qts);
+    check_big_endian(qts);
+    hold_restart(qts, true);
+    qtest_writeq(qts, BEDROCK_LOCAL + NI_PORT_RESET, PORT_RESET_LOCAL);
+    set_order(qts, "little");
+    hold_restart(qts, false);
+    qtest_qmp_eventwait(qts, "RESET");
+    /* The reset disabled the RAM banks, so read the CPUs, not a mailbox. */
+    sgi_wait_start(&w, "little-endian after the reset");
+    while (!order_is(qts, "little") && sgi_wait_continue(&w, 5000)) {
+        /* poll */
+    }
+    for (unsigned int cpu = 0; cpu < origin300.cpus; cpu++) {
+        g_assert_false(cpu_is_big(qts, cpu));
+    }
+    qtest_quit(qts);
+}
+
 /* One node's port reset restarts that node alone; the other stays little. */
 static void test_node_restart(void)
 {
@@ -356,6 +390,8 @@ int main(int argc, char **argv)
     qtest_add_data_func("/mips64/sn1/restart-le/entry-origin350", &origin350,
                         test_entry);
     qtest_add_func("/mips64/sn1/restart-le/reset-vector", test_reset_vector);
+    qtest_add_func("/mips64/sn1/restart-le/set-during-port-reset",
+                   test_set_during_port_reset);
     qtest_add_func("/mips64/sn1/restart-le/node-restart", test_node_restart);
     qtest_add_func("/mips64/sn1/restart-le/nmi-and-soft-reset",
                    test_nmi_and_soft_reset);

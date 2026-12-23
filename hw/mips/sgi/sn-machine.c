@@ -85,6 +85,7 @@
 #include "system/replay.h"
 #include "trace.h"
 #include "system/runstate.h"
+#include "system/runstate-action.h"
 #include "system/system.h"
 #include "trace/control.h"
 #include "cpu.h"
@@ -357,11 +358,11 @@ struct SGIMachineState {
     /* A guest or controller asked for the reset under way: no AC cycle. */
     bool guest_restart;
     unsigned int restart_module;
+    /* An x-cpu-byte-order value set while a restart was owed, or NULL. */
+    const char *owed_byte_order;
     /* x-test-hold-restart, and whether a Bedrock reset request waits on it. */
     bool x_test_hold_restart;
     bool held_reset;
-    /* An x-cpu-byte-order value set while a start was owed, or NULL. */
-    const char *owed_byte_order;
     VMChangeStateEntry *module_start_vm_state;
     bool module_starts_registered;
     /*
@@ -5657,16 +5658,9 @@ typedef struct SGIMachineRestart {
     int outstanding;
 } SGIMachineRestart;
 
-/* A port or controller reset whose start has not run the processors yet. */
-static bool sgi_machine_start_owed(SGIMachineState *s)
+/* A guest's restart was asked for and has not run the processors yet. */
+static bool sgi_machine_restart_owed(SGIMachineState *s)
 {
-    const SGIModelTopology *t = sgi_machine_topology(MACHINE(s));
-
-    /* Only Hub machines start this way; a Bedrock resets itself. */
-    if (!t || sgi_machine_topology_node0(t)->asic_kind !=
-              SGI_MODEL_ASIC_KIND_HUB) {
-        return false;
-    }
     for (unsigned int i = 0; i < s->start_count; i++) {
         if (s->module_start[i].pending) {
             return true;
@@ -5675,8 +5669,17 @@ static bool sgi_machine_start_owed(SGIMachineState *s)
     return s->guest_restart;
 }
 
-static void sgi_machine_set_x_cpu_byte_order(Object *obj, const char *value,
-                                             Error **errp);
+static bool sgi_machine_restart_cpus(SGIMachineState *s, const char *order,
+                                     Error **errp);
+
+/* The restart has run the processors: make the set that waited for it. */
+static void sgi_machine_pay_byte_order(SGIMachineState *s)
+{
+    if (s->owed_byte_order && !sgi_machine_restart_owed(s)) {
+        sgi_machine_restart_cpus(s, g_steal_pointer(&s->owed_byte_order),
+                                 &error_abort);
+    }
+}
 
 /*
  * The rest of a cold start: the @parts reset, and the processors run again
@@ -5749,11 +5752,7 @@ static void sgi_machine_restart_finish_bh(void *opaque)
             sgi_hub_set_cpu_enable(&node->hub, slice, true, true);
         }
     }
-    if (s->owed_byte_order && !sgi_machine_start_owed(s)) {
-        const char *order = g_steal_pointer(&s->owed_byte_order);
-
-        sgi_machine_set_x_cpu_byte_order(OBJECT(s), order, &error_abort);
-    }
+    sgi_machine_pay_byte_order(s);
 out:
     g_ptr_array_unref(r->parts);
     g_free(r->nodes);
@@ -9980,6 +9979,10 @@ static void sgi_machine_reset_nodes(SGIMachineState *s,
     }
     if (reaches_any && reaches_all) {
         s->power_resume = true;
+        /* With reboot=shutdown the request is a shutdown: nothing is owed. */
+        if (reboot_action != REBOOT_ACTION_SHUTDOWN) {
+            s->guest_restart = true;
+        }
         if (s->x_test_hold_restart) {
             s->held_reset = true;
             return;
@@ -11101,6 +11104,11 @@ static void sgi_machine_reset(MachineState *machine, ResetType type)
             replay_bh_schedule_oneshot_event(qemu_get_aio_context(),
                                              sgi_machine_power_resume_bh, s);
         }
+        if (restart) {
+            sgi_machine_pay_byte_order(s);
+        } else {
+            s->owed_byte_order = NULL;
+        }
         return;
     }
 
@@ -11383,6 +11391,14 @@ static char *sgi_machine_get_x_cpu_byte_order(Object *obj, Error **errp)
     return g_strdup(sgi_cpu_byte_order(cpu ? CPU(cpu) : NULL));
 }
 
+static bool sgi_machine_restart_cpus(SGIMachineState *s, const char *order,
+                                     Error **errp)
+{
+    return sgi_cpu_restart(CPU(sgi_machine_first_cpu(s)), order,
+                           s->restart_entry, sgi_machine_restart_resync, s,
+                           errp);
+}
+
 static void sgi_machine_set_x_cpu_byte_order(Object *obj, const char *value,
                                              Error **errp)
 {
@@ -11394,14 +11410,13 @@ static void sgi_machine_set_x_cpu_byte_order(Object *obj, const char *value,
                    "processors");
         return;
     }
-    /* The owed start's power-off resets would undo it: apply it afterwards. */
-    if (sgi_machine_start_owed(s) &&
+    /* A restart still owed resets them big-endian: set the order after it. */
+    if (sgi_machine_restart_owed(s) &&
         (!strcmp(value, "big") || !strcmp(value, "little"))) {
         s->owed_byte_order = !strcmp(value, "big") ? "big" : "little";
         return;
     }
-    sgi_cpu_restart(CPU(first), value, s->restart_entry,
-                    sgi_machine_restart_resync, s, errp);
+    sgi_machine_restart_cpus(s, value, errp);
 }
 
 static bool sgi_machine_get_x_test_hold_restart(Object *obj, Error **errp)
