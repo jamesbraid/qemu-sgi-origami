@@ -1158,11 +1158,27 @@ Model limits
   go out little-endian through the Bridge's placement.
 - Subcode records are zero; nothing on the host supplies AES3 channel
   status or ADAT user bits.
-- A host input delivers in audio timer periods, so the model holds its
-  input back until 50 ms of it is waiting; a recording starts with that
-  much silence. An input that then delivers fewer frames than the sample
-  clock owes is padded with silence, so recordings have gaps rather than
-  stretching, and builds up the 50 ms again.
+- A host input delivers in audio timer periods, behind the sample clock.
+  The model is a jitter buffer for it, an *approximation* that no hardware
+  source describes: the ``input-hold-ns`` property (default 50 ms, 0 to
+  disable, at most the 32 KiB queue's 170 ms at 48 kHz) holds input back
+  until that much is waiting. It applies to every RAD1, the Octane's
+  analog input included.
+
+  - A recording starts with the hold of silence, and then trails the DMA
+    positions by it.
+  - An input that delivers fewer frames than the sample clock owes is
+    padded with silence, so recordings have gaps rather than stretching.
+    A queue that runs dry waits out the hold again.
+  - A host clock that runs fast fills the queue, and the delay grows to the
+    queue's length before the voice drops frames.
+  - A migration loses the queue, as it is host audio and not guest state,
+    and the destination starts a new hold.
+
+  The evidence is Windows NT recordings on the Origin 200 and 2000 models,
+  steady tones with runs of 2 and 85 zero frames. The
+  ``wav-input-continuous`` qtest reproduces the holes, and
+  ``wav-input-hold-off`` shows they return at 0.
 - MediaIO: an unimplemented offset logs ``LOG_UNIMP`` and reads zero; a
   write to a read-only register logs ``LOG_GUEST_ERROR``; an access other
   than 4 bytes fails as an invalid access (``LOG_INVALID_MEM``).
