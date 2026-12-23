@@ -18,6 +18,7 @@
 #define NL4_PART 0x239
 #define NL4_REVISION 1
 #define NL4_PINS 0xf
+#define NL4_MANUFACTURER 0x24
 
 /* Bit 32 of a request's address selects the chip word: register 0. */
 #define NL4_CHIP_WORD (1ULL << 32)
@@ -32,6 +33,11 @@
 #define NL4_MBOX_RX_DATA 0x48
 #define NL4_SCRATCH 0x1000
 #define NL4_SCRATCH_END 0x10a0
+#define NL4_LB_ERROR_CLEAR 0x2018
+/* In a port block: the link state, as a BX2 router's ports read. */
+#define NL4_PORT_LLP_STATE 0x1898
+#define NL4_LLP_STATE_UP 0x514eULL
+#define NL4_LLP_STATE_DOWN 0x7f3ULL
 #define NL4_LOCK 0x1030
 #define NL4_LOCK_ALIAS 0x1038
 /* Block 0's tables, and the tables at the start of each port block. */
@@ -162,10 +168,10 @@ static bool nl4_neighbor(SGINL4RouterState *s, unsigned port, Object **peer,
 /* Register 0: part, revision, the port this request came in on, the pins. */
 static uint64_t nl4_status(SGINL4RouterState *s, unsigned arrival)
 {
-    /* Bits 0 and 57 read 1 as a stand-in. */
-    uint64_t value = 1 | (uint64_t)NL4_PART << 12 |
+    /* Bit 0 is fixed; the error bits 56:48 and bit 57 read 0 on hardware. */
+    uint64_t value = 1 | NL4_MANUFACTURER << 1 | (uint64_t)NL4_PART << 12 |
                      (uint64_t)NL4_REVISION << 28 | (uint64_t)arrival << 40 |
-                     (uint64_t)NL4_PINS << 44 | 1ULL << 57;
+                     (uint64_t)NL4_PINS << 44;
 
     for (unsigned p = 1; p <= SGI_NL4_ROUTER_PORTS; p++) {
         Object *peer;
@@ -313,6 +319,10 @@ static bool nl4_access(SGINL4RouterState *s, unsigned arrival,
         s->regs[word] |= 1;
         return true;
     }
+    if (a == NL4_LB_ERROR_CLEAR && write) {
+        /* No error is raised here, so there is none to clear. */
+        return true;
+    }
     /* The other aliases have no known access. */
     if ((a >= NL4_SCRATCH && a < NL4_SCRATCH_END && (a & 8)) ||
         !nl4_slot(a, &word, &table)) {
@@ -320,6 +330,15 @@ static bool nl4_access(SGINL4RouterState *s, unsigned arrival,
     }
     if (!write) {
         packet->value = s->regs[word];
+        if (a >= NL4_PORT_BASE &&
+            (a & ((1ULL << NL4_PORT_SHIFT) - 1)) == NL4_PORT_LLP_STATE) {
+            Object *peer;
+            unsigned peer_index;
+            unsigned port = ((a - NL4_PORT_BASE) >> NL4_PORT_SHIFT) + 1;
+
+            packet->value = nl4_neighbor(s, port, &peer, &peer_index) ?
+                            NL4_LLP_STATE_UP : NL4_LLP_STATE_DOWN;
+        }
         return true;
     }
     if (a >= NL4_SCRATCH && a < NL4_SCRATCH_END) {
