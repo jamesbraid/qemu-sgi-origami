@@ -21,6 +21,11 @@
 #define SGI_IOC_SDMA_MAX_PORTS      4
 #define SGI_IOC_SDMA_MAX_PAIRS      (SGI_IOC_SDMA_MAX_PORTS / 2)
 
+/* The fastest line the ports drive: 460800 baud, ten bits to a character. */
+#define SGI_IOC_SDMA_RX_CHAR_NS     (NANOSECONDS_PER_SECOND / 46080)
+/* Characters from the backend that may run ahead of that rate. */
+#define SGI_IOC_SDMA_RX_BURST       64
+
 /* A port's seven registers, by byte offset within its block. */
 #define SGI_IOC_SDMA_CONTROL        0x00
 #define SGI_IOC_SDMA_TX_PRODUCE     0x04
@@ -138,6 +143,11 @@ typedef struct SGIIOCSerialDMAParams {
      * port halts is not known.
      */
     bool halt_on_dma_error;
+    /*
+     * Take backend input no faster than a line carries it. IOC4 stays
+     * unpaced: whether its driver needs this is not known.
+     */
+    bool pace_rx;
 } SGIIOCSerialDMAParams;
 
 /* How the engine reaches the chip around it. */
@@ -217,6 +227,10 @@ typedef struct SGIIOCSerialDMAPort {
     QEMUTimer *rx_timer;
     /* The receive timer's count while it is not running. */
     uint16_t rx_idle_count;
+
+    /* When the line would have carried all that the backend has delivered. */
+    int64_t line_due;
+    QEMUTimer *line_timer;
 
     /*
      * A looped-back character still on the line: when it reaches the

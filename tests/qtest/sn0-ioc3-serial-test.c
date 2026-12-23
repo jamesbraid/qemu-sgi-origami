@@ -2768,6 +2768,50 @@ static void test_a_full_ring_holds_characters(
 }
 
 /*
+ * The host socket has no baud rate, so the port holds its input to the
+ * fastest line's: IRIX's console driver stops reading for good otherwise.
+ */
+static void test_host_input_arrives_no_faster_than_the_line(const void *data)
+{
+    QTestState *qts;
+    int sock;
+    uint8_t sent[256];
+    uint8_t got[256], status[256];
+
+    qts = qtest_init_with_serial("-M origin200", &sock);
+    serial_socket_deadline(sock);
+
+    sn0_ioc3_attach(qts);
+    configure_line(qts, 0);
+    qtest_writel(qts, SDMA_RING_HI, 0);
+    qtest_writel(qts, SDMA_RING_LO, RING_DMA_BASE | RING_4K);
+    qtest_writel(qts, sdma(0, SDMA_CONTROL), CTRL_DMA_ENABLE);
+
+    memset(sent, 'z', sizeof(sent));
+    g_assert_cmpint(write(sock, sent, sizeof(sent)), ==, (int)sizeof(sent));
+
+    /* With the clock stopped, only a short burst gets in. */
+    g_usleep(200 * 1000);
+    g_assert_cmpuint(qtest_readl(qts, sdma(0, SDMA_RX_PRODUCE)) & 0xff8, <,
+                     sizeof(sent) / 4 / 2 * 8);
+
+    /* The rest follows as the line's time passes. */
+    g_test_timer_start();
+    while ((qtest_readl(qts, sdma(0, SDMA_RX_PRODUCE)) & 0xff8) <
+           sizeof(sent) / 4 * 8) {
+        g_assert_cmpfloat(g_test_timer_elapsed(), <,
+                          IOC3_SERIAL_SOCKET_TIMEOUT_SECS);
+        qtest_clock_step(qts, 1000 * 1000);
+        g_usleep(1000);
+    }
+    collect_rx_chars(qts, 0, sizeof(sent), got, status);
+    g_assert_cmpmem(got, sizeof(got), sent, sizeof(sent));
+
+    close(sock);
+    qtest_quit(qts);
+}
+
+/*
  * OpenBSD's arrangement: rings off, the 16550's own interrupt on. The
  * engine must not steal characters the guest reads itself.
  */
@@ -4135,6 +4179,8 @@ int main(int argc, char **argv)
                         test_receive_ring_full_is_a_level);
     qtest_add_data_func("sn0/ioc3-serial/full-ring-holds-characters", NULL,
                         test_a_full_ring_holds_characters);
+    qtest_add_data_func("sn0/ioc3-serial/host-input-at-line-rate", NULL,
+                        test_host_input_arrives_no_faster_than_the_line);
     qtest_add_data_func("sn0/ioc3-serial/pass-through-still-receives", NULL,
                         test_pass_through_receives_while_the_rings_stay_off);
     qtest_add_data_func("sn0/ioc3-serial/receive-drain-reads-back-clear", NULL,
