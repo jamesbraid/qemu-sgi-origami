@@ -1,9 +1,9 @@
 /*
  * SPDX-License-Identifier: BSD-3-Clause
  *
- * SGI SHub 2: the identity words, the local registers the firmware uses
- * before its first console message and the L1 word link. Any other offset is
- * refused and logged, never answered.
+ * SGI SHub 2: the identity words, the L1 word link, the board's flash, the
+ * block transfer engines and the processor interrupts. The chip's other
+ * registers are storage; an offset with no register is refused and logged.
  */
 
 #include "qemu/osdep.h"
@@ -12,16 +12,19 @@
 #include "qemu/bitops.h"
 #include "qemu/timer.h"
 #include "chardev/char-fe.h"
+#include "system/address-spaces.h"
 #include "hw/core/cpu.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/qdev-properties-system.h"
 #include "hw/core/resettable.h"
 #include "migration/vmstate.h"
+#include "hw/ia64/sapic.h"
 #include "hw/ia64/sgi-shub2.h"
 
 /* Local-window offsets of the rows. */
 #define SHUB2_CHIP_WORD                 0x0ULL
 #define SHUB2_SLICE_WORD                0x20020010ULL
+#define SHUB2_SLICE_WORD_CPUS_READY     BIT_ULL(2)
 #define SHUB2_ADDRESS_MODE_WORD         0x20110000ULL
 #define SHUB2_PROCESSOR_TYPE_WORD       0x20110010ULL
 #define SHUB2_NODE_WORD                 0x10060f00ULL
@@ -38,6 +41,37 @@
 /* 256 local and 256 global entries and the override word of one unit. */
 #define SHUB2_ROUTE_WORDS               513
 
+/* SH2_MMRBIST_CTL: the fields SHub 1's engine has, at the same bits. */
+#define SHUB2_MMRBIST_CTL               0x20088ULL
+#define SHUB2_MMRBIST_RESET             BIT_ULL(44)
+#define SHUB2_MMRBIST_IDLE              BIT_ULL(42)
+#define SHUB2_MMRBIST_FAIL              BIT_ULL(41)
+#define SHUB2_MMRBIST_GO                BIT_ULL(40)
+
+/* SH2_IPI_INT: SHub 1's fields, less the vector area. */
+#define SHUB2_IPI_INT                   0x10000380ULL
+#define SHUB2_IPI_INT_SEND              BIT_ULL(63)
+#define SHUB2_IPI_TYPE_INIT             5
+#define SHUB2_EVENT_IPI_INT             BIT_ULL(28)
+
+/* No write is ever pending or failed. */
+#define SHUB2_PIO_WRITES_OK             BIT_ULL(63)
+
+#define SHUB2_BTE_STRIDE                0x10000ULL
+#define SHUB2_BTE_LENGTH_MASK           0xffffULL
+#define SHUB2_BTE_LINE_SHIFT            7
+#define SHUB2_BTE_ERROR                 BIT_ULL(16)
+#define SHUB2_BTE_BUSY                  BIT_ULL(20)
+#define SHUB2_BTE_ZEROFILL              BIT_ULL(24)
+#define SHUB2_BTE_NOTIFY                BIT_ULL(28)
+#define SHUB2_BTE_PIO_MODES             (BIT_ULL(32) | BIT_ULL(33))
+#define SHUB2_BTE_ADDR_MASK             MAKE_64BIT_MASK(7, 47)
+
+/* Byte registers of the FPGA (the LBI) between the junk bus and the flash. */
+#define SHUB2_LBI_CTL                   0xf0040000ULL
+#define SHUB2_LBI_CTL_WRITE_ENABLE      BIT(0)
+#define SHUB2_LBI_STATUS                0xf0040008ULL
+
 #define SHUB2_RTC_CTL                   0x10060700ULL
 #define SHUB2_RTC_CTL_ENABLE            BIT_ULL(0)
 /* The count field of the clock control gives the tick period in 10 ns. */
@@ -50,7 +84,10 @@ typedef enum {
     K_PROCESSOR_TYPE,
     K_NODE,
     K_STORE,            /* plain 64-bit storage, reset 0 */
-    K_UNTIL_WRITTEN,    /* storage that is refused until it is written */
+    K_NAMED,            /* storage whose reset value is not known: reads 0 */
+    K_ALIAS,            /* 8 above a stored register: a written 1 clears */
+    K_ALIAS_80,         /* the same, 0x80 below its register */
+    K_SCRATCH_ALIAS,    /* 8 above a scratch register; only reads are known */
     K_RTC_CTL,
     K_RTC,
     K_ELECT,            /* the election word */
@@ -59,13 +96,23 @@ typedef enum {
     K_LOCK_TAKE,
     K_PROGRESS_PORT,    /* 16-bit stores, traced */
     K_PROGRESS_COPY,
-    K_EVENT,            /* read 0, read-only: UART events, FSB config */
-    K_EVENT_CLEAR,      /* write-only, traced */
+    K_EVENT,            /* read 0, read-only: event overflow, FSB config */
+    K_EVENT_OCCURRED,
+    K_EVENT_CLEAR,      /* the alias of either event word; writes are traced */
     K_L1_TX_DATA,       /* write-only: eight bytes to the L1 link */
     K_L1_TX_STATUS,
     K_L1_RX_DATA,
     K_L1_RX_STATUS,
     K_RACK_SLOT,
+    K_MMRBIST_CTL,
+    K_IPI_INT,
+    K_PIO_WRITE_STATUS,
+    K_PIO_WRITE_STATUS_ALIAS,
+    K_BTE_CSR,
+    K_BTE_ADDR,
+    K_BTE_STAT,
+    K_LBI_CTL,          /* a byte: the flash write enable */
+    K_LBI_STATUS,       /* a read-only byte: the flash type and its errors */
 } Shub2Kind;
 
 /* @count instances (0 is one) at @offset + n * @stride. */
@@ -98,8 +145,8 @@ static const Shub2Row shub2_rows[] = {
     ROWS(0x101d0400, K_STORE, 2, 0x80),
     ROWS(0xf0000000, K_PROGRESS_PORT, 4, 0x10000),
     ROWS(0x10030000, K_PROGRESS_COPY, 4, 0x80),
-    /* No UART event is ever raised: the words read 0. */
-    ROWS(0x10010000, K_EVENT, 2, 0x80),
+    ROW(0x10010000, K_EVENT_OCCURRED),
+    ROW(0x10010080, K_EVENT),
     ROWS(0x10010008, K_EVENT_CLEAR, 2, 0x80),
     /* SH2_FSB_POWER_ON_CONFIG: bits 63:60 of 0 give the 200 MHz clock. */
     ROW(0x20010008, K_EVENT),
@@ -111,17 +158,24 @@ static const Shub2Row shub2_rows[] = {
     ROW(0x10038180, K_L1_RX_STATUS),
     ROW(0x10038200, K_RACK_SLOT),
 
-    ROW(0x10020000, K_UNTIL_WRITTEN),
-    ROW(0x000100d8, K_UNTIL_WRITTEN),
-    ROWS(0x10060c00, K_UNTIL_WRITTEN, 4, 0x80),
-    /* SH2_FIRMWARE_REMAP: stored, the remap itself is not modelled. */
-    ROW(0x20110008, K_UNTIL_WRITTEN),
-    /* The directory access word of each of the two directory ports. */
-    ROWS(0x31000, K_UNTIL_WRITTEN, 2, 0x20000),
-    /* Written 1 at the second stage and in the PMI set-up; no name known. */
-    ROW(0x10000400, K_UNTIL_WRITTEN),
-    /* OB_LA_START_ADDRESS and OB_LA_END_ADDRESS, written by node set-up. */
-    ROWS(0x10064380, K_UNTIL_WRITTEN, 2, 0x80),
+    ROW(SHUB2_LBI_CTL, K_LBI_CTL),
+    ROW(SHUB2_LBI_STATUS, K_LBI_STATUS),
+    ROW(SHUB2_MMRBIST_CTL, K_MMRBIST_CTL),
+
+    ROW(SHUB2_IPI_INT, K_IPI_INT),
+    /* One presence bit per node: 128 words, of which SGI names the first. */
+    ROWS(0x10061400, K_STORE, 128, 8),
+    ROWS(0x20070200, K_PIO_WRITE_STATUS, 4, 0x80),
+    ROWS(0x20070208, K_PIO_WRITE_STATUS_ALIAS, 4, 0x80),
+    ROWS(0x20070600, K_PIO_WRITE_STATUS, 4, 0x80),
+    ROWS(0x20070608, K_PIO_WRITE_STATUS_ALIAS, 4, 0x80),
+
+    /* The four block transfer engines, and the word that sums them up. */
+    ROWS(0x30040000, K_BTE_CSR, SGI_SHUB2_BTES, SHUB2_BTE_STRIDE),
+    ROWS(0x30040080, K_BTE_ADDR, SGI_SHUB2_BTES, SHUB2_BTE_STRIDE),
+    ROWS(0x30040100, K_BTE_ADDR, SGI_SHUB2_BTES, SHUB2_BTE_STRIDE),
+    ROWS(0x30040180, K_BTE_ADDR, SGI_SHUB2_BTES, SHUB2_BTE_STRIDE),
+    ROW(0x30020100, K_BTE_STAT),
 
     /* The 27 interrupt configuration words, then their enables. */
     ROWS(0x10000480, K_STORE, 10, 0x100),
@@ -150,65 +204,6 @@ static const Shub2Row shub2_rows[] = {
     ROWS(0x50030500, K_STORE, 2, 0x200),
     ROWS(0x50001040, K_STORE, 4, 0x10),
 
-    /* Registers the firmware only writes: the offsets of its init tables. */
-    ROWS(0x88, K_UNTIL_WRITTEN, 6, 8),
-    ROW(0xc0, K_UNTIL_WRITTEN),
-    ROWS(0xd0, K_UNTIL_WRITTEN, 5, 8),
-    ROW(0x100, K_UNTIL_WRITTEN),
-    ROWS(0x33000, K_UNTIL_WRITTEN, 3, 0x20),
-    ROWS(0x33800, K_UNTIL_WRITTEN, 3, 0x20),
-    ROWS(0x53000, K_UNTIL_WRITTEN, 3, 0x20),
-    ROWS(0x53800, K_UNTIL_WRITTEN, 3, 0x20),
-    ROW(0x4a000, K_UNTIL_WRITTEN),
-    ROW(0x6a000, K_UNTIL_WRITTEN),
-    ROWS(0x10050280, K_UNTIL_WRITTEN, 7, 0x80),
-    ROWS(0x10050608, K_UNTIL_WRITTEN, 2, 0x80),
-    ROW(0x10050700, K_UNTIL_WRITTEN),
-    ROWS(0x10071000, K_UNTIL_WRITTEN, 9, 0x80),
-    ROWS(0x10071880, K_UNTIL_WRITTEN, 3, 0x80),
-    ROW(0x20050080, K_UNTIL_WRITTEN),
-    ROW(0x20050500, K_UNTIL_WRITTEN),
-    ROW(0x20050a80, K_UNTIL_WRITTEN),
-    ROWS(0x20052060, K_UNTIL_WRITTEN, 3, 8),
-    ROW(0x20060080, K_UNTIL_WRITTEN),
-    ROW(0x20060480, K_UNTIL_WRITTEN),
-    ROWS(0x20060608, K_UNTIL_WRITTEN, 2, 0x80),
-    ROW(0x20060788, K_UNTIL_WRITTEN),
-    ROWS(0x30000080, K_UNTIL_WRITTEN, 2, 0x100),
-    ROWS(0x30000200, K_UNTIL_WRITTEN, 2, 0x80),
-    ROWS(0x50000048, K_UNTIL_WRITTEN, 3, 8),
-    ROWS(0x50002048, K_UNTIL_WRITTEN, 3, 8),
-    ROWS(0x50031110, K_UNTIL_WRITTEN, 7, 0x10),
-    ROWS(0x50031280, K_UNTIL_WRITTEN, 2, 0x10),
-    ROWS(0x500312c0, K_UNTIL_WRITTEN, 2, 0x10),
-    ROWS(0x50031300, K_UNTIL_WRITTEN, 6, 0x10),
-    ROWS(0x50031360, K_UNTIL_WRITTEN, 4, 0x10),
-    ROWS(0x500315c0, K_UNTIL_WRITTEN, 2, 0x10),
-    ROWS(0x50031700, K_UNTIL_WRITTEN, 2, 0x10),
-    ROWS(0x500317d0, K_UNTIL_WRITTEN, 3, 0x10),
-    ROWS(0x50031800, K_UNTIL_WRITTEN, 4, 0x10),
-    ROWS(0x50031900, K_UNTIL_WRITTEN, 8, 0x10),
-    ROWS(0x500319c0, K_UNTIL_WRITTEN, 4, 0x10),
-    ROWS(0x50031a00, K_UNTIL_WRITTEN, 4, 0x10),
-    ROWS(0x50031b40, K_UNTIL_WRITTEN, 4, 0x10),
-    ROWS(0x50031bc0, K_UNTIL_WRITTEN, 4, 0x10),
-    ROW(0x50040008, K_UNTIL_WRITTEN),
-    ROW(0x50040028, K_UNTIL_WRITTEN),
-    ROW(0x50040040, K_UNTIL_WRITTEN),
-    ROWS(0x50040060, K_UNTIL_WRITTEN, 3, 0x10),
-    ROWS(0x500400a0, K_UNTIL_WRITTEN, 4, 0x10),
-    ROWS(0x500400f0, K_UNTIL_WRITTEN, 9, 0x10),
-    ROWS(0x50040208, K_UNTIL_WRITTEN, 4, 0x10),
-    ROWS(0x50040240, K_UNTIL_WRITTEN, 4, 0x10),
-    ROWS(0x50040308, K_UNTIL_WRITTEN, 2, 0x20),
-    ROWS(0x50040340, K_UNTIL_WRITTEN, 2, 0x20),
-    ROWS(0x50040408, K_UNTIL_WRITTEN, 4, 0x10),
-    ROWS(0x50040440, K_UNTIL_WRITTEN, 4, 0x10),
-    ROWS(0x50040508, K_UNTIL_WRITTEN, 4, 0x10),
-    ROWS(0x50040540, K_UNTIL_WRITTEN, 6, 0x10),
-    ROWS(0x50040608, K_UNTIL_WRITTEN, 4, 0x10),
-    ROWS(0x50040640, K_UNTIL_WRITTEN, 6, 0x10),
-
     /*
      * The five routing units' local and global tables and override word,
      * and the words the table writer read-modify-writes after them.
@@ -220,7 +215,8 @@ static const Shub2Row shub2_rows[] = {
     ROWS(0x50028000, K_STORE, SHUB2_ROUTE_WORDS, 8),
     ROWS(0x50030520, K_STORE, 2, 0x200),
     ROW(0x10068300, K_STORE),
-    ROW(0x10068200, K_UNTIL_WRITTEN),
+
+#include "sgi-shub2-regs.c.inc"
 };
 
 /* First storage slot of each row that has storage. */
@@ -233,7 +229,7 @@ static unsigned shub2_row_count(const Shub2Row *row)
 
 static bool shub2_has_slots(const Shub2Row *row)
 {
-    return row->kind == K_STORE || row->kind == K_UNTIL_WRITTEN;
+    return row->kind == K_STORE || row->kind == K_NAMED;
 }
 
 static void shub2_assign_slots(void)
@@ -270,13 +266,9 @@ static void shub2_note(const char *what, hwaddr offset, uint64_t value)
                   " value 0x%" PRIx64 "\n", what, offset, value);
 }
 
-/* No row at @offset is a decode error; a width or direction it lacks is not. */
-static MemTxResult shub2_decode(hwaddr offset, unsigned size, bool write,
-                                uint64_t value, const Shub2Row **row,
-                                unsigned *slot, unsigned *n)
+static const Shub2Row *shub2_find(hwaddr offset, unsigned *slot, unsigned *n)
 {
-    *row = NULL;
-    for (unsigned i = 0; i < ARRAY_SIZE(shub2_rows) && !*row; i++) {
+    for (unsigned i = 0; i < ARRAY_SIZE(shub2_rows); i++) {
         const Shub2Row *r = &shub2_rows[i];
         hwaddr d = offset - r->offset;
 
@@ -285,11 +277,32 @@ static MemTxResult shub2_decode(hwaddr offset, unsigned size, bool write,
         }
         if (shub2_row_count(r) == 1 ? d == 0 :
             (d % r->stride == 0 && d / r->stride < r->count)) {
-            *row = r;
             *n = shub2_row_count(r) == 1 ? 0 : d / r->stride;
             *slot = shub2_slot_base[i] + *n;
+            return r;
         }
     }
+    return NULL;
+}
+
+/* The storage slot of the register the alias row @row at @offset names. */
+static unsigned shub2_alias_slot(const Shub2Row *row, hwaddr offset)
+{
+    unsigned slot = 0, n;
+    const Shub2Row *base = shub2_find(row->kind == K_ALIAS_80 ? offset + 0x80 :
+                                                                offset - 8,
+                                      &slot, &n);
+
+    g_assert(base && shub2_has_slots(base));
+    return slot;
+}
+
+/* No row at @offset is a decode error; a width or direction it lacks is not. */
+static MemTxResult shub2_decode(hwaddr offset, unsigned size, bool write,
+                                uint64_t value, const Shub2Row **row,
+                                unsigned *slot, unsigned *n)
+{
+    *row = shub2_find(offset, slot, n);
     if (!*row) {
         return shub2_refuse(offset, size, write, value,
                             "register not modelled", MEMTX_DECODE_ERROR);
@@ -303,9 +316,17 @@ static MemTxResult shub2_decode(hwaddr offset, unsigned size, bool write,
             shub2_refuse(offset, size, write, value,
                          "progress stores are 16 bits wide", MEMTX_ERROR);
     }
+    if ((*row)->kind == K_LBI_CTL || (*row)->kind == K_LBI_STATUS) {
+        if (size != 1) {
+            return shub2_refuse(offset, size, write, value,
+                                "register is 8 bits wide", MEMTX_ERROR);
+        }
+        return !write || (*row)->kind == K_LBI_CTL ? MEMTX_OK :
+            shub2_refuse(offset, size, write, value,
+                         "register is read-only", MEMTX_ERROR);
+    }
     if (!write && ((*row)->kind == K_ELECT_ALIAS ||
                    (*row)->kind == K_LOCK_RELEASE ||
-                   (*row)->kind == K_EVENT_CLEAR ||
                    (*row)->kind == K_L1_TX_DATA)) {
         return shub2_refuse(offset, size, write, value,
                             "register is not readable", MEMTX_ERROR);
@@ -318,6 +339,8 @@ static MemTxResult shub2_decode(hwaddr offset, unsigned size, bool write,
     if (write && ((*row)->kind <= K_PROCESSOR_TYPE ||
                   (*row)->kind == K_PROGRESS_COPY ||
                   (*row)->kind == K_EVENT ||
+                  (*row)->kind == K_SCRATCH_ALIAS ||
+                  (*row)->kind == K_BTE_STAT ||
                   (*row)->kind == K_LOCK_TAKE ||
                   (*row)->kind == K_L1_TX_STATUS ||
                   (*row)->kind == K_L1_RX_DATA ||
@@ -399,6 +422,120 @@ static void shub2_l1_release(SGIShub2State *s)
     }
 }
 
+/*
+ * Raise a vector, or an INIT, on this node's processor whose id the message
+ * names. A message for another node arrives in that node's own window.
+ */
+static MemTxResult shub2_ipi(SGIShub2State *s, hwaddr offset, uint64_t msg)
+{
+    unsigned type = extract64(msg, 0, 3);
+    unsigned pid = extract64(msg, 4, 16);
+    unsigned vector = extract64(msg, 52, 8);
+    CPUState *cs = NULL;
+
+    for (unsigned i = 0; i < ARRAY_SIZE(s->slice_cpu); i++) {
+        if (s->slice_cpu[i] && ia64_cpu_sapic_id(s->slice_cpu[i]) == pid) {
+            cs = s->slice_cpu[i];
+        }
+    }
+    if (!cs) {
+        return shub2_refuse(offset, 8, true, msg, "no processor with that id",
+                            MEMTX_ERROR);
+    }
+    if (type == SHUB2_IPI_TYPE_INIT) {
+        ia64_sapic_set_init(cs, 0);
+    } else if (type == 0 && (vector == 0 || vector == 2 || vector > 15)) {
+        ia64_sapic_set_irq(cs, vector);
+    } else {
+        return shub2_refuse(offset, 8, true, msg, "interrupt type or vector",
+                            MEMTX_ERROR);
+    }
+    s->event |= SHUB2_EVENT_IPI_INT;
+    return MEMTX_OK;
+}
+
+/*
+ * An engine address names the NASID from bit 40, a quarter of the node's
+ * memory in bits 37:36 and the offset in it below, whatever the address mode.
+ */
+static bool shub2_bte_phys(SGIShub2State *s, uint64_t addr, hwaddr *phys)
+{
+    unsigned quarter = 36 - s->address_mode;
+
+    if (addr & (MAKE_64BIT_MASK(38, 2) |
+                (MAKE_64BIT_MASK(0, 36) & ~MAKE_64BIT_MASK(0, quarter)))) {
+        return false;
+    }
+    *phys = extract64(addr, 40, 14) << (SHUB2_NASID_SHIFT_BASE -
+                                        s->address_mode) |
+            3ULL << (quarter + 2) | extract64(addr, 36, 2) << quarter |
+            extract64(addr, 0, quarter);
+    return true;
+}
+
+/* Copy or fill @len bytes, in 4 KiB chunks; false if any reached no memory. */
+static bool shub2_bte_move(SGIShub2State *s, unsigned n, uint64_t len,
+                           bool fill)
+{
+    uint8_t buf[4096] = { 0 };
+    hwaddr src = 0, dst;
+
+    if (!shub2_bte_phys(s, s->bte[n].addr[1], &dst) ||
+        (!fill && !shub2_bte_phys(s, s->bte[n].addr[0], &src))) {
+        return false;
+    }
+    for (uint64_t done = 0; done < len; done += sizeof(buf)) {
+        uint64_t chunk = MIN(len - done, sizeof(buf));
+
+        if ((!fill && address_space_read(&s->dma_as, src + done,
+                                         MEMTXATTRS_UNSPECIFIED, buf, chunk)) ||
+            address_space_write(&s->dma_as, dst + done,
+                                MEMTXATTRS_UNSPECIFIED, buf, chunk)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/*
+ * A control write with the busy bit runs the whole transfer, under the BQL;
+ * the length field bounds it to under 8 MiB. The status it leaves, which the
+ * notification line gets too, has no busy bit and no length left. A failure
+ * sets the error bit; the code hardware gives with it is not known.
+ */
+static void shub2_bte_control(SGIShub2State *s, unsigned n, uint64_t value)
+{
+    uint64_t len = (value & SHUB2_BTE_LENGTH_MASK) << SHUB2_BTE_LINE_SHIFT;
+    hwaddr notify;
+    uint64_t line;
+    bool ok;
+
+    s->bte[n].csr = value;
+    if (!(value & SHUB2_BTE_BUSY)) {
+        return;
+    }
+    ok = s->dma_mr && !(value & SHUB2_BTE_PIO_MODES) &&
+         shub2_bte_move(s, n, len, value & SHUB2_BTE_ZEROFILL);
+    s->bte[n].csr &= ~(SHUB2_BTE_BUSY | SHUB2_BTE_LENGTH_MASK |
+                       SHUB2_BTE_ERROR);
+    s->bte[n].csr |= ok ? 0 : SHUB2_BTE_ERROR;
+    if (value & SHUB2_BTE_NOTIFY) {
+        line = cpu_to_le64(s->bte[n].csr);
+        if (!s->dma_mr || !shub2_bte_phys(s, s->bte[n].addr[2], &notify) ||
+            address_space_write(&s->dma_as, notify, MEMTXATTRS_UNSPECIFIED,
+                                &line, sizeof(line))) {
+            s->bte[n].csr |= SHUB2_BTE_ERROR;
+        }
+    }
+    if (s->bte[n].csr & SHUB2_BTE_ERROR) {
+        qemu_log_mask(LOG_GUEST_ERROR, "sgi-shub2: transfer engine %u failed: "
+                      "control 0x%" PRIx64 " source 0x%" PRIx64
+                      " destination 0x%" PRIx64 " notify 0x%" PRIx64 "\n", n,
+                      value, s->bte[n].addr[0], s->bte[n].addr[1],
+                      s->bte[n].addr[2]);
+    }
+}
+
 unsigned sgi_shub2_nasid(SGIShub2State *s)
 {
     return extract64(s->node_word, SHUB2_NODE_WORD_NASID_SHIFT,
@@ -438,6 +575,7 @@ static MemTxResult shub2_read(void *opaque, hwaddr offset, uint64_t *data,
         break;
     case K_SLICE:
         *data = (s->slice_cpu[0] ? 1 : 0) | (s->slice_cpu[1] ? 2 : 0);
+        *data |= *data ? SHUB2_SLICE_WORD_CPUS_READY : 0;
         break;
     case K_ADDRESS_MODE:
         *data = s->address_mode;
@@ -445,14 +583,41 @@ static MemTxResult shub2_read(void *opaque, hwaddr offset, uint64_t *data,
     case K_NODE:
         *data = s->node_word;
         break;
-    case K_UNTIL_WRITTEN:
+    case K_ALIAS:
+    case K_ALIAS_80:
+    case K_SCRATCH_ALIAS:
+        *data = s->store[shub2_alias_slot(row, offset)];
+        break;
+    case K_NAMED:
         if (!s->store_valid[slot]) {
-            return shub2_refuse(offset, size, false, 0,
-                                "register not written yet", MEMTX_ERROR);
+            qemu_log_mask(LOG_UNIMP, "sgi-shub2: read of 0x%" HWADDR_PRIx
+                          " before any write: its reset value is not known\n",
+                          offset);
         }
         /* fall through */
     case K_STORE:
         *data = s->store[slot];
+        break;
+    case K_EVENT_OCCURRED:
+        *data = s->event;
+        break;
+    case K_EVENT_CLEAR:
+        *data = n ? 0 : s->event;
+        break;
+    case K_PIO_WRITE_STATUS:
+    case K_PIO_WRITE_STATUS_ALIAS:
+        *data = SHUB2_PIO_WRITES_OK;
+        break;
+    case K_BTE_CSR:
+        *data = s->bte[n].csr;
+        break;
+    case K_BTE_ADDR:
+        *data = s->bte[n].addr[extract64(offset, 7, 2) - 1];
+        break;
+    case K_BTE_STAT:
+        for (unsigned i = 0; i < SGI_SHUB2_BTES; i++) {
+            *data |= s->bte[i].csr & SHUB2_BTE_ERROR ? 2ULL << (8 * i) : 0;
+        }
         break;
     case K_RTC_CTL:
         *data = s->rtc_ctl;
@@ -468,6 +633,13 @@ static MemTxResult shub2_read(void *opaque, hwaddr offset, uint64_t *data,
         *data = s->lock[n];
         s->lock[n] = 1;
         break;
+    case K_MMRBIST_CTL:
+        *data = s->mbist_ctl;
+        break;
+    case K_LBI_CTL:
+        *data = s->lbi_ctl;
+        break;
+    case K_LBI_STATUS:      /* word-writable flash, no error */
     case K_L1_TX_STATUS:    /* never busy: a word goes out at once */
     case K_RACK_SLOT:
     case K_PROCESSOR_TYPE:
@@ -513,9 +685,34 @@ static MemTxResult shub2_write(void *opaque, hwaddr offset, uint64_t value,
         shub2_global_remap(s);
         break;
     case K_STORE:
-    case K_UNTIL_WRITTEN:
+    case K_NAMED:
         s->store[slot] = value;
         s->store_valid[slot] = true;
+        break;
+    case K_ALIAS:
+    case K_ALIAS_80:
+        s->store[shub2_alias_slot(row, offset)] &= ~value;
+        break;
+    case K_EVENT_OCCURRED:
+        /* As on SHub 1, a one sets a pending bit; the alias clears it. */
+        s->event |= value;
+        break;
+    case K_IPI_INT:
+        /* A message without the send bit has no documented effect. */
+        if (!(value & SHUB2_IPI_INT_SEND)) {
+            return shub2_refuse(offset, size, true, value, "send bit clear",
+                                MEMTX_ERROR);
+        }
+        return shub2_ipi(s, offset, value);
+    case K_PIO_WRITE_STATUS:
+    case K_PIO_WRITE_STATUS_ALIAS:
+        break;      /* no error bit is ever set, so there is none to clear */
+    case K_BTE_CSR:
+        shub2_bte_control(s, n, value);
+        break;
+    case K_BTE_ADDR:
+        s->bte[n].addr[extract64(offset, 7, 2) - 1] = value &
+                                                      SHUB2_BTE_ADDR_MASK;
         break;
     case K_RTC_CTL:
         /* Keep the count continuous across a period or enable change. */
@@ -548,10 +745,22 @@ static MemTxResult shub2_write(void *opaque, hwaddr offset, uint64_t value,
         shub2_note("progress", offset, value);
         break;
     case K_EVENT_CLEAR:
+        s->event &= n ? s->event : ~value;
         shub2_note("event clear", offset, value);
         break;
     case K_L1_TX_DATA:
         shub2_l1_send(s, value);
+        break;
+    case K_MMRBIST_CTL:
+        /*
+         * Every run completes at once and passes, as SHub 1's do: hardware
+         * clears the go and reset bits, and no DRAM is modelled to fail.
+         */
+        s->mbist_ctl = (value & ~(SHUB2_MMRBIST_GO | SHUB2_MMRBIST_FAIL |
+                                  SHUB2_MMRBIST_RESET)) | SHUB2_MMRBIST_IDLE;
+        break;
+    case K_LBI_CTL:
+        s->lbi_ctl = value;
         break;
     case K_L1_RX_STATUS:
         /* Only the release is known: a write of 0 takes the word. */
@@ -575,6 +784,45 @@ static const MemoryRegionOps shub2_ops = {
     .impl = { .min_access_size = 1, .max_access_size = 8, .unaligned = true },
 };
 
+static uint64_t shub2_flash_read(void *opaque, hwaddr offset, unsigned size)
+{
+    /* The region stays in ROM mode, so its reads never come here. */
+    g_assert_not_reached();
+}
+
+/*
+ * The firmware stores data words, and 0xffff to erase, with no command
+ * cycles, between setting and clearing the control byte's bit 0.
+ */
+static MemTxResult shub2_flash_write(void *opaque, hwaddr offset,
+                                     uint64_t value, unsigned size,
+                                     MemTxAttrs attrs)
+{
+    SGIShub2State *s = opaque;
+
+    if (!(s->lbi_ctl & SHUB2_LBI_CTL_WRITE_ENABLE)) {
+        return shub2_refuse(SGI_SHUB2_FLASH_BASE + offset, size, true, value,
+                            "the flash is not write-enabled", MEMTX_ERROR);
+    }
+    stn_le_p((uint8_t *)memory_region_get_ram_ptr(&s->flash) + offset, size,
+             value);
+    memory_region_flush_rom_device(&s->flash, offset, size);
+    return MEMTX_OK;
+}
+
+static const MemoryRegionOps shub2_flash_ops = {
+    .read = shub2_flash_read,
+    .write_with_attrs = shub2_flash_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 8 },
+    .impl = { .min_access_size = 1, .max_access_size = 8 },
+};
+
+MemoryRegion *sgi_shub2_flash(SGIShub2State *s)
+{
+    return &s->flash;
+}
+
 static void shub2_reset_hold(Object *obj, ResetType type)
 {
     SGIShub2State *s = SGI_SHUB2(obj);
@@ -588,6 +836,10 @@ static void shub2_reset_hold(Object *obj, ResetType type)
     s->rtc_ctl = 0;
     s->rtc_base_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     s->rtc_base_count = 0;
+    s->mbist_ctl = SHUB2_MMRBIST_IDLE;
+    s->lbi_ctl = 0;
+    s->event = 0;
+    memset(s->bte, 0, sizeof(s->bte));
     s->l1_rx_len = 0;
     s->l1_rx_word = 0;
     s->l1_rx_full = false;
@@ -599,11 +851,33 @@ static void shub2_reset_hold(Object *obj, ResetType type)
 static void shub2_realize(DeviceState *dev, Error **errp)
 {
     SGIShub2State *s = SGI_SHUB2(dev);
+    /* The path tells each node's flash from the others'. */
+    g_autofree char *path = object_get_canonical_path(OBJECT(dev));
+    g_autofree char *flash = g_strdup_printf("%s/flash", path);
 
     if (s->address_mode > 4) {
         error_setg(errp, "sgi-shub2: address-mode %u is above 4",
                    s->address_mode);
         return;
+    }
+    if (!memory_region_init_rom_device(&s->flash, OBJECT(dev),
+                                       &shub2_flash_ops, s, flash,
+                                       SGI_SHUB2_FLASH_SIZE, errp)) {
+        return;
+    }
+    memset(memory_region_get_ram_ptr(&s->flash), 0xff, SGI_SHUB2_FLASH_SIZE);
+    memory_region_init_alias(&s->flash_local, OBJECT(dev),
+                             "sgi-shub2.flash.local", &s->flash, 0,
+                             SGI_SHUB2_FLASH_SIZE);
+    memory_region_add_subregion(&s->local_mmr, SGI_SHUB2_FLASH_BASE,
+                                &s->flash_local);
+    memory_region_init_alias(&s->flash_global, OBJECT(dev),
+                             "sgi-shub2.flash.global", &s->flash, 0,
+                             SGI_SHUB2_FLASH_SIZE);
+    memory_region_add_subregion(&s->global_mmr, SGI_SHUB2_FLASH_BASE,
+                                &s->flash_global);
+    if (s->dma_mr) {
+        address_space_init(&s->dma_as, s->dma_mr, "sgi-shub2.dma");
     }
     qemu_chr_fe_set_handlers(&s->l1_chr, shub2_l1_can_read, shub2_l1_receive,
                              NULL, NULL, s, NULL, true);
@@ -622,6 +896,15 @@ static void shub2_init(Object *obj)
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->global_mmr);
 }
 
+static void shub2_finalize(Object *obj)
+{
+    SGIShub2State *s = SGI_SHUB2(obj);
+
+    if (s->dma_as.root) {
+        address_space_destroy(&s->dma_as);
+    }
+}
+
 #define SHUB2_SLICE_CPU(n) \
     DEFINE_PROP_LINK("slice" #n "-cpu", SGIShub2State, slice_cpu[n], \
                      TYPE_CPU, CPUState *)
@@ -631,6 +914,9 @@ static const Property shub2_properties[] = {
     DEFINE_PROP_CHR("chardev", SGIShub2State, l1_chr),
     SHUB2_SLICE_CPU(0),
     SHUB2_SLICE_CPU(1),
+    /* Where the transfer engines reach memory; without it they all fail. */
+    DEFINE_PROP_LINK("dma-memory", SGIShub2State, dma_mr, TYPE_MEMORY_REGION,
+                     MemoryRegion *),
 };
 
 static int shub2_post_load(void *opaque, int version_id)
@@ -644,10 +930,21 @@ static int shub2_post_load(void *opaque, int version_id)
     return 0;
 }
 
+static const VMStateDescription shub2_bte_vmstate = {
+    .name = "sgi-shub2/bte",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT64(csr, SGIShub2Bte),
+        VMSTATE_UINT64_ARRAY(addr, SGIShub2Bte, 3),
+        VMSTATE_END_OF_LIST()
+    },
+};
+
 static const VMStateDescription shub2_vmstate = {
     .name = "sgi-shub2",
-    .version_id = 3,
-    .minimum_version_id = 1,
+    .version_id = 4,
+    .minimum_version_id = 4,
     .post_load = shub2_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT64(node_word, SGIShub2State),
@@ -663,6 +960,11 @@ static const VMStateDescription shub2_vmstate = {
         VMSTATE_UINT32_V(l1_rx_len, SGIShub2State, 3),
         VMSTATE_UINT64_V(l1_rx_word, SGIShub2State, 3),
         VMSTATE_BOOL_V(l1_rx_full, SGIShub2State, 3),
+        VMSTATE_UINT64_V(mbist_ctl, SGIShub2State, 4),
+        VMSTATE_UINT8_V(lbi_ctl, SGIShub2State, 4),
+        VMSTATE_UINT64_V(event, SGIShub2State, 4),
+        VMSTATE_STRUCT_ARRAY(bte, SGIShub2State, SGI_SHUB2_BTES, 4,
+                             shub2_bte_vmstate, SGIShub2Bte),
         VMSTATE_END_OF_LIST()
     },
 };
@@ -685,6 +987,7 @@ static const TypeInfo shub2_type = {
     .parent = TYPE_SYS_BUS_DEVICE,
     .instance_size = sizeof(SGIShub2State),
     .instance_init = shub2_init,
+    .instance_finalize = shub2_finalize,
     .class_init = shub2_class_init,
 };
 

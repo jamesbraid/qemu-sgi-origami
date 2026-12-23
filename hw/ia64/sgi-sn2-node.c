@@ -363,45 +363,27 @@ static bool sn2_node_add_flash(SGISN2NodeState *s, Error **errp)
     return true;
 }
 
-static MemTxResult sn2_node_reset_rom_write(void *opaque, hwaddr addr,
-                                            uint64_t data, unsigned size,
-                                            MemTxAttrs attrs)
-{
-    qemu_log_mask(LOG_UNIMP, "sgi-sn2-node: write of %u bytes at offset 0x%"
-                  HWADDR_PRIx " of the reset window refused: the SHub 2 has "
-                  "no writable flash\n", size, addr);
-    return MEMTX_ERROR;
-}
-
-static const MemoryRegionOps sn2_node_reset_rom_ops = {
-    .write_with_attrs = sn2_node_reset_rom_write,
-    .endianness = DEVICE_LITTLE_ENDIAN,
-    .valid = { .min_access_size = 1, .max_access_size = 8, .unaligned = true },
-};
-
-/* A SHub 2 has no flash device yet: the window is the image, erased past it. */
+/* The reset window is the top of the SHub 2's flash: image, erased past it. */
 static bool sn2_node_add_reset_rom(SGISN2NodeState *s, Error **errp)
 {
     const SGISN2Generation *gen = sn2_node_generation(s);
     g_autofree char *name = g_strdup_printf("sgi-sn2-node%u.flash.reset",
                                             s->index);
-    uint8_t *rom;
+    MemoryRegion *flash = sgi_shub2_flash(&s->shub2);
+    uint8_t *array = memory_region_get_ram_ptr(flash);
 
+    QEMU_BUILD_BUG_ON(SGI_SHUB2_FLASH_IMAGE + 12 * MiB != SGI_SHUB2_FLASH_SIZE);
     if (s->prom_image_len > gen->flash_size) {
         error_setg(errp, "sgi-sn2-node: the firmware image does not fit the "
                    "%" PRIu64 " MiB reset window", gen->flash_size / MiB);
         return false;
     }
-    if (!memory_region_init_rom_device(&s->flash_reset, OBJECT(s),
-                                       &sn2_node_reset_rom_ops, s, name,
-                                       gen->flash_size, errp)) {
-        return false;
-    }
-    rom = memory_region_get_ram_ptr(&s->flash_reset);
-    memset(rom, 0xff, gen->flash_size);
     if (s->prom_image_len) {
-        memcpy(rom, s->prom_image, s->prom_image_len);
+        memcpy(array + SGI_SHUB2_FLASH_IMAGE, s->prom_image,
+               s->prom_image_len);
     }
+    memory_region_init_alias(&s->flash_reset, OBJECT(s), name, flash,
+                             SGI_SHUB2_FLASH_IMAGE, gen->flash_size);
     memory_region_add_subregion_overlap(&s->cpu_view, gen->flash_base,
                                         &s->flash_reset, 1);
     return true;
@@ -557,6 +539,8 @@ static bool sn2_node_realize_shub2(SGISN2NodeState *s, Error **errp)
     };
     s->map = &s->shub2_map;
     qdev_prop_set_uint8(hub, "address-mode", v);
+    object_property_set_link(OBJECT(hub), "dma-memory", OBJECT(&s->dma_view),
+                             &error_abort);
     if (s->l1) {
         qdev_prop_set_chr(hub, "chardev", sgi_l1_sn2_link_at(s->l1, s->slab));
     }
