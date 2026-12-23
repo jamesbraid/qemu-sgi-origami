@@ -980,10 +980,16 @@ cases:
 A hold also ends when the partner stops, when the held processor has a
 stop request or a deliverable interrupt, or after two seconds of host
 time. Work queued on the held processor runs first and the hold resumes
-behind it. A Hub holds at most one processor at a time, and round-robin
-execution holds nobody. Whether the alive signal has been given is kept
-from reset and migrated. This is host scheduling, not hardware
-behaviour; its cost is listed under :ref:`sgi-hub-limits`.
+behind it. A Hub holds at most one processor at a time. Round-robin
+execution holds only the second processor's match read, by halting it.
+The halt ends at the alive signal, when the first processor is
+disabled, once the first has made as many Hub accesses as the
+firmware's poll budget, or after 60 seconds of virtual time, which
+stops while the VM is stopped. A deliverable interrupt also wakes it,
+by the usual rules for a halted processor. A migration releases it on
+the destination. Whether the alive signal has been given is kept from
+reset and migrated. This is host scheduling, not hardware behaviour;
+its cost is listed under :ref:`sgi-hub-limits`.
 
 .. _sgi-hub-graphics:
 
@@ -1612,7 +1618,10 @@ Model limits
 - The rendezvous assist can delay a multi-threaded guest that polls the
   comparators with their interrupts off by up to two seconds per partner
   write, two seconds when it clears its own post, and two seconds at its
-  match on a second processor whose alive signal never comes.
+  match on a second processor whose alive signal never comes. Under
+  round-robin execution a first processor that runs on without touching
+  the Hub and never signals keeps that second processor halted for 60
+  seconds, where hardware would let it go after 1 ms.
 - Unimplemented offsets read zero and log ``LOG_UNIMP``. A powered-down
   Hub fails every access with a decode error.
 

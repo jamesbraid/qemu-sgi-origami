@@ -1150,6 +1150,8 @@ static bool sgi_hub_cpu_enable_stands(CPUState *cs, run_on_cpu_data data,
     return !!s->pi_cpu_enable[cs->cpu_index - s->cpu_base] == enabled;
 }
 
+static void sgi_hub_rt_partner_stopped(SGIHubState *s, unsigned int slice);
+
 static void sgi_hub_cpu_unhalt(CPUState *cs, run_on_cpu_data data)
 {
     if (sgi_hub_cpu_enable_stands(cs, data, true)) {
@@ -1264,6 +1266,9 @@ void sgi_hub_set_cpu_enable(SGIHubState *s, unsigned int cpu, bool enabled,
 {
     s->pi_cpu_enable[cpu] = enabled;
     sgi_hub_queue_cpu_enable(s, cpu, enabled, synchronous);
+    if (!enabled) {
+        sgi_hub_rt_partner_stopped(s, cpu);
+    }
 }
 
 /*
@@ -1927,9 +1932,33 @@ static void sgi_hub_rt_release(SGIHubState *s, unsigned int slice,
                 qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
         }
         s->pi_rt_hold[slice] = 0;
+        if (cs && s->pi_rt_parked[slice]) {
+            s->pi_rt_parked[slice] = false;
+            async_run_on_cpu(cs, sgi_hub_cpu_unhalt, RUN_ON_CPU_HOST_PTR(s));
+        }
         if (cs) {
             sgi_hub_trace_kick(cs, "rt-hold-release");
             qemu_cpu_kick(cs);
+        }
+    }
+}
+
+/* A halted holder whose partner can no longer run is answered by nobody. */
+static void sgi_hub_rt_partner_stopped(SGIHubState *s, unsigned int slice)
+{
+    if (slice < SGI_HUB_PROCESSORS && s->pi_rt_parked[slice ^ 1]) {
+        sgi_hub_rt_release(s, slice ^ 1, s->pi_rt_hold_kind[slice ^ 1]);
+    }
+}
+
+/* The waiting hold's cap, on a clock that stops while the VM does. */
+static void sgi_hub_rt_park_expire(void *opaque)
+{
+    SGIHubState *s = opaque;
+
+    for (unsigned int n = 0; n < SGI_HUB_PROCESSORS; n++) {
+        if (s->pi_rt_parked[n]) {
+            sgi_hub_rt_release(s, n, s->pi_rt_hold_kind[n]);
         }
     }
 }
@@ -2114,6 +2143,7 @@ static void sgi_hub_rt_mailbox_read(SGIHubState *s, unsigned int owner,
     bool reread;
     SGIHubRTHoldKind kind;
     SGIHubRTHold *hold;
+    bool round_robin;
 
     if (reader < 0 || reader == owner) {
         return;
@@ -2128,9 +2158,10 @@ static void sgi_hub_rt_mailbox_read(SGIHubState *s, unsigned int owner,
     posted = s->pi_rt_compare[reader];
     if (!posted || s->pi_rt_enable[0] || s->pi_rt_enable[1] ||
         s->pi_rt_hold[owner] || !tcg_enabled() ||
-        !qemu_tcg_mttcg_enabled() || !sgi_hub_slice_can_read(s, owner)) {
+        !sgi_hub_slice_can_read(s, owner)) {
         return;
     }
+    round_robin = !qemu_tcg_mttcg_enabled();
     if (s->pi_rt_held_at[reader] == s->pi_rt_writes[owner]) {
         return;
     }
@@ -2141,18 +2172,14 @@ static void sgi_hub_rt_mailbox_read(SGIHubState *s, unsigned int owner,
         }
         kind = SGI_HUB_RT_HOLD_ALIVE;
     } else {
-        if (!reread) {
+        /* Round-robin's slice handoff already serves a missed post. */
+        if (!reread || round_robin) {
             return;
         }
         kind = SGI_HUB_RT_HOLD_POST;
     }
     s->pi_rt_held_at[reader] = s->pi_rt_writes[owner];
-
-    hold = g_new0(SGIHubRTHold, 1);
-    hold->hub = SGI_HUB(object_ref(OBJECT(s)));
-    hold->slice = reader;
-    hold->id = ++s->pi_rt_hold_seq;
-    s->pi_rt_hold[reader] = hold->id;
+    s->pi_rt_hold[reader] = ++s->pi_rt_hold_seq;
     s->pi_rt_hold_kind[reader] = kind;
     if (trace_event_get_state_backends(TRACE_SGI_HUB_RT_HOLD)) {
         trace_sgi_hub_rt_hold(current_cpu->cpu_index,
@@ -2160,8 +2187,27 @@ static void sgi_hub_rt_mailbox_read(SGIHubState *s, unsigned int owner,
                               posted, value, s->cpu_base + owner,
                               qemu_clock_get_ns(QEMU_CLOCK_REALTIME),
                               qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL),
-                              hold->id);
+                              s->pi_rt_hold[reader]);
     }
+
+    /*
+     * One thread runs every processor, so waiting on it would stop the
+     * partner too: halt the reader at its next block instead.
+     */
+    if (round_robin) {
+        s->pi_rt_parked[reader] = true;
+        s->pi_rt_park_accesses = qatomic_read(&s->pi_slice_accesses[owner]);
+        timer_mod(s->pi_rt_park_timer,
+                  qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) +
+                  SGI_HUB_RT_HOLD_CAP_MS);
+        cpu_interrupt(current_cpu, CPU_INTERRUPT_HALT);
+        return;
+    }
+
+    hold = g_new0(SGIHubRTHold, 1);
+    hold->hub = SGI_HUB(object_ref(OBJECT(s)));
+    hold->slice = reader;
+    hold->id = s->pi_rt_hold[reader];
     async_run_on_cpu(current_cpu, sgi_hub_rt_hold, RUN_ON_CPU_HOST_PTR(hold));
 }
 
@@ -2232,6 +2278,7 @@ static void sgi_hub_rt_hold_reset(SGIHubState *s)
             qemu_cpu_kick(cs);
         }
         s->pi_rt_hold[n] = 0;
+        s->pi_rt_parked[n] = false;
         s->pi_rt_seen[n] = false;
         s->pi_rt_writes[n] = 0;
         s->pi_rt_read_at[n] = UINT64_MAX;
@@ -4398,6 +4445,16 @@ static void sgi_hub_count_access(SGIHubState *s)
     if (slice >= 0) {
         qatomic_set(&s->pi_slice_accesses[slice],
                     s->pi_slice_accesses[slice] + 1);
+        /* A round-robin hold gives up on the same budget as a waiting one. */
+        if (unlikely(qatomic_read(&s->pi_rt_parked[slice ^ 1]))) {
+            BQL_LOCK_GUARD();
+            if (s->pi_rt_parked[slice ^ 1] &&
+                s->pi_slice_accesses[slice] - s->pi_rt_park_accesses >=
+                SGI_HUB_RT_HOLD_PARTNER_ACCESSES) {
+                sgi_hub_rt_release(s, slice ^ 1,
+                                   s->pi_rt_hold_kind[slice ^ 1]);
+            }
+        }
     }
 }
 
@@ -5585,6 +5642,8 @@ static void sgi_hub_realize(DeviceState *dev, Error **errp)
                                       &s->rt_line[n]);
     }
     s->prof_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, sgi_hub_prof_expire, s);
+    s->pi_rt_park_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL,
+                                       sgi_hub_rt_park_expire, s);
 
     memory_region_init(&s->bwin, OBJECT(dev), "sgi-hub.bigwin",
                        SGI_HUB_BWIN_TOTAL);
@@ -5764,6 +5823,25 @@ static const VMStateDescription vmstate_sgi_hub_gfx_owed = {
     }
 };
 
+static bool sgi_hub_rt_parked_needed(void *opaque)
+{
+    SGIHubState *s = opaque;
+
+    return s->pi_rt_parked[0] || s->pi_rt_parked[1];
+}
+
+/* Names the halted processor, which the processor's own state cannot. */
+static const VMStateDescription vmstate_sgi_hub_rt_parked = {
+    .name = "sgi-hub/rt-parked",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = sgi_hub_rt_parked_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_BOOL_ARRAY(pi_rt_parked, SGIHubState, SGI_HUB_PROCESSORS),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
 static const VMStateDescription vmstate_sgi_hub = {
     .name = "sgi-hub",
     .version_id = 33,
@@ -5844,6 +5922,7 @@ static const VMStateDescription vmstate_sgi_hub = {
     },
     .subsections = (const VMStateDescription * const []) {
         &vmstate_sgi_hub_gfx_owed,
+        &vmstate_sgi_hub_rt_parked,
         NULL
     }
 };
@@ -5854,6 +5933,15 @@ static int sgi_hub_post_load(void *opaque, int version_id)
     SGIHubState *s = opaque;
     unsigned int n;
 
+    /* A round-robin halt is host scheduling: the destination runs on. */
+    for (n = 0; n < SGI_HUB_PROCESSORS; n++) {
+        if (s->pi_rt_parked[n]) {
+            if (!sgi_hub_cpu(s, n)) {
+                return -EINVAL;
+            }
+            sgi_hub_cpu_unhalt(sgi_hub_cpu(s, n), RUN_ON_CPU_HOST_PTR(s));
+        }
+    }
     sgi_hub_rt_hold_reset(s);
     if (s->ni_port_error & ~NI_PORT_ERROR_MASK) {
         return -EINVAL;
@@ -6057,6 +6145,7 @@ static void sgi_hub_finalize(Object *obj)
         timer_free(s->rt_timer[n]);
     }
     timer_free(s->prof_timer);
+    timer_free(s->pi_rt_park_timer);
     g_free(s->net_peers);
 }
 

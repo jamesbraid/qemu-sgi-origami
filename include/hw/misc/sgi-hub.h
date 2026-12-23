@@ -412,6 +412,10 @@ struct SGIHubState {
     uint64_t pi_slice_accesses[SGI_HUB_PROCESSORS];
     bool pi_rt_withheld_valid[SGI_HUB_PROCESSORS];
     uint64_t pi_rt_withheld[SGI_HUB_PROCESSORS];
+    /* Round-robin holds halt the processor; the partner's count at the halt. */
+    bool pi_rt_parked[SGI_HUB_PROCESSORS];
+    uint64_t pi_rt_park_accesses;
+    QEMUTimer *pi_rt_park_timer;
 
     /*
      * Whether the first processor has given its alive signal since reset.
