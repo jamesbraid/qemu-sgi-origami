@@ -8,10 +8,9 @@
 """Tests for the 64-processor Origin 3800: its memory kit, racks and wiring.
 
 The kit tests read the IP35 assembly layer; the topology tests resolve the
-shipped origin3800-64p composition and its catalogue offering.
+shipped origin3800-64p composition and its catalogue records.
 """
 
-import json
 import pathlib
 import sys
 import unittest
@@ -22,6 +21,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 INPUTS = ROOT / "hw/mips/sgi/models"
 sys.path.insert(0, str(ROOT / "scripts"))
 
+from sgi_model import catalogue
 from sgi_model.model_compile import dimm_pair_layouts
 from sgi_model.model_qemu import render_qemu_inputs
 from sgi_model.model_validation import load_checked_system_model, schema
@@ -63,10 +63,9 @@ class Origin380064pTests(unittest.TestCase):
     def setUpClass(cls):
         cls.model = load_checked_system_model(
             INPUTS / "origin3800-64p.yaml", model_schema=schema(INPUTS))
-        cls.catalogue = json.loads(render_qemu_inputs(INPUTS)[
-            "hw/mips/sgi/sgi-machines.json"])
-        [cls.topology] = [t for t in cls.catalogue["topologies"]
-                          if t["name"] == "origin3800-64p"]
+        cls.topologies = catalogue.parse(
+            render_qemu_inputs(INPUTS))["topologies"]
+        cls.topology = cls.topologies["origin3800-64p"]["build"]
 
     def test_three_racks_are_numbered(self):
         racks = {entry["component"]: entry["number"] for entry in
@@ -123,25 +122,20 @@ class Origin380064pTests(unittest.TestCase):
             {"kind": "node", "index": 0},
             {"kind": "crossbar", "index": 0, "port": 10}])
 
-    def test_offering_defaults_to_16_gib(self):
-        [offering] = [o for o in self.catalogue["offerings"]
-                      if o["topology"] == "origin3800-64p"]
-        self.assertEqual(offering["nodes"], 16)
-        self.assertEqual(offering["smp"], 64)
-        self.assertEqual(offering["memory-per-node-mib"],
-                         {"default": 1024, "accepted": ACCEPTED})
-        self.assertEqual(offering["machine-options"],
-                         "origin3000,topology=origin3800-64p,nodes=16")
+    def test_memory_defaults_to_16_gib(self):
+        described = self.topologies["origin3800-64p"]["describe"]
+        self.assertEqual(described["populations"], [[4] * 16])
+        [processor] = described["processors"]
+        self.assertEqual(processor["memory"],
+                         {"default-mib": 1024, "accepted-mib": ACCEPTED})
 
     def test_one_rack_topologies_default_to_4096(self):
         for name in ONE_RACK:
-            [offering] = [o for o in self.catalogue["offerings"]
-                          if o["topology"] == name]
-            self.assertEqual(offering["memory-per-node-mib"],
-                             {"default": 4096, "accepted": ACCEPTED}, name)
-            [topology] = [t for t in self.catalogue["topologies"]
-                          if t["name"] == name]
-            for module in topology["modules"]:
+            record = self.topologies[name]
+            [processor] = record["describe"]["processors"]
+            self.assertEqual(processor["memory"], {
+                "default-mib": 4096, "accepted-mib": ACCEPTED}, name)
+            for module in record["build"]["modules"]:
                 self.assertNotIn("rack", module)
 
 

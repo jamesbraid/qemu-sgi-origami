@@ -72,7 +72,6 @@ layer:
         provenance: vendor-document
         sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
     machine:
-      name: Altix 350 ring
       model_role: emulation-target
       notes: >-
         A ring of two to eight Altix 350 modules, cabled as the guide's figures
@@ -86,10 +85,7 @@ layer:
         profile: serial
         emulator_constraints: {accepted_bank_sizes_mib: [2048]}
         firmware_payload:
-          argument: -bios
-          path: firmware/snprom-10.54/shub1snprom.bin
           size: '0x600000'
-          sha256: 51ccf9ad830b85ee6c88d6d73d2512322a86454e63db51c57454679283a34617
           read_only: true
           views:
           - {name: reset-window, address: '0xffa00000', payload_offset: '0x0', size: '0x600000'}
@@ -105,15 +101,6 @@ layer:
         - {component: m6-compute-module, number: 6, reason: "Model choice: a distinct number for module 6."}
         - {component: m7-compute-module, number: 7, reason: "Model choice: a distinct number for module 7."}
         - {component: m8-compute-module, number: 8, reason: "Model choice: a distinct number for module 8."}
-      harness:
-        console: l1-uart
-        launch_recipe: ia64
-        prom_dialogue: efi-shell
-        default_cpu_model: madison-1600-3m
-        netboot_adapter: none
-        default_topology: altix350
-        supported_guests: []
-        install_media: [disk-image]
     buses:
       - id: cable-1-0-2-0
         name: NUMAlink cable, module 1 port 0 to module 2 port 0

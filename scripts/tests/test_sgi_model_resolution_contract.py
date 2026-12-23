@@ -656,7 +656,6 @@ class SystemModelResolutionTests(unittest.TestCase):
             }
         })
         self.assertNotIn("nodes", model["machine"])
-        self.assertEqual(model["machine"]["name"], "Origin 300")
         self.assertEqual(model["machine"]["board_ip"], "IP45")
         self.assertEqual(model["population"]["nodes"], 1)
         self.assertEqual(model["population"]["cpus_per_node"], [2])
@@ -4151,21 +4150,6 @@ class CompositionVariantTests(unittest.TestCase):
                                     "has no variant 'four-processor'"):
             _resolver.load_system_model(path, "four-processor")
 
-    def test_only_the_default_variant_carries_product_harness_facts(self):
-        from sgi_model.model_validation import check_schema
-
-        checked = schema(INPUTS)
-        one = _resolver.load_system_model(INPUTS / "tezro.yaml",
-                                          "one-processor")
-        self.assertEqual(check_schema(one, checked), [])
-        self.assertNotIn("netboot_adapter", one["machine"]["harness"])
-        one["machine"]["harness"]["netboot_adapter"] = "bcm5701-ethernet"
-        self.assertNotEqual(check_schema(one, checked), [])
-        default = _resolver.load_system_model(INPUTS / "tezro.yaml")
-        self.assertEqual(check_schema(default, checked), [])
-        del default["machine"]["harness"]["netboot_adapter"]
-        self.assertNotEqual(check_schema(default, checked), [])
-
     def test_a_composition_without_variants_is_its_own_default(self):
         model = _resolver.load_system_model(INPUTS / "origin300.yaml")
         self.assertNotIn("variant", model["composition"])
@@ -4231,18 +4215,6 @@ class CompositionVariantTests(unittest.TestCase):
             with self.subTest(message=message), self.assertRaisesRegex(
                     _resolver.ResolutionError, message):
                 _resolver.load_system_models(self.write(document))
-
-    def test_machine_options_name_the_topology_and_never_a_board(self):
-        from sgi_model.model_emit import _machine_options
-
-        record = {"name": "tezro-ip59", "generation": "SN1", "board": "ip59"}
-        self.assertEqual(_machine_options("tezro", record, 1),
-                         "tezro,topology=tezro-ip59,nodes=1")
-        self.assertEqual(
-            _machine_options("origin300", {"name": "origin300",
-                                           "generation": "SN1"}, 2,
-                             population=(4, 2)),
-            "origin300,topology=origin300,nodes=2,population=4:2")
 
     def test_catalogue_refuses_a_topology_name_two_records_share(self):
         from sgi_model.model_qemu import _check_unique_names

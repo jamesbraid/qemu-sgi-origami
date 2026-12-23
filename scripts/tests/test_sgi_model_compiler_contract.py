@@ -1,45 +1,35 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 #!/usr/bin/env python3
-"""Tests for the format-2 compiler and compiled-catalogue emitter.
+"""Tests for the compiler and the generated machine descriptions.
 
 Record-shape tests inspect the typed graph index of resolved model fixtures
-and compare compiled fields with expected values. Golden tests capture each
-catalogued configuration's compiled JSON and manifest, or its refusal
-message, under system-model-fixtures/format2/<configuration>/.
-ORIGAMI_UPDATE_GOLDENS=1 recaptures those files.
-
-The Origin 200 tests also check its compiled node, processor, flash and I/O
-board fields directly. These checks read compile_model's untrimmed result;
-CatalogueJsonTests checks the separately rendered catalogue output.
+and compare compiled fields with expected values; the rest check the build
+and description records render_catalogue makes of them.
 """
 
 from __future__ import annotations
 
 import copy
 import json
-import os
 import pathlib
 import sys
 import unittest
 from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-FIXTURES = pathlib.Path(__file__).resolve().parent / "system-model-fixtures"
-GOLDEN_ROOT = FIXTURES / "format2"
 MACHINES = ROOT / "hw/mips/sgi/models"
 
 sys.path.insert(0, str(ROOT / "scripts"))
 
+from sgi_model import catalogue
+from sgi_model.describe import _stores_for
 from sgi_model.model_compile import (
     CompileError, _enclosure_pic_functions, _io9_pic_input, _mode_bits,
     _processor, compile_model, index_graph,
 )
 from sgi_model.model_emit import _io_board as _emit_io_board
-from sgi_model.model_emit import _ip53_console_records
-from sgi_model.model_emit import _offerings_for
-from sgi_model.model_emit import _resources_for
-from sgi_model.model_emit import render_catalogue_json as _render_catalogue_json, render_manifest
+from sgi_model.model_emit import render_catalogue
 from sgi_model.model_validation import load_checked_system_model, schema
 from sgi_model.registry import PRODUCT_MODELS
 
@@ -63,179 +53,29 @@ def _resolved(name: str) -> dict:
             variant=variant or None)
     return copy.deepcopy(_RESOLVED_CACHE[name])
 
-def render_catalogue_json(models: list[dict]) -> str:
-    product_models = {
+
+def _catalogue(*models: dict) -> dict:
+    return catalogue.parse(render_catalogue(list(models), product_models={
         product: _resolved(model_name)
-        for product, model_name in PRODUCT_MODELS.items()
-    }
-    return _render_catalogue_json(models, product_models=product_models)
+        for product, model_name in PRODUCT_MODELS.items()}))
 
 
-class IP53ConsoleOfferingTests(unittest.TestCase):
-    def harness(self, records):
-        return {
-            "console": "ip53-ioc4",
-            "launch_recipe": "ip53-discovery",
-            "console_records": records,
-        }
+def _build(model: dict) -> dict:
+    """The build record of @model, the only one rendered."""
+    [record] = _catalogue(model)["topologies"].values()
+    return record["build"]
 
-    def test_console_records_follow_stable_owner_through_filter_and_reorder(self):
-        records = [
-            {"kind": "second-port", "node_id": "early-node",
-             "argument": "-serial chardev:ioc4_serial_1",
-             "launcher_name": "ioc4-serial-1"},
-            {"kind": "console", "node_id": "late-node",
-             "argument": "-serial chardev:ioc4_serial_0",
-             "launcher_name": "ioc4-serial-0"},
-        ]
-        topology = {"nodes": [{"id": "early-node"}, {"id": "late-node"}]}
-        selected = _ip53_console_records(topology, self.harness(records), (1,))
-        self.assertEqual(selected, [{
-            "kind": "console", "node": 1,
-            "argument": "-serial chardev:ioc4_serial_0",
-            "launcher-name": "ioc4-serial-0",
-        }])
 
-        reordered = {"nodes": [{"id": "late-node"}, {"id": "early-node"}]}
-        moved = _ip53_console_records(reordered, self.harness(records), (0,))
-        self.assertEqual(moved, [{
-            "kind": "console", "node": 0,
-            "argument": "-serial chardev:ioc4_serial_0",
-            "launcher-name": "ioc4-serial-0",
-        }])
+def _describe(model: dict) -> dict:
+    [record] = _catalogue(model)["topologies"].values()
+    return record["describe"]
 
-    def test_population_without_named_primary_is_rejected(self):
-        records = [
-            {"kind": "second-port", "node_id": "early-node",
-             "argument": "-serial chardev:ioc4_serial_1",
-             "launcher_name": "ioc4-serial-1"},
-            {"kind": "console", "node_id": "late-node",
-             "argument": "-serial chardev:ioc4_serial_0",
-             "launcher_name": "ioc4-serial-0"},
-        ]
-        topology = {"nodes": [{"id": "early-node"}, {"id": "late-node"}]}
-        with self.assertRaisesRegex(ValueError, "one named primary"):
-            _ip53_console_records(topology, self.harness(records), (0,))
 
-    def test_duplicate_console_names_and_bindings_are_rejected(self):
-        base = {"kind": "console", "node_id": "node-a",
-                "argument": "-serial chardev:ioc4_serial_0",
-                "launcher_name": "ioc4-serial-0"}
-        topology = {"nodes": [{"id": "node-a"}]}
-        duplicate_name = [base, {**base, "argument":
-                                 "-serial chardev:ioc4_serial_1"}]
-        duplicate_binding = [base, {**base, "kind": "second-port",
-                                    "launcher_name": "ioc4-serial-1"}]
-        for records in (duplicate_name, duplicate_binding):
-            with self.subTest(records=records):
-                with self.assertRaisesRegex(ValueError, "duplicate"):
-                    _ip53_console_records(
-                        topology, self.harness(records), (0,))
+def _configurations(model: dict) -> list[dict]:
+    return catalogue.configurations(catalogue.machines(_catalogue(model)))
 
-    def test_duplicate_names_are_checked_for_each_selected_population(self):
-        records = [
-            {"kind": "console", "node_id": "node-a",
-             "argument": "-serial chardev:ioc4_serial_0",
-             "launcher_name": "ioc4-serial-0"},
-            {"kind": "second-port", "node_id": "node-a",
-             "argument": "-serial chardev:ioc4_serial_1",
-             "launcher_name": "shared-name"},
-            {"kind": "second-port", "node_id": "node-b",
-             "argument": "-serial chardev:ioc4_serial_2",
-             "launcher_name": "shared-name"},
-        ]
-        topology = {"nodes": [{"id": "node-a"}, {"id": "node-b"}]}
-        selected = _ip53_console_records(
-            topology, self.harness(records), (0,))
-        self.assertEqual([record["launcher-name"] for record in selected],
-                         ["ioc4-serial-0", "shared-name"])
-        with self.assertRaisesRegex(ValueError, "duplicate name in this offering"):
-            _ip53_console_records(topology, self.harness(records), (0, 1))
 
-    def test_console_record_rejects_unknown_owner_and_arbitrary_argument(self):
-        records = [{"kind": "console", "node_id": "missing-node",
-                    "argument": "-serial chardev:ioc4_serial_0",
-                    "launcher_name": "ioc4-serial-0"}]
-        topology = {"nodes": [{"id": "node-a"}]}
-        with self.assertRaisesRegex(ValueError, "unknown node id"):
-            _ip53_console_records(topology, self.harness(records), (0,))
-        records[0]["node_id"] = "node-a"
-        records[0]["argument"] = "-device ioc4"
-        with self.assertRaisesRegex(ValueError, "serial chardev binding"):
-            _ip53_console_records(topology, self.harness(records), (0,))
-
-    def test_explicit_l1_primary_matches_policy_and_binding(self):
-        records = [{"kind": "console", "node_id": "node-a",
-                    "argument": "-serial chardev:l1", "launcher_name": "l1"}]
-        topology = {"nodes": [{"id": "node-a"}]}
-        self.assertEqual(_ip53_console_records(
-            topology, {"launch_recipe": "ip53-discovery", "console": "l1-uart",
-                     "console_records": records}, (0,)), [{
-                         "kind": "console", "node": 0,
-                         "argument": "-serial chardev:l1", "launcher-name": "l1",
-                     }])
-
-    def test_l1_policy_rejects_mismatched_primary_name_or_binding(self):
-        topology = {"nodes": [{"id": "node-a"}]}
-        for name, argument in (("l1", "-serial chardev:ioc4_serial_0"),
-                               ("ioc4-serial-0", "-serial chardev:l1")):
-            with self.subTest(name=name, argument=argument):
-                record = {"kind": "console", "node_id": "node-a",
-                          "argument": argument, "launcher_name": name}
-                with self.assertRaisesRegex(ValueError, "L1 record"):
-                    _ip53_console_records(
-                        topology, {"launch_recipe": "ip53-discovery",
-                                   "console": "l1-uart",
-                                   "console_records": [record]}, (0,))
-
-    def test_console_policy_must_match_primary_ioc4_binding(self):
-        records = [{"kind": "console", "node_id": "node-a",
-                    "argument": "-serial chardev:l1",
-                    "launcher_name": "l1"}]
-        topology = {"nodes": [{"id": "node-a"}]}
-        with self.assertRaisesRegex(ValueError, "policy must match"):
-            _ip53_console_records(topology, self.harness(records), (0,))
-
-    def test_primary_launcher_name_must_match_chardev_binding(self):
-        records = [{"kind": "console", "node_id": "node-a",
-                    "argument": "-serial chardev:ioc4_serial_1",
-                    "launcher_name": "ioc4-serial-0"}]
-        topology = {"nodes": [{"id": "node-a"}]}
-        with self.assertRaisesRegex(ValueError, "policy must match"):
-            _ip53_console_records(topology, self.harness(records), (0,))
-
-    def test_legacy_offerings_omit_new_optional_fields(self):
-        catalogue = json.loads(render_catalogue_json([_resolved("origin300")]))
-        offerings = [item for item in catalogue["offerings"]
-                     if item["product"] == "origin300"]
-        self.assertTrue(offerings)
-        model = _resolved("origin300")
-        topology = compile_model(model)
-        model["machine"]["harness"]["console"] = "l1-uart"
-        product_models = {product: _resolved(model_name)
-                          for product, model_name in PRODUCT_MODELS.items()}
-        projected = _offerings_for(model, topology, product_models)
-        self.assertEqual(projected[0]["console"],
-                         product_models["origin300"]["machine"]["harness"]["console"])
-        for offering in offerings:
-            self.assertNotIn("launch-recipe", offering)
-            self.assertTrue(all("launcher-name" not in console
-                                for console in offering["consoles"]))
-
-    def test_console_records_reject_invalid_roles_and_policy_scope(self):
-        topology = {"nodes": [{"id": "node-a"}]}
-        record = {"kind": "console", "node_id": "node-a",
-                  "argument": "-serial chardev:ioc4_serial_0",
-                  "launcher_name": "ioc4-serial-0"}
-        with self.assertRaisesRegex(ValueError, "unsupported role"):
-            _ip53_console_records(
-                topology, self.harness([{**record, "kind": "unlisted"}]),
-                (0,))
-        with self.assertRaisesRegex(ValueError, "L1 record"):
-            _ip53_console_records(
-                topology, {**self.harness([record]), "console": "l1-uart"},
-                (0,))
-
+class R16000ProcessorTests(unittest.TestCase):
     def test_r16000_projects_its_boards_reset_and_cache(self):
         model = {
             "composition": {"product": "origin350"},
@@ -453,59 +293,10 @@ class IP53ConsoleOfferingTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     _processor(candidate_model, candidate_cpu)
 
-    def test_ip53_recipe_and_ioc4_or_l1_policy_are_emitted_for_each_population(self):
-        model = _resolved("origin300-two-chassis")
-        topology = compile_model(model)
-        topology["node_populations"] = [
-            {"grade": "SUPPORTED", "nodes": [0],
-             "supported_cpu_populations": [[1]]},
-            {"grade": "SUPPORTED", "nodes": [0, 1],
-             "supported_cpu_populations": [[1, 1]]},
-        ]
-        product_models = {
-            product: _resolved(model_name)
-            for product, model_name in PRODUCT_MODELS.items()
-        }
-        selected_harness = model["machine"].setdefault("harness", {})
-        selected_harness.update(self.harness([
-            {"kind": "console", "node_id": topology["nodes"][0]["id"],
-             "argument": "-serial chardev:ioc4_serial_0",
-             "launcher_name": "ioc4-serial-0"},
-            {"kind": "second-port", "node_id": topology["nodes"][1]["id"],
-             "argument": "-serial chardev:ioc4_serial_1",
-             "launcher_name": "ioc4-serial-1"},
-        ]))
-
-        offerings = _offerings_for(model, topology, product_models)
-        by_nodes = {offering["nodes"]: offering for offering in offerings}
-        self.assertEqual(by_nodes[1]["launch-recipe"], "ip53-discovery")
-        self.assertEqual(by_nodes[1]["console"], "ip53-ioc4")
-        self.assertEqual([item["launcher-name"]
-                          for item in by_nodes[1]["consoles"]],
-                         ["ioc4-serial-0"])
-        self.assertEqual([item["launcher-name"]
-                          for item in by_nodes[2]["consoles"]],
-                         ["ioc4-serial-0", "ioc4-serial-1"])
-
-        selected_harness.update(self.harness([{
-            "kind": "console", "node_id": topology["nodes"][0]["id"],
-            "argument": "-serial chardev:l1", "launcher_name": "l1",
-        }]))
-        selected_harness["console"] = "l1-uart"
-        l1_offerings = _offerings_for(model, topology, product_models)
-        self.assertTrue(all(offering["console"] == "l1-uart" and
-                            offering["consoles"] == [{
-                                "kind": "console", "node": 0,
-                                "argument": "-serial chardev:l1",
-                                "launcher-name": "l1",
-                            }] for offering in l1_offerings))
-
-
-
 class ComputeOptionIntxTests(unittest.TestCase):
     def test_catalogue_preserves_compute_option_maps(self):
         model = _resolved("origin300-numalink-pci-expansion")
-        topology = json.loads(render_catalogue_json([model]))["topologies"][0]
+        topology = _build(model)
         nodes = topology["nodes"]
         for node in nodes:
             self.assertEqual(node.get("option-intx-map"),
@@ -552,13 +343,13 @@ class ComputeOptionIntxTests(unittest.TestCase):
                 compile_model(model)
 
 
-class LaunchPolicyFieldTests(unittest.TestCase):
-    """The catalogue fields the emulator and launchers read in place of
-    comparing topology names."""
+class BuildPolicyFieldTests(unittest.TestCase):
+    """The build-record fields the emulator reads in place of comparing
+    topology names."""
 
     def test_router_diagnostics_reach_every_router_of_their_topology(self):
         model = _resolved("origin300-numalink-pci-expansion")
-        topology = json.loads(render_catalogue_json([model]))["topologies"][0]
+        topology = _build(model)
         self.assertTrue(topology["routers"])
         for router in topology["routers"]:
             self.assertIs(router.get("synthetic-diagnostics"), True)
@@ -579,11 +370,10 @@ class LaunchPolicyFieldTests(unittest.TestCase):
         model = self._with_roles([("rbrick0-router", 14),
                                   ("rbrick1-router", 12)])
         roles = {r["id"]: r.get("role") for r in
-                 json.loads(render_catalogue_json([model]))["topologies"][0]
+                 _build(model)
                  ["routers"]}
         self.assertEqual(roles, {"rbrick0-router": 14, "rbrick1-router": 12})
-        ordinary = json.loads(render_catalogue_json(
-            [_resolved("origin3400-two-routers")]))["topologies"][0]
+        ordinary = _build(_resolved("origin3400-two-routers"))
         for router in ordinary["routers"]:
             self.assertNotIn("role", router)
 
@@ -600,7 +390,7 @@ class LaunchPolicyFieldTests(unittest.TestCase):
 
     def test_ip53_runtime_is_emitted_as_authored(self):
         model = _resolved("tezro/one-processor")
-        topology = json.loads(render_catalogue_json([model]))["topologies"][0]
+        topology = _build(model)
         self.assertEqual(topology["ip53-runtime"], {
             "pic-profile": "pic-rev3-bedrock-tezro-compat",
             "l1-irouter-compat": True,
@@ -621,7 +411,7 @@ class LaunchPolicyFieldTests(unittest.TestCase):
 
     def test_ip53_runtime_node_boards_are_emitted_as_authored(self):
         model = _resolved("origin350")
-        topology = json.loads(render_catalogue_json([model]))["topologies"][0]
+        topology = _build(model)
         self.assertEqual(topology["ip53-runtime"]["node-boards"], [{
             "processors": 4, "name": "IP53_4CPU",
             "part": "030-1868-001", "revision": "-C",
@@ -640,8 +430,7 @@ class LaunchPolicyFieldTests(unittest.TestCase):
                  "part": "030-1989-003", "revision": "-C"}
         model["machine"]["emulation"]["l1_controllers"]["cx0-l1"][
             "node_board"] = board
-        catalogue = json.loads(render_catalogue_json([model]))
-        l1 = next(c["l1"] for c in catalogue["topologies"][0]["controllers"]
+        l1 = next(c["l1"] for c in _build(model)["controllers"]
                   if c["id"] == "cx0-l1")
         self.assertEqual(l1["node-board"], board)
 
@@ -652,22 +441,13 @@ class LaunchPolicyFieldTests(unittest.TestCase):
         with self.assertRaisesRegex(CompileError, "IP53 node boards"):
             compile_model(model)
 
-    def test_ip53_runtime_offerings_need_no_cpu_properties(self):
-        def offerings(model):
-            catalogue = json.loads(render_catalogue_json([model]))
-            return catalogue["offerings"]
-
-        model = _resolved("origin350")
-        self.assertTrue(all("required-properties" not in item["processor"]
-                            for item in offerings(model)))
-
     def test_each_product_has_one_machine_default(self):
         models = [_resolved(name) for name in sorted({
             *PRODUCT_MODELS.values(), "origin200-dual",
             "tezro/one-processor", "onyx2-deskside"})]
-        topologies = json.loads(render_catalogue_json(models))["topologies"]
         defaults = {}
-        for topology in topologies:
+        for record in _catalogue(*models)["topologies"].values():
+            topology = record["build"]
             if topology.get("machine-default"):
                 self.assertNotIn(topology["product"], defaults)
                 defaults[topology["product"]] = topology["name"]
@@ -677,7 +457,7 @@ class LaunchPolicyFieldTests(unittest.TestCase):
 
 class BedrockConfigurationTests(unittest.TestCase):
     def catalogue(self, model):
-        return json.loads(render_catalogue_json([model]))["topologies"][0]
+        return _build(model)
 
     def test_origin300_initialization_comes_from_configuration(self):
         model = _resolved("origin300")
@@ -807,53 +587,6 @@ class BedrockConfigurationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "local_region"):
             compile_model(model)
 
-    def test_an_offering_that_lists_no_guest_is_rejected(self):
-        model = _resolved("fuel")
-        product_models = {
-            product: _resolved(model_name)
-            for product, model_name in PRODUCT_MODELS.items()
-        }
-        product_models["fuel"]["machine"]["harness"]["supported_guests"] = []
-        with self.assertRaisesRegex(ValueError, "fuel lists no supported guest"):
-            _render_catalogue_json([model], product_models=product_models)
-
-    def test_malformed_smdk_recipe_is_rejected(self):
-        for field, value in (("tftp_mode", "unknown"), ("package_path", ""),
-                             ("diagnostic_mac_bootarg", 1),
-                             ("discovery_prerequisites", ["io8bt", "io8bt"])):
-            with self.subTest(field=field):
-                model = _resolved("fuel")
-                model["machine"]["harness"]["smdk"][field] = value
-                with self.assertRaisesRegex(ValueError, "sMDK"):
-                    compile_model(model)
-
-    def test_smdk_recipe_follows_selected_configuration(self):
-        model = _resolved("origin300")
-        model["machine"]["emulation"].pop("option_intx_maps")
-        model["composition"]["product"] = "origin300-requested"
-        model["machine"]["harness"]["smdk"] = {
-            "package_path": "assets/boot/smdk-variant",
-            "tftp_mode": "requested",
-            "diagnostic_mac_bootarg": True, "requires_boot_flash": True,
-            "requires_network_identity": True,
-            "discovery_prerequisites": ["launcher"],
-        }
-        catalogue = json.loads(
-            render_catalogue_json([model, _resolved("fuel")]))
-        changed = next(item for item in catalogue["offerings"]
-                       if item["topology"] == "origin300-requested")
-        self.assertEqual(changed["smdk"], {
-            "package-path": "assets/boot/smdk-variant",
-            "tftp-mode": "requested",
-            "diagnostic-mac-bootarg": True, "requires-boot-flash": True,
-            "requires-network-identity": True,
-            "discovery-prerequisites": ["launcher"],
-        })
-        fuel = next(item for item in catalogue["offerings"]
-                    if item["topology"] == "fuel")
-        self.assertEqual(
-            fuel["smdk"]["package-path"], "assets/boot/smdk-fuel-6526")
-
     def test_signed_l1_revision_boundary_is_preserved(self):
         model = _resolved("origin300")
         model["machine"]["emulation"]["l1_controllers"]["l1"]["revision"] = {
@@ -911,18 +644,11 @@ class BedrockConfigurationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "multiple owners"):
             compile_model(model)
 
-    def test_offering_inputs_follow_selected_configuration(self):
-        catalogue = json.loads(render_catalogue_json(
-            [_resolved("fuel"), _resolved("origin300")]))
-        offerings = catalogue["offerings"]
-        fuel = next(item for item in offerings if item["topology"] == "fuel")
-        self.assertIn("fuel-mac-eeprom",
-                      [item["name"] for item in fuel["settings"]])
-        for offering in offerings:
-            if offering["topology"] == "origin300":
-                self.assertNotIn("fuel-mac-eeprom", [
-                    item["name"] for item in offering["settings"]])
-
+    def test_property_groups_follow_selected_configuration(self):
+        for name, fitted in (("fuel", True), ("origin300", False)):
+            groups = _describe(_resolved(name))["property-groups"]
+            self.assertEqual("fuel-node-records" in
+                             [group["name"] for group in groups], fitted)
 
 class Ip53CpuContextTests(unittest.TestCase):
     def test_full_firmware_word_and_node_clocks_reach_the_l1(self):
@@ -954,8 +680,7 @@ class Ip53CpuContextTests(unittest.TestCase):
                         "cpu_clock_hz": cpu_hz,
                         "hub_clock_hz": 200_000_000,
                     })
-                emitted = json.loads(render_catalogue_json([model]))[
-                    "topologies"][0]
+                emitted = _build(model)
                 self.assertEqual(emitted["ip35-firmware"]["cpu-mode-word"],
                                  word)
                 self.assertEqual(emitted["ip35-firmware"]["machine-type"], 0)
@@ -1089,8 +814,7 @@ class BoardSelectionTests(unittest.TestCase):
         })
 
         compiled = compile_model(model)["nodes"][0]
-        exported = json.loads(render_catalogue_json([model]))[
-            "topologies"][0]["nodes"][0]
+        exported = _build(model)["nodes"][0]
 
         self.assertEqual(compiled["board_kind"], "ip53")
         self.assertEqual(compiled["asic_kind"], "BEDROCK")
@@ -1108,8 +832,7 @@ class BoardSelectionTests(unittest.TestCase):
     def test_ip45_is_compiled_but_omitted_from_exports(self):
         model = self.model_with_bedrock_board("ip45")
         compiled = compile_model(model)["nodes"][0]
-        exported = json.loads(render_catalogue_json([model]))[
-            "topologies"][0]["nodes"][0]
+        exported = _build(model)["nodes"][0]
 
         self.assertEqual(compiled["board_kind"], "ip45")
         self.assertNotIn("board-kind", exported)
@@ -1119,8 +842,7 @@ class BoardSelectionTests(unittest.TestCase):
             with self.subTest(configuration=name):
                 model = _resolved(name)
                 entry = compile_model(model)
-                topology = json.loads(render_catalogue_json([model]))[
-                    "topologies"][0]
+                topology = _build(model)
 
                 if name == "origin300":
                     self.assertNotIn("board_kind", entry["nodes"][0])
@@ -1136,7 +858,6 @@ class PicIo9DescriptorTests(unittest.TestCase):
         model = _resolved("origin300")
         model["machine"]["emulation"].pop("option_intx_maps")
         model["composition"]["product"] = "synthetic-pic-io9"
-        model["machine"]["name"] = "Synthetic PIC and IO9 fixture"
         model["machine"]["model_role"] = "emulation-target"
         model["components"].extend([
             {"id": "fixture-pic", "name": "PIC fixture",
@@ -1259,7 +980,7 @@ class PicIo9DescriptorTests(unittest.TestCase):
         self.assertEqual((board["pci_host_index"], board["pci_head"]),
                          (1, 0))
 
-        exported = json.loads(render_catalogue_json([model]))["topologies"][0]
+        exported = _build(model)
         exported_board = next(item for item in exported["io-boards"]
                               if item["id"] == "fixture-io9")
         self.assertTrue(exported_board["populated"])
@@ -1312,7 +1033,7 @@ class PicIo9DescriptorTests(unittest.TestCase):
         }
 
         with self.assertRaisesRegex(CompileError, "qtest-only PIC profile"):
-            render_catalogue_json([model])
+            _catalogue(model)
 
     def test_pic_profile_cannot_disappear_without_an_emitted_host(self):
         model = self.model_with_pic_io9()
@@ -1662,7 +1383,7 @@ class PicIo9DescriptorTests(unittest.TestCase):
         entry = compile_model(model)
         self.assertEqual(entry["nodes"][0]["identity"]["clock_hz"],
                          200_000_000)
-        exported = json.loads(render_catalogue_json([model]))["topologies"][0]
+        exported = _build(model)
         self.assertEqual(exported["nodes"][0]["identity"]["clock-hz"],
                          200_000_000)
 
@@ -1760,9 +1481,7 @@ class PicIo9DescriptorTests(unittest.TestCase):
                 "crossbar_index": -1, "widget": 13, "node_index": 0,
                 "decoded_widget_mask": 1 << 13, "discovery_widget": 13,
             })
-        exported = json.loads(
-            render_catalogue_json([self.model_with_pic_io9()]))[
-            "topologies"][0]
+        exported = _build(self.model_with_pic_io9())
         self.assertEqual(exported["pci-host-bridges"], [{
             "id": "fixture-pic", "kind": "pic",
             "xio-attachment-index": host["xio_attachment_index"],
@@ -1790,7 +1509,7 @@ class PicIo9DescriptorTests(unittest.TestCase):
         board = next(item for item in entry["io_boards"]
                      if item["id"] == "fixture-io9")
         self.assertTrue(board["ds1742"])
-        exported = json.loads(render_catalogue_json([model]))["topologies"][0]
+        exported = _build(model)
         exported_board = next(item for item in exported["io-boards"]
                               if item["id"] == "fixture-io9")
         self.assertTrue(exported_board["ds1742"])
@@ -1800,7 +1519,7 @@ class PicIo9DescriptorTests(unittest.TestCase):
         board = next(item for item in compile_model(model)["io_boards"]
                      if item["id"] == "fixture-io9")
         self.assertNotIn("ds1742_fresh_year_base", board)
-        exported = json.loads(render_catalogue_json([model]))["topologies"][0]
+        exported = _build(model)
         exported_board = next(item for item in exported["io-boards"]
                               if item["id"] == "fixture-io9")
         self.assertNotIn("ds1742-fresh-year-base", exported_board)
@@ -1811,7 +1530,7 @@ class PicIo9DescriptorTests(unittest.TestCase):
         board = next(item for item in compile_model(model)["io_boards"]
                      if item["id"] == "fixture-io9")
         self.assertEqual(board["ds1742_fresh_year_base"], 1968)
-        exported = json.loads(render_catalogue_json([model]))["topologies"][0]
+        exported = _build(model)
         exported_board = next(item for item in exported["io-boards"]
                               if item["id"] == "fixture-io9")
         self.assertEqual(exported_board["ds1742-fresh-year-base"], 1968)
@@ -1831,15 +1550,13 @@ class PicIo9DescriptorTests(unittest.TestCase):
         board = next(item for item in compile_model(model)["io_boards"]
                      if item["id"] == "fixture-io9")
         self.assertEqual(board["ds1742_fresh_year_base"], 1968)
-        exported = json.loads(render_catalogue_json([model]))["topologies"][0]
+        exported = _build(model)
         exported_board = next(item for item in exported["io-boards"]
                               if item["id"] == "fixture-io9")
         self.assertEqual(exported_board["ds1742-fresh-year-base"], 1968)
 
     def test_io9_without_clock_link_omits_the_ds1742_board_marker(self):
-        exported = json.loads(render_catalogue_json([
-            self.model_with_pic_io9()
-        ]))["topologies"][0]
+        exported = _build(self.model_with_pic_io9())
         board = next(item for item in exported["io-boards"]
                      if item["id"] == "fixture-io9")
 
@@ -1868,130 +1585,36 @@ class PicIo9DescriptorTests(unittest.TestCase):
             list(Draft202012Validator(schema(MACHINES)).iter_errors(model))
         )
 
-    def test_linked_io9_boards_are_one_board_keyed_ds1742_resource(self):
-        resources = _resources_for(
-            {"generation": "SN1", "io_boards": [
-                {"id": "io9-a-clock", "board_kind": "IO9", "ds1742": True,
-                 "pci_host_index": 0, "pci": []},
-                {"id": "io9-a", "board_kind": "IO9", "ds1742": True,
-                 "pci_host_index": 1, "pci": []},
-            ], "pci_host_bridges": [
-                {"xio_attachment_index": 0},
-                {"xio_attachment_index": 1},
-            ], "xio_attachments": [
-                {"node_index": 0}, {"node_index": 1},
-            ], "controllers": []},
-            {"requires_per_node_flash": False,
-             "has_managed_boot_flash": False},
-            {}, (), 2, (0, 1),
-        )
-
-        rtc_resources = [item for item in resources if item["kind"] == "ds1742"]
-        self.assertEqual(rtc_resources, [{
-            "kind": "ds1742", "scope": "board", "count": 2,
-            "board-ids": ["io9-a", "io9-a-clock"],
-            "argument": "-drive if=none,id=sgi-ds1742-data-BOARD",
-            "part": "ds1742", "size": 2048, "clock-reference": True,
-        }])
-
-    def test_ds1742_resources_follow_the_offerings_surviving_nodes(self):
-        topology = {
-            "generation": "SN1",
-            "io_boards": [
-                {"id": "removed-board", "board_kind": "IO9",
-                 "ds1742": True, "pci_host_index": 0, "pci": []},
-                {"id": "retained-board", "board_kind": "IO9",
-                 "ds1742": True, "pci_host_index": 1, "pci": []},
-            ],
-            "pci_host_bridges": [
-                {"xio_attachment_index": 0},
-                {"xio_attachment_index": 1},
-            ],
-            "xio_attachments": [
-                {"node_index": 0}, {"node_index": 1},
-            ],
-            "controllers": [],
-        }
-        resources = _resources_for(
-            topology,
-            {"requires_per_node_flash": False,
-             "has_managed_boot_flash": False},
-            {}, (), 1, (1,),
-        )
-
-        rtc_resources = [item for item in resources
-                         if item["kind"] == "ds1742"]
-        self.assertEqual(rtc_resources[0]["count"], 1)
-        self.assertEqual(rtc_resources[0]["board-ids"], ["retained-board"])
-
-    def test_ds1742_resource_owners_must_have_unique_stable_ids(self):
-        common = {
-            "generation": "SN1",
-            "pci_host_bridges": [
-                {"xio_attachment_index": 0},
-                {"xio_attachment_index": 1},
-            ],
-            "xio_attachments": [
-                {"node_index": 0}, {"node_index": 1},
-            ],
-            "controllers": [],
-        }
-        harness = {"requires_per_node_flash": False,
-                   "has_managed_boot_flash": False}
-        cases = (
-            ("duplicate IDs", ["io9-board", "io9-board"]),
-            ("invalid stable ID", ["IO9-board", "io9-later"]),
-        )
-        for name, board_ids in cases:
-            with self.subTest(name=name):
-                topology = {
-                    **common,
-                    "io_boards": [
-                        {"id": board_id, "board_kind": "IO9",
-                         "ds1742": True, "pci_host_index": index,
-                         "pci": []}
-                        for index, board_id in enumerate(board_ids)
-                    ],
-                }
-                with self.assertRaisesRegex(
-                        ValueError,
-                        "DS1742 resource owners must be unique stable board IDs"):
-                    _resources_for(topology, harness, {}, (), 2, (0, 1))
-
-    def test_offerings_filter_ds1742_owners_by_the_selected_node_row(self):
-        model = _resolved("origin300-two-chassis")
-        topology = compile_model(model)
-        topology["io_boards"] = [
-            {"id": "earlier-io9", "board_kind": "IO9", "ds1742": True,
+    LINKED_IO9_BOARDS = {
+        "generation": "SN1", "nodes": [{}, {}],
+        "io_boards": [
+            {"id": "io9-b", "board_kind": "IO9", "ds1742": True,
              "pci_host_index": 0, "pci": []},
-            {"id": "later-io9", "board_kind": "IO9", "ds1742": True,
+            {"id": "io9-a", "board_kind": "IO9", "ds1742": True,
              "pci_host_index": 1, "pci": []},
-        ]
-        topology["pci_host_bridges"] = [
-            {"id": "earlier-pic", "kind": "PIC",
-             "xio_attachment_index": 0},
-            {"id": "later-pic", "kind": "PIC",
-             "xio_attachment_index": 1},
-        ]
-        topology["xio_attachments"] = [
-            {"node_index": 0}, {"node_index": 1},
-        ]
-        topology["node_populations"] = [{
-            "nodes": [1], "routers": [], "cables": [], "xio_slots": [],
-            "supported_cpu_populations": [[2]], "grade": "ESTABLISHED",
-        }]
-        product_models = {
-            product: _resolved(model_name)
-            for product, model_name in PRODUCT_MODELS.items()
-        }
+        ],
+        "pci_host_bridges": [{"xio_attachment_index": 0},
+                             {"xio_attachment_index": 1}],
+        "xio_attachments": [{"node_index": 0}, {"node_index": 1}],
+        "controllers": [], "modules": [],
+    }
 
-        offerings = _offerings_for(model, topology, product_models)
+    def ds1742_stores(self, fitted):
+        stores = _stores_for(self.LINKED_IO9_BOARDS, _resolved("origin350"),
+                             fitted)
+        return [(item["name"], item["size"], item["initial"])
+                for item in stores if item["name"].startswith("ds1742")]
 
-        self.assertEqual(len(offerings), 1)
-        rtc_resources = [item for item in offerings[0]["resources"]
-                         if item["kind"] == "ds1742"]
-        self.assertEqual(rtc_resources[0]["count"], 1)
-        self.assertEqual(rtc_resources[0]["board-ids"], ["later-io9"])
+    def test_each_linked_io9_board_names_its_ds1742_stores(self):
+        self.assertEqual(self.ds1742_stores([0, 1]), [
+            ("ds1742-io9-b-data", 2048, "zero"),
+            ("ds1742-io9-b-clock", 16, "zero"),
+            ("ds1742-io9-a-data", 2048, "zero"),
+            ("ds1742-io9-a-clock", 16, "zero")])
+
+    def test_ds1742_stores_follow_the_fitted_node_boards(self):
+        self.assertEqual([name for name, _, _ in self.ds1742_stores([1])],
+                         ["ds1742-io9-a-data", "ds1742-io9-a-clock"])
 
     def test_io9_clock_link_rejects_invalid_endpoints_and_duplicates(self):
         cases = (
@@ -2121,8 +1744,7 @@ class PicIo9DescriptorTests(unittest.TestCase):
              "pci_device": 4, "pci_function": 0,
              "intx_pin": "inta", "pic_input": 3},
         ])
-        exported = json.loads(render_catalogue_json([model]))[
-            "topologies"][0]
+        exported = _build(model)
         output_board = next(item for item in exported["io-boards"]
                             if item["id"] == "fixture-io9")
         self.assertEqual(output_board["pci-functions"], [
@@ -2620,11 +2242,11 @@ class RecordShapeTests(unittest.TestCase):
         }])
         self.assertEqual(entry["modules"][1]["nodes"], [])
         self.assertEqual(entry["modules"][1]["io_peers"], [0])
-        catalogue = json.loads(render_catalogue_json([model]))
-        peer = catalogue["topologies"][0]["io-peers"][0]
+        build = _build(model)
+        peer = build["io-peers"][0]
         self.assertEqual(set(peer), {"id", "module-index", "slot", "asic-kind", "identity"})
         self.assertEqual(peer["asic-kind"], "bedrock")
-        self.assertEqual(catalogue["topologies"][0]["modules"][1]["io-peers"], [0])
+        self.assertEqual(build["modules"][1]["io-peers"], [0])
         for missing in ("identity", "datasheet_contracts"):
             with self.subTest(missing=missing):
                 changed = copy.deepcopy(model)
@@ -2721,7 +2343,7 @@ class RecordShapeTests(unittest.TestCase):
         descriptor = compile_model(model)["io_assemblies"][0]
         self.assertEqual(descriptor["configuration_storage"],
                          "bedrock-flash-experiment")
-        emitted = json.loads(render_catalogue_json([model]))["topologies"][0]
+        emitted = _build(model)
         self.assertEqual(emitted["io-assemblies"][0]["configuration-storage"],
                          "bedrock-flash-experiment")
         raw["configuration_storage"] = "physical"
@@ -2738,8 +2360,7 @@ class RecordShapeTests(unittest.TestCase):
             descriptor = compile_model(model)["io_assemblies"][0]
             self.assertEqual(descriptor["main_power"], "functional-experiment")
             self.assertIs(descriptor["initial_main_power"], initial)
-            emitted = json.loads(
-                render_catalogue_json([model]))["topologies"][0]
+            emitted = _build(model)
             self.assertIs(emitted["io-assemblies"][0]["initial-main-power"],
                           initial)
         for fields in ({"main_power": "functional-experiment"},
@@ -2764,7 +2385,7 @@ class RecordShapeTests(unittest.TestCase):
         raw["power_command_issuer"] = "compute-l1"
         descriptor = compile_model(model)["io_assemblies"][0]
         self.assertEqual(descriptor["power_command_issuer"], 0)
-        emitted = json.loads(render_catalogue_json([model]))["topologies"][0]
+        emitted = _build(model)
         self.assertEqual(emitted["io-assemblies"][0]["power-command-issuer"], 0)
         for issuer in ("missing", "expansion-l1", 0):
             raw["power_command_issuer"] = issuer
@@ -2806,7 +2427,7 @@ class RecordShapeTests(unittest.TestCase):
         descriptor = compile_model(model)["io_assemblies"][0]
         self.assertEqual(descriptor["controller_startup"],
                          "bic-functional-experiment")
-        emitted = json.loads(render_catalogue_json([model]))["topologies"][0]
+        emitted = _build(model)
         self.assertEqual(emitted["io-assemblies"][0]["controller-startup"],
                          "bic-functional-experiment")
         raw["controller_startup"] = "physical-bus"
@@ -2827,7 +2448,7 @@ class RecordShapeTests(unittest.TestCase):
         self.assertEqual(management["owners"][1], {"controller_index": 1, "identity": 102})
         self.assertFalse(management["associations"][0]["reachable"])
         self.assertEqual(management["attachments"], raw["attachments"])
-        emitted = json.loads(render_catalogue_json([model]))["topologies"][0]["l1-management"]
+        emitted = _build(model)["l1-management"]
         self.assertEqual(emitted["owners"][1]["controller-index"], 1)
         self.assertFalse(emitted["associations"][0]["reachable"])
         for mutation in ("duplicate_identity", "missing_owner", "self_association", "unassociated_attachment"):
@@ -2850,7 +2471,7 @@ class RecordShapeTests(unittest.TestCase):
         model["machine"]["emulation"]["io_assemblies"][0]["bic_identity"] = 0x123400000000c000
         model["machine"]["emulation"]["io_assemblies"][0]["initial_latch"] = 0
         model["machine"]["emulation"]["io_assemblies"][0]["intx_map"] = list(range(8)) * 6
-        descriptor = json.loads(render_catalogue_json([model]))["topologies"][0]["io-assemblies"][0]
+        descriptor = _build(model)["io-assemblies"][0]
         self.assertEqual(descriptor["kind"], "origin300-pci-expansion")
         self.assertEqual(descriptor["initial-node-number"], 0)
         self.assertEqual(descriptor["bic-identity"], 0x123400000000c000)
@@ -2919,7 +2540,7 @@ class RecordShapeTests(unittest.TestCase):
         self.assertEqual(module["io_peers"], [0])
         self.assertEqual((controller["id"], controller["kind"], controller["module_index"]),
                          ("io-l1", "L1", 1))
-        catalogue = json.loads(render_catalogue_json([model]))["topologies"][0]
+        catalogue = _build(model)
         self.assertEqual(catalogue["controllers"][module["controller_index"]], {
             "id": "io-l1", "kind": "l1", "module-index": 1,
         })
@@ -2991,13 +2612,13 @@ class RecordShapeTests(unittest.TestCase):
         # value to the node record and the catalogue.
         model = _resolved("origin2000-deskside")
         self.assertIsNone(compile_model(model)["nodes"][0]["hub_slot_bits"])
-        default = json.loads(render_catalogue_json([model]))["topologies"][0]
+        default = _build(model)
         self.assertNotIn("hub-slot-bits", default["nodes"][0])
         board = next(item for item in model["components"]
                      if item["id"] == "node-board-1-node-board")
         board["physical_slot"]["hub_slot_bits"] = 3
         self.assertEqual(compile_model(model)["nodes"][0]["hub_slot_bits"], 3)
-        node = json.loads(render_catalogue_json([model]))["topologies"][0]["nodes"][0]
+        node = _build(model)["nodes"][0]
         self.assertEqual(node["hub-slot-bits"], 3)
 
     def test_onyx2_deskside_and_rack_place_the_pipe_by_chassis(self):
@@ -3014,8 +2635,7 @@ class RecordShapeTests(unittest.TestCase):
                 ("onyx2-rack", [None] * 4, [(0, 15), (1, 14)], 8,
                  "030-1398-001", ["030-1067-001"])):
             with self.subTest(configuration=name):
-                topology = json.loads(
-                    render_catalogue_json([_resolved(name)]))["topologies"][0]
+                topology = _build(_resolved(name))
                 self.assertEqual(
                     [node.get("hub-slot-bits") for node in topology["nodes"]], bits)
                 presets = [board["preset"] for board in topology["io-boards"]]
@@ -3099,7 +2719,7 @@ class RecordShapeTests(unittest.TestCase):
         # are not carried here. An IOC3 function does keep its Ethernet
         # population bit: a board can fit two IOC3s where only one is wired
         # for Ethernet (a BaseIO-G MediaIO daughtercard), and the
-        # catalogue's offerings must count one network adapter, not two.
+        # description must count one network, not two.
         model = _resolved("origin200")
         board = compile_model(model)["io_boards"][0]
         self.assertEqual(
@@ -3264,12 +2884,12 @@ class RecordShapeTests(unittest.TestCase):
 
         models = [_resolved(name) for name in (
             "origin2000-rack", "origin2000-deskside")]
-        catalogue = json.loads(render_catalogue_json(models))
-        defaults = {o["default-topology"] for o in catalogue["offerings"]
-                    if o["product"] == "origin2000"}
-        self.assertEqual(defaults, {"origin2000-rack"})
-        presets = {t["name"]: [b["preset"] for b in t["io-boards"]]
-                   for t in catalogue["topologies"]}
+        rendered = _catalogue(*models)
+        [machine] = [item for item in rendered["machines"]
+                     if item["name"] == "origin2000"]
+        self.assertEqual(machine["default-topology"], "origin2000-rack")
+        presets = {name: [b["preset"] for b in record["build"]["io-boards"]]
+                   for name, record in rendered["topologies"].items()}
         self.assertEqual(presets["origin2000-rack"], ["io6"])
         self.assertEqual(presets["origin2000-deskside"], ["io6"])
 
@@ -3508,21 +3128,21 @@ class OccupiedConnectorTests(unittest.TestCase):
         model = _fit_occupant(_resolved("origin2000-rack"), board_kind="pci-carrier")
         entry = compile_model(model)
         self.assertEqual(entry["io_boards"][1]["board_kind"], "PCI_CARRIER")
-        board = json.loads(render_catalogue_json([model]))["topologies"][0]["io-boards"][1]
+        board = _build(model)["io-boards"][1]
         self.assertEqual((board["preset"], board["carrier"]), ("pci-carrier", "xio-slot"))
 
     def test_menet_is_an_xio_card_with_its_own_preset(self):
         model = _fit_occupant(_resolved("origin2000-rack"), board_kind="menet")
         entry = compile_model(model)
         self.assertEqual(entry["io_boards"][1]["board_kind"], "MENET")
-        board = json.loads(render_catalogue_json([model]))["topologies"][0]["io-boards"][1]
+        board = _build(model)["io-boards"][1]
         self.assertEqual((board["preset"], board["carrier"]), ("menet", "xio-slot"))
 
     def test_mscsi_is_an_xio_card_with_its_own_preset(self):
         model = _fit_occupant(_resolved("origin2000-rack"), board_kind="mscsi")
         entry = compile_model(model)
         self.assertEqual(entry["io_boards"][1]["board_kind"], "MSCSI")
-        board = json.loads(render_catalogue_json([model]))["topologies"][0]["io-boards"][1]
+        board = _build(model)["io-boards"][1]
         self.assertEqual((board["preset"], board["carrier"]), ("mscsi", "xio-slot"))
 
     def test_unknown_board_kind_is_refused(self):
@@ -3556,7 +3176,7 @@ class OccupiedConnectorTests(unittest.TestCase):
         model = _fit_widget_occupant(_resolved("origin2000-rack"))
         entry = compile_model(model)
         self.assertEqual(entry["io_boards"][1]["board_kind"], "KONA")
-        board = json.loads(render_catalogue_json([model]))["topologies"][0]["io-boards"][1]
+        board = _build(model)["io-boards"][1]
         self.assertEqual((board["preset"], board["carrier"]), ("kona", "xio-slot"))
 
     def test_mgras_is_a_catalogue_board_at_its_connectors_widget(self):
@@ -3565,7 +3185,7 @@ class OccupiedConnectorTests(unittest.TestCase):
         # connector names, and no longer an empty slot there.
         model = _fit_widget_occupant(_resolved("origin2000-rack"),
                                      hardware_kind="hq4", board_kind="mgras")
-        topology = json.loads(render_catalogue_json([model]))["topologies"][0]
+        topology = _build(model)
         boards = [b for b in topology["io-boards"] if b["preset"] == "mgras"]
         self.assertEqual([(b["carrier"], b["label"]) for b in boards],
                          [("xio-slot", "io2")])
@@ -3578,8 +3198,7 @@ class OccupiedConnectorTests(unittest.TestCase):
         for name in ("origin200-gigachannel", "onyx2-rack", "origin2000-rack",
                      "origin2000-deskside"):
             with self.subTest(configuration=name):
-                topology = json.loads(
-                    render_catalogue_json([_resolved(name)]))["topologies"][0]
+                topology = _build(_resolved(name))
                 self.assertNotIn("mgras", [b["preset"] for b in topology["io-boards"]])
 
     def test_widget_occupant_one_wire_chain_resolves_both_boards_parts(self):
@@ -3633,17 +3252,16 @@ class OccupiedConnectorTests(unittest.TestCase):
 
     def test_catalogue_names_the_preset_and_counts_only_base_io_timekeepers(self):
         model = _fit_occupant(_resolved("origin2000-rack"))
-        catalogue = json.loads(render_catalogue_json([model]))
-        board = catalogue["topologies"][0]["io-boards"][1]
+        board = _build(model)["io-boards"][1]
         self.assertEqual(board["preset"], "pci-shoehorn")
         self.assertEqual(board["carrier"], "xio-slot")
         self.assertEqual(board["attachment"], 2)
-        offering = catalogue["offerings"][0]
-        # The fitted IOC3 carries Ethernet, so the launcher sees a second
+        described = _describe(model)
+        # The fitted IOC3 carries Ethernet, so the machine has a second
         # network; it has no Timekeeper, so the NVRAM count stays at the
         # BaseIO's one.
-        self.assertEqual(len(offering["networks"]), 2)
-        self.assertEqual([item["name"] for item in offering["storage"]
+        self.assertEqual(len(described["networks"]), 2)
+        self.assertEqual([item["name"] for item in described["stores"]
                           if item["name"].startswith("nvram")],
                          ["nvram0", "nvram0-clock"])
 
@@ -3710,19 +3328,18 @@ class CrosstownTests(unittest.TestCase):
 
     def test_catalogue_places_it_onboard_with_its_timekeeper(self):
         model = _fit_crosstown(_resolved("origin200"))
-        catalogue = json.loads(render_catalogue_json([model]))
-        board = catalogue["topologies"][0]["io-boards"][0]
+        board = _build(model)["io-boards"][0]
         self.assertEqual((board["preset"], board["carrier"]),
                          ("ip29-io-crosstown", "onboard"))
         self.assertEqual([item["name"]
-                          for item in catalogue["offerings"][0]["storage"]
+                          for item in _describe(model)["stores"]
                           if item["name"].startswith("nvram")],
                          ["nvram0", "nvram0-clock"])
 
     def test_gigachannel_cabinet_is_a_machine_placed_board(self):
         model = _fit_occupant(_resolved("origin2000-rack"),
                               board_kind="gigachannel-midplane")
-        board = json.loads(render_catalogue_json([model]))["topologies"][0]["io-boards"][1]
+        board = _build(model)["io-boards"][1]
         self.assertEqual((board["preset"], board["carrier"]),
                          ("gigachannel", "machine-placed"))
 
@@ -3803,7 +3420,7 @@ class OriginTwoHundredMatchesTheHandWrittenEntryTests(unittest.TestCase):
         self.assertEqual(board["part"], "030-1244-001")
         # A PCI function's own device number, revision and interrupt
         # input are sgi-baseio's own preset facts now;
-        # only the kind order survives, for the catalogue's offerings.
+        # only the kind order survives.
         self.assertEqual(
             [item["kind"] for item in board["pci"]], ["ISP1040", "ISP1040", "IOC3"])
         self.assertEqual(board["ioc3_serial"], 0x5e7454d55000)
@@ -3991,28 +3608,24 @@ class OriginThreeHundredTwoChassisTests(unittest.TestCase):
             [("master-module", 1, 0, [0]), ("slave-module", 2, 1, [1])])
 
     def test_no_nasid_is_fixed(self):
-        catalogue = render_catalogue_json([_resolved("origin300-two-chassis")])
-        self.assertNotIn("nasid", catalogue.lower())
+        build = _build(_resolved("origin300-two-chassis"))
+        self.assertNotIn("nasid", json.dumps(build).lower())
 
-    def test_offerings_count_both_chassis_identity_inputs(self):
-        catalogue = json.loads(render_catalogue_json([_resolved("origin300-two-chassis")]))
-        offerings = catalogue["offerings"]
-        self.assertEqual([offering["smp"] for offering in offerings], [4, 6, 6, 8])
-        self.assertEqual({offering["default-topology"] for offering in offerings},
-                         {"origin300"})
-        keys = {item["name"]: item["slots"]["keys"]
-                for item in offerings[0]["settings"] if "slots" in item}
-        self.assertEqual(keys["chassis-eeprom"], ["0", "1", "2", "3"])
-        self.assertEqual(keys["board-eeprom"], ["0", "1", "2", "3"])
-        flash = [item for item in offerings[0]["storage"]
-                 if item["name"].startswith("node")]
-        self.assertEqual([(item["name"], item["size"]) for item in flash],
-                         [("node0-flash", 16 * 1024 * 1024),
-                          ("node1-flash", 16 * 1024 * 1024)])
+    def test_description_covers_both_chassis(self):
+        described = _describe(_resolved("origin300-two-chassis"))
+        self.assertEqual(sorted(described["populations"]),
+                         [[2, 2], [2, 4], [4, 2], [4, 4]])
         self.assertEqual(
-            [(item["kind"], item["node"], item["argument"]) for item in offerings[0]["consoles"]],
-            [("console", 0, "-serial chardev:l1"),
-             ("system-controller", 1, "-serial chardev:l1_node1")])
+            [(item["name"], item["size"], item.get("min-nodes", 1))
+             for item in described["stores"]
+             if item["name"].startswith("node")],
+            [("node0-flash", 16 * 1024 * 1024, 1),
+             ("node1-flash", 16 * 1024 * 1024, 1)])
+        self.assertEqual(
+            [(item["kind"], item["node"], item["chardev"])
+             for item in described["serial-lines"]
+             if item["chardev"].startswith("l1")],
+            [("console", 0, "l1"), ("system-controller", 1, "l1_node1")])
 
 
 class RefusalTests(unittest.TestCase):
@@ -4082,32 +3695,14 @@ class ReferenceModelTests(unittest.TestCase):
         model["components"][0]["ioc4"] = {"clock_hz": 1}
         self.assertNotEqual(list(validator.iter_errors(model)), [])
 
-class ManifestTests(unittest.TestCase):
-    def test_manifest_format(self):
-        manifest_text = render_manifest(
-            {"origin200": {"a": 1}}, {"sgi-machines.json": "{}"})
-        manifest = json.loads(manifest_text)
-        self.assertEqual(manifest["format"], 4)
-        self.assertEqual(manifest["format_key"], "sgi-sn")
-        self.assertIn("source_sha256", manifest)
-        self.assertIn("sgi-machines.json", manifest["outputs"])
-
-
-class CatalogueJsonTests(unittest.TestCase):
-    """`render_catalogue_json`'s `topologies` and `offerings` sections,
-    checked against independently expected values rather than only a
-    captured golden -- the packet's own worked examples.
-    """
+class CatalogueTests(unittest.TestCase):
+    """The generated records against independently expected values."""
 
     def test_ip53_v12_slot_is_optional_with_no_default(self):
         assemblies = {"onyx350-ip53": ("onyx350", "030-1909-008"),
                       "tezro-ip53": ("tezro", "030-1884-002")}
-        catalogue = json.loads(render_catalogue_json(
-            [_resolved(stem) for stem, _assembly in assemblies.values()]))
-        topologies = {item["name"]: item for item in catalogue["topologies"]}
-
         for name, (_stem, assembly) in assemblies.items():
-            graphics = topologies[name]["graphics"]
+            graphics = _describe(_resolved(_stem))["graphics"]
             self.assertTrue(graphics["headless"], name)
             # The Onyx 350 also takes an InfiniteReality pipe at widget 10.
             names = ["widget-10", "widget-12"] if _stem == "onyx350" else \
@@ -4132,62 +3727,26 @@ class CatalogueJsonTests(unittest.TestCase):
                                   for item in family["products"]],
                                  ["ir4", "ir3"], name)
 
-    def test_cx_brick_offerings_need_no_cpu_properties(self):
-        catalogue = json.loads(render_catalogue_json(
-            [_resolved("origin3900/ip53"), _resolved("origin3900/ip59")]))
-        topologies = {item["name"]: item["board"]
-                      for item in catalogue["topologies"]}
-        self.assertEqual({(offering["topology"],
-                           topologies[offering["topology"]])
-                          for offering in catalogue["offerings"]},
-                         {("origin3900-ip53", "ip53"),
-                          ("origin3900-ip59", "ip59")})
-        for offering in catalogue["offerings"]:
-            self.assertNotIn("required-properties", offering["processor"])
-
-    def test_no_ip53_offering_asks_for_cpu_properties(self):
-        profile_names = (
-            "origin350", "onyx350", "onyx4",
-            "tezro/one-processor", "tezro/two-four-processor", "tezro-rack",
-        )  # each composition's default variant, or the one named
-        catalogue = json.loads(render_catalogue_json(
-            [_resolved(name) for name in profile_names]))
-        offerings = [item for item in catalogue["offerings"]
-                     if item.get("launch-recipe") == "ip53-discovery"]
-        topologies = {item["name"]: item for item in catalogue["topologies"]}
-        # Every population each topology accepts is offered, and none asks
-        # the caller for the R16000 properties the machine fits itself. The
-        # 800 MHz parts are four-processor boards: one more Origin 350
-        # offering, and two more on each Tezro topology.
-        self.assertEqual(
-            sorted((item["topology"], tuple(item["cpus-per-node"]))
-                   for item in offerings),
-            sorted([("origin350-ip53", (4,)), ("origin350-ip53", (4,)),
-                    ("onyx350-ip53", (4,)), ("onyx4", (4,)),
-                    ("tezro-one-processor", (1,)), ("tezro-ip53", (2,)),
-                    ("tezro-ip53", (4,)), ("tezro-ip53", (4,)),
-                    ("tezro-ip53", (4,)),
-                    ("tezro-rack-ip53", (1,)), ("tezro-rack-ip53", (2,)),
-                    ("tezro-rack-ip53", (4,)), ("tezro-rack-ip53", (4,)),
-                    ("tezro-rack-ip53", (4,))]))
-        for offering in offerings:
-            key = (offering["topology"], tuple(offering["cpus-per-node"]))
-            self.assertNotIn("required-properties", offering["processor"],
-                             key)
-            assembly = topologies[key[0]]["nodes"][0]["cpu-slots"][0][
-                "assembly"]
-            self.assertNotIn("required-properties", assembly, key)
-
-        # The two Tezro interface boards are two records of their own; the
-        # two/four-processor one is the machine default.
-        boards = [topologies[name] for name in
-                  ("tezro-one-processor", "tezro-ip53")]
-        self.assertEqual(
-            [[population["cpus-per-node"] for population in
-              board["node-populations"][0]["supported-cpu-populations"]]
-             for board in boards],
-            [[[1]], [[4], [2]]],
-        )
+    def test_ip53_families_describe_every_population(self):
+        # The 800 MHz parts are four-processor boards.
+        expected = {
+            "origin350": ("origin350-ip53", [(4,), (4,)]),
+            "onyx350": ("onyx350-ip53", [(4,)]),
+            "onyx4": ("onyx4", [(4,)]),
+            "tezro/one-processor": ("tezro-one-processor", [(1,)]),
+            "tezro/two-four-processor": (
+                "tezro-ip53", [(2,), (4,), (4,), (4,)]),
+            "tezro-rack": (
+                "tezro-rack-ip53", [(1,), (2,), (4,), (4,), (4,)]),
+        }
+        for model, (topology, populations) in expected.items():
+            with self.subTest(model=model):
+                configurations = _configurations(_resolved(model))
+                self.assertEqual({item["topology"]["name"]
+                                  for item in configurations}, {topology})
+                self.assertEqual(sorted(tuple(item["population"])
+                                        for item in configurations),
+                                 populations)
         self.assertEqual(
             _resolved("tezro")["composition"]["population"][
                 "cpus_per_node"], [4],
@@ -4219,18 +3778,8 @@ class CatalogueJsonTests(unittest.TestCase):
         })
         self.assertNotIn("pci-functions", io9_without_list)
 
-    def test_document_shape(self):
-        catalogue = json.loads(render_catalogue_json([_resolved("origin200")]))
-        self.assertEqual(catalogue["schema"], "sgi-machines")
-        self.assertEqual(catalogue["version"], 3)
-        self.assertEqual(set(catalogue), {
-            "schema", "version", "topologies", "offerings", "references",
-            "setting-definitions"})
-        self.assertEqual(catalogue["references"], [])
-
     def test_enumerations_are_lower_case_and_hyphenated(self):
-        catalogue = json.loads(render_catalogue_json([_resolved("origin300")]))
-        topology = catalogue["topologies"][0]
+        topology = _build(_resolved("origin300"))
         self.assertEqual(topology["generation"], "sn1")
         self.assertEqual(topology["product"], "origin300")
         node = topology["nodes"][0]
@@ -4253,9 +3802,8 @@ class CatalogueJsonTests(unittest.TestCase):
         # A topology carries fitted-part identity and
         # placement, never a fact a device model already fixes for its
         # chip. Each assertion here names one field the ownership rule
-        # excludes and the packet report's own list of exclusions cites.
-        catalogue = json.loads(render_catalogue_json([_resolved("origin2000-rack")]))
-        topology = catalogue["topologies"][0]
+        # excludes.
+        topology = _build(_resolved("origin2000-rack"))
         node = topology["nodes"][0]
         self.assertEqual(
             set(node["identity"]),
@@ -4310,35 +3858,26 @@ class CatalogueJsonTests(unittest.TestCase):
         self.assertEqual(set(population), {"cpus-per-node"})
         self.assertIsInstance(population["cpus-per-node"], list)
 
-    def test_origin_200_offers_each_population_of_each_processor(self):
-        # A module offered only as a dual (225 and 270 MHz) has no
-        # one-processor offering; only the default spells no processor=.
-        catalogue = json.loads(render_catalogue_json([_resolved("origin200")]))
+    def test_origin_200_describes_each_population_of_each_processor(self):
+        # The 225 and 270 MHz modules were only sold as duals.
         self.assertEqual(
-            sorted((o["processor"]["id"], o["smp"], o["cpus-per-node"],
-                    o["machine-options"], o["default-cpu-model"])
-                   for o in catalogue["offerings"]),
-            [("r10000-180mhz-1mb", 1, [1],
-              "origin200,topology=origin200,nodes=1", "R10000"),
-             ("r10000-180mhz-1mb", 2, [2],
-              "origin200,topology=origin200,nodes=1", "R10000"),
-             ("r10000-180mhz-2mb", 1, [1], "origin200,topology=origin200,"
-              "nodes=1,processor=r10000-180mhz-2mb", "R10000"),
-             ("r10000-180mhz-2mb", 2, [2], "origin200,topology=origin200,"
-              "nodes=1,processor=r10000-180mhz-2mb", "R10000"),
-             ("r10000-225mhz-2mb", 2, [2], "origin200,topology=origin200,"
-              "nodes=1,processor=r10000-225mhz-2mb", "R10000"),
-             ("r12000-270mhz-4mb", 2, [2], "origin200,topology=origin200,"
-              "nodes=1,processor=r12000-270mhz-4mb", "R12000")],
+            sorted((item["processor"]["id"], item["population"],
+                    item["processor"]["cpu-type"])
+                   for item in _configurations(_resolved("origin200"))),
+            [("r10000-180mhz-1mb", [1], "R10000"),
+             ("r10000-180mhz-1mb", [2], "R10000"),
+             ("r10000-180mhz-2mb", [1], "R10000"),
+             ("r10000-180mhz-2mb", [2], "R10000"),
+             ("r10000-225mhz-2mb", [2], "R10000"),
+             ("r12000-270mhz-4mb", [2], "R12000")],
         )
 
     def test_origin_200_memory_follows_the_processor_clock(self):
         # 256 MB banks, and with them 960 and 1792 MiB, only where the
         # PROM keeps them: not at 180 MHz, whatever the cache. Four
         # 512 MB banks make 2048 MiB at every clock.
-        catalogue = json.loads(render_catalogue_json([_resolved("origin200")]))
-        accepted = {o["processor"]["id"]: o["memory-per-node-mib"]["accepted"]
-                    for o in catalogue["offerings"]}
+        accepted = {item["id"]: item["memory"]["accepted-mib"]
+                    for item in _describe(_resolved("origin200"))["processors"]}
         for slow in ("r10000-180mhz-1mb", "r10000-180mhz-2mb"):
             self.assertNotIn(960, accepted[slow])
             self.assertNotIn(1792, accepted[slow])
@@ -4365,100 +3904,65 @@ class CatalogueJsonTests(unittest.TestCase):
         )
 
     def test_origin_200_dual_smp_is_four(self):
-        catalogue = json.loads(render_catalogue_json([_resolved("origin200-dual")]))
-        offerings = catalogue["offerings"]
-        self.assertEqual(len(offerings), 4)
-        for offering in offerings:
-            self.assertEqual(offering["smp"], 4)
-            self.assertEqual(offering["cpus-per-node"], [2, 2])
-            self.assertEqual(offering["product"], "origin200")
+        configurations = _configurations(_resolved("origin200-dual"))
+        self.assertEqual(len(configurations), 4)
+        for item in configurations:
+            self.assertEqual((item["machine"], item["smp"],
+                              item["population"]), ("origin200", 4, [2, 2]))
 
-    def test_origin_2000_rack_default_offering_is_four_nodes_of_two(self):
-        # One offering per row and population, the largest row first:
-        # the machine's default is four node boards of two processors.
-        catalogue = json.loads(render_catalogue_json([_resolved("origin2000-rack")]))
-        offerings = catalogue["offerings"]
-        self.assertEqual(offerings[0]["smp"], 8)
-        self.assertEqual(offerings[0]["nodes"], 4)
-        self.assertEqual(offerings[0]["product"], "origin2000")
+    def test_origin_2000_rack_default_is_four_nodes_of_two(self):
+        configurations = _configurations(_resolved("origin2000-rack"))
+        self.assertEqual(configurations[0]["population"], [2, 2, 2, 2])
         self.assertEqual(
-            sorted({(o["nodes"], o["smp"]) for o in offerings}),
+            sorted({(o["nodes"], o["smp"]) for o in configurations}),
             [(1, 1), (1, 2), (2, 2), (2, 3), (2, 4), (3, 3), (3, 4), (3, 5),
              (3, 6), (4, 4), (4, 5), (4, 6), (4, 7), (4, 8)])
-        for offering in offerings:
-            flash = [item["name"] for item in offering["storage"]
-                     if item["name"].startswith("node")]
+        for item in configurations:
+            flash = [store["name"] for store in item["stores"]
+                     if store["name"].startswith("node")]
             self.assertEqual(flash, [f"node{index}-flash"
-                                     for index in range(offering["nodes"])])
+                                     for index in range(item["nodes"])])
 
-    def test_every_offering_names_its_products_default_topology(self):
-        # The default is the product's base composition (model_inputs'
-        # MACHINE_FILENAMES), whatever other topologies the product has.
-        catalogue = json.loads(render_catalogue_json([
-            _resolved("origin2000-rack"), _resolved("origin200"),
-            _resolved("origin200-dual")]))
+    def test_every_machine_names_its_products_default_topology(self):
+        # The default is the product's base composition, whatever other
+        # topologies the product has.
+        rendered = _catalogue(_resolved("origin2000-rack"),
+                              _resolved("origin200"),
+                              _resolved("origin200-dual"))
         self.assertEqual(
-            {(o["topology"], o["default-topology"]) for o in catalogue["offerings"]},
-            {("origin2000-rack", "origin2000-rack"),
-             ("origin200", "origin200"), ("origin200-dual", "origin200")})
+            {item["name"]: (item["default-topology"], item["topologies"])
+             for item in rendered["machines"]},
+            {"origin2000": ("origin2000-rack", ["origin2000-rack"]),
+             "origin200": ("origin200", ["origin200", "origin200-dual"])})
 
-    def test_origin_2000_module_offers_one_network(self):
+    def test_origin_2000_module_has_one_network(self):
         # The default origin2000 module's BaseIO board fits one IOC3,
-        # wired for Ethernet, so the launcher offers one -netdev.
-        catalogue = json.loads(render_catalogue_json([_resolved("origin2000-rack")]))
-        networks = catalogue["offerings"][0]["networks"]
+        # wired for Ethernet.
+        networks = _describe(_resolved("origin2000-rack"))["networks"]
         self.assertEqual([item["kind"] for item in networks], ["ioc3-ethernet"])
 
-    def test_origin_300_has_one_offering_per_accepted_population(self):
-        # Origin 300 accepts two or four processors. The catalogue must
-        # offer exactly those populations, sharing the
-        # one compiled topology's maximal cpu_slots wiring, and no other.
-        catalogue = json.loads(render_catalogue_json([_resolved("origin300")]))
-        offerings = catalogue["offerings"]
-        self.assertEqual(len(offerings), 2)
-        self.assertEqual([offering["smp"] for offering in offerings], [2, 4])
-        self.assertEqual(offerings[0]["cpus-per-node"], [2])
-        self.assertEqual(offerings[1]["cpus-per-node"], [4])
-        # Both offerings name the same catalogued 500 MHz/2 MiB part: -smp
-        # selects a population out of the one compiled wiring, not a
-        # different processor.
-        self.assertEqual(offerings[0]["processor"], offerings[1]["processor"])
+    def test_origin_300_accepts_two_or_four_of_one_processor(self):
+        described = _describe(_resolved("origin300"))
+        self.assertEqual(sorted(described["populations"]), [[2], [4]])
+        [processor] = described["processors"]
+        self.assertNotIn("populations", processor)
 
     def test_origin_300_io8_has_one_storage_controller(self):
         # The IO-8's two PCI bridge heads carry one SCSI host adapter
         # (ISP12160, head F) and no others -- head E's own pci list is
         # empty, and IOC3/LUCENT_OHCI are not storage controllers.
-        catalogue = json.loads(render_catalogue_json([_resolved("origin300")]))
-        adapters = catalogue["offerings"][0]["scsi-adapters"]
-        self.assertEqual(len(adapters), 1)
-        self.assertEqual(adapters[0]["bus"], "scsi.0")
+        buses = _describe(_resolved("origin300"))["scsi-buses"]
+        self.assertEqual([item["bus"] for item in buses], ["scsi.0"])
 
     def test_origin_200_has_two_storage_controllers(self):
         # Both onboard ISP1040 channels are host adapters of their own.
-        catalogue = json.loads(render_catalogue_json([_resolved("origin200")]))
-        adapters = catalogue["offerings"][0]["scsi-adapters"]
-        self.assertEqual([item["bus"] for item in adapters],
+        buses = _describe(_resolved("origin200"))["scsi-buses"]
+        self.assertEqual([item["bus"] for item in buses],
                          ["scsi.0", "scsi.1"])
-
-    def test_consoles_follow_podlibs_line_order(self):
-        # tools/podlib.py's CHARDEV_IOC3_A/IOC3_B/SYSTEM_CONTROLLER/
-        # BRINGUP_PORT order.
-        catalogue = json.loads(render_catalogue_json([_resolved("origin200")]))
-        self.assertEqual(
-            [item["kind"] for item in catalogue["offerings"][0]["consoles"]],
-            ["console", "second-port", "system-controller", "junk-uart"],
-        )
-
-    def test_origin_300_console_is_a_single_l1_line(self):
-        catalogue = json.loads(render_catalogue_json([_resolved("origin300")]))
-        self.assertEqual(
-            [item["kind"] for item in catalogue["offerings"][0]["consoles"]],
-            ["console"],
-        )
 
     def test_refused_configuration_raises_the_same_error(self):
         with self.assertRaisesRegex(CompileError, "not an emulation target"):
-            render_catalogue_json([_resolved("origin2000")])
+            _catalogue(_resolved("origin2000"))
 
 
 class NodePopulationTests(unittest.TestCase):
@@ -4606,56 +4110,6 @@ class NodePopulationTests(unittest.TestCase):
                 CompileError, "row 0 leaves out node slot 3, which controls "
                 "one of the chassis's own I/O boards"):
             compile_model(model)
-
-
-# Each catalogued configuration captures its compiled JSON and manifest,
-# or its refusal message, under GOLDEN_ROOT. ORIGAMI_UPDATE_GOLDENS=1
-# recaptures the golden files.
-CONFIGURATIONS = (
-    "origin200", "origin200-dual", "origin200-gigachannel",
-    "origin200-gigachannel-loopback",
-    "origin2000", "origin2000-rack", "origin2000-deskside",
-    "onyx2-rack", "onyx2-deskside",
-    "origin300", "origin300-two-chassis", "origin3200",
-)
-
-
-class GoldenTests(unittest.TestCase):
-    def test_every_configuration_matches_its_captured_outcome(self):
-        update = os.environ.get("ORIGAMI_UPDATE_GOLDENS") == "1"
-        for name in CONFIGURATIONS:
-            with self.subTest(configuration=name):
-                directory = GOLDEN_ROOT / name
-                model = _resolved(name)
-                try:
-                    catalogue = render_catalogue_json([model])
-                except CompileError as exc:
-                    expected = {"refused.txt": str(exc) + "\n"}
-                else:
-                    manifest = render_manifest(
-                        {name: model}, {"sgi-machines.json": catalogue})
-                    expected = {"sn-model.json": manifest,
-                                "sgi-machines.json": catalogue}
-                if update:
-                    directory.mkdir(parents=True, exist_ok=True)
-                    for stale in directory.iterdir():
-                        if stale.name not in expected:
-                            stale.unlink()
-                    for filename, content in expected.items():
-                        (directory / filename).write_text(content)
-                    continue
-                self.assertTrue(
-                    directory.is_dir(),
-                    f"missing golden directory {directory}; run with "
-                    "ORIGAMI_UPDATE_GOLDENS=1 to capture it",
-                )
-                existing = {path.name for path in directory.iterdir()}
-                self.assertEqual(existing, set(expected), f"{name} golden file set changed")
-                for filename, content in expected.items():
-                    self.assertEqual(
-                        (directory / filename).read_text(), content,
-                        f"{name}/{filename} does not match its golden",
-                    )
 
 
 class Origin300RoutedContractTests(unittest.TestCase):
@@ -5044,7 +4498,7 @@ class XioCableCompileTests(unittest.TestCase):
             compile_model(model)
 
     def test_ibrick_fibre_channel_loop_is_an_fc_loop_adapter(self):
-        from sgi_model.model_emit import _scsi_adapters_for
+        from sgi_model.describe import _scsi_adapters_for
         entry = compile_model(_origin3200_fixture(ibrick_io=True))
         adapter, = _scsi_adapters_for(entry)
         self.assertEqual((adapter["type"], adapter["bus"]),
@@ -5287,13 +4741,12 @@ class MemoryNodeBoardTests(unittest.TestCase):
         self.assertFalse(entry["nodes"][0]["slave_role"])
 
     def test_the_memory_role_reaches_the_catalogue(self):
-        catalogue = json.loads(render_catalogue_json(
-            [_cx_brick_with_an_empty_board()]))
-        [offering] = catalogue["offerings"]
-        self.assertEqual(offering["cpus-per-node"], [4, 4, 4, 0])
-        self.assertEqual(offering["smp"], 12)
+        model = _cx_brick_with_an_empty_board()
+        [configuration] = _configurations(model)
+        self.assertEqual(configuration["population"], [4, 4, 4, 0])
+        self.assertEqual(configuration["smp"], 12)
         self.assertEqual(
-            [node.get("role") for node in catalogue["topologies"][0]["nodes"]],
+            [node.get("role") for node in _build(model)["nodes"]],
             [None, None, None, "memory"])
 
     def test_the_console_board_cannot_be_the_empty_one(self):

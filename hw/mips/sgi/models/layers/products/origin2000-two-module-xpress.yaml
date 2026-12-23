@@ -29,7 +29,6 @@ layer:
       node-board-3-cpu-a, node-board-3-cpu-b, node-board-4-cpu-a, node-board-4-cpu-b]
   data:
     machine:
-      name: Two-module Origin 2000
       model_role: reference
       notes: >-
         Two four-node Origin 2000 modules, each the reused four-node module

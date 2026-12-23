@@ -67740,16 +67740,13 @@
         ]
       },
       "firmware_payload": {
-        "argument": "-bios",
         "notes": "The Origin 300's stock IP35 PROM 6.210 payload and views, carried by each C-brick's node; the Origin 3200 inventory reports the same PROM revision. Emulator compatibility policy; no fitted flash part or physical reset decoder is claimed.",
-        "path": "firmware/6.5.30/ip35prom.payload.bin",
         "provenance": "derived",
         "read_only": true,
         "second_selection": {
           "address": "0x100_1a000000",
           "size": "0x0080_0000"
         },
-        "sha256": "554924380189a03a512156af2faa38344902f251b49fd5c80c253c23ecaff27b",
         "size": "0x1686a8",
         "sources": [
           "qemu:docs/system/mips/sgi/prom-image.rst#sgi-prom-image-carrier",
@@ -70032,15 +70029,6 @@
           ]
         }
       },
-      "l2_controller": {
-        "default": "off",
-        "provenance": "unsourced",
-        "rating": "approximated",
-        "reason": "Starting the L2 is a launch choice. This topology has never been booted with the L2 attached, so it is not started by default.",
-        "sources": [
-          "qemu:docs/system/mips/sgi/hardware/l1-l2-link.rst"
-        ]
-      },
       "lifecycle": "implemented",
       "machine_name": "origin3000",
       "profile": "origin3800-448p",
@@ -70952,7 +70940,6 @@
     "generation": "SN1",
     "kernel_ip": "IP27",
     "model_role": "emulation-target",
-    "name": "Origin 3800 (448 processors)",
     "notes": "An Origin 3800 of 14 compute racks, 001, 002, 003, 004, 011, 012, 013, 014, 005, 006, 007, 015, 016, 017, and 448 processors: 112 four-processor C-bricks, eight in each rack, four on ports 2 to 5 of each of 28 rack R-bricks, two to a rack, and 10 unit-38 routers in racks 002, 003, 004, 012, 013, 014, 005, 006, 015, 016. The rack R-bricks of a rack are joined port 1 to port 1 and 6 to 6, neighbouring racks by port 7 between R-bricks at the same unit, and each rack R-brick's port 8 goes to port 3 or 4 (unit 19) or 7 or 8 (unit 27) of a unit-38 router. The unit-38 routers are joined by ports 1, 2, 5 and 6, to ports that pair p with p + 4 on the repeat routers. That is the cabling draft's 448-processor table, Table 2-29, port by port. Unit-38 routers in racks 002, 003, 012, 013, 005, 006, 015, 016 are MetaRouters (role 0xe) and those in racks 004, 014 are repeat routers (role 0xc, both flags). The roles are inferred: the draft labels none, and the assignment is the one a replay of the stock PROM accepts. That the L1's role nibble reaches the router's role bits is inferred too, and a router role of repeat only is not offered, since the PROM's route calculation fails with it. The drawing prints port numbers only beside the MetaRouters, so whether shipped wiring equals the draft at port level is unknown. Each rack repeats the one-rack layout: C-bricks at bays 10, 13, 16 and 21 on the unit-19 R-brick and 24, 29, 32 and 35 on the unit-27 R-brick. One I-brick sits in I/O rack 101 at bay 20, the base I/O rack of the printed rule, cabled to the first C-brick's XIO (II) connector at its XBridge port A: the rack, the bay and the cable are inferred, and no source places I/O racks at this size. Each R-brick presents all eight ports, and the rack L2 controllers are not modelled. Each C-brick carries four 400 MHz R12000s with 8 MB secondary caches and 1024 MB in two 512 MB banks, so the default total is 112 GiB. The routers answer the model's synthetic diagnostics, which no hardware record settles. Only the build is checked: no guest has run on it."
   },
   "model_version": 1,

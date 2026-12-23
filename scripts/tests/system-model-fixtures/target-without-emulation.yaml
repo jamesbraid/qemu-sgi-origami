@@ -2,7 +2,6 @@
 model_version: 1
 evidence_policy: strict
 machine:
-  name: Incomplete target
   generation: SN0
   board_ip: IP29
   architecture_ip: IP27

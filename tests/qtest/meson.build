@@ -52,11 +52,14 @@ slow_qtests = {
   # On a software Vulkan device with a cold shader cache the first compose
   # compiles for 60-90 s; CI ran the file to 180 s at load, 2026-11-26.
   'sgi-mgras-lend-test': 300,
-  # sgi-catalogue-launch-test builds every catalogue offering by id, and each
+  # sgi-catalogue-launch-test builds every described configuration, and each
   # topology that takes a pipe once more with one. It ran 196 cases in 300 s
   # at a loaded host, 2026-11-08, 252 in 513 s at one, 2026-11-25, and 260 in
   # 833 s at one, 2026-11-27; twice that.
   'sgi-catalogue-launch-test': 1700,
+  # Its cases start most machines, and once more for each option board. 128 s
+  # at load 270, 2026-12-23; three times that.
+  'sgi-machine-describe-test': 390,
   # Three times its slowest CI full-run duration.
   'sgi-crime-mte-test': 690,
   # Its 27 cases each start a Malta machine. Three times its slowest CI
@@ -156,7 +159,7 @@ slow_qtests = {
   # the 27-case router binary had completed only 12 cases at that limit.
   'sgi-sn1-router-test': 300,
   'sgi-replay-test': 330,
-  # It starts every catalogue topology at its largest offering, and
+  # It starts every described topology at its largest configuration, and
   # then nine of them twice more for the per-guest serial. 175.85s alone on
   # a quiet host; budget three times that, rounded up. The earlier figure
   # of 64.77s was before the serial cases.
@@ -432,6 +435,9 @@ sgi_pic_qtests = \
    config_all_devices.has_key('CONFIG_ALTIX350') ? ['sgi-pic-test'] : [])
 
 qtests_ia64 = ['ia64-cpu-test', 'ia64-gdb-test'] + sgi_pic_qtests + \
+  (config_all_devices.has_key('CONFIG_ALTIX350') and
+   config_all_devices.has_key('CONFIG_ALTIX330') ?
+   ['sgi-machine-describe-test'] : []) + \
   (config_all_devices.has_key('CONFIG_ALTIX350') ?
    ['sgi-altix350-test', 'sgi-altix350-multimodule-test', 'sgi-shub-test',
     'sgi-shub2-test', 'sgi-sn2-node-test', 'sgi-nl4-router-test',
@@ -806,7 +812,7 @@ sgi_qtests = \
   (config_all_devices.has_key('CONFIG_SGI_OCTANE') and
    config_all_devices.has_key('CONFIG_SGI_SN0') and
    config_all_devices.has_key('CONFIG_SGI_SN1') ?
-    ['sgi-catalogue-launch-test'] : []) + \
+    ['sgi-catalogue-launch-test', 'sgi-machine-describe-test'] : []) + \
   (config_all_devices.has_key('CONFIG_SGI_OCTANE') and
    config_all_devices.has_key('CONFIG_SGI_SN0') and
    config_all_devices.has_key('CONFIG_SGI_SN1') and
@@ -955,7 +961,9 @@ qtests_mips64 = qtests_mips + qtests_jazz + sgi_qtests + ['qtest-debug-test',
     ['sgi-mace-dma-test'] : []) + \
   sgi_register_reset_qtests
 
-qtests_mips64el = qtests_mips + qtests_jazz
+qtests_mips64el = qtests_mips + qtests_jazz + \
+  (config_all_devices.has_key('CONFIG_JAZZ') ?
+   ['sgi-machine-describe-test'] : [])
 
 qtests_ppc = \
   qtests_filter + \

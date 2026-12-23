@@ -70,7 +70,6 @@ layer:
             reason: "no capture shows a one-processor Tezro"
   data:
     machine:
-      name: Tezro, one-processor board serial compatibility profile
       model_role: emulation-target
       notes: Software-only Tezro compatibility profile. The manual supports the selected processor population
         and locates IO9 at bus 1, slot 1. The 700 MHz/4 MiB CPU tuple, reset candidate, 4 GiB logical
@@ -134,10 +133,7 @@ layer:
               selecting it supports software compatibility and does not
               establish Tezro fitment or a factory revision.
         firmware_payload:
-          argument: -bios
-          path: firmware/6.5.30/ip35prom.payload.bin
           size: '0x1686a8'
-          sha256: 554924380189a03a512156af2faa38344902f251b49fd5c80c253c23ecaff27b
           read_only: true
           views:
           - name: processor reset execution view
@@ -154,51 +150,6 @@ layer:
           provenance: derived
           sources:
           - tezro-runtime-inputs
-          notes: The launch recipe applies the Tezro row-17 seed to this selected base payload. The payload and
-            seed are software inputs; their hashes do not establish installed Tezro firmware or flash
-            wiring.
-      # The product's own harness facts (PROM dialogue, disk bus, netboot
-      # adapter, guests and install media) come from the default variant;
-      # this board brings only what its own launch differs in.
-      harness:
-        console: l1-uart
-        console_records:
-        - kind: console
-          node_id: bedrock
-          argument: -serial chardev:l1
-          launcher_name: l1
-        - kind: second-port
-          node_id: bedrock
-          argument: -serial chardev:ioc4_serial_0
-          launcher_name: ioc4-serial-0
-        - kind: second-port
-          node_id: bedrock
-          argument: -serial chardev:ioc4_serial_1
-          launcher_name: ioc4-serial-1
-        - kind: second-port
-          node_id: bedrock
-          argument: -serial chardev:ioc4_serial_2
-          launcher_name: ioc4-serial-2
-        - kind: second-port
-          node_id: bedrock
-          argument: -serial chardev:ioc4_serial_3
-          launcher_name: ioc4-serial-3
-        launch_recipe: ip53-discovery
-        default_cpu_model: R16000
-        smdk:
-          package_path: assets/boot/smdk
-          tftp_mode: fixed
-          diagnostic_mac_bootarg: false
-          requires_boot_flash: false
-          requires_network_identity: false
-          discovery_prerequisites: []
-        requires_per_node_flash: false
-        has_managed_boot_flash: true
-        operator_firmware: true
-        firmware_bytes: 1476264
-        identity_inputs: []
-        provenance: derived
-        sources:
-        - tezro-runtime-inputs
-        - tezro-runtime-inputs-review
+          notes: A flash image is this base payload with the Tezro row-17 seed applied. Both are software
+            inputs and do not establish installed Tezro firmware or flash wiring.
     evidence_policy: strict

@@ -22,19 +22,22 @@
 void sgi_storage_class_add_property(ObjectClass *oc, size_t offset,
                                     const char *name);
 
+/* sgi_storage_class_add_property() for every store @machine can have. */
+void sgi_storage_class_add_machine(ObjectClass *oc, size_t offset,
+                                   const char *machine);
+
 /* The block node or drive bound to item @name, or NULL. */
 const char *sgi_storage_node(GHashTable *bindings, const char *name);
 
 /*
- * Check every binding against @product's offering for @t before anything
- * is built: the offering must list the item, the node must exist, back
+ * Check every binding against @t's described stores before anything is
+ * built: the description must list the item, the node must exist, back
  * no other item and be the item's size. A clock record need only hold its
  * record, since the model keeps it in a small file the block layer rounds
  * up to a whole sector. @machine prefixes each refusal.
  */
 bool sgi_storage_check(GHashTable *bindings, const char *machine,
-                       const char *product, const SGIModelTopology *t,
-                       Error **errp);
+                       const SGIModelTopology *t, Error **errp);
 
 /*
  * The boot-PROM rule every SGI machine applies, given whether -bios was

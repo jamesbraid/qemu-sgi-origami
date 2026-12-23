@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: BSD-3-Clause
 """Keep the SGI running pages in step with the machine catalogue.
 
-The pages render their tables from hw/mips/sgi/sgi-machines.json when the
+The pages render their tables from hw/mips/sgi/catalogue when the
 manual is built. This checks what is written by hand: the command lines,
-the product coverage and the functional tests the pages name. It needs no
+the machine coverage and the functional tests the pages name. It needs no
 build. tests/functional/mips64/test_sgi_manual_commands.py starts the same
 commands on a built emulator.
 """
@@ -23,15 +23,11 @@ PAGES = {name: (rd.PAGES / f"{name}.rst").read_text()
 CAT = rd.load()
 
 
-def two_board_product():
-    """The catalogue with the Indigo's boards as the product ``demo``, to
-    check a product that two pages share."""
-    cat = copy.deepcopy(CAT)
-    cat["offerings"] = [o for o in cat["offerings"]
-                        if o["product"] == "indigo"]
-    for offering in cat["offerings"]:
-        offering["product"] = "demo"
-    return cat
+def two_board_machine():
+    """The catalogue with the Indigo's boards as the machine ``demo``, to
+    check a machine type that two pages share."""
+    [indigo] = [m for m in CAT["machines"] if m["name"] == "indigo"]
+    return {**CAT, "machines": [{**indigo, "name": "demo"}]}
 
 
 class RunningPageTests(unittest.TestCase):
@@ -49,7 +45,7 @@ class RunningPageTests(unittest.TestCase):
                      if c[0] == "qemu-system-mips64"],
                     "a running page shows a qemu-system-mips64 command")
 
-    def test_every_product_is_covered_with_its_tables(self):
+    def test_every_machine_is_covered_with_its_tables(self):
         self.assertEqual(rd.coverage_problems(PAGES, CAT), [])
 
     def test_tests_named_by_the_pages_exist_and_are_registered(self):
@@ -64,33 +60,33 @@ class RunningPageTests(unittest.TestCase):
 
     def test_every_generated_table_renders(self):
         for page, items in rd.FAMILIES.items():
-            for product in items:
+            for machine in items:
                 for kind in ("machines", "inputs"):
-                    with self.subTest(product=product, kind=kind):
-                        self.assertIn("list-table", rd.render(kind, product))
+                    with self.subTest(machine=machine, kind=kind):
+                        self.assertIn("list-table", rd.render(kind, machine))
 
     def test_generated_launch_commands_match_the_catalogue(self):
         for items in rd.FAMILIES.values():
-            for product in items:
-                if product.partition(":")[0] in ("o2", "o2plus", "indigo"):
+            for machine in items:
+                if machine.partition(":")[0] in ("o2", "o2plus", "indigo"):
                     continue
-                with self.subTest(product=product):
-                    text = rd.render("launch", product)
+                with self.subTest(machine=machine):
+                    text = rd.render("launch", machine)
                     self.assertEqual(
-                        rd.static_problems(text, product, CAT), [])
+                        rd.static_problems(text, machine, CAT), [])
                     self.assertEqual(len(rd.commands(text)), 2)
 
     def test_the_o2_has_no_generated_launch(self):
-        for product in ("o2", "o2plus"):
+        for machine in ("o2", "o2plus"):
             with self.assertRaises(ValueError):
-                rd.render("launch", product)
+                rd.render("launch", machine)
 
     def test_the_indigo_has_no_generated_launch(self):
         for board in ("indigo:indigo-ip20", "indigo:indigo-ip12"):
             with self.subTest(board=board), self.assertRaises(ValueError):
                 rd.render("launch", board)
 
-    def test_unknown_product_is_refused(self):
+    def test_unknown_machine_is_refused(self):
         with self.assertRaises(ValueError):
             rd.render("machines", "indy")
 
@@ -105,7 +101,7 @@ class RunningPageTests(unittest.TestCase):
         problems = rd.static_problems(stale, "stale", CAT)
         self.assertEqual(len(problems), 5, problems)
 
-    def test_a_product_without_a_page_is_caught(self):
+    def test_a_machine_without_a_page_is_caught(self):
         pages = dict(PAGES)
         del pages["running-ip32"]
         self.assertTrue(any("o2" in p for p in
@@ -138,8 +134,8 @@ class RunningPageTests(unittest.TestCase):
         self.assertIn("and is the default.",
                       rd.render("facts", "indigo:indigo-ip20", CAT))
 
-    def test_a_page_may_cover_one_board_of_a_product(self):
-        cat = two_board_product()
+    def test_a_page_may_cover_one_board_of_a_machine(self):
+        cat = two_board_machine()
         facts = rd.render("facts", "demo:indigo-ip12", cat)
         self.assertIn("``-cpu R3000A`` builds ``indigo-ip12``.", facts)
         self.assertNotIn("indigo-ip20", facts)
@@ -149,7 +145,7 @@ class RunningPageTests(unittest.TestCase):
             rd.render("facts", "demo:no-such-board", cat)
 
     def test_boards_split_across_pages_must_all_have_one(self):
-        cat = two_board_product()
+        cat = two_board_machine()
         run = ".. sgi-run:: %s demo:%s\n"
         pages = {"page-a": "".join(run % (k, "indigo-ip20")
                                    for k in ("machines", "inputs")),
@@ -187,16 +183,18 @@ class RunningPageTests(unittest.TestCase):
         self.assertIsNone(rd.test_suite("no_such_test"))
 
     def test_facts_follow_the_catalogue(self):
-        cat = {"offerings": [{
-            "product": "p", "topology": "t", "default-topology": "t",
-            "processor": {"part": "R12000"},
-            "memory-per-node-mib": {"accepted": [256]}}]}
+        cat = {"machines": [{"name": "p", "target": "mips64",
+                             "default-topology": "t", "topologies": ["t"]}],
+               "topologies": {"t": copy.deepcopy(CAT["topologies"]["fuel"])}}
+        [processor] = cat["topologies"]["t"]["describe"]["processors"]
+        processor["cpu-type"] = "R12000"
+        processor["memory"]["accepted-mib"] = [256]
         text = rd.render("facts", "p", cat)
         self.assertIn("names R12000", text)
         self.assertIn("exactly 256 MiB", text)
-        cat["offerings"][0]["processor"]["part"] = "R14000"
+        processor["cpu-type"] = "R14000"
         self.assertIn("names R14000", rd.render("facts", "p", cat))
-        del cat["offerings"][0]["default-topology"]
+        del cat["machines"][0]["default-topology"]
         self.assertIn("no default topology", rd.render("facts", "p", cat))
 
     def test_continuation_lines_join_as_the_shell_does(self):

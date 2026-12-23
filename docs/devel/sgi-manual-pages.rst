@@ -62,7 +62,7 @@ The running pages, ``running.rst`` and ``running-ip<NN>.rst``, say how
 to start a machine. They state no hardware fact, so they carry no ratings.
 Write a table of selections, inputs, devices or heads, or a command that
 creates a machine's stores, as ``.. sgi-run:: <kind> <product>``, which
-renders it from ``hw/mips/sgi/sgi-machines.json`` when the manual is
+renders it from ``hw/mips/sgi/catalogue/`` when the manual is
 built (``scripts/sgi_model/running_doc.py``). Write other commands by hand
 in a shell code block, using the placeholder file names that
 ``running_doc.PLACEHOLDERS`` lists. Say a guest boots only by naming, with
@@ -234,9 +234,9 @@ under ``docs/system/mips/sgi/``:
 - a ``.. seealso::`` block on a part page that links, with ``:ref:`` or
   ``:doc:``, each platform page its "Used in" paragraph links;
 - machines in the "Used in" paragraph that exist in
-  ``hw/mips/sgi/sgi-machines.json``: a literal that starts with a machine
+  ``hw/mips/sgi/catalogue/``: a literal that starts with a machine
   family or is followed by "machine" or "topology", and a numbered product
-  such as "Origin 3000", must be an offered machine, topology or product;
+  such as "Origin 3000", must be a machine or topology the catalogue describes;
   a part no machine fits says "Used in no machine";
 - no pointer to material outside this repository, in the pages and in the
   comments of ``hw/mips/sgi/`` and ``hw/*/sgi-*``: a path under ``refs/``,

@@ -91,7 +91,7 @@
 
 /*
  * What the catalogue's board slots put on the command line for each
- * product (hw/mips/sgi/sgi-machines.json, board-slots of octane).
+ * product (board-slots in hw/mips/sgi/catalogue/octane.json).
  */
 #define SHOEHORN_PROPS "board-part=030-1275-004,board-revision=A," \
     "flash-empty-reads-high=true,first-slot=1,slots=1"

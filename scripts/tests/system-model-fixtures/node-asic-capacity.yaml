@@ -33,7 +33,6 @@ composition:
     provenance: derived
     sources: [Node-asic capacity fixture]
 machine:
-  name: Node-asic capacity reference
   generation: SN0
   board_ip: IP27
   architecture_ip: IP27

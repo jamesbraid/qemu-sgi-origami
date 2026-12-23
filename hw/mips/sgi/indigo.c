@@ -666,6 +666,7 @@ static void indigo_instance_finalize(Object *obj)
     sgi_graphics_pipes_cleanup(&s->pipes);
     g_free(s->mac);
     g_free(s->topology);
+    sgi_selection_cleanup(&s->selection);
     g_free(s->identity.serial);
     g_free(s->identity.hostid);
     if (s->storage) {
@@ -717,7 +718,9 @@ void indigo_check_launch(MachineState *machine, const SGIModelTopology *t)
     }
     sgi_board_identity_resolve(&s->identity, SGI_BOARD_FAMILY_ADDRESS, s->mac,
                                &error_fatal);
-    sgi_storage_check(s->storage, name, t->product, t, &error_fatal);
+    sgi_selection_check(&s->selection, machine, t->name,
+                        QAPI_LIST_LENGTH(t->nodes), &error_fatal);
+    sgi_storage_check(s->storage, name, t, &error_fatal);
     for (accepted = node->accepted_memory_mib; accepted;
          accepted = accepted->next) {
         if (accepted->value * MiB == machine->ram_size) {
@@ -938,20 +941,8 @@ static void indigo_class_init(ObjectClass *oc, const void *data)
     sgi_board_identity_class_add_properties(oc,
         offsetof(IndigoMachineState, identity), indigo_hostids);
     /* The catalogue's one writable store, the HPC1's serial EEPROM. */
-    for (const SGIModelOfferingList *entry = sgi_model_partial_offerings();
-         entry; entry = entry->next) {
-        if (!g_str_equal(entry->value->product, INDIGO_PRODUCT)) {
-            continue;
-        }
-        for (const SGIModelStorageItemList *item = entry->value->storage;
-             item; item = item->next) {
-            if (!object_class_property_find(oc, item->value->name)) {
-                sgi_storage_class_add_property(
-                    oc, offsetof(IndigoMachineState, storage),
-                    item->value->name);
-            }
-        }
-    }
+    sgi_storage_class_add_machine(oc, offsetof(IndigoMachineState, storage),
+                                  INDIGO_PRODUCT);
     object_class_property_add_str(oc, "topology", indigo_get_topology,
                                   indigo_set_topology);
     object_class_property_set_description(oc, "topology",
@@ -961,6 +952,8 @@ static void indigo_class_init(ObjectClass *oc, const void *data)
     object_class_property_set_description(oc, "aud1",
         "IP12 board only (-cpu R3000A): fit the AUD1 audio gate array, "
         "revision 10, in place of the HAL1, revision 3");
+    sgi_selection_class_add_properties(oc,
+        offsetof(IndigoMachineState, selection));
     sgi_board_cdrom_class_init(mc);
     mc->no_serial = true;
     mc->no_parallel = true;

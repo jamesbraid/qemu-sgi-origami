@@ -91,7 +91,6 @@ layer:
             reason: "an Express board fills the whole graphics window and takes the first slot"
   data:
     machine:
-      name: Indigo R3000 functional profile
       model_role: emulation-target
       emulation:
         machine_name: indigo
@@ -100,17 +99,10 @@ layer:
         profile: serial
         emulator_constraints: {accepted_bank_sizes_mib: [4, 8, 16, 32]}
         firmware_payload:
-          argument: -bios
-          path: firmware/ip12prom-4.0.1c/ip12prom.bin
           size: '0x40000'
-          sha256: 00b9565112db09e5d5d8a9592152bdf5bd9207dcc1986dc807e0d3b802754c01
           read_only: true
           views:
           - {name: reset-window, address: '0x1fc00000', payload_offset: '0x0', size: '0x40000'}
           provenance: derived
           sources: ["qemu:docs/system/mips/sgi/ip12.rst#sgi-ip12-firmware"]
           notes: The unmodified Indigo R3000 PROM, part 070-8088-xxx, 4.0.1 Rev C.
-      harness:
-        console: scc-serial
-        launch_recipe: ip12
-        default_cpu_model: R3000A

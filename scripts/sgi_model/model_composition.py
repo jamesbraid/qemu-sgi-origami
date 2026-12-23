@@ -1604,31 +1604,6 @@ def validate_initialization_policy(model: dict[str, Any]) -> None:
     """Validate configuration fields and their existing public input aliases."""
     emulation = model.get("machine", {}).get("emulation", {})
     product = model.get("composition", {}).get("product")
-    recipe = model.get("machine", {}).get("harness", {}).get("smdk")
-    if recipe is not None:
-        fields = {"package_path", "tftp_mode", "diagnostic_mac_bootarg",
-                  "requires_boot_flash", "requires_network_identity",
-                  "discovery_prerequisites"}
-        if not isinstance(recipe, dict) or set(recipe) != fields:
-            raise ResolutionError(
-                "sMDK recipe requires its complete launch policy")
-        if (not isinstance(recipe["package_path"], str)
-                or not recipe["package_path"].strip()):
-            raise ResolutionError("sMDK recipe requires a package path")
-        if (not isinstance(recipe["tftp_mode"], str)
-                or recipe["tftp_mode"] not in {"fixed", "requested"}):
-            raise ResolutionError("sMDK recipe requires a supported TFTP mode")
-        for field in ("diagnostic_mac_bootarg", "requires_boot_flash",
-                      "requires_network_identity"):
-            if type(recipe[field]) is not bool:
-                raise ResolutionError(f"sMDK recipe {field} must be boolean")
-        names = recipe["discovery_prerequisites"]
-        if (not isinstance(names, list)
-                or any(not isinstance(name, str) or not name.strip()
-                       for name in names)
-                or len(names) != len(set(names))):
-            raise ResolutionError(
-                "sMDK discovery prerequisites must be unique diagnostic names")
     components = {c["id"]: c for c in model.get("components", [])}
     pic_profiles = emulation.get("pic_profiles", {})
     if not isinstance(pic_profiles, dict):
@@ -1646,8 +1621,6 @@ def validate_initialization_policy(model: dict[str, Any]) -> None:
             expected is not None
             and emulation.get("machine_name") == expected[0]
             and emulation.get("profile") == expected[1]
-            and model.get("machine", {}).get("harness", {}).get(
-                "launch_recipe") == "ip53-discovery"
         )
         tezro_profile = (
             product in TEZRO_RUNTIME_PRODUCTS

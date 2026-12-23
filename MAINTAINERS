@@ -1589,6 +1589,7 @@ F: scripts/tests/test_check_sgi_test_results.py
 F: hw/m68k/sgi-l1-*.c
 F: include/hw/m68k/sgi-l1-*.h
 F: qapi/sgi-machines.json
+F: qapi/sgi-topologies.json
 F: scripts/sgi-*.py
 F: scripts/sgi_model/
 F: scripts/ci/sgi-*
@@ -1662,6 +1663,8 @@ F: tests/qtest/sn-node-population-test.c
 F: tests/qtest/sgi-machine-storage-test.c
 F: tests/qtest/sgi-catalogue-launch-test.c
 F: tests/qtest/sgi-heads-test.c
+F: tests/qtest/sgi-configurations.h
+F: tests/qtest/sgi-machine-describe-test.c
 F: tests/qtest/sgi-machine-init-test.c
 F: tests/qtest/sgi-origin300-memory-test.c
 F: tests/qtest/sgi-synthetic-serial-test.c

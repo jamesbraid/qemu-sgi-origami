@@ -29,7 +29,6 @@ layer:
   memory_kits_per_node: [kit-512-at-banks-0-1, kit-512-at-banks-0-1]
   data:
     machine:
-      name: Two-chassis Origin 300
       model_role: emulation-target
       notes: >-
         Two Origin 300 servers cabled LINK connector to LINK connector over one
@@ -131,10 +130,7 @@ layer:
         emulator_constraints:
           accepted_bank_sizes_mib: [512]
         firmware_payload:
-          argument: -bios
-          path: firmware/6.5.30/ip35prom.payload.bin
           size: "0x1686a8"
-          sha256: 554924380189a03a512156af2faa38344902f251b49fd5c80c253c23ecaff27b
           read_only: true
           views:
             - name: CPU reset view

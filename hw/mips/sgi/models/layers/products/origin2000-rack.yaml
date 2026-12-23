@@ -112,7 +112,6 @@ layer:
               - {product: rad4, fidelity: implemented, limitations: ["PsiTech's guide pairs the Origin 2000's primary display with the RAD4-KM and lists the plain RAD4 only as an additional head"], pairing: established}
   data:
     machine:
-      name: Origin 2000 rack module
       model_role: emulation-target
       notes: Selected installation with two processors and 256 MiB per node in two 128 MB banks. Optional
         I/O slots and external CrayLink connectors are empty. This is a selected population,
@@ -234,14 +233,4 @@ layer:
         - component: baseio-ioc3
           serial: '0x5e7454d55000'
           reason: Synthetic IOC3 identity 0. Its Ethernet-address part keeps the 0x5e7 UniqueWare code drivers match on, then carries the "EMU" marker; not hardware evidence.
-      harness:
-        console: ioc3-serial-a
-        prom_dialogue: ip27-menu
-        default_cpu_model: R10000
-        netboot_adapter: ioc3-ethernet
-        default_topology: four-node-module
-        supported_guests: [irix, mdk]
-        install_media: [disk-image, netboot]
-        provenance: derived
-        sources: ["query-sgi-machines: the node<N>-flash storage items, one per node board, that qemu-sgi-machine-init creates and a launch binds", qemu:docs/system/mips/sgi/sn.rst#sgi-sn-firmware-supply, qemu:docs/system/mips/sgi/sn.rst#sgi-sn-launch-metadata]
     evidence_policy: strict

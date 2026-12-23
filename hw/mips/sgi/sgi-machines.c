@@ -1,219 +1,244 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * Parse the embedded sgi-machines.json into qapi/sgi-machines.json's types,
- * a record at a time. hw/uefi/var-service-json.c parses JSON the same way.
+ * The embedded SGI machine catalogue, parsed a record at a time.
+ * hw/uefi/var-service-json.c parses JSON the same way.
  */
 
 #include "qemu/osdep.h"
-#include "qapi/clone-visitor.h"
 #include "qapi/error.h"
-#include "qapi/qapi-commands-sgi-machines.h"
-#include "qapi/qapi-types-sgi-machines.h"
 #include "qapi/qapi-visit-sgi-machines.h"
+#include "qapi/qapi-visit-sgi-topologies.h"
 #include "qapi/qobject-input-visitor.h"
-#include "qapi/util.h"
-#include "qemu/error-report.h"
-#include "qobject/qdict.h"
+#include "qemu/cutils.h"
 #include "qobject/qjson.h"
-#include "qobject/qlist.h"
 #include "qobject/qobject.h"
 #include "hw/mips/sgi/sgi-machines.h"
 
-/* The head, record and summary strings from scripts/sgi-machines-embed.py. */
+/* The tables scripts/sgi-machines-embed.py writes. */
 #include "sgi-machines-embed.c.inc"
 
-static SGIMachines *machines;
-static SGIModelTopologyList *topology_summaries;
-static SGIModelOfferingList *offering_summaries;
-static SGIModelTopology *topologies[ARRAY_SIZE(sgi_topology_json)];
+static SGITopology *descriptions[ARRAY_SIZE(sgi_topology_table)];
+static SGIModelTopology *topologies[ARRAY_SIZE(sgi_topology_table)];
 
-static QObject *sgi_parse(const char *json)
+const SGIMachineEntry *sgi_machine_entries(void)
 {
-    return qobject_from_json(json, &error_abort);
+    return sgi_machine_table;
 }
 
-/* The members besides the two record lists. */
-static QDict *sgi_catalogue_head(void)
+const SGITopologyEntry *sgi_topology_entries(void)
 {
-    QDict *head = qobject_to(QDict, sgi_parse(sgi_machines_head));
-
-    /* A build defect, as a parse failure is: the catalogue is embedded. */
-    if (qdict_get_int(head, "version") != SGI_MACHINES_VERSION) {
-        error_report("SGI machine catalogue version %" PRId64 ", but this "
-                     "build reads version %u", qdict_get_int(head, "version"),
-                     SGI_MACHINES_VERSION);
-        abort();
-    }
-    return head;
+    return sgi_topology_table;
 }
 
-static QList *sgi_parse_records(const char *const *json, size_t count)
+const SGIMachinesSchema *sgi_machines_schema(void)
 {
-    QList *list = qlist_new();
-
-    for (size_t i = 0; i < count; i++) {
-        qlist_append_obj(list, sgi_parse(json[i]));
-    }
-    return list;
+    return &sgi_schema;
 }
 
-static void sgi_machines_load(void)
+const char *sgi_machines_properties(void)
 {
-    QDict *doc;
-    Visitor *v;
-
-    if (machines) {
-        return;
-    }
-
-    doc = sgi_catalogue_head();
-    qdict_put(doc, "topologies", sgi_parse_records(
-        sgi_topology_json, ARRAY_SIZE(sgi_topology_json)));
-    qdict_put(doc, "offerings", sgi_parse_records(
-        sgi_offering_json, ARRAY_SIZE(sgi_offering_json)));
-    v = qobject_input_visitor_new(QOBJECT(doc));
-    visit_type_SGIMachines(v, NULL, &machines, &error_fatal);
-    visit_free(v);
-    qobject_unref(doc);
+    return sgi_properties_json;
 }
 
-const SGIMachines *sgi_machines(void)
+char *sgi_machine_topology_names(const char *machine)
 {
-    sgi_machines_load();
-    return machines;
-}
+    GString *names = g_string_new(NULL);
 
-/* Records holding only the members the embed script's summaries list. */
-static void sgi_summaries_load(void)
-{
-    SGIModelTopologyList **tt = &topology_summaries;
-    SGIModelOfferingList **ot = &offering_summaries;
-    const QListEntry *entry;
-    QList *list;
-
-    if (topology_summaries) {
-        return;
-    }
-
-    /* Refuse a mismatched version as the whole catalogue's load does. */
-    qobject_unref(sgi_catalogue_head());
-    list = qobject_to(QList, sgi_parse(sgi_topology_summaries_json));
-    QLIST_FOREACH_ENTRY(list, entry) {
-        QDict *q = qobject_to(QDict, qlist_entry_obj(entry));
-        SGIModelTopology *t = g_new0(SGIModelTopology, 1);
-        Visitor *v = qobject_input_visitor_new(
-            qdict_get(q, "node-populations"));
-
-        t->name = g_strdup(qdict_get_str(q, "name"));
-        t->product = g_strdup(qdict_get_str(q, "product"));
-        t->has_machine_default = qdict_haskey(q, "machine-default");
-        t->machine_default = t->has_machine_default &&
-                             qdict_get_bool(q, "machine-default");
-        visit_type_SGIModelNodePopulationList(v, NULL, &t->node_populations,
-                                              &error_fatal);
-        visit_free(v);
-        QAPI_LIST_APPEND(tt, t);
-    }
-    qobject_unref(list);
-
-    list = qobject_to(QList, sgi_parse(sgi_offering_summaries_json));
-    QLIST_FOREACH_ENTRY(list, entry) {
-        QDict *q = qobject_to(QDict, qlist_entry_obj(entry));
-        SGIModelOffering *o = g_new0(SGIModelOffering, 1);
-        Visitor *v = qobject_input_visitor_new(qdict_get(q, "storage"));
-
-        o->product = g_strdup(qdict_get_str(q, "product"));
-        o->topology = g_strdup(qdict_get_str(q, "topology"));
-        o->nodes = qdict_get_int(q, "nodes");
-        o->smp = qdict_get_int(q, "smp");
-        if (qdict_haskey(q, "default-topology")) {
-            o->default_topology =
-                g_strdup(qdict_get_str(q, "default-topology"));
+    for (const SGITopologyEntry *e = sgi_topology_table; e->name; e++) {
+        if (g_str_equal(e->machine, machine)) {
+            g_string_append_printf(names, "%s%s", names->len ? ", " : "",
+                                   e->name);
         }
-        visit_type_SGIModelStorageItemList(v, NULL, &o->storage, &error_fatal);
-        visit_free(v);
-        if (qdict_haskey(q, "launch-recipe")) {
-            const char *recipe = qdict_get_str(q, "launch-recipe");
+    }
+    return g_string_free(names, false);
+}
 
-            o->has_launch_recipe = true;
-            o->launch_recipe = qapi_enum_parse(&SGIModelLaunchRecipe_lookup,
-                                               recipe, -1, &error_abort);
+static const SGITopologyEntry *sgi_topology_entry(const char *name)
+{
+    for (const SGITopologyEntry *e = sgi_topology_table; e->name; e++) {
+        if (g_str_equal(e->name, name)) {
+            return e;
         }
-        QAPI_LIST_APPEND(ot, o);
     }
-    qobject_unref(list);
+    return NULL;
 }
 
-const SGIModelTopologyList *sgi_model_partial_topologies(void)
+static Visitor *sgi_visitor(const char *json)
 {
-    sgi_summaries_load();
-    return topology_summaries;
+    QObject *obj = qobject_from_json(json, &error_abort);
+    Visitor *v = qobject_input_visitor_new(obj);
+
+    qobject_unref(obj);
+    return v;
 }
 
-const SGIModelOfferingList *sgi_model_partial_offerings(void)
+const SGITopology *sgi_topology_describe(const char *name)
 {
-    sgi_summaries_load();
-    return offering_summaries;
-}
+    const SGITopologyEntry *e = sgi_topology_entry(name);
+    SGITopology **t = e ? &descriptions[e - sgi_topology_table] : NULL;
 
-/* Topology @index in the catalogue's order, parsed on first use. */
-static const SGIModelTopology *sgi_topology(size_t index)
-{
-    if (!topologies[index]) {
-        QObject *obj = sgi_parse(sgi_topology_json[index]);
-        Visitor *v = qobject_input_visitor_new(obj);
+    if (e && !*t) {
+        Visitor *v = sgi_visitor(e->describe);
 
-        visit_type_SGIModelTopology(v, NULL, &topologies[index], &error_fatal);
+        visit_type_SGITopology(v, NULL, t, &error_abort);
         visit_free(v);
-        qobject_unref(obj);
     }
-    return topologies[index];
+    return e ? *t : NULL;
+}
+
+static const SGIModelTopology *sgi_topology_build(const SGITopologyEntry *e)
+{
+    SGIModelTopology **t = &topologies[e - sgi_topology_table];
+
+    if (!*t) {
+        Visitor *v = sgi_visitor(e->build);
+
+        visit_type_SGIModelTopology(v, NULL, t, &error_abort);
+        visit_free(v);
+    }
+    return *t;
 }
 
 const SGIModelTopology *sgi_model_find_topology(const char *name)
 {
-    const SGIModelTopologyList *entry;
-    size_t index = 0;
+    const SGITopologyEntry *e = sgi_topology_entry(name);
 
-    for (entry = sgi_model_partial_topologies(); entry;
-         entry = entry->next, index++) {
-        if (!strcmp(entry->value->name, name)) {
-            return sgi_topology(index);
+    return e ? sgi_topology_build(e) : NULL;
+}
+
+const SGIModelTopology *sgi_model_find_product_topology(const char *machine,
+                                                        const char *name)
+{
+    const SGITopologyEntry *e = sgi_topology_entry(name);
+
+    return e && g_str_equal(e->machine, machine) ? sgi_topology_build(e) :
+           NULL;
+}
+
+const char *sgi_model_default_topology(const char *machine)
+{
+    for (const SGIMachineEntry *m = sgi_machine_table; m->name; m++) {
+        if (g_str_equal(m->name, machine)) {
+            return m->default_topology;
         }
     }
     return NULL;
 }
 
-const char *sgi_model_default_topology(const char *product)
+const SGIModelTopology *sgi_model_machine_topology(const char *machine)
 {
-    const SGIModelOfferingList *entry;
-
-    for (entry = sgi_model_partial_offerings(); entry; entry = entry->next) {
-        if (!strcmp(entry->value->product, product) &&
-            entry->value->default_topology) {
-            return entry->value->default_topology;
+    for (const SGITopologyEntry *e = sgi_topology_table; e->name; e++) {
+        if (e->describes_machine && g_str_equal(e->machine, machine)) {
+            return sgi_topology_build(e);
         }
     }
     return NULL;
 }
 
-const SGIModelTopology *sgi_model_machine_topology(const char *product)
+unsigned int sgi_machine_product_min_cpus(const char *machine)
 {
-    const SGIModelTopologyList *entry;
-    size_t index = 0;
+    unsigned int min_cpus = UINT_MAX;
 
-    for (entry = sgi_model_partial_topologies(); entry;
-         entry = entry->next, index++) {
-        if (!strcmp(entry->value->product, product) &&
-            entry->value->has_machine_default &&
-            entry->value->machine_default) {
-            return sgi_topology(index);
+    for (const SGITopologyEntry *e = sgi_topology_table; e->name; e++) {
+        if (g_str_equal(e->machine, machine)) {
+            min_cpus = MIN(min_cpus, e->min_cpus);
+        }
+    }
+    g_assert(min_cpus != UINT_MAX);
+    return min_cpus;
+}
+
+unsigned int sgi_machine_product_max_cpus(const char *machine)
+{
+    unsigned int max_cpus = 0;
+
+    for (const SGITopologyEntry *e = sgi_topology_table; e->name; e++) {
+        if (g_str_equal(e->machine, machine)) {
+            max_cpus = MAX(max_cpus, e->max_cpus);
+        }
+    }
+    return max_cpus;
+}
+
+const SGIProcessor *sgi_topology_processor(const SGITopology *t,
+                                           const char *id)
+{
+    for (const SGIProcessorList *p = t->processors; p; p = p->next) {
+        if (id ? g_str_equal(p->value->id, id) : p->value->q_default) {
+            return p->value;
         }
     }
     return NULL;
 }
 
-SGIMachines *qmp_query_sgi_machines(Error **errp)
+bool sgi_population_equal(const uint32List *a, const uint32List *b)
 {
-    return QAPI_CLONE(SGIMachines, sgi_machines());
+    while (a && b && a->value == b->value) {
+        a = a->next;
+        b = b->next;
+    }
+    return !a && !b;
+}
+
+bool sgi_population_listed(const SGIPopulationList *list,
+                           const uint32List *cpus)
+{
+    while (list && !sgi_population_equal(list->value->u.cpus_per_node, cpus)) {
+        list = list->next;
+    }
+    return list;
+}
+
+uint32List *sgi_first_population(const SGITopology *t,
+                                 const SGIProcessor *processor,
+                                 unsigned int nodes)
+{
+    const SGIPopulationList *p = processor && processor->has_populations ?
+        processor->populations : t->populations;
+
+    while (p && nodes &&
+           QAPI_LIST_LENGTH(p->value->u.cpus_per_node) != nodes) {
+        p = p->next;
+    }
+    return p ? p->value->u.cpus_per_node : NULL;
+}
+
+bool sgi_processor_takes_memory(const SGIProcessor *processor, uint64_t mib)
+{
+    const uint32List *size = processor->memory->accepted_mib;
+
+    while (size && size->value != mib) {
+        size = size->next;
+    }
+    return size;
+}
+
+char *sgi_population_text(const uint32List *cpus)
+{
+    GString *text = g_string_new(NULL);
+
+    for (; cpus; cpus = cpus->next) {
+        g_string_append_printf(text, "%s%u", text->len ? ":" : "",
+                               cpus->value);
+    }
+    return g_string_free(text, false);
+}
+
+uint32List *sgi_population_parse(const char *text)
+{
+    g_auto(GStrv) counts = g_strsplit(text, ":", -1);
+    g_autoptr(uint32List) cpus = NULL;
+    uint32List **tail = &cpus;
+
+    for (char **count = counts; *count; count++) {
+        unsigned int value;
+
+        /* Plain counts only: no sign, space or leading zero. */
+        if (!g_ascii_isdigit(**count) || (**count == '0' && (*count)[1]) ||
+            qemu_strtoui(*count, NULL, 10, &value) < 0) {
+            return NULL;
+        }
+        QAPI_LIST_APPEND(tail, value);
+    }
+    return g_steal_pointer(&cpus);
 }

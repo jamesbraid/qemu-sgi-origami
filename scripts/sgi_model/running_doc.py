@@ -7,11 +7,11 @@ machine. Two kinds of content keep them honest, and the rest is prose
 that nothing checks.
 
 Generated when the manual is built, by the ``sgi-run`` directive in
-docs/sphinx/sgirun.py, from hw/mips/sgi/sgi-machines.json:
+docs/sphinx/sgirun.py, from hw/mips/sgi/catalogue:
 
 - the table of selections, the inputs and devices table, the graphics
   heads table, the short list of facts (accepted ``-cpu`` parts, memory,
-  default topology) and the commands that create a product's stores and
+  default topology) and the commands that create a machine's stores and
   start it on them.
 
 Checked by tests:
@@ -35,20 +35,25 @@ reads it. Neither check boots a guest.
 
 from __future__ import annotations
 
-import json
 import pathlib
 import re
 import shlex
 import sys
 import textwrap
 
+try:
+    from . import catalogue
+except ImportError:         # run as a script
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+    from sgi_model import catalogue
+
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-CATALOGUE = ROOT / "hw/mips/sgi/sgi-machines.json"
+CATALOGUE = ROOT / catalogue.CATALOGUE_DIR
 PAGES = ROOT / "docs/system/mips/sgi"
 
-# Each running page and the catalogue products it covers. A product in
-# the catalogue that no page lists fails ``coverage_problems``. An entry
-# ``PRODUCT:TOPOLOGY`` covers one board of a product that two pages share.
+# Each running page and the machine types it covers. A machine type that no
+# page lists fails ``coverage_problems``. An entry ``MACHINE:TOPOLOGY``
+# covers one board of a machine type that two pages share.
 FAMILIES = {
     "running-ip30": ("octane", "octane2"),
     "running-ip32": ("o2", "o2plus"),
@@ -91,52 +96,48 @@ KIND_FILES = {
     "ip32-prom": "ip32prom.bin",
     "ip35-prom": "ip35prom.img",
 }
+# The PROMs a machine runs from a store qemu-sgi-machine-init creates.
+STORED_PROMS = ("ip27-prom", "io6-prom", "ip30-prom", "ip35-prom")
 INPUT_OPTIONS = {"boot-prom": "--boot-prom", "io-prom": "--io-prom"}
 
 CONSOLE_KINDS = {
     "console": "console",
     "second-port": "second serial port",
+    "tablet": "second serial port",
     "system-controller": "system controller console",
-    "junk-uart": "manufacturing UART",
-}
-MEDIA_NAMES = {
-    "disk-image": "a disk image on the SCSI bus",
-    "netboot": "a network boot",
+    "bring-up": "manufacturing UART",
 }
 
-
-def load(path: pathlib.Path = CATALOGUE) -> dict:
-    with open(path, encoding="utf-8") as f:
-        return json.load(f)
+def load(tree: pathlib.Path = ROOT) -> dict:
+    return catalogue.load(tree)
 
 
-def offerings(cat: dict, product: str) -> list[dict]:
-    return [o for o in cat["offerings"] if o["product"] == product]
+def sources() -> list[str]:
+    """What the generated text depends on, for Sphinx."""
+    return [*sorted(str(path) for path in CATALOGUE.glob("*.json")),
+            catalogue.__file__, __file__]
 
 
-def products(cat: dict) -> list[str]:
-    """The mips64 products; the pages run qemu-system-mips64."""
-    seen: dict[str, None] = {}
-    for o in cat["offerings"]:
-        if o.get("target", "mips64") == "mips64":
-            seen.setdefault(o["product"], None)
-    return list(seen)
+def configurations(cat: dict, machine: str) -> list[dict]:
+    """Each selection @machine takes; ``scoped`` may leave one topology."""
+    found = [m for m in catalogue.machines(cat) if m["name"] == machine]
+    return [c for c in catalogue.configurations(found)
+            if cat.get("board") in (None, c["topology"]["name"])]
 
 
-def topologies(cat: dict, product: str) -> list[str]:
-    seen: dict[str, None] = {}
-    for o in offerings(cat, product):
-        seen.setdefault(o["topology"], None)
-    return list(seen)
+def machines(cat: dict) -> list[str]:
+    """The mips64 machine types; the pages run qemu-system-mips64."""
+    return [m["name"] for m in cat["machines"] if m["target"] == "mips64"]
 
 
-def with_property(selection: str, prop: str, value: str) -> str:
-    return f"{selection},{prop}={value}"
+def default_topology(cat: dict, machine: str) -> str | None:
+    return next(m.get("default-topology") for m in cat["machines"]
+                if m["name"] == machine)
 
 
-def selection_without(options: str, prop: str) -> str:
-    return ",".join(p for p in options.split(",")
-                    if not p.startswith(prop + "="))
+def topologies(cat: dict, machine: str) -> list[str]:
+    return next(m["topologies"] for m in cat["machines"]
+                if m["name"] == machine)
 
 
 def property_of(options: str, prop: str) -> str | None:
@@ -167,19 +168,21 @@ def size_text(n: int) -> str:
     return f"{n} bytes"
 
 
-def default_offering(cat: dict, product: str) -> dict:
-    """The offering a reader gets by naming the product and nothing else:
-    the product's default topology at its most nodes and its shipped
-    processor, or the first plain offering where the product has no
-    default topology."""
-    offs = offerings(cat, product)
-    plain = [o for o in offs
-             if property_of(o["machine-options"], "processor") is None]
-    default = offs[0].get("default-topology")
-    named = [o for o in plain if o["topology"] == default]
-    if named:
-        return max(named, key=lambda o: o["nodes"])
-    return plain[0] if plain else offs[0]
+def default_configuration(cat: dict, machine: str) -> dict:
+    """What a reader gets by naming the machine type and nothing else: its
+    default topology at its most nodes, or its first topology where it has
+    no default, with the default processor."""
+    found = [c for c in configurations(cat, machine)
+             if c["processor"]["default"]]
+    default = default_topology(cat, machine)
+    named = [c for c in found if c["topology"]["name"] == default]
+    return max(named, key=lambda c: c["nodes"]) if named else found[0]
+
+
+def selection(c: dict) -> str:
+    """The -M value of @c, less the choices its processor count settles."""
+    return (f"{c['machine']},topology={c['topology']['name']},"
+            f"nodes={c['nodes']}")
 
 
 # ---- rendering -----------------------------------------------------------
@@ -200,92 +203,82 @@ def literal(text: str) -> str:
     return f"``{text}``"
 
 
-def processor_text(o: dict) -> str:
-    p = o["processor"]
-    return f"{p['part']} {p['clock-hz'] // 1000000} MHz"
+def processor_text(processor: dict) -> str:
+    return f"{processor['cpu-type']} {processor['clock-hz'] // 1000000} MHz"
 
 
-def machines_table(cat: dict, product: str) -> str:
-    """One row per selection the catalogue offers for the product. The
-    processor modules a selection takes are listed in the row, each as
-    the ``processor=`` value that picks it."""
-    groups: dict[str, dict] = {}
-    for o in offerings(cat, product):
-        base = selection_without(o["machine-options"], "processor")
-        g = groups.setdefault(base, {"o": o, "smp": set(), "cpus": {},
-                                     "mem": set()})
-        g["smp"].add(o["smp"])
-        g["cpus"].setdefault(o["processor"]["id"], o)
-        g["mem"].update(o["memory-per-node-mib"]["accepted"])
-        if property_of(o["machine-options"], "processor") is None:
-            g["o"] = o
+def machines_table(cat: dict, machine: str) -> str:
+    """One row per topology and node count of the machine type. The
+    processor modules it takes are listed in the row, each as the
+    ``processor=`` value that picks it."""
+    groups: dict[str, list[dict]] = {}
+    for c in configurations(cat, machine):
+        groups.setdefault(selection(c), []).append(c)
     rows = []
-    for base, g in groups.items():
-        o = g["o"]
-        default = o["processor"]["id"]
-        pick = len(g["cpus"]) > 1
-        cpus = [(f"{literal(i)}, " if pick else "") + processor_text(c)
-                + (" (default)" if pick and i == default else "")
-                for i, c in g["cpus"].items()]
-        mem = sorted(g["mem"])
+    for chosen, found in groups.items():
+        processors = {c["processor"]["id"]: c["processor"] for c in found}
+        default = next(p for p in processors.values() if p["default"])
+        pick = len(processors) > 1
+        cpus = [(f"{literal(i)}, " if pick else "") + processor_text(p)
+                + (" (default)" if pick and p["default"] else "")
+                for i, p in processors.items()]
+        mem = sorted({m for p in processors.values()
+                      for m in p["memory"]["accepted-mib"]})
         span = (f"{mem[0]}" if len(mem) == 1
-                else f"{o['memory-per-node-mib']['default']} default, "
+                else f"{default['memory']['default-mib']} default, "
                 f"{mem[0]} to {mem[-1]}")
         rows.append([
-            literal(base),
-            o["display-name"],
+            literal(chosen),
+            found[0]["topology"]["description"],
             "\n       ".join("- " + c for c in cpus)
             if len(cpus) > 1 else cpus[0],
-            ", ".join(str(n) for n in sorted(g["smp"])),
+            ", ".join(str(n) for n in sorted({c["smp"] for c in found})),
             span,
         ])
-    return table(["``-M``", "Name", "Processor module",
+    return table(["``-M``", "Machine", "Processor module",
                   "``-smp``", "Memory per node, MiB"], rows,
                  [30, 18, 28, 8, 16])
 
 
-def inputs_table(cat: dict, product: str) -> str:
-    o = default_offering(cat, product)
-    rows = []
-    boot = []
-    for item in o["init-inputs"]:
-        what = KIND_NAMES.get(item["kind"], item["kind"])
-        need = "required" if item["required"] else "optional"
-        boot.append(f"{what} ({need})")
-    rows.append(["Firmware", "; ".join(boot)])
-    if o.get("identity-inputs"):
-        rows.append(["Identity inputs", ", ".join(
-            literal(i) for i in o["identity-inputs"])])
-    if o.get("hardware-inputs"):
-        rows.append(["Hardware inputs", ", ".join(
-            literal(h["option"]) + (" (required)" if h["required"]
-                                    else " (optional)")
-            for h in o["hardware-inputs"])])
-    if o["storage"]:
+def inputs_table(cat: dict, machine: str) -> str:
+    c = default_configuration(cat, machine)
+    topology = c["topology"]
+    definitions = {d["name"]: d for d in cat["properties"]}
+    uses = topology["properties"] + c["processor"].get("properties", [])
+    rows = [["Firmware", "; ".join(
+        KIND_NAMES.get(f["kind"], f["kind"])
+        + (" (required)" if f["required"] else " (optional)")
+        for f in topology["firmware"])]]
+    identity = [literal(u["name"]) for u in uses
+                if definitions[u["name"]]["identity"]]
+    if identity:
+        rows.append(["Identity properties", ", ".join(identity)])
+    required = [literal(u["name"]) for u in uses if u["required"]]
+    if required:
+        rows.append(["Required properties", ", ".join(required)])
+    if c["stores"]:
         rows.append(["Writable stores", ", ".join(
             f"{literal(s['name'])} {size_text(s['size'])}"
-            for s in o["storage"])])
-    ports = [CONSOLE_KINDS.get(c["kind"], c["kind"]) for c in o["consoles"]]
+            for s in c["stores"])])
+    ports = sorted((line for line in c["serial-lines"]
+                    if "serial" in line and line["kind"] in CONSOLE_KINDS),
+                   key=lambda line: line["serial"])
     rows.append(["Serial ports, in ``-serial`` order", ", ".join(
-        f"{i + 1}: {p}" for i, p in enumerate(ports))])
+        f"{line['serial'] + 1}: {CONSOLE_KINDS[line['kind']]}"
+        for line in ports)])
     scsi = [f"{literal(a['bus'])} ({a['type']}, targets "
-            f"{ranges(a['targets']) or 'none'})" for a in o["scsi-adapters"]]
+            f"{ranges(a['targets']) or 'none'})" for a in c["scsi-buses"]]
     rows.append(["Disk buses", "; ".join(scsi)])
     nets = [f"{literal(n['nic-model'])}, seen by the guest as "
-            f"{literal(n['interface'])}" for n in o["networks"]]
+            f"{literal(n['interface'])}" for n in c["networks"]]
     rows.append(["Onboard network", "; ".join(nets)])
-    media = [MEDIA_NAMES.get(m, m) for m in o["install-media"]]
-    rows.append(["Install media the catalogue lists",
-                 "; ".join(media) if media else "none"])
-    return table(["", "Catalogue entry for " + o["display-name"]], rows,
-                 [25, 75])
+    return table(["", topology["description"]], rows, [25, 75])
 
 
-def graphics_table(cat: dict, product: str) -> str:
-    tops = {t["name"]: t for t in cat["topologies"]}
+def graphics_table(cat: dict, machine: str) -> str:
     rows = []
-    for name in topologies(cat, product):
-        g = tops[name].get("graphics") or {}
+    for name in topologies(cat, machine):
+        g = cat["topologies"][name]["describe"].get("graphics") or {}
         slots = g.get("slots") or []
         if not slots:
             continue
@@ -314,12 +307,13 @@ def graphics_table(cat: dict, product: str) -> str:
                   "Devices a slot takes"], rows, [20, 30, 50])
 
 
-def facts_list(cat: dict, product: str) -> str:
+def facts_list(cat: dict, machine: str) -> str:
     """The catalogue facts a page would otherwise state by hand."""
-    offs = offerings(cat, product)
-    parts = sorted({o["processor"]["part"] for o in offs})
-    mem = sorted({m for o in offs
-                  for m in o["memory-per-node-mib"]["accepted"]})
+    found = configurations(cat, machine)
+    default = default_topology(cat, machine)
+    parts = sorted({c["processor"]["cpu-type"] for c in found})
+    mem = sorted({m for c in found
+                  for m in c["processor"]["memory"]["accepted-mib"]})
     bullets = ["``-cpu`` names " + (parts[0] if len(parts) == 1 else
                                     "one of " + ", ".join(parts)) + "."]
     if len(mem) == 1:
@@ -327,38 +321,36 @@ def facts_list(cat: dict, product: str) -> str:
     else:
         bullets.append(f"Memory is {mem[0]} to {mem[-1]} MiB per node.")
     if "board" in cat:
-        # The page covers one board of a product that -cpu selects.
+        # The page covers one board of a machine type that -cpu selects.
         bullets.append(f"``-cpu {parts[0]}`` builds " + literal(cat["board"])
-                       + (" and is the default." if cat["board"]
-                          == offs[0].get("default-topology") else "."))
-    elif offs[0].get("default-topology"):
+                       + (" and is the default." if cat["board"] == default
+                          else "."))
+    elif default:
         bullets.append("Without ``topology=`` the machine builds "
-                       + literal(offs[0]["default-topology"]) + ".")
+                       + literal(default) + ".")
     else:
-        bullets.append("The product has no default topology: the machine "
-                       "refuses a launch without ``topology=``.")
+        bullets.append("The machine has no default topology: it refuses a "
+                       "launch without ``topology=``.")
     return "\n".join(f"- {b}" for b in bullets) + "\n"
 
 
-def launch_commands(cat: dict, product: str) -> list[str]:
-    """The two commands that create a product's stores and start it on
+def launch_commands(cat: dict, machine: str) -> list[str]:
+    """The two commands that create a machine's stores and start it on
     them, for its default selection."""
-    o = default_offering(cat, product)
-    if not o["storage"] or any(i["kind"] not in KIND_FILES
-                               for i in o["init-inputs"]) \
-            or o.get("firmware", {}).get("kind") in ("ip32-prom", "ip20-prom",
-                                                     "ip12-prom"):
-        raise ValueError(f"{product} is not started on stores that "
+    c = default_configuration(cat, machine)
+    firmware = c["topology"]["firmware"]
+    if any(f["kind"] not in STORED_PROMS for f in firmware):
+        raise ValueError(f"{machine} is not started on stores that "
                          "qemu-sgi-machine-init creates")
-    options = o["machine-options"]
+    options = selection(c)
     init = ["qemu-sgi-machine-init", "--machine", options]
-    for item in o["init-inputs"]:
+    for item in firmware:
         if item["required"]:
             init += [INPUT_OPTIONS[item["name"]], KIND_FILES[item["kind"]]]
     init.append("state")
-    binds = ",".join(f"{s['name']}={s['name']}" for s in o["storage"])
+    binds = ",".join(f"{s['name']}={s['name']}" for s in c["stores"])
     run = ["qemu-system-mips64", "-M", f"{options},{binds}"]
-    for s in o["storage"]:
+    for s in c["stores"]:
         run += ["-blockdev", f"driver=file,filename=state/{s['name']}.raw,"
                 f"node-name={s['name']}"]
     run += ["-display", "none", "-nodefaults", "-monitor", "none",
@@ -394,9 +386,9 @@ def wrapped(words: list[str], width: int = 70) -> list[str]:
     return [ln + " \\" for ln in lines[:-1]] + [lines[-1]]
 
 
-def launch_block(cat: dict, product: str) -> str:
+def launch_block(cat: dict, machine: str) -> str:
     out = [".. code-block:: shell", ""]
-    for cmd in launch_commands(cat, product):
+    for cmd in launch_commands(cat, machine):
         out += ["   " + ln for ln in wrapped(shlex.split(cmd))] + [""]
     return "\n".join(out)
 
@@ -411,24 +403,21 @@ RENDERERS = {
 
 
 def scoped(cat: dict, spec: str) -> tuple[dict, str]:
-    """The catalogue narrowed to what @spec names, and its product: a
-    product, or ``PRODUCT:TOPOLOGY`` for the one board a page covers."""
-    product, _, topology = spec.partition(":")
-    if product not in products(cat):
-        raise ValueError(f"the catalogue has no product {product!r}")
+    """The catalogue narrowed to what @spec names, and its machine type: a
+    machine type, or ``MACHINE:TOPOLOGY`` for the one board a page covers."""
+    machine, _, topology = spec.partition(":")
+    if machine not in machines(cat):
+        raise ValueError(f"the catalogue has no machine type {machine!r}")
     if not topology:
-        return cat, product
-    if topology not in topologies(cat, product):
-        raise ValueError(f"{product!r} has no topology {topology!r}")
-    return ({**cat, "board": topology, "offerings": [
-        o for o in cat["offerings"]
-        if o["product"] != product or o["topology"] == topology]},
-        product)
+        return cat, machine
+    if topology not in topologies(cat, machine):
+        raise ValueError(f"{machine!r} has no topology {topology!r}")
+    return {**cat, "board": topology}, machine
 
 
-def render(kind: str, product: str, cat: dict | None = None) -> str:
-    cat, product = scoped(cat or load(), product)
-    return RENDERERS[kind](cat, product)
+def render(kind: str, spec: str, cat: dict | None = None) -> str:
+    cat, machine = scoped(cat or load(), spec)
+    return RENDERERS[kind](cat, machine)
 
 
 # ---- reading the commands a page contains --------------------------------
@@ -503,50 +492,38 @@ def option_values(argv: list[str], *names: str) -> list[str]:
 
 # ---- checks that need no build -------------------------------------------
 
-def _cpu_parts(cat: dict, product: str) -> set[str]:
-    return {o["processor"]["part"] for o in offerings(cat, product)}
-
-
 def _selected(cat: dict, options: str, cpu: str | None = None) -> list[dict]:
-    """The offerings a -M value could mean. A property the value leaves out
-    takes the machine's default: the product's default topology, the most
-    nodes the topology accepts and its shipped processor. A @cpu that the
-    default topology lacks picks the one topology that has it."""
-    name = options.split(",")[0]
-    offs = offerings(cat, name)
-    if not offs:
-        return []
+    """The configurations a -M value could mean. A property the value leaves
+    out takes the machine's default: the default topology, the most nodes
+    the topology accepts and its default processor. A @cpu that the default
+    topology lacks picks the one topology that has it."""
+    machine = options.split(",")[0]
+    found = configurations(cat, machine)
     topology = property_of(options, "topology")
-    default = offs[0].get("default-topology")
+    default = default_topology(cat, machine)
     if (topology is None and cpu and default and not any(
-            o["topology"] == default and o["processor"]["part"] == cpu
-            for o in offs)):
-        boards = {o["topology"] for o in offs
-                  if o["processor"]["part"] == cpu}
+            c["topology"]["name"] == default
+            and c["processor"]["cpu-type"] == cpu for c in found)):
+        boards = {c["topology"]["name"] for c in found
+                  if c["processor"]["cpu-type"] == cpu}
         topology = boards.pop() if len(boards) == 1 else None
     topology = topology or default
     if topology:
-        offs = [o for o in offs if o["topology"] == topology]
+        found = [c for c in found if c["topology"]["name"] == topology]
     nodes = property_of(options, "nodes")
     if nodes is not None:
-        offs = [o for o in offs if str(o["nodes"]) == nodes]
-    elif offs:
-        most = max(o["nodes"] for o in offs)
-        offs = [o for o in offs if o["nodes"] == most]
-    board = property_of(options, "board")
-    if board is not None:
-        offs = [o for o in offs if o.get("board") == board]
+        found = [c for c in found if str(c["nodes"]) == nodes]
+    elif found:
+        most = max(c["nodes"] for c in found)
+        found = [c for c in found if c["nodes"] == most]
+    population = property_of(options, "population")
+    if population is not None:
+        found = [c for c in found
+                 if ":".join(map(str, c["population"])) == population]
     processor = property_of(options, "processor")
-    if processor is not None:
-        offs = [o for o in offs
-                if property_of(o["machine-options"], "processor")
-                == processor or (o["processor"]["id"] == processor
-                                 and property_of(o["machine-options"],
-                                                 "processor") is None)]
-    else:
-        offs = [o for o in offs
-                if property_of(o["machine-options"], "processor") is None]
-    return offs
+    return [c for c in found
+            if (c["processor"]["default"] if processor is None
+                else c["processor"]["id"] == processor)]
 
 
 def mem_mib(value: str) -> int:
@@ -569,42 +546,42 @@ def machine_problems(cat: dict, argv: list[str], where: str) -> list[str]:
         return [f"{where}: no -M selection in {shlex.join(argv)}"]
     options = selections[0]
     name = options.split(",")[0]
-    if name not in products(cat):
-        return [f"{where}: {name!r} is not a catalogue product"]
-    for prop in ("topology", "nodes", "board", "processor"):
+    if name not in machines(cat):
+        return [f"{where}: {name!r} is not a catalogue machine type"]
+    known = {
+        "topology": set(topologies(cat, name)),
+        "nodes": {str(c["nodes"]) for c in configurations(cat, name)},
+        "processor": {c["processor"]["id"] for c in configurations(cat, name)},
+    }
+    for prop, values in known.items():
         value = property_of(options, prop)
-        known = {
-            "topology": set(topologies(cat, name)),
-            "nodes": {str(o["nodes"]) for o in offerings(cat, name)},
-            "board": {o.get("board") for o in offerings(cat, name)},
-            "processor": {o["processor"]["id"] for o in offerings(cat, name)},
-        }[prop]
-        if value is not None and value not in known:
+        if value is not None and value not in values:
             out.append(f"{where}: {prop}={value} is not offered for {name}")
     cpus = option_values(argv, "-cpu")
-    offs = _selected(cat, options, cpus[0].split(",")[0] if cpus else None)
-    if not offs:
-        return out + [f"{where}: {options} matches no catalogue offering"]
+    found = _selected(cat, options, cpus[0].split(",")[0] if cpus else None)
+    if not found:
+        return out + [f"{where}: {options} matches no configuration"]
+    parts = {c["processor"]["cpu-type"] for c in configurations(cat, name)}
     for cpu in cpus:
-        if cpu.split(",")[0] not in _cpu_parts(cat, name):
+        if cpu.split(",")[0] not in parts:
             out.append(f"{where}: -cpu {cpu} is not a processor of {name}")
     for smp in option_values(argv, "-smp"):
         count = smp.split(",")[0]
-        if count.isdigit() and int(count) not in {o["smp"] for o in offs}:
+        if count.isdigit() and int(count) not in {c["smp"] for c in found}:
             out.append(f"{where}: -smp {count} is not offered for {options}")
-    stores = {s["name"] for o in offs for s in o["storage"]}
+    stores = {s["name"] for c in found for s in c["stores"]}
     for prop in options.split(",")[1:]:
         key = prop.split("=")[0]
         if re.fullmatch(r"(node|io)\d+-flash|nvram\d+(-clock)?|module\d+-nvram",
                         key) and key not in stores:
             out.append(f"{where}: {key} is not a store of {options}")
     for mem in option_values(argv, "-m"):
-        nodes = {o["nodes"] for o in offs}
+        nodes = {c["nodes"] for c in found}
         if len(nodes) == 1:
             n = nodes.pop()
             total = mem_mib(mem.split(",")[0])
-            accepted = {a for o in offs
-                        for a in o["memory-per-node-mib"]["accepted"]}
+            accepted = {a for c in found
+                        for a in c["processor"]["memory"]["accepted-mib"]}
             if total % n or total // n not in accepted:
                 out.append(f"{where}: -m {mem} gives {total / n:g} MiB per "
                            f"node, which {options} does not accept")
@@ -637,42 +614,43 @@ def static_problems(text: str, name: str, cat: dict | None = None) -> list[str]:
 
 
 def coverage_problems(pages: dict[str, str], cat: dict | None = None) -> list[str]:
-    """Every catalogue product has a running page, each page uses the
-    generated tables for each of its products, and no product is claimed
-    twice, except that a product's boards may be split across pages by
-    ``PRODUCT:TOPOLOGY``, which together must cover every board."""
+    """Every machine type has a running page, each page uses the
+    generated tables for each of its machines, and none is claimed
+    twice, except that a machine type's boards may be split across pages by
+    ``MACHINE:TOPOLOGY``, which together must cover every board."""
     cat = cat or load()
     out = []
     covered: dict[str, str] = {}
     for page, items in FAMILIES.items():
         for spec in items:
-            product, _, board = spec.partition(":")
-            clash = [k for k in covered if k.partition(":")[0] == product
+            machine, _, board = spec.partition(":")
+            clash = [k for k in covered if k.partition(":")[0] == machine
                      and (k == spec or not board or ":" not in k)]
             if clash:
                 out.append(f"{spec} is listed for {covered[clash[0]]} "
                            f"and {page}")
             covered[spec] = page
-            if product not in products(cat):
-                out.append(f"{page}: {product} is not a catalogue product")
+            if machine not in machines(cat):
+                out.append(f"{page}: {machine} is not a catalogue machine "
+                           "type")
                 continue
-            if board and board not in topologies(cat, product):
-                out.append(f"{page}: {product} has no topology {board}")
+            if board and board not in topologies(cat, machine):
+                out.append(f"{page}: {machine} has no topology {board}")
             used = set(re.findall(
                 r"\.\. sgi-run:: (\w+) " + re.escape(spec) + r"\s*$",
                 pages.get(page, ""), re.M))
             for kind in ("machines", "inputs"):
                 if kind not in used:
                     out.append(f"{page}: no 'sgi-run:: {kind} {spec}'")
-    for product in products(cat):
-        specs = [k for k in covered if k.partition(":")[0] == product]
+    for machine in machines(cat):
+        specs = [k for k in covered if k.partition(":")[0] == machine]
         if not specs:
-            out.append(f"catalogue product {product} has no running page")
+            out.append(f"machine type {machine} has no running page")
         elif all(":" in k for k in specs):
-            missing = set(topologies(cat, product)) - {
+            missing = set(topologies(cat, machine)) - {
                 k.partition(":")[2] for k in specs}
             if missing:
-                out.append(f"{product} boards {sorted(missing)} have no "
+                out.append(f"{machine} boards {sorted(missing)} have no "
                            "running page")
     return out
 
@@ -749,5 +727,4 @@ def start_argv(argv: list[str]) -> list[str]:
 
 
 if __name__ == "__main__":
-    kind, product = sys.argv[1:3]
-    print(render(kind, product))
+    print(render(*sys.argv[1:3]))

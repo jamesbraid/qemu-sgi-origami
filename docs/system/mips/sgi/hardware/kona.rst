@@ -266,8 +266,8 @@ itself.
      - Default ``dg5-2`` with a Ktown, ``dg5-8`` without. ``dg5-2-gvo``
        is the DG5-2 with the GVO option, 030-1242-001 rev D, and makes the
        pipe's option board (:ref:`the GVO option <sgi-kona-gvo>`). The
-       catalogue offers the three as the ``display`` setting of each
-       offering that fits a pipe, passed as ``-global sgi-kona.display=``;
+       catalogue offers the three as the ``display`` property of each
+       machine that fits a pipe, passed as ``-global sgi-kona.display=``;
        it applies to every pipe fitted, the default pipe included, and a
        pipe slot that does not offer the value refuses it.
    * - ``channels``

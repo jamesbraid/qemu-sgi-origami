@@ -5,8 +5,7 @@
 
 Each configuration has a directory under system-model-fixtures with its
 resolved descriptor as canonical JSON and its SHA-256. This checks resolver
-output independently of the compiler. The format-2 compiler has separate
-goldens under system-model-fixtures/format2/<configuration>/.
+output independently of the compiler.
 ORIGAMI_UPDATE_GOLDENS=1 recaptures these files.
 """
 

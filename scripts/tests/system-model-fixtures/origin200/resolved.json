@@ -1683,12 +1683,10 @@
             {
               "device": "psitech-rad4",
               "family": "psitech",
-              "name": "PsiTech",
               "products": [
                 {
                   "description": "PCI 12d1:0104",
                   "fidelity": "validated",
-                  "name": "RAD4",
                   "pairing": "established",
                   "product": "rad4",
                   "settings": []
@@ -1696,7 +1694,6 @@
                 {
                   "description": "PCI 12d1:0105, keyboard and mouse",
                   "fidelity": "implemented",
-                  "name": "RAD4-KM",
                   "pairing": "established",
                   "product": "rad4-km",
                   "settings": []
@@ -1723,12 +1720,10 @@
             {
               "device": "psitech-rad4",
               "family": "psitech",
-              "name": "PsiTech",
               "products": [
                 {
                   "description": "PCI 12d1:0104",
                   "fidelity": "implemented",
-                  "name": "RAD4",
                   "pairing": "established",
                   "product": "rad4",
                   "settings": []
@@ -1736,7 +1731,6 @@
                 {
                   "description": "PCI 12d1:0105, keyboard and mouse",
                   "fidelity": "implemented",
-                  "name": "RAD4-KM",
                   "pairing": "established",
                   "product": "rad4-km",
                   "settings": []
@@ -1763,12 +1757,10 @@
             {
               "device": "psitech-rad4",
               "family": "psitech",
-              "name": "PsiTech",
               "products": [
                 {
                   "description": "PCI 12d1:0104",
                   "fidelity": "implemented",
-                  "name": "RAD4",
                   "pairing": "established",
                   "product": "rad4",
                   "settings": []
@@ -1776,7 +1768,6 @@
                 {
                   "description": "PCI 12d1:0105, keyboard and mouse",
                   "fidelity": "implemented",
-                  "name": "RAD4-KM",
                   "pairing": "established",
                   "product": "rad4-km",
                   "settings": []
@@ -1798,35 +1789,8 @@
         }
       ]
     },
-    "harness": {
-      "console": "ioc3-serial-a",
-      "default_cpu_model": "R10000",
-      "default_topology": "single-node",
-      "install_media": [
-        "disk-image",
-        "netboot"
-      ],
-      "needs_debug_leds_off": true,
-      "netboot_adapter": "ioc3-ethernet",
-      "prom_dialogue": "ip27-menu",
-      "provenance": "derived",
-      "sources": [
-        "qemu:docs/system/mips/sgi/sn.rst#sgi-sn-launch-console",
-        "qemu:docs/system/mips/sgi/sn.rst#sgi-sn-launch-metadata",
-        "qemu:docs/system/mips/sgi/sn.rst#sgi-sn-launch-disk-bus",
-        "QEMU commit bd935b711b0d71244c1e59fb1e18e7b73d8a3dfa (\"hw/mips/sgi/sn0: delete the node's synthesized-firmware hooks\") deletes the synthesized-firmware property from the SN0 machine class entirely; origin200-machine no longer has it under any value"
-      ],
-      "supported_guests": [
-        "irix",
-        "linux",
-        "openbsd",
-        "gentoo",
-        "mdk"
-      ]
-    },
     "kernel_ip": "IP27",
     "model_role": "emulation-target",
-    "name": "Origin 200 (one-module form)",
     "notes": "This model covers the one-module Origin 200 and QEMU's base profile. The Owner's Guide also documents a two-module form with three or four CPUs. The origin200-dual model records that form separately. The node number occupies physical address bits 39:32 and a node owns 4 GB, so every offset below is node-relative and a second node is a different base rather than a different map.",
     "processor_options": [
       {

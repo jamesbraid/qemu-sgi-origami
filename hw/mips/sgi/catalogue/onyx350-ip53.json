@@ -1,0 +1,286 @@
+{
+ "describe": {
+  "name": "onyx350-ip53", "description": "SGI Onyx 350 (IP53), approximate software profile",
+  "populations": [[4]],
+  "processors": [
+   {
+    "id": "r16000-800mhz-8mb", "default": true, "cpu-type": "R16000", "clock-hz": 800000000, "cache-mib": 8,
+    "memory": {"accepted-mib": [8192], "default-mib": 8192},
+    "properties": [
+     {"name": "board-id-word", "required": false, "default": "8193", "default-provenance": "approximated"},
+     {"name": "prid", "required": false}
+    ]
+   }
+  ],
+  "dimms-per-node": 8,
+  "stores": [
+   {"name": "node0-flash", "size": 16777216, "read-only": false, "initial": "boot-prom"},
+   {"name": "nvram0", "size": 32768, "read-only": false, "initial": "zero"},
+   {"name": "nvram0-clock", "size": 16, "read-only": false, "initial": "zero"},
+   {"name": "widget-10-kona-flash", "size": 524288, "read-only": false, "initial": "kona-flash"}
+  ],
+  "firmware": [{"name": "boot-prom", "kind": "ip35-prom", "required": true, "size": 1476264}],
+  "graphics": {
+   "max-pipes": 1, "headless": true,
+   "slots": [
+    {
+     "name": "widget-10",
+     "description": "InfiniteReality pipe on the Ktown2 cable at PIC widget 10, where the Onyx 350 IR4 capture places it",
+     "placement": [{"name": "slot", "value": "widget-10"}],
+     "changeable": false,
+     "families": [
+      {
+       "family": "kona", "device": "sgi-kona",
+       "products": [
+        {
+         "product": "ir4", "description": "GE16-4 geometry board, RM11 raster managers, 1024 MB texture per RM",
+         "fidelity": "approximated",
+         "limitations": [
+          "one capture places the pipe; its interrupt destination, credit counts and link speed are unknown, and Large and Extra-Large pixel depth and the capture's display option board are not modelled. A PROM trace of an IR4 Onyx 350 would settle the host widget and the discovery path"
+         ],
+         "pairing": "established", "assembly": "030-1398-002",
+         "settings": [
+          {
+           "name": "rm-count", "description": "raster-manager boards in the pipe",
+           "values": [
+            {"value": "1", "description": "one raster manager"},
+            {"value": "2", "description": "two raster managers"},
+            {"value": "4", "description": "four raster managers"}
+           ],
+           "default": "1", "changeable": false
+          },
+          {
+           "name": "display", "description": "display generator board",
+           "values": [
+            {"value": "dg5-2", "description": "DG5-2, 2 channels", "evidence": "030-1055-001"},
+            {"value": "dg5-8", "description": "DG5-8, 8 channels", "evidence": "030-1087-001"},
+            {
+             "value": "dg5-2-gvo",
+             "description": "DG5-2 with GVO option channel, 2 channels, GVO output on its own console",
+             "evidence": "030-1242-001"
+            }
+           ],
+           "default": "dg5-2", "changeable": false
+          }
+         ]
+        },
+        {
+         "product": "ir3",
+         "description": "GE16-4 geometry board, RM10 raster managers (RM9 in configmon), 256 MB texture per RM",
+         "fidelity": "approximated",
+         "limitations": [
+          "a 2007 Discreet hardware guide lists the InfiniteReality3 for the Onyx 350; no capture shows one there, so the pairing is inferred. An Onyx 350 inventory with an InfiniteReality3, or a re-read of that guide's board counts, would settle it"
+         ],
+         "pairing": "inferred", "assembly": "030-1398-002",
+         "settings": [
+          {
+           "name": "rm-count", "description": "raster-manager boards in the pipe",
+           "values": [
+            {"value": "1", "description": "one raster manager"},
+            {"value": "2", "description": "two raster managers"},
+            {"value": "4", "description": "four raster managers"}
+           ],
+           "default": "1", "changeable": false
+          },
+          {
+           "name": "display", "description": "display generator board",
+           "values": [
+            {"value": "dg5-2", "description": "DG5-2, 2 channels", "evidence": "030-1055-001"},
+            {"value": "dg5-8", "description": "DG5-8, 8 channels", "evidence": "030-1087-001"},
+            {
+             "value": "dg5-2-gvo",
+             "description": "DG5-2 with GVO option channel, 2 channels, GVO output on its own console",
+             "evidence": "030-1242-001"
+            }
+           ],
+           "default": "dg5-2", "changeable": false
+          }
+         ]
+        }
+       ],
+       "gpu-property": "x-gpu"
+      }
+     ],
+     "refusals": [
+      {
+       "family": "kona", "product": "ir2",
+       "reason": "an Onyx 350 with InfiniteReality is an InfiniteReality3 or InfiniteReality4 pipe; no manual or capture places an InfiniteReality2 in one"
+      },
+      {
+       "family": "kona", "product": "ir2e",
+       "reason": "an Onyx 350 with InfiniteReality is an InfiniteReality3 or InfiniteReality4 pipe; no manual or capture places an InfiniteReality2E in one"
+      }
+     ]
+    },
+    {
+     "name": "widget-12", "description": "VPro at PIC widget 12 in the captured graphics configuration",
+     "placement": [{"name": "slot", "value": "widget-12"}],
+     "changeable": false,
+     "families": [
+      {
+       "family": "odyssey", "device": "sgi-odyssey",
+       "products": [
+        {
+         "product": "v12", "description": "second generation, 128 MB board memory", "fidelity": "implemented",
+         "pairing": "established", "assembly": "030-1909-008",
+         "settings": []
+        }
+       ],
+       "gpu-property": "x-gpu"
+      }
+     ],
+     "refusals": [
+      {"family": "odyssey", "product": "v10", "reason": "the Onyx 350 inventory this record rests on shows a V12"}
+     ]
+    }
+   ]
+  },
+  "scsi-buses": [
+   {"type": "scsi", "bus": "scsi.0", "targets": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], "boot-target": 1}
+  ],
+  "networks": [
+   {
+    "kind": "bcm5701-ethernet", "nic-model": "bcm570x", "nic-mac-option": "macaddr", "index": 0, "interface": "tg0",
+    "default": true, "required": false,
+    "mac": {
+     "derived": true, "machine-property": "mac", "offset": 0, "default-address": "08:00:69:e1:00:00",
+     "required-prefix": "08:00:69"
+    }
+   }
+  ],
+  "serial-lines": [
+   {"name": "l1", "chardev": "l1", "kind": "console", "node": 0, "serial": 0},
+   {"name": "ioc4-serial-0", "chardev": "ioc4_serial_0", "kind": "second-port", "node": 0, "serial": 1},
+   {"name": "ioc4-serial-1", "chardev": "ioc4_serial_1", "kind": "second-port", "node": 0, "serial": 2},
+   {"name": "ioc4-serial-2", "chardev": "ioc4_serial_2", "kind": "second-port", "node": 0, "serial": 3},
+   {"name": "ioc4-serial-3", "chardev": "ioc4_serial_3", "kind": "second-port", "node": 0, "serial": 4}
+  ],
+  "properties": [
+   {"name": "bedrock-revision", "required": false},
+   {"name": "l1-type-code", "required": false},
+   {"name": "l1-revision", "required": false},
+   {
+    "name": "chassis-eeprom", "required": false,
+    "slots": {"scope": "board", "keys": ["0"], "labels": ["node 0 node-board"]}
+   },
+   {
+    "name": "board-eeprom", "required": false,
+    "slots": {"scope": "board", "keys": ["0"], "labels": ["node 0 node-board"]}
+   },
+   {"name": "pixel-depth", "required": false},
+   {"name": "display", "required": false},
+   {"name": "idle-detect", "required": false, "default": "off", "default-provenance": "approximated"}
+  ],
+  "property-groups": [],
+  "usb-input": true, "hostid-source": "text",
+  "clock": {
+   "icount-shifts": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+   "icount-off": true, "default-rtc": "vm",
+   "rtc": ["host", "vm"],
+   "vm-needs-icount": false
+  }
+ },
+ "build": {
+  "product": "onyx350", "generation": "sn1",
+  "nodes": [
+   {
+    "id": "bedrock", "module-index": 0, "slot": 0, "asic-kind": "bedrock",
+    "identity": {
+     "serial": 89358092029440, "i2c-controller": false, "system-controller": false, "ni-revision": 2,
+     "widget-revision": 2, "clock-hz": 200000000
+    },
+    "cpu-slots": [
+     {
+      "interface": 0, "slot": 0,
+      "assembly": {
+       "id": "r16000-800mhz-8mb", "kind": "R16000", "clock-hz": 800000000, "cache-mib": 8, "mode-bits": 10268549,
+       "cache-clock-hz": 400000000
+      }
+     },
+     {
+      "interface": 0, "slot": 1,
+      "assembly": {
+       "id": "r16000-800mhz-8mb", "kind": "R16000", "clock-hz": 800000000, "cache-mib": 8, "mode-bits": 10268549,
+       "cache-clock-hz": 400000000
+      }
+     },
+     {
+      "interface": 1, "slot": 0,
+      "assembly": {
+       "id": "r16000-800mhz-8mb", "kind": "R16000", "clock-hz": 800000000, "cache-mib": 8, "mode-bits": 10268549,
+       "cache-clock-hz": 400000000
+      }
+     },
+     {
+      "interface": 1, "slot": 1,
+      "assembly": {
+       "id": "r16000-800mhz-8mb", "kind": "R16000", "clock-hz": 800000000, "cache-mib": 8, "mode-bits": 10268549,
+       "cache-clock-hz": 400000000
+      }
+     }
+    ],
+    "bank-mib": [1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024],
+    "accepted-memory-mib": [8192],
+    "flash": {"kind": "am29f080", "size": 1476264},
+    "slave-role": false,
+    "bedrock": {"board-id-word": 8193, "local-region": 0, "initiator-region": 0, "installed-bank-mask": 255},
+    "board-kind": "ip53"
+   }
+  ],
+  "modules": [{"id": "implicit-module", "serial": "", "initial-module-number": 0, "controller-index": 0, "nodes": [0]}],
+  "routers": [],
+  "cables": [],
+  "crossbars": [],
+  "pci-host-bridges": [
+   {"id": "pic", "kind": "pic", "xio-attachment-index": 0, "compatibility-profile": "pic-rev3-bedrock-compat"}
+  ],
+  "xio-attachments": [{"crossbar-index": -1, "widget": 15, "node-index": 0}],
+  "xio-slots": [],
+  "io-boards": [
+   {
+    "id": "io9", "module-index": 0, "preset": "io9", "carrier": "machine-placed", "populated": true,
+    "other-identity-parts": [],
+    "pci-host-index": 0, "pci-head": 0, "part": "030-1771-006",
+    "system-timekeeper": {"kind": "ds1744", "year-base": 1968, "initial-ip27-fixture": false},
+    "pci-functions": [
+     {
+      "kind": "ioc4", "revision": 83, "pci-device": 1, "pci-function": 0, "intx-pin": "inta", "pic-input": 0,
+      "clock-hz": 33333333, "serial-dma-experimental": true
+     },
+     {"kind": "nec-ohci", "revision": 67, "pci-device": 2, "pci-function": 0, "intx-pin": "inta", "pic-input": 1},
+     {"kind": "nec-ohci", "revision": 67, "pci-device": 2, "pci-function": 1, "intx-pin": "intb", "pic-input": 5},
+     {"kind": "nec-ehci", "revision": 4, "pci-device": 2, "pci-function": 2, "intx-pin": "intc", "pic-input": 1},
+     {"kind": "isp12160", "revision": 6, "pci-device": 3, "pci-function": 0, "intx-pin": "inta", "pic-input": 2},
+     {"kind": "bcm5701", "revision": 0, "pci-device": 4, "pci-function": 0, "intx-pin": "inta", "pic-input": 3}
+    ]
+   }
+  ],
+  "controllers": [
+   {
+    "id": "l1", "module-index": 0, "kind": "l1",
+    "l1": {
+     "reported-type": 56,
+     "revision": {"major": 1, "minor": 18, "patch": 5},
+     "cpu-context": {"cpu-mode-word": 1419554693, "cpu-clock-hz": 800000000, "hub-clock-hz": 200000000}
+    }
+   }
+  ],
+  "console": 0, "junk-uart": -1,
+  "node-populations": [
+   {
+    "nodes": [0],
+    "routers": [],
+    "cables": [],
+    "xio-slots": [],
+    "supported-cpu-populations": [{"cpus-per-node": [4]}],
+    "grade": "established"
+   }
+  ],
+  "ip35-firmware": {"machine-type": 0, "cpu-mode-word": 1419554693},
+  "ip53-runtime": {
+   "pic-profile": "pic-rev3-bedrock-compat", "l1-irouter-compat": true, "host-widget": 11,
+   "node-boards": [{"processors": 4, "name": "IP53_4CPU", "part": "030-2013-001", "revision": "-D"}]
+  },
+  "machine-default": true, "board": "ip53"
+ }
+}

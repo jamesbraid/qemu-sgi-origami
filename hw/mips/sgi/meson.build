@@ -4,27 +4,25 @@
 
 system_ss.add(when: 'CONFIG_SGI_BOARD_MAC', if_true: files('board-mac.c'))
 
-# sgi-machines.json is embedded as one C string per record, as
-# ui/shader/meson.build does for GLSL, and parsed from there at run time.
+# The catalogue directory is embedded as C strings, as ui/shader/meson.build
+# does for GLSL, and parsed from there at run time.
 sgi_machines_embed = find_program('../../../scripts/sgi-machines-embed.py')
 sgi_machines_embed_c = custom_target('sgi-machines-embed.c.inc',
     output: 'sgi-machines-embed.c.inc',
-    input: files('sgi-machines.json'),
-    capture: true,
+    depfile: 'sgi-machines-embed.c.inc.d',
     build_by_default: false,
-    command: [sgi_machines_embed, '@INPUT0@'])
-# sgi-machines.c #includes the custom_target's output, so both are added to
+    command: [sgi_machines_embed, meson.project_source_root(), '@OUTPUT@',
+              '--depfile', '@DEPFILE@'])
+# sgi-machines.c includes the custom_target's output, so both are added to
 # the same mips_ss.add() call: meson adds a custom_target's own output
-# directory to the include path of whatever target its result feeds into,
-# the way ui/shader/meson.build's generated headers reach ui/shader.c
-# through the shared genh list.
+# directory to the include path of whatever target its result feeds into.
+sgi_description = [files('sgi-machines.c', 'sgi-machines-qmp.c',
+                         'machine-selection.c'),
+                   sgi_machines_embed_c]
+mips_ss.add(when: 'CONFIG_SGI_DESCRIPTION', if_true: sgi_description)
 mips_ss.add(when: 'CONFIG_SGI_BOARD_CDROM', if_true: files('board-cdrom.c'))
 mips_ss.add(when: 'CONFIG_SGI_SCSI_HD_INQUIRY',
             if_true: files('scsi-hd-inquiry.c'))
 mips_ss.add(when: 'CONFIG_SGI_CATALOGUE',
-            if_true: [files('sgi-machines.c', 'sgi-graphics.c',
-                            'sgi-graphics-host.c',
-                            'machine-storage.c',
-                            'sgi-cpu.c'),
-                      sgi_machines_embed_c],
-            if_false: files('sgi-machines-qmp-stub.c'))
+            if_true: files('sgi-graphics.c', 'sgi-graphics-host.c',
+                           'machine-storage.c', 'sgi-cpu.c'))

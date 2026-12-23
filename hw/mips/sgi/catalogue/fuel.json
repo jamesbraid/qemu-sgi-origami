@@ -1,0 +1,183 @@
+{
+ "describe": {
+  "name": "fuel", "description": "SGI Fuel (IP34)",
+  "populations": [[1]],
+  "processors": [
+   {
+    "id": "r14000-500mhz-2mb", "default": true, "cpu-type": "R14000", "clock-hz": 500000000, "cache-mib": 2,
+    "prid": 3875,
+    "memory": {"accepted-mib": [512], "default-mib": 512},
+    "properties": [
+     {"name": "board-id-word", "required": false, "default": "16388", "default-provenance": "approximated"},
+     {"name": "prid", "required": false, "default": "0xf23", "default-provenance": "inferred"}
+    ]
+   }
+  ],
+  "dimms-per-node": 2,
+  "stores": [
+   {"name": "node0-flash", "size": 16777216, "read-only": false, "initial": "boot-prom"},
+   {"name": "nvram0", "size": 32768, "read-only": false, "initial": "zero"},
+   {"name": "nvram0-clock", "size": 16, "read-only": false, "initial": "zero"}
+  ],
+  "firmware": [{"name": "boot-prom", "kind": "ip35-prom", "required": true, "size": 1476264}],
+  "graphics": {
+   "max-pipes": 1, "headless": false, "headless-refused": "every Fuel has its VPro graphics slot at widget 13",
+   "slots": [
+    {
+     "name": "widget-13", "description": "the graphics connector at XBridge widget 13",
+     "placement": [{"name": "slot", "value": "widget-13"}],
+     "changeable": false,
+     "families": [
+      {
+       "family": "odyssey", "device": "sgi-odyssey",
+       "products": [
+        {
+         "product": "v10", "description": "second generation, 32 MB board memory", "fidelity": "implemented",
+         "pairing": "established", "assembly": "030-1725",
+         "settings": []
+        },
+        {
+         "product": "v12", "description": "second generation, 128 MB board memory", "fidelity": "implemented",
+         "pairing": "established", "assembly": "030-1726",
+         "settings": []
+        }
+       ],
+       "gpu-property": "x-gpu"
+      }
+     ],
+     "default": {"family": "odyssey", "product": "v12", "settings": []}
+    }
+   ]
+  },
+  "scsi-buses": [
+   {"type": "scsi", "bus": "scsi.0", "targets": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], "boot-target": 1}
+  ],
+  "networks": [
+   {
+    "kind": "ioc3-ethernet", "nic-model": "sgi-ioc3-eth", "nic-mac-option": "macaddr", "index": 0, "interface": "ef0",
+    "default": true, "required": false,
+    "mac": {"derived": true, "machine-property": "mac", "offset": 0, "default-address": "08:00:69:e1:00:00"}
+   }
+  ],
+  "serial-lines": [
+   {"name": "l1", "chardev": "l1", "kind": "console", "node": 0, "serial": 0},
+   {"name": "ioc3-a", "chardev": "ioc3_a", "kind": "second-port", "node": 0, "serial": 1},
+   {"name": "ioc3-b", "chardev": "ioc3_b", "kind": "tablet", "node": 0, "serial": 2},
+   {"name": "ioc3-a-record", "chardev": "ioc3_a_record", "kind": "record", "node": 0, "serial": 3},
+   {"name": "ioc3-b-record", "chardev": "ioc3_b_record", "kind": "record", "node": 0, "serial": 4}
+  ],
+  "properties": [
+   {"name": "bedrock-revision", "required": false},
+   {"name": "l1-type-code", "required": false},
+   {"name": "l1-revision", "required": false},
+   {"name": "ioc3-subsystem-id", "required": false},
+   {
+    "name": "chassis-eeprom", "required": false,
+    "slots": {"scope": "board", "keys": ["0"], "labels": ["node 0 node-board"]},
+    "group": "fuel-node-records"
+   },
+   {
+    "name": "board-eeprom", "required": false,
+    "slots": {"scope": "board", "keys": ["0"], "labels": ["node 0 node-board"]},
+    "group": "fuel-node-records"
+   },
+   {"name": "fuel-mac-eeprom", "required": false},
+   {"name": "idle-detect", "required": false, "default": "off", "default-provenance": "approximated"}
+  ],
+  "property-groups": [
+   {"name": "fuel-node-records", "members": ["chassis-eeprom", "board-eeprom"], "rule": "all-or-none"}
+  ],
+  "usb-input": true, "hostid-source": "address",
+  "clock": {
+   "icount-shifts": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+   "icount-off": true, "default-rtc": "vm",
+   "rtc": ["host", "vm"],
+   "vm-needs-icount": false
+  }
+ },
+ "build": {
+  "product": "fuel", "generation": "sn1",
+  "nodes": [
+   {
+    "id": "bedrock", "module-index": 0, "slot": 0, "asic-kind": "bedrock",
+    "identity": {
+     "serial": 89358092029440, "i2c-controller": false, "system-controller": false, "ni-revision": 2,
+     "widget-revision": 2
+    },
+    "cpu-slots": [
+     {
+      "interface": 0, "slot": 0,
+      "assembly": {
+       "id": "r14000-500mhz-2mb", "kind": "R14000", "prid": 3875, "fpu-prid": 0, "clock-hz": 500000000,
+       "cache-clock-hz": 250000000, "cache-mib": 2, "mode-bits": 10135941
+      }
+     },
+     {"interface": 0, "slot": 1},
+     {"interface": 1, "slot": 0},
+     {"interface": 1, "slot": 1}
+    ],
+    "bank-mib": [256, 256, 0, 0, 0, 0, 0, 0],
+    "accepted-memory-mib": [512],
+    "flash": {"kind": "am29f080", "size": 1476264},
+    "slave-role": false,
+    "option-intx-map": [1, 5, 1, 5, 2, 6, 2, 6],
+    "bedrock": {
+     "board-id-word": 16388, "board-id-mask": 61440, "board-id-required-bits": 16384, "local-region": 0,
+     "initiator-region": 0, "installed-bank-mask": 3
+    }
+   }
+  ],
+  "modules": [{"id": "implicit-module", "serial": "", "initial-module-number": 0, "controller-index": 0, "nodes": [0]}],
+  "routers": [],
+  "cables": [],
+  "crossbars": [],
+  "xio-attachments": [
+   {"crossbar-index": -1, "widget": 14, "node-index": 0},
+   {"crossbar-index": -1, "widget": 15, "node-index": 0},
+   {"crossbar-index": -1, "widget": 13, "node-index": 0}
+  ],
+  "xio-slots": [],
+  "io-boards": [
+   {
+    "id": "ip34-system-board", "module-index": 0, "preset": "fuel", "carrier": "onboard", "populated": true,
+    "other-identity-parts": [],
+    "attachment": 1, "ioc3-serial": 103853732483072,
+    "system-timekeeper": {"kind": "m48t35-compatible", "year-base": 1968, "initial-ip27-fixture": false},
+    "ioc3-subsystem-id": 49930, "mac-source": "module-l1",
+    "pci-functions": [
+     {"kind": "isp12160", "revision": 6},
+     {"kind": "ioc3", "revision": 1},
+     {"kind": "lucent-ohci", "revision": 16}
+    ]
+   },
+   {
+    "id": "vpro-v12", "module-index": 0, "preset": "odyssey", "carrier": "machine-placed", "populated": true,
+    "other-identity-parts": [],
+    "attachment": 2, "label": "graphics slot", "part": "", "revision": 10, "serial": 89358092027648
+   }
+  ],
+  "controllers": [
+   {
+    "id": "l1", "module-index": 0, "kind": "l1",
+    "l1": {
+     "reported-type": 65,
+     "revision": {"major": 1, "minor": 48, "patch": 1},
+     "mac-eeprom-input": {"option": "fuel-mac-eeprom", "required": false}
+    }
+   }
+  ],
+  "console": 0, "junk-uart": -1,
+  "node-populations": [
+   {
+    "nodes": [0],
+    "routers": [],
+    "cables": [],
+    "xio-slots": [],
+    "supported-cpu-populations": [{"cpus-per-node": [1]}],
+    "grade": "established"
+   }
+  ],
+  "ip35-firmware": {"machine-type": 2, "cpu-mode-word": 1419422085, "disable-empty-cpu-slots": false},
+  "machine-default": true, "board": "ip34"
+ }
+}

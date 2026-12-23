@@ -1,0 +1,76 @@
+{
+ "describe": {
+  "name": "altix350", "description": "SGI Altix 350 (IP57)",
+  "populations": [[1], [2]],
+  "processors": [
+   {
+    "id": "madison-1600-3m", "default": true, "cpu-type": "madison-1600-3m", "clock-hz": 1600000000, "cache-mib": 3,
+    "memory": {"accepted-mib": [2048], "default-mib": 2048}
+   }
+  ],
+  "dimms-per-node": 1,
+  "stores": [{"name": "node0-flash", "size": 8388608, "read-only": false, "initial": "boot-prom"}],
+  "firmware": [{"name": "boot-prom", "kind": "snprom", "required": true, "size": 6291456}],
+  "scsi-buses": [
+   {"type": "scsi", "bus": "scsi.0", "targets": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], "boot-target": 1},
+   {"type": "scsi", "bus": "scsi.1", "targets": []}
+  ],
+  "networks": [
+   {
+    "kind": "bcm5701-ethernet", "nic-model": "bcm570x", "nic-mac-option": "macaddr", "index": 0, "interface": "eth0",
+    "default": true, "required": false,
+    "mac": {
+     "derived": true, "machine-property": "mac", "offset": 0, "default-address": "08:00:69:e1:00:00",
+     "default-provenance": "approximated"
+    }
+   }
+  ],
+  "serial-lines": [{"name": "l1", "chardev": "l1", "kind": "console", "node": 0, "serial": 0}],
+  "properties": [],
+  "property-groups": [],
+  "usb-input": false, "hostid-source": "address",
+  "clock": {"icount-shifts": [], "icount-off": true, "default-rtc": "host", "rtc": ["host"], "vm-needs-icount": false}
+ },
+ "build": {
+  "product": "altix350", "generation": "ia64",
+  "nodes": [
+   {
+    "id": "shub", "asic-kind": "shub",
+    "cpu-slots": [
+     {
+      "interface": 0, "slot": 0,
+      "assembly": {"id": "madison-1600-3m", "kind": "MADISON", "clock-hz": 1600000000, "cache-mib": 3}
+     },
+     {
+      "interface": 0, "slot": 1,
+      "assembly": {"id": "madison-1600-3m", "kind": "MADISON", "clock-hz": 1600000000, "cache-mib": 3}
+     }
+    ],
+    "bank-mib": [2048],
+    "accepted-memory-mib": [2048],
+    "flash": {"kind": "operator-prom", "size": 6291456},
+    "slave-role": false
+   }
+  ],
+  "modules": [],
+  "routers": [],
+  "cables": [],
+  "crossbars": [],
+  "xio-attachments": [],
+  "xio-slots": [],
+  "io-boards": [],
+  "controllers": [],
+  "console": 0, "junk-uart": -1,
+  "node-populations": [
+   {
+    "nodes": [0],
+    "routers": [],
+    "cables": [],
+    "xio-slots": [],
+    "supported-cpu-populations": [{"cpus-per-node": [1]}, {"cpus-per-node": [2]}],
+    "grade": "inferred"
+   }
+  ],
+  "machine-default": true
+ }
+}

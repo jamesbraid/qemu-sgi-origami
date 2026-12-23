@@ -23,7 +23,6 @@ layer:
     sources: ["007-4632-001 printed page 48: two-processor Onyx 350 base host", "007-4634-002 printed pages 1-2: two-processor G2N"]
   data:
     machine:
-      name: Onyx4 host with G2N
       model_role: reference
       notes: >-
         This selected host is an Onyx 350 base compute module with boot IO9.

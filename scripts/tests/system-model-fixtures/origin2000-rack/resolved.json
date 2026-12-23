@@ -3882,12 +3882,10 @@
               "device": "sgi-mgras",
               "family": "mgras",
               "gpu-property": "x-gpu",
-              "name": "IMPACT",
               "products": [
                 {
                   "description": "1 GE11, 1 RE4, no texture",
                   "fidelity": "implemented",
-                  "name": "Solid IMPACT (SI)",
                   "pairing": "established",
                   "product": "si",
                   "settings": []
@@ -3895,7 +3893,6 @@
                 {
                   "description": "1 GE11, 1 RE4, 1 TE1, 4 MB texture",
                   "fidelity": "implemented",
-                  "name": "SI with texture",
                   "pairing": "established",
                   "product": "si-t",
                   "settings": []
@@ -3906,7 +3903,6 @@
                   "limitations": [
                     "no capture gives a two-RE board's register values, so the model's are inferred"
                   ],
-                  "name": "SSI",
                   "pairing": "established",
                   "product": "ssi",
                   "settings": []
@@ -3917,7 +3913,6 @@
                   "limitations": [
                     "no capture gives a two-RE board's register values, so the model's are inferred"
                   ],
-                  "name": "MXI",
                   "pairing": "inferred",
                   "product": "mxi",
                   "settings": []
@@ -3928,7 +3923,6 @@
                   "limitations": [
                     "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1"
                   ],
-                  "name": "ESI",
                   "pairing": "established",
                   "product": "esi",
                   "settings": []
@@ -3939,7 +3933,6 @@
                   "limitations": [
                     "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1"
                   ],
-                  "name": "ESI with texture",
                   "pairing": "established",
                   "product": "esi-t",
                   "settings": []
@@ -3951,7 +3944,6 @@
                     "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1",
                     "no capture gives a two-RE board's register values, so the model's are inferred"
                   ],
-                  "name": "ESSI",
                   "pairing": "established",
                   "product": "essi",
                   "settings": []
@@ -3963,7 +3955,6 @@
                     "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1",
                     "no capture gives a two-RE board's register values, so the model's are inferred"
                   ],
-                  "name": "EMXI",
                   "pairing": "inferred",
                   "product": "emxi",
                   "settings": []
@@ -3993,12 +3984,10 @@
               "device": "sgi-mgras",
               "family": "mgras",
               "gpu-property": "x-gpu",
-              "name": "IMPACT",
               "products": [
                 {
                   "description": "1 GE11, 1 RE4, no texture",
                   "fidelity": "implemented",
-                  "name": "Solid IMPACT (SI)",
                   "pairing": "established",
                   "product": "si",
                   "settings": []
@@ -4006,7 +3995,6 @@
                 {
                   "description": "1 GE11, 1 RE4, 1 TE1, 4 MB texture",
                   "fidelity": "implemented",
-                  "name": "SI with texture",
                   "pairing": "established",
                   "product": "si-t",
                   "settings": []
@@ -4017,7 +4005,6 @@
                   "limitations": [
                     "no capture gives a two-RE board's register values, so the model's are inferred"
                   ],
-                  "name": "SSI",
                   "pairing": "established",
                   "product": "ssi",
                   "settings": []
@@ -4028,7 +4015,6 @@
                   "limitations": [
                     "no capture gives a two-RE board's register values, so the model's are inferred"
                   ],
-                  "name": "MXI",
                   "pairing": "inferred",
                   "product": "mxi",
                   "settings": []
@@ -4039,7 +4025,6 @@
                   "limitations": [
                     "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1"
                   ],
-                  "name": "ESI",
                   "pairing": "established",
                   "product": "esi",
                   "settings": []
@@ -4050,7 +4035,6 @@
                   "limitations": [
                     "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1"
                   ],
-                  "name": "ESI with texture",
                   "pairing": "established",
                   "product": "esi-t",
                   "settings": []
@@ -4062,7 +4046,6 @@
                     "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1",
                     "no capture gives a two-RE board's register values, so the model's are inferred"
                   ],
-                  "name": "ESSI",
                   "pairing": "established",
                   "product": "essi",
                   "settings": []
@@ -4074,7 +4057,6 @@
                     "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1",
                     "no capture gives a two-RE board's register values, so the model's are inferred"
                   ],
-                  "name": "EMXI",
                   "pairing": "inferred",
                   "product": "emxi",
                   "settings": []
@@ -4104,12 +4086,10 @@
               "device": "sgi-mgras",
               "family": "mgras",
               "gpu-property": "x-gpu",
-              "name": "IMPACT",
               "products": [
                 {
                   "description": "1 GE11, 1 RE4, no texture",
                   "fidelity": "implemented",
-                  "name": "Solid IMPACT (SI)",
                   "pairing": "established",
                   "product": "si",
                   "settings": []
@@ -4117,7 +4097,6 @@
                 {
                   "description": "1 GE11, 1 RE4, 1 TE1, 4 MB texture",
                   "fidelity": "implemented",
-                  "name": "SI with texture",
                   "pairing": "established",
                   "product": "si-t",
                   "settings": []
@@ -4128,7 +4107,6 @@
                   "limitations": [
                     "no capture gives a two-RE board's register values, so the model's are inferred"
                   ],
-                  "name": "SSI",
                   "pairing": "established",
                   "product": "ssi",
                   "settings": []
@@ -4139,7 +4117,6 @@
                   "limitations": [
                     "no capture gives a two-RE board's register values, so the model's are inferred"
                   ],
-                  "name": "MXI",
                   "pairing": "inferred",
                   "product": "mxi",
                   "settings": []
@@ -4150,7 +4127,6 @@
                   "limitations": [
                     "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1"
                   ],
-                  "name": "ESI",
                   "pairing": "established",
                   "product": "esi",
                   "settings": []
@@ -4161,7 +4137,6 @@
                   "limitations": [
                     "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1"
                   ],
-                  "name": "ESI with texture",
                   "pairing": "established",
                   "product": "esi-t",
                   "settings": []
@@ -4173,7 +4148,6 @@
                     "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1",
                     "no capture gives a two-RE board's register values, so the model's are inferred"
                   ],
-                  "name": "ESSI",
                   "pairing": "established",
                   "product": "essi",
                   "settings": []
@@ -4185,7 +4159,6 @@
                     "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1",
                     "no capture gives a two-RE board's register values, so the model's are inferred"
                   ],
-                  "name": "EMXI",
                   "pairing": "inferred",
                   "product": "emxi",
                   "settings": []
@@ -4215,12 +4188,10 @@
               "device": "sgi-mgras",
               "family": "mgras",
               "gpu-property": "x-gpu",
-              "name": "IMPACT",
               "products": [
                 {
                   "description": "1 GE11, 1 RE4, no texture",
                   "fidelity": "implemented",
-                  "name": "Solid IMPACT (SI)",
                   "pairing": "established",
                   "product": "si",
                   "settings": []
@@ -4228,7 +4199,6 @@
                 {
                   "description": "1 GE11, 1 RE4, 1 TE1, 4 MB texture",
                   "fidelity": "implemented",
-                  "name": "SI with texture",
                   "pairing": "established",
                   "product": "si-t",
                   "settings": []
@@ -4239,7 +4209,6 @@
                   "limitations": [
                     "no capture gives a two-RE board's register values, so the model's are inferred"
                   ],
-                  "name": "SSI",
                   "pairing": "established",
                   "product": "ssi",
                   "settings": []
@@ -4250,7 +4219,6 @@
                   "limitations": [
                     "no capture gives a two-RE board's register values, so the model's are inferred"
                   ],
-                  "name": "MXI",
                   "pairing": "inferred",
                   "product": "mxi",
                   "settings": []
@@ -4261,7 +4229,6 @@
                   "limitations": [
                     "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1"
                   ],
-                  "name": "ESI",
                   "pairing": "established",
                   "product": "esi",
                   "settings": []
@@ -4272,7 +4239,6 @@
                   "limitations": [
                     "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1"
                   ],
-                  "name": "ESI with texture",
                   "pairing": "established",
                   "product": "esi-t",
                   "settings": []
@@ -4284,7 +4250,6 @@
                     "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1",
                     "no capture gives a two-RE board's register values, so the model's are inferred"
                   ],
-                  "name": "ESSI",
                   "pairing": "established",
                   "product": "essi",
                   "settings": []
@@ -4296,7 +4261,6 @@
                     "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1",
                     "no capture gives a two-RE board's register values, so the model's are inferred"
                   ],
-                  "name": "EMXI",
                   "pairing": "inferred",
                   "product": "emxi",
                   "settings": []
@@ -4326,12 +4290,10 @@
               "device": "sgi-mgras",
               "family": "mgras",
               "gpu-property": "x-gpu",
-              "name": "IMPACT",
               "products": [
                 {
                   "description": "1 GE11, 1 RE4, no texture",
                   "fidelity": "implemented",
-                  "name": "Solid IMPACT (SI)",
                   "pairing": "established",
                   "product": "si",
                   "settings": []
@@ -4339,7 +4301,6 @@
                 {
                   "description": "1 GE11, 1 RE4, 1 TE1, 4 MB texture",
                   "fidelity": "implemented",
-                  "name": "SI with texture",
                   "pairing": "established",
                   "product": "si-t",
                   "settings": []
@@ -4350,7 +4311,6 @@
                   "limitations": [
                     "no capture gives a two-RE board's register values, so the model's are inferred"
                   ],
-                  "name": "SSI",
                   "pairing": "established",
                   "product": "ssi",
                   "settings": []
@@ -4361,7 +4321,6 @@
                   "limitations": [
                     "no capture gives a two-RE board's register values, so the model's are inferred"
                   ],
-                  "name": "MXI",
                   "pairing": "inferred",
                   "product": "mxi",
                   "settings": []
@@ -4372,7 +4331,6 @@
                   "limitations": [
                     "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1"
                   ],
-                  "name": "ESI",
                   "pairing": "established",
                   "product": "esi",
                   "settings": []
@@ -4383,7 +4341,6 @@
                   "limitations": [
                     "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1"
                   ],
-                  "name": "ESI with texture",
                   "pairing": "established",
                   "product": "esi-t",
                   "settings": []
@@ -4395,7 +4352,6 @@
                     "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1",
                     "no capture gives a two-RE board's register values, so the model's are inferred"
                   ],
-                  "name": "ESSI",
                   "pairing": "established",
                   "product": "essi",
                   "settings": []
@@ -4407,7 +4363,6 @@
                     "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1",
                     "no capture gives a two-RE board's register values, so the model's are inferred"
                   ],
-                  "name": "EMXI",
                   "pairing": "inferred",
                   "product": "emxi",
                   "settings": []
@@ -4437,12 +4392,10 @@
               "device": "sgi-mgras",
               "family": "mgras",
               "gpu-property": "x-gpu",
-              "name": "IMPACT",
               "products": [
                 {
                   "description": "1 GE11, 1 RE4, no texture",
                   "fidelity": "implemented",
-                  "name": "Solid IMPACT (SI)",
                   "pairing": "established",
                   "product": "si",
                   "settings": []
@@ -4450,7 +4403,6 @@
                 {
                   "description": "1 GE11, 1 RE4, 1 TE1, 4 MB texture",
                   "fidelity": "implemented",
-                  "name": "SI with texture",
                   "pairing": "established",
                   "product": "si-t",
                   "settings": []
@@ -4461,7 +4413,6 @@
                   "limitations": [
                     "no capture gives a two-RE board's register values, so the model's are inferred"
                   ],
-                  "name": "SSI",
                   "pairing": "established",
                   "product": "ssi",
                   "settings": []
@@ -4472,7 +4423,6 @@
                   "limitations": [
                     "no capture gives a two-RE board's register values, so the model's are inferred"
                   ],
-                  "name": "MXI",
                   "pairing": "inferred",
                   "product": "mxi",
                   "settings": []
@@ -4483,7 +4433,6 @@
                   "limitations": [
                     "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1"
                   ],
-                  "name": "ESI",
                   "pairing": "established",
                   "product": "esi",
                   "settings": []
@@ -4494,7 +4443,6 @@
                   "limitations": [
                     "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1"
                   ],
-                  "name": "ESI with texture",
                   "pairing": "established",
                   "product": "esi-t",
                   "settings": []
@@ -4506,7 +4454,6 @@
                     "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1",
                     "no capture gives a two-RE board's register values, so the model's are inferred"
                   ],
-                  "name": "ESSI",
                   "pairing": "established",
                   "product": "essi",
                   "settings": []
@@ -4518,7 +4465,6 @@
                     "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1",
                     "no capture gives a two-RE board's register values, so the model's are inferred"
                   ],
-                  "name": "EMXI",
                   "pairing": "inferred",
                   "product": "emxi",
                   "settings": []
@@ -4548,12 +4494,10 @@
               "device": "sgi-mgras",
               "family": "mgras",
               "gpu-property": "x-gpu",
-              "name": "IMPACT",
               "products": [
                 {
                   "description": "1 GE11, 1 RE4, no texture",
                   "fidelity": "implemented",
-                  "name": "Solid IMPACT (SI)",
                   "pairing": "established",
                   "product": "si",
                   "settings": []
@@ -4561,7 +4505,6 @@
                 {
                   "description": "1 GE11, 1 RE4, 1 TE1, 4 MB texture",
                   "fidelity": "implemented",
-                  "name": "SI with texture",
                   "pairing": "established",
                   "product": "si-t",
                   "settings": []
@@ -4572,7 +4515,6 @@
                   "limitations": [
                     "no capture gives a two-RE board's register values, so the model's are inferred"
                   ],
-                  "name": "SSI",
                   "pairing": "established",
                   "product": "ssi",
                   "settings": []
@@ -4583,7 +4525,6 @@
                   "limitations": [
                     "no capture gives a two-RE board's register values, so the model's are inferred"
                   ],
-                  "name": "MXI",
                   "pairing": "inferred",
                   "product": "mxi",
                   "settings": []
@@ -4594,7 +4535,6 @@
                   "limitations": [
                     "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1"
                   ],
-                  "name": "ESI",
                   "pairing": "established",
                   "product": "esi",
                   "settings": []
@@ -4605,7 +4545,6 @@
                   "limitations": [
                     "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1"
                   ],
-                  "name": "ESI with texture",
                   "pairing": "established",
                   "product": "esi-t",
                   "settings": []
@@ -4617,7 +4556,6 @@
                     "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1",
                     "no capture gives a two-RE board's register values, so the model's are inferred"
                   ],
-                  "name": "ESSI",
                   "pairing": "established",
                   "product": "essi",
                   "settings": []
@@ -4629,7 +4567,6 @@
                     "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1",
                     "no capture gives a two-RE board's register values, so the model's are inferred"
                   ],
-                  "name": "EMXI",
                   "pairing": "inferred",
                   "product": "emxi",
                   "settings": []
@@ -4659,12 +4596,10 @@
               "device": "sgi-mgras",
               "family": "mgras",
               "gpu-property": "x-gpu",
-              "name": "IMPACT",
               "products": [
                 {
                   "description": "1 GE11, 1 RE4, no texture",
                   "fidelity": "implemented",
-                  "name": "Solid IMPACT (SI)",
                   "pairing": "established",
                   "product": "si",
                   "settings": []
@@ -4672,7 +4607,6 @@
                 {
                   "description": "1 GE11, 1 RE4, 1 TE1, 4 MB texture",
                   "fidelity": "implemented",
-                  "name": "SI with texture",
                   "pairing": "established",
                   "product": "si-t",
                   "settings": []
@@ -4683,7 +4617,6 @@
                   "limitations": [
                     "no capture gives a two-RE board's register values, so the model's are inferred"
                   ],
-                  "name": "SSI",
                   "pairing": "established",
                   "product": "ssi",
                   "settings": []
@@ -4694,7 +4627,6 @@
                   "limitations": [
                     "no capture gives a two-RE board's register values, so the model's are inferred"
                   ],
-                  "name": "MXI",
                   "pairing": "inferred",
                   "product": "mxi",
                   "settings": []
@@ -4705,7 +4637,6 @@
                   "limitations": [
                     "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1"
                   ],
-                  "name": "ESI",
                   "pairing": "established",
                   "product": "esi",
                   "settings": []
@@ -4716,7 +4647,6 @@
                   "limitations": [
                     "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1"
                   ],
-                  "name": "ESI with texture",
                   "pairing": "established",
                   "product": "esi-t",
                   "settings": []
@@ -4728,7 +4658,6 @@
                     "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1",
                     "no capture gives a two-RE board's register values, so the model's are inferred"
                   ],
-                  "name": "ESSI",
                   "pairing": "established",
                   "product": "essi",
                   "settings": []
@@ -4740,7 +4669,6 @@
                     "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1",
                     "no capture gives a two-RE board's register values, so the model's are inferred"
                   ],
-                  "name": "EMXI",
                   "pairing": "inferred",
                   "product": "emxi",
                   "settings": []
@@ -4770,12 +4698,10 @@
               "device": "sgi-mgras",
               "family": "mgras",
               "gpu-property": "x-gpu",
-              "name": "IMPACT",
               "products": [
                 {
                   "description": "1 GE11, 1 RE4, no texture",
                   "fidelity": "implemented",
-                  "name": "Solid IMPACT (SI)",
                   "pairing": "established",
                   "product": "si",
                   "settings": []
@@ -4783,7 +4709,6 @@
                 {
                   "description": "1 GE11, 1 RE4, 1 TE1, 4 MB texture",
                   "fidelity": "implemented",
-                  "name": "SI with texture",
                   "pairing": "established",
                   "product": "si-t",
                   "settings": []
@@ -4794,7 +4719,6 @@
                   "limitations": [
                     "no capture gives a two-RE board's register values, so the model's are inferred"
                   ],
-                  "name": "SSI",
                   "pairing": "established",
                   "product": "ssi",
                   "settings": []
@@ -4805,7 +4729,6 @@
                   "limitations": [
                     "no capture gives a two-RE board's register values, so the model's are inferred"
                   ],
-                  "name": "MXI",
                   "pairing": "inferred",
                   "product": "mxi",
                   "settings": []
@@ -4816,7 +4739,6 @@
                   "limitations": [
                     "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1"
                   ],
-                  "name": "ESI",
                   "pairing": "established",
                   "product": "esi",
                   "settings": []
@@ -4827,7 +4749,6 @@
                   "limitations": [
                     "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1"
                   ],
-                  "name": "ESI with texture",
                   "pairing": "established",
                   "product": "esi-t",
                   "settings": []
@@ -4839,7 +4760,6 @@
                     "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1",
                     "no capture gives a two-RE board's register values, so the model's are inferred"
                   ],
-                  "name": "ESSI",
                   "pairing": "established",
                   "product": "essi",
                   "settings": []
@@ -4851,7 +4771,6 @@
                     "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1",
                     "no capture gives a two-RE board's register values, so the model's are inferred"
                   ],
-                  "name": "EMXI",
                   "pairing": "inferred",
                   "product": "emxi",
                   "settings": []
@@ -4881,12 +4800,10 @@
               "device": "sgi-mgras",
               "family": "mgras",
               "gpu-property": "x-gpu",
-              "name": "IMPACT",
               "products": [
                 {
                   "description": "1 GE11, 1 RE4, no texture",
                   "fidelity": "implemented",
-                  "name": "Solid IMPACT (SI)",
                   "pairing": "established",
                   "product": "si",
                   "settings": []
@@ -4894,7 +4811,6 @@
                 {
                   "description": "1 GE11, 1 RE4, 1 TE1, 4 MB texture",
                   "fidelity": "implemented",
-                  "name": "SI with texture",
                   "pairing": "established",
                   "product": "si-t",
                   "settings": []
@@ -4905,7 +4821,6 @@
                   "limitations": [
                     "no capture gives a two-RE board's register values, so the model's are inferred"
                   ],
-                  "name": "SSI",
                   "pairing": "established",
                   "product": "ssi",
                   "settings": []
@@ -4916,7 +4831,6 @@
                   "limitations": [
                     "no capture gives a two-RE board's register values, so the model's are inferred"
                   ],
-                  "name": "MXI",
                   "pairing": "inferred",
                   "product": "mxi",
                   "settings": []
@@ -4927,7 +4841,6 @@
                   "limitations": [
                     "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1"
                   ],
-                  "name": "ESI",
                   "pairing": "established",
                   "product": "esi",
                   "settings": []
@@ -4938,7 +4851,6 @@
                   "limitations": [
                     "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1"
                   ],
-                  "name": "ESI with texture",
                   "pairing": "established",
                   "product": "esi-t",
                   "settings": []
@@ -4950,7 +4862,6 @@
                     "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1",
                     "no capture gives a two-RE board's register values, so the model's are inferred"
                   ],
-                  "name": "ESSI",
                   "pairing": "established",
                   "product": "essi",
                   "settings": []
@@ -4962,7 +4873,6 @@
                     "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1",
                     "no capture gives a two-RE board's register values, so the model's are inferred"
                   ],
-                  "name": "EMXI",
                   "pairing": "inferred",
                   "product": "emxi",
                   "settings": []
@@ -4992,12 +4902,10 @@
               "device": "sgi-mgras",
               "family": "mgras",
               "gpu-property": "x-gpu",
-              "name": "IMPACT",
               "products": [
                 {
                   "description": "1 GE11, 1 RE4, no texture",
                   "fidelity": "implemented",
-                  "name": "Solid IMPACT (SI)",
                   "pairing": "established",
                   "product": "si",
                   "settings": []
@@ -5005,7 +4913,6 @@
                 {
                   "description": "1 GE11, 1 RE4, 1 TE1, 4 MB texture",
                   "fidelity": "implemented",
-                  "name": "SI with texture",
                   "pairing": "established",
                   "product": "si-t",
                   "settings": []
@@ -5016,7 +4923,6 @@
                   "limitations": [
                     "no capture gives a two-RE board's register values, so the model's are inferred"
                   ],
-                  "name": "SSI",
                   "pairing": "established",
                   "product": "ssi",
                   "settings": []
@@ -5027,7 +4933,6 @@
                   "limitations": [
                     "no capture gives a two-RE board's register values, so the model's are inferred"
                   ],
-                  "name": "MXI",
                   "pairing": "inferred",
                   "product": "mxi",
                   "settings": []
@@ -5038,7 +4943,6 @@
                   "limitations": [
                     "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1"
                   ],
-                  "name": "ESI",
                   "pairing": "established",
                   "product": "esi",
                   "settings": []
@@ -5049,7 +4953,6 @@
                   "limitations": [
                     "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1"
                   ],
-                  "name": "ESI with texture",
                   "pairing": "established",
                   "product": "esi-t",
                   "settings": []
@@ -5061,7 +4964,6 @@
                     "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1",
                     "no capture gives a two-RE board's register values, so the model's are inferred"
                   ],
-                  "name": "ESSI",
                   "pairing": "established",
                   "product": "essi",
                   "settings": []
@@ -5073,7 +4975,6 @@
                     "renders the E-series GE12 and PP1 revision E as the first-generation GE11 and PP1",
                     "no capture gives a two-RE board's register values, so the model's are inferred"
                   ],
-                  "name": "EMXI",
                   "pairing": "inferred",
                   "product": "emxi",
                   "settings": []
@@ -5102,12 +5003,10 @@
             {
               "device": "psitech-rad4",
               "family": "psitech",
-              "name": "PsiTech",
               "products": [
                 {
                   "description": "PCI 12d1:0105, keyboard and mouse",
                   "fidelity": "implemented",
-                  "name": "RAD4-KM",
                   "pairing": "established",
                   "product": "rad4-km",
                   "settings": []
@@ -5118,7 +5017,6 @@
                   "limitations": [
                     "PsiTech's guide pairs the Origin 2000's primary display with the RAD4-KM and lists the plain RAD4 only as an additional head"
                   ],
-                  "name": "RAD4",
                   "pairing": "established",
                   "product": "rad4",
                   "settings": []
@@ -5149,12 +5047,10 @@
             {
               "device": "psitech-rad4",
               "family": "psitech",
-              "name": "PsiTech",
               "products": [
                 {
                   "description": "PCI 12d1:0105, keyboard and mouse",
                   "fidelity": "implemented",
-                  "name": "RAD4-KM",
                   "pairing": "established",
                   "product": "rad4-km",
                   "settings": []
@@ -5165,7 +5061,6 @@
                   "limitations": [
                     "PsiTech's guide pairs the Origin 2000's primary display with the RAD4-KM and lists the plain RAD4 only as an additional head"
                   ],
-                  "name": "RAD4",
                   "pairing": "established",
                   "product": "rad4",
                   "settings": []
@@ -5196,12 +5091,10 @@
             {
               "device": "psitech-rad4",
               "family": "psitech",
-              "name": "PsiTech",
               "products": [
                 {
                   "description": "PCI 12d1:0105, keyboard and mouse",
                   "fidelity": "implemented",
-                  "name": "RAD4-KM",
                   "pairing": "established",
                   "product": "rad4-km",
                   "settings": []
@@ -5212,7 +5105,6 @@
                   "limitations": [
                     "PsiTech's guide pairs the Origin 2000's primary display with the RAD4-KM and lists the plain RAD4 only as an additional head"
                   ],
-                  "name": "RAD4",
                   "pairing": "established",
                   "product": "rad4",
                   "settings": []
@@ -5238,30 +5130,8 @@
         }
       ]
     },
-    "harness": {
-      "console": "ioc3-serial-a",
-      "default_cpu_model": "R10000",
-      "default_topology": "four-node-module",
-      "install_media": [
-        "disk-image",
-        "netboot"
-      ],
-      "netboot_adapter": "ioc3-ethernet",
-      "prom_dialogue": "ip27-menu",
-      "provenance": "derived",
-      "sources": [
-        "query-sgi-machines: the node<N>-flash storage items, one per node board, that qemu-sgi-machine-init creates and a launch binds",
-        "qemu:docs/system/mips/sgi/sn.rst#sgi-sn-firmware-supply",
-        "qemu:docs/system/mips/sgi/sn.rst#sgi-sn-launch-metadata"
-      ],
-      "supported_guests": [
-        "irix",
-        "mdk"
-      ]
-    },
     "kernel_ip": "IP27",
     "model_role": "emulation-target",
-    "name": "Origin 2000 rack module",
     "notes": "Selected installation with two processors and 256 MiB per node in two 128 MB banks. Optional I/O slots and external CrayLink connectors are empty. This is a selected population, not a captured machine inventory. Selected hardware configuration. The full processor mode word is not the full CP0 Config register; only the reviewed low 25 bits transfer. Stock image configuration must agree and is never rewritten by descriptor generation."
   },
   "model_version": 1,

@@ -1321,10 +1321,7 @@ class CheckSystemModelTests(unittest.TestCase):
             INPUTS / "origin200.yaml"
         )
         model["machine"]["emulation"]["firmware_payload"] = {
-            "argument": "-bios",
-            "path": "firmware/test/prom.payload.bin",
             "size": "0x20",
-            "sha256": "1" * 64,
             "read_only": True,
             "views": [{
                 "name": "reset view",
@@ -2163,17 +2160,13 @@ class ModelIOCacheTests(unittest.TestCase):
                 model_io.write_disk_cache(
                     "qemu-inputs",
                     model_io.input_tree_digest(root, extra=["o2"]),
-                    {model_qemu.SGI_MACHINES_JSON: "cat",
-                     model_qemu.SN_MODEL_JSON: "man"})
+                    {"catalogue/machines.json": "[]"})
                 with mock.patch.object(
                     model_qemu, "compile_model",
                     side_effect=AssertionError("expected qemu-inputs cache hit"),
                 ):
                     rendered = model_qemu.render_qemu_inputs(root, machines=("o2",))
-                self.assertEqual(rendered, {
-                    model_qemu.SGI_MACHINES_JSON: "cat",
-                    model_qemu.SN_MODEL_JSON: "man",
-                })
+                self.assertEqual(rendered, {"catalogue/machines.json": "[]"})
 
 
 if __name__ == "__main__":

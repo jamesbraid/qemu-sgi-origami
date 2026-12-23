@@ -222,7 +222,7 @@ References
 .. toctree::
    :maxdepth: 1
 
-   settings
+   properties
    references
 
 Glossary

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
  * The abstract SGI Scalable Node family machine and its builder over an
- * SGIModelTopology from the compiled catalogue (qapi/sgi-machines.json,
+ * SGIModelTopology from the compiled catalogue (qapi/sgi-topologies.json,
  * embedded and parsed by hw/mips/sgi/sgi-machines.c). Origin 200 is the
  * first product on this base; see docs/system/mips/sgi/sn.rst.
  *
@@ -92,6 +92,7 @@
 #include "exec/tb-flush.h"
 #include "hw/mips/sgi/sgi-cpu.h"
 #include "hw/mips/sgi/sgi-machines.h"
+#include "hw/mips/sgi/sgi-selection.h"
 #include "hw/mips/sgi/sgi-graphics.h"
 #include "hw/core/hotplug.h"
 #include "hw/mips/sgi/sgi-board-cdrom.h"
@@ -191,17 +192,11 @@ struct SGIMachineState {
 
     char *topology_name;
     /*
-     * population=: the per-node processor counts, colon-separated in node
-     * order, naming one of the topology's accepted populations when -smp
-     * alone matches more than one (a two-chassis Origin 300 fits six as
-     * 4:2 or 2:4). NULL leaves -smp to choose.
+     * population= and processor=. A two-chassis Origin 300 fits six as 4:2
+     * or 2:4; without a population -smp must match only one. With no
+     * processor every node fits its own part.
      */
-    char *population;
-    /*
-     * processor=: the catalogue id of one of the topology's processor
-     * options, the module every node fits. NULL fits the nodes' own part.
-     */
-    char *processor_name;
+    SGISelection selection;
     /* The processor every node fits, resolved at realize. */
     const SGIModelProcessor *processor;
     /* Its option record, or NULL where the topology offers no choice. */
@@ -1965,11 +1960,11 @@ static const SGIModelTopology *sgi_machine_resolve(MachineState *machine,
          * A name the topology does not offer is refused where the
          * processor is resolved, with the names it does.
          */
-        if (s->view && s->processor_name &&
+        if (s->view && s->selection.processor &&
             s->view->generation == SGI_MODEL_GENERATION_SN1) {
             const SGIModelProcessorOption *option =
-                sgi_model_find_processor_option(s->view, s->processor_name,
-                                                NULL);
+                sgi_model_find_processor_option(
+                    s->view, s->selection.processor, NULL);
 
             if (option) {
                 s->view = sgi_model_fit_processor_option(s->view, option);
@@ -2097,61 +2092,6 @@ static unsigned int sgi_machine_population_total(
         total += entry->value;
     }
     return total;
-}
-
-unsigned int sgi_machine_product_max_cpus(const char *product)
-{
-    unsigned int max_cpus = 0;
-    const SGIModelTopologyList *entry;
-
-    for (entry = sgi_model_partial_topologies(); entry; entry = entry->next) {
-        const SGIModelTopology *t = entry->value;
-        const SGIModelNodePopulationList *row;
-
-        if (!sgi_model_topology_matches_product(t, product)) {
-            continue;
-        }
-        for (row = t->node_populations; row; row = row->next) {
-            const SGIModelCpuPopulationList *population;
-
-            for (population = row->value->supported_cpu_populations;
-                 population; population = population->next) {
-                unsigned int total =
-                    sgi_machine_population_total(population->value);
-
-                max_cpus = MAX(max_cpus, total);
-            }
-        }
-    }
-    return max_cpus;
-}
-
-unsigned int sgi_machine_product_min_cpus(const char *product)
-{
-    unsigned int min_cpus = UINT_MAX;
-    const SGIModelTopologyList *entry;
-
-    for (entry = sgi_model_partial_topologies(); entry; entry = entry->next) {
-        const SGIModelTopology *t = entry->value;
-        const SGIModelNodePopulationList *row;
-
-        if (!sgi_model_topology_matches_product(t, product)) {
-            continue;
-        }
-        for (row = t->node_populations; row; row = row->next) {
-            const SGIModelCpuPopulationList *population;
-
-            for (population = row->value->supported_cpu_populations;
-                 population; population = population->next) {
-                unsigned int total =
-                    sgi_machine_population_total(population->value);
-
-                min_cpus = MIN(min_cpus, total);
-            }
-        }
-    }
-    g_assert(min_cpus != UINT_MAX);
-    return min_cpus;
 }
 
 /*
@@ -2295,29 +2235,6 @@ static size_t sgi_machine_topology_crossbar_count(const SGIModelTopology *t)
     return count;
 }
 
-/* Whether @population's per-node counts are exactly @text's (e.g. "4:2"). */
-static bool sgi_machine_population_named(
-    const SGIModelCpuPopulation *population, const char *text)
-{
-    g_auto(GStrv) counts = g_strsplit(text, ":", -1);
-    g_autofree unsigned int *cpus_per_node = NULL;
-    size_t n, i;
-
-    cpus_per_node = sgi_model_array_uint32(population->cpus_per_node, &n);
-    if (g_strv_length(counts) != n) {
-        return false;
-    }
-    for (i = 0; i < n; i++) {
-        unsigned long value;
-
-        if (qemu_strtoul(counts[i], NULL, 10, &value) ||
-            value != cpus_per_node[i]) {
-            return false;
-        }
-    }
-    return true;
-}
-
 /*
  * Every R10000 and R14000 is a single-core socket, so -smp N names a
  * total, never a shape: which node each of the N sockets sits on comes
@@ -2332,6 +2249,7 @@ static const SGIModelCpuPopulation *sgi_machine_find_population_by_total(
     const char *named, const SGIModelCpuPopulation **second)
 {
     size_t node_count = sgi_machine_topology_node_count(t);
+    g_autoptr(uint32List) counts = named ? sgi_population_parse(named) : NULL;
     const SGIModelCpuPopulation *match = NULL;
     const SGIModelCpuPopulationList *entry;
 
@@ -2350,7 +2268,8 @@ static const SGIModelCpuPopulation *sgi_machine_find_population_by_total(
         if (sgi_machine_population_total(population) != total_cpus) {
             continue;
         }
-        if (named && !sgi_machine_population_named(population, named)) {
+        if (named && !sgi_population_equal(population->cpus_per_node,
+                                           counts)) {
             continue;
         }
         if (!match) {
@@ -2468,7 +2387,7 @@ static const CPUArchIdList *sgi_machine_possible_cpu_arch_ids(
         const SGIModelCpuPopulation *second;
 
         population = sgi_machine_find_population_by_total(
-            t, max_cpus, SGI_MACHINE(machine)->population, &second);
+            t, max_cpus, SGI_MACHINE(machine)->selection.population, &second);
     }
     if (population) {
         cpus_per_node = sgi_model_array_uint32(population->cpus_per_node,
@@ -8740,9 +8659,11 @@ static bool sgi_machine_resolve_processor(SGIMachineState *s,
     s->processor = slots ? slots->value->assembly : NULL;
     s->processor_option = t->processor_options ?
                           t->processor_options->value : NULL;
-    if (s->processor_name) {
+    if (s->selection.processor &&
+        (s->processor_option || !s->processor ||
+         !g_str_equal(s->selection.processor, s->processor->id))) {
         s->processor_option = sgi_model_find_processor_option(
-            t, s->processor_name, errp);
+            t, s->selection.processor, errp);
         if (!s->processor_option) {
             error_prepend(errp, "%s: ", name);
             return false;
@@ -8827,25 +8748,12 @@ static bool sgi_machine_realize(MachineState *machine, Error **errp)
         return false;
     }
     if (!t) {
-        GString *names = g_string_new(NULL);
-        const SGIModelTopologyList *entry;
+        g_autofree char *names = sgi_machine_topology_names(smc->product);
 
         error_free(local_err);
-
-        for (entry = sgi_model_partial_topologies(); entry;
-             entry = entry->next) {
-            if (sgi_model_topology_matches_product(entry->value,
-                                                   smc->product)) {
-                if (names->len) {
-                    g_string_append(names, ", ");
-                }
-                g_string_append(names, entry->value->name);
-            }
-        }
         error_setg(errp, "%s: unknown topology '%s'; known topologies: %s",
                   mc->name, s->topology_name ? s->topology_name : "(none)",
-                  names->str);
-        g_string_free(names, true);
+                  names);
         return false;
     }
     if (!sgi_machine_ip53_runtime_policy(
@@ -8856,8 +8764,7 @@ static bool sgi_machine_realize(MachineState *machine, Error **errp)
             t, allow_ip53_fixture || allow_ip53_runtime,
             allow_ip53_runtime, errp) ||
         !sgi_machine_resolve_config(s, t, errp) ||
-        !sgi_storage_check(s->storage, MACHINE_GET_CLASS(s)->name,
-                           SGI_MACHINE_GET_CLASS(s)->product, t, errp)) {
+        !sgi_storage_check(s->storage, mc->name, t, errp)) {
         return false;
     }
     s->ip53_fingerprint_enabled = sgi_model_topology_has_ip53(t);
@@ -8943,7 +8850,7 @@ static bool sgi_machine_realize(MachineState *machine, Error **errp)
         size_t population_node_count;
 
         population = sgi_machine_find_population_by_total(
-            t, machine->smp.cpus, s->population, &second);
+            t, machine->smp.cpus, s->selection.population, &second);
         if (second) {
             error_setg(errp, "%s: topology '%s' accepts %u CPUs as more "
                       "than one population; name one with population=, "
@@ -8951,10 +8858,10 @@ static bool sgi_machine_realize(MachineState *machine, Error **errp)
                       mc->name, t->name, machine->smp.cpus);
             return false;
         }
-        if (!population && s->population) {
+        if (!population && s->selection.population) {
             error_setg(errp, "%s: topology '%s' accepts no population %s "
-                      "of %u CPUs", mc->name, t->name, s->population,
-                      machine->smp.cpus);
+                      "of %u CPUs", mc->name, t->name,
+                      s->selection.population, machine->smp.cpus);
             return false;
         }
         if (!population) {
@@ -11208,42 +11115,6 @@ static bool sgi_machine_built(const char *name, Error **errp)
     return false;
 }
 
-static char *sgi_machine_get_population(Object *obj, Error **errp)
-{
-    return g_strdup(SGI_MACHINE(obj)->population ?
-                    SGI_MACHINE(obj)->population : "");
-}
-
-static void sgi_machine_set_population(Object *obj, const char *value,
-                                       Error **errp)
-{
-    SGIMachineState *s = SGI_MACHINE(obj);
-
-    if (sgi_machine_built("population", errp)) {
-        return;
-    }
-    g_free(s->population);
-    s->population = *value ? g_strdup(value) : NULL;
-}
-
-static char *sgi_machine_get_processor(Object *obj, Error **errp)
-{
-    return g_strdup(SGI_MACHINE(obj)->processor_name ?
-                    SGI_MACHINE(obj)->processor_name : "");
-}
-
-static void sgi_machine_set_processor(Object *obj, const char *value,
-                                      Error **errp)
-{
-    SGIMachineState *s = SGI_MACHINE(obj);
-
-    if (sgi_machine_built("processor", errp)) {
-        return;
-    }
-    g_free(s->processor_name);
-    s->processor_name = *value ? g_strdup(value) : NULL;
-}
-
 static bool sgi_machine_get_uncatalogued_graphics(Object *obj, Error **errp)
 {
     return SGI_MACHINE(obj)->uncatalogued_graphics;
@@ -11781,86 +11652,10 @@ static char *sgi_machine_get_routes(Object *obj, Error **errp)
 
 /* ---- Writable storage bound through machine properties ---- */
 
-/*
- * Which catalogue storage items this family binds through properties
- * (hw/mips/sgi/sgi-storage.h): the devices are built from topology= and
- * nodes=, so each name is held until the builder creates its device.
- */
-static bool sgi_machine_storage_bindable(const SGIMachineClass *smc,
-                                         const char *name)
-{
-    const SGIModelTopology *t = smc->default_topology ?
-        sgi_model_find_product_topology(smc->product,
-                                        smc->default_topology) : NULL;
-    unsigned int index;
-    const char *end;
-
-    if (!t || !t->nodes) {
-        return false;
-    }
-    if (g_str_has_prefix(name, "node") &&
-        !qemu_strtoui(name + strlen("node"), &end, 10, &index) &&
-        g_str_equal(end, "-flash")) {
-        return t->nodes->value->asic_kind == SGI_MODEL_ASIC_KIND_HUB ||
-               t->nodes->value->asic_kind == SGI_MODEL_ASIC_KIND_BEDROCK;
-    }
-    if (g_str_has_prefix(name, "io") &&
-        !qemu_strtoui(name + strlen("io"), &end, 10, &index) &&
-        g_str_equal(end, "-flash")) {
-        return t->nodes->value->asic_kind == SGI_MODEL_ASIC_KIND_HUB;
-    }
-    if (g_str_has_suffix(name, "-kona-flash")) {
-        return true;
-    }
-    if (g_str_has_prefix(name, "module") &&
-        !qemu_strtoui(name + strlen("module"), &end, 10, &index) &&
-        g_str_equal(end, "-nvram")) {
-        return t->nodes->value->asic_kind == SGI_MODEL_ASIC_KIND_HUB;
-    }
-    if (g_str_has_prefix(name, "nvram") &&
-        !qemu_strtoui(name + strlen("nvram"), &end, 10, &index) &&
-        (!*end || g_str_equal(end, "-clock"))) {
-        return t->nodes->value->asic_kind == SGI_MODEL_ASIC_KIND_HUB ||
-               t->nodes->value->asic_kind == SGI_MODEL_ASIC_KIND_BEDROCK;
-    }
-    /* An expansion module's configuration storage, named for the module. */
-    if (g_str_has_suffix(name, "-flash")) {
-        return t->nodes->value->asic_kind == SGI_MODEL_ASIC_KIND_BEDROCK;
-    }
-    /* An IO9 board's DS1742 and its clock record, named for the board. */
-    if (g_str_has_prefix(name, "ds1742-")) {
-        return t->nodes->value->asic_kind == SGI_MODEL_ASIC_KIND_BEDROCK;
-    }
-    return false;
-}
-
-/*
- * One class property per bindable item any of @oc's product offerings
- * lists. Each product class calls this once its product is set.
- */
 void sgi_machine_class_add_storage(ObjectClass *oc)
 {
-    SGIMachineClass *smc = SGI_MACHINE_CLASS(oc);
-    const SGIModelOfferingList *entry;
-
-    g_assert(smc->product);
-    for (entry = sgi_model_partial_offerings(); entry; entry = entry->next) {
-        const SGIModelStorageItemList *item;
-
-        if (!g_str_equal(entry->value->product, smc->product)) {
-            continue;
-        }
-        for (item = entry->value->storage; item; item = item->next) {
-            const char *name = item->value->name;
-
-            if (object_class_property_find(oc, name) ||
-                !sgi_machine_storage_bindable(smc, name)) {
-                continue;
-            }
-            sgi_storage_class_add_property(
-                oc, offsetof(SGIMachineState, storage), name);
-        }
-    }
+    sgi_storage_class_add_machine(oc, offsetof(SGIMachineState, storage),
+                                  SGI_MACHINE_CLASS(oc)->product);
 }
 
 static void sgi_machine_instance_init(Object *obj)
@@ -11969,8 +11764,7 @@ static void sgi_machine_instance_finalize(Object *obj)
     g_free(s->slot_links);
     g_free(s->slot_claimed);
     g_free(s->topology_name);
-    g_free(s->population);
-    g_free(s->processor_name);
+    sgi_selection_cleanup(&s->selection);
     g_free(s->baseio_preset);
     g_free(s->io_prom);
     if (s->l1_dropped_edges) {
@@ -12145,21 +11939,8 @@ static void sgi_machine_class_init(ObjectClass *oc, const void *data)
         "the topology accepts; the count decides the Routers fitted and "
         "which XIO slots work.");
 
-    object_class_property_add_str(oc, "population",
-                                  sgi_machine_get_population,
-                                  sgi_machine_set_population);
-    object_class_property_set_description(oc, "population",
-        "Per-node processor counts in node order, colon-separated (4:2), "
-        "naming one of the topology's accepted populations. Needed only "
-        "where -smp alone matches more than one.");
-
-    object_class_property_add_str(oc, "processor", sgi_machine_get_processor,
-                                  sgi_machine_set_processor);
-    object_class_property_set_description(oc, "processor",
-        "The processor module every node board fits, by catalogue id "
-        "(r12000-270mhz-4mb), one of the topology's processor options; "
-        "-cpu must name its part. Defaults to the product's shipped "
-        "module.");
+    sgi_selection_class_add_properties(oc,
+        offsetof(SGIMachineState, selection));
 
     object_class_property_add_bool(oc, "x-uncatalogued-graphics",
                                    sgi_machine_get_uncatalogued_graphics,
@@ -12359,7 +12140,7 @@ static const char *origin200_get_default_cpu_type(const MachineState *ms)
     const SGIModelTopology *t;
     const SGIModelProcessorOptionList *entry;
 
-    if (!s->processor_name) {
+    if (!s->selection.processor) {
         return sgi_origin200_cpu_types[0];
     }
     t = sgi_model_find_product_topology(
@@ -12367,7 +12148,7 @@ static const char *origin200_get_default_cpu_type(const MachineState *ms)
         SGI_MACHINE_GET_CLASS(s)->default_topology);
     for (entry = t ? t->processor_options : NULL; entry;
          entry = entry->next) {
-        if (g_str_equal(entry->value->assembly->id, s->processor_name) &&
+        if (g_str_equal(entry->value->assembly->id, s->selection.processor) &&
             g_str_equal(entry->value->assembly->kind, "R12000")) {
             return sgi_origin200_cpu_types[1];
         }
@@ -12383,7 +12164,7 @@ const char *sgi_machine_processor_cpu_type(const MachineState *ms,
     const SGIModelTopology *t;
     const SGIModelProcessorOptionList *entry;
 
-    if (!s->processor_name) {
+    if (!s->selection.processor) {
         return fallback;
     }
     t = sgi_model_find_product_topology(
@@ -12391,7 +12172,7 @@ const char *sgi_machine_processor_cpu_type(const MachineState *ms,
         SGI_MACHINE_GET_CLASS(s)->default_topology);
     for (entry = t ? t->processor_options : NULL; entry;
          entry = entry->next) {
-        if (g_str_equal(entry->value->assembly->id, s->processor_name)) {
+        if (g_str_equal(entry->value->assembly->id, s->selection.processor)) {
             g_autofree char *name = g_strdup_printf(
                 MIPS_CPU_TYPE_NAME("%s"), entry->value->assembly->kind);
 

@@ -45,7 +45,7 @@ mips_ss.add(when: 'CONFIG_SGI_PROM_IMAGE',
             if_true: [files('sgi/prom-image.c', 'sgi/initial-flash.c'),
                       zlib])
 # The family machine base and builder over the compiled catalogue
-# (qapi/sgi-machines.json, embedded and parsed by sgi/sgi-machines.c below).
+# (qapi/sgi-topologies.json, embedded and parsed by sgi/sgi-machines.c below).
 mips_ss.add(when: 'CONFIG_SGI_SN0', if_true: files('sgi/sn-machine.c'))
 # The topology resolver every SGI machine shares, Octane included.
 mips_ss.add(when: 'CONFIG_SGI_CATALOGUE',

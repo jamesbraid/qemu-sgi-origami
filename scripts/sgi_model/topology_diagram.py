@@ -2,9 +2,10 @@
 
 """Draw the machine topologies of the SGI manual from the catalogue.
 
-``.. sgi-diagram:: ip27`` (or a product such as ``origin2000``) in a
-platform page renders one inline SVG per topology the catalogue offers
-for it, from hw/mips/sgi/sgi-machines.json, in docs/sphinx/sgidiagram.py.
+``.. sgi-diagram:: ip27`` (or a machine type such as
+``origin2000``) in a platform page renders one inline SVG per topology the
+catalogue has for it, from hw/mips/sgi/catalogue, in
+docs/sphinx/sgidiagram.py.
 The picture is rebuilt each time the manual is built, so it cannot name a
 node, board or widget the catalogue lacks, and it draws every one the
 catalogue has.
@@ -27,9 +28,9 @@ What is drawn, and from which catalogue field:
 - A link from a crossbar to each slot (``xio-slots`` and
   ``board-slots``), labelled by the slot's own widget line; a slot a board
   fills is the board.
-- Where no I/O board states PCI functions, the devices the machine
-  offerings list, in a box with no link: the catalogue does not say
-  where they attach.
+- Where no I/O board states PCI functions, the devices the topology
+  describes, in a box with no link: the catalogue does not say where they
+  attach.
 
 Nothing else is drawn. The text is real text and the colours are a small
 fixed palette that keeps three to one against white and near-black, with
@@ -130,54 +131,50 @@ class Diagram:
         self.controllers = {}       # band -> [(ident, text)]
 
 
-def products_of(argument, cat):
-    """The products an argument names: a running page's platform, such as
-    ``ip30``, or a single product."""
+def machines_of(argument, cat):
+    """The machine types an argument names: a running page's platform, such
+    as ``ip30``, or a single machine type."""
     families = {page.removeprefix("running-"): items
                 for page, items in running_doc.FAMILIES.items()}
     if argument in families:
         return list(families[argument])
-    if argument in running_doc.products(cat):
+    if argument in running_doc.machines(cat):
         return [argument]
     raise ValueError(
         f"{argument!r} is neither a platform ({', '.join(families)}) nor a "
-        "catalogue product")
+        "catalogue machine type")
 
 
 def topology_names(argument, cat):
     names = []
-    for spec in products_of(argument, cat):
-        product, _, board = spec.partition(":")
-        for name in running_doc.topologies(cat, product):
+    for spec in machines_of(argument, cat):
+        machine, _, board = spec.partition(":")
+        for name in running_doc.topologies(cat, machine):
             if board in ("", name) and name not in names:
                 names.append(name)
     return names
 
 
-def offered_devices(cat, name):
-    """The devices the offerings of a topology list, in the order they
-    first appear: audio, network adapters, SCSI buses and serial ports. A
-    serial line that only records another's output is not a device."""
+def described_devices(topology):
+    """The devices @topology describes, in the order they appear: audio,
+    network adapters, SCSI buses and serial ports. A serial line that only
+    records another's output is not a device."""
     out = []
 
     def add(text):
         if text not in out:
             out.append(text)
 
-    for o in cat["offerings"]:
-        if o["topology"] != name:
-            continue
-        audio = o["devices"].get("audio")
-        if audio:
-            add(f"{audio['device']} audio")
-        for n in o["networks"]:
-            add(f"{n['nic-model']} network")
-        for s in o["scsi-adapters"]:
-            kind = s["type"] if s["type"] in ("ide", "sas") else "scsi"
-            add(f"{s['bus']} {kind}")
-        for line in o["serial-lines"]:
-            if line["kind"] != "record":
-                add(f"{line['name']} serial")
+    if "audio" in topology:
+        add(f"{topology['audio']['device']} audio")
+    for n in topology["networks"]:
+        add(f"{n['nic-model']} network")
+    for s in topology["scsi-buses"]:
+        kind = s["type"] if s["type"] in ("ide", "sas") else "scsi"
+        add(f"{s['bus']} {kind}")
+    for line in topology["serial-lines"]:
+        if line["kind"] != "record":
+            add(f"{line['name']} serial")
     return out
 
 
@@ -197,7 +194,8 @@ def _slot_graphics(topo):
 def build(cat, name):
     """The boxes and links of one topology, laid out in no particular
     place yet."""
-    topo = next(t for t in cat["topologies"] if t["name"] == name)
+    topo = cat["topologies"][name]["build"]
+    described = cat["topologies"][name]["describe"]
     d = Diagram(name)
     modules = topo["modules"]
     show_bands = not (len(modules) == 1
@@ -367,7 +365,7 @@ def build(cat, name):
     xs = {s["label"]: s for s in topo["xio-slots"]}
     gfx = _slot_graphics(topo)
     slot_names = list(dict.fromkeys(
-        [s["name"] for s in topo.get("board-slots") or []] + list(xs)))
+        [s["name"] for s in described.get("board-slots", [])] + list(xs)))
     def fan_out(slot):
         # Slots of one crossbar together, in widget order.
         if slot in xs:
@@ -398,11 +396,11 @@ def build(cat, name):
                             f"widget {widget}" if filled else "",
                             widget=widget))
 
-    # Boards that state no PCI functions leave the devices to the offerings.
+    # Boards that state no PCI functions leave the devices to the description.
     if not any(b.get("pci-functions") for b in topo["io-boards"]):
-        devices = offered_devices(cat, name)
+        devices = described_devices(described)
         if devices:
-            lines = [("Devices the offering lists", True)]
+            lines = [("Devices described", True)]
             lines += [(x, False) for x in devices]
             add("devices", "devices", lines,
                 boards[0].band if boards else nodes[0].band)
@@ -698,7 +696,7 @@ def svg(cat, name):
     d = build(cat, name)
     width, height, bands, col_x, col_w, arc_depth = layout(d)
     pts = anchors(d)
-    topo = next(t for t in cat["topologies"] if t["name"] == name)
+    topo = cat["topologies"][name]["build"]
     uid = "sgid-" + re.sub(r"[^A-Za-z0-9_-]", "-", name)
     out = [f'<svg xmlns="http://www.w3.org/2000/svg" class="sgid" '
            f'role="img" aria-labelledby="{uid}-t {uid}-d" '
@@ -826,7 +824,7 @@ def render(argument, cat=None):
     cat = cat or running_doc.load()
     out = []
     for name in topology_names(argument, cat):
-        topo = next(t for t in cat["topologies"] if t["name"] == name)
+        topo = cat["topologies"][name]["build"]
         out.append(f'<details class="sgi-diagram" open>'
                    f"<summary><code>{esc(name)}</code>: "
                    f"{esc(topo['description'])}</summary>\n"

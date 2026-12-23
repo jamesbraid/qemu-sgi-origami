@@ -12,6 +12,7 @@
 #include "qemu/bswap.h"
 #include "qemu/timer.h"
 #include "libqtest.h"
+#include "sgi-configurations.h"
 #include "prereq.h"
 #include "gpu-prereq.h"
 #include "qobject/qdict.h"
@@ -505,14 +506,14 @@ static void test_overlay_composed_into_lent_frame(void)
     v_close(v);
 }
 
-/* The catalogue's gpu-property for sgi-mgras; fails if it names none. */
+/* The described gpu-property for sgi-mgras; fails if it names none. */
 static const char *mgras_gpu_property(void)
 {
     static char *name;
     QTestState *local = NULL;
     QTestState *s;
     g_autoptr(QDict) reply = NULL;
-    QDict *catalogue;
+    g_autoptr(QList) topologies = NULL;
     const QListEntry *t, *s_entry, *f;
 
     if (name) {
@@ -520,9 +521,9 @@ static const char *mgras_gpu_property(void)
     }
     s = qts ? qts : (local = qtest_init("-M none"));
     reply = qtest_qmp(s, "{'execute': 'query-sgi-machines'}");
-    catalogue = qdict_get_qdict(reply, "return");
+    topologies = sgi_described_topologies(qdict_get_qdict(reply, "return"));
 
-    QLIST_FOREACH_ENTRY(qdict_get_qlist(catalogue, "topologies"), t) {
+    QLIST_FOREACH_ENTRY(topologies, t) {
         QDict *graphics = qdict_get_qdict(
             qobject_to(QDict, qlist_entry_obj(t)), "graphics");
 
@@ -555,7 +556,7 @@ static const char *mgras_gpu_property(void)
     return name;
 }
 
-/* The gpu-property the catalogue names for sgi-mgras realizes on an SI. */
+/* The gpu-property the description names for sgi-mgras realizes on an SI. */
 static void test_global_gpu_realizes_on_si(void)
 {
     const char *property;

@@ -12,6 +12,7 @@
 
 #include "qemu/osdep.h"
 #include "libqtest.h"
+#include "sgi-configurations.h"
 #include "qemu/bswap.h"
 #include "qobject/qdict.h"
 #include "qobject/qlist.h"
@@ -35,7 +36,7 @@ static char *octane_flash;
 static char *sn1_prom;
 static char *ip53_data;
 static char *ip53_clock;
-static QDict *catalogue;
+static QList *topologies;
 static GHashTable *offered_slots;
 static GHashTable *offered_products;
 static GHashTable *offered_settings;
@@ -144,7 +145,7 @@ static const Launch *launch_for(const char *topology)
             return &launches[i];
         }
     }
-    g_error("no launch recipe for topology %s", topology);
+    g_error("no launch listed for topology %s", topology);
 }
 
 static const char *bios_path(const Launch *l)
@@ -223,23 +224,10 @@ static QDict *find(QList *list, const char *key, const char *value)
     return NULL;
 }
 
-/*
- * Topology @name's record: of a topology's board variants, the machine
- * default, which on the Tezro is the board with the graphics slot.
- */
 static QDict *topology_record(const char *name)
 {
-    QDict *t = NULL;
-    const QListEntry *e;
+    QDict *t = find(topologies, "name", name);
 
-    QLIST_FOREACH_ENTRY(qdict_get_qlist(catalogue, "topologies"), e) {
-        QDict *d = qobject_to(QDict, qlist_entry_obj(e));
-
-        if (g_str_equal(qdict_get_str(d, "name"), name) &&
-            (!t || qdict_get_try_bool(d, "machine-default", false))) {
-            t = d;
-        }
-    }
     g_assert_nonnull(t);
     return t;
 }
@@ -468,7 +456,7 @@ static void test_catalogue_records(void)
     g_assert_null(qdict_get(topology_record("origin300"), "graphics"));
 
     /* Nothing QEMU does not build appears, offered or refused. */
-    QLIST_FOREACH_ENTRY(qdict_get_qlist(catalogue, "topologies"), e) {
+    QLIST_FOREACH_ENTRY(topologies, e) {
         QDict *t = qobject_to(QDict, qlist_entry_obj(e));
         QDict *g = qdict_get_qdict(t, "graphics");
         g_autoptr(GString) text = NULL;
@@ -492,7 +480,6 @@ static void test_catalogue_records(void)
     g_assert_cmpstr(qdict_get_str(qdict_get_qdict(slot, "default"),
                                   "product"), ==, "ir2");
     product = product_record(slot, "kona", "ir2");
-    g_assert_cmpstr(qdict_get_str(product, "name"), ==, "InfiniteReality2");
     g_assert_cmpstr(qdict_get_str(product, "assembly"), ==, "030-1129-002");
     g_assert_nonnull(product_record(slot, "kona", "ir2e"));
     g_assert_null(product_record(slot, "kona", "ir3"));
@@ -554,7 +541,6 @@ static void test_catalogue_records(void)
     slot = slot_record("fuel", "widget-13");
     product = product_record(slot, "odyssey", "v10");
     g_assert_nonnull(product);
-    g_assert_cmpstr(qdict_get_str(product, "name"), ==, "VPro V10");
     g_assert_cmpstr(qdict_get_str(product, "fidelity"), ==, "implemented");
     g_assert_cmpstr(qdict_get_str(product, "pairing"), ==, "established");
     g_assert_nonnull(product_record(slot, "odyssey", "v12"));
@@ -1844,7 +1830,7 @@ int main(int argc, char **argv)
 
     qts = qtest_init("-M none");
     reply = qtest_qmp(qts, "{'execute':'query-sgi-machines'}");
-    catalogue = qobject_ref(qdict_get_qdict(reply, "return"));
+    topologies = sgi_described_topologies(qdict_get_qdict(reply, "return"));
     qobject_unref(reply);
     qtest_quit(qts);
 
@@ -1890,7 +1876,7 @@ int main(int argc, char **argv)
     g_clear_pointer(&offered_slots, g_hash_table_destroy);
     g_clear_pointer(&offered_products, g_hash_table_destroy);
     g_clear_pointer(&offered_settings, g_hash_table_destroy);
-    qobject_unref(catalogue);
+    qobject_unref(topologies);
     unlink(octane_flash);
     unlink(sn1_prom);
     unlink(ip53_data);

@@ -3,1715 +3,22 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 ##
-# *********************
-# SGI machine catalogue
-# *********************
-#
-# The record types of the compiled machine catalogue
-# (``hw/mips/sgi/sgi-machines.json``, embedded into the emulator at
-# build time): one
-# ``topologies`` entry per configuration the SGI Scalable Node family
-# builder can construct, and one ``offerings`` entry per accepted CPU
-# population a launcher may select.  A ``topologies`` record carries
-# only what a machine description is responsible for: which devices
-# are present, where each plugs in, and a fitted part's own identity,
-# revision or size.  A fact the same on every machine fitting one chip
-# -- a PCI function's position, an I2C address, a crossbar's
-# manufacturer id, a Router's port count, a flash's named views, an
-# XIO attachment's decode mask -- is a device fact instead, fixed in
-# the device model that already owns it.  An ``offerings`` record
-# carries what a launcher may choose, unfiltered by that rule: the
-# accepted CPU and memory populations, the firmware images and
-# writable stores a machine needs, storage controllers, and console
-# and network placement.
-##
-
-##
-# @SGIModelAsicKind:
-#
-# Which node ASIC a node board is built around.
-#
-# @hub: the SN0 (IP27/IP29) Hub
-#
-# @heart: the IP30 HEART controller
-#
-# @crime: the IP32 CRIME memory and graphics controller
-#
-# @bedrock: the SN1 (IP35) Bedrock
-#
-# @shub: the Altix 350's SHub 1
-#
-# @shub2: the Altix 4700's SHub 2
-#
-# @rc4030: the Jazz machines' RC4030 system controller
-#
-# @mc: the IP20 memory controller
-#
-# @pic1: the IP12 processor interface controller
-#
-# Since: 11.2
-##
-{ 'enum': 'SGIModelAsicKind',
-  'data': ['hub', 'bedrock', 'heart', 'crime', 'shub', 'shub2', 'rc4030', 'mc', 'pic1'] }
-
-##
-# @SGIModelProcessor:
-#
-# One catalogued processor assembly: identity registers and cache
-# facts a fitted part contributes to KLCONFIG and the flash
-# configuration block's mode word.
-#
-# @id: catalogue id of this assembly
-#
-# @kind: processor family name (R10000, R12000, R14000, ...)
-#
-# @prid: CP0 PRId register value
-#
-# @fpu-prid: FPU implementation/revision register value
-#
-# @clock-hz: core clock
-#
-# @cache-clock-hz: secondary cache clock
-#
-# @cache-mib: secondary cache size
-#
-# @mode-bits: the CP0_Config0-derived mode word the flash
-#     configuration block and the board latch both compare against,
-#     computed once by the catalogue compiler from this
-#     assembly's other fields; for an IP30 R12000, the Config bits
-#     24:0 its CPU samples at cold reset
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelProcessor',
-  'data': { 'id': 'str',
-            'kind': 'str',
-            '*prid': 'uint32',
-            '*fpu-prid': 'uint32',
-            'clock-hz': 'uint64',
-            '*cache-clock-hz': 'uint64',
-            'cache-mib': 'uint16',
-            '*mode-bits': 'uint32' } }
-
-##
-# @SGIModelProcessorOption:
-#
-# One processor module a launch may select with ``processor=``, in
-# place of the topology's default part.
-#
-# @assembly: the processor every fitted slot then holds; its @id is
-#     the ``processor=`` value
-#
-# @accepted-memory-mib: the per-node memory sizes accepted with it,
-#     which replace each node's @accepted-memory-mib
-#
-# @cpus-per-node: the processor counts a node may fit with it
-#
-# @firmware-word: the full flash configuration word of a module whose
-#     word differs from the topology's own (an IP53 board's processors
-#     are soldered on, so each part has its own); its low 25 bits are
-#     the assembly's @mode-bits
-#
-# @node-board: the node board the module is soldered to, as the L1
-#     reports it, in place of the topology's own
-#
-# @board-id-word: the Bedrock board identity response a node reports
-#     with this module, in place of each node's own; the Origin 3000
-#     C-brick's clock options carry one
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelProcessorOption',
-  'data': { 'assembly': 'SGIModelProcessor',
-            'accepted-memory-mib': ['uint64'],
-            'cpus-per-node': ['uint32'],
-            '*firmware-word': 'uint32',
-            '*node-board': 'SGIModelIp53NodeBoard',
-            '*board-id-word': 'uint64' } }
-
-##
-# @SGIModelCpuSlot:
-#
-# One processor-interface slot on a node board.
-#
-# @interface: which of the ASIC's processor interfaces this slot is on
-#
-# @slot: position on that interface
-#
-# @assembly: the fitted processor, absent for an unpopulated slot
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelCpuSlot',
-  'data': { 'interface': 'uint32',
-            'slot': 'uint32',
-            '*assembly': 'SGIModelProcessor' } }
-
-##
-# @SGIModelFlashKind:
-#
-# Which boot-flash chip a node board carries.
-#
-# @operator-prom: raw operator-supplied image; physical chip
-#     unidentified
-#
-# @am29f080: AMD Am29F080 (or a pin-compatible part)
-#
-# Since: 11.2
-##
-{ 'enum': 'SGIModelFlashKind',
-  'data': ['am29f080', 'operator-prom'] }
-
-##
-# @SGIModelFlash:
-#
-# A node board's boot flash.  Which named execution or maintenance
-# views the flash controller answers, and their addresses, are fixed
-# by the node ASIC and are not carried here; the node device
-# (``sn0.c`` for HUB, ``sn1-node.c`` for BEDROCK) names them itself.
-#
-# @kind: the fitted chip
-#
-# @size: total chip size in bytes
-#
-# @select: an IP30 boot flash's Bridge flash select: true for select
-#     1.  The machine's flash-select property defaults to it.  Absent
-#     on the SN nodes, which have no select
-#
-# @strap: an IP30 board's flash select strap: true boots from select
-#     1.  The machine's flash-strap property defaults to it
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelFlash',
-  'data': { 'kind': 'SGIModelFlashKind',
-            'size': 'uint64',
-            '*select': 'bool',
-            '*strap': 'bool' } }
-
-##
-# @SGIModelAsicIdentity:
-#
-# A node ASIC's own fitted-part identity.  The Hub's embedded I2C
-# controller and system-controller role are named here when it carries
-# one; their bus addresses are chip constants and are not carried (a
-# Bedrock node, whose controller role belongs to its module's or
-# brick's L1 instead, reports both false).
-#
-# @ni-revision: NUMAlink interface revision, required for a Hub
-#
-# @widget-revision: XIO widget revision answered by this ASIC's port;
-#     required for a Hub
-#
-# @serial: fitted-part one-wire serial
-#
-# @i2c-controller: whether this ASIC carries an embedded I2C
-#     controller
-#
-# @system-controller: whether that controller also answers as the
-#     node's system controller (Origin 200's embedded ELSC)
-#
-# @clock-hz: explicitly authored Bedrock core clock in hertz, present
-#     only for a reviewed IP53 construction
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelAsicIdentity',
-  'data': { '*ni-revision': 'uint8',
-            '*widget-revision': 'uint8',
-            '*clock-hz': 'uint64',
-            'serial': 'uint64',
-            'i2c-controller': 'bool',
-            'system-controller': 'bool' } }
-
-##
-# @SGIModelBoardRecord:
-#
-# A reviewed virtual board identity, not a measured physical serial.
-#
-# @role: processor, system-board, frontplane or power-supply
-#
-# @barcode: virtual board barcode
-#
-# @part: fitted board part number
-#
-# @revision: fitted board revision
-#
-# @name: board record name
-#
-# @two-processor-name: the name when two processors are fitted
-#
-# @two-processor-part: the part number when two processors are fitted
-#
-# @two-processor-revision: the board revision when two processors are
-#     fitted
-#
-# @serial: virtual one-wire ROM serial
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelBoardRecord',
-  'data': { 'role': 'str', 'barcode': 'str', 'part': 'str',
-            'revision': 'str', 'name': 'str',
-            '*two-processor-name': 'str',
-            '*two-processor-part': 'str',
-            '*two-processor-revision': 'str', 'serial': 'uint64' } }
-
-##
-# @SGIModelHeartIdentity:
-#
-# The selected IP30 controller and board population.
-#
-# @widget-revision: selected HEART revision
-#
-# @widget-id-64: reviewed 64-bit identification response
-#
-# @bridge-widget-revision: onboard Bridge silicon revision
-#
-# @board-records: virtual identities of the fitted boards
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelHeartIdentity',
-  'data': { 'widget-revision': 'uint8', 'widget-id-64': 'uint64',
-            'bridge-widget-revision': 'uint8',
-            'board-records': ['SGIModelBoardRecord'] } }
-
-##
-# @SGIModelInputBinding:
-#
-# An existing public machine option permitted to supply one
-# configuration field.
-#
-# @option: compatibility option name
-# @required: whether launch requires the option even when a default
-#     exists
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelInputBinding',
-  'data': { 'option': 'str', 'required': 'bool' } }
-
-##
-# @SGIModelL1Revision:
-#
-# A reported controller version.  Each component is at most INT32_MAX.
-#
-# @major: major version
-# @minor: minor version
-# @patch: patch version
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelL1Revision',
-  'data': { 'major': 'uint32', 'minor': 'uint32', 'patch': 'uint32' } }
-
-##
-# @SGIModelBedrockConfig:
-#
-# Node initialization selected by the authored configuration.
-#
-# @board-id-word: configured board identity response, when known
-# @board-id-mask: mask for a board response constraint
-# @board-id-required-bits: required masked response, paired with
-#     @board-id-mask
-# @local-region: local region value
-# @initiator-region: initiator region value
-# @installed-bank-mask: configured installed-bank indication
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelBedrockConfig',
-  'data': { '*board-id-word': 'uint64',
-            '*board-id-mask': 'uint64',
-            '*board-id-required-bits': 'uint64',
-            'local-region': 'uint8',
-            'initiator-region': 'uint8',
-            'installed-bank-mask': 'uint8' } }
-
-##
-# @SGIModelL1Profile:
-#
-# An Origin 3000 brick's controller profile, in place of the Origin
-# 300 chassis controller.
-#
-# @cbrick: the compute brick's L1, owned by its node
-# @ibrick: the system I/O brick's L1, owned by its module and reached
-#     from the C-brick its XIO cable joins
-# @nbrick: the N-brick's L1, owned by its module and reached from each
-#     C-brick whose XIO cable joins one of its crossbars
-# @vbrick: the V-brick's L1, owned by its module and reached from the
-#     C-brick its XIO cable joins
-# @g2brick: the G2 graphics brick's L1, owned by its module, reached
-#     through the L1 query registry as the host's attached brick
-# @pbrick: the P-brick's L1, owned and reached as the N-brick's is,
-#     with no base I/O board
-# @pxbrick: the PX-brick's L1, owned and reached as the P-brick's is
-# @ixbrick: the IX-brick's L1, owned and reached as the I-brick's is
-#
-# Since: 11.2
-##
-{ 'enum': 'SGIModelL1Profile',
-  'data': ['cbrick', 'ibrick', 'nbrick', 'vbrick', 'g2brick', 'pbrick',
-           'pxbrick', 'ixbrick'] }
-
-##
-# @SGIModelL1Config:
-#
-# Reported identity and allowed inputs for a node's shared controller.
-#
-# @cpu-context: selected firmware inputs for the node board's CPU
-#     context record
-# @node-board: the identity the Cx-brick's L1 reports for each node
-#     board it serves, when the product names one
-# @reported-type: raw type response, when known
-# @revision: reported version, when available
-# @mac-eeprom-input: input supplying this controller's MAC EEPROM
-#     record
-# @profile: Origin 3000 brick profile; absent for the Origin 300
-#     chassis controller and its relatives
-# @partition: partition ID, 1 to 63, a C-brick's controller holds;
-#     absent for an unpartitioned brick
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelL1Config',
-  'data': { '*cpu-context': 'SGIModelL1CPUContext',
-            '*node-board': 'SGIModelIp53NodeBoard',
-            '*reported-type': 'uint8',
-            '*revision': 'SGIModelL1Revision',
-            '*mac-eeprom-input': 'SGIModelInputBinding',
-            '*profile': 'SGIModelL1Profile',
-            '*partition': 'uint8' } }
-
-##
-# @SGIModelL1CPUContext:
-#
-# Selected IP53 firmware values for a generated type-3 CPU context.
-# Clock fields use hertz; the L1 record stores integer MHz values.
-# These are emulator inputs, not physical EEPROM contents.
-#
-# @cpu-mode-word: full 32-bit firmware Config0 word
-# @cpu-clock-hz: selected processor clock
-# @hub-clock-hz: selected Hub clock
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelL1CPUContext',
-  'data': { 'cpu-mode-word': 'uint32',
-            'cpu-clock-hz': 'uint64',
-            'hub-clock-hz': 'uint64' } }
-
-##
-# @SGIModelPciFunctionKind:
-#
-# Implemented PCI parts selected for a Bedrock I/O assembly.
-#
-# @isp12160: QLogic ISP12160
-# @ioc3: SGI IOC3
-# @lucent-ohci: Lucent OHCI controller
-# @ioc4: SGI IOC4 controller
-# @bcm5701: Broadcom BCM5701 Ethernet controller
-# @ti-pci2050: TI PCI2050 PCI-to-PCI bridge
-# @ice1724: IC Ensemble ICE1724 audio controller
-# @nec-ohci: NEC uPD720101 OHCI function, a companion of @nec-ehci
-# @nec-ehci: NEC uPD720101 EHCI function
-#
-# Since: 11.2
-##
-{ 'enum': 'SGIModelPciFunctionKind',
-  'data': ['isp12160', 'ioc3', 'lucent-ohci', 'ioc4', 'bcm5701',
-           'ti-pci2050', 'ice1724', 'nec-ohci', 'nec-ehci'] }
-
-##
-# @SGIModelPciIntxPin:
-#
-# The logical PCI INTx pin named by a fitted function's route.
-#
-# @inta: PCI pin A, index 0
-# @intb: PCI pin B, index 1
-# @intc: PCI pin C, index 2
-# @intd: PCI pin D, index 3
-#
-# Since: 11.2
-##
-{ 'enum': 'SGIModelPciIntxPin',
-  'data': ['inta', 'intb', 'intc', 'intd'] }
-
-##
-# @SGIModelPciFunction:
-#
-# A fitted implemented part and its supported reported revision.
-#
-# @kind: selected PCI part
-# @revision: reported PCI revision, checked against the implemented
-#     part
-# @pci-device: authored PCI configuration device number, absent on
-#     legacy function records which do not carry placement.  When
-#     @behind is set, the device number, 0 to 15, on the secondary bus
-#     of the bridge that @behind names, not a device of the head
-# @pci-function: authored PCI function number
-# @intx-pin: authored logical interrupt pin.  A bridge has none
-# @behind: device number on the head of the PCI-to-PCI bridge this
-#     function sits behind
-# @head-pin: the pin the head sees for a function behind a bridge, the
-#     PCI-to-PCI bridge swizzle of @intx-pin by @pci-device, computed
-#     by the catalogue generator; present exactly when @behind is
-# @pic-input: input on the selected PIC head, authored for a function
-#     of the head and computed with @head-pin for one behind a bridge.
-#     It must equal the head's route rule for the device and pin, and
-#     two routes of different pins may share an input
-# @clock-hz: explicit IOC4 input clock, absent for other PCI functions
-# @serial-dma-experimental: opt-in IOC4 serial DMA test behavior
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelPciFunction',
-  'data': { 'kind': 'SGIModelPciFunctionKind', 'revision': 'uint8',
-            '*pci-device': 'uint8', '*pci-function': 'uint8',
-            '*intx-pin': 'SGIModelPciIntxPin', '*behind': 'uint8',
-            '*head-pin': 'SGIModelPciIntxPin', '*pic-input': 'uint8',
-            '*clock-hz': 'uint32',
-            '*serial-dma-experimental': 'bool' } }
-
-##
-# @SGIModelMacSource:
-#
-# Source of an assembly's optional supplied Ethernet address.
-#
-# @none: retain the device's existing address policy
-# @module-l1: obtain the address from the module's controller record
-#
-# Since: 11.2
-##
-{ 'enum': 'SGIModelMacSource', 'data': ['none', 'module-l1'] }
-
-##
-# @SGIModelBoardKind:
-#
-# An authored board identity enclosing a Bedrock node.
-#
-# @ip45: IP45 board identity.
-# @ip34: IP34 board identity.
-# @ip53: IP53 board identity; the current SN1 builder refuses it.
-#
-# @ip35: the Origin 3000 C-brick's IP35 board, whose Bedrock has no
-#     XBridge of its own and reaches I/O over an XIO cable
-#
-# @ip53-cx: the Origin 3900 Cx-brick's IP53 node board, which like the
-#     IP35 board has no XBridge of its own and reaches I/O over an XIO
-#     cable, but carries R16000 processors.  It has none of the Origin
-#     350 IP53's PIC, IO9 or runtime profile.
-##
-{ 'enum': 'SGIModelBoardKind',
-  'data': ['ip45', 'ip34', 'ip53', 'ip35', 'ip53-cx'] }
-
-##
-# @SGIModelNodeRole:
-#
-# What a node board contributes to the machine.
-#
-# @compute: processors and memory
-#
-# @memory: memory and no processors; its Bedrock answers memory
-#     traffic from other nodes.  It cannot be the console node, and
-#     the SN1 builder still needs its boot flash
-#
-# Since: 11.2
-##
-{ 'enum': 'SGIModelNodeRole', 'data': ['compute', 'memory'] }
-
-##
-# @SGIModelNode:
-#
-# One node board: a node ASIC, its populated processor slots, its
-# memory banks and its boot flash.
-#
-# @id: catalogue id of this node
-#
-# @module-index: position in the topology's @modules list, absent
-#     for a standalone board without a module
-#
-# @slot: physical slot number within that module, absent when
-#     @module-index is absent
-#
-# @hub-slot-bits: what the module's midplane drives on this node
-#     slot's Hub slot-identity pins, where it differs from the
-#     eight-processor module's 8 minus @slot (the Onyx2 deskside's
-#     midplane drives 3 and 2 for slots 1 and 2)
-#
-# @asic-kind: which node ASIC this board is built around
-#
-# @board-kind: authored enclosing board identity for a Bedrock node;
-#     current catalogue output carries only @ip53 and @ip35, both for
-#     early builder refusal
-#
-# @role: what this node contributes; absent means @compute
-#
-# @identity: Hub/Bedrock fitted-part identity, absent for HEART
-#
-# @heart: IP30 fitted controller/board identity, absent for SN0/SN1
-#
-# @accepted-bank-mib: the capacities one populated bank may have, for
-#     a node whose banks fill in order from bank 0 (HEART); absent
-#     where the node's builder has its own fitting rule
-#
-# @banks-descending: whether each populated bank must be at least as
-#     large as the next, as the Octane2 guide requires
-#
-# @bedrock: explicit initialization for a Bedrock node
-#
-# @cpu-slots: this node's processor-interface slots, populated and
-#     empty
-#
-# @bank-mib: this node's memory banks, in bank order; a zero entry is
-#     an unpopulated bank.  Always exactly as many entries as the node
-#     ASIC's architectural bank count.
-#
-# @accepted-memory-mib: the total per-node memory sizes the builder's
-#     fitting rule accepts for this node.  A HEART node lists every
-#     accepted total, the default included; for other nodes the list
-#     holds the totals besides @bank-mib's own shipped population, and
-#     empty means the shipped population only
-#
-# @flash: this node's boot flash; absent only on a @memory node
-#
-# @option-intx-map: Optional synthetic compute option-board map.
-#     Eight entries for head E, device indexes 1/2, pins A/B/C/D.
-#
-# @slave-role: whether this node answers module-management commands
-#     only through its module's master, never on its own external AUX
-#     line (Origin 2000's per-Hub adapters behind a shared MSC)
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelNode',
-  'data': { 'id': 'str',
-            '*module-index': 'uint32',
-            '*slot': 'uint32',
-            '*hub-slot-bits': 'uint8',
-            'asic-kind': 'SGIModelAsicKind',
-            '*board-kind': 'SGIModelBoardKind',
-            '*role': 'SGIModelNodeRole',
-            '*identity': 'SGIModelAsicIdentity',
-            '*heart': 'SGIModelHeartIdentity',
-            '*bedrock': 'SGIModelBedrockConfig',
-            'cpu-slots': ['SGIModelCpuSlot'],
-            'bank-mib': ['uint64'],
-            'accepted-memory-mib': ['uint64'],
-            '*accepted-bank-mib': ['uint64'],
-            '*banks-descending': 'bool',
-            '*flash': 'SGIModelFlash',
-            'slave-role': 'bool',
-            '*option-intx-map': ['uint8'] } }
-
-##
-# @SGIModelRouter:
-#
-# One Router board.  Its port count is fixed by the chip and is not
-# carried here.
-#
-# @id: catalogue id of this router
-#
-# @module-index: position in the topology's @modules list
-#
-# @slot: physical slot number within that module
-#
-# @part: NIC manufacturing part number
-#
-# @revision: fitted silicon revision
-#
-# @chip-inputs: fitted-part NUMAlink input calibration count, read
-#     back through the Router's own status register
-#
-# @serial: fitted-part one-wire serial
-#
-# @synthetic-diagnostics: whether this SN1 Router answers the model's
-#     synthetic status, reset and port-error diagnostics, which no
-#     hardware record settles; absent means it does not
-#
-# @node-ports: the only ports a node's own network interface may be
-#     cabled to, as the enclosure's management wiring requires (an
-#     Origin 3000 R-brick's ports 2 to 5); absent means any port
-#
-# @role: the role nibble the module's L1 drives onto the router's role
-#     pins: 0xe a MetaRouter, 0xc a repeat router; absent means
-#     ordinary (0xf)
-#
-# @disabled-ports: ports switched off, which take no cable (a
-#     six-port R-brick's 7 and 8); absent means every port is on
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelRouter',
-  'data': { 'id': 'str',
-            'module-index': 'uint32',
-            'slot': 'uint32',
-            'part': 'uint16',
-            'revision': 'uint8',
-            'chip-inputs': 'uint8',
-            'serial': 'uint64',
-            '*synthetic-diagnostics': 'bool',
-            '*node-ports': ['uint8'],
-            '*role': 'uint8',
-            '*disabled-ports': ['uint8'] } }
-
-##
-# @SGIModelIoPeer:
-#
-# An I/O-only network endpoint carried by a module.  It has no
-# processor, memory-bank or boot-flash population.  Explicit
-# experimental assembly construction is supported.  Physical/reference
-# assembly construction remains unsupported.
-#
-# @id: catalogue id of this endpoint
-#
-# @module-index: position of its owning module in the topology
-#
-# @slot: physical slot within that module
-#
-# @asic-kind: fitted network ASIC kind
-#
-# @identity: explicitly authored model identity, which may be
-#     synthetic
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelIoPeer',
-  'data': { 'id': 'str',
-            'module-index': 'uint32',
-            'slot': 'uint32',
-            'asic-kind': 'SGIModelAsicKind',
-            'identity': 'SGIModelAsicIdentity' } }
-
-##
-# @SGIModelIoAssemblyKind:
-#
-# Explicit experimental I/O assembly implementation.
-#
-# @origin300-pci-expansion: CPU-free Origin 300 PCI expansion assembly
-#
-# Since: 11.2
-##
-{ 'enum': 'SGIModelIoAssemblyKind', 'data': ['origin300-pci-expansion'] }
-
-##
-# @SGIModelControllerStartup:
-#
-# Explicit functional controller startup experiment.
-#
-# @bic-functional-experiment: Assign rack and bay through completed
-#     BIC bytes.
-#
-# Since: 11.2
-##
-{ 'enum': 'SGIModelControllerStartup',
-  'data': [ 'bic-functional-experiment' ] }
-
-##
-# @SGIModelMainPower:
-#
-# Explicit functional main-power availability experiment.
-#
-# @functional-experiment: Retain device state while controlling
-#     access.
-#
-# Since: 11.2
-##
-{ 'enum': 'SGIModelMainPower',
-  'data': [ 'functional-experiment' ] }
-
-##
-# @SGIModelConfigurationStorage:
-#
-# Explicit caller-backed functional configuration storage experiment.
-#
-# @bedrock-flash-experiment: Two independent 8 MiB flash positions
-#     backed by one caller-supplied raw image.
-#
-# Since: 11.2
-##
-{ 'enum': 'SGIModelConfigurationStorage',
-  'data': [ 'bedrock-flash-experiment' ] }
-
-##
-# @SGIModelIoAssembly:
-#
-# Versioned synthetic construction policy, separate from physical
-#     topology.
-#
-# @version: Descriptor version; only 1 is supported.
-#
-# @kind: Explicit assembly implementation.
-#
-# @peer-index: Position in the topology I/O peer array.
-#
-# @module-index: Owning module position, cross-checked with the peer.
-#
-# @controller-index: Owning module L1 controller position.
-#
-# @placement: Immutable address-space placement, separate from LB
-#     identity.
-#
-# @initial-node-number: Explicit guest-visible LB reset number; zero
-#     is unassigned.
-#
-# @bedrock-revision: Explicit inferred Bedrock revision 2.
-#
-# @xbridge-revision: Explicit inferred XBridge revision 2.
-#
-# @head-ports: Four distinct U1 E/F and U2 E/F upstream ports.
-#
-# @controller-profile: Explicit pci-expansion controller profile.
-#
-# @bic-identity: Synthetic whole BIC identity with expansion field
-#     0xc000.
-#
-# @controller-startup: Optional functional startup experiment.
-#     Omission performs no controller assignment.
-#
-# @main-power: Optional functional main-power experiment.
-#     Requires @initial-main-power; omission preserves existing
-#     behavior.
-#
-# @configuration-storage: Optional caller-backed storage.
-#     Requires @main-power and an explicit runtime image
-#     binding.
-#
-# @pending-register-experiment: Synthetic BIC pending-register
-#     processor visibility without CPU outputs.
-#
-# @unconnected-uart: Synthetic UART without a backend or packet
-#     service.
-#     Requires selected configuration storage.
-#
-# @initial-main-power: Explicit initial main-power state.
-#     Requires @main-power.
-#
-# @power-command-issuer: Optional compute L1 controller index allowed
-#     to forward power commands.  Requires @main-power.
-#
-# @initial-latch: Optional synthetic latch; omission starts unknown.
-#
-# @intx-map: Optional 48-entry synthetic board-owned PCI interrupt
-#     map.
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelIoAssembly',
-  'data': { 'version': 'uint32',
-            'kind': 'SGIModelIoAssemblyKind',
-            'peer-index': 'uint32',
-            'module-index': 'uint32',
-            'controller-index': 'uint32',
-            'placement': 'uint32',
-            'initial-node-number': 'uint8',
-            'bedrock-revision': 'uint8',
-            'xbridge-revision': 'uint8',
-            'head-ports': ['uint8'],
-            'controller-profile': 'str',
-            'bic-identity': 'uint64',
-            '*controller-startup': 'SGIModelControllerStartup',
-            '*main-power': 'SGIModelMainPower',
-            '*configuration-storage': 'SGIModelConfigurationStorage',
-            '*unconnected-uart': 'bool',
-            '*pending-register-experiment': 'bool',
-            '*power-command-issuer': 'uint32',
-            '*initial-main-power': 'bool',
-            '*initial-latch': 'uint16',
-            '*intx-map': ['uint8'] } }
-
-##
-# @SGIModelL1Owner:
-#
-# Immutable controller registry ownership.
-#
-# @controller-index: Controller position in the topology controller
-#     list.
-#
-# @identity: Nonzero immutable synthetic owner identity.
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelL1Owner',
-  'data': { 'controller-index': 'uint32',
-            'identity': 'uint64' } }
-
-##
-# @SGIModelL1Association:
-#
-# Directed management reachability, independent of NI state.
-#
-# @from: Issuer position in the owner list.
-#
-# @to: Destination position in the owner list.
-#
-# @reachable: Explicit initial reachability; mutable after
-#     construction.
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelL1Association',
-  'data': { 'from': 'uint32',
-            'to': 'uint32',
-            'reachable': 'bool' } }
-
-##
-# @SGIModelL1Attachment:
-#
-# Explicit attached-controller selection for one issuer.
-#
-# @issuer: Issuer position in the owner list.
-#
-# @owner: Attached owner position, requiring a directed association.
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelL1Attachment',
-  'data': { 'issuer': 'uint32',
-            'owner': 'uint32' } }
-
-##
-# @SGIModelL1Management:
-#
-# Separately owned synthetic management composition.
-#
-# @owners: Complete controller ownership registry.
-#
-# @associations: Directed association records.
-#
-# @attachments: Explicit issuer attachment selections.
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelL1Management',
-  'data': { 'owners': ['SGIModelL1Owner'],
-            'associations': ['SGIModelL1Association'],
-            'attachments': ['SGIModelL1Attachment'] } }
-
-##
-# @SGIModelLinkEndKind:
-#
-# What a cable's end plugs into.
-#
-# @node: a node board's own network port
-#
-# @router: a numbered Router port
-#
-# @io-peer: an I/O-only endpoint
-#
-# Since: 11.2
-##
-{ 'enum': 'SGIModelLinkEndKind',
-  'data': ['node', 'router', 'io-peer'] }
-
-##
-# @SGIModelLinkEnd:
-#
-# One end of a cable.
-#
-# @kind: what this end plugs into
-#
-# @index: which endpoint, by position in the topology's own
-#     @nodes, @routers or @io-peers list
-#
-# @port: port number on that endpoint
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelLinkEnd',
-  'data': { 'kind': 'SGIModelLinkEndKind',
-            'index': 'uint32',
-            'port': 'uint32' } }
-
-##
-# @SGIModelCableKind:
-#
-# What kind of cable joins two ports.
-#
-# @midplane: a fixed midplane trace (Origin 2000's within-module
-#     wiring)
-#
-# @cable: a NUMAlink cable between modules
-#
-# @xpress-cable: a NUMAlink Xpress cable
-#
-# @carrier: an Origin 200 chassis-to-chassis carrier cable
-#
-# @null-router: a direct Hub-to-Hub cable with no Router between them
-#     (an Origin 200 pair)
-#
-# Since: 11.2
-##
-{ 'enum': 'SGIModelCableKind',
-  'data': ['midplane', 'cable', 'xpress-cable', 'carrier', 'null-router'] }
-
-##
-# @SGIModelCable:
-#
-# One cable joining two ports.
-#
-# @name: catalogue name of this cable
-#
-# @kind: what kind of cable it is
-#
-# @ends: the two ports it joins
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelCable',
-  'data': { 'name': 'str',
-            'kind': 'SGIModelCableKind',
-            'ends': ['SGIModelLinkEnd'] } }
-
-##
-# @SGIModelCrossbarKind:
-#
-# Which XIO crossbar a crossbar record describes.
-#
-# @xbow: a standalone Crossbow chip
-#
-# @xbridge: an XBridge's own internal crossbar section
-#
-# @pic: the integrated crossbar of the middle PIC in an IX-brick or
-#     PX-brick, in its enclosure mode.  The port routing is a reviewed
-#     approximation, not a measured board.  No catalogued machine
-#     builds one yet
-#
-# Since: 11.2
-##
-{ 'enum': 'SGIModelCrossbarKind',
-  'data': ['xbow', 'xbridge', 'pic'] }
-
-##
-# @SGIModelCrossbar:
-#
-# One XIO crossbar.  Its manufacturer id, part number and
-# initially-populated-links mask are fixed by @kind and are not
-# carried here.
-#
-# @id: catalogue id of this crossbar
-#
-# @module-index: position in the topology's own @modules list
-#
-# @kind: which XIO crossbar this is
-#
-# @widget-revision: fitted silicon revision
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelCrossbar',
-  'data': { 'id': 'str',
-            'module-index': 'uint32',
-            'kind': 'SGIModelCrossbarKind',
-            'widget-revision': 'uint8' } }
-
-##
-# @SGIModelXioAttachment:
-#
-# Which node hosts an XIO widget: through a crossbar's numbered
-# link, or, with no crossbar between the node and the widget, a direct
-# attachment.  A direct attachment's decode mask and discovery widget
-# are fixed by the chip that answers it and are not carried here.
-#
-# @crossbar-index: position in the topology's own @crossbars list, or
-#     -1 for a direct attachment
-#
-# @widget: widget number this attachment answers on
-#
-# @node-index: position in the topology's own @nodes list
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelXioAttachment',
-  'data': { 'crossbar-index': 'int',
-            'widget': 'uint32',
-            'node-index': 'uint32' } }
-
-##
-# @SGIModelXioEndKind:
-#
-# What an XIO cable's end plugs into.
-#
-# @node: a node board's own XIO (II) connector
-#
-# @crossbar: a numbered port of an XIO crossbar
-#
-# @io-board: an XIO board's own connector
-#
-# Since: 11.2
-##
-{ 'enum': 'SGIModelXioEndKind',
-  'data': ['node', 'crossbar', 'io-board'] }
-
-##
-# @SGIModelXioEnd:
-#
-# One end of an XIO cable.
-#
-# @kind: what this end plugs into
-#
-# @index: position in the topology's own @nodes, @crossbars or
-#     @io-boards list
-#
-# @port: the crossbar port the cable meets; present exactly when
-#     @kind is @crossbar
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelXioEnd',
-  'data': { 'kind': 'SGIModelXioEndKind',
-            'index': 'uint32',
-            '*port': 'uint8' } }
-
-##
-# @SGIModelXioCable:
-#
-# One XIO link between two bricks.  Two links between the same two
-# chips are two records on distinct ports.
-#
-# @name: catalogue name of this cable
-#
-# @ends: the two ends it joins
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelXioCable',
-  'data': { 'name': 'str',
-            'ends': ['SGIModelXioEnd'] } }
-
-##
-# @SGIModelXioSlot:
-#
-# One physical XIO slot position.  A slot does not imply
-# that its link is populated or alive.
-#
-# @id: canonical component identifier from the machine model
-#
-# @crossbar-index: position in the topology's own @crossbars list
-#
-# @widget: widget number assigned to this physical position
-#
-# @controlling-node: position in the topology's own @nodes list of the
-#     node that controls this position
-#
-# @label: the position's IRIX slot name (io5), which a board fitted
-#     there at launch names in its own slot property
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelXioSlot',
-  'data': { 'id': 'str',
-            'crossbar-index': 'uint32',
-            'widget': 'uint32',
-            'controlling-node': 'uint32',
-            'label': 'str' } }
-
-##
-# @SGIModelIoBoardPreset:
-#
-# Which base I/O board design a board record fits: the functions each
-# preset's Bridge carries are a design fact of the board and are not
-# carried here (``sgi-baseio``'s own preset table does).
-#
-# @ip29-io: Origin 200's integrated IP29 System Board I/O
-#
-# @ip29-io-crosstown: the same IP29 I/O with the GIGAchannel's
-#     Crosstown extension board fitted in place of the XTalk
-#     jumper board (SGI's name for it in the GIGAchannel upgrade
-#     instructions, 108-0187-001 Figure 2-3), which adds its own
-#     board record beside the IP29's
-#
-# @io6: the Origin 2000/Onyx2 plain BaseIO XIO card
-#
-# @ip30: onboard IP30 Bridge, dual ISP1040, IOC3 and RAD population
-#
-# @io6g: the Origin 2000/Onyx2 BaseIO-G XIO card, whose MediaIO
-#     daughtercard adds a second IOC3 (keyboard, mouse, two serial
-#     ports and a parallel port, no ethernet) alongside the plain
-#     @io6 board's own
-#
-# @io8: the Origin 300 IO-8
-#
-# @fuel: Fuel IP34 system board I/O on XBridge head F
-#
-# @io9: the IO-9
-#
-# @pci-shoehorn: the Origin 2000 PCI-XTALK ADAPTER (PCI shoehorn), a
-#     removable XIO card carrying one PCI card, fitted with an SGI Cad
-#     Duo input card
-#
-# @pci-carrier: the Origin 2000 PCI Carrier Assembly, a removable XIO
-#     card with three empty PCI slots
-#
-# @gigachannel: the Origin 200 GIGAchannel expansion cabinet's own
-#     Bridge, with four empty PCI slots
-#
-# @menet: the Origin 2000/Onyx2 MENET XIO card, four IOC3s giving four
-#     Fast Ethernet ports and six serial ports
-#
-# @kona: KONA, the Origin 2000/Onyx2 InfiniteReality graphics pipe,
-#     an XIO card carrying no PCI function or IOC3 of its own; the
-#     widget's identity is fixed by the device, so the record's @part,
-#     @revision and @serial are not presented to the guest
-#
-# @mscsi: the MSCSI XIO card, four QLogic ISP1040 SCSI controllers
-#
-# @odyssey: a V12 widget wired straight to a node's XBridge
-#     external port, as the Fuel's graphics board is at widget 13
-#
-# @vbrick: a V-brick enclosure, with its own XBridge and V12 board,
-#     cabled to a node's XBridge external port; a neutral object marks
-#     the L1 position.  Its processor route is a QEMU projection.  No
-#     topology uses it
-#
-# @mgras: the SI/MXI (MGRAS) graphics board, an XIO card whose widget
-#     answers XIO directly with no Bridge; the widget's own
-#     identity is fixed by the device, so the record's @part,
-#     @revision and @serial are not presented to the guest
-#
-# @io7: the Origin 3000 I-brick's fixed I/O functions on its XBridge
-#     head F: IOC3, USB and IEEE 1394 at devices 4, 5 and 6
-#
-# @pic: an outer PIC of an IX-brick or PX-brick, joined to the
-#     enclosure's middle PIC crossbar at port 12 or 13 by one link;
-#     both heads carry empty PCI buses
-#
-# Since: 11.2
-##
-{ 'enum': 'SGIModelIoBoardPreset',
-  'data': ['ip29-io', 'ip29-io-crosstown', 'ip30', 'io6', 'io6g', 'io8', 'fuel', 'io9',
-           'pci-shoehorn', 'pci-carrier', 'gigachannel', 'menet', 'kona',
-           'mscsi', 'mgras', 'odyssey', 'vbrick', 'io7', 'pic'] }
-
-##
-# @SGIModelIoBoardCarrier:
-#
-# What physically carries a base I/O board.
-#
-# @onboard: a fitted part of the node board itself (Origin 200's IP29
-#     System Board or Fuel's IP34 System Board)
-#
-# @xio-slot: a removable XIO card
-#
-# @machine-placed: a PCI board the machine places outright, not a
-#     removable card (Origin 300's IO-8, on the node board's own
-#     XBridge)
-#
-# Since: 11.2
-##
-{ 'enum': 'SGIModelIoBoardCarrier',
-  'data': ['onboard', 'xio-slot', 'machine-placed'] }
-
-##
-# @SGIModelPciHostKind:
-#
-# Which PCI host bridge a topology-local host record describes.
-#
-# @pic: SGI PIC host bridge
-#
-# Since: 11.2
-##
-{ 'enum': 'SGIModelPciHostKind', 'data': ['pic'] }
-
-##
-# @SGIModelPicCompatibilityProfile:
-#
-# Compatibility profiles for PIC host fixtures and runtime
-# approximations.
-#
-# @pic-rev3-bedrock: tested PIC revision 3 profile for a Bedrock
-#     host fixture
-#
-# @pic-rev3-bedrock-compat:
-#     IP53-family compatibility policy for the Origin 350, Onyx 350
-#     and Onyx 4 host; hardware remains unknown.
-#
-# @pic-rev3-bedrock-tezro-compat:
-#     Tezro serial compatibility policy; PIC behavior uses the IP53
-#     compatibility policy and is not a measured Tezro chip revision.
-#
-# @pic-rev3-enclosure-experimental:
-#     IX-brick and PX-brick software policy: the PIC register layout
-#     at revision 3, the processor byte-lane rule, the processor word
-#     view with its error-test registers, the identity low bit, the
-#     reset values of control, timeout and Device 0 to 3 and 64-bit
-#     direct DMA, with none of the other IP53 compatibility
-#     behaviours, and packets carried through the enclosure's
-#     crossbar rather than a direct Bedrock peer.  Hardware remains
-#     unknown.
-#
-# @pic-rev3-shub-compat:
-#     Altix 350 compatibility policy: the IP53 compatibility policy
-#     plus the opt-ins the SHub host and its firmware expect (a
-#     configuration read that finds no device returns ones, translated
-#     DMA, little-endian host byte order, forces that reach a disabled
-#     input and forced packets that take a flight time).  Hardware
-#     remains unknown.
-#
-# Since: 11.2
-##
-{ 'enum': 'SGIModelPicCompatibilityProfile',
-  'data': ['pic-rev3-bedrock', 'pic-rev3-bedrock-compat',
-           'pic-rev3-bedrock-tezro-compat',
-           'pic-rev3-enclosure-experimental',
-           'pic-rev3-shub-compat'] }
-
-##
-# @SGIModelPciHostBridge:
-#
-# One PCI host bridge and its upstream XIO attachment.
-#
-# @id: catalogue id of this host bridge
-# @kind: host bridge device model
-# @xio-attachment-index: index of the host bridge's XIO attachment
-# @compatibility-profile: optional tested compatibility profile
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelPciHostBridge',
-  'data': { 'id': 'str', 'kind': 'SGIModelPciHostKind',
-            'xio-attachment-index': 'uint32',
-            '*compatibility-profile': 'SGIModelPicCompatibilityProfile' } }
-
-##
-# @SGIModelSystemTimekeeperKind:
-#
-# @m48t35-compatible: experimental shared Timekeeper compatibility
-#     model
-#
-# @ds1685: the IP30 board's DS1685-family real-time clock and NVRAM,
-#     reached through its IOC3
-#
-# @ds1744: the IO9 profile's DS1744-compatible 32 KiB timekeeper
-#     model, reached through its IOC4
-#
-# Since: 11.2
-##
-{ 'enum': 'SGIModelSystemTimekeeperKind',
-  'data': ['m48t35-compatible', 'ds1685', 'ds1744'] }
-
-##
-# @SGIModelSystemTimekeeper:
-#
-# @kind: explicit compatibility selection, not a physical part
-#     identity
-# @year-base: machine software year convention; absent when no fresh
-#     seed offset is selected
-# @initial-ip27-fixture: whether a fresh unbacked part receives the
-#     IP27 fixture
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelSystemTimekeeper',
-  'data': { 'kind': 'SGIModelSystemTimekeeperKind',
-            '*year-base': 'uint32', 'initial-ip27-fixture': 'bool' } }
-
-##
-# @SGIModelIoBoard:
-#
-# One base I/O board.  A PCI function's own position, interrupt input
-# and IOC3 population flags are device facts @preset already implies
-# and are not carried here.
-#
-# @id: catalogue id of this board
-#
-# @module-index: position in the topology's own @modules list
-#
-# @preset: which base I/O board design is fitted
-#
-# @carrier: what physically carries it
-#
-# @attachment: index of this board's crosstalk attachment, absent for
-#     boards carried by PCI
-# @pci-host-index: topology-local index of the PCI host bridge
-# @pci-head: PCI head number on that host bridge
-#
-# @label: the IRIX slot name of the XIO position this board occupies
-#     (io1, io5); absent for I/O that sits in no XIO slot, such as a
-#     node board's own onboard I/O
-#
-# @part: fitted-part design number, if known
-#
-# @other-identity-parts: additional one-wire board part numbers on the
-#     same carrier.  A device uses these only when its board model
-#     explicitly supports them.
-#
-# @revision: fitted-part revision, if known
-#
-# @serial: fitted-part one-wire serial, if known
-#
-# @populated: whether this record has a fitted assembly
-#
-# @ds1742: this board has an explicitly linked IOC4 clock resource
-#
-# @ds1742-fresh-year-base: year base for a fresh DS1742 seed;
-#     absent means zero
-#
-# @pci-functions: fitted Bedrock assembly parts and their supported
-#     revisions
-#
-# @ioc3-subsystem-id: supplied IOC3 subsystem identity, when known
-#
-# @mac-source: selected source for an optional supplied IOC3 address
-#
-# @system-timekeeper: selected board timekeeper policy, independent of
-#     physical part identity
-#
-# @ioc3-serial: the IOC3 function's own one-wire serial, a distinct
-#     fitted-part identity from the board's own @serial, if known
-#
-# @fibre-channel: the I-brick's QLogic ISP2200 Fibre Channel card is
-#     fitted at device 1 of the io7 board's head; absent means not
-#     fitted
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelIoBoard',
-  'data': { 'id': 'str',
-            'module-index': 'uint32',
-            'preset': 'SGIModelIoBoardPreset',
-            'carrier': 'SGIModelIoBoardCarrier',
-            '*attachment': 'uint32',
-            '*pci-host-index': 'uint32',
-            '*pci-head': 'uint32',
-            '*label': 'str',
-            '*part': 'str',
-            '*other-identity-parts': ['str'],
-            '*revision': 'uint8',
-            '*serial': 'uint64',
-            '*ioc3-serial': 'uint64',
-            '*ds1742': 'bool',
-            '*ds1742-fresh-year-base': 'uint32',
-            '*system-timekeeper': 'SGIModelSystemTimekeeper',
-            'populated': 'bool',
-            '*pci-functions': ['SGIModelPciFunction'],
-            '*ioc3-subsystem-id': 'uint16',
-            '*mac-source': 'SGIModelMacSource',
-            '*fibre-channel': 'bool' } }
-
-##
-# @SGIModelControllerKind:
-#
-# Which shared system controller a controller record describes.
-#
-# @msc: an Origin 2000 module's MSC, over the module management wire
-#
-# @l1: an Origin 300/350 brick's L1, over its UART
-#
-# Since: 11.2
-##
-{ 'enum': 'SGIModelControllerKind',
-  'data': ['msc', 'l1'] }
-
-##
-# @SGIModelControllerOwner:
-#
-# Which object builds a module's shared controller.
-#
-# @node: each node builds it as its own child, as an Origin 300 does
-#
-# @module: the module builds it once and links it into each of its
-#     nodes.  The SN1 builder builds it for a module with one node,
-#     and for several only with @SGIModelModuleL1Profile @cx-brick
-#
-# Since: 11.2
-##
-{ 'enum': 'SGIModelControllerOwner', 'data': ['node', 'module'] }
-
-##
-# @SGIModelModuleL1Profile:
-#
-# The reviewed L1 product profile a module-owned controller models,
-# where it differs from the profile its node would give it.
-#
-# @cx-brick: the Origin 3900 Cx-brick's one L1 serving one to four
-#     IP53 node boards, each on its own link named by its slot
-#
-# Since: 11.2
-##
-{ 'enum': 'SGIModelModuleL1Profile', 'data': ['cx-brick'] }
-
-##
-# @SGIModelModuleController:
-#
-# Why a module has no shared controller record.
-#
-# @absent: the model gives the module no controller at all, as for a
-#     brick with no nodes and no I/O peers.  Only the SN1 builder
-#     builds it
-#
-# Since: 11.2
-##
-{ 'enum': 'SGIModelModuleController', 'data': ['absent'] }
-
-##
-# @SGIModelController:
-#
-# One module's or brick's shared system controller.  Its MicroLAN and
-# NVRAM addresses are fixed by the chip and are not carried here.
-#
-# @id: catalogue id of this controller
-#
-# @module-index: position in the topology's own @modules list
-#
-# @kind: which shared controller this is
-#
-# @l1: initialization selected for a node-owned L1 controller
-#
-# @owner: whether each node of the module builds this controller as
-#     its own or the module builds it once for all its nodes; absent
-#     means @node
-#
-# @profile: the L1 product profile of a module-owned L1; absent means
-#     the profile its node would give it
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelController',
-  'data': { 'id': 'str',
-            'module-index': 'uint32',
-            'kind': 'SGIModelControllerKind',
-            '*l1': 'SGIModelL1Config',
-            '*owner': 'SGIModelControllerOwner',
-            '*profile': 'SGIModelModuleL1Profile' } }
-
-##
-# @SGIModelMidplaneRecord:
-#
-# The board record a module's midplane one-wire part holds.
-#
-# @part: twelve-character part number, such as 030-0762-006
-#
-# @revision: board revision
-#
-# @name: board name, such as 8P12_MPLN
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelMidplaneRecord',
-  'data': { 'part': 'str', 'revision': 'str', 'name': 'str' } }
-
-##
-# @SGIModelModule:
-#
-# One module or brick: the nodes it carries and, when it has one, the
-# index of its shared controller.
-#
-# @id: catalogue id of this module
-#
-# @serial: fitted-part identity serial the module's or brick's shared
-#     one-wire identity pages are generated from
-#
-# @initial-module-number: module number the PROM programs at reset
-#
-# @rack: number of the rack the module sits in, the setting its L1
-#     keeps beside the bay; omitted when the topology does not number
-#     its racks, and every L1 then keeps its default rack 1
-#
-# @controller-index: position in the topology's own @controllers list,
-#     or -1 when the module has no shared controller: either its nodes
-#     each carry their own (Origin 200, @controller absent) or it has
-#     none (@controller is @absent)
-#
-# @controller: @absent when the module has no controller at all
-#
-# @brick-type: the brick-type character the module's L1 reports, where
-#     a source establishes it
-#
-# @nodes: positions in the topology's own @nodes list, in slot order
-#
-# @io-peers: positions of this module's I/O-only endpoints in the
-#     topology's @io-peers list, omitted when none are fitted
-#
-# @identity-serial: ROM serial of the module's family-0x09 MODULEID
-#     part, present on a module with a shared controller (Origin 2000
-#     and Onyx2); the part sits on the n1 node's Hub bus and the
-#     controller's midplane line
-#
-# @midplane-serial: ROM serial of the module's midplane part, on the
-#     same two lines, present when @midplane-record is
-#
-# @midplane-record: the record that midplane part holds
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelModule',
-  'data': { 'id': 'str',
-            'serial': 'str',
-            'initial-module-number': 'uint8',
-            '*rack': 'uint16',
-            'controller-index': 'int',
-            '*controller': 'SGIModelModuleController',
-            '*brick-type': 'str',
-            'nodes': ['uint32'],
-            '*io-peers': ['uint32'],
-            '*identity-serial': 'uint64',
-            '*midplane-serial': 'uint64',
-            '*midplane-record': 'SGIModelMidplaneRecord' } }
-
-##
-# @SGIModelCpuPopulation:
-#
-# One accepted ``-smp``/``-numa`` population: processors populated,
-# per node, in node order.
-#
-# @cpus-per-node: processor count for each node in the topology's own
-#     @nodes list, in order
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelCpuPopulation',
-  'data': { 'cpus-per-node': ['uint32'] } }
-
-##
-# @SGIModelEvidenceGrade:
-#
-# How firmly a node-population row's facts rest on evidence, the
-# weakest of them deciding.
-#
-# @established: every fact is printed in a cited manual, shown by a
-#     real-hardware capture or read directly from the firmware image
-#
-# @inferred: some fact follows from established ones without being
-#     printed or observed itself
-#
-# @unknown: some fact rests on evidence that does not settle it; the
-#     builder refuses the row until it is settled
-#
-# Since: 11.2
-##
-{ 'enum': 'SGIModelEvidenceGrade',
-  'data': ['established', 'inferred', 'unknown'] }
-
-##
-# @SGIModelPopulationSlot:
-#
-# One empty XIO connector position a node-population row can
-# use, and the node that controls it with that many node boards
-# fitted.
-#
-# @slot: position in the topology's own @xio-slots list
-#
-# @controlling-node: position in the topology's own @nodes list of the
-#     node that controls this position in this row
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelPopulationSlot',
-  'data': { 'slot': 'uint32',
-            'controlling-node': 'uint32' } }
-
-##
-# @SGIModelNodePopulation:
-#
-# One count of node boards a chassis accepts, fitted in the order SGI
-# fills its node slots, and what that count decides: which Routers
-# and cables are fitted, which XIO slots work and which node controls
-# each, and which processor populations fit.  The ``nodes`` machine
-# property selects a row by its node count.
-#
-# @nodes: positions in the topology's own @nodes list of the fitted
-#     node boards, in fill order; a node board not named here is
-#     absent, with no Hub, processors, boot flash or XIO link
-#
-# @routers: positions in the topology's own @routers list of the
-#     fitted Routers
-#
-# @cables: positions in the topology's own @cables list of the fitted
-#     cables
-#
-# @xio-slots: every empty XIO position this row can use; a
-#     position not named here is refused to a board fitted at launch
-#
-# @supported-cpu-populations: every ``-smp`` population the builder
-#     accepts for this row, counting only its own fitted nodes, in
-#     @nodes order
-#
-# @grade: how firmly this row's facts rest on evidence
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelNodePopulation',
-  'data': { 'nodes': ['uint32'],
-            'routers': ['uint32'],
-            'cables': ['uint32'],
-            'xio-slots': ['SGIModelPopulationSlot'],
-            'supported-cpu-populations': ['SGIModelCpuPopulation'],
-            'grade': 'SGIModelEvidenceGrade' } }
-
-##
-# @SGIModelGeneration:
-#
-# Which platform generation a topology's boards belong to.
-#
-# @sn0: SN0 (IP27/IP29 Hub-family boards)
-#
-# @ip30: IP30 HEART-family boards
-#
-# @ip32: IP32 CRIME-based O2 board
-#
-# @sn1: SN1 (IP35 Bedrock-family boards)
-#
-# @ia64: the Altix 350 SHub 1 node board (``qemu-system-ia64``)
-#
-# @jazz: the Magnum's Jazz board (``qemu-system-mips64el``)
-#
-# @ip20: the Indigo R4000 board
-#
-# @ip12: the Indigo R3000 board
-#
-# Since: 11.2
-##
-{ 'enum': 'SGIModelGeneration',
-  'data': ['sn0', 'sn1', 'ip30', 'ip32', 'ia64', 'jazz', 'ip20', 'ip12'] }
-
-##
-# @SGIModelIp27FirmwareConfig:
-#
-# The product values an IP27 PROM's flash configuration block
-# carries.  A machine patches them into whichever configuration block
-# its node boot flash holds, the stock image's or the default
-# template's, and keeps the block's byte sum.
-#
-# @machine-type: the power-on and inventory machine-type code
-#
-# @flash-read-cycles: the boot flash's read wait-state count
-#
-# @flash-write-cycles: the boot flash's write wait-state count
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelIp27FirmwareConfig',
-  'data': { 'machine-type': 'uint32',
-            'flash-read-cycles': 'uint32',
-            'flash-write-cycles': 'uint32' } }
-
-##
-# @SGIModelIp35FirmwareConfig:
-#
-# The product values an IP35 PROM's flash configuration block
-# carries, which the PROM compares with the row its CPU-configuration
-# table gives for the board's PIMM speed code.
-#
-# @machine-type: the configuration block's machine type: 1 (SN10) for
-#     Origin 300, 2 (SN11) for Fuel
-#
-# @cpu-mode-word: firmware configuration value copied to the PROM
-#     IP53 profiles may carry the full word separately from CPU reset
-#     input
-#
-# @disable-empty-cpu-slots: whether a new machine's boot flash starts
-#     with an active Disable record for each processor slot the
-#     population leaves empty, the state Origin 300's PROM otherwise
-#     reaches only after power-cycling the module three times per slot
-#
-# Since: 11.2
+# ************
+# SGI machines
+# ************
+#
+# What each SGI machine type this emulator registers can be configured
+# as: the topologies it builds, and for each the processor
+# populations, processors and memory it accepts, the stores and
+# firmware it needs, and its buses, networks, serial lines, slots and
+# properties.  Retail product names, launch recipes and command lines
+# are a launcher's own.
+#
+# A machine is built with ``-M MACHINE,topology=NAME,nodes=N,
+# population=A:B,processor=ID``, where N is the length of the chosen
+# population and A:B its counts, with ``-smp`` their sum, ``-cpu`` the
+# processor's @cpu-type and ``-m`` the memory of all N nodes.
 ##
-{ 'struct': 'SGIModelIp35FirmwareConfig',
-  'data': { 'machine-type': 'uint32',
-            'cpu-mode-word': 'uint32',
-            '*disable-empty-cpu-slots': 'bool' } }
 
 ##
 # @SGIModelGraphicsFamilyKind:
@@ -1837,12 +144,10 @@
 ##
 # @SGIModelGraphicsProduct:
 #
-# One product a slot offers.  Its @name and @description are the same
-# everywhere it appears.
+# One product a slot offers.  Its @description is the same everywhere
+# it appears.
 #
 # @product: the ``product=`` value
-#
-# @name: the product's name ("SI with texture")
 #
 # @description: a one-line summary of its boards
 #
@@ -1861,7 +166,6 @@
 ##
 { 'struct': 'SGIModelGraphicsProduct',
   'data': { 'product': 'str',
-            'name': 'str',
             'description': 'str',
             'fidelity': 'SGIModelGraphicsFidelity',
             '*limitations': ['str'],
@@ -1878,9 +182,6 @@
 #
 # @device: the ``-device`` type that builds it
 #
-# @name: the family's name (IMPACT, VPro, InfiniteReality, PsiTech,
-#     ATI R300, Entry, Express)
-#
 # @gpu-property: the bool property of @device that draws on the host's
 #     GPU; absent when the device has none.  A launch that wants host
 #     GPU drawing sets it with ``-global DEVICE.PROPERTY=on`` for each
@@ -1893,7 +194,6 @@
 { 'struct': 'SGIModelGraphicsFamily',
   'data': { 'family': 'SGIModelGraphicsFamilyKind',
             'device': 'str',
-            'name': 'str',
             '*gpu-property': 'str',
             'products': ['SGIModelGraphicsProduct'] } }
 
@@ -2060,331 +360,469 @@
             'slots': ['SGIModelGraphicsSlot'] } }
 
 ##
-# @SGIModelL1PeerLink:
+# @SGIModelBoardFit:
 #
-# One directed object link in an explicitly reciprocal L1 peer pair.
-# This describes configuration, not an electrical transport.
+# How a board product is fitted.
 #
-# @source-controller-index: source index in @controllers
+# @device: by ``-device``, naming the slot
 #
-# @target-controller-index: target index in @controllers
+# @machine-property: by a ``-M`` property, because the machine builds
+#     the board before any ``-device`` exists
 #
 # Since: 11.2
 ##
-{ 'struct': 'SGIModelL1PeerLink',
-  'data': { 'source-controller-index': 'uint32',
-            'target-controller-index': 'uint32' } }
+{ 'enum': 'SGIModelBoardFit', 'data': ['device', 'machine-property'] }
 
 ##
-# @SGIModelIp53NodeBoard:
+# @SGIModelBoardProduct:
 #
-# One node-board identity an IP53 profile's L1 reports for a node.
+# One board a slot takes.
 #
-# @processors: the processor count of a node that reports this board
+# @product: the product's stable name, which names the board to a
+#     launcher (menet, mscsi, io6g)
 #
-# @name: board name
+# @description: the board in words
 #
-# @part: board part number
+# @kind: how the board is fitted
 #
-# @revision: board revision
+# @device: the ``-device`` type, present when @kind is @device
 #
-# Since: 11.2
-##
-{ 'struct': 'SGIModelIp53NodeBoard',
-  'data': { 'processors': 'uint32',
-            'name': 'str',
-            'part': 'str',
-            'revision': 'str' } }
-
-##
-# @SGIModelIp53Runtime:
-#
-# How a topology built from IP53 node boards runs as a registered IP53
-# runtime profile.
-#
-# @pic-profile: the compatibility profile every PIC host of the
-#     topology selects
-#
-# @l1-irouter-compat: whether the node's L1 answers the
-#     router-compatible command set and reports a first port speed
-#
-# @host-widget: the crossbar port the node's Bedrock holds, which no
-#     PIC of the topology may take; absent means 10
-#
-# @node-boards: the node-board identities the L1 reports, one per
-#     processor count a node may fit; absent where the node keeps the
-#     L1's generic record
+# @properties: the ``-device`` properties besides the slot's
+#     @placement, or for @machine-property the single ``-M``
+#     property and value; empty when the device needs none, or the
+#     machine always fits this board
 #
 # Since: 11.2
 ##
-{ 'struct': 'SGIModelIp53Runtime',
-  'data': { 'pic-profile': 'SGIModelPicCompatibilityProfile',
-            'l1-irouter-compat': 'bool',
-            '*host-widget': 'uint8',
-            '*node-boards': ['SGIModelIp53NodeBoard'] } }
-
-##
-# @SGIModelTopology:
-#
-# One chassis a product ships in: its wiring with every node slot
-# fitted, and the counts of node boards it accepts.
-#
-# @name: catalogue name of this topology (``topology=`` selects it)
-#
-# @product: which product this topology is a configuration of (``-M``
-#     value); not a device or wiring fact, but what a loaded catalogue
-#     needs to pick a product's default topology without a second,
-#     hand-authored table
-#
-# @generation: which Scalable Node generation this topology's node
-#     boards belong to
-#
-# @description: prose description of this configuration
-#
-# @nodes: the node board each of this chassis's node slots takes
-#
-# @modules: this topology's modules or bricks
-#
-# @io-peers: I/O-only network endpoints, omitted when none are fitted
-#
-# @io-assemblies: explicit experimental construction policy for I/O
-#     peers
-#
-# @l1-peer-links: reciprocal object links between L1 controllers
-#
-# @l1-management: independent synthetic controller management
-#     composition
-#
-# @routers: every Router any of this chassis's node counts fits
-#
-# @cables: every cable any of this chassis's node counts fits
-#
-# @crossbars: this topology's XIO crossbars
-#
-# @pci-host-bridges: PCI host bridges and their upstream XIO
-#     attachments
-#
-# @xio-attachments: which node hosts each XIO widget
-#
-# @xio-cables: XIO cables between bricks; absent where none are
-#     fitted.  The SN1 builder builds a cable from an IP35 node to an
-#     XBridge's port A or B and refuses the other kinds
-#
-# @xio-slots: physical XIO slot positions, whether
-#     populated or not
-#
-# @io-boards: this topology's base I/O boards
-#
-# @controllers: this topology's shared system controllers
-#
-# @console: position in @nodes of the node whose IOC3 port A (SN0) or
-#     brick controller (SN1) the firmware treats as its console; the
-#     rest of the serial-line order is a builder rule, not data here
-#
-# @junk-uart: position in @nodes of the node that offers the
-#     manufacturing junk-bus UART when the junk-uart property is set,
-#     or -1 where this topology has none
-#
-# @node-populations: every count of node boards this chassis accepts,
-#     one row per count; @nodes, @routers, @cables and @xio-slots
-#     describe the whole chassis, and a row names the part of it that
-#     count fits
-#
-# @ip27-firmware: the product values for the IP27 flash configuration
-#     block; present exactly when the node boards are SN0
-#
-# @ip35-firmware: the product values for the IP35 flash configuration
-#     block; present exactly when the node boards are SN1
-#
-# @processor-options: the processor modules ``processor=`` may select,
-#     the nodes' own part first; absent where the topology offers no
-#     choice
-#
-# @graphics: the graphics pipes the topology takes; absent where it
-#     has no graphics slot
-#
-# @ip53-runtime: how the topology runs as an IP53 runtime profile;
-#     absent where it is not one
-#
-# @machine-default: whether the ``-M`` machine of @product takes its
-#     description and its -smp and -m defaults from this topology.
-#     One topology of each product sets it, including a product that
-#     requires ``topology=``; absent means false
-#
-# @board: the board this record builds on every node, named by its
-#     IP number in lower case (``ip53``, ``ip59``).  Every SN0 and SN1
-#     record names one.  Not the platform @generation, and not the
-#     per-processor-count identity in @SGIModelIp53NodeBoard.  A
-#     topology name is unique, so it already selects the board
-#
-# @board-slots: every slot a board other than a graphics pipe goes in:
-#     the BaseIO slot and the empty XIO slots
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelTopology',
-  'data': { 'name': 'str',
-            'product': 'str',
-            'generation': 'SGIModelGeneration',
+{ 'struct': 'SGIModelBoardProduct',
+  'data': { 'product': 'str',
             'description': 'str',
-            'nodes': ['SGIModelNode'],
-            'modules': ['SGIModelModule'],
-            '*io-peers': ['SGIModelIoPeer'],
-            '*io-assemblies': ['SGIModelIoAssembly'],
-            '*l1-management': 'SGIModelL1Management',
-            '*l1-peer-links': ['SGIModelL1PeerLink'],
-            'routers': ['SGIModelRouter'],
-            'cables': ['SGIModelCable'],
-            'crossbars': ['SGIModelCrossbar'],
-            '*pci-host-bridges': ['SGIModelPciHostBridge'],
-            'xio-attachments': ['SGIModelXioAttachment'],
-            '*xio-cables': ['SGIModelXioCable'],
-            'xio-slots': ['SGIModelXioSlot'],
-            'io-boards': ['SGIModelIoBoard'],
-            'controllers': ['SGIModelController'],
-            'console': 'int',
-            'junk-uart': 'int',
-            'node-populations': ['SGIModelNodePopulation'],
-            '*ip27-firmware': 'SGIModelIp27FirmwareConfig',
-            '*ip35-firmware': 'SGIModelIp35FirmwareConfig',
-            '*processor-options': ['SGIModelProcessorOption'],
-            '*graphics': 'SGIModelGraphics',
-            '*ip53-runtime': 'SGIModelIp53Runtime',
-            '*machine-default': 'bool',
-            '*board': 'str',
-            '*board-slots': ['SGIModelBoardSlot'] } }
+            'kind': 'SGIModelBoardFit',
+            '*device': 'str',
+            'properties': ['SGIModelGraphicsProperty'] } }
 
 ##
-# @SGIModelConsole:
+# @SGIModelBoardSlot:
 #
-# One serial line a launch places.
+# One slot a board other than a graphics pipe goes in.
 #
-# @kind: role this line plays (console, second-port,
-#     system-controller, junk-uart)
+# @name: the slot's stable name (io1, io5)
 #
-# @node: position in the owning topology's @nodes list this line
-#     serves
+# @description: where this is on the real machine, in words
 #
-# @argument: the QEMU argument form this line becomes
+# @default: the product the machine fits here with none asked; absent
+#     for an empty slot
 #
-# @launcher-name: stable launch-tool endpoint name, when exposed
-#     by name
+# @placement: the ``-device`` properties that put a board here
+#     (slot=io5; bus=mace.0 and addr=3); absent when no board here is
+#     a ``-device``
 #
-# @line: the zero-based -serial position the machine reads this line
-#     from, given for Origin 300 and Fuel offerings, where a further
-#     chassis's L1 leads its own block of five lines and so is not at
-#     its index in @consoles
+# @min-nodes: fewest node boards the slot exists with; absent when it
+#     always does
+#
+# @products: the products the slot takes
 #
 # Since: 11.2
 ##
-{ 'struct': 'SGIModelConsole',
-  'data': { 'kind': 'str',
-            'node': 'uint32',
-            'argument': 'str',
-            '*line': 'uint32',
-            '*launcher-name': 'str' } }
-
-##
-# @SGIModelLaunchRecipe:
-#
-# Product launch preparation selected by one compiled offering.
-#
-# @ip53-discovery: explicitly authored IP53 discovery-launch inputs
-#
-# @ip32: explicit O2 firmware, platform identity and persistent stores
-#
-# @ia64: explicit Altix 350 firmware; it runs on ``qemu-system-ia64``
-#
-# @jazz: explicit ARC firmware and a persistent NVRAM; it runs on
-#     ``qemu-system-mips64el``
-#
-# @ip20: explicit Indigo R4000 firmware, taken as ``-bios``
-#
-# @ip12: explicit Indigo R3000 firmware, taken as ``-bios``
-#
-# Since: 11.2
-##
-{ 'enum': 'SGIModelLaunchRecipe',
-  'data': [ 'ip53-discovery', 'ip32', 'ia64', 'jazz', 'ip20', 'ip12' ] }
-
-##
-# @SGIModelFirmware:
-#
-# Firmware expected by an offering's PROM.  The record keeps the shape
-# it had in catalogue version 2.
-#
-# @kind: firmware contract for this machine generation
-# @argument: QEMU argument used to supply the image
-# @asset: repository asset path, when the product model names one
-# @size: expected firmware image size in bytes
-# @sha256: expected digest, when the model pins one
-# @per-node-flash: whether each node receives its own flash image
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelFirmware',
-  'data': { 'kind': 'str',
-            'argument': 'str',
-            '*asset': 'str',
-            'size': 'uint64',
-            '*sha256': 'str',
-            'per-node-flash': 'bool' } }
-
-##
-# @SGIModelInitInputKind:
-#
-# Which firmware image format an initialization input carries.
-#
-# @ip27-prom: an IP27-family node PROM (Origin 200, Origin 2000,
-#     Onyx2)
-#
-# @ip35-prom: an IP35-family node PROM (Origin 300, Fuel)
-#
-# @ip30-prom: an IP30 PROM (Octane)
-#
-# @ip32-prom: an IP32 PROM (O2)
-#
-# @io6-prom: a BASEIO PROM, the image an IO6 or GIGAchannel I/O
-#     flash holds
-#
-# @altix350-prom: an Altix 350 PROM, the raw 6 MiB firmware image its
-#     machine takes as -bios
-#
-# Since: 11.2
-##
-{ 'enum': 'SGIModelInitInputKind',
-  'data': ['ip27-prom', 'ip35-prom', 'ip30-prom', 'ip32-prom', 'io6-prom',
-           'altix350-prom'] }
-
-##
-# @SGIModelInitInput:
-#
-# One image that creating a new machine's storage reads.
-#
-# @name: the input's name, which a @SGIModelStorageItem's @initial
-#     refers to
-#
-# @kind: the image format the input carries
-#
-# @required: whether a new machine cannot be created without it
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelInitInput',
+{ 'struct': 'SGIModelBoardSlot',
   'data': { 'name': 'str',
-            'kind': 'SGIModelInitInputKind',
-            'required': 'bool' } }
+            'description': 'str',
+            '*default': 'str',
+            '*placement': ['SGIModelGraphicsProperty'],
+            '*min-nodes': 'uint32',
+            'products': ['SGIModelBoardProduct'] } }
 
 ##
-# @SGIModelStorageInitial:
+# @SGIPropertyKind:
 #
-# What a new machine's storage item starts from.
+# The kind of value a property takes.
+#
+# @text: printable text
+# @integer: a decimal or 0x hexadecimal number
+# @boolean: on or off
+# @enum: one of a fixed set of words
+# @file: a regular file whose contents the machine reads
+#
+# Since: 11.2
+##
+{ 'enum': 'SGIPropertyKind',
+  'data': ['text', 'integer', 'boolean', 'enum', 'file'] }
+
+##
+# @SGIPropertyTargetKind:
+#
+# Where a property is applied.
+#
+# @machine: a ``-M`` property of the machine
+# @global: a ``-global DEVICE.PROPERTY=`` option
+# @cpu: a ``-cpu`` property of the fitted processor part
+#
+# @serial-lines: no property of its own: a switch that turns on the
+#     topology's @serial-lines whose @setting names it, each of which
+#     carries the property that binds it, except a console line a
+#     companion backs, an @l1-board line and an @l1-cable line, which
+#     bind none
+#
+# Since: 11.2
+##
+{ 'enum': 'SGIPropertyTargetKind',
+  'data': ['machine', 'global', 'cpu', 'serial-lines'] }
+
+##
+# @SGIPropertyForm:
+#
+# How a value is written to the target.
+#
+# @plain: ``PROPERTY=VALUE``
+# @list: ``PROPERTY.KEY=VALUE``, only the keys given
+# @keyed-list: ``PROPERTY.I=KEY=VALUE``, I counting up from 0 over the
+#     keys given, in the order of the slot keys
+#
+# Since: 11.2
+##
+{ 'enum': 'SGIPropertyForm', 'data': ['plain', 'list', 'keyed-list'] }
+
+##
+# @SGIPropertyScope:
+#
+# What the keys of a property given once per slot name.
+#
+# @board: a board record (node board or I/O board)
+# @dimm: a memory module
+# @controller: a controller, such as an expansion controller
+# @controller-component: a component of a controller
+#
+# Since: 11.2
+##
+{ 'enum': 'SGIPropertyScope',
+  'data': ['board', 'dimm', 'controller', 'controller-component'] }
+
+##
+# @SGIPropertyGroupRule:
+#
+# What a launch must give of a property group.
+#
+# @all-or-none: none or every member must be given
+#
+# Since: 11.2
+##
+{ 'enum': 'SGIPropertyGroupRule', 'data': ['all-or-none'] }
+
+##
+# @SGIPropertyTarget:
+#
+# Where and how a property is applied.
+#
+# @kind: the target
+#
+# @property: the property's name; absent for @serial-lines.  For a
+#     @cpu target it is the suffix of the CPU property: the fitted
+#     processor's @cpu-type in lower case, a hyphen and this name give
+#     the QEMU property, so ``prid`` on an R12000 is ``r12000-prid``
+#
+# @device: the QOM type, for @global only
+#
+# @form: how the value is written; absent for @serial-lines
+#
+# Since: 11.2
+##
+{ 'struct': 'SGIPropertyTarget',
+  'data': { 'kind': 'SGIPropertyTargetKind',
+            '*property': 'str',
+            '*device': 'str',
+            '*form': 'SGIPropertyForm' } }
+
+##
+# @SGIPropertyRole:
+#
+# What a property says about a part of the machine.
+#
+# @serial: a serial number
+# @address: an Ethernet station address
+# @part-record: a captured identity record, which holds the part's
+#     number, revision and serial
+# @revision: a chip or firmware revision
+# @board-id: a board's identity word
+#
+# Since: 11.2
+##
+{ 'enum': 'SGIPropertyRole',
+  'data': ['serial', 'address', 'part-record', 'revision', 'board-id'] }
+
+##
+# @SGIPropertyDefinition:
+#
+# What a property is, given once for every topology that takes it.
+#
+# @name: the property's name, ``[a-z][a-z0-9-]*``
+#
+# @kind: the kind of value
+#
+# @target: where it is applied
+#
+# @min-length: text: least length in bytes
+# @max-length: text: greatest length in bytes
+# @pattern: text: a regular expression the whole value matches
+# @minimum: integer: least value
+# @maximum: integer: greatest value
+# @values: enum: the accepted words
+#
+# @size: file: the exact size in bytes; absent for any size
+#
+# @allow-empty: file: whether an empty value passes through, meaning
+#     "no record"
+#
+# @identity: whether it is a debug input that sets an identity the
+#     machine otherwise derives
+#
+# @role: what it says about a part of the machine; absent when it says
+#     nothing of the kind
+#
+# @description: the property in words
+#
+# Since: 11.2
+##
+{ 'struct': 'SGIPropertyDefinition',
+  'data': { 'name': 'str',
+            'kind': 'SGIPropertyKind',
+            'target': 'SGIPropertyTarget',
+            '*min-length': 'uint32',
+            '*max-length': 'uint32',
+            '*pattern': 'str',
+            '*minimum': 'uint64',
+            '*maximum': 'uint64',
+            '*values': ['str'],
+            '*size': 'uint64',
+            'allow-empty': 'bool',
+            'identity': 'bool',
+            '*role': 'SGIPropertyRole',
+            'description': 'str' } }
+
+##
+# @SGIPropertySlots:
+#
+# The keys of a property given once per slot.
+#
+# @scope: what a key names
+#
+# @keys: every accepted key, in order
+#
+# @labels: what each key is, in the same order
+#
+# Since: 11.2
+##
+{ 'struct': 'SGIPropertySlots',
+  'data': { 'scope': 'SGIPropertyScope',
+            'keys': ['str'],
+            'labels': ['str'] } }
+
+##
+# @SGIPropertyChoice:
+#
+# A named value of an integer property.
+#
+# @name: the word a launcher accepts in the value's place
+#
+# @value: the value it stands for
+#
+# @description: what it selects, in words
+#
+# Since: 11.2
+##
+{ 'struct': 'SGIPropertyChoice',
+  'data': { 'name': 'str', 'value': 'uint64', 'description': 'str' } }
+
+##
+# @SGIPropertyUse:
+#
+# One property a topology or processor takes.
+#
+# @name: the @SGIPropertyDefinition it is
+#
+# @slots: the keys it takes; absent for a property with none.  Given
+#     on a property whose definition's form is @plain, the keys make
+#     it a @list: ``PROPERTY.KEY=VALUE``, the empty entries below the
+#     highest key given left to QEMU
+#
+# @required: whether a launch must give it when it has no @default
+#
+# @group: the @SGIPropertyGroup it belongs to
+#
+# @default: what QEMU does when a launch does not give it; absent when
+#     that has no value of the property to name it
+#
+# @default-provenance: how well the default is known (the model's
+#     fact-provenance word)
+#
+# @choices: named values accepted in place of a number; a launch gives
+#     a list of names joined by commas, which are or-ed
+#
+# @values: the only values taken here, narrowing those the
+#     definition's kind accepts; absent for no narrowing
+#
+# Since: 11.2
+##
+{ 'struct': 'SGIPropertyUse',
+  'data': { 'name': 'str',
+            '*slots': 'SGIPropertySlots',
+            'required': 'bool',
+            '*group': 'str',
+            '*default': 'str',
+            '*default-provenance': 'str',
+            '*choices': ['SGIPropertyChoice'],
+            '*values': ['str'] } }
+
+##
+# @SGIPropertyGroup:
+#
+# Properties that go together.
+#
+# @name: the group's name
+#
+# @members: the properties in it
+#
+# @rule: what a launch must give
+#
+# Since: 11.2
+##
+{ 'struct': 'SGIPropertyGroup',
+  'data': { 'name': 'str',
+            'members': ['str'],
+            'rule': 'SGIPropertyGroupRule' } }
+
+##
+# @SGIPopulation:
+#
+# The processors on each fitted node board, in node order.  A node
+# board without processors, which only adds memory, counts 0.
+#
+# @cpus-per-node: one count per node board
+#
+# Since: 11.2
+##
+{ 'alternate': 'SGIPopulation',
+  'data': { 'cpus-per-node': ['uint32'] } }
+
+##
+# @SGIProcessorMemory:
+#
+# The memory each node board takes with one processor.
+#
+# @accepted-mib: every size in MiB the node accepts
+#
+# @default-mib: the size ``-m`` left out gives it
+#
+# Since: 11.2
+##
+{ 'struct': 'SGIProcessorMemory',
+  'data': { 'accepted-mib': ['uint32'],
+            'default-mib': 'uint32' } }
+
+##
+# @SGIProcessor:
+#
+# One processor module a topology takes, the same on every node board.
+#
+# @id: the module's stable name, which ``processor=`` takes
+#
+# @default: whether the machine fits it when ``processor=`` is left
+#     out; true for exactly one
+#
+# @cpu-type: the ``-cpu`` model
+#
+# @clock-hz: processor clock in Hz
+#
+# @cache-mib: secondary (on Itanium, tertiary) cache in MiB; 0 for
+#     none
+#
+# @prid: the processor revision register; absent when unknown
+#
+# @l1-module-code: the code a C-brick's L1 firmware reads from a
+#     module of this processor.  A launch that runs that firmware sets
+#     ``pimm0-psc`` on the board of a node with any processor and
+#     ``pimm1-psc`` on one with more than two.  Absent when no code is
+#     known or no L1 runs as firmware
+#
+# @populations: the populations it is fitted in; absent for all of the
+#     topology's
+#
+# @memory: the memory each node board takes with it
+#
+# @properties: properties that apply only with this processor, or
+#     whose default it sets; each takes the place of the topology's
+#     property of the same name
+#
+# Since: 11.2
+##
+{ 'struct': 'SGIProcessor',
+  'data': { 'id': 'str',
+            'default': 'bool',
+            'cpu-type': 'str',
+            'clock-hz': 'uint64',
+            'cache-mib': 'uint32',
+            '*prid': 'uint32',
+            '*l1-module-code': 'uint8',
+            '*populations': ['SGIPopulation'],
+            'memory': 'SGIProcessorMemory',
+            '*properties': ['SGIPropertyUse'] } }
+
+##
+# @SGIFirmwareKind:
+#
+# What a firmware image is.
+#
+# @ip12-prom: the Indigo R3000's PROM
+# @ip20-prom: the Indigo R4000's PROM
+# @ip27-prom: the Origin 200, Origin 2000 and Onyx2 node PROM
+# @ip30-prom: the Octane's PROM
+# @ip32-prom: the O2's PROM
+# @ip35-prom: the PROM of every Bedrock node board
+# @snprom: the Altix SHub PROM
+# @arc-prom: the Magnum's ARC firmware
+# @io6-prom: the PROM of a BaseIO or GIGAchannel I/O board
+#
+# Since: 11.2
+##
+{ 'enum': 'SGIFirmwareKind',
+  'data': ['ip12-prom', 'ip20-prom', 'ip27-prom', 'ip30-prom',
+           'ip32-prom', 'ip35-prom', 'snprom', 'arc-prom', 'io6-prom'] }
+
+##
+# @SGIFirmware:
+#
+# One firmware image a machine runs.  It is also what a new machine's
+# stores of the same @SGIStoreInitial are built from.
+#
+# @name: ``boot-prom`` or ``io-prom``
+#
+# @kind: which image it is
+#
+# @required: whether the machine or its new stores need it
+#
+# @size: the PROM's size in bytes; absent when it is a store's
+#
+# @property: the machine property that takes the image; absent for
+#     ``-bios``
+#
+# Since: 11.2
+##
+{ 'struct': 'SGIFirmware',
+  'data': { 'name': 'str',
+            'kind': 'SGIFirmwareKind',
+            'required': 'bool',
+            '*size': 'uint64',
+            '*property': 'str' } }
+
+##
+# @SGIStoreInitial:
+#
+# What a new machine's store starts from.
 #
 # @zero: zero-filled
 #
-# @boot-prom: built from the @boot-prom initialization input
+# @boot-prom: built from the @boot-prom firmware image
 #
-# @io-prom: built from the @io-prom initialization input
+# @io-prom: built from the @io-prom firmware image
 #
 # @ip27-nvram: the image an IP27-family Timekeeper with no backing
 #     installs: zero-filled apart from IRIX's leap-cycle record for
@@ -2401,12 +839,12 @@
 #
 # Since: 11.2
 ##
-{ 'enum': 'SGIModelStorageInitial',
+{ 'enum': 'SGIStoreInitial',
   'data': ['zero', 'boot-prom', 'io-prom', 'ip27-nvram',
            'controller-nvram', 'kona-flash'] }
 
 ##
-# @SGIModelStorageItem:
+# @SGIStore:
 #
 # One writable persistent store of a machine: a node's boot flash, an
 # I/O board's PROM flash, a Timekeeper's or an IO9 DS1742's NVRAM, the
@@ -2436,60 +874,24 @@
 #     plain file of exactly @size bytes and passes its path as @bind's
 #     target, which is a @global
 #
+# @min-nodes: the fewest node boards the store exists with; absent
+#     when every machine of the topology has it
+#
 # Since: 11.2
 ##
-{ 'struct': 'SGIModelStorageItem',
+{ 'struct': 'SGIStore',
   'data': { 'name': 'str',
             'size': 'uint64',
             'read-only': 'bool',
-            'initial': 'SGIModelStorageInitial',
-            '*bind': 'SGIModelSettingTarget' } }
+            'initial': 'SGIStoreInitial',
+            '*bind': 'SGIPropertyTarget',
+            '*min-nodes': 'uint32' } }
 
 ##
-# @SGIModelResource:
+# @SGIScsiBus:
 #
-# One persistent resource or identity input a launcher supplies beyond
-# the machine's generic writable storage.
-#
-# @kind: what this resource is (boot-flash, nvram, identity-eeprom,
-#     spd-eeprom, ds1742)
-#
-# @scope: what it is supplied per (board, node, dimm)
-#
-# @count: how many instances this offering accepts
-#
-# @size: byte size of one instance, when documented
-#
-# @argument: the QEMU argument form this resource becomes.  ``N``
-#     stands for an indexed instance; ``BOARD`` is an IO board's
-#     stable id.  For ``ds1742``, this describes the deprecated data
-#     backend; the paired clock reference backend is
-#     ``sgi-ds1742-clock-BOARD``.  The offering's
-#     ``ds1742-BOARD-data`` and ``ds1742-BOARD-clock`` storage items
-#     back the same pair.
-#
-# @part: fitted part when a resource needs part-specific backing
-#
-# @board-ids: stable IO9 board ids owning DS1742 data and clock pairs
-#
-# @clock-reference: whether each backend needs a paired clock record
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelResource',
-  'data': { 'kind': 'str',
-            'scope': 'str',
-            'count': 'uint32',
-            '*size': 'uint64',
-            'argument': 'str',
-            '*part': 'str',
-            '*board-ids': ['str'],
-            '*clock-reference': 'bool' } }
-
-##
-# @SGIModelScsiAdapter:
-#
-# One SCSI or IDE host adapter an offering's I/O boards carry.
+# One disk bus of a SCSI or IDE host adapter the topology's I/O boards
+# carry.
 #
 # @type: bus protocol: scsi, fc-loop for a Fibre Channel private
 #     loop, whose every target is a loop port a launcher names with
@@ -2514,24 +916,28 @@
 #     the PROM needs of a scsi-cd on this adapter.  Absent when the
 #     drive's own 2048 bytes serve
 #
+# @min-nodes: the fewest node boards the bus exists with; absent when
+#     every machine of the topology has it
+#
 # Since: 11.2
 ##
-{ 'struct': 'SGIModelScsiAdapter',
+{ 'struct': 'SGIScsiBus',
   'data': { 'type': 'str',
             'bus': 'str',
             'targets': ['uint32'],
             '*boot-target': 'uint32',
             '*node': 'uint32',
-            '*cdrom-block-size': 'uint32' } }
+            '*cdrom-block-size': 'uint32',
+            '*min-nodes': 'uint32' } }
 
 ##
-# @SGIModelNetworkMac:
+# @SGINetworkMac:
 #
 # Where an onboard Ethernet's station address comes from.  A derived
 # NIC takes the machine property @machine-property plus @offset, so a
 # launcher sets one identity address for the machine and every derived
 # NIC follows it without colliding.  A launcher may also name the
-# address on the NIC itself, through the offering's @nic-mac-option,
+# address on the NIC itself, through the network's @nic-mac-option,
 # but QEMU refuses one that differs from the derived address.  A NIC
 # that is not derived takes the address its ``-net nic`` names; with
 # none, it gets SGI's 08:00:69 prefix followed by the tail of the
@@ -2560,16 +966,13 @@
 #     4095, so the address is never QEMU's default.  The launcher
 #     names it on the NIC; present only then
 #
-# @default-address: the address a launcher names through
-#     @machine-property to give this NIC the catalogue's listed
-#     address: 08:00:69:e1:00:00, the address of emu-id 0, plus
-#     @offset.  With none named, the machine derives the address from
-#     its emu-id under the same 08:00:69 prefix; present when
+# @default-address: the address this NIC has with emu-id 0 and no
+#     address named: 08:00:69:e1:00:00 plus @offset; present when
 #     @derived, except where @emu-id-prefix is
 #
 # @default-provenance: how well @default-address is known, as for a
-#     setting's default: established, inferred or approximated; absent
-#     where the address is unrated
+#     property's default: established, inferred or approximated;
+#     absent where the address is unrated
 #
 # @required-prefix: the address prefix the product's PROM accepts on
 #     this NIC; with any other the PROM does not bring the interface
@@ -2579,7 +982,7 @@
 #
 # Since: 11.2
 ##
-{ 'struct': 'SGIModelNetworkMac',
+{ 'struct': 'SGINetworkMac',
   'data': { 'derived': 'bool',
             '*machine-property': 'str',
             '*offset': 'uint32',
@@ -2589,9 +992,9 @@
             '*required-prefix': 'str' } }
 
 ##
-# @SGIModelNetworkOffering:
+# @SGINetwork:
 #
-# One onboard Ethernet an offering's I/O boards carry, in the order
+# One onboard Ethernet a topology's I/O boards carry, in the order
 # QEMU builds them.  A launcher binds a backend to it with ``-netdev
 # <backend>,id=<ID> -net nic,model=<nic-model>,netdev=<ID>``; a
 # ``-net nic`` naming no model binds the next unbound onboard
@@ -2601,12 +1004,6 @@
 #     bcm5701-ethernet (an IO9's Broadcom BCM5701) or dp83932-ethernet
 #     (the Magnum's National DP83932 SONIC)
 #
-# @argument: the backend form this adapter takes, not runnable as
-#     written: the launcher supplies the backend type and options.
-#     Its id ends in the adapter's position among all the offering's
-#     networks, which equals @index while every network shares one
-#     @nic-model
-#
 # @nic-model: the ``model=`` value that binds a ``-net nic`` to this
 #     adapter
 #
@@ -2615,16 +1012,14 @@
 #     address optional, and refused unless it equals the derived
 #     address in @mac
 #
-# @index: this adapter's position among the offering's adapters of
+# @index: this adapter's position among the machine's adapters of
 #     the same @nic-model
 #
 # @interface: the interface name IRIX gives it (ef0, tg0, ...); absent
 #     where the guest operating system gives none, as for Windows NT
 #
 # @default: whether this is the adapter a launch wiring one network
-#     binds.  It is the one a netboot launch uses where the offering
-#     supports netboot; an offering whose @netboot-adapter is
-#     unsupported still marks its first network as the default
+#     binds
 #
 # @required: whether a launch must bind a backend to it.  An unbound
 #     onboard Ethernet makes QEMU warn that the NIC has no peer; the
@@ -2632,92 +1027,24 @@
 #
 # @mac: where its station address comes from
 #
+# @min-nodes: the fewest node boards the adapter exists with; absent
+#     when every machine of the topology has it
+#
 # Since: 11.2
 ##
-{ 'struct': 'SGIModelNetworkOffering',
+{ 'struct': 'SGINetwork',
   'data': { 'kind': 'str',
-            'argument': 'str',
             'nic-model': 'str',
             'nic-mac-option': 'str',
             'index': 'uint32',
             '*interface': 'str',
             'default': 'bool',
             'required': 'bool',
-            'mac': 'SGIModelNetworkMac' } }
+            'mac': 'SGINetworkMac',
+            '*min-nodes': 'uint32' } }
 
 ##
-# @SGIModelMemoryPopulation:
-#
-# The per-node memory sizes an offering accepts.
-#
-# @default: per-node size in MiB a launch uses when none is given
-#
-# @accepted: every per-node size in MiB the builder's fitting rule
-#     accepts
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelMemoryPopulation',
-  'data': { 'default': 'uint64',
-            'accepted': ['uint64'] } }
-
-##
-# @SGIModelOfferingProcessor:
-#
-# The processor an offering's accepted population is built from.
-#
-# @id: catalogue id of the processor assembly
-#
-# @part: processor family name
-#
-# @clock-hz: core clock
-#
-# @cache-mib: secondary cache size
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelOfferingProcessor',
-  'data': { 'id': 'str',
-            'part': 'str',
-            'clock-hz': 'uint64',
-            'cache-mib': 'uint16' } }
-
-##
-# @SGIModelSmdkTftpMode:
-#
-# Diagnostic package file-serving behavior.
-#
-# @fixed: serve successive files through the fixed boot filename
-# @requested: serve each filename requested by the diagnostic package
-#
-# Since: 11.2
-##
-{ 'enum': 'SGIModelSmdkTftpMode', 'data': ['fixed', 'requested'] }
-
-##
-# @SGIModelSmdkRecipe:
-#
-# Diagnostic launch policy selected by this offering.
-#
-# @package-path: default diagnostic package directory
-# @tftp-mode: package file-serving behavior
-# @diagnostic-mac-bootarg: pass the supplied MAC to diagnostic boot
-# @requires-boot-flash: require a caller-supplied flash image
-# @requires-network-identity: require supplied MAC or EEPROM identity
-# @discovery-prerequisites: diagnostics requiring an iocfg pass first
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelSmdkRecipe',
-  'data': { 'package-path': 'str',
-            'tftp-mode': 'SGIModelSmdkTftpMode',
-            'diagnostic-mac-bootarg': 'bool',
-            'requires-boot-flash': 'bool',
-            'requires-network-identity': 'bool',
-            'discovery-prerequisites': ['str'] } }
-
-##
-# @SGIModelHostidSource:
+# @SGIHostidSource:
 #
 # What the guest's host id derives from, which decides which identity
 # input a launcher needs to give.
@@ -2736,11 +1063,11 @@
 #
 # Since: 11.2
 ##
-{ 'enum': 'SGIModelHostidSource',
+{ 'enum': 'SGIHostidSource',
   'data': ['text', 'module', 'address', 'o2', 'none'] }
 
 ##
-# @SGIModelTimeSource:
+# @SGITimeSource:
 #
 # The clock an RTC device reads (``-rtc clock=``).
 #
@@ -2750,12 +1077,12 @@
 #
 # Since: 11.2
 ##
-{ 'enum': 'SGIModelTimeSource', 'data': ['host', 'vm'] }
+{ 'enum': 'SGITimeSource', 'data': ['host', 'vm'] }
 
 ##
-# @SGIModelClock:
+# @SGIClock:
 #
-# How a launch of one offering may choose the guest's time:
+# How a launch may choose the guest's time:
 # instruction counting (``-icount shift=N``) and the RTC's time
 # source.  With counting off, QEMU's own default (@host) applies and
 # no ``-rtc`` is given.
@@ -2769,12 +1096,12 @@
 #     (``align=off,sleep=off``).  Needs @default-icount-shift.  QEMU
 #     refuses ``align=on`` with ``sleep=off``, so the two go together
 #
-# @icount-shifts: the shifts a launch may ask for
+# @icount-shifts: the shifts a launch may ask for; none if empty
 #
 # @icount-off: whether a launch may run without counting
 #
-# @icount-off-setting: a boolean setting that a launch without
-#     counting turns on unless it gives the setting; absent for none
+# @icount-off-setting: a boolean property that a launch without
+#     counting turns on unless it gives the property; absent for none
 #
 # @default-rtc: the time source a launch with counting on takes when
 #     none is asked
@@ -2786,20 +1113,20 @@
 #
 # Since: 11.2
 ##
-{ 'struct': 'SGIModelClock',
+{ 'struct': 'SGIClock',
   'data': { '*default-icount-shift': 'uint32',
             '*default-icount-sleep': 'bool',
             'icount-shifts': ['uint32'],
             'icount-off': 'bool',
             '*icount-off-setting': 'str',
-            'default-rtc': 'SGIModelTimeSource',
-            'rtc': ['SGIModelTimeSource'],
+            'default-rtc': 'SGITimeSource',
+            'rtc': ['SGITimeSource'],
             'vm-needs-icount': 'bool' } }
 
 ##
-# @SGIModelAudio:
+# @SGIAudio:
 #
-# The audio device an offering has.
+# The audio device a machine has.
 #
 # @device: the device type, which ``-global DEVICE.audiodev=`` binds
 #
@@ -2813,35 +1140,14 @@
 #
 # Since: 11.2
 ##
-{ 'struct': 'SGIModelAudio',
+{ 'struct': 'SGIAudio',
   'data': { 'device': 'str',
             'output': 'bool',
             'input': 'bool',
             '*requires-product': 'str' } }
 
 ##
-# @SGIModelDevices:
-#
-# What a launcher may attach for the guest's user: pointing and
-# keyboard devices, audio.
-#
-# @usb: whether the machine has a USB controller to put a keyboard and
-#     mouse on
-#
-# @tablet: whether the machine has a serial line a tablet can drive
-#     (the line named in @serial-lines with kind @tablet)
-#
-# @audio: the audio device, absent for none
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelDevices',
-  'data': { 'usb': 'bool',
-            'tablet': 'bool',
-            '*audio': 'SGIModelAudio' } }
-
-##
-# @SGIModelSerialKind:
+# @SGISerialKind:
 #
 # The role of a serial line.
 #
@@ -2855,9 +1161,6 @@
 #
 # @record: a line the machine's transmit records come out on, which a
 #     launcher captures
-#
-# @unconnected: a line the machine reads that a launch leaves
-#     unconnected
 #
 # @bring-up: the bring-up UART
 #
@@ -2888,27 +1191,25 @@
 #
 # Since: 11.2
 ##
-{ 'enum': 'SGIModelSerialKind',
+{ 'enum': 'SGISerialKind',
   'data': ['console', 'system-controller', 'second-port', 'tablet',
-           'record', 'unconnected', 'bring-up', 'media-io', 'l2-link',
+           'record', 'bring-up', 'media-io', 'l2-link',
            'l1-node-link', 'l1-signals', 'l1-board', 'l1-cable'] }
 
 ##
-# @SGIModelL1Board:
+# @SGIL1Board:
 #
 # The properties of the ``sgi-l1-board`` machine that runs a C-brick's
 # or an I-brick's L1 firmware, each as the board's ``-machine`` option
 # spells it, other than the serial and an I-brick's station address,
-# which a launch supplies.
+# which a launch supplies, and a C-brick's processor module codes,
+# which
+# @SGIProcessor's @l1-module-code gives.
 #
 # @brick-type: ``cbrick`` or ``ibrick``
 #
 # @node-board-name: a C-brick's node board name, which the firmware
 #     reads to learn the brick type; absent for an I-brick
-#
-# @node-board-part: the node board's part number; absent when unknown
-#
-# @node-board-revision: the node board's revision; absent when unknown
 #
 # @board-peers: ``on``, which the signal link needs
 #
@@ -2925,34 +1226,25 @@
 # @nic-index: how many onboard Ethernets the machine numbers before
 #     the I-brick's, the offset of its station address; absent when 0
 #
-# @pimm0-psc: the code the C-brick's first processor module reads,
-#     from the part's clock and cache; absent for no module
-#
-# @pimm1-psc: the same for the second module
-#
 # Since: 11.2
 ##
-{ 'struct': 'SGIModelL1Board',
+{ 'struct': 'SGIL1Board',
   'data': { 'brick-type': 'str',
             '*node-board-name': 'str',
-            '*node-board-part': 'str',
-            '*node-board-revision': 'str',
             'board-peers': 'str',
             'rack': 'uint32',
             'slot': 'uint32',
             '*identity-index': 'uint8',
-            '*nic-index': 'uint8',
-            '*pimm0-psc': 'uint8',
-            '*pimm1-psc': 'uint8' } }
+            '*nic-index': 'uint8' } }
 
 ##
-# @SGIModelSerialLine:
+# @SGISerialLine:
 #
 # One serial line a launch can back.
 #
-# @name: the line's stable name, which a launcher names its console by
+# @name: the line's stable name
 #
-# @chardev: the chardev id the launch gives it
+# @chardev: a chardev id for it that suits every line of the machine
 #
 # @kind: the role it plays
 #
@@ -2974,10 +1266,12 @@
 #     line, on the L1 firmware's lines and on the console line a
 #     firmware L1 backs
 #
-# @setting: the @SGIModelOfferingSetting that fits this line, which a
-#     launch backs only when it turns that setting on; absent when the
-#     line has no setting of its own (an @l2-link line is then listed
-#     for every launch, and left unbacked when there is no L2 peer)
+# @setting: the property use that fits this line, which a launch backs
+#     only when it turns that property on; absent for a line every
+#     launch may back
+#
+# @min-nodes: the fewest node boards the line exists with; absent when
+#     every machine of the topology has it
 #
 # @transport: the node UART window of an @l1-node-link line; a
 #     C-brick has one, 0
@@ -3005,10 +1299,10 @@
 #
 # Since: 11.2
 ##
-{ 'struct': 'SGIModelSerialLine',
+{ 'struct': 'SGISerialLine',
   'data': { 'name': 'str',
             'chardev': 'str',
-            'kind': 'SGIModelSerialKind',
+            'kind': 'SGISerialKind',
             'node': 'uint32',
             '*serial': 'uint32',
             '*property': 'str',
@@ -3019,628 +1313,269 @@
             '*peer': 'uint32',
             '*peer-channel': 'uint32',
             '*firmware-package': 'uint32',
-            '*board': 'SGIModelL1Board',
+            '*board': 'SGIL1Board',
             '*station-address': 'bool',
-            '*system-serial-pattern': 'str' } }
+            '*system-serial-pattern': 'str',
+            '*min-nodes': 'uint32' } }
 
 ##
-# @SGIModelBoardFit:
-#
-# How a board product is fitted.
-#
-# @device: by ``-device``, naming the slot
-#
-# @machine-property: by a ``-M`` property, because the machine builds
-#     the board before any ``-device`` exists
+# @SGITopology:
 #
-# Since: 11.2
-##
-{ 'enum': 'SGIModelBoardFit', 'data': ['device', 'machine-property'] }
-
-##
-# @SGIModelBoardProduct:
-#
-# One board a slot takes.
-#
-# @product: the product's stable name, which names the board to a
-#     launcher (menet, mscsi, io6g)
-#
-# @description: the board in words
-#
-# @kind: how the board is fitted
-#
-# @device: the ``-device`` type, present when @kind is @device
-#
-# @properties: the ``-device`` properties besides the slot, or the
-#     single ``-M`` property and value for @machine-property
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelBoardProduct',
-  'data': { 'product': 'str',
-            'description': 'str',
-            'kind': 'SGIModelBoardFit',
-            '*device': 'str',
-            'properties': ['SGIModelGraphicsProperty'] } }
-
-##
-# @SGIModelBoardSlot:
-#
-# One slot a board other than a graphics pipe goes in.
-#
-# @name: the slot's stable name (io1, io5)
-#
-# @description: where this is on the real machine, in words
-#
-# @default: the product the machine fits here with none asked; absent
-#     for an empty slot
-#
-# @placement: the ``-device`` properties that put a board here, when
-#     the slot is not named by a ``slot`` property (a PCI slot is
-#     ``bus`` and ``addr``)
-#
-# @products: the products the slot takes
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelBoardSlot',
-  'data': { 'name': 'str',
-            'description': 'str',
-            '*default': 'str',
-            '*placement': ['SGIModelGraphicsProperty'],
-            'products': ['SGIModelBoardProduct'] } }
-
-##
-# @SGIModelSettingKind:
-#
-# The kind of value a setting takes.
-#
-# @text: printable text
-# @hex: a fixed number of hexadecimal digits
-# @integer: a decimal or 0x hexadecimal number
-# @boolean: on or off
-# @enum: one of a fixed set of words
-# @file: a regular file whose contents the machine reads
-#
-# Since: 11.2
-##
-{ 'enum': 'SGIModelSettingKind',
-  'data': ['text', 'hex', 'integer', 'boolean', 'enum', 'file'] }
-
-##
-# @SGIModelSettingTargetKind:
-#
-# Where a setting is applied.
-#
-# @machine: a ``-M`` property of the machine
-# @global: a ``-global DEVICE.PROPERTY=`` setting
-# @cpu: a ``-cpu`` property of the offering's processor part
-#
-# @serial-lines: no property of its own: a setting that turns on the
-#     offering's @serial-lines whose @setting names it, each of which
-#     carries the property that binds it, except a console line a
-#     companion backs, an @l1-board line and an @l1-cable line, which
-#     bind none
-#
-# Since: 11.2
-##
-{ 'enum': 'SGIModelSettingTargetKind',
-  'data': ['machine', 'global', 'cpu', 'serial-lines'] }
-
-##
-# @SGIModelSettingForm:
-#
-# How a value is written to the target.
-#
-# @plain: ``PROPERTY=VALUE``
-# @list: ``PROPERTY.KEY=VALUE``, only the keys given
-# @keyed-list: ``PROPERTY.I=KEY=VALUE``, I counting up from 0 over the
-#     keys given, in the order of the setting's slot keys
-#
-# Since: 11.2
-##
-{ 'enum': 'SGIModelSettingForm', 'data': ['plain', 'list', 'keyed-list'] }
-
-##
-# @SGIModelSettingScope:
-#
-# What a slotted setting's keys name.
-#
-# @board: a board record (node board or I/O board)
-# @dimm: a memory module
-# @controller: a controller, such as an expansion controller
-# @controller-component: a component of a controller
-#
-# Since: 11.2
-##
-{ 'enum': 'SGIModelSettingScope',
-  'data': ['board', 'dimm', 'controller', 'controller-component'] }
-
-##
-# @SGIModelSettingGroupRule:
-#
-# @all: every member must be given
-# @all-or-none: none or every member must be given
-#
-# Since: 11.2
-##
-{ 'enum': 'SGIModelSettingGroupRule', 'data': ['all', 'all-or-none'] }
-
-##
-# @SGIModelSettingTarget:
-#
-# Where and how a setting is applied.
-#
-# @kind: the target
-#
-# @property: the property's name; absent for @serial-lines.  For a
-#     @cpu target it is the suffix of the CPU property: the offering's
-#     processor part (@SGIModelOffering @processor @part) in lower
-#     case, a hyphen and this name give the QEMU property, so ``prid``
-#     on an R12000 offering is ``r12000-prid`` and ``fpu-id`` is
-#     ``r12000-fpu-id``, set as ``-cpu MODEL,r12000-prid=VALUE`` with
-#     MODEL the offering's @default-cpu-model
-#
-# @device: the QOM type, for @global only
-#
-# @form: how the value is written; absent for @serial-lines
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelSettingTarget',
-  'data': { 'kind': 'SGIModelSettingTargetKind',
-            '*property': 'str',
-            '*device': 'str',
-            '*form': 'SGIModelSettingForm' } }
-
-##
-# @SGIModelSettingDefinition:
-#
-# What a setting is, written once for the whole catalogue.  A
-# machine input a launch tool may offer as ``NAME[.KEY]=VALUE``.
-#
-# @name: the setting's name, ``[a-z][a-z0-9-]*``
-#
-# @kind: the kind of value
-#
-# @target: where it is applied
-#
-# @min-length: text: least length in bytes
-# @max-length: text: greatest length in bytes
-# @pattern: text: a regular expression the whole value matches
-# @digits: hex: the exact digit count
-# @minimum: integer: least value
-# @maximum: integer: greatest value
-# @values: enum: the accepted words
-#
-# @size: file: the exact size in bytes; absent for any size
-#
-# @allow-empty: file: whether an empty value passes through, meaning
-#     "no record"
-#
-# @identity: whether the setting is a debug input that sets an
-#     identity the machine otherwise derives
-#
-# @description: the setting in words
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelSettingDefinition',
-  'data': { 'name': 'str',
-            'kind': 'SGIModelSettingKind',
-            'target': 'SGIModelSettingTarget',
-            '*min-length': 'uint32',
-            '*max-length': 'uint32',
-            '*pattern': 'str',
-            '*digits': 'uint32',
-            '*minimum': 'uint64',
-            '*maximum': 'uint64',
-            '*values': ['str'],
-            '*size': 'uint64',
-            'allow-empty': 'bool',
-            'identity': 'bool',
-            'description': 'str' } }
-
-##
-# @SGIModelSettingSlots:
-#
-# The keys of a slotted setting at one offering.
-#
-# @scope: what a key names
-#
-# @keys: every accepted key, in order
-#
-# @labels: what each key is, in the same order
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelSettingSlots',
-  'data': { 'scope': 'SGIModelSettingScope',
-            'keys': ['str'],
-            'labels': ['str'] } }
-
-##
-# @SGIModelSettingChoice:
-#
-# A named value of an integer setting.
-#
-# @name: the word a launcher accepts in the value's place
-#
-# @value: the value it stands for
-#
-# @description: what it selects, in words
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelSettingChoice',
-  'data': { 'name': 'str', 'value': 'uint64', 'description': 'str' } }
-
-##
-# @SGIModelOfferingSetting:
-#
-# One setting an offering offers.
-#
-# @name: the @SGIModelSettingDefinition it is
-#
-# @slots: the keys it takes; absent for a setting with none.  Given on
-#     a setting whose definition's form is @plain, the keys make it a
-#     @list: ``PROPERTY.KEY=VALUE``, the empty entries below the
-#     highest key given left to QEMU
-#
-# @required: whether a launch must give it when it has no @default
-#
-# @group: the @SGIModelSettingGroup it belongs to
-#
-# @default: the value a launch uses when none is given
-#
-# @default-provenance: how well the default is known (the model's
-#     fact-provenance word)
-#
-# @choices: named values accepted in place of a number; a launch gives
-#     a list of names joined by commas, which are or-ed
-#
-# @values: the only values this offering takes, narrowing those the
-#     definition's kind accepts; absent for no narrowing
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelOfferingSetting',
-  'data': { 'name': 'str',
-            '*slots': 'SGIModelSettingSlots',
-            'required': 'bool',
-            '*group': 'str',
-            '*default': 'str',
-            '*default-provenance': 'str',
-            '*choices': ['SGIModelSettingChoice'],
-            '*values': ['str'] } }
-
-##
-# @SGIModelSettingGroup:
-#
-# Settings that go together.
-#
-# @name: the group's name
-#
-# @members: the settings in it
-#
-# @rule: what a launch must give
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelSettingGroup',
-  'data': { 'name': 'str',
-            'members': ['str'],
-            'rule': 'SGIModelSettingGroupRule' } }
-
-##
-# @SGIModelPart:
-#
-# One part of an offering: a processor module, a board or a memory
-# size.
-#
-# @id: the part's stable id.  For a processor module it is the
-#     catalogue id ``--cpu`` and ``processor=`` take
+# One way a machine type is built, and everything a launch may choose
+# about it.
 #
-# @name: a short name, for a processor module ``PART-MHZ``
+# @name: the ``topology=`` value; unique among all machine types
 #
-# @display-name: what to show a person
+# @description: the configuration in words
 #
-# @offering: for a changeable part, the @SGIModelOffering @id of the
-#     offering of the same product that launches with it; absent for
-#     the preset's own part
+# @populations: every processor population it accepts.  The number of
+#     counts is the number of node boards (``nodes=``).  The first has
+#     the most.  A launch always gives ``-smp``, the sum of its
+#     counts: QEMU's own default is the machine type's, not the
+#     topology's
 #
-# Since: 11.2
-##
-{ 'struct': 'SGIModelPart',
-  'data': { 'id': 'str',
-            '*name': 'str',
-            'display-name': 'str',
-            '*offering': 'str' } }
-
-##
-# @SGIModelDefaultParts:
+# @processors: the processor modules it takes
 #
-# The parts an offering launches with, resolved completely.
+# @dimms-per-node: DIMMs on each node board in the default memory
 #
-# @cpu: the processor module
+# @stores: every persistent store
 #
-# @system-board: the system board
+# @firmware: every firmware image
 #
-# @graphics: the graphics board
+# @graphics: the graphics pipes it takes; absent with no graphics slot
 #
-# @memory: the memory population, the total in @display-name
+# @board-slots: every slot a board other than a graphics pipe goes in
 #
-# Since: 11.2
-##
-{ 'struct': 'SGIModelDefaultParts',
-  'data': { 'cpu': 'SGIModelPart',
-            'system-board': 'SGIModelPart',
-            'graphics': 'SGIModelPart',
-            'memory': 'SGIModelPart' } }
-
-##
-# @SGIModelChangeablePart:
+# @scsi-buses: every disk bus, in the order a launcher fills them
 #
-# A slot a launch may fill with another part.
+# @networks: every onboard Ethernet, in the order QEMU builds them
 #
-# @slot: the slot: ``cpu`` or ``memory``
+# @serial-lines: every serial line
 #
-# @option: the launcher option that selects the part
+# @properties: the other properties it takes
 #
-# @values: every part the slot accepts, the offering's own among them;
-#     for a processor module each names the offering that launches
-#     with it
+# @property-groups: properties that go together
 #
-# Since: 11.2
-##
-{ 'struct': 'SGIModelChangeablePart',
-  'data': { 'slot': 'str',
-            'option': 'str',
-            'values': ['SGIModelPart'] } }
-
-##
-# @SGIModelOffering:
+# @audio: the audio device; absent for none
 #
-# One accepted configuration a launcher may select: a product, a
-# topology and one of its accepted CPU populations, with every fact a
-# launcher needs to build the QEMU command line for it.  Unlike a
-# ``topologies`` record, an offering is not limited to what a machine
-# description owns:
-# it is the catalogue's launcher-facing half, and carries what a
-# launcher may choose rather than only what QEMU's own builder needs.
+# @usb-input: whether there is a USB controller to put a keyboard and
+#     mouse on
 #
-# @product: ``-M`` value this offering is for
-#
-# @target: the emulator this offering runs on, the suffix of the
-#     ``qemu-system-TARGET`` binary
-#
-# @topology: ``topology=`` value this offering is for
-#
-# @default-topology: the topology @product builds with no
-#     ``topology=``, when one exists; absence means the launcher must
-#     require an explicit topology selection.
-#
-# @display-name: human-readable name of this configuration
-#
-# @nodes: node count of this configuration
-#
-# @machine-options: the ``-M`` value that selects exactly this
-#     configuration's product, topology and node count
-#
-# @cpus-per-node: this offering's accepted population, per node.  A
-#     launcher given a per-node split (``4:2``) finds the offering
-#     whose @cpus-per-node equals it and uses its @machine-options,
-#     which carry ``population=`` exactly where the CPU total in @smp
-#     does not name one split
-#
-# @dimms-per-node: this offering's fitted DIMM count, per node
-#
-# @smp: total processor count (``-smp`` value)
-#
-# @memory-per-node-mib: accepted per-node memory sizes
-#
-# @processor: the processor this population is built from
-#
-# @firmware: firmware required by this offering
-#
-# @init-inputs: the images creating this configuration's @storage
-#     reads
-#
-# @storage: every writable persistent store this configuration has
-#
-# @resources: identity inputs this offering accepts beyond @storage
-#
-# @scsi-adapters: SCSI host adapters this offering's I/O boards carry,
-#     in the order a launcher fills them with disks
-#
-# @consoles: serial lines this offering's launch places, in order
-#
-# @networks: network adapters this offering's I/O boards carry
-#
-# @console: where the PROM's dialogue appears: a serial line's name,
-#     or ``display``
-#
-# @launch-recipe: selected board-specific launch preparation, if any
-#
-# @prom-dialogue: which PROM console dialogue this product speaks
-#
-# @netboot-adapter: adapter kind a netboot launch uses: the @kind of
-#     the @networks entry whose @default is true, or unsupported where
-#     netboot is not offered
-#
-# @smdk: selected diagnostic launch recipe, when supported
-#
-# @supported-guests: guest operating systems documented to run on this
-#     offering
-#
-# @install-media: install media kinds this offering supports
-#
-# @default-cpu-model: default ``-cpu`` value for this offering
-#
-# @needs-debug-leds-off: whether this product's PROM dialogue needs
-#     its debug LEDs disabled before booting a guest
-#
-# @id: the offering's stable name,
-#     ``TOPOLOGY.POPULATION[.PROCESSOR]``: the topology's name, each
-#     node's CPU count joined by ``-``, and the processor's id when
-#     the topology offers more than one.  Unique in the catalogue.
-#     For tests and tools; a person types the parts
-#
-# @hostid-source: what the guest's host id derives from.  Every
-#     offering accepts the four identity inputs ``emu-id``,
-#     ``serial``, ``hostid`` and ``mac`` as ``-M`` properties, except
-#     one whose @hostid-source is @none, which takes none of them
-#
-# @private-user-network: whether a launch whose runner's sockets are
-#     private gives this offering user networking
+# @hostid-source: what the guest's host id derives from
 #
 # @clock: how a launch may choose the guest's time
 #
-# @devices: the pointing, keyboard and audio devices a launch may
-#     attach.
+# Since: 11.2
+##
+{ 'struct': 'SGITopology',
+  'data': { 'name': 'str',
+            'description': 'str',
+            'populations': ['SGIPopulation'],
+            'processors': ['SGIProcessor'],
+            'dimms-per-node': 'uint32',
+            'stores': ['SGIStore'],
+            'firmware': ['SGIFirmware'],
+            '*graphics': 'SGIModelGraphics',
+            '*board-slots': ['SGIModelBoardSlot'],
+            'scsi-buses': ['SGIScsiBus'],
+            'networks': ['SGINetwork'],
+            'serial-lines': ['SGISerialLine'],
+            'properties': ['SGIPropertyUse'],
+            'property-groups': ['SGIPropertyGroup'],
+            '*audio': 'SGIAudio',
+            'usb-input': 'bool',
+            'hostid-source': 'SGIHostidSource',
+            'clock': 'SGIClock' } }
+
+##
+# @SGIMachine:
 #
-# @serial-lines: every serial line a launch backs, in the order the
-#     machine reads their ``-serial`` positions
+# One ``-M`` machine type.
 #
-# @settings: the machine inputs a launch may give, each as
-#     ``NAME[.KEY]=VALUE``.
-#     Each entry names a @setting-definitions record, which says what
-#     the value is and which QEMU property it sets, and adds the keys,
-#     default and named values this offering has.  The identity
-#     interface is not a setting
+# @name: the type's name
 #
+# @default-topology: what it builds when ``topology=`` is left out;
+#     absent when ``topology=`` must be given
 #
-# @setting-groups: the @settings that go together
-#
-# @product-name: the product's name for a person (``O2``, ``O2+``),
-#     which @display-name does not give; present only on a preset
-#
-# @base-system: the system the product is built on, the same for
-#     every product that differs from another only in its default
-#     parts (``ip32`` for the O2 and the O2+); present only on a
-#     preset
-#
-# @default-parts: what the offering launches with.  An offering
-#     carries it, with @product-name, @base-system and
-#     @changeable-parts, exactly when it is a preset of its system; an
-#     offering for one module of the system carries none of them
-#
-# @changeable-parts: what a launch may change.  An offering is a part
-#     of a preset (hidden from a machine list) exactly when some
-#     preset's @changeable-parts names it; every other offering is
-#     listed.  A module whose offering requires a setting with no
-#     default is named all the same: that offering's @settings say
-#     what the user must supply
+# @topologies: every topology it builds
 #
 # Since: 11.2
 ##
-{ 'struct': 'SGIModelOffering',
-  'data': { 'id': 'str',
-            'product': 'str',
-            'target': 'str',
-            'topology': 'str',
+{ 'struct': 'SGIMachine',
+  'data': { 'name': 'str',
             '*default-topology': 'str',
-            'display-name': 'str',
-            'nodes': 'uint32',
-            'machine-options': 'str',
-            'cpus-per-node': ['uint32'],
-            'dimms-per-node': ['uint32'],
-            'smp': 'uint32',
-            'memory-per-node-mib': 'SGIModelMemoryPopulation',
-            'processor': 'SGIModelOfferingProcessor',
-            '*firmware': 'SGIModelFirmware',
-            'init-inputs': ['SGIModelInitInput'],
-            'storage': ['SGIModelStorageItem'],
-            'resources': ['SGIModelResource'],
-            'scsi-adapters': ['SGIModelScsiAdapter'],
-            'consoles': ['SGIModelConsole'],
-            'networks': ['SGIModelNetworkOffering'],
-            'console': 'str',
-            '*launch-recipe': 'SGIModelLaunchRecipe',
-            'prom-dialogue': 'str',
-            'netboot-adapter': 'str',
-            '*smdk': 'SGIModelSmdkRecipe',
-            'supported-guests': ['str'],
-            'install-media': ['str'],
-            'default-cpu-model': 'str',
-            'needs-debug-leds-off': 'bool',
-            'hostid-source': 'SGIModelHostidSource',
-            'private-user-network': 'bool',
-            'clock': 'SGIModelClock',
-            'devices': 'SGIModelDevices',
-            'serial-lines': ['SGIModelSerialLine'],
-            'settings': ['SGIModelOfferingSetting'],
-            'setting-groups': ['SGIModelSettingGroup'],
-            '*product-name': 'str',
-            '*base-system': 'str',
-            '*default-parts': 'SGIModelDefaultParts',
-            '*changeable-parts': ['SGIModelChangeablePart'] } }
+            'topologies': ['SGITopology'] } }
+
+##
+# @SGIMachinesSchema:
+#
+# The version of the @SGIMachines description.
+#
+# @major: changes when a reader of an older one may misread it
+#
+# @minor: changes when members are added
+#
+# Since: 11.2
+##
+{ 'struct': 'SGIMachinesSchema',
+  'data': { 'major': 'uint32', 'minor': 'uint32' } }
 
 ##
 # @SGIMachines:
 #
-# The compiled machine catalogue: every SGI machine configuration this
-# emulator can construct, and every configuration a launcher may
-# select.  The same document, embedded at build time,
-# backs @query-sgi-machines, the running emulator's own copy for a
-# package build to read, and external launch tooling.
+# Every SGI machine type this emulator registers.
 #
-# @schema: catalogue schema name (``sgi-machines``)
+# @schema: the version of this description, 4.0
 #
-# @version: catalogue schema version.  3 gives every topology a
-#     unique name and every offering an @id, so no selection names a
-#     board
+# @target: the emulator's target (``mips64``)
 #
-# @topologies: every configuration the builder can construct
+# @machines: the machine types
 #
-# @offerings: every configuration a launcher may select
-#
-# @references: documented configurations retained for comparison
-#     They are not buildable or selectable.
-#
-# @setting-definitions: what every setting an offering lists is.
-#
+# @properties: what each property a topology or processor lists is
 #
 # Since: 11.2
 ##
 { 'struct': 'SGIMachines',
-  'data': { 'schema': 'str',
-            'version': 'uint32',
-            'topologies': ['SGIModelTopology'],
-            'offerings': ['SGIModelOffering'],
-            '*references': ['SGIModelReference'],
-            'setting-definitions': ['SGIModelSettingDefinition'] } }
-
-##
-# @SGIModelReference:
-#
-# A documented reference configuration retained for comparison.
-# The emulator cannot build it, and a launcher cannot select it.
-#
-# @name: stable configuration name
-# @product: product family
-# @display-name: human-readable configuration name
-# @description: authored description and known limitations
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelReference',
-  'data': { 'name': 'str',
-            'product': 'str',
-            'display-name': 'str',
-            'description': 'str' } }
+  'data': { 'schema': 'SGIMachinesSchema',
+            'target': 'str',
+            'machines': ['SGIMachine'],
+            'properties': ['SGIPropertyDefinition'] } }
 
 ##
 # @query-sgi-machines:
 #
-# Return the compiled SGI machine catalogue: the same
-# document embedded into this emulator at build time, so a package
-# build can read it back from the emulator it ships rather than
-# carrying its own copy out of band.
-#
-# Returns: the compiled catalogue
+# Describe every SGI machine type this emulator registers.
 #
 # Since: 11.2
 ##
 { 'command': 'query-sgi-machines',
   'returns': 'SGIMachines' }
+
+##
+# @SGICheckGraphics:
+#
+# One graphics pipe to check.
+#
+# @slot: the slot's name
+#
+# @family: the pipe's chip set
+#
+# @product: the ``product=`` value
+#
+# Since: 11.2
+##
+{ 'struct': 'SGICheckGraphics',
+  'data': { 'slot': 'str', 'family': 'str', 'product': 'str' } }
+
+##
+# @SGICheckBoard:
+#
+# One board to check.
+#
+# @slot: the slot's name
+#
+# @product: the board's product name
+#
+# Since: 11.2
+##
+{ 'struct': 'SGICheckBoard',
+  'data': { 'slot': 'str', 'product': 'str' } }
+
+##
+# @SGIMachineProblemCode:
+#
+# Why a machine would not build.
+#
+# @unknown-machine: no such SGI machine type here
+#
+# @unknown-topology: the machine type does not build the topology, or
+#     needs one named
+#
+# @population: the topology, or the processor, is not fitted that way
+#
+# @processor: the topology does not take the processor
+#
+# @memory: a node board does not take that much memory
+#
+# @graphics-slot: no such graphics slot, not on this machine, given
+#     twice, or more pipes than the topology takes
+#
+# @graphics-board: the slot does not take the pipe
+#
+# @board-slot: no such board slot, not on this machine, or given
+#     twice
+#
+# @board: the slot does not take the board
+#
+# Since: 11.2
+##
+{ 'enum': 'SGIMachineProblemCode',
+  'data': ['unknown-machine', 'unknown-topology', 'population',
+           'processor', 'memory', 'graphics-slot', 'graphics-board',
+           'board-slot', 'board'] }
+
+##
+# @SGIMachineProblem:
+#
+# One reason a machine would not build.
+#
+# @code: the kind of problem
+#
+# @part: the value at fault: a machine, topology, processor or slot
+#     name, a population or a memory size
+#
+# @message: the problem in words
+#
+# Since: 11.2
+##
+{ 'struct': 'SGIMachineProblem',
+  'data': { 'code': 'SGIMachineProblemCode',
+            'part': 'str',
+            'message': 'str' } }
+
+##
+# @SGIMachineCheck:
+#
+# The result of @check-sgi-machine.
+#
+# @problems: every problem found; empty when the machine would build
+#
+# Since: 11.2
+##
+{ 'struct': 'SGIMachineCheck',
+  'data': { 'problems': ['SGIMachineProblem'] } }
+
+##
+# @check-sgi-machine:
+#
+# Say whether this emulator builds an SGI machine of these parts,
+# without building it.  It does not check that no node board controls
+# two graphics pipes, which QEMU refuses only at launch.
+#
+# @machine: the ``-M`` machine type
+#
+# @topology: its topology; the default one when absent
+#
+# @population: processors on each node board; the first the processor
+#     is fitted in when absent
+#
+# @processor: processor module; the default one when absent
+#
+# @memory-per-node-mib: memory of each node board; the default when
+#     absent
+#
+# @graphics: the graphics pipes fitted
+#
+# @boards: the other boards fitted
+#
+# Since: 11.2
+##
+{ 'command': 'check-sgi-machine',
+  'data': { 'machine': 'str',
+            '*topology': 'str',
+            '*population': ['uint32'],
+            '*processor': 'str',
+            '*memory-per-node-mib': 'uint32',
+            '*graphics': ['SGICheckGraphics'],
+            '*boards': ['SGICheckBoard'] },
+  'returns': 'SGIMachineCheck' }

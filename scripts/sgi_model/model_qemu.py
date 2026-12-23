@@ -1,15 +1,9 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Generate QEMU inputs from the implemented machine profiles.
+"""Generate hw/mips/sgi/catalogue from the implemented machine profiles.
 
-One export for every product: the compiled catalogue
-`hw/mips/sgi/sgi-machines.json` (format 4, `topologies` trimmed to
-the catalogue output rule plus the launcher-facing `offerings`
-list) and its manifest `sn-model.json`. QEMU parses the catalogue at
-build time into the types `qapi/sgi-machines.json` declares; nothing here
-renders C any more. `model_compile.compile_model` makes no per-product
-distinction, so there is one compile call here too, not one per machine
-name.
+QEMU embeds the files at build time and parses them into the types
+`qapi/sgi-machines.json` and `qapi/sgi-topologies.json` declare.
 """
 
 from __future__ import annotations
@@ -20,23 +14,19 @@ import pathlib
 
 from .model_compile import compile_model
 from .model_graphics import check_board_requirements, check_catalogue
-from .model_emit import default_topology, render_catalogue_json, render_manifest
+from .catalogue import CATALOGUE_DIR
+from .model_emit import default_topology, render_catalogue
 from .model_io import input_tree_digest, read_disk_cache, write_disk_cache
 from .model_shared import install_generated_outputs
 
 from .registry import (
     PRODUCTS_REQUIRING_EXPLICIT_TOPOLOGY, PRODUCT_MODELS, PRODUCT_NAMES,
-    REFERENCE_TOPOLOGIES,
 )
 from .model_validation import load_checked_system_models, discover_model_paths
-from .system_model import is_default_variant, model_variant
+from .system_model import is_default_variant
 
 _DEFAULT_LOAD_CHECKED = load_checked_system_models
 
-SN_MODEL_JSON = "hw/mips/sgi/sn-model.json"
-SGI_MACHINES_JSON = "hw/mips/sgi/sgi-machines.json"
-
-# The supported catalogue product names come from the local registry.
 _MACHINE_NAMES = PRODUCT_NAMES
 
 
@@ -84,7 +74,7 @@ def _check_unique_names(topologies: list[dict]) -> None:
 def _check_processor_ids(topologies: list[dict]) -> None:
     """Require one R16000 id to name one processor everywhere.
 
-    Offerings and launchers select a processor by its id, so two fitted
+    Launchers select a processor by its id, so two fitted
     processors that share an id must agree on every fact. Only the R16000
     is held to it so far: the Fuel's and the Origin 300's 500 MHz R14000
     share an id with different PRId revisions.
@@ -108,13 +98,6 @@ def _check_processor_ids(topologies: list[dict]) -> None:
                     f"'{topology['name']}')")
 
 
-def _model_key(path: pathlib.Path, model: dict) -> str:
-    """A resolved model's name in the manifest: its composition's, with
-    the board variant after it for a composition that declares several."""
-    variant = model_variant(model)
-    return path.stem if variant is None else f"{path.stem}/{variant}"
-
-
 def render_qemu_inputs(model_root: pathlib.Path, *,
                        machines: tuple[str, ...] = _MACHINE_NAMES) -> dict[str, str]:
     """Render the complete catalogue export for the selected machines,
@@ -128,34 +111,21 @@ def render_qemu_inputs(model_root: pathlib.Path, *,
             and os.environ.get("SGI_MODEL_CACHE_DIR")):
         cache_key = input_tree_digest(model_root, extra=sorted(machines))
         cached = read_disk_cache("qemu-inputs", cache_key)
-        if (isinstance(cached, dict) and SGI_MACHINES_JSON in cached
-                and SN_MODEL_JSON in cached):
-            return {
-                SGI_MACHINES_JSON: cached[SGI_MACHINES_JSON],
-                SN_MODEL_JSON: cached[SN_MODEL_JSON],
-            }
+        if isinstance(cached, dict):
+            return cached
     checked = load_checked_system_models(
         discover_model_paths(model_root), model_root=model_root)
 
     topologies = []
-    references = []
     machine_names: dict[str, str] = {}
-    source_models: dict[str, dict] = {}
-    for path, model in checked:
+    source_models: list[dict] = []
+    for _path, model in checked:
         machine = model["machine"]
-        if (path.stem in REFERENCE_TOPOLOGIES
-                and machine.get("model_role") == "reference"):
-            references.append({
-                "name": path.stem,
-                "product": path.stem.split("-")[0],
-                "display-name": machine["name"],
-                "description": machine.get("notes", ""),
-            })
         emulation = machine.get("emulation", {})
         machine_name = emulation.get("machine_name")
         if machine.get("model_role") != "emulation-target" or machine_name not in machines:
             continue
-        # A planned target compiles (its own golden proves it) but stays
+        # A planned target compiles but stays
         # out of the export until the emulator can build it; the catalogue
         # a QEMU tree adopts names only what that tree implements.
         if emulation.get("lifecycle") != "implemented":
@@ -163,7 +133,7 @@ def render_qemu_inputs(model_root: pathlib.Path, *,
         entry = compile_model(model)
         topologies.append(entry)
         machine_names[entry["name"]] = machine_name
-        source_models[_model_key(path, model)] = model
+        source_models.append(model)
 
     if not topologies:
         raise ValueError(f"no model profiles for QEMU machine selection: {sorted(machines)}")
@@ -173,23 +143,16 @@ def render_qemu_inputs(model_root: pathlib.Path, *,
                    if _path.stem == filename and is_default_variant(model))
         for name, filename in PRODUCT_MODELS.items()
     }
-    reference_models = {
-        path.stem: model for path, model in checked
-        if path.stem in REFERENCE_TOPOLOGIES
-        and model["machine"].get("model_role") == "reference"
-    }
     _check_default_topology(topologies, machine_names, product_models)
     _check_unique_names(topologies)
     _check_processor_ids(topologies)
     check_catalogue(topologies)
-    catalogue = render_catalogue_json(
-        list(source_models.values()), product_models=product_models,
-        references=references, compiled=topologies)
-    for topology in json.loads(catalogue)["topologies"]:
-        check_board_requirements(topology)
-    manifest_models = {**source_models, **reference_models}
-    manifest = render_manifest(manifest_models, {SGI_MACHINES_JSON: catalogue})
-    outputs = {SGI_MACHINES_JSON: catalogue, SN_MODEL_JSON: manifest}
+    outputs = render_catalogue(source_models, product_models=product_models,
+                               compiled=topologies)
+    for topology in topologies:
+        record = json.loads(
+            outputs[f"{CATALOGUE_DIR}/{topology['name']}.json"])
+        check_board_requirements(record["describe"])
     if cache_key is not None:
         write_disk_cache("qemu-inputs", cache_key, outputs)
     return outputs
@@ -197,26 +160,13 @@ def render_qemu_inputs(model_root: pathlib.Path, *,
 
 def generate_qemu_inputs(model_root: pathlib.Path, tree: pathlib.Path, *,
                          machines: tuple[str, ...] = _MACHINE_NAMES) -> list[pathlib.Path]:
-    """Install an explicit export, retaining unchanged file timestamps."""
+    """Install a complete export, retaining unchanged file timestamps, and
+    remove the file of a topology the models no longer have."""
     outputs = [(tree / path, text) for path, text in
                render_qemu_inputs(model_root, machines=machines).items()]
     install_generated_outputs(outputs)
-    return [path for path, _text in outputs]
-
-
-def install_qemu_inputs(model_root: pathlib.Path, tree: pathlib.Path, *,
-                        machines: tuple[str, ...] = _MACHINE_NAMES) -> list[pathlib.Path]:
-    """Adopt an export only into a consumer declaring the format-4 interface."""
-    contract = tree / "hw/mips/origami-model-formats.json"
-    try:
-        formats = json.loads(contract.read_text())
-    except (OSError, ValueError) as error:
-        raise ValueError(f"cannot read QEMU model format declarations: {contract}") from error
-    if not isinstance(formats, dict):
-        raise ValueError("QEMU model format declarations must be an object")
-    if type(formats.get("sgi-sn")) is not int or formats["sgi-sn"] != 4:
-        raise ValueError("QEMU does not accept the sgi-sn model at format 4")
-    unknown = set(machines) - set(_MACHINE_NAMES)
-    if unknown:
-        raise ValueError(f"unsupported QEMU machine '{sorted(unknown)[0]}'")
-    return generate_qemu_inputs(model_root, tree, machines=machines)
+    paths = [path for path, _text in outputs]
+    if set(machines) == set(_MACHINE_NAMES):
+        for stale in set((tree / CATALOGUE_DIR).glob("*.json")) - set(paths):
+            stale.unlink()
+    return paths

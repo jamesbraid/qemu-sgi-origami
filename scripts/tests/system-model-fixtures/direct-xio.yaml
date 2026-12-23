@@ -36,7 +36,6 @@ composition:
     provenance: derived
     sources: [Task 5 synthetic target fixture]
 machine:
-  name: Origin 200
   generation: SN0
   board_ip: IP29
   architecture_ip: IP27

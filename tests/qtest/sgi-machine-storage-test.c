@@ -7,6 +7,7 @@
  */
 #include "qemu/osdep.h"
 #include "libqtest.h"
+#include "sgi-configurations.h"
 #include "qobject/qdict.h"
 #include "qobject/qlist.h"
 #include "sgi-launch.h"
@@ -311,7 +312,7 @@ static void test_machine_help_lists_storage(void)
 }
 
 static QTestState *shared_none_qts;
-static QDict *shared_catalogue;
+static QDict *shared_description;
 static GHashTable *type_props_cache;
 
 static void props_table_free(gpointer p)
@@ -321,14 +322,14 @@ static void props_table_free(gpointer p)
     }
 }
 
-static QTestState *none_qts(QDict **catalogue)
+static QTestState *none_qts(QDict **description)
 {
     if (!shared_none_qts) {
         shared_none_qts = qtest_init("-M none");
-        shared_catalogue = qtest_qmp(shared_none_qts,
+        shared_description = qtest_qmp(shared_none_qts,
                                      "{'execute': 'query-sgi-machines'}");
     }
-    *catalogue = qdict_get_qdict(shared_catalogue, "return");
+    *description = qdict_get_qdict(shared_description, "return");
     return shared_none_qts;
 }
 
@@ -373,13 +374,7 @@ static char *property_type(QTestState *qts, const char *type,
     return props ? g_strdup(g_hash_table_lookup(props, name)) : NULL;
 }
 
-/* Whether @type is in this build: no Altix model without the Rust part. */
-static bool type_built(QTestState *qts, const char *type)
-{
-    return cached_type_props(qts, type) != NULL;
-}
-
-static QDict *setting_definition(QList *definitions, const char *name)
+static QDict *property_definition(QList *definitions, const char *name)
 {
     const QListEntry *entry;
 
@@ -390,30 +385,29 @@ static QDict *setting_definition(QList *definitions, const char *name)
             return definition;
         }
     }
-    g_error("no setting definition named %s", name);
+    g_error("no property definition named %s", name);
 }
 
 /*
- * Every serial line of the offering that names the setting binds through
- * a property the machine type has, and at least one line names it. Before
- * l1-controller every such line had one; now only the firmware L1's own
- * console lines (named l1*), its l1-board and its l1-cable lines have none.
+ * Every serial line of @topology that property @setting turns on binds
+ * through a property the machine type has, and at least one line names it.
+ * Only the firmware L1's own console lines (named l1*), its l1-board and
+ * its l1-cable lines have none.
  */
-static void check_serial_line_properties(QTestState *qts, QDict *offering,
+static void check_serial_line_properties(QTestState *qts, QDict *topology,
                                          const char *setting,
                                          const char *machine)
 {
     const QListEntry *line;
     unsigned int lines = 0;
 
-    QLIST_FOREACH_ENTRY(qdict_get_qlist(offering, "serial-lines"), line) {
+    QLIST_FOREACH_ENTRY(qdict_get_qlist(topology, "serial-lines"), line) {
         QDict *l = qobject_to(QDict, qlist_entry_obj(line));
         g_autofree char *found = NULL;
         const char *property;
         g_autofree char *base = NULL;
 
-        if (!qdict_haskey(l, "setting") ||
-            !g_str_equal(qdict_get_str(l, "setting"), setting)) {
+        if (g_strcmp0(qdict_get_try_str(l, "setting"), setting)) {
             continue;
         }
         if (!qdict_haskey(l, "property")) {
@@ -431,8 +425,8 @@ static void check_serial_line_properties(QTestState *qts, QDict *offering,
         base = g_strndup(property, strcspn(property, "."));
         found = property_type(qts, machine, base);
         if (!found) {
-            g_error("%s: line %s of setting %s names property %s, which %s "
-                    "lacks", qdict_get_str(offering, "id"),
+            g_error("%s: line %s of %s names property %s, which %s lacks",
+                    qdict_get_str(topology, "name"),
                     qdict_get_str(l, "name"), setting, property, machine);
         }
         lines++;
@@ -441,95 +435,103 @@ static void check_serial_line_properties(QTestState *qts, QDict *offering,
 }
 
 /*
- * Every setting an offering lists names a property that exists on the
- * machine type, the global device type or the processor part's CPU type,
- * with a QOM type its kind and form can set, so a launcher can take the
- * list instead of keeping its own.
+ * Every property in @uses exists on the machine type, the global device type
+ * or the processor part's CPU type, with a QOM type its kind and form can
+ * set, so a launcher can take the list instead of keeping its own.
  */
-static void test_settings_name_properties(void)
+static unsigned int check_properties(QTestState *qts, QList *definitions,
+                                     QDict *topology, const char *machine,
+                                     const char *cpu_type, QList *uses)
 {
-    QDict *catalogue;
-    QTestState *qts = none_qts(&catalogue);
-    QList *definitions = qdict_get_qlist(catalogue, "setting-definitions");
-    const QListEntry *entry, *item;
+    unsigned int checked = 0;
+    const QListEntry *item;
+
+    QLIST_FOREACH_ENTRY(uses, item) {
+        QDict *use = qobject_to(QDict, qlist_entry_obj(item));
+        const char *name = qdict_get_str(use, "name");
+        QDict *definition = property_definition(definitions, name);
+        QDict *target = qdict_get_qdict(definition, "target");
+        const char *kind = qdict_get_str(definition, "kind");
+        const char *where = qdict_get_str(target, "kind");
+        g_autofree char *cpu = NULL;
+        g_autofree char *cpu_property = NULL;
+        g_autofree char *found = NULL;
+        const char *form, *property, *type;
+
+        checked++;
+        if (g_str_equal(where, "serial-lines")) {
+            /* Each line names its own property; the target carries none. */
+            g_assert_false(qdict_haskey(target, "property"));
+            g_assert_false(qdict_haskey(target, "form"));
+            check_serial_line_properties(qts, topology, name, machine);
+            continue;
+        }
+        form = qdict_get_str(target, "form");
+        property = qdict_get_str(target, "property");
+        if (g_str_equal(where, "cpu")) {
+            /* One prid and one fpu-id; the part names the property. */
+            g_autofree char *lower = g_ascii_strdown(cpu_type, -1);
+
+            cpu = g_strdup_printf("%s-mips64-cpu", cpu_type);
+            cpu_property = g_strdup_printf("%s-%s", lower, property);
+            property = cpu_property;
+            type = cpu;
+        } else if (g_str_equal(where, "global")) {
+            type = qdict_get_str(target, "device");
+        } else {
+            type = machine;
+        }
+        /* A default says how well it is known, and only a default. */
+        g_assert_cmpint(qdict_haskey(use, "default"), ==,
+                        qdict_haskey(use, "default-provenance"));
+        found = property_type(qts, type, property);
+        if (!found) {
+            g_error("%s lists %s, whose property %s %s lacks",
+                    qdict_get_str(topology, "name"), name, property, type);
+        }
+        if (!g_str_equal(form, "plain")) {
+            g_assert_true(g_str_equal(found, "strList") ||
+                          g_str_equal(found, "list"));
+        } else if (g_str_equal(kind, "integer")) {
+            g_assert_true(g_str_has_prefix(found, "uint"));
+        } else if (g_str_equal(kind, "boolean")) {
+            g_assert_cmpstr(found, ==, "bool");
+        } else {
+            g_assert_true(g_str_has_prefix(found, "str"));
+        }
+    }
+    return checked;
+}
+
+static void test_described_properties_exist(void)
+{
+    QDict *description;
+    QTestState *qts = none_qts(&description);
+    QList *definitions = qdict_get_qlist(description, "properties");
+    const QListEntry *m, *t, *p;
     unsigned int checked = 0;
 
-    QLIST_FOREACH_ENTRY(qdict_get_qlist(catalogue, "offerings"), entry) {
-        QDict *offering = qobject_to(QDict, qlist_entry_obj(entry));
-        const char *part = qdict_get_str(qdict_get_qdict(offering,
-                                                         "processor"), "part");
-        g_autofree char *machine = g_strdup_printf(
-            "%s-machine", qdict_get_str(offering, "product"));
-        g_autofree char *cpu = g_strdup_printf(
-            "%s-mips64-cpu", qdict_get_str(offering, "default-cpu-model"));
+    QLIST_FOREACH_ENTRY(qdict_get_qlist(description, "machines"), m) {
+        QDict *machine = qobject_to(QDict, qlist_entry_obj(m));
+        g_autofree char *type = g_strdup_printf(
+            "%s-machine", qdict_get_str(machine, "name"));
 
-        /* Another target's machine does not exist in this binary. */
-        if (!g_str_equal(qdict_get_str(offering, "target"), "mips64")) {
-            continue;
-        }
+        QLIST_FOREACH_ENTRY(qdict_get_qlist(machine, "topologies"), t) {
+            QDict *topology = qobject_to(QDict, qlist_entry_obj(t));
 
-        if (!type_built(qts, machine)) {
-            continue;
-        }
-        QLIST_FOREACH_ENTRY(qdict_get_qlist(offering, "settings"), item) {
-            QDict *setting = qobject_to(QDict, qlist_entry_obj(item));
-            const char *name = qdict_get_str(setting, "name");
-            QDict *definition = setting_definition(definitions, name);
-            QDict *target = qdict_get_qdict(definition, "target");
-            const char *kind = qdict_get_str(definition, "kind");
-            const char *where = qdict_get_str(target, "kind");
-            const char *form;
-            const char *property;
-            g_autofree char *cpu_property = NULL;
-            g_autofree char *found = NULL;
-            const char *type;
+            checked += check_properties(qts, definitions, topology, type, NULL,
+                                        qdict_get_qlist(topology,
+                                                        "properties"));
+            QLIST_FOREACH_ENTRY(qdict_get_qlist(topology, "processors"), p) {
+                QDict *processor = qobject_to(QDict, qlist_entry_obj(p));
 
-            if (g_str_equal(where, "serial-lines")) {
-                /*
-                 * The setting backs serial lines, each of which names its
-                 * own property; the target carries none.
-                 */
-                g_assert_false(qdict_haskey(target, "property"));
-                g_assert_false(qdict_haskey(target, "form"));
-                check_serial_line_properties(qts, offering, name, machine);
-                checked++;
-                continue;
+                if (qdict_haskey(processor, "properties")) {
+                    checked += check_properties(
+                        qts, definitions, topology, type,
+                        qdict_get_str(processor, "cpu-type"),
+                        qdict_get_qlist(processor, "properties"));
+                }
             }
-            form = qdict_get_str(target, "form");
-            property = qdict_get_str(target, "property");
-            if (g_str_equal(where, "cpu")) {
-                /* One prid and one fpu-id; the part names the property. */
-                g_autofree char *lower = g_ascii_strdown(part, -1);
-
-                cpu_property = g_strdup_printf("%s-%s", lower, property);
-                property = cpu_property;
-                type = cpu;
-            } else if (g_str_equal(where, "global")) {
-                type = qdict_get_str(target, "device");
-            } else {
-                type = machine;
-            }
-            /* A default says how well it is known, and only a default. */
-            g_assert_cmpint(qdict_haskey(setting, "default"), ==,
-                            qdict_haskey(setting, "default-provenance"));
-            found = property_type(qts, type, property);
-            if (!found) {
-                g_error("%s lists setting %s, whose property %s %s lacks",
-                        qdict_get_str(offering, "id"), name, property, type);
-            }
-            if (!g_str_equal(form, "plain")) {
-                g_assert_true(g_str_equal(found, "strList") ||
-                              g_str_equal(found, "list"));
-            } else if (g_str_equal(kind, "integer")) {
-                g_assert_true(g_str_has_prefix(found, "uint"));
-            } else if (g_str_equal(kind, "boolean")) {
-                g_assert_cmpstr(found, ==, "bool");
-            } else {
-                g_assert_true(g_str_equal(found, "str") ||
-                              g_str_equal(found, "string") ||
-                              g_str_has_prefix(found, "str"));
-            }
-            checked++;
         }
     }
     g_assert_cmpuint(checked, >, 0);
@@ -538,12 +540,13 @@ static void test_settings_name_properties(void)
 /* A family's gpu-property is a bool on the family's device. */
 static void test_gpu_properties_exist(void)
 {
-    QDict *catalogue;
-    QTestState *qts = none_qts(&catalogue);
+    QDict *description;
+    QTestState *qts = none_qts(&description);
+    g_autoptr(QList) topologies = sgi_described_topologies(description);
     const QListEntry *t, *s, *f;
     unsigned int boards = 0;
 
-    QLIST_FOREACH_ENTRY(qdict_get_qlist(catalogue, "topologies"), t) {
+    QLIST_FOREACH_ENTRY(topologies, t) {
         QDict *graphics = qdict_get_qdict(
             qobject_to(QDict, qlist_entry_obj(t)), "graphics");
 
@@ -1155,8 +1158,8 @@ int main(int argc, char **argv)
                    test_sn0_node_flash_refusals);
     qtest_add_func("/sgi-machine-storage/machine-help",
                    test_machine_help_lists_storage);
-    qtest_add_func("/sgi-machine-storage/settings-name-properties",
-                   test_settings_name_properties);
+    qtest_add_func("/sgi-machine-storage/described-properties-exist",
+                   test_described_properties_exist);
     qtest_add_func("/sgi-machine-storage/gpu-properties-exist",
                    test_gpu_properties_exist);
     qtest_add_func("/sgi-machine-storage/shared-node-refused",
@@ -1194,8 +1197,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-machine-storage/expansion-flash/refusals",
                    test_expansion_flash_refusals);
     ret = g_test_run();
-    if (shared_catalogue) {
-        qobject_unref(shared_catalogue);
+    if (shared_description) {
+        qobject_unref(shared_description);
     }
     if (shared_none_qts) {
         qtest_quit(shared_none_qts);

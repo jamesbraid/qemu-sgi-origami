@@ -2147,6 +2147,7 @@ class NeedsBuild(unittest.TestCase):
                      'scripts/ci/sgi-check',
                      'scripts/rust/build_staticlib.sh',
                      'scripts/sgi-machines-embed.py',
+                     'scripts/sgi_model/catalogue.py',
                      'docs/meson.build',
                      'hw/mips/sgi/ip27.c',
                      'rust/sgi-gpu/src/lib.rs',

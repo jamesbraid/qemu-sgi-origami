@@ -7,8 +7,8 @@ This license applies to the original machine model YAML files,
 system-model.schema.json, and the reference registry references.yaml and
 references.schema.json in this directory, and to the SGI model generator
 and its tests in scripts/sgi-model.py, scripts/sgi_model/, and
-scripts/tests/test_sgi_model_*.py. It also applies to the generated catalogue
-outputs hw/mips/sgi/sgi-machines.json and hw/mips/sgi/sn-model.json.
+scripts/tests/test_sgi_model_*.py. It also applies to the generated files in
+hw/mips/sgi/catalogue/.
 
 Redistribution and use in source and binary forms, with or without
 modification, are permitted provided that the following conditions are met:

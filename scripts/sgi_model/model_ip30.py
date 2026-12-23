@@ -11,6 +11,10 @@ from .model_shared import _integer, _required, _validate_integer, num
 R12000_CONFIG_BE = 1 << 15
 R12000_CONFIG_SS_SHIFT = 16
 R12000_CONFIG_SB = 1 << 13
+# The candidate part's array (docs/system/mips/sgi/ip30.rst, Boot flash
+# wiring); the fitted part is unknown.
+_BOOT_FLASH_BYTES = 1024 * 1024
+
 BOARD_ROLES = ("processor", "system-board", "frontplane", "power-supply")
 # Bank capacities a HEART descriptor's size field can name, 32 MiB units
 # up to 2 GiB, that a matched DIMM pair makes: two 32 MB DIMMs at least.
@@ -195,7 +199,7 @@ def compile_heart_node(model, components, entry):
         "banks_descending": descending,
         "flash": {
             "kind": "OPERATOR_PROM",
-            "size": model["machine"]["harness"]["firmware_bytes"],
+            "size": _BOOT_FLASH_BYTES,
             "select": wiring["select"], "strap": wiring["strap"],
         },
         "slave_role": False,

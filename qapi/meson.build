@@ -69,6 +69,7 @@ if have_system
     'misc-i386',
     'misc-mips',
     'sgi-machines',
+    'sgi-topologies',
     'tpm',
     'uefi',
   ]

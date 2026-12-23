@@ -2747,16 +2747,13 @@
         "memory_fill": "dimm-pairs"
       },
       "firmware_payload": {
-        "argument": "-bios",
         "notes": "The Origin 300's stock IP35 PROM 6.210 payload and views, carried by each C-brick's node; the Origin 3200 inventory reports the same PROM revision. Emulator compatibility policy; no fitted flash part or physical reset decoder is claimed.",
-        "path": "firmware/6.5.30/ip35prom.payload.bin",
         "provenance": "derived",
         "read_only": true,
         "second_selection": {
           "address": "0x100_1a000000",
           "size": "0x0080_0000"
         },
-        "sha256": "554924380189a03a512156af2faa38344902f251b49fd5c80c253c23ecaff27b",
         "size": "0x1686a8",
         "sources": [
           "qemu:docs/system/mips/sgi/prom-image.rst#sgi-prom-image-carrier",
@@ -2910,15 +2907,6 @@
           ]
         }
       },
-      "l2_controller": {
-        "default": "on",
-        "provenance": "measured-on-our-model",
-        "rating": "approximated",
-        "reason": "Starting the L2 is a launch choice backed by model runs, not a hardware fact. The L2 is the shipped firmware under qemu-ppc behind a model L1 that drops L2-originated requests. The PROM booted with it on this topology, and IRIX booted too.",
-        "sources": [
-          "qemu:docs/system/mips/sgi/hardware/l1-l2-link.rst"
-        ]
-      },
       "lifecycle": "implemented",
       "machine_name": "origin3000",
       "profile": "origin3400",
@@ -2976,7 +2964,6 @@
     "generation": "SN1",
     "kernel_ip": "IP27",
     "model_role": "emulation-target",
-    "name": "Origin 3400",
     "notes": "An Origin 3400 of 16 processors drawn with one R-brick, as the technical configuration guide's 8- to 16-processor interconnect draws it: four four-processor C-bricks on router ports 2 to 5 and an I-brick on the first C-brick's XIO (II) connector at its XBridge port A. The bundles ship a second R-brick, which this composition does not show. The R-brick presents all eight ports: an Origin 3400 R-brick ships with two of them switched off, and which two and how is not established by any source this tree cites. The rack's L2 controller, which the guide requires beside an R-brick, is not modelled, nor is the R-brick's USB hub traffic to the C-brick L1s; running without them is a stated limitation, not a claim that the hardware does. Each C-brick is fitted as the Origin 3200's is, four 400 MHz R12000s with 8 MB secondary caches and 4096 MB in eight 512 MB banks; the bundles ship C-bricks without memory, so the memory is a model choice. The router answers the model's synthetic diagnostics, which no hardware record settles.",
     "processor_options": [
       {

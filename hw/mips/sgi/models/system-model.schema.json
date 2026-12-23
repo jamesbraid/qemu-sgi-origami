@@ -10,31 +10,6 @@
   "allOf": [
     {
       "if": {
-        "required": ["composition"],
-        "properties": { "composition": {
-          "required": ["variant"],
-          "properties": { "variant": { "properties": { "default": { "const": false } } } }
-        } }
-      },
-      "then": {
-        "properties": { "machine": { "properties": { "harness": {
-          "not": { "anyOf": [
-            { "required": ["prom_dialogue"] },
-            { "required": ["netboot_adapter"] }, { "required": ["default_topology"] },
-            { "required": ["supported_guests"] }, { "required": ["install_media"] }
-          ] },
-          "description": "A board variant other than the default takes the product's harness facts from the default variant and repeats none of them."
-        } } } }
-      },
-      "else": {
-        "properties": { "machine": { "properties": { "harness": { "required": [
-          "prom_dialogue", "netboot_adapter", "default_topology",
-          "supported_guests", "install_media"
-        ] } } } }
-      }
-    },
-    {
-      "if": {
         "required": ["machine"],
         "properties": {
           "machine": {
@@ -115,15 +90,9 @@
             "product": { "enum": ["origin350-ip53", "origin350-ip59", "onyx4", "onyx4-g2", "onyx350-ip53", "onyx350-ip59", "tezro-one-processor", "tezro-ip53", "tezro-ip59", "tezro-rack-ip53", "tezro-rack-ip59"] }
           } },
           "machine": {
-            "required": ["generation", "harness", "emulation"],
+            "required": ["generation", "emulation"],
             "properties": {
               "generation": { "const": "SN1" },
-              "harness": { "required": ["launch_recipe"], "properties": {
-                "launch_recipe": { "const": "ip53-discovery" },
-                "requires_per_node_flash": { "type": "boolean" },
-                "has_managed_boot_flash": { "type": "boolean" },
-                "operator_firmware": { "type": "boolean" }
-              } },
               "emulation": {
                 "required": ["machine_name", "pic_profiles", "ip53_runtime"],
                 "properties": {
@@ -146,23 +115,14 @@
             "processor_reset_mode": {
               "type": "integer", "minimum": 0, "maximum": 4294967295
             }
-          } },
-          "harness": { "required": [
-            "launch_recipe", "requires_per_node_flash",
-            "has_managed_boot_flash", "operator_firmware"
-          ] }
+          } }
         } } }
       },
       "else": {
         "properties": { "machine": { "properties": {
           "firmware_config": { "properties": {
             "processor_reset_mode": { "$ref": "#/$defs/r10000-reset-mode" }
-          } },
-          "harness": { "not": { "anyOf": [
-            { "required": ["requires_per_node_flash"] },
-            { "required": ["has_managed_boot_flash"] },
-            { "required": ["operator_firmware"] }
-          ] } }
+          } }
         } } }
       }
     },
@@ -210,7 +170,7 @@
 
     "machine": {
       "type": "object",
-      "required": ["name", "generation", "board_ip", "architecture_ip", "kernel_ip", "model_role"],
+      "required": ["generation", "board_ip", "architecture_ip", "kernel_ip", "model_role"],
       "additionalProperties": false,
       "allOf": [
         {
@@ -223,7 +183,6 @@
         }
       ],
       "properties": {
-        "name": { "type": "string", "description": "Canonical machine name in prose, e.g. 'Origin 200'." },
         "generation": { "enum": ["SN0", "SN1", "IP30", "IP32", "IA64", "JAZZ", "IP20", "IP12"] },
         "board_ip": { "type": "string", "description": "Physical module IP number, e.g. IP29." },
         "architecture_ip": { "type": "string", "description": "Platform family IP number, e.g. IP27." },
@@ -303,7 +262,6 @@
               "clock_mhz": { "type": "integer", "minimum": 1 },
               "cache_mib": { "type": "integer", "minimum": 1 },
               "processors_per_node": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "integer", "minimum": 1 } },
-              "bare_id": { "const": true, "description": "The offering of this module keeps its id without the processor suffix, which the product's cpu_selection default asked for with id_suffix: none." },
               "processor_identification": { "$ref": "#/$defs/address", "description": "The PRId of the board's part, for a board whose part differs from another's at the same clock and cache." },
               "board_id_word": { "type": "integer", "minimum": 0, "description": "The Bedrock board identity response a node reports with this module, for a C-brick whose PIMM sets it." },
               "cpu_mode_word": { "$ref": "#/$defs/address", "description": "The flash configuration word the PROM table holds for this module's clock, whose low 25 bits are its reset word." },
@@ -528,21 +486,16 @@
               }
             },
             "machine_name": { "type": "string", "description": "The -M name." },
-            "product_name": { "type": "string", "minLength": 1, "description": "The product's name for a person, such as O2+." },
-            "parts": { "type": "object", "minProperties": 1, "additionalProperties": { "$ref": "#/$defs/identifier" }, "description": "The component that fills each board slot a preset names (system-board, graphics), by component id. A product that carries it is a preset in the catalogue: its default offering lists these as default-parts." },
             "display_description": { "type": "string", "description": "The product description exposed by the emulator." },
             "profile": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$", "description": "Stable emulated population profile within this machine." },
             "lifecycle": { "enum": ["implemented", "planned"], "description": "Whether this whole machine target is compiled into the emulator or remains a design projection. Component-level implementation inventory does not belong here." },
             "firmware_payload": {
               "type": "object",
-              "required": ["argument", "path", "size", "sha256", "read_only", "views", "provenance", "sources", "notes"],
+              "required": ["size", "read_only", "views", "provenance", "sources", "notes"],
               "additionalProperties": false,
               "description": "Required operator-supplied firmware and its emulator mappings. This records compatibility policy, not a physical storage device or decoder.",
               "properties": {
-                "argument": { "const": "-bios" },
-                "path": { "type": "string", "minLength": 1, "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$)).+$", "description": "Path relative to the configured asset root." },
                 "size": { "$ref": "#/$defs/address" },
-                "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
                 "read_only": { "const": true },
                 "views": {
                   "type": "array",
@@ -854,19 +807,6 @@
                 }
               }
             },
-            "l2_controller": {
-              "type": "object",
-              "required": ["default", "rating", "reason", "provenance", "sources"],
-              "additionalProperties": false,
-              "description": "The default of the l2-controller setting for an Origin 3000 topology whose C-brick L1s have rack-L2 link lines. Authoring it makes every such line name the setting and the offerings list it with this default; a topology that omits it lists the setting only on a routerless rack, off, so every rack with L1 links authors it. The rating is the manual page's word for the default as a launch choice; a default that rests on model runs is an approximation.",
-              "properties": {
-                "default": { "enum": ["on", "off"] },
-                "rating": { "enum": ["established", "inferred", "approximated"] },
-                "reason": { "type": "string", "minLength": 1 },
-                "provenance": { "$ref": "#/$defs/fact-provenance" },
-                "sources": { "$ref": "#/$defs/sources" }
-              }
-            },
             "initially_operational_crossbow_links": {
               "type": "array",
               "description": "Per-Crossbow static emulator startup health. Each listed widget begins operational. Machine launch and whole-machine reset reapply this policy. Migration restores runtime link state and does not reapply it. Physical attachment is derived separately and does not by itself make a link operational. This policy does not model hardware link training, predict a physical training outcome, or establish diagnostic acceptance. The compiler requires every listed widget to be physically attached in the selected composition.",
@@ -914,73 +854,6 @@
                 }
               }
             }
-          }
-        },
-        "harness": {
-          "type": "object",
-          "required": ["console", "default_cpu_model"],
-          "additionalProperties": false,
-          "description": "Launch metadata emitted into the compiled catalogue: console dialogue, supported guests and accepted launch options. These are harness choices, not hardware claims, so provenance and sources are optional here; a value that states a hardware fact may cite one.",
-          "properties": {
-            "firmware_bytes": { "type": "integer", "minimum": 1 },
-            "default_cpu_model": { "type": "string", "minLength": 1, "description": "The -cpu argument a launcher passes when none is given, e.g. R10000." },
-            "smdk": { "$ref": "#/$defs/smdk-recipe" },
-            "launch_recipe": { "enum": ["ip53-discovery", "ip32", "ia64", "jazz", "ip20", "ip12"], "description": "Optional offering launch preparation. Emitted only when authored." },
-            "requires_per_node_flash": { "type": "boolean", "description": "Whether this product requires a separate boot flash for each node." },
-            "has_managed_boot_flash": { "type": "boolean", "description": "Whether the launcher manages a boot-flash payload for this product." },
-            "operator_firmware": { "type": "boolean", "description": "Whether this profile uses caller-selected firmware as an operator input." },
-            "console_records": {
-              "type": "array", "minItems": 1,
-              "description": "Explicit IP53 console endpoints, filtered by selected node population.",
-              "items": { "type": "object", "additionalProperties": false,
-                "required": ["kind", "node_id", "argument"],
-                "properties": {
-                  "kind": { "enum": ["console", "second-port", "system-controller", "junk-uart"] },
-                  "node_id": { "$ref": "#/$defs/identifier" },
-                  "argument": { "type": "string", "pattern": "^-serial chardev:[a-z][a-z0-9_-]*$" },
-                  "launcher_name": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" }
-                }
-              }
-            },
-            "console": { "enum": ["ioc3-serial-a", "l1-uart", "ip53-ioc4", "mace-serial-a", "scc-serial", "display"], "description": "Where the stock PROM's own command monitor and dialogue appear: a serial port, or display for a machine that draws them on its video." },
-            "ioc3_serial_ports": {
-              "type": "array",
-              "uniqueItems": true,
-              "items": { "enum": ["ioc3-serial-a", "ioc3-serial-b"] },
-              "description": "IOC3 serial ports an IP35 launch places after the L1 line, in the machine's serial-line order. Omitted means only the console port when that is IOC3 serial A."
-            },
-            "prom_dialogue": { "enum": ["ip27-menu", "ip35-l1-prompt", "efi-shell", "arc-menu", "none"], "description": "Which stock-firmware dialogue a launcher drives: the IP27 command monitor, the IP35 L1 system controller's prompt in front of it, the IA-64 PROM's EFI shell and then the boot loader on the disk, or the ARC firmware's boot menu, which a Jazz machine draws on its display." },
-            "netboot_adapter": { "type": "string", "minLength": 1, "description": "Adapter kind the stock PROM's netboot command has been confirmed to drive." },
-            "default_topology": { "type": "string", "minLength": 1, "description": "Stable harness label for this product's one wiring shape today; not a selectable property." },
-            "timekeeper_nvram": { "type": "boolean", "description": "Whether the selected board exposes a Timekeeper NVRAM store. Omitted means the documented base I/O board default applies." },
-            "needs_debug_leds_off": { "type": "boolean", "description": "True when a launch with no -display needs debug-leds=off, since the firmware's indicator-code display has nothing to show them on. Independent of has_synthesized_firmware_toggle." },
-            "identity_inputs": {
-              "type": "array",
-              "uniqueItems": true,
-              "items": { "type": "string", "minLength": 1 },
-              "description": "Optional identity inputs this product accepts (EEPROMs, system-controller switches, a brick serial). Omitted or empty means none."
-            },
-            "identity_record_slots": {
-              "type": "array",
-              "uniqueItems": true,
-              "items": { "type": "string", "minLength": 1 },
-              "description": "Board positions per node whose L1 can receive chassis and board EEPROM records, in component-index order. Required when identity_inputs names either EEPROM kind."
-            },
-            "supported_guests": {
-              "type": "array",
-              "uniqueItems": true,
-              "items": { "type": "string", "minLength": 1 },
-              "description": "Guests the harness's own run commands support on this product today."
-            },
-            "install_media": {
-              "type": "array",
-              "minItems": 0,
-              "uniqueItems": true,
-              "items": { "type": "string", "minLength": 1 },
-              "description": "Install media kinds the harness drives for this product today."
-            },
-            "provenance": { "$ref": "#/$defs/fact-provenance" },
-            "sources": { "$ref": "#/$defs/sources" }
           }
         },
         "notes": { "type": "string" }
@@ -1745,47 +1618,6 @@
       }
     },
 
-    "smdk-recipe": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "package_path",
-        "tftp_mode",
-        "diagnostic_mac_bootarg",
-        "requires_boot_flash",
-        "requires_network_identity",
-        "discovery_prerequisites"
-      ],
-      "properties": {
-        "package_path": {
-          "type": "string",
-          "minLength": 1
-        },
-        "tftp_mode": {
-          "enum": [
-            "fixed",
-            "requested"
-          ]
-        },
-        "diagnostic_mac_bootarg": {
-          "type": "boolean"
-        },
-        "requires_boot_flash": {
-          "type": "boolean"
-        },
-        "requires_network_identity": {
-          "type": "boolean"
-        },
-        "discovery_prerequisites": {
-          "type": "array",
-          "uniqueItems": true,
-          "items": {
-            "type": "string",
-            "minLength": 1
-          }
-        }
-      }
-    },
 
     "initialization-input": {
       "type": "object",

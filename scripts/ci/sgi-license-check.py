@@ -84,9 +84,8 @@ UPSTREAM_FILES = {
 # recorded data: a comment would break the parser or the recorded hash.
 NO_COMMENT_EXTENSIONS = {'.json', '.sha256'}
 NO_COMMENT_FILES = {
-    # Licence text, and a one-line expected output compared byte for byte.
+    # Licence text.
     'hw/mips/sgi/models/LICENSE',
-    'scripts/tests/system-model-fixtures/format2/origin2000/refused.txt',
 }
 
 SPDX = re.compile(r'SPDX-License-Identifier:\s*([^\s*]+)')

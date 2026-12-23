@@ -87,34 +87,37 @@ void sgi_storage_class_add_property(ObjectClass *oc, size_t offset,
     object_class_property_set_description(oc, name, description);
 }
 
+void sgi_storage_class_add_machine(ObjectClass *oc, size_t offset,
+                                   const char *machine)
+{
+    for (const SGITopologyEntry *t = sgi_topology_entries(); t->name; t++) {
+        if (!g_str_equal(t->machine, machine)) {
+            continue;
+        }
+        for (const char *const *name = t->stores; *name; name++) {
+            if (!object_class_property_find(oc, *name)) {
+                sgi_storage_class_add_property(oc, offset, *name);
+            }
+        }
+    }
+}
+
 const char *sgi_storage_node(GHashTable *bindings, const char *name)
 {
     return bindings ? g_hash_table_lookup(bindings, name) : NULL;
 }
 
-/* @product's storage item @name for the configuration @t builds, or NULL. */
-static const SGIModelStorageItem *sgi_storage_item(const char *product,
-                                                   const SGIModelTopology *t,
-                                                   const char *name)
+/* Store @name of the configuration @t builds, or NULL. */
+static const SGIStore *sgi_storage_item(const SGIModelTopology *t,
+                                        const char *name)
 {
     size_t nodes = QAPI_LIST_LENGTH(t->nodes);
-    const SGIModelOfferingList *entry;
+    const SGIStoreList *item = sgi_topology_describe(t->name)->stores;
 
-    for (entry = sgi_model_partial_offerings(); entry; entry = entry->next) {
-        const SGIModelOffering *offering = entry->value;
-        const SGIModelStorageItemList *item;
-
-        if (!g_str_equal(offering->product, product) ||
-            !g_str_equal(offering->topology, t->name) ||
-            offering->nodes != nodes) {
-            continue;
+    for (; item; item = item->next) {
+        if (g_str_equal(item->value->name, name)) {
+            return item->value->min_nodes <= nodes ? item->value : NULL;
         }
-        for (item = offering->storage; item; item = item->next) {
-            if (g_str_equal(item->value->name, name)) {
-                return item->value;
-            }
-        }
-        return NULL;
     }
     return NULL;
 }
@@ -143,8 +146,7 @@ static gint sgi_storage_compare_names(gconstpointer a, gconstpointer b)
 }
 
 bool sgi_storage_check(GHashTable *bindings, const char *machine,
-                       const char *product, const SGIModelTopology *t,
-                       Error **errp)
+                       const SGIModelTopology *t, Error **errp)
 {
     g_autoptr(GHashTable) claimed = NULL;
     g_autoptr(GPtrArray) names = NULL;
@@ -166,7 +168,7 @@ bool sgi_storage_check(GHashTable *bindings, const char *machine,
     for (i = 0; i < names->len; i++) {
         const char *name = g_ptr_array_index(names, i);
         const char *node = g_hash_table_lookup(bindings, name);
-        const SGIModelStorageItem *item = sgi_storage_item(product, t, name);
+        const SGIStore *item = sgi_storage_item(t, name);
         bool clock = g_str_has_suffix(name, "-clock");
         const char *other;
         BlockDriverState *bs;

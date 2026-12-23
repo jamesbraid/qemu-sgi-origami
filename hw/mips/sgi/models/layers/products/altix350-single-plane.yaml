@@ -36,7 +36,6 @@ layer:
         provenance: vendor-document
         sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
     machine:
-      name: Altix 350 single plane
       model_role: emulation-target
       notes: >-
         The router connectors A to H go to modules 5 to 12 on their NUMAlink 1, and
@@ -51,10 +50,7 @@ layer:
         profile: serial
         emulator_constraints: {accepted_bank_sizes_mib: [2048]}
         firmware_payload:
-          argument: -bios
-          path: firmware/snprom-10.54/shub1snprom.bin
           size: '0x600000'
-          sha256: 51ccf9ad830b85ee6c88d6d73d2512322a86454e63db51c57454679283a34617
           read_only: true
           views:
           - {name: reset-window, address: '0xffa00000', payload_offset: '0x0', size: '0x600000'}
@@ -131,15 +127,6 @@ layer:
           - component: r1-router
             serial: "0x51454d555200"
             reason: Synthetic router identity R0, carrying the "QEMU" marker; not hardware evidence.
-      harness:
-        console: l1-uart
-        launch_recipe: ia64
-        prom_dialogue: efi-shell
-        default_cpu_model: madison-1600-3m
-        netboot_adapter: none
-        default_topology: altix350
-        supported_guests: []
-        install_media: [disk-image]
     buses:
       - id: cable-m01-0-m05-0
         name: NUMAlink cable, m01 port 0 to m05 port 0

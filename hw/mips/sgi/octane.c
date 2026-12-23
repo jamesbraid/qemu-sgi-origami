@@ -55,6 +55,7 @@
 #include "hw/mips/sgi/sgi-graphics.h"
 #include "hw/mips/sgi/xio-board.h"
 #include "hw/core/hotplug.h"
+#include "hw/mips/sgi/sgi-selection.h"
 #include "hw/mips/sgi/sgi-storage.h"
 
 #define OCTANE_SHORT_BASE 0x10000000ULL
@@ -104,6 +105,8 @@ typedef struct OctaneMachineState {
     char *topology_name;
     /* nodes=, or zero for the topology's largest row. */
     uint32_t nodes_requested;
+    /* population= and processor=. */
+    SGISelection selection;
     /*
      * Graphics pipes (docs/system/mips/sgi/ip30.rst, Graphics): each is a
      * -device in one of the four graphics ports, by its slot name, or the
@@ -163,18 +166,10 @@ static const SGIModelTopology *octane_model(const char *product,
     const SGIModelTopology *model;
 
     if (!chassis) {
-        g_autoptr(GString) names = g_string_new(NULL);
+        g_autofree char *names = sgi_machine_topology_names(product);
 
-        for (const SGIModelTopologyList *entry =
-                 sgi_model_partial_topologies();
-             entry; entry = entry->next) {
-            if (sgi_model_topology_matches_product(entry->value, product)) {
-                g_string_append_printf(names, "%s%s", names->len ? ", " : "",
-                                       entry->value->name);
-            }
-        }
         error_setg(errp, "%s: unknown topology '%s'; known topologies: %s",
-                   product, selected ? selected : "(none)", names->str);
+                   product, selected ? selected : "(none)", names);
         return NULL;
     }
     model = sgi_model_resolve_population(chassis, nodes, errp);
@@ -576,7 +571,7 @@ static bool octane_storage_backing(OctaneMachineState *s, const char *product,
     MachineState *machine = MACHINE(s);
     const char *node;
 
-    if (!sgi_storage_check(s->storage, product, product, s->model, errp)) {
+    if (!sgi_storage_check(s->storage, product, s->model, errp)) {
         return false;
     }
     node = sgi_storage_node(s->storage, "node0-flash");
@@ -717,6 +712,10 @@ static bool octane_realize(MachineState *machine, bool octane2, Error **errp)
     s->model = octane_model(product, s->topology_name, s->nodes_requested,
                             errp);
     if (!s->model) {
+        return false;
+    }
+    if (!sgi_selection_check(&s->selection, machine, s->model->name,
+                             QAPI_LIST_LENGTH(s->model->nodes), errp)) {
         return false;
     }
     s->node = s->model->nodes->value;
@@ -1356,6 +1355,7 @@ static void octane_instance_finalize(Object *obj)
     OctaneMachineState *s = (OctaneMachineState *)obj;
 
     g_free(s->topology_name);
+    sgi_selection_cleanup(&s->selection);
     sgi_graphics_pipes_cleanup(&s->pipes);
     g_free(s->mac);
     g_free(s->identity.serial);
@@ -1412,8 +1412,6 @@ static void octane_set_bank_size(Object *obj, Visitor *v, const char *name,
  */
 static void octane_class_add_properties(ObjectClass *oc, const char *product)
 {
-    g_autoptr(GHashTable) seen = g_hash_table_new(g_str_hash, g_str_equal);
-
     object_class_property_add_bool(oc, "x-uncatalogued-graphics",
                                    octane_get_uncatalogued_graphics,
                                    octane_set_uncatalogued_graphics);
@@ -1456,34 +1454,10 @@ static void octane_class_add_properties(ObjectClass *oc, const char *product)
             "Capacity of this HEART bank in bytes; setting any bank "
             "leaves the unset ones empty (default: -m's fewest banks)");
     }
-    for (const SGIModelOfferingList *entry = sgi_model_partial_offerings();
-         entry; entry = entry->next) {
-        if (!g_str_equal(entry->value->product, product)) {
-            continue;
-        }
-        for (const SGIModelStorageItemList *item = entry->value->storage;
-             item; item = item->next) {
-            if (g_hash_table_add(seen, item->value->name)) {
-                sgi_storage_class_add_property(
-                    oc, offsetof(OctaneMachineState, storage),
-                    item->value->name);
-            }
-        }
-    }
-}
-
-/* The most processors any of @product's offerings fits. */
-static unsigned int octane_max_cpus(const char *product)
-{
-    unsigned int max_cpus = 0;
-
-    for (const SGIModelOfferingList *entry = sgi_model_partial_offerings();
-         entry; entry = entry->next) {
-        if (g_str_equal(entry->value->product, product)) {
-            max_cpus = MAX(max_cpus, entry->value->smp);
-        }
-    }
-    return max_cpus;
+    sgi_storage_class_add_machine(oc, offsetof(OctaneMachineState, storage),
+                                  product);
+    sgi_selection_class_add_properties(oc,
+        offsetof(OctaneMachineState, selection));
 }
 
 /*
@@ -1539,7 +1513,7 @@ static void octane_class_init(ObjectClass *oc, const void *data)
     mc->valid_cpu_types = cpu_types;
     mc->default_cpu_type = cpu_types[0];
     mc->default_cpus = 1;
-    mc->max_cpus = octane_max_cpus(product);
+    mc->max_cpus = sgi_machine_product_max_cpus(product);
     mc->default_ram_size = octane_model_ram(t->nodes->value);
     /* -nic and an unqualified -drive reach the onboard IOC3 and ISP. */
     mc->default_nic = "sgi-ioc3-eth";

@@ -33,7 +33,6 @@ composition:
     provenance: derived
     sources: [Task 5 synthetic population fixture]
 machine:
-  name: Origin 200 population reference
   generation: SN0
   board_ip: IP29
   architecture_ip: IP27

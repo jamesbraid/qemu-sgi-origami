@@ -35,8 +35,8 @@ from .model_shared import (
     _compile_r10000_reset_mode, _integer, _required, _validate_integer, num,
 )
 
-# The format-2 memory record always names eight banks (SGI_MODEL_MAX_MEMORY_BANKS
-# in sn-model.h); a node that ships fewer is zero-padded.
+# A memory record always names eight banks (SGI_MODEL_MAX_MEMORY_BANKS); a
+# node that ships fewer is zero-padded.
 MAX_MEMORY_BANKS = 8
 
 
@@ -2437,7 +2437,7 @@ def _ioc3_has_ethernet(components: dict[str, dict], ioc3_id: str) -> bool:
     as any hyphen-delimited segment, matching `_board_pci_population`). A
     BaseIO-G MediaIO daughtercard's second IOC3 carries serial, keyboard,
     mouse and parallel but no Ethernet, so it authors neither form and
-    contributes no network offering.
+    contributes no network.
     """
     for component in components.values():
         if component.get("parent") != ioc3_id:
@@ -2470,12 +2470,11 @@ def _board_pci_population(model: dict, components: dict[str, dict], kinds: dict[
 
     A function's own device number, revision, interrupt input, subsystem
     id and most IOC3 population booleans are `sgi-baseio`'s own preset
-    facts (the catalogue ownership rule) and are not carried past this sort. The kind
-    order survives, and for an IOC3 so does whether it fits an Ethernet
-    MAC, since the catalogue's launcher-facing `offerings` need both to
-    name this configuration's storage and network adapters
-    (`model_emit._storage_for`/`_networks_for`): a board with two IOC3s
-    where only one is wired for Ethernet must offer one network, not two.
+    facts (the catalogue ownership rule) and are not carried past this sort.
+    The kind order survives, and for an IOC3 so does whether it fits an
+    Ethernet MAC, since the description needs both to name the SCSI buses and
+    networks (`describe._scsi_adapters_for`, `_networks_for`): a board with
+    two IOC3s where only one is wired for Ethernet has one network, not two.
     The IOC3's own fitted-part identity has no other home and survives as
     `ioc3-serial` on the board record itself.
     """
@@ -3957,7 +3956,7 @@ def compile_model(model: dict) -> dict:
     machine = model.get("machine", {})
     if machine.get("model_role") != "emulation-target":
         raise CompileError(
-            f"'{machine.get('name', model.get('composition', {}).get('product'))}' "
+            f"'{model.get('composition', {}).get('product')}' "
             f"is model_role '{machine.get('model_role')}', not an emulation "
             "target; format 2 carries no facts for a configuration nobody "
             "has committed to emulating"

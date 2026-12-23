@@ -25,7 +25,6 @@ layer:
     slots: [cpu0, cpu1, cpu2, cpu3]
   data:
     machine:
-      name: Origin 300 with the NUMAlink module
       model_role: reference
       notes: >-
         Two Origin 300 base modules and the eight-port NUMAlink module form a

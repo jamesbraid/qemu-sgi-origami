@@ -41,7 +41,6 @@ layer:
       provenance: derived
       sources: ["qemu:docs/system/ia64/altix4700.rst#altix4700-catalogue"]
     machine:
-      name: Altix 4700
       model_role: emulation-target
       emulation:
         machine_name: altix4700
@@ -50,10 +49,7 @@ layer:
         profile: serial
         emulator_constraints: {accepted_bank_sizes_mib: [2048]}
         firmware_payload:
-          argument: -bios
-          path: firmware/snprom-10.54/shub2snprom.bin
           size: '0xc00000'
-          sha256: 3ea833181fda8968a5297043f2260d2fc255983ecca1d418292ee008b5e2c793
           read_only: true
           views:
           - {name: reset-window, address: '0xff400000', payload_offset: '0x0', size: '0xc00000'}
@@ -78,12 +74,3 @@ layer:
           - component: iru-router-3
             serial: "0x51454d555203"
             reason: Synthetic router identity R3, carrying the "QEMU" marker; not hardware evidence.
-      harness:
-        console: l1-uart
-        launch_recipe: ia64
-        prom_dialogue: efi-shell
-        default_cpu_model: madison-1600-3m
-        netboot_adapter: none
-        default_topology: altix4700-iru
-        supported_guests: []
-        install_media: []

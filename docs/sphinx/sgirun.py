@@ -2,10 +2,10 @@
 """A directive that renders the machine catalogue into the running pages.
 
 ``.. sgi-run:: machines origin200`` renders the selections the catalogue
-(hw/mips/sgi/sgi-machines.json) offers for a product, so the table is
-rebuilt from the catalogue each time the manual is built and cannot
-disagree with the machine. The other kinds are ``inputs``, ``graphics``,
-``facts`` and ``launch``. scripts/sgi_model/running_doc.py does the rendering. The
+(hw/mips/sgi/catalogue) has for a machine type, so the table is rebuilt
+from the catalogue each time the manual is built and cannot disagree with
+the machine. The other kinds are ``inputs``, ``graphics``, ``facts`` and
+``launch``. scripts/sgi_model/running_doc.py does the rendering. The
 ``test`` role names a functional test file and the suite it is in.
 """
 
@@ -23,18 +23,18 @@ class SgiRun(Directive):
     has_content = False
 
     def run(self):
-        kind, product = self.arguments
+        kind, machine = self.arguments
         env = self.state.document.settings.env
         if kind not in running_doc.RENDERERS:
             raise self.error(f"unknown kind {kind!r}; use one of "
                              f"{', '.join(running_doc.RENDERERS)}")
-        env.note_dependency(str(running_doc.CATALOGUE))
-        env.note_dependency(running_doc.__file__)
+        for path in running_doc.sources():
+            env.note_dependency(path)
         try:
-            text = running_doc.render(kind, product)
+            text = running_doc.render(kind, machine)
         except ValueError as err:
             raise self.error(str(err))
-        source = f"sgi-run {kind} {product}"
+        source = f"sgi-run {kind} {machine}"
         node = nodes.container()
         self.state.nested_parse(StringList(text.split("\n"), source=source),
                                 self.content_offset, node)

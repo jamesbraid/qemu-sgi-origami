@@ -11,19 +11,14 @@ import pathlib
 import sys
 import unittest
 import copy
-import json
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from sgi_model.model_composition import validate_initialization_policy
+from sgi_model import catalogue
 from sgi_model.model_compile import CompileError, compile_model
-from sgi_model.model_emit import (
-    _is_ip53_runtime_profile,
-    _validate_export_profiles,
-    _validate_ip53_runtime_consoles as _validate_origin350_ip53_consoles,
-    render_catalogue_json,
-)
+from sgi_model.model_emit import render_catalogue
 from sgi_model.model_validation import check_schema, load_checked_system_model, schema
 from sgi_model.exceptions import ResolutionError
 from sgi_model.registry import PRODUCT_MODELS
@@ -36,7 +31,6 @@ class IP53RuntimeExportTests(unittest.TestCase):
             "machine": {
                 "emulation": {"machine_name": "origin350",
                               "profile": "ip53-origin350"},
-                "harness": {"launch_recipe": "ip53-discovery"},
             },
         }
 
@@ -48,18 +42,15 @@ class IP53RuntimeExportTests(unittest.TestCase):
             "pic": "pic-rev3-bedrock-compat"}
         validate_initialization_policy(model)
         for field, value in (("product", "onyx350-base"),
-                             ("machine_name", "origin300"),
-                             ("launch_recipe", "other")):
+                             ("machine_name", "origin300")):
             changed = self.experiment_model()
             changed["components"] = model["components"]
             changed["machine"]["emulation"].update(
                 {"pic_profiles": model["machine"]["emulation"]["pic_profiles"]})
             if field == "product":
                 changed["composition"][field] = value
-            elif field == "machine_name":
-                changed["machine"]["emulation"][field] = value
             else:
-                changed["machine"]["harness"][field] = value
+                changed["machine"]["emulation"][field] = value
             with self.subTest(field=field), self.assertRaises(ResolutionError):
                 validate_initialization_policy(changed)
 
@@ -75,69 +66,16 @@ class IP53RuntimeExportTests(unittest.TestCase):
         with self.assertRaisesRegex(ResolutionError, "unknown component"):
             validate_initialization_policy(model)
 
-    def test_export_scope_requires_exact_product_machine_and_recipe(self):
-        model = self.experiment_model()
-        self.assertTrue(_is_ip53_runtime_profile(model))
-        _validate_export_profiles(model, {"pci_host_bridges": [{
-            "compatibility_profile": "pic-rev3-bedrock-compat"}]})
-        model["composition"]["product"] = "onyx350-base"
-        self.assertFalse(_is_ip53_runtime_profile(model))
-        with self.assertRaisesRegex(CompileError, "registered IP53 profile"):
-            _validate_export_profiles(model, {"pci_host_bridges": [{
-                "compatibility_profile": "pic-rev3-bedrock-compat"}]})
+    def test_qtest_only_profile_is_not_exported(self):
+        models = ROOT / "hw/mips/sgi/models"
+        model = load_checked_system_model(
+            models / "origin350.yaml", model_schema=schema(models))
+        topology = compile_model(model)
+        topology["pci_host_bridges"][0]["compatibility_profile"] = \
+            "pic-rev3-bedrock"
         with self.assertRaisesRegex(CompileError, "qtest-only"):
-            _validate_export_profiles(self.experiment_model(), {
-                "pci_host_bridges": [{
-                    "compatibility_profile": "pic-rev3-bedrock"}]})
-
-    def test_five_ordered_serial_bindings_accept_both_primary_policies(self):
-        for policy in ("l1-uart", "ip53-ioc4"):
-            with self.subTest(policy=policy):
-                model = self.experiment_model()
-                primary_port = 3
-                model["machine"]["harness"].update({
-                    "console": policy,
-                    "console_records": ([{
-                        "kind": "console", "node_id": "node-0",
-                        "argument": "-serial chardev:l1",
-                        "launcher_name": "l1",
-                    }] if policy == "l1-uart" else [{
-                        "kind": "system-controller", "node_id": "node-0",
-                        "argument": "-serial chardev:l1",
-                        "launcher_name": "l1",
-                    }]) + [{
-                        "kind": ("console" if policy == "ip53-ioc4"
-                                 and index == primary_port else "second-port"),
-                        "node_id": "node-0",
-                        "argument": f"-serial chardev:ioc4_serial_{index}",
-                        "launcher_name": f"ioc4-serial-{index}",
-                    } for index in range(4)],
-                })
-                _validate_origin350_ip53_consoles(
-                    model, {"nodes": [{"id": "node-0"}]})
-
-    def test_order_count_and_node_changes_are_rejected(self):
-        model = self.experiment_model()
-        harness = model["machine"]["harness"]
-        harness.update({"console": "l1-uart", "console_records": [{
-            "kind": "console", "node_id": "node-0",
-            "argument": "-serial chardev:l1", "launcher_name": "l1",
-        }] + [{
-            "kind": "second-port", "node_id": "node-0",
-            "argument": f"-serial chardev:ioc4_serial_{index}",
-            "launcher_name": f"ioc4-serial-{index}",
-        } for index in range(4)]})
-        topology = {"nodes": [{"id": "node-0"}]}
-        records = harness["console_records"]
-        for altered in (records[:4], list(reversed(records)),
-                        [dict(records[0], node_id="foreign")] + records[1:]):
-            harness["console_records"] = altered
-            with self.assertRaises(ValueError):
-                _validate_origin350_ip53_consoles(model, topology)
-        harness["console_records"] = records
-        with self.assertRaises(ValueError):
-            _validate_origin350_ip53_consoles(
-                model, {"nodes": [{"id": "node-0"}, {"id": "node-1"}]})
+            render_catalogue([model], compiled=[topology],
+                             product_models={"origin350": model})
 
     def test_r16000_identity_fields_are_limited_to_r16000_cpu(self):
         full_schema = schema(ROOT / "hw/mips/sgi/models")
@@ -175,6 +113,11 @@ class IP53RuntimeExportTests(unittest.TestCase):
                     ROOT / "hw/mips/sgi/models" / filename,
                     model_schema=model_schema, variant=variant)
                 self.assertEqual(model["composition"]["product"], product)
+
+    @staticmethod
+    def rendered(models, product_models):
+        return catalogue.parse(render_catalogue(
+            models, product_models=product_models))
 
     def test_tezro_and_rack_compile_as_explicit_ip53_profiles(self):
         model_schema = schema(ROOT / "hw/mips/sgi/models")
@@ -253,23 +196,21 @@ class IP53RuntimeExportTests(unittest.TestCase):
                 model_schema=model_schema)
             for product, filename in PRODUCT_MODELS.items()
         }
-        catalogue = json.loads(render_catalogue_json(
-            models, product_models=product_models))
-        offerings = [item for item in catalogue["offerings"]
-                     if item["product"] == "tezro"]
+        data = self.rendered(models, product_models)
         # Every population of each board, and the two 800 MHz parts the
-        # four-processor boards are also offered with.
+        # four-processor boards also take.
         self.assertEqual(
-            sorted((item["topology"], tuple(item["cpus-per-node"]))
-                   for item in offerings),
+            sorted((item["topology"]["name"], tuple(item["population"]))
+                   for item in catalogue.configurations(
+                       catalogue.machines(data))),
             sorted([(name, tuple(population))
                     for _stem, name, facts in expected.values()
                     for population in facts["populations"]] +
                    [("tezro-ip53", (4,))] * 2 +
                    [("tezro-rack-ip53", (4,))] * 2),
         )
-        tezro = [item for item in catalogue["topologies"]
-                 if item["name"] in ("tezro-one-processor", "tezro-ip53")]
+        tezro = [data["topologies"][name]["build"]
+                 for name in ("tezro-one-processor", "tezro-ip53")]
         self.assertEqual([item.get("machine-default", False) for item in tezro],
                          [False, True])
 
@@ -288,9 +229,9 @@ class IP53RuntimeExportTests(unittest.TestCase):
                 model = load_checked_system_model(
                     ROOT / "hw/mips/sgi/models" / filename,
                     model_schema=model_schema)
-                export = json.loads(render_catalogue_json(
-                    [model], product_models=product_models))
-                topology = export["topologies"][0]
+                [record] = self.rendered(
+                    [model], product_models)["topologies"].values()
+                topology = record["build"]
                 word = topology["nodes"][0]["bedrock"]["board-id-word"]
                 self.assertEqual(word, expected)
                 controllers = topology["controllers"]
@@ -329,10 +270,6 @@ class IP53RuntimeExportTests(unittest.TestCase):
                     "machine_name")),
                 ("wrong class", lambda model: model["machine"]["emulation"].update(
                     machine_name="origin300")),
-                ("missing recipe", lambda model: model["machine"]["harness"].pop(
-                    "launch_recipe")),
-                ("wrong recipe", lambda model: model["machine"]["harness"].update(
-                    launch_recipe="other")),
                 ("missing profile", lambda model: model["machine"]["emulation"].pop(
                     "pic_profiles")),
                 ("wrong profile", lambda model: model["machine"]["emulation"].update(

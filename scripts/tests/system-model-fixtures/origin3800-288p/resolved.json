@@ -43501,16 +43501,13 @@
         ]
       },
       "firmware_payload": {
-        "argument": "-bios",
         "notes": "The Origin 300's stock IP35 PROM 6.210 payload and views, carried by each C-brick's node; the Origin 3200 inventory reports the same PROM revision. Emulator compatibility policy; no fitted flash part or physical reset decoder is claimed.",
-        "path": "firmware/6.5.30/ip35prom.payload.bin",
         "provenance": "derived",
         "read_only": true,
         "second_selection": {
           "address": "0x100_1a000000",
           "size": "0x0080_0000"
         },
-        "sha256": "554924380189a03a512156af2faa38344902f251b49fd5c80c253c23ecaff27b",
         "size": "0x1686a8",
         "sources": [
           "qemu:docs/system/mips/sgi/prom-image.rst#sgi-prom-image-carrier",
@@ -45003,15 +45000,6 @@
           ]
         }
       },
-      "l2_controller": {
-        "default": "off",
-        "provenance": "unsourced",
-        "rating": "approximated",
-        "reason": "Starting the L2 is a launch choice. This topology has never been booted with the L2 attached, so it is not started by default.",
-        "sources": [
-          "qemu:docs/system/mips/sgi/hardware/l1-l2-link.rst"
-        ]
-      },
       "lifecycle": "implemented",
       "machine_name": "origin3000",
       "profile": "origin3800-288p",
@@ -45608,7 +45596,6 @@
     "generation": "SN1",
     "kernel_ip": "IP27",
     "model_role": "emulation-target",
-    "name": "Origin 3800 (288 processors)",
     "notes": "An Origin 3800 of 9 compute racks, 001, 002, 003, 004, 011, 012, 013, 014, 005, and 288 processors: 72 four-processor C-bricks, eight in each rack, four on ports 2 to 5 of each of 18 rack R-bricks, two to a rack, and 6 MetaRouters at unit 38 of racks 002, 003, 004, 012, 013, 014. The rack R-bricks of a rack are joined port 1 to port 1 and 6 to 6, neighbouring racks by port 7 between R-bricks at the same unit, and each rack R-brick's port 8 goes to a MetaRouter's port 3, 4, 7 or 8 (unit 19 to 3 or 4, unit 27 to 7 or 8). The MetaRouters are joined to each other by their ports 1 and 2. Rack 005 has no neighbouring rack, so its routers leave port 7 empty. That is the cabling draft's 288-processor table, Table 2-24, port by port. The router and cable counts, 24 and 118, equal the shipped drawing's, which prints port numbers only beside the MetaRouters, so whether the shipped wiring matches the draft at port level is unknown. The draft labels no router's role, and the roles at this size are unknown. Naming every unit-38 router a MetaRouter is derived from its rule that MetaRouters join each other on ports 1 and 2, inferred from the wiring, as is that the L1's role nibble reaches the router's role bits. The model does nothing with the role beyond presenting it. Each rack repeats the one-rack layout: C-bricks at bays 10, 13, 16 and 21 on the unit-19 R-brick and 24, 29, 32 and 35 on the unit-27 R-brick, so a bay repeats across the racks and only the rack tells the bricks apart. One I-brick sits in I/O rack 101 at bay 20, the base I/O rack of the printed rule, cabled to the first C-brick's XIO (II) connector at its XBridge port A: the rack, the bay and the cable are inferred, and no source places I/O racks at this size. Each R-brick presents all eight ports, and the rack L2 controllers are not modelled. Each C-brick carries four 400 MHz R12000s with 8 MB secondary caches and 1024 MB in two 512 MB banks, so the default total is 72 GiB. The routers answer the model's synthetic diagnostics, which no hardware record settles. Only the build is checked: no guest has run on it, and from this size the stock PROM would set the coarse region size, which no run has exercised."
   },
   "model_version": 1,

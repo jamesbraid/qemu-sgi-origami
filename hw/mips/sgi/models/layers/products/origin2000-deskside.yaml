@@ -127,7 +127,6 @@ layer:
               - {product: rad4, fidelity: implemented, limitations: ["PsiTech's guide pairs the Origin 2000's primary display with the RAD4-KM and lists the plain RAD4 only as an additional head"], pairing: established}
   data:
     machine:
-      name: Origin 2000 deskside
       model_role: emulation-target
       notes: >-
         Four node boards, each with two processors and 256 MiB in two

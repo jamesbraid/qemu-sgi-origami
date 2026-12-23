@@ -479,7 +479,7 @@ static void test_ip53_prid(gconstpointer data)
 }
 
 /*
- * Every IP53 offering fits the part its board prints: the revision's PRId
+ * Every IP53 machine fits the part its board prints: the revision's PRId
  * and the Config0 reset word of its clock and cache. Expected values are
  * written from the printed revision (major nibble is the printed major
  * plus 2) and the reset word's fields (SS 3 or 4 for 4 or 8 MiB, system
@@ -489,15 +489,15 @@ static void test_ip53_prid(gconstpointer data)
  * reads the model's 32 KiB primary caches (IC and DC, 3 each) above the
  * board's bits 24:0.
  */
-typedef struct Ip53Offering {
+typedef struct Ip53Fit {
     const char *machine;
     const char *memory;
     uint32_t prid;
     uint32_t reset_mode;
     uint32_t flash_word;
-} Ip53Offering;
+} Ip53Fit;
 
-static const Ip53Offering ip53_offerings[] = {
+static const Ip53Fit ip53_fits[] = {
     /* Revision 2.1, 700 MHz, 4 MiB (the default): table row 26, tap 0xc. */
     { "origin350,topology=origin350-ip53", "2G", 0x0f41, 0x009bad85, 0x589bad85 },
     { "tezro,topology=tezro-ip53", "4G", 0x0f41, 0x009bad85, 0x589bad85 },
@@ -536,9 +536,9 @@ static uint32_t node_flash_word(QTestState *qts)
     return qdict_get_int(reply, "return");
 }
 
-static void test_ip53_offering(gconstpointer data)
+static void test_ip53_fit(gconstpointer data)
 {
-    const Ip53Offering *o = data;
+    const Ip53Fit *o = data;
     g_autofree char *dir = g_dir_make_tmp("r16000-identity-XXXXXX", NULL);
     g_autofree char *prom = g_build_filename(dir, "prom.bin", NULL);
     g_autofree char *data_store = g_build_filename(dir, "ds1744.bin", NULL);
@@ -803,11 +803,11 @@ int main(int argc, char **argv)
                         &ip53_machines[0], test_ip53_prid);
     qtest_add_data_func("/r10000/identity/tezro-prid",
                         &ip53_machines[1], test_ip53_prid);
-    for (size_t i = 0; i < G_N_ELEMENTS(ip53_offerings); i++) {
+    for (size_t i = 0; i < G_N_ELEMENTS(ip53_fits); i++) {
         g_autofree char *name = g_strdup_printf(
-            "/r10000/identity/ip53-offering/%s", ip53_offerings[i].machine);
+            "/r10000/identity/ip53-fit/%s", ip53_fits[i].machine);
 
-        qtest_add_data_func(name, &ip53_offerings[i], test_ip53_offering);
+        qtest_add_data_func(name, &ip53_fits[i], test_ip53_fit);
     }
     qtest_add_data_func("/r10000/identity/migration",
                         &r10000_octane, test_migration);

@@ -1,0 +1,299 @@
+{
+ "describe": {
+  "name": "origin200-gigachannel-loopback", "description": "SGI Origin 200 (IP29)",
+  "populations": [[1], [2]],
+  "processors": [
+   {
+    "id": "r10000-180mhz-1mb", "default": true, "cpu-type": "R10000", "clock-hz": 180000000, "cache-mib": 1,
+    "prid": 2342,
+    "memory": {
+     "accepted-mib": [
+      64, 128, 192, 256, 320, 384, 448, 512, 576, 640, 704, 768, 832, 896, 1024, 1088, 1152, 1216, 1280, 1536, 1600,
+      1664, 2048
+     ],
+     "default-mib": 64
+    },
+    "properties": [{"name": "prid", "required": false, "default": "0x926", "default-provenance": "inferred"}]
+   },
+   {
+    "id": "r10000-180mhz-2mb", "default": false, "cpu-type": "R10000", "clock-hz": 180000000, "cache-mib": 2,
+    "prid": 2342,
+    "memory": {
+     "accepted-mib": [
+      64, 128, 192, 256, 320, 384, 448, 512, 576, 640, 704, 768, 832, 896, 1024, 1088, 1152, 1216, 1280, 1536, 1600,
+      1664, 2048
+     ],
+     "default-mib": 64
+    },
+    "properties": [{"name": "prid", "required": false, "default": "0x926", "default-provenance": "inferred"}]
+   },
+   {
+    "id": "r10000-225mhz-2mb", "default": false, "cpu-type": "R10000", "clock-hz": 225000000, "cache-mib": 2,
+    "prid": 2356,
+    "populations": [[2]],
+    "memory": {
+     "accepted-mib": [
+      64, 128, 192, 256, 320, 384, 448, 512, 576, 640, 704, 768, 832, 896, 960, 1024, 1088, 1152, 1216, 1280, 1344,
+      1408, 1536, 1600, 1664, 1792, 2048
+     ],
+     "default-mib": 64
+    },
+    "properties": [{"name": "prid", "required": false, "default": "0x934", "default-provenance": "inferred"}]
+   },
+   {
+    "id": "r12000-270mhz-4mb", "default": false, "cpu-type": "R12000", "clock-hz": 270000000, "cache-mib": 4,
+    "prid": 3619,
+    "populations": [[2]],
+    "memory": {
+     "accepted-mib": [
+      64, 128, 192, 256, 320, 384, 448, 512, 576, 640, 704, 768, 832, 896, 960, 1024, 1088, 1152, 1216, 1280, 1344,
+      1408, 1536, 1600, 1664, 1792, 2048
+     ],
+     "default-mib": 64
+    },
+    "properties": [
+     {"name": "prid", "required": false, "default": "0xe23", "default-provenance": "inferred"},
+     {"name": "fpu-id", "required": false, "default": "0x900", "default-provenance": "inferred"}
+    ]
+   }
+  ],
+  "dimms-per-node": 2,
+  "stores": [
+   {"name": "node0-flash", "size": 1048576, "read-only": false, "initial": "boot-prom"},
+   {"name": "nvram0", "size": 32768, "read-only": false, "initial": "ip27-nvram"},
+   {"name": "nvram0-clock", "size": 16, "read-only": false, "initial": "zero"},
+   {"name": "module0-nvram", "size": 2048, "read-only": false, "initial": "controller-nvram"}
+  ],
+  "firmware": [{"name": "boot-prom", "kind": "ip27-prom", "required": true, "size": 1048576}],
+  "graphics": {
+   "max-pipes": 1, "headless": true,
+   "slots": [
+    {
+     "name": "pci-5", "description": "PCI option slot, device 5, on the system board's Bridge",
+     "placement": [{"name": "bus", "value": "pci"}, {"name": "addr", "value": "5"}],
+     "changeable": false,
+     "families": [
+      {
+       "family": "psitech", "device": "psitech-rad4",
+       "products": [
+        {
+         "product": "rad4", "description": "PCI 12d1:0104", "fidelity": "validated", "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "rad4-km", "description": "PCI 12d1:0105, keyboard and mouse", "fidelity": "implemented",
+         "pairing": "established",
+         "settings": []
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "name": "pci-6", "description": "PCI option slot, device 6, on the system board's Bridge",
+     "placement": [{"name": "bus", "value": "pci"}, {"name": "addr", "value": "6"}],
+     "changeable": false,
+     "families": [
+      {
+       "family": "psitech", "device": "psitech-rad4",
+       "products": [
+        {
+         "product": "rad4", "description": "PCI 12d1:0104", "fidelity": "implemented", "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "rad4-km", "description": "PCI 12d1:0105, keyboard and mouse", "fidelity": "implemented",
+         "pairing": "established",
+         "settings": []
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "name": "pci-7", "description": "PCI option slot, device 7, on the system board's Bridge",
+     "placement": [{"name": "bus", "value": "pci"}, {"name": "addr", "value": "7"}],
+     "changeable": false,
+     "families": [
+      {
+       "family": "psitech", "device": "psitech-rad4",
+       "products": [
+        {
+         "product": "rad4", "description": "PCI 12d1:0104", "fidelity": "implemented", "pairing": "established",
+         "settings": []
+        },
+        {
+         "product": "rad4-km", "description": "PCI 12d1:0105, keyboard and mouse", "fidelity": "implemented",
+         "pairing": "established",
+         "settings": []
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "scsi-buses": [
+   {"type": "scsi", "bus": "scsi.0", "targets": [1, 2, 3, 4, 5, 6, 7], "boot-target": 1},
+   {"type": "scsi", "bus": "scsi.1", "targets": [1, 2, 3, 4, 5, 6, 7], "boot-target": 1}
+  ],
+  "networks": [
+   {
+    "kind": "ioc3-ethernet", "nic-model": "sgi-ioc3-eth", "nic-mac-option": "macaddr", "index": 0, "interface": "ef0",
+    "default": true, "required": false,
+    "mac": {"derived": true, "machine-property": "mac", "offset": 0, "default-address": "08:00:69:e1:00:00"}
+   }
+  ],
+  "serial-lines": [
+   {"name": "ioc3-a", "chardev": "ioc3_a", "kind": "console", "node": 0, "serial": 0},
+   {"name": "ioc3-b", "chardev": "ioc3_b", "kind": "tablet", "node": 0, "serial": 1},
+   {"name": "elsc", "chardev": "elsc", "kind": "system-controller", "node": 0, "serial": 2},
+   {"name": "bringup", "chardev": "bringup", "kind": "bring-up", "node": 0, "serial": 3},
+   {"name": "ioc3-a-record", "chardev": "ioc3_a_record", "kind": "record", "node": 0, "serial": 4},
+   {"name": "ioc3-b-record", "chardev": "ioc3_b_record", "kind": "record", "node": 0, "serial": 5}
+  ],
+  "properties": [
+   {
+    "name": "dip-switches", "required": false,
+    "choices": [
+     {"name": "no-diag", "value": 1, "description": "skip the PROM's power-on diagnostics"},
+     {"name": "heavy-diag", "value": 2, "description": "the firmware's heavy-diag switch"},
+     {"name": "mfg-diag", "value": 3, "description": "the firmware's mfg-diag switch"},
+     {"name": "verbose", "value": 4, "description": "the firmware's verbose switch"},
+     {
+      "name": "global-pod", "value": 8,
+      "description": "stop in power-on diagnostics mode on a machine of several node boards, which arbitrates across its modules"
+     },
+     {
+      "name": "local-pod", "value": 16,
+      "description": "stop in power-on diagnostics mode on a machine of one node board"
+     },
+     {"name": "no-mem-pod", "value": 24, "description": "the firmware's no-mem-pod switch"},
+     {"name": "default-env", "value": 32, "description": "the firmware's default-env switch"},
+     {"name": "bypass-io6", "value": 64, "description": "the firmware's bypass-io6 switch"},
+     {"name": "no-global-master", "value": 128, "description": "the firmware's no-global-master switch"}
+    ]
+   },
+   {"name": "junk-uart", "required": false},
+   {"name": "idle-detect", "required": false, "default": "off", "default-provenance": "approximated"}
+  ],
+  "property-groups": [],
+  "usb-input": false, "hostid-source": "address",
+  "clock": {
+   "icount-shifts": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+   "icount-off": true, "default-rtc": "vm",
+   "rtc": ["host", "vm"],
+   "vm-needs-icount": false
+  }
+ },
+ "build": {
+  "product": "origin200", "generation": "sn0",
+  "nodes": [
+   {
+    "id": "base-hub", "module-index": 0, "slot": 0, "asic-kind": "hub",
+    "identity": {
+     "serial": 89358092029440, "i2c-controller": true, "system-controller": true, "ni-revision": 3,
+     "widget-revision": 1
+    },
+    "cpu-slots": [
+     {
+      "interface": 0, "slot": 0,
+      "assembly": {
+       "id": "r10000-180mhz-1mb", "kind": "R10000", "prid": 2342, "fpu-prid": 2304, "clock-hz": 180000000,
+       "cache-clock-hz": 120000000, "cache-mib": 1, "mode-bits": 303146885
+      }
+     },
+     {
+      "interface": 0, "slot": 1,
+      "assembly": {
+       "id": "r10000-180mhz-1mb", "kind": "R10000", "prid": 2342, "fpu-prid": 2304, "clock-hz": 180000000,
+       "cache-clock-hz": 120000000, "cache-mib": 1, "mode-bits": 303146885
+      }
+     }
+    ],
+    "bank-mib": [64, 0, 0, 0, 0, 0, 0, 0],
+    "accepted-memory-mib": [
+     64, 128, 192, 256, 320, 384, 448, 512, 576, 640, 704, 768, 832, 896, 1024, 1088, 1152, 1216, 1280, 1536, 1600,
+     1664, 2048
+    ],
+    "flash": {"kind": "am29f080", "size": 1048576},
+    "slave-role": false
+   }
+  ],
+  "modules": [
+   {"id": "base-cpu-module", "serial": "", "initial-module-number": 0, "controller-index": -1, "nodes": [0]}
+  ],
+  "routers": [],
+  "cables": [],
+  "crossbars": [],
+  "xio-attachments": [{"crossbar-index": -1, "widget": 8, "node-index": 0}],
+  "xio-slots": [],
+  "io-boards": [
+   {
+    "id": "baseio", "module-index": 0, "preset": "ip29-io-crosstown", "carrier": "onboard", "populated": true,
+    "other-identity-parts": [],
+    "attachment": 0, "part": "030-1244-001", "revision": 4, "serial": 89358092026368, "ioc3-serial": 103853732483072
+   }
+  ],
+  "controllers": [],
+  "console": 0, "junk-uart": 0,
+  "node-populations": [
+   {
+    "nodes": [0],
+    "routers": [],
+    "cables": [],
+    "xio-slots": [],
+    "supported-cpu-populations": [{"cpus-per-node": [1]}, {"cpus-per-node": [2]}],
+    "grade": "established"
+   }
+  ],
+  "ip27-firmware": {"machine-type": 1, "flash-read-cycles": 15, "flash-write-cycles": 4},
+  "processor-options": [
+   {
+    "assembly": {
+     "id": "r10000-180mhz-1mb", "kind": "R10000", "prid": 2342, "fpu-prid": 2304, "clock-hz": 180000000,
+     "cache-clock-hz": 120000000, "cache-mib": 1, "mode-bits": 303146885
+    },
+    "accepted-memory-mib": [
+     64, 128, 192, 256, 320, 384, 448, 512, 576, 640, 704, 768, 832, 896, 1024, 1088, 1152, 1216, 1280, 1536, 1600,
+     1664, 2048
+    ],
+    "cpus-per-node": [1, 2]
+   },
+   {
+    "assembly": {
+     "id": "r10000-180mhz-2mb", "kind": "R10000", "prid": 2342, "fpu-prid": 2304, "clock-hz": 180000000,
+     "cache-clock-hz": 180000000, "cache-mib": 2, "mode-bits": 269133701
+    },
+    "accepted-memory-mib": [
+     64, 128, 192, 256, 320, 384, 448, 512, 576, 640, 704, 768, 832, 896, 1024, 1088, 1152, 1216, 1280, 1536, 1600,
+     1664, 2048
+    ],
+    "cpus-per-node": [1, 2]
+   },
+   {
+    "assembly": {
+     "id": "r10000-225mhz-2mb", "kind": "R10000", "prid": 2356, "fpu-prid": 2304, "clock-hz": 225000000,
+     "cache-clock-hz": 225000000, "cache-mib": 2, "mode-bits": 302688645
+    },
+    "accepted-memory-mib": [
+     64, 128, 192, 256, 320, 384, 448, 512, 576, 640, 704, 768, 832, 896, 960, 1024, 1088, 1152, 1216, 1280, 1344,
+     1408, 1536, 1600, 1664, 1792, 2048
+    ],
+    "cpus-per-node": [2]
+   },
+   {
+    "assembly": {
+     "id": "r12000-270mhz-4mb", "kind": "R12000", "prid": 3619, "fpu-prid": 2304, "clock-hz": 270000000,
+     "cache-clock-hz": 180000000, "cache-mib": 4, "mode-bits": 303278981
+    },
+    "accepted-memory-mib": [
+     64, 128, 192, 256, 320, 384, 448, 512, 576, 640, 704, 768, 832, 896, 960, 1024, 1088, 1152, 1216, 1280, 1344,
+     1408, 1536, 1600, 1664, 1792, 2048
+    ],
+    "cpus-per-node": [2]
+   }
+  ],
+  "board": "ip29"
+ }
+}

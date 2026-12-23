@@ -23,7 +23,6 @@ layer:
     sources: ["007-4564-001 printed page 27: four-processor option"]
   data:
     machine:
-      name: Tezro, four processors
       model_role: reference
       notes: >-
         This reference selects four R16000 processors on the documented

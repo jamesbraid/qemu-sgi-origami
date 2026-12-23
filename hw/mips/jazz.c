@@ -26,6 +26,7 @@
 #include "qemu/datadir.h"
 #include "hw/core/clock.h"
 #include "hw/mips/mips.h"
+#include "hw/mips/sgi/sgi-selection.h"
 #include "hw/intc/i8259.h"
 #include "hw/dma/i8257.h"
 #include "hw/char/serial-mm.h"
@@ -58,6 +59,11 @@ enum jazz_model_e {
     JAZZ_MAGNUM,
     JAZZ_PICA61,
 };
+
+typedef struct MagnumMachineState {
+    MachineState parent_obj;
+    SGISelection selection;
+} MagnumMachineState;
 
 static void main_cpu_reset(void *opaque)
 {
@@ -403,6 +409,22 @@ static void mips_jazz_init(MachineState *machine,
 static
 void mips_magnum_init(MachineState *machine)
 {
+    const SGISelection *selection =
+        &((MagnumMachineState *)machine)->selection;
+    const SGITopology *t = sgi_topology_describe("magnum");
+
+    sgi_selection_check(selection, machine, "magnum", 1, &error_fatal);
+    /* A machine named by its description has a memory size its PROM takes. */
+    if ((selection->topology || selection->nodes || selection->population ||
+         selection->processor) &&
+        (machine->ram_size % MiB ||
+         !sgi_processor_takes_memory(
+             sgi_topology_processor(t, selection->processor),
+             machine->ram_size / MiB))) {
+        error_report("magnum: topology 'magnum' does not take this much "
+                     "memory");
+        exit(EXIT_FAILURE);
+    }
     mips_jazz_init(machine, JAZZ_MAGNUM);
 }
 
@@ -410,6 +432,11 @@ static
 void mips_pica61_init(MachineState *machine)
 {
     mips_jazz_init(machine, JAZZ_PICA61);
+}
+
+static void mips_magnum_finalize(Object *obj)
+{
+    sgi_selection_cleanup(&((MagnumMachineState *)obj)->selection);
 }
 
 static void mips_magnum_class_init(ObjectClass *oc, const void *data)
@@ -421,11 +448,15 @@ static void mips_magnum_class_init(ObjectClass *oc, const void *data)
     mc->block_default_type = IF_SCSI;
     mc->default_cpu_type = MIPS_CPU_TYPE_NAME("R4000");
     mc->default_ram_id = "mips_jazz.ram";
+    sgi_selection_class_add_properties(oc,
+        offsetof(MagnumMachineState, selection));
 }
 
 static const TypeInfo mips_magnum_type = {
     .name = MACHINE_TYPE_NAME("magnum"),
     .parent = TYPE_MACHINE,
+    .instance_size = sizeof(MagnumMachineState),
+    .instance_finalize = mips_magnum_finalize,
     .class_init = mips_magnum_class_init,
 };
 

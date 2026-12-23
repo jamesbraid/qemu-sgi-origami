@@ -1,0 +1,58 @@
+[
+ {"name": "altix330", "target": "ia64", "default-topology": "altix330", "topologies": ["altix330"]},
+ {"name": "altix3000", "target": "ia64", "default-topology": "altix3300", "topologies": ["altix3300"]},
+ {
+  "name": "altix350", "target": "ia64", "default-topology": "altix350",
+  "topologies": ["altix350-dual-plane", "altix350-ring", "altix350-single-plane", "altix350"]
+ },
+ {"name": "fuel", "target": "mips64", "default-topology": "fuel", "topologies": ["fuel"]},
+ {
+  "name": "indigo", "target": "mips64", "default-topology": "indigo-ip20",
+  "topologies": ["indigo-ip20", "indigo-ip12"]
+ },
+ {"name": "magnum", "target": "mips64el", "default-topology": "magnum", "topologies": ["magnum"]},
+ {"name": "o2", "target": "mips64", "default-topology": "o2", "topologies": ["o2"]},
+ {"name": "o2plus", "target": "mips64", "default-topology": "o2plus", "topologies": ["o2plus"]},
+ {"name": "octane", "target": "mips64", "default-topology": "octane", "topologies": ["octane"]},
+ {"name": "octane2", "target": "mips64", "default-topology": "octane2", "topologies": ["octane2"]},
+ {
+  "name": "onyx2", "target": "mips64", "default-topology": "onyx2-rack",
+  "topologies": ["onyx2-deskside", "onyx2-rack"]
+ },
+ {
+  "name": "origin3000", "target": "mips64", "default-topology": "origin3200",
+  "topologies": [
+   "onyx3000", "onyx3400-ir", "origin3200-two-ibricks", "origin3200-with-ixbrick", "origin3200-with-pbrick",
+   "origin3200-with-pxbrick", "origin3200-xbrick", "origin3200", "origin3400-two-partitions", "origin3400-two-routers",
+   "origin3400", "origin3800-128p", "origin3800-256p", "origin3800-288p", "origin3800-320p", "origin3800-352p",
+   "origin3800-384p", "origin3800-416p", "origin3800-448p", "origin3800-480p", "origin3800-512p", "origin3800-64p",
+   "origin3800-high-bandwidth", "origin3800", "origin3900-10cx", "origin3900-12cx", "origin3900-14cx",
+   "origin3900-16cx", "origin3900-18cx", "origin3900-20cx", "origin3900-22cx", "origin3900-24cx", "origin3900-26cx",
+   "origin3900-28cx", "origin3900-30cx", "origin3900-32cx", "origin3900-4cx", "origin3900-6cx", "origin3900-8cx",
+   "origin3900-memory-node", "origin3900-with-ixbrick", "origin3900-ip53", "origin3900-ip59"
+  ]
+ },
+ {"name": "onyx350", "target": "mips64", "topologies": ["onyx350-ip53", "onyx350-ip59"]},
+ {"name": "onyx4", "target": "mips64", "default-topology": "onyx4", "topologies": ["onyx4", "onyx4-g2"]},
+ {
+  "name": "origin200", "target": "mips64", "default-topology": "origin200",
+  "topologies": ["origin200-dual", "origin200-gigachannel-loopback", "origin200-gigachannel", "origin200"]
+ },
+ {
+  "name": "origin2000", "target": "mips64", "default-topology": "origin2000-rack",
+  "topologies": ["origin2000-deskside", "origin2000-rack"]
+ },
+ {
+  "name": "origin300", "target": "mips64", "default-topology": "origin300",
+  "topologies": ["origin300-numalink-pci-expansion", "origin300-pci-expansion", "origin300-two-chassis", "origin300"]
+ },
+ {
+  "name": "origin350", "target": "mips64", "default-topology": "origin350-ip53",
+  "topologies": ["origin350-ip53", "origin350-ip59"]
+ },
+ {"name": "prism", "target": "ia64", "default-topology": "prism-power", "topologies": ["prism-power"]},
+ {
+  "name": "tezro", "target": "mips64",
+  "topologies": ["tezro-rack-ip53", "tezro-rack-ip59", "tezro-one-processor", "tezro-ip53", "tezro-ip59"]
+ }
+]

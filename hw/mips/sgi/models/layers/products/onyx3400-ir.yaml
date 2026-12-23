@@ -197,7 +197,6 @@ layer:
       the machine notes explain.
   data:
     machine:
-      name: Onyx 3400 with InfiniteReality3
       model_role: emulation-target
       notes: >-
         The Figure 1-10 brick set of 007-4264-002 (printed page 27): four
@@ -226,17 +225,6 @@ layer:
         for them; the N-brick's is, with a type letter that is a candidate
         only.
       emulation:
-        # Starting the L2 is a launch choice resting on model runs, so the
-        # default is an approximation; l1-l2-link.rst lists what booted.
-        l2_controller:
-          default: "on"
-          rating: approximated
-          reason: >-
-            Starting the L2 is a launch choice backed by model runs, not a
-            hardware fact. The L2 is the shipped firmware under qemu-ppc
-            behind a model L1 that drops L2-originated requests. The PROM menu was reached with it on this topology; IRIX was not booted.
-          provenance: measured-on-our-model
-          sources: ["qemu:docs/system/mips/sgi/hardware/l1-l2-link.rst"]
         bedrock_nodes:
           c0-bedrock: &cbrick-bedrock
             # Product code 0 in bits 15:12 is a C-brick to OpenBSD and the
@@ -327,10 +315,7 @@ layer:
         emulator_constraints:
           memory_fill: dimm-pairs
         firmware_payload:
-          argument: -bios
-          path: firmware/6.5.30/ip35prom.payload.bin
           size: "0x1686a8"
-          sha256: 554924380189a03a512156af2faa38344902f251b49fd5c80c253c23ecaff27b
           read_only: true
           views:
             - name: CPU reset view
@@ -448,18 +433,6 @@ layer:
           - component: nbrick-xbridge3
             serial: "0x51454d554e16"
             reason: Synthetic identity for this component, carrying the "QEMU" marker; not hardware evidence.
-      harness:
-        console: l1-uart
-        prom_dialogue: ip35-l1-prompt
-        default_cpu_model: R12000
-        # The I-brick's Fibre Channel card's private loop: a boot disk
-        # there is a loop port, named by the launcher's port_wwn and wwn.
-        netboot_adapter: ioc3-ethernet
-        default_topology: onyx3400-ir
-        supported_guests: [irix]
-        install_media: [netboot]
-        provenance: derived
-        sources: [qemu:docs/system/mips/sgi/sn.rst#sgi-sn-launch-metadata]
     evidence_policy: strict
     components:
       - id: rack

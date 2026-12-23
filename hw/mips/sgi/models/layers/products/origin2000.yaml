@@ -26,7 +26,6 @@ layer:
       node-board-3-cpu-a, node-board-3-cpu-b, node-board-4-cpu-a, node-board-4-cpu-b]
   data:
     machine:
-      name: Origin 2000
       model_role: reference
       notes: The inventory describes one four-node module, not the 128-node-board product maximum.
     evidence_policy: strict

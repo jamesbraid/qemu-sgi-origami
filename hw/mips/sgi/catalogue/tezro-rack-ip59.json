@@ -1,0 +1,171 @@
+{
+ "describe": {
+  "name": "tezro-rack-ip59", "description": "SGI Tezro rack first enclosure IP59 profile",
+  "populations": [[2], [4]],
+  "processors": [
+   {
+    "id": "r16000-1000mhz-16mb", "default": true, "cpu-type": "R16000", "clock-hz": 1000000000, "cache-mib": 16,
+    "memory": {"accepted-mib": [4096], "default-mib": 4096},
+    "properties": [
+     {"name": "board-id-word", "required": false, "default": "8193", "default-provenance": "approximated"},
+     {"name": "prid", "required": false}
+    ]
+   }
+  ],
+  "dimms-per-node": 6,
+  "stores": [
+   {"name": "node0-flash", "size": 16777216, "read-only": false, "initial": "boot-prom"},
+   {"name": "nvram0", "size": 32768, "read-only": false, "initial": "zero"},
+   {"name": "nvram0-clock", "size": 16, "read-only": false, "initial": "zero"}
+  ],
+  "firmware": [{"name": "boot-prom", "kind": "ip35-prom", "required": true, "size": 1476264}],
+  "scsi-buses": [
+   {"type": "scsi", "bus": "scsi.0", "targets": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], "boot-target": 1}
+  ],
+  "networks": [
+   {
+    "kind": "bcm5701-ethernet", "nic-model": "bcm570x", "nic-mac-option": "macaddr", "index": 0, "interface": "tg0",
+    "default": true, "required": false,
+    "mac": {
+     "derived": true, "machine-property": "mac", "offset": 0, "default-address": "08:00:69:e1:00:00",
+     "required-prefix": "08:00:69"
+    }
+   }
+  ],
+  "serial-lines": [
+   {"name": "l1", "chardev": "l1", "kind": "console", "node": 0, "serial": 0},
+   {"name": "ioc4-serial-0", "chardev": "ioc4_serial_0", "kind": "second-port", "node": 0, "serial": 1},
+   {"name": "ioc4-serial-1", "chardev": "ioc4_serial_1", "kind": "second-port", "node": 0, "serial": 2},
+   {"name": "ioc4-serial-2", "chardev": "ioc4_serial_2", "kind": "second-port", "node": 0, "serial": 3},
+   {"name": "ioc4-serial-3", "chardev": "ioc4_serial_3", "kind": "second-port", "node": 0, "serial": 4}
+  ],
+  "properties": [
+   {"name": "bedrock-revision", "required": false},
+   {"name": "l1-type-code", "required": false},
+   {"name": "l1-revision", "required": false},
+   {
+    "name": "chassis-eeprom", "required": false,
+    "slots": {"scope": "board", "keys": ["0"], "labels": ["node 0 node-board"]}
+   },
+   {
+    "name": "board-eeprom", "required": false,
+    "slots": {"scope": "board", "keys": ["0"], "labels": ["node 0 node-board"]}
+   },
+   {"name": "idle-detect", "required": false, "default": "off", "default-provenance": "approximated"}
+  ],
+  "property-groups": [],
+  "usb-input": false, "hostid-source": "text",
+  "clock": {
+   "icount-shifts": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+   "icount-off": true, "default-rtc": "vm",
+   "rtc": ["host", "vm"],
+   "vm-needs-icount": false
+  }
+ },
+ "build": {
+  "product": "tezro", "generation": "sn1",
+  "nodes": [
+   {
+    "id": "bedrock", "module-index": 0, "slot": 0, "asic-kind": "bedrock",
+    "identity": {
+     "serial": 89358092029440, "i2c-controller": false, "system-controller": false, "ni-revision": 2,
+     "widget-revision": 2, "clock-hz": 200000000
+    },
+    "cpu-slots": [
+     {
+      "interface": 0, "slot": 0,
+      "assembly": {
+       "id": "r16000-1000mhz-16mb", "kind": "R16000", "clock-hz": 1000000000, "cache-mib": 16, "mode-bits": 15577989,
+       "cache-clock-hz": 333000000
+      }
+     },
+     {
+      "interface": 0, "slot": 1,
+      "assembly": {
+       "id": "r16000-1000mhz-16mb", "kind": "R16000", "clock-hz": 1000000000, "cache-mib": 16, "mode-bits": 15577989,
+       "cache-clock-hz": 333000000
+      }
+     },
+     {
+      "interface": 1, "slot": 0,
+      "assembly": {
+       "id": "r16000-1000mhz-16mb", "kind": "R16000", "clock-hz": 1000000000, "cache-mib": 16, "mode-bits": 15577989,
+       "cache-clock-hz": 333000000
+      }
+     },
+     {
+      "interface": 1, "slot": 1,
+      "assembly": {
+       "id": "r16000-1000mhz-16mb", "kind": "R16000", "clock-hz": 1000000000, "cache-mib": 16, "mode-bits": 15577989,
+       "cache-clock-hz": 333000000
+      }
+     }
+    ],
+    "bank-mib": [1024, 1024, 512, 512, 512, 512, 0, 0],
+    "accepted-memory-mib": [4096],
+    "flash": {"kind": "am29f080", "size": 1476264},
+    "slave-role": false,
+    "bedrock": {"board-id-word": 8193, "local-region": 0, "initiator-region": 0, "installed-bank-mask": 63},
+    "board-kind": "ip53"
+   }
+  ],
+  "modules": [{"id": "implicit-module", "serial": "", "initial-module-number": 0, "controller-index": 0, "nodes": [0]}],
+  "routers": [],
+  "cables": [],
+  "crossbars": [],
+  "pci-host-bridges": [
+   {
+    "id": "pic-xio-f", "kind": "pic", "xio-attachment-index": 0,
+    "compatibility-profile": "pic-rev3-bedrock-tezro-compat"
+   }
+  ],
+  "xio-attachments": [{"crossbar-index": -1, "widget": 15, "node-index": 0}],
+  "xio-slots": [],
+  "io-boards": [
+   {
+    "id": "io9", "module-index": 0, "preset": "io9", "carrier": "machine-placed", "populated": true,
+    "other-identity-parts": [],
+    "pci-host-index": 0, "pci-head": 0, "part": "030-1771-005-A",
+    "system-timekeeper": {"kind": "ds1744", "year-base": 1968, "initial-ip27-fixture": false},
+    "pci-functions": [
+     {
+      "kind": "ioc4", "revision": 83, "pci-device": 1, "pci-function": 0, "intx-pin": "inta", "pic-input": 0,
+      "clock-hz": 66666667, "serial-dma-experimental": true
+     },
+     {"kind": "isp12160", "revision": 6, "pci-device": 3, "pci-function": 0, "intx-pin": "inta", "pic-input": 2},
+     {"kind": "bcm5701", "revision": 0, "pci-device": 4, "pci-function": 0, "intx-pin": "inta", "pic-input": 3}
+    ]
+   }
+  ],
+  "controllers": [
+   {
+    "id": "l1", "module-index": 0, "kind": "l1",
+    "l1": {
+     "reported-type": 81,
+     "revision": {"major": 1, "minor": 48, "patch": 1},
+     "cpu-context": {"cpu-mode-word": 1257091973, "cpu-clock-hz": 1000000000, "hub-clock-hz": 200000000}
+    }
+   }
+  ],
+  "console": 0, "junk-uart": -1,
+  "node-populations": [
+   {
+    "nodes": [0],
+    "routers": [],
+    "cables": [],
+    "xio-slots": [],
+    "supported-cpu-populations": [{"cpus-per-node": [2]}, {"cpus-per-node": [4]}],
+    "grade": "established"
+   }
+  ],
+  "ip35-firmware": {"machine-type": 0, "cpu-mode-word": 1257091973},
+  "ip53-runtime": {
+   "pic-profile": "pic-rev3-bedrock-tezro-compat", "l1-irouter-compat": true,
+   "node-boards": [
+    {"processors": 4, "name": "IP59_4CPU", "part": "030-1989-003", "revision": "-C"},
+    {"processors": 2, "name": "IP59_2CPU", "part": "030-2059-002", "revision": "A"}
+   ]
+  },
+  "board": "ip59"
+ }
+}

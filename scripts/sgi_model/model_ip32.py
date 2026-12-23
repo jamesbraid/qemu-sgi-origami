@@ -79,8 +79,7 @@ def compile_ip32(model: dict) -> dict:
     options = [{"assembly": _processor(model, o["part"], o["clock_mhz"],
                                        o["cache_mib"]),
                 "accepted_memory_mib": accepted,
-                "cpus_per_node": list(o["processors_per_node"]),
-                **({"bare_id": True} if o.get("bare_id") else {})}
+                "cpus_per_node": list(o["processors_per_node"])}
                for o in model["machine"].get("processor_options", [])]
     if options and options[0]["assembly"] != processor:
         raise CompileError(

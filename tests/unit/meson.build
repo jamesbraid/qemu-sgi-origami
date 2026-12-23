@@ -154,7 +154,6 @@ tests = {
                         qom, hwcore, migration, io],
   'test-sn1-topology': ['../../hw/mips/sgi/sn1-topology.c'],
   'test-sn-builder': ['../../hw/mips/sgi/sn-model-runtime.c'],
-  'test-sn-model': ['../../hw/mips/sgi/sn-model-runtime.c'],
   'test-sgi-prom-image': ['../../hw/mips/sgi/prom-image.c', zlib],
   'test-sgi-initial-flash': ['../../hw/mips/sgi/initial-flash.c'],
   # all code tested by test-sgi-synthetic-serial is inside its header
@@ -416,6 +415,12 @@ endif
 test_env = environment()
 test_env.set('G_TEST_SRCDIR', meson.current_source_dir())
 test_env.set('G_TEST_BUILDDIR', meson.current_build_dir())
+
+if is_variable('sgi_machines_embed_c')
+  tests += {'test-sn-model': ['../../hw/mips/sgi/sn-model-runtime.c',
+                              '../../hw/mips/sgi/sgi-machines.c',
+                              sgi_machines_embed_c]}
+endif
 
 # Runs the built tool rather than linking its sources.
 if is_variable('qemu_sgi_machine_init')

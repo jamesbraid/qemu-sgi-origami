@@ -75355,16 +75355,13 @@
         "memory_fill": "dimm-pairs"
       },
       "firmware_payload": {
-        "argument": "-bios",
         "notes": "The Origin 300's stock IP35 PROM 6.210 payload and views, carried by each Cx-brick node board; the Origin 350 inventory reports the same PROM revision. Emulator compatibility policy; no fitted flash part or physical reset decoder is claimed.",
-        "path": "firmware/6.5.30/ip35prom.payload.bin",
         "provenance": "derived",
         "read_only": true,
         "second_selection": {
           "address": "0x100_1a000000",
           "size": "0x0080_0000"
         },
-        "sha256": "554924380189a03a512156af2faa38344902f251b49fd5c80c253c23ecaff27b",
         "size": "0x1686a8",
         "sources": [
           "qemu:docs/system/mips/sgi/prom-image.rst#sgi-prom-image-carrier",
@@ -77273,26 +77270,8 @@
       }
     },
     "generation": "SN1",
-    "harness": {
-      "console": "l1-uart",
-      "default_cpu_model": "R16000",
-      "default_topology": "origin3200",
-      "install_media": [
-        "netboot"
-      ],
-      "netboot_adapter": "ioc3-ethernet",
-      "prom_dialogue": "ip35-l1-prompt",
-      "provenance": "derived",
-      "sources": [
-        "qemu:docs/system/mips/sgi/sn.rst#sgi-sn-launch-metadata"
-      ],
-      "supported_guests": [
-        "irix"
-      ]
-    },
     "kernel_ip": "IP27",
     "model_role": "emulation-target",
-    "name": "Origin 3900 (32 Cx-bricks)",
     "notes": "An Origin 3900 of 32 Cx-bricks, 128 IP53 node boards and 512 processors, on 24 R-bricks in two planes, drawn in the partitioning guide: pairs through ports A and F (1 and 6), each Cx-brick's port G to a level-2 R-brick of plane 0 and port H to one of plane 1, every group of four Cx-bricks sharing one level-2 R-brick per plane, and each level-2 R-brick joined to all four level-3 R-bricks of its plane. The brick-level graph is drawn in the partitioning guide (established); the R-brick counts are established (Table 2-1 of the Origin 3900 guide). The router ports follow the rear panel letters: external ports 1, 6, 7 and 8 are A, F, G and H. Which R-brick port each cable takes is a model choice (approximation), the manuals give no port, and it is observable: it fixes the NASID map the stock PROM numbers. A replay of the stock PROM's number walk, run outside this tree, numbers the graph as modelled, with every R-brick a MetaRouter (a software expectation about the graph, not evidence of shipped cabling). Each Cx-brick is fitted as the one-Cx-brick Origin 3900 is. One I-brick sits on node board 0 of Cx-brick 0; a real partition has an IX-brick, one per partition, which no layer models. No source fixes the Cx-brick's processor clock, part, reset mode, node-board part, Bedrock revision, router port per node board, NASID base, XIO widget numbers or memory. The router answers the model's synthetic diagnostics, which no hardware record settles. Racks follow the partitioning guide's layout; which unit holds which R-brick is a model choice. The L2 controller is not modelled."
   },
   "model_version": 1,

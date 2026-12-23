@@ -8,11 +8,6 @@ layer:
     default: {part: r12000, clock_mhz: 400, cache_mib: 2}
   data:
     machine:
-      name: O2+ functional profile
       emulation:
         machine_name: o2plus
-        product_name: O2+
         display_description: SGI O2+ (IP32)
-      harness:
-        default_cpu_model: R12000
-        default_topology: o2plus

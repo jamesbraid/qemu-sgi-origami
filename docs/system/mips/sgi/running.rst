@@ -135,7 +135,7 @@ What keeps these pages current
 Some content is generated when the manual is built. Some is checked by
 tests. The rest is written by hand and nothing checks it.
 
-Generated from ``hw/mips/sgi/sgi-machines.json`` by the ``sgi-run``
+Generated from ``hw/mips/sgi/catalogue/`` by the ``sgi-run``
 directive (``scripts/sgi_model/running_doc.py``): the tables of
 selections, the inputs and devices of each machine, the graphics heads,
 the short lists of accepted ``-cpu`` parts, memory and default topology,

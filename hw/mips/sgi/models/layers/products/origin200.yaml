@@ -61,7 +61,6 @@ layer:
               - {product: rad4-km, fidelity: implemented, pairing: established}
   data:
     machine:
-      name: Origin 200 (one-module form)
       model_role: emulation-target
       firmware_config:
         machine_type: 1
@@ -95,17 +94,6 @@ layer:
           - component: ioc3
             serial: "0x5e7454d55000"
             reason: Synthetic IOC3 identity 0. Its Ethernet-address part keeps the 0x5e7 UniqueWare code drivers match on, then carries the "EMU" marker; not hardware evidence.
-      harness:
-        console: ioc3-serial-a
-        prom_dialogue: ip27-menu
-        default_cpu_model: R10000
-        netboot_adapter: ioc3-ethernet
-        default_topology: single-node
-        needs_debug_leds_off: true
-        supported_guests: [irix, linux, openbsd, gentoo, mdk]
-        install_media: [disk-image, netboot]
-        provenance: derived
-        sources: [qemu:docs/system/mips/sgi/sn.rst#sgi-sn-launch-console, qemu:docs/system/mips/sgi/sn.rst#sgi-sn-launch-metadata, qemu:docs/system/mips/sgi/sn.rst#sgi-sn-launch-disk-bus, "QEMU commit bd935b711b0d71244c1e59fb1e18e7b73d8a3dfa (\"hw/mips/sgi/sn0: delete the node's synthesized-firmware hooks\") deletes the synthesized-firmware property from the SN0 machine class entirely; origin200-machine no longer has it under any value"]
       notes: >-
         This model covers the one-module Origin 200 and QEMU's base profile. The
         Owner's Guide also documents a two-module form with three or four CPUs.

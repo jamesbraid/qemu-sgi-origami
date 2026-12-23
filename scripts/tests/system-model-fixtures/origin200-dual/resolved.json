@@ -3341,12 +3341,10 @@
             {
               "device": "psitech-rad4",
               "family": "psitech",
-              "name": "PsiTech",
               "products": [
                 {
                   "description": "PCI 12d1:0104",
                   "fidelity": "validated",
-                  "name": "RAD4",
                   "pairing": "established",
                   "product": "rad4",
                   "settings": []
@@ -3354,7 +3352,6 @@
                 {
                   "description": "PCI 12d1:0105, keyboard and mouse",
                   "fidelity": "implemented",
-                  "name": "RAD4-KM",
                   "pairing": "established",
                   "product": "rad4-km",
                   "settings": []
@@ -3381,12 +3378,10 @@
             {
               "device": "psitech-rad4",
               "family": "psitech",
-              "name": "PsiTech",
               "products": [
                 {
                   "description": "PCI 12d1:0104",
                   "fidelity": "implemented",
-                  "name": "RAD4",
                   "pairing": "established",
                   "product": "rad4",
                   "settings": []
@@ -3394,7 +3389,6 @@
                 {
                   "description": "PCI 12d1:0105, keyboard and mouse",
                   "fidelity": "implemented",
-                  "name": "RAD4-KM",
                   "pairing": "established",
                   "product": "rad4-km",
                   "settings": []
@@ -3421,12 +3415,10 @@
             {
               "device": "psitech-rad4",
               "family": "psitech",
-              "name": "PsiTech",
               "products": [
                 {
                   "description": "PCI 12d1:0104",
                   "fidelity": "implemented",
-                  "name": "RAD4",
                   "pairing": "established",
                   "product": "rad4",
                   "settings": []
@@ -3434,7 +3426,6 @@
                 {
                   "description": "PCI 12d1:0105, keyboard and mouse",
                   "fidelity": "implemented",
-                  "name": "RAD4-KM",
                   "pairing": "established",
                   "product": "rad4-km",
                   "settings": []
@@ -3458,7 +3449,6 @@
     },
     "kernel_ip": "IP27",
     "model_role": "emulation-target",
-    "name": "Dual-module Origin 200",
     "notes": "The default configuration is the implemented four-CPU, two-node form. The Owner's Guide (007-3708-002-tab1-1) also documents a three-CPU dual-module form with one one-CPU and one two-CPU PIMM in either module; this emulation target does not compile that population, so supported_cpu_populations names only the shipped [2, 2] form. Both node-local configuration graphs retain the base model's unnamed Hub port descriptor. That value names no Router or Crossbow port; the direct peer CrayLink does not supply such a name. This is a model decision, not a claim about the unresolved hardware meaning of that field for a directly linked pair.",
     "processor_options": [
       {
