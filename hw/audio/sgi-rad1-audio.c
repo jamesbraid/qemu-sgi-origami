@@ -1080,6 +1080,7 @@ static size_t sgi_rad1_audio_in_take(SGIRad1AudioChannel *c, AudioBackend *be,
         c->in_q_len += got;
     } while (got && c->in_q_len < sizeof(c->in_q));
 
+    /* Once only: a late delivery rebuilds what a shortfall took from it. */
     c->in_primed |= c->in_q_len >= MIN(hold, sizeof(c->in_q));
     if (!c->in_primed) {
         return 0;
@@ -1088,8 +1089,6 @@ static size_t sgi_rad1_audio_in_take(SGIRad1AudioChannel *c, AudioBackend *be,
     memcpy(pcm, c->in_q, got);
     c->in_q_len -= got;
     memmove(c->in_q, c->in_q + got, c->in_q_len);
-    /* A drained queue builds up its latency again. */
-    c->in_primed = got == want;
     return got;
 }
 
