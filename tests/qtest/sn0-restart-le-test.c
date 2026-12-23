@@ -461,9 +461,17 @@ static void test_set_during_port_reset_dropped(void)
     set_order(qts, "little");
     qtest_memset(qts, MAILBOX_PHYS, 0, 0x40);
     qtest_qmp_assert_success(qts, "{'execute': 'system_reset'}");
+    qtest_qmp_eventwait(qts, "RESET");
     hold_restart(qts, false);
     check_big_endian(qts);
     g_assert_true(order_is(qts, "big"));
+    /* Dropped for good: the next port reset does not apply it either. */
+    qtest_memset(qts, MAILBOX_PHYS, 0, 0x40);
+    qtest_writeq(qts, HUB_LOCAL + NI_PORT_RESET, 0x81);
+    qtest_qmp_eventwait(qts, "RESET");
+    g_usleep(G_TIME_SPAN_SECOND);
+    g_assert_true(order_is(qts, "big"));
+    check_big_endian(qts);
     qtest_quit(qts);
 }
 
