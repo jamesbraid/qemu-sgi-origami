@@ -830,10 +830,10 @@ static void test_shub_id_fields(void)
 {
     QTestState *qts = altix350_start();
     /* NASID 0, revision 3 from reset; the PROM writes size and node fields. */
-    const uint64_t written = 0x30000000ULL | (1ULL << 44) | (4ULL << 48);
+    const uint64_t written = 0x34363049ULL | (1ULL << 44) | (4ULL << 48);
 
     qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
-    g_assert_cmphex(shub_rd(qts, SHUB_SHUB_ID), ==, 0x30000000ULL);
+    g_assert_cmphex(shub_rd(qts, SHUB_SHUB_ID), ==, 0x34363049ULL);
     shub_wr(qts, SHUB_SHUB_ID, written);
     g_assert_cmphex(shub_rd(qts, SHUB_SHUB_ID), ==, written);
     assert_running(qts);
@@ -887,9 +887,9 @@ static void test_shub_global_window_follows_nasid(void)
     qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
     /* NASID 0: the global window is at 0x8_0000_0000. */
     g_assert_cmphex(qtest_readq(qts, SHUB_GLOBAL_MMR + SHUB_SLICE_PRESENT), ==,
-                    1);
+                    5);
     shub_wr(qts, SHUB_SHUB_ID, 0x30000000ULL | (1ULL << 32));
-    g_assert_cmphex(qtest_readq(qts, moved + SHUB_SLICE_PRESENT), ==, 1);
+    g_assert_cmphex(qtest_readq(qts, moved + SHUB_SLICE_PRESENT), ==, 5);
     assert_running(qts);
     /* The old window no longer decodes. */
     g_assert_cmphex(qtest_readq(qts, SHUB_GLOBAL_MMR + SHUB_SLICE_PRESENT), ==,
@@ -921,10 +921,9 @@ static void test_shub_election_and_lock(void)
     shub_wr(qts, SHUB_ELECT_SET, 3);
     g_assert_cmphex(shub_rd(qts, SHUB_ELECT), ==, 3);
     g_assert_cmphex(shub_rd(qts, SHUB_ELECT), ==, 3);
-    /* The write side is write-only. */
+    /* The alias reads as the register does. */
+    g_assert_cmphex(shub_rd(qts, SHUB_ELECT_SET), ==, 3);
     assert_running(qts);
-    shub_rd(qts, SHUB_ELECT_SET);
-    assert_unmodelled(qts);
     qtest_quit(qts);
 
     qts = altix350_start();
@@ -1016,7 +1015,7 @@ static void test_shub_memory_bring_up_words(void)
     shub_wr(qts, SHUB_JNR_DIMM_CFG, 0x867472703ULL);
     g_assert_cmphex(shub_rd(qts, SHUB_Y_DIMM_CFG), ==, 0x867472703ULL);
     g_assert_cmphex(shub_rd(qts, SHUB_JNR_DIMM_CFG), ==, 0x867472703ULL);
-    /* Written-only words, with the global window as the PROM uses it. */
+    /* Set-up words, with the global window as the PROM uses it. */
     qtest_writeq(qts, SHUB_GLOBAL_MMR + 0x100030200ULL + 0x70, ~0ULL);
     qtest_writeq(qts, SHUB_GLOBAL_MMR + 0x100038810ULL + 3 * 0x10000, 1);
     assert_running(qts);
@@ -1138,13 +1137,18 @@ static void test_shub_routing_tables(void)
     };
 
     qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
-    /* Direction bits above the header's mask are kept. */
+    /*
+     * Direction bits above the header's mask are kept, except in the I/O
+     * interface's table.
+     */
     for (int i = 0; i < ARRAY_SIZE(cells); i++) {
         /* The override words reset with the valid bit set, the rest to 0. */
         g_assert_cmphex(shub_rd(qts, cells[i]) >> 63, ==,
                         (cells[i] & 0xfff) == 0x480);
         shub_wr(qts, cells[i], 0x8000000000003f3fULL);
-        g_assert_cmphex(shub_rd(qts, cells[i]), ==, 0x8000000000003f3fULL);
+        g_assert_cmphex(shub_rd(qts, cells[i]), ==,
+                        cells[i] == 0x150020000 ? 0x800000000000003fULL :
+                                                  0x8000000000003f3fULL);
     }
     /* The flow word is read, XORed and written back. */
     shub_wr(qts, 0x1500303a0, shub_rd(qts, 0x1500303a0) ^ 0x1000000);
@@ -2308,7 +2312,7 @@ static void test_shub_two_processors(void)
 
     qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
     g_assert_cmphex(qtest_readq(qts, SHUB_GLOBAL_MMR + SHUB_SLICE_PRESENT), ==,
-                    3);
+                    7);
     shub_wr(qts, SHUB_IPI_INT, (1ULL << 63) | (0x31ULL << 52) | (0x100ULL << 4));
     for (unsigned i = 0; i < 500; i++) {
         g_free(regs);
@@ -2723,7 +2727,7 @@ static void test_shub_slice_registers(void)
     QTestState *qts = altix350_start();
 
     qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
-    g_assert_cmphex(shub_rd(qts, SHUB_SLICE_PRESENT), ==, 1);
+    g_assert_cmphex(shub_rd(qts, SHUB_SLICE_PRESENT), ==, 5);
     for (unsigned i = 0; i < 4; i++) {
         g_assert_cmphex(shub_rd(qts, SHUB_SLICE_REC + i * 0x80), ==, 0);
     }
@@ -2842,10 +2846,10 @@ static void test_shub_reset_restores_state(void)
     qtest_system_reset(qts);
     g_assert_cmpuint(shub_rd(qts, SHUB_INT_CMP), ==, 0);
     g_assert_cmpuint(shub_rd(qts, SHUB_CPU_BITS), ==, 0);
-    g_assert_cmphex(shub_rd(qts, SHUB_SHUB_ID), ==, 0x30000000ULL);
+    g_assert_cmphex(shub_rd(qts, SHUB_SHUB_ID), ==, 0x34363049ULL);
     /* The window moved back with the NASID. */
     g_assert_cmphex(qtest_readq(qts, SHUB_GLOBAL_MMR + SHUB_SLICE_PRESENT), ==,
-                    1);
+                    5);
     assert_running(qts);
     /* The control word is back at its initial value. */
     g_assert_cmphex(shub_rd(qts, SHUB_RTC_CTL), ==, 0x100000000ULL);
