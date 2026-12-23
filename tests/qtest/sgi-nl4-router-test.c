@@ -33,6 +33,8 @@
 #define LOCAL_TABLE 0x0
 #define GLOBAL_TABLE 0x1000
 #define NEIGHBOUR_TABLE 0x1800
+#define LLP_STATE 0x1898
+#define LB_ERROR_CLEAR 0x2018
 #define ENTRY_BIT (1ULL << 63)
 
 static char *tmp_dir;
@@ -116,11 +118,21 @@ static void test_register0(void)
     QTestState *qts = start_with(",router-port=5,peer=on,peer-router-port=2");
     uint64_t word = rr(qts, REG0);
 
-    g_assert_cmphex(word >> 12 & 0xffff, ==, 0x239);
+    /* The whole low word, and no error or power bit, as a BX2 router reads. */
+    g_assert_cmphex(word & 0xffffffff, ==, 0x10239049);
+    g_assert_cmphex(word >> 48, ==, 0);
     g_assert_cmphex(word >> 40 & 0xf, ==, 5);
     g_assert_cmphex(word >> 44 & 0xf, ==, 0xf);
     /* Link-up flags for the two cabled ports, ports 5 and 2. */
     g_assert_cmphex(word >> 32 & 0xff, ==, 1 << 4 | 1 << 1);
+    /* The link state word of each port agrees. */
+    for (unsigned p = 1; p <= 8; p++) {
+        g_assert_cmphex(rr(qts, PORT_BLOCK(p) + LLP_STATE), ==,
+                        p == 5 || p == 2 ? 0x514e : 0x7f3);
+    }
+    /* The error clear takes a write and has nothing to read. */
+    rw(qts, LB_ERROR_CLEAR, UINT64_MAX);
+    g_assert_true(refused(qts, LB_ERROR_CLEAR, false));
     qtest_quit(qts);
 
     qts = start_with(",router-port=8");
