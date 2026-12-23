@@ -1328,15 +1328,18 @@ translated blocks. The Bedrocks, the bridges and RAM keep their state, so
 the memory configuration the firmware wrote still maps RAM. Restarting the
 processors alone is an *approximation*: hardware loads the mode bits only
 at power-on or cold reset, which restarts more than the processors. The
-reset leaves every processor halted, as a node's supply restart does, so the
-restart releases those of a node that has power and drives that node's
+reset leaves every processor halted, as a node's supply restart does, so
+the restart releases those of a node that has power and drives that node's
 interrupt lines again; a node without power keeps its processors halted.
 Processors that held an interrupt line before the restart see it again
 after. A start still owed to a node is replaced by the restart's. A node
 restart still in flight when the property is set resets the processors
-again, back to big-endian. The Bedrock's park state
-(:ref:`sgi-bedrock-reset`) is left alone, an *approximation*: a restart
-while the PROM is still passing the reset-barrier handshake is untested.
+again, back to big-endian. A set made while a guest's reset of the whole
+machine is under way is held and applied after it
+(:ref:`sgi-ip27-cpu-byte-order`); the restart of single nodes holds
+nothing. The Bedrock's park state (:ref:`sgi-bedrock-reset`) is left alone,
+an *approximation*: a restart while the PROM is still passing the
+reset-barrier handshake is untested.
 
 A little-endian processor reads and writes a Bedrock register of eight bytes
 byte-reversed, because the registers are big-endian doublewords, and the
@@ -1347,9 +1350,10 @@ reversed doubleword.
 
 A machine reset, a Bedrock port reset or soft reset that resets every
 powered node, and the restart of a single node by a port reset
-(:ref:`sgi-bedrock-node-restart`) all bring the processors back
-big-endian unless the flash word says otherwise, and flush the translated
-blocks. A node's power loss and return do the same.
+(:ref:`sgi-bedrock-node-restart`) all bring the processors back big-endian
+unless the flash word says otherwise, and flush the translated blocks. A
+node's power loss and return do the same. A value held for
+``x-cpu-byte-order`` across a guest's machine reset then applies.
 
 The local block's soft reset, bit 0 of its soft reset register, restarts the
 node as a local reset does (:ref:`sgi-bedrock-reset`), which cold-resets
