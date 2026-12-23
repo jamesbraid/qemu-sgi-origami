@@ -4911,6 +4911,33 @@ static void test_console_short_frames(void)
     close(fd);
 }
 
+/* Input for the node arrives no faster than the 38400 baud console line. */
+static void test_console_input_rate(void)
+{
+    int fd;
+    QTestState *s = console_start(&fd, "", "");
+    char text[97];
+    uint8_t reply[131];
+
+    console_expect(fd, POWERING ENTER_CPU0);
+    memset(text, 'x', sizeof(text) - 1);
+    text[sizeof(text) - 1] = 0;
+    console_send(fd, text);
+    for (unsigned i = 0; i < 64; i++) {
+        console_frame(s, reply, 2);
+    }
+    /* The clock is stopped, so the line carries nothing more. */
+    g_usleep(200 * 1000);
+    g_assert_cmphex(qtest_readq(s, BASE + 0x28), ==, 0x60);
+    qtest_clock_step(s, 1000000000);
+    for (unsigned i = 64; i < 96; i++) {
+        console_frame(s, reply, 2);
+        g_assert_cmphex(reply[1], ==, 'x');
+    }
+    qtest_quit(s);
+    close(fd);
+}
+
 static void expect_raw_reply(QTestState *s, const uint8_t *expected,
                              size_t length)
 {
@@ -8749,6 +8776,7 @@ int main(int argc, char **argv)
     qtest_add_func("sn1/l1/request-log", test_request_log);
     qtest_add_func("sn1/l1/console-retarget", test_console_retarget);
     qtest_add_func("sn1/l1/console-short-frames", test_console_short_frames);
+    qtest_add_func("sn1/l1/console/input-rate", test_console_input_rate);
     qtest_add_func("sn1/l1/general-reads", test_general_reads);
     qtest_add_func("sn1/l1/missing-revision", test_missing_revision);
     qtest_add_func("sn1/l1/ip34-identity-needs-supplied-type",

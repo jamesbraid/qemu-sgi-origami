@@ -4296,12 +4296,37 @@ static void l1_pbay_done(void *opaque, const char *text, bool ok)
     }
 }
 
+/*
+ * A backend has no baud rate. Unpaced, IRIX's console driver queues more in
+ * one pass than it can hand on, and never reads input again.
+ */
+static bool l1_console_line_busy(SGIL1State *s)
+{
+    int64_t ahead = SGI_L1_CONSOLE_BURST * SGI_L1_CONSOLE_CHAR_NS;
+
+    if (s->line_due - qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) < ahead) {
+        return false;
+    }
+    timer_mod(s->line_timer, s->line_due - ahead + 1);
+    return true;
+}
+
+static void l1_console_line_free(void *opaque)
+{
+    SGIL1State *s = opaque;
+
+    qemu_chr_fe_accept_input(&s->chr);
+}
+
 static int l1_console_can_receive(void *opaque)
 {
     SGIL1State *s = opaque;
 
     SGIL1UARTState *uart = s->uart;
 
+    if (l1_console_line_busy(s)) {
+        return 0;
+    }
     if (l1_is_cxbrick(s)) {
         /* Input waits only on the console board's link, when it has one. */
         uart = s->transport[s->cx_console_board];
@@ -4339,6 +4364,10 @@ static void l1_console_receive(void *opaque, const uint8_t *buf, int size)
                     byte
                 };
 
+                /* Only node input is paced: the L1 takes its own commands. */
+                s->line_due = MAX(s->line_due,
+                                  qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)) +
+                              SGI_L1_CONSOLE_CHAR_NS;
                 /* A Cx-brick's leaves on the console board's link only. */
                 l1_emit(s, payload, sizeof(payload));
             }
@@ -5782,6 +5811,8 @@ static void l1_reset_enter(Object *obj, ResetType type)
     SGIL1State *s = SGI_L1(obj);
 
     sgi_l1_pbay_reset(&s->pbay);
+    s->line_due = 0;
+    timer_del(s->line_timer);
     memset(s->irouter, 0, sizeof(s->irouter));
     memset(s->l2_pending, 0, sizeof(s->l2_pending));
     s->l2_rx_len = 0;
@@ -7805,6 +7836,7 @@ static void l1_init(Object *obj)
     SGIL1State *s = SGI_L1(obj);
 
     l1_controllers = g_slist_prepend(l1_controllers, s);
+    s->line_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, l1_console_line_free, s);
     sgi_l1_pbay_init(obj, &s->pbay);
     object_property_add_bool(obj, "power-command-reachable",
         l1_power_command_reachable_get, l1_power_command_reachable_set);
@@ -7979,6 +8011,7 @@ static void l1_finalize(Object *obj)
     SGIL1State *s = SGI_L1(obj);
 
     l1_controllers = g_slist_remove(l1_controllers, s);
+    timer_free(s->line_timer);
     if (s->l2_blocker) {
         migrate_del_blocker(&s->l2_blocker);
     }

@@ -903,6 +903,10 @@ manuals print ``re-entering`` and ``<CTRL-T>``
 :src:`007-4365-002 p. 41`. The designation after the id is ``CPU0`` to
 ``CPU3`` or ``console`` for subchannel 4.
 
+Bytes sent to the processor are held to the console line's 3,840
+characters a second, after a 64-character burst. A character backend has
+no baud rate of its own. The L1's own command input is not held.
+
 Console output from the processor is an event-type (``0x40``) frame on
 any subchannel. Its bytes go to the operator console in console mode
 with the node on. Its subchannel becomes the console-input subchannel,

@@ -18,6 +18,10 @@ OBJECT_DECLARE_SIMPLE_TYPE(SGIL1State, SGI_L1)
 OBJECT_DECLARE_SIMPLE_TYPE(SGIL1UARTState, SGI_L1_UART)
 #define SGI_L1_SIZE 0x40
 #define SGI_L1_QUEUE_SIZE 4096
+/* The operator console: 38400 baud, ten bits to a character (l1.rst). */
+#define SGI_L1_CONSOLE_CHAR_NS (NANOSECONDS_PER_SECOND / 3840)
+/* Characters that may run ahead of that rate. */
+#define SGI_L1_CONSOLE_BURST 64
 #define SGI_L1_LOG_ENTRIES 128
 #define SGI_L1_LOG_TEXT 48
 #define SGI_L1_IROUTER_TRANSPORTS 4
@@ -179,6 +183,9 @@ struct SGIL1State {
     /* While answering a peer's forwarded request, where its replies go. */
     struct SGIL1State *reply_to;
     CharFrontend chr;
+    /* When the console line has carried the input forwarded to the node. */
+    int64_t line_due;
+    QEMUTimer *line_timer;
     /*
      * The optional link to an L2: not migrated, because a link blocks
      * migration. A request in flight is remembered by the transport and
