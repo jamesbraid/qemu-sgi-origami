@@ -1064,9 +1064,9 @@ rating, the evidence for and against and what would settle it.
      - ``sgi-shub.c``
      - Software expectation for bit 13: the PROM reads it as "an I/O brick is attached" and skips the node's I/O discovery when it is clear (chips ``devices/shub_ii/README.md``). The other bits of an empty port are *unknown*, and the model stores them (an approximation).
      - The register's definition, or a read of a real SHub with and without an I/O brick.
-   * - The credit count reads 8, the bus clock select reads 0, the slice record reads 0, the slice-present word has one bit per front-side bus that has a processor and the directory result reads 0
+   * - The credit count reads 8, the bus clock select reads 0, the slice record reads 0, the slice-present word has an active bit per front-side bus that has a processor and a ready bit, and the directory result reads 0
      - ``sgi-shub.c``
-     - Approximation. For: each is the smallest value the PROM's code accepts. Against: none is sourced as a hardware value.
+     - Approximation. For: each is the smallest value the PROM's code accepts, and an Altix 350 with two processors reads 7 in the slice-present word, as the model does. Against: the others are not sourced as hardware values, and nor is the slice-present word of a node with one processor.
      - The registers' definitions or a trace of a real SHub.
    * - PIO write status reads idle, a lock read takes the lock, the memory test engine always passes, and the SHub identification word resets to NASID 0 and revision 3
      - ``sgi-shub.c``
@@ -1166,13 +1166,13 @@ rating, the evidence for and against and what would settle it.
      - A trace of the notification word and the length register across a transfer on a real SHub.
    * - Write-only registers (``error_clear``, ``SH_JUNK_BUS_TIME`` and the others the page lists) accept any write and ignore it; reads are refused
      - ``sgi-shub.c``
-     - Approximation. For: the PROM only writes them, with zeros, masks or all valid bits. Against: write-one-to-clear and mask effects are not known, and nothing here clears.
+     - Approximation. For: the PROM only writes them, with zeros, masks or all valid bits. Against: their effects are not known, and nothing here clears.
      - The registers' definitions with their write semantics.
-   * - The error, mask and alias words the PROM writes at set-up (blind cells) read back what was written and reset to the header's values
+   * - The error, mask and alias words the PROM writes at set-up (blind cells) reset to the header's values and read back what was written, except that a one written to an alias or a first-error word clears its bit, an alias reads as its register, and pulse, arm and undefined bits read 0
      - ``sgi-shub.c``
-     - Inferred. For: the PROM sets bits in them by read-modify-write. Against: their effects are not modelled and the header's reset values are the only source.
+     - Observed for the exceptions, on an Altix 350 at the EFI shell (:doc:`shub`); inferred for the rest. For: the PROM sets bits in them by read-modify-write. Against: no error sets a bit here, and the header's reset values are the only source.
      - A trace of the registers' behaviour, or their definitions.
-   * - The I/O interface registers the PROM sets up (``iio_*``) are stored 64-bit cells that read back what was written
+   * - The I/O interface registers the PROM sets up (``iio_*``) are stored 64-bit cells that read back what was written, except the undefined bits of the big window entries and the overflow count of the PIO request blocks
      - ``sgi-shub.c``
      - Approximation. For: the PROM writes them and reads some back. Against: the access protection, the CRB words and the performance counters have effects that nothing here applies.
      - The I/O interface register definitions with the effects of each field.
@@ -1697,8 +1697,21 @@ shell, is *inferred*. What a processor that is not the boot master prints is
 measured for more than two modules, and no four- or 16-module PROM run was
 tried.
 
-Whether the PROM's discovery found the printed wiring is *unknown*, and no
-Linux boot on two modules was tried. The single module is unchanged:
+Boots on the build with the SHub values read from a real Altix 350
+(:ref:`sgi-shub`), one of each, all with SAL 5.04 on an eight-processor host (in
+a model run):
+
+- The rings of two and four modules reached ``Shell>`` in 47 and 73 s. The PROM
+  printed ``4 CPUs on 2 nodes found.`` and ``8 CPUs on 4 nodes found.``
+- The 16-module single plane did not. All 16 modules finished their memory
+  set-up, and the PROM then took its fatal-error exit, ``PAL reported a fault``,
+  19 to 20 s in. Two runs on that build and one on the build before it ended at
+  that stage; only one of them logged the reason. Its cause is *unknown*.
+- One module booted T2 Linux 26-svn (kernel 7.3.6) from a disk on the ISP12160
+  to a login prompt, with both processors, the disk and the BCM5701 working.
+- The ring of two modules booted the same disk to a login prompt.
+
+Whether the PROM's discovery found the printed wiring is *unknown*. The single module is unchanged:
 ``-smp 2`` reaches ``Shell>`` and prints ``Found 1 objects (1 chipsets, 0 routers, 0
 iochipsets)`` and ``2 CPUs on 1 nodes found.`` (in a model run).
 
