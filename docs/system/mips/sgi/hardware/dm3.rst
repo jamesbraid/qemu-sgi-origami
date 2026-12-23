@@ -2629,6 +2629,10 @@ an *approximation*; the last column says what would settle it.
      - the widget in bits 19:16 of ``0x34``, for the three interrupts and
        the board's DMA requests alike
      - the widget a DM3's DMA requests target (:ref:`sgi-dm3-mapram`)
+   * - Timestamp counter rate (:ref:`sgi-dm3-ust`)
+     - one tick per 80 ns, the IP30 host's figure reused for an IP35 host
+       (:ref:`sgi-xt-digvid-ust`)
+     - the host timestamp rate of an IP35 node
    * - Breakout box behind the control link
      - the DM2's virtual VBOB endpoint
      - the DM3 box's control messages and firmware
