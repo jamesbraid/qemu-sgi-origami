@@ -112,6 +112,41 @@ static void test_first_frame(void)
     qtest_quit(qts);
 }
 
+/* The G364's registers are little-endian on both Magnums. */
+static void g364_write(QTestState *qts, unsigned int reg, uint32_t value)
+{
+    qtest_writel(qts, 0x60080000 + reg,
+                 qtest_big_endian(qts) ? bswap32(value) : value);
+}
+
+/* The Magnum's G364 is a surface head too: a viewer gets the pixel drawn. */
+static void test_g364_frame(void)
+{
+    QTestState *qts = qtest_initf("-M magnum -display none -S "
+                                  "-device display-shm,path=%s,x-test=on",
+                                  sock_path);
+    Viewer *v;
+    VFrame f;
+
+    /* 640 by 480 of eight bits, with colour 1 at (5, 2). */
+    g364_write(qts, 0x118, 640 / 4);
+    g364_write(qts, 0x150, 480 * 2);
+    g364_write(qts, 0x300, 0x00b00000);
+    g364_write(qts, 0x808, 0x123456);
+    qtest_writeb(qts, 0x40000000 + 2 * 640 + 5, 1);
+
+    v = v_open(sock_path, (VOpts) { .credit = 1, .test = true });
+    g_assert_true(v->head[1].present);
+    g_assert_cmpuint(v->head[1].flags & DSHM_HEAD_UNSUPPORTED, ==, 0);
+    v_request(v, 1, DSHM_REQ_FRAME, 0, 0, DSHM_REQ_SAMPLE_NOW);
+    g_assert_true(v_frame(v, &f, V_WAIT_MS));
+    g_assert_cmphex(v_px(v, &f, 5, 2) & 0xffffff, ==, 0x123456);
+    g_assert_cmphex(v_px(v, &f, 6, 2) & 0xffffff, ==, 0);
+    v_release(v, &f);
+    v_close(v);
+    qtest_quit(qts);
+}
+
 /* More heads than the table has room for are not published; the rest are. */
 static void test_head_capacity(void)
 {
@@ -332,6 +367,9 @@ int main(int argc, char **argv)
 
     qtest_add_func("display-shm/properties", test_properties);
     qtest_add_func("display-shm/first-frame", test_first_frame);
+    if (qtest_has_machine("magnum")) {
+        qtest_add_func("display-shm/g364-frame", test_g364_frame);
+    }
     qtest_add_func("display-shm/input", test_input);
     qtest_add_func("display-shm/input-reaches-a-consoleless-head",
                    test_input_reaches_a_consoleless_head);

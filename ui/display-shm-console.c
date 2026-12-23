@@ -21,6 +21,7 @@ typedef struct SurfaceHead {
 static const char *const allowed[] = {
     "VGA", "secondary-vga", "cirrus-vga", "isa-cirrus-vga", "bochs-display",
     "ramfb", "virtio-vga", "virtio-gpu-pci", "virtio-gpu-device",
+    "sysbus-g364",
 };
 
 bool dshm_surface_wanted(QemuConsole *con)
