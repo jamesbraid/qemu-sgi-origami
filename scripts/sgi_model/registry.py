@@ -250,7 +250,8 @@ def clock_record(machine_name: str) -> dict:
     runs without counting only, so it lists no shift, and so do the
     Altix 330, 3300, 4700 and the Prism. The Magnum lists none either but
     boots on either clock. Both Indigos default to shift 5 and real time
-    (docs/system/mips/sgi/ip20.rst, sgi-ip20-clock; ip12.rst, sgi-ip12-clock).
+    (docs/system/mips/sgi/ip20.rst, sgi-ip20-clock; ip12.rst, sgi-ip12-clock),
+    and both O2s to real time (ip32.rst, sgi-ip32-clock).
     The O2 without counting also turns on timer-cpu-time, which its identity
     chip needs on a loaded host."""
     record = _clock_fields(machine_name)
@@ -274,7 +275,8 @@ def _clock_fields(machine_name: str) -> dict:
                 "default-rtc": "vm", "rtc": ["vm"],
                 "vm-needs-icount": False}
     if machine_name in ("o2", "o2plus"):
-        return {"default-icount-shift": 3, "icount-shifts": [3],
+        return {"default-icount-shift": 3, "default-icount-sleep": True,
+                "icount-shifts": [3],
                 "icount-off": True, "icount-off-setting": "timer-cpu-time",
                 "default-rtc": "vm", "rtc": ["host", "vm"],
                 "vm-needs-icount": False}

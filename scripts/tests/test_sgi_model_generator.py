@@ -34,7 +34,7 @@ L2_DEFAULT_OFF = {"origin3800-high-bandwidth", "origin3800-64p",
                   "origin3800-480p",
                   "origin3800-512p"}
 EXPECTED_CATALOGUE_SHA256 = (
-    "9c1ea527110ca317ce7817defc18d88ecf8827929638f72fd1e226ab271a4080"
+    "c849d390949d584a05882ac621f648c2e6b1057611cfc7584771321faff18470"
 )
 
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -894,16 +894,17 @@ class StorageTests(unittest.TestCase):
                 else:
                     self.assertNotIn("icount-off-setting", row["clock"])
 
-    def test_only_the_indigo_holds_the_guest_to_real_time(self):
+    def test_only_the_indigo_and_o2_hold_the_guest_to_real_time(self):
         """default-icount-sleep is optional and absent means false: only
-        the two Indigo boards name it."""
+        the Indigo and O2 boards name it."""
         catalogue = json.loads(_rendered()[
             "hw/mips/sgi/sgi-machines.json"])
         for row in catalogue["offerings"]:
             with self.subTest(offering=row["id"]):
                 self.assertEqual(
                     row["clock"].get("default-icount-sleep"),
-                    True if row["product"] == "indigo" else None)
+                    True if row["product"] in ("indigo", "o2", "o2plus")
+                    else None)
 
     def test_default_icount_sleep_needs_a_default_shift(self):
         for machine in ("indigo", "o2", "octane", "altix350"):

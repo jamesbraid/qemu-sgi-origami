@@ -6490,6 +6490,7 @@
       ],
       "clock": {
         "default-icount-shift": 3,
+        "default-icount-sleep": true,
         "default-rtc": "vm",
         "icount-off": true,
         "icount-off-setting": "timer-cpu-time",
@@ -6758,6 +6759,7 @@
     {
       "clock": {
         "default-icount-shift": 3,
+        "default-icount-sleep": true,
         "default-rtc": "vm",
         "icount-off": true,
         "icount-off-setting": "timer-cpu-time",
@@ -7006,6 +7008,7 @@
     {
       "clock": {
         "default-icount-shift": 3,
+        "default-icount-sleep": true,
         "default-rtc": "vm",
         "icount-off": true,
         "icount-off-setting": "timer-cpu-time",
@@ -7250,6 +7253,7 @@
     {
       "clock": {
         "default-icount-shift": 3,
+        "default-icount-sleep": true,
         "default-rtc": "vm",
         "icount-off": true,
         "icount-off-setting": "timer-cpu-time",
@@ -7494,6 +7498,7 @@
     {
       "clock": {
         "default-icount-shift": 3,
+        "default-icount-sleep": true,
         "default-rtc": "vm",
         "icount-off": true,
         "icount-off-setting": "timer-cpu-time",
@@ -7826,6 +7831,7 @@
       ],
       "clock": {
         "default-icount-shift": 3,
+        "default-icount-sleep": true,
         "default-rtc": "vm",
         "icount-off": true,
         "icount-off-setting": "timer-cpu-time",
@@ -8090,6 +8096,7 @@
     {
       "clock": {
         "default-icount-shift": 3,
+        "default-icount-sleep": true,
         "default-rtc": "vm",
         "icount-off": true,
         "icount-off-setting": "timer-cpu-time",
@@ -8338,6 +8345,7 @@
     {
       "clock": {
         "default-icount-shift": 3,
+        "default-icount-sleep": true,
         "default-rtc": "vm",
         "icount-off": true,
         "icount-off-setting": "timer-cpu-time",
@@ -8586,6 +8594,7 @@
     {
       "clock": {
         "default-icount-shift": 3,
+        "default-icount-sleep": true,
         "default-rtc": "vm",
         "icount-off": true,
         "icount-off-setting": "timer-cpu-time",
@@ -8830,6 +8839,7 @@
     {
       "clock": {
         "default-icount-shift": 3,
+        "default-icount-sleep": true,
         "default-rtc": "vm",
         "icount-off": true,
         "icount-off-setting": "timer-cpu-time",
