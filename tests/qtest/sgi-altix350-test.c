@@ -454,7 +454,7 @@ static void test_unknown_read(void)
 
     qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
     /* Unnamed offset in the memory controller block. */
-    qtest_readq(qts, 0x8100010080ULL);
+    qtest_readq(qts, 0x81000100a0ULL);
     assert_unmodelled(qts);
     qtest_quit(qts);
 }
@@ -465,7 +465,7 @@ static void test_unknown_write(void)
 
     qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
     /* Unnamed offset in the memory controller block. */
-    qtest_writeq(qts, 0x8100010088ULL, 1);
+    qtest_writeq(qts, 0x81000100a8ULL, 1);
     assert_unmodelled(qts);
     qtest_quit(qts);
 }
@@ -663,13 +663,13 @@ static void test_shub_scratch2_identity(void)
     qtest_quit(qts);
 }
 
-static void test_shub_privilege_vector_reset_unknown(void)
+static void test_shub_privilege_vector_reset(void)
 {
     QTestState *qts = altix350_start();
 
     qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
-    qtest_readq(qts, SHUB_LOCAL_MMR + SHUB_MD_DQLP);
-    assert_unmodelled(qts);
+    g_assert_cmphex(qtest_readq(qts, SHUB_LOCAL_MMR + SHUB_MD_DQLP), ==, 0);
+    assert_running(qts);
     qtest_quit(qts);
 }
 
@@ -794,14 +794,13 @@ static void test_shub_ipi_access_and_dqrp(void)
     qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
     qtest_writeq(qts, SHUB_LOCAL_MMR + dqrp, 0x55aa);
     g_assert_cmphex(qtest_readq(qts, SHUB_LOCAL_MMR + dqrp), ==, 0x55aa);
-    /* DQLP was not written, so it stays unreadable. */
+    /* DQLP is a register of its own. */
+    g_assert_cmphex(qtest_readq(qts, SHUB_LOCAL_MMR + SHUB_MD_DQLP), ==, 0);
     assert_running(qts);
-    qtest_readq(qts, SHUB_LOCAL_MMR + SHUB_MD_DQLP);
-    assert_unmodelled(qts);
     qtest_quit(qts);
 }
 
-static void test_shub_ipi_access_reset_unknown(void)
+static void test_shub_ipi_access_reset(void)
 {
     QTestState *qts = altix350_start();
 
@@ -810,8 +809,8 @@ static void test_shub_ipi_access_reset_unknown(void)
     g_assert_cmphex(qtest_readq(qts, SHUB_LOCAL_MMR + 0x110060480ULL), ==, 3);
     assert_running(qts);
     qtest_system_reset(qts);
-    qtest_readq(qts, SHUB_LOCAL_MMR + 0x110060480ULL);
-    assert_unmodelled(qts);
+    g_assert_cmphex(qtest_readq(qts, SHUB_LOCAL_MMR + 0x110060480ULL), ==,
+                    UINT64_MAX);
     qtest_quit(qts);
 }
 
@@ -980,7 +979,7 @@ static void test_shub_memory_controller_words(void)
     QTestState *qts = altix350_start();
 
     qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
-    /* Two write-only words, written 0x1000 by the PROM. */
+    /* Two directory timers, written 0x1000 by the PROM. */
     shub_wr(qts, SHUB_MD_0003_0400, 0x1000);
     shub_wr(qts, SHUB_MD_0005_0400, 0x1000);
     assert_running(qts);
@@ -988,8 +987,7 @@ static void test_shub_memory_controller_words(void)
     shub_wr(qts, SHUB_MD_0001_0068, 0x1234);
     g_assert_cmphex(shub_rd(qts, SHUB_MD_0001_0068), ==, 0x1234);
     assert_running(qts);
-    shub_rd(qts, SHUB_MD_0003_0400);
-    assert_unmodelled(qts);
+    g_assert_cmphex(shub_rd(qts, SHUB_MD_0003_0400), ==, 0x1000);
     qtest_quit(qts);
 
     qts = altix350_start();
@@ -1019,8 +1017,8 @@ static void test_shub_memory_bring_up_words(void)
     qtest_writeq(qts, SHUB_GLOBAL_MMR + 0x100030200ULL + 0x70, ~0ULL);
     qtest_writeq(qts, SHUB_GLOBAL_MMR + 0x100038810ULL + 3 * 0x10000, 1);
     assert_running(qts);
-    shub_rd(qts, 0x100010020ULL);
-    assert_unmodelled(qts);
+    /* The bank timing SGI's header gives as the reset value. */
+    g_assert_cmphex(shub_rd(qts, 0x100010020ULL), ==, 0x108443103322100cULL);
     qtest_quit(qts);
 }
 
@@ -2742,23 +2740,22 @@ static void test_shub_x_refresh_reads_back(void)
     QTestState *qts = altix350_start();
 
     qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
-    shub_rd(qts, SHUB_X_REFRESH_CONTROL);
-    assert_unmodelled(qts);
+    g_assert_cmphex(shub_rd(qts, SHUB_X_REFRESH_CONTROL), ==, 0x9cc300);
     shub_wr(qts, SHUB_X_REFRESH_CONTROL, 0xffa77adcULL);
     g_assert_cmphex(shub_rd(qts, SHUB_X_REFRESH_CONTROL), ==, 0xffa77adcULL);
     assert_running(qts);
     qtest_quit(qts);
 }
 
-static void test_shub_write_only_register(void)
+static void test_shub_junk_bus_time(void)
 {
     QTestState *qts = altix350_start();
 
     qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+    g_assert_cmphex(shub_rd(qts, SHUB_LB_1002_0000), ==, 0x40404040);
     shub_wr(qts, SHUB_LB_1002_0000, 0x15031010);
+    g_assert_cmphex(shub_rd(qts, SHUB_LB_1002_0000), ==, 0x15031010);
     assert_running(qts);
-    shub_rd(qts, SHUB_LB_1002_0000);
-    assert_unmodelled(qts);
     qtest_quit(qts);
 }
 
@@ -3231,7 +3228,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-altix350/shub/privilege-vector",
                    test_shub_privilege_vector);
     qtest_add_func("/sgi-altix350/shub/privilege-vector-reset",
-                   test_shub_privilege_vector_reset_unknown);
+                   test_shub_privilege_vector_reset);
     qtest_add_func("/sgi-altix350/shub/comparators",
                    test_shub_comparators_reset_and_storage);
     qtest_add_func("/sgi-altix350/shub/comparator-enable",
@@ -3249,7 +3246,7 @@ int main(int argc, char **argv)
                    test_shub_register_width);
     qtest_add_func("/sgi-altix350/shub/dqrp", test_shub_ipi_access_and_dqrp);
     qtest_add_func("/sgi-altix350/shub/ipi-access",
-                   test_shub_ipi_access_reset_unknown);
+                   test_shub_ipi_access_reset);
     qtest_add_func("/sgi-altix350/shub/config-field-bits",
                    test_shub_config_bits_outside_fields);
     qtest_add_func("/sgi-altix350/shub/id-fields", test_shub_id_fields);
@@ -3353,8 +3350,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-altix350/shub/firmware-words",
                    test_shub_firmware_words);
     qtest_add_func("/sgi-altix350/shub/slice", test_shub_slice_registers);
-    qtest_add_func("/sgi-altix350/shub/write-only",
-                   test_shub_write_only_register);
+    qtest_add_func("/sgi-altix350/shub/junk-bus-time",
+                   test_shub_junk_bus_time);
     qtest_add_func("/sgi-altix350/shub/rtc-stopped-at-reset",
                    test_shub_rtc_stopped_at_reset);
     qtest_add_func("/sgi-altix350/shub/rtc", test_shub_rtc_prom_sequence);

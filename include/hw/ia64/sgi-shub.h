@@ -43,8 +43,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(SGIShubState, SGI_SHUB)
 #define SGI_SHUB_PROM_FLASH_SECTOR 0x10000
 #define SGI_SHUB_PROM_FLASH_IMAGE 0x200000
 
-/* Error, mask and alias words the PROM only writes (see sgi-shub.c). */
-#define SGI_SHUB_BLIND_CELLS 184
+/* Registers that are only stored (see sgi-shub.c). */
+#define SGI_SHUB_BLIND_CELLS (184 + 421)
 
 /* NASID 0, revision 3, as the PROM's reads need; see the manual page. */
 #define SGI_SHUB_ID_DEFAULT 0x30000000ULL

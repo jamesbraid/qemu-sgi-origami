@@ -483,6 +483,44 @@ static void test_blind_cells(void)
     qtest_quit(qts);
 }
 
+/*
+ * A register the model only stores starts at SGI's reset value and keeps the
+ * bits it has. One whose write would start something reads, and refuses it.
+ */
+static void test_named_cells(void)
+{
+    static const struct {
+        uint64_t offset, reset, keep;
+    } cells[] = {
+        { 0x100010070ULL, 0x8, 0x3f },              /* SH_PI_MD_RQ_CRD_CTL */
+        { 0x110080000ULL, 0xb8b8, 0 },              /* a counter's control */
+        { 0x110110000ULL, 0, 0xffffffff },          /* a counter */
+        { 0x120030000ULL, 0x3f, 0 },                /* a credit count */
+        { 0x150030040ULL, 0xc0c00000000ULL, 0x1f1f3f3f3f3fULL },
+        { 0x1500303b0ULL, 0xffffff, 0x100ffffffULL },
+    };
+    static const uint64_t starts[] = {
+        0x110060300ULL, 0x110060800ULL, 0x120010080ULL, 0x110062000ULL,
+    };
+    QTestState *qts = start();
+
+    for (unsigned i = 0; i < ARRAY_SIZE(cells); i++) {
+        g_assert_cmphex(qtest_readq(qts, LOCAL + cells[i].offset), ==,
+                        cells[i].reset);
+        if (cells[i].keep) {
+            qtest_writeq(qts, GLOBAL + cells[i].offset, UINT64_MAX);
+            g_assert_cmphex(qtest_readq(qts, LOCAL + cells[i].offset), ==,
+                            cells[i].keep);
+        }
+    }
+    for (unsigned i = 0; i < ARRAY_SIZE(starts); i++) {
+        g_assert_cmphex(qtest_readq(qts, LOCAL + starts[i]), ==, 0);
+        qtest_writeq(qts, LOCAL + starts[i], 1);
+        assert_unmodelled(qts);
+    }
+    qtest_quit(qts);
+}
+
 /* An alias reads as its register, 8 below, and a one clears its bit. */
 static void test_error_aliases(void)
 {
@@ -1929,6 +1967,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-shub/scratch2-reset", test_scratch2_reset);
     qtest_add_func("/sgi-shub/xn-zero-cells", test_xn_zero_cells);
     qtest_add_func("/sgi-shub/blind-cells", test_blind_cells);
+    qtest_add_func("/sgi-shub/named-cells", test_named_cells);
     qtest_add_func("/sgi-shub/error-aliases", test_error_aliases);
     qtest_add_func("/sgi-shub/register-masks", test_register_masks);
     qtest_add_func("/sgi-shub/identity", test_identity);
