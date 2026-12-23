@@ -369,6 +369,57 @@ static char *ip53_args(const char *cpu, const char *more)
     return g_strdup_printf("%s %s -bios %s %s", cpu, drives, prom_path, more);
 }
 
+/*
+ * The qtest accelerator skips the machine's list of -device types, so start
+ * the board the way a user does, on the default accelerator.
+ */
+static void cli_accepts_dm3(const Board *b)
+{
+    g_autofree char *more = g_strdup_printf(
+        "-display none -S -qmp stdio -device sgi-dm3,slot=widget-%u",
+        b->widget);
+    g_autofree char *line = ip53_args(b->cpu, more);
+    const char commands[] = "{\"execute\":\"qmp_capabilities\"}\n"
+                            "{\"execute\":\"quit\"}\n";
+    g_auto(GStrv) words = g_strsplit(line, " ", -1);
+    g_autoptr(GPtrArray) args = g_ptr_array_new();
+    g_autofree char *error_output = NULL;
+    GPid pid;
+    int input_fd, error_fd, status;
+    GIOChannel *channel;
+
+    g_ptr_array_add(args, (gpointer)qtest_qemu_binary(NULL));
+    g_ptr_array_add(args, (gpointer)"-M");
+    g_ptr_array_add(args, (gpointer)b->machine);
+    for (char **word = words; *word; word++) {
+        if (**word) {
+            g_ptr_array_add(args, *word);
+        }
+    }
+    g_ptr_array_add(args, NULL);
+    g_assert_true(g_spawn_async_with_pipes(NULL, (char **)args->pdata, NULL,
+                    G_SPAWN_DO_NOT_REAP_CHILD | G_SPAWN_STDOUT_TO_DEV_NULL,
+                    SGI_NO_CORE, NULL, &pid, &input_fd, NULL, &error_fd,
+                    NULL));
+    g_assert_cmpint(qemu_write_full(input_fd, commands, sizeof(commands) - 1),
+                    ==, sizeof(commands) - 1);
+    close(input_fd);
+    g_assert_cmpint(waitpid(pid, &status, 0), ==, pid);
+    channel = g_io_channel_unix_new(error_fd);
+    g_io_channel_read_to_end(channel, &error_output, NULL, NULL);
+    g_io_channel_unref(channel);
+    close(error_fd);
+    g_spawn_close_pid(pid);
+    g_assert_true(WIFEXITED(status));
+    g_assert_cmpint(WEXITSTATUS(status), ==, 0);
+    g_assert_null(strstr(error_output, "dynamic sysbus"));
+}
+
+static void test_cli_accepts_dm3(const void *data)
+{
+    cli_accepts_dm3(data);
+}
+
 /* Placements no source gives are refused, not guessed. */
 static void test_refusals(void)
 {
@@ -608,6 +659,9 @@ int main(int argc, char **argv)
                         test_error_interrupt);
     qtest_add_data_func("/sgi-dm3/tezro/ust-tick", &tezro, test_ust_tick);
     qtest_add_data_func("/sgi-dm3/onyx350/ust-tick", &onyx350, test_ust_tick);
+    qtest_add_data_func("/sgi-dm3/tezro/cli", &tezro, test_cli_accepts_dm3);
+    qtest_add_data_func("/sgi-dm3/onyx350/cli", &onyx350,
+                        test_cli_accepts_dm3);
     qtest_add_func("/sgi-dm3/tezro/with-v12", test_with_v12);
     qtest_add_func("/sgi-dm3/refusals", test_refusals);
     qtest_add_func("/sgi-dm3/other-machines", test_other_machines);

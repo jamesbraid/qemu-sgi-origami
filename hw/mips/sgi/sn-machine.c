@@ -12121,6 +12121,7 @@ static void sgi_machine_class_init(ObjectClass *oc, const void *data)
     machine_class_allow_dynamic_sysbus_dev(mc, TYPE_SGI_KONA);
     machine_class_allow_dynamic_sysbus_dev(mc, TYPE_SGI_MGRAS);
     machine_class_allow_dynamic_sysbus_dev(mc, TYPE_SGI_ODYSSEY);
+    machine_class_allow_dynamic_sysbus_dev(mc, TYPE_SGI_DM3);
 #if defined(CONFIG_TEST_DEVICES) && defined(CONFIG_SGI_BOARD_TEST)
     machine_class_allow_dynamic_sysbus_dev(mc,
                                          "sgi-compute-option-intx-fixture");
