@@ -1331,6 +1331,16 @@ with L1 commands and a 48-hour authenticator (*established*,
 :src:`108-0240-002 p. 2-20`). How the
 controller makes the ASIC refuse two ports is *unknown*.
 
+A ``repeat-router`` is taken only above 64 node boards, where SGI fits one
+(*established*, :src:`108-0240-002 p. 2-18`), and only with its ports *p* and
+*p* + 4 on the same port of two other routers, which the stock PROM's number
+walk checks (*software expectation*). With four node boards the stock PROM
+numbers the routers and then writes no route, and every node but the first
+stops with a General Exception (*software expectation*, a replay of its route
+calculation and a model run). No published wiring fits one below 416
+processors, so between 256 and 416 the cables have to be listed and no guest
+has run on such a machine.
+
 Catalogue: ``modules/r-brick.yaml``. It describes the chassis, one :term:`SN1`
 router component with eight ports, an L1 and a USB hub, the eight port
 connectors, each with a cable bus a composition attaches the far end to, and a

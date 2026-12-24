@@ -545,6 +545,11 @@ static void test_composition_problems(void)
           RACK5("origin2000") "]}", "module", "10", "origin2000-rack takes "
           "at most 8 modules, not 10: SGI joins more through a Cray Router, "
           "whose own cabling has not been found yet" },
+        { "{'machine':'origin3800','modules':[" C("001c04") "," C("001c07")
+          "," I14 ",{'type':'r-brick','at':'001r19'},{'type':'repeat-router',"
+          "'at':'001r22'}],'cables':[]}", "module", "001r22",
+          "SGI fits a repeat-router only above 64 node boards, and origin3800 "
+          "has 2" },
         { "{'machine':'onyx2-rack','smp':8,'modules':[{'type':'onyx2',"
           "'at':'1','nodes':[2,2]}]}", "population", "2:2" },
         { "{'machine':'origin350','modules':[{'type':'onyx350','at':'1'}]}",
@@ -902,6 +907,45 @@ static void test_brick_locations(void)
     }
 #undef RACK
 #undef UNCABLED
+}
+
+/* The standard repeat routers pass; one that has lost a cable does not. */
+static void test_repeater_pairs(void)
+{
+    g_autoptr(QDict) asked = from_json("{'machine':'origin3800','smp':416}");
+    g_autoptr(QDict) standard = sgi_check(none, asked);
+    QDict *found = qdict_get_qdict(standard, "configuration");
+    g_autoptr(QList) kept = qlist_new();
+    g_autoptr(QDict) answer = NULL;
+    const char *lost = NULL;
+    const QListEntry *e, *end;
+
+    g_assert_nonnull(found);
+    QLIST_FOREACH_ENTRY(qdict_get_qlist(found, "cables"), e) {
+        QDict *cable = qobject_to(QDict, qlist_entry_obj(e));
+        const char *repeater = NULL;
+
+        QLIST_FOREACH_ENTRY(qdict_get_qlist(cable, "ends"), end) {
+            const char *name = qstring_get_str(
+                qobject_to(QString, qlist_entry_obj(end)));
+
+            repeater = g_str_has_prefix(name, "004r38/") ? name : repeater;
+        }
+        if (repeater && !lost) {
+            lost = repeater;
+        } else {
+            qlist_append(kept, qobject_ref(cable));
+        }
+    }
+    g_assert_nonnull(lost);
+    qdict_put(asked, "modules", qobject_ref(qdict_get_qlist(found, "modules")));
+    qdict_put(asked, "cables", qobject_ref(kept));
+    answer = sgi_check(none, asked);
+    g_assert_nonnull(strstr(
+        qdict_get_str(qobject_to(QDict, qlist_peek(
+            qdict_get_qlist(answer, "problems"))), "message"),
+        "of the repeat-router at 004r38 go to the same port of two "
+        "routers"));
 }
 
 /* With no -smp, the processors are those of the rest of the selection. */
@@ -1391,6 +1435,8 @@ int main(int argc, char **argv)
                        test_most_modules);
         qtest_add_func("/sgi-machine-describe/cx-brick-place",
                        test_cx_brick_place);
+        qtest_add_func("/sgi-machine-describe/repeater-pairs",
+                       test_repeater_pairs);
         qtest_add_func("/sgi-machine-describe/brick-locations",
                        test_brick_locations);
         qtest_add_func("/sgi-machine-describe/compositions-build",
