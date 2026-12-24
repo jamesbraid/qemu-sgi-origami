@@ -70,7 +70,10 @@ The qualified input is the unmodified 6,291,456-byte ``shub1snprom.bin``
 from snprom 10.54 build 70399, SAL 5.04. Its SHA256 is
 ``51ccf9ad830b85ee6c88d6d73d2512322a86454e63db51c57454679283a34617``.
 Product compatibility is vendor intent, not boot proof. No firmware bytes
-are distributed with QEMU.
+are distributed with QEMU. The image of SAL 4.56, SHA256
+``d2f1d33f3149e8226aee9548b3b22fa73c04582cbeccd6ed0f2e4165f57bd9da``, which the
+real Altix 350 these pages quote runs, also reaches the EFI shell here and on
+the Altix 330, the Altix 3300 and the Prism (in a model run).
 
 The model requires exactly 2 GiB of RAM. It rejects direct kernel loading.
 Firmware comes from ``-bios`` or a bound ``node0-flash`` (below). A ``-bios``
