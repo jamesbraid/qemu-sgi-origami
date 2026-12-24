@@ -146,9 +146,10 @@ Identity
        layout for this board
    * - Identity port
      - The window offset ``0x9c`` register, reached through the shared one-wire
-       accessor. The PROM reads the same port at ``0x98``, the 64-bit slot whose low
-       word is ``0x9c``. The bit protocol is unknown.
-     - *software expectation* for the offsets; *unknown* for the protocol
+       accessor. The PROM drives the word before it, ``0x98``, with 32-bit
+       stores and loads (:ref:`sgi-dm3-onewire`).
+     - *software expectation* for the offsets and the access width; whether
+       the board treats the two words as one register is *unknown*
    * - Subsystem field
      - The configuration word at ``0x64`` bits 2:0 read 1. See
        :ref:`sgi-dm3-recognition`.
@@ -235,14 +236,14 @@ For part ``0xc102`` it clears bits 15:12 and 3:0 of the control word at
 ``0x24``, writes the widget's own number to bits 3:0 and sets bits 13:12,
 then reads the configuration word at ``0x64``. A subsystem field (bits 2:0) of
 0 builds a graphics board record. A field of 1 builds a second kind of board
-record: the PROM reads the identity text through the port at ``0x98``,
-allocates the record, stores board type ``0x69`` in it, copies at most 31
-characters of the name and adds a component of structure type 31. Any other
-value prints a message that a graphics widget of unknown subsystem was found and
-builds nothing. The handler starts at ``0x1fc4adf4`` and the record is built at
-``0x1fc4ae38-0x1fc4af38`` (:src:`ip35-prom-6.210 0x1fc4adf4-0x1fc4af38`,
-*software expectation*). Published
-OpenBSD defines structure type 31 as its ``xthd`` component
+record: the PROM reads the identity text through the port at ``0x98``
+(:ref:`sgi-dm3-onewire`), allocates the record, stores board type ``0x69`` in
+it, copies at most 31 characters of the name and adds a component of
+structure type 31. Any other value prints a message that a graphics widget of
+unknown subsystem was found and builds nothing. The handler starts at
+``0x1fc4adf4`` and the record is built at ``0x1fc4ae38-0x1fc4af38``
+(:src:`ip35-prom-6.210 0x1fc4adf4-0x1fc4af38`, *software expectation*).
+Published OpenBSD defines structure type 31 as its ``xthd`` component
 (:src:`openbsd-sgi 2df91d80c104 sys/arch/sgi/include/mnode.h`, *software
 expectation*).
 
@@ -269,6 +270,39 @@ The board answers a 16 MiB window. Every access the software makes is a
 ``0xc00000`` (:src:`dm2-driver-ip35-1.1.3`, *software expectation*). What the
 board does for an offset no software touches, and for a halfword or byte
 access, is *unknown*.
+
+.. _sgi-dm3-onewire:
+
+The identity port as the PROM drives it
+=======================================
+
+The stock PROM's one-wire accessor makes only 32-bit accesses, to the word at
+``0x98`` (:src:`ip35-prom-6.210 0x1fc061fc`, *software expectation*). For each
+bit slot it stores a word with the pulse width in bits 19:10 and the sample
+time in bits 9:2, then loads the word until bit 1 reads set. The loop has no
+limit, so a board that never sets bit 1 stops the PROM at its first slot. When
+bit 1 is set, bit 0 holds the level the wire showed at the sample, *software
+expectation*. The fields are those of the :term:`Bridge`'s one-wire master
+(:doc:`bridge`), so the layout is the same, *inferred*.
+
+The first slot is a reset with pulse ``0x208``, sample ``0x41`` and delay
+``0x1f4`` (:src:`ip35-prom-6.210 0x1fc2ab74`, *software expectation*). The
+values are 520, 65 and 500 if each counts microseconds, *inferred*. A present
+part pulls the wire low at the sample, so the bit reads as 0, *inferred* from
+one-wire convention and the :doc:`bridge` master. After it the PROM reads the
+part's 64-bit ROM and checks it with a CRC-8, returning an error on a
+mismatch, and then reads the page A text that holds ``Name:XT-DIGVID``
+(:ref:`sgi-dm3-identity`), *software expectation*. That the part is a
+one-wire EPROM of the kind behind the Bridge's master
+(:ref:`sgi-bridge-onewire`) is *inferred* from the command flow, which cannot
+tell the DS250x family's members apart; the model's choice of a DS2505 is the
+one :doc:`xt-digvid` rates.
+
+The driver reaches the same part through ``0x9c``, the other word of the same
+doubleword. That the board treats ``0x98`` and ``0x9c`` as one register is
+*unknown*. The accessor is generic, so the Octane2's PROM may probe the DM2
+the same way; this page does not say, and :doc:`xt-digvid` rates that board's
+register at ``0x9c`` only.
 
 .. _sgi-dm3-window:
 
@@ -509,11 +543,12 @@ The first 256 bytes hold the standard :term:`Crosstalk` widget words and the XG'
      - ``xg_nic``
      - rw
      - unknown
-     - *software expectation*
+     - *software expectation* for the offset; *inferred* for the layout
      - One-wire register of the board's identity part, reached through
-       the shared one-wire accessor. The bit protocol is unknown.
-       The diagnostic stores bits 15:2 as plain storage and bits
-       1:0 are inferred to be the pulse and sample bits.
+       the shared one-wire accessor; the PROM reaches it at ``0x98``. The
+       bit layout is the one-wire master of :doc:`bridge`, described in
+       :ref:`sgi-dm3-onewire`.
+       The diagnostic stores bits 15:2 as plain storage.
 
 Fields of the registers above that have a bit layout:
 
@@ -2578,10 +2613,13 @@ an *approximation*; the last column says what would settle it.
      - ``030-1927-003`` revision B, the Tezro's: no inventory lists a DM3 in
        an Origin 3000
      - an Origin 3000 inventory that lists the board's assembly
-   * - Identity port ``0x9c``
+   * - Identity port ``0x9c`` and ``0x98``
      - the :term:`Bridge`'s one-wire master layout, a DS2505 part whose record
-       names ``XT-DIGVID`` and a marked synthetic serial and barcode
-     - the accessor's bit layout and a captured read of the text
+       names ``XT-DIGVID`` and a marked synthetic serial and barcode. The
+       words at ``0x98`` and ``0x9c`` are one register, so the PROM and the
+       driver see the same slots
+     - the accessor's bit layout, whether the board decodes the two words as
+       one register, and a captured read of the text
    * - Map RAM
      - 32768 entries, reset zero, valid when bit 29 is set and bit 28
        clear, stores read back as written, size and type not tied to

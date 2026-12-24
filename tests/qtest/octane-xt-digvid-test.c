@@ -445,6 +445,9 @@ static void test_unimplemented_logged(void)
     g_assert_cmphex(rd(0x400), ==, 0);
     wr(0x400, 0xffffffff);
     g_assert_cmphex(rd(0x400), ==, 0);
+    /* The DM3's one-wire word is not on this board. */
+    wr(0x98, 520 << 10);
+    g_assert_cmphex(rd(0x98), ==, 0);
     wr(XG_ERROR, 0);
     wr(0x00, 1);
     finish();
@@ -452,6 +455,8 @@ static void test_unimplemented_logged(void)
     g_assert_nonnull(strstr(log, "read of the window offset 0x400"));
     g_assert_nonnull(strstr(log, "write of the window offset 0x400"));
     g_assert_nonnull(strstr(log, "write of the widget block offset 0x0 "));
+    g_assert_nonnull(strstr(log, "write of the widget block offset 0x98"));
+    g_assert_nonnull(strstr(log, "read of the widget block offset 0x98"));
     g_assert_null(strstr(log, "offset 0x6c"));
     g_assert_cmpint(unlink(log_path), ==, 0);
 }
