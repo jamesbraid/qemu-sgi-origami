@@ -217,9 +217,9 @@ IRU has one L1 and four NUMAlink 4 routers.
   the catalogue gives is the model's own choice, an *approximation*. The
   routers' slot numbers count them from 0 in the model's order and name no
   physical position.
-- The routers are fitted and not cabled. Which router port each blade slot
-  uses, which ports join routers and which two are external are *unknown*: the
-  guides' figures do not say.
+- The entry gives the routers no cables, because the guides' figures do not say
+  which router port each blade slot uses. SGI's scan test does, and the machine
+  is cabled from its link lists (see `The backplane`_).
 - One L1 serves the IRU, named by rack, type letter and slot (007-3938-005,
   *established*). The catalogue gives it the brick L1's answers, an
   *approximation*, because no IRU controller image is held. The 4700 has no
@@ -242,8 +242,6 @@ IRU has one L1 and four NUMAlink 4 routers.
 - No guest can be installed, since the topology has no disk path without a base
   I/O blade.
 
-The Altix 450 has no entry; :ref:`altix450` describes the machine. Layouts of
-more than one blade
-or with a base I/O blade, and of more than one IRU, are not modelled for the
-same reason: the blade-to-router ports and the base I/O blade's chips are
-*unknown*.
+The Altix 450 has no entry; :ref:`altix450` describes the machine. Neither the
+machine nor the entry has a 4700 layout of more than one compute blade or of
+more than one IRU.
