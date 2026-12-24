@@ -26,11 +26,13 @@
 /* Cacheable memory of NASID 0 in address mode 0. */
 #define NODE_RAM (3ULL << 38)
 #define NOP (UINT64_C(1) << 27)
-/* A node's registers by NASID, in address mode 0. */
+/* A node's registers and cacheable memory by NASID, in address mode 0. */
 #define GLOBAL_MMR(nasid) ((uint64_t)(nasid) << 40 | 0x300000000ULL)
+#define NODE_MEM(nasid) ((uint64_t)(nasid) << 40 | NODE_RAM)
 #define NODE_WORD 0x10060f00ULL
 #define TIO_NODE_ID 0x90060e80ULL
 #define TIO_REVISION 2ULL
+#define SCRATCH8 0x101d0400ULL
 
 static char *tmp_dir;
 static char *stub_bios;
@@ -539,6 +541,33 @@ static void test_altix450_iru(void)
     qtest_quit(qts);
 }
 
+/* Any node reads and writes another's registers and memory, NASID 0's too. */
+static void test_altix450_remote_access(void)
+{
+    QTestState *qts = altix450_start(4);
+
+    altix450_set_nasids(qts, 4);
+    for (unsigned i = 0; i < 4; i++) {
+        qtest_writeq(qts, GLOBAL_MMR(2 * i) + SCRATCH8, 0x1000 + i);
+        qtest_writeq(qts, NODE_MEM(2 * i) + 0x4000, 0x2000 + i);
+    }
+    for (unsigned i = 0; i < 4; i++) {
+        g_assert_cmphex(qtest_readq(qts, GLOBAL_MMR(2 * i) + SCRATCH8), ==,
+                        0x1000 + i);
+        g_assert_cmphex(qtest_readq(qts, NODE_MEM(2 * i) + 0x4000), ==,
+                        0x2000 + i);
+    }
+    /* Node 0 moves to NASID 8 and node 1 takes NASID 0 in its place. */
+    qtest_writeq(qts, SHUB2_LOCAL + NODE_WORD, 8ULL << 32);
+    qtest_writeq(qts, GLOBAL_MMR(2) + NODE_WORD, 0);
+    g_assert_cmphex(qtest_readq(qts, GLOBAL_MMR(0) + SCRATCH8), ==, 0x1001);
+    qtest_writeq(qts, GLOBAL_MMR(0) + SCRATCH8, 0x3000);
+    g_assert_cmphex(qtest_readq(qts, GLOBAL_MMR(0) + SCRATCH8), ==, 0x3000);
+    g_assert_cmphex(qtest_readq(qts, SHUB2_LOCAL + SCRATCH8), ==, 0x1000);
+    g_assert_cmphex(qtest_readq(qts, NODE_MEM(0) + 0x4000), ==, 0x2001);
+    qtest_quit(qts);
+}
+
 static void test_altix450_refusals(void)
 {
     g_autofree char *args = g_strdup_printf("-bios %s", stub_bios);
@@ -665,6 +694,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-altix4700/processors-read-different-msr1559-agents",
                    test_processors_read_different_msr1559_agents);
     qtest_add_func("/sgi-altix450/iru", test_altix450_iru);
+    qtest_add_func("/sgi-altix450/remote-access", test_altix450_remote_access);
     qtest_add_func("/sgi-altix450/refusals", test_altix450_refusals);
     ret = g_test_run();
     g_unlink(stub_bios);

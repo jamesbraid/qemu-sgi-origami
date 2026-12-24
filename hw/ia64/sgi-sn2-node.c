@@ -105,6 +105,7 @@ struct SGISN2NodeState {
     MemoryRegion cpu_ram_compat;
     MemoryRegion dma_ram_cacheable;
     MemoryRegion hole;
+    MemoryRegion remote_nasid0;
     MemoryRegion flash_reset;
     Notifier nasid_notifier;
 };
@@ -463,6 +464,15 @@ static void sn2_node_add_views(SGISN2NodeState *s)
     memory_region_init_io(&s->hole, OBJECT(s), &sn2_node_hole_ops, s,
                           "sgi-sn2-node.compat-hole", 7ULL << 32);
     memory_region_add_subregion_overlap(view, 1ULL << 32, &s->hole, -1);
+    if (sn2_node_is_shub2(s)) {
+        /* NASID 0's global window lies in the hole: another node may own it. */
+        memory_region_init_alias(&s->remote_nasid0, OBJECT(s),
+                                 "sgi-sn2-node.remote-nasid0",
+                                 sysbus_mmio_get_region(hub, 2),
+                                 s->map->global_mmr, SGI_SHUB2_MMR_SIZE);
+        memory_region_add_subregion_overlap(view, s->map->global_mmr,
+                                            &s->remote_nasid0, 0);
+    }
     memory_region_init_alias(&s->cpu_fabric, OBJECT(s),
                              "sgi-sn2-node.cpu-fabric", s->fabric, 0,
                              UINT64_MAX);
