@@ -81,7 +81,7 @@
          "limitations": [
           "the board's memory is 256 MB (the Prism guide's text): BAR 0 is the 128 MiB the 2019 boot log shows, and the model's frame buffer is all of it, so CONFIG_MEMSIZE reads 128 MiB",
           "the secondary function's two BARs (128 MiB and 64 KiB, from the log) have nothing behind them: what they are for is unknown",
-          "the board has a 128 KiB option ROM, which the model does not carry because no image of it is held, and vga-posted stands in for it",
+          "the board has a 128 KiB option ROM, which QEMU does not ship; romfile takes an image of it, and vga-posted stands in without one",
           "every R420 stream row is Linux and Mesa code applied to captured R350 streams; nothing was run on an R420, and the 4x multisample colour order and the Hyper-Z tables are not modelled",
           "the CRT on the VGA connector is the model's choice: whether a Prism has a monitor attached is unknown",
           "how the TIOCA fetches and caches GART entries is unknown (tioca.rst)"
@@ -218,7 +218,7 @@
          "limitations": [
           "the board's memory is 256 MB (the Prism guide's text): BAR 0 is the 128 MiB the 2019 boot log shows, and the model's frame buffer is all of it, so CONFIG_MEMSIZE reads 128 MiB",
           "the secondary function's two BARs (128 MiB and 64 KiB, from the log) have nothing behind them: what they are for is unknown",
-          "the board has a 128 KiB option ROM, which the model does not carry because no image of it is held, and vga-posted stands in for it",
+          "the board has a 128 KiB option ROM, which QEMU does not ship; romfile takes an image of it, and vga-posted stands in without one",
           "every R420 stream row is Linux and Mesa code applied to captured R350 streams; nothing was run on an R420, and the 4x multisample colour order and the Hyper-Z tables are not modelled",
           "the CRT on the VGA connector is the model's choice: whether a Prism has a monitor attached is unknown",
           "how the TIOCA fetches and caches GART entries is unknown (tioca.rst)"

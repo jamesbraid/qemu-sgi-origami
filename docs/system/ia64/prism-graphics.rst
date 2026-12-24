@@ -137,10 +137,9 @@ Identity
      - none
      - *observed* (the log's 64 KiB for function 0)
    * - Expansion ROM
+     - none, or the image ``romfile`` names
      - none
-     - none
-     - *observed* (function 0 has a 128 KiB ROM, which the model
-       does not carry: no image of it is held)
+     - *observed* (function 0 has a 128 KiB ROM; QEMU ships no image of it)
 
 The R350 alternative (``x2``) keeps QEMU's default subsystem ``1af4:1100`` and
 has no power management capability: no capture shows one.
@@ -438,7 +437,7 @@ already in colour text mode: 80 by 25, text memory at ``0xb8000`` and the CRTC
 index and data ports at ``0x3d4`` and ``0x3d5`` (*software expectation*: the
 EFI's VGA mini-port driver, chips ``software/firmware/snprom/efi-vga.md``).
 The PROM, not the EFI, runs a VGA card's ROM when it has one. The model has
-no ROM, so function 0 resets already in that state: miscellaneous output
+no ROM unless ``romfile`` names one, so function 0 resets already in that state: miscellaneous output
 ``0x67``, the sequencer, graphics controller and CRTC of mode 3, the CRTC
 unlocked. Whether a real FireGL board reaches text mode without its ROM is
 *unknown*; that it needs it is *inferred*. The register values are those of
@@ -454,6 +453,23 @@ run below prints that the PROM selected the pipe by default, with no variable
 set, so no guest needs to set it (in that model run, which shows what the model
 does). The captured Prism has ``0017:00:00.0`` as its boot display too: it owns
 the VGA ports in ``/proc/ioports`` (*observed*).
+
+.. _prism-graphics-rom:
+
+With the card's own ROM
+~~~~~~~~~~~~~~~~~~~~~~~
+
+An image of a real card's ROM can be fitted with
+``-device ati-r300,bus=tioca-pci,addr=0,product=x3,romfile=FILE``. SGI's differs
+from the one on a FireGL X3 for a PC. With a dump of SGI's
+(``ATOMBIOSBK-ATI VER009.104.001.213``) the PROMs of SAL 5.04 and 4.56 both run it
+in their x86 emulator, reach ``Shell>`` and show the shell in the card's text
+buffer (in a model run). It adds about a minute to the start. On the way the PROM
+reads I/O port ``0x14``, which no card claims (:ref:`sgi-tioca`).
+
+With no ROM, SAL 4.56 prints ``ILLEGAL EXTENDED X86 OPCODE!`` once, as its
+emulator runs into memory that holds no ROM, and goes on to show the shell on the
+card all the same (in a model run). SAL 5.04 does not.
 
 Model run
 ---------
@@ -550,7 +566,7 @@ Model limits
 
 - The real card's writes of part of a cache line can stop a real TIO
   (:ref:`sgi-tioca`); the model takes them.
-- No option ROM. The AGP command register stores and does nothing: the
+- No option ROM unless one is given (above). The AGP command register stores and does nothing: the
   card's DMA reaches memory through the TIOCA's GART whatever it holds, and no
   AGP transfer rate, sideband or fast-write behaviour is modelled.
 - A processor reaches the pipe's BAR 0 and BAR 2 through the TIO's big
