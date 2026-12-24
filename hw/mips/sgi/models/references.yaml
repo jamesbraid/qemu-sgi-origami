@@ -2601,6 +2601,15 @@ web:
     obtain:
       url: https://bitsavers.trailing-edge.com/components/ncr_symbios/scsi/53C90/53C90A-53C90B_Advanced_SCSI_Controller_1991.pdf
       sha256: c9a029a81a8158a1203578dd5c89356c16975cda44da506c64f3707bdcb3fd6f
+  smoke-5.0-users-guide:
+    title: "Discreet Smoke 5.0 User Guide, file smoke50_users_guide.pdf in the docs directory of the Discreet Smoke 5.0 IP30 installation (25,997,236 bytes)"
+    publisher: "Discreet"
+    kind: manual
+    locator: page
+    rights: obtain-only
+    obtain:
+      url: https://mega.nz/folder/PA5F2BRY
+      sha256: 34a1d97d3dbcda58a7f4f183b3222bc5eff9857b02f5aa306343824d32528721
   discreet-audio-hardware-guide-flame-7.0:
     title: "Discreet Audio Hardware Configuration Guide, file discreet_audio_hardware_guide.pdf in the documentation directory of the Discreet Flame 7.0 for IRIX 6.5.7 CD (659,503 bytes)"
     publisher: "Discreet"

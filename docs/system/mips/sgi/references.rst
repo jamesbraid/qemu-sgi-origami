@@ -1208,6 +1208,11 @@ Published inventories, posts, photographs and messages, cited as ``web:<id>``.
 ``sharp-lh28f800su``
    *LH28F800SU 8M Flash Memory datasheet*. Sharp. Part datasheet, cited by page. `<https://rcl-radio.ru/wp-content/uploads/2014/11/LH28F800SU.pdf>`__ SHA-256 ``589461cd0f1cd4f2ad861f558e4f1fe982274baa08fed0e6d013aa9548862384``. Public, without a redistribution grant: cited and linked, never copied into this tree.
 
+.. _sgi-ref-smoke-5-0-users-guide:
+
+``smoke-5.0-users-guide``
+   *Discreet Smoke 5.0 User Guide, file smoke50\_users\_guide.pdf in the docs directory of the Discreet Smoke 5.0 IP30 installation (25,997,236 bytes)*. Discreet. Manual, cited by page. `<https://mega.nz/folder/PA5F2BRY>`__ SHA-256 ``34a1d97d3dbcda58a7f4f183b3222bc5eff9857b02f5aa306343824d32528721``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
 .. _sgi-ref-sonicstudio-hd-1-8-configuration-guide:
 
 ``sonicstudio-hd-1.8-configuration-guide``

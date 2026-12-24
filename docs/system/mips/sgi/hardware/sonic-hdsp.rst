@@ -81,6 +81,10 @@ Sources
   the DSP program set, :src:`sonic-dsp-programs-5.0`; and the IRIX Bridge
   driver, :src:`irix-pcibr-6.5.30`. The Bridge facts are cross-checked
   against :doc:`bridge`.
+- The Smoke 5.0 application, :src:`smoke-5.0-ip30`, for the clock choices it
+  offers, and the *Discreet Smoke 5.0 User Guide*,
+  :src:`smoke-5.0-users-guide`, for what they mean to a user. Page numbers
+  are printed pages.
 - Two flash images of the card's I/O processor taken from the Macintosh
   product's installers, :src:`sonic-iop-flash-1.0.0` and
   :src:`sonic-iop-flash-1.1`. They are the card's boot code and resident
@@ -2652,10 +2656,12 @@ documents the commands):
   The words that follow are the same for replies of 0, 1 and 0xff, so
   nothing in the run depends on the reply (*software expectation* for those
   three values and this set-up, not for others).
-- After start-up the box sees no command for the rest of a run, including
-  while Smoke logs "Audio sample rate" 22050, 32000 and 44055.9 several
-  times a minute. The reply a box gives cannot be what makes that line
-  cycle.
+- After start-up the box sees no command for the rest of a run. The
+  "Audio sample rate" line is the library's own measurement snapped to its
+  table (:ref:`sgi-sonic-hdsp-rate`, *software expectation*), so a logged
+  44055.9 does not mean Smoke asked the card for a pull-down rate. In a
+  model run with the card at 48 kHz, DSP 0's count read 57,591 to 57,601
+  over 39 windows and Smoke logged 48000.
 
 .. _sgi-sonic-hdsp-audio:
 
@@ -2672,10 +2678,12 @@ them: the ``wav`` backend holds 16 bits at most, so a capture in a wav file
 holds each sample's top 16 bits. The shipped guides give 44.1, 48, 88.2, 96, 176.4 and
 192 kHz as rates the Sonic converters handle
 (:src:`sonicstudio-hd-1.8-configuration-guide PDF pp. 18-20`,
-*established*). How the library selects the board's rate is not recorded
-(its clock-source words are serial-shifted into a register file that was
-not decoded), so the rate is a property fixed at realize, an
-*approximation* that a trace of the clock-selection words would settle.
+*established*). The library does not program a rate into the card: it chooses a clock
+source and then measures the rate the card runs at
+(:ref:`sgi-sonic-hdsp-rate`), so the rate has no register in the model. The
+board's rate is a property fixed at realize, an *approximation* that stands in
+for the box's own crystal or for an external reference, and the model does not
+change it when the library selects a different clock source.
 
 The audio path is ESSI0, not the inter-DSP ports. In audio mode DMA
 channel 0 feeds ESSI0's transmit register from the Y buffer, so the words
@@ -2704,6 +2712,182 @@ frames (counted in the box's read-only ``frames-out`` and
 ``frames-dropped`` properties) that the backend drains as it asks for data.
 The box's input side delivers silence in audio mode: the model has no
 capture from the host's input device, an *approximation*.
+
+.. _sgi-sonic-hdsp-rate:
+
+How the library selects and measures the sample rate
+----------------------------------------------------
+
+The host writes no rate in hertz, divider or rate code that sets a clock
+on the card or the box. It does two things: it selects a clock source, and it reads
+back how many sample frames DSP 0 ran in a fixed window of timer 2. The
+library turns that count into a rate, snaps the rate to a table of standard
+rates and reports the table entry. The pull-down rates 44055.9 and 47952 Hz
+are entries of that table, so they appear in the library's log when the
+measured rate lands nearest to them, whatever the card is clocked at.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 46 12 42
+
+   * - Fact
+     - Rating
+     - Source
+   * - A periodic library handler measures the rate, reads it back and, when
+       it changed, prints ``Audio sample rate`` and runs a status check. The
+       player and desk rate setters only store a number in host memory, and
+       the board object's rate routines record a rate class and choose a
+       microcode and buffer layout for it. None of the paths read writes a
+       rate in hertz to the board; the rate class goes to the box only in
+       the channel-status field (see the row on the 38050 and 46050 Hz
+       classes).
+     - *software expectation*
+     - :src:`sonic-hdsp-library-5.0 0x5eaf8140 0x5ed456a0 0x5ed45410`,
+       :src:`sonic-hdsp-library-5.0 0x5eac2800 0x5eb15c00 0x5eacf010 0x5eb8bca0 0x5ed45450`
+   * - The measurement reads the frame count difference DSP 0 keeps at X:0x42
+       and Y:0x42 and divides it by 256 times 374976 DSP clocks, at the 80
+       MHz the board object holds: a window of 1.1999232 s. The difference is
+       DSP 0's sample-frame count less its value 256 periods of timer 2
+       earlier. The monitor adds 1 to the 48-bit count at the end of each
+       sample frame, and its timer interrupt keeps a 256-entry ring of the
+       counts. The interrupt stores the difference with a long move, so the
+       high word is in X:0x42 (it reads 0) and the count is in Y:0x42.
+     - *software expectation*
+     - :src:`sonic-hdsp-library-5.0 0x5ed454f0`,
+       :src:`sonic-dsp-programs-5.0 DSP 0 P:0x1e2 to 0x248 and P:0x922`
+   * - Timer 2 counts at half the core clock, so the compare value
+       ``0x2DC60`` the monitor writes (twice that is the library's 374976) is
+       one period of the window. The monitor writes the control word ``0x205``
+       at ``P:0x4080a0`` with PCE clear, so the timer counts the core clock
+       divided by two, after the compare write at ``P:0x40809e``. The
+       library's constant agrees.
+     - *software expectation*
+     - :src:`nxp-dsp56301um-4 pp. 9-2 to 9-3`,
+       :src:`sonic-hdsp-library-5.0 0x5ed454f0`,
+       :src:`sonic-dsp-programs-5.0 P:0x40809e and P:0x4080a0`
+   * - The measured value is snapped to the nearest of 22050, 32000,
+       44055.944, 44100, 47952.048, 48000, 88111.888, 88200, 95904.096,
+       96000, 176223.776, 176400, 191808.192 and 192000 Hz. The pull-down
+       entries are the nominal rate divided by 1.001.
+     - *software expectation*
+     - :src:`sonic-hdsp-library-5.0 0x5ee44bc8`
+   * - A measured rate from 38028 to 44078 Hz reads 44055.9, from 44078 to
+       46026 reads 44100, from 46026 to 47976 reads 47952 and from 47976 to
+       68056 reads 48000. With the window above, 48000 Hz is a count of
+       57596 and 44055.9 Hz one of 52864.
+     - *inferred*
+     - Arithmetic on the rows above.
+   * - The library classes the measured rate against 38050 and 46050 Hz and
+       stores the class in the channel-status sampling-frequency field it
+       sends to the box. What the box does with it is not recorded.
+     - *software expectation*
+     - :src:`sonic-hdsp-library-5.0 0x5eaf6370`
+   * - The library keeps the DSP clock it assumes (80 MHz) apart from the
+       real clock, so a core clock other than 80 MHz, or a frame loop that
+       runs fewer frames than the card's rate in the window, shifts the
+       measured rate by the same ratio. A core clock of 100 MHz would read
+       38.4 kHz for a 48 kHz frame rate.
+     - *inferred*
+     - Arithmetic on the measurement above.
+   * - The host chooses the box's clock source with command 4. The low three
+       bits of its data byte are the source number, passed through from the
+       library's clock-source argument except for the remap in the next row.
+       All of 0 to 7 are accepted for the ADA8 box. Bits 3 to 7 carry the AES
+       speed class and the port choice and are not decoded.
+     - *software expectation*
+     - :src:`sonic-hdsp-library-5.0 0x5ec6cb20 0x5ec75230`
+   * - The routine that builds the command word (``0x5ec6cb20`` to
+       ``0x5ec6d1d4``) takes the clock source, two audio ports, a short and
+       two AES speeds, and sends source 5 as 6 in two cases only. In the
+       first the box word is 1, the first AES speed is 0 and the source is 5
+       (tested at ``0x5ec6cb68`` to ``0x5ec6cb94``, store at ``0x5ec6cb9c``
+       to ``0x5ec6cba0``). In the second the box word is 2, both AES speeds
+       are non-zero and the source is 5 (tested at ``0x5ec6cba4`` to
+       ``0x5ec6cbdc``, store at ``0x5ec6cbe4`` to ``0x5ec6cbe8``). The ports
+       and the short are not tested. The box word is the word at offset 80
+       of the structure the object's first word points to.
+     - *software expectation*
+     - :src:`sonic-hdsp-library-5.0 0x5ec6cb20 0x5ec6d1d4`
+   * - The ADA8 box's clock-source routine passes -1 as both AES speeds
+       (``0x5ec753b0`` and ``0x5ec753b4``), so it never meets the first case
+       and meets the second only if its box word is 2 and the source is 5.
+     - *software expectation*
+     - :src:`sonic-hdsp-library-5.0 0x5ec753b0`
+   * - What the box word means, and whether any box holds 2; that it is a
+       rate class is only a guess.
+     - *unknown*
+     - A trace of where the library writes the box word, at offset 80 of the
+       structure the object's first word points to.
+   * - Smoke's clock types map to box sources as follows: AES Lock 1-2 to 4,
+       3-4 to 5, 5-6 to 6, 7-8 to 7, Word Sync to 1, Word Sync Inverted to 1
+       with the box's word-sync phase inversion set by a separate call, and
+       Internal Clock to 2 when the rate type is 44.1 kHz and 3 when it is 48
+       kHz. Smoke accepts only the rate types 44.1 and 48 kHz for the card,
+       and offers them only under Internal Clock; no pull-down rate is
+       offered.
+     - *software expectation*
+     - :src:`smoke-5.0-ip30 0x10a93880 0x10a91590 0x10a918b0 0x10a8caa0`
+   * - In the words the model's box sees (command 4 with data ``0x80``,
+       ``0x83``, ``0x84``, ``0x81`` and ``0x83``), the source numbers after
+       the first, whose source 0 is not explained, are 3, 4, 1 and 3. That
+       reads as the internal clock at 48 kHz, an AES pair and word sync,
+       and a return to the internal clock when no reference is present. The
+       guide's Auto Set Clock tries to regain sync to the configured source
+       and falls back to the internal clock; that AES and then word sync are
+       tried in turn is *inferred* from the logged words alone.
+     - *inferred*
+     - The words logged :ref:`above <sgi-sonic-hdsp-box>`;
+       :src:`smoke-5.0-users-guide printed pp. 177-178`
+   * - Box sources 2 and 3 are the box's own 44.1 and 48 kHz clocks, and an
+       AES or word-sync source takes its rate from the incoming signal. The
+       guide offers the AES pairs, word sync and the internal clock as sync
+       sources and says the internal clock cannot be used for I/O.
+     - *inferred*
+     - :src:`smoke-5.0-users-guide printed p. 178`,
+       :src:`smoke-5.0-ip30 0x10a91590 0x10a918b0`
+   * - The card selects its own clock path with a bit-serial register at BAR
+       0 plus ``0x4040000``: a three-bit value shifted in with a strobe, then
+       a two-bit index, with index 1 the clock-source selector, 2 the
+       daughter-board enable and 3 the clock-drive mask. Board clock sources
+       0 to 6 write selector values 0, 1, 4, 5, 2, 3 and 0.
+     - *software expectation*
+     - :src:`sonic-hdsp-library-5.0 0x5ec17750 0x5ec17220 0x5ec170c0`
+   * - What each selector value connects.
+     - *unknown*
+     - The board's schematic.
+   * - With board clock source 2, the library programs DSP 2's ESSI0 control
+       register B with the DSP generating both the bit clock and the frame
+       sync (``0x032130``), and otherwise with the box supplying both
+       (``0x032100``).
+     - *software expectation*
+     - :src:`sonic-hdsp-library-5.0 0x5ecd63e0`
+   * - With the first of those words, and DSP 2's control register A at
+       ``0x189000`` (``P:0x41ec25``), the card would time itself at about
+       20.8 kHz from an 80 MHz core clock (80e6 over 16, 24 and 10).
+       Whether any shipped path uses it for audio is *unknown*.
+     - *inferred*
+     - Arithmetic on the control words;
+       :src:`sonic-dsp-programs-5.0 DSP 2 P:0x41ec25`
+   * - What the card measures when it is fed a pull-down reference, what each
+       box source number selects, and the card's real core clock. The box and
+       board schematics, or a capture of command 4 against the box's rate
+       display, would settle them.
+     - *unknown*
+     - None.
+
+The model chooses none of this. Its sample clock is one value for the whole
+card, the ``sample-rate`` property (*approximation*), and it paces the ESSI
+frame syncs from that clock in virtual time. DSP 0's frame count, which the
+library measures, is kept by the monitor program, so the library reads the
+property's rate only if the monitor's frame loop and timer 2 keep the
+hardware's ratio of frames to timer-2 periods (*approximation*: that ratio
+depends on the model's DSP clock, ``dsp-clock``, and its timer, and the card's
+core clock is *unknown*). The model's box ignores the clock source it is sent
+and always reports itself locked at the card's rate (*approximation*).
+
+In a model run with the card at 48 kHz, DSP 0's count at Y:0x42 read
+57,591 to 57,601 over 39 windows, which is 48000 Hz within 0.01%. With
+``sample-rate=44100`` the count would be about 52917.
 
 .. _sgi-sonic-hdsp-frame-lockstep:
 
