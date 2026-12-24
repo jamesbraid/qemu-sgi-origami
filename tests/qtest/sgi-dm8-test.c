@@ -669,6 +669,134 @@ static void test_playback_interrupt(void)
     qtest_quit(qts);
 }
 
+/*
+ * The host voice buffers 1024 frames and drains once an audio period. A 40 ms
+ * period stands for a late main loop: 1920 frames arrive in each.
+ */
+static QTestState *start_late_host(const char *wav)
+{
+    g_autofree char *quoted = g_shell_quote(prom_path);
+    QTestState *qts;
+    uint8_t buf[960 * 4];
+
+    qts = qtest_initf("%s -bios %s -audiodev wav,id=a,path=%s,"
+                      "timer-period=40000,out.frequency=48000 "
+                      "-device sgi-dm8,id=dm8,bus=head-e.0,addr=2,audiodev=a",
+                      machine_args(), quoted, wav);
+    /* The host voice runs only while the machine does. */
+    qtest_qmp_assert_success(qts, "{'execute':'cont'}");
+    map_card(qts);
+    map_dma_page(qts);
+    for (unsigned i = 0; i < 960; i++) {
+        stl_be_p(buf + i * 4, (i + 1) << 16);
+    }
+    qtest_memwrite(qts, RAM_BUFFER, buf, sizeof(buf));
+    return qts;
+}
+
+static char *late_host_wav(void)
+{
+    return g_strdup_printf("%s/dm8-%d.wav", g_get_tmp_dir(), getpid());
+}
+
+/*
+ * Quit and return the file's frames; a nonzero @whole says the file holds
+ * exactly that many of the pattern's frames.
+ */
+static unsigned finish_late_host(QTestState *qts, const char *wav,
+                                 unsigned whole)
+{
+    g_autofree char *data = NULL;
+    gsize len;
+
+    qtest_quit(qts);
+    g_assert_true(g_file_get_contents(wav, &data, &len, NULL));
+    unlink(wav);
+    g_assert_cmpuint(len, >=, 44);
+    if (whole) {
+        g_assert_cmpuint(len, ==, 44 + whole * 4);
+        for (unsigned i = 0; i < whole * 2; i++) {
+            g_assert_cmpuint(lduw_le_p(data + 44 + i * 2), ==, i % 960 + 1);
+        }
+    }
+    return (len - 44) / 4;
+}
+
+static void test_playback_late_host(void)
+{
+    g_autofree char *wav = late_host_wav();
+    QTestState *qts = start_late_host(wav);
+
+    program_playback(qts);
+    wb(qts, MT + 0x18, 0x01);
+    qtest_clock_step(qts, 100000000);
+    wb(qts, MT + 0x18, 0x00);
+    g_assert_cmpuint(prop(qts, "analog-frames"), ==, 4800);
+    qtest_clock_step(qts, 1000000000);
+    g_assert_cmpuint(prop(qts, "dropped-frames"), ==, 0);
+    finish_late_host(qts, wav, 4800);
+}
+
+static void test_spdif_late_host(void)
+{
+    g_autofree char *wav = late_host_wav();
+    QTestState *qts = start_late_host(wav);
+
+    wl(qts, MT + 0x40, DMA_BUFFER);
+    ww(qts, MT + 0x44, 959);
+    wb(qts, MT + 0x18, 0x80);
+    qtest_clock_step(qts, 100000000);
+    wb(qts, MT + 0x18, 0x00);
+    g_assert_cmpuint(prop(qts, "spdif-frames"), ==, 4800);
+    qtest_clock_step(qts, 1000000000);
+    g_assert_cmpuint(prop(qts, "dropped-frames"), ==, 0);
+    finish_late_host(qts, wav, 4800);
+}
+
+/* 4 s at 25600 frames a second out, so the one second queue overflows. */
+static void test_playback_backlog_full(void)
+{
+    g_autofree char *wav = late_host_wav();
+    QTestState *qts = start_late_host(wav);
+    uint64_t dropped;
+    unsigned frames;
+
+    program_playback(qts);
+    wb(qts, MT + 0x18, 0x01);
+    qtest_clock_step(qts, 4000000000LL);
+    wb(qts, MT + 0x18, 0x00);
+    g_assert_cmpuint(prop(qts, "analog-frames"), ==, 192000);
+    qtest_clock_step(qts, 3000000000LL);
+    dropped = prop(qts, "dropped-frames");
+    frames = finish_late_host(qts, wav, 0);
+    g_assert_cmpuint(frames + dropped, ==, 192000);
+    /* 100 periods of 1024 frames while playing, then the 48000 queued. */
+    g_assert_cmpuint(frames, >=, 102400 + 48000 - 3 * 1024);
+    g_assert_cmpuint(frames, <=, 102400 + 48000 + 3 * 1024);
+}
+
+/* A new rate reopens the voice: what was still queued counts as dropped. */
+static void test_playback_retune_queued(void)
+{
+    g_autofree char *wav = late_host_wav();
+    QTestState *qts = start_late_host(wav);
+    uint64_t dropped;
+
+    program_playback(qts);
+    wb(qts, MT + 0x18, 0x01);
+    qtest_clock_step(qts, 100000000);
+    wb(qts, MT + 0x18, 0x00);
+    wb(qts, MT + 0x01, 0x08);
+    wb(qts, MT + 0x18, 0x01);
+    wb(qts, MT + 0x18, 0x00);
+    g_assert_cmpuint(prop(qts, "analog-frames"), ==, 4800);
+    qtest_clock_step(qts, 1000000000);
+    dropped = prop(qts, "dropped-frames");
+    g_assert_cmpuint(dropped, >, 0);
+    /* The voice's own 1024 frames go with it, which the device cannot see. */
+    g_assert_cmpuint(finish_late_host(qts, wav, 0) + dropped, ==, 4800 - 1024);
+}
+
 static void test_playback_pause_and_rate(void)
 {
     QTestState *qts = start(NULL, "");
@@ -1098,6 +1226,10 @@ int main(int argc, char **argv)
     qtest_add_func("dm8/gpio-mask", test_gpio_mask);
     qtest_add_func("dm8/spdif-control", test_spdif_control);
     qtest_add_func("dm8/playback-interrupt", test_playback_interrupt);
+    qtest_add_func("dm8/playback-late-host", test_playback_late_host);
+    qtest_add_func("dm8/spdif-late-host", test_spdif_late_host);
+    qtest_add_func("dm8/playback-backlog-full", test_playback_backlog_full);
+    qtest_add_func("dm8/playback-retune-queued", test_playback_retune_queued);
     qtest_add_func("dm8/playback-pause-and-rate",
                    test_playback_pause_and_rate);
     qtest_add_func("dm8/eight-channel-frames", test_eight_channel_frames);

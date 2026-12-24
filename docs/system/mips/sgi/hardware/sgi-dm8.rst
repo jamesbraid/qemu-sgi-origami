@@ -109,9 +109,18 @@ Properties for observation
 --------------------------
 
 ``analog-frames``, ``spdif-frames``, ``capture-frames`` and
-``dropped-frames`` count frames moved by the engines and frames the host
-backend did not take. ``analog-last-sample`` is the last dword of the last
-analog frame. ``ak4381-writes``, ``ak4355-writes`` and ``codec-rejects``
+``dropped-frames`` count frames moved by the engines and frames lost on the way
+to the host. Output the backend does not take at once, as when the main loop
+runs late, waits in a queue of one second a voice and is lost past that, or
+when a new rate or channel count reopens the voice; both are counted. A device
+reset empties the queue without counting it, and the queue is not migrated.
+A queue built by a stall keeps its depth while the stream runs, so host output
+can lag the guest by up to one second until the stream has stopped long enough
+to play it out; a host card slower than the guest's clock fills the queue and
+then drops. What the host voice's own buffer holds when it is reopened is not
+counted; with default audiodev settings it is mixed into the start of the next
+stream, or never played if none follows. ``analog-last-sample`` is the last
+dword of the last analog frame. ``ak4381-writes``, ``ak4355-writes`` and ``codec-rejects``
 count converter frames taken and refused.
 
 Approximations and limits
