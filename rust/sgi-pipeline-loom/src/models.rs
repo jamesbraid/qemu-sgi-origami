@@ -3,6 +3,7 @@
 //! `RUSTFLAGS="--cfg loom" cargo test --release --lib -- models:: gfifo::loom_tests`.
 
 use crate::gfifo::GFifo;
+use crate::irq;
 use crate::park::{Bell, Parker};
 use loom::cell::UnsafeCell;
 use loom::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::*};
@@ -651,4 +652,139 @@ fn a_mark_set_after_the_completion_lets_a_read_through() {
 #[should_panic(expected = "Causality violation")]
 fn a_mark_cleared_before_the_job_retires_lets_a_read_through() {
     lazy_model(false, true);
+}
+
+const PACKET: u32 = 1 << 30;
+const IDLE: u32 = 1 << 29;
+
+/// The shell's pump: a posted event is taken, then the line is read from the word. Posts are
+/// swaps, as in `pump_model`: loom 0.7.3 does not order a store against the pump's swap.
+struct Shell {
+    posted: AtomicBool,
+    shown: AtomicBool,
+}
+
+impl Shell {
+    /// A register access reads the line whether or not anything was posted. The shell runs under one
+    /// lock, so its reads never overlap.
+    fn look(&self, line: impl Fn() -> bool) {
+        self.shown.store(line(), Release);
+    }
+
+    fn pump(&self, line: impl Fn() -> bool) {
+        if self.posted.swap(false, AcqRel) {
+            self.shown.store(line(), Release);
+        }
+    }
+}
+
+/// `Front::post_moved` for two updaters of the word from a raised line while the shell pumps, then
+/// the shell's last pump. The line the shell shows must be the word's.
+fn irq_model(
+    cause: u32,
+    ends: u32,
+    guest: fn(&irq::IrqWord) -> irq::Moved,
+    processor: fn(&irq::IrqWord) -> irq::Moved,
+) {
+    check(move || {
+        let w = Arc::new(irq::IrqWord::new(PACKET | IDLE));
+        w.store(cause, PACKET | IDLE);
+        let shell = Arc::new(Shell {
+            posted: AtomicBool::new(false),
+            shown: AtomicBool::new(true),
+        });
+        let post = |s: &Shell, m: irq::Moved| {
+            if m.is_some() {
+                s.posted.swap(true, AcqRel);
+            }
+        };
+        let t = {
+            let (w, shell) = (w.clone(), shell.clone());
+            thread::spawn(move || post(&shell, processor(&w)))
+        };
+        let pumper = {
+            let (w, shell) = (w.clone(), shell.clone());
+            thread::spawn(move || {
+                shell.pump(|| w.line());
+                shell.look(|| w.line());
+            })
+        };
+        post(&shell, guest(&w));
+        t.join().unwrap();
+        pumper.join().unwrap();
+        shell.pump(|| w.line());
+        assert_eq!(w.cause(), ends, "an update was lost");
+        assert_eq!(
+            shell.shown.load(Acquire),
+            w.cause() & w.enable() != 0,
+            "the line is low with a cause set and enabled"
+        );
+    });
+}
+
+#[test]
+fn a_clear_and_a_raise_leave_the_line_high() {
+    irq_model(PACKET, IDLE, |w| w.clear(!PACKET), |w| w.raise(IDLE));
+}
+
+#[test]
+fn an_enable_write_and_a_raise_leave_the_line_right() {
+    irq_model(
+        PACKET,
+        PACKET | IDLE,
+        |w| w.set_enable(IDLE),
+        |w| w.raise(IDLE),
+    );
+}
+
+#[test]
+fn two_clears_that_empty_the_cause_drop_the_line() {
+    irq_model(PACKET | IDLE, 0, |w| w.clear(!PACKET), |w| w.clear(!IDLE));
+}
+
+/// The old protocol: cause, enable and a cached level, each updated on its own, the level derived
+/// from two loads. The model finds the lost interrupt.
+#[test]
+#[should_panic(expected = "the line is low with a cause set and enabled")]
+fn three_atomics_lose_an_interrupt() {
+    check(|| {
+        let cause = Arc::new(AtomicU32::new(PACKET));
+        let enable = Arc::new(AtomicU32::new(PACKET | IDLE));
+        let level = Arc::new(AtomicBool::new(true));
+        let shell = Arc::new(Shell {
+            posted: AtomicBool::new(false),
+            shown: AtomicBool::new(true),
+        });
+        let pumper = {
+            let (level, shell) = (level.clone(), shell.clone());
+            thread::spawn(move || {
+                shell.pump(|| level.load(Acquire));
+                shell.look(|| level.load(Acquire));
+            })
+        };
+        let sync = |cause: &AtomicU32, enable: &AtomicU32, level: &AtomicBool, s: &Shell| {
+            let up = cause.load(Acquire) & enable.load(Acquire) != 0;
+            if level.swap(up, AcqRel) != up {
+                s.posted.swap(true, AcqRel);
+            }
+        };
+        let t = {
+            let (cause, enable, level, shell) =
+                (cause.clone(), enable.clone(), level.clone(), shell.clone());
+            thread::spawn(move || {
+                cause.fetch_or(IDLE, AcqRel);
+                sync(&cause, &enable, &level, &shell);
+            })
+        };
+        cause.fetch_and(!PACKET, AcqRel);
+        sync(&cause, &enable, &level, &shell);
+        t.join().unwrap();
+        pumper.join().unwrap();
+        shell.pump(|| level.load(Acquire));
+        assert_eq!(
+            shell.shown.load(Acquire),
+            cause.load(Acquire) & enable.load(Acquire) != 0,
+            "the line is low with a cause set and enabled"
+        );
+    });
 }

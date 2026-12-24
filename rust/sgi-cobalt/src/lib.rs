@@ -15,6 +15,7 @@ mod engine;
 #[path = "../../../subprojects/sgi-engines/crates/sgi-odyssey/src/gfifo.rs"]
 mod gfifo;
 pub mod ffi;
+mod irq;
 #[cfg(feature = "gpu")]
 pub mod gpu;
 mod light;

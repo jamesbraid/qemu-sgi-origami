@@ -6,6 +6,9 @@
 #[path = "../../../subprojects/sgi-engines/crates/sgi-odyssey/src/gfifo.rs"]
 #[allow(dead_code)]
 mod gfifo;
+#[path = "../../sgi-cobalt/src/irq.rs"]
+#[allow(dead_code)]
+mod irq;
 #[cfg(test)]
 mod models;
 #[path = "../../sgi-cobalt/src/park.rs"]
