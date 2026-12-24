@@ -457,8 +457,8 @@ struct SGIMachineState {
     unsigned int l1_link_count;
     GString *l1_dropped_edges;
     strList *expansion_storage;
-    const SGIModelIoAssembly *storage_assembly;
-    BlockBackend *storage_backend;
+    /* Each expansion module's configuration storage, by its peer index. */
+    BlockBackend **expansion_backends;
 };
 
 /*
@@ -1340,8 +1340,7 @@ static bool sgi_machine_bind_expansion_storage_item(
         blk_unref(backend);
         return false;
     }
-    s->storage_assembly = selected;
-    s->storage_backend = backend;
+    s->expansion_backends[selected->peer_index] = backend;
     return true;
 }
 
@@ -1349,7 +1348,6 @@ static bool sgi_machine_validate_expansion_storage(SGIMachineState *s,
     const SGIModelTopology *t, Error **errp)
 {
     g_autofree const SGIModelModule **modules = NULL;
-    const SGIModelIoAssemblyList *entry;
     const SGIModelIoAssembly *selected = NULL;
     g_autofree char *binding = NULL;
     char *backend_id;
@@ -1357,14 +1355,34 @@ static bool sgi_machine_validate_expansion_storage(SGIMachineState *s,
     BlockBackend *backend;
     BlockDriverState *backing;
 
-    for (entry = t->io_assemblies; entry; entry = entry->next) {
-        if (entry->value->has_configuration_storage) {
-            if (selected) {
-                error_setg(errp,
-                           "configuration storage supports one selected owner");
-                return false;
-            }
-            selected = entry->value;
+    modules = sgi_model_module_array(t->modules, &module_count);
+    s->expansion_backends = g_new0(BlockBackend *,
+                                   QAPI_LIST_LENGTH(t->io_assemblies) + 1);
+    for (const SGIModelIoAssemblyList *e = t->io_assemblies; e; e = e->next) {
+        g_autofree char *item = NULL;
+        const char *node;
+
+        if (!e->value->has_configuration_storage) {
+            continue;
+        }
+        item = g_strdup_printf("%s-flash",
+                               modules[e->value->module_index]->id);
+        node = sgi_storage_node(s->storage, item);
+        if (node && s->expansion_storage) {
+            error_setg(errp, "%s and expansion-storage both back the "
+                       "expansion configuration storage", item);
+            return false;
+        }
+        if (!node && (selected || !s->expansion_storage)) {
+            error_setg(errp, "configuration storage selection requires one "
+                       "image binding for each expansion module");
+            return false;
+        }
+        if (!node) {
+            selected = e->value;
+        } else if (!sgi_machine_bind_expansion_storage_item(
+                       s, e->value, item, node, errp)) {
+            return false;
         }
     }
     if (!selected) {
@@ -1374,27 +1392,6 @@ static bool sgi_machine_validate_expansion_storage(SGIMachineState *s,
             return false;
         }
         return true;
-    }
-    modules = sgi_model_module_array(t->modules, &module_count);
-    if (selected->module_index < module_count) {
-        g_autofree char *item = g_strdup_printf(
-            "%s-flash", modules[selected->module_index]->id);
-        const char *node = sgi_storage_node(s->storage, item);
-
-        if (node && s->expansion_storage) {
-            error_setg(errp, "%s and expansion-storage both back the "
-                       "expansion configuration storage", item);
-            return false;
-        }
-        if (node) {
-            return sgi_machine_bind_expansion_storage_item(s, selected, item,
-                                                           node, errp);
-        }
-    }
-    if (!s->expansion_storage) {
-        error_setg(errp,
-                   "configuration storage selection requires one image binding");
-        return false;
     }
     if (s->expansion_storage->next) {
         error_setg(errp, "configuration storage accepts one image binding");
@@ -1436,8 +1433,7 @@ static bool sgi_machine_validate_expansion_storage(SGIMachineState *s,
                    "expansion configuration storage backend is already in use");
         return false;
     }
-    s->storage_assembly = selected;
-    s->storage_backend = backend;
+    s->expansion_backends[selected->peer_index] = backend;
     return true;
 }
 
@@ -7456,6 +7452,9 @@ static bool sgi_machine_build_io_assemblies(SGIMachineState *s,
         object_property_add_child(module, "l1", OBJECT(l1));
         s->controllers[a->controller_index] = l1;
         qdev_prop_set_string(l1, "brick-type", a->controller_profile);
+        /* Its synthetic serials must differ from an earlier module's. */
+        qdev_prop_set_uint8(l1, "identity-index",
+                            a->peer_index ? a->module_index : 0);
         sgi_machine_set_l1_system_serial(MACHINE(s), l1);
         if (modules[a->module_index]->initial_module_number) {
             sgi_machine_set_l1_location(s, l1, modules[a->module_index],
@@ -7519,10 +7518,10 @@ static bool sgi_machine_build_io_assemblies(SGIMachineState *s,
                  owner_index < a->controller_index; owner_index++) {
                 controller = controller->next;
             }
-            if (s->storage_assembly != a || !controller ||
+            if (!s->expansion_backends[a->peer_index] || !controller ||
                 !sgi_origin300_pci_expansion_bind_storage(assembly,
                     modules[a->module_index]->id, controller->value->id,
-                    s->storage_backend, errp)) {
+                    s->expansion_backends[a->peer_index], errp)) {
                 object_unref(OBJECT(interface));
                 object_unref(OBJECT(dev));
                 return false;
@@ -11185,6 +11184,7 @@ static void sgi_machine_instance_finalize(Object *obj)
     }
     g_free(s->pic_hosts);
     g_free(s->enclosure_xbridges);
+    g_free(s->expansion_backends);
     g_free(s->pic_links);
     g_free(s->controllers);
     if (s->l1_locations) {

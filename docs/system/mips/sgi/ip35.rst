@@ -128,8 +128,8 @@ Products
      - Memory
      - Node board
    * - ``origin300``
-     - one to eight ``origin300-module``, a ``pci-expansion-module`` and a
-       ``numalink-module``
+     - one to eight ``origin300-module``, up to four ``pci-expansion-module``
+       and a ``numalink-module``
      - two or four R14000 per chassis, 500 MHz, 2 MiB secondary cache; 32 in
        all
      - 512 MiB per chassis
@@ -1053,6 +1053,16 @@ Two ``origin300-module``, a ``pci-expansion-module`` and a ``numalink-module``
   ``381ab1f53816``), a *software expectation*; no captured router reply
   exists. USB and L2 transport, router main power and reset
   propagation between modules are not modelled.
+
+Up to four ``pci-expansion-module`` on a ``numalink-module``
+  One takes two to seven base modules, two take two to six, three take three
+  to five and four take four (:src:`007-4498-002 p. 16`), *established*. They
+  go on ports 4, 5, 3 and 2 in turn, a choice within the ports the manual
+  gives them. The stock PROM asks for each expansion by its location and from
+  more than one base module, so every base module's L1 reaches every
+  expansion's. Which base module's L1 switches an expansion's power is an
+  assumption: the first base's the first expansion's, and so on
+  (*approximation*).
 
 The NUMAlink module has eight external ports, A to H on the rear panel.
 Ports 2 to 5 also carry USB and take base or PCI expansion modules;

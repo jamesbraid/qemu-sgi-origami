@@ -627,10 +627,15 @@ static bool compose_parts(Compose *c, const char *machine,
                                 part->ask->at);
             return false;
         }
-        if (record->io_assemblies && part->ordinal) {
-            most = "one pci-expansion-module";
-        } else if (g_str_equal(part->type->name, "numalink-module") &&
-                   part->ordinal) {
+        if (record->io_assemblies && part->ordinal >= c->nodes) {
+            sgi_machine_problem(c->problems, SGI_MACHINE_PROBLEM_CODE_MODULE,
+                                part->ask->at, "SGI fits at most as many PCI "
+                                "expansion modules as compute modules, and "
+                                "%s has %u", machine, c->nodes);
+            return false;
+        }
+        if (g_str_equal(part->type->name, "numalink-module") &&
+            part->ordinal) {
             most = "one numalink-module";
         } else if (g_str_equal(part->type->name, "altix350-router") &&
                    part->ordinal == 2) {
@@ -1088,8 +1093,8 @@ static bool cable_chassis(Compose *c, SGICableList ***tail)
     for (unsigned int i = 0; i < count; i++) {
         compose_link(tail, m[i], "link", r[0], base_ports[ip53][i]);
     }
-    if (expansions) {
-        compose_link(tail, e[0], "link", r[0], 4);
+    for (unsigned int i = 0; i < expansions; i++) {
+        compose_link(tail, e[i], "link", r[0], base_ports[ip53][7 - i]);
     }
     return true;
 }
@@ -1501,6 +1506,7 @@ static void compose_add_part(Compose *c, ComposePart *part,
         a->controller_index += controller;
         a->placement = c->nodes + a->peer_index + part->peer;
         a->peer_index += part->peer;
+        a->bic_identity += a->peer_index;
     }
     for (SGIModelCableList *e = own->cables; e; e = e->next) {
         compose_rename(&e->value->name, part);
@@ -1851,7 +1857,10 @@ static void compose_xio_cable(Compose *c, const ComposePort *end)
     COMPOSE_APPEND(c->record->xio_cables, cable);
 }
 
-/* An expansion module's L1 is joined to the first compute module's. */
+/*
+ * The PROM asks several compute modules' L1s for each expansion. An L1 has
+ * one attached brick, so the first has the first expansion's, and so on.
+ */
 static void compose_l1_management(Compose *c)
 {
     SGIModelTopology *t = c->record;
@@ -1859,8 +1868,8 @@ static void compose_l1_management(Compose *c)
     SGIModelL1OwnerList **owner = &l1->owners;
     SGIModelL1AssociationList **association = &l1->associations;
     SGIModelL1AttachmentList **attachment = &l1->attachments;
-    int first = -1;
-    unsigned int identity = 101;
+    g_autofree unsigned int *compute = g_new(unsigned int, c->count);
+    unsigned int identity = 101, count = 0, expansion = 0;
 
     for (const SGIModelModuleList *m = t->modules; m; m = m->next) {
         SGIModelL1Owner *own = g_new0(SGIModelL1Owner, 1);
@@ -1868,14 +1877,15 @@ static void compose_l1_management(Compose *c)
         own->controller_index = m->value->controller_index;
         own->identity = identity++;
         QAPI_LIST_APPEND(owner, own);
-        if (m->value->nodes && first < 0) {
-            first = m->value->controller_index;
+        if (m->value->nodes) {
+            compute[count++] = m->value->controller_index;
         }
     }
     for (const SGIModelIoAssemblyList *a = t->io_assemblies; a; a = a->next) {
-        unsigned int ends[] = { first, a->value->controller_index };
+        unsigned int ends[] = { compute[expansion],
+                                a->value->controller_index };
 
-        a->value->power_command_issuer = first;
+        a->value->power_command_issuer = compute[expansion++];
         for (unsigned int side = 0; side < 2; side++) {
             SGIModelL1Association *seen = g_new0(SGIModelL1Association, 1);
             SGIModelL1Attachment *reach = g_new0(SGIModelL1Attachment, 1);
@@ -1887,6 +1897,18 @@ static void compose_l1_management(Compose *c)
             reach->issuer = ends[side];
             reach->owner = ends[!side];
             QAPI_LIST_APPEND(attachment, reach);
+        }
+        for (unsigned int i = 0; i < count; i++) {
+            SGIModelL1Association *seen;
+
+            if (compute[i] == ends[0]) {
+                continue;
+            }
+            seen = g_new0(SGIModelL1Association, 1);
+            seen->from = compute[i];
+            seen->to = ends[1];
+            seen->reachable = true;
+            QAPI_LIST_APPEND(association, seen);
         }
     }
     t->l1_management = l1;
