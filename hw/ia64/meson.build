@@ -25,7 +25,9 @@ ia64_ss.add(when: 'CONFIG_SGI_IA64_STORAGE',
 ia64_ss.add(when: 'CONFIG_ALTIX350',
             if_true: files('sgi-altix350.c'))
 ia64_ss.add(when: 'CONFIG_ALTIX330',
-            if_true: files('sgi-altix330.c', 'sgi-mptsas1064.c'))
+            if_true: files('sgi-altix330.c'))
+ia64_ss.add(when: 'CONFIG_SGI_MPTSAS1064',
+            if_true: files('sgi-mptsas1064.c'))
 ia64_ss.add(when: 'CONFIG_ALTIX3000', if_true: files('sgi-altix3000.c'))
 ia64_ss.add(when: 'CONFIG_ALTIX4700', if_true: files('sgi-altix4700.c'))
 # The graphics pipe contract is shared with the MIPS machines.

@@ -1,9 +1,9 @@
 /*
  * SPDX-License-Identifier: BSD-3-Clause
  *
- * SGI Altix 4700: one IRU holding one two-processor compute blade on a SHub 2
- * node, the IRU's L1 and its four NUMAlink 4 routers, left uncabled. No base
- * I/O blade is fitted: its chips are not known.
+ * SGI Altix 4700: one IRU holding a base I/O blade (a TIO, its two TIOCP PCI-X
+ * bridges and a SAS controller) and a two-processor compute blade on a SHub 2
+ * node, cabled through the IRU's four NUMAlink 4 routers.
  */
 
 #include "qemu/osdep.h"
@@ -22,21 +22,35 @@
 #include "hw/ia64/sgi-sn2-node.h"
 #include "hw/misc/sgi-l1-sn2.h"
 #include "hw/misc/sgi-nl4-router.h"
+#include "hw/ia64/sgi-tio.h"
+#include "hw/pci/pci_device.h"
+#include "hw/pci-host/sgi-tiocp.h"
+#include "hw/scsi/scsi.h"
+#include "hw/mips/sgi/net-cable.h"
 #include "hw/mips/sgi/sgi-board-mac.h"
 
 #define TYPE_ALTIX4700_MACHINE MACHINE_TYPE_NAME("altix4700")
 OBJECT_DECLARE_SIMPLE_TYPE(Altix4700State, ALTIX4700_MACHINE)
 
 #define ALTIX4700_TOPOLOGY "altix4700-iru"
-#define ALTIX4700_ROUTERS 4
+/* The left plane's two routers, then the right plane's. */
+enum { L_N0F0, L_E1F0, R_N0F0, R_E1F0, ALTIX4700_ROUTERS };
+/* The base I/O blade fills the first slot, the compute blade the second. */
+#define ALTIX4700_BASEIO_SLOT 0
+#define ALTIX4700_COMPUTE_SLOT 1
+#define ALTIX4700_TIO_REVISION 2
 #define ALTIX4700_PROM_SIZE (12 * MiB)
 /* The IRU's L1 type letter is 'c'; its rack and slot numbers are a guess. */
 #define ALTIX4700_BRICK_TYPE 'c'
 /* SGI's L1 board code for the IP63 blade, one of four the PROM accepts. */
 #define ALTIX4700_BOARD_TYPE 0x0200
+/* What the PROM names IBblade. */
+#define ALTIX4700_BASEIO_BOARD_TYPE 0x0300
 #define ALTIX4700_RACK 1
 #define ALTIX4700_BAY 1
 #define ALTIX4700_PARTITION 0
+/* Where the base I/O blade's SAS controller sits on the first PCI-X bus. */
+#define ALTIX4700_SAS_DEVICE 1
 
 struct Altix4700State {
     MachineState parent_obj;
@@ -46,6 +60,116 @@ struct Altix4700State {
     SGIBoardIdentityInputs identity;
 };
 
+/*
+ * The ten-slot backplane, from SGI's scan-test link lists: the router and its
+ * port, 1 for connector A, that each slot's NI0 and NI1 reach.
+ */
+static const struct {
+    uint8_t router, port;
+} altix4700_slots[10][2] = {
+    { { L_N0F0, 6 }, { R_E1F0, 2 } }, { { L_N0F0, 5 }, { R_E1F0, 3 } },
+    { { L_N0F0, 4 }, { R_E1F0, 4 } }, { { L_N0F0, 3 }, { R_E1F0, 5 } },
+    { { L_N0F0, 2 }, { R_E1F0, 6 } }, { { L_E1F0, 6 }, { R_N0F0, 2 } },
+    { { L_E1F0, 5 }, { R_N0F0, 3 } }, { { L_E1F0, 4 }, { R_N0F0, 4 } },
+    { { L_E1F0, 3 }, { R_N0F0, 5 } }, { { L_E1F0, 2 }, { R_N0F0, 6 } },
+};
+
+/* A cable from port @ai of @a to connector @port of @router, realized. */
+static Object *altix4700_add_cable(Altix4700State *s, const char *name,
+                                   Object *a, unsigned ai, DeviceState *router,
+                                   unsigned port)
+{
+    DeviceState *cable = qdev_new(TYPE_SGI_NET_CABLE);
+    g_autofree char *link = g_strdup_printf("port%u-cable", port);
+
+    object_property_add_child(OBJECT(s), name, OBJECT(cable));
+    sgi_net_cable_set_end(SGI_NET_CABLE(cable), 0, a, ai);
+    sgi_net_cable_set_end(SGI_NET_CABLE(cable), 1, OBJECT(router), port);
+    object_property_set_link(OBJECT(router), link, OBJECT(cable),
+                             &error_abort);
+    qdev_realize_and_unref(cable, NULL, &error_fatal);
+    return OBJECT(cable);
+}
+
+/* Join the two network ports of the blade in @slot to the backplane. */
+static void altix4700_plug_blade(Altix4700State *s, DeviceState **router,
+                                 unsigned slot, DeviceState *dev, Object *end,
+                                 const char *props)
+{
+    for (unsigned i = 0; i < 2; i++) {
+        g_autofree char *name = g_strdup_printf("blade%u-ni%u", slot, i);
+        g_autofree char *prop = g_strdup_printf(props, i);
+
+        object_property_set_link(OBJECT(dev), prop,
+            altix4700_add_cable(s, name, end, i,
+                                router[altix4700_slots[slot][i].router],
+                                altix4700_slots[slot][i].port), &error_abort);
+    }
+}
+
+/*
+ * The IRU's L1 as the chip in @slot sees it. Each has a device of its own; only
+ * the compute blade's has processors and the console.
+ */
+static DeviceState *altix4700_add_l1(Altix4700State *s, const char *name,
+                                     unsigned slot, unsigned board_type,
+                                     unsigned cpus)
+{
+    DeviceState *l1 = qdev_new(TYPE_SGI_L1_SN2);
+
+    object_property_add_child(OBJECT(s), name, OBJECT(l1));
+    if (cpus && serial_hd(0)) {
+        qdev_prop_set_chr(l1, "chardev", serial_hd(0));
+    }
+    qdev_prop_set_uint32(l1, "cpus", cpus);
+    qdev_prop_set_bit(l1, "dimms", cpus);
+    qdev_prop_set_uint32(l1, "slot", slot);
+    qdev_prop_set_uint32(l1, "brick-type", ALTIX4700_BRICK_TYPE);
+    qdev_prop_set_uint32(l1, "board-type", board_type);
+    qdev_prop_set_uint32(l1, "rack", ALTIX4700_RACK);
+    qdev_prop_set_uint32(l1, "bay", ALTIX4700_BAY);
+    qdev_prop_set_uint32(l1, "partition", ALTIX4700_PARTITION);
+    qdev_realize_and_unref(l1, NULL, &error_fatal);
+    /* The L1 resets with the machine, as the sibling machines' L1s do. */
+    qemu_register_resettable(OBJECT(l1));
+    return l1;
+}
+
+/* The two PCI-X corelets of @tio, which goes in unrealized. */
+static void altix4700_add_tiocp(Altix4700State *s, DeviceState *tio,
+                                DeviceState *cp[2])
+{
+    Object *coretalk = object_resolve_path_component(OBJECT(tio),
+                                                     "sgi-tio.coretalk[0]");
+
+    for (unsigned n = 0; n < 2; n++) {
+        g_autofree char *name = g_strdup_printf("tiocp%u", n);
+        g_autofree char *link = g_strdup_printf("corelet-%u", n);
+
+        cp[n] = qdev_new(TYPE_SGI_TIOCP);
+        object_property_add_child(OBJECT(s), name, OBJECT(cp[n]));
+        qdev_prop_set_uint32(cp[n], "corelet", n);
+        object_property_set_link(OBJECT(cp[n]), "dma-memory", coretalk,
+                                 &error_abort);
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(cp[n]), &error_fatal);
+        object_property_set_link(OBJECT(tio), link, OBJECT(cp[n]),
+                                 &error_abort);
+    }
+}
+
+/* The base I/O blade's SAS controller, by its netlist device 1 of bus 0. */
+static void altix4700_add_sas(DeviceState *cp)
+{
+    PCIDevice *sas = pci_new(PCI_DEVFN(ALTIX4700_SAS_DEVICE, 0),
+                             "mptsas1064");
+
+    pci_realize_and_unref(sas, sgi_tiocp_pci_bus(SGI_TIOCP(cp)),
+                          &error_fatal);
+    /* The controller's SCSI bus is its only child bus. */
+    scsi_bus_legacy_handle_cmdline(
+        SCSI_BUS(QLIST_FIRST(&DEVICE(sas)->child_bus)));
+}
+
 static void altix4700_init(MachineState *machine)
 {
     Altix4700State *s = ALTIX4700_MACHINE(machine);
@@ -54,7 +178,7 @@ static void altix4700_init(MachineState *machine)
     g_autofree char *image = NULL;
     gsize image_len = 0;
     SGISN2NodeState *node;
-    DeviceState *l1;
+    DeviceState *l1, *tio, *cp[2], *router[ALTIX4700_ROUTERS];
 
     if (s->nodes != 1) {
         error_setg(&error_fatal, "altix4700: nodes=%u is not supported; the "
@@ -93,35 +217,54 @@ static void altix4700_init(MachineState *machine)
                    "altix4700: an Itanium 2 CPU model is required");
     }
 
-    /* One L1 answers the PROM's requests; its link is the SHub 2's. */
-    l1 = qdev_new(TYPE_SGI_L1_SN2);
-    object_property_add_child(OBJECT(machine), "l1", OBJECT(l1));
-    if (serial_hd(0)) {
-        qdev_prop_set_chr(l1, "chardev", serial_hd(0));
-    }
-    qdev_prop_set_uint32(l1, "cpus", machine->smp.cpus);
-    qdev_prop_set_uint32(l1, "brick-type", ALTIX4700_BRICK_TYPE);
-    qdev_prop_set_uint32(l1, "board-type", ALTIX4700_BOARD_TYPE);
-    qdev_prop_set_uint32(l1, "rack", ALTIX4700_RACK);
-    qdev_prop_set_uint32(l1, "bay", ALTIX4700_BAY);
-    qdev_prop_set_uint32(l1, "partition", ALTIX4700_PARTITION);
-    qdev_realize_and_unref(l1, NULL, &error_fatal);
-    /* The L1 resets with the machine, as the sibling machines' L1s do. */
-    qemu_register_resettable(OBJECT(l1));
+    l1 = altix4700_add_l1(s, "l1", ALTIX4700_COMPUTE_SLOT,
+                          ALTIX4700_BOARD_TYPE, machine->smp.cpus);
 
-    /* The IRU's routers: which port a blade uses is unknown, so no cables. */
+    /* The IRU's routers, realized once their cables are on. */
     for (unsigned r = 0; r < ALTIX4700_ROUTERS; r++) {
         g_autofree char *name = g_strdup_printf("router%u", r);
-        DeviceState *router = qdev_new(TYPE_SGI_NL4_ROUTER);
 
-        object_property_add_child(OBJECT(machine), name, OBJECT(router));
-        sysbus_realize_and_unref(SYS_BUS_DEVICE(router), &error_fatal);
+        g_autofree char *l1_name = g_strdup_printf("router%u-l1", r);
+
+        router[r] = qdev_new(TYPE_SGI_NL4_ROUTER);
+        qdev_prop_set_chr(router[r], "chardev", sgi_l1_sn2_link(SGI_L1_SN2(
+            altix4700_add_l1(s, l1_name, r, 0, 0))));
+        object_property_add_child(OBJECT(machine), name, OBJECT(router[r]));
+    }
+    for (unsigned r = 0; r < ALTIX4700_ROUTERS; r += 2) {
+        object_property_set_link(OBJECT(router[r]), "port1-cable",
+            altix4700_add_cable(s, r ? "router-link1" : "router-link0",
+                                OBJECT(router[r]), 1, router[r + 1], 1),
+            &error_abort);
     }
 
     node = SGI_SN2_NODE(qdev_new(TYPE_SGI_SN2_NODE));
     object_property_add_child(OBJECT(machine), "node0", OBJECT(node));
     qdev_prop_set_uint32(DEVICE(node), "index", 0);
     qdev_prop_set_string(DEVICE(node), "shub-type", TYPE_SGI_SHUB2);
+    altix4700_plug_blade(s, router, ALTIX4700_COMPUTE_SLOT, DEVICE(node),
+                         sgi_sn2_node_net_port(node), "ni%u-cable");
+    tio = qdev_new(TYPE_SGI_TIO);
+    object_property_add_child(OBJECT(machine), "tio", OBJECT(tio));
+    altix4700_plug_blade(s, router, ALTIX4700_BASEIO_SLOT, tio, OBJECT(tio),
+                         "port%u-cable");
+    for (unsigned r = 0; r < ALTIX4700_ROUTERS; r++) {
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(router[r]), &error_fatal);
+    }
+    qdev_prop_set_uint8(tio, "revision", ALTIX4700_TIO_REVISION);
+    qdev_prop_set_bit(tio, "shub2", true);
+    qdev_prop_set_uint64(tio, "scratch2-reset",
+                         sgi_l1_sn2_identity_word_blade(ALTIX4700_RACK,
+                             ALTIX4700_BAY, ALTIX4700_BASEIO_SLOT, 0,
+                             ALTIX4700_PARTITION));
+    qdev_prop_set_chr(tio, "chardev", sgi_l1_sn2_link(SGI_L1_SN2(
+        altix4700_add_l1(s, "tio-l1", ALTIX4700_BASEIO_SLOT,
+                         ALTIX4700_BASEIO_BOARD_TYPE, 0))));
+    object_property_set_link(OBJECT(tio), "dma-memory", OBJECT(memory),
+                             &error_abort);
+    altix4700_add_tiocp(s, tio, cp);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(tio), &error_fatal);
+    altix4700_add_sas(cp[0]);
     qdev_prop_set_uint32(DEVICE(node), "nr-cpus", machine->smp.cpus);
     qdev_prop_set_string(DEVICE(node), "cpu-type", machine->cpu_type);
     object_property_set_link(OBJECT(node), "ram", OBJECT(machine->ram),
@@ -130,6 +273,7 @@ static void altix4700_init(MachineState *machine)
                              &error_abort);
     qdev_prop_set_uint32(DEVICE(node), "rack", ALTIX4700_RACK);
     qdev_prop_set_uint32(DEVICE(node), "bay", ALTIX4700_BAY);
+    qdev_prop_set_uint32(DEVICE(node), "slot", ALTIX4700_COMPUTE_SLOT);
     qdev_prop_set_uint32(DEVICE(node), "partition", ALTIX4700_PARTITION);
     object_property_set_link(OBJECT(node), "l1", OBJECT(l1), &error_abort);
     if (image) {

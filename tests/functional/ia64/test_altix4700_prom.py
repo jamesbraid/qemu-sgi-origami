@@ -31,8 +31,11 @@ class Altix4700Prom(QemuSystemTest):
                          '-d', 'unimp,guest_errors', '-D', log,
                          '-trace', 'sgi_l1_sn2_display')
         self.vm.launch()
-        wait_for_console_pattern(self, '2 CPUs on 1 nodes found.',
+        wait_for_console_pattern(self, '2 CPUs on 2 nodes found.',
                                  'system boot halted')
+        # Both PCI-X buses of the base I/O blade.
+        wait_for_console_pattern(self, 'corelet0:bus0')
+        wait_for_console_pattern(self, 'corelet1:bus0')
         wait_for_console_pattern(self, 'Shell>')
         with open(log, errors='replace') as text:
             text = text.read()

@@ -7,11 +7,11 @@ Altix 4700
 
 The Altix 4700 is the SHub 2 generation of the Altix line: compute blades in a
 10U individual rack unit (IRU) that joins them through routers on its
-backplane. The ``altix4700`` machine builds one compute blade. The stock SHub 2
-PROM (SAL 1.54) runs on it from reset to the EFI shell (in a model run). It
-cannot boot an operating system: it has no disk, and no claim is made that one
-runs on it. The shipped catalogue does not list the topology: the model input
-still marks the target ``planned``.
+backplane. The ``altix4700`` machine builds one compute blade and one base I/O
+blade with a SAS controller. The stock SHub 2
+PROM (SAL 1.54) runs on it from reset to the EFI shell, and Linux boots from a
+disk on the SAS controller (both in a model run). The shipped catalogue does not
+list the topology: the model input still marks the target ``planned``.
 
 .. _altix4700-machine:
 
@@ -19,8 +19,9 @@ The machine
 -----------
 
 ``-machine altix4700,topology=altix4700-iru,nodes=1`` builds one SHub 2 node
-(:ref:`sgi-shub2`) with one compute blade of two processors, the IRU's L1, and four
-NUMAlink 4 routers. The machine refuses everything else:
+(:ref:`sgi-shub2`) with one compute blade of two processors, one base I/O blade,
+an L1 for each chip, and four NUMAlink 4 routers. The machine refuses everything
+else:
 
 - ``nodes`` other than 1 and any topology other than ``altix4700-iru``, because
   the neighbour behaviour of the SHub 2 is *unknown* (nothing reads what a SHub
@@ -49,33 +50,54 @@ no NIC.
 The L1
 ------
 
-One ``sgi-l1-sn2`` serves the IRU, with a link for the node, brick type ``c``
-(the IRU's type letter, *established* by the L1 and L2 Controller Software
-User's Guide, 007-3938-005), board type ``0x200`` (an IP63 blade, one of the four
-the PROM accepts: *software expectation*), rack 1, bay 1 and partition 0. The node's SHub 2
-word link is wired to that link before the hub is realized, and the SHub 1's
-16550 is not built. The rack and bay are an *approximation*: they are the
-guide's own example IRU name (rack 001, type ``c``, slot 01), not values
-derived for this blade, and a test fixes them. The IRU controller's own slot
-numbering, or an IRU controller image, would settle them. The node's own rack
-and bay properties are set to the same values and a SHub 2 node does not use
-them. The L1's answers are the brick
-L1's, an *approximation* for an IRU: no IRU controller image is held. The
-4700 has no hardware L2 and the model has none.
+The node's ``sgi-l1-sn2`` has one link, brick type ``c`` (the IRU's type
+letter, *established* by the L1 and L2 Controller Software User's Guide,
+007-3938-005), board type ``0x200`` (an IP63 blade, one of the four the PROM
+accepts: *software expectation*), rack 1, bay 1, slot 1 and partition 0. The
+TIO and each router have one of their own. The node's SHub 2 word link is wired
+to that link before the hub is realized, and the SHub 1's 16550 is not built.
+The rack and bay are an *approximation*: they are the guide's own example IRU
+name (rack 001, type ``c``, slot 01), not values derived for this blade, and a
+test fixes them. The IRU controller's own slot numbering, or an IRU controller
+image, would settle them. The node's own rack and bay properties are set to the
+same values and a SHub 2 node does not use them. The L1's answers are the brick
+L1's, an *approximation* for an IRU: no IRU controller image is held. The 4700
+has no hardware L2 and the model has none.
 
-The routers
------------
+The backplane
+-------------
 
-The four routers are built and not cabled, and both network interfaces of the
-SHub 2 stay uncabled. The router port each blade slot uses is *unknown*, so
-no cable can be drawn from the guides. The routers have no L1 mailbox
-connection: the PROM does not reach one before its first console request
-(*software expectation*).
+The base I/O blade fills slot 0 and the compute blade slot 1. Each blade has a
+NUMAlink cable to each of the two router boards, and each board's two routers
+are joined. The PROM crawls this and finds one chipset, four routers and one
+I/O chipset (in a model run).
+
+The base I/O blade
+------------------
+
+A TIO (:ref:`sgi-tio`) carries a TIOCP PCI-X bridge (:ref:`sgi-tiocp`) on
+corelets 0 and 1. The wiring of corelet 0 is *established* by the interconnect
+lists of SGI's scan test for the blade it calls BASEIO, -2043-: a SAS controller
+selected by AD17, a BCM5704 Ethernet controller by AD18 and a PCI-X bridge by
+AD19, which are devices 1 to 3. The lists do not name the SAS controller; that
+it is an LSI SAS1064 is *inferred* from its four ports and its pin names. The
+machine fits QEMU's ``mptsas1064``, whose bus is ``scsi.0``::
+
+  -drive if=none,id=d0,file=disk.qcow2,format=qcow2 \
+  -device scsi-hd,drive=d0,bus=scsi.0,scsi-id=1,wwn=0x5000c50012345678
+
+The disk needs a non-zero ``wwn``, its SAS address. The PROM boots a disk
+without one, but Linux's ``mptsas`` skips it, so the root disk never appears
+(in a model run; the Altix 330 page has the same finding).
+
+The blade's Ethernet controller and the PCI-X bridge behind it are not fitted.
+The 4700's PCI Express blades put a TIOCE behind the TIO in place of the
+TIOCPs; it has no model.
 
 Reset
 -----
 
-A machine reset resets the L1, then the SHub 2, then the four routers, then the
+A machine reset resets the L1s, then the SHub 2, then the four routers, then the
 rest of the system, and holds each processor once (in a model run;
 ``tests/qtest/sgi-altix4700-test.c`` reads the order from the
 ``resettable_phase_enter_exec`` and ``resettable_phase_hold_exec`` trace
@@ -95,40 +117,48 @@ The PROM's run to the EFI shell
 -------------------------------
 
 With the 1.54 image of snprom 10.54 and no other option than ``-bios``, the PROM
-reached ``Shell>`` within 45 s (in a model run). Both processors print the SAL
+reached ``Shell>`` in 43 to 45 s (in a model run). Both processors print the SAL
 banner, the memory probe, controller set-up and memory test finish, and the PROM
-prints ``Found 1 objects (1 chipsets, 0 routers, 0 iochipsets)`` and ``2 CPUs on
-1 nodes found.`` The EFI boot manager shows 1 C-brick, 1 node, 2 CPUs and 2 GB, no
-I/O brick and no router, and the shell lists no device.
+prints ``Found 6 objects (1 chipsets, 4 routers, 1 iochipsets)`` and ``2 CPUs on
+2 nodes found.`` With a disk fitted the shell maps it and its EFI partition as
+``fs0:``.
 
 On the way it needed, beyond the first console request:
 
-- the FPGA's two registers and the writable flash, without which the first
-  read of ``0xf0040008`` ended the run with a bus error;
+- the FPGA's two registers and the writable flash, without which the first read
+  of ``0xf0040008`` ended the run with a bus error;
 - both processors in the L1's presence mask and the CPUs-ready bit;
-- the L1's firmware version, performance weight and limit, without which the PROM
-  halts with "Export compliance verification failure"
-  (:ref:`sgi-sn2-l1`; the figures are an *approximation*);
+- the L1's firmware version, performance weight and limit, without which the
+  PROM halts with "Export compliance verification failure" (:ref:`sgi-sn2-l1`;
+  the figures are an *approximation*);
 - a block transfer engine, and storage behind the memory controller's and other
   registers (:ref:`sgi-shub2`).
 
-It still prints ``failed: Hub got HW err accessing rtr`` for both network ports,
-which are not cabled, and that it cannot retrieve the EEPROM information and
+It still prints that it cannot retrieve the EEPROM information and
 the system's serial number, which the L1 does not have.
 
 The functional test ``test_altix4700_prom.py`` (thorough, skipped without
 ``ALTIX4700_PROM``) runs the image from reset and asserts that the L1 is sent
-"Prom starting...", that the PROM counts two CPUs on one node and that it
-prints ``Shell>``. A skipped functional test is not a pass.
+"Prom starting...", that the PROM counts two CPUs on two nodes, that it lists
+the I/O blade's two PCI-X buses and that it prints ``Shell>``. A skipped
+functional test is not a pass.
 
-What blocks Linux
------------------
+Linux
+-----
 
-Linux needs a disk, and the 4700's disk is on the base I/O (IA) blade, which
-the configuration lacks. That blade's chips and the SHub 2 registers its TIO
-presents are *unknown*, so no disk path exists. This is the last blocker for
-Linux on this product, not a limit on scope, and nothing in the model stands
-in for it.
+T2/Linux with kernel 7.3.6 (``7.3.6-t2-epic1``) booted from a SAS disk to a
+login on ``ttySG0`` in 168 s, both processors online, after ``fs0:`` and
+``EFI\BOOT\BOOTIA64.EFI`` (in one model run). ``mptsas`` attached the disk as
+``sda`` and its interrupts, the console's and the interprocessor ones were
+taken. The run made 8836 global TLB purges through the SHub 2 with no deadlock
+counted.
+
+The kernel prints ``can't derive routing for PCI INT A`` and ``PCI INT A: no
+GSI`` for the controller, whose interrupt works all the same. There is no
+network device. On a loaded host systemd can give up on ``dev-ttySG0.device``
+after 30 s and then starts no login on the console (seen in one run, with ``-d
+unimp`` on); ``systemd.default_device_timeout_sec=300`` on the kernel command
+line should avoid it (not tried).
 
 .. _altix4700-catalogue:
 
@@ -141,9 +171,11 @@ the machine default, with one population of two processors on one node:
 ``altix4700,topology=altix4700-iru,nodes=1,population=2``. The assembly is
 ``ip65``.
 
-The topology is one IRU holding one two-processor compute blade and no base I/O
-blade. The blade has one SHub 2 node, two processors and 2 GiB, and two network
-interfaces, NI0 and NI1. The IRU has one L1 and four NUMAlink 4 routers.
+The entry has not been updated for the base I/O blade the machine builds, and
+it describes the routers as uncabled. The topology it gives is one IRU holding
+one two-processor compute blade and no base I/O blade. The blade has one SHub 2
+node, two processors and 2 GiB, and two network interfaces, NI0 and NI1. The
+IRU has one L1 and four NUMAlink 4 routers.
 
 - That the node chip of the 4700's compute blades is a SHub 2 is *established*:
   the L1 and L2 Controller Software User's Guide (007-3938-005 printed pages 50
@@ -159,13 +191,13 @@ interfaces, NI0 and NI1. The IRU has one L1 and four NUMAlink 4 routers.
   ``ip65``.
 - Each router is the NUMAlink 4 router part ``0x239``. That the IRU's routers
   are NUMAlink 4 routers is *established* by the guide. The part number is a
-  *software expectation* read from the SHub 2 PROM's chip match. The
-  revision the catalogue gives is the model's own choice, an *approximation*.
-  The routers' slot numbers count them from 0 in the model's order and name no
+  *software expectation* read from the SHub 2 PROM's chip match. The revision
+  the catalogue gives is the model's own choice, an *approximation*. The
+  routers' slot numbers count them from 0 in the model's order and name no
   physical position.
 - The routers are fitted and not cabled. Which router port each blade slot
-  uses, which ports join routers and which two are external are *unknown*:
-  the guides' figures do not say.
+  uses, which ports join routers and which two are external are *unknown*: the
+  guides' figures do not say.
 - One L1 serves the IRU, named by rack, type letter and slot (007-3938-005,
   *established*). The catalogue gives it the brick L1's answers, an
   *approximation*, because no IRU controller image is held. The 4700 has no
@@ -175,18 +207,18 @@ interfaces, NI0 and NI1. The IRU has one L1 and four NUMAlink 4 routers.
   blade for every 512 cores (007-4823-001 printed page 53, *established*). It
   is the smallest the PROM runs on. Its row is therefore rated *inferred*.
 - The PROM is ``shub2snprom.bin`` from snprom 10.54 build 70399 (SAL 1.54), the
-  firmware registry entry ``firmware/snprom-10.54/shub2snprom.bin``. It is
-  12 MiB mapped at ``0xff400000``. That it is the image for the 4700 is SGI's
+  firmware registry entry ``firmware/snprom-10.54/shub2snprom.bin``. It is 12
+  MiB mapped at ``0xff400000``. That it is the image for the 4700 is SGI's
   package statement, *established* as a statement and not as a boot. No
   firmware bytes are distributed with QEMU.
-- The topology has no flash store and no firmware initial image: ``-bios`` is the
-  only firmware input. The flash is modelled but not kept in a file.
+- The topology has no flash store and no firmware initial image: ``-bios`` is
+  the only firmware input. The flash is modelled but not kept in a file.
 - Memory is 2 GiB for each node and the processor is the Madison at 1.6 GHz,
-  both an *approximation*: SHub 2 memory discovery is not read. The L1 serves
-  a DDR2-style DIMM record so the PROM's bank arithmetic gives 2 GiB (an
+  both an *approximation*: SHub 2 memory discovery is not read. The L1 serves a
+  DDR2-style DIMM record so the PROM's bank arithmetic gives 2 GiB (an
   *approximation*; the L1 page has the bytes and the evidence).
-- No guest can be installed, since no disk path exists without a base I/O
-  blade.
+- No guest can be installed, since the topology has no disk path without a base
+  I/O blade.
 
 The Altix 450 has no entry. Its node chip is not named by any document and
 whether its blades are the 4700's is *unknown*. Layouts of more than one blade
