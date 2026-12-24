@@ -231,6 +231,62 @@ static void test_disk_attaches(void)
     qtest_quit(qts);
 }
 
+static unsigned count(const char *text, const char *what)
+{
+    unsigned n = 0;
+
+    for (; (text = strstr(text, what)); text += strlen(what)) {
+        n++;
+    }
+    return n;
+}
+
+/*
+ * A -nic fits the base I/O blade's BCM5704: two functions of device 2, each
+ * with the capabilities Linux's tg3 needs. Without one the slot is empty.
+ */
+static void test_nic(void)
+{
+    QTestState *qts = qtest_initf("-machine " MACHINE " -bios %s "
+                                  "-nic user,model=bcm570x", stub_bios);
+    g_autofree char *pci = qtest_hmp(qts, "info pci");
+    g_autofree char *qtree = qtest_hmp(qts, "info qtree");
+
+    g_assert_nonnull(strstr(pci, "device   2, function 0"));
+    g_assert_nonnull(strstr(pci, "device   2, function 1"));
+    g_assert_cmpuint(count(pci, "14e4:1648"), ==, 2);
+    g_assert_cmpuint(count(qtree, "pci-x = true"), ==, 2);
+    g_assert_cmpuint(count(qtree, "pm-cap = true"), ==, 2);
+    g_assert_cmpuint(count(qtree, "link-change-status = true"), ==, 2);
+    qtest_quit(qts);
+
+    qts = qtest_initf("-machine " MACHINE " -bios %s", stub_bios);
+    g_free(pci);
+    pci = qtest_hmp(qts, "info pci");
+    g_assert_cmpuint(count(pci, "14e4:"), ==, 0);
+    qtest_quit(qts);
+}
+
+static void assert_nic_mac(const char *machine_opts, const char *mac)
+{
+    QTestState *qts = qtest_initf("-machine " MACHINE "%s -bios %s "
+                                  "-nic user,model=bcm570x", machine_opts,
+                                  stub_bios);
+    g_autofree char *info = qtest_hmp(qts, "info network");
+    g_autofree char *want = g_strdup_printf("macaddr=%s", mac);
+
+    g_assert_nonnull(strstr(info, want));
+    qtest_quit(qts);
+}
+
+/* emu-id picks the first port's address, and mac= overrides it. */
+static void test_nic_address(void)
+{
+    assert_nic_mac("", "08:00:69:e1:00:00");
+    assert_nic_mac(",emu-id=42", "08:00:69:e1:02:a0");
+    assert_nic_mac(",emu-id=42,mac=08:00:69:aa:bb:cc", "08:00:69:aa:bb:cc");
+}
+
 /* The hub's identity word names the compute blade: rack 1, bay 1, slot 1. */
 static void test_rack_slot_word(void)
 {
@@ -389,6 +445,11 @@ static void test_refusals(void)
     expect_startup_error("altix4700,emu-id=4096", args,
                          "emu-id must be 0 to 4095");
     g_free(args);
+    args = g_strdup_printf("-bios %s -nic user,model=bcm570x,"
+                           "mac=52:54:00:12:34:56", stub_bios);
+    expect_startup_error("altix4700", args,
+                         "conflicts with the machine's address");
+    g_free(args);
     args = g_strdup_printf("-bios %s", big);
     expect_startup_error("altix4700", args, "-bios is at most a 12 MiB");
     g_unlink(big);
@@ -518,6 +579,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-altix4700/iru-children", test_iru_children);
     qtest_add_func("/sgi-altix4700/l1/word-link", test_l1_word_link);
     qtest_add_func("/sgi-altix4700/disk-attaches", test_disk_attaches);
+    qtest_add_func("/sgi-altix4700/nic", test_nic);
+    qtest_add_func("/sgi-altix4700/nic-address", test_nic_address);
     qtest_add_func("/sgi-altix4700/rack-slot-word", test_rack_slot_word);
     qtest_add_func("/sgi-altix4700/block-transfer", test_block_transfer);
     qtest_add_func("/sgi-altix4700/l1/dimm-record", test_l1_dimm_record);
