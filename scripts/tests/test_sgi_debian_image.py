@@ -187,7 +187,8 @@ class DebianImageWorkflowTests(unittest.TestCase):
         self.assertEqual(scope['runs-on'], 'ubuntu-24.04')
         self.assertEqual(
             set(scope['outputs']),
-            {'batch', 'build', 'debug_tcg', 'debian_sgi_image', 'prebuilt'})
+            {'batch', 'build', 'debug_tcg', 'debian_sgi_image', 'prebuilt',
+             'visws'})
         scope_step = next(s for s in scope['steps'] if s.get('id') == 'scope')
         self.assertIn('set +x', scope_step['run'])
         self.assertIn('sgi-debian-image.py ref', scope_step['run'])
