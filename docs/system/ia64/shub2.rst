@@ -29,6 +29,9 @@ Sources
 - The SHub 2 address map and identification register page (chips
   ``devices/shub/shub2.md`` at ``314cb1ac``, sections 1 and 2, independently
   reviewed). It reads the stock PROM image.
+- SGI's register list for the chip, as its ``sscope`` tool carries it
+  (``shub2_01_mmrs``): names, one-line notes and fields, with no access types
+  and no reset values.
 - The SHub 2 model rows page (chips ``devices/shub/shub2-model-rows.md`` at
   ``2ae41273``, review pending), for the rows the first-stage firmware reads
   before its first console message.
@@ -71,8 +74,11 @@ offset. The offsets below are offsets in a window.
 
 The device derives the shift from ``address-mode`` as ``40 - address-mode``
 (*software expectation*, the firmware's reading); the board sets the one
-property. What the address mode is on a real chip is *unknown*, so its value
-is an *approximation*, default 0 (shift 40, ten NASID bits).
+property. SGI's register list says the word "monitors the contents of the
+ADDRESS_MODE JTAG" data register (*established*), so the system controller sets
+it and it depends on the configuration, not on the chip. Which value a system
+gets is *unknown*, so the default of 0 (shift 40, ten NASID bits) is an
+*approximation*.
 
 Board connections
 -----------------
@@ -132,7 +138,8 @@ Identity rows
      - Processor-type word; the first stage compares the whole word with
        zero to choose which two bits of a PAL value become the slice bits
      - Reads 0. Writes are refused.
-     - *approximation*
+     - *approximation*; like the address mode, a copy of a JTAG data register,
+       here of one bit (*established*)
    * - ``0x0``
      - Chip identification word: part number in bits 27:12, revision in
        31:28
@@ -152,7 +159,11 @@ Identity rows
        and so is the write of bit 54, which one branch of the node set-up
        method makes (:re:`chips devices/shub/shub2.md#the-node-set-up-method-and-the-crb-timeout-skid-0xff4a9aa0-progress-0x12
        @a0754035dc21; software expectation; software`);
-       the reset value is an *approximation*, as for the SHub 1's NASID 0
+       the reset value is an *approximation*, as for the SHub 1's NASID 0.
+       SGI's register list also puts a part number in 27:12, a manufacturer in
+       11:1, a 1 in bit 0, the arrival port in 56 and the system type in 58
+       (*established*). A SHub 1 and a TIO read theirs there, so a real SHub 2
+       probably does not read 0 (*inferred*)
    * - ``0x2002_0010``
      - Slice presence (M2b)
      - Bit k reads 1 for each linked ``slice<k>-cpu``, k = 0 and 1, and bit 2
@@ -284,25 +295,29 @@ also logs that the 0 is not a known value.
      - Remap enable (bit 60) and offset (32:24), written when the firmware
        shadows its image (``devices/shub/shub2-to-shell.md`` section 3)
      - Named; no remap happens.
-     - the write a *software expectation*; the meaning *inferred*; stored only, an
-       *approximation*; the effect on flash accesses *unknown*
+     - the write a *software expectation*; the meaning
+       *established* (SGI's list: a "redirection" of requests to the node's 16 MB
+       firmware region); stored only, an *approximation*
    * - ``0x3_1000``, ``0x5_1000``
-     - Directory access word of each port, ``6 << 55`` written before the
+     - ``SH2_MD_DQLP_MMR_PIOWD_DIR_ENTRY`` and its ``DQRP`` twin, the directory
+       entry to write: access in 57:55, priority in 54:52, entry B in 51:26 and
+       A in 25:0. ``6 << 55``, access 6, is written before the
        copy of the SAL (``devices/shub/shub2-to-shell.md`` section 3)
      - Named.
-     - the write a *software expectation*; the meaning *inferred*; stored only, an
-       *approximation*
+     - the write a *software expectation*; the fields *established*; stored
+       only, an *approximation*
    * - ``0x1000_0400``
      - ``SH2_IPI_INT_ENABLE``, set to 1 at the start of the second stage and in
        the PMI set-up (``devices/shub/shub2-to-shell.md`` section 4)
      - Named.
-     - the write a *software expectation*; the meaning *unknown*; stored only, an
-       *approximation*
+     - the write a *software expectation*; bit 0 enables the IPI interrupt
+       (*established*); stored only, an *approximation*
    * - ``0x1006_4380``, ``0x1006_4400``
-     - ``OB_LA_START_ADDRESS`` and ``OB_LA_END_ADDRESS``, which the node
+     - ``SH2_OB_LA_START_ADDRESS`` and ``SH2_OB_LA_END_ADDRESS``, where in memory
+       the on-board logic analyzer stores its data (bits 37:7), which the node
        set-up method writes (``devices/shub/shub2.md``, section 3)
      - Named.
-     - the writes a *software expectation*; the meaning and values *unknown*; stored
+     - the writes a *software expectation*; the meaning *established*; stored
        only, an *approximation*
    * - 27 pairs from ``0x1000_0480`` to ``0x1000_1a00``, listed below
        (``SH2_RTC1_INT_CONFIG`` and ``SH2_RTC1_INT_ENABLE`` are the pair at
@@ -311,7 +326,8 @@ also logs that the 0 is not a known value.
      - Plain. Local interrupts 0 to 9 are raised by a word from the L1 when
        their enable has bit 17; no other event raises one.
      - the stores a *software expectation*; reset 0 an *approximation*; the
-       field layout is *inferred*
+       field layout is *established*: vector in 59:52, processor in 19:4, agent
+       in 3 and type in 2:0, and enable bit 17 is ``L1_TO_ASIC``
    * - ``0x1001_0000`` (``SH2_EVENT_OCCURRED``), ``0x1001_0080``
        (``SH2_EVENT_OVERFLOW``)
      - Pending events and those that came twice. Bits 31 and 32 are the L1

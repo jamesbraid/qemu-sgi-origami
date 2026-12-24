@@ -22,7 +22,7 @@ its offset. Facts are rated *established*, *observed*, *software expectation*,
 *inferred*, *approximation* or *unknown*, as on the other SGI pages. A reading
 of the stock PROM is a *software expectation*: it says what the PROM needs, not
 what the chip does. The meaning of each register is *inferred*. No register has
-a known reset value, and no hardware has been read.
+a known reset value, and no register of a real one has been read.
 
 Sources
 -------
@@ -37,23 +37,23 @@ Sources
 Which router an Altix 3700 has
 ------------------------------
 
-Choosing this router for the Altix 3700 is an *approximation* over an
-*unknown*. No source names the generation of the 3700's external links. The
+The R-bricks of a real Altix 3000 rack have this router (*observed*): a JTAG scan
+of four of them read the identification code ``0x1301_7049`` from each, which is
+part ``0x3017``, revision 1, manufacturer ``0x24``. No register of one has been
+read. The published rates agree only in part. The
 user's guide gives the C-brick's external NUMAlink links 1.6 GB/s in each
 direction (*established*, SGI 007-4579-001 pp.101 and 105, chips
 ``platforms/sn2/altix-3000.md`` at ``a3189b80``), but the driver guide gives
 the same SC-brick links 6.4 GB/s (007-4520-006 p.17), a conflict that page
-leaves open (*unknown*). The Altix 350 guide gives NUMAlink 4 ports 3.2 GB/s in
+leaves open. The Altix 350 guide gives NUMAlink 4 ports 3.2 GB/s in
 each direction (*established*, chips ``platforms/sn2/README.md`` at
-``2c040fcb``). Reading 1.6 GB/s as the slower generation is *inferred* from the
-user's guide rate alone. The guide's "NUMAlink 3 cable" is the L1 control
+``2c040fcb``), so 1.6 GB/s is the slower generation. The guide's "NUMAlink 3 cable" is the L1 control
 cable, so it is no evidence for the router.
 
 The PROM accepts part ``0x3017`` and part ``0x239`` alike, and no other
 (*software expectation*, chips
 ``software/firmware/snprom/numalink-neighbours.md`` at ``2ff41592``). A stock
-PROM run cannot tell this router from ``sgi-nl4-router``. A register 0 read
-from a real 3700 R-brick would settle it.
+PROM run cannot tell this router from ``sgi-nl4-router``.
 
 Identity
 --------

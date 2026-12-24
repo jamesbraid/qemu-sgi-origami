@@ -29,6 +29,10 @@ Sources
 -------
 
 - The reviewed SHub description (chips ``devices/shub/README.md``).
+- SGI's register list for the chip, as its ``sscope`` tool carries it
+  (``shub_01_mmrs``): names, one-line notes and fields, with no access types and
+  no reset values.
+- ``errdmp`` register dumps of an Altix 350, one of them at the EFI shell.
 - The PROM's I/O interface setup (chips ``devices/shub_ii/README.md``,
   independently reviewed).
 - The interrupt delivery page (chips ``devices/shub/interrupts.md``,
@@ -226,16 +230,19 @@ core as a bus error. Access is little endian.
      - Reads the vector status (*observed*). A write is refused.
    * - ``lb_lock_status`` / ``lb_lock``
      - ``0x1_101d_0208`` / ``0x1_101d_0200``
-     - A read of the status returns the lock bit and sets it, so a second read
+     - ``SH_SCRATCH4_ALIAS`` and ``SH_SCRATCH4``, one bit. A read of the
+       status returns the lock bit and sets it, so a second read
        sees the lock held until a write of 0 to the lock register frees it.
        The lock register refuses any other value or a read.
    * - ``lb_lock2_status`` / ``lb_lock2``
      - ``0x1_101d_0188`` / ``0x1_101d_0180``
-     - The second lock pair, used by the firmware's method tables around the
+     - ``SH_SCRATCH3_ALIAS`` and ``SH_SCRATCH3``, one bit: the
+       second lock pair, used by the firmware's method tables around the
        ``0x1_5003_1540`` flag word. It behaves like the first.
    * - ``md_reg_0003_0400``, ``md_reg_0005_0400``
      - ``0x1_0003_0400``, ``0x1_0005_0400``
-     - Write-only: any write is accepted and ignored. Reads are refused.
+     - ``SH_MD_DQLP_MMR_DIR_TIMER`` and ``SH_MD_DQRP_MMR_DIR_TIMER``.
+       Write-only: any write is accepted and ignored. Reads are refused.
    * - ``SH_PIO_RQ_CRD_CTL``
      - ``0x1_0001_0068``
      - Stored word, reset 0. The PROM compares it with a credit count.
@@ -258,7 +265,9 @@ core as a bus error. Access is little endian.
      - Stored words with the header's reset values and masks.
    * - ``md_reg_0003_0000``, ``SH_MD_DQRP_MMR_DIR_CONFIG``
      - ``0x1_0003_0000``, ``0x1_0005_0000``
-     - Stored words, reset 0 (read-modify-write).
+     - ``SH_MD_DQLP_MMR_DIR_CONFIG`` and its twin: the system size in bits 2:0,
+       directory ECC correction in 3 and poisoning in 4. Stored words, reset 0
+       (read-modify-write).
    * - The pattern registers ``md_bist_data_*`` (4 blocks, stride 0x1_0000), the
        directory access words
      - ``0x1_0003_8000``, ``0x1_0003_1000``, ``0x1_0005_1000``
@@ -277,7 +286,8 @@ core as a bus error. Access is little endian.
    * - the directory read results
      - ``0x1_0003_2000``, ``0x1_0003_2800``, ``0x1_0005_2000``,
        ``0x1_0005_2800``
-     - Read 0. Writes are refused. They have no public name.
+     - ``SH_MD_DQLP_MMR_XPIORD_XDIR_ENTRY`` and ``YPIORD_YDIR_ENTRY``, and the
+       same of ``DQRP``: "directory pio read data". Read 0. Writes are refused.
    * - ``SH_JTAG_CONFIG``
      - ``0x1_1006_0500``
      - Reads 0 (200 MHz). Writes are refused.
@@ -333,11 +343,12 @@ core as a bus error. Access is little endian.
      - ``0x1_2000_0000``
      - Stored whole, reset 6. At boot the PROM reads it and ORs in
        ``0x3b03f7`` (shub_id revision above 2) or ``0x3f1``, inside a set and
-       restore of bit 24 of ``pi_reg_2001_0100``. A write of
+       restore of bit 24 of ``pi_reg_2001_0100``, which serializes the
+       processors' transactions (``SERIALIZE_FSB_EN``). A write of
        ``0x1_0001_0000_0000`` is refused: that is SAL_A's fatal-error exit,
        taken when PAL reported a fault, which one known cause explains (the
-       ALAT test, :ref:`altix350`). It clears bits 11:0 and sets the
-       invalidate-acknowledge stall count and throttle to 1; that effect is
+       ALAT test, :ref:`altix350`). It clears bits 31:0 and sets the
+       system flush duration and interval to 1; that effect is
        not modelled.
    * - ``crb_nack_limit``, ``crb_timeout_prescale``, ``crb_timeout_skid``
      - ``0x1_2000_0080``, ``0100``, ``0180``
@@ -499,8 +510,8 @@ core as a bus error. Access is little endian.
        rising edge of the junk-bus 16550's interrupt line. The alias clears it even while the line is high and the bit is not set again (an *approximation*): a Linux 2.6.x interrupt entry re-reads the register after the handlers and sends itself a message if bit 20 is set, so a re-latch would loop until something clears the UART source (*inferred*, from public source; the machine page's estimates table has the evidence). A message is sent only when the bit goes from clear to set, as
        its first rule says. When the line rises with the bit clear and ``SH_LOCAL_INT5_ENABLE``
        has bit 13 set, the message in ``SH_LOCAL_INT5_CONFIG`` is delivered, which
-       is vector ``0xe9`` for the PROM's value. That enable bit names the
-       UART's event is only a guess: the PROM writes it, and nothing names it.
+       is vector ``0xe9`` for the PROM's value. SGI's register list calls the
+       bit ``UART_INT``, "Enable Junk Bus UART Interrupt" (*established*).
    * - ``SH_PTC_0`` / ``SH_PTC_1`` (2, stride 0x80)
      - ``0x1_101a_0000``, ``0x1_101a_0080``
      - Write-only, 8 bytes. A write to the first stores the parameter word:
@@ -573,18 +584,23 @@ Ratings
   writes zeros to the destination, and the second window form of the
   engines at ``0x141_0000`` is not decoded (*unknown* whether it is the same
   block).
-- The credit count of 8 at ``0x1_2006_0980`` is *inferred*: the PROM needs
-  8 to skip its top-up, and no source gives the register's reset value or how
-  the ``0x88c`` write changes it (*approximation*). Neither register has a
-  public name.
-- That a write to the unnamed local block address ``0x1_1005_0608`` raises a
+- The credit count of 8 at ``0x1_2006_0980``,
+  ``SH_PI_PI2MD_REQUEST_VC_STATUS`` (``OUTPUT_CRD_STAT`` in bits 5:0), is what an
+  Altix 350 reads at the EFI shell (*observed*), and the PROM needs 8 to skip its
+  top-up. Its reset value and how the ``0x88c`` write to
+  ``SH_PI_MD2PI_REQUEST_VC_CONFIG`` (``0x1_2005_0d80``) changes it are
+  *unknown* (*approximation*).
+- That a write to the local block address ``0x1_1005_0608`` raises a
   PIO write error is *inferred*: the PROM's self-test polls for bit 0 or bit 2
-  after it and spins forever without one. The latched address and detail
+  after it and spins forever without one. SGI's register list has nothing at
+  that address, 8 bytes past ``SH_LB_FIRST_ERROR``, which has no alias, so the
+  PROM probably picks it because nothing is there. The latched address and detail
   words follow the header's fields (*established* for the layout, *inferred*
   for the command code ``0xea``, which the PROM tests as a software
   expectation). The PROM then runs its error clear lists, whose writes land in
   stored cells. The error summary and first-error registers are not set
-  because no source maps this error to their bits (*unknown*). Bit 0 on a
+  because no source maps this error to their bits (*unknown*: an Altix 350 at
+  the EFI shell reads 0 in them, after the PROM's clears). Bit 0 on a
   second error follows the header's field text. The alias clear is
   write-one-to-clear (*inferred*).
 - The second ``SH_PIO_WRITE_STATUS_0_ALIAS`` / ``SH_PIO_WRITE_STATUS_1_ALIAS`` instance, ``rtc_ctl`` bits other than
@@ -661,8 +677,14 @@ Ratings
   wants bit 27 clear and the two counters constant, and reads the four flow
   words at ``0x1_5000_1040 + 16 * i`` until bits 22:16 are non-zero
   (*software expectation*, ``software/firmware/snprom/numalink-neighbours.md``
-  in the chips repository, revision 792d8f5). The error word reads 0 and
-  accepts a write of 0 (*approximation*: the write's effect is *unknown*).
+  in the chips repository, revision 792d8f5). The error word of a linked port
+  reads 0, and that of a port with no cable ``0x0a00_0000``: ``POWER_NOT_OK`` in
+  bit 27 and ``RCV_LINK_RESET`` in 25 (*observed*, on every open port of an
+  Altix 350, some with ``0xff00`` in the check-byte error count below them). The
+  PROM writes the word back without ``POWER_NOT_OK``, waits, and takes the port
+  as unpowered if the bit has returned (*software expectation*). A write of any
+  value is accepted and changes nothing (*approximation*: a real linked port
+  counts errors here, and a write probably sets the counts).
   The flow words hold credit counts for one virtual channel each: a cap in
   bits 30:24, a dynamic count in 22:16 and a test count in 14:8. A linked port
   reads ``0x1817_1800`` and a port with no cable ``0x1800`` (*observed*). On
@@ -714,7 +736,8 @@ Ratings
 - ``SH_IPI_ACCESS``, the privilege vectors, ``SH_SCRATCH2``, ``pi_reg_2001_0100``,
   the PROM's firmware words and the memory controller words are stored and
   read back as plain registers.
-  Their layouts, write behavior and reset values are *unknown*.
+  SGI's register list gives their layouts; their write behavior and reset
+  values are *unknown*.
 - Every register the PROM reads before it writes and tolerates any value from
   (``pi_reg_2001_0100``, ``cpu_hist``, ``cpu_bits``, ``SH_SCRATCH2``, the
   election word, ``fw_word_1540``, ``fw_debug_word``, the bank, timing and
@@ -834,12 +857,15 @@ Ratings
   target reaches the processor the matching ``ii_int_config`` pid names: an
   *approximation*.
 - ``SH_CRB_MESSAGE_CONTROL`` resets to 6 (*software expectation*: the 2.4 header's
-  init value, reviewed). Its fields are five attribute-mismatch checks, the
-  coherence and speculation enables, a bogus-write suppression bit and the
-  invalidate-acknowledge consolidation, stall count and throttle. The boot OR
-  ``0x3b03f7`` also sets bits 21 to 16, which the header lists as reserved,
-  so the model stores the whole word and applies no write mask: masking to
-  ``0xffffffff00000fff`` would drop what the PROM writes. What clearing the
+  init value, reviewed). In SGI's register list (*established*) its fields are
+  the coherence and speculation enables and the message colour (4:0), five
+  attribute-mismatch checks (9:5), a bogus-write suppression bit (10), the
+  invalidate-acknowledge consolidation (11), a snoop error enable (12), a
+  revision (15:13), eight "fun scratch bits" (23:16), the system flush interval
+  (47:32) and its duration (63:48). The 2.4 header names the last two
+  differently and lists 21:16 as reserved. The boot OR ``0x3b03f7`` sets some of
+  the scratch bits, so the model stores the whole word and applies no write
+  mask. What clearing the
   enables does in hardware is *inferred*, since no source states it. The
   quiesce store stays refused on purpose, because accepting it would hide the PAL
   fault behind a silent spin. Only SAL_A's store of it is confirmed to be a
