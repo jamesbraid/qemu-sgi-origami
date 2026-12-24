@@ -773,8 +773,8 @@
     "memory": {"accepted-mib": [2048], "default-mib": 2048}
    }
   ],
-  "modules": ["origin350"],
-  "max-modules": 1, "usb-input": false, "hostid-source": "text",
+  "modules": ["origin350", "numalink-module"],
+  "max-modules": 9, "usb-input": false, "hostid-source": "text",
   "clock": {
    "icount-shifts": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
    "icount-off": true, "default-rtc": "vm",
@@ -799,8 +799,8 @@
     "memory": {"accepted-mib": [8192], "default-mib": 8192}
    }
   ],
-  "modules": ["onyx350"],
-  "max-modules": 1, "usb-input": true, "hostid-source": "text",
+  "modules": ["onyx350", "numalink-module"],
+  "max-modules": 9, "usb-input": true, "hostid-source": "text",
   "clock": {
    "icount-shifts": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
    "icount-off": true, "default-rtc": "vm",

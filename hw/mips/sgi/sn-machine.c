@@ -4130,18 +4130,24 @@ static bool sgi_machine_build_board_cables(SGIMachineState *s,
     return true;
 }
 
-/* The PIC host that carries the IO9 board and so owns widget 0, or -1. */
+/* The PIC host on @node that has the IO9 and so owns its widget 0, or -1. */
 static ssize_t sgi_machine_ip53_crossbar_owner(const SGIModelTopology *t,
-                                               size_t host_count)
+                                               unsigned int node)
 {
     const SGIModelIoBoardList *board_entry;
 
     for (board_entry = t->io_boards; board_entry;
          board_entry = board_entry->next) {
         const SGIModelIoBoard *board = board_entry->value;
+        const SGIModelPciHostBridge *host;
 
-        if (board->preset == SGI_MODEL_IO_BOARD_PRESET_IO9 &&
-            board->has_pci_host_index && board->pci_host_index < host_count) {
+        if (board->preset != SGI_MODEL_IO_BOARD_PRESET_IO9 ||
+            !board->has_pci_host_index) {
+            continue;
+        }
+        host = SGI_MODEL_NTH(t->pci_host_bridges, board->pci_host_index);
+        if (SGI_MODEL_NTH(t->xio_attachments,
+                          host->xio_attachment_index)->node_index == node) {
             return board->pci_host_index;
         }
     }
@@ -4155,7 +4161,6 @@ static bool sgi_machine_create_pic_hosts(SGIMachineState *s,
     g_autofree const SGIModelPciHostBridge **hosts = NULL;
     g_autofree const SGIModelXioAttachment **attachments = NULL;
     size_t host_count, attachment_count, i;
-    ssize_t owner = -1;
 
     hosts = sgi_model_pci_host_bridge_array(t->pci_host_bridges, &host_count);
     attachments = sgi_model_xio_attachment_array(t->xio_attachments,
@@ -4163,9 +4168,6 @@ static bool sgi_machine_create_pic_hosts(SGIMachineState *s,
     s->pic_hosts = g_new0(DeviceState *, host_count);
     s->pic_links = g_new0(SGIXioLink, host_count);
     s->pic_host_count = host_count;
-    if (s->ip53_runtime_enabled) {
-        owner = sgi_machine_ip53_crossbar_owner(t, host_count);
-    }
 
     for (i = 0; i < host_count; i++) {
         const SGIModelPciHostBridge *host = hosts[i];
@@ -4227,9 +4229,8 @@ static bool sgi_machine_create_pic_hosts(SGIMachineState *s,
              * link of that crossbar, joined below. It has no crossbar of
              * its own.
              */
-            if ((owner < 0 || (size_t)owner == i ||
-                 attachments[hosts[owner]->xio_attachment_index]->node_index
-                     != attachment->node_index) &&
+            if (sgi_machine_ip53_crossbar_owner(
+                    t, attachment->node_index) == i &&
                 !sgi_pic_enable_pxbow_experiment(
                     pic, SGI_BEDROCK_IO_PIO_SIZE, errp)) {
                 return false;
@@ -4241,10 +4242,12 @@ static bool sgi_machine_create_pic_hosts(SGIMachineState *s,
         }
         s->pic_hosts[i] = DEVICE(pic);
     }
-    for (i = 0; owner >= 0 && i < host_count; i++) {
+    for (i = 0; s->ip53_runtime_enabled && i < host_count; i++) {
         SGIPICState *pic = SGI_PIC(s->pic_hosts[i]);
         const SGIModelXioAttachment *attachment =
             attachments[hosts[i]->xio_attachment_index];
+        ssize_t owner = sgi_machine_ip53_crossbar_owner(
+            t, attachment->node_index);
 
         if (!sgi_pic_pxbow(pic) &&
             !sgi_pic_join_pxbow(pic, SGI_PIC(s->pic_hosts[owner]),
@@ -4263,31 +4266,22 @@ static bool sgi_machine_set_pic_widget_views(SGIMachineState *s,
     g_autofree const SGIModelPciHostBridge **hosts = NULL;
     g_autofree const SGIModelXioAttachment **attachments = NULL;
     size_t host_count, attachment_count, i;
-    size_t widget_zero_host = G_MAXSIZE;
+    ssize_t widget_zero_host = -1;
     SN1NodeState *node = SN1_NODE(s->bedrock_nodes[node_index]);
 
     hosts = sgi_model_pci_host_bridge_array(t->pci_host_bridges, &host_count);
     attachments = sgi_model_xio_attachment_array(t->xio_attachments,
                                                   &attachment_count);
     if (s->ip53_runtime_enabled) {
-        const SGIModelIoBoardList *board_entry;
-
-        for (board_entry = t->io_boards; board_entry;
-             board_entry = board_entry->next) {
-            const SGIModelIoBoard *board = board_entry->value;
-
-            if (board->preset == SGI_MODEL_IO_BOARD_PRESET_IO9 &&
-                board->has_pci_host_index) {
-                widget_zero_host = board->pci_host_index;
-                break;
-            }
-        }
-        if (widget_zero_host >= host_count) {
+        widget_zero_host = sgi_machine_ip53_crossbar_owner(t, node_index);
+        if (widget_zero_host < 0) {
             error_setg(errp, "IP53 widget-zero view has no IO9 host");
             return false;
         }
-        s->ip53_widget_zero_host = widget_zero_host;
-        s->ip53_widget_zero_host_valid = true;
+        if (!node_index) {
+            s->ip53_widget_zero_host = widget_zero_host;
+            s->ip53_widget_zero_host_valid = true;
+        }
     }
     for (i = 0; i < host_count; i++) {
         const SGIModelPciHostBridge *host = hosts[i];

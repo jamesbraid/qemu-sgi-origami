@@ -23,6 +23,9 @@ _XIO_BRICK_PORTS = ["a", "b"]
 _RACK_ROUTER_PORTS = [f"r{router}-link{link}" for router in (1, 2)
                       for link in (1, 2, 3)]
 
+_ONLY_PORTS = {"origin2000": _RACK_ROUTER_PORTS, "onyx2": _RACK_ROUTER_PORTS,
+               "origin350": ["link"], "onyx350": ["link"]}
+
 # The whole chassis that a fixed build record is one of.
 ONLY_MODULES = {
     "origin2000": "an Origin 2000 module: up to four node boards",
@@ -289,8 +292,7 @@ def module_types(compiled: dict[str, dict], render_build) -> list[dict]:
         result.append({
             "type": {"name": name, "description": description,
                      "nodes": max(len(t["nodes"]) for t in sources),
-                     "ports": _RACK_ROUTER_PORTS if name in
-                     ("origin2000", "onyx2") else [],
+                     "ports": _ONLY_PORTS.get(name, []),
                      "processors": processors(sources)},
             "root": "module", "records": []})
     return result

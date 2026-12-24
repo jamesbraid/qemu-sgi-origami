@@ -121,8 +121,26 @@
   ],
   "onyx3000": [{"nodes": 2, "smp": 8}],
   "onyx3400": [{"nodes": 4, "smp": 16}],
-  "origin350": [{"nodes": 1, "smp": 4}],
-  "onyx350": [{"nodes": 1, "smp": 4}],
+  "origin350": [
+   {"nodes": 1, "smp": 4},
+   {"nodes": 2, "smp": 8},
+   {"nodes": 3, "smp": 12},
+   {"nodes": 4, "smp": 16},
+   {"nodes": 5, "smp": 20},
+   {"nodes": 6, "smp": 24},
+   {"nodes": 7, "smp": 28},
+   {"nodes": 8, "smp": 32}
+  ],
+  "onyx350": [
+   {"nodes": 1, "smp": 4},
+   {"nodes": 2, "smp": 8},
+   {"nodes": 3, "smp": 12},
+   {"nodes": 4, "smp": 16},
+   {"nodes": 5, "smp": 20},
+   {"nodes": 6, "smp": 24},
+   {"nodes": 7, "smp": 28},
+   {"nodes": 8, "smp": 32}
+  ],
   "onyx4": [{"nodes": 1, "smp": 4}],
   "onyx4-g2": [{"nodes": 1, "smp": 4}],
   "tezro": [{"nodes": 1, "smp": 4}, {"nodes": 1, "smp": 2}, {"nodes": 1, "smp": 1}],

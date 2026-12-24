@@ -84,10 +84,12 @@ MACHINES = {
         "modules": _ORIGIN3000_MODULES},
     "origin350": {
         "family": "origin350", "description": "SGI Origin 350 (IP53 and IP59)",
-        "builds": ["origin350-ip53", "origin350-ip59"], "modules": ["origin350"]},
+        "builds": ["origin350-ip53", "origin350-ip59"],
+        "modules": ["origin350", "numalink-module"], "max-modules": 9},
     "onyx350": {
         "family": "onyx350", "description": "SGI Onyx 350 (IP53 and IP59)",
-        "builds": ["onyx350-ip53", "onyx350-ip59"], "modules": ["onyx350"]},
+        "builds": ["onyx350-ip53", "onyx350-ip59"],
+        "modules": ["onyx350", "numalink-module"], "max-modules": 9},
     "onyx4": {"family": "onyx4", "description": "SGI Onyx4 (IP59)",
               "builds": ["onyx4"], "modules": ["onyx4"]},
     "onyx4-g2": {

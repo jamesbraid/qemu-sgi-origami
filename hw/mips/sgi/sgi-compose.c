@@ -270,6 +270,10 @@ static void place_racks(SGIModuleList **tail, const Standard *standard,
                     "cabling has not been found yet"
 #define RACK_SIZES { { 16, 8 }, { 24, 12 }, { 32, 16 }, { 64, 32 } }
 
+#define NUMALINK_SIZES { { 8, 2 }, { 12, 3 }, { 16, 4 }, { 20, 5 }, \
+                         { 24, 6 }, { 28, 7 }, { 32, 8 } }
+#define NUMALINK_LIMIT "one NUMAlink module joins eight compute modules"
+
 static const Standard standards[] = {
     { "origin2000-rack", RACK_SIZES, place_racks, { { "origin2000" } },
       CRAY_ROUTER },
@@ -310,6 +314,10 @@ static const Standard standards[] = {
       { { 2, 1 }, { 4, 1 }, { 4, 2 }, { 6, 2 }, { 8, 2 }, { 12, 3 },
         { 16, 4 }, { 20, 5 }, { 24, 6 }, { 28, 7 }, { 32, 8 } },
       place_numbered, { { "origin300-module" }, { "numalink-module" } } },
+    { "origin350", NUMALINK_SIZES, place_numbered,
+      { { "origin350" }, { "numalink-module" } }, NUMALINK_LIMIT },
+    { "onyx350", NUMALINK_SIZES, place_numbered,
+      { { "onyx350" }, { "numalink-module" } }, NUMALINK_LIMIT },
     { "origin200", { { 1, 1 }, { 2, 1 }, { 4, 2 } }, place_numbered,
       { { "origin200-module" } } },
     { "altix350",
@@ -733,6 +741,17 @@ static const ComposePart **compose_of_type(const Compose *c, const char *type,
     return found;
 }
 
+/* The first part with node boards, of which there is one. */
+static const ComposePart *compose_first_compute(const Compose *c)
+{
+    const ComposePart *part = c->part;
+
+    while (!part->type->nodes) {
+        part++;
+    }
+    return part;
+}
+
 static const ComposePart *compose_at(const Compose *c, unsigned int rack,
                                      unsigned int unit)
 {
@@ -1041,16 +1060,19 @@ static bool cable_altix350(Compose *c, SGICableList ***tail)
 }
 
 /*
- * Origin 200 and Origin 300 modules joined in pairs or by one router. SGI has
- * base modules on any of its ports and expansion modules on 2 to 5
- * (007-4498-002, page 10); the order within that is a choice.
+ * Modules joined in pairs or by one router. An Origin 300 module may be on any
+ * of its ports and an expansion module on 2 to 5 (007-4498-002, page 10); the
+ * order within that is a choice. Origin 350 starts at 6 and 7 (007-4566-001,
+ * page 47).
  */
 static bool cable_chassis(Compose *c, SGICableList ***tail)
 {
-    static const uint8_t base_ports[] = { 1, 6, 7, 8, 2, 3, 5, 4 };
+    static const uint8_t base_ports[][8] = { { 1, 6, 7, 8, 2, 3, 5, 4 },
+                                             { 6, 7, 8, 1, 2, 3, 5, 4 } };
+    const char *type = compose_first_compute(c)->type->name;
+    bool ip53 = g_str_has_suffix(type, "350");
     unsigned int count, expansions, routers;
-    g_autofree const ComposePart **m =
-        compose_of_type(c, "origin", &count);
+    g_autofree const ComposePart **m = compose_of_type(c, type, &count);
     g_autofree const ComposePart **e =
         compose_of_type(c, "pci-expansion-module", &expansions);
     g_autofree const ComposePart **r =
@@ -1063,12 +1085,12 @@ static bool cable_chassis(Compose *c, SGICableList ***tail)
         compose_join(tail, m[0], "link", count == 2 ? m[1] : e[0], "link");
         return true;
     }
-    if (routers != 1 || count + expansions > ARRAY_SIZE(base_ports)) {
+    if (routers != 1 || count + expansions > ARRAY_SIZE(base_ports[0])) {
         return compose_uncabled(c, "%u compute, %u expansion and %u router "
                                 "modules", count, expansions, routers);
     }
     for (unsigned int i = 0; i < count; i++) {
-        compose_link(tail, m[i], "link", r[0], base_ports[i]);
+        compose_link(tail, m[i], "link", r[0], base_ports[ip53][i]);
     }
     if (expansions) {
         compose_link(tail, e[0], "link", r[0], 4);
@@ -1197,8 +1219,10 @@ static SGICableList *compose_cables(Compose *c)
     unsigned int count;
     g_autofree const ComposePart **cx = compose_of_type(c, "cx-brick", &count);
     const char *first = c->part[0].type->name;
+    const strList *ports = c->part[0].type->ports;
     bool ok = g_str_has_prefix(first, "altix350") ? cable_altix350(c, &tail) :
-              !c->part[0].module->records[0] ? cable_routers(c, &tail) :
+              ports && g_str_has_prefix(ports->value, "r1") ?
+              cable_routers(c, &tail) :
               !c->part[0].type->letter ? cable_chassis(c, &tail) :
               count ? cable_cx_bricks(c, &tail) : cable_c_bricks(c, &tail);
 
@@ -1399,7 +1423,8 @@ static void compose_add_part(Compose *c, ComposePart *part,
             m->rack = part->rack;
         }
         /* An Origin 200 has no module number. */
-        if (m->initial_module_number) {
+        if (m->initial_module_number ||
+            t->generation != SGI_MODEL_GENERATION_SN0) {
             m->initial_module_number = part->unit;
         }
         m->identity_serial += m->has_identity_serial ? part->ordinal : 0;

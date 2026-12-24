@@ -4423,6 +4423,44 @@ static void test_ip53_populations_fit_their_r16000s(void)
     }
 }
 
+static uint32_t ip53_read_from(QTestState *qts, unsigned int cpu,
+                               uint64_t address)
+{
+    uint8_t bytes[4];
+
+    g_assert_true(qtest_memread_cpu(qts, cpu, address, bytes, sizeof(bytes)));
+    return ldl_be_p(bytes);
+}
+
+/* The processors of each module reach their own crossbar and IO9. */
+static void test_ip53_modules_have_their_own_io9(void)
+{
+    g_autofree char *stores = g_strdup_printf(
+        "-drive if=pflash,index=1,file=%s,format=raw,file.locking=off "
+        "-drive if=none,id=data1,file=%s,format=raw,file.locking=off "
+        "-drive if=none,id=clock1,file=%s,format=raw,file.locking=off",
+        shared_blank_file(16 * 1024 * 1024), shared_blank_file(0x8000),
+        shared_blank_file(16));
+    IP53RuntimeTestFixture *fixture =
+        ip53_runtime_test_start_without_cpu_properties(
+            "origin350,nvram1=data1,nvram1-clock=clock1", stores, "8", "4G");
+    QTestState *qts = fixture->qts;
+    const uint8_t bar[4] = { 0x12, 0x34, 0, 0 };
+
+    for (unsigned int cpu = 0; cpu < 8; cpu += 4) {
+        g_assert_cmphex(ip53_read_from(qts, cpu, IP53_IO_SPACE + 4), !=, 0);
+        g_assert_cmphex(ip53_read_from(qts, cpu, IP53_BCM_CFG), ==,
+                        0x164514e4);
+    }
+    g_assert_true(qtest_memwrite_cpu(qts, 4, IP53_BCM_CFG + 0x10, bar,
+                                     sizeof(bar)));
+    g_assert_cmphex(ip53_read_from(qts, 4, IP53_BCM_CFG + 0x10) & 0xffff0000,
+                    ==, 0x12340000);
+    g_assert_cmphex(ip53_read_from(qts, 0, IP53_BCM_CFG + 0x10) & 0xffff0000,
+                    !=, 0x12340000);
+    ip53_runtime_test_stop(fixture);
+}
+
 static IP53RuntimeTestFixture *ip53_onyx350_runtime_test_start(
     const char *extra)
 {
@@ -6618,10 +6656,9 @@ static void test_ip53_runtime_cpu_property_refusals(void)
         const char *smp;
         const char *message;
     } fitted_cases[] = {
-        { "origin350", "2G", "4,maxcpus=8",
-          "Invalid SMP CPUs 8. The max CPUs supported by machine "
-          "'origin350' is 4" },
         /* maxcpus would fit sockets the runtime profile never checked. */
+        { "origin350", "2G", "4,maxcpus=8",
+          "fits only the -smp 4 processors; maxcpus=8" },
         { "tezro", "4G", "1,maxcpus=4",
           "fits only the -smp 1 processors; maxcpus=4" },
         { "tezro", "4G", "2,maxcpus=4",
@@ -16805,6 +16842,8 @@ int main(int argc, char **argv)
     }
     qtest_add_func("sn/builder/ip53-populations-fit-their-r16000s",
                    test_ip53_populations_fit_their_r16000s);
+    qtest_add_func("sn/builder/ip53-two-modules",
+                   test_ip53_modules_have_their_own_io9);
     qtest_add_func("sn/builder/onyx350-composition",
                    test_ip53_onyx350_compat_composition);
     qtest_add_func("sn/builder/onyx350-usb-card-functions",

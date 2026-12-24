@@ -88,7 +88,9 @@ The stock firmware is :src:`ip35-prom-6.210`. What it does is a
 Machines
 ========
 
-Each machine builds one Bedrock node. ``processor=`` selects the processor
+Each module is one Bedrock node. ``origin350`` and ``onyx350`` take up to
+eight, and the others are one (:ref:`sgi-ip53-several-modules`).
+``processor=`` selects the processor
 module, and with it the node board: the 1 GHz part comes on the IP59
 (:ref:`sgi-ip59-profiles`) and the others on the IP53.
 
@@ -432,8 +434,11 @@ Missing devices
 - The other PCI functions in the Tezro captures.
 - IOC4's ATA, keyboard and mouse ports beyond what :doc:`hardware/ioc4`
   lists.
-- Every G2 and G2N brick, and any NUMAlink peer.
-- The second enclosure of a Tezro rack.
+- Every G2N brick, and a NUMAlink peer of an Onyx4.
+- The second enclosure of a Tezro rack, which adds memory and slots and no
+  processors, in a system with one IO9 (:src:`007-4643-003 pp. 28, 30`).
+- The PCI expansion modules of an Origin 350 or Onyx 350, and the Onyx 350's
+  MPX modules.
 
 .. _sgi-ip53-address-map:
 
@@ -580,9 +585,9 @@ different, untraced class. The ``origin350`` profile enters at ``0xb``, an
 host-widget test pins the model's value only. The profile names no netboot
 adapter.
 
-The ``origin350`` machine is a one-node software profile, an emulation
-target with explicit model choices, not a claim that its memory,
-firmware seed, PIC setup or board wiring reproduce a measured machine.
+The ``origin350`` machine is a software profile, an emulation target with
+explicit model choices, not a claim that its memory, firmware seed, PIC
+setup or board wiring reproduce a measured machine.
 The hardware facts its layers cite, beyond those above:
 
 - Each DIMM pair feeds a pair of banks, and 4 MB of secondary cache per
@@ -593,7 +598,7 @@ The hardware facts its layers cite, beyond those above:
   Revision 2 at 200 MHz is *observed* in one inventory
   (:src:`nekonomicon-16729141`).
 - The L2 controller is present only with a NUMAlink module
-  (*established*, :src:`007-4566-001 pp. 68-75`).
+  (*established*, :src:`007-4566-001 pp. 68-75`). The model has none.
 - The PIC has two PCI-X heads on one widget, the second head's
   registers ``0x800000`` above the first (*software expectation*:
   OpenBSD ``sys/arch/sgi/xbow/xbridgereg.h`` lines 24-28 and
@@ -612,6 +617,25 @@ The Origin 350's widget identity words for Bedrock and PIC are
 *unknown*. The Onyx 350 trace above comes from an IP53 graphics module
 with four processors and 8 GiB. That an Origin 350 server board enters
 at the same widget is *inferred* from the shared IP53 board.
+
+.. _sgi-ip53-several-modules:
+
+Several modules
+~~~~~~~~~~~~~~~
+
+``-M origin350 -smp 8`` and ``-M onyx350 -smp 8`` are two modules, and each
+further four processors add one, up to 32. Two are joined by one cable
+between their NUMAlink ports. A NUMAlink module joins two to eight, and more
+than two need it (*established*, :src:`007-4566-001 pp. 46-47`;
+:src:`007-4632-001 pp. 12, 48`). The Origin 350 guide has the base module on
+port 6 and an expansion module on port 7. The rest go on 8, 1, 2, 3, 5 and 4
+in that order, an *approximation*.
+
+Every module here has the base module's parts, its IO9 among them, and the
+first runs the console. The IO9 of a real expansion module is an option
+(*established*, :src:`007-4566-001 pp. 107, 119`), which the model always
+fits. A graphics pipe goes on the first module only; pipes on further
+Onyx 350 modules are not modelled.
 
 .. _sgi-ip35-onyx350:
 
