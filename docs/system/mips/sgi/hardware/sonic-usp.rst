@@ -2171,6 +2171,60 @@ had only DSP 3's diagnostic read of this range.
      - *approximation*
      - The rows above.
 
+The audio boxes on DSP 2's serial port
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Once the commands are sent, the library scans the box addresses on DSP 2's
+serial port. The rows below come from the shipped Smoke 4.0.3 SSP library
+and DSP programs, not from a board.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 56 14 30
+
+   * - Fact
+     - Rating
+     - Source
+   * - The port carries 16-bit words: the box address in bits 15:11 (0 is
+       every box), the command in bits 10:8 and data in bits 7:0. The
+       scan sends ``0x0000`` to enter command mode, ``0x0700`` to every
+       box, then for each address 1 to 31 the identify command (1) twice
+       and the version command (2) once. A reply to identify holds the
+       box type in bits 8:1, and the type of the second reply is the one
+       kept; 0 means no box. The scan then selects a master, sets the clock
+       source with command 4, sends ``0x0000`` to leave command mode and
+       resynchronises, waiting up to 60 ticks for DSP 2's run flag (bit 5)
+       or failing with -999.
+     - *software expectation*
+     - The library's box scan,
+       :src:`sonic-usp-ssp-library-smoke-4.0.3 0x5ff5c988`, and DSP 2's
+       final program
+   * - The library names the types 1 (DAC8), 2 (DIO4), 3 (ADC8), 4 (DIO8),
+       5 (DIO4 at 96 kHz), 6 (DSSD), 8 (HDIO3), 130 (AVA) and 144 (ADA8).
+       Its box lookup accepts only 2, 4 and 144, so a type 1 or 3 counts
+       as no box. The names are *inferred* from the library's own labels.
+     - *software expectation* for the accepted types
+     - :src:`sonic-usp-ssp-library-smoke-4.0.3 0x5ffcd810`
+   * - Type 144 is the one that selects Smoke's eight-channel converter
+       controls, which the library calls eight channels of D/A and A/D.
+       That the converter fitted to the board is this one is *inferred*
+       from the user's guide. The version a box returns to command 2, and
+       whether the converter's constructor checks it, are *unknown*.
+     - *inferred*
+     - :src:`sonic-usp-ssp-library-smoke-4.0.3 0x5ff63c30`
+   * - The model has one box, type 144, at address 1. It is in command mode
+       after a ``0x0000`` word and out of it after the next. In command
+       mode identify returns the type shifted left once (``0x0120``) for
+       address 1 and 0 for every other address, version returns 0, and
+       commands 4 to 7 are taken silently; another command is logged as
+       unimplemented and not answered. A reply is a word received 10
+       microseconds after the word that asked for it, in bits 23:8. Only
+       DSP 2's port has a box. Limitation: the type, the address and the
+       version are choices, not facts about the board, and a different
+       converter or more boxes would answer differently.
+     - *approximation*
+     - The rows above.
+
 DSP external memory as the diagnostic requires it
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
