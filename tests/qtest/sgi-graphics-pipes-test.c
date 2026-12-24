@@ -1315,6 +1315,49 @@ static void test_default_pipe_global(void)
     qtest_quit(qts);
 }
 
+/*
+ * A -global display picks the display generator of the default pipe and of
+ * a -device pipe in either rack slot, and a value the slot does not offer
+ * is refused.
+ */
+static void test_display_global(void)
+{
+    const Launch *l = launch_for("onyx2-rack");
+    g_autofree char *display = NULL;
+    QTestState *qts;
+
+    qts = start(l, "");
+    display = qom_text(qts, l->default_path, "display");
+    g_assert_cmpstr(display, ==, "dg5-2");
+    qtest_quit(qts);
+
+    qts = start(l, "-global sgi-kona.display=dg5-2-gvo");
+    g_free(display);
+    display = qom_text(qts, l->default_path, "display");
+    g_assert_cmpstr(display, ==, "dg5-2-gvo");
+    qtest_quit(qts);
+
+    qts = start(l, "-global sgi-kona.display=dg5-2-gvo "
+                "-device sgi-kona,slot=io7");
+    g_free(display);
+    display = qom_text(qts, "/machine/module0/io7", "display");
+    g_assert_cmpstr(display, ==, "dg5-2-gvo");
+    qtest_quit(qts);
+
+    /* Choosing the display must not hide the refusal of what follows it. */
+    assert_refused(l, "-global sgi-kona.display=dg5-2-gvo "
+                   "-global sgi-kona.product=ir2e",
+                   "default pipe property 'product' is set by the catalogue "
+                   "and cannot be overridden with -global sgi-kona.product");
+    assert_refused(l, "-global sgi-kona.display=dg5-9",
+                   "does not offer sgi-kona product=ir3 with display=dg5-9; "
+                   "it offers dg5-2, dg5-8 and dg5-2-gvo");
+    assert_refused(l, "-global sgi-kona.display=dg5-9 "
+                   "-device sgi-kona,slot=io7",
+                   "graphics slot io7 of topology 'onyx2-rack' does not "
+                   "offer sgi-kona product=ir2e with display=dg5-9");
+}
+
 #define G_SERIAL(n) (UINT64_C(0x51454d554700) | (n))
 #define RACK_IO3(off)       (SPACE_IO + (UINT64_C(15) << 24) + (off))
 
@@ -1821,6 +1864,7 @@ int main(int argc, char **argv)
                    test_default_pipe_rm_count);
     qtest_add_func("/sgi-graphics-pipes/default-pipe-global",
                    test_default_pipe_global);
+    qtest_add_func("/sgi-graphics-pipes/display-global", test_display_global);
     qtest_add_func("/sgi-graphics-pipes/onyx3400-ir-config-answer",
                    test_onyx3400_ir_config_answer);
     qtest_add_func("/sgi-graphics-pipes/multi/geometry-board-part",
