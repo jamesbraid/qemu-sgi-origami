@@ -31,7 +31,7 @@ class Altix350Prom(QemuSystemTest):
         self.vm.add_args('-m', '2G', '-bios', os.environ['ALTIX350_PROM'],
                          '-display', 'none', '-no-reboot')
         self.vm.launch()
-        wait_for_console_pattern(self, 'SGI SAL Version 5.04')
+        wait_for_console_pattern(self, 'SGI SAL Version ')
         wait_for_console_pattern(self, 'Testing memory')
         wait_for_console_pattern(self, 'Switching to RAM and testing CPU')
         wait_for_console_pattern(self, 'DONE', 'FAILED')

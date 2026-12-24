@@ -33,8 +33,10 @@ NOTES = ('No TIO lboard', 'Unable to find host')
 DISCOVERY = 'Discovering NUMAlink connectivity'
 UNSUPPORTED = re.compile(r'sgi-\S+: unsupported .*')
 # What the PROM prints when it finds the pipe on the TIOCA's bus. The segment is
-# a real Prism's for the first TIO.
-VGA_CONSOLE = 'Default Kernel VGA console device selected: [0017:00:00.00]'
+# a real Prism's for the first TIO. The first form is SAL 5.04's, the second
+# SAL 4.56's.
+VGA_CONSOLE = re.compile(r'Default Kernel VGA console device selected: '
+                         r'\[0017:00:00\.00\]|Picked segment 23 bus 0')
 # A graphics bus as the PROM lists it: the segment and the TIO's slab.
 AGP_BUS = re.compile(r'GAbrick.*:slab(\d):corelet2:agp')
 
@@ -116,7 +118,7 @@ class PrismProm(QemuSystemTest):
                 break
             time.sleep(2)
         self.report_stop(text, log)
-        self.assertIn('SGI SAL Version 5.04', text)
+        self.assertIn('SGI SAL Version ', text)
         self.assertIn(DISCOVERY, text)
         if self.vm.is_running():
             time.sleep(WATCH_SECONDS)
@@ -155,7 +157,7 @@ class PrismProm(QemuSystemTest):
             time.sleep(2)
         self.report_stop(text, log)
         self.assertIn('Shell>', text)
-        self.assertIn(VGA_CONSOLE, text)
+        self.assertRegex(text, VGA_CONSOLE)
         self.assertIn(OBJECTS, FOUND.findall(text))
         # Both buses are listed, with a card or without.
         self.assertEqual(sorted(AGP_BUS.findall(text)), ['1', '2'])
