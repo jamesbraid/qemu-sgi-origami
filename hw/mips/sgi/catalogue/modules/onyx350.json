@@ -1,7 +1,7 @@
 {
  "type": {
   "name": "onyx350", "description": "an Onyx 350 module", "nodes": 1,
-  "ports": [],
+  "ports": ["link"],
   "processors": [
    {
     "id": "r16000-800mhz-8mb", "default": true, "cpu-type": "R16000", "clock-hz": 800000000, "cache-mib": 8,

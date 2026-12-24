@@ -2281,7 +2281,8 @@ bool sgi_model_preflight_io_descriptors(
     bool has_io9 = false;
     bool has_ip53 = false;
     bool all_ip53 = true;
-    size_t expected_host_count = second_pic ? 0 : 1;
+    size_t node_total = QAPI_LIST_LENGTH(t->nodes);
+    size_t expected_host_count = second_pic ? 0 : node_total;
     const SGIModelNodeList *node_entry;
 
     for (node_entry = t->nodes; node_entry; node_entry = node_entry->next) {
@@ -2296,9 +2297,9 @@ bool sgi_model_preflight_io_descriptors(
     boards = sgi_model_io_board_array(t->io_boards, &board_count);
     hosts = sgi_model_pci_host_bridge_array(t->pci_host_bridges, &host_count);
     if (second_pic && allow_ip53_runtime) {
-        if (host_count == 0 || host_count > 2) {
+        if (host_count < node_total || host_count > 2 * node_total) {
             error_setg(errp, "IP53 runtime profile requires one or two "
-                       "PIC hosts");
+                       "PIC hosts per node");
             return false;
         }
         expected_host_count = host_count;
@@ -2632,11 +2633,11 @@ bool sgi_model_preflight_io_descriptors(
         return false;
     }
     if (allow_ip53_runtime &&
-        (!has_ip53 || !all_ip53 || node_count != 1 ||
-         host_count != expected_host_count || io9_count != 1)) {
-        error_setg(errp, "IP53 runtime profile requires one IP53 node, "
-                   "%zu PIC host%s and one IO9 board", expected_host_count,
-                   expected_host_count == 1 ? "" : "s");
+        (!has_ip53 || !all_ip53 ||
+         host_count != expected_host_count || io9_count != node_total)) {
+        error_setg(errp, "IP53 runtime profile requires IP53 nodes, "
+                   "%zu PIC host%s and an IO9 board for each node",
+                   expected_host_count, expected_host_count == 1 ? "" : "s");
         return false;
     }
     if (host_count || has_io9) {
@@ -2654,13 +2655,6 @@ bool sgi_model_preflight_io_descriptors(
                            "compatibility profile", t->name, hosts[i]->id);
                 return false;
             }
-        }
-        if (allow_ip53_runtime &&
-            (node_count != 1 || host_count != expected_host_count)) {
-            error_setg(errp, "IP53 runtime profile requires one node and "
-                       "%zu PIC host%s", expected_host_count,
-                       expected_host_count == 1 ? "" : "s");
-            return false;
         }
     }
     return true;

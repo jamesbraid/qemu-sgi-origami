@@ -701,20 +701,21 @@ static void describe_sn1_lines(Describe *d)
             describe_line(d, SGI_SERIAL_KIND_SECOND_PORT, 0, first, port + 1,
                           "ioc4-serial-%d", port);
         }
-        return;
-    }
-    for (const SGIModelIoBoardList *e = t->io_boards; e; e = e->next) {
-        if (e->value->preset == SGI_MODEL_IO_BOARD_PRESET_IO7 &&
-            e->value->has_attachment && !describe_board_node(d, e->value)) {
-            io = e->value->module_index;
-            break;
+    } else {
+        for (const SGIModelIoBoardList *e = t->io_boards; e; e = e->next) {
+            if (e->value->preset == SGI_MODEL_IO_BOARD_PRESET_IO7 &&
+                e->value->has_attachment &&
+                !describe_board_node(d, e->value)) {
+                io = e->value->module_index;
+                break;
+            }
         }
+        describe_line(d, SGI_SERIAL_KIND_SECOND_PORT, 0, io, 1, "ioc3-a");
+        describe_line(d, tablet ? SGI_SERIAL_KIND_TABLET :
+                      SGI_SERIAL_KIND_SECOND_PORT, 0, io, 2, "ioc3-b");
+        describe_line(d, SGI_SERIAL_KIND_RECORD, 0, io, 3, "ioc3-a-record");
+        describe_line(d, SGI_SERIAL_KIND_RECORD, 0, io, 4, "ioc3-b-record");
     }
-    describe_line(d, SGI_SERIAL_KIND_SECOND_PORT, 0, io, 1, "ioc3-a");
-    describe_line(d, tablet ? SGI_SERIAL_KIND_TABLET :
-                  SGI_SERIAL_KIND_SECOND_PORT, 0, io, 2, "ioc3-b");
-    describe_line(d, SGI_SERIAL_KIND_RECORD, 0, io, 3, "ioc3-a-record");
-    describe_line(d, SGI_SERIAL_KIND_RECORD, 0, io, 4, "ioc3-b-record");
     for (const SGIModelControllerList *e = t->controllers; e; e = e->next) {
         unsigned int module = e->value->module_index;
         const uint32List *nodes = describe_module(d, module)->nodes;
@@ -731,7 +732,9 @@ static void describe_sn1_lines(Describe *d)
         SGIModelIoBoardPreset preset = e->value->preset;
         unsigned int node, module = e->value->module_index, ports;
 
-        if (preset == SGI_MODEL_IO_BOARD_PRESET_IO7) {
+        if (preset == SGI_MODEL_IO_BOARD_PRESET_IO9) {
+            ports = 4;
+        } else if (preset == SGI_MODEL_IO_BOARD_PRESET_IO7) {
             ports = 1;
         } else if (preset == SGI_MODEL_IO_BOARD_PRESET_IO8 &&
                    e->value->populated) {
@@ -744,6 +747,11 @@ static void describe_sn1_lines(Describe *d)
         for (unsigned int port = 0; node && port < ports; port++) {
             unsigned int line = sgi_sn1_serial_line(node, port + 1);
 
+            if (ports == 4) {
+                describe_line(d, SGI_SERIAL_KIND_SECOND_PORT, node, module,
+                              line, "ioc4-serial-%u-node%u", port, node);
+                continue;
+            }
             describe_line(d, SGI_SERIAL_KIND_SECOND_PORT, node, module, line,
                           "ioc3-%c-node%u", 'a' + port, node);
             describe_line(d, SGI_SERIAL_KIND_RECORD, node, module, line + 2,

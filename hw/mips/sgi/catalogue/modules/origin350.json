@@ -1,7 +1,7 @@
 {
  "type": {
   "name": "origin350", "description": "an Origin 350 module", "nodes": 1,
-  "ports": [],
+  "ports": ["link"],
   "processors": [
    {
     "id": "r16000-700mhz-4mb", "default": true, "cpu-type": "R16000", "clock-hz": 700000000, "cache-mib": 4,

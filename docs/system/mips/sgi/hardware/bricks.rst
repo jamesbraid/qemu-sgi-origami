@@ -2127,9 +2127,9 @@ base modules in ``origin300-numalink-module.yaml`` (a reference model that
 cannot compile or run). The layer has the enclosure, an SN1 router
 component with eight ports, an L1, a USB hub, and connectors 1 to 8 on
 fabric buses. It selects no ASIC revision and no cable between bases and
-ports. The ``numalink-module`` of an Origin 300
-does not use this layer. It builds one ``sgi-sn1-router`` directly and
-cables up to eight modules to it (:ref:`sgi-ip35-products`).
+ports. The ``numalink-module`` of an Origin 300, Origin 350 or Onyx 350 does
+not use this layer. It builds one ``sgi-sn1-router`` directly and cables up
+to eight modules to it (:ref:`sgi-ip35-products`).
 
 .. _sgi-bricks-measurements:
 

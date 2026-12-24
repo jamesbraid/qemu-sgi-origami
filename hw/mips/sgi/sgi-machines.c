@@ -568,7 +568,10 @@ static bool sgi_check_only_module(const SGIMachineEntry *m,
     } else if (modules->next) {
         sgi_machine_problem(problems, SGI_MACHINE_PROBLEM_CODE_MODULE,
                             modules->next->value->at, "%s of more than one "
-                            "module is not modelled", m->name);
+                            "module is not modelled%s", m->name,
+                            g_str_equal(m->name, "tezro-rack") ?
+                            ": its second enclosure has no processors and "
+                            "no IO9" : "");
     } else if (!g_str_equal(module->at, SGI_ONLY_MODULE)) {
         sgi_machine_problem(problems, SGI_MACHINE_PROBLEM_CODE_MODULE,
                             module->at, "the only module of %s is at "

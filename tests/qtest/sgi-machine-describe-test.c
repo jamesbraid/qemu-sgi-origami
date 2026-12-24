@@ -521,9 +521,74 @@ static void test_composition_problems(void)
           "'at':'1','nodes':[2,2]}]}", "population", "2:2" },
         { "{'machine':'origin350','modules':[{'type':'onyx350','at':'1'}]}",
           "module", "1" },
+        /* Origin 350 modules join in a pair or by one NUMAlink module. */
+        { "{'machine':'origin350','modules':[{'type':'origin350','at':'1'},"
+          "{'type':'origin350','at':'2'}]}", NULL },
+        { "{'machine':'onyx350','modules':[{'type':'onyx350','at':'1'},"
+          "{'type':'onyx350','at':'2'},{'type':'onyx350','at':'3'}]}",
+          "module", "1", "these modules have no standard cabling: 3 compute, "
+          "0 expansion and 0 router modules; list the cables" },
+        { "{'machine':'tezro-rack','modules':[{'type':'tezro','at':'1'},"
+          "{'type':'tezro','at':'2'}]}", "module", "2",
+          "tezro-rack of more than one module is not modelled: its second "
+          "enclosure has no processors and no IO9" },
     };
 
     check_problems(cases, G_N_ELEMENTS(cases));
+}
+
+/* The standard cables of what @asked names, joined by "; ". */
+static char *standard_cables(const char *asked)
+{
+    g_autoptr(QDict) arguments = from_json(asked);
+    g_autoptr(QDict) answer = sgi_check(none, arguments);
+    QDict *found = qdict_get_qdict(answer, "configuration");
+    GString *text = g_string_new(NULL);
+    const QListEntry *e;
+
+    g_assert_nonnull(found);
+    QLIST_FOREACH_ENTRY(qdict_get_qlist(found, "cables"), e) {
+        QList *ends = qdict_get_qlist(qobject_to(QDict, qlist_entry_obj(e)),
+                                      "ends");
+        const QListEntry *first = qlist_first(ends);
+
+        g_string_append_printf(text, "%s %s; ",
+            qstring_get_str(qobject_to(QString, qlist_entry_obj(first))),
+            qstring_get_str(qobject_to(QString,
+                                       qlist_entry_obj(qlist_next(first)))));
+    }
+    return g_string_free(text, false);
+}
+
+/* The standard cabling is the same wherever the NUMAlink module is listed. */
+static void test_router_order(void)
+{
+    static const struct {
+        const char *machine, *type, *cables;
+    } cases[] = {
+        { "origin300", "origin300-module", "1/link 4/1; 2/link 4/6; "
+          "3/link 4/7; " },
+        { "origin350", "origin350", "1/link 4/6; 2/link 4/7; 3/link 4/8; " },
+        { "onyx350", "onyx350", "1/link 4/6; 2/link 4/7; 3/link 4/8; " },
+    };
+    const char *const router = "{'type':'numalink-module','at':'4'}";
+
+    for (unsigned int i = 0; i < G_N_ELEMENTS(cases) * 2; i++) {
+        const char *type = cases[i / 2].type;
+        bool last = i % 2;
+        g_autofree char *modules = g_strdup_printf(
+            "{'type':'%s','at':'1'},{'type':'%s','at':'2'},"
+            "{'type':'%s','at':'3'}", type, type, type);
+        const char *first = last ? modules : router;
+        const char *second = last ? router : modules;
+        g_autofree char *asked = g_strdup_printf(
+            "{'machine':'%s','modules':[%s,%s]}", cases[i / 2].machine,
+            first, second);
+        g_autofree char *cables = standard_cables(asked);
+
+        g_test_message("%s", asked);
+        g_assert_cmpstr(cables, ==, cases[i / 2].cables);
+    }
 }
 
 /* The exact payload every IP35 machine's -bios must be. */
@@ -1037,6 +1102,8 @@ int main(int argc, char **argv)
                        test_boards_start);
         qtest_add_func("/sgi-machine-describe/module-serial-lines",
                        test_module_serial_lines);
+        qtest_add_func("/sgi-machine-describe/router-order",
+                       test_router_order);
         qtest_add_func("/sgi-machine-describe/o2-rom-alone",
                        test_o2_rom_alone);
     }

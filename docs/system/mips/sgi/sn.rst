@@ -286,7 +286,8 @@ each a module's location and a port of it, and replaces the standard ones::
      - ``a0``, ``b0`` to ``a2``, ``b2``, a pair for each crossbar
    * - ``g-brick``
      - ``pipe0``, ``pipe1``, both of which are cabled
-   * - ``origin200-module``, ``origin300-module``, ``pci-expansion-module``
+   * - ``origin200-module``, ``origin300-module``, ``origin350``,
+       ``onyx350``, ``pci-expansion-module``
      - ``link``
    * - ``origin2000``, ``onyx2``
      - ``r1-link1`` to ``r1-link3`` and ``r2-link1`` to ``r2-link3``, the
@@ -308,10 +309,13 @@ An Origin 2000 or Onyx2 rack takes up to eight modules
 starts with its module, counted from ``m0`` in the order they are listed:
 ``m1-io5`` is slot ``io5`` of the second.
 
-The Origin 2000 and Onyx2 desksides are one module. The Origin 350, Onyx 350,
-Onyx4 and Tezro are modelled as one, though several of the real ones can be
-cabled together. ``modules`` takes that one, with ``1`` for its place, and
-refuses a second.
+An Origin 350 or Onyx 350 takes up to eight modules
+(:ref:`sgi-ip53-several-modules`).
+
+The Origin 2000 and Onyx2 desksides are one module. The Onyx4 and Tezro are
+modelled as one, though a real Onyx4 can be cabled to others and a Tezro rack
+can have a second enclosure. ``modules`` takes that one, with ``1`` for its
+place, and refuses a second.
 
 .. _sgi-sn-graphics-pipes:
 
