@@ -70,7 +70,7 @@ typedef enum {
     K_VEC_PARMS,        /* vector request: a start bit sends it at once */
     K_VEC_STATUS,       /* vector reply; a write of 0 clears it */
     K_NI_STAT,          /* network port link status, per port */
-    K_NI_ERR,           /* network port link errors: reads 0, a write of 0 */
+    K_NI_ERR,           /* network port link errors, set by the cable */
     K_NI_FLOW,          /* a port's link credit words; slot is the port */
     K_ALIAS_READ,       /* an alias that reads its register's slot */
 } ShubKind;
@@ -132,6 +132,8 @@ typedef enum {
 #define SHUB_NI_STRIDE 0x2000ULL
 #define SHUB_NI_LLP_LINKED 9ULL
 #define SHUB_NI_LLP_DOWN 3ULL
+/* POWER_NOT_OK and RCV_LINK_RESET, which every open port of a real one has. */
+#define SHUB_NI_ERR_DOWN 0x0a000000ULL
 #define SHUB_NI_FLOW_UP 0x18171800ULL
 #define SHUB_NI_FLOW_DOWN 0x1800ULL
 #define SHUB_NI_CHAN_MODE_RESET 5ULL    /* 32-bit channel, automatic tuning */
@@ -1113,7 +1115,7 @@ static MemTxResult shub_read(void *opaque, hwaddr offset, uint64_t *data,
         *data = shub_ni_linked(s, n) ? SHUB_NI_LLP_LINKED : SHUB_NI_LLP_DOWN;
         return MEMTX_OK;
     case K_NI_ERR:
-        *data = 0;
+        *data = shub_ni_linked(s, n) ? 0 : SHUB_NI_ERR_DOWN;
         return MEMTX_OK;
     case K_NI_FLOW:
         qemu_log_mask(LOG_UNIMP, "sgi-shub: the link credit words are "
@@ -1419,10 +1421,10 @@ static MemTxResult shub_write(void *opaque, hwaddr offset, uint64_t value,
         s->slot[spec->slot].value = 0;
         return MEMTX_OK;
     case K_NI_ERR:
-        if (value) {
-            return shub_unmodelled(offset, size, true, value,
-                                   "only a write of 0 is known");
-        }
+        /*
+         * The PROM writes the word back without POWER_NOT_OK and looks whether
+         * the bit returns, as it does on an open port. No count is kept.
+         */
         return MEMTX_OK;
     case K_CRB_MSG:
         /* The quiesce store means PAL reported a fault: report it. */

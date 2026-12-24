@@ -132,7 +132,7 @@ static void test_register0(void)
     }
     /* The error clear takes a write and has nothing to read. */
     rw(qts, LB_ERROR_CLEAR, UINT64_MAX);
-    g_assert_true(refused(qts, LB_ERROR_CLEAR, false));
+    g_assert_cmphex(rr(qts, LB_ERROR_CLEAR), ==, 0);
     qtest_quit(qts);
 
     qts = start_with(",router-port=8");
@@ -389,10 +389,6 @@ static void test_table_writes(void)
     g_assert_cmphex(rr(qts, PORT_BLOCK(2) + LOCAL_TABLE), ==, 0);
     g_assert_cmphex(rr(qts, PORT_BLOCK(4) + LOCAL_TABLE), ==, 0);
     g_assert_cmphex(rr(qts, PORT_BLOCK(2) + NEIGHBOUR_TABLE + 56), ==, 0);
-    /* The write the PROM makes at +0x2208 is accepted, and +0x2200 stays 0. */
-    rw(qts, block + 0x2208, 1);
-    g_assert_cmphex(rr(qts, block + 0x2208), ==, 1);
-    g_assert_cmphex(rr(qts, block + 0x2200), ==, 0);
     /* A route is still the nibbles, whatever the tables say. */
     g_assert_true(vec_request(qts, 6, SHUB_CHIP_WORD, false, 0, &word));
     g_assert_cmphex(word >> 12 & 0xffff, ==, 0x4363);
@@ -401,6 +397,40 @@ static void test_table_writes(void)
     /* Between two registers of a port block nothing answers. */
     g_assert_true(refused(qts, block + 0x1870, false));
     g_assert_true(refused(qts, block + 0x3000, true));
+    qtest_quit(qts);
+}
+
+/*
+ * A port with nothing on it reads POWER_NOT_OK in its error summary and first
+ * error, whatever is cleared. The clear words clear the ones written to them.
+ */
+static void test_error_words(void)
+{
+    QTestState *qts = start_with("");
+    unsigned open = 0;
+
+    for (unsigned port = 1; port <= 8; port++) {
+        uint64_t block = PORT_BLOCK(port);
+        uint64_t down = rr(qts, block + 0x1898) != 0x514e;
+
+        open += down;
+        g_assert_cmphex(rr(qts, block + 0x2200), ==, down);
+        g_assert_cmphex(rr(qts, block + 0x2210), ==, down);
+        /* The PROM's write. */
+        rw(qts, block + 0x2208, 1);
+        g_assert_cmphex(rr(qts, block + 0x2200), ==, down);
+        rw(qts, block + 0x2200, 0xf0);
+        rw(qts, block + 0x2208, 0x30);
+        g_assert_cmphex(rr(qts, block + 0x2200), ==, 0xc0 | down);
+        g_assert_cmphex(rr(qts, block + 0x2208), ==, 0xc0 | down);
+    }
+    /* Both kinds were seen. */
+    g_assert_cmpuint(open, >, 0);
+    g_assert_cmpuint(open, <, 8);
+    rw(qts, 0x2010, 0xf);
+    rw(qts, LB_ERROR_CLEAR, 5);
+    g_assert_cmphex(rr(qts, 0x2010), ==, 0xa);
+    g_assert_cmphex(rr(qts, LB_ERROR_CLEAR), ==, 0xa);
     qtest_quit(qts);
 }
 
@@ -445,6 +475,7 @@ int main(int argc, char **argv)
                    test_route_to_a_down_port);
     qtest_add_func("/sgi-nl4-router/tables/write-everything",
                    test_table_writes);
+    qtest_add_func("/sgi-nl4-router/error-words", test_error_words);
     qtest_add_func("/sgi-nl4-router/reset", test_reset);
     ret = g_test_run();
     for (unsigned i = 0; i < unimp_serial; i++) {

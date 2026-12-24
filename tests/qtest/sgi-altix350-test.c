@@ -1083,8 +1083,14 @@ static void test_shub_ni_ports_down(void)
     /* A port is up only when the low nibble reads 9; no link is modelled. */
     for (int p = 0; p < 2; p++) {
         g_assert_cmphex(shub_rd(qts, 0x150000000ULL + p * 0x2000) & 0xf, !=, 9);
-        g_assert_cmphex(shub_rd(qts, 0x150000048ULL + p * 0x2000) & (1 << 27),
-                        ==, 0);
+        /* Its error word says no power and a link reset, as a real one's. */
+        g_assert_cmphex(shub_rd(qts, 0x150000048ULL + p * 0x2000), ==,
+                        0x0a000000);
+        /* The PROM clears POWER_NOT_OK and looks whether it comes back. */
+        shub_wr(qts, 0x150000048ULL + p * 0x2000, 0x02000000);
+        g_assert_cmphex(shub_rd(qts, 0x150000048ULL + p * 0x2000), ==,
+                        0x0a000000);
+        assert_running(qts);
     }
     /* The link set-up reads the configuration, rewrites it and resets. */
     for (int p = 0; p < 2; p++) {

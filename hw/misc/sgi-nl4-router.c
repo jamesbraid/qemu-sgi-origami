@@ -33,11 +33,16 @@
 #define NL4_MBOX_RX_DATA 0x48
 #define NL4_SCRATCH 0x1000
 #define NL4_SCRATCH_END 0x10a0
+#define NL4_LB_ERROR_SUMMARY 0x2010
 #define NL4_LB_ERROR_CLEAR 0x2018
 /* In a port block: the link state, as a BX2 router's ports read. */
 #define NL4_PORT_LLP_STATE 0x1898
 #define NL4_LLP_STATE_UP 0x514eULL
 #define NL4_LLP_STATE_DOWN 0x7f3ULL
+#define NL4_PORT_ERROR_SUMMARY 0x2200
+#define NL4_PORT_ERROR_CLEAR 0x2208
+#define NL4_PORT_FIRST_ERROR 0x2210
+#define NL4_PORT_POWER_NOT_OK 1ULL
 #define NL4_LOCK 0x1030
 #define NL4_LOCK_ALIAS 0x1038
 /* Block 0's tables, and the tables at the start of each port block. */
@@ -54,7 +59,7 @@ typedef struct NL4Range {
     uint32_t start, end;
 } NL4Range;
 
-/* The PROM's registers, the table extents and the +0x2208 write; no others. */
+/* The PROM's registers, the table extents and the error clears; no others. */
 static const NL4Range nl4_global[] = {
     { 0x0, 0x8 }, { 0x10, 0x18 }, { 0x20, 0x28 },
     { 0x1000, 0x10a0 }, { 0x2000, 0x2018 }, { 0x2020, 0x2028 },
@@ -294,7 +299,8 @@ static bool nl4_access(SGINL4RouterState *s, unsigned arrival,
     bool write = packet->op == SGI_NET_PACKET_WRITE;
     uint64_t mask = UINT64_MAX;
     unsigned word = 0;
-    bool table;
+    unsigned in_port = a & ((1ULL << NL4_PORT_SHIFT) - 1);
+    bool table, clear;
 
     if (!write && packet->op != SGI_NET_PACKET_READ) {
         return nl4_refuse(packet);
@@ -319,9 +325,12 @@ static bool nl4_access(SGINL4RouterState *s, unsigned arrival,
         s->regs[word] |= 1;
         return true;
     }
-    if (a == NL4_LB_ERROR_CLEAR && write) {
-        /* No error is raised here, so there is none to clear. */
-        return true;
+    /* The clears read their summary; a one written to them clears its bit. */
+    clear = a == NL4_LB_ERROR_CLEAR ||
+            (a >= NL4_PORT_BASE && in_port == NL4_PORT_ERROR_CLEAR);
+    if (clear) {
+        a -= NL4_LB_ERROR_CLEAR - NL4_LB_ERROR_SUMMARY;
+        in_port -= NL4_PORT_ERROR_CLEAR - NL4_PORT_ERROR_SUMMARY;
     }
     /* The other aliases have no known access. */
     if ((a >= NL4_SCRATCH && a < NL4_SCRATCH_END && (a & 8)) ||
@@ -330,15 +339,23 @@ static bool nl4_access(SGINL4RouterState *s, unsigned arrival,
     }
     if (!write) {
         packet->value = s->regs[word];
-        if (a >= NL4_PORT_BASE &&
-            (a & ((1ULL << NL4_PORT_SHIFT) - 1)) == NL4_PORT_LLP_STATE) {
+        if (a >= NL4_PORT_BASE) {
             Object *peer;
             unsigned peer_index;
             unsigned port = ((a - NL4_PORT_BASE) >> NL4_PORT_SHIFT) + 1;
+            bool up = nl4_neighbor(s, port, &peer, &peer_index);
 
-            packet->value = nl4_neighbor(s, port, &peer, &peer_index) ?
-                            NL4_LLP_STATE_UP : NL4_LLP_STATE_DOWN;
+            if (in_port == NL4_PORT_LLP_STATE) {
+                packet->value = up ? NL4_LLP_STATE_UP : NL4_LLP_STATE_DOWN;
+            } else if (!up && (in_port == NL4_PORT_ERROR_SUMMARY ||
+                               in_port == NL4_PORT_FIRST_ERROR)) {
+                packet->value |= NL4_PORT_POWER_NOT_OK;
+            }
         }
+        return true;
+    }
+    if (clear) {
+        s->regs[word] &= ~packet->data;
         return true;
     }
     if (a >= NL4_SCRATCH && a < NL4_SCRATCH_END) {

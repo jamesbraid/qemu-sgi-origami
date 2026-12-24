@@ -17,18 +17,25 @@ user-creatable: machine code creates it and joins it to SHubs with
 (:ref:`altix3700bx2`). The Altix 350 guide prints it in the 16-module layouts
 (:ref:`altix350`).
 
-The registers have no published names, so this page names each by what it does
-and its offset. The mapping to the register description table the PROM carries
+SGI's register list names every register (``R4_`` names, below) and its fields.
+The mapping to the register description table the PROM carries
 is in the chips repository, ``devices/router_nl4/registers.md`` and
 ``devices/router_nl4/README.md``. Facts are rated *established*,
 *observed*, *software expectation*, *inferred*, *approximation* or *unknown*, as
 in the SGI pages of the manual. A reading of the stock PROM is a *software
-expectation* here: it says what the PROM needs, not what the chip does. No
-register has a known reset value, and no hardware has been read.
+expectation* here: it says what the PROM needs, not what the chip does. The
+*observed* values are from one router brick on an Altix 350, read with SGI's
+``errdmp`` at the EFI shell and over the L2. No register has a known reset
+value.
 
 Sources
 -------
 
+- SGI's register list for the chip, as its ``sscope`` tool carries it
+  (``nl4rtr_01_mmrs``): names, one-line notes and fields (*established*); it has
+  no access types and no reset values.
+- ``errdmp`` register dumps of the router of an Altix 350, one of them with the
+  machine at the EFI shell.
 - chips ``devices/router_nl4/README.md`` and ``devices/router_nl4/registers.md``
   at ``11cd46e1``: the register offsets, the block layout and the chip part.
 - chips ``devices/router_nl4/global-config.md`` at ``20e0214`` and ``3d806a3``
@@ -111,14 +118,17 @@ as register 0. That the router decodes bit 32 so is *inferred*, because the
 PROM has no other read for it. Any other address with bit 32 set is refused.
 Register 0 takes no write.
 
-Two more registers do not store what is written:
+These registers do not store what is written:
 
 - The link state of a port, at ``+0x1898`` in its block, reads ``0x514e`` while
   the port has a neighbour and ``0x7f3`` when it has none (*observed*; an empty
   port was also read as ``0xbf3``). A write is accepted and has no effect.
-- The local block's error clear, ``0x2018``, accepts a write and does nothing,
-  because the model raises no error. A read is refused, its value being
-  *unknown*.
+- The error clears, ``R4_LB_ERROR_CLEAR`` at ``0x2018`` and
+  ``R4_PORTn_ERROR_CLEAR`` at ``+0x2208`` of a port, are aliases of the error
+  summaries at ``0x2010`` and ``+0x2200``. A one written to a clear clears that
+  bit of the summary (*established* for the local block, whose note says
+  "Write-One-Clear"; *inferred* for the ports). A read returns the summary
+  (*inferred*).
 
 Board connections
 -----------------
@@ -183,48 +193,49 @@ set).
      - chip word, register 0
      - above
      - *software expectation*
-   * - ``0x10``
-     - first global parameter word
-     - storage; bits 23:16 read 0 first
-     - *software expectation*
+   * - ``0x10``, ``0x20``
+     - ``R4_GLOBAL_PARM0`` and ``1``
+     - storage; bits 23:16 of the first read 0 first
+     - *software expectation*; real ones read ``0xf009`` and ``0x1f`` at the EFI
+       shell (*observed*)
    * - ``0x30``
-     - mailbox transmit status
+     - ``R4_ASIC_TO_L1_STATUS``, mailbox transmit status
      - reads 0, always idle
      - *approximation*
    * - ``0x38``
-     - mailbox transmit data
+     - ``R4_ASIC_TO_L1_DATA``, mailbox transmit data
      - a write sends eight frame bytes to the L1
      - *software expectation*
    * - ``0x40``
-     - mailbox receive status
+     - ``R4_L1_TO_ASIC_STATUS``, mailbox receive status
      - bit 0 set while a reply word waits; a write of 0 takes it
      - *software expectation*
    * - ``0x48``
-     - mailbox receive data
+     - ``R4_L1_TO_ASIC_DATA``, mailbox receive data
      - the waiting reply word
      - *software expectation*
    * - ``0x1000``
-     - first scratch word, 64 bits
+     - ``R4_SCRATCH0``, 64 bits
      - reads 0 first, then storage
      - *software expectation*
    * - ``0x1010``, ``0x1020``
-     - scratch words 1 and 2, 64 bits
+     - ``R4_SCRATCH1`` and ``2``, 64 bits
      - storage
      - *software expectation*
    * - ``0x1030``
-     - scratch word 3, one bit: the lock
+     - ``R4_SCRATCH3``, one bit: the lock
      - storage; a write of 0 frees it
      - *software expectation*
    * - ``0x1038``
-     - the lock's alias
+     - ``R4_SCRATCH3_ALIAS``, the lock's alias
      - a read returns the word and sets bit 0
      - *inferred*
    * - ``0x1040``
-     - scratch word 4, one bit
+     - ``R4_SCRATCH4``, one bit
      - storage
      - *software expectation*
    * - ``0x1050`` to ``0x1090``
-     - scratch words 5 to 9, eight bits
+     - ``R4_SCRATCH5`` to ``9``, eight bits
      - storage
      - *software expectation*
    * - other ``0x1008`` to ``0x1098``
@@ -236,11 +247,26 @@ set).
      - storage
      - *software expectation*
    * - ``0x5000`` to ``0x6800``
-     - the local block's local and global tables
+     - ``R4_LB_LOCAL_TABLE`` (512 entries) and the local block's global table
      - storage
      - *software expectation*
-   * - port ``+0x2200`` to ``+0x2220``
-     - the status words, with the ``+0x2208`` the PROM writes
+   * - ``0x2010``, ``0x2018``
+     - ``R4_LB_ERROR_SUMMARY`` and ``R4_LB_ERROR_CLEAR``
+     - storage and its write-one-to-clear alias
+     - above
+   * - port ``+0x1898``
+     - ``R4_PORTn_LLP_STATE``: send state in 15:10, receive state in 9:4, reset
+       state in 3:0
+     - above
+     - *observed*
+   * - port ``+0x2200``, ``+0x2208``, ``+0x2210``
+     - ``R4_PORTn_ERROR_SUMMARY``, ``ERROR_CLEAR`` and ``FIRST_ERROR``
+     - storage, its write-one-to-clear alias and storage. While the port has no
+       neighbour bit 0, ``POWER_NOT_OK``, reads 1 in the first and the last
+     - *observed* (the bit, on all seven open ports of a router the PROM had
+       cleared); the clear is as above
+   * - port ``+0x2218``
+     - ``R4_PORTn_ERROR_REPORT_MASK``
      - storage
      - *software expectation*
    * - everything else in the PROM's table
@@ -255,9 +281,9 @@ runs in two modes. A router it finds fresh gets every entry written
 (write-everything mode, *inferred* for a cold boot) and the model accepts those
 writes. A router whose first scratch word already has bit 40 set is compared
 entry by entry in the other mode, which the model also supports because
-registers read back what was written. The PROM writes 1 to ``+0x2208`` of each
-port and reads ``+0x2200``, which stays 0. The register table does not list
-``+0x2208``; the model accepts it as storage (*software expectation*).
+registers read back what was written. The PROM writes 1 to the error clear of
+each port, which is its ``POWER_NOT_OK`` bit, and reads the summary (*software
+expectation*).
 
 The lock
 --------
@@ -266,8 +292,7 @@ The PROM reads the alias at ``0x1038`` and tests bit 0: clear means it holds the
 lock, set means retry, for up to 10 s (*software expectation*). It frees the
 lock by writing 0 to ``0x1030``. A plain stored bit and a test-and-set alias
 cannot be told apart by what the PROM does; that a read of the alias sets the
-bit is *inferred*: the chips register description shows the alias registers as
-variants of their register. The model
+bit is *inferred* from the SHub's pair of the same names. The model
 returns the word and sets bit 0 on a read of the alias, takes a write of 0 at
 ``0x1030`` as a release, and refuses a write to the alias.
 
@@ -339,6 +364,7 @@ with no L1 and a non-zero write to its receive status, forwarding by the absolut
 issuer, a three-hop route that re-enters the router, no reply for a port
 without a cable, an out-of-range nibble and a down cable, a full
 write-everything pass over one port's three tables with the neighbouring ports
-checked, the ``+0x2208`` write leaving ``+0x2200`` at 0, and a reset. No test
+checked, the error summaries of open and cabled ports with their clears, and a
+reset. No test
 sends a route nibble 0: the SHub ends a route at a 0 nibble, so no fixture can
 deliver one.
