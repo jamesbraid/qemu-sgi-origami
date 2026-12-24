@@ -377,7 +377,10 @@ is the array's interrupt output (:ref:`sgi-hal1-microcode-registers`),
 ``0x0c`` and ``0x0e`` the SSI receive and its exception, ``0x10`` and
 ``0x12`` the transmit and its exception. A receive request is the ready flag
 with receive enabled and the interrupt enable bit 15 of control register B; an
-overrun takes the exception vector instead. A transmit request is the empty
+overrun takes the exception vector instead, but does not interrupt by itself
+(*established*, :src:`motorola-dsp56000-dsp56001-users-manual-1990 11.3.2.3.6
+and 11.3.6`). A data read that follows a status read showing the overrun clears
+it (*established*, same source). A transmit request is the empty
 flag with transmit enabled and bit 14; an underrun takes the exception
 vector. Reading the data register or writing it clears the flag as the status
 register says. A request is raised to the core when its field is not zero

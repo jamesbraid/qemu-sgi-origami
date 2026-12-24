@@ -142,6 +142,7 @@ struct SGIHal1State {
 
     uint32_t pbc, pcc, pbddr, pcddr, pbd, pcd, bcr, ipr;
     uint32_t cra, crb, sr, tx, rx;
+    bool roe_read;              /* the last status read saw an overrun */
     uint8_t hal1[16];
     uint8_t hal1_status;        /* int_status as the DSP reads it */
     bool tx_on;
@@ -381,8 +382,9 @@ static void irq_sync(SGIHal1State *s)
         { VEC_IRQB, ipl_b, hal1_irqb(s) },
         { VEC_SSI_RX, ipl_ssi, (s->crb & CRB_RIE) && (s->crb & CRB_RE) &&
                                 (s->sr & SR_RDF) && !(s->sr & SR_ROE) },
+        /* An overrun picks the vector; only a full register interrupts. */
         { VEC_SSI_RX_EXC, ipl_ssi, (s->crb & CRB_RIE) && (s->crb & CRB_RE) &&
-                                   (s->sr & SR_ROE) },
+                                   (s->sr & SR_RDF) && (s->sr & SR_ROE) },
         { VEC_SSI_TX, ipl_ssi, (s->crb & CRB_TIE) && (s->crb & CRB_TE) &&
                                (s->sr & SR_TDE) && !(s->sr & SR_TUE) },
         { VEC_SSI_TX_EXC, ipl_ssi, (s->crb & CRB_TIE) && (s->crb & CRB_TE) &&
@@ -641,9 +643,15 @@ static uint32_t periph_read_reg(SGIHal1State *s, uint32_t addr)
     case X_CRB:
         return s->crb;
     case X_SR:
+        s->roe_read = s->sr & SR_ROE;
         return s->sr;
     case X_DATA:
         s->sr &= ~SR_RDF;
+        /* A read of the status with the overrun set, then this, clears it. */
+        if (s->roe_read) {
+            s->sr &= ~SR_ROE;
+            s->roe_read = false;
+        }
         return s->rx;
     case X_BCR:
         return s->bcr;
@@ -916,6 +924,7 @@ static void ssi_reset(SGIHal1State *s)
     s->ipr = 0;
     s->cra = s->crb = 0;
     s->sr = SR_TDE;
+    s->roe_read = false;
     s->tx = s->rx = 0;
     s->ssi_on = false;
     s->ssi_right = false;
@@ -1134,7 +1143,7 @@ static int hal1_post_load(void *opaque, int version_id)
 
 static const VMStateDescription vmstate_hal1 = {
     .name = "sgi-hal1",
-    .version_id = 1,
+    .version_id = 2,
     .minimum_version_id = 1,
     .post_load = hal1_post_load,
     .fields = (const VMStateField[]) {
@@ -1177,6 +1186,7 @@ static const VMStateDescription vmstate_hal1 = {
         VMSTATE_UINT64(frames_out, SGIHal1State),
         VMSTATE_UINT64(underruns, SGIHal1State),
         VMSTATE_UINT64(frames_dropped, SGIHal1State),
+        VMSTATE_BOOL_V(roe_read, SGIHal1State, 2),
         VMSTATE_END_OF_LIST()
     },
 };

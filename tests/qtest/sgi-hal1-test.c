@@ -413,6 +413,7 @@ static void bump(Prog *p, uint32_t addr)
 #define N_IRQB      0x71
 #define N_SSI       0x72
 #define N_SPIN      0x73
+#define N_EXC       0x74
 /* Passes of the spin loop that no catch-up of one slice or so could exceed. */
 #define SPIN_LIMIT  5000
 static uint32_t irq_ipr, irq_enable, irq_sr;
@@ -478,6 +479,31 @@ static void build_ssi_irq(Prog *p)
     pad_to(p, HANDLER);
     movep(p, X_DATA, 0x123456);
     bump(p, 0x8000 + N_SSI);
+    emit(p, RTI);
+}
+
+/*
+ * Let the receiver overrun and see it in the status, then count the interrupts
+ * at the exception vector apart from the rest.
+ */
+static void build_ssi_overrun(Prog *p)
+{
+    irq_vector(p, 0x0c, TEXT_ADDR + HANDLER);
+    irq_vector(p, 0x0e, TEXT_ADDR + HANDLER + 0x20);
+    movep(p, X_PCC, 0x1f8);
+    movep(p, X_CRA, 0x6000);
+    movep(p, X_CRB, 0xa100);
+    emit2(p, JCLR(5, X_SR), TEXT_ADDR + p->n);
+    movep(p, X_IPR, irq_ipr);
+    unmask(p);
+    emit2(p, JMP, TEXT_ADDR + p->n);
+    pad_to(p, HANDLER);
+    emit(p, MOVEP_RD(A1, X_DATA));
+    bump(p, 0x8000 + N_SSI);
+    emit(p, RTI);
+    pad_to(p, HANDLER + 0x20);
+    emit(p, MOVEP_RD(A1, X_DATA));
+    bump(p, 0x8000 + N_EXC);
     emit(p, RTI);
 }
 
@@ -1213,6 +1239,24 @@ static void test_ssi_irq(void)
     unlink(r.wav);
 }
 
+/*
+ * The overrun picks the exception vector once: the status read and then the
+ * data read clear it, and each later word has the ordinary interrupt.
+ */
+static void test_ssi_overrun(void)
+{
+    Rig r = start("", true);
+
+    irq_ipr = 0x1000;
+    run_prog(&r, build_ssi_overrun);
+    qtest_clock_step(r.qts, 1000 * US);
+    g_assert_cmpuint(word(&r, N_EXC), ==, 1);
+    g_assert_cmpuint(word(&r, N_SSI), >=, 90);
+    g_assert_cmpuint(word(&r, N_SSI), <=, 98);
+    qtest_quit(r.qts);
+    unlink(r.wav);
+}
+
 static void test_ssi_frames(void)
 {
     Rig r = start("", true);
@@ -1511,6 +1555,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-hal1/irqb-ipr", test_irqb_ipr);
     qtest_add_func("/sgi-hal1/ipr-fields", test_ipr_fields);
     qtest_add_func("/sgi-hal1/ssi-irq", test_ssi_irq);
+    qtest_add_func("/sgi-hal1/ssi-overrun", test_ssi_overrun);
     qtest_add_func("/sgi-hal1/rate", test_rate);
     qtest_add_func("/sgi-hal1/ssi-frames", test_ssi_frames);
     qtest_add_func("/sgi-hal1/hold", test_hold);
