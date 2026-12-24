@@ -73,8 +73,6 @@ pub struct IrisCobaltConfig {
     pub thread_leave: Option<unsafe extern "C" fn(user: *mut c_void)>,
     /// Threads that draw triangles tile by tile (at most 8); 0 draws on one.
     pub render_threads: u32,
-    /// Non-zero: the GPU back end keeps the card at boost clocks while batches run.
-    pub keep_warm: u32,
     /// Non-zero: the GPU back end completes markers on submission and writes pages back when looked at.
     pub lazy_writeback: u32,
 }
@@ -948,7 +946,6 @@ fn gpu_unit(c: &IrisCobaltConfig, device: Device) -> Result<Option<Gpu3d>, Strin
         (Device::Open, Some((backend, software))) => Gpu3d::open(&backend, software),
         (Device::Open, None) => unreachable!(),
     }?;
-    unit.keep_warm(c.keep_warm != 0);
     unit.set_lazy(c.lazy_writeback != 0);
     Ok(Some(unit))
 }
@@ -1436,7 +1433,6 @@ mod tests {
             thread_enter: None,
             thread_leave: None,
             render_threads: 0,
-            keep_warm: 0,
             lazy_writeback: 0,
         };
         tweak(&mut cfg);

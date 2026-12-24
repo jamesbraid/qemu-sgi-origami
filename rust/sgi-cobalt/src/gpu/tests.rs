@@ -1642,7 +1642,6 @@ fn replay_on_the_gpu() {
         Some((from, to)) => Gpu3d::with_kernel(&a, POOL_PAGES, Some((from, to))).unwrap(),
         None => new_gpu(&a, POOL_PAGES),
     };
-    gpu.keep_warm(std::env::var_os("KEEPWARM").is_some());
     gpu.set_lazy(std::env::var_os("LAZY").is_some());
     let t = std::time::Instant::now();
     // FIFO: through the command processor, which settles where the guest's does.
@@ -1930,15 +1929,13 @@ fn installing_a_gpu_takes_the_tile_pool_away() {
 }
 
 /// The round trip of a submit that runs a kernel of `ITERS` iterations and copies 64 KB back: the
-/// floor a sync point pays, with `PACE_US` of idle between trips and `KEEPWARM`/`WARM` as the replay.
+/// floor a sync point pays, with `PACE_US` of idle between trips and `WARM` as the replay.
 #[test]
 #[ignore]
 fn sync_floor() {
     let Some(a) = adapter() else { return };
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let warm = std::env::var_os("WARM").map(|_| keep_warm(Arc::clone(&stop)));
-    let mut g3 = new_gpu(&a, 64);
-    g3.keep_warm(std::env::var_os("KEEPWARM").is_some());
     let pace = pace().unwrap_or(0);
     let iters: u32 = std::env::var("ITERS")
         .ok()
@@ -1980,7 +1977,6 @@ fn sync_floor() {
     let mut us = Vec::new();
     for i in 0..400 {
         std::thread::sleep(std::time::Duration::from_micros(pace));
-        g3.touch_warm();
         let t = std::time::Instant::now();
         let mut enc = a.encoder("floor");
         {

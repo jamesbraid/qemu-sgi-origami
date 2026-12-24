@@ -49,11 +49,6 @@ typedef struct IrisCobaltConfig {
     void (*thread_leave)(void *user);
     /* Threads that draw triangles tile by tile; 0 draws on one. */
     uint32_t render_threads;
-    /*
-     * Non-zero: the GPU back end keeps the card at boost clocks while batches
-     * run (a small kernel on its own queue). Ignored without the GPU back end.
-     */
-    uint32_t keep_warm;
     /* Non-zero: markers complete on submission; needs the GPU back end. */
     uint32_t lazy_writeback;
 } IrisCobaltConfig;

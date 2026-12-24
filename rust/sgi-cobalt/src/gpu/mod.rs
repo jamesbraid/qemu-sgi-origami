@@ -26,7 +26,6 @@ mod tex_tests;
 mod twod;
 #[cfg(test)]
 mod twod_tests;
-mod warm;
 mod xfer;
 #[cfg(test)]
 mod xfer_tests;
@@ -50,7 +49,6 @@ pub use phase::{Close, Phases};
 use pool::{PageSet, Pool, PFN_LIMIT};
 use raster::{prepare, BufCfg, Draw, Prepared, Reads, Rec, Slot, XFER};
 use tex::TexCfg;
-use warm::KeepWarm;
 
 /// Cache compiled pipelines per live GPU so repeated `Gpu3d::new` calls skip WGSL compilation.
 pub(super) struct GpuCache<T: 'static>(Mutex<Vec<(Weak<Gpu>, Arc<T>)>>);
@@ -238,7 +236,6 @@ pub struct Gpu3d {
     /// The last readback that holds such a store: a marker waits for it to land.
     eager_ticket: u64,
     scanout: Option<scanout::Kernel>,
-    warm: Option<KeepWarm>,
     /// A piece of the scan-out kernel's text to replace, for the test that a changed one is caught.
     scan_patch: Option<(String, String)>,
     /// What the last 2D draw skipped, for the engine to note once.
@@ -312,7 +309,6 @@ impl Gpu3d {
             eager: false,
             eager_ticket: 0,
             scanout: None,
-            warm: None,
             scan_patch: None,
             skipped: None,
             #[cfg(test)]
@@ -332,18 +328,6 @@ impl Gpu3d {
     /// Publish the frames the pool holds newer than guest RAM through `s`, for the CPU's windows.
     pub fn share_stale(&mut self, s: Arc<Stale>) {
         self.pool.share_stale(s);
-    }
-
-    /// Keep the card at boost clocks while batches run (`x-gpu-keepwarm`).
-    pub fn keep_warm(&mut self, on: bool) {
-        self.warm = on.then(|| KeepWarm::new(self.pool.gpu()));
-    }
-
-    #[cfg(test)]
-    fn touch_warm(&self) {
-        if let Some(w) = &self.warm {
-            w.touch();
-        }
     }
 
     pub fn adapter(&self) -> &str {
@@ -417,9 +401,6 @@ impl Gpu3d {
 
     /// Forget the open batch: a reset, or state loaded.
     pub fn reset(&mut self) {
-        if let Some(w) = &self.warm {
-            w.rest();
-        }
         self.reset_batch();
         self.pool.forget_dirty();
         self.eager = false;
@@ -1075,9 +1056,6 @@ impl Gpu3d {
     /// `armed`: a marker follows, so the copies back go in this submission.
     fn run<M: Memory>(&mut self, mem: &mut M, armed: bool) -> Result<(), String> {
         self.injected()?;
-        if let Some(w) = &self.warm {
-            w.touch();
-        }
         let mut needed = self.needed.members().to_vec();
         needed.sort_unstable();
         let (loaded, reused) = self.pool.load(mem, &needed, Some(&self.written))?;
