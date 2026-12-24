@@ -425,8 +425,7 @@ console again after about 3 s, and held open with ``(sleep 900 | eglkms) &`` it
 shows the same triangle on the R350 and the R420. That is what the model does
 with that driver, not what a Prism does.
 
-Whether the stock PROM runs a card's option ROM for a TIOCA bus (SAL_B's BIOS
-emulator), whether the PROM reports TIOCA revision A, and a real R350's
+Whether the PROM reports TIOCA revision A, and a real R350's
 capability offset, status and ROM are *unknown*. ``qemu-system-ia64`` logs what the driver touches that the
 model leaves out under ``-d unimp,guest_errors``.
 
