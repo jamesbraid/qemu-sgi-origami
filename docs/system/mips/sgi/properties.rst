@@ -170,9 +170,9 @@ lists them for the machine it is asked about.
      - -global ``sgi-kona.pixel-depth``
      - The pixel depth of every InfiniteReality pipe the launch fits: the power-up depth when unset. A depth the pipe's pixel memory cannot hold is refused.
    * - ``display``
-     - enum (dg5-2, dg5-8, dg5-2-gvo)
+     - enum (dg5-2, dg5-8, dg5-2-gvo, dg5-2-tvo)
      - -global ``sgi-kona.display``
-     - The display generator of every InfiniteReality pipe the launch fits: the DG5-2, the DG5-8, or the DG5-2 with its GVO option board. The pipe's own catalogue value when unset. A pipe slot that does not offer the value refuses it.
+     - The display generator of every InfiniteReality pipe the launch fits: the DG5-2, the DG5-8, or the DG5-2 with its GVO or TVO option board. The pipe's own catalogue value when unset. A pipe slot that does not offer the value refuses it.
 
 Where the defaults come from
 ----------------------------

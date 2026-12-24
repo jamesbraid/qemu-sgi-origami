@@ -195,10 +195,10 @@ PROPERTY_DEFINITIONS: list[dict] = [
     _definition("display", "enum", "global", "display", "plain",
                 "The display generator of every InfiniteReality pipe the "
                 "launch fits: the DG5-2, the DG5-8, or the DG5-2 with its "
-                "GVO option board. The pipe's own catalogue value when "
-                "unset. A pipe slot that does not offer the value refuses "
-                "it.", device="sgi-kona",
-                values=["dg5-2", "dg5-8", "dg5-2-gvo"]),
+                "GVO or TVO option board. The pipe's own catalogue value "
+                "when unset. A pipe slot that does not offer the value "
+                "refuses it.", device="sgi-kona",
+                values=["dg5-2", "dg5-8", "dg5-2-gvo", "dg5-2-tvo"]),
 ]
 
 # Where the value of each default is read from, for the properties page. A

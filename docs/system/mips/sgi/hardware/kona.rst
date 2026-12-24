@@ -211,7 +211,8 @@ twenty (*observed*). The revision letters of the RM and TM follow the
 capture's first boards, which differ between its serials, an
 *approximation*. The capture reads Extra-Large, which the budget in
 :ref:`sgi-kona-depth` allows for IR4. The capture's DG5-2 carried a TVO
-option board, which is not modelled (:doc:`vbob-hd-options`). Two names are
+option board, which ``display=dg5-2-tvo`` fits as its box control channel
+only (:doc:`vbob-hd-options`). Two names are
 refused: ``ir``, since IRIX names no Onyx2 pipe InfiniteReality, and
 ``reality``, since no capture gives its boards. An ``ir4`` is placed only
 where a capture puts one, the Onyx 350, although the InfiniteReality4
@@ -265,8 +266,11 @@ itself.
        two channels
      - Default ``dg5-2`` with a Ktown, ``dg5-8`` without. ``dg5-2-gvo``
        is the DG5-2 with the GVO option, 030-1242-001 rev D, and makes the
-       pipe's option board (:ref:`the GVO option <sgi-kona-gvo>`). The
-       catalogue offers the three as the ``display`` property of each
+       pipe's option board (:ref:`the GVO option <sgi-kona-gvo>`).
+       ``dg5-2-tvo`` is the DG5-2 with the TVO option, 030-1242-001 rev K,
+       and makes the option's box control channel (:doc:`vbob-hd-options`);
+       it needs an ``ir3`` or ``ir4`` pipe and has no video out. The
+       catalogue offers the values as the ``display`` property of each
        machine that fits a pipe, passed as ``-global sgi-kona.display=``;
        it applies to every pipe fitted, the default pipe included, and a
        pipe slot that does not offer the value refuses it.
@@ -1553,9 +1557,10 @@ time, :src:`kona 9d9f07de12ee devices/dg/gvo-option.md`).
 
 The board configuration answer, the per-channel configuration reply and the
 other display requests are answered for the GVO channel as for a display
-channel. The option's other id (``0xe6``), the other option boards (TVO,
-HDGVO, DVP, DPLEX, Sirius) and the HD GVO are not modelled. The TVO and HD GVO
-control channel is on :doc:`vbob-hd-options`.
+channel. The option's other id (``0xe6``), the other option boards (HDGVO,
+DVP, DPLEX, Sirius) and the HD GVO's video are not modelled. The TVO is
+``display=dg5-2-tvo``, and its control channel to the video breakout box is on
+:doc:`vbob-hd-options`.
 
 The gamma load ``0x12f`` fills three components of 4,096 entries;
 channels select a linear ramp or the loaded table. The cursor is 64x64 at

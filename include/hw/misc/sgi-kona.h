@@ -143,6 +143,8 @@ struct SGIKonaState {
 
     /* The GVO board of a display=dg5-2-gvo pipe, and the tap on its head. */
     struct SGIKonaGvoState *gvo;
+    /* The TVO board of a display=dg5-2-tvo pipe: no head of its own. */
+    struct SGIKonaTvoState *tvo;
     char *video_sink;
     Notifier ready;             /* machine ready: the sink is looked up */
     bool ready_armed;

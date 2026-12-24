@@ -6,16 +6,16 @@
 TVO and DM5: video breakout box control channel
 ====================================================
 
-Used in no machine: the catalogue fits neither option board and the model has
-no device for either. The TVO is a daughterboard of the DG5-2 display board
-of an InfiniteReality pipe, which the Onyx 3000 G-brick holds
-(:ref:`sgi-ip35`; *established*, :src:`007-4264-002 43`;
+Used in the Onyx 350 and the Onyx 3000 G-brick pipe, where
+``display=dg5-2-tvo`` fits the TVO's box control channel (:ref:`sgi-ip53`,
+:ref:`sgi-ip35`); the DM5 is fitted in no machine. The TVO is a daughterboard
+of the DG5-2 display board of an InfiniteReality pipe, which the Onyx 3000
+G-brick holds (:ref:`sgi-ip35`; *established*, :src:`007-4264-002 43`;
 :re:`chips devices/tvo/README.md#1-what-the-tvo-is
-@54384fb55f09; established; spec page`) and which a
-published Onyx 350 owner's build lists (:ref:`sgi-ip53`; *observed*,
-:src:`graphica-onyx350`). The DM5 sits in a video breakout box beside a
-VPro V12 with the Dual Channel Display option (*established*,
-:src:`007-4515-001 1`;
+@54384fb55f09; established; spec page`) and which a published Onyx 350
+owner's build lists (:ref:`sgi-ip53`; *observed*, :src:`graphica-onyx350`).
+The DM5 sits in a video breakout box beside a VPro V12 with the Dual Channel
+Display option (*established*, :src:`007-4515-001 1`;
 :re:`chips devices/dm5/README.md#1-identity-and-role
 @54384fb55f09; established; spec page`);
 the VPro boards of :doc:`odyssey` fit the machines of
@@ -201,7 +201,7 @@ Identity
        @54384fb55f09; software expectation; software`,
        :re:`chips devices/xthd/README.md#2-identity-as-the-software-prints-it
        @54384fb55f09; software expectation; software`
-   * - Whether a TVO fits an Onyx2 InfiniteReality2 pipe.
+   * - Whether a TVO fits an Onyx2 pipe.
      - *unknown*
      - The Onyx 3000 guide lists the option for that system only; a table
        of option boards in an Onyx2 guide would settle it.
@@ -784,20 +784,139 @@ DM5 (:src:`007-4636-001 1`, *established*), so one slave model may need to
 let the command set differ by product; what each firmware does with each
 command is *unknown*.
 
+Model
+=====
+
+``display=dg5-2-tvo`` on an ``ir3`` or ``ir4`` pipe (:doc:`kona`) makes the
+option board as a child device of the pipe, ``sgi-kona-tvo``, with a two-wire
+bus and one slave on it, ``sgi-vbob``, at 0x77. The pipe's engine plays the
+firmware's display requests and calls the board for the display-bus words they
+make; the board answers the four words above and nothing else.
+
+- The serial controller (words ``0xa000`` and ``0xa001``) follows the
+  controller protocol above. While serial output is off (control bit 6
+  clear), bits 5:4 of the last control value pick the register the data word
+  reaches: the own address, the interrupt vector or the clock, as the
+  PCF8584's registers S0', S3 and S2 are selected (:src:`philips-pcf8584-1997
+  Tables 4 and 5, pp. 9 and 10`); the reset's read back of the own address
+  needs this. With it on, a start sends the address byte last written to the
+  data word, a byte is taken as it is stored (status bit 7 never set), bit 3
+  is set when the address or a byte was not acknowledged, and the first data
+  read of a transfer from ``0xef`` is the dummy read. That the part is a
+  PCF8584 is *inferred* from the values, which match its datasheet
+  (:re:`chips devices/tvo/guest-software.md#controller-register-selects-and-the-pcf8584-match
+  @4e34e48d22dc; inferred; software`).
+- The slave takes a message as framed above. The length byte says where it
+  ends, so the slave delivers it with its last byte and does not wait for a
+  stop. It keeps the command, flag and payload of the last message and counts
+  messages and malformed ones (one cut short by the stop, or with bytes after
+  its end). It logs every message under ``unimp``: what a command does in the
+  box is *unknown*. A command the shipped software never sends is logged under
+  ``guest_errors``.
+- The pixel mux and option mode words are stored and read back; their reset
+  value is *unknown* and the model resets them to 0.
+- The engine plays the display requests the firmware answers for a TVO, on
+  the controller. Request 17 (start-up) writes the option mode
+  word and resets the controller; the reset's failed read back is not acted
+  on (:re:`chips devices/tvo/guest-software.md#request-17-option-start-up
+  @4e34e48d22dc; software expectation; software`). Request 88
+  (data format) on a TVO chip id (``0x5e`` to ``0x60``) writes the mode word
+  and sends ``03 01 99`` with one byte for a code of 3 to 9, or without it
+  for any other code
+  (:re:`chips devices/tvo/guest-software.md#request-88-data-format
+  @4e34e48d22dc; software expectation; software`). Request 22 (format
+  load) for channel ``0x5e`` stores the total lines (word 21), and when
+  word 275 is nonzero it opens the phase and blank gate (nothing closes it
+  but a reset) and sends the nine packets, from the record's frame rate
+  (word 19), fields (20), pixels per line (22), active pixels (24) and line
+  counts (303, 304)
+  (:re:`chips devices/tvo/guest-software.md#request-22-format-word-positions-and-the-nine-packet-condition
+  @4e34e48d22dc; software expectation; software`).
+  Requests 31 (channel ``0x5e`` only) and 60 send the blank packet
+  ``03 00 9b``, once the gate is open. Request 31 stores bit 0 of its flag as
+  the channel's blank bit and sends 1 when the flag is nonzero or the bit is
+  set, unless a request 60 blank is in force. Request 60 counts: a nonzero
+  flag adds one and, from none, blanks; a zero flag takes one off (the count
+  stays at none if it was) and, at none, redraws from the stored bit
+  (:re:`chips devices/tvo/guest-software.md#requests-31-and-60-blank-packet
+  @4e34e48d22dc; software expectation; software`). Requests 26 and 65 hold
+  the count for their duration, so with none in force they send the blank and
+  then the redraw
+  (:re:`chips devices/tvo/guest-software.md#requests-26-and-65-and-a-release-at-count-zero
+  @b799ee0e2b79; software expectation; software`). Requests 11
+  (horizontal, in hundredths of a pixel, divided by 100 toward zero) and 13
+  (vertical, sign and magnitude in lines, sent as two's complement in 16
+  bits) store their value whether or not the gate is open. Once it is, they
+  send ``07 00 a3``, a mode byte (2 up to 625 total lines for a
+  horizontal set and 600 for a vertical one, else 1) and the two phases, each
+  with the other's last value. A vertical set the firmware stores elsewhere
+  (for display channel 1) is not seen, so the next horizontal one sends the
+  older vertical value (:re:`chips devices/tvo/guest-software.md#requests-11-and-13-phase-packet
+  @4e34e48d22dc; software expectation; software`). The gate, total
+  lines, phases, blank count and monitor bytes are saved in a snapshot.
+- Request 80 (monitor data) for channel ``0x5e`` resets the controller, probes
+  the display-data slave 0x4d (address bytes ``0x9a`` and ``0x9b``) six times
+  (a start, the byte, a status poll, a stop; a status with a bit of ``0x16``
+  set resets the controller and repeats that probe before its stop, which the
+  model bounds at three retries), then sends the read address, reads one
+  dummy byte with no poll before it and 128 more after a poll each, writing
+  ``0x40`` before the last, and stops. A poll that gives up after 10000 reads
+  is not a failure. When the bytes start with the EDID header, bytes 9
+  to 11 are reply words 2 to 4 (low bytes). Every other reply word is 0, which
+  is an *approximation* for the words 6 to 16 the firmware leaves unwritten,
+  and the EDID content is also an *approximation*: what answers at 0x4d is
+  *unknown* and the model has no device there
+  (:re:`chips devices/tvo/guest-software.md#request-80-bus-sequence
+  @4e34e48d22dc; software expectation; software`; that the late ``0x40``
+  refuses a 129th byte is *inferred*).
+- The identity word is the GVO's ``0xf9311002`` with option type 3 in bits
+  21-19, ``0xf9191002``, and the option mask is ``0x40`` (*software
+  expectation*, above). The high byte ``0xf9`` is the rack capture's, an
+  *approximation*.
+  The option board's record is 030-1511-004 rev C named TVO on a 030-1242-001
+  rev K display board (*observed*, above).
+
 Model limits
 ============
 
-- The model has neither option board nor a box. No device on the pipe's
-  display bus answers the TVO's words, and the VPro option port has no
-  device at ``0x77``: a transfer no modelled device claims is acknowledged
-  and returns zero (:ref:`sgi-odyssey-backend`).
+- A read of a reply from ``0xef`` answers a length byte of 0, which both
+  readers treat as no reply, and logs it under ``unimp``. What a reply carries
+  is *unknown*: no shipped caller uses one, and the model does not guess it.
+- The packets' effect in the box is *unknown* and the model sends them
+  without waiting: no byte is timed, and the firmware's sleeps between the
+  controller's stores are not played. A format load's record words other than
+  those above, and the channel's frame counts after a snapshot, are not kept.
+  For a total line count the info
+  block has no tail for, the block is its first eight bytes with the full
+  block's length bytes, as the page reads the firmware.
+- Request 26's genlock clock enable (a zero word) and its kept flag are not
+  modelled.
+- Request 80 for a display channel 0 to 7, which the firmware serves from a
+  controller at word ``0x8800``, is not played.
+- The video-output chips' own registers (words ``0x5e00``, ``0x5f00`` and
+  ``0x6000`` and up) are not answered, and the TMDS video output has no
+  consumer: the model has no video out for the TVO.
+- No timing is modelled: a byte is taken as it is stored, with no sleeps.
+- A transfer open at a snapshot is not restored; the controller starts the next
+  one afresh.
+- The slave does not tell the HD GVO firmware from the DM5's
+  (:ref:`sgi-vbob-hd-options-one-slave`). The Onyx2 rack's ``ir3`` pipe refuses
+  ``dg5-2-tvo`` with a stated reason, and the other Onyx2 pipes do not offer it:
+  no source places a TVO there.
+- The DM5 has no model: the VPro option port (:ref:`sgi-odyssey-backend`) has no
+  device at ``0x77``, and the VPro side of the bus is *unknown*.
 - The XT-HDIO is a separate XIO board. The guide that describes it names no
   breakout box, so it is *inferred* not to share this channel.
 
 Tests
 =====
 
-No qtest covers either option.
+``sn0-origin2000-kona-tvo-test`` runs the pipe on an Origin 2000 machine with
+an ``ir3`` pipe: the option mask, the registers and their reset, the
+controller's reset sequence with its register select and a message to the
+slave byte for byte, an address nothing answers, a malformed message, a reply
+read, the engine's data format, the refusal on an ``ir2`` pipe and a
+migration. No qtest covers the DM5.
 
 Open questions
 ==============

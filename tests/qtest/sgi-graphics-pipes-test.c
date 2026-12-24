@@ -1369,6 +1369,17 @@ static void test_display_global(void)
                    "-device sgi-kona,slot=io7",
                    "graphics slot io7 of topology 'onyx2-rack' does not "
                    "offer sgi-kona product=ir2e with display=dg5-9");
+
+    /* The TVO option board is an Onyx 3000 pipe's, not the rack's. */
+    assert_refused(l, "-global sgi-kona.display=dg5-2-tvo",
+                   "does not offer sgi-kona product=ir3 with "
+                   "display=dg5-2-tvo; it offers dg5-2, dg5-8 and dg5-2-gvo");
+    l = launch_for("onyx3400-ir");
+    qts = start(l, "-global sgi-kona.display=dg5-2-tvo");
+    g_free(display);
+    display = qom_text(qts, l->default_path, "display");
+    g_assert_cmpstr(display, ==, "dg5-2-tvo");
+    qtest_quit(qts);
 }
 
 #define G_SERIAL(n) (UINT64_C(0x51454d554700) | (n))

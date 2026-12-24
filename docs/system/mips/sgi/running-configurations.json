@@ -4905,6 +4905,11 @@
       "placement": [{"name": "slot", "value": "io3"}],
       "refusals": [
        {
+        "family": "kona", "product": "ir3",
+        "reason": "no manual or capture places a TVO option board on this machine: the Onyx 3000 G-brick and the Onyx 350 carry it",
+        "settings": [{"name": "display", "value": "dg5-2-tvo"}]
+       },
+       {
         "family": "kona", "product": "ir2",
         "reason": "no manual or capture places a GE14 InfiniteReality2 in an Onyx2 rack"
        },
@@ -5026,6 +5031,11 @@
       "local-name": "io7", "name": "io7",
       "placement": [{"name": "slot", "value": "io7"}],
       "refusals": [
+       {
+        "family": "kona", "product": "ir3",
+        "reason": "no manual or capture places a TVO option board on this machine: the Onyx 3000 G-brick and the Onyx 350 carry it",
+        "settings": [{"name": "display", "value": "dg5-2-tvo"}]
+       },
        {
         "family": "kona", "product": "ir2",
         "reason": "no manual or capture places a GE14 InfiniteReality2 in an Onyx2 rack"
@@ -6376,6 +6386,10 @@
              {
               "description": "DG5-2 with GVO option channel, 2 channels, GVO output on its own console",
               "evidence": "030-1242-001", "value": "dg5-2-gvo"
+             },
+             {
+              "description": "DG5-2 with TVO option board, 2 channels, control channel to the video breakout box only (ir3 and ir4 pipes)",
+              "evidence": "030-1242-001", "value": "dg5-2-tvo"
              }
             ]
            }
@@ -6450,6 +6464,10 @@
              {
               "description": "DG5-2 with GVO option channel, 2 channels, GVO output on its own console",
               "evidence": "030-1242-001", "value": "dg5-2-gvo"
+             },
+             {
+              "description": "DG5-2 with TVO option board, 2 channels, control channel to the video breakout box only (ir3 and ir4 pipes)",
+              "evidence": "030-1242-001", "value": "dg5-2-tvo"
              }
             ]
            }
@@ -6531,6 +6549,10 @@
              {
               "description": "DG5-2 with GVO option channel, 2 channels, GVO output on its own console",
               "evidence": "030-1242-001", "value": "dg5-2-gvo"
+             },
+             {
+              "description": "DG5-2 with TVO option board, 2 channels, control channel to the video breakout box only (ir3 and ir4 pipes)",
+              "evidence": "030-1242-001", "value": "dg5-2-tvo"
              }
             ]
            }
@@ -6605,6 +6627,10 @@
              {
               "description": "DG5-2 with GVO option channel, 2 channels, GVO output on its own console",
               "evidence": "030-1242-001", "value": "dg5-2-gvo"
+             },
+             {
+              "description": "DG5-2 with TVO option board, 2 channels, control channel to the video breakout box only (ir3 and ir4 pipes)",
+              "evidence": "030-1242-001", "value": "dg5-2-tvo"
              }
             ]
            }
@@ -6857,7 +6883,7 @@
           "description": "GE16-4 geometry board, RM11 raster managers, 1024 MB texture per RM",
           "fidelity": "approximated",
           "limitations": [
-           "one capture places the pipe; its interrupt destination, credit counts and link speed are unknown, and Large and Extra-Large pixel depth and the capture's display option board are not modelled. A PROM trace of an IR4 Onyx 350 would settle the host widget and the discovery path"
+           "one capture places the pipe; its interrupt destination, credit counts and link speed are unknown, and Large and Extra-Large pixel depth are not modelled, and the capture's TVO option board (display=dg5-2-tvo) is modelled as its box control channel only, with no video out. A PROM trace of an IR4 Onyx 350 would settle the host widget and the discovery path"
           ],
           "pairing": "established", "product": "ir4",
           "settings": [
@@ -6878,6 +6904,10 @@
              {
               "description": "DG5-2 with GVO option channel, 2 channels, GVO output on its own console",
               "evidence": "030-1242-001", "value": "dg5-2-gvo"
+             },
+             {
+              "description": "DG5-2 with TVO option board, 2 channels, control channel to the video breakout box only (ir3 and ir4 pipes)",
+              "evidence": "030-1242-001", "value": "dg5-2-tvo"
              }
             ]
            }
@@ -6909,6 +6939,10 @@
              {
               "description": "DG5-2 with GVO option channel, 2 channels, GVO output on its own console",
               "evidence": "030-1242-001", "value": "dg5-2-gvo"
+             },
+             {
+              "description": "DG5-2 with TVO option board, 2 channels, control channel to the video breakout box only (ir3 and ir4 pipes)",
+              "evidence": "030-1242-001", "value": "dg5-2-tvo"
              }
             ]
            }
