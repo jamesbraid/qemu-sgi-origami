@@ -1099,8 +1099,8 @@ static bool cable_chassis(Compose *c, SGICableList ***tail)
 }
 
 /*
- * Each I/O brick goes on the next node board, the base I/O ones first because
- * the first board has the console. Pipes go on I-brick and N-brick crossbars.
+ * Each I/O brick goes on the next C- or Cx-brick, the base I/O ones first as
+ * the first has the console. Pipes go on I-brick and N-brick crossbars.
  */
 static bool cable_io(Compose *c, SGICableList ***tail)
 {
@@ -1114,14 +1114,15 @@ static bool cable_io(Compose *c, SGICableList ***tail)
         for (unsigned int i = 0; i < c->count; i++) {
             const ComposePart *part = &c->part[i];
             const char *type = part->type->name;
-            bool first = g_str_equal(type, "i-brick");
+            bool first = g_str_equal(type, "i-brick"), hosted = false;
 
             for (const strList *p = part->type->ports; p; p = p->next) {
                 bool pipe = g_str_has_prefix(p->value, "pipe");
                 GPtrArray *list = NULL;
 
                 if (g_str_has_prefix(p->value, "xio")) {
-                    list = base ? NULL : hosts;
+                    list = base || hosted ? NULL : hosts;
+                    hosted = true;
                 } else if (pipe) {
                     list = base ? NULL : pipes;
                 } else if (*p->value == 'a' && first == !base) {
@@ -1144,7 +1145,8 @@ static bool cable_io(Compose *c, SGICableList ***tail)
 
         sgi_machine_problem(c->problems, SGI_MACHINE_PROBLEM_CODE_CABLE, part,
                             "no %s is left for %s", bricks->len > hosts->len ?
-                            "node board" : "I-brick or N-brick port", part);
+                            "C-brick or Cx-brick" : "I-brick or N-brick port",
+                            part);
         return false;
     }
     for (unsigned int kind = 0; kind < 2; kind++) {
@@ -1732,6 +1734,14 @@ static bool compose_check_cable(Compose *c, const SGICable *cable,
         sgi_machine_problem(c->problems, SGI_MACHINE_PROBLEM_CODE_CABLE, name,
                             "no cable joins %s and %s", cable->ends->value,
                             cable->ends->next->value);
+        return false;
+    }
+    if (end[0].kind == PORT_XIO &&
+        !g_hash_table_add(used, end[0].part->ask->at)) {
+        sgi_machine_problem(c->problems, SGI_MACHINE_PROBLEM_CODE_CABLE, name,
+                            "the %s at %s has an I/O brick; how its L1 "
+                            "numbers a second is not known",
+                            end[0].part->type->name, end[0].part->ask->at);
         return false;
     }
     for (unsigned int side = 0; side < 2; side++) {
