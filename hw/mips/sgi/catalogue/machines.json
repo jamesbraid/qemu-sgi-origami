@@ -309,7 +309,7 @@
   "builds": ["origin2000-deskside"]
  },
  {
-  "name": "origin2000-rack", "description": "SGI Origin 2000 rack module (IP27)",
+  "name": "origin2000-rack", "description": "SGI Origin 2000 rack (IP27)",
   "sizes": [
    {"smp": 8, "nodes": 4},
    {"smp": 4, "nodes": 4},
@@ -342,7 +342,7 @@
    }
   ],
   "modules": ["origin2000"],
-  "max-modules": 1,
+  "max-modules": 8,
   "audio": {"device": "sgi-rad1-audio", "output": true, "input": true, "requires-product": "io6g"},
   "usb-input": false, "hostid-source": "module",
   "clock": {
@@ -425,7 +425,7 @@
    }
   ],
   "modules": ["onyx2"],
-  "max-modules": 1,
+  "max-modules": 8,
   "audio": {"device": "sgi-rad1-audio", "output": true, "input": true},
   "usb-input": false, "hostid-source": "module",
   "clock": {

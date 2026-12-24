@@ -1123,6 +1123,24 @@ void sgi_model_fit_processor_option(SGIModelTopology *t,
     }
 }
 
+char *sgi_model_slot_name(const SGIModelTopology *t, unsigned int module,
+                          const char *label)
+{
+    bool shared = false;
+
+    for (const SGIModelIoBoardList *e = t->io_boards; e; e = e->next) {
+        shared |= e->value->module_index != module &&
+                  !g_strcmp0(e->value->label, label);
+    }
+    for (const SGIModelXioSlotList *e = t->xio_slots; e; e = e->next) {
+        shared |= g_str_equal(e->value->label, label) &&
+                  SGI_MODEL_NTH(t->crossbars, e->value->crossbar_index)->
+                  module_index != module;
+    }
+    return shared ? g_strdup_printf("m%u-%s", module, label) :
+                    g_strdup(label);
+}
+
 bool sgi_model_io_board_has_io_flash(const SGIModelIoBoard *board)
 {
     switch (board->preset) {

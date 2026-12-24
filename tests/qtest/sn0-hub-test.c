@@ -4224,10 +4224,9 @@ static void test_origin2000_module_parts_on_n1_only(const void *data)
  * with K to ten characters; with hostid=ID it is "KK" and the
  * eight-character spelling of ID. The machine's hostid is the fold IRIX makes
  * of the serial: emu-id 42 is KEMU100420 and d5100420. IRIX prints one id per
- * module and the machine's hostids lists them; the catalogue has no Origin
- * 2000 or Onyx2 of two modules, so the list here is one id, and the module
- * digit's range and the id-plus-module spelling are the unit test's. mac=
- * sets only the port's address and leaves the id alone.
+ * module and the machine's hostids lists them; the module digit's range and
+ * the id-plus-module spelling are the unit test's. mac= sets only the port's
+ * address and leaves the id alone.
  */
 static void module_id_serial(QTestState *qts, char text[11])
 {

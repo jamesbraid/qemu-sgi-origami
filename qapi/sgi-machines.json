@@ -408,11 +408,16 @@
 #
 # @products: the products the slot takes
 #
+# @at: location of the module it is in; absent for a machine that is
+#     not made of modules, and for the choice of base I/O board that
+#     every module of several has
+#
 # Since: 11.2
 ##
 { 'struct': 'SGIModelBoardSlot',
   'data': { 'name': 'str',
             'description': 'str',
+            '*at': 'str',
             '*default': 'str',
             '*placement': ['SGIModelGraphicsProperty'],
             'products': ['SGIModelBoardProduct'] } }
@@ -1331,7 +1336,7 @@
 #     only numbered
 #
 # @nodes: how many node boards it holds; a module of a machine with
-#     @max-modules 1 may have fewer
+#     @max-modules may have fewer
 #
 # @processors: the processor modules its node boards take, the first
 #     by default; empty for a module with no node boards.  A machine
@@ -1443,9 +1448,9 @@
 # @modules: the module types its ``modules`` takes; absent for a
 #     machine that is not made of modules
 #
-# @max-modules: the most modules it takes: 1 for a machine modelled as
-#     a single module at location 1, with no ports to cable.  Absent
-#     where only its modules' ports limit it
+# @max-modules: the most modules it takes, at locations that are plain
+#     numbers; with 1 there are no ports to cable.  Absent where only
+#     its modules' ports limit it
 #
 # @audio: the audio device; absent for none
 #

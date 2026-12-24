@@ -857,6 +857,59 @@ static void test_warm_reset_resets_the_pair(const void *data)
     qtest_quit(qts);
 }
 
+/* Write node @node's scratch register along @route and find it there. */
+static void assert_route(QTestState *qts, uint64_t route, unsigned int node)
+{
+    uint64_t planted = 0x5a5a000000000000ULL | route << 8 | node;
+
+    qtest_writeq(qts, HUB_BY_NODE + NI_VECTOR_DATA, planted);
+    g_assert_cmphex(vector_operation_on_route(qts, HUB_BY_NODE, route,
+                                              NI_SCRATCH_0, PIOTYPE_WRITE) &
+                    (NVS_VALID | NVS_TYPE_MASK), ==,
+                    NVS_VALID | PIOTYPE_WRITE);
+    g_assert_cmphex(cpu_view_word64(qts, 2 * node, HUB_LOCAL + NI_SCRATCH_0),
+                    ==, planted);
+}
+
+/*
+ * SGI's cabling of eight Origin 2000 modules (108-0174-001, figure 6-35):
+ * from any module router port 1 leads to the other one of the rack, port 3
+ * to the neighbouring rack and port 2 to the rack pair. Every route takes its
+ * first exit from its low digit.
+ */
+static void test_rack_routes(const void *data)
+{
+    static const uint8_t exits[] = { 1, 3, 2 }, slots[] = { 5, 4 };
+    QTestState *qts = qtest_init("-M origin2000-rack -smp 64 -m 2G");
+
+    for (unsigned int node = 1; node < 32; node++) {
+        uint64_t route = 0;
+        unsigned int digit = 0;
+
+        for (unsigned int bit = 0; bit < 3; bit++) {
+            if (node / 4 & (1 << bit)) {
+                route |= (uint64_t)exits[bit] << 4 * digit++;
+            }
+        }
+        if (node & 2) {
+            route |= 6ULL << 4 * digit++;
+        }
+        route |= (uint64_t)slots[node & 1] << 4 * digit;
+        assert_route(qts, route, node);
+    }
+    qtest_quit(qts);
+}
+
+/* Three modules: port 2 of the second leads to the third's other router. */
+static void test_rack_crossed_link(const void *data)
+{
+    QTestState *qts = qtest_init("-M origin2000-rack -smp 24 -m 768M");
+
+    assert_route(qts, 0x521, 10);
+    assert_route(qts, 0x53, 8);
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -887,6 +940,9 @@ int main(int argc, char **argv)
                         NULL, test_link_reset_software_sequences);
     qtest_add_data_func("/sn0/fabric/warm-reset-resets-the-pair",
                         NULL, test_warm_reset_resets_the_pair);
+    qtest_add_data_func("/sn0/fabric/rack-routes", NULL, test_rack_routes);
+    qtest_add_data_func("/sn0/fabric/rack-crossed-link",
+                        NULL, test_rack_crossed_link);
 
     return g_test_run();
 }

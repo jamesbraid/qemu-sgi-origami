@@ -62,15 +62,18 @@ static Visitor *sgi_visitor(const char *json)
 const SGIMachine *sgi_machine_describe(const SGIMachineEntry *m)
 {
     SGIMachine **machine = &machines[m - sgi_machine_table];
+    SGIMachineSizeList **sizes;
 
     if (!*machine) {
         Visitor *v = sgi_visitor(m->describe);
 
         visit_type_SGIMachine(v, NULL, machine, &error_abort);
         visit_free(v);
-        if (!m->builds) {
-            (*machine)->sizes = sgi_compose_sizes(m->name);
+        sizes = &(*machine)->sizes;
+        while (*sizes) {
+            sizes = &(*sizes)->next;
         }
+        *sizes = sgi_compose_sizes(m->name);
     }
     return *machine;
 }
@@ -443,6 +446,27 @@ static SGIMachineBuild *sgi_build_listed(const SGIMachineEntry *m,
     return NULL;
 }
 
+/* Whether @request takes several of the chassis that @m's own records are. */
+static bool sgi_is_racked(const SGIMachineEntry *m,
+                          const SGIMachineRequest *request)
+{
+    const SGIMachine *machine = sgi_machine_describe(m);
+    unsigned int boards = request->population ?
+        QAPI_LIST_LENGTH(request->population) : request->nodes;
+
+    if (!m->builds || machine->max_modules < 2) {
+        return false;
+    }
+    if (request->modules) {
+        return request->modules->next;
+    }
+    for (const SGIMachineSizeList *s = machine->sizes; s && !boards;
+         s = s->next) {
+        boards = s->value->smp == request->cpus ? s->value->nodes : 0;
+    }
+    return boards > sgi_module_type(m->modules[0])->type->nodes;
+}
+
 /*
  * "1, 2 or 4": the numbers of processors, or of @boards, that @m comes with
  * where the rest of @request is met. NULL if none does.
@@ -466,7 +490,7 @@ static char *sgi_machine_sizes_text(const SGIMachineEntry *m,
         g_autoptr(SGIMachineBuild) build =
             m->builds ? sgi_build_listed(m, &one) : NULL;
 
-        if ((m->builds && !build) ||
+        if ((m->builds && !build && !sgi_is_racked(m, &one)) ||
             (!boards && request->nodes && request->nodes != s->value->nodes)) {
             continue;
         }
@@ -520,7 +544,8 @@ static void sgi_refuse_size(const SGIMachineEntry *m,
                         processor ? " with processor " : "",
                         processor ? processor : "", sizes, what,
                         g_str_equal(sizes, "1") ? "" : "s", part,
-                        m->builds ? "" : ", unless modules= lays it out");
+                        m->builds && sgi_machine_describe(m)->max_modules < 2 ?
+                        "" : ", unless modules= lays it out");
 }
 
 /* The number of a machine's only module. */
@@ -752,9 +777,11 @@ SGIMachineBuild *sgi_machine_build(const char *machine,
     const SGIMachineRequest *request = &fixed;
     unsigned int total, boards;
     SGIMachineBuild *build = NULL;
+    bool composed;
 
+    composed = !m->builds || sgi_is_racked(m, asked);
     /* A fixed machine's module says no more than a population does. */
-    if (m->builds && asked->modules) {
+    if (!composed && asked->modules) {
         const SGIModule *module = asked->modules->value;
 
         if (!sgi_check_only_module(m, asked->modules, problems)) {
@@ -797,8 +824,8 @@ SGIMachineBuild *sgi_machine_build(const char *machine,
         build = sgi_build_default(m, request->processor, request->nodes);
     }
     if (!build) {
-        build = m->builds ? sgi_build_fixed(m, request, problems) :
-                            sgi_build_composed(m, request, problems);
+        build = composed ? sgi_build_composed(m, request, problems) :
+                           sgi_build_fixed(m, request, problems);
     }
     if (build) {
         build->machine = m;
@@ -863,6 +890,15 @@ static void sgi_add_module_stores(GPtrArray *names, const SGIMachineEntry *m,
     }
 }
 
+static void sgi_add_stores(GPtrArray *names, SGIMachineBuild *build)
+{
+    g_autoptr(SGIMachineParts) described = sgi_describe_parts(build);
+
+    for (const SGIStoreList *s = described->stores; s; s = s->next) {
+        g_ptr_array_add(names, g_strdup(s->value->name));
+    }
+}
+
 char **sgi_machine_store_names(const SGIMachineEntry *m)
 {
     g_autoptr(GPtrArray) names = g_ptr_array_new();
@@ -874,13 +910,17 @@ char **sgi_machine_store_names(const SGIMachineEntry *m)
         g_autoptr(SGIMachineBuild) build = sgi_machine_build_record(
             sgi_model_find_topology(*name), &(SGIMachineRequest) { },
             &error_abort);
-        g_autoptr(SGIMachineParts) described = NULL;
 
         build->parts = sgi_build_parts(*name);
-        described = sgi_describe_parts(build);
-        for (const SGIStoreList *s = described->stores; s; s = s->next) {
-            g_ptr_array_add(names, g_strdup(s->value->name));
-        }
+        sgi_add_stores(names, build);
+    }
+    if (m->builds && sgi_machine_describe(m)->max_modules > 1) {
+        /* A second module changes the names of what both have. */
+        g_autoptr(SGIMachineBuild) build = sgi_machine_build_or_error(
+            m->name, &(SGIMachineRequest) {
+                .cpus = sgi_machine_max_cpus(m) }, &error_abort);
+
+        sgi_add_stores(names, build);
     }
     g_ptr_array_add(names, NULL);
     return (char **)g_ptr_array_steal(names, NULL);

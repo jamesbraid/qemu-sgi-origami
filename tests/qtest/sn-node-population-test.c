@@ -467,7 +467,8 @@ static void test_refusals(const void *data)
 {
     /* A count with no row. */
     assert_refused("-M origin2000,nodes=5 -smp 8",
-                   "origin2000-rack takes 1, 2, 3 or 4 node boards, not 5");
+                   "origin2000-rack takes 1, 2, 3, 4, 8, 12, 16 or 32 node "
+                   "boards, not 5");
     assert_refused("-M onyx2-deskside,nodes=3 -smp 4",
                    "onyx2-deskside takes 1 or 2 node boards, not 3");
     assert_refused("-M origin2000,nodes=0", "nodes must be at least 1");

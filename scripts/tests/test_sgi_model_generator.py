@@ -155,9 +155,9 @@ class GeneratorTests(unittest.TestCase):
 
     def test_every_authored_model_layer_has_supported_structure(self):
         layers = sorted((INPUTS / "layers").rglob("*.yaml"))
-        self.assertEqual(len(list(INPUTS.rglob("*.yaml"))), 193)
-        self.assertEqual(len(discover_model_paths(INPUTS)), 50)
-        self.assertEqual(len(layers), 141)
+        self.assertEqual(len(list(INPUTS.rglob("*.yaml"))), 191)
+        self.assertEqual(len(discover_model_paths(INPUTS)), 49)
+        self.assertEqual(len(layers), 140)
 
         for path in layers:
             with self.subTest(path=path.relative_to(INPUTS)):

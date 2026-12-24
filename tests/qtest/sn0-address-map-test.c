@@ -1333,6 +1333,30 @@ static void test_backdoor_entry_widths(const void *data)
     check_backdoor_narrow_fold(qts, BACKDOOR_ECC, 16 * MiB);
 }
 
+/* Above 16 node boards the directory has the six bytes of premium DIMMs. */
+static void test_backdoor_premium_directory(const void *data)
+{
+    static const struct {
+        const char *machine;
+        uint64_t live;
+    } cases[] = {
+        { "-M origin2000-rack -smp 32 -m 1G", 0xffffULL },
+        { "-M origin2000-rack -smp 64 -m 2G", 0xffffffffffffULL },
+    };
+
+    for (unsigned int i = 0; i < G_N_ELEMENTS(cases); i++) {
+        QTestState *own = qtest_init(cases[i].machine);
+
+        qtest_writeq(own, BACKDOOR_DIR, BACKDOOR_PATTERN);
+        g_assert_cmphex(qtest_readq(own, BACKDOOR_DIR), ==,
+                        BACKDOOR_PATTERN & cases[i].live);
+        qtest_writeq(own, BACKDOOR_ECC, BACKDOOR_PATTERN);
+        g_assert_cmphex(qtest_readq(own, BACKDOOR_ECC), ==,
+                        BACKDOOR_PATTERN & 0xffff);
+        qtest_quit(own);
+    }
+}
+
 /*
  * A processor's back-door read is served from the window's storage by the
  * translation fast path, so it never reaches the memory core's access
@@ -2102,6 +2126,8 @@ int main(int argc, char **argv)
                         test_backdoor_entry_widths);
     qtest_add_data_func("sn0/address-map/backdoor-accesses-trace", NULL,
                         test_backdoor_accesses_trace);
+    qtest_add_data_func("sn0/address-map/backdoor-premium-directory",
+                        NULL, test_backdoor_premium_directory);
     qtest_add_data_func("sn0/address-map/backdoor-reads-bypass-dispatch",
                         NULL, test_backdoor_reads_bypass_dispatch);
     for (i = 0; i < G_N_ELEMENTS(machine_rejection_cases); i++) {

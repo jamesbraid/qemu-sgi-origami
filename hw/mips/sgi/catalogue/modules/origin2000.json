@@ -1,7 +1,7 @@
 {
  "type": {
   "name": "origin2000", "description": "an Origin 2000 module: up to four node boards", "nodes": 4,
-  "ports": [],
+  "ports": ["r1-link1", "r1-link2", "r1-link3", "r2-link1", "r2-link2", "r2-link3"],
   "processors": [
    {
     "id": "r10000-180mhz-1mb", "default": true, "cpu-type": "R10000", "clock-hz": 180000000, "cache-mib": 1,
@@ -18,6 +18,6 @@
    }
   ]
  },
- "root": "",
+ "root": "module",
  "records": []
 }
