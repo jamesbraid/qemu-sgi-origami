@@ -1304,8 +1304,10 @@ endif
 
 # Makes AAudioStream_write fail once, to test the output's reconnect.
 if aaudio.found()
+  # tests/tcg reuses the name cc for its cross compilers.
+  libdl = meson.get_compiler('c').find_library('dl')
   aaudio_inject = shared_library('aaudio-inject', 'aaudio-inject.c',
-                                 dependencies: cc.find_library('dl'),
+                                 dependencies: libdl,
                                  build_by_default: false)
 endif
 
