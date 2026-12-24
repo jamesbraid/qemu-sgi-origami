@@ -46,6 +46,7 @@
 #include "hw/mips/sgi/pi-gfx.h"
 #include "hw/misc/sgi-xio-widget.h"
 #include "hw/misc/sgi-odyssey.h"
+#include "hw/misc/sgi-vpro-dm5.h"
 #include "sgi_odyssey.h"
 #include "migration/vmstate.h"
 #include "qapi/error.h"
@@ -1526,6 +1527,10 @@ static void odyssey_realize(DeviceState *dev, Error **errp)
         error_setg(errp, "x-gpu: SGI_GPU=off disables the GPU back end");
         return;
     }
+    if (s->dm5 && s->product && strcmp(s->product, "v12")) {
+        error_setg(errp, "dm5 needs a V12 board, not product=%s", s->product);
+        return;
+    }
     sgi_engine_log_init();
     odyssey_configure(s, &cfg);
     bytes = sgi_odyssey_memory_bytes(&cfg);
@@ -1574,6 +1579,17 @@ static void odyssey_realize(DeviceState *dev, Error **errp)
         return;
     }
     s->engine_version = iris_engine_state_version(s->engine);
+    if (s->dm5) {
+        s->dm5_dev = SGI_VPRO_DM5(qdev_new(TYPE_SGI_VPRO_DM5));
+        object_property_add_child(OBJECT(s), "dm5-box", OBJECT(s->dm5_dev));
+        if (!qdev_realize_and_unref(DEVICE(s->dm5_dev), NULL, errp)) {
+            s->dm5_dev = NULL;
+            return;
+        }
+        sgi_odyssey_set_option_port(s->engine, s->dm5_dev,
+                                    sgi_vpro_dm5_start, sgi_vpro_dm5_send,
+                                    sgi_vpro_dm5_receive, sgi_vpro_dm5_stop);
+    }
     WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
         s->composer = s->gpu_enabled ? NULL :
                       sgi_odyssey_composer_new(s->engine);
@@ -1635,6 +1651,10 @@ static void odyssey_unrealize(DeviceState *dev)
     sgi_gpu_remove_release(&s->release);
     /* Nothing may reach the engine or its host state from here on. */
     odyssey_gpu_release(s);
+    if (s->dm5_dev) {
+        object_unparent(OBJECT(s->dm5_dev));
+        s->dm5_dev = NULL;
+    }
     if (s->bh) {
         qemu_bh_delete(s->bh);
         s->bh = NULL;
@@ -1684,6 +1704,9 @@ static void odyssey_reset_hold(Object *obj, ResetType type)
 
     if (!s->engine) {
         return;
+    }
+    if (s->dm5_dev) {
+        device_cold_reset(DEVICE(s->dm5_dev));
     }
     WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
         ok = sgi_engine_quiesce(s->engine, ODSY_QUIESCE_NS, &err) &&
@@ -2110,6 +2133,8 @@ static const Property odyssey_properties[] = {
     DEFINE_PROP_BOOL("x-posted-fifo", SGIOdysseyState, posted_fifo, true),
     /* The engine runs each store in the call, for tests that need no waits. */
     DEFINE_PROP_BOOL("x-engine-inline", SGIOdysseyState, engine_inline, false),
+    /* The DM5 option on a V12: its video breakout box on the option port. */
+    DEFINE_PROP_BOOL("dm5", SGIOdysseyState, dm5, false),
     DEFINE_PROP_LINK("fabric", SGIOdysseyState, fabric, TYPE_MEMORY_REGION,
                      MemoryRegion *),
 };
