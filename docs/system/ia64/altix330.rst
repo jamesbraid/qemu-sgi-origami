@@ -53,9 +53,9 @@ The module
    * - Madison 1600 MHz processor
      - *approximation*: no source names the 330's clock.
    * - The SHub's revision field reads 3
-     - *approximation*, as on the Altix 350: the revision a SHub 1.2 reports
-       is *unknown*, and 3 keeps every SHub 1 machine on the side of the
-       firmware's revision test that the Altix 350 takes.
+     - *observed* for a SHub 1.2: the nodes of a real Prism, which Linux lists
+       as ``SHub_1.2``, read revision 3. That a 330 has a SHub 1.2 is
+       *inferred*.
    * - Memory, processors and flash are the node's
      - The node is the one :ref:`altix350-sn2-node` describes. That the 330's
        node board has its own flash is *inferred* from the 350's.
