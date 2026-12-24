@@ -56,6 +56,13 @@
 #define SHUB2_IPI_INT_SEND              BIT_ULL(63)
 #define SHUB2_IPI_TYPE_INIT             5
 #define SHUB2_EVENT_IPI_INT             BIT_ULL(28)
+#define SHUB2_EVENT_L1_TO_ASIC          BIT_ULL(32)
+
+/* SH2_LOCAL_INT0_CONFIG to 9 and their enables, one every 0x100. */
+#define SHUB2_LOCAL_INTS                10
+#define SHUB2_LOCAL_INT_CONFIG(n)       (0x10000480ULL + 0x100 * (n))
+#define SHUB2_LOCAL_INT_ENABLE(n)       (0x10000500ULL + 0x100 * (n))
+#define SHUB2_LOCAL_INT_L1_TO_ASIC      BIT_ULL(17)
 
 /* No write is ever pending or failed. */
 #define SHUB2_PIO_WRITES_OK             BIT_ULL(63)
@@ -257,6 +264,15 @@ static const Shub2Row shub2_rows[] = {
 #include "sgi-shub2-regs.c.inc"
 };
 
+/*
+ * SH2_PTC as Linux addresses it: the region id is in offset bits 27:4, and the
+ * word has START in bit 63, the page in 60:12, its log2 size in 7:2 and A in 0.
+ */
+#define SHUB2_PTC               0x70000000ULL
+#define SHUB2_PTC_SIZE          0x10000000ULL
+#define SHUB2_PTC_START         (1ULL << 63)
+#define SHUB2_PTC_VPN           0x1ffffffffffff000ULL
+
 /* First storage slot of each row that has storage. */
 static unsigned shub2_slot_base[ARRAY_SIZE(shub2_rows)];
 
@@ -413,6 +429,8 @@ static uint64_t shub2_rtc_count(SGIShub2State *s)
     return s->rtc_base_count + ns / SHUB2_RTC_PERIOD_NS(s->rtc_ctl);
 }
 
+static void shub2_l1_event(SGIShub2State *s);
+
 /* Present the next eight reply bytes, padded with the frame flag. */
 static void shub2_l1_refill(SGIShub2State *s)
 {
@@ -428,6 +446,7 @@ static void shub2_l1_refill(SGIShub2State *s)
     s->l1_rx_len -= n;
     memmove(s->l1_rx, s->l1_rx + n, s->l1_rx_len);
     s->l1_rx_full = true;
+    shub2_l1_event(s);
 }
 
 static int shub2_l1_can_read(void *opaque)
@@ -508,7 +527,7 @@ bool sgi_shub2_deliver_vector(SGIShub2State *s, unsigned pid, uint8_t vector)
  * Raise a vector, or an INIT, on this node's processor whose id the message
  * names. A message for another node arrives in that node's own window.
  */
-static MemTxResult shub2_ipi(SGIShub2State *s, hwaddr offset, uint64_t msg)
+static MemTxResult shub2_message(SGIShub2State *s, hwaddr offset, uint64_t msg)
 {
     unsigned type = extract64(msg, 0, 3);
     unsigned pid = extract64(msg, 4, 16);
@@ -527,8 +546,37 @@ static MemTxResult shub2_ipi(SGIShub2State *s, hwaddr offset, uint64_t msg)
         return shub2_refuse(offset, 8, true, msg, "interrupt type or vector",
                             MEMTX_ERROR);
     }
-    s->event |= SHUB2_EVENT_IPI_INT;
     return MEMTX_OK;
+}
+
+static MemTxResult shub2_ipi(SGIShub2State *s, hwaddr offset, uint64_t msg)
+{
+    MemTxResult r = shub2_message(s, offset, msg);
+
+    if (r == MEMTX_OK) {
+        s->event |= SHUB2_EVENT_IPI_INT;
+    }
+    return r;
+}
+
+/*
+ * A word from the L1 is ready: latch its event and send the message of each
+ * local interrupt it is mapped to. As on the SHub 1, an event still pending
+ * sends nothing more.
+ */
+static void shub2_l1_event(SGIShub2State *s)
+{
+    if (s->event & SHUB2_EVENT_L1_TO_ASIC) {
+        return;
+    }
+    s->event |= SHUB2_EVENT_L1_TO_ASIC;
+    for (unsigned n = 0; n < SHUB2_LOCAL_INTS; n++) {
+        if (*shub2_word(s, SHUB2_LOCAL_INT_ENABLE(n)) &
+            SHUB2_LOCAL_INT_L1_TO_ASIC) {
+            shub2_message(s, SHUB2_LOCAL_INT_CONFIG(n),
+                          *shub2_word(s, SHUB2_LOCAL_INT_CONFIG(n)));
+        }
+    }
 }
 
 /*
@@ -802,15 +850,45 @@ static MemTxResult shub2_read(void *opaque, hwaddr offset, uint64_t *data,
     return MEMTX_OK;
 }
 
+/* One store purges the page on every processor of this node. */
+static MemTxResult shub2_purge(SGIShub2State *s, hwaddr offset, uint64_t value,
+                               unsigned size)
+{
+    bool purged = false;
+
+    if (size != 8 || (offset & 15) || !(value & SHUB2_PTC_START)) {
+        return shub2_refuse(offset, size, true, value,
+                            "not a purge: 8 bytes with START set",
+                            MEMTX_ERROR);
+    }
+    for (unsigned i = 0; i < ARRAY_SIZE(s->slice_cpu); i++) {
+        if (s->slice_cpu[i]) {
+            ia64_cpu_purge_tc(s->slice_cpu[i], value & SHUB2_PTC_VPN,
+                              extract64(value, 2, 6), extract64(offset, 4, 24),
+                              value & 1);
+            purged = true;
+        }
+    }
+    if (!purged) {
+        qemu_log_mask(LOG_UNIMP, "sgi-shub2: purge reaches no processor: none "
+                      "is linked to this node\n");
+    }
+    return MEMTX_OK;
+}
+
 static MemTxResult shub2_write(void *opaque, hwaddr offset, uint64_t value,
                                unsigned size, MemTxAttrs attrs)
 {
     SGIShub2State *s = opaque;
     const Shub2Row *row = NULL;
     unsigned slot = 0, n = 0;
-    MemTxResult r = shub2_decode(offset, size, true, value, &row, &slot, &n);
+    MemTxResult r;
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
 
+    if (offset - SHUB2_PTC < SHUB2_PTC_SIZE) {
+        return shub2_purge(s, offset, value, size);
+    }
+    r = shub2_decode(offset, size, true, value, &row, &slot, &n);
     if (r != MEMTX_OK) {
         return r;
     }

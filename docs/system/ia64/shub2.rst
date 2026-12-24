@@ -303,7 +303,8 @@ also logs that the 0 is not a known value.
        (``SH2_RTC1_INT_CONFIG`` and ``SH2_RTC1_INT_ENABLE`` are the pair at
        ``0x1000_1480`` and ``0x1000_1500``)
      - Interrupt configuration words and their enables
-     - Plain. No interrupt is raised from them.
+     - Plain. Local interrupts 0 to 9 are raised by a word from the L1 when
+       their enable has bit 17; no other event raises one.
      - the stores a *software expectation*; reset 0 an *approximation*; the
        field layout is *inferred*
    * - ``0x1001_0000`` (``SH2_EVENT_OCCURRED``), ``0x1001_0080``
@@ -311,8 +312,10 @@ also logs that the 0 is not a known value.
      - Pending events and those that came twice. Bits 31 and 32 are the L1
        mailbox's two interrupts, bit 28 the interprocessor interrupt
      - A one written to the first word sets a bit, as on the SHub 1, and an
-       accepted interprocessor interrupt sets bit 28. No other source raises
-       one: the L1 words are polled. The second reads 0 and takes no write.
+       accepted interprocessor interrupt sets bit 28. A word presented by the L1
+       sets bit 32 and, if it was clear, sends the mapped local interrupts:
+       Linux's console takes its input this way. No other source raises one.
+       The second reads 0 and takes no write.
      - *approximation*
    * - ``0x1001_0008`` (``SH2_EVENT_OCCURRED_ALIAS``), ``0x1001_0088``
      - Aliases of the two event words
@@ -435,6 +438,17 @@ the two event offsets above. In the local window:
 The values the firmware writes are not modelled: the registers are storage.
 Offsets below ``0x1_0000``, such as ``0xd8``, are literal offsets and not the
 memory configuration registers at ``0x1_0000`` and above.
+
+Global TLB purge
+~~~~~~~~~~~~~~~~
+
+An 8-byte store to ``SH2_PTC`` purges one page on every processor of the node.
+The region id is in offset bits 27:4 above ``0x7000_0000``, and the data holds
+START in bit 63, the page in 60:12, the log2 page size in 7:2 and the ALAT form
+in bit 0 (*software expectation*: Linux ``sn2_smp.c``; SGI's diagnostic register
+description gives the same data fields). There is no second word, unlike the
+SHub 1. A store without START, of another width or not on a 16-byte step is
+refused, and so is a load (*approximation*). The purge never deadlocks.
 
 Block transfer engines
 ~~~~~~~~~~~~~~~~~~~~~~
@@ -596,8 +610,8 @@ Model limits
   are each an *approximation*. The model's value is stated in
   the table; what the chip returns is *unknown*.
 - **Not modelled.** What the named registers do: the memory and directory
-  configuration, permissions, timeouts and errors. The purge registers are
-  refused. The interrupt pairs are storage and raise nothing. The L1 link
+  configuration, permissions, timeouts and errors.
+  The interrupt pairs raise nothing but the L1 receive interrupt. The L1 link
   has no timing: a word goes out at once and a
   reply word is ready as soon as its bytes arrive.
 - **Properties.** ``chardev``, ``address-mode`` and ``rack-slot`` (the identity
