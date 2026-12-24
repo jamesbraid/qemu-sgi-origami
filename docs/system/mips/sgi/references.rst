@@ -413,6 +413,11 @@ SGI manuals, service documents and papers, cited by document number.
 ``108-0170-001``
    *Origin200/2000 IP27 PROM Technical Reference Manual*. Silicon Graphics. Service doc, cited by page. `<https://techpubs.jurassic.nl/manuals/hdwr/service/108-0170-001.pdf>`__ SHA-256 ``08ad68675afffe7e00327b286c0586624f0b1a1f70878e34d3e1e18de423854e``. Published; may be quoted.
 
+.. _sgi-ref-108-0174-001:
+
+``108-0174-001``
+   *CrayLink Interconnect Addendum*. Silicon Graphics. Service doc, cited by page. `<https://techpubs.jurassic.nl/manuals/hdwr/service/108-0174-001.pdf>`__ SHA-256 ``84f91984ca3be404d65787933d063048424f6c4f4b297086b66f9b0f6390e4a7``. Published; may be quoted.
+
 .. _sgi-ref-108-0175-001:
 
 ``108-0175-001``

@@ -776,6 +776,15 @@ static void describe_sn0_lines(Describe *d)
 
             describe_line(d, SGI_SERIAL_KIND_SYSTEM_CONTROLLER, node, module,
                           6 * node + 2, "elsc-node%u", node);
+            /* The module's own base I/O is on its first node board. */
+            for (unsigned int port = 0; port < 2; port++) {
+                describe_line(d, SGI_SERIAL_KIND_SECOND_PORT, node, module,
+                              6 * node + port, "ioc3-%c-node%u", 'a' + port,
+                              node);
+                describe_line(d, SGI_SERIAL_KIND_RECORD, node, module,
+                              6 * node + port + 4, "ioc3-%c-node%u-record",
+                              'a' + port, node);
+            }
         }
     }
     if (!describe_family(d, "origin200")) {
@@ -895,18 +904,31 @@ static void describe_board_slots(Describe *d)
 {
     SGIModelBoardSlotList **tail = &d->parts->board_slots;
 
-    for (const SGIModelIoBoardList *e = d->t->io_boards; e; e = e->next) {
+    /* The base I/O choice is every module's. */
+    for (const SGIModelIoBoardList *e = d->t->io_boards;
+         e && !d->parts->board_slots; e = e->next) {
         SGIModelIoBoardPreset preset = e->value->preset;
 
         if (!g_strcmp0(e->value->label, "io1") &&
             (preset == SGI_MODEL_IO_BOARD_PRESET_IO6 ||
              preset == SGI_MODEL_IO_BOARD_PRESET_IO6G)) {
-            QAPI_LIST_APPEND(tail, describe_baseio_slot(
-                preset == SGI_MODEL_IO_BOARD_PRESET_IO6));
+            SGIModelBoardSlot *slot = describe_baseio_slot(
+                preset == SGI_MODEL_IO_BOARD_PRESET_IO6);
+
+            slot->at = d->t->modules->next ? NULL :
+                       describe_at(d, e->value->module_index);
+            QAPI_LIST_APPEND(tail, slot);
         }
     }
     for (const SGIModelXioSlotList *e = d->t->xio_slots; e; e = e->next) {
-        QAPI_LIST_APPEND(tail, describe_xio_slot(e->value->label));
+        unsigned int module = SGI_MODEL_NTH(
+            d->t->crossbars, e->value->crossbar_index)->module_index;
+        g_autofree char *name = sgi_model_slot_name(d->t, module,
+                                                    e->value->label);
+        SGIModelBoardSlot *slot = describe_xio_slot(name);
+
+        slot->at = describe_at(d, module);
+        QAPI_LIST_APPEND(tail, slot);
     }
     d->parts->has_board_slots = d->parts->board_slots;
 }

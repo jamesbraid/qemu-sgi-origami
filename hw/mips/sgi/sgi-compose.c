@@ -19,6 +19,10 @@ typedef struct ComposePart {
     const SGIModule *ask;
     const SGIModuleParsed *module;
     const SGIModuleType *type;
+    /* The module type's, or for a whole chassis its machine's own ones. */
+    SGIModelTopology *const *records;
+    /* The one it is built from, once its processor is known. */
+    const SGIModelTopology *record;
     unsigned int rack, unit;
     /* Its place among the parts that share its name. */
     unsigned int ordinal;
@@ -43,6 +47,8 @@ typedef struct Compose {
     unsigned int nodes, routers, crossbars, boards, peers;
     /* The node each crossbar is cabled to, or -1. */
     int *host;
+    /* The machine's own records, NULL-terminated. */
+    SGIModelTopology **own;
     SGIModelTopology *record;
     SGIMachineProblemList **problems;
 } Compose;
@@ -62,6 +68,8 @@ struct Standard {
                   const uint32List *cpus, unsigned int nodes);
     /* The node modules' locations in order, then the others'. */
     const StandardModule modules[16];
+    /* Why it takes no more modules than its max-modules. */
+    const char *limit;
 };
 
 static SGIModuleList ** G_GNUC_PRINTF(5, 6)
@@ -248,7 +256,24 @@ static void place_numbered(SGIModuleList **tail, const Standard *standard,
     }
 }
 
+/* Full modules, numbered from 1. */
+static void place_racks(SGIModuleList **tail, const Standard *standard,
+                        const uint32List *cpus, unsigned int nodes)
+{
+    for (unsigned int i = 0; i < nodes / 4; i++) {
+        tail = compose_add(tail, standard->modules[0].type, &cpus, 4, "%u",
+                           i + 1);
+    }
+}
+
+#define CRAY_ROUTER "SGI joins more through a Cray Router, whose own " \
+                    "cabling has not been found yet"
+#define RACK_SIZES { { 16, 8 }, { 24, 12 }, { 32, 16 }, { 64, 32 } }
+
 static const Standard standards[] = {
+    { "origin2000-rack", RACK_SIZES, place_racks, { { "origin2000" } },
+      CRAY_ROUTER },
+    { "onyx2-rack", RACK_SIZES, place_racks, { { "onyx2" } }, CRAY_ROUTER },
     { "origin3200", { { 8, 2 }, { 4, 2 }, { 6, 2 } }, place_listed,
       { { "c-brick", "001c04" }, { "c-brick", "001c07" },
         { "i-brick", "001i14" } } },
@@ -307,7 +332,8 @@ SGIMachineSizeList *sgi_compose_sizes(const char *machine)
     const Standard *standard = compose_standard(machine);
     SGIMachineSizeList *sizes = NULL, **tail = &sizes;
 
-    for (const SGIMachineSize *s = standard->sizes; s->smp; s++) {
+    for (const SGIMachineSize *s = standard ? standard->sizes : NULL;
+         s && s->smp; s++) {
         QAPI_LIST_APPEND(tail, g_memdup2(s, sizeof(*s)));
     }
     return sizes;
@@ -373,10 +399,18 @@ static bool compose_rack_encodes(unsigned int rack)
                     rack > 100 && rack < 180 && unit <= 4);
 }
 
-/* A node board after a module's first takes the unit above. */
+/* A node board after a brick's first takes the unit above. */
 static unsigned int compose_last_unit(const ComposePart *part)
 {
-    return part->unit + MAX(part->type->nodes, 1) - 1;
+    return part->unit +
+           (part->type->letter ? MAX(part->type->nodes, 1) - 1 : 0);
+}
+
+/* How many node boards @part has: a chassis need not be full. */
+static unsigned int compose_nodes(const ComposePart *part)
+{
+    return part->ask->has_nodes ? QAPI_LIST_LENGTH(part->ask->nodes) :
+                                  part->type->nodes;
 }
 
 static bool compose_locate(Compose *c, ComposePart *part)
@@ -401,7 +435,8 @@ static bool compose_locate(Compose *c, ComposePart *part)
         digits = at + 4;
     }
     if (qemu_strtoui(digits, NULL, 10, &part->unit) || part->unit > 255 ||
-        !part->rack || (letter && (!part->unit || part->unit > L1_LAST_BAY))) {
+        !part->rack || (!part->unit && (letter || !part->module->records[0])) ||
+        (letter && part->unit > L1_LAST_BAY)) {
         sgi_machine_problem(c->problems, SGI_MACHINE_PROBLEM_CODE_MODULE, at,
                             "%s is not a module number", at);
         return false;
@@ -437,10 +472,14 @@ static bool compose_counts(Compose *c, const ComposePart *part)
     const SGIModule *ask = part->ask;
     size_t given = QAPI_LIST_LENGTH(ask->nodes);
 
-    if (ask->has_nodes && given != part->type->nodes) {
+    if (ask->has_nodes &&
+        (part->module->records[0] ? given != part->type->nodes :
+         !given || given > part->type->nodes)) {
         sgi_machine_problem(c->problems, SGI_MACHINE_PROBLEM_CODE_MODULE,
-                            ask->at, "the %s at %s has %u node board%s, "
-                            "not %zu", ask->type, ask->at, part->type->nodes,
+                            ask->at, "the %s at %s has %s%u node board%s, "
+                            "not %zu", ask->type, ask->at,
+                            part->module->records[0] ? "" : "1 to ",
+                            part->type->nodes,
                             part->type->nodes == 1 ? "" : "s", given);
         return false;
     }
@@ -475,6 +514,18 @@ bool sgi_module_numbered(const SGIModuleParsed *module)
     return module->type->nodes || g_str_equal(module->root, "gbrick");
 }
 
+/* The records of @m's own configurations, for a module that is all of one. */
+static SGIModelTopology **compose_own_records(const SGIMachineEntry *m)
+{
+    size_t count = m->builds ? g_strv_length((char **)m->builds) : 0;
+    SGIModelTopology **records = g_new0(SGIModelTopology *, count + 1);
+
+    for (size_t i = 0; i < count; i++) {
+        records[i] = (SGIModelTopology *)sgi_model_find_topology(m->builds[i]);
+    }
+    return records;
+}
+
 static bool compose_parts(Compose *c, const char *machine,
                           const SGIModuleList *modules)
 {
@@ -482,10 +533,21 @@ static bool compose_parts(Compose *c, const char *machine,
     g_autoptr(GHashTable) named = g_hash_table_new(g_str_hash, g_str_equal);
     unsigned int count = QAPI_LIST_LENGTH(modules), pic_bricks = 0, limit;
     unsigned int boards = 0;
+    unsigned int most_modules = sgi_machine_describe(m)->max_modules;
     const char *most = NULL;
     bool ok = true;
 
+    if (most_modules && count > most_modules) {
+        g_autofree char *part = g_strdup_printf("%u", count);
+
+        sgi_machine_problem(c->problems, SGI_MACHINE_PROBLEM_CODE_MODULE,
+                            part, "%s takes at most %u modules, not %u: %s",
+                            machine, most_modules, count,
+                            compose_standard(machine)->limit);
+        return false;
+    }
     c->part = g_new0(ComposePart, MAX(count, 1));
+    c->own = compose_own_records(m);
     for (; modules; modules = modules->next) {
         ComposePart *part = &c->part[c->count];
 
@@ -502,6 +564,8 @@ static bool compose_parts(Compose *c, const char *machine,
             continue;
         }
         part->type = part->module->type;
+        part->records = part->module->records[0] ? part->module->records :
+                                                   c->own;
         if (!compose_locate(c, part) || !compose_counts(c, part)) {
             ok = false;
             continue;
@@ -511,7 +575,7 @@ static bool compose_parts(Compose *c, const char *machine,
         g_hash_table_insert(named, (gpointer)part->module->root,
                             GUINT_TO_POINTER(part->ordinal + 1));
         part->node = c->nodes;
-        c->nodes += part->type->nodes;
+        c->nodes += compose_nodes(part);
         c->count++;
     }
     for (unsigned int i = 0; ok && i < c->count; i++) {
@@ -534,7 +598,7 @@ static bool compose_parts(Compose *c, const char *machine,
         return false;
     }
     limit = c->count && c->part[0].type->letter ? SGI_COMPOSED_MAX_NODES :
-                                                  SGI_COMPOSED_MAX_CHASSIS;
+            SGI_COMPOSED_MAX_CHASSIS * MAX(c->part[0].type->nodes, 1);
     if (!c->nodes || c->nodes > limit) {
         g_autofree char *part = g_strdup_printf("%u", c->nodes);
 
@@ -545,7 +609,7 @@ static bool compose_parts(Compose *c, const char *machine,
     }
     for (unsigned int i = 0; i < c->count; i++) {
         const ComposePart *part = &c->part[i];
-        const SGIModelTopology *record = part->module->records[0];
+        const SGIModelTopology *record = part->records[0];
 
         if (record->routers && c->nodes < 2) {
             sgi_machine_problem(c->problems, SGI_MACHINE_PROBLEM_CODE_MODULE,
@@ -556,7 +620,8 @@ static bool compose_parts(Compose *c, const char *machine,
         }
         if (record->io_assemblies && part->ordinal) {
             most = "one pci-expansion-module";
-        } else if (record->crossbars && record->crossbars->value->kind ==
+        } else if (!part->type->nodes && record->crossbars &&
+                   record->crossbars->value->kind ==
                    SGI_MODEL_CROSSBAR_KIND_PIC && pic_bricks++) {
             most = "one ix-brick or px-brick";
         } else if (g_str_equal(part->type->name, "altix350-router") &&
@@ -1067,6 +1132,55 @@ static bool cable_io(Compose *c, SGICableList ***tail)
     return true;
 }
 
+/*
+ * Origin 2000 modules, two to a rack from the lower one of the first rack up
+ * (108-0174-001, figures 6-24 to 6-35). Link 1 joins a rack's two modules,
+ * link 3 neighbouring racks and link 2 rack pairs, each like router to like;
+ * a third module's link 2 crosses to the second's instead.
+ */
+static bool cable_routers(Compose *c, SGICableList ***tail)
+{
+    static const char *const ports[2][3] = {
+        { "r1-link1", "r1-link2", "r1-link3" },
+        { "r2-link1", "r2-link2", "r2-link3" },
+    };
+    unsigned int count = c->count;
+
+    if (count > 4 && count != 8) {
+        return compose_uncabled(c, "no SGI drawing found has %u modules",
+                                count);
+    }
+    for (unsigned int i = 0; i < count; i++) {
+        if (compose_nodes(&c->part[i]) < 2) {
+            return compose_uncabled(c, "the one at %s has no routers, which "
+                                    "take two node boards",
+                                    c->part[i].ask->at);
+        }
+    }
+    for (unsigned int r = 0; r < 2; r++) {
+        const char *const *port = ports[r];
+
+        for (unsigned int i = 0; i < count; i++) {
+            const ComposePart *part = &c->part[i];
+
+            if (!(i & 1) && i + 1 < count) {
+                compose_join(tail, part, port[0], part + 1, port[0]);
+            }
+            if (!(i & 2) && i + 2 < count) {
+                compose_join(tail, part, port[2], part + 2, port[2]);
+            }
+            if (!(i & 4) && i + 4 < count) {
+                compose_join(tail, part, port[1], part + 4, port[1]);
+            }
+        }
+        if (count == 3) {
+            compose_join(tail, &c->part[1], port[1], &c->part[2],
+                         ports[!r][1]);
+        }
+    }
+    return true;
+}
+
 static SGICableList *compose_cables(Compose *c)
 {
     g_autoptr(SGICableList) cables = NULL;
@@ -1075,6 +1189,7 @@ static SGICableList *compose_cables(Compose *c)
     g_autofree const ComposePart **cx = compose_of_type(c, "cx-brick", &count);
     const char *first = c->part[0].type->name;
     bool ok = g_str_has_prefix(first, "altix350") ? cable_altix350(c, &tail) :
+              !c->part[0].module->records[0] ? cable_routers(c, &tail) :
               !c->part[0].type->letter ? cable_chassis(c, &tail) :
               count ? cable_cx_bricks(c, &tail) : cable_c_bricks(c, &tail);
 
@@ -1083,6 +1198,19 @@ static SGICableList *compose_cables(Compose *c)
 
 /* ---- The record ---- */
 
+/* @record as it is with @part's node boards. */
+static const SGIModelTopology *compose_fitted(const ComposePart *part,
+                                              const SGIModelTopology *record)
+{
+    for (const SGIModelNodePopulationList *r = record->node_populations; r;
+         r = r->next) {
+        if (QAPI_LIST_LENGTH(r->value->nodes) == compose_nodes(part)) {
+            return sgi_model_population_view(record, r->value, &error_abort);
+        }
+    }
+    return record;
+}
+
 /* The module's build record for processor @id, or its first. */
 static const SGIModelTopology *compose_record(Compose *c,
                                               const ComposePart *part,
@@ -1090,24 +1218,24 @@ static const SGIModelTopology *compose_record(Compose *c,
 {
     g_autoptr(GString) ids = g_string_new(NULL);
 
-    for (SGIModelTopology **r = part->module->records; *r; r++) {
+    for (SGIModelTopology *const *r = part->records; *r; r++) {
         const SGIModelProcessorOptionList *o = (*r)->processor_options;
 
         if (!part->type->nodes || !id) {
-            return *r;
+            return compose_fitted(part, *r);
         }
         if (!o) {
             const char *own =
                 (*r)->nodes->value->cpu_slots->value->assembly->id;
 
             if (g_str_equal(own, id)) {
-                return *r;
+                return compose_fitted(part, *r);
             }
             g_string_append_printf(ids, "%s%s", ids->len ? ", " : "", own);
         }
         for (; o; o = o->next) {
             if (g_str_equal(o->value->assembly->id, id)) {
-                return *r;
+                return compose_fitted(part, *r);
             }
             g_string_append_printf(ids, "%s%s", ids->len ? ", " : "",
                                    o->value->assembly->id);
@@ -1119,29 +1247,61 @@ static const SGIModelTopology *compose_record(Compose *c,
     return NULL;
 }
 
-/* "@-l1" of the part named c0 is "c0-l1". */
+/*
+ * "@-l1" of the part named c0 is "c0-l1", and "router-1" of the whole
+ * chassis module0 is "module0-router-1".
+ */
 static void compose_rename(char **id, const ComposePart *part)
 {
-    if (*id && **id == '@') {
-        char *name = g_strconcat(part->name, *id + 1, NULL);
+    if (*id && (**id == '@' || !part->module->records[0])) {
+        char *name = **id == '@' ? g_strconcat(part->name, *id + 1, NULL) :
+                     g_strdup_printf("%s-%s", part->name, *id);
 
         g_free(*id);
         *id = name;
     }
 }
 
-/* How far apart two like modules number their boards' parts. */
+/* A chassis' XIO slots have the same labels in every module. */
+static void compose_relabel(char **label, const ComposePart *part)
+{
+    if (part->module->records[0]) {
+        compose_rename(label, part);
+    }
+}
+
+/* The name sgi_model_slot_name() gives slot @name in topology @module. */
+static void compose_place(char **name, const ComposePart *part,
+                          unsigned int module)
+{
+    if (**name == '@') {
+        compose_rename(name, part);
+    } else if (!part->module->records[0] && g_str_has_prefix(*name, "io")) {
+        char *own = g_strdup_printf("m%u-%s", module, *name);
+
+        g_free(*name);
+        *name = own;
+    }
+}
+
+/*
+ * How far apart two like modules number their boards' parts. A serial's low
+ * byte is the number, and the one above it the kind of part.
+ */
 static uint64_t compose_serial_step(const SGIModelTopology *record)
 {
-    uint64_t low = UINT64_MAX, high = 0;
+    uint64_t most = 0;
 
-    for (const SGIModelIoBoardList *b = record->io_boards; b; b = b->next) {
-        if (b->value->has_serial) {
-            low = MIN(low, b->value->serial);
-            high = MAX(high, b->value->serial);
+    for (const SGIModelIoBoardList *a = record->io_boards; a; a = a->next) {
+        for (const SGIModelIoBoardList *b = a->next; b; b = b->next) {
+            uint64_t one = a->value->serial, two = b->value->serial;
+
+            if (one >> 8 == two >> 8) {
+                most = MAX(most, MAX(one, two) - MIN(one, two));
+            }
         }
     }
-    return high > low ? (high - low) * 2 : 1;
+    return most ? most * 2 : 1;
 }
 
 static void compose_add_nodes(Compose *c, const ComposePart *part,
@@ -1161,7 +1321,7 @@ static void compose_add_nodes(Compose *c, const ComposePart *part,
         node->module_index = module;
         node->slave_role = index != 0;
         if (node->identity) {
-            node->identity->serial += index;
+            node->identity->serial += part->node;
         }
         if (!cpus) {
             node->has_role = true;
@@ -1230,9 +1390,11 @@ static void compose_add_part(Compose *c, ComposePart *part,
             m->rack = part->rack;
         }
         /* An Origin 200 has no module number. */
-        if (t->generation != SGI_MODEL_GENERATION_SN0) {
+        if (m->initial_module_number) {
             m->initial_module_number = part->unit;
         }
+        m->identity_serial += m->has_identity_serial ? part->ordinal : 0;
+        m->midplane_serial += m->has_midplane_serial ? part->ordinal : 0;
         m->controller_index += m->controller_index >= 0 ? controller : 0;
         for (uint32List *n = m->nodes; n; n = n->next) {
             n->value += part->node;
@@ -1244,6 +1406,7 @@ static void compose_add_part(Compose *c, ComposePart *part,
     for (SGIModelRouterList *e = own->routers; e; e = e->next) {
         compose_rename(&e->value->id, part);
         e->value->module_index = module;
+        e->value->serial += part->router;
         c->routers++;
     }
     for (SGIModelCrossbarList *e = own->crossbars; e; e = e->next) {
@@ -1256,10 +1419,10 @@ static void compose_add_part(Compose *c, ComposePart *part,
 
         if (a->crossbar_index >= 0) {
             a->crossbar_index += part->crossbar;
-            a->node_index = c->host[a->crossbar_index];
-        } else {
-            a->node_index += part->node;
         }
+        /* A brick's crossbar is another brick's node board's. */
+        a->node_index = part->type->letter && a->crossbar_index >= 0 ?
+                        c->host[a->crossbar_index] : a->node_index + part->node;
     }
     for (SGIModelPciHostBridgeList *e = own->pci_host_bridges; e;
          e = e->next) {
@@ -1268,15 +1431,17 @@ static void compose_add_part(Compose *c, ComposePart *part,
     }
     for (SGIModelXioSlotList *e = own->xio_slots; e; e = e->next) {
         compose_rename(&e->value->id, part);
-        compose_rename(&e->value->label, part);
+        compose_relabel(&e->value->label, part);
         e->value->crossbar_index += part->crossbar;
-        e->value->controlling_node = c->host[e->value->crossbar_index];
+        e->value->controlling_node = part->type->letter ?
+            c->host[e->value->crossbar_index] :
+            e->value->controlling_node + part->node;
     }
     for (SGIModelIoBoardList *e = own->io_boards; e; e = e->next) {
         SGIModelIoBoard *b = e->value;
 
         compose_rename(&b->id, part);
-        compose_rename(&b->label, part);
+        compose_relabel(&b->label, part);
         b->module_index += module;
         b->attachment += b->has_attachment ? attachment : 0;
         b->pci_host_index += b->has_pci_host_index ? bridge : 0;
@@ -1321,18 +1486,22 @@ static void compose_add_part(Compose *c, ComposePart *part,
                 part->crossbar : part->board;
         }
     }
-    if (own->graphics && t->graphics && !part->type->letter) {
+    if (own->graphics && t->graphics && !part->type->letter &&
+        !g_str_has_prefix(own->graphics->slots->value->name, "io")) {
         /* The slots are on the PCI bus of the first module only. */
         g_clear_pointer(&own->graphics, qapi_free_SGIModelGraphics);
     }
     if (own->graphics) {
         for (SGIModelGraphicsSlotList *e = own->graphics->slots; e;
              e = e->next) {
-            compose_rename(&e->value->name, part);
+            compose_place(&e->value->name, part, module);
             e->value->at = g_strdup(part->ask->at);
             for (SGIModelGraphicsPropertyList *p = e->value->placement; p;
                  p = p->next) {
-                compose_rename(&p->value->value, part);
+                compose_place(&p->value->value, part, module);
+            }
+            if (e->value->requires_board) {
+                compose_place(&e->value->requires_board->slot, part, module);
             }
             /* The machine fits one pipe of its own. */
             if (t->graphics) {
@@ -1407,6 +1576,18 @@ static bool compose_port(Compose *c, const char *text, ComposePort *port)
     }
     port->index = number;
     switch (*name) {
+    case 'r':
+        /* Port 2 of the second router is "r2-link2". */
+        port->index = name[1] - '1';
+        port->kind = PORT_ROUTER;
+        qemu_strtoui(strrchr(name, 'k') + 1, NULL, 10, &port->port);
+        if (port->index >= QAPI_LIST_LENGTH(port->part->record->routers)) {
+            sgi_machine_problem(c->problems, SGI_MACHINE_PROBLEM_CODE_CABLE,
+                                text, "the %s at %s needs a second node board "
+                                "to have routers", port->part->type->name, at);
+            return false;
+        }
+        break;
     case 'l':
         port->kind = port->part->type->nodes ? PORT_NODE : PORT_PEER;
         port->index = 0;
@@ -1438,7 +1619,7 @@ static bool compose_router_takes(const ComposePart *router,
 {
     return kind == PORT_PEER ? port >= 2 && port <= 5 :
            sgi_model_router_takes_node(
-               router->module->records[0]->routers->value, port);
+               router->records[0]->routers->value, port);
 }
 
 /* Whether router port @port takes the cable @name from @end. */
@@ -1472,7 +1653,7 @@ static bool compose_check_router_port(Compose *c, const ComposePort *port,
 /* A brick of PIC bridges has no crossbar for a graphics pipe. */
 static bool compose_hosts_pipe(const ComposePort *port)
 {
-    return SGI_MODEL_NTH(port->part->module->records[0]->crossbars,
+    return SGI_MODEL_NTH(port->part->records[0]->crossbars,
                          port->index)->kind != SGI_MODEL_CROSSBAR_KIND_PIC;
 }
 
@@ -1530,6 +1711,15 @@ static bool compose_check_cable(Compose *c, const SGICable *cable,
     return true;
 }
 
+/* What a cable calls the part at @end: a chassis has two routers. */
+static char *compose_end_name(const ComposePort *end)
+{
+    return end->kind == PORT_ROUTER && end->part->type->nodes &&
+           !end->part->module->records[0] ?
+           g_strdup_printf("%s-r%u", end->part->name, end->index + 1) :
+           g_strdup(end->part->name);
+}
+
 static void compose_network_cable(Compose *c, const ComposePort *end)
 {
     static const SGIModelLinkEndKind kinds[] = {
@@ -1539,10 +1729,11 @@ static void compose_network_cable(Compose *c, const ComposePort *end)
     };
     SGIModelCable *cable = g_new0(SGIModelCable, 1);
     SGIModelLinkEndList **tail = &cable->ends;
+    g_autofree char *from = compose_end_name(&end[0]);
+    g_autofree char *to = compose_end_name(&end[1]);
 
     cable->kind = SGI_MODEL_CABLE_KIND_CABLE;
-    cable->name = g_strdup_printf("%s-%u-%s-%u-cable", end[0].part->name,
-                                  end[0].port, end[1].part->name,
+    cable->name = g_strdup_printf("%s-%u-%s-%u-cable", from, end[0].port, to,
                                   end[1].port);
     for (unsigned int side = 0; side < 2; side++) {
         const ComposePart *part = end[side].part;
@@ -1550,7 +1741,8 @@ static void compose_network_cable(Compose *c, const ComposePort *end)
 
         own->kind = kinds[end[side].kind];
         own->index = end[side].kind == PORT_NODE ? part->node :
-                     end[side].kind == PORT_ROUTER ? part->router : part->peer;
+                     end[side].kind == PORT_ROUTER ?
+                     part->router + end[side].index : part->peer;
         own->port = end[side].port;
         QAPI_LIST_APPEND(tail, own);
     }
@@ -1675,7 +1867,7 @@ static void compose_population(Compose *c)
         const ComposePart *part = &c->part[p];
         const uint32List *given = part->ask->nodes;
 
-        for (unsigned int n = 0; n < part->type->nodes; n++) {
+        for (unsigned int n = 0; n < compose_nodes(part); n++) {
             QAPI_LIST_APPEND(node, part->node + n);
             QAPI_LIST_APPEND(count, given ? given->value :
                              compose_cpus(part)->value);
@@ -1725,20 +1917,21 @@ static SGIModelTopology *compose_start(const char *machine,
     head->io_boards = NULL;
     head->controllers = NULL;
     head->graphics = NULL;
+    head->node_populations = NULL;
     record = QAPI_CLONE(SGIModelTopology, head);
     return record;
 }
 
 /* Every node board, router and network device is on one network. */
-static bool compose_check_joined(Compose *c, const SGIModelTopology **records,
-                                 const ComposePort *ends, unsigned int count)
+static bool compose_check_joined(Compose *c, const ComposePort *ends,
+                                 unsigned int count)
 {
     g_autofree bool *joined = g_new0(bool, c->count);
     bool first = true, more = true;
 
     for (unsigned int i = 0; i < c->count; i++) {
-        bool network = records[i]->nodes || records[i]->routers ||
-                       records[i]->io_peers;
+        const SGIModelTopology *record = c->part[i].record;
+        bool network = record->nodes || record->routers || record->io_peers;
 
         joined[i] = !network || first;
         first &= !network;
@@ -1771,8 +1964,6 @@ static bool compose_link_parts(Compose *c, const char *machine,
                                const SGICableList *cables,
                                const char *processor)
 {
-    g_autofree const SGIModelTopology **records =
-        g_new0(const SGIModelTopology *, c->count);
     g_autofree ComposePort *ends = g_new0(ComposePort,
                                           2 * QAPI_LIST_LENGTH(cables) + 1);
     g_autoptr(GHashTable) used = g_hash_table_new(g_str_hash, g_str_equal);
@@ -1782,18 +1973,18 @@ static bool compose_link_parts(Compose *c, const char *machine,
 
     for (unsigned int i = 0; i < c->count; i++) {
         c->part[i].crossbar = crossbar;
-        records[i] = compose_record(c, &c->part[i], processor);
-        if (!records[i]) {
+        c->part[i].record = compose_record(c, &c->part[i], processor);
+        if (!c->part[i].record) {
             return false;
         }
-        crossbar += QAPI_LIST_LENGTH(records[i]->crossbars);
+        crossbar += QAPI_LIST_LENGTH(c->part[i].record->crossbars);
         if (!first && c->part[i].type->nodes) {
-            first = records[i];
+            first = c->part[i].record;
         }
     }
     c->host = g_new(int, MAX(crossbar, 1));
     for (unsigned int i = 0; i < c->count; i++) {
-        size_t own = QAPI_LIST_LENGTH(records[i]->crossbars);
+        size_t own = QAPI_LIST_LENGTH(c->part[i].record->crossbars);
 
         /* A chassis's own node board drives the crossbars inside it. */
         for (unsigned int x = 0; x < own; x++) {
@@ -1812,7 +2003,7 @@ static bool compose_link_parts(Compose *c, const char *machine,
         }
     }
     for (unsigned int i = 0; ok && i < c->count; i++) {
-        size_t own = QAPI_LIST_LENGTH(records[i]->crossbars);
+        size_t own = QAPI_LIST_LENGTH(c->part[i].record->crossbars);
 
         for (unsigned int x = 0; x < own; x++) {
             if (c->host[c->part[i].crossbar + x] < 0) {
@@ -1844,12 +2035,12 @@ static bool compose_link_parts(Compose *c, const char *machine,
     if (!ok) {
         return false;
     }
-    if (!compose_check_joined(c, records, ends, count)) {
+    if (!compose_check_joined(c, ends, count)) {
         return false;
     }
     c->record = compose_start(machine, first);
     for (unsigned int i = 0; i < c->count; i++) {
-        compose_add_part(c, &c->part[i], records[i],
+        compose_add_part(c, &c->part[i], c->part[i].record,
                          c->nodes <= COMPOSE_SMALL_NODES);
     }
     for (unsigned int i = 0; i < count; i++) {
@@ -1921,6 +2112,7 @@ SGIModelTopology *sgi_compose(const char *machine, const char *processor,
         g_free(c.part[i].name);
     }
     g_free(c.part);
+    g_free(c.own);
     g_free(c.host);
     if (!ok) {
         qapi_free_SGIModelTopology(c.record);

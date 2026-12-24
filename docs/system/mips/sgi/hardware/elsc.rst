@@ -112,6 +112,10 @@ one controller per module.
      - ``origin2000``
      - four, one per node
      - controller ``0x08``; NVRAM ``0x50``-``0x57``; UST control ``0x20``
+   * - ``origin2000`` and Onyx2, several modules
+     - ``origin2000`` in each module
+     - four per module, each module on its own bus
+     - as above, on each bus
 
 The controller answers at seven-bit address ``0x08``, where the IP27
 PROM 6.156 addresses it, a *software expectation*; no SGI document states

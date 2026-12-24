@@ -136,9 +136,8 @@ Onyx2 is Origin 2000 silicon: :ref:`sgi-onyx2` describes what differs.
 
 The default populations are model choices (*approximation*): the
 catalogue's Origin 2000 and Onyx2 rows are selected installations, not
-captured inventories. ``origin2000-two-module-xpress`` describes a
-two-module rack and its Xpress links as a reference configuration the
-emulator does not build (:ref:`sgi-sn-family-origin2000-xpress`).
+captured inventories. A rack also comes in sizes of several modules
+(:ref:`sgi-sn-family-origin2000-xpress`).
 
 .. _sgi-ip27-sizes:
 
@@ -169,15 +168,19 @@ of boards decides which Routers and cables exist and which XIO slots work.
      - 1 to 4
      - none for one node, two Standard Routers from two
      - 1 or 2
+   * - ``origin2000-rack``, two, three, four or eight modules
+     - 8, 12, 16 or 32
+     - two Standard Routers a module (:ref:`sgi-sn-family-origin2000-xpress`)
+     - 2
    * - ``origin2000-deskside``
      - 1 to 4
      - none for one node, a Null Router for two, two Standard Routers
        for three or four
      - 1 or 2
-   * - ``onyx2-rack``
-     - 1 to 4
+   * - ``onyx2-rack``, one module or several
+     - 1 to 4, 8, 12, 16 or 32
      - as ``origin2000-rack``
-     - 1 or 2
+     - as ``origin2000-rack``
    * - ``onyx2-deskside``
      - 1 or 2
      - none for one node, the midplane's Null Router for two
@@ -366,7 +369,11 @@ MiB.
 
 The directory DIMM slots take the optional premium directory memory, which
 widens a directory entry from 16 to 48 bits (*established*,
-:src:`007-3410-001 p. 15`). The node's ``premium-directory`` property fits it.
+:src:`007-3410-001 p. 15`) and is required above 16 node boards
+(*established*, :src:`007-3456-003 p. 27`). The model fits it in a machine of
+more than 16 and in no other. Without it the stock PROM stops such a machine
+with "This configuration requires all nodes to have premium DIMMS"
+(*software expectation*, :src:`ip27-prom-6.156`).
 
 Bank 0 stays at 128 MiB (256 MiB with a faster Origin 200 module)
 whenever the other banks can hold the rest: 1664 MiB on an Origin 200 is
@@ -686,15 +693,15 @@ Module management bus
 Module number
 ~~~~~~~~~~~~~
 
-Each module is assigned a unique module number from 1 to 255; 0 means
-none has been assigned. IRIX names devices by module number. The number
-is stored in MSC NVRAM, and a backup copy in each node card's PROM log,
-from which it is voted if the NVRAM is inaccessible (*established*,
-:src:`108-0170-001 p. 1-4`). :ref:`sgi-elsc-nvram` gives the controller
-block's layout and how a store with no backing file is seeded. The
-model numbers its one module 1, a selected installation rather than a
-reset default (*approximation*). With 0 the stock PROM votes a number
-and resets once more before it settles (*software expectation*,
+Each module is assigned a unique module number from 1 to 255; 0 means none
+has been assigned. IRIX names devices by module number. The number is stored
+in MSC NVRAM, and a backup copy in each node card's PROM log, from which it
+is voted if the NVRAM is inaccessible (*established*,
+:src:`108-0170-001 p. 1-4`). :ref:`sgi-elsc-nvram` gives the controller block's layout and how a
+store with no backing file is seeded. The model numbers a machine's modules
+from 1 unless ``modules`` numbers them, a selected installation rather than a
+reset default (*approximation*). With 0 the stock PROM votes a number and
+resets once more before it settles (*software expectation*,
 :src:`ip27-prom-6.156`).
 
 The per-node PROM logs are separate storage from the shared NVRAM and
@@ -742,9 +749,8 @@ module is module 0, which the catalogue calls module 1. The module's catalogue
 serial is not used. A machine with more than ten modules is refused, as the
 digit cannot name an eleventh. The FLEXlm host id folds the serial's low
 nibbles, ``d5100420`` for the first module here; IRIX prints one id per module
-on a real Origin 2000, and the machine's ``hostids`` lists one per module (the
-catalogue has no Origin 2000 or Onyx2 of more than one module, so the list
-holds one id). The four-node module's midplane record is ``8P12_MPLN``, part
+on a real Origin 2000, and the machine's ``hostids`` lists one per module. The
+four-node module's midplane record is ``8P12_MPLN``, part
 030-0762-006 revision H (*approximation*: the rack inventories of
 :src:`nekonomicon-16285` print this part at revision K); which midplane an
 IP27-era module carried is *unknown*. Its barcode and both ROM serials are
@@ -930,18 +936,39 @@ Both run with a 128 MiB and a 512 MiB bank 0.
 
 .. _sgi-sn-family-origin2000-xpress:
 
-Two-module racks and Xpress links
----------------------------------
+Racks of several modules
+------------------------
 
-A rack holds two modules. Within and between modules, Link 1 runs
-vertically between the upper and lower Routers of the same letter, and
-Link 2 is the Xpress link, which must cross. Xpress links are only used
-in systems of 16 or 32 processors (*established*,
-:src:`007-3439-002 p. 59`). No source cited here draws the full
-cable-by-cable wiring, and which SGI document does is *unknown*. The
-``origin2000-two-module-xpress`` layer records the link rule as a
-reference configuration. No machine builds it, and its fitted memory is
-a model choice (*approximation*).
+A rack holds two modules, and each Router has three ports for cables, Link 1
+to Link 3 from the top. SGI draws the cables of systems of 16, 24, 32 and 64
+processors (*established*, :src:`108-0174-001 pp. 6-39 to 6-50`), and the
+standard machines of two, three, four and eight modules follow the drawings.
+With the modules numbered from the lower one of the first rack up, cables run
+between Routers of the same letter:
+
+- Link 1 joins the two modules of a rack.
+- Link 3 joins the first rack to the second, and the third to the fourth.
+- Link 2 joins the first pair of racks to the second pair. In a system of
+  three modules it joins the upper module of the first rack to the one in the
+  second, and there R1 goes to R2.
+
+Link 2 is otherwise free for Xpress links, a second path between modules that
+must cross from R1 to R2. They are an option for 16 and 32 processors
+(*established*, :src:`108-0174-001 pp. 6-41 to 6-48`), which the standard
+machines leave out. This is two modules with them::
+
+  -M origin2000-rack,\
+     modules.0.type=origin2000,modules.0.at=1,\
+     modules.1.type=origin2000,modules.1.at=2,\
+     cables.0.ends.0=1/r1-link1,cables.0.ends.1=2/r1-link1,\
+     cables.1.ends.0=1/r2-link1,cables.1.ends.1=2/r2-link1,\
+     cables.2.ends.0=1/r1-link2,cables.2.ends.1=2/r2-link2,\
+     cables.3.ends.0=1/r2-link2,cables.3.ends.1=2/r1-link2 -smp 16
+
+SGI's drawings have none for five, six or seven modules, so these need
+``cables``. Eight modules is the limit: larger systems join their racks
+through a Cray Router chassis (*established*, :src:`108-0155-003 p. 2-5`),
+which is not modelled.
 
 .. _sgi-onyx2:
 

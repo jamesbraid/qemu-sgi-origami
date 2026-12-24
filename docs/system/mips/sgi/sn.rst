@@ -227,11 +227,12 @@ disk image, the same as on real hardware.
 Building a machine from modules
 ===============================
 
-The Origin 200, Origin 300 and Origin 3000 family, and the Altix 350, are
-assembled from bricks or chassis and the cables between them. A standard
-size is a short way to ask for such a list. ``modules`` gives another one, to
-fit an extra I/O brick, a partly filled rack or other cabling. This is an
-Origin 3400 of a full C-brick and a half-filled one::
+The Origin 200, Origin 300 and Origin 3000 family, the Origin 2000 and Onyx2
+racks, and the Altix 350, are assembled from bricks or chassis and the cables
+between them. A standard size is a short way to ask for such a list.
+``modules`` gives another one, to fit an extra I/O brick, a partly filled rack
+or other cabling. This is an Origin 3400 of a full C-brick and a half-filled
+one::
 
   -M origin3400,\
      modules.0.type=c-brick,modules.0.at=001c04,\
@@ -287,6 +288,9 @@ each a module's location and a port of it, and replaces the standard ones::
      - ``pipe0``, ``pipe1``, both of which are cabled
    * - ``origin200-module``, ``origin300-module``, ``pci-expansion-module``
      - ``link``
+   * - ``origin2000``, ``onyx2``
+     - ``r1-link1`` to ``r1-link3`` and ``r2-link1`` to ``r2-link3``, the
+       external links of its two Routers
    * - ``numalink-module``
      - ``1`` to ``8``; an expansion module goes on ``2`` to ``5``
    * - ``altix350-module``
@@ -299,9 +303,15 @@ cable that is wrong. These are not modelled, and it says so: C-bricks and
 Cx-bricks in one machine, and more than one IX-brick or PX-brick, Origin 300
 expansion module, or two Altix 350 routers.
 
-The Origin 2000, Onyx2, Origin 350, Onyx 350, Onyx4 and Tezro are modelled as
-one module, though several of the real ones can be cabled together. ``modules``
-takes that one, with ``1`` for its place, and refuses a second.
+An Origin 2000 or Onyx2 rack takes up to eight modules
+(:ref:`sgi-sn-family-origin2000-xpress`). With more than one, a slot's name
+starts with its module, counted from ``m0`` in the order they are listed:
+``m1-io5`` is slot ``io5`` of the second.
+
+The Origin 2000 and Onyx2 desksides are one module. The Origin 350, Onyx 350,
+Onyx4 and Tezro are modelled as one, though several of the real ones can be
+cabled together. ``modules`` takes that one, with ``1`` for its place, and
+refuses a second.
 
 .. _sgi-sn-graphics-pipes:
 

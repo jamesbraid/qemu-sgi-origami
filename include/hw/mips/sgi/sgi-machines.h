@@ -143,6 +143,13 @@ const SGIProcessor *sgi_machine_processor(const SGIMachineEntry *m,
 /* Whether a node board of @processor's takes @mib of memory. */
 bool sgi_processor_takes_memory(const SGIProcessor *processor, uint64_t mib);
 
+/*
+ * What a launch calls the board or XIO slot @label of module @module: its IRIX
+ * name (io5), or m<module>-io5 where another module has one of the same name.
+ */
+char *sgi_model_slot_name(const SGIModelTopology *t, unsigned int module,
+                          const char *label);
+
 /* Memory the record gives @node, in MiB. */
 uint64_t sgi_model_node_mib(const SGIModelNode *node);
 

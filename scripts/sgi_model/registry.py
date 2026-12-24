@@ -38,8 +38,9 @@ MACHINES = {
         "builds": ["origin2000-deskside"], "modules": ["origin2000"]},
     "origin2000-rack": {
         "family": "origin2000",
-        "description": "SGI Origin 2000 rack module (IP27)",
-        "builds": ["origin2000-rack"], "modules": ["origin2000"]},
+        "description": "SGI Origin 2000 rack (IP27)",
+        "builds": ["origin2000-rack"], "modules": ["origin2000"],
+        "max-modules": 8},
     "onyx2-deskside": {
         "family": "onyx2", "description": "SGI Onyx2 deskside (IP27), one "
                                           "InfiniteReality pipe",
@@ -47,7 +48,8 @@ MACHINES = {
     "onyx2-rack": {
         "family": "onyx2", "description": "SGI Onyx2 rack (IP27), one "
                                           "InfiniteReality pipe",
-        "builds": ["onyx2-rack"], "modules": ["onyx2"]},
+        "builds": ["onyx2-rack"], "modules": ["onyx2"],
+        "max-modules": 8},
     "origin300": {
         "family": "origin300", "description": "SGI Origin 300 (IP45)",
         "nodes-from": ["origin300-two-chassis"], "cpus": [4, 2],

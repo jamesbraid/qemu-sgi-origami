@@ -2295,24 +2295,11 @@ static uint32_t sgi_machine_xio_slot_module(const SGIModelTopology *t,
     return crossbars[slot->crossbar_index]->module_index;
 }
 
-/*
- * An XIO slot's name, unique within the machine: its IRIX label (io5),
- * or m<module>-io5 where another module has a slot of the same label.
- */
 static char *sgi_machine_xio_slot_name(const SGIModelTopology *t,
                                        const SGIModelXioSlot *slot)
 {
-    const SGIModelXioSlotList *entry;
-    uint32_t module = sgi_machine_xio_slot_module(t, slot);
-
-    for (entry = t->xio_slots; entry; entry = entry->next) {
-        if (entry->value != slot &&
-            g_str_equal(entry->value->label, slot->label) &&
-            sgi_machine_xio_slot_module(t, entry->value) != module) {
-            return g_strdup_printf("m%u-%s", module, slot->label);
-        }
-    }
-    return g_strdup(slot->label);
+    return sgi_model_slot_name(t, sgi_machine_xio_slot_module(t, slot),
+                               slot->label);
 }
 
 static void sgi_machine_build_crossbars(SGIMachineState *s,
@@ -2402,31 +2389,11 @@ static char *sgi_machine_xio_board_name(const SGIModelTopology *t,
                                         const SGIModelIoBoard *record,
                                         unsigned int board_index)
 {
-    const SGIModelIoBoardList *board;
-    const SGIModelXioSlotList *slot;
-
     if (!record->label) {
         return g_strdup_printf("io-board%u", board_index);
     }
-    for (board = t->io_boards; board; board = board->next) {
-        if (board->value != record && board->value->label &&
-            g_str_equal(board->value->label, record->label) &&
-            board->value->module_index != record->module_index) {
-            return g_strdelimit(g_strdup_printf("m%u-%s",
-                                               record->module_index,
-                                               record->label), " ", '-');
-        }
-    }
-    for (slot = t->xio_slots; slot; slot = slot->next) {
-        if (g_str_equal(slot->value->label, record->label) &&
-            sgi_machine_xio_slot_module(t, slot->value) !=
-            record->module_index) {
-            return g_strdelimit(g_strdup_printf("m%u-%s",
-                                               record->module_index,
-                                               record->label), " ", '-');
-        }
-    }
-    return g_strdelimit(g_strdup(record->label), " ", '-');
+    return g_strdelimit(sgi_model_slot_name(t, record->module_index,
+                                            record->label), " ", '-');
 }
 
 /*
@@ -3094,7 +3061,8 @@ static char *sgi_machine_pipe_record_slot(SGIMachineState *s,
         return g_strdup(record->id);
     }
     if (attachment->crossbar_index >= 0) {
-        return g_strdup(record->label);
+        return sgi_model_slot_name(sgi_machine_topology(MACHINE(s)),
+                                   record->module_index, record->label);
     }
     return g_strdup_printf("widget-%u", attachment->widget);
 }
@@ -5825,6 +5793,7 @@ static bool sgi_machine_build_controllers(SGIMachineState *s,
         const SGIModelController *controller = controllers[controller_index];
         const SGIModelModule *module = NULL;
         g_autofree unsigned int *module_nodes = NULL;
+        g_autofree char *name = NULL;
         size_t module_node_count, i;
         DeviceState *dev;
         Chardev *aux;
@@ -5857,8 +5826,10 @@ static bool sgi_machine_build_controllers(SGIMachineState *s,
         }
 
         dev = qdev_new(TYPE_SGI_SN0_MODULE_MANAGEMENT);
-        object_property_add_child(OBJECT(s), "module-management",
-                                  OBJECT(dev));
+        name = controller_index ?
+            g_strdup_printf("module-management%zu", controller_index) :
+            g_strdup("module-management");
+        object_property_add_child(OBJECT(s), name, OBJECT(dev));
         qdev_prop_set_uint8(dev, "module-number",
                             module->initial_module_number);
         if (sgi_machine_module_nvram_node(s, t, module)) {
@@ -8640,6 +8611,8 @@ static bool sgi_machine_realize(MachineState *machine, Error **errp)
         object_unref(node);
         if (kind == SGI_MODEL_ASIC_KIND_HUB) {
             s->nodes[node_index] = SN0_NODE(node);
+            /* SGI requires premium directory DIMMs above 16 node boards. */
+            s->nodes[node_index]->premium_directory = node_count > 16;
         } else {
             s->bedrock_nodes[node_index] = DEVICE(node);
         }
@@ -9794,7 +9767,8 @@ static char *sgi_machine_slot_needs_node(MachineState *machine,
 {
     const SGIModelTopology *t = sgi_machine_topology(machine);
     /* A machine assembled from modules has no record with more slots. */
-    const SGIModelTopology *chassis = sgi_model_find_topology(t->name);
+    const SGIModelTopology *chassis = t->modules->next ? NULL :
+        sgi_model_find_topology(t->name);
     const SGIModelNodePopulationList *row;
     const SGIModelNodePopulation *smallest = NULL;
     const SGIModelXioSlotList *slot;

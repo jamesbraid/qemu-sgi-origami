@@ -92,7 +92,8 @@ def describe_machine(name: str, spec: dict, topologies: list[dict]) -> dict:
         "sizes": [] if composed else _sizes(topologies),
         "processors": processors(topologies, spec.get("cpus")),
         **({"modules": spec["modules"]} if "modules" in spec else {}),
-        **({"max-modules": 1} if "modules" in spec and not composed else {}),
+        **({"max-modules": spec.get("max-modules", 1)}
+           if "modules" in spec and not composed else {}),
         **({"audio": AUDIO[family]} if family in AUDIO else {}),
         "usb-input": family in USB_INPUT,
         "hostid-source": HOSTID_SOURCES[family],

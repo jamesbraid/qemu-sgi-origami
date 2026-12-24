@@ -349,7 +349,6 @@ hw/mips/sgi/models/layers/products/origin200-gigachannel-loopback.yaml
 hw/mips/sgi/models/layers/products/origin200-gigachannel.yaml
 hw/mips/sgi/models/layers/products/origin2000-deskside.yaml
 hw/mips/sgi/models/layers/products/origin2000-rack.yaml
-hw/mips/sgi/models/layers/products/origin2000-two-module-xpress.yaml
 hw/mips/sgi/models/layers/products/origin2000.yaml
 hw/mips/sgi/models/layers/products/origin300-numalink-module.yaml
 hw/mips/sgi/models/layers/products/origin300-pci-expansion-module.yaml
@@ -382,7 +381,6 @@ hw/mips/sgi/models/origin200-gigachannel-loopback.yaml
 hw/mips/sgi/models/origin200-gigachannel.yaml
 hw/mips/sgi/models/origin2000-deskside.yaml
 hw/mips/sgi/models/origin2000-rack.yaml
-hw/mips/sgi/models/origin2000-two-module-xpress.yaml
 hw/mips/sgi/models/origin2000.yaml
 hw/mips/sgi/models/origin300-numalink-module.yaml
 hw/mips/sgi/models/origin300-pci-expansion-module.yaml

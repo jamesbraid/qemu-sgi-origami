@@ -37,7 +37,11 @@
    {"nodes": 3, "smp": 6},
    {"nodes": 3, "smp": 3},
    {"nodes": 3, "smp": 4},
-   {"nodes": 3, "smp": 5}
+   {"nodes": 3, "smp": 5},
+   {"nodes": 8, "smp": 16},
+   {"nodes": 12, "smp": 24},
+   {"nodes": 16, "smp": 32},
+   {"nodes": 32, "smp": 64}
   ],
   "onyx2-deskside": [
    {"nodes": 2, "smp": 4},
@@ -60,7 +64,11 @@
    {"nodes": 3, "smp": 6},
    {"nodes": 3, "smp": 3},
    {"nodes": 3, "smp": 4},
-   {"nodes": 3, "smp": 5}
+   {"nodes": 3, "smp": 5},
+   {"nodes": 8, "smp": 16},
+   {"nodes": 12, "smp": 24},
+   {"nodes": 16, "smp": 32},
+   {"nodes": 32, "smp": 64}
   ],
   "origin300": [
    {"nodes": 1, "smp": 2},

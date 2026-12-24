@@ -187,6 +187,32 @@ static void check_numbering(QDict *found)
     }
 }
 
+/* A slot named for module m<N> is in the Nth module listed. */
+static void check_slot_modules(QDict *found)
+{
+    const QListEntry *e;
+
+    if (!qdict_haskey(found, "board-slots")) {
+        return;
+    }
+    QLIST_FOREACH_ENTRY(qdict_get_qlist(found, "board-slots"), e) {
+        QDict *slot = qobject_to(QDict, qlist_entry_obj(e));
+        const QListEntry *m =
+            qlist_first(qdict_get_qlist(found, "modules"));
+        unsigned int module;
+
+        if (sscanf(qdict_get_str(slot, "name"), "m%u-", &module) != 1) {
+            continue;
+        }
+        while (module--) {
+            m = qlist_next(m);
+        }
+        g_assert_cmpstr(qdict_get_str(slot, "at"), ==,
+                        qdict_get_str(qobject_to(QDict, qlist_entry_obj(m)),
+                                      "at"));
+    }
+}
+
 /*
  * Each configuration passes the check with each memory size. The modules and
  * cables an answer names give the same answer when asked for.
@@ -218,6 +244,7 @@ static void test_described_pass(void)
             g_autoptr(QDict) answer = NULL;
 
             check_numbering(found);
+            check_slot_modules(found);
             qdict_put_str(written, "machine", qdict_get_str(c, "machine"));
             qdict_put_str(written, "processor",
                           qdict_get_str(found, "processor"));
@@ -344,6 +371,9 @@ static void test_problems(void)
 #define O3200(modules, cables) "{'machine':'origin3200','modules':[" modules \
     "],'cables':[" cables "]}"
 #define CABLE(a, b) "{'ends':['" a "','" b "']}"
+#define RACK5(type) "{'type':'" type "','at':'1'},{'type':'" type "'," \
+    "'at':'2'},{'type':'" type "','at':'3'},{'type':'" type "'," \
+    "'at':'4'},{'type':'" type "','at':'5'}"
 
 /* Which module, port or cable of a composition is wrong. */
 static void test_composition_problems(void)
@@ -455,8 +485,32 @@ static void test_composition_problems(void)
         /* A machine modelled as one module takes that one, written out. */
         { "{'machine':'origin2000-rack','modules':[{'type':'origin2000',"
           "'at':'1','nodes':[2,1]}]}", NULL },
-        { "{'machine':'origin2000-rack','modules':[{'type':'origin2000',"
-          "'at':'1'},{'type':'origin2000','at':'2'}]}", "module", "2" },
+        { "{'machine':'origin2000-deskside','modules':["
+          "{'type':'origin2000','at':'1'},{'type':'origin2000','at':'2'}]}",
+          "module", "2" },
+        /* Racks hold several, joined by the routers two node boards bring. */
+        { "{'machine':'origin2000-rack','modules':["
+          "{'type':'origin2000','at':'7','nodes':[2,2,1]},"
+          "{'type':'origin2000','at':'9','nodes':[1,1]}]}", NULL },
+        { "{'machine':'origin2000-rack','modules':["
+          "{'type':'origin2000','at':'1','nodes':[2]},"
+          "{'type':'origin2000','at':'2'}]}", "module", "1",
+          "these modules have no standard cabling: the one at 1 has no "
+          "routers, which take two node boards; list the cables" },
+        { "{'machine':'origin2000-rack','modules':["
+          "{'type':'origin2000','at':'1','nodes':[2]},"
+          "{'type':'origin2000','at':'2'}],'cables':["
+          CABLE("1/r1-link1", "2/r1-link1") "]}", "cable", "1/r1-link1" },
+        { "{'machine':'origin2000-rack','modules':["
+          "{'type':'origin2000','at':'0'},{'type':'origin2000','at':'2'}]}",
+          "module", "0" },
+        { "{'machine':'onyx2-rack','modules':[" RACK5("onyx2") "]}",
+          "module", "1", "these modules have no standard cabling: no SGI "
+          "drawing found has 5 modules; list the cables" },
+        { "{'machine':'origin2000-rack','modules':[" RACK5("origin2000") ","
+          RACK5("origin2000") "]}", "module", "10", "origin2000-rack takes "
+          "at most 8 modules, not 10: SGI joins more through a Cray Router, "
+          "whose own cabling has not been found yet" },
         { "{'machine':'onyx2-rack','smp':8,'modules':[{'type':'onyx2',"
           "'at':'1','nodes':[2,2]}]}", "population", "2:2" },
         { "{'machine':'origin350','modules':[{'type':'onyx350','at':'1'}]}",
@@ -704,9 +758,9 @@ static void test_selection_refused(void)
           "Property 'fuel-machine.modules' not found" },
         { "mips64", "tezro" SGI_MODULE(0, "c-brick", "001c04"), "4",
           "tezro takes no module 'c-brick'; it takes tezro" },
-        { "mips64", "onyx2-rack" SGI_MODULE(0, "onyx2", "1")
+        { "mips64", "onyx2-deskside" SGI_MODULE(0, "onyx2", "1")
           SGI_MODULE(1, "onyx2", "2"), "4",
-          "onyx2-rack of more than one module is not modelled" },
+          "onyx2-deskside of more than one module is not modelled" },
         { "mips64", "origin2000-rack" SGI_MODULE(0, "origin2000", "2"), "4",
           "the only module of origin2000-rack is at 1, not 2" },
         { "mips64", "origin2000-rack" SGI_MODULE(0, "origin2000", "1")
@@ -749,6 +803,26 @@ static void append_properties(GString *text, QList *properties)
     }
 }
 
+/* A blank image for @found's PROM, added to the options. */
+static char *blank_prom(QDict *found, GString *machine, GString *devices)
+{
+    QDict *firmware = qobject_to(QDict, qlist_peek(
+        qdict_get_qlist(found, "firmware")));
+    char *prom;
+    int fd = g_file_open_tmp("sgi-prom-XXXXXX", &prom, NULL);
+
+    g_assert_cmpint(fd, >=, 0);
+    g_assert_cmpint(ftruncate(fd, qdict_get_int(firmware, "size")), ==, 0);
+    close(fd);
+    if (qdict_haskey(firmware, "property")) {
+        g_string_append_printf(machine, ",%s=%s",
+                               qdict_get_str(firmware, "property"), prom);
+    } else {
+        g_string_append_printf(devices, " -bios %s", prom);
+    }
+    return prom;
+}
+
 /*
  * Start @c with a board in each slot, the @nth each slot lists, from the
  * description alone. Return whether any slot lists that many.
@@ -761,12 +835,9 @@ static bool start_boards(QDict *c, unsigned int nth)
     g_autoptr(GString) devices = g_string_new(NULL);
     g_autoptr(QDict) arguments = NULL;
     g_autoptr(QDict) answer = NULL;
-    QDict *firmware = qobject_to(QDict, qlist_peek(
-        qdict_get_qlist(found, "firmware")));
     g_autofree char *prom = NULL;
     QList *boards = qlist_new();
     const QListEntry *s, *p;
-    int fd;
 
     QLIST_FOREACH_ENTRY(slots, s) {
         QDict *slot = qobject_to(QDict, qlist_entry_obj(s));
@@ -803,16 +874,7 @@ static bool start_boards(QDict *c, unsigned int nth)
     qdict_put(arguments, "boards", boards);
     answer = sgi_check(none, arguments);
     g_assert_true(qlist_empty(qdict_get_qlist(answer, "problems")));
-    fd = g_file_open_tmp("sgi-prom-XXXXXX", &prom, NULL);
-    g_assert_cmpint(fd, >=, 0);
-    g_assert_cmpint(ftruncate(fd, qdict_get_int(firmware, "size")), ==, 0);
-    close(fd);
-    if (qdict_haskey(firmware, "property")) {
-        g_string_append_printf(machine, ",%s=%s",
-                               qdict_get_str(firmware, "property"), prom);
-    } else {
-        g_string_append_printf(devices, " -bios %s", prom);
-    }
+    prom = blank_prom(found, machine, devices);
     qtest_quit(qtest_initf("-M %s -cpu %s -smp %" PRId64 " -nodefaults -S%s",
                            machine->str, qdict_get_str(c, "cpu"),
                            qdict_get_int(c, "smp"), devices->str));
@@ -820,7 +882,10 @@ static bool start_boards(QDict *c, unsigned int nth)
     return true;
 }
 
-/* Every board described starts in every slot, on each number of nodes. */
+/*
+ * Every board described starts in every slot, on each number of nodes up to
+ * two modules of a rack: a larger rack repeats their slots.
+ */
 static void test_boards_start(void)
 {
     g_autoptr(QList) configurations = sgi_query_configurations(none);
@@ -833,6 +898,7 @@ static void test_boards_start(void)
 
         if (qdict_haskey(qdict_get_qdict(c, "configuration"), "board-slots") &&
             qdict_get_bool(qdict_get_qdict(c, "processor"), "default") &&
+            qdict_get_int(c, "nodes") <= 8 &&
             g_hash_table_add(seen, g_strdup_printf("%s %" PRId64,
                 qdict_get_str(c, "name"), qdict_get_int(c, "nodes")))) {
             for (unsigned int nth = 0; start_boards(c, nth); nth++) {
@@ -841,6 +907,82 @@ static void test_boards_start(void)
         }
     }
     g_assert_cmpuint(g_hash_table_size(seen), >, 0);
+}
+
+/*
+ * Every I/O board port that takes a -serial is described, and where it is.
+ * "info qtree" lists the ports of an Origin 2000 and the records of an Origin
+ * 200.
+ */
+static void test_module_serial_lines(void)
+{
+    static const struct {
+        const char *machine;
+        unsigned int smp, ports;
+        /* One of them. */
+        int serial;
+        const char *name, *at;
+    } cases[] = {
+        { "origin2000-rack" SGI_MODULE(0, "origin2000", "1")
+          SGI_MODULE(1, "origin2000", "2"), 16, 8,
+          25, "ioc3-b-node4", "2" },
+        { "onyx2-rack" SGI_MODULE(0, "onyx2", "1")
+          SGI_MODULE(1, "onyx2", "2"), 16, 8,
+          29, "ioc3-b-node4-record", "2" },
+        { "origin200" SGI_MODULE(0, "origin200-module", "1")
+          SGI_MODULE(1, "origin200-module", "2"), 4, 8,
+          10, "ioc3-a-node1-record", "2" },
+    };
+
+    for (unsigned int i = 0; i < G_N_ELEMENTS(cases); i++) {
+        g_autoptr(QDict) asked = sgi_composition_arguments(cases[i].machine);
+        g_autoptr(QDict) answer = NULL;
+        g_autoptr(GString) machine = g_string_new(cases[i].machine);
+        g_autoptr(GString) options = g_string_new(NULL);
+        g_autofree char *tree = NULL, *prom = NULL;
+        QDict *c;
+        const QListEntry *e;
+        unsigned int ports = 0;
+        uint64_t described = 0;
+        bool found = false;
+        QTestState *qts;
+
+        qdict_put_int(asked, "smp", cases[i].smp);
+        answer = sgi_check(none, asked);
+        c = qdict_get_qdict(answer, "configuration");
+        QLIST_FOREACH_ENTRY(qdict_get_qlist(c, "serial-lines"), e) {
+            QDict *line = qobject_to(QDict, qlist_entry_obj(e));
+            int64_t serial = qdict_get_try_int(line, "serial", -1);
+
+            if (serial < 0) {
+                continue;
+            }
+            described |= UINT64_C(1) << serial;
+            ports += g_str_has_prefix(qdict_get_str(line, "name"), "ioc");
+            if (serial == cases[i].serial) {
+                g_assert_cmpstr(qdict_get_str(line, "name"), ==,
+                                cases[i].name);
+                g_assert_cmpstr(qdict_get_str(line, "at"), ==, cases[i].at);
+                found = true;
+            }
+        }
+        g_assert_true(found);
+        g_assert_cmpuint(ports, ==, cases[i].ports);
+        for (unsigned int line = 0; line < 48; line++) {
+            g_string_append(options, " -serial null");
+        }
+        prom = blank_prom(c, machine, options);
+        qts = qtest_initf("-M %s -smp %u -nodefaults -S%s", machine->str,
+                          cases[i].smp, options->str);
+        unlink(prom);
+        tree = qtest_hmp(qts, "info qtree");
+        qtest_quit(qts);
+        for (unsigned int line = 0; line < 48; line++) {
+            g_autofree char *label = g_strdup_printf("\"serial%u\"", line);
+
+            g_assert_true(!strstr(tree, label) || described >> line & 1);
+        }
+    }
 }
 
 /* The O2's ROM placement and jumper inputs need no launch options. */
@@ -887,6 +1029,8 @@ int main(int argc, char **argv)
                        test_compositions_build);
         qtest_add_func("/sgi-machine-describe/boards-start",
                        test_boards_start);
+        qtest_add_func("/sgi-machine-describe/module-serial-lines",
+                       test_module_serial_lines);
         qtest_add_func("/sgi-machine-describe/o2-rom-alone",
                        test_o2_rom_alone);
     }
