@@ -240,18 +240,18 @@ static void place_origin3900(SGIModuleList **tail, const Standard *standard,
 
 /*
  * Numbered modules of one kind: from 1, but a lone Origin 200 or 300 is 0. An
- * Altix 350 of sixteen adds a router.
+ * Altix 350 of sixteen and an Origin 300 of three add a router.
  */
 static void place_numbered(SGIModuleList **tail, const Standard *standard,
                            const uint32List *cpus, unsigned int nodes)
 {
-    unsigned int first = nodes > 1 || standard->modules[1].type;
+    bool altix = g_str_equal(standard->machine, "altix350");
 
     for (unsigned int i = 0; i < nodes; i++) {
         tail = compose_add(tail, standard->modules[0].type, &cpus, 1, "%u",
-                           first + i);
+                           i + (altix || nodes > 1));
     }
-    if (standard->modules[1].type && nodes > 8) {
+    if (standard->modules[1].type && nodes > (altix ? 8 : 2)) {
         compose_add(tail, standard->modules[1].type, NULL, 0, "%u", nodes + 1);
     }
 }
@@ -307,8 +307,9 @@ static const Standard standards[] = {
         { 352, 88 }, { 384, 96 }, { 416, 104 }, { 448, 112 }, { 480, 120 },
         { 512, 128 } }, place_origin3900 },
     { "origin300",
-      { { 2, 1 }, { 4, 1 }, { 4, 2 }, { 6, 2 }, { 8, 2 } }, place_numbered,
-      { { "origin300-module" } } },
+      { { 2, 1 }, { 4, 1 }, { 4, 2 }, { 6, 2 }, { 8, 2 }, { 12, 3 },
+        { 16, 4 }, { 20, 5 }, { 24, 6 }, { 28, 7 }, { 32, 8 } },
+      place_numbered, { { "origin300-module" }, { "numalink-module" } } },
     { "origin200", { { 1, 1 }, { 2, 1 }, { 4, 2 } }, place_numbered,
       { { "origin200-module" } } },
     { "altix350",
@@ -620,6 +621,9 @@ static bool compose_parts(Compose *c, const char *machine,
         }
         if (record->io_assemblies && part->ordinal) {
             most = "one pci-expansion-module";
+        } else if (g_str_equal(part->type->name, "numalink-module") &&
+                   part->ordinal) {
+            most = "one numalink-module";
         } else if (!part->type->nodes && record->crossbars &&
                    record->crossbars->value->kind ==
                    SGI_MODEL_CROSSBAR_KIND_PIC && pic_bricks++) {
@@ -1036,9 +1040,14 @@ static bool cable_altix350(Compose *c, SGICableList ***tail)
     return true;
 }
 
-/* Origin 200 and Origin 300 modules joined in pairs or by one router. */
+/*
+ * Origin 200 and Origin 300 modules joined in pairs or by one router. SGI has
+ * base modules on any of its ports and expansion modules on 2 to 5
+ * (007-4498-002, page 10); the order within that is a choice.
+ */
 static bool cable_chassis(Compose *c, SGICableList ***tail)
 {
+    static const uint8_t base_ports[] = { 1, 6, 7, 8, 2, 3, 5, 4 };
     unsigned int count, expansions, routers;
     g_autofree const ComposePart **m =
         compose_of_type(c, "origin", &count);
@@ -1054,12 +1063,12 @@ static bool cable_chassis(Compose *c, SGICableList ***tail)
         compose_join(tail, m[0], "link", count == 2 ? m[1] : e[0], "link");
         return true;
     }
-    if (routers != 1 || count > 2 || expansions > 1) {
+    if (routers != 1 || count + expansions > ARRAY_SIZE(base_ports)) {
         return compose_uncabled(c, "%u compute, %u expansion and %u router "
                                 "modules", count, expansions, routers);
     }
     for (unsigned int i = 0; i < count; i++) {
-        compose_link(tail, m[i], "link", r[0], i ? 6 : 1);
+        compose_link(tail, m[i], "link", r[0], base_ports[i]);
     }
     if (expansions) {
         compose_link(tail, e[0], "link", r[0], 4);

@@ -109,7 +109,7 @@ The stock firmware is :src:`ip35-prom-6.210`. What it does is a
 Machines
 ========
 
-``origin300`` builds one or two Bedrock nodes and ``fuel`` one.
+``origin300`` builds one to eight Bedrock nodes and ``fuel`` one.
 :ref:`sgi-sn-topology` describes how ``-smp`` picks a size, and
 :ref:`sgi-composition` how an Origin 300 or Origin 3000 is put together from
 modules.
@@ -128,9 +128,10 @@ Products
      - Memory
      - Node board
    * - ``origin300``
-     - one or two ``origin300-module``, a ``pci-expansion-module`` and a
+     - one to eight ``origin300-module``, a ``pci-expansion-module`` and a
        ``numalink-module``
-     - two or four R14000 per chassis, 500 MHz, 2 MiB secondary cache
+     - two or four R14000 per chassis, 500 MHz, 2 MiB secondary cache; 32 in
+       all
      - 512 MiB per chassis
      - IP45
    * - ``fuel``
@@ -151,6 +152,14 @@ revision C, with processors A and C fitted (:src:`nekonomicon-16726611`),
 *observed*. The four-processor population fits the remaining positions B
 and D on the same two processor interfaces, *inferred*. The 512 MiB
 population is the guide's minimum and the only size the model accepts.
+
+Two base modules are joined by one cable. Up to eight, 32 processors,
+join through one :term:`NUMAlink` module (*established*,
+:src:`007-4498-002 p. 2`), and the sizes of three modules and more
+include it. A base module may go on any of its eight ports
+(:ref:`sgi-bricks-numalink-module`). Which one each goes on in a system
+SGI shipped is *unknown*; the standard sizes use ports 1, 6, 7 and 8,
+then 2, 3, 5 and 4 (*approximation*).
 
 ``fuel`` (*established* for the product): one processor module, a
 500 MHz R14000A option, and two 256 MiB DIMMs as the minimum pair

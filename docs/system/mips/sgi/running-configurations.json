@@ -75,7 +75,13 @@
    {"nodes": 1, "smp": 4},
    {"nodes": 2, "smp": 4},
    {"nodes": 2, "smp": 6},
-   {"nodes": 2, "smp": 8}
+   {"nodes": 2, "smp": 8},
+   {"nodes": 3, "smp": 12},
+   {"nodes": 4, "smp": 16},
+   {"nodes": 5, "smp": 20},
+   {"nodes": 6, "smp": 24},
+   {"nodes": 7, "smp": 28},
+   {"nodes": 8, "smp": 32}
   ],
   "origin3200": [{"nodes": 2, "smp": 8}, {"nodes": 2, "smp": 4}, {"nodes": 2, "smp": 6}],
   "origin3400": [{"nodes": 4, "smp": 16}, {"nodes": 2, "smp": 8}, {"nodes": 3, "smp": 12}],
