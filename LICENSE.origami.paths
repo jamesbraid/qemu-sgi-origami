@@ -1796,6 +1796,7 @@ scripts/rust/engines-pin.sh
 scripts/rust/display-pin.sh
 scripts/rust/run_workspace_tests.py
 scripts/tests/test_sgi_rust_licences.py
+scripts/tests/test_sgi_engines_pin.py
 scripts/tests/test_sgi_workspace_tests.py
 rust/about.hbs
 rust/about.toml
