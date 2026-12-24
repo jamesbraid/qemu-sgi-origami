@@ -1673,6 +1673,19 @@ it. Flint 5.5 uploads ``0x1638``, linear bank B, into ``0x228`` on IRIX
 6.5.30 (*software expectation*). ABGR as a destination is legal (PDF
 p. 172, *established*) and the model refuses it.
 
+A transfer source may be 32-bit RGB, pixType 1, in a linear buffer,
+``0x1218`` or ``0x1618``. Its bytes are unused, red, green and blue, a
+*software expectation*: the IRIX 6.5.30 X server uploads the login
+window from ``0x1618`` in that order, and the X.org O2 driver uploads
+images from ``0x1218`` on a visual with red in bits 23:16
+(:src:`netbsd-xsrc external/mit/xf86-video-crime/dist/src/crime_accel.c`
+and ``crime_driver.c``, at ``2d3ec638ae1c``;
+:re:`crime devices/re/refused-states.md#r7-output-formats
+@4566e759fa4b; software expectation; software`). The spec draws no 32-bit
+RGB layout. No software above writes such a destination; the model stores
+one as it reads a source, *inferred*. In a tiled buffer, ``0x218``, the
+model keeps the unused byte last, an *approximation*.
+
 Anything outside the accepted combinations logs ``LOG_GUEST_ERROR``
 naming the reason and stops the virtual machine with an internal error.
 The renderer is not a model of the hardware pipeline. Drawing is

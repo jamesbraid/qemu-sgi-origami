@@ -5,6 +5,7 @@
 #ifdef CONFIG_LINUX
 #include <sys/resource.h>
 #endif
+#include "qemu/bitops.h"
 #include "qemu/bswap.h"
 #include "qemu/units.h"
 #include "libqtest.h"
@@ -5326,6 +5327,19 @@ static void color_bytes(QTestState *s, bool write, unsigned bank,
     }
 }
 
+/* A linear pixel in color_formats order; RAM has RGB unused byte first. */
+static void color_pixel(QTestState *s, bool write, unsigned bank,
+                        uint32_t address, unsigned format, uint32_t *value)
+{
+    unsigned turn = color_formats[format].mode == 0x218 ? 8 : 0;
+    uint32_t stored = ror32(*value, turn);
+
+    color_bytes(s, write, bank, address, color_formats[format].bytes, &stored);
+    if (!write) {
+        *value = rol32(stored, turn);
+    }
+}
+
 static void color_format_cases(uint32_t source_upper,
                                 uint32_t destination_upper)
 {
@@ -5385,16 +5399,16 @@ static void color_format_cases(uint32_t source_upper,
                             pixel_write(s, pixel_address(bank, tx + i % 3,
                                         127 + i / 3, sb), sb, source);
                         } else {
-                            color_bytes(s, true, linear,
+                            color_pixel(s, true, linear,
                                         0x1fff + i * sb + (i / 3) * 3,
-                                        sb, &source);
+                                        sf, &source);
                         }
                         if (direction == 0) {
                             pixel_write(s, pixel_address(bank, tx + i % 3,
                                         127 + i / 3, db), db, old);
                         } else {
-                            color_bytes(s, true, !linear, 0x1fff + i * db,
-                                        db, &old);
+                            color_pixel(s, true, !linear, 0x1fff + i * db,
+                                        df, &old);
                         }
                     }
                     g_test_message("direction %u bank %u format %u -> %u",
@@ -5409,8 +5423,8 @@ static void color_format_cases(uint32_t source_upper,
                             actual = pixel_read(s, pixel_address(bank,
                                 tx + i % 3, 127 + i / 3, db), db);
                         } else {
-                            color_bytes(s, false, !linear, 0x1fff + i * db,
-                                        db, &actual);
+                            color_pixel(s, false, !linear, 0x1fff + i * db,
+                                        df, &actual);
                         }
                         g_assert_cmphex(actual, ==, expected & width_mask);
                     }
@@ -5474,10 +5488,15 @@ static void test_color_rops_masks(void)
 
     for (unsigned sf = 0; sf < 4; sf++) {
         for (unsigned df = 0; df < 4; df++) {
-            unsigned sb = color_formats[sf].bytes, db = color_formats[df].bytes;
+            unsigned db = color_formats[df].bytes;
             uint32_t source = color_formats[sf].source, old = 0x56789abc;
-            uint32_t meaningful = df == 3 ? 0xffffff00 :
+            uint32_t converted = color_formats[sf].converted[df];
+            uint32_t meaningful = df == 3 ? 0x00ffffff :
                                   UINT32_MAX >> (32 - db * 8);
+
+            if (df == 3) {
+                converted >>= 8;
+            }
             for (unsigned op = 0; op < 16; op++) {
                 for (unsigned lane = 0; lane < 5; lane++) {
                     uint32_t mask = meaningful & 0xa55a6996;
@@ -5487,7 +5506,7 @@ static void test_color_rops_masks(void)
                     qtest_writel(s, DE + 0x18, 0x200280 | enables);
                     qtest_writel(s, DE + 0x1b0, op);
                     qtest_writel(s, DE + 0x1b8, 0xa55a6996);
-                    color_bytes(s, true, 0, 0x1fff, sb, &source);
+                    color_pixel(s, true, 0, 0x1fff, sf, &source);
                     color_bytes(s, true, 1, 0x1fff, db, &old);
                     qtest_writeb(s, color_linear(1, 0x1ffe), 0x6d);
                     qtest_writeb(s, color_linear(1, 0x1fff + db), 0xe3);
@@ -5497,8 +5516,7 @@ static void test_color_rops_masks(void)
                         }
                     }
                     expected = (old & ~mask) |
-                        (rop_result(op, color_formats[sf].converted[df], old,
-                                    db * 8) & mask);
+                        (rop_result(op, converted, old, db * 8) & mask);
                     g_assert_cmpint(memtx_writel(s, DE + 0x9f0, 0), ==,
                                     MEMTX_OK);
                     color_bytes(s, false, 1, 0x1fff, db, &actual);
@@ -5519,7 +5537,7 @@ static void test_color_rops_masks(void)
     qtest_writel(s, DE + 0x1b0, 0xffffffff);
     qtest_writel(s, DE + 0x1b8, 0);
     uint32_t source = 0x12345600, old = 0;
-    color_bytes(s, true, 0, 0x1fff, 4, &source);
+    color_pixel(s, true, 0, 0x1fff, 3, &source);
     color_bytes(s, true, 1, 0x1fff, 4, &old);
     g_assert_cmpint(memtx_writel(s, DE + 0x9f0, 0), ==, MEMTX_OK);
     color_bytes(s, false, 1, 0x1fff, 4, &old);
@@ -5547,9 +5565,9 @@ static void test_color_geometry(void)
             for (unsigned i = 0; i < 6; i++) {
                 uint32_t source = i & 1 ? 0 : color_formats[sf].source;
                 uint32_t old = 0x56789abc;
-                color_bytes(s, true, 0, 0x1ffff + i * sb + (i / 3) * 3,
-                            sb, &source);
-                color_bytes(s, true, 1, 0x1ffff + i * db, db, &old);
+                color_pixel(s, true, 0, 0x1ffff + i * sb + (i / 3) * 3,
+                            sf, &source);
+                color_pixel(s, true, 1, 0x1ffff + i * db, df, &old);
             }
             g_assert_cmpint(memtx_writel(s, DE + 0x9f0, 0), ==, MEMTX_OK);
             for (unsigned i = 0; i < 6; i++) {
@@ -5563,7 +5581,7 @@ static void test_color_geometry(void)
                         expected |= 0xbc;
                     }
                 }
-                color_bytes(s, false, 1, 0x1ffff + i * db, db, &actual);
+                color_pixel(s, false, 1, 0x1ffff + i * db, df, &actual);
                 g_assert_cmphex(actual, ==,
                                expected & (UINT32_MAX >> (32 - db * 8)));
             }
@@ -5695,9 +5713,9 @@ static void test_color_starts_accesses(void)
             uint32_t actual = 0, expected;
             color_linear_setup(s, sf, df, 0x1fff, 0x1fff, 1, 1);
             qtest_writel(s, DE + 0x1b0, 6);
-            color_bytes(s, true, 0, 0x1fff, sb, &source);
-            color_bytes(s, true, 1, 0x1fff, db, &old);
-            color_bytes(s, false, 1, 0x1fff, db, &actual);
+            color_pixel(s, true, 0, 0x1fff, sf, &source);
+            color_pixel(s, true, 1, 0x1fff, df, &old);
+            color_pixel(s, false, 1, 0x1fff, df, &actual);
             g_assert_cmphex(actual, ==, old & (UINT32_MAX >> (32 - 8 * db)));
             switch (form) {
             case 0:
@@ -5730,7 +5748,7 @@ static void test_color_starts_accesses(void)
             if (df == 3) {
                 expected = (expected & 0xffffff00) | (old & 255);
             }
-            color_bytes(s, false, 1, 0x1fff, db, &actual);
+            color_pixel(s, false, 1, 0x1fff, df, &actual);
             g_assert_cmphex(actual, ==,
                            expected & (UINT32_MAX >> (32 - 8 * db)));
         }
@@ -5762,7 +5780,7 @@ static void test_color_ram_views(void)
         uint32_t source = 0xa9537b00, old = 0x56789abc, actual = 0;
         uint64_t tlb[32];
         color_linear_setup(s, 3, 2, 0x1fff, 0x1fff, 1, 1);
-        color_bytes(s, true, 0, 0x1fff, 4, &source);
+        color_pixel(s, true, 0, 0x1fff, 3, &source);
         color_bytes(s, true, 1, 0x1fff, 4, &old);
         qtest_writeq(s, RE + 0x1700,
                      0x8000040000000000ULL | 0x80000402U | views[view]);
@@ -5782,14 +5800,14 @@ static void test_color_ram_views(void)
             g_assert_cmphex(qtest_readq(s, RE + 0x1700 + word * 8), ==,
                             tlb[word]);
         }
-        color_bytes(s, false, 0, 0x1fff, 4, &actual);
+        color_pixel(s, false, 0, 0x1fff, 3, &actual);
         g_assert_cmphex(actual, ==, source);
     }
     for (unsigned bank = 1; bank < 8; bank++) {
         uint64_t boundary = 0x40000000ULL + (uint64_t)bank * 0x08000000;
         uint32_t page = boundary >> 12;
         uint32_t old = 0x56789abc;
-        uint8_t source[] = { 0xa9, 0x53, 0x7b, 0x12 };
+        uint8_t source[] = { 0x12, 0xa9, 0x53, 0x7b };
         color_linear_setup(s, 3, 2, 0x1fff, 0x1fff, 1, 1);
         color_bytes(s, true, 1, 0x1fff, 4, &old);
         qtest_writeq(s, RE + 0x1700,
@@ -5837,12 +5855,42 @@ static void test_color_components(void)
         unsigned sf = cases[i].source_format, df = cases[i].destination_format;
         uint32_t source = cases[i].source, old = 0xa5a5a5a5;
         color_linear_setup(s, sf, df, 0x1fff, 0x1fff, 1, 1);
-        color_bytes(s, true, 0, 0x1fff, color_formats[sf].bytes, &source);
-        color_bytes(s, true, 1, 0x1fff, color_formats[df].bytes, &old);
+        color_pixel(s, true, 0, 0x1fff, sf, &source);
+        color_pixel(s, true, 1, 0x1fff, df, &old);
         g_assert_cmpint(memtx_writel(s, DE + 0x9f0, 0), ==, MEMTX_OK);
-        color_bytes(s, false, 1, 0x1fff, color_formats[df].bytes, &old);
+        color_pixel(s, false, 1, 0x1fff, df, &old);
         g_assert_cmphex(old, ==, cases[i].expected);
     }
+    qtest_quit(s);
+}
+
+/* The upload mode and byte order of the IRIX 6.5.30 login window. */
+static void test_color_linear_rgb(void)
+{
+    static const uint8_t source[] = {
+        0x00, 0xfd, 0x9b, 0x01, 0x00, 0xc0, 0xc1, 0xc2,
+    };
+    QTestState *s = start_indexed_state();
+
+    color_map_linear(s);
+    setup(s, 0x228, true);
+    map_region(s, 0, 4, 126, 126, 130, 129);
+    pixel_write(s, pixel_address(0, 127, 127, 4), 4, 0x56789abc);
+    pixel_write(s, pixel_address(0, 128, 127, 4), 4, 0x56789abc);
+    color_linear_rw(s, true, 1, 0x1528, (void *)source, sizeof(source));
+    qtest_writel(s, DE, 0x1618);
+    qtest_writel(s, DE + 0x18, 0x200270);
+    qtest_writel(s, DE + 0x1b0, 3);
+    qtest_writel(s, DE + 0x60, 0x03020000);
+    qtest_writel(s, DE + 0x70, xy(127, 127));
+    qtest_writel(s, DE + 0x74, xy(128, 127));
+    qtest_writel(s, DE + 0xa8, 4);
+    qtest_writel(s, DE + 0xac, 4);
+    g_assert_cmpint(memtx_writel(s, DE + 0x8a0, 0x1528), ==, MEMTX_OK);
+    g_assert_cmphex(pixel_read(s, pixel_address(0, 127, 127, 4), 4), ==,
+                    0xfd9b01bc);
+    g_assert_cmphex(pixel_read(s, pixel_address(0, 128, 127, 4), 4), ==,
+                    0xc0c1c2bc);
     qtest_quit(s);
 }
 
@@ -5873,7 +5921,7 @@ static void test_color_tiled_traversal(void)
                                                 127 + i / 3, 4), 4, value);
                     color_bytes(s, true, 1, 0x1fff + 4 * i, 4, &old);
                 } else {
-                    color_bytes(s, true, 0, 0x1fff + 4 * i, 4, &value);
+                    color_pixel(s, true, 0, 0x1fff + 4 * i, 3, &value);
                     pixel_write(s, pixel_address(0, 127 + i % 3,
                                                 127 + i / 3, 4), 4, old);
                 }
@@ -24136,6 +24184,7 @@ int main(int argc, char **argv)
     add_case("sgi/crime/render/buffer-modes/primitives",
              test_buffer_modes_primitives);
     add_case("sgi/crime/render/color/components", test_color_components);
+    add_case("sgi/crime/render/color/linear-rgb", test_color_linear_rgb);
     add_case("sgi/crime/render/color/tiled-traversal",
              test_color_tiled_traversal);
     add_case("sgi/crime/render/color/formats", test_color_formats);

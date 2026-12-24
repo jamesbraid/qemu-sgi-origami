@@ -2,7 +2,8 @@
 /* Copyright (c) 2026 James Braid */
 /*
  * Frozen reference: hw/mips/sgi/crime-engine.c at d4155b204cd, verbatim
- * but for the frozen_ entry-point names and the texture include path.
+ * but for the frozen_ entry-point names, the texture include path and the
+ * byte order of linear 32-bit RGB colour transfers.
  */
 #include "qemu/osdep.h"
 #include "hw/mips/sgi/crime-texture.h"
@@ -1439,12 +1440,13 @@ static bool crime_color_mode(uint32_t value, CrimeColorMode *mode)
     } else if (type == 2 && depth == 2) {
         mode->format = 2;
     } else if (type == 1 && depth == 2) {
-        mode->format = 3;
+        mode->format = mode->bank >= 4 ? 4 : 3;
     } else {
         return false;
     }
     mode->bytes = 1U << depth;
     mode->mask = mode->format == 3 ? 0xffffff00U :
+                 mode->format == 4 ? 0x00ffffffU :
                  UINT32_MAX >> (32 - 8 * mode->bytes);
     return true;
 }
@@ -1470,6 +1472,9 @@ static uint32_t crime_color_convert(uint32_t value, unsigned source,
         b = (b << 3) | (b >> 2);
         a = value & 0x8000 ? 255 : 0;
     } else {
+        if (source == 4) {
+            value <<= 8; /* linear RGB has its unused byte first */
+        }
         r = value >> 24;
         g = (value >> 16) & 255;
         b = (value >> 8) & 255;
@@ -1483,6 +1488,8 @@ static uint32_t crime_color_convert(uint32_t value, unsigned source,
     case 1:
         return ((a >> 7) << 15) | ((r >> 3) << 10) |
                ((g >> 3) << 5) | (b >> 3);
+    case 4:
+        return (r << 16) | (g << 8) | b;
     default:
         return (r << 24) | (g << 16) | (b << 8) |
                (destination == 2 ? a : 0);

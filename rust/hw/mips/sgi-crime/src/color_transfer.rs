@@ -44,6 +44,8 @@ enum Format {
     Rgba8888,
     /// Eight bits of padding in place of alpha, which a store leaves alone.
     Rgb8888,
+    /// RGB in a linear buffer: the padding byte comes first.
+    Xrgb8888,
     /// RGBA with the bytes reversed; a source only.
     Abgr8888,
 }
@@ -67,6 +69,7 @@ impl Endpoint {
             (1, 0) => Format::Rgb332,
             (2, 1) => Format::Argb1555,
             (2, 2) => Format::Rgba8888,
+            (1, 2) if bank >= 4 => Format::Xrgb8888,
             (1, 2) => Format::Rgb8888,
             (3, 2) => Format::Abgr8888,
             _ => return None,
@@ -81,10 +84,10 @@ impl Endpoint {
             bank,
             bytes,
             format,
-            mask: if format == Format::Rgb8888 {
-                0xffff_ff00
-            } else {
-                u32::MAX >> (32 - 8 * bytes)
+            mask: match format {
+                Format::Rgb8888 => 0xffff_ff00,
+                Format::Xrgb8888 => 0x00ff_ffff,
+                _ => u32::MAX >> (32 - 8 * bytes),
             },
         })
     }
@@ -120,6 +123,7 @@ fn convert(value: u32, from: Format, to: Format) -> u32 {
             value & 255,
         ),
         Format::Rgb8888 => (value >> 24, (value >> 16) & 255, (value >> 8) & 255, 255),
+        Format::Xrgb8888 => ((value >> 16) & 255, (value >> 8) & 255, value & 255, 255),
         Format::Abgr8888 => (
             value & 255,
             (value >> 8) & 255,
@@ -133,6 +137,7 @@ fn convert(value: u32, from: Format, to: Format) -> u32 {
         Format::Argb1555 => ((a >> 7) << 15) | ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3),
         Format::Rgba8888 => (r << 24) | (g << 16) | (b << 8) | a,
         Format::Rgb8888 => (r << 24) | (g << 16) | (b << 8),
+        Format::Xrgb8888 => (r << 16) | (g << 8) | b,
         Format::Abgr8888 => unreachable!("admit refuses an ABGR destination"),
     }
 }
@@ -644,6 +649,21 @@ mod tests {
         assert_eq!(
             convert(0x1234_5600, Format::Rgb8888, Format::Rgba8888),
             0x1234_56ff
+        );
+    }
+
+    #[test]
+    fn linear_rgb_holds_its_padding_in_the_high_byte() {
+        let e = Endpoint::new(0x1618).unwrap();
+
+        assert!(e.format == Format::Xrgb8888 && e.mask == 0x00ff_ffff);
+        assert_eq!(
+            convert(0x00fd_9b01, e.format, Format::Rgba8888),
+            0xfd9b_01ff
+        );
+        assert_eq!(
+            convert(0xfd9b_01aa, Format::Rgba8888, e.format),
+            0x00fd_9b01
         );
     }
 
