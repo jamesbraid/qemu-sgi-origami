@@ -29,6 +29,7 @@
 #define MAP(i)          (0x100000 + 4 * (i))
 #define GIF_CTL_OUT     0x800014
 #define GIF_START_OUT   0x80001c
+#define GIF_PROM_STORE  0x800024
 #define GIF_RING_OUT    0x800074
 #define GIF_UST         0x80008c
 
@@ -356,6 +357,42 @@ static void test_ust_tick(const void *data)
     qtest_clock_step(qts, 1000000);
     g_assert_cmpuint(rd(qts, b, GIF_UST), ==, 1000000 / 80);
     qtest_quit(qts);
+}
+
+/* "The PROM's widget probe": the store before the GIF load is dropped. */
+static void test_prom_link_store(const void *data)
+{
+    const Board *b = data;
+    g_autoptr(GError) error = NULL;
+    g_autofree char *log_path = NULL;
+    g_autofree char *device = NULL;
+    g_autofree char *path = board_path(b);
+    g_autofree char *log = NULL;
+    QTestState *qts;
+    int fd = g_file_open_tmp("sgi-dm3-log-XXXXXX", &log_path, &error);
+
+    g_assert_no_error(error);
+    g_assert_cmpint(close(fd), ==, 0);
+    device = g_strdup_printf("-device sgi-dm3,slot=widget-%u -d unimp -D %s",
+                             b->widget, log_path);
+    qts = start(b, device);
+    wr(qts, b, GIF_PROM_STORE, 0x0f00320d);
+    wr(qts, b, GIF_PROM_STORE, 0x0f00320d);
+    qtest_qmp_assert_success(qts,
+        "{'execute':'qom-set','arguments':{'path':%s,'property':"
+        "'x-test-gif-loaded','value':true}}", path);
+    g_assert_cmphex(rd(qts, b, GIF_PROM_STORE), ==, 0);
+    /* After the load the same offset is the plain register. */
+    wr(qts, b, GIF_PROM_STORE, 0x00123456);
+    g_assert_cmphex(rd(qts, b, GIF_PROM_STORE), ==, 0x123450);
+    qtest_quit(qts);
+
+    /* Named once as the PROM's probe, not as an unmodelled write. */
+    g_assert_true(g_file_get_contents(log_path, &log, NULL, NULL));
+    g_assert_nonnull(strstr(log, "the PROM's widget probe stored 0xf00320d"));
+    g_assert_null(strstr(strstr(log, "widget probe") + 1, "widget probe"));
+    g_assert_null(strstr(log, "is not modelled"));
+    unlink(log_path);
 }
 
 /* "Placement": the Tezro's board is at widget 13, beside the V12 at 12. */
@@ -702,6 +739,10 @@ int main(int argc, char **argv)
                         test_error_interrupt);
     qtest_add_data_func("/sgi-dm3/onyx350/error-interrupt", &onyx350,
                         test_error_interrupt);
+    qtest_add_data_func("/sgi-dm3/tezro/prom-link-store", &tezro,
+                        test_prom_link_store);
+    qtest_add_data_func("/sgi-dm3/onyx350/prom-link-store", &onyx350,
+                        test_prom_link_store);
     qtest_add_data_func("/sgi-dm3/tezro/ust-tick", &tezro, test_ust_tick);
     qtest_add_data_func("/sgi-dm3/onyx350/ust-tick", &onyx350, test_ust_tick);
     qtest_add_data_func("/sgi-dm3/tezro/cli", &tezro, test_cli_accepts_dm3);

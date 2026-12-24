@@ -136,6 +136,7 @@ OBJECT_DECLARE_TYPE(DM2State, DM2Class, SGI_XT_DIGVID)
 #define SLOT_WINDOW             (16 * MiB)
 #define SLOT_WINDOW_OUT         0x4000000u
 #define START_MASK              0xfffff8
+#define GIF_PROM_STORE          0x800024
 
 #define RING_ENTRIES            16
 #define RING_ENTRY_SIZE         0x80
@@ -461,6 +462,7 @@ struct DM2State {
     uint32_t error_cause;
     uint32_t map_err_addr;
     uint32_t nic_control;
+    bool prom_store_logged;
 
     /* The timestamp counter read ust_base when the clock read ust_zero_ns. */
     uint32_t ust_base;
@@ -500,6 +502,8 @@ struct DM2Class {
     uint32_t ust_tick_ns;
     /* The IP35 PROM drives the one-wire register through the word at 0x98. */
     bool nic_prom_word;
+    /* Its widget probe stores the control word at 0x800024 before any load. */
+    bool prom_link_store;
 };
 
 static uint8_t gif_lookup[GIF_SLOTS];
@@ -2276,6 +2280,15 @@ static void dm2_write(void *opaque, hwaddr addr, uint64_t data, unsigned size)
         } else {
             dm2_unimp("the FPGA data ports", addr, true);
         }
+    } else if (addr == GIF_PROM_STORE &&
+               SGI_XT_DIGVID_GET_CLASS(s)->prom_link_store) {
+        /* Known PROM write; before the GIF load the board need not answer. */
+        if (!s->prom_store_logged) {
+            s->prom_store_logged = true;
+            qemu_log_mask(LOG_UNIMP, TYPE_SGI_XT_DIGVID ": the PROM's widget "
+                          "probe stored 0x%x at 0x%x before the GIF load; "
+                          "dropped\n", value, GIF_PROM_STORE);
+        }
     } else {
         dm2_unimp("the window", addr, true);
     }
@@ -2447,6 +2460,7 @@ static void dm2_reset_hold(Object *obj, ResetType type)
     s->error_cause = 0;
     s->map_err_addr = 0;
     s->nic_control = NIC_DONE;
+    s->prom_store_logged = false;
     dm2_ust_set(s, 0);
     memset(s->map, 0, sizeof(s->map));
     s->fpga_ctl = 0;
@@ -2975,6 +2989,7 @@ static void dm3_class_init(ObjectClass *oc, const void *data)
     bc->build_widget = dm3_build_widget;
     SGI_XT_DIGVID_CLASS(oc)->ust_tick_ns = DM3_UST_TICK_NS;
     SGI_XT_DIGVID_CLASS(oc)->nic_prom_word = true;
+    SGI_XT_DIGVID_CLASS(oc)->prom_link_store = true;
     bc->identity_record = dm3_identity_record;
     /* Set directly: the parent's class_init already added the properties. */
     bc->identity = &dm3_identity;

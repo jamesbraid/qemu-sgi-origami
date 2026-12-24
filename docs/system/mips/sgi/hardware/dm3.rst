@@ -247,6 +247,21 @@ Published OpenBSD defines structure type 31 as its ``xthd`` component
 (:src:`openbsd-sgi 2df91d80c104 sys/arch/sgi/include/mnode.h`, *software
 expectation*).
 
+The PROM's link walker (:src:`ip35-prom-6.210 0x1fc4c5e4`, with helpers at
+``0x1fc4bdb4`` and ``0x1fc4d20c``) stores the widget control word at ``0x24``
+and then stores it again at ``0x800024`` (``0x1fc4d2f0``), *software
+expectation*. That it does this for every widget behind a crossbar of part
+``0xd100``, a DM3 included, is *inferred*; :doc:`pic` rates the same
+function's other control store *inferred* too. The second store is the one a
+PIC's second register half would take there, *inferred*. The value is
+``0x0f003200`` ORed with the link number, so ``0x0f00320d`` for a DM3 on link
+13, and only the word at ``0x24`` is read back. A DM3 therefore sees one store
+to ``0x800024`` at every PROM start, before any driver has loaded the GIF, at
+the offset the register map below lists as ``pipe_start_addr2``. That a model
+run's logged store at that offset is this code is *inferred*, because the run
+logged neither the program counter nor the value. What the board does with a
+GIF-window store before the load is *unknown*.
+
 The IP35 driver refuses to attach unless the same field reads 1: it prints that
 the widget is not a video device and unmaps the window
 (:src:`dm2-driver-ip35-1.1.3 0x998-0x9e0`, *software expectation*). The
@@ -2620,6 +2635,12 @@ an *approximation*; the last column says what would settle it.
        driver see the same slots
      - the accessor's bit layout, whether the board decodes the two words as
        one register, and a captured read of the text
+   * - PROM store at ``0x800024`` before the GIF load
+     - dropped, with one log line per reset naming it a known PROM write.
+       The board is not required to answer. After the load the offset is the
+       plain ``pipe_start_addr2`` register
+     - what a board does with a GIF-window store before the load, from a
+       capture of that access
    * - Map RAM
      - 32768 entries, reset zero, valid when bit 29 is set and bit 28
        clear, stores read back as written, size and type not tied to
