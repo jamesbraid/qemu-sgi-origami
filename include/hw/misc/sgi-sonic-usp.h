@@ -17,8 +17,9 @@
 #define USP_XYRAM_WORDS     0x100       /* on-chip X and Y RAM, each */
 #define USP_PEXT_BASE       0x4000      /* external program RAM */
 #define USP_PEXT_WORDS      (0x10000 - USP_PEXT_BASE)
-#define USP_DEXT_BASE       0x3000      /* external X and Y RAM, each */
-#define USP_DEXT_WORDS      0x1000
+#define USP_SRAM_BASE       0x4000      /* external data RAM, X and Y alike */
+#define USP_SRAM_WORDS      0x8000
+#define USP_SRAM_FOLD       0x0800      /* below this, no RAM is modelled */
 
 #define USP_SHARED_BASE     0xf000      /* RAM all four DSPs see, X and Y */
 #define USP_SHARED_WORDS    0x800
@@ -65,8 +66,8 @@ typedef struct SonicUspDsp {
     uint32_t xram[USP_XYRAM_WORDS];
     uint32_t yram[USP_XYRAM_WORDS];
     uint32_t pext[USP_PEXT_WORDS];
-    uint32_t xext[USP_DEXT_WORDS];
-    uint32_t yext[USP_DEXT_WORDS];
+    uint32_t sram[USP_SRAM_WORDS];
+    bool pctl_logged;
 } SonicUspDsp;
 
 extern const VMStateDescription vmstate_sonic_usp_dsp;

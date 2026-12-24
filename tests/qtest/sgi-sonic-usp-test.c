@@ -164,6 +164,18 @@ static bool logged(Board *b, const char *needle)
     return strstr(text, needle) != NULL;
 }
 
+static unsigned int logged_count(Board *b, const char *needle)
+{
+    g_autofree char *text = NULL;
+    unsigned int n = 0;
+
+    g_assert_true(g_file_get_contents(b->log, &text, NULL, NULL));
+    for (char *p = strstr(text, needle); p; p = strstr(p + 1, needle)) {
+        n++;
+    }
+    return n;
+}
+
 /*
  * Identity: the vendor and device the driver registers for. The class,
  * subsystem and revision are the model's choice (the page rates them
@@ -619,6 +631,7 @@ static void test_migration(void)
     mon_write(&from, 0, true, 0xf010, 0x424242);
     mon_write(&from, 0, false, 0xd000 + 9, 0);
     mon_write(&from, 0, true, 0xe000 + 3, 0x353535);
+    mon_write(&from, 0, false, 0x4800, 0x484848);
     /* Controller state: configuration 3 and two bytes in the FIFO. */
     sw(&from, S_CFG3, 3);
     sw(&from, S_FIFO, 0x5a);
@@ -650,6 +663,7 @@ static void test_migration(void)
     g_assert_cmphex(sr(&to, S_FIFO), ==, 0x5a);
     g_assert_cmphex(mon_read(&to, 0, false, 0xf010), ==, 0x424242);
     g_assert_cmphex(mon_read(&to, 0, true, 0xe000 + 3), ==, 0x353535);
+    g_assert_cmphex(mon_read(&to, 0, true, 0x4800), ==, 0x484848);
     /* The program survived and still answers. */
     put_word(&to, 1, 0x123456);
     g_assert_true(wait_isr(&to, 1, ISR_RXDF, ISR_RXDF));
@@ -751,8 +765,8 @@ static void test_bootstrap_early_end(void)
 /*
  * A host command raises the exception at twice its vector, the DSP clears
  * CVR bit 7 when it takes it, and the host queues words the handler reads.
- * The monitor writes and reads the external X and Y RAM, which the page
- * shows at 0x3000 to 0x3fff.
+ * The monitor writes and reads X and Y at 0x3010, which fold to different
+ * cells of the external RAM.
  */
 static void check_host_command(Board *b, unsigned int n)
 {
@@ -789,6 +803,79 @@ static void test_monitor(void)
     board_quit(&b);
 }
 
+/*
+ * One RAM seen alike in X and Y at 0x4000-0xbfff; X folds up by 0x8000 and
+ * Y by 0x4000 below it, so they stay apart at 0x3000.
+ */
+static void test_dsp_external_ram(void)
+{
+    Board b = board_start("", true);
+
+    board_enable(&b);
+    reset_dsps(&b);
+    dsp_load_monitor(&b, 1);
+    settle(&b);
+    for (unsigned int k = 0; k < 8; k++) {
+        mon_write(&b, 1, false, 0x4800 + k * 0x1000, k * 0x010101);
+    }
+    for (unsigned int j = 0; j < 4; j++) {
+        g_assert_cmphex(mon_read(&b, 1, false, 0x0800 + j * 0x1000), ==,
+                        (4 + j) * 0x010101);
+        g_assert_cmphex(mon_read(&b, 1, true, 0x0800 + j * 0x1000), ==,
+                        j * 0x010101);
+    }
+    for (unsigned int k = 0; k < 8; k++) {
+        g_assert_cmphex(mon_read(&b, 1, false, 0x4800 + k * 0x1000), ==,
+                        k * 0x010101);
+        g_assert_cmphex(mon_read(&b, 1, true, 0x4800 + k * 0x1000), ==,
+                        k * 0x010101);
+    }
+    /* A write in one space shows in the other where they are one RAM. */
+    mon_write(&b, 1, true, 0x6123, 0xabcdef);
+    g_assert_cmphex(mon_read(&b, 1, false, 0x6123), ==, 0xabcdef);
+    /* Below 0x4000 a write lands in the folded cell and nowhere else. */
+    mon_write(&b, 1, false, 0x1234, 0x111111);
+    mon_write(&b, 1, true, 0x1234, 0x222222);
+    g_assert_cmphex(mon_read(&b, 1, false, 0x1234), ==, 0x111111);
+    g_assert_cmphex(mon_read(&b, 1, true, 0x1234), ==, 0x222222);
+    g_assert_cmphex(mon_read(&b, 1, false, 0x9234), ==, 0x111111);
+    g_assert_cmphex(mon_read(&b, 1, true, 0x5234), ==, 0x222222);
+    /* Its edges: the first and last word, and the gaps either side. */
+    mon_write(&b, 1, false, 0x4000, 0x010203);
+    mon_write(&b, 1, true, 0xbfff, 0x040506);
+    g_assert_cmphex(mon_read(&b, 1, true, 0x4000), ==, 0x010203);
+    g_assert_cmphex(mon_read(&b, 1, false, 0xbfff), ==, 0x040506);
+    g_assert_cmphex(mon_read(&b, 1, false, 0xc000), ==, 0);
+    g_assert_true(logged(&b, "DSP 1: read of unmodelled X:0xc000"));
+    mon_write(&b, 1, false, 0x3fff, 0x070809);
+    mon_write(&b, 1, true, 0x3fff, 0x0a0b0c);
+    g_assert_cmphex(mon_read(&b, 1, false, 0xbfff), ==, 0x070809);
+    g_assert_cmphex(mon_read(&b, 1, true, 0x7fff), ==, 0x0a0b0c);
+    g_assert_cmphex(mon_read(&b, 1, false, 0x07ff), ==, 0);
+    g_assert_true(logged(&b, "DSP 1: read of unmodelled X:0x07ff"));
+    /* The RAM is each DSP's own. */
+    dsp_load_monitor(&b, 2);
+    settle(&b);
+    g_assert_cmphex(mon_read(&b, 2, false, 0x6123), ==, 0);
+    board_quit(&b);
+}
+
+/* X:0xfffd keeps what is written and is logged once per DSP. */
+static void test_dsp_pctl(void)
+{
+    Board b = board_start("", true);
+
+    board_enable(&b);
+    reset_dsps(&b);
+    dsp_load_monitor(&b, 0);
+    settle(&b);
+    mon_write(&b, 0, false, 0xfffd, 0x050001);
+    mon_write(&b, 0, false, 0xfffd, 0x0a0002);
+    g_assert_cmphex(mon_read(&b, 0, false, 0xfffd), ==, 0x0a0002);
+    g_assert_cmpuint(logged_count(&b, "DSP 0: write of 0x"), ==, 1);
+    board_quit(&b);
+}
+
 /* An access the page does not describe is logged and reads zero. */
 static void test_dsp_unknown_access(void)
 {
@@ -798,11 +885,11 @@ static void test_dsp_unknown_access(void)
     reset_dsps(&b);
     dsp_load_monitor(&b, 0);
     settle(&b);
-    g_assert_cmphex(mon_read(&b, 0, false, 0x2000), ==, 0);
-    mon_write(&b, 0, true, 0x2001, 0x1);
+    g_assert_cmphex(mon_read(&b, 0, false, 0x0200), ==, 0);
+    mon_write(&b, 0, true, 0x0201, 0x1);
     g_assert_cmphex(mon_read(&b, 0, false, 0xffc3), ==, 0);
-    g_assert_true(logged(&b, "DSP 0: read of unmodelled X:0x2000"));
-    g_assert_true(logged(&b, "DSP 0: write of unmodelled Y:0x2001"));
+    g_assert_true(logged(&b, "DSP 0: read of unmodelled X:0x0200"));
+    g_assert_true(logged(&b, "DSP 0: write of unmodelled Y:0x0201"));
     g_assert_true(logged(&b, "DSP 0: read of unmodelled X:0xffc3"));
     board_quit(&b);
 }
@@ -1521,6 +1608,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-sonic-usp/dsp/command-vector-clash",
                    test_dsp_command_vector_clash);
     qtest_add_func("/sgi-sonic-usp/dsp/bcr-reset", test_dsp_bcr_reset);
+    qtest_add_func("/sgi-sonic-usp/dsp/external-ram", test_dsp_external_ram);
+    qtest_add_func("/sgi-sonic-usp/dsp/pctl", test_dsp_pctl);
     qtest_add_func("/sgi-sonic-usp/dsp/shared-ram", test_dsp_shared_ram);
     qtest_add_func("/sgi-sonic-usp/dsp/dram-size", test_dsp_dram_size);
     qtest_add_func("/sgi-sonic-usp/dsp/dram-access", test_dsp_dram_access);

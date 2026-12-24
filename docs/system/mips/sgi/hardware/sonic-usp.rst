@@ -1906,8 +1906,9 @@ the DSP programs require them. DSP addresses are written P:, X: and Y:.
    * - External X and Y data memory the programs use, and the static RAM
        the first diagnostic phase tests, belong to one DSP each. The
        phase tests and records the memory size for each DSP in turn and
-       nothing makes one DSP read another's. Whether X and Y are one RAM
-       or two is *unknown*.
+       nothing makes one DSP read another's. How X and Y share it is
+       the next subsection's account, and whether it is one RAM or two is
+       *unknown*.
      - *inferred*
      - :src:`sonic-usp-library-9.2.5 0x5db1db0`
    * - Memory at ``0xf000`` to ``0xf7ff``, 2048 words, is seen by all four
@@ -2012,6 +2013,88 @@ board.
        instructions from empty program memory causes it is *inferred*.
      - *inferred*
      - :src:`sonic-usp-ssp-library-smoke-4.0.3 0x5ffbd9e0 0x5ffbda80 0x5ff90cc0`
+
+DSP external memory as the diagnostic requires it
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The first diagnostic program tests each DSP's external data memory. Its
+code at ``P:0x00ab`` to ``P:0x0183`` (:src:`sonic-usp-library-9.2.5
+0x530248`) fixes what the memory must do, and the rows below follow it.
+Nothing above ``0xbfff`` is used in phase 1. Most rows are a
+*software expectation* for the requirement. The physical arrangement
+behind it, one RAM seen in both spaces or two with folded decoding, is *unknown*.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 14 46
+
+   * - Fact
+     - Rating
+     - Source
+   * - Each DSP has its own external data memory: the diagnostic tests
+       and records it for each DSP in turn and nothing lets one DSP read
+       another's. External program memory is each DSP's own as well,
+       which the table above gives as *software expectation*.
+     - *inferred*
+     - :src:`sonic-usp-library-9.2.5 0x5db1db0`
+   * - X and Y are separate at ``0x3000`` to ``0x3fff``: a pattern test
+       writes different patterns to each over 4096 words and reads them
+       back.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x530248`, ``P:0x00ab`` to ``P:0x0183``
+   * - X and Y are the same 32768 words at ``0x4000`` to ``0xbfff``: a
+       random test writes X only, then requires Y at the same address to
+       read the same word.
+     - *software expectation*
+     - The same program range
+   * - Low addresses alias into that range. The test writes X at
+       ``0x4800 + k * 0x1000`` for k from 0 to 7, the value ``k * 0x010101``.
+       It then requires X at ``0x0800 + j * 0x1000`` for j from 0 to 3 to
+       read ``(4 + j) * 0x010101``, the value written at X
+       ``0x8800 + j * 0x1000``, and Y at the same four addresses to read
+       ``j * 0x010101``, the value written at ``0x4800 + j * 0x1000``. X
+       and Y at ``0x4800 + k * 0x1000`` must then both read
+       ``k * 0x010101``. So X below ``0x4000`` folds up by ``0x8000`` and Y
+       by ``0x4000``. The two folds put X and Y at ``0x3000`` in different
+       cells, so this and the separate-at-``0x3000`` test agree.
+     - *software expectation*; the folds are *inferred*
+     - The same program range
+   * - Any other result sends the program to an 8K test at ``0x2800``,
+       ``0x6800`` and ``0xa800``. Its values were not decoded.
+     - *unknown*
+     - The same program range
+   * - The host prints "High order alias error" when the DSP's size word
+       (step 7) is neither 2 (32K) nor 1 (8K). The program then sends a
+       26-word dump, X then Y at ``0x0800 + n * 0x1000`` for n from 0 to
+       12. A DSP that passes sends ten steps. A model that gets the
+       alias reads wrong therefore shows the error, and then the host
+       times out waiting for HF2 or HF3 while the dump stalls.
+     - *software expectation*
+     - ``P:0x010c`` of the same program
+   * - Internal memory and the peripherals from ``X:0xffc0`` up follow the
+       DSP56001 layout. That this part, probably a DSP56002, matches it
+       is *inferred*.
+     - *inferred*
+     - The peripheral addresses the programs use, and a DSP56002 manual.
+   * - ``X:0xfffd`` is written once with ``0x050001``, and ``X:0xfffe``
+       with ``0x001111``, in the start-up path of this board's monitor
+       (``P:0x004b`` to ``P:0x005b``). Nothing reads it back, and the
+       DSP56001 has no register there. It is probably the DSP56002's PLL
+       control register, holding a clock multiplier. It is not a reset
+       control. No DSP56002 manual is held.
+     - *inferred*
+     - ``P:0x004b`` to ``P:0x005b`` of the same program
+   * - HF2 and HF3 are bits 3 and 4 of the DSP's host control register
+       (``X:0xffe8``) and show as bits 3 and 4 of the host's status
+       register. The monitor's handshake routine (``P:0x01d3``) sets HF2,
+       waits for the host's HF0 (bit 3 of ``X:0xffe9``), clears HF2, then
+       waits for HF0 to drop. The error routine does the same with HF3.
+       The word goes to the transmit register (``X:0xffeb``) before each
+       handshake.
+     - *established* for the bit positions; the handshake order is a
+       *software expectation*
+     - :src:`motorola-dsp56000-dsp56001-users-manual-1990 printed p. 10-11`,
+       ``P:0x01d3`` of the same program
 
 DRAM organisation as the diagnostic probes it
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -2288,23 +2371,26 @@ not modelled, so the board cannot yet move bulk data to a disk. Every choice the
        The bus control register, which resets to ``0xffff`` as the manual
        gives for a hardware reset (:src:`motorola-dsp56000-dsp56001-users-manual-1990 printed p. 8-27`), and the DSP56002 register at
        ``X:0xfffd`` keep what is written and change nothing, the second
-       also logged as unimplemented.
+       also logged as unimplemented once per DSP.
      - *approximation*
      - The clock source and a DSP56002 manual.
    * - The DSP's memory is on-chip program RAM at ``P:0x0000`` to
        ``0x01ff``, on-chip X and Y RAM at ``0x0000`` to ``0x00ff``, external
-       program RAM from ``P:0x4000`` to ``0xffff``, and external X and Y RAM
-       at ``0x3000`` to ``0x3fff``, one set per DSP and a separate X and Y
-       RAM. Every other address, and every on-chip peripheral address the
+       program RAM from ``P:0x4000`` to ``0xffff``, and one 32768-word
+       external data RAM per DSP. That RAM answers at ``0x4000`` to
+       ``0xbfff`` in X and Y alike. X at ``0x0800`` to ``0x3fff`` reaches
+       it ``0x8000`` higher and Y ``0x4000`` higher, as the diagnostic
+       program's alias test requires, so X and Y stay apart at ``0x3000``.
+       Every other address, and every on-chip peripheral address the
        programs do not touch, reads zero, keeps no write and is logged as
-       unimplemented. The ranges are those the page shows programs using;
-       the 32768 words of external memory the first diagnostic phase
-       counts are not placed. There is no program RAM below ``P:0x4000``,
-       so the second-stage monitor written to ``P:0x3040`` to ``0x3371``
-       is lost and a Smoke 4.0.3 run stops at the first call into it.
+       unimplemented. The memory is built to what the program requires and
+       the board's decoding is not known. There is no program RAM below
+       ``P:0x4000``, so the second-stage monitor written to ``P:0x3040`` to
+       ``0x3371`` is lost and a Smoke 4.0.3 run stops at the first call into
+       it.
      - *approximation*
-     - The board's schematic, or the first diagnostic program run against
-       a model.
+     - The program range ``P:0x00ab`` to ``P:0x0183`` of the first
+       diagnostic program, and a board schematic.
    * - The 2048 words at ``0xf000`` to ``0xf7ff`` are one RAM that all four
        DSPs reach, in X and in Y alike. DSP 3 also reads it at Y:``0xf800``
        to ``0xffff``, as ``0xf000`` to ``0xf7ff``. A write there, an X

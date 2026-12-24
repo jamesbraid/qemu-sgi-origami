@@ -483,10 +483,13 @@ static void periph_write(SonicUspDsp *d, uint32_t addr, uint32_t val)
         hi_changed(d);
         break;
     case X_PCTL:
-        /* A DSP56002 register; the page has not got what it does. */
-        qemu_log_mask(LOG_UNIMP, "sgi-sonic-usp: DSP %u: write of 0x%06x to "
-                      "X:0xfffd, which the DSP56001 does not define\n",
-                      d->index, val);
+        /* Probably a DSP56002 PLL control register; stored and not acted on. */
+        if (!d->pctl_logged) {
+            d->pctl_logged = true;
+            qemu_log_mask(LOG_UNIMP, "sgi-sonic-usp: DSP %u: write of 0x%06x "
+                          "to X:0xfffd, which the DSP56001 does not define\n",
+                          d->index, val);
+        }
         d->pctl = val & 0xffffff;
         break;
     case X_BCR:
@@ -528,6 +531,10 @@ static uint32_t *board_word(SonicUspDsp *d, DSP56300Space sp, uint32_t addr,
     return NULL;
 }
 
+/*
+ * One 32K word RAM seen at 0x4000-0xbfff in X and Y; below it X folds up
+ * by 0x8000 and Y by 0x4000, keeping the spaces apart at 0x3000.
+ */
 static uint32_t *ext_word(SonicUspDsp *d, DSP56300Space sp, uint32_t addr)
 {
     switch (sp) {
@@ -537,13 +544,13 @@ static uint32_t *ext_word(SonicUspDsp *d, DSP56300Space sp, uint32_t addr)
         }
         break;
     case DSP56300_SPACE_X:
-        if (addr >= USP_DEXT_BASE && addr < USP_DEXT_BASE + USP_DEXT_WORDS) {
-            return &d->xext[addr - USP_DEXT_BASE];
-        }
-        break;
     case DSP56300_SPACE_Y:
-        if (addr >= USP_DEXT_BASE && addr < USP_DEXT_BASE + USP_DEXT_WORDS) {
-            return &d->yext[addr - USP_DEXT_BASE];
+        if (addr >= USP_SRAM_BASE && addr < USP_SRAM_BASE + USP_SRAM_WORDS) {
+            return &d->sram[addr - USP_SRAM_BASE];
+        }
+        if (addr >= USP_SRAM_FOLD && addr < USP_SRAM_BASE) {
+            return &d->sram[addr + (sp == DSP56300_SPACE_X ?
+                                    0x8000 : 0x4000) - USP_SRAM_BASE];
         }
         break;
     }
@@ -716,8 +723,7 @@ const VMStateDescription vmstate_sonic_usp_dsp = {
         VMSTATE_UINT32_ARRAY(xram, SonicUspDsp, USP_XYRAM_WORDS),
         VMSTATE_UINT32_ARRAY(yram, SonicUspDsp, USP_XYRAM_WORDS),
         VMSTATE_UINT32_ARRAY(pext, SonicUspDsp, USP_PEXT_WORDS),
-        VMSTATE_UINT32_ARRAY(xext, SonicUspDsp, USP_DEXT_WORDS),
-        VMSTATE_UINT32_ARRAY(yext, SonicUspDsp, USP_DEXT_WORDS),
+        VMSTATE_UINT32_ARRAY(sram, SonicUspDsp, USP_SRAM_WORDS),
         VMSTATE_END_OF_LIST()
     }
 };
