@@ -18,6 +18,7 @@
 #include "hw/core/resettable.h"
 #include "migration/vmstate.h"
 #include "qemu/module.h"
+#include "qemu/fifo8.h"
 
 #define TYPE_SGI_DM8 "sgi-dm8"
 OBJECT_DECLARE_SIMPLE_TYPE(SGIDM8State, SGI_DM8)
@@ -179,6 +180,9 @@ struct SGIDM8State {
     /* Host audio. */
     SWVoiceOut *out_analog;
     SWVoiceOut *out_spdif;
+    /* Samples the backend has not taken yet, at most one second a voice. */
+    Fifo8 analog_backlog;
+    Fifo8 spdif_backlog;
     SWVoiceIn *in_adc;
     int analog_channels;
     int analog_rate;
@@ -303,6 +307,44 @@ static SWVoiceOut *dm8_out_voice(SGIDM8State *s, unsigned idx)
            idx == ENG_PDMA4 ? s->out_spdif : NULL;
 }
 
+static void dm8_drain(SGIDM8State *s, SWVoiceOut *voice, Fifo8 *backlog)
+{
+    while (voice && !fifo8_is_empty(backlog)) {
+        uint32_t len, put;
+        const uint8_t *data = fifo8_peek_bufptr(backlog,
+                                                fifo8_num_used(backlog), &len);
+
+        put = audio_be_write(s->audio_be, voice, (void *)data, len);
+        fifo8_drop(backlog, put);
+        if (put < len) {
+            break;
+        }
+    }
+}
+
+/*
+ * A late main loop moves more than the backend buffers in one go: queue the
+ * rest for the voice's callback.
+ */
+static void dm8_play(SGIDM8State *s, unsigned idx, uint8_t *buf, size_t bytes,
+                     unsigned channels)
+{
+    SWVoiceOut *voice = dm8_out_voice(s, idx);
+    Fifo8 *backlog = idx == ENG_PDMAI ? &s->analog_backlog : &s->spdif_backlog;
+    size_t put = 0, keep;
+
+    dm8_drain(s, voice, backlog);
+    if (fifo8_is_empty(backlog)) {
+        put = audio_be_write(s->audio_be, voice, buf, bytes);
+    }
+    keep = MIN(bytes - put, fifo8_num_free(backlog));
+    fifo8_push_all(backlog, buf + put, keep);
+    if (put + keep < bytes) {
+        warn_report_once("sgi-dm8: audio backlog full, samples dropped");
+        s->dropped_frames += (bytes - put - keep) / (channels * SAMPLE_BYTES);
+    }
+}
+
 /* Move @dwords (at most one chunk) through one engine. */
 static void dm8_move(SGIDM8State *s, unsigned idx, uint32_t dwords)
 {
@@ -365,12 +407,8 @@ static void dm8_move(SGIDM8State *s, unsigned idx, uint32_t dwords)
     }
 
     if (!record && dm8_out_voice(s, idx) && s->audio_be) {
-        size_t bytes = total * SAMPLE_BYTES;
-        size_t put = audio_be_write(s->audio_be, dm8_out_voice(s, idx), buf,
-                                    bytes);
-        unsigned channels = idx == ENG_PDMAI ? frame : 2;
-
-        s->dropped_frames += (bytes - put) / (channels * SAMPLE_BYTES);
+        dm8_play(s, idx, buf, total * SAMPLE_BYTES,
+                 idx == ENG_PDMAI ? frame : 2);
     }
     if (idx == ENG_PDMAI) {
         if (!failed) {
@@ -462,6 +500,37 @@ static void dm8_audio_callback(void *opaque, int avail)
     /* The engines are paced by the virtual clock, not by the host. */
 }
 
+/* Feed the voices what is queued; a stopped voice stays on until it is out. */
+static void dm8_out_callback(void *opaque, int avail)
+{
+    SGIDM8State *s = opaque;
+
+    dm8_drain(s, s->out_analog, &s->analog_backlog);
+    dm8_drain(s, s->out_spdif, &s->spdif_backlog);
+    if (s->out_analog && !s->eng[ENG_PDMAI].active &&
+        fifo8_is_empty(&s->analog_backlog)) {
+        audio_be_set_active_out(s->audio_be, s->out_analog, false);
+    }
+    if (s->out_spdif && !s->eng[ENG_PDMA4].active &&
+        fifo8_is_empty(&s->spdif_backlog)) {
+        audio_be_set_active_out(s->audio_be, s->out_spdif, false);
+    }
+}
+
+/* The queued samples are in the old format: count them as dropped. */
+static void dm8_backlog_resize(SGIDM8State *s, Fifo8 *backlog,
+                               unsigned old_channels, unsigned channels)
+{
+    if (!fifo8_is_empty(backlog)) {
+        s->dropped_frames += fifo8_num_used(backlog) /
+                             (old_channels * SAMPLE_BYTES);
+    }
+    fifo8_destroy(backlog);
+    /* As much as one catch-up of the DMA clock can move. */
+    fifo8_create(backlog, s->rate * MAX_CATCHUP_SECONDS *
+                          channels * SAMPLE_BYTES);
+}
+
 /* Open, retune or silence the host voices for the engines' present state. */
 static void dm8_voices_update(SGIDM8State *s)
 {
@@ -481,17 +550,20 @@ static void dm8_voices_update(SGIDM8State *s)
     if (analog && (!s->out_analog || s->analog_rate != s->rate ||
                    s->analog_channels != channels)) {
         as.nchannels = channels;
+        dm8_backlog_resize(s, &s->analog_backlog, s->analog_channels,
+                           channels);
         s->out_analog = audio_be_open_out(s->audio_be, s->out_analog,
                                           "sgi-dm8.analog", s,
-                                          dm8_audio_callback, &as);
+                                          dm8_out_callback, &as);
         s->analog_channels = channels;
         s->analog_rate = s->rate;
     }
     if (spdif && (!s->out_spdif || s->spdif_rate != s->rate)) {
         as.nchannels = 2;
+        dm8_backlog_resize(s, &s->spdif_backlog, 2, 2);
         s->out_spdif = audio_be_open_out(s->audio_be, s->out_spdif,
                                          "sgi-dm8.spdif", s,
-                                         dm8_audio_callback, &as);
+                                         dm8_out_callback, &as);
         s->spdif_rate = s->rate;
     }
     if (adc && (!s->in_adc || s->adc_rate != s->rate)) {
@@ -501,10 +573,13 @@ static void dm8_voices_update(SGIDM8State *s)
         s->adc_rate = s->rate;
     }
     if (s->out_analog) {
-        audio_be_set_active_out(s->audio_be, s->out_analog, analog);
+        audio_be_set_active_out(s->audio_be, s->out_analog,
+                                analog ||
+                                !fifo8_is_empty(&s->analog_backlog));
     }
     if (s->out_spdif) {
-        audio_be_set_active_out(s->audio_be, s->out_spdif, spdif);
+        audio_be_set_active_out(s->audio_be, s->out_spdif,
+                                spdif || !fifo8_is_empty(&s->spdif_backlog));
     }
     if (s->in_adc) {
         audio_be_set_active_in(s->audio_be, s->in_adc, adc);
@@ -839,6 +914,8 @@ static void dm8_reset_hold(Object *obj, ResetType type)
     }
     dm8_reset_registers(s, false);
     dm8_reset_codecs(s);
+    fifo8_reset(&s->analog_backlog);
+    fifo8_reset(&s->spdif_backlog);
     dm8_clock_changed(s, true);
     dm8_update_irq(s);
 }
@@ -1461,6 +1538,8 @@ static void dm8_exit(PCIDevice *pdev)
     timer_free(s->timer);
     s->timer = NULL;
     dm8_close_voices(s);
+    fifo8_destroy(&s->analog_backlog);
+    fifo8_destroy(&s->spdif_backlog);
 }
 
 static int dm8_pre_save(void *opaque)
