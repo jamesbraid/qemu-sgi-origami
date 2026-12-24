@@ -566,6 +566,16 @@ int sgi_graphics_slot_position(const SGIModelGraphics *g, const char *name)
     return -1;
 }
 
+/*
+ * The display generator is the one default-pipe setting a launch picks with
+ * -global; the catalogue's value is only the default for it.
+ */
+static bool sgi_graphics_global_chosen(DeviceState *dev, const char *name)
+{
+    return g_str_equal(name, "display") &&
+           qdev_find_global_prop(OBJECT(dev), name);
+}
+
 DeviceState *sgi_graphics_new_default(const SGIModelGraphicsSlot *slot,
                                       uint32_t rm_count)
 {
@@ -597,6 +607,9 @@ DeviceState *sgi_graphics_new_default(const SGIModelGraphicsSlot *slot,
     object_property_set_str(OBJECT(dev), "product", def->product,
                             &error_abort);
     for (SGIModelGraphicsPropertyList *p = def->settings; p; p = p->next) {
+        if (sgi_graphics_global_chosen(dev, p->value->name)) {
+            continue;
+        }
         object_property_parse(OBJECT(dev), p->value->name, p->value->value,
                               &error_abort);
     }
@@ -614,7 +627,7 @@ static bool sgi_graphics_unglobal(SGIGraphicsPipes *p, DeviceState *dev,
     ERRP_GUARD();
     const GlobalProperty *global = qdev_find_global_prop(OBJECT(dev), name);
 
-    if (global) {
+    if (global && !sgi_graphics_global_chosen(dev, name)) {
         error_setg(errp, "%s: default pipe property '%s' is set by the "
                    "catalogue and cannot be overridden with -global %s.%s",
                    p->machine, name, global->driver, global->property);
@@ -623,7 +636,7 @@ static bool sgi_graphics_unglobal(SGIGraphicsPipes *p, DeviceState *dev,
                           !p->default_rm_count ?
                           " or use the rm-count machine option" : "");
     }
-    return !global;
+    return !global || sgi_graphics_global_chosen(dev, name);
 }
 
 /*
@@ -760,6 +773,33 @@ static void sgi_graphics_realize_pci(SGIGraphicsPipes *p, DeviceState *dev,
     qdev_realize_and_unref(dev, bus, &error_fatal);
 }
 
+/* Refuse a -global display that the default pipe's product does not offer. */
+static void sgi_graphics_check_default_display(SGIGraphicsPipes *p,
+                                               DeviceState *dev,
+                                               const SGIModelGraphicsSlot *slot)
+{
+    const SGIModelGraphicsPipe *def = slot->q_default;
+    const SGIModelGraphicsFamily *offer = sgi_graphics_offer(slot,
+                                                             def->family);
+    const SGIModelGraphicsProduct *product =
+        offer ? sgi_graphics_product(offer, def->product) : NULL;
+    g_autofree char *value = sgi_graphics_get(dev, "display");
+
+    for (SGIModelGraphicsSettingList *s = product ? product->settings : NULL;
+         s && value; s = s->next) {
+        if (g_str_equal(s->value->name, "display") &&
+            !sgi_graphics_value_offered(s->value, value)) {
+            g_autofree char *choices = sgi_graphics_choices(NULL, s->value);
+
+            error_setg(&error_fatal, "%s: graphics slot %s of topology '%s' "
+                       "does not offer %s product=%s with display=%s; it "
+                       "offers %s", p->machine, slot->name, p->topology->name,
+                       sgi_graphics_devices[def->family], def->product, value,
+                       choices);
+        }
+    }
+}
+
 void sgi_graphics_pipes_done(SGIGraphicsPipes *p)
 {
     DeviceState *dev = p->default_pipe;
@@ -781,6 +821,7 @@ void sgi_graphics_pipes_done(SGIGraphicsPipes *p)
             p->graphics);
 
         sgi_graphics_default_unglobal(p, dev, slot, &error_fatal);
+        sgi_graphics_check_default_display(p, dev, slot);
         if (sgi_graphics_pci_family(slot->q_default->family)) {
             sgi_graphics_realize_pci(p, dev, slot);
         } else {
