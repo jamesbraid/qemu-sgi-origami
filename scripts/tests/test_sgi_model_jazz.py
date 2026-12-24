@@ -49,7 +49,8 @@ class JazzCatalogueTests(unittest.TestCase):
             {"name": "boot-prom", "kind": "arc-prom", "required": True,
              "size": 262144}])
         self.assertEqual(topology["stores"], [{
-            "name": "nvram0", "size": 8192, "read-only": False,
+            "name": "nvram0", "local-name": "nvram0",
+            "size": 8192, "read-only": False,
             "initial": "zero",
             "bind": {"kind": "global", "device": "ds1225y",
                      "property": "filename", "form": "plain"}}])
@@ -62,9 +63,11 @@ class JazzCatalogueTests(unittest.TestCase):
             "type": "scsi", "bus": "scsi.0", "targets": list(range(7)),
             "boot-target": 0}])
         self.assertEqual(topology["serial-lines"], [
-            {"name": "jazz-a", "chardev": "jazz_a", "kind": "console",
+            {"name": "jazz-a", "local-name": "jazz-a",
+             "chardev": "jazz_a", "kind": "console",
              "node": 0, "serial": 0},
-            {"name": "jazz-b", "chardev": "jazz_b", "kind": "second-port",
+            {"name": "jazz-b", "local-name": "jazz-b",
+             "chardev": "jazz_b", "kind": "second-port",
              "node": 0, "serial": 1}])
         # No identity chip, property or interface name: the launcher derives the
         # address from an emu-id.

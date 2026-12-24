@@ -52,12 +52,15 @@ class IP20CatalogueTests(unittest.TestCase):
             {"name": "boot-prom", "kind": "ip20-prom", "required": True,
              "size": 524288}])
         self.assertEqual(topology["stores"], [
-            {"name": "nvram0", "size": 256, "read-only": False,
+            {"name": "nvram0", "local-name": "nvram0",
+             "size": 256, "read-only": False,
              "initial": "zero"}])
         self.assertEqual(topology["serial-lines"], [
-            {"name": "serial-1", "chardev": "serial_1", "kind": "console",
+            {"name": "serial-1", "local-name": "serial-1",
+             "chardev": "serial_1", "kind": "console",
              "node": 0, "serial": 0},
-            {"name": "serial-2", "chardev": "serial_2",
+            {"name": "serial-2", "local-name": "serial-2",
+             "chardev": "serial_2",
              "kind": "second-port", "node": 0, "serial": 1}])
         # The PROM boots an install CD only in 512-byte blocks.
         self.assertEqual(topology["scsi-buses"], [

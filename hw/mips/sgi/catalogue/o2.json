@@ -80,10 +80,10 @@
  },
  "parts": {
   "stores": [
-   {"name": "node0-flash", "size": 524288, "read-only": false, "initial": "boot-prom"},
-   {"name": "node0-flash-state", "size": 512, "read-only": false, "initial": "zero"},
-   {"name": "nvram0", "size": 512, "read-only": false, "initial": "zero"},
-   {"name": "nvram0-clock", "size": 24, "read-only": false, "initial": "zero"}
+   {"name": "node0-flash", "size": 524288, "read-only": false, "initial": "boot-prom", "local-name": "node0-flash"},
+   {"name": "node0-flash-state", "size": 512, "read-only": false, "initial": "zero", "local-name": "node0-flash-state"},
+   {"name": "nvram0", "size": 512, "read-only": false, "initial": "zero", "local-name": "nvram0"},
+   {"name": "nvram0-clock", "size": 24, "read-only": false, "initial": "zero", "local-name": "nvram0-clock"}
   ],
   "board-slots": [
    {
@@ -94,7 +94,8 @@
       "product": "lsi53c810", "kind": "device", "device": "lsi53c810", "description": "an LSI 53C810 PCI SCSI card",
       "properties": []
      }
-    ]
+    ],
+    "local-name": "pci"
    },
    {
     "name": "flatpanel", "description": "the O2's flat-panel connector, on GBE's flat-panel I2C bus",
@@ -105,7 +106,8 @@
       "description": "the 1600SW flat-panel adapter board",
       "properties": []
      }
-    ]
+    ],
+    "local-name": "flatpanel"
    }
   ],
   "scsi-buses": [
@@ -120,8 +122,8 @@
    }
   ],
   "serial-lines": [
-   {"name": "mace-a", "chardev": "mace_a", "kind": "console", "node": 0, "serial": 0},
-   {"name": "mace-b", "chardev": "mace_b", "kind": "second-port", "node": 0, "serial": 1}
+   {"name": "mace-a", "chardev": "mace_a", "kind": "console", "node": 0, "serial": 0, "local-name": "mace-a"},
+   {"name": "mace-b", "chardev": "mace_b", "kind": "second-port", "node": 0, "serial": 1, "local-name": "mace-b"}
   ],
   "properties": [
    {"name": "password-clear-input", "required": false, "default": "0", "default-provenance": "approximated"},

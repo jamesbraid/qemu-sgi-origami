@@ -164,7 +164,8 @@
        "family": "odyssey", "product": "v10",
        "reason": "the Tezro specification lists the V12; the one Tezro V10 capture is a Fuel board its owner fitted as a stopgap"
       }
-     ]
+     ],
+     "local-name": "widget-12"
     }
    ]
   },

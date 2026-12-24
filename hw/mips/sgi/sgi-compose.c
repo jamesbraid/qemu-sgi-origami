@@ -528,6 +528,12 @@ bool sgi_module_numbered(const SGIModuleParsed *module)
     return module->type->nodes || g_str_equal(module->root, "gbrick");
 }
 
+bool sgi_module_has_slot(const SGIModuleType *type,
+                         const SGIModelGraphicsSlot *slot)
+{
+    return type->letter || g_str_has_prefix(slot->local_name, "io");
+}
+
 /* The records of @m's own configurations, for a module that is all of one. */
 static SGIModelTopology **compose_own_records(const SGIMachineEntry *m)
 {
@@ -1554,8 +1560,8 @@ static void compose_add_part(Compose *c, ComposePart *part,
                 part->crossbar : part->board;
         }
     }
-    if (own->graphics && t->graphics && !part->type->letter &&
-        !g_str_has_prefix(own->graphics->slots->value->name, "io")) {
+    if (own->graphics && t->graphics &&
+        !sgi_module_has_slot(part->type, own->graphics->slots->value)) {
         /* The slots are on the PCI bus of the first module only. */
         g_clear_pointer(&own->graphics, qapi_free_SGIModelGraphics);
     }
@@ -1563,7 +1569,9 @@ static void compose_add_part(Compose *c, ComposePart *part,
         for (SGIModelGraphicsSlotList *e = own->graphics->slots; e;
              e = e->next) {
             compose_place(&e->value->name, part, module);
-            e->value->at = g_strdup(part->ask->at);
+            if (sgi_module_has_slot(part->type, e->value)) {
+                e->value->at = g_strdup(part->ask->at);
+            }
             for (SGIModelGraphicsPropertyList *p = e->value->placement; p;
                  p = p->next) {
                 compose_place(&p->value->value, part, module);

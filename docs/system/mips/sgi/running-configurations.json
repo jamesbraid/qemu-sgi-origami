@@ -150,7 +150,7 @@
   "octane": {
    "board-slots": [
     {
-     "description": "an XIO slot", "name": "widget-9",
+     "description": "an XIO slot", "local-name": "widget-9", "name": "widget-9",
      "placement": [{"name": "slot", "value": "widget-9"}],
      "products": [
       {
@@ -167,7 +167,7 @@
      ]
     },
     {
-     "description": "an XIO slot", "name": "widget-10",
+     "description": "an XIO slot", "local-name": "widget-10", "name": "widget-10",
      "placement": [{"name": "slot", "value": "widget-10"}],
      "products": [
       {
@@ -184,7 +184,7 @@
      ]
     },
     {
-     "description": "an XIO slot", "name": "widget-11",
+     "description": "an XIO slot", "local-name": "widget-11", "name": "widget-11",
      "placement": [{"name": "slot", "value": "widget-11"}],
      "products": [
       {
@@ -201,7 +201,7 @@
      ]
     },
     {
-     "description": "an XIO slot", "name": "widget-12",
+     "description": "an XIO slot", "local-name": "widget-12", "name": "widget-12",
      "placement": [{"name": "slot", "value": "widget-12"}],
      "products": [
       {
@@ -218,7 +218,7 @@
      ]
     },
     {
-     "description": "the PCI module's Crossbow port", "name": "widget-13",
+     "description": "the PCI module's Crossbow port", "local-name": "widget-13", "name": "widget-13",
      "placement": [{"name": "slot", "value": "widget-13"}],
      "products": [
       {
@@ -296,7 +296,7 @@
         ]
        }
       ],
-      "name": "widget-11",
+      "local-name": "widget-11", "name": "widget-11",
       "placement": [{"name": "slot", "value": "widget-11"}],
       "refusals": [
        {
@@ -366,7 +366,7 @@
         ]
        }
       ],
-      "name": "widget-9",
+      "local-name": "widget-9", "name": "widget-9",
       "placement": [{"name": "slot", "value": "widget-9"}]
      },
      {
@@ -430,7 +430,7 @@
         ]
        }
       ],
-      "name": "widget-10",
+      "local-name": "widget-10", "name": "widget-10",
       "placement": [{"name": "slot", "value": "widget-10"}]
      },
      {
@@ -494,7 +494,7 @@
         ]
        }
       ],
-      "name": "widget-12",
+      "local-name": "widget-12", "name": "widget-12",
       "placement": [{"name": "slot", "value": "widget-12"}]
      }
     ]
@@ -521,22 +521,28 @@
     {"boot-target": 1, "bus": "scsi.1", "targets": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], "type": "scsi"}
    ],
    "serial-lines": [
-    {"chardev": "ioc3_a", "kind": "console", "name": "ioc3-a", "node": 0, "serial": 0},
-    {"chardev": "ioc3_b", "kind": "second-port", "name": "ioc3-b", "node": 0, "serial": 1},
-    {"chardev": "ioc3_a_record", "kind": "record", "name": "ioc3-a-record", "node": 0, "serial": 2},
-    {"chardev": "ioc3_b_record", "kind": "record", "name": "ioc3-b-record", "node": 0, "serial": 3}
+    {"chardev": "ioc3_a", "kind": "console", "local-name": "ioc3-a", "name": "ioc3-a", "node": 0, "serial": 0},
+    {"chardev": "ioc3_b", "kind": "second-port", "local-name": "ioc3-b", "name": "ioc3-b", "node": 0, "serial": 1},
+    {
+     "chardev": "ioc3_a_record", "kind": "record", "local-name": "ioc3-a-record", "name": "ioc3-a-record", "node": 0,
+     "serial": 2
+    },
+    {
+     "chardev": "ioc3_b_record", "kind": "record", "local-name": "ioc3-b-record", "name": "ioc3-b-record", "node": 0,
+     "serial": 3
+    }
    ],
    "stores": [
-    {"initial": "boot-prom", "name": "node0-flash", "read-only": false, "size": 1048576},
-    {"initial": "zero", "name": "nvram0", "read-only": false, "size": 512},
-    {"initial": "zero", "name": "nvram0-clock", "read-only": false, "size": 24}
+    {"initial": "boot-prom", "local-name": "node0-flash", "name": "node0-flash", "read-only": false, "size": 1048576},
+    {"initial": "zero", "local-name": "nvram0", "name": "nvram0", "read-only": false, "size": 512},
+    {"initial": "zero", "local-name": "nvram0-clock", "name": "nvram0-clock", "read-only": false, "size": 24}
    ],
    "usb-input": false
   },
   "octane2": {
    "board-slots": [
     {
-     "description": "an XIO slot", "name": "widget-9",
+     "description": "an XIO slot", "local-name": "widget-9", "name": "widget-9",
      "placement": [{"name": "slot", "value": "widget-9"}],
      "products": [
       {
@@ -553,7 +559,7 @@
      ]
     },
     {
-     "description": "an XIO slot", "name": "widget-10",
+     "description": "an XIO slot", "local-name": "widget-10", "name": "widget-10",
      "placement": [{"name": "slot", "value": "widget-10"}],
      "products": [
       {
@@ -570,7 +576,7 @@
      ]
     },
     {
-     "description": "an XIO slot", "name": "widget-11",
+     "description": "an XIO slot", "local-name": "widget-11", "name": "widget-11",
      "placement": [{"name": "slot", "value": "widget-11"}],
      "products": [
       {
@@ -587,7 +593,7 @@
      ]
     },
     {
-     "description": "an XIO slot", "name": "widget-12",
+     "description": "an XIO slot", "local-name": "widget-12", "name": "widget-12",
      "placement": [{"name": "slot", "value": "widget-12"}],
      "products": [
       {
@@ -604,7 +610,7 @@
      ]
     },
     {
-     "description": "the PCI module's Crossbow port", "name": "widget-13",
+     "description": "the PCI module's Crossbow port", "local-name": "widget-13", "name": "widget-13",
      "placement": [{"name": "slot", "value": "widget-13"}],
      "products": [
       {
@@ -692,7 +698,7 @@
         ]
        }
       ],
-      "name": "widget-11",
+      "local-name": "widget-11", "name": "widget-11",
       "placement": [{"name": "slot", "value": "widget-11"}],
       "refusals": [
        {
@@ -762,7 +768,7 @@
         ]
        }
       ],
-      "name": "widget-9",
+      "local-name": "widget-9", "name": "widget-9",
       "placement": [{"name": "slot", "value": "widget-9"}]
      },
      {
@@ -826,7 +832,7 @@
         ]
        }
       ],
-      "name": "widget-10",
+      "local-name": "widget-10", "name": "widget-10",
       "placement": [{"name": "slot", "value": "widget-10"}]
      },
      {
@@ -890,7 +896,7 @@
         ]
        }
       ],
-      "name": "widget-12",
+      "local-name": "widget-12", "name": "widget-12",
       "placement": [{"name": "slot", "value": "widget-12"}]
      }
     ]
@@ -918,22 +924,28 @@
     {"boot-target": 1, "bus": "scsi.1", "targets": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], "type": "scsi"}
    ],
    "serial-lines": [
-    {"chardev": "ioc3_a", "kind": "console", "name": "ioc3-a", "node": 0, "serial": 0},
-    {"chardev": "ioc3_b", "kind": "second-port", "name": "ioc3-b", "node": 0, "serial": 1},
-    {"chardev": "ioc3_a_record", "kind": "record", "name": "ioc3-a-record", "node": 0, "serial": 2},
-    {"chardev": "ioc3_b_record", "kind": "record", "name": "ioc3-b-record", "node": 0, "serial": 3}
+    {"chardev": "ioc3_a", "kind": "console", "local-name": "ioc3-a", "name": "ioc3-a", "node": 0, "serial": 0},
+    {"chardev": "ioc3_b", "kind": "second-port", "local-name": "ioc3-b", "name": "ioc3-b", "node": 0, "serial": 1},
+    {
+     "chardev": "ioc3_a_record", "kind": "record", "local-name": "ioc3-a-record", "name": "ioc3-a-record", "node": 0,
+     "serial": 2
+    },
+    {
+     "chardev": "ioc3_b_record", "kind": "record", "local-name": "ioc3-b-record", "name": "ioc3-b-record", "node": 0,
+     "serial": 3
+    }
    ],
    "stores": [
-    {"initial": "boot-prom", "name": "node0-flash", "read-only": false, "size": 1048576},
-    {"initial": "zero", "name": "nvram0", "read-only": false, "size": 512},
-    {"initial": "zero", "name": "nvram0-clock", "read-only": false, "size": 24}
+    {"initial": "boot-prom", "local-name": "node0-flash", "name": "node0-flash", "read-only": false, "size": 1048576},
+    {"initial": "zero", "local-name": "nvram0", "name": "nvram0", "read-only": false, "size": 512},
+    {"initial": "zero", "local-name": "nvram0-clock", "name": "nvram0-clock", "read-only": false, "size": 24}
    ],
    "usb-input": false
   },
   "o2": {
    "board-slots": [
     {
-     "description": "the O2's PCI option slot, PCI device 3", "name": "pci",
+     "description": "the O2's PCI option slot, PCI device 3", "local-name": "pci", "name": "pci",
      "placement": [{"name": "bus", "value": "mace.0"}, {"name": "addr", "value": "3"}],
      "products": [
       {
@@ -943,7 +955,8 @@
      ]
     },
     {
-     "description": "the O2's flat-panel connector, on GBE's flat-panel I2C bus", "name": "flatpanel",
+     "description": "the O2's flat-panel connector, on GBE's flat-panel I2C bus", "local-name": "flatpanel",
+     "name": "flatpanel",
      "placement": [{"name": "bus", "value": "i2cfp"}],
      "products": [
       {
@@ -990,21 +1003,24 @@
     {"bus": "aic1.0", "targets": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], "type": "scsi"}
    ],
    "serial-lines": [
-    {"chardev": "mace_a", "kind": "console", "name": "mace-a", "node": 0, "serial": 0},
-    {"chardev": "mace_b", "kind": "second-port", "name": "mace-b", "node": 0, "serial": 1}
+    {"chardev": "mace_a", "kind": "console", "local-name": "mace-a", "name": "mace-a", "node": 0, "serial": 0},
+    {"chardev": "mace_b", "kind": "second-port", "local-name": "mace-b", "name": "mace-b", "node": 0, "serial": 1}
    ],
    "stores": [
-    {"initial": "boot-prom", "name": "node0-flash", "read-only": false, "size": 524288},
-    {"initial": "zero", "name": "node0-flash-state", "read-only": false, "size": 512},
-    {"initial": "zero", "name": "nvram0", "read-only": false, "size": 512},
-    {"initial": "zero", "name": "nvram0-clock", "read-only": false, "size": 24}
+    {"initial": "boot-prom", "local-name": "node0-flash", "name": "node0-flash", "read-only": false, "size": 524288},
+    {
+     "initial": "zero", "local-name": "node0-flash-state", "name": "node0-flash-state", "read-only": false,
+     "size": 512
+    },
+    {"initial": "zero", "local-name": "nvram0", "name": "nvram0", "read-only": false, "size": 512},
+    {"initial": "zero", "local-name": "nvram0-clock", "name": "nvram0-clock", "read-only": false, "size": 24}
    ],
    "usb-input": false
   },
   "o2plus": {
    "board-slots": [
     {
-     "description": "the O2's PCI option slot, PCI device 3", "name": "pci",
+     "description": "the O2's PCI option slot, PCI device 3", "local-name": "pci", "name": "pci",
      "placement": [{"name": "bus", "value": "mace.0"}, {"name": "addr", "value": "3"}],
      "products": [
       {
@@ -1014,7 +1030,8 @@
      ]
     },
     {
-     "description": "the O2's flat-panel connector, on GBE's flat-panel I2C bus", "name": "flatpanel",
+     "description": "the O2's flat-panel connector, on GBE's flat-panel I2C bus", "local-name": "flatpanel",
+     "name": "flatpanel",
      "placement": [{"name": "bus", "value": "i2cfp"}],
      "products": [
       {
@@ -1060,14 +1077,17 @@
     {"bus": "aic1.0", "targets": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], "type": "scsi"}
    ],
    "serial-lines": [
-    {"chardev": "mace_a", "kind": "console", "name": "mace-a", "node": 0, "serial": 0},
-    {"chardev": "mace_b", "kind": "second-port", "name": "mace-b", "node": 0, "serial": 1}
+    {"chardev": "mace_a", "kind": "console", "local-name": "mace-a", "name": "mace-a", "node": 0, "serial": 0},
+    {"chardev": "mace_b", "kind": "second-port", "local-name": "mace-b", "name": "mace-b", "node": 0, "serial": 1}
    ],
    "stores": [
-    {"initial": "boot-prom", "name": "node0-flash", "read-only": false, "size": 524288},
-    {"initial": "zero", "name": "node0-flash-state", "read-only": false, "size": 512},
-    {"initial": "zero", "name": "nvram0", "read-only": false, "size": 512},
-    {"initial": "zero", "name": "nvram0-clock", "read-only": false, "size": 24}
+    {"initial": "boot-prom", "local-name": "node0-flash", "name": "node0-flash", "read-only": false, "size": 524288},
+    {
+     "initial": "zero", "local-name": "node0-flash-state", "name": "node0-flash-state", "read-only": false,
+     "size": 512
+    },
+    {"initial": "zero", "local-name": "nvram0", "name": "nvram0", "read-only": false, "size": 512},
+    {"initial": "zero", "local-name": "nvram0-clock", "name": "nvram0-clock", "read-only": false, "size": 24}
    ],
    "usb-input": false
   },
@@ -1141,7 +1161,7 @@
         ]
        }
       ],
-      "name": "head-0",
+      "local-name": "head-0", "name": "head-0",
       "placement": [{"name": "slot", "value": "head-0"}]
      },
      {
@@ -1162,7 +1182,7 @@
         ]
        }
       ],
-      "name": "head-1",
+      "local-name": "head-1", "name": "head-1",
       "placement": [{"name": "slot", "value": "head-1"}],
       "refusals": [
        {"family": "gr2", "reason": "an Express board fills the whole graphics window and takes the first slot"}
@@ -1186,10 +1206,13 @@
     {"boot-target": 1, "bus": "scsi.0", "cdrom-block-size": 512, "targets": [1, 2, 3, 4, 5, 6, 7], "type": "scsi"}
    ],
    "serial-lines": [
-    {"chardev": "serial_1", "kind": "console", "name": "serial-1", "node": 0, "serial": 0},
-    {"chardev": "serial_2", "kind": "second-port", "name": "serial-2", "node": 0, "serial": 1}
+    {"chardev": "serial_1", "kind": "console", "local-name": "serial-1", "name": "serial-1", "node": 0, "serial": 0},
+    {
+     "chardev": "serial_2", "kind": "second-port", "local-name": "serial-2", "name": "serial-2", "node": 0,
+     "serial": 1
+    }
    ],
-   "stores": [{"initial": "zero", "name": "nvram0", "read-only": false, "size": 256}],
+   "stores": [{"initial": "zero", "local-name": "nvram0", "name": "nvram0", "read-only": false, "size": 256}],
    "usb-input": false
   },
   "indigo:r3000a-33-0m": {
@@ -1266,7 +1289,7 @@
         ]
        }
       ],
-      "name": "head-0",
+      "local-name": "head-0", "name": "head-0",
       "placement": [{"name": "slot", "value": "head-0"}]
      },
      {
@@ -1287,7 +1310,7 @@
         ]
        }
       ],
-      "name": "head-1",
+      "local-name": "head-1", "name": "head-1",
       "placement": [{"name": "slot", "value": "head-1"}],
       "refusals": [
        {"family": "gr2", "reason": "an Express board fills the whole graphics window and takes the first slot"}
@@ -1311,10 +1334,13 @@
     {"boot-target": 1, "bus": "scsi.0", "cdrom-block-size": 512, "targets": [1, 2, 3, 4, 5, 6, 7], "type": "scsi"}
    ],
    "serial-lines": [
-    {"chardev": "serial_1", "kind": "console", "name": "serial-1", "node": 0, "serial": 0},
-    {"chardev": "serial_2", "kind": "second-port", "name": "serial-2", "node": 0, "serial": 1}
+    {"chardev": "serial_1", "kind": "console", "local-name": "serial-1", "name": "serial-1", "node": 0, "serial": 0},
+    {
+     "chardev": "serial_2", "kind": "second-port", "local-name": "serial-2", "name": "serial-2", "node": 0,
+     "serial": 1
+    }
    ],
-   "stores": [{"initial": "zero", "name": "nvram0", "read-only": false, "size": 256}],
+   "stores": [{"initial": "zero", "local-name": "nvram0", "name": "nvram0", "read-only": false, "size": 256}],
    "usb-input": false
   },
   "origin200": {
@@ -1324,7 +1350,7 @@
     "headless": true, "max-pipes": 1,
     "slots": [
      {
-      "at": "0", "changeable": false, "description": "PCI option slot, device 5, on the system board's Bridge",
+      "changeable": false, "description": "PCI option slot, device 5, on the system board's Bridge",
       "families": [
        {
         "device": "psitech-rad4", "family": "psitech",
@@ -1341,11 +1367,11 @@
         ]
        }
       ],
-      "name": "pci-5",
+      "local-name": "pci-5", "name": "pci-5",
       "placement": [{"name": "bus", "value": "pci"}, {"name": "addr", "value": "5"}]
      },
      {
-      "at": "0", "changeable": false, "description": "PCI option slot, device 6, on the system board's Bridge",
+      "changeable": false, "description": "PCI option slot, device 6, on the system board's Bridge",
       "families": [
        {
         "device": "psitech-rad4", "family": "psitech",
@@ -1362,11 +1388,11 @@
         ]
        }
       ],
-      "name": "pci-6",
+      "local-name": "pci-6", "name": "pci-6",
       "placement": [{"name": "bus", "value": "pci"}, {"name": "addr", "value": "6"}]
      },
      {
-      "at": "0", "changeable": false, "description": "PCI option slot, device 7, on the system board's Bridge",
+      "changeable": false, "description": "PCI option slot, device 7, on the system board's Bridge",
       "families": [
        {
         "device": "psitech-rad4", "family": "psitech",
@@ -1383,7 +1409,7 @@
         ]
        }
       ],
-      "name": "pci-7",
+      "local-name": "pci-7", "name": "pci-7",
       "placement": [{"name": "bus", "value": "pci"}, {"name": "addr", "value": "7"}]
      }
     ]
@@ -1431,25 +1457,53 @@
     {"at": "0", "boot-target": 1, "bus": "scsi.1", "targets": [1, 2, 3, 4, 5, 6, 7], "type": "scsi"}
    ],
    "serial-lines": [
-    {"at": "0", "chardev": "ioc3_a", "kind": "console", "name": "ioc3-a", "node": 0, "serial": 0},
-    {"at": "0", "chardev": "ioc3_b", "kind": "tablet", "name": "ioc3-b", "node": 0, "serial": 1},
-    {"at": "0", "chardev": "elsc", "kind": "system-controller", "name": "elsc", "node": 0, "serial": 2},
-    {"at": "0", "chardev": "bringup", "kind": "bring-up", "name": "bringup", "node": 0, "serial": 3},
-    {"at": "0", "chardev": "ioc3_a_record", "kind": "record", "name": "ioc3-a-record", "node": 0, "serial": 4},
-    {"at": "0", "chardev": "ioc3_b_record", "kind": "record", "name": "ioc3-b-record", "node": 0, "serial": 5}
+    {
+     "at": "0", "chardev": "ioc3_a", "kind": "console", "local-name": "ioc3-a", "name": "ioc3-a", "node": 0,
+     "serial": 0
+    },
+    {
+     "at": "0", "chardev": "ioc3_b", "kind": "tablet", "local-name": "ioc3-b", "name": "ioc3-b", "node": 0,
+     "serial": 1
+    },
+    {
+     "at": "0", "chardev": "elsc", "kind": "system-controller", "local-name": "elsc", "name": "elsc", "node": 0,
+     "serial": 2
+    },
+    {
+     "at": "0", "chardev": "bringup", "kind": "bring-up", "local-name": "bringup", "name": "bringup", "node": 0,
+     "serial": 3
+    },
+    {
+     "at": "0", "chardev": "ioc3_a_record", "kind": "record", "local-name": "ioc3-a-record", "name": "ioc3-a-record",
+     "node": 0, "serial": 4
+    },
+    {
+     "at": "0", "chardev": "ioc3_b_record", "kind": "record", "local-name": "ioc3-b-record", "name": "ioc3-b-record",
+     "node": 0, "serial": 5
+    }
    ],
    "stores": [
-    {"at": "0", "initial": "boot-prom", "name": "node0-flash", "read-only": false, "size": 1048576},
-    {"at": "0", "initial": "ip27-nvram", "name": "nvram0", "read-only": false, "size": 32768},
-    {"at": "0", "initial": "zero", "name": "nvram0-clock", "read-only": false, "size": 16},
-    {"at": "0", "initial": "controller-nvram", "name": "module0-nvram", "read-only": false, "size": 2048}
+    {
+     "at": "0", "initial": "boot-prom", "local-name": "node0-flash", "name": "node0-flash", "read-only": false,
+     "size": 1048576
+    },
+    {"at": "0", "initial": "ip27-nvram", "local-name": "nvram0", "name": "nvram0", "read-only": false, "size": 32768},
+    {
+     "at": "0", "initial": "zero", "local-name": "nvram0-clock", "name": "nvram0-clock", "read-only": false,
+     "size": 16
+    },
+    {
+     "at": "0", "initial": "controller-nvram", "local-name": "module0-nvram", "name": "module0-nvram",
+     "read-only": false, "size": 2048
+    }
    ],
    "usb-input": false
   },
   "origin2000-deskside": {
    "board-slots": [
     {
-     "default": "io6", "description": "the BaseIO slot, which holds the machine's own base I/O board", "name": "io1",
+     "default": "io6", "description": "the BaseIO slot, which holds the machine's own base I/O board",
+     "local-name": "io1", "name": "io1",
      "products": [
       {
        "description": "the plain BaseIO", "kind": "machine-property", "product": "io6",
@@ -1463,7 +1517,7 @@
      ]
     },
     {
-     "description": "an empty XIO slot", "name": "io3",
+     "at": "1", "description": "an empty XIO slot", "local-name": "io3", "name": "io3",
      "placement": [{"name": "slot", "value": "io3"}],
      "products": [
       {
@@ -1494,7 +1548,7 @@
      ]
     },
     {
-     "description": "an empty XIO slot", "name": "io5",
+     "at": "1", "description": "an empty XIO slot", "local-name": "io5", "name": "io5",
      "placement": [{"name": "slot", "value": "io5"}],
      "products": [
       {
@@ -1525,7 +1579,7 @@
      ]
     },
     {
-     "description": "an empty XIO slot", "name": "io2",
+     "at": "1", "description": "an empty XIO slot", "local-name": "io2", "name": "io2",
      "placement": [{"name": "slot", "value": "io2"}],
      "products": [
       {
@@ -1556,7 +1610,7 @@
      ]
     },
     {
-     "description": "an empty XIO slot", "name": "io4",
+     "at": "1", "description": "an empty XIO slot", "local-name": "io4", "name": "io4",
      "placement": [{"name": "slot", "value": "io4"}],
      "products": [
       {
@@ -1587,7 +1641,7 @@
      ]
     },
     {
-     "description": "an empty XIO slot", "name": "io6",
+     "at": "1", "description": "an empty XIO slot", "local-name": "io6", "name": "io6",
      "placement": [{"name": "slot", "value": "io6"}],
      "products": [
       {
@@ -1618,7 +1672,7 @@
      ]
     },
     {
-     "description": "an empty XIO slot", "name": "io8",
+     "at": "1", "description": "an empty XIO slot", "local-name": "io8", "name": "io8",
      "placement": [{"name": "slot", "value": "io8"}],
      "products": [
       {
@@ -1649,7 +1703,7 @@
      ]
     },
     {
-     "description": "an empty XIO slot", "name": "io10",
+     "at": "1", "description": "an empty XIO slot", "local-name": "io10", "name": "io10",
      "placement": [{"name": "slot", "value": "io10"}],
      "products": [
       {
@@ -1680,7 +1734,7 @@
      ]
     },
     {
-     "description": "an empty XIO slot", "name": "io12",
+     "at": "1", "description": "an empty XIO slot", "local-name": "io12", "name": "io12",
      "placement": [{"name": "slot", "value": "io12"}],
      "products": [
       {
@@ -1711,7 +1765,7 @@
      ]
     },
     {
-     "description": "an empty XIO slot", "name": "io7",
+     "at": "1", "description": "an empty XIO slot", "local-name": "io7", "name": "io7",
      "placement": [{"name": "slot", "value": "io7"}],
      "products": [
       {
@@ -1742,7 +1796,7 @@
      ]
     },
     {
-     "description": "an empty XIO slot", "name": "io9",
+     "at": "1", "description": "an empty XIO slot", "local-name": "io9", "name": "io9",
      "placement": [{"name": "slot", "value": "io9"}],
      "products": [
       {
@@ -1773,7 +1827,7 @@
      ]
     },
     {
-     "description": "an empty XIO slot", "name": "io11",
+     "at": "1", "description": "an empty XIO slot", "local-name": "io11", "name": "io11",
      "placement": [{"name": "slot", "value": "io11"}],
      "products": [
       {
@@ -1818,7 +1872,7 @@
     "max-pipes": 1,
     "slots": [
      {
-      "changeable": false, "description": "XIO slot 2",
+      "at": "1", "changeable": false, "description": "XIO slot 2",
       "families": [
        {
         "device": "sgi-mgras", "family": "mgras", "gpu-property": "x-gpu",
@@ -1878,14 +1932,14 @@
         ]
        }
       ],
-      "name": "io2",
+      "local-name": "io2", "name": "io2",
       "placement": [{"name": "slot", "value": "io2"}],
       "refusals": [
        {"family": "kona", "reason": "an Origin 2000 with an InfiniteReality pipe is an Onyx2, so use onyx2-deskside"}
       ]
      },
      {
-      "changeable": false, "description": "XIO slot 3",
+      "at": "1", "changeable": false, "description": "XIO slot 3",
       "families": [
        {
         "device": "sgi-mgras", "family": "mgras", "gpu-property": "x-gpu",
@@ -1945,14 +1999,14 @@
         ]
        }
       ],
-      "name": "io3",
+      "local-name": "io3", "name": "io3",
       "placement": [{"name": "slot", "value": "io3"}],
       "refusals": [
        {"family": "kona", "reason": "an Origin 2000 with an InfiniteReality pipe is an Onyx2, so use onyx2-deskside"}
       ]
      },
      {
-      "changeable": false, "description": "XIO slot 4",
+      "at": "1", "changeable": false, "description": "XIO slot 4",
       "families": [
        {
         "device": "sgi-mgras", "family": "mgras", "gpu-property": "x-gpu",
@@ -2012,14 +2066,14 @@
         ]
        }
       ],
-      "name": "io4",
+      "local-name": "io4", "name": "io4",
       "placement": [{"name": "slot", "value": "io4"}],
       "refusals": [
        {"family": "kona", "reason": "an Origin 2000 with an InfiniteReality pipe is an Onyx2, so use onyx2-deskside"}
       ]
      },
      {
-      "changeable": false, "description": "XIO slot 5",
+      "at": "1", "changeable": false, "description": "XIO slot 5",
       "families": [
        {
         "device": "sgi-mgras", "family": "mgras", "gpu-property": "x-gpu",
@@ -2079,14 +2133,14 @@
         ]
        }
       ],
-      "name": "io5",
+      "local-name": "io5", "name": "io5",
       "placement": [{"name": "slot", "value": "io5"}],
       "refusals": [
        {"family": "kona", "reason": "an Origin 2000 with an InfiniteReality pipe is an Onyx2, so use onyx2-deskside"}
       ]
      },
      {
-      "changeable": false, "description": "XIO slot 6",
+      "at": "1", "changeable": false, "description": "XIO slot 6",
       "families": [
        {
         "device": "sgi-mgras", "family": "mgras", "gpu-property": "x-gpu",
@@ -2146,14 +2200,14 @@
         ]
        }
       ],
-      "name": "io6",
+      "local-name": "io6", "name": "io6",
       "placement": [{"name": "slot", "value": "io6"}],
       "refusals": [
        {"family": "kona", "reason": "an Origin 2000 with an InfiniteReality pipe is an Onyx2, so use onyx2-deskside"}
       ]
      },
      {
-      "changeable": false, "description": "XIO slot 7",
+      "at": "1", "changeable": false, "description": "XIO slot 7",
       "families": [
        {
         "device": "sgi-mgras", "family": "mgras", "gpu-property": "x-gpu",
@@ -2213,14 +2267,14 @@
         ]
        }
       ],
-      "name": "io7",
+      "local-name": "io7", "name": "io7",
       "placement": [{"name": "slot", "value": "io7"}],
       "refusals": [
        {"family": "kona", "reason": "an Origin 2000 with an InfiniteReality pipe is an Onyx2, so use onyx2-deskside"}
       ]
      },
      {
-      "changeable": false, "description": "XIO slot 8",
+      "at": "1", "changeable": false, "description": "XIO slot 8",
       "families": [
        {
         "device": "sgi-mgras", "family": "mgras", "gpu-property": "x-gpu",
@@ -2280,14 +2334,14 @@
         ]
        }
       ],
-      "name": "io8",
+      "local-name": "io8", "name": "io8",
       "placement": [{"name": "slot", "value": "io8"}],
       "refusals": [
        {"family": "kona", "reason": "an Origin 2000 with an InfiniteReality pipe is an Onyx2, so use onyx2-deskside"}
       ]
      },
      {
-      "changeable": false, "description": "XIO slot 9",
+      "at": "1", "changeable": false, "description": "XIO slot 9",
       "families": [
        {
         "device": "sgi-mgras", "family": "mgras", "gpu-property": "x-gpu",
@@ -2347,14 +2401,14 @@
         ]
        }
       ],
-      "name": "io9",
+      "local-name": "io9", "name": "io9",
       "placement": [{"name": "slot", "value": "io9"}],
       "refusals": [
        {"family": "kona", "reason": "an Origin 2000 with an InfiniteReality pipe is an Onyx2, so use onyx2-deskside"}
       ]
      },
      {
-      "changeable": false, "description": "XIO slot 10",
+      "at": "1", "changeable": false, "description": "XIO slot 10",
       "families": [
        {
         "device": "sgi-mgras", "family": "mgras", "gpu-property": "x-gpu",
@@ -2414,14 +2468,14 @@
         ]
        }
       ],
-      "name": "io10",
+      "local-name": "io10", "name": "io10",
       "placement": [{"name": "slot", "value": "io10"}],
       "refusals": [
        {"family": "kona", "reason": "an Origin 2000 with an InfiniteReality pipe is an Onyx2, so use onyx2-deskside"}
       ]
      },
      {
-      "changeable": false, "description": "XIO slot 11",
+      "at": "1", "changeable": false, "description": "XIO slot 11",
       "families": [
        {
         "device": "sgi-mgras", "family": "mgras", "gpu-property": "x-gpu",
@@ -2481,14 +2535,14 @@
         ]
        }
       ],
-      "name": "io11",
+      "local-name": "io11", "name": "io11",
       "placement": [{"name": "slot", "value": "io11"}],
       "refusals": [
        {"family": "kona", "reason": "an Origin 2000 with an InfiniteReality pipe is an Onyx2, so use onyx2-deskside"}
       ]
      },
      {
-      "changeable": false, "description": "XIO slot 12",
+      "at": "1", "changeable": false, "description": "XIO slot 12",
       "families": [
        {
         "device": "sgi-mgras", "family": "mgras", "gpu-property": "x-gpu",
@@ -2548,14 +2602,14 @@
         ]
        }
       ],
-      "name": "io12",
+      "local-name": "io12", "name": "io12",
       "placement": [{"name": "slot", "value": "io12"}],
       "refusals": [
        {"family": "kona", "reason": "an Origin 2000 with an InfiniteReality pipe is an Onyx2, so use onyx2-deskside"}
       ]
      },
      {
-      "changeable": false, "description": "PCI Carrier Assembly in XIO slot 2, PCI device 0",
+      "at": "1", "changeable": false, "description": "PCI Carrier Assembly in XIO slot 2, PCI device 0",
       "families": [
        {
         "device": "psitech-rad4", "family": "psitech",
@@ -2576,12 +2630,12 @@
         ]
        }
       ],
-      "name": "io2-pci-0",
+      "local-name": "io2-pci-0", "name": "io2-pci-0",
       "placement": [{"name": "bus", "value": "io2.0"}, {"name": "addr", "value": "0"}],
       "requires-board": {"product": "pci-carrier", "slot": "io2"}
      },
      {
-      "changeable": false, "description": "PCI Carrier Assembly in XIO slot 2, PCI device 1",
+      "at": "1", "changeable": false, "description": "PCI Carrier Assembly in XIO slot 2, PCI device 1",
       "families": [
        {
         "device": "psitech-rad4", "family": "psitech",
@@ -2602,12 +2656,12 @@
         ]
        }
       ],
-      "name": "io2-pci-1",
+      "local-name": "io2-pci-1", "name": "io2-pci-1",
       "placement": [{"name": "bus", "value": "io2.0"}, {"name": "addr", "value": "1"}],
       "requires-board": {"product": "pci-carrier", "slot": "io2"}
      },
      {
-      "changeable": false, "description": "PCI Carrier Assembly in XIO slot 2, PCI device 2",
+      "at": "1", "changeable": false, "description": "PCI Carrier Assembly in XIO slot 2, PCI device 2",
       "families": [
        {
         "device": "psitech-rad4", "family": "psitech",
@@ -2628,7 +2682,7 @@
         ]
        }
       ],
-      "name": "io2-pci-2",
+      "local-name": "io2-pci-2", "name": "io2-pci-2",
       "placement": [{"name": "bus", "value": "io2.0"}, {"name": "addr", "value": "2"}],
       "requires-board": {"product": "pci-carrier", "slot": "io2"}
      }
@@ -2638,7 +2692,7 @@
    "modules": [{"at": "1", "nodes": [2, 2, 2, 2], "type": "origin2000"}],
    "networks": [
     {
-     "default": true, "index": 0, "interface": "ef0", "kind": "ioc3-ethernet",
+     "at": "1", "default": true, "index": 0, "interface": "ef0", "kind": "ioc3-ethernet",
      "mac": {"default-address": "08:00:69:e1:00:00", "derived": true, "machine-property": "mac", "offset": 0},
      "nic-mac-option": "macaddr", "nic-model": "sgi-ioc3-eth", "required": false
     }
@@ -2672,35 +2726,81 @@
    ],
    "property-groups": [],
    "scsi-buses": [
-    {"boot-target": 1, "bus": "scsi.0", "targets": [1, 2, 3, 4, 5, 6, 7], "type": "scsi"},
-    {"boot-target": 1, "bus": "scsi.1", "targets": [1, 2, 3, 4, 5, 6, 7], "type": "scsi"}
+    {"at": "1", "boot-target": 1, "bus": "scsi.0", "targets": [1, 2, 3, 4, 5, 6, 7], "type": "scsi"},
+    {"at": "1", "boot-target": 1, "bus": "scsi.1", "targets": [1, 2, 3, 4, 5, 6, 7], "type": "scsi"}
    ],
    "serial-lines": [
-    {"chardev": "ioc3_a", "kind": "console", "name": "ioc3-a", "node": 0, "serial": 0},
-    {"chardev": "ioc3_b", "kind": "tablet", "name": "ioc3-b", "node": 0, "serial": 1},
-    {"chardev": "elsc", "kind": "system-controller", "name": "elsc", "node": 0, "serial": 2},
-    {"chardev": "ioc3_a_record", "kind": "record", "name": "ioc3-a-record", "node": 0, "serial": 4},
-    {"chardev": "ioc3_b_record", "kind": "record", "name": "ioc3-b-record", "node": 0, "serial": 5},
-    {"chardev": "mio_a", "kind": "media-io", "name": "mio-a", "node": 0, "property": "sgi-xio-baseio.mio-chardev-a"},
-    {"chardev": "mio_b", "kind": "media-io", "name": "mio-b", "node": 0, "property": "sgi-xio-baseio.mio-chardev-b"},
-    {"chardev": "mio_parallel", "kind": "media-io", "name": "mio-parallel", "node": 0, "property": "parallel"}
+    {
+     "at": "1", "chardev": "ioc3_a", "kind": "console", "local-name": "ioc3-a", "name": "ioc3-a", "node": 0,
+     "serial": 0
+    },
+    {
+     "at": "1", "chardev": "ioc3_b", "kind": "tablet", "local-name": "ioc3-b", "name": "ioc3-b", "node": 0,
+     "serial": 1
+    },
+    {
+     "at": "1", "chardev": "elsc", "kind": "system-controller", "local-name": "elsc", "name": "elsc", "node": 0,
+     "serial": 2
+    },
+    {
+     "at": "1", "chardev": "ioc3_a_record", "kind": "record", "local-name": "ioc3-a-record", "name": "ioc3-a-record",
+     "node": 0, "serial": 4
+    },
+    {
+     "at": "1", "chardev": "ioc3_b_record", "kind": "record", "local-name": "ioc3-b-record", "name": "ioc3-b-record",
+     "node": 0, "serial": 5
+    },
+    {
+     "at": "1", "chardev": "mio_a", "kind": "media-io", "local-name": "mio-a", "name": "mio-a", "node": 0,
+     "property": "sgi-xio-baseio.mio-chardev-a"
+    },
+    {
+     "at": "1", "chardev": "mio_b", "kind": "media-io", "local-name": "mio-b", "name": "mio-b", "node": 0,
+     "property": "sgi-xio-baseio.mio-chardev-b"
+    },
+    {
+     "at": "1", "chardev": "mio_parallel", "kind": "media-io", "local-name": "mio-parallel", "name": "mio-parallel",
+     "node": 0, "property": "parallel"
+    }
    ],
    "stores": [
-    {"initial": "boot-prom", "name": "node0-flash", "read-only": false, "size": 1048576},
-    {"initial": "boot-prom", "name": "node1-flash", "read-only": false, "size": 1048576},
-    {"initial": "boot-prom", "name": "node2-flash", "read-only": false, "size": 1048576},
-    {"initial": "boot-prom", "name": "node3-flash", "read-only": false, "size": 1048576},
-    {"initial": "io-prom", "name": "io0-flash", "read-only": false, "size": 1048576},
-    {"initial": "ip27-nvram", "name": "nvram0", "read-only": false, "size": 32768},
-    {"initial": "zero", "name": "nvram0-clock", "read-only": false, "size": 16},
-    {"initial": "controller-nvram", "name": "module0-nvram", "read-only": false, "size": 2048}
+    {
+     "at": "1", "initial": "boot-prom", "local-name": "node0-flash", "name": "node0-flash", "read-only": false,
+     "size": 1048576
+    },
+    {
+     "at": "1", "initial": "boot-prom", "local-name": "node1-flash", "name": "node1-flash", "read-only": false,
+     "size": 1048576
+    },
+    {
+     "at": "1", "initial": "boot-prom", "local-name": "node2-flash", "name": "node2-flash", "read-only": false,
+     "size": 1048576
+    },
+    {
+     "at": "1", "initial": "boot-prom", "local-name": "node3-flash", "name": "node3-flash", "read-only": false,
+     "size": 1048576
+    },
+    {
+     "at": "1", "initial": "io-prom", "local-name": "io0-flash", "name": "io0-flash", "read-only": false,
+     "size": 1048576
+    },
+    {"at": "1", "initial": "ip27-nvram", "local-name": "nvram0", "name": "nvram0", "read-only": false, "size": 32768},
+    {
+     "at": "1", "initial": "zero", "local-name": "nvram0-clock", "name": "nvram0-clock", "read-only": false,
+     "size": 16
+    },
+    {
+     "at": "1", "initial": "controller-nvram", "local-name": "module0-nvram", "name": "module0-nvram",
+     "read-only": false, "size": 2048
+    }
    ],
    "usb-input": false
   },
   "origin2000-rack": {
    "board-slots": [
     {
-     "default": "io6", "description": "the BaseIO slot, which holds the machine's own base I/O board", "name": "io1",
+     "default": "io6", "description": "the BaseIO slot, which holds the machine's own base I/O board",
+     "local-name": "io1", "name": "io1",
      "products": [
       {
        "description": "the plain BaseIO", "kind": "machine-property", "product": "io6",
@@ -2714,7 +2814,7 @@
      ]
     },
     {
-     "description": "an empty XIO slot", "name": "io2",
+     "at": "1", "description": "an empty XIO slot", "local-name": "io2", "name": "io2",
      "placement": [{"name": "slot", "value": "io2"}],
      "products": [
       {
@@ -2745,7 +2845,7 @@
      ]
     },
     {
-     "description": "an empty XIO slot", "name": "io3",
+     "at": "1", "description": "an empty XIO slot", "local-name": "io3", "name": "io3",
      "placement": [{"name": "slot", "value": "io3"}],
      "products": [
       {
@@ -2776,7 +2876,7 @@
      ]
     },
     {
-     "description": "an empty XIO slot", "name": "io4",
+     "at": "1", "description": "an empty XIO slot", "local-name": "io4", "name": "io4",
      "placement": [{"name": "slot", "value": "io4"}],
      "products": [
       {
@@ -2807,7 +2907,7 @@
      ]
     },
     {
-     "description": "an empty XIO slot", "name": "io5",
+     "at": "1", "description": "an empty XIO slot", "local-name": "io5", "name": "io5",
      "placement": [{"name": "slot", "value": "io5"}],
      "products": [
       {
@@ -2838,7 +2938,7 @@
      ]
     },
     {
-     "description": "an empty XIO slot", "name": "io6",
+     "at": "1", "description": "an empty XIO slot", "local-name": "io6", "name": "io6",
      "placement": [{"name": "slot", "value": "io6"}],
      "products": [
       {
@@ -2869,7 +2969,7 @@
      ]
     },
     {
-     "description": "an empty XIO slot", "name": "io7",
+     "at": "1", "description": "an empty XIO slot", "local-name": "io7", "name": "io7",
      "placement": [{"name": "slot", "value": "io7"}],
      "products": [
       {
@@ -2900,7 +3000,7 @@
      ]
     },
     {
-     "description": "an empty XIO slot", "name": "io8",
+     "at": "1", "description": "an empty XIO slot", "local-name": "io8", "name": "io8",
      "placement": [{"name": "slot", "value": "io8"}],
      "products": [
       {
@@ -2931,7 +3031,7 @@
      ]
     },
     {
-     "description": "an empty XIO slot", "name": "io9",
+     "at": "1", "description": "an empty XIO slot", "local-name": "io9", "name": "io9",
      "placement": [{"name": "slot", "value": "io9"}],
      "products": [
       {
@@ -2962,7 +3062,7 @@
      ]
     },
     {
-     "description": "an empty XIO slot", "name": "io10",
+     "at": "1", "description": "an empty XIO slot", "local-name": "io10", "name": "io10",
      "placement": [{"name": "slot", "value": "io10"}],
      "products": [
       {
@@ -2993,7 +3093,7 @@
      ]
     },
     {
-     "description": "an empty XIO slot", "name": "io11",
+     "at": "1", "description": "an empty XIO slot", "local-name": "io11", "name": "io11",
      "placement": [{"name": "slot", "value": "io11"}],
      "products": [
       {
@@ -3024,7 +3124,7 @@
      ]
     },
     {
-     "description": "an empty XIO slot", "name": "io12",
+     "at": "1", "description": "an empty XIO slot", "local-name": "io12", "name": "io12",
      "placement": [{"name": "slot", "value": "io12"}],
      "products": [
       {
@@ -3069,7 +3169,7 @@
     "max-pipes": 1,
     "slots": [
      {
-      "changeable": false, "description": "XIO slot 2",
+      "at": "1", "changeable": false, "description": "XIO slot 2",
       "families": [
        {
         "device": "sgi-mgras", "family": "mgras", "gpu-property": "x-gpu",
@@ -3129,14 +3229,14 @@
         ]
        }
       ],
-      "name": "io2",
+      "local-name": "io2", "name": "io2",
       "placement": [{"name": "slot", "value": "io2"}],
       "refusals": [
        {"family": "kona", "reason": "an Origin 2000 with an InfiniteReality pipe is an Onyx2, so use onyx2-rack"}
       ]
      },
      {
-      "changeable": false, "description": "XIO slot 3",
+      "at": "1", "changeable": false, "description": "XIO slot 3",
       "families": [
        {
         "device": "sgi-mgras", "family": "mgras", "gpu-property": "x-gpu",
@@ -3196,14 +3296,14 @@
         ]
        }
       ],
-      "name": "io3",
+      "local-name": "io3", "name": "io3",
       "placement": [{"name": "slot", "value": "io3"}],
       "refusals": [
        {"family": "kona", "reason": "an Origin 2000 with an InfiniteReality pipe is an Onyx2, so use onyx2-rack"}
       ]
      },
      {
-      "changeable": false, "description": "XIO slot 4",
+      "at": "1", "changeable": false, "description": "XIO slot 4",
       "families": [
        {
         "device": "sgi-mgras", "family": "mgras", "gpu-property": "x-gpu",
@@ -3263,14 +3363,14 @@
         ]
        }
       ],
-      "name": "io4",
+      "local-name": "io4", "name": "io4",
       "placement": [{"name": "slot", "value": "io4"}],
       "refusals": [
        {"family": "kona", "reason": "an Origin 2000 with an InfiniteReality pipe is an Onyx2, so use onyx2-rack"}
       ]
      },
      {
-      "changeable": false, "description": "XIO slot 5",
+      "at": "1", "changeable": false, "description": "XIO slot 5",
       "families": [
        {
         "device": "sgi-mgras", "family": "mgras", "gpu-property": "x-gpu",
@@ -3330,14 +3430,14 @@
         ]
        }
       ],
-      "name": "io5",
+      "local-name": "io5", "name": "io5",
       "placement": [{"name": "slot", "value": "io5"}],
       "refusals": [
        {"family": "kona", "reason": "an Origin 2000 with an InfiniteReality pipe is an Onyx2, so use onyx2-rack"}
       ]
      },
      {
-      "changeable": false, "description": "XIO slot 6",
+      "at": "1", "changeable": false, "description": "XIO slot 6",
       "families": [
        {
         "device": "sgi-mgras", "family": "mgras", "gpu-property": "x-gpu",
@@ -3397,14 +3497,14 @@
         ]
        }
       ],
-      "name": "io6",
+      "local-name": "io6", "name": "io6",
       "placement": [{"name": "slot", "value": "io6"}],
       "refusals": [
        {"family": "kona", "reason": "an Origin 2000 with an InfiniteReality pipe is an Onyx2, so use onyx2-rack"}
       ]
      },
      {
-      "changeable": false, "description": "XIO slot 7",
+      "at": "1", "changeable": false, "description": "XIO slot 7",
       "families": [
        {
         "device": "sgi-mgras", "family": "mgras", "gpu-property": "x-gpu",
@@ -3464,14 +3564,14 @@
         ]
        }
       ],
-      "name": "io7",
+      "local-name": "io7", "name": "io7",
       "placement": [{"name": "slot", "value": "io7"}],
       "refusals": [
        {"family": "kona", "reason": "an Origin 2000 with an InfiniteReality pipe is an Onyx2, so use onyx2-rack"}
       ]
      },
      {
-      "changeable": false, "description": "XIO slot 8",
+      "at": "1", "changeable": false, "description": "XIO slot 8",
       "families": [
        {
         "device": "sgi-mgras", "family": "mgras", "gpu-property": "x-gpu",
@@ -3531,14 +3631,14 @@
         ]
        }
       ],
-      "name": "io8",
+      "local-name": "io8", "name": "io8",
       "placement": [{"name": "slot", "value": "io8"}],
       "refusals": [
        {"family": "kona", "reason": "an Origin 2000 with an InfiniteReality pipe is an Onyx2, so use onyx2-rack"}
       ]
      },
      {
-      "changeable": false, "description": "XIO slot 9",
+      "at": "1", "changeable": false, "description": "XIO slot 9",
       "families": [
        {
         "device": "sgi-mgras", "family": "mgras", "gpu-property": "x-gpu",
@@ -3598,14 +3698,14 @@
         ]
        }
       ],
-      "name": "io9",
+      "local-name": "io9", "name": "io9",
       "placement": [{"name": "slot", "value": "io9"}],
       "refusals": [
        {"family": "kona", "reason": "an Origin 2000 with an InfiniteReality pipe is an Onyx2, so use onyx2-rack"}
       ]
      },
      {
-      "changeable": false, "description": "XIO slot 10",
+      "at": "1", "changeable": false, "description": "XIO slot 10",
       "families": [
        {
         "device": "sgi-mgras", "family": "mgras", "gpu-property": "x-gpu",
@@ -3665,14 +3765,14 @@
         ]
        }
       ],
-      "name": "io10",
+      "local-name": "io10", "name": "io10",
       "placement": [{"name": "slot", "value": "io10"}],
       "refusals": [
        {"family": "kona", "reason": "an Origin 2000 with an InfiniteReality pipe is an Onyx2, so use onyx2-rack"}
       ]
      },
      {
-      "changeable": false, "description": "XIO slot 11",
+      "at": "1", "changeable": false, "description": "XIO slot 11",
       "families": [
        {
         "device": "sgi-mgras", "family": "mgras", "gpu-property": "x-gpu",
@@ -3732,14 +3832,14 @@
         ]
        }
       ],
-      "name": "io11",
+      "local-name": "io11", "name": "io11",
       "placement": [{"name": "slot", "value": "io11"}],
       "refusals": [
        {"family": "kona", "reason": "an Origin 2000 with an InfiniteReality pipe is an Onyx2, so use onyx2-rack"}
       ]
      },
      {
-      "changeable": false, "description": "XIO slot 12",
+      "at": "1", "changeable": false, "description": "XIO slot 12",
       "families": [
        {
         "device": "sgi-mgras", "family": "mgras", "gpu-property": "x-gpu",
@@ -3799,14 +3899,14 @@
         ]
        }
       ],
-      "name": "io12",
+      "local-name": "io12", "name": "io12",
       "placement": [{"name": "slot", "value": "io12"}],
       "refusals": [
        {"family": "kona", "reason": "an Origin 2000 with an InfiniteReality pipe is an Onyx2, so use onyx2-rack"}
       ]
      },
      {
-      "changeable": false, "description": "PCI Carrier Assembly in XIO slot 2, PCI device 0",
+      "at": "1", "changeable": false, "description": "PCI Carrier Assembly in XIO slot 2, PCI device 0",
       "families": [
        {
         "device": "psitech-rad4", "family": "psitech",
@@ -3827,12 +3927,12 @@
         ]
        }
       ],
-      "name": "io2-pci-0",
+      "local-name": "io2-pci-0", "name": "io2-pci-0",
       "placement": [{"name": "bus", "value": "io2.0"}, {"name": "addr", "value": "0"}],
       "requires-board": {"product": "pci-carrier", "slot": "io2"}
      },
      {
-      "changeable": false, "description": "PCI Carrier Assembly in XIO slot 2, PCI device 1",
+      "at": "1", "changeable": false, "description": "PCI Carrier Assembly in XIO slot 2, PCI device 1",
       "families": [
        {
         "device": "psitech-rad4", "family": "psitech",
@@ -3853,12 +3953,12 @@
         ]
        }
       ],
-      "name": "io2-pci-1",
+      "local-name": "io2-pci-1", "name": "io2-pci-1",
       "placement": [{"name": "bus", "value": "io2.0"}, {"name": "addr", "value": "1"}],
       "requires-board": {"product": "pci-carrier", "slot": "io2"}
      },
      {
-      "changeable": false, "description": "PCI Carrier Assembly in XIO slot 2, PCI device 2",
+      "at": "1", "changeable": false, "description": "PCI Carrier Assembly in XIO slot 2, PCI device 2",
       "families": [
        {
         "device": "psitech-rad4", "family": "psitech",
@@ -3879,7 +3979,7 @@
         ]
        }
       ],
-      "name": "io2-pci-2",
+      "local-name": "io2-pci-2", "name": "io2-pci-2",
       "placement": [{"name": "bus", "value": "io2.0"}, {"name": "addr", "value": "2"}],
       "requires-board": {"product": "pci-carrier", "slot": "io2"}
      }
@@ -3889,7 +3989,7 @@
    "modules": [{"at": "1", "nodes": [2, 2, 2, 2], "type": "origin2000"}],
    "networks": [
     {
-     "default": true, "index": 0, "interface": "ef0", "kind": "ioc3-ethernet",
+     "at": "1", "default": true, "index": 0, "interface": "ef0", "kind": "ioc3-ethernet",
      "mac": {"default-address": "08:00:69:e1:00:00", "derived": true, "machine-property": "mac", "offset": 0},
      "nic-mac-option": "macaddr", "nic-model": "sgi-ioc3-eth", "required": false
     }
@@ -3923,35 +4023,81 @@
    ],
    "property-groups": [],
    "scsi-buses": [
-    {"boot-target": 1, "bus": "scsi.0", "targets": [1, 2, 3, 4, 5, 6, 7], "type": "scsi"},
-    {"boot-target": 1, "bus": "scsi.1", "targets": [1, 2, 3, 4, 5, 6, 7], "type": "scsi"}
+    {"at": "1", "boot-target": 1, "bus": "scsi.0", "targets": [1, 2, 3, 4, 5, 6, 7], "type": "scsi"},
+    {"at": "1", "boot-target": 1, "bus": "scsi.1", "targets": [1, 2, 3, 4, 5, 6, 7], "type": "scsi"}
    ],
    "serial-lines": [
-    {"chardev": "ioc3_a", "kind": "console", "name": "ioc3-a", "node": 0, "serial": 0},
-    {"chardev": "ioc3_b", "kind": "tablet", "name": "ioc3-b", "node": 0, "serial": 1},
-    {"chardev": "elsc", "kind": "system-controller", "name": "elsc", "node": 0, "serial": 2},
-    {"chardev": "ioc3_a_record", "kind": "record", "name": "ioc3-a-record", "node": 0, "serial": 4},
-    {"chardev": "ioc3_b_record", "kind": "record", "name": "ioc3-b-record", "node": 0, "serial": 5},
-    {"chardev": "mio_a", "kind": "media-io", "name": "mio-a", "node": 0, "property": "sgi-xio-baseio.mio-chardev-a"},
-    {"chardev": "mio_b", "kind": "media-io", "name": "mio-b", "node": 0, "property": "sgi-xio-baseio.mio-chardev-b"},
-    {"chardev": "mio_parallel", "kind": "media-io", "name": "mio-parallel", "node": 0, "property": "parallel"}
+    {
+     "at": "1", "chardev": "ioc3_a", "kind": "console", "local-name": "ioc3-a", "name": "ioc3-a", "node": 0,
+     "serial": 0
+    },
+    {
+     "at": "1", "chardev": "ioc3_b", "kind": "tablet", "local-name": "ioc3-b", "name": "ioc3-b", "node": 0,
+     "serial": 1
+    },
+    {
+     "at": "1", "chardev": "elsc", "kind": "system-controller", "local-name": "elsc", "name": "elsc", "node": 0,
+     "serial": 2
+    },
+    {
+     "at": "1", "chardev": "ioc3_a_record", "kind": "record", "local-name": "ioc3-a-record", "name": "ioc3-a-record",
+     "node": 0, "serial": 4
+    },
+    {
+     "at": "1", "chardev": "ioc3_b_record", "kind": "record", "local-name": "ioc3-b-record", "name": "ioc3-b-record",
+     "node": 0, "serial": 5
+    },
+    {
+     "at": "1", "chardev": "mio_a", "kind": "media-io", "local-name": "mio-a", "name": "mio-a", "node": 0,
+     "property": "sgi-xio-baseio.mio-chardev-a"
+    },
+    {
+     "at": "1", "chardev": "mio_b", "kind": "media-io", "local-name": "mio-b", "name": "mio-b", "node": 0,
+     "property": "sgi-xio-baseio.mio-chardev-b"
+    },
+    {
+     "at": "1", "chardev": "mio_parallel", "kind": "media-io", "local-name": "mio-parallel", "name": "mio-parallel",
+     "node": 0, "property": "parallel"
+    }
    ],
    "stores": [
-    {"initial": "boot-prom", "name": "node0-flash", "read-only": false, "size": 1048576},
-    {"initial": "boot-prom", "name": "node1-flash", "read-only": false, "size": 1048576},
-    {"initial": "boot-prom", "name": "node2-flash", "read-only": false, "size": 1048576},
-    {"initial": "boot-prom", "name": "node3-flash", "read-only": false, "size": 1048576},
-    {"initial": "io-prom", "name": "io0-flash", "read-only": false, "size": 1048576},
-    {"initial": "ip27-nvram", "name": "nvram0", "read-only": false, "size": 32768},
-    {"initial": "zero", "name": "nvram0-clock", "read-only": false, "size": 16},
-    {"initial": "controller-nvram", "name": "module0-nvram", "read-only": false, "size": 2048}
+    {
+     "at": "1", "initial": "boot-prom", "local-name": "node0-flash", "name": "node0-flash", "read-only": false,
+     "size": 1048576
+    },
+    {
+     "at": "1", "initial": "boot-prom", "local-name": "node1-flash", "name": "node1-flash", "read-only": false,
+     "size": 1048576
+    },
+    {
+     "at": "1", "initial": "boot-prom", "local-name": "node2-flash", "name": "node2-flash", "read-only": false,
+     "size": 1048576
+    },
+    {
+     "at": "1", "initial": "boot-prom", "local-name": "node3-flash", "name": "node3-flash", "read-only": false,
+     "size": 1048576
+    },
+    {
+     "at": "1", "initial": "io-prom", "local-name": "io0-flash", "name": "io0-flash", "read-only": false,
+     "size": 1048576
+    },
+    {"at": "1", "initial": "ip27-nvram", "local-name": "nvram0", "name": "nvram0", "read-only": false, "size": 32768},
+    {
+     "at": "1", "initial": "zero", "local-name": "nvram0-clock", "name": "nvram0-clock", "read-only": false,
+     "size": 16
+    },
+    {
+     "at": "1", "initial": "controller-nvram", "local-name": "module0-nvram", "name": "module0-nvram",
+     "read-only": false, "size": 2048
+    }
    ],
    "usb-input": false
   },
   "onyx2-deskside": {
    "board-slots": [
     {
-     "default": "io6g", "description": "the BaseIO slot, which holds the machine's own base I/O board", "name": "io1",
+     "default": "io6g", "description": "the BaseIO slot, which holds the machine's own base I/O board",
+     "local-name": "io1", "name": "io1",
      "products": [
       {
        "description": "the BaseIO-G, with a second MediaIO IOC3 and four PS/2 ports", "kind": "machine-property",
@@ -3961,7 +4107,7 @@
      ]
     },
     {
-     "description": "an empty XIO slot", "name": "io2",
+     "at": "1", "description": "an empty XIO slot", "local-name": "io2", "name": "io2",
      "placement": [{"name": "slot", "value": "io2"}],
      "products": [
       {
@@ -3992,7 +4138,7 @@
      ]
     },
     {
-     "description": "an empty XIO slot", "name": "io3",
+     "at": "1", "description": "an empty XIO slot", "local-name": "io3", "name": "io3",
      "placement": [{"name": "slot", "value": "io3"}],
      "products": [
       {
@@ -4023,7 +4169,7 @@
      ]
     },
     {
-     "description": "an empty XIO slot", "name": "io5",
+     "at": "1", "description": "an empty XIO slot", "local-name": "io5", "name": "io5",
      "placement": [{"name": "slot", "value": "io5"}],
      "products": [
       {
@@ -4054,7 +4200,7 @@
      ]
     },
     {
-     "description": "an empty XIO slot", "name": "io6",
+     "at": "1", "description": "an empty XIO slot", "local-name": "io6", "name": "io6",
      "placement": [{"name": "slot", "value": "io6"}],
      "products": [
       {
@@ -4096,7 +4242,7 @@
     "max-pipes": 1,
     "slots": [
      {
-      "changeable": false,
+      "at": "1", "changeable": false,
       "default": {
        "family": "kona", "product": "ir2",
        "settings": [
@@ -4205,7 +4351,7 @@
         ]
        }
       ],
-      "name": "io4",
+      "local-name": "io4", "name": "io4",
       "placement": [{"name": "slot", "value": "io4"}],
       "refusals": [
        {
@@ -4229,7 +4375,7 @@
    "modules": [{"at": "1", "nodes": [2, 2], "type": "onyx2"}],
    "networks": [
     {
-     "default": true, "index": 0, "interface": "ef0", "kind": "ioc3-ethernet",
+     "at": "1", "default": true, "index": 0, "interface": "ef0", "kind": "ioc3-ethernet",
      "mac": {"default-address": "08:00:69:e1:00:00", "derived": true, "machine-property": "mac", "offset": 0},
      "nic-mac-option": "macaddr", "nic-model": "sgi-ioc3-eth", "required": false
     }
@@ -4265,34 +4411,77 @@
    ],
    "property-groups": [],
    "scsi-buses": [
-    {"boot-target": 1, "bus": "scsi.0", "targets": [1, 2, 3, 4, 5, 6, 7], "type": "scsi"},
-    {"boot-target": 1, "bus": "scsi.1", "targets": [1, 2, 3, 4, 5, 6, 7], "type": "scsi"}
+    {"at": "1", "boot-target": 1, "bus": "scsi.0", "targets": [1, 2, 3, 4, 5, 6, 7], "type": "scsi"},
+    {"at": "1", "boot-target": 1, "bus": "scsi.1", "targets": [1, 2, 3, 4, 5, 6, 7], "type": "scsi"}
    ],
    "serial-lines": [
-    {"chardev": "ioc3_a", "kind": "console", "name": "ioc3-a", "node": 0, "serial": 0},
-    {"chardev": "ioc3_b", "kind": "tablet", "name": "ioc3-b", "node": 0, "serial": 1},
-    {"chardev": "elsc", "kind": "system-controller", "name": "elsc", "node": 0, "serial": 2},
-    {"chardev": "ioc3_a_record", "kind": "record", "name": "ioc3-a-record", "node": 0, "serial": 4},
-    {"chardev": "ioc3_b_record", "kind": "record", "name": "ioc3-b-record", "node": 0, "serial": 5},
-    {"chardev": "mio_a", "kind": "media-io", "name": "mio-a", "node": 0, "property": "sgi-xio-baseio.mio-chardev-a"},
-    {"chardev": "mio_b", "kind": "media-io", "name": "mio-b", "node": 0, "property": "sgi-xio-baseio.mio-chardev-b"},
-    {"chardev": "mio_parallel", "kind": "media-io", "name": "mio-parallel", "node": 0, "property": "parallel"}
+    {
+     "at": "1", "chardev": "ioc3_a", "kind": "console", "local-name": "ioc3-a", "name": "ioc3-a", "node": 0,
+     "serial": 0
+    },
+    {
+     "at": "1", "chardev": "ioc3_b", "kind": "tablet", "local-name": "ioc3-b", "name": "ioc3-b", "node": 0,
+     "serial": 1
+    },
+    {
+     "at": "1", "chardev": "elsc", "kind": "system-controller", "local-name": "elsc", "name": "elsc", "node": 0,
+     "serial": 2
+    },
+    {
+     "at": "1", "chardev": "ioc3_a_record", "kind": "record", "local-name": "ioc3-a-record", "name": "ioc3-a-record",
+     "node": 0, "serial": 4
+    },
+    {
+     "at": "1", "chardev": "ioc3_b_record", "kind": "record", "local-name": "ioc3-b-record", "name": "ioc3-b-record",
+     "node": 0, "serial": 5
+    },
+    {
+     "at": "1", "chardev": "mio_a", "kind": "media-io", "local-name": "mio-a", "name": "mio-a", "node": 0,
+     "property": "sgi-xio-baseio.mio-chardev-a"
+    },
+    {
+     "at": "1", "chardev": "mio_b", "kind": "media-io", "local-name": "mio-b", "name": "mio-b", "node": 0,
+     "property": "sgi-xio-baseio.mio-chardev-b"
+    },
+    {
+     "at": "1", "chardev": "mio_parallel", "kind": "media-io", "local-name": "mio-parallel", "name": "mio-parallel",
+     "node": 0, "property": "parallel"
+    }
    ],
    "stores": [
-    {"initial": "boot-prom", "name": "node0-flash", "read-only": false, "size": 1048576},
-    {"initial": "boot-prom", "name": "node1-flash", "read-only": false, "size": 1048576},
-    {"initial": "io-prom", "name": "io0-flash", "read-only": false, "size": 1048576},
-    {"initial": "ip27-nvram", "name": "nvram0", "read-only": false, "size": 32768},
-    {"initial": "zero", "name": "nvram0-clock", "read-only": false, "size": 16},
-    {"initial": "controller-nvram", "name": "module0-nvram", "read-only": false, "size": 2048},
-    {"initial": "kona-flash", "name": "io4-kona-flash", "read-only": false, "size": 524288}
+    {
+     "at": "1", "initial": "boot-prom", "local-name": "node0-flash", "name": "node0-flash", "read-only": false,
+     "size": 1048576
+    },
+    {
+     "at": "1", "initial": "boot-prom", "local-name": "node1-flash", "name": "node1-flash", "read-only": false,
+     "size": 1048576
+    },
+    {
+     "at": "1", "initial": "io-prom", "local-name": "io0-flash", "name": "io0-flash", "read-only": false,
+     "size": 1048576
+    },
+    {"at": "1", "initial": "ip27-nvram", "local-name": "nvram0", "name": "nvram0", "read-only": false, "size": 32768},
+    {
+     "at": "1", "initial": "zero", "local-name": "nvram0-clock", "name": "nvram0-clock", "read-only": false,
+     "size": 16
+    },
+    {
+     "at": "1", "initial": "controller-nvram", "local-name": "module0-nvram", "name": "module0-nvram",
+     "read-only": false, "size": 2048
+    },
+    {
+     "at": "1", "initial": "kona-flash", "local-name": "io4-kona-flash", "name": "io4-kona-flash", "read-only": false,
+     "size": 524288
+    }
    ],
    "usb-input": false
   },
   "onyx2-rack": {
    "board-slots": [
     {
-     "default": "io6g", "description": "the BaseIO slot, which holds the machine's own base I/O board", "name": "io1",
+     "default": "io6g", "description": "the BaseIO slot, which holds the machine's own base I/O board",
+     "local-name": "io1", "name": "io1",
      "products": [
       {
        "description": "the BaseIO-G, with a second MediaIO IOC3 and four PS/2 ports", "kind": "machine-property",
@@ -4302,7 +4491,7 @@
      ]
     },
     {
-     "description": "an empty XIO slot", "name": "io2",
+     "at": "1", "description": "an empty XIO slot", "local-name": "io2", "name": "io2",
      "placement": [{"name": "slot", "value": "io2"}],
      "products": [
       {
@@ -4333,7 +4522,7 @@
      ]
     },
     {
-     "description": "an empty XIO slot", "name": "io4",
+     "at": "1", "description": "an empty XIO slot", "local-name": "io4", "name": "io4",
      "placement": [{"name": "slot", "value": "io4"}],
      "products": [
       {
@@ -4364,7 +4553,7 @@
      ]
     },
     {
-     "description": "an empty XIO slot", "name": "io5",
+     "at": "1", "description": "an empty XIO slot", "local-name": "io5", "name": "io5",
      "placement": [{"name": "slot", "value": "io5"}],
      "products": [
       {
@@ -4395,7 +4584,7 @@
      ]
     },
     {
-     "description": "an empty XIO slot", "name": "io6",
+     "at": "1", "description": "an empty XIO slot", "local-name": "io6", "name": "io6",
      "placement": [{"name": "slot", "value": "io6"}],
      "products": [
       {
@@ -4426,7 +4615,7 @@
      ]
     },
     {
-     "description": "an empty XIO slot", "name": "io8",
+     "at": "1", "description": "an empty XIO slot", "local-name": "io8", "name": "io8",
      "placement": [{"name": "slot", "value": "io8"}],
      "products": [
       {
@@ -4457,7 +4646,7 @@
      ]
     },
     {
-     "description": "an empty XIO slot", "name": "io9",
+     "at": "1", "description": "an empty XIO slot", "local-name": "io9", "name": "io9",
      "placement": [{"name": "slot", "value": "io9"}],
      "products": [
       {
@@ -4488,7 +4677,7 @@
      ]
     },
     {
-     "description": "an empty XIO slot", "name": "io10",
+     "at": "1", "description": "an empty XIO slot", "local-name": "io10", "name": "io10",
      "placement": [{"name": "slot", "value": "io10"}],
      "products": [
       {
@@ -4519,7 +4708,7 @@
      ]
     },
     {
-     "description": "an empty XIO slot", "name": "io11",
+     "at": "1", "description": "an empty XIO slot", "local-name": "io11", "name": "io11",
      "placement": [{"name": "slot", "value": "io11"}],
      "products": [
       {
@@ -4550,7 +4739,7 @@
      ]
     },
     {
-     "description": "an empty XIO slot", "name": "io12",
+     "at": "1", "description": "an empty XIO slot", "local-name": "io12", "name": "io12",
      "placement": [{"name": "slot", "value": "io12"}],
      "products": [
       {
@@ -4592,7 +4781,7 @@
     "max-pipes": 2,
     "slots": [
      {
-      "changeable": false,
+      "at": "1", "changeable": false,
       "default": {
        "family": "kona", "product": "ir3",
        "settings": [
@@ -4710,7 +4899,7 @@
         ]
        }
       ],
-      "name": "io3",
+      "local-name": "io3", "name": "io3",
       "placement": [{"name": "slot", "value": "io3"}],
       "refusals": [
        {
@@ -4724,7 +4913,7 @@
       ]
      },
      {
-      "changeable": false,
+      "at": "1", "changeable": false,
       "description": "Xtown in XIO slot 7, cabled to the graphics module's Ktown: the rack's second InfiniteReality pipe",
       "families": [
        {
@@ -4832,7 +5021,7 @@
         ]
        }
       ],
-      "name": "io7",
+      "local-name": "io7", "name": "io7",
       "placement": [{"name": "slot", "value": "io7"}],
       "refusals": [
        {
@@ -4861,7 +5050,7 @@
    "modules": [{"at": "1", "nodes": [2, 2, 2, 2], "type": "onyx2"}],
    "networks": [
     {
-     "default": true, "index": 0, "interface": "ef0", "kind": "ioc3-ethernet",
+     "at": "1", "default": true, "index": 0, "interface": "ef0", "kind": "ioc3-ethernet",
      "mac": {"default-address": "08:00:69:e1:00:00", "derived": true, "machine-property": "mac", "offset": 0},
      "nic-mac-option": "macaddr", "nic-model": "sgi-ioc3-eth", "required": false
     }
@@ -4897,30 +5086,81 @@
    ],
    "property-groups": [],
    "scsi-buses": [
-    {"boot-target": 1, "bus": "scsi.0", "targets": [1, 2, 3, 4, 5, 6, 7], "type": "scsi"},
-    {"boot-target": 1, "bus": "scsi.1", "targets": [1, 2, 3, 4, 5, 6, 7], "type": "scsi"}
+    {"at": "1", "boot-target": 1, "bus": "scsi.0", "targets": [1, 2, 3, 4, 5, 6, 7], "type": "scsi"},
+    {"at": "1", "boot-target": 1, "bus": "scsi.1", "targets": [1, 2, 3, 4, 5, 6, 7], "type": "scsi"}
    ],
    "serial-lines": [
-    {"chardev": "ioc3_a", "kind": "console", "name": "ioc3-a", "node": 0, "serial": 0},
-    {"chardev": "ioc3_b", "kind": "tablet", "name": "ioc3-b", "node": 0, "serial": 1},
-    {"chardev": "elsc", "kind": "system-controller", "name": "elsc", "node": 0, "serial": 2},
-    {"chardev": "ioc3_a_record", "kind": "record", "name": "ioc3-a-record", "node": 0, "serial": 4},
-    {"chardev": "ioc3_b_record", "kind": "record", "name": "ioc3-b-record", "node": 0, "serial": 5},
-    {"chardev": "mio_a", "kind": "media-io", "name": "mio-a", "node": 0, "property": "sgi-xio-baseio.mio-chardev-a"},
-    {"chardev": "mio_b", "kind": "media-io", "name": "mio-b", "node": 0, "property": "sgi-xio-baseio.mio-chardev-b"},
-    {"chardev": "mio_parallel", "kind": "media-io", "name": "mio-parallel", "node": 0, "property": "parallel"}
+    {
+     "at": "1", "chardev": "ioc3_a", "kind": "console", "local-name": "ioc3-a", "name": "ioc3-a", "node": 0,
+     "serial": 0
+    },
+    {
+     "at": "1", "chardev": "ioc3_b", "kind": "tablet", "local-name": "ioc3-b", "name": "ioc3-b", "node": 0,
+     "serial": 1
+    },
+    {
+     "at": "1", "chardev": "elsc", "kind": "system-controller", "local-name": "elsc", "name": "elsc", "node": 0,
+     "serial": 2
+    },
+    {
+     "at": "1", "chardev": "ioc3_a_record", "kind": "record", "local-name": "ioc3-a-record", "name": "ioc3-a-record",
+     "node": 0, "serial": 4
+    },
+    {
+     "at": "1", "chardev": "ioc3_b_record", "kind": "record", "local-name": "ioc3-b-record", "name": "ioc3-b-record",
+     "node": 0, "serial": 5
+    },
+    {
+     "at": "1", "chardev": "mio_a", "kind": "media-io", "local-name": "mio-a", "name": "mio-a", "node": 0,
+     "property": "sgi-xio-baseio.mio-chardev-a"
+    },
+    {
+     "at": "1", "chardev": "mio_b", "kind": "media-io", "local-name": "mio-b", "name": "mio-b", "node": 0,
+     "property": "sgi-xio-baseio.mio-chardev-b"
+    },
+    {
+     "at": "1", "chardev": "mio_parallel", "kind": "media-io", "local-name": "mio-parallel", "name": "mio-parallel",
+     "node": 0, "property": "parallel"
+    }
    ],
    "stores": [
-    {"initial": "boot-prom", "name": "node0-flash", "read-only": false, "size": 1048576},
-    {"initial": "boot-prom", "name": "node1-flash", "read-only": false, "size": 1048576},
-    {"initial": "boot-prom", "name": "node2-flash", "read-only": false, "size": 1048576},
-    {"initial": "boot-prom", "name": "node3-flash", "read-only": false, "size": 1048576},
-    {"initial": "io-prom", "name": "io0-flash", "read-only": false, "size": 1048576},
-    {"initial": "ip27-nvram", "name": "nvram0", "read-only": false, "size": 32768},
-    {"initial": "zero", "name": "nvram0-clock", "read-only": false, "size": 16},
-    {"initial": "controller-nvram", "name": "module0-nvram", "read-only": false, "size": 2048},
-    {"initial": "kona-flash", "name": "io3-kona-flash", "read-only": false, "size": 524288},
-    {"initial": "kona-flash", "name": "io7-kona-flash", "read-only": false, "size": 524288}
+    {
+     "at": "1", "initial": "boot-prom", "local-name": "node0-flash", "name": "node0-flash", "read-only": false,
+     "size": 1048576
+    },
+    {
+     "at": "1", "initial": "boot-prom", "local-name": "node1-flash", "name": "node1-flash", "read-only": false,
+     "size": 1048576
+    },
+    {
+     "at": "1", "initial": "boot-prom", "local-name": "node2-flash", "name": "node2-flash", "read-only": false,
+     "size": 1048576
+    },
+    {
+     "at": "1", "initial": "boot-prom", "local-name": "node3-flash", "name": "node3-flash", "read-only": false,
+     "size": 1048576
+    },
+    {
+     "at": "1", "initial": "io-prom", "local-name": "io0-flash", "name": "io0-flash", "read-only": false,
+     "size": 1048576
+    },
+    {"at": "1", "initial": "ip27-nvram", "local-name": "nvram0", "name": "nvram0", "read-only": false, "size": 32768},
+    {
+     "at": "1", "initial": "zero", "local-name": "nvram0-clock", "name": "nvram0-clock", "read-only": false,
+     "size": 16
+    },
+    {
+     "at": "1", "initial": "controller-nvram", "local-name": "module0-nvram", "name": "module0-nvram",
+     "read-only": false, "size": 2048
+    },
+    {
+     "at": "1", "initial": "kona-flash", "local-name": "io3-kona-flash", "name": "io3-kona-flash", "read-only": false,
+     "size": 524288
+    },
+    {
+     "at": "1", "initial": "kona-flash", "local-name": "io7-kona-flash", "name": "io7-kona-flash", "read-only": false,
+     "size": 524288
+    }
    ],
    "usb-input": false
   },
@@ -4971,16 +5211,34 @@
     }
    ],
    "serial-lines": [
-    {"at": "0", "chardev": "l1", "kind": "console", "name": "l1", "node": 0, "serial": 0},
-    {"at": "0", "chardev": "ioc3_a", "kind": "second-port", "name": "ioc3-a", "node": 0, "serial": 1},
-    {"at": "0", "chardev": "ioc3_a_record", "kind": "record", "name": "ioc3-a-record", "node": 0, "serial": 3},
-    {"at": "0", "chardev": "ioc3_b", "kind": "tablet", "name": "ioc3-b", "node": 0, "serial": 2},
-    {"at": "0", "chardev": "ioc3_b_record", "kind": "record", "name": "ioc3-b-record", "node": 0, "serial": 4}
+    {"at": "0", "chardev": "l1", "kind": "console", "local-name": "l1", "name": "l1", "node": 0, "serial": 0},
+    {
+     "at": "0", "chardev": "ioc3_a", "kind": "second-port", "local-name": "ioc3-a", "name": "ioc3-a", "node": 0,
+     "serial": 1
+    },
+    {
+     "at": "0", "chardev": "ioc3_a_record", "kind": "record", "local-name": "ioc3-a-record", "name": "ioc3-a-record",
+     "node": 0, "serial": 3
+    },
+    {
+     "at": "0", "chardev": "ioc3_b", "kind": "tablet", "local-name": "ioc3-b", "name": "ioc3-b", "node": 0,
+     "serial": 2
+    },
+    {
+     "at": "0", "chardev": "ioc3_b_record", "kind": "record", "local-name": "ioc3-b-record", "name": "ioc3-b-record",
+     "node": 0, "serial": 4
+    }
    ],
    "stores": [
-    {"at": "0", "initial": "boot-prom", "name": "node0-flash", "read-only": false, "size": 16777216},
-    {"at": "0", "initial": "zero", "name": "nvram0", "read-only": false, "size": 32768},
-    {"at": "0", "initial": "zero", "name": "nvram0-clock", "read-only": false, "size": 16}
+    {
+     "at": "0", "initial": "boot-prom", "local-name": "node0-flash", "name": "node0-flash", "read-only": false,
+     "size": 16777216
+    },
+    {"at": "0", "initial": "zero", "local-name": "nvram0", "name": "nvram0", "read-only": false, "size": 32768},
+    {
+     "at": "0", "initial": "zero", "local-name": "nvram0-clock", "name": "nvram0-clock", "read-only": false,
+     "size": 16
+    }
    ],
    "usb-input": true
   },
@@ -5010,7 +5268,7 @@
         ]
        }
       ],
-      "name": "widget-13",
+      "local-name": "widget-13", "name": "widget-13",
       "placement": [{"name": "slot", "value": "widget-13"}]
      }
     ]
@@ -5050,23 +5308,29 @@
     {"boot-target": 1, "bus": "scsi.0", "targets": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], "type": "scsi"}
    ],
    "serial-lines": [
-    {"chardev": "l1", "kind": "console", "name": "l1", "node": 0, "serial": 0},
-    {"chardev": "ioc3_a", "kind": "second-port", "name": "ioc3-a", "node": 0, "serial": 1},
-    {"chardev": "ioc3_a_record", "kind": "record", "name": "ioc3-a-record", "node": 0, "serial": 3},
-    {"chardev": "ioc3_b", "kind": "tablet", "name": "ioc3-b", "node": 0, "serial": 2},
-    {"chardev": "ioc3_b_record", "kind": "record", "name": "ioc3-b-record", "node": 0, "serial": 4}
+    {"chardev": "l1", "kind": "console", "local-name": "l1", "name": "l1", "node": 0, "serial": 0},
+    {"chardev": "ioc3_a", "kind": "second-port", "local-name": "ioc3-a", "name": "ioc3-a", "node": 0, "serial": 1},
+    {
+     "chardev": "ioc3_a_record", "kind": "record", "local-name": "ioc3-a-record", "name": "ioc3-a-record", "node": 0,
+     "serial": 3
+    },
+    {"chardev": "ioc3_b", "kind": "tablet", "local-name": "ioc3-b", "name": "ioc3-b", "node": 0, "serial": 2},
+    {
+     "chardev": "ioc3_b_record", "kind": "record", "local-name": "ioc3-b-record", "name": "ioc3-b-record", "node": 0,
+     "serial": 4
+    }
    ],
    "stores": [
-    {"initial": "boot-prom", "name": "node0-flash", "read-only": false, "size": 16777216},
-    {"initial": "zero", "name": "nvram0", "read-only": false, "size": 32768},
-    {"initial": "zero", "name": "nvram0-clock", "read-only": false, "size": 16}
+    {"initial": "boot-prom", "local-name": "node0-flash", "name": "node0-flash", "read-only": false, "size": 16777216},
+    {"initial": "zero", "local-name": "nvram0", "name": "nvram0", "read-only": false, "size": 32768},
+    {"initial": "zero", "local-name": "nvram0-clock", "name": "nvram0-clock", "read-only": false, "size": 16}
    ],
    "usb-input": true
   },
   "origin3200": {
    "board-slots": [
     {
-     "at": "001i14", "description": "PCI bus 1 slot 2 of an I-brick", "name": "m2-pci1-2",
+     "at": "001i14", "description": "PCI bus 1 slot 2 of an I-brick", "local-name": "pci1-2", "name": "m2-pci1-2",
      "placement": [{"name": "bus", "value": "ibrick-brick-head-f.0"}, {"name": "addr", "value": "2"}],
      "products": [
       {
@@ -5077,7 +5341,7 @@
      ]
     },
     {
-     "at": "001i14", "description": "PCI bus 1 slot 3 of an I-brick", "name": "m2-pci1-3",
+     "at": "001i14", "description": "PCI bus 1 slot 3 of an I-brick", "local-name": "pci1-3", "name": "m2-pci1-3",
      "placement": [{"name": "bus", "value": "ibrick-brick-head-f.0"}, {"name": "addr", "value": "3"}],
      "products": [
       {
@@ -5088,7 +5352,7 @@
      ]
     },
     {
-     "at": "001i14", "description": "PCI bus 2 slot 1 of an I-brick", "name": "m2-pci2-1",
+     "at": "001i14", "description": "PCI bus 2 slot 1 of an I-brick", "local-name": "pci2-1", "name": "m2-pci2-1",
      "placement": [{"name": "bus", "value": "ibrick-brick-head-e.0"}, {"name": "addr", "value": "1"}],
      "products": [
       {
@@ -5099,7 +5363,7 @@
      ]
     },
     {
-     "at": "001i14", "description": "PCI bus 2 slot 2 of an I-brick", "name": "m2-pci2-2",
+     "at": "001i14", "description": "PCI bus 2 slot 2 of an I-brick", "local-name": "pci2-2", "name": "m2-pci2-2",
      "placement": [{"name": "bus", "value": "ibrick-brick-head-e.0"}, {"name": "addr", "value": "2"}],
      "products": [
       {
@@ -5155,22 +5419,28 @@
    ],
    "serial-lines": [
     {
-     "at": "001c04", "chardev": "l1", "controller": 0, "kind": "console", "name": "l1", "node": 0, "serial": 0,
-     "setting": "l1-controller"
-    },
-    {"at": "001i14", "chardev": "ioc3_a", "kind": "second-port", "name": "ioc3-a", "node": 0, "serial": 1},
-    {"at": "001i14", "chardev": "ioc3_a_record", "kind": "record", "name": "ioc3-a-record", "node": 0, "serial": 3},
-    {
-     "at": "001c07", "chardev": "l1_node1", "controller": 1, "kind": "system-controller", "name": "l1-node1",
-     "node": 1, "serial": 5, "setting": "l1-controller"
+     "at": "001c04", "chardev": "l1", "controller": 0, "kind": "console", "local-name": "l1", "name": "l1", "node": 0,
+     "serial": 0, "setting": "l1-controller"
     },
     {
-     "at": "001c04", "chardev": "l2", "controller": 0, "kind": "l2-link", "name": "l2-link", "node": 0,
-     "property": "controller-l2-chardev.0", "setting": "l2-controller"
+     "at": "001i14", "chardev": "ioc3_a", "kind": "second-port", "local-name": "ioc3-a", "name": "ioc3-a", "node": 0,
+     "serial": 1
     },
     {
-     "at": "001c07", "chardev": "l2_node1", "controller": 1, "kind": "l2-link", "name": "l2-link-node1", "node": 1,
-     "property": "controller-l2-chardev.1", "setting": "l2-controller"
+     "at": "001i14", "chardev": "ioc3_a_record", "kind": "record", "local-name": "ioc3-a-record",
+     "name": "ioc3-a-record", "node": 0, "serial": 3
+    },
+    {
+     "at": "001c07", "chardev": "l1_node1", "controller": 1, "kind": "system-controller", "local-name": "l1",
+     "name": "l1-node1", "node": 1, "serial": 5, "setting": "l1-controller"
+    },
+    {
+     "at": "001c04", "chardev": "l2", "controller": 0, "kind": "l2-link", "local-name": "l2-link", "name": "l2-link",
+     "node": 0, "property": "controller-l2-chardev.0", "setting": "l2-controller"
+    },
+    {
+     "at": "001c07", "chardev": "l2_node1", "controller": 1, "kind": "l2-link", "local-name": "l2-link",
+     "name": "l2-link-node1", "node": 1, "property": "controller-l2-chardev.1", "setting": "l2-controller"
     },
     {
      "at": "001c04",
@@ -5178,16 +5448,18 @@
       "board-peers": "on", "brick-type": "cbrick", "identity-index": 0, "node-board-name": "IP35", "pimm0-psc": 2,
       "pimm1-psc": 2, "rack": 1, "slot": 4
      },
-     "chardev": "", "controller": 0, "firmware-package": 0, "kind": "l1-board", "name": "l1-board", "node": 0,
-     "setting": "l1-controller", "system-serial-pattern": "L(?!0{7}$)(?!3999999$)[0-3][0-9]{6}"
+     "chardev": "", "controller": 0, "firmware-package": 0, "kind": "l1-board", "local-name": "l1-board",
+     "name": "l1-board", "node": 0, "setting": "l1-controller",
+     "system-serial-pattern": "L(?!0{7}$)(?!3999999$)[0-3][0-9]{6}"
     },
     {
-     "at": "001c04", "chardev": "l1_node_link", "controller": 0, "kind": "l1-node-link", "name": "l1-node-link",
-     "node": 0, "property": "controller-l1-node-chardev.0", "setting": "l1-controller", "transport": 0
+     "at": "001c04", "chardev": "l1_node_link", "controller": 0, "kind": "l1-node-link", "local-name": "l1-node-link",
+     "name": "l1-node-link", "node": 0, "property": "controller-l1-node-chardev.0", "setting": "l1-controller",
+     "transport": 0
     },
     {
-     "at": "001c04", "chardev": "l1_signals", "controller": 0, "kind": "l1-signals", "name": "l1-signals", "node": 0,
-     "property": "controller-l1-signal-chardev.0", "setting": "l1-controller"
+     "at": "001c04", "chardev": "l1_signals", "controller": 0, "kind": "l1-signals", "local-name": "l1-signals",
+     "name": "l1-signals", "node": 0, "property": "controller-l1-signal-chardev.0", "setting": "l1-controller"
     },
     {
      "at": "001c07",
@@ -5195,50 +5467,62 @@
       "board-peers": "on", "brick-type": "cbrick", "identity-index": 1, "node-board-name": "IP35", "pimm0-psc": 2,
       "pimm1-psc": 2, "rack": 1, "slot": 7
      },
-     "chardev": "", "controller": 1, "firmware-package": 0, "kind": "l1-board", "name": "l1-board-node1", "node": 1,
-     "setting": "l1-controller", "system-serial-pattern": "L(?!0{7}$)(?!3999999$)[0-3][0-9]{6}"
+     "chardev": "", "controller": 1, "firmware-package": 0, "kind": "l1-board", "local-name": "l1-board",
+     "name": "l1-board-node1", "node": 1, "setting": "l1-controller",
+     "system-serial-pattern": "L(?!0{7}$)(?!3999999$)[0-3][0-9]{6}"
     },
     {
      "at": "001c07", "chardev": "l1_node_link_node1", "controller": 1, "kind": "l1-node-link",
-     "name": "l1-node-link-node1", "node": 1, "property": "controller-l1-node-chardev.1", "setting": "l1-controller",
-     "transport": 0
+     "local-name": "l1-node-link", "name": "l1-node-link-node1", "node": 1, "property": "controller-l1-node-chardev.1",
+     "setting": "l1-controller", "transport": 0
     },
     {
-     "at": "001c07", "chardev": "l1_signals_node1", "controller": 1, "kind": "l1-signals", "name": "l1-signals-node1",
-     "node": 1, "property": "controller-l1-signal-chardev.1", "setting": "l1-controller"
+     "at": "001c07", "chardev": "l1_signals_node1", "controller": 1, "kind": "l1-signals", "local-name": "l1-signals",
+     "name": "l1-signals-node1", "node": 1, "property": "controller-l1-signal-chardev.1", "setting": "l1-controller"
     },
     {
      "at": "001c04", "channel": 0, "chardev": "l1_cable_0_1", "controller": 0, "kind": "l1-cable",
-     "name": "l1-cable-0-1", "node": 0, "peer": 1, "peer-channel": 0, "setting": "l1-controller"
+     "local-name": "l1-cable", "name": "l1-cable-0-1", "node": 0, "peer": 1, "peer-channel": 0,
+     "setting": "l1-controller"
     },
     {
      "at": "001i14",
      "board": {"board-peers": "on", "brick-type": "ibrick", "rack": 1, "slot": 14},
-     "chardev": "", "controller": 2, "firmware-package": 0, "kind": "l1-board", "name": "l1-board-ibrick2", "node": 0,
-     "setting": "l1-controller", "station-address": true,
+     "chardev": "", "controller": 2, "firmware-package": 0, "kind": "l1-board", "local-name": "l1-board",
+     "name": "l1-board-ibrick2", "node": 0, "setting": "l1-controller", "station-address": true,
      "system-serial-pattern": "[L-R](?!0{7}$)(?!3999999$)[0-3][0-9]{6}"
     },
     {
      "at": "001i14", "channel": 1, "chardev": "l1_cable_0_2", "controller": 0, "kind": "l1-cable",
-     "name": "l1-cable-0-2", "node": 0, "peer": 2, "peer-channel": 0, "setting": "l1-controller"
+     "local-name": "l1-cable", "name": "l1-cable-0-2", "node": 0, "peer": 2, "peer-channel": 0,
+     "setting": "l1-controller"
     },
     {
-     "at": "001i14", "chardev": "l1_ibrick2", "controller": 2, "kind": "console", "name": "l1-ibrick2", "node": 0,
-     "setting": "l1-controller"
+     "at": "001i14", "chardev": "l1_ibrick2", "controller": 2, "kind": "console", "local-name": "l1",
+     "name": "l1-ibrick2", "node": 0, "setting": "l1-controller"
     }
    ],
    "stores": [
-    {"at": "001c04", "initial": "boot-prom", "name": "node0-flash", "read-only": false, "size": 16777216},
-    {"at": "001c07", "initial": "boot-prom", "name": "node1-flash", "read-only": false, "size": 16777216},
-    {"at": "001i14", "initial": "zero", "name": "nvram0", "read-only": false, "size": 32768},
-    {"at": "001i14", "initial": "zero", "name": "nvram0-clock", "read-only": false, "size": 16}
+    {
+     "at": "001c04", "initial": "boot-prom", "local-name": "node0-flash", "name": "node0-flash", "read-only": false,
+     "size": 16777216
+    },
+    {
+     "at": "001c07", "initial": "boot-prom", "local-name": "node0-flash", "name": "node1-flash", "read-only": false,
+     "size": 16777216
+    },
+    {"at": "001i14", "initial": "zero", "local-name": "nvram0", "name": "nvram0", "read-only": false, "size": 32768},
+    {
+     "at": "001i14", "initial": "zero", "local-name": "nvram0-clock", "name": "nvram0-clock", "read-only": false,
+     "size": 16
+    }
    ],
    "usb-input": true
   },
   "origin3400": {
    "board-slots": [
     {
-     "at": "001i16", "description": "PCI bus 1 slot 2 of an I-brick", "name": "m4-pci1-2",
+     "at": "001i16", "description": "PCI bus 1 slot 2 of an I-brick", "local-name": "pci1-2", "name": "m4-pci1-2",
      "placement": [{"name": "bus", "value": "ibrick-brick-head-f.0"}, {"name": "addr", "value": "2"}],
      "products": [
       {
@@ -5249,7 +5533,7 @@
      ]
     },
     {
-     "at": "001i16", "description": "PCI bus 1 slot 3 of an I-brick", "name": "m4-pci1-3",
+     "at": "001i16", "description": "PCI bus 1 slot 3 of an I-brick", "local-name": "pci1-3", "name": "m4-pci1-3",
      "placement": [{"name": "bus", "value": "ibrick-brick-head-f.0"}, {"name": "addr", "value": "3"}],
      "products": [
       {
@@ -5260,7 +5544,7 @@
      ]
     },
     {
-     "at": "001i16", "description": "PCI bus 2 slot 1 of an I-brick", "name": "m4-pci2-1",
+     "at": "001i16", "description": "PCI bus 2 slot 1 of an I-brick", "local-name": "pci2-1", "name": "m4-pci2-1",
      "placement": [{"name": "bus", "value": "ibrick-brick-head-e.0"}, {"name": "addr", "value": "1"}],
      "products": [
       {
@@ -5271,7 +5555,7 @@
      ]
     },
     {
-     "at": "001i16", "description": "PCI bus 2 slot 2 of an I-brick", "name": "m4-pci2-2",
+     "at": "001i16", "description": "PCI bus 2 slot 2 of an I-brick", "local-name": "pci2-2", "name": "m4-pci2-2",
      "placement": [{"name": "bus", "value": "ibrick-brick-head-e.0"}, {"name": "addr", "value": "2"}],
      "products": [
       {
@@ -5334,43 +5618,73 @@
     }
    ],
    "serial-lines": [
-    {"at": "001c04", "chardev": "l1", "kind": "console", "name": "l1", "node": 0, "serial": 0},
-    {"at": "001i16", "chardev": "ioc3_a", "kind": "second-port", "name": "ioc3-a", "node": 0, "serial": 1},
-    {"at": "001i16", "chardev": "ioc3_a_record", "kind": "record", "name": "ioc3-a-record", "node": 0, "serial": 3},
-    {"at": "001c07", "chardev": "l1_node1", "kind": "system-controller", "name": "l1-node1", "node": 1, "serial": 5},
-    {"at": "001c10", "chardev": "l1_node2", "kind": "system-controller", "name": "l1-node2", "node": 2, "serial": 10},
-    {"at": "001c13", "chardev": "l1_node3", "kind": "system-controller", "name": "l1-node3", "node": 3, "serial": 15},
+    {"at": "001c04", "chardev": "l1", "kind": "console", "local-name": "l1", "name": "l1", "node": 0, "serial": 0},
     {
-     "at": "001c04", "chardev": "l2", "controller": 0, "kind": "l2-link", "name": "l2-link", "node": 0,
-     "property": "controller-l2-chardev.0", "setting": "l2-controller"
+     "at": "001i16", "chardev": "ioc3_a", "kind": "second-port", "local-name": "ioc3-a", "name": "ioc3-a", "node": 0,
+     "serial": 1
     },
     {
-     "at": "001c07", "chardev": "l2_node1", "controller": 1, "kind": "l2-link", "name": "l2-link-node1", "node": 1,
-     "property": "controller-l2-chardev.1", "setting": "l2-controller"
+     "at": "001i16", "chardev": "ioc3_a_record", "kind": "record", "local-name": "ioc3-a-record",
+     "name": "ioc3-a-record", "node": 0, "serial": 3
     },
     {
-     "at": "001c10", "chardev": "l2_node2", "controller": 2, "kind": "l2-link", "name": "l2-link-node2", "node": 2,
-     "property": "controller-l2-chardev.2", "setting": "l2-controller"
+     "at": "001c07", "chardev": "l1_node1", "kind": "system-controller", "local-name": "l1", "name": "l1-node1",
+     "node": 1, "serial": 5
     },
     {
-     "at": "001c13", "chardev": "l2_node3", "controller": 3, "kind": "l2-link", "name": "l2-link-node3", "node": 3,
-     "property": "controller-l2-chardev.3", "setting": "l2-controller"
+     "at": "001c10", "chardev": "l1_node2", "kind": "system-controller", "local-name": "l1", "name": "l1-node2",
+     "node": 2, "serial": 10
+    },
+    {
+     "at": "001c13", "chardev": "l1_node3", "kind": "system-controller", "local-name": "l1", "name": "l1-node3",
+     "node": 3, "serial": 15
+    },
+    {
+     "at": "001c04", "chardev": "l2", "controller": 0, "kind": "l2-link", "local-name": "l2-link", "name": "l2-link",
+     "node": 0, "property": "controller-l2-chardev.0", "setting": "l2-controller"
+    },
+    {
+     "at": "001c07", "chardev": "l2_node1", "controller": 1, "kind": "l2-link", "local-name": "l2-link",
+     "name": "l2-link-node1", "node": 1, "property": "controller-l2-chardev.1", "setting": "l2-controller"
+    },
+    {
+     "at": "001c10", "chardev": "l2_node2", "controller": 2, "kind": "l2-link", "local-name": "l2-link",
+     "name": "l2-link-node2", "node": 2, "property": "controller-l2-chardev.2", "setting": "l2-controller"
+    },
+    {
+     "at": "001c13", "chardev": "l2_node3", "controller": 3, "kind": "l2-link", "local-name": "l2-link",
+     "name": "l2-link-node3", "node": 3, "property": "controller-l2-chardev.3", "setting": "l2-controller"
     }
    ],
    "stores": [
-    {"at": "001c04", "initial": "boot-prom", "name": "node0-flash", "read-only": false, "size": 16777216},
-    {"at": "001c07", "initial": "boot-prom", "name": "node1-flash", "read-only": false, "size": 16777216},
-    {"at": "001c10", "initial": "boot-prom", "name": "node2-flash", "read-only": false, "size": 16777216},
-    {"at": "001c13", "initial": "boot-prom", "name": "node3-flash", "read-only": false, "size": 16777216},
-    {"at": "001i16", "initial": "zero", "name": "nvram0", "read-only": false, "size": 32768},
-    {"at": "001i16", "initial": "zero", "name": "nvram0-clock", "read-only": false, "size": 16}
+    {
+     "at": "001c04", "initial": "boot-prom", "local-name": "node0-flash", "name": "node0-flash", "read-only": false,
+     "size": 16777216
+    },
+    {
+     "at": "001c07", "initial": "boot-prom", "local-name": "node0-flash", "name": "node1-flash", "read-only": false,
+     "size": 16777216
+    },
+    {
+     "at": "001c10", "initial": "boot-prom", "local-name": "node0-flash", "name": "node2-flash", "read-only": false,
+     "size": 16777216
+    },
+    {
+     "at": "001c13", "initial": "boot-prom", "local-name": "node0-flash", "name": "node3-flash", "read-only": false,
+     "size": 16777216
+    },
+    {"at": "001i16", "initial": "zero", "local-name": "nvram0", "name": "nvram0", "read-only": false, "size": 32768},
+    {
+     "at": "001i16", "initial": "zero", "local-name": "nvram0-clock", "name": "nvram0-clock", "read-only": false,
+     "size": 16
+    }
    ],
    "usb-input": true
   },
   "origin3800": {
    "board-slots": [
     {
-     "at": "001i04", "description": "PCI bus 1 slot 2 of an I-brick", "name": "m8-pci1-2",
+     "at": "001i04", "description": "PCI bus 1 slot 2 of an I-brick", "local-name": "pci1-2", "name": "m8-pci1-2",
      "placement": [{"name": "bus", "value": "ibrick-brick-head-f.0"}, {"name": "addr", "value": "2"}],
      "products": [
       {
@@ -5381,7 +5695,7 @@
      ]
     },
     {
-     "at": "001i04", "description": "PCI bus 1 slot 3 of an I-brick", "name": "m8-pci1-3",
+     "at": "001i04", "description": "PCI bus 1 slot 3 of an I-brick", "local-name": "pci1-3", "name": "m8-pci1-3",
      "placement": [{"name": "bus", "value": "ibrick-brick-head-f.0"}, {"name": "addr", "value": "3"}],
      "products": [
       {
@@ -5392,7 +5706,7 @@
      ]
     },
     {
-     "at": "001i04", "description": "PCI bus 2 slot 1 of an I-brick", "name": "m8-pci2-1",
+     "at": "001i04", "description": "PCI bus 2 slot 1 of an I-brick", "local-name": "pci2-1", "name": "m8-pci2-1",
      "placement": [{"name": "bus", "value": "ibrick-brick-head-e.0"}, {"name": "addr", "value": "1"}],
      "products": [
       {
@@ -5403,7 +5717,7 @@
      ]
     },
     {
-     "at": "001i04", "description": "PCI bus 2 slot 2 of an I-brick", "name": "m8-pci2-2",
+     "at": "001i04", "description": "PCI bus 2 slot 2 of an I-brick", "local-name": "pci2-2", "name": "m8-pci2-2",
      "placement": [{"name": "bus", "value": "ibrick-brick-head-e.0"}, {"name": "addr", "value": "2"}],
      "products": [
       {
@@ -5477,67 +5791,121 @@
     }
    ],
    "serial-lines": [
-    {"at": "001c10", "chardev": "l1", "kind": "console", "name": "l1", "node": 0, "serial": 0},
-    {"at": "001i04", "chardev": "ioc3_a", "kind": "second-port", "name": "ioc3-a", "node": 0, "serial": 1},
-    {"at": "001i04", "chardev": "ioc3_a_record", "kind": "record", "name": "ioc3-a-record", "node": 0, "serial": 3},
-    {"at": "001c13", "chardev": "l1_node1", "kind": "system-controller", "name": "l1-node1", "node": 1, "serial": 5},
-    {"at": "001c16", "chardev": "l1_node2", "kind": "system-controller", "name": "l1-node2", "node": 2, "serial": 10},
-    {"at": "001c21", "chardev": "l1_node3", "kind": "system-controller", "name": "l1-node3", "node": 3, "serial": 15},
-    {"at": "001c24", "chardev": "l1_node4", "kind": "system-controller", "name": "l1-node4", "node": 4, "serial": 20},
-    {"at": "001c29", "chardev": "l1_node5", "kind": "system-controller", "name": "l1-node5", "node": 5, "serial": 25},
-    {"at": "001c32", "chardev": "l1_node6", "kind": "system-controller", "name": "l1-node6", "node": 6, "serial": 30},
-    {"at": "001c35", "chardev": "l1_node7", "kind": "system-controller", "name": "l1-node7", "node": 7, "serial": 35},
+    {"at": "001c10", "chardev": "l1", "kind": "console", "local-name": "l1", "name": "l1", "node": 0, "serial": 0},
     {
-     "at": "001c10", "chardev": "l2", "controller": 0, "kind": "l2-link", "name": "l2-link", "node": 0,
-     "property": "controller-l2-chardev.0", "setting": "l2-controller"
+     "at": "001i04", "chardev": "ioc3_a", "kind": "second-port", "local-name": "ioc3-a", "name": "ioc3-a", "node": 0,
+     "serial": 1
     },
     {
-     "at": "001c13", "chardev": "l2_node1", "controller": 1, "kind": "l2-link", "name": "l2-link-node1", "node": 1,
-     "property": "controller-l2-chardev.1", "setting": "l2-controller"
+     "at": "001i04", "chardev": "ioc3_a_record", "kind": "record", "local-name": "ioc3-a-record",
+     "name": "ioc3-a-record", "node": 0, "serial": 3
     },
     {
-     "at": "001c16", "chardev": "l2_node2", "controller": 2, "kind": "l2-link", "name": "l2-link-node2", "node": 2,
-     "property": "controller-l2-chardev.2", "setting": "l2-controller"
+     "at": "001c13", "chardev": "l1_node1", "kind": "system-controller", "local-name": "l1", "name": "l1-node1",
+     "node": 1, "serial": 5
     },
     {
-     "at": "001c21", "chardev": "l2_node3", "controller": 3, "kind": "l2-link", "name": "l2-link-node3", "node": 3,
-     "property": "controller-l2-chardev.3", "setting": "l2-controller"
+     "at": "001c16", "chardev": "l1_node2", "kind": "system-controller", "local-name": "l1", "name": "l1-node2",
+     "node": 2, "serial": 10
     },
     {
-     "at": "001c24", "chardev": "l2_node4", "controller": 4, "kind": "l2-link", "name": "l2-link-node4", "node": 4,
-     "property": "controller-l2-chardev.4", "setting": "l2-controller"
+     "at": "001c21", "chardev": "l1_node3", "kind": "system-controller", "local-name": "l1", "name": "l1-node3",
+     "node": 3, "serial": 15
     },
     {
-     "at": "001c29", "chardev": "l2_node5", "controller": 5, "kind": "l2-link", "name": "l2-link-node5", "node": 5,
-     "property": "controller-l2-chardev.5", "setting": "l2-controller"
+     "at": "001c24", "chardev": "l1_node4", "kind": "system-controller", "local-name": "l1", "name": "l1-node4",
+     "node": 4, "serial": 20
     },
     {
-     "at": "001c32", "chardev": "l2_node6", "controller": 6, "kind": "l2-link", "name": "l2-link-node6", "node": 6,
-     "property": "controller-l2-chardev.6", "setting": "l2-controller"
+     "at": "001c29", "chardev": "l1_node5", "kind": "system-controller", "local-name": "l1", "name": "l1-node5",
+     "node": 5, "serial": 25
     },
     {
-     "at": "001c35", "chardev": "l2_node7", "controller": 7, "kind": "l2-link", "name": "l2-link-node7", "node": 7,
-     "property": "controller-l2-chardev.7", "setting": "l2-controller"
+     "at": "001c32", "chardev": "l1_node6", "kind": "system-controller", "local-name": "l1", "name": "l1-node6",
+     "node": 6, "serial": 30
+    },
+    {
+     "at": "001c35", "chardev": "l1_node7", "kind": "system-controller", "local-name": "l1", "name": "l1-node7",
+     "node": 7, "serial": 35
+    },
+    {
+     "at": "001c10", "chardev": "l2", "controller": 0, "kind": "l2-link", "local-name": "l2-link", "name": "l2-link",
+     "node": 0, "property": "controller-l2-chardev.0", "setting": "l2-controller"
+    },
+    {
+     "at": "001c13", "chardev": "l2_node1", "controller": 1, "kind": "l2-link", "local-name": "l2-link",
+     "name": "l2-link-node1", "node": 1, "property": "controller-l2-chardev.1", "setting": "l2-controller"
+    },
+    {
+     "at": "001c16", "chardev": "l2_node2", "controller": 2, "kind": "l2-link", "local-name": "l2-link",
+     "name": "l2-link-node2", "node": 2, "property": "controller-l2-chardev.2", "setting": "l2-controller"
+    },
+    {
+     "at": "001c21", "chardev": "l2_node3", "controller": 3, "kind": "l2-link", "local-name": "l2-link",
+     "name": "l2-link-node3", "node": 3, "property": "controller-l2-chardev.3", "setting": "l2-controller"
+    },
+    {
+     "at": "001c24", "chardev": "l2_node4", "controller": 4, "kind": "l2-link", "local-name": "l2-link",
+     "name": "l2-link-node4", "node": 4, "property": "controller-l2-chardev.4", "setting": "l2-controller"
+    },
+    {
+     "at": "001c29", "chardev": "l2_node5", "controller": 5, "kind": "l2-link", "local-name": "l2-link",
+     "name": "l2-link-node5", "node": 5, "property": "controller-l2-chardev.5", "setting": "l2-controller"
+    },
+    {
+     "at": "001c32", "chardev": "l2_node6", "controller": 6, "kind": "l2-link", "local-name": "l2-link",
+     "name": "l2-link-node6", "node": 6, "property": "controller-l2-chardev.6", "setting": "l2-controller"
+    },
+    {
+     "at": "001c35", "chardev": "l2_node7", "controller": 7, "kind": "l2-link", "local-name": "l2-link",
+     "name": "l2-link-node7", "node": 7, "property": "controller-l2-chardev.7", "setting": "l2-controller"
     }
    ],
    "stores": [
-    {"at": "001c10", "initial": "boot-prom", "name": "node0-flash", "read-only": false, "size": 16777216},
-    {"at": "001c13", "initial": "boot-prom", "name": "node1-flash", "read-only": false, "size": 16777216},
-    {"at": "001c16", "initial": "boot-prom", "name": "node2-flash", "read-only": false, "size": 16777216},
-    {"at": "001c21", "initial": "boot-prom", "name": "node3-flash", "read-only": false, "size": 16777216},
-    {"at": "001c24", "initial": "boot-prom", "name": "node4-flash", "read-only": false, "size": 16777216},
-    {"at": "001c29", "initial": "boot-prom", "name": "node5-flash", "read-only": false, "size": 16777216},
-    {"at": "001c32", "initial": "boot-prom", "name": "node6-flash", "read-only": false, "size": 16777216},
-    {"at": "001c35", "initial": "boot-prom", "name": "node7-flash", "read-only": false, "size": 16777216},
-    {"at": "001i04", "initial": "zero", "name": "nvram0", "read-only": false, "size": 32768},
-    {"at": "001i04", "initial": "zero", "name": "nvram0-clock", "read-only": false, "size": 16}
+    {
+     "at": "001c10", "initial": "boot-prom", "local-name": "node0-flash", "name": "node0-flash", "read-only": false,
+     "size": 16777216
+    },
+    {
+     "at": "001c13", "initial": "boot-prom", "local-name": "node0-flash", "name": "node1-flash", "read-only": false,
+     "size": 16777216
+    },
+    {
+     "at": "001c16", "initial": "boot-prom", "local-name": "node0-flash", "name": "node2-flash", "read-only": false,
+     "size": 16777216
+    },
+    {
+     "at": "001c21", "initial": "boot-prom", "local-name": "node0-flash", "name": "node3-flash", "read-only": false,
+     "size": 16777216
+    },
+    {
+     "at": "001c24", "initial": "boot-prom", "local-name": "node0-flash", "name": "node4-flash", "read-only": false,
+     "size": 16777216
+    },
+    {
+     "at": "001c29", "initial": "boot-prom", "local-name": "node0-flash", "name": "node5-flash", "read-only": false,
+     "size": 16777216
+    },
+    {
+     "at": "001c32", "initial": "boot-prom", "local-name": "node0-flash", "name": "node6-flash", "read-only": false,
+     "size": 16777216
+    },
+    {
+     "at": "001c35", "initial": "boot-prom", "local-name": "node0-flash", "name": "node7-flash", "read-only": false,
+     "size": 16777216
+    },
+    {"at": "001i04", "initial": "zero", "local-name": "nvram0", "name": "nvram0", "read-only": false, "size": 32768},
+    {
+     "at": "001i04", "initial": "zero", "local-name": "nvram0-clock", "name": "nvram0-clock", "read-only": false,
+     "size": 16
+    }
    ],
    "usb-input": true
   },
   "origin3900": {
    "board-slots": [
     {
-     "at": "001i16", "description": "PCI bus 1 slot 2 of an I-brick", "name": "m1-pci1-2",
+     "at": "001i16", "description": "PCI bus 1 slot 2 of an I-brick", "local-name": "pci1-2", "name": "m1-pci1-2",
      "placement": [{"name": "bus", "value": "ibrick-brick-head-f.0"}, {"name": "addr", "value": "2"}],
      "products": [
       {
@@ -5548,7 +5916,7 @@
      ]
     },
     {
-     "at": "001i16", "description": "PCI bus 1 slot 3 of an I-brick", "name": "m1-pci1-3",
+     "at": "001i16", "description": "PCI bus 1 slot 3 of an I-brick", "local-name": "pci1-3", "name": "m1-pci1-3",
      "placement": [{"name": "bus", "value": "ibrick-brick-head-f.0"}, {"name": "addr", "value": "3"}],
      "products": [
       {
@@ -5559,7 +5927,7 @@
      ]
     },
     {
-     "at": "001i16", "description": "PCI bus 2 slot 1 of an I-brick", "name": "m1-pci2-1",
+     "at": "001i16", "description": "PCI bus 2 slot 1 of an I-brick", "local-name": "pci2-1", "name": "m1-pci2-1",
      "placement": [{"name": "bus", "value": "ibrick-brick-head-e.0"}, {"name": "addr", "value": "1"}],
      "products": [
       {
@@ -5570,7 +5938,7 @@
      ]
     },
     {
-     "at": "001i16", "description": "PCI bus 2 slot 2 of an I-brick", "name": "m1-pci2-2",
+     "at": "001i16", "description": "PCI bus 2 slot 2 of an I-brick", "local-name": "pci2-2", "name": "m1-pci2-2",
      "placement": [{"name": "bus", "value": "ibrick-brick-head-e.0"}, {"name": "addr", "value": "2"}],
      "products": [
       {
@@ -5618,24 +5986,45 @@
     }
    ],
    "serial-lines": [
-    {"at": "001c07", "chardev": "l1", "kind": "console", "name": "l1", "node": 0, "serial": 0},
-    {"at": "001i16", "chardev": "ioc3_a", "kind": "second-port", "name": "ioc3-a", "node": 0, "serial": 1},
-    {"at": "001i16", "chardev": "ioc3_a_record", "kind": "record", "name": "ioc3-a-record", "node": 0, "serial": 3}
+    {"at": "001c07", "chardev": "l1", "kind": "console", "local-name": "l1", "name": "l1", "node": 0, "serial": 0},
+    {
+     "at": "001i16", "chardev": "ioc3_a", "kind": "second-port", "local-name": "ioc3-a", "name": "ioc3-a", "node": 0,
+     "serial": 1
+    },
+    {
+     "at": "001i16", "chardev": "ioc3_a_record", "kind": "record", "local-name": "ioc3-a-record",
+     "name": "ioc3-a-record", "node": 0, "serial": 3
+    }
    ],
    "stores": [
-    {"at": "001c07", "initial": "boot-prom", "name": "node0-flash", "read-only": false, "size": 16777216},
-    {"at": "001c07", "initial": "boot-prom", "name": "node1-flash", "read-only": false, "size": 16777216},
-    {"at": "001c07", "initial": "boot-prom", "name": "node2-flash", "read-only": false, "size": 16777216},
-    {"at": "001c07", "initial": "boot-prom", "name": "node3-flash", "read-only": false, "size": 16777216},
-    {"at": "001i16", "initial": "zero", "name": "nvram0", "read-only": false, "size": 32768},
-    {"at": "001i16", "initial": "zero", "name": "nvram0-clock", "read-only": false, "size": 16}
+    {
+     "at": "001c07", "initial": "boot-prom", "local-name": "node0-flash", "name": "node0-flash", "read-only": false,
+     "size": 16777216
+    },
+    {
+     "at": "001c07", "initial": "boot-prom", "local-name": "node1-flash", "name": "node1-flash", "read-only": false,
+     "size": 16777216
+    },
+    {
+     "at": "001c07", "initial": "boot-prom", "local-name": "node2-flash", "name": "node2-flash", "read-only": false,
+     "size": 16777216
+    },
+    {
+     "at": "001c07", "initial": "boot-prom", "local-name": "node3-flash", "name": "node3-flash", "read-only": false,
+     "size": 16777216
+    },
+    {"at": "001i16", "initial": "zero", "local-name": "nvram0", "name": "nvram0", "read-only": false, "size": 32768},
+    {
+     "at": "001i16", "initial": "zero", "local-name": "nvram0-clock", "name": "nvram0-clock", "read-only": false,
+     "size": 16
+    }
    ],
    "usb-input": true
   },
   "onyx3000": {
    "board-slots": [
     {
-     "at": "001i14", "description": "PCI bus 1 slot 2 of an I-brick", "name": "m2-pci1-2",
+     "at": "001i14", "description": "PCI bus 1 slot 2 of an I-brick", "local-name": "pci1-2", "name": "m2-pci1-2",
      "placement": [{"name": "bus", "value": "ibrick-brick-head-f.0"}, {"name": "addr", "value": "2"}],
      "products": [
       {
@@ -5646,7 +6035,7 @@
      ]
     },
     {
-     "at": "001i14", "description": "PCI bus 1 slot 3 of an I-brick", "name": "m2-pci1-3",
+     "at": "001i14", "description": "PCI bus 1 slot 3 of an I-brick", "local-name": "pci1-3", "name": "m2-pci1-3",
      "placement": [{"name": "bus", "value": "ibrick-brick-head-f.0"}, {"name": "addr", "value": "3"}],
      "products": [
       {
@@ -5657,7 +6046,7 @@
      ]
     },
     {
-     "at": "001i14", "description": "PCI bus 2 slot 1 of an I-brick", "name": "m2-pci2-1",
+     "at": "001i14", "description": "PCI bus 2 slot 1 of an I-brick", "local-name": "pci2-1", "name": "m2-pci2-1",
      "placement": [{"name": "bus", "value": "ibrick-brick-head-e.0"}, {"name": "addr", "value": "1"}],
      "products": [
       {
@@ -5668,7 +6057,7 @@
      ]
     },
     {
-     "at": "001i14", "description": "PCI bus 2 slot 2 of an I-brick", "name": "m2-pci2-2",
+     "at": "001i14", "description": "PCI bus 2 slot 2 of an I-brick", "local-name": "pci2-2", "name": "m2-pci2-2",
      "placement": [{"name": "bus", "value": "ibrick-brick-head-e.0"}, {"name": "addr", "value": "2"}],
      "products": [
       {
@@ -5704,7 +6093,7 @@
         ]
        }
       ],
-      "name": "vbrick-v12",
+      "local-name": "v12", "name": "vbrick-v12",
       "placement": [{"name": "slot", "value": "vbrick-v12"}],
       "refusals": [
        {"family": "odyssey", "product": "v10", "reason": "the Onyx 3000 guide describes the V-brick with V12 boards"}
@@ -5756,22 +6145,28 @@
    ],
    "serial-lines": [
     {
-     "at": "001c04", "chardev": "l1", "controller": 0, "kind": "console", "name": "l1", "node": 0, "serial": 0,
-     "setting": "l1-controller"
-    },
-    {"at": "001i14", "chardev": "ioc3_a", "kind": "second-port", "name": "ioc3-a", "node": 0, "serial": 1},
-    {"at": "001i14", "chardev": "ioc3_a_record", "kind": "record", "name": "ioc3-a-record", "node": 0, "serial": 3},
-    {
-     "at": "001c07", "chardev": "l1_node1", "controller": 1, "kind": "system-controller", "name": "l1-node1",
-     "node": 1, "serial": 5, "setting": "l1-controller"
+     "at": "001c04", "chardev": "l1", "controller": 0, "kind": "console", "local-name": "l1", "name": "l1", "node": 0,
+     "serial": 0, "setting": "l1-controller"
     },
     {
-     "at": "001c04", "chardev": "l2", "controller": 0, "kind": "l2-link", "name": "l2-link", "node": 0,
-     "property": "controller-l2-chardev.0", "setting": "l2-controller"
+     "at": "001i14", "chardev": "ioc3_a", "kind": "second-port", "local-name": "ioc3-a", "name": "ioc3-a", "node": 0,
+     "serial": 1
     },
     {
-     "at": "001c07", "chardev": "l2_node1", "controller": 1, "kind": "l2-link", "name": "l2-link-node1", "node": 1,
-     "property": "controller-l2-chardev.1", "setting": "l2-controller"
+     "at": "001i14", "chardev": "ioc3_a_record", "kind": "record", "local-name": "ioc3-a-record",
+     "name": "ioc3-a-record", "node": 0, "serial": 3
+    },
+    {
+     "at": "001c07", "chardev": "l1_node1", "controller": 1, "kind": "system-controller", "local-name": "l1",
+     "name": "l1-node1", "node": 1, "serial": 5, "setting": "l1-controller"
+    },
+    {
+     "at": "001c04", "chardev": "l2", "controller": 0, "kind": "l2-link", "local-name": "l2-link", "name": "l2-link",
+     "node": 0, "property": "controller-l2-chardev.0", "setting": "l2-controller"
+    },
+    {
+     "at": "001c07", "chardev": "l2_node1", "controller": 1, "kind": "l2-link", "local-name": "l2-link",
+     "name": "l2-link-node1", "node": 1, "property": "controller-l2-chardev.1", "setting": "l2-controller"
     },
     {
      "at": "001c04",
@@ -5779,16 +6174,18 @@
       "board-peers": "on", "brick-type": "cbrick", "identity-index": 0, "node-board-name": "IP35", "pimm0-psc": 2,
       "pimm1-psc": 2, "rack": 1, "slot": 4
      },
-     "chardev": "", "controller": 0, "firmware-package": 0, "kind": "l1-board", "name": "l1-board", "node": 0,
-     "setting": "l1-controller", "system-serial-pattern": "L(?!0{7}$)(?!3999999$)[0-3][0-9]{6}"
+     "chardev": "", "controller": 0, "firmware-package": 0, "kind": "l1-board", "local-name": "l1-board",
+     "name": "l1-board", "node": 0, "setting": "l1-controller",
+     "system-serial-pattern": "L(?!0{7}$)(?!3999999$)[0-3][0-9]{6}"
     },
     {
-     "at": "001c04", "chardev": "l1_node_link", "controller": 0, "kind": "l1-node-link", "name": "l1-node-link",
-     "node": 0, "property": "controller-l1-node-chardev.0", "setting": "l1-controller", "transport": 0
+     "at": "001c04", "chardev": "l1_node_link", "controller": 0, "kind": "l1-node-link", "local-name": "l1-node-link",
+     "name": "l1-node-link", "node": 0, "property": "controller-l1-node-chardev.0", "setting": "l1-controller",
+     "transport": 0
     },
     {
-     "at": "001c04", "chardev": "l1_signals", "controller": 0, "kind": "l1-signals", "name": "l1-signals", "node": 0,
-     "property": "controller-l1-signal-chardev.0", "setting": "l1-controller"
+     "at": "001c04", "chardev": "l1_signals", "controller": 0, "kind": "l1-signals", "local-name": "l1-signals",
+     "name": "l1-signals", "node": 0, "property": "controller-l1-signal-chardev.0", "setting": "l1-controller"
     },
     {
      "at": "001c07",
@@ -5796,50 +6193,62 @@
       "board-peers": "on", "brick-type": "cbrick", "identity-index": 1, "node-board-name": "IP35", "pimm0-psc": 2,
       "pimm1-psc": 2, "rack": 1, "slot": 7
      },
-     "chardev": "", "controller": 1, "firmware-package": 0, "kind": "l1-board", "name": "l1-board-node1", "node": 1,
-     "setting": "l1-controller", "system-serial-pattern": "L(?!0{7}$)(?!3999999$)[0-3][0-9]{6}"
+     "chardev": "", "controller": 1, "firmware-package": 0, "kind": "l1-board", "local-name": "l1-board",
+     "name": "l1-board-node1", "node": 1, "setting": "l1-controller",
+     "system-serial-pattern": "L(?!0{7}$)(?!3999999$)[0-3][0-9]{6}"
     },
     {
      "at": "001c07", "chardev": "l1_node_link_node1", "controller": 1, "kind": "l1-node-link",
-     "name": "l1-node-link-node1", "node": 1, "property": "controller-l1-node-chardev.1", "setting": "l1-controller",
-     "transport": 0
+     "local-name": "l1-node-link", "name": "l1-node-link-node1", "node": 1, "property": "controller-l1-node-chardev.1",
+     "setting": "l1-controller", "transport": 0
     },
     {
-     "at": "001c07", "chardev": "l1_signals_node1", "controller": 1, "kind": "l1-signals", "name": "l1-signals-node1",
-     "node": 1, "property": "controller-l1-signal-chardev.1", "setting": "l1-controller"
+     "at": "001c07", "chardev": "l1_signals_node1", "controller": 1, "kind": "l1-signals", "local-name": "l1-signals",
+     "name": "l1-signals-node1", "node": 1, "property": "controller-l1-signal-chardev.1", "setting": "l1-controller"
     },
     {
      "at": "001c04", "channel": 0, "chardev": "l1_cable_0_1", "controller": 0, "kind": "l1-cable",
-     "name": "l1-cable-0-1", "node": 0, "peer": 1, "peer-channel": 0, "setting": "l1-controller"
+     "local-name": "l1-cable", "name": "l1-cable-0-1", "node": 0, "peer": 1, "peer-channel": 0,
+     "setting": "l1-controller"
     },
     {
      "at": "001i14",
      "board": {"board-peers": "on", "brick-type": "ibrick", "rack": 1, "slot": 14},
-     "chardev": "", "controller": 2, "firmware-package": 0, "kind": "l1-board", "name": "l1-board-ibrick2", "node": 0,
-     "setting": "l1-controller", "station-address": true,
+     "chardev": "", "controller": 2, "firmware-package": 0, "kind": "l1-board", "local-name": "l1-board",
+     "name": "l1-board-ibrick2", "node": 0, "setting": "l1-controller", "station-address": true,
      "system-serial-pattern": "[L-R](?!0{7}$)(?!3999999$)[0-3][0-9]{6}"
     },
     {
      "at": "001i14", "channel": 1, "chardev": "l1_cable_0_2", "controller": 0, "kind": "l1-cable",
-     "name": "l1-cable-0-2", "node": 0, "peer": 2, "peer-channel": 0, "setting": "l1-controller"
+     "local-name": "l1-cable", "name": "l1-cable-0-2", "node": 0, "peer": 2, "peer-channel": 0,
+     "setting": "l1-controller"
     },
     {
-     "at": "001i14", "chardev": "l1_ibrick2", "controller": 2, "kind": "console", "name": "l1-ibrick2", "node": 0,
-     "setting": "l1-controller"
+     "at": "001i14", "chardev": "l1_ibrick2", "controller": 2, "kind": "console", "local-name": "l1",
+     "name": "l1-ibrick2", "node": 0, "setting": "l1-controller"
     }
    ],
    "stores": [
-    {"at": "001c04", "initial": "boot-prom", "name": "node0-flash", "read-only": false, "size": 16777216},
-    {"at": "001c07", "initial": "boot-prom", "name": "node1-flash", "read-only": false, "size": 16777216},
-    {"at": "001i14", "initial": "zero", "name": "nvram0", "read-only": false, "size": 32768},
-    {"at": "001i14", "initial": "zero", "name": "nvram0-clock", "read-only": false, "size": 16}
+    {
+     "at": "001c04", "initial": "boot-prom", "local-name": "node0-flash", "name": "node0-flash", "read-only": false,
+     "size": 16777216
+    },
+    {
+     "at": "001c07", "initial": "boot-prom", "local-name": "node0-flash", "name": "node1-flash", "read-only": false,
+     "size": 16777216
+    },
+    {"at": "001i14", "initial": "zero", "local-name": "nvram0", "name": "nvram0", "read-only": false, "size": 32768},
+    {
+     "at": "001i14", "initial": "zero", "local-name": "nvram0-clock", "name": "nvram0-clock", "read-only": false,
+     "size": 16
+    }
    ],
    "usb-input": true
   },
   "onyx3400": {
    "board-slots": [
     {
-     "at": "001i16", "description": "PCI bus 1 slot 2 of an I-brick", "name": "m4-pci1-2",
+     "at": "001i16", "description": "PCI bus 1 slot 2 of an I-brick", "local-name": "pci1-2", "name": "m4-pci1-2",
      "placement": [{"name": "bus", "value": "ibrick-brick-head-f.0"}, {"name": "addr", "value": "2"}],
      "products": [
       {
@@ -5850,7 +6259,7 @@
      ]
     },
     {
-     "at": "001i16", "description": "PCI bus 1 slot 3 of an I-brick", "name": "m4-pci1-3",
+     "at": "001i16", "description": "PCI bus 1 slot 3 of an I-brick", "local-name": "pci1-3", "name": "m4-pci1-3",
      "placement": [{"name": "bus", "value": "ibrick-brick-head-f.0"}, {"name": "addr", "value": "3"}],
      "products": [
       {
@@ -5861,7 +6270,7 @@
      ]
     },
     {
-     "at": "001i16", "description": "PCI bus 2 slot 1 of an I-brick", "name": "m4-pci2-1",
+     "at": "001i16", "description": "PCI bus 2 slot 1 of an I-brick", "local-name": "pci2-1", "name": "m4-pci2-1",
      "placement": [{"name": "bus", "value": "ibrick-brick-head-e.0"}, {"name": "addr", "value": "1"}],
      "products": [
       {
@@ -5872,7 +6281,7 @@
      ]
     },
     {
-     "at": "001i16", "description": "PCI bus 2 slot 2 of an I-brick", "name": "m4-pci2-2",
+     "at": "001i16", "description": "PCI bus 2 slot 2 of an I-brick", "local-name": "pci2-2", "name": "m4-pci2-2",
      "placement": [{"name": "bus", "value": "ibrick-brick-head-e.0"}, {"name": "addr", "value": "2"}],
      "products": [
       {
@@ -5973,7 +6382,7 @@
         ]
        }
       ],
-      "name": "gbrick0-pipe0-pipe",
+      "local-name": "pipe0-pipe", "name": "gbrick0-pipe0-pipe",
       "placement": [{"name": "slot", "value": "gbrick0-pipe0-pipe"}],
       "refusals": [
        {
@@ -6047,7 +6456,7 @@
         ]
        }
       ],
-      "name": "gbrick0-pipe1-pipe",
+      "local-name": "pipe1-pipe", "name": "gbrick0-pipe1-pipe",
       "placement": [{"name": "slot", "value": "gbrick0-pipe1-pipe"}],
       "refusals": [
        {
@@ -6128,7 +6537,7 @@
         ]
        }
       ],
-      "name": "gbrick1-pipe0-pipe",
+      "local-name": "pipe0-pipe", "name": "gbrick1-pipe0-pipe",
       "placement": [{"name": "slot", "value": "gbrick1-pipe0-pipe"}],
       "refusals": [
        {
@@ -6202,7 +6611,7 @@
         ]
        }
       ],
-      "name": "gbrick1-pipe1-pipe",
+      "local-name": "pipe1-pipe", "name": "gbrick1-pipe1-pipe",
       "placement": [{"name": "slot", "value": "gbrick1-pipe1-pipe"}],
       "refusals": [
        {
@@ -6276,51 +6685,81 @@
     }
    ],
    "serial-lines": [
-    {"at": "001c04", "chardev": "l1", "kind": "console", "name": "l1", "node": 0, "serial": 0},
-    {"at": "001i16", "chardev": "ioc3_a", "kind": "second-port", "name": "ioc3-a", "node": 0, "serial": 1},
-    {"at": "001i16", "chardev": "ioc3_a_record", "kind": "record", "name": "ioc3-a-record", "node": 0, "serial": 3},
-    {"at": "001c07", "chardev": "l1_node1", "kind": "system-controller", "name": "l1-node1", "node": 1, "serial": 5},
-    {"at": "001c10", "chardev": "l1_node2", "kind": "system-controller", "name": "l1-node2", "node": 2, "serial": 10},
-    {"at": "001c13", "chardev": "l1_node3", "kind": "system-controller", "name": "l1-node3", "node": 3, "serial": 15},
+    {"at": "001c04", "chardev": "l1", "kind": "console", "local-name": "l1", "name": "l1", "node": 0, "serial": 0},
     {
-     "at": "001c04", "chardev": "l2", "controller": 0, "kind": "l2-link", "name": "l2-link", "node": 0,
-     "property": "controller-l2-chardev.0", "setting": "l2-controller"
+     "at": "001i16", "chardev": "ioc3_a", "kind": "second-port", "local-name": "ioc3-a", "name": "ioc3-a", "node": 0,
+     "serial": 1
     },
     {
-     "at": "001c07", "chardev": "l2_node1", "controller": 1, "kind": "l2-link", "name": "l2-link-node1", "node": 1,
-     "property": "controller-l2-chardev.1", "setting": "l2-controller"
+     "at": "001i16", "chardev": "ioc3_a_record", "kind": "record", "local-name": "ioc3-a-record",
+     "name": "ioc3-a-record", "node": 0, "serial": 3
     },
     {
-     "at": "001c10", "chardev": "l2_node2", "controller": 2, "kind": "l2-link", "name": "l2-link-node2", "node": 2,
-     "property": "controller-l2-chardev.2", "setting": "l2-controller"
+     "at": "001c07", "chardev": "l1_node1", "kind": "system-controller", "local-name": "l1", "name": "l1-node1",
+     "node": 1, "serial": 5
     },
     {
-     "at": "001c13", "chardev": "l2_node3", "controller": 3, "kind": "l2-link", "name": "l2-link-node3", "node": 3,
-     "property": "controller-l2-chardev.3", "setting": "l2-controller"
+     "at": "001c10", "chardev": "l1_node2", "kind": "system-controller", "local-name": "l1", "name": "l1-node2",
+     "node": 2, "serial": 10
+    },
+    {
+     "at": "001c13", "chardev": "l1_node3", "kind": "system-controller", "local-name": "l1", "name": "l1-node3",
+     "node": 3, "serial": 15
+    },
+    {
+     "at": "001c04", "chardev": "l2", "controller": 0, "kind": "l2-link", "local-name": "l2-link", "name": "l2-link",
+     "node": 0, "property": "controller-l2-chardev.0", "setting": "l2-controller"
+    },
+    {
+     "at": "001c07", "chardev": "l2_node1", "controller": 1, "kind": "l2-link", "local-name": "l2-link",
+     "name": "l2-link-node1", "node": 1, "property": "controller-l2-chardev.1", "setting": "l2-controller"
+    },
+    {
+     "at": "001c10", "chardev": "l2_node2", "controller": 2, "kind": "l2-link", "local-name": "l2-link",
+     "name": "l2-link-node2", "node": 2, "property": "controller-l2-chardev.2", "setting": "l2-controller"
+    },
+    {
+     "at": "001c13", "chardev": "l2_node3", "controller": 3, "kind": "l2-link", "local-name": "l2-link",
+     "name": "l2-link-node3", "node": 3, "property": "controller-l2-chardev.3", "setting": "l2-controller"
     }
    ],
    "stores": [
-    {"at": "001c04", "initial": "boot-prom", "name": "node0-flash", "read-only": false, "size": 16777216},
-    {"at": "001c07", "initial": "boot-prom", "name": "node1-flash", "read-only": false, "size": 16777216},
-    {"at": "001c10", "initial": "boot-prom", "name": "node2-flash", "read-only": false, "size": 16777216},
-    {"at": "001c13", "initial": "boot-prom", "name": "node3-flash", "read-only": false, "size": 16777216},
-    {"at": "001i16", "initial": "zero", "name": "nvram0", "read-only": false, "size": 32768},
-    {"at": "001i16", "initial": "zero", "name": "nvram0-clock", "read-only": false, "size": 16},
     {
-     "at": "001g25", "initial": "kona-flash", "name": "gbrick0-pipe0-pipe-kona-flash", "read-only": false,
-     "size": 524288
+     "at": "001c04", "initial": "boot-prom", "local-name": "node0-flash", "name": "node0-flash", "read-only": false,
+     "size": 16777216
     },
     {
-     "at": "001g25", "initial": "kona-flash", "name": "gbrick0-pipe1-pipe-kona-flash", "read-only": false,
-     "size": 524288
+     "at": "001c07", "initial": "boot-prom", "local-name": "node0-flash", "name": "node1-flash", "read-only": false,
+     "size": 16777216
     },
     {
-     "at": "001g28", "initial": "kona-flash", "name": "gbrick1-pipe0-pipe-kona-flash", "read-only": false,
-     "size": 524288
+     "at": "001c10", "initial": "boot-prom", "local-name": "node0-flash", "name": "node2-flash", "read-only": false,
+     "size": 16777216
     },
     {
-     "at": "001g28", "initial": "kona-flash", "name": "gbrick1-pipe1-pipe-kona-flash", "read-only": false,
-     "size": 524288
+     "at": "001c13", "initial": "boot-prom", "local-name": "node0-flash", "name": "node3-flash", "read-only": false,
+     "size": 16777216
+    },
+    {"at": "001i16", "initial": "zero", "local-name": "nvram0", "name": "nvram0", "read-only": false, "size": 32768},
+    {
+     "at": "001i16", "initial": "zero", "local-name": "nvram0-clock", "name": "nvram0-clock", "read-only": false,
+     "size": 16
+    },
+    {
+     "at": "001g25", "initial": "kona-flash", "local-name": "pipe0-pipe-kona-flash",
+     "name": "gbrick0-pipe0-pipe-kona-flash", "read-only": false, "size": 524288
+    },
+    {
+     "at": "001g25", "initial": "kona-flash", "local-name": "pipe1-pipe-kona-flash",
+     "name": "gbrick0-pipe1-pipe-kona-flash", "read-only": false, "size": 524288
+    },
+    {
+     "at": "001g28", "initial": "kona-flash", "local-name": "pipe0-pipe-kona-flash",
+     "name": "gbrick1-pipe0-pipe-kona-flash", "read-only": false, "size": 524288
+    },
+    {
+     "at": "001g28", "initial": "kona-flash", "local-name": "pipe1-pipe-kona-flash",
+     "name": "gbrick1-pipe1-pipe-kona-flash", "read-only": false, "size": 524288
     }
    ],
    "usb-input": true
@@ -6332,7 +6771,7 @@
    "modules": [{"at": "1", "nodes": [4], "type": "origin350"}],
    "networks": [
     {
-     "default": true, "index": 0, "interface": "tg0", "kind": "bcm5701-ethernet",
+     "at": "1", "default": true, "index": 0, "interface": "tg0", "kind": "bcm5701-ethernet",
      "mac": {
       "default-address": "08:00:69:e1:00:00", "derived": true, "machine-property": "mac", "offset": 0,
       "required-prefix": "08:00:69"
@@ -6360,19 +6799,41 @@
    ],
    "property-groups": [],
    "scsi-buses": [
-    {"boot-target": 1, "bus": "scsi.0", "targets": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], "type": "scsi"}
+    {
+     "at": "1", "boot-target": 1, "bus": "scsi.0",
+     "targets": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+     "type": "scsi"
+    }
    ],
    "serial-lines": [
-    {"chardev": "l1", "kind": "console", "name": "l1", "node": 0, "serial": 0},
-    {"chardev": "ioc4_serial_0", "kind": "second-port", "name": "ioc4-serial-0", "node": 0, "serial": 1},
-    {"chardev": "ioc4_serial_1", "kind": "second-port", "name": "ioc4-serial-1", "node": 0, "serial": 2},
-    {"chardev": "ioc4_serial_2", "kind": "second-port", "name": "ioc4-serial-2", "node": 0, "serial": 3},
-    {"chardev": "ioc4_serial_3", "kind": "second-port", "name": "ioc4-serial-3", "node": 0, "serial": 4}
+    {"at": "1", "chardev": "l1", "kind": "console", "local-name": "l1", "name": "l1", "node": 0, "serial": 0},
+    {
+     "at": "1", "chardev": "ioc4_serial_0", "kind": "second-port", "local-name": "ioc4-serial-0",
+     "name": "ioc4-serial-0", "node": 0, "serial": 1
+    },
+    {
+     "at": "1", "chardev": "ioc4_serial_1", "kind": "second-port", "local-name": "ioc4-serial-1",
+     "name": "ioc4-serial-1", "node": 0, "serial": 2
+    },
+    {
+     "at": "1", "chardev": "ioc4_serial_2", "kind": "second-port", "local-name": "ioc4-serial-2",
+     "name": "ioc4-serial-2", "node": 0, "serial": 3
+    },
+    {
+     "at": "1", "chardev": "ioc4_serial_3", "kind": "second-port", "local-name": "ioc4-serial-3",
+     "name": "ioc4-serial-3", "node": 0, "serial": 4
+    }
    ],
    "stores": [
-    {"initial": "boot-prom", "name": "node0-flash", "read-only": false, "size": 16777216},
-    {"initial": "zero", "name": "nvram0", "read-only": false, "size": 32768},
-    {"initial": "zero", "name": "nvram0-clock", "read-only": false, "size": 16}
+    {
+     "at": "1", "initial": "boot-prom", "local-name": "node0-flash", "name": "node0-flash", "read-only": false,
+     "size": 16777216
+    },
+    {"at": "1", "initial": "zero", "local-name": "nvram0", "name": "nvram0", "read-only": false, "size": 32768},
+    {
+     "at": "1", "initial": "zero", "local-name": "nvram0-clock", "name": "nvram0-clock", "read-only": false,
+     "size": 16
+    }
    ],
    "usb-input": false
   },
@@ -6454,7 +6915,7 @@
         ]
        }
       ],
-      "name": "widget-10",
+      "local-name": "widget-10", "name": "widget-10",
       "placement": [{"name": "slot", "value": "widget-10"}],
       "refusals": [
        {
@@ -6481,7 +6942,7 @@
         ]
        }
       ],
-      "name": "widget-12",
+      "local-name": "widget-12", "name": "widget-12",
       "placement": [{"name": "slot", "value": "widget-12"}],
       "refusals": [
        {"family": "odyssey", "product": "v10", "reason": "the Onyx 350 inventory this record rests on shows a V12"}
@@ -6493,7 +6954,7 @@
    "modules": [{"at": "1", "nodes": [4], "type": "onyx350"}],
    "networks": [
     {
-     "default": true, "index": 0, "interface": "tg0", "kind": "bcm5701-ethernet",
+     "at": "1", "default": true, "index": 0, "interface": "tg0", "kind": "bcm5701-ethernet",
      "mac": {
       "default-address": "08:00:69:e1:00:00", "derived": true, "machine-property": "mac", "offset": 0,
       "required-prefix": "08:00:69"
@@ -6523,20 +6984,45 @@
    ],
    "property-groups": [],
    "scsi-buses": [
-    {"boot-target": 1, "bus": "scsi.0", "targets": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], "type": "scsi"}
+    {
+     "at": "1", "boot-target": 1, "bus": "scsi.0",
+     "targets": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+     "type": "scsi"
+    }
    ],
    "serial-lines": [
-    {"chardev": "l1", "kind": "console", "name": "l1", "node": 0, "serial": 0},
-    {"chardev": "ioc4_serial_0", "kind": "second-port", "name": "ioc4-serial-0", "node": 0, "serial": 1},
-    {"chardev": "ioc4_serial_1", "kind": "second-port", "name": "ioc4-serial-1", "node": 0, "serial": 2},
-    {"chardev": "ioc4_serial_2", "kind": "second-port", "name": "ioc4-serial-2", "node": 0, "serial": 3},
-    {"chardev": "ioc4_serial_3", "kind": "second-port", "name": "ioc4-serial-3", "node": 0, "serial": 4}
+    {"at": "1", "chardev": "l1", "kind": "console", "local-name": "l1", "name": "l1", "node": 0, "serial": 0},
+    {
+     "at": "1", "chardev": "ioc4_serial_0", "kind": "second-port", "local-name": "ioc4-serial-0",
+     "name": "ioc4-serial-0", "node": 0, "serial": 1
+    },
+    {
+     "at": "1", "chardev": "ioc4_serial_1", "kind": "second-port", "local-name": "ioc4-serial-1",
+     "name": "ioc4-serial-1", "node": 0, "serial": 2
+    },
+    {
+     "at": "1", "chardev": "ioc4_serial_2", "kind": "second-port", "local-name": "ioc4-serial-2",
+     "name": "ioc4-serial-2", "node": 0, "serial": 3
+    },
+    {
+     "at": "1", "chardev": "ioc4_serial_3", "kind": "second-port", "local-name": "ioc4-serial-3",
+     "name": "ioc4-serial-3", "node": 0, "serial": 4
+    }
    ],
    "stores": [
-    {"initial": "boot-prom", "name": "node0-flash", "read-only": false, "size": 16777216},
-    {"initial": "zero", "name": "nvram0", "read-only": false, "size": 32768},
-    {"initial": "zero", "name": "nvram0-clock", "read-only": false, "size": 16},
-    {"initial": "kona-flash", "name": "widget-10-kona-flash", "read-only": false, "size": 524288}
+    {
+     "at": "1", "initial": "boot-prom", "local-name": "node0-flash", "name": "node0-flash", "read-only": false,
+     "size": 16777216
+    },
+    {"at": "1", "initial": "zero", "local-name": "nvram0", "name": "nvram0", "read-only": false, "size": 32768},
+    {
+     "at": "1", "initial": "zero", "local-name": "nvram0-clock", "name": "nvram0-clock", "read-only": false,
+     "size": 16
+    },
+    {
+     "initial": "kona-flash", "local-name": "widget-10-kona-flash", "name": "widget-10-kona-flash", "read-only": false,
+     "size": 524288
+    }
    ],
    "usb-input": true
   },
@@ -6560,7 +7046,7 @@
         ]
        }
       ],
-      "name": "widget-12",
+      "local-name": "widget-12", "name": "widget-12",
       "placement": [{"name": "slot", "value": "widget-12"}],
       "refusals": [
        {
@@ -6575,7 +7061,7 @@
    "modules": [{"at": "1", "nodes": [4], "type": "tezro"}],
    "networks": [
     {
-     "default": true, "index": 0, "interface": "tg0", "kind": "bcm5701-ethernet",
+     "at": "1", "default": true, "index": 0, "interface": "tg0", "kind": "bcm5701-ethernet",
      "mac": {
       "default-address": "08:00:69:e1:00:00", "derived": true, "machine-property": "mac", "offset": 0,
       "required-prefix": "08:00:69"
@@ -6603,19 +7089,41 @@
    ],
    "property-groups": [],
    "scsi-buses": [
-    {"boot-target": 1, "bus": "scsi.0", "targets": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], "type": "scsi"}
+    {
+     "at": "1", "boot-target": 1, "bus": "scsi.0",
+     "targets": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+     "type": "scsi"
+    }
    ],
    "serial-lines": [
-    {"chardev": "l1", "kind": "console", "name": "l1", "node": 0, "serial": 0},
-    {"chardev": "ioc4_serial_0", "kind": "second-port", "name": "ioc4-serial-0", "node": 0, "serial": 1},
-    {"chardev": "ioc4_serial_1", "kind": "second-port", "name": "ioc4-serial-1", "node": 0, "serial": 2},
-    {"chardev": "ioc4_serial_2", "kind": "second-port", "name": "ioc4-serial-2", "node": 0, "serial": 3},
-    {"chardev": "ioc4_serial_3", "kind": "second-port", "name": "ioc4-serial-3", "node": 0, "serial": 4}
+    {"at": "1", "chardev": "l1", "kind": "console", "local-name": "l1", "name": "l1", "node": 0, "serial": 0},
+    {
+     "at": "1", "chardev": "ioc4_serial_0", "kind": "second-port", "local-name": "ioc4-serial-0",
+     "name": "ioc4-serial-0", "node": 0, "serial": 1
+    },
+    {
+     "at": "1", "chardev": "ioc4_serial_1", "kind": "second-port", "local-name": "ioc4-serial-1",
+     "name": "ioc4-serial-1", "node": 0, "serial": 2
+    },
+    {
+     "at": "1", "chardev": "ioc4_serial_2", "kind": "second-port", "local-name": "ioc4-serial-2",
+     "name": "ioc4-serial-2", "node": 0, "serial": 3
+    },
+    {
+     "at": "1", "chardev": "ioc4_serial_3", "kind": "second-port", "local-name": "ioc4-serial-3",
+     "name": "ioc4-serial-3", "node": 0, "serial": 4
+    }
    ],
    "stores": [
-    {"initial": "boot-prom", "name": "node0-flash", "read-only": false, "size": 16777216},
-    {"initial": "zero", "name": "nvram0", "read-only": false, "size": 32768},
-    {"initial": "zero", "name": "nvram0-clock", "read-only": false, "size": 16}
+    {
+     "at": "1", "initial": "boot-prom", "local-name": "node0-flash", "name": "node0-flash", "read-only": false,
+     "size": 16777216
+    },
+    {"at": "1", "initial": "zero", "local-name": "nvram0", "name": "nvram0", "read-only": false, "size": 32768},
+    {
+     "at": "1", "initial": "zero", "local-name": "nvram0-clock", "name": "nvram0-clock", "read-only": false,
+     "size": 16
+    }
    ],
    "usb-input": false
   },
@@ -6626,7 +7134,7 @@
    "modules": [{"at": "1", "nodes": [1], "type": "tezro"}],
    "networks": [
     {
-     "default": true, "index": 0, "interface": "tg0", "kind": "bcm5701-ethernet",
+     "at": "1", "default": true, "index": 0, "interface": "tg0", "kind": "bcm5701-ethernet",
      "mac": {
       "default-address": "08:00:69:e1:00:00", "derived": true, "machine-property": "mac", "offset": 0,
       "required-prefix": "08:00:69"
@@ -6654,19 +7162,41 @@
    ],
    "property-groups": [],
    "scsi-buses": [
-    {"boot-target": 1, "bus": "scsi.0", "targets": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], "type": "scsi"}
+    {
+     "at": "1", "boot-target": 1, "bus": "scsi.0",
+     "targets": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+     "type": "scsi"
+    }
    ],
    "serial-lines": [
-    {"chardev": "l1", "kind": "console", "name": "l1", "node": 0, "serial": 0},
-    {"chardev": "ioc4_serial_0", "kind": "second-port", "name": "ioc4-serial-0", "node": 0, "serial": 1},
-    {"chardev": "ioc4_serial_1", "kind": "second-port", "name": "ioc4-serial-1", "node": 0, "serial": 2},
-    {"chardev": "ioc4_serial_2", "kind": "second-port", "name": "ioc4-serial-2", "node": 0, "serial": 3},
-    {"chardev": "ioc4_serial_3", "kind": "second-port", "name": "ioc4-serial-3", "node": 0, "serial": 4}
+    {"at": "1", "chardev": "l1", "kind": "console", "local-name": "l1", "name": "l1", "node": 0, "serial": 0},
+    {
+     "at": "1", "chardev": "ioc4_serial_0", "kind": "second-port", "local-name": "ioc4-serial-0",
+     "name": "ioc4-serial-0", "node": 0, "serial": 1
+    },
+    {
+     "at": "1", "chardev": "ioc4_serial_1", "kind": "second-port", "local-name": "ioc4-serial-1",
+     "name": "ioc4-serial-1", "node": 0, "serial": 2
+    },
+    {
+     "at": "1", "chardev": "ioc4_serial_2", "kind": "second-port", "local-name": "ioc4-serial-2",
+     "name": "ioc4-serial-2", "node": 0, "serial": 3
+    },
+    {
+     "at": "1", "chardev": "ioc4_serial_3", "kind": "second-port", "local-name": "ioc4-serial-3",
+     "name": "ioc4-serial-3", "node": 0, "serial": 4
+    }
    ],
    "stores": [
-    {"initial": "boot-prom", "name": "node0-flash", "read-only": false, "size": 16777216},
-    {"initial": "zero", "name": "nvram0", "read-only": false, "size": 32768},
-    {"initial": "zero", "name": "nvram0-clock", "read-only": false, "size": 16}
+    {
+     "at": "1", "initial": "boot-prom", "local-name": "node0-flash", "name": "node0-flash", "read-only": false,
+     "size": 16777216
+    },
+    {"at": "1", "initial": "zero", "local-name": "nvram0", "name": "nvram0", "read-only": false, "size": 32768},
+    {
+     "at": "1", "initial": "zero", "local-name": "nvram0-clock", "name": "nvram0-clock", "read-only": false,
+     "size": 16
+    }
    ],
    "usb-input": false
   },
@@ -6677,7 +7207,7 @@
    "modules": [{"at": "1", "nodes": [4], "type": "onyx4"}],
    "networks": [
     {
-     "default": true, "index": 0, "interface": "tg0", "kind": "bcm5701-ethernet",
+     "at": "1", "default": true, "index": 0, "interface": "tg0", "kind": "bcm5701-ethernet",
      "mac": {
       "default-address": "08:00:69:e1:00:00", "derived": true, "machine-property": "mac", "offset": 0,
       "required-prefix": "08:00:69"
@@ -6705,19 +7235,41 @@
    ],
    "property-groups": [],
    "scsi-buses": [
-    {"boot-target": 1, "bus": "scsi.0", "targets": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], "type": "scsi"}
+    {
+     "at": "1", "boot-target": 1, "bus": "scsi.0",
+     "targets": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+     "type": "scsi"
+    }
    ],
    "serial-lines": [
-    {"chardev": "l1", "kind": "console", "name": "l1", "node": 0, "serial": 0},
-    {"chardev": "ioc4_serial_0", "kind": "second-port", "name": "ioc4-serial-0", "node": 0, "serial": 1},
-    {"chardev": "ioc4_serial_1", "kind": "second-port", "name": "ioc4-serial-1", "node": 0, "serial": 2},
-    {"chardev": "ioc4_serial_2", "kind": "second-port", "name": "ioc4-serial-2", "node": 0, "serial": 3},
-    {"chardev": "ioc4_serial_3", "kind": "second-port", "name": "ioc4-serial-3", "node": 0, "serial": 4}
+    {"at": "1", "chardev": "l1", "kind": "console", "local-name": "l1", "name": "l1", "node": 0, "serial": 0},
+    {
+     "at": "1", "chardev": "ioc4_serial_0", "kind": "second-port", "local-name": "ioc4-serial-0",
+     "name": "ioc4-serial-0", "node": 0, "serial": 1
+    },
+    {
+     "at": "1", "chardev": "ioc4_serial_1", "kind": "second-port", "local-name": "ioc4-serial-1",
+     "name": "ioc4-serial-1", "node": 0, "serial": 2
+    },
+    {
+     "at": "1", "chardev": "ioc4_serial_2", "kind": "second-port", "local-name": "ioc4-serial-2",
+     "name": "ioc4-serial-2", "node": 0, "serial": 3
+    },
+    {
+     "at": "1", "chardev": "ioc4_serial_3", "kind": "second-port", "local-name": "ioc4-serial-3",
+     "name": "ioc4-serial-3", "node": 0, "serial": 4
+    }
    ],
    "stores": [
-    {"initial": "boot-prom", "name": "node0-flash", "read-only": false, "size": 16777216},
-    {"initial": "zero", "name": "nvram0", "read-only": false, "size": 32768},
-    {"initial": "zero", "name": "nvram0-clock", "read-only": false, "size": 16}
+    {
+     "at": "1", "initial": "boot-prom", "local-name": "node0-flash", "name": "node0-flash", "read-only": false,
+     "size": 16777216
+    },
+    {"at": "1", "initial": "zero", "local-name": "nvram0", "name": "nvram0", "read-only": false, "size": 32768},
+    {
+     "at": "1", "initial": "zero", "local-name": "nvram0-clock", "name": "nvram0-clock", "read-only": false,
+     "size": 16
+    }
    ],
    "usb-input": false
   },
@@ -6745,7 +7297,7 @@
         ]
        }
       ],
-      "name": "g2-pipe-0",
+      "local-name": "g2-pipe-0", "name": "g2-pipe-0",
       "placement": [{"name": "bus", "value": "pic-g2-head-0.0"}, {"name": "addr", "value": "1"}],
       "refusals": [
        {
@@ -6773,7 +7325,7 @@
         ]
        }
       ],
-      "name": "g2-pipe-1",
+      "local-name": "g2-pipe-1", "name": "g2-pipe-1",
       "placement": [{"name": "bus", "value": "pic-g2-head-1.0"}, {"name": "addr", "value": "1"}],
       "refusals": [
        {
@@ -6818,16 +7370,28 @@
     {"boot-target": 1, "bus": "scsi.0", "targets": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], "type": "scsi"}
    ],
    "serial-lines": [
-    {"chardev": "l1", "kind": "console", "name": "l1", "node": 0, "serial": 0},
-    {"chardev": "ioc4_serial_0", "kind": "second-port", "name": "ioc4-serial-0", "node": 0, "serial": 1},
-    {"chardev": "ioc4_serial_1", "kind": "second-port", "name": "ioc4-serial-1", "node": 0, "serial": 2},
-    {"chardev": "ioc4_serial_2", "kind": "second-port", "name": "ioc4-serial-2", "node": 0, "serial": 3},
-    {"chardev": "ioc4_serial_3", "kind": "second-port", "name": "ioc4-serial-3", "node": 0, "serial": 4}
+    {"chardev": "l1", "kind": "console", "local-name": "l1", "name": "l1", "node": 0, "serial": 0},
+    {
+     "chardev": "ioc4_serial_0", "kind": "second-port", "local-name": "ioc4-serial-0", "name": "ioc4-serial-0",
+     "node": 0, "serial": 1
+    },
+    {
+     "chardev": "ioc4_serial_1", "kind": "second-port", "local-name": "ioc4-serial-1", "name": "ioc4-serial-1",
+     "node": 0, "serial": 2
+    },
+    {
+     "chardev": "ioc4_serial_2", "kind": "second-port", "local-name": "ioc4-serial-2", "name": "ioc4-serial-2",
+     "node": 0, "serial": 3
+    },
+    {
+     "chardev": "ioc4_serial_3", "kind": "second-port", "local-name": "ioc4-serial-3", "name": "ioc4-serial-3",
+     "node": 0, "serial": 4
+    }
    ],
    "stores": [
-    {"initial": "boot-prom", "name": "node0-flash", "read-only": false, "size": 16777216},
-    {"initial": "zero", "name": "nvram0", "read-only": false, "size": 32768},
-    {"initial": "zero", "name": "nvram0-clock", "read-only": false, "size": 16}
+    {"initial": "boot-prom", "local-name": "node0-flash", "name": "node0-flash", "read-only": false, "size": 16777216},
+    {"initial": "zero", "local-name": "nvram0", "name": "nvram0", "read-only": false, "size": 32768},
+    {"initial": "zero", "local-name": "nvram0-clock", "name": "nvram0-clock", "read-only": false, "size": 16}
    ],
    "usb-input": false
   }

@@ -96,6 +96,11 @@ def _fixed():
             if "builds" in MACHINES[name.partition(":")[0]]]
 
 
+def _place(topology):
+    """The location a part of a one-module machine gives, if it has modules."""
+    return {"at": module["at"] for module in topology.get("modules", [])}
+
+
 class GeneratorTests(unittest.TestCase):
     def test_onyx4_builds_only_the_ip59(self):
         topology = _builds()["onyx4"]
@@ -575,7 +580,8 @@ class StorageTests(unittest.TestCase):
             fibre = sum(board["preset"] == "io7" and board.get("fibre-channel")
                         for board in boards)
             expected = [{"type": "scsi", "bus": f"scsi.{index + fibre}",
-                         "targets": targets[kind], "boot-target": 1}
+                         "targets": targets[kind], "boot-target": 1,
+                         **_place(topology)}
                         for index, kind in enumerate(
                             kind for kind in listed if kind in targets)]
             expected = [item for item in topology["scsi-buses"]
@@ -981,7 +987,8 @@ class StorageTests(unittest.TestCase):
             with self.subTest(topology=name):
                 self.assertEqual(topology["scsi-buses"], [
                     {"type": "scsi", "bus": "scsi.0",
-                     "targets": list(range(1, 16)), "boot-target": 1}])
+                     "targets": list(range(1, 16)), "boot-target": 1,
+                     **_place(topology)}])
 
     def test_networks_follow_the_listed_pci_functions(self):
         """Every onboard Ethernet a topology's I/O boards list is one
@@ -1041,6 +1048,7 @@ class StorageTests(unittest.TestCase):
                     "kind": "bcm5701-ethernet",
                     "nic-model": "bcm570x", "nic-mac-option": "macaddr",
                     "index": 0, "interface": "tg0", "default": True,
+                    **_place(topology),
                     "required": False,
                     "mac": {"derived": True,
                             "machine-property": "mac", "offset": 0,
@@ -1494,12 +1502,12 @@ class FuelTests(unittest.TestCase):
             "initial-ip27-fixture": False})
         described = _descriptions()["fuel"]
         self.assertEqual(described["stores"], [
-            {"name": "node0-flash", "size": 16777216, "read-only": False,
-             "initial": "boot-prom"},
-            {"name": "nvram0", "size": 32768, "read-only": False,
-             "initial": "zero"},
-            {"name": "nvram0-clock", "size": 16, "read-only": False,
-             "initial": "zero"}])
+            {"name": "node0-flash", "local-name": "node0-flash",
+             "size": 16777216, "read-only": False, "initial": "boot-prom"},
+            {"name": "nvram0", "local-name": "nvram0",
+             "size": 32768, "read-only": False, "initial": "zero"},
+            {"name": "nvram0-clock", "local-name": "nvram0-clock",
+             "size": 16, "read-only": False, "initial": "zero"}])
         [firmware] = described["firmware"]
         self.assertEqual((firmware["name"], firmware["kind"]),
                          ("boot-prom", "ip35-prom"))

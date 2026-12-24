@@ -438,6 +438,8 @@ def render_build(topology: dict, family: str) -> dict:
             topology["processor_options"])
     if "graphics" in topology:
         result["graphics"] = _kebab_keys(topology["graphics"])
+        for slot in result["graphics"]["slots"]:
+            slot["local-name"] = slot["name"]
     if "ip53_runtime" in topology:
         result["ip53-runtime"] = _kebab_keys(topology["ip53_runtime"])
     if "board" in topology:

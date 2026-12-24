@@ -262,6 +262,10 @@
 #
 # @name: the slot's stable name (io4, widget-11, pci-5)
 #
+# @local-name: its name within its own module, or within the machine
+#     when it has no @at.  Either way it is the same whatever other
+#     modules the machine has and in what order
+#
 # @description: where this is on the real machine, in words
 #
 # @placement: the ``-device`` properties that put a pipe here
@@ -283,8 +287,10 @@
 #
 # @refusals: the combinations the slot does not take, with reasons
 #
-# @at: location of the module it is in; absent for a machine that is
-#     not made of modules
+# @at: location of the module it is in.  Absent for a machine that is
+#     not made of modules, and for a slot that is the machine's: one
+#     on a bus that only the first module listed has, whichever that
+#     is
 #
 # Since: 11.2
 ##
@@ -296,6 +302,7 @@
             'changeable': 'bool',
             '*requires-board': 'SGIModelBoardRequirement',
             'families': ['SGIModelGraphicsFamily'],
+            'local-name': 'str',
             '*at': 'str',
             '*refusals': ['SGIModelGraphicsRefusal'] } }
 
@@ -397,6 +404,9 @@
 #
 # @name: the slot's stable name (io1, io5)
 #
+# @local-name: its name within its own module, which with @at is the
+#     same whatever other modules the machine has and in what order
+#
 # @description: where this is on the real machine, in words
 #
 # @default: the product the machine fits here with none asked; absent
@@ -409,13 +419,14 @@
 # @products: the products the slot takes
 #
 # @at: location of the module it is in; absent for a machine that is
-#     not made of modules, and for the choice of base I/O board that
-#     every module of several has
+#     not made of modules, and for the choice of base I/O board, which
+#     is one for every module
 #
 # Since: 11.2
 ##
 { 'struct': 'SGIModelBoardSlot',
   'data': { 'name': 'str',
+            'local-name': 'str',
             'description': 'str',
             '*at': 'str',
             '*default': 'str',
@@ -823,6 +834,11 @@
 #     ``ds1742-<board>-clock``, ``<module>-flash``,
 #     ``module<N>-nvram`` or ``<slot>-kona-flash``
 #
+# @local-name: its name within its own module, or within the machine
+#     when it has no @at: ``node1-flash`` for the second node board of
+#     any module.  Either way it is the same whatever other modules
+#     the machine has and in what order, as @name is not
+#
 # @size: the store's exact size in bytes; a clock record may instead
 #     be larger
 #
@@ -837,13 +853,15 @@
 #     plain file of exactly @size bytes and passes its path as @bind's
 #     target, which is a @global
 #
-# @at: location of the module it is in; absent for a machine that is
-#     not made of modules
+# @at: location of the module it is in.  Absent for a machine that is
+#     not made of modules, and for the store of a graphics slot that
+#     has none
 #
 # Since: 11.2
 ##
 { 'struct': 'SGIStore',
   'data': { 'name': 'str',
+            'local-name': 'str',
             'size': 'uint64',
             'read-only': 'bool',
             'initial': 'SGIStoreInitial',
@@ -1208,6 +1226,11 @@
 #
 # @name: the line's stable name
 #
+# @local-name: its name within its own module: ``ioc3-a`` on each
+#     module that has that port.  With @at it is the same whatever
+#     other modules the machine has and in what order, as @name is
+#     not.  The bring-up and MediaIO lines are the first module's
+#
 # @chardev: a chardev id for it that suits every line of the machine
 #
 # @kind: the role it plays
@@ -1215,8 +1238,9 @@
 # @node: the node board this line serves, counted through the
 #     machine's @modules
 #
-# @at: location of the module it is in; absent for a machine that is
-#     not made of modules
+# @at: location of the module it is in, for a cable between two
+#     C-bricks the lower one's; absent for a machine that is not made
+#     of modules
 #
 # @serial: the zero-based ``-serial`` position the machine reads this
 #     line from; absent for a line bound by @property
@@ -1273,6 +1297,7 @@
 ##
 { 'struct': 'SGISerialLine',
   'data': { 'name': 'str',
+            'local-name': 'str',
             'chardev': 'str',
             'kind': 'SGISerialKind',
             'node': 'uint32',

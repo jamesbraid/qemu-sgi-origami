@@ -103,7 +103,8 @@
        "gpu-property": "x-gpu"
       }
      ],
-     "refusals": [{"family": "odyssey", "product": "v10", "reason": "no capture shows a one-processor Tezro"}]
+     "refusals": [{"family": "odyssey", "product": "v10", "reason": "no capture shows a one-processor Tezro"}],
+     "local-name": "widget-12"
     }
    ]
   },

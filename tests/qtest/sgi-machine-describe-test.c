@@ -1241,6 +1241,183 @@ static void test_module_serial_lines(void)
     }
 }
 
+/* Adds "LOCATION LOCAL-NAME" of each entry of @list, which no two share. */
+static void add_local_names(GHashTable *found, const char *kind, QList *list)
+{
+    const QListEntry *e;
+
+    QLIST_FOREACH_ENTRY(list, e) {
+        QDict *entry = qobject_to(QDict, qlist_entry_obj(e));
+        const char *at = qdict_get_try_str(entry, "at");
+
+        g_assert_true(g_hash_table_add(found, g_strdup_printf(
+            "%s %s %s", at ? at : "-", kind,
+            qdict_get_str(entry, "local-name"))));
+    }
+}
+
+static GHashTable *local_names(const char *options)
+{
+    g_autoptr(QDict) asked = sgi_composition_arguments(options);
+    g_autoptr(QDict) answer = sgi_check(none, asked);
+    QDict *c = qdict_get_qdict(answer, "configuration");
+    GHashTable *found = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
+                                              NULL);
+
+    g_test_message("%s", options);
+    g_assert_nonnull(c);
+    add_local_names(found, "store", qdict_get_qlist(c, "stores"));
+    add_local_names(found, "line", qdict_get_qlist(c, "serial-lines"));
+    if (qdict_haskey(c, "board-slots")) {
+        add_local_names(found, "slot", qdict_get_qlist(c, "board-slots"));
+    }
+    if (qdict_haskey(c, "graphics")) {
+        add_local_names(found, "pipe", qdict_get_qlist(qdict_get_qdict(
+                            c, "graphics"), "slots"));
+    }
+    return found;
+}
+
+/*
+ * Whether only some modules of a type have the line @name is: the first alone
+ * has the bring-up and MediaIO lines, and an L1 runs its firmware only on a
+ * machine without an R-brick.
+ */
+static bool depends_on_machine(const char *name)
+{
+    static const char *const kinds[] = {
+        " line bringup", " line mio-", " line l1-", " line l2-link",
+    };
+
+    for (unsigned int i = 0; i < G_N_ELEMENTS(kinds); i++) {
+        if (strstr(name, kinds[i])) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Every part in @one of a module that @two has too is in @two. */
+static void check_same_names(GHashTable *one, GHashTable *two)
+{
+    g_autoptr(GHashTable) modules = g_hash_table_new_full(
+        g_str_hash, g_str_equal, g_free, NULL);
+    GHashTableIter iter;
+    gpointer name;
+
+    g_hash_table_iter_init(&iter, two);
+    while (g_hash_table_iter_next(&iter, &name, NULL)) {
+        g_hash_table_add(modules, g_strndup(name, strcspn(name, " ")));
+    }
+    g_hash_table_iter_init(&iter, one);
+    while (g_hash_table_iter_next(&iter, &name, NULL)) {
+        g_autofree char *at = g_strndup(name, strcspn(name, " "));
+
+        if (g_hash_table_contains(modules, at) && !depends_on_machine(name) &&
+            !g_hash_table_contains(two, name)) {
+            g_error("'%s' is gone", (char *)name);
+        }
+    }
+}
+
+/*
+ * A part's location and local name are its own, and stay so when modules are
+ * added, taken away or listed in another order.
+ */
+static void test_local_names(void)
+{
+#define CBRICK(n, at) SGI_MODULE(n, "c-brick", at)
+#define IO(n, type, at) SGI_MODULE(n, type "-brick", at)
+    static const struct {
+        /* The first of each machine is what the rest are held to. */
+        const char *options[6];
+        /* Some of what it has. */
+        const char *names[6];
+    } cases[] = {
+        { { "origin2000-rack" SGI_MODULE(0, "origin2000", "1")
+            SGI_MODULE(1, "origin2000", "2"),
+            "origin2000-rack" SGI_MODULE(0, "origin2000", "2")
+            SGI_MODULE(1, "origin2000", "1"),
+            "origin2000-rack" SGI_MODULE(0, "origin2000", "1"),
+            "origin2000-rack" SGI_MODULE(0, "origin2000", "4")
+            SGI_MODULE(1, "origin2000", "3") SGI_MODULE(2, "origin2000", "2")
+            SGI_MODULE(3, "origin2000", "1") },
+          { "2 store node1-flash", "2 store io0-flash", "2 slot io5",
+            "2 pipe io3", "2 line ioc3-a", "1 line ioc3-a" } },
+        { { "onyx2-rack" SGI_MODULE(0, "onyx2", "1")
+            SGI_MODULE(1, "onyx2", "2"),
+            "onyx2-rack" SGI_MODULE(0, "onyx2", "2")
+            SGI_MODULE(1, "onyx2", "1"),
+            "onyx2-rack" SGI_MODULE(0, "onyx2", "1") },
+          { "1 store io3-kona-flash", "2 store io3-kona-flash",
+            "2 pipe io7", "2 line elsc", "2 store module0-nvram" } },
+        { { "origin300" SGI_MODULE(0, "origin300-module", "1")
+            SGI_MODULE(1, "origin300-module", "2"),
+            "origin300" SGI_MODULE(0, "origin300-module", "2")
+            SGI_MODULE(1, "origin300-module", "1"),
+            "origin300" SGI_MODULE(0, "origin300-module", "2"),
+            "origin300" SGI_MODULE(0, "numalink-module", "4")
+            SGI_MODULE(1, "origin300-module", "3")
+            SGI_MODULE(2, "origin300-module", "2")
+            SGI_MODULE(3, "origin300-module", "1"),
+            "origin300" SGI_MODULE(0, "origin300-module", "2")
+            SGI_MODULE(1, "pci-expansion-module", "5") },
+          { "1 store node0-flash", "2 store node0-flash", "2 store nvram0",
+            "2 line l1", "2 line ioc3-b-record" } },
+        { { "origin350" SGI_MODULE(0, "origin350", "1")
+            SGI_MODULE(1, "origin350", "2"),
+            "origin350" SGI_MODULE(0, "origin350", "2")
+            SGI_MODULE(1, "origin350", "1"),
+            "origin350" SGI_MODULE(0, "origin350", "1") },
+          { "2 store nvram0-clock", "2 line ioc4-serial-3" } },
+        { { "onyx350" SGI_MODULE(0, "onyx350", "1")
+            SGI_MODULE(1, "onyx350", "2"),
+            "onyx350" SGI_MODULE(0, "onyx350", "2")
+            SGI_MODULE(1, "onyx350", "1"),
+            "onyx350" SGI_MODULE(0, "onyx350", "1") },
+          { "2 store node0-flash", "2 line ioc4-serial-3",
+            "- pipe widget-10", "- pipe widget-12",
+            "- store widget-10-kona-flash" } },
+        { { "origin200" SGI_MODULE(0, "origin200-module", "1")
+            SGI_MODULE(1, "origin200-module", "2"),
+            "origin200" SGI_MODULE(0, "origin200-module", "2")
+            SGI_MODULE(1, "origin200-module", "1"),
+            "origin200" SGI_MODULE(0, "origin200-module", "2") },
+          { "2 store node0-flash", "2 line ioc3-b", "- pipe pci-5",
+            "- pipe pci-7" } },
+        { { "origin3200" CBRICK(0, "001c04") CBRICK(1, "001c07")
+            IO(2, "i", "001i14") IO(3, "ix", "001i20"),
+            "origin3200" IO(0, "ix", "001i20") IO(1, "i", "001i14")
+            CBRICK(2, "001c07") CBRICK(3, "001c04"),
+            "origin3200" CBRICK(0, "001c07") IO(1, "i", "001i14"),
+            "origin3200" CBRICK(0, "001c04") CBRICK(1, "001c07")
+            IO(2, "ix", "001i20") },
+          { "001c07 store node0-flash", "001i14 slot pci1-2",
+            "001i20 line ioc4-serial-2", "001c07 line l1",
+            "001i14 store nvram0" } },
+    };
+#undef CBRICK
+#undef IO
+
+    for (unsigned int i = 0; i < G_N_ELEMENTS(cases); i++) {
+        g_autoptr(GHashTable) all = local_names(cases[i].options[0]);
+
+        for (unsigned int n = 0; n < G_N_ELEMENTS(cases[i].names) &&
+             cases[i].names[n]; n++) {
+            if (!g_hash_table_contains(all, cases[i].names[n])) {
+                g_error("no '%s'", cases[i].names[n]);
+            }
+        }
+        for (unsigned int n = 1; n < G_N_ELEMENTS(cases[i].options) &&
+             cases[i].options[n]; n++) {
+            g_autoptr(GHashTable) some = local_names(cases[i].options[n]);
+
+            check_same_names(all, some);
+            check_same_names(some, all);
+        }
+    }
+}
+
 static unsigned int last_octet(const char *mac)
 {
     return g_ascii_strtoull(strrchr(mac, ':') + 1, NULL, 16);
@@ -1657,6 +1834,8 @@ int main(int argc, char **argv)
                        test_router_order);
         qtest_add_func("/sgi-machine-describe/module-serial-lines",
                        test_module_serial_lines);
+        qtest_add_func("/sgi-machine-describe/local-names",
+                       test_local_names);
         qtest_add_func("/sgi-machine-describe/io-brick-identities",
                        test_io_brick_identities);
         if (g_test_slow()) {

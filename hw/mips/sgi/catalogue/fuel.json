@@ -107,7 +107,8 @@
        "gpu-property": "x-gpu"
       }
      ],
-     "default": {"family": "odyssey", "product": "v12", "settings": []}
+     "default": {"family": "odyssey", "product": "v12", "settings": []},
+     "local-name": "widget-13"
     }
    ]
   },
