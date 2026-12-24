@@ -603,10 +603,10 @@ diagnostics, and ``hinv -v`` lists an ``IBRICK Bridge`` pair under each of
 modules ``001c04`` and ``001c07``. The PROM names a node by its base I/O
 identity when the node's own is unreadable, so two I-bricks must not share
 one: the builder gives each I-brick L1 its module index as ``identity-index``
-whenever a machine has more than one, and gives each I-brick a
-distinct synthetic XBridge and IOC3 serial. Without that the PROM prints the
-same hub NIC on both nodes and finds one object. What a real second I-brick
-or a dual-hosted one shows is *unknown*.
+whenever a machine has more than one, or an IX-brick too, and gives each
+I-brick a distinct synthetic XBridge and IOC3 serial. Without that the PROM
+prints the same hub NIC on both nodes and finds one object. What a real second
+I-brick or a dual-hosted one shows is *unknown*.
 
 .. _sgi-sn-onyx3400-ir:
 

@@ -12,6 +12,7 @@
 #include "sgi-configurations.h"
 #include "sgi-launch.h"
 #include "sgi-o2-product-fixture.h"
+#include "sgi-test.h"
 
 static QTestState *none;
 
@@ -429,9 +430,6 @@ static void test_composition_problems(void)
           "{'type':'origin300-module','at':'1'},"
           "{'type':'pci-expansion-module','at':'2'},"
           "{'type':'pci-expansion-module','at':'3'}]}", "module", "3" },
-        { "{'machine':'origin3200','modules':[" C("001c04") "," C("001c07")
-          ",{'type':'ix-brick','at':'001i14'},"
-          "{'type':'px-brick','at':'001p18'}]}", "module", "001p18" },
         { "{'machine':'origin3200','modules':[" C("001c04")
           ",{'type':'cx-brick','at':'001c07'}," I14 "]}", "module",
           "001c07" },
@@ -663,6 +661,19 @@ static void test_compositions_build(void)
           SGI_MODULE(1, "c-brick", "001c07") ",modules.1.nodes.0=0"
           SGI_MODULE(2, "i-brick", "001i16") SGI_MODULE(3, "r-brick", "001r20"),
           "4-0", "4", "1024", 3, 1 },
+        /* Bricks of PIC bridges beside each other. */
+        { "origin3400" SGI_MODULE(0, "c-brick", "001c04")
+          SGI_MODULE(1, "c-brick", "001c07") SGI_MODULE(2, "c-brick", "001c10")
+          SGI_MODULE(3, "i-brick", "001i16")
+          SGI_MODULE(4, "px-brick", "001p24")
+          SGI_MODULE(5, "px-brick", "001p28")
+          SGI_MODULE(6, "r-brick", "001r20"),
+          "4-4-4", "12", "1536", 6, 3 },
+        { "origin3200" SGI_MODULE(0, "c-brick", "001c04")
+          SGI_MODULE(1, "c-brick", "001c07")
+          SGI_MODULE(2, "ix-brick", "001i14")
+          SGI_MODULE(3, "px-brick", "001p18"),
+          "4-4", "8", "1024", 3, 2 },
         /* A second and a third I/O brick on a machine of three C-bricks. */
         { "origin3400" SGI_MODULE(0, "c-brick", "001c04")
           SGI_MODULE(1, "c-brick", "001c07") SGI_MODULE(2, "c-brick", "001c10")
@@ -698,9 +709,8 @@ static void test_compositions_build(void)
                 const char *type = qdict_get_str(
                     qobject_to(QDict, qlist_entry_obj(e)), "type");
 
-                io_bricks += g_str_equal(type, "i-brick") ||
-                             g_str_equal(type, "p-brick") ||
-                             g_str_equal(type, "x-brick");
+                io_bricks += !g_str_equal(type, "c-brick") &&
+                             !g_str_has_prefix(type, "r-brick");
             }
             g_assert_cmpuint(io_bricks, ==, cases[i].io_bricks);
         }
@@ -995,11 +1005,12 @@ static void test_boards_start(void)
 
 /*
  * Every I/O board port that takes a -serial is described, and where it is.
- * "info qtree" lists the ports of an Origin 2000 and the records of an Origin
- * 200.
+ * "info qtree" lists an IOC4's ports and an IOC3's records, and an Origin 200
+ * or I-brick shows no more of its ports.
  */
 static void test_module_serial_lines(void)
 {
+#define C2 SGI_MODULE(0, "c-brick", "001c04") SGI_MODULE(1, "c-brick", "001c07")
     static const struct {
         const char *machine;
         unsigned int smp, ports;
@@ -1016,7 +1027,18 @@ static void test_module_serial_lines(void)
         { "origin200" SGI_MODULE(0, "origin200-module", "1")
           SGI_MODULE(1, "origin200-module", "2"), 4, 8,
           10, "ioc3-a-node1-record", "2" },
+        { "origin3200" C2 SGI_MODULE(2, "i-brick", "001i14"), 8, 2,
+          3, "ioc3-a-record", "001i14" },
+        { "origin3200" C2 SGI_MODULE(2, "ix-brick", "001i14"), 8, 4,
+          4, "ioc4-serial-3", "001i14" },
+        { "origin3200" C2 SGI_MODULE(2, "ix-brick", "001i14")
+          SGI_MODULE(3, "ix-brick", "001i20"), 8, 8,
+          6, "ioc4-serial-0-node1", "001i20" },
+        { "origin3200" C2 SGI_MODULE(2, "i-brick", "001i14")
+          SGI_MODULE(3, "ix-brick", "001i20"), 8, 6,
+          9, "ioc4-serial-3-node1", "001i20" },
     };
+#undef C2
 
     for (unsigned int i = 0; i < G_N_ELEMENTS(cases); i++) {
         g_autoptr(QDict) asked = sgi_composition_arguments(cases[i].machine);
@@ -1069,6 +1091,158 @@ static void test_module_serial_lines(void)
     }
 }
 
+static unsigned int last_octet(const char *mac)
+{
+    return g_ascii_strtoull(strrchr(mac, ':') + 1, NULL, 16);
+}
+
+/*
+ * Each I/O brick has the Ethernet address its description gives, which QEMU
+ * holds a -nic to and an L1 of its own firmware is started with. No two I- or
+ * IX-bricks, nor P- or PX-bricks, number their boards alike.
+ */
+static void test_io_brick_identities(void)
+{
+#define C2 SGI_MODULE(0, "c-brick", "001c04") SGI_MODULE(1, "c-brick", "001c07")
+    static const char *const cases[] = {
+        "origin3200" C2 SGI_MODULE(2, "ix-brick", "001i14")
+        SGI_MODULE(3, "ix-brick", "001i20"),
+        "origin3200" C2 SGI_MODULE(2, "ix-brick", "001i14")
+        SGI_MODULE(3, "i-brick", "001i20"),
+        "origin3200" SGI_MODULE(0, "ix-brick", "001i14")
+        SGI_MODULE(1, "i-brick", "001i20") SGI_MODULE(2, "c-brick", "001c04")
+        SGI_MODULE(3, "c-brick", "001c07"),
+        "origin3400" C2 SGI_MODULE(2, "c-brick", "001c10")
+        SGI_MODULE(3, "px-brick", "001p24") SGI_MODULE(4, "px-brick", "001p28")
+        SGI_MODULE(5, "i-brick", "001i16") SGI_MODULE(6, "r-brick", "001r20"),
+        "origin3400" C2 SGI_MODULE(2, "c-brick", "001c10")
+        SGI_MODULE(3, "p-brick", "001p24") SGI_MODULE(4, "p-brick", "001p28")
+        SGI_MODULE(5, "i-brick", "001i16") SGI_MODULE(6, "r-brick", "001r20"),
+    };
+#undef C2
+
+    for (unsigned int i = 0; i < G_N_ELEMENTS(cases); i++) {
+        g_autoptr(QDict) asked = sgi_composition_arguments(cases[i]);
+        g_autoptr(QDict) answer = sgi_check(none, asked);
+        QDict *found = qdict_get_qdict(answer, "configuration");
+        g_autoptr(GString) machine = g_string_new(cases[i]);
+        g_autoptr(GString) nics = g_string_new(NULL);
+        g_autofree char *prom = NULL;
+        g_autoptr(GHashTable) at = g_hash_table_new(g_str_hash, g_str_equal);
+        g_autoptr(GHashTable) seen = g_hash_table_new_full(
+            g_str_hash, g_str_equal, g_free, NULL);
+        unsigned int module = 0, smp = i < 3 ? 8 : 12;
+        unsigned int base = UINT_MAX, boards = 0;
+        const QListEntry *e;
+        QTestState *qts;
+
+        g_assert_nonnull(found);
+        g_test_message("%s", cases[i]);
+        QLIST_FOREACH_ENTRY(qdict_get_qlist(found, "networks"), e) {
+            QDict *net = qobject_to(QDict, qlist_entry_obj(e));
+            const char *mac = qdict_get_str(qdict_get_qdict(net, "mac"),
+                                            "default-address");
+
+            g_hash_table_insert(at, (gpointer)qdict_get_str(net, "at"),
+                                (gpointer)mac);
+            base = MIN(base, last_octet(mac));
+            g_string_append_printf(nics, " -nic hubport,hubid=0,model=%s,"
+                                   "mac=%s", qdict_get_str(net, "nic-model"),
+                                   mac);
+        }
+        QLIST_FOREACH_ENTRY(qdict_get_qlist(found, "serial-lines"), e) {
+            QDict *line = qobject_to(QDict, qlist_entry_obj(e));
+
+            if (qdict_get_try_bool(line, "station-address", false)) {
+                const char *mac = g_hash_table_lookup(
+                    at, qdict_get_str(line, "at"));
+
+                g_assert_nonnull(mac);
+                g_assert_cmpuint(last_octet(mac) - base, ==,
+                                 qdict_get_try_int(qdict_get_qdict(
+                                     line, "board"), "nic-index", 0));
+                boards++;
+            }
+        }
+        /* Only an I-brick on a machine without R-bricks has one. */
+        g_assert_cmpuint(boards, ==, i == 1 || i == 2);
+        prom = blank_prom(found, machine, nics);
+        qts = qtest_initf("-M %s -smp %d -nodefaults -S%s", machine->str,
+                          smp, nics->str);
+        unlink(prom);
+        QLIST_FOREACH_ENTRY(qdict_get_qlist(found, "modules"), e) {
+            QDict *m = qobject_to(QDict, qlist_entry_obj(e));
+            const char *type = qdict_get_str(m, "type");
+            const char *mac = g_hash_table_lookup(at, qdict_get_str(m, "at"));
+            g_autofree char *l1 = g_strdup_printf("/machine/module%u/l1",
+                                                  module++);
+            g_autoptr(QDict) index = NULL;
+
+            if (!g_str_has_prefix(type, "i") && *type != 'p') {
+                continue;
+            }
+            index = qtest_qmp(qts, "{'execute':'qom-get','arguments':{"
+                "'path':%s,'property':'identity-index'}}", l1);
+            g_assert_true(g_hash_table_add(seen, g_strdup_printf(
+                "%c %" PRId64, *type, qdict_get_int(index, "return"))));
+            if (mac) {
+                g_autoptr(QDict) own = qtest_qmp(qts, "{'execute':'qom-get',"
+                    "'arguments':{'path':%s,'property':'mac'}}", l1);
+
+                g_assert_cmpstr(qdict_get_str(own, "return"), ==, mac);
+                g_assert_true(g_hash_table_add(seen, g_strdup(mac)));
+            }
+        }
+        qtest_quit(qts);
+    }
+}
+
+/* The largest Origin 3800 starts with a second I/O brick, its 174th module. */
+static void test_second_io_brick_of_512(void)
+{
+    static const char *const bricks[] = { "i-brick", "ix-brick" };
+
+    if (sgi_skip_if_host_too_small(128)) {
+        return;
+    }
+    for (unsigned int i = 0; i < G_N_ELEMENTS(bricks); i++) {
+        g_autoptr(QDict) asked = from_json(
+            "{'machine':'origin3800','smp':512}");
+        g_autoptr(QDict) answer = sgi_check(none, asked);
+        g_autoptr(QDict) index = NULL;
+        g_autoptr(GString) machine = g_string_new("origin3800");
+        g_autoptr(GString) options = g_string_new("");
+        g_autofree char *prom = NULL, *l1 = NULL;
+        QDict *found = qdict_get_qdict(answer, "configuration");
+        unsigned int module = 0;
+        const QListEntry *e;
+        QTestState *qts;
+
+        QLIST_FOREACH_ENTRY(qdict_get_qlist(found, "modules"), e) {
+            QDict *m = qobject_to(QDict, qlist_entry_obj(e));
+
+            g_string_append_printf(machine, ",modules.%u.type=%s,"
+                                   "modules.%u.at=%s", module,
+                                   qdict_get_str(m, "type"), module,
+                                   qdict_get_str(m, "at"));
+            module++;
+        }
+        g_string_append_printf(machine, ",modules.%u.type=%s,"
+                               "modules.%u.at=101i10", module, bricks[i],
+                               module);
+        prom = blank_prom(found, machine, options);
+        qts = qtest_initf("-M %s -smp 512 -nodefaults -S%s "
+                          SGI_UNRESERVED_RAM("65536M"), machine->str,
+                          options->str);
+        unlink(prom);
+        l1 = g_strdup_printf("/machine/module%u/l1", module);
+        index = qtest_qmp(qts, "{'execute':'qom-get','arguments':{"
+            "'path':%s,'property':'identity-index'}}", l1);
+        g_assert_cmpint(qdict_get_int(index, "return"), ==, module);
+        qtest_quit(qts);
+    }
+}
+
 /* The O2's ROM placement and jumper inputs need no launch options. */
 static void test_o2_rom_alone(void)
 {
@@ -1117,6 +1291,12 @@ int main(int argc, char **argv)
                        test_module_serial_lines);
         qtest_add_func("/sgi-machine-describe/router-order",
                        test_router_order);
+        qtest_add_func("/sgi-machine-describe/io-brick-identities",
+                       test_io_brick_identities);
+        if (g_test_slow()) {
+            qtest_add_func("/sgi-machine-describe/second-io-brick-of-512",
+                           test_second_io_brick_of_512);
+        }
         qtest_add_func("/sgi-machine-describe/o2-rom-alone",
                        test_o2_rom_alone);
     }

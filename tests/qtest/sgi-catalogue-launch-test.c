@@ -795,8 +795,9 @@ static char *line_backend(QTestState *qts, QDict *o, QDict *line)
         path = g_strdup_printf("/machine/module%" PRId64 "/m%" PRId64
                                "-io1/baseio/ioc3", node / 4, node / 4);
     } else if (g_str_has_prefix(name, "ioc4-serial-")) {
-        path = g_strdup_printf("/machine/io9-module%" PRId64 "-io9-d1-f0",
-                               node);
+        path = g_str_equal(machine, "origin3200") ?
+            g_strdup("/machine/io9-ixbrick-wc-d1-f0") :
+            g_strdup_printf("/machine/io9-module%" PRId64 "-io9-d1-f0", node);
         property = g_strdup_printf("chardev%c",
                                    name[strlen("ioc4-serial-")] + 1);
         return qom_string(qts, path, property);

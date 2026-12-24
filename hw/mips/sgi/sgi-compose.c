@@ -540,7 +540,7 @@ static bool compose_parts(Compose *c, const char *machine,
 {
     const SGIMachineEntry *m = sgi_machine_entry(machine);
     g_autoptr(GHashTable) named = g_hash_table_new(g_str_hash, g_str_equal);
-    unsigned int count = QAPI_LIST_LENGTH(modules), pic_bricks = 0, limit;
+    unsigned int count = QAPI_LIST_LENGTH(modules), limit;
     unsigned int boards = 0;
     unsigned int most_modules = sgi_machine_describe(m)->max_modules;
     const char *most = NULL;
@@ -632,10 +632,6 @@ static bool compose_parts(Compose *c, const char *machine,
         } else if (g_str_equal(part->type->name, "numalink-module") &&
                    part->ordinal) {
             most = "one numalink-module";
-        } else if (!part->type->nodes && record->crossbars &&
-                   record->crossbars->value->kind ==
-                   SGI_MODEL_CROSSBAR_KIND_PIC && pic_bricks++) {
-            most = "one ix-brick or px-brick";
         } else if (g_str_equal(part->type->name, "altix350-router") &&
                    part->ordinal == 2) {
             most = "two altix350-routers";

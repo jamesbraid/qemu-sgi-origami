@@ -619,7 +619,8 @@ static void describe_firmware_l1s(Describe *d)
             count++;
         }
         ibricks += l1 && l1->has_profile &&
-                   l1->profile == SGI_MODEL_L1_PROFILE_IBRICK;
+                   (l1->profile == SGI_MODEL_L1_PROFILE_IBRICK ||
+                    l1->profile == SGI_MODEL_L1_PROFILE_IXBRICK);
     }
     if (!count) {
         return;
@@ -675,7 +676,7 @@ static void describe_firmware_l1s(Describe *d)
         describe_bound(line, index, "l1-controller");
         line->has_station_address = line->station_address = true;
         board = describe_l1_board(line, describe_module(d, module), false);
-        /* The machine numbers its I-bricks' own L1s once there are several. */
+        /* The machine numbers I-bricks beside another I- or IX-brick. */
         board->has_identity_index = ibricks > 1;
         board->identity_index = ibricks > 1 ? module : 0;
         board->has_nic_index = nic;
@@ -687,36 +688,68 @@ static void describe_firmware_l1s(Describe *d)
     }
 }
 
+/* How many ports of I/O board @board take a -serial, and if they are IOC4s. */
+static unsigned int describe_serial_ports(const SGIModelIoBoard *board,
+                                          bool *ioc4)
+{
+    *ioc4 = board->preset == SGI_MODEL_IO_BOARD_PRESET_IO9;
+    for (const SGIModelPciFunctionList *e = board->pci_functions; e;
+         e = e->next) {
+        *ioc4 |= e->value->kind == SGI_MODEL_PCI_FUNCTION_KIND_IOC4;
+    }
+    if (*ioc4) {
+        return 4;
+    }
+    switch (board->preset) {
+    case SGI_MODEL_IO_BOARD_PRESET_IO7:
+        return 1;
+    case SGI_MODEL_IO_BOARD_PRESET_IO8:
+    case SGI_MODEL_IO_BOARD_PRESET_FUEL:
+        return board->populated ? 2 : 0;
+    default:
+        return 0;
+    }
+}
+
+/* The ports of the base I/O boards of node 0, or with @later of the others. */
+static void describe_sn1_io_lines(Describe *d, bool later)
+{
+    for (const SGIModelIoBoardList *e = d->t->io_boards; e; e = e->next) {
+        const SGIModelIoBoard *board = e->value;
+        bool ioc4;
+        unsigned int ports = describe_serial_ports(board, &ioc4);
+        unsigned int node = board->has_attachment || board->has_pci_host_index ?
+                            describe_board_node(d, board) : 0;
+        g_autofree char *suffix = node ? g_strdup_printf("-node%u", node) :
+                                         g_strdup("");
+
+        for (unsigned int port = 0; later == !!node && port < ports; port++) {
+            unsigned int line = sgi_sn1_serial_line(node, port + 1);
+            bool tablet = !ioc4 && port && !node;
+
+            if (ioc4) {
+                describe_line(d, SGI_SERIAL_KIND_SECOND_PORT, node,
+                              board->module_index, line, "ioc4-serial-%u%s",
+                              port, suffix);
+                continue;
+            }
+            describe_line(d, tablet ? SGI_SERIAL_KIND_TABLET :
+                          SGI_SERIAL_KIND_SECOND_PORT, node,
+                          board->module_index, line, "ioc3-%c%s", 'a' + port,
+                          suffix);
+            describe_line(d, SGI_SERIAL_KIND_RECORD, node,
+                          board->module_index, line + 2, "ioc3-%c%s-record",
+                          'a' + port, suffix);
+        }
+    }
+}
+
 static void describe_sn1_lines(Describe *d)
 {
-    const SGIModelTopology *t = d->t;
-    unsigned int first = describe_node_module(d, 0), io = first;
-    bool tablet = describe_family(d, "fuel") ||
-                  describe_family(d, "origin300") ||
-                  describe_family(d, "origin3000");
-
-    describe_line(d, SGI_SERIAL_KIND_CONSOLE, 0, first, 0, "l1");
-    if (t->ip53_runtime) {
-        for (int port = 0; port < 4; port++) {
-            describe_line(d, SGI_SERIAL_KIND_SECOND_PORT, 0, first, port + 1,
-                          "ioc4-serial-%d", port);
-        }
-    } else {
-        for (const SGIModelIoBoardList *e = t->io_boards; e; e = e->next) {
-            if (e->value->preset == SGI_MODEL_IO_BOARD_PRESET_IO7 &&
-                e->value->has_attachment &&
-                !describe_board_node(d, e->value)) {
-                io = e->value->module_index;
-                break;
-            }
-        }
-        describe_line(d, SGI_SERIAL_KIND_SECOND_PORT, 0, io, 1, "ioc3-a");
-        describe_line(d, tablet ? SGI_SERIAL_KIND_TABLET :
-                      SGI_SERIAL_KIND_SECOND_PORT, 0, io, 2, "ioc3-b");
-        describe_line(d, SGI_SERIAL_KIND_RECORD, 0, io, 3, "ioc3-a-record");
-        describe_line(d, SGI_SERIAL_KIND_RECORD, 0, io, 4, "ioc3-b-record");
-    }
-    for (const SGIModelControllerList *e = t->controllers; e; e = e->next) {
+    describe_line(d, SGI_SERIAL_KIND_CONSOLE, 0, describe_node_module(d, 0), 0,
+                  "l1");
+    describe_sn1_io_lines(d, false);
+    for (const SGIModelControllerList *e = d->t->controllers; e; e = e->next) {
         unsigned int module = e->value->module_index;
         const uint32List *nodes = describe_module(d, module)->nodes;
 
@@ -727,37 +760,7 @@ static void describe_sn1_lines(Describe *d)
                           "l1-node%u", nodes->value);
         }
     }
-    /* The ports of base I/O boards on later nodes, as the builder has them. */
-    for (const SGIModelIoBoardList *e = t->io_boards; e; e = e->next) {
-        SGIModelIoBoardPreset preset = e->value->preset;
-        unsigned int node, module = e->value->module_index, ports;
-
-        if (preset == SGI_MODEL_IO_BOARD_PRESET_IO9) {
-            ports = 4;
-        } else if (preset == SGI_MODEL_IO_BOARD_PRESET_IO7) {
-            ports = 1;
-        } else if (preset == SGI_MODEL_IO_BOARD_PRESET_IO8 &&
-                   e->value->populated) {
-            ports = 2;
-        } else {
-            continue;
-        }
-        node = e->value->has_attachment || e->value->has_pci_host_index ?
-               describe_board_node(d, e->value) : 0;
-        for (unsigned int port = 0; node && port < ports; port++) {
-            unsigned int line = sgi_sn1_serial_line(node, port + 1);
-
-            if (ports == 4) {
-                describe_line(d, SGI_SERIAL_KIND_SECOND_PORT, node, module,
-                              line, "ioc4-serial-%u-node%u", port, node);
-                continue;
-            }
-            describe_line(d, SGI_SERIAL_KIND_SECOND_PORT, node, module, line,
-                          "ioc3-%c-node%u", 'a' + port, node);
-            describe_line(d, SGI_SERIAL_KIND_RECORD, node, module, line + 2,
-                          "ioc3-%c-node%u-record", 'a' + port, node);
-        }
-    }
+    describe_sn1_io_lines(d, true);
     if (describe_family(d, "origin3000")) {
         describe_l2_links(d);
         describe_firmware_l1s(d);

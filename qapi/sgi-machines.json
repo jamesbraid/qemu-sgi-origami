@@ -1179,8 +1179,8 @@
 # @identity-index: the number in the brick's synthetic board serials,
 #     so each brick carries its own and the PROM does not take two
 #     hubs for one: a C-brick's node index, an I-brick's module index
-#     where the machine has several I-bricks, as the behavioural L1
-#     numbers them; absent when the machine's L1 uses 0
+#     where the machine has another I-brick or an IX-brick, as the
+#     behavioural L1 numbers them; absent when the machine's L1 uses 0
 #
 # @nic-index: how many onboard Ethernets the machine numbers before
 #     the I-brick's, the offset of its station address; absent when 0

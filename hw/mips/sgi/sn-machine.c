@@ -382,8 +382,6 @@ struct SGIMachineState {
      * t->crossbars order: an I/O brick's chip, reached over an XIO cable.
      */
     DeviceState **enclosure_xbridges;
-    /* An IX-brick's or PX-brick's middle PIC, its enclosure crossbar. */
-    DeviceState *enclosure_pic;
     SGIXioLink *pic_links;
     size_t pic_host_count;
     SGIMachineNodeConfig *node_config;
@@ -3674,12 +3672,11 @@ static void sgi_machine_wire_enclosure_pic_intx(SGIPICState *pic)
  * enclosure crossbar under the enclosure head policy and handed to the
  * node whose cable reaches it, which links and realizes it. Its PXBOW's
  * revision is fixed by the composition, so a record naming another
- * cannot be presented. Validation left one such crossbar, on port 0xa.
+ * cannot be presented. Its cable is on port 0xa.
  */
-static bool sgi_machine_create_pic_crossbar(SGIMachineState *s,
-                                            const SGIModelTopology *t,
-                                            const SGIModelCrossbar *record,
-                                            unsigned int node, Error **errp)
+static DeviceState *sgi_machine_create_pic_crossbar(
+    SGIMachineState *s, const SGIModelTopology *t,
+    const SGIModelCrossbar *record, unsigned int node, Error **errp)
 {
     g_autofree char *module_name = g_strdup_printf("module%u",
                                                    record->module_index);
@@ -3689,11 +3686,6 @@ static bool sgi_machine_create_pic_crossbar(SGIMachineState *s,
     uint64_t revision;
 
     g_assert(container);
-    if (s->enclosure_pic) {
-        error_setg(errp, "topology '%s' crossbar '%s' would be a second PIC "
-                   "enclosure crossbar; one is built", t->name, record->id);
-        return false;
-    }
     pic = qdev_new(TYPE_SGI_PIC);
     object_property_add_child(container, "pic", OBJECT(pic));
     object_unref(OBJECT(pic));
@@ -3703,7 +3695,7 @@ static bool sgi_machine_create_pic_crossbar(SGIMachineState *s,
         error_setg(errp, "topology '%s' crossbar '%s' names revision %u; "
                    "the PIC enclosure crossbar presents revision %" PRIu64,
                    t->name, record->id, record->widget_revision, revision);
-        return false;
+        return NULL;
     }
     qdev_prop_set_enum(pic, "compatibility-profile",
         SGI_MODEL_PIC_COMPATIBILITY_PROFILE_PIC_REV3_ENCLOSURE_EXPERIMENTAL);
@@ -3711,13 +3703,12 @@ static bool sgi_machine_create_pic_crossbar(SGIMachineState *s,
                                            SGI_BEDROCK_IO_PIO_SIZE, errp) ||
         !sn1_node_supply_pic_crossbar(SN1_NODE(s->bedrock_nodes[node]), pic,
                                       errp)) {
-        return false;
+        return NULL;
     }
     /* No device on the crossbar's heads; an IX IO9 is on an outer PIC. */
     qemu_log_mask(LOG_UNIMP, "%s: PIC enclosure '%s' crossbar fits no "
                   "on-board device\n", t->name, record->id);
-    s->enclosure_pic = pic;
-    return true;
+    return pic;
 }
 
 /*
@@ -3872,10 +3863,11 @@ static bool sgi_machine_create_enclosure_xbridges(SGIMachineState *s,
             continue;
         }
         if (record->kind == SGI_MODEL_CROSSBAR_KIND_PIC) {
-            if (!sgi_machine_create_pic_crossbar(s, t, record, node, errp)) {
+            s->enclosure_xbridges[i] =
+                sgi_machine_create_pic_crossbar(s, t, record, node, errp);
+            if (!s->enclosure_xbridges[i]) {
                 return false;
             }
-            s->enclosure_xbridges[i] = s->enclosure_pic;
             continue;
         }
         /*
@@ -4110,9 +4102,14 @@ static bool sgi_machine_build_board_cables(SGIMachineState *s,
         }
     }
 
-    /* The middle PIC realized with its node; its heads' INTx wire now. */
-    if (s->enclosure_pic) {
-        sgi_machine_wire_enclosure_pic_intx(SGI_PIC(s->enclosure_pic));
+    /* A middle PIC realized with its node; its heads' INTx wire now. */
+    i = 0;
+    for (const SGIModelCrossbarList *e = t->crossbars; e; e = e->next, i++) {
+        if (e->value->kind == SGI_MODEL_CROSSBAR_KIND_PIC &&
+            s->enclosure_xbridges[i]) {
+            sgi_machine_wire_enclosure_pic_intx(
+                SGI_PIC(s->enclosure_xbridges[i]));
+        }
     }
     boards = sgi_model_io_board_array(t->io_boards, &board_count);
     attachments = sgi_model_xio_attachment_array(t->xio_attachments,
@@ -6321,7 +6318,7 @@ static bool sgi_machine_build_ibrick_l1s(SGIMachineState *s,
     g_autofree const SGIModelCrossbar **crossbars = NULL;
     g_autofree const SGIModelIoBoard **boards = NULL;
     size_t module_count, crossbar_count, board_count;
-    unsigned int index = 0, ibrick_count = 0;
+    unsigned int index = 0, ibrick_count = 0, nbrick_count = 0;
 
     modules = sgi_model_module_array(t->modules, &module_count);
     crossbars = sgi_model_crossbar_array(t->crossbars, &crossbar_count);
@@ -6333,7 +6330,8 @@ static bool sgi_machine_build_ibrick_l1s(SGIMachineState *s,
     for (unsigned int i = 0; s->l1_config &&
          i < QAPI_LIST_LENGTH(t->controllers); i++) {
         ibrick_count += s->l1_config[i].has_profile &&
-            s->l1_config[i].profile == SGI_MODEL_L1_PROFILE_IBRICK;
+            (s->l1_config[i].profile == SGI_MODEL_L1_PROFILE_IBRICK ||
+             s->l1_config[i].profile == SGI_MODEL_L1_PROFILE_IXBRICK);
     }
     for (const SGIModelControllerList *entry = t->controllers; entry;
          entry = entry->next, index++) {
@@ -6447,13 +6445,14 @@ static bool sgi_machine_build_ibrick_l1s(SGIMachineState *s,
         /*
          * A V-brick's power and logic boards take the I-brick's serial
          * letters, so its module index keeps the two bricks' serials apart.
-         * That holds only while the index is nonzero: the I-brick and
-         * N-brick L1s keep index 0 with the same letters.
+         * That holds only while the index is nonzero: the I-brick and the
+         * first brick without base I/O keep index 0 with the same letters.
          */
-        if (vbrick || ixbrick || (!nbrick && ibrick_count > 1)) {
+        if (vbrick || ixbrick || (nbrick ? nbrick_count++ :
+                                  ibrick_count > 1)) {
             /*
-             * With several I-bricks the stock PROM would name every node
-             * by one shared base I/O identity and merge their hubs, so
+             * With several I- or IX-bricks the stock PROM would name every
+             * node by one shared base I/O identity and merge their hubs, so
              * each takes its module's index.
              */
             qdev_prop_set_uint8(l1, "identity-index", controller->module_index);
