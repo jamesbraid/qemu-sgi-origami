@@ -1803,6 +1803,15 @@ static void register_page(void)
     qtest_quit(qts);
 }
 
+/* No window queues a store: nothing would order it before a RAM doorbell. */
+static void no_coalescing(void)
+{
+    QTestState *qts = start("");
+
+    g_assert_cmpuint(ram_stat(qts, "coalesced"), ==, 0);
+    qtest_quit(qts);
+}
+
 /*
  * Rung tail first, a node keeps its bit; the head's doorbell consumes all
  * three in order.
@@ -2364,6 +2373,7 @@ int main(int argc, char **argv)
     qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/migration",
                         gpu_migration, run_gpu_back);
     add_ram("register-page", register_page);
+    add_ram("no-coalescing", no_coalescing);
     add_ram("tail-first", ram_tail_first);
     add_ram("stopped-engine", ram_stopped_engine);
     add_ram("tiles", ram_tiles);

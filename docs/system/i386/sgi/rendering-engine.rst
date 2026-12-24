@@ -1866,7 +1866,9 @@ the doorbells set, the doorbells the processor took (fewer when they
 coalesced), the writes that waited for a full ring, and the times the
 processor parked; then the doorbell stores that reached the device
 (``trapped``), the tile maps, and the register reads that reached the device
-(``reg-reads``, none while the page serves them). The test-only string
+(``reg-reads``, none while the page serves them), and how many windows
+queue the CPU's stores (``coalesced``, none: a store reaches the engine as it
+is made). The test-only string
 property ``x-settle`` waits until the processor has done everything queued and reads ``idle``,
 ``faulted`` or ``busy``; the qtests use it because a register read does not
 wait.

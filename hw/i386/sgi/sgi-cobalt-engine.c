@@ -223,17 +223,13 @@ static void cobalt_pump(SGICobaltEngineState *s)
 
 /*
  * The processor's bottom half and the poll timer. A look, like a write, may
- * not reach the engine's own window. The pool sync waits for the guard to
- * clear: its memory transaction flushes the coalesced stores.
+ * not reach the engine's own window.
  */
 static void cobalt_main_pump(void *opaque)
 {
     SGICobaltEngineState *s = opaque;
     MemReentrancyGuard *guard = &DEVICE(s)->mem_reentrancy_guard;
 
-    /* The flush replays window stores, which an engaged guard would drop. */
-    assert(!guard->engaged_in_io);
-    qemu_flush_coalesced_mmio_buffer();
     guard->engaged_in_io = true;
     cobalt_pump_events(s);
     guard->engaged_in_io = false;
@@ -478,15 +474,22 @@ static char *cobalt_get_settle(Object *obj, Error **errp)
 static char *cobalt_get_window_stats(Object *obj, Error **errp)
 {
     SGICobaltEngineState *s = SGI_COBALT_ENGINE(obj);
+    MemoryRegion *mrs[] = { &s->regs, &s->pool, &s->front, &s->overlay,
+                            &s->overlay_back, &s->pool_flush };
     uint64_t q[4] = {};
+    unsigned coalesced = 0;
 
     sgi_cobalt_fifo_stats(s->engine, q);
+    for (unsigned i = 0; i < ARRAY_SIZE(mrs); i++) {
+        coalesced += !QTAILQ_EMPTY(&mrs[i]->coalesced) ||
+                     mrs[i]->flush_coalesced_mmio;
+    }
     return g_strdup_printf("bells=%" PRIu64 " taken=%" PRIu64
                            " full-waits=%" PRIu64 " parks=%" PRIu64
                            " trapped=%" PRIu64 " tile-maps=%" PRIu64
-                           " reg-reads=%" PRIu64,
+                           " reg-reads=%" PRIu64 " coalesced=%u",
                            q[0], q[1], q[2], q[3], s->trapped, s->tile_maps,
-                           s->reg_reads);
+                           s->reg_reads, coalesced);
 }
 
 static DShmCompose cobalt_display_compose(void *opaque, const uint32_t *plane,
@@ -605,18 +608,6 @@ static void cobalt_instance_init(Object *obj)
                        "sgi-cobalt-engine.overlay-back", &cobalt_window_ops);
     cobalt_window_init(s, &s->pool_flush, 4, 0,
                        "sgi-cobalt-engine.pool-flush", &cobalt_flush_ops);
-    /*
-     * KVM queues the CPU's window stores. A register, pool-flush or window
-     * read, the pump and the scan-out flush the queue; plain RAM reads do not.
-     */
-    memory_region_set_flush_coalesced(&s->regs);
-    memory_region_set_flush_coalesced(&s->pool_flush);
-    memory_region_add_coalescing(&s->pool, 0, SGI_COBALT_ENGINE_APERTURE_SIZE);
-    memory_region_add_coalescing(&s->front, 0, SGI_COBALT_ENGINE_APERTURE_SIZE);
-    memory_region_add_coalescing(&s->overlay, 0,
-                                 SGI_COBALT_ENGINE_APERTURE_SIZE);
-    memory_region_add_coalescing(&s->overlay_back, 0,
-                                 SGI_COBALT_ENGINE_APERTURE_SIZE);
     sysbus_init_irq(sbd, &s->irq);
     qdev_init_gpio_out_named(DEVICE(obj), &s->regs_written, "regs-written", 1);
     object_property_add_str(obj, "x-gpu-stats", cobalt_get_gpu_stats, NULL);
@@ -643,7 +634,6 @@ static void cobalt_vm_state(void *opaque, bool running, RunState state)
     if (!s->engine) {
         return;
     }
-    qemu_flush_coalesced_mmio_buffer();
     if (running) {
         iris_engine_resume(s->engine);
         /* A fault while paused or kept by a reset found no machine to stop. */
@@ -834,10 +824,7 @@ static void cobalt_realize(DeviceState *dev, Error **errp)
         .opaque = s,
     };
     sgi_engine_host_init(&host, &s->host);
-    /*
-     * Unguarded: the pump flushes the coalesced ring, which a guarded
-     * bottom half would replay with the guard engaged.
-     */
+    /* Unguarded: the pump engages the guard itself. */
     s->bh = qemu_bh_new(cobalt_main_pump, s);
     s->poll_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, cobalt_main_pump, s);
     if (s->gpu == COBALT_GPU_GPU) {
@@ -914,7 +901,6 @@ static void cobalt_reset_hold(Object *obj, ResetType type)
     if (!s->engine) {
         return;
     }
-    qemu_flush_coalesced_mmio_buffer();
     if (!sgi_engine_quiesce(s->engine, COBALT_QUIESCE_NS, &err)) {
         error_report_err(err);
     }
