@@ -52,13 +52,10 @@ There is no ready-made launch recipe for this machine yet, so start it
 directly. With the PROM image ``ip12prom.bin``, the console on the terminal::
 
     qemu-system-mips64 -M indigo -cpu R3000A -bios ip12prom.bin \
-        -icount shift=5,align=on,sleep=on -rtc clock=vm \
         -display none -serial stdio -monitor none
 
-The PROM times its speed loop against instruction counting, so the launch
-passes ``-icount shift=5,align=on,sleep=on``, the catalogue's default, which
-holds the guest's time to the wall clock; without counting it stops at a
-division by zero (:ref:`sgi-ip12-clock`). The catalogue lists the board's two
+The guest's time follows the wall clock, so no ``-icount`` is needed
+(:ref:`sgi-ip12-clock`). The catalogue lists the board's two
 serial connectors as lines: ``serial-1``, the console, and ``serial-2``, a
 second port. The first ``-serial`` backs the console, and with ``-serial none``
 the PROM prints nowhere.
@@ -97,5 +94,4 @@ reads a CD-ROM only with 512-byte blocks::
 For example, with an Express board::
 
     qemu-system-mips64 -M indigo -cpu R3000A -bios ip12prom.bin \
-        -icount shift=5,align=on,sleep=on -rtc clock=vm \
         -device sgi-gr2,product=xs24 -display none -serial stdio -monitor none

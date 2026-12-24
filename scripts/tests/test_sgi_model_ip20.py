@@ -40,9 +40,8 @@ class IP20CatalogueTests(unittest.TestCase):
         self.assertEqual(offering["machine-options"], "indigo")
         self.assertEqual(offering["default-cpu-model"], "R4000")
         self.assertEqual(offering["clock"], {
-            "default-icount-shift": 5, "default-icount-sleep": True,
-            "icount-shifts": [5], "icount-off": True, "default-rtc": "vm",
-            "rtc": ["vm"], "vm-needs-icount": False})
+            "icount-shifts": [], "icount-off": True, "default-rtc": "host",
+            "rtc": ["host", "vm"], "vm-needs-icount": False})
         self.assertEqual(offering["memory-per-node-mib"],
                          {"default": 32, "accepted": [4, 8, 16, 32, 64, 128]})
         self.assertEqual(offering["firmware"], {
