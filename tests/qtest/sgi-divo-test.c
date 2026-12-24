@@ -1683,7 +1683,7 @@ static void test_capture_refused_64(void *obj, void *data,
  * YCbCr picture converted back by the inverse of the playout matrix, which is
  * solved here from the forward matrix rather than copied from the model.
  */
-static void expect_rgb_row(uint8_t *row, unsigned width, unsigned k)
+static void rgb_from_ycc(uint8_t *px, int y, int cb, int cr)
 {
     static const double fwd[3][3] = {
         { 65.481, 128.553, 24.966 },
@@ -1691,6 +1691,7 @@ static void expect_rgb_row(uint8_t *row, unsigned width, unsigned k)
         { 112.0, -93.786, -18.214 },
     };
     double det = 0, inv[3][3];
+    double v[3] = { y - 16, cb - 128, cr - 128 };
 
     for (int i = 0; i < 3; i++) {
         det += fwd[0][i] * (fwd[1][(i + 1) % 3] * fwd[2][(i + 2) % 3] -
@@ -1704,17 +1705,19 @@ static void expect_rgb_row(uint8_t *row, unsigned width, unsigned k)
                          fwd[(i + 2) % 3][(j + 1) % 3]) / det;
         }
     }
+    for (int c = 0; c < 3; c++) {
+        double d = 255 * (inv[c][0] * v[0] + inv[c][1] * v[1] +
+                          inv[c][2] * v[2]);
+
+        px[c] = d < 0 ? 0 : d > 255 ? 255 : lround(d);
+    }
+}
+
+static void expect_rgb_row(uint8_t *row, unsigned width, unsigned k)
+{
     for (unsigned x = 0; x < width; x++) {
-        double v[3] = { (int)sample('a', x, k, 0) - 16,
-                        (int)sample('b', x, k, 0) - 128,
-                        (int)sample('r', x, k, 0) - 128 };
-
-        for (int c = 0; c < 3; c++) {
-            double d = 255 * (inv[c][0] * v[0] + inv[c][1] * v[1] +
-                              inv[c][2] * v[2]);
-
-            row[x * 3 + c] = d < 0 ? 0 : d > 255 ? 255 : lround(d);
-        }
+        rgb_from_ycc(row + x * 3, sample('a', x, k, 0), sample('b', x, k, 0),
+                     sample('r', x, k, 0));
     }
 }
 
@@ -1908,6 +1911,285 @@ static void test_capture_migrate(void *obj, void *data, QGuestAllocator *alloc)
 }
 
 /*
+ * A linked source supplies the picture. The fixture is three 720 by 486
+ * frames of 4:2:2 with a different pattern in each, written by the test.
+ */
+#define SRC_W               720
+#define SRC_H               486
+#define SRC_FRAMES          3
+/* Past a tick's reply delay, short of the next tick. */
+#define MARGIN_NS           1000000
+
+static unsigned src_luma(unsigned n, unsigned x, unsigned r)
+{
+    return 16 + (x * 3 + r * 5 + n * 50) % 200;
+}
+
+static unsigned src_cb(unsigned n, unsigned x, unsigned r)
+{
+    return 16 + (x / 2 * 7 + r * 2 + n * 30) % 200;
+}
+
+static unsigned src_cr(unsigned n, unsigned x, unsigned r)
+{
+    return 16 + (x / 2 * 11 + r * 3 + n * 70) % 200;
+}
+
+static void write_source(const char *path)
+{
+    GString *file = g_string_new("YUV4MPEG2 W720 H486 F30000:1001 Ip C422\n");
+
+    for (unsigned n = 0; n < SRC_FRAMES; n++) {
+        g_string_append(file, "FRAME\n");
+        for (unsigned r = 0; r < SRC_H; r++) {
+            for (unsigned x = 0; x < SRC_W; x++) {
+                g_string_append_c(file, src_luma(n, x, r));
+            }
+        }
+        for (unsigned r = 0; r < SRC_H; r++) {
+            for (unsigned x = 0; x < SRC_W; x += 2) {
+                g_string_append_c(file, src_cb(n, x, r));
+            }
+        }
+        for (unsigned r = 0; r < SRC_H; r++) {
+            for (unsigned x = 0; x < SRC_W; x += 2) {
+                g_string_append_c(file, src_cr(n, x, r));
+            }
+        }
+    }
+    g_assert_true(g_file_set_contents(path, file->str, file->len, NULL));
+    g_string_free(file, true);
+}
+
+/* Row r of frame n as R242_8 (Cb, Y, Cr, Y), or as 444_8 (R, G, B). */
+static void src_row(uint8_t *row, bool rgb, unsigned n, unsigned r)
+{
+    for (unsigned x = 0; x < SRC_W; x += 2) {
+        if (rgb) {
+            for (unsigned k = 0; k < 2; k++) {
+                rgb_from_ycc(row + (x + k) * 3, src_luma(n, x + k, r),
+                             src_cb(n, x, r), src_cr(n, x, r));
+            }
+        } else {
+            row[x * 2] = src_cb(n, x, r);
+            row[x * 2 + 1] = src_luma(n, x, r);
+            row[x * 2 + 2] = src_cr(n, x, r);
+            row[x * 2 + 3] = src_luma(n, x + 1, r);
+        }
+    }
+}
+
+/* A frame buffer's worth of the source, then a stop once it is queued. */
+static void test_source_frames(void *obj, void *data, QGuestAllocator *alloc)
+{
+    Divo t;
+    const unsigned row = 1440, bytes = SRC_H * row, pages = NTSC_PAGES;
+    g_autofree uint8_t *got = g_malloc(bytes);
+    g_autofree uint8_t *want = g_malloc(row);
+    uint64_t d[2], buf[2];
+
+    divo_open(&t, obj, alloc);
+    capture_setup(&t, 0, 0, 720, 243, 360, 1);
+    d[0] = make_capture_buffer(&t, pages, &buf[0]);
+    d[1] = make_capture_buffer(&t, pages, &buf[1]);
+    capture_start(&t);
+    capture_queue(&t, 0, pages, d[0]);
+    capture_queue(&t, 1, pages, d[1]);
+    qtest_clock_step(t.qts, 2 * NTSC_FRAME_NS + MARGIN_NS);
+    g_assert_cmpuint(count_packets(&t, PKT_DMA_DONE), ==, 2);
+    for (unsigned b = 0; b < 2; b++) {
+        read_buffer(&t, buf[b], got, bytes);
+        for (unsigned r = 0; r < SRC_H; r++) {
+            src_row(want, false, b, r);
+            g_assert_cmpmem(got + r * row, row, want, row);
+        }
+    }
+
+    /* The third frame is the file's last; a fourth has no source. */
+    d[0] = make_capture_buffer(&t, pages, &buf[0]);
+    capture_queue(&t, 0, pages, d[0]);
+    qtest_clock_step(t.qts, NTSC_FRAME_NS);
+    g_assert_cmpuint(count_packets(&t, PKT_DMA_DONE), ==, 3);
+    read_buffer(&t, buf[0], got, bytes);
+    src_row(want, false, 2, SRC_H - 1);
+    g_assert_cmpmem(got + (SRC_H - 1) * row, row, want, row);
+    d[1] = make_capture_buffer(&t, pages, &buf[1]);
+    capture_queue(&t, 1, pages, d[1]);
+    qtest_clock_step(t.qts, NTSC_FRAME_NS);
+    g_assert_cmpuint(count_packets(&t, PKT_CAPTURE_FAILED), ==, 1);
+    read_buffer(&t, buf[1], got, 1);
+    g_assert_cmphex(got[0], ==, SENTINEL);
+
+    /* A new stream starts at the file's first frame again. */
+    mb_send(&t, 12, ctl_word(CTL_DMA, 0));
+    qtest_clock_step(t.qts, 2 * NTSC_FRAME_NS + MARGIN_NS);
+    capture_start(&t);
+    d[0] = make_capture_buffer(&t, pages, &buf[0]);
+    capture_queue(&t, 0, pages, d[0]);
+    qtest_clock_step(t.qts, NTSC_FRAME_NS);
+    read_buffer(&t, buf[0], got, bytes);
+    src_row(want, false, 0, 100);
+    g_assert_cmpmem(got + 100 * row, row, want, row);
+}
+
+/*
+ * A field takes every other row of the frame, the rows the page's rule gives
+ * its count, and the two fields of a pair share one frame.
+ */
+static void test_source_fields(void *obj, void *data, QGuestAllocator *alloc)
+{
+    Divo t;
+    const unsigned row = 1440, bytes = 243 * row, pages = 22;
+    /* 525-line video with dominance 0: the first field takes the odd rows. */
+    const bool first_odd = true;
+    g_autofree uint8_t *got = g_malloc(bytes);
+    g_autofree uint8_t *want = g_malloc(row);
+    uint64_t d[2], buf[2];
+
+    divo_open(&t, obj, alloc);
+    capture_setup(&t, 0, 0, 720, 243, 360, 4);
+    d[0] = make_capture_buffer(&t, pages, &buf[0]);
+    d[1] = make_capture_buffer(&t, pages, &buf[1]);
+    capture_start(&t);
+    capture_queue(&t, 0, pages, d[0]);
+    capture_queue(&t, 1, pages, d[1]);
+    qtest_clock_step(t.qts, NTSC_FRAME_NS);
+    g_assert_cmpuint(count_packets(&t, PKT_DMA_DONE), ==, 2);
+    for (unsigned b = 0; b < 2; b++) {
+        bool odd = first_odd ^ b;
+
+        read_buffer(&t, buf[b], got, bytes);
+        for (unsigned k = 0; k < 243; k++) {
+            src_row(want, false, 0, 2 * k + odd);
+            g_assert_cmpmem(got + k * row, row, want, row);
+        }
+    }
+    /* The next pair is the file's second frame. */
+    d[0] = make_capture_buffer(&t, pages, &buf[0]);
+    capture_queue(&t, 0, pages, d[0]);
+    qtest_clock_step(t.qts, NTSC_FRAME_NS / 2);
+    read_buffer(&t, buf[0], got, bytes);
+    src_row(want, false, 1, 2 * 242 + first_odd);
+    g_assert_cmpmem(got + 242 * row, row, want, row);
+}
+
+/*
+ * A migration between the two fields of a pair keeps the source's place: the
+ * second field is still the first one's frame, not the next.
+ */
+static void test_source_migrate(void *obj, void *data, QGuestAllocator *alloc)
+{
+    Divo t, d;
+    const unsigned row = 1440, bytes = 243 * row, pages = 22;
+    g_autofree char *dir = g_dir_make_tmp("sgi-divo-mig-XXXXXX", NULL);
+    g_autofree char *sock = g_build_filename(dir, "migration.sock", NULL);
+    g_autofree char *uri = g_strdup_printf("unix:%s", sock);
+    g_autofree char *indir = g_path_get_dirname(sink_path);
+    g_autofree char *in = g_build_filename(indir, "in.y4m", NULL);
+    g_autofree char *args = g_strdup_printf(
+        "-M none %s -device sgi-xio-test-target,id=hub-ram,size=16M "
+        "-device sgi-xio-test-target,id=hub-ram-high,size=16M "
+        "-device sgi-video-file-sink,id=rec,path=%s/dest.y4m "
+        "-device sgi-video-file-source,id=src,path=%s,lockstep=on "
+        "-device sgi-divo-linc,addr=02.0,out-sink=rec,pipe=0,in-source=src "
+        "-incoming defer", QPCI_SGI_BRIDGE_HEAD, dir, in);
+    g_autofree uint8_t *got = g_malloc(bytes);
+    g_autofree uint8_t *want = g_malloc(row);
+    QTestState *to;
+    uint64_t d0, d1, b0, b1;
+    int64_t now;
+
+    divo_open(&t, obj, alloc);
+    capture_setup(&t, 0, 0, 720, 243, 360, 4);
+    d0 = make_capture_buffer(&t, pages, &b0);
+    d1 = make_capture_buffer(&t, pages, &b1);
+    capture_start(&t);
+    capture_queue(&t, 0, pages, d0);
+    capture_queue(&t, 1, pages, d1);
+    /* The first field is in its buffer; the second is due. */
+    qtest_clock_step(t.qts, NTSC_FRAME_NS / 2 + MARGIN_NS);
+    read_buffer(&t, b0, got, 1);
+    g_assert_cmphex(got[0], !=, SENTINEL);
+
+    now = qtest_clock_step(t.qts, 1);
+    to = qtest_init(args);
+    qtest_qmp_assert_success(to,
+        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    sgi_migrate_stopped(t.qts, uri);
+    sgi_migrate_resume(to);
+    qtest_sysbus_mmio_map(to, "/machine/peripheral/hub-ram", 0,
+                          HUB_ALIAS(TRANSFER_RAM));
+    qtest_sysbus_mmio_map(to, "/machine/peripheral/hub-ram-high", 0,
+                          HUB_ALIAS(HIGH_RAM));
+    d = t;
+    d.qts = to;
+    qtest_clock_step(to, now + NTSC_FRAME_NS / 2);
+    read_buffer(&d, b1, got, bytes);
+    for (unsigned k = 0; k < 243; k++) {
+        /* Dominance 0, 525 lines: the second field takes the even rows. */
+        src_row(want, false, 0, 2 * k);
+        g_assert_cmpmem(got + k * row, row, want, row);
+    }
+    qtest_quit(to);
+    qtest_qmp_assert_success(t.qts, "{'execute':'cont'}");
+    g_remove(sock);
+    g_rmdir(dir);
+}
+
+/* 24 bits a pixel is the source's colour, converted as the ramp's is. */
+static void test_source_444_8(void *obj, void *data, QGuestAllocator *alloc)
+{
+    Divo t;
+    const unsigned row = 540 * 4, bytes = SRC_H * row;
+    const unsigned pages = (bytes + PAGE - 1) / PAGE;
+    g_autofree uint8_t *got = g_malloc(bytes);
+    g_autofree uint8_t *want = g_malloc(row);
+    uint64_t desc, buf;
+
+    divo_open(&t, obj, alloc);
+    capture_setup(&t, 0, 0, 720, 243, 540, 1);
+    desc = make_capture_buffer(&t, pages, &buf);
+    capture_start(&t);
+    capture_queue(&t, 0, pages, desc);
+    mb_send(&t, 12, ctl_word(CTL_DMA, 0));
+    qtest_clock_step(t.qts, NTSC_FRAME_NS);
+    g_assert_cmpuint(count_packets(&t, PKT_DMA_DONE), ==, 1);
+    read_buffer(&t, buf, got, bytes);
+    for (unsigned r = 0; r < SRC_H; r++) {
+        src_row(want, true, 0, r);
+        for (unsigned i = 0; i < 720 * 3; i++) {
+            g_assert_cmpint(abs(got[r * row + i] - want[i]), <=, 1);
+        }
+    }
+}
+
+/* A source of another raster than the capture asks for fails the capture. */
+static void test_source_raster(void *obj, void *data, QGuestAllocator *alloc)
+{
+    Divo t;
+    g_autofree char *path = NULL, *text = NULL;
+    uint64_t desc, buf;
+    uint8_t byte;
+
+    divo_open(&t, obj, alloc);
+    path = log_start(&t, "source-raster.log");
+    capture_setup(&t, 1, 0, 720, 288, 360, 1);
+    desc = make_capture_buffer(&t, PAL_PAGES, &buf);
+    capture_start(&t);
+    capture_queue(&t, 0, PAL_PAGES, desc);
+    mb_send(&t, 12, ctl_word(CTL_DMA, 0));
+    qtest_clock_step(t.qts, PAL_FRAME_NS);
+    g_assert_cmpuint(count_packets(&t, PKT_CAPTURE_FAILED), ==, 1);
+    g_assert_cmpuint(count_packets(&t, PKT_DMA_DONE), ==, 0);
+    read_buffer(&t, buf, &byte, 1);
+    g_assert_cmphex(byte, ==, SENTINEL);
+    text = log_read(path);
+    g_assert_nonnull(strstr(text, "the in-source is 720 by 486, not the "
+                                  "720 by 576"));
+    unlink(path);
+}
+
+/*
  * Without a capture-type word the input pipe's reset value, 4, captures one
  * field (the field's bytes in word 6); the output pipe's, 1, wants a frame
  * and does not play a field.
@@ -1959,12 +2241,16 @@ static void divo_register_nodes(void)
 {
     g_autofree char *dir = g_dir_make_tmp("sgi-divo-XXXXXX", NULL);
     g_autofree char *before = NULL;
+    g_autofree char *src_path = NULL;
     /* The playout tests sit on pipe 1; pipe 0 is the input pipe. */
     QOSGraphEdgeOptions opts = {
         .extra_device_opts = "addr=02.0,out-sink=rec,pipe=1",
     };
     QOSGraphEdgeOptions in_opts = {
         .extra_device_opts = "addr=02.0,out-sink=rec,pipe=0",
+    };
+    QOSGraphEdgeOptions src_opts = {
+        .extra_device_opts = "addr=02.0,out-sink=rec,pipe=0,in-source=src",
     };
 
     g_assert(dir);
@@ -1975,11 +2261,19 @@ static void divo_register_nodes(void)
                              "-device sgi-video-file-sink,id=rec,path=%s",
                              sink_path);
     opts.before_cmd_line = g_strdup(before);
+    src_path = g_build_filename(dir, "in.y4m", NULL);
+    write_source(src_path);
+    /* lockstep, so a frame is always there when the board asks for one. */
+    src_opts.before_cmd_line = g_strdup_printf(
+        "%s -device sgi-video-file-source,id=src,path=%s,lockstep=on",
+        before, src_path);
     in_opts.before_cmd_line = g_steal_pointer(&before);
 
     add_qpci_address(&opts,
                      &(QPCIAddress) { .devfn = QPCI_DEVFN(LINC_SLOT, 0) });
     add_qpci_address(&in_opts,
+                     &(QPCIAddress) { .devfn = QPCI_DEVFN(LINC_SLOT, 0) });
+    add_qpci_address(&src_opts,
                      &(QPCIAddress) { .devfn = QPCI_DEVFN(LINC_SLOT, 0) });
 
     qos_node_create_driver("sgi-divo-linc", divo_create);
@@ -1989,6 +2283,10 @@ static void divo_register_nodes(void)
                                  divo_create);
     qos_node_consumes("sgi-divo-linc-in", "sgi-pci-bus", &in_opts);
     qos_node_produces("sgi-divo-linc-in", "pci-device");
+    qos_node_create_driver_named("sgi-divo-linc-src", "sgi-divo-linc",
+                                 divo_create);
+    qos_node_consumes("sgi-divo-linc-src", "sgi-pci-bus", &src_opts);
+    qos_node_produces("sgi-divo-linc-src", "pci-device");
 
     qos_add_test("identity", "sgi-divo-linc", test_identity, NULL);
     qos_add_test("config", "sgi-divo-linc", test_config, NULL);
@@ -2088,6 +2386,15 @@ static void divo_register_nodes(void)
                  test_capture_refused_dominance, NULL);
     qos_add_test("capture-stop", "sgi-divo-linc-in", test_capture_stop, NULL);
     qos_add_test("capture-migrate", "sgi-divo-linc-in", test_capture_migrate,
+                 NULL);
+    qos_add_test("source-frames", "sgi-divo-linc-src", test_source_frames,
+                 NULL);
+    qos_add_test("source-fields", "sgi-divo-linc-src", test_source_fields,
+                 NULL);
+    qos_add_test("source-migrate", "sgi-divo-linc-src", test_source_migrate,
+                 NULL);
+    qos_add_test("source-444-8", "sgi-divo-linc-src", test_source_444_8, NULL);
+    qos_add_test("source-raster", "sgi-divo-linc-src", test_source_raster,
                  NULL);
     qos_add_test("straps-output", "sgi-divo-linc", test_straps_output, NULL);
     qos_add_test("straps-input", "sgi-divo-linc-in", test_straps_input, NULL);

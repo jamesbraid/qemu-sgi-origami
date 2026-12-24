@@ -93,6 +93,8 @@ struct SGIPciExpansionState {
     char *divo_product;
     /* The DIVO board's video outputs, one per pipe, handed to its LINCs. */
     Object *divo_out_sink[2];
+    /* The DIVO board's video input, which only pipe 0 reads. */
+    Object *divo_in_source;
 
     SGIBridgeState *bridge;
     Notifier machine_done;
@@ -540,6 +542,10 @@ static bool divo_board_build_widget(SGIXioBoardState *board, Error **errp)
             object_property_set_link(OBJECT(linc), "out-sink",
                                      s->divo_out_sink[pipe], &error_abort);
         }
+        if (pipe == 0 && s->divo_in_source) {
+            object_property_set_link(OBJECT(linc), "in-source",
+                                     s->divo_in_source, &error_abort);
+        }
         if (!pci_realize_and_unref(linc, bus, errp)) {
             return false;
         }
@@ -557,6 +563,8 @@ static const Property divo_board_properties[] = {
                      TYPE_SGI_VIDEO_SINK, Object *),
     DEFINE_PROP_LINK("out-sink1", SGIPciExpansionState, divo_out_sink[1],
                      TYPE_SGI_VIDEO_SINK, Object *),
+    DEFINE_PROP_LINK("in-source", SGIPciExpansionState, divo_in_source,
+                     TYPE_SGI_VIDEO_SOURCE, Object *),
 };
 
 static void divo_board_class_init(ObjectClass *oc, const void *data)
