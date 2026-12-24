@@ -175,6 +175,11 @@ static const char *unmodelled_name(hwaddr addr)
     return "window region";
 }
 
+/*
+ * A register is the byte at the first address of its word, which this
+ * little-endian device sees as bits 7:0: with the window's swap bit set the
+ * Bridge keeps bytes in address order and a store of value << 24 puts it there.
+ */
 static uint64_t usp_read(void *opaque, hwaddr addr, unsigned size)
 {
     SonicUSPState *s = opaque;
@@ -184,20 +189,20 @@ static uint64_t usp_read(void *opaque, hwaddr addr, unsigned size)
         hwaddr off = addr - DSP_BASE;
 
         return (uint32_t)sonic_usp_dsp_host_read(&s->dsp[off / DSP_STRIDE],
-                                                (off % DSP_STRIDE) / 4) << 24;
+                                                (off % DSP_STRIDE) / 4);
     }
 
     if (addr >= SCSI_BASE && addr < SCSI_BASE + SCSI_SIZE &&
         scsi_reg_known((addr - SCSI_BASE) / 4)) {
-        return (uint32_t)esp_reg_read(&s->esp, (addr - SCSI_BASE) / 4) << 24;
+        return (uint32_t)esp_reg_read(&s->esp, (addr - SCSI_BASE) / 4);
     }
     if (addr >= CSR_BASE && addr < CSR_BASE + CSR_SIZE) {
         if (csr_stored(csr)) {
-            return (uint32_t)s->csr[csr / 4] << 24;
+            return (uint32_t)s->csr[csr / 4];
         }
         /* The other bits are unknown and read zero. */
         if (csr == CSR_INT_STATUS) {
-            return s->scsi_irq ? (uint32_t)INT_SCSI << 24 : 0;
+            return s->scsi_irq ? (uint32_t)INT_SCSI : 0;
         }
     }
     log_unimp(unmodelled_name(addr), addr, false);
@@ -212,37 +217,37 @@ static void usp_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
     if (in_dsp_ports(addr)) {
         hwaddr off = addr - DSP_BASE;
 
-        if (val & 0x00ffffff) {
-            log_unimp("bits 23:0 of a DSP host port register", addr, true);
+        if (val & 0xffffff00) {
+            log_unimp("bits 31:8 of a DSP host port register", addr, true);
         }
         sonic_usp_dsp_host_write(&s->dsp[off / DSP_STRIDE],
-                                 (off % DSP_STRIDE) / 4, val >> 24);
+                                 (off % DSP_STRIDE) / 4, val & 0xff);
         return;
     }
     if (addr >= SCSI_BASE && addr < SCSI_BASE + SCSI_SIZE &&
         scsi_reg_known((addr - SCSI_BASE) / 4)) {
         unsigned int reg = (addr - SCSI_BASE) / 4;
 
-        if (val & 0x00ffffff) {
-            log_unimp("bits 23:0 of a SCSI controller register", addr, true);
+        if (val & 0xffffff00) {
+            log_unimp("bits 31:8 of a SCSI controller register", addr, true);
         }
-        if (reg == ESP_CMD && ((val >> 24) & CMD_DMA)) {
+        if (reg == ESP_CMD && (val & CMD_DMA)) {
             log_unimp("SCSI DMA command, the data path to the DSPs", addr,
                       true);
         }
-        esp_reg_write(&s->esp, reg, val >> 24);
+        esp_reg_write(&s->esp, reg, val & 0xff);
         return;
     }
     if (addr >= CSR_BASE && addr < CSR_BASE + CSR_SIZE) {
         if (csr_stored(csr)) {
             uint8_t old = s->csr[csr / 4];
 
-            if (val & 0x00ffffff) {
-                log_unimp("bits 23:0 of a control block register", addr, true);
+            if (val & 0xffffff00) {
+                log_unimp("bits 31:8 of a control block register", addr, true);
             }
-            s->csr[csr / 4] = val >> 24;
+            s->csr[csr / 4] = val & 0xff;
             if (csr == CSR_RESET) {
-                usp_reset_control(s, old, val >> 24);
+                usp_reset_control(s, old, val & 0xff);
             }
             if (csr == CSR_MISC) {
                 usp_update_irq(s);

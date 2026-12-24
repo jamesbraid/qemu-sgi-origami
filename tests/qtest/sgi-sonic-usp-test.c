@@ -147,12 +147,12 @@ static void wr(Board *b, uint64_t off, uint32_t val)
 
 static uint32_t sr(Board *b, unsigned int n)
 {
-    return rd(b, SCSI_REG(n)) >> 24;
+    return rd(b, SCSI_REG(n));
 }
 
 static void sw(Board *b, unsigned int n, uint32_t val)
 {
-    wr(b, SCSI_REG(n), val << 24);
+    wr(b, SCSI_REG(n), val);
 }
 
 /* Whether the emulator's log has said @needle. */
@@ -214,8 +214,8 @@ static void test_bars(void)
 }
 
 /*
- * Each control block register holds one byte in bits 31:24 and the bytes do
- * not alias. Bits 23:0 read zero, and a write to them is dropped.
+ * Each control block register holds one byte in bits 7:0 and the bytes do
+ * not alias. Bits 31:8 read zero, and a write to them is dropped.
  */
 static void test_control_block(void)
 {
@@ -231,19 +231,25 @@ static void test_control_block(void)
         g_assert_cmphex(rd(&b, regs[i]), ==, 0);
     }
     for (unsigned int i = 0; i < G_N_ELEMENTS(regs); i++) {
-        wr(&b, regs[i], (uint32_t)(0x10 + 0x11 * i) << 24);
+        wr(&b, regs[i], (uint32_t)(0x10 + 0x11 * i));
     }
     for (unsigned int i = 0; i < G_N_ELEMENTS(regs); i++) {
-        g_assert_cmphex(rd(&b, regs[i]), ==, (uint32_t)(0x10 + 0x11 * i) << 24);
+        g_assert_cmphex(rd(&b, regs[i]), ==, (uint32_t)(0x10 + 0x11 * i));
     }
     /* The driver's interrupt handler stores 32 bits of zero. */
     wr(&b, CSR_MISC, 0);
     g_assert_cmphex(rd(&b, CSR_MISC), ==, 0);
-    g_assert_cmphex(rd(&b, CSR_CLOCK), ==, 0x32000000);
-    /* A low-order bit in a write is dropped. */
-    wr(&b, CSR_MISC, 0x01ffffff);
-    g_assert_cmphex(rd(&b, CSR_MISC), ==, 0x01000000);
-    g_assert_true(logged(&b, "bits 23:0 of a control block register"));
+    g_assert_cmphex(rd(&b, CSR_CLOCK), ==, 0x32);
+    /* The bits above the register's byte are dropped. */
+    wr(&b, CSR_MISC, 0xffffff01);
+    g_assert_cmphex(rd(&b, CSR_MISC), ==, 0x01);
+    g_assert_true(logged(&b, "bits 31:8 of a control block register"));
+    /*
+     * The driver's interrupt handler stores the library's raw byte, so it
+     * lands in lane 3 and the register byte, lane 0, is written 0.
+     */
+    wr(&b, CSR_MISC, 0x01000000);
+    g_assert_cmphex(rd(&b, CSR_MISC), ==, 0);
     board_quit(&b);
 }
 
@@ -263,7 +269,7 @@ static void test_control_block_unmodelled(void)
 
     board_enable(&b);
     for (unsigned int i = 0; i < G_N_ELEMENTS(regs); i++) {
-        wr(&b, regs[i], 0xff000000);
+        wr(&b, regs[i], 0xff);
         g_assert_cmphex(rd(&b, regs[i]), ==, 0);
     }
     g_assert_true(logged(&b, "write to the read-only interrupt status"));
@@ -283,14 +289,14 @@ static void test_reset_control(void)
     Board b = board_start("", true);
 
     board_enable(&b);
-    wr(&b, CSR_RESET, 0x01000000);
+    wr(&b, CSR_RESET, 0x01);
     wr(&b, CSR_RESET, 0);
-    wr(&b, CSR_RESET, 0x04000000);
+    wr(&b, CSR_RESET, 0x04);
     g_assert_false(logged(&b, "reset control bit 1"));
-    wr(&b, CSR_RESET, 0x02000000);
+    wr(&b, CSR_RESET, 0x02);
     g_assert_true(logged(&b, "reset control bit 1"));
-    wr(&b, CSR_RESET, 0x07000000);
-    g_assert_cmphex(rd(&b, CSR_RESET), ==, 0x07000000);
+    wr(&b, CSR_RESET, 0x07);
+    g_assert_cmphex(rd(&b, CSR_RESET), ==, 0x07);
     board_quit(&b);
 }
 
@@ -310,15 +316,15 @@ static void test_unmodelled_window(void)
     board_enable(&b);
     for (unsigned int n = 0xa; n < 0x10; n++) {
         if (n == 0xa || n == 0xd || n == 0xf) {
-            wr(&b, SCSI_REG(n), 0x55000000);
+            wr(&b, SCSI_REG(n), 0x55);
             g_assert_cmphex(rd(&b, SCSI_REG(n)), ==, 0);
         }
     }
-    wr(&b, EPROM(0), 0xaa000000);
+    wr(&b, EPROM(0), 0xaa);
     g_assert_cmphex(rd(&b, EPROM(0)), ==, 0);
     g_assert_cmphex(rd(&b, EPROM(0x1000)), ==, 0);
     for (unsigned int i = 0; i < G_N_ELEMENTS(unknown); i++) {
-        wr(&b, unknown[i], 0x77000000);
+        wr(&b, unknown[i], 0x77);
         g_assert_cmphex(rd(&b, unknown[i]), ==, 0);
     }
     g_assert_true(logged(&b, "write of unmodelled SCSI controller register, "
@@ -341,10 +347,11 @@ static void test_narrow_access(void)
     Board b = board_start("", true);
 
     board_enable(&b);
-    wr(&b, CSR_MISC, 0x01000000);
+    wr(&b, CSR_MISC, 0x01);
+    qpci_io_writeb(b.dev, b.bar, CSR_MISC, 0);
     qpci_io_writeb(b.dev, b.bar, CSR_MISC + 3, 0);
     qpci_io_writew(b.dev, b.bar, CSR_MISC + 2, 0);
-    g_assert_cmphex(rd(&b, CSR_MISC), ==, 0x01000000);
+    g_assert_cmphex(rd(&b, CSR_MISC), ==, 0x01);
     /* The Bridge reports the refused cycle; the register never saw it. */
     g_assert_true(logged(&b, "in a base address register of sgi-sonic-usp, "
                          "whose model decodes nothing there"));
@@ -486,7 +493,7 @@ static void image_monitor(Image *i)
 
 static unsigned int isr(Board *b, unsigned int n)
 {
-    return rd(b, DSP_PORT(n) + DSP_ISR) >> 24;
+    return rd(b, DSP_PORT(n) + DSP_ISR);
 }
 
 static void settle(Board *b)
@@ -508,29 +515,29 @@ static bool wait_isr(Board *b, unsigned int n, unsigned int mask,
 
 static void reset_dsps(Board *b)
 {
-    wr(b, CSR_RESET, 0x01000000);
+    wr(b, CSR_RESET, 0x01);
     wr(b, CSR_RESET, 0);
 }
 
 static void put_word(Board *b, unsigned int n, uint32_t w)
 {
-    wr(b, DSP_PORT(n) + DSP_TXH, (w >> 16 & 0xff) << 24);
-    wr(b, DSP_PORT(n) + DSP_TXM, (w >> 8 & 0xff) << 24);
-    wr(b, DSP_PORT(n) + DSP_TXL, (w & 0xff) << 24);
+    wr(b, DSP_PORT(n) + DSP_TXH, (w >> 16 & 0xff));
+    wr(b, DSP_PORT(n) + DSP_TXM, (w >> 8 & 0xff));
+    wr(b, DSP_PORT(n) + DSP_TXL, (w & 0xff));
 }
 
 static uint32_t get_word(Board *b, unsigned int n)
 {
-    uint32_t w = rd(b, DSP_PORT(n) + DSP_TXH) >> 24 << 16;
+    uint32_t w = rd(b, DSP_PORT(n) + DSP_TXH) << 16;
 
-    w |= rd(b, DSP_PORT(n) + DSP_TXM) >> 24 << 8;
-    return w | rd(b, DSP_PORT(n) + DSP_TXL) >> 24;
+    w |= rd(b, DSP_PORT(n) + DSP_TXM) << 8;
+    return w | rd(b, DSP_PORT(n) + DSP_TXL);
 }
 
 /* The library's load: HF1, 512 words each sent after ISR reads 0x06, ICR 0. */
 static void dsp_load(Board *b, unsigned int n, const Image *img)
 {
-    wr(b, DSP_PORT(n) + DSP_ICR, ICR_HF1 << 24);
+    wr(b, DSP_PORT(n) + DSP_ICR, ICR_HF1);
     for (unsigned int i = 0; i < IMAGE_WORDS; i++) {
         g_assert_cmphex(isr(b, n), ==, ISR_TXDE | ISR_TRDY);
         put_word(b, n, img->w[i]);
@@ -548,7 +555,7 @@ static void send_word(Board *b, unsigned int n, uint32_t w)
 static void mon_write(Board *b, unsigned int n, bool y, uint32_t addr,
                       uint32_t val)
 {
-    wr(b, DSP_PORT(n) + DSP_CVR, (CVR_HC | (y ? CMD_WY : CMD_WX)) << 24);
+    wr(b, DSP_PORT(n) + DSP_CVR, (CVR_HC | (y ? CMD_WY : CMD_WX)));
     send_word(b, n, addr);
     send_word(b, n, val);
     g_assert_true(wait_isr(b, n, ISR_TRDY, ISR_TRDY));
@@ -557,7 +564,7 @@ static void mon_write(Board *b, unsigned int n, bool y, uint32_t addr,
 
 static uint32_t mon_read(Board *b, unsigned int n, bool y, uint32_t addr)
 {
-    wr(b, DSP_PORT(n) + DSP_CVR, (CVR_HC | (y ? CMD_RY : CMD_RX)) << 24);
+    wr(b, DSP_PORT(n) + DSP_CVR, (CVR_HC | (y ? CMD_RY : CMD_RX)));
     send_word(b, n, addr);
     g_assert_true(wait_isr(b, n, ISR_RXDF, ISR_RXDF));
     return get_word(b, n);
@@ -578,8 +585,8 @@ static void test_reset(void)
     uint32_t base;
 
     board_enable(&b);
-    wr(&b, CSR_MISC, 0x01000000);
-    wr(&b, CSR_CLOCK, 0x42000000);
+    wr(&b, CSR_MISC, 0x01);
+    wr(&b, CSR_CLOCK, 0x42);
     base = qpci_config_readl(b.dev, PCI_BASE_ADDRESS_1);
     qtest_system_reset(b.qts);
     /* Reset also clears the decode: put the window back before reading. */
@@ -603,8 +610,8 @@ static void test_migration(void)
     g_autofree char *incoming = g_strdup_printf("-incoming %s", uri);
 
     board_enable(&from);
-    wr(&from, CSR_MISC, 0x01000000);
-    wr(&from, CSR_FRAME1, 0x5a000000);
+    wr(&from, CSR_MISC, 0x01);
+    wr(&from, CSR_FRAME1, 0x5a);
     /* Shared RAM and dynamic RAM cells, and a row latch, written by DSP 0. */
     reset_dsps(&from);
     dsp_load_monitor(&from, 0);
@@ -635,8 +642,8 @@ static void test_migration(void)
     to.bar = from.bar;                  /* the config space says where */
 
     g_assert_cmphex(qpci_config_readw(to.dev, PCI_DEVICE_ID), ==, 0x00c9);
-    g_assert_cmphex(rd(&to, CSR_MISC), ==, 0x01000000);
-    g_assert_cmphex(rd(&to, CSR_FRAME1), ==, 0x5a000000);
+    g_assert_cmphex(rd(&to, CSR_MISC), ==, 0x01);
+    g_assert_cmphex(rd(&to, CSR_FRAME1), ==, 0x5a);
     g_assert_cmphex(rd(&to, CSR_FRAME0), ==, 0);
     g_assert_cmpuint(sr(&to, S_CFG3), ==, 3);
     g_assert_cmpuint(sr(&to, S_FLAGS) & 0x1f, ==, 2);
@@ -670,25 +677,25 @@ static void test_dsp_reset_values(void)
     board_enable(&b);
     reset_dsps(&b);
     for (unsigned int n = 0; n < 4; n++) {
-        g_assert_cmphex(rd(&b, DSP_PORT(n) + DSP_ICR), ==, 0x00000000);
-        g_assert_cmphex(rd(&b, DSP_PORT(n) + DSP_CVR), ==, 0x12000000);
-        g_assert_cmphex(rd(&b, DSP_PORT(n) + DSP_ISR), ==, 0x06000000);
-        g_assert_cmphex(rd(&b, DSP_PORT(n) + DSP_IVR), ==, 0x0f000000);
+        g_assert_cmphex(rd(&b, DSP_PORT(n) + DSP_ICR), ==, 0x00);
+        g_assert_cmphex(rd(&b, DSP_PORT(n) + DSP_CVR), ==, 0x12);
+        g_assert_cmphex(rd(&b, DSP_PORT(n) + DSP_ISR), ==, 0x06);
+        g_assert_cmphex(rd(&b, DSP_PORT(n) + DSP_IVR), ==, 0x0f);
         /* The slot between IVR and the data bytes reads zero. */
         g_assert_cmphex(rd(&b, DSP_PORT(n) + 0x10), ==, 0);
     }
-    wr(&b, DSP_PORT(1) + DSP_ICR, ICR_HF1 << 24);
-    wr(&b, DSP_PORT(1) + DSP_IVR, 0x55000000);
-    g_assert_cmphex(rd(&b, DSP_PORT(1) + DSP_ICR), ==, 0x10000000);
-    g_assert_cmphex(rd(&b, DSP_PORT(1) + DSP_IVR), ==, 0x55000000);
+    wr(&b, DSP_PORT(1) + DSP_ICR, ICR_HF1);
+    wr(&b, DSP_PORT(1) + DSP_IVR, 0x55);
+    g_assert_cmphex(rd(&b, DSP_PORT(1) + DSP_ICR), ==, 0x10);
+    g_assert_cmphex(rd(&b, DSP_PORT(1) + DSP_IVR), ==, 0x55);
     for (unsigned int n = 0; n < 4; n += 2) {
         g_assert_cmphex(rd(&b, DSP_PORT(n) + DSP_ICR), ==, 0);
-        g_assert_cmphex(rd(&b, DSP_PORT(n) + DSP_IVR), ==, 0x0f000000);
+        g_assert_cmphex(rd(&b, DSP_PORT(n) + DSP_IVR), ==, 0x0f);
     }
     /* A reset pulse puts them all back. */
     reset_dsps(&b);
     g_assert_cmphex(rd(&b, DSP_PORT(1) + DSP_ICR), ==, 0);
-    g_assert_cmphex(rd(&b, DSP_PORT(1) + DSP_IVR), ==, 0x0f000000);
+    g_assert_cmphex(rd(&b, DSP_PORT(1) + DSP_IVR), ==, 0x0f);
     board_quit(&b);
 }
 
@@ -735,7 +742,7 @@ static void test_bootstrap_early_end(void)
     }
     settle(&b);
     g_assert_cmphex(isr(&b, 0) & ISR_RXDF, ==, 0);
-    wr(&b, DSP_PORT(0) + DSP_ICR, ICR_HF0 << 24);
+    wr(&b, DSP_PORT(0) + DSP_ICR, ICR_HF0);
     g_assert_true(wait_isr(&b, 0, ISR_RXDF, ISR_RXDF));
     g_assert_cmphex(get_word(&b, 0), ==, 0xc0ffee);
     board_quit(&b);
@@ -749,12 +756,12 @@ static void test_bootstrap_early_end(void)
  */
 static void check_host_command(Board *b, unsigned int n)
 {
-    wr(b, DSP_PORT(n) + DSP_CVR, (CVR_HC | CMD_WX) << 24);
+    wr(b, DSP_PORT(n) + DSP_CVR, (CVR_HC | CMD_WX));
     send_word(b, n, 0x3010);
     send_word(b, n, 0x112233);
     g_assert_true(wait_isr(b, n, ISR_TRDY, ISR_TRDY));
     settle(b);
-    g_assert_cmphex(rd(b, DSP_PORT(n) + DSP_CVR), ==, (uint32_t)CMD_WX << 24);
+    g_assert_cmphex(rd(b, DSP_PORT(n) + DSP_CVR), ==, (uint32_t)CMD_WX);
 }
 
 static void test_monitor(void)
@@ -833,7 +840,7 @@ static uint32_t phase1_handshake(Board *b, unsigned int n)
 
     g_assert_true(wait_isr(b, n, ISR_HF2 | ISR_HF3, ISR_HF2));
     w = get_word(b, n);
-    wr(b, DSP_PORT(n) + DSP_ICR, ICR_HF0 << 24);
+    wr(b, DSP_PORT(n) + DSP_ICR, ICR_HF0);
     g_assert_true(wait_isr(b, n, ISR_HF2, 0));
     wr(b, DSP_PORT(n) + DSP_ICR, 0);
     return w;
@@ -1086,13 +1093,13 @@ static void test_dsp_interrupt(void)
     dsp_load(&b, 3, &img);
     settle(&b);
     g_assert_false(bridge_pin(&b));     /* the enable is off */
-    wr(&b, CSR_MISC, 0x01000000);
+    wr(&b, CSR_MISC, 0x01);
     g_assert_true(bridge_pin(&b));
     wr(&b, CSR_MISC, 0);
     g_assert_false(bridge_pin(&b));
-    wr(&b, CSR_MISC, 0x01000000);
+    wr(&b, CSR_MISC, 0x01);
     g_assert_true(bridge_pin(&b));
-    wr(&b, DSP_PORT(3) + DSP_ICR, ICR_HF0 << 24);
+    wr(&b, DSP_PORT(3) + DSP_ICR, ICR_HF0);
     settle(&b);
     g_assert_false(bridge_pin(&b));
     board_quit(&b);
@@ -1115,7 +1122,7 @@ static void test_dsp_trdy(void)
     put_word(&b, 0, 0x3010);
     g_assert_cmphex(isr(&b, 0) & (ISR_TXDE | ISR_TRDY), ==, ISR_TXDE);
     /* A read command takes the word as its address and answers. */
-    wr(&b, DSP_PORT(0) + DSP_CVR, (CVR_HC | CMD_RX) << 24);
+    wr(&b, DSP_PORT(0) + DSP_CVR, (CVR_HC | CMD_RX));
     g_assert_true(wait_isr(&b, 0, ISR_RXDF, ISR_RXDF));
     get_word(&b, 0);
     g_assert_true(wait_isr(&b, 0, ISR_TRDY, ISR_TRDY));
@@ -1138,18 +1145,18 @@ static void test_dsp_init(void)
     dsp_load(&b, 0, &echo);
     dsp_load_monitor(&b, 1);
     g_assert_true(wait_isr(&b, 0, ISR_RXDF, ISR_RXDF));
-    wr(&b, DSP_PORT(0) + DSP_ICR, (ICR_INIT | ICR_RREQ) << 24);
+    wr(&b, DSP_PORT(0) + DSP_ICR, (ICR_INIT | ICR_RREQ));
     g_assert_cmphex(isr(&b, 0) & ISR_RXDF, ==, 0);
-    g_assert_cmphex(rd(&b, DSP_PORT(0) + DSP_ICR), ==, ICR_RREQ << 24);
+    g_assert_cmphex(rd(&b, DSP_PORT(0) + DSP_ICR), ==, ICR_RREQ);
     settle(&b);
     put_word(&b, 1, 0x3010);
     g_assert_cmphex(isr(&b, 1) & ISR_TRDY, ==, 0);
-    wr(&b, DSP_PORT(1) + DSP_ICR, (ICR_INIT | ICR_TREQ) << 24);
+    wr(&b, DSP_PORT(1) + DSP_ICR, (ICR_INIT | ICR_TREQ));
     g_assert_cmphex(isr(&b, 1) & ISR_TRDY, ==, ISR_TRDY);
-    g_assert_cmphex(rd(&b, DSP_PORT(1) + DSP_ICR), ==, ICR_TREQ << 24);
+    g_assert_cmphex(rd(&b, DSP_PORT(1) + DSP_ICR), ==, ICR_TREQ);
     /* With neither request set INIT leaves the data registers alone. */
     put_word(&b, 1, 0x3010);
-    wr(&b, DSP_PORT(1) + DSP_ICR, ICR_INIT << 24);
+    wr(&b, DSP_PORT(1) + DSP_ICR, ICR_INIT);
     g_assert_cmphex(isr(&b, 1) & ISR_TRDY, ==, 0);
     g_assert_cmphex(rd(&b, DSP_PORT(1) + DSP_ICR), ==, 0);
     board_quit(&b);
@@ -1163,7 +1170,7 @@ static void test_dsp_dma_mode(void)
     board_enable(&b);
     reset_dsps(&b);
     g_assert_cmphex(isr(&b, 2) & 0x40, ==, 0);
-    wr(&b, DSP_PORT(2) + DSP_ICR, 0x20 << 24);
+    wr(&b, DSP_PORT(2) + DSP_ICR, 0x20);
     g_assert_cmphex(isr(&b, 2) & 0x40, ==, 0x40);
     g_assert_true(logged(&b, "DSP 2: host interface DMA mode (ICR 0x20)"));
     wr(&b, DSP_PORT(2) + DSP_ICR, 0);
@@ -1268,16 +1275,16 @@ static void test_dsp_reset_instruction(void)
     put(&img, JMP(img.pc));
     dsp_load(&b, 0, &img);
     settle(&b);
-    wr(&b, DSP_PORT(0) + DSP_IVR, 0x33 << 24);
-    wr(&b, DSP_PORT(0) + DSP_CVR, 0x05 << 24);
-    wr(&b, DSP_PORT(0) + DSP_ICR, ICR_HF0 << 24);
-    g_assert_cmphex(rd(&b, DSP_PORT(0) + DSP_IVR), ==, 0x33000000);
-    g_assert_cmphex(rd(&b, DSP_PORT(0) + DSP_ICR), ==, ICR_HF0 << 24);
+    wr(&b, DSP_PORT(0) + DSP_IVR, 0x33);
+    wr(&b, DSP_PORT(0) + DSP_CVR, 0x05);
+    wr(&b, DSP_PORT(0) + DSP_ICR, ICR_HF0);
+    g_assert_cmphex(rd(&b, DSP_PORT(0) + DSP_IVR), ==, 0x33);
+    g_assert_cmphex(rd(&b, DSP_PORT(0) + DSP_ICR), ==, ICR_HF0);
     g_assert_true(wait_isr(&b, 0, ISR_RXDF, ISR_RXDF));
     g_assert_cmphex(get_word(&b, 0), ==, 0xc0ffee);
     g_assert_cmphex(rd(&b, DSP_PORT(0) + DSP_ICR), ==, 0);
-    g_assert_cmphex(rd(&b, DSP_PORT(0) + DSP_CVR), ==, 0x12000000);
-    g_assert_cmphex(rd(&b, DSP_PORT(0) + DSP_IVR), ==, 0x0f000000);
+    g_assert_cmphex(rd(&b, DSP_PORT(0) + DSP_CVR), ==, 0x12);
+    g_assert_cmphex(rd(&b, DSP_PORT(0) + DSP_IVR), ==, 0x0f);
     board_quit(&b);
 }
 
@@ -1293,12 +1300,12 @@ static void test_dsp_command_vector_clash(void)
     reset_dsps(&b);
     dsp_load_monitor(&b, 0);
     settle(&b);
-    wr(&b, DSP_PORT(0) + DSP_CVR, (CVR_HC | 0x10) << 24);
+    wr(&b, DSP_PORT(0) + DSP_CVR, (CVR_HC | 0x10));
     settle(&b);
-    g_assert_cmphex(rd(&b, DSP_PORT(0) + DSP_CVR), ==, 0x90000000);
+    g_assert_cmphex(rd(&b, DSP_PORT(0) + DSP_CVR), ==, 0x90);
     g_assert_true(logged(&b, "DSP 0: host command vector 0x20 shares"));
     /* A write without HC drops it; another vector then works. */
-    wr(&b, DSP_PORT(0) + DSP_CVR, CMD_WX << 24);
+    wr(&b, DSP_PORT(0) + DSP_CVR, CMD_WX);
     check_host_command(&b, 0);
     board_quit(&b);
 }
@@ -1360,21 +1367,21 @@ static void test_scsi_registers(void)
     g_assert_cmpuint(sr(&b, S_TCL), ==, 0x34);
     g_assert_cmpuint(sr(&b, S_TCM), ==, 0x12);
     g_assert_cmpuint(sr(&b, S_TCH), ==, 0x56);
-    wr(&b, CSR_RESET, 0x04000000);
+    wr(&b, CSR_RESET, 0x04);
     wr(&b, CSR_RESET, 0);
     g_assert_cmpuint(sr(&b, S_CFG3), ==, 0);
     g_assert_cmpuint(sr(&b, S_TCL), ==, 0);
     g_assert_cmpuint(sr(&b, S_FLAGS), ==, 0);
     /* Only the rising edge of reset control bit 2 resets the controller. */
     sw(&b, S_FIFO, 0x5a);
-    wr(&b, CSR_RESET, 0x04000000);
+    wr(&b, CSR_RESET, 0x04);
     g_assert_cmpuint(sr(&b, S_FLAGS) & 0x1f, ==, 0);
     sw(&b, S_FIFO, 0x5a);
-    wr(&b, CSR_RESET, 0x04000000);
+    wr(&b, CSR_RESET, 0x04);
     g_assert_cmpuint(sr(&b, S_FLAGS) & 0x1f, ==, 1);
     wr(&b, CSR_RESET, 0);
     g_assert_cmpuint(sr(&b, S_FLAGS) & 0x1f, ==, 1);
-    wr(&b, CSR_RESET, 0x04000000);
+    wr(&b, CSR_RESET, 0x04);
     g_assert_cmpuint(sr(&b, S_FLAGS) & 0x1f, ==, 0);
     board_quit(&b);
 }
@@ -1428,7 +1435,7 @@ static void test_scsi_interrupt(void)
 
     board_enable(&b);
     scsi_init(&b);
-    wr(&b, CSR_MISC, 0x01000000);
+    wr(&b, CSR_MISC, 0x01);
     g_assert_cmphex(rd(&b, CSR_INT_STATUS), ==, 0);
     g_assert_false(bridge_pin(&b));
     sw(&b, S_CFG1, 6 | S_CFG1_NOREPORT);
@@ -1437,7 +1444,7 @@ static void test_scsi_interrupt(void)
     g_assert_false(bridge_pin(&b));
     sw(&b, S_CFG1, 6);
     sw(&b, S_CMD, S_CMD_BUSRESET);
-    g_assert_cmphex(rd(&b, CSR_INT_STATUS), ==, 0x10000000);
+    g_assert_cmphex(rd(&b, CSR_INT_STATUS), ==, 0x10);
     g_assert_true(bridge_pin(&b));
     g_assert_cmphex(sr(&b, S_STAT) & 0x80, ==, 0x80);
     g_assert_cmphex(sr(&b, S_INTR), ==, S_INTR_RST);
@@ -1447,7 +1454,7 @@ static void test_scsi_interrupt(void)
     /* The board enable gates the line, not the status bit. */
     sw(&b, S_CMD, S_CMD_BUSRESET);
     wr(&b, CSR_MISC, 0);
-    g_assert_cmphex(rd(&b, CSR_INT_STATUS), ==, 0x10000000);
+    g_assert_cmphex(rd(&b, CSR_INT_STATUS), ==, 0x10);
     g_assert_false(bridge_pin(&b));
     board_quit(&b);
 }
