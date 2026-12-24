@@ -873,6 +873,12 @@ static void test_pio_windows(void)
     qtest_writel(qts, IO_WINDOW + PCI_BAR2, 0x55aa33cc);
     g_assert_cmphex(qtest_readl(qts, IO_WINDOW + PCI_BAR2), ==, 0x55aa33cc);
     g_assert_cmphex(qtest_readb(qts, IO_WINDOW + PCI_BAR2 + 3), ==, 0x55);
+    /* A port no card claims: ones, no bus error and no latch. */
+    g_assert_cmpuint(probe_read(qts, IO_WINDOW + 0x14, 4, &data), ==,
+                     MEMTX_OK);
+    g_assert_cmphex(data & UINT32_MAX, ==, UINT32_MAX);
+    g_assert_cmpuint(probe_write(qts, IO_WINDOW + 0x14, 4, 1), ==, MEMTX_OK);
+    g_assert_cmphex(rd(qts, CA_INT_STATUS) & 1, ==, 0);
     /* A nonzero PIO address offset moves the legacy window: refused. */
     wr(qts, CA_CONTROL1, 1ULL << 24);
     g_assert_cmpuint(probe_read(qts, LEGACY_WINDOW + PCI_BAR0, 4, &data), ==,

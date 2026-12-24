@@ -113,6 +113,7 @@ struct SGITIOCAState {
     MemoryRegion config;
     MemoryRegion io_alias;
     MemoryRegion legacy;
+    MemoryRegion io_abort;
     MemoryRegion mem_alias;
     MemoryRegion pci_mem;
     MemoryRegion pci_io;
@@ -472,6 +473,34 @@ static const MemoryRegionOps tioca_undecoded_ops = {
     .impl = { .min_access_size = 1, .max_access_size = 8, .unaligned = true },
 };
 
+/*
+ * An I/O port no card claims ends in a master abort, which the bus reads as
+ * ones. It must not be a bus error: the PROM reads one while it runs the ROM of
+ * a card that real machines boot with.
+ */
+static uint64_t tioca_io_abort_read(void *opaque, hwaddr off, unsigned size)
+{
+    qemu_log_mask(LOG_UNIMP, "sgi-tioca: no card claims I/O port 0x%"
+                  HWADDR_PRIx ", read as ones\n", off);
+    return UINT64_MAX;
+}
+
+static void tioca_io_abort_write(void *opaque, hwaddr off, uint64_t value,
+                                 unsigned size)
+{
+    qemu_log_mask(LOG_UNIMP, "sgi-tioca: no card claims I/O port 0x%"
+                  HWADDR_PRIx ", write of 0x%" PRIx64 " dropped\n", off,
+                  value);
+}
+
+static const MemoryRegionOps tioca_io_abort_ops = {
+    .read = tioca_io_abort_read,
+    .write = tioca_io_abort_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 8, .unaligned = true },
+    .impl = { .min_access_size = 1, .max_access_size = 8, .unaligned = true },
+};
+
 static void tioca_gart_error(SGITIOCAState *s, hwaddr addr)
 {
     bool latched = REG(s, CA_INT_STATUS) & CA_GART_FETCH_ERR;
@@ -653,6 +682,9 @@ static void tioca_realize(DeviceState *dev, Error **errp)
                        UINT64_MAX);
     memory_region_init(&s->pci_io, OBJECT(s), "sgi-tioca.pci-io",
                        TIOCA_IO_SIZE);
+    memory_region_init_io(&s->io_abort, OBJECT(s), &tioca_io_abort_ops, s,
+                          "sgi-tioca.io-abort", TIOCA_IO_SIZE);
+    memory_region_add_subregion_overlap(&s->pci_io, 0, &s->io_abort, -1);
     address_space_init(&s->pci_mem_as, &s->pci_mem, "sgi-tioca.pci-mem");
 
     memory_region_init(&s->window, OBJECT(s), "sgi-tioca.window",
