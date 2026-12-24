@@ -101,62 +101,91 @@ static unsigned int describe_board_node(const Describe *d,
 
 /* ---- Stores ---- */
 
-static void G_GNUC_PRINTF(5, 6)
-describe_store(Describe *d, uint64_t size, SGIStoreInitial initial, char *at,
-               const char *format, ...)
+/* Numbers the parts of one kind: in the machine, and in each module. */
+typedef struct DescribeCount {
+    unsigned int next, all, own;
+    unsigned int module;
+} DescribeCount;
+
+/* The next such part, which is in @module. A module's are together. */
+static void describe_count(DescribeCount *c, const Describe *d,
+                           unsigned int module)
+{
+    const SGIModelModule *last = c->next ? describe_module(d, c->module) : NULL;
+    const SGIModelModule *here = describe_module(d, module);
+    bool same = c->next && (last == here || !g_strcmp0(last->at, here->at));
+
+    c->own = same ? c->own + 1 : 0;
+    c->all = c->next++;
+    c->module = module;
+}
+
+static void describe_store(Describe *d, uint64_t size, SGIStoreInitial initial,
+                           const char *at, char *name, char *local_name)
 {
     SGIStore *store = g_new0(SGIStore, 1);
-    va_list args;
 
-    va_start(args, format);
-    store->name = g_strdup_vprintf(format, args);
-    va_end(args);
+    store->name = name;
+    store->local_name = local_name;
     store->size = size;
     store->initial = initial;
-    store->at = at;
+    store->at = g_strdup(at);
     QAPI_LIST_APPEND(d->store, store);
+}
+
+/* The store @kind<N>@suffix of the part @count is at. */
+static void describe_counted_store(Describe *d, uint64_t size,
+                                   SGIStoreInitial initial,
+                                   const DescribeCount *count,
+                                   const char *kind, const char *suffix)
+{
+    g_autofree char *at = describe_at(d, count->module);
+
+    describe_store(d, size, initial, at,
+                   g_strdup_printf("%s%u%s", kind, count->all, suffix),
+                   g_strdup_printf("%s%u%s", kind, count->own, suffix));
 }
 
 static void describe_board_stores(Describe *d)
 {
     const SGIModelTopology *t = d->t;
-    unsigned int count = 0;
+    DescribeCount flash = { 0 }, nvram = { 0 };
 
     for (const SGIModelIoBoardList *e = t->io_boards; e; e = e->next) {
         if (sgi_model_io_board_has_io_flash(e->value)) {
-            describe_store(d, DESCRIBE_IO_FLASH_BYTES,
-                           SGI_STORE_INITIAL_IO_PROM,
-                           describe_at(d, e->value->module_index),
-                           "io%u-flash", count++);
+            describe_count(&flash, d, e->value->module_index);
+            describe_counted_store(d, DESCRIBE_IO_FLASH_BYTES,
+                                   SGI_STORE_INITIAL_IO_PROM, &flash, "io",
+                                   "-flash");
         }
     }
-    count = 0;
     for (const SGIModelIoBoardList *e = t->io_boards; e; e = e->next) {
         const SGIModelSystemTimekeeper *part = e->value->system_timekeeper;
 
         if (sgi_model_io_board_has_nvram(e->value)) {
+            describe_count(&nvram, d, e->value->module_index);
             /* An IOC3's own Timekeeper starts as an unbacked part does. */
-            describe_store(d, DESCRIBE_TIMEKEEPER_BYTES,
-                           part && !part->initial_ip27_fixture ?
-                           SGI_STORE_INITIAL_ZERO :
-                           SGI_STORE_INITIAL_IP27_NVRAM,
-                           describe_at(d, e->value->module_index),
-                           "nvram%u", count);
-            describe_store(d, DESCRIBE_TIMEKEEPER_CLOCK_BYTES,
-                           SGI_STORE_INITIAL_ZERO,
-                           describe_at(d, e->value->module_index),
-                           "nvram%u-clock", count++);
+            describe_counted_store(d, DESCRIBE_TIMEKEEPER_BYTES,
+                                   part && !part->initial_ip27_fixture ?
+                                   SGI_STORE_INITIAL_ZERO :
+                                   SGI_STORE_INITIAL_IP27_NVRAM, &nvram,
+                                   "nvram", "");
+            describe_counted_store(d, DESCRIBE_TIMEKEEPER_CLOCK_BYTES,
+                                   SGI_STORE_INITIAL_ZERO, &nvram, "nvram",
+                                   "-clock");
         }
     }
     for (const SGIModelIoBoardList *e = t->io_boards; e; e = e->next) {
         if (e->value->ds1742) {
+            g_autofree char *at = describe_at(d, e->value->module_index);
+
             describe_store(d, DESCRIBE_DS1742_BYTES, SGI_STORE_INITIAL_ZERO,
-                           describe_at(d, e->value->module_index),
-                           "ds1742-%s-data", e->value->id);
+                           at, g_strdup_printf("ds1742-%s-data", e->value->id),
+                           g_strdup("ds1742-data"));
             describe_store(d, DESCRIBE_DS1742_CLOCK_BYTES,
-                           SGI_STORE_INITIAL_ZERO,
-                           describe_at(d, e->value->module_index),
-                           "ds1742-%s-clock", e->value->id);
+                           SGI_STORE_INITIAL_ZERO, at,
+                           g_strdup_printf("ds1742-%s-clock", e->value->id),
+                           g_strdup("ds1742-clock"));
         }
     }
 }
@@ -164,32 +193,36 @@ static void describe_board_stores(Describe *d)
 static void describe_stores(Describe *d)
 {
     const SGIModelTopology *t = d->t;
-    unsigned int count = 0;
+    DescribeCount nodes = { 0 }, nvram = { 0 };
+    unsigned int module = 0;
 
-    for (const SGIModelNodeList *e = t->nodes; e; e = e->next, count++) {
+    for (const SGIModelNodeList *e = t->nodes; e; e = e->next) {
         uint64_t size = t->generation == SGI_MODEL_GENERATION_SN1 ?
                         SGI_BEDROCK_FLASH_SIZE :
                         t->generation == SGI_MODEL_GENERATION_IA64 ?
                         DESCRIBE_SHUB_FLASH_BYTES : e->value->flash->size;
 
-        describe_store(d, size, SGI_STORE_INITIAL_BOOT_PROM,
-                       describe_at(d, e->value->module_index),
-                       "node%u-flash", count);
+        describe_count(&nodes, d, e->value->module_index);
+        describe_counted_store(d, size, SGI_STORE_INITIAL_BOOT_PROM, &nodes,
+                               "node", "-flash");
     }
     describe_board_stores(d);
     for (const SGIModelIoAssemblyList *e = t->io_assemblies; e; e = e->next) {
         if (e->value->has_configuration_storage) {
+            const SGIModelModule *box = describe_module(
+                d, e->value->module_index);
+
             describe_store(d, SGI_BEDROCK_FLASH_SIZE, SGI_STORE_INITIAL_ZERO,
-                           describe_at(d, e->value->module_index), "%s-flash",
-                           describe_module(d, e->value->module_index)->id);
+                           box->at, g_strdup_printf("%s-flash", box->id),
+                           g_strdup("enclosure-flash"));
         }
     }
-    count = 0;
-    for (const SGIModelModuleList *e = t->modules; e; e = e->next) {
+    for (const SGIModelModuleList *e = t->modules; e; e = e->next, module++) {
         if (sgi_model_module_has_nvram(t, e->value)) {
-            describe_store(d, SGI_ELSC_NVRAM_BYTES,
-                           SGI_STORE_INITIAL_CONTROLLER_NVRAM,
-                           g_strdup(e->value->at), "module%u-nvram", count++);
+            describe_count(&nvram, d, module);
+            describe_counted_store(d, SGI_ELSC_NVRAM_BYTES,
+                                   SGI_STORE_INITIAL_CONTROLLER_NVRAM, &nvram,
+                                   "module", "-nvram");
         }
     }
     for (const SGIModelGraphicsSlotList *e = t->graphics ?
@@ -201,9 +234,10 @@ static void describe_stores(Describe *d)
         }
         if (f) {
             describe_store(d, SGI_KONA_FLASH_SIZE,
-                           SGI_STORE_INITIAL_KONA_FLASH,
-                           g_strdup(e->value->at), "%s-kona-flash",
-                           e->value->name);
+                           SGI_STORE_INITIAL_KONA_FLASH, e->value->at,
+                           g_strdup_printf("%s-kona-flash", e->value->name),
+                           g_strdup_printf("%s-kona-flash",
+                                           e->value->local_name));
         }
     }
 }
@@ -404,10 +438,14 @@ bool sgi_describe_usb_input(const SGIModelTopology *t)
 
 /* ---- Serial lines ---- */
 
-/* A line at -serial position @serial, or with -1 bound some other way. */
-static SGISerialLine * G_GNUC_PRINTF(6, 7)
+/*
+ * A line at -serial position @serial, or with -1 bound some other way. Its
+ * module calls it @local_name.
+ */
+static SGISerialLine * G_GNUC_PRINTF(7, 8)
 describe_line(Describe *d, SGISerialKind kind, unsigned int node,
-              unsigned int module, int serial, const char *format, ...)
+              unsigned int module, int serial, const char *local_name,
+              const char *format, ...)
 {
     SGISerialLine *line = g_new0(SGISerialLine, 1);
     va_list args;
@@ -415,6 +453,7 @@ describe_line(Describe *d, SGISerialKind kind, unsigned int node,
     va_start(args, format);
     line->name = g_strdup_vprintf(format, args);
     va_end(args);
+    line->local_name = g_strdup(local_name);
     line->chardev = g_strdelimit(g_strdup(line->name), "-", '_');
     line->kind = kind;
     line->node = node;
@@ -463,7 +502,7 @@ static void describe_l2_links(Describe *d)
             continue;
         }
         line = describe_line(d, SGI_SERIAL_KIND_L2_LINK, node,
-                             e->value->module_index, -1,
+                             e->value->module_index, -1, "l2-link",
                              node ? "l2-link-node%d" : "l2-link", node);
         g_free(line->chardev);
         line->chardev = node ? g_strdup_printf("l2_node%d", node) :
@@ -541,8 +580,8 @@ static void describe_l1_cable(Describe *d, unsigned int node,
                               unsigned int to, unsigned int channel)
 {
     SGISerialLine *line = describe_line(d, SGI_SERIAL_KIND_L1_CABLE, node,
-                                        module, -1, "l1-cable-%u-%u", from,
-                                        to);
+                                        module, -1, "l1-cable",
+                                        "l1-cable-%u-%u", from, to);
 
     describe_bound(line, from, "l1-controller");
     line->has_channel = line->has_peer = line->has_peer_channel = true;
@@ -591,7 +630,7 @@ static void describe_firmware_cbrick(Describe *d, const SGIModelController *c,
         cpus = cpus->next;
     }
     line = describe_line(d, SGI_SERIAL_KIND_L1_BOARD, node, c->module_index,
-                         -1, "l1-board%s", suffix);
+                         -1, "l1-board", "l1-board%s", suffix);
     describe_bound(line, index, "l1-controller");
     board = describe_l1_board(line, describe_module(d, c->module_index), true);
     board->node_board_name = g_strdup(c->l1->node_board->name);
@@ -604,13 +643,14 @@ static void describe_firmware_cbrick(Describe *d, const SGIModelController *c,
     board->pimm1_psc = board->has_pimm1_psc ? code : 0;
 
     line = describe_line(d, SGI_SERIAL_KIND_L1_NODE_LINK, node,
-                         c->module_index, -1, "l1-node-link%s", suffix);
+                         c->module_index, -1, "l1-node-link", "l1-node-link%s",
+                         suffix);
     line->property = g_strdup_printf("controller-l1-node-chardev.%u",
                                      d->l1_count);
     line->has_transport = true;
     describe_bound(line, index, "l1-controller");
     line = describe_line(d, SGI_SERIAL_KIND_L1_SIGNALS, node, c->module_index,
-                         -1, "l1-signals%s", suffix);
+                         -1, "l1-signals", "l1-signals%s", suffix);
     line->property = g_strdup_printf("controller-l1-signal-chardev.%u",
                                      d->l1_count++);
     describe_bound(line, index, "l1-controller");
@@ -665,9 +705,15 @@ static void describe_firmware_l1s(Describe *d)
         unsigned int from = e->value->source_controller_index;
         unsigned int to = e->value->target_controller_index;
 
-        if (from < to && node[from] >= 0 && node[to] >= 0) {
-            describe_l1_cable(d, node[from],
-                              describe_node_module(d, node[from]), from, to, 0);
+        /* From the lower location, whatever order the modules came in. */
+        if (node[from] >= 0 && node[to] >= 0) {
+            unsigned int module = describe_node_module(d, node[from]);
+            unsigned int peer = describe_node_module(d, node[to]);
+
+            if (strcmp(describe_module(d, module)->at,
+                       describe_module(d, peer)->at) < 0) {
+                describe_l1_cable(d, node[from], module, from, to, 0);
+            }
         }
     }
     index = 0;
@@ -693,7 +739,7 @@ static void describe_firmware_l1s(Describe *d)
             continue;
         }
         line = describe_line(d, SGI_SERIAL_KIND_L1_BOARD, host, module, -1,
-                             "l1-board-ibrick%u", module);
+                             "l1-board", "l1-board-ibrick%u", module);
         describe_bound(line, index, "l1-controller");
         line->has_station_address = line->station_address = true;
         board = describe_l1_board(line, describe_module(d, module), false);
@@ -704,10 +750,16 @@ static void describe_firmware_l1s(Describe *d)
         board->nic_index = nic;
         describe_l1_cable(d, host, module, of_node[host], index, 1);
         line = describe_line(d, SGI_SERIAL_KIND_CONSOLE, host, module, -1,
-                             "l1-ibrick%u", module);
+                             "l1", "l1-ibrick%u", module);
         describe_bound(line, index, "l1-controller");
     }
 }
+
+static const char *const ioc3_ports[] = { "ioc3-a", "ioc3-b" };
+static const char *const ioc3_records[] = { "ioc3-a-record", "ioc3-b-record" };
+static const char *const ioc4_ports[] = {
+    "ioc4-serial-0", "ioc4-serial-1", "ioc4-serial-2", "ioc4-serial-3",
+};
 
 /* How many ports of I/O board @board take a -serial, and if they are IOC4s. */
 static unsigned int describe_serial_ports(const SGIModelIoBoard *board,
@@ -750,17 +802,17 @@ static void describe_sn1_io_lines(Describe *d, bool later)
 
             if (ioc4) {
                 describe_line(d, SGI_SERIAL_KIND_SECOND_PORT, node,
-                              board->module_index, line, "ioc4-serial-%u%s",
-                              port, suffix);
+                              board->module_index, line, ioc4_ports[port],
+                              "ioc4-serial-%u%s", port, suffix);
                 continue;
             }
             describe_line(d, tablet ? SGI_SERIAL_KIND_TABLET :
                           SGI_SERIAL_KIND_SECOND_PORT, node,
-                          board->module_index, line, "ioc3-%c%s", 'a' + port,
-                          suffix);
+                          board->module_index, line, ioc3_ports[port],
+                          "ioc3-%c%s", 'a' + port, suffix);
             describe_line(d, SGI_SERIAL_KIND_RECORD, node,
-                          board->module_index, line + 2, "ioc3-%c%s-record",
-                          'a' + port, suffix);
+                          board->module_index, line + 2, ioc3_records[port],
+                          "ioc3-%c%s-record", 'a' + port, suffix);
         }
     }
 }
@@ -768,7 +820,7 @@ static void describe_sn1_io_lines(Describe *d, bool later)
 static void describe_sn1_lines(Describe *d)
 {
     describe_line(d, SGI_SERIAL_KIND_CONSOLE, 0, describe_node_module(d, 0), 0,
-                  "l1");
+                  "l1", "l1");
     describe_sn1_io_lines(d, false);
     for (const SGIModelControllerList *e = d->t->controllers; e; e = e->next) {
         unsigned int module = e->value->module_index;
@@ -778,7 +830,7 @@ static void describe_sn1_lines(Describe *d)
             nodes->value) {
             describe_line(d, SGI_SERIAL_KIND_SYSTEM_CONTROLLER, nodes->value,
                           module, sgi_sn1_serial_line(nodes->value, 0),
-                          "l1-node%u", nodes->value);
+                          "l1", "l1-node%u", nodes->value);
         }
     }
     describe_sn1_io_lines(d, true);
@@ -797,15 +849,20 @@ static void describe_sn0_lines(Describe *d)
     const SGIModelTopology *t = d->t;
     unsigned int module = describe_node_module(d, 0);
 
-    describe_line(d, SGI_SERIAL_KIND_CONSOLE, 0, module, 0, "ioc3-a");
-    describe_line(d, SGI_SERIAL_KIND_TABLET, 0, module, 1, "ioc3-b");
-    describe_line(d, SGI_SERIAL_KIND_SYSTEM_CONTROLLER, 0, module, 2, "elsc");
+    describe_line(d, SGI_SERIAL_KIND_CONSOLE, 0, module, 0, "ioc3-a",
+                  "ioc3-a");
+    describe_line(d, SGI_SERIAL_KIND_TABLET, 0, module, 1, "ioc3-b",
+                  "ioc3-b");
+    describe_line(d, SGI_SERIAL_KIND_SYSTEM_CONTROLLER, 0, module, 2, "elsc",
+                  "elsc");
     if (t->junk_uart != -1) {
         describe_line(d, SGI_SERIAL_KIND_BRING_UP, t->junk_uart, module, 3,
-                      "bringup");
+                      "bringup", "bringup");
     }
-    describe_line(d, SGI_SERIAL_KIND_RECORD, 0, module, 4, "ioc3-a-record");
-    describe_line(d, SGI_SERIAL_KIND_RECORD, 0, module, 5, "ioc3-b-record");
+    describe_line(d, SGI_SERIAL_KIND_RECORD, 0, module, 4, "ioc3-a-record",
+                  "ioc3-a-record");
+    describe_line(d, SGI_SERIAL_KIND_RECORD, 0, module, 5, "ioc3-b-record",
+                  "ioc3-b-record");
     module = 1;
     for (const SGIModelModuleList *e = t->modules->next; e;
          e = e->next, module++) {
@@ -813,15 +870,15 @@ static void describe_sn0_lines(Describe *d)
             unsigned int node = e->value->nodes->value;
 
             describe_line(d, SGI_SERIAL_KIND_SYSTEM_CONTROLLER, node, module,
-                          6 * node + 2, "elsc-node%u", node);
+                          6 * node + 2, "elsc", "elsc-node%u", node);
             /* The module's own base I/O is on its first node board. */
             for (unsigned int port = 0; port < 2; port++) {
                 describe_line(d, SGI_SERIAL_KIND_SECOND_PORT, node, module,
-                              6 * node + port, "ioc3-%c-node%u", 'a' + port,
-                              node);
+                              6 * node + port, ioc3_ports[port],
+                              "ioc3-%c-node%u", 'a' + port, node);
                 describe_line(d, SGI_SERIAL_KIND_RECORD, node, module,
-                              6 * node + port + 4, "ioc3-%c-node%u-record",
-                              'a' + port, node);
+                              6 * node + port + 4, ioc3_records[port],
+                              "ioc3-%c-node%u-record", 'a' + port, node);
             }
         }
     }
@@ -834,20 +891,29 @@ static void describe_sn0_lines(Describe *d)
 
         /* The BaseIO-G's MediaIO ports. */
         for (unsigned int i = 0; i < ARRAY_SIZE(ports); i++) {
-            describe_line(d, SGI_SERIAL_KIND_MEDIA_IO, 0, 0, -1, "%s",
-                          ports[i][0])->property = g_strdup(ports[i][1]);
+            SGISerialLine *line = describe_line(
+                d, SGI_SERIAL_KIND_MEDIA_IO, 0, 0, -1, ports[i][0], "%s",
+                ports[i][0]);
+
+            line->property = g_strdup(ports[i][1]);
         }
     }
 }
 
 static void describe_ia64_lines(Describe *d)
 {
-    unsigned int node = 0;
+    DescribeCount count = { 0 };
 
-    for (const SGIModelNodeList *e = d->t->nodes; e; e = e->next, node++) {
-        describe_line(d, node ? SGI_SERIAL_KIND_SYSTEM_CONTROLLER :
-                      SGI_SERIAL_KIND_CONSOLE, node, e->value->module_index,
-                      node, node ? "l1-node%u" : "l1", node);
+    for (const SGIModelNodeList *e = d->t->nodes; e; e = e->next) {
+        g_autofree char *local = NULL;
+
+        describe_count(&count, d, e->value->module_index);
+        local = count.own ? g_strdup_printf("l1-node%u", count.own) :
+                            g_strdup("l1");
+        describe_line(d, count.all ? SGI_SERIAL_KIND_SYSTEM_CONTROLLER :
+                      SGI_SERIAL_KIND_CONSOLE, count.all, count.module,
+                      count.all, local, count.all ? "l1-node%u" : "l1",
+                      count.all);
     }
 }
 
@@ -915,6 +981,7 @@ static SGIModelBoardSlot *describe_baseio_slot(bool plain)
     const char *name = plain ? "baseio-preset" : NULL;
 
     slot->name = g_strdup("io1");
+    slot->local_name = g_strdup("io1");
     slot->description = g_strdup("the BaseIO slot, which holds the machine's "
                                  "own base I/O board");
     slot->q_default = g_strdup(plain ? "io6" : "io6g");
@@ -928,7 +995,8 @@ static SGIModelBoardSlot *describe_baseio_slot(bool plain)
     return slot;
 }
 
-static SGIModelBoardSlot *describe_xio_slot(const char *label)
+static SGIModelBoardSlot *describe_xio_slot(const char *label,
+                                            const char *local_name)
 {
     static const struct {
         const char *product, *description, *device, *name, *value;
@@ -947,6 +1015,7 @@ static SGIModelBoardSlot *describe_xio_slot(const char *label)
     SGIModelGraphicsPropertyList **place = &slot->placement;
 
     slot->name = g_strdup(label);
+    slot->local_name = g_strdup(local_name);
     slot->description = g_strdup("an empty XIO slot");
     slot->has_placement = true;
     describe_setting(&place, "slot", label);
@@ -982,6 +1051,8 @@ static void describe_ibrick_slots(Describe *d, const SGIModelIoBoard *io7,
 
         slot->name = g_strdup_printf("m%u-pci%u-%u", io7->module_index,
                                      slots[i].bus, slots[i].slot);
+        slot->local_name = g_strdup_printf("pci%u-%u", slots[i].bus,
+                                           slots[i].slot);
         slot->description = g_strdup_printf("PCI bus %u slot %u of an I-brick",
                                             slots[i].bus, slots[i].slot);
         slot->at = g_strdup(module->at);
@@ -999,7 +1070,7 @@ static void describe_board_slots(Describe *d)
 {
     SGIModelBoardSlotList **tail = &d->parts->board_slots;
 
-    /* The base I/O choice is every module's. */
+    /* The base I/O choice is every module's, so it is at none of them. */
     for (const SGIModelIoBoardList *e = d->t->io_boards;
          e && !d->parts->board_slots; e = e->next) {
         SGIModelIoBoardPreset preset = e->value->preset;
@@ -1007,12 +1078,8 @@ static void describe_board_slots(Describe *d)
         if (!g_strcmp0(e->value->label, "io1") &&
             (preset == SGI_MODEL_IO_BOARD_PRESET_IO6 ||
              preset == SGI_MODEL_IO_BOARD_PRESET_IO6G)) {
-            SGIModelBoardSlot *slot = describe_baseio_slot(
-                preset == SGI_MODEL_IO_BOARD_PRESET_IO6);
-
-            slot->at = d->t->modules->next ? NULL :
-                       describe_at(d, e->value->module_index);
-            QAPI_LIST_APPEND(tail, slot);
+            QAPI_LIST_APPEND(tail, describe_baseio_slot(
+                preset == SGI_MODEL_IO_BOARD_PRESET_IO6));
         }
     }
     for (const SGIModelXioSlotList *e = d->t->xio_slots; e; e = e->next) {
@@ -1020,7 +1087,7 @@ static void describe_board_slots(Describe *d)
             d->t->crossbars, e->value->crossbar_index)->module_index;
         g_autofree char *name = sgi_model_slot_name(d->t, module,
                                                     e->value->label);
-        SGIModelBoardSlot *slot = describe_xio_slot(name);
+        SGIModelBoardSlot *slot = describe_xio_slot(name, e->value->label);
 
         slot->at = describe_at(d, module);
         QAPI_LIST_APPEND(tail, slot);

@@ -119,7 +119,8 @@
      ],
      "refusals": [
       {"family": "odyssey", "product": "v10", "reason": "the Onyx 350 inventory this record rests on shows a V12"}
-     ]
+     ],
+     "local-name": "widget-12"
     }
    ]
   },

@@ -28,6 +28,13 @@ const SGIModuleParsed *sgi_module_type(const char *name);
 /* Whether even a machine's only @module has a number in its parts' names. */
 bool sgi_module_numbered(const SGIModuleParsed *module);
 
+/*
+ * Whether a module of @type has @slot of its own. If not the slot is on the
+ * first module listed, as the machine's.
+ */
+bool sgi_module_has_slot(const SGIModuleType *type,
+                         const SGIModelGraphicsSlot *slot);
+
 /* The standard configurations of @machine, the default first. */
 SGIMachineSizeList *sgi_compose_sizes(const char *machine);
 

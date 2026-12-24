@@ -72,8 +72,8 @@
  },
  "parts": {
   "stores": [
-   {"name": "node0-flash", "size": 8388608, "read-only": false, "initial": "boot-prom"},
-   {"name": "node1-flash", "size": 8388608, "read-only": false, "initial": "boot-prom"}
+   {"name": "node0-flash", "size": 8388608, "read-only": false, "initial": "boot-prom", "local-name": "node0-flash"},
+   {"name": "node1-flash", "size": 8388608, "read-only": false, "initial": "boot-prom", "local-name": "node1-flash"}
   ],
   "scsi-buses": [
    {"type": "scsi", "bus": "scsi.0", "targets": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], "boot-target": 1},
@@ -89,7 +89,7 @@
     }
    }
   ],
-  "serial-lines": [{"name": "l1", "chardev": "l1", "kind": "console", "node": 0, "serial": 0}],
+  "serial-lines": [{"name": "l1", "chardev": "l1", "kind": "console", "node": 0, "serial": 0, "local-name": "l1"}],
   "properties": [{"name": "io9-ethernet-first", "required": false, "default": "off", "default-provenance": "inferred"}],
   "firmware": [{"name": "boot-prom", "kind": "snprom", "required": true, "size": 6291456}],
   "property-groups": []

@@ -151,7 +151,8 @@
        "reason": "VPro V12 needs Crossbow 1.4, the ER power supply 060-0035-00x and PROM 4.5 (007-4210-003), and this Octane presents Crossbow revision code 4 and the SR supply"
       }
      ],
-     "default": {"family": "mgras", "product": "si", "settings": []}
+     "default": {"family": "mgras", "product": "si", "settings": []},
+     "local-name": "widget-11"
     },
     {
      "name": "widget-9", "description": "Crossbow port 9, an XIO graphics slot",
@@ -216,7 +217,8 @@
        ],
        "gpu-property": "x-gpu"
       }
-     ]
+     ],
+     "local-name": "widget-9"
     },
     {
      "name": "widget-10", "description": "Crossbow port 10, an XIO graphics slot",
@@ -281,7 +283,8 @@
        ],
        "gpu-property": "x-gpu"
       }
-     ]
+     ],
+     "local-name": "widget-10"
     },
     {
      "name": "widget-12", "description": "Crossbow port 12, an XIO graphics slot",
@@ -346,16 +349,17 @@
        ],
        "gpu-property": "x-gpu"
       }
-     ]
+     ],
+     "local-name": "widget-12"
     }
    ]
   }
  },
  "parts": {
   "stores": [
-   {"name": "node0-flash", "size": 1048576, "read-only": false, "initial": "boot-prom"},
-   {"name": "nvram0", "size": 512, "read-only": false, "initial": "zero"},
-   {"name": "nvram0-clock", "size": 24, "read-only": false, "initial": "zero"}
+   {"name": "node0-flash", "size": 1048576, "read-only": false, "initial": "boot-prom", "local-name": "node0-flash"},
+   {"name": "nvram0", "size": 512, "read-only": false, "initial": "zero", "local-name": "nvram0"},
+   {"name": "nvram0-clock", "size": 24, "read-only": false, "initial": "zero", "local-name": "nvram0-clock"}
   ],
   "board-slots": [
    {
@@ -373,7 +377,8 @@
        {"name": "slots", "value": "1"}
       ]
      }
-    ]
+    ],
+    "local-name": "widget-9"
    },
    {
     "name": "widget-10", "description": "an XIO slot",
@@ -390,7 +395,8 @@
        {"name": "slots", "value": "1"}
       ]
      }
-    ]
+    ],
+    "local-name": "widget-10"
    },
    {
     "name": "widget-11", "description": "an XIO slot",
@@ -407,7 +413,8 @@
        {"name": "slots", "value": "1"}
       ]
      }
-    ]
+    ],
+    "local-name": "widget-11"
    },
    {
     "name": "widget-12", "description": "an XIO slot",
@@ -424,7 +431,8 @@
        {"name": "slots", "value": "1"}
       ]
      }
-    ]
+    ],
+    "local-name": "widget-12"
    },
    {
     "name": "widget-13", "description": "the PCI module's Crossbow port",
@@ -435,7 +443,8 @@
       "device": "sgi-octane-pci-cage",
       "properties": []
      }
-    ]
+    ],
+    "local-name": "widget-13"
    }
   ],
   "scsi-buses": [
@@ -450,10 +459,16 @@
    }
   ],
   "serial-lines": [
-   {"name": "ioc3-a", "chardev": "ioc3_a", "kind": "console", "node": 0, "serial": 0},
-   {"name": "ioc3-b", "chardev": "ioc3_b", "kind": "second-port", "node": 0, "serial": 1},
-   {"name": "ioc3-a-record", "chardev": "ioc3_a_record", "kind": "record", "node": 0, "serial": 2},
-   {"name": "ioc3-b-record", "chardev": "ioc3_b_record", "kind": "record", "node": 0, "serial": 3}
+   {"name": "ioc3-a", "chardev": "ioc3_a", "kind": "console", "node": 0, "serial": 0, "local-name": "ioc3-a"},
+   {"name": "ioc3-b", "chardev": "ioc3_b", "kind": "second-port", "node": 0, "serial": 1, "local-name": "ioc3-b"},
+   {
+    "name": "ioc3-a-record", "chardev": "ioc3_a_record", "kind": "record", "node": 0, "serial": 2,
+    "local-name": "ioc3-a-record"
+   },
+   {
+    "name": "ioc3-b-record", "chardev": "ioc3_b_record", "kind": "record", "node": 0, "serial": 3,
+    "local-name": "ioc3-b-record"
+   }
   ],
   "properties": [
    {"name": "flash-select", "required": false, "default": "off", "default-provenance": "approximated"},

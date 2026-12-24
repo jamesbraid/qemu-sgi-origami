@@ -187,7 +187,8 @@
        "family": "kona", "product": "ir2e",
        "reason": "an Onyx 350 with InfiniteReality is an InfiniteReality3 or InfiniteReality4 pipe; no manual or capture places an InfiniteReality2E in one"
       }
-     ]
+     ],
+     "local-name": "widget-10"
     },
     {
      "name": "widget-12", "description": "VPro at PIC widget 12 in the captured graphics configuration",
@@ -208,7 +209,8 @@
      ],
      "refusals": [
       {"family": "odyssey", "product": "v10", "reason": "the Onyx 350 inventory this record rests on shows a V12"}
-     ]
+     ],
+     "local-name": "widget-12"
     }
    ]
   },

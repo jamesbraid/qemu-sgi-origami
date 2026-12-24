@@ -40,7 +40,8 @@
   "stores": [
    {
     "name": "nvram0", "size": 8192, "read-only": false, "initial": "zero",
-    "bind": {"kind": "global", "device": "ds1225y", "property": "filename", "form": "plain"}
+    "bind": {"kind": "global", "device": "ds1225y", "property": "filename", "form": "plain"},
+    "local-name": "nvram0"
    }
   ],
   "scsi-buses": [{"type": "scsi", "bus": "scsi.0", "targets": [0, 1, 2, 3, 4, 5, 6], "boot-target": 0}],
@@ -52,8 +53,8 @@
    }
   ],
   "serial-lines": [
-   {"name": "jazz-a", "chardev": "jazz_a", "kind": "console", "node": 0, "serial": 0},
-   {"name": "jazz-b", "chardev": "jazz_b", "kind": "second-port", "node": 0, "serial": 1}
+   {"name": "jazz-a", "chardev": "jazz_a", "kind": "console", "node": 0, "serial": 0, "local-name": "jazz-a"},
+   {"name": "jazz-b", "chardev": "jazz_b", "kind": "second-port", "node": 0, "serial": 1, "local-name": "jazz-b"}
   ],
   "properties": [],
   "firmware": [{"name": "boot-prom", "kind": "arc-prom", "required": true, "size": 262144}],

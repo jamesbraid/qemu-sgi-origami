@@ -245,7 +245,8 @@
         "family": "kona",
         "reason": "SGI did not offer InfiniteReality on the Origin 200, and the known GIGAchannel pipe is an owner conversion the model does not build"
        }
-      ]
+      ],
+      "local-name": "io6"
      },
      {
       "name": "pci-5", "description": "PCI option slot, device 5, on the system board's Bridge",
@@ -266,7 +267,8 @@
          }
         ]
        }
-      ]
+      ],
+      "local-name": "pci-5"
      },
      {
       "name": "pci-6", "description": "PCI option slot, device 6, on the system board's Bridge",
@@ -287,7 +289,8 @@
          }
         ]
        }
-      ]
+      ],
+      "local-name": "pci-6"
      },
      {
       "name": "pci-7", "description": "PCI option slot, device 7, on the system board's Bridge",
@@ -308,7 +311,8 @@
          }
         ]
        }
-      ]
+      ],
+      "local-name": "pci-7"
      }
     ]
    }

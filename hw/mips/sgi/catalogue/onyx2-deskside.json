@@ -276,7 +276,8 @@
        {"name": "texture-mb", "value": "64"},
        {"name": "display", "value": "dg5-8"}
       ]
-     }
+     },
+     "local-name": "io4"
     }
    ]
   },

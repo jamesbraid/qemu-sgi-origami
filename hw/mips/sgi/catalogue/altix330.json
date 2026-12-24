@@ -41,13 +41,15 @@
   ]
  },
  "parts": {
-  "stores": [{"name": "node0-flash", "size": 8388608, "read-only": false, "initial": "boot-prom"}],
+  "stores": [
+   {"name": "node0-flash", "size": 8388608, "read-only": false, "initial": "boot-prom", "local-name": "node0-flash"}
+  ],
   "scsi-buses": [
    {"type": "sas", "bus": "scsi.0", "targets": [0, 1, 2, 3], "boot-target": 1},
    {"type": "ide", "bus": "ide.0", "targets": [0]}
   ],
   "networks": [],
-  "serial-lines": [{"name": "l1", "chardev": "l1", "kind": "console", "node": 0, "serial": 0}],
+  "serial-lines": [{"name": "l1", "chardev": "l1", "kind": "console", "node": 0, "serial": 0, "local-name": "l1"}],
   "properties": [],
   "firmware": [{"name": "boot-prom", "kind": "snprom", "required": true, "size": 6291456}],
   "property-groups": []

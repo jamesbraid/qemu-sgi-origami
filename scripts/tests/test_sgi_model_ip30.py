@@ -51,11 +51,14 @@ class IP30CatalogueTests(unittest.TestCase):
             {"name": "boot-prom", "kind": "ip30-prom", "required": True,
              "size": 1048576}])
         self.assertEqual(octane2["stores"], [
-            {"name": "node0-flash", "size": 1048576, "read-only": False,
+            {"name": "node0-flash", "local-name": "node0-flash",
+             "size": 1048576, "read-only": False,
              "initial": "boot-prom"},
-            {"name": "nvram0", "size": 512, "read-only": False,
+            {"name": "nvram0", "local-name": "nvram0",
+             "size": 512, "read-only": False,
              "initial": "zero"},
-            {"name": "nvram0-clock", "size": 24, "read-only": False,
+            {"name": "nvram0-clock", "local-name": "nvram0-clock",
+             "size": 24, "read-only": False,
              "initial": "zero"}])
         # The topology's flash is the same 1 MiB part the store backs. The
         # reference Octane2's Bridge status read shows the flash strap set

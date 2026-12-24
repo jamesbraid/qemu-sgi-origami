@@ -608,6 +608,14 @@ static SGIMachineBuild *sgi_build_fixed(const SGIMachineEntry *m,
         module->has_nodes = true;
         module->nodes = QAPI_CLONE(uint32List, build->population);
         QAPI_LIST_PREPEND(build->modules, module);
+        build->record->modules->value->at = g_strdup(SGI_ONLY_MODULE);
+        for (SGIModelGraphicsSlotList *e = build->record->graphics ?
+             build->record->graphics->slots : NULL; e; e = e->next) {
+            if (sgi_module_has_slot(sgi_module_type(module->type)->type,
+                                    e->value)) {
+                e->value->at = g_strdup(SGI_ONLY_MODULE);
+            }
+        }
     }
     return build;
 }

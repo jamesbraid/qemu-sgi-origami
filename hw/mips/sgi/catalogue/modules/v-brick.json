@@ -60,7 +60,8 @@
       "refusals": [
        {"family": "odyssey", "product": "v10", "reason": "the Onyx 3000 guide describes the V-brick with V12 boards"}
       ],
-      "default": {"family": "odyssey", "product": "v12", "settings": []}
+      "default": {"family": "odyssey", "product": "v12", "settings": []},
+      "local-name": "v12"
      }
     ]
    }

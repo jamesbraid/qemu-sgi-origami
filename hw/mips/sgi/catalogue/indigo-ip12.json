@@ -108,7 +108,8 @@
         }
        ]
       }
-     ]
+     ],
+     "local-name": "head-0"
     },
     {
      "name": "head-1", "description": "The second head of the GIO graphics window, at 0x1f3f8000",
@@ -132,13 +133,14 @@
      ],
      "refusals": [
       {"family": "gr2", "reason": "an Express board fills the whole graphics window and takes the first slot"}
-     ]
+     ],
+     "local-name": "head-1"
     }
    ]
   }
  },
  "parts": {
-  "stores": [{"name": "nvram0", "size": 256, "read-only": false, "initial": "zero"}],
+  "stores": [{"name": "nvram0", "size": 256, "read-only": false, "initial": "zero", "local-name": "nvram0"}],
   "scsi-buses": [
    {"type": "scsi", "bus": "scsi.0", "targets": [1, 2, 3, 4, 5, 6, 7], "boot-target": 1, "cdrom-block-size": 512}
   ],
@@ -150,8 +152,8 @@
    }
   ],
   "serial-lines": [
-   {"name": "serial-1", "chardev": "serial_1", "kind": "console", "node": 0, "serial": 0},
-   {"name": "serial-2", "chardev": "serial_2", "kind": "second-port", "node": 0, "serial": 1}
+   {"name": "serial-1", "chardev": "serial_1", "kind": "console", "node": 0, "serial": 0, "local-name": "serial-1"},
+   {"name": "serial-2", "chardev": "serial_2", "kind": "second-port", "node": 0, "serial": 1, "local-name": "serial-2"}
   ],
   "properties": [],
   "firmware": [{"name": "boot-prom", "kind": "ip12-prom", "required": true, "size": 262144}],

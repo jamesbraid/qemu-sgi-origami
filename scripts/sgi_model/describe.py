@@ -313,9 +313,15 @@ def fixed_parts(topology: dict) -> dict | None:
         return None
     if len(topology["node_populations"]) != 1:
         raise CompileError(f"'{topology['name']}' has several node counts")
-    parts, firmware = _FIXED_PARTS[generation]
+    describe, firmware = _FIXED_PARTS[generation]
+    parts = describe(topology)
+    # Not made of modules: a part's own name is the machine's.
+    for key in ("stores", "serial-lines", "board-slots"):
+        if key in parts:
+            parts[key] = [{**part, "local-name": part["name"]}
+                          for part in parts[key]]
     return {
-        **parts(topology),
+        **parts,
         "firmware": [{
             "name": "boot-prom", "kind": firmware, "required": True,
             "size": topology["nodes"][0]["flash"]["size"],

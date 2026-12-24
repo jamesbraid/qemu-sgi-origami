@@ -60,7 +60,8 @@ class IP12CatalogueTests(unittest.TestCase):
             {"name": "boot-prom", "kind": "ip12-prom", "required": True,
              "size": 262144}])
         self.assertEqual(topology["stores"], [
-            {"name": "nvram0", "size": 256, "read-only": False,
+            {"name": "nvram0", "local-name": "nvram0",
+             "size": 256, "read-only": False,
              "initial": "zero"}])
         self.assertEqual([line["name"] for line in topology["serial-lines"]],
                          ["serial-1", "serial-2"])

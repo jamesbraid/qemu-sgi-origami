@@ -367,7 +367,8 @@
      ],
      "refusals": [
       {"family": "kona", "reason": "an Origin 2000 with an InfiniteReality pipe is an Onyx2, so use onyx2-deskside"}
-     ]
+     ],
+     "local-name": "io2"
     },
     {
      "name": "io3", "description": "XIO slot 3",
@@ -435,7 +436,8 @@
      ],
      "refusals": [
       {"family": "kona", "reason": "an Origin 2000 with an InfiniteReality pipe is an Onyx2, so use onyx2-deskside"}
-     ]
+     ],
+     "local-name": "io3"
     },
     {
      "name": "io4", "description": "XIO slot 4",
@@ -503,7 +505,8 @@
      ],
      "refusals": [
       {"family": "kona", "reason": "an Origin 2000 with an InfiniteReality pipe is an Onyx2, so use onyx2-deskside"}
-     ]
+     ],
+     "local-name": "io4"
     },
     {
      "name": "io5", "description": "XIO slot 5",
@@ -571,7 +574,8 @@
      ],
      "refusals": [
       {"family": "kona", "reason": "an Origin 2000 with an InfiniteReality pipe is an Onyx2, so use onyx2-deskside"}
-     ]
+     ],
+     "local-name": "io5"
     },
     {
      "name": "io6", "description": "XIO slot 6",
@@ -639,7 +643,8 @@
      ],
      "refusals": [
       {"family": "kona", "reason": "an Origin 2000 with an InfiniteReality pipe is an Onyx2, so use onyx2-deskside"}
-     ]
+     ],
+     "local-name": "io6"
     },
     {
      "name": "io7", "description": "XIO slot 7",
@@ -707,7 +712,8 @@
      ],
      "refusals": [
       {"family": "kona", "reason": "an Origin 2000 with an InfiniteReality pipe is an Onyx2, so use onyx2-deskside"}
-     ]
+     ],
+     "local-name": "io7"
     },
     {
      "name": "io8", "description": "XIO slot 8",
@@ -775,7 +781,8 @@
      ],
      "refusals": [
       {"family": "kona", "reason": "an Origin 2000 with an InfiniteReality pipe is an Onyx2, so use onyx2-deskside"}
-     ]
+     ],
+     "local-name": "io8"
     },
     {
      "name": "io9", "description": "XIO slot 9",
@@ -843,7 +850,8 @@
      ],
      "refusals": [
       {"family": "kona", "reason": "an Origin 2000 with an InfiniteReality pipe is an Onyx2, so use onyx2-deskside"}
-     ]
+     ],
+     "local-name": "io9"
     },
     {
      "name": "io10", "description": "XIO slot 10",
@@ -911,7 +919,8 @@
      ],
      "refusals": [
       {"family": "kona", "reason": "an Origin 2000 with an InfiniteReality pipe is an Onyx2, so use onyx2-deskside"}
-     ]
+     ],
+     "local-name": "io10"
     },
     {
      "name": "io11", "description": "XIO slot 11",
@@ -979,7 +988,8 @@
      ],
      "refusals": [
       {"family": "kona", "reason": "an Origin 2000 with an InfiniteReality pipe is an Onyx2, so use onyx2-deskside"}
-     ]
+     ],
+     "local-name": "io11"
     },
     {
      "name": "io12", "description": "XIO slot 12",
@@ -1047,7 +1057,8 @@
      ],
      "refusals": [
       {"family": "kona", "reason": "an Origin 2000 with an InfiniteReality pipe is an Onyx2, so use onyx2-deskside"}
-     ]
+     ],
+     "local-name": "io12"
     },
     {
      "name": "io2-pci-0", "description": "PCI Carrier Assembly in XIO slot 2, PCI device 0",
@@ -1073,7 +1084,8 @@
        ]
       }
      ],
-     "requires-board": {"product": "pci-carrier", "slot": "io2"}
+     "requires-board": {"product": "pci-carrier", "slot": "io2"},
+     "local-name": "io2-pci-0"
     },
     {
      "name": "io2-pci-1", "description": "PCI Carrier Assembly in XIO slot 2, PCI device 1",
@@ -1099,7 +1111,8 @@
        ]
       }
      ],
-     "requires-board": {"product": "pci-carrier", "slot": "io2"}
+     "requires-board": {"product": "pci-carrier", "slot": "io2"},
+     "local-name": "io2-pci-1"
     },
     {
      "name": "io2-pci-2", "description": "PCI Carrier Assembly in XIO slot 2, PCI device 2",
@@ -1125,7 +1138,8 @@
        ]
       }
      ],
-     "requires-board": {"product": "pci-carrier", "slot": "io2"}
+     "requires-board": {"product": "pci-carrier", "slot": "io2"},
+     "local-name": "io2-pci-2"
     }
    ]
   },

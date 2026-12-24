@@ -139,7 +139,8 @@
        "family": "voyager", "product": "x3",
        "reason": "the R420 is the Prism's FireGL X3-256: the IRIX driver and the Onyx 4's documents name the X1 and X2 only, so an R420 here has no software and no evidence"
       }
-     ]
+     ],
+     "local-name": "g2-pipe-0"
     },
     {
      "name": "g2-pipe-1", "description": "G2 pipe 1, PCI device 1 on head 1 of the G2's PIC",
@@ -167,7 +168,8 @@
        "family": "voyager", "product": "x3",
        "reason": "the R420 is the Prism's FireGL X3-256: the IRIX driver and the Onyx 4's documents name the X1 and X2 only, so an R420 here has no software and no evidence"
       }
-     ]
+     ],
+     "local-name": "g2-pipe-1"
     }
    ]
   },

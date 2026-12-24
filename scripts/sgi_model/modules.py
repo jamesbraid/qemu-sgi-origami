@@ -254,6 +254,7 @@ def _module_record(kind: dict, ids: list[str], build: dict) -> dict:
                               "max-pipes": min(graphics["max-pipes"],
                                                len(slots))}
         for slot in slots:
+            slot["local-name"] = slot["name"].removeprefix("@-")
             # Which brick, and what it is cabled to, is the machine's.
             slot["description"] = re.sub(r" \d+ (pipe \d).*", r" \1",
                                          slot["description"])

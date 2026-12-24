@@ -129,7 +129,8 @@
         {"name": "texture-mb", "value": "256"},
         {"name": "display", "value": "dg5-2"}
        ]
-      }
+      },
+      "local-name": "pipe0-pipe"
      },
      {
       "name": "@-pipe1-pipe", "description": "G-brick pipe 1",
@@ -213,7 +214,8 @@
         "family": "kona", "product": "ir4",
         "reason": "not yet modelled on this topology: the Onyx 3000 manual (007-4264-002 pp. 39-43) and the InfiniteReality4 addendum (007-4525-001, printed pages 1-4) list InfiniteReality4 for the G-brick, but no capture places one in this configuration and the G-brick pipe layer models InfiniteReality3 only"
        }
-      ]
+      ],
+      "local-name": "pipe1-pipe"
      }
     ]
    }
