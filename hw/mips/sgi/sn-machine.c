@@ -106,6 +106,7 @@
 #include "hw/mips/sgi/net-cable.h"
 #include "sn0.h"
 #include "origin300-pci-expansion.h"
+#include "sn1-topology.h"
 
 #define TYPE_SGI_XIO_BASEIO "sgi-xio-baseio"
 #define TYPE_SGI_PCI_EXPANSION "sgi-pci-expansion"
@@ -7710,16 +7711,13 @@ static bool sgi_machine_build_io_assemblies(SGIMachineState *s,
 /* ---- The builder ---- */
 
 /*
- * Bedrock's own PROM policy: -bios names the required stock image and a
- * per-node pflash drive (unit node_index) overrides it, the same two
- * inputs the Hub path below resolves, but with no synthesized default --
- * every Bedrock node this family has built still requires a real image,
- * the contract sn1_node_attach_prom's own removed prefix used to enforce
- * on its own. One image, read once, attaches to every node this
- * topology names (today, at most one: a topology with more is refused
- * before sgi_machine_realize ever reaches this function).
+ * Bedrock's own PROM policy: every node boots from its bound flash or pflash
+ * drive (unit node_index), or else from a flash in memory that starts as
+ * qemu-sgi-machine-init would write it from the stock image -bios names.
+ * There is no synthesized default.
  */
 static bool sgi_machine_load_bedrock_flash(MachineState *machine,
+                                           const SGIModelTopology *t,
                                            SGIMachineState *s, Error **errp)
 {
     SN1NodeState *first = SN1_NODE(s->bedrock_nodes[0]);
@@ -7756,13 +7754,30 @@ static bool sgi_machine_load_bedrock_flash(MachineState *machine,
             return false;
         }
         contents = g_bytes_get_data(image->payload, &length);
+        if (length != first->model_node->flash->size) {
+            error_setg(errp, "%s: PROM image must be exactly %" PRIu64
+                       " bytes", MACHINE_GET_CLASS(machine)->name,
+                       first->model_node->flash->size);
+            return false;
+        }
     }
 
     for (node_index = 0; node_index < s->num_nodes; node_index++) {
         SN1NodeState *node = SN1_NODE(s->bedrock_nodes[node_index]);
+        g_autofree uint8_t *initial = NULL;
 
-        if (!sn1_node_attach_prom(node, node_index, contents, length,
-                                  errp)) {
+        if (contents && !node->flash_node &&
+            !drive_get(IF_PFLASH, 0, node_index)) {
+            initial = g_malloc(SGI_BEDROCK_FLASH_SIZE);
+            sgi_ip35_initial_flash(initial, SGI_BEDROCK_FLASH_SIZE, contents,
+                                   length);
+            if (t->ip35_firmware && t->ip35_firmware->disable_empty_cpu_slots) {
+                sgi_ip35_disable_empty_cpu_slots(
+                    initial, SGI_BEDROCK_FLASH_SIZE,
+                    sn1_cpu_population_mask(node->model_node, node->nr_cpus));
+            }
+        }
+        if (!sn1_node_attach_prom(node, node_index, initial, errp)) {
             return false;
         }
     }
@@ -7799,7 +7814,7 @@ static bool sgi_machine_load_flash(MachineState *machine,
         return false;
     }
     if (sgi_machine_topology_node0(t)->asic_kind != SGI_MODEL_ASIC_KIND_HUB) {
-        return sgi_machine_load_bedrock_flash(machine, s, errp);
+        return sgi_machine_load_bedrock_flash(machine, t, s, errp);
     }
 
     if (!firmware) {

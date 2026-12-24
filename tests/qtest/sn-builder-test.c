@@ -8106,8 +8106,9 @@ static void test_compute_memory_projection(gconstpointer opaque)
                 /* The uncached attribute-2 window retains fetch-and-op I/O. */
                 assert_compute_memory_projection(qts, cpu,
                     UINT64_C(0x30000000000) + node + 0x40000, "i/o");
+                /* The boot flash decodes its commands in this window. */
                 assert_compute_memory_projection(qts, cpu,
-                    NASID_TEST_SPACE_HUB + node + 0x38000000, "rom");
+                    NASID_TEST_SPACE_HUB + node + 0x38000000, "i/o");
                 /* FlatView reports the reset IOMMU, not its PROM target. */
                 assert_compute_memory_projection(qts, cpu, 0x1fc00000,
                                                   "i/o");

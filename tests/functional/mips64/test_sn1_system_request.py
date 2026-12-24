@@ -200,11 +200,11 @@ def read_board_id_narrow(program):
     program.emit(mips_i(0x23, R_T1, R_T3, 0))                   # lw
 
 
-def read_past_board_id(program):
-    """An eight-byte read 0x0500_0000 above the board ID register, which
-    the IP35 address map leaves unmapped."""
+def read_past_boot_window(program):
+    """An eight-byte read 0x0d00_0000 above the board ID register, past the
+    local boot window, which the IP35 address map leaves unmapped."""
     emit_board_id_address(program)
-    program.emit(lui(R_T3, 0x0500))
+    program.emit(lui(R_T3, 0x0d00))
     program.emit(daddu(R_T1, R_T1, R_T3))
     program.emit(ld(R_T3, 0, R_T1))
 
@@ -364,9 +364,9 @@ class SN1SystemRequest(QemuSystemTest):
     def test_unmapped_read_is_named(self):
         """A read of an unmapped address names its result, a decode
         error."""
-        text = self.run_logged_bus_error(read_past_board_id)
-        self.assertIn('mips: load of 8 bytes at 0x9000000019000000 '
-                      '(physical 0x10019000000) failed with a decode '
+        text = self.run_logged_bus_error(read_past_boot_window)
+        self.assertIn('mips: load of 8 bytes at 0x9000000021000000 '
+                      '(physical 0x10021000000) failed with a decode '
                       'error; raising a bus error', text)
         self.assertNotIn('device error', text)
 

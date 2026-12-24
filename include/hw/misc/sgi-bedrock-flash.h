@@ -84,6 +84,11 @@ struct SGIBedrockFlashState {
     */
     uint32_t node;
     char *name_prefix;
+    /*
+     * Set by a board before realize: both positions' first bytes, which the
+     * parts take in place of drives and keep in memory only.
+     */
+    const uint8_t *initial;
 };
 
 BlockDriverState *sgi_bedrock_flash_open_slice(BlockDriverState *backing,

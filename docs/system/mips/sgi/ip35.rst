@@ -1249,13 +1249,11 @@ SGI's distribution container, which the machine decodes
 (:doc:`prom-image`). The payload must be exactly 1,476,264 bytes
 (``0x1686a8``), the size of :src:`ip35-prom-6.210`.
 
-Given only ``-bios``, the PROM's writes to its boot flash do not persist.
-On the model the Origin 300 then prints the L1 banner and "Starting PROM
-Boot process", resets, and repeats that sequence without reaching a
-prompt. A writable boot flash fixes this. ``qemu-sgi-machine-init``
-(:doc:`/tools/qemu-sgi-machine-init`) creates one, with the timekeeper
-stores, from the same PROM image. With every store bound, ``-bios`` may
-be left out.
+Given only ``-bios``, each node has a new boot flash in memory. The PROM can
+program it and finds its changes after a reset, but they are lost when QEMU
+exits. ``qemu-sgi-machine-init`` (:doc:`/tools/qemu-sgi-machine-init`)
+writes the same flash to a file, with the timekeeper stores, from the same
+PROM image. With every store bound, ``-bios`` may be left out.
 
 .. list-table::
    :header-rows: 1

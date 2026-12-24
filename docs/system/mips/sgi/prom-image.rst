@@ -325,20 +325,18 @@ IP35 boot flash and views
 
 The :term:`Bedrock` has two PROM selections and a local and a node-addressed boot
 space. Its flash register interface is on :doc:`hardware/bedrock`. A node
-gets its PROM in one of two ways.
+gets its PROM from an ``sgi-bedrock-flash`` part of 16 MiB.
 
-**Bound store.** With ``node<N>-flash``, or a 16 MiB raw pflash drive,
-the node gets an ``sgi-bedrock-flash`` part. The lower 8 MiB of the store
-back position zero and the upper 8 MiB position one. The local and
-node-addressed boot spaces, 128 MiB each, are that part's decode, so the
+With ``node<N>-flash``, or a raw pflash drive, the part is over that store.
+With ``-bios`` alone it is in memory, starts with what
+``qemu-sgi-machine-init`` writes for a new machine, and is lost at exit. The
+payload must decode to exactly 1,476,264 bytes. The lower 8 MiB are position
+zero and the upper 8 MiB position one. The local and node-addressed boot
+spaces, 128 MiB each, are the part's decode, so the
 PROM can program and erase it. The reset view and the high local view are
 read-only views of position zero. They show the stored bytes, including
 anything just programmed. A write to them is refused with
 ``LOG_GUEST_ERROR``.
-
-**-bios only.** The node maps one read-only copy of the payload, which
-must decode to exactly 1,476,264 bytes. Programming does not persist. A
-write to the second selection is dropped with ``LOG_UNIMP``.
 
 .. list-table::
    :header-rows: 1
@@ -351,16 +349,16 @@ write to the second selection is dropped with ``LOG_UNIMP``.
      - payload length
    * - Local boot space base
      - ``0x100_18000000``
-     - payload length with -bios, 128 MiB bound
+     - 128 MiB
    * - High local view
      - ``0x100_1fc00000``
      - payload length
    * - Node-addressed boot space base
      - ``0x100_38000000``
-     - payload length with -bios, 128 MiB bound
+     - 128 MiB
    * - Second selection, local and node-addressed
      - ``0x100_1a000000``, ``0x100_3a000000``
-     - 8 MiB reading erased, -bios only
+     - 8 MiB, position one
 
 These views are an emulator compatibility carrier, an *approximation*.
 What they rest on:

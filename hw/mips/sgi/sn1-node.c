@@ -103,9 +103,6 @@
 /* One eight-byte LED register per processor slice, just above the UART. */
 #define SN1_HUB_LED_OFFSET SN1_HUB_REGISTER_UART_END
 #define SN1_HUB_LED_SIZE (SGI_SN1_NODE_MAX_CPUS * 8)
-#define SN1_PROM_SECOND_SELECTION (SN1_SPACE_HUB + UINT64_C(0x1a000000))
-#define SN1_PROM_SECOND_SELECTION_SIZE UINT64_C(0x800000)
-#define SN1_HUB_REMOTE_FLASH (SN1_SPACE_HUB + UINT64_C(0x3a000000))
 
 #define SN1_RAM_ADDRESS UINT64_C(0x0)
 #define SN1_HUB_MEMORY_ADDRESS SN1_SPACE_HUB
@@ -867,15 +864,16 @@ static bool sn1_node_attach_flash_slices(SN1NodeState *node,
 
 /*
  * Creates the node's boot-flash part from the machine's node<N>-flash
- * binding or a -drive if=pflash and returns the processor's read view of
- * its first selection, or NULL with no error when neither was given (the
- * caller then falls back to an immutable -bios image). node_index selects
- * the pflash unit the way sgi_machine_load_flash's own per-node override
- * does for the Hub path: unit N for node N, so a second node takes its
- * drive rather than colliding with the first's.
+ * binding or a -drive if=pflash, or in memory from @initial when neither was
+ * given, and returns the processor's read view of its first selection.
+ * Returns NULL with no error when there is none of the three. node_index
+ * selects the pflash unit the way sgi_machine_load_flash's own per-node
+ * override does for the Hub path: unit N for node N, so a second node takes
+ * its drive rather than colliding with the first's.
  */
 static MemoryRegion *sn1_node_create_boot_flash(SN1NodeState *node,
                                                 unsigned int node_index,
+                                                const uint8_t *initial,
                                                 Error **errp)
 {
     const char *machine = MACHINE_GET_CLASS(qdev_get_machine())->name;
@@ -883,7 +881,7 @@ static MemoryRegion *sn1_node_create_boot_flash(SN1NodeState *node,
     DriveInfo *extra = node->last_node ?
         drive_get(IF_PFLASH, 0, node_index + 1) : NULL;
     BlockBackend *blk = NULL;
-    BlockDriverState *backing;
+    BlockDriverState *backing = NULL;
     SysBusDevice *flash;
 
     if (node->flash_node) {
@@ -907,10 +905,11 @@ static MemoryRegion *sn1_node_create_boot_flash(SN1NodeState *node,
         if (!backing) {
             return NULL;
         }
-    } else {
-        if (!dinfo && !extra) {
+    } else if (!dinfo && !extra) {
+        if (!initial) {
             return NULL;
         }
+    } else {
         if (!dinfo || extra) {
             error_setg(errp, "%s accepts one 16 MiB pflash image per node",
                        machine);
@@ -933,7 +932,9 @@ static MemoryRegion *sn1_node_create_boot_flash(SN1NodeState *node,
     object_property_add_child(OBJECT(node), "boot-flash",
                               OBJECT(node->boot_flash));
     qdev_prop_set_uint32(node->boot_flash, "node", node_index);
-    if (!sn1_node_attach_flash_slices(node, backing, blk, errp)) {
+    if (!backing) {
+        SGI_BEDROCK_FLASH(node->boot_flash)->initial = initial;
+    } else if (!sn1_node_attach_flash_slices(node, backing, blk, errp)) {
         return NULL;
     }
     flash = SYS_BUS_DEVICE(node->boot_flash);
@@ -980,9 +981,8 @@ static bool sn1_node_mode_word(void *opaque, uint32_t *word)
 {
     SN1NodeState *node = opaque;
     MemoryRegion *flash = node->boot_flash ?
-        SGI_BEDROCK_FLASH(node->boot_flash)->flash_mmio[0] : &node->prom;
+        SGI_BEDROCK_FLASH(node->boot_flash)->flash_mmio[0] : NULL;
 
-    /* A flash part is a ROM device and the immutable image plain RAM. */
     if (!flash || !flash->ram_block) {
         return false;
     }
@@ -990,41 +990,6 @@ static bool sn1_node_mode_word(void *opaque, uint32_t *word)
                                    memory_region_size(flash), word);
 }
 
-static void sn1_flash_reject_write(hwaddr offset, uint64_t value)
-{
-    qemu_log_mask(LOG_UNIMP,
-                  "sn1: flash programming unsupported, dropping 0x%" PRIx64
-                  " at flash offset 0x%" HWADDR_PRIx "\n", value, offset);
-}
-
-static uint64_t sn1_flash_erased_read(void *opaque, hwaddr offset,
-                                      unsigned size)
-{
-    return MAKE_64BIT_MASK(0, size * 8);
-}
-
-static void sn1_flash_erased_write(void *opaque, hwaddr offset, uint64_t value,
-                                   unsigned size)
-{
-    sn1_flash_reject_write(offset, value);
-}
-
-static const MemoryRegionOps sn1_flash_erased_ops = {
-    .read = sn1_flash_erased_read,
-    .write = sn1_flash_erased_write,
-    .endianness = DEVICE_BIG_ENDIAN,
-    .valid.min_access_size = 1,
-    .valid.max_access_size = 8,
-    .impl.min_access_size = 1,
-    .impl.max_access_size = 8,
-};
-
-/*
- * A run that supplies a flash image gets a writable part: both software
- * selections reach it, and every bounded view reads its stored bytes, so the
- * monitor's rewrite of the first sector is what the next reset fetches.
- * Without an image the machine keeps the immutable payload it had before.
- */
 /*
  * The processor fetches from cacheable ROM devices, not MMIO handlers. The
  * flash's write callback refreshes their copies and invalidates old code. An
@@ -1459,20 +1424,6 @@ void sn1_node_full_reset(SN1NodeState *node, ResetType type)
     sn1_node_release_cpus(node);
 }
 
-/*
- * Where each named flash view executes from: a Bedrock hardware fact (the
- * boot space it is wired to), not configuration. "local" and "remote" are
- * answered by the flash part's command decode (sn1_node_create_boot_flash)
- * once one is attached, so only "reset" and "local-high" are mapped as
- * separate SN1PromView aliases in that case; the immutable -bios path below
- * maps every named view here.
- */
-/*
- * Every named view a Bedrock node's flash controller answers, in the order
- * the immutable -bios path maps them: fixed by the chip, not carried by the
- * compiled catalogue (see the header on sn1_node_attach_prom's use of this
- * table).
- */
 #define TYPE_SN1_RESET_ROUTER "sn1-reset-router"
 #define TYPE_SN1_RESET_LOCAL_ROUTER "sn1-reset-local-router"
 
@@ -1904,179 +1855,65 @@ void sn1_register_reset_notifiers(SN1NodeState *const *nodes,
     }
 }
 
-static const char * const sn1_prom_view_names[] = {
-    "sn1.prom.reset", "sn1.prom.local", "sn1.prom.local-high",
-    "sn1.prom.remote",
-};
-
-static bool sn1_node_flash_view_address(const char *name, uint64_t *address)
-{
-    if (!strcmp(name, "sn1.prom.reset")) {
-        *address = SN1_PROM_RESET;
-    } else if (!strcmp(name, "sn1.prom.local")) {
-        *address = SN1_HUB_LOCAL_BOOT;
-    } else if (!strcmp(name, "sn1.prom.local-high")) {
-        *address = SN1_HUB_LOCAL_HIGH_BOOT;
-    } else if (!strcmp(name, "sn1.prom.remote")) {
-        *address = SN1_HUB_REMOTE_BOOT;
-    } else {
-        return false;
-    }
-    return true;
-}
-
 bool sn1_node_attach_prom(SN1NodeState *node, unsigned int node_index,
-                          const uint8_t *contents, uint64_t length,
-                          Error **errp)
+                          const uint8_t *initial, Error **errp)
 {
     uint64_t prom_size = node->model_node->flash->size;
-    MemoryRegion *system = get_system_memory();
-    g_autofree char *prom_name = NULL;
     MemoryRegion *stored;
-    size_t i;
 
-    if (contents && length != prom_size) {
-        error_setg(errp, "%s: PROM image must be exactly %" PRIu64 " bytes",
-                   MACHINE_GET_CLASS(qdev_get_machine())->name, prom_size);
-        return false;
-    }
-
-    stored = sn1_node_create_boot_flash(node, node_index, errp);
+    stored = sn1_node_create_boot_flash(node, node_index, initial, errp);
     if (errp && *errp) {
         return false;
     }
-    if (!stored && !contents) {
+    if (!stored) {
         error_setg(errp, "%s requires -bios with a stock PROM image, or a "
                    "boot flash for node %u",
                    MACHINE_GET_CLASS(qdev_get_machine())->name, node_index);
         return false;
     }
-    if (stored) {
-        /*
-         * With a part attached the views answer through handlers over its
-         * storage: they report the bytes it holds now, including a change the
-         * monitor has just programmed, and refuse a write instead of passing
-         * it to the part as a command cycle.
-         */
-        /* A backed IP53 image already has its authored configuration header. */
-        if (!node->ip53_assembly_validated) {
-            sn1_apply_cpu_config(node, memory_region_get_ram_ptr(stored));
-        }
-        memory_region_set_log(stored, true, DIRTY_MEMORY_VGA);
-        /* Node 0 keeps the RAM names its snapshots carry. */
-        node->prom_view_names[0] = node->nasid ?
-            g_strdup_printf("sn1.node%u.prom.reset", node->nasid) :
-            g_strdup("sn1.prom.reset");
-        node->prom_view_names[1] = node->nasid ?
-            g_strdup_printf("sn1.node%u.prom.local-high", node->nasid) :
-            g_strdup("sn1.prom.local-high");
-        if (!sn1_init_prom_view(&node->prom_view_reset, OBJECT(node),
-                                node->prom_view_names[0], stored,
-                                prom_size, errp) ||
-            !sn1_init_prom_view(&node->prom_view_local_high, OBJECT(node),
-                                node->prom_view_names[1], stored,
-                                prom_size, errp)) {
-            return false;
-        }
-        SGI_BEDROCK_FLASH(node->boot_flash)->programmed =
-            sn1_prom_flash_programmed;
-        SGI_BEDROCK_FLASH(node->boot_flash)->programmed_opaque = node;
-        sn1_node_map_reset(node, &node->prom_view_reset.rom);
-        /*
-         * The high local view sits inside a boot space the flash answers for,
-         * so it is overlaid above it. The remote space is left to the flash:
-         * its read decode already serves the same bytes at the same offsets,
-         * and an overlay at its base would shadow the command addresses, so a
-         * monitor could not drive the part through that space at all.
-         */
-        memory_region_add_subregion_overlap(
-            system, sn1_node_address(node, SN1_HUB_LOCAL_HIGH_BOOT),
-            &node->prom_view_local_high.rom, 1);
-        sn1_node_ni_target_as(node, 3,
-            sysbus_mmio_get_region(SYS_BUS_DEVICE(node->boot_flash), 1),
-            &node->ni_boot_as, "sn1.ni-boot");
-        node->ni_boot_initialized = true;
-        return true;
+    /*
+     * The views answer through handlers over the part's storage: they report
+     * the bytes it holds now, including a change the monitor has just
+     * programmed, and refuse a write instead of passing it to the part as a
+     * command cycle.
+     */
+    /* A backed IP53 image already has its authored configuration header. */
+    if (initial || !node->ip53_assembly_validated) {
+        sn1_apply_cpu_config(node, memory_region_get_ram_ptr(stored));
     }
-
-    /* Node 0 keeps the name its snapshots carry; later nodes add theirs. */
-    prom_name = node->nasid ?
-        g_strdup_printf("sn1.prom.node%u", node->nasid) : g_strdup("sn1.prom");
-
-    if (!memory_region_init_ram_flags_nomigrate(&node->prom, OBJECT(node),
-                                                prom_name, prom_size, 0,
-                                                errp)) {
-        return false;
-    }
-    memory_region_set_readonly(&node->prom, true);
-    /* The stock PROM bytes are part of snapshots despite being immutable. */
-    vmstate_register_ram_global(&node->prom);
-    memcpy(memory_region_get_ram_ptr(&node->prom), contents, prom_size);
-    sn1_apply_cpu_config(node, memory_region_get_ram_ptr(&node->prom));
-    memory_region_set_dirty(&node->prom, 0, prom_size);
-
+    memory_region_set_log(stored, true, DIRTY_MEMORY_VGA);
+    /* Node 0 keeps the RAM names its snapshots carry. */
     node->prom_view_names[0] = node->nasid ?
         g_strdup_printf("sn1.node%u.prom.reset", node->nasid) :
         g_strdup("sn1.prom.reset");
+    node->prom_view_names[1] = node->nasid ?
+        g_strdup_printf("sn1.node%u.prom.local-high", node->nasid) :
+        g_strdup("sn1.prom.local-high");
     if (!sn1_init_prom_view(&node->prom_view_reset, OBJECT(node),
-                            node->prom_view_names[0], &node->prom,
+                            node->prom_view_names[0], stored,
+                            prom_size, errp) ||
+        !sn1_init_prom_view(&node->prom_view_local_high, OBJECT(node),
+                            node->prom_view_names[1], stored,
                             prom_size, errp)) {
         return false;
     }
-
-    /*
-     * Which named views this node's flash controller answers, and their
-     * addresses, are Bedrock hardware facts, not configuration: every view
-     * the compiler ever emitted for a Bedrock node was already sized to the
-     * flash chip's total size, so SN1_PROM_VIEW_NAMES names them directly
-     * instead of reading a list the compiled catalogue no longer carries.
-     */
-    node->prom_views = g_new0(MemoryRegion, ARRAY_SIZE(sn1_prom_view_names));
-    for (i = 1; i < ARRAY_SIZE(sn1_prom_view_names); i++) {
-        const char *name = sn1_prom_view_names[i];
-        uint64_t address;
-
-        if (!sn1_node_flash_view_address(name, &address)) {
-            error_setg(errp, "%s: flash view '%s' names no known boot space",
-                       MACHINE_GET_CLASS(qdev_get_machine())->name, name);
-            return false;
-        }
-        memory_region_init_alias(&node->prom_views[i], OBJECT(node),
-                                 name, &node->prom, 0, prom_size);
-        memory_region_add_subregion_overlap(
-            system, sn1_node_address(node, address),
-            &node->prom_views[i], 1);
-    }
+    SGI_BEDROCK_FLASH(node->boot_flash)->programmed =
+        sn1_prom_flash_programmed;
+    SGI_BEDROCK_FLASH(node->boot_flash)->programmed_opaque = node;
     sn1_node_map_reset(node, &node->prom_view_reset.rom);
-
-    /* An empty second position answers erased through both boot spaces. */
-    memory_region_init_io(&node->prom_flash, OBJECT(node),
-                          &sn1_flash_erased_ops, node, "sn1.prom.flash",
-                          SN1_PROM_SECOND_SELECTION_SIZE);
-    memory_region_add_subregion(
-        system, sn1_node_address(node, SN1_PROM_SECOND_SELECTION),
-        &node->prom_flash);
-    memory_region_init_alias(&node->prom_flash_remote, OBJECT(node),
-                             "sn1.prom.flash-remote", &node->prom_flash, 0,
-                             SN1_PROM_SECOND_SELECTION_SIZE);
-    memory_region_add_subregion(
-        system, sn1_node_address(node, SN1_HUB_REMOTE_FLASH),
-        &node->prom_flash_remote);
-    /* This stateless erased response is also reached from the CPU view. */
-    node->prom_flash.disable_reentrancy_guard = true;
-    memory_region_init(&node->ni_target[3], OBJECT(node), "sn1.ni-boot",
-                       UINT64_C(0x8000000));
-    memory_region_init_alias(&node->ni_target_part[3][0], OBJECT(node),
-                             "sn1.ni-boot.payload", &node->prom, 0, prom_size);
-    memory_region_add_subregion(&node->ni_target[3], 0,
-                                &node->ni_target_part[3][0]);
-    memory_region_init_alias(&node->ni_target_part[3][1], OBJECT(node),
-                             "sn1.ni-boot.second", &node->prom_flash, 0,
-                             SN1_PROM_SECOND_SELECTION_SIZE);
-    memory_region_add_subregion(&node->ni_target[3],
-                                SN1_HUB_REMOTE_FLASH - SN1_HUB_REMOTE_BOOT,
-                                &node->ni_target_part[3][1]);
-    address_space_init(&node->ni_boot_as, &node->ni_target[3], "sn1.ni-boot");
+    /*
+     * The high local view sits inside a boot space the flash answers for,
+     * so it is overlaid above it. The remote space is left to the flash:
+     * its read decode already serves the same bytes at the same offsets,
+     * and an overlay at its base would shadow the command addresses, so a
+     * monitor could not drive the part through that space at all.
+     */
+    memory_region_add_subregion_overlap(
+        get_system_memory(), sn1_node_address(node, SN1_HUB_LOCAL_HIGH_BOOT),
+        &node->prom_view_local_high.rom, 1);
+    sn1_node_ni_target_as(node, 3,
+        sysbus_mmio_get_region(SYS_BUS_DEVICE(node->boot_flash), 1),
+        &node->ni_boot_as, "sn1.ni-boot");
     node->ni_boot_initialized = true;
     return true;
 }
@@ -4447,7 +4284,6 @@ static void sn1_node_instance_finalize(Object *obj)
     if (node->option_card_notifier.notify) {
         qemu_remove_machine_init_done_notifier(&node->option_card_notifier);
     }
-    g_free(node->prom_views);
     g_free(node->xbridge_widgets);
     g_free(node->pic_widgets);
     g_free(node->reset_users);

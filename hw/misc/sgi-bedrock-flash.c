@@ -302,7 +302,7 @@ static void flash_realize(DeviceState *dev, Error **errp)
                             s->node, i) :
             g_strdup_printf("%s.prom%u", TYPE_SGI_BEDROCK_FLASH, i);
 
-        if (!drive || !drive[0]) {
+        if (!s->initial && (!drive || !drive[0])) {
             error_setg(errp, "sgi-bedrock-flash needs a %" PRIu64
                        " MiB raw image as 'drive%u', the %s half of the "
                        "backing", (uint64_t)(SGI_BEDROCK_FLASH_PART_SIZE / MiB),
@@ -335,6 +335,11 @@ static void flash_realize(DeviceState *dev, Error **errp)
         }
         s->flash_mmio[i] =
             sysbus_mmio_get_region(SYS_BUS_DEVICE(s->flash[i]), 0);
+        if (s->initial) {
+            memcpy(memory_region_get_ram_ptr(s->flash_mmio[i]),
+                   s->initial + i * SGI_BEDROCK_FLASH_PART_SIZE,
+                   SGI_BEDROCK_FLASH_PART_SIZE);
+        }
         /*
          * The windows dispatch to the part directly and never map it. Kept
          * enabled, every command-mode switch rebuilt all address spaces.
@@ -342,6 +347,7 @@ static void flash_realize(DeviceState *dev, Error **errp)
         memory_region_set_enabled(s->flash_mmio[i], false);
         s->storage[i] = memory_region_get_ram_ptr(s->flash_mmio[i]);
     }
+    s->initial = NULL;
 }
 
 static void flash_init(Object *obj)

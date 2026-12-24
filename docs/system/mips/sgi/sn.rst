@@ -540,21 +540,22 @@ starts from a template the machine patches with the product's values
 node has no template: every node needs a real image or a bound flash
 (:ref:`sgi-ip35-firmware`, :ref:`sgi-prom-image-ip35-views`).
 
-``qemu-sgi-machine-init`` builds an Origin 300 flash for one processor
-population. Two processors fit slots A and C. PROM 6.210 treats the empty
-B and D as failed starts and power-cycles the module three times for each
-before it records them as ``DisableB`` and ``DisableD`` environment
-records (*software expectation*, from the PROM's own recovery output;
+``qemu-sgi-machine-init``, and ``-bios`` without a bound flash, make an
+Origin 300 flash for one processor population. Two processors fit slots
+A and C. PROM 6.210 treats the empty B and D as failed starts and
+power-cycles the module three times for each before it records them as
+``DisableB`` and ``DisableD`` environment records (*software
+expectation*, from the PROM's own recovery output;
 :re:`chips
 software/firmware/ip35/boot-flash.md#empty-processor-positions-and-the-environment-records
 @54384fb55f09; software expectation; software`).
-The tool writes those two records into the new flash, so the first
-power-up proceeds directly. That is an *approximation*: no factory flash
-image exists to compare. A four-processor flash has neither record. A
-flash made for two processors and booted with four keeps the records, so
-the PROM would disable two fitted processors. One made for four and
-booted with two has no records and takes the power cycles. A flash
-belongs to the population it was made for.
+A new flash has those two records, so the first power-up proceeds
+directly. That is an *approximation*: no factory flash image exists to
+compare. A four-processor flash has neither record. A flash made for two
+processors and booted with four keeps the records, so the PROM would
+disable two fitted processors. One made for four and booted with two has
+no records and takes the power cycles. A flash belongs to the population
+it was made for.
 
 .. _sgi-sn-storage:
 
