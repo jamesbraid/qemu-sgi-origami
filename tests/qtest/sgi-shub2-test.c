@@ -364,7 +364,6 @@ static const Group port_words[] = {
     { 0x500304b0, 2, 0x200 }, { 0x500304c0, 2, 0x200 },
     { 0x500304d0, 2, 0x200 }, { 0x500304e0, 2, 0x200 },
     { 0x50030500, 2, 0x200 }, { 0x50030520, 2, 0x200 },
-    { 0x50001040, 4, 0x10 },
 };
 
 /* The 27 interrupt configuration and enable pairs. */
@@ -518,12 +517,31 @@ static void test_storage_rows(void)
     count += ARRAY_SIZE(port_words);
 
     g_assert_cmpuint(for_groups(qts, words, count, read_zero_cb, NULL), ==,
-                     13 + 54 + 20);
+                     13 + 54 + 16);
     for_groups(qts, words, count, write_pattern_cb, NULL);
     for_groups(qts, words, count, read_pattern_cb, NULL);
     g_assert_cmpuint(log_count("unsupported"), ==, 0);
     qtest_system_reset(qts);
     for_groups(qts, words, count, read_zero_cb, NULL);
+    qtest_quit(qts);
+}
+
+/*
+ * With no cable the link credit words of both ports read bits 22:16 as 0,
+ * which the PROM's NUMAlink test takes as link down. A write changes nothing.
+ */
+static void test_unlinked_flow_words(void)
+{
+    QTestState *qts = start("");
+
+    for (unsigned i = 0; i < 8; i++) {
+        uint64_t offset = 0x50001040 + 0x2000 * (i / 4) + 0x10 * (i % 4);
+
+        assert_reads(qts, offset, 0x1800);
+        g_assert_cmphex(qtest_readq(qts, LOCAL + offset) & 0x7f0000, ==, 0);
+        qtest_writeq(qts, LOCAL + offset, ~0ULL);
+        assert_reads(qts, offset, 0x1800);
+    }
     qtest_quit(qts);
 }
 
@@ -1350,6 +1368,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-shub2/local/progress-ports", test_progress_ports);
     qtest_add_func("/sgi-shub2/local/progress-copy", test_progress_copy);
     qtest_add_func("/sgi-shub2/local/event-clear", test_event_clear);
+    qtest_add_func("/sgi-shub2/local/unlinked-flow-words",
+                   test_unlinked_flow_words);
     qtest_add_func("/sgi-shub2/l1/transmit-word", test_l1_transmit_word);
     qtest_add_func("/sgi-shub2/l1/receive-words", test_l1_receive_words);
     qtest_add_func("/sgi-shub2/l1/partial-word", test_l1_partial_word);

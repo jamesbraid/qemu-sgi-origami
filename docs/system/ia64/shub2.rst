@@ -596,38 +596,26 @@ Model limits
   are each an *approximation*. The model's value is stated in
   the table; what the chip returns is *unknown*.
 - **Not modelled.** What the named registers do: the memory and directory
-  configuration, the network links, the vector engine, permissions, timeouts
-  and errors. The purge registers and the remote region are refused.
-  The interrupt pairs are storage and raise nothing. No cable exists
-  on the device. The L1 link has no timing: a word goes out at once and a
+  configuration, permissions, timeouts and errors. The purge registers are
+  refused. The interrupt pairs are storage and raise nothing. The L1 link
+  has no timing: a word goes out at once and a
   reply word is ready as soon as its bytes arrive.
-- **Properties.** ``chardev`` and ``address-mode`` (and the memory and slice
-  links) are the only ones.
+- **Properties.** ``chardev``, ``address-mode`` and ``rack-slot`` (the identity
+  word at ``0x1003_8200``), and the memory, slice and ``ni0-cable`` and
+  ``ni1-cable`` links.
+- **Remote stores are posted.** A store that nothing takes is logged as lost and
+  does not fail at the processor; a load does. The PROM stores progress codes to
+  a NASID that does not take them and carries on (in a model run).
 - **Progress and event writes** go to the ``-d unimp`` log, the only log
   channel the device has, because ``hw/ia64`` has no trace events.
 
-One node
---------
+Network
+-------
 
-The Altix 4700 and 450 model is one node until the SHub 2 neighbour behaviour
-is read, and the SHub 2 has no network port. Not read, and each would
-unblock a SHub 2 network package:
-
-- the crawl with a neighbour;
-- the chip word's fields beyond the part number and revision: no reader uses
-  the bit 56 field, and calling it the arrival port is *inferred* from a
-  register-table name;
-- the link-register values a neighbour must show: up is the low nibble ``0xe``
-  of the port word at ``0x5000_0000 + 0x2000 * p`` and non-zero bits 22:16 in
-  the four words at ``0x5000_1040 + 0x10 * k`` (*software expectation*); the
-  meaning of bit 35 of ``0x5000_0048`` is *unknown*;
-- the vector reply types and which of them a route error gives, *unknown*
-  because the firmware's neighbour behaviour is not read for the SHub 2.
-
-The node builder's stand-in network port stays a recorded gap. There is no SHub
-2 network package until a two-node SHub 2 machine has a named consumer. The
-facts come from the chips files ``devices/shub/shub2-to-shell.md`` and
-``devices/shub/shub2.md``.
+The SHub 2 has two NUMAlink ports, a vector engine and a remote region, so it
+crawls and reaches the IRU's routers and the TIO of a base I/O blade. Its
+behaviour with another SHub 2 as a peer has not been run: the ``altix4700``
+machine has one compute node.
 
 Tests
 -----

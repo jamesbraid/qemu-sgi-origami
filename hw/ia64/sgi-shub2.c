@@ -2,7 +2,8 @@
  * SPDX-License-Identifier: BSD-3-Clause
  *
  * SGI SHub 2: the identity words, the L1 word link, the board's flash, the
- * block transfer engines and the processor interrupts. The chip's other
+ * block transfer engines, the processor interrupts and the NUMAlink ports, with
+ * the vector requests and the remote accesses they carry. The chip's other
  * registers are storage; an offset with no register is refused and logged.
  */
 
@@ -20,6 +21,8 @@
 #include "migration/vmstate.h"
 #include "hw/ia64/sapic.h"
 #include "hw/ia64/sgi-shub2.h"
+#include "hw/ia64/sgi-sn2-nasid-target.h"
+#include "hw/mips/sgi-net-port.h"
 
 /* Local-window offsets of the rows. */
 #define SHUB2_CHIP_WORD                 0x0ULL
@@ -77,6 +80,36 @@
 /* The count field of the clock control gives the tick period in 10 ns. */
 #define SHUB2_RTC_PERIOD_NS(ctl)        (10 * (extract64(ctl, 4, 10) + 1))
 
+/* Vector requests: SHub 1's fields, at this chip's offsets. */
+#define SHUB2_VEC_DATA                  0x10067000ULL
+#define SHUB2_VEC_ROUTE                 0x10067100ULL
+#define SHUB2_VEC_RDDATA                0x10074000ULL
+#define SHUB2_VEC_STATUS                0x10074100ULL
+#define SHUB2_VEC_START                 BIT_ULL(62)
+#define SHUB2_VEC_BUSY                  BIT_ULL(63)
+#define SHUB2_VEC_VALID                 BIT_ULL(63)
+#define SHUB2_VEC_PIO_ID_MASK           MAKE_64BIT_MASK(35, 11)
+#define SHUB2_VEC_ADDR_MASK             MAKE_64BIT_MASK(3, 32)
+#define SHUB2_VEC_ROUTE_END             0xf
+
+/*
+ * The PROM takes link state 14 alone as up; SHub 1's is 9. The down value and
+ * the credit words are SHub 1's: the PROM wants a non-zero bits 22:16.
+ */
+#define SHUB2_NI_LINK_UP                14
+#define SHUB2_NI_LINK_DOWN              3
+#define SHUB2_NI_FLOW_UP                0x18171800ULL
+#define SHUB2_NI_FLOW_DOWN              0x1800ULL
+
+/* A node's address spaces, two bits below its NASID. */
+#define SHUB2_AS_IO                     0
+#define SHUB2_AS_TIO                    1
+#define SHUB2_AS_CACHEABLE              3
+/* The identity every SN2 chip gives a vector read, over the offset space. */
+#define SHUB2_NET_IDENTITY              0x100000000ULL
+/* What the NASID target interface calls the global window. */
+#define SHUB2_TARGET_GLOBAL_BIT         BIT_ULL(35)
+
 typedef enum {
     K_CHIP,
     K_SLICE,
@@ -112,6 +145,9 @@ typedef enum {
     K_BTE_ADDR,
     K_BTE_STAT,
     K_LBI_CTL,          /* a byte: the flash write enable */
+    K_VEC_PARMS,        /* storage; the start bit sends the request */
+    K_NI_STAT,          /* a port's link state */
+    K_NI_FLOW,          /* a port's link credit words */
     K_LBI_STATUS,       /* a read-only byte: the flash type and its errors */
 } Shub2Kind;
 
@@ -202,7 +238,9 @@ static const Shub2Row shub2_rows[] = {
     ROWS(0x500304b0, K_STORE, 4, 0x10),
     ROWS(0x500306b0, K_STORE, 4, 0x10),
     ROWS(0x50030500, K_STORE, 2, 0x200),
-    ROWS(0x50001040, K_STORE, 4, 0x10),
+    ROWS(0x50001040, K_NI_FLOW, 4, 0x10),
+    ROWS(0x50003040, K_NI_FLOW, 4, 0x10),
+    ROWS(0x50000000, K_NI_STAT, 2, 0x2000),
 
     /*
      * The five routing units' local and global tables and override word,
@@ -229,7 +267,8 @@ static unsigned shub2_row_count(const Shub2Row *row)
 
 static bool shub2_has_slots(const Shub2Row *row)
 {
-    return row->kind == K_STORE || row->kind == K_NAMED;
+    return row->kind == K_STORE || row->kind == K_NAMED ||
+           row->kind == K_VEC_PARMS;
 }
 
 static void shub2_assign_slots(void)
@@ -297,6 +336,17 @@ static unsigned shub2_alias_slot(const Shub2Row *row, hwaddr offset)
     return slot;
 }
 
+/* The storage behind the plain register at @offset. */
+static uint64_t *shub2_word(SGIShub2State *s, hwaddr offset)
+{
+    unsigned slot = 0, n;
+    const Shub2Row *row = shub2_find(offset, &slot, &n);
+
+    g_assert(row && shub2_has_slots(row));
+    s->store_valid[slot] = true;
+    return &s->store[slot];
+}
+
 /* No row at @offset is a decode error; a width or direction it lacks is not. */
 static MemTxResult shub2_decode(hwaddr offset, unsigned size, bool write,
                                 uint64_t value, const Shub2Row **row,
@@ -344,6 +394,7 @@ static MemTxResult shub2_decode(hwaddr offset, unsigned size, bool write,
                   (*row)->kind == K_LOCK_TAKE ||
                   (*row)->kind == K_L1_TX_STATUS ||
                   (*row)->kind == K_L1_RX_DATA ||
+                  (*row)->kind == K_NI_STAT ||
                   (*row)->kind == K_RACK_SLOT)) {
         return shub2_refuse(offset, size, write, value,
                             "register is read-only", MEMTX_ERROR);
@@ -422,6 +473,37 @@ static void shub2_l1_release(SGIShub2State *s)
     }
 }
 
+static CPUState *shub2_cpu_for_pid(SGIShub2State *s, unsigned pid)
+{
+    CPUState *cs = NULL;
+
+    for (unsigned i = 0; i < ARRAY_SIZE(s->slice_cpu); i++) {
+        if (s->slice_cpu[i] && ia64_cpu_sapic_id(s->slice_cpu[i]) == pid) {
+            cs = s->slice_cpu[i];
+        }
+    }
+    return cs;
+}
+
+static bool shub2_vector_valid(unsigned vector)
+{
+    return vector == 0 || vector == 2 || vector > 15;
+}
+
+bool sgi_shub2_deliver_vector(SGIShub2State *s, unsigned pid, uint8_t vector)
+{
+    CPUState *cs = shub2_cpu_for_pid(s, pid);
+
+    if (!cs || !shub2_vector_valid(vector)) {
+        qemu_log_mask(LOG_UNIMP, "sgi-shub2: vector 0x%x for pid 0x%x not "
+                      "delivered: no processor or reserved vector\n",
+                      vector, pid);
+        return false;
+    }
+    ia64_sapic_set_irq(cs, vector);
+    return true;
+}
+
 /*
  * Raise a vector, or an INIT, on this node's processor whose id the message
  * names. A message for another node arrives in that node's own window.
@@ -431,20 +513,15 @@ static MemTxResult shub2_ipi(SGIShub2State *s, hwaddr offset, uint64_t msg)
     unsigned type = extract64(msg, 0, 3);
     unsigned pid = extract64(msg, 4, 16);
     unsigned vector = extract64(msg, 52, 8);
-    CPUState *cs = NULL;
+    CPUState *cs = shub2_cpu_for_pid(s, pid);
 
-    for (unsigned i = 0; i < ARRAY_SIZE(s->slice_cpu); i++) {
-        if (s->slice_cpu[i] && ia64_cpu_sapic_id(s->slice_cpu[i]) == pid) {
-            cs = s->slice_cpu[i];
-        }
-    }
     if (!cs) {
         return shub2_refuse(offset, 8, true, msg, "no processor with that id",
                             MEMTX_ERROR);
     }
     if (type == SHUB2_IPI_TYPE_INIT) {
         ia64_sapic_set_init(cs, 0);
-    } else if (type == 0 && (vector == 0 || vector == 2 || vector > 15)) {
+    } else if (type == 0 && shub2_vector_valid(vector)) {
         ia64_sapic_set_irq(cs, vector);
     } else {
         return shub2_refuse(offset, 8, true, msg, "interrupt type or vector",
@@ -555,6 +632,59 @@ static void shub2_global_remap(SGIShub2State *s)
     memory_region_set_address(&s->global_mmr, SGI_SHUB2_GLOBAL_MMR_BASE |
                               (uint64_t)sgi_shub2_nasid(s) << shift);
     notifier_list_notify(&s->nasid_notifiers, s);
+    sgi_sn2_nasid_changed();
+}
+
+static bool shub2_ni_linked(SGIShub2State *s, unsigned port)
+{
+    Object *peer;
+    unsigned peer_index;
+
+    return sgi_net_port_neighbor(OBJECT(s), port, &peer, &peer_index);
+}
+
+/*
+ * Send the request VEC_PARMS holds; it completes inside the start write. No
+ * reply leaves VEC_STATUS clear, so the PROM's poll times out.
+ */
+static void shub2_vec_start(SGIShub2State *s, uint64_t parms)
+{
+    uint64_t route = *shub2_word(s, SHUB2_VEC_ROUTE);
+    unsigned port = extract64(parms, 1, 1);
+    bool write = parms & 1;
+    SGINetPacket packet = {
+        .op = write ? SGI_NET_PACKET_WRITE : SGI_NET_PACKET_READ,
+        .addr = parms & SHUB2_VEC_ADDR_MASK,
+        .data = *shub2_word(s, SHUB2_VEC_DATA),
+    };
+    SGINetPacketResult result;
+
+    /* The port picked the first hop; a 0 or 0xf nibble ends the rest. */
+    for (unsigned hop = 0; hop < SGI_NET_PORT_MAX_HOPS; hop++) {
+        unsigned nibble = (route >> (4 * hop)) & 0xf;
+
+        if (!nibble || nibble == SHUB2_VEC_ROUTE_END) {
+            break;
+        }
+        packet.vector |= (uint64_t)nibble << (4 * hop);
+    }
+    /* sgi_net_port_forward() consumes the low nibble: the exit port's own. */
+    packet.vector = packet.vector << 4 | (port + 1);
+    result = sgi_net_port_forward(OBJECT(s), port, port, &packet,
+                                  &error_abort);
+    if (result != SGI_NET_PACKET_OK) {
+        qemu_log_mask(LOG_UNIMP, "sgi-shub2: vector %s 0x%" PRIx64
+                      " route 0x%" PRIx64 " port %u got no reply (%s)\n",
+                      write ? "write" : "read", packet.addr, route, port,
+                      result == SGI_NET_PACKET_ERROR ? "refused" :
+                      "nothing answered");
+        return;
+    }
+    *shub2_word(s, SHUB2_VEC_STATUS) = SHUB2_VEC_VALID |
+        (parms & SHUB2_VEC_PIO_ID_MASK) | packet.addr | write;
+    if (!write) {
+        *shub2_word(s, SHUB2_VEC_RDDATA) = packet.value;
+    }
 }
 
 static MemTxResult shub2_read(void *opaque, hwaddr offset, uint64_t *data,
@@ -596,7 +726,15 @@ static MemTxResult shub2_read(void *opaque, hwaddr offset, uint64_t *data,
         }
         /* fall through */
     case K_STORE:
+    case K_VEC_PARMS:
         *data = s->store[slot];
+        break;
+    case K_NI_STAT:
+        *data = shub2_ni_linked(s, n) ? SHUB2_NI_LINK_UP : SHUB2_NI_LINK_DOWN;
+        break;
+    case K_NI_FLOW:
+        *data = shub2_ni_linked(s, extract64(offset, 13, 1)) ?
+                SHUB2_NI_FLOW_UP : SHUB2_NI_FLOW_DOWN;
         break;
     case K_EVENT_OCCURRED:
         *data = s->event;
@@ -641,10 +779,12 @@ static MemTxResult shub2_read(void *opaque, hwaddr offset, uint64_t *data,
         break;
     case K_LBI_STATUS:      /* word-writable flash, no error */
     case K_L1_TX_STATUS:    /* never busy: a word goes out at once */
-    case K_RACK_SLOT:
     case K_PROCESSOR_TYPE:
     case K_PROGRESS_COPY:
     case K_EVENT:
+        break;
+    case K_RACK_SLOT:
+        *data = s->rack_slot;
         break;
     case K_L1_RX_STATUS:
         *data = s->l1_rx_full;
@@ -689,6 +829,15 @@ static MemTxResult shub2_write(void *opaque, hwaddr offset, uint64_t value,
         s->store[slot] = value;
         s->store_valid[slot] = true;
         break;
+    case K_VEC_PARMS:
+        s->store[slot] = value & ~(SHUB2_VEC_START | SHUB2_VEC_BUSY);
+        s->store_valid[slot] = true;
+        if (value & SHUB2_VEC_START) {
+            shub2_vec_start(s, value);
+        }
+        break;
+    case K_NI_FLOW:
+        break;      /* the credits follow the link */
     case K_ALIAS:
     case K_ALIAS_80:
         s->store[shub2_alias_slot(row, offset)] &= ~value;
@@ -818,6 +967,222 @@ static const MemoryRegionOps shub2_flash_ops = {
     .impl = { .min_access_size = 1, .max_access_size = 8 },
 };
 
+/* An access at @offset of the global window, the flash included. */
+static MemTxResult shub2_global_rw(SGIShub2State *s, hwaddr offset,
+                                   uint64_t *value, unsigned size, bool write)
+{
+    if (offset >= SGI_SHUB2_FLASH_BASE) {
+        hwaddr at = offset - SGI_SHUB2_FLASH_BASE;
+
+        if (at + size > SGI_SHUB2_FLASH_SIZE) {
+            return shub2_refuse(offset, size, write, *value,
+                                "past the end of the window", MEMTX_ERROR);
+        }
+        if (write) {
+            return shub2_flash_write(s, at, *value, size,
+                                     MEMTXATTRS_UNSPECIFIED);
+        }
+        *value = ldn_le_p((uint8_t *)memory_region_get_ram_ptr(&s->flash) + at,
+                          size);
+        return MEMTX_OK;
+    }
+    return write ? shub2_write(s, offset, *value, size,
+                               MEMTXATTRS_UNSPECIFIED) :
+                   shub2_read(s, offset, value, size, MEMTXATTRS_UNSPECIFIED);
+}
+
+static bool shub2_nasid_match(Object *port, unsigned index, void *opaque)
+{
+    return object_dynamic_cast(port, TYPE_SGI_SN2_NASID_TARGET) &&
+           SGI_SN2_NASID_TARGET_GET_CLASS(port)->nasid(port) ==
+           *(unsigned *)opaque;
+}
+
+/* The one target over up cables with @nasid, kept until a NASID changes. */
+static Object *shub2_reach(SGIShub2State *s, unsigned nasid)
+{
+    if (s->reach_generation != sgi_sn2_nasid_generation() ||
+        s->reach_nasid != nasid) {
+        s->reach = NULL;
+        if (sgi_net_port_find(OBJECT(s), shub2_nasid_match, &nasid, &s->reach,
+                              NULL) != 1) {
+            s->reach = NULL;
+        }
+        s->reach_nasid = nasid;
+        s->reach_generation = sgi_sn2_nasid_generation();
+    }
+    return s->reach;
+}
+
+/*
+ * An address nothing nearer answers: another SHub's global window, a TIO's
+ * widget space (address space 0) or its registers (address space 1).
+ */
+static MemTxResult shub2_remote_rw(SGIShub2State *s, hwaddr a, uint64_t *value,
+                                   unsigned size, bool write)
+{
+    unsigned shift = SHUB2_NASID_SHIFT_BASE - s->address_mode;
+    unsigned as = extract64(a, shift - 2, 2);
+    unsigned nasid = a >> shift;
+    hwaddr offset = extract64(a, 0, shift - 2);
+    Object *target;
+
+    if (as == SHUB2_AS_CACHEABLE && write) {
+        /* The PROM's scrub stores; hardware's answer is unknown. */
+        qemu_log_mask(LOG_UNIMP, "sgi-shub2: store to 0x%" HWADDR_PRIx
+                      " dropped: no memory claim (approximation)\n", a);
+        return MEMTX_OK;
+    }
+    if (as != SHUB2_AS_IO && !(as == SHUB2_AS_TIO && (nasid & 1))) {
+        return shub2_refuse(a, size, write, *value, "no memory claim or "
+                            "register window answers", MEMTX_ERROR);
+    }
+    target = shub2_reach(s, nasid);
+    if (!target) {
+        return shub2_refuse(a, size, write, *value,
+                            "no single reachable node has this NASID",
+                            MEMTX_DECODE_ERROR);
+    }
+    if (as == SHUB2_AS_TIO) {
+        offset |= SHUB2_TARGET_GLOBAL_BIT;
+    } else if (!(nasid & 1)) {
+        if (offset < SGI_SHUB2_GLOBAL_MMR_BASE ||
+            offset - SGI_SHUB2_GLOBAL_MMR_BASE >= SGI_SHUB2_MMR_SIZE) {
+            return shub2_refuse(a, size, write, *value, "outside the node's "
+                                "global window", MEMTX_DECODE_ERROR);
+        }
+        offset = SHUB2_TARGET_GLOBAL_BIT | (offset - SGI_SHUB2_GLOBAL_MMR_BASE);
+    }
+    return SGI_SN2_NASID_TARGET_GET_CLASS(target)->access(target, NULL, 0,
+                                                          offset, value, size,
+                                                          write);
+}
+
+static MemTxResult shub2_remote_read(void *opaque, hwaddr addr, uint64_t *data,
+                                     unsigned size, MemTxAttrs attrs)
+{
+    *data = 0;
+    return shub2_remote_rw(opaque, addr, data, size, false);
+}
+
+static MemTxResult shub2_remote_write(void *opaque, hwaddr addr,
+                                      uint64_t value, unsigned size,
+                                      MemTxAttrs attrs)
+{
+    /*
+     * The store is posted, so one that nothing takes does not fail at the
+     * processor: the PROM writes progress codes at a TIO's NASID. The error
+     * bits hardware sets for it in the PIO write status are not modelled.
+     */
+    if (shub2_remote_rw(opaque, addr, &value, size, true) != MEMTX_OK) {
+        qemu_log_mask(LOG_UNIMP, "sgi-shub2: store to 0x%" HWADDR_PRIx
+                      " lost: nothing took it\n", addr);
+    }
+    return MEMTX_OK;
+}
+
+static const MemoryRegionOps shub2_remote_ops = {
+    .read_with_attrs = shub2_remote_read,
+    .write_with_attrs = shub2_remote_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 8, .unaligned = true },
+    .impl = { .min_access_size = 1, .max_access_size = 8, .unaligned = true },
+};
+
+static unsigned shub2_target_nasid(Object *target)
+{
+    return sgi_shub2_nasid(SGI_SHUB2(target));
+}
+
+static MemTxResult shub2_target_access(Object *target, SGIShubState *from,
+                                       unsigned slice, hwaddr offset,
+                                       uint64_t *value, unsigned size,
+                                       bool write)
+{
+    offset &= ~SHUB2_TARGET_GLOBAL_BIT;
+    if (offset >= SGI_SHUB2_MMR_SIZE) {
+        return shub2_refuse(offset, size, write, *value,
+                            "outside the global window", MEMTX_DECODE_ERROR);
+    }
+    return shub2_global_rw(SGI_SHUB2(target), offset, value, size, write);
+}
+
+static SGINetPacketResult shub2_net_receive(Object *port, unsigned index,
+                                            SGINetPacket *packet, Error **errp)
+{
+    SGIShub2State *s = SGI_SHUB2(port);
+    bool write = packet->op == SGI_NET_PACKET_WRITE;
+    unsigned exit = packet->vector & 0xf;
+    uint64_t value = packet->data;
+
+    if (packet->vector) {
+        /* Nibble 1 leaves by NI0, 2 by NI1 (inferred, as SHub 1's). */
+        if (exit != 1 && exit != 2) {
+            return SGI_NET_PACKET_NONE;
+        }
+        return sgi_net_port_forward(port, index, exit - 1, packet, errp);
+    }
+    packet->source = sgi_shub2_nasid(s);
+    if (!write && packet->op != SGI_NET_PACKET_READ) {
+        return SGI_NET_PACKET_ERROR;
+    }
+    if ((!packet->addr || packet->addr == SHUB2_NET_IDENTITY) && !write) {
+        /* The node word's NASID, and the arrival port in bit 56 (inferred). */
+        packet->value = (uint64_t)SHUB2_CHIP_PART << SHUB2_CHIP_PART_SHIFT |
+                        (uint64_t)sgi_shub2_nasid(s) <<
+                        SHUB2_NODE_WORD_NASID_SHIFT | (uint64_t)index << 56;
+        return SGI_NET_PACKET_OK;
+    }
+    if (packet->addr >= SGI_SHUB2_MMR_SIZE ||
+        shub2_global_rw(s, packet->addr, &value, 8, write) != MEMTX_OK) {
+        return SGI_NET_PACKET_ERROR;
+    }
+    packet->value = value;
+    return SGI_NET_PACKET_OK;
+}
+
+static const char *shub2_net_describe(Object *port, unsigned index)
+{
+    return index == 0 ? "the SHub 2's NI0 port" : "the SHub 2's NI1 port";
+}
+
+static bool shub2_net_forwards(Object *port, unsigned index)
+{
+    return true;
+}
+
+static bool shub2_net_neighbor(Object *port, unsigned index,
+                               Object **peer_port, unsigned *peer_index)
+{
+    SGIShub2State *s = SGI_SHUB2(port);
+
+    return index < 2 && s->ni_cable[index] &&
+           sgi_net_cable_neighbor(s->ni_cable[index], port, index, peer_port,
+                                  peer_index);
+}
+
+/* Pass the flood on, once, to the wired peers. */
+static void shub2_net_peer_changed(Object *port, unsigned index)
+{
+    SGIShub2State *s = SGI_SHUB2(port);
+
+    sgi_sn2_nasid_changed();
+    if (s->net_generation == sgi_net_port_flood_current()) {
+        return;
+    }
+    s->net_generation = sgi_net_port_flood_current();
+    for (unsigned p = 0; p < 2; p++) {
+        Object *peer;
+        unsigned peer_index;
+
+        if (s->ni_cable[p] &&
+            sgi_net_cable_other_end(s->ni_cable[p], port, p, &peer,
+                                    &peer_index)) {
+            sgi_net_port_peer_changed(peer, peer_index);
+        }
+    }
+}
+
 MemoryRegion *sgi_shub2_flash(SGIShub2State *s)
 {
     return &s->flash;
@@ -892,8 +1257,11 @@ static void shub2_init(Object *obj)
                           "sgi-shub2.local-mmr", SGI_SHUB2_MMR_SIZE);
     memory_region_init_io(&s->global_mmr, obj, &shub2_ops, s,
                           "sgi-shub2.global-mmr", SGI_SHUB2_MMR_SIZE);
+    memory_region_init_io(&s->remote_mmr, obj, &shub2_remote_ops, s,
+                          "sgi-shub2.remote", SGI_SHUB2_NASID_SPACE);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->local_mmr);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->global_mmr);
+    sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->remote_mmr);
 }
 
 static void shub2_finalize(Object *obj)
@@ -912,11 +1280,17 @@ static void shub2_finalize(Object *obj)
 static const Property shub2_properties[] = {
     DEFINE_PROP_UINT8("address-mode", SGIShub2State, address_mode, 0),
     DEFINE_PROP_CHR("chardev", SGIShub2State, l1_chr),
+    /* SH2_RACK_SLOT_DATA, the identity word the L1 shifts in; 0 is none. */
+    DEFINE_PROP_UINT64("rack-slot", SGIShub2State, rack_slot, 0),
     SHUB2_SLICE_CPU(0),
     SHUB2_SLICE_CPU(1),
     /* Where the transfer engines reach memory; without it they all fail. */
     DEFINE_PROP_LINK("dma-memory", SGIShub2State, dma_mr, TYPE_MEMORY_REGION,
                      MemoryRegion *),
+    DEFINE_PROP_LINK("ni0-cable", SGIShub2State, ni_cable[0],
+                     TYPE_SGI_NET_CABLE, SGINetCableState *),
+    DEFINE_PROP_LINK("ni1-cable", SGIShub2State, ni_cable[1],
+                     TYPE_SGI_NET_CABLE, SGINetCableState *),
 };
 
 static int shub2_post_load(void *opaque, int version_id)
@@ -943,8 +1317,8 @@ static const VMStateDescription shub2_bte_vmstate = {
 
 static const VMStateDescription shub2_vmstate = {
     .name = "sgi-shub2",
-    .version_id = 4,
-    .minimum_version_id = 4,
+    .version_id = 5,
+    .minimum_version_id = 5,
     .post_load = shub2_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT64(node_word, SGIShub2State),
@@ -973,6 +1347,8 @@ static void shub2_class_init(ObjectClass *oc, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(oc);
     ResettableClass *rc = RESETTABLE_CLASS(oc);
+    SGINetPortClass *npc = SGI_NET_PORT_CLASS(oc);
+    SGISn2NasidTargetClass *ntc = SGI_SN2_NASID_TARGET_CLASS(oc);
 
     shub2_assign_slots();
     dc->desc = "SGI SHub 2 node controller (local and global MMR windows)";
@@ -980,6 +1356,13 @@ static void shub2_class_init(ObjectClass *oc, const void *data)
     dc->vmsd = &shub2_vmstate;
     device_class_set_props(dc, shub2_properties);
     rc->phases.hold = shub2_reset_hold;
+    npc->describe = shub2_net_describe;
+    npc->forwards = shub2_net_forwards;
+    npc->neighbor = shub2_net_neighbor;
+    npc->peer_changed = shub2_net_peer_changed;
+    npc->receive = shub2_net_receive;
+    ntc->nasid = shub2_target_nasid;
+    ntc->access = shub2_target_access;
 }
 
 static const TypeInfo shub2_type = {
@@ -989,6 +1372,11 @@ static const TypeInfo shub2_type = {
     .instance_init = shub2_init,
     .instance_finalize = shub2_finalize,
     .class_init = shub2_class_init,
+    .interfaces = (const InterfaceInfo[]) {
+        { TYPE_SGI_NET_PORT },
+        { TYPE_SGI_SN2_NASID_TARGET },
+        { }
+    },
 };
 
 static void shub2_register_types(void)
