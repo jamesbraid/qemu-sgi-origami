@@ -11,6 +11,7 @@ config SGI_SHUB
 
 config SGI_SHUB2
     bool
+    select SGI_NET_CABLE
 
 config SGI_TIO
     bool

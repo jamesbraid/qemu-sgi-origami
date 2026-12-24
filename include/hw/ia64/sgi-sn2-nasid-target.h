@@ -24,7 +24,8 @@ struct SGISn2NasidTargetClass {
     unsigned (*nasid)(Object *target);
 
     /*
-     * An access from the SHub @from, by its processor on @slice. @offset is
+     * An access from the SHub 1 @from, by its processor on @slice; a SHub 2
+     * passes NULL and slice 0. @offset is
      * the address-space-0 node offset: bit 35 set for the global window,
      * clear for widget space. @value is in host order.
      */

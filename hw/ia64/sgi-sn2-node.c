@@ -75,6 +75,7 @@ struct SGISN2NodeState {
     MemoryRegion *fabric;
     uint32_t rack;
     uint32_t bay;
+    uint32_t slot;
     uint32_t slab;
     uint32_t partition;
     SGIL1SN2State *l1;
@@ -133,6 +134,11 @@ static SysBusDevice *sn2_node_hub(SGISN2NodeState *s)
 SGIShubState *sgi_sn2_node_shub(SGISN2NodeState *node)
 {
     return sn2_node_is_shub2(node) ? NULL : &node->shub;
+}
+
+Object *sgi_sn2_node_net_port(SGISN2NodeState *node)
+{
+    return OBJECT(sn2_node_hub(node));
 }
 
 unsigned sgi_sn2_node_nasid(SGISN2NodeState *node)
@@ -451,11 +457,9 @@ static void sn2_node_add_views(SGISN2NodeState *s)
     /* The device moves this window when the firmware sets its NASID. */
     memory_region_add_subregion_overlap(view, s->map->global_mmr,
         sysbus_mmio_get_region(hub, 1), 1);
-    if (!sn2_node_is_shub2(s)) {
-        /* Over the cables what nothing nearer answers, at address = offset. */
-        memory_region_add_subregion_overlap(view, 0,
-            sysbus_mmio_get_region(hub, 2), -2);
-    }
+    /* Over the cables what nothing nearer answers, at address = offset. */
+    memory_region_add_subregion_overlap(view, 0,
+        sysbus_mmio_get_region(hub, 2), -2);
     memory_region_init_io(&s->hole, OBJECT(s), &sn2_node_hole_ops, s,
                           "sgi-sn2-node.compat-hole", 7ULL << 32);
     memory_region_add_subregion_overlap(view, 1ULL << 32, &s->hole, -1);
@@ -499,20 +503,25 @@ static void sn2_node_add_views(SGISN2NodeState *s)
                                         &s->dma_ram_cacheable, 1);
 }
 
+static void sn2_node_link_cables(SGISN2NodeState *s)
+{
+    for (unsigned i = 0; i < ARRAY_SIZE(s->ni_cable); i++) {
+        g_autofree char *link = g_strdup_printf("ni%u-cable", i);
+
+        if (s->ni_cable[i]) {
+            object_property_set_link(OBJECT(sn2_node_hub(s)), link,
+                                     OBJECT(s->ni_cable[i]), &error_abort);
+        }
+    }
+}
+
 /* The SHub 1 gets its inputs and realizes; its UART and flash follow. */
 static bool sn2_node_realize_shub1(SGISN2NodeState *s, Error **errp)
 {
     s->map = &sn2_shub1_map;
     object_property_set_link(OBJECT(&s->shub), "dma-memory",
                              OBJECT(&s->dma_view), &error_abort);
-    for (unsigned i = 0; i < ARRAY_SIZE(s->ni_cable); i++) {
-        g_autofree char *link = g_strdup_printf("ni%u-cable", i);
-
-        if (s->ni_cable[i]) {
-            object_property_set_link(OBJECT(&s->shub), link,
-                                     OBJECT(s->ni_cable[i]), &error_abort);
-        }
-    }
+    sn2_node_link_cables(s);
     qdev_prop_set_uint64(DEVICE(&s->shub), "scratch2-reset",
                          sgi_l1_sn2_identity_word_slab(s->rack, s->bay,
                                                        s->slab, s->partition));
@@ -539,6 +548,11 @@ static bool sn2_node_realize_shub2(SGISN2NodeState *s, Error **errp)
     };
     s->map = &s->shub2_map;
     qdev_prop_set_uint8(hub, "address-mode", v);
+    sn2_node_link_cables(s);
+    qdev_prop_set_uint64(hub, "rack-slot",
+                         sgi_l1_sn2_identity_word_blade(s->rack, s->bay,
+                                                        s->slot, s->slab,
+                                                        s->partition));
     object_property_set_link(OBJECT(hub), "dma-memory", OBJECT(&s->dma_view),
                              &error_abort);
     if (s->l1) {
@@ -614,6 +628,8 @@ static const Property sn2_node_properties[] = {
                      MemoryRegion *),
     DEFINE_PROP_UINT32("rack", SGISN2NodeState, rack, 0),
     DEFINE_PROP_UINT32("bay", SGISN2NodeState, bay, 0),
+    /* The blade slot, for SHub 2 only: SHub 1's word has no such field. */
+    DEFINE_PROP_UINT32("slot", SGISN2NodeState, slot, 0),
     DEFINE_PROP_UINT32("slab", SGISN2NodeState, slab, 0),
     DEFINE_PROP_UINT32("partition", SGISN2NodeState, partition, 0),
     DEFINE_PROP_LINK("l1", SGISN2NodeState, l1, TYPE_SGI_L1_SN2,

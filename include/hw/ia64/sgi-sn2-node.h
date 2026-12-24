@@ -18,6 +18,12 @@ OBJECT_DECLARE_SIMPLE_TYPE(SGISN2NodeState, SGI_SN2_NODE)
  */
 SGIShubState *sgi_sn2_node_shub(SGISN2NodeState *node);
 
+/*
+ * The node's SHub of either generation, whose two sgi-net-port ports are NI0
+ * and NI1. Valid once shub-type is set, so a cable can name it as an end.
+ */
+Object *sgi_sn2_node_net_port(SGISN2NodeState *node);
+
 /* After realize: the NASID the node's SHub holds now. */
 unsigned sgi_sn2_node_nasid(SGISN2NodeState *node);
 
