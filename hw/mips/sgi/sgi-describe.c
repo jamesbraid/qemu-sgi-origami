@@ -381,6 +381,26 @@ static void describe_ports(Describe *d)
     }
 }
 
+bool sgi_describe_usb_input(const SGIModelTopology *t)
+{
+    for (const SGIModelIoBoardList *e = t->io_boards; e; e = e->next) {
+        const SGIModelIoBoard *board = e->value;
+
+        if (board->preset == SGI_MODEL_IO_BOARD_PRESET_IO7 ||
+            board->preset == SGI_MODEL_IO_BOARD_PRESET_IO8) {
+            return true;
+        }
+        for (const SGIModelPciFunctionList *f = board->pci_functions; f;
+             f = f->next) {
+            if (f->value->kind == SGI_MODEL_PCI_FUNCTION_KIND_LUCENT_OHCI ||
+                f->value->kind == SGI_MODEL_PCI_FUNCTION_KIND_NEC_OHCI) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 /* ---- Serial lines ---- */
 
 /* A line at -serial position @serial, or with -1 bound some other way. */

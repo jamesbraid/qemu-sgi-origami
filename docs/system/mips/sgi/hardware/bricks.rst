@@ -1089,6 +1089,12 @@ middle PIC faces the host ports and has one link to each of the other two
 (*established*, as drawn, :src:`007-4604-001 p. 4`). Each bus runs at its
 own speed and a PCI card in a bus forces it to PCI mode.
 
+None of the IO9's connectors below is USB, and the USB card is not modelled,
+so a machine whose only base I/O is an IX-brick has no USB controller and
+``check-sgi-machine`` reports ``usb-input`` false for it. That the brick
+itself has none is *inferred* from the guide as cited here; the guide was not
+at hand to read again.
+
 The IO9 carries an external SCSI connector, an internal SCSI port for the
 two front drive bays, a Gigabit Ethernet connector, RTI and RTO connectors
 and, through daughtercards, two or four RS-232 ports (*established*,

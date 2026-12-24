@@ -207,6 +207,7 @@ static SGIConfiguration *sgi_check_configuration(SGIMachineBuild *build,
     c->population = g_steal_pointer(&build->population);
     c->processor = g_strdup(build->processor->id);
     c->memory_per_node_mib = memory;
+    c->usb_input = sgi_describe_usb_input(build->record);
     c->has_modules = c->has_cables = build->modules;
     c->modules = g_steal_pointer(&build->modules);
     c->cables = g_steal_pointer(&build->cables);

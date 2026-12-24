@@ -530,7 +530,8 @@
     {"initial": "boot-prom", "name": "node0-flash", "read-only": false, "size": 1048576},
     {"initial": "zero", "name": "nvram0", "read-only": false, "size": 512},
     {"initial": "zero", "name": "nvram0-clock", "read-only": false, "size": 24}
-   ]
+   ],
+   "usb-input": false
   },
   "octane2": {
    "board-slots": [
@@ -926,7 +927,8 @@
     {"initial": "boot-prom", "name": "node0-flash", "read-only": false, "size": 1048576},
     {"initial": "zero", "name": "nvram0", "read-only": false, "size": 512},
     {"initial": "zero", "name": "nvram0-clock", "read-only": false, "size": 24}
-   ]
+   ],
+   "usb-input": false
   },
   "o2": {
    "board-slots": [
@@ -996,7 +998,8 @@
     {"initial": "zero", "name": "node0-flash-state", "read-only": false, "size": 512},
     {"initial": "zero", "name": "nvram0", "read-only": false, "size": 512},
     {"initial": "zero", "name": "nvram0-clock", "read-only": false, "size": 24}
-   ]
+   ],
+   "usb-input": false
   },
   "o2plus": {
    "board-slots": [
@@ -1065,7 +1068,8 @@
     {"initial": "zero", "name": "node0-flash-state", "read-only": false, "size": 512},
     {"initial": "zero", "name": "nvram0", "read-only": false, "size": 512},
     {"initial": "zero", "name": "nvram0-clock", "read-only": false, "size": 24}
-   ]
+   ],
+   "usb-input": false
   },
   "indigo:r4000-100-1m": {
    "firmware": [{"kind": "ip20-prom", "name": "boot-prom", "required": true, "size": 524288}],
@@ -1185,7 +1189,8 @@
     {"chardev": "serial_1", "kind": "console", "name": "serial-1", "node": 0, "serial": 0},
     {"chardev": "serial_2", "kind": "second-port", "name": "serial-2", "node": 0, "serial": 1}
    ],
-   "stores": [{"initial": "zero", "name": "nvram0", "read-only": false, "size": 256}]
+   "stores": [{"initial": "zero", "name": "nvram0", "read-only": false, "size": 256}],
+   "usb-input": false
   },
   "indigo:r3000a-33-0m": {
    "firmware": [{"kind": "ip12-prom", "name": "boot-prom", "required": true, "size": 262144}],
@@ -1309,7 +1314,8 @@
     {"chardev": "serial_1", "kind": "console", "name": "serial-1", "node": 0, "serial": 0},
     {"chardev": "serial_2", "kind": "second-port", "name": "serial-2", "node": 0, "serial": 1}
    ],
-   "stores": [{"initial": "zero", "name": "nvram0", "read-only": false, "size": 256}]
+   "stores": [{"initial": "zero", "name": "nvram0", "read-only": false, "size": 256}],
+   "usb-input": false
   },
   "origin200": {
    "cables": [],
@@ -1437,7 +1443,8 @@
     {"at": "0", "initial": "ip27-nvram", "name": "nvram0", "read-only": false, "size": 32768},
     {"at": "0", "initial": "zero", "name": "nvram0-clock", "read-only": false, "size": 16},
     {"at": "0", "initial": "controller-nvram", "name": "module0-nvram", "read-only": false, "size": 2048}
-   ]
+   ],
+   "usb-input": false
   },
   "origin2000-deskside": {
    "board-slots": [
@@ -2687,7 +2694,8 @@
     {"initial": "ip27-nvram", "name": "nvram0", "read-only": false, "size": 32768},
     {"initial": "zero", "name": "nvram0-clock", "read-only": false, "size": 16},
     {"initial": "controller-nvram", "name": "module0-nvram", "read-only": false, "size": 2048}
-   ]
+   ],
+   "usb-input": false
   },
   "origin2000-rack": {
    "board-slots": [
@@ -3937,7 +3945,8 @@
     {"initial": "ip27-nvram", "name": "nvram0", "read-only": false, "size": 32768},
     {"initial": "zero", "name": "nvram0-clock", "read-only": false, "size": 16},
     {"initial": "controller-nvram", "name": "module0-nvram", "read-only": false, "size": 2048}
-   ]
+   ],
+   "usb-input": false
   },
   "onyx2-deskside": {
    "board-slots": [
@@ -4277,7 +4286,8 @@
     {"initial": "zero", "name": "nvram0-clock", "read-only": false, "size": 16},
     {"initial": "controller-nvram", "name": "module0-nvram", "read-only": false, "size": 2048},
     {"initial": "kona-flash", "name": "io4-kona-flash", "read-only": false, "size": 524288}
-   ]
+   ],
+   "usb-input": false
   },
   "onyx2-rack": {
    "board-slots": [
@@ -4911,7 +4921,8 @@
     {"initial": "controller-nvram", "name": "module0-nvram", "read-only": false, "size": 2048},
     {"initial": "kona-flash", "name": "io3-kona-flash", "read-only": false, "size": 524288},
     {"initial": "kona-flash", "name": "io7-kona-flash", "read-only": false, "size": 524288}
-   ]
+   ],
+   "usb-input": false
   },
   "origin300": {
    "cables": [],
@@ -4970,7 +4981,8 @@
     {"at": "0", "initial": "boot-prom", "name": "node0-flash", "read-only": false, "size": 16777216},
     {"at": "0", "initial": "zero", "name": "nvram0", "read-only": false, "size": 32768},
     {"at": "0", "initial": "zero", "name": "nvram0-clock", "read-only": false, "size": 16}
-   ]
+   ],
+   "usb-input": true
   },
   "fuel": {
    "firmware": [{"kind": "ip35-prom", "name": "boot-prom", "required": true, "size": 1476264}],
@@ -5048,7 +5060,8 @@
     {"initial": "boot-prom", "name": "node0-flash", "read-only": false, "size": 16777216},
     {"initial": "zero", "name": "nvram0", "read-only": false, "size": 32768},
     {"initial": "zero", "name": "nvram0-clock", "read-only": false, "size": 16}
-   ]
+   ],
+   "usb-input": true
   },
   "origin3200": {
    "cables": [{"ends": ["001c04/link", "001c07/link"]}, {"ends": ["001c04/xio", "001i14/a"]}],
@@ -5173,7 +5186,8 @@
     {"at": "001c07", "initial": "boot-prom", "name": "node1-flash", "read-only": false, "size": 16777216},
     {"at": "001i14", "initial": "zero", "name": "nvram0", "read-only": false, "size": 32768},
     {"at": "001i14", "initial": "zero", "name": "nvram0-clock", "read-only": false, "size": 16}
-   ]
+   ],
+   "usb-input": true
   },
   "origin3400": {
    "cables": [
@@ -5258,7 +5272,8 @@
     {"at": "001c13", "initial": "boot-prom", "name": "node3-flash", "read-only": false, "size": 16777216},
     {"at": "001i16", "initial": "zero", "name": "nvram0", "read-only": false, "size": 32768},
     {"at": "001i16", "initial": "zero", "name": "nvram0-clock", "read-only": false, "size": 16}
-   ]
+   ],
+   "usb-input": true
   },
   "origin3800": {
    "cables": [
@@ -5378,7 +5393,8 @@
     {"at": "001c35", "initial": "boot-prom", "name": "node7-flash", "read-only": false, "size": 16777216},
     {"at": "001i04", "initial": "zero", "name": "nvram0", "read-only": false, "size": 32768},
     {"at": "001i04", "initial": "zero", "name": "nvram0-clock", "read-only": false, "size": 16}
-   ]
+   ],
+   "usb-input": true
   },
   "origin3900": {
    "cables": [{"ends": ["001c07/xio0", "001i16/a"]}],
@@ -5429,7 +5445,8 @@
     {"at": "001c07", "initial": "boot-prom", "name": "node3-flash", "read-only": false, "size": 16777216},
     {"at": "001i16", "initial": "zero", "name": "nvram0", "read-only": false, "size": 32768},
     {"at": "001i16", "initial": "zero", "name": "nvram0-clock", "read-only": false, "size": 16}
-   ]
+   ],
+   "usb-input": true
   },
   "onyx3000": {
    "cables": [
@@ -5586,7 +5603,8 @@
     {"at": "001c07", "initial": "boot-prom", "name": "node1-flash", "read-only": false, "size": 16777216},
     {"at": "001i14", "initial": "zero", "name": "nvram0", "read-only": false, "size": 32768},
     {"at": "001i14", "initial": "zero", "name": "nvram0-clock", "read-only": false, "size": 16}
-   ]
+   ],
+   "usb-input": true
   },
   "onyx3400": {
    "cables": [
@@ -6028,7 +6046,8 @@
      "at": "001g28", "initial": "kona-flash", "name": "gbrick1-pipe1-pipe-kona-flash", "read-only": false,
      "size": 524288
     }
-   ]
+   ],
+   "usb-input": true
   },
   "origin350": {
    "cables": [],
@@ -6078,7 +6097,8 @@
     {"initial": "boot-prom", "name": "node0-flash", "read-only": false, "size": 16777216},
     {"initial": "zero", "name": "nvram0", "read-only": false, "size": 32768},
     {"initial": "zero", "name": "nvram0-clock", "read-only": false, "size": 16}
-   ]
+   ],
+   "usb-input": false
   },
   "onyx350": {
    "cables": [],
@@ -6241,7 +6261,8 @@
     {"initial": "zero", "name": "nvram0", "read-only": false, "size": 32768},
     {"initial": "zero", "name": "nvram0-clock", "read-only": false, "size": 16},
     {"initial": "kona-flash", "name": "widget-10-kona-flash", "read-only": false, "size": 524288}
-   ]
+   ],
+   "usb-input": true
   },
   "tezro": {
    "cables": [],
@@ -6319,7 +6340,8 @@
     {"initial": "boot-prom", "name": "node0-flash", "read-only": false, "size": 16777216},
     {"initial": "zero", "name": "nvram0", "read-only": false, "size": 32768},
     {"initial": "zero", "name": "nvram0-clock", "read-only": false, "size": 16}
-   ]
+   ],
+   "usb-input": false
   },
   "tezro-rack": {
    "cables": [],
@@ -6369,7 +6391,8 @@
     {"initial": "boot-prom", "name": "node0-flash", "read-only": false, "size": 16777216},
     {"initial": "zero", "name": "nvram0", "read-only": false, "size": 32768},
     {"initial": "zero", "name": "nvram0-clock", "read-only": false, "size": 16}
-   ]
+   ],
+   "usb-input": false
   },
   "onyx4": {
    "cables": [],
@@ -6419,7 +6442,8 @@
     {"initial": "boot-prom", "name": "node0-flash", "read-only": false, "size": 16777216},
     {"initial": "zero", "name": "nvram0", "read-only": false, "size": 32768},
     {"initial": "zero", "name": "nvram0-clock", "read-only": false, "size": 16}
-   ]
+   ],
+   "usb-input": false
   },
   "onyx4-g2": {
    "firmware": [{"kind": "ip35-prom", "name": "boot-prom", "required": true, "size": 1476264}],
@@ -6528,7 +6552,8 @@
     {"initial": "boot-prom", "name": "node0-flash", "read-only": false, "size": 16777216},
     {"initial": "zero", "name": "nvram0", "read-only": false, "size": 32768},
     {"initial": "zero", "name": "nvram0-clock", "read-only": false, "size": 16}
-   ]
+   ],
+   "usb-input": false
   }
  }
 }

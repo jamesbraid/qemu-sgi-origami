@@ -126,6 +126,9 @@ SGIStoreList *sgi_describe_stores(const SGIModelTopology *t);
  */
 bool sgi_describe_ethernet(const SGIModelIoBoard *board, bool *bcm5701);
 
+/* Whether a base I/O board carries a USB controller. */
+bool sgi_describe_usb_input(const SGIModelTopology *t);
+
 /* Every store of any machine of type @m, NULL-terminated. */
 char **sgi_machine_store_names(const SGIMachineEntry *m);
 
