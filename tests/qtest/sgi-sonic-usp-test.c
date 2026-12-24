@@ -385,6 +385,9 @@ static void test_narrow_access(void)
 #define X_HCR           0xffe8
 #define X_HSR           0xffe9
 #define X_HTX           0xffeb          /* HRX when read */
+#define X_CRB           0xffed
+#define X_SSISR         0xffee
+#define X_SSITX         0xffef
 #define X_IPR           0xffff
 
 #define PP(a)           ((a) & 0x3f)
@@ -974,6 +977,24 @@ static void test_dsp_pctl(void)
     board_quit(&b);
 }
 
+/* The serial communication interface keeps what is written and is logged. */
+static void test_dsp_sci(void)
+{
+    Board b = board_start("", true);
+
+    board_enable(&b);
+    reset_dsps(&b);
+    dsp_load_monitor(&b, 0);
+    settle(&b);
+    mon_write(&b, 0, false, 0xfff0, 0x0123);
+    g_assert_cmphex(mon_read(&b, 0, false, 0xfff0), ==, 0x0123);
+    mon_write(&b, 0, false, 0xfff2, 0x0045);
+    g_assert_true(logged(&b, "DSP 0: write of unmodelled X:0xfff0"));
+    g_assert_true(logged(&b, "DSP 0: read of unmodelled X:0xfff0"));
+    g_assert_true(logged(&b, "DSP 0: write of unmodelled X:0xfff2"));
+    board_quit(&b);
+}
+
 /* An access the page does not describe is logged and reads zero. */
 static void test_dsp_unknown_access(void)
 {
@@ -1441,6 +1462,121 @@ static void test_dsp_tx_interrupt(void)
 }
 
 /*
+ * The serial port: a program turns the transmitter on, writes a word and
+ * reads the status at once, polls for TDE, reads it again, then turns the
+ * transmitter off and reads it a last time. It then sends the four status
+ * words to the host.
+ */
+static void image_ssi_status(Image *i)
+{
+    i->pc = 0;
+    put(i, MOVEP_I(X_CRB));
+    put(i, 0x001000);                   /* TE */
+    put(i, MOVEP_RD(X_SSISR));
+    put(i, 0x20);
+    put(i, MOVEP_I(X_SSITX));
+    put(i, 0x1234);
+    put(i, MOVEP_RD(X_SSISR));
+    put(i, 0x21);
+    put(i, JCLR(6, X_SSISR));           /* wait for TDE */
+    put(i, i->pc - 1);
+    put(i, MOVEP_RD(X_SSISR));
+    put(i, 0x22);
+    put(i, MOVEP_I(X_CRB));
+    put(i, 0);
+    put(i, MOVEP_RD(X_SSISR));
+    put(i, 0x23);
+    for (unsigned int n = 0; n < 4; n++) {
+        put_wait(i, 1);
+        put(i, MOVEP_WR(X_HTX));
+        put(i, 0x20 + n);
+    }
+    put(i, JMP(i->pc));
+}
+
+/* TDE is set from reset, drops on a write and comes back; TE is no gate. */
+static void test_dsp_ssi_status(void)
+{
+    Board b = board_start("", false);
+    Image img = { 0 };
+    /* TDE and TFS; none; TDE and TFS; TE does not change TDE. */
+    static const uint32_t want[] = { 0x44, 0x00, 0x44, 0x44 };
+
+    board_enable(&b);
+    reset_dsps(&b);
+    image_ssi_status(&img);
+    dsp_load(&b, 0, &img);
+    for (unsigned int n = 0; n < ARRAY_SIZE(want); n++) {
+        g_assert_true(wait_isr(&b, 0, ISR_RXDF, ISR_RXDF));
+        g_assert_cmphex(get_word(&b, 0), ==, want[n]);
+    }
+    board_quit(&b);
+}
+
+/*
+ * The transmit interrupt at P:0x10: its handler sends a word to the host and
+ * turns the interrupt off. The main program enables the transmitter and the
+ * interrupt and sets IPR's serial port field, in either order.
+ */
+#define SSI_IRQ_WORD    0x5a5a5a
+
+static void image_ssi_irq(Image *i, unsigned ipr, bool ipr_first)
+{
+    unsigned h = 0x50;
+
+    i->pc = h;
+    put(i, MOVEP_I(X_HTX));
+    put(i, SSI_IRQ_WORD);
+    put(i, MOVEP_I(X_CRB));
+    put(i, 0x001000);                   /* TE, no TIE */
+    put(i, RTI);
+    i->pc = 0;
+    put(i, JMP(0x40));
+    i->pc = 0x10;
+    put(i, JSR(h));
+    i->pc = 0x40;
+    put(i, ANDI_MR(0xfc));
+    if (ipr_first) {
+        put(i, MOVEP_I(X_IPR));
+        put(i, ipr);
+    }
+    put(i, MOVEP_I(X_CRB));
+    put(i, 0x005000);                   /* TE and TIE */
+    if (!ipr_first) {
+        for (unsigned int n = 0; n < 8; n++) {
+            put(i, NOP);
+        }
+        put(i, MOVEP_I(X_IPR));
+        put(i, ipr);
+    }
+    put(i, JMP(i->pc));
+}
+
+/* TDE interrupts once, and only when IPR gives the port a level. */
+static void test_dsp_ssi_interrupt(void)
+{
+    Board b = board_start("", false);
+    Image first = { 0 }, late = { 0 }, off = { 0 };
+
+    board_enable(&b);
+    reset_dsps(&b);
+    image_ssi_irq(&first, 0x1000, true);
+    image_ssi_irq(&late, 0x2000, false);
+    image_ssi_irq(&off, 0, true);
+    dsp_load(&b, 0, &first);
+    dsp_load(&b, 1, &late);
+    dsp_load(&b, 2, &off);
+    settle(&b);
+    g_assert_true(wait_isr(&b, 0, ISR_RXDF, ISR_RXDF));
+    g_assert_cmphex(get_word(&b, 0), ==, SSI_IRQ_WORD);
+    g_assert_true(wait_isr(&b, 1, ISR_RXDF, ISR_RXDF));
+    g_assert_cmphex(get_word(&b, 1), ==, SSI_IRQ_WORD);
+    settle(&b);
+    g_assert_cmphex(isr(&b, 2) & ISR_RXDF, ==, 0);
+    board_quit(&b);
+}
+
+/*
  * The RESET instruction resets the host interface as a hardware reset does
  * (printed p. 10-15): ICR clears, CVR and IVR go back to 0x12 and 0x0f.
  */
@@ -1701,6 +1837,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-sonic-usp/dsp/dma-mode", test_dsp_dma_mode);
     qtest_add_func("/sgi-sonic-usp/dsp/rx-interrupt", test_dsp_rx_interrupt);
     qtest_add_func("/sgi-sonic-usp/dsp/tx-interrupt", test_dsp_tx_interrupt);
+    qtest_add_func("/sgi-sonic-usp/dsp/ssi-status", test_dsp_ssi_status);
+    qtest_add_func("/sgi-sonic-usp/dsp/ssi-interrupt", test_dsp_ssi_interrupt);
     qtest_add_func("/sgi-sonic-usp/dsp/reset-instruction",
                    test_dsp_reset_instruction);
     qtest_add_func("/sgi-sonic-usp/dsp/command-vector-clash",
@@ -1709,6 +1847,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-sonic-usp/dsp/external-ram", test_dsp_external_ram);
     qtest_add_func("/sgi-sonic-usp/dsp/external-pram", test_dsp_external_pram);
     qtest_add_func("/sgi-sonic-usp/dsp/pctl", test_dsp_pctl);
+    qtest_add_func("/sgi-sonic-usp/dsp/sci", test_dsp_sci);
     qtest_add_func("/sgi-sonic-usp/dsp/address-bus", test_dsp_address_bus);
     qtest_add_func("/sgi-sonic-usp/dsp/shared-ram", test_dsp_shared_ram);
     qtest_add_func("/sgi-sonic-usp/dsp/dram-size", test_dsp_dram_size);

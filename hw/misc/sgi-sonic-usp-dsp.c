@@ -67,6 +67,8 @@
 #define HSR_HF1         0x10
 #define HSR_DMA         0x80
 
+#define VEC_SSI_RX      0x0c
+#define VEC_SSI_TX      0x10
 #define VEC_HOST_RX     0x20
 #define VEC_HOST_TX     0x22
 
@@ -80,12 +82,29 @@
 #define X_HCR           0xffe8
 #define X_HSR           0xffe9
 #define X_HRX           0xffeb
+#define X_CRA           0xffec
+#define X_CRB           0xffed
+#define X_SSISR         0xffee
+#define X_SSITX         0xffef          /* the receive register when read */
+#define X_SCR           0xfff0
+#define X_SCCR          0xfff2
 #define X_PCTL          0xfffd
 #define X_BCR           0xfffe
 #define X_IPR           0xffff
 
 #define PCD_IRQ         (1u << 2)
 #define IPR_HPL_SHIFT   10
+#define IPR_SSL_SHIFT   12
+#define CRB_RE          0x2000
+#define CRB_TIE         0x4000
+#define CRB_RIE         0x8000
+#define SSISR_ROE       0x20
+#define SSISR_TFS       0x04
+#define SSISR_RFS       0x08
+#define SSISR_TDE       0x40
+#define SSISR_RDF       0x80
+/* Approximation: one word takes this long to go out on the serial port. */
+#define SSI_WORD_NS     10000
 #define BCR_MASK        0xffff
 
 static int64_t now_ns(void)
@@ -215,6 +234,90 @@ static bool hc_vec_clashes(const SonicUspDsp *d)
     return vec == VEC_HOST_RX || vec == VEC_HOST_TX;
 }
 
+static uint8_t ssi_sr(const SonicUspDsp *d)
+{
+    return (d->tde ? SSISR_TDE | SSISR_TFS : 0) |
+           (d->rdf ? SSISR_RDF | SSISR_RFS : 0) | (d->roe ? SSISR_ROE : 0);
+}
+
+/* The serial port's two interrupts, which IPR bits 13:12 enable. */
+static void ssi_interrupts(SonicUspDsp *d)
+{
+    int ipl = (int)((d->ipr >> IPR_SSL_SHIFT) & 3) - 1;
+    bool on = d->running && ipl >= 0;
+
+    if (on && (d->crb & CRB_TIE) && d->tde) {
+        dsp56300_irq_raise_level(&d->core, VEC_SSI_TX, ipl);
+    } else {
+        dsp56300_irq_lower(&d->core, VEC_SSI_TX);
+    }
+    if (on && (d->crb & CRB_RIE) && d->rdf) {
+        dsp56300_irq_raise_level(&d->core, VEC_SSI_RX, ipl);
+    } else {
+        dsp56300_irq_lower(&d->core, VEC_SSI_RX);
+    }
+}
+
+/* A word the DSP clocked out reaches no device yet, so nothing answers. */
+static bool ssi_reply(SonicUspDsp *d, uint32_t word, uint32_t *reply)
+{
+    return false;
+}
+
+static void ssi_receive(SonicUspDsp *d, uint32_t word)
+{
+    if (d->rdf) {
+        d->roe = true;          /* the new word is dropped */
+        return;
+    }
+    d->ssi_rx = word;
+    d->rdf = true;
+}
+
+static void ssi_word_sent(void *opaque)
+{
+    SonicUspDsp *d = opaque;
+    uint32_t reply;
+
+    d->tde = true;
+    if ((d->crb & CRB_RE) && ssi_reply(d, d->ssi_tx, &reply)) {
+        ssi_receive(d, reply);
+    }
+    ssi_interrupts(d);
+    dsp_kick(d);
+}
+
+static void ssi_crb_write(SonicUspDsp *d, uint32_t val)
+{
+    d->crb = val & 0xffff;
+    ssi_interrupts(d);
+    dsp_kick(d);
+}
+
+static void ssi_tx_write(SonicUspDsp *d, uint32_t val)
+{
+    d->ssi_tx = val & 0xffffff;
+    d->tde = false;
+    timer_mod(d->ssi_timer, now_ns() + SSI_WORD_NS);
+    ssi_interrupts(d);
+}
+
+static uint32_t ssi_rx_read(SonicUspDsp *d)
+{
+    d->rdf = d->roe = false;
+    ssi_interrupts(d);
+    return d->ssi_rx;
+}
+
+static void ssi_reset(SonicUspDsp *d)
+{
+    d->cra = d->crb = d->ssi_tx = d->ssi_rx = 0;
+    d->sci_scr = d->sci_sccr = 0;
+    d->tde = true;              /* a reset sets TDE */
+    d->rdf = d->roe = false;
+    timer_del(d->ssi_timer);
+}
+
 /* Raise or lower the DSP interrupts the host interface requests. */
 static void hi_interrupts(SonicUspDsp *d)
 {
@@ -284,6 +387,8 @@ static void periph_reset(void *opaque)
 
     hi_reset_full(d);
     d->pbc = d->pcc = d->pbddr = d->pcddr = d->pbd = d->pcd = d->ipr = 0;
+    ssi_reset(d);
+    ssi_interrupts(d);
     hi_interrupts(d);
     pin_update(d);
 }
@@ -432,6 +537,20 @@ static uint32_t periph_read(SonicUspDsp *d, uint32_t addr)
         d->hrdf = false;
         hi_changed(d);
         return val;
+    case X_CRA:
+        return d->cra;
+    case X_CRB:
+        return d->crb;
+    case X_SSISR:
+        return ssi_sr(d);
+    case X_SSITX:
+        return ssi_rx_read(d);
+    case X_SCR:
+        log_unimp(d, DSP56300_SPACE_X, addr, false);
+        return d->sci_scr;
+    case X_SCCR:
+        log_unimp(d, DSP56300_SPACE_X, addr, false);
+        return d->sci_sccr;
     case X_PCTL:
         return d->pctl;
     case X_BCR:
@@ -482,6 +601,23 @@ static void periph_write(SonicUspDsp *d, uint32_t addr, uint32_t val)
         d->htde = false;
         hi_changed(d);
         break;
+    case X_CRA:
+        d->cra = val & 0xffff;
+        break;
+    case X_CRB:
+        ssi_crb_write(d, val);
+        break;
+    case X_SSITX:
+        ssi_tx_write(d, val);
+        break;
+    case X_SCR:
+        log_unimp(d, DSP56300_SPACE_X, addr, true);
+        d->sci_scr = val & 0xffff;      /* the SCI is not modelled */
+        break;
+    case X_SCCR:
+        log_unimp(d, DSP56300_SPACE_X, addr, true);
+        d->sci_sccr = val & 0xffff;
+        break;
     case X_PCTL:
         /* Probably a DSP56002 PLL control register; stored and not acted on. */
         if (!d->pctl_logged) {
@@ -497,6 +633,7 @@ static void periph_write(SonicUspDsp *d, uint32_t addr, uint32_t val)
         break;
     case X_IPR:
         d->ipr = val & 0xffff;
+        ssi_interrupts(d);
         hi_interrupts(d);
         break;
     default:
@@ -636,6 +773,7 @@ void sonic_usp_dsp_set_reset(SonicUspDsp *d, bool held)
     hi_reset_full(d);
     d->pbc = d->pcc = d->pbddr = d->pcddr = d->pbd = d->pcd = 0;
     d->ipr = d->pctl = 0;
+    ssi_reset(d);
     d->bcr = BCR_MASK;          /* 15 wait states until a program sets it */
     memset(d->txb, 0, sizeof(d->txb));
     memset(d->rxb, 0, sizeof(d->rxb));
@@ -656,6 +794,7 @@ void sonic_usp_dsp_init(SonicUspDsp *d, unsigned int index,
     d->pin_changed = pin_changed;
     d->pin_opaque = opaque;
     d->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, dsp_timer, d);
+    d->ssi_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, ssi_word_sent, d);
     dsp56300_init(&d->core, &dsp_ops, d);
     /* The DSP56001's address registers are 16 bits; the programs rely on it. */
     dsp56300_set_address_mask(&d->core, 0xffff);
@@ -668,6 +807,7 @@ void sonic_usp_dsp_init(SonicUspDsp *d, unsigned int index,
 void sonic_usp_dsp_finalize(SonicUspDsp *d)
 {
     timer_free(d->timer);
+    timer_free(d->ssi_timer);
 }
 
 static int dsp_post_load(void *opaque, int version_id)
@@ -681,6 +821,9 @@ static int dsp_post_load(void *opaque, int version_id)
     }
     d->last_ns = now_ns();
     dsp_arm(d);
+    if (!d->tde) {
+        timer_mod(d->ssi_timer, now_ns() + SSI_WORD_NS);
+    }
     return 0;
 }
 
@@ -717,6 +860,15 @@ const VMStateDescription vmstate_sonic_usp_dsp = {
         VMSTATE_UINT32(ipr, SonicUspDsp),
         VMSTATE_UINT32(bcr, SonicUspDsp),
         VMSTATE_UINT32(pctl, SonicUspDsp),
+        VMSTATE_UINT32(cra, SonicUspDsp),
+        VMSTATE_UINT32(crb, SonicUspDsp),
+        VMSTATE_UINT32(ssi_tx, SonicUspDsp),
+        VMSTATE_UINT32(ssi_rx, SonicUspDsp),
+        VMSTATE_UINT32(sci_scr, SonicUspDsp),
+        VMSTATE_UINT32(sci_sccr, SonicUspDsp),
+        VMSTATE_BOOL(tde, SonicUspDsp),
+        VMSTATE_BOOL(rdf, SonicUspDsp),
+        VMSTATE_BOOL(roe, SonicUspDsp),
         VMSTATE_UINT32(dram_row, SonicUspDsp),
         VMSTATE_DSP56300(core, SonicUspDsp),
         VMSTATE_UINT32_ARRAY(pram, SonicUspDsp, USP_PRAM_WORDS),
