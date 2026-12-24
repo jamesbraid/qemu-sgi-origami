@@ -2024,6 +2024,93 @@ board.
      - *approximation*
      - The rows above.
 
+DSP 2's serial port in the command path
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+After the final programs load, the library sends its first commands to the
+external audio boxes through DSP 2's synchronous serial port (SSI). The
+rows below come from the shipped Smoke 4.0.3 SSP library and DSP
+programs, not from a board. The register names and bit positions are the
+DSP56001's (:src:`motorola-dsp56000-dsp56001-users-manual-1990`, the
+serial-port chapter).
+
+.. list-table::
+   :header-rows: 1
+   :widths: 56 14 30
+
+   * - Fact
+     - Rating
+     - Source
+   * - DSP 2 sets its port to 16-bit words in network mode (CRA
+       ``0x4001``, CRB ``0xb930``): the receive interrupt enabled, the
+       receiver and transmitter enabled, and the DSP driving the transmit
+       clock and frame sync while the receive lines are inputs. IPR is
+       ``0x000400`` while it polls, which leaves the serial port's
+       interrupts disabled, and ``0x007406`` afterwards, whose serial
+       port field (bits 13:12) is 3, level 2.
+     - *software expectation*
+     - DSP 2's final program, the resource at
+       :src:`sonic-usp-library-smoke-4.0.3 0x45f60`
+   * - The library's command send (:src:`sonic-usp-ssp-library-smoke-4.0.3
+       0x5ff777d0`) runs a routine in DSP 2's program (at ``P:0x57c8``)
+       that writes a command word to the transmit register and polls the
+       transmit-data-empty flag (SSISR bit 6, TDE) up to 300 times per
+       word. A word whose flag never shows makes the send return -15715 (``0x5ff77904``); the command-group send
+       (``0x5ff77910``) and the resynchronise routine (``0x5ff77598``,
+       ``0x5ff777a4``) return it the same way. Nothing checks a reply.
+       The box scan at ``0x5ff5c988`` is the first caller, with three
+       commands, so a flag that never shows costs 900 reads.
+     - *software expectation*
+     - :src:`sonic-usp-ssp-library-smoke-4.0.3 0x5ff777d0`
+   * - The same program's receive interrupt, at ``P:0x000c``, stores the
+       receive register (``X:0xffef``) in a cell the library reads back,
+       taking bits 23:8 as the 16-bit word. A separate sync routine in the
+       program polls up to 600 times for TDE with the transmit frame sync
+       flag (TFS, bit 2), or for the receive data flag (RDF, bit 7) with
+       the receive frame sync flag (RFS, bit 3), with CRB ``0x3930`` or
+       ``0x3900``.
+     - *software expectation*
+     - The same program and library routines
+   * - The serial communication interface (``X:0xfff0`` to ``0xfff2``) is
+       written and nothing waits on it.
+     - *inferred*
+     - The program's use of the three registers
+   * - The model stores what is written to the serial communication
+       interface registers (``X:0xfff0`` and ``0xfff2``) and reads it back,
+       and logs each access as unimplemented. The interface does nothing.
+       Limitation: a program that waited on it would not be served.
+     - *approximation*
+     - The row above
+   * - The model gives each DSP the DSP56001's serial port registers:
+       CRA, CRB, the status register, the transmit register and the
+       receive register, with the control registers read back as written.
+       TDE is set by a reset. A write to the transmit register clears TDE,
+       and sets it again 10 microseconds of virtual time later, the period
+       of one word on the port, which is an arbitrary choice. TE and RE
+       gate neither the flags nor the interrupts, which follow TDE and RDF
+       alone, as the manual gives. A write with TE clear also clears TDE and sets it
+       again; the manual leaves TDE clear then, so that is the model's own
+       choice. TFS reads as TDE and RFS as RDF, where the manual's flags
+       mark the frame syncs, which are not modelled. The receive register
+       takes a word from a device on the port, when RE is set at the time;
+       a word that arrives while RDF is set is dropped and sets ROE. A
+       read of the receive register clears ROE, where the manual also
+       wants the status register read first, and ROE does not select the
+       exception vectors (``0x0e`` and ``0x12``), which are never used. The
+       transmit interrupt
+       (vector ``0x10``) is pending while TDE and CRB bit 14 are set, and
+       the receive interrupt (``0x0c``) while RDF and CRB bit 15 are, each
+       only when IPR's field for the port (bits 13:12) is not 0 and at the
+       level that field gives; a word that was already waiting interrupts
+       when IPR changes to allow it. Transmit underrun (bit 4) never sets,
+       the port's clocks are not modelled and the serial communication
+       interface's registers keep what is written. Limitation: a program
+       that measures the port's timing sees one fixed word period, and one
+       that reads TFS or RFS for the frame syncs sees the data flags
+       instead.
+     - *approximation*
+     - The rows above and the user's manual
+
 DSP external memory as the diagnostic requires it
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

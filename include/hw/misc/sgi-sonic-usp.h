@@ -60,6 +60,10 @@ typedef struct SonicUspDsp {
 
     /* On-chip peripherals the monitors touch. */
     uint32_t pbc, pcc, pbddr, pcddr, pbd, pcd, ipr, bcr, pctl;
+    /* The serial port: control registers, data, and its two status flags. */
+    uint32_t cra, crb, ssi_tx, ssi_rx, sci_scr, sci_sccr;
+    bool tde, rdf, roe;
+    QEMUTimer *ssi_timer;
 
     DSP56300State core;
     uint32_t pram[USP_PRAM_WORDS];
