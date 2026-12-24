@@ -289,10 +289,10 @@ def _ia64_parts(topology: dict) -> dict:
             [_line("l1-node1", "system-controller", 1, 1)] if prism else []),
         "properties": (
             # Entry 1 of the machine's l1-type-code list is the XG2N's.
-            [{**_use("l1-type-code"), "required": True,
-              "values": ["94", "98", "108"],
-              "slots": {"scope": "board", "keys": ["1"],
-                        "labels": ["XG2N module L1"]}}] if prism else
+            [_use("xg2n-type-code", "108", "inferred",
+                  values=["94", "98", "108"],
+                  slots={"scope": "board", "keys": ["1"],
+                         "labels": ["XG2N module L1"]})] if prism else
             # One console capture of a 3300 shows it.
             [_use("io9-ethernet-first", "off", "inferred")]
             if name == "altix3300" else [])}

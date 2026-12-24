@@ -629,10 +629,7 @@
 #
 # @name: the @SGIPropertyDefinition it is
 #
-# @slots: the keys it takes; absent for a property with none.  Given
-#     on a property whose definition's form is @plain, the keys make
-#     it a @list: ``PROPERTY.KEY=VALUE``, the empty entries below the
-#     highest key given left to QEMU
+# @slots: the keys it takes; absent for a property with none
 #
 # @required: whether a launch must give it when it has no @default
 #

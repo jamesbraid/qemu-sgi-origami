@@ -73,6 +73,12 @@
   "maximum": 255
  },
  {
+  "name": "xg2n-type-code", "kind": "integer",
+  "target": {"kind": "machine", "property": "l1-type-code", "form": "list"},
+  "allow-empty": false, "identity": false, "description": "The type character the Prism's XG2N L1 reports.",
+  "minimum": 0, "maximum": 255
+ },
+ {
   "name": "l1-revision", "kind": "text",
   "target": {"kind": "machine", "property": "l1-revision", "form": "plain"},
   "allow-empty": false, "identity": false, "description": "The L1's reported firmware revision, MAJOR.MINOR.PATCH.",

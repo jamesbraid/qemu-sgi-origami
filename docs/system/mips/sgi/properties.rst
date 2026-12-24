@@ -69,6 +69,10 @@ lists them for the machine it is asked about.
      - integer
      - -M ``l1-type-code``
      - The L1's reported type character.
+   * - ``xg2n-type-code``
+     - integer
+     - -M ``l1-type-code``
+     - The type character the Prism's XG2N L1 reports.
    * - ``l1-revision``
      - text
      - -M ``l1-revision``

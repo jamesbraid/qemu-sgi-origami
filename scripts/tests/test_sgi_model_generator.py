@@ -1361,7 +1361,7 @@ class FuelTests(unittest.TestCase):
             "altix350": [],
             "magnum": [],
             "altix3000": ["io9-ethernet-first"],
-            "prism": ["l1-type-code"],
+            "prism": ["xg2n-type-code"],
             "indigo": [],
         }
         expected["o2plus"] = expected["o2"]
