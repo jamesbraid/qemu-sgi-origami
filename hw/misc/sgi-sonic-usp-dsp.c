@@ -655,10 +655,17 @@ static uint32_t *board_word(SonicUspDsp *d, DSP56300Space sp, uint32_t addr,
     if (addr >= USP_SHARED_BASE && addr < USP_SHARED_BASE + USP_SHARED_WORDS) {
         return &sh->ram[addr - USP_SHARED_BASE];
     }
-    /* DSP 3 reads its alias of the shared RAM; a write there is unknown. */
-    if (sp == DSP56300_SPACE_Y && d->index == 3 && !write &&
-        addr >= USP_SHARED_BASE + USP_SHARED_WORDS && addr <= 0xffff) {
-        return &sh->ram[addr - USP_SHARED_BASE - USP_SHARED_WORDS];
+    if (sp == DSP56300_SPACE_Y && addr <= 0xffff) {
+        /*
+         * Y:0xffc0 up repeats the shared RAM for every DSP. DSP 3 also reads
+         * Y:0xf800 up, which its diagnostic tests.
+         */
+        bool diag = d->index == 3 && !write &&
+                    addr >= USP_SHARED_BASE + USP_SHARED_WORDS;
+
+        if (addr >= 0xffc0 || diag) {
+            return &sh->ram[addr - USP_SHARED_BASE - USP_SHARED_WORDS];
+        }
     }
     if (addr >= USP_DRAM_COL_BASE && addr < USP_DRAM_COL_BASE + 0x1000) {
         uint32_t col = (addr - USP_DRAM_COL_BASE) & (dim - 1);

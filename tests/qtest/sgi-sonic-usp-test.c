@@ -1104,9 +1104,10 @@ static void all_monitors(Board *b)
 
 /*
  * Memory at 0xf000 to 0xf7ff is one RAM for all four DSPs and answers in X
- * and in Y. DSP 3 reads it again at 0xf800 in Y, which the page's second
- * phase needs; a write there, a read in X, and the other DSPs' reads there
- * are unknown and logged.
+ * and in Y. Y:0xffc0 up shows its top 64 words to every DSP, so the barrier
+ * cells at Y:0xfffc to 0xffff are shared, and so is Y:0xfff5. DSP 3 also
+ * reads Y:0xf800 up as the RAM, as its diagnostic needs. Nothing else above
+ * 0xf7ff is RAM.
  */
 static void test_dsp_shared_ram(void)
 {
@@ -1120,23 +1121,37 @@ static void test_dsp_shared_ram(void)
         for (unsigned int r = 0; r < 4; r++) {
             g_assert_cmphex(mon_read(&b, r, true, 0xf000), ==, 0x89abcd + w);
             g_assert_cmphex(mon_read(&b, r, false, 0xf7ff), ==, 0x765432 + w);
+            g_assert_cmphex(mon_read(&b, r, true, 0xffff), ==, 0x765432 + w);
         }
+        g_assert_cmphex(mon_read(&b, 3, true, 0xf800), ==, 0x89abcd + w);
     }
     mon_write(&b, 2, false, 0xf123, 0x13579b);
     g_assert_cmphex(mon_read(&b, 0, true, 0xf123), ==, 0x13579b);
-    /* DSP 3's alias. */
-    g_assert_cmphex(mon_read(&b, 3, true, 0xf800), ==, 0x89abcd + 3);
-    g_assert_cmphex(mon_read(&b, 3, true, 0xffff), ==, 0x765432 + 3);
     g_assert_cmphex(mon_read(&b, 3, true, 0xf800 + 0x123), ==, 0x13579b);
     g_assert_false(logged(&b, "unmodelled"));
-    /* What the page leaves unknown. */
-    mon_write(&b, 3, true, 0xf800, 0x111111);
-    g_assert_true(logged(&b, "DSP 3: write of unmodelled Y:0xf800"));
-    g_assert_cmphex(mon_read(&b, 0, true, 0xf000), ==, 0x89abcd + 3);
+    /* A write through the top alias reaches every DSP: the barrier cells. */
+    mon_write(&b, 1, true, 0xfffc, 0x000001);
+    g_assert_cmphex(mon_read(&b, 0, true, 0xfffc), ==, 1);
+    g_assert_cmphex(mon_read(&b, 3, true, 0xf7fc), ==, 1);
+    mon_write(&b, 0, true, 0xffc0, 0x00beef);
+    g_assert_cmphex(mon_read(&b, 2, true, 0xf7c0), ==, 0xbeef);
+    g_assert_false(logged(&b, "unmodelled"));
+    /* The rest of 0xf800 up is not RAM for DSPs 0 to 2, nor in X. */
+    g_assert_cmphex(mon_read(&b, 0, true, 0xf800), ==, 0);
+    g_assert_true(logged(&b, "DSP 0: read of unmodelled Y:0xf800"));
     g_assert_cmphex(mon_read(&b, 3, false, 0xf800), ==, 0);
     g_assert_true(logged(&b, "DSP 3: read of unmodelled X:0xf800"));
-    g_assert_cmphex(mon_read(&b, 1, true, 0xf800), ==, 0);
-    g_assert_true(logged(&b, "DSP 1: read of unmodelled Y:0xf800"));
+    mon_write(&b, 3, true, 0xf800, 0x222222);
+    g_assert_true(logged(&b, "DSP 3: write of unmodelled Y:0xf800"));
+    g_assert_cmphex(mon_read(&b, 3, true, 0xf000), ==, 0x89abcd + 3);
+    /* Y:0xfff5 is the cell at Y:0xf7f5, shared by all four DSPs. */
+    mon_write(&b, 0, true, 0xf7f5, 0x111111);
+    g_assert_cmphex(mon_read(&b, 3, true, 0xfff5), ==, 0x111111);
+    mon_write(&b, 1, true, 0xfff5, 0x222222);
+    g_assert_cmphex(mon_read(&b, 3, true, 0xf7f5), ==, 0x222222);
+    /* X:0xffc0 up is not RAM. */
+    g_assert_cmphex(mon_read(&b, 3, false, 0xffc0), ==, 0);
+    g_assert_true(logged(&b, "DSP 3: read of unmodelled X:0xffc0"));
     board_quit(&b);
 }
 
