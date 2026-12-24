@@ -1,9 +1,10 @@
 /*
  * SPDX-License-Identifier: BSD-3-Clause
  *
- * The Prism's TIO: a NUMAlink I/O node with an odd NASID of its own. It
- * answers the registers the SHub 1 PROM touches and refuses everything else,
- * visibly. docs/system/ia64/tio.rst rates each behaviour.
+ * The TIO: a NUMAlink I/O node with an odd NASID of its own, as the Prism and
+ * the Altix 4700 carry it. It answers the registers the PROMs touch and
+ * refuses everything else, visibly. docs/system/ia64/tio.rst rates each
+ * behaviour.
  */
 
 #include "qemu/osdep.h"
@@ -17,6 +18,7 @@
 #include "hw/core/resettable.h"
 #include "migration/vmstate.h"
 #include "hw/ia64/sgi-shub.h"
+#include "hw/ia64/sgi-shub2.h"
 #include "hw/ia64/sgi-tio.h"
 #include "hw/ia64/sgi-sn2-nasid-target.h"
 #include "hw/mips/sgi-net-port.h"
@@ -42,9 +44,10 @@
 #define TIO_ITTE_CORELET_SHIFT  12
 #define TIO_ITTE_GIB_MASK       0xff
 #define TIO_WIDGET_SIZE         (4ULL << TIO_BIG_SHIFT)
-#define TIO_STORE_WORDS         1677
+#define TIO_STORE_WORDS         (1677 + 602)
 #define TIO_L1_RX_SIZE          512
 #define TIO_CORETALK_BITS       54
+#define TYPE_SGI_TIO_IOMMU "sgi-tio-iommu"
 #define TIO_CORETALK_NASID_SHIFT 40
 #define TIO_CHIPLET_SHIFT       38
 #define TIO_CHIPLET_LOCAL       1
@@ -56,7 +59,11 @@
 
 /* Global window offsets of the rows with a behaviour of their own. */
 #define TIO_IDENTITY            0x100000000ULL
+/* The same word in the SHub 2 PROM's view, at the start of the registers. */
+#define TIO_IDENTITY_SHUB2      0x80000000ULL
 #define TIO_NODE_ID             0x90060e80ULL
+/* Scratch 2, where the L1 leaves the identity word. */
+#define TIO_SCRATCH2            0x901d0100ULL
 #define TIO_LOCK_RELEASE        0x901d0180ULL
 #define TIO_LOCK_STATUS         0x901d0188ULL
 
@@ -81,6 +88,7 @@ typedef enum {
     ROW_ITTE,
     ROW_FPGA_CREDIT,
     ROW_STORE,
+    ROW_ALIAS,          /* 8 above a store word: a written 1 clears */
 } TioRow;
 
 /* count words from base, step apart; a ROW_STORE run takes store slots. */
@@ -124,6 +132,9 @@ static const struct TioRun {
     { 0xd0030500, 2, 0x200, ROW_STORE },
     { 0xd0030520, 2, 0x200, ROW_STORE },
     { 0xd0020000, 513, 8, ROW_STORE },
+    /* Not in SGI's list; the SHub 2 PROM reads and writes the second. */
+    { 0x901d0280, 3, 0x80, ROW_STORE },
+#include "sgi-tio-regs.c.inc"
 };
 
 /* Single storage words, sorted; they take the first store slots. */
@@ -152,10 +163,16 @@ struct SGITIOState {
     SysBusDevice parent_obj;
 
     uint8_t revision;
+    /* The hubs' generation and address mode, which place memory for DMA. */
+    bool shub2;
+    uint8_t address_mode;
+    uint64_t scratch2_reset;
     SGINetCableState *cable[2];
     SysBusDevice *corelet[TIO_CORELETS];
     MemoryRegion *dma_mr;
-    MemoryRegion coretalk;
+    IOMMUMemoryRegion coretalk;
+    MemoryRegion trigger;
+    AddressSpace trigger_as;
     AddressSpace dma_as;
     uint64_t net_generation;
     AddressSpace corelet_as[TIO_CORELETS];
@@ -269,7 +286,7 @@ static TioRow tio_decode(hwaddr off, unsigned *index)
     uint32_t key = off;
 
     *index = 0;
-    if (off == TIO_IDENTITY) {
+    if (off == TIO_IDENTITY || off == TIO_IDENTITY_SHUB2) {
         return ROW_IDENTITY;
     }
     if (off == TIO_NODE_ID) {
@@ -297,6 +314,9 @@ static TioRow tio_decode(hwaddr off, unsigned *index)
         if (key >= run->base && !((key - run->base) % run->step) &&
             n < run->count) {
             *index = run->row == ROW_STORE ? slot + n : n;
+            if (run->row == ROW_ALIAS) {
+                g_assert(tio_decode(off - 8, index) == ROW_STORE);
+            }
             return run->row;
         }
         if (run->row == ROW_STORE) {
@@ -505,6 +525,13 @@ static MemTxResult tio_access(SGITIOState *s, hwaddr offset, uint64_t *value,
         return tio_refuse(offset, size, write, in,
                           "an interrupt trigger is not a global window "
                           "register", MEMTX_ERROR);
+    case ROW_ALIAS:
+        if (write) {
+            s->store[i] &= ~in;
+        } else {
+            *value = s->store[i];
+        }
+        return MEMTX_OK;
     case ROW_FPGA_CREDIT:
     case ROW_L1_STATUS:
         if (write) {
@@ -528,17 +555,26 @@ static MemTxResult tio_access(SGITIOState *s, hwaddr offset, uint64_t *value,
 
 static bool tio_shub_match(Object *port, unsigned index, void *opaque)
 {
-    return object_dynamic_cast(port, TYPE_SGI_SHUB) &&
-           sgi_shub_nasid(SGI_SHUB(port)) == *(unsigned *)opaque;
+    return (object_dynamic_cast(port, TYPE_SGI_SHUB) &&
+            sgi_shub_nasid(SGI_SHUB(port)) == *(unsigned *)opaque) ||
+           (object_dynamic_cast(port, TYPE_SGI_SHUB2) &&
+            sgi_shub2_nasid(SGI_SHUB2(port)) == *(unsigned *)opaque);
 }
 
 /* The one SHub over up cables that holds @nasid; none or several is NULL. */
-static SGIShubState *tio_find_shub(SGITIOState *s, unsigned nasid)
+static Object *tio_find_shub(SGITIOState *s, unsigned nasid)
 {
     Object *found = NULL;
 
     return sgi_net_port_find(OBJECT(s), tio_shub_match, &nasid, &found,
-                             NULL) == 1 ? SGI_SHUB(found) : NULL;
+                             NULL) == 1 ? found : NULL;
+}
+
+static bool tio_deliver(Object *shub, unsigned pid, uint8_t vector)
+{
+    return object_dynamic_cast(shub, TYPE_SGI_SHUB2) ?
+           sgi_shub2_deliver_vector(SGI_SHUB2(shub), pid, vector) :
+           sgi_shub_deliver_vector(SGI_SHUB(shub), pid, vector);
 }
 
 /* A store to a slot's trigger raises the slot's vector on its processor. */
@@ -547,7 +583,7 @@ static MemTxResult tio_trigger(SGITIOState *s, hwaddr addr, uint64_t *value,
 {
     unsigned chiplet = extract64(addr, TIO_CHIPLET_SHIFT, 2), slot;
     uint64_t target, in = *value;
-    SGIShubState *shub;
+    Object *shub;
 
     if (chiplet != TIO_CHIPLET_LOCAL ||
         tio_decode(addr & (BIT_ULL(TIO_CHIPLET_SHIFT) - 1), &slot) !=
@@ -566,63 +602,105 @@ static MemTxResult tio_trigger(SGITIOState *s, hwaddr addr, uint64_t *value,
                           "no single SHub holds the slot's target NASID",
                           MEMTX_ERROR);
     }
-    return sgi_shub_deliver_vector(shub, extract64(target, TIO_TARGET_PID_SHIFT,
-                                                   TIO_TARGET_PID_BITS),
-                                   in >> TIO_VECTOR_SHIFT) ? MEMTX_OK :
-                                                             MEMTX_ERROR;
+    return tio_deliver(shub, extract64(target, TIO_TARGET_PID_SHIFT,
+                                       TIO_TARGET_PID_BITS),
+                       in >> TIO_VECTOR_SHIFT) ? MEMTX_OK : MEMTX_ERROR;
 }
+
+/*
+ * The physical address of the memory a coretalk address names. A SHub 2 node's
+ * memory comes in four quarters: which one is in bits 37:36, and the offset in
+ * it below, as Linux's SH2_NETWORK_ADDRESS lays them out.
+ */
+static bool tio_memory_phys(SGITIOState *s, hwaddr addr, hwaddr *phys)
+{
+    unsigned nasid = addr >> TIO_CORETALK_NASID_SHIFT;
+    unsigned quarter = 36 - s->address_mode;
+
+    if (extract64(addr, TIO_CHIPLET_SHIFT, 2) || nasid & 1) {
+        return false;
+    }
+    if (!s->shub2) {
+        *phys = (hwaddr)nasid << SGI_SHUB_NASID_SHIFT |
+                SGI_SHUB_CACHEABLE_BASE | extract64(addr, 0, 36);
+        return !extract64(addr, 36, 2) && nasid < TIO_MEMORY_NASIDS;
+    }
+    *phys = (hwaddr)nasid << (quarter + 4) | 3ULL << (quarter + 2) |
+            extract64(addr, 36, 2) << quarter | extract64(addr, 0, quarter);
+    return !(extract64(addr, 0, 36) >> quarter) &&
+           nasid < 1U << (10 + s->address_mode);
+}
+
+static MemTxResult tio_trigger_read(void *opaque, hwaddr addr, uint64_t *data,
+                                    unsigned size, MemTxAttrs attrs)
+{
+    *data = 0;
+    return tio_trigger(opaque, addr, data, size, false);
+}
+
+static MemTxResult tio_trigger_write(void *opaque, hwaddr addr, uint64_t data,
+                                     unsigned size, MemTxAttrs attrs)
+{
+    return tio_trigger(opaque, addr, &data, size, true);
+}
+
+static const MemoryRegionOps tio_trigger_ops = {
+    .read_with_attrs = tio_trigger_read,
+    .write_with_attrs = tio_trigger_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 8, .unaligned = true },
+    .impl = { .min_access_size = 1, .max_access_size = 8, .unaligned = true },
+};
 
 /*
  * Coretalk: NASID 53:40, chiplet 39:38, node offset 37:0. Our own NASID
  * reaches the interrupt triggers; any other even NASID is that node's memory.
  */
-static MemTxResult tio_coretalk(SGITIOState *s, hwaddr addr, uint64_t *value,
-                                unsigned size, bool write)
+static IOMMUTLBEntry tio_translate(IOMMUMemoryRegion *iommu, hwaddr addr,
+                                   IOMMUAccessFlags flag, int iommu_idx)
 {
-    unsigned nasid = addr >> TIO_CORETALK_NASID_SHIFT;
-    hwaddr node = addr & (BIT_ULL(TIO_CHIPLET_SHIFT) - 1);
-    uint8_t bytes[8];
-    MemTxResult r;
+    SGITIOState *s = container_of(iommu, SGITIOState, coretalk);
+    IOMMUTLBEntry entry = {
+        .target_as = &s->trigger_as,
+        .iova = addr & ~0xfffULL,
+        .translated_addr = addr & ~0xfffULL,
+        .addr_mask = 0xfff,
+        .perm = IOMMU_RW,
+    };
+    hwaddr phys;
 
-    if (nasid == tio_nasid(s)) {
-        return tio_trigger(s, addr, value, size, write);
+    if (addr >> TIO_CORETALK_NASID_SHIFT == tio_nasid(s)) {
+        return entry;
     }
-    if (extract64(addr, TIO_CHIPLET_SHIFT, 2) || node >> 36 || nasid & 1 ||
-        nasid >= TIO_MEMORY_NASIDS) {
-        return tio_refuse(addr, size, write, *value,
-                          "no memory path to this coretalk address",
-                          MEMTX_DECODE_ERROR);
+    if (tio_memory_phys(s, addr, &phys)) {
+        entry.target_as = &s->dma_as;
+        entry.translated_addr = phys & ~0xfffULL;
+        return entry;
     }
-    stn_le_p(bytes, size, *value);
-    r = address_space_rw(&s->dma_as, (hwaddr)nasid << SGI_SHUB_NASID_SHIFT |
-                         SGI_SHUB_CACHEABLE_BASE | node,
-                         MEMTXATTRS_UNSPECIFIED, bytes, size, write);
-    *value = r == MEMTX_OK && !write ? ldn_le_p(bytes, size) : 0;
-    return r;
+    qemu_log_mask(LOG_UNIMP, "sgi-tio: unsupported DMA at 0x%" HWADDR_PRIx
+                  ": no memory path to this coretalk address\n", addr);
+    entry.perm = IOMMU_NONE;
+    return entry;
 }
 
-static MemTxResult tio_coretalk_read(void *opaque, hwaddr addr,
-                                     uint64_t *data, unsigned size,
-                                     MemTxAttrs attrs)
+static int tio_notify_flags(IOMMUMemoryRegion *iommu,
+                            IOMMUNotifierFlag old_flags,
+                            IOMMUNotifierFlag new_flags, Error **errp)
 {
-    *data = 0;
-    return tio_coretalk(opaque, addr, data, size, false);
+    if (new_flags != IOMMU_NOTIFIER_NONE) {
+        error_setg(errp, "sgi-tio does not support cached DMA mappings");
+        return -EINVAL;
+    }
+    return 0;
 }
 
-static MemTxResult tio_coretalk_write(void *opaque, hwaddr addr,
-                                      uint64_t data, unsigned size,
-                                      MemTxAttrs attrs)
+static void tio_iommu_class_init(ObjectClass *klass, const void *data)
 {
-    return tio_coretalk(opaque, addr, &data, size, true);
-}
+    IOMMUMemoryRegionClass *ic = IOMMU_MEMORY_REGION_CLASS(klass);
 
-static const MemoryRegionOps tio_coretalk_ops = {
-    .read_with_attrs = tio_coretalk_read,
-    .write_with_attrs = tio_coretalk_write,
-    .endianness = DEVICE_LITTLE_ENDIAN,
-    .valid = { .min_access_size = 1, .max_access_size = 8, .unaligned = true },
-    .impl = { .min_access_size = 1, .max_access_size = 8, .unaligned = true },
-};
+    ic->translate = tio_translate;
+    ic->notify_flag_changed = tio_notify_flags;
+}
 
 static unsigned tio_target_nasid(Object *obj)
 {
@@ -658,6 +736,17 @@ static SGINetPacketResult tio_net_receive(Object *port, unsigned index,
         tio_refuse(offset, 8, false, 0, "packet is neither a read nor a write",
                    MEMTX_ERROR);
         return SGI_NET_PACKET_ERROR;
+    }
+    if (!write && !packet->addr) {
+        /*
+         * Where the SHub 2 PROM reads a chip's identity: the node word's
+         * fields, with the arrival port in bit 56.
+         */
+        packet->value = (uint64_t)TIO_PART << 12 |
+                        (uint64_t)s->revision << TIO_REVISION_SHIFT |
+                        (uint64_t)tio_nasid(s) << TIO_NASID_SHIFT |
+                        (uint64_t)index << 56;
+        return SGI_NET_PACKET_OK;
     }
     if (tio_access(s, offset, &value, 8, write)) {
         return SGI_NET_PACKET_ERROR;
@@ -716,6 +805,10 @@ static void tio_realize(DeviceState *dev, Error **errp)
         error_setg(errp, "sgi-tio: revision is required: 0 to 15");
         return;
     }
+    if (s->address_mode > (s->shub2 ? 4 : 0)) {
+        error_setg(errp, "sgi-tio: address-mode is 0 to 4, with shub2 only");
+        return;
+    }
     if (!s->dma_mr) {
         error_setg(errp, "sgi-tio: dma-memory is required");
         return;
@@ -737,6 +830,7 @@ static void tio_realize(DeviceState *dev, Error **errp)
         }
     }
     address_space_init(&s->dma_as, s->dma_mr, "sgi-tio.dma");
+    address_space_init(&s->trigger_as, &s->trigger, "sgi-tio.trigger");
     qemu_chr_fe_set_handlers(&s->l1_chr, tio_l1_can_read, tio_l1_receive, NULL,
                              NULL, s, NULL, true);
 }
@@ -750,6 +844,7 @@ static void tio_unrealize(DeviceState *dev)
             address_space_destroy(&s->corelet_as[n]);
         }
     }
+    address_space_destroy(&s->trigger_as);
     address_space_destroy(&s->dma_as);
 }
 
@@ -757,13 +852,17 @@ static void tio_instance_init(Object *obj)
 {
     SGITIOState *s = SGI_TIO(obj);
 
-    memory_region_init_io(&s->coretalk, obj, &tio_coretalk_ops, s,
-                          "sgi-tio.coretalk", 1ULL << TIO_CORETALK_BITS);
+    memory_region_init_iommu(&s->coretalk, sizeof(s->coretalk),
+                             TYPE_SGI_TIO_IOMMU, obj, "sgi-tio.coretalk",
+                             1ULL << TIO_CORETALK_BITS);
+    memory_region_init_io(&s->trigger, obj, &tio_trigger_ops, s,
+                          "sgi-tio.trigger", 1ULL << TIO_CORETALK_BITS);
 }
 
 static void tio_reset_hold(Object *obj, ResetType type)
 {
     SGITIOState *s = SGI_TIO(obj);
+    unsigned scratch2;
 
     s->lock = 0;
     memset(s->port_status, 0, sizeof(s->port_status));
@@ -773,6 +872,8 @@ static void tio_reset_hold(Object *obj, ResetType type)
     memset(s->slot_in_use, 0, sizeof(s->slot_in_use));
     memset(s->itte, 0, sizeof(s->itte));
     memset(s->store, 0, sizeof(s->store));
+    tio_decode(TIO_SCRATCH2, &scratch2);
+    s->store[scratch2] = s->scratch2_reset;
     s->l1_rx_len = 0;
     s->l1_rx_word = 0;
     s->l1_rx_full = false;
@@ -796,6 +897,9 @@ static int tio_post_load(void *opaque, int version_id)
 
 static const Property tio_properties[] = {
     DEFINE_PROP_UINT8("revision", SGITIOState, revision, 0xff),
+    DEFINE_PROP_BOOL("shub2", SGITIOState, shub2, false),
+    DEFINE_PROP_UINT8("address-mode", SGITIOState, address_mode, 0),
+    DEFINE_PROP_UINT64("scratch2-reset", SGITIOState, scratch2_reset, 0),
     DEFINE_PROP_LINK("port0-cable", SGITIOState, cable[0],
                      TYPE_SGI_NET_CABLE, SGINetCableState *),
     DEFINE_PROP_LINK("port1-cable", SGITIOState, cable[1],
@@ -813,8 +917,8 @@ static const Property tio_properties[] = {
 
 static const VMStateDescription tio_vmstate = {
     .name = "sgi-tio",
-    .version_id = 3,
-    .minimum_version_id = 3,
+    .version_id = 4,
+    .minimum_version_id = 4,
     .post_load = tio_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT64(node_id, SGITIOState),
@@ -868,6 +972,10 @@ static const TypeInfo tio_types[] = {
             { TYPE_SGI_SN2_NASID_TARGET },
             { }
         },
+    }, {
+        .name = TYPE_SGI_TIO_IOMMU,
+        .parent = TYPE_IOMMU_MEMORY_REGION,
+        .class_init = tio_iommu_class_init,
     },
 };
 
