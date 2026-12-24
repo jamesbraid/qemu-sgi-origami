@@ -1480,18 +1480,45 @@ carries it. Word 0 of each status entry is a different quantity, the
 board's timestamp (:ref:`sgi-xt-digvid-ust`).
 
 Field parity. After each field interrupt of an interlaced pipe the driver
-adds one to its counter and compares the counter's low bit with the
-field-parity flag of the entry; on a difference it adds one more and logs
-(:src:`dm2-driver-ip30-1.1.3 0x3a0a4`, *software expectation*). A
-progressive pipe skips the check. Any alternating sequence is therefore
-accepted, and a stream that starts with the wrong parity costs one extra
-increment. The driver's counter starts at 100 or 101, so avoiding that
-increment on the first entry needs a flag of 1 or 0 respectively
-(:src:`dm2-driver-ip30-1.1.3 0x3a0a4`, *software expectation*). The flag on
-the first entry, and what it does across a pipe reset, are *unknown*. The
-model's flag is 1 on the first field interrupt of a stream and alternates,
-an *approximation*; whether 1 means the second field in the video
-standard's sense is also *unknown*.
+adds one to its counter, then compares the counter's low bit with status bit
+6 of the status-ring entry, the field-parity flag (the "field parity" row of
+the ring-flag table). The entry is read from host memory, not a register. If
+the two agree the driver does nothing more. On a mismatch it adds one more
+increment, saves the counter value from before the correction, and writes
+history-buffer records. It calls no console or event routine, so nothing
+reaches the console or SYSLOG, and no drop, abort or resync is done. The
+ordinary field event still posts after the correction, carrying the
+corrected counter (:src:`dm2-driver-ip30-1.1.3 0x3a0a4-0x3a0d8`,
+*software expectation*). A progressive pipe skips the check. The library seeds the counter with 100 for a
+field-1-first or progressive stream and 101 for field-2-first
+(:src:`dm2-driver-ip30-1.1.3 0x15de4-0x15e2c`, *software expectation*).
+
+The driver's "Resyncing device" record goes only to its private history
+buffer, at record sites (:src:`dm2-driver-ip30-1.1.3 0x3a21c`,
+:src:`dm2-driver-ip30-1.1.3 0x3bc78`, *software expectation*). The buffer is
+read only through kernel-debugger commands registered at
+(:src:`dm2-driver-ip30-1.1.3 0x3f0d4-0x3f1dc`, *software expectation*).
+It is on by default: the allocator starts at 0x3f394, registration calls it
+unconditionally (:src:`dm2-driver-ip30-1.1.3 0x3f0c4`), and the allocator
+enables logging unless an allocation fails
+(:src:`dm2-driver-ip30-1.1.3 0x3f5ec-0x3f5f4`, *software expectation*). So a
+guest run with no console message says nothing about parity.
+
+The model counts its own field interrupts from 0. The count is zeroed only by
+the pipe reset word and by device reset, and the library's seed is not
+modelled. Its entry flag is 1 when that count is even before the
+increment, an *approximation*. For a field-2-first interlaced stream the
+driver's counter starts at 101, so the model's first flag can disagree with
+the driver's check at the first field. Whether the real field-parity bit
+follows the true video field phase, and what the flag does across a pipe
+reset, are *unknown*; the model-limits table lists the check against a known
+source as open.
+
+The model's status ring has 16 entries, an *approximation*. When the head
+entry still has VALID set, the model holds one pending entry, and a later
+field interrupt merges into it: the flags are ORed together and only the
+timestamp is overwritten. The driver then counts fewer entries than the
+board raised fields, and its parity check can fire.
 
 Whether video enable starts the pixel clock at once or at the next field
 boundary is *unknown*; a model starts both at the next field boundary of
