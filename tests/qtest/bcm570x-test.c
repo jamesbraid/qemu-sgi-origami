@@ -7399,6 +7399,10 @@ static void test_dual_port_present_and_independent(const void *data)
         bars[i] = qpci_iomap(fns[i], 0, NULL);
     }
 
+    /* Each function has an interrupt pin of its own. */
+    g_assert_cmphex(qpci_config_readb(fn0, PCI_INTERRUPT_PIN), ==, 1);
+    g_assert_cmphex(qpci_config_readb(fn1, PCI_INTERRUPT_PIN), ==, 2);
+
     /* Function 0 sets the PCI_HEADER_TYPE multifunction bit, so a guest
      * enumerates function 1 at all. */
     g_assert_cmphex(qpci_config_readb(fn0, PCI_HEADER_TYPE) &
