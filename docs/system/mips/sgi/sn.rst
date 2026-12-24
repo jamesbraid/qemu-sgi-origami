@@ -256,8 +256,8 @@ Node boards are numbered in the order the modules are listed. The first one
 runs the console and needs a processor.
 
 Without ``cables``, modules that match a cabling SGI's manuals print are
-cabled that way, and each I/O brick goes to the next node board. Others are
-refused with what is missing. ``cables`` lists every cable by its two ends,
+cabled that way, and each I/O brick goes to the next C- or Cx-brick. Others
+are refused with what is missing. ``cables`` lists every cable by its two ends,
 each a module's location and a port of it, and replaces the standard ones::
 
   cables.0.ends.0=001c04/link,cables.0.ends.1=001r19/2,\
@@ -273,7 +273,8 @@ each a module's location and a port of it, and replaces the standard ones::
      - ``link`` (NUMAlink), ``xio`` (its I/O brick)
    * - ``cx-brick``
      - ``1``, ``6``, ``7``, ``8`` of its router; ``xio0`` to ``xio3``, one a
-       node board
+       node board, of which one can be cabled: how a Cx-brick's L1 numbers a
+       second I/O brick is *unknown*
    * - ``r-brick``, ``metarouter``, ``repeat-router``
      - ``1`` to ``8``; node boards go on ``2`` to ``5`` only
    * - ``r-brick-six-port``

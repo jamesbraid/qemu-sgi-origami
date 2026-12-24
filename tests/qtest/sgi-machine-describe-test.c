@@ -488,6 +488,19 @@ static void test_composition_problems(void)
         { "{'machine':'origin3900','modules':[{'type':'cx-brick',"
           "'at':'001c07'},{'type':'cx-brick','at':'001c10'}," I14 "]}",
           "module", "001c10" },
+        /* A Cx-brick's L1 knows one I/O brick. */
+        { "{'machine':'origin3900','modules':[{'type':'cx-brick',"
+          "'at':'001c07'}," I14 ",{'type':'px-brick','at':'001p18'}]}",
+          "cable", "001p18/a", "no C-brick or Cx-brick is left for 001p18/a" },
+        { "{'machine':'origin3900','modules':[{'type':'cx-brick',"
+          "'at':'001c07'}," I14 ",{'type':'px-brick','at':'001p18'}],"
+          "'cables':[" CABLE("001c07/xio0", "001i14/a") ","
+          CABLE("001c07/xio2", "001p18/a") "]}", "cable",
+          "001c07/xio2-001p18/a", "the cx-brick at 001c07 has an I/O brick; "
+          "how its L1 numbers a second is not known" },
+        { "{'machine':'origin3900','modules':[{'type':'cx-brick',"
+          "'at':'001c07'},{'type':'cx-brick','at':'001c20'}," I14
+          ",{'type':'px-brick','at':'001p24'}]}", NULL },
         /* A machine modelled as one module takes that one, written out. */
         { "{'machine':'origin2000-rack','modules':[{'type':'origin2000',"
           "'at':'1','nodes':[2,1]}]}", NULL },
