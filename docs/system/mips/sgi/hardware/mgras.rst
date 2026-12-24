@@ -1107,7 +1107,8 @@ routing:
   soon as ``0x011050`` bit 4 is enabled, since its FIFO is always empty.
   ``0x011040`` does not gate it; the real top-level gate is *unknown*.
 - *General*: raised while any of pending bits 19 (context selection), 28
-  (context image complete) and 10 (swap reached) is set and enabled in
+  (context image complete), 16 (DMA write fence, :ref:`sgi-mgras-flags`)
+  and 10 (swap reached) is set and enabled in
   ``0x011040``, and lowered when none is. The kernel's handler serves one
   source per call and writes the bit it served to ``0x011028``, so a level
   held while any source is pending is *inferred*.
@@ -1201,6 +1202,8 @@ answers, and when it raises source 10 against its pipe, are *unknown*. Each
 is an *approximation*. The engine logs a word it does not support through
 QEMU's log (guest errors and unimplemented).
 
+.. _sgi-mgras-flags:
+
 HQ flags
 --------
 
@@ -1210,6 +1213,14 @@ site. Flag 16 is set by the fence word, flag 17 by a query; the engine sets
 neither on its own otherwise. Flag 20 is set and cleared by software only. The
 model sets flags when the engine's worker has run the word, an
 *approximation*: fence completion order is *unknown*.
+
+For a large DMA write the IRIX 6.5.30 IP30 kernel (request ``0x6d67002b``)
+enables source 16 in ``0x011040`` and sleeps unless ``0x011020`` bit 16 is
+already set, *software expectation*. The model latches that bit when flag 16
+goes from clear to set. ``0x011028`` clears the bit and leaves the flag,
+which the client still polls. Clearing flag 16 at ``0x020018`` also clears
+the bit, so that a new transfer does not find the last one's. That the two
+words share latches this way is *inferred*.
 
 Status
 ------
