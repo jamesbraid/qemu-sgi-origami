@@ -4589,6 +4589,36 @@ static void gen_goto_tb(DisasContext *ctx, unsigned tb_slot_idx,
     }
 }
 
+#ifndef CONFIG_USER_ONLY
+/* Run a pass of a branch-to-self loop, or leave the block if none is due. */
+static void gen_self_loop_pace(DisasContext *ctx)
+{
+    TCGv_i32 credit = tcg_temp_new_i32();
+    TCGLabel *run = gen_new_label();
+    size_t offset = offsetof(CPUMIPSState, self_loop_credit);
+
+    tcg_gen_ld_i32(credit, tcg_env, offset);
+    tcg_gen_brcondi_i32(TCG_COND_NE, credit, 0, run);
+    gen_helper_self_loop_grant(credit, tcg_env,
+                               tcg_constant_tl(ctx->base.pc_next));
+    tcg_gen_brcondi_i32(TCG_COND_NE, credit, 0, run);
+    gen_save_pc(ctx->base.pc_next);
+    tcg_gen_exit_tb(NULL, 0);
+    gen_set_label(run);
+    tcg_gen_ld_i32(credit, tcg_env, offset);
+    tcg_gen_subi_i32(credit, credit, 1);
+    tcg_gen_st_i32(credit, tcg_env, offset);
+}
+
+static void gen_self_loop_end(void)
+{
+    tcg_gen_st_i64(tcg_constant_i64(0), tcg_env,
+                   offsetof(CPUMIPSState, self_loop_start_ns));
+    tcg_gen_st_i32(tcg_constant_i32(0), tcg_env,
+                   offsetof(CPUMIPSState, self_loop_credit));
+}
+#endif
+
 /* Branches (before delay slot) */
 static void gen_compute_branch(DisasContext *ctx, uint32_t opc,
                                int insn_bytes,
@@ -4609,6 +4639,15 @@ static void gen_compute_branch(DisasContext *ctx, uint32_t opc,
         gen_reserved_instruction(ctx);
         goto out;
     }
+
+#ifndef CONFIG_USER_ONLY
+    if (ctx->pace_self_loops && rs != 0 && offset == -insn_bytes &&
+        (opc == OPC_BGTZ || opc == OPC_BNE || opc == OPC_BGEZ) &&
+        /* The first pass can share its block with the code before the loop. */
+        ctx->base.num_insns == 1) {
+        gen_self_loop_pace(ctx);
+    }
+#endif
 
     /* Load needed operands */
     switch (opc) {
@@ -11348,6 +11387,13 @@ static void gen_branch(DisasContext *ctx, int insn_bytes)
                 TCGLabel *l1 = gen_new_label();
 
                 tcg_gen_brcondi_tl(TCG_COND_NE, bcond, 0, l1);
+#ifndef CONFIG_USER_ONLY
+                /* The delay slot may be in a block of its own. */
+                if (ctx->pace_self_loops &&
+                    ctx->btarget == ctx->base.pc_next - insn_bytes) {
+                    gen_self_loop_end();
+                }
+#endif
                 gen_goto_tb(ctx, 1, ctx->base.pc_next + insn_bytes);
                 gen_set_label(l1);
                 gen_goto_tb(ctx, 0, ctx->btarget);
@@ -15664,6 +15710,8 @@ static void mips_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cs)
     ctx->mips1_cp0 = env->cfg.mips1_cp0;
     ctx->diagnostic_rw_bitmask = env->cfg.diagnostic_rw_bitmask;
 #ifndef CONFIG_USER_ONLY
+    ctx->pace_self_loops = env_archcpu(env)->self_loop_cycles &&
+        !(tb_cflags(ctx->base.tb) & (CF_USE_ICOUNT | CF_SINGLE_STEP));
     ctx->has_store_transaction = env_archcpu(env)->store_transaction != NULL;
     ctx->env = env;
 #endif

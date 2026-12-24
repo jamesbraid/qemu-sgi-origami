@@ -1375,6 +1375,9 @@ void mips_cpu_do_interrupt(CPUState *cs)
     int cause = -1;
     uint64_t last_pc = env->active_tc.PC;
 
+    /* Time in the handler is not time in the loop it interrupted. */
+    env->self_loop_start_ns = 0;
+    env->self_loop_credit = 0;
     if (env->cfg.mips1_cp0) {
         r3k_do_interrupt(cs);
         return;

@@ -244,6 +244,8 @@ void indigo_r3000_init(MachineState *machine)
     qdev_connect_clock_in(cpu_dev, "clk-in", cpuclk);
     object_property_set_bool(OBJECT(cpu_dev), "big-endian", true,
                              &error_fatal);
+    /* The R3000's branch and its delay slot, one cycle each. */
+    qdev_prop_set_uint32(cpu_dev, "self-loop-cycles", 2);
     qdev_realize(cpu_dev, NULL, &error_fatal);
     cpu = MIPS_CPU(cpu_dev);
     /* The R3000 has no Count or Compare, so no processor timer. */

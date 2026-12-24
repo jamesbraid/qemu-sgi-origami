@@ -45,7 +45,7 @@ class IndigoProm(QemuSystemTest):
         self.set_machine('indigo')
         self.vm.set_console()
         self.vm.add_args('-bios', str(prom), '-m', '32',
-                         '-icount', 'shift=5,sleep=off', '-rtc', 'clock=vm',
+                         '-rtc', 'clock=vm',
                          *extra)
         if disk:
             self.vm.add_args('-drive', f'file={disk},format=raw,if=none,'

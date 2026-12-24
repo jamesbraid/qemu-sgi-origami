@@ -396,6 +396,26 @@ target_ulong HELPER(mftc0_tcschefback)(CPUMIPSState *env)
     }
 }
 
+/* Passes of the loop at @pc that are due by now, a host stall's included. */
+uint32_t HELPER(self_loop_grant)(CPUMIPSState *env, target_ulong pc)
+{
+    MIPSCPU *cpu = env_archcpu(env);
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    uint64_t pass_ns = clock_ticks_to_ns(cpu->clock, cpu->self_loop_cycles);
+    uint64_t due;
+
+    if (!env->self_loop_start_ns || env->self_loop_pc != pc) {
+        env->self_loop_start_ns = now;
+        env->self_loop_pc = pc;
+        env->self_loop_passes = 0;
+    }
+    due = (now - env->self_loop_start_ns) / MAX(pass_ns, 1) -
+          env->self_loop_passes;
+    env->self_loop_credit = MIN(due, UINT32_MAX);
+    env->self_loop_passes += env->self_loop_credit;
+    return env->self_loop_credit;
+}
+
 target_ulong HELPER(mfc0_count)(CPUMIPSState *env)
 {
     uint32_t count = cpu_mips_get_count(env);

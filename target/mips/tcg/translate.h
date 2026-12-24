@@ -75,6 +75,7 @@ typedef struct DisasContext {
     bool has_r10k_prefetch;
     bool cop0_branches_reserved;
     bool mips1_cp0;
+    bool pace_self_loops;
     uint64_t diagnostic_rw_bitmask;
     /*
      * Set when the block comes from a page holding a staged R10000 line,

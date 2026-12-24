@@ -767,6 +767,8 @@ static void indigo_ip20_init(MachineState *machine)
     object_property_set_bool(OBJECT(cpu_dev), "big-endian", true,
                              &error_fatal);
     object_property_set_bool(OBJECT(cpu_dev), "r4000-sc", true, &error_fatal);
+    /* Branch, delay slot and the two instructions a taken branch kills. */
+    qdev_prop_set_uint32(cpu_dev, "self-loop-cycles", 4);
     qdev_realize(cpu_dev, NULL, &error_fatal);
     cpu = MIPS_CPU(cpu_dev);
     cpu_mips_irq_init_cpu(cpu);

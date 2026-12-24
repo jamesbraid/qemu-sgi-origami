@@ -537,9 +537,16 @@ Random register. A count above 10000 restarts the measurement with no bound
 *software expectation* from the R4000 board's PROM (:ref:`sgi-ip20-clock`); the
 count on a real board is *unknown*.
 
-With the virtual clock on the host's time the loop takes no counts and the PROM
-stops at the ``break 7``. With each instruction worth 32 ns, ``-icount shift=5``,
-the model's constant is 6 (read from ``0x3809d4`` after the test) and the PROM
+The loop is a branch to itself, and the model paces it as the R4000 board does
+(:ref:`sgi-ip20-clock`), at two cycles a pass, the R3000A's branch and its
+delay slot (``self-loop-cycles`` is 2). Unpaced, the loop took too few ticks
+and the PROM stopped at the ``break 7`` (measured on the model). The code runs
+uncached, and the board's slower fetches are not modelled, so the model's count
+is a lower bound (*approximation*). The PROM prints 20 to 33 MHz from start to
+start on a loaded host (measured on the model).
+
+With each instruction worth 32 ns, ``-icount shift=5``, the
+model's constant is 6 (read from ``0x3809d4`` after the test) and the PROM
 goes on to its menu. The catalogue therefore gives this board the R4000
 board's default, shift 5 and the only shift it lists, with the guest held to
 the wall clock: a launch that names no counting options passes

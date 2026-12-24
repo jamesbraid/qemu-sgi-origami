@@ -129,6 +129,38 @@ static const uint32_t config_code[] = {
     0x00000000,     /* nop */
 };
 
+/* The PROM's speed test: a counted loop between two looks at counter 2. */
+static const uint32_t speed_code[] = {
+    0x3c18bfa0,     /* lui   t8, 0xbfa0     kseg1 view of the controller */
+    0x3c193f20,     /* lui   t9, 0x3f20     bank 0: valid, 128 MiB */
+    0xaf1900c4,     /* sw    t9, 0xc4(t8)   memory configuration 0 */
+    0x3c08a800,     /* lui   t0, 0xa800     kseg1 view of RAM_BASE */
+    0x3c11bfb8,     /* lui   s1, 0xbfb8     the first HPC1 */
+    0x24100001,     /* li    s0, 1          time the loop twice, keep the second */
+    0x240d0200,     /* li    t5, 512 */
+    0x240900b4,     /* li    t1, 0xb4 */
+    0xa22901ff,     /* sb    t1, 0x1ff(s1)  counter 2: mode 2, both bytes */
+    0x24090010,     /* li    t1, 0x10 */
+    0xa22901fb,     /* sb    t1, 0x1fb(s1)  count 10000 */
+    0x24090027,     /* li    t1, 0x27 */
+    0xa22901fb,     /* sb    t1, 0x1fb(s1) */
+    0x1da0ffff,     /* bgtz  t5, . */
+    0x25adffff,     /* addiu t5, t5, -1 */
+    0x24090080,     /* li    t1, 0x80 */
+    0xa22901ff,     /* sb    t1, 0x1ff(s1)  latch counter 2 */
+    0x922b01fb,     /* lbu   t3, 0x1fb(s1) */
+    0x922c01fb,     /* lbu   t4, 0x1fb(s1) */
+    0x1600fff2,     /* bnez  s0, -14 */
+    0x2610ffff,     /* addiu s0, s0, -1 */
+    0xad0b0040,     /* sw    t3, 0x40(t0) */
+    0xad0c0044,     /* sw    t4, 0x44(t0) */
+    0x3c09600d,     /* lui   t1, 0x600d */
+    0x3529f00d,     /* ori   t1, t1, 0xf00d */
+    0xad090000,     /* sw    t1, 0(t0)      done */
+    0x1000ffff,     /* b     . */
+    0x00000000,     /* nop */
+};
+
 /* The general exception vector with BEV set: store a word and spin. */
 static const uint32_t vector_code[] = {
     0x3c0ea800,     /* lui   t6, 0xa800 */
@@ -309,6 +341,27 @@ static void test_config_secondary_cache(void)
         qtest_writel(qts, RAM_BASE + 0x44, CONFIG_SC);
         qtest_qmp_assert_success(qts, "{'execute': 'system_reset'}");
     }
+    qtest_quit(qts);
+    unlink(prom);
+    rmdir(dir);
+}
+
+/*
+ * The loop takes the R4000's four cycles a pass at 100 MHz, not the host's:
+ * the PROM divides by a constant that is 0 for fewer than 6 ticks.
+ */
+static void test_timed_loop(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("sgi-indigo-r4000-XXXXXX", NULL);
+    g_autofree char *prom = write_code_prom(dir, "speed.bin", PROM_SIZE,
+                                            speed_code, ARRAY_SIZE(speed_code));
+    QTestState *qts = qtest_initf("-M indigo -bios %s -accel tcg", prom);
+    uint32_t left;
+
+    poll_word(qts, RAM_BASE, 0x600df00d);
+    left = qtest_readl(qts, RAM_BASE + 0x40) |
+           qtest_readl(qts, RAM_BASE + 0x44) << 8;
+    g_assert_cmpuint(10000 - left, >=, 20);
     qtest_quit(qts);
     unlink(prom);
     rmdir(dir);
@@ -512,6 +565,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-indigo-r4000/gio-windows", test_gio_windows);
     qtest_add_func("/sgi-indigo-r4000/config-secondary-cache",
                    test_config_secondary_cache);
+    qtest_add_func("/sgi-indigo-r4000/timed-loop", test_timed_loop);
     qtest_add_func("/sgi-indigo-r4000/cpu-secondary-cache-property",
                    test_cpu_secondary_cache_property);
     qtest_add_func("/sgi-indigo-r4000/hpc1-slots", test_hpc1_slots);
