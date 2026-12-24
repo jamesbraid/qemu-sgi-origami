@@ -74,6 +74,8 @@ OBJECT_DECLARE_TYPE(DM2State, DM2Class, SGI_XT_DIGVID)
 #define XG_WATER_MARKS          0x74
 #define XG_MAP_ERR_ADDR         0x94
 #define XG_NIC                  0x9c
+/* The PROM drives the word before it: one register, as an approximation. */
+#define XG_NIC_PROM             0x98
 #define XG_SIZE                 0x100
 
 #define XG_CONTROL_ERR_ENABLE   BIT(17)
@@ -496,6 +498,8 @@ struct DM2Class {
     DeviceUnrealize parent_unrealize;
     ResettablePhases parent_phases;
     uint32_t ust_tick_ns;
+    /* The IP35 PROM drives the one-wire register through the word at 0x98. */
+    bool nic_prom_word;
 };
 
 static uint8_t gif_lookup[GIF_SLOTS];
@@ -2005,6 +2009,12 @@ static uint32_t dm2_xg_read(DM2State *s, hwaddr addr, bool *known)
         return s->water_marks;
     case XG_MAP_ERR_ADDR:
         return s->map_err_addr;
+    case XG_NIC_PROM:
+        if (!SGI_XT_DIGVID_GET_CLASS(s)->nic_prom_word) {
+            *known = false;
+            return 0;
+        }
+        return s->nic_control;
     case XG_NIC:
         return s->nic_control;
     default:
@@ -2071,6 +2081,12 @@ static bool dm2_xg_write(DM2State *s, hwaddr addr, uint32_t value)
         break;
     case XG_WATER_MARKS:
         s->water_marks = value & XG_WATER_MASK;
+        break;
+    case XG_NIC_PROM:
+        if (!SGI_XT_DIGVID_GET_CLASS(s)->nic_prom_word) {
+            return false;
+        }
+        dm2_nic_write(s, value);
         break;
     case XG_NIC:
         dm2_nic_write(s, value);
@@ -2958,6 +2974,7 @@ static void dm3_class_init(ObjectClass *oc, const void *data)
 
     bc->build_widget = dm3_build_widget;
     SGI_XT_DIGVID_CLASS(oc)->ust_tick_ns = DM3_UST_TICK_NS;
+    SGI_XT_DIGVID_CLASS(oc)->nic_prom_word = true;
     bc->identity_record = dm3_identity_record;
     /* Set directly: the parent's class_init already added the properties. */
     bc->identity = &dm3_identity;

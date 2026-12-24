@@ -25,6 +25,7 @@
 #define XG_ERROR        0x6c
 #define XG_WATER        0x74
 #define XG_NIC          0x9c
+#define XG_NIC_PROM     0x98
 #define MAP(i)          (0x100000 + 4 * (i))
 #define GIF_CTL_OUT     0x800014
 #define GIF_START_OUT   0x80001c
@@ -139,34 +140,35 @@ static QTestState *start_with_board(const Board *b)
 }
 
 /* The one-wire master's slots: the Bridge's layout, as the DM2 page. */
-static bool nic_slot(QTestState *qts, const Board *b, unsigned pulse,
-                     unsigned sample)
+static bool nic_slot(QTestState *qts, const Board *b, uint32_t reg,
+                     unsigned pulse, unsigned sample)
 {
     uint32_t v;
 
-    wr(qts, b, XG_NIC, (pulse << 10) | (sample << 2));
-    v = rd(qts, b, XG_NIC);
+    wr(qts, b, reg, (pulse << 10) | (sample << 2));
+    v = rd(qts, b, reg);
     g_assert_cmphex(v & 2, ==, 2);
     return v & 1;
 }
 
-static void nic_write_byte(QTestState *qts, const Board *b, uint8_t byte)
+static void nic_write_byte(QTestState *qts, const Board *b, uint32_t reg,
+                           uint8_t byte)
 {
     for (unsigned i = 0; i < 8; i++) {
         if ((byte >> i) & 1) {
-            nic_slot(qts, b, 6, 13);
+            nic_slot(qts, b, reg, 6, 13);
         } else {
-            nic_slot(qts, b, 80, 30);
+            nic_slot(qts, b, reg, 80, 30);
         }
     }
 }
 
-static uint8_t nic_read_byte(QTestState *qts, const Board *b)
+static uint8_t nic_read_byte(QTestState *qts, const Board *b, uint32_t reg)
 {
     uint8_t byte = 0;
 
     for (unsigned i = 0; i < 8; i++) {
-        byte |= nic_slot(qts, b, 6, 13) << i;
+        byte |= nic_slot(qts, b, reg, 6, 13) << i;
     }
     return byte;
 }
@@ -174,14 +176,53 @@ static uint8_t nic_read_byte(QTestState *qts, const Board *b)
 /* Skip ROM, Read Memory at 0: the first 64 bytes of the identity record. */
 static void nic_record(QTestState *qts, const Board *b, uint8_t rec[64])
 {
-    g_assert_false(nic_slot(qts, b, 520, 65));
-    nic_write_byte(qts, b, 0xcc);
-    nic_write_byte(qts, b, 0xf0);
-    nic_write_byte(qts, b, 0x00);
-    nic_write_byte(qts, b, 0x00);
+    g_assert_false(nic_slot(qts, b, XG_NIC, 520, 65));
+    nic_write_byte(qts, b, XG_NIC, 0xcc);
+    nic_write_byte(qts, b, XG_NIC, 0xf0);
+    nic_write_byte(qts, b, XG_NIC, 0x00);
+    nic_write_byte(qts, b, XG_NIC, 0x00);
     for (unsigned i = 0; i < 64; i++) {
-        rec[i] = nic_read_byte(qts, b);
+        rec[i] = nic_read_byte(qts, b, XG_NIC);
     }
+}
+
+static uint8_t crc8(const uint8_t *data, unsigned len)
+{
+    uint8_t crc = 0;
+
+    for (unsigned i = 0; i < len; i++) {
+        crc ^= data[i];
+        for (unsigned bit = 0; bit < 8; bit++) {
+            crc = (crc & 1) ? (crc >> 1) ^ 0x8c : crc >> 1;
+        }
+    }
+    return crc;
+}
+
+/*
+ * "Identity": the PROM drives the word at 0x98 with 32-bit accesses and polls
+ * it for done without a limit. 0x98 and 0x9c are modelled as one register, an
+ * approximation.
+ */
+static void test_prom_onewire(const void *data)
+{
+    const Board *b = data;
+    QTestState *qts = start_with_board(b);
+    uint8_t rom[8];
+
+    /* Done is set after a store and a presence pulse reads as 0. */
+    wr(qts, b, XG_NIC_PROM, (520 << 10) | (65 << 2));
+    g_assert_cmphex(rd(qts, b, XG_NIC_PROM) & 3, ==, 2);
+    g_assert_cmphex(rd(qts, b, XG_NIC) & 3, ==, 2);
+    /* Read ROM: a family code, a serial and a CRC-8 over all eight bytes. */
+    g_assert_false(nic_slot(qts, b, XG_NIC_PROM, 520, 65));
+    nic_write_byte(qts, b, XG_NIC_PROM, 0x33);
+    for (unsigned i = 0; i < sizeof(rom); i++) {
+        rom[i] = nic_read_byte(qts, b, XG_NIC_PROM);
+    }
+    g_assert_cmphex(rom[0], !=, 0);
+    g_assert_cmphex(crc8(rom, sizeof(rom)), ==, 0);
+    qtest_quit(qts);
 }
 
 /* "Recognition by the PROM and the kernel", and what attach touches. */
@@ -653,6 +694,10 @@ int main(int argc, char **argv)
     qtest_add_data_func("/sgi-dm3/onyx350/link", &onyx350, test_link);
     qtest_add_data_func("/sgi-dm3/tezro/identity", &tezro, test_identity);
     qtest_add_data_func("/sgi-dm3/onyx350/identity", &onyx350, test_identity);
+    qtest_add_data_func("/sgi-dm3/tezro/prom-onewire", &tezro,
+                        test_prom_onewire);
+    qtest_add_data_func("/sgi-dm3/onyx350/prom-onewire", &onyx350,
+                        test_prom_onewire);
     qtest_add_data_func("/sgi-dm3/tezro/error-interrupt", &tezro,
                         test_error_interrupt);
     qtest_add_data_func("/sgi-dm3/onyx350/error-interrupt", &onyx350,
