@@ -44,12 +44,14 @@
 #define MGRAS_PENDING_ERROR 0x00000002
 #define MGRAS_PENDING_LOWATER 0x00000004
 #define MGRAS_PENDING_SWAP 0x00000400
+#define MGRAS_PENDING_DMA 0x00010000
 #define MGRAS_PENDING_FLAGS 0x00080000
 #define MGRAS_PENDING_CONTEXT 0x10000000
 #define MGRAS_HQ_ENABLE_LOWATER 0x10
 /* What the general interrupt carries. */
 #define MGRAS_PENDING_GENERAL \
-    (MGRAS_PENDING_FLAGS | MGRAS_PENDING_CONTEXT | MGRAS_PENDING_SWAP)
+    (MGRAS_PENDING_FLAGS | MGRAS_PENDING_CONTEXT | MGRAS_PENDING_SWAP | \
+     MGRAS_PENDING_DMA)
 
 /* The HQ vector destination uses bits 27:24 for the target widget. */
 #define MGRAS_HQ_VECTOR_WIDGET_SHIFT 24
@@ -131,6 +133,7 @@
 #define HQ3_CFIFO_HIGH_MARK 0x50020
 #define HQ3_CFIFO_LOW_MARK 0x50024
 #define HQ3_FLAG_CP0 (1u << 10)
+#define HQ3_FLAG_DMA_DONE (1u << 16)
 /* Flag bits the engine uses for its own bookkeeping, shown as written. */
 #define HQ3_FLAGS_INTERNAL ((1u << 6) | HQ3_FLAG_CP0 | (1u << 19))
 
@@ -460,6 +463,28 @@ static uint64_t mgras_irq_levels(SGIMgrasState *s)
     return iris_engine_irq_levels(s->engine);
 }
 
+/* The flag word, a front register the engine never refuses. */
+static uint64_t mgras_hq_flags(SGIMgrasState *s)
+{
+    uint64_t v = 0;
+
+    QEMU_LOCK_GUARD(&s->engine_lock);
+    iris_engine_read(s->engine, HQ3_SET_FLAGS, 32, &v);
+    return v;
+}
+
+/* The fence's flag also latches source 16, which the kernel sleeps on. */
+static void mgras_latch_dma_done(SGIMgrasState *s)
+{
+    bool done = mgras_hq_flags(s) & HQ3_FLAG_DMA_DONE;
+
+    if (done && !s->dma_done) {
+        s->pending |= MGRAS_PENDING_DMA;
+        mgras_update_irq(s);
+    }
+    s->dma_done = done;
+}
+
 /* The counters so far, for a frame's share of them: one line a swap. */
 static void mgras_trace_swap_frame(SGIMgrasState *s)
 {
@@ -494,6 +519,7 @@ static void mgras_drain(SGIMgrasState *s)
                     s->pending |= MGRAS_PENDING_SWAP;
                     mgras_update_irq(s);
                 }
+                mgras_latch_dma_done(s);
                 break;
             case IRIS_ENGINE_EVENT_SWAP:
                 s->swaps_seen++;
@@ -2038,6 +2064,12 @@ static void mgras_write(SGIMgrasState *s, hwaddr addr, uint64_t value,
             qatomic_or(&s->flag_shadow, v & HQ3_FLAGS_INTERNAL);
         } else {
             qatomic_and(&s->flag_shadow, ~(v & HQ3_FLAGS_INTERNAL));
+            /* A cleared fence flag drops the last transfer's source too. */
+            if (v & HQ3_FLAG_DMA_DONE) {
+                s->dma_done = false;
+                s->pending &= ~MGRAS_PENDING_DMA;
+                mgras_update_irq(s);
+            }
         }
         return;
     case MGRAS_RE_STATUS:
@@ -2459,6 +2491,7 @@ static void mgras_reset_enter(Object *obj, ResetType type)
     s->control = s->int_dest_upper = s->int_dest_lower = 0;
     s->context_word = s->entry = s->pending = s->status_extra = 0;
     s->irq_mask = s->hq_enable = 0;
+    s->dma_done = false;
     s->context_word_written = false;
     s->hq_vector_dest_upper = s->hq_vector_dest_lower = s->hq_vectors = 0;
     memset(s->plain, 0, sizeof(s->plain));
@@ -2915,6 +2948,8 @@ static int mgras_post_load(void *opaque, int version_id)
                                                  &s->engine_timing_lines);
     mgras_retrace_rephase(s, next);
     mgras_frame_dirty(s);
+    /* The stream's pending word already has any latch for this flag. */
+    s->dma_done = mgras_hq_flags(s) & HQ3_FLAG_DMA_DONE;
     mgras_pump(s);
     return 0;
 }

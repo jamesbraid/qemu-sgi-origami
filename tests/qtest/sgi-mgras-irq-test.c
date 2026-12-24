@@ -24,6 +24,10 @@
 
 #define MGRAS_PENDING_ERROR         0x00000002
 #define MGRAS_PENDING_SWAP          0x00000400
+#define MGRAS_PENDING_DMA           0x00010000
+/* DMA start register (class 0x80b), a kick of slot 0, then the fence. */
+#define DMA_START_HDR               0x00080b04
+#define DMA_KICK_AND_FENCE          (0xa1ull << 32 | MGRAS_FENCE_TOKEN)
 #define REG_IRQ_ENABLE_CLEAR        MGRAS_REG(0x011048)
 
 static void test_pending_mask_and_reassert(void)
@@ -437,6 +441,46 @@ static void test_swap_command_needs_enable(void)
     qtest_writel(qts, REG_CONTEXT_COMMAND, MGRAS_SWAP_TOKEN);
     g_assert_cmphex(qtest_readl(qts, REG_PENDING) & MGRAS_PENDING_SWAP, ==,
                     MGRAS_PENDING_SWAP);
+    g_assert_cmphex(mgras_hub_read(HUB_PI_INT_PEND0) & bit, ==, 0);
+}
+
+static void mgras_kick_dma_write(void)
+{
+    qtest_writel(qts, REG_HQ_FLAGS_CLEAR, MGRAS_HQ_FLAG_FENCE);
+    qtest_writel(qts, REG_CONTEXT_COMMAND, DMA_START_HDR);
+    qtest_writeq(qts, REG_CONTEXT_COMMAND, DMA_KICK_AND_FENCE);
+    mgras_fence(qts);
+}
+
+/* The kernel's large-DMA wait: enable source 16 and sleep on the fence. */
+static void test_dma_fence_raises_interrupt_16(void)
+{
+    const unsigned int general_vector = 57;
+    const uint64_t bit = UINT64_C(1) << general_vector;
+
+    mgras_reset();
+    mgras_general_to_hub(general_vector);
+    mgras_enter_context(qts);
+    qtest_writel(qts, REG_IRQ_MASK, MGRAS_PENDING_DMA);
+    g_assert_cmphex(mgras_hub_read(HUB_PI_INT_PEND0) & bit, ==, 0);
+
+    mgras_kick_dma_write();
+    g_assert_cmphex(qtest_readl(qts, REG_PENDING) & MGRAS_PENDING_DMA, ==,
+                    MGRAS_PENDING_DMA);
+    g_assert_cmphex(mgras_hub_read(HUB_PI_INT_PEND0) & bit, ==, bit);
+
+    /* The acknowledge leaves the flag the client still polls. */
+    qtest_writel(qts, REG_PENDING_ACK, MGRAS_PENDING_DMA);
+    g_assert_cmphex(qtest_readl(qts, REG_PENDING) & MGRAS_PENDING_DMA, ==, 0);
+    g_assert_cmphex(mgras_hub_read(HUB_PI_INT_PEND0) & bit, ==, 0);
+    g_assert_cmphex(qtest_readl(qts, REG_HQ_FLAGS) & MGRAS_HQ_FLAG_FENCE, ==,
+                    MGRAS_HQ_FLAG_FENCE);
+
+    /* The next transfer raises it again; clearing its flag drops it. */
+    mgras_kick_dma_write();
+    g_assert_cmphex(mgras_hub_read(HUB_PI_INT_PEND0) & bit, ==, bit);
+    qtest_writel(qts, REG_HQ_FLAGS_CLEAR, MGRAS_HQ_FLAG_FENCE);
+    g_assert_cmphex(qtest_readl(qts, REG_PENDING) & MGRAS_PENDING_DMA, ==, 0);
     g_assert_cmphex(mgras_hub_read(HUB_PI_INT_PEND0) & bit, ==, 0);
 }
 
@@ -890,6 +934,9 @@ int main(int argc, char **argv)
     mgras_qtest_add_func(
         "sn0/origin2000/mgras/swap-command-needs-enable",
         test_swap_command_needs_enable, true);
+    mgras_qtest_add_func(
+        "sn0/origin2000/mgras/dma-fence-raises-interrupt-16",
+        test_dma_fence_raises_interrupt_16, true);
     mgras_qtest_add_func(
         "sn0/origin2000/mgras/swap-trace-has-host-time",
         test_swap_trace_has_host_time, false);

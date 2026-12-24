@@ -170,6 +170,8 @@ struct SGIMgrasState {
     uint32_t context_words;
     bool ready;
     bool cfifo_open;            /* ready, not mid-switch; atomic */
+    /* HQ flag 16 as last seen, to latch its source once. */
+    bool dma_done;
     bool lowater_asserted;
     bool general_asserted;
     bool error_asserted;
