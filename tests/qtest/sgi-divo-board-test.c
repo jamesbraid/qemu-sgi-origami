@@ -133,6 +133,35 @@ static void test_out_sinks(void)
     g_rmdir(dir);
 }
 
+/* A source on the board reaches the LINC of pipe 0, the one that captures. */
+static void test_in_source(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("sgi-divo-board-XXXXXX", NULL);
+    g_autofree char *in = g_build_filename(dir, "in.y4m", NULL);
+    static const char y4m[] = "YUV4MPEG2 W2 H2 F30000:1001 Ip C422\n"
+                              "FRAME\n" "\x10\x10\x10\x10" "\x80\x80"
+                              "\x80\x80";
+    QTestState *qts;
+    g_autofree char *src0 = NULL;
+    QDict *rsp;
+
+    g_assert_true(g_file_set_contents(in, y4m, sizeof(y4m) - 1, NULL));
+    qts = qtest_initf("-M onyx2 -display none "
+                      "-device sgi-video-file-source,id=in,path=%s "
+                      "-device sgi-divo,id=divo,slot=io2,in-source=in", in);
+    src0 = qom_str(qts, "/machine/module0/divo/linc0", "in-source");
+    g_assert_cmpstr(src0, ==, "/machine/peripheral/in");
+    rsp = qtest_qmp(qts, "{ 'execute': 'qom-get', 'arguments': {"
+                    " 'path': '/machine/module0/divo/linc1',"
+                    " 'property': 'in-source' } }");
+    g_assert(qdict_haskey(rsp, "error") ||
+             !strcmp(qdict_get_str(rsp, "return"), ""));
+    qobject_unref(rsp);
+    qtest_quit(qts);
+    g_remove(in);
+    g_rmdir(dir);
+}
+
 /*
  * A board migrates to an identical one: both LINCs' state, with the packet
  * queue and the ring-full flag, loads from the stream. The queue is empty
@@ -184,6 +213,7 @@ int main(int argc, char **argv)
     qtest_add_func("sgi-divo-board/1046", test_1046);
     qtest_add_func("sgi-divo-board/pipe-range", test_pipe_range);
     qtest_add_func("sgi-divo-board/out-sinks", test_out_sinks);
+    qtest_add_func("sgi-divo-board/in-source", test_in_source);
     qtest_add_func("sgi-divo-board/migrate", test_migrate);
     qtest_add_func("sgi-divo-board/unknown-product", test_unknown_product);
     return g_test_run();

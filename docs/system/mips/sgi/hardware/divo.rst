@@ -567,9 +567,42 @@ owner's guide (007-3524-004, the revision checked here, copyright 2000;
 the page numbers below are its own) describes it only as the video library presents it. It
 gives no register, mailbox word or packet of the board, so what a capture
 sends to the board and what comes back is not settled by it. The model has
-no source. Pipe 0 is the capture direction: it fills each buffer with a
-picture of its own and completes it as the firmware does (`Where the model
-differs`_).
+no video input of its own: pipe 0, the capture direction, fills each buffer
+with a picture of its own, or with a host file's frames if an ``in-source`` is
+linked (`Video in`_), and completes it as the firmware does (`Where
+the model differs`_).
+
+Where the picture comes from. A DIVO board has one ``in-source`` link, and so
+has the LINC of pipe 0; only pipe 0 reads it, and a LINC 1 made with one logs
+that with ``LOG_UNIMP``. The source is the one the DM2 uses
+(:ref:`sgi-video-io`): ``-device sgi-video-file-source,id=clip,path=in.y4m,
+lockstep=on`` and ``-device sgi-divo,slot=io2,id=divo,in-source=clip``. The
+source reads a Y4M file of 4:2:2 video (``C422`` or ``C422p10``; convert
+4:2:0 first, for example with ``ffmpeg -pix_fmt yuv422p``). This is a host
+convenience and changes no register or packet of the board. These choices
+are the model's, an *approximation* each:
+
+- A buffer takes the source's next frame, as the capture's controls ask: a
+  frame capture takes one frame, a field capture takes the two fields of a
+  pair from one frame. The file's frame rate and its interlace flag are not
+  used; the board's time base sets when a buffer completes, and the frame's
+  rows are taken as woven.
+- The raster must be the capture's: the width in control word 0 and twice the
+  line count of a field. Any other raster, and a source with no frame, fails
+  the capture with the failure packet and a ``LOG_UNIMP`` line, and the
+  buffer is left alone (a frame that does not fit is still used up). A file that ends does that after its last frame
+  unless the source has ``loop=on``.
+- A field takes the rows the placement rule gives its count (`Fields, rows
+  and lines`_), line ``k`` of a field being row ``2k`` or ``2k + 1`` of the
+  frame. A 10-bit file is cut to its top 8 bits first; the packings then
+  take them as they take the ramp's.
+- The source goes back to its first frame when a stream starts and at reset,
+  so a capture always begins at the file's first frame.
+- ``lockstep=on`` makes the board wait for a frame that is not read yet;
+  without it a first buffer can find no frame and fail.
+- A saved machine with an ``in-source`` carries the source's place, and the
+  machine that loads it needs the same source linked. Without ``lockstep=on``
+  or a seekable file the place can be a frame out.
 
 What the guide states about the input:
 
@@ -2089,7 +2122,8 @@ on pipe 0, which the shipped library does not, gets a capture. In each of the
 differences below, the model's value is an *approximation* unless said
 otherwise and the firmware's or library's is a *software expectation*:
 
-- Source. The model has no video input, so a capture writes a picture it
+- Source. Without an ``in-source`` (`Video in`_) the model has no video
+  input, so a capture writes a picture it
   makes up, in a YCbCr packing in the CCIR 601 colour space, as `Capture buffer`_
   says a model that does not convert should, except for the 24-bit packing
   (the RGB capture bullet below). For sample ``x`` of line ``k`` in a field of bit ``F``
@@ -2101,6 +2135,8 @@ otherwise and the firmware's or library's is a *software expectation*:
   ``(v << 2) | (v >> 6)``, the top two bits again at the bottom, and a ``p``
   bit copies the component's top bits, as the table above lets a writer do.
   A ``0`` bit is zero. No packing here has an ``s`` or an ``x`` bit.
+  With an ``in-source`` the samples are the file's instead of the ramp's, and
+  the same packings, byte order and 24-bit conversion apply.
 - Packing of a capture. The board is told only the width, the row size and the
   packer body, and nothing read says what in the body names the packing
   (*unknown*; *inferred* that nothing else carries it). The model takes the
@@ -2272,8 +2308,9 @@ Model limits
 ============
 
 - The DIVO-DVC board and its codec cards, the VIP, the FPGAs and the video
-  engine are not modelled, and video in has no source: a capture writes a
-  picture of the model's own (`Where the model differs`_ lists how the
+  engine are not modelled, and video in has no signal: a capture writes a
+  picture of the model's own, or a host file's frames if an ``in-source``
+  is linked (`Where the model differs`_ lists how the
   capture differs from the firmware's). The packers' microcode is accepted
   and not run.
 - A capture writes five packings, takes the packing from the row length and
@@ -2332,11 +2369,16 @@ left alone; the completion's words, the interrupt, and no completion before a
 field or frame time; the failure packet and its log line for each refusal (a
 row with no packing, compression, a raster word, a page count, a capture
 type, a standard and a dominance word that the page does not define); the
-abort and the stop; and a migration of a completion held for its reply delay.
+abort and the stop; a migration of a completion held for its reply delay; and
+with a linked source, frames from a Y4M fixture byte for byte (two frames, the
+third, the failure when the file ends and the restart at its first frame), a
+field capture taking the rows its count gives from one frame, a migration
+between the two fields of a pair, the 24-bit conversion of the fixture's
+colour, and the failure for a raster that does not match, with its log line.
 The picture, the time code and the byte order in these tests are the model's
 approximations (`Where the model differs`_), so they pin the model and are
 not evidence of the board. The input pipe's tests run the same device with
 ``pipe=0``, the others with ``pipe=1``. The board test also checks that each
 output's sink reaches its LINC, that the sink of pipe 0 is logged once as
-unreachable, the pipe number each LINC gets and that a pipe other than 0 or 1
-is refused.
+unreachable, that the source reaches pipe 0's LINC, the pipe number each LINC
+gets and that a pipe other than 0 or 1 is refused.

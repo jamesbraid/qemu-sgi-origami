@@ -13,7 +13,8 @@ input can be fed from a file (below), and the DG5-2's GVO option board
 whose frames reach a sink through a scan-out tap (below). The Octane Digital
 Video option (:ref:`sgi-galileo`) takes the file sink and a source for
 capture, and has no console. The Galileo's capture source is a test
-pattern or a Y4M file.
+pattern or a Y4M file. The DIVO (:ref:`sgi-divo-page`) plays out to a sink on
+pipe 1 and captures from a source on pipe 0, and has no console.
 
 The console
 ===========

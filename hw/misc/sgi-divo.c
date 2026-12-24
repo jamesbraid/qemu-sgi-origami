@@ -3,7 +3,7 @@
  * SGI DIVO video board: one LINC PCI function (a video pipe) with its
  * memory window, mailbox, flash and packet ring, and a firmware stand-in
  * that answers the mailbox. Pipe 1 plays buffers out to a file sink; pipe 0
- * fills them with a made-up picture.
+ * fills them from a file source, or with a made-up picture without one.
  *
  * The facts and the stand-in's limits are in
  * docs/system/mips/sgi/hardware/divo.rst; comments cite its section names.
@@ -19,6 +19,7 @@
 #include "qapi/error.h"
 #include "qemu/bitops.h"
 #include "qemu/bswap.h"
+#include "qemu/error-report.h"
 #include "qemu/log.h"
 #include "qemu/module.h"
 #include "qemu/timer.h"
@@ -158,6 +159,11 @@ struct SGIDivoLincState {
 
     uint8_t pipe;
     Object *out_sink;
+    /* The input pipe's picture, when a source is linked. */
+    Object *in_source;
+    /* The source frame a field capture is taking its fields from. */
+    const SGIVideoFrame *cap_src;
+    uint64_t in_pos;
     uint32_t control[64];
     bool dma_on;
     bool dma_stopping;
@@ -483,23 +489,44 @@ static const CapPacking *divo_cap_packing(unsigned width, unsigned dwords)
     return NULL;
 }
 
+/* Where a capture row's samples come from: the source's row, else the ramp. */
+typedef struct {
+    const SGIVideoFrame *src;
+    unsigned row;
+    unsigned line, field;
+} CapLine;
+
 /*
  * The model's picture: a ramp of CCIR 601 YCbCr that differs by field and
- * line, so a test can tell fields and rows apart. A video input has no
- * source here, so this stands in for it (an approximation).
+ * line (an approximation). A linked source's samples replace it, top 8 bits.
  */
-static unsigned cap_ycc(CapComp comp, unsigned x, unsigned line,
-                        unsigned field)
+static unsigned cap_ycc(CapComp comp, unsigned x, const CapLine *l)
 {
+    if (l->src) {
+        const SGIVideoFrame *f = l->src;
+        size_t at = (size_t)l->row * f->fmt.width + x;
+        unsigned shift = f->fmt.depth - 8;
+
+        switch (comp) {
+        case CAP_Y0:
+            return f->y[at] >> shift;
+        case CAP_Y1:
+            return f->y[at + 1] >> shift;
+        case CAP_CB:
+            return f->cb[at / 2] >> shift;
+        default:
+            return f->cr[at / 2] >> shift;
+        }
+    }
     switch (comp) {
     case CAP_Y0:
-        return 16 + (x * 7 + line * 3 + field * 100) % 220;
+        return 16 + (x * 7 + l->line * 3 + l->field * 100) % 220;
     case CAP_Y1:
-        return 16 + ((x + 1) * 7 + line * 3 + field * 100) % 220;
+        return 16 + ((x + 1) * 7 + l->line * 3 + l->field * 100) % 220;
     case CAP_CB:
-        return 16 + (x / 2 * 5 + line + field * 40) % 225;
+        return 16 + (x / 2 * 5 + l->line + l->field * 40) % 225;
     default:
-        return 16 + (x / 2 * 3 + line * 2 + field * 60) % 225;
+        return 16 + (x / 2 * 3 + l->line * 2 + l->field * 60) % 225;
     }
 }
 
@@ -509,17 +536,16 @@ static unsigned cap_clamp(double v)
 }
 
 /* RGB is the pixel's YCbCr through the playout matrix's inverse. */
-static unsigned cap_sample(CapComp comp, unsigned x, unsigned line,
-                           unsigned field)
+static unsigned cap_sample(CapComp comp, unsigned x, const CapLine *l)
 {
     double y, cb, cr;
 
     if (comp < CAP_R) {
-        return cap_ycc(comp, x, line, field);
+        return cap_ycc(comp, x, l);
     }
-    y = 1.16438 * ((int)cap_ycc(CAP_Y0, x, line, field) - 16);
-    cb = (int)cap_ycc(CAP_CB, x, line, field) - 128;
-    cr = (int)cap_ycc(CAP_CR, x, line, field) - 128;
+    y = 1.16438 * ((int)cap_ycc(CAP_Y0, x, l) - 16);
+    cb = (int)cap_ycc(CAP_CB, x, l) - 128;
+    cr = (int)cap_ycc(CAP_CR, x, l) - 128;
     switch (comp) {
     case CAP_R:
         return cap_clamp(y + 1.59603 * cr);
@@ -542,14 +568,14 @@ static void cap_put_bits(uint8_t *row, unsigned pos, unsigned n, uint32_t v)
 }
 
 static void divo_cap_row(const CapPacking *p, uint8_t *row, unsigned width,
-                         unsigned line, unsigned field)
+                         const CapLine *l)
 {
     unsigned pos = 0;
 
     for (unsigned x = 0; x < width; x += p->repeat_pixels) {
         for (unsigned i = 0; i < p->nslots; i++) {
             const CapSlot *sl = &p->slots[i];
-            unsigned v = cap_sample(sl->comp, x, line, field);
+            unsigned v = cap_sample(sl->comp, x, l);
 
             /* A 10-bit component takes the 8-bit one's top bits again. */
             v = (v << (sl->bits - 8)) | (v >> (16 - sl->bits));
@@ -568,6 +594,32 @@ static bool divo_field_odd_rows(SGIDivoLincState *s, uint64_t count)
     bool line525 = s->control[CTL_INDEX_TIMING] == 0;
 
     return (dominance0 != line525) != ((count & 1) == 0);
+}
+
+/*
+ * The linked source's frame for this buffer: one a frame, one a pair of
+ * fields. False, with the reason logged, if its raster is not the capture's.
+ */
+static bool divo_source_frame(SGIDivoLincState *s, unsigned width,
+                              unsigned height)
+{
+    if (!s->cap_src || s->control[CTL_INDEX_FRAME_MODE] == CAPTURE_FRAME ||
+        !(s->msc & 1)) {
+        s->cap_src = sgi_video_source_next(s->in_source);
+    }
+    if (!s->cap_src) {
+        qemu_log_mask(LOG_UNIMP, "sgi-divo: the in-source has no frame to "
+                      "capture\n");
+        return false;
+    }
+    if (s->cap_src->fmt.width != width || s->cap_src->fmt.height != height) {
+        qemu_log_mask(LOG_UNIMP, "sgi-divo: the in-source is %u by %u, not "
+                      "the %u by %u the capture asks for\n",
+                      s->cap_src->fmt.width, s->cap_src->fmt.height, width,
+                      height);
+        return false;
+    }
+    return true;
 }
 
 /*
@@ -627,6 +679,9 @@ static bool divo_capture_frame(SGIDivoLincState *s, uint64_t word,
                       "capture of %" PRIu64 " bytes\n", pages, size);
         return false;
     }
+    if (s->in_source && !divo_source_frame(s, width, 2 * lines)) {
+        return false;
+    }
     list = g_malloc(pages * 8);
     data = g_malloc0(size);
     if (pci_dma_read(pdev, desc + DMA_DESC_HEADER, list, pages * 8) !=
@@ -637,12 +692,15 @@ static bool divo_capture_frame(SGIDivoLincState *s, uint64_t word,
     }
     for (unsigned f = 0; f < fields; f++) {
         uint64_t count = s->msc + f;
-        bool odd = fields == 2 && divo_field_odd_rows(s, count);
+        bool odd = divo_field_odd_rows(s, count);
 
         for (unsigned k = 0; k < lines; k++) {
             unsigned r = fields == 2 ? 2 * k + odd : k;
+            /* A woven source frame: this field's line k is its row 2k + odd. */
+            CapLine l = { s->in_source ? s->cap_src : NULL, 2 * k + odd, k,
+                          count & 1 };
 
-            divo_cap_row(pk, data + r * row_bytes, width, k, count & 1);
+            divo_cap_row(pk, data + r * row_bytes, width, &l);
         }
     }
     /*
@@ -710,6 +768,15 @@ static void divo_arm_frame(SGIDivoLincState *s)
     }
 }
 
+/* A stream, like a reset, takes the source's first frame first. */
+static void divo_rewind_source(SGIDivoLincState *s)
+{
+    s->cap_src = NULL;
+    if (s->in_source) {
+        SGI_VIDEO_SOURCE_GET_CLASS(s->in_source)->seek(s->in_source, 0);
+    }
+}
+
 static void divo_control(SGIDivoLincState *s, unsigned index, uint32_t val)
 {
     s->control[index] = val & 0xffff;
@@ -717,6 +784,7 @@ static void divo_control(SGIDivoLincState *s, unsigned index, uint32_t val)
         /* Clearing bit 0 lets the queued buffers finish, then stops. */
         if (!s->dma_on && (val & 1)) {
             s->msc = 0;
+            divo_rewind_source(s);
         }
         s->dma_on |= val & 1;
         s->dma_stopping = !(val & 1);
@@ -1192,6 +1260,7 @@ static void divo_reset_hold(Object *obj, ResetType type)
     s->dma_stopping = false;
     s->desc_count = 0;
     s->msc = 0;
+    divo_rewind_source(s);
     s->flash_state = FLASH_IDLE;
     s->flash_id_mode = false;
     s->flash_program = false;
@@ -1210,6 +1279,10 @@ static void divo_realize(PCIDevice *dev, Error **errp)
     if (s->pipe == 0 && s->out_sink) {
         qemu_log_mask(LOG_UNIMP, "sgi-divo: pipe 0 captures, so its "
                       "out-sink never receives a frame\n");
+    }
+    if (s->pipe == 1 && s->in_source) {
+        qemu_log_mask(LOG_UNIMP, "sgi-divo: pipe 1 plays out, so its "
+                      "in-source is never read\n");
     }
     dev->config[PCI_INTERRUPT_PIN] = 1;
     s->reply_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, divo_reply_fire, s);
@@ -1245,6 +1318,53 @@ static void divo_exit(PCIDevice *dev)
     timer_free(s->frame_timer);
 }
 
+static bool divo_input_needed(void *opaque)
+{
+    return ((SGIDivoLincState *)opaque)->in_source;
+}
+
+static int divo_input_pre_save(void *opaque)
+{
+    SGIDivoLincState *s = opaque;
+
+    s->in_pos = SGI_VIDEO_SOURCE_GET_CLASS(s->in_source)->position(
+                    s->in_source);
+    /* Between a pair's two fields the held frame is read again on restore. */
+    if (s->in_pos && s->cap_src && (s->msc & 1)) {
+        s->in_pos--;
+    }
+    return 0;
+}
+
+static int divo_input_post_load(void *opaque, int version_id)
+{
+    SGIDivoLincState *s = opaque;
+
+    /* The source of the saved run must be linked here too. */
+    if (!s->in_source) {
+        error_report("sgi-divo-linc: the saved machine has an in-source, "
+                     "link one here");
+        return -EINVAL;
+    }
+    s->cap_src = NULL;
+    SGI_VIDEO_SOURCE_GET_CLASS(s->in_source)->seek(s->in_source, s->in_pos);
+    return 0;
+}
+
+/* The source's place in its file, so a restored run carries on from it. */
+static const VMStateDescription vmstate_sgi_divo_input = {
+    .name = TYPE_SGI_DIVO_LINC "/input",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = divo_input_needed,
+    .pre_save = divo_input_pre_save,
+    .post_load = divo_input_post_load,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT64(in_pos, SGIDivoLincState),
+        VMSTATE_END_OF_LIST()
+    },
+};
+
 static const VMStateDescription vmstate_sgi_divo_linc = {
     .name = TYPE_SGI_DIVO_LINC,
     .version_id = 3,
@@ -1278,12 +1398,18 @@ static const VMStateDescription vmstate_sgi_divo_linc = {
         VMSTATE_UINT32(flash_sector, SGIDivoLincState),
         VMSTATE_END_OF_LIST()
     },
+    .subsections = (const VMStateDescription * const []) {
+        &vmstate_sgi_divo_input,
+        NULL
+    },
 };
 
 static const Property divo_properties[] = {
     DEFINE_PROP_UINT8("pipe", SGIDivoLincState, pipe, 0),
     DEFINE_PROP_LINK("out-sink", SGIDivoLincState, out_sink,
                      TYPE_SGI_VIDEO_SINK, Object *),
+    DEFINE_PROP_LINK("in-source", SGIDivoLincState, in_source,
+                     TYPE_SGI_VIDEO_SOURCE, Object *),
 };
 
 static void divo_class_init(ObjectClass *oc, const void *data)
