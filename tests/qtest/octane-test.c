@@ -6618,8 +6618,8 @@ static void test_scsi_dma_to_heart_ram(void)
 /*
  * The window's bytes are the first 16 KiB of SDRAM: a bus master that
  * addresses SDRAM at 0x20000000 sees what the processor stored at zero,
- * and the processor sees what the bus master stored. What a physical bus
- * master reaches there is unknown; this checks the model's path only.
+ * and the processor sees what the bus master stored. That a physical bus
+ * master reaches them is inferred (IRIX does it); the model's path only.
  */
 static void test_low_window_shares_sdram_base(gconstpointer data)
 {
@@ -6645,12 +6645,19 @@ static void test_low_window_shares_sdram_base(gconstpointer data)
                     ISP_MBOX_COMPLETE);
     qtest_memread(qts, 0x100, seen, sizeof(seen));
     g_assert_cmpmem(seen, sizeof(seen), pattern, sizeof(pattern));
-    /*
-     * Unchanged and unmeasured: the DMA view's guard around the bank edge
-     * sends the first eight bytes through the processor view, which faults.
-     */
+    /* The processor's refusal at 0x20000000 does not reach a bus master. */
+    qtest_memwrite(qts, 0, pattern, sizeof(pattern));
     g_assert_cmphex(octane_isp_ram_transfer(qts, 1, 0xa0000000), ==,
-                    ISP_MBOX_HOST_ERROR);
+                    ISP_MBOX_COMPLETE);
+    g_assert_cmphex(octane_isp_ram_transfer(qts, 3, 0xa0000100), ==,
+                    ISP_MBOX_COMPLETE);
+    qtest_memread(qts, 0x100, seen, sizeof(seen));
+    g_assert_cmpmem(seen, sizeof(seen), pattern, sizeof(pattern));
+    qtest_memwrite(qts, 0, clear, sizeof(clear));
+    g_assert_cmphex(octane_isp_ram_transfer(qts, 3, 0xa0000000), ==,
+                    ISP_MBOX_COMPLETE);
+    qtest_memread(qts, 0, seen, sizeof(seen));
+    g_assert_cmpmem(seen, sizeof(seen), pattern, sizeof(pattern));
     octane_finish(qts);
 }
 

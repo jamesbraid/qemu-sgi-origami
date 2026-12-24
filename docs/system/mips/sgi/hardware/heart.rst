@@ -829,6 +829,13 @@ DMA at its wrapped address is *unknown*, and the model's packet side does
 not. ECC faults on a wrapped bank record the wrapped address
 (:ref:`sgi-heart-ecc`).
 
+The processor's refusal of the first 16 KiB of SDRAM at ``0x20000000``
+(:doc:`../ip30`) does not bind a bus master: DMA to those bytes reaches the
+bank's own memory, the bytes the 16 KiB alias at physical 0 shows. A real
+HEART serving them is *inferred*: the IRIX 6.5.23f Stone and Wire driver
+puts the first page of SDRAM in the data list of an ordinary Fibre Channel
+write, a product that ships, and nothing measured it.
+
 The discriminating tests are ``/heart/wrap/off``, ``/heart/wrap/on``,
 ``/heart/wrap/straddle``, ``/heart/wrap/dma-under-registers`` and
 ``/heart/wrap/ordinary-dma`` in ``tests/qtest/sgi-heart-test.c``, which
