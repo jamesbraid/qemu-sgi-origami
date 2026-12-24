@@ -198,6 +198,7 @@ struct GalState {
     SGIMgrasState *graphics;
     MemoryRegion gio;
     QEMUTimer *field_timer;
+    int64_t field_due, dma_due;
 
     GalChan ch[2];
     QEMUTimer *dma_timer;
@@ -263,11 +264,30 @@ static int64_t gal_next_field(GalState *s)
     return (now / s->field_period_ns + 1) * s->field_period_ns;
 }
 
+/* Arm a grid timer, remembering the boundary it is due on. */
+static void gal_arm(GalState *s, QEMUTimer *t, int64_t *due)
+{
+    *due = gal_next_field(s);
+    timer_mod(t, *due);
+}
+
+/* Trace the boundaries a late callback passed over; it keeps the grid. */
+static void gal_note_late(GalState *s, int64_t due)
+{
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    int64_t missed = due ? now / s->field_period_ns - due / s->field_period_ns
+                         : 0;
+
+    if (missed > 0) {
+        trace_sgi_galileo_field_late(missed, now);
+    }
+}
+
 static void gal_field_update(GalState *s)
 {
     if (s->ind[BLK_CC1][CC1_FIELD_CONTROL] & CC1_FIELD_ENABLES) {
         if (!timer_pending(s->field_timer)) {
-            timer_mod(s->field_timer, gal_next_field(s));
+            gal_arm(s, s->field_timer, &s->field_due);
         }
     } else {
         timer_del(s->field_timer);
@@ -279,8 +299,9 @@ static void gal_field_tick(void *opaque)
 {
     GalState *s = opaque;
 
+    gal_note_late(s, s->field_due);
     qemu_irq_pulse(qdev_get_gpio_in(DEVICE(s->bridge), GIO_LINE_CC1));
-    timer_mod(s->field_timer, gal_next_field(s));
+    gal_arm(s, s->field_timer, &s->field_due);
 }
 
 /* ---- Live preview ---- */
@@ -798,7 +819,7 @@ static void gal_dma_update(GalState *s)
 {
     if (gal_chan_running(&s->ch[0]) || gal_chan_running(&s->ch[1])) {
         if (!timer_pending(s->dma_timer)) {
-            timer_mod(s->dma_timer, gal_next_field(s));
+            gal_arm(s, s->dma_timer, &s->dma_due);
         }
     } else {
         timer_del(s->dma_timer);
@@ -860,6 +881,7 @@ static void gal_dma_tick(void *opaque)
 {
     GalState *s = opaque;
 
+    gal_note_late(s, s->dma_due);
     timer_del(s->end_timer);
     bool ending = gal_dma_end(s);
     bool done = (CH_R(&s->ch[0], CH_STATUS) & CH_ST_DONE) ||
@@ -867,7 +889,7 @@ static void gal_dma_tick(void *opaque)
 
     if (ending || done) {
         trace_sgi_galileo_tick_skipped(s->field_count, ending, done);
-        timer_mod(s->dma_timer, gal_next_field(s));
+        gal_arm(s, s->dma_timer, &s->dma_due);
         return;
     }
     if (!gal_chan_running(&s->ch[0]) && !gal_chan_running(&s->ch[1])) {
@@ -897,7 +919,7 @@ static void gal_dma_tick(void *opaque)
         }
     }
     gal_irq_update(s);
-    timer_mod(s->dma_timer, gal_next_field(s));
+    gal_arm(s, s->dma_timer, &s->dma_due);
 }
 
 static uint64_t gal_gio_read_reg(GalState *s, hwaddr addr, unsigned size)
