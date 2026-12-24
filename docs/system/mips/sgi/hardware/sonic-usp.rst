@@ -167,10 +167,19 @@ matters.
    * - Fact
      - Rating
      - Source
-   * - Each register is one byte in bits 31:24 of a 32-bit word. The
-       library reads a register as the word shifted right by 24 and
-       writes it shifted left by 24.
-     - *software expectation*
+   * - Each register is one byte at the first address of a 32-bit word,
+       PCI byte lane 0, which is bits 7:0 of the little-endian word a
+       device model decodes. The big-endian host library reads a register
+       as the word shifted right by 24 and writes it shifted left by 24.
+       The byte sits at the first address only when the :term:`Bridge`
+       keeps this window's bytes in address order, which with control bit
+       9 set means the window's programmed-I/O swap bit (Device(*n*) bit
+       13) is set (:doc:`bridge`). The shifts are a software expectation; the lane is
+       *inferred* from the CPU's byte order and that placement. A Smoke
+       4.0.3 run on an emulated Octane delivered the reset writes as 7, 1
+       and 0 in bits 7:0, which fits the swap bit being set; the run did
+       not record Device(*n*), so the setting is *unknown*.
+     - *software expectation*; lane *inferred*
      - :src:`sonic-usp-library-9.2.5 0x5e2dd30`,
        :src:`sonic-usp-library-9.2.5 0x5e2de30`.
    * - The common window write routine returns without reading anything
@@ -185,9 +194,8 @@ matters.
        :src:`sonic-usp-library-9.2.5 0x5e2e510`,
        :src:`sonic-usp-library-9.2.5 0x5dfe9c0-0x5dfebb0`,
        :src:`sonic-usp-library-9.2.5 0x5d4b090-0x5d4b9d0`
-   * - What bits 23:0 of a read return, and whether the board or the host
-       bridge swaps bytes on the way, since the library sees the word
-       after any bridge swap.
+   * - What bits 31:8 of a read return, and whether the board drives
+       the other three lanes.
      - *unknown*
      - A board capture, or the board's bus interface documented.
    * - The control and status block is ``0x80`` bytes at window offset
@@ -210,7 +218,7 @@ matters.
      - *software expectation*
      - :src:`sonic-usp-library-9.2.5 0x5d4b090-0x5d4b9d0`.
    * - An EPROM window starts at ``0xe0000``, one byte per 32-bit word:
-       the library takes byte n from bits 31:24 of the word at
+       the library takes byte n from the first address of the word at
        ``0xe0000 + 4 * n``. Nothing calls that routine
        (:ref:`sgi-sonic-usp-bringup`). Whether the board decodes a ROM
        there is not established.
@@ -233,7 +241,7 @@ Control and status block
 ========================
 
 The library reaches the block through accessors that add the offset to a
-base held in the board record. Every register is a byte in bits 31:24.
+base held in the board record. Every register is a byte at the first address of its word (bits 7:0 of the little-endian word).
 
 .. list-table::
    :header-rows: 1
@@ -309,9 +317,11 @@ base held in the board record. Every register is a byte in bits 31:24.
      - The driver's interrupt handler clears bit 0 with a 32-bit store of
        a value the library supplies, at the window offset the library
        supplies (``0x80054`` for this register). The library keeps that
-       value as a raw byte in the low bits of the word, not in bits 31:24,
-       so the store most likely writes zero to the whole register and not
-       only to bit 0. Nothing was run on a board.
+       value as a raw byte in the low bits of the big-endian word, so,
+       when the window's swap bit is set (see the lane row above), the
+       value lands in PCI lane 3 and lane 0, the register byte, is written
+       0. That clears the whole register and not only bit 0. Nothing was
+       run on a board.
      - *inferred*
      - :src:`sonic-usp-driver-ip30-9.2.5 0x3808`,
        :src:`sonic-usp-library-9.2.5 0x5e2e080`,
@@ -382,7 +392,7 @@ and the DSP cannot change
    * - Within one DSP's block, ICR is at ``+0x00``, CVR at ``+0x04``, ISR
        at ``+0x08``, IVR at ``+0x0c``, nothing at ``+0x10``, and the
        transmit and receive bytes high, middle and low at ``+0x14``,
-       ``+0x18`` and ``+0x1c``. Each is a byte in bits 31:24.
+       ``+0x18`` and ``+0x1c``. Each is a byte at the first address of its word.
      - *software expectation*
      - :src:`sonic-usp-library-9.2.5 0x5dfe370-0x5dfebb0`
    * - The library and the driver use the bits RXDF, TXDE, TRDY and the
@@ -1312,7 +1322,7 @@ Diagnostic step by step
 -----------------------
 
 The steps below are what a test of the host port can assert. A register
-value is the byte in bits 31:24 of its window word. The DSP column is what
+value is the byte at the first address of its window word (bits 7:0 of the little-endian word). The DSP column is what
 the library requires, not how a DSP produces it.
 
 .. list-table::
@@ -1667,11 +1677,13 @@ not modelled, so the board cannot yet move bulk data to a disk. Every choice the
        The board's response to a narrower access is not known.
      - *approximation*
      - A board capture.
-   * - A register is the byte in bits 31:24 of the 32-bit word the PCI
-       model sees. Bits 23:0 of a read are zero and bits 23:0 of a write
-       are dropped and logged. How the board and the Bridge place the
-       lanes is not known.
-     - *approximation*
+   * - A register is the byte in bits 7:0 of the 32-bit word the PCI
+       model sees (PCI byte lane 0). Bits 31:8 of a read are zero and
+       bits 31:8 of a write are dropped and logged. With the window's swap
+       bit set, as the lane row says, the driver's whole-word store at
+       ``0x80054`` therefore writes 0. Which lanes the board
+       drives on a read is not known.
+     - *inferred*
      - A board capture.
    * - The control block registers at ``+0x00``, ``+0x04``, ``+0x48``,
        ``+0x4c``, ``+0x54`` and ``+0x7c`` hold the byte last written and
@@ -1707,7 +1719,7 @@ not modelled, so the board cannot yet move bulk data to a disk. Every choice the
      - A capture of the window.
    * - The SCSI controller is the tree's 53C9x model (``esp``), with the
        registers of the page's table at ``0xa0080 + 4 * n``, one byte in
-       bits 31:24 and reset on the rising edge of reset control bit 2. It
+       bits 7:0 and reset on the rising edge of reset control bit 2. It
        has a SCSI bus on which disks can be attached. Its third transfer
        count byte reads
        back what was last loaded by a DMA command, as the other count
@@ -1940,8 +1952,8 @@ test head and checks that:
   only function 0 answers;
 - base address register 0 sizes to zero, base address register 1 sizes to
   1 MiB of 32-bit memory, and the other registers size to zero;
-- each stored control block register keeps its own byte in bits 31:24 and
-  does not alias another, bits 23:0 of a read are zero, and a write to
+- each stored control block register keeps its own byte in bits 7:0 and
+  does not alias another, bits 31:8 of a read are zero, and a write to
   them is dropped and logged;
 - interrupt status, the EEPROM word, the SCSI glue status and the other
   control block offsets read zero and keep nothing, and a write to

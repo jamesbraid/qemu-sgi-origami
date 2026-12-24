@@ -692,7 +692,7 @@ static void test_one_card_only(const void *data)
  * The Sonic USP audio board in the adapter's one PCI position, the card
  * Discreet sold for the Onyx2: its identity answers through the widget
  * window, and a control block register in its 1 MiB window keeps its byte
- * in bits 31:24 through the Bridge's device window.
+ * in bits 7:0 through the Bridge's device window.
  */
 #define USP_WIDGET          12
 #define USP_DEVICE          1
@@ -717,11 +717,11 @@ static void test_sonic_usp(const void *data)
     qtest_writel(qts, CFG0(c) + 0x14, USP_PCI_MMIO);
     qtest_writel(qts, CFG0(c) + 0x04, 6);
     qtest_writel(qts, BRIDGE_DEVICE(c), 0x1000 | (USP_PCI_MMIO >> 20));
-    qtest_writel(qts, CAD_DUO_WINDOW(c) + USP_MISC_CONTROL, 0x01000000);
+    qtest_writel(qts, CAD_DUO_WINDOW(c) + USP_MISC_CONTROL, 0x01);
     g_assert_cmphex(qtest_readl(qts, CAD_DUO_WINDOW(c) + USP_MISC_CONTROL), ==,
-                    0x01000000);
+                    0x01);
     g_assert_cmphex(qtest_readl(qts, CAD_DUO_WINDOW(c) + 0xa0008), ==,
-                    0x06000000);
+                    0x06);
     qtest_quit(qts);
 }
 

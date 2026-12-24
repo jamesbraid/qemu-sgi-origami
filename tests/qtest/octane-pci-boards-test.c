@@ -712,21 +712,21 @@ static void test_sonic_usp(bool octane2, const PciBoard *b)
     g_assert_cmphex(value, ==, 0xfff00000);
     /*
      * The processor reaches the window through the Bridge's device window: a
-     * control block register keeps the byte in bits 31:24, and a DSP's
+     * control block register keeps the byte in bits 7:0, and a DSP's
      * status register reads its reset value, 0x06.
      */
     qtest_writel(qts, fn + 0x14, 0x10000000u + dev * 0x01000000u);
     qtest_writel(qts, fn + 0x04, 6);
     qtest_writel(qts, BRIDGE_DEVICE(w, dev),
                  0x1000 | ((0x10000000u + dev * 0x01000000u) >> 20));
-    g_assert_cmpuint(memtx_writel(qts, DEVIO(w, dev) + 0x80054, 0x01000000),
+    g_assert_cmpuint(memtx_writel(qts, DEVIO(w, dev) + 0x80054, 0x01),
                      ==, MEMTX_OK);
     g_assert_cmpuint(read32(qts, DEVIO(w, dev) + 0x80054, &value), ==,
                      MEMTX_OK);
-    g_assert_cmphex(value, ==, 0x01000000);
+    g_assert_cmphex(value, ==, 0x01);
     g_assert_cmpuint(read32(qts, DEVIO(w, dev) + 0xa0008, &value), ==,
                      MEMTX_OK);
-    g_assert_cmphex(value, ==, 0x06000000);
+    g_assert_cmphex(value, ==, 0x06);
     /* No second function, and no interrupt pending at the Bridge. */
     g_assert_cmpuint(read32(qts, SONIC_FN(w, dev, 1), &value), !=, MEMTX_OK);
     g_assert_cmphex(qtest_readl(qts, BRIDGE_REG(w, BRIDGE_INT_STATUS)) &
