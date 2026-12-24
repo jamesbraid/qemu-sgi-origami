@@ -55,6 +55,24 @@ CONFIGURE_ARGS = [
 # The full run adds this target, so the pull-request check does not build it.
 IA64_TARGET = 'ia64-softmmu'
 
+# The Visual Workstation's target. The full and nightly builds add it, and so
+# does a pull request that edits what the Visual Workstation runs
+# (path_needs_visws); any other pull request does not build it.
+VISWS_TARGET = 'i386-softmmu'
+
+# The Visual Workstation qtests. A build with the target runs these but the
+# last two, which are in meson.build's slow suite and run only in the nightly
+# thorough run.
+VISWS_QTESTS = [f'qtest-i386/{name}' for name in (
+    'pc87307-test', 'sgi-arsenic-test', 'sgi-cobalt-engine-test',
+    'sgi-cobalt-test', 'sgi-da1100-test', 'sgi-lithium-test',
+    'sgi-piix4-test', 'sgi-visws-io-test', 'sgi-visws-io-trace-test',
+    'sgi-visws-lend-test', 'visws-test')]
+VISWS_SLOW_QTESTS = {'qtest-i386/sgi-cobalt-engine-test',
+                     'qtest-i386/sgi-visws-lend-test'}
+VISWS_QUICK_QTESTS = [name for name in VISWS_QTESTS
+                      if name not in VISWS_SLOW_QTESTS]
+
 # Generic qtests with no ia64 board or per-target table entry: they skip or
 # run no cases there, which the skip check fails.
 IA64_QTESTS_EXCLUDED = {
@@ -614,8 +632,12 @@ def build(args):
     path = args.build
     path.mkdir(parents=True, exist_ok=True)
     if not (path / 'build.ninja').exists():
-        configure = [f'{arg},{IA64_TARGET}' if arg.startswith('--target-list=')
-                     and args.ia64 else arg for arg in CONFIGURE_ARGS]
+        extra = ''.join(
+            f',{target}' for target, wanted in
+            ((IA64_TARGET, args.ia64),
+             (VISWS_TARGET, getattr(args, 'visws', False))) if wanted)
+        configure = [arg + extra if arg.startswith('--target-list=') else arg
+                     for arg in CONFIGURE_ARGS]
         if getattr(args, 'debug_tcg', False):
             configure.append('--enable-debug-tcg')
         run([SOURCE / 'configure', *configure], cwd=path)
@@ -864,6 +886,8 @@ QTEST_GROUPS = '-groups.txt'
 
 def qtest_targets(stem):
     """Name the Meson tests that run one qtest source's cases."""
+    if f'qtest-i386/{stem}' in VISWS_QTESTS:
+        return {f'qtest-i386/{stem}'}
     groups = SOURCE / 'tests/qtest' / f'{stem}{QTEST_GROUPS}'
     if not groups.is_file():
         return {f'qtest-mips64/{stem}'}
@@ -1055,6 +1079,50 @@ def diff_needs_debug_tcg(base):
 def needs_debug_tcg(args):
     """Print 'true' or 'false' for whether to enable --enable-debug-tcg."""
     print('true' if diff_needs_debug_tcg(args.base) else 'false')
+
+
+# What the Visual Workstation's qtests exercise, and the files that decide
+# whether a pull request builds and tests it.
+VISWS_PREFIXES = (
+    'hw/i386/sgi/',
+    'rust/hw/i386/',
+    'rust/sgi-cobalt/',
+    # Shared GPU, display and audio code that the lend and da1100 qtests run.
+    'rust/sgi-gpu/',
+    'hw/display/sgi',
+    'include/hw/display/sgi',
+)
+VISWS_FILES = frozenset({
+    'subprojects/sgi-engines.wrap',  # the pin rust/sgi-cobalt builds from
+    'hw/audio/sgi-rad1-audio.c',
+    'tests/qtest/meson.build',
+    'tests/qtest/sgi-test.h',
+    'scripts/ci/sgi-check',
+    'scripts/ci/runner-setup',
+    '.github/workflows/build.yml',
+})
+
+
+def path_needs_visws(path):
+    """Return True if editing path should build and test the Visual
+    Workstation: its sources and what they share, its qtests, or the CI
+    that runs them."""
+    stems = {name.split('/', 1)[1] for name in VISWS_QTESTS}
+    return (path.startswith(VISWS_PREFIXES) or path in VISWS_FILES or
+            (path.startswith(QTEST_DIR) and
+             any(path in (f'{QTEST_DIR}{stem}.c',
+                          f'{QTEST_DIR}{stem}{QTEST_GROUPS}')
+                 for stem in stems)))
+
+
+def diff_needs_visws(base):
+    """Return True if any file changed since base is the Visual Workstation's."""
+    return diff_matches(base, path_needs_visws)
+
+
+def needs_visws(args):
+    """Print 'true' or 'false' for whether to build i386-softmmu."""
+    print('true' if diff_needs_visws(args.base) else 'false')
 
 
 def select_qtests(build, base):
@@ -1339,6 +1407,14 @@ def smoke(args):
 
     names = build.path / 'rust-device-qtests.txt'
     device_qtests = RUST_DEVICE_QTESTS + DISPLAY_CONFORMANCE_QTESTS
+    if any(test.startswith('qtest-i386/') for test in build.registered_tests()):
+        # Not the ones the edited test sources already selected above.
+        device_qtests += [test for test in VISWS_QUICK_QTESTS
+                          if test not in kept]
+    elif diff_needs_visws(args.base):
+        sys.exit('the change edits the Visual Workstation but the build has '
+                 f'no i386 qtests; configure with {VISWS_TARGET} '
+                 '(sgi-check build --visws)')
     build.build_non_default_prerequisites(names=device_qtests)
     names.write_text('\n'.join(device_qtests) + '\n', encoding='utf-8')
     expected = build.path / 'expected-rust-device-qtests.txt'
@@ -1593,38 +1669,52 @@ def json_test_results(build_path, logbase):
 def full_qtest(build, index, count, thorough=False):
     """Run one of count roughly equal shares of the MIPS64 qtests.
 
-    Only the last shard (index == count) also builds and runs the IA-64
-    qtests, so earlier shards do not compile ia64-softmmu redundantly.
+    Only the last shard (index == count) also runs the IA-64 qtests and the
+    Visual Workstation's. Every full part builds both targets, but one shard
+    runs each so the tests do not repeat.
     """
     setup = 'qemu:thorough' if thorough else 'qemu:quick'
-    include_ia64 = index == count
+    last = index == count
     every = build.path / 'full-qtest.all'
     suites = ['--suite', 'qemu:qtest-mips64']
-    if include_ia64:
-        suites.extend(['--suite', 'qemu:qtest-ia64'])
+    if last:
+        suites.extend(['--suite', 'qemu:qtest-ia64',
+                       '--suite', 'qemu:qtest-i386'])
     if not thorough:
         # Meson refuses named slow/thorough tests under qemu:quick.
         for suite in QUICK_EXCLUDED_SUITES:
             suites.extend(['--exclude-suite', f'qemu:{suite}'])
     build.list_meson_tests(every, *suites)
+    # Only the Visual Workstation's i386 qtests run, not the generic ones.
     all_tests = [test for test in every.read_text(encoding='utf-8').split()
-                 if test not in IA64_QTESTS_EXCLUDED]
-    mips_tests = [test for test in all_tests
-                  if not test.startswith('qtest-ia64/')]
+                 if test not in IA64_QTESTS_EXCLUDED and
+                 (not test.startswith('qtest-i386/') or
+                  test in VISWS_QTESTS)]
     ia64_tests = [test for test in all_tests
                   if test.startswith('qtest-ia64/')]
-    if include_ia64 and not ia64_tests:
+    i386_tests = [test for test in all_tests
+                  if test.startswith('qtest-i386/')]
+    mips_tests = [test for test in all_tests
+                  if not test.startswith(('qtest-ia64/', 'qtest-i386/'))]
+    if last and not ia64_tests:
         sys.exit(f'no ia64 qtests registered; configure with the '
                  f'{IA64_TARGET} target (sgi-check build --ia64)')
+    missing = [test for test in (VISWS_QTESTS if thorough
+                                 else VISWS_QUICK_QTESTS)
+               if test not in i386_tests]
+    if last and missing:
+        sys.exit('Visual Workstation qtests not registered, so the run '
+                 'would skip them: ' + ' '.join(missing))
     shards, finishes = qtest_shards(
         mips_tests, read_durations(QTEST_DURATIONS), count,
         functional_preload(count))
     share = shards[index - 1]
-    if include_ia64:
-        share = sorted(share + ia64_tests)
+    if last:
+        share = sorted(share + ia64_tests + i386_tests)
     if not share:
         sys.exit(f'qtest shard {index} of {count} has no tests')
-    total_tests = len(mips_tests) + (len(ia64_tests) if include_ia64 else 0)
+    total_tests = len(mips_tests) + (
+        len(ia64_tests) + len(i386_tests) if last else 0)
     print(f'qtest shard {index} of {count}: {len(share)} of {total_tests} '
           f'tests, estimated to finish {finishes[index - 1] / 60:.1f} '
           f'minutes after its job starts testing (the slowest share: '
@@ -1865,6 +1955,9 @@ def main(argv=None):
     mode.add_argument('--ia64', action='store_true',
                       help=f'also build {IA64_TARGET}, which the full run '
                            'needs')
+    mode.add_argument('--visws', action='store_true',
+                      help=f'also build {VISWS_TARGET}, for the Visual '
+                           'Workstation qtests')
     mode.add_argument('--debug-tcg', action='store_true',
                       help='enable TCG debugging checks (--enable-debug-tcg)')
     mode.add_argument('--configure-only', action='store_true',
@@ -1978,6 +2071,14 @@ def main(argv=None):
                       help='compare against the merge base with this commit '
                            '(default: $PR_BASE_SHA)')
     mode.set_defaults(func=needs_debug_tcg)
+
+    mode = modes.add_parser(
+        'needs-visws', help='print true if the diff since --base touches the '
+                            'Visual Workstation or its qtests')
+    mode.add_argument('--base', default=os.environ.get('PR_BASE_SHA'),
+                      help='compare against the merge base with this commit '
+                           '(default: $PR_BASE_SHA)')
+    mode.set_defaults(func=needs_visws)
 
     mode = modes.add_parser(
         'nightly-outcome', help='say how far a failed nightly got, and fail')

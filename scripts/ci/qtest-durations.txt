@@ -7,7 +7,18 @@
 # Refresh from later full runs' job logs, or Meson's JSON test logs, with
 #   scripts/ci/sgi-check qtest-durations --source 'actions runs N, M, ...' \
 #       job-1.log job-2.log ...
+# The qtest-i386 rows are one run on a host at load average 230, so they
+# overstate; replace them from a full run's job log.
 # A test missing from this list counts as the median of the others.
+qtest-i386/pc87307-test 3
+qtest-i386/sgi-arsenic-test 12
+qtest-i386/sgi-cobalt-test 5
+qtest-i386/sgi-da1100-test 4
+qtest-i386/sgi-lithium-test 34
+qtest-i386/sgi-piix4-test 2
+qtest-i386/sgi-visws-io-test 20
+qtest-i386/sgi-visws-io-trace-test 2
+qtest-i386/visws-test 42
 qtest-mips64/ati-r300-test 6
 qtest-mips64/bcm570x-test 47
 qtest-mips64/cdrom-test 0

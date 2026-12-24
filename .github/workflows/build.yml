@@ -3,7 +3,9 @@
 # required check and also runs on every merge-queue integration pull
 # request, in parallel with the full run, so it must stay cheap: it builds,
 # runs the script and model suites, the unit tests, the quick generated-ROM
-# functional tests and only the qtests whose test sources the change edits,
+# functional tests, the Visual Workstation qtests when the change edits the
+# Visual Workstation (then it builds i386-softmmu) and only the other qtests
+# whose test sources the change edits,
 # including sources linked into qos-test (none for a change to model code),
 # up to a time budget, and cross-compiles
 # the Windows release programs with MinGW. It runs no Linux,
@@ -62,6 +64,7 @@ jobs:
       batch: ${{ steps.scope.outputs.batch }}
       build: ${{ steps.scope.outputs.build }}
       debug_tcg: ${{ steps.scope.outputs.debug_tcg }}
+      visws: ${{ steps.scope.outputs.visws }}
       debian_sgi_image: ${{ steps.scope.outputs.debian_sgi_image }}
       prebuilt: ${{ steps.scope.outputs.prebuilt }}
     env:
@@ -94,6 +97,7 @@ jobs:
               echo "batch=true" >> "$GITHUB_OUTPUT"
               echo "build=false" >> "$GITHUB_OUTPUT"
               echo "debug_tcg=false" >> "$GITHUB_OUTPUT"
+              echo "visws=false" >> "$GITHUB_OUTPUT"
               echo "debian_sgi_image=" >> "$GITHUB_OUTPUT"
               echo "prebuilt=false" >> "$GITHUB_OUTPUT"
               echo "merge-queue batch PR: full run covers build, scripts and tests"
@@ -105,8 +109,14 @@ jobs:
                 need=$(python3 scripts/ci/sgi-check needs-build --base "$PR_BASE_SHA")
               fi
               debug_tcg=false
+              visws=$need
               if [ "$need" = "true" ] && [ "${{ github.event_name }}" = "pull_request" ]; then
                 debug_tcg=$(python3 scripts/ci/sgi-check needs-debug-tcg --base "$PR_BASE_SHA")
+                # A dispatch or named qtests may run an i386 test, so only a
+                # plain pull request leaves i386-softmmu out.
+                if [ -z "$SMOKE_QTESTS" ]; then
+                  visws=$(python3 scripts/ci/sgi-check needs-visws --base "$PR_BASE_SHA")
+                fi
               fi
               image=
               prebuilt=false
@@ -119,9 +129,10 @@ jobs:
               echo "batch=false" >> "$GITHUB_OUTPUT"
               echo "build=$need" >> "$GITHUB_OUTPUT"
               echo "debug_tcg=$debug_tcg" >> "$GITHUB_OUTPUT"
+              echo "visws=$visws" >> "$GITHUB_OUTPUT"
               echo "debian_sgi_image=$image" >> "$GITHUB_OUTPUT"
               echo "prebuilt=$prebuilt" >> "$GITHUB_OUTPUT"
-              echo "needs QEMU build: $need; debug-tcg: $debug_tcg; prebuilt debian-sgi: $prebuilt"
+              echo "needs QEMU build: $need; debug-tcg: $debug_tcg; visws: $visws; prebuilt debian-sgi: $prebuilt"
               ;;
           esac
 
@@ -245,7 +256,7 @@ jobs:
         if: ${{ needs.build-scope.outputs.build == 'true' }}
         env:
           WITH_SCRIPTS: 1
-          BUILD_ARGS: ${{ needs.build-scope.outputs.debug_tcg == 'true' && '--debug-tcg' || '' }}
+          BUILD_ARGS: ${{ needs.build-scope.outputs.debug_tcg == 'true' && '--debug-tcg' || '' }} ${{ needs.build-scope.outputs.visws == 'true' && '--visws' || '' }}
         run: |
           echo "configure and build QEMU" > "$CI_STEP"
           bash scripts/ci/runner-setup build
@@ -574,7 +585,7 @@ jobs:
           }
           if ($failed) { exit 1 }
 
-  # The full run builds MIPS64 and IA-64 in one job (functional+qtest-1-of-1)
+  # The full run builds MIPS64, i386 and IA-64 in one job (functional+qtest-1-of-1)
   # and runs the boots, ROMs, unit tests and quick-setup qtests.
   full-part:
     if: ${{ github.server_url != 'https://github.com' && github.event_name == 'workflow_dispatch' && inputs.suite == 'full' }}
@@ -675,7 +686,7 @@ jobs:
       - name: configure and build QEMU, and run the script and model suites
         env:
           WITH_SCRIPTS: ${{ startsWith(matrix.part, 'functional') && '1' || '0' }}
-          BUILD_ARGS: --ia64
+          BUILD_ARGS: --ia64 --visws
         run: |
           echo "$PART: configure and build QEMU" > "$CI_STEP"
           bash scripts/ci/runner-setup build

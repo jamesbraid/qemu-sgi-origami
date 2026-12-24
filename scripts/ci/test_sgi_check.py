@@ -10,6 +10,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -48,6 +49,15 @@ foreach test : qtests
   test(test)
 endforeach
 """
+
+
+# What the last full shard lists of the Visual Workstation's i386 qtests: all
+# but the slow ones, plus a generic i386 test it must leave out.
+QUICK_VISWS = sgi_check.VISWS_QUICK_QTESTS
+VISWS_LISTING = ''.join(f'{name}\n' for name in (
+    *QUICK_VISWS, 'qtest-i386/pxe-test'))
+SLOW_VISWS_LISTING = ''.join(
+    f'{name}\n' for name in sorted(sgi_check.VISWS_SLOW_QTESTS))
 
 
 class ChangedTableTests(unittest.TestCase):
@@ -186,12 +196,12 @@ class DebugTcgFlag(unittest.TestCase):
 
 
 class Ia64Target(unittest.TestCase):
-    def configure_args(self, ia64):
+    def configure_args(self, ia64, visws=False):
         with tempfile.TemporaryDirectory() as tmp, \
                 mock.patch.object(sgi_check, 'run') as run, \
                 mock.patch.object(sgi_check, 'check_rust_devices'):
             sgi_check.build(argparse.Namespace(
-                build=Path(tmp) / 'b', online=False, ia64=ia64))
+                build=Path(tmp) / 'b', online=False, ia64=ia64, visws=visws))
             return run.call_args_list[0].args[0]
 
     def test_only_the_full_build_adds_the_target(self):
@@ -219,7 +229,7 @@ class Ia64Target(unittest.TestCase):
                 self.selection = selection
                 dest.write_text('qtest-mips64/a-test\nqtest-ia64/qos-test\n'
                                 'qtest-ia64/qom-test\n'
-                                'qtest-ia64/ia64-cpu-test\n')
+                                'qtest-ia64/ia64-cpu-test\n' + VISWS_LISTING)
 
             def meson_test(self, logbase, args, expect, **kw):
                 self.ran = list(args)
@@ -229,9 +239,9 @@ class Ia64Target(unittest.TestCase):
             sgi_check.full_qtest(build, 1, 1)
         self.assertIn('qemu:qtest-ia64', build.selection)
         self.assertIn('qemu:qtest-mips64', build.selection)
-        self.assertEqual(sorted(build.ran), ['qtest-ia64/ia64-cpu-test',
-                                             'qtest-ia64/qom-test',
-                                             'qtest-mips64/a-test'])
+        self.assertEqual(sorted(build.ran), sorted([
+            'qtest-ia64/ia64-cpu-test', 'qtest-ia64/qom-test',
+            'qtest-mips64/a-test', *QUICK_VISWS]))
 
     def test_full_qtest_non_final_shard_skips_ia64(self):
         class Listing(FakeBuild):
@@ -253,6 +263,131 @@ class Ia64Target(unittest.TestCase):
         self.assertNotIn('qemu:qtest-ia64', build.selection)
         self.assertIn('qemu:qtest-mips64', build.selection)
         self.assertTrue(build.ran)
+
+
+class VisWSQtests(unittest.TestCase):
+    """The Visual Workstation's i386 qtests are built and run by CI."""
+
+    MESON = (SOURCE / sgi_check.QTEST_MESON).read_text(encoding='utf-8')
+
+    def configure_args(self, *cli_args):
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(sgi_check, 'run') as run, \
+                mock.patch.object(sgi_check, 'check_rust_devices'):
+            sgi_check.main(['--build', str(Path(tmp) / 'b'), 'build',
+                            '--configure-only', *cli_args])
+            return run.call_args_list[0].args[0]
+
+    def test_only_a_visws_build_adds_the_i386_target(self):
+        self.assertIn('--target-list=mips64-softmmu', self.configure_args())
+        self.assertIn('--target-list=mips64-softmmu,i386-softmmu',
+                      self.configure_args('--visws'))
+        self.assertIn('--target-list=mips64-softmmu,ia64-softmmu,i386-softmmu',
+                      self.configure_args('--ia64', '--visws'))
+
+    def test_the_full_and_nightly_builds_ask_for_it(self):
+        for name in ('build.yml', 'nightly.yml'):
+            text = (SOURCE / '.github/workflows' / name).read_text()
+            args = [line for line in text.splitlines()
+                    if line.strip().startswith('BUILD_ARGS: --ia64')]
+            self.assertTrue(args, name)
+            for line in args:
+                self.assertIn('--visws', line)
+
+    def test_paths_that_edit_the_visws_select_a_visws_build(self):
+        for path in ('hw/i386/sgi/sgi-visws-flash.c',
+                     'hw/i386/sgi/visws-io-trace.h',
+                     'rust/hw/i386/sgi-arsenic/src/lib.rs',
+                     'rust/sgi-cobalt/src/lib.rs',
+                     'tests/qtest/visws-test.c',
+                     'tests/qtest/sgi-cobalt-engine-test.c',
+                     'tests/qtest/meson.build', 'tests/qtest/sgi-test.h',
+                     'subprojects/sgi-engines.wrap', 'rust/sgi-gpu/src/lib.rs',
+                     'hw/display/sgi/gpu-lend.c',
+                     'include/hw/display/sgi/gpu-lend.h',
+                     'include/hw/display/sgi-gpu-engine.h',
+                     'hw/audio/sgi-rad1-audio.c',
+                     'scripts/ci/sgi-check',
+                     'scripts/ci/runner-setup',
+                     '.github/workflows/build.yml'):
+            with self.subTest(path=path):
+                self.assertTrue(sgi_check.path_needs_visws(path))
+        for path in ('hw/mips/sgi/ip27.c', 'rust/ati-r300/src/lib.rs',
+                     'tests/qtest/sgi-heart-test.c', 'hw/audio/sgi-rad2.c',
+                     'subprojects/dtc.wrap', 'target/i386/cpu.c',
+                     'scripts/ci/sgi-docs-lint.py'):
+            with self.subTest(path=path):
+                self.assertFalse(sgi_check.path_needs_visws(path))
+
+    def test_needs_visws_cli(self):
+        def run_cli(changed):
+            out = io.StringIO()
+            with mock.patch.object(sgi_check, 'merge_base',
+                                   return_value='fork'), \
+                    mock.patch.object(sgi_check, 'output',
+                                      return_value='\n'.join(changed) + '\n'), \
+                    contextlib.redirect_stdout(out):
+                sgi_check.main(['needs-visws', '--base', 'abc'])
+            return out.getvalue().strip()
+
+        self.assertEqual(run_cli(['hw/mips/sgi/ip27.c']), 'false')
+        self.assertEqual(run_cli(['hw/mips/sgi/ip27.c',
+                                  'hw/i386/sgi/sgi-cobalt.c']), 'true')
+
+    def test_every_visws_qtest_in_meson_build_is_listed(self):
+        block = re.search(r'(?ms)^qtests_i386 =(.*?)\n\n', self.MESON).group(1)
+        code = '\n'.join(line.split('#', 1)[0] for line in block.splitlines())
+        found = {f'qtest-i386/{name}'
+                 for name in re.findall(r"'([^']+-test)'", code)
+                 if name.startswith(('sgi-', 'visws-', 'pc87307-'))}
+        self.assertEqual(found, set(sgi_check.VISWS_QTESTS))
+
+    def test_the_slow_ones_are_in_the_slow_table(self):
+        table = re.search(r'(?ms)^slow_qtests = \{(.*?)^\}', self.MESON).group(1)
+        slow = {f'qtest-i386/{name}'
+                for name in re.findall(r"^  '([^']+)':", table, re.M)}
+        self.assertEqual(slow & set(sgi_check.VISWS_QTESTS),
+                         sgi_check.VISWS_SLOW_QTESTS)
+
+    def run_last_shard(self, listing, thorough=False):
+        class Listing(FakeBuild):
+            ran = None
+
+            def list_meson_tests(self, dest, *selection):
+                dest.write_text(listing)
+
+            def meson_test(self, logbase, args, expect, **kw):
+                self.ran = list(args)
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                contextlib.redirect_stdout(io.StringIO()):
+            build = Listing(Path(tmp), {})
+            sgi_check.full_qtest(build, 1, 1, thorough=thorough)
+        return build.ran
+
+    def test_the_full_run_runs_them_and_no_other_i386_test(self):
+        ran = self.run_last_shard('qtest-mips64/a-test\nqtest-ia64/q-test\n' +
+                                  VISWS_LISTING)
+        self.assertLessEqual(set(QUICK_VISWS), set(ran))
+        self.assertNotIn('qtest-i386/pxe-test', ran)
+
+    def test_the_full_run_fails_when_one_is_not_registered(self):
+        listing = 'qtest-mips64/a-test\nqtest-ia64/q-test\n' + ''.join(
+            f'{name}\n' for name in QUICK_VISWS[1:])
+        with self.assertRaises(SystemExit) as caught:
+            self.run_last_shard(listing)
+        self.assertIn(QUICK_VISWS[0], str(caught.exception))
+
+    def test_the_thorough_run_wants_the_slow_ones_too(self):
+        listing = 'qtest-mips64/a-test\nqtest-ia64/q-test\n' + VISWS_LISTING
+        with self.assertRaises(SystemExit) as caught:
+            self.run_last_shard(listing, thorough=True)
+        self.assertIn('qtest-i386/sgi-visws-lend-test', str(caught.exception))
+        ran = self.run_last_shard(
+            listing + ''.join(f'{name}\n' for name in
+                              sorted(sgi_check.VISWS_SLOW_QTESTS)),
+            thorough=True)
+        self.assertLessEqual(set(sgi_check.VISWS_QTESTS), set(ran))
 
 
 class QtestShards(unittest.TestCase):
@@ -775,7 +910,7 @@ class SmokeQtestSetup(unittest.TestCase):
     SUITES = {'qtest-mips64/a-test': {'qtest', 'qtest-mips64'},
               'qtest-mips64/b-test': {'qtest', 'qtest-mips64', 'slow'}}
 
-    def run_smoke(self, qtests, named=None):
+    def run_smoke(self, qtests, named=None, suites=None, base=None):
         calls = []
         self.out = io.StringIO()
 
@@ -792,7 +927,13 @@ class SmokeQtestSetup(unittest.TestCase):
                                   return_value=qtests) as self.select, \
                 mock.patch.object(sgi_check.Build, 'ninja') as ninja, \
                 mock.patch.object(sgi_check.Build, 'registered_tests',
-                                  return_value=self.SUITES), \
+                                  return_value=suites or self.SUITES), \
+                mock.patch.object(sgi_check, 'diff_needs_visws',
+                                  return_value=bool(base)), \
+                mock.patch.object(sgi_check, 'select_rust_crates',
+                                  return_value=[]), \
+                mock.patch.object(sgi_check, 'select_chd_iotest',
+                                  return_value=[]), \
                 mock.patch.object(sgi_check.Build, 'list_meson_tests',
                                   list_meson_tests), \
                 mock.patch.object(sgi_check.Build, 'meson_test',
@@ -806,7 +947,7 @@ class SmokeQtestSetup(unittest.TestCase):
                                       'suites': list(suites)}))
                                    for logbase, args, _ in jobs]), \
                 contextlib.redirect_stdout(self.out):
-            sgi_check.smoke(argparse.Namespace(build=Path(tmp), base=None,
+            sgi_check.smoke(argparse.Namespace(build=Path(tmp), base=base,
                                                qtests=named))
             selected = (Path(tmp) / 'selected-qtests.txt').read_text()
         # The boots and the ROM suite belong to the full run; only the
@@ -847,6 +988,50 @@ class SmokeQtestSetup(unittest.TestCase):
             self.assertTrue(name.startswith(prefix))
             self.assertIn(f"'{name[len(prefix):]}': [", meson)
         self.assertIn(f"test('{prefix}' + name", meson)
+
+    def device_qtests(self, **kw):
+        calls, _ = self.run_smoke([], **kw)
+        return {logbase: args for logbase, args, _ in calls
+                if logbase == 'smoke-device-qtest'}['smoke-device-qtest']
+
+    def test_a_visws_build_runs_the_quick_visws_qtests(self):
+        suites = dict(self.SUITES)
+        suites.update({name: {'qtest', 'qtest-i386'}
+                       for name in sgi_check.VISWS_QUICK_QTESTS})
+        args = self.device_qtests(suites=suites, base='abc')
+        self.assertLessEqual(set(sgi_check.VISWS_QUICK_QTESTS), set(args))
+        self.assertFalse(set(sgi_check.VISWS_SLOW_QTESTS) & set(args))
+
+    def test_a_selected_visws_qtest_runs_once(self):
+        suites = dict(self.SUITES)
+        suites.update({name: {'qtest', 'qtest-i386'}
+                       for name in sgi_check.VISWS_QUICK_QTESTS})
+        calls, _ = self.run_smoke([], named='qtest-i386/visws-test',
+                                  suites=suites, base='abc')
+        runs = [args for logbase, args, _ in calls
+                if logbase.startswith('smoke-') and 'qtest' in logbase]
+        self.assertEqual(
+            sum(args.count('qtest-i386/visws-test') for args in runs), 1)
+        self.assertIn('qtest-i386/sgi-arsenic-test',
+                      [t for args in runs for t in args])
+
+    def test_the_pull_request_workflow_scopes_the_i386_build(self):
+        text = (SOURCE / '.github/workflows/build.yml').read_text()
+        self.assertRegex(
+            text, r"visws=\$\(python3 scripts/ci/sgi-check needs-visws "
+                  r'--base "\$PR_BASE_SHA"\)')
+        linux = re.search(r'(?ms)^  linux-build:.*?^  [a-z-]+:\n', text).group(0)
+        args = re.search(r'BUILD_ARGS: (.*)', linux).group(1)
+        self.assertIn("outputs.visws == 'true' && '--visws'", args)
+
+    def test_a_build_without_i386_runs_none_of_them(self):
+        args = self.device_qtests()
+        self.assertFalse(set(sgi_check.VISWS_QTESTS) & set(args))
+
+    def test_a_visws_change_on_a_build_without_i386_fails(self):
+        with self.assertRaises(SystemExit) as caught:
+            self.device_qtests(base='abc')
+        self.assertIn('i386', str(caught.exception))
 
     def test_no_rebuild_builds_non_default_device_qtest_prerequisites(self):
         prereq_calls = []
@@ -1175,7 +1360,7 @@ class SelectQtests(unittest.TestCase):
         'qtest-mips64/a-test', 'qtest-mips64/b-test',
         'qtest-mips64/c-test', 'qtest-mips64/g-test',
         'qtest-mips64/g-test-one', 'qtest-mips64/g-test-two',
-        'qtest-mips64/qos-test')}
+        'qtest-mips64/qos-test', 'qtest-i386/visws-test')}
     GROUPS = '# A comment.\none /mips64/g/x\ntwo /mips64/g/y\none /mips64/g/z\n'
 
     def select(self, changed, base='abc', fork='fork', new_meson=None,
@@ -1216,6 +1401,10 @@ class SelectQtests(unittest.TestCase):
         self.assertEqual(self.select(['hw/mips/sgi/ip27.c',
                                       'hw/net/xframe.c',
                                       'include/hw/mips/sgi.h']), [])
+
+    def test_an_edited_visws_source_selects_its_i386_test(self):
+        self.assertEqual(self.select(['tests/qtest/visws-test.c']),
+                         ['qtest-i386/visws-test'])
 
     def test_two_edited_qtests_select_exactly_those(self):
         self.assertEqual(
@@ -1365,7 +1554,10 @@ class FullQtestSetup(unittest.TestCase):
         class SetupBuild(FakeBuild):
             def list_meson_tests(self, dest, *selection):
                 selections.append(selection)
-                dest.write_text('qtest-mips64/a-test\nqtest-ia64/ia64-cpu-test\n',
+                dest.write_text('qtest-mips64/a-test\nqtest-ia64/ia64-cpu-test\n'
+                                + VISWS_LISTING + (
+                                    '' if '--exclude-suite' in selection
+                                    else SLOW_VISWS_LISTING),
                                 encoding='utf-8')
 
             def meson_test(self, logbase, args, expect, **kw):
@@ -1377,7 +1569,10 @@ class FullQtestSetup(unittest.TestCase):
                         json.dumps({'name': 'qtest-mips64/a-test',
                                     'result': 'TIMEOUT'}) + '\n' +
                         json.dumps({'name': 'qtest-ia64/ia64-cpu-test',
-                                    'result': 'OK'}) + '\n',
+                                    'result': 'OK'}) + '\n' +
+                        ''.join(json.dumps({'name': name, 'result': 'OK'}) +
+                                '\n' for name in QUICK_VISWS +
+                                sorted(sgi_check.VISWS_SLOW_QTESTS)),
                         encoding='utf-8')
                     raise subprocess.CalledProcessError(1, ['meson'])
 
@@ -1391,6 +1586,7 @@ class FullQtestSetup(unittest.TestCase):
         selection, calls = self.run_full_qtest(thorough=False, fail_once=True)
         self.assertEqual(selection, (
             '--suite', 'qemu:qtest-mips64', '--suite', 'qemu:qtest-ia64',
+            '--suite', 'qemu:qtest-i386',
             '--exclude-suite', 'qemu:slow', '--exclude-suite', 'qemu:thorough'))
         self.assertEqual(calls, [('full-qtest-1-of-1', 'qemu:quick'),
                                  ('full-qtest-1-of-1-retry', 'qemu:quick')])
@@ -1398,7 +1594,8 @@ class FullQtestSetup(unittest.TestCase):
     def test_thorough_keeps_all_suites_and_uses_thorough_setup(self):
         selection, calls = self.run_full_qtest(thorough=True, fail_once=True)
         self.assertEqual(selection, (
-            '--suite', 'qemu:qtest-mips64', '--suite', 'qemu:qtest-ia64'))
+            '--suite', 'qemu:qtest-mips64', '--suite', 'qemu:qtest-ia64',
+            '--suite', 'qemu:qtest-i386'))
         self.assertEqual(calls, [('full-qtest-1-of-1', 'qemu:thorough'),
                                  ('full-qtest-1-of-1-retry', 'qemu:thorough')])
 
@@ -1411,8 +1608,8 @@ class FullQtestSetup(unittest.TestCase):
                 self.rebuild = False
 
             def list_meson_tests(self, dest, *selection):
-                dest.write_text('qtest-mips64/a-test\nqtest-ia64/ia64-cpu-test\n',
-                                encoding='utf-8')
+                dest.write_text('qtest-mips64/a-test\nqtest-ia64/ia64-cpu-test\n'
+                                + VISWS_LISTING, encoding='utf-8')
 
             def test_prerequisites(self, names=(), suites=()):
                 prereq_names.append(list(names))
@@ -1426,7 +1623,10 @@ class FullQtestSetup(unittest.TestCase):
                         json.dumps({'name': 'qtest-mips64/a-test',
                                     'result': 'TIMEOUT'}) + '\n' +
                         json.dumps({'name': 'qtest-ia64/ia64-cpu-test',
-                                    'result': 'OK'}) + '\n',
+                                    'result': 'OK'}) + '\n' +
+                        ''.join(json.dumps({'name': name, 'result': 'OK'}) +
+                                '\n' for name in QUICK_VISWS +
+                                sorted(sgi_check.VISWS_SLOW_QTESTS)),
                         encoding='utf-8')
                     raise subprocess.CalledProcessError(1, ['meson'])
 
@@ -1434,8 +1634,8 @@ class FullQtestSetup(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()):
             build = NoRebuildBuild(Path(tmp))
             sgi_check.full_qtest(build, 1, 1)
-        self.assertEqual(prereq_names,
-                         [['qtest-ia64/ia64-cpu-test', 'qtest-mips64/a-test']])
+        self.assertEqual(prereq_names, [sorted([
+            'qtest-ia64/ia64-cpu-test', 'qtest-mips64/a-test', *QUICK_VISWS])])
         self.assertEqual(build.built, [('display-conformance',)])
 
 
@@ -1908,6 +2108,10 @@ class RunnerSetupCacheScript(unittest.TestCase):
         self.assertIn('-v qemu-ci-cargo:/cargo-cache', run)
         self.assertIn('-e CARGO_HOME=/cargo-cache/home', run)
 
+    def test_run_tests_declares_kvm_unavailable(self):
+        [run] = self.docker_runs('run-tests', 'sha256:img', 'true')
+        self.assertRegex(run, r'QEMU_TEST_UNAVAILABLE=\S*\bKVM\b')
+
     def test_build_with_scripts_fetches_engines_first(self):
         runs = self.docker_runs('build', extra_env={'WITH_SCRIPTS': '1'})
         self.assertEqual(len(runs), 3)
@@ -2049,7 +2253,7 @@ class FullQtestRetry(unittest.TestCase):
     """A full qtest shard retries 1-2 failed tests once."""
 
     TESTS = ['qtest-mips64/a-test', 'qtest-mips64/b-test',
-             'qtest-mips64/c-test', 'qtest-ia64/ia64-cpu-test']
+             'qtest-mips64/c-test', 'qtest-ia64/ia64-cpu-test', *QUICK_VISWS]
 
     def run_shard(self, initial_entries, retry_rc=0):
         calls = []
