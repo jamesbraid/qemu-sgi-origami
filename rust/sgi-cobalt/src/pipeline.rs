@@ -16,6 +16,7 @@ use sgi_engine::{Event, Outbox};
 use crate::board::Guest;
 use crate::engine::{Engine, S_CHAIN, S_EXEC, S_PARKED, S_SCISSOR, S_TEX, S_WORDS};
 use crate::gfifo::GFifo;
+use crate::irq::{IrqWord, Moved};
 use crate::mem::{LogKind, Memory};
 use crate::park::{Bell, Parker};
 use crate::prof;
@@ -175,9 +176,7 @@ pub struct Front {
     done: CachePadded<AtomicU64>,
     /// The interrupt cause and enable as the guest sees them: the vCPU clears cause bits, the
     /// processor sets them after the completion they report.
-    cause: AtomicU32,
-    enable: AtomicU32,
-    level: AtomicBool,
+    irq: IrqWord,
     status: Status,
     /// The table entries, descriptors and register file the guest reads back.
     words: Box<[AtomicU32]>,
@@ -220,9 +219,7 @@ impl Front {
             bell: Default::default(),
             pushed: Default::default(),
             done: Default::default(),
-            cause: AtomicU32::new(0),
-            enable: AtomicU32::new(0),
-            level: AtomicBool::new(false),
+            irq: IrqWord::new(CAUSE_LINE_MASK),
             status: Status::default(),
             words: (0..TABLE_WORDS + FILE_WORDS)
                 .map(|_| AtomicU32::new(0))
@@ -291,12 +288,10 @@ impl Front {
         self.wake();
     }
 
-    /// The line follows cause and enable; tell the shell when it moves.
-    fn sync_level(&self) {
-        let level = !self.faulted.load(Acquire)
-            && self.cause.load(Acquire) & self.enable.load(Acquire) & CAUSE_LINE_MASK != 0;
-        if self.level.swap(level, AcqRel) != level {
-            if level {
+    /// Tell the shell that an update moved the line; it reads the line from the word.
+    fn post_moved(&self, moved: Moved) {
+        if let Some(up) = moved {
+            if up {
                 prof::irq_rose();
             }
             self.outbox.post(Event::Irq);
@@ -304,7 +299,7 @@ impl Front {
     }
 
     pub fn irq_level(&self) -> bool {
-        let up = self.level.load(Acquire) && !self.faulted.load(Acquire);
+        let up = self.irq.line() && !self.faulted.load(Acquire);
         if up {
             prof::irq_pumped();
         }
@@ -333,14 +328,8 @@ impl Front {
     /// A guest register write: queued for the processor, or for cause and enable applied here.
     pub fn write(&self, off: u64, val: u32) {
         match off {
-            CAUSE => {
-                self.cause.fetch_and(val, AcqRel);
-                self.sync_level();
-            }
-            ENABLE => {
-                self.enable.store(val, Release);
-                self.sync_level();
-            }
+            CAUSE => self.post_moved(self.irq.clear(val)),
+            ENABLE => self.post_moved(self.irq.set_enable(val)),
             o => {
                 if let Some(i) = word_index(o) {
                     self.words[i].store(val, Relaxed);
@@ -358,8 +347,8 @@ impl Front {
     pub fn read(&self, off: u64) -> u32 {
         prof::guest_read();
         match off {
-            CAUSE => self.cause.load(Acquire),
-            ENABLE => self.enable.load(Acquire),
+            CAUSE => self.irq.cause(),
+            ENABLE => self.irq.enable(),
             EXEC => self.status.read()[S_EXEC],
             SCISSOR_MIN => self.status.read()[S_SCISSOR],
             SCISSOR_MAX => self.status.read()[S_SCISSOR + 1],
@@ -487,8 +476,7 @@ impl Front {
         }
         let set = e.take_raised();
         if set != 0 {
-            self.cause.fetch_or(set, AcqRel);
-            self.sync_level();
+            self.post_moved(self.irq.raise(set));
         }
         moved || set != 0
     }
@@ -657,8 +645,7 @@ impl Pipeline {
         enter: Option<Box<dyn FnOnce() -> Box<dyn std::any::Any> + Send>>,
     ) -> Pipeline {
         let front = Arc::new(Front::new(outbox));
-        front.enable.store(eng.st.enable, Relaxed);
-        front.cause.store(eng.st.cause, Relaxed);
+        front.irq.store(eng.st.cause, eng.st.enable);
         eng.set_pipelined();
         for (i, v) in eng.st.file.iter().enumerate() {
             front.words[TABLE_WORDS + i].store(*v, Relaxed);
@@ -685,12 +672,10 @@ impl Pipeline {
             e.flush_trace(m);
             e.reset();
         });
-        self.front.cause.store(0, Release);
-        self.front.enable.store(0, Release);
+        self.front.post_moved(self.front.irq.store(0, 0));
         for w in self.front.words.iter() {
             w.store(0, Relaxed);
         }
-        self.front.sync_level();
         *self.front.why.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.front.faulted.store(false, Release);
         self.front
@@ -702,8 +687,8 @@ impl Pipeline {
     pub fn export(&self) -> Option<Vec<u32>> {
         let f = self.front.clone();
         self.front.call(move |e, _| {
-            e.st.cause = f.cause.load(Acquire);
-            e.st.enable = f.enable.load(Acquire);
+            e.st.cause = f.irq.cause();
+            e.st.enable = f.irq.enable();
             let mut w = vec![0u32; crate::engine::STATE_WORDS];
             e.export(&mut w);
             w
@@ -714,8 +699,7 @@ impl Pipeline {
         let f = self.front.clone();
         self.front.call(move |e, _| {
             e.import(&words);
-            f.cause.store(e.st.cause, Release);
-            f.enable.store(e.st.enable, Release);
+            f.post_moved(f.irq.store(e.st.cause, e.st.enable));
             for (i, v) in e.st.file.iter().enumerate() {
                 f.words[TABLE_WORDS + i].store(*v, Relaxed);
             }
@@ -723,7 +707,6 @@ impl Pipeline {
                 f.words[i].store(e.st.dump, Relaxed);
             }
         });
-        self.front.sync_level();
     }
 }
 
