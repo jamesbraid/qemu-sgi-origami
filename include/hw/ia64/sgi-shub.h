@@ -207,6 +207,9 @@ struct SGIShubState {
 /* The NASID in SH_SHUB_ID now. */
 unsigned sgi_shub_nasid(SGIShubState *s);
 
+/* The RTC now: a slave's is its master's. */
+uint64_t sgi_shub_rtc_count(SGIShubState *s);
+
 /*
  * An access into @s's global window from the network. @offset is relative to
  * the window and @value is in host order. @from and @slice name the issuing

@@ -472,6 +472,11 @@ static uint64_t shub2_rtc_count(SGIShub2State *s)
     return s->rtc_base_count + ns / SHUB2_RTC_PERIOD_NS(s->rtc_ctl);
 }
 
+uint64_t sgi_shub2_rtc_count(SGIShub2State *s)
+{
+    return shub2_rtc_count(s);
+}
+
 static void shub2_l1_event(SGIShub2State *s);
 
 /* Present the next eight reply bytes, padded with the frame flag. */
