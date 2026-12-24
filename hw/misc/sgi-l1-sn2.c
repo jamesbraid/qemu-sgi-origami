@@ -159,7 +159,7 @@ static void l1_sn2_operator_byte(SGIL1SN2State *s, uint8_t byte)
         }
         qemu_log_mask(LOG_UNIMP, "sgi-l1-sn2: operator command \"%s\" is not "
                       "modelled\n", (char *)s->command);
-    } else if (byte == 4) {
+    } else if (byte == SGI_L1_SN2_CONSOLE_KEY) {
         s->escaped = false;
         s->command_len = 0;
     } else if (byte == 8 || byte == 0x7f) {
@@ -658,8 +658,7 @@ static void l1_sn2_reset_enter(Object *obj, ResetType type)
         s->slab[i].port_field = 0;
     }
     s->target = 0;
-    /* Several nodes: the L1 starts at its prompt, outside console mode. */
-    s->escaped = s->links > 1;
+    s->escaped = sgi_l1_sn2_starts_at_prompt(s->links);
     s->command_len = 0;
 }
 
