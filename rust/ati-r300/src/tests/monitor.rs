@@ -3,7 +3,7 @@
 //! `i2c-algo-bit.c` drive them: one register store a line change, the lines read back from Y.
 use super::*;
 use crate::monitor::{
-    EDID, GPIO_DVI_DDC, GPIO_VGA_DDC, MM_DATA, MM_INDEX, ON_DVI, ON_VGA, PALETTE_30_DATA,
+    EDID, GPIO_DVI_DDC, GPIO_VGA_DDC, MM_DATA, MM_INDEX, ON_DVI, ON_DVI_DAC1, ON_VGA, PALETTE_30_DATA,
 };
 
 const SDA_Y: u32 = 1 << 8;
@@ -251,6 +251,20 @@ fn the_second_dac_and_the_tv_dac_comparators_read_set_only_for_a_monitor_on_dvi(
     // S-video: nothing is connected to the TV DAC output, whatever was stored.
     r.wr(TV_DAC_CNTL, 0x11 | 1 << 8);
     assert_eq!(r.rd(TV_DAC_CNTL) >> 30, 0);
+}
+
+#[test]
+fn the_first_dvi_connector_of_an_x3_is_on_the_dvi_pad_and_the_primary_dac() {
+    let mut r = Rig::with_monitor(ON_DVI_DAC1);
+    assert!(Bus::new(&mut r, GPIO_VGA_DDC).read(0x50, 0, 8).is_none());
+    assert_eq!(
+        Bus::new(&mut r, GPIO_DVI_DDC).read(0x50, 0, 128).unwrap(),
+        EDID
+    );
+    r.wr(DAC_CNTL, 1 << 3);
+    assert_eq!(r.rd(DAC_CNTL), 1 << 7 | 1 << 3);
+    r.wr(DAC_CNTL2, 1 << 7);
+    assert_eq!(r.rd(DAC_CNTL2), 1 << 7);
 }
 
 #[test]

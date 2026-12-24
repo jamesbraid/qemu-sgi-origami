@@ -83,7 +83,7 @@
           "the secondary function's two BARs (128 MiB and 64 KiB, from the log) have nothing behind them: what they are for is unknown",
           "the board has a 128 KiB option ROM, which QEMU does not ship; romfile takes an image of it, and vga-posted stands in without one",
           "every R420 stream row is Linux and Mesa code applied to captured R350 streams; nothing was run on an R420, and the 4x multisample colour order and the Hyper-Z tables are not modelled",
-          "the CRT on the VGA connector is the model's choice: whether a Prism has a monitor attached is unknown",
+          "the CRT on the first DVI-I connector is the model's choice: whether a Prism has a monitor attached is unknown",
           "how the TIOCA fetches and caches GART entries is unknown (tioca.rst)"
          ],
          "pairing": "established",
@@ -118,14 +118,14 @@
            "default": "on", "changeable": false
           },
           {
-           "name": "monitor", "description": "what the card's VGA connector has attached",
+           "name": "monitor", "description": "the connector that has a monitor attached",
            "values": [
             {
-             "value": "vga", "description": "a CRT on the VGA connector",
-             "evidence": "the model's choice; whether a Prism has one is unknown (prism-graphics.rst)"
+             "value": "dvi", "description": "a CRT on the first DVI-I connector",
+             "evidence": "the FireGL X3 has only DVI-I connectors; the model's choice to attach one (prism-graphics.rst)"
             }
            ],
-           "default": "vga", "changeable": false
+           "default": "dvi", "changeable": false
           }
          ]
         },
@@ -173,7 +173,7 @@
            "default": "on", "changeable": false
           },
           {
-           "name": "monitor", "description": "what the card's VGA connector has attached",
+           "name": "monitor", "description": "the connector that has a monitor attached",
            "values": [
             {
              "value": "vga", "description": "a CRT on the VGA connector",
@@ -200,7 +200,7 @@
        {"name": "agp", "value": "on"},
        {"name": "vga-posted", "value": "on"},
        {"name": "secondary-function", "value": "on"},
-       {"name": "monitor", "value": "vga"}
+       {"name": "monitor", "value": "dvi"}
       ]
      },
      "local-name": "xg2n-pipe"
@@ -220,7 +220,7 @@
           "the secondary function's two BARs (128 MiB and 64 KiB, from the log) have nothing behind them: what they are for is unknown",
           "the board has a 128 KiB option ROM, which QEMU does not ship; romfile takes an image of it, and vga-posted stands in without one",
           "every R420 stream row is Linux and Mesa code applied to captured R350 streams; nothing was run on an R420, and the 4x multisample colour order and the Hyper-Z tables are not modelled",
-          "the CRT on the VGA connector is the model's choice: whether a Prism has a monitor attached is unknown",
+          "the CRT on the first DVI-I connector is the model's choice: whether a Prism has a monitor attached is unknown",
           "how the TIOCA fetches and caches GART entries is unknown (tioca.rst)"
          ],
          "pairing": "established",
@@ -255,14 +255,14 @@
            "default": "on", "changeable": false
           },
           {
-           "name": "monitor", "description": "what the card's VGA connector has attached",
+           "name": "monitor", "description": "the connector that has a monitor attached",
            "values": [
             {
-             "value": "vga", "description": "a CRT on the VGA connector",
-             "evidence": "the model's choice; whether a Prism has one is unknown (prism-graphics.rst)"
+             "value": "dvi", "description": "a CRT on the first DVI-I connector",
+             "evidence": "the FireGL X3 has only DVI-I connectors; the model's choice to attach one (prism-graphics.rst)"
             }
            ],
-           "default": "vga", "changeable": false
+           "default": "dvi", "changeable": false
           }
          ]
         },
@@ -310,7 +310,7 @@
            "default": "on", "changeable": false
           },
           {
-           "name": "monitor", "description": "what the card's VGA connector has attached",
+           "name": "monitor", "description": "the connector that has a monitor attached",
            "values": [
             {
              "value": "vga", "description": "a CRT on the VGA connector",

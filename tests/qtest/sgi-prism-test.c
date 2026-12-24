@@ -451,6 +451,9 @@ static void test_pipe_device_and_refusals(void)
                          "does not offer ati-r300 product=x3 with "
                          "vram-mib=256");
     g_free(refuse);
+    refuse = g_strdup_printf("%saddr=0,product=x3,monitor=vga", args);
+    expect_startup_error(PRISM_108, refuse, "monitor=vga");
+    g_free(refuse);
     refuse = g_strdup_printf("%saddr=0,product=x2,monitor=dvi", args);
     expect_startup_error(PRISM_108, refuse,
                          "does not offer ati-r300 product=x2 with "
@@ -704,6 +707,51 @@ static bool ddc_acks(QTestState *qts, uint32_t pad)
 }
 
 /*
+ * The X3's monitor is on its first DVI-I connector. The DAC whose comparator
+ * reads set is the one the driver expects there: the primary DAC by the
+ * option ROM's table, the second DAC by the guess a driver makes without one.
+ */
+static void test_monitor_connector(void)
+{
+    g_autofree char *rom = NULL;
+    g_autofree uint8_t *image = g_malloc0(2 * KiB);
+    int fd;
+
+    if (!qtest_has_device("ati-r300")) {
+        g_test_skip("ati-r300 is not in this build (it needs HAVE_SGI_GPU)");
+        return;
+    }
+    fd = g_file_open_tmp("sgi-prism-rom-XXXXXX", &rom, NULL);
+    g_assert_cmpint(fd, >=, 0);
+    g_assert_cmpint(write(fd, image, 2 * KiB), ==, 2 * KiB);
+    close(fd);
+
+    for (int with_rom = 0; with_rom < 2; with_rom++) {
+        g_autofree char *args = g_strdup_printf(
+            "-device ati-r300,bus=tioca-pci,addr=0,product=x3%s%s",
+            with_rom ? ",romfile=" : "", with_rom ? rom : "");
+        QTestState *qts = prism_start_pipe('b', args, true);
+
+        number_xg2n(qts);
+        number_tio(qts);
+        qtest_writel(qts, PIPE_CFG(0, 0x10), 0x10000000);
+        qtest_writel(qts, PIPE_CFG(0, 0x18), PIPE_BAR2);
+        qtest_writew(qts, PIPE_CFG(0, 4), 6);
+        g_assert_true(ddc_acks(qts, 0x64));
+        g_assert_false(ddc_acks(qts, 0x60));
+        /* DAC_CNTL and DAC_CNTL2: comparator on, then its output. */
+        pipe_wr(qts, 0x58, 1u << 3);
+        g_assert_cmphex(pipe_rd(qts, 0x58) & (1u << 7), ==,
+                        with_rom ? 1u << 7 : 0);
+        pipe_wr(qts, 0x7c, 1u << 7);
+        g_assert_cmphex(pipe_rd(qts, 0x7c) & (1u << 10), ==,
+                        with_rom ? 0 : 1u << 10);
+        qtest_quit(qts);
+    }
+    g_unlink(rom);
+}
+
+/*
  * Ring and indirect buffer sit in the AGP aperture as radeon puts them, so
  * the command processor fetches through the table Linux's sgi-agp programmed.
  */
@@ -733,11 +781,11 @@ static void test_agp_dma_through_the_gart(void)
     qtest_writeb(qts, PIPE_REG(0x3c2), 0x66);
     assert_running(qts);
 
-    /* The VGA connector's DDC pad has a monitor: both lines read high. */
-    g_assert_cmphex(qtest_readl(qts, PIPE_REG(0x60)) & 0x300, ==, 0x300);
-    /* Only the VGA connector's pad has a slave: the DVI one reads idle. */
-    g_assert_true(ddc_acks(qts, 0x60));
-    g_assert_false(ddc_acks(qts, 0x64));
+    /* With a monitor fitted, both lines of a released DDC pad read high. */
+    g_assert_cmphex(qtest_readl(qts, PIPE_REG(0x64)) & 0x300, ==, 0x300);
+    /* It is on the X3's first DVI-I connector: the VGA pad reads idle. */
+    g_assert_true(ddc_acks(qts, 0x64));
+    g_assert_false(ddc_acks(qts, 0x60));
 
     /* Ring: aperture pages 2 and 3 are RAM on node 0 and on the XG2N. */
     gart_map(qts, 2, 0, 0x600000);
@@ -1468,6 +1516,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-prism/tio/on-the-cable", test_tio_on_the_cable);
     qtest_add_func("/sgi-prism/tio/l1-link", test_tio_l1_link);
     qtest_add_func("/sgi-prism/graphics/pipe", test_graphics_pipe);
+    qtest_add_func("/sgi-prism/graphics/monitor-connector",
+                   test_monitor_connector);
     qtest_add_func("/sgi-prism/graphics/agp-dma-through-the-gart",
                    test_agp_dma_through_the_gart);
     qtest_add_func("/sgi-prism/graphics/agp-surface-through-the-gart",
