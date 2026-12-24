@@ -1283,22 +1283,24 @@ static void expect_startup_error(const char *machine, const char *args,
     g_assert_nonnull(strstr(err->str, text));
 }
 
-/* Only a qtest may start with no l1-type-code; the XG2N's L1 then says 'l'. */
-static void test_l1_type_code_bare_qtest(void)
+/* A launch that gives no letter, or an empty one, gets the XG2N's own. */
+static void test_l1_type_code_default(void)
 {
-    QTestState *qts = qtest_init("-machine prism");
+    static const char *const machines[] = {
+        "prism", "prism,l1-type-code.0=,l1-type-code.1=",
+    };
 
-    number_xg2n(qts);
-    l1_expect_pair(qts, GLOBAL(XG2N_NASID) + UART, 0x0013, 0, 'l');
-    qtest_quit(qts);
+    for (unsigned i = 0; i < G_N_ELEMENTS(machines); i++) {
+        QTestState *qts = qtest_initf("-machine %s", machines[i]);
+
+        number_xg2n(qts);
+        l1_expect_pair(qts, GLOBAL(XG2N_NASID) + UART, 0x0013, 0, 'l');
+        qtest_quit(qts);
+    }
 }
 
 static void test_l1_type_code_refusals(void)
 {
-    /* The machine is built outside qtest here, where flashes are needed. */
-    expect_startup_error("prism", "", "prism: l1-type-code is required");
-    expect_startup_error("prism,l1-type-code.0=,l1-type-code.1=", "",
-                         "prism: l1-type-code is required");
     /* 99 ('c') is not in the PROM's attach set, so it is refused. */
     expect_startup_error("prism,l1-type-code.0=,l1-type-code.1=99", "",
                          "l1-type-code 99 is not accepted; it must be 108 "
@@ -1371,8 +1373,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-prism/l1/places-and-partition",
                    test_l1_places_and_partition);
     qtest_add_func("/sgi-prism/l1/letters", test_l1_letters);
-    qtest_add_func("/sgi-prism/l1/bare-qtest-default",
-                   test_l1_type_code_bare_qtest);
+    qtest_add_func("/sgi-prism/l1/default-letter",
+                   test_l1_type_code_default);
     qtest_add_func("/sgi-prism/tio/on-the-cable", test_tio_on_the_cable);
     qtest_add_func("/sgi-prism/tio/l1-link", test_tio_l1_link);
     qtest_add_func("/sgi-prism/graphics/pipe", test_graphics_pipe);

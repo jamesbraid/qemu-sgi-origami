@@ -51,8 +51,7 @@ Sources
 The machine
 -----------
 
-``-machine prism,l1-type-code.0=,l1-type-code.1=108,node0-flash=...,node1-flash=...``
-builds two modules (``l1-type-code`` is a list with one entry a module, below):
+``-machine prism,node0-flash=...,node1-flash=...`` builds two modules:
 
 - the base compute module: node 0 (a SHub 1 and two processors, 2 GiB), its
   L1 with type letter ``O``, and a PIC on the node's XIO port with the IO9
@@ -94,9 +93,8 @@ the facts the slot gives it, are on :ref:`prism-graphics`.
 
 The machine refuses:
 
-- a missing ``l1-type-code`` entry for the XG2N (module 1), any value but 108,
-  94 and 98, a value for any other module, and the bare ``l1-type-code=108``
-  (below);
+- any ``l1-type-code`` for the XG2N (module 1) but 108, 94 and 98, a value for
+  any other module, and the bare ``l1-type-code=108`` (below);
 - ``nodes`` other than 2;
 - any ``-m`` other than 4 GiB (2 GiB a node, an *approximation*) and any
   ``-smp`` other than 4, two processors on each node;
@@ -128,11 +126,9 @@ The count is an *approximation*.
 The machine builds its wiring itself and reads the catalogue only for its
 graphics slot. The catalogue describes it so that
 ``qemu-sgi-machine-init`` can make the two flash stores; the flash part
-refuses a store of another size. The XG2N's L1 letter is the catalogue's
-required slot 1 of ``l1-type-code`` (94, 98 or 108), given as
-``-machine l1-type-code.0=,l1-type-code.1=108``. The
-base module's node board is the Altix 350's; the XG2N's board name is
-*unknown*, so the model gives it the same SHub 1 node (an *approximation*).
+refuses a store of another size. The base module's node board is the Altix
+350's; the XG2N's board name is *unknown*, so the model gives it the same
+SHub 1 node (an *approximation*).
 
 .. _prism-l1-type-code:
 
@@ -146,8 +142,16 @@ nothing (*software expectation*: the stock PROM, firmware registry entry
 ``firmware/snprom-10.54/shub1snprom.bin``, SAL 5.04, SHA-256
 ``51ccf9ad830b85ee6c88d6d73d2512322a86454e63db51c57454679283a34617``, whose
 request routine is at ``0xffac0420`` as :ref:`sgi-sn2-l1` cites it; chips
-``devices/tio/prom-access-shub1.md`` at ``66230170``). Which letter the real
-module's L1 reports is *unknown*. The L1 and L2 guide's brick-type table has no
+``devices/tio/prom-access-shub1.md`` at ``66230170``).
+
+The default is ``l``. The PROM numbers a TIOCA's PCI segment from the letter
+and the TIO's slab: on a single module ``l`` gives 5 or 6, and ``^`` and ``b``
+give 7 or 11 (*software expectation*, chips
+``platforms/sn2/prism-pipe-enumeration.md`` at ``5c4a19ce``). The 2019 boot log
+of a real Prism lists its pipe at ``0006:00:00.0``, which only ``l`` gives, so
+its XG2N reported ``l`` (*inferred*: the log prints neither letter nor slab).
+
+No document names the letter. The L1 and L2 guide's brick-type table has no
 XG2N (007-3938-004 printed p. 47, *established*). The performance guide's
 ``gfxtopology`` sample line (007-4751-001 printed p. 19) gives no evidence for
 it: ``g @ 001c02/1/agp/0a`` is the pipe's location, with ``g`` gfxtopology's
@@ -155,8 +159,8 @@ own pipe-location marker and not an L1 type letter, and ``c @ 001c02/0`` is
 the pipe's logically closest CPUs. Both point at the same brick, 001c02 (rack
 1, slot 2, the brick ID from the L1 display). The guide's page does not name
 the XG2N and shows no L1 type letter (*established* as printed). The value 99
-(``c``) is not in the attach set and is refused. Which of the three shipped is
-*unknown*; a real Prism's L1 reply or its ``hinv`` output would settle it.
+(``c``) is not in the attach set and is refused. A real Prism's L1 reply would
+settle it.
 
 ``l1-type-code`` has the shape of the other slotted settings
 (``chassis-eeprom``, ``board-eeprom``: :ref:`sgi-properties`): a list property,
@@ -165,10 +169,7 @@ entry is a gap, as the launcher writes one for the other slotted settings).
 Entry 1, the XG2N's, is the L1 type letter as a decimal integer: 108 (``l``),
 94 (``^``, which needs no shell quoting as a code) or 98 (``b``). Entries are
 decimal only: ``0x6c`` is refused, where the MIPS machines' scalar
-``l1-type-code`` is a ``uint8`` that takes ``0x41``. The entry is required and
-has no default, except that a qtest start with none takes 108 (``l``): not a
-statement about the real machine, as the generic qtest walks start every
-machine bare. The refusal is tested outside qtest. Entry 0 must stay empty and
+``l1-type-code`` is a ``uint8`` that takes ``0x41``. Entry 0 must stay empty and
 there is no entry 2: the base module's L1 keeps ``O``, the letter its PIC
 attach accepts (*software expectation*). Any other value, and a non-integer, is refused. A test runs all
 three legal values. The bare ``l1-type-code=108`` is refused.
@@ -176,7 +177,8 @@ three legal values. The bare ``l1-type-code=108`` is refused.
 The name therefore has two shapes across machine types, a known difference and
 not a defect. On the MIPS machines ``l1-type-code`` is one scalar for every
 node's L1; on the Prism it is a list, one entry a module, because only the
-XG2N's L1 takes it.
+XG2N's L1 takes it. ``query-sgi-machines`` therefore has a definition for each:
+``l1-type-code`` and, for the list, ``xg2n-type-code``.
 
 Which L1 answers the TIO's request is *unknown*: how the PROM reaches the L1
 for an odd NASID is not decoded. The model answers on the XG2N node's L1, an

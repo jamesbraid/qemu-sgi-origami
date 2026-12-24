@@ -49,8 +49,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(PrismState, PRISM_MACHINE)
 #define PRISM_PARTITION 0
 /* The TIO's NUMAlink port that joins the XG2N node's NI1. */
 #define PRISM_TIO_PORT 0
-/* The XG2N L1 letter a qtest start takes when none is given: 'l' (108). */
-#define PRISM_QTEST_L1_TYPE 'l'
+/* The XG2N's L1 letter: a real Prism's bus numbers fit no other. */
+#define PRISM_XG2N_BRICK_TYPE 'l'
 /* The XG2N L1's link that carries the TIO's controller word link. */
 #define PRISM_TIO_L1_LINK 1
 /* The lowest TIO revision the PROM attaches a TIOCA for (approximation). */
@@ -63,7 +63,6 @@ struct PrismState {
     /* l1-type-code as given, one entry a module, and the XG2N's code. */
     strList *l1_type_list;
     uint32_t l1_type_code;
-    bool l1_type_given;
     MemoryRegion node_ram[PRISM_NODES];
     SGIXioLink pic_link;
     /* mac= and emu-id=: the IO9 NIC's station address when -nic gives none. */
@@ -268,16 +267,6 @@ static void prism_init(MachineState *machine)
     /* Both nodes hold two: the page says why the XG2N's are not none. */
     static const unsigned cpus[PRISM_NODES] = { 2, 2 };
 
-    /* The generic qtest walks start every machine bare. */
-    if (!s->l1_type_given && qtest_enabled()) {
-        s->l1_type_code = PRISM_QTEST_L1_TYPE;
-        s->l1_type_given = true;
-    }
-    if (!s->l1_type_given) {
-        error_setg(&error_fatal, "prism: l1-type-code is required for module "
-                   "%d, the XG2N's L1: 108 ('l'), 94 ('^') or 98 ('b')",
-                   MODULE_XG2N);
-    }
     s->build = sgi_selection_build(&s->selection, machine, &error_fatal);
     if (machine->ram_size != PRISM_NODES * PRISM_NODE_RAM) {
         error_setg(&error_fatal, "prism: the machine requires exactly 4 GiB "
@@ -384,7 +373,7 @@ static void prism_set_l1_type_code(Object *obj, Visitor *v, const char *name,
 {
     PrismState *s = PRISM_MACHINE(obj);
     strList *list = NULL, *e;
-    unsigned slot = 0, code = 0;
+    unsigned slot = 0, code = PRISM_XG2N_BRICK_TYPE;
 
     if (!visit_type_strList(v, name, &list, errp)) {
         return;
@@ -410,7 +399,11 @@ static void prism_set_l1_type_code(Object *obj, Visitor *v, const char *name,
     qapi_free_strList(s->l1_type_list);
     s->l1_type_list = list;
     s->l1_type_code = code;
-    s->l1_type_given = code;
+}
+
+static void prism_instance_init(Object *obj)
+{
+    PRISM_MACHINE(obj)->l1_type_code = PRISM_XG2N_BRICK_TYPE;
 }
 
 static void prism_instance_finalize(Object *obj)
@@ -444,7 +437,7 @@ static void prism_class_init(ObjectClass *oc, const void *data)
                               NULL, NULL);
     object_class_property_set_description(oc, "l1-type-code",
         "L1 type letters as ASCII codes, one entry a module: entry 1, the "
-        "XG2N's, is 108 ('l'), 94 ('^') or 98 ('b') and is required; entry 0 "
+        "XG2N's, is 108 ('l', the default), 94 ('^') or 98 ('b'); entry 0 "
         "stays empty, the base module's L1 keeping 'O'");
     sgi_board_mac_class_add_property(oc, offsetof(PrismState, mac),
         "The IO9 NIC's station address when -nic gives none (default derived "
@@ -463,6 +456,7 @@ static const TypeInfo prism_type = {
     .name = TYPE_PRISM_MACHINE,
     .parent = TYPE_MACHINE,
     .instance_size = sizeof(PrismState),
+    .instance_init = prism_instance_init,
     .instance_finalize = prism_instance_finalize,
     .class_init = prism_class_init,
     .interfaces = (const InterfaceInfo[]) {
