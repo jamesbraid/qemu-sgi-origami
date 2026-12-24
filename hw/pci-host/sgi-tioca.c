@@ -39,6 +39,9 @@
 /* The struct tioca members the model acts on; the rest is storage. */
 #define CA_ID                   0x000
 #define CA_CONTROL1             0x008
+#define CA_CONTROL2             0x010
+#define CA_STATUS1              0x018
+#define CA_STATUS2              0x020
 #define CA_GART_APERATURE       0x028
 #define CA_INTA_DEST_ADDR       0x038
 #define CA_INTB_DEST_ADDR       0x040
@@ -47,14 +50,34 @@
 #define CA_INT_STATUS_ALIAS     0x058
 #define CA_MULT_ERROR           0x060
 #define CA_MULT_ERROR_ALIAS     0x068
+#define CA_FIRST_ERROR          0x070
 #define CA_INT_MASK             0x078
+#define CA_FORCE_INTA           0x0f0
+#define CA_FORCE_INTB           0x0f8
 #define CA_GART_PTR_TABLE       0x200
 #define TIOCA_REG_WORDS         (TIOCA_REG_SIZE / 8)
 
 #define CA_PART_NUM             0xe020
 #define CA_MFGR_NUM             0x24
 #define CA_ID_VALUE             (((uint64_t)CA_PART_NUM << 12) | \
-                                 ((uint64_t)CA_MFGR_NUM << 1))
+                                 ((uint64_t)CA_MFGR_NUM << 1) | 1)
+
+/* What a Prism's bridge read after a reset, before the PROM set it up. */
+#define CA_CONTROL1_RESET       0x000005f000000a7fULL
+#define CA_CONTROL2_RESET       0x611fff0c00000000ULL
+/* The interrupt bits the chip has: the mask is all ones after a reset. */
+#define CA_INT_BITS             0x3edff1ULL
+#define CA_INT_PIN(pin)         BIT_ULL(17 + (pin))
+/* The pins, and their second assertions, have destinations of their own. */
+#define CA_INT_PIN_BITS         MAKE_64BIT_MASK(17, 4)
+#define CA_INT_ERROR_BITS       (CA_INT_BITS & ~CA_INT_PIN_BITS)
+
+/* The idle bridge: space and credit available, every buffer free. */
+#define CA_STATUS1_IDLE         0x4060ULL
+#define CA_STATUS1_PIN_N(pin)   BIT_ULL(2 + (pin))
+#define CA_STATUS1_TLB_VALID    MAKE_64BIT_MASK(16, 8)
+#define CA_STATUS2_IDLE         0x0388c08080808000ULL
+#define CA_GART_FLUSH_TLB       BIT_ULL(36)
 
 #define CA_SWAP_BITS            0x3f
 #define CA_PIO_ADDR_OFFSET      MAKE_64BIT_MASK(24, 8)
@@ -75,6 +98,8 @@ struct SGITIOCAState {
     PCIHostState parent_obj;
 
     MemoryRegion *dma_mr;
+    uint8_t corelet;
+    char *bus_name;
     uint64_t reg[TIOCA_REG_WORDS];
     bool intx[2];
     bool err_irq;
@@ -121,13 +146,27 @@ static bool tioca_store_vector(SGITIOCAState *s, uint64_t dest)
                                bytes, sizeof(bytes)) == MEMTX_OK;
 }
 
+/* Send a pin's interrupt, unless its mask bit is set. */
+static void tioca_send_pin(SGITIOCAState *s, unsigned pin)
+{
+    uint64_t dest = REG(s, pin ? CA_INTB_DEST_ADDR : CA_INTA_DEST_ADDR);
+
+    if (!(REG(s, CA_INT_MASK) & CA_INT_PIN(pin)) &&
+        !tioca_store_vector(s, dest)) {
+        qemu_log_mask(LOG_GUEST_ERROR, "sgi-tioca: INT%c store to 0x%" PRIx64
+                      " failed\n", 'A' + pin,
+                      (uint64_t)(dest & CA_INT_DEST_ADDR));
+    }
+}
+
 /*
- * The error line is level: any unmasked bit of ca_int_status. A rising edge
- * stores the vector once; clearing the status drops the line (*inferred*).
+ * The error line is level: any unmasked error bit of ca_int_status. A rising
+ * edge stores the vector once; clearing the status drops it (*inferred*).
  */
 static void tioca_update_error_irq(SGITIOCAState *s)
 {
-    bool level = REG(s, CA_INT_STATUS) & ~REG(s, CA_INT_MASK);
+    bool level = REG(s, CA_INT_STATUS) & ~REG(s, CA_INT_MASK) &
+                 CA_INT_ERROR_BITS;
     uint64_t dest = REG(s, CA_ERR_INT_DEST_ADDR);
     uint64_t where = dest & CA_INT_DEST_ADDR;
 
@@ -141,6 +180,19 @@ static void tioca_update_error_irq(SGITIOCAState *s)
         }
     }
     s->err_irq = level;
+}
+
+/* The credit fields never move; the pins read inverted. */
+static uint64_t tioca_status1(SGITIOCAState *s)
+{
+    uint64_t v = REG(s, CA_STATUS1) | CA_STATUS1_IDLE | s->corelet;
+
+    for (unsigned pin = 0; pin < 2; pin++) {
+        if (!s->intx[pin]) {
+            v |= CA_STATUS1_PIN_N(pin);
+        }
+    }
+    return v;
 }
 
 static MemTxResult tioca_reg_read(void *opaque, hwaddr off, uint64_t *data,
@@ -162,6 +214,16 @@ static MemTxResult tioca_reg_read(void *opaque, hwaddr off, uint64_t *data,
     case CA_ID:
         *data = CA_ID_VALUE;
         break;
+    case CA_STATUS1:
+        *data = tioca_status1(s);
+        break;
+    case CA_STATUS2:
+        *data = CA_STATUS2_IDLE;
+        break;
+    case CA_FORCE_INTA:
+    case CA_FORCE_INTB:
+        /* Write-only: what a read returns is not known. */
+        break;
     case CA_INT_STATUS_ALIAS:
         *data = REG(s, CA_INT_STATUS);
         break;
@@ -178,13 +240,15 @@ static MemTxResult tioca_reg_write(void *opaque, hwaddr off, uint64_t value,
                                    unsigned size, MemTxAttrs attrs)
 {
     SGITIOCAState *s = opaque;
+    uint64_t unmasked;
 
     if (size != 8 || (off & 7)) {
         return tioca_refuse(off, size, true, value,
                             "registers take 8-byte accesses", MEMTX_ERROR);
     }
-    if (off == CA_ID) {
-        qemu_log_mask(LOG_GUEST_ERROR, "sgi-tioca: store to ca_id ignored\n");
+    if (off == CA_ID || off == CA_STATUS1 || off == CA_STATUS2) {
+        qemu_log_mask(LOG_GUEST_ERROR, "sgi-tioca: store to the read-only "
+                      "register 0x%" HWADDR_PRIx " ignored\n", off);
         return MEMTX_OK;
     }
     trace_sgi_tioca_reg_write(off, value);
@@ -197,8 +261,25 @@ static MemTxResult tioca_reg_write(void *opaque, hwaddr off, uint64_t value,
         REG(s, CA_MULT_ERROR) &= ~value;
         break;
     case CA_INT_MASK:
-        REG(s, off) = value;
+        unmasked = REG(s, off) & ~value;
+        REG(s, off) = value & CA_INT_BITS;
         tioca_update_error_irq(s);
+        /* A pin still held interrupts once its mask bit goes (inferred). */
+        for (unsigned pin = 0; pin < 2; pin++) {
+            if (s->intx[pin] && (unmasked & CA_INT_PIN(pin))) {
+                tioca_send_pin(s, pin);
+            }
+        }
+        break;
+    case CA_FORCE_INTA:
+    case CA_FORCE_INTB:
+        tioca_send_pin(s, off == CA_FORCE_INTB);
+        break;
+    case CA_CONTROL2:
+        if (value & CA_GART_FLUSH_TLB) {
+            REG(s, CA_STATUS1) = 0;
+        }
+        REG(s, off) = value;
         break;
     case CA_CONTROL1:
         if (value & CA_SWAP_BITS) {
@@ -395,6 +476,11 @@ static void tioca_gart_error(SGITIOCAState *s, hwaddr addr)
 {
     bool latched = REG(s, CA_INT_STATUS) & CA_GART_FETCH_ERR;
 
+    if (latched) {
+        REG(s, CA_MULT_ERROR) |= CA_GART_FETCH_ERR;
+    } else if (!(REG(s, CA_INT_STATUS) & CA_INT_ERROR_BITS)) {
+        REG(s, CA_FIRST_ERROR) = CA_GART_FETCH_ERR;
+    }
     REG(s, CA_INT_STATUS) |= CA_GART_FETCH_ERR;
     /* One line per latch: a draw into a bad entry fails once per pixel. */
     if (!latched) {
@@ -444,6 +530,8 @@ static IOMMUTLBEntry tioca_translate(IOMMUMemoryRegion *iommu, hwaddr addr,
             tioca_gart_error(s, addr);
             return entry;
         }
+        /* No TLB is modelled: say it is full, as a used bridge's reads. */
+        REG(s, CA_STATUS1) = CA_STATUS1_TLB_VALID;
         entry.addr_mask = (1ULL << shift) - 1;
         entry.iova = addr & ~entry.addr_mask;
         entry.translated_addr = ((gart & ~CA_GART_ENTRY_VALID) << 12) &
@@ -501,18 +589,19 @@ static const PCIIOMMUOps tioca_iommu_ops = {
     .get_address_space = tioca_dma_as,
 };
 
-/* A pin going high stores its vector, in bits 63:56, at the address. */
+/*
+ * A pin going high latches in ca_int_status and, unmasked, stores its vector,
+ * in bits 63:56, at its address. The latch stays when the pin drops.
+ */
 static void tioca_set_irq(void *opaque, int pin, int level)
 {
     SGITIOCAState *s = opaque;
-    uint64_t dest = REG(s, pin ? CA_INTB_DEST_ADDR : CA_INTA_DEST_ADDR);
-    uint64_t where = dest & CA_INT_DEST_ADDR;
     bool was = s->intx[pin];
 
     s->intx[pin] = level;
-    if (level && !was && !tioca_store_vector(s, dest)) {
-        qemu_log_mask(LOG_GUEST_ERROR, "sgi-tioca: INT%c store to 0x%" PRIx64
-                      " failed\n", 'A' + pin, where);
+    if (level && !was) {
+        REG(s, CA_INT_STATUS) |= CA_INT_PIN(pin);
+        tioca_send_pin(s, pin);
     }
 }
 
@@ -526,6 +615,9 @@ static void tioca_reset_hold(Object *obj, ResetType type)
     SGITIOCAState *s = SGI_TIOCA(obj);
 
     memset(s->reg, 0, sizeof(s->reg));
+    REG(s, CA_CONTROL1) = CA_CONTROL1_RESET;
+    REG(s, CA_CONTROL2) = CA_CONTROL2_RESET;
+    REG(s, CA_INT_MASK) = CA_INT_BITS;
     s->intx[0] = s->intx[1] = false;
     s->err_irq = false;
 }
@@ -550,6 +642,10 @@ static void tioca_realize(DeviceState *dev, Error **errp)
 
     if (!s->dma_mr) {
         error_setg(errp, "sgi-tioca: the dma-memory link is not set");
+        return;
+    }
+    if (s->corelet > 2) {
+        error_setg(errp, "sgi-tioca: corelet is 0 to 2");
         return;
     }
     address_space_init(&s->dma_mr_as, s->dma_mr, "sgi-tioca.dma-memory");
@@ -583,7 +679,8 @@ static void tioca_realize(DeviceState *dev, Error **errp)
     sysbus_init_mmio(SYS_BUS_DEVICE(dev), &s->window);
 
     /* Named so a -device bus= and the catalogue's graphics slot reach it. */
-    phb->bus = pci_register_root_bus(dev, "tioca-pci", tioca_set_irq,
+    phb->bus = pci_register_root_bus(dev, s->bus_name ? s->bus_name :
+                                     "tioca-pci", tioca_set_irq,
                                      tioca_map_irq, s, &s->pci_mem,
                                      &s->pci_io, 0, 2, TYPE_PCI_BUS);
     memory_region_init_iommu(&s->iommu, sizeof(s->iommu),
@@ -618,17 +715,29 @@ static const VMStateDescription vmstate_tioca = {
 static const Property tioca_properties[] = {
     DEFINE_PROP_LINK("dma-memory", SGITIOCAState, dma_mr, TYPE_MEMORY_REGION,
                      MemoryRegion *),
+    /* The TIO corelet it sits on, which ca_status1 reads back. */
+    DEFINE_PROP_UINT8("corelet", SGITIOCAState, corelet, 2),
+    /* The PCI bus's name, for a machine that has several: "tioca-pci". */
+    DEFINE_PROP_STRING("bus-name", SGITIOCAState, bus_name),
 };
+
+/* Two bridges' buses are both 0000:00, so a card's stream needs the name. */
+static const char *tioca_root_bus_path(PCIHostState *phb, PCIBus *bus)
+{
+    return BUS(bus)->name;
+}
 
 static void tioca_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
+    PCIHostBridgeClass *hc = PCI_HOST_BRIDGE_CLASS(klass);
     ResettableClass *rc = RESETTABLE_CLASS(klass);
 
     dc->realize = tioca_realize;
     dc->unrealize = tioca_unrealize;
     dc->vmsd = &vmstate_tioca;
     dc->user_creatable = false;
+    hc->root_bus_path = tioca_root_bus_path;
     rc->phases.hold = tioca_reset_hold;
     device_class_set_props(dc, tioca_properties);
 }
