@@ -437,6 +437,17 @@ class Licences(unittest.TestCase):
                 pkg.copy_runtime_licences(Path(tmp), [], Path(tmp))
 
 
+class Roms(unittest.TestCase):
+    def test_visual_workstation_roms_are_packed(self):
+        for name, roms in (('linux', ['kvmvapic.bin', 'pxe-eepro100.rom']),
+                           ('macos', ['pxe-eepro100.rom']),
+                           ('windows', ['pxe-eepro100.rom'])):
+            with tempfile.TemporaryDirectory() as tmp:
+                pkg.copy_roms(name, Path(tmp))
+                found = sorted(p.name for p in (Path(tmp) / 'share/qemu').iterdir())
+                self.assertEqual(found, roms)
+
+
 class Archives(unittest.TestCase):
     def stage(self, tmp):
         stage = Path(tmp) / 'stage'

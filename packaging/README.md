@@ -23,11 +23,16 @@ bin/qemu-img[.exe]
 bin/qemu-sgi-machine-init[.exe]
 bin/*.dll                        Windows only
 share/qemu/keymaps/
+share/qemu/pxe-eepro100.rom
+share/qemu/kvmvapic.bin          Linux only
 licenses/
 ```
 
-It carries no firmware. `qemu-system-mips64el` runs the little-endian Magnum,
-`qemu-system-ia64` the Itanium machines (Prism and Altix), and
+It carries no machine firmware. `pxe-eepro100.rom` is iPXE, the boot ROM of the
+Visual Workstation's network card, without which QEMU does not start the
+machine. It is GPL: `licenses/ipxe.txt` names its source, which the release
+workflow attaches to the release. `qemu-system-mips64el` runs the little-endian
+Magnum, `qemu-system-ia64` the Itanium machines (Prism and Altix), and
 `qemu-system-i386` the Visual Workstation 320 and 540. Every emulator's
 `--version` ends with `(sgi-origami <version>)` on every platform, Android
 included. A build without `--tag` reports the last release plus its distance

@@ -1,0 +1,13 @@
+share/qemu/pxe-eepro100.rom is iPXE 1.0.0-591-g7aee315 (http://ipxe.org),
+the network boot ROM of an Intel 82557 card. It runs inside the emulated
+machine.
+
+iPXE is free software, distributed under the GNU General Public License. Its
+files are under version 2, many of them with the option of any later version.
+The text is in qemu.COPYING.
+
+Its source is iPXE commit 7aee315f61aaf1be6d2fff26339f28a1137231a5, attached
+to the same QEMU release as this program, at
+https://github.com/jamesbraid/qemu-sgi-origami/releases, as
+ipxe-7aee315-source.tar.gz. QEMU commit 36d8d02dc8c4 added
+the ROM and scripts/refresh-pxe-roms.sh, the script that built it.

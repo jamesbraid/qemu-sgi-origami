@@ -13,6 +13,8 @@ cd "$tmp"
 mkdir unpacked
 tar -xzf "$archive" -C unpacked
 test -f unpacked/licenses/sgi-gpu.THIRD-PARTY-NOTICES.txt
+test -f unpacked/licenses/ipxe.txt
+test -f unpacked/share/qemu/pxe-eepro100.rom
 ls unpacked/licenses/rust.*
 unpacked/bin/qemu-system-mips64 --version
 unpacked/bin/qemu-img --version
@@ -36,8 +38,11 @@ quit | unpacked/bin/qemu-system-mips64el -M magnum -bios magnum.bin -S \
     -display none -monitor none -serial none -qmp stdio
 quit | unpacked/bin/qemu-system-ia64 -M none -S -display none -monitor none \
     -serial none -qmp stdio
-quit | unpacked/bin/qemu-system-i386 -M none -S -display none -monitor none \
-    -serial none -qmp stdio
+# The default network card needs its boot ROM from the archive.
+for m in visws320 visws540; do
+    quit | unpacked/bin/qemu-system-i386 -M "$m" -S -display none -monitor none \
+        -serial none -qmp stdio
+done
 quit | unpacked/bin/qemu-system-mips64 -M none -S -display none -monitor none \
     -serial none -qmp stdio -vnc 127.0.0.1:0,to=99,password=on
 quit | unpacked/bin/qemu-system-mips64 -M none -S -display none -monitor none \

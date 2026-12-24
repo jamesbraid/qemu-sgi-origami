@@ -111,8 +111,11 @@ jobs:
                 -display none -monitor none -serial none -qmp stdio
             quit | /sgi/bin/qemu-system-ia64 -M none -S -display none -monitor none \
                 -serial none -qmp stdio
-            quit | /sgi/bin/qemu-system-i386 -M none -S -display none -monitor none \
-                -serial none -qmp stdio
+            # The default network card needs its boot ROM from the archive.
+            for m in visws320 visws540; do
+              quit | /sgi/bin/qemu-system-i386 -M $m -S -display none -monitor none \
+                  -serial none -qmp stdio
+            done
             quit | /sgi/bin/qemu-system-mips64 -M none -S -display none -monitor none \
                 -serial none -qmp stdio -vnc 127.0.0.1:0,password=on
             quit | /sgi/bin/qemu-system-mips64 -M none -S -display none -monitor none \
@@ -226,8 +229,13 @@ jobs:
           $i386Machines = & "$bin\qemu-system-i386.exe" -M help
           if ($LASTEXITCODE) { throw "qemu-system-i386 -M help: $LASTEXITCODE" }
           $i386Machines
+          # The default network card needs its boot ROM from the archive.
           foreach ($machine in 'visws320', 'visws540') {
               if (-not ($i386Machines -match "\b$machine\b")) { throw "$machine is not listed" }
+              $p = Start-Process -FilePath "$bin\qemu-system-i386.exe" -ArgumentList "-M $machine -S -display none" -PassThru -NoNewWindow
+              if ($p.WaitForExit(5000)) { throw "$machine exited with $($p.ExitCode)" }
+              $p.Kill()
+              $p.WaitForExit()
           }
           # A bad option makes QEMU exit at once, so a process still running
           # after a few seconds has accepted them.
@@ -343,8 +351,13 @@ jobs:
           $i386Machines = & "$bin\qemu-system-i386.exe" -M help
           if ($LASTEXITCODE) { throw "qemu-system-i386 -M help: $LASTEXITCODE" }
           $i386Machines
+          # The default network card needs its boot ROM from the archive.
           foreach ($machine in 'visws320', 'visws540') {
               if (-not ($i386Machines -match "\b$machine\b")) { throw "$machine is not listed" }
+              $p = Start-Process -FilePath "$bin\qemu-system-i386.exe" -ArgumentList "-M $machine -S -display none" -PassThru -NoNewWindow
+              if ($p.WaitForExit(5000)) { throw "$machine exited with $($p.ExitCode)" }
+              $p.Kill()
+              $p.WaitForExit()
           }
           # A bad option makes QEMU exit at once, so a process still running
           # after a few seconds has accepted them.
@@ -434,6 +447,8 @@ jobs:
                    qemu-system-i386 qemu-img qemu-sgi-machine-init; do
             test -f "unpacked/bin/$p"
           done
+          test -f unpacked/share/qemu/pxe-eepro100.rom
+          test -f unpacked/licenses/ipxe.txt
           find unpacked -type f | while read -r f; do
             case $(file -b "$f") in
               *Mach-O*)
@@ -563,6 +578,17 @@ jobs:
           pattern: archive-*
           path: archives
           merge-multiple: true
+      - name: add the source of the iPXE boot ROM
+        env:
+          IPXE_SHA256: 3d029e53e90324438d54e1528f78171e22b7c81d83dd105872c202e01336f60a
+        run: |
+          set -eu
+          # GPL: the archives carry pc-bios/pxe-eepro100.rom, built from this commit.
+          commit=7aee315f61aaf1be6d2fff26339f28a1137231a5
+          source=archives/ipxe-7aee315-source.tar.gz
+          curl -fsSL --retry 3 -o "$source" "https://github.com/ipxe/ipxe/archive/$commit.tar.gz"
+          # The sum is of the tar, because GitHub may change its compression.
+          test "$(gunzip -c "$source" | sha256sum | cut -d' ' -f1)" = "$IPXE_SHA256"
       - name: write checksums and release notes
         run: |
           set -eu

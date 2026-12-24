@@ -198,7 +198,8 @@ class AndroidBuild(unittest.TestCase):
                 names = tar.getnames()
             for name in ('bin/qemu-system-mips64', 'bin/qemu-system-ia64',
                          'bin/qemu-system-i386', 'bin/qemu-img',
-                         'bin/qemu-sgi-machine-init', 'licenses/glib.copyright',
+                         'bin/qemu-sgi-machine-init', 'share/qemu/pxe-eepro100.rom',
+                         'licenses/ipxe.txt', 'licenses/glib.copyright',
                          'licenses/qemu.COPYING', 'android-build-receipt.json'):
                 self.assertIn(name, names)
             self.assertNotIn('lib/libc++_shared.so', names)
