@@ -67,6 +67,9 @@ struct SGIShub2State {
     Object *reach;
     unsigned reach_nasid;
     uint64_t reach_generation;
+    /* The other SHub 2s over up cables, kept as reach is. */
+    GPtrArray *peers;
+    uint64_t peers_generation;
 
     uint64_t node_word;
     NotifierList nasid_notifiers;

@@ -84,6 +84,9 @@
 
 #define SHUB2_RTC_CTL                   0x10060700ULL
 #define SHUB2_RTC_CTL_ENABLE            BIT_ULL(0)
+/* SOURCE_SEL: 0 external, 1 internal, 2 "SHub2". */
+#define SHUB2_RTC_SOURCE(ctl)           extract64(ctl, 32, 2)
+#define SHUB2_RTC_SOURCE_OWN            1
 /* The count field of the clock control gives the tick period in 10 ns. */
 #define SHUB2_RTC_PERIOD_NS(ctl)        (10 * (extract64(ctl, 4, 10) + 1))
 
@@ -418,11 +421,51 @@ static MemTxResult shub2_decode(hwaddr offset, unsigned size, bool write,
     return MEMTX_OK;
 }
 
-/* The counter, from the clock control's period while its enable bit is set. */
+static bool shub2_peer_collect(Object *port, unsigned index, void *opaque)
+{
+    if (object_dynamic_cast(port, TYPE_SGI_SHUB2)) {
+        g_ptr_array_add(opaque, port);
+    }
+    return false;
+}
+
+/*
+ * The SHub whose clock @s counts: @s, or as a slave the reachable own-clock
+ * SHub 2 of lowest NASID, as on SHub 1.
+ */
+static SGIShub2State *shub2_rtc_clock(SGIShub2State *s)
+{
+    SGIShub2State *master = NULL;
+
+    if (SHUB2_RTC_SOURCE(s->rtc_ctl) == SHUB2_RTC_SOURCE_OWN) {
+        return s;
+    }
+    if (s->peers_generation != sgi_sn2_nasid_generation()) {
+        g_ptr_array_set_size(s->peers, 0);
+        sgi_net_port_find(OBJECT(s), shub2_peer_collect, s->peers, NULL, NULL);
+        s->peers_generation = sgi_sn2_nasid_generation();
+    }
+    for (unsigned i = 0; i < s->peers->len; i++) {
+        SGIShub2State *peer = g_ptr_array_index(s->peers, i);
+
+        if (SHUB2_RTC_SOURCE(peer->rtc_ctl) == SHUB2_RTC_SOURCE_OWN &&
+            (!master || sgi_shub2_nasid(peer) < sgi_shub2_nasid(master))) {
+            master = peer;
+        }
+    }
+    return master ? master : s;
+}
+
+/*
+ * The counter, from the clock control's period while its enable bit is set;
+ * a slave reads its master's.
+ */
 static uint64_t shub2_rtc_count(SGIShub2State *s)
 {
-    int64_t ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) - s->rtc_base_ns;
+    int64_t ns;
 
+    s = shub2_rtc_clock(s);
+    ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) - s->rtc_base_ns;
     if (!(s->rtc_ctl & SHUB2_RTC_CTL_ENABLE)) {
         return s->rtc_base_count;
     }
@@ -1340,6 +1383,8 @@ static void shub2_init(Object *obj)
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->local_mmr);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->global_mmr);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->remote_mmr);
+    s->peers = g_ptr_array_new();
+    s->peers_generation = UINT64_MAX;
 }
 
 static void shub2_finalize(Object *obj)
@@ -1349,6 +1394,7 @@ static void shub2_finalize(Object *obj)
     if (s->dma_as.root) {
         address_space_destroy(&s->dma_as);
     }
+    g_ptr_array_unref(s->peers);
 }
 
 #define SHUB2_SLICE_CPU(n) \
