@@ -164,7 +164,8 @@ logged under ``LOG_UNIMP``; nothing stops the VM.
        Value (one node): *inferred*. Per link: see :ref:`Links
        <sgi-sn2-l1-links>`.
    * - ``0013`` slot
-     - Two integers: slot 0, then the brick type as in ``0003``. The reply
+     - Two integers: the ``slot`` property, 0 by default, then the brick type as
+       in ``0003``. The reply
        layout equals ``0003``'s. The PROM does not fold this letter by slab.
      - Layout: software expectation (:re:`chips software/firmware/snprom/l1-requests.md#5-0x0013-slot @54384fb55f09; software expectation; software`).
 
@@ -413,7 +414,7 @@ L1): a *software expectation* from the Linux header (chips ``devices/l1/host-lin
 ``b14fd118``; :re:`chips devices/l1/host-link.md#target-address-word @54384fb55f09; software expectation; software`). That the C-brick L1 forwards such a request to the I/O brick's
 own L1 is *inferred*. The model does not forward: with ``io-brick-type``
 non-zero, ``0003`` and ``0013`` sent to type 4 answer that letter, while the
-module word and the ``0013`` slot integer (0) stay the brick's (*approximation*
+module word and the ``0013`` slot integer stay the brick's (*approximation*
 of the forwarding). The default 0 answers ``brick-type``, so the Altix 350 is
 unchanged. The letters the PIC attach accepts are ``#`` (PX-brick) and ``=``
 (IX-brick), among others (chips ``devices/pic/README.md`` at ``4165e5f0``,

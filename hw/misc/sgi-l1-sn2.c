@@ -51,6 +51,7 @@ struct SGIL1SN2State {
     uint32_t brick_type;
     uint32_t io_brick_type;
     uint32_t board_type;
+    uint32_t slot;
     uint32_t rack;
     uint32_t bay;
     uint32_t partition;
@@ -399,6 +400,7 @@ static bool l1_sn2_request(SGIL1SN2State *s, unsigned link, uint8_t channel,
             value[1] = type;
         } else if (command == 0x0013) {
             /* A blade names its board; a brick repeats its type letter. */
+            value[0] = s->slot;
             value[1] = s->board_type && controller != 4 ? s->board_type : type;
         } else if (command == 0x000e) {
             value[0] = link;
@@ -880,6 +882,7 @@ static const Property l1_sn2_properties[] = {
     DEFINE_PROP_UINT32("brick-type", SGIL1SN2State, brick_type, 'O'),
     DEFINE_PROP_UINT32("io-brick-type", SGIL1SN2State, io_brick_type, 0),
     DEFINE_PROP_UINT32("board-type", SGIL1SN2State, board_type, 0),
+    DEFINE_PROP_UINT32("slot", SGIL1SN2State, slot, 0),
     DEFINE_PROP_UINT32("cpus", SGIL1SN2State, slab[0].cpus, 1),
     DEFINE_PROP_BOOL("dimms", SGIL1SN2State, slab[0].dimms, true),
     DEFINE_PROP_UINT32("link1-cpus", SGIL1SN2State, slab[1].cpus, 1),
