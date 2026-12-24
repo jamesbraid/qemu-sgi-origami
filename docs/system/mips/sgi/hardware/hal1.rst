@@ -525,8 +525,8 @@ Model limits
 - The tune the stock PROM plays is the PROM's own program running on the core,
   not a recording. The Y ROM it reads is the generated sine, or whatever table
   the ``data-rom-file`` supplies.
-- Whether the microcode's other uses of the array work is *unknown*: the model
-  has been run against the microcode only as far as its start-up poll.
+- IRIX's microcode has been run through its start-up and stereo playback at
+  44.1 kHz. Whether its other uses of the array work is *unknown*.
 
 Tests
 =====
