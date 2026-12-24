@@ -3259,6 +3259,43 @@ firmware:
       distribution: "the Discreet Sonic Solutions library set installed with Flame 9.2.5, 8,872,560 bytes; addresses are virtual addresses in the big-endian shared object, whose text starts at 0x5c04ce0, except where a citation gives a file offset into the Macintosh resource fork of DSP programs embedded at file offset 0x530248"
       image: container
       sha256: 3ef44971c76e2eea56366eaea65e6eba2bfcf7249d443a4b6781532a433550a6
+  sonic-usp-driver-smoke-4.0.3:
+    title: "Sonic USP kernel driver object for IP30, Smoke 4.0.3"
+    publisher: Sonic Solutions
+    kind: firmware
+    product: "Discreet Smoke 4.0.3 Sonic USP PCI driver for IRIX 6.5 on IP30"
+    version: "4.0.3"
+    banner: "USP Driver (2.4)"
+    locator: address
+    rights: obtain-only
+    obtain:
+      distribution: "the Discreet Sonic Solutions driver subsystem of Smoke 4.0.3, IP30 build, /var/sysgen/boot/sonic_USP_.o, 73,304 bytes; addresses are offsets into the object's text section"
+      image: container
+      sha256: 8bac7a8fb8b5b81da8d8c83b51889b9223312f36cb4a580426f3ddae2bafecd1
+  sonic-usp-library-smoke-4.0.3:
+    title: "Sonic user-space audio libraries, Smoke 4.0.3"
+    publisher: Sonic Solutions
+    kind: firmware
+    product: "Discreet Smoke 4.0.3 audio libraries for the Sonic cards, IRIX 6.5 IP30 build"
+    version: "4.0.3"
+    locator: address
+    rights: obtain-only
+    obtain:
+      distribution: "the Discreet Sonic Solutions library set of Smoke 4.0.3, IP30 build. The sha256 is that of libsonic_libresource_IRIX_6.5_ip30.so, 2,958,504 bytes, which embeds the DSP program resources; addresses are file offsets into it. The board code is in libsonic_ssp_IRIX_6.5_ip30.so (sha256 ac1c571692b38b62a21883da25e4a3e402e3190426d778fea21e3d58183ce3ef) and libsonic_scsi_IRIX_6.5_ip30.so (sha256 21d1709c2a937f731709ba398d25a02624ed2c6749dff93c13ae7bc180636c6e)"
+      image: container
+      sha256: 02e817a49af4c0c2344596ef589c7348446e3532d6dadb45b5d8bdd762a1993c
+  sonic-usp-ssp-library-smoke-4.0.3:
+    title: "Sonic SSP board library, Smoke 4.0.3"
+    publisher: Sonic Solutions
+    kind: firmware
+    product: "Discreet Smoke 4.0.3 audio board library (libsonic_ssp), IRIX 6.5 IP30 build, which holds the Sonic USP board code"
+    version: "4.0.3"
+    locator: address
+    rights: obtain-only
+    obtain:
+      distribution: "the Discreet Sonic Solutions library set of Smoke 4.0.3, IP30 build, libsonic_ssp_IRIX_6.5_ip30.so; addresses are virtual addresses in the big-endian shared object"
+      image: container
+      sha256: ac1c571692b38b62a21883da25e4a3e402e3190426d778fea21e3d58183ce3ef
   kona-arm1-6.5.30:
     title: "InfiniteReality pipe controller firmware of IRIX 6.5.30m"
     publisher: Silicon Graphics

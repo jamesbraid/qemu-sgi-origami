@@ -1883,7 +1883,22 @@ Stock firmware, cited as ``firmware:<id>`` and identified by version and SHA-256
 ``sonic-usp-driver-ip30-9.2.5``
    *Sonic USP kernel driver object for IP30*. Sonic Solutions. Firmware, cited by address. For Discreet Audio 2 and 3 (Sonic USP) PCI driver for IRIX 6.5 on IP30. Version 9.2.5. Banner ``USP Driver (2.4)``. Found on the Discreet Sonic Solutions driver subsystem installed with Flame 9.2.5 for IRIX 6.5, IP30 build, 73,800 bytes; addresses are offsets into the object's text section unless a citation says read-only or data section. Hashed as the container image. SHA-256 ``812539d665ed7a1a7de51f16ebd20a07eef38297a9a886afec8f0f8755b1ea16``. Public, without a redistribution grant: cited and linked, never copied into this tree.
 
+.. _sgi-ref-sonic-usp-driver-smoke-4-0-3:
+
+``sonic-usp-driver-smoke-4.0.3``
+   *Sonic USP kernel driver object for IP30, Smoke 4.0.3*. Sonic Solutions. Firmware, cited by address. For Discreet Smoke 4.0.3 Sonic USP PCI driver for IRIX 6.5 on IP30. Version 4.0.3. Banner ``USP Driver (2.4)``. Found on the Discreet Sonic Solutions driver subsystem of Smoke 4.0.3, IP30 build, /var/sysgen/boot/sonic\_USP\_.o, 73,304 bytes; addresses are offsets into the object's text section. Hashed as the container image. SHA-256 ``8bac7a8fb8b5b81da8d8c83b51889b9223312f36cb4a580426f3ddae2bafecd1``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
 .. _sgi-ref-sonic-usp-library-9-2-5:
 
 ``sonic-usp-library-9.2.5``
    *Sonic USP user-space audio library*. Sonic Solutions. Firmware, cited by address. For Discreet Flame 9.2.5 audio library for the Sonic USP, IRIX 6.5 n32 build. Version 9.2.5. Found on the Discreet Sonic Solutions library set installed with Flame 9.2.5, 8,872,560 bytes; addresses are virtual addresses in the big-endian shared object, whose text starts at 0x5c04ce0, except where a citation gives a file offset into the Macintosh resource fork of DSP programs embedded at file offset 0x530248. Hashed as the container image. SHA-256 ``3ef44971c76e2eea56366eaea65e6eba2bfcf7249d443a4b6781532a433550a6``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
+.. _sgi-ref-sonic-usp-library-smoke-4-0-3:
+
+``sonic-usp-library-smoke-4.0.3``
+   *Sonic user-space audio libraries, Smoke 4.0.3*. Sonic Solutions. Firmware, cited by address. For Discreet Smoke 4.0.3 audio libraries for the Sonic cards, IRIX 6.5 IP30 build. Version 4.0.3. Found on the Discreet Sonic Solutions library set of Smoke 4.0.3, IP30 build. The sha256 is that of libsonic\_libresource\_IRIX\_6.5\_ip30.so, 2,958,504 bytes, which embeds the DSP program resources; addresses are file offsets into it. The board code is in libsonic\_ssp\_IRIX\_6.5\_ip30.so (sha256 ac1c571692b38b62a21883da25e4a3e402e3190426d778fea21e3d58183ce3ef) and libsonic\_scsi\_IRIX\_6.5\_ip30.so (sha256 21d1709c2a937f731709ba398d25a02624ed2c6749dff93c13ae7bc180636c6e). Hashed as the container image. SHA-256 ``02e817a49af4c0c2344596ef589c7348446e3532d6dadb45b5d8bdd762a1993c``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
+.. _sgi-ref-sonic-usp-ssp-library-smoke-4-0-3:
+
+``sonic-usp-ssp-library-smoke-4.0.3``
+   *Sonic SSP board library, Smoke 4.0.3*. Sonic Solutions. Firmware, cited by address. For Discreet Smoke 4.0.3 audio board library (libsonic\_ssp), IRIX 6.5 IP30 build, which holds the Sonic USP board code. Version 4.0.3. Found on the Discreet Sonic Solutions library set of Smoke 4.0.3, IP30 build, libsonic\_ssp\_IRIX\_6.5\_ip30.so; addresses are virtual addresses in the big-endian shared object. Hashed as the container image. SHA-256 ``ac1c571692b38b62a21883da25e4a3e402e3190426d778fea21e3d58183ce3ef``. Public, without a redistribution grant: cited and linked, never copied into this tree.
