@@ -105,6 +105,9 @@ MemoryRegion *sgi_shub2_flash(SGIShub2State *s);
 /* The NASID in the node identification word now. */
 unsigned sgi_shub2_nasid(SGIShub2State *s);
 
+/* The RTC now: a slave's is its master's. */
+uint64_t sgi_shub2_rtc_count(SGIShub2State *s);
+
 /*
  * Raise @vector on this node's processor with id @pid, as an I/O node's
  * interrupt does. False when there is none or the vector is reserved.

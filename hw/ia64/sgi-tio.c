@@ -25,13 +25,18 @@
 #include "hw/mips/sgi/net-cable.h"
 
 #define TIO_PART                0x4422
+/* Part, manufacturer 0x24 and a fixed 1: a write leaves the low half. */
+#define TIO_IDENTITY_BITS       ((uint64_t)TIO_PART << 12 | 0x24 << 1 | 1)
+/* A real TIO comes out of reset as NASID 1, with 0x20 nodes a bit. */
+#define TIO_NI_PORT_SHIFT       56
+#define TIO_NODE_ID_RESET       0x0020000100000000ULL
 #define TIO_REVISION_SHIFT      28
 #define TIO_NASID_SHIFT         32
 #define TIO_NASID_MASK          0x3fff
-/* An Altix 350's SHub 1 values; SGI's list gives a TIO the same fields. */
+/* The linked values are a Prism TIO's; the others an Altix 350's SHub 1's. */
 #define TIO_LINK_UP             9
 #define TIO_LINK_DOWN           3
-#define TIO_FLOW_UP             0x18171800ULL
+#define TIO_FLOW_UP             0x181800ULL
 #define TIO_FLOW_DOWN           0x1800ULL
 #define TIO_PORT_SHIFT          13
 #define TIO_GLOBAL_BIT          BIT_ULL(35)
@@ -56,12 +61,19 @@
 #define TIO_TARGET_PID_SHIFT    4
 #define TIO_TARGET_PID_BITS     16
 #define TIO_VECTOR_SHIFT        56
+#define TIO_GC_SOURCE_SHIFT     32
+#define TIO_GC_SOURCE_INTERNAL  1
+#define TIO_GC_MAX_COUNT_MASK   0x3ff0ULL
+/* Conveyor belt 3's credits, with nothing on corelet 3. */
+#define TIO_FPGA_CREDITS        3
 
 /* Global window offsets of the rows with a behaviour of their own. */
 #define TIO_IDENTITY            0x100000000ULL
 /* The same word in the SHub 2 PROM's view, at the start of the registers. */
 #define TIO_IDENTITY_SHUB2      0x80000000ULL
 #define TIO_NODE_ID             0x90060e80ULL
+#define TIO_GC_SRC_CTRL         0x90060700ULL
+#define TIO_RTC                 0x901c0000ULL
 /* Scratch 2, where the L1 leaves the identity word. */
 #define TIO_SCRATCH2            0x901d0100ULL
 #define TIO_LOCK_RELEASE        0x901d0180ULL
@@ -157,6 +169,44 @@ static const uint32_t tio_words[] = {
     0xd0040528, 0xd0040538, 0xd0040540, 0xd0040550, 0xd0040560, 0xd0040570,
     0xd0040580, 0xd0040590, 0xd0040608, 0xd0040618, 0xd0040628, 0xd0040638,
     0xd0040640, 0xd0040650, 0xd0040660, 0xd0040670, 0xd0040680, 0xd0040690,
+};
+
+/*
+ * What both TIOs of a Prism read after a reset, before the PROM set them up,
+ * of the words that hold configuration or credits; the rest read 0 or differ.
+ */
+static const struct {
+    uint32_t base;
+    uint8_t count;
+    uint16_t step;
+    uint64_t value;
+} tio_resets[] = {
+    { 0x90050000, 1, 8, 0x6300000 },
+    { 0x90060000, 4, 0x80, ~0ULL },
+    { 0x90060480, 1, 8, 0xf06 },
+    { 0xb0000100, 1, 8, 0x1fff },
+    { 0xb0000108, 1, 8, 0xfffff },
+    { 0xb0002140, 1, 8, 0x7070f0f },
+    { 0xb0002150, 1, 8, 0xc0c0700 },
+    { 0xb0002190, 1, 8, 0x30f0f },
+    { 0xb0004110, 1, 8, 0xf000f00200000 },
+    { 0xb0006118, 1, 8, 0x7000700400000 },
+    { 0xb0008120, 1, 8, 0x802000030007 },
+    { 0xb0008880, 8, 8, ~0ULL },
+    { 0xb00088c0, 1, 8, 0xf06 },
+    { 0xb0009060, 1, 8, 0x880 },
+    { 0xb000a108, 1, 8, 0x20400088 },
+    { 0xb000a120, 1, 8, 0x8200088 },
+    { 0xb000b818, 2, 0x200, 4 },
+    { 0xb000bc18, 1, 8, 6 },
+    { 0xb000e108, 1, 8, 0xff },
+    { 0xb000e150, 3, 8, 0x8000800 },
+    { 0xb000e190, 1, 8, 0x88 },
+    { 0xd0000018, 2, 0x2000, 5 },
+    { 0xd0000020, 2, 0x2000, 0x7fc6ffd00 },
+    { 0xd0030200, 1, 8, 0xf0f3f0f0f3f0000 },
+    { 0xd0030210, 1, 8, 0x808081010100000 },
+    { 0xd00302b0, 3, 0x10, 0xc0c0c0c0c0c },
 };
 
 struct SGITIOState {
@@ -326,6 +376,42 @@ static TioRow tio_decode(hwaddr off, unsigned *index)
     return ROW_NONE;
 }
 
+static bool tio_match_any_shub(Object *port, unsigned index, void *opaque)
+{
+    return object_dynamic_cast(port, TYPE_SGI_SHUB) ||
+           object_dynamic_cast(port, TYPE_SGI_SHUB2);
+}
+
+/*
+ * After a reset both of a real Prism's TIOs hold one value, and once the PROM
+ * has run both count in step, though it selects the external clock for one and
+ * the network's for the other. So the counter follows the system clock, which
+ * any SHub reads, from the first count limit on; the internal clock is not
+ * modelled.
+ */
+static uint64_t tio_rtc(SGITIOState *s, uint64_t stored)
+{
+    unsigned slot;
+    uint64_t control;
+    Object *shub = NULL;
+
+    tio_decode(TIO_GC_SRC_CTRL, &slot);
+    control = s->store[slot];
+    if (!(control & TIO_GC_MAX_COUNT_MASK) ||
+        extract64(control, TIO_GC_SOURCE_SHIFT, 2) == TIO_GC_SOURCE_INTERNAL ||
+        !sgi_net_port_find(OBJECT(s), tio_match_any_shub, NULL, &shub, NULL)) {
+        return stored;
+    }
+    return object_dynamic_cast(shub, TYPE_SGI_SHUB2) ?
+           sgi_shub2_rtc_count(SGI_SHUB2(shub)) :
+           sgi_shub_rtc_count(SGI_SHUB(shub));
+}
+
+static uint64_t tio_identity(SGITIOState *s)
+{
+    return TIO_IDENTITY_BITS | (uint64_t)s->revision << TIO_REVISION_SHIFT;
+}
+
 static uint64_t *tio_row_word(SGITIOState *s, TioRow row, unsigned i)
 {
     switch (row) {
@@ -442,18 +528,13 @@ static MemTxResult tio_access(SGITIOState *s, hwaddr offset, uint64_t *value,
                               MEMTX_ERROR);
         }
         if (row == ROW_IDENTITY) {
-            *value = (uint64_t)TIO_PART << 12 |
-                     (uint64_t)s->revision << TIO_REVISION_SHIFT;
+            *value = tio_identity(s);
         } else if (row == ROW_LINK || row == ROW_FLOW) {
             Object *peer;
             unsigned peer_index;
             unsigned port = row == ROW_LINK ? i : extract64(offset,
                                                             TIO_PORT_SHIFT, 1);
 
-            if (row == ROW_FLOW) {
-                qemu_log_mask(LOG_UNIMP, "sgi-tio: the link credit words are "
-                              "an approximation\n");
-            }
             if (sgi_net_port_neighbor(OBJECT(s), port, &peer, &peer_index)) {
                 *value = row == ROW_LINK ? TIO_LINK_UP : TIO_FLOW_UP;
             } else {
@@ -465,7 +546,8 @@ static MemTxResult tio_access(SGITIOState *s, hwaddr offset, uint64_t *value,
         unsigned old = tio_nasid(s);
 
         if (write) {
-            s->node_id = in;
+            s->node_id = deposit64(in, 0, 32, tio_identity(s)) &
+                         ~BIT_ULL(TIO_NI_PORT_SHIFT);
             if (tio_nasid(s) != old) {
                 sgi_sn2_nasid_changed();
             }
@@ -538,16 +620,20 @@ static MemTxResult tio_access(SGITIOState *s, hwaddr offset, uint64_t *value,
             return tio_refuse(offset, size, write, in, "register is read-only",
                               MEMTX_ERROR);
         }
+        if (row == ROW_FPGA_CREDIT) {
+            *value = TIO_FPGA_CREDITS;
+            return MEMTX_OK;
+        }
         qemu_log_mask(LOG_UNIMP, "sgi-tio: read at 0x%" HWADDR_PRIx " answered "
-                      "0: no %s (approximation)\n", offset,
-                      row == ROW_FPGA_CREDIT ? "FPGA port" : "controller");
+                      "0: no controller (approximation)\n", offset);
         return MEMTX_OK;
     default:
         word = tio_row_word(s, row, i);
         if (write) {
             *word = in;
         } else {
-            *value = *word;
+            *value = (offset & (TIO_GLOBAL_BIT - 1)) == TIO_RTC ?
+                     tio_rtc(s, *word) : *word;
         }
         return MEMTX_OK;
     }
@@ -742,14 +828,22 @@ static SGINetPacketResult tio_net_receive(Object *port, unsigned index,
          * Where the SHub 2 PROM reads a chip's identity: the node word's
          * fields, with the arrival port in bit 56.
          */
-        packet->value = (uint64_t)TIO_PART << 12 |
-                        (uint64_t)s->revision << TIO_REVISION_SHIFT |
+        packet->value = tio_identity(s) |
                         (uint64_t)tio_nasid(s) << TIO_NASID_SHIFT |
-                        (uint64_t)index << 56;
+                        (uint64_t)index << TIO_NI_PORT_SHIFT;
         return SGI_NET_PACKET_OK;
     }
     if (tio_access(s, offset, &value, 8, write)) {
         return SGI_NET_PACKET_ERROR;
+    }
+    if (!write) {
+        unsigned slot;
+        TioRow row = tio_decode(packet->addr, &slot);
+
+        /* The PROM pairs up cable ends by the port its request came in on. */
+        if (row == ROW_IDENTITY || row == ROW_NODE_ID) {
+            value |= (uint64_t)index << TIO_NI_PORT_SHIFT;
+        }
     }
     packet->value = value;
     return SGI_NET_PACKET_OK;
@@ -862,25 +956,31 @@ static void tio_instance_init(Object *obj)
 static void tio_reset_hold(Object *obj, ResetType type)
 {
     SGITIOState *s = SGI_TIO(obj);
-    unsigned scratch2;
+    unsigned slot;
 
     s->lock = 0;
     memset(s->port_status, 0, sizeof(s->port_status));
-    /* The SHub twin's reset value; the TIO's has no source. */
     s->ni_reset_en[0] = s->ni_reset_en[1] = 1;
     memset(s->slot_target, 0, sizeof(s->slot_target));
     memset(s->slot_in_use, 0, sizeof(s->slot_in_use));
     memset(s->itte, 0, sizeof(s->itte));
     memset(s->store, 0, sizeof(s->store));
-    tio_decode(TIO_SCRATCH2, &scratch2);
-    s->store[scratch2] = s->scratch2_reset;
+    for (unsigned i = 0; i < ARRAY_SIZE(tio_resets); i++) {
+        for (unsigned n = 0; n < tio_resets[i].count; n++) {
+            g_assert(tio_decode(tio_resets[i].base + n * tio_resets[i].step,
+                                &slot) == ROW_STORE);
+            s->store[slot] = tio_resets[i].value;
+        }
+    }
+    tio_decode(TIO_SCRATCH2, &slot);
+    s->store[slot] = s->scratch2_reset;
     s->l1_rx_len = 0;
     s->l1_rx_word = 0;
     s->l1_rx_full = false;
     if (qemu_chr_fe_backend_connected(&s->l1_chr)) {
         qemu_chr_fe_accept_input(&s->l1_chr);
     }
-    s->node_id = (uint64_t)s->revision << TIO_REVISION_SHIFT;
+    s->node_id = TIO_NODE_ID_RESET | tio_identity(s);
     sgi_sn2_nasid_changed();
 }
 

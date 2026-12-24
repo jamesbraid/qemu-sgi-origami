@@ -569,6 +569,11 @@ static uint64_t shub_rtc_count(SGIShubState *s)
     return (s->rtc_base_count + ns / shub_rtc_period_ns(s)) & SHUB_RTC_MASK;
 }
 
+uint64_t sgi_shub_rtc_count(SGIShubState *s)
+{
+    return shub_rtc_count(s);
+}
+
 /* A processor's slice: its id's low bit picks the pair, its eid the member. */
 static unsigned shub_slice_of(CPUState *cs)
 {
