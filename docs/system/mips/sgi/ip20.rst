@@ -297,24 +297,49 @@ notes, chips ``c9614ee1`` ``platforms/ip20/README.md``).
 The loop is a branch to itself with the counter's decrement in the delay slot.
 On the R4000 a pass takes four pipeline cycles, the branch, the delay slot and
 the two instructions a taken branch kills (*established*,
-:src:`007-2489-001 3.3 and 3.6`), so 513 passes at 100 MHz take 20.5 microseconds, the
-board's 20 ticks. A host core runs a pass in one or two nanoseconds, and the
-loop then took 3 ticks (measured on the model). The PROM keeps
+:src:`007-2489-001 3.3 and 3.6`), so 513 passes from the cache at 100 MHz take
+20.5 microseconds, the board's 20 ticks. A host core runs a pass in one or two
+nanoseconds, and the loop then took 3 ticks (measured on the model). The PROM keeps
 ``ticks * 200 / 1024`` as its delay constant and divides by it, so fewer than
 6 ticks made it 0 and the PROM stopped with "PANIC: Unexpected exception" at
 the ``break`` at ``0xbfc0aaac`` that guards the division
 (*software expectation*). The IRIX 5.3 and 6.2 kernels hold the same test
 (*software expectation*).
 
-The model therefore paces such a loop: a conditional branch to itself
-completes no pass before the virtual clock has reached the cycles the passes
-take (the processor's ``self-loop-cycles`` property, 4 on this board). The
-processor returns to its main loop while it waits, so interrupts are taken, and
-a host stall is made up, so the loop as a whole keeps the board's time. The
-stock PROMs 4.0.5D and 4.0.5G then print 50 MHz, or less where the host
-stalled during the loop (40 MHz in one of ten starts on a loaded host, measured
-on the model). Every other instruction still runs at the host's speed, and the
-slower fetches of code that runs uncached are not modelled (*approximation*).
+Only the speed the PROM prints comes from cached code: the PROM copies the routine
+to RAM and calls it through the cached segment (``0xbfc2b87c``). For the delay
+constant it calls the routine in place (``0xbfc0a988``), uncached (*software
+expectation*, :src:`ip20-prom-4.0.5`). The board's uncached fetches are slower and
+are not modelled, so there the model's count is a lower bound (*approximation*).
+The delay routine at ``0xbfc2cb28`` runs the same kind of loop uncached, so a delay
+still lasts the time asked for.
+
+The model therefore paces such a loop: a ``BGTZ``, ``BGEZ`` or ``BNE`` to its own
+address completes no pass before the virtual clock has reached the cycles the
+passes take (the processor's ``self-loop-cycles`` property, 4 on this board). The
+delay loops of the PROM and IRIX use these three; no other branch is paced. The
+processor returns to its main loop while it waits, so interrupts are taken. Passes
+that a host stall held up run when it ends, so the loop as a whole keeps the
+board's time. An interrupt or exception drops the passes still due, and the loop
+then takes that much longer. The stock PROMs 4.0.5D and 4.0.5G then print 50 MHz,
+or less where the host stalled during the loop (40 MHz in one of ten starts on a
+loaded host, measured
+on the model). Every other instruction still runs at the host's speed
+(*approximation*).
+
+A host stall in the middle of the PROM's own measurement does not go away. The
+PROM measures its delay constant twice at start-up, keeps the second and repeats
+a measurement only above 10000 ticks, and it runs ``microseconds * 100 /
+constant`` passes for a delay (*software expectation*, :src:`ip20-prom-4.0.5`
+address ``0xbfc2cac0``). Ticks added by a stall make the constant too large, so
+every later delay of the PROM is too short until the next reset: a stall of 5
+milliseconds makes them about 250 times shorter. IRIX still starts: with such a
+stall forced into every measurement, 5.3 and 6.2 on this board and 5.3 on the
+R3000 board each reached a login in one try (measured on the model).
+
+On a busy host the guest's clock can fall behind: in 10 minutes IRIX 6.2 lost
+about 1% of the wall clock on this board and IRIX 5.3 lost none (measured on the
+model).
 
 With ``-icount`` nothing is paced, since every instruction already has a
 time. Measured on PROM 4.0.5D, the loop takes 17 ticks at 2^4 ns an

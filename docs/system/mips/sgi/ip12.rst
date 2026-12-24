@@ -321,9 +321,10 @@ model's own behaviour, not a hardware fact):
   software, run diagnostics, recover the system and enter the Command Monitor.
   Option 5 gives the ``>>`` prompt. ``hinv`` there lists 32 Mbytes of memory,
   32 Kbytes of instruction and data cache, "System option: Audio processor,
-  revision 3" and "IP12 30 MHz, with FPU"; ``version`` prints "PROM Monitor SGI
-  Version 4.0.1 Rev C LG1/GR2, Jul 9, 1992". The 30 MHz derives from the model's
-  counting (:ref:`sgi-ip12-clock`) and is not the part's speed. The audio line
+  revision 3" and "IP12 33 MHz, with FPU"; ``version`` prints "PROM Monitor SGI
+  Version 4.0.1 Rev C LG1/GR2, Jul 9, 1992". The PROM works out the speed by
+  timing a loop, so a host that stalls during the loop makes it print less
+  (:ref:`sgi-ip12-clock`). The audio line
   comes from the PROM's own DSP program running on the audio block, which reads
   the gate array's revision and leaves it in the DSP memory; the revision is 10
   with ``aud1=on`` (:ref:`sgi-ip12-audio`).
@@ -438,10 +439,10 @@ unit 1, the CD at unit 4 with 512-byte blocks (:ref:`sgi-ip12-firmware`) and
   31431 KB in ``/usr``, installs to "Installations and removals were
   successful". The restart boots the installed disk by itself and reaches a
   ``login:`` on the serial line, where ``root`` logs in with no password.
-- ``hinv`` lists a 30 MHz IP12 processor, an R2000A/R3000 revision 3.0 with an
+- ``hinv`` lists a 33 MHz IP12 processor, or less where the host stalled while
+  the PROM timed it (:ref:`sgi-ip12-clock`), an R2000A/R3000 revision 3.0 with an
   R2010A/R3010 revision 4.0, 32 Kbytes of data and instruction cache, 32 Mbytes
-  of memory, a WD33C93A and a disk on unit 1. The 30 MHz comes from the
-  model's counting (:ref:`sgi-ip12-clock`).
+  of memory, a WD33C93A and a disk on unit 1.
 - No illegal instruction, panic or core dump appears in either boot or in a
   light session of ``cp``, ``cmp``, ``sort``, ``tar`` and ``find``.
 - The boot prints "missing" lines for the optional ``xpi0`` and ``gtr0``
@@ -452,9 +453,8 @@ unit 1, the CD at unit 4 with 512-byte blocks (:ref:`sgi-ip12-firmware`) and
 
 Not exercised: a graphics console, the installer's default selection of about
 237 MB, networking (the minimal selection leaves out the TCP/IP subsystem, and
-the interface was refused) and the audio loader: IRIX has not been run with the
-DSP core, so whether its audio loader and the microcode it loads run there is
-*unknown*. No qtest or functional test covers the install, and its console
+the interface was refused). IRIX's audio was tried on another installation, with
+an Entry board (:ref:`sgi-ip12-audio`). No qtest or functional test covers the install, and its console
 transcripts are not part of this tree.
 
 .. _sgi-ip12-audio:
@@ -512,8 +512,10 @@ or 10 is *unknown*, and the model picks 3, the revision more of the counted
 snippets print). The core runs at once, as the board has no switch for it, and
 the HPC1 gives IRIX no stand-in reply (:ref:`sgi-hpc1-dsp-side`). The audio
 back end is the ``audiodev`` property of the ``sgi-hal1`` device, as on the
-R4000 board; whether IRIX on this board plays sound through it is *unknown*,
-since IRIX has not been run here with the core (:ref:`sgi-ip12-irix`).
+R4000 board. IRIX 5.3 loads its own DSP program into the core and plays sound: a
+10-second 44.1 kHz stereo clip came out of the back end with every sample in 8 of
+8 plays, at the right rate. Two of them paused, for 0.4 and 1.6 seconds, on a
+loaded host, and no samples were lost (measured on the model).
 
 Still *unknown*: whether a pre-1.5 HPC1 differs in its DSP block, since no
 assembly with one was found; and whether a board with no audio part reads bit 7
@@ -537,13 +539,29 @@ Random register. A count above 10000 restarts the measurement with no bound
 *software expectation* from the R4000 board's PROM (:ref:`sgi-ip20-clock`); the
 count on a real board is *unknown*.
 
-The loop is a branch to itself, and the model paces it as the R4000 board does
-(:ref:`sgi-ip20-clock`), at two cycles a pass, the R3000A's branch and its
-delay slot (``self-loop-cycles`` is 2). Unpaced, the loop took too few ticks
-and the PROM stopped at the ``break 7`` (measured on the model). The code runs
-uncached, and the board's slower fetches are not modelled, so the model's count
-is a lower bound (*approximation*). The PROM prints 20 to 33 MHz from start to
-start on a loaded host (measured on the model).
+The loop is a ``BGTZ`` to itself, and the model paces it as the R4000 board does
+(:ref:`sgi-ip20-clock`), at two cycles a pass (``self-loop-cycles`` is 2). The
+part starts an instruction every clock while it hits the cache, and a taken
+branch loses none beyond its delay slot (*established*,
+:src:`idt-r30xx-software-reference-1.0 pages 1-2 and 1-7`), so the branch and its
+delay slot take two. Unpaced, the loop took too few ticks and the PROM stopped at
+the ``break 7`` (measured on the model).
+
+This loop runs from the PROM uncached, at ``0xbfc2c59c``. The board's slower
+fetches are not modelled, so the model's count is a lower bound
+(*approximation*); the delay routine runs the same kind of loop, so a delay still
+lasts the time asked for. The loop that gives the speed the PROM prints is
+another one, which the PROM copies to RAM and calls through the cached segment
+(``0xbfc11f3c``, *software expectation*). It prints 20 to 33 MHz from start to
+start on a loaded host (measured on the model). A host stall while the PROM
+measures the constant shortens its later delays, as on the R4000 board. An early
+loop, a ``BLTZ`` at ``0xbfc002dc``, is not paced and runs at the host's speed.
+
+IRIX's clock falls behind on a busy host. The DSP core runs on QEMU's main thread
+with the main lock held, and IRIX's own DSP program keeps it at 70 to 90% of a
+host core. When the processor waits too long for that lock it misses clock
+ticks: a 60-second ``sleep`` took 60 to 62 seconds of real time in one set of
+runs and 64 to 95 on a more heavily loaded host (measured on the model).
 
 With each instruction worth 32 ns, ``-icount shift=5``, the
 model's constant is 6 (read from ``0x3809d4`` after the test) and the PROM
