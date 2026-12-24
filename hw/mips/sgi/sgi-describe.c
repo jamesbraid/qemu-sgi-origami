@@ -960,6 +960,41 @@ static SGIModelBoardSlot *describe_xio_slot(const char *label)
     return slot;
 }
 
+/* An I-brick's free card slots: slot N of a bus is PCI device N there. */
+static void describe_ibrick_slots(Describe *d, const SGIModelIoBoard *io7,
+                                  SGIModelBoardSlotList ***tail)
+{
+    static const struct {
+        char head;
+        unsigned int bus, slot;
+    } slots[] = { { 'f', 1, 1 }, { 'f', 1, 2 }, { 'f', 1, 3 },
+                  { 'e', 2, 1 }, { 'e', 2, 2 } };
+    const SGIModelModule *module = describe_module(d, io7->module_index);
+
+    /* The brick's own Fibre Channel card is in the first. */
+    for (unsigned int i = io7->fibre_channel; i < ARRAY_SIZE(slots); i++) {
+        SGIModelBoardSlot *slot = g_new0(SGIModelBoardSlot, 1);
+        SGIModelBoardProductList **products = &slot->products;
+        SGIModelGraphicsPropertyList **place = &slot->placement;
+        g_autofree char *bus = g_strdup_printf("%s-head-%c.0", module->id,
+                                               slots[i].head);
+        g_autofree char *addr = g_strdup_printf("%u", slots[i].slot);
+
+        slot->name = g_strdup_printf("m%u-pci%u-%u", io7->module_index,
+                                     slots[i].bus, slots[i].slot);
+        slot->description = g_strdup_printf("PCI bus %u slot %u of an I-brick",
+                                            slots[i].bus, slots[i].slot);
+        slot->at = g_strdup(module->at);
+        slot->has_placement = true;
+        describe_setting(&place, "bus", bus);
+        describe_setting(&place, "addr", addr);
+        QAPI_LIST_APPEND(products, describe_product(
+            "fibre-channel", "a QLogic ISP2200 Fibre Channel adapter",
+            "qlogic-isp2200", NULL, NULL));
+        QAPI_LIST_APPEND(*tail, slot);
+    }
+}
+
 static void describe_board_slots(Describe *d)
 {
     SGIModelBoardSlotList **tail = &d->parts->board_slots;
@@ -989,6 +1024,11 @@ static void describe_board_slots(Describe *d)
 
         slot->at = describe_at(d, module);
         QAPI_LIST_APPEND(tail, slot);
+    }
+    for (const SGIModelIoBoardList *e = d->t->io_boards; e; e = e->next) {
+        if (e->value->preset == SGI_MODEL_IO_BOARD_PRESET_IO7) {
+            describe_ibrick_slots(d, e->value, &tail);
+        }
     }
     d->parts->has_board_slots = d->parts->board_slots;
 }

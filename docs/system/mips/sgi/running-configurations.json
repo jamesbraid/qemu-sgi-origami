@@ -5064,6 +5064,52 @@
    "usb-input": true
   },
   "origin3200": {
+   "board-slots": [
+    {
+     "at": "001i14", "description": "PCI bus 1 slot 2 of an I-brick", "name": "m2-pci1-2",
+     "placement": [{"name": "bus", "value": "ibrick-brick-head-f.0"}, {"name": "addr", "value": "2"}],
+     "products": [
+      {
+       "description": "a QLogic ISP2200 Fibre Channel adapter", "device": "qlogic-isp2200", "kind": "device",
+       "product": "fibre-channel",
+       "properties": []
+      }
+     ]
+    },
+    {
+     "at": "001i14", "description": "PCI bus 1 slot 3 of an I-brick", "name": "m2-pci1-3",
+     "placement": [{"name": "bus", "value": "ibrick-brick-head-f.0"}, {"name": "addr", "value": "3"}],
+     "products": [
+      {
+       "description": "a QLogic ISP2200 Fibre Channel adapter", "device": "qlogic-isp2200", "kind": "device",
+       "product": "fibre-channel",
+       "properties": []
+      }
+     ]
+    },
+    {
+     "at": "001i14", "description": "PCI bus 2 slot 1 of an I-brick", "name": "m2-pci2-1",
+     "placement": [{"name": "bus", "value": "ibrick-brick-head-e.0"}, {"name": "addr", "value": "1"}],
+     "products": [
+      {
+       "description": "a QLogic ISP2200 Fibre Channel adapter", "device": "qlogic-isp2200", "kind": "device",
+       "product": "fibre-channel",
+       "properties": []
+      }
+     ]
+    },
+    {
+     "at": "001i14", "description": "PCI bus 2 slot 2 of an I-brick", "name": "m2-pci2-2",
+     "placement": [{"name": "bus", "value": "ibrick-brick-head-e.0"}, {"name": "addr", "value": "2"}],
+     "products": [
+      {
+       "description": "a QLogic ISP2200 Fibre Channel adapter", "device": "qlogic-isp2200", "kind": "device",
+       "product": "fibre-channel",
+       "properties": []
+      }
+     ]
+    }
+   ],
    "cables": [{"ends": ["001c04/link", "001c07/link"]}, {"ends": ["001c04/xio", "001i14/a"]}],
    "firmware": [{"kind": "ip35-prom", "name": "boot-prom", "required": true, "size": 1476264}],
    "memory-per-node-mib": 4096,
@@ -5190,6 +5236,52 @@
    "usb-input": true
   },
   "origin3400": {
+   "board-slots": [
+    {
+     "at": "001i16", "description": "PCI bus 1 slot 2 of an I-brick", "name": "m4-pci1-2",
+     "placement": [{"name": "bus", "value": "ibrick-brick-head-f.0"}, {"name": "addr", "value": "2"}],
+     "products": [
+      {
+       "description": "a QLogic ISP2200 Fibre Channel adapter", "device": "qlogic-isp2200", "kind": "device",
+       "product": "fibre-channel",
+       "properties": []
+      }
+     ]
+    },
+    {
+     "at": "001i16", "description": "PCI bus 1 slot 3 of an I-brick", "name": "m4-pci1-3",
+     "placement": [{"name": "bus", "value": "ibrick-brick-head-f.0"}, {"name": "addr", "value": "3"}],
+     "products": [
+      {
+       "description": "a QLogic ISP2200 Fibre Channel adapter", "device": "qlogic-isp2200", "kind": "device",
+       "product": "fibre-channel",
+       "properties": []
+      }
+     ]
+    },
+    {
+     "at": "001i16", "description": "PCI bus 2 slot 1 of an I-brick", "name": "m4-pci2-1",
+     "placement": [{"name": "bus", "value": "ibrick-brick-head-e.0"}, {"name": "addr", "value": "1"}],
+     "products": [
+      {
+       "description": "a QLogic ISP2200 Fibre Channel adapter", "device": "qlogic-isp2200", "kind": "device",
+       "product": "fibre-channel",
+       "properties": []
+      }
+     ]
+    },
+    {
+     "at": "001i16", "description": "PCI bus 2 slot 2 of an I-brick", "name": "m4-pci2-2",
+     "placement": [{"name": "bus", "value": "ibrick-brick-head-e.0"}, {"name": "addr", "value": "2"}],
+     "products": [
+      {
+       "description": "a QLogic ISP2200 Fibre Channel adapter", "device": "qlogic-isp2200", "kind": "device",
+       "product": "fibre-channel",
+       "properties": []
+      }
+     ]
+    }
+   ],
    "cables": [
     {"ends": ["001c04/link", "001r20/2"]},
     {"ends": ["001c07/link", "001r20/3"]},
@@ -5276,6 +5368,52 @@
    "usb-input": true
   },
   "origin3800": {
+   "board-slots": [
+    {
+     "at": "001i04", "description": "PCI bus 1 slot 2 of an I-brick", "name": "m8-pci1-2",
+     "placement": [{"name": "bus", "value": "ibrick-brick-head-f.0"}, {"name": "addr", "value": "2"}],
+     "products": [
+      {
+       "description": "a QLogic ISP2200 Fibre Channel adapter", "device": "qlogic-isp2200", "kind": "device",
+       "product": "fibre-channel",
+       "properties": []
+      }
+     ]
+    },
+    {
+     "at": "001i04", "description": "PCI bus 1 slot 3 of an I-brick", "name": "m8-pci1-3",
+     "placement": [{"name": "bus", "value": "ibrick-brick-head-f.0"}, {"name": "addr", "value": "3"}],
+     "products": [
+      {
+       "description": "a QLogic ISP2200 Fibre Channel adapter", "device": "qlogic-isp2200", "kind": "device",
+       "product": "fibre-channel",
+       "properties": []
+      }
+     ]
+    },
+    {
+     "at": "001i04", "description": "PCI bus 2 slot 1 of an I-brick", "name": "m8-pci2-1",
+     "placement": [{"name": "bus", "value": "ibrick-brick-head-e.0"}, {"name": "addr", "value": "1"}],
+     "products": [
+      {
+       "description": "a QLogic ISP2200 Fibre Channel adapter", "device": "qlogic-isp2200", "kind": "device",
+       "product": "fibre-channel",
+       "properties": []
+      }
+     ]
+    },
+    {
+     "at": "001i04", "description": "PCI bus 2 slot 2 of an I-brick", "name": "m8-pci2-2",
+     "placement": [{"name": "bus", "value": "ibrick-brick-head-e.0"}, {"name": "addr", "value": "2"}],
+     "products": [
+      {
+       "description": "a QLogic ISP2200 Fibre Channel adapter", "device": "qlogic-isp2200", "kind": "device",
+       "product": "fibre-channel",
+       "properties": []
+      }
+     ]
+    }
+   ],
    "cables": [
     {"ends": ["001r19/1", "001r27/1"]},
     {"ends": ["001r19/6", "001r27/6"]},
@@ -5397,6 +5535,52 @@
    "usb-input": true
   },
   "origin3900": {
+   "board-slots": [
+    {
+     "at": "001i16", "description": "PCI bus 1 slot 2 of an I-brick", "name": "m1-pci1-2",
+     "placement": [{"name": "bus", "value": "ibrick-brick-head-f.0"}, {"name": "addr", "value": "2"}],
+     "products": [
+      {
+       "description": "a QLogic ISP2200 Fibre Channel adapter", "device": "qlogic-isp2200", "kind": "device",
+       "product": "fibre-channel",
+       "properties": []
+      }
+     ]
+    },
+    {
+     "at": "001i16", "description": "PCI bus 1 slot 3 of an I-brick", "name": "m1-pci1-3",
+     "placement": [{"name": "bus", "value": "ibrick-brick-head-f.0"}, {"name": "addr", "value": "3"}],
+     "products": [
+      {
+       "description": "a QLogic ISP2200 Fibre Channel adapter", "device": "qlogic-isp2200", "kind": "device",
+       "product": "fibre-channel",
+       "properties": []
+      }
+     ]
+    },
+    {
+     "at": "001i16", "description": "PCI bus 2 slot 1 of an I-brick", "name": "m1-pci2-1",
+     "placement": [{"name": "bus", "value": "ibrick-brick-head-e.0"}, {"name": "addr", "value": "1"}],
+     "products": [
+      {
+       "description": "a QLogic ISP2200 Fibre Channel adapter", "device": "qlogic-isp2200", "kind": "device",
+       "product": "fibre-channel",
+       "properties": []
+      }
+     ]
+    },
+    {
+     "at": "001i16", "description": "PCI bus 2 slot 2 of an I-brick", "name": "m1-pci2-2",
+     "placement": [{"name": "bus", "value": "ibrick-brick-head-e.0"}, {"name": "addr", "value": "2"}],
+     "products": [
+      {
+       "description": "a QLogic ISP2200 Fibre Channel adapter", "device": "qlogic-isp2200", "kind": "device",
+       "product": "fibre-channel",
+       "properties": []
+      }
+     ]
+    }
+   ],
    "cables": [{"ends": ["001c07/xio0", "001i16/a"]}],
    "firmware": [{"kind": "ip35-prom", "name": "boot-prom", "required": true, "size": 1476264}],
    "memory-per-node-mib": 2048,
@@ -5449,6 +5633,52 @@
    "usb-input": true
   },
   "onyx3000": {
+   "board-slots": [
+    {
+     "at": "001i14", "description": "PCI bus 1 slot 2 of an I-brick", "name": "m2-pci1-2",
+     "placement": [{"name": "bus", "value": "ibrick-brick-head-f.0"}, {"name": "addr", "value": "2"}],
+     "products": [
+      {
+       "description": "a QLogic ISP2200 Fibre Channel adapter", "device": "qlogic-isp2200", "kind": "device",
+       "product": "fibre-channel",
+       "properties": []
+      }
+     ]
+    },
+    {
+     "at": "001i14", "description": "PCI bus 1 slot 3 of an I-brick", "name": "m2-pci1-3",
+     "placement": [{"name": "bus", "value": "ibrick-brick-head-f.0"}, {"name": "addr", "value": "3"}],
+     "products": [
+      {
+       "description": "a QLogic ISP2200 Fibre Channel adapter", "device": "qlogic-isp2200", "kind": "device",
+       "product": "fibre-channel",
+       "properties": []
+      }
+     ]
+    },
+    {
+     "at": "001i14", "description": "PCI bus 2 slot 1 of an I-brick", "name": "m2-pci2-1",
+     "placement": [{"name": "bus", "value": "ibrick-brick-head-e.0"}, {"name": "addr", "value": "1"}],
+     "products": [
+      {
+       "description": "a QLogic ISP2200 Fibre Channel adapter", "device": "qlogic-isp2200", "kind": "device",
+       "product": "fibre-channel",
+       "properties": []
+      }
+     ]
+    },
+    {
+     "at": "001i14", "description": "PCI bus 2 slot 2 of an I-brick", "name": "m2-pci2-2",
+     "placement": [{"name": "bus", "value": "ibrick-brick-head-e.0"}, {"name": "addr", "value": "2"}],
+     "products": [
+      {
+       "description": "a QLogic ISP2200 Fibre Channel adapter", "device": "qlogic-isp2200", "kind": "device",
+       "product": "fibre-channel",
+       "properties": []
+      }
+     ]
+    }
+   ],
    "cables": [
     {"ends": ["001c04/link", "001c07/link"]},
     {"ends": ["001c04/xio", "001i14/a"]},
@@ -5607,6 +5837,52 @@
    "usb-input": true
   },
   "onyx3400": {
+   "board-slots": [
+    {
+     "at": "001i16", "description": "PCI bus 1 slot 2 of an I-brick", "name": "m4-pci1-2",
+     "placement": [{"name": "bus", "value": "ibrick-brick-head-f.0"}, {"name": "addr", "value": "2"}],
+     "products": [
+      {
+       "description": "a QLogic ISP2200 Fibre Channel adapter", "device": "qlogic-isp2200", "kind": "device",
+       "product": "fibre-channel",
+       "properties": []
+      }
+     ]
+    },
+    {
+     "at": "001i16", "description": "PCI bus 1 slot 3 of an I-brick", "name": "m4-pci1-3",
+     "placement": [{"name": "bus", "value": "ibrick-brick-head-f.0"}, {"name": "addr", "value": "3"}],
+     "products": [
+      {
+       "description": "a QLogic ISP2200 Fibre Channel adapter", "device": "qlogic-isp2200", "kind": "device",
+       "product": "fibre-channel",
+       "properties": []
+      }
+     ]
+    },
+    {
+     "at": "001i16", "description": "PCI bus 2 slot 1 of an I-brick", "name": "m4-pci2-1",
+     "placement": [{"name": "bus", "value": "ibrick-brick-head-e.0"}, {"name": "addr", "value": "1"}],
+     "products": [
+      {
+       "description": "a QLogic ISP2200 Fibre Channel adapter", "device": "qlogic-isp2200", "kind": "device",
+       "product": "fibre-channel",
+       "properties": []
+      }
+     ]
+    },
+    {
+     "at": "001i16", "description": "PCI bus 2 slot 2 of an I-brick", "name": "m4-pci2-2",
+     "placement": [{"name": "bus", "value": "ibrick-brick-head-e.0"}, {"name": "addr", "value": "2"}],
+     "products": [
+      {
+       "description": "a QLogic ISP2200 Fibre Channel adapter", "device": "qlogic-isp2200", "kind": "device",
+       "product": "fibre-channel",
+       "properties": []
+      }
+     ]
+    }
+   ],
    "cables": [
     {"ends": ["001c04/link", "001r19/2"]},
     {"ends": ["001c07/link", "001r19/3"]},
