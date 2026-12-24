@@ -722,6 +722,9 @@ typedef struct SGIRad1AudioChannel {
     int64_t start_ns;
     uint64_t frames;
     uint64_t pushed;            /* frames handed to the voice, ever */
+    /* The ring as last read, only while ring_stale is traced; not migrated. */
+    uint8_t *seen;
+    uint32_t seen_len;
     /* Output bytes the voice has not yet taken, oldest first. */
     uint8_t out_q[SGI_RAD1_AUDIO_OUT_Q_BYTES];
     uint32_t out_q_len;

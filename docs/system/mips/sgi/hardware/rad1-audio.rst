@@ -763,7 +763,11 @@ channel again before the tail has played. Frames lost to a full queue emit
 the ``sgi_rad1_audio_dropped`` trace event; the other three drops emit
 ``sgi_rad1_audio_discard`` with the channel, the number of frames lost and
 the reason (``restart``, ``reset`` or ``migration``). Neither is emitted when
-no frames are lost. The ``output-lead-ns`` property (default 40 ms, 0 to
+no frames are lost. With ``sgi_rad1_audio_ring_stale`` enabled, each output
+read reports how many of its non-silent frames equal what the ring held at the
+same place one lap earlier, which is what a read ahead of the guest's refill
+returns; the event is for diagnosis and changes no behaviour. The
+``output-lead-ns`` property (default 40 ms, 0 to
 disable) queues that much silence when an output channel starts, bounded by
 the voice's buffer (a 1024-frame voice holds about 23 ms at 44.1 kHz), so
 the host has sound to play while a late timer catches up. The sound then
