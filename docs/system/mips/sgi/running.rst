@@ -23,9 +23,7 @@ QEMU ships no SGI firmware and no guest software. A machine needs:
   Onyx2 optionally take the BaseIO I/O PROM image too;
 - for a guest, a disk image on the machine's SCSI bus or a network boot
   from the PROM. The commands below use ``disk.img`` for a raw image
-  whose guest the reader installed;
-- for the O2 only, the flash protection states and password-clear input
-  it requires (:doc:`ip32`).
+  whose guest the reader installed.
 
 File names in the commands (``ip27prom.img``, ``ip30prom.bin`` and so on)
 are placeholders for the reader's own copies. They are the names the
@@ -35,7 +33,7 @@ Two ways to start
 -----------------
 
 ``-bios`` takes the PROM image directly and gives the machine blank
-flash, NVRAM and clock. It is the shortest command, and the Origin 200,
+flash, NVRAM and clock. It is the shortest command, and the O2, Origin 200,
 Origin 2000 and Onyx2 start this way. Nothing the PROM writes survives
 QEMU exiting.
 

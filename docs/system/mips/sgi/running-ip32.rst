@@ -39,14 +39,10 @@ Inputs and devices
 
 .. sgi-run:: inputs o2plus
 
-The machine refuses to start without every one of its explicit inputs
-and names the one that is missing:
-
-- ``rom-image`` is the 512 KiB PROM image, with ``rom-size``,
-  ``rom-offset`` and ``rom-pad-byte`` stating how it sits in the flash
-  window and the three ``rom-at29c040a-`` properties stating the flash
-  part's protection and block-lock state;
-- ``password-clear-input`` is ``0`` or ``1``.
+The machine needs a boot PROM, the 512 KiB image, from ``-bios``,
+``rom-image`` or a bound ``node0-flash`` store. The flash part's protection
+and lock states and the password-clear input have defaults
+(:ref:`sgi-ip32-firmware`).
 
 The identity chip is built from ``emu-id``, ``serial``, ``hostid`` and
 ``mac`` (:ref:`sgi-ip32-system-serial`), so it needs no input of its own.
@@ -58,10 +54,7 @@ Start the PROM
 With the PROM image ``ip32prom.bin`` and a SCSI disk on the first
 onboard controller, ``aic0.0``::
 
-    qemu-system-mips64 -M o2,rom-image=ip32prom.bin,rom-size=524288,\
-    rom-offset=0,rom-pad-byte=255,rom-at29c040a-protection=disabled,\
-    rom-at29c040a-lower-lock=unlocked,rom-at29c040a-upper-lock=unlocked,\
-    emu-id=42,password-clear-input=0 \
+    qemu-system-mips64 -M o2,emu-id=42 -bios ip32prom.bin \
         -m 1G -drive if=none,id=d0,file=disk.img,format=raw \
         -device scsi-hd,bus=aic0.0,scsi-id=1,drive=d0 \
         -display none -serial stdio -monitor none

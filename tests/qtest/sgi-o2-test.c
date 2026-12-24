@@ -3831,7 +3831,7 @@ static void test_configuration(void)
     assert_o2_rejected("-cpu", "R12000", "but -cpu names R12000");
     assert_o2_rejected("-smp", "2", "max CPUs");
     assert_o2_rejected("-kernel", "unused", "o2 does not support -kernel");
-    assert_o2_rejected("-bios", "unused", "o2 does not support -bios");
+    assert_o2_rejected("-bios", "unused", "does not support -bios");
     assert_qtest_launch_rejected(usb, "o2 does not support USB devices");
     assert_qtest_launch_rejected(pci, "slot 1 function 0 not available");
     assert_qtest_launch_rejected(second_serial,
@@ -10262,6 +10262,48 @@ static void test_product_serial_backends(void)
     o2_product_cleanup(&t);
 }
 
+/* -bios, rom-image alone and a bound flash alone each start the product. */
+static void test_product_prom_sources(void)
+{
+    O2ProductTest t = { 0 };
+    g_autofree char *array = NULL;
+    g_autofree char *state = NULL;
+    g_autofree char *rom = NULL;
+    char blank[512] = { 0 };
+    gsize length;
+
+    o2_product_prepare(&t);
+    array = g_build_filename(t.dir, "array", NULL);
+    state = g_build_filename(t.dir, "state", NULL);
+    g_assert_true(g_file_get_contents(t.rom, &rom, &length, NULL));
+    g_assert_true(g_file_set_contents(array, rom, length, NULL));
+    g_assert_true(g_file_set_contents(state, blank, sizeof(blank), NULL));
+    {
+        g_autofree char *bound = g_strdup_printf(
+            "-M o2,node0-flash=array,node0-flash-state=state "
+            "-drive if=none,id=array,file=%s,format=raw "
+            "-drive if=none,id=state,file=%s,format=raw", array, state);
+        g_autofree char *bios = g_strdup_printf("-M o2 -bios %s", t.rom);
+        g_autofree char *image = g_strdup_printf("-M o2plus,rom-image=%s",
+                                                 t.rom);
+        const char *const sources[] = { bios, image, bound };
+
+        for (unsigned i = 0; i < ARRAY_SIZE(sources); i++) {
+            QTestState *qts = qtest_initf("%s -nodefaults -S", sources[i]);
+
+            g_assert_cmphex(qtest_readb(qts, 0x1fc00000), ==, 0x5a);
+            g_assert_cmphex(qtest_readb(qts, 0x1fc00000 + 512 * KiB - 1), ==,
+                            0xa5);
+            qtest_quit(qts);
+        }
+    }
+    assert_o2_banked_rejected("o2,node0-flash=array", "1G", "-bios", t.rom,
+                              "no unbound boot flash to fill");
+    g_assert_cmpint(g_unlink(array), ==, 0);
+    g_assert_cmpint(g_unlink(state), ==, 0);
+    o2_product_cleanup(&t);
+}
+
 static void test_product_configuration(void)
 {
     static const char *const diagnostic[] = {
@@ -10273,8 +10315,9 @@ static void test_product_configuration(void)
     QTestState *qts;
     g_autoptr(QDict) add = NULL;
 
-    assert_o2_banked_rejected("o2", "1G", NULL, NULL,
-                              "requires explicit ROM and password-clear");
+    assert_o2_banked_rejected("o2", "1G", NULL, NULL, "no boot PROM");
+    assert_o2_banked_rejected(t->machine, "1G", "-bios", t->rom,
+                              "both name the boot PROM");
     assert_o2_banked_rejected(t->machine, "192M", NULL, NULL,
                               "o2 RAM must be");
     assert_o2_banked_rejected(t->machine, "1G", "-cpu", "R12000",
@@ -10914,6 +10957,7 @@ int main(int argc, char **argv)
     add_case("o2/product-scsi-refusals", test_product_scsi_refusals);
     add_case("o2/product-scsi-unplug", test_product_scsi_unplug);
     add_case("o2/product-configuration", test_product_configuration);
+    add_case("o2/product-prom-sources", test_product_prom_sources);
     add_case("o2/product-system-serial", test_product_system_serial);
     add_case("o2/product-serial-no-hostid", test_product_serial_no_hostid);
     add_case("o2/product-serial-refused", test_product_serial_refused);

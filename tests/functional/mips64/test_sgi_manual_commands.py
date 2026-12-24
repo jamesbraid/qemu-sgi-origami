@@ -119,7 +119,7 @@ class SgiManualCommands(QemuBaseTest):
         self.fail_with(problems)
 
     def is_ip32(self, product):
-        """The O2 products take their own PROM, so no stores to create."""
+        """True for the O2s, which these tests leave out for now."""
         o = rd.default_offering(self.catalogue, product)
         return o.get('firmware', {}).get('kind') == 'ip32-prom'
 
@@ -146,7 +146,7 @@ class SgiManualCommands(QemuBaseTest):
     def test_the_refusals_the_pages_state(self):
         """The pages say every machine refuses -kernel, and that a product
         with no default topology refuses a launch without topology=. The
-        O2 refuses -kernel too, but needs its own inputs to get that far."""
+        O2 refuses -kernel too, but this test leaves it out for now."""
         problems = []
         with tempfile.TemporaryDirectory(dir=self.workdir) as tmp:
             directory = Path(tmp)

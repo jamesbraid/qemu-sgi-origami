@@ -16,6 +16,7 @@
 #include <glib/gstdio.h>
 #include "qemu/cutils.h"
 #include "qemu/bswap.h"
+#include "qemu/datadir.h"
 #include "qemu/log.h"
 #include "qemu/main-loop.h"
 #include "qemu/timer.h"
@@ -1842,6 +1843,63 @@ static void o2_apply_processor(O2MachineState *s, DeviceState *cpu_dev,
     }
 }
 
+static bool o2_has_rom(O2MachineState *s)
+{
+    return s->rom_image || sgi_storage_node(s->storage, "node0-flash");
+}
+
+/*
+ * The product's PROM comes from -bios, rom-image or a bound node0-flash. The
+ * flash and board states it leaves open are the catalogue's defaults.
+ */
+static bool o2_apply_rom_defaults(O2MachineState *s, MachineState *machine,
+                                  Error **errp)
+{
+    const char *product = MACHINE_GET_CLASS(s)->name;
+    bool bound = sgi_storage_node(s->storage, "node0-flash");
+
+    if (s->rom_image && machine->firmware) {
+        error_setg(errp, "%s: -bios and rom-image both name the boot PROM",
+                   product);
+        return false;
+    }
+    if (!s->rom_image &&
+        !sgi_storage_check_boot_prom(product, machine->firmware, bound, 1,
+                                     false, errp)) {
+        return false;
+    }
+    if (machine->firmware) {
+        s->rom_image = qemu_find_file(QEMU_FILE_TYPE_BIOS, machine->firmware);
+        if (!s->rom_image) {
+            error_setg(errp, "%s: cannot find PROM image '%s'", product,
+                       machine->firmware);
+            return false;
+        }
+    }
+    if (!s->rom_size) {
+        s->rom_size = 512 * KiB;
+    }
+    if (s->rom_offset == UINT32_MAX) {
+        s->rom_offset = 0;
+    }
+    if (s->rom_pad_byte == UINT16_MAX) {
+        s->rom_pad_byte = UINT8_MAX;
+    }
+    if (!s->rom_at29_protection) {
+        s->rom_at29_protection = g_strdup("disabled");
+    }
+    if (!s->rom_at29_lower_lock) {
+        s->rom_at29_lower_lock = g_strdup("unlocked");
+    }
+    if (!s->rom_at29_upper_lock) {
+        s->rom_at29_upper_lock = g_strdup("unlocked");
+    }
+    if (!s->password_clear_input) {
+        s->password_clear_input = g_strdup("0");
+    }
+    return true;
+}
+
 static void o2_init(MachineState *machine)
 {
     O2MachineState *s = (O2MachineState *)machine;
@@ -1915,9 +1973,8 @@ static void o2_init(MachineState *machine)
             error_report("o2 " O2_BANKED_RAM_MESSAGE);
             exit(1);
         }
-        if (!s->rom_image || !s->password_clear_input) {
-            error_report("o2 requires explicit ROM and password-clear "
-                         "inputs");
+        if (!o2_apply_rom_defaults(s, machine, &err)) {
+            error_report_err(err);
             exit(1);
         }
         if (s->rom_size != 512 * KiB || s->rom_offset != 0) {
@@ -1937,7 +1994,7 @@ static void o2_init(MachineState *machine)
                      "DMA fixture");
         exit(1);
     }
-    if (s->legacy_crime_software && s->rom_image &&
+    if (s->legacy_crime_software && o2_has_rom(s) &&
         (!s->reset_low_ram_approx || !s->prom_private_window ||
          !s->prom_sb64_reset || !s->prom_id_word || !s->gbe11_registers ||
          !renderer_status || !s->rom_size || s->rom_offset == UINT32_MAX ||
@@ -1969,7 +2026,7 @@ static void o2_init(MachineState *machine)
          !s->reset_low_ram_approx || !renderer_status ||
          !s->prom_private_window || !s->prom_sb64_reset ||
          !s->gbe11_registers || !s->prom_id_word ||
-         !s->rom_image || !s->rom_size ||
+         !o2_has_rom(s) || !s->rom_size ||
          s->rom_offset == UINT32_MAX ||
          s->rom_pad_byte == UINT16_MAX ||
          s->aic_pci_diagnostic || s->mace_bank_dma_fixture ||
@@ -2065,7 +2122,7 @@ static void o2_init(MachineState *machine)
         (!s->banked_ram || !o2_banked_ram_valid(machine->ram_size) ||
          !s->reset_low_ram_approx || !renderer_status ||
          !s->prom_private_window || !s->prom_sb64_reset ||
-         !s->gbe11_registers || !s->rom_image || !s->rom_size ||
+         !s->gbe11_registers || !o2_has_rom(s) || !s->rom_size ||
          s->rom_offset == UINT32_MAX ||
          s->rom_pad_byte == UINT16_MAX)) {
         error_report("o2 prom-id-word requires the 1 GiB "
@@ -2083,7 +2140,7 @@ static void o2_init(MachineState *machine)
     if (s->gbe11_registers &&
         (!s->banked_ram || !s->reset_low_ram_approx ||
          !renderer_status || !s->prom_private_window ||
-         !s->prom_sb64_reset || !s->rom_image || !s->rom_size ||
+         !s->prom_sb64_reset || !o2_has_rom(s) || !s->rom_size ||
          s->rom_offset == UINT32_MAX ||
          s->rom_pad_byte == UINT16_MAX)) {
         error_report("o2 gbe11-registers requires the 1 GiB "
@@ -2101,7 +2158,7 @@ static void o2_init(MachineState *machine)
     if (s->prom_sb64_reset &&
         (!s->banked_ram || !s->reset_low_ram_approx ||
          !renderer_status || !s->prom_private_window ||
-         !s->rom_image || !s->rom_size ||
+         !o2_has_rom(s) || !s->rom_size ||
          s->rom_offset == UINT32_MAX ||
          s->rom_pad_byte == UINT16_MAX)) {
         error_report("o2 prom-sb64-reset requires the 1 GiB "
@@ -2138,8 +2195,8 @@ static void o2_init(MachineState *machine)
                      s->product ? "two" : "one", s->product ? "s" : "");
         exit(1);
     }
-    if (machine->firmware) {
-        error_report("o2 does not support -bios");
+    if (!s->product && machine->firmware) {
+        error_report("o2 register-test-profile does not support -bios");
         exit(1);
     }
     if (machine->kernel_filename) {
@@ -2164,13 +2221,13 @@ static void o2_init(MachineState *machine)
     }
     if ((sgi_storage_node(s->storage, "node0-flash") ||
          sgi_storage_node(s->storage, "node0-flash-state")) &&
-        (!s->rom_at29c040a || !s->rom_image)) {
-        error_report("o2 flash backends require rom-at29c040a=on and a "
-                     "rom-image");
+        (!s->rom_at29c040a || !o2_has_rom(s))) {
+        error_report("o2 flash backends require rom-at29c040a=on and "
+                     "node0-flash or a rom-image");
         exit(1);
     }
     if (s->rom_at29c040a &&
-        (!s->rom_image || s->rom_size != 512 * KiB || s->rom_offset != 0 ||
+        (!o2_has_rom(s) || s->rom_size != 512 * KiB || s->rom_offset != 0 ||
          !s->rom_at29_protection || !s->rom_at29_lower_lock ||
          !s->rom_at29_upper_lock)) {
         error_report("o2 rom-at29c040a requires a full 512 KiB ROM "
@@ -2184,13 +2241,13 @@ static void o2_init(MachineState *machine)
         error_report("o2 AT29C040A states require rom-at29c040a=on");
         exit(1);
     }
-    if (!s->rom_image && (s->rom_size || s->rom_offset != UINT32_MAX ||
-                          s->rom_pad_byte != UINT16_MAX)) {
+    if (!o2_has_rom(s) && (s->rom_size || s->rom_offset != UINT32_MAX ||
+                           s->rom_pad_byte != UINT16_MAX)) {
         error_report("o2 ROM settings require rom-image");
         exit(1);
     }
-    if (s->rom_image && (!s->rom_size || s->rom_offset == UINT32_MAX ||
-                         s->rom_pad_byte == UINT16_MAX)) {
+    if (o2_has_rom(s) && (!s->rom_size || s->rom_offset == UINT32_MAX ||
+                          s->rom_pad_byte == UINT16_MAX)) {
         error_report("o2 ROM requires rom-size, rom-offset and "
                      "rom-pad-byte");
         exit(1);
@@ -2366,7 +2423,7 @@ static void o2_init(MachineState *machine)
         }
     }
 
-    if (s->rom_image && !s->password_clear_input) {
+    if (o2_has_rom(s) && !s->password_clear_input) {
         error_report("o2 rom-image requires password-clear-input=0|1; "
                      "the fitted board input is unknown");
         exit(1);
@@ -2497,7 +2554,7 @@ static void o2_init(MachineState *machine)
     qemu_add_machine_init_done_notifier(&s->machine_done);
     s->machine_done_registered = true;
 
-    if (s->rom_image) {
+    if (o2_has_rom(s)) {
         rom = qdev_new(TYPE_SGI_O2_ROM);
         object_property_add_child(OBJECT(machine), "rom", OBJECT(rom));
         qdev_prop_set_bit(rom, "mace-controlled", true);
@@ -2793,8 +2850,7 @@ static void o2_class_init(ObjectClass *oc, const void *data)
                                   o2_get_password_clear_input,
                                   o2_set_password_clear_input);
     object_class_property_set_description(oc, "password-clear-input",
-        "Raw external password-clear input (0 or 1); required with rom-image; "
-        "omission without ROM selects synthetic zero");
+        "Raw external password-clear input (0 or 1); defaults to 0");
     object_class_property_add(oc, "cpu-clock-hz", "uint64", NULL,
                               o2_get_cpu_clock_hz, NULL, NULL, NULL);
     object_class_property_add(oc, "rom-size", "uint32", NULL,
