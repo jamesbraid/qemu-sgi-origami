@@ -123,7 +123,7 @@ static void dispatch(DSP56300State *s, uint32_t op)
 
 uint32_t dsp_read(DSP56300State *s, DSP56300Space sp, uint32_t addr)
 {
-    addr &= M24;
+    addr &= s->addr_mask;
     if (s->mem[sp] && addr < s->mem_words[sp]) {
         return s->mem[sp][addr] & M24;
     }
@@ -133,7 +133,7 @@ uint32_t dsp_read(DSP56300State *s, DSP56300Space sp, uint32_t addr)
 void dsp_write(DSP56300State *s, DSP56300Space sp, uint32_t addr,
                uint32_t val)
 {
-    addr &= M24;
+    addr &= s->addr_mask;
     val &= M24;
     s->wcount++;
     if (s->mem[sp] && addr < s->mem_words[sp]) {
@@ -953,7 +953,13 @@ void dsp56300_init(DSP56300State *s, const DSP56300Ops *ops, void *opaque)
     memset(s, 0, sizeof(*s));
     s->ops = *ops;
     s->opaque = opaque;
+    s->addr_mask = M24;
     dsp56300_reset(s, 0);
+}
+
+void dsp56300_set_address_mask(DSP56300State *s, uint32_t mask)
+{
+    s->addr_mask = mask & M24;
 }
 
 void dsp56300_set_memory(DSP56300State *s, DSP56300Space space,
