@@ -117,7 +117,7 @@ fn a_monitor_in_the_configuration_gives_the_pads_a_pin_level_and_an_unknown_one_
         assert_eq!(v, 0x300, "{pad:#x}: released pads read high");
     }
     unsafe { iris_engine_free(h) };
-    c.monitor = 4;
+    c.monitor = 8;
     assert!(unsafe { ati_r300_new(&c, &host()) }.is_null());
 }
 

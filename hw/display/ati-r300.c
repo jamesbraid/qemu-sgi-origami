@@ -934,9 +934,21 @@ static void r300_realize(PCIDevice *dev, Error **errp)
     if (!s->monitor) {
         monitor = 0;
     } else if (!strcmp(s->monitor, "vga")) {
+        if (s->device_id == ATI_DEVICE_R420) {
+            error_setg(errp, "ati-r300: product=x3 has only DVI-I connectors: "
+                       "use monitor=dvi");
+            return;
+        }
         monitor = ATI_R300_MONITOR_VGA;
     } else if (!strcmp(s->monitor, "dvi")) {
-        monitor = ATI_R300_MONITOR_DVI;
+        /*
+         * The X3's option ROM puts its first DVI-I on the primary DAC. With
+         * no ROM a driver guesses a VGA connector there and the DVI-I on the
+         * second DAC: match the guess, or the one monitor shows up twice.
+         */
+        monitor = s->device_id == ATI_DEVICE_R420 && dev->romfile &&
+                  *dev->romfile ? ATI_R300_MONITOR_DVI_DAC1
+                                : ATI_R300_MONITOR_DVI;
     } else {
         error_setg(errp, "ati-r300: monitor must be vga or dvi");
         return;

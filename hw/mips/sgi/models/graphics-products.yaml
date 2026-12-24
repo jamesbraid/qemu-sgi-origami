@@ -143,10 +143,12 @@ families:
           - {value: "on", description: "fitted",
              evidence: "2019 Prism boot log, two functions"}
       - name: monitor
-        description: "what the card's VGA connector has attached"
+        description: "the connector that has a monitor attached"
         values:
           - {value: vga, description: "a CRT on the VGA connector",
              evidence: "the model's choice; whether a Prism has one is unknown (prism-graphics.rst)"}
+          - {value: dvi, description: "a CRT on the first DVI-I connector",
+             evidence: "the FireGL X3 has only DVI-I connectors; the model's choice to attach one (prism-graphics.rst)"}
 
   # The Indigo's Entry board (LG1), a head of the GIO graphics window.
   - family: lg1

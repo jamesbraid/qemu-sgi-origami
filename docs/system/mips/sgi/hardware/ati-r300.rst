@@ -242,8 +242,9 @@ catalogue slot sets it (:ref:`prism-graphics-slot`).
 serves an EDID, the DAC's load-detect comparator reads set, and the registers
 Linux's mode set path touches that the definitions lack exist. It is off by
 default: the card then keeps every behaviour of the Onyx4's, and the pads read
-back what was stored. The Prism's catalogue slot sets
-``monitor=vga`` (:ref:`prism-graphics-slot`).
+back what was stored. A FireGL X3 (``product=x3``) has only DVI-I connectors and
+refuses ``monitor=vga``. The Prism's catalogue slot sets ``monitor=dvi`` on an X3
+and ``monitor=vga`` on an X2 (:ref:`prism-graphics-slot`).
 
 ``x-gpu=on`` is refused at realize, with "the GPU pipeline is not complete; use
 x-gpu=off". The GPU mode lands once, complete and exact, with no hybrid in
@@ -414,7 +415,15 @@ With no ROM, ``radeon`` builds its connector table from a generic one: on an
 R350 a DVI-I connector (``DVI-I-1``, a TMDS encoder and the TV DAC, DDC on
 ``GPIO_DVI_DDC``), a VGA connector (``VGA-1``, the primary DAC, DDC on
 ``GPIO_VGA_DDC``) and an S-video connector (``SVIDEO-1``, the TV DAC, no DDC).
-A ROM would replace that table, which is why the model gives none. The driver
+A ROM replaces that table. SGI's for the FireGL X3 lists two DVI-I connectors,
+the first on ``GPIO_DVI_DDC`` and the primary DAC, the second on ``GPIO_MONID``
+(``0x68``) and the second DAC, and an S-video one (*observed* in Linux's list from
+a dump of the ROM; the board itself has no S-video connector). So on an X3
+``monitor=dvi`` is the first DVI-I connector, and with a ROM fitted the comparator
+that reads set is the primary DAC's. With none it stays the second DAC's, where the
+generic table has the DVI-I connector: on the primary DAC, Linux finds the one CRT
+on ``VGA-1`` as well (in a model run). That is the model's choice, as a real X3
+always has its ROM. The driver
 decides ``VGA-1`` is connected when an I2C read at address ``0x50`` is
 acknowledged and at least 6 of the first 8 bytes read are the EDID header
 ``00 ff ff ff ff ff ff 00``; an invalid EDID after that still leaves it
@@ -459,8 +468,9 @@ The driver falls back to the DAC's comparator when a forced detect finds no
 EDID. The primary DAC's output is ``DAC_CNTL`` (``0x58``) bit 7, read two
 milliseconds after the driver sets bit 3; the TV DAC's is ``DAC_CNTL2``
 (``0x7c``) bit 10, read ten milliseconds after bit 7 is set, and, for S-video,
-``TV_DAC_CNTL`` (``0x88c``) bits 30 and 31. With ``monitor=vga`` bit 7 reads
-set while bit 3 is set, and with ``monitor=dvi`` ``DAC_CNTL2`` bit 10 reads set
+``TV_DAC_CNTL`` (``0x88c``) bits 30 and 31. With ``monitor=vga``, and
+with ``monitor=dvi`` on an X3 that has a ROM, bit 7 reads set while bit 3 is set, and with
+``monitor=dvi`` otherwise ``DAC_CNTL2`` bit 10 reads set
 while bit 7 is; the other comparators read zero (the TV and S-video outputs have
 no load). The delays are not modelled: the bit reads set at once. What a real
 comparator reads, with and without a CRT, is *unknown*. The status bits are not
