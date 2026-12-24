@@ -46,6 +46,16 @@ Bedrock-compatible profile. Whether that profile's Origin 350 quirks apply to th
 *unknown*, so only the PROM's crossbow reads, an
 interrupt round trip and a bus master's DMA are tested.
 
+SGI made two base I/O cards. The IO9, which the guide names and the model has,
+carries an ISP12160 SCSI adapter at device 3. The Altix 350 whose registers
+these pages quote has the later IO10 instead: its PROM prints ``IO10 card
+detected`` and Linux lists an IOC4 (``10a9:100a``) at device 1, a VIA USB
+controller (``1106:3038`` and ``1106:3104``) at 2, a Vitesse VSC7174 SATA
+controller (``1725:7174``) at 3 and a BCM5701 (``14e4:1645``) at 4 (*observed*).
+A Prism's base module has one too. Linux's IOC4 driver tells the cards apart by
+the device in slot 3 (*software expectation*, ``ioc4_variant()``). The IO10 is
+not modelled.
+
 The base I/O card is modelled as far as the firmware needs: head 0 carries the
 IOC4 at PCI device 1 and a QLogic ISP12160 SCSI adapter at device 3, the
 windows the firmware scans for them. The other slots of both heads are empty.
