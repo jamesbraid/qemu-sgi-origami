@@ -861,8 +861,12 @@ static void gal_dma_tick(void *opaque)
     GalState *s = opaque;
 
     timer_del(s->end_timer);
-    if (gal_dma_end(s) || (CH_R(&s->ch[0], CH_STATUS) & CH_ST_DONE) ||
-        (CH_R(&s->ch[1], CH_STATUS) & CH_ST_DONE)) {
+    bool ending = gal_dma_end(s);
+    bool done = (CH_R(&s->ch[0], CH_STATUS) & CH_ST_DONE) ||
+                (CH_R(&s->ch[1], CH_STATUS) & CH_ST_DONE);
+
+    if (ending || done) {
+        trace_sgi_galileo_tick_skipped(s->field_count, ending, done);
         timer_mod(s->dma_timer, gal_next_field(s));
         return;
     }
@@ -871,6 +875,7 @@ static void gal_dma_tick(void *opaque)
     }
     s->field_count++;
     s->event_count = s->field_count;
+    trace_sgi_galileo_field(s->field_count);
     for (unsigned c = 0; c < 2; c++) {
         GalChan *ch = &s->ch[c];
 
@@ -879,6 +884,7 @@ static void gal_dma_tick(void *opaque)
         }
         CH_R(ch, CH_STATUS) |= CH_ST_FIELD;
         if (!ch->active && ch->queued) {
+            trace_sgi_galileo_request_start(c, s->field_count);
             ch->cur = ch->next;
             ch->queued = false;
             ch->active = ch->ending = true;
@@ -996,6 +1002,9 @@ static void gal_gio_write(void *opaque, hwaddr addr, uint64_t value,
             ch->queued = true;
             break;
         case CH_STATUS:
+            if (CH_R(ch, off) & value & CH_ST_DONE) {
+                trace_sgi_galileo_done_taken(ch - s->ch, s->field_count);
+            }
             CH_R(ch, off) &= ~(value & CH_ST_EVENTS);
             break;
         default:
