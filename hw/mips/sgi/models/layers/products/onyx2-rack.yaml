@@ -120,6 +120,10 @@ layer:
                   display: {values: [dg5-2, dg5-8, dg5-2-gvo], default: dg5-2}
         refusals:
           - family: kona
+            product: ir3
+            settings: {display: dg5-2-tvo}
+            reason: "no manual or capture places a TVO option board on this machine: the Onyx 3000 G-brick and the Onyx 350 carry it"
+          - family: kona
             product: ir2
             reason: "no manual or capture places a GE14 InfiniteReality2 in an Onyx2 rack"
           - family: kona
@@ -160,6 +164,10 @@ layer:
                   texture-mb: {values: ["256"]}
                   display: {values: [dg5-2, dg5-8, dg5-2-gvo], default: dg5-2}
         refusals:
+          - family: kona
+            product: ir3
+            settings: {display: dg5-2-tvo}
+            reason: "no manual or capture places a TVO option board on this machine: the Onyx 3000 G-brick and the Onyx 350 carry it"
           - family: kona
             product: ir2
             reason: "no manual or capture places a GE14 InfiniteReality2 in an Onyx2 rack"

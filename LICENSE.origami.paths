@@ -511,6 +511,8 @@ hw/misc/sgi-gpu-test.c
 hw/misc/sgi-mc-gdma-test.c
 hw/misc/sgi-kona.c
 hw/misc/sgi-kona-gvo.c
+hw/misc/sgi-kona-tvo.c
+hw/misc/sgi-vbob.c
 hw/misc/sgi-l1-pbay.c
 hw/misc/sgi-l1-link.c
 hw/misc/sgi-l1-signal-link.c
@@ -657,6 +659,8 @@ include/hw/misc/sgi-ioc3.h
 include/hw/misc/sgi-ioc4.h
 include/hw/misc/sgi-kona.h
 include/hw/misc/sgi-kona-gvo.h
+include/hw/misc/sgi-kona-tvo.h
+include/hw/misc/sgi-vbob.h
 include/hw/misc/sgi-l1-pbay.h
 include/hw/misc/sgi-l1.h
 include/hw/misc/sgi-l1-frame.h
@@ -1294,6 +1298,7 @@ tests/qtest/sn0-origin2000-kona-bringup-test.c
 tests/qtest/sn0-origin2000-kona-context-test.c
 tests/qtest/sn0-origin2000-kona-eeprom-test.c
 tests/qtest/sn0-origin2000-kona-gvo-test.c
+tests/qtest/sn0-origin2000-kona-tvo-test.c
 tests/qtest/sn0-origin2000-kona-heads-test.c
 tests/qtest/sn0-origin2000-kona-pi-credit-test.c
 tests/qtest/sn0-origin2000-kona-pixel-test.c

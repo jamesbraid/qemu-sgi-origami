@@ -54,8 +54,9 @@ static void video_send(QTestState *s, uint32_t command, const uint32_t *data,
  * A format load for channel, `pixels` by `lines` active at `rate` frames a
  * second in `fields` fields; the word positions are the display request's.
  */
-static void load_format(QTestState *s, uint32_t channel, uint32_t pixels,
-                        uint32_t lines, uint32_t rate, uint32_t fields)
+static void G_GNUC_UNUSED load_format(QTestState *s, uint32_t channel,
+                                      uint32_t pixels, uint32_t lines,
+                                      uint32_t rate, uint32_t fields)
 {
     uint32_t format[383] = { channel, 1 };
 
@@ -69,8 +70,9 @@ static void load_format(QTestState *s, uint32_t channel, uint32_t pixels,
 }
 
 /* The channel shows the managed area's rectangle at x, y_from_bottom. */
-static void resize(QTestState *s, uint32_t channel, uint32_t x,
-                   uint32_t y_from_bottom, uint32_t w, uint32_t h)
+static void G_GNUC_UNUSED resize(QTestState *s, uint32_t channel, uint32_t x,
+                                 uint32_t y_from_bottom, uint32_t w,
+                                 uint32_t h)
 {
     video_send(s, REQ_RESIZE, (uint32_t[]){ channel, x, y_from_bottom, w, h,
                                             1, 1, 0 }, 8);
@@ -102,7 +104,8 @@ static bool head_size(QTestState *s, unsigned head, unsigned *w, unsigned *h)
     return ok;
 }
 
-static void assert_head(QTestState *s, unsigned head, unsigned w, unsigned h)
+static void G_GNUC_UNUSED assert_head(QTestState *s, unsigned head,
+                                      unsigned w, unsigned h)
 {
     unsigned gw = 0, gh = 0;
 
@@ -112,7 +115,7 @@ static void assert_head(QTestState *s, unsigned head, unsigned w, unsigned h)
 }
 
 /* How many heads the pipe has: its "sgi-vsync" and "sgi-vsync-N" pins. */
-static unsigned head_count(QTestState *s)
+static unsigned G_GNUC_UNUSED head_count(QTestState *s)
 {
     QDict *resp = qtest_qmp(s, "{'execute': 'qom-list', 'arguments': "
                             "{'path': %s}}", KONA_QOM_PATH);

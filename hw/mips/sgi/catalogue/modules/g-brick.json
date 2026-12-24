@@ -96,6 +96,11 @@
               "value": "dg5-2-gvo",
               "description": "DG5-2 with GVO option channel, 2 channels, GVO output on its own console",
               "evidence": "030-1242-001"
+             },
+             {
+              "value": "dg5-2-tvo",
+              "description": "DG5-2 with TVO option board, 2 channels, control channel to the video breakout box only (ir3 and ir4 pipes)",
+              "evidence": "030-1242-001"
              }
             ],
             "default": "dg5-2", "changeable": false
@@ -185,6 +190,11 @@
              {
               "value": "dg5-2-gvo",
               "description": "DG5-2 with GVO option channel, 2 channels, GVO output on its own console",
+              "evidence": "030-1242-001"
+             },
+             {
+              "value": "dg5-2-tvo",
+              "description": "DG5-2 with TVO option board, 2 channels, control channel to the video breakout box only (ir3 and ir4 pipes)",
               "evidence": "030-1242-001"
              }
             ],

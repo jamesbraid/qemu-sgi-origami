@@ -427,11 +427,16 @@ config SGI_XT_DIGVID
     select SGI_BRIDGE
     select SGI_XIO_BOARD
 
+config SGI_VBOB
+    bool
+    select I2C
+
 config SGI_KONA
     bool
     depends on HAVE_SGI_GPU
     select SGI_DISPLAY
     select SGI_PI_GFX
+    select SGI_VBOB
     select SGI_XIO_BOARD
 
 config SGI_ODYSSEY

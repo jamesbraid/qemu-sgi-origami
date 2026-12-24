@@ -419,6 +419,11 @@
      ],
      "refusals": [
       {
+       "family": "kona", "product": "ir3",
+       "settings": [{"name": "display", "value": "dg5-2-tvo"}],
+       "reason": "no manual or capture places a TVO option board on this machine: the Onyx 3000 G-brick and the Onyx 350 carry it"
+      },
+      {
        "family": "kona", "product": "ir2",
        "reason": "no manual or capture places a GE14 InfiniteReality2 in an Onyx2 rack"
       },
@@ -560,6 +565,11 @@
       }
      ],
      "refusals": [
+      {
+       "family": "kona", "product": "ir3",
+       "settings": [{"name": "display", "value": "dg5-2-tvo"}],
+       "reason": "no manual or capture places a TVO option board on this machine: the Onyx 3000 G-brick and the Onyx 350 carry it"
+      },
       {
        "family": "kona", "product": "ir2",
        "reason": "no manual or capture places a GE14 InfiniteReality2 in an Onyx2 rack"

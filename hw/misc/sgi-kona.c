@@ -24,6 +24,7 @@
 #include "hw/misc/sgi-xio-widget.h"
 #include "hw/misc/sgi-kona.h"
 #include "hw/misc/sgi-kona-gvo.h"
+#include "hw/misc/sgi-kona-tvo.h"
 #include "qemu/aio-wait.h"
 #include "block/thread-pool.h"
 #include "sgi_kona.h"
@@ -1359,7 +1360,7 @@ static void kona_machine_ready(Notifier *n, void *data)
 }
 
 /* The DG5-2's GVO option board is a device of the pipe, made with it. */
-static bool kona_gvo_new(SGIKonaState *s, Error **errp)
+static bool kona_option_new(SGIKonaState *s, Error **errp)
 {
     DeviceState *gvo;
 
@@ -1367,6 +1368,16 @@ static bool kona_gvo_new(SGIKonaState *s, Error **errp)
     s->gvo_tap = (SGIScanoutTap) {
         .frame = kona_gvo_tap_frame, .opaque = s, .wide = true,
     };
+    if (!g_strcmp0(s->display, "dg5-2-tvo")) {
+        DeviceState *tvo = qdev_new(TYPE_SGI_KONA_TVO);
+
+        object_property_add_child(OBJECT(s), "tvo", OBJECT(tvo));
+        if (!qdev_realize_and_unref(tvo, NULL, errp)) {
+            return false;
+        }
+        s->tvo = SGI_KONA_TVO(tvo);
+        return true;
+    }
     if (g_strcmp0(s->display, "dg5-2-gvo")) {
         return true;
     }
@@ -1450,7 +1461,7 @@ static const char **kona_configure(SGIKonaState *s, IrisKonaConfig *cfg)
         .flash_write = kona_flash_write,
         .dma_widget = kona_dma_widget,
         /* Bit 0: the shell has the option board's device. */
-        .flags = s->gvo ? 1 : 0,
+        .flags = (s->gvo || s->tvo) ? 1 : 0,
     };
     return parts;
 }
@@ -1574,7 +1585,7 @@ static void kona_realize(DeviceState *dev, Error **errp)
         return;
     }
     sgi_engine_log_init();
-    if (!kona_gvo_new(s, errp)) {
+    if (!kona_option_new(s, errp)) {
         g_free(s->flash);
         s->flash = NULL;
         kc->parent_unrealize(dev);
@@ -1628,6 +1639,10 @@ static void kona_realize(DeviceState *dev, Error **errp)
             object_unparent(OBJECT(s->gvo));
             s->gvo = NULL;
         }
+        if (s->tvo) {
+            object_unparent(OBJECT(s->tvo));
+            s->tvo = NULL;
+        }
         kc->parent_unrealize(dev);
         return;
     }
@@ -1635,6 +1650,10 @@ static void kona_realize(DeviceState *dev, Error **errp)
     if (s->gvo) {
         sgi_kona_set_display_bus(s->engine, s->gvo, sgi_kona_gvo_bus_read,
                                  sgi_kona_gvo_bus_write);
+    }
+    if (s->tvo) {
+        sgi_kona_set_display_bus(s->engine, s->tvo, sgi_kona_tvo_bus_read,
+                                 sgi_kona_tvo_bus_write);
     }
 
     for (unsigned i = 0; i < kona_head_count(s); i++) {
@@ -1723,6 +1742,10 @@ static void kona_unrealize(DeviceState *dev)
         object_unparent(OBJECT(s->gvo));
         s->gvo = NULL;
     }
+    if (s->tvo) {
+        object_unparent(OBJECT(s->tvo));
+        s->tvo = NULL;
+    }
     g_free(s->host);
     s->host = NULL;
     g_free(s->flash);
@@ -1769,6 +1792,9 @@ static void kona_reset_hold(Object *obj, ResetType type)
         sgi_pi_gfx_owe_credits(s->pi, s->parent_obj.slot, INT32_MIN);
     }
     memset(s->sources, 0, sizeof(s->sources));
+    if (s->tvo) {
+        device_cold_reset(DEVICE(s->tvo));
+    }
     if (runstate_is_running()) {
         iris_engine_resume(s->engine);
     }

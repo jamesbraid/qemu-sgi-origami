@@ -343,6 +343,20 @@ static void test_ir4(void)
                   &ir4_two_rms);
 }
 
+/* A TVO board reports its option field, the option kind and the id bits. */
+static void test_tvo_option_words(void)
+{
+    g_autofree uint8_t *block = g_malloc(CONFIG_SIZE);
+    QTestState *s = qtest_init(
+        DESKSIDE_PIPE(",\"product\":\"ir3\",\"display\":\"dg5-2-tvo\""));
+
+    read_config(s, block);
+    g_assert_cmphex(ldl_be_p(block + 0x18), ==, 3);
+    g_assert_cmphex(ldl_be_p(block + 0x48), ==, 1);
+    g_assert_cmphex(ldl_be_p(block + 0x4c), ==, 2);
+    qtest_quit(s);
+}
+
 /*
  * The attach routine's class: low bits 1 after selector 0x8800 make an
  * InfiniteReality3 and 2 an InfiniteReality4, 0 leaves the GE16- name test to
@@ -444,9 +458,10 @@ typedef struct DisplayCase {
 static void test_display(const void *data)
 {
     const DisplayCase *c = data;
+    /* The TVO is on an InfiniteReality3 or 4 pipe, which no Onyx2 has. */
     g_autofree char *args = g_strdup_printf(
-        DESKSIDE_PIPE(",\"product\":\"ir2\",\"display\":\"%s\""),
-        c->value);
+        DESKSIDE_PIPE(",\"product\":\"%s\",\"display\":\"%s\""),
+        strstr(c->value, "tvo") ? "ir3" : "ir2", c->value);
 
     if (g_test_subprocess()) {
         qtest_quit(qtest_init(args));
@@ -511,6 +526,8 @@ int main(int argc, char **argv)
     qtest_add_func("sn0/origin2000/kona-config/pixel-depth-words",
                    test_pixel_depth_words);
     qtest_add_func("sn0/origin2000/kona-config/ir4", test_ir4);
+    qtest_add_func("sn0/origin2000/kona-config/tvo-option-words",
+                   test_tvo_option_words);
     qtest_add_func("sn0/origin2000/kona-config/class-words",
                    test_class_words);
     for (size_t i = 0; i < G_N_ELEMENTS(refusals); i++) {

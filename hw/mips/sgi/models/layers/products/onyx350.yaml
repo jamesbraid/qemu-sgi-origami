@@ -45,12 +45,12 @@ layer:
               - product: ir4
                 fidelity: approximated
                 limitations:
-                  - "one capture places the pipe; its interrupt destination, credit counts and link speed are unknown, and Large and Extra-Large pixel depth and the capture's display option board are not modelled. A PROM trace of an IR4 Onyx 350 would settle the host widget and the discovery path"
+                  - "one capture places the pipe; its interrupt destination, credit counts and link speed are unknown, and Large and Extra-Large pixel depth are not modelled, and the capture's TVO option board (display=dg5-2-tvo) is modelled as its box control channel only, with no video out. A PROM trace of an IR4 Onyx 350 would settle the host widget and the discovery path"
                 pairing: established
                 assembly: "030-1398-002"
                 settings:
                   rm-count: {values: ["1", "2", "4"], default: "1"}
-                  display: {values: [dg5-2, dg5-8, dg5-2-gvo], default: dg5-2}
+                  display: {values: [dg5-2, dg5-8, dg5-2-gvo, dg5-2-tvo], default: dg5-2}
               - product: ir3
                 fidelity: approximated
                 limitations:
@@ -59,7 +59,7 @@ layer:
                 assembly: "030-1398-002"
                 settings:
                   rm-count: {values: ["1", "2", "4"], default: "1"}
-                  display: {values: [dg5-2, dg5-8, dg5-2-gvo], default: dg5-2}
+                  display: {values: [dg5-2, dg5-8, dg5-2-gvo, dg5-2-tvo], default: dg5-2}
         refusals:
           - family: kona
             product: ir2

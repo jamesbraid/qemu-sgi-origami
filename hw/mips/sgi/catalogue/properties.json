@@ -232,7 +232,7 @@
   "name": "display", "kind": "enum",
   "target": {"kind": "global", "property": "display", "form": "plain", "device": "sgi-kona"},
   "allow-empty": false, "identity": false,
-  "description": "The display generator of every InfiniteReality pipe the launch fits: the DG5-2, the DG5-8, or the DG5-2 with its GVO option board. The pipe's own catalogue value when unset. A pipe slot that does not offer the value refuses it.",
-  "values": ["dg5-2", "dg5-8", "dg5-2-gvo"]
+  "description": "The display generator of every InfiniteReality pipe the launch fits: the DG5-2, the DG5-8, or the DG5-2 with its GVO or TVO option board. The pipe's own catalogue value when unset. A pipe slot that does not offer the value refuses it.",
+  "values": ["dg5-2", "dg5-8", "dg5-2-gvo", "dg5-2-tvo"]
  }
 ]

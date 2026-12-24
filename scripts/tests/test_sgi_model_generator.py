@@ -274,8 +274,31 @@ class GraphicsPipeTests(unittest.TestCase):
         for topology in _builds().values():
             self.assertEqual(self.gvo_mentions(topology.get("graphics")), [])
         lowered = text.lower()
-        for absent in ("tvo", "hdgvo", "dvp", "sirius"):
+        for absent in ("hdgvo", "dvp", "sirius"):
             self.assertNotIn(absent, lowered)
+        # The TVO's box control channel is modelled: it is the display value
+        # dg5-2-tvo, the refusals of that value and a limitation's wording.
+        for topology in _builds().values():
+            self.assertEqual(self.tvo_mentions(topology.get("graphics")), [])
+
+    def tvo_mentions(self, node, allowed=False):
+        """Return the strings and keys that mention tvo outside a display
+        value entry named dg5-2-tvo, a refusal and a limitation."""
+        found = []
+        if isinstance(node, dict):
+            ok = allowed or node.get("value") == "dg5-2-tvo"
+            for key, child in node.items():
+                if "tvo" in key.lower() and not ok:
+                    found.append(key)
+                found += self.tvo_mentions(
+                    child, ok or key in ("refusals", "limitations"))
+        elif isinstance(node, list):
+            for child in node:
+                found += self.tvo_mentions(child, allowed)
+        elif isinstance(node, str):
+            if "tvo" in node.lower() and not allowed:
+                found.append(node)
+        return found
 
     def gvo_mentions(self, node, allowed=False):
         """Return the strings and keys that mention gvo outside the one
