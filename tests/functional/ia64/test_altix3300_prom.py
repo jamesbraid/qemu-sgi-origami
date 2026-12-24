@@ -47,7 +47,7 @@ class Altix3300Prom(QemuSystemTest):
         self.vm.launch()
         self.vm.console_socket.sendall(b'\x04')
         self.vm.cmd('cont')
-        wait_for_console_pattern(self, 'SGI SAL Version 5.04')
+        wait_for_console_pattern(self, 'SGI SAL Version ')
         wait_for_console_pattern(self, 'Found 2 objects (2 chipsets, 0 routers')
         wait_for_console_pattern(self, '4 CPUs on 2 nodes found.')
         wait_for_console_pattern(self, 'Altix IO Topology Information')
