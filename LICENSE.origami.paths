@@ -41,6 +41,7 @@ docs/system/mips/magnum.rst
 docs/system/ia64/shub2.rst
 docs/system/ia64/tio.rst
 docs/system/ia64/tioca.rst
+docs/system/ia64/tiocp.rst
 docs/system/mips/sgi/hardware/galileo.rst
 docs/system/mips/sgi/hardware/scsi-cdrom.rst
 docs/system/mips/sgi/hardware/scsi-hd-inquiry.rst
@@ -560,6 +561,7 @@ hw/pci-host/sgi-bridge.c
 hw/pci-host/sgi-dma-placement.c
 hw/pci-host/sgi-pic.c
 hw/pci-host/sgi-tioca.c
+hw/pci-host/sgi-tiocp.c
 hw/pci-host/sgi-xbridge.c
 hw/rtc/ds1685.c
 hw/rtc/ds1742.c
@@ -695,6 +697,7 @@ include/hw/pci-host/sgi-bridge.h
 include/hw/pci-host/sgi-dma-placement.h
 include/hw/pci-host/sgi-pic.h
 include/hw/pci-host/sgi-tioca.h
+include/hw/pci-host/sgi-tiocp.h
 include/hw/pci-host/sgi-xbridge.h
 include/hw/rtc/ds1685.h
 include/hw/rtc/m48t35-ip27.h
@@ -1258,6 +1261,7 @@ tests/qtest/sgi-synthetic-serial-test.c
 tests/qtest/sgi-test.h
 tests/qtest/sgi-tio-test.c
 tests/qtest/sgi-tioca-test.c
+tests/qtest/sgi-tiocp-test.c
 tests/qtest/sgi-wait.h
 tests/qtest/sn-builder-fault-test.c
 tests/qtest/sn-builder-test.c
