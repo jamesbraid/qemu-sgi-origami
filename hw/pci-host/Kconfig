@@ -137,6 +137,10 @@ config SGI_TIOCA
     bool
     select PCI
 
+config SGI_TIOCP
+    bool
+    select PCI
+
 config SGI_PIC
     bool
     default y if SGI_DEVICES
