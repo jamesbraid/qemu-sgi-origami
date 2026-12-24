@@ -297,9 +297,10 @@ Three more tests fit pipes, each by a ``-device`` because the test harness passe
 ``-vga none``: ``test_shell_on_card_text_window`` (``product=x3``, the slot's
 default, an R420), ``test_shell_on_r350_card_text_window`` (``product=x2``) and
 ``test_shell_with_two_pipes`` (an R420 on each TIO). They assert that the PROM
-lists both graphics buses and selects the first bus's card as the kernel's VGA
+lists both graphics buses and picks the first bus's card as the VGA
 console, and that ``Shell>`` is both on the console and in that card's text
 buffer (:ref:`prism-graphics`).
-The test builds the two flash stores with the
+All four pass with the PROM of SAL 5.04 and with that of 4.56, which words the
+VGA console line differently. The test builds the two flash stores with the
 ``qemu-sgi-machine-init`` tool for the Altix 350's two-module ring, whose
 flash layout is the same SHub 1 PROM store.
