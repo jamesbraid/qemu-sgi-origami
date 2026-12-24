@@ -46,9 +46,10 @@ Bedrock-compatible profile. Whether that profile's Origin 350 quirks apply to th
 *unknown*, so only the PROM's crossbow reads, an
 interrupt round trip and a bus master's DMA are tested.
 
-SGI made two base I/O cards. The IO9, which the guide names and the model has,
-carries an ISP12160 SCSI adapter at device 3. The Altix 350 whose registers
-these pages quote has the later IO10 instead: its PROM prints ``IO10 card
+An Altix 350 came with either of two base I/O cards, the IO9 or the IO10. The
+model has the IO9, which the guide names and which carries an ISP12160 SCSI
+adapter at device 3. The Altix 350 whose registers these pages quote has the
+IO10: its PROM prints ``IO10 card
 detected`` and Linux lists an IOC4 (``10a9:100a``) at device 1, a VIA USB
 controller (``1106:3038`` and ``1106:3104``) at 2, a Vitesse VSC7174 SATA
 controller (``1725:7174``) at 3 and a BCM5701 (``14e4:1645``) at 4 (*observed*).
