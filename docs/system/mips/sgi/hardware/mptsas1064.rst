@@ -12,7 +12,7 @@ where it drives the module's system disks.
 
 .. seealso::
 
-   Platform pages: :ref:`altix330`.
+   Platform pages: :ref:`altix330`, :ref:`altix4700`.
 
 The LSISAS1064 is LSI Logic's four-phy PCI-X SAS and SATA controller. QEMU
 models it as the ``mptsas1064`` type (``hw/ia64/sgi-mptsas1064.c``), a
@@ -22,7 +22,10 @@ PCI identity and answers two configuration pages the parent lacks
 queues, the other configuration pages and the SCSI path are the parent's.
 They are an implementation of the Fusion-MPT interface as Linux uses it, not
 a description of this part, and several values the guest can read differ from
-the real controller (see :ref:`sgi-mptsas1064-departures`). No LSI data
+the real controller (see :ref:`sgi-mptsas1064-departures`). A subtype, ``sgi-mptsas1068``, is the Altix
+4700's controller: the same model with device id ``0x0054``, revision 1 and
+subsystem ``1000:1000``, as a real 4700's ``lspci`` listing prints them
+(*observed*). No LSI data
 sheet or MPI specification for the part is held. Facts are rated as
 described in :ref:`sgi-ratings`.
 

@@ -161,7 +161,7 @@ static void altix4700_add_tiocp(Altix4700State *s, DeviceState *tio,
 static void altix4700_add_sas(DeviceState *cp)
 {
     PCIDevice *sas = pci_new(PCI_DEVFN(ALTIX4700_SAS_DEVICE, 0),
-                             "mptsas1064");
+                             "sgi-mptsas1068");
 
     pci_realize_and_unref(sas, sgi_tiocp_pci_bus(SGI_TIOCP(cp)),
                           &error_fatal);
