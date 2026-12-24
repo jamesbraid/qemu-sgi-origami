@@ -43,13 +43,17 @@ config ALTIX350
     select OR_IRQ
     select SGI_NL4_ROUTER
 
+config SGI_MPTSAS1064
+    bool
+    select MPTSAS_SCSI_PCI
+
 config ALTIX330
     bool
     select SGI_IA64_STORAGE
     select SGI_SHUB
     select SGI_SN2_NODE
     select SGI_L1
-    select MPTSAS_SCSI_PCI
+    select SGI_MPTSAS1064
     select IDE_SII680
 
 config ALTIX3000
@@ -66,8 +70,12 @@ config ALTIX3000
 config ALTIX4700
     bool
     select SGI_IA64_STORAGE
+    select SGI_TIOCP
+    select SGI_MPTSAS1064
     select SGI_SN2_NODE
     select SGI_NL4_ROUTER
+    select SGI_NET_CABLE
+    select SGI_TIO
     select SGI_L1
 
 config PRISM
