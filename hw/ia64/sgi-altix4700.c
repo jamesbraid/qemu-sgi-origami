@@ -2,8 +2,8 @@
  * SPDX-License-Identifier: BSD-3-Clause
  *
  * SGI Altix 4700: one IRU holding a base I/O blade (a TIO, its two TIOCP PCI-X
- * bridges and a SAS controller) and a two-processor compute blade on a SHub 2
- * node, cabled through the IRU's four NUMAlink 4 routers.
+ * bridges, a SAS controller and an optional NIC) and a two-processor compute
+ * blade on a SHub 2 node, cabled through the IRU's four NUMAlink 4 routers.
  */
 
 #include "qemu/osdep.h"
@@ -24,6 +24,8 @@
 #include "hw/misc/sgi-nl4-router.h"
 #include "hw/ia64/sgi-tio.h"
 #include "hw/pci/pci_device.h"
+#include "net/net.h"
+#include "net/util.h"
 #include "hw/pci-host/sgi-tiocp.h"
 #include "hw/scsi/scsi.h"
 #include "hw/mips/sgi/net-cable.h"
@@ -49,8 +51,12 @@ enum { L_N0F0, L_E1F0, R_N0F0, R_E1F0, ALTIX4700_ROUTERS };
 #define ALTIX4700_RACK 1
 #define ALTIX4700_BAY 1
 #define ALTIX4700_PARTITION 0
-/* Where the base I/O blade's SAS controller sits on the first PCI-X bus. */
+/*
+ * The base I/O blade's devices on the first PCI-X bus, by SGI's scan-test
+ * interconnect lists and the lspci listing of a real machine.
+ */
 #define ALTIX4700_SAS_DEVICE 1
+#define ALTIX4700_NIC_DEVICE 2
 
 struct Altix4700State {
     MachineState parent_obj;
@@ -157,7 +163,7 @@ static void altix4700_add_tiocp(Altix4700State *s, DeviceState *tio,
     }
 }
 
-/* The base I/O blade's SAS controller, by its netlist device 1 of bus 0. */
+/* The base I/O blade's SAS controller, device 1 of bus 0. */
 static void altix4700_add_sas(DeviceState *cp)
 {
     PCIDevice *sas = pci_new(PCI_DEVFN(ALTIX4700_SAS_DEVICE, 0),
@@ -168,6 +174,40 @@ static void altix4700_add_sas(DeviceState *cp)
     /* The controller's SCSI bus is its only child bus. */
     scsi_bus_legacy_handle_cmdline(
         SCSI_BUS(QLIST_FIRST(&DEVICE(sas)->child_bus)));
+}
+
+/* The base I/O blade's dual-port NIC, fitted when a -nic names bcm570x. */
+static void altix4700_add_nic(Altix4700State *s, DeviceState *cp)
+{
+    g_autofree char *text = NULL;
+    PCIDevice *nic;
+    NICInfo *nd;
+    MACAddr address;
+
+    nd = qemu_find_nic_info("bcm570x", false, NULL);
+    if (!nd) {
+        return;
+    }
+    text = sgi_board_mac(s->mac, &s->identity.id, 0, &error_fatal);
+    net_parse_macaddr(address.a, text);
+    if (!nd->mac_generated &&
+        memcmp(nd->macaddr.a, address.a, sizeof(address.a))) {
+        error_setg(&error_fatal, "altix4700: -nic mac= conflicts with the "
+                   "machine's address %s; set the machine's mac= instead",
+                   text);
+    }
+    nic = pci_new(PCI_DEVFN(ALTIX4700_NIC_DEVICE, 0), "bcm570x");
+    qdev_prop_set_string(DEVICE(nic), "model", "bcm5704");
+    /* "Dual Port Gigabit Ethernet (IA-blade)". */
+    qdev_prop_set_uint16(DEVICE(nic), "subsystem-id", 0x801a);
+    /* As on the Altix 350: what Linux's tg3 needs on a PCI-X bus. */
+    qdev_prop_set_bit(DEVICE(nic), "pci-x", true);
+    qdev_prop_set_bit(DEVICE(nic), "link-change-status", true);
+    qdev_prop_set_bit(DEVICE(nic), "pm-cap", true);
+    qemu_configure_nic_device(DEVICE(nic), true, NULL);
+    qdev_prop_set_macaddr(DEVICE(nic), "mac", address.a);
+    pci_realize_and_unref(nic, sgi_tiocp_pci_bus(SGI_TIOCP(cp)),
+                          &error_fatal);
 }
 
 static void altix4700_init(MachineState *machine)
@@ -265,6 +305,9 @@ static void altix4700_init(MachineState *machine)
     altix4700_add_tiocp(s, tio, cp);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(tio), &error_fatal);
     altix4700_add_sas(cp[0]);
+    sgi_board_identity_resolve(&s->identity, SGI_BOARD_FAMILY_TEXT, s->mac,
+                               &error_fatal);
+    altix4700_add_nic(s, cp[0]);
     qdev_prop_set_uint32(DEVICE(node), "nr-cpus", machine->smp.cpus);
     qdev_prop_set_string(DEVICE(node), "cpu-type", machine->cpu_type);
     object_property_set_link(OBJECT(node), "ram", OBJECT(machine->ram),
@@ -341,8 +384,8 @@ static void altix4700_class_init(ObjectClass *oc, const void *data)
     object_class_property_set_description(oc, "nodes",
         "SHub 2 nodes to fit: 1, the only count");
     sgi_board_mac_class_add_property(oc, offsetof(Altix4700State, mac),
-        "A NIC's station address; the machine has no NIC, so nothing reads "
-        "it");
+        "The station address of the base I/O blade's first Ethernet port "
+        "(default derived from emu-id)");
     sgi_board_identity_class_add_properties(oc,
         offsetof(Altix4700State, identity), NULL);
 }

@@ -8,7 +8,7 @@ Altix 4700
 The Altix 4700 is the SHub 2 generation of the Altix line: compute blades in a
 10U individual rack unit (IRU) that joins them through routers on its
 backplane. The ``altix4700`` machine builds one compute blade and one base I/O
-blade with a SAS controller. The stock SHub 2
+blade with a SAS controller and an optional network card. The stock SHub 2
 PROM (SAL 1.54) runs on it from reset to the EFI shell, and Linux boots from a
 disk on the SAS controller (both in a model run). The shipped catalogue does not
 list the topology: the model input still marks the target ``planned``.
@@ -36,16 +36,17 @@ else:
   variables included. The image is at most 12 MiB and is mapped at
   ``0xff400000``; a shorter one reads as erased past its end.
 
-The processor is ``madison-1600-3m``, an *approximation*: which processors
-shipped in 4700 blades is *unknown*. It was checked against the PROM's first
+The processor is ``madison-1600-3m``, an *approximation*: the one real 4700
+whose ``/proc/cpuinfo`` is held (hwloc's ``256ia64-64n2s2c`` test data) has
+family 32, model 1 parts at 1669 MHz. It was checked against the PROM's first
 stage. The stage keys its table on CPUID register 3, and the model's
 ``0x1f010504`` is one of the family ``0x1f`` rows it lists (*software
 expectation*, chips ``software/firmware/snprom/images.md``). The stage takes a
 different path when CPUID register 2 holds its simulator marker, and the model
 reads 0 there, found by reading ``target/ia64/arch/system.c``.
 
-``emu-id=`` and ``mac=`` are accepted and checked, then unused: the machine has
-no NIC.
+``emu-id=`` and ``mac=`` set the address of the first Ethernet port, as on the
+Altix 350.
 
 The L1
 ------
@@ -97,7 +98,15 @@ The disk needs a non-zero ``wwn``, its SAS address. The PROM boots a disk
 without one, but Linux's ``mptsas`` skips it, so the root disk never appears
 (in a model run; the Altix 330 page has the same finding).
 
-The blade's Ethernet controller and the PCI-X bridge behind it are not fitted.
+The BCM5704 is fitted when a ``-nic`` names it, and takes the first port::
+
+  -nic user,model=bcm570x
+
+QEMU then warns that ``bcm570x.1``, the second port, has no peer. No option
+connects the second port. The PCI revision (0) and chip revision (A3) are the
+model's, not the listing's revision ``0x10``.
+
+The PCI-X bridge, and with it USB and IDE, is not fitted.
 The 4700's PCI Express blades put a TIOCE behind the TIO in place of the
 TIOCPs; it has no model.
 
@@ -161,8 +170,15 @@ taken. The run made 8836 global TLB purges through the SHub 2 with no deadlock
 counted.
 
 The kernel prints ``can't derive routing for PCI INT A`` and ``PCI INT A: no
-GSI`` for the controller, whose interrupt works all the same. There is no
-network device. On a loaded host systemd can give up on ``dev-ttySG0.device``
+GSI`` for the controller, whose interrupt works all the same.
+
+With ``-nic user,model=bcm570x``, ``tg3`` attached both ports and the first took
+an address by DHCP. A 48 MB file went each way over HTTP with its checksum
+unchanged (in one model run). The controllers got interrupts 60, 61 and 62, the
+numbers in the real machine's ``lspci`` listing. The interface counters stay 0,
+because the card model keeps no statistics.
+
+On a loaded host systemd can give up on ``dev-ttySG0.device``
 after 30 s and then starts no login on the console (seen in one run, with ``-d
 unimp`` on); ``systemd.default_device_timeout_sec=300`` on the kernel command
 line should avoid it (not tried).

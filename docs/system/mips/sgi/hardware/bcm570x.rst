@@ -19,7 +19,9 @@ integrated copper PHY. QEMU models the MAC as ``hw/net/bcm570x.c`` (QOM type
 ``bcm570x``, selected by ``model=bcm5701``) and the PHY as
 ``hw/net/bcm570x_phy.c``, a child device of the MAC that reports a settled
 link on its ``link-changed`` GPIO output. The same type with
-``model=bcm5704`` is a dual-port BCM5704; this page covers the BCM5701
+``model=bcm5704`` is a dual-port BCM5704, whose second function has interrupt
+pin B (*observed* in the ``lspci`` listing of a real Altix 4700) and takes the
+first's capability properties; this page covers the BCM5701
 only. :ref:`sgi-ip53-bcm570x` is the short entry in the IP53 platform
 page (:doc:`/system/mips/sgi/ip53`); this page is the reference behind it. Facts are rated as described
 in :ref:`sgi-ratings`.
