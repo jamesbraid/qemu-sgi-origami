@@ -1403,6 +1403,10 @@
 #
 # @memory-per-node-mib: memory of each node board
 #
+# @usb-input: whether there is a USB controller to put a keyboard and
+#     mouse on.  An Origin 3000 whose only base I/O is an IX-brick has
+#     none
+#
 # @modules: its modules, whose node boards are numbered in this order;
 #     absent for a machine that is not made of modules
 #
@@ -1415,6 +1419,7 @@
   'data': { 'population': ['uint32'],
             'processor': 'str',
             'memory-per-node-mib': 'uint32',
+            'usb-input': 'bool',
             '*modules': ['SGIModule'],
             '*cables': ['SGICable'] } }
 
@@ -1454,8 +1459,8 @@
 #
 # @audio: the audio device; absent for none
 #
-# @usb-input: whether there is a USB controller to put a keyboard and
-#     mouse on
+# @usb-input: whether its standard configurations have a USB
+#     controller to put a keyboard and mouse on
 #
 # @hostid-source: what the guest's host id derives from
 #
@@ -1494,7 +1499,7 @@
 #
 # Every SGI machine type this emulator registers.
 #
-# @schema: the version of this description, 5.0
+# @schema: the version of this description, 5.1
 #
 # @target: the emulator's target (``mips64``)
 #

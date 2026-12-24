@@ -12,7 +12,7 @@ import json
 import pathlib
 
 CATALOGUE_DIR = "hw/mips/sgi/catalogue"
-SCHEMA = {"major": 5, "minor": 0}
+SCHEMA = {"major": 5, "minor": 1}
 # Short names -M takes besides the machines' own (MachineClass.alias).
 ALIASES = {"origin2000": "origin2000-rack", "onyx2": "onyx2-rack",
            "origin3000": "origin3200"}

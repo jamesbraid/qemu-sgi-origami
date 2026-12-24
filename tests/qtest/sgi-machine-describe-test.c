@@ -48,6 +48,8 @@ static void test_description(void)
     g_assert_false(qlist_empty(qdict_get_qlist(description, "machines")));
     QLIST_FOREACH_ENTRY(qdict_get_qlist(description, "machines"), e) {
         QDict *machine = qobject_to(QDict, qlist_entry_obj(e));
+        g_autoptr(QDict) asked = qdict_new();
+        g_autoptr(QDict) answer = NULL;
         unsigned int defaults = 0;
 
         g_assert_true(qtest_has_machine(qdict_get_str(machine, "name")));
@@ -57,6 +59,12 @@ static void test_description(void)
                                        "default");
         }
         g_assert_cmpuint(defaults, ==, 1);
+        qdict_put_str(asked, "machine", qdict_get_str(machine, "name"));
+        answer = sgi_check(none, asked);
+        g_assert_cmpint(qdict_get_bool(qdict_get_qdict(answer,
+                                                       "configuration"),
+                                       "usb-input"), ==,
+                        qdict_get_bool(machine, "usb-input"));
         if (qdict_haskey(machine, "modules")) {
             QLIST_FOREACH_ENTRY(qdict_get_qlist(machine, "modules"), p) {
                 g_assert_true(g_hash_table_contains(types, qstring_get_str(
@@ -738,6 +746,7 @@ static void test_compositions_build(void)
     static const struct {
         const char *options, *population, *smp, *memory;
         unsigned int cables, io_bricks;
+        bool no_usb;
     } cases[] = {
         /* Six C-bricks: four on the first R-brick, two on the second. */
         { "origin3800" SGI_MODULE(0, "c-brick", "001c10")
@@ -765,7 +774,7 @@ static void test_compositions_build(void)
           SGI_MODULE(1, "c-brick", "001c07")
           SGI_MODULE(2, "ix-brick", "001i14")
           SGI_MODULE(3, "px-brick", "001p18"),
-          "4-4", "8", "1024", 3, 2 },
+          "4-4", "8", "1024", 3, 2, true },
         /* A second and a third I/O brick on a machine of three C-bricks. */
         { "origin3400" SGI_MODULE(0, "c-brick", "001c04")
           SGI_MODULE(1, "c-brick", "001c07") SGI_MODULE(2, "c-brick", "001c10")
@@ -776,6 +785,7 @@ static void test_compositions_build(void)
 
     for (size_t i = 0; i < G_N_ELEMENTS(cases); i++) {
         g_autofree char *prom = NULL;
+        g_autofree char *usb = NULL;
         QTestState *qts;
         g_autoptr(QDict) cpus = NULL;
         int fd = g_file_open_tmp("sgi-prom-XXXXXX", &prom, NULL);
@@ -805,6 +815,8 @@ static void test_compositions_build(void)
                              !g_str_has_prefix(type, "r-brick");
             }
             g_assert_cmpuint(io_bricks, ==, cases[i].io_bricks);
+            g_assert_cmpint(qdict_get_bool(found, "usb-input"), ==,
+                            !cases[i].no_usb);
         }
         qts = qtest_initf("-M %s -smp %s -m %s -bios %s -nodefaults -S",
                           cases[i].options, cases[i].smp, cases[i].memory,
@@ -812,6 +824,8 @@ static void test_compositions_build(void)
         cpus = qtest_qmp(qts, "{'execute':'query-cpus-fast'}");
         g_assert_cmpuint(qlist_size(qdict_get_qlist(cpus, "return")), ==,
                          atoi(cases[i].smp));
+        usb = qtest_hmp(qts, "info usb");
+        g_assert_cmpint(!strstr(usb, "not enabled"), ==, !cases[i].no_usb);
         qtest_quit(qts);
         unlink(prom);
     }
