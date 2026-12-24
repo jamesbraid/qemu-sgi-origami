@@ -36,6 +36,17 @@ struct VisWSTPR {
     unsigned tries;
 };
 
+/* MinGW has no memmem(). */
+static bool find_signature(VisWSTPR *tpr)
+{
+    for (tpr->sig_off = 0; tpr->sig_off + 8 <= tpr->size; tpr->sig_off++) {
+        if (!memcmp(tpr->image + tpr->sig_off, "kvm aPiC", 8)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 VisWSTPR *visws_tpr_new(MachineState *machine)
 {
     g_autofree char *path = NULL;
@@ -57,13 +68,11 @@ VisWSTPR *visws_tpr_new(MachineState *machine)
     path = qemu_find_file(QEMU_FILE_TYPE_BIOS, "kvmvapic.bin");
     if (!path || !g_file_get_contents(path, (char **)&tpr->image, &tpr->size,
                                       NULL) ||
-        !memmem(tpr->image, tpr->size, "kvm aPiC", 8)) {
+        !find_signature(tpr)) {
         warn_report("tpr-patching: kvmvapic.bin not found or not a vapic "
                     "option ROM, off");
         goto fail;
     }
-    tpr->sig_off = (const uint8_t *)memmem(tpr->image, tpr->size, "kvm aPiC",
-                                           8) - tpr->image;
     return tpr;
 fail:
     g_free(tpr->image);
