@@ -13,6 +13,7 @@
 #include "hw/mips/sgi/sn-poll-sleep.h"
 #include "hw/misc/sgi-bedrock-flash.h"
 #include "hw/misc/sgi-kona-flash.h"
+#include "hw/misc/sgi-l1-sn2.h"
 #include "hw/nvram/sgi-elsc-nvram.h"
 
 /* Each Timekeeper's NVRAM and clock record (hw/rtc/m48t35.h, ds1744.h). */
@@ -850,6 +851,28 @@ static void describe_ia64_lines(Describe *d)
     }
 }
 
+/* An L1 links to each node of its module, and an XG2N's to the TIO as well. */
+static void describe_ia64_start_input(Describe *d)
+{
+    for (SGISerialLineList *e = d->parts->serial_lines; e; e = e->next) {
+        const SGIModelModule *module;
+        SGISerialLine *line = e->value;
+        uint32_t links = 1;
+
+        if (d->t->modules) {
+            module = describe_module(d, describe_node_module(d, line->node));
+            links = QAPI_LIST_LENGTH(module->nodes);
+        }
+        if (d->t->graphics && line->kind == SGI_SERIAL_KIND_SYSTEM_CONTROLLER) {
+            links++;
+        }
+        if (sgi_l1_sn2_starts_at_prompt(links)) {
+            line->has_start_input = true;
+            QAPI_LIST_PREPEND(line->start_input, SGI_L1_SN2_CONSOLE_KEY);
+        }
+    }
+}
+
 /* ---- Slots for other boards ---- */
 
 static void describe_setting(SGIModelGraphicsPropertyList ***tail,
@@ -1274,6 +1297,9 @@ SGIMachineParts *sgi_describe_parts(const SGIMachineBuild *build)
     }
     d.property = &d.parts->properties;
     if (build->parts) {
+        if (d.t->generation == SGI_MODEL_GENERATION_IA64) {
+            describe_ia64_start_input(&d);
+        }
         while (*d.property) {
             d.property = &(*d.property)->next;
         }
@@ -1289,6 +1315,7 @@ SGIMachineParts *sgi_describe_parts(const SGIMachineBuild *build)
     describe_ports(&d);
     if (d.t->generation == SGI_MODEL_GENERATION_IA64) {
         describe_ia64_lines(&d);
+        describe_ia64_start_input(&d);
     } else if (d.t->generation == SGI_MODEL_GENERATION_SN1) {
         describe_sn1_lines(&d);
     } else {

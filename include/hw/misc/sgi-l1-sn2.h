@@ -14,6 +14,15 @@ Chardev *sgi_l1_sn2_link(SGIL1SN2State *s);
 /* The chardev of link @index, which is also the slab its node answers as. */
 Chardev *sgi_l1_sn2_link_at(SGIL1SN2State *s, unsigned index);
 
+/* An L1 with several links starts, and resets, outside console mode. */
+static inline bool sgi_l1_sn2_starts_at_prompt(uint32_t links)
+{
+    return links > 1;
+}
+
+/* The key that enters console mode: Ctrl-D. */
+#define SGI_L1_SN2_CONSOLE_KEY 4
+
 /* The SH_SCRATCH2 word: rack, bay, slab, partition, low byte 0x6c. */
 static inline uint64_t sgi_l1_sn2_identity_word_slab(unsigned rack,
                                                      unsigned bay,

@@ -81,7 +81,11 @@ shares its module's L1, and which link it uses, is *unknown*; the choice is an
 *approximation* that gives the word link an L1 that answers as the node's does.
 Link 1 reports no processor and no memory. A multi-link L1 starts outside
 console mode (the L1 model's rule for several links), so the XG2N's
-console prints nothing until it is entered; a PROM-only run does not enter it.
+console, the second ``-serial``, prints nothing until it gets Ctrl-D. With that
+sent before the start, the PROM on node 1 printed its version banner, memory
+tests and NUMAlink discovery there, up to "Waiting for peers to complete
+discovery.... DONE", and nothing more by the time node 0 reached ``Shell>``.
+Without it the line stayed empty (in a model run, one run each).
 
 The XG2N's pipe, the two functions of an ATI R420 card (FireGL X3-256), is fitted by default,
 on the TIOCA's PCI bus, which is named ``tioca-pci``. It is the catalogue's one

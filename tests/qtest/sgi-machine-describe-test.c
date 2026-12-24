@@ -1393,6 +1393,183 @@ static void test_second_io_brick_of_512(void)
     }
 }
 
+#ifndef _WIN32
+#define SN2_NASID(n) (0x800000000ULL + ((uint64_t)(n) << 38))
+#define SN2_UART 0x7fed40000ULL
+#define SN2_UART_LSR 0x28
+#define SN2_LOCAL 0x8000000000ULL
+
+/* Number the node at the far end of node 0's NI0, as the PROM does. */
+static void number_sn2_node1(QTestState *qts)
+{
+    qtest_writeq(qts, SN2_LOCAL + 0x110066000ULL,
+                 0x30000000ULL | 2ULL << 32);
+    qtest_writeq(qts, SN2_LOCAL + 0x110066100ULL, 0xf00000000ULL);
+    qtest_writeq(qts, SN2_LOCAL + 0x110066080ULL,
+                 3ULL << 62 | 0x1c8ULL << 35 | 0x110060580ULL | 1);
+}
+
+/*
+ * Type "a", the line's start-input and "b" at an SN2 L1, and expect the node
+ * to receive "a" only on a line described as starting at the console. Then a
+ * Ctrl-D, which the console passes on.
+ */
+static void type_at_sn2_line(QTestState *qts, QDict *line, int fd)
+{
+    uint64_t uart = SN2_NASID(qdict_get_int(line, "node") * 2) + SN2_UART;
+    QList *start = qdict_get_qlist(line, "start-input");
+    g_autoptr(GByteArray) sent = g_byte_array_new();
+    g_autoptr(GByteArray) got = g_byte_array_new();
+    gint64 deadline = g_get_monotonic_time() + 60 * G_USEC_PER_SEC;
+    const QListEntry *e;
+
+    if (qdict_get_int(line, "node")) {
+        number_sn2_node1(qts);
+    }
+    g_byte_array_append(sent, (const uint8_t *)"a", 1);
+    if (start) {
+        QLIST_FOREACH_ENTRY(start, e) {
+            uint8_t byte = qnum_get_int(qobject_to(QNum, qlist_entry_obj(e)));
+
+            g_byte_array_append(sent, &byte, 1);
+        }
+    }
+    g_byte_array_append(sent, (const uint8_t *)"b\x04z", 3);
+    g_assert_cmpint(qemu_write_full(fd, sent->data, sent->len), ==, sent->len);
+    while (!memmem(got->data, got->len, "\0z", 2)) {
+        g_assert_cmpint(g_get_monotonic_time(), <, deadline);
+        if (qtest_readb(qts, uart + SN2_UART_LSR) & 1) {
+            uint8_t byte = qtest_readb(qts, uart);
+
+            g_byte_array_append(got, &byte, 1);
+        }
+    }
+    g_assert_cmpint(!memmem(got->data, got->len, "\0a", 2), ==, !!start);
+    g_assert_nonnull(memmem(got->data, got->len, "\0b", 2));
+    g_assert_nonnull(memmem(got->data, got->len, "\0\x04", 2));
+}
+
+/* An SN1 L1 says it leaves console mode, which it must have been in. */
+static void type_at_sn1_line(int fd)
+{
+    g_autoptr(GString) got = g_string_new(NULL);
+    GPollFD wait = { .fd = fd, .events = G_IO_IN };
+
+    g_assert_cmpint(qemu_write_full(fd, "\x14", 1), ==, 1);
+    while (!strstr(got->str, "escaping to L1 system controller")) {
+        char text[256];
+        ssize_t length;
+
+        g_assert_cmpint(g_poll(&wait, 1, 60 * 1000), ==, 1);
+        length = read(fd, text, sizeof(text));
+        g_assert_cmpint(length, >, 0);
+        g_string_append_len(got, text, length);
+    }
+    g_assert_cmpint(qemu_write_full(fd, "\x04", 1), ==, 1);
+}
+
+/* Each L1's line starts, and restarts, where the description says. */
+static void check_start_input(QDict *c)
+{
+    QDict *found = qdict_get_qdict(c, "configuration");
+    bool sn2 = g_str_equal(qtest_get_arch(), "ia64");
+    g_autoptr(GString) machine = g_string_new(qdict_get_str(c, "options"));
+    g_autoptr(GString) devices = g_string_new(NULL);
+    /* Under qtest an Altix needs no PROM. */
+    g_autofree char *prom = sn2 ? NULL : blank_prom(found, machine, devices);
+    g_autoptr(GPtrArray) lines = g_ptr_array_new();
+    unsigned int positions = 0;
+    const QListEntry *e;
+    QTestState *qts;
+    int sv[32][2];
+
+    QLIST_FOREACH_ENTRY(qdict_get_qlist(found, "serial-lines"), e) {
+        QDict *line = qobject_to(QDict, qlist_entry_obj(e));
+        unsigned int n = lines->len;
+
+        /* The line's name says whether it is an L1's or a node's own port. */
+        if (!g_str_has_prefix(qdict_get_str(line, "name"), "l1") ||
+            !qdict_haskey(line, "serial")) {
+            g_assert_false(qdict_haskey(line, "start-input"));
+            continue;
+        }
+        /* Only node 0 and the one on its NI0 are numbered here. */
+        if (g_str_equal(qdict_get_str(c, "machine"), "altix350") &&
+            qdict_get_int(line, "node")) {
+            g_assert_false(qdict_haskey(line, "start-input"));
+            continue;
+        }
+        g_assert_cmpuint(n, <, G_N_ELEMENTS(sv));
+        g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv[n]), ==, 0);
+        while (positions < qdict_get_int(line, "serial")) {
+            g_string_append(devices, " -serial none");
+            positions++;
+        }
+        g_string_append_printf(devices, " -chardev socket,id=line%u,fd=%d"
+                               " -serial chardev:line%u", n, sv[n][1], n);
+        positions++;
+        g_ptr_array_add(lines, line);
+    }
+    g_assert_cmpuint(lines->len, >, 0);
+    qts = qtest_initf("-M %s -cpu %s -smp %" PRId64 " -nodefaults%s",
+                      machine->str, qdict_get_str(c, "cpu"),
+                      qdict_get_int(c, "smp"), devices->str);
+    for (unsigned int start = 0; start < 2; start++) {
+        for (unsigned int i = 0; i < lines->len; i++) {
+            QDict *line = g_ptr_array_index(lines, i);
+
+            if (sn2) {
+                type_at_sn2_line(qts, line, sv[i][0]);
+            } else {
+                g_assert_false(qdict_haskey(line, "start-input"));
+                type_at_sn1_line(sv[i][0]);
+            }
+        }
+        if (!start) {
+            qtest_qmp_assert_success(qts, "{'execute':'system_reset'}");
+            qtest_qmp_eventwait(qts, "RESET");
+        }
+    }
+    qtest_quit(qts);
+    if (prom) {
+        unlink(prom);
+    }
+    for (unsigned int i = 0; i < lines->len; i++) {
+        close(sv[i][0]);
+        close(sv[i][1]);
+    }
+}
+
+/* Every Altix and Prism, and Origins with one brick and with partitions. */
+static void test_start_input(void)
+{
+    g_autoptr(QList) configurations = sgi_query_configurations(none);
+    bool sn2 = g_str_equal(qtest_get_arch(), "ia64");
+    unsigned int partitioned = 0, started = 0;
+    const QListEntry *e;
+
+    QLIST_FOREACH_ENTRY(configurations, e) {
+        QDict *c = qobject_to(QDict, qlist_entry_obj(e));
+        const char *name = qdict_get_str(c, "name");
+        bool parts = strstr(qdict_get_str(c, "options"), ".partition=");
+
+        if (!qdict_get_bool(qdict_get_qdict(c, "processor"), "default") ||
+            (sn2 ? qdict_get_int(c, "nodes") > 2 :
+             !parts && (qdict_get_int(c, "nodes") > 1 ||
+                        (!g_str_equal(name, "origin300") &&
+                         !g_str_equal(name, "fuel"))))) {
+            continue;
+        }
+        g_test_message("%s", qdict_get_str(c, "id"));
+        check_start_input(c);
+        partitioned += parts;
+        started++;
+    }
+    g_assert_cmpuint(started, >, 2);
+    g_assert_cmpint(partitioned > 0, ==, !sn2);
+}
+#endif
+
 /* The O2's ROM placement and jumper inputs need no launch options. */
 static void test_o2_rom_alone(void)
 {
@@ -1426,6 +1603,11 @@ int main(int argc, char **argv)
                    test_selection_refused);
     qtest_add_func("/sgi-machine-describe/processors-follow",
                    test_processors_follow);
+#ifndef _WIN32
+    if (!g_str_equal(qtest_get_arch(), "mips64el")) {
+        qtest_add_func("/sgi-machine-describe/start-input", test_start_input);
+    }
+#endif
     if (g_str_equal(qtest_get_arch(), "mips64")) {
         qtest_add_func("/sgi-machine-describe/default-clocks",
                        test_default_clocks);
@@ -1443,10 +1625,10 @@ int main(int argc, char **argv)
                        test_compositions_build);
         qtest_add_func("/sgi-machine-describe/boards-start",
                        test_boards_start);
-        qtest_add_func("/sgi-machine-describe/module-serial-lines",
-                       test_module_serial_lines);
         qtest_add_func("/sgi-machine-describe/router-order",
                        test_router_order);
+        qtest_add_func("/sgi-machine-describe/module-serial-lines",
+                       test_module_serial_lines);
         qtest_add_func("/sgi-machine-describe/io-brick-identities",
                        test_io_brick_identities);
         if (g_test_slow()) {

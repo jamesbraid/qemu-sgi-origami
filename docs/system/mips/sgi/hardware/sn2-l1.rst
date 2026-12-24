@@ -479,7 +479,15 @@ shows nothing until the operator types Ctrl-D.
   is 4, and to the sender if none is. So when both nodes print at index 4,
   keys arrive on slab 0's UART whichever node spoke last. The input frame
   carries the target's console index.
-* A reset returns to the prompt with the target on slab 0.
+* Every machine reset, from the guest or from ``system_reset``, returns to
+  the prompt with the target on slab 0, so the console needs Ctrl-D again.
+  That is the model's choice: whether a node reset restarts a real SN2 L1 is
+  *unknown*, and the MIPS L1 keeps running through one. The L1's own
+  ``pwr d`` ends the run, and no command here turns the power on again.
+* In console mode Ctrl-D is typed input and goes to the node, where it can end
+  a login.
+* ``check-sgi-machine`` gives the byte as ``start-input`` on each serial line
+  whose L1 starts this way.
 
 The L1's ``select`` command writes the same per-slab cell, so a console it
 selects sticks until the selected slab sends another index. The model does

@@ -1221,6 +1221,14 @@
 # @serial: the zero-based ``-serial`` position the machine reads this
 #     line from; absent for a line bound by @property
 #
+# @start-input: the bytes to send on this line to reach the console,
+#     for a system controller that starts outside console mode and
+#     shows no node output until then; absent where the line starts at
+#     the console.  Send them after the start and after each
+#     @RESET event, because a reset takes such a controller back out
+#     of console mode.  On a line already at the console the guest
+#     receives them, and 4 (Ctrl-D) can end a login there
+#
 # @property: the machine or device property that binds the line's
 #     chardev, for one that is not a ``-serial``.  An @l2-link line
 #     names a slot of a list property, ``controller-l2-chardev.N``,
@@ -1270,6 +1278,7 @@
             'node': 'uint32',
             '*at': 'str',
             '*serial': 'uint32',
+            '*start-input': ['uint8'],
             '*property': 'str',
             '*controller': 'uint32',
             '*setting': 'str',
