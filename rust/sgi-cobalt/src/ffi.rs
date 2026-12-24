@@ -337,6 +337,14 @@ impl Cobalt {
         })
     }
 
+    /// Serve the register reads from `page`; false for an engine with no processor.
+    fn set_page(&mut self, page: *mut u32) -> bool {
+        self.front().is_some_and(|f| {
+            f.set_page(page);
+            true
+        })
+    }
+
     /// The pipeline's counters: doorbells set and taken, waits on a full ring, and parks.
     pub fn fifo_stats(&self) -> [u64; 4] {
         self.front().map_or([0; 4], |f| {
@@ -828,6 +836,7 @@ impl BoardEngine for Cobalt {
             p.poll_due = None;
             p.misses = 0;
             p.p.front.settle(FOREVER);
+            p.p.front.page_refresh();
             p.p.front.outbox.post(Event::Irq);
         }
         Ok(())
@@ -1068,6 +1077,24 @@ pub unsafe extern "C" fn sgi_cobalt_doorbell(h: *mut IrisEngine, off: u64) -> c_
     unsafe {
         call::<Engine, _>(h, Point::Pixel, IRIS_ENGINE_FAULT, |e| {
             if e.doorbell(off) {
+                IRIS_ENGINE_OK
+            } else {
+                IRIS_ENGINE_ERROR
+            }
+        })
+    }
+}
+
+/// Serve the register window's reads from `page` (null: stop). ERROR for an engine with no
+/// processor; the reads then stay with the shell.
+///
+/// # Safety
+/// `h` is a live Cobalt handle; `page` is writable memory of the window's size that outlives it.
+#[no_mangle]
+pub unsafe extern "C" fn sgi_cobalt_page(h: *mut IrisEngine, page: *mut u32) -> c_int {
+    unsafe {
+        call::<Engine, _>(h, Point::Pixel, IRIS_ENGINE_FAULT, |e| {
+            if e.set_page(page) {
                 IRIS_ENGINE_OK
             } else {
                 IRIS_ENGINE_ERROR
@@ -1620,6 +1647,24 @@ mod tests {
         HELD.1.notify_all();
         assert_eq!(pump.has_deadline, 1, "the parked engine has a look to come");
         unsafe { iris_engine_free(h) };
+    }
+
+    /// A page serves the register reads: what it holds is what a read returns, before and after a stop.
+    #[test]
+    fn a_page_serves_the_register_reads() {
+        let mut ram = Ram(vec![0; RAM]);
+        let h = engine(&mut ram, true);
+        let mut page = vec![0u32; (crate::regs::WINDOW_SIZE / 4) as usize];
+        assert_eq!(unsafe { sgi_cobalt_page(h, page.as_mut_ptr()) }, IRIS_ENGINE_OK);
+        scene(h, &mut ram);
+        put(h, 0x10000, 0x800);
+        settle(h);
+        let words = [0x10000, CAUSE, ENABLE, 0x8000, 0xc010];
+        let same = words.map(|o| u64::from(page[o as usize / 4]) == get(h, o));
+        let cause = page[CAUSE as usize / 4];
+        unsafe { iris_engine_free(h) };
+        assert_eq!(same, [true; 5]);
+        assert_eq!(cause, 0x4000_0000, "the stop's cause");
     }
 
     fn settle(h: *mut IrisEngine) {

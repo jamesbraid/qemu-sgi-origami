@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! The contract's rules through the command processor: the test thread is the vCPU.
 
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -1125,4 +1125,89 @@ fn a_table_load_over_a_pending_page_drains_the_pool_first() {
         );
         r.settle();
     }
+}
+
+/// A page for the register window, as the shell lends one.
+struct Page(Box<[AtomicU32]>);
+
+impl Page {
+    fn on(r: &PipeRig) -> Page {
+        let page = Page((0..WINDOW_SIZE / 4).map(|_| AtomicU32::new(0)).collect());
+        r.p.front.set_page(page.0.as_ptr() as *mut u32);
+        page
+    }
+
+    fn word(&self, off: u64) -> u32 {
+        self.0[(off / 4) as usize].load(Relaxed)
+    }
+
+    /// Every word of the page is what a read returns.
+    fn matches_reads(&self, r: &PipeRig, when: &str) {
+        for off in (0..WINDOW_SIZE).step_by(4) {
+            assert_eq!(self.word(off), r.p.front.read(off), "{when}: {off:#x}");
+        }
+    }
+}
+
+#[test]
+fn the_page_holds_what_a_read_returns_after_each_kind_of_change() {
+    let mut r = PipeRig::new();
+    let page = Page::on(&r);
+    page.matches_reads(&r, "at once");
+    r.write(TLB_BASE + 24, 0x1234);
+    r.write(DESC_BASE + 8, 0x5200);
+    r.write(0x18100, 0xcafe);
+    r.write(ENABLE, CAUSE_PACKET | CAUSE_IDLE);
+    page.matches_reads(&r, "after the vCPU's writes");
+    assert_eq!(page.word(0x18100), 0xcafe);
+    let n = r.node(&fill(7, 1, 1), LINK_INTERRUPT);
+    r.start(n);
+    r.settle();
+    page.matches_reads(&r, "after a stop");
+    assert_eq!(page.word(CAUSE), CAUSE_PACKET);
+    assert_eq!(page.word(EXEC), r.p.front.read(EXEC));
+    r.write(CAUSE, 0);
+    assert_eq!(page.word(CAUSE), 0, "a clear shows at once");
+    r.write(CTX_DUMP, 0x1234);
+    r.settle();
+    page.matches_reads(&r, "after a context dump");
+    assert_eq!(page.word(CAUSE), CAUSE_DUMP_DONE);
+}
+
+/// The vCPU clears the cause the handler saw while the processor raises the next stop's: the
+/// page ends at the same word as a read, whichever finished last.
+#[test]
+fn the_page_cause_survives_a_clear_racing_a_raise() {
+    for _ in 0..30 {
+        let mut r = PipeRig::new();
+        let page = Page::on(&r);
+        r.write(ENABLE, CAUSE_PACKET | CAUSE_IDLE);
+        let n: Vec<u32> = (0..20).map(|i| r.node(&[H_COLOUR, i], LINK_INTERRUPT)).collect();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                for _ in 0..100 {
+                    r.p.front.write(CAUSE, !CAUSE_PACKET);
+                }
+            });
+            for &p in &n {
+                r.start(p);
+                r.settle();
+            }
+        });
+        r.settle();
+        assert_eq!(page.word(CAUSE), r.p.front.read(CAUSE));
+    }
+}
+
+#[test]
+fn a_fault_turns_the_page_to_ones_and_a_reset_brings_the_registers_back() {
+    let r = PipeRig::new();
+    let page = Page::on(&r);
+    r.write(0x18100, 0xcafe);
+    r.settle();
+    r.p.front.fail("test");
+    assert!((0..WINDOW_SIZE).step_by(4).all(|o| page.word(o) == !0));
+    r.p.reset();
+    page.matches_reads(&r, "after the reset");
+    assert_eq!((page.word(EXEC), page.word(0x18100)), (0xfffff000, 0));
 }

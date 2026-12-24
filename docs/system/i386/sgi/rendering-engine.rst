@@ -66,8 +66,9 @@ Window
 ======
 
 The window is ``0x19000`` bytes at ``0xc8000000`` (*inferred*). Every access
-the drivers make is 32 bits wide; the model accepts 32 and 64 bits and splits
-the second (*approximation*). Offsets are from the base.
+the drivers make is 32 bits wide; the model accepts 32 and 64 bits for a write and
+splits the second, and any width for a read (*approximation*; see the command
+processor). Offsets are from the base.
 
 .. list-table::
    :header-rows: 1
@@ -1675,6 +1676,20 @@ older value (*approximation*; a driver that polls one of them while the engine
 runs would show it, and a bus capture of such a read would settle what the
 hardware returns).
 
+The shell serves every read from a page of RAM that holds, word for word, what
+the read above returns, and the vCPU side and the processor store into it
+whenever they change a value: under KVM a read is then no exit, where each
+read used to cost one. A write still reaches the device. No register in the
+window changes when it is read, so none has to stay on the bus
+(*approximation*: no model register clears or counts on a read, and whether a
+hardware register does is *unknown*; no driver reads one for that). A read of
+8, 16 or 64 bits returns the bytes of the words it covers, where a bus access of
+those widths was refused; the drivers read 32 bits (*approximation*). The page
+is not migrated: reset, a load and a fault rebuild it from the engine, and an
+engine that has faulted reads all ones on the page as before. A read no longer
+runs the shell's pump, so the interrupt line and the tile map follow the
+processor's notify and the next write, and not the next read.
+
 The processor. It applies the queued writes in order: a start word walks, a
 kick of a parked engine looks again, a kick of a stopped engine does nothing, a
 context dump saves the registers as they stand when it is applied, and writes
@@ -1850,8 +1865,9 @@ property switches the pool window as RAM. It gives, in its four engine fields,
 the doorbells set, the doorbells the processor took (fewer when they
 coalesced), the writes that waited for a full ring, and the times the
 processor parked; then the doorbell stores that reached the device
-(``trapped``) and the tile maps. The test-only string property ``x-settle``
-waits until the processor has done everything queued and reads ``idle``,
+(``trapped``), the tile maps, and the register reads that reached the device
+(``reg-reads``, none while the page serves them). The test-only string
+property ``x-settle`` waits until the processor has done everything queued and reads ``idle``,
 ``faulted`` or ``busy``; the qtests use it because a register read does not
 wait.
 
@@ -2406,8 +2422,9 @@ and nothing in the machine can. A panic of the command processor's own step is
 the exception: the reset resets the engine and clears that fault. In
 ``internal-error`` a bare ``cont`` is refused ("Resetting the Virtual Machine
 is required"), so ``system_reset`` comes first. After the ``cont`` that
-follows, the first access reports and stops the machine again, once for each
-reset. Only a new QEMU process recovers.
+follows, the engine reports and stops the machine again, once for each
+reset (*approximation*: before the register page, the first register access
+did; a read of the page no longer reaches the device). Only a new QEMU process recovers.
 
 The qtest reads the back end's counters and adapter through the test-only
 string properties ``x-gpu-stats`` and ``x-gpu-adapter``, and makes the next
