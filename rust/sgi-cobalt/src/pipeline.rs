@@ -33,6 +33,8 @@ const SPIN_MIN_NS: u64 = 50_000;
 const SPIN_MAX_NS: u64 = 1_000_000;
 /// Polls of `settle` before it yields.
 const SPINS: u32 = 2000;
+/// The longest a processor that polls a parked engine's link sleeps, since no store wakes it.
+const NAP: Duration = Duration::from_millis(1);
 /// The registers that read the processor's status.
 const STATUS_REGS: [u64; 6] = [EXEC, SCISSOR_MIN, SCISSOR_MAX, CHAIN_NEXT, CHAIN_THIS, TEX_ID];
 
@@ -201,6 +203,9 @@ pub struct Front {
     /// The guest's read-only page of the register window, which every read is served from
     /// (null: none). The writers below keep it equal to what `read` returns.
     page: AtomicPtr<AtomicU32>,
+    /// The processor looks at a parked engine's link itself: a store that closes a node reaches
+    /// no doorbell.
+    poll: AtomicBool,
 }
 
 /// The read-back words: the tables below `EXEC`, then the register file.
@@ -242,6 +247,7 @@ impl Front {
             outbox,
             stats: Stats::default(),
             page: AtomicPtr::new(std::ptr::null_mut()),
+            poll: AtomicBool::new(false),
         }
     }
 
@@ -307,11 +313,17 @@ impl Front {
         self.page_settled();
     }
 
-    /// Serve the guest's register reads from `page` from now on (null: stop). The pipeline must
-    /// be settled: this overwrites the page.
-    pub fn set_page(&self, page: *mut u32) {
+    /// Serve the guest's register reads from `page` from now on (null: stop), and poll a parked
+    /// engine's link when `poll`. The pipeline must be settled: this overwrites the page.
+    pub fn set_page(&self, page: *mut u32, poll: bool) {
         self.page.store(page.cast(), Release);
+        self.poll.store(poll, Release);
         self.page_refresh();
+    }
+
+    /// Whether the processor looks at a parked engine's link itself.
+    pub fn polls(&self) -> bool {
+        self.poll.load(Relaxed)
     }
 
     /// Rewrite the whole page from the registers: after a reset, a load or a fault.
@@ -344,20 +356,26 @@ impl Front {
             || self.exit.load(SeqCst)
     }
 
-    /// The processor has nothing to do: spin, then sleep until the vCPU submits.
-    fn idle(&self) {
+    /// The processor has nothing to do: spin, then sleep until the vCPU submits. A parked engine's
+    /// link is looked at meanwhile, and the sleep is short, since a store to it wakes nobody.
+    fn idle(&self, link_ready: &mut dyn FnMut() -> bool) {
         prof::idled();
         let start = Instant::now();
         let budget = Duration::from_nanos(self.spin_ns.load(Relaxed));
         let mut i = 0u32;
         let h = loop {
-            if self.work_waits() {
+            if self.work_waits() || (self.poll.load(Relaxed) && self.parked() && link_ready()) {
                 break prof::H::SpinWake;
             }
             std::hint::spin_loop();
             i += 1;
             if i % 32 == 0 && start.elapsed() > budget {
-                if self.parker.park() {
+                let slept = if self.poll.load(Relaxed) && self.parked() {
+                    self.parker.park_timeout(NAP)
+                } else {
+                    self.parker.park()
+                };
+                if slept {
                     self.stats.parks.fetch_add(1, Relaxed);
                     break prof::H::ParkWake;
                 }
@@ -675,6 +693,15 @@ impl Front {
                 self.ran.fetch_add(1, Release);
             }
         }
+        // A store closed the node a parked engine waits at, and rang no doorbell.
+        if self.poll.load(Relaxed) && e.link_ready(m) {
+            did = true;
+            // Counted as submitted work, so a settle does not return while it is drawn.
+            self.pushed.fetch_add(1, Release);
+            if e.poll(m) {
+                self.ran.fetch_add(1, Release);
+            }
+        }
         // Completions the pool has reached; the workers do not say when.
         did |= e.retire(m, true);
         if self.drain.load(Acquire) {
@@ -748,7 +775,11 @@ impl Front {
                 self.outbox.wake();
             }
             lap(prof::C::ProcWorkNs);
-            self.idle();
+            self.idle(&mut || {
+                let mut ready = false;
+                host.step(&mut eng, &mut |e, m| ready = e.link_ready(m));
+                ready
+            });
             lap(prof::C::ProcIdleNs);
         }
     }

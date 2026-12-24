@@ -337,12 +337,20 @@ impl Cobalt {
         })
     }
 
-    /// Serve the register reads from `page`; false for an engine with no processor.
-    fn set_page(&mut self, page: *mut u32) -> bool {
+    /// Serve the register reads from `page`, and look at a parked engine's link from the
+    /// processor when `poll`; false for an engine with no processor.
+    fn set_page(&mut self, page: *mut u32, poll: bool) -> bool {
         self.front().is_some_and(|f| {
-            f.set_page(page);
+            f.set_page(page, poll);
             true
         })
+    }
+
+    /// The processor looks at the link a parked engine waits at, behind everything queued.
+    fn look_at_link(&self) {
+        if let Some(f) = self.front().filter(|f| f.polls() && f.parked()) {
+            f.look();
+        }
     }
 
     /// The pipeline's counters: doorbells set and taken, waits on a full ring, and parks.
@@ -675,7 +683,7 @@ impl BoardEngine for Cobalt {
             f.look();
             pipe.poll_due = None;
         }
-        if faulted || !f.parked() {
+        if faulted || !f.parked() || f.polls() {
             pipe.poll_due = None;
             pipe.misses = 0;
         } else if pipe.poll_due.is_none() {
@@ -699,6 +707,7 @@ impl BoardEngine for Cobalt {
         if let Some(e) = &mut self.inline {
             return e.wait_idle(now_ns, budget_ns);
         }
+        self.look_at_link();
         if self.faulted().is_some() {
             Idle::Faulted
         } else if self
@@ -800,6 +809,8 @@ impl BoardEngine for Cobalt {
             self.quiesced = true;
             return e.quiesce(budget_ns);
         }
+        // A store the processor has not polled yet is drawn before the state is saved.
+        self.look_at_link();
         if self
             .front()
             .is_some_and(|f| !f.settle(Duration::from_nanos(budget_ns)))
@@ -1085,16 +1096,17 @@ pub unsafe extern "C" fn sgi_cobalt_doorbell(h: *mut IrisEngine, off: u64) -> c_
     }
 }
 
-/// Serve the register window's reads from `page` (null: stop). ERROR for an engine with no
-/// processor; the reads then stay with the shell.
+/// Serve the register window's reads from `page` (null: stop), and make the command processor
+/// look at the link a parked engine waits at when `poll`, instead of waiting for a doorbell. ERROR
+/// for an engine with no processor; the reads then stay with the shell.
 ///
 /// # Safety
 /// `h` is a live Cobalt handle; `page` is writable memory of the window's size that outlives it.
 #[no_mangle]
-pub unsafe extern "C" fn sgi_cobalt_page(h: *mut IrisEngine, page: *mut u32) -> c_int {
+pub unsafe extern "C" fn sgi_cobalt_page(h: *mut IrisEngine, page: *mut u32, poll: c_int) -> c_int {
     unsafe {
         call::<Engine, _>(h, Point::Pixel, IRIS_ENGINE_FAULT, |e| {
-            if e.set_page(page) {
+            if e.set_page(page, poll != 0) {
                 IRIS_ENGINE_OK
             } else {
                 IRIS_ENGINE_ERROR
@@ -1655,7 +1667,7 @@ mod tests {
         let mut ram = Ram(vec![0; RAM]);
         let h = engine(&mut ram, true);
         let mut page = vec![0u32; (crate::regs::WINDOW_SIZE / 4) as usize];
-        assert_eq!(unsafe { sgi_cobalt_page(h, page.as_mut_ptr()) }, IRIS_ENGINE_OK);
+        assert_eq!(unsafe { sgi_cobalt_page(h, page.as_mut_ptr(), 0) }, IRIS_ENGINE_OK);
         scene(h, &mut ram);
         put(h, 0x10000, 0x800);
         settle(h);
@@ -1665,6 +1677,33 @@ mod tests {
         unsafe { iris_engine_free(h) };
         assert_eq!(same, [true; 5]);
         assert_eq!(cause, 0x4000_0000, "the stop's cause");
+    }
+
+    /// A settle looks at the parked link, so a plain store that closes the node is run when the
+    /// engine polls and left alone when it does not.
+    #[test]
+    fn a_settle_looks_at_the_parked_link_only_when_the_engine_polls() {
+        use std::sync::atomic::AtomicU8;
+        for poll in [true, false] {
+            let mut ram = Ram(vec![0; RAM]);
+            let h = engine(&mut ram, true);
+            let mut page = vec![0u32; (crate::regs::WINDOW_SIZE / 4) as usize];
+            let set = unsafe { sgi_cobalt_page(h, page.as_mut_ptr(), poll as c_int) };
+            assert_eq!(set, IRIS_ENGINE_OK);
+            scene(h, &mut ram);
+            ram.0[POOL as usize] &= !1;
+            put(h, 0x10000, 0x800);
+            settle(h);
+            // SAFETY: the byte is in the Vec; the engine thread reads it with its own atomic load.
+            let owner = unsafe { &*(ram.0.as_ptr().add(POOL as usize) as *const AtomicU8) };
+            owner.fetch_or(1, std::sync::atomic::Ordering::Release);
+            settle(h);
+            let ran = owner.load(std::sync::atomic::Ordering::Acquire) & 1 == 0;
+            let cause = get(h, CAUSE) as u32;
+            unsafe { iris_engine_free(h) };
+            assert_eq!(ran, poll);
+            assert_eq!(cause, if poll { 0x4000_0000 } else { 0 });
+        }
     }
 
     fn settle(h: *mut IrisEngine) {

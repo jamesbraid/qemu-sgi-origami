@@ -181,10 +181,12 @@ and closes a chunk's first node before it writes the others (*software
 expectation*). A model that did not look again froze the guest under SGI's
 OpenGL driver on Windows 2000 and NT 4.0, with the engine waiting at a node
 the driver had closed in memory; that shows the drivers need the look, not how
-the hardware makes it. The model looks at the waiting node's link word again
-every 100 microseconds of virtual time at first and less often after a long
-wait (see Model limits); how often the hardware looks, and what the idle count
-in ``exec_ctl`` bits 10:0 does, are *unknown*, and the period is an
+the hardware makes it. Without a trace file the command processor reads the
+waiting node's link word itself, spinning for about 50 microseconds and then
+every millisecond of host time (see Model limits). With a trace file the model
+looks again every 100 microseconds of virtual time at first and less often
+after a long wait. How often the hardware looks, and what the idle count in
+``exec_ctl`` bits 10:0 does, are *unknown*, and the period is an
 *approximation*. A context dump write or a write to ``exec_ctl`` ends the wait
 (*inferred*: the driver reads the dump's cause bit 31 as "saved and stopped",
 and a start names a new position). A doorbell that finds the node still
@@ -1523,10 +1525,14 @@ names. The map follows every change of the pool's descriptor and table, and a
 tile the table does not back stays a bus access. The node view is then plain
 memory: the CPU's stores and polls reach the node without the device
 (*approximation*: the order of a store against the engine's read is the host's,
-as above). The flush view
-at ``0xc0000000`` stays a device region, because the driver rings through it.
-The map does not apply to the front, overlay and overlay back windows, whose
-accesses stay as described above.
+as above). The flush view at ``0xc0000000`` is mapped over the same tiles, so
+the driver's link-word store is a plain store too and rings no doorbell: the
+command processor finds it by reading the link word of the node a parked
+engine waits at (*approximation*: the hardware's look is *unknown*). A tile the
+table does not back stays a bus access in both views, and a link store there
+rings the doorbell as before. The map does not apply to the front, overlay and
+overlay back windows, whose accesses stay as described above; the host no
+longer queues their stores, so each reaches the engine as it is made.
 
 With a trace file the pool window stays a bus access, because a trace holds
 every store, which RAM does not show it. There is no property to choose either
@@ -1693,7 +1699,7 @@ processor's notify and the next write, and not the next read.
 The processor. It applies the queued writes in order: a start word walks, a
 kick of a parked engine looks again, a kick of a stopped engine does nothing, a
 context dump saves the registers as they stand when it is applied, and writes
-them and sets bit 31 of the cause register once every earlier draw has retired. The pump's timed look at a parked engine (the miniport's
+them and sets bit 31 of the cause register once every earlier draw has retired. The timed look at a parked engine that a trace file keeps (the miniport's
 restart tick is a start-word write and arrives the same way) is a queued entry
 too, so it runs in order with the writes. The walk follows the links in link
 order whatever order the driver rang the nodes in, which for a chain is tail
@@ -1865,7 +1871,7 @@ property switches the pool window as RAM. It gives, in its four engine fields,
 the doorbells set, the doorbells the processor took (fewer when they
 coalesced), the writes that waited for a full ring, and the times the
 processor parked; then the doorbell stores that reached the device
-(``trapped``), the tile maps, and the register reads that reached the device
+(``trapped``, none for a node in a mapped tile), the tile maps, and the register reads that reached the device
 (``reg-reads``, none while the page serves them), and how many windows
 queue the CPU's stores (``coalesced``, none: a store reaches the engine as it
 is made). The test-only string
@@ -2604,7 +2610,13 @@ Each item is an *approximation* or *unknown*, with what would settle it.
        ``0x10018`` while a context waits at an unowned link, and after a
        doorbell with two owned nodes waiting. The miniport reads nothing back
        that would settle them
-   * - The gap between a waiting engine's looks. The first 33 are 100
+   * - The gap between a waiting engine's looks without a trace file: the
+       processor reads the link word in a spin of about 50 microseconds and
+       then every millisecond of host time while an engine waits, so a node the driver closes after a long wait is run up
+       to a millisecond later
+     - *approximation*
+     - A measurement of a real engine's look, or the specification
+   * - The gap between a waiting engine's looks with a trace file. The first 33 are 100
        microseconds apart, then the gap doubles five times to 3.2
        milliseconds and stays there until a start, a doorbell or a context
        dump write begins the wait again, so a node the driver closes late in a

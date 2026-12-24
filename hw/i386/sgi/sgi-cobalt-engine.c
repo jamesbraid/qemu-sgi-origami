@@ -94,6 +94,7 @@ struct SGICobaltEngineState {
     /* cobalt_pool_sync's scratch: on the stack it is zero-filled per call. */
     uint64_t pool_scan[COBALT_POOL_TILES];
     MemoryRegion *pool_tile[COBALT_POOL_TILES];
+    MemoryRegion *flush_tile[COBALT_POOL_TILES];
     uint64_t trapped;
     uint64_t tile_maps;
     /* Register reads that reached the device: none while the page serves. */
@@ -102,7 +103,8 @@ struct SGICobaltEngineState {
 
 /*
  * Mirror the pool's translation as RAM aliases, so the guest's stores do not
- * trap. A tile whose entry goes away is disabled and comes back with it.
+ * trap, in the node view and the flush view. A tile whose entry goes away is
+ * disabled and comes back with it.
  */
 static void cobalt_pool_sync(SGICobaltEngineState *s)
 {
@@ -136,6 +138,7 @@ static void cobalt_pool_sync(SGICobaltEngineState *s)
         }
         if (!want) {
             memory_region_set_enabled(mr, false);
+            memory_region_set_enabled(s->flush_tile[i], false);
             s->pool_base[i] = 0;
             continue;
         }
@@ -147,12 +150,24 @@ static void cobalt_pool_sync(SGICobaltEngineState *s)
             memory_region_add_subregion_overlap(&s->pool,
                                                 (hwaddr)i * bytes, mr, 1);
             s->pool_tile[i] = mr;
+            mr = g_new0(MemoryRegion, 1);
+            memory_region_init_alias(mr, OBJECT(s),
+                                     "sgi-cobalt-engine.flush-ram",
+                                     s->dma_mr, base[i], bytes);
+            memory_region_add_subregion_overlap(&s->pool_flush,
+                                                (hwaddr)i * bytes, mr, 1);
+            s->flush_tile[i] = mr;
         } else {
-            memory_region_set_size(mr, bytes);
-            memory_region_set_address(mr, (hwaddr)i * bytes);
-            memory_region_set_alias_offset(mr, base[i]);
+            MemoryRegion *tiles[] = { mr, s->flush_tile[i] };
+
+            for (unsigned k = 0; k < ARRAY_SIZE(tiles); k++) {
+                memory_region_set_size(tiles[k], bytes);
+                memory_region_set_address(tiles[k], (hwaddr)i * bytes);
+                memory_region_set_alias_offset(tiles[k], base[i]);
+            }
         }
-        memory_region_set_enabled(mr, true);
+        memory_region_set_enabled(s->pool_tile[i], true);
+        memory_region_set_enabled(s->flush_tile[i], true);
         s->pool_base[i] = base[i];
         s->tile_maps++;
     }
@@ -843,8 +858,8 @@ static void cobalt_realize(DeviceState *dev, Error **errp)
     }
     s->engine_version = iris_engine_state_version(s->engine);
     /* No page, no exit saving: reads then go through cobalt_regs_read. */
-    if (sgi_cobalt_page(s->engine, memory_region_get_ram_ptr(&s->regs)) !=
-        IRIS_ENGINE_OK) {
+    if (sgi_cobalt_page(s->engine, memory_region_get_ram_ptr(&s->regs),
+                        s->ram_window) != IRIS_ENGINE_OK) {
         memory_region_rom_device_set_romd(&s->regs, false);
     }
     s->vm_state = qemu_add_vm_change_state_handler(cobalt_vm_state, s);
@@ -885,6 +900,10 @@ static void cobalt_unrealize(DeviceState *dev)
             object_unparent(OBJECT(s->pool_tile[i]));
             g_free(s->pool_tile[i]);
             s->pool_tile[i] = NULL;
+            memory_region_del_subregion(&s->pool_flush, s->flush_tile[i]);
+            object_unparent(OBJECT(s->flush_tile[i]));
+            g_free(s->flush_tile[i]);
+            s->flush_tile[i] = NULL;
         }
     }
     timer_free(s->poll_timer);

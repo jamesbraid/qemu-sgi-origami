@@ -3,6 +3,8 @@
 //! so the `loom` models in `rust/sgi-pipeline-loom` run the code the pipeline runs.
 
 use crossbeam_utils::CachePadded;
+use std::time::Duration;
+
 #[cfg(loom)]
 use loom::sync::{
     atomic::{AtomicU32, AtomicU64, Ordering::*},
@@ -92,6 +94,24 @@ impl Parker {
         }
         true
     }
+
+    /// As `park`, but gives up after `cap`: the caller polls a word nobody wakes it for.
+    pub fn park_timeout(&self, cap: Duration) -> bool {
+        let g = self.m.lock().unwrap_or_else(|e| e.into_inner());
+        if self
+            .state
+            .compare_exchange(EMPTY, PARKED, AcqRel, Acquire)
+            .is_err()
+        {
+            self.state.swap(EMPTY, Acquire);
+            return false;
+        }
+        let _g = self.cv.wait_timeout(g, cap).unwrap_or_else(|e| e.into_inner());
+        // The state is left empty whether a wake or the cap ended the sleep; a wake that lands
+        // after this swap leaves its token for the next sleep.
+        self.state.swap(EMPTY, AcqRel);
+        true
+    }
 }
 
 #[cfg(all(test, not(loom)))]
@@ -153,6 +173,33 @@ mod tests {
         }
         p.wake();
         assert!(returns(move || assert!(slept.join().unwrap())));
+    }
+
+    /// With nobody to wake it the sleep still ends at the cap, and the next one starts clean.
+    #[test]
+    fn a_timed_sleep_ends_without_a_wake() {
+        let p = Parker::default();
+        let t = std::time::Instant::now();
+        assert!(p.park_timeout(Duration::from_millis(20)));
+        assert!(t.elapsed() >= Duration::from_millis(20));
+        assert_eq!(p.state.load(Acquire), EMPTY);
+    }
+
+    /// A wake ends a timed sleep long before its cap, and one before the sleep is not lost.
+    #[test]
+    fn a_wake_ends_a_timed_sleep_early_or_is_kept_for_it() {
+        let p = Arc::new(Parker::default());
+        let q = p.clone();
+        let t = std::time::Instant::now();
+        let slept = std::thread::spawn(move || q.park_timeout(Duration::from_secs(30)));
+        while p.state.load(Acquire) != PARKED {
+            std::thread::yield_now();
+        }
+        p.wake();
+        assert!(slept.join().unwrap());
+        assert!(t.elapsed() < Duration::from_secs(20));
+        p.wake();
+        assert!(!p.park_timeout(Duration::from_secs(30)));
     }
 
     /// Rings from a vCPU with no processor taking return at once, and the bell holds the newest.
