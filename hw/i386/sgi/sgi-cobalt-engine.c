@@ -523,7 +523,8 @@ static char *cobalt_get_display_check(Object *obj, Error **errp)
     if (!frame) {
         return g_strdup("none");
     }
-    if (!cobalt_display_compose(s, plane, frame, cobalt_check_done, &check)) {
+    if (cobalt_display_compose(s, plane, frame, cobalt_check_done, &check) !=
+        DSHM_COMPOSE_QUEUED) {
         sgi_gpu_frame_free(frame);
         return g_strdup("none");
     }
