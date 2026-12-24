@@ -227,7 +227,7 @@ static void test_disk_attaches(void)
                                   stub_bios);
     g_autofree char *pci = qtest_hmp(qts, "info pci");
 
-    g_assert_nonnull(strstr(pci, "1000:0050"));
+    g_assert_nonnull(strstr(pci, "1000:0054"));
     qtest_quit(qts);
 }
 
