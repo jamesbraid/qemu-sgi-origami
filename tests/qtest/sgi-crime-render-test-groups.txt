@@ -160,6 +160,7 @@ core-state /mips64/sgi/crime/render/color/failures
 core-state /mips64/sgi/crime/render/color/starts-accesses
 core-state /mips64/sgi/crime/render/color/ram-views
 core-state /mips64/sgi/crime/render/color/components
+core-state /mips64/sgi/crime/render/color/linear-rgb
 core-state /mips64/sgi/crime/render/color/tiled-traversal
 shapes-modes /mips64/sgi/crime/render/buffer-modes/indexed
 shapes-modes /mips64/sgi/crime/render/buffer-modes/color
