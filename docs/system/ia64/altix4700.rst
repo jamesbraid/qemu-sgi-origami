@@ -79,9 +79,16 @@ A TIO (:ref:`sgi-tio`) carries a TIOCP PCI-X bridge (:ref:`sgi-tiocp`) on
 corelets 0 and 1. The wiring of corelet 0 is *established* by the interconnect
 lists of SGI's scan test for the blade it calls BASEIO, -2043-: a SAS controller
 selected by AD17, a BCM5704 Ethernet controller by AD18 and a PCI-X bridge by
-AD19, which are devices 1 to 3. The lists do not name the SAS controller; that
-it is an LSI SAS1064 is *inferred* from its four ports and its pin names. The
-machine fits QEMU's ``mptsas1064``, whose bus is ``scsi.0``::
+AD19, which are devices 1 to 3. An ``lspci -vv`` listing of a real 4700 has the
+same three (*observed*): a SAS1068 of revision 1, a BCM5704 whose subsystem id
+is SGI's IA-blade, with INTA for the first port and INTB for the second, and an
+IBM PCI-X bridge with a NEC USB controller and a SiI0680 IDE controller behind
+it. The lists give blade -2043- a SAS controller of four ports, which would be a
+SAS1064, and blade -2157- one of eight.
+
+The SAS controller is ``sgi-mptsas1068``, the Altix 330's ``mptsas1064``
+(:ref:`sgi-mptsas1064`) with the identity of that listing. Its bus is
+``scsi.0``::
 
   -drive if=none,id=d0,file=disk.qcow2,format=qcow2 \
   -device scsi-hd,drive=d0,bus=scsi.0,scsi-id=1,wwn=0x5000c50012345678
