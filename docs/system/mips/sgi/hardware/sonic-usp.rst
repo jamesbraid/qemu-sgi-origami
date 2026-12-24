@@ -1928,8 +1928,8 @@ the DSP programs require them. DSP addresses are written P:, X: and Y:.
        only if ``0xf800`` to ``0xffff`` read back as ``0xf000`` to
        ``0xf7ff``. That fits a 2048-word memory that repeats at +0x800 for
        DSP 3's address lines, or one decoded for the whole of ``0xf000``
-       to ``0xffff``. Whether the other DSPs alias there is *unknown*,
-       because they never read it.
+       to ``0xffff``. The diagnostic's other DSPs never read it; the
+       final programs' use is in the subsection on the range below.
      - *inferred*
      - :src:`sonic-usp-library-9.2.5 0x5db4b94`,
        :src:`sonic-usp-library-9.2.5 0x5db4abc`,
@@ -2110,6 +2110,66 @@ serial-port chapter).
        instead.
      - *approximation*
      - The rows above and the user's manual
+
+Shared memory at 0xf800 to 0xffff in the final programs
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The rows below come from the shipped Smoke 4.0.3 SSP library and DSP
+programs, not from a board. They extend the memory section above, which
+had only DSP 3's diagnostic read of this range.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 56 14 30
+
+   * - Fact
+     - Rating
+     - Source
+   * - The first DSP's three final programs clear ``Y:0xf000`` to
+       ``0xf7ff`` when they start (``P:0x4005`` to ``0x400b``). The
+       programs of DSPs 2 and 3 read ``X:0xf7e0`` to ``0xf7e7`` (the
+       eight-channel program for DSP 3 at ``P:0x00dc`` to ``0x00e8``, the
+       other at ``P:0x01bb`` to ``0x01c5``). So the programs use the
+       top of the shared RAM.
+     - *software expectation*
+     - The final programs, the resource at
+       :src:`sonic-usp-library-smoke-4.0.3 0x45f60`
+   * - The words DSPs 2 and 3 read at ``0xf7e0`` are the output DSP 1
+       writes at ``Y:0xffe0``. That fits ``Y:0xffc0`` to ``0xffff`` being
+       the same memory as ``0xf7c0`` to ``0xf7ff`` for DSP 1 as well. The
+       four DSPs' flags at ``Y:0xfffc`` to ``0xffff`` are then cells of that
+       memory, which is how the start-up barrier works. Nothing the
+       programs do needs ``0xf800`` to ``0xffbf``.
+     - *inferred* for ``0xffc0`` to ``0xffff``
+     - The same programs
+   * - The only test of the range is DSP 3's shared-memory test in the
+       board diagnostic, which writes at ``0xf000`` and reads ``0xf800`` to
+       ``0xffff`` with no exception for ``0xfff5``. The monitors do not test
+       it and the host driver never maps DSP memory.
+     - *software expectation*
+     - :src:`sonic-usp-ssp-library-smoke-4.0.3 0x5ff81a00 0x5ff820ec`
+   * - ``X:0xffc0`` to ``0xffff`` are the DSP's on-chip peripherals. The
+       Y space has none, so ``Y:0xfff5``, which the second-stage monitor
+       uses (``P:0x325c`` to ``0x3261``), is decoded by the board, and
+       the diagnostic's read of it expects the shared RAM, so it is taken
+       to be the cell at ``Y:0xf7f5``. How the board decodes ``0xf800`` to
+       ``0xffbf`` for DSPs 0 to 2, what DSPs 0 to 2 read at ``0xfff5``,
+       and whether a host command arms a path that touches it, are
+       *unknown*.
+     - *inferred*
+     - The same programs and the DSP56001 manual
+       (:src:`motorola-dsp56000-dsp56001-users-manual-1990 printed pp. 3-1 to 3-2`)
+   * - The model shows the top 64 words of the shared RAM at ``Y:0xffc0``
+       to ``0xffff`` to all four DSPs, reads and writes, ``Y:0xfff5``
+       included. DSP 3 also reads ``Y:0xf800`` to ``0xffbf`` as ``0xf000``
+       to ``0xf7bf``, as its diagnostic needs. Every other access above
+       ``0xf7ff``, in X and in Y, is logged as unimplemented. Limitation:
+       whether DSPs 0 to 2 see ``0xf800`` to ``0xffbf``, and whether DSP
+       3's writes there reach the RAM, is not shown, so a program that
+       used them would read zero or be ignored. A program that expects a
+       device register at ``Y:0xfff5`` would differ.
+     - *approximation*
+     - The rows above.
 
 DSP external memory as the diagnostic requires it
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -2504,10 +2564,9 @@ not modelled, so the board cannot yet move bulk data to a disk. Every choice the
      - The program range ``P:0x00ab`` to ``P:0x0183`` of the first
        diagnostic program, and a board schematic.
    * - The 2048 words at ``0xf000`` to ``0xf7ff`` are one RAM that all four
-       DSPs reach, in X and in Y alike. DSP 3 also reads it at Y:``0xf800``
-       to ``0xffff``, as ``0xf000`` to ``0xf7ff``. A write there, an X
-       access there, and any such access by DSPs 0 to 2 are logged as
-       unimplemented. A reset does not clear the RAM.
+       DSPs reach, in X and in Y alike. The subsection on the range above
+       gives the repeat at ``0xf800`` and what stays unimplemented there. A
+       reset does not clear the RAM.
      - *approximation*, from *software expectation* for the requirement
      - The page's memory section; a schematic.
    * - The dynamic RAM is one array for all four DSPs: a write at ``0xd000``
@@ -2554,11 +2613,11 @@ with it, each with what would settle it.
    * - Needed
      - Rating
      - What would settle it
-   * - What the DSPs reach at ``0xc000`` to ``0xcfff``, whether DSPs 0 to 2
-       also alias the shared RAM at ``0xf800``, whether DSP 3's alias takes
-       writes and an X access, whether the row window reads back, and the
-       real dynamic RAM size. The model
-       logs each as unimplemented.
+   * - What the DSPs reach at ``0xc000`` to ``0xcfff``, how the board
+       decodes ``0xf800`` to ``0xffbf`` for DSPs 0 to 2, what DSPs 0 to 2
+       read at ``Y:0xfff5``, whether the row window reads back, and the real
+       dynamic RAM size. The model logs the rest as
+       unimplemented.
      - *unknown*
      - The facts in the memory section above, a schematic, and the
        programs run against a model.
@@ -2654,8 +2713,10 @@ test head and checks that:
 - a system reset clears the control block and the subsystem IDs stay
   zero, and the control block and the device ID survive a migration;
 - the shared RAM at ``0xf000`` is one memory for all four DSPs in X and
-  Y, DSP 3 alone reads its alias at ``0xf800`` in Y, and the accesses the
-  page leaves unknown are logged;
+  Y, its top 64 words show at ``Y:0xffc0`` for all of them with
+  ``Y:0xfff5`` the cell at ``Y:0xf7f5``, DSP 3 reads the rest of
+  ``Y:0xf800`` up as the RAM, and every other access above ``0xf7ff`` and
+  ``X:0xffc0`` up are logged;
 - the dynamic RAM answers at the row and column windows in both spaces,
   its row latch is each DSP's own, a DSP reset returns the latch to row 0,
   and the row that aliases row 0 is 512, 1024, 2048 or none for 256, 1024, 4096 and 16384 K
