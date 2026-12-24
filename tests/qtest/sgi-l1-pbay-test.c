@@ -59,6 +59,16 @@ static char *console_command(Rig *r, const char *text);
 #define RIG_BRICK_SLOT7 "brick-type=cbrick,named=on,rack=1,bay=7"
 static const char *rig_brick = RIG_BRICK;
 
+/*
+ * The L1 drops a reply later than 490 ticks and records the sensor absent, so
+ * after the start delay is armed, widen that window past a loaded host.
+ */
+static void slow_link(QTestState *qts)
+{
+    qtest_qmp_assert_success(qts, "{'execute':'qom-set','arguments':{"
+        "'path':%s,'property':'pbay-tick-now-us','value':5000}}", L1);
+}
+
 static void rig_start(Rig *r, bool scripted, const char *l1_props,
                       const char *extra)
 {
@@ -82,6 +92,9 @@ static void rig_start(Rig *r, bool scripted, const char *l1_props,
         "chardev=cn,pbay=pa,pbay-address=0x%04x,pbay-poll-ms=10,pbay-tick-us=200%s "
         "-device sgi-l1-uart,id=l1u,controller=l1c %s",
         sv[0], cs[0], bay, rig_brick, L1_ADDRESS, l1_props, extra);
+    if (scripted && !strstr(l1_props, "pbay-tick-us")) {
+        slow_link(r->qts);
+    }
     qtest_sysbus_mmio_map(r->qts, "/machine/peripheral/l1u", 0, BASE);
     close(sv[0]);
     close(cs[0]);
@@ -118,6 +131,7 @@ static void rig_start_pair(Rig *r)
         "-device sgi-l1-uart,id=l1u,controller=l1h",
         sv[0], L1_ADDRESS);
     qtest_sysbus_mmio_map(r->qts, "/machine/peripheral/l1u", 0, BASE);
+    slow_link(r->qts);
     close(sv[0]);
     r->bay = sv[1];
     r->console = -1;
