@@ -697,6 +697,21 @@ as such where it can be told apart:
   (*approximation*).
 - The private ioctl set beyond what the start-up writes; the register
   values written there come from the guest's own parameters.
+- Field and request timing follows the host. The field and DMA timers run on
+  the virtual clock, which follows host time without ``-icount``. A callback
+  that runs late re-arms on the next field boundary and does not catch up, so
+  the boundaries it passed are never delivered (``sgi_galileo_field_late``
+  counts them). The DMA tick also starts no request while the guest has left
+  an end-of-DMA or a DONE status unread (``sgi_galileo_tick_skipped``), so a
+  slow guest loses whole fields. On hardware the video timing does not depend
+  on how busy the host is (*inferred*, from the board being driven by the
+  video signal); on the model this is an *approximation*. Guest runs of Smoke
+  5.0 capturing by timecode on a 48-CPU host at load 52 to 185 skipped 3 to 31 %
+  of DMA ticks (the trace events ``sgi_galileo_field``,
+  ``sgi_galileo_request_start``, ``sgi_galileo_tick_skipped`` and
+  ``sgi_galileo_done_taken``) and took 26 to 58 DONE reads a second against
+  a field rate of 59.94. Whether this costs Smoke timecode samples is not
+  established.
 
 .. _sgi-galileo-tests:
 
