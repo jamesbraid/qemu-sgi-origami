@@ -786,7 +786,8 @@ static char *line_backend(QTestState *qts, QDict *o, QDict *line)
     bool record = g_str_has_suffix(name, "-record");
     g_autofree char *path = NULL, *property = NULL;
 
-    if (g_str_equal(machine, "origin200")) {
+    if (g_str_equal(machine, "origin200") ||
+        g_str_equal(machine, "origin300")) {
         path = g_strdup_printf("/machine/node%" PRId64 "/baseio/ioc3", node);
     } else if (g_str_equal(machine, "origin2000-rack") ||
                g_str_equal(machine, "onyx2-rack")) {

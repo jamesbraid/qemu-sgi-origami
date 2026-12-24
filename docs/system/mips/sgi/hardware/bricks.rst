@@ -2129,7 +2129,7 @@ component with eight ports, an L1, a USB hub, and connectors 1 to 8 on
 fabric buses. It selects no ASIC revision and no cable between bases and
 ports. The ``numalink-module`` of an Origin 300
 does not use this layer. It builds one ``sgi-sn1-router`` directly and
-cables its ports 1, 4 and 6 to two base modules and an expansion module.
+cables up to eight modules to it (:ref:`sgi-ip35-products`).
 
 .. _sgi-bricks-measurements:
 

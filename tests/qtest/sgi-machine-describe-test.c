@@ -441,7 +441,13 @@ static void test_composition_problems(void)
           "{'type':'origin300-module','at':'3'},"
           "{'type':'numalink-module','at':'4'}],'cables':["
           CABLE("1/link", "4/1") "," CABLE("2/link", "4/6") ","
-          CABLE("3/link", "4/7") "]}", "population", "4:4:4" },
+          CABLE("3/link", "4/2") "]}", NULL },
+        { "{'machine':'origin300','modules':["
+          "{'type':'origin300-module','at':'1'},"
+          "{'type':'origin300-module','at':'2'},"
+          "{'type':'numalink-module','at':'3'},"
+          "{'type':'numalink-module','at':'4'}]}", "module", "4" },
+        { "{'machine':'origin300','smp':36}", "population", "36" },
         /* Both of a G-brick's pipes are cabled. */
         { O3200(C("001c04") "," I14 ",{'type':'g-brick','at':'001g20'}",
                 CABLE("001c04/xio", "001i14/a") ","

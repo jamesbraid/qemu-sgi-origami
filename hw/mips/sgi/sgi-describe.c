@@ -726,22 +726,28 @@ static void describe_sn1_lines(Describe *d)
                           "l1-node%u", nodes->value);
         }
     }
-    /* Serial port A of an I-brick on a later node, as the builder places it. */
+    /* The ports of base I/O boards on later nodes, as the builder has them. */
     for (const SGIModelIoBoardList *e = t->io_boards; e; e = e->next) {
-        unsigned int node;
+        SGIModelIoBoardPreset preset = e->value->preset;
+        unsigned int node, module = e->value->module_index, ports;
 
-        if (e->value->preset != SGI_MODEL_IO_BOARD_PRESET_IO7 ||
-            !e->value->has_attachment) {
+        if (preset == SGI_MODEL_IO_BOARD_PRESET_IO7) {
+            ports = 1;
+        } else if (preset == SGI_MODEL_IO_BOARD_PRESET_IO8 &&
+                   e->value->populated) {
+            ports = 2;
+        } else {
             continue;
         }
-        node = describe_board_node(d, e->value);
-        if (node) {
-            describe_line(d, SGI_SERIAL_KIND_SECOND_PORT, node,
-                          e->value->module_index, sgi_sn1_serial_line(node, 1),
-                          "ioc3-a-node%u", node);
-            describe_line(d, SGI_SERIAL_KIND_RECORD, node,
-                          e->value->module_index, sgi_sn1_serial_line(node, 3),
-                          "ioc3-a-node%u-record", node);
+        node = e->value->has_attachment || e->value->has_pci_host_index ?
+               describe_board_node(d, e->value) : 0;
+        for (unsigned int port = 0; node && port < ports; port++) {
+            unsigned int line = sgi_sn1_serial_line(node, port + 1);
+
+            describe_line(d, SGI_SERIAL_KIND_SECOND_PORT, node, module, line,
+                          "ioc3-%c-node%u", 'a' + port, node);
+            describe_line(d, SGI_SERIAL_KIND_RECORD, node, module, line + 2,
+                          "ioc3-%c-node%u-record", 'a' + port, node);
         }
     }
     if (describe_family(d, "origin3000")) {
