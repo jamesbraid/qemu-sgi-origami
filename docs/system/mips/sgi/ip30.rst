@@ -464,8 +464,10 @@ widget windows and the memory offset:
    * - ``0x20000000``
      - first SDRAM address. The model makes the first 16 KiB,
        ``0x20000000`` to ``0x20003fff``, fail with a bus error and log
-       ``LOG_UNIMP``, above every bank view and ECC overlay, an
-       *approximation*: what a real HEART answers there is *unknown*
+       ``LOG_UNIMP`` for the processor, above every bank view and ECC
+       overlay, an *approximation*: what a real HEART answers the
+       processor there is *unknown*. A bus master reaches the bank's
+       first bytes (:ref:`sgi-heart-memory`)
 
 The IRIX 6.5.13f kernel chooses among the three windows by the end of the
 range it maps, so a mapping that ends within 16 MiB of a widget's offsets

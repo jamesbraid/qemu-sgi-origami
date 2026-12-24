@@ -384,29 +384,12 @@ static int heart_ecc_priority(hwaddr cpu_address)
            HEART_LOW_RAM_PRIORITY + HEART_BANKS : HEART_BANKS + 1;
 }
 
-/*
- * DMA to RAM at packet address @address; bytes wrapped past 2^34 may lie
- * under a device window, so they use the bank's own memory.
- */
-static MemTxResult heart_ram_dma_access(SGIHeartState *s, hwaddr address,
-                                        MemTxAttrs attrs, uint8_t *bytes,
-                                        unsigned size, bool write)
+/* DMA to @len bytes of RAM at packet address @address, through the banks. */
+static MemTxResult heart_bank_dma_access(SGIHeartState *s, hwaddr address,
+                                         MemTxAttrs attrs, uint8_t *bytes,
+                                         unsigned len, bool write)
 {
-    unsigned plain = size;
-
-    if (s->bank_base_wrap) {
-        plain = address >= HEART_WRAP_SPAN ? 0 :
-                MIN(size, HEART_WRAP_SPAN - address);
-    }
-    if (plain) {
-        MemTxResult result = address_space_rw(&address_space_memory, address,
-                                              attrs, bytes, plain, write);
-
-        if (result != MEMTX_OK) {
-            return result;
-        }
-    }
-    for (unsigned i = plain; i < size; i++) {
+    for (unsigned i = 0; i < len; i++) {
         hwaddr at = address + i;
         MemTxResult result = MEMTX_DECODE_ERROR;
 
@@ -429,6 +412,43 @@ static MemTxResult heart_ram_dma_access(SGIHeartState *s, hwaddr address,
         }
     }
     return MEMTX_OK;
+}
+
+/*
+ * DMA to RAM at packet address @address. Wrapped bytes and the first SDRAM
+ * bytes, which the processor is refused here, use the bank's own memory.
+ */
+static MemTxResult heart_ram_dma_access(SGIHeartState *s, hwaddr address,
+                                        MemTxAttrs attrs, uint8_t *bytes,
+                                        unsigned size, bool write)
+{
+    hwaddr low_end = HEART_RAM_BASE + HEART_SDRAM_BASE_SIZE;
+    unsigned plain = size;
+    unsigned head = 0;
+    MemTxResult result;
+
+    if (s->bank_base_wrap) {
+        plain = address >= HEART_WRAP_SPAN ? 0 :
+                MIN(size, HEART_WRAP_SPAN - address);
+    }
+    if (plain && address < low_end) {
+        head = MIN(plain, low_end - address);
+    }
+    if (head) {
+        result = heart_bank_dma_access(s, address, attrs, bytes, head, write);
+        if (result != MEMTX_OK) {
+            return result;
+        }
+    }
+    if (plain > head) {
+        result = address_space_rw(&address_space_memory, address + head,
+                                  attrs, bytes + head, plain - head, write);
+        if (result != MEMTX_OK) {
+            return result;
+        }
+    }
+    return heart_bank_dma_access(s, address + plain, attrs, bytes + plain,
+                                 size - plain, write);
 }
 
 /*
