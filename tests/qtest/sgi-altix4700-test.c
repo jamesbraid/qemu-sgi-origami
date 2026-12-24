@@ -1,7 +1,8 @@
 /*
  * SPDX-License-Identifier: BSD-3-Clause
- * Altix 4700 tests: the IRU's one compute blade on a SHub 2 node, its L1 and
- * routers, started with a stub PROM. Only the MSR 1559 test executes its stub.
+ * Altix 4700 tests: the IRU's compute blade on a SHub 2 node, its base I/O
+ * blade, L1 and routers, started with a stub PROM. Only the MSR 1559 test
+ * executes its stub.
  */
 
 #include "qemu/osdep.h"
@@ -85,12 +86,14 @@ static void test_two_processors(void)
     qtest_quit(qts);
 }
 
-/* The IRU has exactly four routers, and the compute blade's node is node0. */
+/* The IRU has exactly four routers, one compute and one base I/O blade. */
 static void test_iru_children(void)
 {
     QTestState *qts = altix4700_start();
     static const char *const names[] = {
         "node0", "l1", "router0", "router1", "router2", "router3",
+        "tio", "tio-l1", "tiocp0", "tiocp1", "router-link0", "router-link1",
+        "blade0-ni0", "blade0-ni1", "blade1-ni0", "blade1-ni1",
     };
     QDict *reply = qtest_qmp(qts, "{'execute': 'qom-list', 'arguments': "
                              "{'path': '/machine'}}");
@@ -98,8 +101,10 @@ static void test_iru_children(void)
     unsigned routers = 0;
 
     for (const QListEntry *e = qlist_first(props); e; e = qlist_next(e)) {
-        routers += g_str_has_prefix(qdict_get_str(
-            qobject_to(QDict, qlist_entry_obj(e)), "name"), "router");
+        QDict *prop = qobject_to(QDict, qlist_entry_obj(e));
+
+        routers += !g_strcmp0(qdict_get_str(prop, "type"),
+                              "child<sgi-nl4-router>");
     }
     g_assert_cmpuint(routers, ==, 4);
     for (unsigned i = 0; i < ARRAY_SIZE(names); i++) {
@@ -204,10 +209,35 @@ static void test_l1_word_link(void)
     QTestState *qts = altix4700_start();
 
     l1_expect_pair(qts, 0x0003, (1 << 6) | 1, 'c');
-    /* The board code of an IP63 blade, one of the four the PROM accepts. */
-    l1_expect_pair(qts, 0x0013, 0, 0x200);
+    /* Slot 1, and an IP63 blade's board code, one of four the PROM accepts. */
+    l1_expect_pair(qts, 0x0013, 1, 0x200);
     /* The performance limit the PROM checks the system against. */
     l1_expect_pair(qts, 0x0017, 75000, 0);
+    qtest_quit(qts);
+}
+
+#define SCSI_DISK \
+    "-blockdev driver=null-co,node-name=d0,size=1048576 " \
+    "-device scsi-hd,drive=d0,bus=scsi.0,scsi-id=1"
+
+/* A disk goes on the base I/O blade's SAS controller by its usual bus name. */
+static void test_disk_attaches(void)
+{
+    QTestState *qts = qtest_initf("-machine " MACHINE " -bios %s " SCSI_DISK,
+                                  stub_bios);
+    g_autofree char *pci = qtest_hmp(qts, "info pci");
+
+    g_assert_nonnull(strstr(pci, "1000:0050"));
+    qtest_quit(qts);
+}
+
+/* The hub's identity word names the compute blade: rack 1, bay 1, slot 1. */
+static void test_rack_slot_word(void)
+{
+    QTestState *qts = altix4700_start();
+
+    g_assert_cmphex(qtest_readq(qts, SHUB2_LOCAL + 0x10038200), ==,
+                    1ULL << 35 | 1 << 26 | 1 << 20 | 0x6c);
     qtest_quit(qts);
 }
 
@@ -365,8 +395,8 @@ static void test_refusals(void)
 }
 
 /*
- * A machine reset enters the L1, then the SHub 2, then the four routers, and
- * holds each processor once.
+ * A machine reset enters the L1 of each chip, then the SHub 2, then the four
+ * routers, and holds each processor once.
  */
 static void test_reset_order(void)
 {
@@ -375,7 +405,8 @@ static void test_reset_order(void)
     ResetWalk w;
 
     reset_walk_run(args, &w);
-    g_assert_cmpuint(reset_walk_count(w.enter, "sgi-l1-sn2"), ==, 1);
+    /* The hub's, the TIO's and each router's. */
+    g_assert_cmpuint(reset_walk_count(w.enter, "sgi-l1-sn2"), ==, 6);
     g_assert_cmpuint(reset_walk_at(w.enter, "sgi-l1-sn2", 0), ==, 0);
     g_assert_cmpuint(reset_walk_at(w.enter, "sgi-shub2", 0), >, 0);
     g_assert_cmpuint(reset_walk_count(w.enter, "sgi-nl4-router"), ==, 4);
@@ -486,6 +517,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-altix4700/two-processors", test_two_processors);
     qtest_add_func("/sgi-altix4700/iru-children", test_iru_children);
     qtest_add_func("/sgi-altix4700/l1/word-link", test_l1_word_link);
+    qtest_add_func("/sgi-altix4700/disk-attaches", test_disk_attaches);
+    qtest_add_func("/sgi-altix4700/rack-slot-word", test_rack_slot_word);
     qtest_add_func("/sgi-altix4700/block-transfer", test_block_transfer);
     qtest_add_func("/sgi-altix4700/l1/dimm-record", test_l1_dimm_record);
     qtest_add_func("/sgi-altix4700/identity-inputs", test_identity_inputs);
