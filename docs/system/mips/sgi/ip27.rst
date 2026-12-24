@@ -1992,8 +1992,9 @@ without one. Each Onyx2 topology fits its default unless a graphics
 Onyx2 without a pipe. The deskside default is the captured deskside's
 (:src:`irixnet-post-32192`). The rack default is the captured rack's
 configuration (:src:`nekonomicon-16285`), whose pipe has the GVO option; the
-default is the pipe with a plain DG5-2, and ``display=dg5-2-gvo`` gives it
-the option (:ref:`the GVO option <sgi-kona-gvo>`). The plain
+default is the pipe with a plain DG5-2, and the ``display`` setting
+(``-global sgi-kona.display=dg5-2-gvo``) gives it the option
+(:ref:`the GVO option <sgi-kona-gvo>`). The plain
 DG5-2 presents 030-1055-001, the part :src:`sgi-pca-numbers` gives for
 a DG5-2, since no capture shows a plain DG5-2 in an
 Onyx2 rack (*approximation*). A pipe in either slot takes that slot's board

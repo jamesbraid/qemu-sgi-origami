@@ -333,6 +333,11 @@ With ``-cpu R3000A`` (topology ``indigo-ip12``):
      - none
      - -global ``sgi-kona.pixel-depth``
      - none
+   * - ``display``
+     - enum (dg5-2, dg5-8, dg5-2-gvo)
+     - none
+     - -global ``sgi-kona.display``
+     - none
    * - ``idle-detect``
      - boolean
      - none
@@ -389,6 +394,11 @@ With ``-cpu R3000A`` (topology ``indigo-ip12``):
      - enum (small, medium)
      - none
      - -global ``sgi-kona.pixel-depth``
+     - none
+   * - ``display``
+     - enum (dg5-2, dg5-8, dg5-2-gvo)
+     - none
+     - -global ``sgi-kona.display``
      - none
    * - ``idle-detect``
      - boolean

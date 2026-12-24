@@ -34,7 +34,7 @@ L2_DEFAULT_OFF = {"origin3800-high-bandwidth", "origin3800-64p",
                   "origin3800-480p",
                   "origin3800-512p"}
 EXPECTED_CATALOGUE_SHA256 = (
-    "c849d390949d584a05882ac621f648c2e6b1057611cfc7584771321faff18470"
+    "455be28de45ed8735bd43f6a3f92badc5b0707a00887c6f533488f7fa21b1c8b"
 )
 
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -1981,7 +1981,7 @@ class FuelTests(unittest.TestCase):
                 # The one origin3000 topology with a default pipe.
                 want.append("rm-count")
             if row["topology"] in with_kona:
-                want.append("pixel-depth")
+                want.extend(["pixel-depth", "display"])
             if row["topology"] in ("onyx3000", "origin3200",
                                    "origin3200-two-ibricks",
                                    "origin3200-xbrick",

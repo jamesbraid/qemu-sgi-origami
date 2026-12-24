@@ -10531,6 +10531,10 @@
           "required": false
         },
         {
+          "name": "display",
+          "required": false
+        },
+        {
           "default": "off",
           "default-provenance": "approximated",
           "name": "idle-detect",
@@ -10923,6 +10927,10 @@
         },
         {
           "name": "pixel-depth",
+          "required": false
+        },
+        {
+          "name": "display",
           "required": false
         },
         {
@@ -11321,6 +11329,10 @@
           "required": false
         },
         {
+          "name": "display",
+          "required": false
+        },
+        {
           "default": "off",
           "default-provenance": "approximated",
           "name": "idle-detect",
@@ -11714,6 +11726,10 @@
           "required": false
         },
         {
+          "name": "display",
+          "required": false
+        },
+        {
           "default": "off",
           "default-provenance": "approximated",
           "name": "idle-detect",
@@ -12098,6 +12114,10 @@
         },
         {
           "name": "pixel-depth",
+          "required": false
+        },
+        {
+          "name": "display",
           "required": false
         },
         {
@@ -12491,6 +12511,10 @@
         },
         {
           "name": "pixel-depth",
+          "required": false
+        },
+        {
+          "name": "display",
           "required": false
         },
         {
@@ -12911,6 +12935,10 @@
           "required": false
         },
         {
+          "name": "display",
+          "required": false
+        },
+        {
           "default": "off",
           "default-provenance": "approximated",
           "name": "idle-detect",
@@ -13325,6 +13353,10 @@
         },
         {
           "name": "pixel-depth",
+          "required": false
+        },
+        {
+          "name": "display",
           "required": false
         },
         {
@@ -13745,6 +13777,10 @@
           "required": false
         },
         {
+          "name": "display",
+          "required": false
+        },
+        {
           "default": "off",
           "default-provenance": "approximated",
           "name": "idle-detect",
@@ -14159,6 +14195,10 @@
         },
         {
           "name": "pixel-depth",
+          "required": false
+        },
+        {
+          "name": "display",
           "required": false
         },
         {
@@ -14577,6 +14617,10 @@
           "required": false
         },
         {
+          "name": "display",
+          "required": false
+        },
+        {
           "default": "off",
           "default-provenance": "approximated",
           "name": "idle-detect",
@@ -14983,6 +15027,10 @@
         },
         {
           "name": "pixel-depth",
+          "required": false
+        },
+        {
+          "name": "display",
           "required": false
         },
         {
@@ -15395,6 +15443,10 @@
           "required": false
         },
         {
+          "name": "display",
+          "required": false
+        },
+        {
           "default": "off",
           "default-provenance": "approximated",
           "name": "idle-detect",
@@ -15801,6 +15853,10 @@
         },
         {
           "name": "pixel-depth",
+          "required": false
+        },
+        {
+          "name": "display",
           "required": false
         },
         {
@@ -16211,6 +16267,10 @@
           "required": false
         },
         {
+          "name": "display",
+          "required": false
+        },
+        {
           "default": "off",
           "default-provenance": "approximated",
           "name": "idle-detect",
@@ -16609,6 +16669,10 @@
         },
         {
           "name": "pixel-depth",
+          "required": false
+        },
+        {
+          "name": "display",
           "required": false
         },
         {
@@ -17013,6 +17077,10 @@
           "required": false
         },
         {
+          "name": "display",
+          "required": false
+        },
+        {
           "default": "off",
           "default-provenance": "approximated",
           "name": "idle-detect",
@@ -17412,6 +17480,10 @@
           "required": false
         },
         {
+          "name": "display",
+          "required": false
+        },
+        {
           "default": "off",
           "default-provenance": "approximated",
           "name": "idle-detect",
@@ -17802,6 +17874,10 @@
         },
         {
           "name": "pixel-depth",
+          "required": false
+        },
+        {
+          "name": "display",
           "required": false
         },
         {
@@ -20391,6 +20467,10 @@
           "required": false
         },
         {
+          "name": "display",
+          "required": false
+        },
+        {
           "default": "off",
           "default-provenance": "approximated",
           "name": "idle-detect",
@@ -20715,6 +20795,10 @@
         },
         {
           "name": "pixel-depth",
+          "required": false
+        },
+        {
+          "name": "display",
           "required": false
         },
         {
@@ -112883,6 +112967,24 @@
       "values": [
         "small",
         "medium"
+      ]
+    },
+    {
+      "allow-empty": false,
+      "description": "The display generator of every InfiniteReality pipe the launch fits: the DG5-2, the DG5-8, or the DG5-2 with its GVO option board. The pipe's own catalogue value when unset. A pipe slot that does not offer the value refuses it.",
+      "identity": false,
+      "kind": "enum",
+      "name": "display",
+      "target": {
+        "device": "sgi-kona",
+        "form": "plain",
+        "kind": "global",
+        "property": "display"
+      },
+      "values": [
+        "dg5-2",
+        "dg5-8",
+        "dg5-2-gvo"
       ]
     }
   ],
