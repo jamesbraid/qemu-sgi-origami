@@ -18,9 +18,14 @@
 extern "C" {
 #endif
 
-/* A monitor on the VGA connector's DDC pad, or on the DVI connector's. */
+/*
+ * A monitor on the VGA connector's DDC pad (and the primary DAC), on the DVI
+ * connector's (and the second DAC), or on the first of a board's two DVI-I
+ * connectors (the DVI pad and the primary DAC).
+ */
 #define ATI_R300_MONITOR_VGA 1
 #define ATI_R300_MONITOR_DVI 2
+#define ATI_R300_MONITOR_DVI_DAC1 4
 
 /* The chip: an R300 or R350, or an R420. */
 #define ATI_R300_CHIP_R3XX 0

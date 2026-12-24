@@ -185,10 +185,10 @@ pipe that leaves it unset and refuses another value, so the default pipe and a
      - on
      - real cards have two functions (*observed*, above)
    * - ``monitor``
-     - vga
-     - a CRT on the VGA connector, so Linux finds ``VGA-1`` connected
-       (:ref:`prism-graphics-radeon`); the model's choice, whether a Prism has
-       one is *unknown*
+     - dvi (vga on the R350)
+     - a CRT on the first DVI-I connector, so Linux finds ``DVI-I-1`` connected
+       (:ref:`prism-graphics-radeon`); a FireGL X3 has only DVI-I connectors.
+       Fitting a CRT is the model's choice, whether a Prism has one is *unknown*
 
 The real card has 256 MiB of memory behind a 128 MiB BAR: ``CONFIG_MEMSIZE``
 reads ``0x1000_0000`` on both cards of the captured Prism, and every capture shows
@@ -375,13 +375,15 @@ rows are what a driver needs; what runs showed follows the table.
      - INTA reaches the bridge's INTA destination (:ref:`sgi-tioca`)
      - *software expectation*
    * - Connector detect
-     - with no ROM the generic table of a DVI-I, a VGA and an S-video connector;
-       ``VGA-1`` is connected when its DDC pad acknowledges address ``0x50`` and
-       serves an EDID header, and a forced detect may use the DAC comparator
-     - the slot fits a CRT on the VGA connector (``monitor=vga``): the DDC pad's
-       pin levels follow an I2C slave serving a 1024 by 768 EDID, so ``VGA-1``
-       reads connected and ``DVI-I-1`` and ``SVIDEO-1`` read disconnected
-       (:ref:`sgi-ati-r300-monitor`)
+     - with no ROM the generic table of a DVI-I, a VGA and an S-video connector,
+       with SGI's ROM its table of two DVI-I and an S-video connector; one is
+       connected when its DDC pad acknowledges address ``0x50`` and serves an
+       EDID header, and a forced detect may use the DAC comparator
+     - the slot fits a CRT on the X3's first DVI-I connector (``monitor=dvi``):
+       the DDC pad's pin levels follow an I2C slave serving a 1024 by 768 EDID,
+       so ``DVI-I-1`` reads connected and the others read disconnected, with the
+       ROM or without (:ref:`sgi-ati-r300-monitor`). The R350 has it on the VGA
+       connector (``monitor=vga``), ``VGA-1``
      - *software expectation* for the driver, *approximation* for the monitor:
        whether a Prism has one is *unknown*
    * - Mode set
@@ -410,7 +412,7 @@ BAR 2 at ``0x00100000``, function 1's at ``0x10000000`` and ``0x00110000``; a
 first-fit pool gives these, so it is not a second source), and ``radeon`` bound
 ``R420 0x1002:0x4A4D`` with revision ``0x80``, printed "radeon: 4 quad pipes, 1 z
 pipes initialized" and "Loading R400 Microcode", passed the ring and
-indirect-buffer tests, found ``VGA-1`` connected, made ``/dev/fb0`` and showed a
+indirect-buffer tests, found its CRT (then on the VGA connector), made ``/dev/fb0`` and showed a
 pattern written to it on the first head. A raw-DRM clear and two triangles,
 Mesa 26.2.4's gallium driver with its defaults (all 16 GLES programs, one of them a
 banked fragment program of over 64 instructions)
@@ -464,7 +466,8 @@ An image of a real card's ROM can be fitted with
 from the one on a FireGL X3 for a PC. With a dump of SGI's
 (``ATOMBIOSBK-ATI VER009.104.001.213``) the PROMs of SAL 5.04 and 4.56 both run it
 in their x86 emulator, reach ``Shell>`` and show the shell in the card's text
-buffer (in a model run). It adds about a minute to the start. On the way the PROM
+buffer (in a model run). It adds about a minute to the start. Linux then takes the
+connectors from the ROM and reads the CRT's EDID on ``DVI-I-1`` (in a model run). On the way the PROM
 reads I/O port ``0x14``, which no card claims (:ref:`sgi-tioca`).
 
 With no ROM, SAL 4.56 prints ``ILLEGAL EXTENDED X86 OPCODE!`` once, as its
@@ -577,11 +580,11 @@ Model limits
   ``0xc0000`` are *unknown* and not modelled.
 - The register window has no configuration-space mirror, the VGA misc alias is
   not mapped, and the microcode is not executed (the table above).
-- The CRT on the VGA connector is the model's choice. Each running head
+- The CRT on the X3's first DVI-I connector is the model's choice. Each running head
   raises the card's vertical-blank interrupt once a frame while the driver has
   it enabled (:ref:`sgi-ati-r300-interrupts`), through the same INTA path as
-  the software interrupt; no hot-plug interrupt is raised, and the DVI-I and
-  S-video connectors have nothing attached.
+  the software interrupt; no hot-plug interrupt is raised, and the other
+  connectors have nothing attached.
 - The R420's 4x multisample colour order and Hyper-Z tables are not modelled
   (:ref:`sgi-ati-r300-r420`). Power management keeps the state a guest writes
   and gates the BARs with it; a return to D0 does not reset the card.
