@@ -716,6 +716,26 @@ static void test_move_x_postinc(void)
     g_free(f);
 }
 
+/* A narrowed address bus drops the bits above it; the register keeps them. */
+static void test_address_mask(void)
+{
+    Fixture *f = fx_new();
+
+    /* MOVE X:(R0)+,X0 with bits above 16 left in R0 */
+    LOAD(f, 0, 0x44d800, WAIT);
+    f->mem[DSP56300_SPACE_X][0x100] = 0x112233;
+    f->d.r[0] = 0x100100;
+    go(f);
+    g_assert_cmphex(f->d.x0, ==, 0xdead00);     /* 24 bits: outside memory */
+
+    dsp56300_set_address_mask(&f->d, 0xffff);
+    f->d.r[0] = 0x100100;
+    go(f);
+    g_assert_cmphex(f->d.x0, ==, 0x112233);
+    g_assert_cmphex(f->d.r[0], ==, 0x100101);
+    g_free(f);
+}
+
 static void test_move_immediates(void)
 {
     Fixture *f = fx_new();
@@ -2118,6 +2138,7 @@ int main(int argc, char **argv)
     g_test_add_func("/dsp56300/bit/call", test_call_on_bit);
     g_test_add_func("/dsp56300/flow/jcc-ea", test_jcc_ea);
     g_test_add_func("/dsp56300/irq/trapcc", test_trapcc);
+    g_test_add_func("/dsp56300/move/address-mask", test_address_mask);
     g_test_add_func("/dsp56300/cache", test_cache_instructions);
     g_test_add_func("/dsp56300/stop-reset", test_stop_and_reset_instruction);
     g_test_add_func("/dsp56300/shift/register-cmpu",

@@ -171,6 +171,7 @@ struct DSP56300State {
      */
     uint32_t *mem[3];
     uint32_t mem_words[3];
+    uint32_t addr_mask;                 /* address bus width, default 24 bits */
     DSP56300Ops ops;
     void *opaque;
 
@@ -207,6 +208,13 @@ struct DSP56300State {
 
 /* ops->read and ops->write are required. */
 void dsp56300_init(DSP56300State *s, const DSP56300Ops *ops, void *opaque);
+
+/*
+ * Narrow the address bus, for a DSP56001-family board whose programs leave
+ * bits above 16 in an address register. Register contents keep 24 bits;
+ * only the address the memory sees is cut.
+ */
+void dsp56300_set_address_mask(DSP56300State *s, uint32_t mask);
 
 /* Attach a RAM array for the fast path; words must stay valid. */
 void dsp56300_set_memory(DSP56300State *s, DSP56300Space space,
