@@ -253,7 +253,7 @@ each time on a machine that answered one thing more:
 - The link credit words, the L1 status word and the L1 word link: without them
   the PROM stops in discovery.
 - An L1 that answers on the TIO's link, including the PROM's version report
-  ``0x100b``.
+  ``0x100b`` (*software expectation*).
 - Two processors on the XG2N's node: with none the PROM prints "Initializing
   headless node" and takes a bus error on a store. Why is *unknown*.
 - An answer of 0 from a corelet with nothing on it, and storage in the ports'
