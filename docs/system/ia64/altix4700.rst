@@ -24,8 +24,7 @@ an L1 for each chip, and four NUMAlink 4 routers. The machine refuses everything
 else:
 
 - ``nodes`` other than 1 and any topology other than ``altix4700-iru``, because
-  the neighbour behaviour of the SHub 2 is *unknown* (nothing reads what a SHub
-  2 does with a peer), and no other layout is modelled;
+  no other layout has been run; the :ref:`altix450` takes up to four;
 - any ``-m`` other than 2 GiB, an *approximation* (SHub 2 memory discovery is
   not read), and any ``-smp`` other than 2;
 - ``-numa``, with the generic message of a machine that has no NUMA support;
@@ -243,8 +242,8 @@ IRU has one L1 and four NUMAlink 4 routers.
 - No guest can be installed, since the topology has no disk path without a base
   I/O blade.
 
-The Altix 450 has no entry. Its node chip is not named by any document and
-whether its blades are the 4700's is *unknown*. Layouts of more than one blade
+The Altix 450 has no entry; :ref:`altix450` describes the machine. Layouts of
+more than one blade
 or with a base I/O blade, and of more than one IRU, are not modelled for the
 same reason: the blade-to-router ports and the base I/O blade's chips are
 *unknown*.
