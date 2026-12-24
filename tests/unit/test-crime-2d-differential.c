@@ -720,7 +720,7 @@ static uint32_t mode_value(QTestState *s)
     return mode;
 }
 
-/* Tiled index modes only the live engine draws: 16-bit, or 8-bit in 16. */
+/* Modes only the live engine draws: ABGR, and 16-bit or 8-in-16 index. */
 static uint32_t not_live_only(uint32_t mode)
 {
     unsigned depth = mode >> 2 & 3, word = mode >> 8 & 3, low = mode & 3;
@@ -728,6 +728,9 @@ static uint32_t not_live_only(uint32_t mode)
     if ((mode >> 10 & 7) < 3 && !(mode >> 4 & 15) && word == 1 &&
         ((depth == 0 && low != 1) || (depth == 1 && !low))) {
         mode |= 0x10;
+    }
+    if ((mode & 0x3ff) == 0x238) {
+        mode |= 0x40; /* a reserved pixel type */
     }
     return mode;
 }

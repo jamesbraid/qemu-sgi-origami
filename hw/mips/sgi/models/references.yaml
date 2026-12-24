@@ -53,6 +53,10 @@ trees:
     title: "NetBSD source, mainline"
     url: https://github.com/NetBSD/src.git
     browse: https://github.com/NetBSD/src
+  netbsd-xsrc:
+    title: "NetBSD X11 source, including the X.org O2 driver xf86-video-crime"
+    url: https://github.com/NetBSD/xsrc.git
+    browse: https://github.com/NetBSD/xsrc
   crime:
     title: "Reverse-engineering notes on the O2's CRIME, GBE and related parts"
     url: https://github.com/jamesbraid/crime

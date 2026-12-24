@@ -1661,6 +1661,18 @@ The IRIX 6.5.30 IP32 kernel issues a fill in ``0x104``, line draws in
 ``0x100`` and uploads in ``0x103`` on a 32 MiB machine (registry entry
 above, *software expectation*).
 
+A colour transfer converts between pixel formats, and its source may
+also be 32-bit ABGR, pixType 3 (:src:`sgi-crime-1.5-spec PDF p. 171`),
+*established*. The spec draws no ABGR pixel. The model takes alpha from
+bits 31:24, then blue, green and red from bits 7:0, a *software
+expectation*: the X.org O2 driver selects ABGR for ``PICT_a8b8g8r8``,
+though it never draws with that mode (:src:`netbsd-xsrc
+external/mit/xf86-video-crime/dist/src/crime_accel.c`, at
+``2d3ec638ae1c``). A read-back of an ABGR upload on a real O2 would settle
+it. Flint 5.5 uploads ``0x1638``, linear bank B, into ``0x228`` on IRIX
+6.5.30 (*software expectation*). ABGR as a destination is legal (PDF
+p. 172, *established*) and the model refuses it.
+
 Anything outside the accepted combinations logs ``LOG_GUEST_ERROR``
 naming the reason and stops the virtual machine with an internal error.
 The renderer is not a model of the hardware pipeline. Drawing is

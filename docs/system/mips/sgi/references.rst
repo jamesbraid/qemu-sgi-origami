@@ -73,6 +73,11 @@ Code citations name one of these trees, a commit and a path.
 ``netbsd``
    NetBSD source, mainline. `<https://github.com/NetBSD/src.git>`__ Browse: `<https://github.com/NetBSD/src>`__
 
+.. _sgi-ref-netbsd-xsrc:
+
+``netbsd-xsrc``
+   NetBSD X11 source, including the X.org O2 driver xf86-video-crime. `<https://github.com/NetBSD/xsrc.git>`__ Browse: `<https://github.com/NetBSD/xsrc>`__
+
 .. _sgi-ref-odsy:
 
 ``odsy``
