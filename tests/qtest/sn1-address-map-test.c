@@ -2320,8 +2320,6 @@ static void assert_erased_second_position(QTestState *qts)
         g_assert_cmphex(qtest_readb(qts, views[i] +
                                     SGI_BEDROCK_FLASH_PART_SIZE - 1), ==,
                         0xff);
-        assert_flat_view_unmapped(qts, views[i] +
-                                  SGI_BEDROCK_FLASH_PART_SIZE);
     }
 }
 
@@ -4257,6 +4255,22 @@ static void test_directory_protection(const void *data)
                                HUB_DIRECTORY + DIRECTORY_FIRST_ABSENT),
                     ==, 0);
     qtest_quit(qts);
+}
+
+/* Without a store the flash is as writable, and starts as a new one does. */
+static void test_bios_flash_is_programmable(const void *data)
+{
+    QTestState *qts = machine_start();
+
+    g_assert_cmphex(qtest_readb(qts, HUB_LOCAL_BOOT + PROM_SIZE), ==, 0xff);
+    assert_position_one(qts, FLASH_ERASED_TARGET, 0xffff);
+    flash_program(qts, HUB_LOCAL_BOOT, FLASH_ERASED_TARGET, 0x1234);
+    g_assert_cmphex(qtest_readw(qts, HUB_REMOTE_BOOT + FLASH_ERASED_TARGET),
+                    ==, 0x1234);
+    qtest_system_reset(qts);
+    g_assert_cmphex(qtest_readw(qts, HUB_LOCAL_BOOT + FLASH_ERASED_TARGET),
+                    ==, 0x1234);
+    machine_finish(qts);
 }
 
 static void test_boot_flash_backs_every_prom_view(const void *data)
@@ -7557,6 +7571,8 @@ int main(int argc, char **argv)
                         test_directory_backdoor_window);
     qtest_add_data_func("sn1/address-map/directory-protection", NULL,
                         test_directory_protection);
+    qtest_add_data_func("sn1/address-map/bios-flash-is-programmable", NULL,
+                        test_bios_flash_is_programmable);
     qtest_add_data_func("sn1/address-map/boot-flash-backs-prom-views", NULL,
                         test_boot_flash_backs_every_prom_view);
     qtest_add_data_func("sn1/address-map/execution-views-refuse-commands",

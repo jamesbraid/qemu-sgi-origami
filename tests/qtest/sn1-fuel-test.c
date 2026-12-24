@@ -1523,7 +1523,9 @@ static void test_fuel_prom_copy_boundary(const void *data)
     g_assert_true(fuel_cpu_readq(qts, HUB_LOCAL_BOOT + PROM_SIZE - 8,
                                  &value));
     g_assert_cmphex(value, ==, 0);
-    g_assert_false(fuel_cpu_readq(qts, HUB_LOCAL_BOOT + PROM_SIZE, &value));
+    /* The flash goes on after the image, erased. */
+    g_assert_true(fuel_cpu_readq(qts, HUB_LOCAL_BOOT + PROM_SIZE, &value));
+    g_assert_cmphex(value, ==, UINT64_MAX);
     g_assert_cmphex((qtest_readq(qts, LB_REVISION) >> 32) & 0xff, ==, 0);
     fuel_finish(qts);
 }

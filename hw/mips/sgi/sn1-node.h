@@ -221,11 +221,7 @@ typedef struct SN1NodeState {
     MemoryRegion hub_local_registers;
     MemoryRegion board_id;
     MemoryRegion board_id_remote;
-    MemoryRegion prom;
-    MemoryRegion *prom_views;
-    MemoryRegion prom_flash;
-    MemoryRegion prom_flash_remote;
-    /* Used in place of the aliases above once a flash part is attached. */
+    /* What the processor reads of the boot flash's first position. */
     SN1PromView prom_view_reset;
     IOMMUMemoryRegion reset_router;
     /*
@@ -425,21 +421,14 @@ void sn1_register_reset_notifiers(SN1NodeState *const *nodes,
                                   unsigned int count);
 
 /*
- * Attaches the node's boot flash: a part over the node's node<N>-flash
- * binding or -drive if=pflash at unit node_index if one was given, else an
- * immutable ROM holding contents (exactly length bytes, checked against the
- * node's descriptor flash size). contents may be NULL, with no -bios, only
- * when the node has such a part,
- * and maps every PROM view either backs. The machine calls this once every
- * node this run builds has realized (sgi_machine_load_flash() in
- * sn-machine.c), after resolving -bios and the per-node pflash override the
- * same way the Hub path does; realize itself no longer loads PROM content,
- * only sn1_node_create_boot_flash's device-level mechanics run here, the
- * node's own concern.
+ * Attaches the node's boot flash and maps its PROM views: a part over the
+ * node's node<N>-flash binding or -drive if=pflash at unit node_index if one
+ * was given, else one in memory that starts with initial's
+ * SGI_BEDROCK_FLASH_SIZE bytes. The machine calls this once every node is
+ * realized (sgi_machine_load_bedrock_flash() in sn-machine.c).
  */
 bool sn1_node_attach_prom(SN1NodeState *node, unsigned int node_index,
-                          const uint8_t *contents, uint64_t length,
-                          Error **errp);
+                          const uint8_t *initial, Error **errp);
 
 /*
  * The PCI bus behind one of the node's own XBridge heads (0xe or 0xf),
