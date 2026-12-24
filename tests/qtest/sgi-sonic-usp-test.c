@@ -404,6 +404,8 @@ static void test_narrow_access(void)
 #define ANDI_MR(m)      (0x0000b8u | ((m) << 8))
 #define NOP             0x000000u
 #define RTI             0x000004u
+/* MOVEM: W loads the register from P:(R0), else stores it there. */
+#define MOVEM_P(w, d)   (0x074080u | ((w) << 15) | (0x20 << 8) | (d))
 #define EA_ABS          0x30
 #define EA_R0           0x20
 #define REG_R0          0x10
@@ -478,19 +480,47 @@ static unsigned handler(Image *i, bool y, bool write)
 #define CMD_WY          0x14
 #define CMD_RX          0x15
 #define CMD_RY          0x16
+#define CMD_WP          0x17
+#define CMD_RP          0x18
+
+/* Like handler(), for P memory through MOVEM P:(R0),A1 and its store. */
+static unsigned handler_p(Image *i, bool write)
+{
+    unsigned entry = i->pc;
+
+    put_wait(i, 0);
+    put(i, MOVE_X(1, REG_R0, EA_ABS));
+    put(i, X_HTX);
+    if (write) {
+        put_wait(i, 0);
+        put(i, MOVE_X(1, REG_A1, EA_ABS));
+        put(i, X_HTX);
+        put(i, MOVEM_P(0, REG_A1));
+    } else {
+        put(i, NOP);
+        put(i, MOVEM_P(1, REG_A1));
+        put_wait(i, 1);
+        put(i, MOVE_X(0, REG_A1, EA_ABS));
+        put(i, X_HTX);
+    }
+    put(i, RTI);
+    return entry;
+}
 
 static void image_monitor(Image *i)
 {
-    unsigned main_pc = 0x40, h[4];
+    unsigned main_pc = 0x40, h[6];
 
     i->pc = 0x50;
     h[0] = handler(i, false, true);
     h[1] = handler(i, true, true);
     h[2] = handler(i, false, false);
     h[3] = handler(i, true, false);
+    h[4] = handler_p(i, true);
+    h[5] = handler_p(i, false);
     i->pc = 0;
     put(i, JMP(main_pc));
-    for (unsigned int n = 0; n < 4; n++) {
+    for (unsigned int n = 0; n < 6; n++) {
         i->pc = 2 * (CMD_WX + n);
         put(i, JSR(h[n]));
     }
@@ -572,6 +602,23 @@ static void mon_write(Board *b, unsigned int n, bool y, uint32_t addr,
     send_word(b, n, val);
     g_assert_true(wait_isr(b, n, ISR_TRDY, ISR_TRDY));
     settle(b);
+}
+
+static void mon_write_p(Board *b, unsigned int n, uint32_t addr, uint32_t val)
+{
+    wr(b, DSP_PORT(n) + DSP_CVR, CVR_HC | CMD_WP);
+    send_word(b, n, addr);
+    send_word(b, n, val);
+    g_assert_true(wait_isr(b, n, ISR_TRDY, ISR_TRDY));
+    settle(b);
+}
+
+static uint32_t mon_read_p(Board *b, unsigned int n, uint32_t addr)
+{
+    wr(b, DSP_PORT(n) + DSP_CVR, CVR_HC | CMD_RP);
+    send_word(b, n, addr);
+    g_assert_true(wait_isr(b, n, ISR_RXDF, ISR_RXDF));
+    return get_word(b, n);
 }
 
 static uint32_t mon_read(Board *b, unsigned int n, bool y, uint32_t addr)
@@ -880,6 +927,34 @@ static void test_dsp_address_bus(void)
     g_assert_cmphex(mon_read(&b, 1, false, 0x0014), ==, 0);
     g_assert_false(logged(&b, "unmodelled X:0x0018"));
     g_assert_false(logged(&b, "unmodelled Y:0x0014"));
+    board_quit(&b);
+}
+
+/*
+ * External program RAM is each DSP's own from P:0x0200 to 0xffff and is not
+ * the data RAM the X and Y spaces see.
+ */
+static void test_dsp_external_pram(void)
+{
+    static const uint32_t addrs[] = { 0x0200, 0x3040, 0x3371, 0x3fff, 0x4000,
+                                      0x4800, 0xbecb, 0xffff };
+    Board b = board_start("", true);
+
+    board_enable(&b);
+    reset_dsps(&b);
+    dsp_load_monitor(&b, 0);
+    dsp_load_monitor(&b, 1);
+    settle(&b);
+    for (unsigned int k = 0; k < G_N_ELEMENTS(addrs); k++) {
+        mon_write_p(&b, 0, addrs[k], 0x010101 * (k + 1));
+    }
+    for (unsigned int k = 0; k < G_N_ELEMENTS(addrs); k++) {
+        g_assert_cmphex(mon_read_p(&b, 0, addrs[k]), ==, 0x010101 * (k + 1));
+    }
+    /* Not the data RAM, and not the other DSP's. */
+    g_assert_cmphex(mon_read(&b, 0, false, 0x4800), ==, 0);
+    g_assert_cmphex(mon_read_p(&b, 1, 0x4800), ==, 0);
+    g_assert_false(logged(&b, "unmodelled P:"));
     board_quit(&b);
 }
 
@@ -1632,6 +1707,7 @@ int main(int argc, char **argv)
                    test_dsp_command_vector_clash);
     qtest_add_func("/sgi-sonic-usp/dsp/bcr-reset", test_dsp_bcr_reset);
     qtest_add_func("/sgi-sonic-usp/dsp/external-ram", test_dsp_external_ram);
+    qtest_add_func("/sgi-sonic-usp/dsp/external-pram", test_dsp_external_pram);
     qtest_add_func("/sgi-sonic-usp/dsp/pctl", test_dsp_pctl);
     qtest_add_func("/sgi-sonic-usp/dsp/address-bus", test_dsp_address_bus);
     qtest_add_func("/sgi-sonic-usp/dsp/shared-ram", test_dsp_shared_ram);

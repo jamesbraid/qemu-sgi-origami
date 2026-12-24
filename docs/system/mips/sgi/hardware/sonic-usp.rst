@@ -2013,6 +2013,16 @@ board.
        instructions from empty program memory causes it is *inferred*.
      - *inferred*
      - :src:`sonic-usp-ssp-library-smoke-4.0.3 0x5ffbd9e0 0x5ffbda80 0x5ff90cc0`
+   * - The model gives each DSP its own program RAM from ``P:0x0200`` to
+       ``0xffff``, separate from its data RAM. The ``0x0200`` floor and the
+       lack of aliasing between P and X or Y are implementation choices, not
+       board facts: only ``P:0x3040`` to ``0x3371`` and ``P:0x4000`` to
+       ``0xbecb`` are required. Limitation: RAM answers at ``P:0x0200`` to
+       ``0x303f``, ``0x3372`` to ``0x3fff`` and ``0xbecc`` to ``0xffff``
+       although nothing shows it does, and a program that relied on P sharing
+       cells with X and Y at ``0x4000`` to ``0xbfff`` would see them apart.
+     - *approximation*
+     - The rows above.
 
 DSP external memory as the diagnostic requires it
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -2390,7 +2400,8 @@ not modelled, so the board cannot yet move bulk data to a disk. Every choice the
      - A DSP56001 manual and the model run; the programs' own code.
    * - The DSP's memory is on-chip program RAM at ``P:0x0000`` to
        ``0x01ff``, on-chip X and Y RAM at ``0x0000`` to ``0x00ff``, external
-       program RAM from ``P:0x4000`` to ``0xffff``, and one 32768-word
+       program RAM from ``P:0x0200`` to ``0xffff`` (the subsection above
+       gives what is required of it), and one 32768-word
        external data RAM per DSP. That RAM answers at ``0x4000`` to
        ``0xbfff`` in X and Y alike. X at ``0x0800`` to ``0x3fff`` reaches
        it ``0x8000`` higher and Y ``0x4000`` higher, as the diagnostic
