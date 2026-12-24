@@ -5588,7 +5588,7 @@ static void test_color_failures(void)
         }
         switch (fault) {
         case 0:
-            qtest_writel(s, DE, 0x1238);
+            qtest_writel(s, DE, 0x1248);
             break;
         case 1:
             qtest_writel(s, DE, 0x1318);
@@ -5600,7 +5600,7 @@ static void test_color_failures(void)
             qtest_writel(s, DE + 8, 0x162a);
             break;
         case 4:
-            qtest_writel(s, DE, 0x80001238);
+            qtest_writel(s, DE, 0x80001248);
             break;
         case 5:
             qtest_writel(s, DE + 0xa8, 1);

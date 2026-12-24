@@ -44,6 +44,8 @@ enum Format {
     Rgba8888,
     /// Eight bits of padding in place of alpha, which a store leaves alone.
     Rgb8888,
+    /// RGBA with the bytes reversed; a source only.
+    Abgr8888,
 }
 
 /// One side of a transfer: a tiled bank (0 to 2) or a linear one (4 or 5).
@@ -66,6 +68,7 @@ impl Endpoint {
             (2, 1) => Format::Argb1555,
             (2, 2) => Format::Rgba8888,
             (1, 2) => Format::Rgb8888,
+            (3, 2) => Format::Abgr8888,
             _ => return None,
         };
 
@@ -117,6 +120,12 @@ fn convert(value: u32, from: Format, to: Format) -> u32 {
             value & 255,
         ),
         Format::Rgb8888 => (value >> 24, (value >> 16) & 255, (value >> 8) & 255, 255),
+        Format::Abgr8888 => (
+            value & 255,
+            (value >> 8) & 255,
+            (value >> 16) & 255,
+            value >> 24,
+        ),
     };
 
     match to {
@@ -124,6 +133,7 @@ fn convert(value: u32, from: Format, to: Format) -> u32 {
         Format::Argb1555 => ((a >> 7) << 15) | ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3),
         Format::Rgba8888 => (r << 24) | (g << 16) | (b << 8) | a,
         Format::Rgb8888 => (r << 24) | (g << 16) | (b << 8),
+        Format::Abgr8888 => unreachable!("admit refuses an ABGR destination"),
     }
 }
 
@@ -156,6 +166,7 @@ fn admit(p: &[u64; WORDS], g: &Geometry) -> Result<Plan, Refusal> {
     };
 
     if (src.bank < 4 && dst.bank < 4)
+        || dst.format == Format::Abgr8888
         || draw & !DRAW_COLOR != 0
         || clip & !0x3ff != 0
         || (clip & 31) & !((clip >> 5) & 31) != 0
@@ -637,6 +648,14 @@ mod tests {
     }
 
     #[test]
+    fn abgr_holds_red_in_the_low_byte() {
+        assert_eq!(
+            convert(0x1122_3344, Format::Abgr8888, Format::Rgba8888),
+            0x4433_2211
+        );
+    }
+
+    #[test]
     fn modes_need_equal_storage_and_pixel_depth_and_a_known_format() {
         for (mode, bytes, _, _) in FORMATS {
             let e = Endpoint::new(mode as u32).unwrap();
@@ -647,7 +666,7 @@ mod tests {
         assert_eq!(Endpoint::new(0x010).unwrap().mask, 0xff);
         // Storage depth differing, a reserved low bit, the third bank, and a
         // pixel type with no colour format.
-        for mode in [0x238, 0x229, 3 << 10 | 0x228, 0x208, 0x328] {
+        for mode in [0x134, 0x229, 3 << 10 | 0x228, 0x208, 0x328] {
             assert!(Endpoint::new(mode).is_none(), "{mode:#x}");
         }
         assert!(Endpoint::new(5 << 10 | 0x228).is_some());
@@ -693,6 +712,60 @@ mod tests {
             rig.linear_ram(0x200, 8),
             [0xb1, 0xb2, 0xb3, 0xb4, 0xa1, 0xa2, 0xa3, 0xa4]
         );
+    }
+
+    #[test]
+    fn flint_5_5_uploads_abgr_pixels_from_linear_bank_b() {
+        let mut rig = Rig::new();
+
+        // The parameter words of Flint 5.5's first X draw.
+        rig.p = [0; WORDS];
+        for (offset, value) in [
+            (0x000, 0x1638),
+            (0x008, 0x228),
+            (0x018, 0x20_0270),
+            (0x020, 0x1460_0c60_3ac0_29d),
+            (0x028, 0x3bf0_0c60_3c20_29d),
+            (0x030, 0x3ac0_0c60_3ad0_29d),
+            (0x038, 0x1430_0c60_1460_29d),
+            (0x040, 0x1430_0c30_3c20_0c6),
+            (0x048, 0x1000_1000_1800_1800),
+            (0x060, 0x302_0000),
+            (0x070, 0x10_0010),
+            (0x074, 0x64_0052),
+            (0x0a0, 0x1e2_02bc),
+            (0x0a8, 4),
+            (0x0ac, 4),
+            (0x0b0, 0x1fa_8000),
+            (0x0b4, 1),
+            (0x0c0, 0x5_0000),
+            (0x0c4, 0xfc00_0000),
+            (0x0d8, 0xffff_ff00),
+            (0x198, 0x700),
+            (0x1a8, 0x45),
+            (0x1b0, 3),
+            (0x1c0, 0x2ff_ffff),
+        ] {
+            rig.p[offset / 4] = value;
+        }
+        // 85 by 67 pixels from 0x2bc of bank B's first page, in six pages.
+        for page in 0..6 {
+            let entry = 0x8000_0000 | (0x40 + page as u64);
+
+            rig.linear[16 + page / 2] |= entry << (32 * (1 - page % 2));
+        }
+        let (source, last) = (0x402bc, 66 * 340 + 84 * 4);
+        rig.board.ram[source..][..4].copy_from_slice(&[0x80, 0x33, 0x22, 0x11]);
+        rig.board.ram[source + last..][..4].copy_from_slice(&[0x40, 0xcc, 0xbb, 0xaa]);
+        let row = |y: usize| FRAME * TILE_BYTES + y * 512;
+        let (first, end) = (row(16) + 16 * 4, row(82) + 100 * 4);
+        let (alpha0, alpha1) = (rig.board.ram[first + 3], rig.board.ram[end + 3]);
+
+        assert_eq!(rig.run(), Outcome::Ok);
+        // Byte mask bit 3 is clear, so the destination keeps its alpha.
+        assert_eq!(rig.board.ram[first..][..4], [0x11, 0x22, 0x33, alpha0]);
+        assert_eq!(rig.board.ram[end..][..4], [0xaa, 0xbb, 0xcc, alpha1]);
+        assert_eq!(rig.board.writes.len(), 85 * 67 * 3);
     }
 
     #[test]
@@ -778,11 +851,12 @@ mod tests {
     #[test]
     fn refusals_in_the_c_engines_order_each_before_any_host_call() {
         type Case = (&'static CStr, Vec<(usize, u64)>);
-        let cases: [Case; 11] = [
+        let cases: [Case; 12] = [
             (
                 c"unsupported color transfer",
                 vec![(BUFMODE_DST, 4 << 10 | 0x220)],
             ),
+            (c"unsupported color transfer", vec![(BUFMODE_DST, 0x238)]),
             (
                 c"unsupported color transfer",
                 vec![(DRAWMODE, DRAW | 0x2_0000)],
