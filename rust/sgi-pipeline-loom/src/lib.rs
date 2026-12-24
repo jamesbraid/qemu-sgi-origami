@@ -3,7 +3,7 @@
 //! sleep are the pipeline's own files, mounted here.
 #![cfg(loom)]
 
-#[path = "../../../subprojects/sgi-engines/crates/sgi-odyssey/src/gfifo.rs"]
+#[path = "../../../subprojects/sgi-engines/iris-base/src/gfifo.rs"]
 #[allow(dead_code)]
 mod gfifo;
 #[path = "../../sgi-cobalt/src/irq.rs"]

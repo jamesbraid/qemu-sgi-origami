@@ -95,7 +95,7 @@ typedef struct Expected {
 static const Expected ir2_deskside = {
     .board_set = 1, .engines = 4, .occupancy = 0xf, .rms = 2,
     .texture_code = 2, .texture_mb = 64, .channels = 8, .gamma = 1,
-    .option = 0, .board_word = 0x80160a04, .rm_word = 0x3020c06,
+    .option = 7, .board_word = 0x80160a04, .rm_word = 0x3020c06,
     .trailing_word = 0x51bf1002, .pixel_depth = 1,
     .rm = { "RM7", "030-1054-001", "G" },
     .tm = { "TM7", "030-1053-001", "F" },
@@ -111,7 +111,7 @@ static const Expected ir2_deskside = {
 static const Expected ir4_two_rms = {
     .board_set = 6, .engines = 4, .occupancy = 0xf, .rms = 2,
     .texture_code = 6, .texture_mb = 1024, .channels = 2, .gamma = 0,
-    .option = 0, .board_word = 0x80f61806, .rm_word = 0x3061c04,
+    .option = 7, .board_word = 0x80f61806, .rm_word = 0x3061c04,
     .trailing_word = 0xf9391002, .pixel_depth = 1,
     .rm = { "RM10", "030-1651-004", "A" },
     .tm = { "TM9-1024", "030-1650-004", "B" },
@@ -181,6 +181,8 @@ static void expected_block(const Expected *e, uint8_t *b)
     stl_be_p(b + 0x20, e->gamma);
     /* The display generator's own channel count, which setmon checks. */
     stl_be_p(b + 0x44, e->channels);
+    /* Identity bits 4:1; the option kind at 0x4c is 0 with no option. */
+    stl_be_p(b + 0x48, 1);
     stl_be_p(b + 0x54, e->engines);
     stl_be_p(b + 0x58, e->rms);
     stl_be_p(b + 0x5c, e->occupancy);

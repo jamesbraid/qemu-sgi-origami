@@ -10,13 +10,13 @@ use sgi_engine::ffi::{call, CMem, IrisEngine, IrisEngineHost};
 use sgi_engine::inject::Point;
 use sgi_engine::{BoardEngine, Fault, GpuLoss};
 use sgi_gpu_core::Gpu;
-use sgi_kona::dev::kona::engine::KonaEngine;
+use sgi_kona::KonaEngine;
 use sgi_kona::ffi::IrisKonaConfig;
-use sgi_mgras::dev::mgras::engine::MgrasEngine;
+use sgi_mgras::MgrasEngine;
 use sgi_mgras::ffi::IrisMgrasConfig;
 use ati_r300::ffi::AtiR300Config;
 use sgi_cobalt::ffi::IrisCobaltConfig;
-use sgi_odyssey::dev::odyssey::engine::VproEngine;
+use sgi_odyssey::VproEngine;
 use sgi_odyssey::ffi::IrisVproConfig;
 
 use crate::device::{from_c, SgiGpu};
@@ -409,7 +409,7 @@ mod tests {
     use sgi_engine::{HostMem, MemFault, Swap};
     use crate::test_util::{engines_can_run, product_options};
     use sgi_gpu_core::Gpu;
-    use sgi_odyssey::dev::odyssey::engine::{Config, Mode};
+    use sgi_odyssey::{Config, Mode};
 
     struct NoRam;
 
