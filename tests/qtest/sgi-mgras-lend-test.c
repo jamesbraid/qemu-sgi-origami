@@ -107,6 +107,8 @@ static void test_gpu_failure_names_the_reason(void)
     env = g_environ_setenv(env, "SGI_GPU", "software", true);
     env = g_environ_setenv(env, "VK_ICD_FILENAMES", "/nonexistent.json", true);
     env = g_environ_setenv(env, "VK_DRIVER_FILES", "/nonexistent.json", true);
+    /* The engine's automatic choice falls back to GL, which opens here. */
+    env = g_environ_setenv(env, "WGPU_BACKEND", "vulkan", true);
     g_assert_false(mgras_realizes(env, &err));
     g_assert_nonnull(strstr(err, "sgi-mgras: the engine could not be built: "
                                  "no usable GPU"));

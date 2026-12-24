@@ -934,6 +934,13 @@ that differ between captures follow the geometry board, one *inferred* and one
 an *approximation*. Record serials are synthetic. The geometry and Ktown
 records stay zero: the kernel keeps its own one-wire reading of them.
 
+The video option code at ``0x18`` is bits 21 to 19 of the display identity word
+(3 for a TVO, 6 for a GVO, 7 for none), ``0x4c`` is the option kind the
+display firmware derives from it (2, 3 or 0) and ``0x48`` holds the identity
+word's bits 4 to 1; the graphics information tool prints its option line from
+``0x00`` and ``0x18``. These are a *software expectation* of the shipped
+display firmware and tool. What reads ``0x48`` is *unknown*.
+
 Four pipe-memory pool descriptors follow at ``0x90 + 0x1c * class``:
 co-processor, display lists (15 MiB), geometry engines and texture. Their
 words are model choices within the kernel's checks, an *approximation*;

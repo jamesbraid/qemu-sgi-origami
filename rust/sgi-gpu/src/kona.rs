@@ -6,7 +6,7 @@ use std::ffi::c_int;
 
 use sgi_engine::ffi::{call, CMem, IrisEngine, IRIS_ENGINE_FAULT, IRIS_ENGINE_OK};
 use sgi_engine::inject::Point;
-use sgi_kona::dev::kona::engine::KonaEngine;
+use sgi_kona::KonaEngine;
 
 /// Test hook for the shell's fault path: `kind` 0 panics inside the engine call, which the call
 /// wrapper contains as a device fault; 1 reports the GPU lost, as a device-loss callback does.

@@ -12,7 +12,7 @@ mod draw3d;
 mod engine;
 // The register ring the other boards use, mounted until the shared engine crate carries it.
 #[allow(dead_code)]
-#[path = "../../../subprojects/sgi-engines/crates/sgi-odyssey/src/gfifo.rs"]
+#[path = "../../../subprojects/sgi-engines/iris-base/src/gfifo.rs"]
 mod gfifo;
 pub mod ffi;
 mod irq;
