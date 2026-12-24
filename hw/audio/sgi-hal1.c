@@ -26,7 +26,8 @@
 #define DSP_HZ          20000000    /* approximation */
 #define FRAME_HZ        48000       /* the default and the AES clock's */
 #define PROBE_WINDOW_NS 50000       /* the PROM's wait after the release */
-#define SLICE_NS        10000
+/* Short slices keep the main loop, and so its lock, busy all the time. */
+#define SLICE_NS        100000
 /* The most DSP time one service call runs: a late timer catches up in steps. */
 #define MAX_SERVICE_NS  (8 * SLICE_NS)
 #define BOOT_PC         0xe000      /* mode 2 reset vector */
@@ -875,8 +876,11 @@ static void dsp_service(SGIHal1State *s, int64_t until)
     s->parked = false;
     until = MIN(until, dsp_now(s) + MAX_SERVICE_NS);
     while (s->running && dsp_now(s) < until) {
-        int64_t room = until - dsp_now(s);
-        uint64_t budget = MAX(1, muldiv64(room, DSP_HZ,
+        int64_t start = dsp_now(s);
+        /* Stop at each event: a run that starts the SSI is one word at most. */
+        int64_t stop = MIN(MIN(until, next_event(s)),
+                           start + NANOSECONDS_PER_SECOND / (2 * s->frame_hz));
+        uint64_t budget = MAX(1, muldiv64(MAX(stop - start, 0), DSP_HZ,
                                           NANOSECONDS_PER_SECOND));
         uint64_t used = dsp56300_run(&s->core, budget);
 

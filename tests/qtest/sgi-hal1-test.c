@@ -482,6 +482,27 @@ static void build_ssi_irq(Prog *p)
     emit(p, RTI);
 }
 
+/* The same with work in the main loop, so the DSP never idles. */
+static void build_ssi_busy(Prog *p)
+{
+    unsigned top;
+
+    irq_vector(p, 0x10, TEXT_ADDR + HANDLER);
+    irq_vector(p, 0x12, TEXT_ADDR + HANDLER);
+    movep(p, X_PCC, 0x1f8);
+    movep(p, X_CRA, 0x6000);
+    movep(p, X_IPR, irq_ipr);
+    movep(p, X_CRB, 0x5100);
+    unmask(p);
+    top = p->n;
+    emit(p, INC_A);
+    emit2(p, JMP, TEXT_ADDR + top);
+    pad_to(p, HANDLER);
+    movep(p, X_DATA, 0x123456);
+    bump(p, 0x8000 + N_SSI);
+    emit(p, RTI);
+}
+
 /*
  * Let the receiver overrun and see it in the status, then count the interrupts
  * at the exception vector apart from the rest.
@@ -1229,11 +1250,26 @@ static void test_ssi_irq(void)
     irq_ipr = 0x1000;
     run_prog(&r, build_ssi_irq);
     qtest_clock_step(r.qts, 1000 * US);
-    /* About 96 words in a millisecond, one handler run for each. */
+    /* 96 words in a millisecond, up to 10 more in the slice run ahead. */
     g_assert_cmpuint(word(&r, N_SSI), >=, 94);
-    g_assert_cmpuint(word(&r, N_SSI), <=, 98);
+    g_assert_cmpuint(word(&r, N_SSI), <=, 108);
     frames = prop(&r, "frames-out");
     g_assert_cmpuint(frames, >=, 46);
+    g_assert_cmpuint(prop(&r, "underruns"), <=, 1);
+    qtest_quit(r.qts);
+    unlink(r.wav);
+}
+
+/* A DSP that never idles still gets one interrupt for each word. */
+static void test_ssi_busy(void)
+{
+    Rig r = start("", true);
+
+    irq_ipr = 0x1000;
+    run_prog(&r, build_ssi_busy);
+    qtest_clock_step(r.qts, 1000 * US);
+    g_assert_cmpuint(word(&r, N_SSI), >=, 94);
+    g_assert_cmpuint(word(&r, N_SSI), <=, 108);
     g_assert_cmpuint(prop(&r, "underruns"), <=, 1);
     qtest_quit(r.qts);
     unlink(r.wav);
@@ -1252,7 +1288,7 @@ static void test_ssi_overrun(void)
     qtest_clock_step(r.qts, 1000 * US);
     g_assert_cmpuint(word(&r, N_EXC), ==, 1);
     g_assert_cmpuint(word(&r, N_SSI), >=, 90);
-    g_assert_cmpuint(word(&r, N_SSI), <=, 98);
+    g_assert_cmpuint(word(&r, N_SSI), <=, 108);
     qtest_quit(r.qts);
     unlink(r.wav);
 }
@@ -1555,6 +1591,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-hal1/irqb-ipr", test_irqb_ipr);
     qtest_add_func("/sgi-hal1/ipr-fields", test_ipr_fields);
     qtest_add_func("/sgi-hal1/ssi-irq", test_ssi_irq);
+    qtest_add_func("/sgi-hal1/ssi-busy", test_ssi_busy);
     qtest_add_func("/sgi-hal1/ssi-overrun", test_ssi_overrun);
     qtest_add_func("/sgi-hal1/rate", test_rate);
     qtest_add_func("/sgi-hal1/ssi-frames", test_ssi_frames);
