@@ -7,6 +7,7 @@
 #include "chardev/char-fe.h"
 #include "qom/object.h"
 #include "qemu/notify.h"
+#include "hw/mips/sgi/net-cable.h"
 
 #define TYPE_SGI_SHUB2 "sgi-shub2"
 OBJECT_DECLARE_SIMPLE_TYPE(SGIShub2State, SGI_SHUB2)
@@ -15,7 +16,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(SGIShub2State, SGI_SHUB2)
 #define SGI_SHUB2_MMR_SIZE 0x100000000ULL
 
 /* Words firmware stores and reads back, one slot per instance of a row. */
-#define SGI_SHUB2_STORE_SLOTS 3837
+#define SGI_SHUB2_STORE_SLOTS 3827
 
 /* Bytes of L1 reply held behind the word the firmware is looking at. */
 #define SGI_SHUB2_L1_RX_SIZE 512
@@ -32,6 +33,9 @@ OBJECT_DECLARE_SIMPLE_TYPE(SGIShub2State, SGI_SHUB2)
 #define SGI_SHUB2_LOCAL_MMR_BASE  0x200000000ULL
 #define SGI_SHUB2_GLOBAL_MMR_BASE 0x300000000ULL
 
+/* Every NASID's space: the 50 physical address bits. */
+#define SGI_SHUB2_NASID_SPACE     (1ULL << 50)
+
 /* Block transfer engines. */
 #define SGI_SHUB2_BTES 4
 
@@ -45,16 +49,24 @@ struct SGIShub2State {
 
     MemoryRegion local_mmr;
     MemoryRegion global_mmr;
+    MemoryRegion remote_mmr;
     MemoryRegion flash;
     MemoryRegion flash_local;
     MemoryRegion flash_global;
 
     /* Properties: the address mode, the node's processors and the L1 link. */
     uint8_t address_mode;
+    uint64_t rack_slot;
     CPUState *slice_cpu[2];
     CharFrontend l1_chr;
     MemoryRegion *dma_mr;
     AddressSpace dma_as;
+    SGINetCableState *ni_cable[2];
+    uint64_t net_generation;
+    /* The last NASID looked up over the cables; not migrated. */
+    Object *reach;
+    unsigned reach_nasid;
+    uint64_t reach_generation;
 
     uint64_t node_word;
     NotifierList nasid_notifiers;
@@ -89,6 +101,12 @@ MemoryRegion *sgi_shub2_flash(SGIShub2State *s);
 
 /* The NASID in the node identification word now. */
 unsigned sgi_shub2_nasid(SGIShub2State *s);
+
+/*
+ * Raise @vector on this node's processor with id @pid, as an I/O node's
+ * interrupt does. False when there is none or the vector is reserved.
+ */
+bool sgi_shub2_deliver_vector(SGIShub2State *s, unsigned pid, uint8_t vector);
 
 /* @notifier runs with the SHub as data after a NASID write, reset or load. */
 void sgi_shub2_add_nasid_notifier(SGIShub2State *s, Notifier *notifier);

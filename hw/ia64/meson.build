@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 ia64_ss = ss.source_set()
 ia64_ss.add(when: 'CONFIG_SGI_SHUB',
-            if_true: files('sgi-shub.c', 'sgi-shub-uart.c',
-                           'sgi-sn2-nasid-target.c'))
+            if_true: files('sgi-shub.c', 'sgi-shub-uart.c'))
 ia64_ss.add(when: 'CONFIG_SGI_SHUB2', if_true: files('sgi-shub2.c'))
 ia64_ss.add(when: 'CONFIG_SGI_TIO', if_true: files('sgi-tio.c'))
 ia64_ss.add(when: 'CONFIG_SGI_SN2_NODE',
@@ -38,5 +37,6 @@ ia64_ss.add(when: 'CONFIG_PRISM',
 ia64_ss.add(when: 'CONFIG_SGI_NET_PORT',
             if_true: files('../mips/sgi/net-port.c'))
 ia64_ss.add(when: 'CONFIG_SGI_NET_CABLE',
-            if_true: files('../mips/sgi/net-cable.c'))
+            if_true: files('../mips/sgi/net-cable.c',
+                           'sgi-sn2-nasid-target.c'))
 hw_arch += {'ia64': ia64_ss}
