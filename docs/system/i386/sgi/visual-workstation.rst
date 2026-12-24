@@ -709,6 +709,28 @@ table and not any register the model returns, since the same registers give
 a clean verdict when the entry is there (*inferred*; the chips PROM notes show
 the check comparing the table's per-processor words).
 
+The check (PROM 1.1005 at ``0x11010b0``) reads no board jumper register; the
+speed word comes from MSR ``0x2a`` masked with ``0x3c80000`` (bits 19 and 22
+to 25) and looked up in a speed table at ``0x11197f0`` (*software
+expectation*). This address and the others below, such as ``0x119c470``, are
+RAM addresses of the unpacked main module loaded at ``0x1100000``, not image
+offsets. For each of four slots the check takes the processor table's
+signature and a speed word that the processor's own cache and clock hook
+stores at index count minus 1 in a PROM array at ``0x119c470``. "Illegal CPU
+jumper setting" means a slot below the count has no speed word, and
+"Incompatible CPUs installed in system" means its signature differs from
+slot 0's, which an empty entry does (*software expectation*, PROM 1.1005
+listing and the model's RAM after the boot). Each start-up stub runs its hooks,
+including that one, before it writes its entry. A processor that stops before
+the hook stores its speed word gets both messages; one that stops after the
+hook and before it writes its entry gets "Incompatible" alone. With
+``thread=multi`` on one debug_tcg build, 5 of 5 boots of the 320 showed this:
+4 with both messages, 1 with "Incompatible" alone (*observed*). Other builds
+differ: 7 boots on an optimised build gave 2 clean and 5 that lost the
+processor (count 1), none with either message. The hook returns at once
+unless CPUID leaf 0 reads ``GenuineIntel``, and only the boot processor's
+speed word has a fallback, computed when the check asks for it.
+
 Both products therefore run TCG on one thread (``-accel tcg,thread=single``,
 set from the machine's compat properties; *approximation*). On one thread an
 inter-processor interrupt does not end the sender's turn, so the target runs
@@ -963,6 +985,34 @@ TCG as before.
   The cause is host scheduling (*inferred*). No model hook can wait for the
   woken processor, because the in-kernel local APIC takes the write; a reset
   or a quieter host starts again.
+- QEMU gives a named CPU model the host's CPUID vendor under KVM, so on an
+  AMD host both processors read ``AuthenticAMD``. The PROM's hook leaves at
+  once (a debugger sees both vCPUs read ``Auth`` in ``ebx`` at the vendor
+  compare and jump to its exit), and the application processor's speed word
+  stays unset. Every KVM two-processor boot on an AMD host that finds the
+  processor and lets it write its entry prints "Illegal CPU jumper setting"
+  (*observed*). Of 29 boots of the 320, 18 did so alone, 8 lost the processor
+  and 3 got the empty entry (both messages); of 27 boots of the 540, 26 did so
+  alone and 1 got the empty entry. The empty-entry boots are the timing case
+  described above, INIT parking the processor before its entry, and the
+  Illegal-alone boots are not a race.
+- ``-cpu pentium2,vendor=GenuineIntel`` alone does not help: the hook then
+  writes MSR ``0x116``, the first of its second-level cache controller MSRs.
+  Register dumps of two boots show the boot processor halted at ``EIP``
+  ``0xff011`` with ``ECX`` ``0x116``, and four gdb runs reach the write at
+  ``0x1104349``; the PROM prints nothing more (*observed*, on an AMD host with
+  ``kvm.ignore_msrs=N``). That KVM refuses the write with a fault, which the
+  PROM's handler then halts on, is *inferred*; the KVM source was not read,
+  and the result depends on that host setting. On an Intel host the vendor
+  reads ``GenuineIntel``, so the hook takes the Intel path and writes MSR
+  ``0x116``, which by the same finding may halt the PROM under KVM (*unknown*;
+  no Intel host was available).
+- An uncommitted experiment patch answered those MSRs in user space during
+  ``-cpu ...,vendor=GenuineIntel`` runs. The configuration check was then
+  clean in 16 of 16 boots of the 320, and 8 of 16 later stopped with
+  "Unexpected exception in ARCS mode", for a cause not determined; one boot of
+  the AMD baseline did too (*observed*). The MSR-filter lever was not pursued,
+  and the ARCS exception is uninvestigated. The model keeps the host vendor.
 
 - The engine's three buffer windows (ids 2, 5 and 6) are memory-mapped I/O.
   Every CPU store to them is a VM exit. With one vCPU and no trace file the
