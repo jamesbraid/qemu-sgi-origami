@@ -1,8 +1,8 @@
 /*
  * SPDX-License-Identifier: BSD-3-Clause
- * Altix 4700 tests: the IRU's compute blade on a SHub 2 node, its base I/O
- * blade, L1 and routers, started with a stub PROM. Only the MSR 1559 test
- * executes its stub.
+ * Altix 4700 and 450 tests: the IRU's compute blades on SHub 2 nodes, its
+ * base I/O blade, L1 and routers, started with a stub PROM. Only the MSR 1559
+ * test executes its stub.
  */
 
 #include "qemu/osdep.h"
@@ -26,6 +26,11 @@
 /* Cacheable memory of NASID 0 in address mode 0. */
 #define NODE_RAM (3ULL << 38)
 #define NOP (UINT64_C(1) << 27)
+/* A node's registers by NASID, in address mode 0. */
+#define GLOBAL_MMR(nasid) ((uint64_t)(nasid) << 40 | 0x300000000ULL)
+#define NODE_WORD 0x10060f00ULL
+#define TIO_NODE_ID 0x90060e80ULL
+#define TIO_REVISION 2ULL
 
 static char *tmp_dir;
 static char *stub_bios;
@@ -480,6 +485,76 @@ static void test_reset_order(void)
     g_ptr_array_free(w.enter, TRUE);
 }
 
+static QTestState *altix450_start(unsigned nodes)
+{
+    return qtest_initf("-machine altix450,nodes=%u -smp %u -m %uG -bios %s",
+                       nodes, 2 * nodes, 2 * nodes, stub_bios);
+}
+
+/*
+ * A vector write from node 0 to the blade in @slot. Its NI0 is on the left
+ * router's port 6 - @slot, which the route's first nibble names.
+ */
+static void vector_write(QTestState *qts, unsigned slot, uint64_t reg,
+                         uint64_t value)
+{
+    qtest_writeq(qts, SHUB2_LOCAL + 0x10067000, value);
+    qtest_writeq(qts, SHUB2_LOCAL + 0x10067100, 6 - slot);
+    qtest_writeq(qts, SHUB2_LOCAL + 0x10067080, 1ULL << 62 | reg | 1);
+    g_assert_cmphex(qtest_readq(qts, SHUB2_LOCAL + 0x10074100) >> 63, ==, 1);
+}
+
+/*
+ * Number the blades as the PROM does: the compute blades 0, 2, 4 and 6 and
+ * the base I/O blade 1. All reset to NASID 0, which then names none of them.
+ */
+static void altix450_set_nasids(QTestState *qts, unsigned nodes)
+{
+    vector_write(qts, 0, TIO_NODE_ID, 1ULL << 32 | TIO_REVISION << 28);
+    for (unsigned i = 1; i < nodes; i++) {
+        vector_write(qts, i + 1, NODE_WORD, 2ULL * i << 32);
+    }
+}
+
+/* Four compute blades in slots 1 to 4 on two routers that are not joined. */
+static void test_altix450_iru(void)
+{
+    QTestState *qts = altix450_start(4);
+    QDict *reply = qtest_qmp(qts, "{'execute': 'query-cpus-fast'}");
+    g_autofree char *tree = NULL;
+
+    g_assert_cmpint(qlist_size(qdict_get_qlist(reply, "return")), ==, 8);
+    qobject_unref(reply);
+    tree = qtest_hmp(qts, "info qom-tree");
+    g_assert_cmpuint(count(tree, "(sgi-nl4-router)"), ==, 2);
+    g_assert_cmpuint(count(tree, "(sgi-sn2-node)"), ==, 4);
+    g_assert_cmpuint(count(tree, "(sgi-tio)"), ==, 1);
+    g_assert_cmpuint(count(tree, "/router-link"), ==, 0);
+    altix450_set_nasids(qts, 4);
+    for (unsigned i = 0; i < 4; i++) {
+        /* The identity word: rack 1, bay 1, partition 0, the blade's slot. */
+        g_assert_cmphex(qtest_readq(qts, GLOBAL_MMR(2 * i) + 0x10038200), ==,
+                        (i + 1ULL) << 35 | 1 << 26 | 1 << 20 | 0x6c);
+    }
+    qtest_quit(qts);
+}
+
+static void test_altix450_refusals(void)
+{
+    g_autofree char *args = g_strdup_printf("-bios %s", stub_bios);
+
+    expect_startup_error("altix450,nodes=5", args, "altix450: nodes=5 is not "
+                         "supported; the altix450-iru topology has 1 to 4 "
+                         "nodes");
+    expect_startup_error("altix450,nodes=0", args, "nodes=0 is not supported");
+    expect_startup_error("altix450,nodes=2", args,
+                         "altix450: 2 nodes take -smp 4, not 8");
+    g_free(args);
+    args = g_strdup_printf("-bios %s -smp 4", stub_bios);
+    expect_startup_error("altix450,nodes=2", args,
+                         "altix450: the machine requires exactly 4 GiB RAM");
+}
+
 static void put_bundle(uint8_t *at, unsigned template, uint64_t a, uint64_t b,
                        uint64_t c)
 {
@@ -589,6 +664,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-altix4700/reset-order", test_reset_order);
     qtest_add_func("/sgi-altix4700/processors-read-different-msr1559-agents",
                    test_processors_read_different_msr1559_agents);
+    qtest_add_func("/sgi-altix450/iru", test_altix450_iru);
+    qtest_add_func("/sgi-altix450/refusals", test_altix450_refusals);
     ret = g_test_run();
     g_unlink(stub_bios);
     g_free(stub_bios);
