@@ -32,6 +32,9 @@ board /mips64/sn1/odyssey/compositor-address-bytes-are-refused
 board /mips64/sn1/odyssey/reset-mid-primitive-does-not-hang
 board /mips64/sn1/odyssey/processor-credit-return
 board /mips64/sn1/odyssey/dma-stats-split-row-and-pixel-paths
+board /mips64/sn1/odyssey/dm5-needs-a-v12
+board /mips64/sn1/odyssey/dm5-option-port-reaches-the-breakout-box
+board /mips64/sn1/odyssey/dm5-read-from-the-box-returns-no-data
 
 board /mips64/sn1/odyssey/reset-clears-flag-level
 fifo /mips64/sn1/odyssey/command-fifo-lowater-interrupt

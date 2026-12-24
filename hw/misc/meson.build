@@ -66,7 +66,8 @@ system_ss.add(when: 'CONFIG_SGI_VBOB', if_true: files('sgi-vbob.c'))
 # The board is the shared VPro engine, which is Rust: CONFIG_SGI_ODYSSEY
 # needs the library.
 system_ss.add(when: 'CONFIG_SGI_ODYSSEY',
-              if_true: [files('sgi-odyssey-publish.c', 'sgi-odyssey.c'),
+              if_true: [files('sgi-odyssey-publish.c', 'sgi-odyssey.c',
+                              'sgi-vpro-dm5.c'),
                         sgi_gpu_dep])
 # The board is the shared MGRAS engine, which is Rust: CONFIG_SGI_MGRAS
 # needs the library.

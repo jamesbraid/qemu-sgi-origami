@@ -1717,6 +1717,99 @@ static void test_i2c_reset_state_poll_terminates(void)
     board_quit(qts);
 }
 
+#define DM5_BOX_PATH BOARD "/dm5-box/vbob"
+#define DM5_ARGS " -global sgi-odyssey.dm5=on"
+
+static char *dm5_box_str(QTestState *qts, const char *property)
+{
+    QDict *resp = qtest_qmp(qts,
+        "{'execute': 'qom-get', 'arguments': {'path': %s, "
+        "'property': %s}}", DM5_BOX_PATH, property);
+    char *value;
+
+    g_assert_true(qdict_haskey(resp, "return"));
+    value = g_strdup(qdict_get_str(resp, "return"));
+    qobject_unref(resp);
+    return value;
+}
+
+static uint64_t dm5_box_uint(QTestState *qts, const char *property)
+{
+    QDict *resp = qtest_qmp(qts,
+        "{'execute': 'qom-get', 'arguments': {'path': %s, "
+        "'property': %s}}", DM5_BOX_PATH, property);
+    uint64_t value;
+
+    g_assert_true(qdict_haskey(resp, "return"));
+    value = qdict_get_int(resp, "return");
+    qobject_unref(resp);
+    return value;
+}
+
+/*
+ * The option port's words to the breakout box address, 0xee, reach the box
+ * as a message and nothing else does: a word for the clock part at 0x26 and
+ * the main port's words never do.
+ */
+static void test_dm5_option_port_reaches_the_breakout_box(void)
+{
+    static const uint8_t message[] = { 0x04, 0x01, 0xa4, 0x01, 0x07 };
+    QTestState *qts = board_start(DM5_ARGS);
+    g_autofree char *last = NULL;
+
+    i2c_push(qts, ODSY_I2C_OPT_SELECTOR, 0x000013ee);
+    for (int i = 0; i < ARRAY_SIZE(message); i++) {
+        i2c_push(qts, ODSY_I2C_OPT_SELECTOR, 0x00001200 | message[i]);
+    }
+    i2c_push(qts, ODSY_I2C_OPT_SELECTOR, 0x00000a00);
+    g_assert_cmpuint(dm5_box_uint(qts, "messages"), ==, 1);
+    g_assert_cmpuint(dm5_box_uint(qts, "malformed"), ==, 0);
+    last = dm5_box_str(qts, "last-message");
+    g_assert_cmpstr(last, ==, "a4 01 01 07");
+
+    /* The clock part's address, then the box's address on the main port. */
+    i2c_push(qts, ODSY_I2C_OPT_SELECTOR, 0x00001326);
+    i2c_push(qts, ODSY_I2C_OPT_SELECTOR, 0x00001204);
+    i2c_push(qts, ODSY_I2C_OPT_SELECTOR, 0x00000a00);
+    i2c_push(qts, ODSY_I2C_MAIN_SELECTOR, 0x000013ee);
+    for (int i = 0; i < ARRAY_SIZE(message); i++) {
+        i2c_push(qts, ODSY_I2C_MAIN_SELECTOR, 0x00001200 | message[i]);
+    }
+    i2c_push(qts, ODSY_I2C_MAIN_SELECTOR, 0x00000a00);
+    g_assert_cmpuint(dm5_box_uint(qts, "messages"), ==, 1);
+
+    board_quit(qts);
+}
+
+/*
+ * A read from 0xef: the box has no reply to give, so the byte clocked in is
+ * zero and the read is counted (the page lists the reply as unspecified).
+ */
+static void test_dm5_read_from_the_box_returns_no_data(void)
+{
+    QTestState *qts = board_start(DM5_ARGS);
+
+    i2c_push(qts, ODSY_I2C_OPT_SELECTOR, 0x000013ef);
+    i2c_push(qts, ODSY_I2C_OPT_SELECTOR, 0x00000e00);
+    g_assert_cmphex(reg_read(qts, ODSY_I2C_OPT_STATUS) & 0xff, ==, 0);
+    g_assert_cmpuint(dm5_box_uint(qts, "reply-reads"), ==, 1);
+    g_assert_cmpuint(dm5_box_uint(qts, "messages"), ==, 0);
+
+    board_quit(qts);
+}
+
+/* A board that is not a V12 cannot carry the option. */
+static void test_dm5_needs_a_v12(void)
+{
+    if (g_test_subprocess()) {
+        qtest_quit(board_launch(DM5_ARGS " -global sgi-odyssey.product=v10"));
+        return;
+    }
+    g_test_trap_subprocess(NULL, 0, 0);
+    g_test_trap_assert_failed();
+    g_test_trap_assert_stderr("*dm5 needs a V12*");
+}
+
 /*
  * Starts with 0xaa or 0xab set status bit 8 on both ports; 0x26 and a data
  * byte of 0xaa without a start still acknowledge.
@@ -4394,6 +4487,11 @@ int main(int argc, char **argv)
              test_i2c_opt_port_ddc_register_read);
     add_case("sn1/odyssey/i2c-reset-state-poll-terminates",
              test_i2c_reset_state_poll_terminates);
+    add_fresh_case("sn1/odyssey/dm5-option-port-reaches-the-breakout-box",
+                   test_dm5_option_port_reaches_the_breakout_box);
+    add_fresh_case("sn1/odyssey/dm5-read-from-the-box-returns-no-data",
+                   test_dm5_read_from_the_box_returns_no_data);
+    add_fresh_case("sn1/odyssey/dm5-needs-a-v12", test_dm5_needs_a_v12);
     add_case("sn1/odyssey/compositor-address-bytes-are-refused",
              test_compositor_address_bytes_are_refused);
     add_case("sn1/odyssey/reset-mid-primitive-does-not-hang",

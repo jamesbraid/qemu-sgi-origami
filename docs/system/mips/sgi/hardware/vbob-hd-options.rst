@@ -8,9 +8,10 @@ TVO and DM5: video breakout box control channel
 
 Used in the Onyx 350 and the Onyx 3000 G-brick pipe, where
 ``display=dg5-2-tvo`` fits the TVO's box control channel (:ref:`sgi-ip53`,
-:ref:`sgi-ip35`); the DM5 is fitted in no machine. The TVO is a daughterboard
-of the DG5-2 display board of an InfiniteReality pipe, which the Onyx 3000
-G-brick holds (:ref:`sgi-ip35`; *established*, :src:`007-4264-002 43`;
+:ref:`sgi-ip35`); a VPro V12 board's ``dm5`` property fits the DM5's
+(:doc:`odyssey`). The TVO is a daughterboard of the DG5-2 display board of an
+InfiniteReality pipe, which the Onyx 3000 G-brick holds (:ref:`sgi-ip35`;
+*established*, :src:`007-4264-002 43`;
 :re:`chips devices/tvo/README.md#1-what-the-tvo-is
 @54384fb55f09; established; spec page`) and which a published Onyx 350
 owner's build lists (:ref:`sgi-ip53`; *observed*, :src:`graphica-onyx350`).
@@ -876,6 +877,15 @@ make; the board answers the four words above and nothing else.
   The option board's record is 030-1511-004 rev C named TVO on a 030-1242-001
   rev K display board (*observed*, above).
 
+``dm5=on`` on a V12 (:doc:`odyssey`) makes the same slave a child of the board,
+``sgi-vpro-dm5``, behind the display option port. The engine hands the port's
+transfers to the box when the address byte is 0xee or 0xef, and the slave takes
+messages and reads as above. The words the board's driver writes to the port
+are the engine's reading of the kernel's use (an *approximation*): a start
+word with the address byte, a send word for each byte, a receive word, and a
+stop that ends the transfer. Reaching the box through the port is the only DM5 access the
+model has; what the VPro side carries beyond those words is *unknown*.
+
 Model limits
 ============
 
@@ -897,14 +907,17 @@ Model limits
   ``0x6000`` and up) are not answered, and the TMDS video output has no
   consumer: the model has no video out for the TVO.
 - No timing is modelled: a byte is taken as it is stored, with no sleeps.
-- A transfer open at a snapshot is not restored; the controller starts the next
-  one afresh.
+- A transfer open at a snapshot is not restored, on the TVO's controller or on
+  the DM5's option port; the next transfer starts afresh.
 - The slave does not tell the HD GVO firmware from the DM5's
-  (:ref:`sgi-vbob-hd-options-one-slave`). The Onyx2 rack's ``ir3`` pipe refuses
-  ``dg5-2-tvo`` with a stated reason, and the other Onyx2 pipes do not offer it:
-  no source places a TVO there.
-- The DM5 has no model: the VPro option port (:ref:`sgi-odyssey-backend`) has no
-  device at ``0x77``, and the VPro side of the bus is *unknown*.
+  (:ref:`sgi-vbob-hd-options-one-slave`). The Onyx2 rack's ``ir3`` pipe
+  refuses ``dg5-2-tvo`` with a stated reason, and the other Onyx2 pipes do not
+  offer it: no source places a TVO there.
+- The DM5's VPro-side encoding is *unknown* and the model has only the
+  framing above: the words that carry a transfer to the box are the engine's
+  reading (an *approximation*), a byte the box refuses sets the port's not
+  acknowledged bit, and a V10 or older board refuses the property. The DM5's
+  own video chips and cable outputs are not modelled.
 - The XT-HDIO is a separate XIO board. The guide that describes it names no
   breakout box, so it is *inferred* not to share this channel.
 
@@ -916,7 +929,12 @@ an ``ir3`` pipe: the option mask, the registers and their reset, the
 controller's reset sequence with its register select and a message to the
 slave byte for byte, an address nothing answers, a malformed message, a reply
 read, the engine's data format, the refusal on an ``ir2`` pipe and a
-migration. No qtest covers the DM5.
+migration. ``sn1-odyssey-test``
+covers the DM5 on a V12: a message through the option port, a read from
+``0xef``, and the refusal on a V10. It checks the framing only, not what the
+VPro side sends. No qtest covers the engine's handling of requests 11, 13,
+17, 26, 60, 65 and 80 or the identity word: those lines describe the engine's
+reading of the shipped software, not a tested contract.
 
 Open questions
 ==============

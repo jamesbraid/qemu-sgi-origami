@@ -199,6 +199,10 @@ V6 and V8, and a V10 on any other machine, need
 ``x-uncatalogued-graphics=on`` on the machine
 (:ref:`sgi-sn-graphics-pipes`).
 
+``dm5=on`` fits the DM5 option on a V12 and realize refuses it on any other
+``product``. It is a device property only: no machine offers it
+(:doc:`vbob-hd-options`).
+
 ``-global sgi-odyssey.x-gpu=on`` turns on host GPU drawing
 (:ref:`sgi-odyssey-gpu`). The catalogue names it as the family's
 ``gpu-property`` but lists no setting for it, since it is rated *model
@@ -1706,8 +1710,9 @@ Model limits
 - Routed interrupt sources send set packets only, one packet a line is kept
   for each pump, and a source raised before its routing is complete is lost.
 - The identity record names the Octane board on every machine.
-- No DM5 option is modelled and the option port has no device at address
-  ``0x77`` (:doc:`vbob-hd-options`).
+- The DM5 option (``dm5=on``, V12 only) is the breakout box's slave at
+  address ``0x77`` on the option port, framing only; the VPro side's own
+  words and the DM5's video outputs are not modelled (:doc:`vbob-hd-options`).
 - Stereo and the right-eye bits are folded onto the left eye.
 - Back-end indices outside the ones the back end lists are not decoded.
 - Accesses to an offset or width the map does not list are logged, read zero

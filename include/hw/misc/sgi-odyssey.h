@@ -51,6 +51,8 @@ struct SGIOdysseyState {
     bool gpu_enabled;           /* x-gpu: the engine draws on a host GPU */
     bool posted_fifo;           /* the FIFO pages' stores are posted */
     bool engine_inline;         /* x-engine-inline: no engine threads */
+    bool dm5;                   /* the DM5 option is fitted */
+    struct SGIVproDm5State *dm5_dev;
 
     /* The engine, and the board memory the shell owns and lends it. */
     struct IrisEngine *engine;

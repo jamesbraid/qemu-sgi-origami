@@ -445,6 +445,7 @@ config SGI_ODYSSEY
     select ONEWIRE
     select SGI_DISPLAY
     select SGI_PI_GFX
+    select SGI_VBOB
     select SGI_XIO_BOARD
 
 config SGI_L1_IDENTITY
