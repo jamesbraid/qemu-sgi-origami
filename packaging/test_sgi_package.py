@@ -148,8 +148,9 @@ class Flags(unittest.TestCase):
     def test_every_platform_gets_the_common_list(self):
         for name, _arch in pkg.PLATFORMS:
             flags = pkg.configure_flags(name)
-            self.assertIn('--target-list=mips64-softmmu,mips64el-softmmu,ia64-softmmu',
-                          flags)
+            self.assertIn(
+                '--target-list=mips64-softmmu,mips64el-softmmu,ia64-softmmu,i386-softmmu',
+                flags)
             self.assertIn('--enable-chd', flags)
         self.assertIn('--enable-alsa', pkg.configure_flags('linux'))
         self.assertIn('--enable-vmnet', pkg.configure_flags('macos'))
@@ -160,6 +161,7 @@ class Flags(unittest.TestCase):
         self.assertIn('qemu-system-mips64', pkg.PROGRAMS)
         self.assertIn('qemu-system-mips64el', pkg.PROGRAMS)
         self.assertIn('qemu-system-ia64', pkg.PROGRAMS)
+        self.assertIn('qemu-system-i386', pkg.PROGRAMS)
 
     def test_architecture_flags_apply_to_that_architecture_only(self):
         self.assertIn('--disable-werror',
