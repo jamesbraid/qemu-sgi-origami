@@ -186,8 +186,13 @@ also logs that the 0 is not a known value.
      - RTC clock control: enable bit 0, count field 13:4, source field from
        bit 32
      - Plain. Setting the enable bit starts ``SH2_RTC``; the count field sets
-       its rate. The source field is stored and ignored.
-     - the writes are a *software expectation*; reset 0 is an *approximation*
+       its rate. With source 1, internal, the node counts for itself; any
+       other source makes it a slave, which reads the count of the reachable
+       source-1 SHub 2 of lowest NASID, and its own if there is none.
+     - the writes are a *software expectation*; the field names are
+       *established* (SGI's register file for the chip gives 0 external, 1
+       internal, 2 "SHub2"); what a slave reads and reset 0 are an
+       *approximation*
    * - ``0x101c_0000`` (``SH2_RTC``)
      - Real-time counter
      - Reads the held count, 0 from reset, while the enable bit is clear.
@@ -627,9 +632,19 @@ Network
 -------
 
 The SHub 2 has two NUMAlink ports, a vector engine and a remote region, so it
-crawls and reaches the IRU's routers and the TIO of a base I/O blade. Its
-behaviour with another SHub 2 as a peer has not been run: the ``altix4700``
-machine has one compute node.
+crawls and reaches the IRU's routers and the TIO of a base I/O blade. The
+:ref:`altix450` machine puts up to four on two routers. Each reads and writes the
+others' registers through their global windows, so an interrupt message or a TLB
+purge written there acts on the node it names, and their memory at its cacheable
+address. NASID 0's global window, ``0x3_0000_0000``, lies inside the hole a node
+has from 4 GiB to 32 GiB; the node lets it through, because the PROM moves a node
+off NASID 0 and then stores to the one that keeps it (a *software expectation*).
+Two chips on one NASID answer for neither, as after a reset.
+
+The PROM starts the clocks of a system by setting the other nodes to source 0,
+writing one count to every node and enabling the first node's counter. It then
+expects each to advance and disables the processors of a node that does not (in a
+model run).
 
 Tests
 -----
@@ -653,7 +668,8 @@ every row alike; that named words read 0, store and reset; that error aliases
 read and clear their register; the self-test control; the flash and its write
 enable; and that the device refuses to realize with an address mode
 above 4. ``tests/qtest/sgi-altix4700-test.c`` runs a fill, a copy, a notification
-and a failure on the transfer engines.
+and a failure on the transfer engines, and on four nodes the remote windows,
+the remote memory and the slave clocks.
 
 The local rows are tested against offsets listed from the chips page, not
 read back from the model. Storage and initial-write rows read 0 or refuse a

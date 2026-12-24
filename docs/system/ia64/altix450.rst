@@ -1,0 +1,89 @@
+.. SPDX-License-Identifier: BSD-3-Clause
+
+.. _altix450:
+
+Altix 450
+=========
+
+The Altix 450 is the small SHub 2 Altix: the Altix 4700's blades (:ref:`altix4700`)
+in a 5U individual rack unit (IRU) of five slots. The ``altix450`` machine builds
+one full IRU: a base I/O blade and up to four compute blades. The stock SHub 2
+PROM (SAL 1.54) runs on it from reset to the EFI shell with one, two and four
+compute blades (in model runs). The catalogue has no entry for it.
+
+The machine
+-----------
+
+``-machine altix450,nodes=N`` with N from 1 to 4, 4 by default, takes exactly
+``-smp`` 2N and ``-m`` 2N GiB, two processors and 2 GiB to a compute blade::
+
+  qemu-system-ia64 -M altix450 -m 8G -bios shub2snprom.bin \
+    -display none -serial stdio
+
+Everything else is the ``altix4700`` machine's, whose code builds both: the
+processor, the refusals, the base I/O blade with its SAS controller and optional
+network card, the L1 answers and their ratings. ``-bios`` fills the flash of
+every compute blade.
+
+The enclosure
+-------------
+
+- That the IRU has five blade slots and two built-in NUMAlink 4 routers, and
+  needs at least one base I/O blade, is *established* by the Altix 450 System
+  User's Guide (007-4857-002).
+- The wiring is *established* by the link lists of SGI's scan test, which calls
+  the enclosure ``th55``: a blade's NI0 goes to the left router and its NI1 to the
+  right one, from slot 0 up on connectors F, E, D, C and B of the left router and
+  B, C, D, E and F of the right. No link joins the two routers. The guide's block
+  diagram agrees.
+- That scan test offers the same base I/O blades as on the 4700, in slot 0 only,
+  and the same IP73, IP75 and IP81 compute boards (*established*). The machine's
+  L1 gives board type ``0x200``, as the ``altix4700``'s does.
+- The base I/O blade is in slot 0, and compute blade N in slot N + 1.
+- Rack 1 and bay 1, and one L1 for each chip, are an *approximation*.
+
+Each compute blade's console is its own serial port: ``-serial`` options go to
+the blades in slot order. The PROM's first blade, in slot 1, has the EFI console.
+
+Several SHub 2 nodes
+--------------------
+
+The PROM numbers the compute blades NASID 0, 2, 4 and 6 and the base I/O blade 1.
+It needed three things of the model beyond the one-node 4700: a peer's registers
+and memory over the routers, NASID 0's window from other nodes, and a clock that
+follows the first node's (:ref:`sgi-shub2`). It then prints ``8 CPUs on 5 nodes
+found.`` and lists 8 processors and 8 GiB enabled and none disabled.
+
+It also prints ``clock is bad`` for the base I/O blade, on one node too. No log of
+a real machine that is held shows that line; nothing was seen to depend on it.
+
+Linux
+-----
+
+T2/Linux with kernel 7.3.6 (``7.3.6-t2-epic1``) booted on four compute blades
+from a SAS disk to a login on ``ttySG0`` in 237 s, with the disk and the network
+card fitted as on the :ref:`altix4700` (in one model run). It brought up 8
+processors on 4 memory nodes of 2 GiB, at distance 22 from one another.
+``/proc/sgi_sn/sn_topology`` names each blade, router and link of the enclosure
+as wired above. The processors took interrupts on every node, and
+``/proc/sgi_sn/ptc_statistics`` counted 5694 global TLB purges and no deadlock;
+a purge in the model completes at once, so none can occur.
+
+Tests
+-----
+
+``tests/qtest/sgi-altix4700-test.c`` checks the enclosure's parts, each blade's
+identity word, the remote windows and memory of four nodes, a second node on
+NASID 0, the slave clocks and the refusals. The functional test
+``test_altix450_prom.py`` (thorough, skipped without ``ALTIX4700_PROM``) runs
+the PROM on four compute blades to ``Shell>``. A skipped functional test is not a
+pass.
+
+Not modelled
+------------
+
+- More than one IRU: the routers' connectors G and H lead out of the enclosure
+  and have no cable.
+- Dual-core processors and two-socket blades: a node has two Madisons, as on the
+  :ref:`altix4700`.
+- The enclosure's own L1 controller, and the PCI Express blades.

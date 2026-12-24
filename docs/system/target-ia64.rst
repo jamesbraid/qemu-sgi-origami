@@ -37,6 +37,7 @@ host still see only system memory.
    ia64/altix350
    ia64/altix3000
    ia64/altix4700
+   ia64/altix450
    ia64/shub
    ia64/shub2
    ia64/nl3-router

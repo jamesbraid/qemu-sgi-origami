@@ -24,6 +24,7 @@ GUIDE = 'docs/devel/sgi-manual-pages.rst'
 EXTRA_PAGES = ('docs/system/ia64/altix330.rst',
                'docs/system/ia64/altix350.rst',
                'docs/system/ia64/altix3000.rst',
+               'docs/system/ia64/altix450.rst',
                'docs/system/ia64/altix4700.rst',
                'docs/system/ia64/shub.rst',
                'docs/system/ia64/shub2.rst',
