@@ -259,6 +259,23 @@ static void test_r420(void)
     qtest_writel(qts, PCI_MEMORY(F1_BAR1_PCI), 0x12345678);
     g_assert_cmphex(qtest_readl(qts, PCI_MEMORY(F1_BAR0_PCI)), ==, 0);
     g_assert_cmphex(qtest_readl(qts, PCI_MEMORY(F1_BAR1_PCI)), ==, 0);
+    /* The rest of the header and the PM capability, as a Prism's lspci. */
+    for (unsigned fn = 0; fn < 2; fn++) {
+        uint64_t cfg = CFG(SLOT) + fn * 0x100;
+
+        g_assert_cmphex(qtest_readl(qts, cfg + PCI_SUBSYSTEM_VENDOR_ID), ==,
+                        fn ? 0x4a4c1002 : 0x4a4d1002);
+        g_assert_cmphex(qtest_readl(qts, cfg + 0x4c), ==,
+                        fn ? 0 : 0x4a4d1002);
+        g_assert_cmphex(qtest_readl(qts, cfg + PCI_COMMAND) >> 16, ==, 0x2b0);
+        g_assert_cmphex(qtest_readl(qts, cfg + PCI_CAPABILITY_LIST) & 0xff,
+                        ==, 0x50);
+        g_assert_cmphex(qtest_readl(qts, cfg + 0x50), ==, 0x06020001);
+        g_assert_cmphex(qtest_readl(qts, cfg + 0x54), ==, 0);
+        /* Minimum grant 8; function 0's pin is A and function 1 has none. */
+        g_assert_cmphex(qtest_readl(qts, cfg + PCI_INTERRUPT_LINE) >> 8, ==,
+                        fn ? 0x000800 : 0x000801);
+    }
     /* GB_PIPE_SELECT reads four pipes; the R350 has no such register. */
     enable(qts);
     g_assert_cmphex(reg_read(qts, 0x402c), ==, 0x3fe4);
@@ -280,13 +297,14 @@ static void test_agp(void)
     unsigned cap = cfg_read(qts, PCI_CAPABILITY_LIST) & 0xff;
 
     g_assert_cmphex(cfg_read(qts, PCI_COMMAND) >> 16, &, PCI_STATUS_CAP_LIST);
-    g_assert_cmpuint(cap, !=, 0);
+    g_assert_cmphex(cap, ==, 0x58);
     g_assert_cmphex(cfg_read(qts, cap) & 0xffff, ==, PCI_CAP_ID_AGP);
     /* Version 3.0, then 8x (bit 1) and AGP 3.0 mode (bit 3) in the status. */
     g_assert_cmphex((cfg_read(qts, cap) >> 16) & 0xff, ==, 0x30);
     g_assert_cmphex(cfg_read(qts, cap + PCI_AGP_STATUS), ==, 0xff00021b);
+    /* The 64-bit addressing bit (5) does not stay, as on a Prism's card. */
     cfg_write(qts, cap + PCI_AGP_COMMAND, 0x7d006322);
-    g_assert_cmphex(cfg_read(qts, cap + PCI_AGP_COMMAND), ==, 0x7d006322);
+    g_assert_cmphex(cfg_read(qts, cap + PCI_AGP_COMMAND), ==, 0x7d006302);
     cfg_write(qts, cap + PCI_AGP_STATUS, 0);
     g_assert_cmphex(cfg_read(qts, cap + PCI_AGP_STATUS), ==, 0xff00021b);
     /* A reset clears what the guest set in the command register. */
