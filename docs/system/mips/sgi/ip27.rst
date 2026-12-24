@@ -364,6 +364,10 @@ MiB IP27 bank, since the stock PROM disables one at 180 MHz, so every
 Origin 2000 and Onyx2 topology accepts 55 per-node sizes from 64 to 4096
 MiB.
 
+The directory DIMM slots take the optional premium directory memory, which
+widens a directory entry from 16 to 48 bits (*established*,
+:src:`007-3410-001 p. 15`). The node's ``premium-directory`` property fits it.
+
 Bank 0 stays at 128 MiB (256 MiB with a faster Origin 200 module)
 whenever the other banks can hold the rest: 1664 MiB on an Origin 200 is
 128, 512, 512 and 512 MiB, and 1024 MiB on an IP27 node is 128, 512, 128,

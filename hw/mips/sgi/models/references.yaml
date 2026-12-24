@@ -122,6 +122,15 @@ documents:
     obtain:
       url: http://bitsavers.org/pdf/sgi/indigo/HP-1_Schematic.pdf
       sha256: cc19bd3292171a7a6918def06174bfdaffdbbb75dea1d1c269b2652e7199703a
+  007-3410-001:
+    title: "Origin and Onyx2 Programmer's Reference Manual"
+    publisher: Silicon Graphics
+    kind: manual
+    locator: page
+    rights: published
+    obtain:
+      url: https://techpubs.jurassic.nl/library/manuals/3000/007-3410-001/pdf/007-3410-001.pdf
+      sha256: 317155f6e2e83026862186c6051f4c7dfd9cde2983eab19f8d23d9c8e162ac25
   007-3439-002:
     title: "Origin and Onyx2 Theory of Operations Manual"
     publisher: Silicon Graphics
