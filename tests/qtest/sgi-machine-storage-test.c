@@ -1102,6 +1102,63 @@ static void test_expansion_flash_bound(void)
     g_assert_cmpint(g_unlink(prom), ==, 0);
 }
 
+static bool commands_power(QTestState *qts, unsigned int node)
+{
+    g_autofree char *path = g_strdup_printf("/machine/node%u/l1", node);
+    g_autoptr(QDict) reply = qtest_qmp(qts, "{'execute':'qom-get',"
+        "'arguments':{'path':%s,'property':'power-command-reachable'}}", path);
+
+    return qdict_get_bool(reply, "return");
+}
+
+static uint64_t get_uint(QTestState *qts, const char *path,
+                         const char *property)
+{
+    g_autoptr(QDict) reply = qtest_qmp(qts, "{'execute':'qom-get',"
+        "'arguments':{'path':%s,'property':%s}}", path, property);
+
+    return qdict_get_uint(reply, "return");
+}
+
+/* Each of two expansion modules has a store of its own. */
+static void test_two_expansion_flashes(void)
+{
+    g_autofree char *prom = make_sn1_prom();
+    g_autofree char *first = make_store("expansion0", SN1_FLASH_SIZE, 0);
+    g_autofree char *second = make_store("expansion1", SN1_FLASH_SIZE, 0);
+    g_autofree char *first_node = blockdev("config0", first);
+    g_autofree char *second_node = blockdev("config1", second);
+    QTestState *qts = qtest_initf(
+        "-M origin300" SGI_MODULE(0, "origin300-module", "1")
+        SGI_MODULE(1, "origin300-module", "2")
+        SGI_MODULE(2, "pci-expansion-module", "4")
+        SGI_MODULE(3, "pci-expansion-module", "5")
+        SGI_MODULE(4, "numalink-module", "6")
+        SGI_MODULE(5, "origin300-module", "3")
+        ",expansion0-enclosure-flash=config0"
+        ",expansion1-enclosure-flash=config1 "
+        "-cpu R14000 -smp 6 -bios %s -display none -S "
+        "-blockdev %s -blockdev %s", prom, first_node, second_node);
+
+    assert_attached_to(qts, "config0", "/module2/assembly");
+    assert_attached_to(qts, "config1", "/module3/assembly");
+    /* Their boards' serials and their controllers' addresses differ. */
+    g_assert_cmpint(get_uint(qts, "/machine/module2/l1", "identity-index"), !=,
+                    get_uint(qts, "/machine/module3/l1", "identity-index"));
+    g_assert_cmphex(get_uint(qts, "/machine/module2/board-interface",
+                             "identity"), !=,
+                    get_uint(qts, "/machine/module3/board-interface",
+                             "identity"));
+    /* The first two base modules have one each, and the third has none. */
+    g_assert_true(commands_power(qts, 0));
+    g_assert_true(commands_power(qts, 1));
+    g_assert_false(commands_power(qts, 2));
+    qtest_quit(qts);
+    g_assert_cmpint(g_unlink(first), ==, 0);
+    g_assert_cmpint(g_unlink(second), ==, 0);
+    g_assert_cmpint(g_unlink(prom), ==, 0);
+}
+
 static void test_expansion_flash_refusals(void)
 {
     g_autofree char *prom = make_sn1_prom();
@@ -1183,6 +1240,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-machine-storage/ds1744/bound", test_ds1744_bound);
     qtest_add_func("/sgi-machine-storage/expansion-flash/bound",
                    test_expansion_flash_bound);
+    qtest_add_func("/sgi-machine-storage/expansion-flash/two-modules",
+                   test_two_expansion_flashes);
     qtest_add_func("/sgi-machine-storage/expansion-flash/refusals",
                    test_expansion_flash_refusals);
     ret = g_test_run();

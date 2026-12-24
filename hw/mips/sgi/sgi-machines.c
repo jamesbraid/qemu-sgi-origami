@@ -862,16 +862,14 @@ void sgi_machine_build_free(SGIMachineBuild *build)
 
 /* ---- The stores of every configuration of a machine ---- */
 
-/* @name as it is on the @index'th of its kind of @module. */
+/* @name as it is on the @index'th of several of @module. */
 static char *sgi_store_name(const SGIModuleParsed *module, const char *name,
                             unsigned int index)
 {
     size_t kind = strcspn(name, "0123456789");
 
     if (*name == '@') {
-        return sgi_module_numbered(module) ?
-               g_strdup_printf("%s%u%s", module->root, index, name + 1) :
-               g_strconcat(module->root, name + 1, NULL);
+        return g_strdup_printf("%s%u%s", module->root, index, name + 1);
     }
     return g_strdup_printf("%.*s%u%s", (int)kind, name, index,
                            name + kind + strspn(name + kind, "0123456789"));
@@ -887,6 +885,11 @@ static void sgi_add_module_stores(GPtrArray *names, const SGIMachineEntry *m,
         module->type->nodes ? SGI_COMPOSED_MAX_NODES : SGI_COMPOSED_MAX_BRICKS;
 
     for (const SGIStoreList *s = stores; s; s = s->next) {
+        if (*s->value->name == '@' && !sgi_module_numbered(module)) {
+            /* One alone has no number. */
+            g_ptr_array_add(names, g_strconcat(module->root,
+                                               s->value->name + 1, NULL));
+        }
         for (unsigned int i = 0; i < most; i++) {
             g_ptr_array_add(names, sgi_store_name(module, s->value->name, i));
         }

@@ -429,7 +429,9 @@ static void test_composition_problems(void)
         { "{'machine':'origin300','modules':["
           "{'type':'origin300-module','at':'1'},"
           "{'type':'pci-expansion-module','at':'2'},"
-          "{'type':'pci-expansion-module','at':'3'}]}", "module", "3" },
+          "{'type':'pci-expansion-module','at':'3'}]}", "module", "3",
+          "SGI fits at most as many PCI expansion modules as compute "
+          "modules, and origin300 has 1" },
         { "{'machine':'origin3200','modules':[" C("001c04")
           ",{'type':'cx-brick','at':'001c07'}," I14 "]}", "module",
           "001c07" },

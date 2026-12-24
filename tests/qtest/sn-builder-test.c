@@ -10917,6 +10917,64 @@ static void module_l1_uart_write(void *opaque, uint64_t offset,
                            value);
 }
 
+/* Every base module's L1 finds each expansion, as the PROM needs. */
+static void test_several_expansion_locations(void)
+{
+    g_autofree char *prom = expansion_prom();
+    char *images[4];
+
+    for (unsigned int i = 0; i < G_N_ELEMENTS(images); i++) {
+        images[i] = expansion_storage_image(16 * 1024 * 1024);
+    }
+    for (unsigned int count = 2; count <= 4; count++) {
+        g_autoptr(GString) options = g_string_new("-M origin300");
+        QTestState *qts;
+
+        for (unsigned int i = 0; i < 4 + count; i++) {
+            g_string_append_printf(options, ",modules.%u.type=%s-module,"
+                "modules.%u.at=%u", i, i < 4 ? "origin300" : "pci-expansion",
+                i, i + 1);
+        }
+        g_string_append_printf(options, ",modules.%u.type=numalink-module,"
+            "modules.%u.at=20", 4 + count, 4 + count);
+        for (unsigned int i = 0; i < count; i++) {
+            g_string_append_printf(options,
+                ",expansion%u-enclosure-flash=cfg%u", i, i);
+        }
+        for (unsigned int i = 0; i < count; i++) {
+            g_string_append_printf(options, " -blockdev driver=raw,"
+                "node-name=cfg%u,file.driver=file,file.filename=%s",
+                i, images[i]);
+        }
+        qts = qtest_initf("%s -cpu R14000 -smp 8 -bios %s -nodefaults "
+                          "-display none", options->str, prom);
+        for (unsigned int n = 0; n < 4 * count; n++) {
+            unsigned int base = n / count, location = 0x45 + n % count;
+            ModuleL1Uart uart = { qts, base * 2 };
+            SGIL1TestIO io = { &uart, module_l1_uart_read,
+                               module_l1_uart_write };
+            uint8_t request[8] = { 0x10 }, reply[32];
+            uint8_t expected[16] = { 0x30, 0, 0, 0, 0, 2 };
+
+            g_test_message("expansion %u from base %u", n % count, base);
+            stl_be_p(request + 1, location << 12 | 6);
+            stw_be_p(request + 5, 3);
+            stl_be_p(expected + 7, location);
+            stl_be_p(expected + 12, 0x25);
+            sgi_l1_test_send_io(&io, request, sizeof(request), false);
+            g_assert_cmpuint(sgi_l1_test_receive_io(&io, reply, sizeof(reply)),
+                             ==, sizeof(expected));
+            g_assert_cmpmem(reply, sizeof(expected), expected,
+                            sizeof(expected));
+        }
+        qtest_quit(qts);
+    }
+    for (unsigned int i = 0; i < G_N_ELEMENTS(images); i++) {
+        expansion_storage_unlink(images[i]);
+    }
+    g_unlink(prom);
+}
+
 /* c1's L1 reply to the brick-type request, through c1's own processor. */
 static size_t module_l1_brick_type(const char *fault, uint8_t *reply,
                                    size_t capacity, char **serial)
@@ -16978,6 +17036,8 @@ int main(int argc, char **argv)
             GUINT_TO_POINTER(1), test_expansion_composed_lifecycle);
         qtest_add_func("sn/builder/expansion/controller-locations",
                        test_expansion_controller_locations);
+        qtest_add_func("sn/builder/expansion/several-locations",
+                       test_several_expansion_locations);
         qtest_add_func("sn/builder/routed/synthetic-diagnostics",
                        test_routed_synthetic_diagnostics);
         qtest_add_data_func(

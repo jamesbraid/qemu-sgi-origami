@@ -301,9 +301,9 @@ each a module's location and a port of it, and replaces the standard ones::
      - ``1`` to ``8``
 
 ``check-sgi-machine`` takes the same lists and names the module, port or
-cable that is wrong. C-bricks and Cx-bricks in one machine, a second Origin
-300 expansion module or NUMAlink module, and a third Altix 350 router are not
-modelled, and it says so.
+cable that is wrong. C-bricks and Cx-bricks in one machine, a second
+NUMAlink module and a third Altix 350 router are not modelled, and it says
+so.
 
 An Origin 2000 or Onyx2 rack takes up to eight modules
 (:ref:`sgi-sn-family-origin2000-xpress`). With more than one, a slot's name
