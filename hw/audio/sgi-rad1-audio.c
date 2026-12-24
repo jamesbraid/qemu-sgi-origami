@@ -34,6 +34,7 @@
 
 #include "qemu/osdep.h"
 #include "qemu/bswap.h"
+#include "qemu/cutils.h"
 #include "qemu/host-utils.h"
 #include "qemu/log.h"
 #include "qemu/error-report.h"
@@ -1031,6 +1032,41 @@ static void sgi_rad1_audio_out_lead(SGIRad1AudioChannel *c)
 }
 
 /*
+ * Trace the non-silent frames read that match the ring as it was one lap ago:
+ * the guest has not rewritten them, so the sound is a lap old.
+ */
+static void sgi_rad1_audio_trace_stale(SGIRad1AudioChannel *c,
+                                       const uint8_t *ring, size_t frames)
+{
+    unsigned int fb = sgi_rad1_audio_frame_bytes(c);
+    uint8_t *seen;
+    uint32_t same = 0;
+    size_t i;
+
+    if (!trace_event_get_state_backends(TRACE_SGI_RAD1_AUDIO_RING_STALE)) {
+        return;
+    }
+    if (c->seen_len != c->len) {
+        g_free(c->seen);
+        c->seen = g_malloc0(c->len);
+        c->seen_len = c->len;
+    }
+    seen = c->seen + c->offset;
+    for (i = 0; i < frames; i++) {
+        if (!memcmp(seen + i * fb, ring + i * fb, fb) &&
+            !buffer_is_zero(ring + i * fb, fb)) {
+            same++;
+        }
+    }
+    memcpy(seen, ring, frames * fb);
+    if (same) {
+        trace_sgi_rad1_audio_ring_stale(sgi_rad1_audio_chan_index(c),
+                                        c->offset, frames, same,
+                                        qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+    }
+}
+
+/*
  * One step of an output: read the ring frames at the pointer and push them to
  * the voice as stereo 16-bit frames
  * (sgi-rad1-audio-pcm.h). The read happens whatever the backend accepts, so
@@ -1048,6 +1084,7 @@ static bool sgi_rad1_audio_out_chunk(SGIRad1AudioChannel *c, uint8_t *ring,
                      frames * sgi_rad1_audio_frame_bytes(c)) != MEMTX_OK) {
         return false;
     }
+    sgi_rad1_audio_trace_stale(c, ring, frames);
     if (be && c->out_voice) {
         sgi_rad1_audio_frames_to_pcm(ring, pcm, frames,
                                      sgi_rad1_audio_chan_info(c)->
@@ -1312,6 +1349,9 @@ static void sgi_rad1_audio_chan_start(SGIRad1AudioChannel *c)
     c->len = len;
     c->offset = 0;
     c->frames = 0;
+    g_free(c->seen);
+    c->seen = NULL;
+    c->seen_len = 0;
     sgi_rad1_audio_in_flush(c);
     c->start_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     c->running = true;
@@ -2604,6 +2644,8 @@ static void sgi_rad1_audio_exit(PCIDevice *dev)
             timer_free(c->timer);
             c->timer = NULL;
         }
+        g_free(c->seen);
+        c->seen = NULL;
         if (be && c->out_voice) {
             audio_be_close_out(be, c->out_voice);
             c->out_voice = NULL;

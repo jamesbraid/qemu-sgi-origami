@@ -1108,6 +1108,76 @@ static void test_audio_out_trace(void)
     g_unlink(log);
 }
 
+/* Sum the frames sgi_rad1_audio_ring_stale reports in a log. */
+static uint64_t ring_stale_frames(const char *log)
+{
+    g_autofree char *text = NULL;
+    g_auto(GStrv) lines = NULL;
+    uint64_t sum = 0;
+
+    g_assert(g_file_get_contents(log, &text, NULL, NULL));
+    lines = g_strsplit(text, "\n", -1);
+    for (unsigned i = 0; lines[i]; i++) {
+        unsigned ch, off, frames, same;
+        const char *at = strstr(lines[i], "sgi_rad1_audio_ring_stale ");
+
+        if (!at) {
+            continue;
+        }
+        g_assert_cmpint(sscanf(at, "sgi_rad1_audio_ring_stale ch %u ring "
+                               "offset 0x%x: %u frames read, %u unchanged",
+                               &ch, &off, &frames, &same), ==, 4);
+        g_assert_cmpuint(same, >, 0);
+        g_assert_cmpuint(same, <=, frames);
+        sum += same;
+    }
+    return sum;
+}
+
+/*
+ * A ring the guest never rewrites reads back stale from the second lap on;
+ * one it rewrites before each read never does. 4 KiB is 512 analog frames.
+ */
+static void test_ring_stale_trace(void)
+{
+    uint8_t buf[4096];
+    uint64_t ring;
+    unsigned i;
+
+    for (unsigned guest_writes = 0; guest_writes < 2; guest_writes++) {
+        g_autofree char *log = NULL, *extra = NULL;
+        int fd = g_file_open_tmp("sgi-rad1-trace-XXXXXX", &log, NULL);
+        uint64_t stale;
+        Rad r;
+
+        g_assert_cmpint(fd, >=, 0);
+        close(fd);
+        extra = g_strdup_printf("-audiodev none,id=a -D %s "
+                                "-trace sgi_rad1_audio_ring_stale", log);
+        r = rad_boot_with("sgi-rad1-audio,audiodev=a", extra);
+        ring = guest_alloc(&alloc, 4096);
+        memset(buf, 0x11, sizeof(buf));
+        qtest_memwrite(r.qts, ring, buf, sizeof(buf));
+        chan_start(&r, &ANALOG_OUT, ring, 4096);
+        for (i = 0; i < 20; i++) {
+            if (guest_writes) {
+                memset(buf, 0x20 + i, sizeof(buf));
+                qtest_memwrite(r.qts, ring, buf, sizeof(buf));
+            }
+            qtest_clock_step(r.qts, MS(5));
+        }
+        rad_quit(&r);
+        stale = ring_stale_frames(log);
+        if (guest_writes) {
+            g_assert_cmpuint(stale, ==, 0);
+        } else {
+            /* 100 ms is 4410 frames at 44.1 kHz: all but the first lap. */
+            g_assert_cmpuint(stale, >=, 4410 - 512 - 128);
+        }
+        g_unlink(log);
+    }
+}
+
 /*
  * A burst larger than the voice's buffer is queued, not dropped: 100 ms in
  * one clock step is 4800 frames against the 1024 a null voice holds. The
@@ -1888,6 +1958,7 @@ int main(int argc, char **argv)
                    test_wav_input_restart);
     qtest_add_func("/sgi-rad1-pci/subcode-positions", test_subcode_positions);
     qtest_add_func("/sgi-rad1-pci/audio-out-trace", test_audio_out_trace);
+    qtest_add_func("/sgi-rad1-pci/ring-stale-trace", test_ring_stale_trace);
     qtest_add_func("/sgi-rad1-pci/audio-out-queue", test_audio_out_queue);
     qtest_add_func("/sgi-rad1-pci/audio-out-stop-drains",
                    test_audio_out_stop_drains);
