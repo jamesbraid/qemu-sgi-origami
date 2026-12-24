@@ -9,8 +9,9 @@ The TIO is the I/O chip of the SGI Prism's graphics module: a node on the
 NUMAlink network with an odd NASID of its own, two NUMAlink ports and room for
 up to three corelet chips behind it. The ``sgi-tio`` device
 (``hw/ia64/sgi-tio.c``) models its identity word, the node number a PROM writes
-into it, the registers a PROM touches, the two network ports, and the windows
-that reach a linked corelet. No machine builds it: the device is tested on the
+into it, its registers, the two network ports, and the windows
+that reach a linked corelet. The ``altix4700`` machine builds one on its base
+I/O blade (:ref:`altix4700`). The device is tested on the
 ``x-tio-test`` fixture, which cables a SHub 1 at NASID 0 to its port 0 and, on
 request, a second SHub to its port 1, a second processor and a TIOCA on
 corelet 2, with memory for nodes 0 and 2. It is not
@@ -68,10 +69,15 @@ or with a value above 15, does not realize.
 Connections
 -----------
 
-The device has eight properties and no MMIO region. ``revision`` is above.
+The device has no MMIO region. ``revision`` is above. ``shub2`` says its hosts
+are SHub 2s, which changes the triggers and the memory form below, with
+``address-mode`` the SHub 2's. ``scratch2-reset`` is the reset value of
+``0x901d_0100``, where the SHub 2 PROM reads the blade's rack and slot
+(*software expectation*).
 ``port0-cable`` and ``port1-cable`` are the two NUMAlink ports, each linking an
 ``sgi-net-cable``. ``corelet-0``, ``corelet-1`` and ``corelet-2`` optionally
-link the sysbus device each small window holds, an ``sgi-tioca`` today; the
+link the sysbus device each small window holds, an ``sgi-tioca`` or an
+``sgi-tiocp`` (:ref:`sgi-tiocp`); the
 model uses its MMIO region 0 as the corelet's 4 GiB widget space, so the
 corelet must be realized first. ``chardev`` is the optional controller word link (see Registers).
 ``dma-memory`` is the machine's shared memory
@@ -275,6 +281,8 @@ no test can tell the storage from hardware).
   ``0xd002_1008``. The extent of the last, 256 entries per table, comes from
   the SHub 2 PROM page; a refusal inside it in a run is the cue to extend it
   with evidence.
+- Every other register SGI's diagnostic register description names
+  (``hw/ia64/sgi-tio-regs.c.inc``). What they do is not modelled.
 - The PROM's two early set-up tables: 88 more words, listed in the device's
   sorted table, ``0x9001_0008`` to ``0xd004_0690``. The two port status words in
   those tables follow the port status row.
@@ -367,8 +375,9 @@ A corelet's DMA and interrupt stores reach the TIO as coretalk addresses: the
 NASID in bits 53:40, a chiplet number in 39:38 and the node offset in 37:0
 (*software expectation* for the form, from Linux's DMA view of a SHub 1 node
 and the chips README's address views; what the chip does is *unknown*). The
-``sgi-tio.coretalk`` region is 2^54 bytes and takes accesses of 1 to 8 bytes
-at any alignment. A machine links it as the corelet's ``dma-memory``.
+``sgi-tio.coretalk`` region is 2^54 bytes and an IOMMU region: it translates an
+address to the memory or the trigger behind it. A machine links it as the
+corelet's ``dma-memory``.
 
 An address whose NASID is not the TIO's own is a memory address. It needs an
 even NASID below 2^11, chiplet 0 and bits 37:36 clear, and goes to the TIO's
@@ -444,11 +453,10 @@ revision are properties and do not migrate.
 Model limits
 ------------
 
-Coretalk memory is a per-access path with no alias, so a large DMA is slow
-(*approximation*, as are the NASID and chiplet limits above). The slot in-use
+The NASID and chiplet limits above are an *approximation*. The slot in-use
 words are storage and act on nothing. The high window, offsets from 8 GiB up, is
 refused, and ``itte`` has no unmap behaviour beyond storage. The TIO's own
-error interrupt and the TIOCA's are not raised. The TIOCP, the TIOCE and the
+error interrupt and the TIOCA's are not raised. The TIOCE and the
 FPGA port have no model. The route words are storage and no routing comes from
 them. The revision-1 and revision-2 bit brackets the PROM writes around
 ``0xb000_8100`` are stored without effect. The packet source is set but
@@ -462,9 +470,7 @@ the triggers of a TIO not yet numbered have no test. The fixture
 attaches no L1 unless a test gives it one, and there is no slot letter and
 no catalogue entry.
 
-A SHub 2 is not found by the trigger lookup, since it is not a subtype of
-``sgi-shub``, so a TIO on a SHub 2 node cannot raise interrupts yet (*unknown*:
-no SHub 2 consumer). Only the start of a memory access is checked against the
+Only the start of a memory access is checked against the
 36-bit offset edge, so an unaligned access starting in the last 7 bytes below
 it runs into the next NASID's range; it needs 64 GiB of RAM at both places
 (*inferred*: from the code, no hardware evidence). A ninth trigger slot would

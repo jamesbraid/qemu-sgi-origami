@@ -16,6 +16,7 @@ config SGI_SHUB2
 config SGI_TIO
     bool
     select SGI_SHUB
+    select SGI_SHUB2
     select SGI_NET_CABLE
 
 config SGI_SN2_NODE

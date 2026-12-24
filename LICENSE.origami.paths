@@ -262,6 +262,7 @@ hw/ia64/sgi-sn2-fabric.c
 hw/ia64/sgi-sn2-nasid-target.c
 hw/ia64/sgi-sn2-node-test.c
 hw/ia64/sgi-sn2-node.c
+hw/ia64/sgi-tio-regs.c.inc
 hw/ia64/sgi-tio.c
 hw/input/psitech-rad4-km.c
 hw/input/sgi-ioc3-kbc.c
