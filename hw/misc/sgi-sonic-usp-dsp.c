@@ -562,7 +562,6 @@ static uint32_t dsp_read(void *opaque, DSP56300Space sp, uint32_t addr)
     SonicUspDsp *d = opaque;
     uint32_t *word;
 
-    addr &= 0xffff;
     if (sp == DSP56300_SPACE_X && addr >= 0xffe0) {
         return periph_read(d, addr);
     }
@@ -583,7 +582,6 @@ static void dsp_write(void *opaque, DSP56300Space sp, uint32_t addr,
     SonicUspDsp *d = opaque;
     uint32_t *word;
 
-    addr &= 0xffff;
     if (sp == DSP56300_SPACE_X && addr >= 0xffe0) {
         periph_write(d, addr, val);
         return;
@@ -659,6 +657,8 @@ void sonic_usp_dsp_init(SonicUspDsp *d, unsigned int index,
     d->pin_opaque = opaque;
     d->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, dsp_timer, d);
     dsp56300_init(&d->core, &dsp_ops, d);
+    /* The DSP56001's address registers are 16 bits; the programs rely on it. */
+    dsp56300_set_address_mask(&d->core, 0xffff);
     dsp56300_set_memory(&d->core, DSP56300_SPACE_P, d->pram, USP_PRAM_WORDS);
     dsp56300_set_memory(&d->core, DSP56300_SPACE_X, d->xram, USP_XYRAM_WORDS);
     dsp56300_set_memory(&d->core, DSP56300_SPACE_Y, d->yram, USP_XYRAM_WORDS);

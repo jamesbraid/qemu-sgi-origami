@@ -860,6 +860,29 @@ static void test_dsp_external_ram(void)
     board_quit(&b);
 }
 
+/*
+ * The address bus is 16 bits: the monitor loads the address word whole into
+ * a 24-bit register, and the bits above 16 must not hide the on-chip RAM.
+ */
+static void test_dsp_address_bus(void)
+{
+    Board b = board_start("", true);
+
+    board_enable(&b);
+    reset_dsps(&b);
+    dsp_load_monitor(&b, 1);
+    settle(&b);
+    mon_write(&b, 1, false, 0x100018, 0x5a5a5a);
+    g_assert_cmphex(mon_read(&b, 1, false, 0x0018), ==, 0x5a5a5a);
+    mon_write(&b, 1, true, 0x500014, 0xa5a5a5);
+    g_assert_cmphex(mon_read(&b, 1, true, 0x400014), ==, 0xa5a5a5);
+    g_assert_cmphex(mon_read(&b, 1, true, 0x0014), ==, 0xa5a5a5);
+    g_assert_cmphex(mon_read(&b, 1, false, 0x0014), ==, 0);
+    g_assert_false(logged(&b, "unmodelled X:0x0018"));
+    g_assert_false(logged(&b, "unmodelled Y:0x0014"));
+    board_quit(&b);
+}
+
 /* X:0xfffd keeps what is written and is logged once per DSP. */
 static void test_dsp_pctl(void)
 {
@@ -1610,6 +1633,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-sonic-usp/dsp/bcr-reset", test_dsp_bcr_reset);
     qtest_add_func("/sgi-sonic-usp/dsp/external-ram", test_dsp_external_ram);
     qtest_add_func("/sgi-sonic-usp/dsp/pctl", test_dsp_pctl);
+    qtest_add_func("/sgi-sonic-usp/dsp/address-bus", test_dsp_address_bus);
     qtest_add_func("/sgi-sonic-usp/dsp/shared-ram", test_dsp_shared_ram);
     qtest_add_func("/sgi-sonic-usp/dsp/dram-size", test_dsp_dram_size);
     qtest_add_func("/sgi-sonic-usp/dsp/dram-access", test_dsp_dram_access);

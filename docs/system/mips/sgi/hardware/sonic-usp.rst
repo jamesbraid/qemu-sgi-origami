@@ -2374,6 +2374,20 @@ not modelled, so the board cannot yet move bulk data to a disk. Every choice the
        also logged as unimplemented once per DSP.
      - *approximation*
      - The clock source and a DSP56002 manual.
+   * - The DSPs' address bus is 16 bits, as the DSP56001's is. The
+       interpreter the model uses keeps 24 bits in an address register,
+       and the programs leave bits above 16 set in them: a Smoke 4.0.3
+       run on the model showed X and Y accesses at ``0x10001a``,
+       ``0x400014`` and ``0x500014`` from the programs at ``P:0x0154``,
+       ``P:0x0170`` and ``P:0x0178`` (the library's request word at
+       ``Y:0x0014`` among them). The model drops the bits above 16 at the
+       bus, so those reach the on-chip RAM, and leaves the register
+       contents alone. That the part has a 16-bit bus is *inferred* from
+       the DSP56001 layout the programs follow; the accesses are
+       *observed* on the model, and the programs were not decoded for
+       them.
+     - *inferred*
+     - A DSP56001 manual and the model run; the programs' own code.
    * - The DSP's memory is on-chip program RAM at ``P:0x0000`` to
        ``0x01ff``, on-chip X and Y RAM at ``0x0000`` to ``0x00ff``, external
        program RAM from ``P:0x4000`` to ``0xffff``, and one 32768-word
