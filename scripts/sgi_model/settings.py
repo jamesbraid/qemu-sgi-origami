@@ -180,6 +180,13 @@ SETTING_DEFINITIONS: list[dict] = [
                 "fits: the power-up depth when unset. A depth the pipe's "
                 "pixel memory cannot hold is refused.",
                 device="sgi-kona", values=["small", "medium"]),
+    _definition("display", "enum", "global", "display", "plain",
+                "The display generator of every InfiniteReality pipe the "
+                "launch fits: the DG5-2, the DG5-8, or the DG5-2 with its "
+                "GVO option board. The pipe's own catalogue value when "
+                "unset. A pipe slot that does not offer the value refuses "
+                "it.", device="sgi-kona",
+                values=["dg5-2", "dg5-8", "dg5-2-gvo"]),
 ]
 
 # The firmware's own names for the switch values; podlib-style lookups OR
@@ -517,6 +524,7 @@ def offering_settings(offering: dict, topology: dict,
            for family in slot.get("families", [])):
         # Off unless a launch asks, so there is no default to mark.
         chosen.append(_entry("pixel-depth"))
+        chosen.append(_entry("display"))
     if any(line.get("setting") == "l1-controller"
            for line in offering["serial-lines"]):
         chosen.append(_entry("l1-controller", default="behavioural"))
