@@ -292,22 +292,41 @@ count of 20 to 400 ticks and otherwise prints "Can't determine CPU speed" and
 takes 75 MHz (*software expectation*, :src:`ip20-prom-4.0.5` addresses
 ``0xbfc2ca70`` and ``0xbfc2b884``). The real board takes about 20 ticks and
 the PROM prints the 50 MHz MasterClock (*software expectation*; reviewed
-notes, chips ``c9614ee1`` ``platforms/ip20/README.md``). The model counts instructions: with the virtual clock on the
-host's time the loop takes 8 to 48 ticks from run to run, and the PROM does
-not get a stable count. With each instruction worth 2^N nanoseconds, measured on the
-stock PROM 4.0.5D, the loop takes 17 ticks at N of 4, 33 at 5 and 66 at 6, and
-the PROM prints 75 MHz with the message, 30 MHz and 16 MHz.
+notes, chips ``c9614ee1`` ``platforms/ip20/README.md``).
+
+The loop is a branch to itself with the counter's decrement in the delay slot.
+On the R4000 a pass takes four pipeline cycles, the branch, the delay slot and
+the two instructions a taken branch kills (*established*,
+:src:`007-2489-001 3.3 and 3.6`), so 513 passes at 100 MHz take 20.5 microseconds, the
+board's 20 ticks. A host core runs a pass in one or two nanoseconds, and the
+loop then took 3 ticks (measured on the model). The PROM keeps
+``ticks * 200 / 1024`` as its delay constant and divides by it, so fewer than
+6 ticks made it 0 and the PROM stopped with "PANIC: Unexpected exception" at
+the ``break`` at ``0xbfc0aaac`` that guards the division
+(*software expectation*). The IRIX 5.3 and 6.2 kernels hold the same test
+(*software expectation*).
+
+The model therefore paces such a loop: a conditional branch to itself
+completes no pass before the virtual clock has reached the cycles the passes
+take (the processor's ``self-loop-cycles`` property, 4 on this board). The
+processor returns to its main loop while it waits, so interrupts are taken, and
+a host stall is made up, so the loop as a whole keeps the board's time. The
+stock PROMs 4.0.5D and 4.0.5G then print 50 MHz, or less where the host
+stalled during the loop (40 MHz in one of ten starts on a loaded host, measured
+on the model). Every other instruction still runs at the host's speed, and the
+slower fetches of code that runs uncached are not modelled (*approximation*).
+
+With ``-icount`` nothing is paced, since every instruction already has a
+time. Measured on PROM 4.0.5D, the loop takes 17 ticks at 2^4 ns an
+instruction, 33 at 2^5 and 66 at 2^6, and the PROM prints 75 MHz with the
+message, 30 MHz and 16 MHz.
 
 The catalogue's default is shift 5 and the only shift it lists
 (*approximation*): it is the one shift inside the PROM's window nearest the
 real count, chosen because the PROM rejects the others below it, not derived
 from the board. The PROM then prints 30 MHz where the board prints 50
 (*approximation*), and the guest's time passes at 32 ns an instruction, which
-no source relates to the board's speed. A launch may run without counting,
-but the stock PROM then stops with "PANIC: Unexpected exception", a break
-exception at ``0xbfc0aaac``, and why it breaks is *unknown*. The R3000
-board's PROM stops at its own break the same way (:ref:`sgi-ip12`). Nothing
-hides the failure on the console.
+no source relates to the board's speed. A launch may run without counting.
 
 The catalogue's default also holds the guest's time to the wall clock: a
 launch that names no counting options passes
@@ -556,9 +575,8 @@ The PROM measures the processor's speed by timing a counted loop against
 INT2's timer. It accepts a count of 20 to 400 timer ticks and tries ten
 times before it reports that it cannot determine the speed
 (*software expectation*, :src:`ip20-prom-4.0.5` addresses ``0xbfc2b884``
-and ``0xbfc2ca70``). When the virtual clock follows the host, the loop takes
-7 to 9 ticks on the model and the PROM reports the failure. With an
-instruction-counted clock at ``-icount shift=5`` it takes 33.
+and ``0xbfc2ca70``). :ref:`sgi-ip20-clock` says how the model keeps the loop at
+the board's speed.
 
 The machine takes the image as ``-bios``. The catalogue's firmware record
 names its size and SHA-256. The image is neither shipped with QEMU nor

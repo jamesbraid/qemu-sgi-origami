@@ -80,7 +80,7 @@ enum { ZERO = 0, T0 = 8, T1 = 9, T2 = 10, T3 = 11, T4 = 12, T5 = 13,
 #define CTC1_FCSR(rt) (0x44c00000u | (rt) << 16 | 31 << 11)
 #define DIV_S(fd, fs, ft) (0x46000003u | (ft) << 16 | (fs) << 11 | (fd) << 6)
 
-static uint32_t program[128];
+static uint32_t program[1024];
 static unsigned int length;
 /* The general exception vector at 0xbfc00180, when a test wants to see one. */
 static uint32_t trap[8];
@@ -282,6 +282,74 @@ static void test_int2_local_lines(void)
     qtest_quit(qts);
     unlink(prom);
     rmdir(dir);
+}
+
+/*
+ * A counted loop takes the R3000A's two cycles a pass, not the host's. With
+ * @page_end its branch ends a page, so the delay slot has its own block.
+ */
+static void timed_loop(bool page_end)
+{
+    g_autofree char *dir = g_dir_make_tmp("sgi-indigo-r3000-XXXXXX", NULL);
+    g_autofree char *prom = NULL;
+    QTestState *qts;
+    uint32_t left;
+    unsigned int top;
+
+    begin();
+    program_banks(0x0700003f, 0x003f003f);
+    constant(T8, HPC1_KSEG1);
+    while (page_end && ENTRY + 4 * (length + 13) < 0xffc) {
+        emit(mips_nop());
+    }
+    emit(mips_addiu(S0, ZERO, 1));          /* time it twice, keep the second */
+    top = length;
+    /* Time outside the loop is not time in its next run. */
+    constant(T4, 100000);
+    emit(mips_nop());
+    emit(mips_branch(MIPS_OPC_BNE, T4, ZERO, -2));
+    emit(mips_addiu(T4, T4, -1));
+    emit(mips_addiu(T5, ZERO, 512));
+    emit(mips_addiu(T1, ZERO, 0xb4));
+    sb(T1, T8, 0x1ff);                      /* counter 2, mode 2 */
+    emit(mips_addiu(T1, ZERO, 10000 & 0xff));
+    sb(T1, T8, 0x1fb);
+    emit(mips_addiu(T1, ZERO, 10000 >> 8));
+    sb(T1, T8, 0x1fb);
+    g_assert_true(!page_end || ENTRY + 4 * length == 0xffc);
+    emit(mips_itype(0x07, T5, 0, 0xffff));  /* bgtz t5, . */
+    emit(mips_addiu(T5, T5, -1));
+    emit(mips_addiu(T1, ZERO, 0x80));
+    sb(T1, T8, 0x1ff);                      /* latch counter 2 */
+    emit(mips_itype(0x24, T8, T2, 0x1fb));  /* lbu */
+    emit(mips_itype(0x24, T8, T3, 0x1fb));
+    emit(mips_branch(MIPS_OPC_BNE, S0, ZERO, top - (length + 1)));
+    emit(mips_addiu(S0, S0, -1));
+    emit(mips_sw(T2, T0, 0x60));
+    emit(mips_sw(T3, T0, 0x64));
+    done();
+    prom = write_prom(dir);
+    qts = run(prom, "", NULL);
+    poll_word(qts, MARKER, 0x600df00d);
+    left = qtest_readl(qts, 0x60) | qtest_readl(qts, 0x64) << 8;
+    /* 512 passes of 60 ns at 33 MHz. */
+    g_assert_cmpuint(10000 - left, >=, 30);
+    qtest_quit(qts);
+    unlink(prom);
+    rmdir(dir);
+}
+
+static void test_timed_loop(void)
+{
+    timed_loop(false);
+}
+
+static void test_timed_loop_page_end(void)
+{
+    /* A host stall can hide a run that is too short, so take five. */
+    for (int i = 0; i < 5; i++) {
+        timed_loop(true);
+    }
 }
 
 /* Counters 0 and 1 of the 8254 are INT3 and INT4. */
@@ -1110,6 +1178,9 @@ int main(int argc, char **argv)
                    test_int2_local_lines);
     qtest_add_func("/sgi-indigo-r3000/int2-counter-lines",
                    test_int2_counter_lines);
+    qtest_add_func("/sgi-indigo-r3000/timed-loop", test_timed_loop);
+    qtest_add_func("/sgi-indigo-r3000/timed-loop-page-end",
+                   test_timed_loop_page_end);
     qtest_add_func("/sgi-indigo-r3000/pic1-interrupt", test_pic1_interrupt);
     qtest_add_func("/sgi-indigo-r3000/hpc1-endian-absent",
                    test_hpc1_endian_absent);

@@ -1019,6 +1019,11 @@ typedef struct CPUArchState {
     bool timer_window_pending;
     uint32_t timer_window_count;
     uint64_t timer_window_start_ticks;
+    /* The paced branch-to-self loop. Not migrated: it starts afresh. */
+    int64_t self_loop_start_ns;     /* 0: none is running */
+    target_ulong self_loop_pc;
+    uint64_t self_loop_passes;      /* granted since the start */
+    uint32_t self_loop_credit;      /* granted and not yet run */
 /*
  * CP0 Register 12
  */
@@ -1647,6 +1652,8 @@ struct ArchCPU {
      * A machine whose guest arms its timer that way selects it.
      */
     bool count_sample_window;
+    /* Cycles a pass of BGTZ, BGEZ or BNE to itself takes; 0: unpaced. */
+    uint32_t self_loop_cycles;
 #ifndef CONFIG_USER_ONLY
     /*
      * What serves the pages that hold staged secondary-cache lines on an

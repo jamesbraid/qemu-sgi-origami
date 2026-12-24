@@ -29,7 +29,7 @@ class IndigoR3000Prom(QemuSystemTest):
         self.vm.set_console()
         self.vm.add_args('-cpu', 'R3000A',
                          '-bios', str(self.ASSET_PROM.fetch()), '-m', '32',
-                         '-icount', 'shift=5,sleep=off', '-rtc', 'clock=vm',
+                         '-rtc', 'clock=vm',
                          *machine_options)
         self.vm.launch()
 

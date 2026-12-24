@@ -825,6 +825,7 @@ static const Property mips_cpu_properties[] = {
                      TYPE_MEMORY_REGION, MemoryRegion *),
     DEFINE_PROP_BOOL("count-sample-window", MIPSCPU,
                      count_sample_window, false),
+    DEFINE_PROP_UINT32("self-loop-cycles", MIPSCPU, self_loop_cycles, 0),
 #endif
 };
 
