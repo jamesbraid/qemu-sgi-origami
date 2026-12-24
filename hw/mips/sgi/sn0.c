@@ -486,13 +486,14 @@ static const MemoryRegionOps sn0_backdoor_absent_ops = {
 };
 
 /*
- * Real storage only as wide as the plainer directory format: the low two
- * bytes of each eight-byte entry, the rest reading zero; plain RAM would
- * answer firmware's width probe "premium format". Writes drop the dead bytes
- * so a read is a plain load.
+ * Real storage only as wide as the directory format: the low two bytes of
+ * each eight-byte entry, or six with premium directory DIMMs fitted. The rest
+ * read zero, which firmware's width probe looks for. Writes drop the dead
+ * bytes so a read is a plain load.
  */
-#define SN0_BACKDOOR_ENTRY_BYTES 8
-#define SN0_BACKDOOR_LIVE_BYTES  2
+#define SN0_BACKDOOR_ENTRY_BYTES   8
+#define SN0_BACKDOOR_LIVE_BYTES    2
+#define SN0_BACKDOOR_PREMIUM_BYTES 6
 
 /*
  * The aliases below fold the window, so an offset the memory core hands a
@@ -511,9 +512,10 @@ static uint8_t *sn0_backdoor_entry(SN0BackdoorState *s, hwaddr addr,
  * The bytes of this access that are stored: the tail of the entry it lies in,
  * which is empty when the access ends before the live bytes.
  */
-static uint64_t sn0_backdoor_live_mask(hwaddr addr, unsigned size)
+static uint64_t sn0_backdoor_live_mask(const SN0BackdoorState *s, hwaddr addr,
+                                       unsigned size)
 {
-    unsigned int dead = SN0_BACKDOOR_ENTRY_BYTES - SN0_BACKDOOR_LIVE_BYTES;
+    unsigned int dead = SN0_BACKDOOR_ENTRY_BYTES - s->live_bytes;
     unsigned int offset = addr & (SN0_BACKDOOR_ENTRY_BYTES - 1);
     unsigned int live = offset >= dead ? size : size - MIN(size, dead - offset);
 
@@ -575,7 +577,7 @@ static void sn0_backdoor_populated_write(void *opaque, hwaddr addr,
 {
     SN0BackdoorState *s = opaque;
     uint8_t *entry = sn0_backdoor_entry(s, addr, size);
-    uint64_t stored = val & sn0_backdoor_live_mask(addr, size);
+    uint64_t stored = val & sn0_backdoor_live_mask(s, addr, size);
 
     s->writes++;
     switch (size) {
@@ -1261,6 +1263,7 @@ static void sn0_node_map_boot_storage(SN0NodeState *node)
         system, hub_base + ecc->offset,
         &node->backdoor_ecc_absent, -1);
     if (node->populated_banks > 0) {
+        node->backdoor_ecc_state.live_bytes = SN0_BACKDOOR_LIVE_BYTES;
         sn0_backdoor_configure(&node->backdoor_ecc_state, node, system,
                                hub_base + ecc->offset,
                                ecc->size / geometry->architectural_banks,
@@ -1276,6 +1279,8 @@ static void sn0_node_map_boot_storage(SN0NodeState *node)
         system, hub_base + directory->offset,
         &node->backdoor_dir_absent, -1);
     if (node->populated_banks > 0) {
+        node->backdoor_dir_state.live_bytes = node->premium_directory ?
+            SN0_BACKDOOR_PREMIUM_BYTES : SN0_BACKDOOR_LIVE_BYTES;
         sn0_backdoor_configure(&node->backdoor_dir_state, node, system,
                                hub_base + directory->offset,
                                directory->size / geometry->architectural_banks,
@@ -1755,6 +1760,8 @@ static const Property sn0_node_properties[] = {
     DEFINE_PROP_UINT64("ram-start", SN0NodeState, ram_start, 0),
     DEFINE_PROP_BOOL("promdata-filter", SN0NodeState, promdata_filter, true),
     DEFINE_PROP_BOOL("promdata-fast", SN0NodeState, promdata_fast, true),
+    DEFINE_PROP_BOOL("premium-directory", SN0NodeState, premium_directory,
+                     false),
     DEFINE_PROP_ARRAY("banks-mb", SN0NodeState, nr_banks_mb, banks_mb,
                       qdev_prop_uint16, uint16_t),
 };

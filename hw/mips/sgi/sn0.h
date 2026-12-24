@@ -146,6 +146,7 @@ typedef struct SN0BackdoorState {
     const char *window;         /* "ecc" or "dir", for tracing */
     /* Read from RAM through the region, written through its callback. */
     MemoryRegion storage;
+    unsigned int live_bytes;    /* stored of each eight-byte entry */
     uint8_t *data;
     uint64_t data_size;
     uint64_t bank_offset[SN0_MAX_MEMORY_BANKS];
@@ -203,6 +204,7 @@ typedef struct SN0NodeState {
     uint64_t ram_start;
     bool promdata_filter;
     bool promdata_fast;
+    bool premium_directory;
     uint32_t nr_banks_mb;
     uint16_t *banks_mb;
 

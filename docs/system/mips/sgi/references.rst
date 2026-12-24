@@ -133,6 +133,11 @@ SGI manuals, service documents and papers, cited by document number.
 ``007-3275-003``
    *O2 Workstation Hardware Reference Guide*. Silicon Graphics. Manual, cited by page. `<https://techpubs.jurassic.nl/library/manuals/3000/007-3275-003/pdf/007-3275-003.pdf>`__ SHA-256 ``65e260baa1657f1278624cc9abbfa96fca4e739f1c4151bb79e31e398e3648bc``. Published; may be quoted.
 
+.. _sgi-ref-007-3410-001:
+
+``007-3410-001``
+   *Origin and Onyx2 Programmer's Reference Manual*. Silicon Graphics. Manual, cited by page. `<https://techpubs.jurassic.nl/library/manuals/3000/007-3410-001/pdf/007-3410-001.pdf>`__ SHA-256 ``317155f6e2e83026862186c6051f4c7dfd9cde2983eab19f8d23d9c8e162ac25``. Published; may be quoted.
+
 .. _sgi-ref-007-3415-003:
 
 ``007-3415-003``
