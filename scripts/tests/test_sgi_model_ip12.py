@@ -51,11 +51,9 @@ class IP12CatalogueTests(unittest.TestCase):
                          "indigo,topology=indigo-ip12")
         self.assertEqual(offering["default-cpu-model"], "R3000A")
         self.assertEqual(offering["launch-recipe"], "ip12")
-        # The PROM's speed test needs counted time, as the R4000 board's.
         self.assertEqual(offering["clock"], {
-            "default-icount-shift": 5, "default-icount-sleep": True,
-            "icount-shifts": [5], "icount-off": True, "default-rtc": "vm",
-            "rtc": ["vm"], "vm-needs-icount": False})
+            "icount-shifts": [], "icount-off": True, "default-rtc": "host",
+            "rtc": ["host", "vm"], "vm-needs-icount": False})
         self.assertEqual(offering["memory-per-node-mib"]["default"], 32)
         self.assertEqual(offering["firmware"], {
             "argument": "-bios", "kind": "ip12-prom", "per-node-flash": False,

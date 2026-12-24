@@ -5938,14 +5938,11 @@
     },
     {
       "clock": {
-        "default-icount-shift": 5,
-        "default-icount-sleep": true,
-        "default-rtc": "vm",
+        "default-rtc": "host",
         "icount-off": true,
-        "icount-shifts": [
-          5
-        ],
+        "icount-shifts": [],
         "rtc": [
+          "host",
           "vm"
         ],
         "vm-needs-icount": false
@@ -6086,14 +6083,11 @@
     },
     {
       "clock": {
-        "default-icount-shift": 5,
-        "default-icount-sleep": true,
-        "default-rtc": "vm",
+        "default-rtc": "host",
         "icount-off": true,
-        "icount-shifts": [
-          5
-        ],
+        "icount-shifts": [],
         "rtc": [
+          "host",
           "vm"
         ],
         "vm-needs-icount": false

@@ -248,10 +248,10 @@ def clock_record(machine_name: str) -> dict:
     Octane keeps the battery clock on the host's time unless asked. Every
     other machine's counted time runs on the virtual clock. The Altix 350
     runs without counting only, so it lists no shift, and so do the
-    Altix 330, 3300, 4700 and the Prism. The Magnum lists none either but
-    boots on either clock. Both Indigos default to shift 5 and real time
-    (docs/system/mips/sgi/ip20.rst, sgi-ip20-clock; ip12.rst, sgi-ip12-clock),
-    and both O2s to real time (ip32.rst, sgi-ip32-clock).
+    Altix 330, 3300, 4700 and the Prism. The Magnum and both Indigos list none
+    either but boot on either clock
+    (docs/system/mips/sgi/ip20.rst, sgi-ip20-clock; ip12.rst, sgi-ip12-clock).
+    Both O2s default to real time (ip32.rst, sgi-ip32-clock).
     The O2 without counting also turns on timer-cpu-time, which its identity
     chip needs on a loaded host."""
     record = _clock_fields(machine_name)
@@ -265,14 +265,9 @@ def _clock_fields(machine_name: str) -> dict:
         return {"icount-shifts": [], "icount-off": True,
                 "default-rtc": "host", "rtc": ["host"],
                 "vm-needs-icount": False}
-    if machine_name == "magnum":
+    if machine_name in ("magnum", "indigo"):
         return {"icount-shifts": [], "icount-off": True,
                 "default-rtc": "host", "rtc": ["host", "vm"],
-                "vm-needs-icount": False}
-    if machine_name == "indigo":
-        return {"default-icount-shift": 5, "default-icount-sleep": True,
-                "icount-shifts": [5], "icount-off": True,
-                "default-rtc": "vm", "rtc": ["vm"],
                 "vm-needs-icount": False}
     if machine_name in ("o2", "o2plus"):
         return {"default-icount-shift": 3, "default-icount-sleep": True,

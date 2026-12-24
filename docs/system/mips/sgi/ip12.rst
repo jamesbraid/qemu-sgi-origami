@@ -295,9 +295,9 @@ start without one, or with an image of any other size than 262144 bytes
 (``-kernel`` is refused). It is read-only memory at ``0x1fc00000``. The
 processor's reset fetch at ``0xbfc00000`` is the PROM's first word, ``j
 0xbfc00200`` (*software expectation*). The PROM's start-up is the sequence on :doc:`hardware/pic1`: it
-programs the PIC1's banks, which makes memory appear. Run on the model with the catalogue's counting (:ref:`sgi-ip12-clock`),
-the PROM sizes memory, passes its first tests and prints on the first serial
-line (the model's own behaviour, not a hardware fact):
+programs the PIC1's banks, which makes memory appear. Run on the model, the PROM
+sizes memory, passes its first tests and prints on the first serial line (the
+model's own behaviour, not a hardware fact):
 
 - It finds an empty NVRAM, prints "NVRAM checksum is incorrect:
   reinitializing the NVRAM." and writes the defaults, among them
@@ -547,16 +547,9 @@ start on a loaded host (measured on the model).
 
 With each instruction worth 32 ns, ``-icount shift=5``, the
 model's constant is 6 (read from ``0x3809d4`` after the test) and the PROM
-goes on to its menu. The catalogue therefore gives this board the R4000
-board's default, shift 5 and the only shift it lists, with the guest held to
-the wall clock: a launch that names no counting options passes
-``-icount shift=5,align=on,sleep=on``, as the R4000 board does and for the
-same reason: the PROM's test needs counted time and the pace keeps the guest on
-the wall clock (*approximation*; nothing was measured on this board). The
-instruction cost is no figure the board gives: the PROM reports 30 MHz where
-the inventory in :src:`usenet-376577a2` reports 33, and the model's constant of
-6 is probably far below a real board's, so the PROM's delays are shorter on the
-model (*inferred*).
+goes on to its menu, where it prints 30 MHz; the inventory in
+:src:`usenet-376577a2` reports 33. The catalogue runs this board without
+counting, as it does the R4000 board, and lists no shift.
 
 .. _sgi-ip12-gio:
 
@@ -786,8 +779,6 @@ Model limits
 - INT2's INTR0 output and its FPINT input are not modelled, and the PAL that
   joins INTR0 with the R3010's FPINT is a plain connection from the
   processor model's FPU line to INT0 (:ref:`sgi-ip12-fpint`).
-- A launch without instruction counting stops the PROM at a division by zero
-  (:ref:`sgi-ip12-clock`).
 
 .. _sgi-ip12-tests:
 
