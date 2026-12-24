@@ -5,7 +5,7 @@
 //! nodes, and feeds the tile pool. Reads return what the processor last published.
 
 use std::fs::File;
-use std::sync::atomic::{fence, AtomicBool, AtomicU32, AtomicU64, Ordering::*};
+use std::sync::atomic::{fence, AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering::*};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -33,6 +33,8 @@ const SPIN_MIN_NS: u64 = 50_000;
 const SPIN_MAX_NS: u64 = 1_000_000;
 /// Polls of `settle` before it yields.
 const SPINS: u32 = 2000;
+/// The registers that read the processor's status.
+const STATUS_REGS: [u64; 6] = [EXEC, SCISSOR_MIN, SCISSOR_MAX, CHAIN_NEXT, CHAIN_THIS, TEX_ID];
 
 /// The spin budget after an idle spell of `idle` ns. A guest's turn between two stops is under a
 /// millisecond; sleeping through it costs a futex wake that took 12 us to 3 ms under host load.
@@ -196,6 +198,9 @@ pub struct Front {
     calling: AtomicBool,
     pub outbox: Arc<Outbox>,
     pub stats: Stats,
+    /// The guest's read-only page of the register window, which every read is served from
+    /// (null: none). The writers below keep it equal to what `read` returns.
+    page: AtomicPtr<AtomicU32>,
 }
 
 /// The read-back words: the tables below `EXEC`, then the register file.
@@ -236,6 +241,93 @@ impl Front {
             calling: AtomicBool::new(false),
             outbox,
             stats: Stats::default(),
+            page: AtomicPtr::new(std::ptr::null_mut()),
+        }
+    }
+
+    fn cell(&self, off: u64) -> Option<&AtomicU32> {
+        let p = self.page.load(Acquire);
+        // SAFETY: `set_page`'s page covers the window and outlives the engine.
+        (!p.is_null()).then(|| unsafe { &*p.add((off / 4) as usize) })
+    }
+
+    /// Store what a read of `off` returns in the page. The vCPU and the processor both change
+    /// words, so look again after the store: a stale value stored last would stay.
+    fn put(&self, off: u64) {
+        let Some(c) = self.cell(off) else { return };
+        loop {
+            let v = self.value(off);
+            c.store(v, Release);
+            fence(SeqCst);
+            if self.value(off) == v {
+                break;
+            }
+        }
+    }
+
+    /// `put` for every word from `from` to `to`, with one fence for the lot.
+    fn put_range(&self, from: u64, to: u64) {
+        for off in (from..to).step_by(4) {
+            if let Some(c) = self.cell(off) {
+                c.store(self.value(off), Release);
+            }
+        }
+        fence(SeqCst);
+        for off in (from..to).step_by(4) {
+            if self.cell(off).is_some_and(|c| c.load(Relaxed) != self.value(off)) {
+                self.put(off);
+            }
+        }
+    }
+
+    /// A fault turns the page to ones. A store that raced `fail` is covered here: the fence
+    /// orders it against the flag, so the store or this check comes last.
+    fn page_settled(&self) {
+        fence(SeqCst);
+        if self.faulted.load(SeqCst) {
+            self.page_refresh();
+        }
+    }
+
+    /// The page's cause and enable words follow the interrupt state, whichever of the vCPU and
+    /// the processor changed it last: store, then look again until the state held still.
+    fn put_irq(&self) {
+        let (Some(c), Some(e)) = (self.cell(CAUSE), self.cell(ENABLE)) else {
+            return;
+        };
+        loop {
+            let (cause, enable) = (self.irq.cause(), self.irq.enable());
+            c.store(cause, Release);
+            e.store(enable, Release);
+            fence(SeqCst);
+            if self.irq.cause() == cause && self.irq.enable() == enable {
+                break;
+            }
+        }
+        self.page_settled();
+    }
+
+    /// Serve the guest's register reads from `page` from now on (null: stop). The pipeline must
+    /// be settled: this overwrites the page.
+    pub fn set_page(&self, page: *mut u32) {
+        self.page.store(page.cast(), Release);
+        self.page_refresh();
+    }
+
+    /// Rewrite the whole page from the registers: after a reset, a load or a fault.
+    pub fn page_refresh(&self) {
+        // A fault on the processor can land mid-pass; repeat until it did not.
+        loop {
+            let faulted = self.faulted.load(SeqCst);
+            for off in (0..WINDOW_SIZE).step_by(4) {
+                if let Some(c) = self.cell(off) {
+                    c.store(if faulted { !0 } else { self.value(off) }, Release);
+                }
+            }
+            fence(SeqCst);
+            if self.faulted.load(SeqCst) == faulted {
+                break;
+            }
         }
     }
 
@@ -313,7 +405,8 @@ impl Front {
             // The text before the flag: a reader that sees the flag asks for the text.
             *first = Some(why.to_string());
             drop(first);
-            self.faulted.store(true, Release);
+            self.faulted.store(true, SeqCst);
+            self.page_refresh();
             self.outbox.post(Event::DeviceFault(why.to_string()));
         }
     }
@@ -328,11 +421,21 @@ impl Front {
     /// A guest register write: queued for the processor, or for cause and enable applied here.
     pub fn write(&self, off: u64, val: u32) {
         match off {
-            CAUSE => self.post_moved(self.irq.clear(val)),
-            ENABLE => self.post_moved(self.irq.set_enable(val)),
+            CAUSE => {
+                let m = self.irq.clear(val);
+                self.put_irq();
+                self.post_moved(m);
+            }
+            ENABLE => {
+                let m = self.irq.set_enable(val);
+                self.put_irq();
+                self.post_moved(m);
+            }
             o => {
                 if let Some(i) = word_index(o) {
                     self.words[i].store(val, Relaxed);
+                    self.put(o);
+                    self.page_settled();
                 }
                 if o == EXEC && val & EXEC_START != 0 {
                     prof::guest_started();
@@ -346,6 +449,10 @@ impl Front {
     /// A guest register read: the last published value; it never waits.
     pub fn read(&self, off: u64) -> u32 {
         prof::guest_read();
+        self.value(off)
+    }
+
+    fn value(&self, off: u64) -> u32 {
         match off {
             CAUSE => self.irq.cause(),
             ENABLE => self.irq.enable(),
@@ -448,6 +555,8 @@ impl Front {
 struct Published {
     status: [u32; S_WORDS],
     tables: u64,
+    tlb: Vec<u64>,
+    desc: Vec<u64>,
 }
 
 impl Front {
@@ -457,26 +566,40 @@ impl Front {
     fn publish(&self, e: &mut Engine, last: &mut Published) -> bool {
         if e.table_gen() != last.tables {
             last.tables = e.table_gen();
-            let t = (TLB_BASE / 4) as usize;
-            for (i, v) in e.st.tlb.iter().enumerate() {
-                self.words[t + i * 2].store(*v as u32, Relaxed);
-                self.words[t + i * 2 + 1].store((*v >> 32) as u32, Relaxed);
+            // Only the entries the engine changed: a word the guest wrote that the engine has yet
+            // to apply is not overwritten with the old entry.
+            for (base, now, was) in [
+                (TLB_BASE, &e.st.tlb[..], &mut last.tlb),
+                (DESC_BASE, &e.st.desc[..], &mut last.desc),
+            ] {
+                for (i, v) in now.iter().enumerate() {
+                    if was[i] == *v {
+                        continue;
+                    }
+                    let w = (base / 4) as usize + i * 2;
+                    self.words[w].store(*v as u32, Relaxed);
+                    self.words[w + 1].store((*v >> 32) as u32, Relaxed);
+                    was[i] = *v;
+                    self.put_range(base + i as u64 * 8, base + i as u64 * 8 + 8);
+                }
             }
-            let d = (DESC_BASE / 4) as usize;
-            for (i, v) in e.st.desc.iter().enumerate() {
-                self.words[d + i * 2].store(*v as u32, Relaxed);
-                self.words[d + i * 2 + 1].store((*v >> 32) as u32, Relaxed);
-            }
+            self.page_settled();
         }
         let st = e.published();
         let moved = st != last.status;
         if moved {
             last.status = st;
             self.status.publish(&st);
+            for off in STATUS_REGS {
+                self.put(off);
+            }
+            self.page_settled();
         }
         let set = e.take_raised();
         if set != 0 {
-            self.post_moved(self.irq.raise(set));
+            let m = self.irq.raise(set);
+            self.put_irq();
+            self.post_moved(m);
         }
         moved || set != 0
     }
@@ -567,6 +690,8 @@ impl Front {
         let mut last = Published {
             status: [u32::MAX; S_WORDS],
             tables: u64::MAX,
+            tlb: vec![0; TLB_ENTRIES],
+            desc: vec![0; DESC_ENTRIES],
         };
         let mut moved = false;
         let mut mark = Instant::now();
@@ -681,6 +806,7 @@ impl Pipeline {
         self.front
             .done
             .store(self.front.pushed.load(Acquire), Release);
+        self.front.page_refresh();
     }
 
     /// The engine's state for a save: the caller has settled the pipeline.

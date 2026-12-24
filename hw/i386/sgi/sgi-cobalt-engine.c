@@ -96,6 +96,8 @@ struct SGICobaltEngineState {
     MemoryRegion *pool_tile[COBALT_POOL_TILES];
     uint64_t trapped;
     uint64_t tile_maps;
+    /* Register reads that reached the device: none while the page serves. */
+    uint64_t reg_reads;
 };
 
 /*
@@ -250,6 +252,7 @@ static uint64_t cobalt_regs_read(void *opaque, hwaddr addr, unsigned size)
     SGICobaltEngineState *s = opaque;
     uint64_t val = 0;
 
+    s->reg_reads++;
     if (iris_engine_read(s->engine, addr, 32, &val) != IRIS_ENGINE_OK) {
         cobalt_check_fault(s);
         return UINT32_MAX;
@@ -471,7 +474,7 @@ static char *cobalt_get_settle(Object *obj, Error **errp)
                     idle.state == IRIS_ENGINE_FAULTED ? "faulted" : "busy");
 }
 
-/* Test-only counters: the processor's, the trapped stores and the tile maps. */
+/* Test-only counters: the processor's, trapped accesses and tile maps. */
 static char *cobalt_get_window_stats(Object *obj, Error **errp)
 {
     SGICobaltEngineState *s = SGI_COBALT_ENGINE(obj);
@@ -480,8 +483,10 @@ static char *cobalt_get_window_stats(Object *obj, Error **errp)
     sgi_cobalt_fifo_stats(s->engine, q);
     return g_strdup_printf("bells=%" PRIu64 " taken=%" PRIu64
                            " full-waits=%" PRIu64 " parks=%" PRIu64
-                           " trapped=%" PRIu64 " tile-maps=%" PRIu64,
-                           q[0], q[1], q[2], q[3], s->trapped, s->tile_maps);
+                           " trapped=%" PRIu64 " tile-maps=%" PRIu64
+                           " reg-reads=%" PRIu64,
+                           q[0], q[1], q[2], q[3], s->trapped, s->tile_maps,
+                           s->reg_reads);
 }
 
 static DShmCompose cobalt_display_compose(void *opaque, const uint32_t *plane,
@@ -579,8 +584,14 @@ static void cobalt_instance_init(Object *obj)
     SGICobaltEngineState *s = SGI_COBALT_ENGINE(obj);
     SysBusDevice *sbd = SYS_BUS_DEVICE(obj);
 
-    memory_region_init_io(&s->regs, obj, &cobalt_regs_ops, s,
-                          "sgi-cobalt-engine", SGI_COBALT_ENGINE_WINDOW_SIZE);
+    /*
+     * Reads come from a page of RAM the engine keeps current, so they cost no
+     * exit; writes trap. The page is rebuilt from the engine, not migrated.
+     */
+    memory_region_init_rom_device(&s->regs, obj, &cobalt_regs_ops, s,
+                                  "sgi-cobalt-engine",
+                                  SGI_COBALT_ENGINE_WINDOW_SIZE, &error_abort);
+    vmstate_unregister_ram(&s->regs, DEVICE(obj));
     sysbus_init_mmio(sbd, &s->regs);
     cobalt_window_init(s, &s->pool, 0, 0,
                        "sgi-cobalt-engine.pool", &cobalt_window_ops);
@@ -635,10 +646,13 @@ static void cobalt_vm_state(void *opaque, bool running, RunState state)
     qemu_flush_coalesced_mmio_buffer();
     if (running) {
         iris_engine_resume(s->engine);
-        /* A fault that came while paused found no running machine to stop. */
-        if (s->gpu == COBALT_GPU_GPU && s->fault_reported &&
-            iris_engine_fault(s->engine)) {
-            cobalt_stop_machine();
+        /* A fault while paused or kept by a reset found no machine to stop. */
+        if (s->gpu == COBALT_GPU_GPU && iris_engine_fault(s->engine)) {
+            if (s->fault_reported) {
+                cobalt_stop_machine();
+            } else {
+                cobalt_check_fault(s);
+            }
         }
     } else {
         /* No compose is queued behind a stopped machine, or a saved one. */
@@ -749,6 +763,9 @@ static void cobalt_gpu_release(void *opaque)
         }
         iris_engine_free(s->engine);
         s->engine = NULL;
+        /* A missing engine reads all ones, as a stopped one does. */
+        memset(memory_region_get_ram_ptr(&s->regs), 0xff,
+               SGI_COBALT_ENGINE_WINDOW_SIZE);
     }
     if (s->bh) {
         qemu_bh_cancel(s->bh);
@@ -838,6 +855,11 @@ static void cobalt_realize(DeviceState *dev, Error **errp)
         return;
     }
     s->engine_version = iris_engine_state_version(s->engine);
+    /* No page, no exit saving: reads then go through cobalt_regs_read. */
+    if (sgi_cobalt_page(s->engine, memory_region_get_ram_ptr(&s->regs)) !=
+        IRIS_ENGINE_OK) {
+        memory_region_rom_device_set_romd(&s->regs, false);
+    }
     s->vm_state = qemu_add_vm_change_state_handler(cobalt_vm_state, s);
     if (s->gpu_dev) {
         sgi_gpu_add_release(&s->release, cobalt_gpu_release, s);

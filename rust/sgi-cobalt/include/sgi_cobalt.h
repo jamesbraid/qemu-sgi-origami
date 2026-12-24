@@ -97,13 +97,14 @@ IrisEngine *sgi_cobalt_new(const IrisCobaltConfig *cfg,
 int sgi_cobalt_aperture(IrisEngine *h, uint32_t id, uint64_t off,
                         uint8_t *buf, size_t len, int write);
 
-/* The doorbell, the command processor's counters and the pool's tiles; see ffi.rs. */
+/* The doorbell, the register page, the processor's counters, the tiles. */
 int sgi_cobalt_doorbell(IrisEngine *h, uint64_t off);
 int sgi_cobalt_pool_tiles(IrisEngine *h, uint64_t *gen, uint32_t *bytes,
                           uint64_t *bases, size_t n);
 int sgi_cobalt_pool_locate(IrisEngine *h, uint64_t off, uint64_t *addr,
                            uint64_t *run);
 int sgi_cobalt_fifo_stats(IrisEngine *h, uint64_t *out);
+int sgi_cobalt_page(IrisEngine *h, uint32_t *page);
 
 /*
  * The process-wide draw, drain and aperture counters: the first n words go

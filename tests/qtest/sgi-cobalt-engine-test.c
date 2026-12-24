@@ -1775,6 +1775,35 @@ static uint8_t px(QTestState *qts, unsigned x, unsigned y)
 }
 
 /*
+ * A register read comes from the page, whatever its width, and never reaches
+ * the device; a write still does, and shows in the next read at once.
+ */
+static void register_page(void)
+{
+    QTestState *qts = start("");
+    uint32_t p[32];
+    size_t n = fill8(p, 1, 0, 0, 2, 2);
+
+    buffers(qts);
+    node(qts, 0, p, n, LINK_INTERRUPT);
+    go(qts, 0);
+    g_assert_cmphex(rd(qts, CAUSE), ==, CAUSE_PACKET);
+    g_assert_cmphex(qtest_readb(qts, ENGINE + CAUSE + 3), ==, 0x40);
+    g_assert_cmphex(qtest_readw(qts, ENGINE + CAUSE + 2), ==, 0x4000);
+    g_assert_cmphex(qtest_readq(qts, ENGINE + ENABLE) & 0xffffffff, ==,
+                    CAUSE_PACKET | CAUSE_IDLE);
+    qtest_writel(qts, ENGINE + 0x18100, 0xcafe);
+    g_assert_cmphex(rd(qts, 0x18100), ==, 0xcafe);
+    qtest_writel(qts, ENGINE + CAUSE, 0);
+    g_assert_cmphex(rd(qts, CAUSE), ==, 0);
+    g_assert_cmpuint(ram_stat(qts, "reg-reads"), ==, 0);
+    qtest_system_reset(qts);
+    g_assert_cmphex(rd(qts, 0x18100), ==, 0);
+    g_assert_cmphex(rd(qts, EXEC), ==, 0xfffff000);
+    qtest_quit(qts);
+}
+
+/*
  * Rung tail first, a node keeps its bit; the head's doorbell consumes all
  * three in order.
  */
@@ -1966,32 +1995,32 @@ static void ram_tiles(void)
     g_autofree char *tile = NULL;
 
     buffers(qts);
-    rd(qts, CAUSE);
+    settle(qts);
     tile = ram_tile(qts);
     g_assert_cmpstr(tile, ==, TILE_1M);
     g_assert_cmpuint(ram_stat(qts, "tile-maps"), ==, 1);
     /* The entry goes: the window is a bus access again. */
     wr(qts, TLB(0), 0);
-    rd(qts, CAUSE);
+    settle(qts);
     g_free(tile);
     tile = ram_tile(qts);
     g_assert_cmpstr(tile, ==, "");
     /* The same frame back: the tile is RAM again. */
     wr(qts, TLB(0), POOL >> 12);
-    rd(qts, CAUSE);
+    settle(qts);
     g_free(tile);
     tile = ram_tile(qts);
     g_assert_cmpstr(tile, ==, TILE_1M);
     g_assert_cmpuint(ram_stat(qts, "tile-maps"), ==, 2);
     /* Another frame. */
     wr(qts, TLB(0), (POOL + 0x100000) >> 12);
-    rd(qts, CAUSE);
+    settle(qts);
     g_free(tile);
     tile = ram_tile(qts);
     g_assert_nonnull(strstr(tile, "@system 0000000001100000-00000000011fffff"));
     /* Another tile size: 256 KB. */
     wr(qts, DESC(0), 0x4e00);
-    rd(qts, CAUSE);
+    settle(qts);
     g_free(tile);
     tile = ram_tile(qts);
     g_assert_nonnull(strstr(tile, "@system 0000000001100000-000000000113ffff"));
@@ -2334,6 +2363,7 @@ int main(int argc, char **argv)
                         gpu_declined_stops_the_machine, run_gpu_back);
     qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/migration",
                         gpu_migration, run_gpu_back);
+    add_ram("register-page", register_page);
     add_ram("tail-first", ram_tail_first);
     add_ram("stopped-engine", ram_stopped_engine);
     add_ram("tiles", ram_tiles);
