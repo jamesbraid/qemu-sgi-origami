@@ -37,8 +37,6 @@
 #define LINK_SYNC 4
 #define APERTURE(id) (0x80000000ULL + ((uint64_t)(id) << 24))
 #define POOL_FLUSH 0xc0000000ULL
-#define POLL_NS 100000
-#define POLL_CAP_NS (32 * POLL_NS)
 
 static char *tmp_dir;
 static char *log_path;
@@ -111,6 +109,19 @@ static void step(QTestState *qts, int64_t ns)
 {
     qtest_clock_step(qts, ns);
     settle(qts);
+}
+
+/* The processor polls a parked link in host time: wait for `pos` to run. */
+static bool wait_run(QTestState *qts, uint32_t pos)
+{
+    for (unsigned i = 0; i < 1000; i++) {
+        if (!(qtest_readl(qts, POOL + (uint64_t)pos * 32) & LINK_OWNED)) {
+            settle(qts);
+            return true;
+        }
+        g_usleep(5000);
+    }
+    return false;
 }
 
 static uint8_t byte_at(QTestState *qts, uint64_t addr)
@@ -525,7 +536,10 @@ static void interrupt_and_chain(void)
     qtest_quit(qts);
 }
 
-/* A start at a node not yet closed waits; a plain store closing it is seen. */
+/*
+ * A start at a node not yet closed waits; a plain store closing it is seen by
+ * the processor, which rings nothing.
+ */
 static void parked_node(void)
 {
     QTestState *qts = start("");
@@ -537,10 +551,7 @@ static void parked_node(void)
     go(qts, 0);
     g_assert_cmphex(rd(qts, CAUSE), ==, 0);
     node(qts, 0, p, n, 0);
-    step(qts, POLL_NS - 1);
-    g_assert_cmphex(qtest_readl(qts, POOL) & LINK_OWNED, ==, 1);
-    step(qts, 1);
-    g_assert_cmphex(qtest_readl(qts, POOL) & LINK_OWNED, ==, 0);
+    g_assert_true(wait_run(qts, 0));
     g_assert_cmphex(rd(qts, CAUSE), ==, 0);
     /* Only a doorbell turns the wait at the next node into the idle stop. */
     wr(qts, DOORBELL, 0x400);
@@ -758,7 +769,7 @@ static void trace_file(void)
     unlink(path);
 }
 
-/* After a long wait a node closed late is still run within the cap. */
+/* After a long wait a node closed late is still run. */
 static void parked_node_after_long_wait(void)
 {
     QTestState *qts = start("");
@@ -769,12 +780,11 @@ static void parked_node_after_long_wait(void)
     go(qts, 0);
     step(qts, 50 * 1000 * 1000);
     node(qts, 0, p, n, 0);
-    step(qts, POLL_CAP_NS);
-    g_assert_cmphex(qtest_readl(qts, POOL) & LINK_OWNED, ==, 0);
+    g_assert_true(wait_run(qts, 0));
     qtest_quit(qts);
 }
 
-/* A timed look at the engine's own window is a bad node. */
+/* A look at the engine's own window is a bad node. */
 static void parked_look_at_own_window(void)
 {
     QTestState *qts = start("");
@@ -782,7 +792,9 @@ static void parked_look_at_own_window(void)
     buffers(qts);
     go(qts, 0);
     wr(qts, TLB(0), ENGINE >> 12);
-    step(qts, POLL_NS * 3);
+    for (unsigned i = 0; i < 1000 && !log_has("left the packet pool"); i++) {
+        g_usleep(5000);
+    }
     g_assert_true(log_has("left the packet pool"));
     g_assert_true(log_lacks("while another was running"));
     qtest_quit(qts);
@@ -869,8 +881,7 @@ static void migration_parked(void)
     sgi_migrate_resume(to);
 
     node(to, 0, p, n, LINK_INTERRUPT);
-    step(to, POLL_NS);
-    g_assert_cmphex(qtest_readl(to, POOL) & LINK_OWNED, ==, 0);
+    g_assert_true(wait_run(to, 0));
     g_assert_cmphex(rd(to, CAUSE), ==, CAUSE_PACKET);
     g_assert_true(qtest_get_irq(to, LINE));
     qtest_quit(from);
@@ -1835,10 +1846,27 @@ static void ram_tail_first(void)
     g_assert_cmphex(px(qts, 0, 0), ==, 0);
     bell(qts, 0, 128, p[0], n[0], 0);
     settle(qts);
-    g_assert_cmpuint(ram_stat(qts, "taken"), >=, 1);
+    g_assert_cmpuint(ram_stat(qts, "trapped"), ==, 0);
     /* Link order: the tail's colour is last. */
     g_assert_cmphex(px(qts, 0, 0), ==, 3);
     g_assert_false(owned(qts, 0) || owned(qts, 128) || owned(qts, 256));
+    qtest_quit(qts);
+}
+
+/* A link store through the flush view reaches no device; polling finds it. */
+static void ram_doorbell_is_a_plain_store(void)
+{
+    QTestState *qts = start("");
+    uint32_t p[32];
+    size_t n = fill8(p, 5, 0, 0, 2, 2);
+
+    buffers(qts);
+    go(qts, 0);
+    bell(qts, 0, 128, p, n, 0);
+    g_assert_true(wait_run(qts, 0));
+    g_assert_cmphex(px(qts, 0, 0), ==, 5);
+    g_assert_cmpuint(ram_stat(qts, "bells"), ==, 0);
+    g_assert_cmpuint(ram_stat(qts, "trapped"), ==, 0);
     qtest_quit(qts);
 }
 
@@ -2198,8 +2226,8 @@ static void ram_rings_from_two_cpus(void)
         g_assert_cmphex(px(qts, 2 * k + 1, 1), ==, k + 1);
     }
     g_assert_cmphex(px(qts, 2 * RING_NODES, 0), ==, RING_NODES);
-    g_assert_cmpuint(ram_stat(qts, "bells"), ==, RING_NODES);
-    g_assert_cmpuint(ram_stat(qts, "trapped"), ==, RING_NODES);
+    g_assert_cmpuint(ram_stat(qts, "bells"), ==, 0);
+    g_assert_cmpuint(ram_stat(qts, "trapped"), ==, 0);
     g_assert_cmpuint(ram_stat(qts, "tile-maps"), ==, 1);
     qtest_quit(qts);
     unlink(path);
@@ -2375,6 +2403,7 @@ int main(int argc, char **argv)
     add_ram("register-page", register_page);
     add_ram("no-coalescing", no_coalescing);
     add_ram("tail-first", ram_tail_first);
+    add_ram("doorbell-is-a-plain-store", ram_doorbell_is_a_plain_store);
     add_ram("stopped-engine", ram_stopped_engine);
     add_ram("tiles", ram_tiles);
     qtest_add_func("/sgi-cobalt-engine/ram-window/trace", ram_trace);

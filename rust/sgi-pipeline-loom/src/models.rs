@@ -6,7 +6,7 @@ use crate::gfifo::GFifo;
 use crate::irq;
 use crate::park::{Bell, Parker};
 use loom::cell::UnsafeCell;
-use loom::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::*};
+use loom::sync::atomic::{fence, AtomicBool, AtomicU32, AtomicU64, Ordering::*};
 use loom::sync::Arc;
 use loom::thread;
 
@@ -786,5 +786,53 @@ fn three_atomics_lose_an_interrupt() {
             cause.load(Acquire) & enable.load(Acquire) != 0,
             "the line is low with a cause set and enabled"
         );
+    });
+}
+
+/// The guest closes a node with a plain store and rings nothing. The processor reads the link
+/// word, then fences with an acquire, on each side of one timed sleep: a poll may find the old
+/// word, and a poll that finds the new one sees the node's body. A loom sleep never times out, so
+/// a second thread plays the cap with one wake.
+#[test]
+fn a_polled_link_brings_its_node_and_a_missed_poll_is_retried() {
+    check(|| {
+        struct Node {
+            body: UnsafeCell<u32>,
+            link: AtomicU32,
+        }
+        // SAFETY: `body` is written before the link's release store, read after an acquire fence.
+        unsafe impl Sync for Node {}
+        unsafe impl Send for Node {}
+        let node = Arc::new(Node {
+            body: UnsafeCell::new(0),
+            link: AtomicU32::new(0),
+        });
+        let parker = Arc::new(Parker::default());
+        let p = {
+            let (node, parker) = (node.clone(), parker.clone());
+            thread::spawn(move || {
+                let mut saw = false;
+                for nap in [true, false] {
+                    if node.link.load(Relaxed) & 1 != 0 {
+                        fence(Acquire);
+                        assert_eq!(node.body.with(|b| unsafe { *b }), 7, "the node's body");
+                        saw = true;
+                        break;
+                    }
+                    if nap {
+                        parker.park_timeout(std::time::Duration::from_millis(1));
+                    }
+                }
+                saw
+            })
+        };
+        let cap = {
+            let parker = parker.clone();
+            thread::spawn(move || parker.wake())
+        };
+        node.body.with_mut(|b| unsafe { *b = 7 });
+        node.link.store(1, Release);
+        cap.join().unwrap();
+        p.join().unwrap();
     });
 }

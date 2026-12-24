@@ -1131,9 +1131,9 @@ fn a_table_load_over_a_pending_page_drains_the_pool_first() {
 struct Page(Box<[AtomicU32]>);
 
 impl Page {
-    fn on(r: &PipeRig) -> Page {
+    fn on(r: &PipeRig, poll: bool) -> Page {
         let page = Page((0..WINDOW_SIZE / 4).map(|_| AtomicU32::new(0)).collect());
-        r.p.front.set_page(page.0.as_ptr() as *mut u32);
+        r.p.front.set_page(page.0.as_ptr() as *mut u32, poll);
         page
     }
 
@@ -1149,10 +1149,21 @@ impl Page {
     }
 }
 
+fn wait_until(f: impl Fn() -> bool) -> bool {
+    let end = Instant::now() + WAIT;
+    while !f() {
+        if Instant::now() > end {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    true
+}
+
 #[test]
 fn the_page_holds_what_a_read_returns_after_each_kind_of_change() {
     let mut r = PipeRig::new();
-    let page = Page::on(&r);
+    let page = Page::on(&r, false);
     page.matches_reads(&r, "at once");
     r.write(TLB_BASE + 24, 0x1234);
     r.write(DESC_BASE + 8, 0x5200);
@@ -1180,7 +1191,7 @@ fn the_page_holds_what_a_read_returns_after_each_kind_of_change() {
 fn the_page_cause_survives_a_clear_racing_a_raise() {
     for _ in 0..30 {
         let mut r = PipeRig::new();
-        let page = Page::on(&r);
+        let page = Page::on(&r, false);
         r.write(ENABLE, CAUSE_PACKET | CAUSE_IDLE);
         let n: Vec<u32> = (0..20).map(|i| r.node(&[H_COLOUR, i], LINK_INTERRUPT)).collect();
         std::thread::scope(|s| {
@@ -1202,7 +1213,7 @@ fn the_page_cause_survives_a_clear_racing_a_raise() {
 #[test]
 fn a_fault_turns_the_page_to_ones_and_a_reset_brings_the_registers_back() {
     let r = PipeRig::new();
-    let page = Page::on(&r);
+    let page = Page::on(&r, false);
     r.write(0x18100, 0xcafe);
     r.settle();
     r.p.front.fail("test");
@@ -1210,4 +1221,37 @@ fn a_fault_turns_the_page_to_ones_and_a_reset_brings_the_registers_back() {
     r.p.reset();
     page.matches_reads(&r, "after the reset");
     assert_eq!((page.word(EXEC), page.word(0x18100)), (0xfffff000, 0));
+}
+
+/// The parked engine is started at a node nobody has closed yet; three nodes follow it.
+fn parked_for_poll(r: &mut PipeRig) -> [u32; 3] {
+    let n = parked_fills(r);
+    assert!(wait_until(|| r.p.front.parked()));
+    n
+}
+
+/// A store that closes the node a parked engine waits at runs it with no doorbell, also from
+/// the timed sleep the processor has settled into.
+#[test]
+fn a_plain_store_that_closes_a_parked_node_is_seen_by_the_processor() {
+    let mut r = PipeRig::new();
+    let _page = Page::on(&r, true);
+    let n = parked_for_poll(&mut r);
+    assert!(wait_until(|| r.p.front.stats.parks.load(Relaxed) > 0), "it never napped");
+    r.bytes(|b| b[POOL as usize + n[0] as usize * 32] |= 1);
+    assert!(wait_until(|| !r.owned(n[0])), "the node was not run");
+    assert_eq!(r.get(1, 1), 1);
+}
+
+/// With no polling a plain store is not seen: the contract's doorbell or timed look is needed.
+#[test]
+fn without_polling_a_plain_store_waits_for_a_doorbell() {
+    let mut r = PipeRig::new();
+    let _page = Page::on(&r, false);
+    let n = parked_for_poll(&mut r);
+    r.bytes(|b| b[POOL as usize + n[0] as usize * 32] |= 1);
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(r.owned(n[0]));
+    r.p.front.doorbell(u64::from(n[0]) * 32);
+    assert!(wait_until(|| !r.owned(n[0])));
 }

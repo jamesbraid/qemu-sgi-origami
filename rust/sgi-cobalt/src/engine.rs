@@ -2,7 +2,7 @@
 //! The window registers, the packet queue and the packet decoder.
 
 use std::collections::{HashSet, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{fence, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use crate::draw;
@@ -1233,6 +1233,19 @@ impl Engine {
         self.watched(mem, true, |e, w| e.poll_watched(w))
     }
 
+    /// Whether a parked engine's node has been closed, or can no longer be read: a read only, so
+    /// the processor can poll it cheaply and let `poll` do the run.
+    pub fn link_ready<M: Memory>(&self, mem: &mut M) -> bool {
+        let mut w = [0u8; 4];
+        let base = unit_offset(self.st.exec_pos) + NODE_LINK_OFFSET;
+        let ready = self.st.parked != 0 && (!self.pool_read(mem, base, &mut w) || w[0] & 1 != 0);
+        if ready {
+            // The pool read is a plain copy: order the node's body after the link word.
+            fence(Ordering::Acquire);
+        }
+        ready
+    }
+
     fn poll_watched<M: Memory>(&mut self, mem: &mut M) -> bool {
         let mut w = [0u8; 4];
         let base = unit_offset(self.st.exec_pos) + NODE_LINK_OFFSET;
@@ -1248,6 +1261,7 @@ impl Engine {
         if w[0] & 1 == 0 {
             return false;
         }
+        fence(Ordering::Acquire);
         if mem.tracing() {
             let line = format!("P {:x}", self.st.exec_pos);
             self.trace(mem, &line);
