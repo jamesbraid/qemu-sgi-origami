@@ -312,7 +312,8 @@ static void test_identity(void)
     /*
      * The P-brick answers P and the PX-brick '#', both named p in the
      * brick list; the IX-brick answers '=' and is named i, with a base I/O
-     * address as an I-brick has.
+     * address as an I-brick has. A machine of many modules numbers its I/O
+     * bricks past 99.
      */
     s = start_one("brick-type=pbrick,named=on,rack=1,bay=12");
     expect_identity(s, 0, LOCAL_GENERAL, packed(1, 12), 'P');
@@ -322,7 +323,8 @@ static void test_identity(void)
     expect_identity(s, 0, LOCAL_GENERAL, packed(1, 13), '#');
     expect_command(s, 0, "config", "0: 001p13\n");
     qtest_quit(s);
-    s = start_one("brick-type=ixbrick,named=on,rack=1,bay=14,mac=" MAC_PROP);
+    s = start_one("brick-type=ixbrick,named=on,rack=1,bay=14,"
+                  "identity-index=172,mac=" MAC_PROP);
     expect_identity(s, 0, LOCAL_GENERAL, packed(1, 14), '=');
     expect_command(s, 0, "config", "0: 001i14\n");
     qtest_quit(s);

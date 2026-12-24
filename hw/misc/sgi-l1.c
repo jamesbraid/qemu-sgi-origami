@@ -7084,10 +7084,6 @@ fuel_mac_done:
         error_setg(errp, "L1 rack or bay must be a concrete destination");
         return;
     }
-    if (s->identity_index > 99) {
-        error_setg(errp, "L1 identity-index must be 0 to 99");
-        return;
-    }
     if (s->node_position > 3) {
         error_setg(errp, "L1 node-position must be 0 to 3");
         return;
@@ -7118,6 +7114,11 @@ fuel_mac_done:
     }
     if (s->bic_startup && strcmp(s->profile->name, "pci-expansion")) {
         error_setg(errp, "L1 BIC startup requires the expansion profile");
+        return;
+    }
+    /* An I/O brick's is its module's index, which passes 99. */
+    if (s->identity_index > 99 && !l1_is_ibrick(s) && !l1_is_vbrick(s)) {
+        error_setg(errp, "L1 identity-index must be 0 to 99");
         return;
     }
     s->product_identity = (s->profile - l1_profiles) + 1;
