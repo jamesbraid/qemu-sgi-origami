@@ -349,6 +349,7 @@ class GraphicsPipeTests(unittest.TestCase):
         self.assertEqual(limits.pop("onyx4-g2"), 2)
         self.assertEqual(limits.pop("indigo-ip20"), 2)
         self.assertEqual(limits.pop("indigo-ip12"), 2)
+        self.assertEqual(limits.pop("prism-power"), 2)
         self.assertEqual(set(limits.values()), {1})
 
     def test_max_pipes_above_the_slots_is_refused(self):

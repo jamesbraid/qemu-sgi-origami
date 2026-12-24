@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: BSD-3-Clause
  *
  * SGI Prism: a test configuration of a base compute module with the IO9 and an
- * XG2N module whose TIO carries one TIOCA on an empty bus.
+ * XG2N module whose two TIOs each carry a TIOCA with a graphics slot.
  */
 
 #include "qemu/osdep.h"
@@ -47,13 +47,14 @@ OBJECT_DECLARE_SIMPLE_TYPE(PrismState, PRISM_MACHINE)
 #define PRISM_BASE_BRICK_TYPE 'O'
 #define PRISM_RACK 1
 #define PRISM_PARTITION 0
-/* The TIO's NUMAlink port that joins the XG2N node's NI1. */
-#define PRISM_TIO_PORT 0
-/* The XG2N's L1 letter: a real Prism's bus numbers fit no other. */
-#define PRISM_XG2N_BRICK_TYPE 'l'
-/* The XG2N L1's link that carries the TIO's controller word link. */
-#define PRISM_TIO_L1_LINK 1
-/* The lowest TIO revision the PROM attaches a TIOCA for (approximation). */
+/* The XG2N's L1 letter: a real Prism's graphics brick is named 001b02. */
+#define PRISM_XG2N_BRICK_TYPE 'b'
+#define PRISM_TIOS 2
+/* A real TIO's port 0 joins the other TIO and its port 1 a node. */
+#define PRISM_TIO_PEER_PORT 0
+#define PRISM_TIO_NODE_PORT 1
+/* The XG2N's L1: link 0 is the node's UART, then each TIO's word link. */
+#define PRISM_TIO_L1_LINK(tio) ((tio) + 1)
 #define PRISM_TIO_REVISION 2
 
 enum { MODULE_BASE, MODULE_XG2N };
@@ -73,7 +74,7 @@ struct PrismState {
     /* What the machine properties ask for, and the machine they give. */
     SGISelection selection;
     SGIMachineBuild *build;
-    /* The XG2N's R350 pipe: the catalogue's one slot, fitted by default. */
+    /* The XG2N's pipes: the catalogue's slot of each TIOCA. */
     SGIGraphicsPipes pipes;
     Notifier machine_done;
 };
@@ -101,10 +102,12 @@ static DeviceState *prism_add_l1(PrismState *s, unsigned module,
     qdev_prop_set_uint32(l1, "bay", module + 1);
     qdev_prop_set_uint32(l1, "partition", PRISM_PARTITION);
     if (module == MODULE_XG2N) {
-        /* Link 0 is the node's UART, link 1 the TIO's: no CPU or DIMM. */
-        qdev_prop_set_uint32(l1, "links", PRISM_TIO_L1_LINK + 1);
+        /* The TIOs' links have no CPU or DIMM. */
+        qdev_prop_set_uint32(l1, "links", PRISM_TIO_L1_LINK(PRISM_TIOS));
         qdev_prop_set_uint32(l1, "link1-cpus", 0);
         qdev_prop_set_bit(l1, "link1-dimms", false);
+        qdev_prop_set_uint32(l1, "link2-cpus", 0);
+        qdev_prop_set_bit(l1, "link2-dimms", false);
     }
     qdev_realize_and_unref(l1, NULL, &error_fatal);
     /* An L1 is released with its node, after the SHub has been reset. */
@@ -168,31 +171,79 @@ static void prism_add_io9(PrismState *s, SGIPICState *pic)
 }
 
 /*
- * The XG2N's TIO on NI1's cable and its TIOCA on corelet 2, realized first:
- * it takes the TIO's coretalk space as its DMA target.
+ * TIO @index with its cables, and its TIOCA on corelet 2, realized first: it
+ * takes the TIO's coretalk space as its DMA target.
  */
-static void prism_add_tio(PrismState *s, DeviceState *tio_cable,
-                          DeviceState *tio, DeviceState *xg2n_l1)
+static void prism_add_tio(PrismState *s, unsigned index, DeviceState *tio,
+                          DeviceState *peer_cable, DeviceState *node_cable,
+                          DeviceState *xg2n_l1)
 {
     MemoryRegion *coretalk = MEMORY_REGION(object_resolve_path_component(
         OBJECT(tio), "sgi-tio.coretalk[0]"));
     DeviceState *tioca = qdev_new(TYPE_SGI_TIOCA);
 
-    object_property_add_child(OBJECT(s), "tioca", OBJECT(tioca));
+    object_property_add_child(OBJECT(s), index ? "tioca1" : "tioca",
+                              OBJECT(tioca));
     object_property_set_link(OBJECT(tioca), "dma-memory", OBJECT(coretalk),
                              &error_abort);
+    qdev_prop_set_string(tioca, "bus-name", index ? "tioca1-pci" :
+                                                    "tioca-pci");
     sysbus_realize_and_unref(SYS_BUS_DEVICE(tioca), &error_fatal);
-    object_property_set_link(OBJECT(tio), "port0-cable", OBJECT(tio_cable),
+    object_property_set_link(OBJECT(tio), "port0-cable", OBJECT(peer_cable),
+                             &error_abort);
+    object_property_set_link(OBJECT(tio), "port1-cable", OBJECT(node_cable),
                              &error_abort);
     object_property_set_link(OBJECT(tio), "corelet-2", OBJECT(tioca),
                              &error_abort);
     qdev_prop_set_uint8(tio, "revision", PRISM_TIO_REVISION);
     qdev_prop_set_chr(tio, "chardev",
                       sgi_l1_sn2_link_at(SGI_L1_SN2(xg2n_l1),
-                                         PRISM_TIO_L1_LINK));
+                                         PRISM_TIO_L1_LINK(index)));
     object_property_set_link(OBJECT(tio), "dma-memory",
                              OBJECT(get_system_memory()), &error_abort);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(tio), &error_fatal);
+}
+
+/*
+ * The ring a three-module Prism's topology file shows, less its third module:
+ * base NI0 - TIO 1 - TIO 0 - XG2N NI1, and XG2N NI0 - base NI1.
+ */
+static void prism_add_ring(PrismState *s, DeviceState *const node[],
+                           DeviceState *xg2n_l1)
+{
+    Object *base = OBJECT(sgi_sn2_node_shub(SGI_SN2_NODE(node[MODULE_BASE])));
+    Object *xg2n = OBJECT(sgi_sn2_node_shub(SGI_SN2_NODE(node[MODULE_XG2N])));
+    DeviceState *tio[PRISM_TIOS], *numalink, *peer, *link[PRISM_TIOS];
+
+    for (unsigned i = 0; i < PRISM_TIOS; i++) {
+        tio[i] = qdev_new(TYPE_SGI_TIO);
+        object_property_add_child(OBJECT(s), i ? "tio1" : "tio",
+                                  OBJECT(tio[i]));
+    }
+    numalink = prism_add_cable(s, "numalink0", xg2n, 0, base, 1);
+    peer = prism_add_cable(s, "tio-peer", OBJECT(tio[0]), PRISM_TIO_PEER_PORT,
+                           OBJECT(tio[1]), PRISM_TIO_PEER_PORT);
+    link[0] = prism_add_cable(s, "tio-link", xg2n, 1, OBJECT(tio[0]),
+                              PRISM_TIO_NODE_PORT);
+    link[1] = prism_add_cable(s, "tio1-link", base, 0, OBJECT(tio[1]),
+                              PRISM_TIO_NODE_PORT);
+    object_property_set_link(OBJECT(node[MODULE_BASE]), "ni0-cable",
+                             OBJECT(link[1]), &error_abort);
+    object_property_set_link(OBJECT(node[MODULE_BASE]), "ni1-cable",
+                             OBJECT(numalink), &error_abort);
+    object_property_set_link(OBJECT(node[MODULE_XG2N]), "ni0-cable",
+                             OBJECT(numalink), &error_abort);
+    object_property_set_link(OBJECT(node[MODULE_XG2N]), "ni1-cable",
+                             OBJECT(link[0]), &error_abort);
+    /* Cables first: one not yet realized reads as down until the next reset. */
+    qdev_realize_and_unref(numalink, NULL, &error_fatal);
+    qdev_realize_and_unref(peer, NULL, &error_fatal);
+    for (unsigned i = 0; i < PRISM_TIOS; i++) {
+        qdev_realize_and_unref(link[i], NULL, &error_fatal);
+    }
+    for (unsigned i = 0; i < PRISM_TIOS; i++) {
+        prism_add_tio(s, i, tio[i], peer, link[i], xg2n_l1);
+    }
 }
 
 /* Both stores are the PROM itself, so -bios has nothing to fill. */
@@ -262,7 +313,6 @@ static void prism_init(MachineState *machine)
     MemoryRegion *memory = get_system_memory();
     const char *flash[PRISM_NODES];
     DeviceState *node[PRISM_NODES], *l1[PRISM_NODES];
-    DeviceState *numalink, *tio_cable, *tio;
     SGISN2Fabric *fabric = sgi_sn2_fabric_new(memory);
     /* Both nodes hold two: the page says why the XG2N's are not none. */
     static const unsigned cpus[PRISM_NODES] = { 2, 2 };
@@ -314,27 +364,7 @@ static void prism_init(MachineState *machine)
                                  machine->ram, i * PRISM_NODE_RAM,
                                  PRISM_NODE_RAM);
     }
-    /* Cables first: one not yet realized reads as down until the next reset. */
-    numalink = prism_add_cable(s, "numalink0",
-                               OBJECT(sgi_sn2_node_shub(SGI_SN2_NODE(
-                                   node[MODULE_BASE]))), 0,
-                               OBJECT(sgi_sn2_node_shub(SGI_SN2_NODE(
-                                   node[MODULE_XG2N]))), 0);
-    object_property_set_link(OBJECT(node[MODULE_BASE]), "ni0-cable",
-                             OBJECT(numalink), &error_abort);
-    object_property_set_link(OBJECT(node[MODULE_XG2N]), "ni0-cable",
-                             OBJECT(numalink), &error_abort);
-    qdev_realize_and_unref(numalink, NULL, &error_fatal);
-    tio = qdev_new(TYPE_SGI_TIO);
-    object_property_add_child(OBJECT(machine), "tio", OBJECT(tio));
-    tio_cable = prism_add_cable(s, "tio-link",
-                                OBJECT(sgi_sn2_node_shub(SGI_SN2_NODE(
-                                    node[MODULE_XG2N]))), 1,
-                                OBJECT(tio), PRISM_TIO_PORT);
-    object_property_set_link(OBJECT(node[MODULE_XG2N]), "ni1-cable",
-                             OBJECT(tio_cable), &error_abort);
-    qdev_realize_and_unref(tio_cable, NULL, &error_fatal);
-    prism_add_tio(s, tio_cable, tio, l1[MODULE_XG2N]);
+    prism_add_ring(s, node, l1[MODULE_XG2N]);
 
     for (unsigned i = 0; i < PRISM_NODES; i++) {
         DeviceState *dev = node[i];
@@ -428,7 +458,7 @@ static void prism_class_init(ObjectClass *oc, const void *data)
     mc->no_cdrom = true;
     mc->no_parallel = true;
     mc->no_serial = true;
-    /* The R350 pipe is a -device on the TIOCA's bus, judged by the machine. */
+    /* A pipe is a -device on a TIOCA's bus, judged by the machine. */
     mc->get_hotplug_handler = prism_get_hotplug_handler;
     hc->pre_plug = prism_pre_plug;
     hc->plug = prism_plug;
@@ -437,7 +467,7 @@ static void prism_class_init(ObjectClass *oc, const void *data)
                               NULL, NULL);
     object_class_property_set_description(oc, "l1-type-code",
         "L1 type letters as ASCII codes, one entry a module: entry 1, the "
-        "XG2N's, is 108 ('l', the default), 94 ('^') or 98 ('b'); entry 0 "
+        "XG2N's, is 98 ('b', the default), 108 ('l') or 94 ('^'); entry 0 "
         "stays empty, the base module's L1 keeping 'O'");
     sgi_board_mac_class_add_property(oc, offsetof(PrismState, mac),
         "The IO9 NIC's station address when -nic gives none (default derived "

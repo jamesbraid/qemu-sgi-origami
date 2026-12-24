@@ -1,7 +1,7 @@
 /*
  * SPDX-License-Identifier: BSD-3-Clause
- * Prism tests: the two modules, the L1 letters, the TIO and TIOCA, and the
- * refusals. Test bytes are never executed.
+ * Prism tests: the two modules, the L1 letters, the two TIOs and their TIOCAs,
+ * and the refusals. Test bytes are never executed.
  */
 
 #include "qemu/osdep.h"
@@ -31,13 +31,20 @@
 #define GLOBAL(nasid) (0x800000000ULL + ((uint64_t)(nasid) << NASID_SHIFT))
 #define XG2N_NASID 2
 #define TIO_NASID 1
+#define TIO1_NASID 3
 #define TIO_IDENTITY 0x100000000ULL
 #define TIO_NODE_ID 0x90060e80ULL
 #define TIO_L1_LINK 0x90038000ULL
 #define TIO_REVISION 2
+#define TIO_IDENTITY_WORD (0x4422ULL << 12 | 0x24 << 1 | 1 | \
+                           (uint64_t)TIO_REVISION << 28)
+/* A vector read's reply names the TIO port it came in on. */
+#define ARRIVED_AT_PORT1 (1ULL << 56)
 /* The TIOCA on corelet 2: its type 0 configuration window and I/O windows. */
 #define TIOCA_BASE (((uint64_t)TIO_NASID << NASID_SHIFT) + (2ULL << 28))
+#define TIOCA1_BASE (((uint64_t)TIO1_NASID << NASID_SHIFT) + (2ULL << 28))
 #define PIPE_CFG(fn, reg) (TIOCA_BASE + 0x1010000 + ((fn) << 8) + (reg))
+#define PIPE1_CFG(fn, reg) (TIOCA1_BASE + 0x1010000 + ((fn) << 8) + (reg))
 #define TIOCA_IO 0x3000000ULL
 #define TIOCA_LEGACY 0x8000000ULL
 #define FLASH_OFFSET 0x7ff800000ULL
@@ -130,11 +137,12 @@ static int64_t qom_get_int(QTestState *qts, const char *path,
     return value;
 }
 
-/* A vector request out of node 0's NI0; true when a reply came. */
-static bool vec(QTestState *qts, uint64_t route, uint64_t addr, bool write,
-                uint64_t data, uint64_t *value)
+/* A vector request out of node 0's NI @port; true when a reply came. */
+static bool vec_from(QTestState *qts, unsigned port, uint64_t route,
+                     uint64_t addr, bool write, uint64_t data, uint64_t *value)
 {
-    uint64_t parms = VEC_BUSY | VEC_START | 0x1c8ULL << 35 | addr | write;
+    uint64_t parms = VEC_BUSY | VEC_START | 0x1c8ULL << 35 | addr | port << 1 |
+                     write;
 
     qtest_writeq(qts, SHUB_LOCAL_MMR + VEC_STATUS, 0);
     qtest_writeq(qts, SHUB_LOCAL_MMR + VEC_RDDATA, NO_REPLY);
@@ -152,6 +160,13 @@ static bool vec(QTestState *qts, uint64_t route, uint64_t addr, bool write,
     return true;
 }
 
+/* Out of NI1, whose cable goes to the XG2N node. */
+static bool vec(QTestState *qts, uint64_t route, uint64_t addr, bool write,
+                uint64_t data, uint64_t *value)
+{
+    return vec_from(qts, 1, route, addr, write, data, value);
+}
+
 /* Number the XG2N node, as the PROM does, over its NI0 cable. */
 static void number_xg2n(QTestState *qts)
 {
@@ -159,11 +174,14 @@ static void number_xg2n(QTestState *qts)
                       ID_BASE | (uint64_t)XG2N_NASID << 32, NULL));
 }
 
-/* The route from node 0 to the TIO: NI0, then the XG2N's NI1 (nibble 2). */
+/* The route from node 0 to TIO 0: NI1, then the XG2N's NI1 (nibble 2). */
 #define TIO_ROUTE (ROUTE_END | 2)
 
+/* TIO 1 is at node 0's NI0. Both come out of reset as NASID 1. */
 static void number_tio(QTestState *qts)
 {
+    g_assert_true(vec_from(qts, 0, ROUTE_END, TIO_NODE_ID, true,
+                           (uint64_t)TIO1_NASID << 32, NULL));
     g_assert_true(vec(qts, TIO_ROUTE, TIO_NODE_ID, true,
                       (uint64_t)TIO_REVISION << 28 |
                       (uint64_t)TIO_NASID << 32, NULL));
@@ -244,8 +262,8 @@ static void test_children_and_processors(void)
     g_autoptr(QList) xg2n = qom_list(qts, "/machine/node1");
 
     g_assert_true(has_child(machine, "pic"));
-    /* Node 0 to the XG2N node, and the XG2N node to the TIO: no third. */
-    g_assert_cmpuint(count_cables(machine), ==, 2);
+    /* A ring of the two nodes and the two TIOs. */
+    g_assert_cmpuint(count_cables(machine), ==, 4);
     /* Two processors on each node, and the XG2N's L1 counts its own. */
     g_assert_true(has_child(base, "cpu0"));
     g_assert_true(has_child(base, "cpu1"));
@@ -302,19 +320,28 @@ static void test_tio_on_the_cable(void)
     number_xg2n(qts);
     /* Node 0's NI0 reaches the XG2N node, whose NI1 carries the TIO. */
     g_assert_true(vec(qts, TIO_ROUTE, TIO_IDENTITY, false, 0, &v));
-    g_assert_cmphex(v, ==, 0x4422ULL << 12 | (uint64_t)TIO_REVISION << 28);
+    g_assert_cmphex(v, ==, TIO_IDENTITY_WORD | ARRIVED_AT_PORT1);
+    /* The other way round the ring: TIO 1, then its port 0 to TIO 0's. */
+    g_assert_true(vec_from(qts, 0, ROUTE_END, TIO_IDENTITY, false, 0, &v));
+    g_assert_cmphex(v, ==, TIO_IDENTITY_WORD | ARRIVED_AT_PORT1);
+    g_assert_true(vec_from(qts, 0, ROUTE_END | 1, TIO_IDENTITY, false, 0, &v));
+    g_assert_cmphex(v, ==, TIO_IDENTITY_WORD);
     /* The XG2N node's own route end is its chip word, not a TIO. */
     g_assert_true(vec(qts, ROUTE_END, TIO_IDENTITY, false, 0, &v));
     g_assert_cmphex((v >> 12) & 0xffff, !=, 0x4422);
-    /* Not yet numbered: no NASID reaches it. */
+    /* Not yet numbered: both hold NASID 1, which so reaches neither. */
     g_assert_cmpuint(qtest_readq(qts, GLOBAL(TIO_NASID) + TIO_IDENTITY), !=,
-                     0x4422ULL << 12 | (uint64_t)TIO_REVISION << 28);
+                     TIO_IDENTITY_WORD);
     number_tio(qts);
     g_assert_cmphex(qtest_readq(qts, GLOBAL(TIO_NASID) + TIO_IDENTITY), ==,
-                    0x4422ULL << 12 | (uint64_t)TIO_REVISION << 28);
-    /* The TIOCA on corelet 2 answers its ID word through the numbered TIO. */
+                    TIO_IDENTITY_WORD);
+    g_assert_cmphex(qtest_readq(qts, GLOBAL(TIO1_NASID) + TIO_IDENTITY), ==,
+                    TIO_IDENTITY_WORD);
+    /* Each TIO's TIOCA answers its ID word on corelet 2. */
     g_assert_cmphex(qtest_readq(qts, window + (2ULL << 28)), ==,
-                    0xe020ULL << 12 | 0x24 << 1);
+                    0xe020ULL << 12 | 0x24 << 1 | 1);
+    g_assert_cmphex(qtest_readq(qts, TIOCA1_BASE), ==,
+                    0xe020ULL << 12 | 0x24 << 1 | 1);
     /* The other corelets hold nothing and read an ID word of 0. */
     for (unsigned n = 0; n < 4; n += n == 1 ? 2 : 1) {
         g_assert_cmphex(qtest_readq(qts, window + ((uint64_t)n << 28)), ==, 0);
@@ -436,6 +463,59 @@ static void test_pipe_device_and_refusals(void)
     g_free(flash1);
 }
 
+/* A pipe on each TIO's TIOCA: two cards, two buses, two interrupts. */
+static void test_two_pipes(void)
+{
+    static const uint64_t cfg[] = { PIPE_CFG(0, 0), PIPE1_CFG(0, 0) };
+    static const uint64_t tioca[] = { TIOCA_BASE, TIOCA1_BASE };
+    QTestState *qts;
+
+    if (!qtest_has_device("ati-r300")) {
+        g_test_skip("ati-r300 is not in this build (it needs HAVE_SGI_GPU)");
+        return;
+    }
+    qts = prism_start_pipe('b', "-device ati-r300,bus=tioca-pci,addr=0,"
+                           "product=x3 -device ati-r300,bus=tioca1-pci,addr=0,"
+                           "product=x3", true);
+    number_xg2n(qts);
+    number_tio(qts);
+    for (unsigned i = 0; i < 2; i++) {
+        g_assert_cmphex(qtest_readl(qts, cfg[i]), ==, 0x4a4d1002);
+        g_assert_cmphex(qtest_readl(qts, cfg[i] + 0x100), ==, 0x4a6d1002);
+        qtest_writel(qts, cfg[i] + 0x10, 0x10000000);
+        qtest_writel(qts, cfg[i] + 0x18, 0x100000);
+        qtest_writew(qts, cfg[i] + 4, 6);
+        qtest_writeq(qts, tioca[i] + 0x78, 0);
+        qtest_writeq(qts, tioca[i] + 0x38,
+                     (0x41ULL + i) << 56 | (0x300000 + 8 * i));
+        /* Scratch register 0, in the legacy window: a value a card. */
+        qtest_writel(qts, tioca[i] + TIOCA_LEGACY + 0x100000 + 0x15e0, i + 1);
+    }
+    for (unsigned i = 0; i < 2; i++) {
+        uint64_t reg = tioca[i] + TIOCA_LEGACY + 0x100000;
+
+        g_assert_cmphex(qtest_readl(qts, reg + 0x15e0), ==, i + 1);
+        /* The software interrupt: only this card's vector is stored. */
+        qtest_writel(qts, reg + 0x040, 1 << 25);
+        qtest_writel(qts, reg + 0x044, 1 << 26);
+        qtest_clock_step(qts, 10 * 1000 * 1000);
+        g_assert_cmphex(qtest_readq(qts, 0x3000300000ULL), ==, 0x41ULL << 56);
+        g_assert_cmphex(qtest_readq(qts, 0x3000300008ULL), ==,
+                        i ? 0x42ULL << 56 : 0);
+    }
+    assert_running(qts);
+    qtest_quit(qts);
+
+    /* The second alone, which leaves the first slot empty. */
+    qts = prism_start_pipe('b', "-device ati-r300,bus=tioca1-pci,addr=0,"
+                           "product=x3", true);
+    number_xg2n(qts);
+    number_tio(qts);
+    g_assert_cmphex(qtest_readl(qts, PIPE_CFG(0, 0)), ==, 0xffffffff);
+    g_assert_cmphex(qtest_readl(qts, PIPE1_CFG(0, 0)), ==, 0x4a4d1002);
+    qtest_quit(qts);
+}
+
 /* The R420 pipe's two functions and what the PROM reads of them. */
 static void test_graphics_pipe(void)
 {
@@ -468,10 +548,14 @@ static void test_graphics_pipe(void)
     /* The capability the PROM looks for: ID 2, status bits 3 and 1 set. */
     g_assert_cmphex(qtest_readw(qts, PIPE_CFG(0, 6)) & 0x10, ==, 0x10);
     cap = qtest_readl(qts, PIPE_CFG(0, 0x34)) & 0xff;
-    g_assert_cmphex(qtest_readw(qts, PIPE_CFG(0, cap)) & 0xff, ==, 2);
+    g_assert_cmphex(cap, ==, 0x58);
+    /* It heads the list; power management at 0x50 ends it. */
+    g_assert_cmphex(qtest_readw(qts, PIPE_CFG(0, cap)), ==, 0x5002);
+    g_assert_cmphex(qtest_readw(qts, PIPE_CFG(0, 0x50)), ==, 0x0001);
+    g_assert_cmphex(qtest_readl(qts, PIPE_CFG(0, 0x2c)), ==, 0x4a4d1002);
     g_assert_cmphex(qtest_readl(qts, PIPE_CFG(0, cap + 4)) & 0xa, ==, 0xa);
     qtest_writel(qts, PIPE_CFG(0, cap + 8), 0x7d006322);
-    g_assert_cmphex(qtest_readl(qts, PIPE_CFG(0, cap + 8)), ==, 0x7d006322);
+    g_assert_cmphex(qtest_readl(qts, PIPE_CFG(0, cap + 8)), ==, 0x7d006302);
     /* BAR 0 sizes as 128 MiB, prefetchable. */
     qtest_writel(qts, PIPE_CFG(0, 0x10), 0xffffffff);
     g_assert_cmphex(qtest_readl(qts, PIPE_CFG(0, 0x10)), ==, 0xf8000008);
@@ -506,6 +590,9 @@ static void test_graphics_pipe(void)
 #define CA_GART_PTR_TABLE 0x200
 #define GART_VALID (1ULL << 63)
 #define FETCH_ERR (1ULL << 4)
+/* INTA, which latches in the status, and its second assertion. */
+#define INTA (1ULL << 17)
+#define INTA_BITS (INTA | 1ULL << 19)
 #define APERTURE 0x80000000ULL
 #define APERTURE_PAGE 0x4000ULL
 #define GART_TABLE_OFF 0x400000ULL
@@ -532,6 +619,7 @@ static void sgi_agp_gart_init(QTestState *qts)
     qtest_writeq(qts, TIOCA_BASE + CA_INT_STATUS_ALIAS, FETCH_ERR);
     qtest_writeq(qts, TIOCA_BASE + CA_MULT_ERROR_ALIAS, FETCH_ERR);
     ca_rmw(qts, CA_INT_MASK, FETCH_ERR, 0);
+    ca_rmw(qts, CA_INT_MASK, INTA_BITS, 0);
     qtest_writeq(qts, TIOCA_BASE + CA_GART_APERATURE, 0x80200007ULL);
     qtest_writeq(qts, TIOCA_BASE + CA_GART_PTR_TABLE,
                  CORETALK(0, GART_TABLE_OFF) | 1);
@@ -701,7 +789,7 @@ static void test_agp_dma_through_the_gart(void)
     qtest_clock_step(qts, 10 * 1000 * 1000);
     g_assert_cmphex(pipe_rd(qts, R_CP_RB_RPTR), ==, 0);
     g_assert_cmphex(qtest_readq(qts, TIOCA_BASE + CA_INT_STATUS), ==,
-                    FETCH_ERR);
+                    FETCH_ERR | INTA);
     g_assert_cmphex(qtest_readq(qts, RAM(0, 0x300008)), ==, vector_err);
     assert_running(qts);
     qtest_quit(qts);
@@ -769,6 +857,7 @@ static void test_vblank_interrupt(void)
     qtest_writew(qts, PIPE_CFG(0, 4), 6);
     qtest_writeq(qts, TIOCA_BASE + CA_INTA_DEST,
                  vector_a | CORETALK(0, 0x300000));
+    ca_rmw(qts, CA_INT_MASK, INTA_BITS, 0);
 
     /* Bit 26 fires bit 25, which the enable turns into one edge. */
     pipe_wr(qts, R_GEN_INT_CNTL, INT_SW);
@@ -1187,15 +1276,16 @@ static void test_headless_has_no_pipe(void)
     qtest_quit(qts);
 }
 
-/* A request on the TIO's word link reaches the XG2N's L1 and is answered. */
+/* A request on a TIO's word link reaches the XG2N's L1 and is answered. */
 static void test_tio_l1_link(void)
 {
-    /* The type reply, then the slab query: 2 + 2 * links fields, so link 1. */
-    static const uint8_t command[] = { 0x13, 0x10 }, fields[] = { 2, 6 };
+    /* The type reply, then the slab query: 2 + 2 * links fields. */
+    static const uint8_t command[] = { 0x13, 0x10, 0x13, 0x10 };
+    static const uint8_t fields[] = { 2, 8, 2, 8 };
     uint8_t request[] = { 5, 0x0f, 0xff, 0xf0, 0x06, 0, 0, 0 };
-    uint64_t link = GLOBAL(TIO_NASID) + TIO_L1_LINK;
 
     for (unsigned k = 0; k < ARRAY_SIZE(command); k++) {
+        uint64_t link = GLOBAL(k < 2 ? TIO_NASID : TIO1_NASID) + TIO_L1_LINK;
         uint8_t wire[64] = { };
         uint8_t reply[8] = { 0x7e, 0x25, 0, 0, 0, 0, fields[k] };
         QTestState *qts = prism_start('l', NULL);
@@ -1283,7 +1373,7 @@ static void expect_startup_error(const char *machine, const char *args,
     g_assert_nonnull(strstr(err->str, text));
 }
 
-/* A launch that gives no letter, or an empty one, gets the XG2N's own. */
+/* A launch that gives no letter, or an empty one, gets the XG2N's own: 'b'. */
 static void test_l1_type_code_default(void)
 {
     static const char *const machines[] = {
@@ -1291,10 +1381,10 @@ static void test_l1_type_code_default(void)
     };
 
     for (unsigned i = 0; i < G_N_ELEMENTS(machines); i++) {
-        QTestState *qts = qtest_initf("-machine %s", machines[i]);
+        QTestState *qts = qtest_initf("-machine %s -vga none", machines[i]);
 
         number_xg2n(qts);
-        l1_expect_pair(qts, GLOBAL(XG2N_NASID) + UART, 0x0013, 0, 'l');
+        l1_expect_pair(qts, GLOBAL(XG2N_NASID) + UART, 0x0013, 0, 'b');
         qtest_quit(qts);
     }
 }
@@ -1390,6 +1480,7 @@ int main(int argc, char **argv)
                    test_flip_flag_after_a_gap);
     qtest_add_func("/sgi-prism/graphics/big-windows",
                    test_big_windows_reach_the_pipe);
+    qtest_add_func("/sgi-prism/graphics/two-pipes", test_two_pipes);
     qtest_add_func("/sgi-prism/graphics/default-and-headless",
                    test_pipe_by_default_not_headless);
     qtest_add_func("/sgi-prism/graphics/device-and-refusals",
