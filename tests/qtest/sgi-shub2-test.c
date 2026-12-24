@@ -5,6 +5,7 @@
 
 #include "qemu/osdep.h"
 #include "libqtest.h"
+#include "sgi-shub-test-util.h"
 #include "qemu/bswap.h"
 #include "qobject/qdict.h"
 
@@ -1002,7 +1003,7 @@ static void l1_start(L1 *l1)
     l1->path = g_strdup_printf("%s/l1-%u.sock", tmp_dir, unimp_serial);
     l1->listen_fd = qtest_socket_server(l1->path);
     extra = g_strdup_printf("-chardev socket,id=l1,path=%s", l1->path);
-    l1->qts = start_full("l1-chardev=l1", 1, extra);
+    l1->qts = start_full("l1-chardev=l1,slice-cpus=0-", 1, extra);
     l1->fd = accept(l1->listen_fd, NULL, NULL);
     g_assert_cmpint(l1->fd, >=, 0);
 }
@@ -1120,6 +1121,53 @@ static void test_l1_receive_words(void)
     l1_stop(&l1);
 }
 
+#define EVENT_L1_TO_ASIC (1ULL << 32)
+#define LOCAL_INT_CONFIG(n) (LOCAL + 0x10000480ULL + 0x100 * (n))
+#define LOCAL_INT_ENABLE(n) (LOCAL + 0x10000500ULL + 0x100 * (n))
+
+/*
+ * A word from the L1 latches event bit 32 and interrupts through each local
+ * interrupt whose enable has bit 17; a pending event does not interrupt again.
+ */
+static void test_l1_receive_interrupt(void)
+{
+    static const uint8_t reply[24] = { 1 };
+    uint8_t one = 1;
+    L1 l1;
+
+    l1_start(&l1);
+    /* Interrupt 3 is mapped to another event only, 4 and 9 to this one. */
+    qtest_writeq(l1.qts, LOCAL_INT_CONFIG(3), 0x43ULL << 52);
+    qtest_writeq(l1.qts, LOCAL_INT_ENABLE(3), 1 << 16);
+    l1_send(&l1, &one, 1);
+    l1_take(l1.qts);
+    g_assert_cmphex(irr_of(l1.qts, 0, 1), ==, 0);
+    g_assert_cmphex(qtest_readq(l1.qts, LOCAL + 0x10010000), ==,
+                    EVENT_L1_TO_ASIC);
+    qtest_writeq(l1.qts, LOCAL_INT_CONFIG(4), 0x44ULL << 52);
+    qtest_writeq(l1.qts, LOCAL_INT_ENABLE(4), 1 << 17);
+    /* The event is still pending, so the next word sends nothing. */
+    l1_send(&l1, &one, 1);
+    l1_take(l1.qts);
+    g_assert_cmphex(irr_of(l1.qts, 0, 1), ==, 0);
+    qtest_writeq(l1.qts, LOCAL + 0x10010008, EVENT_L1_TO_ASIC);
+    l1_send(&l1, &one, 1);
+    l1_take(l1.qts);
+    wait_vector(l1.qts, 0, 0x44);
+    g_assert_cmphex(irr_of(l1.qts, 0, 1), ==, 1ULL << 4);
+    /* A word that waited behind another is an arrival when it is presented. */
+    qtest_writeq(l1.qts, LOCAL_INT_CONFIG(9), 0x49ULL << 52);
+    l1_send(&l1, reply, sizeof(reply));
+    g_assert_true(l1_wait_word(l1.qts));
+    qtest_writeq(l1.qts, LOCAL_INT_ENABLE(9), 1 << 17);
+    qtest_writeq(l1.qts, LOCAL + 0x10010008, EVENT_L1_TO_ASIC);
+    g_assert_cmphex(irr_of(l1.qts, 0, 1), ==, 1ULL << 4);
+    l1_take(l1.qts);
+    wait_vector(l1.qts, 0, 0x49);
+    g_assert_cmphex(irr_of(l1.qts, 0, 1), ==, 1ULL << 4 | 1ULL << 9);
+    l1_stop(&l1);
+}
+
 /* A reply that stops short of a word is padded with the frame flag. */
 static void test_l1_partial_word(void)
 {
@@ -1181,6 +1229,34 @@ static void test_l1_transmit_status(void)
                      TX_ERROR);
     g_assert_cmphex(qtest_readq(l1.qts, LOCAL + L1_TX_STATUS), ==, 0);
     l1_stop(&l1);
+}
+
+#define PTC(rid)    (LOCAL + 0x70000000ULL + ((uint64_t)(rid) << 4))
+#define PTC_START   (1ULL << 63)
+
+/*
+ * A purge is one 8-byte store with START set, the region id in its address.
+ * What it does to a processor's translations is the CPU hook's, tested on
+ * SHub 1.
+ */
+static void test_purge_store(void)
+{
+    QTestState *qts = start("slice-cpus=0-");
+
+    g_assert_cmpuint(probe(qts, true, PTC(0x18b), 8, PTC_START | 0x5000 |
+                           14 << 2 | 1), ==, TX_OK);
+    g_assert_cmpuint(probe(qts, true, PTC(0xffffff), 8, PTC_START | 14 << 2),
+                     ==, TX_OK);
+    g_assert_cmpuint(log_count("unsupported"), ==, 0);
+    g_assert_cmpuint(probe(qts, true, PTC(1), 8, 14 << 2), ==, TX_ERROR);
+    g_assert_cmpuint(probe(qts, true, PTC(1), 4, 14 << 2), ==, TX_ERROR);
+    g_assert_cmpuint(probe(qts, true, PTC(1) + 8, 8, PTC_START), ==, TX_ERROR);
+    qtest_quit(qts);
+    qts = start("slice-cpus=--");
+    g_assert_cmpuint(probe(qts, true, PTC(1), 8, PTC_START | 14 << 2), ==,
+                     TX_OK);
+    g_assert_cmpuint(log_count("purge reaches no processor"), ==, 1);
+    qtest_quit(qts);
 }
 
 /* Reading is accepted, bit 39 is clear and a write is refused. */
@@ -1370,8 +1446,11 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-shub2/local/event-clear", test_event_clear);
     qtest_add_func("/sgi-shub2/local/unlinked-flow-words",
                    test_unlinked_flow_words);
+    qtest_add_func("/sgi-shub2/local/purge-store", test_purge_store);
     qtest_add_func("/sgi-shub2/l1/transmit-word", test_l1_transmit_word);
     qtest_add_func("/sgi-shub2/l1/receive-words", test_l1_receive_words);
+    qtest_add_func("/sgi-shub2/l1/receive-interrupt",
+                   test_l1_receive_interrupt);
     qtest_add_func("/sgi-shub2/l1/partial-word", test_l1_partial_word);
     qtest_add_func("/sgi-shub2/l1/status-rules", test_l1_status_rules);
     qtest_add_func("/sgi-shub2/l1/transmit-status", test_l1_transmit_status);
