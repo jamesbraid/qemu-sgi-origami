@@ -79,10 +79,15 @@ loop ID and invents no name; whoever fits the disks chooses them, as the
 loop ID rule is unknown. The enclosure is created after its disks and
 names them by id::
 
-    -device qlogic-isp2200,id=fc0,...
+    -device qlogic-isp2200,id=fc0,bus=ibrick-brick-head-e.0,addr=1
     -device scsi-hd,id=bay13,bus=fc0.0,scsi-id=1,drive=d13,port_wwn=...,wwn=...
     -device scsi-hd,id=bay43,bus=fc0.0,scsi-id=2,drive=d43,port_wwn=...,wwn=...
     -device sgi-dbrick,id=dbrick0,bay1-3=bay13,bay4-3=bay43
+
+That places the card in the Origin 3200's I-brick, where the stock
+:term:`PROM` reached its menu with these two disks (in a model run). Without
+a bus, QEMU puts the card in the first free slot of the I-brick's base I/O
+bus.
 
 ``bay1-1`` to ``bay4-3`` link a bay to its disk. The enclosure refuses
 an empty bay 1/3 or 4/3, anything other than a ``scsi-hd`` in a bay, one

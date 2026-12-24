@@ -1393,6 +1393,34 @@ static void test_second_io_brick_of_512(void)
     }
 }
 
+/* A card goes in an I-brick's card slots only, by itself or by address. */
+static void test_ibrick_card_slots(void)
+{
+    g_autoptr(QDict) asked = from_json("{'machine':'origin3200'}");
+    g_autoptr(QDict) answer = sgi_check(none, asked);
+    g_autoptr(GString) options = g_string_new("");
+    g_autofree char *prom = blank_prom(qdict_get_qdict(answer,
+                                       "configuration"), options, options);
+    const char *const args[] = {
+        qtest_qemu_binary(NULL), "-M", "origin3200", "-smp", "8", "-display",
+        "none", "-S", "-qmp", "stdio", "-accel", "qtest", "-bios",
+        prom, "-device",
+        "qlogic-isp2200,bus=ibrick-brick-head-f.0,addr=0", NULL
+    };
+    QTestState *qts = qtest_initf("-M origin3200 -smp 8 -S%s "
+                                  "-device qlogic-isp2200,id=card",
+                                  options->str);
+    g_autoptr(QDict) devfn = qtest_qmp(qts,
+        "{'execute':'qom-get','arguments':{"
+        "'path':'/machine/peripheral/card','property':'addr'}}");
+
+    g_assert_cmpint(qdict_get_int(devfn, "return"), ==, 2 << 3);
+    qtest_quit(qts);
+    assert_launch_rejected(args, "PCI: slot 0 function 0 not available for "
+                           "qlogic-isp2200");
+    unlink(prom);
+}
+
 #ifndef _WIN32
 #define SN2_NASID(n) (0x800000000ULL + ((uint64_t)(n) << 38))
 #define SN2_UART 0x7fed40000ULL
@@ -1635,6 +1663,8 @@ int main(int argc, char **argv)
             qtest_add_func("/sgi-machine-describe/second-io-brick-of-512",
                            test_second_io_brick_of_512);
         }
+        qtest_add_func("/sgi-machine-describe/ibrick-card-slots",
+                       test_ibrick_card_slots);
         qtest_add_func("/sgi-machine-describe/o2-rom-alone",
                        test_o2_rom_alone);
     }

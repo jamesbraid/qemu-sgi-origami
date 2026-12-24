@@ -3502,6 +3502,12 @@ static bool sgi_machine_instantiate_io7(
     if (chr) {
         qdev_prop_set_string(io7, "record-a", chr->label);
     }
+    /* Head F has card slots 1 to 3 and the IO7's devices 4 to 6. */
+    pci_bus_set_slot_reserved_mask(
+        sgi_xbridge_pci_bus(SGI_XBRIDGE(xbridge), 15), ~0x7eu);
+    /* Head E has card slots 1 and 2. */
+    pci_bus_set_slot_reserved_mask(
+        sgi_xbridge_pci_bus(SGI_XBRIDGE(xbridge), 14), ~0x06u);
     object_property_set_link(OBJECT(io7), "pci-bus",
                              OBJECT(sgi_xbridge_pci_bus(SGI_XBRIDGE(xbridge),
                                                         15)),

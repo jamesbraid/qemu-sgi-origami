@@ -354,8 +354,13 @@ Model limits:
   (*approximation*), with blank storage on every start. IRIX's run-time
   layout probe on that IOC3 selects the M48T35 map, and the year base is
   1968, the IRIX base (:ref:`sgi-timekeepers-m48t35-layout`).
-* Head E's PCI slots are empty. The I-brick's XBridge revision is the
-  model's.
+* PCI bus 1 (head F) has card slots 1 to 3, the first of which holds the
+  Fibre Channel card, and bus 2 (head E) has slots 1 and 2 (*established*,
+  :src:`108-0240-002 pp. 2-28 to 2-29`). Slot N is device N of its bus
+  (*inferred* from inventories that show the Fibre Channel card at device 1
+  of either bus). QEMU refuses an added card at any other device. The slots
+  other than the Fibre Channel card's are empty.
+* The I-brick's XBridge revision is the model's.
 
 .. _sgi-sn-cbrick-r14000:
 
