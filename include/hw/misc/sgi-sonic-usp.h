@@ -15,7 +15,7 @@
 
 #define USP_PRAM_WORDS      0x200       /* on-chip program RAM */
 #define USP_XYRAM_WORDS     0x100       /* on-chip X and Y RAM, each */
-#define USP_PEXT_BASE       0x4000      /* external program RAM */
+#define USP_PEXT_BASE       USP_PRAM_WORDS  /* external program RAM */
 #define USP_PEXT_WORDS      (0x10000 - USP_PEXT_BASE)
 #define USP_SRAM_BASE       0x4000      /* external data RAM, X and Y alike */
 #define USP_SRAM_WORDS      0x8000
