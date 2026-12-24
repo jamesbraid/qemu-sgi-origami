@@ -9,6 +9,8 @@
 /* The most node boards of a machine of bricks, and I-bricks or G-bricks. */
 #define SGI_COMPOSED_MAX_NODES   128
 #define SGI_COMPOSED_MAX_BRICKS  16
+/* An L1 numbers its boards by its module's place, in a byte. */
+#define SGI_COMPOSED_MAX_MODULES 256
 /* The most numbered chassis that cables can join. */
 #define SGI_COMPOSED_MAX_CHASSIS 16
 

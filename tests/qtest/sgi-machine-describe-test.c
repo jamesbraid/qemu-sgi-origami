@@ -355,6 +355,13 @@ static void test_problems(void)
         { "{'machine':'altix350','modules':["
           "{'type':'altix350-module','at':'1'},"
           "{'type':'c-brick','at':'001c04'}]}", "module", "001c04" },
+        /* An SN2 module's number has six bits too. */
+        { "{'machine':'altix350','modules':["
+          "{'type':'altix350-module','at':'36'},"
+          "{'type':'altix350-module','at':'62'}]}", NULL },
+        { "{'machine':'altix350','modules':["
+          "{'type':'altix350-module','at':'36'},"
+          "{'type':'altix350-module','at':'63'}]}", "module", "63" },
     };
 
     check_problems(any, G_N_ELEMENTS(any));
@@ -534,6 +541,15 @@ static void test_composition_problems(void)
           "'at':'1','nodes':[2,2]}]}", "population", "2:2" },
         { "{'machine':'origin350','modules':[{'type':'onyx350','at':'1'}]}",
           "module", "1" },
+        /* An L1 can be given 62 at most, an Origin 2000 module any byte. */
+        { "{'machine':'origin350','modules':[{'type':'origin350','at':'1'},"
+          "{'type':'origin350','at':'63'}]}", "module", "63" },
+        { "{'machine':'origin2000-rack','modules':["
+          "{'type':'origin2000','at':'18'},"
+          "{'type':'origin2000','at':'255'}]}", NULL },
+        { "{'machine':'origin2000-rack','modules':["
+          "{'type':'origin2000','at':'1'},"
+          "{'type':'origin2000','at':'256'}]}", "module", "256" },
         /* Origin 350 modules join in a pair or by one NUMAlink module. */
         { "{'machine':'origin350','modules':[{'type':'origin350','at':'1'},"
           "{'type':'origin350','at':'2'}]}", NULL },
@@ -548,6 +564,80 @@ static void test_composition_problems(void)
     };
 
     check_problems(cases, G_N_ELEMENTS(cases));
+}
+
+/* An L1 can number 256 modules' boards apart, and no more. */
+static void test_most_modules(void)
+{
+    g_autoptr(QDict) asked = from_json("{'machine':'origin3800','smp':512}");
+    g_autoptr(QDict) answer = sgi_check(none, asked);
+    QList *modules = qdict_get_qlist(qdict_get_qdict(answer, "configuration"),
+                                     "modules");
+    unsigned int first;
+
+    qdict_put(asked, "modules", qobject_ref(modules));
+    first = qlist_size(modules);
+    for (unsigned int n = first; n < 257; n++) {
+        unsigned int place = n - first;
+        g_autofree char *at = g_strdup_printf(
+            "%up%02u", 101 + place / 8 % 4 + place / 32 * 10,
+            10 + place % 8 * 4);
+        g_autoptr(QDict) result = NULL;
+        QDict *brick = qdict_new();
+
+        qdict_put_str(brick, "type", "p-brick");
+        qdict_put_str(brick, "at", at);
+        qlist_append(modules, brick);
+        if (n < 255) {
+            continue;
+        }
+        result = sgi_check(none, asked);
+        if (n == 255) {
+            g_assert_true(qdict_haskey(result, "configuration"));
+        } else {
+            g_assert_cmpstr(qdict_get_str(qobject_to(QDict, qlist_peek(
+                qdict_get_qlist(result, "problems"))), "message"), ==,
+                "origin3800 takes at most 256 modules, not 257");
+        }
+    }
+}
+
+/* A Cx-brick may be the 100th module and not the 101st. */
+static void test_cx_brick_place(void)
+{
+    for (unsigned int before = 99; before <= 100; before++) {
+        g_autoptr(GString) modules = g_string_new(NULL);
+        g_autoptr(GString) cables = g_string_new(NULL);
+        g_autofree char *last = g_strdup("001c07/1"), *text = NULL;
+        g_autoptr(QDict) asked = NULL, result = NULL;
+
+        /* A chain of routers from the Cx-brick, which is listed last. */
+        for (unsigned int n = 0; n < before; n++) {
+            g_autofree char *at = g_strdup_printf(
+                "%ur%02u", 101 + n / 8 % 4 + n / 32 * 10, 10 + n % 8 * 4);
+
+            g_string_append_printf(modules, "{'type':'metarouter',"
+                                   "'at':'%s'},", at);
+            g_string_append_printf(cables, ",{'ends':['%s','%s/1']}",
+                                   last, at);
+            g_free(last);
+            last = g_strdup_printf("%s/2", at);
+        }
+        text = g_strdup_printf("{'machine':'origin3900','modules':[%s"
+                               "{'type':'cx-brick','at':'001c07'},"
+                               "{'type':'i-brick','at':'001i16'}],"
+                               "'cables':[{'ends':['001c07/xio0',"
+                               "'001i16/a']}%s]}", modules->str, cables->str);
+        asked = from_json(text);
+        result = sgi_check(none, asked);
+        if (before == 99) {
+            g_assert_true(qdict_haskey(result, "configuration"));
+        } else {
+            g_assert_cmpstr(qdict_get_str(qobject_to(QDict, qlist_peek(
+                qdict_get_qlist(result, "problems"))), "message"), ==,
+                "the cx-brick at 001c07 must be among the first 100 modules");
+        }
+    }
 }
 
 /* The standard cables of what @asked names, joined by "; ". */
@@ -1283,6 +1373,10 @@ int main(int argc, char **argv)
                        test_default_clocks);
         qtest_add_func("/sgi-machine-describe/composition-problems",
                        test_composition_problems);
+        qtest_add_func("/sgi-machine-describe/most-modules",
+                       test_most_modules);
+        qtest_add_func("/sgi-machine-describe/cx-brick-place",
+                       test_cx_brick_place);
         qtest_add_func("/sgi-machine-describe/brick-locations",
                        test_brick_locations);
         qtest_add_func("/sgi-machine-describe/compositions-build",

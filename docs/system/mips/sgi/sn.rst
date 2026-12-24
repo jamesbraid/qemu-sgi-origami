@@ -247,13 +247,16 @@ Each module has:
 - ``at``, where it is. A brick's place is rack, letter and unit as its L1
   shows them, ``001c04``. The rack ends in a digit from 1 to 8 (up to 38) or
   is 101 to 174 ending in 1 to 4, since the PROM has no number for a module
-  in any other. The unit is 01 to 62. A chassis is a number.
+  in any other. The unit is 01 to 62. A chassis is a number, up to 62 too, or
+  up to 255 on an Origin 200, Origin 2000 or Onyx2. The limit of 62 is that of
+  the model's L1, which keeps the number in six bits and takes 63 for none.
 - ``nodes``, the processors on each of its node boards. Boards without it
   share the rest of ``-smp``, or have as many as fit without it.
 - ``partition``, the partition number a C-brick's L1 holds.
 
 Node boards are numbered in the order the modules are listed. The first one
-runs the console and needs a processor.
+runs the console and needs a processor. A machine takes at most 256 modules,
+and a Cx-brick must be among the first 100 listed.
 
 Without ``cables``, modules that match a cabling SGI's manuals print are
 cabled that way, and each I/O brick goes to the next C- or Cx-brick. Others

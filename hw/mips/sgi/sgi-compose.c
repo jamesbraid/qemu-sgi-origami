@@ -426,6 +426,9 @@ static bool compose_locate(Compose *c, ComposePart *part)
 {
     const char *at = part->ask->at, *digits = at;
     const char *letter = part->type->letter;
+    /* An SN0 module's own controller keeps a byte. */
+    unsigned int last = part->records[0]->generation ==
+                        SGI_MODEL_GENERATION_SN0 ? 255 : L1_LAST_BAY;
 
     part->rack = 1;
     if (letter) {
@@ -443,9 +446,9 @@ static bool compose_locate(Compose *c, ComposePart *part)
         part->rack = g_ascii_strtoull(at, NULL, 10);
         digits = at + 4;
     }
-    if (qemu_strtoui(digits, NULL, 10, &part->unit) || part->unit > 255 ||
-        !part->rack || (!part->unit && (letter || !part->module->records[0])) ||
-        (letter && part->unit > L1_LAST_BAY)) {
+    if (qemu_strtoui(digits, NULL, 10, &part->unit) || part->unit > last ||
+        !part->rack ||
+        (!part->unit && (letter || !part->module->records[0]))) {
         sgi_machine_problem(c->problems, SGI_MACHINE_PROBLEM_CODE_MODULE, at,
                             "%s is not a module number", at);
         return false;
@@ -555,6 +558,14 @@ static bool compose_parts(Compose *c, const char *machine,
                             compose_standard(machine)->limit);
         return false;
     }
+    if (count > SGI_COMPOSED_MAX_MODULES) {
+        g_autofree char *part = g_strdup_printf("%u", count);
+
+        sgi_machine_problem(c->problems, SGI_MACHINE_PROBLEM_CODE_MODULE,
+                            part, "%s takes at most %u modules, not %u",
+                            machine, SGI_COMPOSED_MAX_MODULES, count);
+        return false;
+    }
     c->part = g_new0(ComposePart, MAX(count, 1));
     c->own = compose_own_records(m);
     for (; modules; modules = modules->next) {
@@ -576,6 +587,14 @@ static bool compose_parts(Compose *c, const char *machine,
         part->records = part->module->records[0] ? part->module->records :
                                                    c->own;
         if (!compose_locate(c, part) || !compose_counts(c, part)) {
+            ok = false;
+            continue;
+        }
+        /* Its two L1s number their boards by its place, to 99. */
+        if (c->count > 99 && g_str_equal(part->type->name, "cx-brick")) {
+            sgi_machine_problem(c->problems, SGI_MACHINE_PROBLEM_CODE_MODULE,
+                                part->ask->at, "the cx-brick at %s must be "
+                                "among the first 100 modules", part->ask->at);
             ok = false;
             continue;
         }
