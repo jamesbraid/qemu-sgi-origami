@@ -45,8 +45,8 @@
   "routers": [],
   "cables": [
    {
-    "name": "cable-1-0-2-0", "kind": "cable",
-    "ends": [{"kind": "node", "index": 0, "port": 0}, {"kind": "node", "index": 1, "port": 0}]
+    "name": "cable-1-1-2-0", "kind": "cable",
+    "ends": [{"kind": "node", "index": 0, "port": 1}, {"kind": "node", "index": 1, "port": 0}]
    }
   ],
   "crossbars": [],
@@ -66,10 +66,10 @@
    }
   ],
   "graphics": {
-   "max-pipes": 1, "headless": true,
+   "max-pipes": 2, "headless": true,
    "slots": [
     {
-     "name": "xg2n-pipe", "description": "the XG2N's pipe, PCI device 0 on the bus of its TIOCA",
+     "name": "xg2n-pipe", "description": "the XG2N's first pipe, PCI device 0 on the bus of TIO 0's TIOCA",
      "placement": [{"name": "bus", "value": "tioca-pci"}, {"name": "addr", "value": "0"}],
      "changeable": false,
      "families": [
@@ -81,11 +81,10 @@
          "limitations": [
           "the board's memory is 256 MB (the Prism guide's text): BAR 0 is the 128 MiB the 2019 boot log shows, and the model's frame buffer is all of it, so CONFIG_MEMSIZE reads 128 MiB",
           "the secondary function's two BARs (128 MiB and 64 KiB, from the log) have nothing behind them: what they are for is unknown",
-          "the subsystem identity and the option ROM are unknown: the log shows a 128 KiB ROM, which the model does not carry because no image that posts the card is held, and vga-posted stands in for it",
-          "the AGP status the card reports is the PROM's software expectation, not a read: the R420's own word is unknown",
+          "the board has a 128 KiB option ROM, which the model does not carry because no image of it is held, and vga-posted stands in for it",
           "every R420 stream row is Linux and Mesa code applied to captured R350 streams; nothing was run on an R420, and the 4x multisample colour order and the Hyper-Z tables are not modelled",
           "the CRT on the VGA connector is the model's choice: whether a Prism has a monitor attached is unknown",
-          "the TIOCA's reset values and GART fetch behaviour are unknown (prism-graphics.rst)"
+          "how the TIOCA fetches and caches GART entries is unknown (tioca.rst)"
          ],
          "pairing": "established",
          "settings": [
@@ -138,9 +137,9 @@
           "the other BAR sizes are unknown, and so is whether function 1 has one",
           "the secondary function's ID 4e6b and class 0x038000 are inferred from the family's pairs; no source gives them",
           "whether the board carries an option ROM is unknown, and vga-posted stands in for the one the model does not run",
-          "the AGP status the card reports is the PROM's software expectation, not a read",
+          "the AGP capability is the one a Prism's R420 shows; no R350's was read",
           "the CRT on the VGA connector is the model's choice: whether a Prism has a monitor attached is unknown",
-          "the TIOCA's reset values and GART fetch behaviour are unknown (prism-graphics.rst)"
+          "how the TIOCA fetches and caches GART entries is unknown (tioca.rst)"
          ],
          "pairing": "inferred",
          "settings": [
@@ -205,6 +204,133 @@
       ]
      },
      "local-name": "xg2n-pipe"
+    },
+    {
+     "name": "xg2n-pipe-1", "description": "the XG2N's second pipe, PCI device 0 on the bus of TIO 1's TIOCA",
+     "placement": [{"name": "bus", "value": "tioca1-pci"}, {"name": "addr", "value": "0"}],
+     "changeable": false,
+     "families": [
+      {
+       "family": "voyager", "device": "ati-r300",
+       "products": [
+        {
+         "product": "x3", "description": "R420, PCI 1002:4a4d, 256 MB frame buffer", "fidelity": "approximated",
+         "limitations": [
+          "the board's memory is 256 MB (the Prism guide's text): BAR 0 is the 128 MiB the 2019 boot log shows, and the model's frame buffer is all of it, so CONFIG_MEMSIZE reads 128 MiB",
+          "the secondary function's two BARs (128 MiB and 64 KiB, from the log) have nothing behind them: what they are for is unknown",
+          "the board has a 128 KiB option ROM, which the model does not carry because no image of it is held, and vga-posted stands in for it",
+          "every R420 stream row is Linux and Mesa code applied to captured R350 streams; nothing was run on an R420, and the 4x multisample colour order and the Hyper-Z tables are not modelled",
+          "the CRT on the VGA connector is the model's choice: whether a Prism has a monitor attached is unknown",
+          "how the TIOCA fetches and caches GART entries is unknown (tioca.rst)"
+         ],
+         "pairing": "established",
+         "settings": [
+          {
+           "name": "vram-mib", "description": "frame buffer and BAR 0 size, in MiB",
+           "values": [
+            {"value": "128", "description": "128 MiB", "evidence": "2019 Prism boot log, 128 MiB prefetchable BAR 0"}
+           ],
+           "default": "128", "changeable": false
+          },
+          {
+           "name": "agp", "description": "AGP 3.0 capability on function 0",
+           "values": [
+            {"value": "on", "description": "fitted", "evidence": "the Prism PROM requires it; prism-graphics.rst"}
+           ],
+           "default": "on", "changeable": false
+          },
+          {
+           "name": "vga-posted", "description": "card already in colour text mode at reset",
+           "values": [
+            {
+             "value": "on", "description": "posted",
+             "evidence": "the Prism PROM's text console needs it; prism-graphics.rst"
+            }
+           ],
+           "default": "on", "changeable": false
+          },
+          {
+           "name": "secondary-function", "description": "the card's second PCI function",
+           "values": [{"value": "on", "description": "fitted", "evidence": "2019 Prism boot log, two functions"}],
+           "default": "on", "changeable": false
+          },
+          {
+           "name": "monitor", "description": "what the card's VGA connector has attached",
+           "values": [
+            {
+             "value": "vga", "description": "a CRT on the VGA connector",
+             "evidence": "the model's choice; whether a Prism has one is unknown (prism-graphics.rst)"
+            }
+           ],
+           "default": "vga", "changeable": false
+          }
+         ]
+        },
+        {
+         "product": "x2", "description": "R350, PCI 1002:4e4b, 256 MB frame buffer", "fidelity": "approximated",
+         "limitations": [
+          "a real Prism carries an R420 (FireGL X3-256, product x3); the model offers this R350 as the alternative (a Prism guide's captions name a FireGL X2PRO-256 as another option, whose PCI ID no capture shows)",
+          "the board's memory is unknown: BAR 0 is the 128 MiB the 2019 boot log shows, and the model's frame buffer is all of it",
+          "the other BAR sizes are unknown, and so is whether function 1 has one",
+          "the secondary function's ID 4e6b and class 0x038000 are inferred from the family's pairs; no source gives them",
+          "whether the board carries an option ROM is unknown, and vga-posted stands in for the one the model does not run",
+          "the AGP capability is the one a Prism's R420 shows; no R350's was read",
+          "the CRT on the VGA connector is the model's choice: whether a Prism has a monitor attached is unknown",
+          "how the TIOCA fetches and caches GART entries is unknown (tioca.rst)"
+         ],
+         "pairing": "inferred",
+         "settings": [
+          {
+           "name": "vram-mib", "description": "frame buffer and BAR 0 size, in MiB",
+           "values": [
+            {"value": "128", "description": "128 MiB", "evidence": "2019 Prism boot log, 128 MiB prefetchable BAR 0"}
+           ],
+           "default": "128", "changeable": false
+          },
+          {
+           "name": "agp", "description": "AGP 3.0 capability on function 0",
+           "values": [
+            {"value": "on", "description": "fitted", "evidence": "the Prism PROM requires it; prism-graphics.rst"}
+           ],
+           "default": "on", "changeable": false
+          },
+          {
+           "name": "vga-posted", "description": "card already in colour text mode at reset",
+           "values": [
+            {
+             "value": "on", "description": "posted",
+             "evidence": "the Prism PROM's text console needs it; prism-graphics.rst"
+            }
+           ],
+           "default": "on", "changeable": false
+          },
+          {
+           "name": "secondary-function", "description": "the card's second PCI function",
+           "values": [{"value": "on", "description": "fitted", "evidence": "2019 Prism boot log, two functions"}],
+           "default": "on", "changeable": false
+          },
+          {
+           "name": "monitor", "description": "what the card's VGA connector has attached",
+           "values": [
+            {
+             "value": "vga", "description": "a CRT on the VGA connector",
+             "evidence": "the model's choice; whether a Prism has one is unknown (prism-graphics.rst)"
+            }
+           ],
+           "default": "vga", "changeable": false
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "refusals": [
+      {
+       "family": "voyager", "product": "x1",
+       "reason": "no source shows an R300 X1 on an XG2N; a Prism lists an R420 and the PROM and the boot log are consistent with an R350"
+      }
+     ],
+     "local-name": "xg2n-pipe-1"
     }
    ]
   }
@@ -237,7 +363,7 @@
   ],
   "properties": [
    {
-    "name": "xg2n-type-code", "required": false, "default": "108", "default-provenance": "inferred",
+    "name": "xg2n-type-code", "required": false, "default": "98", "default-provenance": "established",
     "values": ["94", "98", "108"],
     "slots": {"scope": "board", "keys": ["1"], "labels": ["XG2N module L1"]}
    }

@@ -306,7 +306,7 @@ class PrismCatalogueTests(unittest.TestCase):
         topology = _build("prism-power")
         self.assertEqual(
             [[(e["index"], e["port"]) for e in c["ends"]]
-             for c in topology["cables"]], [[(0, 0), (1, 0)]])
+             for c in topology["cables"]], [[(0, 1), (1, 0)]])
         self.assertEqual([m["nodes"] for m in topology["modules"]],
                          [[0], [1]])
 
