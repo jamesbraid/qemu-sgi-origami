@@ -6,6 +6,7 @@
 #include "qemu/osdep.h"
 #include "qemu/bswap.h"
 #include "libqtest.h"
+#include "prereq.h"
 #include "hw/core/registerfields.h"
 #include "qobject/qdict.h"
 #include "qobject/qlist.h"
@@ -1041,8 +1042,8 @@ static void smp_wake_destination(const void *data)
     };
     const Product *p = data;
 
-    if (!qtest_has_accel("tcg") || p->max_cpus < 3) {
-        g_test_skip("no TCG or fewer than 3 processors");
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("no TCG");
         return;
     }
     for (unsigned i = 0; i < ARRAY_SIZE(cases); i++) {
@@ -1067,8 +1068,8 @@ static void smp_wake_second_init(const void *data)
                    .init_to = { 1, 2 } };
     QTestState *qts;
 
-    if (!qtest_has_accel("tcg") || p->max_cpus < 3) {
-        g_test_skip("no TCG or fewer than 3 processors");
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("no TCG");
         return;
     }
     qts = wake_start(p, 3, 0x100000, "tcg", &o);
@@ -1080,7 +1081,7 @@ static void smp_wake_second_init(const void *data)
 static void smp_wake_kvm(const void *data)
 {
     if (!qtest_has_accel("kvm") || access("/dev/kvm", R_OK | W_OK)) {
-        g_test_skip("no KVM");
+        qtest_prereq_missing("KVM", "no usable /dev/kvm");
         return;
     }
     smp_wake_boot(data, 2, 0x01000000, "kvm", NULL, 0);
@@ -1280,7 +1281,7 @@ static void kvm_window_stores(const void *data)
     unsigned i;
 
     if (!qtest_has_accel("kvm") || access("/dev/kvm", R_OK | W_OK)) {
-        g_test_skip("no KVM");
+        qtest_prereq_missing("KVM", "no usable /dev/kvm");
         return;
     }
     /* 2000 stores are queued, not 2000 exits to user space. */
@@ -1717,6 +1718,12 @@ int main(int argc, char **argv)
             g_autofree char *path = g_strdup_printf("/visws/%s/%s",
                 products[i].name, per_product[t].name);
 
+            /* These start a third processor, which a 320 does not have. */
+            if (products[i].max_cpus < 3 &&
+                (per_product[t].fn == smp_wake_destination ||
+                 per_product[t].fn == smp_wake_second_init)) {
+                continue;
+            }
             qtest_add_data_func(path, &products[i], per_product[t].fn);
         }
     }
