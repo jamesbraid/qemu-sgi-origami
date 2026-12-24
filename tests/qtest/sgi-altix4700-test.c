@@ -32,6 +32,8 @@
 #define NODE_WORD 0x10060f00ULL
 #define TIO_NODE_ID 0x90060e80ULL
 #define TIO_REVISION 2ULL
+#define RTC_CTL 0x10060700ULL
+#define RTC 0x101c0000ULL
 #define SCRATCH8 0x101d0400ULL
 
 static char *tmp_dir;
@@ -568,6 +570,35 @@ static void test_altix450_remote_access(void)
     qtest_quit(qts);
 }
 
+/*
+ * The PROM's clock start: slaves to source 0, one count in every counter,
+ * then the master's enable. Every counter then reads the master's.
+ */
+static void test_altix450_slave_clock(void)
+{
+    QTestState *qts = altix450_start(4);
+    const uint64_t start = 0x29b90546;
+
+    altix450_set_nasids(qts, 4);
+    for (unsigned i = 1; i < 4; i++) {
+        qtest_writeq(qts, GLOBAL_MMR(2 * i) + RTC_CTL, 0x100000040);
+        qtest_writeq(qts, GLOBAL_MMR(2 * i) + RTC_CTL, 0x40);
+    }
+    qtest_writeq(qts, GLOBAL_MMR(0) + RTC_CTL, 0x100000040);
+    for (unsigned i = 0; i < 4; i++) {
+        qtest_writeq(qts, GLOBAL_MMR(2 * i) + RTC, start);
+    }
+    qtest_clock_step(qts, 1000);
+    g_assert_cmphex(qtest_readq(qts, GLOBAL_MMR(6) + RTC), ==, start);
+    qtest_writeq(qts, GLOBAL_MMR(0) + RTC_CTL, 0x100000041);
+    qtest_clock_step(qts, 5000);
+    for (unsigned i = 0; i < 4; i++) {
+        g_assert_cmphex(qtest_readq(qts, GLOBAL_MMR(2 * i) + RTC), ==,
+                        start + 100);
+    }
+    qtest_quit(qts);
+}
+
 static void test_altix450_refusals(void)
 {
     g_autofree char *args = g_strdup_printf("-bios %s", stub_bios);
@@ -695,6 +726,7 @@ int main(int argc, char **argv)
                    test_processors_read_different_msr1559_agents);
     qtest_add_func("/sgi-altix450/iru", test_altix450_iru);
     qtest_add_func("/sgi-altix450/remote-access", test_altix450_remote_access);
+    qtest_add_func("/sgi-altix450/slave-clock", test_altix450_slave_clock);
     qtest_add_func("/sgi-altix450/refusals", test_altix450_refusals);
     ret = g_test_run();
     g_unlink(stub_bios);
