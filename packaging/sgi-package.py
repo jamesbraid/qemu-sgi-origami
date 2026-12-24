@@ -16,6 +16,10 @@ else, in a fixed layout with no wrapping directory:
                              DirectX Shader Compiler when the GPU back end is
                              built in
     share/qemu/keymaps/      keyboard maps
+    share/qemu/pxe-eepro100.rom
+                             boot ROM of the Visual Workstation's network
+                             card, which QEMU does not start without
+    share/qemu/kvmvapic.bin  task-priority patcher for KVM (Linux)
     licenses/                QEMU's licences, one file per library built in,
                              and on Windows the MinGW runtime's and
                              Rust's
@@ -116,6 +120,7 @@ LICENSE_FILES = [
     ('LICENSE.origami', 'qemu.LICENSE.origami'),
     ('LICENSE.origami.paths', 'qemu.LICENSE.origami.paths'),
     ('hw/mips/sgi/models/LICENSE', 'qemu.sgi-models.LICENSE'),
+    ('packaging/licenses/ipxe.txt', 'ipxe.txt'),
 ]
 # Platforms whose archive carries the Rust devices, built with the "rust" list
 # of configure-flags.json.
@@ -441,6 +446,15 @@ def used_subproject_licences(build):
     return found
 
 
+def copy_roms(name, stage_dir):
+    """Copy the ROM images the Visual Workstation loads from share/qemu."""
+    target = stage_dir / 'share/qemu'
+    target.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(SOURCE / 'pc-bios/pxe-eepro100.rom', target)
+    if name == 'linux':
+        shutil.copy2(SOURCE / 'pc-bios/kvmvapic.bin', target)
+
+
 def stage(name, build, prefix, stage_dir, strip, dxc=None, rust_notices=None,
           host_prefix=None):
     """Lay the archive's tree out in an empty `stage_dir`.
@@ -465,6 +479,7 @@ def stage(name, build, prefix, stage_dir, strip, dxc=None, rust_notices=None,
     keymaps = stage_dir / 'share/qemu/keymaps'
     shutil.copytree(SOURCE / 'pc-bios/keymaps', keymaps,
                     ignore=shutil.ignore_patterns('meson.build'))
+    copy_roms(name, stage_dir)
 
     licences = stage_dir / 'licenses'
     licences.mkdir()

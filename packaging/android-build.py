@@ -353,6 +353,7 @@ def pack_files(sgi, build_dir, ndk, work, arch, output_dir, tag):
             check_symbols_defined(capture([llvm / 'bin/llvm-nm', '--defined-only', target]), keep)
         with target.open('rb') as binary:
             receipt['programs'][name]['stripped_sha256'] = hashlib.file_digest(binary, 'sha256').hexdigest()
+    sgi.copy_roms('android', stage)
     copy_licences(sgi, build_dir, work, arch, stage / 'licenses')
     if any('libc++_shared.so' in program['needed'] for program in receipt['programs'].values()):
         copy_libcxx(llvm, arch, stage)
