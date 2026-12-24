@@ -14,6 +14,8 @@
 
 /* A node board starts with less memory in a machine larger than this. */
 #define COMPOSE_SMALL_NODES 8
+/* The most node boards SGI joins with no repeat router. */
+#define REPEATER_NODES 64
 
 typedef struct ComposePart {
     const SGIModule *ask;
@@ -651,6 +653,15 @@ static bool compose_parts(Compose *c, const char *machine,
                                 part->ask->at, "SGI fits at most as many PCI "
                                 "expansion modules as compute modules, and "
                                 "%s has %u", machine, c->nodes);
+            return false;
+        }
+        /* In a small network the PROM finds no route through one. */
+        if (g_str_equal(part->type->name, "repeat-router") &&
+            c->nodes <= REPEATER_NODES) {
+            sgi_machine_problem(c->problems, SGI_MACHINE_PROBLEM_CODE_MODULE,
+                                part->ask->at, "SGI fits a repeat-router only "
+                                "above %u node boards, and %s has %u",
+                                REPEATER_NODES, machine, c->nodes);
             return false;
         }
         if (g_str_equal(part->type->name, "numalink-module") &&
@@ -2041,6 +2052,43 @@ static bool compose_check_joined(Compose *c, const ComposePort *ends,
     return true;
 }
 
+/*
+ * The PROM takes a repeat router's ports p and p + 4 only on the same port of
+ * two other routers.
+ */
+static bool compose_check_repeaters(Compose *c, const ComposePort *ends,
+                                    unsigned int cables)
+{
+    for (unsigned int i = 0; i < c->count; i++) {
+        const ComposePort *far[8] = { NULL };
+        const char *at = c->part[i].ask->at;
+
+        if (!g_str_equal(c->part[i].type->name, "repeat-router")) {
+            continue;
+        }
+        for (unsigned int e = 0; e < 2 * cables; e++) {
+            if (ends[e].part == &c->part[i]) {
+                far[ends[e].port - 1] = &ends[e ^ 1];
+            }
+        }
+        for (unsigned int p = 0; p < 8; p++) {
+            const ComposePort *end = far[p], *mate = far[p ^ 4];
+
+            if (end && (!mate || mate->part == end->part ||
+                        mate->port != end->port)) {
+                sgi_machine_problem(c->problems,
+                                    SGI_MACHINE_PROBLEM_CODE_CABLE, at,
+                                    "ports %u and %u of the repeat-router at "
+                                    "%s go to the same port of two "
+                                    "routers", (p & 3) + 1, (p & 3) + 5,
+                                    at);
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 static bool compose_link_parts(Compose *c, const char *machine,
                                const SGICableList *cables,
                                const char *processor)
@@ -2116,7 +2164,8 @@ static bool compose_link_parts(Compose *c, const char *machine,
     if (!ok) {
         return false;
     }
-    if (!compose_check_joined(c, ends, count)) {
+    if (!compose_check_joined(c, ends, count) ||
+        !compose_check_repeaters(c, ends, count)) {
         return false;
     }
     c->record = compose_start(machine, first);
