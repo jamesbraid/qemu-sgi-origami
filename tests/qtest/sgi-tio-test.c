@@ -347,6 +347,12 @@ static const uint32_t words[] = {
     0xd0040640, 0xd0040650, 0xd0040660, 0xd0040670, 0xd0040680, 0xd0040690,
 };
 
+/* Next to a run, and a register of its own in SGI's description. */
+static const uint32_t named_edges[] = {
+    0x90060200, 0x90060480, 0xb0008840, 0xb0008878, 0xb00088c0,
+    0xd0000008, 0xd0000018, 0xd0000028, 0xd0000040,
+};
+
 static GHashTable *storage_offsets(void)
 {
     GHashTable *set = g_hash_table_new(g_direct_hash, g_direct_equal);
@@ -396,7 +402,12 @@ static void test_storage(void)
                             g->base + 8 };
 
         for (unsigned e = 0; e < ARRAY_SIZE(edge); e++) {
-            if (e == 2 && g->step == 8) {
+            bool named = e == 2 && g->step == 8;
+
+            for (unsigned n = 0; n < ARRAY_SIZE(named_edges); n++) {
+                named |= edge[e] == named_edges[n];
+            }
+            if (named) {
                 continue;
             }
             if (!g_hash_table_contains(set, GUINT_TO_POINTER(edge[e]))) {
@@ -419,7 +430,10 @@ static void test_ni_reset_en(void)
     qtest_writeq(qts, r, 0);
     g_assert_cmphex(qtest_readq(qts, r), ==, 0);
     g_assert_cmpuint(probe(qts, true, r, 4, 1, NULL), ==, MEMTX_ERROR);
-    g_assert_cmpuint(read_at(qts, r - 8, 8, NULL), ==, MEMTX_DECODE_ERROR);
+    /* The word before it is a register of its own and does not follow it. */
+    g_assert_cmphex(qtest_readq(qts, r - 8), ==, 0);
+    qtest_writeq(qts, r - 8, 0x55);
+    g_assert_cmphex(qtest_readq(qts, r), ==, 0);
     qtest_system_reset(qts);
     g_assert_cmphex(vec_rd(qts, NI_RESET_EN), ==, 1);
     g_assert_cmphex(vec_rd(qts, NI_RESET_EN + PORT_STRIDE), ==, 1);
@@ -639,11 +653,16 @@ static void test_coretalk_memory(void)
     g_assert_cmpuint(read_at(qts, coretalk(2, 0, 0x100a), 2, &v), ==,
                      MEMTX_OK);
     g_assert_cmphex(v, ==, pattern(1) >> 16 & 0xffff);
-    /* Odd and high NASIDs, chiplets 1 and 2, and bits 37:36. */
+    /*
+     * Odd and high NASIDs, chiplets 1 and 2, and bits 37:36. Each is logged at
+     * least once: the memory core may translate an address more than once.
+     */
     for (unsigned i = 0; i < ARRAY_SIZE(bad); i++) {
+        unsigned seen = refusals();
+
         g_assert_cmpuint(read_at(qts, bad[i], 8, NULL), ==,
                          MEMTX_DECODE_ERROR);
-        g_assert_cmpuint(refusals(), ==, i + 1);
+        g_assert_cmpuint(refusals(), >, seen);
     }
     /* Even NASID 4 passes the checks, but no memory is behind it. */
     g_assert_cmpuint(read_at(qts, coretalk(4, 0, 0x1000), 8, NULL), !=,
