@@ -80,7 +80,6 @@ struct SGICobaltEngineState {
     bool in_pump;
     bool fault_reported;
 
-    bool keepwarm;
     uint32_t engine_version;
     uint32_t saved_len;
     uint8_t *saved_state;
@@ -828,7 +827,6 @@ static void cobalt_realize(DeviceState *dev, Error **errp)
         .thread_enter = sgi_engine_host_thread_enter,
         .thread_leave = sgi_engine_host_thread_leave,
         .render_threads = s->render_threads,
-        .keep_warm = s->keepwarm,
         /* x-gpu=gpu completes markers on submission and writes back lazily. */
         .lazy_writeback = s->gpu == COBALT_GPU_GPU,
     };
@@ -1043,8 +1041,6 @@ static const Property cobalt_properties[] = {
     DEFINE_PROP_STRING("trace", SGICobaltEngineState, trace_path),
     /* off: the CPU rasteriser. gpu: the GPU back end, or refuses to start. */
     DEFINE_PROP("x-gpu", SGICobaltEngineState, gpu, prop_cobalt_gpu, int),
-    /* x-gpu=gpu: hold the card at boost clocks while it draws. */
-    DEFINE_PROP_BOOL("x-gpu-keepwarm", SGICobaltEngineState, keepwarm, false),
 };
 
 static void cobalt_class_init(ObjectClass *oc, const void *data)

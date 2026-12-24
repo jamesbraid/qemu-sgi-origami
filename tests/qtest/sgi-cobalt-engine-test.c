@@ -2266,7 +2266,7 @@ static void render_threads_property(void)
 static void removed_properties_are_refused(void)
 {
     static const char *const gone[] = {
-        "x-gpu-lazy-writeback", "x-ram-window",
+        "x-gpu-lazy-writeback", "x-ram-window", "x-gpu-keepwarm",
     };
     g_autofree char *err = NULL;
     char **env = g_get_environ();
@@ -2281,6 +2281,37 @@ static void removed_properties_are_refused(void)
         err = NULL;
     }
     g_strfreev(env);
+}
+
+/* The GPU back end runs no keep-warm thread any more. */
+static void gpu_has_no_warm_thread(void)
+{
+    g_autofree char *dir = NULL;
+    QTestState *qts;
+    GDir *tasks;
+    const char *tid;
+
+    if (!need_gpu()) {
+        return;
+    }
+    if (!g_file_test("/proc/self/task", G_FILE_TEST_IS_DIR)) {
+        g_test_skip("no /proc/self/task");
+        return;
+    }
+    qts = start_mode("gpu", "");
+    dir = g_strdup_printf("/proc/%d/task", (int)qtest_pid(qts));
+    tasks = g_dir_open(dir, 0, NULL);
+    g_assert_nonnull(tasks);
+    while ((tid = g_dir_read_name(tasks))) {
+        g_autofree char *path = g_strdup_printf("%s/%s/comm", dir, tid);
+        g_autofree char *comm = NULL;
+
+        if (g_file_get_contents(path, &comm, NULL, NULL)) {
+            g_assert_null(strstr(comm, "warm"));
+        }
+    }
+    g_dir_close(tasks);
+    qtest_quit(qts);
 }
 
 static void run_with(const void *fn, const char *mode)
@@ -2392,6 +2423,8 @@ int main(int argc, char **argv)
                         gpu_reset, run_gpu_back);
     qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/stop",
                         gpu_stop, run_gpu_back);
+    qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/no-warm-thread",
+                        gpu_has_no_warm_thread, run_gpu_back);
     qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/fault-stops-the-machine",
                         gpu_fault_stops_the_machine, run_gpu_back);
     qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/loss-without-a-batch",

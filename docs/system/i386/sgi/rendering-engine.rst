@@ -2302,18 +2302,6 @@ wgpu. ``SGI_GPU=software cargo test --features gpu`` in ``rust/sgi-cobalt`` runs
 the back end's tests on lavapipe and skips without an adapter unless
 ``COBALT_REQUIRE_GPU=1``.
 
-``-global sgi-cobalt-engine.x-gpu-keepwarm=on`` (``on`` or ``off``, default
-``off``) holds the card at its boost clocks. A thread keeps one small kernel,
-about 0.1 ms long, in flight on the back end's own queue while batches run, so
-that a batch submitted after a pause does not wait for the card to leave its
-idle clocks. The thread sleeps when no batch has run for a second and on a
-reset or a state load, and wakes on the next batch. The kernel writes only a
-scratch buffer of its own, so it changes no word of guest RAM and no pixel. It
-costs a host thread that polls and some GPU time, and it can make a batch's
-submission slower on a loaded host. The property is ignored without the GPU
-back end, that is with ``x-gpu=off``. A crate test checks that
-the thread starts, sleeps and wakes; the qtest does not run it.
-
 Lazy write-back
 ---------------
 
