@@ -62,7 +62,7 @@ typedef struct SonicUspDsp {
     uint32_t pbc, pcc, pbddr, pcddr, pbd, pcd, ipr, bcr, pctl;
     /* The serial port: control registers, data, and its two status flags. */
     uint32_t cra, crb, ssi_tx, ssi_rx, sci_scr, sci_sccr;
-    bool tde, rdf, roe;
+    bool tde, rdf, roe, box_cmd;
     QEMUTimer *ssi_timer;
 
     DSP56300State core;

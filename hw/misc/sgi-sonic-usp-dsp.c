@@ -105,6 +105,12 @@
 #define SSISR_RDF       0x80
 /* Approximation: one word takes this long to go out on the serial port. */
 #define SSI_WORD_NS     10000
+/* Approximation: one audio box answers on DSP 2's port, an 8-channel ADA8. */
+#define BOX_DSP         2
+#define BOX_ADDR        1
+#define BOX_TYPE        144
+#define BOX_ID_CMD      1
+#define BOX_VERSION_CMD 2
 #define BCR_MASK        0xffff
 
 static int64_t now_ns(void)
@@ -258,10 +264,39 @@ static void ssi_interrupts(SonicUspDsp *d)
     }
 }
 
-/* A word the DSP clocked out reaches no device yet, so nothing answers. */
+/*
+ * DSP 2's port reaches the audio boxes. A 16-bit word is address, command and
+ * data; 0 toggles command mode, and in it identify and version are answered.
+ */
 static bool ssi_reply(SonicUspDsp *d, uint32_t word, uint32_t *reply)
 {
-    return false;
+    unsigned int w = (word >> 8) & 0xffff;
+    unsigned int addr = w >> 11, cmd = (w >> 8) & 7;
+
+    if (d->index != BOX_DSP) {
+        return false;
+    }
+    if (w == 0) {
+        d->box_cmd = !d->box_cmd;
+        return false;
+    }
+    if (!d->box_cmd) {
+        return false;
+    }
+    switch (cmd) {
+    case BOX_ID_CMD:
+        *reply = (addr == BOX_ADDR ? BOX_TYPE << 1 : 0) << 8;
+        return true;
+    case BOX_VERSION_CMD:
+        *reply = 0;
+        return true;
+    case 4 ... 7:
+        return false;
+    default:
+        qemu_log_mask(LOG_UNIMP, "sgi-sonic-usp: DSP %u: box command %u "
+                      "is unmodelled\n", d->index, cmd);
+        return false;
+    }
 }
 
 static void ssi_receive(SonicUspDsp *d, uint32_t word)
@@ -280,7 +315,7 @@ static void ssi_word_sent(void *opaque)
     uint32_t reply;
 
     d->tde = true;
-    if ((d->crb & CRB_RE) && ssi_reply(d, d->ssi_tx, &reply)) {
+    if (ssi_reply(d, d->ssi_tx, &reply) && (d->crb & CRB_RE)) {
         ssi_receive(d, reply);
     }
     ssi_interrupts(d);
@@ -314,7 +349,7 @@ static void ssi_reset(SonicUspDsp *d)
     d->cra = d->crb = d->ssi_tx = d->ssi_rx = 0;
     d->sci_scr = d->sci_sccr = 0;
     d->tde = true;              /* a reset sets TDE */
-    d->rdf = d->roe = false;
+    d->rdf = d->roe = d->box_cmd = false;
     timer_del(d->ssi_timer);
 }
 
@@ -876,6 +911,7 @@ const VMStateDescription vmstate_sonic_usp_dsp = {
         VMSTATE_BOOL(tde, SonicUspDsp),
         VMSTATE_BOOL(rdf, SonicUspDsp),
         VMSTATE_BOOL(roe, SonicUspDsp),
+        VMSTATE_BOOL(box_cmd, SonicUspDsp),
         VMSTATE_UINT32(dram_row, SonicUspDsp),
         VMSTATE_DSP56300(core, SonicUspDsp),
         VMSTATE_UINT32_ARRAY(pram, SonicUspDsp, USP_PRAM_WORDS),

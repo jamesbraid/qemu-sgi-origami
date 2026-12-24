@@ -1592,6 +1592,75 @@ static void test_dsp_ssi_interrupt(void)
 }
 
 /*
+ * DSP 2 sends command words to the box and forwards every reply to the host
+ * from the receive interrupt at P:0x0c. Words are box address (bits 15:11),
+ * command (10:8) and data, in the 24-bit register's top 16 bits.
+ */
+#define BOX_WORD(a, c)  (((a) << 11 | (c) << 8) << 8)
+
+static void ssi_send(Image *i, uint32_t w)
+{
+    put(i, JCLR(6, X_SSISR));           /* wait for TDE */
+    put(i, i->pc - 1);
+    put(i, MOVEP_I(X_SSITX));
+    put(i, w);
+}
+
+static void image_box(Image *i)
+{
+    unsigned h = 0x100;                 /* above the long main program */
+
+    i->pc = h;
+    put(i, MOVEP_RD(X_SSITX));
+    put(i, 0x20);
+    put_wait(i, 1);
+    put(i, MOVEP_WR(X_HTX));
+    put(i, 0x20);
+    put(i, RTI);
+    i->pc = 0;
+    put(i, JMP(0x40));
+    i->pc = 0x0c;
+    put(i, JSR(h));
+    i->pc = 0x40;
+    put(i, MOVEP_I(X_IPR));
+    put(i, 0x3000);
+    put(i, MOVEP_I(X_CRB));
+    put(i, 0xb000);                     /* RIE, RE, TE */
+    put(i, ANDI_MR(0xfc));
+    ssi_send(i, BOX_WORD(1, 1));        /* identify, before command mode */
+    ssi_send(i, 0);                     /* enter command mode */
+    ssi_send(i, BOX_WORD(1, 1));        /* identify the box: 144 << 1 */
+    ssi_send(i, BOX_WORD(2, 1));        /* identify an empty address */
+    ssi_send(i, BOX_WORD(1, 4));        /* a command it takes silently */
+    ssi_send(i, BOX_WORD(1, 1));
+    ssi_send(i, 0);                     /* leave command mode */
+    ssi_send(i, BOX_WORD(1, 1));
+    ssi_send(i, 0);                     /* the sends above have all replied */
+    put_wait(i, 1);
+    put(i, MOVEP_I(X_HTX));
+    put(i, 0xfeed01);
+    put(i, JMP(i->pc));
+}
+
+/* The box answers identify with its type shifted left once, and only then. */
+static void test_dsp_ssi_box(void)
+{
+    Board b = board_start("", false);
+    Image img = { 0 };
+    static const uint32_t want[] = { 0x012000, 0, 0x012000, 0xfeed01 };
+
+    board_enable(&b);
+    reset_dsps(&b);
+    image_box(&img);
+    dsp_load(&b, 2, &img);
+    for (unsigned int n = 0; n < ARRAY_SIZE(want); n++) {
+        g_assert_true(wait_isr(&b, 2, ISR_RXDF, ISR_RXDF));
+        g_assert_cmphex(get_word(&b, 2), ==, want[n]);
+    }
+    board_quit(&b);
+}
+
+/*
  * The RESET instruction resets the host interface as a hardware reset does
  * (printed p. 10-15): ICR clears, CVR and IVR go back to 0x12 and 0x0f.
  */
@@ -1854,6 +1923,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-sonic-usp/dsp/tx-interrupt", test_dsp_tx_interrupt);
     qtest_add_func("/sgi-sonic-usp/dsp/ssi-status", test_dsp_ssi_status);
     qtest_add_func("/sgi-sonic-usp/dsp/ssi-interrupt", test_dsp_ssi_interrupt);
+    qtest_add_func("/sgi-sonic-usp/dsp/ssi-box", test_dsp_ssi_box);
     qtest_add_func("/sgi-sonic-usp/dsp/reset-instruction",
                    test_dsp_reset_instruction);
     qtest_add_func("/sgi-sonic-usp/dsp/command-vector-clash",
