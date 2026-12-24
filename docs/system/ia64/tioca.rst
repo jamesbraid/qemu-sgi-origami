@@ -117,8 +117,12 @@ that region.
      - *software expectation*
    * - ``0x300_0000``
      - PCI I/O, ``0x500_0000`` bytes
-     - PCI I/O addresses from 0
-     - *software expectation*
+     - PCI I/O addresses from 0. A port no card claims reads all ones and drops
+       a write; no error is latched
+     - *software expectation*; that such a port is no bus error is *inferred*:
+       the PROM reads port ``0x14`` when it runs the ROM of SGI's own FireGL X3,
+       and real machines start with that card. The value read is an
+       *approximation*
    * - ``0x800_0000``
      - PCI memory below 128 MiB
      - PCI memory addresses from 0 while ``ca_control1`` bits 31:24 are 0;
