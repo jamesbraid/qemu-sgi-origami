@@ -24,6 +24,7 @@ sgi_galileo_field(uint32_t field) "field %u"
 sgi_galileo_request_start(unsigned chan, uint32_t field) "chan %u field %u"
 sgi_galileo_tick_skipped(uint32_t field, bool ending, bool done) "after field %u ending=%d done=%d"
 sgi_galileo_done_taken(unsigned chan, uint32_t field) "chan %u field %u"
+sgi_galileo_field_late(int64_t missed, int64_t now_ns) "missed %" PRId64 " field boundaries at %" PRId64 " ns"
 
 # sgi-kona.c
 sgi_kona_pio_read(uint64_t sequence, int cpu, uint64_t offset, uint64_t value, unsigned int size, uint64_t vtime) "seq %" PRIu64 " cpu %d offset 0x%" PRIx64 " value 0x%" PRIx64 " size %u vtime %" PRIu64
