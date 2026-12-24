@@ -26,11 +26,17 @@ unpacked/bin/qemu-system-ia64 --version
 unpacked/bin/qemu-system-ia64 -M help | tee ia64-machines.txt
 grep -qw prism ia64-machines.txt
 grep -qw altix350 ia64-machines.txt
+unpacked/bin/qemu-system-i386 --version
+unpacked/bin/qemu-system-i386 -M help | tee i386-machines.txt
+grep -qw visws320 i386-machines.txt
+grep -qw visws540 i386-machines.txt
 quit() { printf '%s\n' '{"execute":"qmp_capabilities"}' '{"execute":"quit"}'; }
 head -c 4096 /dev/zero > magnum.bin
 quit | unpacked/bin/qemu-system-mips64el -M magnum -bios magnum.bin -S \
     -display none -monitor none -serial none -qmp stdio
 quit | unpacked/bin/qemu-system-ia64 -M none -S -display none -monitor none \
+    -serial none -qmp stdio
+quit | unpacked/bin/qemu-system-i386 -M none -S -display none -monitor none \
     -serial none -qmp stdio
 quit | unpacked/bin/qemu-system-mips64 -M none -S -display none -monitor none \
     -serial none -qmp stdio -vnc 127.0.0.1:0,to=99,password=on

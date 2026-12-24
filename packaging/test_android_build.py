@@ -103,8 +103,9 @@ class AndroidBuild(unittest.TestCase):
 
     def test_configure_keeps_android_runtime_dynamic(self):
         args = android.configure_args(Path('/ndk'), 'arm64')
-        self.assertIn('--target-list=mips64-softmmu,ia64-softmmu', args)
+        self.assertIn('--target-list=mips64-softmmu,ia64-softmmu,i386-softmmu', args)
         self.assertIn('--with-devices-mips64=android', args)
+        self.assertIn('--with-devices-i386=android', args)
         self.assertFalse([arg for arg in args if arg.startswith('--with-devices-ia64')])
         self.assertIn('--enable-chd', args)
         self.assertIn('--enable-werror', args)
@@ -195,7 +196,8 @@ class AndroidBuild(unittest.TestCase):
             self.assertRegex(archive.name, r'^sgi-origami-.*-android-arm64\.tar\.gz$')
             with tarfile.open(archive) as tar:
                 names = tar.getnames()
-            for name in ('bin/qemu-system-mips64', 'bin/qemu-system-ia64', 'bin/qemu-img',
+            for name in ('bin/qemu-system-mips64', 'bin/qemu-system-ia64',
+                         'bin/qemu-system-i386', 'bin/qemu-img',
                          'bin/qemu-sgi-machine-init', 'licenses/glib.copyright',
                          'licenses/qemu.COPYING', 'android-build-receipt.json'):
                 self.assertIn(name, names)
@@ -360,6 +362,7 @@ class AndroidBuild(unittest.TestCase):
             strips = {call.args[0][-1].name: call.args[0] for call in run.call_args_list}
             self.assertIn('--keep-symbol=coroutine_asm_switch', strips['qemu-system-mips64'])
             self.assertIn('--keep-symbol=coroutine_asm_switch', strips['qemu-system-ia64'])
+            self.assertIn('--keep-symbol=coroutine_asm_switch', strips['qemu-system-i386'])
             self.assertNotIn('--keep-symbol=coroutine_asm_switch', strips['qemu-img'])
             lost = lambda args, **kwargs: '' if args[0].name == 'llvm-nm' else fake_llvm(args)
             with (patch.object(android, 'run'),

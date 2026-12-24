@@ -8,6 +8,7 @@ else, in a fixed layout with no wrapping directory:
     bin/qemu-system-mips64   the MIPS emulator
     bin/qemu-system-mips64el the little-endian MIPS emulator (Magnum)
     bin/qemu-system-ia64     the Itanium emulator (Prism and Altix)
+    bin/qemu-system-i386     the x86 emulator (Visual Workstation)
     bin/qemu-img             disk image tool
     bin/qemu-sgi-machine-init
                              builds a new machine's storage
@@ -83,7 +84,7 @@ VCPKG_ENV = {
 
 # Executables in the archive, as paths in the build directory.
 PROGRAMS = ['qemu-system-mips64', 'qemu-system-mips64el',
-            'qemu-system-ia64', 'qemu-img',
+            'qemu-system-ia64', 'qemu-system-i386', 'qemu-img',
             'tools/sgi/qemu-sgi-machine-init']
 
 # configure arguments added when an Intel Mac builds the arm64 archive; the

@@ -1739,6 +1739,7 @@ class WindowsMode(unittest.TestCase):
         self.assertIn('qemu-img.exe', calls[1])
         self.assertIn('qemu-system-mips64el.exe', calls[1])
         self.assertIn('qemu-system-ia64.exe', calls[1])
+        self.assertIn('qemu-system-i386.exe', calls[1])
         self.assertIn('subprojects/libchdman-rs-0.289.5/chd-fixture.exe',
                       calls[1])
 

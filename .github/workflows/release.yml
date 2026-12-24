@@ -101,11 +101,17 @@ jobs:
             /sgi/bin/qemu-system-ia64 -M help | tee /tmp/ia64-machines
             grep -qw prism /tmp/ia64-machines
             grep -qw altix350 /tmp/ia64-machines
+            /sgi/bin/qemu-system-i386 --version
+            /sgi/bin/qemu-system-i386 -M help | tee /tmp/i386-machines
+            grep -qw visws320 /tmp/i386-machines
+            grep -qw visws540 /tmp/i386-machines
             quit() { printf "%s\n" "{\"execute\":\"qmp_capabilities\"}" "{\"execute\":\"quit\"}"; }
             head -c 4096 /dev/zero > /tmp/magnum.bin
             quit | /sgi/bin/qemu-system-mips64el -M magnum -bios /tmp/magnum.bin -S \
                 -display none -monitor none -serial none -qmp stdio
             quit | /sgi/bin/qemu-system-ia64 -M none -S -display none -monitor none \
+                -serial none -qmp stdio
+            quit | /sgi/bin/qemu-system-i386 -M none -S -display none -monitor none \
                 -serial none -qmp stdio
             quit | /sgi/bin/qemu-system-mips64 -M none -S -display none -monitor none \
                 -serial none -qmp stdio -vnc 127.0.0.1:0,password=on
@@ -214,6 +220,14 @@ jobs:
           $ia64Machines
           foreach ($machine in 'prism', 'altix350') {
               if (-not ($ia64Machines -match "\b$machine\b")) { throw "$machine is not listed" }
+          }
+          & "$bin\qemu-system-i386.exe" --version
+          if ($LASTEXITCODE) { throw "qemu-system-i386 --version: $LASTEXITCODE" }
+          $i386Machines = & "$bin\qemu-system-i386.exe" -M help
+          if ($LASTEXITCODE) { throw "qemu-system-i386 -M help: $LASTEXITCODE" }
+          $i386Machines
+          foreach ($machine in 'visws320', 'visws540') {
+              if (-not ($i386Machines -match "\b$machine\b")) { throw "$machine is not listed" }
           }
           # A bad option makes QEMU exit at once, so a process still running
           # after a few seconds has accepted them.
@@ -324,6 +338,14 @@ jobs:
           foreach ($machine in 'prism', 'altix350') {
               if (-not ($ia64Machines -match "\b$machine\b")) { throw "$machine is not listed" }
           }
+          & "$bin\qemu-system-i386.exe" --version
+          if ($LASTEXITCODE) { throw "qemu-system-i386 --version: $LASTEXITCODE" }
+          $i386Machines = & "$bin\qemu-system-i386.exe" -M help
+          if ($LASTEXITCODE) { throw "qemu-system-i386 -M help: $LASTEXITCODE" }
+          $i386Machines
+          foreach ($machine in 'visws320', 'visws540') {
+              if (-not ($i386Machines -match "\b$machine\b")) { throw "$machine is not listed" }
+          }
           # A bad option makes QEMU exit at once, so a process still running
           # after a few seconds has accepted them.
           function Test-Starts([string]$options, [string]$program = 'qemu-system-mips64', [string]$machine = 'none') {
@@ -409,7 +431,7 @@ jobs:
           test -f unpacked/licenses/sgi-gpu.THIRD-PARTY-NOTICES.txt
           ls unpacked/licenses/rust.*
           for p in qemu-system-mips64 qemu-system-mips64el qemu-system-ia64 \
-                   qemu-img qemu-sgi-machine-init; do
+                   qemu-system-i386 qemu-img qemu-sgi-machine-init; do
             test -f "unpacked/bin/$p"
           done
           find unpacked -type f | while read -r f; do
@@ -474,12 +496,12 @@ jobs:
           set -eu
           mkdir unpacked
           tar -xzf build-package/dist/*android-arm64.tar.gz -C unpacked
-          for p in qemu-system-mips64 qemu-system-ia64 qemu-img qemu-sgi-machine-init; do
+          for p in qemu-system-mips64 qemu-system-ia64 qemu-system-i386 qemu-img qemu-sgi-machine-init; do
             file unpacked/bin/$p | tee /dev/stderr | grep -q 'ARM aarch64'
           done
           ls unpacked/licenses unpacked/lib
           # The binary cannot run here; its --version text is a string in it.
-          for p in qemu-system-mips64 qemu-system-ia64; do
+          for p in qemu-system-mips64 qemu-system-ia64 qemu-system-i386; do
             if [ -n "$RELEASE_TAG" ]; then
               grep -aFo "(sgi-origami ${RELEASE_TAG#sgi-origami-})" unpacked/bin/$p
             else
@@ -493,7 +515,7 @@ jobs:
           (cd unpacked-tests && sha256sum -c SHA256SUMS)
           nm=$RUNNER_TEMP/android-ndk-r28c/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm
           for p in unpacked/bin/qemu-system-mips64 unpacked/bin/qemu-system-ia64 \
-                   unpacked-tests/qemu-system-mips64-unstripped; do
+                   unpacked/bin/qemu-system-i386 unpacked-tests/qemu-system-mips64-unstripped; do
             "$nm" --defined-only "$p" | grep ' coroutine_asm_switch$'
           done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
