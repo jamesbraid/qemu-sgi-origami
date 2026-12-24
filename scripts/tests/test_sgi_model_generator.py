@@ -846,16 +846,19 @@ class StorageTests(unittest.TestCase):
         """An Origin 2000 or Onyx 2 topology lists its BaseIO slot, whose
         card a machine property picks (a plain BaseIO may be built as the
         BaseIO-G, a BaseIO-G only as itself), and each empty XIO slot with
-        the five cards it takes by -device. The Octanes and O2s have their
-        own."""
+        the five cards it takes by -device. The Octanes, O2s and I-bricks
+        have their own."""
+        ibricks = {"origin3200", "origin3400", "origin3800", "origin3900",
+                   "onyx3000", "onyx3400"}
         with_slots = {name for name, item in _descriptions().items()
-                      if "board-slots" in item}
+                      if "board-slots" in item} - ibricks
         self.assertEqual(with_slots, {
             "o2", "o2plus", "octane", "octane2", "onyx2-deskside",
             "onyx2-rack", "origin2000-deskside",
             "origin2000-rack"})
         for name, topology in _descriptions().items():
-            if _record(name)["generation"] in ("ip30", "ip32"):
+            if (_record(name)["generation"] in ("ip30", "ip32")
+                    or name in ibricks):
                 continue
             for slot in topology.get("board-slots", []):
                 with self.subTest(topology=name,
@@ -890,6 +893,24 @@ class StorageTests(unittest.TestCase):
             {"onyx2-deskside": ["io1", "io2", "io3", "io5", "io6"],
              "onyx2-rack": ["io1", "io2", "io4", "io5", "io6",
                             "io8", "io9", "io10", "io11", "io12"]})
+
+    def test_i_brick_board_slots_list_the_free_pci_slots(self):
+        """An I-brick lists its PCI slots the default machine leaves empty,
+        each with the bus and device number of a Fibre Channel adapter."""
+        for name in ("origin3200", "origin3400", "origin3800", "origin3900",
+                     "onyx3000", "onyx3400"):
+            with self.subTest(topology=name):
+                slots = _descriptions()[name]["board-slots"]
+                self.assertEqual(
+                    [(slot["name"].partition("-")[2],
+                      [item["value"] for item in slot["placement"]],
+                      [item["device"] for item in slot["products"]])
+                     for slot in slots],
+                    [(f"pci{bus}-{device}",
+                      [f"ibrick-brick-head-{head}.0", str(device)],
+                      ["qlogic-isp2200"])
+                     for bus, head, device in ((1, "f", 2), (1, "f", 3),
+                                               (2, "e", 1), (2, "e", 2))])
 
     def test_octane_board_slots_list_the_pci_shoehorn_and_module(self):
         """An Octane lists a PCI shoehorn, empty, in each XIO slot a graphics
