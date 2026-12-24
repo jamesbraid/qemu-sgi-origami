@@ -105,6 +105,11 @@ sgi_pic_interrupt_packet(int64_t virtual_ns, unsigned head, unsigned pin, bool s
 # sgi-tioca.c: every accepted register store, in order.
 sgi_tioca_reg_write(uint64_t offset, uint64_t value) "offset 0x%" PRIx64 " value 0x%" PRIx64
 
+# sgi-tiocp.c
+sgi_tiocp_reg_write(unsigned int corelet, uint64_t offset, uint64_t value) "corelet %u offset 0x%" PRIx64 " value 0x%" PRIx64
+sgi_tiocp_config(unsigned int corelet, const char *op, unsigned int bus, unsigned int dev, unsigned int fn, unsigned int reg, unsigned int size, uint64_t value) "corelet %u %s %02x:%02x.%u reg 0x%02x size %u value 0x%" PRIx64
+sgi_tiocp_pin(unsigned int corelet, int pin, int level, uint64_t enable) "corelet %u pin %d level %d enable 0x%" PRIx64
+
 # sgi-xbridge.c
 sgi_xbridge_pci_irq(int64_t vtime, unsigned widget, unsigned device, unsigned pin, int level) "vtime %" PRId64 " source_widget %u device %u PCI_pin %u level %d"
 sgi_xbridge_irq_pin(int64_t vtime, unsigned widget, int pin, bool was, bool level, uint32_t status, uint32_t enable, uint32_t mode) "vtime %" PRId64 " source_widget %u pin %d %d->%d status 0x%08x enable 0x%08x mode 0x%08x"

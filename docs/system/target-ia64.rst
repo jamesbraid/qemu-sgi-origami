@@ -45,6 +45,7 @@ host still see only system memory.
    ia64/prism-graphics
    ia64/tio
    ia64/tioca
+   ia64/tiocp
 
 .. _ia64-device-tlb-purge:
 

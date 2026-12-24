@@ -94,3 +94,4 @@ config ALTIX350_TEST_FIXTURES
     select SGI_SHUB2
     select SGI_TIO
     select SGI_TIOCA
+    select SGI_TIOCP
