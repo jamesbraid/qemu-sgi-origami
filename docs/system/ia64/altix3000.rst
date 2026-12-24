@@ -526,7 +526,7 @@ reply; that only nodes 1 and 3 reach the IX-brick, on host ports A and B, with
 the PIC identity and the IO9 devices; that an error interrupt follows the id
 stored in ``+0x38`` to node 1 or node 3; that each node has its own 2 GiB; and the
 Bx2's refusals (a node count, ``-m`` and ``-smp`` that do not fit the topology, a
-fourth store on the 3300 and a bound store for the Bx2). Nodes 1 to 3 are
+fourth store on the 3300), and that the Bx2 takes a bound store. Nodes 1 to 3 are
 numbered through router A, as the PROM reaches them.
 
 The generic tests (``qom-test``, ``device-introspect-test``, ``test-hmp``)
