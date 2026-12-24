@@ -53,6 +53,10 @@ Sources
   so a driver offset below applies to both. The resource file holds no
   program for this board's DSPs; the library carries those itself, in an
   embedded resource fork.
+- The Smoke 4.0.3 builds of the driver and libraries,
+  :src:`sonic-usp-driver-smoke-4.0.3` and
+  :src:`sonic-usp-library-smoke-4.0.3`, compared in
+  :ref:`sgi-sonic-usp-releases`.
 
 No board, board photograph or captured PCI configuration space was
 available, and no measurement of one exists. Nothing on this page is a
@@ -150,6 +154,60 @@ Identity
        space.
      - *unknown*
      - A read-only configuration-space dump of a real board.
+
+.. _sgi-sonic-usp-releases:
+
+Releases
+========
+
+The Smoke 4.0.3 IP30 software (Octane, 2000 era) was compared with the Flame
+9.2.5 files this page cites.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 14 46
+
+   * - Fact
+     - Rating
+     - Source
+   * - The DSP program resources embedded in the two releases' libraries are
+       identical, so every behaviour of the DSP programs on this page holds for
+       4.0.3. What the host patches into them depends on board code, which
+       the rows below say differs or is unknown. In 4.0.3 the images are in
+       the resource library, the board code is in two other libraries and
+       there is no separate USP library.
+     - *software expectation*
+     - :src:`sonic-usp-library-smoke-4.0.3 0x45f60`,
+       :src:`sonic-usp-library-9.2.5 0x530248`
+   * - Both drivers print ``USP Driver (2.4)`` and every function is the same
+       size except the attach routine: 9.2.5 adds a slot adjustment when the
+       machine name is the IP35 platform's. The probe,
+       window mapping, interrupt handler and ioctls are the same.
+     - *software expectation*
+     - :src:`sonic-usp-driver-smoke-4.0.3`,
+       :src:`sonic-usp-driver-ip30-9.2.5`
+   * - The DSP configure, build and transfer-launcher routines are larger in
+       9.2.5 (2948 against 2932, 724 against 712 and 1748 against 1744
+       bytes) and the call-procedure routine is smaller (436 against 444).
+       Of the 1267 functions in both libraries, 163 are larger and 370
+       smaller in 9.2.5. Whether the two use the same constants was not
+       checked. The 4.0.3 configure routine has the six-slot path: it reads
+       the board record at ``+0xfc`` and, for a DSP index below 2 and model 4
+       or higher, calls a helper (``0x5ffca0e0``) that sets ``0x200`` in
+       control register B (``0x5ffca164``), as 9.2.5 does.
+     - *software expectation*
+     - :src:`sonic-usp-ssp-library-smoke-4.0.3 0x5ffca4f4 0x5ffcaa4c 0x5ffcab98`,
+       :src:`sonic-usp-library-9.2.5 0x5e03030`
+   * - Neither release's driver or library reads the EPROM window at
+       ``0xe0000``; the library's EPROM routine has no caller in either.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x5de3da0`,
+       :src:`sonic-usp-ssp-library-smoke-4.0.3 0x5ffabe60`
+   * - Which configure-routine patches 4.0.3 does not make, and what the
+       Flame 7.0 files hold.
+     - *unknown*
+     - The names each configure routine passes to its patch calls, and the
+       Flame 7.0 driver and library.
 
 .. _sgi-sonic-usp-window:
 
@@ -920,8 +978,8 @@ Moving data
        a nonzero residual, or bit ``0x10`` of the saved status clear,
        repeats the programming with the remainder, and zero with the bit
        set completes the transfer. A transfer is at most ``0x10000`` bytes
-       with two count bytes and ``0x1000000`` with three. That bit
-       ``0x10`` is the terminal count is *inferred*.
+       with two count bytes and ``0x1000000`` with three. What bit
+       ``0x10`` is has its own row below.
      - *software expectation*
      - :src:`sonic-usp-library-9.2.5 0x5d45390`,
        :src:`sonic-usp-library-9.2.5 0x5d45454-0x5d45514`,
@@ -946,9 +1004,8 @@ Moving data
        :src:`sonic-usp-library-9.2.5 0x5d43ab0`,
        :src:`sonic-usp-library-9.2.5 0x5d44330`.
    * - That ``X:0xc000`` is the controller's FIFO, that the static RAM
-       answers in both X and Y, that ``0xc000`` to ``0xcfff`` is one
-       decode region, and what the bus control register values around a
-       transfer change.
+       answers in both X and Y and that ``0xc000`` to ``0xcfff`` is one
+       decode region.
      - *inferred*
      - The same images; the controller registers are reached only from
        the host.
@@ -966,6 +1023,93 @@ Moving data
        settled.
      - *unknown*
      - A bus trace of a running board, or a schematic.
+   * - P:, X: and Y: addresses in the rows from here to the end of this table
+       are in the first DSP's final program for the eight-channel set. The
+       transfer interrupt is that DSP's IRQA input, armed level sensitive.
+       The routine at ``P:0xbe5e`` copies a twelve-word table into the
+       program, sets the busy flag (``X:0x06`` bit 6) and writes the
+       interrupt priority register with the IRQA field at level 1, level
+       sensitive. The IRQA vector (``P:0x08`` and ``P:0x09``, two words the
+       host rewrites at every launch) masks IRQA again and sets a
+       slice-wanted flag (``X:0x06`` bit 7). A slice therefore starts only
+       while the IRQA input is held asserted when the interrupt is armed.
+       The field layout is the DSP56001's, which is *inferred* for the
+       board's part.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x530248`, ``P:0xbe5e`` to
+       ``P:0xbe87``, ``P:0x08``, ``P:0x09``;
+       :src:`sonic-usp-library-9.2.5 0x5d43b64`,
+       :src:`sonic-usp-library-9.2.5 0x5d44180`;
+       :src:`motorola-dsp56000-dsp56001-users-manual-1990 printed p. 8-16`
+   * - The audio loop tests the slice-wanted flag once per click
+       (``P:0xc6``) and, when it is set, runs the routine whose address the
+       table put at ``P:0xc7`` in place of its ordinary 16-step pass. One
+       interrupt runs the routine on two consecutive clicks (a flag,
+       ``X:0x03`` bit 17, toggles at the end of each; the slice-wanted flag
+       stays set after the first), and the table's count word counts such
+       pairs. A pair moves 32 words, 16 per slice. After the last pair the
+       program restores its interrupt priority image from ``Y:0x3d`` and
+       the default routine address from ``Y:0x3e``, clears busy and, if
+       ``X:0x03`` bit 11 is set, sets bit 11 of the interrupt word
+       ``Y:0x03``, which the click loop turns into the host interrupt. While
+       pairs remain it arms IRQA again after each pair.
+     - *software expectation*
+     - The same program, ``P:0xc6``, ``P:0x143`` to ``P:0x16d``
+   * - A slice reads or writes sixteen words through the port at
+       ``X:0xcfff`` for the static RAM routines (``X:0xc000`` for the
+       host-command routines) and the static RAM through Y. The bus control
+       register (``X:0xfffe``) is loaded from ``Y:0x39`` at the start of the
+       slice and from ``Y:0x01`` (``0x1111``) at the end. The library's table
+       gives ``0x4111`` when its direction flag is zero and ``0x2111`` when
+       it is not. The top digit is the X-space wait-state field in the
+       DSP56001's layout (*inferred* for the board's part): four wait states
+       in one direction, two in the other. The dynamic-RAM-direct path
+       stores the same pair. That a nonzero flag is a write toward the disk
+       is *inferred* from the routine names.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x5d43b50-0x5d43b70`,
+       :src:`sonic-usp-library-9.2.5 0x5d43e20-0x5d43e34`; the same program,
+       ``P:0x143``
+   * - No slice routine and no launcher reads a controller or glue status bit
+       between words. The program's only pacing is the wait-state field and
+       the IRQA level before the slice. That the controller's own DMA
+       request is what asserts IRQA is *inferred* from the level-sensitive
+       arming and the lack of a poll; no software shows the wiring.
+     - *inferred*
+     - The same program and library ranges. A schematic, or a trace of the
+       IRQA input, would settle it.
+   * - The table words, by destination: 0 and 1 the two IRQA vector words
+       (``0x0abf01`` and ``0x0a0627`` from the library); 2 the slice bus
+       control value; 3 the routine entry, stored at ``P:0xc7``; 4 a
+       row-increment count (``Y:0x1d`` and ``Y:0x1e``); 5 an address stride
+       (``Y:0x29``); 6 a mask or modulus, -1 for a linear address; 7 the
+       pair count; 8 the port register (``0xcfff``); 9 the static RAM address
+       (``0xc000`` ORed with the offset); 10 a second address (zero); 11 a
+       chain pointer. A nonzero chain pointer makes the program load the next
+       four-word descriptor (count, row, column, second column) when the
+       count reaches zero. The names of words 4, 5 and 10 are *inferred* from
+       the use of their destinations.
+     - *software expectation*
+     - The same program, ``P:0xbe68`` to ``P:0xbe87``, ``P:0x158`` to
+       ``P:0x16d``; :src:`sonic-usp-library-9.2.5 0x5d440d0`,
+       :src:`sonic-usp-library-9.2.5 0x5d43ab0`
+   * - The status bit the library tests after a data phase is bit 4 of the
+       controller's status register. In the 53C90A and 53C90B register set
+       that bit is terminal count: it is set when the transfer counter
+       decrements to zero, cleared when the count is loaded (a DMA no-op also
+       loads it), and not cleared by reading the interrupt register. So
+       "residual zero and bit 4 set" means the controller consumed the whole
+       count. A nonzero residual or a clear bit makes the library programme
+       the controller again with the remainder. The register set is
+       *established*; that the fitted part keeps it is *inferred*.
+     - *inferred*
+     - :src:`ncr-53c90a-53c90b-datasheet-1991 printed p. 13`;
+       :src:`sonic-usp-library-9.2.5 0x5d45390`,
+       :src:`sonic-usp-library-9.2.5 0x5d47330`
+   * - Why a pair moves 32 words against a 16-byte FIFO, which signal asserts
+       IRQA and what the second slice's data does at the controller.
+     - *unknown*
+     - A schematic, or a trace of the IRQA input and the port across a pair.
 
 Register self-test
 ------------------
@@ -1044,6 +1188,295 @@ routine (:src:`sonic-usp-library-9.2.5 0x5d5d310`), whose accessors are at
        follows its own initialisation, so a model needs both.
 
 .. _sgi-sonic-usp-bringup:
+
+Audio path
+==========
+
+This section is what the four final programs set up and do with their serial
+ports. All of it is read from the shipped programs; what the converter box and
+the digital input send is not documented. The DSP56001 manual is cited to
+decode the register layouts, with the caveat that the board's part is
+unknown. P:, X: and Y: addresses in this section and the next are in the
+eight-channel final program of the DSP named, or of the first DSP where none
+is, in the images at :src:`sonic-usp-library-9.2.5 0x530248`.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 14 46
+
+   * - Fact
+     - Rating
+     - Source
+   * - The first and second final programs write the serial port's control
+       registers once at start-up: control register A (``X:0xffec``)
+       ``0x006000`` and control register B (``X:0xffed``) ``0x00f100``. The
+       third and fourth write A ``0x004001`` and B ``0x003900`` instead
+       (third ``P:0xa02e`` and ``P:0xa030``, fourth ``P:0xa01c`` and
+       ``P:0xa01e``). For the first two, A is 24-bit words with no
+       frame-rate divider and no prescaler. B is receive and transmit
+       enabled with both interrupts enabled, normal (not network) mode,
+       separate transmit and receive clocks (asynchronous), continuous
+       clock, one-bit frame sync for both directions, most significant bit
+       first, and clock and frame sync taken from the pins. The DSP is
+       therefore a slave of the converter's bit clock and frame sync.
+     - *software expectation*
+     - First DSP ``P:0x401e`` to ``P:0x4025``, second DSP ``P:0x8017`` to
+       ``P:0x801e``;
+       :src:`motorola-dsp56000-dsp56001-users-manual-1990 printed pp. 11-75 to 11-81`
+   * - On a board of model 4 or higher whose record has the six-slot flag (a
+       nonzero word at ``+0xfc``), the library sets the synchronous bit
+       (``0x200``) in control register B for the first two DSPs before the
+       program runs, so transmit and receive share clock and frame sync.
+       Other boards keep ``0x00f100``.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x5e02f00-0x5e02f90`,
+       :src:`sonic-usp-library-9.2.5 0x5e03318`,
+       :src:`sonic-usp-library-9.2.5 0x5e03438`
+   * - The serial communication interface is set to receive and transmit
+       enabled, receive interrupt enabled and 11-bit asynchronous words (one
+       start bit, eight data bits, odd parity, one stop bit), with the baud
+       divider in ``X:0xfff2`` patched by the host from the board's clock
+       figure. That it is a command channel to the I/O adapter is
+       *inferred*.
+     - *software expectation*
+     - Start-up code from ``P:0x4000``
+   * - The converter-side frame is a ring of the slot count in the shared Y
+       memory: ``Y:0xffc0`` for the first DSP, ``Y:0xffc8`` for the second.
+       The receive data interrupt stores the word at the ring pointer and the
+       transmit data interrupt takes the next word from the same ring, in
+       place. The slot count is 2 for program-set codes 4 and 12, 6 for codes
+       1, 9 and 10 when the board record's ``+0xfc`` word is nonzero, and 5
+       otherwise. The host patches the ring modulus to the count minus one
+       for the DSPs whose index in the board is 0 or 1. Both rings fit in
+       eight words.
+     - *software expectation*
+     - ``P:0x0c``, ``P:0x10``, ``P:0x401e``;
+       :src:`sonic-usp-library-9.2.5 0x5dfdf00`,
+       :src:`sonic-usp-library-9.2.5 0x5e02fa0`
+   * - Audio words are 24-bit signed fractions, processed with fractional
+       multiply-accumulate. The programs choose no sample rate: the clock and
+       frame sync come from outside, so 44.1 kHz and 48 kHz are properties of
+       the converter box or the digital input. The library measures the rate
+       afterwards from the second DSP's click counter and the board's clock
+       figure.
+     - *software expectation*
+     - The second DSP's program;
+       :src:`sonic-usp-library-9.2.5 0x5ddef00`
+   * - The audio loop waits once per pass for an IRQB event, seen as bit 14
+       of the port B direction register that the IRQB vector (``P:0x0a``)
+       sets, and once for port B pin 14 to read high, after the loop has
+       cleared the direction register. After each wait the program writes to
+       ``Y:0xffff``, an address outside the DSP56001 peripheral map.
+     - *software expectation*
+     - ``P:0x0a``, ``P:0xd0``, ``P:0xdb``, ``P:0x116`` to ``P:0x11a``
+   * - What drives the two inputs and what ``Y:0xffff`` is.
+     - *unknown*
+     - A schematic.
+   * - The first two DSPs take serial port interrupts with the rings above;
+       the first also runs the disk and SCSI routines and the second the
+       filters, levels and rate conversion. The third polls its serial port
+       (transmit-empty and receive-full flags) and serves the digital
+       interface: command words, a bit-banged programming word,
+       resynchronisation and the digital-input status decode. The fourth moves
+       outputs through the shared ring and its output matrix, and what it
+       does with the serial port it configures at start-up was not decoded.
+       These roles by name are *inferred*.
+     - *software expectation*
+     - The four final program images and their symbol tables
+   * - The third DSP changes its serial port per purpose. Command words use
+       control A ``0x4001`` (16-bit words) and B ``0xb930`` (network mode,
+       the DSP drives clock and frame sync, receive interrupt on), or
+       ``0xb130`` for several words at once (normal mode). The programming
+       word is built as 24 words whose bits 8 and 12, then 0 and 4, carry the
+       word's bits. The digital buffer mode loads A from ``Y:0x9fb7`` and B
+       from ``Y:0x57``. The library's resynchronise routine sets ``Y:0x57``
+       to ``0x3930`` (the DSP drives clock and frame sync) for clock source 2
+       and ``0x3900`` (clock and frame sync from the pin) for any other, on
+       model 4 and higher boards.
+     - *software expectation*
+     - Third DSP ``P:0x57c8`` to ``P:0x58d5``;
+       :src:`sonic-usp-library-9.2.5 0x5da9028`
+   * - What receives the command and programming words: the converter box, an
+       AES transceiver or a clock generator.
+     - *unknown*
+     - A schematic.
+   * - Clock selection. The library writes a source number 0 to 3 to the
+       clock register at ``+0x48`` (:ref:`sgi-sonic-usp-control`) and, for
+       sources 0, 1 and 3, first clears bits 5:4 of the third DSP's serial
+       port control register B, so that DSP takes clock and frame sync from
+       the pin. The resynchronise routine writes ``0x3930`` to that register
+       for source 2 and ``0x3900`` otherwise. Source 2 is therefore the board driving the
+       digital interface's clock, and the library selects it for its
+       internal-clock request and in command mode, so it is the board's own
+       clock (*inferred* from those uses). Sources 4 and 5, which the
+       library's clock setting maps to for the first board, leave the
+       register unchanged. What 0, 1 and 3 select is *unknown*; a board that
+       is not the first uses 3.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x5da8990`,
+       :src:`sonic-usp-library-9.2.5 0x5da9028`,
+       :src:`sonic-usp-library-9.2.5 0x5d8df90`,
+       :src:`sonic-usp-library-9.2.5 0x5d8dea0`
+   * - The 44.1 or 48 kHz choice is made in the I/O box. The library builds a
+       mode word for the box from a box clock source; the low three bits of
+       its first byte are the source number, and the third DSP sends the word
+       as a command word. The box's clock sources, in the library's list
+       order, are word sync, internal 44.1 kHz, internal 48 kHz and digital
+       inputs 1/2 to 7/8. That the source numbers follow that order is
+       *inferred*, and the upper fields of the word are *unknown*.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x5d90d60`
+   * - The library numbers I/O channels as ``(DSP index & 1) * n + 2 * n *
+       board number``, with ``n`` per DSP set by the program set: 8 for code
+       0, 4 for the eight-channel sets (codes 1 and 11), 2 for the
+       four-channel and DSSD sets (codes 2 and 16) and 1 for the two-channel
+       sets (codes 4 and 12). The first DSP therefore carries the first ``n``
+       channels and the second the next ``n``. That the board record's word at
+       ``+0xc`` is the board number is *inferred*.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x5e01fa0`,
+       :src:`sonic-usp-library-9.2.5 0x5dfceb0`,
+       :src:`sonic-usp-library-9.2.5 0x5dfcf90`
+   * - How a ring slot maps to a channel inside a DSP, what ring slot 0 holds
+       (and the fifth and sixth slots), and what the frame registers do with
+       the slot count minus one.
+     - *unknown*
+     - A schematic, or the converter box's protocol.
+
+Host control of the final programs
+==================================
+
+After start-up the programs have no play, record or stop command. The host
+drives them through four general mechanisms: memory writes, the
+call-procedure mailbox, the update queue and the interrupt word.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 14 46
+
+   * - Fact
+     - Rating
+     - Source
+   * - Memory writes. The host command ``0x93`` and the fast single-word
+       commands ``0x9a`` and ``0x9b`` patch X, Y and P words at the program's
+       addresses. Most control state (gain, matrix, click limits, the
+       interrupt mask at ``X:0x05``, whose default is ``0x23ce04``) is changed
+       this way.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x5dc5160`,
+       :src:`sonic-usp-library-9.2.5 0x5dc0430`,
+       :src:`sonic-usp-library-9.2.5 0x5de4750`
+   * - The call-procedure mailbox. The host writes a P address to ``Y:0xfd``
+       and sends host command ``0x92``; the DSP calls the routine from its
+       main loop. It starts the transfer launcher, the digital-mode and
+       resynchronise routines and the I/O command routines.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x5de48c0`,
+       :src:`sonic-usp-library-9.2.5 0x5dfb540`
+   * - The update queue. Host command ``0x9d`` sends the address of a node in
+       Y memory, and the DSP inserts it into a list headed at ``Y:0xef``
+       ordered by the 48-bit time in the node's first two words, with the
+       next pointer in the third. A node already in the list makes the DSP
+       store the node address at ``P:0xbc0b`` and empty the list. That start
+       and stop of play and record are scheduled this way is *inferred* from
+       symbol names.
+     - *software expectation*
+     - ``P:0xbc0c`` to ``P:0xbc3f``
+   * - All four programs consume the update queue the same way, at the end of
+       every click after the interrupt word test. A node is three words in Y
+       memory (click time high and low, next-node address) followed by a
+       subroutine that ends in a return. The DSP takes the head from
+       ``Y:0xef`` and treats it as damaged (saving it at ``X:0xe1`` and
+       emptying the queue) if it is below ``X:0xe0``, at or above ``Y:0xe0``
+       or equal to its own next pointer. It stops at the first node whose
+       time is later than the click counter (``X:0x02`` and ``Y:0x02``), and
+       otherwise makes the next pointer the head and calls the node. The
+       third and fourth DSPs keep the bounds at ``X:0x50``.
+     - *software expectation*
+     - First DSP ``P:0xb8d0`` to ``P:0xb8f1``, ``P:0xbc0c``; second DSP
+       ``P:0xb838``, ``P:0xba6f``; third DSP ``P:0x9ca8``, ``P:0x9eb0``;
+       fourth DSP ``P:0x9c29``, ``P:0x9e00``
+   * - The host builds a node and sends it as a block write of the node into Y
+       memory, then the node address through the transmit data register,
+       command ``0x9d`` and a wait for acceptance. The node code is assembled
+       in host memory from DSP instruction words (a move of a constant into a
+       register, then a move of the register to the target address). The
+       senders are the instant-play start, the scrub rate and mode routines,
+       the desk delay, the dynamics set-up, the envelope clock handler and
+       the resynchronise routine. The host's instruction table was read only
+       for its shape.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x5dc3ba0`,
+       :src:`sonic-usp-library-9.2.5 0x5dc6580`,
+       :src:`sonic-usp-library-9.2.5 0x5dc6dc0`,
+       :src:`sonic-usp-library-9.2.5 0x5de4a70`
+   * - Play and record use sixteen disk slots that run on every click of the
+       first DSP. At the start of a click the DSP writes the row word at
+       ``X:0xe6`` to the dynamic RAM's row port, then each slot does one
+       parallel move through ``Y:(r4)+``, where ``r4`` is the column word at
+       ``X:0xe7`` with modulus ``X:0xe8`` (the page size minus one, set by the
+       library). The column word is stored back, the click ends with a write
+       to ``Y:0xd000`` and the row word advances. A slot reads dynamic RAM
+       (play) or writes it (record) according to one read/write bit of its
+       move instruction, which the library sets or clears in the program. The
+       slot for a channel is the channel itself on a board with two overlays,
+       otherwise ``((ch >> 1) & ~1) | (ch & 1)`` for channels with bit 1 clear
+       (those with it set have no record slot), or ``ch - 8`` from 16 up on a
+       board that supports DSSD. That the sixteen words of a click are one
+       frame is *inferred*.
+     - *software expectation*
+     - ``P:0x43`` to ``P:0x9f``, ``P:0xb821`` to ``P:0xb823``, ``P:0xb91b``;
+       :src:`sonic-usp-library-9.2.5 0x5db8040`,
+       :src:`sonic-usp-library-9.2.5 0x5dfd7b0`
+   * - An instant-play start (program-set code 11) queues an update at the
+       play's start time that stores each channel's row cursor (``X:0x38`` up,
+       as ``0xd000 | row``) and column cursor (``X:0x25`` up, as ``0xe000 |
+       column``), derived from the start sample and the page size. A normal
+       play sets no go word; it changes the channel's envelope with a block
+       write and a queued switch-over.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x5dd1220`,
+       :src:`sonic-usp-library-9.2.5 0x5dfe190`,
+       :src:`sonic-usp-library-9.2.5 0x5dd4cf0`,
+       :src:`sonic-usp-library-9.2.5 0x5c1a460`
+   * - How a start sample becomes cursor values for a normal play, the
+       envelope table layout and the values a stop writes (a scrub rate and
+       mode update, an envelope fade, the release of the play and its timers).
+     - *unknown*
+     - A capture of the update nodes and the host's writes across one start
+       and stop.
+   * - There is no per-buffer interrupt. The pacing interrupt is bit
+       ``0x400`` of the interrupt word, the click timer: at the end of a
+       click, when ``X:0x03`` bit 10 is set and the click counter plus the
+       increment has reached the target at ``X:0x04`` and ``Y:0x04``, the DSP
+       sets the bit. The host's timer queue then writes the next callback's
+       time as the new target (or clears bit 10 when no callback remains) and
+       clears the DSP's port C pin. Player and recorder buffer work runs from
+       those callbacks. The other bits that matter are ``0x800`` (a SCSI or
+       dynamic RAM count reached zero, one per finished transfer) and
+       ``0x4000`` (the serial communication interface's transmit queue has
+       emptied).
+     - *software expectation*
+     - ``P:0xb8b4`` to ``P:0xb8c8``;
+       :src:`sonic-usp-library-9.2.5 0x5e09b50`,
+       :src:`sonic-usp-library-9.2.5 0x5dd8640`
+   * - At the end of each click the DSP tests ``Y:0x03`` against the mask at
+       ``X:0x05`` and, if any bit matches, sets port C pin 2 (``X:0xffe5`` bit
+       2), which the host sees as the board interrupt. The host reads each
+       DSP's pin and then the word, and routes by bit: ``0x800`` a SCSI or
+       dynamic RAM count reached zero, ``0x10000`` the scrub tick (every 256
+       clicks, only while ``X:0x03`` bit 19 is set), ``0x4`` MPEG, ``0x400``
+       the timer queue, ``0x200`` a message from the serial port. The host
+       acknowledges by clearing the bit with the read-and-clear dispatch and
+       then clearing port C pin 2 with the monitor's dispatch index 6.
+       Further bits (``0x20000``, ``0x200000``, ``0xf0000``) are tested and
+       their handlers were not pinned.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x5de5cb0`, ``P:0x165``
+   * - The record path beyond the direction bit, and the encoding of the
+       stop's queued updates.
+     - *unknown*
+     - A capture of the update nodes across one start and stop.
 
 Bring-up
 ========
@@ -1525,6 +1958,61 @@ the DSP programs require them. DSP addresses are written P:, X: and Y:.
      - *inferred*
      - :src:`sonic-usp-library-9.2.5 0x5db5b50`
 
+DSP external program memory the second-stage monitor needs
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+In phase 5 the library loads a minimal monitor into the DSPs' on-chip
+program RAM, then writes the second-stage monitor to every DSP with the
+minimal monitor's memory-move command and soft-resets them. The rows below
+come from the shipped Smoke 4.0.3 libraries and DSP resources, not from a
+board.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 56 14 30
+
+   * - Fact
+     - Rating
+     - Source
+   * - The five segments of the second-stage monitor, 818 words, are
+       written to ``P:0x3040`` to ``0x3371`` and run there. After the soft
+       reset the reset vector jumps to ``P:0x32db``; the monitor copies
+       ``P:0x3332`` to ``0x3371`` over the vector table at ``P:0``, sets
+       the host control register to 5 and waits at ``P:0x3040``. So
+       ``P:0x3040`` to ``0x3371`` must hold what is written. Nothing
+       compares or checksums the words after they are written.
+     - *software expectation*
+     - The library's DSP build routine and the routine it calls to write
+       the monitor to every DSP and reset them:
+       :src:`sonic-usp-ssp-library-smoke-4.0.3 0x5ffc1d88 0x5ffc6ed0`;
+       the monitor's resource in
+       :src:`sonic-usp-library-smoke-4.0.3 0x45f60`
+   * - The final programs' highest program segment ends at ``P:0xbecb``
+       (``P:0xbe60`` to ``0xbecb``), so ``P:0x4000`` to ``0xbecb`` must hold
+       what is written.
+     - *software expectation*
+     - :src:`sonic-usp-library-smoke-4.0.3 0x45f60`
+   * - Nothing sizes or tests P memory: the diagnostics test only X and Y,
+       and no shipped image loads code at ``P:0x0200`` to ``0x303f``,
+       ``0x3372`` to ``0x3fff`` or ``0xc000`` up. Whether RAM answers
+       there is *unknown*.
+     - *unknown*
+     - The same libraries.
+   * - In the first DSP's three final programs the Y data segment starts at
+       the word after the last program segment (``0xbe73``, ``0xbe88`` and
+       ``0xbecc``). That fits ``P:0x4000`` to ``0xbfff`` being the same cells
+       as X and Y there, which is *inferred*. Whether P aliases X or Y below
+       ``0x4000`` is *unknown*.
+     - *inferred*
+     - :src:`sonic-usp-library-smoke-4.0.3 0x45f60`
+   * - "Processor 0 dead entering getBBLinkage" comes after the board
+       routine's first write (``X:0xffe4``) fails, and -550 is loaded in
+       the memory-write routine's wait to send the third word. That fits a
+       DSP that stopped reading its host port, and that a DSP fetching
+       instructions from empty program memory causes it is *inferred*.
+     - *inferred*
+     - :src:`sonic-usp-ssp-library-smoke-4.0.3 0x5ffbd9e0 0x5ffbda80 0x5ff90cc0`
+
 DRAM organisation as the diagnostic probes it
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -1811,7 +2299,9 @@ not modelled, so the board cannot yet move bulk data to a disk. Every choice the
        programs do not touch, reads zero, keeps no write and is logged as
        unimplemented. The ranges are those the page shows programs using;
        the 32768 words of external memory the first diagnostic phase
-       counts are not placed.
+       counts are not placed. There is no program RAM below ``P:0x4000``,
+       so the second-stage monitor written to ``P:0x3040`` to ``0x3371``
+       is lost and a Smoke 4.0.3 run stops at the first call into it.
      - *approximation*
      - The board's schematic, or the first diagnostic program run against
        a model.
