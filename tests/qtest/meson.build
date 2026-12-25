@@ -97,6 +97,13 @@ slow_qtests = {
   # 36 cases, each starting an emulator: 7 to 12 CPU-seconds, 82 to 145 s at
   # load average 440, and killed at the default in 8 of 20 CI full runs.
   'sgi-hal1-test': 300,
+  # Three times the slowest of 37 queue full runs, 23 to 25 December,
+  # rounded up; sgi-gr2-test was killed at 60 s in 3, so counts as 60.
+  'sgi-gr2-test': 180,
+  'sn0-origin2000-kona-test': 160,
+  'sn1-pi-polled-read-test': 140,
+  'sgi-hpc1-test': 140,
+  'sgi-kbd-mouse-test': 100,
   # 16 of its 20 cases took 60 s beside other suites at load near 400.
   'sgi-idle-detect-test': 240,
   # 24 to 87 s at load average 160 to 390 (about 7 s in CI), 2026-12-12; three
@@ -1443,9 +1450,10 @@ foreach dir : target_dirs
          # times its 105.8 s at load 80 to 110. sgi-mace-serial-dma-test and
          # sgi-vice-test: three times their slowest CI full-run duration.
          # sgi-mace-audio-test: three times the budget it exhausted.
+         # sgi-mace-id-test: three times its 51.7 s slowest, rounded up.
          timeout: {'aic7880-test': 300, 'sgi-vice-msp-test': 330,
                    'sgi-mace-serial-dma-test': 140,
-                   'sgi-mace-audio-test': 180,
+                   'sgi-mace-audio-test': 180, 'sgi-mace-id-test': 160,
                    'sgi-vice-test': 150}.get(
                     test, slow_qtests.get(test, 60)),
          priority: test == 'sgi-replay-test' ? 1100 :
