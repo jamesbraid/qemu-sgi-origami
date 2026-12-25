@@ -25,6 +25,7 @@
 #include "system/qtest.h"
 #include "system/runstate.h"
 #include "qom/object.h"
+#include "ui/display-shm.h"
 #include "hw/display/sgi-gr2.h"
 #include "hw/display/sgi/engine-host.h"
 #include "hw/display/sgi/scanout.h"
@@ -701,6 +702,27 @@ static void gr2_blank_start(SGIGr2State *s)
               period * GR2_BLANK_LINES / GR2_FRAME_LINES);
 }
 
+/*
+ * A shared-memory viewer is sampled only when lines are marked, so mark what
+ * the engine drew into. The rows stay the next compose's to take.
+ */
+static void gr2_mark_drawn(SGIGr2State *s)
+{
+    uint32_t runs[2 * GR2_MAX_RUNS];
+    size_t n = 0;
+
+    /* The composer is one thread's at a time: a compose out has it. */
+    if (!dshm_head_active(s->scanout.dshm) || !s->composer || s->compose ||
+        sgi_gr2_composer_take_damage(s->composer, runs, GR2_MAX_RUNS, &n) !=
+        IRIS_ENGINE_OK) {
+        return;
+    }
+    for (size_t i = 0; i < n; i++) {
+        sgi_scanout_invalidate(&s->scanout, runs[2 * i],
+                               runs[2 * i + 1] - runs[2 * i]);
+    }
+}
+
 /* The retrace: the engine's frame boundary, the cursor, and the INT2 lines. */
 static void gr2_retrace(void *opaque)
 {
@@ -717,6 +739,7 @@ static void gr2_retrace(void *opaque)
         sgi_scanout_cursor_hide(&s->scanout);
     }
     gr2_pump(s);
+    gr2_mark_drawn(s);
     qemu_irq_pulse(s->irq[1]);
     gr2_blank_start(s);
 }

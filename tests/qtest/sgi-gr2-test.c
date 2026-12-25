@@ -15,6 +15,7 @@
 #include "sgi-launch.h"
 #include "sgi-migrate.h"
 #include "sgi-mc-regs.h"
+#include "display-shm-viewer.h"
 
 #define GR2         UINT64_C(0x1f000000)
 #define MC_BASE     UINT64_C(0x1fa00000)
@@ -1173,7 +1174,7 @@ typedef struct Gr2Rig {
 } Gr2Rig;
 
 /* A board with a white cursor at (200, 300) shown, and its first picture. */
-static Gr2Rig *rig_new(void)
+static Gr2Rig *rig_new(const char *args)
 {
     g_autofree char *prom = g_build_filename(tmpdir, "prom.bin", NULL);
     g_autofree char *sock = g_build_filename(tmpdir, "gr2-mon.sock", NULL);
@@ -1182,7 +1183,8 @@ static Gr2Rig *rig_new(void)
     unlink(sock);
     r->q = qtest_initf("-M indigo -bios %s -S -display none "
                        "-device sgi-gr2,id=gr2 "
-                       "-monitor unix:%s,server=on,wait=off", prom, sock);
+                       "-monitor unix:%s,server=on,wait=off %s", prom, sock,
+                       args);
     r->mon = unix_connect(sock, NULL);
     g_assert_cmpint(r->mon, >=, 0);
     g_free(hmp_read(r->mon));
@@ -1223,7 +1225,7 @@ static void settle(QTestState *q)
 /* A draw after a compose took its rows is shown by the next update. */
 static void test_draw_behind_compose(void)
 {
-    Gr2Rig *r = rig_new();
+    Gr2Rig *r = rig_new("");
 
     cursor_at(r->q, 200, 400);
     hmp_set_u32(r->mon, "x-test-compose-delay-ms", 60000);
@@ -1246,7 +1248,7 @@ static void test_draw_behind_compose(void)
 /* A compose held out reaches neither a register, nor the FIFO line. */
 static void test_slow_compose_holds_nothing(void)
 {
-    Gr2Rig *r = rig_new();
+    Gr2Rig *r = rig_new("");
     QTestState *q = r->q;
     uint64_t frames;
 
@@ -1279,7 +1281,7 @@ static void test_slow_compose_holds_nothing(void)
 /* Every update is composed and shows the draw before it. */
 static void test_no_update_skipped(void)
 {
-    Gr2Rig *r = rig_new();
+    Gr2Rig *r = rig_new("");
 
     for (unsigned i = 0; i < 5; i++) {
         unsigned x = 100 + 150 * i, y = 100 + 160 * i;
@@ -1298,7 +1300,7 @@ static void test_no_update_skipped(void)
 /* A stop, a reset and the end of the machine with a compose out. */
 static void test_compose_at_stop(void)
 {
-    Gr2Rig *r = rig_new();
+    Gr2Rig *r = rig_new("");
     QTestState *q = r->q;
     uint64_t frames;
     int64_t t0;
@@ -1345,7 +1347,7 @@ static void test_compose_at_stop(void)
 /* A tap makes the clock's retrace update synchronously, so it waits. */
 static void test_tap_update_waits(void)
 {
-    Gr2Rig *r = rig_new();
+    Gr2Rig *r = rig_new("");
     QTestState *q = r->q;
     int64_t t0, dt;
 
@@ -1361,6 +1363,63 @@ static void test_tap_update_waits(void)
     dump_wait(q);
     g_assert_cmpint(dt, >, 500000);
     g_assert_cmphex(dump_pixel(r->file, 200, 400), ==, CURSOR_RGB);
+    rig_free(r);
+}
+
+/* One retrace per step with a request standing; true if a frame came. */
+static bool shm_retraces(QTestState *q, Viewer *v, uint64_t *seen, unsigned n,
+                         unsigned x, unsigned y, uint32_t *px)
+{
+    bool got = false;
+
+    for (unsigned i = 0; i < n; i++) {
+        VFrame f;
+
+        v_request(v, 0, DSHM_REQ_FRAME, *seen, 0, 0);
+        qtest_clock_step(q, 17000000);
+        if (v_frame(v, &f, 50)) {
+            *seen = f.serial;
+            *px = v_px(v, &f, x, y);
+            v_release(v, &f);
+            got = true;
+        }
+    }
+    return got;
+}
+
+/* A draw reaches a shared-memory viewer unasked; a still screen sends none. */
+static void test_shm_viewer_sees_draw(void)
+{
+    g_autofree char *sock = g_build_filename(tmpdir, "gr2-shm.sock", NULL);
+    g_autofree char *args = g_strdup_printf("-device display-shm,path=%s",
+                                            sock);
+    Gr2Rig *r = rig_new(args);
+    Viewer *v = v_open(sock, (VOpts) { .credit = 1 });
+    uint64_t seen, frames;
+    uint32_t px = 0;
+    VFrame f;
+
+    v_request(v, 0, DSHM_REQ_FRAME, 0, 0, DSHM_REQ_SAMPLE_NOW);
+    g_assert_true(v_frame(v, &f, V_WAIT_MS));
+    g_assert_cmphex(v_px(v, &f, 200, 300), ==, CURSOR_RGB);
+    seen = f.serial;
+    v_release(v, &f);
+
+    /* The setup's last stores may mark the picture once more. */
+    shm_retraces(r->q, v, &seen, 10, 0, 0, &px);
+    frames = hmp_u64(r->mon, "x-test-cpu-frames");
+    g_assert_false(shm_retraces(r->q, v, &seen, 30, 0, 0, &px));
+    g_assert_cmpuint(hmp_u64(r->mon, "x-test-cpu-frames"), ==, frames);
+
+    for (unsigned i = 0; i < 3; i++) {
+        unsigned x = 400 + 100 * i;
+
+        cursor_at(r->q, x, 600);
+        settle(r->q);
+        g_assert_true(shm_retraces(r->q, v, &seen, 10, x, 600, &px));
+        g_assert_cmphex(px, ==, CURSOR_RGB);
+    }
+    v_close(v);
     rig_free(r);
 }
 
@@ -1486,6 +1545,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-gr2/no-update-skipped", test_no_update_skipped);
     qtest_add_func("/sgi-gr2/compose-at-stop", test_compose_at_stop);
     qtest_add_func("/sgi-gr2/tap-update-waits", test_tap_update_waits);
+    qtest_add_func("/sgi-gr2/shm-viewer-sees-draw", test_shm_viewer_sees_draw);
     qtest_add_func("/sgi-gr2/migration", test_migration);
     qtest_add_func("/sgi-gr2/migration-fifo", test_migration_fifo);
     ret = g_test_run();
