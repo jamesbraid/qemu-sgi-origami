@@ -268,8 +268,9 @@ static void test_control_block(void)
 /*
  * Interrupt status reads zero, since no source exists to set the SCSI bit,
  * and is read only. The EEPROM word, the SCSI status and the offsets
- * between registers are not modelled: they read zero, keep nothing and
- * leave a log line.
+ * between registers are not modelled: they read zero and keep nothing, and
+ * leave a log line, except a read of the SCSI status, which the library
+ * makes after every SCSI write.
  */
 static void test_control_block_unmodelled(void)
 {
@@ -287,8 +288,12 @@ static void test_control_block_unmodelled(void)
     g_assert_true(logged(&b, "write to the read-only interrupt status"));
     g_assert_true(logged(&b, "write of unmodelled control block register, "
                          "window offset 0x80040"));
-    g_assert_true(logged(&b, "read of unmodelled control block register, "
+    g_assert_true(logged(&b, "write of unmodelled control block register, "
                          "window offset 0x80050"));
+    g_assert_true(logged(&b, "read of unmodelled control block register, "
+                         "window offset 0x80040"));
+    g_assert_false(logged(&b, "read of unmodelled control block register, "
+                          "window offset 0x80050"));
     board_quit(&b);
 }
 
