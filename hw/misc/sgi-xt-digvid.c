@@ -42,6 +42,7 @@
 #include "qemu/units.h"
 #include "qom/object.h"
 #include "system/memory.h"
+#include "trace.h"
 
 #define TYPE_SGI_XT_DIGVID "sgi-xt-digvid"
 OBJECT_DECLARE_TYPE(DM2State, DM2Class, SGI_XT_DIGVID)
@@ -403,6 +404,8 @@ typedef struct DM2Pipe {
     uint32_t pending_flags;
     /* When the pending (or last) field timer was set to fire; 0 when idle. */
     int64_t next_field_ns;
+    /* When the last field tick ran; for the trace only, not migrated. */
+    int64_t last_tick_ns;
     QEMUTimer *field_timer;
     QEMUTimer *poll_timer;
 } DM2Pipe;
@@ -709,6 +712,7 @@ static void dm2_ring_flush(DM2State *s, unsigned p)
         return;
     }
     if (cur & RING_FLAG_VALID) {
+        trace_sgi_xt_digvid_ring_held(p, pp->ring_head);
         timer_mod(pp->poll_timer,
                   qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + RING_POLL_NS);
         return;
@@ -733,6 +737,8 @@ static void dm2_ring_flush(DM2State *s, unsigned p)
         dm2_ring_drop(s, p);
         return;
     }
+    trace_sgi_xt_digvid_ring_write(p, pp->ring_head, pp->pending_ust & UST_MASK,
+                                   pp->pending_flags | RING_FLAG_VALID);
     pp->ring_head = (pp->ring_head + 1) % RING_ENTRIES;
     pp->pending = false;
     pp->pending_flags = 0;
@@ -1131,6 +1137,7 @@ static void dm2_pipe_update(DM2State *s, unsigned p)
     } else {
         timer_del(pp->field_timer);
         pp->next_field_ns = 0;
+        pp->last_tick_ns = 0;
     }
 }
 
@@ -1457,6 +1464,15 @@ static void dm2_field_tick(DM2State *s, unsigned p)
         if (fields == 2 && prev_parity) {
             flags |= RING_FLAG_ONE;
         }
+    }
+    if (trace_event_get_state_backends(TRACE_SGI_XT_DIGVID_FIELD)) {
+        int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+        trace_sgi_xt_digvid_field(p, now - field_ns,
+                                  pp->last_tick_ns ? now - pp->last_tick_ns : 0,
+                                  pp->armed, pp->queued, pp->field_ints, flags,
+                                  qemu_clock_get_ns(QEMU_CLOCK_REALTIME));
+        pp->last_tick_ns = now;
     }
     dm2_ring_post_at(s, p, flags, field_ns);
     if (signal_lost) {
