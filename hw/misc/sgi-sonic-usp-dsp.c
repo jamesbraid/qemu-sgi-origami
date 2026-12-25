@@ -509,7 +509,7 @@ static void hi_reset_common(SonicUspDsp *d)
     d->hc_raised = false;
 }
 
-/* The individual reset, from clearing PBC bit 0, keeps HCR and IVR. */
+/* The individual reset, from clearing PBC bits 1:0, keeps HCR and IVR. */
 static void hi_reset_individual(SonicUspDsp *d)
 {
     hi_reset_common(d);
@@ -722,7 +722,7 @@ static void periph_write(SonicUspDsp *d, uint32_t addr, uint32_t val)
     case X_PBC:
         old = d->pbc;
         d->pbc = val & 0xffff;
-        if ((old & 1) && !(d->pbc & 1)) {
+        if ((old & 3) && !(d->pbc & 3)) {
             hi_reset_individual(d);
         }
         break;

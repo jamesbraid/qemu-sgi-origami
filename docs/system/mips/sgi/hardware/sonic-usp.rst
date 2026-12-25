@@ -2842,6 +2842,21 @@ not modelled, so the board cannot yet move bulk data to a disk. Every choice the
      - *established* for the chip, *approximation* for the pin's use
      - :src:`motorola-dsp56000-dsp56001-users-manual-1990 printed pp. 10-10 to 10-27`;
        the page above for the pin.
+   * - Port B control bits 1:0 select the host interface for any value but
+       0: ``1`` is the host interface and ``2`` is the host interface with
+       the host acknowledge pin as a general-purpose pin
+       (:src:`motorola-dsp56002-users-manual-1993 printed p. 5-4`, Figure
+       5-2). Clearing both bits is the host interface's individual reset,
+       one of four sources with hardware reset, the RESET instruction and
+       STOP (printed pp. 5-11, 5-17 and 5-18, Tables 5-1 and 5-5). The
+       manual's text says "bits 0 and 1" on the DSP side and "bit 0" on
+       the host side, and Table 5-6 (printed p. 5-32) prints the two bits
+       in the opposite column order, but under any reading ``2`` keeps the
+       host interface on. No other write to PBC is listed as a reset
+       (*inferred* from that list). The final programs write ``2`` at
+       start-up, so the host interface stays on and nothing is reset.
+     - *established* for the chip
+     - The manual pages cited
 
 .. _sgi-sonic-usp-limits:
 
@@ -3002,6 +3017,8 @@ test head and checks that:
   register resets to ``0xffff``;
 - a DSP's port C pin 2 drives the board interrupt line while the board
   interrupt enable is set;
+- a DSP that writes port B control 2 after the host has set HF0 keeps the
+  host interface and HF0, and one that clears both bits resets it;
 - the on-chip timer takes its interrupt at the level IPR's field gives and
   none when the field is 0, sets TS when polled, clears TS on a read and
   on the interrupt, and stops in mode 1 and restarts in mode 0, and a DSP
