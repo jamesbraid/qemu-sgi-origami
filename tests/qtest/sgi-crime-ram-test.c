@@ -459,6 +459,12 @@ static void test_iris_migration_keeps_registers(void)
 }
 
 /*
+ * Holds each transfer long enough to stop the machine during the first one,
+ * even on a loaded host. A case waits this long for every transfer it runs.
+ */
+#define HOLD_TRANSFER ",x-engine-transfer-lag-us=5000000"
+
+/*
  * A transfer still waiting in the engine at the stop finishes before the RAM
  * is sent, and the triangles queued behind it run on the destination.
  */
@@ -467,7 +473,7 @@ static void test_iris_migration_keeps_queued_drawing(void)
     g_autofree uint8_t *want = g_malloc(65536);
     g_autofree uint8_t *got = g_malloc(65536);
     QTestState *control = iris_start(64, "", "");
-    QTestState *from = iris_start(64, ",x-engine-transfer-lag-us=300000", "");
+    QTestState *from = iris_start(64, HOLD_TRANSFER, "");
     QTestState *to = iris_start(64, "", "-incoming defer");
     int64_t at;
 
@@ -503,8 +509,7 @@ static void test_iris_migration_restores_banks_before_drawing(void)
                                              0x30000);
     g_autofree char *other_row = g_strdup_printf("read %u 8", (128U << 20) +
                                                  0x30000 + TILE_ROW);
-    g_autofree char *lagged = g_strconcat(banks,
-        ",x-engine-transfer-lag-us=300000", NULL);
+    g_autofree char *lagged = g_strconcat(banks, HOLD_TRANSFER, NULL);
     QTestState *from = iris_start(256, lagged, "");
     QTestState *to = iris_start(256, banks, "-incoming defer");
     int64_t at;
