@@ -10,15 +10,28 @@
 #include "qemu/osdep.h"
 #include "libqtest.h"
 #include "qobject/qdict.h"
+#ifdef __linux__
+#include <glob.h>
+#endif
 
 /*
  * The GPU tests run on a software adapter, which sgi-gpu refuses unless
  * SGI_GPU=software; a caller's own SGI_GPU wins (empty runs on a real GPU).
+ * A Linux host with no lavapipe keeps its real GPU, or they would all skip.
  */
 static inline void qtest_gpu_software_default(void)
 {
-    g_setenv("SGI_GPU", g_getenv("SGI_GPU") ? g_getenv("SGI_GPU") : "software",
-             true);
+#ifdef __linux__
+    glob_t lavapipe;
+    int found = glob("/usr/share/vulkan/icd.d/lvp_icd*.json", 0, NULL,
+                     &lavapipe);
+
+    globfree(&lavapipe);
+    if (found) {
+        return;
+    }
+#endif
+    g_setenv("SGI_GPU", "software", false);
 }
 
 /*

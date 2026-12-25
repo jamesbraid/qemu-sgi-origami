@@ -3987,12 +3987,14 @@ if have_sgi_gpu
   # build with no GPU driver skips the cases that need one.
   if not meson.is_cross_build()
     # The GPU tests run on lavapipe: SGI_GPU=software opts them in, even on a
-    # host with a GPU. Where lavapipe is installed a missing adapter, or a
-    # lost opt-in, fails them (IRIS_TEST_GPU for the engines, IRIS_REQUIRE_GPU
-    # for rust/sgi-gpu, COBALT_REQUIRE_GPU).
+    # host with a GPU; a Linux host with no lavapipe runs them on its GPU.
+    # Where lavapipe is installed a missing adapter, or a lost opt-in, fails
+    # them (IRIS_TEST_GPU for the engines, IRIS_REQUIRE_GPU for rust/sgi-gpu,
+    # COBALT_REQUIRE_GPU).
     lavapipe = run_command('sh', '-c', 'ls /usr/share/vulkan/icd.d/lvp_icd*.json',
                            check: false)
     require_gpu = lavapipe.returncode() == 0 ? '1' : '0'
+    sgi_gpu_mode = (host_os == 'linux' and require_gpu == '0') ? '' : 'software'
     # Compile the sgi-engines workspace once in parallel, then run its test
     # binaries concurrently while keeping sgi-gpu-core single-threaded.
     test('rust-sgi-engines-tests', sh,
@@ -4005,7 +4007,7 @@ if have_sgi_gpu
                 '--target-dir', meson.current_build_dir() / 'cargo-sgi-test',
                 '--serial-pkg', 'sgi-gpu-core',
                 '--split-lib', 'sgi-mgras:dev::mgras::wgpu::tests'],
-         env: {'SGI_GPU': 'software',
+         env: {'SGI_GPU': sgi_gpu_mode,
                'IRIS_TEST_GPU': require_gpu == '1' ? 'require' : ''},
          suite: ['unit', 'rust', 'sgi-rust-crates'], is_parallel: false,
          timeout: 3600)
@@ -4017,7 +4019,7 @@ if have_sgi_gpu
                   'test', '--profile', 'test-release', '--locked', '--manifest-path',
                   crate_dir / 'Cargo.toml',
                   '--target-dir', meson.current_build_dir() / ('cargo-sgi-' + crate)],
-           env: {'RUST_TEST_THREADS': '8', 'SGI_GPU': 'software'},
+           env: {'RUST_TEST_THREADS': '8', 'SGI_GPU': sgi_gpu_mode},
            suite: ['unit', 'rust', 'sgi-rust-crates'], is_parallel: true,
            timeout: 3600)
     endforeach
@@ -4041,7 +4043,7 @@ if have_sgi_gpu
                 'test', '--profile', 'test-release', '--locked', '--manifest-path',
                 meson.project_source_root() / 'rust/sgi-gpu/Cargo.toml',
                 '--target-dir', meson.current_build_dir() / 'cargo-sgi-test'],
-         env: {'RUST_TEST_THREADS': '8', 'SGI_GPU': 'software',
+         env: {'RUST_TEST_THREADS': '8', 'SGI_GPU': sgi_gpu_mode,
                'IRIS_REQUIRE_GPU': require_gpu},
          suite: ['unit', 'rust', 'sgi-rust-crates'], is_parallel: false,
          timeout: 3600)
@@ -4055,7 +4057,7 @@ if have_sgi_gpu
                 meson.project_source_root() / 'rust/sgi-cobalt/Cargo.toml',
                 '--target-dir', meson.current_build_dir() / 'cargo-sgi-test',
                 '--', 'gpu::'],
-         env: {'RUST_TEST_THREADS': '1', 'SGI_GPU': 'software',
+         env: {'RUST_TEST_THREADS': '1', 'SGI_GPU': sgi_gpu_mode,
                'COBALT_REQUIRE_GPU': require_gpu},
          suite: ['unit', 'rust', 'sgi-rust-crates'], is_parallel: false,
          timeout: 3600)
