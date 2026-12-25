@@ -1241,6 +1241,138 @@ static void test_module_serial_lines(void)
     }
 }
 
+/* The console and default port are the PROM's; nothing else follows them. */
+static void test_console_module(void)
+{
+#define C(n, at) SGI_MODULE(n, "c-brick", at)
+#define I14 SGI_MODULE(2, "i-brick", "001i14")
+#define LINK SGI_CABLE(0, "001c04/link", "001c07/link")
+#define XIO(at) SGI_CABLE(1, at "/xio", "001i14/a")
+    static const struct {
+        const char *machine;
+        unsigned int smp;
+        const char *console, *first, *port;
+    } cases[] = {
+        { "origin300" SGI_MODULE(0, "origin300-module", "1")
+          SGI_MODULE(1, "origin300-module", "2"), 4, "1", "1" },
+        { "origin300" SGI_MODULE(0, "origin300-module", "10")
+          SGI_MODULE(1, "origin300-module", "9"), 4, "9", "10" },
+        { "origin350" SGI_MODULE(0, "origin350", "1")
+          SGI_MODULE(1, "origin350", "2"), 8, "1", "1" },
+        { "origin350" SGI_MODULE(0, "origin350", "2")
+          SGI_MODULE(1, "origin350", "1"), 8, "1", "2" },
+        { "origin3200" C(0, "001c04") C(1, "001c07") I14 LINK XIO("001c04"),
+          8, "001c04", "001c04" },
+        { "origin3200" C(0, "001c04") C(1, "001c07") I14 LINK XIO("001c07"),
+          8, "001c07", "001c04" },
+        { "origin3200" C(0, "001c07") C(1, "001c04") I14 LINK XIO("001c04"),
+          8, "001c04", "001c07" },
+        { "origin3200" C(0, "001c07") C(1, "001c04") I14 LINK XIO("001c07"),
+          8, "001c07", "001c07" },
+        /* The first module's: seen on these two, not checked on the rest. */
+        { "origin2000-rack" SGI_MODULE(0, "origin2000", "2")
+          SGI_MODULE(1, "origin2000", "1"), 16, "2", "2" },
+        { "origin200" SGI_MODULE(0, "origin200-module", "2")
+          SGI_MODULE(1, "origin200-module", "1"), 4, "2", "2" },
+        { "onyx350" SGI_MODULE(0, "onyx350", "2")
+          SGI_MODULE(1, "onyx350", "1"), 8, "2", "2" },
+        /* Two I-bricks: the PROM boots from the one on its C-brick. */
+        { "origin3200" C(0, "001c04") C(1, "001c07") I14
+          SGI_MODULE(3, "i-brick", "001i17") LINK XIO("001c07")
+          SGI_CABLE(2, "001c04/xio", "001i17/a"),
+          8, "001c04", "001c04", "001i17" },
+        { "origin3200" C(0, "001c04") C(1, "001c07")
+          SGI_MODULE(2, "i-brick", "001i11") SGI_MODULE(3, "i-brick", "001i14")
+          LINK SGI_CABLE(1, "001c07/xio", "001i11/a")
+          SGI_CABLE(2, "001c04/xio", "001i14/a"),
+          8, "001c04", "001c04", "001i14" },
+        { "origin3200" C(0, "001c04") C(1, "001c07") I14
+          SGI_MODULE(3, "i-brick", "001i17") LINK XIO("001c04")
+          SGI_CABLE(2, "001c07/xio", "001i17/a"),
+          8, "001c04", "001c04", "001i14" },
+        /* Not started with a PROM, so the first port stays the default. */
+        { "origin3200" C(0, "001c07") C(1, "001c04") I14
+          SGI_MODULE(3, "i-brick", "001i17") LINK XIO("001c04")
+          SGI_CABLE(2, "001c07/xio", "001i17/a"), 8, "001c07", "001c07" },
+        { "origin3200" C(0, "001c04") C(1, "001c07") ",modules.1.nodes.0=0" I14
+          SGI_MODULE(3, "i-brick", "001i17") LINK XIO("001c07")
+          SGI_CABLE(2, "001c04/xio", "001i17/a"), 4, "001c04", "001c04" },
+        { "origin3200" C(0, "001c04") ",modules.0.partition=1"
+          C(1, "001c07") ",modules.1.partition=1" I14 LINK XIO("001c07"),
+          8, "001c04", "001c04" },
+        { "origin3200" C(0, "001c04") C(1, "001c07") ",modules.1.nodes.0=0" I14
+          LINK XIO("001c07"), 4, "001c04", "001c04" },
+        { "origin3200" C(0, "001c04") C(1, "001c07")
+          SGI_MODULE(2, "ix-brick", "001i14") LINK XIO("001c07"),
+          8, "001c04", "001c04" },
+        { "altix350" SGI_MODULE(0, "altix350-module", "1")
+          SGI_MODULE(1, "altix350-module", "2"), 4, "1", "1" },
+        { "altix350" SGI_MODULE(0, "altix350-module", "2")
+          SGI_MODULE(1, "altix350-module", "1"), 4, "1", "2" },
+    };
+#undef C
+#undef I14
+#undef LINK
+#undef XIO
+    bool sn2 = g_str_equal(qtest_get_arch(), "ia64");
+
+    for (unsigned int i = 0; i < G_N_ELEMENTS(cases); i++) {
+        const char *machine = cases[i].machine;
+        const char *console = cases[i].console, *first = cases[i].first;
+        g_autoptr(QDict) asked = sgi_composition_arguments(machine);
+        g_autoptr(QDict) answer = NULL;
+        const char *port = g_str_has_prefix(machine, "origin300") ||
+                           g_str_has_prefix(machine, "origin350") ?
+                           console : cases[i].port;
+        const QListEntry *e;
+        unsigned int consoles = 0, ports = 0, index = 0;
+
+        if (g_str_has_prefix(machine, "altix") != sn2) {
+            continue;
+        }
+        g_test_message("%s", machine);
+        qdict_put_int(asked, "smp", cases[i].smp);
+        answer = sgi_check(none, asked);
+        QLIST_FOREACH_ENTRY(qdict_get_qlist(qdict_get_qdict(answer,
+                            "configuration"), "serial-lines"), e) {
+            QDict *line = qobject_to(QDict, qlist_entry_obj(e));
+            const char *kind = qdict_get_str(line, "kind");
+
+            if (!qdict_haskey(line, "serial")) {
+                continue;
+            }
+            if (g_str_equal(kind, "console")) {
+                g_assert_cmpstr(qdict_get_str(line, "at"), ==, console);
+                consoles++;
+            }
+            if (!qdict_get_int(line, "serial")) {
+                g_assert_cmpstr(qdict_get_str(line, "at"), ==, first);
+                g_assert_cmpint(qdict_get_int(line, "node"), ==, 0);
+                g_assert_cmpstr(kind, ==, g_str_equal(first, console) ?
+                                "console" : "system-controller");
+            }
+        }
+        g_assert_cmpuint(consoles, ==, 1);
+        /* Where no other port is named, the first stays the default. */
+        QLIST_FOREACH_ENTRY(qdict_get_qlist(qdict_get_qdict(answer,
+                            "configuration"), "networks"), e) {
+            QDict *net = qobject_to(QDict, qlist_entry_obj(e));
+
+            g_assert_cmpint(qdict_get_int(net, "index"), ==, index);
+            if (qdict_get_bool(net, "default")) {
+                if (port) {
+                    g_assert_cmpstr(qdict_get_str(net, "at"), ==, port);
+                } else {
+                    g_assert_cmpuint(index, ==, 0);
+                }
+                ports++;
+            }
+            index++;
+        }
+        g_assert_cmpuint(ports, ==, 1);
+    }
+}
+
 /* Adds "LOCATION LOCAL-NAME" of each entry of @list, which no two share. */
 static void add_local_names(GHashTable *found, const char *kind, QList *list)
 {
@@ -1808,11 +1940,13 @@ int main(int argc, char **argv)
                    test_selection_refused);
     qtest_add_func("/sgi-machine-describe/processors-follow",
                    test_processors_follow);
-#ifndef _WIN32
     if (!g_str_equal(qtest_get_arch(), "mips64el")) {
+        qtest_add_func("/sgi-machine-describe/console-module",
+                       test_console_module);
+#ifndef _WIN32
         qtest_add_func("/sgi-machine-describe/start-input", test_start_input);
-    }
 #endif
+    }
     if (g_str_equal(qtest_get_arch(), "mips64")) {
         qtest_add_func("/sgi-machine-describe/default-clocks",
                        test_default_clocks);

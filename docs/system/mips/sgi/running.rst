@@ -56,7 +56,8 @@ state. ``savevm`` and ``loadvm`` with qcow2 stores worked in a model run on
 the Octane under TCG with the stock PROM running. A full IRIX guest was not
 tried.
 
-The console is the first ``-serial``. ``-display none -serial stdio
+The console is the first ``-serial``, unless modules are listed out of their
+usual order (:ref:`sgi-composition`). ``-display none -serial stdio
 -monitor none`` puts it on the terminal. The catalogue also lists the
 other serial lines of each machine, in order. A graphics head is a
 ``-device``; with ``-display none`` nothing draws it on the host.

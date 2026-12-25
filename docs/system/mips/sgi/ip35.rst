@@ -1292,7 +1292,8 @@ Where the processor's reset fetch reaches flash, which flash part is
 fitted, and what answers outside the image are *unknown*.
 :ref:`sgi-prom-image-ip35-views` gives the views the model maps and why.
 
-The console is the L1's serial line, the first ``-serial``. The PROM
+The console is the L1's serial line, the first ``-serial`` with the modules in
+their usual order (:ref:`sgi-composition`). The PROM
 prints through the L1 and its maintenance menu appears there. On the
 Origin 300 and Fuel the next serial lines are IOC3 ports A and B; on the
 IP53 products they are the four :term:`IOC4` ports (:ref:`sgi-ip53-firmware`). The PROM keeps its console
