@@ -299,7 +299,7 @@ static void test_control_block_unmodelled(void)
 
 /*
  * A reset write with bit 0 resets the DSPs and bit 2 the SCSI controller, and
- * says nothing. Bit 1, which the page cannot explain, is logged.
+ * says nothing. Bit 1 is stored and does nothing, also without a log line.
  */
 static void test_reset_control(void)
 {
@@ -309,11 +309,11 @@ static void test_reset_control(void)
     wr(&b, CSR_RESET, 0x01);
     wr(&b, CSR_RESET, 0);
     wr(&b, CSR_RESET, 0x04);
-    g_assert_false(logged(&b, "reset control bit 1"));
     wr(&b, CSR_RESET, 0x02);
-    g_assert_true(logged(&b, "reset control bit 1"));
+    g_assert_cmphex(rd(&b, CSR_RESET), ==, 0x02);
     wr(&b, CSR_RESET, 0x07);
     g_assert_cmphex(rd(&b, CSR_RESET), ==, 0x07);
+    g_assert_false(logged(&b, "unmodelled"));
     board_quit(&b);
 }
 

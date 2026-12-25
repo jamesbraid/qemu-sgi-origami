@@ -58,7 +58,6 @@ OBJECT_DECLARE_TYPE(SonicUSPState, SonicUSPClass, SGI_SONIC_USP)
 #define INT_SCSI            (1u << 4)
 
 #define RESET_DSPS          (1u << 0)
-#define RESET_UNKNOWN       (1u << 1)
 #define RESET_SCSI          (1u << 2)
 
 struct SonicUSPClass {
@@ -155,9 +154,6 @@ static void usp_reset_control(SonicUSPState *s, uint8_t old, uint8_t val)
     if ((val & ~old) & RESET_SCSI) {
         usp_scsi_reset(s);
         usp_update_irq(s);
-    }
-    if (val & RESET_UNKNOWN) {
-        log_unimp("reset control bit 1", CSR_BASE + CSR_RESET, true);
     }
 }
 
