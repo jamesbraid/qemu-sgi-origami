@@ -54,6 +54,7 @@ OBJECT_DECLARE_TYPE(SonicUSPState, SonicUSPClass, SGI_SONIC_USP)
 #define CSR_RESET           0x7c
 
 #define MISC_IRQ_ENABLE     (1u << 0)
+#define MISC_COMMAND_MODE   (1u << 3)
 #define INT_SCSI            (1u << 4)
 
 #define RESET_DSPS          (1u << 0)
@@ -250,6 +251,10 @@ static void usp_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
                 usp_reset_control(s, old, val & 0xff);
             }
             if (csr == CSR_MISC) {
+                for (unsigned int i = 0; i < DSP_PORTS; i++) {
+                    sonic_usp_dsp_set_command_mode(&s->dsp[i], val &
+                                                   MISC_COMMAND_MODE);
+                }
                 usp_update_irq(s);
             }
             return;
@@ -361,6 +366,7 @@ static void usp_reset_hold(Object *obj, ResetType type)
     usp_scsi_reset(s);
     for (unsigned int i = 0; i < DSP_PORTS; i++) {
         sonic_usp_dsp_set_reset(&s->dsp[i], false);
+        sonic_usp_dsp_set_command_mode(&s->dsp[i], false);
     }
     usp_update_irq(s);
 }

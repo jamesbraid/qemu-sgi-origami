@@ -90,6 +90,8 @@ void sonic_usp_dsp_set_reset(SonicUspDsp *d, bool held);
 /* Host port register 0 to 7, one byte. */
 uint8_t sonic_usp_dsp_host_read(SonicUspDsp *d, unsigned int reg);
 void sonic_usp_dsp_host_write(SonicUspDsp *d, unsigned int reg, uint8_t val);
+/* Whether the board is in the mode that sends commands to the audio boxes. */
+void sonic_usp_dsp_set_command_mode(SonicUspDsp *d, bool on);
 /* Whether the DSP drives its interrupt request pin (X:0xffe5 bit 2). */
 bool sonic_usp_dsp_irq(const SonicUspDsp *d);
 

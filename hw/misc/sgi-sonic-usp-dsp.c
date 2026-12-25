@@ -287,22 +287,15 @@ static void ssi_interrupts(SonicUspDsp *d)
 }
 
 /*
- * DSP 2's port reaches the audio boxes. A 16-bit word is address, command and
- * data; 0 toggles command mode, and in it identify and version are answered.
+ * DSP 2's port reaches the audio boxes: a word is address, command and data.
+ * In command mode identify and version are answered, the rest taken silently.
  */
 static bool ssi_reply(SonicUspDsp *d, uint32_t word, uint32_t *reply)
 {
     unsigned int w = (word >> 8) & 0xffff;
     unsigned int addr = w >> 11, cmd = (w >> 8) & 7;
 
-    if (d->index != BOX_DSP) {
-        return false;
-    }
-    if (w == 0) {
-        d->box_cmd = !d->box_cmd;
-        return false;
-    }
-    if (!d->box_cmd) {
+    if (d->index != BOX_DSP || !d->box_cmd) {
         return false;
     }
     switch (cmd) {
@@ -312,13 +305,14 @@ static bool ssi_reply(SonicUspDsp *d, uint32_t word, uint32_t *reply)
     case BOX_VERSION_CMD:
         *reply = 0;
         return true;
-    case 4 ... 7:
-        return false;
     default:
-        qemu_log_mask(LOG_UNIMP, "sgi-sonic-usp: DSP %u: box command %u "
-                      "is unmodelled\n", d->index, cmd);
         return false;
     }
+}
+
+void sonic_usp_dsp_set_command_mode(SonicUspDsp *d, bool on)
+{
+    d->box_cmd = on;
 }
 
 static void ssi_receive(SonicUspDsp *d, uint32_t word)
@@ -376,7 +370,7 @@ static void ssi_reset(SonicUspDsp *d)
     d->cra = d->crb = d->ssi_tx = d->ssi_rx = 0;
     d->sci_scr = d->sci_sccr = 0;
     d->tde = true;              /* a reset sets TDE */
-    d->rdf = d->roe = d->box_cmd = false;
+    d->rdf = d->roe = false;
     timer_del(d->ssi_timer);
     timer_del(d->slot_timer);
 }

@@ -1697,6 +1697,9 @@ static void ssi_send(Image *i, uint32_t w)
     put(i, w);
 }
 
+#define MISC_COMMAND_MODE 0x08
+
+/* Three stages, the host moving the board's command mode between them. */
 static void image_box(Image *i)
 {
     unsigned h = 0x100;                 /* above the long main program */
@@ -1718,27 +1721,52 @@ static void image_box(Image *i)
     put(i, MOVEP_I(X_CRB));
     put(i, 0xb000);                     /* RIE, RE, TE */
     put(i, ANDI_MR(0xfc));
-    ssi_send(i, BOX_WORD(1, 1));        /* identify, before command mode */
-    ssi_send(i, 0);                     /* enter command mode */
-    ssi_send(i, BOX_WORD(1, 1));        /* identify the box: 144 << 1 */
-    ssi_send(i, BOX_WORD(2, 1));        /* identify an empty address */
-    ssi_send(i, BOX_WORD(1, 4));        /* a command it takes silently */
+    /* Command mode off: a zero word does not turn it on. */
     ssi_send(i, BOX_WORD(1, 1));
-    ssi_send(i, 0);                     /* leave command mode */
+    ssi_send(i, 0);
     ssi_send(i, BOX_WORD(1, 1));
     ssi_send(i, 0);                     /* the sends above have all replied */
     put_wait(i, 1);
     put(i, MOVEP_I(X_HTX));
     put(i, 0xfeed01);
+    put_wait(i, 0);
+    put(i, MOVEP_RD(X_HTX));
+    put(i, 0x21);
+    /* On: identify the box and an empty address; the rest are silent. */
+    ssi_send(i, BOX_WORD(1, 1));        /* 144 << 1 */
+    ssi_send(i, BOX_WORD(2, 1));
+    ssi_send(i, BOX_WORD(1, 3));
+    ssi_send(i, BOX_WORD(1, 6));
+    ssi_send(i, BOX_WORD(1, 4));
+    ssi_send(i, 0);
+    ssi_send(i, BOX_WORD(1, 1));
+    ssi_send(i, 0);
+    put_wait(i, 1);
+    put(i, MOVEP_I(X_HTX));
+    put(i, 0xfeed02);
+    put_wait(i, 0);
+    put(i, MOVEP_RD(X_HTX));
+    put(i, 0x21);
+    /* Off again. */
+    ssi_send(i, BOX_WORD(1, 1));
+    ssi_send(i, 0);
+    put_wait(i, 1);
+    put(i, MOVEP_I(X_HTX));
+    put(i, 0xfeed03);
     put(i, JMP(i->pc));
 }
 
-/* The box answers identify with its type shifted left once, and only then. */
+/*
+ * Identify returns the box type shifted left while command mode (misc bit 3)
+ * is on; other commands get no word back and no log line.
+ */
 static void test_dsp_ssi_box(void)
 {
-    Board b = board_start("", false);
+    Board b = board_start("", true);
     Image img = { 0 };
-    static const uint32_t want[] = { 0x012000, 0, 0x012000, 0xfeed01 };
+    static const uint32_t want[] = {
+        0xfeed01, 0x012000, 0, 0x012000, 0xfeed02, 0xfeed03
+    };
 
     board_enable(&b);
     reset_dsps(&b);
@@ -1747,7 +1775,15 @@ static void test_dsp_ssi_box(void)
     for (unsigned int n = 0; n < ARRAY_SIZE(want); n++) {
         g_assert_true(wait_isr(&b, 2, ISR_RXDF, ISR_RXDF));
         g_assert_cmphex(get_word(&b, 2), ==, want[n]);
+        if (n == 0) {
+            wr(&b, CSR_MISC, MISC_COMMAND_MODE);
+            send_word(&b, 2, 0);
+        } else if (n == 4) {
+            wr(&b, CSR_MISC, 0);
+            send_word(&b, 2, 0);
+        }
     }
+    g_assert_false(logged(&b, "unmodelled"));
     board_quit(&b);
 }
 
