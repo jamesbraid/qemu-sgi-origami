@@ -2290,7 +2290,8 @@ int64_t i960_run(I960State *s, int64_t cycles)
         s->cycles += s->insn_cycles;
         if (s->spin_count >= CYC_SPIN_LIMIT) {
             s->idle_hint = true;
-            s->spin_count = 0;
+            /* Stay armed: one more identical trip on re-entry is idle too. */
+            s->spin_count = CYC_SPIN_LIMIT - 1;
             break;
         }
     }

@@ -2100,7 +2100,7 @@ static void test_spin_loop_idle_hint(void)
 {
     Mach *m = mach_new();
     Asm a = { m, CODE };
-    uint32_t loop;
+    uint32_t loop, reads;
 
     mach_setup(m, CODE);
     loop = a.pc;
@@ -2114,8 +2114,13 @@ static void test_spin_loop_idle_hint(void)
     g_assert_true(m->cpu.idle_hint);
     g_assert_false(m->cpu.halted);
     g_assert_cmpuint(m->poll_reads, <, 1000);
+    /* Re-entered with nothing changed, one more trip is idle again. */
+    reads = m->poll_reads;
+    i960_run(&m->cpu, 1000000);
+    g_assert_true(m->cpu.idle_hint);
+    g_assert_cmpuint(m->poll_reads - reads, <=, 2);
+    /* A changed status ends the spin, with no interrupt to clear it. */
     m->poll_val = 1;
-    i960_set_xint(&m->cpu, 0);
     i960_run(&m->cpu, 1000000);
     g_assert_true(m->cpu.halted);
     g_free(m);

@@ -1517,8 +1517,11 @@ microseconds of virtual time whenever the host has an outstanding wait
   1000 times.
 
 An idle i960 (``halt``, or a polling loop on a register the model knows)
-gives its slice back at once. Idle detection must not change the firmware's
-view of time: the timers and the host-visible clock continue.
+gives its slice back at once. A polling loop counts as idle after 64 trips
+that change no register and store nothing, and once idle it is idle again
+after one such trip each time it is re-entered, until a trip differs. Idle
+detection must not change the firmware's view of time: the timers and the
+host-visible clock continue.
 
 .. _sgi-sonic-hdsp-dsps:
 
