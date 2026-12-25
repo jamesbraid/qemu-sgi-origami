@@ -119,6 +119,63 @@ static void wr(Board *b, uint64_t off, uint32_t val)
     qpci_io_writel(b->dev, b->bar, off, val);
 }
 
+/* The EEPROM: bits of the word at CSR_EEPROM, the clock idling high. */
+#define EE_DI           0x01
+#define EE_DO           0x02
+#define EE_CLK          0x04
+#define EE_CS           0x10
+
+static void ee_select(Board *b)
+{
+    wr(b, CSR_EEPROM, EE_CLK);
+    wr(b, CSR_EEPROM, EE_CLK | EE_CS);
+}
+
+static void ee_deselect(Board *b)
+{
+    wr(b, CSR_EEPROM, EE_CLK);
+}
+
+/* Each bit goes out with the clock low and is taken on the rising edge. */
+static void ee_put(Board *b, uint8_t byte)
+{
+    for (int i = 7; i >= 0; i--) {
+        uint8_t d = EE_CS | ((byte >> i) & 1);
+
+        wr(b, CSR_EEPROM, d);
+        wr(b, CSR_EEPROM, d | EE_CLK);
+    }
+}
+
+/* The part's bit is up after the falling edge and read with the clock high. */
+static uint8_t ee_get(Board *b)
+{
+    uint8_t v = 0;
+
+    for (int i = 0; i < 8; i++) {
+        wr(b, CSR_EEPROM, EE_CS);
+        wr(b, CSR_EEPROM, EE_CS | EE_CLK);
+        v = v << 1 | !!(rd(b, CSR_EEPROM) & EE_DO);
+    }
+    return v;
+}
+
+static uint8_t ee_read(Board *b, unsigned int addr)
+{
+    ee_put(b, 0xc9);
+    ee_put(b, addr >> 8);
+    ee_put(b, addr & 0xff);
+    return ee_get(b);
+}
+
+static void ee_write(Board *b, unsigned int addr, uint8_t val)
+{
+    ee_put(b, 0xc1);
+    ee_put(b, addr >> 8);
+    ee_put(b, addr & 0xff);
+    ee_put(b, val);
+}
+
 #define S_TCL           0x0
 #define S_TCM           0x1
 #define S_FIFO          0x2
@@ -267,7 +324,7 @@ static void test_control_block(void)
 
 /*
  * Interrupt status reads zero, since no source exists to set the SCSI bit,
- * and is read only. The EEPROM word, the SCSI status and the offsets
+ * and is read only. The SCSI status and the offsets
  * between registers are not modelled: they read zero and keep nothing, and
  * leave a log line, except a read of the SCSI status, which the library
  * makes after every SCSI write.
@@ -275,7 +332,7 @@ static void test_control_block(void)
 static void test_control_block_unmodelled(void)
 {
     static const uint32_t regs[] = {
-        CSR_INT_STATUS, CSR_EEPROM, CSR_SCSI_STATUS, CSR + 0x0c, CSR + 0x44,
+        CSR_INT_STATUS, CSR_SCSI_STATUS, CSR + 0x0c, CSR + 0x44,
         CSR + 0x78,
     };
     Board b = board_start("", true);
@@ -287,13 +344,55 @@ static void test_control_block_unmodelled(void)
     }
     g_assert_true(logged(&b, "write to the read-only interrupt status"));
     g_assert_true(logged(&b, "write of unmodelled control block register, "
-                         "window offset 0x80040"));
-    g_assert_true(logged(&b, "write of unmodelled control block register, "
                          "window offset 0x80050"));
-    g_assert_true(logged(&b, "read of unmodelled control block register, "
-                         "window offset 0x80040"));
     g_assert_false(logged(&b, "read of unmodelled control block register, "
                           "window offset 0x80050"));
+    board_quit(&b);
+}
+
+/*
+ * The EEPROM answers its serial protocol: a status poll reads 0xa0 and the
+ * commands 0x84 and 0x86 are taken; a read returns the library's header, the
+ * revision and the serial number from the property, big-endian; a write
+ * sticks, also across a deselect; an unknown command is logged; and the word
+ * is not an unmodelled register.
+ */
+static void test_eeprom(void)
+{
+    Board b = board_start(" -global sgi-sonic-usp.eeprom-serial=4321", true);
+    uint32_t serial = 0;
+
+    board_enable(&b);
+    ee_select(&b);
+    ee_put(&b, 0xc8);
+    g_assert_cmphex(ee_get(&b), ==, 0xa0);
+    ee_put(&b, 0x84);
+    ee_put(&b, 0x86);
+    ee_put(&b, 0xc8);
+    g_assert_cmphex(ee_get(&b), ==, 0xa0);
+    ee_deselect(&b);
+
+    ee_select(&b);
+    for (unsigned int i = 0; i < 4; i++) {
+        g_assert_cmphex(ee_read(&b, 0x1cc + i), ==, "HDLA"[i]);
+        serial = serial << 8 | ee_read(&b, 0x1fc + i);
+    }
+    g_assert_cmpuint(serial, ==, 4321);
+    g_assert_cmphex(ee_read(&b, 0x1d0), ==, 'A');
+    g_assert_cmphex(ee_read(&b, 0x1d1), ==, 3);
+    g_assert_cmphex(ee_read(&b, 0x1f8), ==, 0xff);
+    g_assert_cmphex(ee_read(&b, 0x10), ==, 0xff);
+    ee_write(&b, 0x10, 0x5a);
+    ee_put(&b, 0xc8);
+    g_assert_cmphex(ee_get(&b), ==, 0xa0);
+    ee_deselect(&b);
+    ee_select(&b);
+    g_assert_cmphex(ee_read(&b, 0x10), ==, 0x5a);
+    g_assert_false(logged(&b, "EEPROM command"));
+    ee_put(&b, 0x55);
+    g_assert_true(logged(&b, "EEPROM command 0x55"));
+    ee_deselect(&b);
+    g_assert_false(logged(&b, "unmodelled"));
     board_quit(&b);
 }
 
@@ -694,6 +793,10 @@ static void test_migration(void)
     mon_write(&from, 0, false, 0xd000 + 9, 0);
     mon_write(&from, 0, true, 0xe000 + 3, 0x353535);
     mon_write(&from, 0, false, 0x4800, 0x484848);
+    /* An EEPROM cell, written and the part deselected. */
+    ee_select(&from);
+    ee_write(&from, 0x20, 0x42);
+    ee_deselect(&from);
     /* Controller state: configuration 3 and two bytes in the FIFO. */
     sw(&from, S_CFG3, 3);
     sw(&from, S_FIFO, 0x5a);
@@ -723,6 +826,10 @@ static void test_migration(void)
     g_assert_cmpuint(sr(&to, S_CFG3), ==, 3);
     g_assert_cmpuint(sr(&to, S_FLAGS) & 0x1f, ==, 2);
     g_assert_cmphex(sr(&to, S_FIFO), ==, 0x5a);
+    ee_select(&to);
+    g_assert_cmphex(ee_read(&to, 0x20), ==, 0x42);
+    g_assert_cmphex(ee_read(&to, 0x1d1), ==, 3);
+    ee_deselect(&to);
     g_assert_cmphex(mon_read(&to, 0, false, 0xf010), ==, 0x424242);
     g_assert_cmphex(mon_read(&to, 0, true, 0xe000 + 3), ==, 0x353535);
     g_assert_cmphex(mon_read(&to, 0, true, 0x4800), ==, 0x484848);
@@ -2311,6 +2418,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-sonic-usp/control-block", test_control_block);
     qtest_add_func("/sgi-sonic-usp/control-block-unmodelled",
                    test_control_block_unmodelled);
+    qtest_add_func("/sgi-sonic-usp/eeprom", test_eeprom);
     qtest_add_func("/sgi-sonic-usp/reset-control", test_reset_control);
     qtest_add_func("/sgi-sonic-usp/unmodelled-window", test_unmodelled_window);
     qtest_add_func("/sgi-sonic-usp/narrow-access", test_narrow_access);

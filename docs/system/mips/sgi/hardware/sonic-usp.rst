@@ -335,11 +335,41 @@ base held in the board record. Every register is a byte at the first address of 
    * - ``+0x40``
      - The word the library's serial-EEPROM routines read and write, with
        a 150 ns pause between accesses. That it is the EEPROM's serial
-       interface is *inferred* from those routines. The bit meanings were
-       not read.
+       interface is *inferred* from those routines.
      - *inferred*
      - :src:`sonic-usp-library-9.2.5`; the routines' addresses were not
        recorded.
+   * - ``+0x40``
+     - The serial interface is in the register's byte (the library's bits
+       31:24): bit 0 is data to the part, bit 1 data from it, bit 2 the
+       clock and bit 4 chip select; bit 3 is unused. Bits go most
+       significant first. The part takes a bit on each rising clock edge
+       and changes its output after the falling edge, and the clock idles
+       high after a received byte.
+     - *software expectation*
+     - :src:`sonic-usp-ssp-library-smoke-4.0.3 0x5ffa8648` to ``0x5ffa86b4``
+   * - ``+0x40``
+     - The library's set-up selects the part, polls the status with command
+       ``0xc8``, sends ``0x84`` and then ``0x86``, polls again and
+       deselects. If the second poll does not read ready, it never sends a
+       read. What ``0x84`` and ``0x86`` do is *unknown*. A read is ``0xc9``,
+       the address high byte, the address low byte and then one data byte
+       back, followed by ``0xc8`` and a status byte; a write is ``0xc1``,
+       the address and the data byte, then ``0xc8``. The ready status is
+       ``0xa0``.
+     - *software expectation*
+     - :src:`sonic-usp-ssp-library-smoke-4.0.3 0x5ffa8648` to ``0x5ffa86b4``
+   * - ``+0x40``
+     - The library reads four bytes at ``0x1cc`` (``48 44 4c 41``), a serial
+       number at ``0x1fc``, big-endian and valid from 1010 to 99999, a
+       revision letter at ``0x1d0`` (``0x41``, for example) and a revision
+       number at ``0x1d1``, and tests bit 19 of the word at ``0x1f8`` for
+       the 66 MHz clock; a word of all ones is accepted. A failed read is
+       tolerated, as a row above says.
+     - *software expectation*
+     - The readers at :src:`sonic-usp-ssp-library-smoke-4.0.3 0x5ffc0ea8`
+       (serial number), ``0x5ffc1104`` (revision) and ``0x5ffc1dd8`` and
+       ``0x5ffc1e04`` (clock flag)
    * - ``+0x48``
      - Audio clock selection. The library keeps a shadow byte and writes
        it whole. The library takes source numbers 0 to 3 and ORs the
@@ -2615,12 +2645,27 @@ not modelled, so the board cannot yet move bulk data to a disk. Every choice the
        the board interrupt enable is set.
      - *approximation*
      - Reads of the register on a board.
-   * - The EEPROM word (``+0x40``), every other control block offset, SCSI
-       controller registers 0xa, 0xd and 0xf (which the page does not
-       name), the EPROM window and the regions the page leaves unknown read
-       zero, keep no write and are logged as unimplemented.
+   * - Every other control block offset, SCSI controller registers 0xa, 0xd
+       and 0xf (which the page does not name), the EPROM window and the
+       regions the page leaves unknown read zero, keep no write and are
+       logged as unimplemented.
      - *approximation*
      - A capture of the window.
+   * - The EEPROM word (``+0x40``) is a 512-byte serial part that follows the
+       rows above: chip select is taken as active while bit 4 is set,
+       commands ``0xc8`` (status, always ``0xa0``), ``0xc9`` (read) and
+       ``0xc1`` (write, unprotected and lost at power-off) work, ``0x84``
+       and ``0x86`` are taken with no effect, and any other command byte is
+       logged as unimplemented. A read of the word returns the last byte
+       written with bit 1 replaced by the part's output. The contents are
+       ones except the header ``HDLA`` at ``0x1cc``, revision letter
+       ``A`` and number 3 at ``0x1d0`` and ``0x1d1`` (the library's assumed
+       revision) and the serial number at ``0x1fc``, which the
+       ``eeprom-serial`` property sets, default 2000. The part number, its
+       real size and protection, the polarity of chip select and the
+       default contents are the model's choices.
+     - *approximation*
+     - The part's data sheet, and a read of a board's EEPROM.
    * - The SCSI glue status (``+0x50``) reads zero and a read is not
        logged; a write is. The library reads it after each SCSI controller
        register write and never tests the value, which is why the read is
@@ -2846,8 +2891,8 @@ with it, each with what would settle it.
    * - The meaning of each bit of the control and status block: the
        reset bit 1, the clock source numbers and the other clock bits,
        the SCSI glue bits, the other interrupt status and miscellaneous
-       control bits, the frame registers and the EEPROM word, and every
-       register's reset value.
+       control bits, the frame registers and the EEPROM commands ``0x84``
+       and ``0x86``, and every register's reset value.
      - *unknown*
      - Reads of the registers on a board. A program's use shows only the
        bits it touches, and a read may have a side effect.
@@ -2902,10 +2947,14 @@ test head and checks that:
 - each stored control block register keeps its own byte in bits 7:0 and
   does not alias another, bits 31:8 of a read are zero, and a write to
   them is dropped and logged;
-- interrupt status, the EEPROM word, the SCSI glue status and the other
-  control block offsets read zero and keep nothing, a read of the SCSI
+- interrupt status, the SCSI glue status and the other control block
+  offsets read zero and keep nothing, a read of the SCSI
   glue status is not logged, and a write to interrupt status is a logged
   guest error;
+- the EEPROM answers a status poll, takes ``0x84`` and ``0x86``, returns
+  the header, revision and the serial number from the property on reads,
+  keeps a write across a deselect and logs an unknown command, without
+  an unmodelled-register line;
 - a reset-control write with bit 1 set reads back and is not logged;
 - the EPROM window, the SCSI registers the page does not name and the
   unknown regions read zero, keep nothing and are logged;
@@ -2926,7 +2975,8 @@ test head and checks that:
   its row latch is each DSP's own, a DSP reset returns the latch to row 0,
   and the row that aliases row 0 is 512, 1024, 2048 or none for 256, 1024, 4096 and 16384 K
   words, and a size other than these is refused;
-- the shared RAM, a dynamic RAM cell and a row latch survive a migration;
+- the shared RAM, a dynamic RAM cell, a row latch and an EEPROM cell survive
+  a migration;
 - the SCSI controller's initialisation and configuration 3 probe, its
   three transfer count bytes and the reset on the rising edge of reset
   control bit 2, and not on a write that leaves it set;

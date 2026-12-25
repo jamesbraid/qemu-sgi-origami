@@ -57,6 +57,16 @@ OBJECT_DECLARE_TYPE(SonicUSPState, SonicUSPClass, SGI_SONIC_USP)
 #define MISC_COMMAND_MODE   (1u << 3)
 #define INT_SCSI            (1u << 4)
 
+/* The EEPROM is bit-banged through the byte of the word at CSR_EEPROM. */
+#define EE_DI               0x01    /* data to the part */
+#define EE_DO               0x02    /* data from the part */
+#define EE_CLK              0x04
+#define EE_CS               0x10
+#define EE_SIZE             0x200
+#define EE_READY            0xa0
+
+enum { EE_CMD, EE_ADDR_HI, EE_ADDR_LO, EE_DATA_IN, EE_OUT };
+
 #define RESET_DSPS          (1u << 0)
 #define RESET_SCSI          (1u << 2)
 
@@ -77,6 +87,12 @@ struct SonicUSPState {
     MemoryRegion dram;
     uint32_t dram_kwords;
     SonicUspDsp dsp[SONIC_USP_DSPS];
+
+    uint8_t ee_mem[EE_SIZE];
+    uint8_t ee_pins, ee_phase, ee_cmd, ee_shift, ee_bits, ee_out, ee_left;
+    uint16_t ee_addr;
+    bool ee_dout;
+    uint32_t eeprom_serial;
 };
 
 static bool csr_stored(hwaddr off)
@@ -92,6 +108,103 @@ static bool csr_stored(hwaddr off)
     default:
         return false;
     }
+}
+
+static void ee_start(SonicUSPState *s)
+{
+    s->ee_phase = EE_CMD;
+    s->ee_bits = 0;
+    s->ee_dout = false;
+}
+
+static void ee_send(SonicUSPState *s, uint8_t val)
+{
+    s->ee_phase = EE_OUT;
+    s->ee_out = val;
+    s->ee_left = 8;
+}
+
+/* A byte the host has clocked in. */
+static void ee_byte(SonicUSPState *s, uint8_t b)
+{
+    switch (s->ee_phase) {
+    case EE_CMD:
+        s->ee_cmd = b;
+        switch (b) {
+        case 0xc8:
+            ee_send(s, EE_READY);
+            break;
+        case 0xc9:
+        case 0xc1:
+            s->ee_phase = EE_ADDR_HI;
+            break;
+        case 0x84:
+        case 0x86:
+            break;              /* taken, with no effect the model knows */
+        default:
+            qemu_log_mask(LOG_UNIMP, "sgi-sonic-usp: EEPROM command 0x%02x\n",
+                          b);
+            break;
+        }
+        break;
+    case EE_ADDR_HI:
+        s->ee_addr = b << 8;
+        s->ee_phase = EE_ADDR_LO;
+        break;
+    case EE_ADDR_LO:
+        s->ee_addr |= b;
+        if (s->ee_cmd == 0xc9) {
+            ee_send(s, s->ee_mem[s->ee_addr % EE_SIZE]);
+        } else {
+            s->ee_phase = EE_DATA_IN;
+        }
+        break;
+    case EE_DATA_IN:
+        s->ee_mem[s->ee_addr % EE_SIZE] = b;
+        s->ee_phase = EE_CMD;
+        break;
+    }
+}
+
+/*
+ * The part takes a bit on each rising clock edge while selected, and puts the
+ * next output bit up after each falling edge, most significant bit first.
+ */
+static void ee_write(SonicUSPState *s, uint8_t pins)
+{
+    uint8_t old = s->ee_pins;
+
+    s->ee_pins = pins;
+    if (!(pins & EE_CS)) {
+        ee_start(s);
+        return;
+    }
+    if (!(old & EE_CS)) {
+        ee_start(s);
+    }
+    if (!(old & EE_CLK) && (pins & EE_CLK)) {
+        if (s->ee_phase != EE_OUT) {
+            s->ee_shift = s->ee_shift << 1 | (pins & EE_DI);
+            if (++s->ee_bits == 8) {
+                s->ee_bits = 0;
+                ee_byte(s, s->ee_shift);
+            }
+        }
+    } else if ((old & EE_CLK) && !(pins & EE_CLK) && s->ee_phase == EE_OUT) {
+        if (s->ee_left == 0) {
+            ee_start(s);
+        } else {
+            s->ee_dout = s->ee_out & 0x80;
+            s->ee_out <<= 1;
+            s->ee_left--;
+        }
+    }
+}
+
+static void ee_reset(SonicUSPState *s)
+{
+    s->ee_pins = 0;
+    ee_start(s);
 }
 
 static void log_unimp(const char *what, hwaddr addr, bool write)
@@ -204,6 +317,9 @@ static uint64_t usp_read(void *opaque, hwaddr addr, unsigned size)
         if (csr == CSR_SCSI_STATUS) {
             return 0;           /* read after each SCSI write, never tested */
         }
+        if (csr == CSR_EEPROM) {
+            return (s->ee_pins & ~EE_DO) | (s->ee_dout ? EE_DO : 0);
+        }
     }
     log_unimp(unmodelled_name(addr), addr, false);
     return 0;
@@ -263,6 +379,13 @@ static void usp_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
                           "read-only interrupt status\n");
             return;
         }
+        if (csr == CSR_EEPROM) {
+            if (val & 0xffffff00) {
+                log_unimp("bits 31:8 of the EEPROM word", addr, true);
+            }
+            ee_write(s, val & 0xff);
+            return;
+        }
     }
     log_unimp(unmodelled_name(addr), addr, true);
 }
@@ -314,6 +437,13 @@ static void usp_realize(PCIDevice *dev, Error **errp)
     s->shared.dram = memory_region_get_ram_ptr(&s->dram);
     s->shared.dram_dim = dim;
 
+    /* Erased, except what the library reads: the ID, revision and serial. */
+    memset(s->ee_mem, 0xff, sizeof(s->ee_mem));
+    memcpy(&s->ee_mem[0x1cc], "HDLA", 4);
+    s->ee_mem[0x1d0] = 'A';
+    s->ee_mem[0x1d1] = 3;
+    stl_be_p(&s->ee_mem[0x1fc], s->eeprom_serial);
+
     if (!qdev_realize(DEVICE(&s->esp), NULL, errp)) {
         return;
     }
@@ -362,6 +492,7 @@ static void usp_reset_hold(Object *obj, ResetType type)
         c->parent_phases.hold(obj, type);
     }
     memset(s->csr, 0, sizeof(s->csr));
+    ee_reset(s);
     usp_scsi_reset(s);
     for (unsigned int i = 0; i < DSP_PORTS; i++) {
         sonic_usp_dsp_set_reset(&s->dsp[i], false);
@@ -382,6 +513,16 @@ static const VMStateDescription vmstate_sonic_usp = {
         VMSTATE_UINT8_V(esp.mig_version_id, SonicUSPState, 2),
         VMSTATE_STRUCT(esp, SonicUSPState, 2, vmstate_esp, ESPState),
         VMSTATE_BOOL_V(scsi_irq, SonicUSPState, 2),
+        VMSTATE_UINT8_ARRAY(ee_mem, SonicUSPState, EE_SIZE),
+        VMSTATE_UINT8(ee_pins, SonicUSPState),
+        VMSTATE_UINT8(ee_phase, SonicUSPState),
+        VMSTATE_UINT8(ee_cmd, SonicUSPState),
+        VMSTATE_UINT8(ee_shift, SonicUSPState),
+        VMSTATE_UINT8(ee_bits, SonicUSPState),
+        VMSTATE_UINT8(ee_out, SonicUSPState),
+        VMSTATE_UINT8(ee_left, SonicUSPState),
+        VMSTATE_UINT16(ee_addr, SonicUSPState),
+        VMSTATE_BOOL(ee_dout, SonicUSPState),
         VMSTATE_SONIC_USP_DSP_ARRAY(dsp, SonicUSPState, SONIC_USP_DSPS, 2),
         VMSTATE_END_OF_LIST()
     }
@@ -389,6 +530,7 @@ static const VMStateDescription vmstate_sonic_usp = {
 
 static const Property usp_properties[] = {
     DEFINE_PROP_UINT32("dram-kwords", SonicUSPState, dram_kwords, 256),
+    DEFINE_PROP_UINT32("eeprom-serial", SonicUSPState, eeprom_serial, 2000),
 };
 
 static void usp_class_init(ObjectClass *klass, const void *data)
