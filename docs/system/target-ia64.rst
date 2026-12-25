@@ -48,6 +48,22 @@ host still see only system memory.
    ia64/tioca
    ia64/tiocp
 
+.. _ia64-refused-access:
+
+Refused physical accesses
+-------------------------
+
+A load, store or fetch of a physical address that nothing decodes, or that a
+device refuses, checkstops the CPU that made it (an *approximation*). No machine
+check is delivered, so PAL, SAL and the operating system never see the error
+and cannot record it or recover from it. The CPU logs the cause under
+``-d unimp`` and halts, and QEMU reports a guest panic, so
+``-action panic=pause|shutdown|exit-failure|none`` decides what the VM does (the
+default shuts it down). Nothing else stops the VM on guest behaviour: a guest
+that loops on a fault or an MSR is the guest's business. The ia64 CPU qtests
+``bad-access-stops-at-the-load`` and ``bus-error-is-a-guest-panic`` show this
+for a load; no test covers a store or a fetch.
+
 .. _ia64-device-tlb-purge:
 
 Translation purge from a device
