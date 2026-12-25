@@ -12,7 +12,9 @@ use super::tests::{adapter, new_gpu, run_parallel, Adapter};
 use super::*;
 use crate::engine::Engine;
 use crate::mem::Memory as _;
-use crate::regs::{mode, DESC_BASE, LINK_OWNED, TLB_BASE};
+use crate::regs::{
+    mode, DESC_BASE, EXEC, EXEC_POS_SHIFT, EXEC_START, LINK_INTERRUPT, LINK_OWNED, TLB_BASE,
+};
 use crate::tests::gpu_scenes::{
     compare, pinning_scenes, random_scene_full, report, setup_writes, start_write, Memory, Scene,
     POOL, SCREEN_ID, TEXTURE,
@@ -687,6 +689,101 @@ fn a_texture_rebound_between_triangles_stays_in_one_batch() {
     assert_eq!(stats.textured, 4, "{stats:?}");
     assert_eq!(stats.batches, 1, "{stats:?}");
     assert_eq!(gpu.phases().closes[Close::Table as usize], 0);
+}
+
+/// `n` nodes of textured triangles over one texture, each but the last asking for a stop, as the
+/// memory of `reuse_after_stops` holds them.
+fn stopping_textured_nodes(n: usize) -> Memory {
+    let mut mem = Memory::default();
+    let mut g = Rng(0x57a9);
+    let noise: Vec<u8> = (0..0x10000).map(|_| g.u32() as u8).collect();
+    mem.write(TEXTURE, &noise);
+    let head = [
+        H_FORMAT,
+        FMT32 | (SCREEN_ID as u32) << 19,
+        H_PRIM,
+        TRIANGLES,
+        H_TEX,
+        4 << 27 | 2 << 25 | TEX_ID << 19,
+        5 << 20 | 5 << 16,
+        0,
+        0,
+        H_ENV,
+        0,
+        0,
+        H_MODE,
+        mode::TEXTURE | mode::SMOOTH,
+    ];
+    let tri = |x: f32| {
+        let mut p = Vec::new();
+        for (dx, dy) in [(0.0, 0.0), (40.0, 0.0), (0.0, 40.0)] {
+            p.push(H_PORT_B | 2 | 8);
+            p.extend([1.0, 0.5, 0.25, 1.0].map(fl));
+            p.extend([x + dx, 8.0 + dy, 0.0, dx / 40.0, dy / 40.0].map(fl));
+        }
+        p
+    };
+    for i in 0..n {
+        let (stop, x) = (i + 1 < n, 8.0 + 12.0 * i as f32);
+        let p = if i == 0 { [head.to_vec(), tri(x)].concat() } else { tri(x) };
+        let units = (p.len() * 4).div_ceil(32) as u32;
+        let next = if stop { (i as u32 + 1) * 128 } else { 512 };
+        let link = LINK_OWNED | units << 3 | next << 12 | u32::from(stop) * LINK_INTERRUPT;
+        let at = POOL + i as u64 * 128 * 32;
+        mem.write(at, &link.to_le_bytes());
+        let bytes: Vec<u8> = p.iter().flat_map(|w| w.to_le_bytes()).collect();
+        mem.write(at + 0x20, &bytes);
+    }
+    mem
+}
+
+/// The last node runs after the stops, and the guest has reused the texture's memory by then: the
+/// triangles before it sample the old texels, it the new.
+fn reuse_after_stops(gpu: Option<Gpu3d>, n: usize) -> Memory {
+    let mut mem = stopping_textured_nodes(n);
+    let mut e = Engine::new();
+    if let Some(mut g) = gpu {
+        g.set_lazy(true);
+        e.set_pipelined();
+        e.install_gpu(g);
+    }
+    for (off, v) in setup_writes().into_iter().chain(texture_writes()) {
+        e.write(&mut mem, off, v);
+    }
+    for from in 0..n as u32 {
+        if from + 1 == n as u32 {
+            let mut g = Rng(0x7e5e);
+            let fresh: Vec<u8> = (0..0x10000).map(|_| g.u32() as u8).collect();
+            mem.write(TEXTURE, &fresh);
+        }
+        e.write(&mut mem, EXEC, EXEC_START | from * 128 << EXEC_POS_SHIFT);
+        e.retire(&mut mem, false);
+    }
+    e.gpu_drain(&mut mem);
+    mem
+}
+
+fn reuse_after_stops_matches_the_cpu(n: usize) {
+    let Some(a) = adapter() else { return };
+    let cpu = reuse_after_stops(None, n);
+    let got = reuse_after_stops(Some(new_gpu(&a, POOL_PAGES)), n);
+    let d = compare(&cpu, &got);
+    assert!(d.is_empty(), "{}", report(&d, 8));
+    assert!(
+        !compare(&cpu, &stopping_textured_nodes(n)).is_empty(),
+        "the scene drew nothing"
+    );
+}
+
+#[test]
+fn a_texture_the_guest_reuses_after_a_stop_does_not_change_the_draws_before_it() {
+    reuse_after_stops_matches_the_cpu(2);
+}
+
+/// The compare of a reread page is once per stop: the second stop must ask again.
+#[test]
+fn a_texture_the_guest_reuses_after_the_second_stop_is_compared_again() {
+    reuse_after_stops_matches_the_cpu(3);
 }
 
 #[test]

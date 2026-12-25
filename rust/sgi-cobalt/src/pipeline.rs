@@ -358,18 +358,23 @@ impl Front {
 
     /// The processor has nothing to do: spin, then sleep until the vCPU submits. A parked engine's
     /// link is looked at meanwhile, and the sleep is short, since a store to it wakes nobody.
-    fn idle(&self, link_ready: &mut dyn FnMut() -> bool) {
+    /// `probe(false)` says whether the parked link is closed; `probe(true)` runs once the spin is
+    /// spent, submits an open GPU batch, and says whether it found work.
+    fn idle(&self, probe: &mut dyn FnMut(bool) -> bool) {
         prof::idled();
         let start = Instant::now();
         let budget = Duration::from_nanos(self.spin_ns.load(Relaxed));
         let mut i = 0u32;
         let h = loop {
-            if self.work_waits() || (self.poll.load(Relaxed) && self.parked() && link_ready()) {
+            if self.work_waits() || (self.poll.load(Relaxed) && self.parked() && probe(false)) {
                 break prof::H::SpinWake;
             }
             std::hint::spin_loop();
             i += 1;
             if i % 32 == 0 && start.elapsed() > budget {
+                if probe(true) {
+                    break prof::H::SpinWake;
+                }
                 let slept = if self.poll.load(Relaxed) && self.parked() {
                     self.parker.park_timeout(NAP)
                 } else {
@@ -775,10 +780,12 @@ impl Front {
                 self.outbox.wake();
             }
             lap(prof::C::ProcWorkNs);
-            self.idle(&mut || {
-                let mut ready = false;
-                host.step(&mut eng, &mut |e, m| ready = e.link_ready(m));
-                ready
+            self.idle(&mut |before_park| {
+                let mut found = false;
+                host.step(&mut eng, &mut |e, m| {
+                    found = if before_park { e.gpu_idle(m) } else { e.link_ready(m) };
+                });
+                found
             });
             lap(prof::C::ProcIdleNs);
         }

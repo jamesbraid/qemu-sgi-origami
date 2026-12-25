@@ -2190,6 +2190,125 @@ fn a_settle_of_an_idle_processor_still_lands_the_pixels_of_a_lazy_finish() {
     assert!(screen(&ram.lock().unwrap().bytes) == screen(&cpu.bytes));
 }
 
+/// Lazy triangle nodes at `xs`, every one but the first asking for a stop, on a pipelined engine.
+fn stopping_board(gpu: Gpu3d, xs: &[f32]) -> (Engine, Ram, Vec<Vec<u32>>) {
+    let mut nodes = packets(&Setup::default(), &[lazy_tri(xs[0])]);
+    for &x in &xs[1..] {
+        nodes.push(packets(&Setup::default(), &[lazy_tri(x)])[1].clone());
+    }
+    let mut ram = Ram {
+        bytes: noisy(2),
+        log: Vec::new(),
+    };
+    place(&mut ram.bytes, &nodes, false);
+    for i in 1..nodes.len() {
+        let at = POOL as usize + i * 128 * 32;
+        let link = u32::from_le_bytes(ram.bytes[at..at + 4].try_into().unwrap()) | LINK_INTERRUPT;
+        ram.bytes[at..at + 4].copy_from_slice(&link.to_le_bytes());
+    }
+    let mut e = Engine::new();
+    e.set_pipelined();
+    let mut gpu = gpu;
+    gpu.set_lazy(true);
+    e.install_gpu(gpu);
+    program(&mut |off, v| e.write(&mut ram, off, v as u32));
+    (e, ram, nodes)
+}
+
+/// Walk from node `from` to its stop and take the cause.
+fn walk_to_stop(e: &mut Engine, ram: &mut Ram, from: u32) {
+    e.write(ram, EXEC, EXEC_START | from * 128 << EXEC_POS_SHIFT);
+    e.retire(ram, false);
+    assert!(e.st.cause & CAUSE_PACKET != 0, "stop at {from} not published");
+    e.write(ram, CAUSE, 0);
+}
+
+/// Three triangles, each node asking for a stop: the stops are published and the pixels stale, but
+/// the batch stays open until something looks, and then holds all three.
+#[test]
+fn stops_leave_the_batch_open_until_something_needs_it() {
+    let Some(a) = adapter() else { return };
+    let (mut e, mut ram, nodes) = stopping_board(new_gpu(&a, POOL_PAGES), &[10.0, 70.0, 130.0]);
+    let (cpu, _) = run(noisy(2), &nodes, None);
+    let map = e.share_map();
+    for from in [0, 2, 3] {
+        walk_to_stop(&mut e, &mut ram, from);
+        assert!(map.stale_hit(SCREEN_ID as usize, WINDOW_AT, 4), "from {from}");
+    }
+    assert_eq!(
+        e.with_gpu(|g| g.stats.batches),
+        Some(0),
+        "a stop closed the batch"
+    );
+    e.gpu_drain(&mut ram);
+    let s = e.with_gpu(|g| g.stats).unwrap();
+    assert_eq!((s.recorded, s.batches), (3, 1), "{s:?}");
+    for base in [SCREEN, DEPTH] {
+        let (from, to) = (base as usize, (base + 24 * 0x10000) as usize);
+        assert!(
+            ram.bytes[from..to] == cpu.bytes[from..to],
+            "pixels at {base:#x}"
+        );
+    }
+}
+
+/// An older batch's readback retires while a sealed batch that stores to the same pages is still
+/// open: the pages must stay stale for window accesses.
+#[test]
+fn a_sealed_batch_keeps_its_pages_stale_when_an_older_ticket_retires() {
+    let Some(a) = adapter() else { return };
+    let (mut e, mut ram, _) = stopping_board(new_gpu(&a, POOL_PAGES), &[10.0, 10.0]);
+    let map = e.share_map();
+    walk_to_stop(&mut e, &mut ram, 0);
+    // Submit the first batch with a readback queued behind it, as the readback bound does.
+    e.with_gpu(|g| g.close(&mut ram, true));
+    assert_eq!(e.with_gpu(|g| g.made()), Some(1));
+    walk_to_stop(&mut e, &mut ram, 2);
+    assert_eq!(e.with_gpu(|g| g.stats.batches), Some(1), "closed at stop 2");
+    assert!(map.stale_hit(SCREEN_ID as usize, WINDOW_AT, 4), "before the retire");
+    while e.with_gpu(|g| g.retired() < g.made()) == Some(true) {
+        e.with_gpu(|g| {
+            g.wait_oldest();
+            g.poll(&mut ram)
+        });
+    }
+    assert_eq!(e.with_gpu(|g| g.stats.batches), Some(1), "closed meanwhile");
+    assert!(
+        map.stale_hit(SCREEN_ID as usize, WINDOW_AT, 4),
+        "the sealed batch's pages went clean while it is still open"
+    );
+}
+
+/// A processor about to sleep submits the batch a stop left open, once.
+#[test]
+fn an_idle_processor_submits_the_batch_a_stop_left_open() {
+    let Some(a) = adapter() else { return };
+    let (mut e, mut ram, _) = stopping_board(new_gpu(&a, POOL_PAGES), &[10.0, 70.0]);
+    walk_to_stop(&mut e, &mut ram, 0);
+    assert_eq!(e.with_gpu(|g| g.stats.batches), Some(0));
+    assert!(e.gpu_idle(&mut ram));
+    assert_eq!(e.with_gpu(|g| g.stats.batches), Some(1));
+    assert!(!e.gpu_idle(&mut ram), "nothing left open");
+}
+
+/// A fault the GPU already has when a stop comes is not sealed over: the stop is not published and
+/// the node stays owned.
+#[test]
+fn a_stop_after_a_fault_leaves_its_node_owned() {
+    let Some(_) = adapter() else { return };
+    let own = own_device();
+    let gpu = Gpu3d::new(&own, POOL_PAGES).unwrap();
+    let (mut e, mut ram, _) = stopping_board(gpu, &[10.0, 70.0]);
+    own.fail("wgpu device lost (Unknown): gone");
+    e.write(&mut ram, EXEC, EXEC_START);
+    e.retire(&mut ram, false);
+    assert_eq!(e.with_gpu(|g| g.faulted()), Some(true));
+    assert_eq!(e.st.cause & CAUSE_PACKET, 0, "the stop was published");
+    let at = POOL as usize + 128 * 32;
+    let link = u32::from_le_bytes(ram.bytes[at..at + 4].try_into().unwrap());
+    assert_eq!(link & LINK_OWNED, LINK_OWNED, "the node was handed back");
+}
+
 /// The same stream without the property lands the pixels before the stop: the contrast that
 /// makes the test above discriminate.
 #[test]
@@ -2417,10 +2536,10 @@ fn a_batch_closing_after_the_age_bound_queues_the_readback_of_older_pages() {
     go(&mut e, &mut ram, at);
     assert_eq!(e.with_gpu(|g| g.made()), Some(0), "queued before the bound");
     let ms = std::time::Duration::from_millis;
-    e.with_gpu(|g| g.pool.age_to(ms(90)));
+    e.with_gpu(|g| g.age_to(ms(90)));
     go(&mut e, &mut ram, at + 1);
     assert_eq!(e.with_gpu(|g| g.made()), Some(0), "queued at 90 ms");
-    e.with_gpu(|g| g.pool.age_to(ms(110)));
+    e.with_gpu(|g| g.age_to(ms(110)));
     go(&mut e, &mut ram, at + 2);
     assert_eq!(e.with_gpu(|g| g.made()), Some(1), "not queued at 110 ms");
     let t0 = std::time::Instant::now();
