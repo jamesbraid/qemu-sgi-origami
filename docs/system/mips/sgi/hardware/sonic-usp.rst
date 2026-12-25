@@ -2209,6 +2209,65 @@ had only DSP 3's diagnostic read of this range.
      - *approximation*
      - The rows above.
 
+The on-chip timer
+~~~~~~~~~~~~~~~~~
+
+DSP 1's final program starts the DSP56002's on-chip timer, whose
+interrupt updates a counter the host reads to measure the sample rate.
+The rows below come from the shipped Smoke 4.0.3 DSP programs and the
+DSP56002 manual.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 56 14 30
+
+   * - Fact
+     - Rating
+     - Source
+   * - The timer's control and status register and count register are
+       ``X:0xffde`` and ``X:0xffdf``, which the DSP56001 does not have
+       (:src:`motorola-dsp56002-users-manual-1993 printed pp. 7-4 and
+       7-5`). DSP 1's program writes the count ``0x02dc60`` and then
+       ``0x000043``: timer enable, timer interrupt enable and general
+       purpose I/O, mode 0.
+     - *software expectation*
+     - DSP 1's final program, resource 3200 of
+       :src:`sonic-usp-library-smoke-4.0.3`: its program segment is 121
+       words at ``P:0x8000``, and the writes are at ``P:0x8028`` and
+       ``P:0x802a``
+   * - The same program writes IPR ``0x027430`` at ``P:0x802c``. IPR's
+       timer field is bits 17:16 (:src:`motorola-dsp56002-users-manual-1993
+       printed pp. 3-12 and 3-13`), here 2; field value n is level n - 1:
+       the timer is at level 1. The timer interrupt vector is ``P:0x003c``
+       (printed p. 3-14). Its handler updates a counter the host reads to
+       measure the sample rate; that is inferred from shipped-library
+       behaviour.
+     - *software expectation* for the write, *inferred* for the use
+     - The same program
+   * - In mode 0 the counter reloads from the count after (count + 1)
+       events of the DSP clock divided by two, and TS is set and an
+       interrupt requested each time. TS is set each time the counter
+       reaches zero, whether or not the interrupt is enabled; the interrupt
+       is requested only while it is enabled. A read of the control and
+       status register clears TS, and so does taking the interrupt
+       (:src:`motorola-dsp56002-users-manual-1993 printed pp. 7-5 to
+       7-7`).
+     - *established* from the manual
+     - The manual pages cited
+   * - The model stores both registers and, in mode 0 with the timer
+       enabled, requests the interrupt at the level IPR's timer field
+       gives, every (count + 1) * 2 clocks of a 66 MHz clock, a period the
+       virtual clock keeps, not the DSP's cycles. TS follows the manual.
+       The other modes are logged as unimplemented and never fire, the
+       pin is not modelled, and the data input bit reads back what was
+       written. IPR keeps bits 17:0 and bits 23:18 read zero. A period
+       below 2.5 us is held at 2.5 us so a tiny count cannot starve the
+       main loop. Limitation: the DSP clock rate is the library's 66 MHz,
+       not a measured one, a program that counts the pin sees nothing, and
+       a mode change while the timer runs is taken as a fresh write.
+     - *approximation*
+     - The rows above.
+
 The audio boxes on DSP 2's serial port
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -2345,9 +2404,13 @@ behind it, one RAM seen in both spaces or two with folded decoding, is *unknown*
    * - ``X:0xfffd`` is written once with ``0x050001``, and ``X:0xfffe``
        with ``0x001111``, in the start-up path of this board's monitor
        (``P:0x004b`` to ``P:0x005b``). Nothing reads it back, and the
-       DSP56001 has no register there. It is probably the DSP56002's PLL
-       control register, holding a clock multiplier. It is not a reset
-       control. No DSP56002 manual is held.
+       DSP56001 has no register there. It is the DSP56002's PLL control
+       register, where the low 12 bits are the multiplication factor and 1
+       means twice the input clock (the manual gives a factor of 0 as 1
+       at reset, :src:`motorola-dsp56002-users-manual-1993 printed p.
+       3-13`); the other bits of ``0x050001``, PLL on and the crystal
+       oscillator off, are inferred from shipped-library behaviour. It is
+       not a reset control.
      - *inferred*
      - ``P:0x004b`` to ``P:0x005b`` of the same program
    * - HF2 and HF3 are bits 3 and 4 of the DSP's host control register
@@ -2635,11 +2698,11 @@ not modelled, so the board cannot yet move bulk data to a disk. Every choice the
      - A schematic, or a power-on probe of a DSP.
    * - A DSP's cycle is 30 ns, two clocks of the 66 MHz the library holds.
        The bus control register, which resets to ``0xffff`` as the manual
-       gives for a hardware reset (:src:`motorola-dsp56000-dsp56001-users-manual-1990 printed p. 8-27`), and the DSP56002 register at
+       gives for a hardware reset (:src:`motorola-dsp56000-dsp56001-users-manual-1990 printed p. 8-27`), and the PLL control register at
        ``X:0xfffd`` keep what is written and change nothing, the second
        also logged as unimplemented once per DSP.
      - *approximation*
-     - The clock source and a DSP56002 manual.
+     - The clock source and a board capture.
    * - The DSPs' address bus is 16 bits, as the DSP56001's is. The
        interpreter the model uses keeps 24 bits in an address register,
        and the programs leave bits above 16 set in them: a Smoke 4.0.3
@@ -2855,7 +2918,11 @@ test head and checks that:
   receive or transmit vector is logged and not taken, and the bus control
   register resets to ``0xffff``;
 - a DSP's port C pin 2 drives the board interrupt line while the board
-  interrupt enable is set.
+  interrupt enable is set;
+- the on-chip timer takes its interrupt at the level IPR's field gives and
+  none when the field is 0, sets TS when polled, clears TS on a read and
+  on the interrupt, and stops in mode 1 and restarts in mode 0, and a DSP
+  waiting for TFS in network mode wakes at the next slot.
 
 The ``sonic-usp`` cases of ``octane-pci-boards-test`` place the board in
 the first slot of the Octane PCI module and of the PCI-XTALK adapter, on

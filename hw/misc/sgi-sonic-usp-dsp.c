@@ -21,6 +21,7 @@
 /* Approximation: two clocks of the 66 MHz the library holds per cycle. */
 #define DSP_CYCLE_NS    30
 #define DSP_SLICE_NS    25000
+#define TMR_MIN_NS      (DSP_SLICE_NS / 10)
 #define DSP_SPAN_MAX_NS (4 * DSP_SLICE_NS)
 #define BOOT_WORDS      512
 
@@ -71,6 +72,7 @@
 #define VEC_SSI_TX      0x10
 #define VEC_HOST_RX     0x20
 #define VEC_HOST_TX     0x22
+#define VEC_TIMER       0x3c
 
 /* X:, the on-chip peripherals. */
 #define X_PBC           0xffe0
@@ -82,6 +84,8 @@
 #define X_HCR           0xffe8
 #define X_HSR           0xffe9
 #define X_HRX           0xffeb
+#define X_TCSR          0xffde
+#define X_TCR           0xffdf
 #define X_CRA           0xffec
 #define X_CRB           0xffed
 #define X_SSISR         0xffee
@@ -95,6 +99,16 @@
 #define PCD_IRQ         (1u << 2)
 #define IPR_HPL_SHIFT   10
 #define IPR_SSL_SHIFT   12
+#define IPR_TML_SHIFT   16
+#define IPR_MASK        0x03ffff        /* bits 23:18 read zero */
+#define TCSR_TE         0x01
+#define TCSR_TIE        0x02
+#define TCSR_TC         0x38
+#define TCSR_TS         0x80
+#define TCSR_DI         0x200
+#define TCSR_MASK       0x77f           /* every bit but TS and the reserved */
+/* Approximation: the library's DSP clock, which the timer counts by two. */
+#define DSP_CLOCK_KHZ   66000
 #define CRB_MOD         0x0800          /* network mode */
 #define CRB_RE          0x2000
 #define CRB_TIE         0x4000
@@ -375,6 +389,61 @@ static void ssi_reset(SonicUspDsp *d)
     timer_del(d->slot_timer);
 }
 
+/* ---- the on-chip timer -------------------------------------------------- */
+
+static void tmr_interrupts(SonicUspDsp *d)
+{
+    int ipl = (int)((d->ipr >> IPR_TML_SHIFT) & 3) - 1;
+
+    if (d->running && ipl >= 0 && (d->tcsr & TCSR_TIE) && d->ts) {
+        dsp56300_irq_raise_level(&d->core, VEC_TIMER, ipl);
+    } else {
+        dsp56300_irq_lower(&d->core, VEC_TIMER);
+    }
+}
+
+/* Mode 0 counts the DSP clock by two: TCR + 1 counts between interrupts. */
+static void tmr_arm(SonicUspDsp *d)
+{
+    int64_t ns = (int64_t)(d->tcr + 1) * 2 * 1000000 / DSP_CLOCK_KHZ;
+
+    /* A period below the floor would starve the main loop. */
+    timer_mod(d->tmr_timer, now_ns() + MAX(ns, TMR_MIN_NS));
+}
+
+static void tmr_tick(void *opaque)
+{
+    SonicUspDsp *d = opaque;
+
+    d->ts = true;
+    tmr_arm(d);
+    tmr_interrupts(d);
+    dsp_kick(d);
+}
+
+static void tmr_write(SonicUspDsp *d, uint32_t val)
+{
+    d->tcsr = val & TCSR_MASK;
+    if (!(d->tcsr & TCSR_TE)) {
+        timer_del(d->tmr_timer);
+    } else if (d->tcsr & TCSR_TC) {
+        timer_del(d->tmr_timer);
+        qemu_log_mask(LOG_UNIMP, "sgi-sonic-usp: DSP %u: timer mode %u is "
+                      "unmodelled\n", d->index, (d->tcsr & TCSR_TC) >> 3);
+    } else if (!timer_pending(d->tmr_timer)) {
+        tmr_arm(d);
+    }
+}
+
+static void tmr_reset(SonicUspDsp *d)
+{
+    d->tcsr = TCSR_DI;
+    d->tcr = 0;
+    d->ts = false;
+    timer_del(d->tmr_timer);
+    tmr_interrupts(d);
+}
+
 /* Raise or lower the DSP interrupts the host interface requests. */
 static void hi_interrupts(SonicUspDsp *d)
 {
@@ -446,6 +515,7 @@ static void periph_reset(void *opaque)
     d->pbc = d->pcc = d->pbddr = d->pcddr = d->pbd = d->pcd = d->ipr = 0;
     ssi_reset(d);
     ssi_interrupts(d);
+    tmr_reset(d);
     hi_interrupts(d);
     pin_update(d);
 }
@@ -594,6 +664,13 @@ static uint32_t periph_read(SonicUspDsp *d, uint32_t addr)
         d->hrdf = false;
         hi_changed(d);
         return val;
+    case X_TCSR:
+        val = d->tcsr | (d->ts ? TCSR_TS : 0);
+        d->ts = false;          /* a read clears TS */
+        tmr_interrupts(d);
+        return val;
+    case X_TCR:
+        return d->tcr;
     case X_CRA:
         return d->cra;
     case X_CRB:
@@ -658,6 +735,13 @@ static void periph_write(SonicUspDsp *d, uint32_t addr, uint32_t val)
         d->htde = false;
         hi_changed(d);
         break;
+    case X_TCSR:
+        tmr_write(d, val);
+        tmr_interrupts(d);
+        break;
+    case X_TCR:
+        d->tcr = val & 0xffffff;
+        break;
     case X_CRA:
         d->cra = val & 0xffff;
         break;
@@ -689,8 +773,9 @@ static void periph_write(SonicUspDsp *d, uint32_t addr, uint32_t val)
         d->bcr = val & BCR_MASK;    /* wait states are not timed */
         break;
     case X_IPR:
-        d->ipr = val & 0xffff;
+        d->ipr = val & IPR_MASK;
         ssi_interrupts(d);
+        tmr_interrupts(d);
         hi_interrupts(d);
         break;
     default:
@@ -763,7 +848,7 @@ static uint32_t dsp_read(void *opaque, DSP56300Space sp, uint32_t addr)
     SonicUspDsp *d = opaque;
     uint32_t *word;
 
-    if (sp == DSP56300_SPACE_X && addr >= 0xffe0) {
+    if (sp == DSP56300_SPACE_X && addr >= X_TCSR) {
         return periph_read(d, addr);
     }
     word = board_word(d, sp, addr, false);
@@ -783,7 +868,7 @@ static void dsp_write(void *opaque, DSP56300Space sp, uint32_t addr,
     SonicUspDsp *d = opaque;
     uint32_t *word;
 
-    if (sp == DSP56300_SPACE_X && addr >= 0xffe0) {
+    if (sp == DSP56300_SPACE_X && addr >= X_TCSR) {
         periph_write(d, addr, val);
         return;
     }
@@ -810,6 +895,10 @@ static void dsp_irq_taken(void *opaque, uint32_t vector)
     if (d->hc_raised && vector == d->hc_vec) {
         d->hc_raised = false;
         d->hc = false;
+    }
+    if (vector == VEC_TIMER) {
+        d->ts = false;          /* the acknowledge clears TS */
+        tmr_interrupts(d);
     }
 }
 
@@ -838,6 +927,7 @@ void sonic_usp_dsp_set_reset(SonicUspDsp *d, bool held)
     d->pbc = d->pcc = d->pbddr = d->pcddr = d->pbd = d->pcd = 0;
     d->ipr = d->pctl = 0;
     ssi_reset(d);
+    tmr_reset(d);
     d->bcr = BCR_MASK;          /* 15 wait states until a program sets it */
     memset(d->txb, 0, sizeof(d->txb));
     memset(d->rxb, 0, sizeof(d->rxb));
@@ -860,6 +950,7 @@ void sonic_usp_dsp_init(SonicUspDsp *d, unsigned int index,
     d->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, dsp_timer, d);
     d->ssi_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, ssi_word_sent, d);
     d->slot_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, ssi_slot, d);
+    d->tmr_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, tmr_tick, d);
     dsp56300_init(&d->core, &dsp_ops, d);
     /* The DSP56001's address registers are 16 bits; the programs rely on it. */
     dsp56300_set_address_mask(&d->core, 0xffff);
@@ -874,6 +965,7 @@ void sonic_usp_dsp_finalize(SonicUspDsp *d)
     timer_free(d->timer);
     timer_free(d->ssi_timer);
     timer_free(d->slot_timer);
+    timer_free(d->tmr_timer);
 }
 
 static int dsp_post_load(void *opaque, int version_id)
@@ -889,6 +981,9 @@ static int dsp_post_load(void *opaque, int version_id)
     dsp_arm(d);
     if (!d->tde) {
         timer_mod(d->ssi_timer, now_ns() + SSI_WORD_NS);
+    }
+    if ((d->tcsr & (TCSR_TE | TCSR_TC)) == TCSR_TE) {
+        tmr_arm(d);
     }
     return 0;
 }
@@ -936,6 +1031,9 @@ const VMStateDescription vmstate_sonic_usp_dsp = {
         VMSTATE_BOOL(rdf, SonicUspDsp),
         VMSTATE_BOOL(roe, SonicUspDsp),
         VMSTATE_BOOL(box_cmd, SonicUspDsp),
+        VMSTATE_UINT32(tcsr, SonicUspDsp),
+        VMSTATE_UINT32(tcr, SonicUspDsp),
+        VMSTATE_BOOL(ts, SonicUspDsp),
         VMSTATE_UINT32(dram_row, SonicUspDsp),
         VMSTATE_DSP56300(core, SonicUspDsp),
         VMSTATE_UINT32_ARRAY(pram, SonicUspDsp, USP_PRAM_WORDS),

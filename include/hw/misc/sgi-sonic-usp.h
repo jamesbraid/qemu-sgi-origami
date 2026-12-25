@@ -65,6 +65,10 @@ typedef struct SonicUspDsp {
     bool tde, rdf, roe, box_cmd;
     QEMUTimer *ssi_timer, *slot_timer;
     uint64_t run_cycles0;       /* core.cycles when the current run began */
+    /* The on-chip timer: control and status, count, and its status flag. */
+    uint32_t tcsr, tcr;
+    bool ts;
+    QEMUTimer *tmr_timer;
 
     DSP56300State core;
     uint32_t pram[USP_PRAM_WORDS];

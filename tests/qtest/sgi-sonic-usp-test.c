@@ -385,6 +385,8 @@ static void test_narrow_access(void)
 #define X_HCR           0xffe8
 #define X_HSR           0xffe9
 #define X_HTX           0xffeb          /* HRX when read */
+#define X_TCSR          0xffde
+#define X_TCR           0xffdf
 #define X_CRA           0xffec
 #define X_CRB           0xffed
 #define X_SSISR         0xffee
@@ -407,6 +409,8 @@ static void test_narrow_access(void)
 #define MOVE_Y(w, d, ea) MOVE_SP(1, w, d, ea)
 #define ANDI_MR(m)      (0x0000b8u | ((m) << 8))
 #define NOP             0x000000u
+/* REP #n: the high four bits of the count go in bits 3:0. */
+#define REP_I(n)        (0x0600a0u | (((n) & 0xff) << 8) | ((n) >> 8))
 #define RTI             0x000004u
 /* MOVEM: W loads the register from P:(R0), else stores it there. */
 #define MOVEM_P(w, d)   (0x074080u | ((w) << 15) | (0x20 << 8) | (d))
@@ -1683,6 +1687,175 @@ static void test_dsp_ssi_tfs_wait(void)
 }
 
 /*
+ * Timer mode 0, 100 counts: IPR's field (bits 17:16) at 2 takes the interrupt
+ * at P:0x3c each period; at 0 none is taken and a poll of TS sees it set.
+ */
+#define TMR_WORD        0x7a0001
+#define TMR_POLL_WORD   0x7a0002
+
+static void image_timer(Image *i, unsigned ipr, unsigned tcsr, bool poll)
+{
+    unsigned h = 0x100;
+
+    i->pc = h;
+    put_wait(i, 1);
+    put(i, MOVEP_I(X_HTX));
+    put(i, TMR_WORD);
+    put(i, RTI);
+    i->pc = 0;
+    put(i, JMP(0x40));
+    i->pc = 0x3c;
+    put(i, JSR(h));
+    i->pc = 0x40;
+    put(i, MOVEP_I(X_IPR));
+    put(i, ipr);
+    put(i, MOVEP_I(X_TCR));
+    put(i, 99);
+    put(i, MOVEP_I(X_TCSR));
+    put(i, tcsr);
+    put(i, ANDI_MR(0xfc));
+    if (poll) {
+        put(i, JCLR(7, X_TCSR));        /* wait for TS; the read clears it */
+        put(i, i->pc - 1);
+        put_wait(i, 1);
+        put(i, MOVEP_RD(X_TCR));
+        put(i, 0x20);
+        put(i, MOVEP_WR(X_HTX));
+        put(i, 0x20);
+        put_wait(i, 1);
+        put(i, MOVEP_I(X_HTX));
+        put(i, TMR_POLL_WORD);
+    }
+    put(i, JMP(i->pc));
+}
+
+static void test_dsp_timer(void)
+{
+    Board b = board_start("", true);
+    Image on = { 0 }, off = { 0 }, poll = { 0 };
+
+    board_enable(&b);
+    reset_dsps(&b);
+    image_timer(&on, 0x020000, 0x43, false);
+    image_timer(&off, 0x000000, 0x43, false);
+    image_timer(&poll, 0x000000, 0x41, true);
+    dsp_load(&b, 0, &on);
+    dsp_load(&b, 1, &off);
+    dsp_load(&b, 2, &poll);
+    settle(&b);
+    for (unsigned int n = 0; n < 3; n++) {
+        g_assert_true(wait_isr(&b, 0, ISR_RXDF, ISR_RXDF));
+        g_assert_cmphex(get_word(&b, 0), ==, TMR_WORD);
+    }
+    g_assert_true(wait_isr(&b, 2, ISR_RXDF, ISR_RXDF));
+    g_assert_cmphex(get_word(&b, 2), ==, 99);
+    g_assert_true(wait_isr(&b, 2, ISR_RXDF, ISR_RXDF));
+    g_assert_cmphex(get_word(&b, 2), ==, TMR_POLL_WORD);
+    g_assert_cmphex(isr(&b, 1) & ISR_RXDF, ==, 0);
+    g_assert_false(logged(&b, "unmodelled"));
+    board_quit(&b);
+}
+
+#define TMR_TS_WORD     0x7a0003
+#define TMR_BAD_WORD    0x7a0004
+/* A long period, so no tick lands between two instructions the test runs. */
+#define TMR_SLOW        0x02dc60
+
+/* A TCSR read clears TS; mode 1 stops the timer and mode 0 restarts it. */
+static void image_timer_ts(Image *i)
+{
+    unsigned bad[2];
+
+    put(i, MOVEP_I(X_IPR));
+    put(i, 0xffffff);                   /* bits 23:18 read back zero */
+    put(i, MOVEP_RD(X_IPR));
+    put(i, 0x20);
+    put_wait(i, 1);
+    put(i, MOVEP_WR(X_HTX));
+    put(i, 0x20);
+    put(i, MOVEP_I(X_IPR));
+    put(i, 0);
+    put(i, MOVEP_I(X_TCR));
+    put(i, TMR_SLOW);
+    put(i, MOVEP_I(X_TCSR));
+    put(i, 0x41);
+    put(i, JCLR(7, X_TCSR));
+    put(i, i->pc - 1);
+    put(i, JSET(7, X_TCSR));            /* the wait's read cleared TS */
+    bad[0] = i->pc;
+    put(i, 0);
+    put(i, MOVEP_I(X_TCSR));
+    put(i, 0x49);
+    put(i, REP_I(1000));
+    put(i, NOP);
+    put(i, JSET(7, X_TCSR));            /* no period in mode 1 */
+    bad[1] = i->pc;
+    put(i, 0);
+    put(i, MOVEP_I(X_TCSR));
+    put(i, 0x41);
+    put(i, JCLR(7, X_TCSR));
+    put(i, i->pc - 1);
+    put_wait(i, 1);
+    put(i, MOVEP_I(X_HTX));
+    put(i, TMR_TS_WORD);
+    put(i, JMP(i->pc));
+    i->w[bad[0]] = i->w[bad[1]] = i->pc;
+    put(i, MOVEP_I(X_HTX));
+    put(i, TMR_BAD_WORD);
+    put(i, JMP(i->pc));
+}
+
+/* The interrupt handler's first read of TCSR sees TS already clear. */
+static void image_timer_ack(Image *i)
+{
+    unsigned h = 0x100;
+
+    i->pc = h;
+    put(i, MOVEP_RD(X_TCSR));
+    put(i, 0x20);
+    put_wait(i, 1);
+    put(i, MOVEP_WR(X_HTX));
+    put(i, 0x20);
+    put(i, RTI);
+    i->pc = 0;
+    put(i, JMP(0x40));
+    i->pc = 0x3c;
+    put(i, JSR(h));
+    i->pc = 0x40;
+    put(i, MOVEP_I(X_IPR));
+    put(i, 0x020000);
+    put(i, MOVEP_I(X_TCR));
+    put(i, TMR_SLOW);
+    put(i, MOVEP_I(X_TCSR));
+    put(i, 0x43);
+    put(i, ANDI_MR(0xfc));
+    put(i, JMP(i->pc));
+}
+
+static void test_dsp_timer_ts(void)
+{
+    Board b = board_start("", true);
+    Image ts = { 0 }, ack = { 0 };
+
+    board_enable(&b);
+    reset_dsps(&b);
+    image_timer_ts(&ts);
+    image_timer_ack(&ack);
+    dsp_load(&b, 0, &ts);
+    dsp_load(&b, 1, &ack);
+    g_assert_true(wait_isr(&b, 0, ISR_RXDF, ISR_RXDF));
+    g_assert_cmphex(get_word(&b, 0), ==, 0x03ffff);
+    g_assert_true(wait_isr(&b, 0, ISR_RXDF, ISR_RXDF));
+    g_assert_cmphex(get_word(&b, 0), ==, TMR_TS_WORD);
+    g_assert_true(logged(&b, "timer mode 1 is unmodelled"));
+    for (unsigned int n = 0; n < 3; n++) {
+        g_assert_true(wait_isr(&b, 1, ISR_RXDF, ISR_RXDF));
+        g_assert_cmphex(get_word(&b, 1) & 0x80, ==, 0);
+    }
+    board_quit(&b);
+}
+
+/*
  * DSP 2 sends command words to the box and forwards every reply to the host
  * from the receive interrupt at P:0x0c. Words are box address (bits 15:11),
  * command (10:8) and data, in the 24-bit register's top 16 bits.
@@ -2052,6 +2225,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-sonic-usp/dsp/ssi-interrupt", test_dsp_ssi_interrupt);
     qtest_add_func("/sgi-sonic-usp/dsp/ssi-tfs", test_dsp_ssi_tfs);
     qtest_add_func("/sgi-sonic-usp/dsp/ssi-tfs-wait", test_dsp_ssi_tfs_wait);
+    qtest_add_func("/sgi-sonic-usp/dsp/timer", test_dsp_timer);
+    qtest_add_func("/sgi-sonic-usp/dsp/timer-ts", test_dsp_timer_ts);
     qtest_add_func("/sgi-sonic-usp/dsp/ssi-box", test_dsp_ssi_box);
     qtest_add_func("/sgi-sonic-usp/dsp/reset-instruction",
                    test_dsp_reset_instruction);
