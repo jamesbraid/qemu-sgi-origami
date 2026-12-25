@@ -492,6 +492,7 @@ static void usp_reset_hold(Object *obj, ResetType type)
         c->parent_phases.hold(obj, type);
     }
     memset(s->csr, 0, sizeof(s->csr));
+    s->shared.pb14 = true;
     ee_reset(s);
     usp_scsi_reset(s);
     for (unsigned int i = 0; i < DSP_PORTS; i++) {
@@ -510,6 +511,7 @@ static const VMStateDescription vmstate_sonic_usp = {
         VMSTATE_PCI_DEVICE(parent_obj, SonicUSPState),
         VMSTATE_UINT8_ARRAY(csr, SonicUSPState, CSR_SIZE / 4),
         VMSTATE_UINT32_ARRAY_V(shared.ram, SonicUSPState, USP_SHARED_WORDS, 2),
+        VMSTATE_BOOL(shared.pb14, SonicUSPState),
         VMSTATE_UINT8_V(esp.mig_version_id, SonicUSPState, 2),
         VMSTATE_STRUCT(esp, SonicUSPState, 2, vmstate_esp, ESPState),
         VMSTATE_BOOL_V(scsi_irq, SonicUSPState, 2),
