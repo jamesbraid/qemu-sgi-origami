@@ -205,6 +205,9 @@ static uint64_t usp_read(void *opaque, hwaddr addr, unsigned size)
         if (csr == CSR_INT_STATUS) {
             return s->scsi_irq ? (uint32_t)INT_SCSI : 0;
         }
+        if (csr == CSR_SCSI_STATUS) {
+            return 0;           /* read after each SCSI write, never tested */
+        }
     }
     log_unimp(unmodelled_name(addr), addr, false);
     return 0;

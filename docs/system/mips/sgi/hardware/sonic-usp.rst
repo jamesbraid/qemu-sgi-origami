@@ -2610,13 +2610,19 @@ not modelled, so the board cannot yet move bulk data to a disk. Every choice the
        the board interrupt enable is set.
      - *approximation*
      - Reads of the register on a board.
-   * - The EEPROM word (``+0x40``), the SCSI glue status (``+0x50``), every
-       other control block offset, SCSI controller registers 0xa, 0xd and
-       0xf (which the page does not name), the EPROM window and the regions
-       the page leaves unknown read zero, keep no write and are logged as
-       unimplemented.
+   * - The EEPROM word (``+0x40``), every other control block offset, SCSI
+       controller registers 0xa, 0xd and 0xf (which the page does not
+       name), the EPROM window and the regions the page leaves unknown read
+       zero, keep no write and are logged as unimplemented.
      - *approximation*
      - A capture of the window.
+   * - The SCSI glue status (``+0x50``) reads zero and a read is not
+       logged; a write is. The library reads it after each SCSI controller
+       register write and never tests the value, which is why the read is
+       quiet, and what the bits hold is unknown. Limitation: a program that
+       tests the status would see zero.
+     - *approximation*
+     - The library's use of the read, in the register table above.
    * - The SCSI controller is the tree's 53C9x model (``esp``), with the
        registers of the page's table at ``0xa0080 + 4 * n``, one byte in
        bits 7:0 and reset on the rising edge of reset control bit 2. It
@@ -2875,8 +2881,9 @@ test head and checks that:
   does not alias another, bits 31:8 of a read are zero, and a write to
   them is dropped and logged;
 - interrupt status, the EEPROM word, the SCSI glue status and the other
-  control block offsets read zero and keep nothing, and a write to
-  interrupt status is a logged guest error;
+  control block offsets read zero and keep nothing, a read of the SCSI
+  glue status is not logged, and a write to interrupt status is a logged
+  guest error;
 - a reset-control write with bit 1 or bit 2 set is logged as
   unimplemented, and one without them is not;
 - the EPROM window, the SCSI registers the page does not name and the
