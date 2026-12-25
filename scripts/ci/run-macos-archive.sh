@@ -21,11 +21,15 @@ grep -qw octane2 machines.txt
 # The O2 needs the Rust devices; a build without them lacks it.
 grep -qw o2 machines.txt
 unpacked/bin/qemu-system-mips64 -L help
+unpacked/bin/qemu-system-mips64el --version
 unpacked/bin/qemu-system-ia64 --version
 unpacked/bin/qemu-system-ia64 -M help | tee ia64-machines.txt
 grep -qw prism ia64-machines.txt
 grep -qw altix350 ia64-machines.txt
 quit() { printf '%s\n' '{"execute":"qmp_capabilities"}' '{"execute":"quit"}'; }
+head -c 4096 /dev/zero > magnum.bin
+quit | unpacked/bin/qemu-system-mips64el -M magnum -bios magnum.bin -S \
+    -display none -monitor none -serial none -qmp stdio
 quit | unpacked/bin/qemu-system-ia64 -M none -S -display none -monitor none \
     -serial none -qmp stdio
 quit | unpacked/bin/qemu-system-mips64 -M none -S -display none -monitor none \

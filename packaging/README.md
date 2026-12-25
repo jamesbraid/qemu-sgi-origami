@@ -16,6 +16,7 @@ merging upstream QEMU never touches it.
 
 ```
 bin/qemu-system-mips64[.exe]
+bin/qemu-system-mips64el[.exe]   not in the Android archive
 bin/qemu-system-ia64[.exe]
 bin/qemu-img[.exe]
 bin/qemu-sgi-machine-init[.exe]
@@ -24,8 +25,9 @@ share/qemu/keymaps/
 licenses/
 ```
 
-It carries no firmware. `qemu-system-ia64` runs the Itanium machines (Prism
-and Altix). Both emulators' `--version` ends with `(sgi-origami <version>)` on
+It carries no firmware. `qemu-system-mips64el` runs the little-endian Magnum,
+and `qemu-system-ia64` the Itanium machines (Prism and Altix). Every
+emulator's `--version` ends with `(sgi-origami <version>)` on
 every platform, Android included. A build without `--tag` reports the last
 release plus its distance from it and its commit, as
 `git describe --tags --long --abbrev=10 --match 'sgi-origami-*'` gives them:
