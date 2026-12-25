@@ -24,7 +24,8 @@ the build is a development build labelled with the commit instead.
 
 The C libraries QEMU needs (GLib, pixman, SDL 2, GnuTLS) come from vcpkg,
 built statically from the manifest in this directory at the commit named in
-vcpkg-commit. Each platform builds natively:
+vcpkg-commit. Each platform builds natively, except that an Intel Mac may
+also build the arm64 archive (--platform macos-arm64):
 
     linux    inside the image built from debian-bookworm.docker, which
              has rustc, cargo and bindgen for QEMU's Rust devices
@@ -82,6 +83,11 @@ VCPKG_ENV = {
 # Executables in the archive, as paths in the build directory.
 PROGRAMS = ['qemu-system-mips64', 'qemu-system-ia64', 'qemu-img',
             'tools/sgi/qemu-sgi-machine-init']
+
+# configure arguments added when an Intel Mac builds the arm64 archive; the
+# empty prefix is what makes configure treat the build as a cross build.
+MACOS_ARM64_CROSS = ['--cross-prefix=', '--cc=clang -arch arm64',
+                     '--cxx=clang++ -arch arm64', '--objcc=clang -arch arm64']
 
 TAG_RE = re.compile(r'^sgi-origami-(\d+\.\d+\.\d+)-(\d+)$')
 
@@ -254,14 +260,17 @@ def ensure_vcpkg(root, commit):
     return tool
 
 
-def install_libraries(tool, triplet, install_root, binary_cache, extra_env):
+def install_libraries(tool, triplet, install_root, binary_cache, extra_env,
+                      host_triplet=None):
     """Build the manifest's libraries; return the triplet's install prefix."""
     binary_cache.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, VCPKG_DISABLE_METRICS='1',
                VCPKG_DEFAULT_BINARY_CACHE=str(binary_cache), **extra_env)
     # Host tools build with the same triplet, so a MinGW build needs no MSVC
     # and Linux and macOS skip the debug half of the stock host triplets.
-    run([tool, 'install', f'--triplet={triplet}', f'--host-triplet={triplet}',
+    # A cross build names the build machine's own.
+    run([tool, 'install', f'--triplet={triplet}',
+         f'--host-triplet={host_triplet or triplet}',
          f'--x-manifest-root={HERE}', f'--x-install-root={install_root}',
          '--clean-after-build'], env=env)
     return install_root / triplet
@@ -307,9 +316,11 @@ def meson_tool(build):
     raise PackageError(f'no meson in {build}/pyvenv; did configure fail?')
 
 
-def build_qemu(name, arch, build, env, pkgversion, jobs):
+def build_qemu(name, arch, build, env, pkgversion, jobs, cross=False):
     build.mkdir(parents=True, exist_ok=True)
     configure = [SOURCE / 'configure', *configure_flags(name, arch)]
+    if cross:
+        configure += MACOS_ARM64_CROSS
     if name == 'windows':
         # Link the libraries statically, MSYS2's included: left alone,
         # Meson resolves -lgnutls to MSYS2's import library and the program
@@ -427,11 +438,13 @@ def used_subproject_licences(build):
     return found
 
 
-def stage(name, build, prefix, stage_dir, strip, dxc=None, rust_notices=None):
+def stage(name, build, prefix, stage_dir, strip, dxc=None, rust_notices=None,
+          host_prefix=None):
     """Lay the archive's tree out in an empty `stage_dir`.
 
     `dxc` is the DirectX Shader Compiler zip a Windows build ships, and
     `rust_notices` the official Rust standard library notices it ships.
+    `host_prefix` is where a cross build installed vcpkg's host tools.
     """
     exe = '.exe' if name == 'windows' else ''
     if stage_dir.exists():
@@ -456,7 +469,7 @@ def stage(name, build, prefix, stage_dir, strip, dxc=None, rust_notices=None):
         shutil.copy2(SOURCE / source, licences / target)
     for source, target in used_subproject_licences(build):
         shutil.copy2(source, licences / target)
-    copy_library_licences(prefix, licences)
+    copy_library_licences(prefix, licences, host_prefix)
     copy_gpu_notices(build, licences)
 
     if name == 'linux':
@@ -480,7 +493,7 @@ def copy_gpu_notices(build, licences):
                      licences / 'sgi-gpu.THIRD-PARTY-NOTICES.txt')
 
 
-def copy_library_licences(prefix, licences):
+def copy_library_licences(prefix, licences, host_prefix=None):
     """Copy each library's licence texts from vcpkg's install into `licences`.
 
     vcpkg installs a copyright file for each library it built. Its own build
@@ -488,7 +501,11 @@ def copy_library_licences(prefix, licences):
     licence the library is offered under, packaging/licenses/ replaces it.
     """
     ports = set()
-    for copyright_file in sorted(glob.glob(str(prefix / 'share/*/copyright'))):
+    # A native build installs the host tools' libraries into `prefix` too, so
+    # reading both keeps a cross-built archive's licences the same.
+    copyrights = [c for p in (host_prefix, prefix) if p
+                  for c in sorted(glob.glob(str(p / 'share/*/copyright')))]
+    for copyright_file in copyrights:
         port = Path(copyright_file).parent.name
         if port.startswith('vcpkg-'):
             continue
@@ -848,7 +865,10 @@ def package(args):
                           if value[0] == args.platform)
     else:
         name, arch = host_platform(), host_architecture()
-    if (name, arch) != (host_platform(), host_architecture()):
+    host = (host_platform(), host_architecture())
+    # GitHub often has no Apple silicon Mac free; an Intel one can build for it.
+    cross = host == ('macos', 'x86_64') and (name, arch) == ('macos', 'arm64')
+    if (name, arch) != host and not cross:
         raise PackageError(f'{name}-{arch} archives build natively; this '
                            f'host is {host_platform()}-'
                            f'{host_architecture()}')
@@ -871,11 +891,12 @@ def package(args):
     tool = ensure_vcpkg(args.vcpkg_root or work / 'vcpkg', vcpkg_commit)
     prefix = install_libraries(tool, triplet, work / 'vcpkg-installed',
                                work / 'vcpkg-binary-cache',
-                               VCPKG_ENV.get((name, arch), {}))
+                               VCPKG_ENV.get((name, arch), {}),
+                               PLATFORMS[host][1] if cross else None)
 
     build = work / 'qemu-build'
     env = build_environment(name, prefix, work)
-    build_qemu(name, arch, build, env, pkgversion, args.jobs)
+    build_qemu(name, arch, build, env, pkgversion, args.jobs, cross)
 
     gpu = gpu_linked(build)
     if name in ('macos', 'windows') and not gpu:
@@ -883,7 +904,10 @@ def package(args):
                            'needs rustc 1.95 or newer')
     stage_dir = work / 'stage'
     dxc = fetch_dxc(work) if name == 'windows' and gpu else None
-    stage(name, build, prefix, stage_dir, not args.no_strip, dxc, notices)
+    host_prefix = (work / 'vcpkg-installed' / PLATFORMS[host][1]
+                   if cross else None)
+    stage(name, build, prefix, stage_dir, not args.no_strip, dxc, notices,
+          host_prefix)
     problems = stray_libraries(name, stage_dir / 'bin')
     if problems:
         raise PackageError('executables need libraries outside the archive:\n'
@@ -899,7 +923,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     parser.add_argument('--platform',
                         choices=sorted(v[0] for v in PLATFORMS.values()),
-                        help='default: this host (the build is always native)')
+                        help='default: this host; only an Intel Mac can '
+                        'name another, macos-arm64')
     parser.add_argument('--tag', help='release tag, sgi-origami-<VERSION>-<n>;'
                         ' without it the archive is a development build')
     parser.add_argument('--commit', help='commit to label a development '

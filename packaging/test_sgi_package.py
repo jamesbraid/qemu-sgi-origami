@@ -126,6 +126,24 @@ class MissingTags(unittest.TestCase):
         vcpkg.assert_not_called()
 
 
+class MacCross(unittest.TestCase):
+    def test_only_an_intel_mac_builds_for_another_architecture(self):
+        def stop(host_arch, platform):
+            args = mock.Mock(platform=platform, tag=None, commit='0' * 40)
+            with (mock.patch.object(pkg, 'host_platform',
+                                    return_value='macos'),
+                  mock.patch.object(pkg, 'host_architecture',
+                                    return_value=host_arch),
+                  mock.patch.object(pkg, 'package_version',
+                                    side_effect=pkg.PackageError('passed')),
+                  self.assertRaises(pkg.PackageError) as raised):
+                pkg.package(args)
+            return str(raised.exception)
+
+        self.assertEqual(stop('x86_64', 'macos-arm64'), 'passed')
+        self.assertIn('natively', stop('arm64', 'macos-x86_64'))
+
+
 class Flags(unittest.TestCase):
     def test_every_platform_gets_the_common_list(self):
         for name, _arch in pkg.PLATFORMS:
@@ -350,6 +368,18 @@ class Licences(unittest.TestCase):
                              (pkg.HERE / 'licenses/nettle.copyright')
                              .read_bytes())
             self.assertFalse((licences / 'vcpkg-cmake.copyright').exists())
+
+    def test_a_cross_build_ships_the_host_tools_licences_too(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            licences = Path(tmp) / 'licences'
+            licences.mkdir()
+            target = self.prefix(Path(tmp) / 't', {
+                'nettle': 'n', 'libunistring': 'u', 'gmp': 'target'})
+            host = self.prefix(Path(tmp) / 'h',
+                               {'gettext': 'g', 'gmp': 'host'})
+            pkg.copy_library_licences(target, licences, host)
+            self.assertEqual((licences / 'gettext.copyright').read_text(), 'g')
+            self.assertEqual((licences / 'gmp.copyright').read_text(), 'target')
 
     def test_gpu_notices_ship_only_with_the_gpu_back_end(self):
         for config, shipped in (('#define CONFIG_HAVE_SGI_GPU\n', True),
