@@ -1288,6 +1288,8 @@ Test mode (mode 6) keeps a FIFO whose depth is the ``fifo-depth``
 property, zero by default. Writes queue and reads return the oldest byte;
 the empty and full flags follow its occupancy. Entering mode 0 or 1
 empties it. Generic parts drop a write to a full FIFO with ``LOG_UNIMP``.
+Reset also zeroes the FIFO's storage, a model choice that keeps saved state
+reproducible; no guest read returns a byte from an empty FIFO.
 
 Status register
 ---------------

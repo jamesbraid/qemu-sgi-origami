@@ -11,6 +11,7 @@
 #include "qemu/osdep.h"
 #include "libqtest.h"
 #include "sgi-test.h"
+#include "qobject/qdict.h"
 
 /* I/O space, and the chip's window inside the console widget. */
 #define CONSOLE_WIDGET  8
@@ -796,6 +797,58 @@ static void test_test_fifo_occupancy_survives_savevm_loadvm(const void *data)
 
     g_assert_cmpint(g_unlink(image), ==, 0);
     g_assert_cmpint(g_rmdir(tmpdir), ==, 0);
+}
+
+static bool migrated_state_holds(QTestState *qts, const char *path,
+                                 const char *bytes, size_t len)
+{
+    g_autofree char *uri = g_strdup_printf("file:%s", path);
+    g_autofree char *stream = NULL;
+    GError *err = NULL;
+    gsize size;
+    bool done = false;
+
+    qtest_qmp_assert_success(qts, "{'execute':'migrate',"
+                             "'arguments':{'uri':%s}}", uri);
+    while (!done) {
+        QDict *info = qtest_qmp_assert_success_ref(qts,
+                                        "{'execute':'query-migrate'}");
+        const char *status = qdict_get_str(info, "status");
+
+        g_assert_cmpstr(status, !=, "failed");
+        done = g_str_equal(status, "completed");
+        qobject_unref(info);
+        g_usleep(1000);
+    }
+    g_file_get_contents(path, &stream, &size, &err);
+    g_assert_no_error(err);
+    return memmem(stream, size, bytes, len);
+}
+
+static void test_reset_clears_the_test_fifo_storage(const void *data)
+{
+    static const char marker[16] = "stale FIFO bytes";
+    g_autofree char *path = NULL;
+    GError *err = NULL;
+    QTestState *qts = qtest_init("-M origin200 "
+                                 "-global sgi-ioc3-parallel.fifo-depth=16");
+    unsigned int i;
+    int fd = g_file_open_tmp("sn0-parallel-state-XXXXXX", &path, &err);
+
+    g_assert_no_error(err);
+    close(fd);
+    sn0_ioc3_attach(qts);
+    qtest_writeb(qts, ECP_EXTENDED, ECR_MODE(MODE_TEST));
+    for (i = 0; i < sizeof(marker); i++) {
+        qtest_writeb(qts, ECP_FIFO, marker[i]);
+    }
+    g_assert_true(migrated_state_holds(qts, path, marker, sizeof(marker)));
+
+    qtest_system_reset(qts);
+    g_assert_false(migrated_state_holds(qts, path, marker, sizeof(marker)));
+
+    qtest_quit(qts);
+    g_assert_cmpint(g_unlink(path), ==, 0);
 }
 
 /* The eight data lines, which software also drives during negotiation. */
@@ -1657,6 +1710,8 @@ int main(int argc, char **argv)
                         test_unconfigured_test_fifo_stays_empty);
     qtest_add_data_func("sn0/ioc3/parallel-test-fifo-savevm-loadvm", NULL,
                         test_test_fifo_occupancy_survives_savevm_loadvm);
+    qtest_add_data_func("sn0/ioc3/parallel-test-fifo-reset-clears-storage",
+                        NULL, test_reset_clears_the_test_fifo_storage);
     qtest_add_data_func("sn0/ioc3/parallel-data-register-holds-a-byte", NULL,
                         test_the_data_register_holds_a_byte);
     qtest_add_data_func("sn0/ioc3/parallel-status-reports-an-empty-cable",

@@ -499,6 +499,10 @@ static void sgi_ioc3_parallel_reset_hold(Object *obj, ResetType type)
     s->config_b = 0;
     s->extended = 0;
     fifo8_reset(&s->test_fifo);
+    /* The whole buffer migrates, so don't let host memory into the stream. */
+    if (s->fifo_depth) {
+        memset(s->test_fifo.data, 0, s->fifo_depth);
+    }
 
     sgi_ioc3_parallel_set_service(s, false);
 }
