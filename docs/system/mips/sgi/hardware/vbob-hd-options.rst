@@ -386,8 +386,8 @@ sleep.
        unless its low byte reads ``0x50``; write ``0x80`` to the control word,
        ``0x50`` to the data word and ``0xc0`` to the control word
        (:src:`kona-arm1-6.5.30 address 0x0c00d6fc`).
-       :re:`chips devices/tvo/guest-software.md#4-the-serial-controller-initialisation-in-the-pipe-firmware
-       @54384fb55f09; software expectation; software`
+       :re:`chips devices/tvo/guest-software.md#request-17-option-start-up
+       @bf12f21cfc24; software expectation; software`
    * - Start
      - Write ``0xc1`` to the control word, the slave address byte to the data
        word, then ``0xc5`` to the control word
@@ -419,18 +419,24 @@ sleeps but does not stop the format load (*software expectation*,
 :src:`kona-arm1-6.5.30 address 0x0c00caa4`). The reset does test one read:
 the data word must read back ``0x50`` after the second ``0x80``, or the reset
 returns -1
-(:re:`chips devices/tvo/guest-software.md#4-the-serial-controller-initialisation-in-the-pipe-firmware
-@54384fb55f09; software expectation; software`).
+(:re:`chips devices/tvo/guest-software.md#request-17-option-start-up
+@bf12f21cfc24; software expectation; software`).
 The firmware's monitor-data request for channel ``0x5e`` resets
 this controller, skips its display-data read on a failure and otherwise runs
 the firmware's EDID reader on it (*software expectation*,
 :src:`kona-arm1-6.5.30 address 0x0c00d6b0`;
-:re:`chips devices/tvo/guest-software.md#4-the-serial-controller-initialisation-in-the-pipe-firmware
-@54384fb55f09; software expectation; software`); the slave address that reader
-uses was not read, and whether the option start-up request acts on a failed
-reset is *unknown*. A model that reads the data word back as written, and
-answers each byte as not busy and acknowledged, satisfies every read the
-firmware makes of the controller for the configuration packets.
+:re:`chips devices/tvo/guest-software.md#request-80-monitor-data-read
+@bf12f21cfc24; software expectation; software`). That
+reader addresses 7-bit ``0x4d``, and what answers is *unknown*
+(:re:`chips devices/tvo/guest-software.md#request-80-bus-sequence
+@bf12f21cfc24; software expectation; software`). The option start-up request
+overwrites the reset's result, so a failed reset does not change it
+(*software expectation*, :src:`kona-arm1-6.5.30 address 0x0c00926c`;
+:re:`chips devices/tvo/guest-software.md#request-17-option-start-up
+@bf12f21cfc24; software expectation; software`). A model that reads the data
+word back as written, and answers each byte as not busy and acknowledged,
+satisfies every read the firmware makes of the controller for the
+configuration packets.
 
 .. _sgi-vbob-hd-options-framing:
 
