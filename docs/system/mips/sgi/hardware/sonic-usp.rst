@@ -2756,6 +2756,13 @@ not modelled, so the board cannot yet move bulk data to a disk. Every choice the
      - *approximation*
      - The program range ``P:0x00ab`` to ``P:0x0183`` of the first
        diagnostic program, and a board schematic.
+   * - The diagnostic program reads ``X:0x0100``, one word past a 256-word
+       pattern test, and ``X:0xc800``, the ninth read of a 32K alias check,
+       and discards both. The model returns zero for them on every DSP and
+       does not log them. Limitation: a program that used either value
+       would see zero.
+     - *approximation*, from *software expectation* for the discarded reads
+     - The diagnostic programs, :src:`sonic-usp-library-9.2.5 0x530248`
    * - The 2048 words at ``0xf000`` to ``0xf7ff`` are one RAM that all four
        DSPs reach, in X and in Y alike. The subsection on the range above
        gives the repeat at ``0xf800`` and what stays unimplemented there. A
@@ -2913,6 +2920,8 @@ test head and checks that:
 - a DSP that spins on a shared RAM cell wakes when another DSP writes a
   different value to it, including on DSPs that get no sample clock, and
   one that read the cell just before the write does not sleep on it;
+- ``X:0x0100`` and ``X:0xc800`` read zero without a log line on a DSP,
+  where ``Y:0x0100`` is still logged;
 - the dynamic RAM answers at the row and column windows in both spaces,
   its row latch is each DSP's own, a DSP reset returns the latch to row 0,
   and the row that aliases row 0 is 512, 1024, 2048 or none for 256, 1024, 4096 and 16384 K

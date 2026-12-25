@@ -915,6 +915,11 @@ static void test_dsp_external_ram(void)
     g_assert_cmphex(mon_read(&b, 1, true, 0x7fff), ==, 0x0a0b0c);
     g_assert_cmphex(mon_read(&b, 1, false, 0x07ff), ==, 0);
     g_assert_true(logged(&b, "DSP 1: read of unmodelled X:0x07ff"));
+    /* The diagnostic program's look-ahead reads are quiet, in X alone. */
+    g_assert_cmphex(mon_read(&b, 1, false, 0x0100), ==, 0);
+    g_assert_cmphex(mon_read(&b, 1, true, 0x0100), ==, 0);
+    g_assert_true(logged(&b, "DSP 1: read of unmodelled Y:0x0100"));
+    g_assert_false(logged(&b, "unmodelled X:0x0100"));
     /* The RAM is each DSP's own. */
     dsp_load_monitor(&b, 2);
     settle(&b);
