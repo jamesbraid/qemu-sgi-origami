@@ -1,12 +1,14 @@
 /*
  * QTest for the SGI GPU back end: a plane written through the C interface
- * reads back identical. Skips when the host has no adapter.
+ * reads back identical. Skips when the host has no adapter, unless one is
+ * required.
  *
  * SPDX-License-Identifier: BSD-3-Clause
  */
 #include "qemu/osdep.h"
 #include "libqtest.h"
 #include "gpu-prereq.h"
+#include "prereq.h"
 #include "qobject/qdict.h"
 
 /* The first lavapipe use can take minutes on a loaded host. */
@@ -49,7 +51,7 @@ static void test_plane_roundtrip(void)
     if (!strcmp(state, "unavailable")) {
         char *why = get_prop(qts, "lost");
 
-        g_test_skip(why);
+        qtest_prereq_missing("GPU", why);
         g_free(why);
         goto out;
     }
