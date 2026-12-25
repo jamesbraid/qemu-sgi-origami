@@ -1442,8 +1442,10 @@ foreach dir : target_dirs
          # Not in slow_qtests, which would move it to the slow suite. Three
          # times its 105.8 s at load 80 to 110. sgi-mace-serial-dma-test and
          # sgi-vice-test: three times their slowest CI full-run duration.
+         # sgi-mace-audio-test: three times the budget it exhausted.
          timeout: {'aic7880-test': 300, 'sgi-vice-msp-test': 330,
                    'sgi-mace-serial-dma-test': 140,
+                   'sgi-mace-audio-test': 180,
                    'sgi-vice-test': 150}.get(
                     test, slow_qtests.get(test, 60)),
          priority: test == 'sgi-replay-test' ? 1100 :
