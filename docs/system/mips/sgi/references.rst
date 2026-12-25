@@ -838,6 +838,11 @@ Published inventories, posts, photographs and messages, cited as ``web:<id>``.
 ``motorola-dsp56000-dsp56001-users-manual-1990``
    *DSP56000/DSP56001 Digital Signal Processor User's Manual, 1990*. Motorola. Manual, cited by page. `<https://archive.org/download/bitsavers_motorola566001UsersManual_21817285/1990_DSP56000_DSP56001_Users_Manual.pdf>`__ SHA-256 ``036102ba475711350483c544d4f6cee05cfb711ee0c13683a50e859b218ae36a``. Public, without a redistribution grant: cited and linked, never copied into this tree.
 
+.. _sgi-ref-motorola-dsp56002-users-manual-1993:
+
+``motorola-dsp56002-users-manual-1993``
+   *DSP56002 Digital Signal Processor User's Manual, DSP56002UM/AD, 1993*. Motorola. Manual, cited by page. `<https://archive.org/download/bitsavers_motorola562UsersManual_26370280/1993_DSP56002_Users_Manual.pdf>`__ SHA-256 ``c3f256c170ff388e2049ca9d8159a924538ca855a3b576309570175c9f49c92b``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
 .. _sgi-ref-national-dp83840a-datasheet:
 
 ``national-dp83840a-datasheet``
