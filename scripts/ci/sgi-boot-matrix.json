@@ -10,8 +10,8 @@
       "sha256": "4b73944bd30566e3316b9a936af2f52e766edec2bad70914d10a82c43ab71632"
     },
     "ip32-disk": {
-      "path": "irix/6.5.30/o2-34c49a43.chd",
-      "sha256": "34c49a43a794e1391f36eab2cb6e10115dbbbe39e5b4a2d0cc6512d47ff235fc"
+      "path": "irix/6.5.30/o2-uber-1ee192e6.chd",
+      "sha256": "1ee192e6fb32801f88a153cac7d6915ae9c3197b7b32a4aee12ffefd79ada804"
     },
     "ip27-prom": {
       "path": "prom/ip27prom-6.156.img",
