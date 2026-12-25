@@ -169,6 +169,7 @@ def compile_workspace(args, cargo, base_env):
         '--message-format=json-diagnostic-rendered-ansi',
         '--manifest-path', args.manifest_path,
         '--target-dir', args.target_dir,
+        *(f'--features={f}' for f in args.features),
     ]
     proc = subprocess.run(cmd, env=base_env, stdout=subprocess.PIPE, text=True)
     binaries, diagnostics = parse_artifacts(proc.stdout.splitlines())
@@ -215,6 +216,7 @@ def run_doctests(args, cargo, base_env):
         '--workspace', '--doc',
         '--manifest-path', args.manifest_path,
         '--target-dir', args.target_dir,
+        *(f'--features={f}' for f in args.features),
     ]
     return subprocess.run(cmd, env=base_env).returncode
 
@@ -229,6 +231,7 @@ def main(argv=None):
     parser.add_argument('--threads', type=int, default=default_jobs())
     parser.add_argument('--serial-pkg', action='append', default=[])
     parser.add_argument('--split-lib', action='append', default=[])
+    parser.add_argument('--features', action='append', default=[])
     args = parser.parse_args(argv)
 
     cargo = resolve_cargo(args.cargo)
