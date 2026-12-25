@@ -917,6 +917,155 @@ static void describe_ia64_lines(Describe *d)
     }
 }
 
+/*
+ * The module the PROM puts its console on, for the machines on which starts
+ * with a PROM have shown a rule, or NULL.
+ */
+static const char *describe_console_at(const Describe *d)
+{
+    const SGIModule *found = NULL;
+    const char *brick = NULL, *machine;
+    const uint32List *cpus = d->build->population;
+    unsigned int cbricks = 0, index = 0;
+    bool cabled;
+    int host;
+
+    if (!d->build->modules) {
+        return NULL;
+    }
+    machine = d->build->machine->name;
+    cabled = g_str_equal(machine, "origin3200");
+    if (!cabled && !g_str_equal(machine, "origin300") &&
+        !g_str_equal(machine, "origin350") &&
+        !g_str_equal(machine, "altix350")) {
+        return NULL;
+    }
+    for (const SGIModuleList *e = d->build->modules; e; e = e->next) {
+        const SGIModule *m = e->value;
+
+        if (m->has_partition) {
+            return NULL;
+        }
+        if (cabled) {
+            if (g_str_equal(m->type, "c-brick")) {
+                cbricks++;
+            } else if (g_str_equal(m->type, "i-brick") && !brick) {
+                brick = m->at;
+            } else {
+                return NULL;
+            }
+        } else if (m->nodes && m->nodes->value &&
+                   (!found || g_ascii_strtoull(m->at, NULL, 10) <
+                              g_ascii_strtoull(found->at, NULL, 10))) {
+            /* The lowest number with a processor to run the PROM. */
+            found = m;
+        }
+    }
+    if (!cabled) {
+        return found ? found->at : NULL;
+    }
+    if (cbricks != 2 || !brick) {
+        return NULL;
+    }
+    while (!g_str_equal(describe_module(d, index)->at, brick)) {
+        index++;
+    }
+    host = describe_brick_host(d, index);
+    if (host < 0) {
+        return NULL;
+    }
+    for (int i = host; i; i--) {
+        cpus = cpus->next;
+    }
+    return cpus->value ?
+           describe_module(d, describe_node_module(d, host))->at : NULL;
+}
+
+/* The I-brick an Origin 3200 tries to boot from, in the layouts started. */
+static const char *describe_boot_brick(const Describe *d)
+{
+    const uint32List *cpus = d->build->population;
+    const char *cbrick = NULL, *boot = NULL;
+    unsigned int cbricks = 0, hosts = 0, index = 0;
+
+    if (!d->build->modules ||
+        !g_str_equal(d->build->machine->name, "origin3200")) {
+        return NULL;
+    }
+    for (const SGIModuleList *e = d->build->modules; e; e = e->next) {
+        const SGIModule *m = e->value;
+
+        if (m->has_partition) {
+            return NULL;
+        }
+        if (g_str_equal(m->type, "c-brick")) {
+            if (cbrick && strcmp(cbrick, m->at) > 0) {
+                return NULL;
+            }
+            cbrick = m->at;
+            cbricks++;
+        } else if (!g_str_equal(m->type, "i-brick")) {
+            return NULL;
+        }
+    }
+    if (cbricks != 2 || !cpus->value || !cpus->next->value) {
+        return NULL;
+    }
+    for (const SGIModelModuleList *e = d->t->modules; e; e = e->next) {
+        int host = describe_brick_host(d, index++);
+
+        if (host >= 0) {
+            hosts |= 1 << host;
+            cbricks--;
+            boot = host ? boot : e->value->at;
+        }
+    }
+    return !cbricks && hosts == 3 ? boot : NULL;
+}
+
+/* Marks the port at @at, which the PROM tries to boot from, if there is one. */
+static void describe_boot_port(Describe *d, const char *at)
+{
+    SGINetworkList *port = d->parts->networks;
+
+    while (port && g_strcmp0(port->value->at, at)) {
+        port = port->next;
+    }
+    if (port) {
+        d->parts->networks->value->q_default = false;
+        port->value->q_default = true;
+    }
+}
+
+/* Names the PROM's console, which is the first module's until here. */
+static void describe_console(Describe *d)
+{
+    const char *at = describe_console_at(d), *brick = describe_boot_brick(d);
+    SGISerialLine *first = NULL, *master = NULL;
+
+    for (SGISerialLineList *e = d->parts->serial_lines; at && e; e = e->next) {
+        SGISerialLine *line = e->value;
+
+        if (line->has_serial && line->kind == SGI_SERIAL_KIND_CONSOLE) {
+            first = line;
+        } else if (line->kind == SGI_SERIAL_KIND_SYSTEM_CONTROLLER &&
+                   g_str_equal(line->at, at)) {
+            master = line;
+        }
+    }
+    if (first && master) {
+        first->kind = SGI_SERIAL_KIND_SYSTEM_CONTROLLER;
+        master->kind = SGI_SERIAL_KIND_CONSOLE;
+        if (g_str_equal(d->build->machine->name, "origin300") ||
+            g_str_equal(d->build->machine->name, "origin350")) {
+            describe_boot_port(d, at);
+        }
+    }
+    if (brick) {
+        describe_boot_port(d, brick);
+    }
+}
+
 /* An L1 links to each node of its module, and an XG2N's to the TIO as well. */
 static void describe_ia64_start_input(Describe *d)
 {
@@ -1422,9 +1571,11 @@ SGIMachineParts *sgi_describe_parts(const SGIMachineBuild *build)
     describe_ports(&d);
     if (d.t->generation == SGI_MODEL_GENERATION_IA64) {
         describe_ia64_lines(&d);
+        describe_console(&d);
         describe_ia64_start_input(&d);
     } else if (d.t->generation == SGI_MODEL_GENERATION_SN1) {
         describe_sn1_lines(&d);
+        describe_console(&d);
     } else {
         describe_sn0_lines(&d);
     }

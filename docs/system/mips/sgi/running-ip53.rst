@@ -51,8 +51,9 @@ Inputs and devices
 
 .. sgi-run:: inputs onyx4-g2
 
-The console is the first ``-serial``; the tables above list the lines that
-follow it, which include the :term:`IOC4` ports.
+The console is the first ``-serial`` with the modules in their usual order
+(:ref:`sgi-composition`); the tables above list the lines that follow it,
+which include the :term:`IOC4` ports.
 
 Start the PROM
 --------------

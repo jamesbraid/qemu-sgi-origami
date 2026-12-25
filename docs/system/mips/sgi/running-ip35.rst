@@ -76,8 +76,9 @@ Start the PROM
 
 For the default configuration of each machine, these pairs create the stores
 from the PROM image ``ip35prom.img`` and start the machine on them with the
-console on the terminal. The console is the first ``-serial``; the inputs
-tables above list the serial lines that follow it.
+console on the terminal. The console is the first ``-serial`` with the modules
+in their usual order (:ref:`sgi-composition`); the inputs tables above list the
+serial lines that follow it.
 
 .. sgi-run:: launch origin300
 

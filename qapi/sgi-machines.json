@@ -995,7 +995,9 @@
 #     where the guest operating system gives none, as for Windows NT
 #
 # @default: whether this is the adapter a launch wiring one network
-#     binds
+#     binds.  On an Origin 300 or 350 it is the console module's.  On
+#     an Origin 3200 of two C-bricks in order, each with processors
+#     and an I-brick, it is that of the I-brick on the first C-brick
 #
 # @required: whether a launch must bind a backend to it.  An unbound
 #     onboard Ethernet makes QEMU warn that the NIC has no peer; the
@@ -1127,7 +1129,9 @@
 #
 # The role of a serial line.
 #
-# @console: the line the PROM and the guest console use
+# @console: the line the PROM and the guest console use, which may be
+#     another than the first module's.  Where no start with a PROM has
+#     shown which it is, the first module's
 #
 # @system-controller: a system controller's line (the L1 or ELSC)
 #

@@ -255,8 +255,24 @@ Each module has:
 - ``partition``, the partition number a C-brick's L1 holds.
 
 Node boards are numbered in the order the modules are listed. The first one
-runs the console and needs a processor. A machine takes at most 256 modules,
-and a Cx-brick must be among the first 100 listed.
+needs a processor. A machine takes at most 256 modules, and a Cx-brick must be
+among the first 100 listed.
+
+The serial line of kind ``console`` is the one the PROM uses, wherever its
+module is listed. That is the lowest-numbered module's on an Origin 300, Origin
+350 or Altix 350 (*observed* with two modules, and on the Origin 300 also with
+three; *inferred* for more). On an Origin 3200 of two C-bricks and an I-brick it
+is that of the C-brick the I-brick is cabled to (*observed*). It is the first
+module's on an Origin 200 or Origin 2000 (*observed* with two) and on an Origin
+3200 of two C-bricks in order, each with processors and an I-brick (*observed*).
+Other machines, among them the Onyx 350 and the larger Origin 3000 and Onyx 3000
+machines, and those with partitions, give the first module's, which has not been
+checked. On an Origin 300 or Origin 350 the network port marked ``default`` is
+the console module's, which the PROM tries to boot from (*observed* with two
+modules). On that Origin 3200 of two I-bricks it is that of the I-brick on the
+first C-brick (*observed*). The others mark the first port, which has not been
+checked. The Altix 350's firmware lists no network device to boot from
+(*observed*).
 
 Without ``cables``, modules that match a cabling SGI's manuals print are
 cabled that way, and each I/O brick goes to the next C- or Cx-brick. Others

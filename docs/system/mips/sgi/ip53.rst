@@ -996,7 +996,8 @@ Every machine boots the stock IP35 PROM, :src:`ip35-prom-6.210`, from the
 ``-bios`` payload or from a bound boot flash, as described in
 :ref:`sgi-ip35-firmware`. The IO9 timekeeper's stores are ``nvram0`` and
 ``nvram0-clock`` (:ref:`sgi-ip53-ds1744`). The console is the L1's serial
-line, the first ``-serial``. The next four serial lines are the IOC4
+line, the first ``-serial`` with the modules in their usual order
+(:ref:`sgi-composition`). The next four serial lines are the IOC4
 ports.
 
 .. _sgi-ip53-cpu-byte-order:
