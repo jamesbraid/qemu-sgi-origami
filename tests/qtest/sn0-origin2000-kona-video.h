@@ -66,6 +66,11 @@ static void G_GNUC_UNUSED load_format(QTestState *s, uint32_t channel,
     format[22] = pixels + 100;
     format[23] = lines;
     format[24] = pixels;
+    /* Words 319 on: field start lines. NTSC's two differ, one per retrace. */
+    if (fields == 2) {
+        g_assert_cmpuint(lines, ==, 486);
+        format[319] = 1;
+    }
     video_send(s, REQ_LOAD_FORMAT, format, ARRAY_SIZE(format));
 }
 

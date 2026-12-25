@@ -50,6 +50,8 @@ static void test_head_0_retrace_rate(void)
         format[22] = 1344;
         format[23] = 1024;
         format[24] = 1280;
+        /* Start lines: NTSC's are 1 and 0, field-sequential's both 0. */
+        format[319] = cases[i].lines == 525;
         video_send(s, REQ_LOAD_FORMAT, format, ARRAY_SIZE(format));
         format[0] = 1;
         video_send(s, REQ_LOAD_FORMAT, format, ARRAY_SIZE(format));

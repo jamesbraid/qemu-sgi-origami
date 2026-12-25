@@ -560,6 +560,8 @@ static void test_format_load_sets_the_retrace(void)
     format[22] = 864;
     format[23] = 576;
     format[24] = 720;
+    /* PAL's fields start on lines 0 and 1. */
+    format[320] = 1;
     video_send(s, 0x16, format, ARRAY_SIZE(format));
     /* The worker applies the load after it returns; settle it first. */
     kona_fence_at(s, KONA_QOM_PATH);
