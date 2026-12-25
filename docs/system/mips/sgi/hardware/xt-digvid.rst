@@ -1485,9 +1485,13 @@ field-parity flag of the entry; on a difference it adds one more and logs
 (:src:`dm2-driver-ip30-1.1.3 0x3a0a4`, *software expectation*). A
 progressive pipe skips the check. Any alternating sequence is therefore
 accepted, and a stream that starts with the wrong parity costs one extra
-increment. The model's flag is 1 on the first field interrupt of a stream
-and alternates, an *approximation*; whether 1 means the second field in
-the video standard's sense is *unknown*.
+increment. The driver's counter starts at 100 or 101, so avoiding that
+increment on the first entry needs a flag of 1 or 0 respectively
+(:src:`dm2-driver-ip30-1.1.3 0x3a0a4`, *software expectation*). The flag on
+the first entry, and what it does across a pipe reset, are *unknown*. The
+model's flag is 1 on the first field interrupt of a stream and alternates,
+an *approximation*; whether 1 means the second field in the video
+standard's sense is also *unknown*.
 
 Whether video enable starts the pixel clock at once or at the next field
 boundary is *unknown*; a model starts both at the next field boundary of
@@ -1783,6 +1787,77 @@ model writes RGB with the inverse of the same BT.601 limited-range matrix, an
 *approximation*; the dominance Flame sets is not read either (the first stored
 line is the earlier field, :ref:`sgi-xt-digvid-pipes`).
 
+The library loads one of several 14-word rows (56 bytes, big-endian) into
+each converter for 4:2:2 YCrCb video; both builds hold identical data. The
+input table starts at :src:`dm2-library-1.1.3 0x41a3b0` (debug
+:src:`dm2-library-debug-1.1.3 0x42cea8`), the output table at
+:src:`dm2-library-1.1.3 0x41a730` (debug
+:src:`dm2-library-debug-1.1.3 0x42d228`), and byte tables that select the
+row are at :src:`dm2-library-1.1.3 0x419f30` (input) and
+:src:`dm2-library-1.1.3 0x41a170` (output). For 4:4:4 RGB memory against
+601 video, full range uses row 1 (10-bit) and row 4 (8-bit), and headroom
+uses row 3 (10-bit) and row 9 (8-bit), which holds the same words as row 3
+(*software expectation*):
+
+.. list-table::
+   :header-rows: 1
+
+   * - Row
+     - Range, depth
+     - Input, release
+     - Input, debug
+     - Output, release
+     - Output, debug
+   * - 1
+     - full, 10-bit
+     - ``0x41a3e8``
+     - ``0x42cee0``
+     - ``0x41a768``
+     - ``0x42d260``
+   * - 4
+     - full, 8-bit
+     - ``0x41a490``
+     - ``0x42cf88``
+     - ``0x41a810``
+     - ``0x42d308``
+   * - 3
+     - headroom, 10-bit
+     - ``0x41a458``
+     - ``0x42cf50``
+     - ``0x41a7d8``
+     - ``0x42d2d0``
+   * - 9
+     - headroom, 8-bit
+     - ``0x41a5a8``
+     - ``0x42d0a0``
+     - ``0x41a928``
+     - ``0x42d420``
+
+The full-range 10-bit input row is R = 1.1678 (Y - 64) + 1.6007 (Cr - 512),
+G = 1.1678 (Y - 64) - 0.8154 (Cr - 512) - 0.3929 (Cb - 512) and
+B = 1.1678 (Y - 64) + 2.0232 (Cb - 512). The full-range 10-bit output row
+is Cr = 0.43793 R - 0.36670 G - 0.07123 B, Y = 0.25604 R + 0.50262 G +
+0.09760 B and Cb = -0.14777 R - 0.29016 G + 0.43793 B, and the headroom
+row is Cr = 0.51141 R - 0.42822 G - 0.08319 B, Y = 0.29901 R + 0.58698 G +
+0.11401 B and Cb = -0.17261 R - 0.33881 G + 0.51141 B (*software
+expectation*, values read from the rows above). That the rows are BT.601
+matrices is *inferred* from the values, and so is which term each
+coefficient multiplies; the internal widths, the rounding and the offsets
+are *unknown*. For 4:2:2 memory against 4:2:2 video of the same standard
+the library programs the converter as the identity with the chroma
+interpolator and decimator off (*software expectation*), so the samples
+pass unchanged (*inferred*); the model copies them for the ``8``, ``10``,
+``10in16l`` and ``10in16r`` packings. The model's output luma, 66, 129
+and 25 over 256, has each coefficient within 0.002 of the full-range
+row's, which is 0.79 of an 8-bit step at white (66 over 256 alone is 0.45
+of a step off). Its input matrix, 298, 409, 100, 208 and 516 over 256, is
+0.19 to 0.59 per cent below the full-range input row, computed from the
+rows' words (409 is 0.19, 208 0.35, 516 0.37, 100 0.59 and the luma term
+about 0.3), at most about one 8-bit step at saturated chroma (0.94 by
+exhaustive search). Each is an
+*approximation*. The model's chroma output rows were not compared with
+the chroma rows above, so their agreement is *unknown*.
+
 The frame is read when its slot completes, converted to the console's
 colours (limited-range YCbCr, ITU-R BT.601 up to 720 samples wide and
 BT.709 above, chroma repeated, which no source states for the board and is
@@ -1890,8 +1965,9 @@ copies sees whole entries.
      - flag 1
      - passed to completion as a boolean, which it compares with the low
        bit of the driver's field counter to choose the stamps of an
-       interleaved frame's completion (:ref:`sgi-xt-digvid-ust`); meaning
-       *unknown*
+       interleaved frame's completion (:ref:`sgi-xt-digvid-ust`); *inferred*
+       to be a field parity, which parity the board writes for an
+       interleaved frame is *unknown*
    * - 2
      - input off
      - pipe 1: input signal absent
@@ -1933,8 +2009,9 @@ copies sees whole entries.
      - not tested
 
 The bit numbers, the table and the driver's actions are *software
-expectation*, the names' hardware meaning is *inferred*, and flag 1, field
-parity and current-slot are *unknown*. The driver handles slot-done and slot-aborted bits in
+expectation*, the names' hardware meaning is *inferred*, and flag 1's value
+for an interleaved frame, the field-parity value on the first entry and
+current-slot are *unknown*. The driver handles slot-done and slot-aborted bits in
 slot order starting at its own counter, so the board must report
 completions in the order the slots were armed. A model reports slot done for
 the slot it completes on the field entry that ends the buffer's frame,
@@ -2020,18 +2097,63 @@ driver from the ring, not by the library
   due one period after the last, so the host's timer latency does not
   reach the counter: a guest run that stamped with the time the timer ran
   saw frame steps of 33.39 to 33.42 ms and failed the 33,378,000 ns limit.
-- Flag 1. The model sets it on the completing entry of an interlaced
-  frame to the parity flag of the field entry before it, an
-  *approximation*; what flag 1 means to the board is *unknown*. Left 0,
+- Lost sequences. The library reports a lost sequence only when the
+  previous completed buffer's counter is below the new counter less the
+  expected step: 1 for a progressive or single-field path, otherwise 2
+  (step choice :src:`dm2-library-1.1.3 0x40ca20` to
+  :src:`dm2-library-1.1.3 0x40ca38`, compare
+  :src:`dm2-library-1.1.3 0x40ca50`, branch
+  :src:`dm2-library-1.1.3 0x40ca58`; debug build
+  :src:`dm2-library-debug-1.1.3 0x4129b0`,
+  :src:`dm2-library-debug-1.1.3 0x412a64`, *software expectation*). The
+  completed-buffer path calls it (:src:`dm2-library-1.1.3 0x40d42c`,
+  *software expectation*). Another path, :src:`dm2-library-1.1.3 0x40d1dc`,
+  uses the step plus 1; that it handles the field-interrupt event is
+  *inferred*.
+- Per-field delivery. The driver expects one field-interrupt entry (bit 7)
+  for each field, so two for an interleaved frame
+  (:src:`dm2-driver-ip30-1.1.3 0x38008`, the bit 7 test,
+  :src:`dm2-driver-ip30-1.1.3 0x350f0` to
+  :src:`dm2-driver-ip30-1.1.3 0x35100`,
+  :src:`dm2-library-1.1.3 0x40ca20`), with the field-parity bit (bit 6)
+  alternating, otherwise the counter takes an extra increment
+  (:src:`dm2-driver-ip30-1.1.3 0x3a0a4` to
+  :src:`dm2-driver-ip30-1.1.3 0x3a0d4`). Word 0 is the 24-bit counter,
+  turned into UST by the driver
+  (:src:`dm2-driver-ip30-1.1.3 0x38368` to
+  :src:`dm2-driver-ip30-1.1.3 0x383b4`). Slot-done flags complete in
+  arming order (:src:`dm2-driver-ip30-1.1.3 0x36ec0`,
+  :src:`dm2-driver-ip30-1.1.3 0x371bc` to
+  :src:`dm2-driver-ip30-1.1.3 0x3720c`, reset
+  :src:`dm2-driver-ip30-1.1.3 0x16c28`, arm counter
+  :src:`dm2-driver-ip30-1.1.3 0x25af0`). All *software expectation*. That
+  word 0 holds that field's own time is *inferred*, as are entries one
+  field period apart (16.683 ms for 525 lines, 20 ms for 625), VALID
+  written last (:src:`dm2-driver-ip30-1.1.3 0x34e78`,
+  :src:`dm2-driver-ip30-1.1.3 0x361c8`) and the done flag set on the
+  frame's last field. The parity flag's value on the first entry is
+  *unknown* (see Field parity in :ref:`sgi-xt-digvid-pipes`).
+- Flag 1 is status bit 1, not the field-parity bit. The driver passes it
+  to the completion routine
+  (:src:`dm2-driver-ip30-1.1.3 0x36b0c` to
+  :src:`dm2-driver-ip30-1.1.3 0x36b20`, call
+  :src:`dm2-driver-ip30-1.1.3 0x36e88`) and compares it with the counter's
+  low bit (:src:`dm2-driver-ip30-1.1.3 0x3358c`,
+  :src:`dm2-driver-ip30-1.1.3 0x33a9c`,
+  :src:`dm2-driver-ip30-1.1.3 0x340c0`, *software expectation*). It is
+  *inferred* to be a field parity that names whose stamp the buffer takes.
+  Which parity the board writes for an interleaved frame is *unknown*. The
+  model sets it on the completing entry of an interlaced frame to the
+  parity flag of the field entry before it, an *approximation* that picks
+  the newest stamp; the counter steps by 2 either way. Left 0,
   the completion takes the stamps of the field interrupt before it, which
   is the stamp state the contract table gives for a flag that differs
   from the counter's low bit and needs no freshness test. In a guest run
   that left the first completed buffer's stamp at the driver's
   start-of-stream state, so the first checked step was 39.15 ms and the
   UST check failed (the later steps were one frame). Set to the previous
-  parity, the first step is one frame. Which value the board writes, and
-  what the driver holds in its previous-stamp state before the first field
-  interrupt, are *unknown*.
+  parity, the first step is one frame. What the driver holds in its
+  previous-stamp state before the first field interrupt is *unknown*.
   The previous-parity value is a known limit: it makes the completion
   take the (field counter, word 0) pair of the field interrupt before it
   only through the driver's 1 ms freshness test, so the UST check passes
