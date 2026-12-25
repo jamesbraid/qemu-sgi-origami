@@ -417,6 +417,11 @@ base held in the board record. Every register is a byte at the first address of 
      - *inferred*
      - The same addresses.
    * - ``+0x7c``
+     - Bit 1 is written only as part of the value 7 and then 0 at board
+       set-up, and the library never reads the register back.
+     - *software expectation*
+     - :src:`sonic-usp-ssp-library-smoke-4.0.3 0x5ffbf6d8` to ``0x5ffbf748``
+   * - ``+0x7c``
      - Bit 1: what it resets, if anything.
      - *unknown*
      - Reads and writes of the register on a board.
@@ -2591,10 +2596,10 @@ not modelled, so the board cannot yet move bulk data to a disk. Every choice the
        gates the line above, and bit 3 puts the box link in command mode;
        clock source bits have no effect. Reset control bit 0 holds the four DSPs in reset while
        it is set and releases them into their bootstrap when it clears
-       (:ref:`below <sgi-sonic-usp-model-dsp>`). A write with bit 1, which
-       the page cannot explain, is logged as unimplemented, and bit 2 going
-       from 0 to 1 resets the SCSI controller, which clears its registers and FIFO and
-       releases its interrupt.
+       (:ref:`below <sgi-sonic-usp-model-dsp>`). Bit 1 is stored and has no
+       effect, and is not logged, as nothing shows what it does. Bit 2 going
+       from 0 to 1 resets the SCSI controller, which clears its registers and
+       FIFO and releases its interrupt.
        The library and the driver write each register before reading it,
        so the model's read-back of a written byte follows their use, but a
        register that does not read back is not excluded.
@@ -2894,8 +2899,7 @@ test head and checks that:
   control block offsets read zero and keep nothing, a read of the SCSI
   glue status is not logged, and a write to interrupt status is a logged
   guest error;
-- a reset-control write with bit 1 or bit 2 set is logged as
-  unimplemented, and one without them is not;
+- a reset-control write with bit 1 set reads back and is not logged;
 - the EPROM window, the SCSI registers the page does not name and the
   unknown regions read zero, keep nothing and are logged;
 - a byte or halfword access is refused and leaves the register alone;
