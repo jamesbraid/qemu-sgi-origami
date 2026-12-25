@@ -228,8 +228,20 @@ pub struct Gpu3d {
     /// `x-gpu=gpu`: a marker completes when its batch is submitted, and the pages the
     /// batches stored to are written back when something looks at them.
     lazy: bool,
-    /// Batches closed with something in them.
-    closed: u64,
+    /// Submission points: batches closed with something new in them, and the stops that sealed
+    /// one (`settle`). A lazy marker completes once it reaches its point.
+    sent: u64,
+    /// Every draw the open batch holds is sealed: its reads are loaded, its stores marked stale.
+    sealed: bool,
+    /// Read-only pages loaded at a stop and not reread until the batch closes; `verified` are
+    /// the ones a later draw's read has checked since that stop.
+    frozen: PageSet,
+    verified: PageSet,
+    /// When the open batch got its first draw, for the readback bound.
+    opened: Option<Instant>,
+    /// How many of `read` and of `written` the last stop covered.
+    scanned: usize,
+    premarked: usize,
     /// A store since the last readback was queued reaches memory the CPU reads without a window
     /// (a host buffer, a page of the packet pool): the next marker waits for the readback.
     eager: bool,
@@ -305,7 +317,13 @@ impl Gpu3d {
             fault: None,
             inject: None,
             lazy: false,
-            closed: 0,
+            sent: 0,
+            sealed: false,
+            frozen: PageSet::new(),
+            verified: PageSet::new(),
+            opened: None,
+            scanned: 0,
+            premarked: 0,
             eager: false,
             eager_ticket: 0,
             scanout: None,
@@ -434,6 +452,12 @@ impl Gpu3d {
         self.slot = None;
         self.draws = false;
         self.xfers = false;
+        self.sealed = false;
+        self.frozen.clear();
+        self.verified.clear();
+        self.opened = None;
+        self.scanned = 0;
+        self.premarked = 0;
     }
 
     /// Record `tri` for a kernel, or stop the device naming what the kernels do not draw.
@@ -625,7 +649,7 @@ impl Gpu3d {
             return self.unsupported(&what);
         }
         let hazard = self.written.meets(&self.now_read) || self.read.meets(&self.now_written);
-        if hazard {
+        if hazard || self.reads_changed(mem) {
             self.flush_for(mem, Close::Hazard);
         }
         if self.colour.is_some() && d.colour.is_some() && self.colour != d.colour
@@ -710,6 +734,8 @@ impl Gpu3d {
         for b in [&d.colour, &d.depth].into_iter().flatten() {
             self.used_desc |= 1u64 << b.id;
         }
+        self.sealed = false;
+        self.opened.get_or_insert_with(Instant::now);
         self.stats.recorded += 1;
         self.stats.textured += u64::from(d.tex.is_some());
         let xfer = d.slot.flags & XFER != 0;
@@ -895,9 +921,7 @@ impl Gpu3d {
             let t = Instant::now();
             // A lazy write-back keeps the dirty set bounded: past a share of the pool, queue a
             // readback no marker waits for.
-            let bound = self.lazy
-                && (self.pool.dirty_pages() > self.pool.capacity() / LAZY_SHARE
-                    || self.pool.dirty_for().is_some_and(|d| d > LAZY_AGE));
+            let bound = self.bound();
             if bound && !armed {
                 prof::bump(prof::C::LazyBound);
             }
@@ -905,7 +929,7 @@ impl Gpu3d {
             if !self.batch.is_empty() {
                 self.pool.phases.closes[why as usize] += 1;
                 self.stats.batches += 1;
-                self.closed += 1;
+                self.sent += u64::from(!self.sealed);
                 if let Err(e) = self.run(mem, armed) {
                     let when = match (self.draws, self.xfers) {
                         (true, true) => "in a 3D draw and pixel transfer batch",
@@ -931,7 +955,87 @@ impl Gpu3d {
             self.note_results(mem);
             lap(&mut self.pool.phases.flush_ns, t);
         }
+        self.pool.clear_premarks();
         self.reset_batch();
+    }
+
+    /// The pages stored to and not queued pass their share of the pool, or have waited too long
+    /// (an open batch's from its first draw).
+    fn bound(&self) -> bool {
+        self.lazy
+            && (self.pool.dirty_pages() > self.pool.capacity() / LAZY_SHARE
+                || self.pool.dirty_for().is_some_and(|d| d > LAZY_AGE)
+                || self.opened.is_some_and(|t| t.elapsed() > LAZY_AGE))
+    }
+
+    /// Make the oldest stored-to page and the open batch `d` old, for a test that must not wait.
+    #[cfg(test)]
+    pub(crate) fn age_to(&mut self, d: Duration) {
+        self.pool.age_to(d);
+        if let Some(t) = self.opened.as_mut() {
+            *t = Instant::now() - d;
+        }
+    }
+
+    /// A marker waits only for its batch's submission, not for a readback.
+    fn lazy_marks(&self) -> bool {
+        self.lazy && !self.eager && self.pool.retired() >= self.eager_ticket
+    }
+
+    /// `close` at a stop or the end of a walk, except that with lazy markers the batch stays
+    /// open: reads loaded, stores marked stale. A look at the pixels, a flush or the bound closes it.
+    pub fn settle<M: Memory>(&mut self, mem: &mut M, armed: bool) {
+        if armed
+            || !self.lazy_marks()
+            || self.fault.is_some()
+            || self.batch.is_empty()
+            || self.bound()
+        {
+            return self.close(mem, armed);
+        }
+        if self.sealed {
+            return;
+        }
+        let t = Instant::now();
+        let new: Vec<u64> = self.read.members()[self.scanned..]
+            .iter()
+            .copied()
+            .filter(|&p| !self.written.contains(p))
+            .collect();
+        match self
+            .pool
+            .load_keeping(mem, &new, None, self.frozen.members())
+        {
+            Ok((loaded, reused)) => {
+                self.stats.loaded += loaded as u64;
+                self.stats.reused += reused as u64;
+            }
+            Err(e) => self.lose("loading a batch", &e),
+        }
+        for p in new.into_iter().filter(|&p| self.pool.resident(p)) {
+            self.frozen.insert(p);
+        }
+        self.scanned = self.read.len();
+        self.pool.premark(&self.written.members()[self.premarked..]);
+        self.premarked = self.written.len();
+        self.verified.clear();
+        self.sealed = true;
+        self.sent += 1;
+        lap(&mut self.pool.phases.flush_ns, t);
+    }
+
+    /// A frozen page the guest has changed that the draw being recorded reads: run the batch first.
+    fn reads_changed<M: Memory>(&mut self, mem: &mut M) -> bool {
+        for i in 0..self.now_read.len() {
+            let p = self.now_read.members()[i];
+            if self.frozen.contains(p) && !self.verified.contains(p) {
+                if !self.pool.same(mem, p) {
+                    return true;
+                }
+                self.verified.insert(p);
+            }
+        }
+        false
     }
 
     /// Write back the readbacks the GPU has finished, oldest first, without waiting: how many.
@@ -964,9 +1068,9 @@ impl Gpu3d {
     /// reads without a window, only the submission of its batch.
     pub fn mark(&self) -> (u64, u64) {
         let open = !self.batch.is_empty();
-        if self.lazy && !self.eager && self.pool.retired() >= self.eager_ticket {
+        if self.lazy_marks() {
             prof::bump(prof::C::LazyMarkers);
-            return (0, self.closed + u64::from(open));
+            return (0, self.sent + u64::from(open && !self.sealed));
         }
         if self.lazy {
             prof::bump(prof::C::EagerMarkers);
@@ -979,9 +1083,9 @@ impl Gpu3d {
         (at, 0)
     }
 
-    /// Batches closed with something in them: a lazy marker completes once it reaches its mark.
+    /// Submission points reached: a lazy marker completes once it reaches its mark.
     pub fn submitted(&self) -> u64 {
-        self.closed
+        self.sent
     }
 
     /// A lazy write-back leaves batches in the GPU's hands that nothing waits for: the processor
@@ -1012,6 +1116,11 @@ impl Gpu3d {
     /// A batch is recording.
     pub fn recording(&self) -> bool {
         self.fault.is_none() && !self.batch.is_empty()
+    }
+
+    /// The batch holds draws no stop has covered: the nodes that drew them wait for it.
+    pub fn holding(&self) -> bool {
+        self.recording() && !self.sealed
     }
 
     /// What batches written back since the last call reported.
@@ -1056,9 +1165,17 @@ impl Gpu3d {
     /// `armed`: a marker follows, so the copies back go in this submission.
     fn run<M: Memory>(&mut self, mem: &mut M, armed: bool) -> Result<(), String> {
         self.injected()?;
-        let mut needed = self.needed.members().to_vec();
+        let mut needed: Vec<u64> = self
+            .needed
+            .members()
+            .iter()
+            .copied()
+            .filter(|&p| !self.frozen.contains(p))
+            .collect();
         needed.sort_unstable();
-        let (loaded, reused) = self.pool.load(mem, &needed, Some(&self.written))?;
+        let (loaded, reused) =
+            self.pool
+                .load_keeping(mem, &needed, Some(&self.written), self.frozen.members())?;
         self.stats.loaded += loaded as u64;
         self.stats.reused += reused as u64;
 

@@ -1786,16 +1786,16 @@ stored-to pages are queued behind the batch as a ticket, and a later poll
 writes the ticket back once the GPU has finished it, oldest first, and then
 completes the markers it covers. A page that two tickets store to is written
 back against what the older ticket wrote, so a byte the newer batch restores
-stays restored. A plain node is handed back when its batch is submitted, since
-the batch has copied every page it reads by then and a plain node promises no
-pixels. A batch that holds a pixel transfer is the exception: its nodes are
-markers, because the guest may read the transfer's destination once it has
-them. A sync node's occlusion verdict is taken when the node is walked. A CPU
-draw, a scan-out compose and a settle of the processor still wait for the GPU
-and write every dirty page back, since the pixels of plain nodes stay in the
-pool until a marker or one of those asks for them. When the ring comes round
-to a node whose marker waits for its readback, the processor blocks on the
-oldest ticket's submission instead of polling the device.
+stays restored. A plain node is handed back when its batch is submitted or
+sealed, since the batch has copied every page it reads by then and a plain node
+promises no pixels. A batch that holds a pixel transfer is the exception: its
+nodes are markers, because the guest may read the transfer's destination once
+it has them. A sync node's occlusion verdict is taken when the node is walked.
+A CPU draw, a scan-out compose and a settle of the processor still wait for the
+GPU and write every dirty page back, since the pixels of plain nodes stay in
+the pool until a marker or one of those asks for them. When the ring comes
+round to a node whose marker waits for its readback, the processor blocks on
+the oldest ticket's submission instead of polling the device.
 
 When the processor has nothing to walk it goes idle until the guest restarts
 the engine, spinning for as long as the last idle spell took (50 us to 1 ms)
@@ -1918,7 +1918,9 @@ compared and written once. The reasons are:
   the engine hands back the nodes whose pixels the batch drew (a node is held
   until then, and a ring that comes round to a held node closes the batch
   first), and before an interrupt cause is posted; the compose for scan-out
-  closes it the same way;
+  closes it the same way. With the lazy write-back below a stop or the end of
+  a walk does not close the batch: it stays open, and the reasons that follow
+  close it;
 - before the CPU reads or writes the buffers through a window;
 - when a primitive draws into other colour or depth buffers than the batch's;
 - when a table entry or descriptor that a buffer or a pixel transfer of the
@@ -2306,10 +2308,10 @@ Lazy write-back
 ---------------
 
 With ``x-gpu=gpu`` a finish or sync node, an idle stop and a context dump
-complete when the batch that holds their pixels has been submitted, not when its
-readback has landed. There is no eager mode to choose. The pages the kernels
-stored to stay newer in the pool than in guest RAM, and are written back when
-something looks at them:
+complete when the batch that holds their pixels has been submitted or sealed,
+not when its readback has landed. There is no eager mode to choose. The pages
+the kernels stored to stay newer in the pool than in guest RAM, and are written
+back when something looks at them:
 
 * a CPU access through a buffer window (ids 2, 5 and 6), read or write, to a
   frame the GPU holds newer settles the processor first, and the settle waits
@@ -2324,7 +2326,8 @@ something looks at them:
   the guest paths that do this are *unknown*);
 * a stop, save, reset or scan-out compose writes back every page;
 * once the pages stored to and not queued pass an eighth of the pool, or the
-  oldest of them has waited 100 ms, the next batch to close queues a readback
+  oldest of them (an open batch's from its first draw) has waited 100 ms, the
+  next batch to close, or the next stop that would seal one, queues a readback
   that no marker waits for. While the engine draws, a page the CPU reads
   without a window is therefore out of date for at most 100 ms plus a batch
   and the GPU's readback (*approximation*: a bound, not zero; an idle engine
@@ -2332,6 +2335,21 @@ something looks at them:
   percentile (*inferred*: a replay of a Quake II trace on an RTX 4090, from the
   queueing of a readback to its landing, at a host load of about 300), and
   depends on the adapter, so it is not a bound on a slower one.
+
+A stop seals the open batch instead of closing it. The draws stay recorded; the
+pages they read and nothing stores to (texture levels, a transfer's source) are
+loaded into the pool, as a close would load them, and the pages they store to
+are marked stale, so a window access settles the processor, which closes the
+batch and writes the pages back. They stay stale until then, whatever an older
+batch's readback does to the same pages. A guest that sees the stop complete can then
+reuse the texture memory: the batch runs with the texels it loaded and does not
+read those pages again. A draw recorded later that reads such a page compares
+it with the loaded one, once a stop, and closes the batch first if the guest
+changed it. The batch is submitted when something needs the pixels (a window
+access, a table write it reads, a scan-out compose, a save, a settle), when it
+is full, when a draw conflicts with it, past the readback bound above, or when
+the processor has been idle for the length of its spin. A batch with a store to
+memory the CPU reads without a window is closed at the stop, as below.
 
 A batch with a store to memory the CPU reads without a window keeps the markers
 behind it waiting for the readback until it lands: a pixel transfer to a flat
@@ -2355,11 +2373,12 @@ pixels of the last write-back and so may be stale (*approximation*); a stopped
 machine sees all of them.
 
 The completion is the *approximation* lazy write-back adds: a marker is
-published once its batch is submitted, so a GPU failure after the submission is
-found at the next look of the processor, which polls while batches are in
-flight, with the completion already out. The guest may see the owner bit clear
-and the stop interrupt for work that never completes, and may act on it (write
-a disk block, print on the serial port) before the machine stops with the
+published once its batch is submitted or sealed, so a GPU failure of the batch
+is found when it is submitted or at the next look of the processor, which polls
+while batches are in flight, with the completion already out. The guest may see
+the owner bit clear and the stop interrupt for work that never completes, and
+may act on it (write a disk block, print on the serial port) before the machine
+stops with the
 device fault. What it cannot do is read stale pixels through a buffer window:
 an access to a frame the GPU holds newer waits for the write-back first. The
 cargo test ``a_lazy_marker_is_published_for_a_batch_whose_failure_comes_after`` holds the
@@ -2374,20 +2393,22 @@ error, or does not answer a wait in time. It covers every kind of batch (3D
 draws, pixel transfers, a scan-out compose) and a device lost between commands.
 The engine stops: the batches not yet written back are lost (with lazy
 write-back that includes batches whose completion the guest saw), their nodes
-are not handed back, nothing after them runs on the GPU, and the CPU does not
-redraw them. A batch is not waited for when it is submitted, so a failure shows
-at the next call that waits or at the next check of the device, not at the
-batch; it is found before any page is written back and before any node is
-handed back or any interrupt cause posted, so no completion is published after
-a failure, except that lazy write-back publishes a completion at the
-submission, which can precede it (the qtest makes the next batch fail, or the
-device be lost, and checks that the machine stops with one error line and that
-the finish node behind the failure never completes). QEMU reports one error
-line, naming the adapter, the kind of batch and the adapter's message, and
-stops the machine in the ``internal-error`` run state (``query-status`` shows
-it). The real board has no engine that loses a batch, so the stop is an
-*approximation* of one that never fails, chosen over drawing on with lost
-pixels. Restart QEMU with ``x-gpu=off`` to run the guest on the CPU engine.
+are not handed back unless a stop sealed the batch first, nothing after them
+runs on the GPU, and the CPU does not redraw them. A batch is not waited for
+when it is submitted, so a failure shows at the next call that waits or at the
+next check of the device, not at the batch; it is found before any page is
+written back and before any node is handed back or any interrupt cause posted,
+so no completion is published after a failure, except that lazy write-back
+publishes a completion at the submission or the seal, which can precede it (the
+qtest makes the next batch fail, or the device be lost, and checks that the
+machine stops with one error line). A sealed batch is submitted, and so a
+failure of it found, when it closes or when the processor has been idle for the
+length of its spin. QEMU reports one error line, naming the adapter, the kind
+of batch and the adapter's message, and stops the machine in the
+``internal-error`` run state (``query-status`` shows it). The real board has no
+engine that loses a batch, so the stop is an *approximation* of one that never
+fails, chosen over drawing on with lost pixels. Restart QEMU with ``x-gpu=off``
+to run the guest on the CPU engine.
 
 A primitive or state the kernels do not take (above) is a fault too: the engine
 stops as for a lost batch, and the one error line names the adapter and what is

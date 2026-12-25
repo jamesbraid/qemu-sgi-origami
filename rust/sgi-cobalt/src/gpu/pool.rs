@@ -2,7 +2,7 @@
 //! The page pool: guest pages the kernels draw into, held in a GPU buffer, and the page-frame to
 //! slot table. A pool page caches the guest's copy: reloaded when its hash differs, written back.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
@@ -195,6 +195,10 @@ pub(super) struct Pool {
     /// Lazy write-back: the frames the pool holds newer than guest RAM, for the CPU's windows.
     lazy: bool,
     stale: Arc<Stale>,
+    /// Frames marked stale before a batch that will store to them is submitted (`premark`).
+    premarked: HashSet<u64>,
+    /// A page read from the guest to compare (`same`).
+    scratch: Vec<u8>,
 }
 
 /// Copies of the flags and the stored-to pages, queued behind a batch (`Pool::arm`): the slots
@@ -262,6 +266,8 @@ impl Pool {
             phases: Phases::default(),
             lazy: false,
             stale: Arc::new(Stale::new()),
+            premarked: HashSet::new(),
+            scratch: vec![0; PAGE],
         })
     }
 
@@ -307,9 +313,41 @@ impl Pool {
     }
 
     fn unmark_stale(&self, slot: u32) {
-        if self.lazy && !self.unwritten(slot) {
-            self.stale.clear(self.pfn_of[slot as usize]);
+        let pfn = self.pfn_of[slot as usize];
+        if self.lazy && !self.unwritten(slot) && !self.premarked.contains(&pfn) {
+            self.stale.clear(pfn);
         }
+    }
+
+    /// Mark `pfns` stale ahead of the submission that will store to them, so a window access
+    /// settles the processor first. `clear_premarks` ends it once the batch is submitted or gone.
+    pub fn premark(&mut self, pfns: &[u64]) {
+        for &pfn in pfns {
+            self.stale.set(pfn);
+            self.premarked.insert(pfn);
+        }
+    }
+
+    /// Clear the premarks of frames no batch in flight holds newer.
+    pub fn clear_premarks(&mut self) {
+        for pfn in std::mem::take(&mut self.premarked) {
+            if self.slot(pfn).map_or(true, |s| !self.unwritten(s)) {
+                self.stale.clear(pfn);
+            }
+        }
+    }
+
+    /// Whether the guest's copy of `pfn` still hashes as the page the pool holds for it.
+    pub fn same<M: Memory + ?Sized>(&mut self, mem: &mut M, pfn: u64) -> bool {
+        let Some(s) = self.slot(pfn) else {
+            return false;
+        };
+        let t = Instant::now();
+        let ok = mem.read(pfn << 12, &mut self.scratch);
+        let t = lap(&mut self.phases.read_ns, t);
+        let same = ok && self.hash[s as usize] == Some(page_hash(&self.scratch));
+        lap(&mut self.phases.hash_ns, t);
+        same
     }
 
     /// Whether the pool holds page frame `pfn`.
@@ -332,7 +370,23 @@ impl Pool {
         needed: &[u64],
         store: Option<&PageSet>,
     ) -> Result<(usize, usize), String> {
+        self.load_keeping(mem, needed, store, &[])
+    }
+
+    /// `load`, with the pages of `keep` held in the pool as they are: not read, not replaced.
+    pub fn load_keeping<M: Memory>(
+        &mut self,
+        mem: &mut M,
+        needed: &[u64],
+        store: Option<&PageSet>,
+        keep: &[u64],
+    ) -> Result<(usize, usize), String> {
         self.tick += 1;
+        for &pfn in keep {
+            if let Some(s) = self.slot(pfn) {
+                self.used[s as usize] = self.tick;
+            }
+        }
         loop {
             if let Some(r) = self.try_load(mem, needed, store)? {
                 return Ok(r);
@@ -789,6 +843,7 @@ impl Pool {
         self.subs.clear();
         self.armed = None;
         self.unread = false;
+        self.clear_premarks();
     }
 
     /// The flag word and pages written back since the last call.

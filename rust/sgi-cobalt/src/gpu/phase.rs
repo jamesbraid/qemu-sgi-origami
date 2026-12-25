@@ -7,7 +7,8 @@ use std::time::Instant;
 /// Why a batch was closed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Close {
-    /// A primitive reads what the open batch writes, or the reverse.
+    /// A primitive reads what the open batch writes, or the reverse, or reads a page the guest has
+    /// changed since a stop that an earlier draw of the batch read.
     Hazard,
     /// A primitive draws into other buffers than the open batch.
     Buffers,
@@ -15,7 +16,8 @@ pub enum Close {
     Full,
     /// The CPU reference draws, or something else reads or writes the batch's pixels.
     Engine,
-    /// The FIFO ran empty, or a walk ended.
+    /// A look at the pixels waited for the GPU, or a stop or the end of a walk could not leave
+    /// the batch open.
     Settle,
     /// A table entry or descriptor a batch's buffers or transfers read was rewritten, or a
     /// primitive needs one a batch holds with another value and has no room for a copy.

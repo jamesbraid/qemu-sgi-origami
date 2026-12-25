@@ -1656,7 +1656,6 @@ static void gpu_fault_case(unsigned kind)
     go(qts, 128);
     g_assert_cmphex(pixel32(qts, 4, 4), ==, 0);
     g_assert_cmphex(pixel32(qts, 30, 2), ==, 0);
-    g_assert_cmphex(qtest_readl(qts, POOL) & LINK_OWNED, ==, LINK_OWNED);
 
     /* A reset leaves the engine faulted: the first access stops it again. */
     qtest_system_reset(qts);
@@ -1979,7 +1978,8 @@ static void ram_reset(void)
 }
 
 /*
- * A GPU fault stops the machine, and the finish node behind it never completes.
+ * A GPU fault stops the machine. The finish node may have completed first: a
+ * lazy marker is published once its batch is sealed, before it is submitted.
  */
 static void ram_gpu_fault(void)
 {
@@ -2002,7 +2002,6 @@ static void ram_gpu_fault(void)
     bell(qts, 0, 128, a, na, 0);
     wait_status(qts, "internal-error");
     g_assert_cmpuint(count_of(errs, "stopping the machine"), ==, 1);
-    g_assert_true(owned(qts, 128));
     g_assert_cmphex(rd(qts, CAUSE), ==, 0xffffffff);
     qtest_quit(qts);
 }

@@ -2328,7 +2328,7 @@ impl Engine {
         let made = self.gpu_made();
         let armed = self.markers.iter().any(|m| m.at > made);
         if let Some(g) = self.gpu.as_mut() {
-            g.close(mem, armed);
+            g.settle(mem, armed);
         }
         self.note_wide_flat(mem);
         if !self.gpu_faulted() {
@@ -2360,7 +2360,7 @@ impl Engine {
     fn gpu_holds(&self) -> bool {
         self.gpu.as_ref().is_some_and(|g| {
             if self.deferring() {
-                g.recording()
+                g.holding()
             } else {
                 g.is_open()
             }
@@ -2413,6 +2413,19 @@ impl Engine {
             }
         }
         queue
+    }
+
+    /// The processor is about to sleep: submit the batch the last stop left open, so the GPU starts
+    /// on it and a failure of it is found. True if it did.
+    pub(crate) fn gpu_idle<M: Memory>(&mut self, mem: &mut M) -> bool {
+        let open = self.deferring() && self.gpu.as_ref().is_some_and(|g| g.recording());
+        if open {
+            if let Some(g) = self.gpu.as_mut() {
+                g.close(mem, false);
+            }
+            self.note_wide_flat(mem);
+        }
+        open
     }
 
     /// Block until the GPU has finished the oldest readback.
@@ -2525,6 +2538,9 @@ impl Engine {
         false
     }
     fn gpu_wait(&mut self) {}
+    pub(crate) fn gpu_idle<M: Memory>(&mut self, _mem: &mut M) -> bool {
+        false
+    }
     fn gpu_table<M: Memory>(
         &mut self,
         _mem: &mut M,
