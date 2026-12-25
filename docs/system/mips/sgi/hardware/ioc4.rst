@@ -422,6 +422,10 @@ Differences from IOC3
 ---------------------
 
 - IOC3 has one ring base for both ports. IOC4 has one per pair.
+- The transmit walk is not paced to the line rate, where IOC3's sends one
+  character per character time. The limitation is that IOC4's transmit
+  time is not modelled, an *approximation*; nothing shows its driver
+  needs it.
 - The receive producer index does not report the packer's held count.
   Linux's IOC4 register definitions do not name the field, so whether
   the part has it is *unknown*. IOC3's header defines it.

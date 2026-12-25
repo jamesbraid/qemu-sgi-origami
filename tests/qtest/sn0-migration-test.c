@@ -565,6 +565,7 @@ static void test_blocked_serial_transmit_survives_migration(const void *data)
     uint8_t filler[512];
     uint8_t got[4];
     size_t remaining;
+    unsigned int i;
     GError *err = NULL;
     QTestState *from, *to;
     int source_sv[2], dest_sv[2];
@@ -613,7 +614,11 @@ static void test_blocked_serial_transmit_survives_migration(const void *data)
         read_exact(dest_sv[0], filler, chunk);
         remaining -= chunk;
     }
-    read_exact(dest_sv[0], got, sizeof(got));
+    /* IOC3 sends a character per character time, 9600 baud by reset. */
+    for (i = 0; i < sizeof(got); i++) {
+        read_exact(dest_sv[0], got + i, 1);
+        qtest_clock_step(to, IOC3_LINE_9600_CHAR_NS);
+    }
     g_assert_cmpmem(got, sizeof(got), entry, sizeof(got));
     g_assert_cmphex(qtest_readl(to, IOC3_SDMA_A_TX_CONSUME) & 0xff8,
                     ==, sizeof(entry));

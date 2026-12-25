@@ -738,11 +738,32 @@ Transmit
     is empty. A delay holds the walk, with control bit 16 set until it
     ends.
 
-    Outside loopback the 16550 core takes each character at once. A
-    port with no backend completes it, as a line with nothing attached
-    would. A backend that cannot take the character holds the walk for at
-    most two seconds before the core gives it up and treats the line as
-    disconnected. The bound is not a hardware value, an *approximation*.
+    IOC3's engine paces the wire, not the handover: it gives the 16550
+    one character per character time, the first at once and each later
+    one a character time after the one before. The character time is the
+    start bit, data bits, parity bit and stop bits at the programmed
+    rate, *established* (:src:`ns-pc16550d-1995 p. 16`). A 16550 takes
+    characters ahead of the wire, one in its holding register or up to 16
+    with the FIFO on; the model hands them over with the wire instead, an
+    *approximation*. It hands each character to the backend at the start
+    of its character time, so N characters complete after N-1 character
+    times, 82.3 ms for an 80-character request at 9600 baud, and a reply
+    can begin a character time before the frame would end on a wire.
+    A slot's explicit interrupt, the start of a delay and a modem-control
+    write happen at the same handover and come early too, an
+    *approximation*. The transmit-empty source rises when the last entry
+    is handed over. In the 16550 the transmit holding register empties
+    when a character moves to the shift register and the transmitter
+    empties when both are empty (:src:`ns-pc16550d-1995 p. 17`); which of
+    the two IOC3's source follows is *unknown*. Against the transmitter it
+    rises a character time early. Writes through the byte window are not
+    paced. IOC4 does not pace transmit: its transmit time is not
+    modelled, an *approximation*, because nothing shows its driver needs
+    it. A port with no backend completes each character in turn, as a
+    line with nothing attached would. A backend that cannot take the
+    character holds the walk for at most two seconds before the core
+    gives it up and treats the line as disconnected. The bound is not a
+    hardware value, an *approximation*.
 
     In loopback a full receive ring does not stop the transmit walk.
     The looped-back character the ring cannot take stays in the 16550
@@ -791,7 +812,9 @@ Commands, pause and errors
 
 - Channel reset (control bit 31) returns the four indexes to zero, clears
   the packer, the arm and any delay, and keeps the other control bits and
-  the timer reload.
+  the timer reload. A character still on the line keeps the transmit walk
+  waiting for the end of its character time, so the first character after
+  a reset can wait up to one, an *approximation*.
 - Receive drain (bit 27) posts what the packer holds and reads back set
   until it has. It waits while ring DMA is off or paused and while the
   ring is full, as Linux's ring driver expects.

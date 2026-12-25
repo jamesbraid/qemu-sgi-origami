@@ -387,9 +387,10 @@ static void sdma_receive(SGIIOCSerialDMAPort *p, int64_t since)
 
     /*
      * The 16550 core loops a character back the moment it is written; on
-     * the part it takes a character time on the line to arrive.
+     * the part it takes a character time on the line to arrive. Outside
+     * loopback loop_due only paces transmit and holds nothing back here.
      */
-    if (p->loop_due) {
+    if (p->loop_due && (serial->mcr & UART_MCR_LOOP)) {
         return;
     }
 
@@ -530,7 +531,7 @@ static void sdma_transmit(SGIIOCSerialDMAPort *p, int64_t since)
 
             switch (type) {
             case SGI_IOC_SDMA_TX_CHARACTER:
-                /* In loopback the line carries one character at a time. */
+                /* The line carries one character at a time. */
                 if (!p->tx_ready || p->loop_due) {
                     return;
                 }
@@ -543,7 +544,8 @@ static void sdma_transmit(SGIIOCSerialDMAPort *p, int64_t since)
                 if (d->ops->transmitted) {
                     d->ops->transmitted(d->opaque, p->index, entry[i]);
                 }
-                if (loop) {
+                /* Pacing receives no character: loop_due holds the walk. */
+                if (loop || d->params->pace_tx) {
                     p->loop_due = since + serial->char_transmit_time;
                     timer_mod(p->loop_timer, p->loop_due);
                 }

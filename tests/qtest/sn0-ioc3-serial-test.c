@@ -428,7 +428,7 @@ static void set_loopback(QTestState *qts, unsigned int port)
  */
 #define LINE_9600_CHAR_NS 1041667LL
 
-/* In loopback each character spends a character time on the line. */
+/* Each character spends a character time on the line: looped back, or sent. */
 static void carry_on_the_line(QTestState *qts, unsigned int chars)
 {
     qtest_clock_step(qts, chars * LINE_9600_CHAR_NS);
@@ -1054,12 +1054,65 @@ static void test_a_transmit_entry_sends_its_four_characters(const void *data)
 
     write_transmit_entry(qts, RING_TX(0), 0, out, control);
     qtest_writel(qts, sdma(0, SDMA_TX_PRODUCE), 8);
+    carry_on_the_line(qts, sizeof(out));
 
     read_exact(sock, (uint8_t *)got, sizeof(got));
     g_assert_cmpint(memcmp(got, out, sizeof(out)), ==, 0);
 
     /* The engine reports where it got to, in the same eight-byte units. */
     g_assert_cmphex(qtest_readl(qts, sdma(0, SDMA_TX_CONSUME)) & 0xff8, ==, 8);
+
+    close(sock);
+    qtest_quit(qts);
+}
+
+/*
+ * A transmitter shifts one character out per character time. The model
+ * hands each to the backend as its time starts, so a peer has all N of a
+ * request only after N-1 character times and cannot answer sooner; without
+ * the pacing it answers before the guest's write has returned. Transmit
+ * empty rises at the last handover.
+ */
+static void test_transmit_takes_a_character_time_per_character(
+    const void *data)
+{
+    QTestState *qts;
+    int sock;
+    const uint8_t out[8] = { 'p', 'a', 'c', 'e', 'd', 'o', 'u', 't' };
+    const uint8_t control[4] = {
+        TX_CHARACTER, TX_CHARACTER, TX_CHARACTER, TX_CHARACTER,
+    };
+    struct pollfd pfd;
+    uint8_t got[8];
+    unsigned int i;
+
+    qts = qtest_init_with_serial("-M origin200", &sock);
+    serial_socket_deadline(sock);
+
+    sn0_ioc3_attach(qts);
+    configure_line(qts, 0);
+    enable_dma(qts, 0);
+
+    write_transmit_entry(qts, RING_TX(0), 0, out, control);
+    write_transmit_entry(qts, RING_TX(0), 8, out + 4, control);
+    qtest_writel(qts, sdma(0, SDMA_TX_PRODUCE), 16);
+
+    /* The first character leaves at once; each later one a time apart. */
+    read_exact(sock, got, 1);
+    pfd = (struct pollfd){ .fd = sock, .events = POLLIN };
+    for (i = 1; i < sizeof(out); i++) {
+        g_assert_cmpint(poll(&pfd, 1, 50), ==, 0);
+        /* Transmit-empty rises as the last character is handed over. */
+        g_assert_cmphex(qtest_readl(qts, INT_STATUS) &
+                        SOURCE(0, SRC_TX_RING_EMPTY), ==, 0);
+        qtest_clock_step(qts, LINE_9600_CHAR_NS);
+        read_exact(sock, got + i, 1);
+    }
+    g_assert_cmphex(qtest_readl(qts, INT_STATUS) &
+                    SOURCE(0, SRC_TX_RING_EMPTY), ==,
+                    SOURCE(0, SRC_TX_RING_EMPTY));
+    g_assert_cmpmem(got, sizeof(got), out, sizeof(out));
+    g_assert_cmphex(qtest_readl(qts, sdma(0, SDMA_TX_CONSUME)) & 0xff8, ==, 16);
 
     close(sock);
     qtest_quit(qts);
@@ -1158,7 +1211,10 @@ static void test_a_blocked_backend_keeps_every_transmit_character(
         read_exact(sv[0], filler, chunk);
         remaining -= chunk;
     }
-    read_exact(sv[0], got, sizeof(got));
+    for (offset = 0; offset < sizeof(got); offset++) {
+        read_exact(sv[0], got + offset, 1);
+        carry_on_the_line(qts, 1);
+    }
     for (offset = 0; offset < sizeof(got); offset++) {
         g_assert_cmpuint(got[offset], ==, out[offset]);
     }
@@ -1408,6 +1464,7 @@ static void test_a_completed_transmit_raises_both_its_sources(const void *data)
 
     write_transmit_entry(qts, RING_TX(0), 0, out, control);
     qtest_writel(qts, sdma(0, SDMA_TX_PRODUCE), 8);
+    carry_on_the_line(qts, sizeof(out));
 
     status = qtest_readl(qts, INT_STATUS);
     g_assert_cmphex(status & SOURCE(0, SRC_TX_DONE), ==,
@@ -1552,6 +1609,7 @@ static void test_port_b_transmits_through_serial_hd_1(const void *data)
 
     write_transmit_entry(qts, RING_TX(1), 0, out, control);
     qtest_writel(qts, sdma(1, SDMA_TX_PRODUCE), 8);
+    carry_on_the_line(qts, sizeof(out));
 
     read_exact(fd, (uint8_t *)got, sizeof(got));
     g_assert_cmpint(memcmp(got, out, sizeof(out)), ==, 0);
@@ -1621,6 +1679,7 @@ static void test_a_pause_is_acknowledged_and_stops_the_walk(const void *data)
 
     /* Releasing the pause lets the entry the guest already handed over go. */
     qtest_writel(qts, sdma(0, SDMA_CONTROL), CTRL_DMA_ENABLE);
+    carry_on_the_line(qts, sizeof(out));
     g_assert_cmphex(qtest_readl(qts, sdma(0, SDMA_CONTROL)) & CTRL_PAUSED,
                     ==, 0);
     g_assert_cmphex(qtest_readl(qts, sdma(0, SDMA_TX_CONSUME)) & 0xff8, ==, 8);
@@ -1651,6 +1710,7 @@ static void test_a_reset_returns_the_channels_to_the_start(const void *data)
 
     write_transmit_entry(qts, RING_TX(0), 0, out, control);
     qtest_writel(qts, sdma(0, SDMA_TX_PRODUCE), 8);
+    carry_on_the_line(qts, sizeof(out));
     g_assert_cmphex(qtest_readl(qts, sdma(0, SDMA_TX_CONSUME)) & 0xff8, ==, 8);
 
     qtest_writel(qts, sdma(0, SDMA_CONTROL), CTRL_DMA_ENABLE | CTRL_RESET);
@@ -1918,6 +1978,7 @@ static void test_an_empty_slot_ends_the_entry(const void *data)
 
     write_transmit_entry(qts, RING_TX(0), 0, out, control);
     qtest_writel(qts, sdma(0, SDMA_TX_PRODUCE), 8);
+    carry_on_the_line(qts, sizeof(out));
 
     read_exact(sock, (uint8_t *)got, 2);
     g_assert_cmpint(memcmp(got, out, 2), ==, 0);
@@ -1961,6 +2022,7 @@ static void test_the_walk_wraps_at_the_end_of_the_ring(const void *data)
     /* One more entry takes the engine round to the ring's first. */
     write_transmit_entry(qts, RING_TX(0), RING_SIZE - 8, out, control);
     qtest_writel(qts, sdma(0, SDMA_TX_PRODUCE), 0);
+    carry_on_the_line(qts, sizeof(out));
 
     read_exact(sock, (uint8_t *)got, sizeof(got));
     g_assert_cmpint(memcmp(got, out, sizeof(out)), ==, 0);
@@ -4037,6 +4099,9 @@ int main(int argc, char **argv)
 
     qts = qtest_init("-M origin200");
 
+    qtest_add_data_func("sn0/ioc3-serial/transmit-takes-a-character-time-"
+                        "per-character", NULL,
+                        test_transmit_takes_a_character_time_per_character);
     qtest_add_data_func("sn0/ioc3-serial/control-register-round-trips", NULL,
                         test_the_control_register_round_trips);
     qtest_add_data_func("sn0/ioc3-serial/index-keeps-its-pointer-field", NULL,
