@@ -490,6 +490,8 @@ static void test_narrow_access(void)
 #define X_HSR           0xffe9
 #define X_HTX           0xffeb          /* HRX when read */
 #define X_PBC           0xffe0
+#define X_PBDDR         0xffe2
+#define X_PBD           0xffe4
 #define X_TCSR          0xffde
 #define X_TCR           0xffdf
 #define X_CRA           0xffec
@@ -774,7 +776,10 @@ static void test_reset(void)
     board_quit(&b);
 }
 
-/* The control block and a DSP's program and host port cross a migration. */
+/*
+ * The control block, a DSP's program and host port, DSP 2's serial port and
+ * timer, and the level of port B pin 14 cross a migration.
+ */
 static void test_migration(void)
 {
     g_autofree char *dir = g_dir_make_tmp("sonic-usp-migrate-XXXXXX", NULL);
@@ -802,6 +807,15 @@ static void test_migration(void)
     sw(&from, S_CFG3, 3);
     sw(&from, S_FIFO, 0x5a);
     sw(&from, S_FIFO, 0xa5);
+    /* DSP 2's serial port and timer, and pin 14 driven low by its latch. */
+    dsp_load_monitor(&from, 2);
+    dsp_load_monitor(&from, 3);
+    settle(&from);
+    mon_write(&from, 2, false, X_CRA, 0x4001);
+    mon_write(&from, 2, false, X_CRB, 0x0800);
+    mon_write(&from, 2, false, X_TCSR, 0x01);
+    mon_write(&from, 2, false, X_PBDDR, 0x4000);
+    g_assert_cmphex(mon_read(&from, 3, false, X_PBD) & 0x4000, ==, 0);
     /* A DSP with a program running, and a word it has sent and been read. */
     image_echo(&echo);
     dsp_load(&from, 1, &echo);
@@ -834,6 +848,10 @@ static void test_migration(void)
     g_assert_cmphex(mon_read(&to, 0, false, 0xf010), ==, 0x424242);
     g_assert_cmphex(mon_read(&to, 0, true, 0xe000 + 3), ==, 0x353535);
     g_assert_cmphex(mon_read(&to, 0, true, 0x4800), ==, 0x484848);
+    g_assert_cmphex(mon_read(&to, 2, false, X_CRA), ==, 0x4001);
+    g_assert_cmphex(mon_read(&to, 2, false, X_CRB), ==, 0x0800);
+    g_assert_cmphex(mon_read(&to, 2, false, X_TCSR) & 0x01, ==, 0x01);
+    g_assert_cmphex(mon_read(&to, 3, false, X_PBD) & 0x4000, ==, 0);
     /* The program survived and still answers. */
     put_word(&to, 1, 0x123456);
     g_assert_true(wait_isr(&to, 1, ISR_RXDF, ISR_RXDF));
@@ -1762,6 +1780,136 @@ static void test_dsp_ssi_interrupt(void)
     board_quit(&b);
 }
 
+/*
+ * Port B pin 14 of DSP 2 is the line DSPs 0 and 1 read on their pin 14 and
+ * take on IRQB. DSP 2 drives it low when HF0 is up and high when HF1 is.
+ */
+#define CLK_WORD        0xc10c01
+
+static void image_pin_source(Image *i)
+{
+    put(i, MOVEP_I(X_PBD));
+    put(i, 0x4000);
+    put(i, MOVEP_I(X_PBDDR));
+    put(i, 0x4000);
+    put(i, JCLR(3, X_HSR));             /* HF0: drive low */
+    put(i, i->pc - 1);
+    put(i, MOVEP_I(X_PBD));
+    put(i, 0);
+    put(i, JCLR(4, X_HSR));             /* HF1: drive high again */
+    put(i, i->pc - 1);
+    put(i, MOVEP_I(X_PBD));
+    put(i, 0x4000);
+    put(i, JMP(i->pc));
+}
+
+/* Send PBD to the host over and over, after driving pin 14 itself if asked. */
+static void image_pin_reader(Image *i, bool drive_low)
+{
+    unsigned loop;
+
+    if (drive_low) {
+        put(i, MOVEP_I(X_PBDDR));
+        put(i, 0x4000);
+    }
+    loop = i->pc;
+    put(i, MOVEP_RD(X_PBD));
+    put(i, 0x20);
+    put_wait(i, 1);
+    put(i, MOVEP_WR(X_HTX));
+    put(i, 0x20);
+    put(i, JMP(loop));
+}
+
+/* True once DSP n has read pin 14 at the level @want. */
+static bool pin_reads(Board *b, unsigned int n, unsigned int want)
+{
+    for (unsigned int k = 0; k < 400; k++) {
+        if ((isr(b, n) & ISR_RXDF) &&
+            ((get_word(b, n) >> 14) & 1) == want) {
+            return true;
+        }
+        qtest_clock_step(b->qts, 10 * 1000);
+    }
+    return false;
+}
+
+static void test_dsp_pin14(void)
+{
+    Board b = board_start("", false);
+    Image src = { 0 }, rd = { 0 }, own = { 0 };
+
+    board_enable(&b);
+    reset_dsps(&b);
+    image_pin_source(&src);
+    image_pin_reader(&rd, false);
+    image_pin_reader(&own, true);
+    dsp_load(&b, 2, &src);
+    dsp_load(&b, 0, &own);
+    dsp_load(&b, 1, &rd);
+    dsp_load(&b, 3, &rd);
+    /* The line is high, and DSP 0 driving its own pin low does not move it. */
+    g_assert_true(pin_reads(&b, 1, 1));
+    g_assert_true(pin_reads(&b, 3, 1));
+    g_assert_true(pin_reads(&b, 0, 0));
+    wr(&b, DSP_PORT(2) + DSP_ICR, ICR_HF0);
+    g_assert_true(pin_reads(&b, 1, 0));
+    g_assert_true(pin_reads(&b, 3, 0));
+    wr(&b, DSP_PORT(2) + DSP_ICR, ICR_HF0 | ICR_HF1);
+    g_assert_true(pin_reads(&b, 1, 1));
+    g_assert_true(pin_reads(&b, 3, 1));
+    g_assert_true(pin_reads(&b, 0, 0));
+    board_quit(&b);
+}
+
+/* The handler at P:0x0a tells the host; IPR's IRQB field gates it. */
+static void image_clk_irq(Image *i, unsigned ipr)
+{
+    unsigned h = 0x50;
+
+    i->pc = h;
+    put(i, MOVEP_I(X_HTX));
+    put(i, CLK_WORD);
+    put(i, RTI);
+    i->pc = 0;
+    put(i, JMP(0x40));
+    i->pc = 0x0a;
+    put(i, JSR(h));
+    i->pc = 0x40;
+    put(i, MOVEP_I(X_IPR));
+    put(i, ipr);
+    put(i, ANDI_MR(0xfc));
+    put(i, JMP(i->pc));
+}
+
+/* One fall of the line is one IRQB, on DSPs 0 and 1 and not on DSP 3. */
+static void test_dsp_irqb_line(void)
+{
+    Board b = board_start("", false);
+    Image on = { 0 }, off = { 0 }, src = { 0 };
+
+    board_enable(&b);
+    reset_dsps(&b);
+    image_clk_irq(&on, 0x30);           /* negative edge, level 1 */
+    image_clk_irq(&off, 0);
+    image_pin_source(&src);
+    dsp_load(&b, 0, &on);
+    dsp_load(&b, 1, &off);
+    dsp_load(&b, 2, &src);
+    dsp_load(&b, 3, &on);
+    settle(&b);
+    for (unsigned int n = 0; n < 4; n++) {
+        g_assert_cmphex(isr(&b, n) & ISR_RXDF, ==, 0);
+    }
+    /* Driving the line high first, as the source did, is no edge. */
+    wr(&b, DSP_PORT(2) + DSP_ICR, ICR_HF0);
+    g_assert_true(wait_isr(&b, 0, ISR_RXDF, ISR_RXDF));
+    g_assert_cmphex(get_word(&b, 0), ==, CLK_WORD);
+    g_assert_cmphex(isr(&b, 1) & ISR_RXDF, ==, 0);
+    g_assert_cmphex(isr(&b, 3) & ISR_RXDF, ==, 0);
+    board_quit(&b);
+}
+
 #define TFS_SAMPLES     48
 
 /* Sample SSISR back to back, then send the samples to the host. */
@@ -1812,8 +1960,8 @@ static void test_dsp_ssi_tfs(void)
 }
 
 /*
- * DSPs 2 and 3 have no sample clock. One waits for TFS to drop and then to
- * rise, with no counter, so the core parks it; only the slot timer wakes it.
+ * No clock reaches DSPs 2 and 3. One waits for TFS to drop and then to rise,
+ * with no counter, so the core parks it; only the slot timer wakes it.
  */
 #define TFS_WAIT_WORD   0x7f1d03
 
@@ -2022,7 +2170,7 @@ static void test_dsp_timer_ts(void)
  * A DSP waiting on a shared cell wakes when another DSP writes it. DSP 3
  * reads Y:0xf010 in a loop until it is nonzero, which the model detects and
  * sleeps; DSP 2 writes the host's word to it, and DSP 3 then tells the host.
- * DSPs 2 and 3 get no sample clock, which would wake a sleeper by itself.
+ * Nothing else wakes a sleeper here: no clock edge reaches DSP 3.
  */
 #define WAKE_WORD       0x5a5a01
 
@@ -2490,6 +2638,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-sonic-usp/dsp/wake", test_dsp_wake);
     qtest_add_func("/sgi-sonic-usp/dsp/wake-stale-read",
                    test_dsp_wake_stale_read);
+    qtest_add_func("/sgi-sonic-usp/dsp/pin14", test_dsp_pin14);
+    qtest_add_func("/sgi-sonic-usp/dsp/irqb-line", test_dsp_irqb_line);
     qtest_add_func("/sgi-sonic-usp/dsp/ssi-box", test_dsp_ssi_box);
     qtest_add_func("/sgi-sonic-usp/dsp/reset-instruction",
                    test_dsp_reset_instruction);

@@ -2184,6 +2184,68 @@ serial-port chapter).
        ``0x5ff77594``, reached from the branch at ``0x5ff77160`` after the
        read of the DSP word at ``0x5ff7714c``
 
+Pin 14 and IRQB in the final programs
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The rows below come from the shipped Smoke 4.0.3 SSP library and DSP
+programs, not from a board. Addresses are program-memory words of each
+DSP's final program.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 56 14 30
+
+   * - The first DSP's program, after the three other DSPs have set and
+       cleared their flags in the shared memory at ``Y:0xfffc`` to
+       ``0xfffe``, sets ``Y:0xffff`` and waits for them to clear again and
+       for port B pin 14 (``P:0x11a``) before clearing it.
+     - *software expectation*
+     - DSP 0's final program, the resource at
+       :src:`sonic-usp-library-smoke-4.0.3 0x45f60`
+   * - Pin 14 and IRQB on DSPs 0 and 1 follow DSP 2's port B pin 14
+       output; they are not a free sample clock. On the first board the
+       host patches DSP 2's start-up so its pin 14 is an output (the
+       immediate at ``P:0xa00c`` goes from 0 to ``0x4000``). Once per pass
+       DSP 2 drives the pin low at ``P:0x48`` and high at ``P:0x4b``. On
+       later boards the host replaces DSP 0's wait at ``P:0x118`` and
+       DSP 1's at ``P:0x14c`` with NOPs. DSP 3 writes the same pulses but
+       its pin stays an input.
+     - *software expectation*
+     - The programs above
+   * - DSP 2's pin 14 is the line DSPs 0 and 1 read on pin 14 and take on
+       IRQB, not inverted. Only DSPs 0 and 1 enable IRQB, on the negative
+       edge.
+     - *inferred*
+     - The programs above
+   * - The window between DSP 0's direction-register write at
+       ``P:0x116`` and its pin read at ``P:0x118`` is safe on hardware
+       because of the programs' barrier ordering: DSP 2 pulses at
+       ``P:0x48`` before it sets its barrier flag at ``P:0x1be``; DSP 0
+       reaches ``P:0x116`` only after it sees that flag; DSP 2 cannot
+       start its next pass until ``Y:0xffff`` reads 0 (``P:0x1ed``) and
+       DSP 0 writes that 0 at ``P:0x11a``, after the window. DSP 1's
+       window at ``P:0x14b`` to ``P:0x14c`` is covered the same way.
+       Whether the host's DSP start order protects DSP 1 on the first pass
+       is *unknown*.
+     - *inferred*, from instruction order
+     - The programs above
+   * - The model keeps one level per board, equal to DSP 2's pin 14
+       output: high at reset, and high whenever DSP 2's direction bit 14
+       is 0, otherwise DSP 2's data register bit 14. A fall of the level
+       latches IRQB on DSPs 0 and 1, at the level IPR's IRQB field
+       (bits 4:3) gives, and not at all when the field is 0; the field's
+       trigger mode (bit 5) is ignored. A read of pin 14 through the data
+       register returns the DSP's own latch where its direction bit 14 is
+       1 and the level otherwise. An output on DSP 0 or 1 never changes
+       what another DSP reads. The serial ports' frame syncs are not
+       driven. Limitations: how a second board gets the edge, and how the
+       board stops a low from DSP 0 or 1 fighting DSP 2's output, are
+       *unknown* and not modelled; what paces DSP 2 at the sample rate on
+       the board is not traced, and the model paces it by its serial port
+       word timer and its waits alone.
+     - *approximation*
+     - The rows above; a schematic would settle the wiring
+
 Shared memory at 0xf800 to 0xffff in the final programs
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -2731,12 +2793,14 @@ not modelled, so the board cannot yet move bulk data to a disk. Every choice the
      - A DSP56001 or DSP56002 decoder checked against the shipped
        programs, and the part's marking.
    * - The model runs each DSP until it waits: a tight loop that changes
-       nothing puts the DSP to sleep, and a sample clock edge, a host
+       nothing puts the DSP to sleep, and a fall of the pin 14 line, a host
        access, an interrupt or a write by another DSP to the shared RAM or
        the dynamic RAM cells wakes it. A write that leaves the cell's value
        unchanged wakes nothing. A read the sleeper made before the write
-       cannot put it back to sleep afterwards. This is a scheduling choice of the model,
-       not a claim about the chip, which keeps running.
+       cannot put it back to sleep afterwards. A DSP runs up to each fall of
+       the pin 14 line before IRQB is raised, so an interrupt handler cannot overtake an instruction the DSP was owed.
+       This is a scheduling choice of the model, not a claim about the
+       chip, which keeps running.
      - *approximation*
      - Nothing about the hardware depends on it. A program that polls a
        cell no DSP writes, with no interrupt, stays asleep in the model.
@@ -2982,8 +3046,14 @@ test head and checks that:
   ``Y:0xf800`` up as the RAM, and every other access above ``0xf7ff`` and
   ``X:0xffc0`` up are logged;
 - a DSP that spins on a shared RAM cell wakes when another DSP writes a
-  different value to it, including on DSPs that get no sample clock, and
+  different value to it, including on DSPs that get no pin 14 edge, and
   one that read the cell just before the write does not sleep on it;
+- pin 14 reads high on DSPs 0 and 1 until DSP 2 drives it low, reads the
+  DSP's own latch where its direction bit 14 is 1, and a write by DSP 0
+  or 1 does not change what another DSP reads;
+- a fall of DSP 2's pin 14 raises IRQB on DSPs 0 and 1 only, and a DSP's
+  pending instructions run before the handler: the handler sees what the
+  main loop did before the edge;
 - ``X:0x0100`` and ``X:0xc800`` read zero without a log line on a DSP,
   where ``Y:0x0100`` is still logged;
 - the dynamic RAM answers at the row and column windows in both spaces,

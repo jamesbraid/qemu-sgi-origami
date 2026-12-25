@@ -34,6 +34,7 @@ typedef struct SonicUspShared {
     uint32_t ram[USP_SHARED_WORDS];
     uint32_t *dram;             /* dram_dim * dram_dim words */
     uint32_t dram_dim;          /* rows, and columns */
+    bool pb14;                  /* the line DSP 2's port B pin 14 drives */
 } SonicUspShared;
 
 typedef struct SonicUspDsp {
@@ -68,6 +69,9 @@ typedef struct SonicUspDsp {
     bool tde, rdf, roe, box_cmd;
     QEMUTimer *ssi_timer, *slot_timer;
     uint64_t run_cycles0;       /* core.cycles when the current run began */
+    /* An IRQB edge from the line on DSPs 0 and 1 waits on this timer. */
+    QEMUTimer *edge_timer;
+    bool edge_pending;
     /* The on-chip timer: control and status, count, and its status flag. */
     uint32_t tcsr, tcr;
     bool ts;

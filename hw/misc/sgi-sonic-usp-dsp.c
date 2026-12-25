@@ -68,6 +68,7 @@
 #define HSR_HF1         0x10
 #define HSR_DMA         0x80
 
+#define VEC_IRQB        0x0a
 #define VEC_SSI_RX      0x0c
 #define VEC_SSI_TX      0x10
 #define VEC_HOST_RX     0x20
@@ -98,6 +99,7 @@
 
 #define PCD_IRQ         (1u << 2)
 #define IPR_HPL_SHIFT   10
+#define IPR_IBL_SHIFT   3
 #define IPR_SSL_SHIFT   12
 #define IPR_TML_SHIFT   16
 #define IPR_MASK        0x03ffff        /* bits 23:18 read zero */
@@ -121,6 +123,13 @@
 /* Approximation: a time slot on the port, and so a word, is 64 cycles. */
 #define SSI_SLOT_CYCLES 64
 #define SSI_WORD_NS     (SSI_SLOT_CYCLES * DSP_CYCLE_NS)
+/*
+ * Port B pin 14 of DSP 2 is the line DSPs 0 and 1 read on their own pin 14
+ * and take on IRQB. It is high until DSP 2 drives it low.
+ */
+#define PB_PIN14        (1u << 14)
+#define PIN14_DSP       2
+#define IRQB_DSPS       2
 /* Approximation: one audio box answers on DSP 2's port, an 8-channel ADA8. */
 #define BOX_DSP         2
 #define BOX_ADDR        1
@@ -461,6 +470,42 @@ static void tmr_reset(SonicUspDsp *d)
     tmr_interrupts(d);
 }
 
+/* A fall of the line is an IRQB edge, taken once the DSP has run up to it. */
+static void edge_tick(void *opaque)
+{
+    SonicUspDsp *d = opaque;
+    int ipl;
+
+    d->edge_pending = false;
+    if (!d->running) {
+        return;
+    }
+    dsp_run(d);
+    ipl = (int)((d->ipr >> IPR_IBL_SHIFT) & 3) - 1;
+    if (ipl >= 0) {
+        dsp56300_irq_raise(&d->core, VEC_IRQB, ipl);
+    }
+    dsp_kick(d);
+}
+
+/* DSP 2 drives the line from its latch when its direction bit is set. */
+static void pin14_update(SonicUspDsp *d)
+{
+    SonicUspShared *sh = d->shared;
+    bool level = !(d->pbddr & PB_PIN14) || (d->pbd & PB_PIN14);
+
+    if (d->index != PIN14_DSP || level == sh->pb14) {
+        return;
+    }
+    sh->pb14 = level;
+    for (unsigned int i = 0; !level && i < IRQB_DSPS; i++) {
+        if (sh->dsps[i]) {
+            sh->dsps[i]->edge_pending = true;
+            timer_mod(sh->dsps[i]->edge_timer, now_ns());
+        }
+    }
+}
+
 /* Raise or lower the DSP interrupts the host interface requests. */
 static void hi_interrupts(SonicUspDsp *d)
 {
@@ -669,7 +714,9 @@ static uint32_t periph_read(SonicUspDsp *d, uint32_t addr)
     case X_PCDDR:
         return d->pcddr;
     case X_PBD:
-        return d->pbd;
+        /* Output pins read back what is written, pin 14 as input the line. */
+        return (d->pbd & d->pbddr) |
+               ((d->shared->pb14 && !(d->pbddr & PB_PIN14)) ? PB_PIN14 : 0);
     case X_PCD:
         return d->pcd & d->pcddr;
     case X_HCR:
@@ -731,6 +778,7 @@ static void periph_write(SonicUspDsp *d, uint32_t addr, uint32_t val)
         break;
     case X_PBDDR:
         d->pbddr = val & 0xffff;
+        pin14_update(d);
         break;
     case X_PCDDR:
         d->pcddr = val & 0xffff;
@@ -738,6 +786,7 @@ static void periph_write(SonicUspDsp *d, uint32_t addr, uint32_t val)
         break;
     case X_PBD:
         d->pbd = val & 0xffff;
+        pin14_update(d);
         break;
     case X_PCD:
         d->pcd = val & 0xffff;
@@ -955,6 +1004,11 @@ void sonic_usp_dsp_set_reset(SonicUspDsp *d, bool held)
     d->ipr = d->pctl = 0;
     ssi_reset(d);
     tmr_reset(d);
+    timer_del(d->edge_timer);
+    d->edge_pending = false;
+    if (d->index == PIN14_DSP) {
+        d->shared->pb14 = true;
+    }
     d->bcr = BCR_MASK;          /* 15 wait states until a program sets it */
     memset(d->txb, 0, sizeof(d->txb));
     memset(d->rxb, 0, sizeof(d->rxb));
@@ -978,6 +1032,7 @@ void sonic_usp_dsp_init(SonicUspDsp *d, unsigned int index,
     d->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, dsp_timer, d);
     d->ssi_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, ssi_word_sent, d);
     d->slot_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, ssi_slot, d);
+    d->edge_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, edge_tick, d);
     d->tmr_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, tmr_tick, d);
     dsp56300_init(&d->core, &dsp_ops, d);
     /* The DSP56001's address registers are 16 bits; the programs rely on it. */
@@ -994,6 +1049,7 @@ void sonic_usp_dsp_finalize(SonicUspDsp *d)
     timer_free(d->timer);
     timer_free(d->ssi_timer);
     timer_free(d->slot_timer);
+    timer_free(d->edge_timer);
     timer_free(d->tmr_timer);
 }
 
@@ -1007,6 +1063,9 @@ static int dsp_post_load(void *opaque, int version_id)
         return -EINVAL;
     }
     d->last_ns = now_ns();
+    if (d->edge_pending) {
+        timer_mod(d->edge_timer, now_ns());
+    }
     dsp_arm(d);
     if (!d->tde) {
         timer_mod(d->ssi_timer, now_ns() + SSI_WORD_NS);
@@ -1048,6 +1107,7 @@ const VMStateDescription vmstate_sonic_usp_dsp = {
         VMSTATE_UINT32(pbd, SonicUspDsp),
         VMSTATE_UINT32(pcd, SonicUspDsp),
         VMSTATE_UINT32(ipr, SonicUspDsp),
+        VMSTATE_BOOL(edge_pending, SonicUspDsp),
         VMSTATE_UINT32(bcr, SonicUspDsp),
         VMSTATE_UINT32(pctl, SonicUspDsp),
         VMSTATE_UINT32(cra, SonicUspDsp),
