@@ -489,6 +489,7 @@ static void test_narrow_access(void)
 #define X_HCR           0xffe8
 #define X_HSR           0xffe9
 #define X_HTX           0xffeb          /* HRX when read */
+#define X_PBC           0xffe0
 #define X_TCSR          0xffde
 #define X_TCR           0xffdf
 #define X_CRA           0xffec
@@ -1507,6 +1508,49 @@ static void test_dsp_init(void)
     board_quit(&b);
 }
 
+#define PBC_WORD1       0x7a0010
+#define PBC_WORD2       0x7a0011
+
+/* Once HF0 is up: PBC := 2, report; once HF1 is up: PBC := 0, report. */
+static void image_pbc(Image *i)
+{
+    put(i, JCLR(3, X_HSR));
+    put(i, i->pc - 1);
+    put(i, MOVEP_I(X_PBC));
+    put(i, 2);
+    put_wait(i, 1);
+    put(i, MOVEP_I(X_HTX));
+    put(i, PBC_WORD1);
+    put(i, JCLR(4, X_HSR));             /* the host has read it: HF1 */
+    put(i, i->pc - 1);
+    put(i, MOVEP_I(X_PBC));
+    put(i, 0);
+    put_wait(i, 1);
+    put(i, MOVEP_I(X_HTX));
+    put(i, PBC_WORD2);
+    put(i, JMP(i->pc));
+}
+
+static void test_dsp_pbc_reset(void)
+{
+    Board b = board_start("", true);
+    Image img = { 0 };
+
+    board_enable(&b);
+    reset_dsps(&b);
+    image_pbc(&img);
+    dsp_load(&b, 0, &img);
+    wr(&b, DSP_PORT(0) + DSP_ICR, ICR_HF0);
+    g_assert_true(wait_isr(&b, 0, ISR_RXDF, ISR_RXDF));
+    g_assert_cmphex(get_word(&b, 0), ==, PBC_WORD1);
+    g_assert_cmphex(rd(&b, DSP_PORT(0) + DSP_ICR), ==, ICR_HF0);
+    wr(&b, DSP_PORT(0) + DSP_ICR, ICR_HF0 | ICR_HF1);
+    g_assert_true(wait_isr(&b, 0, ISR_RXDF, ISR_RXDF));
+    g_assert_cmphex(get_word(&b, 0), ==, PBC_WORD2);
+    g_assert_cmphex(rd(&b, DSP_PORT(0) + DSP_ICR), ==, 0);
+    board_quit(&b);
+}
+
 /* The DMA mode bits (ICR 6:5) show in ISR bit 6 and are logged. */
 static void test_dsp_dma_mode(void)
 {
@@ -2433,6 +2477,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-sonic-usp/dsp/interrupt", test_dsp_interrupt);
     qtest_add_func("/sgi-sonic-usp/dsp/trdy", test_dsp_trdy);
     qtest_add_func("/sgi-sonic-usp/dsp/init", test_dsp_init);
+    qtest_add_func("/sgi-sonic-usp/dsp/pbc-reset", test_dsp_pbc_reset);
     qtest_add_func("/sgi-sonic-usp/dsp/dma-mode", test_dsp_dma_mode);
     qtest_add_func("/sgi-sonic-usp/dsp/rx-interrupt", test_dsp_rx_interrupt);
     qtest_add_func("/sgi-sonic-usp/dsp/tx-interrupt", test_dsp_tx_interrupt);
