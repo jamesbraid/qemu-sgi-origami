@@ -201,6 +201,23 @@ static void dsp_kick(SonicUspDsp *d)
     dsp_arm(d);
 }
 
+/* A DSP that waits on a cell wakes when another DSP changes it. */
+static void dsp_wake_others(SonicUspDsp *d)
+{
+    for (unsigned int i = 0; i < SONIC_USP_DSPS; i++) {
+        SonicUspDsp *o = d->shared->dsps[i];
+
+        if (!o || o == d) {
+            continue;
+        }
+        /* A read it made before this write must not put it to sleep. */
+        o->core.idle_pc = 0xffffffff;
+        if (o->core.idle) {
+            dsp_kick(o);
+        }
+    }
+}
+
 static void dsp_run(SonicUspDsp *d)
 {
     int64_t now = now_ns();
@@ -878,9 +895,16 @@ static void dsp_write(void *opaque, DSP56300Space sp, uint32_t addr,
         return;
     }
     word = board_word(d, sp, addr, true);
-    if (!word) {
-        word = ext_word(d, sp, addr);
+    if (word) {
+        bool changed = *word != (val & 0xffffff);
+
+        *word = val & 0xffffff;
+        if (changed) {
+            dsp_wake_others(d);
+        }
+        return;
     }
+    word = ext_word(d, sp, addr);
     if (word) {
         *word = val & 0xffffff;
         return;
@@ -945,6 +969,7 @@ void sonic_usp_dsp_init(SonicUspDsp *d, unsigned int index,
 {
     d->index = index;
     d->shared = shared;
+    shared->dsps[index] = d;
     d->pin_changed = pin_changed;
     d->pin_opaque = opaque;
     d->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, dsp_timer, d);
@@ -962,6 +987,7 @@ void sonic_usp_dsp_init(SonicUspDsp *d, unsigned int index,
 
 void sonic_usp_dsp_finalize(SonicUspDsp *d)
 {
+    d->shared->dsps[d->index] = NULL;
     timer_free(d->timer);
     timer_free(d->ssi_timer);
     timer_free(d->slot_timer);

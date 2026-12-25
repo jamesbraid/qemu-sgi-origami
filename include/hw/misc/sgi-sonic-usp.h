@@ -26,8 +26,11 @@
 #define USP_DRAM_ROW_BASE   0xd000      /* write latches the row */
 #define USP_DRAM_COL_BASE   0xe000      /* cell at the latched row */
 
+struct SonicUspDsp;
+
 /* What the DSPs share. */
 typedef struct SonicUspShared {
+    struct SonicUspDsp *dsps[SONIC_USP_DSPS];
     uint32_t ram[USP_SHARED_WORDS];
     uint32_t *dram;             /* dram_dim * dram_dim words */
     uint32_t dram_dim;          /* rows, and columns */

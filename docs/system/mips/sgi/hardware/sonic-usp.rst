@@ -2680,6 +2680,16 @@ not modelled, so the board cannot yet move bulk data to a disk. Every choice the
      - *approximation*; each difference is *established* from the manual
      - A DSP56001 or DSP56002 decoder checked against the shipped
        programs, and the part's marking.
+   * - The model runs each DSP until it waits: a tight loop that changes
+       nothing puts the DSP to sleep, and a sample clock edge, a host
+       access, an interrupt or a write by another DSP to the shared RAM or
+       the dynamic RAM cells wakes it. A write that leaves the cell's value
+       unchanged wakes nothing. A read the sleeper made before the write
+       cannot put it back to sleep afterwards. This is a scheduling choice of the model,
+       not a claim about the chip, which keeps running.
+     - *approximation*
+     - Nothing about the hardware depends on it. A program that polls a
+       cell no DSP writes, with no interrupt, stays asleep in the model.
    * - The host interface follows the user's manual for both sides: the
        eight host registers, the transfers between the byte registers and
        HRX and HTX, TRDY, HF0 to HF3, the host command and its vector,
@@ -2896,6 +2906,9 @@ test head and checks that:
   ``Y:0xfff5`` the cell at ``Y:0xf7f5``, DSP 3 reads the rest of
   ``Y:0xf800`` up as the RAM, and every other access above ``0xf7ff`` and
   ``X:0xffc0`` up are logged;
+- a DSP that spins on a shared RAM cell wakes when another DSP writes a
+  different value to it, including on DSPs that get no sample clock, and
+  one that read the cell just before the write does not sleep on it;
 - the dynamic RAM answers at the row and column windows in both spaces,
   its row latch is each DSP's own, a DSP reset returns the latch to row 0,
   and the row that aliases row 0 is 512, 1024, 2048 or none for 256, 1024, 4096 and 16384 K

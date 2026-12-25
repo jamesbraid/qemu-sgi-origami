@@ -405,6 +405,8 @@ static void test_narrow_access(void)
 #define JCLR(b, a)      (0x0a8080u | (PP(a) << 8) | (b))
 #define JSET(b, a)      (0x0a80a0u | (PP(a) << 8) | (b))
 #define JMP(a)          (0x0c0000u | (a))
+#define JEQ(a)          (0x0ea000u | (a))
+#define TST_A           0x200003u
 #define JSR(a)          (0x0d0000u | (a))
 /* The register field is split around the memory space bit, 19. */
 #define MOVE_SP(sp, w, d, ea) \
@@ -1861,6 +1863,101 @@ static void test_dsp_timer_ts(void)
 }
 
 /*
+ * A DSP waiting on a shared cell wakes when another DSP writes it. DSP 3
+ * reads Y:0xf010 in a loop until it is nonzero, which the model detects and
+ * sleeps; DSP 2 writes the host's word to it, and DSP 3 then tells the host.
+ * DSPs 2 and 3 get no sample clock, which would wake a sleeper by itself.
+ */
+#define WAKE_WORD       0x5a5a01
+
+static void image_spin(Image *i)
+{
+    unsigned loop = i->pc;
+
+    put(i, MOVE_Y(1, REG_A1, EA_ABS));
+    put(i, 0xf010);
+    put(i, TST_A);
+    put(i, JEQ(loop));
+    put_wait(i, 1);
+    put(i, MOVEP_I(X_HTX));
+    put(i, WAKE_WORD);
+    put(i, JMP(i->pc));
+}
+
+static void image_poke(Image *i)
+{
+    put_wait(i, 0);
+    put(i, MOVEP_RD(X_HTX));
+    put(i, 0x20);
+    put(i, MOVE_X(1, REG_A1, EA_ABS));
+    put(i, 0x20);
+    put(i, MOVE_Y(0, REG_A1, EA_ABS));
+    put(i, 0xf010);
+    put(i, JMP(i->pc));
+}
+
+/*
+ * DSP 2 changes one shared cell, which wakes DSP 3 for one instruction, and
+ * long after sets the cell DSP 3 waits on. DSP 3 must not go back to sleep.
+ */
+static void image_poke_late(Image *i)
+{
+    unsigned loop = i->pc;
+
+    put_wait(i, 0);
+    put(i, MOVEP_RD(X_HTX));
+    put(i, 0x20);
+    put(i, MOVE_X(1, REG_A1, EA_ABS));
+    put(i, 0x20);
+    put(i, MOVE_Y(0, REG_A1, EA_ABS));
+    put(i, 0xf012);
+    put(i, REP_I(1500));
+    put(i, NOP);
+    put(i, MOVE_Y(0, REG_A1, EA_ABS));
+    put(i, 0xf010);
+    put(i, JMP(loop));
+}
+
+static void test_dsp_wake_stale_read(void)
+{
+    Board b = board_start("", false);
+    Image spin = { 0 }, poke = { 0 };
+
+    board_enable(&b);
+    reset_dsps(&b);
+    image_spin(&spin);
+    image_poke_late(&poke);
+    dsp_load(&b, 3, &spin);
+    dsp_load(&b, 2, &poke);
+    settle(&b);
+    qtest_clock_step(b.qts, 10 * 1000 * 1000);
+    send_word(&b, 2, 0x123456);
+    g_assert_true(wait_isr(&b, 3, ISR_RXDF, ISR_RXDF));
+    g_assert_cmphex(get_word(&b, 3), ==, WAKE_WORD);
+    board_quit(&b);
+}
+
+static void test_dsp_wake(void)
+{
+    Board b = board_start("", true);
+    Image spin = { 0 }, poke = { 0 };
+
+    board_enable(&b);
+    reset_dsps(&b);
+    image_spin(&spin);
+    image_poke(&poke);
+    dsp_load(&b, 3, &spin);
+    dsp_load(&b, 2, &poke);
+    settle(&b);
+    qtest_clock_step(b.qts, 10 * 1000 * 1000);
+    g_assert_cmphex(isr(&b, 3) & ISR_RXDF, ==, 0);
+    send_word(&b, 2, 0x123456);
+    g_assert_true(wait_isr(&b, 3, ISR_RXDF, ISR_RXDF));
+    g_assert_cmphex(get_word(&b, 3), ==, WAKE_WORD);
+    board_quit(&b);
+}
+
+/*
  * DSP 2 sends command words to the box and forwards every reply to the host
  * from the receive interrupt at P:0x0c. Words are box address (bits 15:11),
  * command (10:8) and data, in the 24-bit register's top 16 bits.
@@ -2232,6 +2329,9 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-sonic-usp/dsp/ssi-tfs-wait", test_dsp_ssi_tfs_wait);
     qtest_add_func("/sgi-sonic-usp/dsp/timer", test_dsp_timer);
     qtest_add_func("/sgi-sonic-usp/dsp/timer-ts", test_dsp_timer_ts);
+    qtest_add_func("/sgi-sonic-usp/dsp/wake", test_dsp_wake);
+    qtest_add_func("/sgi-sonic-usp/dsp/wake-stale-read",
+                   test_dsp_wake_stale_read);
     qtest_add_func("/sgi-sonic-usp/dsp/ssi-box", test_dsp_ssi_box);
     qtest_add_func("/sgi-sonic-usp/dsp/reset-instruction",
                    test_dsp_reset_instruction);
