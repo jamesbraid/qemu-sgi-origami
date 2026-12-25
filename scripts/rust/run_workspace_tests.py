@@ -189,7 +189,8 @@ def run_binary(binary, base_env, serial_pkgs, default_threads, print_lock):
         env.setdefault('RUST_TEST_THREADS', str(default_threads))
     t0 = time.monotonic()
     proc = subprocess.run(
-        [binary.executable, *binary.extra_args],
+        # Or a GPU test's skip message is swallowed with its pass.
+        [binary.executable, '--show-output', *binary.extra_args],
         cwd=binary.manifest_dir or None,
         env=env,
         stdout=subprocess.PIPE,
