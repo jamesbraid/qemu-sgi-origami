@@ -385,6 +385,7 @@ static void test_narrow_access(void)
 #define X_HCR           0xffe8
 #define X_HSR           0xffe9
 #define X_HTX           0xffeb          /* HRX when read */
+#define X_CRA           0xffec
 #define X_CRB           0xffed
 #define X_SSISR         0xffee
 #define X_SSITX         0xffef
@@ -1509,13 +1510,16 @@ static void image_ssi_status(Image *i)
     put(i, JMP(i->pc));
 }
 
-/* TDE is set from reset, drops on a write and comes back; TE is no gate. */
+/*
+ * TDE is set from reset, drops on a write and comes back; TE is no gate, and
+ * TFS stays set throughout in normal mode.
+ */
 static void test_dsp_ssi_status(void)
 {
     Board b = board_start("", false);
     Image img = { 0 };
-    /* TDE and TFS; none; TDE and TFS; TE does not change TDE. */
-    static const uint32_t want[] = { 0x44, 0x00, 0x44, 0x44 };
+    /* TDE and TFS; TFS alone; TDE and TFS; TE does not change TDE. */
+    static const uint32_t want[] = { 0x44, 0x04, 0x44, 0x44 };
 
     board_enable(&b);
     reset_dsps(&b);
@@ -1588,6 +1592,93 @@ static void test_dsp_ssi_interrupt(void)
     g_assert_cmphex(get_word(&b, 1), ==, SSI_IRQ_WORD);
     settle(&b);
     g_assert_cmphex(isr(&b, 2) & ISR_RXDF, ==, 0);
+    board_quit(&b);
+}
+
+#define TFS_SAMPLES     48
+
+/* Sample SSISR back to back, then send the samples to the host. */
+static void image_tfs(Image *i, uint32_t cra, uint32_t crb)
+{
+    put(i, MOVEP_I(X_CRA));
+    put(i, cra);
+    put(i, MOVEP_I(X_CRB));
+    put(i, crb);
+    for (unsigned int n = 0; n < TFS_SAMPLES; n++) {
+        put(i, MOVEP_RD(X_SSISR));
+        put(i, 0x20 + n);
+    }
+    for (unsigned int n = 0; n < TFS_SAMPLES; n++) {
+        put_wait(i, 1);
+        put(i, MOVEP_WR(X_HTX));
+        put(i, 0x20 + n);
+    }
+    put(i, JMP(i->pc));
+}
+
+/*
+ * Network mode, two slots a frame: reads see TFS set and clear, in normal
+ * mode always set, whatever TDE does.
+ */
+static void test_dsp_ssi_tfs(void)
+{
+    Board b = board_start("", false);
+    Image net = { 0 }, normal = { 0 };
+    unsigned int set[2] = { 0, 0 };
+
+    board_enable(&b);
+    reset_dsps(&b);
+    image_tfs(&net, 0x0100, 0x0800);    /* DC 1, network mode */
+    image_tfs(&normal, 0x0100, 0);
+    dsp_load(&b, 0, &net);
+    dsp_load(&b, 1, &normal);
+    for (unsigned int n = 0; n < 2; n++) {
+        for (unsigned int k = 0; k < TFS_SAMPLES; k++) {
+            g_assert_true(wait_isr(&b, n, ISR_RXDF, ISR_RXDF));
+            set[n] += (get_word(&b, n) & 4) != 0;
+        }
+    }
+    g_assert_cmpuint(set[0], >, 0);
+    g_assert_cmpuint(set[0], <, TFS_SAMPLES);
+    g_assert_cmpuint(set[1], ==, TFS_SAMPLES);
+    board_quit(&b);
+}
+
+/*
+ * DSPs 2 and 3 have no sample clock. One waits for TFS to drop and then to
+ * rise, with no counter, so the core parks it; only the slot timer wakes it.
+ */
+#define TFS_WAIT_WORD   0x7f1d03
+
+static void image_tfs_wait(Image *i)
+{
+    put(i, MOVEP_I(X_CRA));
+    put(i, 0x0100);
+    put(i, MOVEP_I(X_CRB));
+    put(i, 0x0800);
+    put(i, JSET(2, X_SSISR));
+    put(i, i->pc - 1);
+    put(i, JCLR(2, X_SSISR));
+    put(i, i->pc - 1);
+    put(i, MOVEP_I(X_HTX));
+    put(i, TFS_WAIT_WORD);
+    put(i, JMP(i->pc));
+}
+
+static void test_dsp_ssi_tfs_wait(void)
+{
+    Board b = board_start("", false);
+    Image img = { 0 };
+
+    board_enable(&b);
+    reset_dsps(&b);
+    image_tfs_wait(&img);
+    dsp_load(&b, 2, &img);
+    dsp_load(&b, 3, &img);
+    for (unsigned int n = 2; n < 4; n++) {
+        g_assert_true(wait_isr(&b, n, ISR_RXDF, ISR_RXDF));
+        g_assert_cmphex(get_word(&b, n), ==, TFS_WAIT_WORD);
+    }
     board_quit(&b);
 }
 
@@ -1923,6 +2014,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-sonic-usp/dsp/tx-interrupt", test_dsp_tx_interrupt);
     qtest_add_func("/sgi-sonic-usp/dsp/ssi-status", test_dsp_ssi_status);
     qtest_add_func("/sgi-sonic-usp/dsp/ssi-interrupt", test_dsp_ssi_interrupt);
+    qtest_add_func("/sgi-sonic-usp/dsp/ssi-tfs", test_dsp_ssi_tfs);
+    qtest_add_func("/sgi-sonic-usp/dsp/ssi-tfs-wait", test_dsp_ssi_tfs_wait);
     qtest_add_func("/sgi-sonic-usp/dsp/ssi-box", test_dsp_ssi_box);
     qtest_add_func("/sgi-sonic-usp/dsp/reset-instruction",
                    test_dsp_reset_instruction);

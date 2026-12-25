@@ -36,6 +36,9 @@ Sources
   interface and bootstrap of the DSP56001, cited as a reference in case
   the board's processors are that part. Page numbers are printed pages.
   What a board's firmware and wiring do with that interface is not in it.
+- The *DSP56002 User's Manual*, :src:`motorola-dsp56002-users-manual-1993`,
+  for the serial port's frame sync flag and the on-chip timer, in case
+  the board's processors are that part. Page numbers are printed pages.
 - The *NCR 53C90A, 53C90B Advanced SCSI Controller* data sheet,
   :src:`ncr-53c90a-53c90b-datasheet-1991`, for the register set the
   board's SCSI controller resembles. Page numbers are printed pages.
@@ -484,7 +487,7 @@ and the DSP cannot change
        benchmark tables (B-1 and B-2) cover
        (:src:`motorola-dsp56000-dsp56001-users-manual-1990
        printed pp. 8-2 and 8-3`).
-       The evidence is weak, and no DSP56002 manual is held.
+       The evidence is weak.
      - *inferred*
      - The monitor image's words at ``P:0x4e`` to ``P:0x52``, in the
        resource fork at :src:`sonic-usp-library-9.2.5 0x530248`.
@@ -2085,14 +2088,14 @@ serial-port chapter).
        CRA, CRB, the status register, the transmit register and the
        receive register, with the control registers read back as written.
        TDE is set by a reset. A write to the transmit register clears TDE,
-       and sets it again 10 microseconds of virtual time later, the period
-       of one word on the port, which is an arbitrary choice. TE and RE
+       and sets it again one time slot later, 64 DSP cycles (1.92
+       microseconds), which is an arbitrary choice. TE and RE
        gate neither the flags nor the interrupts, which follow TDE and RDF
        alone, as the manual gives. A write with TE clear also clears TDE and sets it
        again; the manual leaves TDE clear then, so that is the model's own
-       choice. TFS reads as TDE and RFS as RDF, where the manual's flags
-       mark the frame syncs, which are not modelled. The receive register
-       takes a word from a device on the port, when RE is set at the time;
+       choice. RFS reads as RDF, where the manual's flag marks the frame sync,
+       which is not modelled; TFS is described in the next row. The
+       receive register takes a word from a device on the port, when RE is set at the time;
        a word that arrives while RDF is set is dropped and sets ROE. A
        read of the receive register clears ROE, where the manual also
        wants the status register read first, and ROE does not select the
@@ -2106,10 +2109,39 @@ serial-port chapter).
        the port's clocks are not modelled and the serial communication
        interface's registers keep what is written. Limitation: a program
        that measures the port's timing sees one fixed word period, and one
-       that reads TFS or RFS for the frame syncs sees the data flags
+       that reads RFS for the receive frame sync sees the data flag
        instead.
      - *approximation*
      - The rows above and the user's manual
+   * - TFS is set in the first time slot of a frame and clear in the others
+       (:src:`motorola-dsp56002-users-manual-1993 printed p. 6-94`), in
+       network mode (CRB bit 11) with the frame rate divider (CRA bits
+       12:8, DC) giving DC + 1 slots
+       (:src:`motorola-dsp56002-users-manual-1993 printed pp. 6-87 and 6-92`);
+       it does not depend on TDE or TE. In normal mode the manual has it
+       read 1 while data is transmitted and clear after reset; the model
+       reads 1 always, right after reset too. A DC of 0 is the manual's
+       on-demand case, which the model treats as one slot. The model
+       counts slots of 64 DSP cycles on the DSP's own time, so TFS is set
+       while the slot number is a multiple of DC + 1, and a read in network
+       mode wakes the DSP at the next slot if it has gone idle on a flag
+       loop. Limitation: the slot length is the model's choice, 64 cycles,
+       not a rate derived from the clock registers, and slots keep counting
+       whether or not TE or RE is set.
+     - *approximation*
+     - The manual pages cited
+   * - DSP 2's final program writes a zero word to the transmit register,
+       then polls SSISR bit 2 up to 600 times; the library returns -15715
+       when the polls run out. The model shows TFS in network mode with
+       CRA ``0x6900``, ten slots a frame, once in ten slots, which a
+       600-poll loop covers many times over. That the polled flag is why
+       the library failed is *inferred* from the routine's shape and
+       not traced.
+     - *software expectation* for the routine, *inferred* for the cause
+     - :src:`sonic-usp-ssp-library-smoke-4.0.3 0x5ff77060`: its only load
+       of -15715 is at ``0x5ff77598``, in the delay slot of the branch at
+       ``0x5ff77594``, reached from the branch at ``0x5ff77160`` after the
+       read of the DSP word at ``0x5ff7714c``
 
 Shared memory at 0xf800 to 0xffff in the final programs
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
