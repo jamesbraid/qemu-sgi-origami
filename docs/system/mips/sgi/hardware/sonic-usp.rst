@@ -393,10 +393,16 @@ base held in the board record. Every register is a byte at the first address of 
        that goes straight to dynamic RAM and cleared before one that goes
        through static RAM, before padding transfers and before the final
        step of a read. The SCSI data path does not touch bit 3. The names
-       are the use the library makes of the bits; the hardware effect is
-       not known.
+       are the use the library makes of the bits; the hardware effect of
+       bit 1 is not known. That bit 3 is the switch that makes the box
+       link carry commands instead of audio is inferred from shipped-library
+       behaviour.
      - *inferred*
-     - :src:`sonic-usp-library-9.2.5 0x5da8bf0`
+     - :src:`sonic-usp-library-9.2.5 0x5da8bf0`; for bit 3, the routine at
+       :src:`sonic-usp-ssp-library-smoke-4.0.3 0x5ff76c30` sets it at
+       ``0x5ff76c58`` to ``0x5ff76c68`` and clears it at ``0x5ff76c98`` to
+       ``0x5ff76ca8``, though the store to ``0x80054`` is in an indirect
+       callee not identified
    * - ``+0x7c``
      - Reset control. Board initialisation writes 7, waits two ticks and
        writes 0. The DSP reset path writes 1 then 0, and the hung-bus
@@ -2219,12 +2225,13 @@ and DSP programs, not from a board.
      - Source
    * - The port carries 16-bit words: the box address in bits 15:11 (0 is
        every box), the command in bits 10:8 and data in bits 7:0. The
-       scan sends ``0x0000`` to enter command mode, ``0x0700`` to every
-       box, then for each address 1 to 31 the identify command (1) twice
-       and the version command (2) once. A reply to identify holds the
-       box type in bits 8:1, and the type of the second reply is the one
-       kept; 0 means no box. The scan then selects a master, sets the clock
-       source with command 4, sends ``0x0000`` to leave command mode and
+       scan sets miscellaneous control bit 3 (``0x80054``) and sends
+       ``0x0000`` to enter command mode, ``0x0700`` to every box, then for
+       each address 1 to 31 the identify command (1) twice and the version
+       command (2) once. A reply to identify holds the box type in bits
+       8:1, and the type of the second reply is the one kept; 0 means no
+       box. The scan then selects a master, sets the clock source with
+       command 4, sends ``0x0000`` to leave command mode, clears bit 3 and
        resynchronises, waiting up to 60 ticks for DSP 2's run flag (bit 5)
        or failing with -999.
      - *software expectation*
@@ -2244,16 +2251,32 @@ and DSP programs, not from a board.
        whether the converter's constructor checks it, are *unknown*.
      - *inferred*
      - :src:`sonic-usp-ssp-library-smoke-4.0.3 0x5ff63c30`
-   * - The model has one box, type 144, at address 1. It is in command mode
-       after a ``0x0000`` word and out of it after the next. In command
-       mode identify returns the type shifted left once (``0x0120``) for
-       address 1 and 0 for every other address, version returns 0, and
-       commands 4 to 7 are taken silently; another command is logged as
-       unimplemented and not answered. A reply is a word received 10
-       microseconds after the word that asked for it, in bits 23:8. Only
-       DSP 2's port has a box. Limitation: the type, the address and the
-       version are choices, not facts about the board, and a different
-       converter or more boxes would answer differently.
+   * - After the scan the library sends command 3 to a box as 130 words:
+       129 command-6 words that carry serial bits, then the box address in
+       bits 15:11 with ``0x300``, ``0x0b00`` for box 1. A box whose version
+       is below 3 takes each word singly and sends nothing back, and the
+       library repeats the whole set with bits 1:0 set in words 3, 35, 67
+       and 99, waiting 2 ticks after each pass. That this loads the box's
+       digital-audio transceivers is inferred from shipped-library
+       behaviour.
+     - *software expectation* for the words, *inferred* for their purpose
+     - The library's box setup,
+       :src:`sonic-usp-ssp-library-smoke-4.0.3 0x5ff64a80`: the count of
+       130 words is loaded at ``0x5ff64dbc``, before the send at
+       ``0x5ff64dc0``, and word 129 is stored at ``0x5ff64c28`` to
+       ``0x5ff64c30``
+   * - The model has one box, type 144, at address 1. It answers only while
+       miscellaneous control bit 3 is set; a zero word does not change
+       that, since DSP 2 sends zero words of its own and the port carries
+       audio. In command mode identify returns the type shifted left once
+       (``0x0120``) for address 1 and 0 for every other address, version
+       returns 0, and every other command, 3 to 7 included, is taken
+       silently. A reply is a word received one slot after the word that
+       asked for it, in bits 23:8. Only DSP 2's port has a box.
+       Limitation: the type, the address and the version are choices, not
+       facts about the board, a different converter or more boxes would
+       answer differently, and command 3's words are dropped, not
+       decoded.
      - *approximation*
      - The rows above.
 
@@ -2501,9 +2524,9 @@ not modelled, so the board cannot yet move bulk data to a disk. Every choice the
      - A board capture.
    * - The control block registers at ``+0x00``, ``+0x04``, ``+0x48``,
        ``+0x4c``, ``+0x54`` and ``+0x7c`` hold the byte last written and
-       read it back. Nothing acts on a bit: the interrupt enable, clock
-       source bits have no effect, and the interrupt enable only gates the
-       line above. Reset control bit 0 holds the four DSPs in reset while
+       read it back. Only two bits of ``+0x54`` act: the interrupt enable
+       gates the line above, and bit 3 puts the box link in command mode;
+       clock source bits have no effect. Reset control bit 0 holds the four DSPs in reset while
        it is set and releases them into their bootstrap when it clears
        (:ref:`below <sgi-sonic-usp-model-dsp>`). A write with bit 1, which
        the page cannot explain, is logged as unimplemented, and bit 2 going
