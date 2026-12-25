@@ -3959,9 +3959,9 @@ static size_t second_node_section(const GByteArray *stream)
 
 /*
  * A start delay that runs out mid-stream must not reset loaded processors.
- * A destination slower than the delay skips: the race was never reached.
+ * Returns false if it ran out before the processor loaded: no race was run.
  */
-static void test_load_ignores_a_start_delay_mid_stream(void)
+static bool load_across_a_start_delay(unsigned int delay_ms)
 {
     g_autoptr(GError) error = NULL;
     g_autofree char *dir = g_dir_make_tmp("sn1-owed-stream-XXXXXX", &error);
@@ -3971,7 +3971,7 @@ static void test_load_ignores_a_start_delay_mid_stream(void)
     g_autofree char *prom = NULL;
     g_autofree char *quoted = NULL;
     g_autofree char *delayed = g_strdup_printf("%s -global "
-        "sgi-sn1-node.x-test-start-delay-ms=1500", MACHINE_ARGS);
+        "sgi-sn1-node.x-test-start-delay-ms=%u", MACHINE_ARGS, delay_ms);
     QTestState *from, *to;
     GByteArray *stream;
     SgiWait w;
@@ -3981,10 +3981,6 @@ static void test_load_ignores_a_start_delay_mid_stream(void)
     bool raced;
     int fd;
 
-    if (!qtest_has_accel("tcg")) {
-        g_test_skip("TCG is unavailable");
-        return;
-    }
     g_assert_no_error(error);
     from = counter_start(&prom, MACHINE_ARGS, PROM_SIZE);
     quoted = g_shell_quote(prom);
@@ -4011,9 +4007,9 @@ static void test_load_ignores_a_start_delay_mid_stream(void)
         g_assert_true(sgi_wait_continue(&w, 10000));
     }
     /* Past the delay already: the timer ran before the load, no race. */
-    raced = g_get_monotonic_time() < armed + 1500 * 1000;
+    raced = g_get_monotonic_time() < armed + delay_ms * 1000LL;
     /* Let the delay run out with the stream still half sent. */
-    while (g_get_monotonic_time() < armed + 1650 * 1000) {
+    while (g_get_monotonic_time() < armed + (delay_ms + 150) * 1000LL) {
         g_usleep(10000);
     }
     stream_send(fd, stream->data + split, stream->len - split);
@@ -4030,8 +4026,21 @@ static void test_load_ignores_a_start_delay_mid_stream(void)
     g_unlink(capture);
     g_rmdir(dir);
     g_assert_cmpint(unlink(prom), ==, 0);
-    if (!raced) {
-        g_test_skip("the start delay ran out before the processor loaded");
+    return raced;
+}
+
+static void test_load_ignores_a_start_delay_mid_stream(void)
+{
+    unsigned int delay_ms = 1500;
+
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+    /* A loaded host can be slower than the delay: try longer ones. */
+    while (!load_across_a_start_delay(delay_ms)) {
+        delay_ms *= 3;
+        g_assert_cmpuint(delay_ms, <, 60000);
     }
 }
 
