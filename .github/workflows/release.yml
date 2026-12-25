@@ -96,11 +96,15 @@ jobs:
             # The O2 needs the Rust devices; a build without them lacks it.
             grep -qw o2 /tmp/machines
             /sgi/bin/qemu-system-mips64 -L help
+            /sgi/bin/qemu-system-mips64el --version
             /sgi/bin/qemu-system-ia64 --version
             /sgi/bin/qemu-system-ia64 -M help | tee /tmp/ia64-machines
             grep -qw prism /tmp/ia64-machines
             grep -qw altix350 /tmp/ia64-machines
             quit() { printf "%s\n" "{\"execute\":\"qmp_capabilities\"}" "{\"execute\":\"quit\"}"; }
+            head -c 4096 /dev/zero > /tmp/magnum.bin
+            quit | /sgi/bin/qemu-system-mips64el -M magnum -bios /tmp/magnum.bin -S \
+                -display none -monitor none -serial none -qmp stdio
             quit | /sgi/bin/qemu-system-ia64 -M none -S -display none -monitor none \
                 -serial none -qmp stdio
             quit | /sgi/bin/qemu-system-mips64 -M none -S -display none -monitor none \
@@ -205,9 +209,9 @@ jobs:
           }
           # A bad option makes QEMU exit at once, so a process still running
           # after a few seconds has accepted them.
-          function Test-Starts([string]$options) {
-              $p = Start-Process -FilePath "$bin\qemu-system-mips64.exe" -ArgumentList "-M none -S -display none $options" -PassThru -NoNewWindow
-              if ($p.WaitForExit(5000)) { throw "qemu-system-mips64 $options exited with $($p.ExitCode)" }
+          function Test-Starts([string]$options, [string]$program = 'qemu-system-mips64', [string]$machine = 'none') {
+              $p = Start-Process -FilePath "$bin\$program.exe" -ArgumentList "-M $machine -S -display none $options" -PassThru -NoNewWindow
+              if ($p.WaitForExit(5000)) { throw "$program $options exited with $($p.ExitCode)" }
               $p.Kill()
               $p.WaitForExit()
           }
@@ -216,6 +220,8 @@ jobs:
           Test-Starts '-device x-sgi-gpu-test,id=g'
           Test-Starts '-vnc 127.0.0.1:0,password=on'
           Test-Starts '-object tls-creds-anon,id=tc0,endpoint=server -vnc 127.0.0.1:0,tls-creds=tc0'
+          [IO.File]::WriteAllBytes("$env:RUNNER_TEMP\magnum.bin", [byte[]]::new(4096))
+          Test-Starts "-bios $env:RUNNER_TEMP\magnum.bin" qemu-system-mips64el magnum
           & "$bin\qemu-img.exe" create -f luks --object secret,id=s,data=pw -o key-secret=s "$env:RUNNER_TEMP\test.luks" 1M
           if ($LASTEXITCODE) { throw "qemu-img create -f luks: $LASTEXITCODE" }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -304,14 +310,16 @@ jobs:
           }
           # A bad option makes QEMU exit at once, so a process still running
           # after a few seconds has accepted them.
-          function Test-Starts([string]$options) {
-              $p = Start-Process -FilePath "$bin\qemu-system-mips64.exe" -ArgumentList "-M none -S -display none $options" -PassThru -NoNewWindow
-              if ($p.WaitForExit(5000)) { throw "qemu-system-mips64 $options exited with $($p.ExitCode)" }
+          function Test-Starts([string]$options, [string]$program = 'qemu-system-mips64', [string]$machine = 'none') {
+              $p = Start-Process -FilePath "$bin\$program.exe" -ArgumentList "-M $machine -S -display none $options" -PassThru -NoNewWindow
+              if ($p.WaitForExit(5000)) { throw "$program $options exited with $($p.ExitCode)" }
               $p.Kill()
               $p.WaitForExit()
           }
           Test-Starts '-vnc 127.0.0.1:0,password=on'
           Test-Starts '-object tls-creds-anon,id=tc0,endpoint=server -vnc 127.0.0.1:0,tls-creds=tc0'
+          [IO.File]::WriteAllBytes("$env:RUNNER_TEMP\magnum.bin", [byte[]]::new(4096))
+          Test-Starts "-bios $env:RUNNER_TEMP\magnum.bin" qemu-system-mips64el magnum
           & "$bin\qemu-img.exe" create -f luks --object secret,id=s,data=pw -o key-secret=s "$env:RUNNER_TEMP\test.luks" 1M
           if ($LASTEXITCODE) { throw "qemu-img create -f luks: $LASTEXITCODE" }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -384,7 +392,8 @@ jobs:
           tar -xzf build-package/dist/*.tar.gz -C unpacked
           test -f unpacked/licenses/sgi-gpu.THIRD-PARTY-NOTICES.txt
           ls unpacked/licenses/rust.*
-          for p in qemu-system-mips64 qemu-system-ia64 qemu-img qemu-sgi-machine-init; do
+          for p in qemu-system-mips64 qemu-system-mips64el qemu-system-ia64 \
+                   qemu-img qemu-sgi-machine-init; do
             test -f "unpacked/bin/$p"
           done
           find unpacked -type f | while read -r f; do

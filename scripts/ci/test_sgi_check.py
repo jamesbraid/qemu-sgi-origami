@@ -1737,6 +1737,7 @@ class WindowsMode(unittest.TestCase):
         self.assertEqual(calls[1], ['ninja', '-C', build,
                                     *sgi_check.WINDOWS_TARGETS])
         self.assertIn('qemu-img.exe', calls[1])
+        self.assertIn('qemu-system-mips64el.exe', calls[1])
         self.assertIn('qemu-system-ia64.exe', calls[1])
         self.assertIn('subprojects/libchdman-rs-0.289.5/chd-fixture.exe',
                       calls[1])
