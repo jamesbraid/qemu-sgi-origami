@@ -151,6 +151,27 @@ class SerialPackageEnvTests(unittest.TestCase):
         self.assertEqual(captured['path_head'], '/toolchain/bin')
         self.assertEqual(captured['manifest_dir'], '/dir/idle-detect')
 
+    def test_passes_features_to_both_cargo_runs(self):
+        commands = []
+
+        def fake_run(cmd, **kwargs):
+            commands.append(cmd)
+            return mock.Mock(returncode=0, stdout='')
+
+        with mock.patch.object(run_workspace_tests, 'resolve_cargo',
+                               return_value='cargo'), \
+                mock.patch.object(run_workspace_tests.subprocess, 'run',
+                                  side_effect=fake_run):
+            run_workspace_tests.main([
+                '--cargo', 'cargo',
+                '--manifest-path', '/w/Cargo.toml',
+                '--target-dir', '/w/target',
+                '--features', 'sgi-mgras/gr4-jit',
+            ])
+        self.assertEqual(
+            ['--features=sgi-mgras/gr4-jit' in c for c in commands],
+            [True, True])
+
     def test_splits_lib_binary_with_filter_and_skip(self):
         lib_bin = run_workspace_tests.TestBinary(
             'sgi-mgras', 'sgi_mgras', '/exe/mgras', '/dir/mgras', is_lib=True)

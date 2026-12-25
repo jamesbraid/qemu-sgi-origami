@@ -4011,6 +4011,8 @@ if have_sgi_gpu
                 '--manifest-path', meson.project_source_root() / 'subprojects/sgi-engines/Cargo.toml',
                 '--target-dir', meson.current_build_dir() / 'cargo-sgi-test',
                 '--serial-pkg', 'sgi-gpu-core',
+                # iris-mgras's tests need it; iris gets it from a bench crate.
+                '--features', 'sgi-mgras/gr4-jit',
                 '--split-lib', 'sgi-mgras:dev::mgras::wgpu::tests'],
          env: {'SGI_GPU': sgi_gpu_mode,
                'IRIS_TEST_GPU': require_gpu == '1' ? 'require' : ''},
