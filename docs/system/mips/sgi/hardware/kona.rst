@@ -1428,17 +1428,80 @@ expectation*). The captured rack's ``DGOPT`` record is the GVO board,
 chain carries that record with ``display=dg5-2-gvo``. The X server adds a channel for the
 mask's bit, with physical id ``0xc6`` and ``0xc7`` its video output chip's
 pair, puts a combination's slot 11, the GVO's, on it, and numbers it after the
-display channels, 2 on a DG5-2 (*software expectation*). The channel exists
-once the firmware's probe has found both chips. A command that names it before
-the probe, or on a pipe without the board, names nothing and is logged.
+display channels, 2 on a DG5-2 (*software expectation*).
+
+The channel exists from the firmware's own start, before the pipe takes its
+first request: the start-up code runs the option-board probe before it sets
+up the display board unless a start-up mode bit is set (*software
+expectation*,
+:src:`kona-arm1-6.5.30 address 0x0c0041a4`). A channel is made if the
+identity word names the board or if the chip answers the probe. A chip that
+does not answer on a pipe with the board costs only the chip's own set-up,
+not the channel (*software expectation*,
+:src:`kona-arm1-6.5.30 address 0x0c0090a8-0x0c0091e8`,
+:src:`kona-arm1-6.5.30 address 0x0c009210-0x0c00921c`). A request may
+therefore name 0xc6 or 0xc7 at any time on a pipe with the board. No host
+request has to come first. The firmware's probe table holds 0xc6, 0xc7 and 0xe6 in that
+order and gives 0xe6 a channel of its own (*software expectation*,
+:src:`kona-arm1-6.5.30 address 0x040415b0`). On a pipe without the board the
+three ids have no channel unless a chip answers the probe.
+
+The model makes the GVO's channel only once request 17 or 83 has probed the
+board and found both chips, an *approximation*: a command that names it
+before then, or on a pipe without the board, names nothing and is logged.
 Without the board slot 11 lands on channel 0 and replaces the desktop format
 there (*inferred* from the loader).
 
-Probe. Requests 17 and 83 find a chip when ``id + 0x3e8`` written to its
-register 0x31 reads back: bus 0xc831 and 0xc931 for ids 0xc6 and 0xc7, with
-0xe8xx writing both chips (*software expectation*). Request 83 first writes
-1 then 0 to 0xc000, the soft reset; the model keeps no more of that than the
-value, and what a reset does to the other registers is *unknown*.
+Probe. The probe runs at the firmware's start and again on requests 17 and 83
+(*software expectation*, :src:`kona-arm1-6.5.30 address 0x0c0041a4`,
+:src:`kona-arm1-6.5.30 address 0x0c008cb0`,
+:src:`kona-arm1-6.5.30 address 0x0c009724`). It also runs when the stored
+display combination has a good header but fails to load; a missing or bad
+header skips it (*software expectation*,
+:src:`kona-arm1-6.5.30 address 0x0c0046c8-0x0c0046d4`,
+:src:`kona-arm1-6.5.30 address 0x0c004724`). Request 17 is the routine the
+start-up code calls, and it makes the channels again. Request 83 makes no
+channel: it looks for the chips and sets up those that answer. On a pipe with
+the board it first writes 1 and then 0 to 0xc000 (*software expectation*,
+:src:`kona-arm1-6.5.30 address 0x0c00969c`,
+:src:`kona-arm1-6.5.30 address 0x0c0096f4`). It ends by loading the stored
+combination again for the three GVO ids alone, and runs request 17's routine
+if that fails (*software expectation*,
+:src:`kona-arm1-6.5.30 address 0x0c0097cc`,
+:src:`kona-arm1-6.5.30 address 0x0c00459c-0x0c0045d4`). That 0xc000 is a soft
+reset is *inferred*; what it does to the other registers is *unknown*.
+
+For each id the probe writes ``id + 0x3e8`` to the chip's register 0x31,
+writes 0 to register 0x32, and reads 0x31 back. The chip is present if the
+whole word is unchanged (*software expectation*,
+:src:`kona-arm1-6.5.30 address 0x0c010fbc`,
+:src:`kona-arm1-6.5.30 address 0x0c011004`,
+:src:`kona-arm1-6.5.30 address 0x0c011028`). So:
+
+- probing 0xc6 writes 0x4ae to 0xc831, and probing 0xc7 writes 0x4af to
+  0xc931 (*software expectation*,
+  :src:`kona-arm1-6.5.30 address 0x0c010fbc`,
+  :src:`kona-arm1-6.5.30 address 0x0c011004`,
+  :src:`kona-arm1-6.5.30 address 0x0c011028`);
+- probing 0xe6 writes 0x4ce to 0xe831 (*software expectation*,
+  :src:`kona-arm1-6.5.30 address 0x0c010fbc`,
+  :src:`kona-arm1-6.5.30 address 0x0c011004`,
+  :src:`kona-arm1-6.5.30 address 0x0c011028`). If a write there reaches both
+  chips, and 0xe6 is probed after the other two, both registers hold 0x4ce
+  when the probe ends (*inferred*);
+- what a read of 0xe831 returns, and so whether the hardware passes the probe
+  for 0xe6, is *unknown*.
+
+The probe's value does not have to last: loading a channel's genlock
+parameters writes register 0x31 again (*software expectation*,
+:src:`kona-arm1-6.5.30 address 0x0c005198`). Nothing found reads the probe's
+value later; the search was for the register's address constant, so code
+that computes the address another way would not show.
+
+The model probes on requests 17 and 83 alone, writes and reads back only
+register 0x31 of 0xc6 and 0xc7, pulses 0xc000 on request 83 only when both
+answered, and does not load the stored combination again. Each is an
+*approximation*.
 
 Logic download. Request 82 writes 1 to 0x8900 for a count of -1, and
 otherwise up to 16 bytes, packed four to a word, each to 0x8a02 and polled
@@ -1453,13 +1516,81 @@ it implements are *unknown*; the device counts the bytes and their sum
 (``logic-bytes`` and ``logic-sum``). A count past 16 is refused with
 status 0.
 
-Data format. Request 88 writes 0x8400 (bits 12-11 = 1), 0xc006 = 0x484 (the
-firmware's default after a GVO format: frame-buffer mode, external crystal,
-true 10-bit output) and 0xc214 to 0xc216 (*software expectation*). It does
-not write the converter matrix, 0xc200 to 0xc213, or the genlock chip's
-47-bit image at 0xc400: their values are *unknown*, and the model does not
-invent them. A diagnostic request may write them, and the device stores and
-logs the write (``LOG_UNIMP``).
+Data format. Request 88 takes a channel id, a format number and a flag. For
+0xc6, 0xc7 and 0xe6 it makes these writes, in this order (*software
+expectation*, at the address given):
+
+.. list-table::
+   :header-rows: 1
+
+   * - Bus address
+     - Value
+     - Address in the image
+   * - 0xc006
+     - read, then written with bits 2 and 10 set, bits 0, 1, 3, 5, 8 and 9
+       clear, bit 7 = b and bit 4 = not b (below); other bits kept
+     - :src:`kona-arm1-6.5.30 address 0x0c00c490`
+   * - 0x8400
+     - bits 12-11 = 1; other bits from the firmware's own copy
+     - :src:`kona-arm1-6.5.30 address 0x0c00c4f0`
+   * - 0xc400, 0xc401
+     - the genlock chip's image, one bit at a time: bits 46 to 1 to 0xc400,
+       then bit 0, which is 1, to 0xc401
+     - :src:`kona-arm1-6.5.30 address 0x0c00c1f4`,
+       :src:`kona-arm1-6.5.30 address 0x0c00c254`
+   * - 0xc104
+     - read, then written with bits 4-0 = 2 if b is 1 and 0 if not, bit 6
+       set if the flag is 0 and clear otherwise, bits 5 and 7 clear; other
+       bits kept
+     - :src:`kona-arm1-6.5.30 address 0x0c00c628`
+   * - 0xc214
+     - 0x31 for formats 2 and 3, otherwise 0x10
+     - :src:`kona-arm1-6.5.30 address 0x0c00c6b4`
+   * - 0xc215
+     - 0xa7 for format 3, otherwise 0xa3
+     - :src:`kona-arm1-6.5.30 address 0x0c00c718`
+   * - 0xc216
+     - 0
+     - :src:`kona-arm1-6.5.30 address 0x0c00c768`
+   * - 0xc200 to 0xc213
+     - the converter matrix: ten coefficients of 13 bits, each in two
+       registers
+     - :src:`kona-arm1-6.5.30 address 0x0c00c9ac`,
+       :src:`kona-arm1-6.5.30 address 0x0c00ca04`
+
+The value b is a flag in the channel's record. The probe sets it for the three
+ids (*software expectation*, :src:`kona-arm1-6.5.30 address 0x0c00920c`), and
+each format load, request 22, sets it again: for 0xc6 and 0xc7 it is 1 when
+word 275 of the request is not 0, and for 0xe6 it is always 0 (*software
+expectation*, :src:`kona-arm1-6.5.30 address 0x0c00b074-0x0c00b098`,
+:src:`kona-arm1-6.5.30 address 0x0c00b0c4-0x0c00b0d8`,
+:src:`kona-arm1-6.5.30 address 0x0c00b384-0x0c00b38c`). The X server sets that
+word for a GVO channel only when the channel copies another one (*software
+expectation*, :src:`kona efbb0c01aba0 devices/dg/gvo-option.md`). When its
+bit 6 and the bits above 10 were 0 before, 0xc006 is therefore 0x484 for a
+channel that copies another and 0x414 for one that is its own source. What the
+register holds after power-on or the soft reset is *unknown*.
+
+In the matrix, an even register takes a coefficient's bits 4-0 in its bits
+7-3, and the odd register after it takes bits 12-5 (*software expectation*,
+:src:`kona-arm1-6.5.30 address 0x0c00c9ac`,
+:src:`kona-arm1-6.5.30 address 0x0c00ca04`). Formats 0, 1 and 2 use the
+coefficients at :src:`kona-arm1-6.5.30 address 0x0c00d1b0`, the others those
+at :src:`kona-arm1-6.5.30 address 0x0c00d1d8`. This page does not give the
+coefficients.
+
+The firmware leaves some bits of the genlock image unset before it sends it,
+so its exact value is not fixed (*software expectation*,
+:src:`kona-arm1-6.5.30 address 0x0c00c510`).
+
+The model answers request 88 for 0xc6 alone, once its probe has found the
+chips. It writes 0x800 to 0x8400, 0x484 to 0xc006 whatever the register held,
+and 0xc214 to 0xc216, treating a format above 9 as 3. It writes neither
+0xc104, the converter matrix nor the genlock image. Each is an
+*approximation*: it does not follow b, so a channel that is its own source
+gets 0x484 where the firmware writes 0x414. A diagnostic request may write
+the matrix and the image, and the device stores and logs the write
+(``LOG_UNIMP``).
 
 .. list-table::
    :header-rows: 1
@@ -1545,8 +1676,11 @@ pixels, which carry ten of the gamma RAM's twelve bits for the GVO head. The
 matrix is
 BT.601 scaled to 10 bits with chroma the mean of each pixel pair, an
 *approximation*: the firmware loads a studio-range
-RGB-to-colour-difference matrix into the board's converter, but its values
-and the board's output filtering are *unknown*. Bits 10-9 of 0xc006, which
+RGB-to-colour-difference matrix into the board's converter for formats 0 to 2
+and a diagonal scaling matrix for the others (*software expectation*), but
+this page does not give their values, and the board's output filtering is
+*unknown*.
+Bits 10-9 of 0xc006, which
 select how the output's low two bits are formed, are not applied. An
 interlaced format's frame is marked top-field-first, an *approximation*:
 the picture is progressive, so both fields carry the same lines and the
