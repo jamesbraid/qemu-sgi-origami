@@ -875,6 +875,9 @@ static uint32_t dsp_read(void *opaque, DSP56300Space sp, uint32_t addr)
     if (word) {
         return *word;
     }
+    if (sp == DSP56300_SPACE_X && (addr == 0x0100 || addr == 0xc800)) {
+        return 0;       /* look-ahead reads of the diagnostic program */
+    }
     log_unimp(d, sp, addr, false);
     return 0;
 }
