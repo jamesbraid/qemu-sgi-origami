@@ -42,6 +42,11 @@ sgi_kona_note(const char *text) "%s"
 # One event per run of guest bytes the engine read, at the plain node address.
 sgi_mgras_dma_chunk(uint64_t sequence, uint64_t addr, unsigned len, const char *hex) "seq %" PRIu64 " addr 0x%" PRIx64 " len %u hex %s"
 
+# sgi-xt-digvid.c
+sgi_xt_digvid_field(unsigned pipe, int64_t late_ns, int64_t since_last_ns, unsigned armed, unsigned queued, uint32_t field, uint32_t flags, int64_t host_ns) "pipe %u late %" PRId64 " ns, %" PRId64 " ns after the last tick, armed 0x%x queued %u field %u flags 0x%x host %" PRId64 " ns"
+sgi_xt_digvid_ring_write(unsigned pipe, unsigned index, uint32_t ust, uint32_t flags) "pipe %u entry %u word0 0x%x flags 0x%x"
+sgi_xt_digvid_ring_held(unsigned pipe, unsigned index) "pipe %u entry %u still has VALID set"
+
 # sgi-odyssey.c
 sgi_odyssey_mmio(uint64_t sequence, uint64_t offset, unsigned size, uint64_t value, bool write, uint64_t vtime) "seq %" PRIu64 " offset 0x%" PRIx64 " size %u value 0x%" PRIx64 " write=%d vtime %" PRIu64
 sgi_odyssey_board_reset(const char *source, uint64_t value) "%s reset, value 0x%" PRIx64
