@@ -63,7 +63,8 @@ typedef struct SonicUspDsp {
     /* The serial port: control registers, data, and its two status flags. */
     uint32_t cra, crb, ssi_tx, ssi_rx, sci_scr, sci_sccr;
     bool tde, rdf, roe, box_cmd;
-    QEMUTimer *ssi_timer;
+    QEMUTimer *ssi_timer, *slot_timer;
+    uint64_t run_cycles0;       /* core.cycles when the current run began */
 
     DSP56300State core;
     uint32_t pram[USP_PRAM_WORDS];

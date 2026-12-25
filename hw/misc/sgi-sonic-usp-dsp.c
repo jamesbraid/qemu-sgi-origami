@@ -95,6 +95,7 @@
 #define PCD_IRQ         (1u << 2)
 #define IPR_HPL_SHIFT   10
 #define IPR_SSL_SHIFT   12
+#define CRB_MOD         0x0800          /* network mode */
 #define CRB_RE          0x2000
 #define CRB_TIE         0x4000
 #define CRB_RIE         0x8000
@@ -103,8 +104,9 @@
 #define SSISR_RFS       0x08
 #define SSISR_TDE       0x40
 #define SSISR_RDF       0x80
-/* Approximation: one word takes this long to go out on the serial port. */
-#define SSI_WORD_NS     10000
+/* Approximation: a time slot on the port, and so a word, is 64 cycles. */
+#define SSI_SLOT_CYCLES 64
+#define SSI_WORD_NS     (SSI_SLOT_CYCLES * DSP_CYCLE_NS)
 /* Approximation: one audio box answers on DSP 2's port, an 8-channel ADA8. */
 #define BOX_DSP         2
 #define BOX_ADDR        1
@@ -195,6 +197,7 @@ static void dsp_run(SonicUspDsp *d)
     if (!d->running || d->core.idle) {
         return;
     }
+    d->run_cycles0 = d->core.cycles;
     used = dsp56300_run(&d->core, cycles);
     if (d->core.idle) {
         d->last_ns = now;
@@ -240,9 +243,28 @@ static bool hc_vec_clashes(const SonicUspDsp *d)
     return vec == VEC_HOST_RX || vec == VEC_HOST_TX;
 }
 
-static uint8_t ssi_sr(const SonicUspDsp *d)
+/*
+ * TFS is set in a frame's first slot, and in every slot in normal mode. A
+ * read arms the next slot, which wakes a DSP parked on a flag loop.
+ */
+static bool ssi_tfs(SonicUspDsp *d)
 {
-    return (d->tde ? SSISR_TDE | SSISR_TFS : 0) |
+    unsigned int slots = ((d->cra >> 8) & 0x1f) + 1;
+    int64_t slot_ns = SSI_SLOT_CYCLES * DSP_CYCLE_NS;
+    int64_t at = d->last_ns + (int64_t)(d->core.cycles - d->run_cycles0) *
+                 DSP_CYCLE_NS;
+    int64_t slot = at / slot_ns;
+
+    if (!(d->crb & CRB_MOD) || slots == 1) {
+        return true;
+    }
+    timer_mod(d->slot_timer, now_ns() + (slot + 1) * slot_ns - at);
+    return slot % slots == 0;
+}
+
+static uint8_t ssi_sr(SonicUspDsp *d)
+{
+    return (d->tde ? SSISR_TDE : 0) | (ssi_tfs(d) ? SSISR_TFS : 0) |
            (d->rdf ? SSISR_RDF | SSISR_RFS : 0) | (d->roe ? SSISR_ROE : 0);
 }
 
@@ -309,6 +331,11 @@ static void ssi_receive(SonicUspDsp *d, uint32_t word)
     d->rdf = true;
 }
 
+static void ssi_slot(void *opaque)
+{
+    dsp_kick(opaque);
+}
+
 static void ssi_word_sent(void *opaque)
 {
     SonicUspDsp *d = opaque;
@@ -351,6 +378,7 @@ static void ssi_reset(SonicUspDsp *d)
     d->tde = true;              /* a reset sets TDE */
     d->rdf = d->roe = d->box_cmd = false;
     timer_del(d->ssi_timer);
+    timer_del(d->slot_timer);
 }
 
 /* Raise or lower the DSP interrupts the host interface requests. */
@@ -837,6 +865,7 @@ void sonic_usp_dsp_init(SonicUspDsp *d, unsigned int index,
     d->pin_opaque = opaque;
     d->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, dsp_timer, d);
     d->ssi_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, ssi_word_sent, d);
+    d->slot_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, ssi_slot, d);
     dsp56300_init(&d->core, &dsp_ops, d);
     /* The DSP56001's address registers are 16 bits; the programs rely on it. */
     dsp56300_set_address_mask(&d->core, 0xffff);
@@ -850,6 +879,7 @@ void sonic_usp_dsp_finalize(SonicUspDsp *d)
 {
     timer_free(d->timer);
     timer_free(d->ssi_timer);
+    timer_free(d->slot_timer);
 }
 
 static int dsp_post_load(void *opaque, int version_id)
