@@ -94,6 +94,9 @@ slow_qtests = {
   # host), and overran the default in full runs; three times the loaded
   # figure, rounded up.
   'sgi-heart-test': 180,
+  # 36 cases, each starting an emulator: 7 to 12 CPU-seconds, 82 to 145 s at
+  # load average 440, and killed at the default in 8 of 20 CI full runs.
+  'sgi-hal1-test': 300,
   # 16 of its 20 cases took 60 s beside other suites at load near 400.
   'sgi-idle-detect-test': 240,
   # 24 to 87 s at load average 160 to 390 (about 7 s in CI), 2026-12-12; three
