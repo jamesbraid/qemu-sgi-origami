@@ -148,6 +148,11 @@ typedef struct SGIIOCSerialDMAParams {
      * unpaced: whether its driver needs this is not known.
      */
     bool pace_rx;
+    /*
+     * Send one character per character time, as a transmitter shifts them
+     * out. IOC4 stays unpaced: nothing shows its driver needs this.
+     */
+    bool pace_tx;
 } SGIIOCSerialDMAParams;
 
 /* How the engine reaches the chip around it. */
