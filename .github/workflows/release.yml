@@ -399,36 +399,7 @@ jobs:
           done
       - name: run the archive
         if: ${{ !matrix.target }}
-        run: |
-          set -e
-          mkdir unpacked
-          tar -xzf build-package/dist/*.tar.gz -C unpacked
-          test -f unpacked/licenses/sgi-gpu.THIRD-PARTY-NOTICES.txt
-          ls unpacked/licenses/rust.*
-          unpacked/bin/qemu-system-mips64 --version
-          unpacked/bin/qemu-img --version
-          unpacked/bin/qemu-system-mips64 -M help | tee machines.txt
-          grep -qw octane2 machines.txt
-          # The O2 needs the Rust devices; a build without them lacks it.
-          grep -qw o2 machines.txt
-          unpacked/bin/qemu-system-mips64 -L help
-          unpacked/bin/qemu-system-ia64 --version
-          unpacked/bin/qemu-system-ia64 -M help | tee ia64-machines.txt
-          grep -qw prism ia64-machines.txt
-          grep -qw altix350 ia64-machines.txt
-          quit() { printf '%s\n' '{"execute":"qmp_capabilities"}' '{"execute":"quit"}'; }
-          quit | unpacked/bin/qemu-system-ia64 -M none -S -display none -monitor none \
-              -serial none -qmp stdio
-          quit | unpacked/bin/qemu-system-mips64 -M none -S -display none -monitor none \
-              -serial none -qmp stdio -vnc 127.0.0.1:0,password=on
-          quit | unpacked/bin/qemu-system-mips64 -M none -S -display none -monitor none \
-              -serial none -qmp stdio -object tls-creds-anon,id=tc0,endpoint=server \
-              -vnc 127.0.0.1:0,tls-creds=tc0
-          quit | unpacked/bin/qemu-system-mips64 -M none -S -display none -monitor none \
-              -serial none -qmp stdio -accel qtest -cpu R10000 \
-              -device sgi-bic-board-interface-fixture,id=bic,identity=0xc000
-          unpacked/bin/qemu-img create -f luks --object secret,id=s,data=pw \
-              -o key-secret=s "$RUNNER_TEMP/test.luks" 1M
+        run: scripts/ci/run-macos-archive.sh build-package/dist/*.tar.gz
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: archive-macos-${{ matrix.arch }}
