@@ -164,7 +164,9 @@ G_NORETURN void ia64_cpu_checkstop(CPUIA64State *env, const char *why)
     CPUState *cs = env_cpu(env);
 
     qemu_log_mask(LOG_UNIMP, "ia64: %s ip=0x%016" PRIx64 " psr=0x%016" PRIx64
-                  "\n", why, env->ip, env->psr);
+                  " cpu=%d lid=0x%016" PRIx64 " b0=0x%016" PRIx64 "\n", why,
+                  env->ip, env->psr, cs->cpu_index,
+                  env->cr[IA64_CR_SAPIC_LID], env->br[IA64_BR_RETURN_LINK]);
     cs->halted = 1;
     env->checkstopped = true;
     /* Helpers run without the BQL; an MMIO fault already holds it. */
