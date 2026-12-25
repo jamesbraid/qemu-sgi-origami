@@ -670,7 +670,10 @@ mode from the top left (*approximation*). When the console updates, the
 shell asks the engine for the rows it drew into, composes them on a pool
 thread that holds neither the big lock nor the engine's call guard, and
 marks the lines that changed; a size change, a reset or a load shows the
-whole picture. A register access or an interrupt never waits for a compose,
+whole picture. A :doc:`shared-memory display <../display-shm>` asks for an
+update only when lines are marked, so each retrace marks the rows drawn into
+since the last compose when the machine has one.
+A register access or an interrupt never waits for a compose,
 nor does the retrace unless a video tap is attached: the tap's frame is an
 update that waits. A reset, a stop, a save and a load wait too. The
 hardware cursor is the VC1's; the engine draws it into the picture and

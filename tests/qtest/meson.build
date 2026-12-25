@@ -1276,7 +1276,7 @@ if host_os == 'darwin'
   mach_viewer = dependency('appleframeworks',
                            modules: ['IOSurface', 'CoreFoundation'])
   foreach t : ['display-shm-test', 'display-shm-machine-test', 'ati-r300-test',
-               'sgi-lg1-test',
+               'sgi-gr2-test', 'sgi-lg1-test',
                'psitech-rad4-test',
                'octane-xt-digvid-video-test',
                'sgi-arsenic-test',
