@@ -2471,6 +2471,41 @@ static void test_handoffs_leave_in_one_rebuild(void)
     g_assert_cmpuint(most, ==, 1);
 }
 
+static pid_t stuck_pid;
+
+static void kill_stuck_qemu(int sig)
+{
+    kill(stuck_pid, SIGKILL);
+}
+
+/* The lost wakeup is a race; this many nodes lose it within a few resets. */
+static void test_single_thread_resets_before_the_start(void)
+{
+    g_autofree char *quoted = g_shell_quote(prom_path);
+    g_autofree char *args = NULL;
+    struct sigaction on_alarm = { .sa_handler = kill_stuck_qemu };
+    QTestState *qts;
+
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+    args = g_strdup_printf("-M origin3800,nodes=16 -smp 64 -m 8192 -bios %s "
+                           "-accel tcg,thread=single -S", quoted);
+    /* A stuck QEMU ignores SIGTERM, so take its pid before waiting for it. */
+    qts = qtest_init_ext(NULL, args, NULL, false);
+    stuck_pid = qtest_pid(qts);
+    g_assert_cmpint(sigaction(SIGALRM, &on_alarm, NULL), ==, 0);
+    alarm(SGI_WAIT_S);
+    qtest_connect(qts);
+    qtest_qmp_handshake(qts, NULL);
+    for (unsigned int i = 0; i < 10; i++) {
+        qtest_system_reset(qts);
+    }
+    alarm(0);
+    qtest_quit(qts);
+}
+
 /* A leave taken for one processor leaves one still in the PROM alone. */
 static void test_leave_spares_a_processor_still_in_the_prom(void)
 {
@@ -6214,6 +6249,8 @@ int main(int argc, char **argv)
                    "prom", test_leave_spares_a_processor_still_in_the_prom);
     qtest_add_func("sn1/cross-node/handoffs-leave-in-one-rebuild",
                    test_handoffs_leave_in_one_rebuild);
+    qtest_add_func("sn1/cross-node/single-thread-resets-before-the-start",
+                   test_single_thread_resets_before_the_start);
     qtest_add_data_func("sn1/cross-node/prom-copy-placement-number",
                        GUINT_TO_POINTER(1), test_prom_copy_live_node);
     qtest_add_data_func("sn1/cross-node/prom-copy-live-number",

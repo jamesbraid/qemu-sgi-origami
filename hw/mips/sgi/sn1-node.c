@@ -1100,6 +1100,18 @@ bool sn1_node_powered(SN1NodeState *node)
     return !node->unpowered;
 }
 
+/*
+ * Before the machine first starts, a single TCG thread can miss work queued
+ * while it runs an exclusive item, unless that item is first_cpu's.
+ */
+static void sn1_node_flush_tbs(CPUState *cs)
+{
+    if (tcg_enabled() && !qemu_tcg_mttcg_enabled() && cs->stopped) {
+        cs = first_cpu;
+    }
+    queue_tb_flush(cs);
+}
+
 void sn1_node_reset_cpus(SN1NodeState *node)
 {
     unsigned int i;
@@ -1124,7 +1136,7 @@ void sn1_node_reset_cpus(SN1NodeState *node)
     }
     /* A reset may have changed the byte order the blocks were made in. */
     if (node->nr_cpus) {
-        queue_tb_flush(CPU(node->cpu[0]));
+        sn1_node_flush_tbs(CPU(node->cpu[0]));
     }
 }
 
@@ -1238,7 +1250,7 @@ static void sn1_node_cpu_power_off(CPUState *cs, run_on_cpu_data data)
     sn1_node_test_stop_delay(node);
     if (!sn1_node_powered(node)) {
         cpu_reset(cs);
-        queue_tb_flush(cs);
+        sn1_node_flush_tbs(cs);
         cs->halted = 1;
         cs->exception_index = EXCP_HLT;
     }
@@ -1350,7 +1362,7 @@ static void sn1_node_cpu_power_on(CPUState *cs, run_on_cpu_data data)
     node->start_owed &= ~bit;
     if (sn1_node_powered(node)) {
         cpu_reset(cs);
-        queue_tb_flush(cs);
+        sn1_node_flush_tbs(cs);
         cpu_reset_interrupt(cs, CPU_INTERRUPT_HALT);
         cs->halted = 0;
     }
@@ -2731,7 +2743,7 @@ static void sn1_node_cpu_restart_stop(CPUState *cs, run_on_cpu_data data)
         return;
     }
     cpu_reset(cs);
-    queue_tb_flush(cs);
+    sn1_node_flush_tbs(cs);
     cs->halted = 1;
     cs->exception_index = EXCP_HLT;
     if (node->stop_pending && !--node->stop_pending) {
