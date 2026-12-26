@@ -30,8 +30,10 @@ Sources
   ``devices/shub/shub2.md`` at ``314cb1ac``, sections 1 and 2, independently
   reviewed). It reads the stock PROM image.
 - SGI's register list for the chip, as its ``sscope`` tool carries it
-  (``shub2_01_mmrs``): names, one-line notes and fields, with no access types
-  and no reset values.
+  (``shub2_01_mmrs`` on :src:`cd-ist-3.24 shub2_01_mmrs`, the file
+  ``stand/sysco/lib/sscope/shub2_01_mmrs.pm`` in the ``sscope`` RPM of the
+  tarball): names, one-line
+  notes and fields, with no access types and no reset values.
 - The SHub 2 model rows page (chips ``devices/shub/shub2-model-rows.md`` at
   ``2ae41273``, review pending), for the rows the first-stage firmware reads
   before its first console message.

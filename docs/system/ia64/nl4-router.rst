@@ -32,9 +32,12 @@ Sources
 -------
 
 - SGI's register list for the chip, as its ``sscope`` tool carries it
-  (``nl4rtr_01_mmrs``): names, one-line notes and fields (*established*); it has
-  no access types and no reset values.
-- ``errdmp`` register dumps of the router of an Altix 350, one of them with the
+  (``nl4rtr_01_mmrs`` on :src:`cd-ist-3.24 nl4rtr_01_mmrs`, the file
+  ``stand/sysco/lib/sscope/nl4rtr_01_mmrs.pm`` in the ``sscope`` RPM of the
+  tarball): names,
+  one-line notes and fields (*established*); it has no access types and no
+  reset values.
+- Unpublished ``errdmp`` register dumps of the router of an Altix 350, one of them with the
   machine at the EFI shell.
 - chips ``devices/router_nl4/README.md`` and ``devices/router_nl4/registers.md``
   at ``11cd46e1``: the register offsets, the block layout and the chip part.
