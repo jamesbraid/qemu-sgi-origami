@@ -975,8 +975,9 @@ static void test_processors_follow(void)
     } cases[] = {
         { "mips64", "origin3400" SGI_MODULE(0, "c-brick", "001c04")
           SGI_MODULE(1, "i-brick", "001i16") ",modules.0.nodes.0=2", 2 },
-        { "mips64", "origin3800,nodes=8", 32 },
-        { "mips64", "origin3400,population=4:2:4:2", 12 },
+        /* The least memory: a builder cannot reserve the default. */
+        { "mips64", "origin3800,nodes=8 -m 4096", 32 },
+        { "mips64", "origin3400,population=4:2:4:2 -m 2048", 12 },
         /* Here the default is the one processor that -smp 1 asks for. */
         { "mips64", "origin200" SGI_MODULE(0, "origin200-module", "1")
           SGI_MODULE(1, "origin200-module", "2"), 4 },
@@ -1085,6 +1086,16 @@ static char *blank_prom(QDict *found, GString *machine, GString *devices)
     return prom;
 }
 
+/* The least memory @c takes: a builder cannot reserve some defaults. */
+static void append_least_memory(GString *options, QDict *c)
+{
+    QList *accepted = qdict_get_qlist(qdict_get_qdict(c, "memory"),
+                                      "accepted-mib");
+
+    g_string_append_printf(options, " -m %" PRId64, qdict_get_int(c, "nodes") *
+        qnum_get_int(qobject_to(QNum, qlist_peek(accepted))));
+}
+
 /*
  * Start @c with a board in each slot, the @nth each slot lists, from the
  * description alone. Return whether any slot lists that many.
@@ -1137,6 +1148,7 @@ static bool start_boards(QDict *c, unsigned int nth)
     answer = sgi_check(none, arguments);
     g_assert_true(qlist_empty(qdict_get_qlist(answer, "problems")));
     prom = blank_prom(found, machine, devices);
+    append_least_memory(devices, c);
     qtest_quit(qtest_initf("-M %s -cpu %s -smp %" PRId64 " -nodefaults -S%s",
                            machine->str, qdict_get_str(c, "cpu"),
                            qdict_get_int(c, "smp"), devices->str));
@@ -1867,6 +1879,7 @@ static void check_start_input(QDict *c)
         g_ptr_array_add(lines, line);
     }
     g_assert_cmpuint(lines->len, >, 0);
+    append_least_memory(devices, c);
     qts = qtest_initf("-M %s -cpu %s -smp %" PRId64 " -nodefaults%s",
                       machine->str, qdict_get_str(c, "cpu"),
                       qdict_get_int(c, "smp"), devices->str);
