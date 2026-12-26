@@ -50,9 +50,9 @@ Altix 350.
 The L1
 ------
 
-The node's ``sgi-l1-sn2`` has one link, brick type ``c`` (the IRU's type
-letter, *established* by the L1 and L2 Controller Software User's Guide,
-007-3938-005), board type ``0x200`` (an IP63 blade, one of the four the PROM
+The node's ``sgi-l1-sn2`` has one link, brick type ``c`` (the letter of the IRU's
+name, *established* by the L1 and L2 Controller Software User's Guide,
+007-3938-005; what the IRU's L1 answers is below), board type ``0x200`` (an IP63 blade, one of the four the PROM
 accepts: *software expectation*), rack 1, bay 1, slot 1 and partition 0. The
 TIO and each router have one of their own. The node's SHub 2 word link is wired
 to that link before the hub is realized, and the SHub 1's 16550 is not built.
@@ -63,6 +63,19 @@ image, would settle them. The node's own rack and bay properties are set to the
 same values and a SHub 2 node does not use them. The L1's answers are the brick
 L1's, an *approximation* for an IRU: no IRU controller image is held. The 4700
 has no hardware L2 and the model has none.
+
+The type letter ``c`` that the model's L1s answer, the routers' included, is
+the contributor's choice, an *approximation*. The PROM-side evidence differs
+(*software expectation*: SAL 1.54 in ``shub2snprom.bin``, chips
+``software/firmware/snprom/numalink-neighbours.md`` at ``37ce2d2b``). The IRU's
+L1 answers for its router blades: request ``0x0003`` gives ``.`` on a 4700 and
+request ``0x0013`` the router's slot and ``D``. Which chassis is which machine
+is inferred there, so those two letters are *inferred* for the machines. The PROM
+keeps ``.`` and ``c`` unchanged and discards the ``0x0013`` letter on the router
+path, so a wrong ``c`` goes unnoticed and only leaves the wrong type byte in the
+module word, ``0x63`` where an IRU gives ``0x2e``. The ``c`` of an IRU is its
+printed name (chips ``platforms/sn2/altix-4700-iru.md``), not its reply. The
+model keeps ``c`` until the answers are corrected.
 
 The backplane
 -------------
