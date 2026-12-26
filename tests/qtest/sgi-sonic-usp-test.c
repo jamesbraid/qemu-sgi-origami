@@ -193,6 +193,8 @@ static void ee_write(Board *b, unsigned int addr, uint8_t val)
 #define S_CMD_FLUSH     0x01
 #define S_CMD_RESET     0x02
 #define S_CMD_BUSRESET  0x03
+#define S_CMD_TI        0x10
+#define S_CMD_DMA       0x80
 #define S_CMD_SELATN    0x42
 #define S_CMD_ENSEL     0x44
 #define S_CMD_DISSEL    0x45
@@ -2687,7 +2689,7 @@ static void test_scsi_interrupt(void)
 static void test_scsi_bus(void)
 {
     Board b = board_start(" -blockdev driver=null-co,node-name=d0,"
-                          "size=1048576 -device scsi-hd,bus=usp.0,"
+                          "size=1048576 -device scsi-hd,bus=scsi.0,"
                           "drive=d0,scsi-id=2", true);
 
     board_enable(&b);
@@ -2704,10 +2706,108 @@ static void test_scsi_bus(void)
                         ==, id == 2 ? S_INTR_BS | S_INTR_FC : S_INTR_DC);
         sw(&b, S_CMD, S_CMD_FLUSH);
     }
-    g_assert_false(logged(&b, "SCSI DMA command"));
-    sw(&b, S_CMD, 0x90);
-    g_assert_true(logged(&b, "write of unmodelled SCSI DMA command"));
     board_quit(&b);
+}
+
+#define S_DISK "-blockdev driver=null-co,node-name=d0,size=1048576 " \
+               "-device scsi-hd,bus=scsi.0,drive=d0,scsi-id=2"
+#define INQUIRY_LEN 36
+
+/* Select the disk, send INQUIRY and start the data-in transfer with DMA. */
+static void scsi_inquiry(Board *b)
+{
+    scsi_init(b);
+    sw(b, S_STAT, 2);
+    sw(b, S_FIFO, 0x80);                /* identify message */
+    sw(b, S_FIFO, 0x12);
+    for (unsigned int i = 0; i < 3; i++) {
+        sw(b, S_FIFO, 0);
+    }
+    sw(b, S_FIFO, INQUIRY_LEN);
+    sw(b, S_FIFO, 0);
+    sw(b, S_CMD, S_CMD_SELATN);
+    qtest_clock_step(b->qts, 1000 * 1000);
+    g_assert_cmphex(sr(b, S_INTR) & (S_INTR_BS | S_INTR_FC),
+                    ==, S_INTR_BS | S_INTR_FC);
+    sw(b, S_TCL, INQUIRY_LEN);
+    sw(b, S_TCM, 0);
+    sw(b, S_CMD, S_CMD_TI | S_CMD_DMA);
+}
+
+/*
+ * The first DSP's X:0xc000 is the controller's data port. One move takes two
+ * bytes into bits 23:8, the first byte in bits 23:16, and the controller
+ * counts both off.
+ */
+static void test_scsi_data_port(void)
+{
+    Board b = board_start(" " S_DISK, true);
+    uint8_t data[INQUIRY_LEN];
+
+    board_enable(&b);
+    reset_dsps(&b);
+    dsp_load_monitor(&b, 0);
+    settle(&b);
+    scsi_inquiry(&b);
+    for (unsigned int i = 0; i < INQUIRY_LEN; i += 2) {
+        uint32_t w = mon_read(&b, 0, false, 0xc000);
+
+        g_assert_cmphex(w & 0xff, ==, 0);
+        data[i] = w >> 16;
+        data[i + 1] = w >> 8;
+    }
+    g_assert_cmphex(data[0] & 0x1f, ==, 0);     /* a disk */
+    g_assert_cmpmem(&data[8], 8, "QEMU    ", 8);
+    g_assert_cmpuint(sr(&b, S_TCL), ==, 0);
+    board_quit(&b);
+}
+
+/* The controller's DMA request is a level interrupt on IRQA of DSP 0. */
+static void image_irqa(Image *i, unsigned ipr)
+{
+    unsigned h = 0x50;
+
+    i->pc = h;
+    put(i, MOVEP_I(X_HTX));
+    put(i, 0xa1a1a1);
+    put(i, RTI);
+    i->pc = 0;
+    put(i, JMP(0x40));
+    i->pc = 0x08;
+    put(i, JSR(h));
+    i->pc = 0x40;
+    put(i, MOVEP_I(X_IPR));
+    put(i, ipr);
+    put(i, ANDI_MR(0xfc));
+    put(i, JMP(i->pc));
+}
+
+static bool scsi_irqa_word(unsigned ipr)
+{
+    Board b = board_start(" " S_DISK, false);
+    Image img = { 0 };
+    bool got;
+
+    board_enable(&b);
+    reset_dsps(&b);
+    image_irqa(&img, ipr);
+    dsp_load(&b, 0, &img);
+    settle(&b);
+    g_assert_cmphex(isr(&b, 0) & ISR_RXDF, ==, 0);
+    scsi_inquiry(&b);
+    settle(&b);
+    got = isr(&b, 0) & ISR_RXDF;
+    if (got) {
+        g_assert_cmphex(get_word(&b, 0), ==, 0xa1a1a1);
+    }
+    board_quit(&b);
+    return got;
+}
+
+static void test_scsi_irqa(void)
+{
+    g_assert_true(scsi_irqa_word(0x01));
+    g_assert_false(scsi_irqa_word(0x00));
 }
 
 int main(int argc, char **argv)
@@ -2770,6 +2870,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-sonic-usp/scsi/self-test", test_scsi_self_test);
     qtest_add_func("/sgi-sonic-usp/scsi/interrupt", test_scsi_interrupt);
     qtest_add_func("/sgi-sonic-usp/scsi/bus", test_scsi_bus);
+    qtest_add_func("/sgi-sonic-usp/scsi/data-port", test_scsi_data_port);
+    qtest_add_func("/sgi-sonic-usp/scsi/irqa", test_scsi_irqa);
     qtest_add_func("/sgi-sonic-usp/reset", test_reset);
     qtest_add_func("/sgi-sonic-usp/migration", test_migration);
     return g_test_run();

@@ -1035,7 +1035,7 @@ Moving data
        library or in the DSP programs programs a bus-master engine. In the
        final programs, only the first DSP's carries the SCSI, static RAM
        and dynamic RAM routines: it reaches the controller's data port at
-       ``X:0xc000`` (a byte per move), a 4096-word static RAM at
+       ``X:0xc000`` (two bytes per move, see below), a 4096-word static RAM at
        ``Y:0xc000`` to ``Y:0xcfff``, and dynamic RAM through a row
        address written to ``Y:0xd000 + row`` and column accesses at
        ``X:0xe000 + column`` and ``Y:0xe000 + column``, 16 words per slice.
@@ -2769,13 +2769,31 @@ not modelled, so the board cannot yet move bulk data to a disk. Every choice the
      - *approximation*
      - The controller's marking and data sheet, and the register values
        after a power-on read.
-   * - A SCSI command with the DMA bit set loads the controller's counter
-       and then waits for a DMA request that no model raises: the model
-       logs it as unimplemented, and the transfer does not complete. The
-       data path through ``X:0xc000`` and the static RAM at ``0xc000`` is
-       not modelled.
+   * - The first DSP's final program moves the controller's data with
+       plain X moves at ``X:0xc000``, no mask or packing, and one move
+       carries two bytes for normal disk data: bits 23:16 hold the first
+       byte and bits 15:8 the second, and the host keeps those two bytes of
+       the word and drops bits 7:0. The controller counts two bytes per
+       move. A slice is 32 words, and the program waits on the level of
+       IRQA between slices. Formats of three or four bytes per move are
+       unknown.
+     - *software expectation*
+     - DSP 0's final program, the resource at
+       :src:`sonic-usp-library-smoke-4.0.3 0x45f60`
+   * - The model gives DSP 0 the controller's pseudo-DMA port at
+       ``X:0xc000``: a read takes two bytes into bits 23:8 and a write sends
+       bits 23:8, as above. The controller's DMA request holds IRQA of DSP 0
+       asserted at the level set by that DSP's priority register, and
+       nothing on the board gates the controller's DMA, so DMA is always
+       enabled. That the request is IRQA is *inferred* from the program
+       waiting on that level. An edge-triggered IRQA is treated as level.
+       The controller's bus is named ``scsi.0`` in QEMU (``bus=scsi.0`` on a
+       disk), and a board after the first gets the next number. Limitation:
+       the model has no path to the dynamic RAM and no static RAM at
+       ``0xc000``, so a transfer whose data goes to or from the board's
+       memory does not complete.
      - *approximation*
-     - The facts on the data path above and a schematic.
+     - The rows above.
 
 .. _sgi-sonic-usp-model-dsp:
 

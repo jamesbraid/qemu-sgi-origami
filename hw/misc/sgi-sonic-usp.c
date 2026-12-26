@@ -22,6 +22,7 @@
 #include "hw/pci/pci_device.h"
 #include "hw/scsi/esp.h"
 #include "migration/vmstate.h"
+#include "qemu/target-info.h"
 #include "qom/object.h"
 
 #define TYPE_SGI_SONIC_USP "sgi-sonic-usp"
@@ -82,7 +83,7 @@ struct SonicUSPState {
     /* The byte of each stored register, by offset / 4. */
     uint8_t csr[CSR_SIZE / 4];
     SonicUspShared shared;
-    ESPState esp;
+    SysBusESPState esp;
     bool scsi_irq;
     MemoryRegion dram;
     uint32_t dram_kwords;
@@ -244,10 +245,48 @@ static void usp_scsi_irq(void *opaque, int n, int level)
     usp_update_irq(s);
 }
 
+/* DMA request: the DSP takes it as IRQA, which is inferred from its program. */
+static void usp_scsi_drq(void *opaque, int n, int level)
+{
+    SonicUSPState *s = opaque;
+
+    s->shared.drq = level;
+    sonic_usp_dsp_irqa(&s->dsp[0]);
+}
+
 static void usp_scsi_reset(SonicUSPState *s)
 {
-    esp_hard_reset(&s->esp);
-    qemu_irq_lower(s->esp.irq);
+    esp_hard_reset(&s->esp.esp);
+    qemu_irq_lower(s->esp.esp.irq);
+    /* Nothing on the board gates the controller's DMA, so it is always on. */
+    qemu_irq_raise(qdev_get_gpio_in(DEVICE(&s->esp), 1));
+}
+
+/*
+ * A 16-bit move at the DSP's data port is two bytes of the pseudo-DMA port,
+ * the first in the high half. The port's registers are in target byte order.
+ */
+static MemOp usp_pdma_op(void)
+{
+    return MO_16 | (target_big_endian() ? MO_BE : MO_LE);
+}
+
+static uint32_t usp_scsi_pdma_read(void *opaque)
+{
+    SonicUSPState *s = opaque;
+    uint64_t val = 0;
+
+    memory_region_dispatch_read(&s->esp.pdma, 0, &val, usp_pdma_op(),
+                                MEMTXATTRS_UNSPECIFIED);
+    return val & 0xffff;
+}
+
+static void usp_scsi_pdma_write(void *opaque, uint32_t val)
+{
+    SonicUSPState *s = opaque;
+
+    memory_region_dispatch_write(&s->esp.pdma, 0, val, usp_pdma_op(),
+                                 MEMTXATTRS_UNSPECIFIED);
 }
 
 /* The test register and the two reserved ones are not described. */
@@ -304,7 +343,7 @@ static uint64_t usp_read(void *opaque, hwaddr addr, unsigned size)
 
     if (addr >= SCSI_BASE && addr < SCSI_BASE + SCSI_SIZE &&
         scsi_reg_known((addr - SCSI_BASE) / 4)) {
-        return (uint32_t)esp_reg_read(&s->esp, (addr - SCSI_BASE) / 4);
+        return (uint32_t)esp_reg_read(&s->esp.esp, (addr - SCSI_BASE) / 4);
     }
     if (addr >= CSR_BASE && addr < CSR_BASE + CSR_SIZE) {
         if (csr_stored(csr)) {
@@ -347,11 +386,7 @@ static void usp_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
         if (val & 0xffffff00) {
             log_unimp("bits 31:8 of a SCSI controller register", addr, true);
         }
-        if (reg == ESP_CMD && (val & CMD_DMA)) {
-            log_unimp("SCSI DMA command, the data path to the DSPs", addr,
-                      true);
-        }
-        esp_reg_write(&s->esp, reg, val & 0xff);
+        esp_reg_write(&s->esp.esp, reg, val & 0xff);
         return;
     }
     if (addr >= CSR_BASE && addr < CSR_BASE + CSR_SIZE) {
@@ -402,16 +437,6 @@ static const MemoryRegionOps usp_window_ops = {
     .impl = { .min_access_size = 4, .max_access_size = 4 },
 };
 
-static const SCSIBusInfo usp_scsi_info = {
-    .tcq = false,
-    .max_target = ESP_MAX_DEVS,
-    .max_lun = 7,
-
-    .transfer_data = esp_transfer_data,
-    .complete = esp_command_complete,
-    .cancel = esp_request_cancelled,
-};
-
 static void usp_realize(PCIDevice *dev, Error **errp)
 {
     SonicUSPState *s = SGI_SONIC_USP(dev);
@@ -444,14 +469,19 @@ static void usp_realize(PCIDevice *dev, Error **errp)
     s->ee_mem[0x1d1] = 3;
     stl_be_p(&s->ee_mem[0x1fc], s->eeprom_serial);
 
-    if (!qdev_realize(DEVICE(&s->esp), NULL, errp)) {
+    if (!sysbus_realize(SYS_BUS_DEVICE(&s->esp), errp)) {
         return;
     }
     /* The page rates the controller's identity unknown, so none is given. */
-    s->esp.chip_id = 0;
-    s->esp.irq = qemu_allocate_irq(usp_scsi_irq, s, 0);
-    scsi_bus_init(&s->esp.bus, sizeof(s->esp.bus), DEVICE(dev),
-                  &usp_scsi_info);
+    s->esp.esp.chip_id = 0;
+    sysbus_connect_irq(SYS_BUS_DEVICE(&s->esp), 0,
+                       qemu_allocate_irq(usp_scsi_irq, s, 0));
+    sysbus_connect_irq(SYS_BUS_DEVICE(&s->esp), 1,
+                       qemu_allocate_irq(usp_scsi_drq, s, 0));
+    s->shared.scsi_read = usp_scsi_pdma_read;
+    s->shared.scsi_write = usp_scsi_pdma_write;
+    s->shared.scsi_opaque = s;
+    qemu_irq_raise(qdev_get_gpio_in(DEVICE(&s->esp), 1));
 
     memory_region_init_io(&s->window, OBJECT(dev), &usp_window_ops, s,
                           "sgi-sonic-usp.window", WINDOW_SIZE);
@@ -473,14 +503,14 @@ static void usp_exit(PCIDevice *dev)
     for (unsigned int i = 0; i < DSP_PORTS; i++) {
         sonic_usp_dsp_finalize(&s->dsp[i]);
     }
-    qemu_free_irq(s->esp.irq);
+    qdev_unrealize(DEVICE(&s->esp));
 }
 
 static void usp_init(Object *obj)
 {
     SonicUSPState *s = SGI_SONIC_USP(obj);
 
-    object_initialize_child(obj, "esp", &s->esp, TYPE_ESP);
+    object_initialize_child(obj, "esp", &s->esp, TYPE_SYSBUS_ESP);
 }
 
 static void usp_reset_hold(Object *obj, ResetType type)
@@ -506,15 +536,13 @@ static const VMStateDescription vmstate_sonic_usp = {
     .name = "sgi-sonic-usp",
     .version_id = 2,
     .minimum_version_id = 1,
-    .pre_save = esp_pre_save,
     .fields = (const VMStateField[]) {
         VMSTATE_PCI_DEVICE(parent_obj, SonicUSPState),
         VMSTATE_UINT8_ARRAY(csr, SonicUSPState, CSR_SIZE / 4),
         VMSTATE_UINT32_ARRAY_V(shared.ram, SonicUSPState, USP_SHARED_WORDS, 2),
         VMSTATE_BOOL(shared.pb14, SonicUSPState),
-        VMSTATE_UINT8_V(esp.mig_version_id, SonicUSPState, 2),
-        VMSTATE_STRUCT(esp, SonicUSPState, 2, vmstate_esp, ESPState),
         VMSTATE_BOOL_V(scsi_irq, SonicUSPState, 2),
+        VMSTATE_BOOL(shared.drq, SonicUSPState),
         VMSTATE_UINT8_ARRAY(ee_mem, SonicUSPState, EE_SIZE),
         VMSTATE_UINT8(ee_pins, SonicUSPState),
         VMSTATE_UINT8(ee_phase, SonicUSPState),

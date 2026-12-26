@@ -25,6 +25,7 @@
 #define USP_SHARED_WORDS    0x800
 #define USP_DRAM_ROW_BASE   0xd000      /* write latches the row */
 #define USP_DRAM_COL_BASE   0xe000      /* cell at the latched row */
+#define USP_SCSI_DATA       0xc000      /* X only, DSP 0 */
 
 struct SonicUspDsp;
 
@@ -34,6 +35,11 @@ typedef struct SonicUspShared {
     uint32_t ram[USP_SHARED_WORDS];
     uint32_t *dram;             /* dram_dim * dram_dim words */
     uint32_t dram_dim;          /* rows, and columns */
+    /* The SCSI controller's pseudo-DMA port, which DSP 0 reaches. */
+    uint32_t (*scsi_read)(void *opaque);
+    void (*scsi_write)(void *opaque, uint32_t val);
+    void *scsi_opaque;
+    bool drq;                   /* the controller's DMA request line */
     bool pb14;                  /* the line DSP 2's port B pin 14 drives */
 } SonicUspShared;
 
@@ -105,5 +111,6 @@ void sonic_usp_dsp_host_write(SonicUspDsp *d, unsigned int reg, uint8_t val);
 void sonic_usp_dsp_set_command_mode(SonicUspDsp *d, bool on);
 /* Whether the DSP drives its interrupt request pin (X:0xffe5 bit 2). */
 bool sonic_usp_dsp_irq(const SonicUspDsp *d);
+void sonic_usp_dsp_irqa(SonicUspDsp *d);
 
 #endif
