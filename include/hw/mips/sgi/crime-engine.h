@@ -53,6 +53,9 @@ typedef enum CrimeNote {
     CRIME_NOTE_IFB_CONTROL_WRITE,          /* offset, size, value */
     CRIME_NOTE_ZERO_WRITE_NOOP,            /* offset */
     CRIME_NOTE_STATUS_BANK_WRITE,          /* offset, size, value */
+    CRIME_NOTE_TRIANGLE_UNSTIPPLED,        /* draw word */
+    CRIME_NOTE_CLIP_PLANE_UNMAPPED,
+    CRIME_NOTE_AA_LINE_WIDTH,
 } CrimeNote;
 
 /* Why queued drawing must finish; CPU_TAKEOVER has no caller yet. */
@@ -100,11 +103,12 @@ typedef struct CrimeEngineHost {
 
 /*
  * Why an access failed: reason NULL on MEMTX_ERROR is a soft error; else a
- * static string, and the shell stops the VM, dump adding the words.
+ * static string, and the shell stops the VM.  skipped goes with MEMTX_OK: a
+ * command not drawn, which the shell logs with its parameter words.
  */
 typedef struct CrimeRefusal {
     const char *reason;
-    bool dump;
+    bool skipped;
     uint64_t offset;
     uint64_t value;
     unsigned size;
@@ -116,7 +120,14 @@ typedef struct CrimeEngine {
     CrimeTransferState transfer;
     /* Not migrated; cleared by reset and after a load. */
     bool healthy_memory_reported;
+    bool clip_unmapped_reported;
+    /* States already logged as not drawn. */
+    uint64_t skip_seen[64];
+    unsigned skip_count;
     uint8_t render_mode_reported;
+    /* Values the shell has already logged. */
+    uint64_t note_seen[64];
+    unsigned note_count;
     /* Profile, fixed before realize. */
     bool legacy_software;
     bool functional;
@@ -154,7 +165,4 @@ bool crime_engine_register(unsigned offset, unsigned *size);
  * is out of range; *name, *low and *high then say which and what it may be.
  */
 bool sgi_crime_wide_check(const char **name, uint64_t *low, uint64_t *high);
-bool crime_engine_line_coverage(const CrimeEngine *s, int x, int y,
-                                uint64_t *bits);
-
 #endif

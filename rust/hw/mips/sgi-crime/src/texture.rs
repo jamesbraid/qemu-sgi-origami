@@ -841,11 +841,10 @@ impl Texture {
             };
             let mut result;
 
-            if self.function == 1 && c < 3 && self.kind >= 5 {
+            if self.function == 1 && c < 3 && self.kind > 5 {
                 // Decal on a one or two channel texel: OpenGL's RGBA rule on
-                // the expanded texel. The chip's rule is unknown.
+                // the expanded texel, a choice; an alpha texel keeps the fragment.
                 let (alpha, tint) = match self.kind {
-                    5 => (texel[3], zero),
                     7 => (one, texel[c]),
                     _ => (texel[3], texel[c]),
                 };
@@ -1802,8 +1801,8 @@ mod tests {
     fn decal_on_a_one_or_two_channel_texel_uses_the_expanded_rgba_rule() {
         // Texel (high, low) byte; fragment 0x50281440. Alpha stays 0x40.
         let cases = [
-            // Alpha reads the low byte: colour times 1 - 0.2.
-            (5, [0x77, 51], 0x40201040),
+            // An alpha texel leaves the fragment as it is.
+            (5, [0x77, 51], 0x50281440),
             // Intensity is color and alpha at once: 0.8 * Cf + 0.2 * 51.
             (6, [51, 0x99], 0x4a2a1a40),
             // Luminance has no alpha, so the texel color replaces it.

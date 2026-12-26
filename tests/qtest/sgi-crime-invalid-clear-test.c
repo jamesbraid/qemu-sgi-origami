@@ -5,6 +5,7 @@
 #include "libqtest.h"
 #include "memtx.h"
 #include "sgi-migrate.h"
+#include "sgi-crime-engine.h"
 
 #define BASE 0x14000000ULL
 #define TLB 0x15001700ULL
@@ -47,7 +48,11 @@ static Fixture start(bool banked, const char *extra)
     return f;
 }
 
-static void finish(Fixture *f, unsigned records, unsigned clear, unsigned mask)
+/* A skip logs its reason, then a header and 16 lines of parameter words. */
+#define SKIP_LOG_LINES 18
+
+static void finish_skipped(Fixture *f, unsigned records, unsigned clear,
+                           unsigned mask, const char *skipped)
 {
     g_autofree char *contents = NULL;
     GError *error = NULL;
@@ -74,11 +79,22 @@ static void finish(Fixture *f, unsigned records, unsigned clear, unsigned mask)
         lines += *p == '\n';
     }
     g_assert_cmpuint(found, ==, records);
-    g_assert_cmpuint(lines, ==, records);
+    if (skipped) {
+        cursor = strstr(contents, "sgi-crime: not drawn at ");
+        g_assert_nonnull(cursor);
+        g_assert_null(strstr(cursor + 1, "sgi-crime: not drawn at "));
+        g_assert_nonnull(strstr(cursor, skipped));
+    }
+    g_assert_cmpuint(lines, ==, records + (skipped ? SKIP_LOG_LINES : 0));
     g_unlink(f->log);
     g_rmdir(f->directory);
     g_free(f->log);
     g_free(f->directory);
+}
+
+static void finish(Fixture *f, unsigned records, unsigned clear, unsigned mask)
+{
+    finish_skipped(f, records, clear, mask, NULL);
 }
 
 static void pair(QTestState *s, unsigned bank, unsigned word,
@@ -110,7 +126,7 @@ static void parameters(QTestState *s, uint32_t first, uint32_t last)
 {
     qtest_writel(s, MTE, CLEAR_A);
     qtest_writel(s, MTE + 8, UINT32_MAX);
-    qtest_writel(s, MTE + 0x18, 0x123456a6);
+    qtest_writel(s, MTE + 0x18, 0xa6a6a6a6);
     qtest_writel(s, MTE + 0x30, first);
     qtest_writel(s, MTE + 0x38, last);
 }
@@ -130,12 +146,12 @@ static void unchanged_interrupts(QTestState *s)
     }
 }
 
-static void stopped(QTestState *s)
+static void running(QTestState *s)
 {
     g_autoptr(QDict) status =
         qtest_qmp_assert_success_ref(s, "{'execute':'query-status'}");
 
-    g_assert_cmpstr(qdict_get_str(status, "status"), ==, "internal-error");
+    g_assert_cmpstr(qdict_get_str(status, "status"), ==, "running");
 }
 
 static void renderer_status(QTestState *s, unsigned legacy_head)
@@ -246,6 +262,21 @@ static void test_packed_word(gconstpointer unused)
     finish(&f, 1, 0, 1);
 }
 
+/* The PROM's memory clear repeats one suppression: it is logged once. */
+static void test_repeat(gconstpointer unused)
+{
+    Fixture f = start(false, "");
+    QTestState *s = f.qts;
+
+    pending(s);
+    pair(s, 0, 0, 0xffffffff, 0x80000007);
+    parameters(s, 0, 0x1fff);
+    for (unsigned i = 0; i < 3; i++) {
+        g_assert_cmpint(memtx_writel(s, MTE + 0x800, CLEAR_A), ==, MEMTX_OK);
+    }
+    finish(&f, 1, 0, 1);
+}
+
 static void test_valid(gconstpointer data)
 {
     bool copy = GPOINTER_TO_INT(data);
@@ -317,15 +348,17 @@ static void test_copy_refusal(gconstpointer data)
     qtest_writel(s, MTE + 0x20, 0);
     qtest_writel(s, MTE + 0x28, 4096);
     qtest_qmp_assert_success(s, "{'execute':'cont'}");
-    g_assert_cmpint(memtx_writel(s, MTE + 0x800, COPY_AB), !=, MEMTX_OK);
-    stopped(s);
-    g_assert_cmphex(qtest_readl(s, MTE), ==, CLEAR_A);
+    g_assert_cmpint(memtx_writel(s, MTE + 0x800, COPY_AB), ==, MEMTX_OK);
+    running(s);
+    g_assert_cmphex(qtest_readl(s, MTE), ==, COPY_AB);
     bytes(s, 0x3000, 4096, 0x51);
     bytes(s, 0x7000, 4096, 0x62);
     bytes(s, 0xb000, 4096, 0x73);
     bytes(s, 0x13000, 4096, 0x84);
     unchanged_interrupts(s);
-    finish(&f, 0, 0, 0);
+    finish_skipped(&f, 0, 0, 0, kind == 2 || kind == 3 ?
+                   "0x15003800: invalid destination translation or bounds" :
+                   "0x15003800: invalid source translation or bounds");
 }
 
 static void test_clear_refusal(gconstpointer data)
@@ -350,8 +383,8 @@ static void test_clear_refusal(gconstpointer data)
     pair(s, 0, 1, last, 0);
     parameters(s, kind == 3 ? 0 : 0xff0, 0xfff);
     qtest_qmp_assert_success(s, "{'execute':'cont'}");
-    g_assert_cmpint(memtx_writel(s, MTE + 0x838, 0x2013), !=, MEMTX_OK);
-    stopped(s);
+    g_assert_cmpint(memtx_writel(s, MTE + 0x838, 0x2013), ==, MEMTX_OK);
+    running(s);
     bytes(s, 0x3000, 4096, 0x51);
     bytes(s, 0x7000, 4096, 0x62);
     bytes(s, 0xb000, 4096, 0x73);
@@ -359,6 +392,7 @@ static void test_clear_refusal(gconstpointer data)
     g_assert_cmphex(qtest_readq(s, BASE + 0x258), ==, address);
     pair(s, 0, 1, 0x8000000b, 0);
     g_assert_cmpint(memtx_writel(s, MTE + 0x800, CLEAR_A), ==, MEMTX_OK);
+    /* The skipped START kept its end address, 0x2013: three pages. */
     if (kind == 3) {
         bytes(s, 0x3000, 4096, 0xa6);
     } else {
@@ -366,9 +400,19 @@ static void test_clear_refusal(gconstpointer data)
         bytes(s, 0x3ff0, 16, 0xa6);
     }
     bytes(s, 0x7000, 4096, 0x62);
-    bytes(s, 0xb000, 4096, 0x73);
+    bytes(s, 0xb000, 20, 0xa6);
+    bytes(s, 0xb014, 4076, 0x73);
+    g_assert_cmphex(qtest_readq(s, BASE + 0x250), ==, errors);
+    if (errors) {
+        /* The recorded miss interrupts until software clears it. */
+        g_assert_cmphex(qtest_readq(s, BASE + 0x28), ==,
+                        (1U << 21) | (1U << 4));
+        qtest_writeq(s, BASE + 0x250, 0);
+    }
     unchanged_interrupts(s);
-    finish(&f, 0, 0, 0);
+    finish_skipped(&f, 1, 1, 0, kind == 3 ?
+                   "0x15003838: destination aliases itself" :
+                   "0x15003838: invalid destination translation or bounds");
 }
 
 static void test_migration(gconstpointer unused)
@@ -438,6 +482,7 @@ int main(int argc, char **argv)
           GUINT_TO_POINTER(0x40120007), NULL },
         { "all-invalid", test_all_invalid, NULL, NULL },
         { "packed-word", test_packed_word, NULL, NULL },
+        { "repeat-log", test_repeat, NULL, NULL },
         { "valid-clear", test_valid, GINT_TO_POINTER(0), NULL },
         { "valid-copy", test_valid, GINT_TO_POINTER(1), NULL },
         { "copy-invalid-source", test_copy_refusal, GUINT_TO_POINTER(0), NULL },
@@ -465,7 +510,11 @@ int main(int argc, char **argv)
 
             *test = tests[i];
             test->profile = profiles[p];
-            qtest_add_data_func_full(name, test, run_case, g_free);
+            if (crime_engine_skip(name)) {
+                g_free(test);
+            } else {
+                qtest_add_data_func_full(name, test, run_case, g_free);
+            }
         }
     }
     return g_test_run();

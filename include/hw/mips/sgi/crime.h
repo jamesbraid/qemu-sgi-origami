@@ -22,6 +22,35 @@ void sgi_crime_update_mace_inputs(DeviceState *dev, uint16_t mask,
 SGICrimeState *sgi_crime_find(void);
 /* Finish queued drawing before the GBE reads RAM; a no-op without a CRIME. */
 void sgi_crime_drain_scan_out(SGICrimeState *crime);
+/*
+ * Record a memory address error and raise its interrupt. status is one
+ * MEM_ERROR_STAT requester (with its ID) and one INVALID_ADDR type; BQL held.
+ */
+void sgi_crime_memory_address_error(SGICrimeState *s, hwaddr address,
+                                    uint32_t status);
+/*
+ * A MACE DMA block calls this after a transfer to an unmatched address; it
+ * replaces the processor attribution the failed access recorded.
+ */
+void sgi_crime_memory_error(DeviceState *dev, hwaddr address, bool write,
+                            uint8_t mace_id);
+/* For a MACE block whose DMA returned @result and left CRIME naming the CPU. */
+void sgi_crime_mace_dma_result(MemTxResult result, uint8_t mace_id);
+
+/* MACE source IDs; inferred, see the CRIME manual page. */
+#define SGI_CRIME_MACE_VIDEO_IN1   0x01
+#define SGI_CRIME_MACE_VIDEO_IN2   0x03
+#define SGI_CRIME_MACE_VIDEO_OUT   0x05
+#define SGI_CRIME_MACE_ETH_TX_DATA 0x09
+#define SGI_CRIME_MACE_ETH_STATUS  0x0a
+#define SGI_CRIME_MACE_ETH_RX_DATA 0x0d
+#define SGI_CRIME_MACE_ETH_TX_RING 0x0e /* plus the slot's low bit */
+#define SGI_CRIME_MACE_AUDIO_OUT1  0x12 /* output 2 follows */
+#define SGI_CRIME_MACE_SERIAL_TX   0x14 /* plus the port */
+#define SGI_CRIME_MACE_PARALLEL    0x16
+#define SGI_CRIME_MACE_AUDIO_IN    0x17
+#define SGI_CRIME_MACE_SERIAL_RX   0x18 /* plus the port */
+#define SGI_CRIME_MACE_PCI         0x20 /* the first of 16 buffers */
 
 typedef struct CrimeMigrationState {
     uint32_t hardware;
@@ -40,6 +69,12 @@ typedef struct CrimeProfileState {
     uint32_t memory_error_address;
 } CrimeProfileState;
 
+typedef struct CrimeUnclaimed {
+    MemoryRegion mr;
+    struct SGICrimeState *crime;
+    hwaddr base;
+} CrimeUnclaimed;
+
 struct SGICrimeState {
     SysBusDevice parent_obj;
     MemoryRegion registers;
@@ -51,19 +86,24 @@ struct SGICrimeState {
     MemoryRegion low_ram;
     MemoryRegion full_ram;
     MemoryRegion no_ecc_ram;
+    MemoryRegion no_ecc_repeat;
     MemoryRegion high_ram;
     MemoryRegion carrier_low_ram;
     MemoryRegion carrier_high_ram;
     MemoryRegion carrier_full_ram;
     MemoryRegion carrier_no_ecc_ram;
     MemoryRegion decoded_ram;
+    /* The banks alone, so a view of them can answer a miss itself. */
+    MemoryRegion ram_banks;
     MemoryRegion invalid_ram;
+    CrimeUnclaimed unclaimed[2];
     MemoryRegion reset_low_ram;
     MemoryRegion bank_ram[SGI_CRIME_BANK_COUNT];
     MemoryRegion wrong_geometry[SGI_CRIME_BANK_COUNT];
     MemoryRegion bank_wrap[SGI_CRIME_BANK_COUNT][3];
     MemoryRegion empty_bank[SGI_CRIME_BANK_COUNT];
-    uint64_t bank_size;
+    /* 128 MiB banks come first, then 32 MiB banks. */
+    unsigned big_banks;
     unsigned banks;
     qemu_irq cpu_ip[5];
     uint32_t inputs;
@@ -78,8 +118,26 @@ struct SGICrimeState {
     int64_t timer_epoch_ns;
     uint32_t memory_error_status;
     uint32_t memory_error_address;
-    uint8_t control_check;
-    uint8_t incoming_control_check;
+    /* The writable control bits and the refresh count. */
+    uint16_t control;
+    uint16_t refresh;
+    /* The watchdog register as of the epoch. */
+    uint32_t watchdog;
+    uint32_t incoming_watchdog;
+    /* Stream values, applied only once the whole stream is accepted. */
+    uint16_t incoming_control;
+    uint16_t incoming_refresh;
+    uint32_t incoming_ib_control;
+    bool incoming_ib_programmed;
+    uint16_t incoming_bank_control[SGI_CRIME_BANK_COUNT];
+    bool incoming_reset_low_ram_active;
+    /* The interface buffer control word holds the interrupt thresholds. */
+    uint32_t ib_control;
+    bool ib_programmed;
+    int64_t watchdog_epoch_ns;
+    QEMUTimer watchdog_timer;
+    qemu_irq cpu_soft_reset;
+    bool system_state_received;
     uint8_t ecc_replacement;
     uint64_t incoming_ecc_replacement;
     bool ecc_state_received;
@@ -108,8 +166,6 @@ struct SGICrimeState {
     bool iris_selected;
     /* Threads the iris engine draws on in all; 0 keeps its default. */
     uint32_t iris_threads;
-    /* Raise the renderer idle and empty edges the legacy engine leaves out. */
-    bool iris_irq;
     CrimeIris *iris;
     CrimeIrisHost iris_host;
     /* Test aid: microseconds the engine waits before each MTE transfer. */
@@ -140,14 +196,13 @@ struct SGICrimeState {
     CrimeTransferState incoming_transfer;
     uint32_t incoming_memory_error_status;
     uint32_t incoming_memory_error_address;
+    /* Whether the last unmatched-bank access set the error registers. */
+    bool miss_recorded;
     bool prom_id_word;
     bool alias_profile;
     bool carrier_aliases_initialized;
     bool ram_aliases_initialized;
     bool ram_aliases_mapped;
 };
-
-/* Pure qtest observation of the selected coverage approximation. */
-bool sgi_crime_line_coverage(SGICrimeState *s, int x, int y, uint64_t *bits);
 
 #endif

@@ -11,7 +11,7 @@ use crate::gl_transfer::{load_pixel, rop, store_pixel};
 use crate::mte::{reserve, try_push, CHost, CrimeOutcome, DirectRam, Host, RamPort, OUT_OF_MEMORY};
 
 const SOURCE_FAILED: &CStr = c"validated source failed";
-const DESTINATION_FAILED: &CStr = c"validated destination failed";
+pub(crate) const DESTINATION_FAILED: &CStr = c"validated destination failed";
 const WRITE_FAILED: &CStr = c"validated RAM write failed";
 const TRIANGLE_READ_FAILED: &CStr = c"validated triangle read failed";
 pub(crate) const COLOR_WRITE_FAILED: &CStr = c"validated color write failed";

@@ -167,6 +167,11 @@ PROPERTY_DEFINITIONS: list[dict] = [
                 "memory or an interrupt and wake it when either changes, so "
                 "an idle guest does not spin a host core per processor. "
                 "Only the guest's timing changes; refused with -icount."),
+    _definition("iris-renderer", "boolean", "machine", "iris-renderer",
+                "plain",
+                "Not hardware: draw with the CRIME renderer that iris "
+                "shares, in place of the model's own. Needs a "
+                "little-endian host."),
     _definition("poll-sleep", "boolean", "machine", "poll-sleep", "plain",
                 "Not hardware: let a processor that keeps reading one "
                 "unchanged register in PROM code sleep its host thread, so "
@@ -261,6 +266,10 @@ DEFAULT_BASIS = {
     "origin300-l1cmd-compat": (
         "The machine property's own default, off; the commands it "
         "enables are an approximation (hardware/l1.rst)."),
+    "iris-renderer": (
+        "The machine property's own default, off: the model's own renderer "
+        "stays the default until a guest shows the iris one matches it "
+        "(hardware/crime.rst)."),
     "poll-sleep": (
         "The machine's own default: on from 128 processors, off below. "
         "An approximation, since a waiting processor sees a "

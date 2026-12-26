@@ -4,10 +4,14 @@
 //! drawing order, with colour and depth (major-axis walk, diamond-exit rule).
 
 use crate::color::{DRAWMODE, WORDS};
-use crate::gl_depth::{Depth, NEED_DX, NEED_DY, NEED_START};
+use crate::gl_depth::Depth;
+use crate::gl_native::{index_output, stepped_index, BAD_PRODUCER};
 use crate::gl_transfer::gl_field;
 use crate::mte::try_push;
-use crate::render::{FG_COLOR, PRIMITIVE, STIPPLE_MODE, STIPPLE_PATTERN, WINOFFSET_DST};
+use crate::render::{
+    Refused, BUFMODE_DST, FG_COLOR, PRIMITIVE, STIPPLE_MODE, STIPPLE_PATTERN, WINOFFSET_DST,
+};
+use crate::two_d::PLAN_ALLOCATION;
 
 const VERTEX: usize = 0x80 / 4;
 const DRAW_SHADE: u32 = 1 << 16;
@@ -217,45 +221,36 @@ impl Line {
         true
     }
 
-    /// The plane coefficients the line's pixels need from the depth plane.
-    pub(crate) fn needs(&self, p: &[u64; WORDS]) -> u32 {
-        let mut required = 0;
-
-        self.walk(p, |x, y, _| {
-            let (dx, dy) = (
-                64 * i64::from(x) - self.vertex[0][0],
-                64 * i64::from(y) - self.vertex[0][1],
-            );
-
-            required |=
-                NEED_START | if dx != 0 { NEED_DX } else { 0 } | if dy != 0 { NEED_DY } else { 0 };
-            true
-        });
-        required
-    }
-
-    /// The on-screen pixels the stipple leaves on, with colour and depth; `None` if
-    /// any candidate is out of the arithmetic's range or memory runs out.
-    pub(crate) fn fragments(&self, p: &[u64; WORDS], depth: &Depth) -> Option<Vec<Fragment>> {
+    /// The on-screen pixels the stipple leaves on, with colour and depth; skipped if
+    /// any candidate is out of the arithmetic's range.
+    pub(crate) fn fragments(
+        &self,
+        p: &[u64; WORDS],
+        depth: &Depth,
+    ) -> Result<Vec<Fragment>, Refused> {
         let mut out = Vec::new();
+        let mut out_of_memory = false;
 
-        self.walk(p, |x, y, drawn| {
+        let walked = self.walk(p, |x, y, drawn| {
             let Some(color) = self.color(p, x, y, None) else {
                 return false;
             };
-            let Some(depth) = depth.at_line(self.vertex[0], (x, y)) else {
-                return false;
-            };
+            let depth = depth.at_line(self.vertex[0], (x, y));
 
             if drawn && (0..2048).contains(&x) && (0..2048).contains(&y) {
                 if out.len() >= MAX_FRAGMENTS {
                     return false;
                 }
-                return try_push(&mut out, Fragment { x, y, color, depth }).is_some();
+                out_of_memory = try_push(&mut out, Fragment { x, y, color, depth }).is_none();
+                return !out_of_memory;
             }
             true
-        })
-        .then_some(out)
+        });
+
+        if out_of_memory {
+            return Err(Refused::Fail(PLAN_ALLOCATION));
+        }
+        walked.then_some(out).ok_or(Refused::Skip(BAD_PRODUCER))
     }
 
     /// The colour of pixel `(x, y)`: the foreground, or the shade planes
@@ -265,7 +260,7 @@ impl Line {
         p: &[u64; WORDS],
         x: i32,
         y: i32,
-        coverage: Option<u32>,
+        coverage: Option<(u32, u32)>,
     ) -> Option<u32> {
         if x <= -COORDINATE_LIMIT
             || x >= COORDINATE_LIMIT
@@ -276,11 +271,14 @@ impl Line {
         }
         let mut color = p[FG_COLOR] as u32;
 
+        // A colour index steps on the alpha planes alone, with no clamp.
+        let index = index_output(p[BUFMODE_DST] as u32);
+
         if p[DRAWMODE] as u32 & DRAW_SHADE != 0 {
             let word = |w: usize| i64::from(((p[w] as u32) << 11) as i32 >> 11);
 
             color = 0;
-            for k in 0..4 {
+            for k in if index.is_some() { 3..4 } else { 0..4 } {
                 let n = 64 * word(SHADE_START + k)
                     + word(SHADE_DX[k]) * (64 * i64::from(x) - self.vertex[0][0])
                     + word(SHADE_DY[k]) * (64 * i64::from(y) - self.vertex[0][1]);
@@ -289,11 +287,16 @@ impl Line {
                 if !(-(1 << 20)..1 << 20).contains(&value) {
                     return None;
                 }
-                color |= (value.div_euclid(4096).clamp(0, 255) as u32) << (24 - 8 * k);
+                color |= match &index {
+                    Some(o) => stepped_index(value, o),
+                    None => (value.div_euclid(4096).clamp(0, 255) as u32) << (24 - 8 * k),
+                };
             }
         }
-        // Coverage scales the alpha byte alone.
-        Some(coverage.map_or(color, |c| (color & 0xffff_ff00) | ((color & 255) * c / 256)))
+        // Coverage, then the end's 64ths, scale the alpha byte alone; each truncates.
+        Some(coverage.map_or(color, |(c, end)| {
+            (color & 0xffff_ff00) | (((color & 255) * c / 255 * end) >> 6)
+        }))
     }
 }
 

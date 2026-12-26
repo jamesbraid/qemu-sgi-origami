@@ -6,10 +6,14 @@
  * An opt-in standalone profile decodes eight logical 128 MiB RAM banks.
  * An opt-in synchronous linear transfer approximation uses healthy RAM.
  * The legacy profile includes synchronous 2D and bounded GL color/SZ commands.
- * Physical ECC, watchdog and VICE are not modeled.
- * Unsupported register operations fail visibly.
+ * Physical ECC is not modeled.
+ * With a rendering engine, what it cannot do is logged and skipped, and only
+ * its own failures stop the VM. Without one, a renderer access is a bus error,
+ * and the legacy profile stops the VM too.
  */
 #include "qemu/osdep.h"
+#include "qemu/error-report.h"
+#include "hw/mips/sgi/crime-state.h"
 #include "hw/mips/sgi/crime.h"
 #include "hw/mips/sgi/sgi-clock.h"
 #include "hw/core/irq.h"
@@ -24,8 +28,12 @@
 #include "qemu/timer.h"
 #include "qemu/units.h"
 #include "exec/target_page.h"
+#include "hw/core/cpu.h"
+#include "monitor/monitor.h"
 #include "system/address-spaces.h"
+#include "system/qtest.h"
 #include "system/runstate.h"
+#include "system/watchdog.h"
 #include "trace.h"
 
 #define CRIME_REGISTER_SIZE 0x2000000
@@ -42,25 +50,51 @@
     ((uint32_t)(R_CRIME_MEM_BANK_CONTROL_SDRAM_GEOMETRY_MASK | \
                 R_CRIME_MEM_BANK_CONTROL_BASE_MATCH_MASK))
 #define CRIME_BANK_64_MBIT 0x100U
+#define CRIME_ERROR_CPU R_CRIME_MEM_ERROR_STAT_CPU_ACCESS_MASK
 #define CRIME_ERROR_READ R_CRIME_MEM_ERROR_STAT_INVALID_ADDR_READ_MASK
 #define CRIME_ERROR_WRITE R_CRIME_MEM_ERROR_STAT_INVALID_ADDR_WRITE_MASK
 #define CRIME_ERROR_RMW R_CRIME_MEM_ERROR_STAT_INVALID_ADDR_RMW_MASK
+/* CPU error status bit 2, "CPU illegal address" (1.5 spec Table 5-17). */
+#define CRIME_CPU_ERROR_ADDRESS (1U << 2)
 #define CRIME_FULL_RAM CRIME_PHYS_FULL_MEM_BASE
 #define CRIME_NO_ECC_RAM CRIME_PHYS_NOECC_MEM_BASE
+#define CRIME_NO_ECC_REPEAT (CRIME_NO_ECC_RAM + CRIME_FULL_RAM)
 #define CRIME_CARRIER_SPAN (CRIME_NO_ECC_RAM + CRIME_BANKED_RAM)
 #define CRIME_MACE_MASK R_CRIME_INTBIT_MACE_MASK
-#define CRIME_SOFTWARE_MASK \
+/* Bits 31:28 and 24:0; the rendering engine levels, 27:25, have none. */
+#define CRIME_SOFTWARE_MASK 0xf1ffffffU
+/* Raised only through the software register; the raw inputs show nowhere. */
+#define CRIME_SOFTWARE_ONLY \
     (R_CRIME_INTBIT_SOFT0_MASK | R_CRIME_INTBIT_SOFT1_MASK)
-#define CRIME_LEGACY_SOFTWARE_MASK \
-    (CRIME_SOFTWARE_MASK | R_CRIME_INTBIT_SYSCORERR_MASK)
+#define CRIME_CONTROL_STORED \
+    ((uint32_t)(R_CRIME_CONTROL_SYSADC_GEN_ENABLE_MASK | \
+                R_CRIME_CONTROL_SYSADC_CHECK_ENABLE_MASK | \
+                R_CRIME_CONTROL_WATCHDOG_ENABLE_MASK | \
+                R_CRIME_CONTROL_JUICE_MODE_MASK))
+#define CRIME_MEM_CONTROL_STORED \
+    (R_CRIME_MEM_CONTROL_ECC_ENABLE_MASK | \
+     R_CRIME_MEM_CONTROL_USE_REPL_CHECK_MASK)
+#define CRIME_REFRESH_MASK 0x7ffU
+/* One watchdog count is 64 timer ticks; reaching bit 19 is a timeout. */
+#define CRIME_WATCHDOG_TICKS 64U
+#define CRIME_WATCHDOG_TIMEOUT (1U << 19)
+/* The invalid-address and ECC causes, the bits that interrupt. */
+#define CRIME_MEM_ERROR_CAUSES 0x0ff00000U
+/* Bits 27:20 and 18:0; bit 19 is reserved. */
+#define CRIME_MEM_ERROR_STORED 0x0ff7ffffU
 #define CRIME_LATCHED_INPUTS \
     (R_CRIME_INTBIT_RE_IDLE_EDGE_MASK | R_CRIME_INTBIT_RE_FULL_EDGE_MASK | \
      R_CRIME_INTBIT_RE_EMPTY_EDGE_MASK | R_CRIME_INTBIT_GBE0_MASK | \
      R_CRIME_INTBIT_GBE1_MASK | R_CRIME_INTBIT_GBE2_MASK | \
      R_CRIME_INTBIT_GBE3_MASK)
 #define CRIME_LATCH_MASK (CRIME_LATCHED_INPUTS | R_CRIME_INTBIT_SYSCORERR_MASK)
-#define CRIME_LEGACY_LATCH_MASK \
-    (CRIME_LATCHED_INPUTS | R_CRIME_INTBIT_VICE_MASK)
+#define CRIME_IB_CTL CRIME_RE_ABS(CRIME_RE_IB_CTL)
+/* Every shipped writer stores 0 here, then programs the word again. */
+#define CRIME_IB_RESET (CRIME_IB_CTL + 8)
+/* Inputs 25 to 27; each latched form is three bits below. */
+#define CRIME_RENDERER_LEVELS \
+    (R_CRIME_INTBIT_RE_EMPTY_MASK | R_CRIME_INTBIT_RE_FULL_MASK | \
+     R_CRIME_INTBIT_RE_IDLE_MASK)
 #define CRIME_ID_REVISION 0xb1U
 #define CRIME_TIMER_HZ 66666666U
 /* Half the shortest idle bound in the poll-site trace (4 ms at init). */
@@ -189,8 +223,8 @@ void sgi_crime_drain_scan_out(SGICrimeState *crime)
 
 static MemTxResult crime_transfer_fail(hwaddr offset, const char *reason)
 {
-    qemu_log_mask(LOG_GUEST_ERROR,
-                  "sgi-crime: rejected access at 0x%" HWADDR_PRIx ": %s\n",
+    qemu_log_mask(LOG_UNIMP,
+                  "sgi-crime: not drawn at 0x%" HWADDR_PRIx ": %s\n",
                   (hwaddr)(CRIME_BLOCK_ADDR + offset), reason);
     vm_stop(RUN_STATE_INTERNAL_ERROR);
     return MEMTX_ERROR;
@@ -317,6 +351,25 @@ static void crime_host_mark(void *opaque, uint64_t ram, uint64_t length)
     crime_mark(opaque, ram, length);
 }
 
+/* True the first time for each key, until reset. */
+static bool crime_log_new(CrimeEngine *engine, uint64_t key)
+{
+    for (unsigned i = 0; i < engine->note_count; i++) {
+        if (engine->note_seen[i] == key) {
+            return false;
+        }
+    }
+    if (engine->note_count == ARRAY_SIZE(engine->note_seen)) {
+        return false;
+    }
+    engine->note_seen[engine->note_count++] = key;
+    if (engine->note_count == ARRAY_SIZE(engine->note_seen)) {
+        qemu_log_mask(LOG_UNIMP, "sgi-crime: repeated-value log full, "
+                      "further values are not shown\n");
+    }
+    return true;
+}
+
 static void crime_host_note(void *opaque, CrimeNote note, uint64_t a,
                             uint64_t b, uint64_t c)
 {
@@ -329,6 +382,11 @@ static void crime_host_note(void *opaque, CrimeNote note, uint64_t a,
                       "RAM without ECC check bits or correction\n");
         break;
     case CRIME_NOTE_LINEAR_CLEAR_SUPPRESSED:
+        /* The PROM's memory clear leaves every even entry 0xffffffff. */
+        if (!crime_log_new(&((SGICrimeState *)opaque)->engine,
+                           (uint64_t)note << 56 | a << 32 | b << 16 | c)) {
+            break;
+        }
         qemu_log_mask(LOG_UNIMP,
                       "sgi-crime: LINEAR CLEAR suppressed %u destination pages "
                       "(validity-bit-clear=%u, outside-mask=%u)\n",
@@ -352,6 +410,28 @@ static void crime_host_note(void *opaque, CrimeNote note, uint64_t a,
                       "fragments\n", a == 0 ? "point" : a == 1 ? "line" :
                       a == 2 ? "triangle" : "rectangle", (unsigned)b);
         break;
+    case CRIME_NOTE_TRIANGLE_UNSTIPPLED:
+        qemu_log_mask(LOG_UNIMP,
+                      "sgi-crime: 2D triangle drawn unstippled, draw 0x%08x\n",
+                      (uint32_t)a);
+        break;
+    case CRIME_NOTE_AA_LINE_WIDTH:
+        if (crime_log_new(&((SGICrimeState *)opaque)->engine,
+                          (uint64_t)note << 56)) {
+            qemu_log_mask(LOG_UNIMP, "sgi-crime: anti-aliased line width is "
+                          "not implemented, drawn two pixels wide\n");
+        }
+        break;
+    case CRIME_NOTE_CLIP_PLANE_UNMAPPED: {
+        CrimeEngine *engine = &((SGICrimeState *)opaque)->engine;
+
+        if (!engine->clip_unmapped_reported) {
+            qemu_log_mask(LOG_UNIMP, "sgi-crime: clip plane row with no "
+                          "tile, treated as clipped\n");
+            engine->clip_unmapped_reported = true;
+        }
+        break;
+    }
     case CRIME_NOTE_RENDERER_WRITE_UNSUPPORTED:
         qemu_log_mask(LOG_UNIMP,
                       "sgi-crime: unsupported renderer %u-byte write "
@@ -389,6 +469,15 @@ static void crime_host_note(void *opaque, CrimeNote note, uint64_t a,
                       "(inferred reset or enable role not modeled)\n", bus);
         break;
     case CRIME_NOTE_STATUS_BANK_WRITE:
+        /* IRIX stores 0 here after table loads; nothing to apply. */
+        if (bus == CRIME_BLOCK_ADDR + CRIME_RE_ABS(CRIME_RE_SET_STARTPTR) &&
+            b == 4 && !c) {
+            break;
+        }
+        if (!crime_log_new(&((SGICrimeState *)opaque)->engine,
+                           (uint64_t)note << 56 ^ bus << 32 ^ b << 24 ^ c)) {
+            break;
+        }
         qemu_log_mask(LOG_UNIMP,
                       "sgi-crime: opaque engine-status-bank "
                       "(undefined semantics) %u-byte write at "
@@ -439,27 +528,19 @@ static void crime_iris_note(void *opaque, const char *text)
 
 static void crime_update_hardware(SGICrimeState *s);
 
-/* The renderer went idle: its interface buffer is empty too. */
 static void crime_iris_edge(void *opaque)
 {
     SGICrimeState *s = opaque;
-    uint32_t edges = R_CRIME_INTBIT_RE_IDLE_EDGE_MASK |
-                     R_CRIME_INTBIT_RE_EMPTY_EDGE_MASK;
 
-    if (!qatomic_xchg(&s->iris_active, false)) {
-        return;
+    if (qatomic_xchg(&s->iris_active, false)) {
+        if (!sgi_crime_iris_idle(s->iris)) {
+            /* It went busy again: the next idle schedules this again. */
+            qatomic_set(&s->iris_active, true);
+        } else {
+            sgi_crime_iris_publish(s->iris);
+        }
     }
-    if (!sgi_crime_iris_idle(s->iris)) {
-        /* It went busy again: the next idle schedules this again. */
-        qatomic_set(&s->iris_active, true);
-        return;
-    }
-    sgi_crime_iris_publish(s->iris);
-    if (s->iris_irq) {
-        s->inputs |= edges;
-        crime_update_hardware(s);
-        s->inputs &= ~edges;
-    }
+    crime_update_hardware(s);
 }
 
 static void crime_healthy_memory_notice(SGICrimeState *s)
@@ -470,7 +551,7 @@ static void crime_healthy_memory_notice(SGICrimeState *s)
     }
 }
 
-/* Log an engine refusal and stop the VM, as a failed access always has. */
+/* Log a skipped command, or stop the VM on a failed access. */
 static MemTxResult crime_engine_result(MemTxResult result,
                                        const CrimeRefusal *refusal)
 {
@@ -479,27 +560,26 @@ static MemTxResult crime_engine_result(MemTxResult result,
     char snapshot[4096];
     size_t used;
 
-    if (result == MEMTX_OK || !refusal->reason) {
-        return result;
-    }
-    if (!refusal->dump) {
+    if (!refusal->skipped) {
+        if (result == MEMTX_OK || !refusal->reason) {
+            return result;
+        }
         return crime_transfer_fail(refusal->offset, refusal->reason);
     }
     g_snprintf(detail, sizeof(detail),
-               "%s (renderer offset 0x%03x size %u value 0x%" PRIx64
+               "%s (renderer offset 0x%04x size %u value 0x%" PRIx64
                " draw 0x%08x primitive 0x%08x clip 0x%08x)",
-               refusal->reason, (unsigned)(refusal->offset - 0x1002800),
+               refusal->reason, (unsigned)(refusal->offset - CRIME_RE_BASE),
                refusal->size, refusal->value,
                (uint32_t)p[CRIME_RE_PARAM(CRIME_RE_DRAWMODE)],
                (uint32_t)p[CRIME_RE_PARAM(CRIME_RE_PRIMITIVE)],
                (uint32_t)p[CRIME_RE_PARAM(CRIME_RE_CLIPMODE)]);
-    qemu_log_mask(LOG_GUEST_ERROR,
-                  "sgi-crime: rejected access at 0x%" HWADDR_PRIx ": %s\n",
+    qemu_log_mask(LOG_UNIMP,
+                  "sgi-crime: not drawn at 0x%" HWADDR_PRIx ": %s\n",
                   (hwaddr)(CRIME_BLOCK_ADDR + refusal->offset), detail);
 
-    /* Failed STARTs discard prospective state and write-only parameters. */
     used = g_snprintf(snapshot, sizeof(snapshot),
-                      "sgi-crime: prospective renderer parameters "
+                      "sgi-crime: skipped command's parameters "
                       "(4-byte slot offsets, 64-bit model values):\n");
     for (unsigned i = 0; i < 128; i++) {
         if (i % 8 == 0) {
@@ -514,25 +594,8 @@ static MemTxResult crime_engine_result(MemTxResult result,
                                "\n");
         }
     }
-    qemu_log_mask(LOG_GUEST_ERROR, "%s", snapshot);
-    vm_stop(RUN_STATE_INTERNAL_ERROR);
-    return MEMTX_ERROR;
-}
-
-bool sgi_crime_line_coverage(SGICrimeState *s, int x, int y, uint64_t *bits)
-{
-    return crime_engine_line_coverage(&s->engine, x, y, bits);
-}
-
-static uint32_t crime_software_mask(const SGICrimeState *s)
-{
-    return s->legacy_software ? CRIME_LEGACY_SOFTWARE_MASK :
-                                CRIME_SOFTWARE_MASK;
-}
-
-static uint32_t crime_latch_mask(const SGICrimeState *s)
-{
-    return s->legacy_software ? CRIME_LEGACY_LATCH_MASK : CRIME_LATCH_MASK;
+    qemu_log_mask(LOG_UNIMP, "%s", snapshot);
+    return result;
 }
 
 static void crime_update_irq(SGICrimeState *s)
@@ -552,13 +615,44 @@ static void crime_update_irq(SGICrimeState *s)
     qemu_set_irq(s->cpu_ip[4], !!(pending & CRIME_IP6_CAUSES));
 }
 
+/* The error interrupts are levels, held until software clears the status. */
+static uint32_t crime_error_causes(uint32_t memory_status, uint32_t cpu_status)
+{
+    return (memory_status & CRIME_MEM_ERROR_CAUSES ?
+            R_CRIME_INTBIT_MEM_ERROR_MASK : 0) |
+           (cpu_status ? R_CRIME_INTBIT_CPU_ERROR_MASK : 0);
+}
+
+/* Both engines' inputs come from the buffer level and whether they work. */
+static uint32_t crime_renderer_levels(SGICrimeState *s)
+{
+    uint32_t level = 0;
+    bool idle = true;
+
+    /* All read 0 at reset, before software has set the thresholds. */
+    if (!s->ib_programmed) {
+        return 0;
+    }
+    if (s->iris && !sgi_crime_iris_idle(s->iris)) {
+        level = sgi_crime_iris_level(s->iris);
+        idle = false;
+    }
+    return (level <= extract32(s->ib_control, 14, 7) ?
+            R_CRIME_INTBIT_RE_EMPTY_MASK : 0) |
+           (level > extract32(s->ib_control, 21, 7) ?
+            R_CRIME_INTBIT_RE_FULL_MASK : 0) |
+           (idle ? R_CRIME_INTBIT_RE_IDLE_MASK : 0);
+}
+
 static void crime_update_hardware(SGICrimeState *s)
 {
-    uint32_t latch_mask = crime_latch_mask(s);
+    uint32_t renderer = crime_renderer_levels(s);
 
-    s->latched |= s->inputs & latch_mask;
-    s->hardware = (s->inputs & ~crime_software_mask(s) & ~latch_mask) |
-                  s->latched;
+    s->latched |= (s->inputs & CRIME_LATCH_MASK) | renderer >> 3;
+    s->hardware = (s->inputs & ~(CRIME_LATCH_MASK | CRIME_SOFTWARE_ONLY)) |
+                  s->latched | renderer |
+                  crime_error_causes(s->memory_error_status,
+                                     s->cpu_error_status);
     crime_update_irq(s);
 }
 
@@ -588,6 +682,12 @@ static void crime_external_input(void *opaque, int n, int level)
     crime_mace_input(opaque, n + 16, level);
 }
 
+/* A level: CRIME holds a registered copy of the VICE interrupt pin. */
+static void crime_vice_input(void *opaque, int n, int level)
+{
+    crime_mace_input(opaque, R_CRIME_INTBIT_VICE_SHIFT, level);
+}
+
 static void crime_timer_snapshot(SGICrimeState *s, int64_t now,
                                  uint32_t *count, uint32_t *fraction)
 {
@@ -615,10 +715,91 @@ static uint32_t crime_timer_value(SGICrimeState *s)
     return count;
 }
 
+static bool crime_watchdog_running(const SGICrimeState *s)
+{
+    return s->control & R_CRIME_CONTROL_WATCHDOG_ENABLE_MASK;
+}
+
+static uint64_t crime_watchdog_elapsed(const SGICrimeState *s)
+{
+    return muldiv64(qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) -
+                    s->watchdog_epoch_ns, CRIME_TIMER_HZ,
+                    NANOSECONDS_PER_SECOND) / CRIME_WATCHDOG_TICKS;
+}
+
+/* Saving must not act on a timeout: the destination's timer takes it. */
+static uint32_t crime_watchdog_saved(const SGICrimeState *s)
+{
+    uint32_t count = s->watchdog & R_CRIME_WATCHDOG_COUNT_MASK;
+
+    if (!crime_watchdog_running(s)) {
+        return s->watchdog;
+    }
+    return (s->watchdog & R_CRIME_WATCHDOG_WARM_RESET_TIMEOUT_MASK) |
+           MIN(count + crime_watchdog_elapsed(s), CRIME_WATCHDOG_TIMEOUT);
+}
+
+/* Bring the count up to now and act on the timeouts it crossed. */
+static void crime_watchdog_sync(SGICrimeState *s)
+{
+    uint32_t count = s->watchdog & R_CRIME_WATCHDOG_COUNT_MASK;
+    uint64_t steps, sum;
+
+    if (!crime_watchdog_running(s)) {
+        return;
+    }
+    steps = crime_watchdog_elapsed(s);
+    s->watchdog_epoch_ns += muldiv64(steps * CRIME_WATCHDOG_TICKS,
+                                     NANOSECONDS_PER_SECOND, CRIME_TIMER_HZ);
+    sum = count + steps;
+    /* The first timeout flags and restarts the count; the second resets. */
+    while (sum >= CRIME_WATCHDOG_TIMEOUT) {
+        sum -= CRIME_WATCHDOG_TIMEOUT;
+        if (s->watchdog & R_CRIME_WATCHDOG_WARM_RESET_TIMEOUT_MASK) {
+            sum %= CRIME_WATCHDOG_TIMEOUT;
+            watchdog_perform_action();
+            break;
+        }
+        s->watchdog |= R_CRIME_WATCHDOG_WARM_RESET_TIMEOUT_MASK;
+        /* CRIME 1.1 soft-resets the processor here; 1.5 only flags it. */
+        if (s->legacy_software) {
+            qemu_irq_pulse(s->cpu_soft_reset);
+        }
+    }
+    s->watchdog = (s->watchdog & R_CRIME_WATCHDOG_WARM_RESET_TIMEOUT_MASK) |
+                  sum;
+}
+
+static void crime_watchdog_arm(SGICrimeState *s)
+{
+    uint32_t count = s->watchdog & R_CRIME_WATCHDOG_COUNT_MASK;
+    uint32_t left = count < CRIME_WATCHDOG_TIMEOUT ?
+                    CRIME_WATCHDOG_TIMEOUT - count : 0;
+
+    if (!crime_watchdog_running(s)) {
+        timer_del(&s->watchdog_timer);
+        return;
+    }
+    timer_mod(&s->watchdog_timer, s->watchdog_epoch_ns +
+              muldiv64_round_up((uint64_t)left * CRIME_WATCHDOG_TICKS,
+                                NANOSECONDS_PER_SECOND, CRIME_TIMER_HZ));
+}
+
+static void crime_watchdog_expire(void *opaque)
+{
+    SGICrimeState *s = opaque;
+
+    crime_watchdog_sync(s);
+    crime_watchdog_arm(s);
+}
+
+static bool crime_small_bank(const SGICrimeState *s, unsigned bank)
+{
+    return bank >= s->big_banks && bank < s->banks;
+}
+
 static void crime_update_bank_mapping(SGICrimeState *s)
 {
-    bool small = s->bank_size == CRIME_SMALL_BANK_SIZE;
-
     if (!s->alias_profile || !s->ram_aliases_initialized) {
         return;
     }
@@ -631,13 +812,15 @@ static void crime_update_bank_mapping(SGICrimeState *s)
             continue;
         }
         memory_region_set_enabled(&s->bank_ram[bank], false);
-        for (unsigned part = 0; small && part < 3; part++) {
+        for (unsigned part = 0; crime_small_bank(s, bank) && part < 3;
+             part++) {
             memory_region_set_enabled(&s->bank_wrap[bank][part], false);
         }
     }
     memory_region_set_enabled(&s->reset_low_ram, false);
     for (unsigned bank = 0; bank < SGI_CRIME_BANK_COUNT; bank++) {
         uint16_t control = s->bank_control[bank];
+        bool small = crime_small_bank(s, bank);
         bool big = control & CRIME_BANK_64_MBIT;
         hwaddr address = big ? ((control >> 2) & 7) * CRIME_BANK_SIZE :
                                (control & CRIME_BANK_BASE) *
@@ -658,8 +841,7 @@ static void crime_update_bank_mapping(SGICrimeState *s)
                                       bank != 0 || !s->reset_low_ram_active);
         }
         /* A 32 MiB part under the 128 MiB geometry repeats four times. */
-        for (unsigned part = 0; bank < s->banks && big && small &&
-             part < 3; part++) {
+        for (unsigned part = 0; big && small && part < 3; part++) {
             memory_region_set_address(&s->bank_wrap[bank][part], address +
                                       (part + 1) * CRIME_SMALL_BANK_SIZE);
             memory_region_set_enabled(&s->bank_wrap[bank][part], true);
@@ -671,16 +853,17 @@ static void crime_update_bank_mapping(SGICrimeState *s)
     qatomic_inc(&s->map_generation);
 }
 
+/* The bank matches, so nothing is flagged; what it reads is unknown. */
 static MemTxResult crime_unsupported_geometry(void *opaque, hwaddr offset)
 {
     const uint16_t *control = opaque;
     hwaddr address = (*control & CRIME_BANK_BASE) * CRIME_SMALL_BANK_SIZE +
                       offset;
 
-    qemu_log_mask(LOG_GUEST_ERROR,
+    qemu_log_mask(LOG_UNIMP,
                   "sgi-crime: unsupported 16 Mbit bank geometry at "
                   "RAM offset 0x%" HWADDR_PRIx "\n", address);
-    return MEMTX_ERROR;
+    return MEMTX_OK;
 }
 
 static MemTxResult crime_unsupported_geometry_read(void *opaque, hwaddr offset,
@@ -737,11 +920,60 @@ static const MemoryRegionOps crime_empty_bank_ops = {
               .unaligned = true },
 };
 
-static MemTxResult crime_invalid_ram_access(SGICrimeState *s, hwaddr address,
-                                             bool write)
+/* Software takes one requester and one type bit: the latest miss wins. */
+void sgi_crime_memory_address_error(SGICrimeState *s, hwaddr address,
+                                    uint32_t status)
 {
-    s->memory_error_status |= write ? CRIME_ERROR_WRITE : CRIME_ERROR_READ;
+    s->memory_error_status = status;
     s->memory_error_address = address & R_CRIME_MEM_ERROR_ADDR_ADDRESS_MASK;
+    crime_update_hardware(s);
+}
+
+void sgi_crime_memory_error(DeviceState *dev, hwaddr address, bool write,
+                            uint8_t mace_id)
+{
+    sgi_crime_memory_address_error(SGI_CRIME(dev), address,
+        R_CRIME_MEM_ERROR_STAT_MACE_ACCESS_MASK |
+        (mace_id & R_CRIME_MEM_ERROR_STAT_MACE_ID_MASK) |
+        (write ? CRIME_ERROR_WRITE : CRIME_ERROR_READ));
+}
+
+void sgi_crime_mace_dma_result(MemTxResult result, uint8_t mace_id)
+{
+    SGICrimeState *s = result & MEMTX_ERROR ? sgi_crime_find() : NULL;
+
+    /* An unrecorded miss must not relabel an earlier CPU error. */
+    if (s && s->miss_recorded &&
+        (s->memory_error_status & CRIME_ERROR_CPU)) {
+        sgi_crime_memory_error(DEVICE(s), s->memory_error_address,
+                               s->memory_error_status & CRIME_ERROR_WRITE,
+                               mace_id);
+    }
+}
+
+/* A monitor or debugger read must leave no error for the guest to find. */
+static bool crime_guest_access(MemTxAttrs attrs)
+{
+    if (attrs.debug) {
+        return false;
+    }
+    /* With a qtest client, a QMP device stands in for the processor. */
+    if (monitor_cur()) {
+        return qtest_driver() &&
+               object_dynamic_cast(OBJECT(monitor_cur()), TYPE_MONITOR_QMP);
+    }
+    /* gdb reads a stopped machine from outside any processor. */
+    return current_cpu || runstate_is_running() || qtest_driver();
+}
+
+static MemTxResult crime_invalid_ram_access(SGICrimeState *s, hwaddr address,
+                                            bool write, MemTxAttrs attrs)
+{
+    s->miss_recorded = crime_guest_access(attrs);
+    if (s->miss_recorded) {
+        sgi_crime_memory_address_error(s, address, CRIME_ERROR_CPU |
+            (write ? CRIME_ERROR_WRITE : CRIME_ERROR_READ));
+    }
     qemu_log_mask(LOG_GUEST_ERROR,
                   "sgi-crime: unmatched RAM %s at offset 0x%" HWADDR_PRIx
                   "\n", write ? "write" : "read", address);
@@ -753,14 +985,14 @@ static MemTxResult crime_invalid_ram_read(void *opaque, hwaddr address,
                                           MemTxAttrs attrs)
 {
     *value = 0;
-    return crime_invalid_ram_access(opaque, address, false);
+    return crime_invalid_ram_access(opaque, address, false, attrs);
 }
 
 static MemTxResult crime_invalid_ram_write(void *opaque, hwaddr address,
                                            uint64_t value, unsigned size,
                                            MemTxAttrs attrs)
 {
-    return crime_invalid_ram_access(opaque, address, true);
+    return crime_invalid_ram_access(opaque, address, true, attrs);
 }
 
 static const MemoryRegionOps crime_invalid_ram_ops = {
@@ -771,6 +1003,61 @@ static const MemoryRegionOps crime_invalid_ram_ops = {
                .unaligned = true },
     .impl = { .min_access_size = 1, .max_access_size = 8,
               .unaligned = true },
+};
+
+/*
+ * An address no chip claims. Which addresses a part refuses is not
+ * documented: these are the specification's reserved ranges, less the part
+ * the no-ECC repeat covers.
+ */
+static MemTxResult crime_unclaimed_access(CrimeUnclaimed *u, hwaddr offset,
+                                          MemTxAttrs attrs)
+{
+    SGICrimeState *s = u->crime;
+    hwaddr address = u->base + offset;
+
+    /* A CPU error: a device master has its own error path. */
+    if (crime_guest_access(attrs) && (current_cpu || qtest_driver())) {
+        s->cpu_error_status |= CRIME_CPU_ERROR_ADDRESS;
+        s->cpu_error_address = extract64(address, 2, 32);
+        crime_update_hardware(s);
+    }
+    qemu_log_mask(LOG_GUEST_ERROR,
+                  "sgi-crime: access to unclaimed address 0x%" HWADDR_PRIx
+                  "\n", address);
+    return MEMTX_ERROR;
+}
+
+static MemTxResult crime_unclaimed_read(void *opaque, hwaddr offset,
+                                        uint64_t *value, unsigned size,
+                                        MemTxAttrs attrs)
+{
+    *value = 0;
+    return crime_unclaimed_access(opaque, offset, attrs);
+}
+
+static MemTxResult crime_unclaimed_write(void *opaque, hwaddr offset,
+                                         uint64_t value, unsigned size,
+                                         MemTxAttrs attrs)
+{
+    return crime_unclaimed_access(opaque, offset, attrs);
+}
+
+static const MemoryRegionOps crime_unclaimed_ops = {
+    .read_with_attrs = crime_unclaimed_read,
+    .write_with_attrs = crime_unclaimed_write,
+    .endianness = DEVICE_BIG_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 8,
+               .unaligned = true },
+    .impl = { .min_access_size = 1, .max_access_size = 8,
+              .unaligned = true },
+};
+
+static const struct {
+    hwaddr base, size;
+} crime_unclaimed_ranges[] = {
+    { 0x00c0000000ULL, 0x40000000ULL },
+    { 0x0300000000ULL, (1ULL << 40) - 0x0300000000ULL },
 };
 
 #define CRIME_IRIS_POLL_WAIT_NS (100 * SCALE_US)
@@ -802,9 +1089,6 @@ static MemTxResult crime_iris_read(SGICrimeState *s, hwaddr offset,
 {
     uint32_t hi, lo;
 
-    if ((size != 4 && size != 8) || (offset & (size - 1))) {
-        return crime_transfer_fail(offset, "unsupported renderer read width");
-    }
     if (s->iris_halted) {
         /* A halted engine never drains: answer from its registers, no wait. */
         sgi_crime_iris_read_halted(s->iris, offset - CRIME_RE_BASE, &hi);
@@ -826,7 +1110,15 @@ static MemTxResult crime_iris_read(SGICrimeState *s, hwaddr offset,
     if (!crime_iris_read_word(s, offset - CRIME_RE_BASE, &hi) ||
         (size == 8 &&
          !crime_iris_read_word(s, offset - CRIME_RE_BASE + 4, &lo))) {
-        return crime_transfer_fail(offset, "renderer stayed busy for a read");
+        /* A guest must not stop the machine: answer as a busy engine does. */
+        qemu_log_mask(LOG_UNIMP,
+                      "sgi-crime: renderer stayed busy for a read at 0x%"
+                      HWADDR_PRIx "\n", offset);
+        sgi_crime_iris_read_halted(s->iris, offset - CRIME_RE_BASE, &hi);
+        if (size == 8) {
+            sgi_crime_iris_read_halted(s->iris, offset - CRIME_RE_BASE + 4,
+                                       &lo);
+        }
     }
     if (size == 4) {
         *value = hi;
@@ -839,17 +1131,276 @@ static MemTxResult crime_iris_read(SGICrimeState *s, hwaddr offset,
 static MemTxResult crime_iris_write(SGICrimeState *s, hwaddr offset,
                                     uint64_t value, unsigned size)
 {
-    if ((size != 4 && size != 8) || (offset & (size - 1))) {
-        return crime_transfer_fail(offset, "unsupported renderer write width");
-    }
     s->iris_polled_busy = false;
     if (!sgi_crime_iris_write(s->iris, offset - CRIME_RE_BASE, value,
                               size * 8)) {
-        return crime_transfer_fail(offset,
-                                   "renderer interface buffer stayed full");
+        qemu_log_mask(LOG_UNIMP,
+                      "sgi-crime: renderer interface buffer stayed full, "
+                      "write at 0x%" HWADDR_PRIx " dropped\n", offset);
     }
     crime_deadline_arm(s);
     return MEMTX_OK;
+}
+
+static MemTxResult crime_no_renderer(SGICrimeState *s, hwaddr offset,
+                                     const char *what)
+{
+    g_autofree char *reason = g_strdup_printf("unsupported register %s", what);
+
+    qemu_log_mask(LOG_UNIMP,
+                  "sgi-crime: unsupported %s at 0x%" HWADDR_PRIx "\n",
+                  what, offset);
+    return (s->functional_memory_transfer || s->legacy_software) ?
+        crime_transfer_fail(offset, reason) : MEMTX_ERROR;
+}
+
+static uint64_t crime_register_value(SGICrimeState *s, hwaddr offset)
+{
+    if (offset >= A_CRIME_MEM_BANK_CONTROL && offset <= CRIME_BANK_LAST) {
+        unsigned bank = CRIME_BANK_INDEX(offset);
+
+        return s->eight_128m_banks ? s->bank_control[bank] : bank;
+    }
+    switch (offset) {
+    case A_CRIME_ID:
+        return s->legacy_software ? CRIME_ID_LOW_BYTE_SHIPPED :
+                                    CRIME_ID_REVISION;
+    case A_CRIME_CONTROL:
+        /* Bit 8 reports the CPU's byte order. */
+        return (s->cpu_big_endian ? R_CRIME_CONTROL_ENDIAN_MASK : 0) |
+               s->control;
+    case A_CRIME_INTSTAT:
+        crime_update_hardware(s);
+        return s->hardware | s->software;
+    case A_CRIME_INTMASK:
+        return s->enable;
+    case A_CRIME_SOFTINT:
+        return s->software;
+    case A_CRIME_HARDINT:
+        crime_update_hardware(s);
+        return s->hardware;
+    case A_CRIME_WATCHDOG:
+        crime_watchdog_sync(s);
+        return s->watchdog;
+    case A_CRIME_TIMER:
+        return crime_timer_value(s);
+    case A_CRIME_CPU_ERROR_ADDR:
+        return s->cpu_error_address;
+    case A_CRIME_CPU_ERROR_STAT:
+        if (s->legacy_software) {
+            return s->cpu_error_status;
+        }
+        break;
+    case A_CRIME_CPU_ERROR_STAT_15:
+        if (!s->legacy_software) {
+            return s->cpu_error_status;
+        }
+        break;
+    case A_CRIME_MEM_CONTROL:
+        return s->engine.transfer.ecc_enable;
+    case A_CRIME_MEM_REFRESH:
+        return s->refresh;
+    case A_CRIME_MEM_ERROR_STAT:
+        return s->memory_error_status;
+    case A_CRIME_MEM_ERROR_ADDR:
+        return s->memory_error_address;
+    case A_CRIME_MEM_ERROR_ECC_REPL:
+        return s->ecc_replacement;
+    case A_CRIME_VICE_ERROR_ADDR:
+    case A_CRIME_MEM_ERROR_ECC_SYN:
+    case A_CRIME_MEM_ERROR_ECC_CHK:
+        /* No VICE error, ECC error or check-bit storage is modelled. */
+        qemu_log_mask(LOG_UNIMP,
+                      "sgi-crime: error register 0x%" HWADDR_PRIx
+                      " read as zero (approximation)\n",
+                      (hwaddr)(CRIME_BLOCK_ADDR + offset));
+        return 0;
+    default:
+        break;
+    }
+    qemu_log_mask(LOG_UNIMP,
+                  "sgi-crime: unsupported read at 0x%" HWADDR_PRIx
+                  " returns zero\n", offset);
+    return 0;
+}
+
+static MemTxResult crime_register_read(SGICrimeState *s, hwaddr offset,
+                                       uint64_t *value, unsigned size)
+{
+    unsigned lane = offset & 7;
+    /* The PROM loads the ID low word and each bank control as words. */
+    bool known_word = size == 4 && !(offset & 3) &&
+                      (offset == A_CRIME_ID + 4 ||
+                       (offset >= A_CRIME_MEM_BANK_CONTROL &&
+                        offset <= CRIME_BANK_LAST + 4));
+
+    *value = 0;
+    /* The specification asks for doublewords and gives no narrower answer. */
+    if ((size != 8 || lane) && !s->legacy_software && !known_word) {
+        qemu_log_mask(LOG_UNIMP,
+                      "sgi-crime: %u-byte read at 0x%" HWADDR_PRIx
+                      " answered from its lane (approximation)\n",
+                      size, offset);
+    }
+    if (lane + size > 8) {
+        qemu_log_mask(LOG_GUEST_ERROR,
+                      "sgi-crime: unaligned %u-byte read at 0x%" HWADDR_PRIx
+                      " returns zero\n", size, offset);
+        return MEMTX_OK;
+    }
+    *value = extract64(crime_register_value(s, offset - lane),
+                       8 * (8 - lane - size), 8 * size);
+    return MEMTX_OK;
+}
+
+static void crime_write_control(SGICrimeState *s, uint64_t value)
+{
+    if (value & R_CRIME_CONTROL_COLD_RESET_MASK) {
+        /* Self-clearing power-on reset. */
+        qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
+        return;
+    }
+    if (value & R_CRIME_CONTROL_SOFT_RESET_MASK) {
+        /*
+         * Self-clearing. The 1.5 specification does not use the bit, but
+         * the PROM stores it in a loop that only a reset ends.
+         */
+        qemu_irq_pulse(s->cpu_soft_reset);
+    }
+    /* A disabled watchdog holds its count. */
+    crime_watchdog_sync(s);
+    if (!crime_watchdog_running(s)) {
+        s->watchdog_epoch_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    }
+    s->control = value & CRIME_CONTROL_STORED;
+    crime_watchdog_arm(s);
+}
+
+static void crime_write_bank(SGICrimeState *s, unsigned bank, uint64_t value)
+{
+    if (!s->eight_128m_banks) {
+        qemu_log_mask(LOG_UNIMP,
+                      "sgi-crime: bank %u control write ignored by the flat "
+                      "RAM profile\n", bank);
+        return;
+    }
+    s->bank_control[bank] = value & CRIME_BANK_FIELDS;
+    if (s->reset_low_ram_active) {
+        s->reset_low_ram_active = false;
+        qemu_log_mask(LOG_UNIMP,
+                      "sgi-crime: reset low-RAM approximation ended by bank "
+                      "%u control write at register offset 0x%" HWADDR_PRIx
+                      " value 0x%" PRIx64 "\n", bank,
+                      (hwaddr)(A_CRIME_MEM_BANK_CONTROL +
+                               bank * CRIME_MEM_BANK_CONTROL_STRIDE), value);
+    }
+    crime_update_bank_mapping(s);
+}
+
+/* The hardware accepts every write; what it does not define is dropped. */
+static void crime_register_write(SGICrimeState *s, hwaddr offset,
+                                 uint64_t value, unsigned size)
+{
+    if (size != 8 || offset & 7) {
+        qemu_log_mask(LOG_UNIMP,
+                      "sgi-crime: %u-byte write at 0x%" HWADDR_PRIx
+                      " value 0x%" PRIx64 " dropped\n", size, offset, value);
+        return;
+    }
+    if (offset == A_CRIME_MEM_CONTROL ||
+        (offset >= A_CRIME_MEM_BANK_CONTROL && offset <= CRIME_BANK_LAST)) {
+        crime_drain(s, CRIME_DRAIN_BANK_WRITE);
+    }
+    if (offset >= A_CRIME_MEM_BANK_CONTROL && offset <= CRIME_BANK_LAST) {
+        crime_write_bank(s, CRIME_BANK_INDEX(offset), value);
+        return;
+    }
+    switch (offset) {
+    case A_CRIME_CONTROL:
+        crime_write_control(s, value);
+        return;
+    case A_CRIME_INTMASK:
+        /* A kernel's sign-extended 32-bit mask is not worth a line. */
+        if (value >> 32 && value != (uint64_t)(int64_t)(int32_t)value &&
+            crime_log_new(&s->engine, 1ULL << 56 | value >> 32)) {
+            qemu_log_mask(LOG_UNIMP,
+                          "sgi-crime: ignoring interrupt-mask upper bits "
+                          "0x%" PRIx32 "\n", (uint32_t)(value >> 32));
+        }
+        s->enable = value;
+        crime_update_hardware(s);
+        return;
+    case A_CRIME_SOFTINT:
+        s->software = value & CRIME_SOFTWARE_MASK;
+        crime_update_irq(s);
+        return;
+    case A_CRIME_HARDINT:
+        s->latched &= value;
+        crime_update_hardware(s);
+        return;
+    case A_CRIME_WATCHDOG:
+        s->watchdog = value & (R_CRIME_WATCHDOG_WARM_RESET_TIMEOUT_MASK |
+                               R_CRIME_WATCHDOG_COUNT_MASK);
+        s->watchdog_epoch_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+        crime_watchdog_arm(s);
+        return;
+    case A_CRIME_TIMER:
+        s->timer_base = value;
+        s->timer_fraction = 0;
+        s->timer_epoch_ns = sgi_clock_now();
+        return;
+    case A_CRIME_CPU_ERROR_STAT:
+    case A_CRIME_CPU_ERROR_STAT_15:
+        if (s->legacy_software == (offset == A_CRIME_CPU_ERROR_STAT)) {
+            s->cpu_error_status = value & 7;
+            crime_update_hardware(s);
+            return;
+        }
+        break;
+    case A_CRIME_MEM_CONTROL:
+        s->engine.transfer.ecc_enable = value & CRIME_MEM_CONTROL_STORED;
+        if (value & R_CRIME_MEM_CONTROL_ECC_ENABLE_MASK) {
+            crime_healthy_memory_notice(s);
+        }
+        if (value & R_CRIME_MEM_CONTROL_USE_REPL_CHECK_MASK) {
+            qemu_log_mask(LOG_UNIMP,
+                          "sgi-crime: replacement check bits are not stored\n");
+        }
+        return;
+    case A_CRIME_MEM_REFRESH:
+        s->refresh = value & CRIME_REFRESH_MASK;
+        return;
+    case A_CRIME_MEM_ERROR_STAT:
+        s->memory_error_status = value & CRIME_MEM_ERROR_STORED;
+        crime_update_hardware(s);
+        return;
+    case A_CRIME_MEM_ERROR_ECC_REPL:
+        s->ecc_replacement = value;
+        return;
+    default:
+        break;
+    }
+    qemu_log_mask(LOG_UNIMP,
+                  "sgi-crime: write at 0x%" HWADDR_PRIx " value 0x%" PRIx64
+                  " ignored (read-only or unimplemented)\n", offset, value);
+}
+
+/*
+ * A user program reaches the renderer window: an access no engine decodes
+ * is dropped there, where a refusal would stop the machine.
+ */
+static bool crime_renderer_lane(SGICrimeState *s, hwaddr offset,
+                                unsigned size)
+{
+    if (offset < CRIME_RE_BASE ||
+        !(s->iris || s->functional_memory_transfer || s->legacy_software) ||
+        ((size == 4 || size == 8) && !(offset & (size - 1)))) {
+        return false;
+    }
+    qemu_log_mask(LOG_UNIMP,
+                  "sgi-crime: %u-byte renderer access at 0x%" HWADDR_PRIx
+                  " ignored\n", size, offset);
+    return true;
 }
 
 static MemTxResult crime_read(void *opaque, hwaddr offset, uint64_t *value,
@@ -858,6 +1409,10 @@ static MemTxResult crime_read(void *opaque, hwaddr offset, uint64_t *value,
     SGICrimeState *s = opaque;
 
     crime_drain(s, CRIME_DRAIN_REGISTER_READ);
+    if (crime_renderer_lane(s, offset, size)) {
+        *value = 0;
+        return MEMTX_OK;
+    }
     if (s->iris && offset >= CRIME_RE_BASE) {
         return crime_iris_read(s, offset, value, size);
     }
@@ -871,143 +1426,15 @@ static MemTxResult crime_read(void *opaque, hwaddr offset, uint64_t *value,
 
         return crime_engine_result(result, &refusal);
     }
-    if (s->legacy_software && offset == 0x003c && size == 4) {
-        *value = crime_timer_value(s);
-        return MEMTX_OK;
+    if (offset < CRIME_RE_BASE) {
+        return crime_register_read(s, offset, value, size);
     }
     if (s->empty_renderer_status && offset == CRIME_RENDER_STATUS &&
         size == 4) {
         *value = CRIME_EMPTY_RENDER_STATUS;
         return MEMTX_OK;
     }
-    if (s->prom_id_word && offset == 0x0004 && size == 4) {
-        *value = s->legacy_software ? CRIME_ID_LOW_BYTE_SHIPPED :
-                                       CRIME_ID_REVISION;
-        return MEMTX_OK;
-    }
-    /* Legacy compatibility reads extend the documented doubleword interface. */
-    if (s->legacy_software && size == 4 && !(offset & 3) &&
-        offset >= A_CRIME_MEM_BANK_CONTROL && offset <= CRIME_BANK_LAST + 4) {
-        unsigned bank = CRIME_BANK_INDEX(offset);
-        uint64_t control = s->eight_128m_banks ? s->bank_control[bank] : bank;
-
-        *value = offset & 4 ? (uint32_t)control : control >> 32;
-        return MEMTX_OK;
-    }
-    if (size != 8 || offset & 7) {
-        qemu_log_mask(LOG_GUEST_ERROR,
-                      "sgi-crime: invalid %u-byte read at 0x%" HWADDR_PRIx
-                      "\n", size, offset);
-        return (s->functional_memory_transfer || s->legacy_software) ?
-            crime_transfer_fail(offset, "invalid register width or alignment") :
-            MEMTX_ERROR;
-    }
-    if (offset >= A_CRIME_MEM_BANK_CONTROL && offset <= CRIME_BANK_LAST) {
-        unsigned bank = CRIME_BANK_INDEX(offset);
-
-        *value = s->eight_128m_banks ? s->bank_control[bank] : bank;
-        return MEMTX_OK;
-    }
-    switch (offset) {
-    case A_CRIME_ID:
-        *value = s->legacy_software ? CRIME_ID_LOW_BYTE_SHIPPED :
-                                       CRIME_ID_REVISION;
-        break;
-    case A_CRIME_CONTROL:
-        /* Bit 8 reports the CPU's byte order; bits 13:12 are legacy only. */
-        *value = (s->cpu_big_endian ? R_CRIME_CONTROL_ENDIAN_MASK : 0) |
-                 (s->legacy_software ?
-                  (uint32_t)s->control_check << 12 :
-                  (uint32_t)CRIME_CONTROL_RESET);
-        break;
-    case A_CRIME_INTSTAT:
-        *value = s->hardware | s->software;
-        break;
-    case A_CRIME_INTMASK:
-        *value = s->enable;
-        break;
-    case A_CRIME_SOFTINT:
-        *value = s->software;
-        break;
-    case A_CRIME_HARDINT:
-        *value = s->hardware;
-        break;
-    case A_CRIME_WATCHDOG: /* Watchdog remains disabled. */
-        *value = 0;
-        break;
-    case A_CRIME_CPU_ERROR_ADDR:
-        *value = s->legacy_software ? s->cpu_error_address : 0;
-        break;
-    case A_CRIME_CPU_ERROR_STAT:
-        if (!s->legacy_software) {
-            goto unsupported;
-        }
-        *value = s->cpu_error_status;
-        break;
-    case A_CRIME_CPU_ERROR_STAT_15:
-        if (s->legacy_software) {
-            goto unsupported;
-        }
-        *value = 0;
-        break;
-    case A_CRIME_TIMER:
-        *value = crime_timer_value(s);
-        break;
-    case A_CRIME_MEM_CONTROL:
-        *value = s->functional_memory_transfer ?
-                 s->engine.transfer.ecc_enable : 0;
-        break;
-    case A_CRIME_MEM_ERROR_ECC_REPL:
-        *value = s->ecc_replacement;
-        break;
-    case A_CRIME_VICE_ERROR_ADDR:
-    case A_CRIME_MEM_ERROR_ECC_CHK:
-        if (!s->legacy_software) {
-            goto unsupported;
-        }
-        /* fall through */
-    case A_CRIME_MEM_ERROR_ECC_SYN:
-        if (s->legacy_software) {
-            /*
-             * Approximation: no VICE error source, syndrome or check-bit
-             * storage is modeled, and zero is not what hardware claims.
-             */
-            qemu_log_mask(LOG_UNIMP,
-                          "sgi-crime: error register 0x%" HWADDR_PRIx
-                          " read as zero (approximation)\n",
-                          (hwaddr)(CRIME_BLOCK_ADDR + offset));
-            *value = 0;
-            break;
-        }
-        if (s->functional_memory_transfer) {
-            *value = 0;
-            break;
-        }
-        goto unsupported;
-    case A_CRIME_MEM_ERROR_STAT:
-        if (s->eight_128m_banks || s->functional_memory_transfer ||
-            s->legacy_software) {
-            *value = s->memory_error_status;
-            break;
-        }
-        goto unsupported;
-    case A_CRIME_MEM_ERROR_ADDR:
-        if (s->eight_128m_banks || s->functional_memory_transfer ||
-            s->legacy_software) {
-            *value = s->memory_error_address;
-            break;
-        }
-        goto unsupported;
-    default:
-    unsupported:
-        qemu_log_mask(LOG_UNIMP,
-                      "sgi-crime: unsupported read at 0x%" HWADDR_PRIx
-                      "\n", offset);
-        return (s->functional_memory_transfer || s->legacy_software) ?
-            crime_transfer_fail(offset, "unsupported register read") :
-            MEMTX_ERROR;
-    }
-    return MEMTX_OK;
+    return crime_no_renderer(s, offset, "read");
 }
 
 static MemTxResult crime_write(void *opaque, hwaddr offset, uint64_t value,
@@ -1015,8 +1442,37 @@ static MemTxResult crime_write(void *opaque, hwaddr offset, uint64_t value,
 {
     SGICrimeState *s = opaque;
 
+    if (crime_renderer_lane(s, offset, size)) {
+        return MEMTX_OK;
+    }
+    if (offset == CRIME_IB_CTL && size == 4 &&
+        (s->iris || s->functional_memory_transfer)) {
+        s->ib_control = value;
+        s->ib_programmed = true;
+        crime_update_hardware(s);
+        /* A register of the buffer itself: queued, it would fill a slot. */
+        if (s->iris) {
+            return MEMTX_OK;
+        }
+    }
+    if (offset == CRIME_IB_RESET && size == 4 && !value &&
+        (s->iris || s->functional_memory_transfer)) {
+        s->ib_control = 0;
+        s->ib_programmed = false;
+        crime_update_hardware(s);
+        /* The legacy native engine notes the write itself. */
+        if (s->iris || !s->legacy_software) {
+            return MEMTX_OK;
+        }
+    }
     if (s->iris && offset >= CRIME_RE_BASE) {
-        return crime_iris_write(s, offset, value, size);
+        MemTxResult result = crime_iris_write(s, offset, value, size);
+
+        /* A latch holds a level that only this write may see. */
+        if (s->enable & (CRIME_RENDERER_LEVELS | CRIME_RENDERER_LEVELS >> 3)) {
+            crime_update_hardware(s);
+        }
+        return result;
     }
     if (s->functional_memory_transfer && offset >= CRIME_RE_BASE) {
         CrimeRefusal refusal;
@@ -1035,172 +1491,11 @@ static MemTxResult crime_write(void *opaque, hwaddr offset, uint64_t value,
 
         return crime_engine_result(result, &refusal);
     }
-    if (size != 8 || offset & 7) {
-        qemu_log_mask(LOG_GUEST_ERROR,
-                      "sgi-crime: invalid %u-byte write at 0x%" HWADDR_PRIx
-                      "\n", size, offset);
-        return (s->functional_memory_transfer || s->legacy_software) ?
-            crime_transfer_fail(offset, "invalid register width or alignment") :
-            MEMTX_ERROR;
+    if (offset >= CRIME_RE_BASE) {
+        return crime_no_renderer(s, offset, "write");
     }
-    if (offset == A_CRIME_MEM_CONTROL ||
-        (offset >= A_CRIME_MEM_BANK_CONTROL && offset <= CRIME_BANK_LAST)) {
-        crime_drain(s, CRIME_DRAIN_BANK_WRITE);
-    }
-    if (offset == A_CRIME_CONTROL &&
-        value == R_CRIME_CONTROL_COLD_RESET_MASK) {
-        /* Cold reset, self-clearing; only the lone bit is modelled. */
-        qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
-        return MEMTX_OK;
-    }
-    if (offset == A_CRIME_MEM_CONTROL &&
-        (value & R_CRIME_MEM_CONTROL_USE_REPL_CHECK_MASK)) {
-        qemu_log_mask(LOG_UNIMP,
-                      "sgi-crime: unsupported ECC replacement request "
-                      "at 0x14000200 value 0x%" PRIx64 "\n", value);
-        return (s->functional_memory_transfer || s->legacy_software) ?
-            crime_transfer_fail(offset, "unsupported ECC replacement") :
-            MEMTX_ERROR;
-    }
-    if (offset >= A_CRIME_MEM_BANK_CONTROL && offset <= CRIME_BANK_LAST &&
-        s->eight_128m_banks) {
-        unsigned bank = CRIME_BANK_INDEX(offset);
-
-        if (!(value & ~(uint64_t)CRIME_BANK_FIELDS)) {
-            s->bank_control[bank] = value;
-            if (s->reset_low_ram_active) {
-                s->reset_low_ram_active = false;
-                qemu_log_mask(LOG_UNIMP,
-                              "sgi-crime: reset low-RAM approximation ended "
-                              "by bank %u control write at register offset "
-                              "0x%" HWADDR_PRIx
-                              " value 0x%" PRIx64 "\n",
-                              bank, offset, value);
-            }
-            crime_update_bank_mapping(s);
-            return MEMTX_OK;
-        }
-    }
-    if (s->legacy_software) {
-        switch (offset) {
-        case A_CRIME_CONTROL:
-            /* Bit 8 is read-only; bits 13:12 are both clear or both set. */
-            if (!(value & ~(uint64_t)R_CRIME_CONTROL_ENDIAN_MASK) ||
-                (value & ~(uint64_t)R_CRIME_CONTROL_ENDIAN_MASK) ==
-                (R_CRIME_CONTROL_SYSADC_GEN_ENABLE_MASK |
-                 R_CRIME_CONTROL_SYSADC_CHECK_ENABLE_MASK)) {
-                s->control_check = (value >> 12) & 3;
-                return MEMTX_OK;
-            }
-            break;
-        case A_CRIME_INTSTAT:
-        case A_CRIME_WATCHDOG:
-            if (!value) {
-                return MEMTX_OK;
-            }
-            break;
-        case A_CRIME_MEM_ERROR_STAT:
-            if (!value) {
-                /* The error address latch is kept. */
-                s->memory_error_status = 0;
-                return MEMTX_OK;
-            }
-            break;
-        case A_CRIME_MEM_CONTROL:
-            if (!s->functional_memory_transfer && !value) {
-                return MEMTX_OK;
-            }
-            break;
-        case A_CRIME_CPU_ERROR_STAT:
-            if (!value) {
-                s->cpu_error_status = 0;
-                return MEMTX_OK;
-            }
-            break;
-        case A_CRIME_CPU_ERROR_ENA:
-            if (!value) {
-                /* Public evidence leaves the legacy enable bits unknown. */
-                qemu_log_mask(LOG_UNIMP,
-                              "sgi-crime: legacy CPU error enable "
-                              "%u-byte zero write at 0x14000050 "
-                              "accepted as a no-op approximation\n", size);
-                return MEMTX_OK;
-            }
-            break;
-        default:
-            break;
-        }
-    }
-    if (s->functional_memory_transfer) {
-        switch (offset) {
-        case A_CRIME_MEM_CONTROL:
-            if (value <= 1) {
-                s->engine.transfer.ecc_enable = value;
-                if (value) {
-                    crime_healthy_memory_notice(s);
-                }
-                return MEMTX_OK;
-            }
-            break;
-        case A_CRIME_MEM_ERROR_STAT:
-            if (!value) {
-                return MEMTX_OK;
-            }
-            break;
-        default:
-            break;
-        }
-    }
-    switch (offset) {
-    case A_CRIME_MEM_ERROR_ECC_REPL:
-        if (value <= UINT8_MAX) {
-            s->ecc_replacement = value;
-            return MEMTX_OK;
-        }
-        break;
-    case A_CRIME_INTMASK:
-        if (s->legacy_software && (value >> 32)) {
-            qemu_log_mask(LOG_UNIMP,
-                          "sgi-crime: ignoring legacy interrupt-mask upper "
-                          "bits 0x%" PRIx32 "\n", (uint32_t)(value >> 32));
-            value = (uint32_t)value;
-        }
-        if (!(value >> 32)) {
-            s->enable = value;
-            crime_update_irq(s);
-            return MEMTX_OK;
-        }
-        break;
-    case A_CRIME_SOFTINT:
-        if (!(value & ~(uint64_t)crime_software_mask(s))) {
-            s->software = value;
-            crime_update_irq(s);
-            return MEMTX_OK;
-        }
-        break;
-    case A_CRIME_HARDINT:
-        if (!(value >> 32)) {
-            s->latched &= value;
-            crime_update_hardware(s);
-            return MEMTX_OK;
-        }
-        break;
-    case A_CRIME_TIMER:
-        if (s->legacy_software || !(value >> 32)) {
-            s->timer_base = value;
-            s->timer_fraction = 0;
-            s->timer_epoch_ns = sgi_clock_now();
-            return MEMTX_OK;
-        }
-        break;
-    default:
-        break;
-    }
-    qemu_log_mask(LOG_UNIMP,
-                  "sgi-crime: unsupported write at 0x%" HWADDR_PRIx
-                  " value 0x%" PRIx64 "\n", offset, value);
-    return (s->functional_memory_transfer || s->legacy_software) ?
-        crime_transfer_fail(offset, "unsupported register write") : MEMTX_ERROR;
+    crime_register_write(s, offset, value, size);
+    return MEMTX_OK;
 }
 
 static const MemoryRegionOps crime_ops = {
@@ -1233,7 +1528,13 @@ static void crime_reset_enter(Object *obj, ResetType type)
     s->timer_epoch_ns = sgi_clock_now();
     s->memory_error_status = 0;
     s->memory_error_address = 0;
-    s->control_check = 0;
+    s->control = s->legacy_software ? 0 : CRIME_CONTROL_RESET;
+    s->refresh = 0;
+    s->ib_control = 0;
+    s->ib_programmed = false;
+    s->watchdog = 0;
+    timer_del(&s->watchdog_timer);
+    s->engine.transfer.ecc_enable = 0;
     s->ecc_replacement = 0;
     s->reset_low_ram_active = s->reset_low_ram_approx;
     if (s->reset_low_ram_active) {
@@ -1262,6 +1563,14 @@ static bool crime_pre_save(void *opaque, Error **errp)
     uint32_t count, fraction;
 
     crime_drain(s, CRIME_DRAIN_MIGRATION);
+    s->incoming_watchdog = crime_watchdog_saved(s);
+    s->incoming_control = s->control;
+    s->incoming_refresh = s->refresh;
+    s->incoming_ib_control = s->ib_control;
+    s->incoming_ib_programmed = s->ib_programmed;
+    memcpy(s->incoming_bank_control, s->bank_control,
+           sizeof(s->bank_control));
+    s->incoming_reset_low_ram_active = s->reset_low_ram_active;
     if (s->iris) {
         size_t cap = sgi_crime_iris_state_words_max();
 
@@ -1293,35 +1602,133 @@ static bool crime_pre_save(void *opaque, Error **errp)
     return true;
 }
 
+/*
+ * An iris engine state is a version, a register count, the registers, a count
+ * of queued writes, then each write's offset, low and high word.
+ */
+#define CRIME_IRIS_STATE_VERSION 1
+#define CRIME_IRIS_STATE_HEADER 2
+#define CRIME_IRIS_WIDE (1U << 31)
+
+static bool crime_iris_state_valid(const uint32_t *w, uint32_t n)
+{
+    uint32_t regs;
+
+    if (n < CRIME_IRIS_STATE_HEADER + 1 || w[0] != CRIME_IRIS_STATE_VERSION) {
+        return false;
+    }
+    regs = w[1];
+    return regs >= CRIME_STATE_REG_WORDS &&
+           regs <= n - CRIME_IRIS_STATE_HEADER - 1 &&
+           n - CRIME_IRIS_STATE_HEADER - 1 - regs ==
+               3ULL * w[CRIME_IRIS_STATE_HEADER + regs];
+}
+
+/* A stream from the legacy engine: its registers go into the iris engine. */
+static bool crime_load_into_iris(SGICrimeState *s)
+{
+    size_t cap = sgi_crime_iris_state_words_max();
+    g_autofree uint32_t *w = g_new(uint32_t, cap);
+    size_t n;
+
+    /* A reset engine's state supplies the layout and the other registers. */
+    sgi_crime_iris_reset(s->iris);
+    n = sgi_crime_iris_export(s->iris, w, cap);
+    s->iris_halted = true;
+    if (!crime_iris_state_valid(w, n)) {
+        return false;
+    }
+    sgi_crime_state_to_regs(&s->incoming_render, &s->incoming_transfer,
+                            w + CRIME_IRIS_STATE_HEADER);
+    return sgi_crime_iris_import(s->iris, w, n);
+}
+
+/* A stream from the iris engine: its registers, then its queued writes. */
+static void crime_load_from_iris(SGICrimeState *s)
+{
+    const uint32_t *regs = s->iris_state + CRIME_IRIS_STATE_HEADER;
+    const uint32_t *queued = regs + s->iris_state[1];
+
+    sgi_crime_state_from_regs(regs, s->legacy_software,
+                              s->functional_memory_transfer,
+                              &s->engine.render, &s->engine.transfer);
+    for (uint32_t i = 0; i < queued[0]; i++) {
+        const uint32_t *e = queued + 1 + 3 * i;
+        uint32_t offset = e[0] & ~CRIME_IRIS_WIDE;
+        CrimeRefusal refusal = {};
+        MemTxResult result;
+
+        s->resolve_valid = false;
+        result = crime_engine_write(&s->engine, &s->engine_host,
+                                    CRIME_RE_BASE + offset,
+                                    (uint64_t)e[2] << 32 | e[1],
+                                    e[0] & CRIME_IRIS_WIDE ? 8 : 4, &refusal);
+        if (refusal.skipped) {
+            /* The engine counts it as logged, so log it here. */
+            crime_engine_result(result, &refusal);
+        } else if (result != MEMTX_OK) {
+            qemu_log_mask(LOG_UNIMP,
+                          "sgi-crime: queued write at 0x%x not carried out: "
+                          "%s\n", offset,
+                          refusal.reason ? refusal.reason : "bus error");
+        }
+        crime_flush_marks(s);
+    }
+}
+
 static int crime_post_load(void *opaque, int version_id)
 {
     SGICrimeState *s = opaque;
     CrimeMigrationState *incoming = &s->incoming;
     CrimeProfileState *profile = &s->incoming_profile;
-    uint32_t latch_mask = crime_latch_mask(s);
-    uint32_t software_mask = crime_software_mask(s);
     uint32_t hardware;
 
     if (!s->transfer_state_received || !s->profile_state_received ||
         !s->render_state_received || !s->ecc_state_received ||
         (s->eight_128m_banks && !s->bank_state_received) ||
-        (s->iris && !s->iris_state_received)) {
+        !s->system_state_received) {
         return -EINVAL;
     }
-    if ((incoming->hardware & software_mask) ||
-        (incoming->software & ~software_mask)) {
+    if (incoming->software & ~CRIME_SOFTWARE_MASK) {
         return -EINVAL;
     }
     if (incoming->timer_fraction >= NANOSECONDS_PER_SECOND) {
         return -EINVAL;
     }
-    profile->latched |= profile->inputs & latch_mask;
-    hardware = (profile->inputs & ~software_mask & ~latch_mask) |
-               profile->latched;
-    if (hardware != incoming->hardware ||
+    profile->latched |= profile->inputs & CRIME_LATCH_MASK;
+    hardware = (profile->inputs & ~(CRIME_LATCH_MASK | CRIME_SOFTWARE_ONLY)) |
+               profile->latched |
+               crime_error_causes(profile->memory_error_status,
+                                  profile->cpu_error_status);
+    /* The renderer levels are derived, not stored. */
+    if (((hardware ^ incoming->hardware) & ~CRIME_RENDERER_LEVELS) ||
         profile->memory_error_status != s->incoming_memory_error_status ||
         profile->memory_error_address != s->incoming_memory_error_address) {
         return -EINVAL;
+    }
+    /* Last check: the engine is changed only by a stream accepted so far. */
+    if (s->iris && s->iris_state_received) {
+        if (!sgi_crime_iris_import(s->iris, s->iris_state,
+                                   s->iris_state_words)) {
+            error_report("sgi-crime: the iris renderer did not take the "
+                         "x-engine=iris state");
+            return -EINVAL;
+        }
+        s->iris_halted = true;
+        g_clear_pointer(&s->iris_state, g_free);
+    } else if (s->iris && !crime_load_into_iris(s)) {
+        error_report("sgi-crime: the iris renderer did not take the "
+                     "registers of an x-engine=legacy state");
+        return -EINVAL;
+    }
+    s->control = s->incoming_control;
+    s->refresh = s->incoming_refresh;
+    s->ib_control = s->incoming_ib_control;
+    s->ib_programmed = s->incoming_ib_programmed;
+    if (s->bank_state_received) {
+        memcpy(s->bank_control, s->incoming_bank_control,
+               sizeof(s->bank_control));
+        s->reset_low_ram_active = s->incoming_reset_low_ram_active;
     }
     s->inputs = profile->inputs;
     s->latched = profile->latched;
@@ -1329,20 +1736,37 @@ static int crime_post_load(void *opaque, int version_id)
     s->cpu_error_status = profile->cpu_error_status;
     s->memory_error_status = profile->memory_error_status;
     s->memory_error_address = profile->memory_error_address;
-    s->hardware = hardware;
+    s->hardware = incoming->hardware;
     s->enable = incoming->enable;
     s->software = incoming->software;
     s->timer_base = incoming->timer_base;
     s->timer_fraction = incoming->timer_fraction;
     s->engine.transfer = s->incoming_transfer;
     s->ecc_replacement = s->incoming_ecc_replacement;
-    s->control_check = s->incoming_control_check;
     s->engine.render = s->incoming_render;
     s->engine.healthy_memory_reported = false;
+    s->engine.clip_unmapped_reported = false;
+    s->engine.skip_count = 0;
     s->engine.render_mode_reported = 0;
+    s->engine.note_count = 0;
     s->timer_epoch_ns = sgi_clock_now();
+    s->watchdog = s->incoming_watchdog;
+    s->watchdog_epoch_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    crime_watchdog_arm(s);
     crime_update_bank_mapping(s);
-    crime_update_irq(s);
+    if (s->iris && !s->iris_state_received) {
+        /* The iris engine holds the registers now. */
+        memset(&s->engine.render, 0, sizeof(s->engine.render));
+        s->engine.transfer = (CrimeTransferState) {
+            .ecc_enable = s->incoming_transfer.ecc_enable,
+        };
+    }
+    if (!s->iris && s->iris_state_received) {
+        crime_load_from_iris(s);
+        g_clear_pointer(&s->iris_state, g_free);
+    }
+    /* The levels follow this side's engine, not the one that was saved. */
+    crime_update_hardware(s);
     return 0;
 }
 
@@ -1361,11 +1785,9 @@ static int crime_transfer_post_load(void *opaque, int version_id)
     SGICrimeState *s = opaque;
     CrimeTransferState *incoming = &s->incoming_transfer;
 
-    if (incoming->ecc_enable > 1 ||
+    if (incoming->ecc_enable > CRIME_MEM_CONTROL_STORED ||
         (!s->legacy_software && incoming->parameter[2]) ||
-        (!s->functional_memory_transfer && incoming->ecc_enable) ||
-        (s->incoming_memory_error_status &
-         ~(CRIME_ERROR_READ | CRIME_ERROR_WRITE | CRIME_ERROR_RMW)) ||
+        (s->incoming_memory_error_status & ~CRIME_MEM_ERROR_STORED) ||
         s->incoming_memory_error_address >
             R_CRIME_MEM_ERROR_ADDR_ADDRESS_MASK) {
         return -EINVAL;
@@ -1431,14 +1853,12 @@ static int crime_profile_post_load(void *opaque, int version_id)
     SGICrimeState *s = opaque;
     CrimeProfileState *profile = &s->incoming_profile;
 
-    if ((profile->latched & ~crime_latch_mask(s)) ||
+    if ((profile->latched & ~CRIME_LATCH_MASK) ||
         (profile->cpu_error_status & ~7U) ||
-        (profile->memory_error_status &
-         ~(CRIME_ERROR_READ | CRIME_ERROR_WRITE | CRIME_ERROR_RMW)) ||
+        profile->cpu_error_address > UINT32_MAX ||
+        (profile->memory_error_status & ~CRIME_MEM_ERROR_STORED) ||
         profile->memory_error_address >
-            R_CRIME_MEM_ERROR_ADDR_ADDRESS_MASK ||
-        (!s->legacy_software &&
-         (profile->cpu_error_status || profile->cpu_error_address))) {
+            R_CRIME_MEM_ERROR_ADDR_ADDRESS_MASK) {
         return -EINVAL;
     }
     s->profile_state_received = true;
@@ -1559,41 +1979,32 @@ static const VMStateDescription vmstate_crime_ecc = {
     },
 };
 
-static bool crime_control_needed(void *opaque)
+static int crime_system_post_load(void *opaque, int version_id)
 {
     SGICrimeState *s = opaque;
 
-    return s->control_check;
-}
-
-static bool crime_control_pre_save(void *opaque, Error **errp)
-{
-    SGICrimeState *s = opaque;
-
-    s->incoming_control_check = s->control_check;
-    return true;
-}
-
-static int crime_control_post_load(void *opaque, int version_id)
-{
-    SGICrimeState *s = opaque;
-
-    if (!s->legacy_software || s->incoming_control_check != 3) {
+    if ((s->incoming_control & ~CRIME_CONTROL_STORED) ||
+        (s->incoming_watchdog &
+         ~(R_CRIME_WATCHDOG_WARM_RESET_TIMEOUT_MASK |
+                         R_CRIME_WATCHDOG_COUNT_MASK)) ||
+        s->incoming_refresh > CRIME_REFRESH_MASK) {
         return -EINVAL;
     }
+    s->system_state_received = true;
     return 0;
 }
 
-/* Sent only when set, so streams from before it existed still load. */
-static const VMStateDescription vmstate_crime_control = {
-    .name = TYPE_SGI_CRIME "/control-check",
+static const VMStateDescription vmstate_crime_system = {
+    .name = TYPE_SGI_CRIME "/system",
     .version_id = 1,
     .minimum_version_id = 1,
-    .needed = crime_control_needed,
-    .pre_save_errp = crime_control_pre_save,
-    .post_load = crime_control_post_load,
+    .post_load = crime_system_post_load,
     .fields = (const VMStateField[]) {
-        VMSTATE_UINT8(incoming_control_check, SGICrimeState),
+        VMSTATE_UINT16(incoming_control, SGICrimeState),
+        VMSTATE_UINT16(incoming_refresh, SGICrimeState),
+        VMSTATE_UINT32(incoming_watchdog, SGICrimeState),
+        VMSTATE_UINT32(incoming_ib_control, SGICrimeState),
+        VMSTATE_BOOL(incoming_ib_programmed, SGICrimeState),
         VMSTATE_END_OF_LIST()
     },
 };
@@ -1608,9 +2019,12 @@ static int crime_banks_post_load(void *opaque, int version_id)
     SGICrimeState *s = opaque;
 
     for (unsigned i = 0; i < SGI_CRIME_BANK_COUNT; i++) {
-        if (s->bank_control[i] & ~CRIME_BANK_FIELDS) {
+        if (s->incoming_bank_control[i] & ~CRIME_BANK_FIELDS) {
             return -EINVAL;
         }
+    }
+    if (s->incoming_reset_low_ram_active && !s->reset_low_ram_approx) {
+        return -EINVAL;
     }
     s->bank_state_received = true;
     return 0;
@@ -1623,9 +2037,9 @@ static const VMStateDescription vmstate_crime_banks = {
     .needed = crime_banks_needed,
     .post_load = crime_banks_post_load,
     .fields = (const VMStateField[]) {
-        VMSTATE_UINT16_ARRAY(bank_control, SGICrimeState,
+        VMSTATE_UINT16_ARRAY(incoming_bank_control, SGICrimeState,
                              SGI_CRIME_BANK_COUNT),
-        VMSTATE_BOOL(reset_low_ram_active, SGICrimeState),
+        VMSTATE_BOOL(incoming_reset_low_ram_active, SGICrimeState),
         VMSTATE_END_OF_LIST()
     },
 };
@@ -1635,18 +2049,18 @@ static bool crime_iris_needed(void *opaque)
     return SGI_CRIME(opaque)->iris;
 }
 
-/* Imports into the halted engine; the resume handler starts it. */
 static int crime_iris_post_load(void *opaque, int version_id)
 {
     SGICrimeState *s = opaque;
-    bool ok = s->iris &&
-              sgi_crime_iris_import(s->iris, s->iris_state,
-                                    s->iris_state_words);
 
-    s->iris_halted = true;
-    g_clear_pointer(&s->iris_state, g_free);
-    s->iris_state_received = ok;
-    return ok ? 0 : -EINVAL;
+    /* crime_post_load applies it once the whole stream is accepted. */
+    s->iris_state_received =
+        crime_iris_state_valid(s->iris_state, s->iris_state_words);
+    if (!s->iris_state_received) {
+        error_report("sgi-crime: the x-engine=iris state is not a version "
+                     "and length this device can read");
+    }
+    return s->iris_state_received ? 0 : -EINVAL;
 }
 
 static bool crime_iris_state_words_ok(void *opaque, int version_id)
@@ -1688,6 +2102,12 @@ static void crime_iris_vm_state(void *opaque, bool running, RunState state)
     if (running) {
         sgi_crime_iris_start(s->iris);
     } else {
+        /* xp, pmemsave, gdb and dumps read RAM without reaching the device. */
+        if (state != RUN_STATE_FINISH_MIGRATE &&
+            !sgi_crime_iris_drain(s->iris, 10 * NANOSECONDS_PER_SECOND)) {
+            qemu_log_mask(LOG_GUEST_ERROR,
+                          "sgi-crime: renderer still busy after 10 s at stop\n");
+        }
         sgi_crime_iris_halt(s->iris);
     }
     s->iris_halted = !running;
@@ -1697,9 +2117,11 @@ static int crime_pre_load(void *opaque)
 {
     SGICrimeState *s = opaque;
 
+    /* A rejected stream leaves its words behind. */
+    g_clear_pointer(&s->iris_state, g_free);
     s->iris_state_received = false;
     s->bank_state_received = false;
-    s->incoming_control_check = 0;
+    s->system_state_received = false;
     s->transfer_state_received = false;
     s->profile_state_received = false;
     s->render_state_received = false;
@@ -1728,7 +2150,7 @@ static const VMStateDescription vmstate_crime = {
         &vmstate_crime_profile,
         &vmstate_crime_render,
         &vmstate_crime_ecc,
-        &vmstate_crime_control,
+        &vmstate_crime_system,
         &vmstate_crime_banks,
         &vmstate_crime_iris,
         NULL
@@ -1775,6 +2197,7 @@ static void crime_realize(DeviceState *dev, Error **errp)
 {
     SGICrimeState *s = SGI_CRIME(dev);
     uint64_t ram_size;
+    uint64_t big_banks, small_banks;
     const char *variable;
     uint64_t low, high;
 
@@ -1848,16 +2271,17 @@ static void crime_realize(DeviceState *dev, Error **errp)
         return;
     }
     ram_size = memory_region_size(s->ram);
+    big_banks = ram_size / CRIME_BANK_SIZE;
+    small_banks = ram_size % CRIME_BANK_SIZE / CRIME_SMALL_BANK_SIZE;
     if (!memory_region_is_ram(s->ram) ||
         (s->eight_128m_banks &&
-         (ram_size > CRIME_BANKED_RAM ||
-          ram_size % (ram_size < CRIME_BANK_SIZE ? CRIME_SMALL_BANK_SIZE :
-                                                   CRIME_BANK_SIZE))) ||
+         (!ram_size || ram_size % CRIME_SMALL_BANK_SIZE ||
+          big_banks + small_banks > SGI_CRIME_BANK_COUNT)) ||
         (!s->eight_128m_banks && ram_size != CRIME_FITTED_RAM &&
          ram_size != CRIME_OPTIONAL_RAM)) {
         if (s->eight_128m_banks) {
-            error_setg(errp, "sgi-crime RAM for 128 MiB banks must be 32, "
-                       "64 or 96 MiB, or a multiple of 128 MiB up to 1 GiB");
+            error_setg(errp, "sgi-crime RAM must fill at most eight banks "
+                       "of 128 or 32 MiB");
         } else {
             error_setg(errp, "sgi-crime requires a 64 or 128 MiB RAM region "
                        "for the synthetic fit");
@@ -1904,16 +2328,18 @@ static void crime_realize(DeviceState *dev, Error **errp)
                                   "sgi-crime.invalid-ram", CRIME_BANKED_RAM);
             memory_region_add_subregion_overlap(&s->decoded_ram, 0,
                                                 &s->invalid_ram, -1);
+            memory_region_init(&s->ram_banks, OBJECT(dev),
+                               "sgi-crime.ram-banks", CRIME_BANKED_RAM);
+            memory_region_add_subregion(&s->decoded_ram, 0, &s->ram_banks);
             memory_region_init_alias(&s->reset_low_ram, OBJECT(dev),
                                      "sgi-crime.reset-low-ram", s->ram, 0,
                                      CRIME_SMALL_BANK_SIZE);
             memory_region_set_enabled(&s->reset_low_ram, false);
-            memory_region_add_subregion_overlap(&s->decoded_ram, 0,
+            memory_region_add_subregion_overlap(&s->ram_banks, 0,
                                                 &s->reset_low_ram,
                                                 SGI_CRIME_BANK_COUNT);
-            s->bank_size = ram_size < CRIME_BANK_SIZE ? CRIME_SMALL_BANK_SIZE :
-                                                        CRIME_BANK_SIZE;
-            s->banks = ram_size / s->bank_size;
+            s->big_banks = big_banks;
+            s->banks = big_banks + small_banks;
             for (unsigned bank = 0; bank < SGI_CRIME_BANK_COUNT; bank++) {
                 g_autofree char *name =
                     g_strdup_printf("sgi-crime.bank%u", bank);
@@ -1922,26 +2348,31 @@ static void crime_realize(DeviceState *dev, Error **errp)
                 int priority = SGI_CRIME_BANK_COUNT - bank;
 
                 if (bank < s->banks) {
+                    bool small = crime_small_bank(s, bank);
+                    uint64_t bank_size = small ? CRIME_SMALL_BANK_SIZE :
+                                                 CRIME_BANK_SIZE;
+                    uint64_t start = small ?
+                        s->big_banks * CRIME_BANK_SIZE +
+                        (bank - s->big_banks) * CRIME_SMALL_BANK_SIZE :
+                        bank * CRIME_BANK_SIZE;
+
                     memory_region_init_alias(&s->bank_ram[bank], OBJECT(dev),
-                                             name, s->ram,
-                                             bank * s->bank_size,
-                                             s->bank_size);
+                                             name, s->ram, start, bank_size);
                     memory_region_set_enabled(&s->bank_ram[bank], false);
                     memory_region_add_subregion_overlap(
-                        &s->decoded_ram, 0, &s->bank_ram[bank], priority);
-                    for (unsigned part = 0; part < 3 &&
-                         s->bank_size == CRIME_SMALL_BANK_SIZE; part++) {
+                        &s->ram_banks, 0, &s->bank_ram[bank], priority);
+                    for (unsigned part = 0; small && part < 3; part++) {
                         g_autofree char *wrap =
                             g_strdup_printf("%s-wrap%u", name, part);
 
                         memory_region_init_alias(&s->bank_wrap[bank][part],
                                                  OBJECT(dev), wrap, s->ram,
-                                                 bank * s->bank_size,
+                                                 start,
                                                  CRIME_SMALL_BANK_SIZE);
                         memory_region_set_enabled(&s->bank_wrap[bank][part],
                                                   false);
                         memory_region_add_subregion_overlap(
-                            &s->decoded_ram, 0, &s->bank_wrap[bank][part],
+                            &s->ram_banks, 0, &s->bank_wrap[bank][part],
                             priority);
                     }
                 } else {
@@ -1950,7 +2381,7 @@ static void crime_realize(DeviceState *dev, Error **errp)
                                           CRIME_BANK_SIZE);
                     memory_region_set_enabled(&s->empty_bank[bank], false);
                     memory_region_add_subregion_overlap(
-                        &s->decoded_ram, 0, &s->empty_bank[bank], priority);
+                        &s->ram_banks, 0, &s->empty_bank[bank], priority);
                 }
                 memory_region_init_io(&s->wrong_geometry[bank], OBJECT(dev),
                                       &crime_wrong_geometry_ops,
@@ -1958,7 +2389,7 @@ static void crime_realize(DeviceState *dev, Error **errp)
                                       CRIME_SMALL_BANK_SIZE);
                 memory_region_set_enabled(&s->wrong_geometry[bank], false);
                 memory_region_add_subregion_overlap(
-                    &s->decoded_ram, 0, &s->wrong_geometry[bank], priority);
+                    &s->ram_banks, 0, &s->wrong_geometry[bank], priority);
                 s->bank_control[bank] = bank;
             }
             target = &s->decoded_ram;
@@ -1992,6 +2423,17 @@ static void crime_realize(DeviceState *dev, Error **errp)
                                  "sgi-crime.full-ram", target, 0, size);
         memory_region_init_alias(&s->no_ecc_ram, OBJECT(dev),
                                  "sgi-crime.no-ecc-ram", target, 0, size);
+        /* IRIX sets address bit 31 on full-window pages to skip ECC checks. */
+        memory_region_init_alias(&s->no_ecc_repeat, OBJECT(dev),
+                                 "sgi-crime.no-ecc-repeat", target, 0, size);
+        for (unsigned i = 0; i < ARRAY_SIZE(s->unclaimed); i++) {
+            s->unclaimed[i].crime = s;
+            s->unclaimed[i].base = crime_unclaimed_ranges[i].base;
+            memory_region_init_io(&s->unclaimed[i].mr, OBJECT(dev),
+                                  &crime_unclaimed_ops, &s->unclaimed[i],
+                                  "sgi-crime.unclaimed",
+                                  crime_unclaimed_ranges[i].size);
+        }
         s->alias_target = s->ram;
         s->alias_profile = s->eight_128m_banks;
         s->alias_carrier = s->decoded_carrier;
@@ -2007,6 +2449,13 @@ static void crime_realize(DeviceState *dev, Error **errp)
                                 &s->full_ram);
     memory_region_add_subregion(get_system_memory(), CRIME_NO_ECC_RAM,
                                 &s->no_ecc_ram);
+    memory_region_add_subregion(get_system_memory(), CRIME_NO_ECC_REPEAT,
+                                &s->no_ecc_repeat);
+    for (unsigned i = 0; i < ARRAY_SIZE(s->unclaimed); i++) {
+        memory_region_add_subregion_overlap(get_system_memory(),
+                                            s->unclaimed[i].base,
+                                            &s->unclaimed[i].mr, -1);
+    }
     if (s->decoded_carrier) {
         memory_region_add_subregion(s->decoded_carrier, s->decoded_base,
                                     &s->carrier_low_ram);
@@ -2062,6 +2511,11 @@ static void crime_unrealize(DeviceState *dev)
         }
     }
     if (s->ram_aliases_mapped) {
+        for (unsigned i = 0; i < ARRAY_SIZE(s->unclaimed); i++) {
+            memory_region_del_subregion(get_system_memory(),
+                                        &s->unclaimed[i].mr);
+        }
+        memory_region_del_subregion(get_system_memory(), &s->no_ecc_repeat);
         memory_region_del_subregion(get_system_memory(), &s->no_ecc_ram);
         memory_region_del_subregion(get_system_memory(), &s->full_ram);
         if (s->alias_profile) {
@@ -2233,9 +2687,14 @@ static void crime_init(Object *obj)
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->registers);
     timer_init_ns(&s->drain_deadline, QEMU_CLOCK_VIRTUAL,
                   crime_deadline_expire, s);
+    timer_init_ns(&s->watchdog_timer, QEMU_CLOCK_VIRTUAL,
+                  crime_watchdog_expire, s);
     qdev_init_gpio_in_named(DEVICE(obj), crime_mace_input, "mace", 16);
     qdev_init_gpio_in_named(DEVICE(obj), crime_external_input, "external", 16);
+    qdev_init_gpio_in_named(DEVICE(obj), crime_vice_input, "vice", 1);
     qdev_init_gpio_out_named(DEVICE(obj), s->cpu_ip, "cpu-ip", 5);
+    qdev_init_gpio_out_named(DEVICE(obj), &s->cpu_soft_reset,
+                             "cpu-soft-reset", 1);
     object_property_add_link(obj, "decoded-carrier", TYPE_MEMORY_REGION,
                              (Object **)&s->decoded_carrier,
                              crime_check_decoded_carrier,
@@ -2272,7 +2731,6 @@ static const Property crime_properties[] = {
     DEFINE_PROP_BOOL("prom-id-word", SGICrimeState, prom_id_word, false),
     DEFINE_PROP_BOOL("cpu-big-endian", SGICrimeState, cpu_big_endian, true),
     DEFINE_PROP_UINT32("x-engine-threads", SGICrimeState, iris_threads, 0),
-    DEFINE_PROP_BOOL("x-engine-irq", SGICrimeState, iris_irq, true),
     DEFINE_PROP_UINT32("x-engine-transfer-lag-us", SGICrimeState,
                        iris_transfer_lag_us, 0),
 };

@@ -2,8 +2,9 @@
 /* Copyright (c) 2026 James Braid */
 /*
  * Frozen reference: hw/mips/sgi/crime-engine.c at d4155b204cd, verbatim
- * but for the frozen_ entry-point names, the texture include path and the
- * byte order of linear 32-bit RGB colour transfers.
+ * but for the frozen_ entry-point names, the texture include path, the byte
+ * order of linear 32-bit RGB colour transfers and the byte lanes of linear
+ * and clip-ID clears.
  */
 #include "qemu/osdep.h"
 #include "hw/mips/sgi/crime-texture.h"
@@ -36,7 +37,6 @@ static MemTxResult crime_transfer_fail(CrimeEngine *s, hwaddr offset,
                                        const char *reason)
 {
     s->refusal->reason = reason;
-    s->refusal->dump = false;
     s->refusal->offset = offset;
     return MEMTX_ERROR;
 }
@@ -158,7 +158,7 @@ static MemTxResult crime_clip_commit(CrimeEngine *s, hwaddr offset,
     unsigned x1 = p[7] >> 16, y1 = p[7] & 0xffff;
     unsigned width, height;
     g_autofree CrimeTransferSpan *spans = NULL;
-    uint8_t fill[512];
+    uint8_t fill[512 + 3];
 
     if ((p[0] & ~0xffU) || p[1] != UINT32_MAX || p[9] != 1 ||
         x0 > x1 || y0 > y1 || x1 >= 512 || y1 >= 2048) {
@@ -189,9 +189,12 @@ static MemTxResult crime_clip_commit(CrimeEngine *s, hwaddr offset,
         crime_healthy_memory_notice(s);
     }
     /* MMIO holds the BQL across preflight and these ordinary RAM writes. */
-    memset(fill, p[3] & 0xff, width);
+    for (unsigned i = 0; i < sizeof(fill); i++) {
+        fill[i] = p[3] >> (8 * (3 - (i & 3)));
+    }
     for (unsigned row = 0; row < height; row++) {
-        if (crime_ram_write(s, spans[row].physical, fill, width) !=
+        if (crime_ram_write(s, spans[row].physical,
+                            fill + (spans[row].physical & 3), width) !=
             MEMTX_OK) {
             return crime_transfer_fail(s, offset,
                                        "validated CLIP RAM write failed");
@@ -283,11 +286,13 @@ static MemTxResult crime_transfer_commit(CrimeEngine *s, hwaddr offset,
             position += span->length;
         }
     } else {
-        if ((parameter[3] & 0xff) && destination_count) {
-            size_t fill_size = MIN(destination_length, sizeof(zero_page));
+        if (parameter[3] && destination_count) {
+            size_t fill_size = MIN(destination_length, sizeof(zero_page)) + 3;
 
             buffer = g_malloc(fill_size);
-            memset(buffer, parameter[3] & 0xff, fill_size);
+            for (size_t i = 0; i < fill_size; i++) {
+                buffer[i] = parameter[3] >> (8 * (3 - (i & 3)));
+            }
             fill = buffer;
         }
         if (index < CRIME_TRANSFER_PARAMETERS) {
@@ -298,7 +303,8 @@ static MemTxResult crime_transfer_commit(CrimeEngine *s, hwaddr offset,
     for (unsigned i = 0; i < destination_count; i++) {
         CrimeTransferSpan *span = &destination[i];
 
-        if (crime_ram_write(s, span->physical, copy ? buffer + position : fill,
+        if (crime_ram_write(s, span->physical, copy ? buffer + position :
+                            fill + (buffer ? span->physical & 3 : 0),
                             span->length) != MEMTX_OK) {
             return crime_transfer_fail(s, offset, "validated RAM write failed");
         }
@@ -1287,9 +1293,8 @@ static bool crime_render_gl_point(const uint64_t *p, CrimeRenderGeometry *g)
             return false;
         }
         coordinate = field + 64 * (int64_t)origin;
-        /* Framebuffer-Y half ties select the smaller sample index. */
-        sample[axis] = axis ? -crime_line_floor(32 - coordinate, 64) :
-                              crime_line_floor(coordinate + 32, 64);
+        /* Follows the device: an O2 floors Y. */
+        sample[axis] = crime_line_floor(coordinate + (axis ? 0 : 32), 64);
     }
     g->x0 = sample[0];
     g->y0 = sample[1];
@@ -1303,7 +1308,6 @@ static MemTxResult crime_render_fail(CrimeEngine *s, hwaddr offset,
                                      uint64_t value, unsigned access_size)
 {
     s->refusal->reason = reason;
-    s->refusal->dump = true;
     s->refusal->offset = offset;
     s->refusal->value = value;
     s->refusal->size = access_size;
@@ -1778,9 +1782,10 @@ static uint32_t crime_color_pack(const CrimeTriangleOutput *o,
                                   const uint64_t *p, const int64_t src[4],
                                   uint32_t old, unsigned x, unsigned y)
 {
-    static const unsigned rank[4][4] = {
-        { 0, 8, 2, 10 }, { 12, 4, 14, 6 },
-        { 3, 11, 1, 9 }, { 15, 7, 13, 5 },
+    /* Follows the device's measured matrix, so the rest stays compared. */
+    static const unsigned matrix[4][4] = {
+        { 1, 9, 5, 13 }, { 11, 3, 15, 7 },
+        { 4, 12, 0, 8 }, { 14, 6, 10, 2 },
     };
     int64_t dst[4], constant[4];
     uint32_t draw = p[0x18 / 4], func = p[0x1a8 / 4];
@@ -1833,10 +1838,10 @@ static uint32_t crime_color_pack(const CrimeTriangleOutput *o,
             int64_t scaled = 31 * n;
 
             q = scaled / CRIME_COLOR_DEN;
-            if ((draw & 0x100) &&
-                (scaled % CRIME_COLOR_DEN) * 32 >
-                (2 * rank[y & 3][x & 3] + 1) * CRIME_COLOR_DEN) {
-                q++;
+            if (draw & 0x100) {
+                q += (scaled % CRIME_COLOR_DEN * 4080 +
+                      (248 + 255 * matrix[y & 3][x & 3]) * CRIME_COLOR_DEN) /
+                     (CRIME_COLOR_DEN * 4080);
             }
             packed |= MIN(q, 31) << (10 - 5 * k);
         } else if (o->format == 1) {
@@ -3952,7 +3957,6 @@ static void crime_engine_enter(CrimeEngine *s, const CrimeEngineHost *host,
                                CrimeRefusal *refusal)
 {
     refusal->reason = NULL;
-    refusal->dump = false;
     s->host = host;
     s->refusal = refusal;
 }

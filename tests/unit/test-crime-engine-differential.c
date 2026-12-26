@@ -328,7 +328,7 @@ static void test_linear_clear_by_hand(void)
     pair_write(&p, TLB, 0x8000000380000009ULL, 8);
     pair_write(&p, MTE, 4 << 2, 4);
     pair_write(&p, MTE + 8, UINT32_MAX, 4);
-    pair_write(&p, MTE + 0x18, 0xa7, 4);
+    pair_write(&p, MTE + 0x18, 0xa7a7a7a7, 4);
     pair_write(&p, MTE + 0x30, 7, 4);
     pair_write(&p, MTE + 0x838, 37, 4);
     g_assert_cmpuint(p.writes, ==, 1);

@@ -381,15 +381,15 @@ The guide describes four pairs of DIMMs of equal capacity and requires
 the first pair to be fitted (:src:`007-3275-003 p. 28-31`), and the
 product guide gives 64 MB to 1 GB (:src:`sgi-o2-product-guide-1065 p. 12`),
 *established*. The machine takes the count of fitted banks from ``-m``:
-a multiple of 128 MiB up to 1 GiB gives that many 128 MiB banks, and 32,
-64 or 96 MiB gives that many 32 MiB banks. ``-m 1G``, eight 128 MiB
+as many 128 MiB banks as fit are used, then 32 MiB banks for the rest, at
+most eight in all. ``-m 1G``, eight 128 MiB
 banks, is the default. Which of these an O2 shipped with is *unknown*,
 and so is the board's socket-to-bank wiring, so both are *approximation*:
 DIMM pairs and CRIME's logical banks are different things. The CRIME
 bank encoding is 128 MiB when bit 8 is set and 32 MiB when clear, with no
 valid bit and no 64 MiB size (:doc:`hardware/crime`), a *software
 expectation* of the stock PROM and the IRIX 6.5.30 kernel
-(:src:`ip32-prom-4.18`). A mix of bank sizes is not modelled. Memory
+(:src:`ip32-prom-4.18`). Memory
 slots and extra RAM are refused. The catalogue lists these sizes for
 the O2 and O2+, with 1 GiB as the default.
 
@@ -642,6 +642,11 @@ model maps. Where the two differ, the modelled size is an
      - 1 GiB
      - 1 GiB
      - memory without ECC checking
+   * - ``0xc0000000``
+     - 1 GiB, reserved in the specification
+     - 1 GiB
+     - the same memory without ECC checking, *inferred* from IRIX
+       (:ref:`the no-ECC window <sgi-crime-no-ecc>`)
    * - ``0x280000000``
      - 2 GiB of PCI memory, from the MACE address figure
        (:src:`sgi-mace-2.0-spec p. 160`), *established*

@@ -292,7 +292,7 @@ static void test_banked_approx_reset_ram(void)
         g_assert_cmphex(qtest_readb(qts,
                         views[i] + RAM_APPROX_LIMIT - 1), ==, 0xa5);
         g_assert_cmpint(memtx_readb(qts, views[i] + RAM_APPROX_LIMIT,
-                                    &value), !=, MEMTX_OK);
+                                    &value), ==, MEMTX_OK);
     }
     g_assert_cmpint(memtx_readb(qts, RAM_HIGH, &value), !=, MEMTX_OK);
     o2_release(qts);
@@ -305,7 +305,7 @@ static void test_banked_approx_cold_reset(void)
 
     qtest_writeb(qts, RAM_FULL, 0x5a);
     g_assert_cmpint(memtx_writeq(qts, CRIME + 0x208, 0), ==, MEMTX_OK);
-    g_assert_cmpint(memtx_readb(qts, RAM_FULL, &value), !=, MEMTX_OK);
+    g_assert_cmpint(memtx_readb(qts, RAM_FULL, &value), ==, MEMTX_OK);
     g_assert_cmpint(memtx_writeq(qts, CRIME + 8, 1 << 11), ==, MEMTX_OK);
     qtest_qmp_eventwait(qts, "RESET");
     g_assert_cmphex(qtest_readb(qts, RAM_FULL), ==, 0x5a);
@@ -318,11 +318,11 @@ static void test_banked_approx_first_write(void)
     uint8_t value;
 
     qtest_writeb(qts, RAM_FULL, 0x5a);
-    g_assert_cmpint(memtx_writeb(qts, CRIME + 0x208, 0), !=, MEMTX_OK);
-    g_assert_cmpint(memtx_writeq(qts, CRIME + 0x209, 0), !=, MEMTX_OK);
+    g_assert_cmpint(memtx_writeb(qts, CRIME + 0x208, 0), ==, MEMTX_OK);
+    g_assert_cmpint(memtx_writeq(qts, CRIME + 0x209, 0), ==, MEMTX_OK);
     g_assert_cmphex(qtest_readb(qts, RAM_FULL), ==, 0x5a);
     g_assert_cmpint(memtx_writeq(qts, CRIME + 0x208, 0), ==, MEMTX_OK);
-    g_assert_cmpint(memtx_readb(qts, RAM_FULL, &value), !=, MEMTX_OK);
+    g_assert_cmpint(memtx_readb(qts, RAM_FULL, &value), ==, MEMTX_OK);
     g_assert_cmphex(qtest_readq(qts, CRIME + 0x208), ==, 0);
     qtest_system_reset(qts);
     g_assert_cmphex(qtest_readb(qts, RAM_FULL), ==, 0x5a);
@@ -331,7 +331,7 @@ static void test_banked_approx_first_write(void)
     qts = o2_start_banked_approx();
     qtest_writeb(qts, RAM_FULL, 0x68);
     g_assert_cmpint(memtx_writeq(qts, CRIME + 0x210, 1), ==, MEMTX_OK);
-    g_assert_cmpint(memtx_readb(qts, RAM_FULL, &value), !=, MEMTX_OK);
+    g_assert_cmpint(memtx_readb(qts, RAM_FULL, &value), ==, MEMTX_OK);
     g_assert_cmpint(memtx_writeq(qts, CRIME + 0x208, 0x100), ==, MEMTX_OK);
     g_assert_cmpint(memtx_writeq(qts, CRIME + 0x210, 0x104), ==, MEMTX_OK);
     g_assert_cmphex(qtest_readb(qts, RAM_FULL), ==, 0x68);
@@ -343,7 +343,7 @@ static void test_banked_approx_first_write(void)
     o2_release(qts);
 }
 
-static void test_banked_approx_bank_one_cpu_error(void)
+static void test_banked_approx_bank_one_cpu_match(void)
 {
     const uint64_t entry = RAM_FULL + RAM_BANK_SIZE + 0x2000;
     const uint64_t marker = RAM_FULL + RAM_BANK_SIZE + 0x3000;
@@ -367,7 +367,7 @@ static void test_banked_approx_bank_one_cpu_error(void)
                       "bank-profile=8x128m-synthetic,"
                       "reset-low-ram-approx=on -cpu R10000 -m 1G "
                       "-nodefaults -accel tcg,thread=single -S "
-                      "-d guest_errors -D %s "
+                      "-d unimp -D %s "
                       "-device loader,addr=0xffffffffa8002000,cpu-num=0",
                       log);
     {
@@ -406,21 +406,15 @@ static void test_banked_approx_bank_one_cpu_error(void)
         g_assert_null(strstr(contents, expected));
     }
     qtest_qmp_assert_success(qts, "{'execute':'cont'}");
-    sgi_wait_start(&wait, "O2 bank-one-first UC=0 geometry error");
-    while (qtest_readl(qts, marker) != 1) {
-        sgi_wait_pause(&wait, 1000);
-    }
-    for (;;) {
-        g_clear_pointer(&contents, g_free);
-        if (g_file_get_contents(log, &contents, NULL, NULL) &&
-            strstr(contents, expected)) {
-            break;
-        }
-        g_assert_cmphex(qtest_readl(qts, marker), !=, 2);
+    sgi_wait_start(&wait, "O2 bank-one-first UC=0 geometry match");
+    while (qtest_readl(qts, marker) != 2) {
         sgi_wait_pause(&wait, 1000);
     }
     qtest_qmp_assert_success(qts, "{'execute':'stop'}");
-    g_assert_cmphex(qtest_readl(qts, marker), ==, 1);
+    g_clear_pointer(&contents, g_free);
+    g_assert_true(g_file_get_contents(log, &contents, NULL, NULL));
+    g_assert_nonnull(strstr(contents, expected));
+    g_assert_cmphex(qtest_readq(qts, CRIME + 0x250), ==, 0);
     qtest_quit(qts);
     g_assert_cmpint(unlink(log), ==, 0);
     g_assert_cmpint(rmdir(dir), ==, 0);
@@ -527,6 +521,60 @@ static void o2_program_banks(QTestState *qts)
         g_assert_cmpint(memtx_writeq(qts, CRIME + 0x208 + 8 * bank,
                                      0x100 | (bank << 2)), ==, MEMTX_OK);
     }
+}
+
+static void wait_soft_reset(QTestState *qts)
+{
+    gint64 deadline = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
+
+    for (;;) {
+        g_autofree char *regs = qtest_hmp(qts, "info registers");
+        const char *status = strstr(regs, "CP0 Status");
+
+        g_assert_nonnull(status);
+        /* Status.SR marks a soft reset entry. */
+        if (g_ascii_strtoull(strstr(status, "0x"), NULL, 16) & (1U << 20)) {
+            break;
+        }
+        g_assert_cmpint(g_get_monotonic_time(), <, deadline);
+        g_usleep(1000);
+    }
+}
+
+static void check_cpu_soft_reset(bool watchdog, const char *profile)
+{
+    /* The qtest accelerator steps its clock. */
+    QTestState *qts = qtest_initf(MEMTX_TEST_DEVICE
+        "-M o2,register-test-profile=on,crime-profile=%s,"
+        "bank-profile=8x128m-synthetic "
+        "-cpu R10000 -m 1G -nodefaults -accel qtest -S", profile);
+
+    if (watchdog) {
+        /* The CRIME 1.1 watchdog soft-resets at its first timeout. */
+        qtest_qmp_assert_success(qts, "{'execute':'cont'}");
+        qtest_writeq(qts, CRIME + 8, 0x200);
+        qtest_clock_step(qts, 600000000);
+    } else {
+        qtest_writeq(qts, CRIME + 8, 0x400);
+    }
+    wait_soft_reset(qts);
+    qtest_quit(qts);
+}
+
+static void test_soft_reset_bit(void)
+{
+    check_cpu_soft_reset(false, "legacy-software");
+}
+
+/* The PROM's reset loop must end on the default chip too. */
+static void test_soft_reset_bit_15(void)
+{
+    check_cpu_soft_reset(false, "1.5");
+}
+
+static void test_soft_reset_watchdog(void)
+{
+    check_cpu_soft_reset(true, "legacy-software");
 }
 
 static void test_banked_registers(void)
@@ -679,7 +727,7 @@ static void test_banked_reset(void)
         g_assert_cmphex(qtest_readq(qts, CRIME + 0x208 + 8 * bank),
                         ==, bank);
     }
-    g_assert_cmpint(memtx_readb(qts, RAM_FULL, &value), !=, MEMTX_OK);
+    g_assert_cmpint(memtx_readb(qts, RAM_FULL, &value), ==, MEMTX_OK);
     g_assert_cmpint(memtx_readq(qts, CRIME + 0x250, &status), ==, MEMTX_OK);
     g_assert_cmphex(status & ((1ULL << 25) | (1ULL << 26)), ==, 0);
     o2_release(qts);
@@ -749,9 +797,9 @@ static void test_banked_approx_window_round_trip(void)
 
     g_assert_cmpint(memtx_writeq(from, CRIME + 0x208 + 8 * 7, 0x11c), ==,
                     MEMTX_OK);
-    g_assert_cmpint(memtx_readb(from, RAM_FULL, &byte), !=, MEMTX_OK);
+    g_assert_cmpint(memtx_readb(from, RAM_FULL, &byte), ==, MEMTX_OK);
     to = o2_migrate_to(from, O2_BANKED_APPROX_ARGS);
-    g_assert_cmpint(memtx_readb(to, RAM_FULL, &byte), !=, MEMTX_OK);
+    g_assert_cmpint(memtx_readb(to, RAM_FULL, &byte), ==, MEMTX_OK);
     qtest_system_reset(to);
     g_assert_cmpint(memtx_readb(to, RAM_FULL, &byte), ==, MEMTX_OK);
     qtest_quit(to);
@@ -848,8 +896,9 @@ static void test_ram_128m_aliases(void)
     for (unsigned bank = 0; bank < 8; bank++) {
         g_assert_cmphex(qtest_readq(qts, CRIME + 0x208 + 8 * bank),
                         ==, bank);
+        /* The flat profile drops the write. */
         g_assert_cmpint(memtx_writeq(qts, CRIME + 0x208 + 8 * bank,
-                                     0x100), !=, MEMTX_OK);
+                                     0x100), ==, MEMTX_OK);
         g_assert_cmphex(qtest_readq(qts, CRIME + 0x208 + 8 * bank),
                         ==, bank);
     }
@@ -2489,7 +2538,7 @@ static void test_banked_uncached_window_with_profile(bool approx)
         g_assert_cmpint(memtx_writeq(qts, CRIME + 0x210, 0x104),
                         ==, MEMTX_OK);
         g_assert_cmpint(memtx_readb(qts, RAM_FULL + 0x100, &byte),
-                        !=, MEMTX_OK);
+                        ==, MEMTX_OK);
     }
     o2_program_banks(qts);
     sn0_emit_mtc0(&trampoline, SN0_R_ZERO, SN0_CP0_INDEX);
@@ -2795,14 +2844,34 @@ static void assert_o2_banked_rejected(const char *machine, const char *ram,
     assert_qtest_launch_rejected(args, message);
 }
 
+static void test_iris_renderer(void)
+{
+    static const char *const settings[] = { "off", "on" };
+
+    for (int on = 0; on < 2; on++) {
+        QTestState *qts = qtest_initf(MEMTX_TEST_DEVICE
+            "-M o2,register-test-profile=on,functional-memory-transfer=on,"
+            "iris-renderer=%s -cpu R10000 -m 64M -nodefaults "
+            "-accel tcg,thread=single -S", settings[on]);
+        QDict *response = qtest_qmp(qts,
+            "{'execute':'qom-get','arguments':{'path':'/machine/crime',"
+            "'property':'x-engine'}}");
+
+        g_assert_cmpstr(qdict_get_try_str(response, "return"), ==,
+                        on ? "iris" : "legacy");
+        qobject_unref(response);
+        qtest_quit(qts);
+    }
+}
+
 static void test_banked_configuration(void)
 {
     const char *banked = "o2,register-test-profile=on,"
         "bank-profile=8x128m-synthetic";
 
     assert_o2_rejected("-m", "1G", "o2 requires 64 or 128 MiB");
-    assert_o2_banked_rejected(banked, "192M", NULL, NULL,
-                              "eight-bank profile RAM must be");
+    assert_o2_banked_rejected(banked, "960M", NULL, NULL,
+                              "eight-bank profile RAM must fill");
     assert_o2_banked_rejected(banked, "1G,slots=1,maxmem=2G", NULL, NULL,
                               "does not support memory slots");
     assert_o2_banked_rejected("o2,register-test-profile=on,"
@@ -2844,8 +2913,8 @@ static void test_banked_approx_configuration(void)
                               NULL, NULL,
                               "reset-low-ram-approx requires "
                               "bank-profile=8x128m-synthetic");
-    assert_o2_banked_rejected(approx, "192M", NULL, NULL,
-                              "eight-bank profile RAM must be");
+    assert_o2_banked_rejected(approx, "960M", NULL, NULL,
+                              "eight-bank profile RAM must fill");
     assert_o2_banked_rejected(approx, "1G", "-bios", "unused",
                               "does not support -bios");
 }
@@ -2865,8 +2934,8 @@ static void test_empty_renderer_configuration(void)
     assert_o2_banked_rejected("o2,register-test-profile=on,"
         "bank-profile=8x128m-synthetic,"
                               "reset-low-ram-approx=on,"
-                              "empty-renderer-status=on", "192M", NULL, NULL,
-                              "eight-bank profile RAM must be");
+                              "empty-renderer-status=on", "960M", NULL, NULL,
+                              "eight-bank profile RAM must fill");
 }
 
 static void test_functional_transfer_configuration(void)
@@ -2912,7 +2981,7 @@ static void test_functional_transfer_configuration(void)
         if (i == 1) {
             qtest_writeq(qts, 0x15001700, 0x8000000380000009ULL);
             qtest_writel(qts, 0x15003008, UINT32_MAX);
-            qtest_writel(qts, 0x15003018, 0x58);
+            qtest_writel(qts, 0x15003018, 0x58585858);
             qtest_writel(qts, 0x15003030, 7);
             qtest_writel(qts, 0x15003038, 39);
             qtest_writel(qts, 0x15003800, 4U << 2);
@@ -2953,8 +3022,8 @@ static void test_private_window_configuration(void)
                               "reset-low-ram-approx=on,"
                               "prom-private-window=on", "1G", NULL, NULL,
                               "empty-renderer-status=on");
-    assert_o2_banked_rejected(selected, "192M", NULL, NULL,
-                              "eight-bank profile RAM must be");
+    assert_o2_banked_rejected(selected, "960M", NULL, NULL,
+                              "eight-bank profile RAM must fill");
     qts = qtest_initf(MEMTX_TEST_DEVICE "-M %s -cpu R10000 -m 1G "
                       "-nodefaults -accel tcg,thread=single -S", selected);
     get = qtest_qmp(qts,
@@ -3332,10 +3401,10 @@ static void test_prom_id_word(void)
     g_assert_nonnull(qdict_get(default_crime, "return"));
     g_assert_false(qdict_get_bool(default_machine, "return"));
     g_assert_false(qdict_get_bool(default_crime, "return"));
-    g_assert_cmpint(memtx_readl(qts, CRIME + 4, &word), !=, MEMTX_OK);
+    g_assert_cmpint(memtx_readl(qts, CRIME + 4, &word), ==, MEMTX_OK);
     g_assert_cmphex(qtest_readq(qts, CRIME), ==, 0xb1);
     qtest_system_reset(qts);
-    g_assert_cmpint(memtx_readl(qts, CRIME + 4, &word), !=, MEMTX_OK);
+    g_assert_cmpint(memtx_readl(qts, CRIME + 4, &word), ==, MEMTX_OK);
     g_assert_cmphex(qtest_readq(qts, CRIME), ==, 0xb1);
     qtest_quit(qts);
 
@@ -3410,7 +3479,7 @@ static void test_prom_id_word_configuration(void)
     assert_o2_banked_rejected(partial_rom, "1G", NULL, NULL,
                               "prom-id-word requires");
     selected = g_strdup_printf("%s,rom-pad-byte=238", partial_rom);
-    assert_o2_banked_rejected(selected, "192M", NULL, NULL,
+    assert_o2_banked_rejected(selected, "960M", NULL, NULL,
                               "prom-id-word requires");
     assert_o2_banked_rejected(selected, "1G", "-smp", "2",
                               "max CPUs");
@@ -3461,8 +3530,8 @@ static void test_gbe11_registers_configuration(void)
                               "gbe11-registers requires");
     selected = g_strdup_printf(
         "%s,rom-pad-byte=238", partial_rom);
-    assert_o2_banked_rejected(selected, "192M", NULL, NULL,
-                              "eight-bank profile RAM must be");
+    assert_o2_banked_rejected(selected, "960M", NULL, NULL,
+                              "eight-bank profile RAM must fill");
     assert_o2_banked_rejected(selected, "1G", "-cpu", "R12000",
                               "but -cpu names R12000");
     assert_o2_banked_rejected("origin200,gbe11-registers=on", "64M",
@@ -3501,8 +3570,8 @@ static void test_prom_sb64_reset_configuration(void)
                               "prom-sb64-reset requires");
     assert_o2_banked_rejected(without_rom, "1G", NULL, NULL,
                               "prom-sb64-reset requires");
-    assert_o2_banked_rejected(selected, "192M", NULL, NULL,
-                              "eight-bank profile RAM must be");
+    assert_o2_banked_rejected(selected, "960M", NULL, NULL,
+                              "eight-bank profile RAM must fill");
     assert_o2_banked_rejected(selected, "1G", "-cpu", "R12000",
                               "but -cpu names R12000");
     assert_o2_banked_rejected(selected, "1G", "-cpu",
@@ -3705,7 +3774,7 @@ static void assert_banked_approx_child_immutable(QTestState *qts,
         qtest_writeb(qts, RAM_FULL, 0x63);
         g_assert_cmphex(qtest_readb(qts, 0), ==, 0x63);
     } else {
-        g_assert_cmpint(memtx_readb(qts, RAM_FULL, &byte), !=, MEMTX_OK);
+        g_assert_cmpint(memtx_readb(qts, RAM_FULL, &byte), ==, MEMTX_OK);
     }
 }
 
@@ -4174,7 +4243,7 @@ static void test_mace_low_dma_option_scope(void)
                               "requires the eight-bank profile");
     assert_o2_banked_rejected(
         "o2,register-test-profile=on,bank-profile=8x128m-synthetic,"
-        "mace-eth-low-dma-compat=on", "192M", "-accel", "qtest",
+        "mace-eth-low-dma-compat=on", "960M", "-accel", "qtest",
         "requires the eight-bank profile");
     qts = qtest_init(MEMTX_TEST_DEVICE
         "-M o2,register-test-profile=on,bank-profile=8x128m-synthetic,"
@@ -4597,13 +4666,14 @@ static void test_mace_banked_dma_fixture(void)
         static const uint64_t addresses[] = { 0x78000123, 0x7a000123 };
         static const uint64_t lower[] = { 0x38000123, 0x3a000123 };
 
-        g_assert_cmpuint(o2_mace_card_copy(qts, addresses[i]), ==,
-                         MEMTX_ERROR);
+        /* Bank 7's control matches the first 32 MiB of it, and no more. */
+        MemTxResult result = i ? MEMTX_ERROR : MEMTX_OK;
+
+        g_assert_cmpuint(o2_mace_card_copy(qts, addresses[i]), ==, result);
         g_assert_cmpuint(o2_mace_card_fill(qts, addresses[i], 0x99), ==,
-                         MEMTX_ERROR);
-        g_assert_cmpuint(o2_mace_card_copy(qts, lower[i]), ==, MEMTX_ERROR);
-        g_assert_cmpuint(o2_mace_card_fill(qts, lower[i], 0x99), ==,
-                         MEMTX_ERROR);
+                         result);
+        g_assert_cmpuint(o2_mace_card_copy(qts, lower[i]), ==, result);
+        g_assert_cmpuint(o2_mace_card_fill(qts, lower[i], 0x99), ==, result);
     }
     g_assert_cmphex(qtest_readb(qts, RAM_FULL + 0x123), ==, 0x5a);
     g_assert_cmphex(qtest_readb(qts, RAM_FULL + 0x10000123), ==, 0xc2);
@@ -7848,7 +7918,7 @@ static void test_storage_diagnostic_dma_bounds(void)
         bool wrong_geometry;
         bool succeeds;
     } cases[] = {
-        { 0x38000100, true, false },
+        { 0x38000100, true, true },
         { 0x3a000100, true, false },
         { 0x3ffffffe, false, true },
         { 0x7ffffffe, false, false },
@@ -9245,8 +9315,8 @@ static void test_o2plus_configuration(void)
         }
     }
     qtest_quit(qts);
-    assert_o2_banked_rejected(t.machine, "192M", "-cpu", O2PLUS_CPU,
-                              "o2 RAM must be");
+    assert_o2_banked_rejected(t.machine, "960M", "-cpu", O2PLUS_CPU,
+                              "o2 RAM must fill");
     for (unsigned i = 0; i < ARRAY_SIZE(invalid); i++) {
         g_autofree char *cpu = g_strdup_printf("%s,%s", O2PLUS_CPU,
                                                invalid[i].override);
@@ -10331,8 +10401,8 @@ static void test_product_configuration(void)
     assert_o2_banked_rejected("o2", "1G", NULL, NULL, "no boot PROM");
     assert_o2_banked_rejected(t->machine, "1G", "-bios", t->rom,
                               "both name the boot PROM");
-    assert_o2_banked_rejected(t->machine, "192M", NULL, NULL,
-                              "o2 RAM must be");
+    assert_o2_banked_rejected(t->machine, "960M", NULL, NULL,
+                              "o2 RAM must fill");
     assert_o2_banked_rejected(t->machine, "1G", "-cpu", "R12000",
                               "but -cpu names R12000");
     assert_o2_banked_rejected(t->machine, "1G", "-cpu",
@@ -10704,6 +10774,9 @@ int main(int argc, char **argv)
                    test_mace_pci_fresh_reads);
     add_case("o2/ram-aliases", test_ram_aliases);
     add_case("o2/banked-registers", test_banked_registers);
+    add_case("o2/soft-reset-bit", test_soft_reset_bit);
+    add_case("o2/soft-reset-bit-1.5", test_soft_reset_bit_15);
+    add_case("o2/soft-reset-watchdog", test_soft_reset_watchdog);
     add_case("o2/banked-approx-reset-ram",
                    test_banked_approx_reset_ram);
     add_case("o2/empty-renderer-status",
@@ -10711,8 +10784,8 @@ int main(int argc, char **argv)
     add_case("o2/banked-approx-cold-reset", test_banked_approx_cold_reset);
     add_case("o2/banked-approx-first-write",
                    test_banked_approx_first_write);
-    add_case("o2/banked-approx-bank-one-cpu-error",
-                   test_banked_approx_bank_one_cpu_error);
+    add_case("o2/banked-approx-bank-one-cpu-match",
+                   test_banked_approx_bank_one_cpu_match);
     add_case("o2/banked-approx-uncached-ram",
                    test_banked_approx_uncached_ram);
     add_case("o2/banked-aliases", test_banked_aliases);
@@ -10727,6 +10800,9 @@ int main(int argc, char **argv)
     add_case("o2/mace-ram-link", test_mace_ram_link);
     add_case("o2/ram-128m-aliases", test_ram_128m_aliases);
     add_case("o2/reset-registers", test_reset_registers);
+    if (G_BYTE_ORDER == G_LITTLE_ENDIAN) {
+        add_case("o2/iris-renderer", test_iris_renderer);
+    }
     add_case("o2/interrupt-chain", test_interrupt_chain);
     add_case("o2/banked-interrupt-chain",
                    test_banked_interrupt_chain);

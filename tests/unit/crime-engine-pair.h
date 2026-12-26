@@ -24,9 +24,13 @@ typedef struct Pair {
     bool noisy;
     bool ram_at_end_only;           /* skip the per-write RAM compare */
     bool ignore_calls;              /* skip the host call order compare */
+    /* The write being compared. */
+    hwaddr offset;
+    uint64_t value;
+    unsigned size;
     /*
-     * A refusal only the live engine makes: it makes no call and changes
-     * nothing, and the frozen engine is not run.
+     * A refusal only the live engine makes: a skip that makes no call, and
+     * the frozen engine is not run.
      */
     const char *live_only_reason;
     unsigned live_only;

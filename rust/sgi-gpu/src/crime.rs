@@ -275,6 +275,24 @@ pub unsafe extern "C" fn sgi_crime_iris_free(it: *mut CrimeIris) {
     }
 }
 
+/// STATUS bits 24:18.
+const STATUS_LEVEL: u32 = 0x7f << 18;
+
+/// The queue level software is shown. Shipped software expects at most 64; no depth is documented.
+fn level(e: &Engine<Host>) -> u32 {
+    e.ib_len().min(64) as u32
+}
+
+/// STATUS carries the same count the shell raises the interrupt inputs from.
+fn with_level(e: &Engine<Host>, off: u32, v: u32) -> u32 {
+    let n = level(e);
+    if off == STATUS && n != 0 {
+        v & !STATUS_LEVEL | n << 18
+    } else {
+        v
+    }
+}
+
 fn engine<'a>(it: *mut CrimeIris) -> &'a Arc<Engine<Host>> {
     // SAFETY: the shell passes a live handle.
     unsafe { &(*it).engine }
@@ -305,8 +323,9 @@ pub unsafe extern "C" fn sgi_crime_iris_write(it: *mut CrimeIris, off: u32, val:
 /// `it` is live and `val` valid.
 #[no_mangle]
 pub unsafe extern "C" fn sgi_crime_iris_read(it: *mut CrimeIris, off: u32, val: *mut u32) -> bool {
-    let Some(v) = engine(it).read_reg_nowait(off) else { return false };
-    unsafe { *val = v };
+    let e = engine(it);
+    let Some(v) = e.read_reg_nowait(off) else { return false };
+    unsafe { *val = with_level(e, off, v) };
     true
 }
 
@@ -319,14 +338,20 @@ pub unsafe extern "C" fn sgi_crime_iris_read(it: *mut CrimeIris, off: u32, val: 
 pub unsafe extern "C" fn sgi_crime_iris_read_halted(it: *mut CrimeIris, off: u32, val: *mut u32) {
     let e = engine(it);
     let v = match e.read_reg_nowait(off) {
-        Some(v) => v,
-        None if matches!(off & !3, STATUS | 0x4004) => {
-            let n = e.ib_len();
-            (if n < 64 { n as u32 } else { 1 }) << 18
-        }
+        Some(v) => with_level(e, off, v),
+        None if matches!(off & !3, STATUS | 0x4004) => level(e) << 18,
         None => e.regs_snapshot().get((off / 4) as usize).copied().unwrap_or(0),
     };
     unsafe { *val = v };
+}
+
+/// The queue level, as STATUS shows it.
+///
+/// # Safety
+/// `it` is live.
+#[no_mangle]
+pub unsafe extern "C" fn sgi_crime_iris_level(it: *mut CrimeIris) -> u32 {
+    level(engine(it))
 }
 
 /// Whether the engine has carried out everything it was given.

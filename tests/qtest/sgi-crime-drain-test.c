@@ -213,7 +213,8 @@ static void test_scan_out(void)
                        "{'path':%s,'property':'x-test-frame-count'}}",
                        GBE_PATH);
     g_assert_cmpint(qdict_get_int(frames, "return"), >, 1);
-    finish(&d, 0, 0, 0, BOOT_RESET, 0, qdict_get_int(frames, "return"));
+    /* A late pass counts every frame and runs only the last two blanks. */
+    finish(&d, 0, 0, 0, BOOT_RESET, 0, 2);
 }
 
 int main(int argc, char **argv)
