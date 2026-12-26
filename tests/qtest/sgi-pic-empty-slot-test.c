@@ -12,8 +12,8 @@
  * the PROM's 32-bit accesses use the low word, at +4.
  *
  * Not asserted because they are unknown: the PCI-X master-timeout bit (34),
- * whether bit 0 of a 0x41 reset write is a PCI-group clear, what the PIC
- * returns at device 0, and the processor-interface record in Bedrock.
+ * what the PIC returns at device 0, and the processor-interface record
+ * in Bedrock.
  */
 #include "qemu/osdep.h"
 #include "libqtest.h"
@@ -271,15 +271,7 @@ static void test_reset_clears_the_view(void)
     qtest_quit(qts);
 }
 
-/*
- * With enable bit 11 set a failed read sets status bit 11 as well. A 0x41
- * write leaves it set, a one at bit 11 clears just that bit, and another
- * set status bit survives. The second bit is the invalid-address error,
- * which a 32-bit write to head offset 0x7c sets.
- *
- * Not modelled: pic.md does not say the enabled bit raises an interrupt
- * packet, and which destination it would use is unknown.
- */
+/* The timeout and the invalid-address error belong to different groups. */
 static void test_enabled_timeout_sets_status(void)
 {
     QTestState *qts = pic_start("");
@@ -296,14 +288,22 @@ static void test_enabled_timeout_sets_status(void)
     g_assert_cmphex(load_ok(qts, 0, STATUS + 4, 4) & TIMEOUT_BIT, ==,
                     TIMEOUT_BIT);
 
-    /* The PROM's 0x41 clears the view and leaves the status bits. */
     prom_clear(qts, 0);
     g_assert_cmphex(view(qts, 0), ==, 0);
-    g_assert_cmphex(status(qts, 0) & TIMEOUT_BIT, ==, TIMEOUT_BIT);
-    g_assert_cmphex(status(qts, 0) & INVALID_ADDRESS_BIT, ==,
-                    INVALID_ADDRESS_BIT);
+    g_assert_cmphex(status(qts, 0), ==, INVALID_ADDRESS_BIT);
 
-    /* One bit at a time: bit 11 goes, bit 24 stays. */
+    g_assert_cmpint(load(qts, 0, CFG(2, 0), 4, &value), !=, MEMTX_OK);
+    g_assert_cmphex(status(qts, 0), ==, TIMEOUT_BIT | INVALID_ADDRESS_BIT);
+    store_ok(qts, 0, RESET, 8, 1 << 3);
+    g_assert_cmphex(status(qts, 0), ==, TIMEOUT_BIT);
+    store_ok(qts, 0, RESET, 8, 0x40);
+    g_assert_cmphex(status(qts, 0), ==, TIMEOUT_BIT);
+    store_ok(qts, 0, RESET, 8, 0x01);
+    g_assert_cmphex(status(qts, 0), ==, 0);
+
+    g_assert_cmpint(load(qts, 0, CFG(2, 0), 4, &value), !=, MEMTX_OK);
+    g_assert_cmphex(status(qts, 0), ==, TIMEOUT_BIT);
+    store_ok(qts, 0, 0x7c, 4, 0);
     store_ok(qts, 0, RESET, 8, TIMEOUT_BIT);
     g_assert_cmphex(status(qts, 0) & TIMEOUT_BIT, ==, 0);
     g_assert_cmphex(status(qts, 0) & INVALID_ADDRESS_BIT, ==,

@@ -52,6 +52,9 @@ OBJECT_DECLARE_SIMPLE_TYPE(SGIPICHead, SGI_PIC_HEAD)
 #define PIC_SEEN_WORDS (PIC_ATE_BASE / 4)
 #define PIC_SHORT_DEVICE_BASE 0x200
 #define PIC_INT_PCI_MASTER_TIMEOUT BIT_ULL(11)
+#define PIC_INT_INVALID_ADDRESS BIT_ULL(24)
+#define PIC_RESET_PCI_GROUP BIT_ULL(0)
+#define PIC_RESET_REQ_DSP_GROUP BIT_ULL(3)
 #define PIC_PXBOW_IDENTITY_REVISION 3
 #define PIC_HOST_A_WIDGET 10
 #define PIC_HOST_B_WIDGET 11
@@ -1632,9 +1635,8 @@ static uint32_t pic_config_address(SGIPICHead *s, hwaddr addr, unsigned size)
  * records it whatever the enable, and status bit 11 only while enable bit
  * 11 is set. The empty-slot rule is inferred, not established.
  *
- * Unknown and not modelled: the PCI-X master-timeout bit (34), whether a
- * write of bit 0 to the reset register is a PCI-group clear, and the
- * error interrupt the enabled bit reports to the host.
+ * The PCI-X master-timeout bit (34) and the host error interrupt
+ * for an enabled timeout are not modelled.
  *
  * Left to the Bedrock contract: what the failed load records in the
  * processor interface. The access fails here, and this device records
@@ -1861,21 +1863,13 @@ static void pic_write_internal(SGIPICHead *s, hwaddr addr, uint64_t value,
         return;
     }
     case 0x110:
-        /*
-         * One bit at a time, not Bridge's group strobes. Any write also
-         * clears the error view. Bit 0 and
-         * bit 6 have no field here: whether bit 0 is a PCI-group clear is
-         * unknown, so a 0x41 write clears the view and leaves the rest.
-         */
+        /* Only two error groups have sources. The low status bits are pins. */
         REG(s, 0x170) = 0;
-        REG(s, 0x100) &= ~value;
-        REG(s, 0x100) |= s->pins;
-        for (unsigned pin = 0; pin < PIC_PIN_COUNT; pin++) {
-            if ((value & s->pins & REG(s, 0x108)) & (1U << pin)) {
-                bool delivered = pic_packet(s, pin, true);
-
-                pic_update_level_source(s, pin, delivered);
-            }
+        if (value & (PIC_RESET_PCI_GROUP | PIC_INT_PCI_MASTER_TIMEOUT)) {
+            REG(s, 0x100) &= ~PIC_INT_PCI_MASTER_TIMEOUT;
+        }
+        if (value & (PIC_RESET_REQ_DSP_GROUP | PIC_INT_INVALID_ADDRESS)) {
+            REG(s, 0x100) &= ~PIC_INT_INVALID_ADDRESS;
         }
         if (trace) {
             trace_sgi_pic_head_reg_write(s->head, addr, size, requested_value);
@@ -2086,10 +2080,8 @@ static void pic_cpu_write_be(void *opaque, hwaddr addr, uint64_t value,
     head = &s->head[addr / PIC_HEAD_OFFSET];
     addr %= PIC_HEAD_OFFSET;
     if (pic_has_prom_registers(s) && addr == 0x7c && size == 4) {
-        const uint64_t invalid_address = UINT64_C(1) << 24;
-
-        REG(head, 0x100) |= invalid_address;
-        if (REG(head, 0x108) & invalid_address) {
+        REG(head, 0x100) |= PIC_INT_INVALID_ADDRESS;
+        if (REG(head, 0x108) & PIC_INT_INVALID_ADDRESS) {
             hwaddr destination;
             SGIXioSource source = {
                 .widget_known = true,
@@ -2283,15 +2275,15 @@ static void pic_set_pin(void *opaque, int pin, int level)
     bool was_high = s->pins & bit;
 
     s->pins = (s->pins & ~bit) | (level ? bit : 0);
-    if (!level) {
+    if (level) {
+        REG(s, 0x100) |= bit;
+    } else {
+        REG(s, 0x100) &= ~bit;
         pic_update_level_source(s, pin, false);
     }
     if (trace_event_get_state_backends(TRACE_SGI_PIC_PIN)) {
         trace_sgi_pic_pin(qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), s->head,
                           pin, level, s->pins);
-    }
-    if (level && !was_high) {
-        REG(s, 0x100) |= bit;
     }
     if (!was_high && level && (REG(s, 0x108) & bit)) {
         bool delivered = pic_packet(s, pin, true);

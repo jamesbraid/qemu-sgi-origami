@@ -110,11 +110,6 @@ static uint8_t pic_status(QTestState *qts, unsigned head)
     return qtest_readq(qts, PIC_HEAD(head) + 0x100) & 0xff;
 }
 
-static void pic_clear(QTestState *qts)
-{
-    qtest_writeq(qts, PIC_HEAD(IDE_HEAD) + 0x110, 0xff);
-}
-
 /* TEST UNIT READY on the task file of @bar, stopped before any status read. */
 static void tur(QTestState *qts, unsigned bar)
 {
@@ -503,8 +498,6 @@ static void test_intx_completion_and_status_read(void)
     tf_r(qts, TF_STATUS);
     g_assert_false(cfg_line(qts, 0));
     g_assert_false(pci_inta(qts));
-    /* The PIC latches: a clear write re-latches if the line is still high. */
-    pic_clear(qts);
     g_assert_cmphex(pic_status(qts, IDE_HEAD), ==, 0);
     qtest_quit(qts);
 }
@@ -651,7 +644,6 @@ static void test_intx_reset(void)
     qtest_qmp_assert_success(qts, "{'execute': 'system_reset'}");
     g_assert_false(cfg_line(qts, 0));
     g_assert_false(pci_inta(qts));
-    pic_clear(qts);
     g_assert_cmphex(pic_status(qts, IDE_HEAD), ==, 0);
     ide_enable(qts, 7);
     tur(qts, 0);

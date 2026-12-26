@@ -303,19 +303,20 @@ processor view's 32-bit word view also reaches the slot.
      - 64, +4
      - ``0``
      - read-only
-     - Pins in bits 7:0, link error in bit 24.
+     - Pin levels in bits 7:0, PCI master timeout in bit 11, invalid
+       address in bit 24.
    * - ``0x108``
      - Interrupt enable
      - 64, +4
      - ``0``
      - read/write
-     - One bit per pin, bit 24 for the link error.
+     - One bit per pin, bit 11 for timeout status, bit 24 for the link error.
    * - ``0x110``
      - Interrupt clear
      - 64, +4
      - ``0``
      - write-one-to-clear
-     - Reads return 0.
+     - Error groups and individual errors. Reads return 0.
    * - ``0x118``
      - Interrupt mode
      - 64, +4
@@ -1176,16 +1177,23 @@ and SN2 convention, a *software expectation*; the Linux Origin 350 port
 differs. Wiring both is an *approximation*: no capture shows a free-head
 input raising an interrupt.
 
-A rising input sets its status bit. If the input is enabled, the head
-sends a set packet to the input's destination register. If the input's
-mode bit is set, a falling input sends a clear packet; OpenBSD enables
-the clear packet this way, a *software expectation*. Writing the clear
-register clears the written status bits, then sets again the bit of
-every input still high, and sends a new set packet for each written bit
-whose input is high and enabled. Enabling an input that is already high
-and pending sends one set packet. Changing mode or destination sends
-nothing. OpenBSD clears PIC error bits by writing them to ``0x110``, a
-*software expectation* that agrees.
+Status bits 7:0 follow the input levels, a *software expectation* from
+:re:`chips devices/pic/README.md#interrupt-packets-edge-only-delivery-recovery-by-software
+@43820f51e94b; software expectation; software`. A rising input sends a set
+packet if enabled. Enabling an input that is already high sends one set
+packet. If the mode bit is set, a falling input sends a clear packet;
+OpenBSD enables it this way. Changing mode or destination sends nothing.
+
+Writing the interrupt clear register neither changes pin levels nor
+resends packets. SGI's design revision 01 table assigns bits 5:0 to
+error groups (:re:`chips devices/pic/registers-extra.md#word-int_reset_reg
+@43820f51e94b; established; spec page`). Applying that layout to revision
+3 is *inferred*. Of the errors the model raises, bit 0 clears the PCI
+master timeout (status bit 11) and bit 3 clears the invalid address
+(status bit 24). The other groups and the multiple-error clear have no
+modelled errors to clear. OpenBSD also clears individual errors by
+writing their status bits, a *software expectation*. A write can combine
+both forms. Any write clears the error view at ``0x170``.
 
 A destination register holds the Bedrock interrupt level (the vector) in
 bits 55:48 and the target address in bits 47:0, a *software expectation*.

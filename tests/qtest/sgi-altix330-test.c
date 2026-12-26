@@ -854,8 +854,6 @@ static void test_sas_interrupt_reaches_pic(void)
     sas_wr(qts, MPT_DOORBELL, MPT_HANDSHAKE | (3 << 16));
     g_assert_cmphex(qtest_readq(qts, PIC_STATUS) & 0xff, ==, 1);
     sas_wr(qts, MPT_INT_STATUS, 0);
-    /* The status is latched: a clear write re-latches it from the pin. */
-    qtest_writeq(qts, PIC_WIDGET + 0x110, 0xff);
     g_assert_cmphex(qtest_readq(qts, PIC_STATUS) & 0xff, ==, 0);
     assert_running(qts);
     qtest_quit(qts);
