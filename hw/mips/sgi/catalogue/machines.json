@@ -64,6 +64,18 @@
     "memory": {"accepted-mib": [32, 64, 96, 128, 256, 384, 512, 640, 768, 896, 1024], "default-mib": 1024}
    },
    {
+    "id": "rm5271-300mhz-1mb", "default": false, "cpu-type": "RM5271", "clock-hz": 300000000, "cache-mib": 1,
+    "prid": 10400,
+    "cpus-per-node": [1],
+    "memory": {"accepted-mib": [32, 64, 96, 128, 256, 384, 512, 640, 768, 896, 1024], "default-mib": 1024}
+   },
+   {
+    "id": "rm7000a-350mhz-1mb", "default": false, "cpu-type": "RM7000A", "clock-hz": 350000000, "cache-mib": 1,
+    "prid": 10035,
+    "cpus-per-node": [1],
+    "memory": {"accepted-mib": [32, 64, 96, 128, 256, 384, 512, 640, 768, 896, 1024], "default-mib": 1024}
+   },
+   {
     "id": "r12000-270mhz-1mb", "default": false, "cpu-type": "R12000", "clock-hz": 270000000, "cache-mib": 1,
     "prid": 3619,
     "cpus-per-node": [1],
@@ -85,9 +97,8 @@
   "audio": {"device": "sgi-mace", "output": true, "input": true},
   "usb-input": false, "hostid-source": "o2",
   "clock": {
-   "default-icount-shift": 3, "default-icount-sleep": true,
-   "icount-shifts": [3],
-   "icount-off": true, "icount-off-setting": "timer-cpu-time", "default-rtc": "vm",
+   "icount-shifts": [],
+   "icount-off": true, "default-rtc": "vm",
    "rtc": ["host", "vm"],
    "vm-needs-icount": false
   },
@@ -116,6 +127,18 @@
     "memory": {"accepted-mib": [32, 64, 96, 128, 256, 384, 512, 640, 768, 896, 1024], "default-mib": 1024}
    },
    {
+    "id": "rm5271-300mhz-1mb", "default": false, "cpu-type": "RM5271", "clock-hz": 300000000, "cache-mib": 1,
+    "prid": 10400,
+    "cpus-per-node": [1],
+    "memory": {"accepted-mib": [32, 64, 96, 128, 256, 384, 512, 640, 768, 896, 1024], "default-mib": 1024}
+   },
+   {
+    "id": "rm7000a-350mhz-1mb", "default": false, "cpu-type": "RM7000A", "clock-hz": 350000000, "cache-mib": 1,
+    "prid": 10035,
+    "cpus-per-node": [1],
+    "memory": {"accepted-mib": [32, 64, 96, 128, 256, 384, 512, 640, 768, 896, 1024], "default-mib": 1024}
+   },
+   {
     "id": "r12000-270mhz-1mb", "default": false, "cpu-type": "R12000", "clock-hz": 270000000, "cache-mib": 1,
     "prid": 3619,
     "cpus-per-node": [1],
@@ -131,9 +154,8 @@
   "audio": {"device": "sgi-mace", "output": true, "input": true},
   "usb-input": false, "hostid-source": "o2",
   "clock": {
-   "default-icount-shift": 3, "default-icount-sleep": true,
-   "icount-shifts": [3],
-   "icount-off": true, "icount-off-setting": "timer-cpu-time", "default-rtc": "vm",
+   "icount-shifts": [],
+   "icount-off": true, "default-rtc": "vm",
    "rtc": ["host", "vm"],
    "vm-needs-icount": false
   },

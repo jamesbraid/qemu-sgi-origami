@@ -191,12 +191,6 @@
   "description": "Not hardware: halt a processor that waits in a loop for memory or an interrupt and wake it when either changes, so an idle guest does not spin a host core per processor. Only the guest's timing changes; refused with -icount."
  },
  {
-  "name": "timer-cpu-time", "kind": "boolean",
-  "target": {"kind": "machine", "property": "timer-cpu-time", "form": "plain"},
-  "allow-empty": false, "identity": false,
-  "description": "Not hardware: count the CRIME timer, the O2 flash windows and the MACE identity line in the vCPU thread's CPU time, so a host stall does not stretch the guest's delay loops, end a flash byte load or corrupt the identity line's pulses. Needs -icount off; refused with -icount."
- },
- {
   "name": "poll-sleep", "kind": "boolean",
   "target": {"kind": "machine", "property": "poll-sleep", "form": "plain"},
   "allow-empty": false, "identity": false,

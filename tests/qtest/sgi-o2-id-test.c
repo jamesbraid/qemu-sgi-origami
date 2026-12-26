@@ -122,7 +122,7 @@ static void id_word_reset(QTestState *qts)
     id_drive(qts, 4, true);
     qtest_clock_step(qts, 65000);
     id_assert_word_level(qts, false);
-    qtest_clock_step(qts, 100000);
+    qtest_clock_step(qts, 175000);
     id_assert_word_level(qts, true);
 }
 
@@ -203,7 +203,7 @@ static void id_reset(QTestState *qts)
     qtest_writeq(qts, ID_REG, ID_RELEASE);
     qtest_clock_step(qts, 65000);
     g_assert_false(id_level(qts));
-    qtest_clock_step(qts, 100000);
+    qtest_clock_step(qts, 175000);
     g_assert_true(id_level(qts));
 }
 
@@ -471,7 +471,7 @@ static void test_misc_word_pio_default_off(void)
     id_drive(qts, 8, true);
     qtest_clock_step(qts, 30000);
     g_assert_false(id_level(qts));
-    qtest_clock_step(qts, 120000);
+    qtest_clock_step(qts, 210000);
     g_assert_true(id_level(qts));
     qtest_quit(qts);
     g_assert_cmpint(g_unlink(image), ==, 0);
@@ -564,7 +564,7 @@ static void test_misc_word_reset_timing(void)
             id_assert_word_level(qts, true);
             qtest_clock_step(qts, 1);
             id_assert_word_level(qts, !cases[i].presence);
-            qtest_clock_step(qts, 119999);
+            qtest_clock_step(qts, 209999);
             id_assert_word_level(qts, !cases[i].presence);
             qtest_clock_step(qts, 1);
             id_assert_word_level(qts, true);
@@ -596,7 +596,7 @@ static void test_misc_word_presence_without_timer_service(void)
     id_assert_word_level(qts, true);
     qtest_clock_step(qts, 1);
     id_assert_word_level(qts, false);
-    qtest_clock_step(qts, 119999);
+    qtest_clock_step(qts, 209999);
     id_assert_word_level(qts, false);
     qtest_clock_step(qts, 1);
     id_assert_word_level(qts, true);
@@ -626,7 +626,7 @@ static void test_misc_word_session_without_timer_service(void)
     id_drive(qts, 4, false);
     qtest_clock_step(qts, 520000);
     id_drive(qts, 4, true);
-    qtest_clock_step(qts, 150000);
+    qtest_clock_step(qts, 240000);
     id_write_byte(qts, 0x33);
     qtest_clock_timers(qts, true);
     qtest_clock_step(qts, 1);
@@ -696,7 +696,7 @@ static void test_misc_word_pio_selected(void)
                                  ID_RELEASE | ID_SAMPLE), ==, MEMTX_OK);
     g_assert_cmpint(memtx_readl(qts, ID_REG + 4, &low), ==, MEMTX_OK);
     g_assert_cmphex(low & ID_SAMPLE, ==, 0);
-    qtest_clock_step(qts, 100000);
+    qtest_clock_step(qts, 175000);
     g_assert_cmpint(memtx_writel(qts, ID_REG + 4, ID_RELEASE), ==, MEMTX_OK);
     g_assert_cmpint(memtx_readl(qts, ID_REG + 4, &low), ==, MEMTX_OK);
     g_assert_cmphex(low & ID_SAMPLE, ==, ID_SAMPLE);

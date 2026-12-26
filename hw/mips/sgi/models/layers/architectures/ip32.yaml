@@ -62,6 +62,29 @@ layer:
           source gives the module's straps.
       provenance: derived
       sources: ["qemu:docs/system/mips/sgi/ip32.rst#sgi-ip32-r5000"]
+    - part: rm5271
+      variants:
+      - clock_mhz: 300
+        cache_mib: 1
+        processor_identification: '0x000028a0'
+        fpu_identification: '0x000028a0'
+        notes: >-
+          No reset mode word is carried. The model fits EC 1 (divide-by-3) and
+          EP 0, an approximation: no source gives the module's straps.
+      provenance: derived
+      sources: ["qemu:docs/system/mips/sgi/ip32-cpu-modules.rst#sgi-ip32-cpu-modules-rm5271"]
+    - part: rm7000a
+      variants:
+      - clock_mhz: 350
+        cache_mib: 1
+        processor_identification: '0x00002733'
+        fpu_identification: '0x00002720'
+        notes: >-
+          cache_mib is the external third-level cache; the 256 KiB secondary
+          is on the chip. The model fits EP 0, SE 0, TE 0 and SI 1, an
+          approximation: no source gives the module's straps.
+      provenance: derived
+      sources: ["qemu:docs/system/mips/sgi/ip32-cpu-modules.rst#sgi-ip32-cpu-modules-rm7000a"]
     address_spaces:
     - id: physical
       name: IP32 physical address space

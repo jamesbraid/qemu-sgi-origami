@@ -7,11 +7,11 @@
 #include "qemu/osdep.h"
 #include <glib/gstdio.h>
 #include "hw/mips/sgi/o2-rom.h"
-#include "hw/mips/sgi/sgi-clock.h"
 #include "hw/mips/sgi/regs/at29c040a.h"
 #include "hw/core/irq.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/qdev-properties-system.h"
+#include "block/block-global-state.h"
 #include "system/block-backend.h"
 #include "qemu/error-report.h"
 #include "hw/core/resettable.h"
@@ -34,8 +34,6 @@
 #define AT29_SECTOR_SIZE AT29C040A_SECTOR_BYTES
 #define AT29_BOOT_BLOCK_SIZE AT29C040A_BOOT_BLOCK_BYTES
 #define AT29_CYCLE_NS (AT29C040A_T_WC_MAX_US * SCALE_US)
-/* Shortest poll of the vCPU clock while it stands still: no timer livelock. */
-#define AT29_POLL_MIN_NS (50 * SCALE_US)
 
 typedef enum AT29Phase {
     AT29_IDLE,
@@ -73,10 +71,8 @@ struct SGIO2ROMState {
     char *at29_upper_lock_setting;
     VMChangeStateEntry *vm_change;
     Notifier shutdown;
-    bool backing_stale;
+    bool loaded;                /* a load began and the VM has not run since */
     QEMUTimer *at29_timer;
-    char *clock_name;
-    SGIClockSource clock;
     AT29Phase at29_phase;
     int64_t at29_deadline_ns;
     int64_t at29_last_load_ns;
@@ -146,29 +142,22 @@ static void at29_idle(SGIO2ROMState *s)
     s->at29_loaded_count = 0;
 }
 
-/* Time as the part's windows count it: virtual, or vCPU thread CPU time. */
-static int64_t at29_now(SGIO2ROMState *s)
+static int64_t at29_now(void)
 {
-    return sgi_clock_get_ns(s->clock);
+    return qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
 }
 
 /* The clock is read only for a trace field: sample it only when traced. */
 static int64_t at29_trace_now(SGIO2ROMState *s)
 {
     return trace_event_get_state_backends(TRACE_O2_AT29_TIMEOUT) ?
-           at29_now(s) : 0;
+           at29_now() : 0;
 }
 
 static void at29_schedule(SGIO2ROMState *s, int64_t deadline)
 {
     s->at29_deadline_ns = deadline;
-    if (s->clock == SGI_CLOCK_VIRTUAL) {
-        timer_mod(s->at29_timer, deadline);
-        return;
-    }
-    /* vCPU time never outruns virtual time, so this fires early at worst. */
-    timer_mod(s->at29_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
-                             MAX(deadline - at29_now(s), AT29_POLL_MIN_NS));
+    timer_mod(s->at29_timer, deadline);
 }
 
 static uint32_t at29_trace_sector(SGIO2ROMState *s)
@@ -319,23 +308,38 @@ static bool at29_write_backend(SGIO2ROMState *s, BlockBackend *blk,
 static bool at29_store_backing(SGIO2ROMState *s, const uint8_t *bytes)
 {
     g_autofree uint8_t *next = g_memdup2(bytes, AT29_SIZE);
-    uint8_t state[AT29_STATE_SIZE];
+    uint8_t state[AT29_STATE_SIZE], blank[AT29_STATE_SIZE] = { 0 };
     uint8_t flags = (s->at29_protected || s->at29_enable_protection) |
                     (s->at29_lower_lock << 1) | (s->at29_upper_lock << 2);
 
     memcpy(next + s->at29_sector, s->at29_load, AT29_SECTOR_SIZE);
     at29_state_bytes(next, flags, state);
-    return at29_write_backend(s, s->blk, s->at29_sector, s->at29_load,
+    /* A stop between the writes leaves a blank record, which still starts. */
+    return at29_write_backend(s, s->state_blk, 0, blank, sizeof(blank),
+                               "state backend") &&
+           at29_write_backend(s, s->blk, s->at29_sector, s->at29_load,
                                AT29_SECTOR_SIZE, "array backend") &&
            at29_write_backend(s, s->state_blk, 0, state, sizeof(state),
                                "state backend");
 }
 
+static bool at29_backend_inactive(BlockBackend *blk)
+{
+    GRAPH_RDLOCK_GUARD_MAINLOOP();
+    BlockDriverState *bs = blk ? blk_bs(blk) : NULL;
+
+    return bs && bdrv_is_inactive(bs);
+}
+
 static void at29_power_off(SGIO2ROMState *s)
 {
-    /* After a migration the sequence, and the files, are not ours to write. */
-    if (s->backing_failed || s->backing_stale ||
-        runstate_check(RUN_STATE_POSTMIGRATE)) {
+    /*
+     * After a migration the sequence, and the files, are not ours to write.
+     * A reset leaves the postmigrate state, and the nodes still inactive.
+     */
+    if (s->backing_failed || s->loaded ||
+        runstate_check(RUN_STATE_POSTMIGRATE) ||
+        at29_backend_inactive(s->blk) || at29_backend_inactive(s->state_blk)) {
         return;
     }
     /* With write-enable clear no byte can follow: the part would program. */
@@ -376,10 +380,13 @@ static void o2_rom_vm_changed(void *opaque, bool running, RunState state)
         }
         return;
     }
-    if (!s->backing_stale) {
+    if (!s->loaded) {
         return;
     }
-    s->backing_stale = false;
+    s->loaded = false;
+    if (!s->blk) {
+        return;
+    }
     /*
      * A blank record is accepted at start, so a failure between the
      * writes leaves a bootable pair.
@@ -445,10 +452,7 @@ static void at29_timer_fire(void *opaque)
 {
     SGIO2ROMState *s = opaque;
 
-    at29_advance(s, at29_now(s), true);
-    if (s->clock != SGI_CLOCK_VIRTUAL && s->at29_phase == AT29_BUSY) {
-        at29_schedule(s, s->at29_deadline_ns);
-    }
+    at29_advance(s, at29_now(), true);
 }
 
 static bool at29_locked(SGIO2ROMState *s, uint32_t address)
@@ -532,7 +536,7 @@ static MemTxResult at29_start_protected_poll(SGIO2ROMState *s,
 static MemTxResult at29_write_byte(SGIO2ROMState *s, uint32_t address,
                                    uint8_t value)
 {
-    int64_t now = at29_now(s);
+    int64_t now = at29_now();
     uint32_t command_address = address & AT29C040A_CMD_ADDR_MASK;
 
     at29_advance(s, now, false);
@@ -614,7 +618,7 @@ static MemTxResult o2_rom_read(void *opaque, hwaddr offset, uint64_t *value,
     /* A debugger's read sees the array and changes no state of the part. */
     if (s->at29_diagnostic && !attrs.debug &&
         (s->at29_phase == AT29_LOADING || s->at29_phase == AT29_BUSY)) {
-        now = at29_now(s);
+        now = at29_now();
         if (s->at29_phase == AT29_LOADING) {
             at29_end_load(s, now, "read-program-start");
         }
@@ -720,9 +724,6 @@ static void o2_rom_realize(DeviceState *dev, Error **errp)
     GStatBuf image_stat;
     uint8_t *bytes;
 
-    if (!sgi_clock_parse(s->clock_name, &s->clock, errp)) {
-        return;
-    }
     if (s->flash_size != 512 * KiB && s->flash_size != 1 * MiB &&
         s->flash_size != 2 * MiB) {
         error_setg(errp, "sgi-o2-rom requires flash-size of 512 KiB, "
@@ -882,7 +883,6 @@ static const Property o2_rom_properties[] = {
                        at29_lower_lock_setting),
     DEFINE_PROP_STRING("at29c040a-upper-lock", SGIO2ROMState,
                        at29_upper_lock_setting),
-    DEFINE_PROP_STRING("x-timer-clock", SGIO2ROMState, clock_name),
 };
 
 static bool o2_rom_post_load(void *opaque, int version_id, Error **errp)
@@ -890,12 +890,8 @@ static bool o2_rom_post_load(void *opaque, int version_id, Error **errp)
     SGIO2ROMState *s = opaque;
     bool selected_here = s->at29_protection_setting != NULL;
 
-    if (s->at29_diagnostic != selected_here ||
-        (selected_here &&
-         (s->at29_lower_lock !=
-          g_str_equal(s->at29_lower_lock_setting, "locked") ||
-          s->at29_upper_lock !=
-          g_str_equal(s->at29_upper_lock_setting, "locked")))) {
+    if (s->at29_diagnostic != selected_here) {
+        s->at29_phase = AT29_IDLE;
         error_setg(errp, "sgi-o2-rom: AT29C040A migration profile mismatch");
         return false;
     }
@@ -903,20 +899,19 @@ static bool o2_rom_post_load(void *opaque, int version_id, Error **errp)
         (s->at29_sector & (AT29_SECTOR_SIZE - 1)) ||
         s->at29_last_address >= AT29_SIZE ||
         s->at29_loaded_count > AT29_SECTOR_SIZE) {
+        s->at29_phase = AT29_IDLE;
         error_setg(errp, "sgi-o2-rom: invalid AT29C040A sequence in stream");
         return false;
     }
     if (s->at29_phase != AT29_IDLE) {
         /* The stream carries ages, not instants: clocks differ per process. */
-        int64_t now = at29_now(s);
+        int64_t now = at29_now();
 
         s->at29_last_load_ns = now - s->at29_mig_age_ns;
         if (s->at29_phase == AT29_BUSY) {
             at29_schedule(s, now + s->at29_mig_left_ns);
         }
     }
-    /* An incoming load has inactive block nodes; write when the VM runs. */
-    s->backing_stale = s->blk != NULL;
     at29_map_romd(s);
     return true;
 }
@@ -929,6 +924,11 @@ static bool o2_rom_pre_load(void *opaque, Error **errp)
     timer_del(s->at29_timer);
     s->at29_phase = AT29_IDLE;
     s->at29_loaded_count = 0;
+    /*
+     * A failed load can leave any sequence here, and an incoming one has
+     * inactive block nodes: write nothing until the VM runs.
+     */
+    s->loaded = true;
     return true;
 }
 
@@ -940,7 +940,7 @@ static bool at29_sequence_needed(void *opaque)
 static int at29_sequence_pre_save(void *opaque)
 {
     SGIO2ROMState *s = opaque;
-    int64_t now = at29_now(s);
+    int64_t now = at29_now();
 
     s->at29_mig_age_ns = now - s->at29_last_load_ns;
     s->at29_mig_left_ns = s->at29_deadline_ns - now;

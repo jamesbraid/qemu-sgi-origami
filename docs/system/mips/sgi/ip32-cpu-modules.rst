@@ -38,8 +38,9 @@ Sources
 The module readings come from the reverse-engineering notes of the chips
 repository at commit ``d121ef28``: ``devices/rm5271/README.md``,
 ``devices/rm7000a/README.md``, ``platforms/ip32/cpu-modules.md`` and the
-R12000 section of ``devices/r10000_identity/README.md``. They cite the
-following, which this page cites through them.
+R12000 section of ``devices/r10000_identity/README.md``. The RM7000 family
+manual's Config fields come from ``devices/rm7000a/README.md`` at
+``2968f71f4f19``. They cite the following, which this page cites through them.
 
 - QED, *RM5271 Microprocessor with External Cache Interface*, revision 1.3
   (February 2000), RM5271-DS0012000001, and PMC-Sierra, *RM7000A
@@ -87,15 +88,17 @@ The modules and the model
    * - RM5271, 300 MHz, 1 MiB
        (:ref:`details <sgi-ip32-cpu-modules-rm5271>`)
      - implementation ``0x28``, revision 10.0
-     - not yet: the CPU definition exists (``-cpu RM5271``, see
-       :ref:`sgi-ip32-cpu-modules-rm5271-model`), no ``o2`` module
+     - ``o2`` and ``o2plus``, ``processor=rm5271-300mhz-1mb``, with EC 1 and
+       EP 0 set by ``o2.c``, approximations
+       (:ref:`sgi-ip32-cpu-modules-rm5271-model`)
      - PRId ``0x000028a0``, FCR0 ``0x000028a0`` from the definition:
        *approximation*
    * - RM7000A, 350 MHz, 256 KiB and 1 MiB
        (:ref:`details <sgi-ip32-cpu-modules-rm7000a>`)
      - ``RM7000`` revision 3.3, FPU revision 2.0
-     - no. ``-cpu RM7000A`` exists with four required inputs, and no
-       machine fits it
+     - ``o2`` and ``o2plus``, ``processor=rm7000a-350mhz-1mb``, with EP 0,
+       SE 0, TE 0 and SI 1 set by ``o2.c``, approximations
+       (:ref:`sgi-ip32-cpu-modules-rm7000a-model`)
      - PRId ``0x00002733``, FCR0 ``0x00002720``: a model selection,
        *approximation*
    * - R10000, 195 MHz, 1 MiB
@@ -138,8 +141,9 @@ R12000 modules.
 Read as SysClock, it would need a 4.5 multiplier for a 300 MHz RM5271, a
 multiplier of 5.25 (not listed) for a 350 MHz RM7000A and no legal divisor for
 a 270 MHz R12000. None of those has a source. The readings the evidence supports are in
-the module tables below and are all *inferred*: the module supplies its own
-SysClock, and a model must not derive a multiplier from 66.67 MHz.
+the module tables below. The R12000 readings are *inferred*; the RM5271 and
+RM7000A SysClock is *unknown*. A model must not derive a multiplier from
+66.67 MHz.
 
 .. _sgi-ip32-cpu-modules-rm5271:
 
@@ -165,7 +169,9 @@ RM5271, 300 MHz
        OpenBSD prints ``PMC-Sierra RM52X0 CPU rev 10.0 300 MHz with RM52X0 FPC
        rev 10.0``
      - *observed*
-     - a dozen listings from 1999 to 2004; OpenBSD porting log part 4; :re:`chips devices/rm5271/README.md#identity @54384fb55f09; observed;
+     - a dozen listings from 1999 to 2004, among them ``hinv`` posted
+       2001-02-01 (``3A79BB3B.56D9904E@NOSPAMhome.com``); OpenBSD porting log
+       part 4; :re:`chips devices/rm5271/README.md#identity @22e43524de3e; observed;
        measurement`
    * - IRIX names the part R5000 because its kernel rewrites implementation
        ``0x28`` to ``0x23`` in the copy it keeps and prints
@@ -198,11 +204,10 @@ RM5271, 300 MHz
      - the kernel's size formulas applied to the printed sizes (:re:`chips devices/rm5271/README.md#config-fields @54384fb55f09; inferred;
        software`). EC, EP,
        SE, K0 and every other field are *unknown*
-   * - SysClock 100 MHz from a crystal and PLL on the module, multiplier 3:
-       strap bits 7:5 = ``001`` and bit 20 = 0
-     - *inferred*
-     - one third-party report (the 600 MHz article) by division. No strap word
-       has been printed
+   * - Multiplier 3 (100 MHz SysClock): strap bits 7:5 = ``001`` and bit 20 = 0
+     - *approximation*: the model's choice. The module's SysClock is *unknown*
+     - only the 600 MHz article reports 100 MHz, by division, and it supplies
+       no fact here. No strap word has been printed
    * - MAD, MADU, three-operand MUL and WAIT exist
      - *established*
      - the data sheet (:re:`chips devices/rm5271/README.md#instruction-set-and-fpu @54384fb55f09;
@@ -222,8 +227,8 @@ The RM5271 CPU definition
 -------------------------
 
 ``-cpu RM5271`` is the R5000 model with the changes below. It needs
-``x-r5000-ec`` and ``x-r5000-ep`` as the R5000 does, and it is not offered
-by the ``o2`` machine. The test column names cases in
+``x-r5000-ec`` and ``x-r5000-ep`` as the R5000 does; ``o2.c`` sets them to 1
+and 0 when ``-cpu`` leaves them unset. The test column names cases in
 ``tests/qtest/r5000-cpu-test.c`` under ``/rm5271/``.
 
 .. list-table::
@@ -330,7 +335,8 @@ RM7000A, 350 MHz
        Kbytes`` and 512 Mbytes. ``/proc/cpuinfo`` prints ``RM7000 V3.3  FPU
        V2.0``, ``BogoMIPS : 350.20`` and ``tlb_entries : 48``
      - *observed*
-     - linux-mips list ``4687DCE2.8070302@gentoo.org``; :re:`chips devices/rm7000a/README.md#identity @54384fb55f09; observed;
+     - ``hinv`` and ``cpuinfo`` posted 2007-07-01, linux-mips list
+       ``4687DCE2.8070302@gentoo.org``; :re:`chips devices/rm7000a/README.md#identity @22e43524de3e; observed;
        measurement`
    * - PRId ``0x00002733`` and FCR0 ``0x00002720`` from a Linux boot on an
        RM7000 O2
@@ -358,11 +364,12 @@ RM7000A, 350 MHz
      - *inferred*
      - sizes from ``hinv``, fields from driver formulas. SE moves to bit 3 and
        TE is bit 12; both reset values are *unknown*
-   * - SysClock 100 MHz, multiplier 3.5: strap bits 7:5 = ``101`` and
+   * - Multiplier 3.5 (100 MHz SysClock): strap bits 7:5 = ``101`` and
        bit 20 = 1
-     - *inferred*
-     - one third-party report by division. BogoMIPS 350.20 puts Count at
-       175.1 MHz but does not discriminate: 350.2 MHz is also 70 MHz times 5
+     - *approximation*: the model's choice. The module's SysClock is *unknown*
+     - only the 600 MHz article reports 100 MHz, by division, and it supplies
+       no fact here. BogoMIPS 350.20 puts Count at 175.1 MHz but does not
+       discriminate: 350.2 MHz is also 70 MHz times 5
    * - SGI part ``030-1733-00x``
      - *inferred*
      - two listings: the bukosek O2 table and one 4dwm index row
@@ -386,7 +393,12 @@ RM7000A, 350 MHz
    * - Count runs at half the pipeline clock
      - *software expectation*
      - Linux, NetBSD (:re:`chips devices/rm7000a/README.md#isa-cp0-and-fpu @54384fb55f09; software
-       expectation; software`)
+       expectation; software`) and the PROM's speed print (:re:`chips
+       software/firmware/ip32/prom-r5000.md#finding-the-cpu-clock @22e43524de3e;
+       software expectation; software`). The RM7000 family manual, as
+       transcribed, says Count runs at the pipeline rate (:re:`chips
+       devices/rm7000a/README.md#family-manual-facts @22e43524de3e; inferred; spec
+       page`), so the hardware rate is *unknown*
 
 .. _sgi-ip32-cpu-modules-r12000:
 
@@ -584,13 +596,13 @@ Open items
 The RM7000A CPU definition
 ==========================
 
-``-cpu RM7000A`` is a bounded functional model of the part, which no machine
-fits. Its Config layout is not the R5000's (SE is bit 3 and TE bit 12), so
-it has its own policy in ``target/mips/rm7000a.c``. The properties
+``-cpu RM7000A`` is a bounded functional model of the part. Its Config
+layout is not the R5000's (SE is bit 3 and TE bit 12), so it has its own policy in ``target/mips/rm7000a.c``. The properties
 ``rm7000a-ep`` (write-back pattern, 0 to 8), ``rm7000a-se``, ``rm7000a-te``
-and ``rm7000a-si`` (Config bits 21:20, 0 to 3) have no default: no source gives
-the factory straps, so a launch without one is refused. ``rm7000a-si`` has no
-default although a 1 MB tertiary cache reads as 1 under the OpenBSD formula
+and ``rm7000a-si`` (Config bits 21:20, 0 to 3) have no default in the CPU: no
+source gives the factory straps, so a ``-cpu`` launch on another board without
+one is refused, and ``o2.c`` sets the four on the O2. ``rm7000a-si`` has no
+CPU default although a 1 MB tertiary cache reads as 1 under the OpenBSD formula
 above: that reading is *inferred*, and the module's strap is *unknown*. The
 rows below carry the rating of what the model does, not of the part.
 
@@ -605,9 +617,24 @@ rows below carry the rating of what the model does, not of the part.
      - ``/rm7000a/reset`` reads both back
    * - Config reset image: IC 2, DC 2 (16 KB each), IB and DB 32-byte lines,
        SC 0, TC 0, K0 3, big-endian bit from the machine; EP, SE, TE and SI
-       from the inputs; EC bits 30:28 read zero
-     - *approximation*. The sizes are *observed*; K0 and EC have no reading
+       from the inputs
+     - *approximation*. The sizes are *observed*; K0 has no reading
      - ``/rm7000a/reset``, ``/rm7000a/legal-modes``
+   * - EC (30:28) reads 5 and CLK (bit 16) reads 1, the codes for times 3.5
+     - *approximation*, as the multiplier is (:re:`chips
+       devices/rm7000a/README.md#clock-and-strap-codes @22e43524de3e; inferred;
+       spec page`)
+     - ``/rm7000a/reset``, ``/rm7000a/migration-old-config``,
+       ``/o2/rm-composition``
+   * - SB (23:22) reads 1 (32-byte secondary lines), EM (14) and EB (13) read
+       1, EW (19:18) reads 0
+     - fixed by the RM7000 family manual; *inferred* for the RM7000A
+       (:re:`chips devices/rm7000a/README.md#family-manual-facts
+       @2968f71f4f19; inferred; spec page`). IRIX's cache-error path reads SB
+       (:re:`crime
+       software/kernel/r5000.md#config-fields-the-kernel-writes-on-an-r5000
+       @49451812c26b; software expectation; software`)
+     - ``/rm7000a/reset``
    * - Config writes reach K0, SE and TE only; every other bit is read-only,
        and TE does not touch SE
      - *approximation*: the write mask is *unknown*, and drivers are *software
@@ -635,8 +662,13 @@ rows below carry the rating of what the model does, not of the part.
        opcode table (*software expectation*)
      - ``/rm7000a/control-space``, ``/rm7000a/migration``
    * - Info (CP0 register 7) reads zero, so a driver testing bit 29 sees a
-       48-entry JTLB. Writes are logged and dropped
-     - bit 29 *software expectation* (Linux); the other bits *unknown*
+       48-entry JTLB. Writes are logged and dropped. The RE page gives SS = 2
+       for the 256 KiB secondary, which the model does not report; IRIX
+       6.5.30 still prints 256 KB on the model
+     - *approximation*: bit 29 is a *software expectation* (Linux), and SS is
+       the family manual's, *inferred* for the RM7000A (:re:`chips
+       devices/rm7000a/README.md#family-manual-facts @22e43524de3e; inferred; spec
+       page`)
      - ``/rm7000a/data-space``
    * - PerfCtrl (22), WatchMask (24) and PerfCount (25) store and return the
        value. Watch1 and Watch2 (18, 19) keep 64 bits. Nothing counts and no
@@ -681,7 +713,9 @@ rows below carry the rating of what the model does, not of the part.
      - *approximation*: no incoherence for software to manage
      - ``/rm7000a/coherent-ram``
    * - Count runs at half the clock input
-     - *approximation*: *software expectation*, rate *unknown*
+     - *approximation*: the PROM and Linux need half, a *software
+       expectation*; the RM7000 family manual, as transcribed, says the
+       pipeline rate. The hardware rate is *unknown*
      - ``/rm7000a/count-divider``
    * - Reset and warm-reset behaviour, the Status.XX gating of MIPS IV and
        the 64-bit address-mode rules are the R5000 definition's
@@ -696,6 +730,16 @@ rows below carry the rating of what the model does, not of the part.
      - ``/rm7000a/reset`` reads each as zero after power-on and after a reset
        that follows nonzero writes
 
+What the stock software does with these caches, *software expectation*: PROM
+4.14 and later clears Config bits 12 and 3 and writes the data-cache tag to
+TagHi (:re:`chips software/firmware/ip32/prom-sloader.md#cache-and-tlb-initialisation-established-r10000-read-r5000-rm52xx-and-rm7000-branches-read-and-run-under-an-emulator
+@2968f71f4f19; software expectation; software`). The IRIX 6.5.30 kernel sets
+bit 3, sizes the external cache from bit 17 and bits 21:20, so 1 MiB with TC 0
+and SI 1, and issues CACHE ``0x16`` and ``0x02`` (:re:`crime
+software/kernel/r5000.md#cache-and-tlb-set-up-on-an-r5000 @f8d0f2778a4f;
+software expectation; software`). The PROM firmware's own RM7000 cache
+routine has not been read, *unknown*.
+
 Not in the model: the instruction watch exception (Cause code 16), the
 performance counter interrupt and the tertiary and secondary Fill and Page
 Invalidate effects.
@@ -703,9 +747,8 @@ Invalidate effects.
 Model limits
 ============
 
-The model has RM5271 and RM7000A CPU definitions and offers neither on
-``o2``. Its R5000, R10000 and R12000 definitions are described in
-:ref:`sgi-ip32-processor`, :ref:`sgi-ip32-r5000` and :ref:`sgi-ip32-o2plus`; the
+The model offers the RM5271 and RM7000A modules. Its R5000, R10000 and
+R12000 definitions are described in :ref:`sgi-ip32-processor`, :ref:`sgi-ip32-r5000` and :ref:`sgi-ip32-o2plus`; the
 identity words the model reports for them are model selections. Cache contents
 are not modelled, so the 1 MB and 2 MB secondary caches and the RM7000A's
 256 KB and 1 MB caches are ordinary coherent memory, an *approximation*.
@@ -715,14 +758,16 @@ are not modelled, so the 1 MB and 2 MB secondary caches and the RM7000A's
 Strap values
 ============
 
-Each Config field that a module's strap sets and no source gives is fixed in
-the module's data, a model choice and an *approximation*. A guest reads the
+Each Config field that a module's strap sets and no source gives is fixed for
+the module, a model choice and an *approximation*. A guest reads the
 choice, not a measured strap, and each real value is *unknown*. The test that
 tells the choice from other legal values is the Config0 read-back of a launch
-that passes no strap. The ``x-`` properties on the CPU override the choice for
-development only. No catalogue property or launcher option names them. Each
-value is an *approximation*, approved by the owner 2026-11-29, and fixed
-module data by the owner's decision of 2026-11-29
+that passes no strap. ``x-r5000-ec`` and ``x-r5000-ep``, and the RM7000A's
+``rm7000a-ep``, ``rm7000a-se``, ``rm7000a-te`` and ``rm7000a-si``, override the
+choice on the CPU for development only. No catalogue property or launcher option
+names them. Each
+R5000 and R12000 value is an *approximation*, approved by the owner
+2026-11-29, and fixed module data by the owner's decision of 2026-11-29
 (:ref:`sgi-ip32-approvals`).
 
 .. list-table::
@@ -736,13 +781,16 @@ module data by the owner's decision of 2026-11-29
      - A fitted EC or EP that differs goes unseen.
        ``/o2/catalogue-default-straps`` reads EC 0 and EP 0;
        ``r5000-cpu-test.c`` reads back other values through the overrides
-   * - RM5271, 300 MHz (not fitted)
-     - none: EC and EP are required inputs
-     - A module must fix both and carry the same limitation and test
-   * - RM7000A, 350 MHz (not fitted)
-     - none: EP, SE, TE and SI are required inputs
-     - The reset state of SE and TE and the SI strap have no reading. A
-       module must fix them and carry the same limitation and test
+   * - RM5271, 300 MHz (``o2``)
+     - EC 1 (times 3, an *approximation*) and EP 0
+     - No strap word has been printed, and whether EC mirrors the multiplier
+       on this part is *unknown*. ``/o2/catalogue-default-straps`` and
+       ``/o2/rm-composition`` read them
+   * - RM7000A, 350 MHz (``o2``)
+     - EP 0, SE 0, TE 0 and SI 1, with EC 5 and CLK 1 in the CPU definition
+     - SE and TE reset state is *unknown*; the PROM clears both. SI 1 is
+       *inferred* from the 1 MiB print. ``/o2/catalogue-default-straps`` and
+       ``/o2/rm-composition`` read Config0
    * - R12000, 270 and 300 MHz (``o2``)
      - word ``0x01118a03``: DSD set, EC 5 (divide-by-3), SC code 2, SS 1,
        SB 0. EC 5 and SC 2 are *inferred* at 300 MHz. The 270 MHz module
@@ -758,11 +806,16 @@ module data by the owner's decision of 2026-11-29
        source supports. ``/o2/o2plus-dsd-input`` reads Config0 ``0x6d1a8e03``
        by default and ``0x6c1a8e03`` with ``x-r12000-dsd=0``
 
+In the RM5271 and RM7000A rows a guest reads the model's choice, not a
+measured strap. Factory EC, EP, SE, TE and SI are *unknown* for both modules:
+the data sheets, the family manual, the ``hinv`` and ``cpuinfo`` captures and
+the OpenBSD boot print give no factory Config word or mode stream.
+
 Tests
 =====
 
 ``tests/qtest/sgi-o2-test.c`` checks the R12000 identity inputs, the DSD
 and SysClkDiv inputs and the refusal of the A mode,
 ``tests/qtest/r5000-cpu-test.c`` the R5000 and RM5271 definitions and
-``tests/qtest/rm7000a-cpu-test.c`` the RM7000A definition. No test covers a
-module on this page that the model does not fit.
+``tests/qtest/rm7000a-cpu-test.c`` the RM7000A definition. The ``rm``
+cases of ``sgi-o2-test.c`` launch the RM5271 and RM7000A offerings.

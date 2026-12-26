@@ -933,118 +933,44 @@ static void test_at29_partial_counts(void)
     qtest_quit(qts);
 }
 
-static void at29_set_cpu_ns(QTestState *qts, int64_t ns)
-{
-    qtest_qmp_assert_success(qts,
-        "{'execute':'qom-set','arguments':{"
-        "'path':'/machine/peripheral/cpuclk','property':'cpu-time-ns',"
-        "'value':%" PRId64 "}}", ns);
-}
-
-static QTestState *start_at29_clock(const char *image, bool cpu_time)
-{
-    return start_o2(image,
-        cpu_time ? ",rom-at29c040a=on,rom-at29c040a-protection=disabled,"
-                   "rom-at29c040a-lower-lock=unlocked,"
-                   "rom-at29c040a-upper-lock=unlocked,timer-cpu-time=on" :
-                   ",rom-at29c040a=on,rom-at29c040a-protection=disabled,"
-                   "rom-at29c040a-lower-lock=unlocked,"
-                   "rom-at29c040a-upper-lock=unlocked",
-        "-device sgi-clock-test-fixture,id=cpuclk");
-}
-
-/* A read after the window shows the busy part even before the timer ran. */
-static void test_at29_cpu_time_read_after_window(void)
-{
-    const uint32_t sector = 0x3a000;
-    const int64_t start = 1000000000;
-    g_autofree char *path = NULL;
-    g_autofree uint8_t *seed = make_image(512 * 1024,
-                                           "at29-cpu-time-read.bin", &path);
-    QTestState *qts;
-
-    if (!qtest_has_device("sgi-clock-test-fixture")) {
-        g_test_skip("the clock fixture is not built");
-        return;
-    }
-    qts = start_at29_clock(path, true);
-    at29_set_cpu_ns(qts, start);
-    qtest_writeq(qts, MACE_MISC, 1);
-    /* An unchanged byte, as the HAL's page writer sends: the array matches. */
-    g_assert_cmpint(memtx_writeb(qts, ROM_BASE + sector, seed[sector]), ==,
-                    MEMTX_OK);
-    /* The virtual clock never moves, so the expiry timer has not fired. */
-    at29_set_cpu_ns(qts, start + 150000);
-    at29_assert_polling(qts, sector, seed[sector]);
-    qtest_quit(qts);
-}
-
-/* Moves the part's clock: virtual time, or the vCPU time of the fixture. */
-static void at29_wait(QTestState *qts, bool cpu_time, int64_t *cpu_ns,
-                      int64_t ns)
-{
-    if (cpu_time) {
-        *cpu_ns += ns;
-        at29_set_cpu_ns(qts, *cpu_ns);
-    } else {
-        qtest_clock_step(qts, ns);
-    }
-}
-
 /* The stock PROM's writer: read the last byte back 18 us after a sector. */
-static void at29_read_starts_program(bool cpu_time)
+static void test_at29_read_starts_program(void)
 {
     const uint32_t sector = 0x1c000;
-    int64_t cpu_ns = 1000000000;
     g_autofree char *path = NULL;
     g_autofree uint8_t *seed = make_image(512 * 1024,
                                            "at29-read-program.bin", &path);
     uint8_t first[256], second[256];
     QTestState *qts;
 
-    if (!qtest_has_device("sgi-clock-test-fixture")) {
-        g_test_skip("the clock fixture is not built");
-        return;
-    }
     for (unsigned i = 0; i < sizeof(first); i++) {
         first[i] = seed[sector + i] ^ 0x5a;
     }
     first[255] = seed[sector + 255];
     memset(second, 0xff, sizeof(second));
     second[0] = 0x3c;
-    qts = start_at29_clock(path, cpu_time);
-    at29_set_cpu_ns(qts, cpu_ns);
+    qts = start_at29(path, "disabled", "unlocked", "unlocked");
     qtest_writeq(qts, MACE_MISC, 1);
     at29_load_sector(qts, sector, first);
-    at29_wait(qts, cpu_time, &cpu_ns, 18000);
+    qtest_clock_step(qts, 18000);
     /* Inside the window, a read polls: the unchanged last byte is not true. */
     at29_assert_polling(qts, sector + 255, first[255]);
     g_assert_cmpint(memtx_writeb(qts, ROM_BASE + sector + 256, second[0]), ==,
                     MEMTX_OK);
     /* The cycle ends 10 ms after the last byte, not after the read. */
-    at29_wait(qts, cpu_time, &cpu_ns, 10000000 - 18000 - 1);
+    qtest_clock_step(qts, 10000000 - 18000 - 1);
     at29_assert_polling(qts, sector + 255, first[255]);
-    at29_wait(qts, cpu_time, &cpu_ns, 1);
+    qtest_clock_step(qts, 1);
     at29_assert_sector(qts, sector, first, seed);
     /* The next sector's first byte now starts a load of its own. */
     g_assert_cmpint(memtx_writeb(qts, ROM_BASE + sector + 256, second[0]), ==,
                     MEMTX_OK);
-    at29_wait(qts, cpu_time, &cpu_ns, 150000);
+    qtest_clock_step(qts, 150000);
     at29_assert_polling(qts, sector + 256, second[0]);
-    at29_wait(qts, cpu_time, &cpu_ns, 10000000 - 150000);
+    qtest_clock_step(qts, 10000000 - 150000);
     memcpy(seed + sector, first, sizeof(first));
     at29_assert_sector(qts, sector + 256, second, seed);
     qtest_quit(qts);
-}
-
-static void test_at29_read_starts_program(void)
-{
-    at29_read_starts_program(false);
-}
-
-static void test_at29_cpu_time_read_starts_program(void)
-{
-    at29_read_starts_program(true);
 }
 
 static uint32_t at29_romd_switches(QTestState *qts)
@@ -1086,49 +1012,33 @@ static void test_at29_map_follows_write_enable(void)
 }
 
 /* A slow host gives every store a whole millisecond: no load may end. */
-static void at29_stalled_load(bool cpu_time)
+static void test_at29_stalled_load(void)
 {
     const uint32_t sector = 0x1a000;
-    int64_t cpu_ns = 1000000000;
     g_autofree char *path = NULL;
     g_autofree uint8_t *seed = make_image(512 * 1024,
                                            "at29-stalled.bin", &path);
     uint8_t data[256];
     QTestState *qts;
 
-    if (!qtest_has_device("sgi-clock-test-fixture")) {
-        g_test_skip("the clock fixture is not built");
-        return;
-    }
     for (unsigned i = 0; i < sizeof(data); i++) {
         data[i] = seed[sector + i] ^ 0x5a;
     }
-    qts = start_at29_clock(path, cpu_time);
-    at29_set_cpu_ns(qts, cpu_ns);
+    qts = start_at29(path, "disabled", "unlocked", "unlocked");
     qtest_writeq(qts, MACE_MISC, 1);
     for (unsigned i = 0; i < sizeof(data); i++) {
         g_assert_cmpint(memtx_writeb(qts, ROM_BASE + sector + i, data[i]),
                         ==, MEMTX_OK);
-        at29_wait(qts, cpu_time, &cpu_ns, i == 100 ? 50000000 : 1000000);
+        qtest_clock_step(qts, i == 100 ? 50000000 : 1000000);
     }
     /* The cycle counts 10 ms from the last byte, and 1 ms has passed. */
     at29_assert_polling(qts, sector + 255, data[255]);
-    at29_wait(qts, cpu_time, &cpu_ns, 9000000 - 1);
+    qtest_clock_step(qts, 9000000 - 1);
     at29_assert_polling(qts, sector + 255, data[255]);
-    at29_wait(qts, cpu_time, &cpu_ns, 1);
+    qtest_clock_step(qts, 1);
     memcpy(seed + sector, data, sizeof(data));
     at29_assert_sector(qts, sector, data, seed);
     qtest_quit(qts);
-}
-
-static void test_at29_stalled_load(void)
-{
-    at29_stalled_load(false);
-}
-
-static void test_at29_cpu_time_stalled_load(void)
-{
-    at29_stalled_load(true);
 }
 
 /* Nothing ends a load but a guest event: not 15 ms of virtual time. */
@@ -1263,30 +1173,24 @@ static void test_at29_write_enable_ends_nothing(void)
 }
 
 /* The stock PROM starts the next sector without a read in between. */
-static void at29_next_sector_programs(bool cpu_time)
+static void test_at29_next_sector_programs(void)
 {
     const uint32_t sector = 0x1e000;
-    int64_t cpu_ns = 1000000000;
     g_autofree char *path = NULL;
     g_autofree uint8_t *seed = make_image(512 * 1024,
                                            "at29-next-program.bin", &path);
     uint8_t first[256], second[256], got[256];
     QTestState *qts;
 
-    if (!qtest_has_device("sgi-clock-test-fixture")) {
-        g_test_skip("the clock fixture is not built");
-        return;
-    }
     for (unsigned i = 0; i < sizeof(first); i++) {
         first[i] = seed[sector + i] ^ 0x5a;
     }
     memset(second, 0xff, sizeof(second));
     second[0] = 0x3c;
-    qts = start_at29_clock(path, cpu_time);
-    at29_set_cpu_ns(qts, cpu_ns);
+    qts = start_at29(path, "disabled", "unlocked", "unlocked");
     qtest_writeq(qts, MACE_MISC, 1);
     at29_load_sector(qts, sector, first);
-    at29_wait(qts, cpu_time, &cpu_ns, 18000);
+    qtest_clock_step(qts, 18000);
     g_assert_cmpint(memtx_writeb(qts, ROM_BASE + sector + 256, second[0]), ==,
                     MEMTX_OK);
     /* What was staged is programmed at once, and the new byte opens a load. */
@@ -1294,50 +1198,8 @@ static void at29_next_sector_programs(bool cpu_time)
     at29_assert_toggled(got, first);
     memcpy(seed + sector, first, sizeof(first));
     at29_assert_polling(qts, sector + 256, second[0]);
-    at29_wait(qts, cpu_time, &cpu_ns, 10000000);
+    qtest_clock_step(qts, 10000000);
     at29_assert_sector(qts, sector + 256, second, seed);
-    qtest_quit(qts);
-}
-
-static void test_at29_next_sector_programs(void)
-{
-    at29_next_sector_programs(false);
-}
-
-static void test_at29_cpu_time_next_sector_programs(void)
-{
-    at29_next_sector_programs(true);
-}
-
-/* No guest access between the clock steps: only the timer can end the cycle. */
-static void test_at29_cpu_time_timer_rearm(void)
-{
-    const uint32_t sector = 0x38000;
-    const int64_t start = 1000000000;
-    g_autofree char *path = NULL;
-    g_autofree uint8_t *seed = make_image(512 * 1024,
-                                           "at29-cpu-time-rearm.bin", &path);
-    uint8_t expected[256];
-    QTestState *qts;
-
-    if (!qtest_has_device("sgi-clock-test-fixture")) {
-        g_test_skip("the clock fixture is not built");
-        return;
-    }
-    memset(expected, 0xff, sizeof(expected));
-    expected[0] = 0x61;
-    qts = start_at29_clock(path, true);
-    at29_set_cpu_ns(qts, start);
-    qtest_writeq(qts, MACE_MISC, 1);
-    g_assert_cmpint(memtx_writeb(qts, ROM_BASE + sector, expected[0]), ==,
-                    MEMTX_OK);
-    at29_end_load(qts);
-    /* The timer fires on a stall that spent no vCPU time and must re-arm. */
-    qtest_clock_step(qts, 11 * 1000 * 1000);
-    at29_assert_polling(qts, sector, expected[0]);
-    at29_set_cpu_ns(qts, start + 10200000);
-    qtest_clock_step(qts, 11 * 1000 * 1000);
-    at29_assert_sector(qts, sector, expected, seed);
     qtest_quit(qts);
 }
 
@@ -1477,18 +1339,6 @@ static void test_at29_debug_read_changes_nothing(void)
     qtest_clock_step(qts, 10 * 1000 * 1000);
     at29_assert_sector(qts, sector, data, seed);
     qtest_quit(qts);
-}
-
-static void test_at29_clock_rejected(void)
-{
-    const char *args[] = {
-        qtest_qemu_binary(NULL), "-M", "none", "-cpu", "R10000", "-S",
-        "-display", "none", "-nodefaults", "-qmp", "stdio",
-        "-device", "sgi-o2-rom,x-timer-clock=wall", NULL
-    };
-
-    assert_qtest_launch_rejected(args, "clock must be virtual or cpu-time, "
-                                       "not 'wall'");
 }
 
 static void test_at29_partial_controls(void)
@@ -1835,7 +1685,7 @@ static void test_at29_migration_rejects_read_only_target(void)
 static void test_at29_migration_rejects_bad_sector(void)
 {
     static const char name[] = "sgi-o2-rom/at29-sequence";
-    static const uint32_t sectors[] = { 0x26000, 0x7ffff, 0x26001 };
+    static const uint32_t sectors[] = { 0x26000, 0x7ffff, 0x26001, 0x7fffff00 };
     g_autofree char *image = NULL;
     g_autofree char *file = g_build_filename(test_dir, "at29-bad.mig", NULL);
     g_autofree char *uri = g_strdup_printf("file:%s", file);
@@ -1849,6 +1699,8 @@ static void test_at29_migration_rejects_bad_sector(void)
     qtest_writeq(from, MACE_MISC, 1);
     g_assert_cmpint(memtx_writeb(from, ROM_BASE + 0x26000, 0x5a), ==,
                     MEMTX_OK);
+    /* With write-enable clear a quit programs the sector: not a refused one. */
+    qtest_writeq(from, MACE_MISC, 0);
     sgi_migrate_stopped(from, uri);
     g_assert_true(g_file_get_contents(file, &stream, &size, NULL));
     field = memmem(stream, size, name, sizeof(name) - 1);
@@ -2505,14 +2357,18 @@ static void test_at29_backing_io_errors(void)
         g_assert_true(g_file_get_contents(log_path, &log, NULL, NULL));
         g_assert_nonnull(strstr(log, "backing-error"));
         g_assert_null(strstr(log, "program-complete"));
-        if (kind == 1 || kind == 2) {
-            g_autofree char *plain_array = at29_drive("o2flash", array, "");
-            g_autofree char *plain_state = at29_drive("o2flash-state",
-                                                        state, "");
+        /* Whichever write failed, the pair still starts, old sector or new. */
+        g_autofree char *plain = g_strdup_printf(
+            "-drive if=none,id=o2flash,file=%s,format=raw "
+            "-drive if=none,id=o2flash-state,file=%s,format=raw", array, state);
 
-            backing_startup_error(seed_path, plain_array, plain_state, true,
-                                   "invalid backing state or array digest");
+        qts = start_at29_extra(seed_path, "disabled", "unlocked",
+                               "unlocked", plain);
+        if (kind != 1) {
+            qtest_memread(qts, ROM_BASE + 0x10000, got, sizeof(got));
+            g_assert_cmpmem(got, sizeof(got), seed + 0x10000, sizeof(got));
         }
+        qtest_quit(qts);
     }
     for (unsigned target = 0; target < 2; target++) {
         g_autofree char *array = g_strdup_printf("%s/read-%u.raw",
@@ -2579,11 +2435,12 @@ static void test_at29_backing_migration(void)
     other[0x10020] ^= 0x80;
     g_assert_true(g_file_set_contents(src_raw, (const char *)seed,
                                       512 * 1024, NULL));
-    make_at29_state(src_state, seed, 0);
+    /* The lock is in the source's file only: neither command line names it. */
+    make_at29_state(src_state, seed, 4);
     g_assert_true(g_file_set_contents(dst_raw, (const char *)other,
                                       512 * 1024, NULL));
     make_at29_state(dst_state, other, 0);
-    make_at29_state(want_state, seed, 0);
+    make_at29_state(want_state, seed, 4);
     from = start_at29_extra(seed_path, "disabled", "unlocked", "unlocked",
                             src_extra);
     to = start_at29_extra(seed_path, "disabled", "unlocked", "unlocked",
@@ -2660,6 +2517,10 @@ static void test_at29_backing_migration_open_load(void)
             "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
         sgi_migrate_stopped(from, uri);
         sgi_wait_migration(to, "completed");
+        if (resume) {
+            /* A reset leaves the postmigrate state; the files stay lent out. */
+            qtest_system_reset(from);
+        }
         qtest_quit(from);
         if (resume) {
             sgi_migrate_resume(to);
@@ -2732,26 +2593,14 @@ int main(int argc, char **argv)
                     test_at29_load_ends_on_guest_events);
     g_test_add_func("/sgi/o2-rom/at29-stalled-load",
                     test_at29_stalled_load);
-    g_test_add_func("/sgi/o2-rom/at29-cpu-time-stalled-load",
-                    test_at29_cpu_time_stalled_load);
-    g_test_add_func("/sgi/o2-rom/at29-cpu-time-read-after-window",
-                    test_at29_cpu_time_read_after_window);
     g_test_add_func("/sgi/o2-rom/at29-read-starts-program",
                     test_at29_read_starts_program);
-    g_test_add_func("/sgi/o2-rom/at29-cpu-time-read-starts-program",
-                    test_at29_cpu_time_read_starts_program);
     g_test_add_func("/sgi/o2-rom/at29-next-sector-programs",
                     test_at29_next_sector_programs);
-    g_test_add_func("/sgi/o2-rom/at29-cpu-time-next-sector-programs",
-                    test_at29_cpu_time_next_sector_programs);
-    g_test_add_func("/sgi/o2-rom/at29-cpu-time-timer-rearm",
-                    test_at29_cpu_time_timer_rearm);
     g_test_add_func("/sgi/o2-rom/at29-stop-cont-changes-nothing",
                     test_at29_stop_cont_changes_nothing);
     g_test_add_func("/sgi/o2-rom/at29-debug-read-changes-nothing",
                     test_at29_debug_read_changes_nothing);
-    g_test_add_func("/sgi/o2-rom/at29-clock-rejected",
-                    test_at29_clock_rejected);
     g_test_add_func("/sgi/o2-rom/at29-migration", test_at29_migration);
     g_test_add_func("/sgi/o2-rom/at29-migration-open-sequence",
                     test_at29_migration_open_sequence);

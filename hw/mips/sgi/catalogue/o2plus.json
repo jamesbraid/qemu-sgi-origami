@@ -63,6 +63,22 @@
    },
    {
     "assembly": {
+     "id": "rm5271-300mhz-1mb", "kind": "RM5271", "clock-hz": 300000000, "cache-mib": 1, "prid": 10400,
+     "fpu-prid": 10400
+    },
+    "accepted-memory-mib": [32, 64, 96, 128, 256, 384, 512, 640, 768, 896, 1024],
+    "cpus-per-node": [1]
+   },
+   {
+    "assembly": {
+     "id": "rm7000a-350mhz-1mb", "kind": "RM7000A", "clock-hz": 350000000, "cache-mib": 1, "prid": 10035,
+     "fpu-prid": 10016
+    },
+    "accepted-memory-mib": [32, 64, 96, 128, 256, 384, 512, 640, 768, 896, 1024],
+    "cpus-per-node": [1]
+   },
+   {
+    "assembly": {
      "id": "r12000-270mhz-1mb", "kind": "R12000", "clock-hz": 270000000, "cache-mib": 1, "mode-bits": 17926659,
      "prid": 3619, "fpu-prid": 2304
     },
@@ -132,7 +148,6 @@
    {"name": "rom-at29c040a-lower-lock", "required": false, "default": "unlocked", "default-provenance": "approximated"},
    {"name": "rom-at29c040a-upper-lock", "required": false, "default": "unlocked", "default-provenance": "approximated"},
    {"name": "identity-eprom-file", "required": false},
-   {"name": "timer-cpu-time", "required": false, "default": "off", "default-provenance": "approximated"},
    {"name": "idle-detect", "required": false, "default": "off", "default-provenance": "approximated"}
   ],
   "firmware": [{"name": "boot-prom", "kind": "ip32-prom", "required": true, "size": 524288, "property": "rom-image"}],

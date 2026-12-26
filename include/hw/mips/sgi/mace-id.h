@@ -37,8 +37,11 @@ enum {
 
 /* Rust writes return the flash IRQ level, or one of the negative results. */
 
+/* The control bits of the miscellaneous register, as last written. */
+uint32_t sgi_mace_id_misc(DeviceState *dev);
+
 void *sgi_mace_id_new(void *bus, bool part, bool misc_word_pio,
-                      bool tolerant, bool password_clear_input);
+                      bool password_clear_input);
 void sgi_mace_id_free(void *core);
 void sgi_mace_id_set_input(void *core, bool level);
 bool sgi_mace_id_reset(void *core);
@@ -46,9 +49,10 @@ bool sgi_mace_id_reset(void *core);
 bool sgi_mace_id_released(void *core);
 int sgi_mace_id_read(void *core, int64_t now, uint64_t offset, uint32_t size,
                      uint64_t *value);
-int sgi_mace_id_write(void *core, int64_t now, uint64_t offset, uint32_t size,
-                      uint64_t value);
-/* Saved timestamps are offsets from @now, the virtual clock at save. */
+/* @left_out: host stalls that @now leaves out since the last edge. */
+int sgi_mace_id_write(void *core, int64_t now, int64_t left_out,
+                      uint64_t offset, uint32_t size, uint64_t value);
+/* Saved timestamps are offsets from @now, the line clock at save. */
 void sgi_mace_id_export(void *core, int64_t now,
                         SGIMACEIDMigrationState *state);
 /* Returns the flash write-enable level, or -1 for state it rejects. */

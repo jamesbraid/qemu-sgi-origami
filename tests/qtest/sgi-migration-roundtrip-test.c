@@ -1461,7 +1461,7 @@ static void test_redirty_after_send(void)
 int main(int argc, char **argv)
 {
     O2ProductTest o2 = { 0 };
-    RtMachine o2_machines[4] = { { NULL } };
+    RtMachine o2_machines[6] = { { NULL } };
     int result;
 
     g_test_init(&argc, &argv, NULL);
@@ -1474,8 +1474,16 @@ int main(int argc, char **argv)
         g_strdup_printf("-M %s,processor=" O2_R5000_ID " -cpu " O2_R5000_CPU
                         " -m 1G -nodefaults", o2.machine),
         0, o2_devices, o2_ram };
+    o2_machines[2] = (RtMachine) { "o2-rm5271", "o2", NULL,
+        g_strdup_printf("-M %s,processor=rm5271-300mhz-1mb -cpu RM5271"
+                        " -m 1G -nodefaults", o2.machine),
+        0, o2_devices, o2_ram };
+    o2_machines[3] = (RtMachine) { "o2-rm7000a", "o2", NULL,
+        g_strdup_printf("-M %s,processor=rm7000a-350mhz-1mb -cpu RM7000A"
+                        " -m 1G -nodefaults", o2.machine),
+        0, o2_devices, o2_ram };
     o2_product_select_plus(&o2);
-    o2_machines[2] = (RtMachine) { "o2plus-r12000", "o2plus", NULL,
+    o2_machines[4] = (RtMachine) { "o2plus-r12000", "o2plus", NULL,
         g_strdup_printf("-M %s -cpu " O2PLUS_CPU " -m 1G -nodefaults",
                         o2.machine),
         0, o2_devices, o2_ram };

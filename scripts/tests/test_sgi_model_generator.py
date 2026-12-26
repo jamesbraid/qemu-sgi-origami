@@ -608,21 +608,15 @@ class StorageTests(unittest.TestCase):
                 self.assertIn(machine["hostid-source"],
                               {"text", "module", "address", "o2", "none"})
 
-    def test_only_the_o2s_count_instructions_unasked(self):
-        """The O2's identity chip needs counted time; without counting the
-        O2 turns its CPU-time clock on instead."""
+    def test_no_machine_counts_instructions_unasked(self):
         optional = ("default-icount-shift", "default-icount-sleep",
                     "icount-off-setting")
-        clocks = {machine["name"]: machine["clock"]
-                  for machine in _catalogue()["machines"]}
-        o2 = {"default-icount-shift": 3, "default-icount-sleep": True,
-              "icount-shifts": [3], "icount-off": True,
-              "icount-off-setting": "timer-cpu-time", "default-rtc": "vm",
-              "rtc": ["host", "vm"], "vm-needs-icount": False}
-        self.assertEqual(
-            {name: clock for name, clock in clocks.items()
-             if any(key in clock for key in optional)},
-            {"o2": o2, "o2plus": o2})
+        for machine in _catalogue()["machines"]:
+            with self.subTest(machine=machine["name"]):
+                self.assertFalse(set(optional) & set(machine["clock"]))
+        clock = clock_record("o2")
+        self.assertEqual((clock["icount-shifts"], clock["icount-off"]),
+                         ([], True))
 
     def test_default_icount_sleep_needs_a_default_shift(self):
         for machine in ("indigo", "o2", "octane", "altix350"):
@@ -1386,7 +1380,7 @@ class FuelTests(unittest.TestCase):
             "octane2": ["flash-select", "flash-strap"],
             "o2": ["password-clear-input", "rom-at29c040a-protection",
                    "rom-at29c040a-lower-lock", "rom-at29c040a-upper-lock",
-                   "identity-eprom-file", "timer-cpu-time"],
+                   "identity-eprom-file"],
             "altix330": [],
             "altix350": [],
             "magnum": [],
@@ -1458,7 +1452,7 @@ class FuelTests(unittest.TestCase):
         self.assertEqual(
             [item["default"] for item in _descriptions()["o2"]["properties"]
              if "default" in item],
-            ["0", "disabled", "unlocked", "unlocked", "off", "off"])
+            ["0", "disabled", "unlocked", "unlocked", "off"])
 
     def test_every_default_has_a_provenance_and_a_basis(self):
         """A default is shown with how well it is known and where it is

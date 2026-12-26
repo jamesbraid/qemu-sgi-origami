@@ -100,9 +100,9 @@ static bool id_read_bit_width(QTestState *qts, int64_t low_ns)
     qtest_writeq(qts, MACE_ID_REG, 0);
     qtest_clock_step(qts, low_ns);
     qtest_writeq(qts, MACE_ID_REG, MACE_ID_RELEASE);
-    qtest_clock_step(qts, 25000 - low_ns);
+    qtest_clock_step(qts, 2000);
     level = id_level(qts);
-    qtest_clock_step(qts, 95000);
+    qtest_clock_step(qts, 100000);
     return level;
 }
 
@@ -163,7 +163,7 @@ static void id_reset(QTestState *qts)
     id_pulse_reset(qts);
     qtest_clock_step(qts, 65000);
     g_assert_false(id_level(qts));
-    qtest_clock_step(qts, 100000);
+    qtest_clock_step(qts, 175000);
     g_assert_true(id_level(qts));
 }
 
@@ -231,7 +231,9 @@ static void test_reset_presence(void)
                     MACE_ID_SAMPLE);
     qtest_clock_step(qts, 1000);
     g_assert_cmphex(qtest_readq(qts, MACE_ID_REG) & MACE_ID_SAMPLE, ==, 0);
-    qtest_clock_step(qts, 120000);
+    qtest_clock_step(qts, 209999);
+    g_assert_cmphex(qtest_readq(qts, MACE_ID_REG) & MACE_ID_SAMPLE, ==, 0);
+    qtest_clock_step(qts, 1);
     g_assert_cmphex(qtest_readq(qts, MACE_ID_REG) & MACE_ID_SAMPLE, ==,
                     MACE_ID_SAMPLE);
     id_stop(qts, image);
@@ -248,7 +250,7 @@ static void test_startup_reset_pulse(void)
     qtest_writeq(qts, MACE_ID_REG, MACE_ID_RELEASE);
     qtest_clock_step(qts, 30000);
     g_assert_false(id_level(qts));
-    qtest_clock_step(qts, 120000);
+    qtest_clock_step(qts, 210000);
     g_assert_true(id_level(qts));
 
     /* The final short interval cannot replace the first explicit low. */
@@ -260,7 +262,7 @@ static void test_startup_reset_pulse(void)
     qtest_writeq(qts, MACE_ID_REG, MACE_ID_RELEASE);
     qtest_clock_step(qts, 30000);
     g_assert_false(id_level(qts));
-    qtest_clock_step(qts, 120000);
+    qtest_clock_step(qts, 210000);
     g_assert_true(id_level(qts));
 
     /*
@@ -284,7 +286,7 @@ static void test_startup_reset_pulse(void)
     qtest_writeq(qts, MACE_ID_REG, MACE_ID_RELEASE);
     qtest_clock_step(qts, 30000);
     g_assert_false(id_level(qts));
-    qtest_clock_step(qts, 120000);
+    qtest_clock_step(qts, 210000);
     g_assert_true(id_level(qts));
 
     /* Reset cancels a marked interval and restores the startup lifecycle. */
@@ -505,7 +507,7 @@ static void test_observed_slot_widths_read_rom(void)
 
 static void test_wider_command_one(void)
 {
-    static const int64_t widths_ns[] = { 1000, 14000, 15000, 22000, 23000 };
+    static const int64_t widths_ns[] = { 1000, 14000, 23000, 24000, 59999 };
     g_autofree char *image = id_image_file();
     QTestState *qts = id_start(image);
 
@@ -522,7 +524,7 @@ static void test_wider_command_one(void)
 
 static void test_wider_read_slots(void)
 {
-    static const int64_t widths_ns[] = { 1000, 14000, 15000, 22000, 23000 };
+    static const int64_t widths_ns[] = { 1000, 14000, 23000, 24000, 59999 };
     g_autofree char *image = id_image_file();
     QTestState *qts = id_start(image);
 
@@ -535,9 +537,52 @@ static void test_wider_read_slots(void)
     id_stop(qts, image);
 }
 
+/* A zero is a low of 60 us to under 480 us, where a reset starts. */
+static void test_zero_width_edges(void)
+{
+    static const int64_t widths_ns[] = { 60000, 120000, 479999 };
+    g_autofree char *image = id_image_file();
+    QTestState *qts = id_start(image);
+
+    for (size_t i = 0; i < G_N_ELEMENTS(widths_ns); i++) {
+        id_reset(qts);
+        for (unsigned bit = 0; bit < 8; bit++) {
+            if ((0x33 >> bit) & 1) {
+                id_write_bit(qts, true);
+            } else {
+                qtest_writeq(qts, MACE_ID_REG, 0);
+                qtest_clock_step(qts, widths_ns[i]);
+                qtest_writeq(qts, MACE_ID_REG, MACE_ID_RELEASE);
+                qtest_clock_step(qts, 10000);
+            }
+        }
+        g_assert_cmphex(id_read_byte(qts), ==, 0x09);
+    }
+    id_stop(qts, image);
+}
+
+/* A zero bit is held 30 us after the guest lets go of a long low. */
+static void test_long_read_slot_hold(void)
+{
+    g_autofree char *image = id_image_file();
+    QTestState *qts = id_start(image);
+
+    id_reset(qts);
+    id_write_byte(qts, 0x33);
+    g_assert_true(id_read_bit(qts));
+    qtest_writeq(qts, MACE_ID_REG, 0);
+    qtest_clock_step(qts, 50000);
+    qtest_writeq(qts, MACE_ID_REG, MACE_ID_RELEASE);
+    qtest_clock_step(qts, 29999);
+    g_assert_false(id_level(qts));
+    qtest_clock_step(qts, 1);
+    g_assert_true(id_level(qts));
+    id_stop(qts, image);
+}
+
 static void test_invalid_slot_widths(void)
 {
-    static const int64_t invalid_ns[] = { 999, 24000, 59000 };
+    static const int64_t invalid_ns[] = { 1, 999 };
     g_autofree char *image = id_image_file();
     QTestState *qts = id_start(image);
 
@@ -820,7 +865,7 @@ static void test_migration_in_presence(void)
     g_assert_false(id_level(qts));
     qts = id_migrate(qts, image);
     g_assert_false(id_level(qts));
-    qtest_clock_step(qts, 100000);
+    qtest_clock_step(qts, 175000);
     g_assert_true(id_level(qts));
     id_write_byte(qts, 0xcc);
     id_write_byte(qts, 0xf0);
@@ -988,6 +1033,28 @@ static void test_hex_image(void)
     g_assert_cmpint(g_unlink(image), ==, 0);
 }
 
+static void test_readback_write_log(void)
+{
+    g_autofree char *image = id_image_file();
+    g_autofree char *log = g_strconcat(image, ".log", NULL);
+    g_autofree char *extra = g_strdup_printf("-d unimp -D %s", log);
+    g_autofree char *contents = NULL;
+    QTestState *qts = id_start_with(image, extra);
+
+    /* Bits 1 and 3 are levels: writing back what was read says nothing. */
+    qtest_writeq(qts, MACE_ID_REG, 0x26 | MACE_ID_SAMPLE);
+    g_assert_true(g_file_get_contents(log, &contents, NULL, NULL));
+    g_assert_null(strstr(contents, "unsupported identity control"));
+    g_clear_pointer(&contents, g_free);
+    qtest_writeq(qts, MACE_ID_REG, 0x100 | 0x26);
+    g_assert_true(g_file_get_contents(log, &contents, NULL, NULL));
+    g_assert_nonnull(strstr(contents,
+                            "unsupported identity control bits 0x100\n"));
+    qtest_quit(qts);
+    g_assert_cmpint(g_unlink(log), ==, 0);
+    g_assert_cmpint(g_unlink(image), ==, 0);
+}
+
 static void test_password_clear_input(void)
 {
     g_autofree char *image = id_image_file();
@@ -1042,305 +1109,204 @@ static void test_password_clear_input(void)
 }
 
 /*
- * The cpu-time clock follows a number the test sets instead of the thread's
- * run time. A host stall is a virtual-clock step with no CPU time. The
- * helpers sample every 8 us, under the gap cap; the PROM samples about every
- * 0.6 us, and a slow host stretches a step to 10 to 40 us.
+ * A guest that times its pulses by the CRIME timer, as the stock PROM does,
+ * on a host that stalls: STALL_NS of virtual time pass between two reads.
  */
 #define ID_STALL_NS 3000000
 #define ID_CRIME_BASE 0x14000000ULL
 #define ID_CRIME_TIMER (ID_CRIME_BASE + 0x38)
 #define ID_RED_LED (1ULL << 4)
 #define ID_GAP_NS 10000
-#define ID_HOLD_NS 2000000
 
-static int64_t id_cpu_ns;
-/* Pulse widths of the next ROM read, and the one-wire windows they probe. */
-static int64_t cid_one_ns = 13000;
-static int64_t cid_zero_ns = 94000;
-static int64_t cid_read_ns = 13000;
-/* When set, a read slot's low is these CPU-time steps, each a clock sample. */
-static const int64_t *cid_low_steps;
-
-static void cid_set_cpu_ns(QTestState *qts, int64_t ns)
-{
-    id_cpu_ns = ns;
-    qtest_qmp_assert_success(qts,
-        "{'execute':'qom-set','arguments':{"
-        "'path':'/machine/peripheral/cpuclk','property':'cpu-time-ns',"
-        "'value':%" PRId64 "}}", ns);
-}
-
-static QTestState *id_start_cpu_time(const char *image, bool cpu_time)
-{
-    QTestState *qts = qtest_initf("-M none -cpu R10000 "
-        "-device sgi-clock-test-fixture,id=cpuclk "
-        "-device sgi-mace-id,id=identity,test-serial=1032547698ba,"
-        "eprom-file=%s,status=0123456789abcd,x-timer-clock=%s",
-        image, cpu_time ? "cpu-time" : "virtual");
-
-    cid_one_ns = 13000;
-    cid_zero_ns = 94000;
-    cid_read_ns = 13000;
-    cid_low_steps = NULL;
-    qtest_sysbus_mmio_map(qts, "/machine/peripheral/identity", 0,
-                          MACE_ID_REG);
-    if (cpu_time) {
-        cid_set_cpu_ns(qts, 1000000);
-    }
-    return qts;
-}
-
-static void cid_wait(QTestState *qts, bool cpu_time, int64_t ns)
-{
-    while (ns > 0) {
-        int64_t chunk = MIN(ns, 8000);
-
-        if (cpu_time) {
-            cid_set_cpu_ns(qts, id_cpu_ns + chunk);
-            qtest_clock_step(qts, ID_STALL_NS);
-        } else {
-            qtest_clock_step(qts, chunk + ID_STALL_NS);
-        }
-        id_level(qts);
-        ns -= chunk;
-    }
-}
-
-static void cid_pulse(QTestState *qts, bool cpu_time, int64_t low_ns)
-{
-    qtest_writeq(qts, MACE_ID_REG, 0);
-    cid_wait(qts, cpu_time, low_ns);
-    qtest_writeq(qts, MACE_ID_REG, MACE_ID_RELEASE);
-    cid_wait(qts, cpu_time, 120000 - MIN(low_ns, 100000));
-}
-
-static bool cid_read_slot(QTestState *qts, bool cpu_time, int64_t low_ns,
-                          int64_t sample_ns)
-{
-    bool level;
-
-    qtest_writeq(qts, MACE_ID_REG, 0);
-    if (cid_low_steps) {
-        for (const int64_t *step = cid_low_steps; *step; step++) {
-            cid_set_cpu_ns(qts, id_cpu_ns + *step);
-            id_level(qts);
-        }
-    } else {
-        cid_wait(qts, cpu_time, low_ns);
-    }
-    qtest_writeq(qts, MACE_ID_REG, MACE_ID_RELEASE);
-    cid_wait(qts, cpu_time, sample_ns);
-    level = id_level(qts);
-    cid_wait(qts, cpu_time, 100000);
-    return level;
-}
-
-static void cid_command(QTestState *qts, bool cpu_time, uint8_t value)
-{
-    for (unsigned i = 0; i < 8; i++) {
-        cid_pulse(qts, cpu_time, ((value >> i) & 1) ? cid_one_ns : cid_zero_ns);
-    }
-}
-
-/* Reads the 8-byte ROM; true when the family code and the CRC check out. */
-static bool cid_read_rom(QTestState *qts, bool cpu_time)
-{
-    uint8_t rom[8] = { 0 };
-
-    qtest_writeq(qts, MACE_ID_REG, MACE_ID_RELEASE);
-    cid_wait(qts, cpu_time, 500000);
-    qtest_writeq(qts, MACE_ID_REG, 0);
-    cid_wait(qts, cpu_time, 520000);
-    qtest_writeq(qts, MACE_ID_REG, MACE_ID_RELEASE);
-    cid_wait(qts, cpu_time, 300000);
-    cid_command(qts, cpu_time, 0x33);
-    for (unsigned bit = 0; bit < 64; bit++) {
-        rom[bit / 8] |= cid_read_slot(qts, cpu_time, cid_read_ns, 3000)
-                        << (bit % 8);
-    }
-    return rom[0] == 0x09 && rom[7] == id_crc8(rom, 7);
-}
-
-static void test_cpu_time_clock_ignores_stalls(void)
-{
-    g_autofree char *image = id_image_file();
-    QTestState *qts = id_start_cpu_time(image, true);
-
-    g_assert_true(cid_read_rom(qts, true));
-    qtest_quit(qts);
-
-    /* The same stalls break the read on the virtual clock. */
-    qts = id_start_cpu_time(image, false);
-    g_assert_false(cid_read_rom(qts, false));
-    id_stop(qts, image);
-}
-
-/*
- * A failed boot's read slot: two 14 us runs, then runs of 40 and 45 us.
- * Caps of 16 us and up count 60 us or more and misread it as a zero.
- */
-static void test_cpu_time_clock_slow_slot(void)
-{
-    static const int64_t slow_low[] = { 14000, 14000, 40000, 45000, 0 };
-    g_autofree char *image = id_image_file();
-    QTestState *qts = id_start_cpu_time(image, true);
-
-    cid_low_steps = slow_low;
-    g_assert_true(cid_read_rom(qts, true));
-    id_stop(qts, image);
-}
-
-static void test_cpu_time_clock_slot_tolerance(void)
-{
-    g_autofree char *image = id_image_file();
-    QTestState *qts = id_start_cpu_time(image, true);
-
-    qtest_writeq(qts, MACE_ID_REG, MACE_ID_RELEASE);
-    cid_wait(qts, true, 500000);
-    qtest_writeq(qts, MACE_ID_REG, 0);
-    cid_wait(qts, true, 520000);
-    qtest_writeq(qts, MACE_ID_REG, MACE_ID_RELEASE);
-    /* Presence lasts to 240 us here, not the stock 150 us. */
-    cid_wait(qts, true, 180000);
-    g_assert_false(id_level(qts));
-    cid_wait(qts, true, 120000);
-    cid_command(qts, true, 0x33);
-    /* Family 09h reads 1, 0: a 50 us low and a late sample still count. */
-    g_assert_true(cid_read_slot(qts, true, 50000, 20000));
-    g_assert_false(cid_read_slot(qts, true, 50000, 20000));
-    /* One run of 500 us between samples is host work, so the slot is a read. */
-    qtest_writeq(qts, MACE_ID_REG, 0);
-    cid_set_cpu_ns(qts, id_cpu_ns + 500000);
-    qtest_writeq(qts, MACE_ID_REG, MACE_ID_RELEASE);
-    cid_wait(qts, true, 3000);
-    g_assert_false(id_level(qts));
-    id_stop(qts, image);
-}
-
-/* A full ROM read at these widths, on the cpu-time clock. */
-static bool cid_rom_at(int64_t one_ns, int64_t zero_ns, int64_t read_ns)
-{
-    g_autofree char *image = id_image_file();
-    QTestState *qts = id_start_cpu_time(image, true);
-    bool ok;
-
-    cid_one_ns = one_ns;
-    cid_zero_ns = zero_ns;
-    cid_read_ns = read_ns;
-    ok = cid_read_rom(qts, true);
-    id_stop(qts, image);
-    return ok;
-}
-
-static void test_cpu_time_clock_window_edges(void)
-{
-    /* A one is a low under 60 us, a zero from 60 us to under 480 us. */
-    g_assert_true(cid_rom_at(59999, 479999, 59999));
-    g_assert_true(cid_rom_at(13000, 60000, 13000));
-    g_assert_false(cid_rom_at(60000, 94000, 13000));
-    g_assert_false(cid_rom_at(13000, 59999, 13000));
-    g_assert_false(cid_rom_at(13000, 480000, 13000));
-    g_assert_false(cid_rom_at(13000, 94000, 60000));
-}
-
-/* The CRIME timer and the identity line share the clock; the test steps it. */
-static QTestState *id_start_shared_clock(const char *image)
-{
-    QTestState *qts = qtest_initf("-M none -cpu R10000 "
-        "-device sgi-clock-test-fixture,id=cpuclk "
-        "-device sgi-crime,id=crime,interface-revision=1,"
-        "x-timer-clock=cpu-time "
-        "-device sgi-mace-id,id=identity,test-serial=1032547698ba,"
-        "eprom-file=%s,status=0123456789abcd,x-timer-clock=cpu-time", image);
-
-    qtest_sysbus_mmio_map(qts, "/machine/peripheral/identity", 0,
-                          MACE_ID_REG);
-    qtest_sysbus_mmio_map(qts, "/machine/peripheral/crime", 0, ID_CRIME_BASE);
-    cid_set_cpu_ns(qts, 1000000);
-    qtest_writeq(qts, ID_CRIME_TIMER, 0);
-    return qts;
-}
+typedef struct {
+    QTestState *qts;
+    int64_t stall_ns;
+    int64_t one_ns, zero_ns, read_ns;
+} IdGuest;
 
 static uint64_t id_ticks(int64_t ns)
 {
     return ns * 66666666 / 1000000000;
 }
 
-/* Steps the CPU time by @ns and reads the CRIME timer, a clock sample. */
-static uint64_t cid_timer_after(QTestState *qts, int64_t ns)
+static QTestState *id_start_with_timer(const char *image)
 {
-    cid_set_cpu_ns(qts, id_cpu_ns + ns);
-    return qtest_readq(qts, ID_CRIME_TIMER);
+    QTestState *qts = qtest_initf("-M none -cpu R10000 "
+        "-device sgi-crime,id=crime,interface-revision=1 "
+        "-device sgi-mace-id,id=identity,test-serial=1032547698ba,"
+        "eprom-file=%s,status=0123456789abcd", image);
+
+    qtest_sysbus_mmio_map(qts, "/machine/peripheral/identity", 0,
+                          MACE_ID_REG);
+    qtest_sysbus_mmio_map(qts, "/machine/peripheral/crime", 0, ID_CRIME_BASE);
+    return qts;
 }
 
-/* Steps CPU time by @ns and checks the timer counted at most the gap. */
-static void cid_gap_step(QTestState *qts, int64_t *total_ns, int64_t ns)
+/* Reads the timer every microsecond until @ns have passed on it. */
+static void idg_wait(IdGuest *g, int64_t ns)
 {
-    *total_ns += MIN(ns, ID_GAP_NS);
-    g_assert_cmpuint(cid_timer_after(qts, ns), ==, id_ticks(*total_ns));
+    uint64_t start = qtest_readq(g->qts, ID_CRIME_TIMER);
+
+    /* One stall before the first read of the loop, one after the last. */
+    qtest_clock_step(g->qts, g->stall_ns + 1);
+    while (qtest_readq(g->qts, ID_CRIME_TIMER) - start < id_ticks(ns)) {
+        qtest_clock_step(g->qts, 1000);
+    }
+    qtest_clock_step(g->qts, g->stall_ns + 1);
 }
 
-static void test_cpu_time_clock_gap_edges(void)
+static void idg_drive(IdGuest *g, bool release, int64_t ns)
+{
+    qtest_writeq(g->qts, MACE_ID_REG, release ? MACE_ID_RELEASE : 0);
+    idg_wait(g, ns);
+}
+
+static bool idg_read_slot(IdGuest *g)
+{
+    bool level;
+
+    idg_drive(g, false, g->read_ns);
+    qtest_writeq(g->qts, MACE_ID_REG, MACE_ID_RELEASE);
+    level = id_level(g->qts);
+    idg_wait(g, 100000);
+    return level;
+}
+
+/* Reads the 8-byte ROM; true when the family code and the CRC check out. */
+static bool idg_read_rom(IdGuest *g)
+{
+    uint8_t rom[8] = { 0 };
+
+    idg_drive(g, true, 500000);
+    idg_drive(g, false, 500000);
+    idg_drive(g, true, 300000);
+    for (unsigned i = 0; i < 8; i++) {
+        idg_drive(g, false, (0x33 >> i) & 1 ? g->one_ns : g->zero_ns);
+        idg_drive(g, true, 100000);
+    }
+    for (unsigned bit = 0; bit < 64; bit++) {
+        rom[bit / 8] |= idg_read_slot(g) << (bit % 8);
+    }
+    return rom[0] == 0x09 && rom[7] == id_crc8(rom, 7);
+}
+
+static bool idg_rom_at(int64_t stall_ns, int64_t one_ns, int64_t zero_ns,
+                       int64_t read_ns)
 {
     g_autofree char *image = id_image_file();
-    QTestState *qts = id_start_shared_clock(image);
-    int64_t total_ns = 0;
+    IdGuest g = { id_start_with_timer(image), stall_ns, one_ns, zero_ns,
+                  read_ns };
+    bool ok = idg_read_rom(&g);
 
-    qtest_writeq(qts, MACE_ID_REG, MACE_ID_RELEASE);
-    /*
-     * Inside the hold a run counts up to the gap. The 6 and 4 ns steps put
-     * the totals on CRIME tick edges, so a cap off by 1 ns shows.
-     */
-    cid_gap_step(qts, &total_ns, 6);
-    cid_gap_step(qts, &total_ns, ID_GAP_NS);
-    g_assert_cmpuint(id_ticks(total_ns - 1), !=, id_ticks(total_ns));
-    cid_gap_step(qts, &total_ns, 4);
-    cid_gap_step(qts, &total_ns, ID_GAP_NS + 1000);
-    g_assert_cmpuint(id_ticks(total_ns + 1), !=, id_ticks(total_ns));
-    cid_gap_step(qts, &total_ns, ID_GAP_NS - 1000);
-    cid_gap_step(qts, &total_ns, 50 * ID_GAP_NS);
+    id_stop(g.qts, image);
+    return ok;
+}
+
+static void test_host_stalls(void)
+{
+    /* The stock PROM's widths, without and with a stall in every wait. */
+    g_assert_true(idg_rom_at(0, 14000, 95000, 14000));
+    g_assert_true(idg_rom_at(ID_STALL_NS, 14000, 95000, 14000));
+    /* The three capped gaps of a pulse still fit under the 60 us edge. */
+    g_assert_true(idg_rom_at(ID_STALL_NS, 28000, 95000, 28000));
+    /* A loaded host held one low for over 200 ms. */
+    g_assert_true(idg_rom_at(250000000, 14000, 95000, 14000));
+}
+
+/* The IRIX installer's kernel waits about 670 ms before it resets the chip. */
+static void test_reset_after_idle_wait(void)
+{
+    g_autofree char *image = id_image_file();
+    IdGuest g = { id_start_with_timer(image), 0, 14000, 95000, 14000 };
+
+    g_assert_true(idg_read_rom(&g));
+    /* All 12 gaps fall inside the clock's hold, so none of them counts. */
+    for (unsigned i = 0; i < 12; i++) {
+        qtest_clock_step(g.qts, 56000000);
+        qtest_readq(g.qts, ID_CRIME_TIMER);
+    }
+    idg_drive(&g, false, 500000);
+    idg_drive(&g, true, 70000);
+    g_assert_false(id_level(g.qts));
+    id_stop(g.qts, image);
+}
+
+static void test_guest_without_timer(void)
+{
+    g_autofree char *image = id_image_file();
+    QTestState *qts = id_start_with_timer(image);
+
+    /* It never reads the timer, so its sparse accesses count in full. */
+    id_reset(qts);
+    id_write_byte(qts, 0x33);
+    g_assert_cmphex(id_read_byte(qts), ==, 0x09);
     id_stop(qts, image);
 }
 
-static void test_cpu_time_clock_hold_expires(void)
+/* Steps virtual time by @ns and reads the CRIME timer. */
+static uint64_t id_timer_after(QTestState *qts, int64_t ns)
+{
+    qtest_clock_step(qts, ns);
+    return qtest_readq(qts, ID_CRIME_TIMER);
+}
+
+static void test_timer_gap_edges(void)
 {
     g_autofree char *image = id_image_file();
-    QTestState *qts = id_start_shared_clock(image);
-    int64_t total_ns = ID_GAP_NS;
+    QTestState *qts = id_start_with_timer(image);
 
+    qtest_writeq(qts, ID_CRIME_TIMER, 0);
     qtest_writeq(qts, MACE_ID_REG, MACE_ID_RELEASE);
-    /* One sparse sample in the hold is compressed ... */
-    g_assert_cmpuint(cid_timer_after(qts, 1000000), ==, id_ticks(total_ns));
-    /* ... and once 2 ms of CPU time have passed the clock is full speed. */
-    total_ns += ID_HOLD_NS;
-    g_assert_cmpuint(cid_timer_after(qts, ID_HOLD_NS), ==, id_ticks(total_ns));
-    for (unsigned i = 0; i < 100; i++) {
+    /* Steps of 6 and 4 ns put the totals on ticks, so 1 ns off shows. */
+    id_timer_after(qts, 6);
+    g_assert_cmpuint(id_timer_after(qts, ID_GAP_NS), ==,
+                     id_ticks(ID_GAP_NS + 6));
+    g_assert_cmpuint(id_ticks(ID_GAP_NS + 5), !=, id_ticks(ID_GAP_NS + 6));
+    id_timer_after(qts, 4);
+    g_assert_cmpuint(id_timer_after(qts, ID_GAP_NS + 1000), ==,
+                     id_ticks(2 * ID_GAP_NS + 10));
+    g_assert_cmpuint(id_ticks(2 * ID_GAP_NS + 11), !=,
+                     id_ticks(2 * ID_GAP_NS + 10));
+    g_assert_cmpuint(id_timer_after(qts, 50 * ID_GAP_NS), ==,
+                     id_ticks(3 * ID_GAP_NS + 10));
+    id_stop(qts, image);
+}
+
+/* 240 us after the line goes high the timer is plain virtual time again. */
+static void test_timer_hold_expires(void)
+{
+    g_autofree char *image = id_image_file();
+    QTestState *qts = id_start_with_timer(image);
+    int64_t total_ns = 0;
+
+    qtest_writeq(qts, ID_CRIME_TIMER, 0);
+    qtest_writeq(qts, MACE_ID_REG, MACE_ID_RELEASE);
+    for (unsigned i = 0; i < 24; i++) {
+        /* A write that moves no edge starts no new hold. */
+        qtest_writeq(qts, MACE_ID_REG, MACE_ID_RELEASE |
+                                       (i & 1 ? ID_RED_LED : 0));
+        total_ns += ID_GAP_NS;
+        g_assert_cmpuint(id_timer_after(qts, 1000000), ==,
+                         id_ticks(total_ns));
+    }
+    for (unsigned i = 0; i < 10; i++) {
         total_ns += 1000000;
-        g_assert_cmpuint(cid_timer_after(qts, 1000000), ==,
+        g_assert_cmpuint(id_timer_after(qts, 1000000), ==,
                          id_ticks(total_ns));
     }
     id_stop(qts, image);
 }
 
-static void test_cpu_time_clock_led_write_keeps_hold(void)
+/* Three idle seconds after an edge are no pulse: 2 s of them is left out. */
+static void test_timer_idle_after_edge(void)
 {
     g_autofree char *image = id_image_file();
-    QTestState *qts = id_start_shared_clock(image);
+    QTestState *qts = id_start_with_timer(image);
 
+    qtest_writeq(qts, ID_CRIME_TIMER, 0);
     qtest_writeq(qts, MACE_ID_REG, MACE_ID_RELEASE);
-    /* A write that moves no line edge does not start a new hold. */
-    cid_set_cpu_ns(qts, id_cpu_ns + 1500000);
-    qtest_writeq(qts, MACE_ID_REG, MACE_ID_RELEASE | ID_RED_LED);
-    g_assert_cmpuint(cid_timer_after(qts, 1500000), ==,
-                     id_ticks(ID_GAP_NS + 1500000));
+    g_assert_cmpuint(id_timer_after(qts, 3000000000), ==, id_ticks(1000000000));
     id_stop(qts, image);
-}
-
-static void test_timer_clock_rejected(void)
-{
-    id_assert_start_rejected("sgi-mace-id,id=identity,no-responder=on,"
-                             "x-timer-clock=wall", "virtual or cpu-time");
 }
 
 int main(int argc, char **argv)
@@ -1362,6 +1328,9 @@ int main(int argc, char **argv)
                    test_wider_command_one);
     qtest_add_func("/sgi/mace-id/wider-read-slots",
                    test_wider_read_slots);
+    qtest_add_func("/sgi/mace-id/zero-width-edges", test_zero_width_edges);
+    qtest_add_func("/sgi/mace-id/long-read-slot-hold",
+                   test_long_read_slot_hold);
     qtest_add_func("/sgi/mace-id/invalid-slot-widths",
                    test_invalid_slot_widths);
     qtest_add_func("/sgi/mace-id/read-slot-late-timers",
@@ -1372,6 +1341,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi/mace-id/machine-reset", test_machine_reset_state);
     qtest_add_func("/sgi/mace-id/machine-reset-search",
                    test_machine_reset_during_search);
+    qtest_add_func("/sgi/mace-id/readback-write-log",
+                   test_readback_write_log);
     qtest_add_func("/sgi/mace-id/immutable-config",
                    test_immutable_config);
     qtest_add_func("/sgi/mace-id/migration-mid-read", test_migration_mid_read);
@@ -1384,22 +1355,16 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi/mace-id/input-validation",
                    test_missing_and_wrong_size_input);
     qtest_add_func("/sgi/mace-id/hex-image", test_hex_image);
-    qtest_add_func("/sgi/mace-id/cpu-time-ignores-stalls",
-                   test_cpu_time_clock_ignores_stalls);
-    qtest_add_func("/sgi/mace-id/cpu-time-slow-slot",
-                   test_cpu_time_clock_slow_slot);
-    qtest_add_func("/sgi/mace-id/cpu-time-slot-tolerance",
-                   test_cpu_time_clock_slot_tolerance);
-    qtest_add_func("/sgi/mace-id/cpu-time-window-edges",
-                   test_cpu_time_clock_window_edges);
-    qtest_add_func("/sgi/mace-id/cpu-time-gap-edges",
-                   test_cpu_time_clock_gap_edges);
-    qtest_add_func("/sgi/mace-id/cpu-time-hold-expires",
-                   test_cpu_time_clock_hold_expires);
-    qtest_add_func("/sgi/mace-id/cpu-time-led-write-keeps-hold",
-                   test_cpu_time_clock_led_write_keeps_hold);
-    qtest_add_func("/sgi/mace-id/timer-clock-rejected",
-                   test_timer_clock_rejected);
+    qtest_add_func("/sgi/mace-id/host-stalls", test_host_stalls);
+    qtest_add_func("/sgi/mace-id/reset-after-idle-wait",
+                   test_reset_after_idle_wait);
+    qtest_add_func("/sgi/mace-id/guest-without-timer",
+                   test_guest_without_timer);
+    qtest_add_func("/sgi/mace-id/timer-gap-edges", test_timer_gap_edges);
+    qtest_add_func("/sgi/mace-id/timer-hold-expires",
+                   test_timer_hold_expires);
+    qtest_add_func("/sgi/mace-id/timer-idle-after-edge",
+                   test_timer_idle_after_edge);
     qtest_add_func("/sgi/mace-id/password-clear-input",
                    test_password_clear_input);
     return g_test_run();

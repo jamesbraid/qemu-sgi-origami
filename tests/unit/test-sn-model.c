@@ -1722,6 +1722,17 @@ static void test_tezro_boards(void)
     g_assert_cmpuint(QAPI_LIST_LENGTH(many->record->pci_host_bridges), ==, 2);
 }
 
+static void test_ip32_rm_modules(void)
+{
+    g_autoptr(SGIMachineBuild) o2 =
+        build_machine("o2,processor=rm5271-300mhz-1mb", 0);
+    g_autoptr(SGIMachineBuild) plus =
+        build_machine("o2plus,processor=rm7000a-350mhz-1mb", 0);
+
+    g_assert_cmpstr(o2->processor->kind, ==, "RM5271");
+    g_assert_cmpstr(plus->processor->kind, ==, "RM7000A");
+}
+
 static void test_existing_population_views(void)
 {
     GPtrArray *all = every_build();
@@ -2025,6 +2036,7 @@ int main(int argc, char **argv)
                          GUINT_TO_POINTER(SGI_MODEL_GENERATION_IP30),
                          test_modular_node_requires_owner);
     g_test_add_func("/sn-model/tezro-boards", test_tezro_boards);
+    g_test_add_func("/sn-model/ip32/rm-modules", test_ip32_rm_modules);
     g_test_add_func("/sn-model/existing-population-views",
                     test_existing_population_views);
     g_test_add_func("/sn-model/l1-peer/population-preserved",

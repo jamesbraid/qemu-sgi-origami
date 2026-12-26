@@ -173,7 +173,7 @@ does a load with write-enable clear, which no further byte can reach: a part
 left powered would program it on its own. A load with write-enable set, or a
 half-sent prefix, is dropped: the writer is mid-sector, the part would keep
 the old bytes, and a backing file is never written with half of a load. A
-killed emulator process writes nothing. The data sheet does not say what a
+killed emulator process finishes nothing. The data sheet does not say what a
 power cut inside a cycle leaves.
 
 The 10 ms cycle that follows still counts from the last byte loaded, and still
@@ -188,9 +188,8 @@ bytes back to back. The evidence is those two writers' pacing
 @c3fbff830b00; software expectation; software`). The NT HAL's writer behaves
 the same way, but it is our own code and is no independent evidence. The
 discriminating tests are
-``/sgi/o2-rom/at29-stalled-load`` and ``/sgi/o2-rom/at29-cpu-time-stalled-load``,
-which put a millisecond (and once 50 ms) between every store of a sector on
-each clock and fail if any byte is refused, and
+``/sgi/o2-rom/at29-stalled-load``, which puts a millisecond (and once 50 ms)
+between every store of a sector and fails if any byte is refused, and
 ``/sgi/o2-rom/at29-load-has-no-deadline``. The command prefix has no timer
 either: a half-sent prefix waits until a write that does not continue it
 (*approximation*).
@@ -198,25 +197,6 @@ either: a half-sent prefix waits until a write that does not continue it
 The model counts distinct byte positions for its trace events only; a full
 and a partial sector program the same way. A byte loaded a second time
 replaces the staged value. A byte value of ``0xff`` counts as loaded. The data sheet does not describe a repeated load (*approximation*).
-
-With ``x-timer-clock=cpu-time``, which the O2 machine setting
-``timer-cpu-time=on`` selects, the 10 ms program cycle counts the CPU time of
-the first vCPU thread, the clock the CRIME timer follows
-(:ref:`CRIME <sgi-crime-timer>`), instead of virtual time. This is an
-*approximation*. A host stall (the thread descheduled, or waiting for the main
-loop) then costs the cycle no time. The part's clock stands still while the
-thread sleeps: a guest that halts between its last byte and its next read sees
-the cycle running until the thread has run 10 ms. Host work inside the thread
-(kernel time, translating cold code) counts as guest time. How a real O2's
-flash behaves at either edge is *unknown*. The flash shares one CPU-time
-accumulator with the CRIME timer and the MACE
-identity line, so for 2 ms of vCPU time after each identity-line change a run
-of more than 10 µs between two samples counts as 10 µs
-(:ref:`the identity line's clock <sgi-mace-identity-clock>`), and that clamp
-applies to the flash's time too, an *approximation*. The model adds no hold of
-its own; whether a guest's flash access falls inside such a window is
-*unknown*. The host must read another thread's CPU time (Linux and the BSDs,
-not Windows or macOS); elsewhere the setting is refused.
 
 Bytes of the sector that were not loaded are written as ``0xff``. The data
 sheet is inconsistent here. It says unloaded bytes "will be erased to read
@@ -407,8 +387,10 @@ be exactly 512 KiB, the state backend exactly 512 bytes, and the state must
 match a digest of the array, except that a state of 512 zero bytes is model
 state for a flash nothing has programmed, not a claim about the chip: the
 digest check is then skipped, the protection and lock states are the ones the
-machine was given and the first program writes the record. Neither may use
-snapshot or no-flush modes. A
+machine was given and the first program writes the record. Each program blanks
+the record, writes the sector and then writes the new record, so an emulator
+killed in between leaves files that still start, with the protection and lock
+states the machine is given. Neither may use snapshot or no-flush modes. A
 backend write failure stops the VM and refuses further programming. This
 persistence is a model facility with no counterpart on the part,
 *approximation*.
@@ -435,8 +417,7 @@ Model limits
   ends, which completes at once. The part's timing varies with temperature and
   voltage.
 - The 150 µs load gap is not enforced (see :ref:`sgi-at29c040a-end-load`).
-  The 10 ms program cycle runs on the virtual clock unless the device has
-  ``x-timer-clock=cpu-time``.
+  The 10 ms program cycle runs on the virtual clock.
 - The ROM image's size, offset and padding are test selections. They do not
   describe the contents of a real O2's flash or its layout.
 - Which flash part the boards carry is unknown beyond the vendor and
@@ -448,9 +429,10 @@ Model limits
   clock (*approximation*; the clocks of two processes have no common zero). An
   incoming stream replaces whatever the target had open. With a persistent
   backing, a load rewrites the array and state files from the stream once the
-  VM runs. A source that has migrated, and a target that has not yet run, drop
-  the sequence on exit and leave their files alone. A stream whose staged sector is not 256-byte aligned and inside
-  the array is refused. Migration works only between identical builds.
+  VM runs. The protection and lock states are the stream's too. A source that
+  has migrated, and a target that has not yet run, write neither the sequence
+  nor their files on exit. A stream whose staged sector is not 256-byte aligned
+  and inside the array is refused. Migration works only between identical builds.
 
 Tests
 =====
@@ -470,20 +452,12 @@ sector in the backing file, and that one mid-cycle or with write-enable clear
 programs it, from a running or a stopped VM.
 ``/sgi/o2-rom/at29-sector-program`` pins that the array survives a reset and
 ``/sgi/o2-rom/at29-protection`` that protection does.
-``/sgi/o2-rom/at29-stalled-load`` and ``/sgi/o2-rom/at29-cpu-time-stalled-load``
-pin that a stall between stores ends nothing on either clock, and that the
-10 ms cycle follows the clock.
-``/sgi/o2-rom/at29-cpu-time-read-after-window`` pins that a read after 150 µs
-of vCPU time sees the busy part with the expiry timer not yet run.
-``/sgi/o2-rom/at29-read-starts-program`` and
-``/sgi/o2-rom/at29-cpu-time-read-starts-program`` pin that a read inside the
-window polls busy until 10 ms after the last byte, on the virtual and the
-CPU-time clock, and that the next sector's first byte then starts a load.
-``/sgi/o2-rom/at29-next-sector-programs`` and
-``/sgi/o2-rom/at29-cpu-time-next-sector-programs`` pin that a byte for the next
+``/sgi/o2-rom/at29-stalled-load`` pins that a stall between stores ends nothing.
+``/sgi/o2-rom/at29-read-starts-program`` pins that a read inside the
+window polls busy until 10 ms after the last byte, and that the next sector's
+first byte then starts a load. ``/sgi/o2-rom/at29-next-sector-programs`` pins
+that a byte for the next
 sector with no read in between programs the staged sector and opens a load.
-``/sgi/o2-rom/at29-cpu-time-timer-rearm`` pins that the timer alone, with no
-guest access, ends the cycle once the vCPU time has passed.
 ``/sgi/o2-rom/at29-migration-open-sequence`` pins that each of those carries
 over and finishes on the target, and
 ``/sgi/o2-rom/at29-migration-replaces-active-target`` that an open load on
@@ -491,9 +465,9 @@ the target does not survive the incoming stream, and
 ``/sgi/o2-rom/at29-migration-rejects-bad-sector`` that a stream naming a
 sector outside the array or off a sector boundary fails to load.
 ``/sgi/o2-rom/backing/migration-open-load`` pins that quitting a migrated
-source, or a target that has not run, writes no file.
-``/sgi/o2-rom/at29-clock-rejected`` pins the refusal of an unknown clock name
-at device realize.
+source, reset or not, or a target that has not run, writes no file.
+``/sgi/o2-rom/backing/io-errors`` pins that the files start again whichever
+write of a program failed.
 ``/sgi/o2-rom/at29-partial-other-sector`` pins the programming of a partial
 sector on a byte from another sector, ``/sgi/o2-rom/at29-partial-counts`` the distinct-position count and
 repeated loads, ``/sgi/o2-rom/at29-partial-protection`` protection after a

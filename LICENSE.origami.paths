@@ -1682,7 +1682,6 @@ tests/functional/mips64/test_irix_eg.py
 tests/functional/mips64/test_irix_io9_tg_perf.py
 tests/functional/mips64/test_prom_diagnostics.py
 tests/functional/mips64/test_prom_diagnostics_verdict.py
-tests/qtest/fixtures/sgi-clock-test.c
 tests/qtest/fixtures/sgi-mace-audio.c
 tests/qtest/fixtures/sgi-mace-i2c.c
 tests/qtest/fixtures/sgi-mace-video.c
