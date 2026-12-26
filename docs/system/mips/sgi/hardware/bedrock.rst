@@ -2165,8 +2165,8 @@ probe`).
 
 The stock PROM issues CFI query and reset commands to position 1 while
 it executes from position 0, so the two must not share command state, a
-*software expectation*. The processor's reset view and the bounded high
-local view show position 0 through read-only execution views that refuse
+*software expectation*. The processor's reset view and the high local
+view show position 0 through read-only execution views that refuse
 stores and are refreshed after every accepted flash cycle.
 
 The machine takes a 16 MiB raw image through the ``node<N>-flash``

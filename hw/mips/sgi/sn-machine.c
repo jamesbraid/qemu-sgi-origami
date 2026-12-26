@@ -7719,14 +7719,13 @@ static bool sgi_machine_build_io_assemblies(SGIMachineState *s,
 /*
  * Bedrock's own PROM policy: every node boots from its bound flash or pflash
  * drive (unit node_index), or else from a flash in memory that starts as
- * qemu-sgi-machine-init would write it from the stock image -bios names.
+ * qemu-sgi-machine-init would write it from the image -bios names.
  * There is no synthesized default.
  */
 static bool sgi_machine_load_bedrock_flash(MachineState *machine,
                                            const SGIModelTopology *t,
                                            SGIMachineState *s, Error **errp)
 {
-    SN1NodeState *first = SN1_NODE(s->bedrock_nodes[0]);
     g_autoptr(SGIPromImage) image = NULL;
     g_autofree char *path = NULL;
     const uint8_t *contents = NULL;
@@ -7754,16 +7753,14 @@ static bool sgi_machine_load_bedrock_flash(MachineState *machine,
                        MACHINE_GET_CLASS(machine)->name, machine->firmware);
             return false;
         }
-        image = sgi_prom_image_load(path, first->model_node->flash->size,
-                                    errp);
+        image = sgi_prom_image_load(path, SGI_BEDROCK_FLASH_PART_SIZE, errp);
         if (!image) {
             return false;
         }
         contents = g_bytes_get_data(image->payload, &length);
-        if (length != first->model_node->flash->size) {
-            error_setg(errp, "%s: PROM image must be exactly %" PRIu64
-                       " bytes", MACHINE_GET_CLASS(machine)->name,
-                       first->model_node->flash->size);
+        if (!length) {
+            error_setg(errp, "%s: PROM image is empty",
+                       MACHINE_GET_CLASS(machine)->name);
             return false;
         }
     }

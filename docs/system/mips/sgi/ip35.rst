@@ -1256,8 +1256,10 @@ Firmware and boot
 
 Every machine boots a stock IP35 PROM. ``-bios`` takes the raw payload or
 SGI's distribution container, which the machine decodes
-(:doc:`prom-image`). The payload must be exactly 1,476,264 bytes
-(``0x1686a8``), the size of :src:`ip35-prom-6.210`.
+(:doc:`prom-image`). The payload may be up to the 8 MiB of the flash position
+it goes into; :src:`ip35-prom-6.210` is 1,476,264 bytes (``0x1686a8``). Past
+the end of the image the flash reads erased, ``0xff``. The reset view and the
+high local view cover its first 4 MiB (:ref:`sgi-prom-image-ip35-views`).
 
 Given only ``-bios``, each node has a new boot flash in memory. The PROM can
 program it and finds its changes after a reset, but they are lost when QEMU
@@ -1289,7 +1291,7 @@ expansion module adds ``expansion-enclosure-flash``, 16 MiB, starting from zero.
 :ref:`sgi-sn-storage` describes how stores bind.
 
 Where the processor's reset fetch reaches flash, which flash part is
-fitted, and what answers outside the image are *unknown*.
+fitted, and how large a window it answers are *unknown*.
 :ref:`sgi-prom-image-ip35-views` gives the views the model maps and why.
 
 The console is the L1's serial line, the first ``-serial`` with the modules in

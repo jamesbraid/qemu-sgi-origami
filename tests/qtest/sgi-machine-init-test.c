@@ -23,7 +23,7 @@
 #define IP27_CONFIG_MAGIC 0x69703237636f6e66ULL
 #define IP27_PROM_SIZE 0x20000
 
-/* Origin 300's PROM position holds exactly the image its -bios takes. */
+/* The stock IP35 PROM's size, the only one the tool takes. */
 #define IP35_PROM_SIZE 0x1686a8
 #define SN1_MACHINE "-cpu R14000 -smp 2"
 #define FUEL_MACHINE "-cpu R14000 -smp 1 -m 512M"

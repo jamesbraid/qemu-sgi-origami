@@ -56,7 +56,7 @@ Options
 
   The node boot PROM image. IP27, IP30 and IP35 images may be raw or SGI's
   version-6 single-segment container, uncompressed or gzip. An IP35 image
-  must decode to exactly the PROM size the machine's ``-bios`` requires.
+  must decode to exactly the stock PROM's 1,476,264 bytes.
   An O2 image is the flash array's 524288 bytes as the machine's
   ``rom-image`` reads them, never decoded. An Altix 350 image is the
   6 MiB firmware as its ``-bios`` reads it, never decoded.

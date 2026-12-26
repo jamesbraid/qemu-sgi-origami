@@ -4701,8 +4701,8 @@ static void test_boot_flash_nonraw_image(const void *data)
 /*
  * -bios takes the stock PROM in SGI's distribution container too. The
  * machine must place the decoded payload, so its first, configuration and
- * last bytes answer at every PROM view, and its exact-size rule must apply
- * to the payload rather than to the larger file.
+ * last bytes answer at every PROM view, and its size rule must apply to the
+ * payload rather than to the larger file.
  */
 static void test_prom_container_payload(const void *data)
 {
@@ -4719,12 +4719,6 @@ static void test_prom_container_payload(const void *data)
     };
     g_autofree uint8_t *payload = g_malloc0(PROM_SIZE);
     g_autofree char *path = NULL;
-    g_autofree char *short_path = NULL;
-    const char *short_args[] = {
-        qtest_qemu_binary(NULL), "-M", "origin300", "-cpu", "R14000",
-        "-smp", "2", "-bios", NULL, "-display", "none",
-        NULL,
-    };
     QTestState *qts;
 
     payload[0] = probes[0].value;
@@ -4741,21 +4735,21 @@ static void test_prom_container_payload(const void *data)
     }
     qtest_quit(qts);
 
-    short_path = sgi_prom_container_write(payload, PROM_SIZE - 1,
-                                          "sn1-short-container-XXXXXX.img");
-    short_args[8] = short_path;
-    assert_qemu_rejects(short_args, "must be exactly 1476264 bytes");
-
     g_assert_cmpint(g_unlink(path), ==, 0);
-    g_assert_cmpint(g_unlink(short_path), ==, 0);
 }
 
-static void test_prom_size_is_exact(const void *data)
+/* A short image leaves the rest of the part erased; none and too much fail. */
+static void test_prom_size(const void *data)
 {
     g_autoptr(GError) error = NULL;
     g_autofree char *empty = NULL;
     g_autofree char *short_path = NULL;
     g_autofree char *long_path = NULL;
+    enum { SHORT_SIZE = 75001, LONG_OFFSET = PROM_SIZE + 0x1000 };
+    static const uint64_t views[] = {
+        PROM_RESET, HUB_LOCAL_HIGH_BOOT, HUB_LOCAL_BOOT,
+    };
+    QTestState *qts;
     int fd;
 
     fd = g_file_open_tmp("sn1-empty-prom-XXXXXX.bin", &empty, &error);
@@ -4764,22 +4758,17 @@ static void test_prom_size_is_exact(const void *data)
 
     fd = g_file_open_tmp("sn1-short-prom-XXXXXX.bin", &short_path, &error);
     g_assert_no_error(error);
-    g_assert_cmpint(ftruncate(fd, PROM_SIZE - 1), ==, 0);
+    g_assert_cmpint(ftruncate(fd, SHORT_SIZE), ==, 0);
     g_assert_cmpint(close(fd), ==, 0);
 
     fd = g_file_open_tmp("sn1-long-prom-XXXXXX.bin", &long_path, &error);
     g_assert_no_error(error);
-    g_assert_cmpint(ftruncate(fd, PROM_SIZE + 1), ==, 0);
+    g_assert_cmpint(ftruncate(fd, SGI_BEDROCK_FLASH_PART_SIZE + 1), ==, 0);
     g_assert_cmpint(close(fd), ==, 0);
 
     const char *empty_args[] = {
         qtest_qemu_binary(NULL), "-M", "origin300", "-cpu", "R14000",
         "-smp", "2", "-bios", empty, "-display", "none",
-        NULL,
-    };
-    const char *short_args[] = {
-        qtest_qemu_binary(NULL), "-M", "origin300", "-cpu", "R14000",
-        "-smp", "2", "-bios", short_path, "-display", "none",
         NULL,
     };
     const char *long_args[] = {
@@ -4788,9 +4777,26 @@ static void test_prom_size_is_exact(const void *data)
         NULL,
     };
 
-    assert_qemu_rejects(empty_args, "must be exactly 1476264 bytes");
-    assert_qemu_rejects(short_args, "must be exactly 1476264 bytes");
+    assert_qemu_rejects(empty_args, "PROM image is empty");
     assert_qemu_rejects(long_args, "exceeds flash capacity");
+
+    qts = machine_start_with(short_path, "-S");
+    g_assert_cmphex(qtest_readb(qts, PROM_RESET + SHORT_SIZE - 1), ==, 0);
+    g_assert_cmphex(qtest_readb(qts, PROM_RESET + SHORT_SIZE), ==, 0xff);
+    g_assert_cmphex(qtest_readb(qts, PROM_RESET + PROM_SIZE - 1), ==, 0xff);
+    qtest_quit(qts);
+
+    /* Past the stock PROM's size, every view still shows the image. */
+    fd = g_open(short_path, O_WRONLY, 0);
+    g_assert_cmpint(fd, >=, 0);
+    g_assert_cmpint(pwrite(fd, "\x5a", 1, LONG_OFFSET), ==, 1);
+    g_assert_cmpint(close(fd), ==, 0);
+    qts = machine_start_with(short_path, "-S");
+    for (size_t i = 0; i < ARRAY_SIZE(views); i++) {
+        g_assert_cmphex(qtest_readb(qts, views[i] + LONG_OFFSET), ==, 0x5a);
+        g_assert_cmphex(qtest_readb(qts, views[i] + LONG_OFFSET + 1), ==, 0xff);
+    }
+    qtest_quit(qts);
 
     g_assert_cmpint(g_unlink(empty), ==, 0);
     g_assert_cmpint(g_unlink(short_path), ==, 0);
@@ -7586,8 +7592,8 @@ int main(int argc, char **argv)
                         NULL, test_execution_views_refuse_commands);
     qtest_add_data_func("sn1/address-map/boot-flash-migration", NULL,
                         test_boot_flash_migration);
-    qtest_add_data_func("sn1/address-map/prom-size-is-exact", NULL,
-                        test_prom_size_is_exact);
+    qtest_add_data_func("sn1/address-map/prom-size", NULL,
+                        test_prom_size);
     qtest_add_data_func("sn1/address-map/prom-container-payload", NULL,
                         test_prom_container_payload);
     qtest_add_data_func("sn1/address-map/boot-flash-image-contract", NULL,

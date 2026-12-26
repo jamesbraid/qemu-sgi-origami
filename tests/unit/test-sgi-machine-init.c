@@ -1115,7 +1115,7 @@ static void test_altix350_prom_size(void)
     g_assert_false(g_file_test(dir, G_FILE_TEST_EXISTS));
 }
 
-/* An IP35 PROM the machine would refuse as -bios is refused here too. */
+/* The tool takes only the stock IP35 PROM's size. */
 static void test_ip35_prom_size(void)
 {
     g_autofree char *dir = scratch_path("o300-short");
