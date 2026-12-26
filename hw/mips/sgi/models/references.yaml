@@ -2716,6 +2716,15 @@ web:
     rights: obtain-only
     obtain:
       url: https://just.graphica.com.au/tips/sgi-onyx-350-racking-and-stacking/
+  cd-ist-3.24:
+    title: "CD-IST 3.24, the SGI diagnostic tools disc"
+    publisher: Silicon Graphics
+    kind: service-doc
+    locator: entry
+    rights: obtain-only
+    obtain:
+      url: https://www.graphica.com.au/files/CD-IST_3.24.tar.gz
+      sha256: 10441afaa94787ecfaf597829eae4f0e02e1007682a04fe98704f404719425aa
 
 firmware:
   ip27-prom-6.156:
