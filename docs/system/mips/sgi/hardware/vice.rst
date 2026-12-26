@@ -6,7 +6,7 @@
 VICE: video and image compression engine
 ========================================
 
-Used in :ref:`sgi-ip32`, with ``vice=on``. Its CRIME memory controller
+Used in :ref:`sgi-ip32`, unless given ``vice=off``. Its CRIME memory controller
 (:doc:`crime`) is the chip VICE talks to. VICE is a
 media processor on the
 processor's system bus (SysAD), which it shares with the CPU
@@ -18,8 +18,8 @@ between its own memories and main memory
 ``sgi-vice`` sysbus device in ``hw/misc/sgi-vice.c``, with the MSP in
 ``hw/misc/sgi-vice-msp.c`` and the BSP in ``hw/misc/sgi-vice-bsp.c``.
 
-Every O2 has the chip; the machine fits it only with ``-M o2,vice=on``,
-and ``off`` is the default. IRIX records VICE in its hardware inventory
+Every O2 has the chip, and so does the O2 machine; ``-M o2,vice=off``
+leaves it out. IRIX records VICE in its hardware inventory
 when the chip answers at start-up
 (:re:`crime devices/vice/vice.md#irix-identity-probe @c351165918d1;
 software expectation; software`), and its media libraries load programs
@@ -27,12 +27,24 @@ into a chip they find. So do 121 signal processor programs of O2 OpenGL
 (:re:`crime devices/vice/microcode.md#openg-ls-signal-processor-programs
 @59c88a6f04f5; software expectation; software`). By the RE page's instruction tables
 neither those programs nor the codecs' use an instruction the model lacks,
-*inferred*. None has been run on the model, and the vector operations rest
-on inferences and approximations, so wrong arithmetic would show as wrong
-pixels where the processor alone draws right ones. The option stays off
-until a guest run settles that.
+*inferred*.
 
-With ``vice=on`` the machine maps the device at ``0x17000000``, sets
+.. _sgi-vice-performance:
+
+In IRIX the codec programs' JPEG, MPEG-1 and DV output is right, and IRIX's
+MPEG-1 decoder crashes on a machine without the chip. Of 41 OpenGL image
+tests, 35 match IRIX's software paths within 2 levels, and the other six
+differ through :ref:`SGI's own code <sgi-vice-gl-differences>`. The limits
+are in speed. The model runs several times slower than the chip: on an idle host,
+decoding 13 frames of DV takes 3.5 s against 0.9 s with IRIX's software
+decoder, and JPEG takes somewhat longer than in software. IRIX gives a job
+one second and then reports ``hw timeout``. The longest codec job on an idle
+host took 0.38 s, but on a heavily loaded one (load 234) one 640x480 JPEG
+job in 11 failed. OpenGL's 7x7 convolutions pass the limit from 512x512
+pixels up even on an idle host, and IRIX then draws them correctly on the
+processor. ``vice=off`` gives IRIX's software converters.
+
+Unless ``vice=off``, the machine maps the device at ``0x17000000``, sets
 ``part-id`` 227 (TRE), 66 MHz clocks and ``stable-reference``, and drives
 CRIME's VICE input. Real O2s carry a DX or a TRE, and the variant cannot
 be derived from the CPU module
@@ -111,7 +123,7 @@ CRIME collects the VICE interrupt in bit 31 of its interrupt status,
 routed to processor line IP2 (:src:`sgi-crime-1.5-spec PDF p. 106`),
 *established*. Linux names that bit ``CRIME_VICE_INT``, *software
 expectation*. The ``sgi-vice`` device has one output interrupt line,
-which ``vice=on`` connects to the ``vice`` input of :doc:`crime`.
+which the O2 machine connects to the ``vice`` input of :doc:`crime`.
 
 The device has these properties:
 
@@ -1208,8 +1220,10 @@ three programs
 (:re:`crime devices/vice/microcode.md#vector-loads-read-early @99caab6be56a; inferred; software`).
 Only the register an ``LTV`` names, not the other seven, is read old.
 
-With this rule five differences from OpenGL's software paths remain in IRIX,
-all from SGI's own library and programs
+.. _sgi-vice-gl-differences:
+
+Six OpenGL image tests still differ from the software paths in IRIX, all
+through SGI's own library and programs
 (:re:`crime devices/vice/microcode.md#three-more-results-from-sgis-filter-chains @1c02f2d624f9; inferred; software`).
 
 Exceptions are imprecise: the MSP stops issuing, completes what is in
@@ -1448,8 +1462,8 @@ compares and branches with one delay slot, three-register arithmetic, and
 the stream instructions (`Lookups and parses`_). Conditions 4 to 6 test EXT0 to
 EXT2. Condition 6, EXT2, tests ``BSP_CTL_STAT`` bit 9
 (:re:`crime devices/vice/microcode.md#ext-conditions @2a9efea3ca1c;
-software expectation; software`; ``bsp/conditions``). EXT1 as bit 10 and EXT0 as bit 11
-continue that order; no shipped program tests either
+software expectation; software`; ``bsp/conditions``). EXT1 as bit 10 and EXT0
+as bit 11 continue that order; no shipped program tests either
 (:re:`crime devices/vice/microcode.md#ext-conditions @2a9efea3ca1c; inferred;
 software`). It runs while ``BSP_HALT_RESET``
 leaves it neither reset nor halted, one instruction for each MSP cycle
@@ -1748,8 +1762,8 @@ Model limits
 - **Timing**: the rates in `Transfer steps`_ and the MSP's cycle counts
   are each an *approximation*. The specification's pipeline description and the
   qtests agree on what happens, not on how many nanoseconds it takes.
-- **Off by default.** See the start of this page. No IRIX program has
-  used the model.
+- **Speed**: several times slower than the chip, so a job on a loaded host
+  can pass IRIX's one-second limit (:ref:`measured speeds <sgi-vice-performance>`).
 
 .. _sgi-vice-tests:
 

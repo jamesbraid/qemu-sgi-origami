@@ -152,7 +152,7 @@ lists them for the machine it is asked about.
    * - ``vice``
      - boolean
      - -M ``vice``
-     - Fit the VICE imaging engine, which every O2 has. Its processors run, and IRIX's JPEG conversion uses it.
+     - Fit the VICE imaging engine, which every O2 has. IRIX's JPEG, MPEG-1 and DV converters use it.
    * - ``poll-sleep``
      - boolean
      - -M ``poll-sleep``
@@ -224,4 +224,4 @@ Where the defaults come from
    * - ``rom-at29c040a-upper-lock``
      - The state every working O2 boot has used, so an approximation; the board's lock states are unknown (hardware/at29c040a.rst). Approximated, approved by the owner 2026-11-29.
    * - ``vice``
-     - The machine property's own default, off, until the engine finishes a job within IRIX's one-second limit without instruction counting and its decoded pictures are checked (hardware/vice.rst).
+     - On, since every O2 has the chip; the model's limits are on its page (hardware/vice.rst).
