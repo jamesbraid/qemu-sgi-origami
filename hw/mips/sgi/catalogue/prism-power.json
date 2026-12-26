@@ -363,7 +363,7 @@
   ],
   "properties": [
    {
-    "name": "xg2n-type-code", "required": false, "default": "98", "default-provenance": "established",
+    "name": "xg2n-type-code", "required": false, "default": "98", "default-provenance": "inferred",
     "values": ["94", "98", "108"],
     "slots": {"scope": "board", "keys": ["1"], "labels": ["XG2N module L1"]}
    }
