@@ -1410,9 +1410,8 @@ void r10k_invalidate_conflicts(CPUMIPSState *env, int idx)
     }
     if (translating) {
         /*
-         * An invalidated entry may live on as a shadow copy, and its pages
-         * may be in QEMU's own TLB: discard both, or a stale translation
-         * outlives the entry that carried it.
+         * The entry's pages may be in QEMU's own TLB: discard them, or a
+         * stale translation outlives the entry that carried it.
          */
         r4k_mips_tlb_flush_extra(env, env->tlb->nb_tlb);
         cpu_mips_tlb_flush(env);
@@ -1676,20 +1675,12 @@ static void r10k_helper_tlbwi(CPUMIPSState *env)
 static void r10k_helper_tlbwr(CPUMIPSState *env)
 {
     int victim = cpu_mips_get_random(env);
-    const r4k_tlb_t *old = env->tlb->mmu.r4k.tlb + victim;
 
     /*
-     * The replaced entry may live on as a shadow so QEMU's own TLB keeps
-     * its pages, and lookups still match shadows. A shadow with an
-     * invalid half would answer a reference to that half with TLB
-     * Invalid, where the processor, which no longer holds the entry,
-     * takes TLB Refill. So only an entry whose halves both translate is
-     * kept; any other is discarded outright.
+     * No shadow: the ITLB stays a subset of the joint TLB (silicon errata,
+     * erratum 4), and IRIX relies on a replaced page missing at once.
      */
-    r4k_invalidate_tlb(env, victim, old->V0 && old->V1);
-    if (r4k_shadow_covers_staged(env)) {
-        r4k_mips_tlb_flush_extra(env, env->tlb->nb_tlb);
-    }
+    r4k_invalidate_tlb(env, victim, false);
     r10k_invalidate_conflicts(env, victim);
     r4k_fill_tlb(env, victim);
 }

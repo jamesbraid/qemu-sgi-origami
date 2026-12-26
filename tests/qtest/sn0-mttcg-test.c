@@ -867,11 +867,9 @@ static void build_tlb_asid(GuestImage *img)
 
 #define RG_VBASE            0x00600000
 #define RG_OTHER_VBASE      0x00800000
-#define RG_FINAL_VBASE      0x00a00000
 #define RG_OLD_PFN          0x300
 #define RG_NEW_PFN          0x302
 #define RG_OTHER_PFN        0x304
-#define RG_FINAL_PFN        0x306
 #define RG_OLD_KSEG1        0xa0300000
 #define RG_NEW_KSEG1        0xa0302000
 #define RG_OLD_PATTERN      0x1111
@@ -918,16 +916,6 @@ static void build_tlb_random_global(GuestImage *img)
     emit_li(img, R_T4, RG_ENTRYLO_GLOBAL(RG_NEW_PFN));
     emit_tlb_random_write(img, R_T3, R_T4,
                           RG_ENTRYLO_GLOBAL(RG_NEW_PFN + 1));
-
-    /*
-     * Displace the global entry before reading through ASID 1. A surviving
-     * older shadow then precedes it in QEMU's lookup order and reappears as
-     * the stale translation this test catches.
-     */
-    emit_li(img, R_T3, RG_FINAL_VBASE | RG_NEW_ASID);
-    emit_li(img, R_T4, RG_ENTRYLO_ASIDED(RG_FINAL_PFN));
-    emit_tlb_random_write(img, R_T3, R_T4,
-                          RG_ENTRYLO_ASIDED(RG_FINAL_PFN + 1));
 
     emit_li(img, R_T3, RG_VBASE | RG_OLD_ASID);
     emit_mtc0(img, R_T3, CP0_ENTRYHI, 0);

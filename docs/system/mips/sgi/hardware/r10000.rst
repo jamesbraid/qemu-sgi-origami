@@ -343,8 +343,8 @@ Count-sample window
 -------------------
 
 The ``count-sample-window`` CPU property, off by default, selects a wider
-rule. The ``octane`` and ``octane2`` machines set it; the SN machines do
-not.
+rule. The ``octane``, ``octane2``, ``o2`` and ``o2plus`` machines set it; the
+SN machines do not.
 
 The IRIX 6.5.30 IP30 kernel arms its scheduler clock in two ways, both
 with interrupts masked, a software expectation read from the shipped
@@ -484,6 +484,18 @@ coherent with I/O :src:`octane-technical-report p. 2-16-2-17`; the
 exact rules it uses are *unknown*. The model does not emulate HEART's
 coherence behavior.
 
+TLB random writes
+-----------------
+
+``TLBWR`` drops the replaced entry's translations at once: a TLB write clears
+the matching instruction TLB entry (R10000 silicon errata, erratum 4). The
+erratum names the R10000; applying it to the R12000 to R16000 is *inferred*.
+A retained copy would also answer data loads, which translate through the
+joint TLB.
+
+Model limit: the R4000, R5000 and RM7000 models still keep a replaced entry as
+a shadow, which lookups match until another TLB instruction drops it.
+
 TLB remapping
 -------------
 
@@ -563,6 +575,18 @@ NaN operand signals Invalid, an *approximation* that follows NEC's
 R12000 changes FS handling of input denormals and quiet NaNs
 :src:`nec-vr10000-series-um-4 PDF p. 349-351, 353`, *established*; the
 model does not separate it.
+
+With Status FR clear and 64-bit operations enabled, the long operand of a
+``CVT``, ``ROUND``, ``TRUNC``, ``CEIL`` or ``FLOOR`` instruction is an
+even/odd register pair, as a double is
+:src:`007-2597-001 p. A-24-A-25`, *established* for the instruction set.
+That the processor runs it instead of trapping is *inferred*: the
+processor manual names a trap only for disabled 64-bit operations
+:src:`r10000-users-manual-2.0 section 17.6`, and IRIX's OpenGL library
+executes ``TRUNC.L.S`` in an o32 process. An odd register number for the
+long raises Reserved Instruction, an *approximation* of an undefined
+result. The R4000, R5000, RM5271 and RM7000A models do the same,
+*inferred* from the same instruction set.
 
 .. _sgi-r10000-lwr:
 
