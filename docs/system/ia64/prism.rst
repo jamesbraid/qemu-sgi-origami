@@ -192,11 +192,24 @@ nothing (*software expectation*: the stock PROM, firmware registry entry
 request routine is at ``0xffac0420`` as :ref:`sgi-sn2-l1` cites it; chips
 ``devices/tio/prom-access-shub1.md`` at ``66230170``). A real Prism's TIOs are
 ``001b02#1`` and ``001b02#2`` in Linux's topology file, whose brick letter comes
-from the L1's answer by way of the PROM, so the letter is ``b`` (*inferred*),
-the machine's default. The other two stay as settings because the PROM accepts
-them. The L1 and L2 guide's brick-type table has no XG2N (007-3938-004 printed
-p. 47, *established*), and the performance guide's ``gfxtopology`` sample
+from the L1's answer by way of the PROM, so the letter is ``b``, the machine's
+default (*inferred*: the ``001b02`` read is the contributor's own, from a Prism
+whose topology file is not published). The published sample in the performance
+guide (007-4751-001 printed p. 18) prints its pipes as ``(PCI:23:0:0)``,
+``(PCI:27:0:0)``, ``(PCI:39:0:0)`` and ``(PCI:43:0:0)``. Reading the first
+number as the PROM's segment is an inference, not something the guide says
+(*inferred*). On that reading a segment is 16 times the module number plus 5 or
+6 for ``l`` and 7 or 11 for ``^`` and ``b``, so the sample rules out ``l`` (it
+would give 21, 22, 37 and 38) and does not tell ``^`` from ``b`` (chips
+``platforms/sn2/prism-pipe-enumeration.md`` section 1, at ``a6ca3ddd9161``,
+*software expectation* for the PROM's numbering). The other two letters stay as
+settings because the PROM accepts them. The L1 and L2 guide's brick-type table has no XG2N
+(007-3938-004 printed p. 47, *established*), and the ``gfxtopology`` sample
 (007-4751-001 printed p. 19) names the pipe by its module, ``001c02/1``.
+
+``l`` is not the XG2N graphics module's letter (*inferred*), although the PROM
+accepts it: that module's L1 answers ``b``. A one-node Deskside most likely
+reports ``l`` (*inferred*); the model does not build one.
 
 ``l1-type-code`` has the shape of the other slotted settings
 (``chassis-eeprom``, ``board-eeprom``: :ref:`sgi-properties`): a list property,

@@ -290,7 +290,7 @@ def _ia64_parts(topology: dict) -> dict:
             [_line("l1-node1", "system-controller", 1, 1)] if prism else []),
         "properties": (
             # Entry 1 of the machine's l1-type-code list is the XG2N's.
-            [_use("xg2n-type-code", "98", "established",
+            [_use("xg2n-type-code", "98", "inferred",
                   values=["94", "98", "108"],
                   slots={"scope": "board", "keys": ["1"],
                          "labels": ["XG2N module L1"]})] if prism else

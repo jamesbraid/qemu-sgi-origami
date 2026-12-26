@@ -177,7 +177,7 @@ logged under ``LOG_UNIMP``; nothing stops the VM.
        ``firmware/snprom-10.54/shub1snprom.bin``, PROM 10.54 at
        ``0xffac0420``; chips ``devices/pic/README.md`` at ``ca8d2099``,
        unreviewed: *software expectation*). The letter a real XG2N reports
-       is *unknown*.
+       is ``b`` (*inferred*, :doc:`/system/ia64/prism`).
 
        With ``board-type`` set, a request to controller type 0 answers that
        number in place of the letter. The SHub 2 PROM (SAL 1.54) goes on only
