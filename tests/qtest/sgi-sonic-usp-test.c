@@ -2762,6 +2762,54 @@ static void test_scsi_data_port(void)
     board_quit(&b);
 }
 
+/*
+ * With miscellaneous control bit 1 set, a column read of the dynamic RAM by
+ * DSP 0 moves the controller's next word into that cell; with it clear the
+ * read leaves the cell alone.
+ */
+static void test_scsi_dram(void)
+{
+    Board b = board_start(" " S_DISK, true);
+    unsigned int left;
+
+    board_enable(&b);
+    reset_dsps(&b);
+    dsp_load_monitor(&b, 0);
+    settle(&b);
+    dram_row(&b, 0, 5);
+    scsi_inquiry(&b);
+    left = sr(&b, S_TCL);
+    g_assert_cmphex(dram_get(&b, 0, 4), ==, 0);
+    g_assert_cmphex(sr(&b, S_TCL), ==, left);
+    wr(&b, CSR_MISC, 0x02);
+    for (unsigned int col = 0; col < INQUIRY_LEN / 2; col++) {
+        dram_get(&b, 0, col);
+    }
+    wr(&b, CSR_MISC, 0);
+    g_assert_cmpuint(sr(&b, S_TCL), ==, 0);
+    g_assert_cmphex(dram_get(&b, 0, 4), ==, 0x514500);     /* "QE" */
+    g_assert_cmphex(dram_get(&b, 0, 5), ==, 0x4d5500);     /* "MU" */
+    g_assert_cmphex(dram_get(&b, 0, 7), ==, 0x202000);
+    board_quit(&b);
+}
+
+/* DSP 0 alone has static RAM at 0xc000 to 0xcfff, the same cells in X and Y. */
+static void test_dsp_static_ram(void)
+{
+    Board b = board_start("", true);
+
+    board_enable(&b);
+    all_monitors(&b);
+    mon_write(&b, 0, true, 0xc010, 0x123456);
+    g_assert_cmphex(mon_read(&b, 0, false, 0xc010), ==, 0x123456);
+    mon_write(&b, 0, true, 0xcfff, 0x654321);
+    g_assert_cmphex(mon_read(&b, 0, true, 0xcfff), ==, 0x654321);
+    mon_write(&b, 1, true, 0xc010, 0x111111);
+    g_assert_cmphex(mon_read(&b, 1, true, 0xc010), ==, 0);
+    g_assert_cmphex(mon_read(&b, 0, true, 0xc010), ==, 0x123456);
+    board_quit(&b);
+}
+
 /* The controller's DMA request is a level interrupt on IRQA of DSP 0. */
 static void image_irqa(Image *i, unsigned ipr)
 {
@@ -2872,6 +2920,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-sonic-usp/scsi/bus", test_scsi_bus);
     qtest_add_func("/sgi-sonic-usp/scsi/data-port", test_scsi_data_port);
     qtest_add_func("/sgi-sonic-usp/scsi/irqa", test_scsi_irqa);
+    qtest_add_func("/sgi-sonic-usp/scsi/dram", test_scsi_dram);
+    qtest_add_func("/sgi-sonic-usp/dsp/static-ram", test_dsp_static_ram);
     qtest_add_func("/sgi-sonic-usp/reset", test_reset);
     qtest_add_func("/sgi-sonic-usp/migration", test_migration);
     return g_test_run();

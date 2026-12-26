@@ -26,6 +26,8 @@
 #define USP_DRAM_ROW_BASE   0xd000      /* write latches the row */
 #define USP_DRAM_COL_BASE   0xe000      /* cell at the latched row */
 #define USP_SCSI_DATA       0xc000      /* X only, DSP 0 */
+#define USP_SSRAM_BASE      0xc000      /* static RAM, X and Y, DSP 0 */
+#define USP_SSRAM_WORDS     0x1000
 
 struct SonicUspDsp;
 
@@ -36,7 +38,9 @@ typedef struct SonicUspShared {
     uint32_t *dram;             /* dram_dim * dram_dim words */
     uint32_t dram_dim;          /* rows, and columns */
     /* The SCSI controller's pseudo-DMA port, which DSP 0 reaches. */
+    uint32_t ssram[USP_SSRAM_WORDS];
     uint32_t (*scsi_read)(void *opaque);
+    void (*scsi_dram)(void *opaque, uint32_t *cell);
     void (*scsi_write)(void *opaque, uint32_t val);
     void *scsi_opaque;
     bool drq;                   /* the controller's DMA request line */

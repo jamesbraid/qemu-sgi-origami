@@ -931,6 +931,9 @@ static uint32_t *ext_word(SonicUspDsp *d, DSP56300Space sp, uint32_t addr)
         break;
     case DSP56300_SPACE_X:
     case DSP56300_SPACE_Y:
+        if (d->index == 0 && addr - USP_SSRAM_BASE < USP_SSRAM_WORDS) {
+            return &d->shared->ssram[addr - USP_SSRAM_BASE];
+        }
         if (addr >= USP_SRAM_BASE && addr < USP_SRAM_BASE + USP_SRAM_WORDS) {
             return &d->sram[addr - USP_SRAM_BASE];
         }
@@ -963,6 +966,10 @@ static uint32_t dsp_read(void *opaque, DSP56300Space sp, uint32_t addr)
         return d->shared->scsi_read(d->shared->scsi_opaque) << 8;
     }
     word = board_word(d, sp, addr, false);
+    if (word && d->index == 0 && sp != DSP56300_SPACE_P &&
+        addr - USP_DRAM_COL_BASE < 0x1000 && d->shared->scsi_dram) {
+        d->shared->scsi_dram(d->shared->scsi_opaque, word);
+    }
     if (!word) {
         word = ext_word(d, sp, addr);
     }

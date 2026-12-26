@@ -2788,10 +2788,28 @@ not modelled, so the board cannot yet move bulk data to a disk. Every choice the
        enabled. That the request is IRQA is *inferred* from the program
        waiting on that level. An edge-triggered IRQA is treated as level.
        The controller's bus is named ``scsi.0`` in QEMU (``bus=scsi.0`` on a
-       disk), and a board after the first gets the next number. Limitation:
-       the model has no path to the dynamic RAM and no static RAM at
-       ``0xc000``, so a transfer whose data goes to or from the board's
-       memory does not complete.
+       disk), and a board after the first gets the next number.
+     - *approximation*
+     - The rows above.
+   * - The program's slices make a column access of the dynamic RAM for each
+       word in both directions and discard what it reads; the controller
+       never moves data alone. That miscellaneous control bit 1 makes those
+       reads a transfer between the controller and the addressed cell is
+       *inferred*. The model does that for a read by DSP 0 at ``X:0xe000``
+       or ``Y:0xe000`` plus the column, while bit 1 is set and the
+       controller's request is asserted: with data-in phase the cell takes
+       the controller's next two bytes in bits 23:8, with data-out phase the
+       controller takes the cell's bits 23:8. The read returns the cell as
+       it stands afterwards. Limitation: no other column access moves data,
+       the direction comes from the controller's phase, and the timing is
+       not modelled.
+     - *approximation*
+     - DSP 0's final program, the resource at
+       :src:`sonic-usp-library-smoke-4.0.3 0x45f60`
+   * - DSP 0 has a 4096-word static RAM at ``0xc000`` to ``0xcfff``, one set
+       of cells in X and in Y, except ``X:0xc000``, which is the data port.
+       The other DSPs have none (the older generation's program writes
+       ``Y:0xc000`` on all four, which is not modelled).
      - *approximation*
      - The rows above.
 
