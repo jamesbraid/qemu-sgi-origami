@@ -521,7 +521,7 @@ Components and connections
      - :doc:`hardware/aic7880`
    * - VICE
      - Video and image compression engine
-     - not fitted
+     - ``vice=on`` only
      - :doc:`hardware/vice`
 
 The processor reaches CRIME over its system interface, and CRIME owns
@@ -534,9 +534,10 @@ sixteen CRIME inputs. The CRIME page gives the bit
 assignment (:src:`sgi-crime-1.5-spec PDF p. 106-108`). MACE's Ethernet,
 peripheral and PCI DMA reach memory through CRIME's decoded banks.
 
-The machine always builds every part in the table except VICE. QEMU has
-a VICE model, but the machine does not fit it. The first 1 MiB of the
-VICE aperture accepts and discards every write and fails every read,
+The machine always builds every part in the table except VICE, which it
+fits only with ``vice=on`` (:doc:`hardware/vice`). Without it the first
+1 MiB of the VICE aperture accepts and discards every write and fails
+every read,
 standing in for an absent chip behind CRIME's accept-every-write rule
 (:src:`sgi-crime-1.5-spec`, Table 5-1), an *approximation*: the draft
 covers CRIME 1.5 only, and what an R10000 or R5000 board does with a
@@ -608,9 +609,9 @@ model maps. Where the two differ, the modelled size is an
      - GBE registers
    * - ``0x17000000``
      - 16 MiB
-     - 1 MiB, writes discarded, reads fail
-     - VICE registers and RAM; :doc:`hardware/vice` models 1 MiB windows
-       but the machine does not fit it
+     - 1 MiB
+     - VICE registers and RAM with ``vice=on``; otherwise writes are
+       discarded and reads fail
    * - ``0x18000000``
      - 32 MiB
      - 32 MiB
@@ -1126,8 +1127,8 @@ Model limits
   (``scripts/ci/sgi-boot-matrix.py``) is set up to boot the R10000 O2 at
   1 GiB; its results were not checked for this page. The IRIX boots in
   :ref:`sgi-ip32-model-boots` were run by hand.
-- VICE and USB are not fitted, nor, unless asked for, the camera and the
-  analog video module (:ref:`sgi-mace-av`). The PCI option slot takes one
+- VICE, USB, the camera and the analog video module are
+  not fitted unless asked for (:ref:`sgi-mace-av`). The PCI option slot takes one
   card (:ref:`sgi-ip32-pci-slot`).
 - Memory is a count of equal banks, all 128 MiB or all 32 MiB; mixed
   sizes are not modelled. ECC, cache incoherence and the board's DIMM

@@ -2864,6 +2864,287 @@ static void test_iris_renderer(void)
     }
 }
 
+/* vice=on: the ID, IRIX's presence probe, and DMA through CRIME's window. */
+static void test_vice(void)
+{
+    const uint64_t vice = 0x17000000ULL;
+    const uint64_t pattern = 0x0123456789abcdefULL;
+    QTestState *qts = qtest_initf(MEMTX_TEST_DEVICE
+        "-M o2,register-test-profile=on,functional-memory-transfer=on,vice=on "
+        "-cpu R10000 -m 64M -nodefaults -accel qtest");
+
+    g_assert_cmphex(qtest_readl(qts, vice + 0xc), ==, 0xe3);
+    qtest_writel(qts, vice + 0xe014, 4);
+    qtest_writel(qts, vice + 0x1bc, 0);
+    g_assert_cmphex(qtest_readq(qts, CRIME + 0x10) & BIT_ULL(31), !=, 0);
+    qtest_writel(qts, vice + 0xe00c, qtest_readl(qts, vice + 0x164));
+    g_assert_cmphex(qtest_readq(qts, CRIME + 0x10) & BIT_ULL(31), ==, 0);
+
+    /* A transfer from the RAM window, which a reboot must leave working. */
+    qtest_system_reset(qts);
+    qtest_writeq(qts, 0x12300, pattern);
+    qtest_writeq(qts, vice + 0xf000, 0x40010003);
+    qtest_writeq(qts, vice + 0x1000, 0xa000);
+    qtest_writeq(qts, vice + 0x1008, 0x80);
+    qtest_writeq(qts, vice + 0x1010, 0x2300);
+    qtest_writeq(qts, vice + 0x1018, 8);
+    qtest_writeq(qts, vice + 0x1028, 1);
+    qtest_writeq(qts, vice + 0x1030, 0x8000);
+    qtest_writeq(qts, vice + 0x180, 0x13);
+    qtest_clock_step(qts, 1000);
+    g_assert_cmphex(qtest_readq(qts, vice + 0x188) & 7, ==, 1);
+    g_assert_cmphex(qtest_readq(qts, vice + 0x8000), ==, pattern);
+
+    /* IRIX's translation entries hold low-memory page numbers. */
+    qtest_writeq(qts, 0x22300, ~pattern);
+    qtest_writeq(qts, vice + 0xf000, 0x00020003);
+    qtest_writeq(qts, vice + 0x180, 0x13);
+    qtest_clock_step(qts, 1000);
+    g_assert_cmphex(qtest_readq(qts, vice + 0x188) & 7, ==, 1);
+    g_assert_cmphex(qtest_readq(qts, vice + 0x8000), ==, ~pattern);
+    qtest_quit(qts);
+}
+
+#define VI(op, rs, rt, imm) \
+    ((uint32_t)(op) << 26 | (rs) << 21 | (rt) << 16 | (uint16_t)(imm))
+#define VC(op, form, rt, rd) \
+    ((uint32_t)(op) << 26 | (form) << 21 | (rt) << 16 | (rd) << 11)
+
+/* Start a channel, then poll its status until it halts. */
+static unsigned vice_dma_words(uint32_t *w, unsigned n, unsigned control)
+{
+    unsigned loop;
+
+    w[n++] = VI(13, 0, 2, 0x13);
+    w[n++] = VC(0x11, 6, 2, control);
+    loop = n;
+    w[n++] = VC(0x11, 2, 3, control + 1);
+    w[n++] = 0;
+    w[n++] = 0;
+    w[n++] = VI(12, 3, 3, 7);
+    w[n++] = VI(13, 0, 5, 1);
+    w[n] = VI(5, 3, 5, loop - n - 1);
+    n++;
+    w[n++] = 0;
+    return n;
+}
+
+/*
+ * A job laid out as IRIX's converters lay one out: input, output and settings
+ * at translation entries 0, 64 and 126, their addresses in data RAM 0x8000.
+ */
+static void test_vice_job(void)
+{
+    const uint64_t vice = 0x17000000ULL;
+    QTestState *qts = qtest_initf(MEMTX_TEST_DEVICE
+        "-M o2,register-test-profile=on,functional-memory-transfer=on,vice=on "
+        "-cpu R10000 -m 64M -nodefaults -accel qtest");
+    uint32_t w[128];
+    unsigned n = 0;
+
+    w[n++] = VI(13, 0, 1, 0x8000);
+    w[n++] = VI(35, 1, 10, 0);               /* input address */
+    w[n++] = VI(35, 1, 11, 4);               /* output address */
+    w[n++] = VI(35, 1, 12, 8);               /* settings address */
+    /* Channel 1 reads 8 bytes of input, then 8 of settings. */
+    for (unsigned d = 0; d < 2; d++) {
+        const uint16_t fields[] = {
+            d ? 0xa000 : 0x2000, 0, 0, 8, 0, 1, 0x8800 + d * 8, 0
+        };
+
+        for (unsigned f = 0; f < 8; f++) {
+            if (f == 1) {
+                w[n++] = (d ? 12 : 10) << 16 | 2 << 11 | 16 << 6 | 2;
+            } else if (f == 2) {
+                w[n++] = VI(13, d ? 12 : 10, 2, 0);
+            } else {
+                w[n++] = VI(13, 0, 2, fields[f]);
+            }
+            w[n++] = VC(0x13, 4, 2, d * 8 + f);
+        }
+    }
+    n = vice_dma_words(w, n, 16);
+    w[n++] = VI(35, 1, 4, 0x800);
+    w[n++] = 0;
+    w[n++] = 0;
+    w[n++] = VI(9, 4, 4, 1);
+    w[n++] = VI(43, 1, 4, 0x800);
+    /* Channel 2 writes both back to the output. */
+    for (unsigned f = 0; f < 8; f++) {
+        const uint16_t fields[] = { 0x8000, 0, 0, 16, 0, 1, 0x8800, 0 };
+
+        if (f == 1) {
+            w[n++] = 11 << 16 | 2 << 11 | 16 << 6 | 2;
+        } else if (f == 2) {
+            w[n++] = VI(13, 11, 2, 0);
+        } else {
+            w[n++] = VI(13, 0, 2, fields[f]);
+        }
+        w[n++] = VC(0x13, 6, 2, f);
+    }
+    n = vice_dma_words(w, n, 24);
+    w[n++] = VI(43, 1, 4, 0);                /* the 16-byte result */
+    w[n++] = VI(43, 1, 11, 4);
+    w[n++] = 13;                             /* BREAK */
+    w[n++] = 0;
+    w[n++] = 0;
+    g_assert_cmpuint(n, <=, G_N_ELEMENTS(w));
+
+    qtest_writeq(qts, 0x20000, 0x1122334455667788ULL);
+    qtest_writeq(qts, 0x40000, 0x99aabbccddeeff00ULL);
+    qtest_writeq(qts, vice + 0xf000, 0x40020003);
+    qtest_writeq(qts, vice + 0xf200, 0x40030003);
+    qtest_writeq(qts, vice + 0xf3f0, 0x40040003);
+    qtest_writeq(qts, vice + 0x8000, 0x0080000000c00000ULL);
+    qtest_writeq(qts, vice + 0x8008, 0x00fe000000000000ULL);
+    qtest_writel(qts, vice + 0x44, 0);
+    for (unsigned i = 0; i < n; i++) {
+        qtest_writel(qts, vice + 0x2000 + i * 4, w[i]);
+    }
+    qtest_clock_step(qts, 1000);
+    qtest_writel(qts, vice + 0x44, 2);
+    qtest_writel(qts, vice + 0x104, 7);
+    qtest_writel(qts, vice + 0x54, 0x2000);
+    qtest_writel(qts, vice + 0xe014, 0x7c);
+    qtest_writel(qts, vice + 0x44, 3);
+    qtest_clock_step(qts, 100000);
+
+    g_assert_cmphex(qtest_readq(qts, CRIME + 0x10) & BIT_ULL(31), !=, 0);
+    g_assert_cmphex(qtest_readl(qts, vice + 0x4c), ==, 4);
+    g_assert_cmphex(qtest_readq(qts, 0x30000), ==, 0x1122334555667788ULL);
+    g_assert_cmphex(qtest_readq(qts, 0x30008), ==, 0x99aabbccddeeff00ULL);
+    g_assert_cmphex(qtest_readq(qts, vice + 0x8000), ==,
+                    0x1122334500c00000ULL);
+    qtest_quit(qts);
+}
+
+/* Poll in real time; the engine may run slower than the chip. */
+static void vice_wait(QTestState *qts, uint64_t address, uint64_t want)
+{
+    for (unsigned i = 0; i < 5000 && qtest_readq(qts, address) != want; i++) {
+        g_usleep(1000);
+    }
+    g_assert_cmphex(qtest_readq(qts, address), ==, want);
+}
+
+/*
+ * A looping MSP program and a ring of skip descriptors, in real virtual time,
+ * leave the monitor and the bus working.
+ */
+static void test_vice_busy(void)
+{
+    const uint64_t vice = 0x17000000ULL;
+    const uint64_t pattern = 0x1927354351 * 0x100000001ULL;
+    const uint32_t idle[] = { cpu_to_be32(0x1000ffff), 0 };
+    g_autofree char *bios = NULL;
+    int fd = g_file_open_tmp("vice-idle-XXXXXX", &bios, NULL);
+    QTestState *qts;
+
+    g_assert_cmpint(fd, >=, 0);
+    g_assert_cmpint(write(fd, idle, sizeof(idle)), ==, sizeof(idle));
+    g_assert_cmpint(ftruncate(fd, 0x80000), ==, 0);
+    close(fd);
+    qts = qtest_initf("-M o2,vice=on -m 64M "
+                      "-nodefaults -accel tcg,thread=single -bios %s", bios);
+
+    qtest_writel(qts, vice + 0x2000, 0x08000800);    /* j 0x2000 */
+    qtest_writel(qts, vice + 0x2004, 0);
+    g_usleep(1000);
+    qtest_writel(qts, vice + 0x44, 2);
+    qtest_writel(qts, vice + 0x54, 0x2000);
+    qtest_writel(qts, vice + 0x44, 3);
+    for (unsigned d = 0; d < 4; d++) {
+        qtest_writeq(qts, vice + 0x1000 + d * 0x40, 0x4000);
+    }
+    qtest_writeq(qts, vice + 0x180, 0x13);
+
+    /* The other channel still copies while both loop. */
+    qtest_writeq(qts, vice + 0xe000, 2);          /* let DMA bypass the TLB */
+    qtest_writeq(qts, 0x12000, pattern);
+    qtest_writeq(qts, vice + 0x1100, 0xa000);
+    qtest_writeq(qts, vice + 0x1110, 0x2000);
+    qtest_writeq(qts, vice + 0x1108, 0x4001);
+    qtest_writeq(qts, vice + 0x1118, 8);
+    qtest_writeq(qts, vice + 0x1128, 1);
+    qtest_writeq(qts, vice + 0x1130, 0x8000);
+    qtest_writeq(qts, vice + 0x1c0, 0x113);
+    vice_wait(qts, vice + 0x1c8, 0x219);
+    g_assert_cmphex(qtest_readq(qts, vice + 0x8000), ==, pattern);
+    qobject_unref(qtest_qmp_assert_success_ref(qts,
+                                    "{ 'execute': 'query-status' }"));
+    g_assert_cmphex(qtest_readq(qts, vice + 0x40), ==, 3);
+    g_assert_cmphex(qtest_readq(qts, vice + 0x188) & 7, ==, 4);
+
+    qtest_writel(qts, vice + 0x44, 2);
+    vice_wait(qts, vice + 0x40, 2);
+    qtest_quit(qts);
+    unlink(bios);
+}
+
+/*
+ * The CPU calls a function in RAM, has DMA replace it and calls it again:
+ * the second call must not run the code translated for the first.
+ */
+static void test_vice_code(void)
+{
+    const uint64_t vice = 0x17000000ULL;
+    const uint32_t jr_ra = mips_rtype(31, 0, 0, 0, 8);
+    enum { V0 = 2, T0 = 8, T1, T2, T3, S1 = 17, T9 = 25, RA = 31 };
+    const uint32_t code[] = {
+        mips_lui(T9, 0xa002),               /* the function, at 0x20000 */
+        mips_lui(T0, 0xb700),               /* VICE */
+        mips_lui(S1, 0xa004),               /* results, at 0x40000 */
+        mips_rtype(T9, 0, RA, 0, 9),        /* jalr */
+        mips_nop(),
+        mips_sw(V0, S1, 0),
+        mips_ori(T1, 0, 0x113),             /* GO, past the translation */
+        mips_sw(T1, T0, 0x184),
+        mips_lw(T2, T0, 0x18c),             /* wait for done and halted */
+        mips_ori(T3, 0, 0x211),
+        mips_branch(MIPS_OPC_BNE, T2, T3, -3),
+        mips_nop(),
+        mips_rtype(T9, 0, RA, 0, 9),
+        mips_nop(),
+        mips_sw(V0, S1, 4),
+        mips_sw(T3, S1, 8),
+        mips_branch(MIPS_OPC_BEQ, 0, 0, -1),
+        mips_nop(),
+    };
+    uint32_t image[G_N_ELEMENTS(code)];
+    g_autofree char *bios = NULL;
+    int fd = g_file_open_tmp("vice-code-XXXXXX", &bios, NULL);
+    QTestState *qts;
+
+    g_assert_cmpint(fd, >=, 0);
+    for (unsigned i = 0; i < G_N_ELEMENTS(code); i++) {
+        image[i] = cpu_to_be32(code[i]);
+    }
+    g_assert_cmpint(write(fd, image, sizeof(image)), ==, sizeof(image));
+    g_assert_cmpint(ftruncate(fd, 0x80000), ==, 0);
+    close(fd);
+    qts = qtest_initf("-M o2,vice=on -m 64M -S "
+                      "-nodefaults -accel tcg,thread=single -bios %s", bios);
+
+    /* jr $ra with the return value in its delay slot: 1 now, 2 from DMA. */
+    qtest_writel(qts, 0x20000, jr_ra);
+    qtest_writel(qts, 0x20004, mips_ori(V0, 0, 1));
+    qtest_writeq(qts, vice + 0x8000,
+                 (uint64_t)jr_ra << 32 | mips_ori(V0, 0, 2));
+    qtest_writeq(qts, vice + 0xe000, 2);          /* let DMA bypass the TLB */
+    qtest_writeq(qts, vice + 0x1000, 0x8000);     /* to system, then halt */
+    qtest_writeq(qts, vice + 0x1008, 2);
+    qtest_writeq(qts, vice + 0x1010, 0);
+    qtest_writeq(qts, vice + 0x1018, 8);
+    qtest_writeq(qts, vice + 0x1028, 1);
+    qtest_writeq(qts, vice + 0x1030, 0x8000);
+    qtest_qmp_assert_success(qts, "{ 'execute': 'cont' }");
+
+    vice_wait(qts, 0x40008, 0x211ULL << 32);
+    g_assert_cmphex(qtest_readq(qts, 0x40000), ==, 0x0000000100000002ULL);
+    qtest_quit(qts);
+    unlink(bios);
+}
+
 static void test_banked_configuration(void)
 {
     const char *banked = "o2,register-test-profile=on,"
@@ -10860,6 +11141,10 @@ int main(int argc, char **argv)
         add_case("o2/iris-renderer", test_iris_renderer);
     }
     add_case("o2/interrupt-chain", test_interrupt_chain);
+    add_case("o2/vice", test_vice);
+    add_case("o2/vice-job", test_vice_job);
+    add_case("o2/vice-busy", test_vice_busy);
+    add_case("o2/vice-code", test_vice_code);
     add_case("o2/banked-interrupt-chain",
                    test_banked_interrupt_chain);
     add_case("o2/rom-aliases", test_rom_aliases);

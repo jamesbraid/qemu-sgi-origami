@@ -172,6 +172,9 @@ PROPERTY_DEFINITIONS: list[dict] = [
                 "Not hardware: draw with the CRIME renderer that iris "
                 "shares, in place of the model's own. Needs a "
                 "little-endian host."),
+    _definition("vice", "boolean", "machine", "vice", "plain",
+                "Fit the VICE imaging engine, which every O2 has. Its "
+                "processors run, and IRIX's JPEG conversion uses it."),
     _definition("poll-sleep", "boolean", "machine", "poll-sleep", "plain",
                 "Not hardware: let a processor that keeps reading one "
                 "unchanged register in PROM code sleep its host thread, so "
@@ -270,6 +273,11 @@ DEFAULT_BASIS = {
         "The machine property's own default, off: the model's own renderer "
         "stays the default until a guest shows the iris one matches it "
         "(hardware/crime.rst)."),
+    "vice": (
+        "The machine property's own default, off, until the engine "
+        "finishes a job within IRIX's one-second limit without "
+        "instruction counting and its decoded pictures are checked "
+        "(hardware/vice.rst)."),
     "poll-sleep": (
         "The machine's own default: on from 128 processors, off below. "
         "An approximation, since a waiting processor sees a "

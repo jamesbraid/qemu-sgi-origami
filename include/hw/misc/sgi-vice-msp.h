@@ -13,22 +13,14 @@ typedef enum SGIViceMspIssue {
     VICE_MSP_UNCLASSIFIED,
 } SGIViceMspIssue;
 
-/* A delay group and a leading branch always consume a single word. */
-static inline unsigned sgi_vice_msp_group(SGIViceMspIssue first,
-                                         SGIViceMspIssue second, bool delay)
-{
-    if (delay || first == VICE_MSP_BRANCH ||
-        first == VICE_MSP_UNCLASSIFIED || second == VICE_MSP_UNCLASSIFIED) {
-        return 1;
-    }
-    return (first == VICE_MSP_VECTOR_COMPUTE) !=
-           (second == VICE_MSP_VECTOR_COMPUTE) ? 2 : 1;
-}
-
 static inline bool sgi_vice_msp_interlock_match(uint32_t word, unsigned dest)
 {
     unsigned op = word >> 26;
 
+    /* A vector arithmetic word reads no scalar register. */
+    if (op == 0x12 && (word & (1u << 25))) {
+        return false;
+    }
     return ((word >> 21) & 31) == dest ||
            (!(op >= 8 && op <= 15) && op != 0x32 && op != 0x3a &&
             ((word >> 16) & 31) == dest);
@@ -67,6 +59,7 @@ typedef struct SGIViceMspStage {
     bool ex_done;
     bool ls_done;
     bool wb_done;
+    bool after_load;
 } SGIViceMspStage;
 
 typedef struct SGIViceMsp {
@@ -74,6 +67,13 @@ typedef struct SGIViceMsp {
     void *opaque;
     Clock *clock;
     uint32_t gpr[32];
+    uint8_t vreg[32][16]; /* byte 0 is the most significant of element 0 */
+    int64_t acc[8];        /* 48 bits a lane */
+    int32_t bacc[16];      /* 18 bits, one for each byte of a lane */
+    uint16_t vcc;
+    uint16_t vco;
+    uint8_t vce;
+    uint16_t approximated; /* choices already logged for this start */
     uint32_t words[2];
     uint16_t pcs[2];
     bool fetch_fault[2];
@@ -92,29 +92,32 @@ typedef struct SGIViceMsp {
     bool draining;
     bool fault_drain;
     bool model_blocked;
+    bool speculative;      /* older instructions are in flight */
     bool pending;
     int64_t next_ns;
     uint32_t next_fraction;
     uint64_t cycles;
+    /* What sgi_vice_msp_job reports; not migrated. */
+    bool job_open;
+    uint64_t job_cycles;
+    int64_t job_host_ns;
+    int64_t job_guest_ns;
+    int64_t job_pass_ns;
+    int64_t pass_start_ns; /* 0 outside a timer pass */
+    uint32_t late_passes;
     SGIViceMspStage ex;
     SGIViceMspStage ls;
     SGIViceMspStage wb;
-    uint8_t last_dest;
-    uint8_t previous_dest;
-    uint8_t interlock;
-    bool waiting_target;
-    uint8_t target_reg;
-    uint16_t waiting_pc;
-    bool branch_valid;
-    bool branch_resolved;
     bool branch_taken;
-    uint16_t branch_pc;
     uint16_t branch_target;
     uint16_t branch_sequential;
     bool delay_pending;
     uint16_t delay_pc;
+    uint8_t issue_group;
+    uint8_t shadow_reg;
+    uint8_t shadow[16];
     uint8_t penalty;
-    int8_t reserved_bank;
+    uint8_t reserved_banks;
     int64_t reservation_start_ns;
     uint32_t reservation_start_fraction;
     int64_t reservation_end_ns;
@@ -130,6 +133,8 @@ bool sgi_vice_msp_host_write(SGIViceMsp *m, unsigned slot, uint32_t value,
                              uint32_t mask);
 bool sgi_vice_msp_reserved(SGIViceMsp *m, unsigned bank,
                            int64_t ns, uint32_t fraction);
+/* Put the engine's deadlines later without changing their order. */
+void sgi_vice_msp_slip(SGIViceMsp *m, int64_t delta);
 bool sgi_vice_msp_rebase(SGIViceMsp *m, int64_t delta);
 extern const VMStateDescription vmstate_sgi_vice_msp;
 
