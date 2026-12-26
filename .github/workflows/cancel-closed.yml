@@ -1,0 +1,31 @@
+# Cancel a pull request's unfinished runs when it is closed or merged. A new
+# push already cancels the older runs, but closing starts nothing that would.
+name: cancel-closed
+
+# The target variant takes this file from the base branch, so it also covers
+# branches cut before it was added. It checks out nothing from the pull request.
+on:
+  pull_request_target:
+    types: [closed]
+
+jobs:
+  cancel:
+    if: ${{ github.server_url != 'https://github.com' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: cancel the runs of the closed pull request
+        env:
+          RUNS: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}/actions/runs
+          JOB_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        # A run with one failed job counts as failed while its others still run.
+        run: |
+          set -eu
+          query="ref=refs/pull/$PR/head&status=waiting&status=blocked&status=running&status=failure"
+          ids=$(curl -sSf --retry 3 -H "Authorization: token $JOB_TOKEN" "$RUNS?$query" |
+            python3 -c 'import json, sys; print(*(r["id"] for r in json.load(sys.stdin)["workflow_runs"] or [] if r["id"] != int(sys.argv[1])))' "$GITHUB_RUN_ID")
+          for id in $ids; do
+            echo "cancelling run $id"
+            curl -sSf --retry 3 -X POST -H "Authorization: token $JOB_TOKEN" "$RUNS/$id/cancel"
+          done
