@@ -509,8 +509,8 @@ uint32_t dsp_agu_add(const DSP56300State *s, unsigned int rn, int32_t off)
         block = pow2ceil(mod);
         uint32_t mag = off < 0 ? -(uint32_t)off : off;
 
-        if (mag > mod && (mag & (block - 1)) == 0) {
-            /* a multiple of the block size: same place, other block */
+        /* An offset above M that is a multiple of the block size hops. */
+        if (mag > lo && (mag & (block - 1)) == 0) {
             return (r + off) & M24;
         }
     } else if ((lo & 0xc000) == 0x8000) {
