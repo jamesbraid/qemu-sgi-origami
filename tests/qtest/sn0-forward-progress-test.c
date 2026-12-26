@@ -203,11 +203,13 @@ static const Recipe recipes[] = {
     { "onyx2-rack", "-M onyx2-rack", 0 },
     { "origin300", "-M origin300", 0x1686a8, prepare_origin300 },
     { "origin3200", "-M origin3200", 0x1686a8, prepare_origin3000 },
-    { "origin3400", "-M origin3400", 0x1686a8, prepare_origin3000 },
-    { "origin3800", "-M origin3800 -smp 16", 0x1686a8, prepare_origin3000 },
+    /* -m where the default is 16 GiB, more than a builder can reserve. */
+    { "origin3400", "-M origin3400 -m 4G", 0x1686a8, prepare_origin3000 },
+    { "origin3800", "-M origin3800 -smp 16 -m 4G", 0x1686a8,
+      prepare_origin3000 },
     { "origin3900", "-M origin3900", 0x1686a8, prepare_origin3000 },
     { "onyx3000", "-M onyx3000", 0x1686a8, prepare_origin3000 },
-    { "onyx3400", "-M onyx3400", 0x1686a8, prepare_origin3000 },
+    { "onyx3400", "-M onyx3400 -m 4G", 0x1686a8, prepare_origin3000 },
     { "origin350", "-M origin350,"
       "nvram0=sgi-ds1742-data-io9,nvram0-clock=sgi-ds1742-clock-io9",
       16 * 1024 * 1024, prepare_ip53, 0, true },
