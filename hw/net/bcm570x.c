@@ -154,6 +154,26 @@ DECLARE_INSTANCE_CHECKER(Bcm570xState, BCM570X, TYPE_BCM570X)
 #define BCM570X_PCI_CFG_ALIAS       0x100
 
 #define BCM570X_PCI_MISC_CTL        0x68
+#define BCM570X_PCI_DUAL_MAC_CTRL   0xb8    /* BCM5704: bit 2 is the MAC id */
+#define BCM570X_DUAL_MAC_ID         0x4
+
+/* BCM5704 NVRAM interface (PG105 Tables 500 to 508). */
+#define BCM570X_NVRAM_CMD           0x7000
+#define BCM570X_NVRAM_WRDATA        0x7008
+#define BCM570X_NVRAM_ADDR          0x700c
+#define BCM570X_NVRAM_RDDATA        0x7010
+#define BCM570X_NVRAM_CFG1          0x7014
+#define BCM570X_NVRAM_SWARB         0x7020
+#define BCM570X_NVRAM_CMD_RESET     0x01
+#define BCM570X_NVRAM_CMD_DONE      0x08
+#define BCM570X_NVRAM_CMD_DOIT      0x10
+#define BCM570X_NVRAM_CMD_WR        0x20
+#define BCM570X_NVRAM_CMD_ERASE     0x40
+/* SEE_CLK_DIV 44, SPI_CLK_DIV 4; flash and buffer mode (pin strapped) clear. */
+#define BCM570X_NVRAM_CFG1_RESET    0x00016200
+#define BCM570X_NVRAM_SIZE          0x100   /* addresses wrap at the size */
+#define BCM570X_NVRAM_MAC_A         0x7c    /* tag, then MAC A's address */
+#define BCM570X_NVRAM_MAC_B         0xcc
 #define BCM570X_CHIPID_BCM5701      0x0105  /* B5 step; ASIC rev 0x0 */
 #define BCM570X_CHIPID_BCM5704      0x2003  /* A3 step; ASIC rev 0x2 */
 
@@ -608,6 +628,13 @@ struct Bcm570xState {
 
     /* The integrated copper PHY, reached through the MI registers. */
     Bcm570xPhyState phy;
+
+    /* BCM5704: function 0 owns the one NVRAM part, function 1 points at it. */
+    uint8_t nvram_store[BCM570X_NVRAM_SIZE];
+    uint8_t *nvram;
+    /* Software arbitration, per function: requests and winner, bits 3:0. */
+    uint8_t nvram_req;
+    uint8_t nvram_won;
 };
 
 static uint32_t bcm570x_regfile_read(Bcm570xState *s, uint32_t off)
@@ -722,6 +749,11 @@ static void bcm570x_eeprom_command_write(Bcm570xState *s, uint32_t val)
         command |= BCM570X_EEPROM_COMPLETE;
         bcm570x_regfile_write(s, off, command);
     }
+}
+
+static bool bcm570x_is_5704(Bcm570xState *s)
+{
+    return s->model && strcmp(s->model, "bcm5704") == 0;
 }
 
 static bool bcm570x_is_5701(Bcm570xState *s)
@@ -949,6 +981,14 @@ static void bcm570x_load_station_address(Bcm570xState *s)
     bcm570x_sram_write(s, BCM570X_SRAM_MAC_HI,
                        ((uint32_t)BCM570X_MAC_TAG << 16) | hi);
     bcm570x_sram_write(s, BCM570X_SRAM_MAC_LO, lo);
+    if (bcm570x_is_5704(s)) {
+        /* The MAC registers load from this function's copy in the NVRAM. */
+        m = s->nvram + 2 + (PCI_FUNC(PCI_DEVICE(s)->devfn) ?
+                            BCM570X_NVRAM_MAC_B : BCM570X_NVRAM_MAC_A);
+        hi = ((uint32_t)m[0] << 8) | m[1];
+        lo = ((uint32_t)m[2] << 24) | ((uint32_t)m[3] << 16) |
+             ((uint32_t)m[4] << 8) | m[5];
+    }
     bcm570x_regfile_write(s, BCM570X_MAC_ADDR_0_HIGH, hi);
     bcm570x_regfile_write(s, BCM570X_MAC_ADDR_0_LOW, lo);
 }
@@ -973,6 +1013,59 @@ static void bcm570x_reset_rx_queue(Bcm570xState *s)
     s->rx_std_shortage_drops = 0;
 }
 
+static void bcm570x_nvram_put_mac(Bcm570xState *s, unsigned off,
+                                  const uint8_t *mac)
+{
+    stw_be_p(s->nvram + off, BCM570X_MAC_TAG);
+    memcpy(s->nvram + off + 2, mac, 6);
+}
+
+/* A function's core reset drops its NVRAM lock and restores the config. */
+static void bcm570x_nvram_reset(Bcm570xState *s)
+{
+    s->nvram_req = 0;
+    s->nvram_won = 0;
+    bcm570x_regfile_write(s, BCM570X_NVRAM_CFG1, BCM570X_NVRAM_CFG1_RESET);
+}
+
+/* Done is write-one-to-clear; doit runs the command at once. */
+static void bcm570x_nvram_command(Bcm570xState *s, uint32_t val)
+{
+    uint32_t cmd = bcm570x_regfile_read(s, BCM570X_NVRAM_CMD);
+    uint32_t addr = bcm570x_regfile_read(s, BCM570X_NVRAM_ADDR) &
+                    (BCM570X_NVRAM_SIZE - 1) & ~3u;
+
+    if (val & BCM570X_NVRAM_CMD_RESET) {
+        bcm570x_regfile_write(s, BCM570X_NVRAM_CMD, 0);
+        return;
+    }
+    cmd = (val & ~(BCM570X_NVRAM_CMD_DONE | BCM570X_NVRAM_CMD_DOIT)) |
+          (cmd & ~val & BCM570X_NVRAM_CMD_DONE);
+    if (val & BCM570X_NVRAM_CMD_DOIT) {
+        if ((val & BCM570X_NVRAM_CMD_WR) && (val & BCM570X_NVRAM_CMD_ERASE)) {
+            qemu_log_mask(LOG_UNIMP, "bcm570x: NVRAM erase is not modelled\n");
+        } else if (val & BCM570X_NVRAM_CMD_WR) {
+            stl_be_p(s->nvram + addr,
+                     bcm570x_regfile_read(s, BCM570X_NVRAM_WRDATA));
+        } else {
+            bcm570x_regfile_write(s, BCM570X_NVRAM_RDDATA,
+                                  ldl_be_p(s->nvram + addr));
+        }
+        cmd |= BCM570X_NVRAM_CMD_DONE;
+    }
+    bcm570x_regfile_write(s, BCM570X_NVRAM_CMD, cmd);
+}
+
+/* Requests set in bits 3:0 and clear in 7:4; the lowest wins and keeps it. */
+static void bcm570x_nvram_arb_write(Bcm570xState *s, uint32_t val)
+{
+    s->nvram_req = (s->nvram_req | (val & 0xf)) & ~((val >> 4) & 0xf);
+    s->nvram_won &= s->nvram_req;
+    if (!s->nvram_won && s->nvram_req) {
+        s->nvram_won = s->nvram_req & -s->nvram_req;
+    }
+}
+
 /*
  * A global reset (the driver's write of MISC_CFG.RESET_CORE_CLOCKS, by either
  * access path) returns the register file to its reset values, keeps the
@@ -989,6 +1082,9 @@ static void bcm570x_global_reset(Bcm570xState *s)
 {
     bcm570x_bufmgr_cancel_start(s);
     memset(s->regfile, 0, sizeof(s->regfile));
+    if (bcm570x_is_5704(s)) {
+        bcm570x_nvram_reset(s);
+    }
     /* The guide: internal memory "remains unchanged after reset". */
     s->tx_cons = 0;
     s->status_tx_cons = 0;
@@ -1960,6 +2056,18 @@ static void bcm570x_reg_write(Bcm570xState *s, uint32_t off, uint32_t val)
     case BCM570X_MI_STS:
         val &= BCM570X_MISTS_RW;
         break;
+    case BCM570X_NVRAM_CMD:
+        if (bcm570x_is_5704(s)) {
+            bcm570x_nvram_command(s, val);
+            return;
+        }
+        break;
+    case BCM570X_NVRAM_SWARB:
+        if (bcm570x_is_5704(s)) {
+            bcm570x_nvram_arb_write(s, val);
+            return;
+        }
+        break;
     case BCM570X_MISC_LOCAL_CTL:
         /* Set Interrupt is write-only; it does nothing while masked. */
         if ((val & BCM570X_LOCALCTL_SET_INTR) && !s->irq_masked) {
@@ -2270,6 +2378,11 @@ static uint32_t bcm570x_reg_read(Bcm570xState *s, uint32_t off)
         break;
     case BCM570X_FW_PROGRESS:
         val = BCM570X_FW_PROGRESS_INIT;
+        break;
+    case BCM570X_NVRAM_SWARB:
+        val = bcm570x_is_5704(s) ?
+              (s->nvram_req << 12) | (s->nvram_won << 8) :
+              bcm570x_regfile_read(s, o);
         break;
     default:
         val = bcm570x_regfile_read(s, o);
@@ -3089,6 +3202,13 @@ static void bcm570x_realize(PCIDevice *dev, Error **errp)
 
     /* The default EEPROM image carries the address, so settle it first. */
     qemu_macaddr_default_if_unset(&s->conf.macaddr);
+    if (bcm570x_is_5704(s) && !s->nvram) {
+        /* Function 0 holds the part: the magic and its own address. */
+        s->nvram = s->nvram_store;
+        stl_be_p(s->nvram, BCM570X_EEPROM_MAGIC);
+        bcm570x_nvram_put_mac(s, PCI_FUNC(dev->devfn) ? BCM570X_NVRAM_MAC_B :
+                              BCM570X_NVRAM_MAC_A, s->conf.macaddr.a);
+    }
     if (!bcm570x_eeprom_realize(s, errp)) {
         return;
     }
@@ -3119,7 +3239,8 @@ static void bcm570x_realize(PCIDevice *dev, Error **errp)
      */
     pci_set_long(pci_conf + BCM570X_PCI_MISC_CTL,
                  (uint32_t)bcm570x_chip_id(s) << 16);
-    pci_set_word(dev->wmask + BCM570X_PCI_MISC_CTL, 0xffff);
+    /* The whole dword: bytes past the header default to writable. */
+    pci_set_long(dev->wmask + BCM570X_PCI_MISC_CTL, 0x0000ffff);
 
     /*
      * PCISTATE presents conventional-PCI bus mode and, in INTR_NOT_ACTIVE,
@@ -3132,6 +3253,13 @@ static void bcm570x_realize(PCIDevice *dev, Error **errp)
                  BCM570X_PCISTATE_32BIT_BUS |
                  BCM570X_PCISTATE_INTR_NOT_ACTIVE);
 
+    if (bcm570x_is_5704(s)) {
+        /* Dual-MAC control: a hardwired MAC id, channel mask reads 0. */
+        pci_set_long(pci_conf + BCM570X_PCI_DUAL_MAC_CTRL,
+                     PCI_FUNC(dev->devfn) ? BCM570X_DUAL_MAC_ID : 0);
+        pci_set_long(dev->wmask + BCM570X_PCI_DUAL_MAC_CTRL, 0);
+    }
+
     memory_region_init_io(&s->bar0, OBJECT(s), &bcm570x_bar0_ops, s,
                           "bcm570x-bar0", BCM570X_BAR0_SIZE);
     pci_register_bar(dev, 0, PCI_BASE_ADDRESS_SPACE_MEMORY, &s->bar0);
@@ -3143,8 +3271,8 @@ static void bcm570x_realize(PCIDevice *dev, Error **errp)
         }
     }
 
-    if (s->pcix) {
-        /* A PCI-X function: the capability and status word tg3 checks. */
+    if (s->pcix || bcm570x_is_5704(s)) {
+        /* tg3 wants the capability on any bus; only pci-x leaves PCI mode. */
         int cap = pci_add_capability(dev, PCI_CAP_ID_PCIX, 0, 8,
                                      errp);
 
@@ -3155,9 +3283,11 @@ static void bcm570x_realize(PCIDevice *dev, Error **errp)
         pci_set_word(dev->wmask + cap + PCI_X_CMD, 0x007f);
         pci_set_long(pci_conf + cap + PCI_X_STATUS,
                      PCI_X_STATUS_64BIT | PCI_X_STATUS_133MHZ);
-        pci_set_long(pci_conf + BCM570X_PCI_PCISTATE,
-                     pci_get_long(pci_conf + BCM570X_PCI_PCISTATE) &
-                     ~BCM570X_PCISTATE_BUSMODE_PCI);
+        if (s->pcix) {
+            pci_set_long(pci_conf + BCM570X_PCI_PCISTATE,
+                         pci_get_long(pci_conf + BCM570X_PCI_PCISTATE) &
+                         ~BCM570X_PCISTATE_BUSMODE_PCI);
+        }
     }
 
     s->nic = qemu_new_nic(&net_bcm570x_info, &s->conf,
@@ -3196,10 +3326,12 @@ static void bcm570x_realize(PCIDevice *dev, Error **errp)
      * carries the full four-tuple so a SerDes override on function 0 reaches
      * function 1 too.
      */
-    if (s->model && strcmp(s->model, "bcm5704") == 0 &&
-        PCI_FUNC(dev->devfn) == 0) {
+    if (bcm570x_is_5704(s) && PCI_FUNC(dev->devfn) == 0) {
         PCIBus *bus = pci_get_bus(dev);
+        NICInfo *nd = qemu_find_nic_info(TYPE_BCM570X, false, NULL);
         PCIDevice *f1;
+        MACAddr mac = s->conf.macaddr;
+        uint64_t next = 1;
 
         dev->cap_present |= QEMU_PCI_CAP_MULTIFUNCTION;
         pci_conf[PCI_HEADER_TYPE] |= PCI_HEADER_TYPE_MULTI_FUNCTION;
@@ -3217,6 +3349,25 @@ static void bcm570x_realize(PCIDevice *dev, Error **errp)
         qdev_prop_set_bit(&f1->qdev, "link-change-status",
                           s->link_change_status);
         qdev_prop_set_bit(&f1->qdev, "pm-cap", s->pm_cap);
+        /* The second port takes the next -nic naming this device. */
+        if (nd) {
+            qemu_configure_nic_device(&f1->qdev, false, NULL);
+        }
+        /* Its address is the first's plus one unless that -nic gave one. */
+        if (!nd || nd->mac_generated) {
+            for (int i = 0; i < 6; i++) {
+                next += (uint64_t)mac.a[5 - i] << (8 * i);
+            }
+            for (int i = 0; i < 6; i++) {
+                mac.a[i] = next >> (8 * (5 - i));
+            }
+            qdev_prop_set_macaddr(&f1->qdev, "mac", mac.a);
+        } else {
+            mac = nd->macaddr;
+        }
+        /* One part: function 1 reads and writes function 0's image. */
+        bcm570x_nvram_put_mac(s, BCM570X_NVRAM_MAC_B, mac.a);
+        BCM570X(f1)->nvram = s->nvram;
         if (!pci_realize_and_unref(f1, bus, errp)) {
             bcm570x_cleanup_net(s);
             return;
@@ -3246,6 +3397,9 @@ static void bcm570x_reset_hold(Object *obj, ResetType type)
      * MISC_CTL lives in PCI config space and survives either.
      */
     memset(s->regfile, 0, sizeof(s->regfile));
+    if (bcm570x_is_5704(s)) {
+        bcm570x_nvram_reset(s);
+    }
     memset(s->sram, 0, sizeof(s->sram));
     s->reg_win_base = 0;
     s->mem_win_base = 0;
@@ -3331,6 +3485,24 @@ static bool bcm570x_post_load(void *opaque, int version_id, Error **errp)
     return true;
 }
 
+static bool bcm570x_nvram_needed(void *opaque)
+{
+    return bcm570x_is_5704(opaque);
+}
+
+static const VMStateDescription vmstate_bcm570x_nvram = {
+    .name = "bcm570x/nvram",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = bcm570x_nvram_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_BUFFER(nvram_store, Bcm570xState),
+        VMSTATE_UINT8(nvram_req, Bcm570xState),
+        VMSTATE_UINT8(nvram_won, Bcm570xState),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
 static const VMStateDescription vmstate_bcm570x = {
     .name = "bcm570x",
     .version_id = 10,
@@ -3369,6 +3541,10 @@ static const VMStateDescription vmstate_bcm570x = {
         VMSTATE_BOOL(bufmgr_start_pending, Bcm570xState),
         VMSTATE_TIMER(bufmgr_start_timer, Bcm570xState),
         VMSTATE_END_OF_LIST()
+    },
+    .subsections = (const VMStateDescription * const []) {
+        &vmstate_bcm570x_nvram,
+        NULL
     }
 };
 

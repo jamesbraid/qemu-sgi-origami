@@ -19,10 +19,8 @@ integrated copper PHY. QEMU models the MAC as ``hw/net/bcm570x.c`` (QOM type
 ``bcm570x``, selected by ``model=bcm5701``) and the PHY as
 ``hw/net/bcm570x_phy.c``, a child device of the MAC that reports a settled
 link on its ``link-changed`` GPIO output. The same type with
-``model=bcm5704`` is a dual-port BCM5704, whose second function has interrupt
-pin B (*inferred* in the ``lspci`` listing of a real Altix 4700) and takes the
-first's capability properties; this page covers the BCM5701
-only. :ref:`sgi-ip53-bcm570x` is the short entry in the IP53 platform
+``model=bcm5704`` is a dual-port BCM5704, described in
+:ref:`its own section <sgi-bcm570x-5704>`. :ref:`sgi-ip53-bcm570x` is the short entry in the IP53 platform
 page (:doc:`/system/mips/sgi/ip53`); this page is the reference behind it. Facts are rated as described
 in :ref:`sgi-ratings`.
 
@@ -128,9 +126,16 @@ offset ``0x68``) holds the chip identification. The drivers take their
 whole chip identity from it. The model reads ``0x0105`` there, the
 BCM5701 B5 step in the public driver tables (OpenBSD ``if_bgereg.h``,
 Linux ``tg3.h``), *inferred*. Whether the IO9 part is that step is
-*unknown*. The field stays fixed across both resets. The low 16 bits
-are writable storage, apart from the two interrupt bits described under
-:ref:`sgi-bcm570x-interrupts`.
+*unknown*. The field stays fixed across both resets and across a
+configuration write of any width, so a driver that writes the whole dword
+leaves it intact. That matters because ``tg3`` reads its identity from
+those bits and takes a part whose id was cleared for a BCM5701 A0
+(*software expectation*); the :term:`PROM`'s driver cleared it in a
+model run before the fix (*observed*). With
+``model=bcm5704`` the field reads ``0x2003``, the BCM5704 A3 step in
+Linux ``tg3.h``, on both functions, *inferred*; the step of any real
+part is *unknown*. The low 16 bits are writable storage, apart from the
+two interrupt bits described under :ref:`sgi-bcm570x-interrupts`.
 
 Placement on the IO9
 --------------------
@@ -1029,6 +1034,127 @@ significant first (*software expectation*, ``bge_eeprom_getbyte`` and
 A guest that reads the image therefore finds a valid signature, address
 and checksums on every BCM5701 without a drive. Supply ``eeprom`` to model a
 particular board.
+
+.. _sgi-bcm570x-5704:
+
+The BCM5704 variant
+===================
+
+``model=bcm5704`` makes function 0 of a multifunction device and spawns
+function 1 beside it at the same slot. Each function is a full instance of
+this model, with its own register file, rings, status block, PHY and
+interrupt. Used in :doc:`/system/ia64/altix330`, where it is fitted only when
+a ``-nic`` names a ``bcm570x``. The Altix 330 guide labels the part "Broadcom
+Dual GigE" and prints no part number, so which chip it is stays *unknown*; the
+BCM5704C is the best fit (*inferred*; chips ``devices/bcm5704/README.md`` at
+``fb39fc8b``).
+
+.. list-table::
+   :header-rows: 1
+
+   * - Fact
+     - Model
+     - Rating
+   * - Two functions of one device, INTA and INTB
+     - Function 0 has INTA and function 1 INTB in the interrupt pin byte.
+     - *observed* on a real 330's console (``02:01.0`` INTA, ``02:01.1``
+       INTB) and *inferred* in the ``lspci`` listing of a real Altix 4700; that the
+       part is dual-MAC is *established* for the BCM5704
+       (``57XX-PG105-R`` p. 25)
+   * - PCI ids ``14e4:1648``, subsystem ``10a9:8013``, revision ``0x00``
+     - The defaults, both functions.
+     - ids *inferred*; subsystem and revision are model choices, each an
+       *approximation* (a 330 ``lspci -nnvv`` would settle both)
+   * - PCI revision ``0x00`` against chip id ``0x2003``
+     - The revision byte at config ``0x08`` is the class default ``0x00`` on
+       both functions and both models. The chip id in config ``0x68`` reads
+       ``0x2003`` (ASIC revision 2) and is not derived from the byte, so the
+       two do not agree.
+     - *observed* in the model; the revision byte of a real 5704 and whether
+       it follows the ASIC revision are *unknown*, so ``0x00`` is an
+       *approximation*
+   * - Config ``0xb8`` (dual-MAC control): bit 2 is the MAC id, bits 1:0
+       read zero
+     - ``0x0`` on function 0 and ``0x4`` on function 1, read-only, the same
+       through the BAR alias. The boot code's channel-mask writes are not
+       modelled.
+     - *inferred* (chips ``devices/bcm5704/README.md``); the read-only
+       treatment is an *approximation*
+   * - PCI-X capability present on a conventional bus
+     - Always present on ``model=bcm5704`` (``tg3`` refuses a 5700 to 5704
+       without it); only ``pci-x=on`` clears the conventional-PCI bit of
+       ``PCISTATE`` and so declares a PCI-X bus. Its status word does not
+       carry the function number.
+     - *software expectation* for the capability; the 330's 66 MHz slot as
+       conventional PCI is *inferred*; the status word is an *approximation*
+   * - Station addresses
+     - Function 1 takes the next ``-nic`` naming a ``bcm570x`` and an
+       address one above function 0's, unless that ``-nic`` gives one.
+     - *approximation*: no source gives a 330 port's address
+   * - ``pci-x``, ``pm-cap`` and ``link-change-status``
+     - Passed to function 1.
+     - model behaviour
+
+NVRAM
+-----
+
+The 5704 has an NVRAM interface at ``0x7000``-``0x7020`` that the 5701 lacks
+(``tg3`` and the :term:`PROM` driver read the part through it).
+
+.. list-table::
+   :header-rows: 1
+
+   * - Fact
+     - Model
+     - Rating
+   * - Command, address, write data, read data registers; ``doit`` runs a
+       word read or write, ``done`` sets and clears by writing one
+     - A read returns the four bytes at the address, first byte in the high
+       bits; a write stores them. Both finish at once. Erase is accepted and
+       does nothing (``LOG_UNIMP``). The Mode Control write enable is not
+       checked.
+     - registers *established* (``57XX-PG105-R`` Tables 500 to 504); byte
+       order a *software expectation* from ``tg3``; the rest an
+       *approximation*
+   * - Config 1 register
+     - Stored; reads ``0x00016200`` after reset, flash and buffered mode
+       clear, so ``tg3`` sees a serial EEPROM and does not translate
+       addresses.
+     - reset fields *established*; the strapped mode bits are *unknown*, the
+       choice an *approximation*
+   * - Software arbitration (``0x7020``)
+     - Requests 0 to 3 set and clear by writing bits 3:0 and 7:4; bits 15:12
+       reflect them; the lowest request wins and keeps the part until it
+       clears. Each function has its own arbiter, so one function's lock
+       never blocks the other's. A function's core reset (and a system
+       reset) drops its requests.
+     - the register *established* (``57XX-PG105-R`` Table 508); the lock
+       dropped by that function's reset *inferred* (chips
+       ``devices/bcm5704/README.md``); the two arbiters not chained, as the
+       guide's figure 10 chains them, an *approximation*: the two functions
+       never contend in the model
+   * - One part for both functions, 256 bytes, addresses wrap at 256
+     - Function 1 reads and writes function 0's copy. The PROM's size probe
+       has no upper bound, so the address is masked to the size.
+     - the part and its size *unknown*, the choice an *approximation*; the
+       probe a *software expectation* from the reverse-engineering notes
+   * - Contents: magic ``0x669955aa`` at 0, the address tag ``0x484b`` and
+       function 0's address at ``0x7c``, function 1's at ``0xcc``
+     - Everything else is zero.
+     - offsets and tag a *software expectation* (``tg3``); the contents
+       otherwise *unknown*, an *approximation*
+   * - The MAC address registers (``0x410``, ``0x414``) load from the
+       function's copy when the function resets
+     - Done at a system reset and at a core reset.
+     - *inferred* (chips ``devices/bcm5704/README.md``)
+
+The part is not backed by a drive and a write does not outlive the machine.
+The image and the two request fields migrate in a subsection that only a
+``model=bcm5704`` device sends, so a BCM5701 stream is unchanged.
+
+``tests/qtest/bcm570x-test.c`` covers each row with a per-function check on
+the generic bridge head; ``tests/qtest/sgi-altix330-test.c`` covers the
+placement and the INTB route to PIC input 4.
 
 .. _sgi-bcm570x-migration:
 
