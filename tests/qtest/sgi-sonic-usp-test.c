@@ -1663,6 +1663,75 @@ static void test_dsp_tx_interrupt(void)
 }
 
 /*
+ * A host command and a received word pending together at one level: the
+ * command goes first (DSP56000/56001 User's Manual Table 8-6, DSP56002
+ * User's Manual Table 3-5). The program holds both until HCP is set; each
+ * handler sends a word once the transmit register is free, so the order the
+ * host reads them in is the order the handlers ran.
+ */
+#define ORDER_CMD_WORD  0x0c0001
+#define ORDER_RX_WORD   0x112233
+
+static void image_host_order(Image *i, unsigned int cmd_vec)
+{
+    i->pc = 0x50;                       /* command handler */
+    put(i, JCLR(1, X_HSR));
+    put(i, i->pc - 1);
+    put(i, MOVEP_I(X_HTX));
+    put(i, ORDER_CMD_WORD);
+    put(i, RTI);
+    i->pc = 0x58;                       /* receive handler: echo the word */
+    put(i, MOVEP_RD(X_HTX));
+    put(i, 0x20);
+    put(i, JCLR(1, X_HSR));
+    put(i, i->pc - 1);
+    put(i, MOVEP_WR(X_HTX));
+    put(i, 0x20);
+    put(i, RTI);
+    i->pc = 0;
+    put(i, JMP(0x40));
+    i->pc = 0x20;
+    put(i, JSR(0x58));
+    i->pc = cmd_vec;
+    put(i, JSR(0x50));
+    i->pc = 0x40;
+    put(i, MOVEP_I(X_IPR));
+    put(i, 0x400);
+    put(i, MOVEP_I(X_HCR));
+    put(i, 0x05);                       /* HRIE and HCIE */
+    put(i, JCLR(2, X_HSR));             /* wait for HCP */
+    put(i, i->pc - 1);
+    put(i, ANDI_MR(0xfc));
+    put(i, JMP(i->pc));
+}
+
+static void host_priority(unsigned int hv)
+{
+    Board b = board_start("", false);
+    Image img = { 0 };
+
+    board_enable(&b);
+    reset_dsps(&b);
+    image_host_order(&img, hv * 2);
+    dsp_load(&b, 0, &img);
+    settle(&b);
+    put_word(&b, 0, ORDER_RX_WORD);
+    wr(&b, DSP_PORT(0) + DSP_CVR, CVR_HC | hv);
+    g_assert_true(wait_isr(&b, 0, ISR_RXDF, ISR_RXDF));
+    g_assert_cmphex(get_word(&b, 0), ==, ORDER_CMD_WORD);
+    g_assert_true(wait_isr(&b, 0, ISR_RXDF, ISR_RXDF));
+    g_assert_cmphex(get_word(&b, 0), ==, ORDER_RX_WORD);
+    board_quit(&b);
+}
+
+/* The last host command vector, 0x3e, ranks with the others. */
+static void test_dsp_host_priority(void)
+{
+    host_priority(0x1a);
+    host_priority(0x1f);
+}
+
+/*
  * The serial port: a program turns the transmitter on, writes a word and
  * reads the status at once, polls for TDE, reads it again, then turns the
  * transmitter off and reads it a last time. It then sends the four status
@@ -2629,6 +2698,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-sonic-usp/dsp/dma-mode", test_dsp_dma_mode);
     qtest_add_func("/sgi-sonic-usp/dsp/rx-interrupt", test_dsp_rx_interrupt);
     qtest_add_func("/sgi-sonic-usp/dsp/tx-interrupt", test_dsp_tx_interrupt);
+    qtest_add_func("/sgi-sonic-usp/dsp/host-priority", test_dsp_host_priority);
     qtest_add_func("/sgi-sonic-usp/dsp/ssi-status", test_dsp_ssi_status);
     qtest_add_func("/sgi-sonic-usp/dsp/ssi-interrupt", test_dsp_ssi_interrupt);
     qtest_add_func("/sgi-sonic-usp/dsp/ssi-tfs", test_dsp_ssi_tfs);
