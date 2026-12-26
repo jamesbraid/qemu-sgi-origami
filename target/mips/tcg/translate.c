@@ -1532,8 +1532,7 @@ void check_cp1_64bitmode(DisasContext *ctx)
      * Operation exception when the MIPS III mode is not enabled" (R10000
      * User's Manual version 2.0, section 17.6). MIPS III mode is the
      * 64-bit operation grant: kernel always, supervisor through SX, user
-     * through UX. With the mode enabled but FR clear the manual says
-     * nothing, and the Reserved Instruction refusal below stands.
+     * through UX.
      */
     if (unlikely(ctx->fp_l_format_requires_64bit_mode &&
                  !(ctx->hflags & MIPS_HFLAG_64))) {
@@ -1560,6 +1559,19 @@ void check_cp1_registers(DisasContext *ctx, int regs)
 {
     if (unlikely(!(ctx->hflags & MIPS_HFLAG_F64) && (regs & 1))) {
         gen_reserved_instruction(ctx);
+    }
+}
+
+/*
+ * MIPS III/IV processors with 64-bit operations enabled run the L format
+ * with FR=0 too, in an even/odd pair; @regs names the long operands.
+ */
+static void check_cp1_l_format(DisasContext *ctx, int regs)
+{
+    if (ctx->fp_l_format_uses_fr0_pair && (ctx->hflags & MIPS_HFLAG_64)) {
+        check_cp1_registers(ctx, regs);
+    } else {
+        check_cp1_64bitmode(ctx);
     }
 }
 
@@ -9752,7 +9764,7 @@ static void gen_farith(DisasContext *ctx, enum fopcode op1,
         }
         break;
     case OPC_ROUND_L_S:
-        check_cp1_64bitmode(ctx);
+        check_cp1_l_format(ctx, fd);
         {
             TCGv_i32 fp32 = tcg_temp_new_i32();
             TCGv_i64 fp64 = tcg_temp_new_i64();
@@ -9767,7 +9779,7 @@ static void gen_farith(DisasContext *ctx, enum fopcode op1,
         }
         break;
     case OPC_TRUNC_L_S:
-        check_cp1_64bitmode(ctx);
+        check_cp1_l_format(ctx, fd);
         {
             TCGv_i32 fp32 = tcg_temp_new_i32();
             TCGv_i64 fp64 = tcg_temp_new_i64();
@@ -9782,7 +9794,7 @@ static void gen_farith(DisasContext *ctx, enum fopcode op1,
         }
         break;
     case OPC_CEIL_L_S:
-        check_cp1_64bitmode(ctx);
+        check_cp1_l_format(ctx, fd);
         {
             TCGv_i32 fp32 = tcg_temp_new_i32();
             TCGv_i64 fp64 = tcg_temp_new_i64();
@@ -9797,7 +9809,7 @@ static void gen_farith(DisasContext *ctx, enum fopcode op1,
         }
         break;
     case OPC_FLOOR_L_S:
-        check_cp1_64bitmode(ctx);
+        check_cp1_l_format(ctx, fd);
         {
             TCGv_i32 fp32 = tcg_temp_new_i32();
             TCGv_i64 fp64 = tcg_temp_new_i64();
@@ -10101,7 +10113,7 @@ static void gen_farith(DisasContext *ctx, enum fopcode op1,
         }
         break;
     case OPC_CVT_L_S:
-        check_cp1_64bitmode(ctx);
+        check_cp1_l_format(ctx, fd);
         {
             TCGv_i32 fp32 = tcg_temp_new_i32();
             TCGv_i64 fp64 = tcg_temp_new_i64();
@@ -10255,7 +10267,7 @@ static void gen_farith(DisasContext *ctx, enum fopcode op1,
         }
         break;
     case OPC_ROUND_L_D:
-        check_cp1_64bitmode(ctx);
+        check_cp1_l_format(ctx, fs | fd);
         {
             TCGv_i64 fp0 = tcg_temp_new_i64();
 
@@ -10269,7 +10281,7 @@ static void gen_farith(DisasContext *ctx, enum fopcode op1,
         }
         break;
     case OPC_TRUNC_L_D:
-        check_cp1_64bitmode(ctx);
+        check_cp1_l_format(ctx, fs | fd);
         {
             TCGv_i64 fp0 = tcg_temp_new_i64();
 
@@ -10283,7 +10295,7 @@ static void gen_farith(DisasContext *ctx, enum fopcode op1,
         }
         break;
     case OPC_CEIL_L_D:
-        check_cp1_64bitmode(ctx);
+        check_cp1_l_format(ctx, fs | fd);
         {
             TCGv_i64 fp0 = tcg_temp_new_i64();
 
@@ -10297,7 +10309,7 @@ static void gen_farith(DisasContext *ctx, enum fopcode op1,
         }
         break;
     case OPC_FLOOR_L_D:
-        check_cp1_64bitmode(ctx);
+        check_cp1_l_format(ctx, fs | fd);
         {
             TCGv_i64 fp0 = tcg_temp_new_i64();
 
@@ -10630,7 +10642,7 @@ static void gen_farith(DisasContext *ctx, enum fopcode op1,
         }
         break;
     case OPC_CVT_L_D:
-        check_cp1_64bitmode(ctx);
+        check_cp1_l_format(ctx, fs | fd);
         {
             TCGv_i64 fp0 = tcg_temp_new_i64();
 
@@ -10664,7 +10676,7 @@ static void gen_farith(DisasContext *ctx, enum fopcode op1,
         }
         break;
     case OPC_CVT_S_L:
-        check_cp1_64bitmode(ctx);
+        check_cp1_l_format(ctx, fs);
         {
             TCGv_i32 fp32 = tcg_temp_new_i32();
             TCGv_i64 fp64 = tcg_temp_new_i64();
@@ -10675,7 +10687,7 @@ static void gen_farith(DisasContext *ctx, enum fopcode op1,
         }
         break;
     case OPC_CVT_D_L:
-        check_cp1_64bitmode(ctx);
+        check_cp1_l_format(ctx, fs | fd);
         {
             TCGv_i64 fp0 = tcg_temp_new_i64();
 
@@ -15713,6 +15725,7 @@ static void mips_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cs)
         env->cfg.fp_single_result_clears_upper;
     ctx->fp_l_format_requires_64bit_mode =
         env->cfg.fp_l_format_requires_64bit_mode;
+    ctx->fp_l_format_uses_fr0_pair = env->cfg.fp_l_format_uses_fr0_pair;
     ctx->fp_abs_chs_are_arithmetic = env->cfg.fp_abs_chs_are_arithmetic;
     ctx->fp_undefined_format_unimplemented =
         env->cfg.fp_undefined_format_unimplemented;
