@@ -2150,6 +2150,66 @@ static void test_dsp_frame_clock(void)
 }
 
 /*
+ * A DSP that reads each word of DSP 2's receive port and its status keeps up
+ * with a word a slot: ten in a row arrive with RDF set and ROE clear.
+ */
+#define SSI_WORDS       10
+
+static void image_ssi_words(Image *i, bool status_first)
+{
+    put(i, MOVEP_I(X_CRA));
+    put(i, 0x0900);                     /* ten slots a frame */
+    put(i, MOVEP_I(X_CRB));
+    put(i, 0x3800);                     /* RE, TE, network mode */
+    for (unsigned int n = 0; n < SSI_WORDS; n++) {
+        put(i, JCLR(7, X_SSISR));       /* wait for RDF */
+        put(i, i->pc - 1);
+        if (status_first) {
+            put(i, MOVEP_RD(X_SSISR));
+            put(i, 0x20 + n);
+        }
+        put(i, MOVEP_RD(X_SSITX));      /* the receive register */
+        put(i, 0x10);
+        if (!status_first) {
+            put(i, MOVEP_RD(X_SSISR));
+            put(i, 0x20 + n);
+        }
+    }
+    for (unsigned int n = 0; n < SSI_WORDS; n++) {
+        put_wait(i, 1);
+        put(i, MOVEP_WR(X_HTX));
+        put(i, 0x20 + n);
+    }
+    put(i, JMP(i->pc));
+}
+
+static void ssi_words(bool status_first, uint32_t *status)
+{
+    Board b = board_start("", false);
+    Image img = { 0 };
+
+    board_enable(&b);
+    reset_dsps(&b);
+    image_ssi_words(&img, status_first);
+    dsp_load(&b, 2, &img);
+    for (unsigned int n = 0; n < SSI_WORDS; n++) {
+        g_assert_true(wait_isr(&b, 2, ISR_RXDF, ISR_RXDF));
+        status[n] = get_word(&b, 2);
+    }
+    board_quit(&b);
+}
+
+static void test_dsp_ssi_words(void)
+{
+    uint32_t status[SSI_WORDS];
+
+    ssi_words(true, status);
+    for (unsigned int n = 0; n < SSI_WORDS; n++) {
+        g_assert_cmphex(status[n] & 0xa0, ==, 0x80);
+    }
+}
+
+/*
  * No clock reaches DSPs 2 and 3. One waits for TFS to drop and then to rise,
  * with no counter, so the core parks it; only the slot timer wakes it.
  */
@@ -2987,6 +3047,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-sonic-usp/dsp/external-pram", test_dsp_external_pram);
     qtest_add_func("/sgi-sonic-usp/dsp/update-code", test_dsp_update_code);
     qtest_add_func("/sgi-sonic-usp/dsp/frame-clock", test_dsp_frame_clock);
+    qtest_add_func("/sgi-sonic-usp/dsp/ssi-words", test_dsp_ssi_words);
     qtest_add_func("/sgi-sonic-usp/dsp/pctl", test_dsp_pctl);
     qtest_add_func("/sgi-sonic-usp/dsp/sci", test_dsp_sci);
     qtest_add_func("/sgi-sonic-usp/dsp/address-bus", test_dsp_address_bus);

@@ -1356,6 +1356,14 @@ is, in the images at :src:`sonic-usp-library-9.2.5 0x530248`.
        sync, are left unclocked.
      - *approximation*
      - The rows above.
+   * - While the frame clock runs, DSP 2 is scheduled in slices of at most one
+       microsecond of virtual time, and in 25 microsecond slices otherwise,
+       so a word it is waiting for is read before the next one arrives.
+       Limitation: a DSP is run in bursts that catch up to the virtual
+       clock, not cycle by cycle, so what it sees of an event is up to one
+       slice late, and a slice of one microsecond costs host time.
+     - *approximation*
+     - The row above.
    * - The model plays output slots 0 and 1 as the left and right channels
        of a stereo 48 kHz stream to the host audio backend, one 24-bit
        sample shifted into a 32-bit one, and ignores slots 2 to 9. Slot n

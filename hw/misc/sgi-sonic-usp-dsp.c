@@ -21,6 +21,8 @@
 /* Approximation: two clocks of the 66 MHz the library holds per cycle. */
 #define DSP_CYCLE_NS    30
 #define DSP_SLICE_NS    25000
+/* A slice under half a slot (2.08 us), so a word is read before the next. */
+#define CLK_SLICE_NS    1000
 #define TMR_MIN_NS      (DSP_SLICE_NS / 10)
 #define DSP_SPAN_MAX_NS (4 * DSP_SLICE_NS)
 #define BOOT_WORDS      512
@@ -250,7 +252,8 @@ static void dsp_run(SonicUspDsp *d)
         return;
     }
     d->last_ns = MAX(d->last_ns + (int64_t)used * DSP_CYCLE_NS, now);
-    timer_mod(d->timer, now + DSP_SLICE_NS);
+    timer_mod(d->timer, now + (timer_pending(d->clk_timer) ? CLK_SLICE_NS :
+                               DSP_SLICE_NS));
 }
 
 static void dsp_timer(void *opaque)
