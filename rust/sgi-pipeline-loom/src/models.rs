@@ -742,6 +742,98 @@ fn two_clears_that_empty_the_cause_drop_the_line() {
     irq_model(PACKET | IDLE, 0, |w| w.clear(!PACKET), |w| w.clear(!IDLE));
 }
 
+/// `Front::set_directly` and `sync_line`: a set reads the word after taking the gate and shows the
+/// line, so the last set is the last read. `early` reads before the gate, the mistake the gate
+/// exists to prevent.
+struct Gated {
+    gate: loom::sync::Mutex<()>,
+    shell: Shell,
+}
+
+impl Gated {
+    fn set(&self, w: &irq::IrqWord, early: bool) {
+        let before = w.line();
+        let _g = self.gate.lock().unwrap();
+        self.shell
+            .shown
+            .store(if early { before } else { w.line() }, Release);
+    }
+
+    /// The pump: a posted event is taken, then the line is set.
+    fn pump(&self, w: &irq::IrqWord) {
+        if self.shell.posted.swap(false, AcqRel) {
+            self.set(w, false);
+        }
+    }
+}
+
+/// `Front::post_moved` for the guest (under the big lock) and the processor, each setting the line
+/// itself, or the processor posting for the pump when the shell declines, while the pump runs and
+/// once more at the end. The line shown must be the word's.
+fn delivery_model(
+    cause: u32,
+    ends: u32,
+    declines: bool,
+    early: bool,
+    guest: fn(&irq::IrqWord) -> irq::Moved,
+    processor: fn(&irq::IrqWord) -> irq::Moved,
+) {
+    check(move || {
+        let w = Arc::new(irq::IrqWord::new(PACKET | IDLE));
+        w.store(cause, PACKET | IDLE);
+        let wire = Arc::new(Gated {
+            gate: loom::sync::Mutex::new(()),
+            shell: Shell {
+                posted: AtomicBool::new(false),
+                shown: AtomicBool::new(true),
+            },
+        });
+        let update = move |wire: &Gated, w: &irq::IrqWord, m: irq::Moved, declines: bool| {
+            if m.is_some() {
+                if declines {
+                    wire.shell.posted.swap(true, AcqRel);
+                } else {
+                    wire.set(w, early);
+                }
+            }
+        };
+        let t = {
+            let (w, wire) = (w.clone(), wire.clone());
+            thread::spawn(move || update(&wire, &w, processor(&w), declines))
+        };
+        let pumper = {
+            let (w, wire) = (w.clone(), wire.clone());
+            thread::spawn(move || wire.pump(&w))
+        };
+        update(&wire, &w, guest(&w), false);
+        t.join().unwrap();
+        pumper.join().unwrap();
+        wire.pump(&w);
+        assert_eq!(w.cause(), ends, "an update was lost");
+        assert_eq!(
+            wire.shell.shown.load(Acquire),
+            w.cause() & w.enable() != 0,
+            "the line is low with a cause set and enabled"
+        );
+    });
+}
+
+#[test]
+fn a_delivery_racing_a_clear_leaves_the_line_right() {
+    delivery_model(PACKET, IDLE, false, false, |w| w.clear(!PACKET), |w| w.raise(IDLE));
+}
+
+#[test]
+fn a_declined_delivery_falls_back_to_the_pump() {
+    delivery_model(PACKET, IDLE, true, false, |w| w.clear(!PACKET), |w| w.raise(IDLE));
+}
+
+#[test]
+#[should_panic(expected = "the line is low with a cause set and enabled")]
+fn a_line_read_before_the_gate_loses_an_interrupt() {
+    delivery_model(PACKET, IDLE, false, true, |w| w.clear(!PACKET), |w| w.raise(IDLE));
+}
+
 /// The old protocol: cause, enable and a cached level, each updated on its own, the level derived
 /// from two loads. The model finds the lost interrupt.
 #[test]

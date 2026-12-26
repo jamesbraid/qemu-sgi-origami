@@ -463,6 +463,16 @@ is *inferred* from the model's code, not observed; a guest run with the
 processor thread stopped for a few milliseconds during a power button press
 would settle it.
 
+The engine's entry (25) is the one entry whose line can also be set from
+another thread. Its wire, delivered state, last message time and routing sit
+under one lock, which the controller's own update and the engine's thread
+(``sgi_cobalt_set_line_direct``, KVM with an in-kernel interrupt controller
+only) both take, so a rise sends exactly one message whichever of them sees it,
+and the mask, the controller enable and the 50 microsecond wait apply to both.
+The thread leaves a rise the wait holds to the controller's timer. The entry's
+state is saved and loaded in the same fields as the others, so a restored
+machine neither loses nor repeats the message of a rise that was in flight.
+
 A low word write that unmasks a line that is
 still asserted uses the destination last written. Linux 2.6's acknowledge
 rewrites only the low word, so waiting for the high word would lose a line

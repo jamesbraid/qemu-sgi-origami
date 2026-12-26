@@ -75,6 +75,9 @@ pub struct IrisCobaltConfig {
     pub render_threads: u32,
     /// Non-zero: the GPU back end completes markers on submission and writes pages back when looked at.
     pub lazy_writeback: u32,
+    /// Optional: set the interrupt line from the thread that moved it, with the host's user.
+    /// Nonzero when it did, zero to post an event for the pump instead; no big lock.
+    pub irq_deliver: Option<unsafe extern "C" fn(user: *mut c_void, level: c_int) -> c_int>,
 }
 
 /// Words `sgi_cobalt_gpu_phases` fills.
@@ -317,6 +320,15 @@ impl Cobalt {
 
     fn front(&self) -> Option<&Arc<Front>> {
         self.pipe.as_ref().map(|p| &p.p.front)
+    }
+
+    /// Set the line from the word through `set`, in order with the processor's own sets.
+    pub fn sync_line(&self, set: impl FnOnce(bool)) {
+        match (&self.inline, self.front()) {
+            (Some(e), _) => set(e.irq_levels() != 0),
+            (None, Some(f)) => f.sync_line(set),
+            _ => set(false),
+        }
     }
 
     /// The doorbell: a store set the owner bit of the node at pool offset `off`. Inline, wake the
@@ -1025,6 +1037,12 @@ unsafe fn construct(
             #[cfg(feature = "gpu")]
             gpu,
         );
+        if let (Some(f), Some(front)) = (c.irq_deliver, engine.front()) {
+            front.set_direct(Box::new(move |up| {
+                // SAFETY: the shell's contract for the hook.
+                unsafe { f(user as *mut c_void, c_int::from(up)) != 0 }
+            }));
+        }
         // A device lost while the engine is idle faults it, as one lost in a batch does.
         #[cfg(feature = "gpu")]
         if let (Some(loss), Some(f)) = (loss, engine.front()) {
@@ -1108,6 +1126,25 @@ pub unsafe extern "C" fn sgi_cobalt_page(h: *mut IrisEngine, page: *mut u32, pol
             } else {
                 IRIS_ENGINE_ERROR
             }
+        })
+    }
+}
+
+/// Call `set(user, level)` with the interrupt line as the engine's word gives it, in order with
+/// the sets `irq_deliver` makes: the last set is the last read.
+///
+/// # Safety
+/// `h` is a live Cobalt handle and `set` may be called with `user`.
+#[no_mangle]
+pub unsafe extern "C" fn sgi_cobalt_irq_sync(
+    h: *mut IrisEngine,
+    set: unsafe extern "C" fn(user: *mut c_void, level: c_int),
+    user: *mut c_void,
+) -> c_int {
+    unsafe {
+        call::<Engine, _>(h, Point::Pixel, IRIS_ENGINE_FAULT, |e| {
+            e.sync_line(|up| set(user, c_int::from(up)));
+            IRIS_ENGINE_OK
         })
     }
 }
@@ -1319,6 +1356,7 @@ mod tests {
     use super::*;
     use sgi_engine::ffi::*;
     use std::ptr::{null, null_mut};
+    use std::sync::atomic::{AtomicI32, Ordering::SeqCst};
     use std::sync::Condvar;
     use std::time::Instant;
 
@@ -1434,6 +1472,7 @@ mod tests {
             thread_leave: None,
             render_threads: 0,
             lazy_writeback: 0,
+            irq_deliver: None,
         };
         tweak(&mut cfg);
         unsafe { sgi_cobalt_new(&cfg, &host) }
@@ -1739,6 +1778,43 @@ mod tests {
             "the last colour was drawn"
         );
         assert!(ram[0].0 == ram[1].0, "the same memory, byte for byte");
+    }
+
+    static DIRECT_SEEN: AtomicI32 = AtomicI32::new(-1);
+    static DIRECT_TAKES: AtomicBool = AtomicBool::new(true);
+
+    unsafe extern "C" fn direct(_: *mut c_void, up: c_int) -> c_int {
+        DIRECT_SEEN.store(up, SeqCst);
+        c_int::from(DIRECT_TAKES.load(SeqCst))
+    }
+
+    unsafe extern "C" fn shown(user: *mut c_void, up: c_int) {
+        unsafe { *(user as *mut c_int) = up };
+    }
+
+    /// A stop sets the line from the processor's thread when the hook takes it, and posts an
+    /// event for the pump when it declines; either way the sync reads the word's line.
+    #[test]
+    fn a_stop_sets_the_line_itself_or_posts_it_when_the_hook_declines() {
+        for takes in [true, false] {
+            DIRECT_SEEN.store(-1, SeqCst);
+            DIRECT_TAKES.store(takes, SeqCst);
+            let mut ram = Ram(vec![0; RAM]);
+            let h = engine_with(&mut ram, true, |c| c.irq_deliver = Some(direct));
+            scene(h, &mut ram);
+            put(h, 0x10000, 0x800);
+            settle(h);
+            let mut ev = [unsafe { std::mem::zeroed::<IrisEngineEvent>() }; 8];
+            let n = unsafe { iris_engine_drain_events(h, ev.as_mut_ptr(), ev.len()) };
+            let irqs = ev[..n].iter().filter(|e| e.kind == IRIS_ENGINE_EVENT_IRQ).count();
+            let mut line: c_int = -1;
+            let user = &mut line as *mut c_int as *mut c_void;
+            let ok = unsafe { sgi_cobalt_irq_sync(h, shown, user) };
+            unsafe { iris_engine_free(h) };
+            assert_eq!((ok, line), (IRIS_ENGINE_OK, 1));
+            assert_eq!(DIRECT_SEEN.load(SeqCst), 1, "the hook saw the line rise");
+            assert_eq!(irqs, usize::from(!takes), "an event only when the hook declined");
+        }
     }
 
     #[test]

@@ -1430,6 +1430,26 @@ and its 2 and 4 byte accesses ordered, so a driver polling a node's owner bit
 sees the node's drawing first. A node or buffer in MMIO or unmapped space is a
 guest error and not a bus access (*approximation*).
 
+The interrupt line. The shell sets the line to the Cobalt chip with
+``qemu_set_irq`` from its pump, under the big lock. Under KVM with an in-kernel
+interrupt controller, and when the ``cobalt`` link names the chip (the machine
+sets it unless the I/O trace is on, which must see every line change), the
+processor's thread sets the line itself and the chip sends the message from
+there. ``qemu_set_irq`` needs the big lock and the thread cannot take it: a
+caller that holds the lock may be waiting for the thread (a settle, a save, a
+traced aperture access) and would never finish. The chip keeps the engine's
+entry (state, routing, mask, spacing) under a lock of its own that both sides
+take, so the rules of the chip's interrupt controller (:doc:`cobalt`) hold on
+either path. A rise that the spacing holds back is left to the pump, which arms
+the chip's timer: the thread posts the event as before. Every set reads the
+cause and enable word after taking one gate, so the last set is the last read
+whichever thread made it, and the line the guest sees ends equal to
+``cause & enable != 0`` (a ``loom`` model in ``rust/sgi-pipeline-loom``, with
+the declined set as its second case and a set that reads before the gate as the
+case that fails). The shell's pump sets the line through the same gate.
+``x-direct-irq=off`` keeps the pump for every set, as TCG always does. What the
+direct set saves has not been measured.
+
 ``x-gpu`` is ``off`` (the default, the CPU rasteriser) or ``gpu``, which adds
 the GPU back end below. There is no inline engine to choose, and no
 property that turns the processor or the RAM-backed pool window off. A machine
@@ -1693,8 +1713,9 @@ hardware register does is *unknown*; no driver reads one for that). A read of
 those widths was refused; the drivers read 32 bits (*approximation*). The page
 is not migrated: reset, a load and a fault rebuild it from the engine, and an
 engine that has faulted reads all ones on the page as before. A read no longer
-runs the shell's pump, so the interrupt line and the tile map follow the
-processor's notify and the next write, and not the next read.
+runs the shell's pump, so the tile map, and the interrupt line where the
+processor does not set it itself, follow the processor's notify and the next
+write, and not the next read.
 
 The processor. It applies the queued writes in order: a start word walks, a
 kick of a parked engine looks again, a kick of a stopped engine does nothing, a
@@ -1749,8 +1770,10 @@ store; a finish node also sets the cause bit. The verdict is the latch with the
 passes of every job before the marker, and none after it. A completion reports
 the pages the threads wrote before it; then the processor publishes the status
 the marker carried and sets the cause bits after, and the interrupt line follows
-the cause and enable words through the shared outbox and the shell's bottom
-half, so a guest that takes the interrupt reads the new status and memory. The
+the cause and enable words, so a guest that takes the interrupt reads the new
+status and memory. Under KVM with an in-kernel interrupt controller the
+processor sets the line itself (below); otherwise it posts an event and the
+shell's bottom half sets it. The
 shell's pump re-arms the notify with an exchange on its flag before it asks
 whether the processor has settled, and the processor's wake is an exchange on
 the same flag, so a pump that finds work pending always has a notify still to
@@ -1819,8 +1842,9 @@ AND or the sync node's whole-word store, and a guest that reads the owner word:
 every pixel is visible when the owner bit reads clear), the stale record behind
 a completion that did not wait for its draw, a two-slot ring reused
 by a third job, a producer that runs tiles while it waits, and the pump's
-notify against the processor's wake. Argued, not checked: the tile queue's
-hand-off between a producer and the worker that owns a tile, which is a
+notify against the processor's wake, and the interrupt word against the
+guest, the processor and the pump setting the line. Argued, not checked: the
+tile queue's hand-off between a producer and the worker that owns a tile, which is a
 store-then-load pattern that ``loom`` cannot order (it treats sequentially
 consistent operations as acquire-release), so its model clears the flag with an
 exchange and the sequentially consistent form is argued from the C11 model;

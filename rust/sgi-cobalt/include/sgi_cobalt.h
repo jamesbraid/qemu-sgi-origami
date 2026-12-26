@@ -51,6 +51,14 @@ typedef struct IrisCobaltConfig {
     uint32_t render_threads;
     /* Non-zero: markers complete on submission; needs the GPU back end. */
     uint32_t lazy_writeback;
+    /*
+     * Optional: set the interrupt line from the thread that moved it, with the
+     * host's user: nonzero when it did, zero to have the engine post an event
+     * for the pump instead. Runs on the engine's thread, or on a caller inside
+     * a write, and must not need the big lock. Pair it with
+     * sgi_cobalt_irq_sync wherever the shell sets the line itself.
+     */
+    int (*irq_deliver)(void *user, int level);
 } IrisCobaltConfig;
 
 /*
@@ -91,6 +99,14 @@ IrisEngine *sgi_cobalt_new(const IrisCobaltConfig *cfg,
  */
 int sgi_cobalt_aperture(IrisEngine *h, uint32_t id, uint64_t off,
                         uint8_t *buf, size_t len, int write);
+
+/*
+ * Call set(user, level) with the line as the engine's interrupt word gives it,
+ * in order with irq_deliver's sets: whichever of them ran last read the word
+ * last. For the shell's pump and reset, which hold the big lock.
+ */
+int sgi_cobalt_irq_sync(IrisEngine *h, void (*set)(void *user, int level),
+                        void *user);
 
 /* The doorbell, the register page, the processor's counters, the tiles. */
 int sgi_cobalt_doorbell(IrisEngine *h, uint64_t off);

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 use std::{
-    ffi::CStr,
+    ffi::{c_int, c_void, CStr},
     mem::offset_of,
     pin::Pin,
     ptr::{addr_of, null_mut, NonNull},
+    sync::{Mutex, MutexGuard},
 };
 
 use bql::prelude::*;
@@ -67,6 +68,8 @@ const TIMER_LINE: usize = APIC_CPU as usize;
 const TICK_NS: i64 = 1_000_000_000 / TIME_HZ as i64;
 /// The least time between two messages for one line, unless it is the timer's.
 const RISE_SPACING_NS: i64 = 50_000;
+/// The engine's entry, whose thread sets its wire without the BQL.
+const ENGINE_LINE: usize = 25;
 /// Ten seconds of 1 ms ticks; bounds the handler runs one late expiry can owe.
 const OWED_MAX: i64 = 10_000;
 
@@ -151,6 +154,78 @@ impl Drop for ApicSpace {
     }
 }
 
+/// One message to the local APIC: its address and data.
+type Msi = (u64, u32);
+
+/// One fixed, level-triggered message to the local APIC the entry names.
+fn message(lo: u32, hi: u32) -> Msi {
+    let dest = apic_hi::dest::get(hi);
+    // Destination 0 is the boot processor whatever the mode bit says.
+    let logical = dest != 0 && lo & IC_LOGICAL != 0;
+    let addr = APIC_BASE
+        | u64::from(dest) << MSI_ADDR_DEST_ID_SHIFT
+        | u64::from(logical) << MSI_ADDR_DEST_MODE_SHIFT;
+
+    (addr, (lo & IC_VECTOR) | 1 << MSI_DATA_TRIGGER_SHIFT)
+}
+
+/// What `Direct::step` found to do.
+#[derive(Debug, PartialEq)]
+enum Step {
+    Idle,
+    /// A rise held back until this time.
+    Hold(i64),
+    Send(Msi),
+}
+
+/// The engine's entry as the BQL and the engine's thread share it, under one lock: its routing,
+/// copied from the registers, and the wire and delivery state the other entries keep in cells.
+struct Direct {
+    lo: u32,
+    hi: u32,
+    enabled: bool,
+    level: bool,
+    active: bool,
+    sent_ns: i64,
+}
+
+impl Direct {
+    const RESET: Direct = Direct {
+        lo: IC_MASK,
+        hi: 0,
+        enabled: false,
+        level: false,
+        active: false,
+        sent_ns: i64::MIN,
+    };
+
+    fn on(&self) -> bool {
+        self.level && self.enabled && self.lo & IC_MASK == 0
+    }
+
+    /// `ic_update` for this entry: one message per rise, held until `RISE_SPACING_NS` after the
+    /// last one.
+    fn step(&mut self, now: i64) -> Step {
+        let on = self.on();
+
+        if on == self.active {
+            return Step::Idle;
+        }
+        if on {
+            let ready = self.sent_ns.saturating_add(RISE_SPACING_NS);
+
+            if now < ready {
+                return Step::Hold(ready);
+            }
+            self.sent_ns = now;
+            self.active = true;
+            return Step::Send(message(self.lo, self.hi));
+        }
+        self.active = false;
+        Step::Idle
+    }
+}
+
 /// The timer, with the chip it belongs to for its expiry callback.
 struct CobaltTimer {
     timer: Timer,
@@ -191,6 +266,8 @@ pub struct CobaltState {
     sent_ns: [BqlCell<i64>; LINES],
     /// Sends the messages that `RISE_SPACING_NS` held back.
     respace: CobaltTimer,
+    /// The engine's entry: its wire, state and routing live here, not in the cells above.
+    direct: Mutex<Direct>,
 
     timer: CobaltTimer,
     control: BqlCell<u32>,
@@ -231,16 +308,8 @@ impl CobaltState {
         self.level.get() | if timer { 1 << TIMER_LINE } else { 0 }
     }
 
-    /// One fixed, level-triggered message to the local APIC the entry names.
     fn deliver(&self, n: usize) {
-        let dest = apic_hi::dest::get(self.hi[n].get());
-        let lo = self.lo[n].get();
-        // Destination 0 is the boot processor whatever the mode bit says.
-        let logical = dest != 0 && lo & IC_LOGICAL != 0;
-        let addr = APIC_BASE
-            | u64::from(dest) << MSI_ADDR_DEST_ID_SHIFT
-            | u64::from(logical) << MSI_ADDR_DEST_MODE_SHIFT;
-        let data = (lo & IC_VECTOR) | 1 << MSI_DATA_TRIGGER_SHIFT;
+        let (addr, data) = message(self.lo[n].get(), self.hi[n].get());
 
         self.apic_as.write_le32(addr, data);
         self.sent_ns[n].set(now_ns());
@@ -261,6 +330,12 @@ impl CobaltState {
         let mut due: Option<i64> = None;
 
         for n in 0..LINES {
+            if n == ENGINE_LINE {
+                if let Some(ready) = self.direct_update() {
+                    due = due.map_or(Some(ready), |d| Some(d.min(ready)));
+                }
+                continue;
+            }
             let mut on = self.entry_on(n);
 
             if on == (self.active.get().extract(n as u32, 1) != 0) {
@@ -286,9 +361,81 @@ impl CobaltState {
     }
 
     fn set_line(&self, n: u32, level: u32) {
-        self.level
-            .set(self.level.get().deposit(n, 1, u32::from(level != 0)));
+        if n as usize == ENGINE_LINE {
+            self.direct().level = level != 0;
+        } else {
+            self.level
+                .set(self.level.get().deposit(n, 1, u32::from(level != 0)));
+        }
         self.ic_update();
+    }
+
+    fn direct(&self) -> MutexGuard<'_, Direct> {
+        self.direct.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Copy the registers' routing of the engine's entry for its thread.
+    fn direct_route(&self, d: &mut Direct) {
+        d.lo = self.lo[ENGINE_LINE].get();
+        d.hi = self.hi[ENGINE_LINE].get();
+        d.enabled = self.id.get() & ID_ENABLE != 0;
+    }
+
+    /// `ic_update` for the engine's entry; the time a held rise is due, if one is.
+    fn direct_update(&self) -> Option<i64> {
+        let step = {
+            let mut d = self.direct();
+            self.direct_route(&mut d);
+            d.step(now_ns())
+        };
+        match step {
+            Step::Idle => None,
+            Step::Hold(ready) => Some(ready),
+            Step::Send((addr, data)) => {
+                self.apic_as.write_le32(addr, data);
+                None
+            }
+        }
+    }
+
+    /// Set the engine's wire from its own thread, without the BQL, and send what a rise owes.
+    /// False: a rise the spacing holds, which needs the BQL's timer, so `set_line` must see it.
+    fn set_engine_line(&self, level: bool, send: impl FnOnce(Msi)) -> bool {
+        let step = {
+            let mut d = self.direct();
+            d.level = level;
+            d.step(now_ns())
+        };
+        match step {
+            Step::Hold(_) => false,
+            Step::Send(msi) => {
+                send(msi);
+                true
+            }
+            Step::Idle => true,
+        }
+    }
+
+    /// The vmstate fields hold the engine's entry with the others'.
+    fn ic_pre_save(&self) -> Result<(), migration::Infallible> {
+        let d = self.direct();
+        let bit = |v: u32, on: bool| v & !(1 << ENGINE_LINE) | u32::from(on) << ENGINE_LINE;
+
+        self.level.set(bit(self.level.get(), d.level));
+        self.active.set(bit(self.active.get(), d.active));
+        self.sent_ns[ENGINE_LINE].set(d.sent_ns);
+        Ok(())
+    }
+
+    fn ic_post_load(&self, _version_id: u8) -> Result<(), migration::InvalidError> {
+        let mut d = self.direct();
+        let bit = |v: u32| v >> ENGINE_LINE & 1 != 0;
+
+        d.level = bit(self.level.get());
+        d.active = bit(self.active.get());
+        d.sent_ns = self.sent_ns[ENGINE_LINE].get();
+        self.direct_route(&mut d);
+        Ok(())
     }
 
     fn ic_read(&self, addr: hwaddr, size: u32) -> u64 {
@@ -632,6 +779,8 @@ impl CobaltState {
             timer_handler,
             |t| &mut t.timer,
         );
+        let mut slot = uninit_field_mut!(*this, direct);
+        slot.write(Mutex::new(Direct::RESET));
         let mut slot = uninit_field_mut!(*this, respace);
         let respace = slot.write(CobaltTimer {
             // SAFETY: initialized just below, before any use.
@@ -686,6 +835,12 @@ impl CobaltState {
         for sent in &self.sent_ns {
             sent.set(i64::MIN);
         }
+        let mut d = self.direct();
+        *d = Direct {
+            level: d.level,
+            ..Direct::RESET
+        };
+        drop(d);
         self.respace.timer.delete();
         self.timer.timer.delete();
         self.control.set(0);
@@ -768,6 +923,8 @@ const VMSTATE_COBALT: VMStateDescription<CobaltState> =
         .name(c"sgi-cobalt")
         .version_id(1)
         .minimum_version_id(1)
+        .pre_save(&CobaltState::ic_pre_save)
+        .post_load(&CobaltState::ic_post_load)
         .fields(vmstate_fields! {
             vmstate_of!(CobaltState, lo),
             vmstate_of!(CobaltState, hi),
@@ -807,3 +964,87 @@ impl ResettablePhasesImpl for CobaltState {
 }
 
 impl SysBusDeviceImpl for CobaltState {}
+
+/// Sends one message, with the caller's `opaque`.
+type SendFn = unsafe extern "C" fn(opaque: *mut c_void, addr: u64, data: u32);
+
+/// Set entry `n`'s wire from a thread that does not hold the BQL, and send the message it owes
+/// with `send`. Nonzero: done. Zero: the caller sets the wire with `qemu_set_irq` under the BQL
+/// instead, for an entry this does not take and for a rise the spacing holds.
+///
+/// # Safety
+/// `chip` is a realized sgi-cobalt device; `send` may be called with `opaque` and must not need
+/// the BQL.
+#[no_mangle]
+pub unsafe extern "C" fn sgi_cobalt_set_line_direct(
+    chip: *const c_void,
+    n: c_int,
+    level: c_int,
+    send: SendFn,
+    opaque: *mut c_void,
+) -> c_int {
+    if n != ENGINE_LINE as c_int {
+        return 0;
+    }
+    // SAFETY: only the lock-guarded `direct` is touched; the chip outlives its callers.
+    let chip = unsafe { &*chip.cast::<CobaltState>() };
+
+    // SAFETY: the contract of `send`.
+    c_int::from(chip.set_engine_line(level != 0, |(addr, data)| unsafe {
+        send(opaque, addr, data)
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ROUTE: u32 = 0x30;
+
+    fn on() -> Direct {
+        Direct {
+            lo: ROUTE,
+            enabled: true,
+            ..Direct::RESET
+        }
+    }
+
+    #[test]
+    fn a_rise_sends_one_message_and_a_held_one_waits() {
+        let mut d = on();
+        d.level = true;
+        let msi = message(ROUTE, 0);
+
+        assert_eq!(d.step(0), Step::Send(msi));
+        assert_eq!(d.step(1), Step::Idle, "on and delivered");
+        d.level = false;
+        assert_eq!(d.step(2), Step::Idle);
+        d.level = true;
+        assert_eq!(d.step(RISE_SPACING_NS - 1), Step::Hold(RISE_SPACING_NS));
+        assert!(!d.active, "a held rise is not marked delivered");
+        assert_eq!(d.step(RISE_SPACING_NS), Step::Send(msi));
+    }
+
+    #[test]
+    fn a_mask_or_a_disabled_controller_holds_the_rise_until_it_lifts() {
+        let mut d = on();
+        d.level = true;
+        d.lo |= IC_MASK;
+        assert_eq!(d.step(0), Step::Idle);
+        d.lo &= !IC_MASK;
+        d.enabled = false;
+        assert_eq!(d.step(0), Step::Idle);
+        d.enabled = true;
+        assert_eq!(d.step(0), Step::Send(message(ROUTE, 0)));
+    }
+
+    #[test]
+    fn a_fall_clears_the_delivered_state_without_a_message() {
+        let mut d = on();
+        d.level = true;
+        d.step(0);
+        d.level = false;
+        assert_eq!(d.step(1), Step::Idle);
+        assert!(!d.active);
+    }
+}

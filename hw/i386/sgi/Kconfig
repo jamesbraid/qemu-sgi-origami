@@ -65,6 +65,7 @@ config SGI_ARSENIC
 config SGI_COBALT_ENGINE
     bool
     depends on I386 && HAVE_RUST && HAVE_SGI_GPU
+    select SGI_COBALT
     select SGI_DISPLAY
 
 # Video in and out, the analog video jack and IEEE 1394 of the Visual

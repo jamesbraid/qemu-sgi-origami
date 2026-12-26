@@ -612,6 +612,11 @@ static void visws_init(MachineState *machine)
                              &error_abort);
     object_property_set_link(OBJECT(engine), "display", OBJECT(arsenic),
                              &error_abort);
+    /* The I/O trace sees every line change, so its engine line stays put. */
+    if (!s->io_trace) {
+        object_property_set_link(OBJECT(engine), "cobalt", OBJECT(cobalt),
+                                 &error_abort);
+    }
     sysbus_realize_and_unref(SYS_BUS_DEVICE(engine), &error_fatal);
     s->tpr = s->tpr_patching ? visws_tpr_new(machine) : NULL;
     if (s->tpr) {
