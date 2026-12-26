@@ -548,6 +548,11 @@ Published inventories, posts, photographs and messages, cited as ``web:<id>``.
 ``bukosek-sgi-octane``
    *SGI Octane, Andrej Bukosek's hardware collection page, with hinv -mvv*. Andrej Bukosek. Web post, cited by section. `<https://bukosek.si/hardware/collection/sgi-octane.html>`__ SHA-256 ``40adeafea67e59234bb038883e78d17e54857a56669556e69d94269879a5fbfb``. Public web page; may be quoted.
 
+.. _sgi-ref-cd-ist-3-24:
+
+``cd-ist-3.24``
+   *CD-IST 3.24, the SGI diagnostic tools disc*. Silicon Graphics. Service doc, cited by entry. `<https://www.graphica.com.au/files/CD-IST_3.24.tar.gz>`__ SHA-256 ``10441afaa94787ecfaf597829eae4f0e02e1007682a04fe98704f404719425aa``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
 .. _sgi-ref-commons-ip30-030-0887-003-rev-f:
 
 ``commons-ip30-030-0887-003-rev-f``
