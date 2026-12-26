@@ -30,8 +30,9 @@ struct SGIMACEEthState {
     uint64_t station;
     uint64_t secondary_station;
     uint64_t multicast_mask;
+    uint64_t tx_diag[8];
     uint8_t rx_delay;
-    uint8_t rx_threshold_retirement;
+    uint8_t rx_host_flow_control;
     uint64_t tx_base;
     uint32_t int_status;
     uint64_t tx_vector;
@@ -61,11 +62,15 @@ struct SGIMACEEthState {
     ICS1890State *phy;
     QEMUTimer *mdio_timer;
     QEMUTimer *rx_timer;
+    QEMUTimer *rx_underflow_timer;
+    QEMUTimer *tx_done_timer;
     bool rx_pending;
     bool rx_gather_open;
     uint32_t rx_gather_address;
     uint16_t rx_gather_cursor;
+    uint8_t rx_gather_sequence;
     QEMUBH *flush_bh;
+    bool flush_rx_only;
     uint16_t mdio_data;
     uint16_t mdio_address;
     uint16_t mdio_pending_value;

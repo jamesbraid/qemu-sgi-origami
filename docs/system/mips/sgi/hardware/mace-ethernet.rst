@@ -14,7 +14,8 @@ from a transmit ring and into receive buffers
 (:src:`sgi-mace-2.0-spec p. 70`), *established*. QEMU
 models it as ``sgi-mace-eth`` in ``hw/net/sgi-mace-eth.c``, a child of
 ``sgi-mace`` mapped at MACE offset ``0x280000``. The ``o2`` machine
-(:ref:`sgi-ip32`) fits it, with an ICS1890 PHY at MII address 8. Facts are rated as
+(:ref:`sgi-ip32`) fits it, with an ICS1890 PHY at MII address 8. Facts are
+rated as
 described in :ref:`sgi-ratings`.
 
 .. seealso::
@@ -128,26 +129,35 @@ unmodelled.
    * - ``0xa0``
      - Station address
      - 0
-     - 48 bits.
+     - 64 bits; the low 48 are the address.
    * - ``0xa8``
      - Secondary address
      - 0
-     - 48 bits; a non-zero value logs ``LOG_UNIMP``.
+     - 64 bits; the low 48 are the address.
    * - ``0xb0``
      - Multicast hash mask
      - 0
-     - Stored; a non-zero value logs ``LOG_UNIMP``.
+     - 64 bits.
    * - ``0xb8``
      - Transmit ring base
      - 0
-     - Bits 31:13.
+     - 64 bits; the ring uses 31:13.
+   * - ``0xc0`` to ``0xf8``
+     - Transmit diagnostic words
+     - 0
+     - 64-bit storage.
    * - ``0x100`` to ``0x1f8``
      - Receive cluster FIFO data port, 32 copies
      - n/a
      - See below.
 
-The transmit diagnostic registers (``0xc0`` to ``0xf8``) are absent: access
-logs ``LOG_UNIMP`` and reads return 0. The model accepts misaligned
+Software reads back all 64 bits of ``0xa0`` to ``0xf8`` as written with the
+MAC core held in reset
+(:re:`chips devices/mace_ethernet/driver-questions.md#registers-from-0xa0-to-0xf8
+@68810977ff83; software expectation; software`).
+The model keeps them as storage at any time, and masks only where it uses an
+address. It never copies transmit headers or pointers into ``0xc0`` to
+``0xf8``; their contents during DMA are *unknown*. The model accepts misaligned
 accesses to registers only as listed under `Access widths`_.
 
 MAC control
@@ -159,29 +169,58 @@ collision), 6:5 the destination filter mode, 7 link-failure enable,
 and 14:8, 21:15 and 28:22 the three inter-packet gaps
 :src:`sgi-mace-2.0-spec p. 71`, *established*. The model stores the low
 29 bits and sets bit 29, so the three-bit revision field in bits 31:29
-reads 1. It uses the filter mode and the link failure enable. It does not use duplex, speed or the gaps. Setting
-loopback or SIA logs ``LOG_UNIMP`` and, while either is set, the model
+reads 1. Duplex, speed and the gaps read back as written and change nothing:
+packets move without line timing, and what a part does when the MAC and PHY
+disagree is *unknown*. Software sets both from the PHY, which reports the
+negotiated or forced mode (:doc:`ics1890`). SIA select outside loopback logs
+``LOG_UNIMP`` and the model
 treats the link as down.
+
+Internal loopback turns transmitted packets back on the internal MII bus and
+ignores the speed and interface selects :src:`sgi-mace-2.0-spec p. 71`,
+*established*. The model passes each transmitted frame to its own receive
+filter, needs no PHY or link, and ignores the network. A looped frame that
+finds no receive buffer is dropped with interrupt bit 6, on every machine
+variant. With SIA select also set, loopback forces a collision
+:src:`sgi-mace-2.0-spec p. 71`, so the transmit aborts (`Transmit`_).
 
 The destination filter modes are: 0 physical address only, 1 physical,
 broadcast and multicast hash matches, 2 physical, broadcast and all
 multicast, 3 everything :src:`sgi-mace-2.0-spec p. 71`. The model accepts
-the station address, the broadcast address in modes 1 to 3, all multicast
-in mode 2 and everything in mode 3. In mode 1 a multicast frame is dropped
-and ``LOG_UNIMP`` logged, since the hash is not modelled.
+either station address, the broadcast address in modes 1 to 3, a multicast
+address whose hash bit is set in modes 1 and 2, all multicast in mode 2 and
+everything in mode 3.
 
 The filter has two physical station addresses, a 64-bit hashed multicast
 mask and the broadcast address :src:`sgi-mace-2.0-spec p. 77`, *established*
 (:re:`chips devices/mace_ethernet/mace-ethernet.md#address-filter
-@a0754035dc21; established; spec page`). A destination
+@2968f71f4f19; established; spec page`). A destination
 is multicast when the least significant bit of its first byte is 1. The hash
 index is the six most significant bits of a 32-bit CRC computed over the
 48-bit destination address, and a set bit at that index in the mask passes the
-packet. The mask does not filter exactly, so software must still reject
-unwanted multicast addresses itself :src:`sgi-mace-2.0-spec p. 77`, *established*. The
+packet. The CRC is the Ethernet generator over the address in wire order, each
+byte least significant bit first, starting at all ones with no final
+complement. The specification does not say which end of the mask is index 0;
+IRIX sets bit ``1 << index``, and the model follows
+(:re:`chips devices/mace_ethernet/mace-ethernet.md#address-filter
+@2968f71f4f19; software expectation; software`). The mask does not filter exactly, so software must still reject
+unwanted multicast addresses itself :src:`sgi-mace-2.0-spec p. 77`,
+*established*. The
 register list calls ``0xa8`` the secondary physical or multicast station
 address and lists the incoming message queue registers at ``0x80`` to ``0x98``
 as reserved read-only :src:`sgi-mace-2.0-spec p. 70`, *established*.
+
+The model matches the secondary register like the station address, in every
+mode, and reports it as a physical match, an *approximation*: whether a match
+on it sets bit 26, bit 25 or neither is *unknown*
+(:re:`chips devices/mace_ethernet/driver-questions.md#receive-status-flags
+@14fa8fca23c4; unknown; spec page`).
+
+Reset leaves both station registers 0 and the model compares them at once, so a
+frame to ``00:00:00:00:00:00`` passes every filter mode until software writes
+both. What the chip's registers hold after reset, and whether it accepts such a
+frame, is *unknown*; this is an *approximation*. Sending one to a part straight
+after reset would settle it.
 
 Station address
 ---------------
@@ -191,11 +230,13 @@ on the wire :src:`sgi-mace-2.0-spec p. 77`. Linux ``meth.c`` and OpenBSD
 pack the first byte in bits 47:40 instead, *software expectation*
 (:re:`chips
 devices/mace_ethernet/mace-ethernet.md#station-address-byte-order-what-software-writes
-@a0754035dc21; software expectation; software`). The
+@2968f71f4f19; software expectation; software`). The
 model follows the drivers: octet *i* of the destination address is
-compared with bits ``8 * (5 - i)`` of the register. The specification's
-prose and the drivers disagree, *unknown* for the chip; a read of the
-register on hardware would settle it.
+compared with bits ``8 * (5 - i)`` of the register, and of the secondary
+address register. The specification's
+prose and the drivers disagree, *unknown* for the chip. Reading the register
+back would not settle it; receiving frames for an asymmetric address and for
+its byte-reversed twin on hardware would.
 
 The register is software-programmed: reset leaves it 0 and the model never
 loads it. The adapter's ``mac`` (its QEMU address) reaches only ``info
@@ -221,10 +262,10 @@ Bits 7:0 are event flags, cleared by writing one
    * - 0
      - Transmit ring empty
      - Set when interrupt enable and DMA enable are on and the ring is
-       empty with the link up.
+       empty, with the link up or in loopback.
    * - 1
      - Transmit packet with the interrupt request flag sent
-     - Set per packet.
+     - Set for a flagged packet after its time on the wire (`Transmit`_).
    * - 2
      - PHY link failure
      - Set when the link drops with MAC control bit 7 set.
@@ -233,22 +274,69 @@ Bits 7:0 are event flags, cleared by writing one
      - Set on a DMA fault.
    * - 4
      - Transmit abort
-     - Set on an invalid descriptor.
+     - Set on an invalid descriptor and on a forced collision.
    * - 5
      - Receive threshold
      - See `Receive`_.
    * - 6
      - Receive cluster FIFO underflow
-     - Set when a frame arrives with no buffer queued.
+     - Set when a frame arrives with no buffer queued. The ``o2`` machine's
+       variant keeps a network frame waiting until a buffer is posted and
+       sets the bit a frame time later (`Receive`_).
    * - 7
      - Receive DMA FIFO overflow
-     - Never set.
+     - Never set: model DMA completes at once, so no internal FIFO fills.
 
 Reads also return the receive FIFO read pointer in bits 12:8, the
-transmit read pointer in 24:16 and the receive sequence number in 29:25.
-Bit 30, the multicast hash output, is never set. Bits 2, 3, 4, 6 and 7
-raise the interrupt output whenever set. Bits 0, 1 and 5 raise it only
-with their DMA control enables. The output drives CRIME slot 3 through
+transmit read pointer in 24:16 and in 29:25 the starting sequence number of
+the cluster at the head of the receive FIFO
+:src:`sgi-mace-2.0-spec p. 72`, which for an open gathered cluster is that of
+its first packet.
+With the MAC out of reset and receive DMA off, bit 30 reads the multicast
+mask bit that DMA control bits 14:9 select
+(:re:`chips devices/mace_ethernet/driver-questions.md#multicast-hash-test-bit
+@68810977ff83; software expectation; software`);
+otherwise the model reads 0. With receive DMA on the value is *unknown*: the
+specification's wording suggests the bit holds its last value, and Linux's
+``meth.h`` states the opposite enable condition
+(:re:`chips devices/mace_ethernet/driver-questions.md#multicast-hash-test-bit
+@14fa8fca23c4; unknown; spec page`).
+Reading 0 there is an *approximation*. Bits 3, 4, 6 and 7
+raise the interrupt output whenever set. Bit 0 raises it only with transmit
+DMA and the transmit interrupt enable on, bits 1 and 2 only with transmit
+DMA on, and bit 5 only with receive DMA and the receive interrupt enable on.
+A disabled transmit channel masks the non-fatal transmit interrupts, a
+disabled receive channel the receive interrupts
+:src:`sgi-mace-2.0-spec p. 73`, *established*, and only the empty ring has
+its own enable. Taking bits 0 to 2 as the non-fatal ones is *inferred*, so
+the mask on the link-failure flag is too; that flag does not depend on
+receive DMA
+(:re:`chips
+devices/mace_ethernet/driver-questions.md#what-gates-the-threshold-and-link-failure-flags
+@5ef6abdf44d0; inferred; spec page`).
+
+Whether a clear receive DMA enable also masks bit 6, receive underflow, is
+*unknown*. The quoted sentence does not list the receive interrupts, and Linux
+turning receive DMA off after an underflow does not tell a masked flag from one
+that no new frame sets. The model leaves bit 6 unmasked, an *approximation*: a
+guest that turns receive DMA off with the bit set keeps the line asserted. The
+line state on a part in that condition would settle it.
+
+Whether masking keeps a status bit clear or only holds off the line is
+*unknown*. The model holds off the line and keeps bits 1 and 2, but bit 0
+reads 0 while its enable is clear, and bit 5 is not newly set while receive
+DMA is off, though one already set stays until the FIFO count equals the
+threshold
+(:re:`chips devices/mace_ethernet/driver-questions.md#bits-5-and-0-drop-without-an-acknowledge
+@68810977ff83; software expectation; software`).
+This is an *approximation*: software polling a masked flag may see a
+different value on hardware, and a status read on a part with the channel
+disabled would settle it. Bit 5 depends on neither transmit DMA enable nor
+MAC core reset, *inferred*. The model clears DMA control and the flags when
+the reset is asserted; whether hardware does is *unknown*. Whether the reset
+stops link-failure scanning is *unknown*, and the model raises bit 2
+regardless, an *approximation*. The
+output drives CRIME slot 3 through
 MACE :src:`sgi-mace-2.0-spec p. 72, 179`, *established*; both captures report
 interrupt 3, *observed*.
 
@@ -263,7 +351,8 @@ enable, 14:12 receive start offset in 64-bit words, 11 packet gathering,
 *software expectation*.
 
 Changing the ring size while either DMA engine is on is ignored with
-``LOG_GUEST_ERROR``. The transmit interrupt alias and the receive
+``LOG_GUEST_ERROR``; with the MAC held in reset the engines are not live and
+the new size is taken. The transmit interrupt alias and the receive
 interrupt alias write only their fields and read nothing.
 
 Transmit
@@ -280,26 +369,77 @@ Each slot starts with a command word :src:`sgi-mace-2.0-spec p. 79`:
 15:0 length minus one, 22:16 offset of the first data byte in the slot
 (8 or more; 0 means the data starts at the first concatenation pointer),
 23 stop on abort, 24 interrupt when sent, 27:25 valid flags for three
-concatenation pointers. Message headers always start on a 128-byte boundary. The
+concatenation pointers. Message headers always start on a 128-byte boundary.
+The
 inline data is back-filled so that its end is on an 8-byte boundary, even for a
-packet with no pointers, and the pointer words are optional and may carry packet
+packet with no pointers, and the pointer words are optional and may carry
+packet
 data when no pointer uses them. The pointers address data inside 4 KiB aligned
-buffers :src:`sgi-mace-2.0-spec p. 78`, *established*. A pointer word holds an address in bits 31:3 and
+buffers :src:`sgi-mace-2.0-spec p. 78`, *established*. A pointer word holds
+an address in bits 31:3 and
 a length minus one in 47:32. After transmission the first word is
 overwritten with a status vector: length in 15:0, success in bit 23 and
 done in bit 63.
 
 The model transmits only while DMA is enabled, the MAC is out of reset and
-the link is up. It reads slots from the read pointer up to the write
+the link is up or the MAC is in loopback. It reads slots from the read
+pointer up to the write
 pointer, gathers the inline bytes and up to three pointers, sends the frame
 to the network backend and writes back a status vector with the done bit,
-the success bit and the length. Collision count, deferral and abort bits
-are never set. A descriptor the model finds invalid, with reserved
+the success bit and the length.
+
+The status vector and read pointer update as soon as the frame goes to the
+backend, but the interrupt that command bit 24 asks for, bit 1, is set only
+after the frame's time on the wire at the negotiated speed, counted as for
+receive underflow. The specification has it follow the packet being sent
+:src:`sgi-mace-2.0-spec p. 72, 79`, *established*. The delay, on virtual time
+from the pointer write and ignoring any frame ahead in the ring, is an
+*approximation*, as is updating the vector and pointer first. While one
+request is pending a later one keeps the earlier time and adds no second
+interrupt, also an *approximation*: software that acknowledges between the two
+sees only the first. With a request already pending, a later frame's interrupt
+can come before that frame's own wire time has passed, because the earlier
+deadline stands. Clearing transmit DMA enable leaves the timer armed: bit 1
+still appears at the deadline, while the interrupt output stays masked.
+Internal loopback sets bit 1 at once, since no source
+gives it a wire time.
+
+The only abort the model produces is the forced collision in loopback. Its
+status vector has the done bit, the excess-collision bit (26) and the length
+:src:`sgi-mace-2.0-spec p. 79`. Reporting excess collisions rather than a late
+collision is *inferred*
+(:re:`chips devices/mace_ethernet/driver-questions.md#forced-transmit-collision
+@14fa8fca23c4; inferred; spec page`).
+The retry count at the drop is *unknown* and the model leaves it 0, an
+*approximation*. The model consumes the
+slot and sets interrupt bit 4. With command bit 23 set it also clears transmit
+enable, and setting the enable again resumes with the next slot, *inferred*.
+With bit 23 clear the model keeps transmitting and logs ``LOG_UNIMP``, an
+*approximation*. The specification also says an abort stops DMA
+:src:`sgi-mace-2.0-spec p. 72`, so what a part does with the bit clear is
+*unknown*
+(:re:`chips devices/mace_ethernet/driver-questions.md#transmit-abort-and-command-bit-23
+@68810977ff83; unknown; spec page`);
+stopping only with the bit set is the one reading under which it does
+anything. If a part stops regardless, the model sends later slots that
+hardware would hold. A forced collision on hardware with the bit clear,
+reading back transmit enable and the read pointer, would settle it.
+Collision counts, deferral, late collision, underrun and excessive length are
+never reported.
+
+A descriptor the model finds invalid, with reserved
 command bits set, a length over 2048 bytes, a bad start offset or flag
 combination, or pointers that do not sum to the length, logs
 ``LOG_GUEST_ERROR``, sets bit 4, stops the engine and clears transmit enable.
-A DMA fault sets bit 3 and stops it the same way. A write to the transmit
-pointer beyond the active ring is refused with ``LOG_UNIMP``.
+A transmit DMA fault sets bit 3 and stops it the same way. A receive DMA
+fault stops receive until the MAC is reset and sets no MACE flag
+(:re:`chips devices/mace_ethernet/driver-questions.md#receive-dma-memory-errors
+@68810977ff83; inferred; spec page`);
+stopping is an *approximation*. A transfer to memory that no CRIME bank
+matches is also recorded in CRIME's memory error registers, under the source
+IDs listed there (:ref:`MACE source IDs <sgi-crime-mace-source-id>`), an *approximation*
+(case ``unfitted-crime-bank`` in ``sgi-mace-eth-test.c``). A write to the
+transmit pointer beyond the active ring is refused with ``LOG_UNIMP``.
 
 The specification says the read pointer resets only through the DMA
 engine reset :src:`sgi-mace-2.0-spec p. 74`; how software triggers that
@@ -326,30 +466,86 @@ A frame lands in a 256-byte bucket: the status vector in the first
 64-bit word, then the data after the start offset set in DMA control
 plus 2 bytes of padding :src:`sgi-mace-2.0-spec p. 80`. The vector holds
 the true length of the packet in 15:0 (the model counts the 4-byte FCS
-in it), the broadcast flag (20) and
-physical-match flag (26), the sequence number in 31:27, a 16-bit partial
+in it), the broadcast flag (20),
+physical-match flag (26, either station address), multicast flag (19) and
+multicast filter match flag (25), the sequence number in 31:27, a 16-bit
+partial
 Internet checksum in 47:32 and a one in bit 63 :src:`sgi-mace-2.0-spec
-p. 81`. The model sets only the broadcast and physical-match flags, adds
+p. 81`.
+
+A broadcast sets the multicast flag as well as the broadcast flag, *inferred*,
+and a frame that only promiscuous mode admits sets none of bits 20, 25 and
+26, *inferred*
+(:re:`chips devices/mace_ethernet/driver-questions.md#receive-status-flags
+@14fa8fca23c4; inferred; spec page`).
+The model sets the filter match flag when a group address other than
+broadcast hits the hash mask, whatever the filter mode. Whether all-multicast
+mode sets bit 25 is *unknown*, so that is an *approximation*.
+
+It adds
 the FCS it computes, and sums the frame and FCS 16 bits at a time with
-carry folded for the checksum. The other flags are never set. Frames
+carry folded for the checksum. The carrier and error flags are never set.
+Frames
 under 60 bytes are dropped unless runts are enabled; frames over 1514
-bytes are dropped with ``LOG_GUEST_ERROR``. If no buffer is queued the
-frame is dropped and bit 6 set.
+bytes are dropped with ``LOG_GUEST_ERROR``.
+
+A frame that arrives with no buffer queued sets bit 6
+:src:`sgi-mace-2.0-spec p. 72`, *established*. The frame is dropped, receive
+DMA keeps running and no FIFO index moves, and each later such frame sets
+the bit again, all *inferred*. Whether the bit returns after an acknowledge
+with no new frame is *unknown*; the model sets it again only for a frame it is
+keeping waiting, below
+(:re:`chips
+devices/mace_ethernet/driver-questions.md#receive-cluster-underflow
+@5ef6abdf44d0; inferred; spec page`).
+Linux ``meth.c`` depends on the bit: when all 16 clusters fill before it
+runs, it leaves its receive loop only once a further frame sets it, *software
+expectation*. IRIX takes the completed clusters and reposts, then lowers its
+receive delay by one count if it is above zero, counts an input error and an
+underflow, and acknowledges bits 6 and 7
+(:re:`chips
+devices/mace_ethernet/driver-questions.md#receive-cluster-underflow
+@5ef6abdf44d0; software expectation; software`).
+
+The ``o2`` machine's variant keeps the network frame in QEMU's queue until
+software posts a buffer, so that a burst from the network backend arrives
+whole. With the FIFO empty it sets bit 6 only after the waiting frame's time on
+the wire at the negotiated speed, counting preamble, FCS and gap (123 us for
+1514 bytes at 100 Mb/s), and only if no buffer has been posted by then. This is
+our *approximation* of link pacing: the backend delivers a burst far faster
+than a wire, and IRIX counts an input error for each underflow it sees. The
+chips repository gives no other bound, since whether a short frame can wait in
+the chip's own receive buffers is *unknown*.
+
+This host flow control is also an *approximation* in losing no frame where
+hardware would drop some. After an acknowledge with the FIFO still empty and a
+frame waiting, the bit returns a frame time later, so a guest that acknowledges
+without ever posting a buffer keeps taking the interrupt. A test on hardware
+that counts frames lost to a burst would size the difference. A frame stays
+queued while receive DMA is off, as Linux leaves it while handling an
+underflow, or while the MAC is held in reset. Frames held while receive is off,
+across an ``ifconfig`` down and up included, are delivered late where hardware
+would drop them, part of the same *approximation*. A system reset, a VM stop or
+a retry with the link down drops the queued frames, so ``stop`` and ``cont``,
+``savevm`` and a restore all lose them. Looped frames never wait.
 
 With gathering on, small back-to-back frames share a cluster when the
 delay counter is running and at least four buffers are queued. The delay
 is the 6-bit register at ``0x18`` in 30.69 µs steps
 :src:`sgi-mace-2.0-spec p. 73, 80`; the model uses 30690 ns.
 
-The receive interrupt is on while DMA and the interrupt enable are on and
-the FIFO count differs from the threshold. The specification states this
-as ``!(Threshold != FIFO Count)`` and also as "disabled when equal"
-:src:`sgi-mace-2.0-spec p. 73-74`, which conflict. The model uses the
-inequality, an *approximation*, and sets the event only while the delay
-register is zero and no gathered cluster is pending; otherwise it waits
-for the delay to expire. The ``o2`` machine selects a variant that sets the
-event only as a frame, or the delay, completes and clears it when the count
-again equals the threshold, also an *approximation*.
+The receive threshold condition holds while the FIFO count differs from the
+threshold, and bit 5 clears without an acknowledge once they are equal
+(:re:`chips devices/mace_ethernet/driver-questions.md#receive-threshold-polarity
+@68810977ff83; software expectation; software`).
+IRIX's interrupt loop waits for that. The specification also prints the
+Boolean ``!(Threshold != FIFO Count)`` :src:`sgi-mace-2.0-spec p. 73-74`,
+taken as a misprint. The model sets bit 5 whenever receive DMA is on and the
+two differ, so an acknowledge or a new threshold shows at once. The one
+exception is a running delay count, which a packet starts and which holds
+the event until it expires or fewer than four buffers remain
+:src:`sgi-mace-2.0-spec p. 73, 80`. That a delay register alone, with no
+packet pending, holds nothing back is *inferred*.
 
 PHY management
 ==============
@@ -437,14 +633,17 @@ Model limits
 ============
 
 - No default PHY, so no link and no traffic without ``phy-ics1890``.
-- Multicast hashing, the secondary address, MAC loopback, SIA, duplex,
-  speed, the inter-packet gaps, collision backoff and the transmit
-  diagnostic registers are absent. Several log ``LOG_UNIMP`` when
-  programmed.
-- Receive status flags other than broadcast and physical match, the
-  receive FIFO overflow event and transmit abort causes are never raised.
-- The transmit restart sequence and the receive threshold rule are
-  approximations (`Transmit`_, `Receive`_).
+- The SIA interface and line timing (duplex, speed, inter-packet gaps,
+  collision backoff) are absent.
+- The transmit engine does not load the diagnostic words.
+- Receive carrier and error flags, the receive FIFO overflow event and every
+  transmit abort cause except excess collisions are never raised.
+- A loopback set in the PHY rather than the MAC takes the link down.
+- Whether the transmit pointers wrap or are masked when the ring shrinks is
+  *unknown*. The model leaves them: a write pointer outside the smaller ring
+  is never reached, and transmit runs until it aborts on a sent slot.
+- The transmit restart sequence and the ``o2`` variant's host flow control
+  are approximations (`Transmit`_, `Receive`_).
 - Migration works only between identical builds (``sgi-mace-eth`` version
   1).
 
@@ -454,4 +653,5 @@ Tests
 ``tests/qtest/sgi-mace-eth-test.c`` covers receive admission, gathering and
 threshold handling, the delay interval, transmit pointers, all four ring
 sizes and reserved descriptors, DMA faults, the checksum vectors, register
-reset and aliases, the MDIO registers, interrupt requests and migration.
+reset and aliases, the MDIO registers, interrupt requests, the multicast hash
+and secondary address, internal loopback, the collision abort and migration.

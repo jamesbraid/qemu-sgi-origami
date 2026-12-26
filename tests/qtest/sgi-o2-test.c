@@ -6777,6 +6777,8 @@ static void test_full_identity_ethernet_aic(void)
                     sizeof(tx_frame));
     qtest_memread(qts, RAM_FULL + tx, status, sizeof(status));
     g_assert_cmpmem(status, sizeof(status), tx_status, sizeof(tx_status));
+    /* Transmit done follows the frame's wire time. */
+    qtest_clock_step(qts, 100000);
     g_assert_true(qtest_readq(qts, CRIME + 0x10) & 8);
     g_assert_true(qtest_get_irq(qts, 0));
     qtest_writeq(qts, MACE_ETH + 0x10, 0);

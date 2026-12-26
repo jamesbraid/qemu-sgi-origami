@@ -354,14 +354,14 @@ static void mace_rtc_irq(void *opaque, int n, int level)
     mace_rtc_apply_irq(s, level);
 }
 
-void sgi_mace_enable_rx_threshold_retirement(DeviceState *dev, Error **errp)
+void sgi_mace_enable_rx_host_flow_control(DeviceState *dev, Error **errp)
 {
     if (qdev_is_realized(dev)) {
-        error_setg(errp, "sgi-mace RX threshold policy must be selected "
+        error_setg(errp, "sgi-mace RX host flow control must be selected "
                          "before realize");
         return;
     }
-    SGI_MACE(dev)->eth.rx_threshold_retirement = 1;
+    SGI_MACE(dev)->eth.rx_host_flow_control = 1;
 }
 
 void sgi_mace_enable_serial_ring_offsets(DeviceState *dev, Error **errp)

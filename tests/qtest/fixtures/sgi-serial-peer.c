@@ -146,7 +146,7 @@ static void mace_test_realize(DeviceState *dev, Error **errp)
     if (object_dynamic_cast(OBJECT(dev), "sgi-mace-serial-offset-test")) {
         sgi_mace_enable_serial_ring_offsets(dev, errp);
     } else {
-        sgi_mace_enable_rx_threshold_retirement(dev, errp);
+        sgi_mace_enable_rx_host_flow_control(dev, errp);
     }
     if (*errp) {
         return;
@@ -166,8 +166,8 @@ static const TypeInfo mace_offset_type = {
     .class_init = mace_test_class_init,
 };
 
-static const TypeInfo mace_rx_threshold_type = {
-    .name = "sgi-mace-rx-threshold-test",
+static const TypeInfo mace_rx_host_flow_type = {
+    .name = "sgi-mace-rx-host-flow-test",
     .parent = TYPE_SGI_MACE,
     .class_init = mace_test_class_init,
 };
@@ -203,6 +203,6 @@ static void peer_register_types(void)
     type_register_static(&peer_type);
     type_register_static(&eth_standalone_type);
     type_register_static(&mace_offset_type);
-    type_register_static(&mace_rx_threshold_type);
+    type_register_static(&mace_rx_host_flow_type);
 }
 type_init(peer_register_types)
