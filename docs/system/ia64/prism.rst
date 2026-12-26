@@ -203,9 +203,20 @@ number as the PROM's segment is an inference, not something the guide says
 would give 21, 22, 37 and 38) and does not tell ``^`` from ``b`` (chips
 ``platforms/sn2/prism-pipe-enumeration.md`` section 1, at ``a6ca3ddd9161``,
 *software expectation* for the PROM's numbering). The other two letters stay as
-settings because the PROM accepts them. The L1 and L2 guide's brick-type table has no XG2N
-(007-3938-004 printed p. 47, *established*), and the ``gfxtopology`` sample
-(007-4751-001 printed p. 19) names the pipe by its module, ``001c02/1``.
+settings because the PROM accepts them. The L1 and L2 guide's brick-type table
+has no XG2N (007-3938-004 printed p. 47, *established*), and the ``gfxtopology``
+sample (007-4751-001 printed p. 19) names the pipe by its module, ``001c02/1``.
+
+The public 2019 serial boot logs of a Prism list its one pipe at
+``0006:00:00.0``: segment 6, bus 0. That is the value for ``l`` on slab 2 of
+module 0, and no ``^`` or ``b`` gives 6 (7 and 11 are the nearest). Module 0
+means the pipe's TIO is in the first module, a one-node machine and not an XG2N
+behind a base module, so the log fits ``l`` on a one-node Deskside, which the
+model does not build, and does not speak to the XG2N (*inferred*: the logs name
+neither letter nor slab, and the PROM's numbering in that log was not read;
+chips ``platforms/sn2/prism-pipe-enumeration.md`` section 1, at
+``a6ca3ddd9161``). The two sources describe two shapes of machine and do not
+conflict.
 
 ``l`` is not the XG2N graphics module's letter (*inferred*), although the PROM
 accepts it: that module's L1 answers ``b``. A one-node Deskside most likely
