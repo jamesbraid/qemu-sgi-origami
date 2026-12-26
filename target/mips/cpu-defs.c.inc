@@ -695,7 +695,10 @@ const mips_def_t mips_defs[] =
          */
         .name = "RM7000A",
         .CP0_PRid = 0x00002733,
-        .CP0_Config0 = (2 << 9) | (2 << 6) | (1 << 5) | (1 << 4) | 3,
+        /* EC 5 and CLK: times 3.5, approximation. SB, EM, EB: family manual. */
+        .CP0_Config0 = (5 << 28) | (1 << 22) | (1 << 16) | (1 << 14) |
+                       (1 << 13) | (2 << 9) | (2 << 6) | (1 << 5) |
+                       (1 << 4) | 3,
         .CP0_Config0_rw_bitmask = 0x0000100f,
         /* Internal feature metadata: Config1 is not an RM7000A register. */
         .CP0_Config1 = (1 << CP0C1_FP) | (47 << CP0C1_MMU),

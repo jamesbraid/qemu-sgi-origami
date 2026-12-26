@@ -13,8 +13,10 @@
 
 #define MAILBOX 0x1000
 #define FIXTURE "RM7000A,rm7000a-ep=5,rm7000a-se=0,rm7000a-te=0,rm7000a-si=1"
-/* Reset image for FIXTURE: IC 2, DC 2, IB, DB, K0 3, EP 5, SI 1, big-endian. */
-#define CONFIG_RESET 0x051084b3u
+/* FIXTURE: EC 5, EP 5, SB 1, SI 1, CLK, BE, EM, EB, 16K+16K L1, K0 3. */
+#define CONFIG_RESET 0x5551e4b3u
+/* The same with EC 0 and SB, CLK, EM and EB clear. */
+#define CONFIG_OLD 0x051084b3u
 #define CONFIG_WRITABLE 0x100fu
 #define CONFIG_RO (CONFIG_RESET & ~CONFIG_WRITABLE)
 #define CAUSE_EXTERNAL_IP 0xfc00u
@@ -807,6 +809,48 @@ static void test_migration(gconstpointer opaque)
     g_assert_cmpint(g_rmdir(dir), ==, 0);
 }
 
+/* A stream saved with the old Config0 is this one with that word patched. */
+static void test_migration_old_config(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("rm7000a-migration-XXXXXX", NULL);
+    g_autofree char *path = g_build_filename(dir, "state", NULL);
+    g_autofree char *uri = g_strdup_printf("file:%s", path);
+    g_autofree char *stream = NULL;
+    uint8_t now[4], old[4];
+    gsize size, found = 0, at = 0;
+    QTestState *from = start_stopped(FIXTURE, "");
+
+    sgi_migrate_stopped(from, uri);
+    qtest_quit(from);
+    g_assert_true(g_file_get_contents(path, &stream, &size, NULL));
+    stl_be_p(now, CONFIG_RESET);
+    stl_be_p(old, CONFIG_OLD);
+    for (gsize i = 0; i + sizeof(now) <= size; i++) {
+        if (!memcmp(stream + i, now, sizeof(now))) {
+            at = i;
+            found++;
+        }
+    }
+    g_assert_cmpuint(found, ==, 1);
+
+    /* Unpatched first: it must load for the refusal to mean anything. */
+    for (int patched = 0; patched < 2; patched++) {
+        QTestState *to = start_stopped(FIXTURE, "-incoming defer");
+
+        if (patched) {
+            memcpy(stream + at, old, sizeof(old));
+            g_assert_true(g_file_set_contents(path, stream, size, NULL));
+        }
+        qtest_qmp_assert_success(to,
+            "{'execute':'migrate-incoming',"
+            "'arguments':{'uri':%s,'exit-on-error':false}}", uri);
+        sgi_wait_migration(to, patched ? "failed" : "completed");
+        qtest_quit(to);
+    }
+    g_unlink(path);
+    g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
 int main(int argc, char **argv)
 {
     uint8_t image[0x2000] = { 0 };
@@ -885,6 +929,8 @@ int main(int argc, char **argv)
                             GINT_TO_POINTER(1), test_migration);
         qtest_add_data_func("/rm7000a/migration-missing-profile",
                             GINT_TO_POINTER(2), test_migration);
+        qtest_add_func("/rm7000a/migration-old-config",
+                       test_migration_old_config);
     }
     result = g_test_run();
     unlink(image_path);
