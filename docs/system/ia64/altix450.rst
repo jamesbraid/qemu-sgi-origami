@@ -31,13 +31,19 @@ The enclosure
 - That the IRU has five blade slots and two built-in NUMAlink 4 routers, and
   needs at least one base I/O blade, is *established* by the Altix 450 System
   User's Guide (007-4857-002).
-- The wiring is *established* by the link lists of SGI's scan test, which calls
+- The wiring is a *software expectation*, from the link lists of SGI's diagnostic
+  scan test, which calls
   the enclosure ``th55``: a blade's NI0 goes to the left router and its NI1 to the
   right one, from slot 0 up on connectors F, E, D, C and B of the left router and
   B, C, D, E and F of the right. No link joins the two routers. The guide's block
-  diagram agrees.
+  diagram (printed p. 71, Figure 3-4) draws a router on each side of the five
+  slots with ports A to H, and chips reads the same connector order from it
+  (*established* as drawn: ``platforms/sn2/altix-450.md`` section 2 at
+  ``87bcf9ec7``). The order was not checked against the drawing for this page:
+  the extracted text of the figure carries the port labels, not which slot each
+  joins.
 - That scan test offers the same base I/O blades as on the 4700, in slot 0 only,
-  and the same IP73, IP75 and IP81 compute boards (*established*). The machine's
+  and the same IP73, IP75 and IP81 compute boards (*software expectation*). The machine's
   L1 gives board type ``0x200``, as the ``altix4700``'s does.
 - The base I/O blade is in slot 0, and compute blade N in slot N + 1.
 - Rack 1 and bay 1, and one L1 for each chip, are an *approximation*.
