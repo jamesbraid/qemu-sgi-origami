@@ -218,6 +218,7 @@ config SGI_MACE
     select ICS1890
     select ONEWIRE
     select PCI
+    select SGI_DISPLAY
     select SERIAL_MM
     select PS2
 

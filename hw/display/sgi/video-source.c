@@ -187,6 +187,42 @@ static bool file_bgr(SGIVideoSource *s, uint32_t n, unsigned w, unsigned h,
     return true;
 }
 
+bool sgi_video_source_has_yuv(const SGIVideoSource *s)
+{
+    return s->map != NULL;
+}
+
+bool sgi_video_source_yuv(SGIVideoSource *s, uint32_t n, unsigned w,
+                          unsigned h, uint8_t *y, uint8_t *cb, uint8_t *cr)
+{
+    const uint8_t *rec = s->data + s->first + (size_t)(n % s->frames) *
+                         s->record;
+    const uint8_t *yp = rec + 6;
+    const uint8_t *cbp = yp + (size_t)s->width * s->height;
+    size_t cw = s->chroma == 444 ? s->width : s->width / 2;
+    size_t ch = s->chroma == 420 ? (s->height + 1) / 2 : s->height;
+
+    if (memcmp(rec, "FRAME\n", 6)) {
+        return false;
+    }
+    for (unsigned row = 0; row < h; row++) {
+        unsigned sy = (uint64_t)row * s->height / h;
+        size_t cy = (s->chroma == 420 ? sy / 2 : sy) * cw;
+
+        for (unsigned x = 0; x < w; x++) {
+            *y++ = yp[(size_t)sy * s->width + (uint64_t)x * s->width / w];
+        }
+        for (unsigned x = 0; x < w; x += 2) {
+            unsigned sx = (uint64_t)x * s->width / w;
+            size_t c = cy + (s->chroma == 444 ? sx : sx / 2);
+
+            *cb++ = cbp[c];
+            *cr++ = cbp[cw * ch + c];
+        }
+    }
+    return true;
+}
+
 bool sgi_video_source_bgr(SGIVideoSource *s, uint32_t n, unsigned w,
                           unsigned h, uint8_t *dst)
 {

@@ -3,105 +3,72 @@
 #ifndef HW_MIPS_SGI_MACE_VIDEO_H
 #define HW_MIPS_SGI_MACE_VIDEO_H
 
+#include "hw/display/sgi/video-port.h"
+#include "hw/display/sgi/video-source.h"
 #include "migration/vmstate.h"
-#include "qemu/queue.h"
 #include "qemu/timer.h"
 #include "system/memory.h"
+#include "qemu/notify.h"
 
-typedef enum MACEVideoEventType {
-    MACE_VIDEO_LOSS,
-    MACE_VIDEO_LOCK,
-    MACE_VIDEO_SAMPLE,
-    MACE_VIDEO_EOF,
-    MACE_VIDEO_SOF,
-    MACE_VIDEO_LINE,
-} MACEVideoEventType;
+#define MACE_VIDEO_CHANNELS 3       /* inputs 1 and 2, then the output */
+#define MACE_VIDEO_REGS 24
+#define MACE_VIDEO_MAX_PIXELS 2048  /* one raster line */
 
-/*
- * Ports 0/1 are selected primary/secondary inputs, 2/3 internal E/F loopback,
- * and 4 an external timing reference. External producers cannot submit 2/3.
- * SOF x/y describe the raster; LINE x is line length and y is its index.
- * SAMPLE contains the UYVY pair containing pixel x, whose sample is due now.
- * Sequence identifies one field, including callbacks left behind after abort.
- * SOF period_num/period_den is the rational pixel period in nanoseconds.
- */
-typedef struct MACEVideoEvent {
-    int64_t time;
-    uint32_t x;
-    uint32_t y;
-    uint32_t sample;
-    uint64_t sequence;
-    uint64_t period_num;
-    uint64_t period_den;
-    uint64_t generation;
-    uint64_t ticks;
-    int64_t origin;
-    uint8_t port;
-    uint8_t field;
-    uint8_t type;
-    QTAILQ_ENTRY(MACEVideoEvent) next;
-} MACEVideoEvent;
+/* A raster's timing; every one runs from the 13.5 MHz pixel clock. */
+typedef struct MACEVideoClock {
+    int64_t origin;                 /* virtual ns of field 0 */
+    uint32_t pixels;                /* per line */
+    uint32_t lines[2];              /* odd field, even field */
+    bool on;
+} MACEVideoClock;
 
-typedef QTAILQ_HEAD(, MACEVideoEvent) MACEVideoEventList;
-
-typedef struct MACEVideoActive {
+/* The buffer of one field, latched at start of field. */
+typedef struct MACEVideoDMA {
+    int64_t done;                   /* when the last image line is over */
     uint16_t page[32];
-    uint8_t unit[8];
-    uint32_t width;
-    uint32_t lines;
-    uint32_t first_x;
-    uint32_t first_y;
-    uint32_t black_end;
-    uint32_t cursor;
-    uint32_t row;
-    uint32_t column;
-    uint8_t count;
-    bool interleaved;
-    bool valid;
-} MACEVideoActive;
+    uint32_t offset;                /* first byte, from the first page */
+    uint32_t line_bytes;
+    uint32_t transfer;              /* bytes moved for each line */
+    uint32_t stride;
+    uint32_t across;                /* tiles in a row; 0 for linear */
+    uint32_t mip_lines;             /* mipmap level 0 per field, or 0 */
+    uint32_t x, y;                  /* image origin in the raster */
+    uint32_t pixels, lines;         /* of the buffer */
+    uint32_t clip, filtered, rows;  /* before and after filter, lines */
+    uint32_t filter, xratio, yratio; /* filter mode, input scaler ratios */
+    uint32_t black_end;             /* input: lines above this are black */
+    uint32_t format;
+    uint32_t causes;                /* posted with completion */
+    uint8_t alpha;
+    uint8_t clamping;
+    bool notch;
+    bool active;                    /* the transfer is still to happen */
+    bool loaded;                    /* the field has a buffer */
+} MACEVideoDMA;
 
 typedef struct MACEVideoChannel {
-    uint64_t reg[24];
-    MACEVideoActive active;
-    uint64_t sequence;
-    bool halted;
-    uint32_t ust;
-    uint32_t msc;
-    bool field_open;
-    uint8_t field;
+    uint64_t reg[MACE_VIDEO_REGS];
+    MACEVideoClock clock;
+    MACEVideoDMA dma;
+    uint64_t next_desc;             /* the descriptor taken for a later field */
+    uint64_t next_offset;           /* and the field offset that came with it */
+    uint64_t next_field;            /* index of the next start of field */
+    uint32_t ust, msc;
+    bool open;                      /* a field is in progress */
+    uint64_t hpad, vpad;            /* output: the field's padding */
+    bool refused;                   /* the queued descriptor was logged */
+    uint8_t refusals;               /* fields since a write, up to 2 */
 } MACEVideoChannel;
 
-typedef struct MACEVideoOutput {
-    int64_t origin;
-    uint64_t base_ticks;
-    uint64_t generation;
-    uint64_t sequence;
-    uint64_t next_sequence;
-    uint32_t period_num;
-    uint32_t period_den;
-    uint32_t pixels;
-    uint32_t lines;
-    uint32_t blank;
-    uint32_t leading;
-    uint32_t trailing;
-    uint32_t image_x;
-    uint32_t image_y;
-    bool locked;
-} MACEVideoOutput;
+typedef struct MACEVideo MACEVideo;
 
-typedef struct MACEVideo {
-    MACEVideoChannel channel[3];
-    uint8_t revision;
-    MACEVideoOutput output;
-    AddressSpace *as;
-    uint32_t (*get_ust)(void *opaque, int64_t event_ns);
-    void (*update_irq)(void *opaque, unsigned levels);
-    void (*emit)(void *opaque, const MACEVideoEvent *event);
-    void *opaque;
-    QEMUTimer *timer;
-    bool lock[5];
-    MACEVideoEventList pending;
-} MACEVideo;
+/* What the host puts on a D1 input port. */
+typedef struct MACEVideoFeed {
+    char *path;                     /* "pattern" or a Y4M file */
+    SGIVideoSource *source;
+    uint8_t *pixels;                /* the frame last asked for */
+    uint64_t frame;
+} MACEVideoFeed;
 
 typedef struct MACEVideoPort {
     MACEVideo *video;
@@ -109,17 +76,45 @@ typedef struct MACEVideoPort {
     MemoryRegion mmio;
 } MACEVideoPort;
 
-void mace_video_init(MACEVideo *s, AddressSpace *as,
+struct MACEVideo {
+    MACEVideoChannel channel[MACE_VIDEO_CHANNELS];
+    MACEVideoPort port[MACE_VIDEO_CHANNELS];
+    AddressSpace *as;
+    const uint8_t *legacy_dma;     /* as the serial and audio rings */
+    uint32_t (*get_ust)(void *opaque, int64_t event_ns);
+    void (*update_irq)(void *opaque, unsigned levels);
+    void *opaque;
+    QEMUTimer *timer;
+
+    MACEVideoFeed feed[2];          /* primary and secondary D1 ports */
+    char *standard;                 /* "ntsc" (default) or "pal" */
+    bool pal;
+    int64_t epoch;                  /* when the fed signals began */
+
+    char *sink_id;                  /* a sgi-video-sink, by -device id */
+    Object *sink;
+    Notifier ready;
+    bool waiting;                   /* the notifier is registered */
+    SGIVideoFrame *out;             /* the frame being played out */
+    bool field_sent;                /* this output field is in it */
+};
+
+/* Open the sources and find the sink the properties name. */
+bool mace_video_realize(MACEVideo *s, Error **errp);
+void mace_video_init(MACEVideo *s, Object *owner, AddressSpace *as,
                      uint32_t (*get_ust)(void *, int64_t),
                      void (*update_irq)(void *, unsigned), void *opaque);
-bool mace_video_enqueue(MACEVideo *s, const MACEVideoEvent *event);
-void mace_video_fifo_fault(MACEVideo *s, unsigned channel);
 void mace_video_cleanup(MACEVideo *s);
 void mace_video_reset(MACEVideo *s);
+/* Bring the fields up to the virtual clock. */
 void mace_video_sync(MACEVideo *s);
 int mace_video_post_load(MACEVideo *s);
-extern const MemoryRegionOps mace_video_ops;
-extern const MemoryRegionOps mace_video_timer_ops;
+/* Drive the interrupt lines again, once the owner accepts them after a load. */
+void mace_video_irq(MACEVideo *s);
+/* The three UST/MSC pairs of the MACE timer block. */
+MemTxResult mace_video_timestamp(MACEVideo *s, hwaddr offset, uint64_t *value,
+                                 unsigned size, bool write,
+                                 bool debug);
 extern const VMStateDescription vmstate_mace_video;
 
 #endif

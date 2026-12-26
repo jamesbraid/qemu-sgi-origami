@@ -700,6 +700,21 @@ The identity chip MACE reads back (:doc:`hardware/mace`) is built from the
 machine's identity properties, so it needs no input of its own
 (:ref:`sgi-ip32-system-serial`).
 
+.. _sgi-ip32-volume-buttons:
+
+The front panel's volume buttons are the boolean machine properties
+``volume-down`` and ``volume-up``, both false at start. Press and release
+one on a running machine with ``qom-set``; neither can be true on the
+command line::
+
+  {"execute": "qom-set",
+   "arguments": {"path": "/machine", "property": "volume-up", "value": true}}
+
+Each press latches its bit in the audio control register
+(:doc:`hardware/mace`). A snapshot taken while a button is held keeps it
+held, so the restored machine needs a release before the next press, and a
+system reset does not release it either.
+
 The machine refuses ``-kernel``, ``-initrd`` and ``-append``.
 Four stores keep the machine's state across runs, bound by the catalogue's
 storage items (``query-sgi-machines`` lists them with their sizes, and
@@ -1111,8 +1126,9 @@ Model limits
   (``scripts/ci/sgi-boot-matrix.py``) is set up to boot the R10000 O2 at
   1 GiB; its results were not checked for this page. The IRIX boots in
   :ref:`sgi-ip32-model-boots` were run by hand.
-- VICE, the parallel port, USB, and the camera and video inputs are not
-  fitted. The PCI option slot takes one card (:ref:`sgi-ip32-pci-slot`).
+- VICE and USB are not fitted, nor, unless asked for, the camera and the
+  analog video module (:ref:`sgi-mace-av`). The PCI option slot takes one
+  card (:ref:`sgi-ip32-pci-slot`).
 - Memory is a count of equal banks, all 128 MiB or all 32 MiB; mixed
   sizes are not modelled. ECC, cache incoherence and the board's DIMM
   wiring are not modelled. No test in this tree runs the stock PROM at a

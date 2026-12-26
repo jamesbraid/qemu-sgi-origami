@@ -6,11 +6,13 @@
 #include "libqtest.h"
 #include "qobject/qdict.h"
 #include "sgi-launch.h"
+#include "sgi-migrate.h"
 
 #define MACE 0x1f000000ULL
 #define MISC (MACE + 0x310008)
 #define RTC (MACE + 0x3a0000)
 #define UART (MACE + 0x390000)
+#define AUDIO (MACE + 0x300000)
 #define ISTAT (MACE + 0x310010)
 #define IMASK (MACE + 0x310018)
 #define CRIME 0x14000000ULL
@@ -47,6 +49,82 @@ static void test_board_input(void)
         "'property':'password-clear-input','value':'0'}}");
     qobject_unref(error);
     qtest_quit(s);
+}
+
+static void volume_set(QTestState *s, const char *button, bool held)
+{
+    qtest_qmp_assert_success(s,
+        "{'execute':'qom-set','arguments':{'path':'/machine',"
+        "'property':%s,'value':%i}}", button, held);
+}
+
+static bool volume_get(QTestState *s, const char *button)
+{
+    QDict *reply = qtest_qmp(s,
+        "{'execute':'qom-get','arguments':{'path':'/machine',"
+        "'property':%s}}", button);
+    bool held;
+
+    g_assert_true(qdict_haskey(reply, "return"));
+    held = qdict_get_bool(reply, "return");
+    qobject_unref(reply);
+    return held;
+}
+
+/*
+ * A press latches audio control bit 23 (down) or 24 (up) and raises MACE
+ * peripheral interrupt 1; a held button travels in a snapshot.
+ */
+static void test_volume_buttons(void)
+{
+    static const struct {
+        const char *name;
+        uint64_t latch;
+    } button[] = {
+        { "volume-down", 1ULL << 23 }, { "volume-up", 1ULL << 24 },
+    };
+    g_autofree char *dir = g_dir_make_tmp("o2-volume-XXXXXX", NULL);
+    g_autofree char *sock = g_build_filename(dir, "migration.sock", NULL);
+    g_autofree char *uri = g_strdup_printf("unix:%s", sock);
+    const uint64_t both = button[0].latch | button[1].latch;
+    QTestState *s = o2_start(""), *to;
+
+    qtest_writeq(s, IMASK, 1ULL << 1);
+    for (unsigned i = 0; i < 2; i++) {
+        g_assert_false(volume_get(s, button[i].name));
+        g_assert_cmphex(qtest_readq(s, AUDIO) & both, ==, 0);
+        volume_set(s, button[i].name, true);
+        g_assert_true(volume_get(s, button[i].name));
+        g_assert_cmphex(qtest_readq(s, AUDIO) & both, ==, button[i].latch);
+        g_assert_true(qtest_readq(s, ISTAT) & (1ULL << 1));
+        g_assert_true(qtest_readq(s, CRIME + 0x10) & (1ULL << 6));
+        volume_set(s, button[i].name, false);
+        g_assert_false(volume_get(s, button[i].name));
+        g_assert_cmphex(qtest_readq(s, AUDIO) & both, ==, button[i].latch);
+        /* Writing zero clears the latch; bit 0 keeps the codec in reset. */
+        qtest_writeq(s, AUDIO, 1);
+        g_assert_false(qtest_readq(s, ISTAT) & (1ULL << 1));
+        g_assert_false(qtest_readq(s, CRIME + 0x10) & (1ULL << 6));
+    }
+
+    volume_set(s, "volume-up", true);
+    qtest_writeq(s, AUDIO, 1);
+    to = o2_start("-incoming defer");
+    qtest_qmp_assert_success(to,
+        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    sgi_migrate_stopped(s, uri);
+    sgi_wait_migration(to, "completed");
+    qtest_quit(s);
+    /* Still held, so holding it again is no new press. */
+    g_assert_true(volume_get(to, "volume-up"));
+    volume_set(to, "volume-up", true);
+    g_assert_cmphex(qtest_readq(to, AUDIO) & both, ==, 0);
+    volume_set(to, "volume-up", false);
+    volume_set(to, "volume-up", true);
+    g_assert_cmphex(qtest_readq(to, AUDIO) & both, ==, button[1].latch);
+    qtest_quit(to);
+    g_unlink(sock);
+    g_assert_cmpint(g_rmdir(dir), ==, 0);
 }
 
 static void test_rtc_alarm_route(void)
@@ -286,6 +364,9 @@ static void test_refused_inputs(void)
     assert_start_rejected("-M o2,register-test-profile=on,"
         "password-clear-input=2 -m 64M",
                           "password-clear-input must be 0 or 1");
+    assert_start_rejected("-M o2,register-test-profile=on,volume-up=on -m 64M",
+                          "volume-up: press it with qom-set once the machine "
+                          "exists");
     assert_start_rejected("-M o2,register-test-profile=on,"
         "rom-image=unused,rom-size=524288,"
                           "rom-offset=0,rom-pad-byte=238 -m 64M",
@@ -334,6 +415,7 @@ int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
     qtest_add_func("/sgi/o2-platform/board-input", test_board_input);
+    qtest_add_func("/sgi/o2-platform/volume-buttons", test_volume_buttons);
     qtest_add_func("/sgi/o2-platform/rtc-firmware-calendar",
                    test_rtc_firmware_calendar);
     qtest_add_func("/sgi/o2-platform/rtc-alarm-route", test_rtc_alarm_route);

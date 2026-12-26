@@ -26,6 +26,7 @@ mace_id_sample(int64_t now_ns, uint64_t offset, unsigned int size, bool level, b
 # mace-audio.c
 mace_audio_read(int64_t now_ns, uint64_t offset, unsigned size, uint64_t value, bool presence) "virtual_ns %" PRId64 " offset 0x%" PRIx64 " size %u value 0x%" PRIx64 " presence %d"
 mace_audio_write(int64_t now_ns, uint64_t offset, unsigned size, uint64_t value) "virtual_ns %" PRId64 " offset 0x%" PRIx64 " size %u value 0x%" PRIx64
+mace_audio_capture_full(int64_t now_ns, unsigned write, uint32_t msc) "virtual_ns %" PRId64 " write 0x%x msc %u"
 
 # sn0.c
 sn0_backdoor_populated(int cpu, unsigned int node, const char *window, uint64_t pc, uint64_t offset, unsigned int size, bool write, uint64_t value, uint64_t index) "cpu %d node %u window %s pc 0x%016" PRIx64 " offset 0x%08" PRIx64 " size %u write %d value 0x%016" PRIx64 " index 0x%08" PRIx64
@@ -48,3 +49,10 @@ sgi_crime_drain_resolve(bool found) "found %d"
 # sn1-node.c
 sn1_prom_view_update(const char *view, uint64_t offset, uint64_t length) "%s offset 0x%" PRIx64 " length 0x%" PRIx64
 sn1_prom_view_copy(const char *view, uint64_t offset, uint64_t length) "%s offset 0x%" PRIx64 " length 0x%" PRIx64
+
+# mace-video.c; channels 0 and 1 are the inputs, 2 the output
+sgi_mace_video_queue(unsigned channel, uint64_t descriptor, uint64_t offset) "channel %u descriptor 0x%" PRIx64 " offset 0x%" PRIx64
+sgi_mace_video_admit(unsigned channel, uint64_t field, uint64_t descriptor, unsigned page, uint32_t offset, int64_t done_ns) "channel %u field %" PRIu64 " descriptor 0x%" PRIx64 " page 0x%x offset 0x%x done %" PRId64
+sgi_mace_video_complete(unsigned channel, uint64_t field, uint32_t cause, uint32_t lines, int64_t now_ns) "channel %u field %" PRIu64 " cause 0x%x lines %u now %" PRId64
+sgi_mace_video_drop(unsigned channel, uint64_t field, const char *why) "channel %u field %" PRIu64 " %s"
+sgi_mace_video_irq(unsigned levels) "levels 0x%x"

@@ -240,12 +240,12 @@ static void test_base_validation(void)
     qtest_writeq(s, RING, 0x40000001);
     qtest_writeq(s, BASE, 0);
     qtest_writeq(s, RING, 0x40008000);
-    g_assert_cmphex(qtest_readq(s, RING), ==, 0x40000001);
+    g_assert_cmphex(qtest_readq(s, RING), ==, 0x40000011);
     qtest_writeq(s, RING, 0x40000000);
-    g_assert_cmphex(qtest_readq(s, RING), ==, 0x40000000);
+    g_assert_cmphex(qtest_readq(s, RING), ==, 0x40000010);
     qtest_writeq(s, BASE, 0x400);
     qtest_writeq(s, RING, 0x40008001);
-    g_assert_cmphex(qtest_readq(s, RING), ==, 0x40008001);
+    g_assert_cmphex(qtest_readq(s, RING), ==, 0x40008011);
     qtest_quit(s);
 }
 
@@ -1150,7 +1150,7 @@ static void test_ring_address_classes(void)
                 g_assert_cmpint(pwrite(t.fd, expected, sizeof(expected),
                                         backing), ==, sizeof(expected));
                 qtest_writeq(t.qts, RING, raw);
-                g_assert_cmphex(qtest_readq(t.qts, RING), ==, raw);
+                g_assert_cmphex(qtest_readq(t.qts, RING), ==, raw | 0x10);
                 for (unsigned p = 0; p < 2; p++) {
                     uint64_t base = BASE + p * 0x4000;
                     uint8_t bytes[] = { 0x35 + p * 0x47, 0xe2 - p * 0x31 };
@@ -1191,9 +1191,9 @@ static void test_ring_address_classes(void)
                 /* Includes audio/scratch pages and unused serial blocks. */
                 g_assert_cmpmem(actual, sizeof(actual), expected,
                                 sizeof(expected));
-                g_assert_cmphex(qtest_readq(t.qts, RING), ==, raw);
+                g_assert_cmphex(qtest_readq(t.qts, RING), ==, raw | 0x10);
                 qtest_writeq(t.qts, RING, raw ^ 0x8000);
-                g_assert_cmphex(qtest_readq(t.qts, RING), ==, raw);
+                g_assert_cmphex(qtest_readq(t.qts, RING), ==, raw | 0x10);
             }
         }
         fixture_stop(&t);
@@ -1213,7 +1213,10 @@ static void test_ring_address_faults(void)
     SerialFixture t = fixture_start_config("", SERIAL_O2_LEGACY);
 
     for (unsigned fault = 0; fault < 3; fault++) {
-        /* A hole, a wrong fitted geometry, then a reserved address class. */
+        /*
+         * A hole, past the 32 MiB a 16 Mbit match covers on a fitted bank,
+         * then a reserved address class.
+         */
         for (unsigned a = fault == 2 ? 3 : 0; a < G_N_ELEMENTS(bases); a++) {
             uint8_t guard[0x8000], actual[sizeof(guard)];
 
@@ -1222,13 +1225,25 @@ static void test_ring_address_faults(void)
             memset(guard, 0x59, sizeof(guard));
             g_assert_cmpint(pwrite(t.fd, guard, sizeof(guard), 0),
                             ==, sizeof(guard));
-            qtest_writeq(t.qts, RING, bases[a]);
+            qtest_writeq(t.qts, RING, bases[a] +
+                         (fault == 1 && a < 3 ? 0x02000000 : 0));
             for (unsigned p = 0; p < 2; p++) {
                 uint64_t base = BASE + p * 0x4000;
+                uint64_t miss = (fault == 1 ? 0x02000000 : 0) +
+                                0x4000 + p * 0x2000;
+                uint64_t status;
 
                 qtest_writeq(t.qts, base, 0);
                 qtest_writeq(t.qts, base + 0x10, 0xfe0);
+                qtest_writeq(t.qts, 0x14000250, 0);
                 qtest_writeq(t.qts, base, 0x200);
+                /* A MACE read by this serial output, if it reached CRIME. */
+                status = qtest_readq(t.qts, 0x14000250);
+                g_assert_cmphex(status, ==, a < 3 ? 0x02000094 + p : 0);
+                if (a < 3) {
+                    g_assert_cmphex(qtest_readq(t.qts, 0x14000258) & ~0x1fULL,
+                                    ==, miss);
+                }
                 qtest_writeq(t.qts, base + 0x20, 0x200);
                 peer_set(&t, p, "receive", 0x37 + p * 0x41);
                 g_assert_cmphex(qtest_readq(t.qts, base + 8), ==, 0);
@@ -1358,7 +1373,7 @@ static void test_migrate_low_ring(void)
         "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
     sgi_migrate_stopped(from.qts, uri);
     sgi_wait_migration(to.qts, "completed");
-    g_assert_cmphex(qtest_readq(to.qts, RING), ==, 0);
+    g_assert_cmphex(qtest_readq(to.qts, RING), ==, 0x10);
     qtest_clock_step(to.qts, 20 * 1000000);
     for (unsigned p = 0; p < 2; p++) {
         uint64_t base = BASE + p * 0x4000;

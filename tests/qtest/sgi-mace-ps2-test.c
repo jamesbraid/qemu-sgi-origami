@@ -212,6 +212,33 @@ static void test_keyboard_input(void)
     qtest_quit(s);
 }
 
+/* IRIX identifies both ports only if ring-base bit 4 reads 1. */
+static void test_irix_identification(void)
+{
+    QTestState *s = start_extra("");
+
+    qtest_qmp_assert_success(s, "{'execute':'cont'}");
+    g_assert_cmphex(qtest_readq(s, MACE + 0x310000) & 0x10, ==, 0x10);
+    for (unsigned port = 0; port < 2; port++) {
+        control(s, port, ENABLE);
+        command(s, port, 0xf5);
+        command(s, port, 0xf2);
+        /* The driver reads twice, 2.5 ms apart. */
+        qtest_clock_step(s, 2500000);
+        if (port == 0) {
+            g_assert_cmphex(receive(s, port), ==, 0xab);
+            qtest_clock_step(s, 2500000);
+            g_assert_cmphex(receive(s, port), ==, 0x83);
+        } else {
+            g_assert_cmphex(receive(s, port), ==, 0x00);
+            qtest_clock_step(s, 2500000);
+            g_assert_cmphex(qtest_readq(s, reg(port, RX)) & 0xff, ==, 0x00);
+        }
+        expect_empty(s, port);
+    }
+    qtest_quit(s);
+}
+
 static void test_mouse_input(void)
 {
     QTestState *s = start_extra("");
@@ -703,6 +730,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi/mace-ps2/pending-transmit", test_pending_transmit);
     qtest_add_func("/sgi/mace-ps2/accesses", test_accesses);
     qtest_add_func("/sgi/mace-ps2/keyboard-input", test_keyboard_input);
+    qtest_add_func("/sgi/mace-ps2/irix-identification",
+                   test_irix_identification);
     qtest_add_func("/sgi/mace-ps2/mouse-input", test_mouse_input);
     qtest_add_func("/sgi/mace-ps2/mouse-button-only", test_mouse_button_only);
     qtest_add_func("/sgi/mace-ps2/mouse-command-drops-its-stream",

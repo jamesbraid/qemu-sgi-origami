@@ -18,6 +18,7 @@
 #include "system/dma.h"
 #include "migration/qemu-file.h"
 #include "mace-audio.h"
+#include "hw/mips/sgi/crime.h"
 #include "hw/mips/sgi/regs/ad1843.h"
 #include "hw/mips/sgi/regs/mace_audio.h"
 #include "trace.h"
@@ -43,6 +44,10 @@
 #define HOST_IN_PRIME 1024
 #define NEVER INT64_MAX
 #define AUDIO_IDLE_NS 100000000LL
+/* From a batch's first sample to its last: 8 at a time, as on RAD1. */
+#define AUDIO_HOST_BATCH_NS DIV_ROUND_UP(7 * NANOSECONDS_PER_SECOND, 48000)
+/* Three host frames: the shortest span of whole nanoseconds. */
+#define AUDIO_HOST_PERIOD_NS 62500
 #define RATE_SCALE 7ULL
 #define FIXED_RATE (48000 * RATE_SCALE)
 /* Exact common units for Hz/7, nanoseconds and 1/3000-cycle phase work. */
@@ -330,9 +335,9 @@ static void audio_update_irq(MACEAudio *s)
         MACEAudioChannel *c = &s->channel[i];
 
         status |= audio_threshold(c, i) << (2 + i * 2);
-        if (!(c->control & AUDIO_RESET)) {
-            status |= c->fault && (i || c->fault == 1) ?
-                      1U << (3 + i * 2) : 0;
+        /* Bit 3 is the input FIFO overflowing, which is not modelled. */
+        if (i && !(c->control & AUDIO_RESET)) {
+            status |= c->fault ? 1U << (3 + i * 2) : 0;
         }
     }
     s->update_irq(s->opaque, status);
@@ -357,6 +362,8 @@ static bool audio_dma(MACEAudio *s, unsigned channel, bool write)
     hwaddr translated, length = 32;
     MemoryRegion *mr;
     MemTxResult result;
+    uint8_t mace_id = channel ? SGI_CRIME_MACE_AUDIO_OUT1 + channel - 1 :
+                                SGI_CRIME_MACE_AUDIO_IN;
 
     /* The serial rings' legacy policy: the PROM's ring base is a RAM offset. */
     if (addr < 0x40000000 && s->ring_offsets && *s->ring_offsets) {
@@ -382,13 +389,12 @@ static bool audio_dma(MACEAudio *s, unsigned channel, bool write)
          * Reach the failing responder without publishing a partial RAM block.
          */
         if (!memory_region_is_ram(failed_mr)) {
-            if (write) {
+            result = write ?
                 dma_memory_write(s->as, failed, &ignored, 1,
-                                  MEMTXATTRS_UNSPECIFIED);
-            } else {
+                                 MEMTXATTRS_UNSPECIFIED) :
                 dma_memory_read(s->as, failed, &ignored, 1,
-                                 MEMTXATTRS_UNSPECIFIED);
-            }
+                                MEMTXATTRS_UNSPECIFIED);
+            sgi_crime_mace_dma_result(result, mace_id);
         }
         qemu_log_mask(LOG_GUEST_ERROR,
                       "sgi-mace-audio: inaccessible channel %u DMA at 0x%"
@@ -401,6 +407,7 @@ static bool audio_dma(MACEAudio *s, unsigned channel, bool write)
                      dma_memory_read(s->as, addr, c->data, 32,
                                      MEMTXATTRS_UNSPECIFIED);
     if (result != MEMTX_OK) {
+        sgi_crime_mace_dma_result(result, mace_id);
         c->fault = 2;
         qemu_log_mask(LOG_GUEST_ERROR,
                       "sgi-mace-audio: channel %u memory transaction failed\n",
@@ -438,24 +445,26 @@ static uint16_t audio_playback_slot(uint32_t raw)
     return (raw >> 8) & 0xffff;
 }
 
-static void audio_playback(MACEAudio *s, unsigned channel, uint16_t *slot)
+static bool audio_playback(MACEAudio *s, unsigned channel, uint16_t *slot)
 {
     MACEAudioChannel *c = &s->channel[channel];
 
     slot[0] = slot[1] = 0;
     if ((c->control & (AUDIO_RESET | AUDIO_ENABLE)) != AUDIO_ENABLE ||
         c->fault) {
-        return;
+        return false;
     }
     if (!c->count && audio_depth(c) && !audio_dma(s, channel, false)) {
-        return;
+        return false;
     }
-    if (c->count) {
-        slot[0] = audio_playback_slot(ldl_be_p(c->data + c->cursor * 8));
-        slot[1] = audio_playback_slot(ldl_be_p(c->data + c->cursor * 8 + 4));
-        c->cursor++;
-        c->count--;
+    if (!c->count) {
+        return false;
     }
+    slot[0] = audio_playback_slot(ldl_be_p(c->data + c->cursor * 8));
+    slot[1] = audio_playback_slot(ldl_be_p(c->data + c->cursor * 8 + 4));
+    c->cursor++;
+    c->count--;
+    return true;
 }
 
 static void audio_capture(MACEAudio *s, uint16_t left, uint16_t right)
@@ -475,16 +484,18 @@ static void audio_capture(MACEAudio *s, uint16_t left, uint16_t right)
     if (c->fault) {
         return;
     }
+    /* The ring is full: the pair is lost and DMA goes on. */
     if (c->count == 4) {
-        c->fault = true;
-        qemu_log_mask(LOG_GUEST_ERROR,
-                      "sgi-mace-audio: capture staging overflow\n");
         return;
     }
     stl_be_p(c->data + c->count * 8, lanes[0]);
     stl_be_p(c->data + c->count * 8 + 4, lanes[1]);
     c->count++;
     audio_capture_drain(s);
+    /* Once per full ring: the pairs after this one are dropped untraced. */
+    if (c->count == 4 && !c->fault) {
+        trace_mace_audio_capture_full(s->next_serial, c->write, c->msc);
+    }
 }
 
 /* Gains take few values and pow() ran on every codec event; fill once. */
@@ -556,18 +567,14 @@ static double host_input_at(MACEAudio *s, unsigned side, int64_t now)
            (s->host_input[side] - s->host_previous[side]) * fraction;
 }
 
-/* The host input sits on the node each side's ADC source select names. */
+/* The host is plugged into the jacks: line in, microphone, camera mic. */
 static double codec_node(MACEAudio *s, unsigned node, unsigned side,
                          int64_t now)
 {
-    static const uint8_t source_node[6] = {
-        MACE_AUDIO_LINE, MACE_AUDIO_MIC, MACE_AUDIO_AUX1, MACE_AUDIO_AUX2,
-        MACE_AUDIO_AUX3, MACE_AUDIO_MONO,
-    };
-    unsigned select = (s->reg[2] >> (side ? 5 : 13)) & 7;
     double value = s->input[node][side];
 
-    if (select < 6 && source_node[select] == node) {
+    if (node == MACE_AUDIO_AUX1 || node == MACE_AUDIO_MIC ||
+        node == MACE_AUDIO_LINE) {
         value += host_input_at(s, side, now);
     }
     return value;
@@ -639,7 +646,6 @@ static void codec_convert(MACEAudio *s, unsigned index, int64_t now)
     MACEAudioConverter *c = &s->converter[index];
     double sample[2] = { 0, 0 };
 
-    codec_analog(s, now);
     if (index < 2) {
         unsigned side = index;
         unsigned source = (s->reg[25] >> (4 + side * 2)) & 3;
@@ -647,6 +653,8 @@ static void codec_convert(MACEAudio *s, unsigned index, int64_t now)
         unsigned byte = s->reg[2] >> (side ? 0 : 8);
         double value;
 
+        /* Before the ADC samples: its sources 6 and 7 are the line outputs. */
+        codec_analog(s, now);
         if (source >= 2) {
             value = codec_enabled(s->reg, source) &&
                     s->converter[source].active ?
@@ -746,8 +754,9 @@ static void codec_convert(MACEAudio *s, unsigned index, int64_t now)
         c->output_previous[1] = c->output[1];
         memcpy(c->output, output, sizeof(output));
         c->output_time = now;
+        /* Only a DAC moves what the analog graph reads. */
+        codec_analog(s, now);
     }
-    codec_analog(s, now);
 }
 
 static void audio_host_input(MACEAudio *s, int64_t now)
@@ -769,6 +778,23 @@ static void audio_host_input(MACEAudio *s, int64_t now)
     }
 }
 
+/*
+ * What a listener hears: DAC1 unless speaker and headphones are both muted,
+ * plus DAC2's jack. In DAC mix mode each output already carries the sum.
+ */
+static int16_t audio_heard(MACEAudio *s, unsigned side)
+{
+    bool muted = (s->reg[8] & R_AD1843_MONO_CONTROL_MNOM_MASK) &&
+                 (s->reg[8] & R_AD1843_MONO_CONTROL_HPOM_MASK);
+
+    if (s->reg[25] & R_AD1843_DIGITAL_FILTER_DAMIX_MASK) {
+        muted |= s->reg[9] & (side ? R_AD1843_DAC1_OUTPUT_RDA1GM_MASK :
+                                     R_AD1843_DAC1_OUTPUT_LDA1GM_MASK);
+        return audio_quantize(s->line[muted][side]);
+    }
+    return audio_quantize((muted ? 0 : s->line[0][side]) + s->line[1][side]);
+}
+
 static void audio_host_sample(MACEAudio *s, int64_t now)
 {
     uint64_t period = 1000000000ULL + s->host_fraction;
@@ -780,8 +806,9 @@ static void audio_host_sample(MACEAudio *s, int64_t now)
             unsigned tail = (s->host_head + s->host_count) %
                             (ARRAY_SIZE(s->host_output) / 2);
 
-            s->host_output[tail * 2] = audio_quantize(s->line[0][0]);
-            s->host_output[tail * 2 + 1] = audio_quantize(s->line[0][1]);
+            for (unsigned side = 0; side < 2; side++) {
+                s->host_output[tail * 2 + side] = audio_heard(s, side);
+            }
             s->host_count++;
         }
     }
@@ -1053,6 +1080,11 @@ static void codec_write(MACEAudio *s, unsigned reg, uint16_t value)
         return;
     }
     s->reg[reg] = value;
+    if ((reg == 16 || reg == 19 || reg == 22) &&
+        (value & ~old & R_AD1843_CLOCK1_MODE_C1REF_MASK)) {
+        qemu_log_mask(LOG_UNIMP, "sgi-mace-audio: no signal on SYNC%u\n",
+                      (reg - 13) / 3);
+    }
     if (reg == 18 || reg == 21 || reg == 24) {
         MACEAudioClock *c = &s->clock[(reg - 18) / 3];
 
@@ -1154,11 +1186,14 @@ static void codec_deliver_playback(MACEAudio *s, unsigned dac)
         unsigned tail = (c->head + c->count) & 3;
         unsigned format = (s->reg[26] >> (8 + dac * 2)) & 3;
 
-        audio_playback(s, 1 + dac, slot);
+        bool supplied = audio_playback(s, 1 + dac, slot);
+
         if (c->count < 4) {
-            c->fifo[tail * 2] = codec_decode(slot[0], format);
-            c->fifo[tail * 2 + 1] = codec_decode(
-                s->reg[26] & (1 << (14 + dac)) ? slot[0] : slot[1], format);
+            /* No frame is silence, which not every format codes as zero. */
+            c->fifo[tail * 2] = supplied ? codec_decode(slot[0], format) : 0;
+            c->fifo[tail * 2 + 1] = supplied ? codec_decode(
+                s->reg[26] & (1 << (14 + dac)) ? slot[0] : slot[1],
+                format) : 0;
             c->count++;
         }
     }
@@ -1302,11 +1337,26 @@ static int64_t audio_next(MACEAudio *s)
     return next;
 }
 
+/* Whether the next serial event stores a capture block in guest RAM. */
+static bool audio_capture_block_due(MACEAudio *s)
+{
+    MACEAudioChannel *c = &s->channel[0];
+
+    return s->serial_stage == 3 && s->capture_valid[0] &&
+           s->capture_valid[1] && c->count == 3 && !c->fault &&
+           (c->control & (AUDIO_RESET | AUDIO_ENABLE)) == AUDIO_ENABLE &&
+           audio_depth(c) != AUDIO_POINTER;
+}
+
 static void audio_replay(MACEAudio *s, int64_t now)
 {
     int64_t event;
 
     while ((event = audio_next(s)) != NEVER && event <= now) {
+        if (s->saving && event == s->next_serial &&
+            audio_capture_block_due(s)) {
+            break;
+        }
         if (s->init_deadline == event) {
             s->init_deadline = NEVER;
             s->reg[0] &= ~0x8000;
@@ -1390,6 +1440,14 @@ void mace_audio_sync(MACEAudio *s)
     audio_schedule(s);
 }
 
+/* RAM has been copied by now, so a write here would miss the destination. */
+void mace_audio_pre_save(MACEAudio *s)
+{
+    s->saving = true;
+    mace_audio_sync(s);
+    s->saving = false;
+}
+
 static void audio_timer(void *opaque)
 {
     MACEAudio *s = opaque;
@@ -1398,26 +1456,56 @@ static void audio_timer(void *opaque)
     mace_audio_sync(s);
 }
 
-/* Events can only reach an interrupt, DMA, a host stream or a TTL pin. */
+/* The codec already holds what this command writes, so it changes nothing. */
+static bool audio_command_settled(MACEAudio *s, uint32_t command)
+{
+    unsigned reg = FIELD_EX32(command, MACE_AUDIO_CODEC_CONTROL,
+                              CODEC_ADDRESS) & 31;
+
+    return (command & AUDIO_CODEC_DIRECTION) ||
+           s->reg[reg] == (command & AUDIO_CODEC_WORD);
+}
+
+/* Whether the channel can move a sample before the guest touches it. */
+static bool audio_channel_moves(MACEAudio *s, unsigned i)
+{
+    MACEAudioChannel *c = &s->channel[i];
+
+    if ((c->control & (AUDIO_RESET | AUDIO_ENABLE)) != AUDIO_ENABLE ||
+        c->fault) {
+        return false;
+    }
+    /* A full input ring changes nothing until software moves its pointer. */
+    if (!i && c->count == 4 && audio_depth(c) == AUDIO_POINTER) {
+        return false;
+    }
+    /* A command on its way in may yet enable the DAC. */
+    return !i || (audio_depth(c) && (codec_enabled(s->reg, 1 + i) ||
+                                     !audio_command_settled(s, s->command)));
+}
+
+/*
+ * Events can only reach an interrupt, DMA or a TTL pin unprompted.
+ * Host streams catch the model up from their own callbacks.
+ */
 static bool audio_observable(MACEAudio *s)
 {
-    if (s->mask || (s->control & AUDIO_VOLUME_EDGES) || s->voice_out ||
-        s->voice_in || s->next_host != NEVER ||
-        (s->ttl_wired && s->ttl_wired(s->opaque))) {
+    if (s->mask || (s->ttl_wired && s->ttl_wired(s->opaque))) {
+        return true;
+    }
+    /* The test reference times each event, with no callback to lean on. */
+    if (s->tick_all && s->next_host != NEVER) {
         return true;
     }
     for (unsigned i = 0; i < 3; i++) {
-        MACEAudioChannel *c = &s->channel[i];
-
-        if ((c->control & (AUDIO_RESET | AUDIO_ENABLE)) == AUDIO_ENABLE &&
-            (!i || audio_depth(c))) {
+        if (audio_channel_moves(s, i)) {
             return true;
         }
     }
     return false;
 }
 
-#define AUDIO_TIMES 21
+#define AUDIO_TIMES 23
 #define AUDIO_LAP_MAX_NS 50000000LL
 
 static void audio_times(MACEAudio *s, int64_t *time[AUDIO_TIMES])
@@ -1425,6 +1513,8 @@ static void audio_times(MACEAudio *s, int64_t *time[AUDIO_TIMES])
     unsigned n = 0;
 
     time[n++] = &s->next_serial;
+    time[n++] = &s->next_host;
+    time[n++] = &s->host_time;
     for (unsigned i = 0; i < 4; i++) {
         time[n++] = &s->clock[i].time;
         time[n++] = &s->clock[i].next;
@@ -1457,7 +1547,7 @@ static int64_t audio_lap(MACEAudio *s)
         uint64_t step = s->clock[i].rate * 3;
         int64_t edges;
 
-        if (!step) {
+        if (!step || s->clock[i].next == NEVER) {
             continue;
         }
         edges = CYCLE / audio_gcd(CYCLE, step);
@@ -1467,7 +1557,40 @@ static int64_t audio_lap(MACEAudio *s)
         }
         lap *= edges;
     }
+    if (s->next_host != NEVER) {
+        lap *= AUDIO_HOST_PERIOD_NS / audio_gcd(lap, AUDIO_HOST_PERIOD_NS);
+    }
     return lap <= AUDIO_LAP_MAX_NS / 4 ? lap * 4 : 0;
+}
+
+/* Queued host input frames, from head on, that hold the current input. */
+static unsigned audio_level_input(MACEAudio *s, unsigned head, unsigned count)
+{
+    unsigned n;
+
+    for (n = 0; n < count; n++) {
+        const int16_t *frame =
+            &s->host_in[(head + n) % MACE_AUDIO_HOST_IN_FRAMES * 2];
+
+        if (frame[0] != s->host_input[0] || frame[1] != s->host_input[1]) {
+            break;
+        }
+    }
+    return n;
+}
+
+/* The ring repeats its last lap of output, until it is full. */
+static void audio_repeat_output(MACEAudio *s, unsigned made, int64_t frames)
+{
+    unsigned size = ARRAY_SIZE(s->host_output) / 2;
+
+    for (; frames && s->host_count < size; frames--, s->host_count++) {
+        unsigned tail = (s->host_head + s->host_count) % size;
+
+        memcpy(&s->host_output[tail * 2],
+               &s->host_output[(tail + size - made) % size * 2],
+               2 * sizeof(s->host_output[0]));
+    }
 }
 
 /* Run a lap; if it ends as it began, shifted by the lap, so does the next. */
@@ -1478,9 +1601,12 @@ static bool audio_lap_repeats(MACEAudio *s, int64_t begin, int64_t lap,
     MACEAudio *norm;
     int64_t *was[AUDIO_TIMES], *is[AUDIO_TIMES], *rest[AUDIO_TIMES];
     int64_t laps;
+    unsigned made, taken;
     bool same = true;
 
     audio_replay(s, begin + lap - 1);
+    made = s->host_count - old->host_count;
+    taken = old->host_in_count - s->host_in_count;
     norm = g_memdup2(s, sizeof(*s));
     audio_times(old, was);
     audio_times(s, is);
@@ -1504,10 +1630,29 @@ static bool audio_lap_repeats(MACEAudio *s, int64_t begin, int64_t lap,
         norm->channel[i].ust = old->channel[i].ust;
         norm->stamp_ns[i] = old->stamp_ns[i];
     }
+    /* The host rings move on; their contents are dealt with apart. */
+    memcpy(norm->host_output, old->host_output, sizeof(s->host_output));
+    norm->host_count = old->host_count;
+    norm->host_in_head = old->host_in_head;
+    norm->host_in_count = old->host_in_count;
     same = same && !memcmp(norm, old, sizeof(*s));
     laps = (limit + 1 - begin - lap) / lap;
+    if (same && taken) {
+        unsigned level = audio_level_input(old, old->host_in_head,
+                                           old->host_in_count);
+
+        same = level >= taken;
+        laps = same ? MIN(laps, (level - taken) / taken) : 0;
+    }
     if (same) {
         s->skipped += laps;
+        /* Fewer frames than the lap's means the ring filled up. */
+        if (made == lap / AUDIO_HOST_PERIOD_NS * 3) {
+            audio_repeat_output(s, made, laps * made);
+        }
+        s->host_in_head = (s->host_in_head + laps * taken) %
+                          MACE_AUDIO_HOST_IN_FRAMES;
+        s->host_in_count -= laps * taken;
         for (unsigned i = 0; i < AUDIO_TIMES; i++) {
             if (*is[i] != *was[i]) {
                 *is[i] += laps * lap;
@@ -1532,9 +1677,35 @@ static bool audio_lap_repeats(MACEAudio *s, int64_t begin, int64_t lap,
     return same;
 }
 
+/* The edges of a generator no converter takes change only that generator. */
+static bool audio_clock_used(MACEAudio *s, unsigned clock)
+{
+    for (unsigned i = 0; i < 4; i++) {
+        unsigned selector = codec_selector(s->reg, i);
+
+        if ((s->converter[i].active || s->converter[i].edges) &&
+            (selector ? selector - 1 : 3) == clock) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /* Idle events replay exactly: a lap that ends as it began repeats until now. */
 static void audio_skip(MACEAudio *s, int64_t now)
 {
+    /* A command still on its way could select another generator. */
+    bool settled = audio_command_settled(s, s->command) &&
+                   audio_command_settled(s, s->latched_command);
+    int64_t parked[4];
+
+    /* Unused generators stay out of the lap; their edges run afterwards. */
+    for (unsigned i = 0; i < 4; i++) {
+        parked[i] = s->clock[i].next;
+        if (settled && !audio_clock_used(s, i)) {
+            s->clock[i].next = NEVER;
+        }
+    }
     for (unsigned tries = 0; tries < 3 && !s->tick_all &&
          s->next_serial != NEVER && !audio_observable(s) &&
          !qemu_loglevel_mask(LOG_GUEST_ERROR | LOG_UNIMP); tries++) {
@@ -1550,7 +1721,12 @@ static void audio_skip(MACEAudio *s, int64_t now)
         }
         if (!lap || limit - begin + 1 < 2 * lap ||
             audio_lap_repeats(s, begin, lap, limit)) {
-            return;
+            break;
+        }
+    }
+    for (unsigned i = 0; i < 4; i++) {
+        if (s->clock[i].next == NEVER) {
+            s->clock[i].next = parked[i];
         }
     }
 }
@@ -1565,20 +1741,20 @@ static const uint8_t audio_stage_cycles[6] = { 1, 16, 16, 32, 32, 159 };
 static int64_t audio_visible(MACEAudio *s, int64_t next)
 {
     int64_t due = MIN(s->init_deadline, s->power_deadline);
-    MACEAudioChannel *capture = &s->channel[0];
 
     if (s->tick_all || s->next_serial == NEVER || s->mask ||
-        (s->control & AUDIO_VOLUME_EDGES) || s->voice_out || s->voice_in ||
-        s->next_host != NEVER || (s->ttl_wired && s->ttl_wired(s->opaque)) ||
-        (capture->control & (AUDIO_RESET | AUDIO_ENABLE)) == AUDIO_ENABLE) {
+        (s->ttl_wired && s->ttl_wired(s->opaque)) ||
+        audio_channel_moves(s, 0)) {
         return next;
+    }
+    if (s->next_host != NEVER) {
+        due = MIN(due, s->next_host + AUDIO_HOST_BATCH_NS);
     }
     for (unsigned i = 1; i < 3; i++) {
         MACEAudioChannel *c = &s->channel[i];
         unsigned cycles = 256 * c->count;
 
-        if ((c->control & (AUDIO_RESET | AUDIO_ENABLE)) != AUDIO_ENABLE ||
-            !audio_depth(c)) {
+        if (!audio_channel_moves(s, i)) {
             continue;
         }
         for (unsigned stage = s->serial_stage; stage != 2 + i;
@@ -1779,10 +1955,11 @@ uint64_t mace_audio_timestamp_read(MACEAudio *s, unsigned channel,
     MACEAudioChannel *c = &s->channel[channel];
 
     mace_audio_sync(s);
+    /* MSC in the high word, UST in the low, as the drivers read them. */
     if (size == 8) {
-        return ((uint64_t)c->ust << 32) | c->msc;
+        return ((uint64_t)c->msc << 32) | c->ust;
     }
-    return half ? c->msc : c->ust;
+    return half ? c->ust : c->msc;
 }
 
 void mace_audio_timestamp_write(MACEAudio *s, unsigned channel,
@@ -1792,10 +1969,10 @@ void mace_audio_timestamp_write(MACEAudio *s, unsigned channel,
 
     mace_audio_sync(s);
     if (size == 8 || !half) {
-        c->ust = size == 8 ? value >> 32 : value;
+        c->msc = size == 8 ? value >> 32 : value;
     }
     if (size == 8 || half) {
-        c->msc = value;
+        c->ust = value;
     }
 }
 
@@ -1866,6 +2043,7 @@ static void audio_output(void *opaque, int available)
 {
     MACEAudio *s = opaque;
 
+    mace_audio_sync(s);
     while (available >= 4 && s->host_count) {
         size_t pairs = MIN(s->host_count,
                             ARRAY_SIZE(s->host_output) / 2 - s->host_head);
@@ -1922,11 +2100,14 @@ static void audio_open_voices(MACEAudio *s)
         .big_endian = HOST_BIG_ENDIAN,
     };
 
-    if (!s->backend) {
+    /* A voice on a default "none" driver only keeps the codec awake. */
+    if (!s->backend || (s->default_backend &&
+                        object_dynamic_cast(OBJECT(s->backend),
+                                            "audio-none"))) {
         return;
     }
     s->voice_out = audio_be_open_out(s->backend, s->voice_out,
-                                    "MACE DAC1 line output", s, audio_output,
+                                    "MACE audio output", s, audio_output,
                                     &settings);
     s->voice_in = audio_be_open_in(s->backend, s->voice_in,
                                   "MACE host input", s, audio_input, &settings);
@@ -2138,6 +2319,17 @@ int mace_audio_post_load(MACEAudio *s)
         }
     }
     audio_open_voices(s);
+    /* No voice will renew input the source heard: it would stay as DC. */
+    if (!s->voice_in) {
+        memset(s->host_input, 0, sizeof(s->host_input));
+        memset(s->host_previous, 0, sizeof(s->host_previous));
+    }
+    /* The source may have had no host stream, or one this side lacks. */
+    if (!s->voice_out && !s->voice_in) {
+        s->next_host = NEVER;
+    } else if (s->next_host == NEVER && s->next_serial != NEVER) {
+        s->next_host = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    }
     audio_update_irq(s);
     if (s->update_ttl) {
         s->update_ttl(s->opaque, (s->reg[28] >> 8) & 3);

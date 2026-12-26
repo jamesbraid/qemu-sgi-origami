@@ -52,7 +52,6 @@ docs/system/mips/sgi/identity.rst
 docs/system/mips/sgi/interchange.rst
 docs/system/mips/sgi/display-shm.rst
 docs/system/mips/sgi/follow-pointer.rst
-docs/system/devices/sgi-mace-i2c.rst
 docs/system/mips/sgi/glossary.rst
 docs/system/mips/sgi/hardware/baseio.rst
 docs/system/mips/sgi/hardware/bedrock.rst
@@ -281,6 +280,8 @@ hw/mips/sgi/crime-state.c
 hw/mips/sgi/board-tod.c
 hw/mips/sgi/crime.c
 hw/mips/sgi/initial-flash.c
+hw/mips/sgi/mace-av.c
+hw/mips/sgi/mace-av.h
 hw/mips/sgi/machine-storage.c
 hw/mips/sgi/machine-selection.c
 hw/mips/sgi/meson.build
@@ -1621,6 +1622,8 @@ hw/mips/sgi/mace-audio.c
 hw/mips/sgi/mace-audio.h
 hw/mips/sgi/mace-i2c.c
 hw/mips/sgi/mace-i2c.h
+hw/mips/sgi/mace-parallel.c
+hw/mips/sgi/mace-parallel.h
 hw/mips/sgi/mace-video.c
 hw/mips/sgi/mace-video.h
 hw/mips/sgi/models/layers/modules/g-brick-ir3-pipe.yaml
@@ -1686,7 +1689,6 @@ tests/functional/mips64/test_prom_diagnostics.py
 tests/functional/mips64/test_prom_diagnostics_verdict.py
 tests/qtest/fixtures/sgi-mace-audio.c
 tests/qtest/fixtures/sgi-mace-i2c.c
-tests/qtest/fixtures/sgi-mace-video.c
 tests/qtest/fixtures/sgi-xio-test-target.c
 tests/qtest/octane-restart-le-test.c
 tests/qtest/octane-timer-test.c

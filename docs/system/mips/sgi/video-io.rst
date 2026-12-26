@@ -15,6 +15,8 @@ Video option (:ref:`sgi-galileo`) takes the file sink and a source for
 capture, and has no console. The Galileo's capture source is a test
 pattern or a Y4M file. The DIVO (:ref:`sgi-divo-page`) plays out to a sink on
 pipe 1 and captures from a source on pipe 0, and has no console.
+The O2's own video ports take a sink and two sources, and have no console
+(:ref:`sgi-video-o2`).
 
 The console
 ===========
@@ -185,6 +187,23 @@ frame whose header is not a plain ``FRAME`` is not checked then, and capturing
 it fails. The conversion and scale are an *approximation*; the real board's
 input converter follows the settings the guest gives it, which the model does
 not read.
+
+.. _sgi-video-o2:
+
+The O2's ports
+==============
+
+.. code-block:: shell
+
+   -global sgi-mace.video-in-primary=pattern
+   -device sgi-video-file-sink,id=rec,path=out.y4m
+   -global sgi-mace.video-sink=rec
+
+``video-in-primary`` and ``video-in-secondary`` are ``pattern`` or a Y4M
+file, and ``video-standard`` is ``ntsc`` or ``pal``. A file's YCbCr samples
+reach the port unconverted. The sink takes 8-bit frames of what the output's
+port E carries. :ref:`sgi-mace-video-host` has the
+rest, and :ref:`sgi-mace-av` the analog video module and camera.
 
 Scan-out timing, taps and wide pixels
 =====================================

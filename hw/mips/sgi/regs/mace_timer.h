@@ -2,7 +2,7 @@
  * change the source */
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* defs-gen 5 */
-/* input sha256 9c0687285391db171ffede22f9e009b7a8e71312fe1baafe678948a36f02caf5 */
+/* input sha256 de8dff26a30d94a2d76ee0e571057e5fca9bb3ef202063e55b48b4f8a3d0f776 */
 /* O2 MACE free-running counter, three compare registers and audio and video
  * time stamps */
 /* Names are MACE_TIMER_*; name source: ours (A register carries name_source
@@ -40,41 +40,41 @@ FIELD(MACE_TIMER_COMPARE3, VALUE, 0, 32) /* established */
 /* established; name source: public (Linux asm/ip32/mace.h struct mace_timers
  * audio_in; NetBSD sys/arch/sgimips/mace/macereg.h MACE_AIN_MSC_UST) */
 REG64(MACE_TIMER_AUDIO_IN, 0x20)
-FIELD(MACE_TIMER_AUDIO_IN, UST, 32, 32) /* established */
-FIELD(MACE_TIMER_AUDIO_IN, MSC, 0, 32) /* established */
+FIELD(MACE_TIMER_AUDIO_IN, MSC, 32, 32) /* inferred */
+FIELD(MACE_TIMER_AUDIO_IN, UST, 0, 32) /* inferred */
 
 /* established; name source: public (Linux asm/ip32/mace.h struct mace_timers
  * audio_out1; NetBSD sys/arch/sgimips/mace/macereg.h MACE_AOUT1_MSC_UST) */
 REG64(MACE_TIMER_AUDIO_OUT1, 0x28)
-FIELD(MACE_TIMER_AUDIO_OUT1, UST, 32, 32) /* established */
-FIELD(MACE_TIMER_AUDIO_OUT1, MSC, 0, 32) /* established */
+FIELD(MACE_TIMER_AUDIO_OUT1, MSC, 32, 32) /* inferred */
+FIELD(MACE_TIMER_AUDIO_OUT1, UST, 0, 32) /* inferred */
 
 /* established; name source: public (Linux asm/ip32/mace.h struct mace_timers
  * audio_out2; NetBSD sys/arch/sgimips/mace/macereg.h MACE_AOUT2_MSC_UST) */
 REG64(MACE_TIMER_AUDIO_OUT2, 0x30)
-FIELD(MACE_TIMER_AUDIO_OUT2, UST, 32, 32) /* established */
-FIELD(MACE_TIMER_AUDIO_OUT2, MSC, 0, 32) /* established */
+FIELD(MACE_TIMER_AUDIO_OUT2, MSC, 32, 32) /* inferred */
+FIELD(MACE_TIMER_AUDIO_OUT2, UST, 0, 32) /* inferred */
 
 /* established; name source: public (Linux asm/ip32/mace.h struct mace_timers
  * video_in1; NetBSD sys/arch/sgimips/mace/macereg.h MACE_VIN1_MSC_UST) */
 REG64(MACE_TIMER_VIDEO_IN1, 0x38)
-FIELD(MACE_TIMER_VIDEO_IN1, UST, 32, 32) /* established */
-FIELD(MACE_TIMER_VIDEO_IN1, FRAME_COUNT, 1, 31) /* established */
-FIELD(MACE_TIMER_VIDEO_IN1, FIELD_ID, 0, 1) /* established */
+FIELD(MACE_TIMER_VIDEO_IN1, FRAME_COUNT, 33, 31) /* inferred */
+FIELD(MACE_TIMER_VIDEO_IN1, FIELD_ID, 32, 1) /* inferred */
+FIELD(MACE_TIMER_VIDEO_IN1, UST, 0, 32) /* inferred */
 
 /* established; name source: public (Linux asm/ip32/mace.h struct mace_timers
  * video_in2; NetBSD sys/arch/sgimips/mace/macereg.h MACE_VIN2_MSC_UST) */
 REG64(MACE_TIMER_VIDEO_IN2, 0x40)
-FIELD(MACE_TIMER_VIDEO_IN2, UST, 32, 32) /* established */
-FIELD(MACE_TIMER_VIDEO_IN2, FRAME_COUNT, 1, 31) /* established */
-FIELD(MACE_TIMER_VIDEO_IN2, FIELD_ID, 0, 1) /* established */
+FIELD(MACE_TIMER_VIDEO_IN2, FRAME_COUNT, 33, 31) /* inferred */
+FIELD(MACE_TIMER_VIDEO_IN2, FIELD_ID, 32, 1) /* inferred */
+FIELD(MACE_TIMER_VIDEO_IN2, UST, 0, 32) /* inferred */
 
 /* established; name source: public (Linux asm/ip32/mace.h struct mace_timers
  * video_out; NetBSD sys/arch/sgimips/mace/macereg.h MACE_VOUT_MSC_UST) */
 REG64(MACE_TIMER_VIDEO_OUT, 0x48)
-FIELD(MACE_TIMER_VIDEO_OUT, UST, 32, 32) /* established */
-FIELD(MACE_TIMER_VIDEO_OUT, FRAME_COUNT, 1, 31) /* established */
-FIELD(MACE_TIMER_VIDEO_OUT, FIELD_ID, 0, 1) /* established */
+FIELD(MACE_TIMER_VIDEO_OUT, FRAME_COUNT, 33, 31) /* inferred */
+FIELD(MACE_TIMER_VIDEO_OUT, FIELD_ID, 32, 1) /* inferred */
+FIELD(MACE_TIMER_VIDEO_OUT, UST, 0, 32) /* inferred */
 
 #define MACE_TIMER_BASE 0x1f340000u /* established */
 #define MACE_TIMER_COMPARE1_ALIAS 0x1f350000u /* established */

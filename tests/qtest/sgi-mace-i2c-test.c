@@ -17,7 +17,7 @@ static QTestState *start_type(const char *extra, unsigned mode,
                                const char *type)
 {
     QTestState *s = qtest_initf("-M none -cpu R10000 -nodefaults "
-        "-device sgi-mace,id=mace,i2c-untimed-test-profile=on "
+        "-device sgi-mace,id=mace "
         "-device %s,id=endpoint,bus=i2c,address=0x44,mode=%u "
         MEMTX_TEST_DEVICE " %s", type, mode, extra);
 
@@ -101,7 +101,7 @@ static void test_receive(void)
         for (unsigned i = 0; i < polls; i++) {
             g_assert_cmphex(qtest_readq(s, CONTROL), ==, 7);
         }
-        g_assert_cmpint(memtx_load(s, CONFIG, &value, 8), !=, MEMTX_OK);
+        g_assert_cmpint(memtx_load(s, CONFIG, &value, 8), ==, MEMTX_OK);
         g_assert_cmphex(qtest_readq(s, DATA), ==, 0x96);
         g_assert_cmpuint(observe(s, "cursor"), ==, 1);
         g_assert_cmphex(qtest_readq(s, DATA), ==, 0x3d);
@@ -163,11 +163,11 @@ static void test_errors(void)
 
     address(s, false);
     qtest_writeq(s, CONTROL, 7);
-    g_assert_cmpint(memtx_load(s, DATA, &value, 8), !=, MEMTX_OK);
+    g_assert_cmpint(memtx_load(s, DATA, &value, 8), ==, MEMTX_OK);
     g_assert_cmphex(qtest_readq(s, CONTROL), ==, 0x86);
     g_assert_cmpuint(observe(s, "cursor"), ==, 0);
     g_assert_cmphex(observe(s, "events"), ==, 0x15);
-    g_assert_cmpint(memtx_store(s, DATA, 0x88, 8), !=, MEMTX_OK);
+    g_assert_cmpint(memtx_store(s, DATA, 0x88, 8), ==, MEMTX_OK);
     /* Force idle clears the bus error and unblocks DATA. */
     qtest_writeq(s, CONTROL, 0);
     g_assert_cmphex(qtest_readq(s, CONTROL), ==, 0);
@@ -175,11 +175,11 @@ static void test_errors(void)
     qtest_writeq(s, CONFIG, 1);
     g_assert_cmphex(qtest_readq(s, CONTROL), ==, 0);
     qtest_writeq(s, CONTROL, 3);
-    g_assert_cmpint(memtx_load(s, DATA, &value, 8), !=, MEMTX_OK);
+    g_assert_cmpint(memtx_load(s, DATA, &value, 8), ==, MEMTX_OK);
     g_assert_cmphex(qtest_readq(s, CONTROL), ==, 0x82);
     qtest_writeq(s, CONFIG, 0);
     qtest_writeq(s, CONFIG, 1);
-    g_assert_cmpint(memtx_store(s, CONFIG, 0x0e, 8), !=, MEMTX_OK);
+    g_assert_cmpint(memtx_store(s, CONFIG, 0x0e, 8), ==, MEMTX_OK);
     g_assert_cmphex(qtest_readq(s, CONFIG), ==, 0x31);
     g_assert_cmphex(qtest_readq(s, CONTROL), ==, 0x80);
     qtest_quit(s);
@@ -201,7 +201,7 @@ static void test_nack(void)
     qtest_writeq(s, DATA, 0xa1);
     g_assert_cmphex(qtest_readq(s, CONTROL), ==, 0x25);
     qtest_writeq(s, CONTROL, 7);
-    g_assert_cmpint(memtx_load(s, DATA, &value, 8), !=, MEMTX_OK);
+    g_assert_cmpint(memtx_load(s, DATA, &value, 8), ==, MEMTX_OK);
     g_assert_cmphex(qtest_readq(s, CONTROL), ==, 0xa6);
     g_assert_cmpuint(observe(s, "cursor"), ==, 0);
     qtest_quit(s);
@@ -256,7 +256,7 @@ static void test_negative_api(void)
     QTestState *s = start("", 6);
 
     address(s, false);
-    g_assert_cmpint(memtx_store(s, DATA, 0x3d, 8), !=, MEMTX_OK);
+    g_assert_cmpint(memtx_store(s, DATA, 0x3d, 8), ==, MEMTX_OK);
     g_assert_cmphex(qtest_readq(s, CONTROL), ==, 0x84);
     g_assert_cmpuint(observe(s, "writes"), ==, 1);
     g_assert_cmpuint(observe(s, "stops"), ==, 1);
@@ -266,7 +266,7 @@ static void test_negative_api(void)
 static void test_empty_bus(void)
 {
     QTestState *s = qtest_init("-M none -cpu R10000 -nodefaults "
-        "-device sgi-mace,id=mace,i2c-untimed-test-profile=on "
+        "-device sgi-mace,id=mace "
         MEMTX_TEST_DEVICE);
     uint64_t value;
 
@@ -275,7 +275,7 @@ static void test_empty_bus(void)
     qtest_writeq(s, DATA, 0x89);
     g_assert_cmphex(qtest_readq(s, CONTROL), ==, 0x25);
     qtest_writeq(s, CONTROL, 7);
-    g_assert_cmpint(memtx_load(s, DATA, &value, 8), !=, MEMTX_OK);
+    g_assert_cmpint(memtx_load(s, DATA, &value, 8), ==, MEMTX_OK);
     g_assert_cmphex(qtest_readq(s, CONTROL), ==, 0xa6);
     qtest_quit(s);
 }
@@ -377,8 +377,8 @@ static void test_reject_endpoint(void)
 {
     for (unsigned mode = 1; mode <= 3; mode++) {
         g_autofree char *args = g_strdup_printf(
-            "-M none -nodefaults -device sgi-mace,id=mace,"
-            "i2c-untimed-test-profile=on -device sgi-mace-i2c-test-endpoint,"
+            "-M none -nodefaults -device sgi-mace,id=mace "
+            "-device sgi-mace-i2c-test-endpoint,"
             "bus=i2c,address=0x44,mode=%u", mode);
         QTestState *s = qtest_init_ext("QTEST_QEMU_BINARY", args, NULL, false);
 
@@ -399,7 +399,7 @@ static void test_runtime_admission(void)
     qtest_qmp_assert_success(s,
         "{'execute':'qom-set','arguments':{'path':%s,"
         "'property':'profile-available','value':false}}", EP);
-    g_assert_cmpint(memtx_load(s, DATA, &value, 8), !=, MEMTX_OK);
+    g_assert_cmpint(memtx_load(s, DATA, &value, 8), ==, MEMTX_OK);
     g_assert_cmpuint(observe(s, "cursor"), ==, 0);
     g_assert_cmpuint(observe(s, "stops"), ==, 0);
     g_assert_cmphex(qtest_readq(s, CONTROL), ==, 0x87);
@@ -409,7 +409,7 @@ static void test_runtime_admission(void)
     g_assert_true(qdict_haskey(reply, "error"));
     qtest_writeq(s, CONTROL, 0);
     g_assert_cmpuint(observe(s, "stops"), ==, 1);
-    g_assert_cmpint(memtx_load(s, CONFIG, &value, 8), !=, MEMTX_OK);
+    g_assert_cmpint(memtx_load(s, CONFIG, &value, 8), ==, MEMTX_OK);
     qtest_quit(s);
 }
 
@@ -478,14 +478,24 @@ static void test_unqualified_source_migration(void)
     g_rmdir(dir);
 }
 
-static void test_default_disabled(void)
+/* IRIX identifies the video module by which addresses acknowledge. */
+static void test_o2_machine(void)
 {
-    QTestState *s = qtest_init("-M none -nodefaults -device sgi-mace,id=mace");
-    g_autoptr(QDict) reply = qtest_qmp(s,
-        "{'execute':'qom-get','arguments':{'path':"
-        "'/machine/peripheral/mace/i2c-controller','property':'realized'}}");
+    QTestState *s = qtest_init("-m 64M -M o2,register-test-profile=on "
+                               "-nic none");
 
-    g_assert_true(qdict_haskey(reply, "error"));
+    qtest_writeq(s, CONFIG, 1);
+    qtest_writeq(s, CONFIG, 2);
+    qtest_writeq(s, CONTROL, 5);
+    qtest_writeq(s, DATA, 0x88);
+    g_assert_cmphex(qtest_readq(s, CONTROL), ==, 0x25);
+    qtest_writeq(s, CONTROL, 0);
+    qtest_writeq(s, CONTROL, 5);
+    qtest_writeq(s, DATA, 0x49);
+    g_assert_cmphex(qtest_readq(s, CONTROL), ==, 0x25);
+    qtest_writeq(s, CONTROL, 3);
+    g_assert_cmphex(qtest_readq(s, DATA), ==, 0xff);
+    g_assert_cmphex(qtest_readq(s, CONTROL), ==, 0xa2);
     qtest_quit(s);
 }
 
@@ -501,9 +511,9 @@ static void test_pending_ack_transmit_control(void)
     g_assert_cmphex(qtest_readq(s, CONTROL), ==, 1);
     g_assert_cmpuint(observe(s, "stops"), ==, 0);
     g_assert_cmpuint(observe(s, "nacks"), ==, 0);
-    g_assert_cmpint(memtx_store(s, CONFIG, 0x0c, 8), !=, MEMTX_OK);
+    g_assert_cmpint(memtx_store(s, CONFIG, 0x0c, 8), ==, MEMTX_OK);
     g_assert_cmpuint(observe(s, "stops"), ==, 0);
-    g_assert_cmpint(memtx_load(s, DATA, &value, 8), !=, MEMTX_OK);
+    g_assert_cmpint(memtx_load(s, DATA, &value, 8), ==, MEMTX_OK);
     g_assert_cmpuint(observe(s, "cursor"), ==, 1);
     qtest_writeq(s, CONTROL, 4);
     g_assert_cmphex(observe(s, "events"), ==, 0x2345);
@@ -521,7 +531,7 @@ static void test_address_nack(void)
     g_assert_cmphex(qtest_readq(s, CONTROL), ==, 0x25);
     g_assert_cmpuint(observe(s, "starts"), ==, 1);
     g_assert_cmpuint(observe(s, "writes"), ==, 0);
-    g_assert_cmpint(memtx_store(s, DATA, 0x3d, 8), !=, MEMTX_OK);
+    g_assert_cmpint(memtx_store(s, DATA, 0x3d, 8), ==, MEMTX_OK);
     g_assert_cmphex(qtest_readq(s, CONTROL), ==, 0xa4);
     g_assert_cmpuint(observe(s, "writes"), ==, 0);
     g_assert_cmpuint(observe(s, "stops"), ==, 0);
@@ -535,7 +545,7 @@ static void test_write_only_receive(void)
 
     address(s, true);
     qtest_writeq(s, CONTROL, 7);
-    g_assert_cmpint(memtx_load(s, DATA, &value, 8), !=, MEMTX_OK);
+    g_assert_cmpint(memtx_load(s, DATA, &value, 8), ==, MEMTX_OK);
     g_assert_cmphex(qtest_readq(s, CONTROL), ==, 0x86);
     g_assert_cmpuint(observe(s, "cursor"), ==, 0);
     g_assert_cmphex(observe(s, "events"), ==, 0x25);
@@ -547,7 +557,7 @@ static void test_read_only_transmit(void)
     QTestState *s = start_type("", 0, "sgi-mace-i2c-test-read-only");
 
     address(s, false);
-    g_assert_cmpint(memtx_store(s, DATA, 0x96, 8), !=, MEMTX_OK);
+    g_assert_cmpint(memtx_store(s, DATA, 0x96, 8), ==, MEMTX_OK);
     g_assert_cmphex(qtest_readq(s, CONTROL), ==, 0x84);
     g_assert_cmpuint(observe(s, "writes"), ==, 0);
     g_assert_cmphex(observe(s, "events"), ==, 0x15);
@@ -709,9 +719,9 @@ static void test_address_nack_hold_payload(void)
         assert_bus_state(s, true);
         if (read) {
             qtest_writeq(s, CONTROL, 7);
-            g_assert_cmpint(memtx_load(s, DATA, &value, 8), !=, MEMTX_OK);
+            g_assert_cmpint(memtx_load(s, DATA, &value, 8), ==, MEMTX_OK);
         } else {
-            g_assert_cmpint(memtx_store(s, DATA, 0x88, 8), !=, MEMTX_OK);
+            g_assert_cmpint(memtx_store(s, DATA, 0x88, 8), ==, MEMTX_OK);
         }
         g_assert_cmphex(qtest_readq(s, CONTROL), ==, read ? 0xa6 : 0xa4);
         assert_bus_state(s, false);
@@ -767,7 +777,7 @@ int main(int argc, char **argv)
                     test_incompatible_migration);
     qtest_add_func("mace/i2c/unqualified-source-migration",
                     test_unqualified_source_migration);
-    qtest_add_func("mace/i2c/default-disabled", test_default_disabled);
+    qtest_add_func("mace/i2c/o2-machine", test_o2_machine);
     qtest_add_func("mace/i2c/pending-ack-transmit-control",
                     test_pending_ack_transmit_control);
     qtest_add_func("mace/i2c/address-nack", test_address_nack);

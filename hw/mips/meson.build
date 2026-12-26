@@ -21,13 +21,13 @@ mips_ss.add(when: ['CONFIG_SGI_CRIME', 'CONFIG_SGI_TEST_FIXTURES'],
             if_true: files('sgi/crime-test.c'))
 mips_ss.add(when: 'CONFIG_SGI_MACE',
             if_true: files('sgi/mace.c', 'sgi/mace-serial-dma.c', 'sgi/mace-audio.c',
-                           'sgi/mace-video.c', 'sgi/mace-i2c.c',
+                           'sgi/mace-video.c', 'sgi/mace-av.c', 'sgi/mace-i2c.c',
+                           'sgi/mace-parallel.c',
                            'sgi/mace-ps2.c', 'sgi/mace-id.c'))
 mips_ss.add(when: ['CONFIG_SGI_MACE', 'CONFIG_SGI_TEST_FIXTURES'],
             if_true: files('../../tests/qtest/fixtures/sgi-serial-peer.c',
                            '../../tests/qtest/fixtures/sgi-mace-audio.c',
-                           '../../tests/qtest/fixtures/sgi-mace-i2c.c',
-                           '../../tests/qtest/fixtures/sgi-mace-video.c'))
+                           '../../tests/qtest/fixtures/sgi-mace-i2c.c'))
 mips_ss.add(when: 'CONFIG_SGI_O2', if_true: files('sgi/o2.c'))
 mips_ss.add(when: 'CONFIG_SGI_SN0', if_true: files('sgi/sn0.c'))
 # These qtest-only fixtures live under tests/qtest, beside the qtest

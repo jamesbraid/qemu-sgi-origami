@@ -26,10 +26,14 @@
 #include "hw/mips/sgi/regs/mace_i2c.h"
 #include "mace-serial-dma.h"
 #include "mace-audio.h"
+#include "mace-video.h"
+#include "mace-av.h"
 #include "mace-i2c.h"
+#include "mace-parallel.h"
 #include "hw/rtc/ds1685.h"
 #include "hw/char/serial.h"
 #include "hw/core/qdev-properties.h"
+#include "hw/core/qdev-properties-system.h"
 #include "qapi/error.h"
 #include "migration/vmstate.h"
 #include "qemu/log.h"
@@ -61,16 +65,26 @@
 #define MACE_PCI_ADDR_VALID   (1U << 19)
 #define MACE_PCI_CONFIG_SPACE \
     ((uint32_t)R_MACE_PCI_ERROR_FLAGS_CONFIG_SPACE_ADDR_MASK)
+#define MACE_PCI_MEMORY_SPACE \
+    ((uint32_t)R_MACE_PCI_ERROR_FLAGS_MEMORY_SPACE_ADDR_MASK)
 #define MACE_PCI_ILLEGAL_SIZE \
     ((uint32_t)R_MACE_PCI_ERROR_FLAGS_ILLEGAL_HOST_TRANSACTION_MASK)
+#define MACE_PCI_INTERRUPT_TEST \
+    ((uint32_t)R_MACE_PCI_ERROR_FLAGS_INTERRUPT_TEST_MASK)
 #define MACE_PCI_SUPPORTED_CONTROL \
     ((uint32_t)(R_MACE_PCI_CONTROL_ERROR_ENABLE_MASK | \
                 R_MACE_PCI_CONTROL_PARK_LAST_IN_USE_MASK | \
+                R_MACE_PCI_CONTROL_READ_MULTIPLE_MASK | \
                 R_MACE_PCI_CONTROL_PARITY_RESPONSE_MASK | \
                 R_MACE_PCI_CONTROL_SERR_ENABLE_MASK | \
                 R_MACE_PCI_CONTROL_IRQ_ENABLE_MASK))
 #define MACE_PCI_NO_PIN 8
 #define MACE_PCI_IO_VIEW_SIZE (32 * MiB)
+#define MACE_DP_RAM        (MACE_ISA_OFFSET + A_MACE_ISA_DP_RAM)
+#define MACE_DP_RAM_END    \
+    (MACE_DP_RAM + MACE_ISA_DP_RAM_COUNT * MACE_ISA_DP_RAM_STRIDE)
+#define MACE_PARALLEL_PORT 0x380000
+#define MACE_PARALLEL_DMA  (MACE_ISA_OFFSET + A_MACE_ISA_PAR_CONTEXT_A)
 #define MACE_UART_A        MACE_OFFSET(MACE_UART_SERIAL_A_BASE)
 #define MACE_UART_B        MACE_OFFSET(MACE_UART_SERIAL_B_BASE)
 #define MACE_ISTAT         (MACE_ISA_OFFSET + A_MACE_ISA_INT_STATUS)
@@ -82,6 +96,9 @@
 #define MACE_COMPARE_ALIAS MACE_OFFSET(MACE_TIMER_COMPARE1_ALIAS)
 #define MACE_AUDIO_TIMER   (MACE_TIMER_OFFSET + A_MACE_TIMER_AUDIO_IN)
 #define MACE_AUDIO_TIMER_END (MACE_TIMER_OFFSET + A_MACE_TIMER_VIDEO_IN1)
+/* The UST/MSC pairs of video input 1, video input 2 and video output. */
+#define MACE_VIDEO_TIMER MACE_AUDIO_TIMER_END
+#define MACE_VIDEO_TIMER_END (MACE_VIDEO_TIMER + 3 * 8)
 #define MACE_TIMER_NS      960
 #define MACE_TIMER_BIT(i)  \
     (1U << (R_MACE_ISA_INT_STATUS_TIMER_COMPARE0_SHIFT + (i)))
@@ -92,6 +109,8 @@
 #define MACE_RING_WRITABLE \
     ((uint32_t)(R_MACE_ISA_RINGBASE_DMA_RING_BASE_MASK | \
                 R_MACE_ISA_RINGBASE_EXT_RESET_MASK))
+/* Inferred, not in the specification: IRIX picks its PS/2 decoding by it. */
+#define MACE_RING_ID_BIT (1U << 4)
 #define MACE_SERIAL_RESET_ENABLE \
     (R_MACE_SERIAL_DMA_CHANNEL_CONTROL_CHANNEL_RESET_MASK | \
      R_MACE_SERIAL_DMA_CHANNEL_CONTROL_DMA_ENABLE_MASK)
@@ -119,7 +138,9 @@ struct SGIMACEState {
     MemoryRegion pci_io;
     MemoryRegion pci_mem_block;
     MemoryRegion pci_lower_ram;
+    MemoryRegion pci_lower_miss;
     MemoryRegion pci_native_ram;
+    MemoryRegion pci_native_miss;
     MemoryRegion cpu_pci_view;
     MemoryRegion cpu_pci_alias;
     MemoryRegion cpu_pci_high_view;
@@ -127,13 +148,21 @@ struct SGIMACEState {
     MemoryRegion cpu_pci_pio_high;
     MemoryRegion cpu_pci_io_view;
     MemoryRegion cpu_pci_io;
+    MemoryRegion cpu_pci_io_full_view;
+    MemoryRegion cpu_pci_io_full;
     MACEI2C i2c;
-    bool i2c_untimed_test_profile;
     bool i2c_mapped;
     MACEAudio audio;
     MemoryRegion audio_regs;
     qemu_irq audio_ttl[2];
+    MACEVideo video;
+    bool av_module;             /* the analog video module is fitted */
+    bool av_camera;             /* and the O2Cam on it */
     MACESerialDMA serial_dma;
+    MACEParallel parallel;
+    MemoryRegion parallel_port;
+    MemoryRegion parallel_dma;
+    uint64_t dp_ram[MACE_ISA_DP_RAM_COUNT];
     AddressSpace serial_dma_as;
     MemoryRegion peripheral_dma;
     MemoryRegion peripheral_native_ram;
@@ -282,6 +311,11 @@ static void mace_audio_button(void *opaque, int n, int level)
     mace_audio_volume(&SGI_MACE(opaque)->audio, n, level);
 }
 
+bool sgi_mace_volume_held(DeviceState *dev, unsigned button)
+{
+    return SGI_MACE(dev)->audio.volume[button];
+}
+
 static void mace_audio_power(void *opaque, int n, int level)
 {
     mace_audio_pwrdwn(&SGI_MACE(opaque)->audio, level);
@@ -295,6 +329,18 @@ static void mace_audio_feedthrough(void *opaque, int n, int level)
 static bool mace_audio_timer_access(hwaddr offset, unsigned size)
 {
     return offset >= MACE_AUDIO_TIMER && offset < MACE_AUDIO_TIMER_END &&
+           (size == 4 || size == 8) && !(offset & (size - 1));
+}
+
+static void mace_video_set_irq(void *opaque, unsigned levels)
+{
+    /* CRIME inputs 0 to 2: video input 1, video input 2, video output. */
+    mace_publish_normal(opaque, 7, levels, false);
+}
+
+static bool mace_video_timer_access(hwaddr offset, unsigned size)
+{
+    return offset >= MACE_VIDEO_TIMER && offset < MACE_VIDEO_TIMER_END &&
            (size == 4 || size == 8) && !(offset & (size - 1));
 }
 
@@ -418,7 +464,7 @@ static void mace_uart_irq(void *opaque, int n, int level)
 static void mace_update_pci_irqs(SGIMACEState *s)
 {
     uint16_t levels = (s->pci_error_flags & s->pci_control &
-                       MACE_PCI_MASTER_ABORT) ? 1U << 7 : 0;
+                       R_MACE_PCI_CONTROL_ERROR_ENABLE_MASK) ? 1U << 7 : 0;
 
     for (unsigned i = 0; i < 8; i++) {
         if (((s->pci_wire_level | s->pci_bus_level) & (1U << i)) &&
@@ -461,18 +507,38 @@ static int mace_pci_map_irq(PCIDevice *dev, int pin)
     if (pin == 0 && slot >= 1 && slot <= 3) {
         return slot - 1;
     }
+    /* The expansion slot's INTB to INTD have inputs 5 to 7. */
+    if (slot == 3) {
+        return 4 + pin;
+    }
     return MACE_PCI_NO_PIN;
 }
 
-/* @space is bit 20 for a configuration cycle; no I/O-space bit is listed. */
-static void mace_pci_master_abort(SGIMACEState *s, uint32_t addr,
-                                  uint32_t space)
+/* Bits 20 and 21 describe the captured address, and change only with it. */
+static void mace_pci_error(SGIMACEState *s, uint32_t cause, uint32_t space)
 {
+    if ((cause & MACE_PCI_ADDR_VALID) &&
+        !(s->pci_error_flags & MACE_PCI_ADDR_VALID)) {
+        s->pci_error_flags &= ~(MACE_PCI_CONFIG_SPACE |
+                                MACE_PCI_MEMORY_SPACE);
+        s->pci_error_flags |= space;
+    }
+    s->pci_error_flags |= cause;
+    mace_update_pci_irqs(s);
+}
+
+/* @space is bit 20 for a configuration cycle, 21 for memory, 0 for I/O. */
+static void mace_pci_master_abort(SGIMACEState *s, uint32_t addr,
+                                  uint32_t space, MemTxAttrs attrs)
+{
+    /* A debugger's probe is not a bus error. */
+    if (attrs.debug) {
+        return;
+    }
     if (!(s->pci_error_flags & MACE_PCI_ADDR_VALID)) {
         s->pci_error_addr = addr;
     }
-    s->pci_error_flags |= MACE_PCI_MASTER_ABORT | MACE_PCI_ADDR_VALID | space;
-    mace_update_pci_irqs(s);
+    mace_pci_error(s, MACE_PCI_MASTER_ABORT | MACE_PCI_ADDR_VALID, space);
 }
 
 static bool mace_pci_config_claimed(SGIMACEState *s, uint32_t addr)
@@ -571,7 +637,7 @@ static MemTxResult mace_pci_read(void *opaque, hwaddr offset, uint64_t *value,
         reg + size <= MACE_PCI_CONFIG_DATA + 4) {
         addr = mace_pci_config_address(s, reg, size);
         if (!mace_pci_config_claimed(s, addr)) {
-            mace_pci_master_abort(s, addr, MACE_PCI_CONFIG_SPACE);
+            mace_pci_master_abort(s, addr, MACE_PCI_CONFIG_SPACE, attrs);
             *value = MAKE_64BIT_MASK(0, size * 8);
             return MEMTX_OK;
         }
@@ -588,7 +654,9 @@ static MemTxResult mace_pci_read(void *opaque, hwaddr offset, uint64_t *value,
     if (size != 4 || (reg & 3)) {
         qemu_log_mask(LOG_GUEST_ERROR,
                       "sgi-mace: illegal PCI host read width/address\n");
-        s->pci_error_flags |= MACE_PCI_ILLEGAL_SIZE;
+        if (!attrs.debug) {
+            mace_pci_error(s, MACE_PCI_ILLEGAL_SIZE, 0);
+        }
         *value = 0;
         return MEMTX_ERROR;
     }
@@ -626,7 +694,7 @@ static MemTxResult mace_pci_write(void *opaque, hwaddr offset, uint64_t value,
         reg + size <= MACE_PCI_CONFIG_DATA + 4) {
         addr = mace_pci_config_address(s, reg, size);
         if (!mace_pci_config_claimed(s, addr)) {
-            mace_pci_master_abort(s, addr, MACE_PCI_CONFIG_SPACE);
+            mace_pci_master_abort(s, addr, MACE_PCI_CONFIG_SPACE, attrs);
             return MEMTX_OK;
         }
         if ((addr & 0xfc) == 0x04) {
@@ -679,14 +747,16 @@ static MemTxResult mace_pci_write(void *opaque, hwaddr offset, uint64_t value,
     if (size != 4 || (reg & 3)) {
         qemu_log_mask(LOG_GUEST_ERROR,
                       "sgi-mace: illegal PCI host write width/address\n");
-        s->pci_error_flags |= MACE_PCI_ILLEGAL_SIZE;
+        mace_pci_error(s, MACE_PCI_ILLEGAL_SIZE, 0);
         return MEMTX_ERROR;
     }
     switch (reg) {
     case MACE_PCI_ERR_FLAGS:
-        /* Flags 31 and 27 clear when written as zero; bit 20 stays. */
+        /* Zero clears a flag; one sets only the interrupt test flag. */
         s->pci_error_flags &= ~(~value & (MACE_PCI_MASTER_ABORT |
-                                          MACE_PCI_ILLEGAL_SIZE));
+                                          MACE_PCI_ILLEGAL_SIZE |
+                                          MACE_PCI_INTERRUPT_TEST));
+        s->pci_error_flags |= value & MACE_PCI_INTERRUPT_TEST;
         if (!(value & MACE_PCI_MASTER_ABORT)) {
             s->pci_error_flags &= ~MACE_PCI_ADDR_VALID;
         }
@@ -702,6 +772,9 @@ static MemTxResult mace_pci_write(void *opaque, hwaddr offset, uint64_t value,
         }
         s->pci_control = value;
         mace_update_pci_irqs(s);
+        return MEMTX_OK;
+    case MACE_PCI_ERR_ADDR:
+        /* Read-only, but IRIX writes it. */
         return MEMTX_OK;
     case MACE_PCI_FLUSH_REV:
         /* The write side invalidates prefetch buffers, which are absent. */
@@ -769,6 +842,9 @@ static MemTxResult mace_pci_native_read(void *opaque, hwaddr offset,
 
     result = address_space_read(&s->pci_ram_as, offset ^ (4 - size), attrs,
                                 bytes, size);
+    if (result != MEMTX_OK) {
+        sgi_crime_mace_dma_result(result, SGI_CRIME_MACE_PCI);
+    }
     *value = ldn_be_p(bytes, size);
     return result;
 }
@@ -779,10 +855,15 @@ static MemTxResult mace_pci_native_write(void *opaque, hwaddr offset,
 {
     SGIMACEState *s = opaque;
     uint8_t bytes[8];
+    MemTxResult result;
 
     stn_be_p(bytes, size, value);
-    return address_space_write(&s->pci_ram_as, offset ^ (4 - size), attrs,
-                               bytes, size);
+    result = address_space_write(&s->pci_ram_as, offset ^ (4 - size), attrs,
+                                 bytes, size);
+    if (result != MEMTX_OK) {
+        sgi_crime_mace_dma_result(result, SGI_CRIME_MACE_PCI);
+    }
+    return result;
 }
 
 /* The selected O2 approximation reverses bytes within each aligned word. */
@@ -797,6 +878,69 @@ static const MemoryRegionOps mace_pci_native_ops = {
     .impl.max_access_size = 4,
 };
 
+/* A PCI master's miss in an aliased RAM window; @offset is the RAM offset. */
+static MemTxResult mace_pci_miss(SGIMACEState *s, hwaddr offset, bool write,
+                                 MemTxAttrs attrs)
+{
+    if (!attrs.debug) {
+        sgi_crime_memory_error(s->crime_device, offset, write,
+                               SGI_CRIME_MACE_PCI);
+    }
+    qemu_log_mask(LOG_GUEST_ERROR,
+                  "sgi-mace: PCI DMA %s of unmatched RAM at 0x%" HWADDR_PRIx
+                  "\n", write ? "write" : "read", offset);
+    return MEMTX_ERROR;
+}
+
+static MemTxResult mace_pci_miss_read(void *opaque, hwaddr offset,
+                                      uint64_t *value, unsigned size,
+                                      MemTxAttrs attrs)
+{
+    *value = 0;
+    return mace_pci_miss(opaque, offset, false, attrs);
+}
+
+static MemTxResult mace_pci_miss_write(void *opaque, hwaddr offset,
+                                       uint64_t value, unsigned size,
+                                       MemTxAttrs attrs)
+{
+    return mace_pci_miss(opaque, offset, true, attrs);
+}
+
+static const MemoryRegionOps mace_pci_miss_ops = {
+    .read_with_attrs = mace_pci_miss_read,
+    .write_with_attrs = mace_pci_miss_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 8,
+               .unaligned = true },
+    .impl = { .min_access_size = 1, .max_access_size = 8,
+              .unaligned = true },
+};
+
+/*
+ * A window of PCI memory onto RAM. Over CRIME's decoder it aliases the banks
+ * alone, so a miss falls through to a responder that knows PCI asked.
+ */
+static void mace_pci_ram_window(SGIMACEState *s, MemoryRegion *alias,
+                                MemoryRegion *miss, const char *name,
+                                hwaddr base, uint64_t size)
+{
+    MemoryRegion *ram = s->ram;
+    SGICrimeState *crime = s->crime_device ?
+                           SGI_CRIME(s->crime_device) : NULL;
+
+    if (crime && ram == &crime->decoded_ram) {
+        ram = &crime->ram_banks;
+        memory_region_init_io(miss, OBJECT(s), &mace_pci_miss_ops, s,
+                              "sgi-mace-pci-ram-miss", size);
+        /* A programmed access to MACE can start the PCI DMA that misses. */
+        miss->disable_reentrancy_guard = true;
+        memory_region_add_subregion_overlap(&s->pci_memory, base, miss, 3);
+    }
+    memory_region_init_alias(alias, OBJECT(s), name, ram, 0, size);
+    memory_region_add_subregion_overlap(&s->pci_memory, base, alias, 4);
+}
+
 static bool mace_cpu_pci_access_valid(SGIMACEState *s, hwaddr addr,
                                       unsigned size, bool is_write,
                                       MemTxAttrs attrs)
@@ -804,13 +948,15 @@ static bool mace_cpu_pci_access_valid(SGIMACEState *s, hwaddr addr,
     hwaddr offset, length = size;
     MemoryRegion *target;
 
-    if (size != 1 && size != 4) {
+    target = address_space_translate(&s->pci_dma_as, addr, &offset,
+                                     &length, is_write, attrs);
+    if (!memory_region_owner(target)) {
+        /* No BAR claims the cycle: flag it, and still fault the CPU. */
+        mace_pci_master_abort(s, addr, MACE_PCI_MEMORY_SPACE, attrs);
         return false;
     }
     /* Reject AIC words before QEMU can split them into byte accesses. */
-    target = address_space_translate(&s->pci_dma_as, addr, &offset,
-                                     &length, is_write, attrs);
-    return length == size &&
+    return (size == 1 || size == 4) && length == size &&
            memory_region_access_valid(target, offset, size, is_write, attrs);
 }
 
@@ -820,7 +966,8 @@ static MemTxResult mace_cpu_pci_read(void *opaque, hwaddr offset,
 {
     SGIMACEState *s = opaque;
     uint8_t bytes[4] = { 0 };
-    hwaddr addr = 0x80000000ULL + (size == 1 ? offset ^ 3 : offset);
+    /* The byte lanes swap: offset ^ 3, ^ 2 or ^ 0 by width. */
+    hwaddr addr = 0x80000000ULL + (offset ^ (4 - size));
     MemTxResult result;
 
     RCU_READ_LOCK_GUARD();
@@ -839,7 +986,8 @@ static MemTxResult mace_cpu_pci_write(void *opaque, hwaddr offset,
 {
     SGIMACEState *s = opaque;
     uint8_t bytes[4];
-    hwaddr addr = 0x80000000ULL + (size == 1 ? offset ^ 3 : offset);
+    /* The byte lanes swap: offset ^ 3, ^ 2 or ^ 0 by width. */
+    hwaddr addr = 0x80000000ULL + (offset ^ (4 - size));
 
     RCU_READ_LOCK_GUARD();
     if (!mace_cpu_pci_access_valid(s, addr, size, true, attrs)) {
@@ -882,7 +1030,7 @@ static MemTxResult mace_cpu_pci_io_access(SGIMACEState *s, hwaddr offset,
                                      &length, is_write, attrs);
     if (!memory_region_owner(target)) {
         /* No BAR claims the port, so the bridge master-aborts. */
-        mace_pci_master_abort(s, addr, 0);
+        mace_pci_master_abort(s, addr, 0, attrs);
         if (!is_write) {
             *value = MAKE_64BIT_MASK(0, size * 8);
         }
@@ -1002,15 +1150,45 @@ static int mace_compare_index(hwaddr offset)
     return -1;
 }
 
-static uint64_t mace_read(void *opaque, hwaddr offset, unsigned size)
+static void mace_parallel_status(void *opaque, uint32_t status)
+{
+    SGIMACEState *s = opaque;
+
+    s->istat = (s->istat & ~MACE_PARALLEL_STATUS_BITS) | status;
+    mace_update_irqs(s);
+}
+
+static bool mace_dp_ram_access(hwaddr offset, unsigned size)
+{
+    return size == 8 && offset >= MACE_DP_RAM && offset < MACE_DP_RAM_END &&
+           !(offset & 7);
+}
+
+static uint64_t mace_read(void *opaque, hwaddr offset, unsigned size,
+                          bool debug)
 {
     SGIMACEState *s = opaque;
     int index = mace_compare_index(offset);
 
+    /* ide reads the ring base as two words, the high one first. */
+    if (size == 4 && (offset & ~4ULL) == MACE_RING_BASE) {
+        return extract64(mace_read(opaque, MACE_RING_BASE, 8, debug),
+                         offset == MACE_RING_BASE ? 32 : 0, 32);
+    }
     if (mace_audio_timer_access(offset, size)) {
         return mace_audio_timestamp_read(&s->audio,
                                          (offset - MACE_AUDIO_TIMER) / 8,
                                          (offset & 4) != 0, size);
+    }
+    if (mace_dp_ram_access(offset, size)) {
+        return s->dp_ram[(offset - MACE_DP_RAM) / 8];
+    }
+    if (mace_video_timer_access(offset, size)) {
+        uint64_t value = 0;
+
+        mace_video_timestamp(&s->video, offset - MACE_VIDEO_TIMER, &value,
+                             size, false, debug);
+        return value;
     }
     if (size == 8) {
         if (index >= 0) {
@@ -1022,8 +1200,12 @@ static uint64_t mace_read(void *opaque, hwaddr offset, unsigned size)
         }
         switch (offset) {
         case MACE_RING_BASE:
-            return s->ring_base;
+            return s->ring_base | MACE_RING_ID_BIT;
         case MACE_ISTAT:
+            /* A debugger must not count as the driver seeing done bits. */
+            if (!debug) {
+                mace_parallel_status_read(&s->parallel);
+            }
             return s->istat;
         case MACE_IMASK:
             return s->imask;
@@ -1036,6 +1218,14 @@ static uint64_t mace_read(void *opaque, hwaddr offset, unsigned size)
     return 0;
 }
 
+static MemTxResult mace_read_with_attrs(void *opaque, hwaddr offset,
+                                        uint64_t *data, unsigned size,
+                                        MemTxAttrs attrs)
+{
+    *data = mace_read(opaque, offset, size, attrs.debug);
+    return MEMTX_OK;
+}
+
 static void mace_write(void *opaque, hwaddr offset, uint64_t value,
                        unsigned size)
 {
@@ -1045,6 +1235,29 @@ static void mace_write(void *opaque, hwaddr offset, uint64_t value,
     if (mace_audio_timer_access(offset, size)) {
         mace_audio_timestamp_write(&s->audio, (offset - MACE_AUDIO_TIMER) / 8,
                                      (offset & 4) != 0, size, value);
+        return;
+    }
+    if (mace_dp_ram_access(offset, size)) {
+        if (sgi_mace_id_misc(s->identity) &
+            R_MACE_ISA_MISC_DP_RAM_ENABLE_MASK) {
+            s->dp_ram[(offset - MACE_DP_RAM) / 8] = value;
+        } else {
+            qemu_log_mask(LOG_GUEST_ERROR,
+                          "sgi-mace: DP-RAM write while disabled\n");
+        }
+        return;
+    }
+    /* ide writes the ring base as two words; the high one holds no bits. */
+    if (size == 4 && (offset & ~4ULL) == MACE_RING_BASE) {
+        if (offset == MACE_RING_BASE) {
+            return;
+        }
+        offset = MACE_RING_BASE;
+        size = 8;
+    }
+    if (mace_video_timer_access(offset, size)) {
+        mace_video_timestamp(&s->video, offset - MACE_VIDEO_TIMER, &value,
+                             size, true, false);
         return;
     }
     if (size == 8) {
@@ -1073,6 +1286,7 @@ static void mace_write(void *opaque, hwaddr offset, uint64_t value,
             if (assert_reset) {
                 serial_reset_device(&s->uart[0]);
                 serial_reset_device(&s->uart[1]);
+                mace_parallel_isa_reset(&s->parallel);
             }
             serial_set_rx_discard(&s->uart[0], s->ring_base & 1);
             serial_set_rx_discard(&s->uart[1], s->ring_base & 1);
@@ -1082,6 +1296,7 @@ static void mace_write(void *opaque, hwaddr offset, uint64_t value,
         }
         case MACE_IMASK:
             s->imask = value;
+            mace_parallel_mask_write(&s->parallel, value);
             mace_update_irqs(s);
             return;
         case MACE_ISTAT:
@@ -1089,11 +1304,13 @@ static void mace_write(void *opaque, hwaddr offset, uint64_t value,
                 qemu_log_mask(LOG_GUEST_ERROR,
                               "sgi-mace: timer status clears through compare writes\n");
             }
-            if (value & 0x000f1fffU) {
+            /* Not 17 or 18: IRIX writes the status back as it read it. */
+            if (value & 0x00081fffU) {
                 qemu_log_mask(LOG_UNIMP,
                               "sgi-mace: peripheral status write is unsupported\n");
             }
             mace_serial_dma_ack(&s->serial_dma, value);
+            mace_parallel_ack(&s->parallel, value);
             return;
         }
     }
@@ -1178,7 +1395,7 @@ static const MemoryRegionOps mace_uart_ops = {
 };
 
 static const MemoryRegionOps mace_ops = {
-    .read = mace_read,
+    .read_with_attrs = mace_read_with_attrs,
     .write = mace_write,
     .endianness = DEVICE_BIG_ENDIAN,
     .valid.min_access_size = 1,
@@ -1197,9 +1414,13 @@ static void mace_reset_hold(Object *obj, ResetType type)
     s->ring_base = 1;
     s->uart_irq_level = 0;
     mace_serial_dma_reset(&s->serial_dma);
+    mace_parallel_reset(&s->parallel);
+    memset(s->dp_ram, 0, sizeof(s->dp_ram));
     mace_audio_reset(&s->audio);
+    mace_video_reset(&s->video);
     mace_i2c_reset(&s->i2c, true);
-    s->istat = 0;
+    /* The RTC resets first and still drives its line. */
+    s->istat &= 1U << 8;
     s->imask = 0;
     s->pci_control = 0;
     s->pci_config_addr = 0;
@@ -1233,7 +1454,7 @@ static int mace_pre_save(void *opaque)
 {
     SGIMACEState *s = opaque;
 
-    mace_audio_sync(&s->audio);
+    mace_audio_pre_save(&s->audio);
     s->saved_elapsed_ns = MAX(qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) -
                               s->epoch_ns, 0);
     return mace_serial_dma_pre_save(&s->serial_dma);
@@ -1268,6 +1489,9 @@ static int mace_post_load(void *opaque, int version_id)
     if (mace_serial_dma_post_load(&s->serial_dma) < 0) {
         return -EINVAL;
     }
+    if (mace_video_post_load(&s->video) < 0) {
+        return -EINVAL;
+    }
     sgi_mace_ps2_restore_post_load(s->ps2);
     s->crime_irq_loading = false;
     s->crime_irq_reconciled = true;
@@ -1277,6 +1501,7 @@ static int mace_post_load(void *opaque, int version_id)
     }
     mace_update_irqs(s);
     mace_update_pci_irqs(s);
+    mace_video_irq(&s->video);
     /* Reconcile child IRQ outputs only after N and CRIME's P are restored. */
     sgi_mace_eth_restore_post_load(&s->eth);
     for (unsigned i = 0; i < 16; i++) {
@@ -1284,6 +1509,27 @@ static int mace_post_load(void *opaque, int version_id)
     }
     return 0;
 }
+
+static const VMStateDescription vmstate_mace_dp_ram = {
+    .name = TYPE_SGI_MACE "/dp-ram",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT64_ARRAY(dp_ram, SGIMACEState, MACE_ISA_DP_RAM_COUNT),
+        VMSTATE_END_OF_LIST()
+    },
+};
+
+static const VMStateDescription vmstate_mace_parallel_port = {
+    .name = TYPE_SGI_MACE "/parallel",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .fields = (const VMStateField[]) {
+        VMSTATE_STRUCT(parallel, SGIMACEState, 0, vmstate_mace_parallel,
+                       MACEParallel),
+        VMSTATE_END_OF_LIST()
+    },
+};
 
 static const VMStateDescription vmstate_mace = {
     .name = TYPE_SGI_MACE,
@@ -1311,10 +1557,15 @@ static const VMStateDescription vmstate_mace = {
         VMSTATE_STRUCT_ARRAY(uart, SGIMACEState, 2, 0, vmstate_serial,
                              SerialState),
         VMSTATE_STRUCT(audio, SGIMACEState, 0, vmstate_mace_audio, MACEAudio),
-        VMSTATE_UINT8_EQUAL(i2c.enabled, SGIMACEState),
         VMSTATE_STRUCT(serial_dma, SGIMACEState, 0,
                        vmstate_mace_serial_dma, MACESerialDMA),
+        VMSTATE_STRUCT(video, SGIMACEState, 0, vmstate_mace_video, MACEVideo),
         VMSTATE_END_OF_LIST()
+    },
+    .subsections = (const VMStateDescription * const []) {
+        &vmstate_mace_dp_ram,
+        &vmstate_mace_parallel_port,
+        NULL
     },
 };
 
@@ -1339,6 +1590,9 @@ static void mace_init(Object *obj)
     memory_region_init(&s->cpu_pci_io_view, obj, "sgi-mace-cpu-pci-io-view",
                        MACE_PCI_IO_VIEW_SIZE);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->cpu_pci_io_view);
+    memory_region_init(&s->cpu_pci_io_full_view, obj,
+                       "sgi-mace-cpu-pci-io-full-view", 4 * GiB);
+    sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->cpu_pci_io_full_view);
     qdev_init_gpio_out_named(DEVICE(obj), s->crime, "crime", 16);
     qdev_init_gpio_out_named(DEVICE(obj), &s->isa_reset, "isa-reset", 1);
     qdev_init_gpio_in_named(DEVICE(obj), mace_eth_irq, "eth", 1);
@@ -1360,6 +1614,21 @@ static void mace_init(Object *obj)
                        1ULL << 32);
     address_space_init(&s->serial_dma_as, &s->peripheral_dma,
                        "sgi-mace-serial-dma");
+    s->parallel.dma = &s->serial_dma_as;
+    s->parallel.ring_base = &s->ring_base;
+    s->parallel.low_alias = &s->serial_dma.ring_offsets;
+    s->parallel.update_status = mace_parallel_status;
+    s->parallel.opaque = s;
+    memory_region_init_io(&s->parallel_port, obj, &mace_parallel_port_ops,
+                          &s->parallel, "sgi-mace-parallel",
+                          MACE_PARALLEL_PORT_SIZE);
+    memory_region_add_subregion_overlap(&s->aperture, MACE_PARALLEL_PORT,
+                                        &s->parallel_port, 1);
+    memory_region_init_io(&s->parallel_dma, obj, &mace_parallel_dma_ops,
+                          &s->parallel, "sgi-mace-parallel-dma",
+                          MACE_PARALLEL_DMA_SIZE);
+    memory_region_add_subregion_overlap(&s->aperture, MACE_PARALLEL_DMA,
+                                        &s->parallel_dma, 1);
     mace_audio_init(&s->audio, &s->serial_dma_as, &s->ring_base,
                      mace_audio_ust, mace_audio_irq, s);
     s->audio.update_ttl = mace_audio_ttl;
@@ -1369,6 +1638,13 @@ static void mace_init(Object *obj)
                           "sgi-mace-audio", 0x10000);
     memory_region_add_subregion_overlap(&s->aperture, 0x300000,
                                         &s->audio_regs, 1);
+    mace_video_init(&s->video, obj, &s->serial_dma_as, mace_audio_ust,
+                    mace_video_set_irq, s);
+    s->video.legacy_dma = &s->serial_dma.ring_offsets;
+    for (unsigned i = 0; i < MACE_VIDEO_CHANNELS; i++) {
+        memory_region_add_subregion_overlap(&s->aperture,
+            0x100000 + i * 0x80000, &s->video.port[i].mmio, 1);
+    }
     object_property_add_alias(obj, "netdev", OBJECT(&s->eth), "netdev");
     object_property_add_alias(obj, "mac", OBJECT(&s->eth), "mac");
     object_property_add_alias(obj, "phy-ics1890", OBJECT(&s->eth),
@@ -1396,6 +1672,7 @@ static void mace_finalize(Object *obj)
     SGIMACEState *s = SGI_MACE(obj);
 
     mace_audio_cleanup(&s->audio);
+    mace_video_cleanup(&s->video);
     timer_free(s->timer);
 }
 
@@ -1403,13 +1680,10 @@ static void mace_realize(DeviceState *dev, Error **errp)
 {
     SGIMACEState *s = SGI_MACE(dev);
     DeviceState *identity;
+    Error *audio_err = NULL;
     bool configured;
     unsigned i;
 
-    if (s->i2c_untimed_test_profile && !qtest_enabled()) {
-        error_setg(errp, "untimed MACE I2C is restricted to the qtest profile");
-        return;
-    }
     if (s->storage_diagnostic_realized) {
         error_setg(errp, "sgi-mace storage diagnostic cannot be "
                          "realized again");
@@ -1490,7 +1764,12 @@ static void mace_realize(DeviceState *dev, Error **errp)
         memory_region_add_subregion(&s->eth_dma, 0x80000000,
                                     &s->eth_no_ecc_ram);
     }
-    if (!mace_audio_realize(&s->audio, errp)) {
+    s->audio.default_backend = !s->audio.backend;
+    if (!audio_be_check(&s->audio.backend, &audio_err)) {
+        warn_report_err(audio_err);
+    }
+    if (!mace_audio_realize(&s->audio, errp) ||
+        !mace_video_realize(&s->video, errp)) {
         return;
     }
     object_property_set_link(OBJECT(&s->eth), "dma-memory",
@@ -1564,6 +1843,7 @@ static void mace_realize(DeviceState *dev, Error **errp)
 
     mace_serial_dma_init(&s->serial_dma, s->uart, &s->serial_dma_as,
                          &s->ring_base, mace_serial_update_irq, s);
+    mace_parallel_realize(&s->parallel);
     for (unsigned p = 0; p < 2; p++) {
         MACEUARTPort *port = &s->serial_dma_port[p];
 
@@ -1601,20 +1881,16 @@ static void mace_realize(DeviceState *dev, Error **errp)
                                   "sgi-mace-pci-native-ram", size);
             /* CPU PIO through MACE can synchronously start PCI DMA. */
             s->pci_native_ram.disable_reentrancy_guard = true;
+            memory_region_add_subregion_overlap(&s->pci_memory, 0x40000000,
+                                                &s->pci_native_ram, 3);
         } else {
-            memory_region_init_alias(&s->pci_native_ram, OBJECT(dev),
-                                     "sgi-mace-pci-native-ram", s->ram, 0,
-                                     size);
+            mace_pci_ram_window(s, &s->pci_native_ram, &s->pci_native_miss,
+                                "sgi-mace-pci-native-ram", 0x40000000, size);
         }
-        memory_region_add_subregion_overlap(&s->pci_memory, 0x40000000,
-                                            &s->pci_native_ram, 3);
         if (s->pci_native_word_swap || s->o2_storage_diagnostic) {
             /* The lower view remains a byte-identity approximation. */
-            memory_region_init_alias(&s->pci_lower_ram, OBJECT(dev),
-                                     "sgi-mace-pci-lower-ram", s->ram, 0,
-                                     size);
-            memory_region_add_subregion_overlap(&s->pci_memory, 0,
-                                                &s->pci_lower_ram, 3);
+            mace_pci_ram_window(s, &s->pci_lower_ram, &s->pci_lower_miss,
+                                "sgi-mace-pci-lower-ram", 0, size);
         }
     }
     address_space_init(&s->pci_dma_as, &s->pci_memory, "sgi-mace-pci-dma");
@@ -1642,6 +1918,12 @@ static void mace_realize(DeviceState *dev, Error **errp)
                               &mace_cpu_pci_io_le_ops, s,
                               "sgi-mace-cpu-pci-io", MACE_PCI_IO_VIEW_SIZE);
         memory_region_add_subregion(&s->cpu_pci_io_view, 0, &s->cpu_pci_io);
+        memory_region_init_io(&s->cpu_pci_io_full, OBJECT(dev),
+                              s->cpu_big_endian ? &mace_cpu_pci_io_ops :
+                              &mace_cpu_pci_io_le_ops, s,
+                              "sgi-mace-cpu-pci-io-full", 4 * GiB);
+        memory_region_add_subregion(&s->cpu_pci_io_full_view, 0,
+                                    &s->cpu_pci_io_full);
     }
     if (s->o2_storage_diagnostic) {
         s->storage_diagnostic_realized = true;
@@ -1710,17 +1992,31 @@ static void mace_realize(DeviceState *dev, Error **errp)
     qdev_pass_gpios(identity, dev, "password-clear-input");
     memory_region_add_subregion_overlap(&s->aperture, MACE_ID_BASE,
         sysbus_mmio_get_region(SYS_BUS_DEVICE(identity), 0), 1);
-    if (s->i2c_untimed_test_profile) {
-        object_initialize_child(OBJECT(dev), "i2c-controller", &s->i2c,
-                                TYPE_SGI_MACE_I2C);
-        if (!sysbus_realize(SYS_BUS_DEVICE(&s->i2c), errp)) {
-            return;
-        }
-        memory_region_add_subregion_overlap(&s->aperture,
-                                            MACE_OFFSET(MACE_I2C_BASE),
-                                            &s->i2c.regs, 1);
-        s->i2c_mapped = true;
+    object_initialize_child(OBJECT(dev), "i2c-controller", &s->i2c,
+                            TYPE_SGI_MACE_I2C);
+    if (!sysbus_realize(SYS_BUS_DEVICE(&s->i2c), errp)) {
+        return;
     }
+    memory_region_add_subregion_overlap(&s->aperture,
+                                        MACE_OFFSET(MACE_I2C_BASE),
+                                        &s->i2c.regs, 1);
+    s->i2c_mapped = true;
+    if (s->av_camera && !s->av_module) {
+        error_setg(errp, "sgi-mace av-camera plugs into the av-module");
+        return;
+    }
+    if (s->av_module) {
+        /* The decoder is on the primary port. */
+        MACEAVSignal signal = !s->video.feed[0].source ? MACE_AV_NO_SIGNAL :
+                              s->video.pal ? MACE_AV_625 : MACE_AV_525;
+
+        mace_av_attach(s->i2c.bus, signal, s->av_camera, errp);
+    }
+}
+
+I2CBus *sgi_mace_i2c_bus(DeviceState *dev)
+{
+    return SGI_MACE(dev)->i2c.bus;
 }
 
 static void mace_pre_unrealize(DeviceState *dev, Error **errp)
@@ -1732,6 +2028,7 @@ static void mace_unrealize(DeviceState *dev)
 {
     PCIHostState *phb = PCI_HOST_BRIDGE(dev);
 
+    mace_parallel_unrealize(&SGI_MACE(dev)->parallel);
     if (phb->bus) {
         pci_unregister_root_bus(phb->bus);
         phb->bus = NULL;
@@ -1780,13 +2077,14 @@ static void mace_unrealize(DeviceState *dev)
                                     &SGI_MACE(dev)->cpu_pci_pio_high);
         memory_region_del_subregion(&SGI_MACE(dev)->cpu_pci_io_view,
                                     &SGI_MACE(dev)->cpu_pci_io);
+        memory_region_del_subregion(&SGI_MACE(dev)->cpu_pci_io_full_view,
+                                    &SGI_MACE(dev)->cpu_pci_io_full);
     }
 }
 
 static const Property mace_properties[] = {
     DEFINE_AUDIO_PROPERTIES(SGIMACEState, audio.backend),
-    DEFINE_PROP_BOOL("i2c-untimed-test-profile", SGIMACEState,
-                     i2c_untimed_test_profile, false),
+    DEFINE_PROP_CHR("chardev-parallel", SGIMACEState, parallel.chr),
     DEFINE_PROP_BOOL("password-clear-input", SGIMACEState,
                      password_clear_input, false),
     DEFINE_PROP_LINK("ram", SGIMACEState, ram, TYPE_MEMORY_REGION,
@@ -1815,6 +2113,13 @@ static const Property mace_properties[] = {
                        identity_eprom_hex),
     DEFINE_PROP_STRING("identity-status", SGIMACEState, identity_status),
     DEFINE_PROP_STRING("board-mac", SGIMACEState, board_mac),
+    DEFINE_PROP_STRING("video-in-primary", SGIMACEState, video.feed[0].path),
+    DEFINE_PROP_STRING("video-in-secondary", SGIMACEState,
+                       video.feed[1].path),
+    DEFINE_PROP_STRING("video-standard", SGIMACEState, video.standard),
+    DEFINE_PROP_STRING("video-sink", SGIMACEState, video.sink_id),
+    DEFINE_PROP_BOOL("av-module", SGIMACEState, av_module, false),
+    DEFINE_PROP_BOOL("av-camera", SGIMACEState, av_camera, false),
 };
 
 static void mace_class_init(ObjectClass *oc, const void *data)

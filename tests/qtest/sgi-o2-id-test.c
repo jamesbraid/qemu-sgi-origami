@@ -712,10 +712,10 @@ static void test_misc_word_pio_selected(void)
     g_assert_cmpint(memtx_writew(qts, ID_REG + 4, 0), !=, MEMTX_OK);
     g_assert_cmphex(qtest_readq(qts, ID_REG), ==, 0x0e);
 
-    g_assert_cmphex(qtest_readq(qts, ring_base), ==, 1);
+    g_assert_cmphex(qtest_readq(qts, ring_base), ==, 0x11);
     g_assert_cmpint(memtx_readl(qts, ring_base, &low), ==, MEMTX_OK);
     g_assert_cmpint(memtx_writel(qts, ring_base, 0), ==, MEMTX_OK);
-    g_assert_cmphex(qtest_readq(qts, ring_base), ==, 1);
+    g_assert_cmphex(qtest_readq(qts, ring_base), ==, 0x11);
     g_assert_cmpint(memtx_readl(qts, irq_status, &low), ==, MEMTX_OK);
     qtest_writeq(qts, irq_mask, 1);
     g_assert_cmpint(memtx_writel(qts, irq_mask, 0), ==, MEMTX_OK);
@@ -733,8 +733,8 @@ static void test_misc_word_pio_selected(void)
     g_assert_true(g_file_get_contents(log_path, &log_text, NULL, NULL));
     g_assert_nonnull(strstr(log_text,
                             "unsupported nonzero Misc high word"));
-    g_assert_nonnull(strstr(log_text,
-                            "sgi-mace: read offset 0x310000 size 4"));
+    g_assert_null(strstr(log_text,
+                         "sgi-mace: read offset 0x310000 size 4"));
     g_assert_nonnull(strstr(log_text,
                             "sgi-mace: read offset 0x310010 size 4"));
     g_assert_nonnull(strstr(log_text,

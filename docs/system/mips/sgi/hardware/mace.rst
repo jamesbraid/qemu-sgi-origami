@@ -86,7 +86,7 @@ below.
      - Modelled (`PCI host bridge`_).
    * - ``0x100000``, ``0x180000``, ``0x200000``
      - Video input 1, video input 2, video output
-     - Absent. Same as the future block.
+     - Modelled (`Video`_).
    * - ``0x280000``
      - Ethernet
      - Modelled (:doc:`mace-ethernet`).
@@ -96,22 +96,22 @@ below.
    * - ``0x310000``
      - Peripheral controller control, 64 KiB
      - Ring base, miscellaneous control, interrupt status and mask,
-       serial DMA (`Peripheral controller`_). The parallel-port DMA
-       registers in the specification (page 1 of the block) are absent.
+       serial DMA (`Peripheral controller`_), DP-RAM at ``0x312000``
+       and the parallel port's DMA registers at ``0x314000``
+       (`Parallel port`_).
    * - ``0x320000``
      - PS/2 keyboard and mouse
      - Modelled (`PS/2 ports`_).
    * - ``0x330000``
      - I2C
-     - Absent from every machine. A test-only register model exists
-       (`I2C bus interface`_).
+     - Modelled with an empty bus (`I2C bus interface`_).
    * - ``0x340000``
      - UST and compare timers, with the compare registers aliased at
        ``0x350000``, ``0x360000`` and ``0x370000``
      - Modelled (`Timers and UST`_).
    * - ``0x380000``
      - Parallel port, ``0x388000`` ECP registers
-     - Absent (`Parallel port`_).
+     - Modelled (`Parallel port`_).
    * - ``0x390000``, ``0x398000``
      - Serial ports 1 and 2
      - Modelled (`Serial ports`_).
@@ -144,7 +144,7 @@ drives one level signal for each slot instead, an *approximation*:
      - In the model
    * - 0-2
      - Video inputs and output
-     - Never raised.
+     - Raised while an enabled cause is pending (`Video`_).
    * - 3
      - Ethernet
      - Raised by the MAC's interrupt output.
@@ -249,12 +249,11 @@ A configuration access to a device the model has not populated is a master
 abort: a read returns all ones for its width, a write is dropped, and the
 bridge sets error flag bit 31 and address-valid bit 19 and captures the
 address (if bit 19 was clear). It also sets bit 20 for a configuration-space
-abort. Bit 20 stays set when bit 31 is cleared, and after a later I/O-window
-abort, until a reset of the flags (:re:`chips
-devices/mace_pci/README.md#error-behaviour @a0754035dc21; established; spec
-page`). The specification records the address of the first error only
-:src:`sgi-mace-2.0-spec p. 162`. A refused I/O-window access sets bit 31
-and 19 only, since the table has no I/O-space bit (inferred).
+abort. Bit 20 stays set, though invalid, when bit 31 is cleared, until an
+error captures a new address :src:`sgi-mace-2.0-spec p. 162`, *established*;
+that a later I/O-window abort then reads it as 0 is *inferred*. A refused
+I/O-window access sets bit 31 and 19 only, since the table has no I/O-space bit
+(inferred).
 
 Linux masks master-abort interrupts around each configuration read, then
 clears the flag by writing zero to bit 31 (``ops-mace.c``), *software
@@ -300,14 +299,54 @@ resets the register to ``0x6`` and keeps the two bits on every write.
 
 Bits 23 to 31 and bit 4 clear when written as zero and stay when written
 as one; clearing bits 28-31 clears the matching address-valid flag in
-bits 19-16 :src:`sgi-mace-2.0-spec p. 162`, *established*. The model
-implements bits 31 and 27 and the address flag (bit 19). A write with
-bit 31 clear clears bits 31 and 19, and one with bit 27 clear clears
-bit 27. Bit 27 is latched but cannot raise the interrupt, which looks only
-at bit 31. The other flags are never set, and their clear behaviour is
-absent: the interrupt-test bit (25), retry, parity, target-abort and
-system-error flags and the read buffer overrun flag. Linux clears the flags by writing zero at start-up
+bits 19-16 :src:`sgi-mace-2.0-spec p. 162`, *established*. Bit 25 is an
+interrupt test flag: setting it sends an interrupt, and revision 1 of the
+bridge leaves it set until software writes zero
+:src:`sgi-mace-2.0-spec p. 162`, *established*.
+
+The model implements bits 31 (with its address flag, bit 19), 27 and 25.
+A write with one of them clear clears it, and writing one sets only bit 25.
+The other flags are never set: QEMU's PCI bus reports no target abort,
+retry, parity or system error, and the model has no read buffers to
+overrun. Linux clears the flags by writing zero at start-up
 (``pci-ip32.c``), a *software expectation* the model meets.
+
+Bits 22:16 and 3:0 (``0x007f000f``) are read-only (:re:`chips
+devices/mace_pci/registers.md#register-error_flags @0d4fb5fa0fd3;
+established; spec page`). The :term:`PROM` reads the flags after a
+configuration read, treats bit 31 as an empty slot and writes back the value
+with only that bit cleared; the kernel writes zero (:re:`chips
+devices/mace_pci/kernel-errors.md#a-configuration-read-of-an-absent-device
+@0d4fb5fa0fd3; software expectation; software`). The model sets the flag and
+raises CRIME slot 7 during the access, before the data returns. The
+hardware's order of the three is *unknown*, so this is an *approximation*.
+
+Bits 17 and 18, the data-parity and target-abort address flags, are read-only
+and clear when software writes 0 to bit 29 or 30 (:re:`chips
+devices/mace_pci/README.md#error-behaviour @f103d63e4f6f; established; spec
+page`). The model never sets any of the four.
+
+Bits 20 and 21 describe the captured address. After software clears it, the
+next error that captures one rewrites them; an error that captures none, such
+as an illegal size, leaves them. An error while an address is held also leaves
+the address and both bits alone. What the part does then is *unknown*
+(:re:`chips devices/mace_pci/README.md#error-behaviour @f103d63e4f6f; unknown;
+spec page`), so keeping the first is an *approximation*.
+
+The error address register is read-only, and IRIX and Linux write it. The model
+accepts and ignores the write. Whether a part discards it or clears the address
+is *unknown* (:re:`chips devices/mace_pci/README.md#bring-up-sequence
+@f103d63e4f6f; unknown; spec page`), so this is an *approximation*.
+
+A CPU memory cycle that no BAR claims still takes a bus error, and also
+records a master abort with bit 21 and the PCI address. That is the CPU's
+offset after the byte-lane swap, xor 3 for a byte and xor 2 for a halfword
+(:re:`chips devices/mace_pci/README.md#byte-order @f103d63e4f6f; established;
+spec page`). Bits 31 and 19
+follow the abort; that bit 21 goes with a memory cycle is *inferred* from
+its name (:re:`chips devices/mace_pci/README.md#error-behaviour
+@0d4fb5fa0fd3; inferred; spec page`). The bus error is the model's own, an
+*approximation*.
 
 Control register
 ----------------
@@ -344,9 +383,13 @@ expectation*.
 Linux enables each input as a driver claims it, so the value above is its
 start-up value, not a final one.
 
-The model accepts a write only if every set bit is in ``0xff0085ff``:
-bits 0-7, 8, 10, 15 and 24-31. That includes the Linux value. A write
-with any other bit set (9, 11-14 or 16-23) logs ``LOG_UNIMP`` and gets a
+The model accepts a write only if every set bit is in ``0xff008dff``:
+bits 0-7, 8, 10, 11, 15 and 24-31. That includes the Linux value and both
+values the IRIX kernel writes, ``0xfe008dff`` and ``0xfe0085ff``
+(:re:`chips devices/mace_pci/README.md#pci-control-0x1f080008-reset-value-and-what-firmware-leaves-in-it
+@0d4fb5fa0fd3;
+software expectation; software`). A write
+with any other bit set (9, 12-14 or 16-23) logs ``LOG_UNIMP`` and gets a
 bus error, though the specification marks them read/write, an
 *approximation*. Parking and read-ahead have no effect in the model.
 A write that sets only bit 15 is stored and leaves the PCI interrupt
@@ -390,12 +433,15 @@ its own input; the model follows the text. Each input is
 gated by its control-register enable and reaches CRIME slots 8 to 15
 :src:`sgi-mace-2.0-spec p. 179`.
 
-The model wires input 0 to INTA of device 1, input 1 to INTA of device 2
-and input 2 to INTA of device 3. All other pins and devices have no
-input; a device that raises one gets a ``LOG_UNIMP`` message. Inputs 3 to
-7 are absent, an *approximation*. The master-abort flag (bit 31) raises
-CRIME slot 7 while the control enable (bit 31) is set. The other error
-interrupts are absent.
+The model wires input 0 to INTA of device 1, input 1 to INTA of device 2,
+input 2 to INTA of device 3, the option slot, and inputs 5 to 7 to that
+slot's INTB to INTD, in the rotation the chip's table gives
+(:re:`crime devices/mace/README.md#pci-on-the-o2-answers-to-the-questions-that-land-here
+@a6208660ec77; inferred; software`). Inputs 3 and 4, the INTA of the slots the
+O2 board does not fit, are reachable only by a test. All other pins have no
+input; a device that raises one gets a ``LOG_UNIMP`` message. An error flag
+in bits 24 to 31 raises CRIME slot 7 while its enable in the same control
+bit is set.
 
 CPU view of PCI
 ---------------
@@ -412,13 +458,13 @@ uses ``0x1a000000`` for low memory, ``0x18000000`` for low I/O and
 ``0x2_8000_0000`` for high memory (``mace.h``, ``pci-ip32.c``), *software
 expectation*.
 
-The model maps three windows: a 32 MiB low I/O window at ``0x18000000``, a
+The model maps four windows: the low I/O window, the 4 GiB I/O window, a
 16 MiB low memory window at ``0x1a000000`` and a 2 GiB high memory window at
 ``0x2_8000_0000``. The memory windows start at PCI address ``0x80000000``.
 They accept only 1-byte and 4-byte accesses, big-endian with a byte-lane
 swap for 1-byte accesses, and fail other widths with a bus error. The
-specification draws the low memory window as 32 MiB. The 4 GiB PCI I/O
-window at ``0x1_0000_0000`` is absent. Both limits are each an *approximation*.
+specification draws the low memory window as 32 MiB, an *approximation*.
+The two I/O windows behave alike.
 
 The I/O window starts at PCI I/O address 0. Linux maps 32 MiB there for port
 access (``arch/mips/sgi-ip32/crime.c`` at ``db2ddb871435``), a *software
@@ -504,8 +550,21 @@ halves that the guide gives for that mode, an *approximation*. Without the
 option the view at ``0x40000000`` is an unswapped alias and the low view is
 refused with a bus error. The byte placement of partial or disabled byte
 enables is *unknown*; real DMA from a PCI device on hardware would settle
-it. A bus-master access below 2 GiB that misses RAM is refused with
-``LOG_UNIMP`` and a bus error.
+it. A bus-master access below 2 GiB beyond the fitted RAM views is refused
+with ``LOG_UNIMP`` and a bus error.
+
+Failed memory access
+--------------------
+
+A transfer by any MACE block to an address that no CRIME memory bank matches
+fails: the block stops or flags it as its own section says, the machine keeps
+running, and CRIME records a memory error from MACE, with the block's source
+ID, and raises its memory error interrupt
+(:ref:`MACE source IDs <sgi-crime-mace-source-id>`). This covers Ethernet, audio, serial,
+parallel, video and PCI bus masters through either memory view. An address
+outside MACE's view of memory altogether fails in the block and records
+nothing in CRIME, an *approximation*. So does any failure on a machine
+without the banked CRIME memory.
 
 The bridge's read-ahead buffers (128-byte virtual lines, filled by
 memory-read-multiple when control bit 11 is set) are not modelled; reads
@@ -550,6 +609,10 @@ logs ``LOG_UNIMP``, a read returning 0. The exception is the
 miscellaneous control register, where another width gets a bus error
 with no log.
 
+The ring base also takes 32-bit accesses, because ``ide`` uses it as two words,
+the high one first (:re:`chips devices/mace_isa/README.md#error-behaviour
+@0d4fb5fa0fd3; software expectation; software`). The high word holds no bits.
+
 .. sgi-registers: base=0x1f000000 width=64
    skip=0x318000,0x31c000 expect=0x310010:0x1400
    qemu="-m 64M -M o2,register-test-profile=on -nic none"
@@ -563,7 +626,7 @@ with no log.
      - Access
    * - ``0x310000``
      - Ring base and reset
-     - ``0x1``
+     - ``0x11``
      - R/W
    * - ``0x310008``
      - Miscellaneous control
@@ -594,11 +657,24 @@ Ring base and external reset
 Bit 0 (reset 1) holds the external Super I/O part and the other ISA
 devices in reset. Bits 31:15 are the 32 KiB-aligned base of the eight
 4 KiB ring buffers of the peripheral controller: audio input, audio
-outputs 1 and 2, a scratch page and the four serial rings. Bits 14:1
-read zero :src:`sgi-mace-2.0-spec p. 123`, *established*.
+outputs 1 and 2, a scratch page and the four serial rings. The
+specification calls bits 14:1 reserved and reading zero
+:src:`sgi-mace-2.0-spec p. 123`.
 
-In the model the writable bits are ``0xffff8001``; the register resets to
-``0x1``.
+The IRIX PS/2 driver nevertheless tests bit 4 when it attaches. With the bit
+clear it shifts every reply it polls for right by one and takes bit 7 from
+the parity error flag, so ``0xfa`` reads as ``0x7d`` and attach sends
+neither Read ID nor the scan-code set 3 selection; with it set the driver takes the
+byte as it is (:re:`chips
+devices/mace_ps2/irix-keyboard-init.md#how-a-polled-reply-is-decoded
+@414c2e64f2c3; software expectation; software`). The stock :term:`PROM` and
+``ide`` decode the same way. Real O2 keyboards work under IRIX, and Linux and
+NetBSD, which never shift, read the bytes unshifted on real O2s, so the model
+reads 1 in bit 4, *inferred*. A read of the register on a real O2 would settle
+it.
+
+In the model the writable bits are ``0xffff8001``. Bit 4 ignores writes, and
+the register reads ``0x11`` after reset.
 A 0-to-1 transition of bit 0 resets both UARTs. While bit 0 is set, the
 UARTs discard received characters, and register accesses to them log
 ``LOG_GUEST_ERROR``, return 0 and drop writes. The same bit drives the
@@ -671,6 +747,20 @@ With bit 0 clear, writes to the flash go into a bit bucket
 DP-RAM, bit 7 enables a UST timer test mode, and bit 8 makes the game-port chip
 select drive address line SA20 when set and leaves it an address bit when clear
 :src:`sgi-mace-2.0-spec p. 124`, *established*.
+
+The DP-RAM is 1024 doublewords at ``0x312000``. Writes need bit 6
+(:re:`chips devices/mace_isa/registers.md#register-dp_ram @0d4fb5fa0fd3;
+established; spec page`). Whether reads need it is *unknown*; the model lets
+them through, an *approximation*. What the memory holds at reset is *unknown*,
+and no traced software touches it (:re:`chips
+devices/mace_isa/README.md#register-layout @f103d63e4f6f; unknown; spec
+page`); the model resets it to zero, an *approximation*, and drops a disabled
+write with ``LOG_GUEST_ERROR``.
+
+The effect of the UST test mode, bit 7, is *unknown*, and no traced software
+sets it (:re:`chips devices/mace_timer/README.md#software-expectations
+@f103d63e4f6f; unknown; spec page`). The model keeps the bit as written and
+does nothing else.
 
 Linux names bit 1 "PWD CLEAR jumper detected" (``mace.h``), a *software
 expectation* that a jumper exists. Bit 1 reads 1 when password clear is
@@ -747,13 +837,17 @@ bits:
 The bit order agrees with Linux ``MACEISA_*`` names in ``mace.h``
 (*software expectation*), and the NetBSD interrupt masks for the parallel
 port, ``0xf0000``, and the serial ports, ``0x3f00000`` and ``0xfc000000``
-(:src:`dmesgd-5290 mace0`), *observed*. In the model, bits 16-19 are never
-set. A write to the status register clears serial pair-request bits
+(:src:`dmesgd-5290 mace0`), *observed*. A write to the status register clears serial pair-request bits
 22 and 28 where it writes zero. A write of ones in bits 13-15 logs
 ``LOG_GUEST_ERROR`` because compare timers clear through their compare
-registers. A write in bits 0-12 or 16-19 logs ``LOG_UNIMP`` and has no
-effect. The specification does not say how the read-only bits clear,
-*unknown*; the sources of the audio, PS/2 and serial bits clear them.
+registers. A write in bits 0-12 or 19 logs ``LOG_UNIMP`` and has no
+effect. Ones written to bits 17 and 18 have no effect and are not logged:
+IRIX writes the status back as it read it (:re:`chips
+devices/mace_isa/README.md#dma-and-descriptor-formats @0d4fb5fa0fd3; software expectation;
+software`). A write with bit 16 clear clears the parallel port's request, and can
+drop its done bits (`Parallel port`_). The specification does not say how the
+read-only bits clear, *unknown*; the sources of the audio, PS/2 and serial bits
+clear them.
 
 .. _sgi-mace-poll-flags:
 
@@ -806,9 +900,7 @@ devices/mace_timer/README.md#interrupts
 @a0754035dc21; inferred; spec page`). The model arms nothing and logs
 ``LOG_UNIMP``, an *approximation*. The model's UST starts at reset. The
 register table lists timestamp offsets for video inputs and the video output at
-``0x340038`` to ``0x34004f``, which are absent: the video block in
-``hw/mips/sgi/mace-video.c`` is instantiated only by a test fixture and no
-machine maps it.
+``0x340038`` to ``0x34004f``; see `Video`_.
 
 Serial ports
 ============
@@ -942,14 +1034,159 @@ or above :src:`sgi-crime-1.5-spec p. 50`, *established*.
 Parallel port
 =============
 
-The Super I/O part carries an EPP/ECP parallel port at ``0x380000`` and
-``0x388000``, with DMA registers in the peripheral controller
+The Super I/O part carries an EPP/ECP parallel port at ``0x380000``, with
+its ECP registers at ``0x388000``, one 8-bit register in each 256 bytes
 :src:`sgi-mace-2.0-spec p. 122, 133`, *established*. NetBSD attaches
 ``lpt0`` at offset ``0x380000`` on a real O2 (:src:`dmesgd-5290 lpt0`),
-*observed*. The model has no parallel port: accesses to the range log
-``LOG_UNIMP`` and read 0, and the ``o2`` machine fits no parallel device
-(``no_parallel`` in ``o2.c`` only drops the default parallel port; an
-explicit ``-parallel`` is not refused by this machine).
+*observed*. The model takes the part to be a TI TL16PIR552. The specification
+names TI as the maker; the part number is from Linux's driver (:re:`chips
+devices/mace_isa_ext/README.md#board-wiring @f103d63e4f6f; inferred; spec
+page`). ``-parallel`` connects it to a character
+backend. With none, ``null`` or a backend whose other end has gone, no printer
+is attached: the status lines read as pulled up (``0x78``), output DMA waits
+and programmed output is dropped, logged once with ``LOG_UNIMP``. While the
+backend cannot take bytes the port reads busy, the FIFO fills and the DMA
+context stays current; the emulator does not wait. While the machine is
+stopped the port takes no input, so guest memory does not change.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Offset from ``0x380000``
+     - Register
+     - Model
+   * - ``0x0000``
+     - Data
+     - Stored; a strobe sends it
+   * - ``0x0100``
+     - Status
+     - ``0xd8``, ready, with a backend attached; bit 7 is clear while output
+       is held; bit 0 is the EPP timeout
+   * - ``0x0200``
+     - Control, ``0xc0`` at reset
+     - Bit 0 strobe, bit 2 nInit, bit 4 interrupt on acknowledge, bit 5
+       direction
+   * - ``0x0300``-``0x0700``
+     - EPP address and data, mode 100
+     - Data moves; address cycles are dropped
+   * - ``0x8000``
+     - FIFO, modes 010, 011 and 110; configuration A, mode 111
+     - 16-byte FIFO; A reads ``0x1f`` [#cnf]_
+   * - ``0x8100``
+     - Configuration B, mode 111
+     - Reads ``0x0b`` [#cnf]_
+   * - ``0x8200``
+     - Extended control
+     - Mode, DMA enable, service bit, FIFO empty and full
+
+.. [#cnf] The values the TL16PIR552 documents (:re:`chips
+   devices/tl16pir552/README.md#register-contract-established-with-gaps
+   @0d4fb5fa0fd3; inferred; spec page`), inferred here because the O2's part
+   is. Configuration B bit 6 samples the interrupt line; the model reads 0,
+   an *approximation*.
+
+The port's DMA channel is in the peripheral controller. Its two contexts
+hold a base address, a length less one and a last flag, and it takes them
+in turn (:re:`chips devices/mace_isa/README.md#dma-and-descriptor-formats
+@0d4fb5fa0fd3; established; spec page`).
+
+.. list-table::
+   :header-rows: 1
+
+   * - Address
+     - Register
+   * - ``0x314000``
+     - Context A: bit 63 last, bits 43:32 length less one, 31:0 base
+   * - ``0x314008``
+     - Context B
+   * - ``0x314010``
+     - Control, ``0x4`` at reset: bit 4 context A valid, bit 3 context B
+       valid, bit 2 reset, bit 1 enable, bit 0 direction (1 is input)
+   * - ``0x314018``
+     - Diagnostic: bits 13:2 bytes left, bit 1 active, bit 0 context
+
+The count of bytes left is 12 bits wide, so it reads 0 at the start of a
+4096-byte context. What the chip reports there is *unknown*.
+
+The device request is status bit 16, which software clears. A finished
+context sets bit 17 or 18 and a memory error sets bit 19. The part's strobe
+and terminal count raise bit 16.
+
+The channel takes context A first after its reset, then alternates. Without a
+reset, a transfer that used an odd number of contexts leaves B to run first.
+
+The chips pages leave *unknown* what byte and halfword accesses to the control
+registers do (:re:`chips devices/mace_isa/README.md#error-behaviour
+@f103d63e4f6f; unknown; spec page`).
+
+Each of these is an *approximation*:
+
+- With ``crime-profile=legacy-software`` a context address below
+  ``0x10000000`` is read as a RAM offset, though the specification gives MACE
+  nothing there. IRIX numbers the first 256 MiB of RAM from zero (:re:`crime devices/vice/jobs.md#the-addresses-in-the-entries-are-processor-physical-addresses @ff968881d553; software expectation; software`), and in this model's own runs IRIX 6.5
+  on a 1 GiB machine programmed the parallel port with such addresses. That the
+  hardware answers there is *inferred*.
+- A context written as all zeros is stored but not marked valid. The
+  specification's software example zeroes the context it does not use, and
+  running it would read address 0 and stop with bit 19.
+- A DMA context takes at least its length times the part's shortest cycle per
+  byte in virtual time: 1550 ns in FIFO mode (setup, strobe and hold), 765 ns
+  in ECP mode (the minimum handshake delays) and 335 ns for ECP input
+  (:src:`ti-tl16pir552-slls222a p. 12-13`). A real peripheral is slower, and
+  no rate has been measured on an O2. Output reaches the backend, and a
+  memory error is reported, at the end of that time; until then the bytes left read as the
+  whole context, the FIFO reads empty and the status ready. Input moves to
+  memory as it arrives, so bytes that come after the time has passed complete
+  the context at once. A context that is paused, by its enable, the mode, the
+  direction or a missing printer, takes its whole remaining time again.
+  Programmed output is not paced.
+- The backend is a peripheral with no handshake of its own, and there is no
+  host ``ppdev`` pass-through.
+- A done bit (17 or 18) drops:
+
+  - when its context is written, and at a channel reset;
+  - at a mask store that leaves its mask bit clear and sets the other
+    context's, if a status read has returned it;
+  - when software clears bit 16 while no context is armed, if a status read
+    has returned it.
+
+  A status read alone clears nothing, and a completion no status read has
+  returned is kept, or its writer would sleep. Bits 17 and 18 are read-only
+  :src:`sgi-mace-2.0-spec p. 125`, and what else clears them on MACE is
+  *unknown*. The last two rules are model choices for the IRIX driver, which
+  acts on the status it saved at an interrupt, not on the live bits
+  (:re:`chips devices/ecplp/README.md#o2-dma-context-done-bits
+  @dbdcc8032f03; inferred; software`).
+- A job's last done bits wait for the clear of bit 16, not for the status read
+  that returns them. The model raises bit 16 at terminal count, so another
+  interrupt before IRIX's thread copies the status would dispatch on bit 16
+  alone, replace the saved done bits and leave the writer asleep. A mask store
+  drops a bit only after a status read because a context can finish before the
+  driver has unmasked it.
+- Software clears bit 16 with a load and then a store, and that load counts as a
+  status read. So the third rule does not protect a completion that only that
+  load has returned: the store drops it, though no interrupt delivered it. That
+  needs bit 16 raised while a context is still armed, which the driver's
+  last-buffer path does not do (*inferred* from the driver code).
+- These cases remain, all *inferred* from the driver code. A second delivery
+  of one context before the driver handles the first runs its thread twice;
+  the second run logs ``context IRQ out of order``, and would free a buffer
+  refilled between the two. So one warning is possible when another MACE ISA
+  interrupt lands between the read that delivers a job's last completion and
+  the clear of bit 16. A handled bit stays up until one of the events above,
+  and an interrupt until then delivers it again. A job whose last context lacks
+  the last-buffer flag does not raise bit 16, so its bit stays up and each
+  later MACE ISA interrupt logs the warning. A status load by another routine
+  while the last context's bit is unmasked would consume that bit before the
+  driver had it. A raised bit 19 dispatches the handler again, and its status
+  replaces a saved done bit.
+- DMA runs only in the FIFO and ECP modes. EPP DMA is absent.
+- ECP and EPP address cycles are dropped with ``LOG_UNIMP``, and nibble and
+  byte mode reverse handshakes and run-length data are absent.
+- The external reset (ring base bit 0) resets the port's registers and
+  FIFO but not the DMA channel.
+
+The ``parallel-`` tests in ``sgi-mace-test`` check these rules.
 
 PS/2 ports
 ==========
@@ -1178,10 +1415,35 @@ The three rings are 4 KiB and sit in the first three pages of the shared
 2 :src:`sgi-mace-2.0-spec p. 66`. The control register has the same
 reset, enable and threshold fields as the serial channels
 (:src:`sgi-mace-2.0-spec p. 64`). The thresholds raise audio interrupt
-bits 2, 4 and 6; a DMA fault raises bits 3, 5 and 7, which are fatal until
-the channel is reset :src:`sgi-mace-2.0-spec p. 66, 125`. The ring base
+bits 2, 4 and 6. An overflow of the input DMA FIFO raises bit 3 and an
+output DMA error bit 5 or 7, and all three are fatal
+:src:`sgi-mace-2.0-spec p. 66, 125`, *established*. A channel reset,
+control bit 10, clears an output underflow :src:`sgi-mace-2.0-spec p. 66`,
+*established*; that it is also the only way out of bit 3 is *inferred*.
+A full input ring is not the bit 3 error, *inferred*, because DMA restarts
+when software moves the read pointer off full and the sample counter keeps
+counting while the ring is full :src:`sgi-mace-2.0-spec p. 63, 66`,
+*established*. The model holds the write pointer one block short of the
+read pointer, loses the pairs that do not fit and resumes by itself,
+*inferred* (:re:`chips
+devices/mace_audio/mace-audio.md#dma-rings @65c6fbc22710;
+inferred; spec page`). The FIFO's depth
+and the stall that overflows it are *unknown*, so nothing in the model
+raises bit 3. In the model a failed memory write, or a codec frame with only
+one of the two input samples valid, also stops input until the channel is
+reset, but raises no bit and only logs, an *approximation*. The ring base
 register (`Ring base and external reset`_) shares the address space of the
 serial channels.
+
+When the input ring fills, the model keeps the four sample pairs it has
+already staged and writes them first on resume, an *approximation*. Those
+four pairs are therefore older than the gap that follows them, 83 us of
+stale input at 48 kHz. Whether hardware drops the pairs that arrive during
+a full ring or partly holds them is *unknown* (:re:`chips
+devices/mace_audio/mace-audio.md#dma-rings @65c6fbc22710;
+unknown; spec page`). Recording a numbered sample stream on an O2, holding
+the ring full for a known time and reading the first block stored after the
+read pointer moves would settle it.
 
 DMA items are 64 bits, four per transaction, with a left word in the high
 32 bits and a right word in the low :src:`sgi-mace-2.0-spec p. 65`. An
@@ -1190,6 +1452,11 @@ its word with ``0xff`` in the lowest byte. An output item uses bits
 23:8 of each word. Output saturates to ``0xffff`` if bit 31 differs from
 any of bits 30:24 :src:`sgi-mace-2.0-spec p. 65`. When the ring has no
 data, the interface sends zero samples to the codec.
+
+A ring holds at most 508 sample pairs, 10.6 ms at 48 kHz, and the model's
+codec keeps running on the virtual clock while the host stalls the guest. A
+stall longer than the guest had queued is heard as silence. A stall that
+fills the input ring leaves a gap in the recording.
 
 The model reads a ring entry as one 32-byte block into RAM through the
 serial DMA address space and treats a block that is not whole RAM as a DMA
@@ -1211,28 +1478,38 @@ sample pair the codec delivers or requests, even when the ring is full or
 empty, except while the channel is in reset. Software may write the
 register to zero MSC.
 
-The register table puts UST at the lower offset and MSC 4 bytes above
-it, and the paired-read note describes UST in bits 63:32; the note's
-prose names the registers the other way round. Linux ``struct timer_reg``
-has the UST word first and then the MSC word (``mace.h``), a *software
-expectation*. The model returns UST in the high word and MSC in the low
-word of a 64-bit read. A write to either half sets that half, so both
-the counter and the stamp can be set.
+The model returns MSC in bits 63:32 and UST in bits 31:0 of a 64-bit
+read, the order the IRIX audio and video drivers take them in
+(:re:`chips devices/mace_timer/README.md#time-stamp-pair-word-order
+@16b498c83420; inferred; software`), *inferred*. The specification says
+the reverse in its audio format figure :src:`sgi-mace-2.0-spec p. 63` and
+register table :src:`sgi-mace-2.0-spec p. 148`, and contradicts itself in
+the paired-read note there; one 64-bit read of a running pair on an O2
+would settle it. A 32-bit access takes a half in big-endian order, MSC at
+the pair's offset and UST four bytes above, an *approximation*: no source
+gives 32-bit accesses. A write to either half sets that half, so both the
+counter and the stamp can be set.
 
 Host audio
 ----------
 
-The model plays output 1 on the codec's DAC1 line output as 48 kHz
-signed 16-bit stereo through one host output voice and takes a single host
-input voice at the same format. The host input goes to the codec analog
-node that the guest's ADC source select names, per side, and moves when the
-guest changes the select (:ref:`sgi-ad1843-input-select`). Other codec
-outputs are modelled internally and are not played, an *approximation*.
-``sgi-mace`` has the standard ``audiodev`` property; the ``o2`` machine
-does not set it, so without a backend the codec runs against virtual time
-and produces no host sound. The GPIOs ``volume`` (two inputs),
-``audio-pwrdwn`` and ``audio-pdmnft`` (inputs) and ``audio-ttl`` (two
-outputs) carry the codec's pins to fixtures and the machine.
+The model plays one 48 kHz signed 16-bit stereo voice, the sum of what
+DAC1 and DAC2 put on the machine's jacks (:ref:`sgi-ad1843-outputs`), and
+takes a single host input voice at the same format, plugged into the line-in,
+microphone and camera-microphone pins (:ref:`sgi-ad1843-input-select`).
+``sgi-mace`` has the standard ``audiodev`` property and otherwise uses the
+default backend that ``-audio`` sets; without either, or with a default
+``none`` driver, the codec runs against virtual time and produces no host
+sound, so ``wavcapture`` on a default ``none`` backend records nothing. The
+GPIOs ``volume`` (two inputs), ``audio-pwrdwn`` and ``audio-pdmnft`` (inputs)
+and ``audio-ttl`` (two outputs) carry the codec's pins to fixtures and the
+machine. ``volume``
+input 0 latches control bit 23 and input 1 bit 24, which IRIX reads as volume
+down and up (:re:`chips
+devices/mace_audio/mace-audio.md#interrupts @2b0f7e204a1d;
+software expectation; software`). The ``o2`` and ``o2plus`` machines press
+``volume`` through their ``volume-down`` and ``volume-up`` properties
+(:ref:`the volume buttons <sgi-ip32-volume-buttons>`) and wire nothing to the TTL outputs.
 
 Identity line
 =============
@@ -1315,21 +1592,409 @@ control register also answers 32-bit accesses: the word at ``0x310008`` is
 the high half, always zero, and the word at ``0x31000c`` is the register.
 This is an *approximation*.
 
+Video
+=====
+
+MACE has two video inputs and one video output, each with its own registers,
+DMA engine and CRIME interrupt: input 1 at ``0x100000``, input 2 at
+``0x180000`` and the output at ``0x200000``, with interrupt inputs 0, 1 and 2,
+*established*
+(:re:`chips devices/mace_video_out/mace-video.md#windows-and-interrupts
+@f83ebd9f3671; established; spec page`).
+The registers are 64-bit. The layouts come from the headers generated from the
+same repository. A slot with no register, or another access width, logs
+``LOG_UNIMP``, reads zero and drops a write, an *approximation*.
+
+The control and status registers reset to zero, *established*. The other
+registers have no published reset value, *unknown*; the model clears them, an
+*approximation*
+(:re:`chips devices/mace_video_out/mace-video.md#reset-values
+@f83ebd9f3671; unknown; spec page`).
+The revision field of ``VHW_CFG`` reads 1, the major version ``hinv`` prints on
+published O2s, *inferred*
+(:re:`chips devices/mace_video_out/mace-video.md#revision-differences-and-the-hinv-video-version
+@f83ebd9f3671; inferred; software`).
+IRIX stores a channel's enable bits together with other configuration fields,
+both at initialisation and at stream setup, although the specification asks for
+reset during such a change; that the part accepts it is *software expectation*
+(:re:`chips devices/mace_video_in/irix-capture.md#enable-bits-and-the-other-configuration-fields
+@81322e686a8f; software expectation; software`).
+The model takes such a store.
+
+.. _sgi-mace-video-timing:
+
+Fields
+------
+
+Everything a channel does is timed by the field, on QEMU's virtual clock.
+The free-running output counts its raster from the padding registers at
+13.5 million pixels a second, *established*
+(:re:`chips devices/mace_video_out/mace-video.md#ports-and-routing
+@f83ebd9f3671; established; spec page`).
+It runs while its channel enable and genlock reset bits are both set. An
+input runs while its channel and D1 decoder bits are set and its source has a
+signal. A looped-back input follows the output's raster.
+
+At each start of field the channel raises the vertical sync cause, takes its
+MSC and UST pair and reads the queued descriptor table.
+
+A 64-bit read of the pair returns MSC in bits 63:32 and UST in bits 31:0, as
+the IRIX video and audio drivers read it
+(:re:`chips devices/mace_timer/README.md#time-stamp-pair-word-order
+@16b498c83420; inferred; software`), *inferred*. The MACE 2.0 specification's
+video pair table (table 25), its audio format figure and its register table
+(table 75) put UST high, and section 7.2.1 contradicts itself. One 64-bit read
+of a running pair on an O2 would settle it. What a 32-bit access to one half
+does is *unknown*; the model gives the big-endian halves, MSC at the pair base
+and UST 4 bytes up, an *approximation*.
+
+MSC counts fields, and its low bit says odd (0) or even (1) field
+(:re:`chips devices/mace_video_out/mace-video.md#timing-and-ordering
+@336977af497b; established; spec page`), *established*. It names the field
+that is starting, which the specification does not say: IRIX takes its parity
+for that field
+(:re:`chips devices/mace_video_in/irix-capture.md#the-sequence-it-expects
+@3741b62a76af; inferred; software`), *inferred*.
+
+The next descriptor and the field offset are double-buffered and the valid bit
+is cleared once they are copied
+(:re:`chips devices/mace_video_out/mace-video.md#timing-and-ordering
+@336977af497b; established; spec page`), at the end of a field. The model also
+copies a waiting one when DMA is enabled: IRIX writes a frame's second
+descriptor before a field has started, and would otherwise replace the first
+(:re:`chips devices/mace_video_in/irix-capture.md#the-sequence-it-expects
+@3741b62a76af; inferred; software`), *inferred*. The model moves the whole field's data at once when the raster
+passes the last line of the image, then raises DMA complete. The hardware
+moves it through a FIFO as the raster runs, so the model is an
+*approximation*: a buffer that software changes during the field is seen as it
+stands at the last line. The clip and padding registers are taken at start of
+field, and a later write applies to the next one, an *approximation*. The
+specification says to change the other field's set and that a change at the
+wrong time does something undefined (MACE 2.0 specification, pages 45 and 51);
+it does not say the registers are latched.
+
+New padding starts the new raster at the next field, keeping the field count and
+raising no lost sync, so a change from one standard to the other does not
+disturb the field in progress, an *approximation*. The odd and even padding have
+to give one line width; while they differ the running raster stays and the model
+logs ``LOG_UNIMP``. A genlocked output whose new
+raster differs from its source's loses sync at that point. A raster with a field
+shorter than 1 ms runs, but the sink does not record it and the model logs a
+line.
+
+A host timer runs only while a transfer, a queued descriptor, an enabled
+interrupt, a new raster or a recorded frame is pending; otherwise the fields are
+counted when a register is read. A queued descriptor stops counting once two
+fields have refused its buffer, until a video register is written or a
+looped-back input takes a new raster.
+
+DMA
+---
+
+The descriptor register holds the address of a table of 32 page numbers of
+64 KiB, a valid bit the hardware clears once it has copied the table, and a
+choice of field
+(:re:`chips devices/mace_video_out/mace-video.md#dma-and-descriptor-formats
+@f83ebd9f3671; established; spec page`),
+*established*. A descriptor without the valid bit moves nothing. A zero page
+number ends the field with the buffer overflow cause, *established*, and a
+failed memory access raises the memory error cause. DMA uses CRIME's MACE
+address space, as the serial and audio rings do (`Serial DMA`_).
+
+The model moves linear and tiled buffers in the pixel formats RGBA32, ABGR32,
+16-bit RGBA, YUV 4:2:2 of 8 and 10 bits and YUVA 4:2:2:4, converting with the specification's
+equations and chroma filters
+(:re:`chips devices/mace_video_out/mace-video.md#filtering-and-conversion
+@f83ebd9f3671; established; spec page`),
+*established*. A missing input chroma sample is the truncated mean of its two
+neighbours, as the specification implements it (MACE 2.0 specification, page
+24), *established*. The model repeats the first and last chroma samples at the
+ends of a line and carries eight bits of the 10-bit format, each an
+*approximation*. The alpha register supplies the alpha
+byte of every format with one. The specification shows it for RGBA, ABGR32 is
+*inferred*, and the alpha byte of a YUVA pixel is *unknown*, so using the
+register there is an *approximation*
+(:re:`chips devices/mace_video_in/irix-capture.md#alpha-and-the-ends-of-lines
+@81322e686a8f; unknown; software`).
+
+The output clamps to legal levels, or with extended clamping changes only the
+marker codes: 000 to 004 and 3ff to 3fb. Eight-bit data is widened with two
+zero bits before that (MACE 2.0 specification, pages 43 and 44), so 255 is no
+marker and stays, *established*. The model carries eight bits, where 0 reads 1
+and a 10-bit 3ff reads 254.
+
+Tiled buffers
+-------------
+
+A tile is 512 bytes by 128 lines, *established*, and the same 32 descriptor
+entries name the tiles in row order, left to right and then down, *inferred*
+(:re:`chips devices/mace_video_out/mace-video.md#tiled-and-mipmapped-layouts
+@e7145d222703; inferred; software`).
+A row has the line width over 512, rounded up, of them: no register counts
+tiles, and IRIX allocates its tables that way
+(:re:`chips devices/mace_video_out/mace-video.md#tiled-and-mipmapped-layouts
+@336977af497b; inferred; software`), *inferred*. A tile the picture
+needs and the table lacks ends the field with the buffer overflow cause, as a
+zero entry of a linear table does, an *approximation*. The specification wants
+a tiled buffer's field offset aligned to 512 bytes (MACE 2.0 specification,
+pages 44 and 45), *established*. The model drops the low nine bits of one that
+is not and logs a guest error, an *approximation*.
+
+Line width
+----------
+
+The pixels of a line come from the filter's count, or the scaler's output when
+the picture is zoomed, and not from the clip's width times the ratio. A zoomed
+line of ``F`` filtered pixels at ratio ``r`` has
+``2 * ((r * (F / 2 - 2) + r / 2) / 256 + 1)`` pixels. IRIX's line width is that
+count times the bytes per pixel, all *inferred*
+(:re:`chips devices/mace_video_in/irix-capture.md#horizontal-clip-filter-count-and-line-width
+@e7145d222703; inferred; software`).
+The width is a multiple of eight bytes. On input it does not cut a line: a
+linear buffer gets every byte the pipeline delivers, an interleaved field's
+next line starts the width after the last byte, and field mode packs the lines
+and does not use it
+(:re:`chips devices/mace_video_out/mace-video.md#field-geometry-clipping-and-reset-domains
+@336977af497b; inferred; spec page`), *inferred*. The descriptor table still
+bounds what is written. What a tiled buffer gets when the two differ is
+*unknown*: the model writes the shorter, an *approximation*. A difference logs
+``LOG_UNIMP``. Output fetches the field size's width for each line, so a
+smaller filter count clips it.
+
+Filter and scalers
+------------------
+
+An input line goes through the clip, then the non-square filter, then the
+horizontal scaler, and the clipped lines go through the vertical scaler
+(:re:`chips devices/mace_video_out/mace-video.md#filtering-and-conversion
+@f83ebd9f3671; established; spec page`).
+IRIX turns the filter on for every square-pixel timing, so a default composite
+or S-video capture uses it, *inferred*
+(:re:`chips devices/mace_video_in/irix-capture.md#scalers-and-filters-on-by-default
+@81322e686a8f; inferred; software`).
+By default it captures 704 pixels of the line into 640 or 768, and plays 640 or
+768 out as 704, which the padding registers centre in the 720 of the line
+(:re:`chips devices/mace_video_in/irix-capture.md#the-output-filter
+@e7145d222703; software expectation; software`).
+
+The filter's ratios are fixed: 654 pixels from 720 (``ntsc``), 786 from 720
+(``pal``), or one half. It delivers the programmed count, rounded up to even,
+since the specification gives the count both as the pixels out and as one less
+(pages 46 and 47). The specification names a Mitchell filter and gives neither
+taps nor phase: the model interpolates linearly between two input samples, with
+the first sample centres aligned and the edge samples repeated, an
+*approximation* that is softer or sharper than the part.
+
+The scalers weight each input sample by how much of an output sample it covers,
+the first centred on the start of the output, which gives the specification's
+weights of one quarter, one half and one quarter at one half (pages 21 and 22),
+*established* for that ratio. From ``L`` lines at ratio ``r`` the vertical
+scaler delivers ``((L - 2) * r + r / 2) / 256 + 1`` lines, both divisions
+rounded down (:re:`chips
+devices/mace_video_in/irix-capture.md#vertical-scale-and-lines-per-field
+@336977af497b; established; spec page`), *established*. How the part weights a
+last line that the input does not fill, and how it rounds a pixel, are
+*unknown*: the model divides by the weights it has and rounds, an
+*approximation*.
+
+The output has three more stages. The notch filter, weights one half, nothing
+and one half, works on luma alone for YUV memory and on all three components of
+RGB memory before the chroma is subsampled (MACE 2.0 specification, page 43),
+*established*; the model repeats the end samples and rounds up at one half, an
+*approximation*. The square to non-square filter then takes 654 pixels to 720
+(``ntsc``), 786 to 720 (``pal``), or doubles the width, with the same
+interpolation and count rule as the input filter, and pixels past the programmed count are black
+(pages 14, 51 and 52). Last come expansion and clamping. Special expansion puts
+``01`` above the eight bits of each image sample (page 44), so the upper eight
+bits the model carries are ``01`` and the sample's upper six, *established*,
+and the two lowest bits are lost, an *approximation*.
+
+Ports
+-----
+
+``VHW_CFG`` releases the two input ports, and each input channel takes a port
+or one of the output's two ports looped back
+(:re:`chips devices/mace_video_out/mace-video.md#ports-and-routing
+@f83ebd9f3671; established; spec page`),
+*established*. The port multiplexers and the analog module are on the board.
+By default nothing drives either input port, as on an O2 without the module:
+an input that selects one never has sync, and an output genlocked to a port or
+to the external sync does not run.
+
+The analog video module, where one is fitted, is described in
+:ref:`sgi-mace-av`.
+
+.. _sgi-mace-video-host:
+
+Host signals
+------------
+
+A port can be given a signal from the host, which stands for a D1 source on
+the chip's pins and for no part on the board, an *approximation*. The bits
+that select between the two sources of a port are not looked at.
+
+.. code-block:: shell
+
+   -global sgi-mace.video-in-primary=pattern
+   -global sgi-mace.video-in-secondary=clip.y4m
+   -global sgi-mace.video-standard=pal
+   -device sgi-video-file-sink,id=rec,path=out.y4m
+   -global sgi-mace.video-sink=rec
+
+``pattern`` is the built-in test pattern and anything else a Y4M file, both as
+on :ref:`sgi-video-io`. The signal is 525 lines (``ntsc``, the default) or 625
+(``pal``) and 720 pixels wide. It begins at reset. Its picture is 486 or 576
+lines, starting on the lines IRIX's video library clips from by default: 17 of
+the odd field and 16 of the even (``ntsc``), or 22 and 23 (``pal``), *inferred*
+(:re:`chips devices/mace_video_in/irix-capture.md#first-line-and-field-parity
+@e7145d222703; inferred; software`).
+The library sets the even 525-line field one line early to go with its
+start-of-field count of 3. The model does not use the count, an
+*approximation*: the signal assumes IRIX's 3 at 525 lines, so a guest that
+programs another count sees the even field a line out. Which field leads
+is *unknown*; the odd field carries the picture's top line, an *approximation*.
+A genlocked output takes the signal's timing, delayed by the fixed 15 byte
+clocks and the programmed delay
+(:re:`chips devices/mace_video_out/mace-video.md#registers
+@f83ebd9f3671; established; spec page`), *established*, and runs only when its own
+raster has the same size.
+
+A ``pattern`` source is converted to YCbCr with the BT.601 matrix. A Y4M
+source's samples are used as they are, scaled by nearest sample. A port that
+loads a migration stream without the source it had loses sync.
+
+The sink records what port E carries, its two fields woven, one frame after each
+even field: a genlock passthrough gives the input's own 720-wide picture, and
+otherwise the raster's active part. With a sink attached a host timer runs for
+every output field.
+
+.. _sgi-mace-av:
+
+The analog video module
+-----------------------
+
+The module is optional and not fitted by default. Its chips are devices on the
+MACE I2C master and IRIX finds them by acknowledge alone (:re:`chips platforms/ip32/media-modules.md#module-chips-and-how-irix-identifies-them
+@c6d06ce2898c; software expectation; software`),
+so an unfitted chip does not answer.
+
+.. code-block:: shell
+
+   -global sgi-mace.av-module=on
+   -global sgi-mace.av-camera=on
+
+.. list-table::
+   :header-rows: 1
+
+   * - Address
+     - Chip
+     - Fitted with
+   * - ``0x88``
+     - SAA7185 encoder
+     - ``av-module``
+   * - ``0x48``
+     - SAA7111 decoder
+     - ``av-module``
+   * - ``0x56``
+     - O2Cam
+     - ``av-camera``
+   * - ``0x70``
+     - The camera's I/O expander
+     - ``av-camera``
+
+The two Philips parts are *inferred* from the driver's names, register ranges
+and addresses. The registers take what is written, in the shapes and ranges
+the driver uses
+(:re:`chips platforms/ip32/media-modules.md#module-bring-up-and-control
+@c6d06ce2898c; software expectation; software`),
+and reset to zero, an *approximation*. The encoder is write-only and a read
+returns status ``0x80``: version code 100 and a field counter that stays zero,
+an *approximation*. The decoder's status register ``0x1f`` follows the
+primary port's host signal: no horizontal lock without one, and otherwise lock
+with the field rate of ``video-standard``. The camera's version and picture
+size registers read zero; their values are *unknown*, and IRIX's probe reads
+the version without comparing it
+(:re:`chips devices/mace_video_in/irix-capture.md#camera-version-and-size-registers
+@81322e686a8f; software expectation; software`).
+
+The registers change nothing else. The host signal on the primary port stands
+for whatever input the decoder selects, its picture controls are not applied,
+and the sink records MACE's port E, so the encoder's colour bars are not seen.
+The camera's picture is the ``video-in-secondary`` signal. The interface chip
+at ``0x68`` or ``0xb6`` is left out, since what it is and which modules carry
+it are *unknown*; IRIX then finds no digital input. The Digital Video Option's
+chip at ``0x40`` is not modelled.
+
+Limits
+------
+
+The model does not have: ancillary data in the image and embedded D1 codes,
+error correction, the FIFO and its underflow and overflow, the general-purpose
+input and output pins, and the audio-sync and GBE framelock outputs.
+
+A 16-bit RGBA pixel has alpha in bit 15, then red, green and blue in five bits
+each (:re:`chips devices/mace_video_out/mace-video.md#pixel-format-1-bit-layout-and-alpha
+@336977af497b; established; spec page`), *established*. How eight bits become
+one or five and back is *unknown*. Capture takes the top bits, of the alpha
+register too, and playback repeats a colour's top bits to fill eight, each an
+*approximation*. The capture dither, an ordered one by a published matrix, is
+not modelled because its scaling is not published; a buffer asking for it is
+captured without and logs ``LOG_UNIMP``.
+
+Mipmapped capture makes eight levels a field, level 0 512 pixels wide by 128
+or 256 lines and the smallest 4x1 or 4x2, each by averaging the one above
+(:src:`sgi-mace-2.0-spec p. 13`), *established*. Where each level lands in the
+tiles after level 0, woven for a frame, follows the driver's reads
+(:re:`chips devices/mace_video_out/mace-video.md#tiled-and-mipmapped-layouts
+@336977af497b; inferred; software`), *inferred*; no 2x1 level is written.
+Averaging the eight-bit components with rounding is an *approximation*: the
+specification says only that the reduction is a simple average. A field of
+another width than 512 pixels is cut or padded with black.
+
+It does not move a buffer in these modes, on input or output:
+
+- a mipmapped buffer in any pixel format but 16-bit RGBA, which is all the
+  part mipmaps (:src:`sgi-mace-2.0-spec p. 13`);
+- a filter with no pixel count, a scaler with no ratio, a zero line width, and
+  an output filter whose pixels run past the raster's line;
+- a clip with an odd start or an odd pixel count, a clip that ends before it
+  starts, reserved clip bits, and an output image that does not fit the
+  raster.
+
+The queued descriptor logs ``LOG_UNIMP`` once and stays valid. No DMA complete
+or error cause is raised, so a guest waiting on the transfer waits until it
+times out, while vertical sync interrupts go on. By default IRIX captures into
+linear 32-bit RGBA buffers, and it sets tiled or mipmapped memory only when a
+program asks for that layout; ``vidtomem``, ``videoout`` and ``vintovout`` do
+not
+(:re:`chips devices/mace_video_in/irix-capture.md#buffer-layouts
+@81322e686a8f; software expectation; software`).
+
+Also *unknown*: the alpha byte of captured YUVA, the chroma at the ends of a
+line, which field leads, whether the O2Cam alternates field parity, the values
+of the camera's version and size registers, and the filter's taps and phase.
+
 Reset and migration
 ===================
 
-Reset sets the ring base to ``0x1``, the interrupt status and mask to 0,
+Reset sets the ring base to ``0x1``, which then reads ``0x11`` (bit 4
+*inferred*), the interrupt status and mask to 0,
 the timers' counter epoch to the current virtual time and the compare latches
 to unprogrammed, resets the PCI registers, serial DMA, audio, PS/2 ports and
 identity line, holds both UARTs in reset and drives all sixteen CRIME inputs
-low. The model resets the miscellaneous control register to ``0x20`` (green
-LED off).
+low. The DP-RAM clears, the I2C controller releases the bus and clears its
+registers, and the parallel port and its DMA channel reset. The model resets
+the miscellaneous control register to ``0x20`` (green LED off).
 
 ``sgi-mace`` migrates as version 1, with the serial DMA, audio and UART
-state embedded. The Ethernet MAC, PS/2 ports, identity line and clock are
-child devices with their own state. A stream loaded into a different
-build is not supported. The identity line saves the Rust core's whole
-wire protocol state, with its timestamps as offsets from the saving clock.
+state embedded. The DP-RAM and the parallel port are subsections. The
+Ethernet MAC, PS/2 ports, identity line, clock and I2C controller are child
+devices with their own state. A stream loads only
+into the build that saved it. The
+identity line saves the Rust core's whole wire protocol state, with its
+timestamps as offsets from the saving clock.
+Saving leaves an audio capture block or a video field that has fallen due to
+the destination, because RAM has already been sent by then.
 
 .. _sgi-mace-i2c:
 
@@ -1341,21 +2006,19 @@ MACE has a two-wire I2C master at peripheral offset ``0x330000``
 inside the block are in :src:`sgi-mace-2.0-spec p. 149-150`),
 *established*. The specification's text says the ASIC contains two I2C
 interfaces (p. 149), but its register chapter describes one block of
-four registers, which is what the model implements. No machine maps
-it: the ``o2`` machine leaves the block absent, and which I2C devices an
-O2 board carries is *unknown*. ``sgi-mace`` has a register model of the
-master, ``hw/mips/sgi/mace-i2c.c``, which only the qtests can turn on,
-with ``-device sgi-mace,i2c-untimed-test-profile=on``. The device refuses
-the property outside QTest.
+four registers, which is what the model implements
+(``hw/mips/sgi/mace-i2c.c``). The only devices the ``o2`` machine can fit
+on the bus are the audio/video module's (:ref:`sgi-mace-av`); without them
+every address goes unacknowledged.
 
 The model has four 64-bit registers: configuration at offsets 0 and 8,
 CONTROL at ``0x10`` and DATA at ``0x18``. Only aligned 8-byte accesses
 are accepted. Any other width or offset is a bus error with no side
-effect. Reading the configuration fails and logs ``LOG_UNIMP`` while a
-transfer owns the bus, while the model is busy, while the bus is busy or
-when an endpoint cannot do byte-at-once transfers, because the model has
-no sampled line state. Otherwise it returns the written bits with both
-sampled line inputs (``0x30``) reading released.
+effect. That is the only bus error: the part reports failures in CONTROL,
+so DATA and configuration accesses always complete. The model has no
+sampled line state, so the configuration reads back the written bits with
+both sampled line inputs (``0x30``) released, even during a transfer, an
+*approximation*.
 
 CONTROL follows the specification's Table 77 (:src:`sgi-mace-2.0-spec p. 150`),
 *established*:
@@ -1384,7 +2047,8 @@ CONTROL follows the specification's Table 77 (:src:`sgi-mace-2.0-spec p. 150`),
        inferred; spec page`).
 
 Bits 3 and 6 are reserved. A configuration write that sets a line
-override bit (2 or 3) logs ``LOG_UNIMP``, sets the error status and fails.
+override bit (2 or 3) logs ``LOG_UNIMP``, sets the error status and is
+discarded.
 
 The model transfers whole bytes with no wire timing, an
 *approximation*:
@@ -1401,15 +2065,16 @@ The model transfers whole bytes with no wire timing, an
   ends it. Neither retries the address.
 - DATA used against the current direction, or before a target has
   acknowledged, is a protocol error: the model ends the transfer, sets a
-  sticky error status, logs ``LOG_GUEST_ERROR`` and returns a bus error.
-  DATA fails with a bus error until a force-idle write or a reset clears
-  the status.
+  sticky error status and logs ``LOG_GUEST_ERROR``. DATA accesses then do
+  nothing, a read returning ``0xff`` as from a released line, until a force-idle write or a
+  reset clears the status.
 - Configuration bit 0 requests a local reset of the interface, applied
   at the next byte boundary when a byte is in flight.
 
 The bus behind it, named ``i2c``, takes at most 32 endpoints, added before
 the machine starts, and each must declare that it supports byte-at-once
-transfers. The only such endpoint is the qtest fixture
+transfers. A machine gets the bus with ``sgi_mace_i2c_bus()``. The
+endpoints are the module chips and a qtest fixture,
 ``tests/qtest/fixtures/sgi-mace-i2c.c``, which stands for no O2 part.
 Migration saves the owned transfer, the pending receive acknowledge and
 each endpoint's state, and refuses a stream whose endpoint list differs.
@@ -1471,19 +2136,17 @@ project. Published captures are listed under `Identity and placement`_.
 Model limits
 ============
 
-- The model has no parallel port, machine I2C interface, video inputs or
-  output, PCI interrupt inputs 3 to 7, the PCI I/O window at
-  ``0x1_0000_0000``, DP-RAM, game port or UST test mode. Accesses log
-  ``LOG_UNIMP`` and read zero. A standalone video block
-  (``hw/mips/sgi/mace-video.c``) is instantiated only by a test fixture; no
-  machine maps it.
+- The model has no game port or UST test mode. Accesses log ``LOG_UNIMP`` and
+  read zero.
+- Video has the limits listed under `Video`_.
 - The PCI error flags other than master abort, illegal transaction and
   the interrupt-test bit, and the arbiter and read-ahead behaviours
   are absent. The PCI control register refuses writes outside
-  ``0xff0085ff`` with a bus error.
+  ``0xff008dff`` with a bus error.
+- The parallel port's limits are under `Parallel port`_.
 - The option card masters the bus through the same views as the onboard
   SCSI controllers, and the low 1 GiB view is an approximation
-  (`Bus-master views`_). Only the option slot's INTA is wired.
+  (`Bus-master views`_).
 - The byte swap of the view at ``0x40000000`` replaces the swap the
   specification puts on the low view.
 - Peripheral registers are 64-bit only, except where noted.
@@ -1498,12 +2161,15 @@ Tests
 
 - ``tests/qtest/sgi-mace-test.c`` covers the compare timers (mask,
   acknowledgement, late callbacks, overshoot, migration), the external
-  reset, the clock window stride, UART register spacing, reset state and
+  reset, the ring base's bit 4, the clock window stride, UART register
+  spacing, reset state and
   interrupt gating, writes to unused AIC base address and ROM registers,
   interrupt routes and receive backends, and the PCI host bridge: reset, configuration lane
   swap, refused BAR and ROM writes, absent devices, control bits, flush,
   master abort, interrupt inputs, expansion pins, migration, and the PCI
-  I/O window's lanes for both byte orders.
+  I/O window's lanes for both byte orders, the error interrupts, the 4 GiB
+  I/O window, the DP-RAM and the parallel port, including the source ID
+  CRIME records for a parallel DMA to unmatched memory.
 - ``tests/qtest/sgi-mace-ps2-test.c`` covers reset aliases, pending
   transmit, access widths, keyboard and mouse input, clock inhibit,
   mouse command order, interrupt and poll outputs, migration and the board route.
@@ -1517,6 +2183,12 @@ Tests
 - ``tests/qtest/sgi-mace-i2c-test.c`` covers the I2C register slots,
   receive, transmit, NACK, errors, reset, force-idle, an empty bus,
   migration and unrealize.
+- ``tests/qtest/sgi-mace-video-test.c`` covers the video registers, field
+  timing, interrupts and counters, loopback DMA in YUV and RGBA, an empty
+  descriptor, the filters and scalers, lost sync, migration, the host
+  sources and sink, the module
+  chips and the block on the ``o2`` machine, with the CRIME record of a
+  video DMA to unmatched memory.
 - ``tests/qtest/sgi-mace-dma-test.c`` covers the bus-master address views
   on 64 MiB, 128 MiB and 1 GiB RAM layouts.
 - ``tests/qtest/sgi-mace-id-test.c``, ``tests/qtest/sgi-o2-id-test.c`` and
