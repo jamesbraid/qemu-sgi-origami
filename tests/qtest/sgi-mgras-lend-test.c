@@ -232,9 +232,10 @@ static bool frame_with_pixel(Viewer *v, VFrame *f, bool lent, unsigned x,
          * The frame comes when the read back ends, and lavapipe compiles
          * a shader on first use for as long as the host is busy: wait for
          * the frame, not for a time, and let only a frame spend a try.
+         * A draw the sample missed waits for a retrace: step the clock.
          */
         while (!v_frame(v, f, 100)) {
-            qtest_qmp_assert_success(qts, "{'execute': 'query-status'}");
+            qtest_clock_step(qts, 20 * 1000 * 1000);
         }
         if ((lent ? v_gpu_px(v, f, x, y) : v_px(v, f, x, y)) == rgb) {
             return true;
