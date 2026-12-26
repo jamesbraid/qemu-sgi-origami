@@ -963,6 +963,18 @@ static const uint8_t spin_boot[] = {
 };
 #define FLASH_SIZE (512 * 1024)
 #define SPIN_BOOT_AT 0x7c000
+#define APIC_UP_AT 0x610
+
+/*
+ * Run before the wait: enable the local APIC (KVM drops a message sent to a
+ * disabled one), set the word at APIC_UP_AT, then the wait, and back.
+ */
+static const uint8_t apic_up[] = {
+    0xc7, 0x05, 0xf0, 0x00, 0xe0, 0xfe, 0xff, 0x01, 0x00, 0x00,
+    0xc7, 0x05, 0x10, 0x06, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+    0x83, 0x3d, 0x08, 0x06, 0x00, 0x00, 0x00, 0x74, 0xf7,
+    0xe9, 0x0f, 0xff, 0xff, 0xff,
+};
 
 static void write_spin_image(const char *path)
 {
@@ -970,6 +982,9 @@ static void write_spin_image(const char *path)
 
     memset(image, 0xff, FLASH_SIZE);
     memcpy(image + SPIN_BOOT_AT, spin_boot, sizeof(spin_boot));
+    /* The wait at 0x28 becomes a jump to the code at 0x100. */
+    memcpy(image + SPIN_BOOT_AT + 0x28, (uint8_t[]){ 0xe9, 0xd3, 0, 0, 0 }, 5);
+    memcpy(image + SPIN_BOOT_AT + 0x100, apic_up, sizeof(apic_up));
     memcpy(image + FLASH_SIZE - 16, (uint8_t[]){ 0xe9, 0x0d, 0xc0 }, 3);
     g_assert_true(g_file_set_contents(path, (char *)image, FLASH_SIZE, NULL));
 }
@@ -1048,7 +1063,8 @@ static void kvm_line_follows_the_word(const void *data)
 {
     g_autofree char *path = g_strdup_printf("%s/spin-kvm.bin", tmp_dir);
     g_autofree char *args = g_strdup_printf(
-        "-accel kvm -global sgi-cobalt-engine.x-direct-irq=%s -bios %s",
+        "-accel kvm -global sgi-cobalt-engine.x-direct-irq=%s "
+        "-trace enable=sgi_cobalt_direct_send -bios %s",
         data ? "on" : "off", path);
     QTestState *qts;
 
@@ -1058,6 +1074,10 @@ static void kvm_line_follows_the_word(const void *data)
     }
     write_spin_image(path);
     qts = start(args);
+    for (unsigned i = 0; i < 500 && !qtest_readl(qts, APIC_UP_AT); i++) {
+        g_usleep(20000);
+    }
+    g_assert_cmpuint(qtest_readl(qts, APIC_UP_AT), ==, 1);
     qtest_writel(qts, IC_ID, R_COBALT_APIC_ID_ENABLE_MASK);
     qtest_writel(qts, IC_LO(LINE), IC_LEVEL | 0x30);
     buffers(qts);
@@ -1075,6 +1095,16 @@ static void kvm_line_follows_the_word(const void *data)
     assert_irr(qts, "48(level)");
     wr(qts, ENABLE, CAUSE_IDLE);
     assert_irr(qts, "48(level) 49(level)");
+    /* A send without the big lock is the engine's thread, direct. */
+    if (data) {
+        g_assert_true(log_has("sgi_cobalt_direct_send message to "));
+        g_assert_true(log_has("big lock held 0"));
+    } else {
+        g_autofree char *log = NULL;
+
+        g_assert_true(g_file_get_contents(log_path, &log, NULL, NULL));
+        g_assert_null(strstr(log, "sgi_cobalt_direct_send"));
+    }
     qtest_quit(qts);
     unlink(path);
 }
