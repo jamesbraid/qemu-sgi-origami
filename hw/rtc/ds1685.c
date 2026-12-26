@@ -32,6 +32,7 @@
 #include "migration/vmstate.h"
 #include "system/rtc.h"
 #include "system/runstate.h"
+#include "system/system.h"
 #include "trace.h"
 
 /* The vendor's tBUC: how long before a transfer the in-progress bit rises. */
@@ -163,7 +164,7 @@ static bool ds1685_uip(DS1685State *s)
         return false;
     }
 
-    now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    now = qemu_clock_get_ns(rtc_clock);
     return s->next_update_ns > now &&
            s->next_update_ns - now <= DS1685_UIP_HOLD_NS;
 }
@@ -620,6 +621,13 @@ static bool ds1685_wakeup_matches(DS1685State *s)
 static void ds1685_update_cycle(void *opaque)
 {
     DS1685State *s = opaque;
+    int64_t early = s->next_update_ns - qemu_clock_get_ns(rtc_clock);
+
+    /* The two clocks drift; a host clock set back is a new boundary. */
+    if (early > 0 && early <= NANOSECONDS_PER_SECOND) {
+        ds1685_schedule_update(s);
+        return;
+    }
 
     /*
      * SET inhibits the transfer, so no update cycle happens and nothing an
@@ -649,15 +657,21 @@ static void ds1685_update_cycle(void *opaque)
 
 static void ds1685_schedule_update(DS1685State *s)
 {
+    int64_t now;
+
     if (!ds1685_counting(s)) {
         timer_del(s->update_timer);
         s->next_update_ns = 0;
         return;
     }
 
-    s->next_update_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+    /* The reference's offsets are whole seconds, so this is its boundary. */
+    now = qemu_clock_get_ns(rtc_clock);
+    s->next_update_ns = (now / NANOSECONDS_PER_SECOND + 1) *
                         NANOSECONDS_PER_SECOND;
-    timer_mod(s->update_timer, s->next_update_ns);
+    /* On virtual time, so a host clock set back cannot stall it. */
+    timer_mod(s->update_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+              s->next_update_ns - now);
 }
 
 /*
@@ -687,18 +701,23 @@ static void ds1685_schedule_periodic(DS1685State *s)
         return;
     }
 
-    timer_mod(s->periodic_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
-              s->periodic_period_ns);
+    s->next_periodic_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                          s->periodic_period_ns;
+    timer_mod(s->periodic_timer, s->next_periodic_ns);
 }
 
 static void ds1685_periodic_tick(void *opaque)
 {
     DS1685State *s = opaque;
+    int64_t late = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) - s->next_periodic_ns;
 
     /* The flag is set whether or not its enable is, so polling works. */
     s->common[DS1685_REG_C] |= DS1685_C_PF;
     ds1685_update_irq(s);
-    ds1685_schedule_periodic(s);
+    /* Keep the tap's phase; periods missed altogether are not replayed. */
+    s->next_periodic_ns += (late / s->periodic_period_ns + 1) *
+                           s->periodic_period_ns;
+    timer_mod(s->periodic_timer, s->next_periodic_ns);
 }
 
 /* Bank-1 locations the vendor says read zero and cannot be written. */
@@ -817,6 +836,22 @@ static uint8_t ds1685_read_reg(DS1685State *s, uint8_t reg)
     }
 }
 
+/* The bytes a SET edit hands to the counter; the weekday is derived. */
+static bool ds1685_calendar_byte(uint8_t reg, bool bank1)
+{
+    switch (reg) {
+    case DS1685_SECONDS:
+    case DS1685_MINUTES:
+    case DS1685_HOURS:
+    case DS1685_DAY:
+    case DS1685_MONTH:
+    case DS1685_YEAR:
+        return true;
+    default:
+        return bank1 && reg == DS1685_CENTURY;
+    }
+}
+
 static void ds1685_write_reg(DS1685State *s, uint8_t reg, uint8_t val)
 {
     if (reg < DS1685_UPPER_FIRST) {
@@ -856,6 +891,11 @@ static void ds1685_write_reg(DS1685State *s, uint8_t reg, uint8_t val)
                  * declaring the feature unsupported rather than by noticing.
                  */
                 val &= ~DS1685_B_UIE;
+                /* Freeze the current time, in the format still in force. */
+                if (ds1685_counting(s)) {
+                    ds1685_publish_time(s);
+                }
+                s->set_untouched = true;
             }
             if ((val & ~was) & DS1685_B_DSE) {
                 qemu_log_mask(LOG_UNIMP,
@@ -866,7 +906,10 @@ static void ds1685_write_reg(DS1685State *s, uint8_t reg, uint8_t val)
             s->common[reg] = val;
 
             if (!(val & DS1685_B_SET) && (was & DS1685_B_SET)) {
-                ds1685_commit_time(s);
+                /* An untouched copy is stale: the counter ran under it. */
+                if (!s->set_untouched) {
+                    ds1685_commit_time(s);
+                }
                 ds1685_schedule_update(s);
             }
             ds1685_update_irq(s);
@@ -991,6 +1034,15 @@ static void ds1685_index_write(void *opaque, hwaddr addr, uint64_t val,
     trace_ds1685_select(s->index);
 }
 
+/* A late timer must not show the last second after UIP falls, or lose one. */
+static void ds1685_run_due_update(DS1685State *s)
+{
+    if (s->next_update_ns &&
+        s->next_update_ns <= qemu_clock_get_ns(rtc_clock)) {
+        ds1685_update_cycle(s);
+    }
+}
+
 static uint64_t ds1685_data_read(void *opaque, hwaddr addr, unsigned size)
 {
     DS1685State *s = opaque;
@@ -1001,6 +1053,7 @@ static uint64_t ds1685_data_read(void *opaque, hwaddr addr, unsigned size)
     if (s->load_pending) {
         ds1685_save(s);
     }
+    ds1685_run_due_update(s);
     value = ds1685_read_reg(s, s->index);
     trace_ds1685_read(s->index, bank1, value);
     return value;
@@ -1013,6 +1066,7 @@ static void ds1685_data_write(void *opaque, hwaddr addr, uint64_t val,
     uint8_t *stored, was, changed;
     bool bank1 = ds1685_bank1(s);
 
+    ds1685_run_due_update(s);
     if (s->index < DS1685_UPPER_FIRST) {
         stored = &s->common[s->index];
     } else if (!bank1) {
@@ -1026,6 +1080,9 @@ static void ds1685_data_write(void *opaque, hwaddr addr, uint64_t val,
     was = *stored;
     trace_ds1685_write(s->index, bank1, val);
     ds1685_write_reg(s, s->index, val);
+    if (ds1685_calendar_byte(s->index, bank1)) {
+        s->set_untouched = false;
+    }
     changed = was ^ *stored;
     if (s->index == DS1685_REG_A) {
         /* Bank and periodic-rate selection do not change the saved clock. */
@@ -1236,6 +1293,7 @@ static int ds1685_pre_load(void *opaque)
     DS1685State *s = opaque;
 
     s->load_pending = true;
+    s->set_untouched = false;
     return 0;
 }
 
@@ -1248,6 +1306,12 @@ static int ds1685_post_load(void *opaque, int version_id)
         s->time_offset = s->held_seconds - ds1685_reference_seconds();
     }
     /* Derived rather than carried, on both sides of the stream. */
+    ds1685_schedule_update(s);
+    s->periodic_period_ns = ds1685_periodic_period(s);
+    s->next_periodic_ns = timer_expire_time_ns(s->periodic_timer);
+    if (!s->periodic_period_ns) {
+        timer_del(s->periodic_timer);
+    }
     ds1685_update_irq(s);
     s->load_accepted = true;
     if (s->save_bh && !s->incoming) {
@@ -1255,6 +1319,24 @@ static int ds1685_post_load(void *opaque, int version_id)
     }
     return 0;
 }
+
+static bool ds1685_set_untouched_needed(void *opaque)
+{
+    DS1685State *s = opaque;
+
+    return (s->common[DS1685_REG_B] & DS1685_B_SET) && s->set_untouched;
+}
+
+static const VMStateDescription vmstate_ds1685_set_untouched = {
+    .name = "ds1685/set-untouched",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = ds1685_set_untouched_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_BOOL(set_untouched, DS1685State),
+        VMSTATE_END_OF_LIST()
+    }
+};
 
 /*
  * Battery-backed state has to cross a migration for the same reason it has
@@ -1281,6 +1363,10 @@ static const VMStateDescription vmstate_ds1685 = {
         VMSTATE_TIMER_PTR(update_timer, DS1685State),
         VMSTATE_TIMER_PTR(periodic_timer, DS1685State),
         VMSTATE_END_OF_LIST()
+    },
+    .subsections = (const VMStateDescription * const []) {
+        &vmstate_ds1685_set_untouched,
+        NULL
     }
 };
 

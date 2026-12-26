@@ -162,6 +162,8 @@ struct DS1685State {
     int64_t time_offset;
     int64_t held_seconds;
     bool counter_held;
+    /* SET rose and no time, date or century byte was written since. */
+    bool set_untouched;
 
     BlockBackend *blk;
     BlockBackend *clock_blk;
@@ -189,6 +191,7 @@ struct DS1685State {
 
     QEMUTimer *periodic_timer;
     int64_t periodic_period_ns;
+    int64_t next_periodic_ns;
 };
 
 #endif /* HW_RTC_DS1685_H */

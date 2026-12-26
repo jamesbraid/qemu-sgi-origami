@@ -868,6 +868,104 @@ static void test_volatile_counter_hold(const void *data)
 }
 
 
+/*
+ * A SET pulse with nothing written must not move the clock, and raising SET
+ * must show the current time rather than the last transfer.
+ */
+static void test_set_without_a_write_keeps_time(void)
+{
+    QTestState *qts = qtest_init(OCTANE_IOC3(SUBSYS_IP30)
+                                 " -rtc base=2024-01-01T00:00:00,clock=vm");
+
+    octane_attach(qts);
+    reg_write(qts, R_CTRL_B, B_SET | B_DM | B_24_12);
+    qtest_clock_step(qts, 5500000000LL);
+    reg_write(qts, R_CTRL_B, B_DM | B_24_12);
+    reg_write(qts, R_CTRL_B, B_SET | B_DM | B_24_12);
+    g_assert_cmpuint(reg_read(qts, R_SECONDS), ==, 5);
+    qtest_clock_step(qts, 3000000000LL);
+    reg_write(qts, R_CTRL_B, B_DM | B_24_12);
+    qtest_clock_step(qts, 500000000LL);
+    g_assert_cmpuint(reg_read(qts, R_SECONDS), ==, 9);
+    qtest_quit(qts);
+}
+
+/* Nor may one that a migration interrupts. */
+static void test_set_without_a_write_migrates(void)
+{
+    static const char args[] = OCTANE_IOC3(SUBSYS_IP30)
+                               " -rtc base=2024-01-01T00:00:00,clock=vm";
+    g_autofree char *dir = g_dir_make_tmp("sn0-ds1685-XXXXXX", NULL);
+    g_autofree char *socket = g_build_filename(dir, "migrate.sock", NULL);
+    g_autofree char *uri = g_strdup_printf("unix:%s", socket);
+    QTestState *from = qtest_init(args);
+    QTestState *to = qtest_initf("%s -incoming %s", args, uri);
+
+    octane_attach(from);
+    qtest_clock_step(from, 5000000000LL);
+    reg_write(from, R_CTRL_B, B_SET | B_DM | B_24_12);
+    sgi_migrate_stopped(from, uri);
+    sgi_wait_migration(to, "completed");
+    qtest_quit(from);
+    octane_attach(to);
+    qtest_clock_step(to, 3000000000LL);
+    reg_write(to, R_CTRL_B, B_DM | B_24_12);
+    qtest_clock_step(to, 1000000000LL);
+    g_assert_cmpuint(reg_read(to, R_SECONDS), ==, 9);
+    qtest_quit(to);
+    unlink(socket);
+    g_rmdir(dir);
+}
+
+/* Restarting the update cycle mid-second must not move its boundary. */
+static void test_updates_follow_the_rtc_second(void)
+{
+    QTestState *qts = qtest_init(OCTANE_IOC3(SUBSYS_IP30)
+                                 " -rtc base=2024-01-01T00:00:00,clock=vm");
+    uint8_t a;
+
+    octane_attach(qts);
+    qtest_clock_step(qts, 500000000LL);
+    a = reg_read(qts, R_CTRL_A);
+    reg_write(qts, R_CTRL_A, a & ~A_DV1);
+    reg_write(qts, R_CTRL_A, a);
+    qtest_clock_step(qts, 500000000LL);
+    g_assert_cmpuint(reg_read(qts, R_SECONDS), ==, 1);
+    g_assert_cmphex(reg_read(qts, R_CTRL_C) & C_UF, ==, C_UF);
+    qtest_quit(qts);
+}
+
+/* A host that runs the timers late must not cost a second or slow PF. */
+static void test_late_timers(void)
+{
+    /* Rate code 6 is 1024 Hz. */
+    const int64_t period = 976562;
+    QTestState *qts = qtest_init(OCTANE_IOC3(SUBSYS_IP30)
+                                 " -rtc base=2024-01-01T00:00:00,clock=vm");
+
+    octane_attach(qts);
+    qtest_clock_timers(qts, false);
+    qtest_clock_step(qts, 1000000000LL);
+    g_assert_cmpuint(reg_read(qts, R_SECONDS), ==, 1);
+    g_assert_cmphex(reg_read(qts, R_CTRL_C) & C_UF, ==, C_UF);
+    qtest_clock_step(qts, 1000000000LL);
+    reg_write(qts, R_CTRL_B, B_SET | B_DM | B_24_12);
+    g_assert_cmphex(reg_read(qts, R_CTRL_C) & C_UF, ==, C_UF);
+    reg_write(qts, R_CTRL_B, B_DM | B_24_12);
+
+    reg_write(qts, R_CTRL_A, A_DV1 | 6);
+    qtest_clock_step(qts, 2 * period + period / 2);
+    qtest_clock_timers(qts, true);
+    qtest_clock_step(qts, 1);
+    g_assert_cmphex(reg_read(qts, R_CTRL_C) & C_PF, ==, C_PF);
+    qtest_clock_step(qts, period / 4);
+    g_assert_cmphex(reg_read(qts, R_CTRL_C) & C_PF, ==, 0);
+    qtest_clock_step(qts, period / 2);
+    g_assert_cmphex(reg_read(qts, R_CTRL_C) & C_PF, ==, C_PF);
+    qtest_quit(qts);
+}
+
+
 static QTestState *start_with_store(const char *store, const char *clock,
                                    const char *base)
 {
@@ -1813,6 +1911,13 @@ int main(int argc, char **argv)
     g_test_init(&argc, &argv, NULL);
 
     qtest_add_func("/sn0/ds1685/unchanged-a", test_unchanged_a_writes);
+    qtest_add_func("/sn0/ds1685/late-timers", test_late_timers);
+    qtest_add_func("/sn0/ds1685/set-without-a-write",
+                   test_set_without_a_write_keeps_time);
+    qtest_add_func("/sn0/ds1685/set-without-a-write-migrates",
+                   test_set_without_a_write_migrates);
+    qtest_add_func("/sn0/ds1685/updates-follow-the-rtc-second",
+                   test_updates_follow_the_rtc_second);
 
     qtest_add_data_func("/sn0/ds1685/storage-explicit-reference", NULL,
                         test_storage_explicit_reference);
