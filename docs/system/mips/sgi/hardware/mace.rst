@@ -646,9 +646,17 @@ Miscellaneous control
      - 1
      - Green LED: 0 enabled, 1 disabled
      - R/W
-   * - 6-8
+   * - 6
      - 0
-     - DP-RAM write enable, UST test, game-port select
+     - DP-RAM write enable
+     - R/W
+   * - 7
+     - 0
+     - UST test mode
+     - Stored; setting it logs ``LOG_UNIMP`` and the timers do not change
+   * - 8
+     - 0
+     - Game-port select
      - Writing a one logs ``LOG_UNIMP``; reads zero
 
 Linux writes the LED bits as active low: bit 4 and 5 at 0 light the LED
@@ -1239,6 +1247,10 @@ machines the DS2502 holding the Ethernet address is on the PCI riser
 board, *software expectation*. Whether an O2 board
 fits one-wire part on this line is *unknown*.
 
+IRIX writes the register back with bits 1 and 3 as it read them,
+*software expectation*; the model ignores both without a message and logs any
+other bit it does not store (``LOG_UNIMP``).
+
 By default the model has no part on the line: bit 3 reads 0 and the release bit
 is only stored. The O2 machine always fits one (see
 :ref:`sgi-ip32-system-serial` for what it holds); the register test profile
@@ -1252,56 +1264,51 @@ says (:src:`maxim-ds2502-datasheet p. 11`), *established*. The
 hexadecimal digits), ``test-serial`` (12 digits) and ``status`` (14 digits);
 the O2 machine sets them on MACE, and a register test sets them with ``-global
 sgi-mace-id.test-serial=...`` and its siblings. The model decodes the host's
-pulse widths in virtual time: a low of 480 µs up to under 960 µs after a high
+pulse widths: a low of 480 µs up to under 960 µs after a high
 of at least as long resets the part; the model answers with presence from 30 µs
-to 150 µs later. A low of 60 µs to under 120 µs writes a zero; a low of 1 µs to
-under 24 µs writes or reads a one. The datasheet's limit for a one is 15 µs;
-the model widens it. The model holds the line low from release to the end of a
-60 µs slot to read a zero. After a reset of the device, the first high after a
+to 240 µs later. A low of 60 µs to under 480 µs writes a zero; a low of 1 µs to
+under 60 µs writes or reads a one. The datasheet's limits are 120 µs for a zero
+and 15 µs for a one; the model widens both (*approximation*). The model holds
+the line low from release to the end of a 60 µs slot, and for at least 30 µs, to
+read a zero. After a reset of the device, the first high after a
 low of at least 480 µs, of any length, also starts a session. This is a model
-choice. The option makes the machine refuse migration and snapshots.
+choice.
 
 .. _sgi-mace-identity-clock:
 
-With ``x-timer-clock=cpu-time`` (the O2 machine setting ``timer-cpu-time=on``)
-the line is timed in the CPU time of the first vCPU thread, the clock the CRIME
-timer follows. The windows widen: a one is a low of 1 µs to under 60 µs, a
-zero a low of 60 µs to under 480 µs, presence lasts until 240 µs and a read
-zero is held for at least 30 µs after release, each an *approximation*. For
-2 ms of vCPU CPU time after each change of the line (a write that sets or
-clears the release bit; LED and flash-enable writes do not count), a run of
-more than 10 µs between two clock samples counts as 10 µs, an *approximation*.
-The model needs this because the thread's CPU time includes host work that is
-not the guest's, which the stock windows cannot absorb. In the model's run of
-the stock PROM 4.18 (:src:`ip32-prom-4.18 0x81005000`), the code that drives
-the line reads the CRIME timer about 25 times inside a low of about 14 µs and
-reads no CP0 Count between its edges, *software expectation*. It drives a one
-or a read slot as a low of about 10 to 20 µs and a zero as one of about 95 to
-100 µs, *software expectation*. It waits on the same clock, so a pulse reads
-its width plus up to three capped runs (before the first sample, after the
-last, and before the release write): with the cap at 10 µs a one stays under
-the 60 µs window and a zero is at least its width, an *approximation*.
+The line and the CRIME timer share one clock. It is virtual time, but while a
+pulse is under way (up to 960 µs after the guest pulls the line low and 240 µs
+after it lets go) a gap of more than 10 µs between two reads of the timer or the
+line counts as 10 µs, an *approximation*. At most 2 s is left out after one
+edge, so a guest that goes idle after it loses no more. The high before a reset
+is measured with that time put back, because the IRIX 6.5.30 installer's
+kernel waits about 670 ms after the last read of the chip. Without this a host that stalls the
+processor inside a pulse turns a one into a zero or a reset, and the station
+address reads wrong. In the model's run of the stock PROM 4.18
+(:src:`ip32-prom-4.18 0x81005000`), the code that drives the line reads the
+CRIME timer about 25 times inside a low of about 14 µs and reads no CP0 Count
+between its edges, *software expectation*. It drives a one or a read slot as a
+low of about 10 to 20 µs and a zero as one of about 95 to 100 µs, *software
+expectation*. It waits on the same clock, so a pulse reads its width plus up to
+three capped gaps (before the first read, after the last, and before the release
+write): a one stays under the 60 µs window and a zero is at least its width.
 
-The cap holds only for a guest that waits on the clock the model counts. A
-guest that does not gate on that clock but samples the line every 10 to 20 µs
-has at most 10 µs counted per sample. A true 94 µs zero then reads as a one
-once the step is 15.7 µs or more, a reset of 480 to 500 µs falls under the
-480 µs window and draws no presence once the step is over about 10.4 µs, and
-a guest that takes no sample for 60 µs has the whole pulse counted as 10 µs,
-each an *approximation*. Of the guests, only the stock PROM 4.18 is traced;
-the model's run of IRIX 6.5.30 to a shell made no slot on the line, *software
-expectation*, and how Linux, OpenBSD, other PROM versions or the kernel time
-the line is *unknown*.
+A guest that does not read the timer during its pulses gets plain virtual time,
+so a host stall can still break its reads. A guest that polls the timer less
+often than every 10 µs has its pulses counted short: a 94 µs zero reads as a one
+once the step is 15.7 µs or more. Of the guests, only the stock PROM 4.18 is
+traced; the model's run of IRIX 6.5.30 to a shell made no slot on the line,
+*software expectation*, and how Linux, OpenBSD, other PROM versions or the
+kernel time the line is *unknown*.
 A slot-timing capture of the DS2502 line on a real O2, with a guest trace of
-how the kernel times the line, would settle the widths and whether the cap
-holds. The qtests ``cpu-time-ignores-stalls`` (a ROM read with 3 ms stalls in
-every wait, which fails on the virtual clock), ``cpu-time-slow-slot`` (a read
-slot of two 14 µs runs, then 40 and 45 µs runs, which must read as a one and
-fails at a cap of 16 µs or more), ``cpu-time-slot-tolerance``,
-``cpu-time-window-edges`` (59.999 and 60 µs, 479.999 and 480 µs),
-``cpu-time-gap-edges`` (a run of 10 µs counts in full and a longer one counts
-10 µs, to the CRIME tick), ``cpu-time-hold-expires`` and
-``cpu-time-led-write-keeps-hold`` discriminate it.
+how the kernel times the line, would settle the widths. The qtests
+``host-stalls`` (a ROM read with 3 ms stalls in every wait),
+``reset-after-idle-wait``,
+``guest-without-timer``, ``zero-width-edges``, ``long-read-slot-hold``,
+``timer-gap-edges`` (a gap of 10 µs counts in full and a longer one counts
+10 µs, to the CRIME tick), ``timer-hold-expires`` and ``timer-idle-after-edge``
+in ``sgi-mace-id-test``, and ``snapshot-load-after-stall`` in ``sgi-o2-test``,
+cover it.
 
 With ``misc-word-pio=on`` (and the identity diagnostic on) the miscellaneous
 control register also answers 32-bit accesses: the word at ``0x310008`` is

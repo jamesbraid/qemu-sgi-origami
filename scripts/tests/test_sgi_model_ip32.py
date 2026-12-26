@@ -49,11 +49,12 @@ class IP32CatalogueTests(unittest.TestCase):
     def test_each_machine_takes_its_processors(self):
         r12000 = ["r12000-270mhz-1mb", "r12000-300mhz-1mb",
                   "r12000-400mhz-2mb"]
+        small = ["r5000-200mhz-1mb", "rm5271-300mhz-1mb",
+                 "rm7000a-350mhz-1mb"]
         for name, processors in (
-                ("o2", ["r10000-195mhz-1mb", "r5000-200mhz-1mb"] + r12000),
-                ("o2plus", ["r12000-400mhz-2mb", "r10000-195mhz-1mb",
-                            "r5000-200mhz-1mb", "r12000-270mhz-1mb",
-                            "r12000-300mhz-1mb"])):
+                ("o2", ["r10000-195mhz-1mb"] + small + r12000),
+                ("o2plus", ["r12000-400mhz-2mb", "r10000-195mhz-1mb"] +
+                           small + r12000[:2])):
             found = described(name)
             with self.subTest(machine=name):
                 self.assertEqual([o["assembly"]["id"] for o in
@@ -61,7 +62,7 @@ class IP32CatalogueTests(unittest.TestCase):
                                  processors)
                 self.assertEqual([p["id"] for p in found["processors"]], processors)
                 self.assertEqual([p["default"] for p in found["processors"]],
-                                 [True] + [False] * 4)
+                                 [True] + [False] * (len(processors) - 1))
                 for processor in found["processors"]:
                     self.assertEqual(processor["memory"], {
                         "default-mib": 1024, "accepted-mib": ACCEPTED})
@@ -74,6 +75,18 @@ class IP32CatalogueTests(unittest.TestCase):
         # EC and EP are fixed in the module, not properties.
         names = {d["name"] for d in _catalogue()["properties"]}
         self.assertFalse({"ec", "ep"} & names)
+
+    def test_rm_modules(self):
+        fitted = {o["assembly"]["id"]: o["assembly"] for o in
+                  described("o2")["build"]["processor-options"]}
+        for part, mhz, prid, fpu in (("rm5271", 300, 0x28a0, 0x28a0),
+                                     ("rm7000a", 350, 0x2733, 0x2720)):
+            ident = f"{part}-{mhz}mhz-1mb"
+            with self.subTest(part=part):
+                self.assertEqual(fitted[ident], {
+                    "id": ident, "kind": part.upper(),
+                    "clock-hz": mhz * 1000000, "cache-mib": 1, "prid": prid,
+                    "fpu-prid": fpu})
 
     def test_no_property_is_required(self):
         for name in ("o2", "o2plus"):

@@ -145,10 +145,6 @@ lists them for the machine it is asked about.
      - boolean
      - -M ``idle-detect``
      - Not hardware: halt a processor that waits in a loop for memory or an interrupt and wake it when either changes, so an idle guest does not spin a host core per processor. Only the guest's timing changes; refused with -icount.
-   * - ``timer-cpu-time``
-     - boolean
-     - -M ``timer-cpu-time``
-     - Not hardware: count the CRIME timer, the O2 flash windows and the MACE identity line in the vCPU thread's CPU time, so a host stall does not stretch the guest's delay loops, end a flash byte load or corrupt the identity line's pulses. Needs -icount off; refused with -icount.
    * - ``poll-sleep``
      - boolean
      - -M ``poll-sleep``
@@ -217,5 +213,3 @@ Where the defaults come from
      - The shipped Atmel part has protection off (hardware/at29c040a.rst), but the board's own power-up state is unknown, so an approximation. Approximated, approved by the owner 2026-11-29.
    * - ``rom-at29c040a-upper-lock``
      - The state every working O2 boot has used, so an approximation; the board's lock states are unknown (hardware/at29c040a.rst). Approximated, approved by the owner 2026-11-29.
-   * - ``timer-cpu-time``
-     - The machine property's own default, off. An approximation: guest time advances only while the vCPU thread runs (hardware/crime.rst).

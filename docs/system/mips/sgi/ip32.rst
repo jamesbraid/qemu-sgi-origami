@@ -86,6 +86,20 @@ board.
      - a catalogue processor (:ref:`sgi-ip32-r5000`); IRIX 6.5.30 boots on
        the model (:ref:`sgi-ip32-model-boots`), which is not a
        qualification of the module
+   * - ``-M o2,processor=rm5271-300mhz-1mb -cpu RM5271``
+     - one RM5271, 300 MHz, 1 MiB secondary cache
+     - 1 GiB by default (:ref:`sgi-ip32-memory`)
+     - a catalogue offering with approximated straps
+       (:ref:`sgi-ip32-rm-modules`); IRIX 6.5.30 boots on the model
+       (:ref:`sgi-ip32-model-boots`), which is not a qualification of the
+       module
+   * - ``-M o2,processor=rm7000a-350mhz-1mb -cpu RM7000A``
+     - one RM7000A, 350 MHz, 256 KiB secondary and 1 MiB tertiary cache
+     - 1 GiB by default (:ref:`sgi-ip32-memory`)
+     - a catalogue offering with approximated straps
+       (:ref:`sgi-ip32-rm-modules`); IRIX 6.5.30 boots on the model
+       (:ref:`sgi-ip32-model-boots`), which is not a qualification of the
+       module
    * - ``-M o2,processor=r12000-300mhz-1mb -cpu R12000``
      - one R12000, 270 or 300 MHz with 1 MiB, or 400 MHz with 2 MiB,
        secondary cache
@@ -102,10 +116,11 @@ board.
        model (:ref:`sgi-ip32-model-boots`)
 
 ``processor=`` names a catalogue processor module by id
-(``r10000-195mhz-1mb``, ``r5000-200mhz-1mb``, ``r12000-270mhz-1mb``,
-``r12000-300mhz-1mb``, ``r12000-400mhz-2mb``); ``-cpu`` must name that
-module's part. A product with no ``processor=`` fits its first module, and
-either product takes any of the modules (:ref:`sgi-ip32-o2plus` says what
+(``r10000-195mhz-1mb``, ``r5000-200mhz-1mb``, ``rm5271-300mhz-1mb``,
+``rm7000a-350mhz-1mb``, ``r12000-270mhz-1mb``, ``r12000-300mhz-1mb``,
+``r12000-400mhz-2mb``); ``-cpu`` must name that module's part. A product
+with no ``processor=`` fits its first module, and either product takes any
+of the modules (:ref:`sgi-ip32-o2plus` says what
 is known of the O2+ with each).
 
 Every other part is the same in both. The catalogue's configurations
@@ -145,25 +160,35 @@ The O2 sold with other processors. The technical report lists the R5000
 and R10000 (:src:`o2-technical-report Table 2-1`), *established*, and the
 published hardware page lists RM5271, R5000, RM7000, R10000 and R12000
 modules (:src:`bukosek-sgi-o2 Processor options`), *inferred*. The
-``o2`` machine accepts the R10000, the R5000 module below and the three
-R12000 modules, and ``o2plus`` every one of those but the R5000 and the
-R10000. :doc:`ip32-cpu-modules` records what is known of
+``o2`` and ``o2plus`` machines accept the R10000, the R5000, RM5271 and
+RM7000A modules below and the three R12000 modules.
+:doc:`ip32-cpu-modules` records what is known of
 each module, the 66.67 MHz ruling and the open items.
+
+Both machines offer the RM5271 and the RM7000A: SGI's O2+ data sheet 3104a
+also lists the RM5200 at 300 MHz, and upgrade instructions 007-3998-003
+cover fitting an RM7000 to an O2, *established* (:re:`chips
+devices/rm7000a/README.md#modules-options-and-software @22e43524de3e;
+established; spec page`).
 
 .. _sgi-ip32-clock:
 
 Time
 ----
 
-The catalogue's default counts instructions at shift 3 and holds the
-guest's time to the wall clock: a launch that names no counting options
-passes ``-icount shift=3,align=on,sleep=on``. With ``align=off,sleep=off``
-IRIX 6.5.30 ran at 2.1 times the wall clock idle and 4.1 times with a busy
-loop, and with ``sleep=on`` alone 1.6 and 3.3 times, so the idle guest keeps
-executing instructions (measured on the model). With ``align=on`` it ran at
-1.04 and 0.99 times, and the median boot to a serial login over three runs
-took 93 s instead of 88 s (measured on a loaded host). The 8 ns an
-instruction stands for no measured speed of the board (*approximation*).
+By default the machine runs without instruction counting, so the guest's time
+follows the wall clock, as on the Octane. The CRIME timer and the identity
+line leave host stalls out of a pulse
+(:ref:`the line's clock <sgi-mace-identity-clock>`), so a loaded host does
+not break the station address, and the machine turns on the CPU's
+count-sample window (:ref:`sgi-r10000-count-sample-window`), which keeps a
+stall from costing IRIX its scheduler clock.
+
+The catalogue lists no ``-icount`` shift for this machine. With
+``-icount shift=3,align=off,sleep=off`` IRIX 6.5.30 ran at 2.1 times the
+wall clock idle and 4.1 times with a busy loop; ``align=on,sleep=on`` held
+it to 1.04 and 0.99 times (measured on the model). The 8 ns an instruction
+stands for no measured speed of the board (*approximation*).
 
 .. _sgi-ip32-byte-order:
 
@@ -250,8 +275,41 @@ prompt and ``hinv`` reports the R5000. These are runs of the model, not
 measurements of an O2, so they say nothing about the fitted EC and EP. With
 the module's own EC 0 and EP 0, IRIX 6.5.30 also reaches a root shell
 (:ref:`sgi-ip32-model-boots`).
-Only ``o2`` offers the module; ``register-test-profile`` still requires
-the R10000.
+Both ``o2`` and ``o2plus`` offer the module; ``register-test-profile`` still
+requires the R10000.
+
+.. _sgi-ip32-rm-modules:
+
+RM5271 and RM7000A processors
+-----------------------------
+
+``processor=rm5271-300mhz-1mb`` fits an RM5271 at 300 MHz with 1 MiB of
+external secondary cache, and ``processor=rm7000a-350mhz-1mb`` an RM7000A at
+350 MHz with its 256 KiB on-chip secondary and 1 MiB of external tertiary
+cache. Identity words, cache geometry and the straps are on
+:ref:`sgi-ip32-cpu-modules-rm5271` and :ref:`sgi-ip32-cpu-modules-rm7000a`;
+each strap is an *approximation* (:ref:`sgi-ip32-cpu-modules-straps`).
+
+The stock PROM accepts implementation ``0x28`` from 4.11 and ``0x27`` from
+4.14, *software expectation* (:re:`chips
+software/firmware/ip32/prom-r5000.md#which-versions-carry-r5000-support-and-ram
+@2968f71f4f19; software expectation; software`). Both keep the PROM's stack
+in the low page as the R5000 does, *software expectation* (:re:`chips
+software/firmware/ip32/prom-sloader.md#the-stack-in-cache-established
+@22e43524de3e; software expectation; software`), so the private window releases at the
+uncached stack switch for all three (``/o2/rm-private-window-release``).
+
+Count runs at half the module's clock, 150 and 175 MHz. The PROM and Linux
+need half; the RM7000 family manual, as transcribed, says Count runs at the
+pipeline rate, so the RM7000A's hardware rate is *unknown* (:re:`chips
+devices/rm7000a/README.md#family-manual-facts @22e43524de3e; inferred; spec page`).
+150 and 175 MHz are inside the
+rate table of PROM 4.18, which ends at 501.13 MHz. The count-sample window
+is on, as for every O2 processor, and the identity line's clock comes from
+the CRIME timer, not from the processor. ``/o2/rm-composition`` reads the
+identity words, Config0, the Count period and the window setting; no test
+runs the PROM or IRIX on either module. Hand-run boots are in
+:ref:`sgi-ip32-model-boots`.
 
 .. _sgi-ip32-o2plus:
 
@@ -388,7 +446,9 @@ the memory controller. The model's choice in each is an *approximation*:
     leaves bit 0 set counts, so a write from the boot flash after the release
     arms the window again and zeroes the private store.
   - A restart path that does not pulse the ISA reset leaves the window off.
-  - Only the R5000 modules are tested. The R10000 O2+ and Windows NT are not.
+  - Only the R5000 module's restart has a test. IRIX has been rebooted by hand
+    on the RM5271 and RM7000A models; the R10000 O2+ and Windows NT restarts
+    are not tested.
 
 .. _sgi-ip32-test-profile:
 
@@ -785,11 +845,11 @@ reset low-RAM window, the PROM private window's phase and RAM, the identity
 line's wire state and the flash array, besides each device's own state.
 ``savevm`` refuses a writable raw node, so a machine whose RTC and flash
 backing files are raw migrates to a file or socket but takes no internal
-snapshot. Migration is refused while a flash program cycle or command prefix
-is in progress, while a GBE or MACE I2C transfer is in progress, while an
+snapshot. A flash load, command prefix or program cycle in progress migrates
+(:doc:`hardware/at29c040a`). Migration is refused while a GBE or MACE I2C transfer is in progress, while an
 onboard AIC has a command or DMA in flight, with an LSI SCSI card in the
 option slot, and under the test hooks ``aic-pci-diagnostic`` and
-``diagnostic-lower-pci-byte-identity``. The flash, GBE, card and hook
+``diagnostic-lower-pci-byte-identity``. The GBE, card and hook
 refusals name their cause; the AIC and MACE I2C ones do not.
 
 .. _sgi-ip32-system-serial:
@@ -1022,8 +1082,18 @@ with 1 MiB.
 
 What these runs do not show: the fitted R5000 EC and EP and the R12000 DSD
 and SysClkDiv straps stay *unknown*; no hardware measurement is behind any
-of them. No O2 in this tree fits the RM5271 or RM7000A, so no
-guest ran on either.
+of them.
+
+The RM5271 and RM7000A offerings were booted separately, ``o2`` with
+``rm5271-300mhz-1mb`` and ``o2plus`` with ``rm7000a-350mhz-1mb``, each with
+1 GiB, PROM 4.18 and no instruction counting. On each, IRIX 6.5.30 reached
+the desktop, pinged the emulated gateway five times with no loss and
+rebooted. ``hinv -v`` printed an R5000 revision 10.0 at 300 MHz with
+32 KiB primary caches and 1 MiB secondary cache, and an RM7000 revision 3.3
+at 350 MHz with 16 KiB primary caches, 256 KiB secondary and 1 MiB tertiary
+cache. The outputs and screenshots are in the Origami evidence store under
+``evidence/o2-cpu-modules``. These are results of the model, not hardware
+evidence.
 
 .. _sgi-ip32-limits:
 

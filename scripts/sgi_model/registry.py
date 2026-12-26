@@ -230,18 +230,14 @@ def check_clock_record(machine_name: str, record: dict) -> None:
 
 def clock_record(machine_name: str) -> dict:
     """How a launch of @machine_name may choose the guest's time. The O2
-    is accepted only at shift 3 (its identity chip and ec0 fail
-    otherwise), so shift 3 is its default and only shift; counting may be
-    off for the diagnostic that boots an installed disk without it. The
-    Octane keeps the battery clock on the host's time unless asked. Every
-    other machine's counted time runs on the virtual clock. The Altix 350
-    runs without counting only, so it lists no shift, and so do the
-    Altix 330, 3300, 4700 and the Prism. The Magnum and both Indigos list none
-    either but boot on either clock
-    (docs/system/mips/sgi/ip20.rst, sgi-ip20-clock; ip12.rst, sgi-ip12-clock).
-    Both O2s default to real time (ip32.rst, sgi-ip32-clock).
-    The O2 without counting also turns on timer-cpu-time, which its identity
-    chip needs on a loaded host."""
+    runs without counting and lists no shift. The Octane keeps the battery
+    clock on the host's time unless asked. Every other machine's counted
+    time runs on the virtual clock. The Altix 350 runs without counting
+    only, so it lists no shift, and so do the
+    Altix 330, 3300, 4700 and the Prism. The Magnum and both Indigos list
+    none either but boot on either clock
+    (docs/system/mips/sgi/ip20.rst, sgi-ip20-clock; ip12.rst,
+    sgi-ip12-clock)."""
     record = _clock_fields(machine_name)
     check_clock_record(machine_name, record)
     return record
@@ -258,9 +254,7 @@ def _clock_fields(machine_name: str) -> dict:
                 "default-rtc": "host", "rtc": ["host", "vm"],
                 "vm-needs-icount": False}
     if machine_name in ("o2", "o2plus"):
-        return {"default-icount-shift": 3, "default-icount-sleep": True,
-                "icount-shifts": [3],
-                "icount-off": True, "icount-off-setting": "timer-cpu-time",
+        return {"icount-shifts": [], "icount-off": True,
                 "default-rtc": "vm", "rtc": ["host", "vm"],
                 "vm-needs-icount": False}
     return {"icount-shifts": list(_ICOUNT_SHIFTS), "icount-off": True,

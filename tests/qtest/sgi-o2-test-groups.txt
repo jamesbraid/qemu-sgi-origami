@@ -9,9 +9,6 @@
 
 board /mips64/o2/empty-renderer-status
 board /mips64/o2/reset-registers
-board /mips64/o2/timer-cpu-time
-board /mips64/o2/timer-cpu-time-real-clock
-board /mips64/o2/timer-cpu-time-needs-icount-off
 board /mips64/o2/interrupt-chain
 board /mips64/o2/banked-interrupt-chain
 board /mips64/o2/rom-aliases
@@ -33,7 +30,9 @@ board /mips64/o2/r12000-module-selection
 board /mips64/o2/catalogue-default-straps
 board /mips64/o2/register-test-profile-gate
 board /mips64/o2/r5000-selection
+board /mips64/o2/r5000-tlb-shadow
 board /mips64/o2/r5000-composition
+board /mips64/o2/rm-composition
 board /mips64/o2/r12000-module-identity
 board /mips64/o2/cpu-byte-order
 board /mips64/o2/o2plus-little-endian-refused
@@ -83,6 +82,7 @@ memory /mips64/o2/private-window-guest-copy-release
 memory /mips64/o2/private-window-incomplete-copy
 memory /mips64/o2/private-window-high-sp-release
 memory /mips64/o2/r5000-private-window-release
+memory /mips64/o2/rm-private-window-release
 memory /mips64/o2/r5000-private-window-active
 memory /mips64/o2/r5000-private-window-reentry
 memory /mips64/o2/r5000-private-window-reentry-from-ram
@@ -163,6 +163,7 @@ storage /mips64/o2/product-scsi-targets
 storage /mips64/o2/product-scsi-refusals
 storage /mips64/o2/product-scsi-unplug
 board /mips64/o2/product-configuration
+board /mips64/o2/snapshot-load-after-stall
 board /mips64/o2/product-prom-sources
 board /mips64/o2/product-system-serial
 board /mips64/o2/product-serial-no-hostid

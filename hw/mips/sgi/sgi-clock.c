@@ -2,110 +2,72 @@
 /* Copyright (c) 2026 James Braid */
 #include "qemu/osdep.h"
 #include "hw/mips/sgi/sgi-clock.h"
-#include "hw/core/cpu.h"
 #include "qemu/main-loop.h"
 #include "qemu/timer.h"
 
-#if defined(CONFIG_POSIX) && defined(CONFIG_PTHREAD_GETCPUCLOCKID) && \
-    defined(CLOCK_THREAD_CPUTIME_ID)
-#define SGI_CLOCK_HAVE_CPU_TIME 1
-#endif
-
-bool sgi_clock_cpu_time_available(void)
-{
-#ifdef SGI_CLOCK_HAVE_CPU_TIME
-    return true;
-#else
-    return false;
-#endif
-}
-
-bool sgi_clock_parse(const char *name, SGIClockSource *source, Error **errp)
-{
-    if (!name || !strcmp(name, "virtual")) {
-        *source = SGI_CLOCK_VIRTUAL;
-    } else if (!strcmp(name, "cpu-time")) {
-        if (!sgi_clock_cpu_time_available()) {
-            error_setg(errp, "the cpu-time clock needs a host that reads "
-                       "another thread's CPU time");
-            return false;
-        }
-        *source = SGI_CLOCK_CPU_TIME;
-    } else {
-        error_setg(errp, "clock must be virtual or cpu-time, not '%s'", name);
-        return false;
-    }
-    return true;
-}
-
-/* Last raw vCPU CPU time sampled, the compressed count, the hold's end. */
-static int64_t last_raw_ns = -1;
-static int64_t total_ns;
+/* Virtual time at the last sample, and the stall time left out so far. */
+static int64_t last_ns;
+static int64_t stalled_ns;
+/* Until this count, a gap between samples longer than the cap is a stall. */
 static int64_t hold_until_ns;
-static int64_t test_cpu_ns = -1;
+/* Stall time that may still be left out before the next edge. */
+static int64_t stall_budget_ns = SGI_CLOCK_STALL_MAX_NS;
+/* The guest read the timer since the last edge; it times its pulses by it. */
+static bool polled;
+static bool timer_guest;
 
-void sgi_clock_hold_stalls(void)
+static int64_t sgi_clock_sample(bool timer)
 {
-    if (last_raw_ns >= 0) {
-        hold_until_ns = last_raw_ns + SGI_CLOCK_HOLD_NS;
-    }
-}
-
-void sgi_clock_set_test_cpu_ns(int64_t ns)
-{
-    /* Switching between the fixture and the real clock needs a new baseline. */
-    if ((ns < 0) != (test_cpu_ns < 0)) {
-        last_raw_ns = -1;
-    }
-    test_cpu_ns = ns;
-}
-
-/* The first vCPU thread's CPU time, or -1 while it does not exist. */
-static int64_t sgi_clock_vcpu_ns(void)
-{
-#ifdef SGI_CLOCK_HAVE_CPU_TIME
-    CPUState *cpu = first_cpu;
-    struct timespec ts;
-    clockid_t id;
-#endif
-
-    if (test_cpu_ns >= 0) {
-        return test_cpu_ns;
-    }
-#ifdef SGI_CLOCK_HAVE_CPU_TIME
-    if (cpu && cpu->created && cpu->thread &&
-        !pthread_getcpuclockid(cpu->thread->thread, &id) &&
-        !clock_gettime(id, &ts)) {
-        return ts.tv_sec * NANOSECONDS_PER_SECOND + ts.tv_nsec;
-    }
-#endif
-    return -1;
-}
-
-static int64_t sgi_clock_cpu_time_ns(void)
-{
-    int64_t raw_ns = sgi_clock_vcpu_ns();
-    int64_t delta_ns;
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    int64_t gap = now - last_ns;
 
     assert(bql_locked());
-    if (raw_ns < 0) {
-        return total_ns;
+    if (gap < 0) {
+        /* A snapshot load set the clock back: nothing here applies to it. */
+        stalled_ns = 0;
+        hold_until_ns = 0;
+        stall_budget_ns = SGI_CLOCK_STALL_MAX_NS;
+        gap = 0;
+        last_ns = now;
     }
-    delta_ns = last_raw_ns >= 0 ? raw_ns - last_raw_ns : 0;
-    if (delta_ns < 0) {
-        delta_ns = 0;
+    /* A guest that never reads the timer has no samples to tell a stall by. */
+    if (last_ns - stalled_ns < hold_until_ns && gap > SGI_CLOCK_GAP_NS &&
+        (timer || timer_guest)) {
+        int64_t stall = MIN(gap - SGI_CLOCK_GAP_NS, stall_budget_ns);
+
+        stalled_ns += stall;
+        stall_budget_ns -= stall;
     }
-    /* During a pulse a long run between samples is host work. */
-    if (raw_ns < hold_until_ns && delta_ns > SGI_CLOCK_GAP_NS) {
-        delta_ns = SGI_CLOCK_GAP_NS;
+    if (timer) {
+        polled = true;
+        timer_guest = true;
     }
-    total_ns += delta_ns;
-    last_raw_ns = raw_ns;
-    return total_ns;
+    last_ns = now;
+    return now - stalled_ns;
 }
 
-int64_t sgi_clock_get_ns(SGIClockSource source)
+int64_t sgi_clock_read_timer(void)
 {
-    return source == SGI_CLOCK_CPU_TIME ? sgi_clock_cpu_time_ns() :
-           qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    return sgi_clock_sample(true);
+}
+
+int64_t sgi_clock_now(void)
+{
+    return sgi_clock_sample(false);
+}
+
+int64_t sgi_clock_left_out(void)
+{
+    return SGI_CLOCK_STALL_MAX_NS - stall_budget_ns;
+}
+
+void sgi_clock_line_edge(bool released)
+{
+    if (released) {
+        timer_guest = polled;
+    }
+    polled = false;
+    stall_budget_ns = SGI_CLOCK_STALL_MAX_NS;
+    hold_until_ns = last_ns - stalled_ns +
+                    (released ? SGI_CLOCK_HOLD_HIGH_NS : SGI_CLOCK_HOLD_LOW_NS);
 }

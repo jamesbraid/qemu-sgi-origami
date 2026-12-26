@@ -12,21 +12,19 @@ const RELEASE: u64 = 1 << 2;
 const SAMPLE: u64 = 1 << 3;
 const RED_LED: u64 = 1 << 4;
 const GREEN_LED: u64 = 1 << 5;
-const WRITABLE: u64 = FLASH_ENABLE | RELEASE | RED_LED | GREEN_LED;
+const DP_RAM_ENABLE: u64 = 1 << 6;
+const TEST_UST: u64 = 1 << 7;
+/// The stored control bits, `led_control` in the saved state.
+const CONTROL: u64 = RED_LED | GREEN_LED | DP_RAM_ENABLE | TEST_UST;
+const WRITABLE: u64 = FLASH_ENABLE | RELEASE | CONTROL;
 const RESET_MIN_NS: i64 = 480_000;
 const RESET_MAX_NS: i64 = 960_000;
 const PRESENCE_DELAY_NS: i64 = 30_000;
-const PRESENCE_END_NS: i64 = 150_000;
-const DIAG_ONE_MAX_NS: i64 = 24_000;
+// Wider than the part's: a pulse can take in up to three host stalls, each
+// counted as SGI_CLOCK_GAP_NS, and the guest can sample as late.
+const PRESENCE_END_NS: i64 = 240_000;
 const SLOT_NS: i64 = 60_000;
-const WRITE_ZERO_NS: i64 = 60_000;
-const SLOT_MAX_NS: i64 = 120_000;
-// The CPU-time clock counts translating cold code inside a pulse, so the
-// slot windows widen and a read slot's zero is held past the guest's late sample.
-const TOLERANT_PRESENCE_END_NS: i64 = 240_000;
-const TOLERANT_ONE_MAX_NS: i64 = 60_000;
-const TOLERANT_SLOT_MAX_NS: i64 = 480_000;
-const TOLERANT_SAMPLE_NS: i64 = 30_000;
+const SAMPLE_HOLD_NS: i64 = 30_000;
 const MMIO_DECODE_ERROR: i32 = -1;
 const WRITE_NOOP: i32 = -2;
 
@@ -62,7 +60,6 @@ struct Core {
     bus: *mut c_void,
     part: bool,
     misc_word_pio: bool,
-    tolerant: bool,
     password_clear_input: bool,
     flash_write_enabled: bool,
     released: bool,
@@ -83,14 +80,6 @@ struct Core {
 }
 
 impl Core {
-    fn presence_end_ns(&self) -> i64 {
-        if self.tolerant {
-            TOLERANT_PRESENCE_END_NS
-        } else {
-            PRESENCE_END_NS
-        }
-    }
-
     fn clear_windows(&mut self) {
         self.presence_start_ns = 0;
         self.presence_end_ns = 0;
@@ -142,16 +131,20 @@ impl Core {
         }
     }
 
-    fn write(&mut self, now: i64, value: u64, offset: u64, size: u32) {
+    fn write(&mut self, now: i64, left_out: i64, value: u64, offset: u64, size: u32) {
         let release = value & RELEASE != 0;
-        if value & !WRITABLE != 0 {
-            let bits = value & !WRITABLE;
+        // IRIX writes back the two read-only levels it read.
+        let bits = value & !(WRITABLE | PASSWORD_CLEAR | SAMPLE);
+        if bits != 0 {
             log_mask_ln!(
                 Log::Unimp,
                 "sgi-mace-id: unsupported identity control bits 0x{bits:x}"
             );
         }
-        self.led_control = (value & (RED_LED | GREEN_LED)) as u32;
+        if value & TEST_UST != 0 {
+            log_mask_ln!(Log::Unimp, "sgi-mace-id: UST test mode is not modelled");
+        }
+        self.led_control = (value & CONTROL) as u32;
         self.flash_write_enabled = value & FLASH_ENABLE != 0;
         if !release && self.startup_pending && !self.startup_low_valid {
             self.startup_low_valid = true;
@@ -172,7 +165,9 @@ impl Core {
         trace::trace_mace_id_drive(now, offset, size, release, duration);
         self.released = release;
         if !release {
-            self.reset_ready = self.high_seen && now - self.high_start_ns >= RESET_MIN_NS;
+            // A long high may be the guest waiting, not a host stall.
+            let high_ns = now - self.high_start_ns + left_out;
+            self.reset_ready = self.high_seen && high_ns >= RESET_MIN_NS;
             self.low_start_ns = now;
             return;
         }
@@ -197,7 +192,7 @@ impl Core {
                 }
                 self.session = true;
                 self.presence_start_ns = now + PRESENCE_DELAY_NS;
-                self.presence_end_ns = now + self.presence_end_ns();
+                self.presence_end_ns = now + PRESENCE_END_NS;
                 trace::trace_mace_id_presence_schedule(
                     now,
                     self.presence_start_ns,
@@ -226,7 +221,7 @@ impl Core {
             if low_ns < RESET_MAX_NS && self.reset_ready {
                 self.session = true;
                 self.presence_start_ns = now + PRESENCE_DELAY_NS;
-                self.presence_end_ns = now + self.presence_end_ns();
+                self.presence_end_ns = now + PRESENCE_END_NS;
                 trace::trace_mace_id_presence_schedule(
                     now,
                     self.presence_start_ns,
@@ -238,22 +233,14 @@ impl Core {
         if !self.session || now < self.presence_end_ns {
             return;
         }
-        let (one_max, slot_max) = if self.tolerant {
-            (TOLERANT_ONE_MAX_NS, TOLERANT_SLOT_MAX_NS)
-        } else {
-            (DIAG_ONE_MAX_NS, SLOT_MAX_NS)
-        };
-        if (WRITE_ZERO_NS..slot_max).contains(&low_ns) {
+        if low_ns >= SLOT_NS {
             unsafe {
                 onewire_touch_bit(self.bus, false);
             }
-        } else if (1_000..one_max).contains(&low_ns) {
+        } else if low_ns >= 1_000 {
             self.slot_pull = !unsafe { onewire_touch_bit(self.bus, true) };
             self.sample_start_ns = now;
-            self.sample_end_ns = self.low_start_ns + SLOT_NS;
-            if self.tolerant {
-                self.sample_end_ns = self.sample_end_ns.max(now + TOLERANT_SAMPLE_NS);
-            }
+            self.sample_end_ns = (self.low_start_ns + SLOT_NS).max(now + SAMPLE_HOLD_NS);
         } else {
             log_mask_ln!(Log::Unimp, "sgi-mace-id: unsupported low pulse {low_ns} ns");
         }
@@ -267,14 +254,12 @@ pub unsafe extern "C" fn sgi_mace_id_new(
     bus: *mut c_void,
     part: bool,
     misc_word_pio: bool,
-    tolerant: bool,
     password_clear_input: bool,
 ) -> *mut c_void {
     Box::into_raw(Box::new(Core {
         bus,
         part,
         misc_word_pio,
-        tolerant,
         password_clear_input,
         flash_write_enabled: false,
         released: false,
@@ -373,6 +358,7 @@ pub unsafe extern "C" fn sgi_mace_id_read(
 pub unsafe extern "C" fn sgi_mace_id_write(
     core: *mut c_void,
     now: i64,
+    left_out: i64,
     offset: u64,
     size: u32,
     value: u64,
@@ -390,7 +376,7 @@ pub unsafe extern "C" fn sgi_mace_id_write(
     if !((size == 8 && offset == 0) || (state.misc_word_pio && size == 4 && offset == 4)) {
         return MMIO_DECODE_ERROR;
     }
-    state.write(now, value, offset, size);
+    state.write(now, left_out, value, offset, size);
     i32::from(state.flash_write_enabled)
 }
 
@@ -439,7 +425,7 @@ fn rebase(input: &MigrationState, now: i64) -> Option<[i64; 7]> {
         input.sample_end_ns,
     ];
     let mut out = [0; 7];
-    if input.led_control & !(RED_LED | GREEN_LED) as u32 != 0 || !(0..=LIMIT).contains(&now) {
+    if input.led_control & !CONTROL as u32 != 0 || !(0..=LIMIT).contains(&now) {
         return None;
     }
     for (slot, delta) in out.iter_mut().zip(saved) {

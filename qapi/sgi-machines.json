@@ -719,7 +719,8 @@
 # @clock-hz: processor clock in Hz
 #
 # @cache-mib: secondary (on Itanium, tertiary) cache in MiB; 0 for
-#     none
+#     none.  For an RM7000A, whose secondary cache is on the chip,
+#     it is the external tertiary cache
 #
 # @prid: the processor revision register; absent when unknown
 #

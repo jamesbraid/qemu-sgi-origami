@@ -74,7 +74,7 @@ static void test_description(void)
     }
 }
 
-/* The O2's identity chip needs counted time; the Indigos run without it. */
+/* Neither the O2 nor the Indigos count instructions unasked. */
 static void test_default_clocks(void)
 {
     static const struct {
@@ -84,10 +84,9 @@ static void test_default_clocks(void)
         { "indigo", "{'icount-shifts':[], 'icount-off':true,"
           " 'default-rtc':'host', 'rtc':['host', 'vm'],"
           " 'vm-needs-icount':false}" },
-        { "o2", "{'default-icount-shift':3, 'default-icount-sleep':true,"
-          " 'icount-shifts':[3], 'icount-off':true,"
-          " 'icount-off-setting':'timer-cpu-time', 'default-rtc':'vm',"
-          " 'rtc':['host', 'vm'], 'vm-needs-icount':false}" },
+        { "o2", "{'icount-shifts':[], 'icount-off':true,"
+          " 'default-rtc':'vm', 'rtc':['host', 'vm'],"
+          " 'vm-needs-icount':false}" },
     };
     g_autoptr(QDict) description = describe();
     unsigned int checked = 0;

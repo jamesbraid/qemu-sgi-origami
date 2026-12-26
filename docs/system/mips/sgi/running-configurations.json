@@ -993,7 +993,6 @@
      "required": false
     },
     {"name": "identity-eprom-file", "required": false},
-    {"default": "off", "default-provenance": "approximated", "name": "timer-cpu-time", "required": false},
     {"default": "off", "default-provenance": "approximated", "name": "idle-detect", "required": false},
     {"name": "big-endian", "required": false}
    ],
@@ -1068,7 +1067,6 @@
      "required": false
     },
     {"name": "identity-eprom-file", "required": false},
-    {"default": "off", "default-provenance": "approximated", "name": "timer-cpu-time", "required": false},
     {"default": "off", "default-provenance": "approximated", "name": "idle-detect", "required": false}
    ],
    "property-groups": [],

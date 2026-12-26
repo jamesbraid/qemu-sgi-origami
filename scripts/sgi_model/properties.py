@@ -167,14 +167,6 @@ PROPERTY_DEFINITIONS: list[dict] = [
                 "memory or an interrupt and wake it when either changes, so "
                 "an idle guest does not spin a host core per processor. "
                 "Only the guest's timing changes; refused with -icount."),
-    _definition("timer-cpu-time", "boolean", "machine", "timer-cpu-time",
-                "plain",
-                "Not hardware: count the CRIME timer, the O2 flash "
-                "windows and the MACE identity line in the vCPU thread's "
-                "CPU time, so a host stall does not stretch the guest's "
-                "delay loops, end a flash byte load or corrupt the "
-                "identity line's pulses. Needs -icount off; refused "
-                "with -icount."),
     _definition("poll-sleep", "boolean", "machine", "poll-sleep", "plain",
                 "Not hardware: let a processor that keeps reading one "
                 "unchanged register in PROM code sleep its host thread, so "
@@ -269,9 +261,6 @@ DEFAULT_BASIS = {
     "origin300-l1cmd-compat": (
         "The machine property's own default, off; the commands it "
         "enables are an approximation (hardware/l1.rst)."),
-    "timer-cpu-time": (
-        "The machine property's own default, off. An approximation: guest "
-        "time advances only while the vCPU thread runs (hardware/crime.rst)."),
     "poll-sleep": (
         "The machine's own default: on from 128 processors, off below. "
         "An approximation, since a waiting processor sees a "

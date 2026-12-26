@@ -12,7 +12,6 @@
  * Migration refusals are listed in ip32.rst.
  */
 #include "qemu/osdep.h"
-#include "exec/icount.h"
 #include <glib/gstdio.h>
 #include "qemu/cutils.h"
 #include "qemu/bswap.h"
@@ -36,7 +35,6 @@
 #include "hw/mips/sgi/o2-rom.h"
 #include "hw/mips/sgi/sgi-board-cdrom.h"
 #include "hw/mips/sgi/sgi-board-mac.h"
-#include "hw/mips/sgi/sgi-clock.h"
 #include "hw/mips/sgi/sgi-cpu.h"
 #include "hw/mips/sgi/sgi-machines.h"
 #include "hw/mips/sgi/sgi-graphics.h"
@@ -162,7 +160,6 @@ typedef struct O2MachineState {
     bool mace_misc_word_pio;
     bool mace_eth_low_dma_compat;
     bool prom_id_word;
-    bool timer_cpu_time;
     bool phy_ics1890;
     uint8_t phy_address;
     bool private_armed;
@@ -746,23 +743,6 @@ static void o2_set_prom_id_word(Object *obj, bool value, Error **errp)
     s->prom_id_word = value;
 }
 
-static bool o2_get_timer_cpu_time(Object *obj, Error **errp)
-{
-    return ((O2MachineState *)obj)->timer_cpu_time;
-}
-
-static void o2_set_timer_cpu_time(Object *obj, bool value, Error **errp)
-{
-    O2MachineState *s = (O2MachineState *)obj;
-
-    if (phase_check(PHASE_MACHINE_INITIALIZED)) {
-        error_setg(errp, "timer-cpu-time cannot change once the "
-                         "machine is built");
-        return;
-    }
-    s->timer_cpu_time = value;
-}
-
 enum {
     O2_PRIVATE_DECODED,
     O2_PRIVATE_RAM,
@@ -983,7 +963,7 @@ static void o2_private_poll_cpu(CPUState *cs, run_on_cpu_data data)
     if (!o2_private_sp_in_uncached_ram(s)) {
         return;
     }
-    /* The R5000 stack reuses the low page, so the bytes never match again. */
+    /* The R5000-class stack reuses the low page, so the bytes never match. */
     if (!s->private_release_at_stack &&
         (address_space_read(&address_space_memory, 0,
                             MEMTXATTRS_UNSPECIFIED, s->private_backing,
@@ -1765,8 +1745,20 @@ static void o2_apply_processor(O2MachineState *s, DeviceState *cpu_dev,
 {
     const char *product = MACHINE_GET_CLASS(s)->name;
     bool r12000 = object_property_find(OBJECT(cpu_dev), "r12000-prid");
-    static const char *const r5000_straps[] = {
-        "x-r5000-ec", "x-r5000-ep"
+    /* No source gives these modules' straps: see ip32-cpu-modules.rst. */
+    static const struct {
+        const char *kind;
+        const char *property;
+        uint32_t value;
+    } straps[] = {
+        { "R5000", "x-r5000-ec", 0 },
+        { "R5000", "x-r5000-ep", 0 },
+        { "RM5271", "x-r5000-ec", 1 },
+        { "RM5271", "x-r5000-ep", 0 },
+        { "RM7000A", "rm7000a-ep", 0 },
+        { "RM7000A", "rm7000a-se", 0 },
+        { "RM7000A", "rm7000a-te", 0 },
+        { "RM7000A", "rm7000a-si", 1 },
     };
     const struct {
         const char *property;
@@ -1784,13 +1776,12 @@ static void o2_apply_processor(O2MachineState *s, DeviceState *cpu_dev,
     }
     sgi_cpu_apply_processor(cpu_dev, processor, &error_fatal);
     if (!r12000) {
-        /* No source gives the R5000 module's EC and EP: 0 and 0 unless -cpu does. */
-        for (unsigned i = 0; i < ARRAY_SIZE(r5000_straps); i++) {
-            if (object_property_find(OBJECT(cpu_dev), r5000_straps[i]) &&
-                object_property_get_uint(OBJECT(cpu_dev), r5000_straps[i],
+        for (unsigned i = 0; i < ARRAY_SIZE(straps); i++) {
+            if (g_str_equal(straps[i].kind, processor->kind) &&
+                object_property_get_uint(OBJECT(cpu_dev), straps[i].property,
                                          &error_fatal) == UINT32_MAX) {
-                object_property_set_uint(OBJECT(cpu_dev), r5000_straps[i], 0,
-                                         &error_fatal);
+                object_property_set_uint(OBJECT(cpu_dev), straps[i].property,
+                                         straps[i].value, &error_fatal);
             }
         }
         return;
@@ -1883,15 +1874,6 @@ static void o2_init(MachineState *machine)
     bool renderer_status;
     bool cpu_big_endian;
 
-    if (s->timer_cpu_time && icount_enabled()) {
-        error_report("timer-cpu-time needs -icount off");
-        exit(1);
-    }
-    if (s->timer_cpu_time && !sgi_clock_cpu_time_available()) {
-        error_report("timer-cpu-time needs a host that reads another "
-                     "thread's CPU time");
-        exit(1);
-    }
     if (s->product) {
         o2_apply_product_defaults(s);
     }
@@ -2266,6 +2248,9 @@ static void o2_init(MachineState *machine)
     cpu_dev = qdev_new(machine->cpu_type);
     o2_apply_processor(s, cpu_dev, processor);
     qdev_connect_clock_in(cpu_dev, "clk-in", cpuclk);
+    /* A host stall between IRIX's Count read and Compare write (r10000.rst). */
+    object_property_set_bool(OBJECT(cpu_dev), "count-sample-window", true,
+                             &error_fatal);
     cpu_big_endian = object_property_get_bool(OBJECT(cpu_dev), "big-endian",
                                               &error_fatal);
     if (s->prom_sb64_reset && g_str_equal(processor->kind, "R10000")) {
@@ -2276,7 +2261,10 @@ static void o2_init(MachineState *machine)
         object_property_set_uint(OBJECT(cpu_dev), "reset-mode",
                                  processor->mode_bits, &error_fatal);
     }
-    s->private_release_at_stack = g_str_equal(processor->kind, "R5000");
+    /* The PROM's cached stack on these three reuses the low page. */
+    s->private_release_at_stack = g_str_equal(processor->kind, "R5000") ||
+                                  g_str_equal(processor->kind, "RM5271") ||
+                                  g_str_equal(processor->kind, "RM7000A");
     if (s->prom_private_window) {
         memory_region_init(&s->cpu_cached, OBJECT(machine),
                            "o2.cpu-cached", UINT64_MAX);
@@ -2348,9 +2336,6 @@ static void o2_init(MachineState *machine)
                       s->empty_renderer_status);
     qdev_prop_set_bit(crime, "prom-id-word", s->prom_id_word);
     qdev_prop_set_bit(crime, "cpu-big-endian", cpu_big_endian);
-    if (s->timer_cpu_time) {
-        qdev_prop_set_string(crime, "x-timer-clock", "cpu-time");
-    }
     object_property_set_link(OBJECT(crime), "ram", OBJECT(machine->ram),
                              &error_fatal);
     if (!sysbus_realize_and_unref(SYS_BUS_DEVICE(crime), &err)) {
@@ -2441,9 +2426,6 @@ static void o2_init(MachineState *machine)
     }
     object_property_add_child(OBJECT(machine), "mace", OBJECT(mace));
     qdev_prop_set_bit(mace, "aic-pci-diagnostic", s->aic_pci_diagnostic);
-    if (s->timer_cpu_time) {
-        qdev_prop_set_string(mace, "x-timer-clock", "cpu-time");
-    }
     qdev_prop_set_bit(mace, "option-slot", s->product);
     qdev_prop_set_bit(mace, "pci-native-word-swap",
                      !s->aic_pci_diagnostic &&
@@ -2526,9 +2508,6 @@ static void o2_init(MachineState *machine)
         object_property_add_child(OBJECT(machine), "rom", OBJECT(rom));
         qdev_prop_set_bit(rom, "mace-controlled", true);
         qdev_prop_set_bit(rom, "at29c040a-diagnostic", s->rom_at29c040a);
-        if (s->timer_cpu_time) {
-            qdev_prop_set_string(rom, "x-timer-clock", "cpu-time");
-        }
         if (s->rom_at29c040a) {
             qdev_prop_set_string(rom, "at29c040a-protection",
                                  s->rom_at29_protection);
@@ -2757,14 +2736,6 @@ static void o2_class_init(ObjectClass *oc, const void *data)
     object_class_property_add(oc, "rom-pad-byte", "uint16", NULL,
                               o2_get_rom_pad_byte, o2_set_rom_pad_byte,
                               NULL, NULL);
-    object_class_property_add_bool(oc, "timer-cpu-time",
-                                   o2_get_timer_cpu_time,
-                                   o2_set_timer_cpu_time);
-    object_class_property_set_description(oc, "timer-cpu-time",
-        "Not hardware: count the CRIME timer, the flash windows and the "
-        "identity line in the vCPU thread's CPU time, so a host stall does "
-        "not stretch the guest's delay loops or end a flash byte load. "
-        "Needs -icount off.");
     sgi_machine_class_add_idle_detect(oc,
         offsetof(O2MachineState, idle_detect));
     mc->init = o2_init;

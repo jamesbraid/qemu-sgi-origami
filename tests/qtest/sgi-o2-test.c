@@ -2795,85 +2795,6 @@ static void assert_o2_banked_rejected(const char *machine, const char *ram,
     assert_qtest_launch_rejected(args, message);
 }
 
-static char *o2_timer_clock(QTestState *qts, const char *path)
-{
-    QDict *response = qtest_qmp(qts,
-        "{'execute':'qom-get','arguments':{'path':%s,"
-        "'property':'x-timer-clock'}}", path);
-    char *value = g_strdup(qdict_get_try_str(response, "return"));
-
-    qobject_unref(response);
-    return value;
-}
-
-static void test_timer_cpu_time(void)
-{
-    QTestState *qts = qtest_initf(MEMTX_TEST_DEVICE
-        "-M o2,register-test-profile=on,timer-cpu-time=on "
-        "-cpu R10000 -m 64M -nodefaults -accel tcg,thread=single -S");
-    g_autofree char *crime = o2_timer_clock(qts, "/machine/crime");
-    g_autofree char *identity = o2_timer_clock(qts,
-                                                  "/machine/mace/identity");
-
-    g_assert_cmpstr(crime, ==, "cpu-time");
-    g_assert_cmpstr(identity, ==, "cpu-time");
-    qtest_quit(qts);
-
-    qts = o2_start();
-    g_free(crime);
-    g_free(identity);
-    crime = o2_timer_clock(qts, "/machine/crime");
-    identity = o2_timer_clock(qts, "/machine/mace/identity");
-    g_assert_cmpstr(crime, ==, "");
-    g_assert_cmpstr(identity, ==, "");
-    o2_release(qts);
-}
-
-static void test_timer_cpu_time_real_clock(void)
-{
-    QTestState *qts = qtest_initf(MEMTX_TEST_DEVICE
-        "-M o2,register-test-profile=on,timer-cpu-time=on "
-        "-cpu R10000 -m 64M -nodefaults -accel tcg,thread=single -S");
-    uint64_t first = qtest_readq(qts, CRIME + 0x38);
-    int64_t start = g_get_monotonic_time();
-    uint64_t second = first, previous, third;
-    SgiWait wait;
-
-    /*
-     * A paused vCPU adds no CPU time once its thread has started; a running
-     * one at most wall time.
-     */
-    sgi_wait_start(&wait, "O2 paused CPU time");
-    do {
-        previous = second;
-        sgi_wait_pause(&wait, 20000);
-        second = qtest_readq(qts, CRIME + 0x38);
-    } while (second - previous >= 66666);
-    qtest_qmp_assert_success(qts, "{'execute':'cont'}");
-    sgi_wait_start(&wait, "O2 CPU time real clock");
-    while (qtest_readq(qts, CRIME + 0x38) <= second + 66666) {
-        sgi_wait_pause(&wait, 1000);
-    }
-    qtest_qmp_assert_success(qts, "{'execute':'stop'}");
-    third = qtest_readq(qts, CRIME + 0x38);
-    g_assert_cmpuint(third, >, second + 66666);
-    g_assert_cmpuint(third - first, <=,
-                     (g_get_monotonic_time() - start) * 67);
-    qtest_quit(qts);
-}
-
-static void test_timer_cpu_time_needs_icount_off(void)
-{
-    const char *args[] = {
-        qtest_qemu_binary(NULL), "-M", "o2,timer-cpu-time=on", "-m", "64M",
-        "-display", "none", "-nodefaults", "-S", "-qmp", "stdio",
-        "-accel", "tcg,thread=single", "-icount", "shift=3,align=off,sleep=off",
-        NULL
-    };
-
-    assert_qtest_launch_rejected(args, "timer-cpu-time needs -icount off");
-}
-
 static void test_banked_configuration(void)
 {
     const char *banked = "o2,register-test-profile=on,"
@@ -6752,7 +6673,7 @@ static void test_full_identity_ethernet_aic(void)
     qtest_writeq(qts, MACE_PERIPH + 8, 4);
     qtest_clock_step(qts, 30000);
     g_assert_cmphex(qtest_readq(qts, MACE_PERIPH + 8) & 8, ==, 0);
-    qtest_clock_step(qts, 120000);
+    qtest_clock_step(qts, 210000);
     g_assert_cmphex(qtest_readq(qts, MACE_PERIPH + 8) & 8, ==, 8);
 
     g_assert_true(qtest_qom_get_bool(qts, "/machine", "phy-ics1890"));
@@ -8913,7 +8834,9 @@ static void o2plus_cpu_image(O2ProductTest *t, bool performance)
         sn0_emit(p, mips_sw(SN0_R_T0, SN0_R_S0, 0x28));
         sn0_emit_mtc0(p, 0, 25);
     }
-    sn0_emit_mtc0(p, 0, 11);
+    /* The same target again: a new one behind Count would raise IP7. */
+    sn0_emit_li(p, SN0_R_T0, 100000);
+    sn0_emit_mtc0(p, SN0_R_T0, 11);
     sn0_emit_mfc0(p, SN0_R_T0, 13);
     sn0_emit(p, mips_sw(SN0_R_T0, SN0_R_S0, 0x2c));
     sn0_emit_li(p, SN0_R_T0, 1);
@@ -9483,6 +9406,10 @@ static void test_catalogue_default_straps(void)
     } straps[] = {
         /* R5000: EC 0 (divide-by-2) and EP 0. */
         { "r5000-200mhz-1mb", "R5000", 0 },
+        /* RM5271: EC 1 (divide-by-3), EP 0. */
+        { "rm5271-300mhz-1mb", "RM5271", 0x1051e6f2 },
+        /* RM7000A: EP 0, SE 0, TE 0, SI 1. */
+        { "rm7000a-350mhz-1mb", "RM7000A", 0x5051e4b3 },
         /* R12000: DSD set; EC 5 on the 270 and 300 MHz modules, 7 on 400. */
         { "r12000-270mhz-1mb", "R12000", 0x6d118a03 },
         { "r12000-300mhz-1mb", "R12000", 0x6d118a03 },
@@ -9496,8 +9423,8 @@ static void test_catalogue_default_straps(void)
             QTestState *qts;
             uint32_t config0;
 
-            /* The O2+ does not offer the 400 MHz module. */
-            if (plus && i == 3) {
+            /* The O2+'s 400 MHz module is its default. */
+            if (plus && g_str_equal(straps[i].id, "r12000-400mhz-2mb")) {
                 continue;
             }
             o2_product_prepare(&t);
@@ -9576,6 +9503,72 @@ static void test_r5000_selection(void)
     o2_product_cleanup(&t);
 }
 
+/* The R5000 still shadows a randomly replaced entry, and a query lists it. */
+static void test_r5000_tlb_shadow(void)
+{
+    static const uint32_t vpn2[] = { 0x00400000, 0x00600000 };
+    g_autofree SN0Image *p = g_new0(SN0Image, 1);
+    g_autofree uint8_t *rom = g_malloc0(512 * KiB);
+    g_autofree char *named = NULL;
+    O2ProductTest t = { 0 };
+    QTestState *qts;
+    SgiWait wait;
+
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+    sn0_emit_li(p, SN0_R_T0, SN0_STATUS_KERNEL);
+    sn0_emit_mtc0(p, SN0_R_T0, SN0_CP0_STATUS);
+    sn0_emit_li(p, SN0_R_T0, 47); /* random writes all take the last entry */
+    sn0_emit_mtc0(p, SN0_R_T0, SN0_CP0_WIRED);
+    sn0_emit_mtc0(p, SN0_R_ZERO, SN0_CP0_PAGEMASK);
+    sn0_emit_li(p, SN0_R_T0, 0x17);
+    sn0_emit_mtc0(p, SN0_R_T0, SN0_CP0_ENTRYLO0);
+    sn0_emit_mtc0(p, SN0_R_T0, SN0_CP0_ENTRYLO1);
+    for (unsigned i = 0; i < ARRAY_SIZE(vpn2); i++) {
+        sn0_emit_li(p, SN0_R_T0, vpn2[i]);
+        sn0_emit_mtc0(p, SN0_R_T0, SN0_CP0_ENTRYHI);
+        sn0_emit_tlbwr(p);
+    }
+    sn0_emit_li(p, SN0_R_S0, 0xa0003000);
+    sn0_emit_li(p, SN0_R_T0, 1);
+    sn0_emit(p, mips_sw(SN0_R_T0, SN0_R_S0, 0x3c));
+    sn0_emit_park(p);
+    memcpy(rom, p->bytes, p->pos);
+
+    o2_product_prepare(&t);
+    g_assert_true(g_file_set_contents(t.rom, (char *)rom, 512 * KiB, NULL));
+    named = g_strdup_printf("%s,processor=" O2_R5000_ID, t.machine);
+    qts = qtest_initf("-M %s -cpu " O2_R5000_CPU " -nodefaults -S "
+                      "-accel tcg,thread=single", named);
+    qtest_memset(qts, RAM_FULL + 0x3000, 0, 64);
+    qtest_qmp_assert_success(qts, "{'execute':'cont'}");
+    sgi_wait_start(&wait, "O2 R5000 random TLB writes");
+    while (!qtest_readl(qts, RAM_FULL + 0x303c)) {
+        sgi_wait_pause(&wait, 1000);
+    }
+    qtest_qmp_assert_success(qts, "{'execute':'stop'}");
+    for (unsigned shadow = 0; shadow < 2; shadow++) {
+        g_autoptr(QDict) response = NULL;
+        const QListEntry *entry;
+        bool listed = false;
+
+        response = qtest_qmp(qts, "{'execute':'x-query-mips-tlb',"
+                             "'arguments':{'cpu-index':0,'shadow':%i}}",
+                             shadow);
+        QLIST_FOREACH_ENTRY(qdict_get_qlist(qdict_get_qdict(response, "return"),
+                                            "entries"), entry) {
+            QDict *e = qobject_to(QDict, qlist_entry_obj(entry));
+
+            listed |= qdict_get_uint(e, "vpn2") == vpn2[0];
+        }
+        g_assert_cmpint(listed, ==, shadow);
+    }
+    qtest_quit(qts);
+    o2_product_cleanup(&t);
+}
+
 static void o2_r5000_image(O2ProductTest *t, bool little_endian)
 {
     g_autofree SN0Image *p = g_new0(SN0Image, 1);
@@ -9602,8 +9595,27 @@ static void o2_r5000_image(O2ProductTest *t, bool little_endian)
     g_assert_true(g_file_set_contents(t->rom, (char *)rom, 512 * KiB, NULL));
 }
 
+/* Count runs at half the module's clock, with the count-sample window on. */
+static void check_count_clock(QTestState *qts)
+{
+    g_autoptr(QDict) cpus = qtest_qmp(qts, "{'execute':'query-cpus-fast'}");
+    const char *path = qdict_get_str(qobject_to(QDict,
+        qlist_peek(qdict_get_qlist(cpus, "return"))), "qom-path");
+    g_autofree char *input = g_strdup_printf("%s/clk-in", path);
+    g_autofree char *count = g_strdup_printf("%s/clk-count", path);
+    uint64_t hz = o2_clock_property(qts, "/machine", "cpu-clock-hz");
+
+    g_assert_cmpuint(o2_clock_property(qts, input, "qtest-clock-period"), ==,
+                     (UINT64_C(1000000000) << 32) / hz);
+    g_assert_cmpuint(o2_clock_property(qts, count, "qtest-clock-period"), ==,
+                     2 * ((UINT64_C(1000000000) << 32) / hz));
+    g_assert_true(qtest_qom_get_bool(qts, path, "count-sample-window"));
+}
+
 /* The catalogue's module reaches the CPU: its identity, clock and memory. */
-static void test_r5000_composition(void)
+static void check_r5000_class_composition(const char *id, const char *cpu,
+                                          uint32_t prid, uint32_t fcr0,
+                                          uint32_t config0, uint64_t hz)
 {
     O2ProductTest t = { 0 };
     g_autofree char *named = NULL;
@@ -9612,10 +9624,14 @@ static void test_r5000_composition(void)
 
     o2_product_prepare(&t);
     o2_r5000_image(&t, false);
-    named = g_strdup_printf("%s,processor=" O2_R5000_ID, t.machine);
-    qts = qtest_initf("-M %s -cpu " O2_R5000_CPU " -nodefaults -S "
+    named = g_strdup_printf("%s,processor=%s", t.machine, id);
+    /* Clock periods are readable under the qtest accelerator only. */
+    qts = qtest_initf("-M %s -cpu %s -nodefaults -S", named, cpu);
+    check_count_clock(qts);
+    qtest_quit(qts);
+    qts = qtest_initf("-M %s -cpu %s -nodefaults -S "
                       "-accel tcg,thread=single -icount shift=3,align=off,"
-                      "sleep=off -rtc clock=vm", named);
+                      "sleep=off -rtc clock=vm", named, cpu);
     for (unsigned pass = 0; pass < 2; pass++) {
         g_autoptr(QDict) memory = NULL;
 
@@ -9629,18 +9645,35 @@ static void test_r5000_composition(void)
             sgi_wait_pause(&wait, 1000);
         }
         qtest_qmp_assert_success(qts, "{'execute':'stop'}");
-        g_assert_cmphex(qtest_readl(qts, RAM_FULL + 0x3000), ==, 0x2321);
-        g_assert_cmphex(qtest_readl(qts, RAM_FULL + 0x3004), ==, 0x2310);
-        /* EC 3, EP 5, big-endian and the CPU's own reset fields. */
-        g_assert_cmphex(qtest_readl(qts, RAM_FULL + 0x3008) >> 24, ==, 0x35);
+        g_assert_cmphex(qtest_readl(qts, RAM_FULL + 0x3000), ==, prid);
+        g_assert_cmphex(qtest_readl(qts, RAM_FULL + 0x3004), ==, fcr0);
+        g_assert_cmphex(qtest_readl(qts, RAM_FULL + 0x3008), ==, config0);
         g_assert_cmpuint(o2_clock_property(qts, "/machine", "cpu-clock-hz"),
-                         ==, 200000000);
+                         ==, hz);
         memory = qtest_qmp(qts, "{'execute':'query-memory-size-summary'}");
         g_assert_cmpuint(qdict_get_int(qdict_get_qdict(memory, "return"),
                                       "base-memory"), ==, GiB);
     }
     qtest_quit(qts);
     o2_product_cleanup(&t);
+}
+
+static void test_r5000_composition(void)
+{
+    /* EC 3, EP 5, big-endian and the CPU's own reset fields. */
+    check_r5000_class_composition(O2_R5000_ID, O2_R5000_CPU, 0x2321, 0x2310,
+                                  0x3551e6f2, 200000000);
+}
+
+/* The other R5000-class modules, launched with the module's own straps. */
+static void test_rm_composition(void)
+{
+    check_r5000_class_composition("rm5271-300mhz-1mb", "RM5271",
+                                  0x28a0, 0x28a0, 0x1051e6f2,
+                                  300000000);
+    check_r5000_class_composition("rm7000a-350mhz-1mb", "RM7000A",
+                                  0x2733, 0x2720, 0x5051e4b3,
+                                  350000000);
 }
 
 /* The R12000 modules' PRId and FCR0, read by the running CPU. */
@@ -9858,7 +9891,8 @@ static void emit_isa_reset_pulse(SN0Image *code, bool hold)
  * The R5000 stack sits in the private page: release follows the switch.
  * @restart adds an OS re-entering the PROM with no CPU reset, as in ip32.rst.
  */
-static void run_r5000_private_window(bool switch_stack, R5000Restart restart)
+static void run_private_window(const char *id, const char *cpu,
+                               bool switch_stack, R5000Restart restart)
 {
     SN0Image code = { 0 };
     SN0Image stub = { 0 };
@@ -9955,10 +9989,11 @@ static void run_r5000_private_window(bool switch_stack, R5000Restart restart)
         g_assert_true(g_file_set_contents(t.rom, (char *)rom, 512 * KiB,
                                           NULL));
     }
-    machine = g_strdup_printf("%s,processor=" O2_R5000_ID, t.machine);
-    qts = qtest_initf("-M %s -cpu " O2_R5000_CPU " -nodefaults "
+    machine = g_strdup_printf("%s,processor=%s", t.machine, id);
+    qts = qtest_initf("-M %s -cpu %s -nodefaults "
                       "-accel tcg,thread=single -S "
-                      "-d trace:o2_private_phase -D %s", machine, log_path);
+                      "-d trace:o2_private_phase -D %s", machine, cpu,
+                      log_path);
     qtest_memset(qts, RAM_FULL + 0x3000, 0, 64);
     qtest_memwrite(qts, RAM_FULL + 0x3100, stub.bytes, stub.pos);
     qtest_qmp_assert_success(qts, "{'execute':'cont'}");
@@ -9984,8 +10019,8 @@ static void run_r5000_private_window(bool switch_stack, R5000Restart restart)
     if (restart == R5000_ISA_HIGH_MIGRATED) {
         /* Released with ISA reset high: the restored line is no restart. */
         g_autofree char *args = g_strdup_printf(
-            "-M %s -cpu " O2_R5000_CPU " -nodefaults "
-            "-accel tcg,thread=single -S", machine);
+            "-M %s -cpu %s -nodefaults "
+            "-accel tcg,thread=single -S", machine, cpu);
         g_autofree char *flat = NULL;
         QTestState *to;
 
@@ -10022,6 +10057,18 @@ static void run_r5000_private_window(bool switch_stack, R5000Restart restart)
     }
     g_assert_cmpint(unlink(log_path), ==, 0);
     o2_product_cleanup(&t);
+}
+
+static void run_r5000_private_window(bool switch_stack, R5000Restart restart)
+{
+    run_private_window(O2_R5000_ID, O2_R5000_CPU, switch_stack, restart);
+}
+
+static void test_rm_private_window_release(void)
+{
+    run_private_window("rm5271-300mhz-1mb", "RM5271", true, R5000_NO_RESTART);
+    run_private_window("rm7000a-350mhz-1mb", "RM7000A", true,
+                       R5000_NO_RESTART);
 }
 
 static void test_r5000_private_window_release(void)
@@ -10216,6 +10263,13 @@ static void test_product_prom_sources(void)
             g_assert_cmphex(qtest_readb(qts, 0x1fc00000), ==, 0x5a);
             g_assert_cmphex(qtest_readb(qts, 0x1fc00000 + 512 * KiB - 1), ==,
                             0xa5);
+            /* A host stall must not cost IRIX's scheduler clock a wrap. */
+            g_autoptr(QDict) cpus = qtest_qmp(qts,
+                "{'execute':'query-cpus-fast'}");
+            g_assert_true(qtest_qom_get_bool(qts,
+                qdict_get_str(qobject_to(QDict, qlist_peek(
+                    qdict_get_qlist(cpus, "return"))), "qom-path"),
+                "count-sample-window"));
             qtest_quit(qts);
         }
     }
@@ -10223,6 +10277,41 @@ static void test_product_prom_sources(void)
                               "no unbound boot flash to fill");
     g_assert_cmpint(g_unlink(array), ==, 0);
     g_assert_cmpint(g_unlink(state), ==, 0);
+    o2_product_cleanup(&t);
+}
+
+/* A load that sets time back must drop the stalls left out before it. */
+static void test_snapshot_load_after_stall(void)
+{
+    O2ProductTest t = { 0 };
+    g_autofree char *disk = NULL;
+    g_autofree char *saved = NULL;
+    g_autofree char *loaded = NULL;
+    QTestState *qts;
+
+    if (!qtest_has_accel("tcg") || !have_qemu_img()) {
+        g_test_skip("needs TCG and qemu-img");
+        return;
+    }
+    o2_product_prepare(&t);
+    disk = g_build_filename(t.dir, "snapshots", NULL);
+    g_assert_true(mkimg(disk, "qcow2", 1));
+    /* Stopped at start, so the snapshot is of virtual time zero. */
+    qts = qtest_initf("-M %s -accel tcg -S -nodefaults "
+                      "-drive if=none,id=snap,file=%s,format=qcow2",
+                      t.machine, disk);
+    saved = qtest_hmp(qts, "savevm start");
+    g_assert_cmpstr(saved, ==, "");
+    qtest_qmp_assert_success(qts, "{'execute':'cont'}");
+    qtest_readq(qts, CRIME + 0x38);
+    qtest_writeq(qts, MACE_PERIPH + 8, 4);
+    g_usleep(50000);
+    qtest_readq(qts, CRIME + 0x38);
+    qtest_qmp_assert_success(qts, "{'execute':'stop'}");
+    loaded = qtest_hmp(qts, "loadvm start");
+    g_assert_cmpstr(loaded, ==, "");
+    qtest_quit(qts);
+    g_assert_cmpint(g_unlink(disk), ==, 0);
     o2_product_cleanup(&t);
 }
 
@@ -10636,10 +10725,6 @@ int main(int argc, char **argv)
     add_case("o2/mace-ram-link", test_mace_ram_link);
     add_case("o2/ram-128m-aliases", test_ram_128m_aliases);
     add_case("o2/reset-registers", test_reset_registers);
-    add_case("o2/timer-cpu-time", test_timer_cpu_time);
-    add_case("o2/timer-cpu-time-real-clock", test_timer_cpu_time_real_clock);
-    add_case("o2/timer-cpu-time-needs-icount-off",
-             test_timer_cpu_time_needs_icount_off);
     add_case("o2/interrupt-chain", test_interrupt_chain);
     add_case("o2/banked-interrupt-chain",
                    test_banked_interrupt_chain);
@@ -10850,7 +10935,9 @@ int main(int argc, char **argv)
     add_case("o2/catalogue-default-straps", test_catalogue_default_straps);
     add_case("o2/register-test-profile-gate", test_register_test_profile_gate);
     add_case("o2/r5000-selection", test_r5000_selection);
+    add_case("o2/r5000-tlb-shadow", test_r5000_tlb_shadow);
     add_case("o2/r5000-composition", test_r5000_composition);
+    add_case("o2/rm-composition", test_rm_composition);
     add_case("o2/r12000-module-identity", test_r12000_module_identity);
     add_case("o2/cpu-byte-order", test_cpu_byte_order);
     add_case("o2/o2plus-little-endian-refused",
@@ -10860,6 +10947,7 @@ int main(int argc, char **argv)
     add_case("o2/vice-window", test_vice_window);
     add_case("o2/r5000-private-window-release",
              test_r5000_private_window_release);
+    add_case("o2/rm-private-window-release", test_rm_private_window_release);
     add_case("o2/r5000-private-window-active",
              test_r5000_private_window_active);
     add_case("o2/r5000-private-window-reentry",
@@ -10878,6 +10966,7 @@ int main(int argc, char **argv)
     add_case("o2/product-scsi-refusals", test_product_scsi_refusals);
     add_case("o2/product-scsi-unplug", test_product_scsi_unplug);
     add_case("o2/product-configuration", test_product_configuration);
+    add_case("o2/snapshot-load-after-stall", test_snapshot_load_after_stall);
     add_case("o2/product-prom-sources", test_product_prom_sources);
     add_case("o2/product-system-serial", test_product_system_serial);
     add_case("o2/product-serial-no-hostid", test_product_serial_no_hostid);

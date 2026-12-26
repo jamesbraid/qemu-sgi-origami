@@ -3,26 +3,23 @@
 #ifndef HW_MIPS_SGI_SGI_CLOCK_H
 #define HW_MIPS_SGI_SGI_CLOCK_H
 
-#include "qapi/error.h"
-#include "qom/object.h"
-
-typedef enum SGIClockSource {
-    SGI_CLOCK_VIRTUAL,
-    SGI_CLOCK_CPU_TIME,
-} SGIClockSource;
-
-/* Parses "virtual" or "cpu-time"; NULL means virtual. */
-bool sgi_clock_parse(const char *name, SGIClockSource *source, Error **errp);
-/* False on hosts that cannot read another thread's CPU time. */
-bool sgi_clock_cpu_time_available(void);
-/* The first vCPU thread's CPU time, read from any thread with the BQL held. */
-int64_t sgi_clock_get_ns(SGIClockSource source);
-/* For SGI_CLOCK_HOLD_NS of vCPU time, a longer run counts as the gap. */
-void sgi_clock_hold_stalls(void);
-/* Test fixtures only: set the vCPU CPU time, or -1 for the real clock. */
-void sgi_clock_set_test_cpu_ns(int64_t ns);
+/*
+ * Virtual time for the O2's CRIME timer and one-wire identity line, less the
+ * host stalls inside a pulse (mace.rst). Callers hold the BQL.
+ */
+int64_t sgi_clock_now(void);
+/* The same, for a guest's read of the timer: it times its pulses by it. */
+int64_t sgi_clock_read_timer(void);
+/* The guest drove an edge at the last sgi_clock_now(). */
+void sgi_clock_line_edge(bool released);
+/* The time left out since the last edge. */
+int64_t sgi_clock_left_out(void);
 
 #define SGI_CLOCK_GAP_NS 10000
-#define SGI_CLOCK_HOLD_NS 2000000
+/* The longest low, a reset, and the end of the presence pulse after it. */
+#define SGI_CLOCK_HOLD_LOW_NS 960000
+#define SGI_CLOCK_HOLD_HIGH_NS 240000
+/* Left out after one edge at most, so an idle guest loses no more. */
+#define SGI_CLOCK_STALL_MAX_NS (2LL * NANOSECONDS_PER_SECOND)
 
 #endif
