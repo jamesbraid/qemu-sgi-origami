@@ -82,11 +82,16 @@ static GPtrArray *identity_machines(void)
  */
 static bool launch_survives(const char *machine, const char *option)
 {
+    static const char *const large[] = {
+        "origin3400", "origin3800", "onyx3400", NULL
+    };
     g_autofree char *spec = option[0] ?
         g_strdup_printf("%s,%s", machine, option) : g_strdup(machine);
     const char *args[] = {
         qtest_qemu_binary(NULL), "-M", spec, "-display", "none", "-S",
-        "-qtest", "stdio", "-accel", "qtest", NULL,
+        "-qtest", "stdio", "-accel", "qtest",
+        /* A builder cannot reserve the default memory of these. */
+        g_strv_contains(large, machine) ? "-m" : NULL, "4096", NULL,
     };
     GSpawnFlags flags = G_SPAWN_DO_NOT_REAP_CHILD;
     char text[4096] = "";
@@ -163,6 +168,7 @@ static bool launch_survives(const char *machine, const char *option)
     }
     g_assert_false(WIFSIGNALED(status) && !started);
     g_assert_null(strstr(text, "assertion failed"));
+    g_assert_null(strstr(text, "Cannot allocate memory"));
     return started;
 }
 
