@@ -1302,6 +1302,19 @@ static void test_modulo_block_jump(void)
     g_free(f);
 }
 
+static void test_modulo_block_size_jump(void)
+{
+    Fixture *f = fx_new();
+
+    LOAD(f, 0, MOVE_X_R0_POSTN, WAIT);
+    f->d.m[0] = 7;                             /* modulo 8, one block of 8 */
+    f->d.n[0] = 8;                             /* the block size itself */
+    f->d.r[0] = 0x103;
+    go(f);
+    g_assert_cmphex(f->d.r[0], ==, 0x10b);
+    g_free(f);
+}
+
 static void test_linear(void)
 {
     Fixture *f = fx_new();
@@ -2116,6 +2129,8 @@ int main(int argc, char **argv)
     g_test_add_func("/dsp56300/agu/modulo-offset", test_modulo_with_offset);
     g_test_add_func("/dsp56300/agu/modulo-decrement", test_modulo_decrement);
     g_test_add_func("/dsp56300/agu/modulo-block-jump", test_modulo_block_jump);
+    g_test_add_func("/dsp56300/agu/modulo-block-size-jump",
+                    test_modulo_block_size_jump);
     g_test_add_func("/dsp56300/agu/bit-reverse", test_bit_reverse);
     g_test_add_func("/dsp56300/agu/multiple-wrap", test_multiple_wrap);
     g_test_add_func("/dsp56300/agu/linear", test_linear);

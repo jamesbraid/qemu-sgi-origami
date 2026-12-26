@@ -2906,6 +2906,16 @@ not modelled, so the board cannot yet move bulk data to a disk. Every choice the
      - *established* for the chip, *approximation* for the pin's use
      - :src:`motorola-dsp56000-dsp56001-users-manual-1990 printed pp. 10-10 to 10-27`;
        the page above for the pin.
+   * - A modulo modifier register of ``0x1f`` with an offset of ``0x20``
+       steps the pointer on to the same place in the next 32-word block,
+       as the final programs need to move between two tables. The manual
+       takes M as the modulus, calls ``|Nn| <= M`` proper modulo addressing
+       and describes the hop only for larger offsets, so by its text an
+       offset equal to the block size would wrap in place. The model hops
+       there too. The programs' use is the only support.
+     - *inferred*
+     - The programs' use of the pair;
+       :src:`motorola-dsp56000-dsp56001-users-manual-1990 printed p. 5-15`
    * - Port B control bits 1:0 select the host interface for any value but
        0: ``1`` is the host interface and ``2`` is the host interface with
        the host acknowledge pin as a general-purpose pin
