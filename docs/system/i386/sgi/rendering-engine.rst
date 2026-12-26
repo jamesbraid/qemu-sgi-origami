@@ -1447,8 +1447,9 @@ whichever thread made it, and the line the guest sees ends equal to
 ``cause & enable != 0`` (a ``loom`` model in ``rust/sgi-pipeline-loom``, with
 the declined set as its second case and a set that reads before the gate as the
 case that fails). The shell's pump sets the line through the same gate.
-``x-direct-irq=off`` keeps the pump for every set, as TCG always does. What the
-direct set saves has not been measured.
+``x-direct-irq=off``, TCG and the I/O trace deliver every set from the pump's
+bottom half, but through the same lock and gate: only the thread's own send is
+skipped. What the direct set saves has not been measured.
 
 ``x-gpu`` is ``off`` (the default, the CPU rasteriser) or ``gpu``, which adds
 the GPU back end below. There is no inline engine to choose, and no
