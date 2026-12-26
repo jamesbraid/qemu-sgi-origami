@@ -47,6 +47,8 @@ static char *make_prom(const char *name, size_t size, bool ip27_config)
         bytes[i] = 0x5a ^ (i * 13) ^ (i >> 8);
     }
     if (ip27_config) {
+        /* Bit 15 is the byte order: big-endian, as in every stock image. */
+        stl_be_p(bytes + IP27_CONFIG + 0x04, 0x00008000);
         stq_be_p(bytes + IP27_CONFIG + 0x08, IP27_CONFIG_MAGIC);
         stl_be_p(bytes + IP27_CONFIG + 0x2c, 8);
         stl_be_p(bytes + IP27_CONFIG + 0x30, 0);

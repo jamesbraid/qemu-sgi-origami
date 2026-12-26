@@ -96,6 +96,8 @@ static void flash_command(QTestState *qts, uint32_t offset, uint8_t value)
 #define FIELD_CHECKSUM  0x34
 #define FIELD_FPROM_WR  0x3c
 #define CONFIG_SIZE     0x50
+/* Mode word bit 15: the image is built for a big-endian processor. */
+#define MODE_BIG_ENDIAN 0x8000
 
 /*
  * Nothing fills a node's boot flash but -bios or a pflash drive now, so a
@@ -110,6 +112,7 @@ static char *write_config_block_fixture(void)
     char *path = NULL;
     int fd;
 
+    stl_be_p(image + CONFIG_OFFSET + FIELD_MODE, MODE_BIG_ENDIAN);
     stq_be_p(image + CONFIG_OFFSET + FIELD_MAGIC, CONFIG_MAGIC);
     fd = g_file_open_tmp("sn0-address-map-config-XXXXXX.bin", &path, &error);
     g_assert_no_error(error);
@@ -166,8 +169,8 @@ static void test_flash_configure_patches_model_fields(const void *data)
 {
     g_autofree char *path = write_config_block_fixture();
     g_autofree char *args = NULL;
-    /* The fixture is all zero except the eight magic bytes "ip27conf". */
-    uint8_t sum = (uint8_t)(0x69 + 0x70 + 0x32 + 0x37 +
+    /* The fixture is zero but for "ip27conf" and the byte-order bit. */
+    uint8_t sum = (uint8_t)(0x80 + 0x69 + 0x70 + 0x32 + 0x37 +
                             0x63 + 0x6f + 0x6e + 0x66);
     QTestState *qts;
     int i;
@@ -569,6 +572,7 @@ static void test_flash_wide_read_in_command_mode(const void *data)
     flash_cpu_emit(image, &at, mips_branch(MIPS_OPC_BEQ, 0, 0, -1));
     flash_cpu_emit(image, &at, 0);
 
+    stl_be_p(image + CONFIG_OFFSET + FIELD_MODE, MODE_BIG_ENDIAN);
     stq_be_p(image + CONFIG_OFFSET + FIELD_MAGIC, CONFIG_MAGIC);
 
     fd = g_file_open_tmp("sn0-flash-wide-XXXXXX.bin", &path, &error);
@@ -999,6 +1003,7 @@ static void test_2048m_memory_reaches_flash_offset(const void *data)
     flash_cpu_emit(image, &at, mips_branch(MIPS_OPC_BEQ, 0, 0, -1));
     flash_cpu_emit(image, &at, 0);
 
+    stl_be_p(image + CONFIG_OFFSET + FIELD_MODE, MODE_BIG_ENDIAN);
     stq_be_p(image + CONFIG_OFFSET + FIELD_MAGIC, CONFIG_MAGIC);
 
     fd = g_file_open_tmp("sn0-bank0-flash-XXXXXX.bin", &path, &error);

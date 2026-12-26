@@ -7,6 +7,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "qemu/bitops.h"
 #include "qemu/bswap.h"
 #include "qapi/error.h"
 #include "hw/mips/sgi/initial-flash.h"
@@ -82,6 +83,13 @@ static uint8_t sgi_ip27_config_byte_sum(const uint8_t *config)
     return sum;
 }
 
+/* @word with bit 15, the byte order the image's code is built for, kept. */
+static uint32_t sgi_ip27_image_mode_word(const uint8_t *config, uint32_t word)
+{
+    return deposit32(word, 15, 1, extract32(
+        ldl_be_p(config + SGI_IP27_CONFIG_MODE_WORD_OFFSET), 15, 1));
+}
+
 /*
  * The flasher's contract: the three product values and the fitted
  * processor's mode word and clock in, every other field and the old block
@@ -106,7 +114,8 @@ static void sgi_ip27_flash_configure(uint8_t *flash,
 
     old_sum = sgi_ip27_config_byte_sum(config);
     stl_be_p(config + SGI_IP27_CONFIG_CHECKSUM_OFFSET, 0);
-    stl_be_p(config + SGI_IP27_CONFIG_MODE_WORD_OFFSET, values->cpu_mode_bits);
+    stl_be_p(config + SGI_IP27_CONFIG_MODE_WORD_OFFSET,
+             sgi_ip27_image_mode_word(config, values->cpu_mode_bits));
     stq_be_p(config + 0x10, values->cpu_clock_hz);
     stl_be_p(config + SGI_IP27_CONFIG_FPROM_CYC_OFFSET, values->read_cycles);
     stl_be_p(config + SGI_IP27_CONFIG_MACHINE_TYPE_OFFSET,
@@ -137,7 +146,8 @@ void sgi_ip35_flash_configure(uint8_t *flash,
 
     old_sum = sgi_ip27_config_byte_sum(config);
     stl_be_p(config + SGI_IP27_CONFIG_CHECKSUM_OFFSET, 0);
-    stl_be_p(config + SGI_IP27_CONFIG_MODE_WORD_OFFSET, values->cpu_mode_word);
+    stl_be_p(config + SGI_IP27_CONFIG_MODE_WORD_OFFSET,
+             sgi_ip27_image_mode_word(config, values->cpu_mode_word));
     /* The low word of the 64-bit processor frequency. */
     stl_be_p(config + 0x14, values->cpu_clock_hz);
     stl_be_p(config + SGI_IP27_CONFIG_MACHINE_TYPE_OFFSET,

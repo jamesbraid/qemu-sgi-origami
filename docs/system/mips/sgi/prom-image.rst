@@ -557,8 +557,15 @@ module's mode word (``0x04``) and clock (``0x10``), from the processor
 ``processor=`` selects (:ref:`sgi-sn-origin200-processors`), and three
 product values from the topology's ``ip27-firmware`` record in
 ``query-sgi-machines``. Every other field and the block's byte sum are
-kept. A flash without the ``ip27conf`` magic at offset ``0x68`` is left
-alone.
+kept, and so is bit 15 of the image's mode word: it gives the byte order the
+image is built for, which the processor module does not decide. The bit is set
+in the default word and every board-table row of the 6.156 and 6.210 images
+(:re:`chips
+platforms/ip35/reset-mode-bits.md#ip27-origin-2002000-hub
+@84eeaaa2d573; software expectation; software`, :re:`chips
+platforms/ip35/reset-mode-bits.md#ip35-origin-3000300-onyx-300-fuel-tezro-bedrock
+@84eeaaa2d573; software expectation; software`).
+A flash without the ``ip27conf`` magic at offset ``0x68`` is left alone.
 
 .. list-table::
    :header-rows: 1
@@ -609,7 +616,8 @@ recomputes the checksum adjustment:
    * - ``0x04``
      - processor mode word
      - the topology's ``ip35-firmware`` mode word, ``0x549aa985`` for the
-       500 MHz R14000 with 2 MiB of secondary cache on Origin 300 and Fuel
+       500 MHz R14000 with 2 MiB of secondary cache on Origin 300 and Fuel,
+       with the image's bit 15 kept, as on the IP27
    * - ``0x14``
      - low word of the processor clock
      - the fitted processor's clock
