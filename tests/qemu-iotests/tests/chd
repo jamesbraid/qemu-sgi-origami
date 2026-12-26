@@ -14,8 +14,11 @@ import json
 import os
 import random
 import re
+import resource
 import shutil
+import signal
 import subprocess
+import time
 
 import iotests
 from iotests import qemu_img, qemu_io
@@ -422,6 +425,122 @@ class TestFold(ChdTestCase):
 
     def make(self, codecs):
         fixture('create', chd_img, raw_img, codecs)
+
+
+class TestFoldOutOfSpace(ChdTestCase):
+    """A file size limit stands in for a full disk."""
+
+    LIMIT = 16 * 1024
+    FOLD = iotests.qemu_io_args_no_fmt + ['-f', 'chd', '-c', 'length', chd_img]
+
+    def setUp(self):
+        super().setUp()
+        # Keep individual appends smaller than the old stdio buffer.
+        fixture('create', chd_img, raw_img, 'zlib', '512')
+        write_overlay(chd_img, 'write -P 0x5a 1M 64k')
+        self.before = (digest(chd_img), digest(diff_img))
+
+    def wait_for(self, proc, condition, event):
+        deadline = time.monotonic() + 30
+        while not condition():
+            self.assertIsNone(proc.poll(), f'child exited before {event}')
+            self.assertLess(time.monotonic(), deadline, f'timed out: {event}')
+            time.sleep(0.01)
+
+    def check_failure(self, args, *, recover=False, pidfile=None):
+        limits = resource.getrlimit(resource.RLIMIT_FSIZE)
+        limited = (self.LIMIT, limits[1])
+
+        def limit():
+            resource.setrlimit(resource.RLIMIT_FSIZE, limited)
+            if not recover:
+                signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+                return
+            signal.signal(signal.SIGXFSZ, signal.SIG_DFL)
+            signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGXFSZ})
+            # Hold the first progress or error line until the parent drains it.
+            os.set_blocking(2, False)
+            page = bytes(os.sysconf('SC_PAGESIZE'))
+            try:
+                while True:
+                    os.write(2, page)
+            except BlockingIOError:
+                os.set_blocking(2, True)
+
+        with subprocess.Popen(args, stdin=subprocess.PIPE,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                              preexec_fn=limit) as proc:
+            try:
+                if recover:
+                    self.lift_after_failure(proc, limited, limits)
+                commands = None
+                if pidfile:
+                    self.wait_for(proc, lambda: os.path.exists(pidfile),
+                                  'pidfile creation')
+                    commands = (b'{"execute":"qmp_capabilities"}\n'
+                                b'{"execute":"quit"}\n')
+                _, err = proc.communicate(commands, timeout=30)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=30)
+        err = err.lstrip(b'\0')
+        self.assertEqual(proc.returncode, 1, err)
+        self.assertRegex(err, rb'could not fold .*: I/O error')
+        self.assertEqual((digest(chd_img), digest(diff_img)), self.before)
+        self.assertFalse(os.path.exists(chd_img + '.synctmp.chd'))
+        self.assertFalse(os.path.exists(diff_img + '.folding'))
+
+    def lift_after_failure(self, proc, limited, limits):
+        def write_failed():
+            # Linux sends SIGXFSZ to the thread whose write hit EFBIG.
+            with open(f'/proc/{proc.pid}/status', encoding='ascii') as status:
+                pending = next(s for s in status if s.startswith('SigPnd:'))
+            return int(pending.split()[1], 16) & (1 << (signal.SIGXFSZ - 1))
+
+        self.wait_for(proc, write_failed, 'SIGXFSZ')
+        self.assertEqual(os.path.getsize(chd_img + '.synctmp.chd'), self.LIMIT)
+        self.assertTrue(limits[0] == resource.RLIM_INFINITY or
+                        limits[0] > self.LIMIT)
+        previous = resource.prlimit(proc.pid, resource.RLIMIT_FSIZE, limits)
+        self.assertEqual(previous, limited)
+        self.assertIsNone(proc.poll())
+
+    def test_disk_stays_full(self):
+        # Folds run in reverse close order. A later fold must still run.
+        small = chd_img + '.small'
+        self.addCleanup(remove, small, small + '.diff.chd',
+                        small + '.diff.chd.folding', small + '.synctmp.chd')
+        with open(expected_img, 'wb') as f:
+            f.truncate(8 * HUNK)
+        fixture('create', small, expected_img, 'zlib')
+        write_overlay(small, 'write -P 7 0 512')
+        self.check_failure(iotests.qemu_io_args_no_fmt + [
+            '-f', 'chd', '-c', 'close', '-c',
+            f'open -o driver=chd,file.filename={chd_img}', small])
+        self.assertFalse(os.path.exists(small + '.diff.chd'))
+        qemu_io('-r', '-f', 'chd', '-c', 'read -P 7 0 512', small)
+
+    def test_space_returns_during_the_fold(self):
+        if not (hasattr(resource, 'prlimit') and
+                os.path.isfile('/proc/self/status')):
+            self.case_skip('transient full disk needs Linux prlimit and procfs')
+        self.check_failure(self.FOLD, recover=True)
+        subprocess.run(self.FOLD, check=True, timeout=30, capture_output=True)
+        self.assertFalse(os.path.exists(diff_img))
+        shutil.copyfile(raw_img, expected_img)
+        write('raw', expected_img, 'write -P 0x5a 1M 64k')
+        self.assertTrue(compare(expected_img))
+
+    def test_failed_fold_removes_pidfile(self):
+        pidfile = chd_img + '.pid'
+        self.addCleanup(remove, pidfile)
+        self.check_failure([iotests.qemu_prog, '-machine', 'none', '-S',
+                            '-nodefaults', '-display', 'none', '-accel', 'qtest',
+                            '-qmp', 'stdio', '-pidfile', pidfile, '-drive',
+                            f'if=none,format=chd,file={chd_img}'],
+                           pidfile=pidfile)
+        self.assertFalse(os.path.exists(pidfile))
 
 
 class TestBackingParent(ChdTestCase):

@@ -34,6 +34,7 @@
 #include "system/block-backend.h"
 #include "block/block-io.h"
 #include "block/block_int.h"
+#include "block/chd.h"
 #include "qobject/qdict.h"
 #include "qemu-chd-shim.h"
 
@@ -427,7 +428,7 @@ static int chd_create_diff_file(ChdShimFile *base, const char *diff_path,
     return ret;
 }
 
-/* ---- folding a diff back into the image, once QEMU has exited ---- */
+/* ---- folding a diff back into the image at shutdown ---- */
 
 typedef struct ChdPendingFold {
     char *base_path;
@@ -437,7 +438,58 @@ typedef struct ChdPendingFold {
 } ChdPendingFold;
 
 static GSList *chd_pending_folds;
-static bool chd_fold_registered;
+
+/* Unbuffered: keep the original writer for writeback errors at fsync. */
+typedef struct ChdFoldOutput {
+    int fd;
+    uint64_t length;
+    bool failed;
+} ChdFoldOutput;
+
+static int chd_fold_read_at(void *opaque, uint64_t offset, void *buf,
+                            size_t len, size_t *actual)
+{
+    ChdFoldOutput *out = opaque;
+    ssize_t n = -1;
+
+    if (lseek(out->fd, offset, SEEK_SET) >= 0) {
+        n = read(out->fd, buf, len);
+    }
+    if (n < 0) {
+        out->failed = true;
+        return -EIO;
+    }
+    *actual = n;
+    return 0;
+}
+
+static int chd_fold_write_at(void *opaque, uint64_t offset, const void *buf,
+                             size_t len)
+{
+    ChdFoldOutput *out = opaque;
+
+    if (lseek(out->fd, offset, SEEK_SET) < 0 ||
+        qemu_write_full(out->fd, buf, len) != (ssize_t)len) {
+        out->failed = true;
+        return -EIO;
+    }
+    out->length = MAX(out->length, offset + len);
+    return 0;
+}
+
+static int chd_fold_length(void *opaque, uint64_t *len)
+{
+    ChdFoldOutput *out = opaque;
+
+    *len = out->length;
+    return 0;
+}
+
+static const ChdShimIO chd_fold_ops = {
+    .read_at = chd_fold_read_at,
+    .write_at = chd_fold_write_at,
+    .length = chd_fold_length,
+};
 
 typedef struct ChdFoldProgress {
     const char *path;
@@ -466,33 +518,28 @@ static int chd_fold(const char *base_path, const char *diff_path)
     g_autofree char *tmp = g_strconcat(base_path, ".synctmp.chd", NULL);
     g_autofree char *marker = chd_marker_path(diff_path);
     ChdFoldProgress progress = { .path = base_path, .next_pct = 10 };
+    ChdFoldOutput out = { 0 };
     uint8_t sha1[20];
-    int fd, ret;
+    int ret = CHD_SHIM_ERR_IO;
 
-    ret = chd_shim_flatten(base_path, diff_path, tmp, chd_fold_progress,
-                           NULL, &progress);
+    out.fd = qemu_create(tmp, O_RDWR | O_BINARY | O_TRUNC, 0666, NULL);
+    if (out.fd >= 0) {
+        ret = chd_shim_flatten(base_path, diff_path, &chd_fold_ops, &out,
+                               chd_fold_progress, NULL, &progress);
+        if (out.failed || (!ret && fsync(out.fd) < 0)) {
+            ret = CHD_SHIM_ERR_IO;
+        }
+        if (qemu_close(out.fd) < 0) {
+            ret = CHD_SHIM_ERR_IO;
+        }
+    }
     if (ret) {
         error_report("chd: could not fold %s into %s: %s", diff_path,
                      base_path, chd_shim_strerror(ret));
         qemu_unlink(tmp);
         return -EIO;
     }
-    /*
-     * MAME writes the file through stdio and never syncs it. Without this a
-     * power loss after the durable rename and marker could leave an image
-     * whose data never reached the disk, and the diff already deleted.
-     */
-    fd = qemu_open_old(tmp, O_RDWR | O_BINARY);
-    if (fd < 0 || fsync(fd) < 0) {
-        error_report("chd: could not sync %s: %s", tmp, strerror(errno));
-        if (fd >= 0) {
-            qemu_close(fd);
-        }
-        qemu_unlink(tmp);
-        return -EIO;
-    }
-    qemu_close(fd);
-    ret = chd_shim_sha1_of(tmp, sha1);
+    ret = chd_shim_sha1_of(tmp, sha1) ? -EIO : 0;
     if (ret == 0) {
         gchar *contents = (gchar *)sha1;
         ret = g_file_set_contents_full(marker, contents, 20,
@@ -516,7 +563,7 @@ static int chd_fold(const char *base_path, const char *diff_path)
     return 0;
 }
 
-static void chd_fold_at_exit(void)
+int chd_finish_folds(int status)
 {
     for (GSList *l = chd_pending_folds; l; l = l->next) {
         ChdPendingFold *f = l->data;
@@ -524,11 +571,14 @@ static void chd_fold_at_exit(void)
         if (f->keep) {
             continue;
         } else if (f->fold) {
-            chd_fold(f->base_path, f->diff_path);
+            if (chd_fold(f->base_path, f->diff_path) < 0 && !status) {
+                status = EXIT_FAILURE;
+            }
         } else {
             qemu_unlink(f->diff_path);
         }
     }
+    return status;
 }
 
 /*
@@ -574,10 +624,6 @@ static void chd_schedule_fold(BDRVChdState *s, bool fold)
     f->base_path = g_strdup(s->base_path);
     f->diff_path = g_strdup(s->diff_path);
     chd_pending_folds = g_slist_prepend(chd_pending_folds, f);
-    if (!chd_fold_registered) {
-        chd_fold_registered = true;
-        atexit(chd_fold_at_exit);
-    }
 }
 
 /* ------------------------------------------------------------------ */

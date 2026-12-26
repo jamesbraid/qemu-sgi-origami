@@ -24,16 +24,6 @@ namespace {
 /* MAME error value for "a C++ exception escaped"; there is no better one. */
 constexpr int ERR_EXCEPTION = (int)chd_file::error::INVALID_STATE;
 
-template <typename F>
-int guard(const F &fn) noexcept
-{
-    try {
-        return fn();
-    } catch (...) {
-        return ERR_EXCEPTION;
-    }
-}
-
 int to_err(std::error_condition e)
 {
     if (!e) {
@@ -43,6 +33,18 @@ int to_err(std::error_condition e)
         return e.value();
     }
     return CHD_SHIM_ERR_IO;  /* a failed read or write from our callbacks */
+}
+
+template <typename F>
+int guard(const F &fn) noexcept
+{
+    try {
+        return fn();
+    } catch (const std::error_condition &err) {
+        return to_err(err);
+    } catch (...) {
+        return ERR_EXCEPTION;
+    }
 }
 
 /*
@@ -197,6 +199,12 @@ int run_compressor(chd_file_compressor &comp, uint64_t logical,
                    ChdShimProgress progress, int (*cancel)(void *),
                    void *opaque)
 {
+    /* Pending reads still call the derived source, even on a failed append. */
+    struct Drain {
+        chd_file_compressor &comp;
+        ~Drain() { comp.compress_wait(); }
+    } drain{comp};
+
     comp.compress_begin();
     for (;;) {
         if (cancel && cancel(opaque)) {
@@ -418,7 +426,8 @@ int chd_shim_create_from_raw(const char *out, const char *raw,
     });
 }
 
-int chd_shim_flatten(const char *base, const char *diff, const char *out,
+int chd_shim_flatten(const char *base, const char *diff,
+                     const ChdShimIO *out, void *out_opaque,
                      ChdShimProgress progress, int (*cancel)(void *opaque),
                      void *opaque)
 {
@@ -438,7 +447,8 @@ int chd_shim_flatten(const char *base, const char *diff, const char *out,
         for (int i = 0; i < 4; i++) {
             codecs[i] = parent.compression(i);
         }
-        err = to_err(comp.create(out, parent.logical_bytes(),
+        auto file = std::make_unique<CallbackIO>(*out, out_opaque);
+        err = to_err(comp.create(std::move(file), parent.logical_bytes(),
                                  parent.hunk_bytes(), parent.unit_bytes(),
                                  codecs));
         if (!err) {

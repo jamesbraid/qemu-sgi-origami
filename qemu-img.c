@@ -48,6 +48,7 @@
 #include "system/block-backend.h"
 #include "block/block_int.h"
 #include "block/blockjob.h"
+#include "block/chd.h"
 #include "block/dirty-bitmap.h"
 #include "block/qapi.h"
 #include "crypto/init.h"
@@ -6046,7 +6047,7 @@ QEMU_IMG_VERSION
             argc -= optind;
             qemu_reset_optind();
             argv[0] = argv0;
-            return cmd->handler(cmd, argc, argv);
+            return chd_finish_folds(cmd->handler(cmd, argc, argv));
         }
     }
 
