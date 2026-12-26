@@ -60,9 +60,17 @@ modules carry an AD1843 (:src:`bukosek-sgi-o2 Audio/Video I/O options`),
 *inferred*.
 
 The same inventory prints the string "Iris Audio Processor: version A3
-revision 0". What that string names, whether the codec, the MACE audio
-interface or the audio subsystem as a whole, is *unknown*, and no source
-ties the "A3" value to a codec register.
+revision 0". IRIX takes the revision from codec register 0 bits 3:0. It reads
+them 168 µs after releasing a 1 µs codec reset, without polling INIT
+(:re:`chips
+devices/mace_audio/mace-audio.md#the-revision-hinv-prints @2b0f7e204a1d;
+software expectation; software`). A codec still in INIT has sent nothing, so
+the response register holds the last word from before the reset, and the
+number depends on history and timing, *inferred*. The model keeps that
+register across a codec reset and sends nothing during INIT. After the :term:`PROM`
+chime the word is ``0x8800``, so it prints 0. A host stall longer than the
+rest of INIT inside those 168 µs lets the codec answer first and it can
+print 1, *inferred*.
 
 Reaching the codec
 ==================
@@ -75,12 +83,15 @@ last status word the codec returned reads back through a second register
 :src:`sgi-mace-2.0-spec p. 63`, *established*. Linux builds the command word
 the same way (``sgio2audio.c``), *software expectation*.
 
-The MACE field is 7 bits wide and the AD1843 decodes 5. The model latches
-the command once per frame, applies a write near the end of that frame and
-returns a read's value a frame later, an *approximation*: the data sheet
-and the MACE specification give no frame-level timing for register
-access. An address of 32 or more is not passed on: the access logs
-``LOG_UNIMP`` and returns nothing, an *approximation*.
+The MACE field is 7 bits wide and the AD1843 decodes 5. A register's
+contents come back in slot 1 of the following frame, and a write takes
+effect when the six slots in progress end :src:`ad1843-rev0 p. 21-22`,
+*established*. The model latches the command once per group of six slots,
+applies a write at the end of the group and returns a value one group later,
+which in 32-slot mode is 16 slots later, an *approximation*: the data sheet
+does not say what "following frame" means there. An address of 32 or more is
+not passed on: the access logs ``LOG_UNIMP`` and returns nothing, an
+*approximation*.
 
 Codec presence, the bit MACE reports in its control register, is set from
 machine reset (:doc:`mace`, *approximation*). After a reset the guest
@@ -211,6 +222,10 @@ released, the data sheet's lower bound: the :term:`PROM` and IRIX each write reg
 26 about 100 to 170 µs after the release, replace the repeating command with
 register 28 380 to 480 µs after the register 26 write and never rewrite
 register 26, *software expectation*, so the part must accept the first write by then, *inferred*.
+Both poll INIT, but the answer they read can be a stale word, as the response
+register keeps its value until the codec sends another (:re:`chips
+devices/mace_audio/mace-audio.md#prom-start-up-codec-writes @2b0f7e204a1d;
+software expectation; software`).
 A reset pulse shorter than 100 ns is ignored and logs ``LOG_GUEST_ERROR``,
 an *approximation*.
 
@@ -218,9 +233,9 @@ PDNO stays set until register 28 bit 15 (PDNI) is cleared and the part has
 finished powering up. While PDNO is set the registers other than 16-24, 26
 and 28 cannot be written, and the others return to their reset values
 :src:`ad1843-rev0 p. 28`, *established*. The model does the same. It also
-returns the mixer, gain and DAC registers to reset when their section is
-disabled in register 27, a reading of the data sheet's "cleared to default
-when" lines that is *inferred*.
+holds the mixer, gain and DAC registers at reset while their section is
+disabled in register 27, so writes to them have no effect, a reading of the
+data sheet's "cleared to default when" lines that is *inferred*.
 
 The data sheet gives power-up as 470 ms and autocalibration as 4 ms, and
 power-down as 5 ms :src:`ad1843-rev0 p. 10, 15, 49`, *established*.
@@ -266,16 +281,41 @@ Audio paths
 ===========
 
 The model reproduces the digital and analog routing described in the data
-sheet's block diagram: ADC sources, the DAC mixers, gains, attenuation and
-the digital ADC-to-DAC mix. Only one output reaches the host. The DAC1 line
-output plays as 48 kHz signed 16-bit stereo. DAC2, the headphone and mono
-outputs are modelled internally and are silent, *approximation*. See
-:doc:`mace` for the ``audiodev`` property.
+sheet's block diagram: ADC sources, the DAC mixers, gains, attenuation, the
+digital ADC-to-DAC mix and the analog pass-through from the inputs to DAC1.
+
+.. _sgi-ad1843-outputs:
+
+Outputs
+-------
+
+The O2's audio module names a headphone jack, a speaker, and two line
+outputs. No source gives the pin behind each connector. The reading used
+here is the headphone jack on HPOUT, the speaker on MOUT, the side line out
+on LOUT1 and the rear line out on LOUT2, so DAC1 feeds the first three and
+DAC2 the rear jack (:re:`chips
+devices/mace_audio/mace-audio.md#analog-routing-and-levels @2968f71f4f19;
+inferred; spec page`). IRIX's speaker port mutes the speaker and headphone
+outputs together through register 8 bits 6 and 5 (:re:`chips
+devices/mace_audio/mace-audio.md#analog-routing-and-levels @2968f71f4f19;
+software expectation; software`).
+
+One host stream plays what a listener at the machine would hear, an
+*approximation*: DAC1's line pair in stereo, left out while both MNOM and
+HPOM are set, plus DAC2's line pair, clipped to 16 bits. In DAC mix mode
+(register 25 bit 14), which the PROM sets for its chime, both pairs carry
+DAC1 plus DAC2, so the host takes the sum once: from LOUT1, or from LOUT2
+when the speaker and headphones or DAC1's output gain are muted. A DAC
+channel with no frame to supply plays silence whatever its sample format,
+also an *approximation*. The headphone swing
+select and the mono downmix of the speaker do not change the host level or
+image. A guest that mutes the speaker port also silences the host's DAC1,
+although a real side line out would still play.
 
 .. _sgi-ad1843-input-select:
 
-Input select
-------------
+Inputs
+------
 
 Register 2 holds a 3-bit source select for each ADC side: 0 line, 1
 microphone, 2 auxiliary 1, 3 auxiliary 2, 4 auxiliary 3, 5 mono input, 6
@@ -283,23 +323,18 @@ DAC1 output and 7 DAC2 output :src:`ad1843-rev0 p. 29`, *established*. The
 model converts the node that code names, and codes 6 and 7 take the
 modelled DAC outputs.
 
-One host input voice feeds the codec. The model puts it on the analog node
-that each side's select currently names, so a guest's write to register 2
-moves the host signal with it. Left and right follow their own selects. A
-select of 6 or 7 takes the DAC output, so the host signal is not heard.
-Before the guest has written register 2 the reset value 0 selects line.
-The model does not choose a default jack: this is *approximation*, because
-which physical jack the board wires to each codec input is *unknown*
-(:doc:`../ip32`). Linux's record-source values 0 to 2 (``ad1843.c``,
-``ad1843_set_recsrc``, *software expectation*) ride on the select field, so
-the host input follows whichever the guest picks.
-
-The host signal also reaches the mixer tap of the node it is on, as a
-signal on that input would. Host input that arrives while the select
-names another node is not heard on any node. The part has a single mono
-pin, but the model keeps separate left and right host frames on the mono
-node, so a guest that selects 5 on both sides records two different
-signals, an *approximation*.
+IRIX takes its line-in jack from auxiliary 1, its microphone from the
+microphone pins, and, on a machine with the video board, the camera
+microphone from the line pins (:re:`chips
+devices/mace_audio/mace-audio.md#analog-routing-and-levels @2968f71f4f19;
+software expectation; software`). The one host input voice is plugged into
+all three, per side, an *approximation*: the model does not ask whether a
+video board or camera is fitted, and the microphone jack is mono while the
+host signal stays stereo. Auxiliary 2, auxiliary 3 and the mono input have
+no documented connector and read silence, *approximation*. The host signal
+also reaches each jack's analog mixer input, so a guest can pass it through
+to DAC1. The part has one mono pin, but the model keeps separate left and
+right values on that node.
 
 The host voice is 48 kHz stereo. The model queues the frames the backend
 delivers (2048 at most; when the queue is full they wait in the backend)
@@ -330,7 +365,14 @@ and the input reads as zero until 1024 frames are queued again, an
 *approximation* of a silent source. A file shorter than 1024 frames is
 never played.
 
-The two external control pins follow register 28 bits 9:8. The pins and
+MACE drives its Sync[1] line from the video output's horizontal sync and
+Sync[2] from the video input's (:re:`chips
+devices/mace_audio/mace-audio.md#codec-topology @2b0f7e204a1d; established;
+spec page`). That these reach the codec's SYNC1 and SYNC2 pins, which clock
+generators 1 and 2 can lock to, is *inferred*. The model connects neither.
+
+The two external control pins follow register 28 bits 9:8. No source says
+what the O2 wires them to. The pins and
 the power-down and mono-feedthrough inputs are exposed as GPIOs on
 ``sgi-mace`` for fixtures and the machine.
 
@@ -347,17 +389,16 @@ project. Published captures are listed under Identity.
 Model limits
 ============
 
-- Only DAC1 line output and one input voice connect to the host. The input
-  voice sits on the node the guest's ADC source select names. Everything
-  else is silent, as above.
+- The host has one output stream and one input voice, joined to the codec
+  pins as :ref:`sgi-ad1843-outputs` and :ref:`sgi-ad1843-input-select` say.
+  Which output pin reaches which connector is *unknown*.
+- The external SUM inputs and the SYNC pins have nothing on them. Setting a
+  clock generator to follow SYNC logs ``LOG_UNIMP``, and a converter cannot
+  be enabled on it.
 - The reset delay, power-up and power-down times and the 3.072 MHz phase
   grid are model choices.
 - Which reserved bits are writable follows the model's reading of the field
   tables, not a measurement.
-- The data sheet's rule that the mixer and gain registers cannot be
-  written while their section is disabled is applied as a reset to default,
-  not as a write block, *inferred*.
-- Registers 29-31 read zero.
 - Migration works only between identical builds.
 
 Tests
@@ -369,6 +410,11 @@ interface and its codec. Those that pin the codec are ``codec-registers``
 and power-down), ``response-pipeline`` and ``serial-start-status`` (the
 slot timing), ``rates-and-domains``, ``dma-formats`` and ``g711-encoding``
 (sample formats), ``capture-nodes``, ``analog-routing``,
+``host-input-on-jacks``, ``irix-line-in-record``, ``o2-host-record``,
+``host-output-both-dacs``, ``host-output-speaker-mutes``,
+``host-output-dac2-idle``, ``host-output-dac2-muted``,
+``host-output-dac-rates``, ``host-output-dac-mix``, ``sync-clock-logs``,
+``migration-capture-due``,
 ``dac-graph-gains``, ``digital-mix-constraints``, ``digital-attenuation``,
 ``dac-mix-branches``, ``phase-latches``, ``actual-phase`` and
 ``phase-crossings`` (clock generators), ``bit-conv-frequencies``,

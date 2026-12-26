@@ -168,6 +168,7 @@ storage /mips64/o2/product-scsi-refusals
 storage /mips64/o2/product-scsi-unplug
 board /mips64/o2/product-configuration
 board /mips64/o2/snapshot-load-after-stall
+board /mips64/o2/product-default-audio
 board /mips64/o2/product-prom-sources
 board /mips64/o2/product-system-serial
 board /mips64/o2/product-serial-no-hostid

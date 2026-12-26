@@ -946,12 +946,12 @@ qtests_mips64 = qtests_mips + qtests_jazz + sgi_qtests + ['qtest-debug-test',
     ['sgi-crime-error-test'] : []) + \
   (config_all_devices.has_key('CONFIG_SGI_MACE') and
    config_all_devices.has_key('CONFIG_MEMORY_TRANSACTION_TEST') ?
-    ['sgi-mace-test', 'sgi-mace-ps2-test'] : []) + \
+    ['sgi-mace-test', 'sgi-mace-ps2-test', 'sgi-mace-video-test'] : []) + \
   (config_all_devices.has_key('CONFIG_SGI_MACE') and
    config_all_devices.has_key('CONFIG_SGI_TEST_FIXTURES') and
    config_all_devices.has_key('CONFIG_MEMORY_TRANSACTION_TEST') ?
     ['sgi-mace-serial-dma-test', 'sgi-mace-audio-test',
-     'sgi-mace-video-test', 'sgi-mace-i2c-test'] : []) + \
+     'sgi-mace-i2c-test'] : []) + \
   (config_all_devices.has_key('CONFIG_SGI_MACE') and
    config_all_devices.has_key('CONFIG_ONEWIRE') ?
     ['sgi-mace-id-test'] : []) + \

@@ -58,8 +58,11 @@ static uint64_t fixture_read(void *opaque, hwaddr offset, unsigned size)
     MACEAudioTest *s = opaque;
     MACEAudio *a = &s->audio;
 
-    /* The timestamp read catches up by itself. */
-    if (offset < 0x400 || offset >= 0x418) {
+    /*
+     * The timestamp read catches up by itself. 0x3e0 does not catch up at
+     * all, to show what advanced without an access.
+     */
+    if (offset != 0x3e0 && (offset < 0x400 || offset >= 0x418)) {
         mace_audio_sync(a);
     }
     if (offset >= 0x500 && offset < 0x600) {
@@ -175,6 +178,8 @@ static uint64_t fixture_read(void *opaque, hwaddr offset, unsigned size)
         return a->power_deadline;
     case 0x3c0:
         return a->wakes;
+    case 0x3e0:
+        return a->frames;
     case 0x390:
         return timer_expire_time_ns(a->timer) -
                qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
@@ -225,6 +230,10 @@ static void fixture_write(void *opaque, hwaddr offset, uint64_t value,
     case 0x388:
         s->ttl_wired = value & 1;
         break;
+    case 0x3d0:
+        /* A late timer: events fall due with nothing to run them. */
+        timer_del(a->timer);
+        break;
     case 0x198:
         s->mask = value & 255;
         fixture_irq(s, s->status);
@@ -253,7 +262,7 @@ static void fixture_reset(Object *obj, ResetType type)
 
 static int fixture_pre_save(void *opaque)
 {
-    mace_audio_sync(&MACE_AUDIO_TEST(opaque)->audio);
+    mace_audio_pre_save(&MACE_AUDIO_TEST(opaque)->audio);
     return 0;
 }
 

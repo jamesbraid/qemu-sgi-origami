@@ -2275,7 +2275,7 @@ static void test_uncached_mmio(void)
                 qtest_memset(qts, RAM_FULL + 0x3000, 0, 0x20);
             }
             g_assert_cmphex(qtest_readl(qts, GBE + 0x58000), ==, 0);
-            g_assert_cmphex(qtest_readq(qts, MACE_PERIPH), ==, 1);
+            g_assert_cmphex(qtest_readq(qts, MACE_PERIPH), ==, 0x11);
             sn0_emit_mtc0(&code, 0, SN0_CP0_INDEX);
             sn0_emit_mtc0(&code, 0, SN0_CP0_PAGEMASK);
             sn0_emit_li(&code, 8, 0x00400000);
@@ -2317,7 +2317,7 @@ static void test_uncached_mmio(void)
                             qtest_readl(qts, RAM_FULL + 0x3008));
                 }
                 g_assert_cmphex(qtest_readl(qts, RAM_FULL + 0x300c), ==, 0);
-                g_assert_cmphex(qtest_readq(qts, RAM_FULL + 0x3010), ==, 1);
+                g_assert_cmphex(qtest_readq(qts, RAM_FULL + 0x3010), ==, 0x11);
             }
             g_assert_cmphex(qtest_readq(qts, 0x1000), ==,
                             UINT64_C(0x91e2d3c456789abc));
@@ -3892,6 +3892,18 @@ static uint16_t o2_aic_config_readw(QTestState *qts, unsigned slot,
     return qtest_readw(qts, MACE_CFGDATA + 2 - (offset & 2));
 }
 
+/* A cycle no BAR claims faults and is flagged; clear it for what follows. */
+static void o2_unmapped_abort(QTestState *qts)
+{
+    uint32_t value;
+
+    g_assert_cmpint(memtx_readl(qts, O2_PCI_HIGH_VIEW + 0x1000000, &value),
+                    !=, MEMTX_OK);
+    g_assert_true(qtest_get_irq(qts, 7));
+    qtest_writel(qts, MACE_PCI + 4, 0);
+    g_assert_false(qtest_get_irq(qts, 7));
+}
+
 static void test_mace_pci_unused_aic_config(void)
 {
     static const unsigned fields[] = { 0x18, 0x1c, 0x20, 0x24, 0x30 };
@@ -3899,15 +3911,14 @@ static void test_mace_pci_unused_aic_config(void)
         UINT32_MAX, 0, 0x81000001, 0x52a739c6,
     };
     QTestState *qts = o2_start_unpooled();
-    uint32_t unmapped, error_address;
+    uint32_t error_address;
 
     qtest_irq_intercept_out_named(qts, "/machine/mace", "crime");
     qtest_writel(qts, MACE_PCI + 8, 0x80000003);
     qtest_set_irq_in(qts, "/machine/mace", "pci", 0, 1);
     g_assert_true(qtest_get_irq(qts, 8));
     g_assert_false(qtest_get_irq(qts, 7));
-    g_assert_cmpint(memtx_readl(qts, O2_PCI_HIGH_VIEW + 0x1000000, &unmapped),
-                    !=, MEMTX_OK);
+    o2_unmapped_abort(qts);
     for (unsigned slot = 1; slot <= 2; slot++) {
         uint32_t bar0 = 0x2001 + (slot - 1) * 0x100;
         uint32_t bar1 = 0x80010000 + (slot - 1) * 0x1000;
@@ -3942,8 +3953,7 @@ static void test_mace_pci_unused_aic_config(void)
                                 ((1u << 31) | (1u << 19)), ==, 0);
                 g_assert_false(qtest_get_irq(qts, 7));
                 g_assert_true(qtest_get_irq(qts, 8));
-                g_assert_cmpint(memtx_readl(qts, O2_PCI_HIGH_VIEW + 0x1000000,
-                                             &unmapped), !=, MEMTX_OK);
+                o2_unmapped_abort(qts);
             }
         }
         qtest_writel(qts, MACE_CFGADDR, slot << 11 | 4);
@@ -4552,6 +4562,16 @@ static void test_mace_native_failure_prefix(void)
     o2_release(qts);
 }
 
+/* CRIME names MACE and its first PCI buffer, and raises the error input. */
+static void o2_assert_pci_miss(QTestState *qts, bool write, uint64_t address)
+{
+    g_assert_cmphex(qtest_readq(qts, CRIME + 0x250), ==,
+                    (write ? 0x04000000 : 0x02000000) | 0xa0);
+    g_assert_cmphex(qtest_readq(qts, CRIME + 0x258), ==, address);
+    g_assert_true(qtest_readq(qts, CRIME + 0x10) & (1ULL << 21));
+    qtest_writeq(qts, CRIME + 0x250, 0);
+}
+
 static void test_mace_banked_dma_fixture(void)
 {
     QTestState *qts = o2_mace_banked_dma_start();
@@ -4675,6 +4695,17 @@ static void test_mace_banked_dma_fixture(void)
         g_assert_cmpuint(o2_mace_card_copy(qts, lower[i]), ==, result);
         g_assert_cmpuint(o2_mace_card_fill(qts, lower[i], 0x99), ==, result);
     }
+    /* The swapping window turns byte 3 of a word into byte 0. */
+    g_assert_cmpuint(o2_mace_card_copy(qts, 0x7a000123), ==, MEMTX_ERROR);
+    o2_assert_pci_miss(qts, false, 0x3a000120);
+    g_assert_cmpuint(o2_mace_card_fill(qts, 0x7a000123, 0x99), ==,
+                     MEMTX_ERROR);
+    o2_assert_pci_miss(qts, true, 0x3a000120);
+    g_assert_cmpuint(o2_mace_card_copy(qts, 0x3a000123), ==, MEMTX_ERROR);
+    o2_assert_pci_miss(qts, false, 0x3a000123);
+    g_assert_cmpuint(o2_mace_card_fill(qts, 0x3a000123, 0x99), ==,
+                     MEMTX_ERROR);
+    o2_assert_pci_miss(qts, true, 0x3a000123);
     g_assert_cmphex(qtest_readb(qts, RAM_FULL + 0x123), ==, 0x5a);
     g_assert_cmphex(qtest_readb(qts, RAM_FULL + 0x10000123), ==, 0xc2);
     g_assert_cmphex(qtest_readb(qts, RAM_FULL + 0x20000123), ==, 0xe4);
@@ -7940,6 +7971,7 @@ static void test_storage_diagnostic_dma_bounds(void)
             qtest_writeq(t.qts, CRIME + 0x208 + 7 * 8, 0x1c);
         }
         g_test_message("PCI destination 0x%08x", cases[i].address);
+        qtest_writeq(t.qts, CRIME + 0x250, 0);
         o2_storage_inquiry(t.qts, cases[i].address);
         if (cases[i].succeeds) {
             o2_storage_assert_dma_span(t.events, 0, 1, cases[i].address,
@@ -7986,6 +8018,11 @@ static void test_storage_diagnostic_dma_bounds(void)
                 }
             }
             g_assert_true(failed);
+            /* The case past the window's end never reaches CRIME. */
+            bool in_crime = cases[i].wrong_geometry;
+
+            g_assert_cmphex(qtest_readq(t.qts, CRIME + 0x250), ==,
+                            in_crime ? 0x040000a0 : 0);
             g_assert_cmphex(qtest_readb(t.qts, o2_storage_aic(0x91)) & 2,
                             ==, 0);
             g_assert_cmphex(o2_storage_host_value(t.qts, 0x88, 4), ==,
@@ -10305,6 +10342,23 @@ static void test_product_serial_backends(void)
     o2_product_cleanup(&t);
 }
 
+/* The board's codec takes the default backend, here libqtest's -audio none. */
+static void test_product_default_audio(void)
+{
+    O2ProductTest t = { 0 };
+    g_autoptr(QDict) reply = NULL;
+    QTestState *qts;
+
+    o2_product_prepare(&t);
+    qts = qtest_initf("-M o2 -bios %s -nodefaults -S", t.rom);
+    reply = qtest_qmp(qts,
+        "{'execute':'qom-get','arguments':{'path':'/machine/mace',"
+        "'property':'audiodev'}}");
+    g_assert_cmpstr(qdict_get_str(reply, "return"), ==, "audiodev0");
+    qtest_quit(qts);
+    o2_product_cleanup(&t);
+}
+
 /* -bios, rom-image alone and a bound flash alone each start the product. */
 static void test_product_prom_sources(void)
 {
@@ -11047,6 +11101,7 @@ int main(int argc, char **argv)
     add_case("o2/product-scsi-unplug", test_product_scsi_unplug);
     add_case("o2/product-configuration", test_product_configuration);
     add_case("o2/snapshot-load-after-stall", test_snapshot_load_after_stall);
+    add_case("o2/product-default-audio", test_product_default_audio);
     add_case("o2/product-prom-sources", test_product_prom_sources);
     add_case("o2/product-system-serial", test_product_system_serial);
     add_case("o2/product-serial-no-hostid", test_product_serial_no_hostid);

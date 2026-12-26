@@ -3,6 +3,7 @@
 /* MACE serial packet transport; UART state remains in the shared core. */
 #include "qemu/osdep.h"
 #include "mace-serial-dma.h"
+#include "hw/mips/sgi/crime.h"
 #include "hw/mips/sgi/regs/mace_serial_dma.h"
 #include "qemu/log.h"
 #include "qemu/units.h"
@@ -211,6 +212,9 @@ static MemTxResult channel_transfer(MACESerialChannel *c)
     }
 out:
     if (result != MEMTX_OK) {
+        sgi_crime_mace_dma_result(result, c->port + (c->receive ?
+                                  SGI_CRIME_MACE_SERIAL_RX :
+                                  SGI_CRIME_MACE_SERIAL_TX));
         qemu_log_mask(LOG_GUEST_ERROR,
                       "sgi-mace: port %u %s DMA raw=0x%08" HWADDR_PRIx
                       " address=0x%08" HWADDR_PRIx " length=%zu result=%u\n",

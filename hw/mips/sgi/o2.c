@@ -74,6 +74,7 @@
 #define O2_PCI_LOW_IO 0x18000000ULL
 #define O2_AIC_PCI_VIEW 0x1a000000ULL
 #define O2_PCI_HIGH_VIEW 0x280000000ULL
+#define O2_PCI_IO 0x100000000ULL
 #define O2_OPTION_SLOT 3
 #define O2_MACE_BASE 0x1f000000ULL
 #define O2_ROM_BASE 0x1fc00000ULL
@@ -2490,6 +2491,9 @@ static void o2_init(MachineState *machine)
     if (s->product && serial_hd(1)) {
         qdev_prop_set_chr(mace, "chardev-b", serial_hd(1));
     }
+    if (parallel_hds[0]) {
+        qdev_prop_set_chr(mace, "chardev-parallel", parallel_hds[0]);
+    }
     if (!sysbus_realize_and_unref(SYS_BUS_DEVICE(mace), &err)) {
         error_report_err(err);
         exit(1);
@@ -2510,6 +2514,7 @@ static void o2_init(MachineState *machine)
     sysbus_mmio_map(SYS_BUS_DEVICE(mace), 1, O2_AIC_PCI_VIEW);
     sysbus_mmio_map(SYS_BUS_DEVICE(mace), 2, O2_PCI_HIGH_VIEW);
     sysbus_mmio_map(SYS_BUS_DEVICE(mace), 3, O2_PCI_LOW_IO);
+    sysbus_mmio_map(SYS_BUS_DEVICE(mace), 4, O2_PCI_IO);
     s->pci_bus = PCI_HOST_BRIDGE(mace)->bus;
     if (s->mace_bank_dma_fixture) {
         s->mace_dma_card = pci_new(PCI_DEVFN(3, 0), "sgi-bridge-dma-test");
@@ -2732,6 +2737,52 @@ static void o2_set_register_test_profile(Object *obj, bool value, Error **errp)
 }
 
 
+/*
+ * The front panel's volume buttons, down then up, held while the property is
+ * true. MACE keeps the level, so a snapshot carries a held button.
+ */
+static void o2_press_volume(Object *obj, unsigned button, bool held,
+                            Error **errp)
+{
+    Object *mace = object_resolve_path_component(obj, "mace");
+
+    if (!mace) {
+        if (held) {
+            error_setg(errp, "volume-%s: press it with qom-set once the "
+                       "machine exists", button ? "up" : "down");
+        }
+        return;
+    }
+    qemu_set_irq(qdev_get_gpio_in_named(DEVICE(mace), "volume", button), held);
+}
+
+static bool o2_volume_held(Object *obj, unsigned button)
+{
+    Object *mace = object_resolve_path_component(obj, "mace");
+
+    return mace && sgi_mace_volume_held(DEVICE(mace), button);
+}
+
+static bool o2_get_volume_down(Object *obj, Error **errp)
+{
+    return o2_volume_held(obj, 0);
+}
+
+static void o2_set_volume_down(Object *obj, bool held, Error **errp)
+{
+    o2_press_volume(obj, 0, held, errp);
+}
+
+static bool o2_get_volume_up(Object *obj, Error **errp)
+{
+    return o2_volume_held(obj, 1);
+}
+
+static void o2_set_volume_up(Object *obj, bool held, Error **errp)
+{
+    o2_press_volume(obj, 1, held, errp);
+}
+
 /* Products of one system differ only in catalogue data: one class init. */
 static void o2_class_init(ObjectClass *oc, const void *data)
 {
@@ -2769,6 +2820,16 @@ static void o2_class_init(ObjectClass *oc, const void *data)
                                   o2_set_password_clear_input);
     object_class_property_set_description(oc, "password-clear-input",
         "Raw external password-clear input (0 or 1); defaults to 0");
+    object_class_property_add_bool(oc, "volume-down", o2_get_volume_down,
+                                   o2_set_volume_down);
+    object_class_property_set_description(oc, "volume-down",
+        "The front panel's volume-down button: qom-set true to press it, "
+        "false to release it");
+    object_class_property_add_bool(oc, "volume-up", o2_get_volume_up,
+                                   o2_set_volume_up);
+    object_class_property_set_description(oc, "volume-up",
+        "The front panel's volume-up button: qom-set true to press it, "
+        "false to release it");
     object_class_property_add(oc, "cpu-clock-hz", "uint64", NULL,
                               o2_get_cpu_clock_hz, NULL, NULL, NULL);
     object_class_property_add(oc, "rom-size", "uint32", NULL,

@@ -14,6 +14,11 @@ void sgi_video_source_free(SGIVideoSource *s);
  * B G R, lines back to back; a file's raster is scaled to fit by nearest
  * pixel. False if the file's frame is damaged.
  */
+/* A file holds YCbCr: these give it unconverted, w even, chroma 4:2:2. */
+bool sgi_video_source_has_yuv(const SGIVideoSource *s);
+bool sgi_video_source_yuv(SGIVideoSource *s, uint32_t n, unsigned w,
+                          unsigned h, uint8_t *y, uint8_t *cb, uint8_t *cr);
+
 bool sgi_video_source_bgr(SGIVideoSource *s, uint32_t n, unsigned w,
                           unsigned h, uint8_t *dst);
 

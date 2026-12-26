@@ -4,7 +4,7 @@
  * MACE revision-2 private untimed I2C profile. DATA completes one synchronous
  * endpoint byte; CONTROL never prefetches. This functional approximation has
  * no repeated-START request, wire timing, active line sampling or overrides.
- * Ordinary O2 admission and production endpoint wiring remain unqualified.
+ * The part reports errors in CONTROL, so no access here is a bus error.
  */
 #include "qemu/osdep.h"
 #include "mace-i2c.h"
@@ -81,38 +81,40 @@ static void mace_i2c_boundary(MACEI2C *s)
     }
 }
 
-static MemTxResult mace_i2c_failure(MACEI2C *s, const char *reason, int ret)
+static void mace_i2c_failure(MACEI2C *s, const char *reason, int ret)
 {
     qemu_log_mask(LOG_GUEST_ERROR, "sgi-mace-i2c: %s (%d)\n", reason, ret);
     s->error = true;
-    return MEMTX_ERROR;
 }
 
-static MemTxResult mace_i2c_misuse(MACEI2C *s)
+static void mace_i2c_misuse(MACEI2C *s)
 {
     s->busy = true;
     mace_i2c_stop(s);
     mace_i2c_failure(s, "DATA protocol misuse", -EINVAL);
     mace_i2c_boundary(s);
-    return MEMTX_ERROR;
 }
 
-static MemTxResult mace_i2c_data(MACEI2C *s, bool read, uint8_t *byte)
+/* A failed read leaves @byte as it was. */
+static void mace_i2c_data(MACEI2C *s, bool read, uint8_t *byte)
 {
     bool hold = s->control & CONTROL_HOLD;
     int ret;
 
     if (s->error) {
-        return mace_i2c_failure(s, "DATA blocked by sticky error", -EIO);
+        mace_i2c_failure(s, "DATA blocked by sticky error", -EIO);
+        return;
     }
     if (i2c_bus_validate_untimed_private(s->bus, NULL) < 0) {
-        return mace_i2c_failure(s, "incompatible untimed endpoint", -ENOTSUP);
+        mace_i2c_failure(s, "incompatible untimed endpoint", -ENOTSUP);
+        return;
     }
     if (read != !!(s->control & CONTROL_RECEIVE) ||
         (read && (!s->owned || !s->address_acked || !s->receive ||
                   !s->address)) ||
         (!read && s->owned && (!s->address_acked || s->receive))) {
-        return mace_i2c_misuse(s);
+        mace_i2c_misuse(s);
+        return;
     }
     s->busy = true;
     if (read) {
@@ -149,7 +151,6 @@ static MemTxResult mace_i2c_data(MACEI2C *s, bool read, uint8_t *byte)
         }
     }
     mace_i2c_boundary(s);
-    return ret < 0 ? MEMTX_ERROR : MEMTX_OK;
 }
 
 static bool mace_i2c_valid(void *opaque, hwaddr offset, unsigned size,
@@ -163,7 +164,6 @@ static MemTxResult mace_i2c_read(void *opaque, hwaddr offset, uint64_t *value,
 {
     MACEI2C *s = opaque;
     uint8_t byte;
-    MemTxResult ret;
 
     if (!s->enabled) {
         return MEMTX_ERROR;
@@ -171,12 +171,7 @@ static MemTxResult mace_i2c_read(void *opaque, hwaddr offset, uint64_t *value,
     switch (offset) {
     case A_MACE_I2C_CONFIG:
     case A_MACE_I2C_CONFIG_ALIAS:
-        if (s->owned || s->busy || i2c_bus_busy(s->bus) ||
-            i2c_bus_validate_untimed_private(s->bus, NULL) < 0) {
-            qemu_log_mask(LOG_UNIMP,
-                          "sgi-mace-i2c: sampled inputs unavailable\n");
-            return MEMTX_ERROR;
-        }
+        /* No line state is modelled: both inputs read released. */
         *value = s->config | CONFIG_RELEASED;
         return MEMTX_OK;
     case A_MACE_I2C_CONTROL:
@@ -185,11 +180,10 @@ static MemTxResult mace_i2c_read(void *opaque, hwaddr offset, uint64_t *value,
                  (s->error ? STATUS_ERROR : 0);
         return MEMTX_OK;
     case A_MACE_I2C_DATA:
-        ret = mace_i2c_data(s, true, &byte);
-        if (ret == MEMTX_OK) {
-            *value = byte;
-        }
-        return ret;
+        byte = 0xff;    /* a released data line */
+        mace_i2c_data(s, true, &byte);
+        *value = byte;
+        return MEMTX_OK;
     default:
         g_assert_not_reached();
     }
@@ -213,7 +207,7 @@ static MemTxResult mace_i2c_write(void *opaque, hwaddr offset, uint64_t value,
             qemu_log_mask(LOG_UNIMP,
                           "sgi-mace-i2c: physical override unsupported\n");
             s->error = true;
-            return MEMTX_ERROR;
+            return MEMTX_OK;
         }
         reset = !(s->config & CONFIG_RESET) && (byte & CONFIG_RESET);
         s->config = byte & (CONFIG_RESET | CONFIG_FAST);
@@ -235,11 +229,12 @@ static MemTxResult mace_i2c_write(void *opaque, hwaddr offset, uint64_t value,
                 mace_i2c_failure(s, "force-idle ownership failure", ret);
             }
             mace_i2c_boundary(s);
-            return ret < 0 ? MEMTX_ERROR : MEMTX_OK;
+            return MEMTX_OK;
         }
         return MEMTX_OK;
     case A_MACE_I2C_DATA:
-        return mace_i2c_data(s, false, &byte);
+        mace_i2c_data(s, false, &byte);
+        return MEMTX_OK;
     default:
         g_assert_not_reached();
     }

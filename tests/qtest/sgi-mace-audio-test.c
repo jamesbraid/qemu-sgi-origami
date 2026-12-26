@@ -88,6 +88,12 @@ static uint64_t observe(AudioFixture *t, unsigned offset)
     return qtest_readq(t->qts, FIXTURE + offset);
 }
 
+/* A channel's time stamp pair holds MSC above UST. */
+static uint32_t msc(AudioFixture *t, unsigned channel)
+{
+    return observe(t, 0x400 + channel * 8) >> 32;
+}
+
 static void step(AudioFixture *t, int64_t ns)
 {
     qtest_clock_step(t->qts, ns);
@@ -229,7 +235,11 @@ static void idle_events_deferred(void)
     expect_timer(&t, true);
     qtest_writeq(t.qts, FIXTURE + 0x388, 0);
     expect_timer(&t, false);
-    /* A playback ring with data is observed. */
+    /* A playback ring with data is observed while its DAC runs. */
+    codec_set(&t, 28, 0x4400);
+    step(&t, 474000000);
+    codec_set(&t, 26, 0x150);
+    codec_set(&t, 27, 0x100);
     qtest_writeq(t.qts, AUDIO + 0x40, 0);
     qtest_writeq(t.qts, AUDIO + 0x50, 0xfe0);
     qtest_writeq(t.qts, AUDIO + 0x40, 0x280);
@@ -605,10 +615,10 @@ static void dma_formats(void)
         }
         qtest_writeq(t.qts, AUDIO + 0x40, 0);
         unsigned frozen = qtest_readq(t.qts, AUDIO + 0x48);
-        unsigned msc = observe(&t, 0x408);
+        uint32_t frozen_msc = msc(&t, 1);
         step(&t, 500000);
         g_assert_cmphex(qtest_readq(t.qts, AUDIO + 0x48), ==, frozen);
-        g_assert_cmpuint((uint32_t)observe(&t, 0x408), >, msc);
+        g_assert_cmpuint(msc(&t, 1), >, frozen_msc);
         codec_set(&t, 27, 0);
         qtest_writeq(t.qts, AUDIO + 0x20, 0x400);
         qtest_writeq(t.qts, AUDIO + 0x40, 0x400);
@@ -985,8 +995,8 @@ static void capture_frame(AudioFixture *t, unsigned left, unsigned right,
     capture_reg2(t, (left << 13) | (right << 5), l, r);
 }
 
-/* The host input reaches the analog input the guest's ADC select picks. */
-static void host_input_follows_select(void)
+/* The host input is heard on the jacks the board has, and only there. */
+static void host_input_on_jacks(void)
 {
     g_autofree char *dir = g_dir_make_tmp("mace-audio-wav-XXXXXX", NULL);
     g_autofree char *in = g_build_filename(dir, "in.wav", NULL);
@@ -1004,29 +1014,32 @@ static void host_input_follows_select(void)
     codec_power(&t);
     codec_set(&t, 26, 0x55);
     codec_set(&t, 27, 0x93);
-    /* Selects 6 and 7 take the DAC outputs, so the host is not heard. */
+    /* Line pins, microphone and line in; AUX2, AUX3 and mono are bare. */
     for (unsigned source = 0; source < 8; source++) {
         capture_frame(&t, source, source, &l, &r);
-        g_assert_cmpint(l, ==, source < 6 ? 1000 : 0);
-        g_assert_cmpint(r, ==, source < 6 ? -2000 : 0);
+        g_assert_cmpint(l, ==, source < 3 ? 1000 : 0);
+        g_assert_cmpint(r, ==, source < 3 ? -2000 : 0);
     }
     capture_frame(&t, 0, 6, &l, &r);
     g_assert_cmpint(l, ==, 1000);
     g_assert_cmpint(r, ==, 0);
-    capture_frame(&t, 7, 3, &l, &r);
+    capture_frame(&t, 7, 2, &l, &r);
     g_assert_cmpint(l, ==, 0);
     g_assert_cmpint(r, ==, -2000);
-    /* Mixer tap of AUX1 stays silent unless the ADC selects AUX1. */
+    /* The mixer hears the line-in jack whatever the ADC selects. */
     codec_set(&t, 27, 0x90);
     codec_set(&t, 8, 0x8808);
     codec_set(&t, 4, 0x0808);
-    codec_set(&t, 2, 2 << 13 | 2 << 5);
-    step(&t, 1000000);
-    g_assert_cmpint(node(&t, 0x100), ==, 1000);
     codec_set(&t, 2, 1 << 13 | 1 << 5);
     step(&t, 1000000);
-    g_assert_cmpint(node(&t, 0x100), ==, 0);
-    codec_set(&t, 2, 6 << 13 | 6 << 5);
+    g_assert_cmpint(node(&t, 0x100), ==, 1000);
+    g_assert_cmpint(node(&t, 0x108), ==, -2000);
+    codec_set(&t, 4, 0x8888);
+    codec_set(&t, 7, 0x0808);
+    step(&t, 1000000);
+    g_assert_cmpint(node(&t, 0x100), ==, 1000);
+    codec_set(&t, 7, 0x8888);
+    codec_set(&t, 5, 0x0808);
     step(&t, 1000000);
     g_assert_cmpint(node(&t, 0x100), ==, 0);
     fixture_stop(&t);
@@ -1235,6 +1248,299 @@ static void host_input_underrun_and_reprime(void)
     ramp_cleanup(dir);
 }
 
+/* Whether the wav holds a stereo frame of exactly these two samples. */
+static bool wav_has(const char *wav, size_t len, int16_t l, int16_t r)
+{
+    for (size_t i = 44; i + 4 <= len; i += 4) {
+        if ((int16_t)lduw_le_p(wav + i) == l &&
+            (int16_t)lduw_le_p(wav + i + 2) == r) {
+            return true;
+        }
+    }
+    return false;
+}
+
+typedef struct CodecWrite {
+    uint8_t reg;
+    uint16_t value;
+} CodecWrite;
+
+/*
+ * Play the DACs named in a mask after some codec writes and return the host's
+ * wav. A read pointer pair, if asked for, is sampled 2 ms in.
+ */
+static char *play_dacs(const CodecWrite *writes, unsigned count, unsigned dacs,
+                       uint64_t *read, size_t *len)
+{
+    g_autofree char *dir = g_dir_make_tmp("mace-audio-wav-XXXXXX", NULL);
+    g_autofree char *out = g_build_filename(dir, "out.wav", NULL);
+    /* No mixing engine: the file gets the model's own 48 kHz frames. */
+    g_autofree char *args = g_strdup_printf("-audiodev wav,id=host,path=%s,"
+        "out.mixing-engine=off "
+        "-global sgi-mace-audio-test.audiodev=host", out);
+    AudioFixture t = fixture_start(args);
+    char *wav;
+
+    codec_power(&t);
+    for (unsigned i = 0; i < 127 * 4; i++) {
+        memory_pair(&t, 0x1000 + i * 8, 0x001000ff, 0xfff000ff);
+        memory_pair(&t, 0x2000 + i * 8, 0x001800ff, 0xfff400ff);
+    }
+    for (unsigned i = 0; i < count; i++) {
+        codec_set(&t, writes[i].reg, writes[i].value);
+    }
+    for (unsigned dac = 0; dac < 2; dac++) {
+        uint64_t ch = AUDIO + 0x40 + dac * 0x20;
+
+        if (dacs & (1 << dac)) {
+            qtest_writeq(t.qts, ch, 0);
+            qtest_writeq(t.qts, ch + 0x10, 0xfe0);
+            qtest_writeq(t.qts, ch, 0x200);
+        }
+    }
+    step(&t, 2000000);
+    for (unsigned dac = 0; read && dac < 2; dac++) {
+        read[dac] = qtest_readq(t.qts, AUDIO + 0x48 + dac * 0x20);
+    }
+    /* Long enough for the backend to drain past the 508 ring frames. */
+    step(&t, 198000000);
+    fixture_stop(&t);
+    g_assert_true(g_file_get_contents(out, &wav, len, NULL));
+    unlink(out);
+    g_assert_cmpint(rmdir(dir), ==, 0);
+    return wav;
+}
+
+/* Both DACs at 48 kHz and 0 dB, 16-bit unless reg 26 says otherwise. */
+static char *play_plain(uint16_t mono, uint16_t format, uint16_t gain2,
+                        unsigned dacs, size_t *len)
+{
+    const CodecWrite writes[] = {
+        { 26, format }, { 8, mono }, { 27, 0x393 },
+        { 9, 0x0808 }, { 10, gain2 },
+    };
+
+    return play_dacs(writes, ARRAY_SIZE(writes), dacs, NULL, len);
+}
+
+static void host_output_both_dacs(void)
+{
+    size_t len;
+    g_autofree char *wav = play_plain(0x0003, 0x555, 0x0808, 3, &len);
+
+    g_assert_true(wav_has(wav, len, 0x1000 + 0x1800, -0x1000 - 0xc00));
+}
+
+/* DAC1 is silent only when speaker and headphones are both muted. */
+static void host_output_speaker_mutes(void)
+{
+    static const struct {
+        uint16_t mono;
+        bool heard;
+    } cases[] = { { 0x0043, true }, { 0x0023, true }, { 0x0063, false } };
+
+    for (unsigned i = 0; i < ARRAY_SIZE(cases); i++) {
+        size_t len;
+        g_autofree char *wav = play_plain(cases[i].mono, 0x555, 0x0808, 3,
+                                          &len);
+
+        g_assert_cmpint(wav_has(wav, len, 0x2800, -0x1c00), ==,
+                        cases[i].heard);
+        g_assert_cmpint(wav_has(wav, len, 0x1800, -0xc00), ==,
+                        !cases[i].heard);
+    }
+}
+
+/* An enabled DAC2 with no DMA is silent in the 8-bit and mu-law formats. */
+static void host_output_dac2_idle(void)
+{
+    static const uint16_t formats[] = { 0x155, 0x955 };
+
+    for (unsigned i = 0; i < ARRAY_SIZE(formats); i++) {
+        size_t len;
+        g_autofree char *wav = play_plain(0x0003, formats[i], 0x0808, 1,
+                                          &len);
+
+        g_assert_true(wav_has(wav, len, 0x1000, -0x1000));
+    }
+}
+
+static void host_output_dac2_muted(void)
+{
+    size_t len;
+    g_autofree char *wav = play_plain(0x0003, 0x555, 0x8888, 3, &len);
+
+    g_assert_true(wav_has(wav, len, 0x1000, -0x1000));
+    g_assert_false(wav_has(wav, len, 0x2800, -0x1c00));
+}
+
+/* DAC2 at half DAC1's rate: each ring drains at its own, the host sums. */
+static void host_output_dac_rates(void)
+{
+    static const CodecWrite writes[] = {
+        { 26, 0x555 }, { 8, 0x0003 }, { 28, 0x4c00 }, { 17, 24000 },
+        { 15, 0x400 }, { 27, 0x393 }, { 9, 0x0808 }, { 10, 0x0808 },
+    };
+    uint64_t read[2];
+    size_t len;
+    g_autofree char *wav = play_dacs(writes, ARRAY_SIZE(writes), 3, read,
+                                     &len);
+
+    g_assert_cmpuint(read[1], >, 0);
+    g_assert_cmpuint(read[0], >=, 2 * read[1] - 64);
+    g_assert_cmpuint(read[0], <=, 2 * read[1] + 64);
+    g_assert_true(wav_has(wav, len, 0x2800, -0x1c00));
+}
+
+/*
+ * The PROM chime's codec writes: DAC mix mode puts DAC1 + DAC2 on both
+ * outputs, so the host must take the sum once, at gain code 13 (-7.5 dB).
+ */
+static void host_output_dac_mix(void)
+{
+    static const struct {
+        uint16_t gain1, mono;
+    } cases[] = { { 0x0d0d, 0x8800 }, { 0x0d0d, 0x8860 }, { 0x8d8d, 0x8800 } };
+
+    for (unsigned i = 0; i < ARRAY_SIZE(cases); i++) {
+        const CodecWrite writes[] = {
+            { 26, 0x0595 }, { 25, 0x4000 }, { 27, 0x03d3 }, { 28, 0x7c00 },
+            { 15, 0x0d0a }, { 17, 0x84d0 }, { 9, cases[i].gain1 },
+            { 10, 0x0d0d }, { 8, cases[i].mono },
+        };
+        size_t len;
+        g_autofree char *wav = play_dacs(writes, ARRAY_SIZE(writes), 1, NULL,
+                                         &len);
+
+        g_assert_true(wav_has(wav, len, 1727, -1727));
+        g_assert_false(wav_has(wav, len, 3455, -3455));
+    }
+}
+
+/* Line-in recording after the IRIX 6.5.30 driver's start-up writes. */
+/* The monitor records a backend's voices, so it shows whether any opened. */
+static void o2_none_voices(void)
+{
+    for (unsigned named = 0; named < 2; named++) {
+        g_autofree char *dir = g_dir_make_tmp("mace-audio-wav-XXXXXX", NULL);
+        g_autofree char *out = g_build_filename(dir, "capture.wav", NULL);
+        g_autofree gchar *wav = NULL;
+        g_autofree char *reply = NULL;
+        g_autofree char *stopped = NULL;
+        gsize len;
+        /* libqtest's own "-audio none" is the default, "audiodev0". */
+        AudioFixture t = fixture_start_config(
+            named ? "-audiodev none,id=host "
+                    "-global sgi-mace.audiodev=host" : "", true);
+
+        reply = qtest_hmp(t.qts, "wavcapture %s %s", out,
+                          named ? "host" : "audiodev0");
+        /* HMP warns once per QEMU that the command is deprecated. */
+        g_assert_cmpstr(reply, ==, "warning: 'wavcapture' is deprecated since "
+                        "v10.2, to be removed\r\n");
+        step(&t, 100);
+        qtest_writeq(t.qts, AUDIO, 0);
+        step(&t, 100000000);
+        stopped = qtest_hmp(t.qts, "stopcapture 0");
+        g_assert_cmpstr(stopped, ==, "warning: 'stopcapture' is deprecated "
+                        "since v10.2, to be removed\r\n");
+        fixture_stop(&t);
+        g_assert_true(g_file_get_contents(out, &wav, &len, NULL));
+        if (named) {
+            g_assert_cmpuint(len, >, 44);
+        } else {
+            g_assert_cmpuint(len, ==, 44);
+        }
+        unlink(out);
+        g_assert_cmpint(rmdir(dir), ==, 0);
+    }
+}
+
+static void irix_line_in_record(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("mace-audio-wav-XXXXXX", NULL);
+    g_autofree char *in = g_build_filename(dir, "in.wav", NULL);
+    g_autofree char *out = g_build_filename(dir, "out.wav", NULL);
+    g_autofree char *args = NULL;
+    int32_t l[RING_FRAMES], r[RING_FRAMES];
+    AudioFixture t;
+
+    write_wav_input(in, 4800, false);
+    args = g_strdup_printf("-audiodev wav,id=host,path=%s,input-path=%s,"
+                           "input-loop=on "
+                           "-global sgi-mace-audio-test.audiodev=host",
+                           out, in);
+    t = fixture_start(args);
+    codec_init(&t);
+    codec_set(&t, 26, 0x595);
+    codec_set(&t, 28, 0x4400);
+    step(&t, 480000000);
+    codec_set(&t, 27, 0x3d3);
+    codec_set(&t, 28, 0x7c00);
+    codec_set(&t, 15, 0x0d0a);
+    codec_set(&t, 9, 0x0808);
+    codec_set(&t, 10, 0x0808);
+    codec_set(&t, 8, 0);
+    codec_set(&t, 2, 2 << 13 | 2 << 5);
+    step(&t, 10000000);
+    capture_ring(&t, l, r);
+    for (unsigned i = 0; i < RING_FRAMES; i++) {
+        g_assert_cmpint(l[i], ==, 1000);
+        g_assert_cmpint(r[i], ==, -2000);
+    }
+    fixture_stop(&t);
+    g_assert_cmpint(unlink(in), ==, 0);
+    unlink(out);
+    g_assert_cmpint(rmdir(dir), ==, 0);
+}
+
+/* The O2 machine records the host's line input into RAM, with its stamps. */
+static void o2_host_record(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("mace-audio-wav-XXXXXX", NULL);
+    g_autofree char *in = g_build_filename(dir, "in.wav", NULL);
+    g_autofree char *out = g_build_filename(dir, "out.wav", NULL);
+    g_autofree char *args = NULL;
+    uint8_t data[32];
+    AudioFixture t;
+
+    write_wav_input(in, 4800, false);
+    args = g_strdup_printf("-audiodev wav,id=host,path=%s,input-path=%s,"
+                           "input-loop=on -global sgi-mace.audiodev=host",
+                           out, in);
+    t = fixture_start_config(args, true);
+    for (unsigned bank = 0; bank < 8; bank++) {
+        qtest_writeq(t.qts, 0x14000208 + 8 * bank, 0x100);
+    }
+    step(&t, 100);
+    qtest_writeq(t.qts, AUDIO, 0);
+    step(&t, 700000);
+    codec_set(&t, 28, 0x4400);
+    step(&t, 474000000);
+    codec_set(&t, 26, 0x55);
+    codec_set(&t, 27, 0x93);
+    codec_set(&t, 2, 2 << 13 | 2 << 5);
+    step(&t, 30000000);
+    qtest_writeq(t.qts, 0x1f310000, 0x40000000);
+    qtest_writeq(t.qts, AUDIO + 0x20, 0);
+    qtest_writeq(t.qts, AUDIO + 0x20, 0x200 | (5 << 5));
+    g_assert_cmphex(qtest_readq(t.qts, 0x1f310010) & 4, ==, 0);
+    step(&t, 1000000);
+    g_assert_cmphex(qtest_readq(t.qts, 0x1f310010) & 4, ==, 4);
+    g_assert_cmpuint(qtest_readq(t.qts, AUDIO + 0x30), >=, 32);
+    g_assert_cmpuint((uint32_t)qtest_readq(t.qts, 0x1f340020), >=, 40);
+    g_assert_cmpint(pread(t.fd, data, sizeof(data), 0), ==, sizeof(data));
+    for (unsigned i = 0; i < 4; i++) {
+        g_assert_cmphex((uint32_t)ldl_be_p(data + i * 8), ==, 0x0003e8ff);
+        g_assert_cmphex((uint32_t)ldl_be_p(data + i * 8 + 4), ==,
+                        0xfff830ff);
+    }
+    fixture_stop(&t);
+    g_assert_cmpint(unlink(in), ==, 0);
+    unlink(out);
+    g_assert_cmpint(rmdir(dir), ==, 0);
+}
+
 static void dac_graph_and_gains(void)
 {
     AudioFixture t = fixture_start("");
@@ -1429,11 +1735,12 @@ static void dma_faults_and_wrap(void)
     qtest_writeq(t.qts, AUDIO + 0x30, 0);
     qtest_writeq(t.qts, AUDIO + 0x20, 0x200);
     step(&t, 1000000);
-    g_assert_cmphex(observe(&t, 0x190) & 8, ==, 8);
+    /* Full from the start: nothing is stored and nothing faults. */
+    g_assert_cmphex(observe(&t, 0x190) & 8, ==, 0);
     g_assert_cmphex(qtest_readq(t.qts, AUDIO + 0x30), ==, 0);
     qtest_writeq(t.qts, AUDIO + 0x28, 0x40);
     step(&t, 100000);
-    g_assert_cmphex(qtest_readq(t.qts, AUDIO + 0x30), ==, 0);
+    g_assert_cmphex(qtest_readq(t.qts, AUDIO + 0x30), ==, 0x20);
     qtest_writeq(t.qts, AUDIO + 0x20, 0x400);
     g_assert_cmphex(observe(&t, 0x190) & 8, ==, 0);
     qtest_writeq(t.qts, AUDIO + 0x20, 0);
@@ -1488,16 +1795,16 @@ static void timestamps(void)
     step(&t, 1000000);
     for (unsigned i = 0; i < 3; i++) {
         qtest_writeq(t.qts, AUDIO + 0x20 + i * 0x20, 0);
-        qtest_writeq(t.qts, FIXTURE + 0x400 + i * 8, 0x12345678fffffffeULL);
+        qtest_writeq(t.qts, FIXTURE + 0x400 + i * 8, 0xfffffffe12345678ULL);
         old[i] = observe(&t, 0x400 + i * 8);
-        g_assert_cmphex(old[i], ==, 0x12345678fffffffeULL);
+        g_assert_cmphex(old[i], ==, 0xfffffffe12345678ULL);
     }
     step(&t, 300000);
     for (unsigned i = 0; i < 3; i++) {
         now[i] = observe(&t, 0x400 + i * 8);
-        g_assert_cmpuint((uint32_t)now[i], <, 20);
-        g_assert_cmpuint(now[i] >> 32, >, 0);
-        g_assert_cmpuint(now[i] >> 32, <=, observe(&t, 0x180) / 960);
+        g_assert_cmpuint(now[i] >> 32, <, 20);
+        g_assert_cmpuint((uint32_t)now[i], >, 0);
+        g_assert_cmpuint((uint32_t)now[i], <=, observe(&t, 0x180) / 960);
         g_assert_cmphex(qtest_readl(t.qts, FIXTURE + 0x400 + i * 8), ==,
                         now[i] >> 32);
         g_assert_cmphex(qtest_readl(t.qts, FIXTURE + 0x404 + i * 8), ==,
@@ -1630,16 +1937,16 @@ static void fifo_requests(void)
     next_serial(&t);
     qtest_writeq(t.qts, AUDIO + 8, 0x10000);
     before_stage(&t, 2, 1);
-    g_assert_cmpuint((uint32_t)observe(&t, 0x408), ==, 0);
+    g_assert_cmpuint(msc(&t, 1), ==, 0);
     next_serial(&t);
-    g_assert_cmpuint((uint32_t)observe(&t, 0x408), ==, 1);
+    g_assert_cmpuint(msc(&t, 1), ==, 1);
     g_assert_cmphex(qtest_readq(t.qts, AUDIO + 0x48), ==, 0);
     g_assert_cmpuint((observe(&t, 0x300) >> 16) & 255, ==, 0);
     step(&t, 150000);
     g_assert_cmpuint((observe(&t, 0x300) >> 16) & 255, ==, 4);
     g_assert_cmpuint(observe(&t, 0x308) & 1, ==, 0);
     g_assert_cmphex(qtest_readq(t.qts, AUDIO + 0x48), ==, 32);
-    g_assert_cmpuint((uint32_t)observe(&t, 0x408), ==, 4);
+    g_assert_cmpuint(msc(&t, 1), ==, 4);
     step(&t, 250000);
     g_assert_cmphex(qtest_readq(t.qts, AUDIO + 0x48), >, 32);
     fixture_stop(&t);
@@ -1705,6 +2012,41 @@ static void dma_full_ring(void)
     fixture_stop(&t);
 }
 
+/* A full input ring loses pairs without a fault, and resumes by itself. */
+static void capture_full_ring(void)
+{
+    AudioFixture t = fixture_start("");
+    uint64_t msc, wakes;
+
+    codec_power(&t);
+    codec_set(&t, 26, 0x155);
+    codec_set(&t, 27, 0x103);
+    step(&t, 500000);
+    qtest_writeq(t.qts, AUDIO + 0x20, 0x2c0);
+    /* The ring holds 10.6 ms; stay well past it, as a stalled host does. */
+    step(&t, 100000000);
+    g_assert_cmphex(qtest_readq(t.qts, AUDIO + 0x30), ==, 0xfe0);
+    g_assert_cmphex(observe(&t, 0x168) & 255, ==, 0);
+    g_assert_cmphex(observe(&t, 0x190) & 12, ==, 4);
+    msc = (uint32_t)observe(&t, 0x400);
+    wakes = observe(&t, 0x3c0);
+    step(&t, 100000000);
+    g_assert_cmpuint((uint32_t)observe(&t, 0x400), >, msc);
+    g_assert_cmpuint(observe(&t, 0x3c0) - wakes, <=, 2);
+    g_assert_cmphex(qtest_readq(t.qts, AUDIO + 0x30), ==, 0xfe0);
+    qtest_writeq(t.qts, AUDIO + 0x28, 0xfe0);
+    g_assert_cmphex(observe(&t, 0x190) & 12, ==, 0);
+    /* A register read would replay missed events, so check the wakes first. */
+    wakes = observe(&t, 0x3c0);
+    step(&t, 1000000);
+    g_assert_cmpuint(observe(&t, 0x3c0), >, wakes);
+    /* 1 ms is 48 pairs: the ring has moved on past its end. */
+    g_assert_cmphex(qtest_readq(t.qts, AUDIO + 0x30), >, 0);
+    g_assert_cmphex(qtest_readq(t.qts, AUDIO + 0x30), <, 0x200);
+    g_assert_cmphex(observe(&t, 0x168) & 255, ==, 0);
+    fixture_stop(&t);
+}
+
 static void capture_staged_resume(void)
 {
     AudioFixture t = fixture_start("");
@@ -1733,18 +2075,18 @@ static void capture_staged_resume(void)
             qtest_writeq(t.qts, FIXTURE, 1111 + 17 * pair);
             qtest_writeq(t.qts, FIXTURE + 8, -2222 - 29 * (int)pair);
             for (unsigned event = 0; event < 2000; event++) {
-                if ((uint32_t)observe(&t, 0x400) == pair + 1) {
+                if (msc(&t, 0) == pair + 1) {
                     break;
                 }
                 next_serial(&t);
             }
-            g_assert_cmpuint((uint32_t)observe(&t, 0x400), ==, pair + 1);
+            g_assert_cmpuint(msc(&t, 0), ==, pair + 1);
         }
         /* Disable before the next 8 kHz pair can overflow the held stage. */
         codec_set(&t, 27, 0x80);
         step(&t, 250000);
         stamp = observe(&t, 0x400);
-        g_assert_cmpuint((uint32_t)stamp, ==, 4);
+        g_assert_cmpuint(stamp >> 32, ==, 4);
         g_assert_cmphex(observe(&t, 0x168) & 255, ==, 0);
         g_assert_cmphex(qtest_readq(t.qts, AUDIO + 0x30), ==, 0xfe0);
         if (paused) {
@@ -2316,6 +2658,70 @@ static void capture_partial_ram(void)
     fixture_stop(&t);
 }
 
+/* A SYNC reference has nothing on the pin, and says so. */
+static void sync_clock_logs(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("mace-audio-log-XXXXXX", NULL);
+    g_autofree char *log = g_build_filename(dir, "log", NULL);
+    g_autofree char *args = g_strdup_printf("-d unimp -D %s", log);
+    g_autofree char *text = NULL;
+    AudioFixture t = fixture_start(args);
+
+    codec_power(&t);
+    codec_set(&t, 19, 0x8000);
+    /* An idle codec applies the write at the next access. */
+    g_assert_cmphex(raw(&t, 19), ==, 0x8000);
+    fixture_stop(&t);
+    g_assert_true(g_file_get_contents(log, &text, NULL, NULL));
+    g_assert_nonnull(strstr(text, "no signal on SYNC2"));
+    g_assert_cmpint(unlink(log), ==, 0);
+    g_assert_cmpint(rmdir(dir), ==, 0);
+}
+
+/* A capture block due at save is the destination's to write, and only its. */
+static void migration_capture_due(void)
+{
+    AudioFixture from = fixture_start("");
+    AudioFixture to = fixture_start("-incoming defer");
+    g_autofree char *uri = g_strdup_printf("unix:%s/migrate", from.dir);
+    static const uint8_t zero[1024];
+    uint8_t data[1024];
+    uint64_t wptr;
+    int64_t now;
+
+    codec_power(&from);
+    codec_set(&from, 26, 0x55);
+    codec_set(&from, 27, 0x93);
+    qtest_writeq(from.qts, AUDIO + 0x20, 0);
+    qtest_writeq(from.qts, AUDIO + 0x20, 0x200);
+    qtest_writeq(from.qts, FIXTURE + 0x3d0, 0);
+    now = qtest_clock_step(from.qts, 1000000);
+    qtest_clock_set(to.qts, now);
+    qtest_qmp_assert_success(to.qts,
+        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    sgi_migrate_stopped(from.qts, uri);
+    sgi_wait_migration(to.qts, "completed");
+    g_assert_cmpint(pread(from.fd, data, sizeof(data), 0), ==, sizeof(data));
+    g_assert_cmpmem(data, sizeof(data), zero, sizeof(zero));
+
+    step(&to, 1000);
+    /* 1 ms is 48 frames, so about 12 blocks of 32 bytes, each full. */
+    wptr = qtest_readq(to.qts, AUDIO + 0x30);
+    g_assert_cmpuint(wptr, >=, 11 * 32);
+    g_assert_cmpuint(wptr, <=, 13 * 32);
+    g_assert_cmpint(pread(to.fd, data, sizeof(data), 0), ==, sizeof(data));
+    for (unsigned i = 0; i < wptr; i += 4) {
+        g_assert_cmphex((uint32_t)ldl_be_p(data + i), ==, 0xff);
+    }
+    g_assert_cmpmem(data + wptr, sizeof(data) - wptr, zero,
+                    sizeof(data) - wptr);
+    fixture_stop(&to);
+    if (g_file_test(uri + 5, G_FILE_TEST_EXISTS)) {
+        g_assert_cmpint(unlink(uri + 5), ==, 0);
+    }
+    fixture_stop(&from);
+}
+
 static void crime_dma_holes(void)
 {
     AudioFixture t = fixture_start_config("", true);
@@ -2356,8 +2762,8 @@ static void crime_dma_holes(void)
         step(&t, 300000);
         g_assert_cmphex(qtest_readq(t.qts, AUDIO + 0x48), ==, 0);
         g_assert_cmphex(qtest_readq(t.qts, 0x1f310010) & 0x20, ==, 0x20);
-        g_assert_cmphex(qtest_readq(t.qts, 0x14000250) & (1U << 25), ==,
-                        1U << 25);
+        /* A MACE read, by audio output 1. */
+        g_assert_cmphex(qtest_readq(t.qts, 0x14000250), ==, 0x02000092);
         g_assert_cmphex(qtest_readq(t.qts, 0x14000258), ==, 0x08001000);
         qtest_writeq(t.qts, AUDIO + 0x40, 0x400);
         qtest_writeq(t.qts, 0x14000250, 0);
@@ -2367,8 +2773,8 @@ static void crime_dma_holes(void)
         step(&t, 300000);
         g_assert_cmphex(qtest_readq(t.qts, AUDIO + 0x30), ==, 0);
         g_assert_cmphex(qtest_readq(t.qts, 0x1f310010) & 8, ==, 0);
-        g_assert_cmphex(qtest_readq(t.qts, 0x14000250) & (1U << 26), ==,
-                        1U << 26);
+        /* A MACE write, by audio input. */
+        g_assert_cmphex(qtest_readq(t.qts, 0x14000250), ==, 0x04000097);
         g_assert_cmphex(qtest_readq(t.qts, 0x14000258), ==, 0x08000000);
         g_assert_cmpint(pread(t.fd, actual, sizeof(actual), 0), ==,
                         sizeof(actual));
@@ -2388,10 +2794,88 @@ static void backend_progress(void)
     codec_set(&t, 27, 0x100);
     qtest_writeq(t.qts, AUDIO + 0x40, 0x280);
     step(&t, 100000000);
-    g_assert_cmpuint(qtest_readq(t.qts, FIXTURE + 0x408) & UINT32_MAX, >, 4000);
+    g_assert_cmpuint(msc(&t, 1), >, 4000);
     g_assert_cmphex(qtest_readq(t.qts, AUDIO + 0x48), ==, 0);
     g_assert_cmpuint(observe(&t, 0x358), <=, 2048);
     fixture_stop(&t);
+}
+
+/* The host callbacks catch an idle codec up, so its own timer stays slow. */
+static void backend_idle_wakes(void)
+{
+    AudioFixture t = fixture_start("-audiodev none,id=host "
+        "-global sgi-mace-audio-test.audiodev=host");
+    uint64_t wakes, frames;
+
+    codec_power(&t);
+    wakes = observe(&t, 0x3c0);
+    frames = observe(&t, 0x3e0);
+    /* Short of the slow tick: only a callback can run the codec. */
+    for (unsigned i = 0; i < 5; i++) {
+        step(&t, 10000000);
+    }
+    g_assert_cmpuint(observe(&t, 0x3e0) - frames, >, 500);
+    g_assert_cmpuint(observe(&t, 0x3c0) - wakes, <=, 1);
+    fixture_stop(&t);
+}
+
+/* A ring no sample can leave costs no wakes until the guest acts. */
+static void stuck_playback_wakes(void)
+{
+    for (unsigned faulted = 0; faulted < 2; faulted++) {
+        AudioFixture t = fixture_start("");
+        uint64_t wakes;
+
+        codec_power(&t);
+        codec_set(&t, 26, 0x150);
+        if (faulted) {
+            qtest_writeq(t.qts, FIXTURE + 0x188, 0x7fff0000);
+        }
+        codec_set(&t, 27, faulted ? 0x100 : 0);
+        qtest_writeq(t.qts, AUDIO + 0x40, 0);
+        qtest_writeq(t.qts, AUDIO + 0x50, 0x400);
+        qtest_writeq(t.qts, AUDIO + 0x40, 0x200);
+        step(&t, 1000000);
+        g_assert_cmphex(observe(&t, 0x168), ==, faulted ? 2 << 8 : 0);
+        wakes = observe(&t, 0x3c0);
+        for (unsigned i = 0; i < 1000; i++) {
+            step(&t, 10000);
+        }
+        g_assert_cmpuint(observe(&t, 0x3c0) - wakes, <=, 1);
+        if (!faulted) {
+            /* Enabling the DAC starts the ring at the codec's next pass. */
+            codec_set(&t, 27, 0x100);
+            step(&t, 500000);
+            g_assert_cmpuint(qtest_readq(t.qts, AUDIO + 0x48), >, 0);
+        }
+        fixture_stop(&t);
+    }
+}
+
+/* A stream saved with no host audio plays where the target has one. */
+static void migration_gains_backend(void)
+{
+    AudioFixture from = fixture_start("");
+    AudioFixture to = fixture_start("-incoming defer -audiodev none,id=host "
+        "-global sgi-mace-audio-test.audiodev=host");
+    g_autofree char *uri = g_strdup_printf("unix:%s/migrate", from.dir);
+
+    codec_power(&from);
+    qtest_clock_set(to.qts, observe(&from, 0x180));
+    qtest_qmp_assert_success(to.qts,
+        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    sgi_migrate_stopped(from.qts, uri);
+    sgi_wait_migration(to.qts, "completed");
+    /* The first sample is due at once. */
+    g_assert_cmpuint(observe(&to, 0x358), <=, 1);
+    step(&to, 1000000);
+    /* 48 samples in a millisecond, less any the backend has taken. */
+    g_assert_cmpuint(observe(&to, 0x358), >, 0);
+    fixture_stop(&to);
+    if (g_file_test(uri + 5, G_FILE_TEST_EXISTS)) {
+        g_assert_cmpint(unlink(uri + 5), ==, 0);
+    }
+    fixture_stop(&from);
 }
 
 static void mace_connection(void)
@@ -2407,9 +2891,9 @@ static void mace_connection(void)
     /* The PROM leaves audio out of reset, then IRIX moves the base. */
     qtest_writeq(qts, AUDIO + 0x20, 0);
     qtest_writeq(qts, 0x1f310000, 0x40008000);
-    g_assert_cmphex(qtest_readq(qts, 0x1f310000), ==, 0x40008000);
+    g_assert_cmphex(qtest_readq(qts, 0x1f310000), ==, 0x40008010);
     qtest_writeq(qts, 0x1f310000, 0x40000001);
-    g_assert_cmphex(qtest_readq(qts, 0x1f310000), ==, 0x40000001);
+    g_assert_cmphex(qtest_readq(qts, 0x1f310000), ==, 0x40000011);
     qtest_clock_step(qts, 100);
     qtest_writeq(qts, AUDIO, 0);
     qtest_clock_step(qts, 700000);
@@ -2823,6 +3307,46 @@ static void lazy_after_load(void)
     g_assert_cmpint(rmdir(dir), ==, 0);
 }
 
+/* Live input in a stream is silence where no voice renews it. */
+static void migration_drops_input(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("mace-audio-wav-XXXXXX", NULL);
+    g_autofree char *in = g_build_filename(dir, "in.wav", NULL);
+    g_autofree char *out = g_build_filename(dir, "out.wav", NULL);
+    g_autofree char *args = g_strdup_printf(
+        "-audiodev wav,id=host,path=%s,input-path=%s "
+        "-global sgi-mace-audio-test.audiodev=host", out, in);
+    g_autofree char *uri = NULL;
+    AudioFixture from, to;
+
+    write_wav_input(in, 40000, true);
+    from = fixture_start(args);
+    to = fixture_start("-incoming defer");
+    uri = g_strdup_printf("file:%s/stream", from.dir);
+    codec_power(&from);
+    codec_set(&from, 26, 0x555);
+    codec_set(&from, 27, 0x93);
+    step(&from, 5000000);
+    g_assert_cmpint(node(&from, 0x138), !=, node(&from, 0x368));
+    sgi_migrate_stopped(from.qts, uri);
+    qtest_clock_set(to.qts, observe(&from, 0x180));
+    qtest_qmp_assert_success(to.qts, "{'execute':'migrate-incoming',"
+                             "'arguments':{'uri':%s}}", uri);
+    sgi_wait_migration(to.qts, "completed");
+    for (unsigned offset = 0; offset < 0x10; offset += 8) {
+        g_assert_cmpint(node(&to, 0x138 + offset), ==, 0);
+        g_assert_cmpint(node(&to, 0x368 + offset), ==, 0);
+    }
+    step(&to, 300000000);
+    g_assert_cmpuint(observe(&to, 0x3a8), >, 0);
+    fixture_stop(&to);
+    unlink(uri + 5);
+    fixture_stop(&from);
+    g_assert_cmpint(unlink(in), ==, 0);
+    unlink(out);
+    g_assert_cmpint(rmdir(dir), ==, 0);
+}
+
 static void lazy_setup(AudioFixture *lazy, AudioFixture *ticked)
 {
     for (unsigned i = 0; i < 2; i++) {
@@ -2964,7 +3488,7 @@ static void lazy_crosses_deadlines(void)
     }
 }
 
-/* A host stream is unseen by the state: constant input must stop skipping. */
+/* Laps with constant host input skip, and record what replay records. */
 static void lazy_host_stream(void)
 {
     g_autofree char *dir = g_dir_make_tmp("mace-audio-wav-XXXXXX", NULL);
@@ -2999,7 +3523,7 @@ static void lazy_host_stream(void)
         same_state(&lazy, &ticked, 0, i, "host stream");
     }
     g_assert_cmpint(node(&lazy, 0x138), ==, 1000);
-    g_assert_cmpuint(observe(&lazy, 0x3a8), ==, 0);
+    g_assert_cmpuint(observe(&lazy, 0x3a8), >, 0);
     fixture_stop(&lazy);
     fixture_stop(&ticked);
     g_assert_true(g_file_get_contents(out_a, &wav_a, &len_a, NULL));
@@ -3008,6 +3532,223 @@ static void lazy_host_stream(void)
     unlink(in);
     unlink(out_a);
     unlink(out_b);
+    g_assert_cmpint(rmdir(dir), ==, 0);
+}
+
+/*
+ * A monitored constant input makes idle output non-zero. Skipped and replayed
+ * codecs must record the same bytes across what follows the idle stretch.
+ */
+static void lazy_host_output(bool playback, bool input)
+{
+    g_autofree char *dir = g_dir_make_tmp("mace-audio-wav-XXXXXX", NULL);
+    g_autofree char *in = g_build_filename(dir, "in.wav", NULL);
+    g_autofree char *out_a = g_build_filename(dir, "lazy.wav", NULL);
+    g_autofree char *out_b = g_build_filename(dir, "ticked.wav", NULL);
+    g_autofree char *source = input ?
+        g_strdup_printf(",input-path=%s,input-loop=on", in) : g_strdup("");
+    g_autofree gchar *wav_a = NULL;
+    g_autofree gchar *wav_b = NULL;
+    const char *out[2] = { out_a, out_b };
+    gsize len_a, len_b;
+    AudioFixture t[2];
+
+    write_wav_input(in, 4800, false);
+    for (unsigned i = 0; i < 2; i++) {
+        g_autofree char *args = g_strdup_printf(
+            "-audiodev wav,id=host,path=%s%s "
+            "-global sgi-mace-audio-test.audiodev=host%s", out[i], source,
+            i ? " -global sgi-mace-audio-test.x-codec-lazy=off" : "");
+
+        t[i] = fixture_start(args);
+    }
+    lazy_setup(&t[0], &t[1]);
+    for (unsigned i = 0; i < 2; i++) {
+        codec_set(&t[i], 4, 0x0808);
+        /* Ends away from any host callback or lap boundary. */
+        step(&t[i], 303456789);
+    }
+    g_assert_cmpuint(observe(&t[0], 0x3a8), >, 0);
+    for (unsigned i = 0; i < 2; i++) {
+        if (playback) {
+            for (unsigned frame = 0; frame < 384; frame++) {
+                memory_pair(&t[i], 0x1000 + frame * 8, (frame * 64) << 8,
+                            -(frame * 64) << 8);
+            }
+            qtest_writeq(t[i].qts, AUDIO + 0x40, 0);
+            qtest_writeq(t[i].qts, AUDIO + 0x50, 96 * 32);
+            qtest_writeq(t[i].qts, AUDIO + 0x40, 0x200);
+        } else {
+            qtest_writeq(t[i].qts, AUDIO + 8, 4 << 17);
+        }
+        step(&t[i], 54321098);
+    }
+    same_state(&t[0], &t[1], 0, 0, playback ? "playback" : "gain write");
+    if (playback) {
+        g_assert_cmphex(qtest_readq(t[0].qts, AUDIO + 0x48), ==, 96 * 32);
+    }
+    for (unsigned i = 0; i < 2; i++) {
+        fixture_stop(&t[i]);
+    }
+    g_assert_true(g_file_get_contents(out_a, &wav_a, &len_a, NULL));
+    g_assert_true(g_file_get_contents(out_b, &wav_b, &len_b, NULL));
+    g_assert_cmpmem(wav_a, len_a, wav_b, len_b);
+    unlink(out_a);
+    unlink(out_b);
+    unlink(in);
+    g_assert_cmpint(rmdir(dir), ==, 0);
+}
+
+/* A skip that overran would leave idle frames where the ring's belong. */
+static void lazy_host_playback(void)
+{
+    lazy_host_output(true, true);
+}
+
+/* With no input callback, only the output callback fills the ring in time. */
+static void lazy_host_playback_only(void)
+{
+    lazy_host_output(true, false);
+}
+
+/* A skip that overran the write would change the recorded level late. */
+static void lazy_host_write(void)
+{
+    lazy_host_output(false, true);
+}
+
+/*
+ * Monitored input pulses for five frames, less than a lap, then steps: a skip
+ * may consume only queued frames that hold the current level.
+ */
+static void lazy_host_input_steps(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("mace-audio-wav-XXXXXX", NULL);
+    g_autofree char *in = g_build_filename(dir, "in.wav", NULL);
+    g_autofree char *out_a = g_build_filename(dir, "lazy.wav", NULL);
+    g_autofree char *out_b = g_build_filename(dir, "ticked.wav", NULL);
+    g_autofree gchar *source = NULL;
+    g_autofree gchar *wav_a = NULL;
+    g_autofree gchar *wav_b = NULL;
+    const char *out[2] = { out_a, out_b };
+    gsize len, len_a, len_b;
+    AudioFixture t[2];
+
+    /* Powering the codec up takes about the first 475 ms of the source. */
+    write_wav_input(in, 48000, false);
+    g_assert_true(g_file_get_contents(in, &source, &len, NULL));
+    for (unsigned frame = 33600; frame < 48000; frame++) {
+        if (frame < 33605 || frame >= 38400) {
+            stw_le_p(source + 44 + frame * 4, 3000);
+            stw_le_p(source + 46 + frame * 4, (uint16_t)-4000);
+        }
+    }
+    g_assert_true(g_file_set_contents(in, source, len, NULL));
+    for (unsigned i = 0; i < 2; i++) {
+        g_autofree char *args = g_strdup_printf(
+            "-audiodev wav,id=host,path=%s,input-path=%s "
+            "-global sgi-mace-audio-test.audiodev=host%s", out[i], in,
+            i ? " -global sgi-mace-audio-test.x-codec-lazy=off" : "");
+
+        t[i] = fixture_start(args);
+    }
+    lazy_setup(&t[0], &t[1]);
+    for (unsigned i = 0; i < 2; i++) {
+        codec_set(&t[i], 4, 0x0808);
+        step(&t[i], 450000000);
+    }
+    g_assert_cmpint(node(&t[0], 0x138), ==, 3000);
+    g_assert_cmpuint(observe(&t[0], 0x3a8), >, 0);
+    same_state(&t[0], &t[1], 0, 0, "input steps");
+    for (unsigned i = 0; i < 2; i++) {
+        fixture_stop(&t[i]);
+    }
+    g_assert_true(g_file_get_contents(out_a, &wav_a, &len_a, NULL));
+    g_assert_true(g_file_get_contents(out_b, &wav_b, &len_b, NULL));
+    g_assert_cmpmem(wav_a, len_a, wav_b, len_b);
+    unlink(out_a);
+    unlink(out_b);
+    unlink(in);
+    g_assert_cmpint(rmdir(dir), ==, 0);
+}
+
+/*
+ * A 44.1 kHz generator that nothing selects must not stretch the lap past what
+ * callbacks span, and must still be where replay has it when selected.
+ */
+static void lazy_host_unused_clock(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("mace-audio-wav-XXXXXX", NULL);
+    g_autofree char *out_a = g_build_filename(dir, "lazy.wav", NULL);
+    g_autofree char *out_b = g_build_filename(dir, "ticked.wav", NULL);
+    g_autofree gchar *wav_a = NULL;
+    g_autofree gchar *wav_b = NULL;
+    const char *out[2] = { out_a, out_b };
+    gsize len_a, len_b;
+    uint64_t skipped;
+    AudioFixture t[2];
+
+    for (unsigned i = 0; i < 2; i++) {
+        g_autofree char *args = g_strdup_printf(
+            "-audiodev wav,id=host,path=%s "
+            "-global sgi-mace-audio-test.audiodev=host%s", out[i],
+            i ? " -global sgi-mace-audio-test.x-codec-lazy=off" : "");
+
+        t[i] = fixture_start(args);
+    }
+    lazy_setup(&t[0], &t[1]);
+    for (unsigned i = 0; i < 2; i++) {
+        codec_set(&t[i], 28, 0x4c00);
+        codec_set(&t[i], 17, 44100);
+        step(&t[i], 50000000);
+    }
+    skipped = observe(&t[0], 0x3a8);
+    for (unsigned i = 0; i < 2; i++) {
+        step(&t[i], 200000000);
+    }
+    g_assert_cmpuint(observe(&t[0], 0x3a8), >, skipped);
+    same_state(&t[0], &t[1], 0, 0, "unused generator");
+    for (unsigned i = 0; i < 2; i++) {
+        codec_set(&t[i], 15, 0x100);
+        step(&t[i], 50000000);
+    }
+    same_state(&t[0], &t[1], 0, 1, "generator selected");
+    same_stream(&t[0], &t[1]);
+    for (unsigned i = 0; i < 2; i++) {
+        fixture_stop(&t[i]);
+    }
+    g_assert_true(g_file_get_contents(out_a, &wav_a, &len_a, NULL));
+    g_assert_true(g_file_get_contents(out_b, &wav_b, &len_b, NULL));
+    g_assert_cmpmem(wav_a, len_a, wav_b, len_b);
+    unlink(out_a);
+    unlink(out_b);
+    g_assert_cmpint(rmdir(dir), ==, 0);
+}
+
+/* Input that changes every frame leaves no lap to skip. */
+static void lazy_changing_input(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("mace-audio-wav-XXXXXX", NULL);
+    g_autofree char *in = g_build_filename(dir, "in.wav", NULL);
+    g_autofree char *out = g_build_filename(dir, "out.wav", NULL);
+    g_autofree char *args = g_strdup_printf(
+        "-audiodev wav,id=host,path=%s,input-path=%s,input-loop=on "
+        "-global sgi-mace-audio-test.audiodev=host", out, in);
+    uint64_t skipped;
+    AudioFixture t;
+
+    write_wav_input(in, 4800, true);
+    t = fixture_start(args);
+    codec_power(&t);
+    codec_set(&t, 26, 0x555);
+    codec_set(&t, 27, 0x93);
+    step(&t, 50000000);
+    skipped = observe(&t, 0x3a8);
+    step(&t, 200000000);
+    g_assert_cmpuint(observe(&t, 0x3a8), ==, skipped);
+    fixture_stop(&t);
+    unlink(in);
+    unlink(out);
     g_assert_cmpint(rmdir(dir), ==, 0);
 }
 
@@ -3034,9 +3775,21 @@ int main(int argc, char **argv)
     qtest_add_func("/mace-audio/lazy-transients", lazy_transients);
     qtest_add_func("/mace-audio/lazy-skips-idle-laps", lazy_skips_idle_laps);
     qtest_add_func("/mace-audio/lazy-playback-wakes", lazy_playback_wakes);
+    qtest_add_func("/mace-audio/backend-idle-wakes", backend_idle_wakes);
+    qtest_add_func("/mace-audio/stuck-playback-wakes", stuck_playback_wakes);
+    qtest_add_func("/mace-audio/migration-gains-backend",
+                   migration_gains_backend);
     qtest_add_func("/mace-audio/lazy-crosses-deadlines",
                    lazy_crosses_deadlines);
     qtest_add_func("/mace-audio/lazy-host-stream", lazy_host_stream);
+    qtest_add_func("/mace-audio/lazy-host-playback", lazy_host_playback);
+    qtest_add_func("/mace-audio/lazy-host-write", lazy_host_write);
+    qtest_add_func("/mace-audio/lazy-host-playback-only",
+                   lazy_host_playback_only);
+    qtest_add_func("/mace-audio/lazy-host-input-steps", lazy_host_input_steps);
+    qtest_add_func("/mace-audio/lazy-changing-input", lazy_changing_input);
+    qtest_add_func("/mace-audio/lazy-host-unused-clock",
+                   lazy_host_unused_clock);
     qtest_add_func("/mace-audio/lazy-after-load", lazy_after_load);
     qtest_add_func("/mace-audio/codec-registers", codec_registers);
     qtest_add_func("/mace-audio/power-timing", power_timing);
@@ -3051,8 +3804,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mace-audio/g711-encoding", g711_encoding);
     qtest_add_func("/mace-audio/capture-nodes", capture_nodes);
     qtest_add_func("/mace-audio/analog-routing", analog_routing);
-    qtest_add_func("/mace-audio/host-input-follows-select",
-                    host_input_follows_select);
+    qtest_add_func("/mace-audio/host-input-on-jacks", host_input_on_jacks);
     qtest_add_func("/mace-audio/host-input-every-frame",
                     host_input_every_frame);
     qtest_add_func("/mace-audio/host-input-eof-is-silence",
@@ -3062,6 +3814,23 @@ int main(int argc, char **argv)
     qtest_add_func("/mace-audio/host-input-queue-full", host_input_queue_full);
     qtest_add_func("/mace-audio/host-input-underrun-and-reprime",
                     host_input_underrun_and_reprime);
+    qtest_add_func("/mace-audio/host-output-both-dacs",
+                    host_output_both_dacs);
+    qtest_add_func("/mace-audio/host-output-speaker-mutes",
+                    host_output_speaker_mutes);
+    qtest_add_func("/mace-audio/host-output-dac2-idle",
+                    host_output_dac2_idle);
+    qtest_add_func("/mace-audio/host-output-dac2-muted",
+                    host_output_dac2_muted);
+    qtest_add_func("/mace-audio/host-output-dac-rates",
+                    host_output_dac_rates);
+    qtest_add_func("/mace-audio/host-output-dac-mix", host_output_dac_mix);
+    qtest_add_func("/mace-audio/sync-clock-logs", sync_clock_logs);
+    qtest_add_func("/mace-audio/migration-capture-due",
+                    migration_capture_due);
+    qtest_add_func("/mace-audio/o2-none-voices", o2_none_voices);
+    qtest_add_func("/mace-audio/irix-line-in-record", irix_line_in_record);
+    qtest_add_func("/mace-audio/o2-host-record", o2_host_record);
     qtest_add_func("/mace-audio/dac-graph-gains", dac_graph_and_gains);
     qtest_add_func("/mace-audio/dac-gain-codes", dac_gain_codes);
     qtest_add_func("/mace-audio/adc-gain-codes", adc_gain_codes);
@@ -3077,6 +3846,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mace-audio/fifo-requests", fifo_requests);
     qtest_add_func("/mace-audio/partial-capture", partial_capture);
     qtest_add_func("/mace-audio/dma-full-ring", dma_full_ring);
+    qtest_add_func("/mace-audio/capture-full-ring", capture_full_ring);
     qtest_add_func("/mace-audio/capture-staged-resume", capture_staged_resume);
     qtest_add_func("/mace-audio/digital-attenuation", digital_attenuation);
     qtest_add_func("/mace-audio/actual-phase", actual_phase);
@@ -3091,6 +3861,7 @@ int main(int argc, char **argv)
     qtest_add_data_func("/mace-audio/migration-backend",
                          GUINT_TO_POINTER(1), migration_active);
     qtest_add_func("/mace-audio/migration-host-input", migration_host_input);
+    qtest_add_func("/mace-audio/migration-drops-input", migration_drops_input);
     qtest_add_func("/mace-audio/migration-calibration", migration_calibration);
     return g_test_run();
 }

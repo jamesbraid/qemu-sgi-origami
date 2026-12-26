@@ -120,6 +120,7 @@ typedef struct MACEAudio {
      */
     int64_t stamp_ns[3];
     bool tick_all;
+    bool saving; /* transient: inside pre_save */
     uint64_t skipped;
     uint64_t wakes;
     QEMUTimer *timer;
@@ -132,6 +133,7 @@ typedef struct MACEAudio {
     bool (*ttl_wired)(void *opaque);
     void *opaque;
     AudioBackend *backend;
+    bool default_backend; /* no audiodev property was given */
     SWVoiceOut *voice_out;
     SWVoiceIn *voice_in;
     int16_t host_output[4096];
@@ -157,6 +159,7 @@ void mace_audio_set_input(MACEAudio *s, unsigned pin, int32_t value);
 void mace_audio_pdmnft(MACEAudio *s, bool level);
 void mace_audio_pwrdwn(MACEAudio *s, bool level);
 void mace_audio_sync(MACEAudio *s);
+void mace_audio_pre_save(MACEAudio *s);
 int mace_audio_post_load(MACEAudio *s);
 bool mace_audio_frequency(MACEAudio *s, unsigned generator, bool bit,
                           uint64_t *numerator, uint64_t *denominator);
