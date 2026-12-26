@@ -1319,14 +1319,51 @@ is, in the images at :src:`sonic-usp-library-9.2.5 0x530248`.
    * - The first two DSPs take serial port interrupts with the rings above;
        the first also runs the disk and SCSI routines and the second the
        filters, levels and rate conversion. The third polls its serial port
-       (transmit-empty and receive-full flags) and serves the digital
-       interface: command words, a bit-banged programming word,
-       resynchronisation and the digital-input status decode. The fourth moves
+       (transmit-empty and receive-full flags) for command words, and
+       serves the digital interface: command words, a bit-banged programming
+       word, resynchronisation and the digital-input status decode. Its
+       port also carries the samples, with the transmit and receive
+       interrupts enabled (next row). The fourth moves
        outputs through the shared ring and its output matrix, and what it
        does with the serial port it configures at start-up was not decoded.
        These roles by name are *inferred*.
      - *software expectation*
      - The four final program images and their symbol tables
+   * - DSP 2's port carries eight output channels and eight input channels
+       in network mode, ten 24-bit slots a frame: control A ``0x6900`` and
+       control B ``0x3900`` (the DSP takes clock and frame sync from the pin)
+       or ``0x3930`` (it drives them). Output slots 0 to 7 are channels 0 to
+       7 in order, slots 8 and 9 carry meter and status words, and the input
+       frame's first eight words are inputs 0 to 7 and the last two status.
+       Once the host sets bit 5 of ``X:0x03``, the DSP waits before each
+       16-sample block until the transmit interrupt is at least 18 frames
+       ahead of its write pointer, so it needs a running frame clock; the
+       other DSPs wait for it at a barrier, and without the clock the click
+       counter stops. That the port reaches the converter box is *inferred*;
+       which physical channel each slot drives is *unknown*.
+     - *software expectation* for the layout and the need for the clock
+     - DSP 2's final program, the resource at
+       :src:`sonic-usp-library-smoke-4.0.3 0x45f60`
+   * - The model runs a frame clock on DSP 2's port while it is in network
+       mode with ten slots, transmit or receive enabled, and not in command
+       mode: 480,000 slots a second from the virtual clock, one transmit and
+       one receive interrupt per slot, a received word of zero, frame sync
+       status in slot 0. A word the DSP has not written by a tick goes out
+       as silence. The rate is 48 kHz a frame (*inferred*, since the board
+       has no rate register for it) and frame sync in slot 0 is *inferred*.
+       Limitation: the clock does not follow the clock source the host
+       selects, and DSPs 0 and 1, which take an external clock and frame
+       sync, are left unclocked.
+     - *approximation*
+     - The rows above.
+   * - The model plays output slots 0 and 1 as the left and right channels
+       of a stereo 48 kHz stream to the host audio backend, one 24-bit
+       sample shifted into a 32-bit one, and ignores slots 2 to 9. Slot n
+       standing for box channel n + 1 is *inferred*. Limitation: eight
+       channels are not played, and the samples keep the virtual clock's
+       time, so a guest that runs slower than real time is heard slowed.
+     - *approximation*
+     - The rows above.
    * - The third DSP changes its serial port per purpose. Command words use
        control A ``0x4001`` (16-bit words) and B ``0xb930`` (network mode,
        the DSP drives clock and frame sync, receive interrupt on), or

@@ -45,6 +45,9 @@ typedef struct SonicUspShared {
     void *scsi_opaque;
     bool drq;                   /* the controller's DMA request line */
     bool pb14;                  /* the line DSP 2's port B pin 14 drives */
+    /* One frame of DSP 2's eight output slots, as 24-bit signed samples. */
+    void (*audio_out)(void *opaque, const int32_t *slots);
+    void *audio_opaque;
 } SonicUspShared;
 
 typedef struct SonicUspDsp {
@@ -78,6 +81,11 @@ typedef struct SonicUspDsp {
     uint32_t cra, crb, ssi_tx, ssi_rx, sci_scr, sci_sccr;
     bool tde, rdf, roe, box_cmd;
     QEMUTimer *ssi_timer, *slot_timer;
+    /* DSP 2's free-running frame clock while it sends samples. */
+    QEMUTimer *clk_timer;
+    int64_t clk_base, clk_n;
+    unsigned int clk_slot;
+    int32_t clk_out[8];
     uint64_t run_cycles0;       /* core.cycles when the current run began */
     /* An IRQB edge from the line on DSPs 0 and 1 waits on this timer. */
     QEMUTimer *edge_timer;
