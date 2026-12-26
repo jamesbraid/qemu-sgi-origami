@@ -14,6 +14,8 @@
 #define ETH_BASE UINT64_C(0x1f280000)
 #define ETH_REPEAT (ETH_BASE + 0x7fe00)
 #define MAC_CONTROL 0x00
+/* Past the wire time of any short frame at 10 Mb/s. */
+#define TX_DONE_STEP_NS 200000
 #define DMA_CONTROL 0x10
 #define STATION 0xa0
 #define MDIO_DATA 0x60
@@ -32,6 +34,8 @@
 #define CRIME_STATUS UINT64_C(0x14000010)
 #define CRIME_ENABLE UINT64_C(0x14000018)
 #define CRIME_SOFTWARE UINT64_C(0x14000020)
+#define CRIME_MEM_ERROR UINT64_C(0x14000250)
+#define CRIME_MEM_ERROR_ADDR UINT64_C(0x14000258)
 #define MACE_ISTAT UINT64_C(0x1f310010)
 #define MACE_IMASK UINT64_C(0x1f310018)
 #define MACE_RTC UINT64_C(0x1f3a0000)
@@ -43,6 +47,7 @@
 static void mdio_write(QTestState *qts, unsigned phy, unsigned reg,
                        uint16_t value);
 static void socket_timeout(int fd);
+static void store_be64(uint8_t *bytes, uint64_t value);
 
 static QTestState *shared_o2_none;
 static QTestState *shared_o2_phy8_none;
@@ -683,7 +688,7 @@ static void test_interrupt_request_mixed_state_migration(void)
     g_assert_cmphex(qtest_readq(to, CRIME_STATUS) & 0x38, ==,
                     1U << 4);
 
-    qtest_writeq(to, ETH_BASE + DMA_CONTROL, 2);
+    qtest_writeq(to, ETH_BASE + DMA_CONTROL, 0);
     g_assert_false(qtest_readq(to, CRIME_STATUS) & (1U << 3));
     qtest_writeq(to, ETH_BASE + DMA_CONTROL, 3);
     g_assert_true(qtest_readq(to, CRIME_STATUS) & (1U << 3));
@@ -803,6 +808,7 @@ static void test_tx_concat_cross_page(void)
     g_assert_false(qtest_readq(qts, CRIME_STATUS) & 8);
     qtest_writeq(qts, ETH_BASE + 0x58, UINT64_C(0x00080008));
     g_assert_cmphex(qtest_readq(qts, ETH_BASE + TX_POINTER), ==, 0x10001);
+    qtest_clock_step(qts, TX_DONE_STEP_NS);
     g_assert_cmphex(qtest_readq(qts, ETH_BASE + INT_STATUS) & 3, ==, 3);
     g_assert_true(qtest_readq(qts, CRIME_STATUS) & 8);
     g_assert_true(qtest_get_irq(qts, 0));
@@ -867,6 +873,7 @@ static void test_tx_two_concat_and_hole(void)
     g_assert_cmpmem(got, sizeof(got), frame, sizeof(frame));
     qtest_memread(qts, descriptor, landed, sizeof(landed));
     g_assert_cmpmem(landed, sizeof(landed), done, sizeof(done));
+    qtest_clock_step(qts, TX_DONE_STEP_NS);
     g_assert_cmphex(qtest_readq(qts, ETH_BASE + INT_STATUS) & 3, ==, 3);
     g_assert_true(qtest_get_irq(qts, 0));
 
@@ -1002,6 +1009,8 @@ static void test_rx_interval(void)
     g_assert_true(qtest_readq(qts, ETH_BASE + INT_STATUS) & 32);
     qtest_writeq(qts, ETH_BASE + RX_INT_ALIAS, 8U << 4);
     qtest_writeq(qts, ETH_BASE + INT_STATUS, 32);
+    g_assert_true(qtest_readq(qts, ETH_BASE + INT_STATUS) & 32);
+    qtest_writeq(qts, ETH_BASE + RX_INT_ALIAS, 6U << 4);
     g_assert_false(qtest_readq(qts, ETH_BASE + INT_STATUS) & 32);
     qtest_clock_step(qts, 10000000);
     g_assert_false(qtest_readq(qts, ETH_BASE + INT_STATUS) & 32);
@@ -1136,7 +1145,9 @@ static void test_rx_interval_migration(void)
         g_assert_cmpuint(qtest_readq(to, ETH_BASE + RX_FIFO_INFO) & 31, ==, 7);
         qtest_writeq(to, ETH_BASE + INT_STATUS, 32);
         qtest_clock_step(to, 1000000);
-        g_assert_false(qtest_readq(to, ETH_BASE + INT_STATUS) & 32);
+        /* Seven of eight buffers: the level holds with receive DMA on. */
+        g_assert_cmpint(!!(qtest_readq(to, ETH_BASE + INT_STATUS) & 32),
+                        ==, !canceled);
         g_assert_cmpuint(qtest_readq(to, ETH_BASE + RX_FIFO_INFO) & 31, ==, 7);
         qtest_quit(to);
         qtest_quit(from);
@@ -1245,7 +1256,8 @@ static void test_rx_checksum_vectors(void)
         uint64_t buffer = RAM_FULL + 0x8000 + i * 4096;
         uint64_t vector = (UINT64_C(1) << 63) |
                           ((uint64_t)sums[i] << 32) |
-                          ((uint64_t)i << 27) | (i == 5 ? 1U << 20 : 0) |
+                          ((uint64_t)i << 27) |
+                          (i == 5 ? (1U << 20) | (1U << 19) : 0) |
                           (i == 4 ? 1U << 26 : 0) |
                           (length + 4);
 
@@ -1367,6 +1379,338 @@ static void test_rx_filter_and_raw_dma(void)
     g_assert_cmpint(g_rmdir(dir), ==, 0);
     close(sv[0]);
     close(sv[1]);
+}
+
+/* Station and group frames land in successive clusters, one per call. */
+static uint64_t rx_filter_next(QTestState *qts, int fd, unsigned slot,
+                               const uint8_t dest[6])
+{
+    uint64_t cluster = RAM_FULL + 0x8000 + 4096 * slot;
+    uint8_t frame[60] = { 0 }, landed[6];
+
+    memcpy(frame, dest, 6);
+    socket_send_frame(fd, frame, sizeof(frame));
+    wait_rx_status(qts, cluster);
+    qtest_memread(qts, cluster + 34, landed, sizeof(landed));
+    g_assert_cmpmem(landed, sizeof(landed), dest, 6);
+    return eth_status(qts, cluster) & (UINT64_C(0x7ff) << 16);
+}
+
+static void rx_filter_drop(int fd, const uint8_t dest[6])
+{
+    uint8_t frame[60] = { 0 };
+
+    memcpy(frame, dest, 6);
+    socket_send_frame(fd, frame, sizeof(frame));
+}
+
+static void rx_filter_start(QTestState *qts, unsigned mode)
+{
+    for (unsigned i = 0; i < 4; i++) {
+        qtest_writeq(qts, ETH_BASE + RX_FIFO_PORT,
+                     RAM_FULL + 0x8000 + 4096 * i);
+    }
+    qtest_writeq(qts, ETH_BASE + STATION, UINT64_C(0x02a14c7395e6));
+    qtest_writeq(qts, ETH_BASE + MAC_CONTROL, mode << 5);
+    qtest_writeq(qts, ETH_BASE + DMA_CONTROL, (1U << 15) | (4U << 12));
+}
+
+static const uint8_t rx_station[6] = { 0x02, 0xa1, 0x4c, 0x73, 0x95, 0xe6 };
+/* CRC-32 indices of these two groups are 31 and 62. */
+static const uint8_t rx_group[6] = { 0x01, 0x00, 0x5e, 0x00, 0x00, 0x01 };
+static const uint8_t rx_other_group[6] = { 0x33, 0x33, 0, 0, 0, 0x01 };
+
+static void test_rx_multicast_hash(void)
+{
+    int fd;
+    QTestState *qts = o2_net_shared(&fd, true);
+
+    rx_filter_start(qts, 1);
+    qtest_writeq(qts, ETH_BASE + MULTICAST_MASK, UINT64_C(1) << 31);
+    rx_filter_drop(fd, rx_other_group);
+    g_assert_cmphex(rx_filter_next(qts, fd, 0, rx_group), ==,
+                    (1U << 25) | (1U << 19));
+
+    qtest_writeq(qts, ETH_BASE + MAC_CONTROL, 2U << 5);
+    g_assert_cmphex(rx_filter_next(qts, fd, 1, rx_other_group), ==, 1U << 19);
+
+    qtest_writeq(qts, ETH_BASE + MAC_CONTROL, 0);
+    rx_filter_drop(fd, rx_group);
+    g_assert_cmphex(rx_filter_next(qts, fd, 2, rx_station), ==, 1U << 26);
+}
+
+static void test_rx_group_flags(void)
+{
+    static const uint8_t broadcast[6] = {
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    };
+    static const uint8_t stranger[6] = { 0x02, 0, 0, 0, 0, 1 };
+    int fd;
+    QTestState *qts = o2_net_shared(&fd, true);
+
+    rx_filter_start(qts, 1);
+    g_assert_cmphex(rx_filter_next(qts, fd, 0, broadcast), ==,
+                    (1U << 20) | (1U << 19));
+
+    /* A frame only promiscuous mode lets in carries no match flag. */
+    qtest_writeq(qts, ETH_BASE + MAC_CONTROL, 3U << 5);
+    g_assert_cmphex(rx_filter_next(qts, fd, 1, stranger), ==, 0);
+    g_assert_cmphex(rx_filter_next(qts, fd, 2, rx_group), ==, 1U << 19);
+    g_assert_cmphex(rx_filter_next(qts, fd, 3, broadcast), ==,
+                    (1U << 20) | (1U << 19));
+}
+
+static void test_rx_secondary_station(void)
+{
+    static const uint8_t second[6] = { 0x02, 0x11, 0x22, 0x33, 0x44, 0x55 };
+    int fd;
+    QTestState *qts = o2_net_shared(&fd, true);
+
+    rx_filter_start(qts, 0);
+    qtest_writeq(qts, ETH_BASE + STATION_SECONDARY, UINT64_C(0x021122334455));
+    /* Model choice: a secondary match reports bit 26. */
+    g_assert_cmphex(rx_filter_next(qts, fd, 0, second), ==, 1U << 26);
+    g_assert_cmphex(rx_filter_next(qts, fd, 1, rx_station), ==, 1U << 26);
+}
+
+/* One inline 60-byte frame for the station address in ring slot @slot. */
+static void loopback_descriptor(QTestState *qts, unsigned slot,
+                                uint64_t flags)
+{
+    uint8_t entry[128] = { 0 };
+
+    store_be64(entry, flags | (68U << 16) | 59);
+    memcpy(entry + 68, rx_station, sizeof(rx_station));
+    qtest_memwrite(qts, RAM_FULL + 0x4000 + 128 * slot, entry, sizeof(entry));
+}
+
+static void loopback_start(QTestState *qts, uint64_t mac_control)
+{
+    qtest_writeq(qts, CRIME_ENABLE, 8);
+    rx_filter_start(qts, 0);
+    qtest_writeq(qts, ETH_BASE + MAC_CONTROL, mac_control);
+    qtest_writeq(qts, ETH_BASE + TX_BASE, RAM_FULL + 0x4000);
+    qtest_writeq(qts, ETH_BASE + DMA_CONTROL, (1U << 15) | (4U << 12) | 2);
+}
+
+static void test_mac_loopback(void)
+{
+    QTestState *qts = o2_none_shared();
+    uint8_t landed[6];
+
+    loopback_start(qts, (1U << 2) | (1U << 3));
+    loopback_descriptor(qts, 0, 1U << 24);
+    qtest_writeq(qts, ETH_BASE + TX_POINTER, 1);
+    g_assert_cmphex(eth_status(qts, RAM_FULL + 0x4000), ==,
+                    UINT64_C(0x800000000080003c));
+    g_assert_cmphex(eth_status(qts, RAM_FULL + 0x8000) & 0xffff, ==, 64);
+    qtest_memread(qts, RAM_FULL + 0x8000 + 34, landed, sizeof(landed));
+    g_assert_cmpmem(landed, sizeof(landed), rx_station, sizeof(rx_station));
+    /* The completion request needs no ring-empty enable. */
+    g_assert_cmphex(qtest_readq(qts, ETH_BASE + INT_STATUS) & 3, ==, 2);
+    g_assert_true(qtest_readq(qts, CRIME_STATUS) & 8);
+    qtest_writeq(qts, ETH_BASE + DMA_CONTROL, (1U << 15) | (4U << 12));
+    g_assert_false(qtest_readq(qts, CRIME_STATUS) & 8);
+}
+
+static void test_loopback_ignores_network(void)
+{
+    uint8_t frame[60] = { 0 };
+    int fd;
+    QTestState *qts = o2_net_shared(&fd, true);
+
+    rx_filter_start(qts, 0);
+    qtest_writeq(qts, ETH_BASE + MAC_CONTROL, (1U << 2) | (1U << 3));
+    memcpy(frame, rx_station, sizeof(rx_station));
+    socket_send_frame(fd, frame, sizeof(frame));
+    sgi_wait_socket_read(fd);
+    g_assert_cmphex(eth_status(qts, RAM_FULL + 0x8000), ==, 0);
+    g_assert_cmphex(qtest_readq(qts, ETH_BASE + RX_FIFO_INFO) & 31, ==, 4);
+    qtest_writeq(qts, ETH_BASE + MAC_CONTROL, 0);
+    rx_filter_next(qts, fd, 0, rx_station);
+}
+
+static void test_loopback_no_buffer(void)
+{
+    /* Host flow control, as on the default o2, would otherwise hold frames. */
+    QTestState *qts = qtest_init("-M o2,register-test-profile=on,"
+                                 "bank-profile=8x128m-synthetic,"
+                                 "crime-profile=legacy-software -m 1G "
+                                 "-nic none");
+
+    for (unsigned bank = 0; bank < 8; bank++) {
+        qtest_writeq(qts, 0x14000208 + 8 * bank, 0x100 | (bank << 2));
+    }
+    loopback_start(qts, (1U << 2) | (1U << 3));
+    for (unsigned i = 0; i < 5; i++) {
+        loopback_descriptor(qts, i, 0);
+    }
+    qtest_writeq(qts, ETH_BASE + TX_POINTER, 4);
+    g_assert_cmphex(qtest_readq(qts, ETH_BASE + INT_STATUS) & 0x40, ==, 0);
+    qtest_writeq(qts, ETH_BASE + TX_POINTER, 5);
+    g_assert_cmphex(qtest_readq(qts, ETH_BASE + INT_STATUS) & 0x40, ==, 0x40);
+    g_assert_cmphex(qtest_readq(qts, ETH_BASE + TX_POINTER), ==, 0x50005);
+    qtest_quit(qts);
+}
+
+static void test_tx_collision_abort(void)
+{
+    QTestState *qts = o2_none_shared();
+    const uint64_t dma = (1U << 15) | (4U << 12);
+
+    loopback_start(qts, (1U << 2) | (1U << 4));
+    loopback_descriptor(qts, 0, (1U << 24) | (1U << 23));
+    loopback_descriptor(qts, 1, 1U << 23);
+    qtest_writeq(qts, ETH_BASE + TX_POINTER, 2);
+    /*
+     * Excess collisions, one packet consumed, and transmit DMA stopped.
+     * The retry count of 0 is the model's choice.
+     */
+    g_assert_cmphex(eth_status(qts, RAM_FULL + 0x4000), ==,
+                    UINT64_C(0x800000000400003c));
+    g_assert_cmphex(qtest_readq(qts, ETH_BASE + 0x58), ==,
+                    UINT64_C(0x800000000400003c));
+    g_assert_cmphex(qtest_readq(qts, ETH_BASE + INT_STATUS) & 0x1a, ==, 0x10);
+    g_assert_cmphex(qtest_readq(qts, ETH_BASE + DMA_CONTROL), ==, dma);
+    g_assert_cmphex(qtest_readq(qts, ETH_BASE + TX_POINTER), ==, 0x10002);
+    g_assert_cmphex(qtest_readq(qts, ETH_BASE + RX_FIFO_INFO) & 31, ==, 4);
+    g_assert_true(qtest_readq(qts, CRIME_STATUS) & 8);
+
+    qtest_writeq(qts, ETH_BASE + INT_STATUS, 0x10);
+    g_assert_false(qtest_readq(qts, CRIME_STATUS) & 8);
+    qtest_writeq(qts, ETH_BASE + MAC_CONTROL, 1U << 2);
+    qtest_writeq(qts, ETH_BASE + DMA_CONTROL, dma | 2);
+    g_assert_cmphex(eth_status(qts, RAM_FULL + 0x4080), ==,
+                    UINT64_C(0x800000000080003c));
+    g_assert_cmphex(qtest_readq(qts, ETH_BASE + RX_FIFO_INFO) & 31, ==, 3);
+
+    /* Model choice: without the stop bit the next slot is still attempted. */
+    qtest_writeq(qts, ETH_BASE + INT_STATUS, 0x10);
+    qtest_writeq(qts, ETH_BASE + MAC_CONTROL, (1U << 2) | (1U << 4));
+    loopback_descriptor(qts, 2, 0);
+    loopback_descriptor(qts, 3, 0);
+    qtest_writeq(qts, ETH_BASE + TX_POINTER, 4);
+    g_assert_cmphex(eth_status(qts, RAM_FULL + 0x4180), ==,
+                    UINT64_C(0x800000000400003c));
+    g_assert_cmphex(qtest_readq(qts, ETH_BASE + DMA_CONTROL), ==, dma | 2);
+    g_assert_cmphex(qtest_readq(qts, ETH_BASE + TX_POINTER), ==, 0x40004);
+    g_assert_true(qtest_readq(qts, ETH_BASE + INT_STATUS) & 0x10);
+}
+
+static void test_rx_gather_sequence(void)
+{
+    uint8_t frame[60] = { 0 };
+    int fd;
+    QTestState *qts = o2_net_shared(&fd, true);
+
+    rx_interval_configure(qts, 5, true);
+    socket_send_frame(fd, frame, sizeof(frame));
+    wait_rx_status(qts, RAM_FULL + 0x8000);
+    /* The open cluster still heads the FIFO and began at sequence 0. */
+    g_assert_cmphex(qtest_readq(qts, ETH_BASE + RX_FIFO_INFO) & 31, ==, 5);
+    g_assert_cmpuint((qtest_readq(qts, ETH_BASE + INT_STATUS) >> 25) & 31,
+                     ==, 0);
+    qtest_clock_step(qts, 2 * 30690);
+    g_assert_cmphex(qtest_readq(qts, ETH_BASE + RX_FIFO_INFO) & 31, ==, 4);
+    g_assert_cmpuint((qtest_readq(qts, ETH_BASE + INT_STATUS) >> 25) & 31,
+                     ==, 1);
+}
+
+static void test_held_reset_storage(void)
+{
+    static const uint64_t patterns[] = {
+        UINT64_MAX, UINT64_C(0xaaaaaaaaaaaaaaaa),
+        UINT64_C(0x5555555555555555), 0,
+    };
+    QTestState *qts = o2_none_shared();
+
+    for (unsigned offset = 0xa0; offset <= 0xf8; offset += 8) {
+        for (unsigned i = 0; i < ARRAY_SIZE(patterns); i++) {
+            qtest_writeq(qts, ETH_BASE + offset, patterns[i]);
+            g_assert_cmphex(qtest_readq(qts, ETH_BASE + offset), ==,
+                            patterns[i]);
+        }
+    }
+    for (unsigned i = 0; i < ARRAY_SIZE(patterns); i++) {
+        qtest_writeq(qts, ETH_BASE + DMA_CONTROL, patterns[i] & 0xffff);
+        g_assert_cmphex(qtest_readq(qts, ETH_BASE + DMA_CONTROL), ==,
+                        patterns[i] & 0xffff);
+    }
+}
+
+static void test_tx_base_low_bits(void)
+{
+    QTestState *qts = o2_none_shared();
+
+    loopback_start(qts, (1U << 2) | (1U << 3));
+    qtest_writeq(qts, ETH_BASE + TX_BASE,
+                 UINT64_C(0xffffffff00001fff) | (RAM_FULL + 0x4000));
+    loopback_descriptor(qts, 0, 0);
+    qtest_writeq(qts, ETH_BASE + TX_POINTER, 1);
+    g_assert_cmphex(eth_status(qts, RAM_FULL + 0x4000) >> 63, ==, 1);
+    g_assert_cmphex(eth_status(qts, RAM_FULL + 0x8000) & 0xffff, ==, 64);
+}
+
+static void test_subsection_migration(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("mace-subsect-XXXXXX", NULL);
+    g_autofree char *socket = g_build_filename(dir, "migration.sock", NULL);
+    g_autofree char *uri = g_strdup_printf("unix:%s", socket);
+    uint8_t frame[60] = { 0 };
+    int sv[2], dest_sv[2];
+    QTestState *from = rx_interval_start(sv, 8, true);
+    QTestState *to;
+
+    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, dest_sv), ==, 0);
+    to = qtest_initf("-m 64M -M o2,register-test-profile=on,"
+                     "phy-ics1890=on,phy-address=8 -S "
+                     "-nic socket,id=n0,fd=%d,model=sgi-mace-eth "
+                     "-incoming defer", dest_sv[1]);
+    /* Close one gather so the open one starts past sequence zero. */
+    socket_send_frame(sv[0], frame, sizeof(frame));
+    wait_rx_status(from, RAM_FULL + 0x8000);
+    qtest_clock_step(from, 2 * 30690);
+    socket_send_frame(sv[0], frame, sizeof(frame));
+    wait_rx_status(from, RAM_FULL + 0x9000);
+    qtest_writeq(from, ETH_BASE + 0xc0, UINT64_C(0x123456789abcdef0));
+    qtest_writeq(from, ETH_BASE + 0xf8, UINT64_C(0x0fedcba987654321));
+    qtest_qmp_assert_success(from, "{'execute':'stop'}");
+    qtest_qmp_assert_success(to,
+        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    sgi_migrate_stopped(from, uri);
+    sgi_wait_migration(to, "completed");
+    g_assert_cmpuint((qtest_readq(to, ETH_BASE + INT_STATUS) >> 25) & 31,
+                     ==, 1);
+    g_assert_cmphex(qtest_readq(to, ETH_BASE + 0xc0), ==,
+                    UINT64_C(0x123456789abcdef0));
+    g_assert_cmphex(qtest_readq(to, ETH_BASE + 0xf8), ==,
+                    UINT64_C(0x0fedcba987654321));
+    qtest_quit(to);
+    qtest_quit(from);
+    close(sv[0]);
+    close(sv[1]);
+    close(dest_sv[0]);
+    close(dest_sv[1]);
+    g_unlink(socket);
+    g_rmdir(dir);
+}
+
+static void test_hash_output(void)
+{
+    QTestState *qts = o2_none_shared();
+
+    qtest_writeq(qts, ETH_BASE + MAC_CONTROL, 0);
+    for (unsigned i = 0; i < 64; i++) {
+        qtest_writeq(qts, ETH_BASE + DMA_CONTROL, i << 9);
+        qtest_writeq(qts, ETH_BASE + MULTICAST_MASK, UINT64_C(1) << i);
+        g_assert_true(qtest_readq(qts, ETH_BASE + INT_STATUS) & (1U << 30));
+        qtest_writeq(qts, ETH_BASE + MULTICAST_MASK, ~(UINT64_C(1) << i));
+        g_assert_false(qtest_readq(qts, ETH_BASE + INT_STATUS) & (1U << 30));
+    }
+    /* Model choice: with receive DMA on, bit 30 reads 0. */
+    qtest_writeq(qts, ETH_BASE + MULTICAST_MASK, UINT64_MAX);
+    qtest_writeq(qts, ETH_BASE + DMA_CONTROL, 1U << 15);
+    g_assert_false(qtest_readq(qts, ETH_BASE + INT_STATUS) & (1U << 30));
 }
 
 static void test_rx_fifo_dma_wrap(void)
@@ -1613,10 +1957,7 @@ static void test_rx_progress(void)
             qtest_writeq(qts, ETH_BASE + INT_STATUS, 0x1f00);
             g_assert_cmphex(qtest_readq(qts, ETH_BASE + INT_STATUS), ==,
                             status);
-            g_assert_cmphex(status & 0xff, !=, 0);
-            qtest_writeq(qts, ETH_BASE + INT_STATUS, status & 0xff);
-            g_assert_cmphex(qtest_readq(qts, ETH_BASE + INT_STATUS) & 0xff,
-                            ==, 0);
+            g_assert_cmphex(status & 0xff, ==, 0);
             rx_progress_assert(qts, done, done + 16, 16, done);
         }
     }
@@ -2074,6 +2415,17 @@ static void test_rx_reinit_active_16k_then_zero(void)
     close(sv[1]);
 }
 
+/*
+ * A 16 Mbit reset control still matches 0x08000000. Give banks without data
+ * bank zero's control, as the PROM does, so nothing matches there.
+ */
+static void unfit_high_banks(QTestState *qts)
+{
+    for (unsigned bank = 1; bank < 8; bank++) {
+        qtest_writeq(qts, UINT64_C(0x14000208) + 8 * bank, 0x100);
+    }
+}
+
 static void test_unfitted_crime_bank(void)
 {
     static const uint8_t tx_command[8] = {
@@ -2114,6 +2466,7 @@ static void test_unfitted_crime_bank(void)
                       "-nic socket,id=n0,fd=%d,model=sgi-mace-eth "
                       "-d guest_errors -D %s", sv[1], tx_log);
     qtest_writeq(qts, UINT64_C(0x14000208), 0x100);
+    unfit_high_banks(qts);
     mdio_write(qts, 8, 0, 0x2100);
     qtest_memwrite(qts, descriptor, tx_command, sizeof(tx_command));
     qtest_memwrite(qts, descriptor + 8, tx_pointer, sizeof(tx_pointer));
@@ -2123,6 +2476,11 @@ static void test_unfitted_crime_bank(void)
     qtest_writeq(qts, ETH_BASE + TX_POINTER, 1);
     g_assert_false(qtest_readq(qts, ETH_BASE + DMA_CONTROL) & 2);
     g_assert_true(qtest_readq(qts, ETH_BASE + INT_STATUS) & 8);
+    /* A MACE read, by the transmit data buffer. */
+    g_assert_cmphex(qtest_readq(qts, CRIME_MEM_ERROR), ==, 0x02000089);
+    g_assert_cmphex(qtest_readq(qts, CRIME_MEM_ERROR_ADDR) & ~0xffULL, ==,
+                    0x08001000);
+    g_assert_true(qtest_readq(qts, CRIME_STATUS) & (1ULL << 21));
     qtest_memread(qts, descriptor, descriptor_after,
                   sizeof(descriptor_after));
     g_assert_cmpmem(descriptor_after, sizeof(descriptor_after), tx_command,
@@ -2144,6 +2502,7 @@ static void test_unfitted_crime_bank(void)
                       "-nic socket,id=n0,fd=%d,model=sgi-mace-eth "
                       "-d guest_errors,unimp -D %s", sv[1], rx_log);
     qtest_writeq(qts, UINT64_C(0x14000208), 0x100);
+    unfit_high_banks(qts);
     mdio_write(qts, 8, 0, 0x2100);
     qtest_memwrite(qts, guard_address, guard, sizeof(guard));
     qtest_writeq(qts, ETH_BASE + STATION, UINT64_C(0x02a14c7395e6));
@@ -2157,6 +2516,11 @@ static void test_unfitted_crime_bank(void)
         qtest_clock_step(qts, 1000);
     }
     g_assert_cmphex(qtest_readq(qts, ETH_BASE + RX_FIFO_INFO) & 31, ==, 1);
+    /* A MACE write, by the receive data path. */
+    g_assert_cmphex(qtest_readq(qts, CRIME_MEM_ERROR), ==, 0x0400008d);
+    g_assert_cmphex(qtest_readq(qts, CRIME_MEM_ERROR_ADDR) & ~0xffULL, ==,
+                    0x08008000);
+    g_assert_true(qtest_readq(qts, CRIME_STATUS) & (1ULL << 21));
     qtest_memread(qts, guard_address, guard_after, sizeof(guard_after));
     g_assert_cmpmem(guard_after, sizeof(guard_after), guard,
                     sizeof(guard));
@@ -2186,6 +2550,51 @@ static void test_unfitted_crime_bank(void)
     g_assert_cmpint(g_remove(tx_log), ==, 0);
     g_assert_cmpint(g_remove(rx_log), ==, 0);
     g_assert_cmpint(g_rmdir(dir), ==, 0);
+    close(sv[0]);
+    close(sv[1]);
+}
+
+/* An HMP "cont" delivers the queued frame and records no CRIME error. */
+static void test_unrecorded_miss_keeps_cpu_error(void)
+{
+    static const uint8_t frame[60] = { 0x02, 0xa1, 0x4c, 0x73, 0x95, 0xe6 };
+    const uint64_t unfitted = RAM_FULL + 0x08008000;
+    uint64_t status, address;
+    QTestState *qts;
+    SgiWait wait;
+    int sv[2];
+
+    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
+    socket_timeout(sv[0]);
+    qts = qtest_initf("-M o2,register-test-profile=on,"
+                      "bank-profile=8x128m-synthetic,"
+                      "phy-ics1890=on,phy-address=8 -m 1G "
+                      "-nic socket,id=n0,fd=%d,model=sgi-mace-eth", sv[1]);
+    qtest_writeq(qts, UINT64_C(0x14000208), 0x100);
+    unfit_high_banks(qts);
+    mdio_write(qts, 8, 0, 0x2100);
+    qtest_writeq(qts, ETH_BASE + STATION, UINT64_C(0x02a14c7395e6));
+    qtest_writeq(qts, ETH_BASE + RX_FIFO_PORT, unfitted);
+    qtest_writeq(qts, ETH_BASE + MAC_CONTROL, 0);
+    qtest_writeq(qts, ETH_BASE + DMA_CONTROL, (1U << 15) | (4U << 12));
+
+    qtest_readq(qts, unfitted + 0x10000);
+    status = qtest_readq(qts, CRIME_MEM_ERROR);
+    address = qtest_readq(qts, CRIME_MEM_ERROR_ADDR);
+    g_assert_cmphex(status, !=, 0);
+    g_assert_cmphex(status & 0x80, ==, 0);
+
+    qtest_qmp_assert_success(qts, "{'execute':'stop'}");
+    socket_send_frame(sv[0], frame, sizeof(frame));
+    sgi_wait_socket_read(sv[0]);
+    g_free(qtest_hmp(qts, "cont"));
+    sgi_wait_start(&wait, "MACE RX stops on the queued frame");
+    while (qtest_readq(qts, ETH_BASE + DMA_CONTROL) & (1U << 15)) {
+        sgi_wait_pause(&wait, 1000);
+    }
+    g_assert_cmphex(qtest_readq(qts, CRIME_MEM_ERROR), ==, status);
+    g_assert_cmphex(qtest_readq(qts, CRIME_MEM_ERROR_ADDR), ==, address);
+    qtest_quit(qts);
     close(sv[0]);
     close(sv[1]);
 }
@@ -2438,7 +2847,10 @@ static void test_low_dma_holes(void)
                       "-nic socket,id=n0,fd=%d,model=sgi-mace-eth "
                       "-d guest_errors -D %s", sv[1], log_path);
     qtest_writeq(qts, UINT64_C(0x14000208), 0x100);
-    qtest_writeq(qts, UINT64_C(0x14000218), 0x108);
+    for (unsigned bank = 1; bank < 8; bank++) {
+        qtest_writeq(qts, UINT64_C(0x14000208) + 8 * bank,
+                     bank == 2 ? 0x108 : 0x100);
+    }
     mdio_write(qts, 8, 0, 0x2100);
     qtest_memwrite(qts, RAM_FULL + bank_hole - sizeof(guard),
                    guard, sizeof(guard));
@@ -2534,6 +2946,12 @@ static void test_link_transition_irq(void)
         "{'execute':'set_link','arguments':{'name':'n0','up':false}}");
     g_assert_false(mdio_read(qts, 8, 1) & 4);
     g_assert_true(qtest_readq(qts, ETH_BASE + INT_STATUS) & 4);
+    /* Disabled transmit keeps it off the line, whatever receive does. */
+    qtest_writeq(qts, ETH_BASE + DMA_CONTROL, (1U << 15) | (1U << 9));
+    qtest_writeq(qts, ETH_BASE + DMA_CONTROL, 0);
+    g_assert_false(qtest_readq(qts, CRIME_STATUS) & 8);
+    g_assert_false(qtest_get_irq(qts, 0));
+    qtest_writeq(qts, ETH_BASE + DMA_CONTROL, 2);
     g_assert_true(qtest_readq(qts, CRIME_STATUS) & 8);
     g_assert_true(qtest_get_irq(qts, 0));
     qtest_qmp_assert_success(qts,
@@ -2564,7 +2982,12 @@ static void test_unlisted_widths_and_reset(void)
     qtest_writeq(qts, ETH_BASE + 0x90, UINT64_MAX);
     qtest_writeq(qts, ETH_BASE + MAC_CONTROL, (1U << 2) | (1U << 4));
     qtest_writeq(qts, ETH_BASE + DMA_CONTROL, (1U << 15) | (1U << 11));
+    qtest_writeq(qts, ETH_BASE + STATION_SECONDARY, 1);
+    qtest_writeq(qts, ETH_BASE + MULTICAST_MASK, 1);
     qtest_system_reset(qts);
+    g_assert_cmphex(qtest_readq(qts, ETH_BASE + STATION), ==, 0);
+    g_assert_cmphex(qtest_readq(qts, ETH_BASE + STATION_SECONDARY), ==, 0);
+    g_assert_cmphex(qtest_readq(qts, ETH_BASE + MULTICAST_MASK), ==, 0);
     g_assert_cmphex(qtest_readq(qts, ETH_BASE + MAC_CONTROL), ==,
                     UINT64_C(0x20000001));
     g_assert_cmphex(qtest_readq(qts, ETH_BASE + DMA_CONTROL), ==, 0);
@@ -2573,7 +2996,6 @@ static void test_unlisted_widths_and_reset(void)
     g_assert_true(g_file_get_contents(log_path, &log_text, NULL, NULL));
     g_assert_nonnull(strstr(log_text, "unsupported write at 0xa0 size 4"));
     g_assert_nonnull(strstr(log_text, "unsupported read at 0x90 size 8"));
-    g_assert_nonnull(strstr(log_text, "MAC loopback/SIA is unsupported"));
     g_assert_null(strstr(log_text, "RX gathering is unsupported"));
     g_assert_cmpint(g_remove(log_path), ==, 0);
     g_assert_cmpint(g_rmdir(dir), ==, 0);
@@ -2750,10 +3172,8 @@ static void test_control_aliases(void)
                     UINT64_C(0x8000000000000001));
     qtest_quit(qts);
     g_assert_true(g_file_get_contents(log_path, &log_text, NULL, NULL));
-    g_assert_nonnull(strstr(log_text,
-                            "secondary station filtering is unsupported"));
-    g_assert_nonnull(strstr(log_text,
-                            "multicast hash filtering is unsupported"));
+    /* None of these accesses is unimplemented. */
+    g_assert_null(strstr(log_text, "sgi-mace-eth:"));
     g_assert_cmpint(g_remove(log_path), ==, 0);
     g_assert_cmpint(g_rmdir(dir), ==, 0);
 }
@@ -3207,7 +3627,7 @@ static QTestState *fault_eth_start_socket(int sv[2], bool incoming, bool legacy,
         "-device %s,id=mace,phy-ics1890=on,phy-address=8,"
         "ram=/machine/peripheral/memtx/test-memory[0] "
         "-nic socket,id=n0,fd=%d,model=sgi-mace-eth %s",
-        legacy ? "sgi-mace-rx-threshold-test" : "sgi-mace", sv[1],
+        legacy ? "sgi-mace-rx-host-flow-test" : "sgi-mace", sv[1],
         incoming ? "-incoming defer" : "");
     qtest_sysbus_mmio_map(qts, "/machine/peripheral/mace", 0, 0x1f000000);
     if (!incoming) {
@@ -3330,6 +3750,8 @@ static void test_rx_dma_faults(void)
         socket_send_frame(host_fd, frame, sizeof(frame));
         sgi_wait_socket_read(host_fd);
         g_assert_false(qtest_readq(qts, ETH_BASE + DMA_CONTROL) & (1U << 15));
+        /* MACE cannot learn of a failed write, so it flags nothing. */
+        g_assert_cmphex(qtest_readq(qts, ETH_BASE + INT_STATUS) & 0xff, ==, 0);
         fault_set(qts, "fault-mode", 0);
         qtest_memread(qts, FAULT_MEMORY + 0x8000, landed, sizeof(landed));
         g_assert_cmphex(eth_status(qts, FAULT_MEMORY + 0x8000), ==, first);
@@ -3660,6 +4082,7 @@ static void run_tx_after_frames(QTestState *qts, int host_fd, unsigned completed
     }
     g_assert_cmphex(tx_pointer_aliases(qts), ==,
                     ((uint64_t)completed << 16) | completed);
+    qtest_clock_step(qts, TX_DONE_STEP_NS);
     qtest_writeq(qts, ETH_BASE + INT_STATUS, 2);
 }
 
@@ -3729,7 +4152,7 @@ static void mac_reset_seed_state(QTestState *qts, int host_fd, unsigned ring,
     g_assert_cmphex(qtest_readq(qts, ETH_BASE + RX_FIFO_INFO), ==, 0x181305);
     g_assert_cmphex(qtest_readq(qts, ETH_BASE + TX_POINTER), ==, 0x10001);
     g_assert_cmpuint((qtest_readq(qts, ETH_BASE + INT_STATUS) >> 25) & 31,
-                     ==, 4);
+                     ==, 3);
     for (unsigned i = 0; i < 16; i++) {
         qtest_memread(qts, RX_REINIT_OLD_BASE + i * 4096,
                       old[i], sizeof(old[i]));
@@ -4124,6 +4547,7 @@ static void test_tx_driver_reinitialization(void)
     qtest_memread(qts, restarted_base, landed, sizeof(landed));
     g_assert_cmpmem(landed, sizeof(landed), status, sizeof(status));
     g_assert_cmphex(tx_pointer_aliases(qts), ==, UINT64_C(0x10001));
+    qtest_clock_step(qts, TX_DONE_STEP_NS);
     g_assert_cmphex(qtest_readq(qts, ETH_BASE + INT_STATUS) & 0x1a, ==, 2);
     expect_no_tx_frame(host_fd);
 }
@@ -4176,6 +4600,7 @@ static void test_tx_reinitialization_without_producer_zero(void)
                       landed, sizeof(landed));
         g_assert_cmpmem(landed, sizeof(landed), command, sizeof(command));
         g_assert_cmphex(tx_pointer_aliases(qts), ==, UINT64_C(0x10001));
+        qtest_clock_step(qts, TX_DONE_STEP_NS);
         g_assert_cmphex(qtest_readq(qts, ETH_BASE + INT_STATUS) & 0x1a,
                         ==, 2);
         expect_no_tx_frame(host_fd);
@@ -4271,6 +4696,7 @@ static void test_tx_sustained_ring(void)
         sent += count;
         g_assert_cmphex(qtest_readq(qts, ETH_BASE + TX_POINTER), ==,
                         ((uint64_t)next << 16) | next);
+        qtest_clock_step(qts, TX_DONE_STEP_NS);
         g_assert_cmphex(qtest_readq(qts, ETH_BASE + INT_STATUS) & 0x1a, ==, 2);
         g_assert_cmphex(qtest_readq(qts, ETH_BASE + DMA_CONTROL) & 2, ==, 2);
         qtest_writeq(qts, ETH_BASE + INT_STATUS, 2);
@@ -4324,6 +4750,7 @@ static void test_tx_sustained_ring(void)
     g_assert_cmpmem(landed, sizeof(landed), status, sizeof(status));
     g_assert_cmphex(qtest_readq(qts, ETH_BASE + TX_POINTER), ==,
                     ((uint64_t)next << 16) | next);
+    qtest_clock_step(qts, TX_DONE_STEP_NS);
     g_assert_cmphex(qtest_readq(qts, ETH_BASE + INT_STATUS) & 0x1a, ==, 2);
     g_assert_cmphex(qtest_readq(qts, ETH_BASE + DMA_CONTROL) & 2, ==, 2);
     g_assert_cmpint(recv(host_fd, &wire_length, sizeof(wire_length),
@@ -4448,6 +4875,7 @@ static void test_queued_packets_after_phy_negotiation(void)
         sgi_wait_pause(&wait, 5000);
         qtest_clock_step(qts, 1);
     }
+    qtest_clock_step(qts, TX_DONE_STEP_NS);
     g_assert_cmphex(qtest_readq(qts, ETH_BASE + INT_STATUS) & 3, ==, 3);
     g_assert_true(qtest_readq(qts, CRIME_STATUS) & 8);
     qtest_memread(qts, descriptor, status, sizeof(status));
@@ -4500,6 +4928,7 @@ static void test_queued_tx_irq_after_phy_negotiation(void)
     qtest_memread(qts, descriptor, status, sizeof(status));
     g_assert_cmpmem(status, sizeof(status), expected_status,
                     sizeof(expected_status));
+    qtest_clock_step(qts, TX_DONE_STEP_NS);
     g_assert_cmphex(qtest_readq(qts, ETH_BASE + INT_STATUS) & 3, ==, 3);
     g_assert_true(qtest_readq(qts, CRIME_STATUS) & 8);
     g_assert_true(qtest_get_irq(qts, 0));
@@ -4520,7 +4949,6 @@ static void test_tx_empty_reassert(void)
     g_assert_true(qtest_readq(qts, ETH_BASE + INT_STATUS) & 1);
     g_assert_true(qtest_get_irq(qts, 0));
     qtest_writel(qts, ETH_BASE + TX_INT_ALIAS + 4, 0);
-    qtest_writel(qts, ETH_BASE + INT_STATUS + 4, 1);
     g_assert_false(qtest_readq(qts, ETH_BASE + INT_STATUS) & 1);
     g_assert_false(qtest_readq(qts, CRIME_STATUS) & 8);
     g_assert_false(qtest_get_irq(qts, 0));
@@ -4608,6 +5036,18 @@ static void rx_host_offer(int fd, unsigned marker)
     g_assert_cmpint(send(fd, frame, sizeof(frame), 0), ==, sizeof(frame));
 }
 
+/* The o2 variant raises bit 6 a frame's wire time after delivery. */
+static void wait_underflow(QTestState *qts)
+{
+    SgiWait wait;
+
+    sgi_wait_start(&wait, "MACE receive underflow");
+    while (!(qtest_readq(qts, ETH_BASE + INT_STATUS) & 0x40)) {
+        qtest_clock_step(qts, 125000);
+        sgi_wait_pause(&wait, 1000);
+    }
+}
+
 static void rx_host_packet(QTestState *qts, unsigned offset, unsigned marker,
                            unsigned sequence)
 {
@@ -4672,9 +5112,10 @@ static void test_rx_host_admission(void)
                 sgi_wait_socket_read(host_fd);
             }
             qtest_writeq(qts, ETH_BASE + DMA_CONTROL, control);
+            wait_underflow(qts);
             status = qtest_readq(qts, ETH_BASE + INT_STATUS);
             g_assert_cmpuint((status >> 25) & 31, ==, i & 31);
-            g_assert_cmphex(status & 0xc0, ==, 0);
+            g_assert_cmphex(status & 0xc0, ==, 0x40);
             g_assert_cmphex(status & 32, ==, 32);
             g_assert_cmpuint(qtest_readq(qts, ETH_BASE + RX_FIFO_INFO) & 31,
                              ==, 0);
@@ -4716,9 +5157,11 @@ static void test_rx_host_gather_admission(void)
         }
         wait_fifo_count(qts, 0);
         qtest_writeq(qts, ETH_BASE + DMA_CONTROL, control);
+        wait_underflow(qts);
         g_assert_cmpuint((qtest_readq(qts, ETH_BASE + INT_STATUS) >> 25) & 31,
                          ==, consumed);
-        g_assert_cmphex(qtest_readq(qts, ETH_BASE + INT_STATUS) & 0xc0, ==, 0);
+        g_assert_cmphex(qtest_readq(qts, ETH_BASE + INT_STATUS) & 0xc0,
+                        ==, 0x40);
         qtest_memwrite(qts, FAULT_MEMORY + 0xc000, guard, sizeof(guard));
         qtest_writeq(qts, ETH_BASE + RX_FIFO_PORT, RAM_FULL + 0xc000);
         rx_host_packet(qts, 0xc000, consumed, consumed);
@@ -4811,7 +5254,15 @@ static void test_rx_host_control_transitions(void)
         qtest_writeq(qts, ETH_BASE + RX_FIFO_PORT, RAM_FULL + 0x9000);
         qtest_writeq(qts, ETH_BASE + DMA_CONTROL, control);
         rx_host_offer(tx_fd, 2);
-        rx_host_packet(qts, 0x9000, 2, sequence);
+        if (mode == 0) {
+            /* Stopping receive DMA kept frame 1; frame 2 follows it. */
+            rx_host_packet(qts, 0x9000, 1, 1);
+            qtest_memwrite(qts, FAULT_MEMORY + 0xa000, guard, sizeof(guard));
+            qtest_writeq(qts, ETH_BASE + RX_FIFO_PORT, RAM_FULL + 0xa000);
+            rx_host_packet(qts, 0xa000, 2, 2);
+        } else {
+            rx_host_packet(qts, 0x9000, 2, sequence);
+        }
         wait_fifo_count(qts, 0);
     }
 }
@@ -4853,8 +5304,8 @@ static void test_rx_host_dma_fault(void)
     qtest_memwrite(qts, FAULT_MEMORY + 0xa000, guard, sizeof(guard));
     qtest_writeq(qts, ETH_BASE + RX_FIFO_PORT, RAM_FULL + 0xa000);
     qtest_writeq(qts, ETH_BASE + DMA_CONTROL, control);
-    rx_host_offer(host_fd, 2);
-    rx_host_packet(qts, 0xa000, 2, 0);
+    /* The frame offered while DMA was stopped has waited. */
+    rx_host_packet(qts, 0xa000, 1, 0);
     wait_fifo_count(qts, 0);
     qtest_memread(qts, FAULT_MEMORY + 0x9000, after, sizeof(after));
     g_assert_cmpmem(after, sizeof(after), partial, sizeof(partial));
@@ -4879,9 +5330,9 @@ static void test_rx_threshold_retirement(void)
         for (unsigned i = 0; i < 3; i++) {
             qtest_writeq(qts, ETH_BASE + RX_FIFO_PORT,
                          RAM_FULL + 0x8000 + 4096 * i);
-            g_assert_cmpint(rx_threshold_event(qts), ==, i < 2 || !legacy);
+            g_assert_cmpint(rx_threshold_event(qts), ==, i < 2);
         }
-        g_assert_cmpint(qtest_get_irq(qts, 3), ==, !legacy);
+        g_assert_false(qtest_get_irq(qts, 3));
         qtest_memread(qts, FAULT_MEMORY + 0x8000, after, sizeof(after));
         g_assert_cmpmem(before, sizeof(before), after, sizeof(after));
         rx_retirement_packet(qts, host_fd, 0xb000, 3);
@@ -4891,8 +5342,46 @@ static void test_rx_threshold_retirement(void)
         qtest_writeq(qts, ETH_BASE + INT_STATUS, 8);
         g_assert_true(rx_threshold_event(qts));
         qtest_writeq(qts, ETH_BASE + INT_STATUS, 32);
-        g_assert_cmpint(rx_threshold_event(qts), ==, !legacy);
+        g_assert_true(rx_threshold_event(qts));
     }
+}
+
+static void test_rx_threshold_level(void)
+{
+    QTestState *qts = o2_none_shared();
+
+    loopback_start(qts, (1U << 2) | (1U << 3));
+    qtest_writeq(qts, ETH_BASE + RX_INT_ALIAS, (4U << 4) | (1U << 9));
+    g_assert_false(rx_threshold_event(qts));
+    for (unsigned i = 0; i < 3; i++) {
+        loopback_descriptor(qts, i, 0);
+    }
+    qtest_writeq(qts, ETH_BASE + TX_POINTER, 2);
+    qtest_writeq(qts, ETH_BASE + INT_STATUS, 32);
+    g_assert_true(rx_threshold_event(qts));
+
+    /* A delay register alone holds nothing back. */
+    qtest_writeq(qts, ETH_BASE + RX_DELAY, 2);
+    for (unsigned i = 4; i < 8; i++) {
+        qtest_writeq(qts, ETH_BASE + RX_FIFO_PORT,
+                     RAM_FULL + 0x8000 + 4096 * i);
+    }
+    qtest_writeq(qts, ETH_BASE + RX_INT_ALIAS, (6U << 4) | (1U << 9));
+    g_assert_false(rx_threshold_event(qts));
+    qtest_writeq(qts, ETH_BASE + RX_INT_ALIAS, (4U << 4) | (1U << 9));
+    g_assert_true(rx_threshold_event(qts));
+    qtest_writeq(qts, ETH_BASE + INT_STATUS, 32);
+    g_assert_true(rx_threshold_event(qts));
+
+    /* A received packet does, until the count runs out. */
+    qtest_writeq(qts, ETH_BASE + RX_INT_ALIAS, (6U << 4) | (1U << 9));
+    qtest_writeq(qts, ETH_BASE + TX_POINTER, 3);
+    qtest_clock_step(qts, 2 * 30690 - 1);
+    g_assert_false(rx_threshold_event(qts));
+    qtest_clock_step(qts, 1);
+    g_assert_true(rx_threshold_event(qts));
+    qtest_writeq(qts, ETH_BASE + INT_STATUS, 32);
+    g_assert_true(rx_threshold_event(qts));
 }
 
 static void test_rx_threshold_legacy_machine(void)
@@ -4949,8 +5438,8 @@ static void test_rx_threshold_aliases_and_masks(void)
     qtest_writeq(qts, ETH_BASE + RX_INT_ALIAS, 7U << 4);
     g_assert_false(rx_threshold_event(qts));
     qtest_writeq(qts, ETH_BASE + RX_INT_ALIAS, (8U << 4) | (1U << 9));
-    g_assert_false(rx_threshold_event(qts));
-    g_assert_false(qtest_get_irq(qts, 3));
+    g_assert_true(rx_threshold_event(qts));
+    g_assert_true(qtest_get_irq(qts, 3));
     rx_retirement_packet(qts, host_fd, 0x9000, 1);
     g_assert_true(rx_threshold_event(qts));
     qtest_writeq(qts, ETH_BASE + DMA_CONTROL,
@@ -4961,15 +5450,15 @@ static void test_rx_threshold_aliases_and_masks(void)
                  rx_retirement_control(6, false) & ~(1U << 15));
     g_assert_false(rx_threshold_event(qts));
     qtest_writeq(qts, ETH_BASE + DMA_CONTROL, rx_retirement_control(8, false));
-    g_assert_false(rx_threshold_event(qts));
+    g_assert_true(rx_threshold_event(qts));
     rx_retirement_packet(qts, host_fd, 0xa000, 2);
     g_assert_true(rx_threshold_event(qts));
     qtest_writeq(qts, ETH_BASE + INT_STATUS, 32);
-    g_assert_false(rx_threshold_event(qts));
+    g_assert_true(rx_threshold_event(qts));
     for (unsigned enabled = 0; enabled < 2; enabled++) {
         qtest_writeq(qts, ETH_BASE + RX_INT_ALIAS,
                      (8U << 4) | (enabled ? 1U << 9 : 0));
-        g_assert_false(rx_threshold_event(qts));
+        g_assert_true(rx_threshold_event(qts));
     }
     rx_retirement_packet(qts, host_fd, 0xb000, 3);
     g_assert_true(rx_threshold_event(qts));
@@ -4983,6 +5472,476 @@ static void test_rx_threshold_aliases_and_masks(void)
     rx_retirement_packet(qts, host_fd, 0x8000, 0);
     qtest_writeq(qts, ETH_BASE + RX_FIFO_PORT, RAM_FULL + 0x8000);
     g_assert_false(rx_threshold_event(qts));
+}
+
+#define METH_DMA_CONTROL ((1U << 15) | (1U << 9) | (4U << 12) | (16U << 4) | 2)
+#define METH_CLUSTER(i) (RAM_FULL + 0x10000 + 4096 * (i))
+
+/* The default o2, set up as Linux meth does it: 16 clusters, threshold 16. */
+static QTestState *meth_start(int sv[2])
+{
+    QTestState *qts;
+
+    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
+    socket_timeout(sv[0]);
+    qts = qtest_initf("-M o2,register-test-profile=on,"
+                      "bank-profile=8x128m-synthetic,"
+                      "crime-profile=legacy-software,phy-ics1890=on,"
+                      "phy-address=8 -m 1G "
+                      "-nic socket,id=n0,fd=%d,model=sgi-mace-eth", sv[1]);
+    for (unsigned bank = 0; bank < 8; bank++) {
+        qtest_writeq(qts, 0x14000208 + 8 * bank, 0x100 | (bank << 2));
+    }
+    mdio_write(qts, 8, 0, 0x2100);
+    qtest_writeq(qts, ETH_BASE + MAC_CONTROL, 3U << 5);
+    for (unsigned i = 0; i < 16; i++) {
+        qtest_writeq(qts, ETH_BASE + RX_FIFO_PORT, METH_CLUSTER(i));
+    }
+    qtest_writeq(qts, ETH_BASE + DMA_CONTROL, METH_DMA_CONTROL);
+    return qts;
+}
+
+/* Frames numbered from @first, told apart by a payload byte. */
+static void numbered_send(int fd, unsigned first, unsigned frames)
+{
+    uint8_t frame[60];
+
+    rx_sequence_frame(frame, 0);
+    for (unsigned i = 0; i < frames; i++) {
+        frame[14] = first + i;
+        socket_send_frame(fd, frame, sizeof(frame));
+    }
+}
+
+/* Cluster @slot holds frame @number; mark it unused again. */
+static void take_frame(QTestState *qts, unsigned slot, unsigned number)
+{
+    uint8_t landed;
+
+    g_assert_cmphex(eth_status(qts, METH_CLUSTER(slot)) >> 63, ==, 1);
+    qtest_memread(qts, METH_CLUSTER(slot) + 34 + 14, &landed, 1);
+    g_assert_cmpuint(landed, ==, number);
+    qtest_memset(qts, METH_CLUSTER(slot), 0, 8);
+}
+
+struct meth {
+    unsigned rx_write; /* next cluster the driver takes */
+    unsigned taken;    /* frames taken so far, in order */
+    int fd;
+    unsigned more;     /* frames to send, from 40, inside the handler */
+};
+
+/*
+ * meth_interrupt() with its error and receive handlers. Returns the status
+ * bits seen, or 0 if the loop is still running after eight passes.
+ */
+static unsigned meth_interrupt(QTestState *qts, struct meth *m)
+{
+    unsigned seen = 0;
+
+    for (unsigned pass = 0; pass < 8; pass++) {
+        uint64_t status;
+        uint64_t dma = METH_DMA_CONTROL;
+        unsigned rptr;
+
+        qtest_clock_step(qts, 125000);
+        status = qtest_readq(qts, ETH_BASE + INT_STATUS);
+        rptr = (status >> 8) & 15;
+        if (!(status & 0xff)) {
+            return seen;
+        }
+        seen |= status & 0xff;
+        if (status & 0xdc) {
+            if (status & 0x40) {
+                qtest_writeq(qts, ETH_BASE + INT_STATUS, 0x40);
+                dma &= ~(1U << 15);
+                qtest_writeq(qts, ETH_BASE + DMA_CONTROL, dma);
+                rptr = (rptr - 1) & 15;
+            }
+            qtest_writeq(qts, ETH_BASE + INT_STATUS, 0xdc);
+        }
+        if (m->more) {
+            numbered_send(m->fd, 40, m->more);
+            m->more = 0;
+        }
+        if (status & 0x20) {
+            qtest_writeq(qts, ETH_BASE + DMA_CONTROL, dma & ~(1U << 9));
+            while (m->rx_write != rptr) {
+                take_frame(qts, m->rx_write, m->taken++);
+                qtest_writeq(qts, ETH_BASE + RX_FIFO_PORT,
+                             METH_CLUSTER(m->rx_write));
+                m->rx_write = (m->rx_write + 1) & 15;
+            }
+            qtest_writeq(qts, ETH_BASE + DMA_CONTROL, METH_DMA_CONTROL);
+            qtest_writeq(qts, ETH_BASE + INT_STATUS, 0x20);
+        }
+    }
+    return 0;
+}
+
+static void test_rx_underflow_meth_burst(void)
+{
+    /* The second pass sends another burst while the handler runs. */
+    for (unsigned more = 0; more <= 20; more += 20) {
+        int sv[2];
+        QTestState *qts = meth_start(sv);
+        struct meth m = { .fd = sv[0], .more = more };
+        SgiWait wait;
+
+        numbered_send(sv[0], 0, 40);
+        wait_fifo_count(qts, 0);
+        wait_underflow(qts);
+        sgi_wait_start(&wait, "every frame through the Linux handler");
+        while (m.taken < 40 + more) {
+            meth_interrupt(qts, &m);
+            sgi_wait_pause(&wait, 1000);
+        }
+        qtest_quit(qts);
+        close(sv[0]);
+        close(sv[1]);
+    }
+}
+
+/* The IRIX order: take and repost by the five-bit index, then ack 0xc0. */
+static void irix_interrupt(QTestState *qts, unsigned *rx_read, unsigned *taken)
+{
+    for (unsigned pass = 0; pass < 8; pass++) {
+        uint64_t status;
+
+        qtest_clock_step(qts, 125000);
+        status = qtest_readq(qts, ETH_BASE + INT_STATUS);
+        while (*rx_read != ((status >> 8) & 31)) {
+            take_frame(qts, *rx_read & 15, (*taken)++);
+            qtest_writeq(qts, ETH_BASE + RX_FIFO_PORT,
+                         METH_CLUSTER(*rx_read & 15));
+            *rx_read = (*rx_read + 1) & 31;
+        }
+        if (!(status & 0xc0)) {
+            return;
+        }
+        qtest_writeq(qts, ETH_BASE + INT_STATUS, 0xc0);
+    }
+    g_assert_not_reached();
+}
+
+static void test_rx_underflow_irix(void)
+{
+    unsigned rx_read = 0, taken = 0;
+    int sv[2];
+    QTestState *qts = meth_start(sv);
+    SgiWait wait;
+
+    numbered_send(sv[0], 0, 40);
+    wait_fifo_count(qts, 0);
+    wait_underflow(qts);
+    sgi_wait_start(&wait, "40 frames through the IRIX handler");
+    while (taken < 40) {
+        irix_interrupt(qts, &rx_read, &taken);
+        sgi_wait_pause(&wait, 1000);
+    }
+    qtest_quit(qts);
+    close(sv[0]);
+    close(sv[1]);
+}
+
+static void test_rx_underflow_waits(void)
+{
+    int sv[2];
+    QTestState *qts = meth_start(sv);
+
+    /* Sixteen land; three wait and the flag is up. */
+    numbered_send(sv[0], 0, 19);
+    wait_fifo_count(qts, 0);
+    wait_underflow(qts);
+    /* With no buffer it comes back after every acknowledge. */
+    for (unsigned i = 0; i < 3; i++) {
+        qtest_writeq(qts, ETH_BASE + INT_STATUS, 0x40);
+        wait_underflow(qts);
+    }
+    /* Posting delivers in order; nothing was lost. */
+    for (unsigned i = 0; i < 3; i++) {
+        take_frame(qts, i, i);
+        qtest_writeq(qts, ETH_BASE + RX_FIFO_PORT, METH_CLUSTER(i));
+        wait_rx_status(qts, METH_CLUSTER(i));
+        take_frame(qts, i, 16 + i);
+    }
+    /* With nothing waiting the flag stays clear. */
+    for (unsigned i = 0; i < 3; i++) {
+        qtest_writeq(qts, ETH_BASE + INT_STATUS, 0x40);
+        qtest_clock_step(qts, 125000);
+        g_assert_cmphex(qtest_readq(qts, ETH_BASE + INT_STATUS) & 0x40, ==, 0);
+    }
+    qtest_quit(qts);
+    close(sv[0]);
+    close(sv[1]);
+}
+
+static void tx_done_send(QTestState *qts, uint64_t ring, unsigned slot)
+{
+    uint8_t entry[128] = {};
+
+    /* Interrupt when sent; 60 inline bytes. */
+    store_be64(entry, (1U << 24) | (68U << 16) | 59);
+    qtest_memwrite(qts, ring + slot * 128, entry, sizeof(entry));
+    qtest_writeq(qts, ETH_BASE + TX_POINTER, slot + 1);
+}
+
+static bool tx_done(QTestState *qts)
+{
+    return qtest_readq(qts, ETH_BASE + INT_STATUS) & 2;
+}
+
+static void test_tx_done_wire_time(void)
+{
+    const uint64_t ring = RAM_FULL + 0x4000;
+
+    for (unsigned fast = 0; fast < 2; fast++) {
+        /* 8 preamble, 60, 4 FCS and 12 gap bytes. */
+        const int64_t wire = 84 * (fast ? 80 : 800);
+        int sv[2];
+        QTestState *qts = meth_start(sv);
+
+        if (!fast) {
+            mdio_write(qts, 8, 0, 0x0100); /* 10 Mb/s, no negotiation */
+        }
+        qtest_writeq(qts, ETH_BASE + TX_BASE, ring);
+        tx_done_send(qts, ring, 0);
+        g_assert_false(tx_done(qts));
+        qtest_clock_step(qts, wire - 1);
+        g_assert_false(tx_done(qts));
+        qtest_clock_step(qts, 1);
+        g_assert_true(tx_done(qts));
+        qtest_writeq(qts, ETH_BASE + INT_STATUS, 2);
+
+        /* A second request while one is pending keeps the first time. */
+        tx_done_send(qts, ring, 1);
+        qtest_clock_step(qts, wire / 2);
+        tx_done_send(qts, ring, 2);
+        qtest_clock_step(qts, wire - wire / 2);
+        g_assert_true(tx_done(qts));
+        qtest_writeq(qts, ETH_BASE + INT_STATUS, 2);
+        qtest_clock_step(qts, wire);
+        g_assert_false(tx_done(qts));
+
+        tx_done_send(qts, ring, 3);
+        qtest_writeq(qts, ETH_BASE + MAC_CONTROL, (3U << 5) | 1);
+        qtest_clock_step(qts, wire);
+        g_assert_false(tx_done(qts));
+        qtest_quit(qts);
+        close(sv[0]);
+        close(sv[1]);
+    }
+}
+
+static void test_tx_done_migration(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("mace-tx-done-XXXXXX", NULL);
+    g_autofree char *socket = g_build_filename(dir, "migration.sock", NULL);
+    g_autofree char *uri = g_strdup_printf("unix:%s", socket);
+    const uint64_t ring = FAULT_MEMORY + 0x4000;
+    int sv[2], dest_sv[2];
+    QTestState *from = rx_retirement_start(sv, 1, 0, false);
+    QTestState *to = fault_eth_start_mode(dest_sv, true, true);
+    SgiWait wait;
+
+    /* The fixture's DMA address RAM_FULL is its memory at FAULT_MEMORY. */
+    qtest_writeq(from, ETH_BASE + TX_BASE, RAM_FULL + 0x4000);
+    qtest_writeq(from, ETH_BASE + DMA_CONTROL,
+                 qtest_readq(from, ETH_BASE + DMA_CONTROL) | 2);
+    tx_done_send(from, ring, 0);
+    g_assert_false(tx_done(from));
+    qtest_qmp_assert_success(from, "{'execute':'stop'}");
+    qtest_qmp_assert_success(to,
+        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    sgi_migrate_stopped(from, uri);
+    sgi_wait_migration(to, "completed");
+    qtest_qmp_assert_success(to, "{'execute':'cont'}");
+    g_assert_false(tx_done(to));
+    /* The destination's qtest clock starts behind the source's. */
+    sgi_wait_start(&wait, "MACE transmit done after migration");
+    while (!tx_done(to)) {
+        qtest_clock_step(to, 10000000);
+        sgi_wait_pause(&wait, 1000);
+    }
+    qtest_quit(to);
+    qtest_quit(from);
+    close(sv[0]);
+    close(sv[1]);
+    close(dest_sv[0]);
+    close(dest_sv[1]);
+    g_unlink(socket);
+    g_rmdir(dir);
+}
+
+static void test_rx_underflow_deadline(void)
+{
+    /* 8 preamble, 1514, 4 FCS and 12 gap bytes at 80 ns each. */
+    const int64_t wire = 1538 * 80;
+    uint8_t frame[1514] = {};
+    int sv[2];
+    QTestState *qts = meth_start(sv);
+
+    rx_sequence_frame(frame, 0);
+    numbered_send(sv[0], 0, 16);
+    wait_fifo_count(qts, 0);
+
+    socket_send_frame(sv[0], frame, sizeof(frame));
+    sgi_wait_socket_read(sv[0]);
+    qtest_clock_step(qts, wire - 1);
+    g_assert_cmphex(qtest_readq(qts, ETH_BASE + INT_STATUS) & 0x40, ==, 0);
+    qtest_clock_step(qts, 1);
+    g_assert_cmphex(qtest_readq(qts, ETH_BASE + INT_STATUS) & 0x40, ==, 0x40);
+
+    take_frame(qts, 0, 0);
+    qtest_writeq(qts, ETH_BASE + RX_FIFO_PORT, METH_CLUSTER(0));
+    wait_rx_status(qts, METH_CLUSTER(0));
+    qtest_writeq(qts, ETH_BASE + INT_STATUS, 0x40);
+
+    /* A buffer posted in time gets the frame and leaves no flag. */
+    socket_send_frame(sv[0], frame, sizeof(frame));
+    sgi_wait_socket_read(sv[0]);
+    qtest_clock_step(qts, wire / 2);
+    take_frame(qts, 1, 1);
+    qtest_writeq(qts, ETH_BASE + RX_FIFO_PORT, METH_CLUSTER(1));
+    wait_rx_status(qts, METH_CLUSTER(1));
+    qtest_clock_step(qts, wire);
+    g_assert_cmphex(qtest_readq(qts, ETH_BASE + INT_STATUS) & 0x40, ==, 0);
+    qtest_quit(qts);
+    close(sv[0]);
+    close(sv[1]);
+}
+
+static void test_rx_underflow_meth(void)
+{
+    int sv[2];
+    QTestState *qts = meth_start(sv);
+    struct meth m = {};
+
+    /*
+     * Inferred: with exactly 16 frames, a chip too would leave the loop
+     * running until another frame arrives.
+     */
+    numbered_send(sv[0], 0, 16);
+    wait_fifo_count(qts, 0);
+    g_assert_cmpuint((qtest_readq(qts, ETH_BASE + INT_STATUS) >> 8) & 31,
+                     ==, 16);
+    g_assert_cmphex(meth_interrupt(qts, &m), ==, 0);
+    numbered_send(sv[0], 16, 1);
+    wait_underflow(qts);
+    g_assert_cmphex(meth_interrupt(qts, &m), ==, 0x60);
+    qtest_quit(qts);
+    close(sv[0]);
+    close(sv[1]);
+}
+
+static void test_rx_waiting_reset_release(void)
+{
+    /* The second pass also stages a transmit, which release must not send. */
+    for (unsigned staged = 0; staged < 2; staged++) {
+        int sv[2];
+        QTestState *qts = meth_start(sv);
+
+        /* Buffers and DMA are set up while the MAC is held. */
+        qtest_writeq(qts, ETH_BASE + MAC_CONTROL, (3U << 5) | 1);
+        qtest_writeq(qts, ETH_BASE + RX_FIFO_PORT, METH_CLUSTER(0));
+        qtest_writeq(qts, ETH_BASE + DMA_CONTROL, METH_DMA_CONTROL);
+        numbered_send(sv[0], 0, 1);
+        sgi_wait_socket_read(sv[0]);
+        /* Retry it with the MAC still held; the read lets the retry run. */
+        qtest_writeq(qts, ETH_BASE + DMA_CONTROL, METH_DMA_CONTROL);
+        qtest_readq(qts, ETH_BASE + INT_STATUS);
+        if (staged) {
+            qtest_writeq(qts, ETH_BASE + TX_POINTER, 1);
+        }
+        qtest_writeq(qts, ETH_BASE + MAC_CONTROL, 3U << 5);
+        wait_rx_status(qts, METH_CLUSTER(0));
+        take_frame(qts, 0, 0);
+        g_assert_cmphex(qtest_readq(qts, ETH_BASE + TX_POINTER), ==, staged);
+        qtest_quit(qts);
+        close(sv[0]);
+        close(sv[1]);
+    }
+}
+
+static void marked_send(int fd, unsigned marker)
+{
+    uint8_t frame[60];
+
+    rx_sequence_frame(frame, marker);
+    socket_send_frame(fd, frame, sizeof(frame));
+    sgi_wait_socket_read(fd);
+}
+
+static void assert_frame_at(QTestState *qts, uint64_t cluster, unsigned marker)
+{
+    uint8_t frame[60], landed[60];
+
+    rx_sequence_frame(frame, marker);
+    wait_rx_status(qts, cluster);
+    qtest_memread(qts, cluster + 34, landed, sizeof(landed));
+    g_assert_cmpmem(landed, sizeof(landed), frame, sizeof(frame));
+}
+
+static void test_rx_underflow_migration(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("mace-rx-under-XXXXXX", NULL);
+    g_autofree char *socket = g_build_filename(dir, "migration.sock", NULL);
+    g_autofree char *uri = g_strdup_printf("unix:%s", socket);
+    int sv[2], dest_sv[2];
+    QTestState *from = rx_retirement_start(sv, 1, 0, false);
+    QTestState *to = fault_eth_start_mode(dest_sv, true, true);
+    uint64_t events;
+
+    marked_send(sv[0], 0);
+    wait_fifo_count(from, 0);
+    /* Snapshot with the frame waiting and the flag not yet due. */
+    marked_send(sv[0], 1);
+    events = qtest_readq(from, ETH_BASE + INT_STATUS);
+    qtest_qmp_assert_success(from, "{'execute':'stop'}");
+    qtest_qmp_assert_success(to,
+        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    sgi_migrate_stopped(from, uri);
+    sgi_wait_migration(to, "completed");
+    qtest_qmp_assert_success(to, "{'execute':'cont'}");
+    g_assert_cmphex(qtest_readq(to, ETH_BASE + INT_STATUS), ==, events);
+    g_assert_cmphex(events & 0x40, ==, 0);
+    wait_underflow(to);
+
+    /* The waiting frame stays behind; later ones wait for a buffer. */
+    marked_send(dest_sv[0], 3);
+    qtest_writeq(to, ETH_BASE + INT_STATUS, 0x40);
+    wait_underflow(to);
+    qtest_writeq(to, ETH_BASE + RX_FIFO_PORT, RAM_FULL + 0x9000);
+    assert_frame_at(to, FAULT_MEMORY + 0x9000, 3);
+    qtest_quit(to);
+    qtest_quit(from);
+    close(sv[0]);
+    close(sv[1]);
+    close(dest_sv[0]);
+    close(dest_sv[1]);
+    g_unlink(socket);
+    g_rmdir(dir);
+}
+
+/*
+ * Bit 5 follows the count with the MAC held and transmit off; receive DMA off
+ * masks it. Keeping an already set bit while masked is the model's choice.
+ */
+static void test_rx_threshold_gates(void)
+{
+    QTestState *qts = o2_none_shared();
+
+    qtest_writeq(qts, CRIME_ENABLE, 8);
+    g_assert_cmphex(qtest_readq(qts, ETH_BASE + MAC_CONTROL) & 1, ==, 1);
+    qtest_writeq(qts, ETH_BASE + DMA_CONTROL, (1U << 9) | (1U << 4));
+    g_assert_cmphex(qtest_readq(qts, ETH_BASE + INT_STATUS) & 32, ==, 0);
+    qtest_writeq(qts, ETH_BASE + DMA_CONTROL,
+                 (1U << 15) | (1U << 9) | (1U << 4));
+    g_assert_cmphex(qtest_readq(qts, ETH_BASE + INT_STATUS) & 32, ==, 32);
+    g_assert_true(qtest_readq(qts, CRIME_STATUS) & 8);
+    qtest_writeq(qts, ETH_BASE + DMA_CONTROL, (1U << 9) | (1U << 4));
+    g_assert_cmphex(qtest_readq(qts, ETH_BASE + INT_STATUS) & 32, ==, 32);
+    g_assert_false(qtest_readq(qts, CRIME_STATUS) & 8);
 }
 
 static void test_rx_threshold_field_values(void)
@@ -4999,9 +5958,10 @@ static void test_rx_threshold_field_values(void)
             qtest_system_reset(qts);
             mdio_write(qts, 8, 0, 0x2100);
             rx_retirement_config(qts, posted, 0, false);
+            /* 31 is past the specified 0 to 16; comparing it is a choice. */
             qtest_writeq(qts, ETH_BASE + RX_INT_ALIAS,
                          (31U << 4) | (1U << 9));
-            g_assert_false(rx_threshold_event(qts));
+            g_assert_true(rx_threshold_event(qts));
             rx_retirement_packet(qts, host_fd, 0x8000, 0);
             if (count == 16) {
                 qtest_writeq(qts, ETH_BASE + RX_FIFO_PORT, RAM_FULL + 0x8000);
@@ -5022,7 +5982,7 @@ static void test_rx_threshold_field_values(void)
             g_assert_false(rx_threshold_event(qts));
             qtest_writeq(qts, ETH_BASE + RX_INT_ALIAS,
                          (((count + 1) & 31) << 4) | (1U << 9));
-            g_assert_false(rx_threshold_event(qts));
+            g_assert_true(rx_threshold_event(qts));
         }
     }
 }
@@ -5120,6 +6080,9 @@ static void test_rx_threshold_other_causes(void)
 
     rx_retirement_packet(qts, host_fd, 0x8000, 0);
     qtest_writeq(qts, ETH_BASE + MAC_CONTROL, (3U << 5) | (1U << 7));
+    /* Transmit DMA on, so that the link failure reaches the line. */
+    qtest_writeq(qts, ETH_BASE + DMA_CONTROL,
+                 rx_retirement_control(1, false) | 2);
     qtest_qmp_assert_success(qts,
         "{'execute':'set_link','arguments':{'name':'n0','up':false}}");
     g_assert_cmphex(qtest_readq(qts, ETH_BASE + INT_STATUS) & 0x24, ==, 0x24);
@@ -5288,9 +6251,82 @@ static void test_rx_threshold_migration_mismatch(void)
     g_rmdir(dir);
 }
 
+/* FIFO indices and the write pointer no device could hold are refused. */
+static void test_migration_rejects_bad_indices(void)
+{
+    static const char name[] = "\x0csgi-mace-eth";
+    /* Bytes from the first field, and the low byte's good and bad values. */
+    static const struct {
+        size_t offset;
+        uint8_t good, bad_high, bad;
+    } cases[] = {
+        { 150, 0, 0, 16 },  /* rx_read */
+        { 151, 3, 0, 16 },  /* rx_write */
+        { 152, 3, 0, 17 },  /* rx_count */
+        { 81, 5, 2, 0 },    /* tx_write = 512 */
+    };
+    g_autofree char *dir = g_dir_make_tmp("mace-eth-bad-XXXXXX", NULL);
+    g_autofree char *path = g_build_filename(dir, "state", NULL);
+    g_autofree char *uri = g_strdup_printf("file:%s", path);
+    g_autofree char *stream = NULL;
+    const char *machine = "-M o2,register-test-profile=on -m 64M -nic none";
+    QTestState *from = qtest_init(machine);
+    char *fields;
+    size_t length;
+
+    for (unsigned i = 0; i < 3; i++) {
+        qtest_writeq(from, ETH_BASE + RX_FIFO_PORT, RAM_FULL + 0x1000 * i);
+    }
+    qtest_writeq(from, ETH_BASE + TX_POINTER, 5);
+    qtest_qmp_assert_success(from, "{'execute':'stop'}");
+    sgi_migrate_stopped(from, uri);
+    qtest_quit(from);
+    g_assert_true(g_file_get_contents(path, &stream, &length, NULL));
+    fields = memmem(stream, length, name, sizeof(name) - 1);
+    g_assert_nonnull(fields);
+    fields += sizeof(name) - 1 + 4 + 4; /* instance and version */
+
+    for (unsigned i = 0; i < ARRAY_SIZE(cases); i++) {
+        char *field = fields + cases[i].offset;
+        char high = field[-1];
+        QTestState *to = qtest_initf("%s -incoming defer", machine);
+        SgiWait wait;
+
+        g_assert_cmpuint((uint8_t)*field, ==, cases[i].good);
+        *field = cases[i].bad;
+        if (cases[i].bad_high) {
+            field[-1] = cases[i].bad_high;
+        }
+        g_assert_true(g_file_set_contents(path, stream, length, NULL));
+        *field = cases[i].good;
+        field[-1] = high;
+
+        qtest_qmp_assert_success(to,
+            "{'execute':'migrate-incoming','arguments':{'uri':%s,"
+            "'exit-on-error':false}}", uri);
+        sgi_wait_start(&wait, "MACE Ethernet bad state refusal");
+        for (;;) {
+            g_autoptr(QDict) reply = qtest_qmp_assert_success_ref(to,
+                "{'execute':'query-migrate'}");
+            const char *status = qdict_get_try_str(reply, "status");
+
+            g_assert_cmpstr(status, !=, "completed");
+            if (!g_strcmp0(status, "failed")) {
+                break;
+            }
+            sgi_wait_pause(&wait, 1000);
+        }
+        qtest_quit(to);
+    }
+    g_assert_cmpint(g_unlink(path), ==, 0);
+    g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
+    qtest_add_func("/sgi/mace/ethernet/migration-rejects-bad-indices",
+                   test_migration_rejects_bad_indices);
     qtest_add_func("/sgi/mace/ethernet/rx-host-admission",
                    test_rx_host_admission);
     qtest_add_func("/sgi/mace/ethernet/rx-host-gather-admission",
@@ -5303,6 +6339,28 @@ int main(int argc, char **argv)
                    test_rx_host_dma_fault);
     qtest_add_func("/sgi/mace/ethernet/rx-threshold-retirement",
                    test_rx_threshold_retirement);
+    qtest_add_func("/sgi/mace/ethernet/rx-underflow-meth",
+                   test_rx_underflow_meth);
+    qtest_add_func("/sgi/mace/ethernet/rx-underflow-meth-burst",
+                   test_rx_underflow_meth_burst);
+    qtest_add_func("/sgi/mace/ethernet/rx-underflow-waits",
+                   test_rx_underflow_waits);
+    qtest_add_func("/sgi/mace/ethernet/tx-done-wire-time",
+                   test_tx_done_wire_time);
+    qtest_add_func("/sgi/mace/ethernet/tx-done-migration",
+                   test_tx_done_migration);
+    qtest_add_func("/sgi/mace/ethernet/rx-underflow-deadline",
+                   test_rx_underflow_deadline);
+    qtest_add_func("/sgi/mace/ethernet/rx-underflow-irix",
+                   test_rx_underflow_irix);
+    qtest_add_func("/sgi/mace/ethernet/rx-waiting-reset-release",
+                   test_rx_waiting_reset_release);
+    qtest_add_func("/sgi/mace/ethernet/rx-underflow-migration",
+                   test_rx_underflow_migration);
+    qtest_add_func("/sgi/mace/ethernet/rx-threshold-gates",
+                   test_rx_threshold_gates);
+    qtest_add_func("/sgi/mace/ethernet/rx-threshold-level",
+                   test_rx_threshold_level);
     qtest_add_func("/sgi/mace/ethernet/rx-threshold-legacy-machine",
                    test_rx_threshold_legacy_machine);
     qtest_add_func("/sgi/mace/ethernet/rx-threshold-aliases-masks",
@@ -5399,6 +6457,27 @@ int main(int argc, char **argv)
                    test_tx_two_concat_and_hole);
     qtest_add_func("/sgi/mace/ethernet/rx-filter-raw-dma",
                    test_rx_filter_and_raw_dma);
+    qtest_add_func("/sgi/mace/ethernet/rx-multicast-hash",
+                   test_rx_multicast_hash);
+    qtest_add_func("/sgi/mace/ethernet/rx-group-flags", test_rx_group_flags);
+    qtest_add_func("/sgi/mace/ethernet/rx-secondary-station",
+                   test_rx_secondary_station);
+    qtest_add_func("/sgi/mace/ethernet/mac-loopback", test_mac_loopback);
+    qtest_add_func("/sgi/mace/ethernet/loopback-ignores-network",
+                   test_loopback_ignores_network);
+    qtest_add_func("/sgi/mace/ethernet/loopback-no-buffer",
+                   test_loopback_no_buffer);
+    qtest_add_func("/sgi/mace/ethernet/tx-collision-abort",
+                   test_tx_collision_abort);
+    qtest_add_func("/sgi/mace/ethernet/rx-gather-sequence",
+                   test_rx_gather_sequence);
+    qtest_add_func("/sgi/mace/ethernet/held-reset-storage",
+                   test_held_reset_storage);
+    qtest_add_func("/sgi/mace/ethernet/tx-base-low-bits",
+                   test_tx_base_low_bits);
+    qtest_add_func("/sgi/mace/ethernet/subsection-migration",
+                   test_subsection_migration);
+    qtest_add_func("/sgi/mace/ethernet/hash-output", test_hash_output);
     qtest_add_func("/sgi/mace/ethernet/rx-progress", test_rx_progress);
     qtest_add_func("/sgi/mace/ethernet/rx-progress-reset",
                    test_rx_progress_reset);
@@ -5428,6 +6507,8 @@ int main(int argc, char **argv)
                    test_rx_reinit_active_16k_then_zero);
     qtest_add_func("/sgi/mace/ethernet/unfitted-crime-bank",
                    test_unfitted_crime_bank);
+    qtest_add_func("/sgi/mace/ethernet/unrecorded-miss-keeps-cpu-error",
+                   test_unrecorded_miss_keeps_cpu_error);
     qtest_add_func("/sgi/mace/ethernet/no-ecc-dma-alias",
                    test_no_ecc_dma_alias);
     qtest_add_func("/sgi/mace/ethernet/low-dma-default-failure",

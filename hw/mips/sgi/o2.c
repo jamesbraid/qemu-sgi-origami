@@ -2427,7 +2427,7 @@ static void o2_init(MachineState *machine)
     mace = qdev_new("sgi-mace");
     if (s->legacy_crime_software) {
         sgi_mace_enable_serial_ring_offsets(mace, &error_fatal);
-        sgi_mace_enable_rx_threshold_retirement(mace, &error_fatal);
+        sgi_mace_enable_rx_host_flow_control(mace, &error_fatal);
     }
     if (sgi_storage_node(s->storage, "nvram0")) {
         object_property_set_str(OBJECT(mace), "drive",

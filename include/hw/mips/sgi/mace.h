@@ -10,7 +10,9 @@
 #define TYPE_SGI_MACE "sgi-mace"
 OBJECT_DECLARE_SIMPLE_TYPE(SGIMACEState, SGI_MACE)
 
-void sgi_mace_enable_rx_threshold_retirement(DeviceState *dev, Error **errp);
+void sgi_mace_enable_rx_host_flow_control(DeviceState *dev, Error **errp);
+/* Whether "volume" input @button (0 down, 1 up) is being held. */
+bool sgi_mace_volume_held(DeviceState *dev, unsigned button);
 void sgi_mace_enable_serial_ring_offsets(DeviceState *dev, Error **errp);
 void sgi_mace_enable_storage_diagnostic(DeviceState *dev, Error **errp);
 
