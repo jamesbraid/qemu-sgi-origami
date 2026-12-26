@@ -287,14 +287,18 @@ counter runs: ``DV2`` clear with ``DV1`` set counts. Any other combination
 holds the counter and stops the update cycle and the periodic interrupt
 :src:`maxim-ds1685-ds1687-rev-10-12 p. 11, 15`, *established*.
 
-While counting and with ``SET`` clear, an update cycle runs every second of
-virtual time. It rewrites the visible bytes from the counter, sets ``UF``,
-checks the alarm and then the wake-up alarm. The time fields come from QEMU's
-selected ``-rtc`` clock as UTC fields. The model has no time zone. Setting
-``SET`` inhibits the update cycle and the alarm checks, and clears ``UIE``
-:src:`maxim-ds1685-ds1687-rev-10-12 p. 11-12`, *established*. Clearing
-``SET`` commits the visible bytes to the counter, as the datasheet's
-calendar-set sequence expects.
+While counting and with ``SET`` clear, an update cycle runs at each second
+boundary of QEMU's selected ``-rtc`` clock, timed on virtual time and
+corrected to that boundary each second. A data-port access runs an update
+that is due. It rewrites the visible bytes from the counter, sets ``UF``, checks the
+alarm and then the wake-up alarm. The time fields come from that clock as UTC
+fields. The model has no time zone. Setting ``SET`` inhibits the update cycle
+and the alarm checks, and clears ``UIE``
+:src:`maxim-ds1685-ds1687-rev-10-12 p. 11-12`, *established*. Raising ``SET``
+while counting first copies the current time into the visible bytes. Clearing
+``SET`` commits them to the counter only if a time, date or century byte was
+written while it was up; otherwise the counter is left alone. A ``SET`` found
+raised in a backing image is treated as written.
 
 ``UIP`` is computed. It reads one for the 244 microseconds before the next
 update while the counter runs and ``SET`` is clear
@@ -319,9 +323,10 @@ day byte and sets ``WF``.
 The periodic interrupt sets ``PF`` every ``2^(n-1)`` periods of the 32.768 kHz
 crystal for rate code ``n``. Code 0 is off and codes 1 and 2 behave as 8
 and 9 :src:`maxim-ds1685-ds1687-rev-10-12 p. 11, 16`, *established*. The flag
-is set regardless of ``PIE``. The daylight-saving enable ``DSE`` is stored, and
-setting it logs ``LOG_UNIMP``: the part's fixed pre-2007 United States rule
-is not applied :src:`maxim-ds1685-ds1687-rev-10-12 p. 12`, *established*.
+is set regardless of ``PIE``. The period runs on virtual time; a late timer
+keeps its phase and skips the periods it missed. The daylight-saving enable
+``DSE`` is stored, and setting it logs ``LOG_UNIMP``: the part's fixed pre-2007
+United States rule is not applied :src:`maxim-ds1685-ds1687-rev-10-12 p. 12`, *established*.
 
 Interrupts
 ==========
@@ -514,7 +519,9 @@ Migration
 
 The migration stream carries the index latch, all four register arrays, the
 counter state, the next update time, the periodic period and both timers
-(device version 2). A load recomputes the interrupt output. A load into a
+(device version 2). A subsection, sent only while ``SET`` is up over an unedited
+time, says so. A load restarts the update cycle on the destination's
+``-rtc`` clock and recomputes the interrupt output. A load into a
 running machine and a migration that completes then write the backing
 stores. Migration works only between identical builds.
 
