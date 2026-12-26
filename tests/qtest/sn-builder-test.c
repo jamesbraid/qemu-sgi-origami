@@ -2666,9 +2666,6 @@ static void test_ip53_builds_linked_pic_and_io9(const void *data)
     qtest_writeb(qts, ioc4_memory + 0x380 + 1, 0);
     qtest_writel(qts, ioc4_memory + 0x08, bswap32(0x40));
     g_assert_true(nasid_test_cpu_readq(qts, 0, pic_head + 0x100, &value));
-    g_assert_cmphex(value & (1U << input), !=, 0);
-    qtest_writeq(qts, pic_head + 0x110, 1U << input);
-    g_assert_true(nasid_test_cpu_readq(qts, 0, pic_head + 0x100, &value));
     g_assert_cmphex(value & (1U << input), ==, 0);
     qtest_writeb(qts, ioc4_memory + 0x380 + 3, 3);
     qtest_writeb(qts, ioc4_memory + 0x380 + 2, 1);
@@ -4164,12 +4161,7 @@ static void test_tezro_free_head_intx(const void *data)
             g_assert_cmphex(qtest_readq(qts, TEZRO_INTX_IO9_HEAD + 0x100),
                             ==, io9_status);
 
-            /* Status latches until cleared; lowering drops only the level. */
             tezro_intx_set(qts, head, device, false);
-            g_assert_cmphex(tezro_intx_pending(qts), ==, 0);
-            g_assert_cmphex(qtest_readq(qts, base + 0x100), ==,
-                            UINT64_C(1) << input);
-            qtest_writeq(qts, base + 0x110, UINT64_C(1) << input);
             tezro_intx_assert_quiet(qts);
         }
     }
@@ -4194,7 +4186,6 @@ static void test_tezro_free_head_intx_masked(void)
         g_assert_cmphex(qtest_readq(qts, base + 0x100), ==, 1U << 1);
         g_assert_cmphex(tezro_intx_pending(qts), ==, 0);
         tezro_intx_set(qts, head, 2, false);
-        qtest_writeq(qts, base + 0x110, 1U << 1);
         g_assert_cmphex(qtest_readq(qts, base + 0x100), ==, 0);
         g_assert_cmphex(tezro_intx_pending(qts), ==, 0);
     }
@@ -5013,7 +5004,6 @@ static void test_ip53_bcm5701_direct64_tx(const void *opaque)
 #define IP53_RUNTIME_PI_LEVEL_BCM  0x36
 #define IP53_RUNTIME_PIC_STATUS    (IP53_BCM_RUNTIME_PIC_HEAD0 + 0x100)
 #define IP53_RUNTIME_PIC_ENABLE    (IP53_BCM_RUNTIME_PIC_HEAD0 + 0x108)
-#define IP53_RUNTIME_PIC_CLEAR     (IP53_BCM_RUNTIME_PIC_HEAD0 + 0x110)
 #define IP53_RUNTIME_PIC_MODE      (IP53_BCM_RUNTIME_PIC_HEAD0 + 0x118)
 #define IP53_RUNTIME_PIC_DEST(pin) \
     (IP53_BCM_RUNTIME_PIC_HEAD0 + 0x130 + (pin) * sizeof(uint64_t))
@@ -5071,10 +5061,8 @@ static void ip53_runtime_assert_pic_input(QTestState *qts, unsigned int pin,
     g_assert_cmphex(pending & ip53_runtime_pi_bit(level), !=, 0);
 }
 
-static void ip53_runtime_clear_pic_status(QTestState *qts,
-                                          unsigned int pin)
+static void ip53_runtime_assert_pin_low(QTestState *qts, unsigned int pin)
 {
-    qtest_writeq(qts, IP53_RUNTIME_PIC_CLEAR, UINT64_C(1) << pin);
     g_assert_cmphex(qtest_readq(qts, IP53_RUNTIME_PIC_STATUS) &
                     (UINT64_C(1) << pin), ==, 0);
 }
@@ -5285,7 +5273,7 @@ static void test_ip53_io9_endpoint_interrupt_routes(void)
                     (ip53_runtime_pi_bit(IP53_RUNTIME_PI_LEVEL_ISP) |
                      ip53_runtime_pi_bit(IP53_RUNTIME_PI_LEVEL_BCM)), ==, 0);
     ip53_runtime_clear_ioc4_irq(qts);
-    ip53_runtime_clear_pic_status(qts, 0);
+    ip53_runtime_assert_pin_low(qts, 0);
     g_assert_cmphex(qtest_readq(qts, IP53_PI_PENDING) &
                     ip53_runtime_pi_bit(IP53_RUNTIME_PI_LEVEL_IOC4), ==, 0);
 
@@ -5295,7 +5283,7 @@ static void test_ip53_io9_endpoint_interrupt_routes(void)
                     (ip53_runtime_pi_bit(IP53_RUNTIME_PI_LEVEL_IOC4) |
                      ip53_runtime_pi_bit(IP53_RUNTIME_PI_LEVEL_BCM)), ==, 0);
     ip53_runtime_clear_isp_irq(qts);
-    ip53_runtime_clear_pic_status(qts, 2);
+    ip53_runtime_assert_pin_low(qts, 2);
     g_assert_cmphex(qtest_readq(qts, IP53_PI_PENDING) &
                     ip53_runtime_pi_bit(IP53_RUNTIME_PI_LEVEL_ISP), ==, 0);
 
@@ -5305,7 +5293,7 @@ static void test_ip53_io9_endpoint_interrupt_routes(void)
                     (ip53_runtime_pi_bit(IP53_RUNTIME_PI_LEVEL_IOC4) |
                      ip53_runtime_pi_bit(IP53_RUNTIME_PI_LEVEL_ISP)), ==, 0);
     ip53_runtime_clear_bcm_irq(qts);
-    ip53_runtime_clear_pic_status(qts, 3);
+    ip53_runtime_assert_pin_low(qts, 3);
     g_assert_cmphex(qtest_readq(qts, IP53_PI_PENDING) &
                     ip53_runtime_pi_bit(IP53_RUNTIME_PI_LEVEL_BCM), ==, 0);
 
@@ -5321,7 +5309,7 @@ static void test_ip53_io9_endpoint_interrupt_routes(void)
     g_assert_cmphex(qtest_readq(qts, IP53_PI_PENDING) &
                     ip53_runtime_pi_bit(IP53_RUNTIME_PI_LEVEL_ISP), !=, 0);
     ip53_runtime_clear_isp_irq(qts);
-    ip53_runtime_clear_pic_status(qts, 2);
+    ip53_runtime_assert_pin_low(qts, 2);
     g_assert_cmphex(qtest_readq(qts, IP53_PI_PENDING) &
                     ip53_runtime_pi_bit(IP53_RUNTIME_PI_LEVEL_ISP), ==, 0);
 
@@ -5353,9 +5341,9 @@ static void test_ip53_io9_endpoint_interrupt_routes(void)
     ip53_runtime_clear_ioc4_irq(qts);
     ip53_runtime_clear_isp_irq(qts);
     ip53_runtime_clear_bcm_irq(qts);
-    ip53_runtime_clear_pic_status(qts, 0);
-    ip53_runtime_clear_pic_status(qts, 2);
-    ip53_runtime_clear_pic_status(qts, 3);
+    ip53_runtime_assert_pin_low(qts, 0);
+    ip53_runtime_assert_pin_low(qts, 2);
+    ip53_runtime_assert_pin_low(qts, 3);
     ip53_runtime_test_stop(fixture);
 }
 
@@ -15156,7 +15144,6 @@ static void test_enclosure_dma_and_interrupts(const void *data)
 
         /* INTB, from the slot 2 card, reaches no input. */
         enc_arm_interrupt(qts, w, 0, IP53_PI_LEVEL);
-        enc_writeq(qts, ENC_HEAD(w, 0) + ENC_INT_RESET, 0xff);
         enc_card_interrupt(qts, w, 0, 2, true);
         g_assert_cmphex(enc_readq(qts, ENC_HEAD(w, 0) + ENC_INT_STATUS) &
                         0xff, ==, 0);
@@ -15181,12 +15168,31 @@ static void test_enclosure_dma_and_interrupts(const void *data)
     }
 }
 
+/* Seed the pending bit so a clear packet crossing a down link is visible. */
+static void enc_check_blocked_clear(QTestState *qts, const char *module,
+                                    unsigned int pic, unsigned int link)
+{
+    uint64_t status = ENC_HEAD(enc_widgets[pic], 0) + ENC_INT_STATUS;
+
+    g_assert_cmphex(enc_readq(qts, status) & 1, ==, 1);
+    enc_writeq(qts, ENC_PI_PENDING_MODIFY, 0x100 | IP53_PI_LEVEL);
+    g_assert_cmphex(enc_readq(qts, ENC_PI_PENDING) & IP53_PI_PENDING_BIT,
+                    ==, IP53_PI_PENDING_BIT);
+    enc_set_links_alive(qts, 0xb400 & ~(1u << link));
+    enc_raise(qts, module, pic, 0, false);
+    enc_set_links_alive(qts, 0xb400);
+    g_assert_cmphex(enc_readq(qts, status) & 1, ==, 0);
+    g_assert_cmphex(enc_readq(qts, ENC_PI_PENDING) & IP53_PI_PENDING_BIT,
+                    ==, IP53_PI_PENDING_BIT);
+    enc_writeq(qts, ENC_PI_PENDING_MODIFY, IP53_PI_LEVEL);
+}
+
 /*
  * Test 5: link down and misrouting. A downed sending link (the lower
  * PIC's own, 0xc) reaches no crossbar region; a downed host link takes
  * the unreachable drop on each sender's port. Neither writes memory,
- * latches anything or delivers an interrupt, and each PIC's interrupt
- * status stays set. Widget 3 is an illegal destination, latched on the
+ * latches anything or delivers an interrupt. PIC status follows the pin
+ * even when delivery fails. Widget 3 is an illegal destination, latched on the
  * sender's port; 9, 11 and the sender's own widget are unreachable.
  * Widget 0 reaches the crossbar's registers, and a peer widget another
  * PIC's card.
@@ -15211,7 +15217,6 @@ static void test_enclosure_link_down_and_misrouting(const void *data)
     enc_raise(qts, module, 1, 0, true);
     g_assert_cmphex(enc_readq(qts, ENC_PI_PENDING) & IP53_PI_PENDING_BIT,
                     ==, 0);
-    enc_raise(qts, module, 1, 0, false);
     /* The middle PIC's traffic still arrives. */
     enc_set_dir_map(qts, 0, 0, 10);
     g_assert_cmpuint(enc_card_fill(qts, 0, 0, ENC_DMA_OFFSET + 0x100, 0x22),
@@ -15219,8 +15224,9 @@ static void test_enclosure_link_down_and_misrouting(const void *data)
     g_assert_true(enc_landed(qts, ENC_DMA_OFFSET + 0x100, 0x22));
     g_assert_false(enc_any_illegal_latched(qts));
     enc_set_links_alive(qts, 0xb400);
-    g_assert_cmphex(enc_readq(qts, ENC_HEAD(0xc, 0) + ENC_INT_STATUS) & 1,
-                    ==, 1);
+    g_assert_cmphex(enc_readq(qts, ENC_PI_PENDING) & IP53_PI_PENDING_BIT,
+                    ==, 0);
+    enc_check_blocked_clear(qts, module, 1, 0xc);
 
     /*
      * Host link down: every PIC's DMA and interrupt are dropped. The
@@ -15237,15 +15243,13 @@ static void test_enclosure_link_down_and_misrouting(const void *data)
         g_assert_cmpuint(enc_card_fill(qts, pic, 0, at, 0x30 + pic), !=, 0);
         g_assert_false(enc_landed(qts, at, 0x30 + pic));
         enc_raise(qts, module, pic, 0, true);
-        enc_raise(qts, module, pic, 0, false);
     }
     enc_set_links_alive(qts, 0xb400);
     g_assert_cmphex(enc_readq(qts, ENC_PI_PENDING) & IP53_PI_PENDING_BIT,
                     ==, 0);
     g_assert_false(enc_any_illegal_latched(qts));
     for (unsigned int pic = 0; pic < 3; pic++) {
-        g_assert_cmphex(enc_readq(qts, ENC_HEAD(enc_widgets[pic], 0) +
-                                  ENC_INT_STATUS) & 1, ==, 1);
+        enc_check_blocked_clear(qts, module, pic, 0xa);
     }
 
     /* Unreachable: 9, 11 and the sender's own widget latch nothing. */

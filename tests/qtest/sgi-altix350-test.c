@@ -1458,11 +1458,8 @@ static void test_slot2_shared_input_holds_level(void)
     qtest_set_irq_in(qts, "dma0", "test-irq", 0, 1);
     qtest_set_irq_in(qts, "dma1", "test-irq", 0, 1);
     qtest_set_irq_in(qts, "dma0", "test-irq", 0, 0);
-    /* A clear write re-latches the status from the input's level. */
-    qtest_writeq(qts, w15 + 0x110, 0xff);
     g_assert_cmphex(qtest_readq(qts, w15 + 0x100) & 0xff, ==, 2);
     qtest_set_irq_in(qts, "dma1", "test-irq", 0, 0);
-    qtest_writeq(qts, w15 + 0x110, 0xff);
     g_assert_cmphex(qtest_readq(qts, w15 + 0x100) & 0xff, ==, 0);
     assert_running(qts);
     qtest_quit(qts);

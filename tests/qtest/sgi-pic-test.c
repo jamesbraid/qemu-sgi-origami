@@ -2765,11 +2765,11 @@ static void test_bedrock_ioc4_interrupt(void)
     g_assert_cmpuint(target_metric(qts, "x-test-packet-result"), ==,
                      MEMTX_OK);
     qtest_writeq(qts, HEAD(0) + 0x110, 1);
-    g_assert_cmpuint(pic_requests_at(qts, PIC_CHILD, 0, 0, true), ==, 2);
+    g_assert_cmpuint(pic_requests_at(qts, PIC_CHILD, 0, 0, true), ==, 1);
 
     qtest_writeq(qts, HEAD(0) + 0x108, 0);
     qtest_writeq(qts, HEAD(0) + 0x108, 1);
-    g_assert_cmpuint(pic_requests_at(qts, PIC_CHILD, 0, 0, true), ==, 3);
+    g_assert_cmpuint(pic_requests_at(qts, PIC_CHILD, 0, 0, true), ==, 2);
     g_assert_cmphex(qtest_readb(qts, IOC4_UART0 + 2), ==, 2);
     pic_ioc4_write_reg(qts, 0x08, IOC4_UART_PASS);
     g_assert_cmphex(qtest_readq(qts, TARGET + 0x1000), ==, 0x34);
@@ -3477,15 +3477,13 @@ static void test_cpu_word_view_interrupt_effects(void)
 
         qtest_writel(qts, CPU_HEAD(head) + 0x114, 1);
         g_assert_cmpuint(target_metric(qts, "x-test-packet-calls"), ==,
-                         calls + 2);
+                         calls + 1);
         g_assert_cmphex(qtest_readq(qts, CPU_HEAD(head) + 0x100) & 3, ==, 3);
         g_assert_cmphex(qtest_readl(qts, CPU_HEAD(head) + 0x104) & 3, ==, 3);
         qtest_set_irq_in(qts, head_path, NULL, 0, 0);
-        qtest_writel(qts, CPU_HEAD(head) + 0x114, 1);
         g_assert_cmphex(qtest_readq(qts, CPU_HEAD(head) + 0x100) & 3, ==, 2);
         g_assert_cmphex(qtest_readl(qts, CPU_HEAD(head) + 0x104) & 3, ==, 2);
         qtest_set_irq_in(qts, head_path, NULL, 1, 0);
-        qtest_writel(qts, CPU_HEAD(head) + 0x114, 2);
         g_assert_cmphex(qtest_readq(qts, CPU_HEAD(head) + 0x100) & 3, ==, 0);
         g_assert_cmphex(qtest_readl(qts, CPU_HEAD(head) + 0x104) & 3, ==, 0);
     }
@@ -4140,12 +4138,12 @@ static void test_pin_and_reset(void)
     g_assert_cmphex(qtest_readq(qts, HEAD(1) + 0x100), ==, 0x80);
     qtest_writeq(qts, HEAD(0) + 0x110, 1);
     g_assert_cmphex(qtest_readq(qts, HEAD(0) + 0x100), ==, 1);
-    g_assert_cmpuint(pic_requests(qts, 0, 0, true), ==, 2);
+    g_assert_cmpuint(pic_requests(qts, 0, 0, true), ==, 1);
     qtest_writeq(qts, TARGET + 0x1000, 0x55);
     qtest_writeq(qts, HEAD(0) + 0x130, 0x0034000100001000ULL);
-    qtest_writeq(qts, HEAD(0) + 0x110, 1);
+    qtest_writeq(qts, HEAD(0) + 0x1c0, 1);
     g_assert_cmphex(qtest_readq(qts, TARGET + 0x1000), ==, 0x55);
-    g_assert_cmpuint(pic_requests(qts, 0, 0, true), ==, 3);
+    g_assert_cmpuint(pic_requests(qts, 0, 0, true), ==, 2);
     qtest_writeq(qts, HEAD(0) + 0x130, 0x0034000000001000ULL);
     qtest_writeq(qts, HEAD(0) + 0x118, 1);
     qtest_set_irq_in(qts, PIC "/head-0", NULL, 0, 0);
@@ -4216,7 +4214,7 @@ static void test_remaining_pin_edges(void)
         qtest_set_irq_in(qts, path, NULL, pin, 1);
         g_assert_cmpuint(pic_requests(qts, head, pin, true), ==, 1);
         qtest_writeq(qts, HEAD(head) + 0x110, bit);
-        g_assert_cmpuint(pic_requests(qts, head, pin, true), ==, 2);
+        g_assert_cmpuint(pic_requests(qts, head, pin, true), ==, 1);
         g_assert_cmphex(qtest_readq(qts, target), ==,
                         0x100 | cases[i].level);
         qtest_writeq(qts, HEAD(head) + 0x118, bit);
@@ -4959,7 +4957,7 @@ static void test_linked_interrupts(void)
     g_assert_cmpuint(target_metric(qts, "x-test-packet-device-known"), ==,
                      0);
     qtest_writeq(qts, HEAD(0) + 0x110, 1);
-    g_assert_cmpuint(pic_requests_at(qts, PIC_CHILD, 0, 0, true), ==, 2);
+    g_assert_cmpuint(pic_requests_at(qts, PIC_CHILD, 0, 0, true), ==, 1);
     qtest_writeq(qts, HEAD(0) + 0x118, 1);
     qtest_set_irq_in(qts, PIC_CHILD "/head-0", NULL, 0, 0);
     g_assert_cmphex(qtest_readq(qts, TARGET + 0x1000), ==, 0x34);
@@ -4986,7 +4984,7 @@ static void test_linked_interrupts(void)
     g_assert_cmphex(target_metric(qts, "x-test-packet-address"), ==,
                     (1ULL << 44) | (1ULL << 32));
     g_assert_cmpuint(target_metric(qts, "x-test-packet-widget"), ==, 3);
-    g_assert_cmpuint(target_metric(qts, "x-test-packet-calls"), ==, 6);
+    g_assert_cmpuint(target_metric(qts, "x-test-packet-calls"), ==, 5);
     g_assert_cmpuint(target_metric(qts, "x-test-packet-result"), ==,
                      MEMTX_DECODE_ERROR);
     g_assert_cmphex(qtest_readq(qts, TARGET + 0x1000), ==, 0x34);
@@ -6152,6 +6150,8 @@ static void test_pending_migration(void)
     qtest_writeq(to, TARGET + 0x1000, 0);
     qtest_writeq(to, HEAD(0) + 0x110, 1);
     g_assert_cmphex(qtest_readq(to, HEAD(0) + 0x100), ==, 1);
+    g_assert_cmphex(qtest_readq(to, TARGET + 0x1000), ==, 0);
+    qtest_writeq(to, HEAD(0) + 0x1c0, 1);
     g_assert_cmphex(qtest_readq(to, TARGET + 0x1000), ==, 0x134);
     qtest_set_irq_in(to, PIC "/head-0", NULL, 0, 0);
     g_assert_cmphex(qtest_readq(to, TARGET + 0x1000), ==, 0x34);
