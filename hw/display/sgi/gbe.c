@@ -128,9 +128,14 @@ struct SGIO2GBEState {
     uint64_t reference_hz, ttl_hz, differential_hz;
     uint32_t ctrl, dot, sysclk;
     uint32_t vc[VC_WORDS];
+    bool field_loaded;      /* VC_3 written since the last captured field */
+    /* What this frame started with, once software has rewritten any of it. */
+    uint32_t latched_tiles[GBE_VC_TILES_COUNT];
+    bool latched, latched_loaded, latched_select;
+    bool cut_reported;      /* a cut field has been logged */
     uint32_t palette_pending;
     GBEScan scan;
-    uint64_t frames, timer_ticks, rows_resolved;
+    uint64_t frames, timer_ticks, rows_resolved, snapshots;
     int64_t last_ns;
     uint64_t fraction;
     QEMUTimer *timer;
@@ -163,10 +168,10 @@ static bool in_signal(SGIO2GBEState *s, unsigned index, unsigned p,
 static bool dma_offset(SGIO2GBEState *s, uint64_t addr, uint64_t len,
                        uint64_t *offset)
 {
-    /* The legacy view adds the low window to the CRIME one. */
-    bool low = s->dma_view == GBE_DMA_LEGACY && addr < 0x10000000;
-    uint64_t base = low ? 0 : 0x40000000;
-    uint64_t limit = low ? 0x10000000 : 0x80000000;
+    /* IRIX lists one tile as 0x1005, 0x5005 or 0xd005; legacy takes all. */
+    uint64_t base = s->dma_view == GBE_DMA_LEGACY ? addr & 0xc0000000 :
+                                                    0x40000000;
+    uint64_t limit = base + 0x40000000;
     uint64_t size = s->ram ? memory_region_size(s->ram) : 0;
 
     if (!len || addr > UINT32_MAX || len > (1ULL << 32) - addr ||
@@ -238,39 +243,26 @@ static bool fetch_list(SGIO2GBEState *s, unsigned plane)
 
 #define GBE_TILE 0x10000u
 
+/* The part of one RAM region that holds tiles, and its snapshot. */
 typedef struct GBESpan {
-    ram_addr_t key;
+    MemoryRegion *mr;
+    hwaddr lo, hi;
     DirtyBitmapSnapshot *snap;
 } GBESpan;
 
+typedef struct GBETile {
+    int span;               /* -1 for an empty list entry */
+    hwaddr at;
+} GBETile;
+
 typedef struct GBEDirty {
-    GBESpan *spans;
-    unsigned n;
-    uint64_t span;
+    GArray *spans;
     bool fresh;     /* logging was switched on, so earlier writes are unknown */
 } GBEDirty;
 
-/*
- * A snapshot clears a whole span but resets TCG's TLB only for the range
- * asked: ask for the span, clamped to the region, once per span.
- */
-static DirtyBitmapSnapshot *span_snapshot(GBEDirty *g, MemoryRegion *mr,
-                                          hwaddr at)
+static void log_unsupported(void *opaque, const char *what)
 {
-    ram_addr_t base = memory_region_get_ram_addr(mr);
-    ram_addr_t key = (base + at) / g->span;
-    ram_addr_t lo = MAX(key * g->span, base);
-    ram_addr_t hi = MIN((key + 1) * g->span, base + memory_region_size(mr));
-
-    for (unsigned i = g->n; i > 0; i--) {
-        if (g->spans[i - 1].key == key) {
-            return g->spans[i - 1].snap;
-        }
-    }
-    g->spans[g->n].key = key;
-    g->spans[g->n].snap = memory_region_snapshot_and_clear_dirty(
-        mr, lo - base, hi - lo, DIRTY_MEMORY_VGA);
-    return g->spans[g->n++].snap;
+    gbe_unsupported(what);
 }
 
 static void damage_invalidate(SGIO2GBEState *s)
@@ -286,6 +278,7 @@ static void topology_commit(MemoryListener *l)
 }
 
 static void vertical_blank(SGIO2GBEState *s);
+static uint64_t clock_rate(SGIO2GBEState *s, uint64_t *den);
 static void write_reg(void *opaque, hwaddr addr, uint64_t value, unsigned size);
 
 /* qtest: what a vCPU access does while a snapshot waits without the BQL. */
@@ -307,44 +300,91 @@ static void pass_intervene(SGIO2GBEState *s)
     }
 }
 
-/*
- * The 4 KiB pages of the 64 KiB at bus address addr written since the last
- * pass; false unless it is all RAM.
- */
-static bool tile_dirty(SGIO2GBEState *s, GBEDirty *g, uint64_t addr,
-                       uint16_t *pages)
+/* Find the 64 KiB at bus address addr; false unless it is all RAM. */
+static bool tile_find(SGIO2GBEState *s, GBEDirty *g, uint64_t addr,
+                      GBETile *tile)
 {
     MemoryRegionSection sec;
     uint64_t off;
     bool ok = false;
 
-    *pages = 0;
     if (!dma_offset(s, addr, GBE_TILE, &off)) {
         return false;
     }
     sec = memory_region_find(s->ram, off, GBE_TILE);
     if (sec.mr && memory_region_is_ram(sec.mr) &&
         int128_get64(sec.size) == GBE_TILE) {
+        GBESpan *span = NULL;
+        unsigned i;
+
+        for (i = 0; i < g->spans->len && !span; i++) {
+            GBESpan *each = &g_array_index(g->spans, GBESpan, i);
+
+            span = each->mr == sec.mr ? each : NULL;
+        }
+        if (!span) {
+            GBESpan new = { .mr = sec.mr, .lo = sec.offset_within_region };
+
+            memory_region_ref(sec.mr);
+            g_array_append_val(g->spans, new);
+            span = &g_array_index(g->spans, GBESpan, i++);
+        }
         if (!g_ptr_array_find(s->logged, sec.mr, NULL)) {
             memory_region_ref(sec.mr);
             memory_region_set_log(sec.mr, true, DIRTY_MEMORY_VGA);
             g_ptr_array_add(s->logged, sec.mr);
             g->fresh = true;
         }
-        for (unsigned pg = 0; pg < GBE_TILE / 4096; pg++) {
-            hwaddr at = sec.offset_within_region + pg * 4096;
-
-            if (memory_region_snapshot_get_dirty(
-                    sec.mr, span_snapshot(g, sec.mr, at), at, 4096)) {
-                *pages |= 1u << pg;
-            }
-        }
+        tile->span = i - 1;
+        tile->at = sec.offset_within_region;
+        span->lo = MIN(span->lo, tile->at);
+        span->hi = MAX(span->hi, tile->at + GBE_TILE);
         ok = true;
     }
     if (sec.mr) {
         memory_region_unref(sec.mr);
     }
     return ok;
+}
+
+/*
+ * One snapshot a region, since each can wait for the vCPU. Whole bitmap words,
+ * so no bit is cleared without its TLB reset.
+ */
+static void snapshot_spans(SGIO2GBEState *s, GBEDirty *g)
+{
+    uint64_t word = qemu_target_page_size() * BITS_PER_LONG;
+
+    for (unsigned i = 0; i < g->spans->len; i++) {
+        GBESpan *span = &g_array_index(g->spans, GBESpan, i);
+        ram_addr_t base = memory_region_get_ram_addr(span->mr);
+        ram_addr_t lo = QEMU_ALIGN_DOWN(base + span->lo, word);
+        ram_addr_t hi = QEMU_ALIGN_UP(base + span->hi, word);
+
+        lo = MAX(lo, base);
+        hi = MIN(hi, base + memory_region_size(span->mr));
+        span->snap = memory_region_snapshot_and_clear_dirty(
+            span->mr, lo - base, hi - lo, DIRTY_MEMORY_VGA);
+        s->snapshots++;
+    }
+}
+
+/* The 4 KiB pages of a tile written since the last pass. */
+static uint16_t tile_pages(GBEDirty *g, const GBETile *tile)
+{
+    uint16_t pages = 0;
+
+    if (tile->span >= 0) {
+        GBESpan *span = &g_array_index(g->spans, GBESpan, tile->span);
+
+        for (unsigned pg = 0; pg < GBE_TILE / 4096; pg++) {
+            if (memory_region_snapshot_get_dirty(
+                    span->mr, span->snap, tile->at + pg * 4096, 4096)) {
+                pages |= 1u << pg;
+            }
+        }
+    }
+    return pages;
 }
 
 /*
@@ -422,17 +462,23 @@ static void damage_pass(SGIO2GBEState *s, bool full)
     unsigned h = so->mode.height, n = count[0] + count[1];
     unsigned gen = s->damage_gen;
     unsigned xp = gbe_lo(sc->vt[1]), yp = gbe_hi(sc->vt[1]);
-    GBEDirty g = { .span = qemu_target_page_size() * BITS_PER_LONG };
+    GBEDirty g = { .spans = NULL };
+    GBETile did = { .span = -1 };
+    g_autofree GBETile *tiles = NULL;
     g_autofree uint16_t *pages = NULL;
     g_autofree unsigned long *rows = NULL;
-    uint16_t *list[2], mask = 0;
+    uint16_t *list[2];
     unsigned long y, end;
 
     if (!so->frame || !h || bitmap_full(so->dirty, h)) {
         return;
     }
-    g.spans = g_new0(GBESpan, 2 * n + 4);
+    g.spans = g_array_new(false, true, sizeof(GBESpan));
+    tiles = g_new0(GBETile, n + 1);
     pages = g_new0(uint16_t, n + 1);
+    for (unsigned i = 0; i < n; i++) {
+        tiles[i].span = -1;
+    }
     list[0] = pages;
     list[1] = pages + count[0];
     full |= !s->damage_valid || !xp || !yp ||
@@ -441,23 +487,27 @@ static void damage_pass(SGIO2GBEState *s, bool full)
         if (gbe_plane_held(sc, p) || !((p ? sc->ovr[1] : sc->frm[2]) & 1)) {
             continue;
         }
-        if (s->test_intervene) {
-            pass_intervene(s);
-        }
         for (unsigned i = 0; i < count[p]; i++) {
-            mask = 0;
             if (sc->lists[p][i] &&
-                !tile_dirty(s, &g, (uint64_t)sc->lists[p][i] << 16, &mask)) {
+                !tile_find(s, &g, (uint64_t)sc->lists[p][i] << 16,
+                           &tiles[p * count[0] + i])) {
                 full = true;
             }
-            list[p][i] = mask;
         }
     }
     if (sc->fetched_did & R_GBE_DID_CONTROL_DMA_ENABLE_MASK) {
-        uint64_t did = sc->fetched_did & R_GBE_DID_CONTROL_DID_BASE_MASK;
+        uint64_t base = sc->fetched_did & R_GBE_DID_CONTROL_DID_BASE_MASK;
 
-        full |= !tile_dirty(s, &g, did << 16, &mask) || mask;
+        full |= !tile_find(s, &g, base << 16, &did);
     }
+    if (s->test_intervene) {
+        pass_intervene(s);
+    }
+    snapshot_spans(s, &g);
+    for (unsigned i = 0; i < n; i++) {
+        pages[i] = tile_pages(&g, &tiles[i]);
+    }
+    full |= tile_pages(&g, &did) != 0;
     /* An invalidation while the snapshots waited leaves this pass stale. */
     if (s->damage_gen == gen) {
         s->damage_valid = true;
@@ -469,10 +519,13 @@ static void damage_pass(SGIO2GBEState *s, bool full)
         rows = bitmap_new(h);
         full = !damage_rows(sc, h, list, count, rows);
     }
-    for (unsigned i = 0; i < g.n; i++) {
-        g_free(g.spans[i].snap);
+    for (unsigned i = 0; i < g.spans->len; i++) {
+        GBESpan *span = &g_array_index(g.spans, GBESpan, i);
+
+        g_free(span->snap);
+        memory_region_unref(span->mr);
     }
-    g_free(g.spans);
+    g_array_free(g.spans, true);
     if (full) {
         sgi_scanout_invalidate_all(so);
         return;
@@ -483,16 +536,273 @@ static void damage_pass(SGIO2GBEState *s, bool full)
     }
 }
 
+/*
+ * Move VC_3 to the field being captured: the one last written, and with
+ * automatic advance the other one for each field after it.
+ */
+static unsigned capture_sequence(SGIO2GBEState *s, uint64_t fields,
+                                 bool loaded, bool select)
+{
+    uint32_t *status = &s->vc[VC_INDEX(A_GBE_VC_3)];
+    bool advance = s->vc[VC_INDEX(A_GBE_VC_2)] & R_GBE_VC_2_AUTO_FIELD_MASK;
+    unsigned field = !!(*status & R_GBE_VC_3_CURRENT_FIELD_MASK);
+
+    if (loaded || !advance) {
+        field = select;
+        fields--;
+    }
+    field ^= advance && (fields & 1);
+    *status = (*status & ~R_GBE_VC_3_CURRENT_FIELD_MASK) |
+              (field ? R_GBE_VC_3_CURRENT_FIELD_MASK : 0);
+    return field;
+}
+
+/* The capture filters' taps, centred; past the screen's edge it repeats. */
+typedef struct {
+    unsigned n;
+    uint8_t w[5];
+} CaptureTaps;
+
+static const CaptureTaps capture_point = { 1, { 1 } };
+static const CaptureTaps capture_half = { 3, { 1, 2, 1 } };
+/* The reduction and the flicker filter together, down a field. */
+static const CaptureTaps capture_wide = { 5, { 1, 2, 2, 2, 1 } };
+
+static unsigned capture_tap(int centre, const CaptureTaps *t, unsigned i,
+                            unsigned limit)
+{
+    return MIN(MAX(centre + (int)i - (int)t->n / 2, 0), (int)limit - 1);
+}
+
+/* Add one screen row, filtered to every step-th column, to the field line. */
+static void capture_sum(uint32_t (*sum)[3], unsigned columns,
+                        const uint32_t *row, unsigned width, unsigned left,
+                        unsigned step, const CaptureTaps *h, unsigned weight)
+{
+    for (unsigned x = 0; x < columns; x++) {
+        for (unsigned i = 0; i < h->n; i++) {
+            uint32_t rgb = row[capture_tap(left + step * x, h, i, width)];
+
+            for (unsigned c = 0; c < 3; c++) {
+                sum[x][c] += weight * h->w[i] * extract32(rgb, 16 - 8 * c, 8);
+            }
+        }
+    }
+}
+
+static unsigned capture_weight(const CaptureTaps *t)
+{
+    unsigned total = 0;
+
+    for (unsigned i = 0; i < t->n; i++) {
+        total += t->w[i];
+    }
+    return total;
+}
+
+/* Whether the beam has passed the first captured line of this frame. */
+static bool capture_started(SGIO2GBEState *s)
+{
+    unsigned yp = gbe_hi(s->scan.vt[1]), blank, first;
+
+    if (!yp) {
+        return false;
+    }
+    blank = gbe_hi(s->scan.vt[4]) % yp;
+    first = gbe_lo(s->scan.vt[16]) + gbe_lo(s->vc[VC_INDEX(A_GBE_VC_1)]);
+    return (gbe_hi(s->scan.vt[0]) + yp - blank) % yp >=
+           (first + yp - blank) % yp;
+}
+
+/* Hold the field bit and tile words that a write is about to replace. */
+static void capture_latch(SGIO2GBEState *s)
+{
+    if (s->latched ||
+        !(s->vc[VC_INDEX(A_GBE_VC_2)] & R_GBE_VC_2_DMA_ENABLE_MASK) ||
+        !capture_started(s)) {
+        return;
+    }
+    memcpy(s->latched_tiles, &s->vc[VC_INDEX(A_GBE_VC_TILES)],
+           sizeof(s->latched_tiles));
+    s->latched_loaded = s->field_loaded;
+    s->latched_select = s->vc[VC_INDEX(A_GBE_VC_3)] &
+                        R_GBE_VC_3_FIELD_SELECT_MASK;
+    s->field_loaded = false;
+    s->latched = true;
+}
+
+/* The latched field will not be written; a load it held is still due. */
+static void capture_unlatch(SGIO2GBEState *s)
+{
+    if (s->latched) {
+        s->field_loaded |= s->latched_loaded;
+        s->latched = false;
+    }
+}
+
+/* VC_4 to VC_8 name the field's ten tiles, two to a word, earlier one high. */
+static bool capture_write(SGIO2GBEState *s, const uint32_t *tiles,
+                          const uint8_t *buf, size_t len, size_t at)
+{
+    size_t room = 2 * GBE_VC_TILES_COUNT * GBE_TILE;
+
+    /* What hardware does past the tenth tile is unknown: write no more. */
+    if (at + len > room) {
+        if (!s->cut_reported) {
+            qemu_log_mask(LOG_UNIMP, "sgi-o2-gbe: capture field cut at ten "
+                          "tiles\n");
+            s->cut_reported = true;
+        }
+        len = at < room ? room - at : 0;
+    }
+    while (len) {
+        unsigned n = at / GBE_TILE;
+        size_t part = MIN(len, GBE_TILE - at % GBE_TILE);
+        uint64_t addr, offset;
+
+        addr = (uint64_t)extract32(tiles[n / 2], n & 1 ? 0 : 16, 16) << 16;
+        /* A zero entry is no tile, not the start of memory. */
+        if (!addr || !dma_offset(s, addr, GBE_TILE, &offset) ||
+            dma_memory_write(&s->dma_as, offset + at % GBE_TILE, buf, part,
+                             MEMTXATTRS_UNSPECIFIED) != MEMTX_OK) {
+            qemu_log_mask(LOG_GUEST_ERROR, "sgi-o2-gbe: capture tile %u "
+                          "outside linked RAM at 0x%" PRIx64 "\n", n + 1, addr);
+            return false;
+        }
+        buf += part;
+        at += part;
+        len -= part;
+    }
+    return true;
+}
+
+/*
+ * One line as captured: 1:5:5:5 with the colour conversion bypassed, else
+ * bytes V, Y, U, A, full-range Rec 601. Returns the bytes written.
+ */
+static size_t capture_line(const uint32_t *rgb, unsigned width, bool bypass,
+                           uint8_t *out)
+{
+    for (unsigned x = 0; x < width; x++) {
+        int r = extract32(rgb[x], 16, 8);
+        int g = extract32(rgb[x], 8, 8);
+        int b = extract32(rgb[x], 0, 8);
+
+        if (bypass) {
+            stw_be_p(out + x * 2, r >> 3 << 10 | g >> 3 << 5 | b >> 3);
+        } else {
+            /* 16.16 fixed point; 128.0 rounds the chroma centre, 127.5. */
+            out[x * 4] = (32768 * r - 27439 * g - 5329 * b +
+                          (128 << 16)) >> 16;
+            out[x * 4 + 1] = (19595 * r + 38470 * g + 7471 * b + 32768) >> 16;
+            out[x * 4 + 2] = (-11058 * r - 21710 * g + 32768 * b +
+                              (128 << 16)) >> 16;
+            out[x * 4 + 3] = 0;
+        }
+    }
+    return width * (bypass ? 2 : 4);
+}
+
+/*
+ * Write the field of the frame that has just been scanned out. The video
+ * driver polls VC_3 from the retrace interrupt, so there is no other one.
+ */
+static void capture_field(SGIO2GBEState *s)
+{
+    uint32_t control = s->vc[VC_INDEX(A_GBE_VC_2)];
+    uint32_t *status = &s->vc[VC_INDEX(A_GBE_VC_3)];
+    unsigned left = gbe_lo(s->vc[VC_INDEX(A_GBE_VC_0)]);
+    unsigned right = gbe_hi(s->vc[VC_INDEX(A_GBE_VC_0)]);
+    unsigned top = gbe_lo(s->vc[VC_INDEX(A_GBE_VC_1)]);
+    unsigned bottom = gbe_hi(s->vc[VC_INDEX(A_GBE_VC_1)]);
+    unsigned width = s->scanout.mode.width, columns, lines, field;
+    const uint32_t *tiles = &s->vc[VC_INDEX(A_GBE_VC_TILES)];
+    bool loaded = s->field_loaded;
+    bool select = *status & R_GBE_VC_3_FIELD_SELECT_MASK;
+    g_autofree uint32_t *row = NULL;
+    g_autofree uint32_t *filtered = NULL;
+    g_autofree uint32_t (*sum)[3] = NULL;
+    g_autofree uint8_t *out = NULL;
+    unsigned step = control & R_GBE_VC_2_FULL_SCREEN_MASK ? 2 : 1;
+    const CaptureTaps *h = step == 2 ? &capture_half : &capture_point;
+    const CaptureTaps *v = !(control & R_GBE_VC_2_FLICKER_FILTER_MASK) ? h :
+        step == 2 ? &capture_wide : &capture_half;
+    unsigned divisor;
+    bool bypass = control & R_GBE_VC_2_CS_BYPASS_MASK;
+    size_t at = 0, bytes;
+    uint64_t den;
+    GBEScanHost host = {
+        .dma_read = dma_read,
+        .unsupported = log_unsupported,
+        .opaque = s,
+        .width = width,
+    };
+
+    if (!(control & R_GBE_VC_2_DMA_ENABLE_MASK)) {
+        return;
+    }
+    if (s->latched) {
+        tiles = s->latched_tiles;
+        loaded = s->latched_loaded;
+        select = s->latched_select;
+        s->latched = false;
+    } else {
+        s->field_loaded = false;
+    }
+    field = capture_sequence(s, 1, loaded, select);
+    /* The driver leaves DMA on, first tile zero, while it has no buffer. */
+    if (!extract32(tiles[0], 16, 16)) {
+        return;
+    }
+    /* What is not modelled was logged when software asked. */
+    if (*status & R_GBE_VC_3_DESCR_DMA_ENABLE_MASK) {
+        return;
+    }
+    /* Inclusive edges, two columns and a line more than IRIX's buffer. */
+    lines = bottom > top ? (bottom - top) / 2 : 0;
+    columns = right > left + 1 ? (right - left - 1) / step : 0;
+    /* The reduction reads twice the lines the region names. */
+    if (!columns || !lines || left + step * columns > width ||
+        top + 2 * step * lines > s->scanout.mode.height) {
+        gbe_unsupported("video capture region");
+        return;
+    }
+    host.clocked = clock_rate(s, &den) != 0;
+    row = g_new(uint32_t, width);
+    filtered = g_new(uint32_t, columns);
+    sum = g_malloc_n(columns, sizeof(*sum));
+    out = g_malloc(columns * 4);
+    divisor = capture_weight(h) * capture_weight(v);
+    for (unsigned i = 0; i < lines; i++) {
+        int centre = top + step * (2 * i + field) + step - 1;
+
+        memset(sum, 0, columns * sizeof(*sum));
+        for (unsigned t = 0; t < v->n; t++) {
+            unsigned y = capture_tap(centre, v, t, s->scanout.mode.height);
+
+            sgi_crime_gbe_resolve_row(&s->scan, &host, y, row);
+            capture_sum(sum, columns, row, host.width, left, step, h, v->w[t]);
+        }
+        for (unsigned x = 0; x < columns; x++) {
+            filtered[x] = 0;
+            for (unsigned c = 0; c < 3; c++) {
+                filtered[x] = filtered[x] << 8 |
+                              (sum[x][c] + divisor / 2) / divisor;
+            }
+        }
+        bytes = capture_line(filtered, columns, bypass, out);
+        if (!capture_write(s, tiles, out, bytes, at)) {
+            *status |= R_GBE_VC_3_FIELD_CORRUPT_MASK;
+            return;
+        }
+        at += bytes;
+    }
+    *status |= R_GBE_VC_3_END_OF_FIELD_MASK;
+}
+
 static void vertical_blank(SGIO2GBEState *s)
 {
-    /* The fetch below clears the faults, and the rows they blanked repaint. */
-    bool faulted = s->scan.plane_fault[0] || s->scan.plane_fault[1] ||
-                   s->scan.did_fault;
-
-    /* What the rows were last drawn from changes at this blank. */
-    bool moved = s->scan.ovr[1] != s->scan.ovr[2] ||
-                 s->scan.frm[2] != s->scan.frm[3] ||
-                 s->scan.fetched_did != s->scan.did[1];
+    bool faulted, moved;
 
     /* Drawing queued in CRIME must land before this blank reads any RAM. */
     if (!s->crime_resolved) {
@@ -500,6 +810,15 @@ static void vertical_blank(SGIO2GBEState *s)
         s->crime_resolved = true;
     }
     sgi_crime_drain_scan_out(s->crime);
+    /* Before the fetch below replaces what the frame was drawn from. */
+    capture_field(s);
+    /* The fetch below clears the faults, and the rows they blanked repaint. */
+    faulted = s->scan.plane_fault[0] || s->scan.plane_fault[1] ||
+              s->scan.did_fault;
+    /* What the rows were last drawn from changes at this blank. */
+    moved = s->scan.ovr[1] != s->scan.ovr[2] ||
+            s->scan.frm[2] != s->scan.frm[3] ||
+            s->scan.fetched_did != s->scan.did[1];
     s->scan.ovr[1] = s->scan.ovr[2];
     s->scan.frm[2] = s->scan.frm[3];
     s->scan.did[0] = s->scan.did[1];
@@ -628,6 +947,10 @@ static unsigned lines_to_event(SGIO2GBEState *s, unsigned y, bool stereo)
     unsigned yp = gbe_hi(s->scan.vt[1]), best = 0;
     unsigned t[LINE_TARGETS];
 
+    /* A blank that dropped the BQL can return to zeroed timing. */
+    if (!yp) {
+        return 0;
+    }
     line_targets(s, t);
     for (unsigned i = 0; i < LINE_TARGETS; i++) {
         if (t[i] <= yp && (stereo || i != LINE_STEREO)) {
@@ -636,6 +959,39 @@ static unsigned lines_to_event(SGIO2GBEState *s, unsigned y, bool stereo)
         }
     }
     return best;
+}
+
+/*
+ * Drop the frames a late pass missed whole, bar the last: running every blank
+ * can take longer than the frames did, and the pass would never catch up.
+ */
+static uint64_t skip_frames(SGIO2GBEState *s, uint64_t ticks)
+{
+    unsigned yp = gbe_hi(s->scan.vt[1]);
+    uint64_t frame = (uint64_t)gbe_lo(s->scan.vt[1]) * yp;
+    uint64_t missed = ticks / frame;
+    unsigned t[LINE_TARGETS];
+
+    if (missed < 2 || s->frame_lock_pending) {
+        return ticks;
+    }
+    missed--;
+    line_targets(s, t);
+    if (t[LINE_VBLANK] <= yp) {
+        s->frames += missed;
+        /* Missed fields are not written, but the sequence moves on. */
+        capture_unlatch(s);
+        if (s->vc[VC_INDEX(A_GBE_VC_2)] & R_GBE_VC_2_DMA_ENABLE_MASK) {
+            capture_sequence(s, missed, s->field_loaded,
+                             s->vc[VC_INDEX(A_GBE_VC_3)] &
+                             R_GBE_VC_3_FIELD_SELECT_MASK);
+            s->field_loaded = false;
+        }
+    }
+    if (t[LINE_STEREO] <= yp) {
+        s->stereo ^= missed & 1;
+    }
+    return ticks - missed * frame;
 }
 
 static void sync_clock(SGIO2GBEState *s, bool publish_outputs)
@@ -655,6 +1011,7 @@ static void sync_clock(SGIO2GBEState *s, bool publish_outputs)
     scaled = (__uint128_t)elapsed * num + s->fraction;
     ticks = scaled / den;
     s->fraction = scaled % den;
+    ticks = skip_frames(s, ticks);
     while (ticks) {
         unsigned x = gbe_lo(s->scan.vt[0]) % xp, y = gbe_hi(s->scan.vt[0]) % yp;
         unsigned step = MIN(ticks, xp - x);
@@ -823,11 +1180,6 @@ static void cursor_report(SGIO2GBEState *s)
     }
 }
 
-static void log_unsupported(void *opaque, const char *what)
-{
-    gbe_unsupported(what);
-}
-
 static void resolve_row(void *opaque, unsigned y, uint32_t *dst)
 {
     SGIO2GBEState *s = opaque;
@@ -904,6 +1256,9 @@ static uint64_t read_reg(void *opaque, hwaddr addr, unsigned size)
 {
     SGIO2GBEState *s = opaque;
     unsigned index;
+
+    sync_clock(s, true);
+    arm(s);
     if (addr >= A_GBE_VC_0 && addr <= VC_LAST) {
         if (addr == VC_LAST) {
             qemu_log_mask(LOG_GUEST_ERROR,
@@ -912,8 +1267,6 @@ static uint64_t read_reg(void *opaque, hwaddr addr, unsigned size)
         }
         return s->vc[VC_INDEX(addr)];
     }
-    sync_clock(s, true);
-    arm(s);
     if (addr >= A_GBE_VT_XY && addr < VT_END) {
         return s->scan.vt[(addr - A_GBE_VT_XY) / 4];
     }
@@ -1038,6 +1391,11 @@ static void write_reg(void *opaque, hwaddr addr, uint64_t value, unsigned size)
     bool changed = true;
     uint64_t old_den, old_num = clock_rate(s, &old_den);
     if (addr >= A_GBE_VC_0 && addr <= VC_LAST) {
+        /* A field that ended before this write was taken without it. */
+        sync_clock(s, true);
+        if (addr >= A_GBE_VC_3) {
+            capture_latch(s);
+        }
         switch (addr) {
         case A_GBE_VC_0:
         case A_GBE_VC_1:
@@ -1045,19 +1403,23 @@ static void write_reg(void *opaque, hwaddr addr, uint64_t value, unsigned size)
             break;
         case A_GBE_VC_2:
             v &= VC_2_MASK;
-            if (v & R_GBE_VC_2_DMA_ENABLE_MASK) {
-                gbe_unsupported("video capture DMA");
+            if (!(v & R_GBE_VC_2_DMA_ENABLE_MASK)) {
+                capture_unlatch(s);
             }
             break;
         case A_GBE_VC_3:
-            /* The field type being captured is read-only and reads 1. */
-            v = (v & VC_3_WRITE) | R_GBE_VC_3_CURRENT_FIELD_MASK;
+            /* Any write restarts the sequence at bit 0: an approximation. */
+            s->field_loaded = true;
+            /* Software clears the status bits; the field type is read-only. */
+            v = (v & VC_3_WRITE) |
+                (s->vc[VC_INDEX(addr)] & R_GBE_VC_3_CURRENT_FIELD_MASK);
             if (v & R_GBE_VC_3_DESCR_DMA_ENABLE_MASK) {
                 gbe_unsupported("video capture descriptor list DMA");
             }
             break;
         }
         s->vc[VC_INDEX(addr)] = v;
+        arm(s);
         return;
     }
     sync_clock(s, true);
@@ -1276,6 +1638,8 @@ static void reset_enter(Object *obj, ResetType type)
     memset(s->scan.frm, 0, sizeof(s->scan.frm));
     memset(s->scan.did, 0, sizeof(s->scan.did));
     memset(s->vc, 0, sizeof(s->vc));
+    s->field_loaded = false;
+    s->latched = s->cut_reported = false;
     s->vc[VC_INDEX(A_GBE_VC_2)] = R_GBE_VC_2_FLICKER_FILTER_MASK |
                                   R_GBE_VC_2_AUTO_FIELD_MASK;
     s->vc[VC_INDEX(A_GBE_VC_3)] = R_GBE_VC_3_CURRENT_FIELD_MASK;
@@ -1317,10 +1681,23 @@ static void reset_enter(Object *obj, ResetType type)
     }
 }
 
+static int pre_load(void *opaque)
+{
+    SGIO2GBEState *s = opaque;
+
+    /* An absent capture subsection means nothing was pending. */
+    s->field_loaded = s->latched = false;
+    return 0;
+}
+
 static int pre_save(void *opaque)
 {
     SGIO2GBEState *s = opaque;
-    sync_clock(s, true);
+
+    /* RAM has been sent: a blank due now is the destination's to capture. */
+    if (!(s->vc[VC_INDEX(A_GBE_VC_2)] & R_GBE_VC_2_DMA_ENABLE_MASK)) {
+        sync_clock(s, true);
+    }
     return (s->i2c[0].state != STOPPED || s->i2c[1].state != STOPPED ||
             s->i2c[0].current_addr >= 0 || s->i2c[1].current_addr >= 0) ?
             -EBUSY : 0;
@@ -1357,10 +1734,34 @@ static int post_load(void *opaque, int version)
     return 0;
 }
 
+static bool capture_needed(void *opaque)
+{
+    SGIO2GBEState *s = opaque;
+
+    return s->field_loaded || s->latched;
+}
+
+static const VMStateDescription vmstate_gbe_capture = {
+    .name = TYPE_SGI_O2_GBE "/capture",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = capture_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_BOOL(field_loaded, SGIO2GBEState),
+        VMSTATE_UINT32_ARRAY(latched_tiles, SGIO2GBEState,
+                             GBE_VC_TILES_COUNT),
+        VMSTATE_BOOL(latched, SGIO2GBEState),
+        VMSTATE_BOOL(latched_loaded, SGIO2GBEState),
+        VMSTATE_BOOL(latched_select, SGIO2GBEState),
+        VMSTATE_END_OF_LIST()
+    },
+};
+
 static const VMStateDescription vmstate_gbe = {
     .name = TYPE_SGI_O2_GBE,
     .version_id = 1,
     .minimum_version_id = 1,
+    .pre_load = pre_load,
     .pre_save = pre_save,
     .post_load = post_load,
     .fields = (const VMStateField[]) {
@@ -1403,6 +1804,10 @@ static const VMStateDescription vmstate_gbe = {
         VMSTATE_BOOL(stereo, SGIO2GBEState),
         VMSTATE_UINT8_ARRAY(i2c_latch, SGIO2GBEState, 2),
         VMSTATE_END_OF_LIST()
+    },
+    .subsections = (const VMStateDescription * const []) {
+        &vmstate_gbe_capture,
+        NULL
     },
 };
 
@@ -1525,8 +1930,13 @@ static void init(Object *obj)
                                    OBJ_PROP_FLAG_READ);
     object_property_add_uint64_ptr(obj, "x-test-rows-resolved",
                                    &s->rows_resolved, OBJ_PROP_FLAG_READ);
+    object_property_add_uint64_ptr(obj, "x-test-snapshots", &s->snapshots,
+                                   OBJ_PROP_FLAG_READ);
     object_property_add_uint32_ptr(obj, "x-test-pass-intervene",
                                    &s->test_intervene, OBJ_PROP_FLAG_READWRITE);
+    object_property_add_uint64_ptr(obj, "x-test-last-ns",
+                                   (uint64_t *)&s->last_ns,
+                                   OBJ_PROP_FLAG_READWRITE);
     object_property_add_bool(obj, "x-test-cursor-hide-pending",
                              cursor_hide_pending, NULL);
 }

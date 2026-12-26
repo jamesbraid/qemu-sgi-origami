@@ -88,6 +88,15 @@ trees:
     branch: origami-re
 
 documents:
+  007-1799-060:
+    title: "Digital Media Programming Guide"
+    publisher: Silicon Graphics
+    kind: manual
+    locator: page
+    rights: published
+    obtain:
+      url: https://techpubs.jurassic.nl/library/manuals/1000/007-1799-060/pdf/007-1799-060.pdf
+      sha256: 8a01b6d6b2b69e107ce16f6ddd08a2bce57ae032503d44a3f1fe04366eaf88d5
   007-2392-003:
     title: "OpenGL on Silicon Graphics Systems"
     publisher: Silicon Graphics

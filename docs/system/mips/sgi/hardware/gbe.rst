@@ -242,8 +242,8 @@ the rest read as zero. Resets come from the specification pages given,
      - VC_3
      - ``0x10``
      - bits 31:5 and 3:0
-     - Descriptor pointer and field control, spec p. 47. Bit 4 is read-only
-       and reads 1.
+     - Descriptor pointer and field control, spec p. 47. Bit 4 is read-only:
+       1 after reset, then the field last captured.
    * - ``0x080010``-``0x08001c``
      - VC_4 to VC_7
      - 0
@@ -952,22 +952,15 @@ listed by a descriptor list in memory, 512 bytes at a time
 area with an inclusive rectangle and the filter with VC_2
 (:src:`sgi-gbe-1.1-spec p. 28`).
 
-The model keeps the rectangle and the control registers described under
-`Video capture control`_, and does no capture:
-
-- VC_0 holds ``vc_left`` in 11:0 and ``vc_right`` in 23:12. VC_1 holds
-  ``vc_top`` in 11:0 and ``vc_bottom`` in 23:12
-  (:src:`sgi-gbe-1.1-spec p. 47`), *established*. Both reset to 0.
-- Each register keeps its low 24 bits independently. The two fields are not
-  checked against each other, so an inverted rectangle is kept as written.
-  Bits 31:24 read as zero, a model choice.
-- Reads and writes of the two registers do no capture, no DMA and no
-  display work, and do not raise an interrupt. The saved state includes
-  them.
-- The model has no filter, no descriptor list and no capture DMA. The
-  rest of the capture window past VC_8, up to ``0x080fff`` and beyond,
-  reads ``0xffffffff`` and ignores writes, each with a ``LOG_GUEST_ERROR``
-  line.
+The model writes converted and bypassed pixels
+(`Capture to memory`_). VC_0
+holds ``vc_left`` in 11:0 and ``vc_right`` in 23:12, VC_1 ``vc_top`` in 11:0
+and ``vc_bottom`` in 23:12 (:src:`sgi-gbe-1.1-spec p. 47`), *established*.
+Both reset to 0. Each register keeps its low 24 bits, the two fields are not
+checked against each other, and bits 31:24 read as zero, a model choice.
+The rest of the capture window past VC_8, up to ``0x080fff`` and beyond,
+reads ``0xffffffff`` and ignores writes, each with a ``LOG_GUEST_ERROR``
+line.
 
 The specification's memory map lists nine capture registers in a four-word
 span (``VC_{0..8}`` at ``0x080000``-``0x08000c``, p. 34) while the
@@ -978,8 +971,7 @@ Video capture control
 ---------------------
 
 VC_2 to VC_8 hold the filter and DMA controls, the descriptor-list pointer
-and the ten tile addresses of the capture DMA stage. The model stores and
-reads them back and starts nothing.
+and the ten tile addresses of the capture DMA stage.
 
 - VC_2 (``0x080008``) has five fields: ``vc_dmavideo`` in bit 0 (capture
   DMA enable), ``vc_flick`` in bit 1 (flicker filter), ``vc_autofield`` in
@@ -1003,30 +995,179 @@ reads them back and starts nothing.
   functional on revision 1.1 and says software must write the descriptor
   list by hand (:src:`sgi-gbe-1.1-spec p. 47`), *established*.
 
-The model's behaviour:
+The registers in the model:
 
 - VC_2 keeps bits 4:0. Bits 31:5 are undefined in the specification and
   read as zero, a model choice that is an *approximation*.
-- VC_3 keeps bits 31:5 and 3:0 as written and reads bit 4 as 1 whatever is
-  written. Hardware sets ``vc_fieldcorrupt`` and ``vc_eof``, and software
-  clears them (:src:`sgi-gbe-1.1-spec p. 47`), *established*. Hardware
-  flips ``vc_oddeven`` as fields are captured, an *inferred* reading from
-  the description of ``vc_autofield`` (:src:`sgi-gbe-1.1-spec p. 47`).
-  The model never sets, clears or flips them: bits 3:2 hold what software
-  wrote, including a 1, and bit 4 holds 1. That is an *approximation*.
+- VC_3 keeps bits 31:5 and 3:0 as written. Hardware sets
+  ``vc_fieldcorrupt`` and ``vc_eof``, and software clears them
+  (:src:`sgi-gbe-1.1-spec p. 47`), *established*. The video driver clears
+  them by writing VC_3 with only the field and descriptor bits
+  (:re:`crime
+  software/kernel/functions.md#kernel-routines-one-entry-each-mvpo-transfer-path-and-controller-helpers
+  @a6208660ec77; software expectation; software`), so the model stores what
+  is written, an *inferred* reading that a 1 written there stays set. Bit 4
+  is read-only.
 - VC_4 to VC_7 keep all 32 bits. A read of VC_8 returns 0 and logs
   ``LOG_GUEST_ERROR``; what hardware returns is *unknown*. VC_8 still keeps
   the value written, and a reset clears it.
-- Writing a 1 to ``vc_dmavideo`` or to ``vc_discdmaenb`` is stored and logs
-  ``LOG_UNIMP`` (``unsupported video capture DMA`` and ``unsupported video
-  capture descriptor list DMA``). Nothing else follows: no descriptor read,
-  no write to memory, no change to the display and no interrupt.
-- What GBE does when capture is enabled, the pixel format and filter
-  output, when the descriptor list is read, the order in which ``vc_eof``
-  and ``vc_fieldcorrupt`` appear, the effect of ``vc_autofield``,
-  ``vc_fullscreen`` and ``vc_field``, and whether a read of VC_8 or of the
-  undefined bits returns data are all *unknown*.
 - Other widths and alignments are refused as for every GBE register.
+
+Capture to memory
+-----------------
+
+The shipped video driver fills VC_4 to VC_8 with the ten tile addresses
+itself, writes VC_3 with the field to take and, for a buffer, sets
+``vc_dmavideo``. It leaves ``vc_discdmaenb`` clear
+(:re:`chips
+devices/mace_video_out/mace-video.md#the-gbe-capture-block-and-vhw_cfg
+@f83ebd9f3671; software expectation; software`). It registers no capture
+interrupt: it reads VC_3 from the display retrace callback
+(:re:`chips
+devices/mace/readings/IP32-mvp.o.md#readings-ip32usrcpusysgenip32bootmvpo
+@f83ebd9f3671; software expectation; software`). The model raises none.
+
+The specification has a field written as a continuous stream of pixels in
+64 KiB blocks, through colour-space conversion unless ``vc_cscbypass`` is
+set, and sizes its largest buffer at 32 bits a pixel
+(:src:`sgi-gbe-1.1-spec p. 28, 47`), *established*. It gives neither the
+converted pixel's bytes nor the conversion matrix.
+
+With ``vc_cscbypass`` clear a pixel is four bytes, V (Cr), Y, U (Cb) and A,
+in full-range YUV:
+
+- IRIX's video library tells clients that a screen source is full-range YUV
+  and packs it by default with the token for four-byte RGBA order
+  (:re:`chips
+  devices/gbe/video-capture.md#pixel-size-colour-conversion-and-byte-order
+  @b72a509bb9b3; software expectation; software`). That is what the library
+  says, not a measurement of GBE's output, so the range is a *software
+  expectation*.
+- GBE's byte order is *unknown*, and V, Y, U, A is an *approximation* of it.
+  The DIVO video option's guide gives that order for ``VL_PACKING_4444_8``
+  in YUV, and lists ``VL_PACKING_ABGR_8``, the screen source's default
+  token, only under RGBA (the same RE page).
+- The matrix is SGI's definition of full-range YUV, Y, Cb and Cr over 0 to
+  255 as in Rec. 601 (:src:`007-1799-060 p. 12`); that GBE uses it is an
+  *approximation*. A capture of a pure red screen on a real O2 would test
+  order, matrix and A together: the model writes bytes ``ff 4c 54 00``.
+- What A holds is *unknown*. The model writes 0, an *approximation*.
+
+The model writes one field at each vertical blank with
+``vc_dmavideo`` set, of the frame that has just been scanned out and before
+the blank replaces the tile lists:
+
+- The descriptor entries are the upper 16 bits of each tile's address,
+  checked like every other GBE DMA address (:ref:`sgi-gbe-dma`),
+  *inferred* from the tile lists and the driver.
+- The region counts from the top left of the active area
+  (:src:`sgi-gbe-1.1-spec p. 20, 28`), *established*. VT_19, which aligns
+  those counters, is ignored.
+- For W pixels on H lines of each field at (x, y), IRIX programs left = x,
+  top = y, right = x + W + 1 and bottom = y + 2H
+  (:re:`chips
+  devices/gbe/video-capture.md#what-irix-screen-capture-programs
+  @1ec666a45a2f; software expectation; software`), and sizes the buffer for
+  W by H. The specification calls the edges inclusive, which would be two
+  columns and one line more. The model writes columns x to x + W - 1 and
+  H lines, an *approximation*: which columns the hardware drops is
+  *unknown*.
+- Without the flicker filter the even field is lines 0, 2 and so on of the
+  region and the odd field lines 1, 3 and so on
+  (:src:`sgi-gbe-1.1-spec p. 25`), *established*.
+- With the bypass set each pixel is a big-endian 16-bit word, A in 15, red
+  in 14:10, green in 9:5 and blue in 4:0, leftmost first. IRIX sets the
+  bypass for its 16-bit 5551 buffers and takes the words as that format
+  (:re:`chips devices/gbe/video-capture.md#rgb555-bypass-pixel
+  @1ec666a45a2f; software expectation; software`); that GBE writes 16 bits a
+  pixel is *inferred*. What bit 15 holds is *unknown*: the model writes 0,
+  an *approximation*. Lines follow each other without padding from one tile
+  into the next.
+- IRIX fills VC_4 to VC_8 itself, leaves ``vc_discdmaenb`` and
+  ``vc_autofield`` clear and writes VC_3 with the field bit alone, which
+  also writes 0 to both status bits
+  (:re:`chips devices/gbe/video-capture.md#what-irix-screen-capture-programs
+  @1ec666a45a2f; software expectation; software`). The model takes hardware
+  to set them and a write to replace them, not write-one-to-clear,
+  *inferred*.
+- The pixels are those the display path resolves, cursor and overlay
+  included. The model writes the whole field at the blank that ends it,
+  an *approximation*.
+- With ``vc_dmavideo`` set, a field takes the VC_3 field bit and VC_4 to VC_8
+  as they stand when the beam reaches its first captured line; a later write
+  is for the next field. Clearing ``vc_dmavideo`` forgets what was taken.
+  IRIX writes them from the retrace callback, four lines after blanking
+  starts, for the field about to begin
+  (:re:`chips devices/gbe/video-capture.md#vc_3-status-bits-and-latching
+  @1ec666a45a2f; software expectation; software`), so a latch at the start of
+  blanking would miss the write. The latch point is an *approximation*: the
+  specification reads the descriptor pointer as blanking starts
+  (:src:`sgi-gbe-1.1-spec p. 29`) and says nothing of the tile registers.
+  Latching the field bit with them is the same approximation: it keeps one
+  callback's writes on one field.
+  The other capture registers are read at the end of the field.
+- A write of VC_3 picks the field taken next. With ``vc_autofield`` set the
+  following fields alternate on their own, and ``vc_oddeven`` reads the
+  field last taken. Every VC_3 write, one that only clears status included,
+  restarts the sequence at bit 0, so writing it clear always restarts at the
+  even field. That is an *approximation*: the specification does not say what
+  a later write does to the sequence. Frames that a late host drops still
+  advance it.
+- A written field sets ``vc_eof``. A zero first tile address writes nothing
+  and sets nothing: the driver runs that way while it has no buffer. A tile
+  the field reaches that is zero or outside memory sets
+  ``vc_fieldcorrupt``, leaves ``vc_eof`` clear and logs
+  ``LOG_GUEST_ERROR``.
+- A field is W times the bytes a pixel times H, with no padding. At its
+  default sizes IRIX asks for up to 884,736 bytes, the specification's largest
+  (:src:`sgi-gbe-1.1-spec p. 28`):
+  in 64 KiB tiles, at 32 bits, 10 for 640 by 240, 11 for 720 by 243, 13 for
+  720 by 288 and 14 for 768 by 288, while every 16-bit default fits in ten.
+  A client can request up to 1,161,896 bytes, 18 tiles, *inferred* from the
+  library's window limits. IRIX loads the first ten into VC_4 to VC_8, writes
+  VC_3 with the field bit and raises no error
+  (:re:`chips
+  devices/gbe/video-capture.md#field-sizes-and-the-ten-tile-limit
+  @393d7e0d3e80; software expectation; software`).
+- With ``vc_discdmaenb`` clear the model takes a field as one stream that
+  fills the ten tiles in order, and never reads a list, an *approximation*.
+  Past 655,360 bytes it writes nothing and ends the field as usual, without
+  ``vc_fieldcorrupt``, and logs ``LOG_UNIMP`` once. What hardware does there
+  is *unknown*
+  (:re:`chips devices/gbe/video-capture.md#a-field-longer-than-ten-tiles
+  @393d7e0d3e80; unknown; software`), so this too is an *approximation*
+  (``/sgi-gbe/capture/tile-overflow``).
+- The specification has GBE read a 32-byte list of 16-bit tile entries when
+  ``vc_discdmaenb`` is set, gives no entry count or end mark, and says this
+  does not work on revision 1.1, the modelled part
+  (:src:`sgi-gbe-1.1-spec p. 28-29, 47`), *established*. IRIX does not set
+  the bit. The model does not do it.
+
+With ``vc_fullscreen`` the model halves the picture both ways. IRIX sets
+right to x + 2W + 1 for it and leaves bottom as without
+(:re:`chips
+devices/gbe/video-capture.md#what-irix-screen-capture-programs
+@1ec666a45a2f; software expectation; software`), so a field is W by H and
+covers 2W columns and 4H lines, twice the lines the region names. The
+specification reduces 1280 by 960 to 640 by 480 with taps of a quarter, a
+half and a quarter each way, the even field's line k centred on screen line
+4k + 1 and the odd field's on 4k + 3
+(:src:`sgi-gbe-1.1-spec p. 23-26`), *established*. Reading past bottom is
+*inferred* from that and IRIX's buffer. The taps repeat the edge pixel past
+the screen and round once, to nearest, an *approximation*.
+
+``vc_flick`` filters each field line vertically across both fields: without
+the reduction with taps of a quarter, a half and a quarter around the line
+it would otherwise take, and with it with an eighth, a quarter, a quarter, a
+quarter and an eighth around the same centre
+(:src:`sgi-gbe-1.1-spec p. 25-26`), *established*. The edge rule and the
+rounding are the *approximation* above.
+
+The model has none of the specification's 5:3 scaling for PAL, which VC_2
+has no documented bit to select. ``vc_discdmaenb``, which does not work on
+revision 1.1, writes nothing and logs ``LOG_UNIMP``. A region that leaves no
+pixel or reaches outside
+the display writes nothing and logs the same way.
 
 .. _sgi-gbe-dma:
 
@@ -1041,28 +1182,25 @@ GBE's four one-shot outputs to the CRIME external inputs 0 to 3, which
 CRIME maps to bits 16 to 19. The route to a processor line belongs to
 CRIME (:doc:`../ip32`).
 
-The model's GBE only reads system memory. The specification also has GBE
-write memory, for screen capture (:src:`sgi-crime-1.5-spec PDF p. 79`),
-*established*. Its address space is the 32 bits of its CRIME
-link: 1 GB of memory at ``0x40000000`` that CRIME answers, 2 GB reserved at
+The model's GBE writes system memory only for video capture
+(`Capture to memory`_); the specification has GBE write memory for screen
+capture (:src:`sgi-crime-1.5-spec PDF p. 79`), *established*. Writes are
+checked like reads. Its address space is the 32 bits of its CRIME link: 1 GB of memory at ``0x40000000`` that CRIME answers, 2 GB reserved at
 ``0x80000000`` and 1 GB reserved at 0 (:src:`sgi-crime-1.5-spec PDF p. 49-50`
 Table 3-3), *established*. The tile pointers and list pointers hold
 addresses in that space. The device has a ``dma-view`` property:
 
 - ``crime-1.5`` (default) maps the range ``0x40000000``-``0x7fffffff`` to
   offsets 0 and up of the linked memory, as the table says.
-- ``legacy-software`` maps bus addresses ``0x00000000``-``0x0fffffff`` to
-  the same offsets, a window for software written against an earlier CRIME,
-  an *approximation* with no source for its bounds. It also takes the
-  ``crime-1.5`` window, because OpenBSD's attached driver programs
-  addresses of that form (below).
+- ``legacy-software`` takes the offset from address bits 29:0 and ignores
+  bits 31:30, because IRIX, OpenBSD and NetBSD between them use all four
+  values (below). That GBE ignores them is *inferred*.
 
 The ``o2`` machine selects ``legacy-software``. The register test
 profile selects the view from its ``crime-profile`` option. Both link the CRIME model's decoded memory region. A read outside the
 window or the memory logs ``LOG_GUEST_ERROR``, and the plane or table
 involved stays blank until the next fetch. The memory must not exceed
-3 GiB. The model has no DMA write path, no 16-deep request queue and no
-bus ownership token.
+3 GiB. The model has no 16-deep request queue and no bus ownership token.
 
 Each DMA request carries a full 32-bit address in bits 31:0, separate from
 the 24-bit offset of a register access, and is aligned to 256 bits and a
@@ -1081,24 +1219,28 @@ overflow. ``crime-1.5`` refuses the low window, so ``0x00d60000`` is valid
 only with ``legacy-software``, while ``0x40d60000`` is valid with both views
 and names the same memory in each. The CRIME table marks ``0x80000000`` and
 above reserved for GBE (:src:`sgi-crime-1.5-spec PDF p. 49-50` Table 3-3),
-*established* for the ``crime-1.5`` view. The model refuses it in both views,
-an *approximation*, because the ``legacy-software`` view has no CRIME table.
-The model never masks an address or ORs in ``0x40000000``: each window decodes
-to its own offset and a span cannot straddle the gap between them. A refused
+*established*, and only the ``crime-1.5`` view refuses it. In the
+``legacy-software`` view a span cannot cross from one 1 GB window into the
+next. A refused
 request logs ``LOG_GUEST_ERROR`` with the raw address and length, stops the
 affected plane's list or tile reads or the DID traversal, and gives zero
 pixels, with no partial data and no wrap into memory. The list pointer uses
 all of bits 31:5, a non-zero descriptor entry supplies address bits 31:16, and
 the DID base field supplies the same bits of the DID block, each checked in
-the view's window. The ``legacy-software`` low window ends at ``0x0fffffff``,
-and the addresses from there to ``0x3fffffff`` are refused. Whether legacy GBE
-DMA reaches above it other than through the CRIME window is *unknown*. An
+the view's window. An
 address that passes becomes an offset into the CRIME model's decoded memory,
 which applies its bank gaps, overlaps and priority, so GBE reads the bytes
 that the CRIME renderer and memory-transfer engine write
 (``/sgi-gbe/dma-address/*``).
 
-The low window comes from public driver behaviour, not from the CRIME
+IRIX lists the tile at ``0x50050000`` in three ways: ``0x5005``, ``0x1005`` in
+a list it rebuilds, which keeps 13 bits of the tile number, and ``0xd005`` in
+a tile-flip swap, which keeps the bit that skips ECC checks (:re:`crime
+devices/gbe/gbe.md#tile-flip-swaps-write-unmasked-entries @7dd21c20bed7;
+software expectation; software`). All three must show the same pixels
+(``/sgi-gbe/dma-address/high-tile``).
+
+The low window also has public driver behaviour behind it, not the CRIME
 table. NetBSD programs its list pointer and tile entries from DMA map
 segment addresses without adding ``0x40000000``, so a low allocation gives
 a low GBE address (``crmfb.c``, ``sgimips/bus.c``). Linux's O2 DMA mapper
@@ -1116,11 +1258,32 @@ with no offset (``gbe.c``), so OpenBSD uses both forms. The CRIME
 table puts the memory at ``0x40000000`` for GBE
 (:src:`sgi-crime-1.5-spec PDF p. 50` Table 3-3) and lists the low
 gigabyte as reserved, so no document shows the low window on hardware.
-The ``legacy-software`` view therefore takes both windows, an
-*approximation*: the union of two software expectations, so that software
-using either form can fetch. A request through either window
+The ``legacy-software`` view therefore takes both forms. A request through any window
 reaches the same decoded memory, so bank views and the row-damage
 tracking see one set of pages.
+
+Board straps
+============
+
+``IO_3`` to ``IO_6`` read a 4-bit board number, ``IO_3`` in bit 0. All
+published ``gfxinfo`` captures of real O2s show number 2
+(:re:`crime devices/gbe/README.md#board-strap-and-errors @a6208660ec77;
+observed; measurement`), so the ``o2`` machine drives ``IO_4`` high and the
+other three low. That the pins are fixed board wiring, the same on the O2+,
+is *inferred*. The other six inputs read high.
+
+Dual-channel option
+-------------------
+
+Not modelled. The option card answers at 8-bit address ``0x7e`` on the
+flat-panel bus. The kernel writes ``0xff`` and reads bits 6:5 as the high
+half of a board id, writes ``0x7f`` and reads them as the low half, and with
+the card found programs VT_10 and VT_11
+(:re:`crime
+devices/gbe/gbe.md#board-strap-and-the-dual-channel-option @a6208660ec77;
+software expectation; software`). A card that answers makes IRIX count a
+second monitor, and the model has no second channel to show, so the address
+is left empty.
 
 Display output
 ==============
@@ -1181,10 +1344,11 @@ At each vertical blank, after the list fetches, the model reads the dirty
 bits that QEMU keeps for the RAM under the tiles of each plane that is
 enabled and not held and, while its DMA is on, under the display-ID table.
 Tiles of a held or disabled plane are not watched. It uses the video
-dirty-memory client and one snapshot per 256 KiB span of RAM per pass, with
-no callback on a store. Each dirty 4 KiB page of a tile marks the lines that
-read it and no others. A dirty page anywhere in the display-ID table's
-64 KiB marks every line.
+dirty-memory client and one snapshot per RAM region per pass, with no
+callback on a store. A host two or more frames behind counts the frames it
+missed and reads memory for at most the last two. Each dirty 4 KiB page of a
+tile marks the lines that read it and no others. A dirty page anywhere in
+the display-ID table's 64 KiB marks every line.
 
 Every line is marked instead when the pass cannot tell what changed:
 
@@ -1203,7 +1367,8 @@ Every line is marked instead when the pass cannot tell what changed:
   the pass then discards its result.
 
 A register write also marks every line, except a write to a video-capture
-register, which never marks one, and a write that stores the value software
+register, which never marks one (the bytes a capture writes are seen by
+the dirty tracking like any other), and a write that stores the value software
 already wrote to a timing, plane, display-ID, WID, colour-map, gamma, cursor
 or glyph register. The first write to a table entry always counts, whatever
 its value. Reset and a state load mark every line too.
@@ -1241,13 +1406,24 @@ Migration
 
 The device saves version 1 of its state. That covers every register and
 table, the fetched tile lists, the DID cache and fetched DID base, the
-counter phase, the capture registers and the I2C pin latches. The saved
+counter phase, the capture registers, field sequence and latched tile words
+and the I2C pin latches. The saved
 ``model_config`` byte and the three clock inputs must match on the
 destination, because the stream carries equality checks on them. Migration
 is only valid between identical builds. It is blocked while an I2C transfer
 is in progress on either bus. Loading a state pulses no interrupt, reads no
 descriptor and replays no I2C edge; pending causes stay in CRIME
 (``/sgi-gbe/migration``, ``/sgi-gbe/dma-reset/migration``).
+
+With capture DMA enabled the source does not run the counters up to date as
+it saves, because RAM has already been sent. A blank that is due is the
+destination's, and so is its field
+(``/sgi-gbe/capture/migration-pending``). A source resumed instead takes it,
+once (``/sgi-gbe/capture/migration-resume``).
+
+A pending VC_3 load and the latched capture words go in the
+``sgi-o2-gbe/capture`` subsection, sent only while either is set; a load
+without it clears them (``/sgi-gbe/capture/migration-stale``).
 
 Measurements
 ============
@@ -1296,11 +1472,14 @@ Model limits
 - **Outputs.** There is no DAC data, blank, pixel clock or flat-panel data.
   The ``aux`` field of WID is ignored.
 - **Auxiliary pins.** The ten pins and their output enables are exposed as
-  twenty ``auxiliary`` output lines and ten inputs, with no board wiring.
-- **Capture.** The VC_0 to VC_8 registers are stored. No filter, descriptor
-  read or capture DMA exists, and VC_3 status bits are not driven.
-- **Memory.** No DMA writes. The ``legacy-software`` windows are
-  approximations. The memory size limit is 3 GiB.
+  twenty ``auxiliary`` output lines and ten inputs. Only the ``o2``
+  machine's four strap inputs are wired (`Board straps`_).
+- **Capture.** No 5:3 scaling, descriptor-list DMA or field past ten tiles.
+  The converted byte order, range and matrix, the columns dropped from the
+  region and the status timing are the model's (`Capture to memory`_).
+- **Dual channel.** Not modelled (`Dual-channel option`_).
+- **Memory.** The ``legacy-software`` windows are approximations. The memory
+  size limit is 3 GiB.
 - **Access.** A wrong width or alignment is a bus error. The model reads an unmapped
   offset inside the 16 MiB region as ``0xffffffff``. Both log
   ``LOG_GUEST_ERROR``. Unsupported fields and malformed tables log
@@ -1328,11 +1507,16 @@ is set. It uses synthetic fixtures, not captured data. Its cases cover:
 - ``/sgi-gbe/capture/*``: the capture registers. ``registers`` covers the
   VC_0 and VC_1 bounds: storage, independence, inverted values, unused
   bits and reset. ``control`` covers the VC_2 to VC_8 resets, stored bits,
-  the read-only VC_3 bit and the write-only VC_8. ``dma-enable-log`` shows
-  that only the two DMA enable bits log ``LOG_UNIMP``. ``access`` covers
-  refusal of other widths and alignments, ``no-effects`` shows no display,
-  DMA, counter or interrupt change with both enables set and the refusal
-  past VC_8, and ``migration`` covers the saved registers.
+  the read-only VC_3 bit and the write-only VC_8. ``dma-enable-log`` covers
+  which modes log ``LOG_UNIMP``, ``access`` refusal of other widths and
+  alignments, ``no-effects`` that a descriptor DMA request changes nothing and
+  the refusal past VC_8, and ``migration`` the saved registers.
+  ``field``, ``converted``, ``sequence``, ``irix-fields``, ``latch``,
+  ``stop-restart``, ``late-field``, ``reset-latched``, ``migration-latched``,
+  ``full-screen``, ``flicker``, ``reset-pending``, ``field-pal``,
+  ``field-ntsc``, ``late-pass``, ``migration-resume``, ``migration-stale``,
+  ``tiles``, ``refused-region``, ``tile-overflow`` and ``tile-order`` cover
+  the written bytes, the status bits, the field sequence and the tile list.
 - ``/sgi-gbe/clock``, ``fractional-clock``, ``clock-pin-phase``,
   ``invalid-timing-reports`` and ``events``: PLL maths, the external
   inputs, the lock window, one-shot events and the frame-lock preset.
@@ -1343,7 +1527,8 @@ is set. It uses synthetic fixtures, not captured data. Its cases cover:
 - ``/sgi-gbe/dma-reset/*``: the FIFO-reset bits and plane holds.
 - ``/sgi-gbe/damage/*``: the rows the damage pass marks for a store into a
   tile, a store outside the tiles, the display-ID table, a list or bank
-  change, reset and races with the pass.
+  change, reset, races with the pass, one snapshot per region and a pass
+  many frames late.
 - ``/sgi-gbe/multitile``, ``shadow-bounds``, ``descriptor-cache``,
   ``formats``, ``depth-halves``, ``rgb8-geometry-cursor``,
   ``wrapped-producer`` and ``netbsd-vertical-phase``: tile lists, shadow
