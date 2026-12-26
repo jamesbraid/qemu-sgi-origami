@@ -442,23 +442,24 @@ int chd_shim_flatten(const char *base, const char *diff,
             return err;
         }
 
-        FlattenSource comp(child);
+        /* On the heap: over 1 MiB, more than a thread's stack may be. */
+        auto comp = std::make_unique<FlattenSource>(child);
         chd_codec_type codecs[4];
         for (int i = 0; i < 4; i++) {
             codecs[i] = parent.compression(i);
         }
         auto file = std::make_unique<CallbackIO>(*out, out_opaque);
-        err = to_err(comp.create(std::move(file), parent.logical_bytes(),
-                                 parent.hunk_bytes(), parent.unit_bytes(),
-                                 codecs));
+        err = to_err(comp->create(std::move(file), parent.logical_bytes(),
+                                  parent.hunk_bytes(), parent.unit_bytes(),
+                                  codecs));
         if (!err) {
-            err = to_err(comp.clone_all_metadata(parent));
+            err = to_err(comp->clone_all_metadata(parent));
         }
         if (err) {
             return err;
         }
 
-        return run_compressor(comp, parent.logical_bytes(), progress,
+        return run_compressor(*comp, parent.logical_bytes(), progress,
                               cancel, opaque);
     });
 }
