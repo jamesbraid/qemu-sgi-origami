@@ -35,8 +35,10 @@ Sources
 -------
 
 - SGI's register list for the TIO, as its ``sscope`` tool carries it
-  (``tio_01_mmrs``): the ``TIO_CA_`` registers, their one-line notes and every
-  field.
+  (``tio_01_mmrs`` on :src:`cd-ist-3.24 tio_01_mmrs`, the file
+  ``stand/sysco/lib/sscope/tio_01_mmrs.pm`` in the ``sscope`` RPM of the
+  tarball): the ``TIO_CA_``
+  registers, their one-line notes and every field.
 - Four register dumps of a Prism (SAL 5.02, three SHub 1.2 nodes, two TIOs)
   taken with SGI's ``errdmp`` on 2026-11-01, and the Linux console capture of
   the same machine. Dump ``15_44`` holds the reset values: the machine had

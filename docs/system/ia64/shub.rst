@@ -30,8 +30,10 @@ Sources
 
 - The reviewed SHub description (chips ``devices/shub/README.md``).
 - SGI's register list for the chip, as its ``sscope`` tool carries it
-  (``shub_01_mmrs``): names, one-line notes and fields, with no access types and
-  no reset values.
+  (``shub_01_mmrs`` on :src:`cd-ist-3.24 shub_01_mmrs`, the file
+  ``stand/sysco/lib/sscope/shub_01_mmrs.pm`` in the ``sscope`` RPM of the
+  tarball): names, one-line
+  notes and fields, with no access types and no reset values.
 - ``errdmp`` register dumps of an Altix 350, one of them at the EFI shell.
 - The PROM's I/O interface setup (chips ``devices/shub_ii/README.md``,
   independently reviewed).
