@@ -2196,9 +2196,12 @@ serial-port chapter).
        gate neither the flags nor the interrupts, which follow TDE and RDF
        alone, as the manual gives. A write with TE clear also clears TDE and sets it
        again; the manual leaves TDE clear then, so that is the model's own
-       choice. RFS reads as RDF, where the manual's flag marks the frame sync,
-       which is not modelled; TFS is described in the next row. The
-       receive register takes a word from a device on the port, when RE is set at the time;
+       choice. RFS goes with the word in the receive register and stays until the
+       next word replaces it, as the manual has it
+       (:src:`motorola-dsp56002-users-manual-1993 section 6.4.2.3.4`): it is set
+       for a word from a frame's first slot on DSP 2's frame clock and for
+       every word an audio box answers with; TFS is described in the next
+       row. The receive register takes a word from a device on the port, when RE is set at the time;
        a word that arrives while RDF is set is dropped and sets ROE. A
        read of the receive register clears ROE, where the manual also
        wants the status register read first, and ROE does not select the
@@ -2211,9 +2214,8 @@ serial-port chapter).
        when IPR changes to allow it. Transmit underrun (bit 4) never sets,
        the port's clocks are not modelled and the serial communication
        interface's registers keep what is written. Limitation: a program
-       that measures the port's timing sees one fixed word period, and one
-       that reads RFS for the receive frame sync sees the data flag
-       instead.
+       that measures the port's timing sees one fixed word period, and
+       outside DSP 2's frame clock and the box replies no word sets RFS.
      - *approximation*
      - The rows above and the user's manual
    * - TFS is set in the first time slot of a frame and clear in the others
