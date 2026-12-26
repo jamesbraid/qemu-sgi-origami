@@ -2068,7 +2068,7 @@ static bool compose_check_repeaters(Compose *c, const ComposePort *ends,
                                     unsigned int cables)
 {
     for (unsigned int i = 0; i < c->count; i++) {
-        const ComposePort *far[8] = { NULL };
+        const ComposePort *peer[8] = { NULL };
         const char *at = c->part[i].ask->at;
 
         if (!g_str_equal(c->part[i].type->name, "repeat-router")) {
@@ -2076,11 +2076,11 @@ static bool compose_check_repeaters(Compose *c, const ComposePort *ends,
         }
         for (unsigned int e = 0; e < 2 * cables; e++) {
             if (ends[e].part == &c->part[i]) {
-                far[ends[e].port - 1] = &ends[e ^ 1];
+                peer[ends[e].port - 1] = &ends[e ^ 1];
             }
         }
         for (unsigned int p = 0; p < 8; p++) {
-            const ComposePort *end = far[p], *mate = far[p ^ 4];
+            const ComposePort *end = peer[p], *mate = peer[p ^ 4];
 
             if (end && (!mate || mate->part == end->part ||
                         mate->port != end->port)) {
