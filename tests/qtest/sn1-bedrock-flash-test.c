@@ -43,6 +43,8 @@ static unsigned count_lines(const char *text, const char *needle);
 #define IP53_CONFIG_OFFSET 0x60
 #define IP53_CONFIG_SIZE 0x50
 #define IP53_EXECUTION_SIZE 1476264ULL
+/* The PROM views run from the reset vector to where kseg1 ends. */
+#define IP53_VIEW_SIZE (4 * 1024 * 1024ULL)
 #define IP53_RESET 0x1fc00000ULL
 #define IP53_LOCAL_HIGH (HUB + 0x1fc00000ULL)
 #define IP53_TCG_RAM_TRAMPOLINE 0x10000ULL
@@ -769,11 +771,9 @@ static void ip53_tcg_build_boundary_payload(uint8_t *payload,
                              IP53_TCG_MD_INSTALLED_BANKS_0_1);
     code[n++] = ip53_mips_sd(9, 8, 0);
     n = ip53_mips_load_imm64(code, n, 8,
-                             cca == 2 ? UINT64_C(0xffffffffbfc00000) +
-                                        IP53_EXECUTION_SIZE :
                              UINT64_C(0x8000000000000000) |
                              ((uint64_t)cca << 59) |
-                             (IP53_RESET + IP53_EXECUTION_SIZE));
+                             (IP53_RESET + IP53_VIEW_SIZE));
     if (after_first) {
         code[n++] = (0x24 << 26) | (8 << 21) | (9 << 16);
         code[n++] = (0x24 << 26) | (8 << 21) | (10 << 16) | 0xffff;
@@ -909,24 +909,24 @@ static void test_ip53_reset_boundary_tlb_fill_order(void)
         return;
     }
 
-    for (unsigned int variant = 0; variant < 6; variant++) {
+    for (unsigned int variant = 0; variant < 4; variant++) {
         bool after_first = (variant & 1) == 0;
-        unsigned cca = variant < 2 ? 3 : variant < 4 ? 5 : 2;
+        unsigned cca = variant < 2 ? 3 : 5;
         uint8_t before_ram_byte = 0x39;
         g_autofree char *bios = sized_image("ip53-boundary-bios",
-                                            IP53_EXECUTION_SIZE);
+                                            IP53_VIEW_SIZE);
         g_autofree char *image = flash_image("ip53-boundary-flash");
         g_autofree char *data = sized_image("ip53-boundary-rtc-data", 0x8000);
         g_autofree char *clock = sized_image("ip53-boundary-rtc-clock", 16);
-        g_autofree uint8_t *payload = g_malloc0(IP53_EXECUTION_SIZE);
-        uint64_t boundary = IP53_RESET + IP53_EXECUTION_SIZE;
+        g_autofree uint8_t *payload = g_malloc0(IP53_VIEW_SIZE);
+        uint64_t boundary = IP53_RESET + IP53_VIEW_SIZE;
         QTestState *s;
 
         ip53_tcg_build_boundary_payload(payload, after_first, cca);
-        payload[IP53_EXECUTION_SIZE - 1] = 0x6d;
-        image_write(bios, 0, payload, IP53_EXECUTION_SIZE);
+        payload[IP53_VIEW_SIZE - 1] = 0x6d;
+        image_write(bios, 0, payload, IP53_VIEW_SIZE);
         image_erase_sector(image, 0);
-        image_write(image, 0, payload, IP53_EXECUTION_SIZE);
+        image_write(image, 0, payload, IP53_VIEW_SIZE);
         s = ip53_tcg_flash_start(image, data, clock, NULL);
 
         qtest_writeq(s, IP53_TCG_BEDROCK + IP53_TCG_MD_MEMORY_CONFIG,
@@ -972,9 +972,10 @@ static void test_ip53_static_reset_view(void)
     g_autofree char *data = sized_image("ip53-static-rtc-data", 0x8000);
     g_autofree char *clock = sized_image("ip53-static-rtc-clock", 16);
     g_autofree uint8_t *payload = g_malloc0(IP53_EXECUTION_SIZE);
-    uint64_t boundary = IP53_RESET + IP53_EXECUTION_SIZE;
-    uint64_t boundary_va = UINT64_C(0xffffffffbfc00000) +
-                           IP53_EXECUTION_SIZE;
+    static const uint8_t erased[] = {
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    };
+    uint64_t boundary = IP53_RESET + IP53_VIEW_SIZE;
     uint64_t before = IP53_RESET - sizeof(before_ram);
     uint64_t before_va = UINT64_C(0xffffffffbfc00000) -
                          sizeof(before_ram);
@@ -1004,8 +1005,7 @@ static void test_ip53_static_reset_view(void)
     g_assert_true(qtest_memread_cpu_debug(s, 0, before_va, bytes,
                                           sizeof(bytes)));
     g_assert_cmpmem(bytes, sizeof(bytes), before_ram, sizeof(before_ram));
-    g_assert_true(qtest_memread_cpu_debug(s, 0, boundary_va, bytes,
-                                          sizeof(bytes)));
+    qtest_memread(s, boundary, bytes, sizeof(bytes));
     g_assert_cmpmem(bytes, sizeof(bytes), after_ram, sizeof(after_ram));
 
     /* KSEG1 and the Hub boot aliases retain PROM over enabled RAM. */
@@ -1025,6 +1025,11 @@ static void test_ip53_static_reset_view(void)
         s, 0, UINT64_C(0xffffffffbfc00000) + IP53_EXECUTION_SIZE - 1,
         bytes, 1));
     g_assert_cmphex(bytes[0], ==, 0x6d);
+    /* The view goes on past the image, over the part's erased bytes. */
+    g_assert_true(qtest_memread_cpu_debug(
+        s, 0, UINT64_C(0xffffffffc0000000) - sizeof(bytes), bytes,
+        sizeof(bytes)));
+    g_assert_cmpmem(bytes, sizeof(bytes), erased, sizeof(erased));
 
     g_assert_true(qtest_memread_cpu_debug(
         s, 0, UINT64_C(0xffffffffbfc00000), bytes, sizeof(bytes)));
@@ -1332,8 +1337,8 @@ static void test_ip53_reset_views_are_shared(void)
 }
 
 /*
- * The builder fixture boots from a writable 16 MiB flash image. Only the
- * reviewed payload length is visible in the reset and high local views.
+ * The builder fixture boots from a writable 16 MiB flash image. The reset
+ * and high local views show its first 4 MiB and no more.
  */
 static void test_ip53_execution_views(void)
 {
@@ -1348,9 +1353,9 @@ static void test_ip53_execution_views(void)
 
     image_erase_sector(image, 0);
     image_erase_sector(image, PART_SIZE);
-    image_write_be64(image, IP53_PROM_SIZE - 8,
+    image_write_be64(image, IP53_VIEW_SIZE - 8,
                      0x1122334455667788ULL);
-    image_write_be64(image, IP53_PROM_SIZE,
+    image_write_be64(image, IP53_VIEW_SIZE,
                      0xaabbccddeeff0011ULL);
     extra = g_strdup_printf("-d guest_errors,trace:pflash_io_write,"
                             "trace:pflash_data_write,"
@@ -1358,12 +1363,12 @@ static void test_ip53_execution_views(void)
                             "-qtest-log /dev/stderr", log);
     s = ip53_flash_start(image, data, clock, extra);
 
-    g_assert_cmphex(qtest_readq(s, IP53_RESET + IP53_PROM_SIZE - 8), ==,
+    g_assert_cmphex(qtest_readq(s, IP53_RESET + IP53_VIEW_SIZE - 8), ==,
                     0x1122334455667788ULL);
-    g_assert_cmphex(qtest_readq(s, IP53_LOCAL_HIGH + IP53_PROM_SIZE - 8),
+    g_assert_cmphex(qtest_readq(s, IP53_LOCAL_HIGH + IP53_VIEW_SIZE - 8),
                     ==, 0x1122334455667788ULL);
-    g_assert_cmphex(qtest_readq(s, IP53_RESET + IP53_PROM_SIZE), ==, 0);
-    g_assert_cmphex(qtest_readq(s, IP53_LOCAL_HIGH + IP53_PROM_SIZE),
+    g_assert_cmphex(qtest_readq(s, IP53_RESET + IP53_VIEW_SIZE), ==, 0);
+    g_assert_cmphex(qtest_readq(s, IP53_LOCAL_HIGH + IP53_VIEW_SIZE),
                     ==, 0);
 
     /* Keep CFI waiting for its program word across refused execution writes. */
@@ -1372,8 +1377,8 @@ static void test_ip53_execution_views(void)
     qtest_writeq(s, LOCAL + UNLOCK0, 0xa0);
     qtest_writeq(s, IP53_RESET + 0x204, 0);
     qtest_writeq(s, IP53_LOCAL_HIGH + 0x204, 0);
-    qtest_writeq(s, IP53_RESET + IP53_PROM_SIZE, 0);
-    qtest_writeq(s, IP53_LOCAL_HIGH + IP53_PROM_SIZE, 0);
+    qtest_writeq(s, IP53_RESET + IP53_VIEW_SIZE, 0);
+    qtest_writeq(s, IP53_LOCAL_HIGH + IP53_VIEW_SIZE, 0);
     qtest_writeq(s, LOCAL + BYTE(0x204), 0x5a5a);
     g_assert_cmphex(qtest_readw(s, IP53_RESET + 0x204), ==, 0x5a5a);
     g_assert_cmphex(qtest_readw(s, IP53_LOCAL_HIGH + 0x204), ==, 0x5a5a);
@@ -1401,13 +1406,13 @@ static void test_ip53_execution_views(void)
     image_read(image, PART_SIZE + 0x204, stored, 2);
     g_assert_cmphex(stored[0], ==, 0x0f);
     g_assert_cmphex(stored[1], ==, 0x0f);
-    image_read(image, IP53_PROM_SIZE, stored, sizeof(stored));
+    image_read(image, IP53_VIEW_SIZE, stored, sizeof(stored));
     g_assert_cmphex(ldq_be_p(stored), ==, 0xaabbccddeeff0011ULL);
 
     g_assert_true(g_file_get_contents(log, &found, NULL, NULL));
-    /* Both views reject the payload write and the boundary write. */
+    /* Both views reject the payload write; past them no view answers. */
     g_assert_cmpuint(count_lines(found, "execution view: refusing"), ==, 4);
-    g_assert_cmpuint(count_lines(found, "past the last backing word"), ==, 1);
+    g_assert_cmpuint(count_lines(found, "past the last backing word"), ==, 0);
     g_assert_cmpuint(count_lines(found, "pflash_io_write"), ==, 16);
     g_assert_cmpuint(count_lines(found, "data offset:"), ==, 2);
     g_assert_cmpuint(count_lines(found, "start sector erase at:"), ==, 1);

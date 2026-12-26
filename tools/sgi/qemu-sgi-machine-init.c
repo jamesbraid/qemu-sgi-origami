@@ -698,8 +698,8 @@ static bool create_machine(const Selection *s, const InitInputs *inputs,
             }
         }
         /*
-         * A Bedrock machine takes only a payload of exactly its node's
-         * PROM size as -bios; build no flash it could not have built.
+         * A store starts from a payload of the stock PROM's size, though
+         * -bios takes other sizes.
          */
         if (input->kind == SGI_FIRMWARE_KIND_IP35_PROM &&
             g_bytes_get_size(image->payload) != t->nodes->value->flash->size) {

@@ -91,6 +91,8 @@
 #define SN1_HUB_ECC (SN1_SPACE_HUB + UINT64_C(0x140000000))
 #define SN1_HUB_ECC_SCRUB (SN1_SPACE_HUB + UINT64_C(0x100000000))
 #define SN1_HUB_DIRECTORY (SN1_SPACE_HUB + UINT64_C(0x1c0000000))
+/* The PROM views stop where kseg1 and the local boot space do. */
+#define SN1_PROM_VIEW_SIZE (UINT64_C(0x20000000) - SN1_PROM_RESET)
 #define SN1_PROM_RAM_COPY UINT64_C(0x01a00000)
 #define SN1_PROM_RAM_COPY_SIZE UINT64_C(0x00200000)
 /*
@@ -1664,7 +1666,6 @@ static void sn1_node_map_reset(SN1NodeState *node, MemoryRegion *prom)
     memory_listener_register(&node->reset_memory_listener,
                               &node->reset_memory_as);
     node->reset_router_ready = true;
-    /* Exact bounds retain QEMU's subpage dispatch at the payload's tail. */
     memory_region_add_subregion_overlap(
         get_system_memory(), sn1_node_address(node, SN1_PROM_RESET),
         MEMORY_REGION(&node->reset_router), 1);
@@ -1870,7 +1871,7 @@ void sn1_register_reset_notifiers(SN1NodeState *const *nodes,
 bool sn1_node_attach_prom(SN1NodeState *node, unsigned int node_index,
                           const uint8_t *initial, Error **errp)
 {
-    uint64_t prom_size = node->model_node->flash->size;
+    uint64_t prom_size = SN1_PROM_VIEW_SIZE;
     MemoryRegion *stored;
 
     stored = sn1_node_create_boot_flash(node, node_index, initial, errp);
@@ -2417,7 +2418,7 @@ static bool sn1_node_create_cpus(SN1NodeState *node, MachineState *machine,
                                  Error **errp)
 {
     MemoryRegion *system = get_system_memory();
-    uint64_t prom_size = node->model_node->flash->size;
+    uint64_t prom_size = SN1_PROM_VIEW_SIZE;
     unsigned int i;
 
     if (node->promdata_filter) {

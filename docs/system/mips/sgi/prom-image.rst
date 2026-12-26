@@ -74,7 +74,7 @@ registry identifies each by version, banner and payload SHA-256.
    * - :src:`ip35-prom-6.210`
      - IP35-family node boards: Origin 300, Fuel, IP53 profiles
      - ``ip35prom.img``, 1,480,360 bytes
-     - exactly 1,476,264 bytes (``0x1686a8``)
+     - 1,476,264 bytes (``0x1686a8``); ``-bios`` takes any size up to 8 MiB
    * - :src:`ip30-prom-4.17`
      - IP30 system board: Octane, Octane2
      - the IP30 PROM image
@@ -330,12 +330,12 @@ gets its PROM from an ``sgi-bedrock-flash`` part of 16 MiB.
 With ``node<N>-flash``, or a raw pflash drive, the part is over that store.
 With ``-bios`` alone it is in memory, starts with what
 ``qemu-sgi-machine-init`` writes for a new machine, and is lost at exit. The
-payload must decode to exactly 1,476,264 bytes. The lower 8 MiB are position
-zero and the upper 8 MiB position one. The local and node-addressed boot
-spaces, 128 MiB each, are the part's decode, so the
-PROM can program and erase it. The reset view and the high local view are
-read-only views of position zero. They show the stored bytes, including
-anything just programmed. A write to them is refused with
+payload may decode to at most 8 MiB, and the bytes past it read erased,
+``0xff``. The lower 8 MiB are position zero and the upper 8 MiB position
+one. The local and node-addressed boot spaces, 128 MiB each, are the part's
+decode, so the PROM can program and erase it. The reset view and the high
+local view are read-only views of position zero. They show the stored bytes,
+including anything just programmed. A write to them is refused with
 ``LOG_GUEST_ERROR``.
 
 .. list-table::
@@ -346,13 +346,13 @@ anything just programmed. A write to them is refused with
      - Size
    * - CPU reset view
      - ``0x000_1fc00000``
-     - payload length
+     - 4 MiB of position zero
    * - Local boot space base
      - ``0x100_18000000``
      - 128 MiB
    * - High local view
      - ``0x100_1fc00000``
-     - payload length
+     - 4 MiB of position zero
    * - Node-addressed boot space base
      - ``0x100_38000000``
      - 128 MiB
@@ -381,6 +381,15 @@ at the same offset. The stock PROM still executes noncoherently and
 through the uncached segment after it enables RAM, and this choice serves
 that while keeping RAM visible to everything else, an *approximation*.
 
+The reset window's size on hardware is *unknown*: the stock PROM holds
+nothing that ends the routing (:re:`chips
+platforms/ip35/address-map.md#the-reset-window @84eeaaa2d573; unknown;
+software`). The model ends both views 4 MiB above ``0x1fc00000``, an
+*approximation*. There the uncached compatibility segment ends
+(*established* for the architecture), and so does the 128 MiB local boot
+space that holds the high local view. An image past 4 MiB shows the rest
+only in the boot spaces.
+
 On a machine of more than one node the two halves of that split behave
 differently once nodes are numbered:
 
@@ -404,8 +413,7 @@ every processor, and ``routed-reset-page-follows-the-route`` on an
 Origin 3400 whose route to node 0 is written after numbering.
 
 *unknown*: how an IP45 board's reset request selects flash rather than
-memory, the fitted flash part, the full chip-select range and what answers
-outside the payload. A public IP45 decoder description or a measurement
+memory, the fitted flash part and the full chip-select range. A public IP45 decoder description or a measurement
 on an identified board would settle them.
 
 IP30 boot flash
@@ -878,7 +886,7 @@ Tests
   drive forms.
 - ``tests/qtest/sn0-gigachannel-test.c``: the I/O PROM flash,
   ``io-prom``, raw images, refusals and drive precedence.
-- ``tests/qtest/sn1-address-map-test.c``: the exact IP35 payload size, a
+- ``tests/qtest/sn1-address-map-test.c``: short and long IP35 payloads, a
   container payload, the configuration block, the bound flash backing the
   views, a non-raw store and migration.
 - ``tests/qtest/octane-test.c``: the IP30 flash, execution from it, its

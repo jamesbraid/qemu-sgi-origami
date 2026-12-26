@@ -10,7 +10,7 @@ The ``origin300`` and ``fuel`` machines and the Origin 3000 family
 ``onyx3000`` and ``onyx3400``) build
 :term:`Bedrock` node boards and boot a stock IP35 :term:`PROM`
 (:doc:`ip35`). ``-bios`` takes the firmware image the reader supplies, and
-the machine refuses an image of the wrong size; :doc:`prom-image` says
+the machine refuses an empty image and one over 8 MiB; :doc:`prom-image` says
 what it accepts. The machines refuse ``-kernel``.
 
 Given only ``-bios``, the PROM's writes to its boot flash do not persist
