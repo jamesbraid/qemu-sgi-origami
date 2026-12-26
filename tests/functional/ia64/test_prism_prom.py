@@ -10,8 +10,9 @@ the file PRISM_PROM names; the test skips, naming the path, when neither exists.
 It asserts the SAL banner and the start of discovery, and, with the graphics
 pipe (fitted with a -device, since the harness passes -vga none), that the
 PROM selects it as the kernel's VGA console and the EFI shell's prompt is in
-the card's text buffer, for the R420 (the slot's default) and the R350; the
-runs it follows are in docs/system/ia64/prism.rst.
+the card's text buffer, for the R420 (the slot's default) and the R350, and
+that it finds a pipe on each of the two TIOs; the runs it follows are in
+docs/system/ia64/prism.rst.
 """
 
 import os
@@ -23,15 +24,21 @@ from qemu_test import QemuSystemTest
 
 FOUND = re.compile(r'Found (\d+) objects \((\d+) chipsets, (\d+) routers, '
                    r'(\d+) iochipsets\)')
-# What the TIOCA attach prints when it refuses. Logged only: no run has reached
-# the attach, so their absence proves nothing yet.
+# The two nodes and the graphics brick's two TIOs.
+OBJECTS = ('4', '2', '0', '2')
+# What the TIOCA attach prints when it refuses.
 REFUSALS = ('ignoring board type', 'Ignoring probe of rev 1 CA bus')
 # Why the TIO would have no board.
 NOTES = ('No TIO lboard', 'Unable to find host')
 DISCOVERY = 'Discovering NUMAlink connectivity'
 UNSUPPORTED = re.compile(r'sgi-\S+: unsupported .*')
-# What the PROM prints when it finds the pipe on the TIOCA's bus.
-VGA_CONSOLE = 'Default Kernel VGA console device selected: [0015:00:00.00]'
+# What the PROM prints when it finds the pipe on the TIOCA's bus. The segment is
+# a real Prism's for the first TIO. The first form is SAL 5.04's, the second
+# SAL 4.56's.
+VGA_CONSOLE = re.compile(r'Default Kernel VGA console device selected: '
+                         r'\[0017:00:00\.00\]|Picked segment 23 bus 0')
+# A graphics bus as the PROM lists it: the segment and the TIO's slab.
+AGP_BUS = re.compile(r'GAbrick.*:slab(\d):corelet2:agp')
 
 PROM_REL = os.path.join('firmware', 'snprom-10.54', 'shub1snprom.bin')
 FOUND_SECONDS = 400
@@ -80,16 +87,15 @@ class PrismProm(QemuSystemTest):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         return [os.path.join(state, f'node{i}-flash.raw') for i in range(2)]
 
-    def launch(self, headless=False, product='x3'):
+    def launch(self, buses=('tioca-pci',), product='x3'):
         self.set_machine('prism')
         flash = self.make_flash_stores(self.resolve_prom())
         console = self.log_file('console.txt')
         log = self.log_file('qemu.log')
-        self.vm.set_machine('prism,l1-type-code.0=,l1-type-code.1=108,'
-                            'node0-flash=f0,node1-flash=f1')
-        if not headless:
-            # The harness passes -vga none, which skips the default pipe.
-            self.vm.add_args('-device', 'ati-r300,bus=tioca-pci,addr=0,'
+        self.vm.set_machine('prism,node0-flash=f0,node1-flash=f1')
+        # The harness passes -vga none, which skips the default pipe.
+        for bus in buses:
+            self.vm.add_args('-device', f'ati-r300,bus={bus},addr=0,'
                              f'product={product}')
         for i, path in enumerate(flash):
             self.vm.add_args(
@@ -103,7 +109,7 @@ class PrismProm(QemuSystemTest):
         return console, log
 
     def test_prom_discovery(self):
-        console, log = self.launch(headless=True)
+        console, log = self.launch(buses=())
         deadline = time.monotonic() + FOUND_SECONDS
         text = ''
         while time.monotonic() < deadline:
@@ -112,7 +118,7 @@ class PrismProm(QemuSystemTest):
                 break
             time.sleep(2)
         self.report_stop(text, log)
-        self.assertIn('SGI SAL Version 5.04', text)
+        self.assertIn('SGI SAL Version ', text)
         self.assertIn(DISCOVERY, text)
         if self.vm.is_running():
             time.sleep(WATCH_SECONDS)
@@ -122,6 +128,8 @@ class PrismProm(QemuSystemTest):
             self.log.info('%r printed: %s', note, note in text)
         found = FOUND.findall(text)
         self.log.info('objects: %s', found[-1] if found else None)
+        if found:
+            self.assertEqual(found[-1], OBJECTS)
         self.log.info('Shell> reached: %s', 'Shell>' in text)
         self.log.info('last console line after the watch: %s',
                       text.strip().splitlines()[-1] if text.strip() else None)
@@ -140,8 +148,8 @@ class PrismProm(QemuSystemTest):
         return [text[r * TEXT_COLUMNS:(r + 1) * TEXT_COLUMNS].rstrip()
                 for r in range(TEXT_ROWS)]
 
-    def shell_on_card_text_window(self, product):
-        console, log = self.launch(product=product)
+    def shell_on_card_text_window(self, product, buses=('tioca-pci',)):
+        console, log = self.launch(buses, product)
         deadline = time.monotonic() + FOUND_SECONDS
         text = ''
         while time.monotonic() < deadline and 'Shell>' not in text:
@@ -149,7 +157,10 @@ class PrismProm(QemuSystemTest):
             time.sleep(2)
         self.report_stop(text, log)
         self.assertIn('Shell>', text)
-        self.assertIn(VGA_CONSOLE, text)
+        self.assertRegex(text, VGA_CONSOLE)
+        self.assertIn(OBJECTS, FOUND.findall(text))
+        # Both buses are listed, with a card or without.
+        self.assertEqual(sorted(AGP_BUS.findall(text)), ['1', '2'])
         # The console prints to both outputs; give the card a moment.
         end = time.monotonic() + 30
         rows = self.card_text()
@@ -162,6 +173,10 @@ class PrismProm(QemuSystemTest):
     def test_shell_on_card_text_window(self):
         # The slot's default: function 1 has a 128 MiB BAR the PROM places.
         self.shell_on_card_text_window('x3')
+
+    def test_shell_with_two_pipes(self):
+        # The console is the first TIO's card; the second is only listed.
+        self.shell_on_card_text_window('x3', ('tioca-pci', 'tioca1-pci'))
 
     def test_shell_on_r350_card_text_window(self):
         self.shell_on_card_text_window('x2')

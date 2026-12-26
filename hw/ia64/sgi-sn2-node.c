@@ -75,6 +75,7 @@ struct SGISN2NodeState {
     MemoryRegion *fabric;
     uint32_t rack;
     uint32_t bay;
+    uint32_t slot;
     uint32_t slab;
     uint32_t partition;
     SGIL1SN2State *l1;
@@ -104,6 +105,7 @@ struct SGISN2NodeState {
     MemoryRegion cpu_ram_compat;
     MemoryRegion dma_ram_cacheable;
     MemoryRegion hole;
+    MemoryRegion remote_nasid0;
     MemoryRegion flash_reset;
     Notifier nasid_notifier;
 };
@@ -133,6 +135,11 @@ static SysBusDevice *sn2_node_hub(SGISN2NodeState *s)
 SGIShubState *sgi_sn2_node_shub(SGISN2NodeState *node)
 {
     return sn2_node_is_shub2(node) ? NULL : &node->shub;
+}
+
+Object *sgi_sn2_node_net_port(SGISN2NodeState *node)
+{
+    return OBJECT(sn2_node_hub(node));
 }
 
 unsigned sgi_sn2_node_nasid(SGISN2NodeState *node)
@@ -363,45 +370,27 @@ static bool sn2_node_add_flash(SGISN2NodeState *s, Error **errp)
     return true;
 }
 
-static MemTxResult sn2_node_reset_rom_write(void *opaque, hwaddr addr,
-                                            uint64_t data, unsigned size,
-                                            MemTxAttrs attrs)
-{
-    qemu_log_mask(LOG_UNIMP, "sgi-sn2-node: write of %u bytes at offset 0x%"
-                  HWADDR_PRIx " of the reset window refused: the SHub 2 has "
-                  "no writable flash\n", size, addr);
-    return MEMTX_ERROR;
-}
-
-static const MemoryRegionOps sn2_node_reset_rom_ops = {
-    .write_with_attrs = sn2_node_reset_rom_write,
-    .endianness = DEVICE_LITTLE_ENDIAN,
-    .valid = { .min_access_size = 1, .max_access_size = 8, .unaligned = true },
-};
-
-/* A SHub 2 has no flash device yet: the window is the image, erased past it. */
+/* The reset window is the top of the SHub 2's flash: image, erased past it. */
 static bool sn2_node_add_reset_rom(SGISN2NodeState *s, Error **errp)
 {
     const SGISN2Generation *gen = sn2_node_generation(s);
     g_autofree char *name = g_strdup_printf("sgi-sn2-node%u.flash.reset",
                                             s->index);
-    uint8_t *rom;
+    MemoryRegion *flash = sgi_shub2_flash(&s->shub2);
+    uint8_t *array = memory_region_get_ram_ptr(flash);
 
+    QEMU_BUILD_BUG_ON(SGI_SHUB2_FLASH_IMAGE + 12 * MiB != SGI_SHUB2_FLASH_SIZE);
     if (s->prom_image_len > gen->flash_size) {
         error_setg(errp, "sgi-sn2-node: the firmware image does not fit the "
                    "%" PRIu64 " MiB reset window", gen->flash_size / MiB);
         return false;
     }
-    if (!memory_region_init_rom_device(&s->flash_reset, OBJECT(s),
-                                       &sn2_node_reset_rom_ops, s, name,
-                                       gen->flash_size, errp)) {
-        return false;
-    }
-    rom = memory_region_get_ram_ptr(&s->flash_reset);
-    memset(rom, 0xff, gen->flash_size);
     if (s->prom_image_len) {
-        memcpy(rom, s->prom_image, s->prom_image_len);
+        memcpy(array + SGI_SHUB2_FLASH_IMAGE, s->prom_image,
+               s->prom_image_len);
     }
+    memory_region_init_alias(&s->flash_reset, OBJECT(s), name, flash,
+                             SGI_SHUB2_FLASH_IMAGE, gen->flash_size);
     memory_region_add_subregion_overlap(&s->cpu_view, gen->flash_base,
                                         &s->flash_reset, 1);
     return true;
@@ -469,14 +458,21 @@ static void sn2_node_add_views(SGISN2NodeState *s)
     /* The device moves this window when the firmware sets its NASID. */
     memory_region_add_subregion_overlap(view, s->map->global_mmr,
         sysbus_mmio_get_region(hub, 1), 1);
-    if (!sn2_node_is_shub2(s)) {
-        /* Over the cables what nothing nearer answers, at address = offset. */
-        memory_region_add_subregion_overlap(view, 0,
-            sysbus_mmio_get_region(hub, 2), -2);
-    }
+    /* Over the cables what nothing nearer answers, at address = offset. */
+    memory_region_add_subregion_overlap(view, 0,
+        sysbus_mmio_get_region(hub, 2), -2);
     memory_region_init_io(&s->hole, OBJECT(s), &sn2_node_hole_ops, s,
                           "sgi-sn2-node.compat-hole", 7ULL << 32);
     memory_region_add_subregion_overlap(view, 1ULL << 32, &s->hole, -1);
+    if (sn2_node_is_shub2(s)) {
+        /* NASID 0's global window lies in the hole: another node may own it. */
+        memory_region_init_alias(&s->remote_nasid0, OBJECT(s),
+                                 "sgi-sn2-node.remote-nasid0",
+                                 sysbus_mmio_get_region(hub, 2),
+                                 s->map->global_mmr, SGI_SHUB2_MMR_SIZE);
+        memory_region_add_subregion_overlap(view, s->map->global_mmr,
+                                            &s->remote_nasid0, 0);
+    }
     memory_region_init_alias(&s->cpu_fabric, OBJECT(s),
                              "sgi-sn2-node.cpu-fabric", s->fabric, 0,
                              UINT64_MAX);
@@ -517,20 +513,25 @@ static void sn2_node_add_views(SGISN2NodeState *s)
                                         &s->dma_ram_cacheable, 1);
 }
 
+static void sn2_node_link_cables(SGISN2NodeState *s)
+{
+    for (unsigned i = 0; i < ARRAY_SIZE(s->ni_cable); i++) {
+        g_autofree char *link = g_strdup_printf("ni%u-cable", i);
+
+        if (s->ni_cable[i]) {
+            object_property_set_link(OBJECT(sn2_node_hub(s)), link,
+                                     OBJECT(s->ni_cable[i]), &error_abort);
+        }
+    }
+}
+
 /* The SHub 1 gets its inputs and realizes; its UART and flash follow. */
 static bool sn2_node_realize_shub1(SGISN2NodeState *s, Error **errp)
 {
     s->map = &sn2_shub1_map;
     object_property_set_link(OBJECT(&s->shub), "dma-memory",
                              OBJECT(&s->dma_view), &error_abort);
-    for (unsigned i = 0; i < ARRAY_SIZE(s->ni_cable); i++) {
-        g_autofree char *link = g_strdup_printf("ni%u-cable", i);
-
-        if (s->ni_cable[i]) {
-            object_property_set_link(OBJECT(&s->shub), link,
-                                     OBJECT(s->ni_cable[i]), &error_abort);
-        }
-    }
+    sn2_node_link_cables(s);
     qdev_prop_set_uint64(DEVICE(&s->shub), "scratch2-reset",
                          sgi_l1_sn2_identity_word_slab(s->rack, s->bay,
                                                        s->slab, s->partition));
@@ -557,6 +558,13 @@ static bool sn2_node_realize_shub2(SGISN2NodeState *s, Error **errp)
     };
     s->map = &s->shub2_map;
     qdev_prop_set_uint8(hub, "address-mode", v);
+    sn2_node_link_cables(s);
+    qdev_prop_set_uint64(hub, "rack-slot",
+                         sgi_l1_sn2_identity_word_blade(s->rack, s->bay,
+                                                        s->slot, s->slab,
+                                                        s->partition));
+    object_property_set_link(OBJECT(hub), "dma-memory", OBJECT(&s->dma_view),
+                             &error_abort);
     if (s->l1) {
         qdev_prop_set_chr(hub, "chardev", sgi_l1_sn2_link_at(s->l1, s->slab));
     }
@@ -630,6 +638,8 @@ static const Property sn2_node_properties[] = {
                      MemoryRegion *),
     DEFINE_PROP_UINT32("rack", SGISN2NodeState, rack, 0),
     DEFINE_PROP_UINT32("bay", SGISN2NodeState, bay, 0),
+    /* The blade slot, for SHub 2 only: SHub 1's word has no such field. */
+    DEFINE_PROP_UINT32("slot", SGISN2NodeState, slot, 0),
     DEFINE_PROP_UINT32("slab", SGISN2NodeState, slab, 0),
     DEFINE_PROP_UINT32("partition", SGISN2NodeState, partition, 0),
     DEFINE_PROP_LINK("l1", SGISN2NodeState, l1, TYPE_SGI_L1_SN2,

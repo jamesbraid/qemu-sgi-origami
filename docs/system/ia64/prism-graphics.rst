@@ -2,18 +2,22 @@
 
 .. _prism-graphics:
 
-Prism graphics: one pipe behind a TIOCA
-=======================================
+Prism graphics: a pipe behind each TIOCA
+========================================
 
-The ``prism`` machine can fit one graphics pipe, an ATI R420 (FireGL X3-256)
-card of two PCI functions, on the PCI bus of its TIOCA (:ref:`sgi-tioca`), so
-that the stock PROM and Linux enumerate it. The pipe is the ``ati-r300`` device
+The ``prism`` machine can fit two graphics pipes, each an ATI R420 (FireGL
+X3-256) card of two PCI functions on the PCI bus of one of its two TIOCAs
+(:ref:`sgi-tioca`), so that the stock PROM and Linux enumerate them. This page
+says "the pipe" for either; the two are alike. The pipe is the ``ati-r300`` device
 with ``product=x3`` and its second function, ``ati-r300-secondary``
-(:ref:`sgi-ati-r300`). The pipe is the catalogue's one graphics slot,
-``xg2n-pipe``, at ``bus=tioca-pci,addr=0``, in the way the Onyx 4's G2 pipes
-are slots (:ref:`sgi-sn-graphics-pipes`): the machine fits it unless ``-vga
-none`` is given, and a ``-device ati-r300,bus=tioca-pci,addr=0,product=x3``
-takes its place, filled in with the slot's facts (below). The slot also
+(:ref:`sgi-ati-r300`). The catalogue has a slot for each, in the way the Onyx
+4's G2 pipes are slots (:ref:`sgi-sn-graphics-pipes`): ``xg2n-pipe`` at
+``bus=tioca-pci,addr=0``, which the machine fits unless ``-vga none`` or a
+graphics ``-device`` is given, and ``xg2n-pipe-1`` at
+``bus=tioca1-pci,addr=0``, which is empty by default. A ``-device
+ati-r300,bus=tioca-pci,addr=0,product=x3`` is filled in with the slot's facts
+(below), and a second one on ``tioca1-pci`` gives the machine a real Prism's two
+heads (:ref:`prism-machine` has the command). Each slot also
 offers the R350 (FireGL X2, ``product=x2``); ``-device
 ati-r300,bus=tioca-pci,addr=0,product=x2`` fits that. The
 machine and its flags are on :ref:`prism`. The bridge's GART and AGP aperture
@@ -24,10 +28,12 @@ card on the model and makes a frame buffer (:ref:`prism-graphics-linux`); the
 AGP path below is also checked by register-level tests.
 
 Facts are rated *established*, *observed*, *software expectation*,
-*inferred*, *approximation* or *unknown*, as on the other SGI pages. Two
-public captures of Prisms are held: a ``lspci`` listing of a six-pipe Prism
-(Linux 2.4 with a vendor driver) and the 2019 serial boot logs of a Prism, which
-print the base addresses of one pipe. They are what is *observed* here, of
+*inferred*, *approximation* or *unknown*, as on the other SGI pages. Three
+captures of Prisms are held: a public ``lspci`` listing of a six-pipe Prism
+(Linux 2.4 with a vendor driver), the public 2019 serial boot logs of a Prism,
+which print the base addresses of one pipe, and the 2026-11-01 capture of a
+two-pipe Prism (:ref:`prism`), whose ``lspci -vvv -xxx`` gives the whole
+configuration space of both cards. They are what is *observed* here, of
 those systems only. What the PROM and Linux need is a *software expectation*.
 
 A real Prism carries the FireGL X3-256, an ATI R420: six pipes of the listing
@@ -60,16 +66,15 @@ Sources
 Topology
 --------
 
-The pipe is the only device on the TIOCA's PCI bus. The TIOCA's configuration
+Each pipe is the only device on its TIOCA's PCI bus. The TIOCA's configuration
 window has no device-number field, so the pipe is device 0 and its two
 functions are ``00.0`` and ``00.1`` (*software expectation*: PROM image
 address ``0xffb7b520``). The PROM probes function 0 and goes on to functions 1
 to 7 only when function 0's header type has bit 7 set (*software
 expectation*), so function 0 is a multifunction device. Two functions is
-*observed*: the public listing and the 2019 boot log both show a second
-function. Which TIO corelet a real Prism's TIOCA uses
-is *unknown*; the model uses corelet 2 (:ref:`prism-machine`), an
-*approximation*.
+*observed*: all three captures show a second
+function. The real Prism's TIOCAs are on corelet 2 of their TIOs, as the model's
+are (*observed*, :ref:`sgi-tio`).
 
 Identity
 --------
@@ -95,33 +100,49 @@ Identity
      - ``0x80``, multifunction
      - ``0x00``
      - *software expectation* (the PROM's probe needs bit 7)
-   * - Revision, subsystem
-     - ``0x80``, ``1af4:1100``
+   * - Revision
+     - ``0x80``
+     - ``0x80``
+     - *observed*
+   * - Subsystem
+     - ``1002:4a4d``, repeated at ``0x4c``
+     - ``1002:4a4c``, and 0 at ``0x4c``
+     - *observed*
+   * - Status
+     - ``0x02b0``: capabilities, 66 MHz, fast back-to-back, medium decode
      - same
-     - *observed* (the revision, both functions); *unknown* (the subsystem,
-       which the model leaves at QEMU's default, an *approximation*)
+     - *observed*
+   * - Interrupt pin, minimum grant
+     - INTA, 8
+     - none, 8
+     - *observed* (the bytes at ``0x3d``; ``lspci`` prints this kernel's pin
+       letters one too high)
+   * - Capability list
+     - AGP at ``0x58``, then power management at ``0x50``
+     - power management at ``0x50``
+     - *observed*. Function 1 also has the AGP capability's bytes at ``0x58``,
+       outside its list, which the model leaves out
    * - BAR 0
      - 128 MiB prefetchable memory
      - 128 MiB prefetchable memory
-     - *observed* (the 2019 log shows 128 MiB at ``0x08000000`` for one
-       function and at ``0x10000000`` for the other); the board's real
-       memory is 256 MB (*established* as the guide's text) and why the BAR is
-       half of it is *unknown*
+     - *observed* (at ``0x08000000`` for one function and at ``0x10000000`` for
+       the other); the board's real memory is 256 MiB (``CONFIG_MEMSIZE`` reads
+       ``0x1000_0000``, *observed*) and why the BAR is half of it is *unknown*
    * - BAR 1
      - I/O
      - 64 KiB memory
-     - *observed* (function 1's 64 KiB, in the log), *software expectation*
-       (function 0's I/O BAR, which Linux ``radeon`` takes as the first I/O
-       resource), *unknown* (its size)
+     - *observed* (function 0's is 256 bytes of I/O)
    * - BAR 2
      - 64 KiB memory, the register window
      - none
      - *observed* (the log's 64 KiB for function 0)
    * - Expansion ROM
+     - none, or the image ``romfile`` names
      - none
-     - none
-     - *observed* (the log shows a 128 KiB ROM on function 0, which the model
-       does not carry: nothing here has an image that posts the card)
+     - *observed* (function 0 has a 128 KiB ROM; QEMU ships no image of it)
+
+The R350 alternative (``x2``) keeps QEMU's default subsystem ``1af4:1100`` and
+has no power management capability: no capture shows one.
 
 Function 1's two BARs are decoded and have nothing behind them: reads give
 zero and stores are dropped, with a ``-d unimp`` log line. What the second
@@ -137,7 +158,7 @@ no BAR on function 1.
 The slot's facts
 ----------------
 
-The catalogue's slot ``xg2n-pipe`` offers the ``voyager`` products ``x3`` (the
+Each of the catalogue's two slots offers the ``voyager`` products ``x3`` (the
 FireGL X3-256, the default) and ``x2`` (the FireGL X2) with five facts that the
 Onyx 4's G2 slots leave to the card's own defaults. QEMU fills each in for a
 pipe that leaves it unset and refuses another value, so the default pipe and a
@@ -151,7 +172,7 @@ pipe that leaves it unset and refuses another value, so the default pipe and a
      - Why
    * - ``vram-mib``
      - 128
-     - BAR 0 is 128 MiB in the 2019 boot log, for both functions; see below
+     - BAR 0 is 128 MiB on real Prisms, for both functions; see below
    * - ``agp``
      - on
      - the PROM reads and gates on the AGP capability
@@ -162,25 +183,25 @@ pipe that leaves it unset and refuses another value, so the default pipe and a
        (below), a *software expectation*
    * - ``secondary-function``
      - on
-     - the 2019 boot log shows two functions (*observed*, above)
+     - real cards have two functions (*observed*, above)
    * - ``monitor``
-     - vga
-     - a CRT on the VGA connector, so Linux finds ``VGA-1`` connected
-       (:ref:`prism-graphics-radeon`); the model's choice, whether a Prism has
-       one is *unknown*
+     - dvi (vga on the R350)
+     - a CRT on the first DVI-I connector, so Linux finds ``DVI-I-1`` connected
+       (:ref:`prism-graphics-radeon`); a FireGL X3 has only DVI-I connectors.
+       Fitting a CRT is the model's choice, whether a Prism has one is *unknown*
 
-Which frame buffer size is right is *unknown*. The Prism guide's text gives the
-X3-256 256 MB (128 MB of frame buffer and 128 MB of retained-object memory,
-*established* as text), the Onyx 4 user's guide gives 256 MB a pipe on the FireGL
-X2 (:src:`007-4634-002`; *established* for that board), and the 2019 log shows a
-128 MiB prefetchable BAR 0 on a Prism (*observed*, for the BAR only). The BAR may
-be a 128 MiB aperture of a 256 MB board: ``ati-r300`` ties BAR 0 to the memory it
-models, so it cannot show both. The slot therefore models what the PROM sees,
+The real card has 256 MiB of memory behind a 128 MiB BAR: ``CONFIG_MEMSIZE``
+reads ``0x1000_0000`` on both cards of the captured Prism, and every capture shows
+the 128 MiB BAR (*observed*). The Prism guide's text gives the X3-256 the same
+256 MB (*established* as text), and the Onyx 4 user's guide gives 256 MB a pipe on
+the FireGL X2 (:src:`007-4634-002`; *established* for that board). ``ati-r300``
+ties BAR 0 to the memory it models, so it cannot show both. The slot therefore
+models what the PROM sees,
 128 MiB, and the Onyx 4's pipes keep the card's 256 MiB. Both products are
-rated ``approximated`` and their limitations list this, the AGP status the card
-reports, the monitor, the missing option ROM and the TIOCA's reset values and GART
-fetch behaviour (:ref:`sgi-tioca`). The ``x3`` product also lists the
-unknown subsystem identity, what the secondary function's BARs are for and
+rated ``approximated`` and their limitations list this, the monitor, the missing
+option ROM and what is *unknown* of the TIOCA's GART fetches
+(:ref:`sgi-tioca`). The ``x3`` product also lists what the secondary function's
+BARs are for and
 ``CONFIG_MEMSIZE``; the ``x2`` product lists that no source gives its secondary
 ID or class and that a real Prism carries an R420, not this board.
 
@@ -190,16 +211,16 @@ and the expansion ROM from what the function reports, places them from
 first-fit pools and writes ``7`` to the command register when they all fit
 (*software expectation*). A function with no expansion ROM reads 0 from the
 ROM BAR, which the PROM and the EFI take as "no ROM" (*software expectation*).
-Whether the real boards carry a ROM, which SAL_B would run through its x86
-emulator for a VGA function, is *unknown*.
+The real board has a 128 KiB ROM (*observed*), which SAL_B would run through its
+x86 emulator for a VGA function (*software expectation*).
 
 .. _prism-graphics-agp:
 
 The AGP capability
 ------------------
 
-Function 0 carries a capability with ID 2, reachable from the capability
-pointer at ``0x34``. The PROM tests for ID 2 and then reads the status dword
+Function 0 carries a capability with ID 2 at ``0x58``, the first the capability
+pointer at ``0x34`` reaches (*observed*). The PROM tests for ID 2 and then reads the status dword
 at capability offset 4 (*software expectation*: image address ``0xffb7ae16``
 for the test, ``0xffb7b250`` for the routine). It requires status bit 3 (AGP
 3.0 mode) and bit 1 (8x transfers) both set: ``status & 0xa == 0xa`` at
@@ -222,28 +243,28 @@ expectation*). The model reports:
      - ``0x30``
      - version 3.0 (major in bits 7:4, minor in 3:0; the PROM prints it but
        tests nothing on it)
-     - *software expectation*
+     - *observed*
    * - ``+4``
      - ``0xff00021b``
      - status: 4x and 8x (bits 0 and 1), AGP 3.0 mode (bit 3), fast writes
        (bit 4), sideband addressing (bit 9), 256 requests (bits 31:24); the
        64-bit bit (5) is clear
-     - *software expectation* (bits 1 and 3, which the PROM tests), *inferred*
-       (the word, from a public R420 capture), *unknown* (what a Prism board
-       reports and the request-queue depth, which the PROM does not read; the
-       model's values are an *approximation*)
+     - *observed* on both cards
    * - ``+8``
      - ``0x00000000``
-     - command, writable in the rate, fast-write, 4G, enable, sideband,
-       calibration, request-size and queue-depth fields
-     - *software expectation*
+     - command, writable in the rate, fast-write, enable, sideband,
+       calibration, request-size and queue-depth fields; the 64-bit bit (5)
+       reads 0
+     - *observed* (a card reads ``0x7d00_6302`` after the PROM's write);
+       *approximation* (the reset value, and that the other fields are kept)
 
 The PROM writes ``0x7d006322`` to the command register (*software expectation*:
 ``0xffb7b496``): queue depth 125, request size 3, sideband addressing, AGP
-enable, 64-bit addressing and the 8x rate, with fast write clear. The model
+enable, 64-bit addressing and the 8x rate, with fast write clear. The card does
+not offer 64-bit addressing and does not keep that bit. The model
 stores the written fields and does nothing with them. Bit 17 of the status
 (isochronous transfers) is clear, so the PROM does not write capability
-offset ``0x20``. Which bits the card reports is *unknown*.
+offset ``0x20``.
 
 The capability is the card's own; the bridge's side of ``agpmode=8`` is in
 :ref:`sgi-tioca`. With the capability present and AGP 8x reported, the PROM
@@ -252,9 +273,7 @@ sets the TIOCA's calibration field from status bits 12:10 and the Linux
 capability, as it needs to (*software expectation*). Linux's ``radeon`` does
 not need the card's status to say 8x: with ``agpmode=8`` it sets the 8x bit in
 the mode it passes itself, and the status only picks a default rate that
-``agpmode=8`` overrides (*software expectation*). The capability's place in
-configuration space, its real status and command bits, and whether the board
-carries an option ROM are *unknown*.
+``agpmode=8`` overrides (*software expectation*).
 
 .. _prism-graphics-radeon:
 
@@ -267,9 +286,8 @@ forces PCI GART mode on an AGP card, which the image's configuration file
 says panics the machine (*software expectation*). Its kernel has no other
 framebuffer driver for the pipe, so a framebuffer console after boot means the
 ``radeon`` probe below succeeded. The model is built so that each step finds
-what it reads; a table row says what the model gives and how sure that is. No
-guest has run the probe on the model, so every row is what a driver needs, not
-what a run showed.
+what it reads; a table row says what the model gives and how sure that is. The
+rows are what a driver needs; what runs showed follows the table.
 
 .. list-table::
    :header-rows: 1
@@ -357,13 +375,15 @@ what a run showed.
      - INTA reaches the bridge's INTA destination (:ref:`sgi-tioca`)
      - *software expectation*
    * - Connector detect
-     - with no ROM the generic table of a DVI-I, a VGA and an S-video connector;
-       ``VGA-1`` is connected when its DDC pad acknowledges address ``0x50`` and
-       serves an EDID header, and a forced detect may use the DAC comparator
-     - the slot fits a CRT on the VGA connector (``monitor=vga``): the DDC pad's
-       pin levels follow an I2C slave serving a 1024 by 768 EDID, so ``VGA-1``
-       reads connected and ``DVI-I-1`` and ``SVIDEO-1`` read disconnected
-       (:ref:`sgi-ati-r300-monitor`)
+     - with no ROM the generic table of a DVI-I, a VGA and an S-video connector,
+       with SGI's ROM its table of two DVI-I and an S-video connector; one is
+       connected when its DDC pad acknowledges address ``0x50`` and serves an
+       EDID header, and a forced detect may use the DAC comparator
+     - the slot fits a CRT on the X3's first DVI-I connector (``monitor=dvi``):
+       the DDC pad's pin levels follow an I2C slave serving a 1024 by 768 EDID,
+       so ``DVI-I-1`` reads connected and the others read disconnected, with the
+       ROM or without (:ref:`sgi-ati-r300-monitor`). The R350 has it on the VGA
+       connector (``monitor=vga``), ``VGA-1``
      - *software expectation* for the driver, *approximation* for the monitor:
        whether a Prism has one is *unknown*
    * - Mode set
@@ -392,7 +412,7 @@ BAR 2 at ``0x00100000``, function 1's at ``0x10000000`` and ``0x00110000``; a
 first-fit pool gives these, so it is not a second source), and ``radeon`` bound
 ``R420 0x1002:0x4A4D`` with revision ``0x80``, printed "radeon: 4 quad pipes, 1 z
 pipes initialized" and "Loading R400 Microcode", passed the ring and
-indirect-buffer tests, found ``VGA-1`` connected, made ``/dev/fb0`` and showed a
+indirect-buffer tests, found its CRT (then on the VGA connector), made ``/dev/fb0`` and showed a
 pattern written to it on the first head. A raw-DRM clear and two triangles,
 Mesa 26.2.4's gallium driver with its defaults (all 16 GLES programs, one of them a
 banked fragment program of over 64 instructions)
@@ -406,11 +426,8 @@ console again after about 3 s, and held open with ``(sleep 900 | eglkms) &`` it
 shows the same triangle on the R350 and the R420. That is what the model does
 with that driver, not what a Prism does.
 
-Not run on the model, and *unknown* until a guest does: whether the probe
-passes the ring and indirect-buffer tests end to end, whether the stock PROM
-runs the card's option ROM for a TIOCA bus (SAL_B's BIOS emulator), whether the
-PROM reports TIOCA revision A, and what a real R350's capability offset,
-status and ROM are. ``qemu-system-ia64`` logs what the driver touches that the
+Whether the PROM reports TIOCA revision A, and a real R350's
+capability offset, status and ROM are *unknown*. ``qemu-system-ia64`` logs what the driver touches that the
 model leaves out under ``-d unimp,guest_errors``.
 
 Legacy VGA text
@@ -422,7 +439,7 @@ already in colour text mode: 80 by 25, text memory at ``0xb8000`` and the CRTC
 index and data ports at ``0x3d4`` and ``0x3d5`` (*software expectation*: the
 EFI's VGA mini-port driver, chips ``software/firmware/snprom/efi-vga.md``).
 The PROM, not the EFI, runs a VGA card's ROM when it has one. The model has
-no ROM, so function 0 resets already in that state: miscellaneous output
+no ROM unless ``romfile`` names one, so function 0 resets already in that state: miscellaneous output
 ``0x67``, the sequencer, graphics controller and CRTC of mode 3, the CRTC
 unlocked. Whether a real FireGL board reaches text mode without its ROM is
 *unknown*; that it needs it is *inferred*. The register values are those of
@@ -436,30 +453,50 @@ Linux takes its VGA console bases from the PROM's console table only for an
 entry the EFI variable ``VGACons`` marks primary (*software expectation*). The
 run below prints that the PROM selected the pipe by default, with no variable
 set, so no guest needs to set it (in that model run, which shows what the model
-does); whether a shipped PROM does the same with a real pipe is *unknown*.
+does). The captured Prism has ``0017:00:00.0`` as its boot display too: it owns
+the VGA ports in ``/proc/ioports`` (*observed*).
+
+.. _prism-graphics-rom:
+
+With the card's own ROM
+~~~~~~~~~~~~~~~~~~~~~~~
+
+An image of a real card's ROM can be fitted with
+``-device ati-r300,bus=tioca-pci,addr=0,product=x3,romfile=FILE``. SGI's differs
+from the one on a FireGL X3 for a PC. With a dump of SGI's
+(``ATOMBIOSBK-ATI VER009.104.001.213``) the PROMs of SAL 5.04 and 4.56 both run it
+in their x86 emulator, reach ``Shell>`` and show the shell in the card's text
+buffer (in a model run). It adds about a minute to the start. Linux then takes the
+connectors from the ROM and reads the CRT's EDID on ``DVI-I-1`` (in a model run). On the way the PROM
+reads I/O port ``0x14``, which no card claims (:ref:`sgi-tioca`).
+
+With no ROM, SAL 4.56 prints ``ILLEGAL EXTENDED X86 OPCODE!`` once, as its
+emulator runs into memory that holds no ROM, and goes on to show the shell on the
+card all the same (in a model run). SAL 5.04 does not.
 
 Model run
 ---------
 
 The stock ``shub1snprom.bin`` (snprom 10.54, SAL 5.04), from reset on
-``-machine prism,l1-type-code.0=,l1-type-code.1=108``, with the R350 pipe
-(``product=x2``), with the flash stores and
-options of :ref:`prism-functional`, reached the EFI shell (in one model run). Its
-console shows, among the usual lines, the TIOCA's bus in the topology table, as
-it does with ``-vga none``::
+``-machine prism`` with a pipe on each bus and the flash stores and
+options of :ref:`prism-functional`, reaches the EFI shell. Its
+console shows, among the usual lines, the two TIOCAs' buses in the topology
+table, as it does with ``-vga none``::
 
-      0x0015     0x00   DORADO    001:02     05  001c02:slot0:slab1:corelet2:agp
+      0x0017     0x00   GAbrick   001:02     03  001c02:slot0:slab1:corelet2:agp
+      0x001b     0x00   GAbrick   001:02     03  001c02:slot0:slab2:corelet2:agp
 
-and, only with the pipe fitted, the line::
+and, only with a pipe fitted, the line::
 
-    Default Kernel VGA console device selected: [0015:00:00.00]
+    Default Kernel VGA console device selected: [0017:00:00.00]
 
-The segment ``0x0015`` is 16 for the XG2N's module plus 5, the value the PROM
-computes for slot letter ``l`` on slab 1 (chips ``platforms/sn2/prism-pipe-enumeration.md``,
-*software expectation*). A trace of the TIOCA's configuration cycles shows the
+The segments are the real Prism's (*observed*). The PROM computes them from the
+module, the slab and the L1's letter: with ``l`` in place of ``b`` the first bus
+is ``0x0015`` and a ``DORADO`` (chips
+``platforms/sn2/prism-pipe-enumeration.md``, *software expectation*). A trace of the TIOCA's configuration cycles shows the
 PROM place BAR 0 at ``0x08000000``, BAR 1 at ``0x1000`` and BAR 2 at
 ``0x100000``, write ``0x7d006322`` to the AGP command register at
-configuration offset ``0x48`` (the capability is at ``0x40``), set command
+offset 8 of the capability, set command
 ``7`` on both functions, write the interrupt line, and size both functions'
 expansion ROM BAR to 0. That is what the model did in one run; it shows
 what the model does, not what a Prism does. The ``0x08000000`` matches the
@@ -503,8 +540,14 @@ all-black 640 by 480 image. The run did not boot an operating system.
 
 .. _prism-graphics-linux:
 
-Linux run
----------
+Linux runs
+----------
+
+With an R420 on each bus, Linux 7.3.0-epic1-SN2 loaded ``sgi-agp`` and
+``radeon``, which bound ``0017:00:00.0`` and ``001b:00:00.0``. Each reported "AGP
+mode requested: 8", a 1024 MiB GTT at ``0x8000_0000`` and 128 MiB of video
+memory, found its CRT and made a frame-buffer console, ``fb0`` and ``fb1`` (in a
+model run). The interrupts of the two cards have a line each, as on the real one.
 
 The T2 live image's Linux (``linux-sn2`` commit ``eb5ca12536d3``) booted on the
 machine above, with its R350 pipe, to a shell with ``init=/bin/bash``, loaded
@@ -524,43 +567,44 @@ Prism does.
 Model limits
 ------------
 
-- One pipe. The guide's second pipe is not fitted (:ref:`prism`).
-- No option ROM. The AGP command register stores and does nothing: the
+- The real card's writes of part of a cache line can stop a real TIO
+  (:ref:`sgi-tioca`); the model takes them.
+- No option ROM unless one is given (above). The AGP command register stores and does nothing: the
   card's DMA reaches memory through the TIOCA's GART whatever it holds, and no
   AGP transfer rate, sideband or fast-write behaviour is modelled.
 - A processor reaches the pipe's BAR 0 and BAR 2 through the TIO's big
   windows once the translation entries the PROM writes are set: window 7 for
-  PCI memory below 1 GiB in Linux's ``0015`` root bridge table, 6 and 5 above
+  PCI memory below 1 GiB in Linux's root bridge table, 6 and 5 above
   (:ref:`sgi-tio`). The widths the TIOCA passes to the card, what a load
   returns after a PCI abort and the PROM's shadow of the option ROM at
   ``0xc0000`` are *unknown* and not modelled.
 - The register window has no configuration-space mirror, the VGA misc alias is
   not mapped, and the microcode is not executed (the table above).
-- The CRT on the VGA connector is the model's choice. Each running head
+- The CRT on the X3's first DVI-I connector is the model's choice. Each running head
   raises the card's vertical-blank interrupt once a frame while the driver has
   it enabled (:ref:`sgi-ati-r300-interrupts`), through the same INTA path as
-  the software interrupt; no hot-plug interrupt is raised, and the DVI-I and
-  S-video connectors have nothing attached.
+  the software interrupt; no hot-plug interrupt is raised, and the other
+  connectors have nothing attached.
 - The R420's 4x multisample colour order and Hyper-Z tables are not modelled
-  (:ref:`sgi-ati-r300-r420`), and its own AGP status, memory size and option
-  ROM are *unknown*.
+  (:ref:`sgi-ati-r300-r420`). Power management keeps the state a guest writes
+  and gates the BARs with it; a return to D0 does not reset the card.
 - No text-mode scan-out: the card's console shows no text, so the shell's
   output is readable only from the text buffer.
-- Subsystem IDs, the secondary's BARs' purpose and the status bits above are
-  *unknown*.
+- What the secondary function's BARs are for is *unknown*.
 
 Tests
 -----
 
 ``tests/qtest/sgi-prism-test.c`` reads the pipe's two functions through the
 TIOCA's configuration window (the R420 by default, the R350 with a ``-device``):
-IDs, classes, header type, BARs, the capability list,
+IDs, classes, header type, subsystem, BARs, the capability list,
 the AGP status the PROM gates on and a write of the PROM's command value, the
 BAR 0 size, and the legacy text memory and CRTC ports. It also checks that a
 machine started with ``-vga none`` reads all ones from both functions, that the pipe
 is at the named bus and ``addr=0`` by default, and that a ``-device`` on that bus
 takes the slot's facts and a wrong address, a product the slot refuses or a value
-it does not offer is refused. A
+it does not offer is refused. Another fits a pipe on each bus, or only on the
+second, and checks that their registers and interrupts are separate. A
 third test programs the bridge as Linux's ``sgi-agp`` does, places a ring, an
 indirect buffer and a GART table in node memory (a ring page on the second
 node, which a table entry reaches by its NASID) and has the pipe's command

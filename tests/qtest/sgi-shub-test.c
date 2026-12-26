@@ -451,8 +451,8 @@ static void test_xn_zero_cells(void)
 static void test_blind_cells(void)
 {
     static const uint64_t cells[] = {
-        0x150040508ULL, 0x1000000d8ULL, 0x100033040ULL, 0x110050480ULL,
-        0x150040550ULL, 0x110040000ULL, 0x110040300ULL,
+        0x1000000d8ULL, 0x100033040ULL, 0x110050480ULL,
+        0x150040550ULL, 0x110040300ULL, 0x100030200ULL, 0x100050270ULL,
         0x110060380ULL, 0x110060100ULL, 0x100030110ULL, 0x100050370ULL,
         0x110060780ULL,
     };
@@ -483,14 +483,139 @@ static void test_blind_cells(void)
     qtest_quit(qts);
 }
 
+/*
+ * A register the model only stores starts at SGI's reset value and keeps the
+ * bits it has. One whose write would start something reads, and refuses it.
+ */
+static void test_named_cells(void)
+{
+    static const struct {
+        uint64_t offset, reset, keep;
+    } cells[] = {
+        { 0x100010070ULL, 0x8, 0x3f },              /* SH_PI_MD_RQ_CRD_CTL */
+        { 0x110080000ULL, 0xb8b8, 0 },              /* a counter's control */
+        { 0x110110000ULL, 0, 0xffffffff },          /* a counter */
+        { 0x120030000ULL, 0x3f, 0 },                /* a credit count */
+        { 0x150030040ULL, 0xc0c00000000ULL, 0x1f1f3f3f3f3fULL },
+        { 0x1500303b0ULL, 0xffffff, 0x100ffffffULL },
+    };
+    static const uint64_t starts[] = {
+        0x110060300ULL, 0x110060800ULL, 0x120010080ULL, 0x110062000ULL,
+    };
+    QTestState *qts = start();
+
+    for (unsigned i = 0; i < ARRAY_SIZE(cells); i++) {
+        g_assert_cmphex(qtest_readq(qts, LOCAL + cells[i].offset), ==,
+                        cells[i].reset);
+        if (cells[i].keep) {
+            qtest_writeq(qts, GLOBAL + cells[i].offset, UINT64_MAX);
+            g_assert_cmphex(qtest_readq(qts, LOCAL + cells[i].offset), ==,
+                            cells[i].keep);
+        }
+    }
+    for (unsigned i = 0; i < ARRAY_SIZE(starts); i++) {
+        g_assert_cmphex(qtest_readq(qts, LOCAL + starts[i]), ==, 0);
+        qtest_writeq(qts, LOCAL + starts[i], 1);
+        assert_unmodelled(qts);
+    }
+    qtest_quit(qts);
+}
+
+/* An alias reads as its register, 8 below, and a one clears its bit. */
+static void test_error_aliases(void)
+{
+    static const uint64_t aliases[] = {
+        0x1000000c0ULL, 0x1000000d0ULL, 0x110050508ULL, 0x110050588ULL,
+        0x120060608ULL, 0x120060688ULL, 0x120060788ULL, 0x150040008ULL,
+        0x150040028ULL, 0x150040208ULL, 0x150040228ULL, 0x150040308ULL,
+        0x150040328ULL, 0x150040408ULL, 0x150040428ULL, 0x150040508ULL,
+        0x150040518ULL, 0x150040528ULL, 0x150040538ULL, 0x150040608ULL,
+        0x150040618ULL, 0x150040628ULL, 0x150040638ULL,
+    };
+    /* The first-error words have no alias, and clear the same way. */
+    static const uint64_t clears[] = { 0x120060080ULL, 0x120060480ULL };
+    QTestState *qts = start();
+
+    for (unsigned i = 0; i < ARRAY_SIZE(aliases); i++) {
+        qtest_writeq(qts, LOCAL + aliases[i], UINT64_MAX);
+        g_assert_cmphex(qtest_readq(qts, LOCAL + aliases[i]), ==, 0);
+        g_assert_cmphex(qtest_readq(qts, GLOBAL + aliases[i] - 8), ==, 0);
+    }
+    for (unsigned i = 0; i < ARRAY_SIZE(clears); i++) {
+        qtest_writeq(qts, LOCAL + clears[i], UINT64_MAX);
+        g_assert_cmphex(qtest_readq(qts, LOCAL + clears[i]), ==, 0);
+    }
+    /* The scratch and event aliases show a value that is not zero. */
+    qtest_writeq(qts, LOCAL + SCRATCH2, 0x1234);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + SCRATCH2 + 8), ==, 0x1234);
+    qtest_writeq(qts, LOCAL + EVENT, 1ULL << 29);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + EVENT_ALIAS), ==,
+                    qtest_readq(qts, LOCAL + EVENT));
+    g_assert_cmphex(qtest_readq(qts, LOCAL + EVENT_ALIAS) >> 29 & 1, ==, 1);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + VEC_STATUS + 8), ==,
+                    qtest_readq(qts, LOCAL + VEC_STATUS));
+    g_assert_cmphex(qtest_readq(qts, LOCAL + PIO_WRITE_STATUS + 8), ==,
+                    qtest_readq(qts, LOCAL + PIO_WRITE_STATUS));
+    /* What a store to an error register itself does is not known. */
+    qtest_writeq(qts, LOCAL + 0x150040000ULL, 1);
+    assert_unmodelled(qts);
+    qtest_quit(qts);
+}
+
+/* Pulse, arm and undefined bits read 0 after a write of all ones. */
+static void test_register_masks(void)
+{
+    static const struct {
+        uint64_t offset;
+        uint64_t keep;
+    } regs[] = {
+        { 0x110040000ULL, 0x30f1f },
+        { 0x100033000ULL, 0x3fffffffffULL },
+        { 0x100053820ULL, 0x3fffffffffULL },
+        { 0x100033040ULL, 0x3fffffffffffffffULL },
+        { 0x100053840ULL, 0x3fffffffffffffffULL },
+        { 0x10004a000ULL, 0x3ff03ff },
+        { 0x120050500ULL, 0x1fffff },
+        { 0x150000008ULL, 0 },
+        { 0x150002008ULL, 0 },
+        { 0x150020000ULL, 0x800000000000003fULL },
+        { 0x150020478ULL, 0x800000000000003fULL },
+        { 0x1c00160ULL, 0x1f1f },
+        { 0x1c001a0ULL, 0xffff07ffffffffffULL },
+    };
+    QTestState *qts = start();
+
+    for (unsigned i = 0; i < ARRAY_SIZE(regs); i++) {
+        qtest_writeq(qts, GLOBAL + regs[i].offset, UINT64_MAX);
+        g_assert_cmphex(qtest_readq(qts, GLOBAL + regs[i].offset), ==,
+                        regs[i].keep);
+    }
+    qtest_quit(qts);
+}
+
+/* The identities an Altix 350's SHub reads, which a write leaves alone. */
+static void test_identity(void)
+{
+    QTestState *qts = start();
+
+    g_assert_cmphex(qtest_readq(qts, LOCAL + SHUB_ID), ==, 0x34363049);
+    qtest_writeq(qts, LOCAL + SHUB_ID, 0x30000000ULL | 2ULL << 32);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + SHUB_ID), ==,
+                    0x34363049ULL | 2ULL << 32);
+    qtest_writeq(qts, LOCAL + SHUB_ID, 0x34363049);
+    /* The I/O interface's widget identity. */
+    g_assert_cmphex(qtest_readq(qts, GLOBAL + 0x1c00000ULL), ==, 0x3c120049);
+    qtest_quit(qts);
+}
+
 /* An interrupt message's pid picks the processor; slice presence has both. */
 static void test_two_processors(void)
 {
     QTestState *qts = start_with("-machine x-shub1-test -smp 2");
     const uint64_t send = (1ULL << 63) | (0x31ULL << 52);
 
-    /* Slices 0 and 2: bits 0 and 1, one bit per front-side bus. */
-    g_assert_cmphex(qtest_readq(qts, GLOBAL + SLICE_PRESENT), ==, 3);
+    /* Slices 0 and 2: bits 0 and 1, one per front-side bus, and ready. */
+    g_assert_cmphex(qtest_readq(qts, GLOBAL + SLICE_PRESENT), ==, 7);
     qtest_writeq(qts, LOCAL + IPI_INT, send | (0x0100ULL << 4));
     for (unsigned i = 0; i < 500 && irr_of(qts, 1, 0) == 0; i++) {
         g_usleep(10000);
@@ -529,7 +654,7 @@ static void test_slice_links_own_processors_only(void)
     const uint64_t send = (1ULL << 63) | (0x31ULL << 52);
 
     /* The second processor exists in the machine but not on this SHub. */
-    g_assert_cmphex(qtest_readq(qts, GLOBAL + SLICE_PRESENT), ==, 1);
+    g_assert_cmphex(qtest_readq(qts, GLOBAL + SLICE_PRESENT), ==, 5);
     qtest_writeq(qts, LOCAL + IPI_INT, send | (0x0100ULL << 4));
     assert_unmodelled(qts);
     g_assert_cmphex(irr_of(qts, 1, 0), ==, 0);
@@ -551,7 +676,7 @@ static void test_slice_links_pick_by_slice(void)
     QTestState *qts = start_with("-machine x-shub1-test,slice-cpus=1-0 -smp 2");
     const uint64_t send = (1ULL << 63) | (0x31ULL << 52);
 
-    g_assert_cmphex(qtest_readq(qts, GLOBAL + SLICE_PRESENT), ==, 3);
+    g_assert_cmphex(qtest_readq(qts, GLOBAL + SLICE_PRESENT), ==, 7);
     /* Slice 0 is processor 1 (id 0x0100), slice 2 is processor 0. */
     qtest_writeq(qts, LOCAL + IPI_INT, send);
     wait_irr(qts, 1);
@@ -952,21 +1077,31 @@ static unsigned ni_linked(QTestState *qts, unsigned port)
     return qtest_readq(qts, LOCAL + NI_LLP_STAT + port * NI_STRIDE) & 0xf;
 }
 
-/* Link status reads 9 on the cabled port only, with its quality words. */
+/* Link status reads 9 on the cabled port only, with its credit words. */
 static void test_ni_link_status(void)
 {
     QTestState *qts = start_with("-machine x-shub1-test,peer=on");
 
     g_assert_cmphex(ni_linked(qts, 0), ==, 9);
-    g_assert_cmphex(ni_linked(qts, 1), ==, 0);
-    g_assert_cmphex(qtest_readq(qts, LOCAL + NI_FLOW_0 + 3 * 16), ==, 0x10000);
-    g_assert_cmphex(qtest_readq(qts, LOCAL + NI_FLOW_0 + NI_STRIDE), ==, 0);
+    g_assert_cmphex(ni_linked(qts, 1), ==, 3);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + NI_FLOW_0 + 3 * 16), ==,
+                    0x18171800);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + NI_FLOW_0 + NI_STRIDE), ==,
+                    0x1800);
+    /* The channel mode and test control do not follow the link. */
+    g_assert_cmphex(qtest_readq(qts, LOCAL + NI_LLP_STAT + 0x28), ==,
+                    0xa000000a5fffffULL);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + NI_LLP_STAT + NI_STRIDE + 0x28),
+                    ==, 0xa000000a5fffffULL);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + NI_LLP_STAT + 0x18), ==, 5);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + NI_LLP_STAT + NI_STRIDE + 0x18),
+                    ==, 5);
     qtest_quit(qts);
 
     qts = start();
-    g_assert_cmphex(ni_linked(qts, 0), ==, 0);
-    g_assert_cmphex(ni_linked(qts, 1), ==, 0);
-    g_assert_cmphex(qtest_readq(qts, LOCAL + NI_FLOW_0), ==, 0);
+    g_assert_cmphex(ni_linked(qts, 0), ==, 3);
+    g_assert_cmphex(ni_linked(qts, 1), ==, 3);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + NI_FLOW_0), ==, 0x1800);
     qtest_quit(qts);
 }
 
@@ -1832,6 +1967,10 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-shub/scratch2-reset", test_scratch2_reset);
     qtest_add_func("/sgi-shub/xn-zero-cells", test_xn_zero_cells);
     qtest_add_func("/sgi-shub/blind-cells", test_blind_cells);
+    qtest_add_func("/sgi-shub/named-cells", test_named_cells);
+    qtest_add_func("/sgi-shub/error-aliases", test_error_aliases);
+    qtest_add_func("/sgi-shub/register-masks", test_register_masks);
+    qtest_add_func("/sgi-shub/identity", test_identity);
     qtest_add_func("/sgi-shub/slice-links/own-processors-only",
                    test_slice_links_own_processors_only);
     qtest_add_func("/sgi-shub/slice-links/no-cpus-has-no-targets",

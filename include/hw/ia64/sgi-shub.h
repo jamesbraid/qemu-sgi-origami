@@ -43,8 +43,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(SGIShubState, SGI_SHUB)
 #define SGI_SHUB_PROM_FLASH_SECTOR 0x10000
 #define SGI_SHUB_PROM_FLASH_IMAGE 0x200000
 
-/* Error, mask and alias words the PROM only writes (see sgi-shub.c). */
-#define SGI_SHUB_BLIND_CELLS 182
+/* Registers that are only stored (see sgi-shub.c). */
+#define SGI_SHUB_BLIND_CELLS (184 + 421)
 
 /* NASID 0, revision 3, as the PROM's reads need; see the manual page. */
 #define SGI_SHUB_ID_DEFAULT 0x30000000ULL
@@ -84,7 +84,6 @@ enum {
     SHUB_SLOT_MD_0005_0000,
     SHUB_SLOT_MBIST_STATUS,
     SHUB_SLOT_MBIST_CMD,
-    SHUB_SLOT_MBIST_MASK,
     SHUB_SLOT_MBIST_CTL,
     SHUB_SLOT_BTE_LEN,
     SHUB_SLOT_BTE_SRC = SHUB_SLOT_BTE_LEN + 2,
@@ -207,6 +206,9 @@ struct SGIShubState {
 
 /* The NASID in SH_SHUB_ID now. */
 unsigned sgi_shub_nasid(SGIShubState *s);
+
+/* The RTC now: a slave's is its master's. */
+uint64_t sgi_shub_rtc_count(SGIShubState *s);
 
 /*
  * An access into @s's global window from the network. @offset is relative to

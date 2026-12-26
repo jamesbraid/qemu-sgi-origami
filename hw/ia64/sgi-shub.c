@@ -70,8 +70,9 @@ typedef enum {
     K_VEC_PARMS,        /* vector request: a start bit sends it at once */
     K_VEC_STATUS,       /* vector reply; a write of 0 clears it */
     K_NI_STAT,          /* network port link status, per port */
-    K_NI_ERR,           /* network port link errors: reads 0, a write of 0 */
-    K_NI_FLOW,          /* a port's link-quality words; slot is the port */
+    K_NI_ERR,           /* network port link errors, set by the cable */
+    K_NI_FLOW,          /* a port's link credit words; slot is the port */
+    K_ALIAS_READ,       /* an alias that reads its register's slot */
 } ShubKind;
 
 /* The coherent request buffer's message control resets to 6 (notes). */
@@ -121,11 +122,36 @@ typedef enum {
 /* The nibble that ends a route; a zero nibble ends it as well. */
 #define SHUB_VEC_ROUTE_END 0xf
 
-/* Network port link block: status 9 is up; the quality words read 0x10000. */
+/*
+ * Network port link block, as an Altix 350's SHub reads it. Status 9 is
+ * up; a port that is down moves among 1 to 6, most often 3. The credit words
+ * hold virtual channel 0's cap (30:24), dynamic (22:16) and test (14:8)
+ * counts, and a port that is down has only the last.
+ */
 #define SHUB_NI_BLOCK 0x150000000ULL
 #define SHUB_NI_STRIDE 0x2000ULL
 #define SHUB_NI_LLP_LINKED 9ULL
-#define SHUB_NI_FLOW_QUALITY 0x10000ULL
+#define SHUB_NI_LLP_DOWN 3ULL
+/* POWER_NOT_OK and RCV_LINK_RESET, which every open port of a real one has. */
+#define SHUB_NI_ERR_DOWN 0x0a000000ULL
+#define SHUB_NI_FLOW_UP 0x18171800ULL
+#define SHUB_NI_FLOW_DOWN 0x1800ULL
+#define SHUB_NI_CHAN_MODE_RESET 5ULL    /* 32-bit channel, automatic tuning */
+#define SHUB_NI_TEST_CTL_RESET 0xa000000a5fffffULL
+
+/* The I/O interface's widget identity: revision 3, part 0xc120. */
+#define SHUB_II_WIDGET_ID_RESET 0x3c120049ULL
+/* Defined fields of a big window's entry: offset, widget, I/O space. */
+#define SHUB_II_ITTE_KEEP 0x1f1fULL
+/* A PRB's overflow count, bits 47:43, does not take a write. */
+#define SHUB_II_PRB_KEEP (~(0x1fULL << 43))
+/* The I/O interface's routing entries: valid, port, channel, direction. */
+#define SHUB_IILB_TABLE_KEEP (1ULL << 63 | 0x3f)
+
+#define SHUB_SCRATCH2_ALIAS 0x1101d0108ULL
+#define SHUB_VEC_STATUS_ALIAS 0x110074108ULL
+/* SH_FSB_SYMMETRIC_AGENT_STATUS: set beside the two active bits. */
+#define SHUB_FSB_CPUS_READY (1ULL << 2)
 
 /* A physical address: NASID in bits 48:38, address space in 37:36. */
 #define SHUB_ADDR_NASID(a) \
@@ -141,9 +167,6 @@ typedef enum {
 /* SH_FSB_VGA_REMAP, from the 2.4 header; not yet in the generated list. */
 #define SHUB_FSB_VGA_REMAP 0x120010180ULL
 
-/* An LB register the PROM writes once; the page gives it no name. */
-#define SHUB_UNNAMED_1007_1080 0x110071080ULL
-
 /* The II block is reached at global offset 0x1800000 plus its register. */
 #define II_REG(r) (0x1800000ULL + (r))
 
@@ -153,6 +176,7 @@ typedef struct {
     unsigned count;
     uint64_t stride;
     int slot;           /* K_STORE: first slot, one per instance */
+    uint64_t keep;      /* K_STORE: the bits a write keeps; 0 is all */
 } ShubRegSpec;
 
 /* XN compare words the PROM zeroes at node set-up: stored cells, reset 0. */
@@ -228,6 +252,7 @@ static const ShubRegSpec shub_regs[] = {
     { K_STORE, SHUB_SCRATCH1, 1, 0, SHUB_SLOT_ELECT },
     /* A write here shows up in a read of the election register. */
     { K_ELECT_SET, SHUB_SCRATCH1_ALIAS, 1, 0, SHUB_SLOT_ELECT },
+    { K_ALIAS_READ, SHUB_SCRATCH2_ALIAS, 1, 0, SHUB_SLOT_L1_STATE },
     { K_RTC_CTL, SHUB_RTC_CTL, 1, 0, SHUB_SLOT_RTC_CTL },
     { K_IPI_INT, SHUB_IPI_INT, 1, 0, 0 },
     /* Comparator 0 is the firmware's; the rest follow at the same stride. */
@@ -246,9 +271,8 @@ static const ShubRegSpec shub_regs[] = {
     { K_STORE, SHUB_PTC_PARMS, 1, 0, SHUB_SLOT_PTC_PARMS },
     { K_STORE, SHUB_FSB_VGA_REMAP, 1, 0, SHUB_SLOT_FSB_VGA_REMAP },
     { K_STORE, II_REG(SHUB_II_ITTE), SHUB_II_ITTE_COUNT, SHUB_II_ITTE_STRIDE,
-      SHUB_SLOT_ITTE },
+      SHUB_SLOT_ITTE, SHUB_II_ITTE_KEEP },
     { K_PIO_ERR_HOLE, SHUB_LB_HOLE_0608, 1, 0, 0 },
-    { K_WRITE_ONLY, 0x120050d80ULL, 1, 0, 0 },
     { K_STORE, 0x150000010ULL, 2, 0x2000, SHUB_SLOT_LLP_RESET_EN },
     { K_NI_STAT, SHUB_NI_BLOCK, 2, SHUB_NI_STRIDE, 0 },
     { K_NI_ERR, SHUB_NI_BLOCK + 0x48, 2, SHUB_NI_STRIDE, 0 },
@@ -260,6 +284,7 @@ static const ShubRegSpec shub_regs[] = {
     { K_STORE, SHUB_VEC_RDDATA, 1, 0, SHUB_SLOT_VEC_RDDATA },
     { K_VEC_PARMS, SHUB_VEC_PARMS, 1, 0, SHUB_SLOT_VEC_PARMS },
     { K_VEC_STATUS, SHUB_VEC_STATUS, 1, 0, SHUB_SLOT_VEC_STATUS },
+    { K_ALIAS_READ, SHUB_VEC_STATUS_ALIAS, 1, 0, SHUB_SLOT_VEC_STATUS },
     { K_PI_CREDITS, 0x120060980ULL, 1, 0, 0 },
     { K_EVENT, SHUB_EVENT_OCCURRED, 1, 0, 0 },
     { K_EVENT_ALIAS, SHUB_EVENT_OCCURRED_ALIAS, 1, 0, 0 },
@@ -277,9 +302,6 @@ static const ShubRegSpec shub_regs[] = {
     { K_LED, SHUB_JUNK_BUS_LED, SHUB_JUNK_BUS_LED_COUNT,
       SHUB_JUNK_BUS_LED_STRIDE, 0 },
     { K_CHIP_ID, SHUB_MD_REG_0000_0000, 1, 0, 0 },
-    { K_WRITE_ONLY, SHUB_JUNK_BUS_TIME, 1, 0, 0 },
-    { K_WRITE_ONLY, SHUB_MD_REG_0003_0400, 1, 0, 0 },
-    { K_WRITE_ONLY, SHUB_MD_REG_0005_0400, 1, 0, 0 },
     { K_STORE, SHUB_PIO_RQ_CRD_CTL, 1, 0, SHUB_SLOT_MD_0068 },
     /* Memory bring-up: devices/shub/memory-init.md in the chips repository. */
     { K_STORE, SHUB_X_DIMM_CFG, 1, 0, SHUB_SLOT_MD_BANK_CFG },
@@ -293,28 +315,7 @@ static const ShubRegSpec shub_regs[] = {
     { K_STORE, SHUB_MD_DQRP_MMR_DIR_CONFIG, 1, 0, SHUB_SLOT_MD_0005_0000 },
     { K_STORE, SHUB_MMRBIST_ERR, 1, 0, SHUB_SLOT_MBIST_STATUS },
     { K_STORE, SHUB_MMRBIST_BASE, 1, 0, SHUB_SLOT_MBIST_CMD },
-    { K_STORE, SHUB_MEM_ERROR_SUMMARY_ALIAS, 1, 0, SHUB_SLOT_MBIST_MASK },
     { K_MBIST_CTL, SHUB_MMRBIST_CTL, 1, 0, SHUB_SLOT_MBIST_CTL },
-    { K_WRITE_ONLY, SHUB_X_CFG, 1, 0, 0 },
-    { K_WRITE_ONLY, SHUB_X_DQCT_CFG, 1, 0, 0 },
-    { K_WRITE_ONLY, SHUB_MEM_RED_BLACK, 1, 0, 0 },
-    { K_WRITE_ONLY, SHUB_MISC_MEM_CFG, 1, 0, 0 },
-    { K_WRITE_ONLY, SHUB_PI_MD_RP_CRD_CTL, 1, 0, 0 },
-    { K_WRITE_ONLY, SHUB_MD_REG_0003_0200, SHUB_MD_REG_0003_0200_COUNT,
-      SHUB_MD_REG_0003_0200_STRIDE, 0 },
-    { K_WRITE_ONLY, SHUB_MD_DQRP_MMR_DIR_LOCVEC0,
-      SHUB_MD_DQRP_MMR_DIR_LOCVEC0_COUNT,
-      SHUB_MD_DQRP_MMR_DIR_LOCVEC0_STRIDE, 0 },
-    { K_WRITE_ONLY, SHUB_MD_DQLP_MMR_XBIST_H, SHUB_MD_DQLP_MMR_XBIST_H_COUNT,
-      SHUB_MD_DQLP_MMR_XBIST_H_STRIDE, 0 },
-    { K_WRITE_ONLY, SHUB_MD_DQLP_MMR_XBIST_L, SHUB_MD_DQLP_MMR_XBIST_L_COUNT,
-      SHUB_MD_DQLP_MMR_XBIST_L_STRIDE, 0 },
-    { K_WRITE_ONLY, SHUB_MD_DQLP_MMR_YBIST_H, SHUB_MD_DQLP_MMR_YBIST_H_COUNT,
-      SHUB_MD_DQLP_MMR_YBIST_H_STRIDE, 0 },
-    { K_WRITE_ONLY, SHUB_MD_DQLP_MMR_YBIST_L, SHUB_MD_DQLP_MMR_YBIST_L_COUNT,
-      SHUB_MD_DQLP_MMR_YBIST_L_STRIDE, 0 },
-    { K_WRITE_ONLY, SHUB_MD_DIR_ACCESS_LP, 1, 0, 0 },
-    { K_WRITE_ONLY, SHUB_MD_DIR_ACCESS_RP, 1, 0, 0 },
     { K_CLK_SEL, SHUB_JTAG_CONFIG, 1, 0, 0 },
     /* The rest of the I/O interface: plain cells (PROM I/O interface notes). */
     { K_STORE, II_REG(SHUB_II_WIDGET_ID), 1, 0, SHUB_SLOT_II + 0 },
@@ -329,7 +330,8 @@ static const ShubRegSpec shub_regs[] = {
     { K_STORE, II_REG(SHUB_II_INTERRUPT_DESTINATION), 1, 0, SHUB_SLOT_II + 8 },
     { K_STORE, II_REG(SHUB_II_GRAPHICS_MAP), 2, 8, SHUB_SLOT_II + 9 },
     { K_STORE, II_REG(SHUB_II_SCRATCH), 2, 8, SHUB_SLOT_II + 11 },
-    { K_STORE, II_REG(SHUB_II_PRB), 9, 8, SHUB_SLOT_II + 13 },
+    { K_STORE, II_REG(SHUB_II_PRB), 9, 8, SHUB_SLOT_II + 13,
+      SHUB_II_PRB_KEEP },
     { K_STORE, II_REG(SHUB_II_CROSSTALK_CREDIT_TIMEOUT), 1, 0,
       SHUB_SLOT_II + 22 },
     { K_STORE, II_REG(SHUB_II_CROSSTALK_TIMEOUT_THRESHOLD), 1, 0,
@@ -396,15 +398,16 @@ static const ShubRegSpec shub_regs[] = {
     { K_STORE, 0x150023480, 1, 0, SHUB_SLOT_TOPO + 293 },
     { K_STORE, 0x150024000, 128, 8, SHUB_SLOT_TOPO + 294 },
     { K_STORE, 0x150024400, 16, 8, SHUB_SLOT_TOPO + 422 },
-    { K_STORE, 0x150020000, 128, 8, SHUB_SLOT_TOPO + 438 },
-    { K_STORE, 0x150020400, 16, 8, SHUB_SLOT_TOPO + 566 },
+    { K_STORE, 0x150020000, 128, 8, SHUB_SLOT_TOPO + 438,
+      SHUB_IILB_TABLE_KEEP },
+    { K_STORE, 0x150020400, 16, 8, SHUB_SLOT_TOPO + 566,
+      SHUB_IILB_TABLE_KEEP },
     { K_STORE, 0x150021000, 128, 8, SHUB_SLOT_TOPO + 582 },
     { K_STORE, 0x150021400, 16, 8, SHUB_SLOT_TOPO + 710 },
     { K_STORE, 0x150024480, 1, 0, SHUB_SLOT_TOPO + 726 },
     { K_STORE, 0x150020480, 1, 0, SHUB_SLOT_TOPO + 727 },
     { K_STORE, 0x150021480, 1, 0, SHUB_SLOT_TOPO + 728 },
     { K_WRITE_ONLY, II_REG(SHUB_II_ERROR_CLEAR), 1, 0, 0 },
-    { K_WRITE_ONLY, SHUB_UNNAMED_1007_1080, 1, 0, 0 },
     /* The two block transfer engines of the I/O interface. */
     { K_BTE_LEN, II_REG(SHUB_II_BTE_LENGTH_STATUS),
       SHUB_II_BTE_LENGTH_STATUS_COUNT, SHUB_II_BTE_LENGTH_STATUS_STRIDE,
@@ -442,6 +445,13 @@ static const ShubRegSpec shub_regs[] = {
     ((SHUB_SHUB_ID_NASID_MASK << SHUB_SHUB_ID_NASID_SHIFT) | \
      (SHUB_SHUB_ID_SIZE_CODE_MASK << SHUB_SHUB_ID_SIZE_CODE_SHIFT) | \
      (SHUB_SHUB_ID_NODES_PER_BIT_MASK << SHUB_SHUB_ID_NODES_PER_BIT_SHIFT))
+
+/*
+ * Bits 27:0 are the chip's own: part 0x4363, manufacturer 0x24, a fixed 1.
+ * They read so on hardware, and a write leaves them.
+ */
+#define SHUB_ID_IDENTITY 0x04363049ULL
+#define SHUB_ID_IDENTITY_MASK 0xfffffffULL
 
 #define SHUB_RTC_CTL_ENABLE 1ULL
 #define SHUB_RTC_CTL_RESET 0x100000000ULL
@@ -559,6 +569,11 @@ static uint64_t shub_rtc_count(SGIShubState *s)
         return s->rtc_base_count & SHUB_RTC_MASK;
     }
     return (s->rtc_base_count + ns / shub_rtc_period_ns(s)) & SHUB_RTC_MASK;
+}
+
+uint64_t sgi_shub_rtc_count(SGIShubState *s)
+{
+    return shub_rtc_count(s);
 }
 
 /* A processor's slice: its id's low bit picks the pair, its eid the member. */
@@ -748,11 +763,15 @@ static void shub_global_remap(SGIShubState *s)
     notifier_list_notify(&s->nasid_notifiers, s);
 }
 
-/* Error, mask and alias words the PROM writes at set-up: stored, reset 0. */
+/*
+ * Error, mask and alias words the PROM writes at set-up: stored, reset 0,
+ * but for the rules below.
+ */
 static const hwaddr shub_blind_cells[] = {
     /* Link-buffer words the PROM sets by read-modify-write. */
     0x110040000, 0x110040100, 0x110040180, 0x110040300,
     /* The memory set-up's presence, local, privilege and present-SHub words. */
+    0x100030200, 0x100050200,
     0x100030100, 0x100030110, 0x100030120, 0x100030130, 0x100030210,
     0x100030220, 0x100030230, 0x100030240, 0x100030250, 0x100030260,
     0x100030270, 0x100030310, 0x100030320, 0x100030330, 0x100030340,
@@ -795,7 +814,65 @@ static const hwaddr shub_blind_cells[] = {
     0x150040618, 0x150040628, 0x150040638, 0x150040640, 0x150040650,
     0x150040660, 0x150040670, 0x150040680, 0x150040690,
 };
-QEMU_BUILD_BUG_ON(ARRAY_SIZE(shub_blind_cells) != SGI_SHUB_BLIND_CELLS);
+
+/* Registers only stored, with SGI's reset value and implemented bits. */
+static const struct {
+    hwaddr offset;
+    uint64_t reset;
+    uint64_t keep;
+} shub_named_cells[] = {
+#include "sgi-shub-cells.c.inc"
+};
+QEMU_BUILD_BUG_ON(ARRAY_SIZE(shub_blind_cells) + ARRAY_SIZE(shub_named_cells) !=
+                  SGI_SHUB_BLIND_CELLS);
+
+/*
+ * Error words a write of ones clears. An alias sits 8 above its register and
+ * reads as it does: on an Altix 350 every alias whose register held still
+ * read the same as it, where the PROM had written the alias all ones.
+ */
+static const hwaddr shub_alias_cells[] = {
+    0x1000000c0, 0x1000000d0, 0x110050508, 0x110050588, 0x120060608,
+    0x120060688, 0x120060788, 0x150040008, 0x150040028, 0x150040208,
+    0x150040228, 0x150040308, 0x150040328, 0x150040408, 0x150040428,
+    0x150040508, 0x150040518, 0x150040528, 0x150040538, 0x150040608,
+    0x150040618, 0x150040628, 0x150040638,
+};
+
+/* The two unit first-error words, which have no alias (same source). */
+static const hwaddr shub_clear_cells[] = { 0x120060080, 0x120060480 };
+
+/* Cells that keep only some of a write; the rest keep all of it. */
+static const struct {
+    hwaddr offset;
+    uint64_t keep;
+} shub_masked_cells[] = {
+    /* The credit force, bit 18, is a pulse. */
+    { 0x110040000, 0x30f1f },
+    /* Directory and data error captures: the arm bit reads 0. */
+    { 0x100033000, 0x3fffffffffULL }, { 0x100033020, 0x3fffffffffULL },
+    { 0x100033800, 0x3fffffffffULL }, { 0x100033820, 0x3fffffffffULL },
+    { 0x100053000, 0x3fffffffffULL }, { 0x100053020, 0x3fffffffffULL },
+    { 0x100053800, 0x3fffffffffULL }, { 0x100053820, 0x3fffffffffULL },
+    { 0x100033040, 0x3fffffffffffffffULL },
+    { 0x100033840, 0x3fffffffffffffffULL },
+    { 0x100053040, 0x3fffffffffffffffULL },
+    { 0x100053840, 0x3fffffffffffffffULL },
+    { 0x10004a000, 0x3ff03ff }, { 0x10006a000, 0x3ff03ff },
+    /* The request buffer's error mask has 21 bits. */
+    { 0x120050500, 0x1fffff },
+    /* A port's link and warm resets are pulses. */
+    { 0x150000008, 0 }, { 0x150002008, 0 },
+};
+
+typedef struct ShubCellRule {
+    uint64_t keep;
+    bool clears;        /* a one clears its bit */
+    bool alias;         /* the register 8 below reads this cell */
+    bool starts;        /* a write starts something the model lacks */
+} ShubCellRule;
+
+static ShubCellRule shub_cell_rule[SGI_SHUB_BLIND_CELLS];
 
 /* Offset to blind cell index plus one, built once beside the decode table. */
 static GHashTable *shub_blind_table;
@@ -816,13 +893,46 @@ static void shub_blind_table_build(void)
 
         *key = shub_blind_cells[i];
         g_hash_table_insert(shub_blind_table, key, GINT_TO_POINTER(i + 1));
+        shub_cell_rule[i].keep = UINT64_MAX;
     }
+    for (unsigned i = 0; i < ARRAY_SIZE(shub_named_cells); i++) {
+        unsigned cell = ARRAY_SIZE(shub_blind_cells) + i;
+        int64_t *key = g_new(int64_t, 1);
+
+        *key = shub_named_cells[i].offset;
+        g_hash_table_insert(shub_blind_table, key, GINT_TO_POINTER(cell + 1));
+        shub_cell_rule[cell].keep = shub_named_cells[i].keep;
+        shub_cell_rule[cell].starts = !shub_named_cells[i].keep;
+    }
+    for (unsigned i = 0; i < ARRAY_SIZE(shub_alias_cells); i++) {
+        shub_cell_rule[shub_blind_find(shub_alias_cells[i])].clears = true;
+        shub_cell_rule[shub_blind_find(shub_alias_cells[i])].alias = true;
+    }
+    for (unsigned i = 0; i < ARRAY_SIZE(shub_clear_cells); i++) {
+        shub_cell_rule[shub_blind_find(shub_clear_cells[i])].clears = true;
+    }
+    for (unsigned i = 0; i < ARRAY_SIZE(shub_masked_cells); i++) {
+        shub_cell_rule[shub_blind_find(shub_masked_cells[i].offset)].keep =
+            shub_masked_cells[i].keep;
+    }
+}
+
+/* The cell an error register shares with its alias, or -1. */
+static int shub_aliased_cell(hwaddr offset)
+{
+    int cell = shub_blind_find(offset + 8);
+
+    return cell >= 0 && shub_cell_rule[cell].alias ? cell : -1;
 }
 
 /* Reset values from the 2.4 header: 0x1f counts, all-ones access words. */
 static void shub_blind_reset(SGIShubState *s)
 {
     memset(s->blind_cell, 0, sizeof(s->blind_cell));
+    for (unsigned i = 0; i < ARRAY_SIZE(shub_named_cells); i++) {
+        s->blind_cell[ARRAY_SIZE(shub_blind_cells) + i] =
+            shub_named_cells[i].reset;
+    }
     s->blind_cell[shub_blind_find(0x110040100)] = 0x1f;
     s->blind_cell[shub_blind_find(0x110040180)] = 0x1f;
     s->blind_cell[shub_blind_find(0x110060000)] = UINT64_MAX;
@@ -834,6 +944,11 @@ static void shub_blind_reset(SGIShubState *s)
     s->blind_cell[shub_blind_find(0x120050a80)] = 0x7ffffffffULL;
     s->blind_cell[shub_blind_find(0x150000020)] = 0x7fc6ffd00;
     s->blind_cell[shub_blind_find(0x150002020)] = 0x7fc6ffd00;
+    /* The PROM leaves these alone; hardware reads them so, up or down. */
+    s->blind_cell[shub_blind_find(0x150000028)] = SHUB_NI_TEST_CTL_RESET;
+    s->blind_cell[shub_blind_find(0x150002028)] = SHUB_NI_TEST_CTL_RESET;
+    s->blind_cell[shub_blind_find(0x150000018)] = SHUB_NI_CHAN_MODE_RESET;
+    s->blind_cell[shub_blind_find(0x150002018)] = SHUB_NI_CHAN_MODE_RESET;
 }
 
 static MemTxResult shub_blind(SGIShubState *s, hwaddr offset, unsigned size,
@@ -844,10 +959,15 @@ static MemTxResult shub_blind(SGIShubState *s, hwaddr offset, unsigned size,
         return shub_unmodelled(offset, size, write, value,
                                "register is 64 bits wide");
     }
-    if (write) {
-        s->blind_cell[cell] = value;
-    } else {
+    if (!write) {
         *data = s->blind_cell[cell];
+    } else if (shub_cell_rule[cell].starts && value) {
+        return shub_unmodelled(offset, size, true, value,
+                               "what the write starts is not modelled");
+    } else if (shub_cell_rule[cell].clears) {
+        s->blind_cell[cell] &= ~value;
+    } else {
+        s->blind_cell[cell] = value & shub_cell_rule[cell].keep;
     }
     return MEMTX_OK;
 }
@@ -928,6 +1048,10 @@ static MemTxResult shub_read(void *opaque, hwaddr offset, uint64_t *data,
         return shub_blind(s, offset, size, false, 0, data,
                           shub_blind_find(offset));
     }
+    if (!spec && shub_aliased_cell(offset) >= 0) {
+        return shub_blind(s, offset, size, false, 0, data,
+                          shub_aliased_cell(offset));
+    }
     if (!spec) {
         return shub_refuse(offset, size, false, 0, "register not modelled",
                            MEMTX_DECODE_ERROR);
@@ -949,7 +1073,9 @@ static MemTxResult shub_read(void *opaque, hwaddr offset, uint64_t *data,
     case K_BTE_LEN:
     case K_BTE_CTL:
     case K_VEC_PARMS:
-    case K_VEC_STATUS: {
+    case K_VEC_STATUS:
+    case K_ELECT_SET:
+    case K_ALIAS_READ: {
         SGIShubSlot *slot = &s->slot[spec->slot + n];
 
         if (!slot->valid) {
@@ -974,7 +1100,7 @@ static MemTxResult shub_read(void *opaque, hwaddr offset, uint64_t *data,
         *data = s->int_cmp[n];
         return MEMTX_OK;
     case K_SHUB_ID:
-        *data = s->shub_id;
+        *data = s->shub_id | SHUB_ID_IDENTITY;
         return MEMTX_OK;
     case K_LLP_CSR:
         /* Bit 13 (llp_stat bit 1): the PROM reads an I/O brick attached. */
@@ -986,15 +1112,16 @@ static MemTxResult shub_read(void *opaque, hwaddr offset, uint64_t *data,
         }
         return MEMTX_OK;
     case K_NI_STAT:
-        *data = shub_ni_linked(s, n) ? SHUB_NI_LLP_LINKED : 0;
+        *data = shub_ni_linked(s, n) ? SHUB_NI_LLP_LINKED : SHUB_NI_LLP_DOWN;
         return MEMTX_OK;
     case K_NI_ERR:
-        *data = 0;
+        *data = shub_ni_linked(s, n) ? 0 : SHUB_NI_ERR_DOWN;
         return MEMTX_OK;
     case K_NI_FLOW:
-        qemu_log_mask(LOG_UNIMP, "sgi-shub: the link-quality words are an "
-                      "approximation\n");
-        *data = shub_ni_linked(s, spec->slot) ? SHUB_NI_FLOW_QUALITY : 0;
+        qemu_log_mask(LOG_UNIMP, "sgi-shub: the link credit words are "
+                      "constant\n");
+        *data = shub_ni_linked(s, spec->slot) ? SHUB_NI_FLOW_UP :
+                                                SHUB_NI_FLOW_DOWN;
         return MEMTX_OK;
     case K_CLK_SEL:
         /* Bits 1:0 pick the bus clock; 0 is the simplest supported one. */
@@ -1015,6 +1142,7 @@ static MemTxResult shub_read(void *opaque, hwaddr offset, uint64_t *data,
         }
         return MEMTX_OK;
     case K_PIO_WRITE_STATUS:
+    case K_PIO_WRITE_STATUS_ALIAS:
         /* PIO writes complete synchronously, so the count is always idle. */
         if (!s->pio_status_logged) {
             s->pio_status_logged = true;
@@ -1061,7 +1189,11 @@ static MemTxResult shub_read(void *opaque, hwaddr offset, uint64_t *data,
         *data = 0;
         return MEMTX_OK;
     case K_SLICE_PRESENT:
-        /* One bit per front-side bus that has a processor: slice / 2. */
+        /*
+         * An active bit per front-side bus that has a processor, slice / 2,
+         * and the ready bit. Hardware was only read with both buses in use,
+         * so ready with one active bit is inferred.
+         */
         qemu_log_mask(LOG_UNIMP,
                       "sgi-shub: slice presence follows the CPU ids\n");
         *data = 0;
@@ -1069,10 +1201,13 @@ static MemTxResult shub_read(void *opaque, hwaddr offset, uint64_t *data,
             for (unsigned i = 0; i < 4; i++) {
                 *data |= s->slice_cpu[i] ? 1ULL << (i / 2) : 0;
             }
-            return MEMTX_OK;
+        } else {
+            CPU_FOREACH(cs) {
+                *data |= 1ULL << (shub_slice_of(cs) / 2);
+            }
         }
-        CPU_FOREACH(cs) {
-            *data |= 1ULL << (shub_slice_of(cs) / 2);
+        if (*data) {
+            *data |= SHUB_FSB_CPUS_READY;
         }
         return MEMTX_OK;
     case K_LOCK_STATUS:
@@ -1091,7 +1226,11 @@ static MemTxResult shub_read(void *opaque, hwaddr offset, uint64_t *data,
         return MEMTX_OK;
     }
     case K_EVENT:
+    case K_EVENT_ALIAS:
         *data = s->event;
+        return MEMTX_OK;
+    case K_EVENT_OVERFLOW_ALIAS:
+        *data = s->slot[SHUB_SLOT_EVENT_OVF].value;
         return MEMTX_OK;
     default:
         return shub_unmodelled(offset, size, false, 0,
@@ -1251,6 +1390,10 @@ static MemTxResult shub_write(void *opaque, hwaddr offset, uint64_t value,
         return shub_blind(s, offset, size, true, value, NULL,
                           shub_blind_find(offset));
     }
+    if (!spec && shub_aliased_cell(offset) >= 0) {
+        return shub_unmodelled(offset, size, true, value,
+                               "only a clear through the alias is known");
+    }
     if (!spec) {
         return shub_refuse(offset, size, true, value, "register not modelled",
                            MEMTX_DECODE_ERROR);
@@ -1278,10 +1421,10 @@ static MemTxResult shub_write(void *opaque, hwaddr offset, uint64_t value,
         s->slot[spec->slot].value = 0;
         return MEMTX_OK;
     case K_NI_ERR:
-        if (value) {
-            return shub_unmodelled(offset, size, true, value,
-                                   "only a write of 0 is known");
-        }
+        /*
+         * The PROM writes the word back without POWER_NOT_OK and looks whether
+         * the bit returns, as it does on an open port. No count is kept.
+         */
         return MEMTX_OK;
     case K_CRB_MSG:
         /* The quiesce store means PAL reported a fault: report it. */
@@ -1319,7 +1462,7 @@ static MemTxResult shub_write(void *opaque, hwaddr offset, uint64_t value,
         }
         /* fall through */
     case K_STORE:
-        s->slot[spec->slot + n].value = value;
+        s->slot[spec->slot + n].value = spec->keep ? value & spec->keep : value;
         s->slot[spec->slot + n].valid = true;
         return MEMTX_OK;
     case K_MBIST_CTL: {
@@ -1400,11 +1543,12 @@ static MemTxResult shub_write(void *opaque, hwaddr offset, uint64_t value,
         return MEMTX_OK;
     case K_SHUB_ID:
         /* The PROM rewrites only the NASID, size code and nodes-per-bit. */
-        if ((value ^ s->shub_id) & ~SHUB_ID_WRITABLE) {
+        if ((value ^ s->shub_id) &
+            ~(SHUB_ID_WRITABLE | SHUB_ID_IDENTITY_MASK)) {
             return shub_unmodelled(offset, size, true, value,
                                    "bits outside the NASID, size and node fields");
         }
-        s->shub_id = value;
+        s->shub_id = value & ~SHUB_ID_IDENTITY_MASK;
         shub_global_remap(s);
         return MEMTX_OK;
     case K_RTC_INT_CONFIG:
@@ -1542,8 +1686,12 @@ static void shub_reset_hold(Object *obj, ResetType type)
         s->slot[i].valid = true;
     }
     s->slot[SHUB_SLOT_PTC_0].valid = false;
-    /* The PROM writes it before it reads it. */
-    s->slot[SHUB_SLOT_MD_REFRESH_0].valid = false;
+    /* The 2.4 header's reset values. */
+    s->slot[SHUB_SLOT_MD_REFRESH_0].value = 0x9cc300;
+    s->slot[SHUB_SLOT_PRIV0].valid = true;
+    s->slot[SHUB_SLOT_PRIV1].valid = true;
+    s->slot[SHUB_SLOT_IPI_ACCESS].value = UINT64_MAX;
+    s->slot[SHUB_SLOT_IPI_ACCESS].valid = true;
     /* A transfer needs its addresses written first, so the guards can refuse. */
     for (unsigned n = 0; n < 2; n++) {
         s->slot[SHUB_SLOT_BTE_SRC + n].valid = false;
@@ -1562,6 +1710,7 @@ static void shub_reset_hold(Object *obj, ResetType type)
     s->slot[SHUB_SLOT_TOPO + 726].value = 0x8000000000002000ULL;  /* MD */
     s->slot[SHUB_SLOT_TOPO + 727].value = 0x8000000000000000ULL;  /* IILB */
     s->slot[SHUB_SLOT_TOPO + 728].value = 0x8000000000002000ULL;  /* PI */
+    s->slot[SHUB_SLOT_II].value = SHUB_II_WIDGET_ID_RESET;
     s->slot[SHUB_SLOT_LLP_RESET_EN].value = 1;
     s->slot[SHUB_SLOT_LLP_RESET_EN + 1].value = 1;
     /* The kernel header's reset value for these families is zero. */
@@ -1739,8 +1888,8 @@ static const VMStateDescription vmstate_shub_slot = {
 
 static const VMStateDescription shub_vmstate = {
     .name = "sgi-shub",
-    .version_id = 1,
-    .minimum_version_id = 1,
+    .version_id = 2,
+    .minimum_version_id = 2,
     .post_load = shub_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT64(shub_id, SGIShubState),

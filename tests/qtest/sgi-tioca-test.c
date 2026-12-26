@@ -34,6 +34,8 @@
 #define CA_CRM_TNUMTO   0x0a0
 #define CA_GART_ERR     0x0a8
 #define CA_AGP_DMA_ADDR_EXTN 0x0e8
+#define CA_FORCE_INTA   0x0f0
+#define CA_FORCE_INTB   0x0f8
 #define REG_BLOCK       0x248
 #define CA_GART_PTR_TABLE 0x200
 #define CA_GART_TLB_ADDR 0x208
@@ -50,6 +52,15 @@
 
 #define GART_VALID      (1ULL << 63)
 #define FETCH_ERR       (1ULL << 4)
+#define INT_BITS        0x3edff1ULL     /* the interrupt bits there are */
+#define INTA            (1ULL << 17)
+#define INTB            (1ULL << 18)
+/* What a real Prism's TIOCA reads after a reset. */
+#define CONTROL1_RESET  0x000005f000000a7fULL
+#define CONTROL2_RESET  0x611fff0c00000000ULL
+#define STATUS1_IDLE    0x406eULL       /* on corelet 2, both pins idle */
+#define STATUS1_TLB     0xff0000ULL
+#define STATUS2_IDLE    0x0388c08080808000ULL
 #define TABLE           0x400000ULL     /* GART table, in RAM */
 #define PAGES           0x600000ULL     /* pages entries point at */
 /* The aperture words Linux writes for a 2 GiB aperture at 0x80000000. */
@@ -201,20 +212,41 @@ static void test_id_word(void)
     QTestState *qts = start(NULL, NULL);
     uint64_t data = 1;
 
-    g_assert_cmphex(rd(qts, CA_ID), ==, 0x0e020048);
+    g_assert_cmphex(rd(qts, CA_ID), ==, 0x0e020049);
     /* The PROM loads the word at 4 bytes: the same low half. */
     g_assert_cmpuint(probe_read(qts, BASE + CA_ID, 4, &data), ==, MEMTX_OK);
-    g_assert_cmphex(data, ==, 0x0e020048);
+    g_assert_cmphex(data, ==, 0x0e020049);
     g_assert_cmphex((rd(qts, CA_ID) >> 12) & 0xffff, ==, 0xe020);
     g_assert_cmphex((rd(qts, CA_ID) >> 1) & 0x7ff, ==, 0x24);
     /* A store is dropped, not faulted: every offset in the block takes one. */
     g_assert_cmpuint(probe_write(qts, BASE + CA_ID, 8, 0), ==, MEMTX_OK);
-    g_assert_cmphex(rd(qts, CA_ID), ==, 0x0e020048);
-    g_assert_cmpuint(log_count("store to ca_id ignored"), ==, 1);
+    g_assert_cmphex(rd(qts, CA_ID), ==, 0x0e020049);
+    g_assert_cmpuint(log_count("read-only register 0x0 ignored"), ==, 1);
     qtest_quit(qts);
 }
 
-/* Every word of the 0x248-byte block, named or not, is storage but the ID. */
+static uint64_t reset_value(uint64_t off)
+{
+    switch (off) {
+    case CA_CONTROL1:
+        return CONTROL1_RESET;
+    case CA_CONTROL2:
+        return CONTROL2_RESET;
+    case CA_STATUS1:
+        return STATUS1_IDLE;
+    case CA_STATUS2:
+        return STATUS2_IDLE;
+    case CA_INT_MASK:
+        return INT_BITS;
+    default:
+        return 0;
+    }
+}
+
+/*
+ * Every word of the 0x248-byte block, named or not, is storage but the ID, the
+ * two status words, the two force words and the bits the mask lacks.
+ */
 static void test_register_storage_and_reset(void)
 {
     QTestState *qts = start(NULL, NULL);
@@ -226,15 +258,42 @@ static void test_register_storage_and_reset(void)
         if (off == CA_INT_STATUS_ALIAS || off == CA_MULT_ERROR_ALIAS) {
             continue;
         }
-        g_assert_cmphex(rd(qts, off), ==, 0);
+        g_assert_cmphex(rd(qts, off), ==, reset_value(off));
         wr(qts, off, pattern);
+        if (off == CA_STATUS1 || off == CA_STATUS2 || off == CA_FORCE_INTA ||
+            off == CA_FORCE_INTB) {
+            pattern = reset_value(off);
+        } else if (off == CA_INT_MASK) {
+            pattern &= INT_BITS;
+        }
         g_assert_cmphex(rd(qts, off), ==, pattern);
     }
+    g_assert_cmpuint(log_count("read-only register"), ==, 2);
     qtest_system_reset(qts);
     for (uint64_t off = 8; off < REG_BLOCK; off += 8) {
-        g_assert_cmphex(rd(qts, off), ==, 0);
+        g_assert_cmphex(rd(qts, off), ==, reset_value(off));
     }
-    g_assert_cmphex(rd(qts, CA_ID), ==, 0x0e020048);
+    g_assert_cmphex(rd(qts, CA_ID), ==, 0x0e020049);
+    qtest_quit(qts);
+}
+
+/* The PROM's and Linux's changes end at the words a running Prism reads. */
+static void test_a_running_prism_values(void)
+{
+    QTestState *qts = start(NULL, NULL);
+
+    rmw(qts, CA_CONTROL1, 0x27f, 0);
+    rmw(qts, CA_CONTROL2, 0x1fffULL << 40, 0x1ffULL << 40);
+    wr(qts, CA_INT_MASK, 0xffffffffffdfc01eULL);
+    rmw(qts, CA_CONTROL1, 0, 1ULL << 42);
+    rmw(qts, CA_CONTROL2, 3ULL << 32, 2ULL << 32);
+    rmw(qts, CA_CONTROL2, 3ULL << 34, 0);
+    rmw(qts, CA_INT_MASK, FETCH_ERR, 0);
+    /* Linux's interrupt set-up unmasks INTA and its second assertion. */
+    rmw(qts, CA_INT_MASK, INTA | 1ULL << 19, 0);
+    g_assert_cmphex(rd(qts, CA_CONTROL1), ==, 0x5f000000800ULL);
+    g_assert_cmphex(rd(qts, CA_CONTROL2), ==, 0x6101ff0200000000ULL);
+    g_assert_cmphex(rd(qts, CA_INT_MASK), ==, 0x14c000);
     qtest_quit(qts);
 }
 
@@ -295,7 +354,8 @@ static void test_refusals_and_widths(void)
                      MEMTX_ERROR);
     g_assert_cmpuint(log_count("registers take 8-byte accesses"), ==, 9);
     /* None of the refused stores changed it. */
-    g_assert_cmphex(rd(qts, CA_INT_MASK), ==, 0x1122334455667788ULL);
+    g_assert_cmphex(rd(qts, CA_INT_MASK), ==,
+                    0x1122334455667788ULL & INT_BITS);
     qtest_quit(qts);
 }
 
@@ -355,7 +415,7 @@ static const struct store nine_stores[] = {
     { CA_CONTROL2, 0x0001ff0200000000ULL },
     { CA_INT_STATUS_ALIAS, FETCH_ERR },
     { CA_MULT_ERROR_ALIAS, FETCH_ERR },
-    { CA_INT_MASK, 0xffffffffffdfc00eULL },
+    { CA_INT_MASK, 0x1ec000ULL },
     { CA_GART_APERATURE, AP_16K },
     { CA_GART_PTR_TABLE, TABLE | 1 },
 };
@@ -422,7 +482,7 @@ static void test_prom_then_linux_nine_stores(void)
 
     g_assert_cmphex(rd(qts, CA_CONTROL1), ==, 0x40000000300ULL);
     g_assert_cmphex(rd(qts, CA_CONTROL2), ==, 0x0001ff0200000000ULL);
-    g_assert_cmphex(rd(qts, CA_INT_MASK), ==, 0xffffffffffdfc00eULL);
+    g_assert_cmphex(rd(qts, CA_INT_MASK), ==, 0x1ec000ULL);
     g_assert_cmphex(rd(qts, CA_ERR_INT_DEST), ==, 0x3500000000300000ULL);
     g_assert_cmphex(rd(qts, CA_GART_APERATURE), ==, AP_16K);
     g_assert_cmphex(rd(qts, CA_GART_PTR_TABLE), ==, TABLE | 1);
@@ -510,8 +570,8 @@ static void test_linux_agp_register_reads(void)
                     rd(qts, CA_CONTROL1));
     g_assert_cmphex(rd(qts, CA_CONTROL1), ==, 1ULL << 42 | 0x180);
     g_assert_cmphex(rmw(qts, CA_INT_MASK, FETCH_ERR, 0), ==,
-                    0xffffffffffdfc00eULL);
-    g_assert_cmphex(rd(qts, CA_INT_MASK), ==, 0xffffffffffdfc00eULL);
+                    0x1ec000ULL);
+    g_assert_cmphex(rd(qts, CA_INT_MASK), ==, 0x1ec000ULL);
     /* control2: fields 33:32 and 35:34 hold what each step wrote. */
     rmw(qts, CA_CONTROL2, 3ULL << 32, 0);
     v = rmw(qts, CA_CONTROL2, 0, 2ULL << 32);
@@ -551,6 +611,11 @@ static void test_gart_16k_pages(void)
     expect_pattern(qts, PAGES + 0x20000 + 0x100, 0x40, 0x11);
     expect_zero(qts, PAGES, 0x400);
     expect_zero(qts, PAGES + 0x50000, 0x400);
+    /* A translation leaves entries in the bridge's buffer until a flush. */
+    g_assert_cmphex(rd(qts, CA_STATUS1), ==, STATUS1_IDLE | STATUS1_TLB);
+    rmw(qts, CA_CONTROL2, 0, 1ULL << 36);
+    g_assert_cmphex(rd(qts, CA_STATUS1), ==, STATUS1_IDLE);
+    rmw(qts, CA_CONTROL2, 1ULL << 36, 0);
     g_assert_cmpuint(dma_fill(qts, AP_BASE, 0x20, 0x22), ==, MEMTX_OK);
     expect_pattern(qts, PAGES, 0x20, 0x22);
     /* Across the end of page 5 into page 6: two translations. */
@@ -630,9 +695,12 @@ static void test_gart_invalid_entry_latches(void)
     /* The GART error is unmasked: vector 0x35 goes to its destination. */
     g_assert_cmphex(ram_q(qts, 0x300000), ==, 0x35ULL << 56);
     g_assert_cmphex(ram_q(qts, 0x300008), ==, 0);
-    /* A failure while latched is not logged again. */
+    g_assert_cmphex(rd(qts, CA_FIRST_ERROR), ==, FETCH_ERR);
+    g_assert_cmphex(rd(qts, CA_MULT_ERROR), ==, 0);
+    /* A failure while latched is a multiple error, and not logged again. */
     g_assert_cmpuint(dma_fill(qts, AP_BASE + 7 * 0x4000, 4, 0x12), !=,
                      MEMTX_OK);
+    g_assert_cmphex(rd(qts, CA_MULT_ERROR), ==, FETCH_ERR);
     g_assert_cmpuint(log_count("GART fetch error"), ==, 1);
     /* An alias write clears the latch; the next failure latches again. */
     ram_wq(qts, 0x300000, 0);
@@ -805,6 +873,12 @@ static void test_pio_windows(void)
     qtest_writel(qts, IO_WINDOW + PCI_BAR2, 0x55aa33cc);
     g_assert_cmphex(qtest_readl(qts, IO_WINDOW + PCI_BAR2), ==, 0x55aa33cc);
     g_assert_cmphex(qtest_readb(qts, IO_WINDOW + PCI_BAR2 + 3), ==, 0x55);
+    /* A port no card claims: ones, no bus error and no latch. */
+    g_assert_cmpuint(probe_read(qts, IO_WINDOW + 0x14, 4, &data), ==,
+                     MEMTX_OK);
+    g_assert_cmphex(data & UINT32_MAX, ==, UINT32_MAX);
+    g_assert_cmpuint(probe_write(qts, IO_WINDOW + 0x14, 4, 1), ==, MEMTX_OK);
+    g_assert_cmphex(rd(qts, CA_INT_STATUS) & 1, ==, 0);
     /* A nonzero PIO address offset moves the legacy window: refused. */
     wr(qts, CA_CONTROL1, 1ULL << 24);
     g_assert_cmpuint(probe_read(qts, LEGACY_WINDOW + PCI_BAR0, 4, &data), ==,
@@ -872,11 +946,18 @@ static void card_pin(QTestState *qts, bool level)
     card_pin_n(qts, 0, level);
 }
 
+/* The mask is all ones after a reset: let the pins' interrupts out. */
+static void unmask_pins(QTestState *qts)
+{
+    rmw(qts, CA_INT_MASK, INTA | INTB, 0);
+}
+
 static void test_inta_stores_its_vector(void)
 {
     QTestState *qts = start(CARD, NULL);
 
     place_card(qts);
+    unmask_pins(qts);
     wr(qts, CA_INTA_DEST, 0x41ULL << 56 | 0x300000 | 7);
     wr(qts, CA_INTB_DEST, 0x42ULL << 56 | 0x301000);
     wr(qts, CA_ERR_INT_DEST, 0x35ULL << 56 | 0x302000);
@@ -885,12 +966,18 @@ static void test_inta_stores_its_vector(void)
     g_assert_cmphex(ram_q(qts, 0x300000), ==, 0x41ULL << 56);
     g_assert_cmphex(ram_q(qts, 0x301000), ==, 0);
     g_assert_cmphex(ram_q(qts, 0x302000), ==, 0);
+    /* The pin latches its status bit, and status word 1 reads it inverted. */
+    g_assert_cmphex(rd(qts, CA_INT_STATUS), ==, INTA);
+    g_assert_cmphex(rd(qts, CA_STATUS1), ==, STATUS1_IDLE & ~4ULL);
     /* Holding the pin high stores once; a new assertion stores again. */
     ram_wq(qts, 0x300000, 0);
     card_pin(qts, true);
     g_assert_cmphex(ram_q(qts, 0x300000), ==, 0);
     card_pin(qts, false);
     g_assert_cmphex(ram_q(qts, 0x300000), ==, 0);
+    /* The latch outlives the pin and stops no later interrupt. */
+    g_assert_cmphex(rd(qts, CA_INT_STATUS), ==, INTA);
+    g_assert_cmphex(rd(qts, CA_STATUS1), ==, STATUS1_IDLE);
     card_pin(qts, true);
     g_assert_cmphex(ram_q(qts, 0x300000), ==, 0x41ULL << 56);
     qtest_quit(qts);
@@ -901,6 +988,7 @@ static void test_intb_stores_its_vector(void)
     QTestState *qts = start(CARD ",interrupt-pin=2", NULL);
 
     place_card(qts);
+    unmask_pins(qts);
     wr(qts, CA_INTA_DEST, 0x41ULL << 56 | 0x300000);
     wr(qts, CA_INTB_DEST, 0x42ULL << 56 | 0x301000);
     wr(qts, CA_ERR_INT_DEST, 0x35ULL << 56 | 0x302000);
@@ -908,6 +996,56 @@ static void test_intb_stores_its_vector(void)
     g_assert_cmphex(ram_q(qts, 0x301000), ==, 0x42ULL << 56);
     g_assert_cmphex(ram_q(qts, 0x300000), ==, 0);
     g_assert_cmphex(ram_q(qts, 0x302000), ==, 0);
+    g_assert_cmphex(rd(qts, CA_INT_STATUS), ==, INTB);
+    g_assert_cmphex(rd(qts, CA_STATUS1), ==, STATUS1_IDLE & ~8ULL);
+    qtest_quit(qts);
+}
+
+/* A masked pin latches and stores nothing until its mask bit goes. */
+static void test_masked_pin_waits(void)
+{
+    const uint64_t vector = 0x41ULL << 56;
+    QTestState *qts = start(CARD, NULL);
+
+    place_card(qts);
+    wr(qts, CA_INTA_DEST, vector | 0x300000);
+    wr(qts, CA_ERR_INT_DEST, 0x35ULL << 56 | 0x302000);
+    card_pin(qts, true);
+    g_assert_cmphex(rd(qts, CA_INT_STATUS), ==, INTA);
+    g_assert_cmphex(ram_q(qts, 0x300000), ==, 0);
+    /* Another bit's unmasking does not send it, and it is no error. */
+    rmw(qts, CA_INT_MASK, INTB, 0);
+    g_assert_cmphex(ram_q(qts, 0x300000), ==, 0);
+    rmw(qts, CA_INT_MASK, INTA, 0);
+    g_assert_cmphex(ram_q(qts, 0x300000), ==, vector);
+    g_assert_cmphex(ram_q(qts, 0x302000), ==, 0);
+    /* Clearing an unmasked bit again is no change; nor with the pin down. */
+    ram_wq(qts, 0x300000, 0);
+    rmw(qts, CA_INT_MASK, INTA, 0);
+    card_pin(qts, false);
+    rmw(qts, CA_INT_MASK, 0, INTA);
+    rmw(qts, CA_INT_MASK, INTA, 0);
+    g_assert_cmphex(ram_q(qts, 0x300000), ==, 0);
+    qtest_quit(qts);
+}
+
+/* A store to a force word sends that pin's vector, if it is unmasked. */
+static void test_forced_interrupts(void)
+{
+    QTestState *qts = start(NULL, NULL);
+
+    wr(qts, CA_INTA_DEST, 0x41ULL << 56 | 0x300000);
+    wr(qts, CA_INTB_DEST, 0x42ULL << 56 | 0x301000);
+    wr(qts, CA_FORCE_INTA, 1);
+    g_assert_cmphex(ram_q(qts, 0x300000), ==, 0);
+    rmw(qts, CA_INT_MASK, INTA, 0);
+    wr(qts, CA_FORCE_INTA, 1);
+    wr(qts, CA_FORCE_INTB, 1);
+    g_assert_cmphex(ram_q(qts, 0x300000), ==, 0x41ULL << 56);
+    g_assert_cmphex(ram_q(qts, 0x301000), ==, 0);
+    rmw(qts, CA_INT_MASK, INTB, 0);
+    wr(qts, CA_FORCE_INTB, 1);
+    g_assert_cmphex(ram_q(qts, 0x301000), ==, 0x42ULL << 56);
     qtest_quit(qts);
 }
 
@@ -924,6 +1062,7 @@ static void test_held_pin_stores_once(void)
 
     place_card_n(qts, 0);
     place_card_n(qts, 1);
+    unmask_pins(qts);
     wr(qts, CA_INTA_DEST, vector | 0x300000);
     card_pin_n(qts, 0, true);
     g_assert_cmphex(ram_q(qts, 0x300000), ==, vector);
@@ -954,7 +1093,7 @@ static void test_migration(void)
     place_card_n(from, 1);
     wr(from, CA_GART_APERATURE, AP_16K);
     wr(from, CA_GART_PTR_TABLE, TABLE | 1);
-    wr(from, CA_INT_MASK, 0xffffffffffdfc01eULL);
+    wr(from, CA_INT_MASK, 0x18c010);
     wr(from, CA_INTA_DEST, vector | 0x300000);
     g_assert_cmpuint(probe_write(from, BASE + ARRAYS, 8, 1), ==, MEMTX_OK);
     card_pin_n(from, 0, true);
@@ -969,7 +1108,7 @@ static void test_migration(void)
 
     g_assert_cmphex(rd(to, CA_GART_APERATURE), ==, AP_16K);
     g_assert_cmphex(rd(to, CA_GART_PTR_TABLE), ==, TABLE | 1);
-    g_assert_cmphex(rd(to, CA_INT_MASK), ==, 0xffffffffffdfc01eULL);
+    g_assert_cmphex(rd(to, CA_INT_MASK), ==, 0x18c010);
     g_assert_cmphex(rd(to, CA_INTA_DEST), ==, vector | 0x300000);
     /* The log-once flag came with it: no second line on the target. */
     g_assert_cmpuint(probe_write(to, BASE + ARRAYS, 8, 1), ==, MEMTX_OK);
@@ -1049,6 +1188,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-tioca/id-word", test_id_word);
     qtest_add_func("/sgi-tioca/registers/storage-and-reset",
                    test_register_storage_and_reset);
+    qtest_add_func("/sgi-tioca/registers/running-prism-values",
+                   test_a_running_prism_values);
     qtest_add_func("/sgi-tioca/registers/unlisted-offsets",
                    test_unlisted_offsets_are_accepted);
     qtest_add_func("/sgi-tioca/registers/refusals-and-widths",
@@ -1077,6 +1218,9 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-tioca/pci/pio-windows", test_pio_windows);
     qtest_add_func("/sgi-tioca/interrupts/inta", test_inta_stores_its_vector);
     qtest_add_func("/sgi-tioca/interrupts/intb", test_intb_stores_its_vector);
+    qtest_add_func("/sgi-tioca/interrupts/masked-pin-waits",
+                   test_masked_pin_waits);
+    qtest_add_func("/sgi-tioca/interrupts/forced", test_forced_interrupts);
     qtest_add_func("/sgi-tioca/interrupts/held-pin-stores-once",
                    test_held_pin_stores_once);
     qtest_add_func("/sgi-tioca/migration", test_migration);

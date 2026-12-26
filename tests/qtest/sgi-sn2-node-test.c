@@ -286,8 +286,8 @@ static void test_headless_nodes_have_no_slices(void)
     QTestState *qts = qtest_init("-machine x-sn2-node-test,cpus=2:1:0 "
                                  "-smp 3");
 
-    g_assert_cmphex(shub_read(qts, 0, SLICE_PRESENT), ==, 3);
-    g_assert_cmphex(shub_read(qts, 1, SLICE_PRESENT), ==, 1);
+    g_assert_cmphex(shub_read(qts, 0, SLICE_PRESENT), ==, 7);
+    g_assert_cmphex(shub_read(qts, 1, SLICE_PRESENT), ==, 5);
     g_assert_cmphex(shub_read(qts, 2, SLICE_PRESENT), ==, 0);
     qtest_quit(qts);
 }
@@ -803,7 +803,7 @@ static void test_shub2_reset_window(void)
                     IMAGE_WORD(0x1000));
     qtest_quit(qts);
     g_assert_true(g_file_get_contents(log, &contents, NULL, NULL));
-    g_assert_nonnull(strstr(contents, "reset window"));
+    g_assert_nonnull(strstr(contents, "the flash is not write-enabled"));
     unlink(log);
 }
 
@@ -843,9 +843,9 @@ static void test_shub2_second_processor(void)
     g_assert_cmphex(sapic_id(qts, "cpu0"), ==, 0);
     g_assert_cmphex(sapic_id(qts, "cpu1"), ==, 0x0080);
     g_assert_cmphex(qtest_readq(qts, SHUB_WINDOW(0) + SHUB2_SLICE_PRESENT), ==,
-                    3);
+                    7);
     g_assert_cmphex(qtest_readq(qts, SHUB_WINDOW(1) + SHUB2_SLICE_PRESENT), ==,
-                    1);
+                    5);
     g_assert_cmphex(qtest_readq(qts, SHUB_WINDOW(2) + SHUB2_SLICE_PRESENT), ==,
                     0);
     qtest_quit(qts);

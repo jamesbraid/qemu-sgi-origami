@@ -53,14 +53,15 @@ static bool reader_store(void *opaque, uint64_t ram, uint64_t size)
     return hit;
 }
 
-static bool reader_granules(void *opaque, uint64_t mask)
+static bool reader_lapped(void *opaque, const IA64AlatLog *log, uint64_t seen)
 {
     Reader *r = opaque;
     bool hit = false;
 
     for (int i = 0; i < ENTRIES; i++) {
         if (r->entry[i].valid &&
-            (mask & ia64_alat_granules(r->entry[i].ram, r->entry[i].size))) {
+            ia64_alat_log_touched(log, seen, r->entry[i].ram,
+                                  r->entry[i].size)) {
             r->entry[i].valid = false;
             hit = true;
         }
@@ -74,7 +75,7 @@ static void reader_init(Reader *r)
     memset(r, 0, sizeof(*r));
     r->sink.opaque = r;
     r->sink.store = reader_store;
-    r->sink.granules = reader_granules;
+    r->sink.lapped = reader_lapped;
     r->entry[0].ram = 0x1000;
     r->entry[1].ram = 0x40001000;
     for (int i = 0; i < 2; i++) {
@@ -222,24 +223,43 @@ static void test_lapped_log_drops_the_written_granule(void)
     g_assert_true(r.entry[1].valid);
 }
 
-/* 63 chunks of stores behind is the most a lap can be told apart. */
-static void test_lap_bound_is_63_chunks(void)
+/* However far behind the reader is, only a written granule costs it. */
+static void test_lap_has_no_bound(void)
 {
     g_autofree IA64AlatLog *log = log_new();
     Reader r;
     bool lost;
 
     reader_init(&r);
-    stores(log, 64511, 0x2000);
+    stores(log, 300000, 0x2000);
     g_assert_false(replay(log, &r, &lost));
+    g_assert_false(r.entry[0].valid);
     g_assert_true(r.entry[1].valid);
     reader_init(&r);
-    stores(log, 1, 0x2000);
-    g_assert_true(replay(log, &r, &lost));
+    r.seen = log->sequence;
+    stores(log, 1, 0x40002000);
+    stores(log, 300000, 0x2000);
+    g_assert_false(replay(log, &r, &lost));
+    g_assert_false(r.entry[1].valid);
 }
 
-/* The chunks since the reader last looked are all counted, the last too. */
-static void test_lap_counts_every_chunk_since_seen(void)
+/* A store the reader has already seen does not count in a later lap. */
+static void test_lap_ignores_stores_already_seen(void)
+{
+    g_autofree IA64AlatLog *log = log_new();
+    Reader r;
+    bool lost;
+
+    reader_init(&r);
+    stores(log, 1, 0x40002000);
+    g_assert_false(replay(log, &r, &lost));
+    stores(log, 1500, 0x2000);
+    g_assert_false(replay(log, &r, &lost));
+    g_assert_true(r.entry[1].valid);
+}
+
+/* The stores since the reader last looked are all counted, the last too. */
+static void test_lap_counts_every_store_since_seen(void)
 {
     g_autofree IA64AlatLog *log = log_new();
     Reader r;
@@ -261,6 +281,7 @@ static void test_lap_counts_a_store_straddling_granules(void)
     bool lost;
 
     reader_init(&r);
+    r.entry[0].ram = 0x3f001000;
     stores(log, 1500, 0x3ffffffc);
     g_assert_false(replay(log, &r, &lost));
     g_assert_false(r.entry[0].valid);
@@ -284,7 +305,7 @@ static void test_lap_during_replay_drops_the_written_granule(void)
     g_assert_true(r.entry[1].valid);
 }
 
-/* A store in flight with an unknown range sets every granule when it lands. */
+/* A store in flight with an unknown range costs a lapped reader everything. */
 static void test_unknown_store_in_flight_counts_in_a_lap(void)
 {
     g_autofree IA64AlatLog *log = log_new();
@@ -294,8 +315,7 @@ static void test_unknown_store_in_flight_counts_in_a_lap(void)
     reader_init(&r);
     stores(log, 1500, 0x2000);
     ia64_alat_log_begin(log, true, true, 0x2000, 0);
-    g_assert_false(replay(log, &r, &lost));
-    g_assert_false(r.entry[1].valid);
+    g_assert_true(replay(log, &r, &lost));
 }
 
 int main(int argc, char **argv)
@@ -315,10 +335,11 @@ int main(int argc, char **argv)
                     test_store_whose_probe_fails_changes_nothing);
     g_test_add_func("/ia64-alat-log/lapped-log-drops-the-written-granule",
                     test_lapped_log_drops_the_written_granule);
-    g_test_add_func("/ia64-alat-log/lap-bound-is-63-chunks",
-                    test_lap_bound_is_63_chunks);
-    g_test_add_func("/ia64-alat-log/lap-counts-every-chunk-since-seen",
-                    test_lap_counts_every_chunk_since_seen);
+    g_test_add_func("/ia64-alat-log/lap-has-no-bound", test_lap_has_no_bound);
+    g_test_add_func("/ia64-alat-log/lap-ignores-stores-already-seen",
+                    test_lap_ignores_stores_already_seen);
+    g_test_add_func("/ia64-alat-log/lap-counts-every-store-since-seen",
+                    test_lap_counts_every_store_since_seen);
     g_test_add_func("/ia64-alat-log/lap-counts-a-store-straddling-granules",
                     test_lap_counts_a_store_straddling_granules);
     g_test_add_func("/ia64-alat-log/lap-during-replay-drops-the-granule",

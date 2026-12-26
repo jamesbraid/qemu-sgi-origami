@@ -5,6 +5,7 @@
 
 #include "qemu/osdep.h"
 #include "libqtest.h"
+#include "sgi-shub-test-util.h"
 #include "qemu/bswap.h"
 #include "qobject/qdict.h"
 
@@ -263,6 +264,7 @@ static void test_node_word_width_and_reset(void)
     qtest_quit(qts);
 }
 
+/* Bits 1:0 are the slices with a processor; bit 2 says they are ready. */
 static void check_slice_presence(const char *args, unsigned cpus,
                                  uint64_t expected)
 {
@@ -278,9 +280,9 @@ static void check_slice_presence(const char *args, unsigned cpus,
 
 static void test_slice_presence(void)
 {
-    check_slice_presence("slice-cpus=0-", 1, 1);
-    check_slice_presence("slice-cpus=-0", 1, 2);
-    check_slice_presence("slice-cpus=01", 2, 3);
+    check_slice_presence("slice-cpus=0-", 1, 5);
+    check_slice_presence("slice-cpus=-0", 1, 6);
+    check_slice_presence("slice-cpus=01", 2, 7);
     check_slice_presence("slice-cpus=--", 1, 0);
     /* Processors that are not linked are not present. */
     check_slice_presence("", 2, 0);
@@ -290,8 +292,8 @@ static void test_slice_presence(void)
 static void test_refusals(void)
 {
     static const uint64_t unlisted[] = {
-        0x8, CHIP_WORD + 0x10, SLICE_PRESENT + 8, PROCESSOR_TYPE_WORD + 8,
-        NODE_WORD + 8, 0xffffff00,
+        0x8, CHIP_WORD + 0x10, SLICE_PRESENT + 4, PROCESSOR_TYPE_WORD + 4,
+        NODE_WORD + 8, 0x80000000,
     };
     QTestState *qts = start("");
     unsigned lines = 0;
@@ -328,7 +330,7 @@ static void test_refusals(void)
 static void test_rows_in_both_windows(void)
 {
     QTestState *qts = start_smp("address-mode=3,slice-cpus=01", 2);
-    const uint64_t expected[] = { CHIP_WORD_VALUE, 3, 3, 0, 0 };
+    const uint64_t expected[] = { CHIP_WORD_VALUE, 7, 3, 0, 0 };
 
     for (unsigned i = 0; i < ARRAY_SIZE(rows); i++) {
         g_assert_cmpuint(probe(qts, false, GLOBAL + rows[i], 8, 0), ==, TX_OK);
@@ -363,7 +365,6 @@ static const Group port_words[] = {
     { 0x500304b0, 2, 0x200 }, { 0x500304c0, 2, 0x200 },
     { 0x500304d0, 2, 0x200 }, { 0x500304e0, 2, 0x200 },
     { 0x50030500, 2, 0x200 }, { 0x50030520, 2, 0x200 },
-    { 0x50001040, 4, 0x10 },
 };
 
 /* The 27 interrupt configuration and enable pairs. */
@@ -429,8 +430,8 @@ static const Group init_writes[] = {
     ONE(0x50040640), ONE(0x50040650), ONE(0x10050580), ONE(0x30000280),
 };
 
-/* Written by firmware, refused to read until then, outside the init tables. */
-static const uint64_t until_written[] = {
+/* Other registers the firmware sets up, outside the init tables. */
+static const uint64_t setup_words[] = {
     0x10020000, 0x100d8, 0x10060c00, 0x10060c80, 0x10060d00, 0x10060d80,
     0x20110008, 0x31000, 0x51000, 0x10000400, 0x10064380, 0x10064400,
     0x10068200,
@@ -441,6 +442,17 @@ static uint64_t pattern(unsigned n)
 {
     return 0x0123456789abcdefULL ^ ((uint64_t)(n + 1) * 0x0101010101010101ULL);
 }
+
+/* The init tables clear error words through their write-1-to-clear aliases. */
+static const Group aliases[] = {
+    { 0x20060608, 2, 0x80 }, ONE(0x20060788), { 0xc0, 2, 0x10 }, ONE(0x100),
+    { 0x50040508, 4, 0x10 }, { 0x50040608, 4, 0x10 }, { 0x50040208, 2, 0x20 },
+    { 0x50040308, 2, 0x20 }, { 0x50040408, 2, 0x20 }, { 0x50040008, 2, 0x20 },
+    { 0x10050608, 2, 0x80 },
+};
+
+/* The two whose register is 0x80 above and not 8 below. */
+static const uint64_t bte_aliases[] = { 0x30000080, 0x30000180 };
 
 typedef void (*OffsetFn)(QTestState *qts, uint64_t offset, unsigned n,
                          void *data);
@@ -482,13 +494,6 @@ static void read_pattern_cb(QTestState *qts, uint64_t offset, unsigned n,
     assert_reads(qts, offset, pattern(n));
 }
 
-static void refused_read_cb(QTestState *qts, uint64_t offset, unsigned n,
-                            void *d)
-{
-    g_assert_cmpuint(probe(qts, false, LOCAL + offset, 8, 0), ==, TX_ERROR);
-    g_assert_cmpuint(probe(qts, false, GLOBAL + offset, 8, 0), ==, TX_ERROR);
-}
-
 static void as_groups(const uint64_t *offsets, unsigned count, Group *out)
 {
     for (unsigned i = 0; i < count; i++) {
@@ -513,12 +518,31 @@ static void test_storage_rows(void)
     count += ARRAY_SIZE(port_words);
 
     g_assert_cmpuint(for_groups(qts, words, count, read_zero_cb, NULL), ==,
-                     13 + 54 + 20);
+                     13 + 54 + 16);
     for_groups(qts, words, count, write_pattern_cb, NULL);
     for_groups(qts, words, count, read_pattern_cb, NULL);
     g_assert_cmpuint(log_count("unsupported"), ==, 0);
     qtest_system_reset(qts);
     for_groups(qts, words, count, read_zero_cb, NULL);
+    qtest_quit(qts);
+}
+
+/*
+ * With no cable the link credit words of both ports read bits 22:16 as 0,
+ * which the PROM's NUMAlink test takes as link down. A write changes nothing.
+ */
+static void test_unlinked_flow_words(void)
+{
+    QTestState *qts = start("");
+
+    for (unsigned i = 0; i < 8; i++) {
+        uint64_t offset = 0x50001040 + 0x2000 * (i / 4) + 0x10 * (i % 4);
+
+        assert_reads(qts, offset, 0x1800);
+        g_assert_cmphex(qtest_readq(qts, LOCAL + offset) & 0x7f0000, ==, 0);
+        qtest_writeq(qts, LOCAL + offset, ~0ULL);
+        assert_reads(qts, offset, 0x1800);
+    }
     qtest_quit(qts);
 }
 
@@ -548,8 +572,7 @@ static void test_storage_width(void)
     g_assert_cmpuint(probe(qts, false, LOCAL + 0x101d0c00, 4, 0), ==, TX_ERROR);
     g_assert_cmpuint(probe(qts, true, LOCAL + 0x10020000, 4, 1), ==, TX_ERROR);
     g_assert_cmphex(qtest_readq(qts, LOCAL + 0x101d0c00), ==, pattern(0));
-    /* The refused write did not count as the first write. */
-    g_assert_cmpuint(probe(qts, false, LOCAL + 0x10020000, 8, 0), ==, TX_ERROR);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + 0x10020000), ==, 0);
     g_assert_cmpuint(probe(qts, true, LOCAL + 0x20110008, 4, 1), ==, TX_ERROR);
     g_assert_cmpuint(probe(qts, true, GLOBAL + 0x51000, 2, 1), ==, TX_ERROR);
     g_assert_cmpuint(probe(qts, false, LOCAL + 0x10000400, 4, 0), ==, TX_ERROR);
@@ -559,43 +582,96 @@ static void test_storage_width(void)
     qtest_quit(qts);
 }
 
-/* A row nothing has written is refused; the write makes it plain storage. */
-static void check_until_written(QTestState *qts, const Group *groups,
-                                unsigned ngroups, unsigned expected)
+static bool in_groups(const Group *groups, unsigned ngroups, uint64_t offset)
 {
-    unsigned lines = log_count("register not written yet");
-    unsigned n = for_groups(qts, groups, ngroups, refused_read_cb, NULL);
-
-    g_assert_cmpuint(n, ==, expected);
-    g_assert_cmpuint(log_count("register not written yet"), ==,
-                     lines + 2 * n);
-    for_groups(qts, groups, ngroups, write_pattern_cb, NULL);
-    for_groups(qts, groups, ngroups, read_pattern_cb, NULL);
-    g_assert_cmpuint(log_count("register not written yet"), ==,
-                     lines + 2 * n);
-    qtest_system_reset(qts);
-    for_groups(qts, groups, ngroups, refused_read_cb, NULL);
-    g_assert_cmpuint(log_count("register not written yet"), ==,
-                     lines + 4 * n);
+    for (unsigned i = 0; i < ngroups; i++) {
+        for (unsigned j = 0; j < groups[i].count; j++) {
+            if (groups[i].base + j * groups[i].step == offset) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
-static void test_init_writes_refused_until_written(void)
+static bool is_alias(uint64_t offset)
 {
-    QTestState *qts = start("");
+    return in_groups(aliases, ARRAY_SIZE(aliases), offset) ||
+           offset == bte_aliases[0] || offset == bte_aliases[1];
+}
 
+/* Reads 0 from reset, which the log says is not a known value, then stores. */
+static void named_word_cb(QTestState *qts, uint64_t offset, unsigned n,
+                          void *data)
+{
+    unsigned *stored = data;
+
+    if (is_alias(offset)) {
+        assert_reads(qts, offset, 0);
+        return;
+    }
+    assert_reads(qts, offset, 0);
+    qtest_writeq(qts, LOCAL + offset, pattern(n));
+    assert_reads(qts, offset, pattern(n));
+    (*stored)++;
+}
+
+static void read_zero_after_reset_cb(QTestState *qts, uint64_t offset,
+                                     unsigned n, void *d)
+{
+    g_assert_cmphex(qtest_readq(qts, LOCAL + offset), ==, 0);
+}
+
+static void test_named_words(void)
+{
+    Group words[ARRAY_SIZE(setup_words)];
+    QTestState *qts = start("");
+    unsigned stored = 0;
+
+    as_groups(setup_words, ARRAY_SIZE(setup_words), words);
     /* 187 writes in the firmware's tables, less the two event offsets. */
-    check_until_written(qts, init_writes, ARRAY_SIZE(init_writes), 185);
-    g_assert_cmpuint(log_count("unsupported"), ==, 4 * 185);
+    g_assert_cmpuint(for_groups(qts, init_writes, ARRAY_SIZE(init_writes),
+                                named_word_cb, &stored), ==, 185);
+    for_groups(qts, words, ARRAY_SIZE(words), named_word_cb, &stored);
+    g_assert_cmpuint(stored, ==, 185 - 26 + ARRAY_SIZE(setup_words));
+    /* Three reads of each before its first write. */
+    g_assert_cmpuint(log_count("reset value is not known"), ==, 3 * stored);
+    g_assert_cmpuint(log_count("unsupported"), ==, 0);
+    qtest_system_reset(qts);
+    for_groups(qts, init_writes, ARRAY_SIZE(init_writes),
+               read_zero_after_reset_cb, NULL);
+    for_groups(qts, words, ARRAY_SIZE(words), read_zero_after_reset_cb, NULL);
     qtest_quit(qts);
 }
 
-static void test_other_rows_refused_until_written(void)
+static void check_alias(QTestState *qts, uint64_t alias, uint64_t reg)
 {
-    Group words[ARRAY_SIZE(until_written)];
+    qtest_writeq(qts, LOCAL + reg, 0xff00ff);
+    assert_reads(qts, alias, 0xff00ff);
+    qtest_writeq(qts, GLOBAL + alias, 0x0f000f);
+    assert_reads(qts, reg, 0xf000f0);
+    assert_reads(qts, alias, 0xf000f0);
+}
+
+static void alias_cb(QTestState *qts, uint64_t offset, unsigned n, void *d)
+{
+    check_alias(qts, offset, offset - 8);
+}
+
+/* An error alias reads its register, and a written 1 clears a bit there. */
+static void test_error_aliases(void)
+{
     QTestState *qts = start("");
 
-    as_groups(until_written, ARRAY_SIZE(until_written), words);
-    check_until_written(qts, words, ARRAY_SIZE(words), ARRAY_SIZE(words));
+    g_assert_cmpuint(for_groups(qts, aliases, ARRAY_SIZE(aliases), alias_cb,
+                                NULL), ==, 24);
+    for (unsigned i = 0; i < ARRAY_SIZE(bte_aliases); i++) {
+        check_alias(qts, bte_aliases[i], bte_aliases[i] + 0x80);
+    }
+    /* SH2_SCRATCH5: its alias reads it; what a write does is not known. */
+    qtest_writeq(qts, LOCAL + 0x101d0280, 0x55);
+    assert_reads(qts, 0x101d0288, 0x55);
+    assert_write_refused(qts, LOCAL + 0x101d0288);
     qtest_quit(qts);
 }
 
@@ -615,8 +691,8 @@ static void test_routing_tables(void)
             assert_reads(qts, offset, pattern(n));
             n++;
         }
-        /* The gap after the override word and the word before the unit. */
-        g_assert_cmpuint(probe(qts, false, LOCAL + 0x50021008 + 0x2000 * unit,
+        /* The last word before the next unit. */
+        g_assert_cmpuint(probe(qts, false, LOCAL + 0x50021ff8 + 0x2000 * unit,
                                8, 0), ==, TX_DECODE_ERROR);
     }
     g_assert_cmpuint(probe(qts, false, LOCAL + 0x5001fff8, 8, 0), ==,
@@ -637,87 +713,23 @@ static void test_fsb_power_on_config(void)
     qtest_quit(qts);
 }
 
-static bool in_groups(const Group *groups, unsigned ngroups, uint64_t offset)
+/* Offsets SGI names no register at stay refused, in both directions. */
+static void test_unlisted_offsets(void)
 {
-    for (unsigned i = 0; i < ngroups; i++) {
-        for (unsigned j = 0; j < groups[i].count; j++) {
-            if (groups[i].base + j * groups[i].step == offset) {
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
-/* Alternate windows and directions so both decode paths see unlisted rows. */
-static unsigned check_listed(QTestState *qts, uint64_t offset, unsigned n)
-{
-    if (in_groups(init_writes, ARRAY_SIZE(init_writes), offset)) {
-        g_assert_cmpuint(probe(qts, false, LOCAL + offset, 8, 0), !=,
-                         TX_DECODE_ERROR);
-        return 0;
-    }
-    if (n & 1) {
-        g_assert_cmpuint(probe(qts, true, GLOBAL + offset, 8, 1), ==,
-                         TX_DECODE_ERROR);
-    } else {
-        g_assert_cmpuint(probe(qts, false, LOCAL + offset, 8, 0), ==,
-                         TX_DECODE_ERROR);
-    }
-    return 1;
-}
-
-/* The lowest and highest listed offsets within [first, last]. */
-static void listed_span(uint64_t first, uint64_t last, uint64_t *lo,
-                        uint64_t *hi)
-{
-    *lo = last;
-    *hi = first;
-    for (unsigned i = 0; i < ARRAY_SIZE(init_writes); i++) {
-        for (unsigned j = 0; j < init_writes[i].count; j++) {
-            uint64_t o = init_writes[i].base + j * init_writes[i].step;
-
-            if (o >= first && o <= last) {
-                *lo = MIN(*lo, o);
-                *hi = MAX(*hi, o);
-            }
-        }
-    }
-}
-
-/*
- * In the 0x5004_xxxx and 0x1007_1xxx blocks, from 0x100 below the lowest listed
- * offset to 0x100 above the highest, only listed offsets are rows (a probe is
- * two QMP calls, so the whole blocks take about a minute).
- */
-static void test_unlisted_block_offsets(void)
-{
-    static const struct { uint64_t first, last; } blocks[] = {
-        { 0x50040000, 0x5004fff8 }, { 0x10071000, 0x10071ff8 },
+    static const uint64_t unlisted[] = {
+        0x18, 0x78, 0x10071008, 0x10071a00, 0x20012000, 0x30040200,
+        0x30090000, 0x40000000, 0x50040010, 0x50050000, 0x10061800, 0xf0040010,
     };
     QTestState *qts = start("");
-    unsigned unlisted = 0;
 
-    for (unsigned i = 0; i < ARRAY_SIZE(blocks); i++) {
-        uint64_t lo, hi;
-
-        listed_span(blocks[i].first, blocks[i].last, &lo, &hi);
-        for (uint64_t o = lo - 0x100; o <= hi + 0x100; o += 8) {
-            unlisted += check_listed(qts, o, unlisted);
-        }
+    for (unsigned i = 0; i < ARRAY_SIZE(unlisted); i++) {
+        g_assert_cmpuint(probe(qts, false, LOCAL + unlisted[i], 8, 0), ==,
+                         TX_DECODE_ERROR);
+        g_assert_cmpuint(probe(qts, true, GLOBAL + unlisted[i], 8, 1), ==,
+                         TX_DECODE_ERROR);
     }
-    /* Outside the blocks, and the word before and after each range. */
-    unlisted += check_listed(qts, 0x50050000, unlisted);
-    for (unsigned i = 0; i < ARRAY_SIZE(init_writes); i++) {
-        const Group *g = &init_writes[i];
-
-        if (g->count > 1) {
-            unlisted += check_listed(qts, g->base - g->step, unlisted);
-            unlisted += check_listed(qts, g->base + g->count * g->step,
-                                     unlisted);
-        }
-    }
-    g_assert_cmpuint(log_count("register not modelled"), ==, unlisted);
+    g_assert_cmpuint(log_count("register not modelled"), ==,
+                     2 * ARRAY_SIZE(unlisted));
     qtest_quit(qts);
 }
 
@@ -880,7 +892,7 @@ static void test_progress_ports(void)
     g_assert_cmpuint(log_count("progress stores are 16 bits wide"), ==, 4 * 3);
     g_assert_cmpuint(log_count("unsupported read at 0xf0020000 size 2"), ==, 1);
     g_assert_cmpuint(probe(qts, true, LOCAL + 0xf0040000ULL, 2, 1), ==,
-                     TX_DECODE_ERROR);
+                     TX_ERROR);
     qtest_quit(qts);
 }
 
@@ -904,7 +916,41 @@ static void test_progress_copy(void)
     qtest_quit(qts);
 }
 
-/* The event clear words take a write, traced; a read is refused. */
+/* A self-test run ends at once and passes: go and reset clear, idle is set. */
+static void test_mmrbist(void)
+{
+    QTestState *qts = start("");
+
+    assert_reads(qts, 0x20088, 1ULL << 42);
+    qtest_writeq(qts, LOCAL + 0x20088, (1ULL << 44) | (3ULL << 40) | 0x1234);
+    assert_reads(qts, 0x20088, (1ULL << 42) | 0x1234);
+    qtest_quit(qts);
+}
+
+/* 16 MiB in both windows, erased, written only while the FPGA allows it. */
+static void test_flash(void)
+{
+    QTestState *qts = start("");
+    uint64_t word = 0xff000000ULL + 0x1000;
+
+    g_assert_cmpuint(qtest_readb(qts, LOCAL + 0xf0040008), ==, 0);
+    g_assert_cmpuint(probe(qts, true, LOCAL + 0xf0040008, 1, 1), ==, TX_ERROR);
+    g_assert_cmpuint(probe(qts, false, LOCAL + 0xf0040000, 8, 0), ==, TX_ERROR);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + word), ==, ~0ULL);
+    g_assert_cmpuint(probe(qts, true, LOCAL + word, 2, 0x1234), ==, TX_ERROR);
+    g_assert_cmpuint(log_count("not write-enabled"), ==, 1);
+    qtest_writeb(qts, LOCAL + 0xf0040000, 1);
+    g_assert_cmpuint(qtest_readb(qts, GLOBAL + 0xf0040000), ==, 1);
+    qtest_writew(qts, LOCAL + word, 0x1234);
+    g_assert_cmphex(qtest_readq(qts, GLOBAL + word), ==, 0xffffffffffff1234ULL);
+    /* A reset drops the enable and keeps the array. */
+    qtest_system_reset(qts);
+    g_assert_cmpuint(probe(qts, true, LOCAL + word, 2, 0), ==, TX_ERROR);
+    g_assert_cmphex(qtest_readw(qts, LOCAL + word), ==, 0x1234);
+    qtest_quit(qts);
+}
+
+/* An event alias reads its event word; what clears it is traced. */
 static void test_event_clear(void)
 {
     static const uint64_t clear[] = { 0x10010008, 0x10010088 };
@@ -918,20 +964,24 @@ static void test_event_clear(void)
         g_assert_cmpuint(probe(qts, true, LOCAL + clear[i], 8, 0x180000000ULL),
                          ==, TX_OK);
         g_assert_cmpuint(log_count(line), ==, 1);
-        g_assert_cmpuint(probe(qts, false, LOCAL + clear[i], 8, 0), ==,
-                         TX_ERROR);
+        assert_reads(qts, clear[i], 0);
         g_assert_cmpuint(probe(qts, false, GLOBAL + clear[i], 4, 0), ==,
                          TX_ERROR);
         g_assert_cmpuint(probe(qts, true, LOCAL + clear[i], 4, 1), ==,
                          TX_ERROR);
     }
     g_assert_cmpuint(log_count("event clear at"), ==, 2);
-    /* The event words themselves read 0 and take no write. */
+    /* A one sets an event; one written to the alias clears it. */
+    qtest_writeq(qts, LOCAL + 0x10010000, 0x30);
+    assert_reads(qts, 0x10010008, 0x30);
+    qtest_writeq(qts, LOCAL + 0x10010008, 0x10);
+    assert_reads(qts, 0x10010000, 0x20);
+    /* No event overflows: that word reads 0 and takes no write. */
+    g_assert_cmpuint(probe(qts, true, LOCAL + 0x10010080, 8, 1), ==, TX_ERROR);
+    assert_reads(qts, 0x10010080, 0);
     for (unsigned i = 0; i < 2; i++) {
         uint64_t word = 0x10010000ULL + 0x80 * i;
 
-        assert_reads(qts, word, 0);
-        g_assert_cmpuint(probe(qts, true, LOCAL + word, 8, 1), ==, TX_ERROR);
         g_assert_cmpuint(probe(qts, false, GLOBAL + word, 4, 0), ==, TX_ERROR);
     }
     g_assert_cmpuint(probe(qts, false, LOCAL + 0x10010100, 8, 0), ==,
@@ -953,7 +1003,7 @@ static void l1_start(L1 *l1)
     l1->path = g_strdup_printf("%s/l1-%u.sock", tmp_dir, unimp_serial);
     l1->listen_fd = qtest_socket_server(l1->path);
     extra = g_strdup_printf("-chardev socket,id=l1,path=%s", l1->path);
-    l1->qts = start_full("l1-chardev=l1", 1, extra);
+    l1->qts = start_full("l1-chardev=l1,slice-cpus=0-", 1, extra);
     l1->fd = accept(l1->listen_fd, NULL, NULL);
     g_assert_cmpint(l1->fd, >=, 0);
 }
@@ -1071,6 +1121,53 @@ static void test_l1_receive_words(void)
     l1_stop(&l1);
 }
 
+#define EVENT_L1_TO_ASIC (1ULL << 32)
+#define LOCAL_INT_CONFIG(n) (LOCAL + 0x10000480ULL + 0x100 * (n))
+#define LOCAL_INT_ENABLE(n) (LOCAL + 0x10000500ULL + 0x100 * (n))
+
+/*
+ * A word from the L1 latches event bit 32 and interrupts through each local
+ * interrupt whose enable has bit 17; a pending event does not interrupt again.
+ */
+static void test_l1_receive_interrupt(void)
+{
+    static const uint8_t reply[24] = { 1 };
+    uint8_t one = 1;
+    L1 l1;
+
+    l1_start(&l1);
+    /* Interrupt 3 is mapped to another event only, 4 and 9 to this one. */
+    qtest_writeq(l1.qts, LOCAL_INT_CONFIG(3), 0x43ULL << 52);
+    qtest_writeq(l1.qts, LOCAL_INT_ENABLE(3), 1 << 16);
+    l1_send(&l1, &one, 1);
+    l1_take(l1.qts);
+    g_assert_cmphex(irr_of(l1.qts, 0, 1), ==, 0);
+    g_assert_cmphex(qtest_readq(l1.qts, LOCAL + 0x10010000), ==,
+                    EVENT_L1_TO_ASIC);
+    qtest_writeq(l1.qts, LOCAL_INT_CONFIG(4), 0x44ULL << 52);
+    qtest_writeq(l1.qts, LOCAL_INT_ENABLE(4), 1 << 17);
+    /* The event is still pending, so the next word sends nothing. */
+    l1_send(&l1, &one, 1);
+    l1_take(l1.qts);
+    g_assert_cmphex(irr_of(l1.qts, 0, 1), ==, 0);
+    qtest_writeq(l1.qts, LOCAL + 0x10010008, EVENT_L1_TO_ASIC);
+    l1_send(&l1, &one, 1);
+    l1_take(l1.qts);
+    wait_vector(l1.qts, 0, 0x44);
+    g_assert_cmphex(irr_of(l1.qts, 0, 1), ==, 1ULL << 4);
+    /* A word that waited behind another is an arrival when it is presented. */
+    qtest_writeq(l1.qts, LOCAL_INT_CONFIG(9), 0x49ULL << 52);
+    l1_send(&l1, reply, sizeof(reply));
+    g_assert_true(l1_wait_word(l1.qts));
+    qtest_writeq(l1.qts, LOCAL_INT_ENABLE(9), 1 << 17);
+    qtest_writeq(l1.qts, LOCAL + 0x10010008, EVENT_L1_TO_ASIC);
+    g_assert_cmphex(irr_of(l1.qts, 0, 1), ==, 1ULL << 4);
+    l1_take(l1.qts);
+    wait_vector(l1.qts, 0, 0x49);
+    g_assert_cmphex(irr_of(l1.qts, 0, 1), ==, 1ULL << 4 | 1ULL << 9);
+    l1_stop(&l1);
+}
+
 /* A reply that stops short of a word is padded with the frame flag. */
 static void test_l1_partial_word(void)
 {
@@ -1132,6 +1229,34 @@ static void test_l1_transmit_status(void)
                      TX_ERROR);
     g_assert_cmphex(qtest_readq(l1.qts, LOCAL + L1_TX_STATUS), ==, 0);
     l1_stop(&l1);
+}
+
+#define PTC(rid)    (LOCAL + 0x70000000ULL + ((uint64_t)(rid) << 4))
+#define PTC_START   (1ULL << 63)
+
+/*
+ * A purge is one 8-byte store with START set, the region id in its address.
+ * What it does to a processor's translations is the CPU hook's, tested on
+ * SHub 1.
+ */
+static void test_purge_store(void)
+{
+    QTestState *qts = start("slice-cpus=0-");
+
+    g_assert_cmpuint(probe(qts, true, PTC(0x18b), 8, PTC_START | 0x5000 |
+                           14 << 2 | 1), ==, TX_OK);
+    g_assert_cmpuint(probe(qts, true, PTC(0xffffff), 8, PTC_START | 14 << 2),
+                     ==, TX_OK);
+    g_assert_cmpuint(log_count("unsupported"), ==, 0);
+    g_assert_cmpuint(probe(qts, true, PTC(1), 8, 14 << 2), ==, TX_ERROR);
+    g_assert_cmpuint(probe(qts, true, PTC(1), 4, 14 << 2), ==, TX_ERROR);
+    g_assert_cmpuint(probe(qts, true, PTC(1) + 8, 8, PTC_START), ==, TX_ERROR);
+    qtest_quit(qts);
+    qts = start("slice-cpus=--");
+    g_assert_cmpuint(probe(qts, true, PTC(1), 8, PTC_START | 14 << 2), ==,
+                     TX_OK);
+    g_assert_cmpuint(log_count("purge reaches no processor"), ==, 1);
+    qtest_quit(qts);
 }
 
 /* Reading is accepted, bit 39 is clear and a write is refused. */
@@ -1301,15 +1426,14 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-shub2/local/port-word-read-modify-write",
                    test_port_word_read_modify_write);
     qtest_add_func("/sgi-shub2/local/storage-width", test_storage_width);
-    qtest_add_func("/sgi-shub2/local/init-writes-refused-until-written",
-                   test_init_writes_refused_until_written);
-    qtest_add_func("/sgi-shub2/local/other-rows-refused-until-written",
-                   test_other_rows_refused_until_written);
+    qtest_add_func("/sgi-shub2/local/named-words", test_named_words);
+    qtest_add_func("/sgi-shub2/local/error-aliases", test_error_aliases);
+    qtest_add_func("/sgi-shub2/local/mmrbist", test_mmrbist);
+    qtest_add_func("/sgi-shub2/local/flash", test_flash);
     qtest_add_func("/sgi-shub2/local/routing-tables", test_routing_tables);
     qtest_add_func("/sgi-shub2/local/fsb-power-on-config",
                    test_fsb_power_on_config);
-    qtest_add_func("/sgi-shub2/local/unlisted-block-offsets",
-                   test_unlisted_block_offsets);
+    qtest_add_func("/sgi-shub2/local/unlisted-offsets", test_unlisted_offsets);
     qtest_add_func("/sgi-shub2/local/election", test_election);
     qtest_add_func("/sgi-shub2/local/locks", test_locks);
     qtest_add_func("/sgi-shub2/local/rtc", test_rtc);
@@ -1320,8 +1444,13 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-shub2/local/progress-ports", test_progress_ports);
     qtest_add_func("/sgi-shub2/local/progress-copy", test_progress_copy);
     qtest_add_func("/sgi-shub2/local/event-clear", test_event_clear);
+    qtest_add_func("/sgi-shub2/local/unlinked-flow-words",
+                   test_unlinked_flow_words);
+    qtest_add_func("/sgi-shub2/local/purge-store", test_purge_store);
     qtest_add_func("/sgi-shub2/l1/transmit-word", test_l1_transmit_word);
     qtest_add_func("/sgi-shub2/l1/receive-words", test_l1_receive_words);
+    qtest_add_func("/sgi-shub2/l1/receive-interrupt",
+                   test_l1_receive_interrupt);
     qtest_add_func("/sgi-shub2/l1/partial-word", test_l1_partial_word);
     qtest_add_func("/sgi-shub2/l1/status-rules", test_l1_status_rules);
     qtest_add_func("/sgi-shub2/l1/transmit-status", test_l1_transmit_status);

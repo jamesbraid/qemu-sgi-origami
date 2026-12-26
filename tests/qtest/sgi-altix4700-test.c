@@ -1,7 +1,8 @@
 /*
  * SPDX-License-Identifier: BSD-3-Clause
- * Altix 4700 tests: the IRU's one compute blade on a SHub 2 node, its L1 and
- * routers, started with a stub PROM. Only the MSR 1559 test executes its stub.
+ * Altix 4700 and 450 tests: the IRU's compute blades on SHub 2 nodes, its
+ * base I/O blade, L1 and routers, started with a stub PROM. Only the MSR 1559
+ * test executes its stub.
  */
 
 #include "qemu/osdep.h"
@@ -22,7 +23,18 @@
 #define L1_RX_STATUS 0x10038180ULL
 #define MACHINE "altix4700,topology=altix4700-iru,nodes=1"
 #define PROM_SIZE (12 * MiB)
+/* Cacheable memory of NASID 0 in address mode 0. */
+#define NODE_RAM (3ULL << 38)
 #define NOP (UINT64_C(1) << 27)
+/* A node's registers and cacheable memory by NASID, in address mode 0. */
+#define GLOBAL_MMR(nasid) ((uint64_t)(nasid) << 40 | 0x300000000ULL)
+#define NODE_MEM(nasid) ((uint64_t)(nasid) << 40 | NODE_RAM)
+#define NODE_WORD 0x10060f00ULL
+#define TIO_NODE_ID 0x90060e80ULL
+#define TIO_REVISION 2ULL
+#define RTC_CTL 0x10060700ULL
+#define RTC 0x101c0000ULL
+#define SCRATCH8 0x101d0400ULL
 
 static char *tmp_dir;
 static char *stub_bios;
@@ -83,12 +95,14 @@ static void test_two_processors(void)
     qtest_quit(qts);
 }
 
-/* The IRU has exactly four routers, and the compute blade's node is node0. */
+/* The IRU has exactly four routers, one compute and one base I/O blade. */
 static void test_iru_children(void)
 {
     QTestState *qts = altix4700_start();
     static const char *const names[] = {
         "node0", "l1", "router0", "router1", "router2", "router3",
+        "tio", "tio-l1", "tiocp0", "tiocp1", "router-link0", "router-link1",
+        "blade0-ni0", "blade0-ni1", "blade1-ni0", "blade1-ni1",
     };
     QDict *reply = qtest_qmp(qts, "{'execute': 'qom-list', 'arguments': "
                              "{'path': '/machine'}}");
@@ -96,8 +110,10 @@ static void test_iru_children(void)
     unsigned routers = 0;
 
     for (const QListEntry *e = qlist_first(props); e; e = qlist_next(e)) {
-        routers += g_str_has_prefix(qdict_get_str(
-            qobject_to(QDict, qlist_entry_obj(e)), "name"), "router");
+        QDict *prop = qobject_to(QDict, qlist_entry_obj(e));
+
+        routers += !g_strcmp0(qdict_get_str(prop, "type"),
+                              "child<sgi-nl4-router>");
     }
     g_assert_cmpuint(routers, ==, 4);
     for (unsigned i = 0; i < ARRAY_SIZE(names); i++) {
@@ -202,7 +218,138 @@ static void test_l1_word_link(void)
     QTestState *qts = altix4700_start();
 
     l1_expect_pair(qts, 0x0003, (1 << 6) | 1, 'c');
-    l1_expect_pair(qts, 0x0013, 0, 'c');
+    /* Slot 1, and an IP63 blade's board code, one of four the PROM accepts. */
+    l1_expect_pair(qts, 0x0013, 1, 0x200);
+    /* The performance limit the PROM checks the system against. */
+    l1_expect_pair(qts, 0x0017, 75000, 0);
+    qtest_quit(qts);
+}
+
+#define SCSI_DISK \
+    "-blockdev driver=null-co,node-name=d0,size=1048576 " \
+    "-device scsi-hd,drive=d0,bus=scsi.0,scsi-id=1"
+
+/* A disk goes on the base I/O blade's SAS controller by its usual bus name. */
+static void test_disk_attaches(void)
+{
+    QTestState *qts = qtest_initf("-machine " MACHINE " -bios %s " SCSI_DISK,
+                                  stub_bios);
+    g_autofree char *pci = qtest_hmp(qts, "info pci");
+
+    g_assert_nonnull(strstr(pci, "1000:0054"));
+    qtest_quit(qts);
+}
+
+static unsigned count(const char *text, const char *what)
+{
+    unsigned n = 0;
+
+    for (; (text = strstr(text, what)); text += strlen(what)) {
+        n++;
+    }
+    return n;
+}
+
+/*
+ * A -nic fits the base I/O blade's BCM5704: two functions of device 2, each
+ * with the capabilities Linux's tg3 needs. Without one the slot is empty.
+ */
+static void test_nic(void)
+{
+    QTestState *qts = qtest_initf("-machine " MACHINE " -bios %s "
+                                  "-nic user,model=bcm570x", stub_bios);
+    g_autofree char *pci = qtest_hmp(qts, "info pci");
+    g_autofree char *qtree = qtest_hmp(qts, "info qtree");
+
+    g_assert_nonnull(strstr(pci, "device   2, function 0"));
+    g_assert_nonnull(strstr(pci, "device   2, function 1"));
+    g_assert_cmpuint(count(pci, "14e4:1648"), ==, 2);
+    g_assert_cmpuint(count(qtree, "pci-x = true"), ==, 2);
+    g_assert_cmpuint(count(qtree, "pm-cap = true"), ==, 2);
+    g_assert_cmpuint(count(qtree, "link-change-status = true"), ==, 2);
+    qtest_quit(qts);
+
+    qts = qtest_initf("-machine " MACHINE " -bios %s", stub_bios);
+    g_free(pci);
+    pci = qtest_hmp(qts, "info pci");
+    g_assert_cmpuint(count(pci, "14e4:"), ==, 0);
+    qtest_quit(qts);
+}
+
+static void assert_nic_mac(const char *machine_opts, const char *mac)
+{
+    QTestState *qts = qtest_initf("-machine " MACHINE "%s -bios %s "
+                                  "-nic user,model=bcm570x", machine_opts,
+                                  stub_bios);
+    g_autofree char *info = qtest_hmp(qts, "info network");
+    g_autofree char *want = g_strdup_printf("macaddr=%s", mac);
+
+    g_assert_nonnull(strstr(info, want));
+    qtest_quit(qts);
+}
+
+/* emu-id picks the first port's address, and mac= overrides it. */
+static void test_nic_address(void)
+{
+    assert_nic_mac("", "08:00:69:e1:00:00");
+    assert_nic_mac(",emu-id=42", "08:00:69:e1:02:a0");
+    assert_nic_mac(",emu-id=42,mac=08:00:69:aa:bb:cc", "08:00:69:aa:bb:cc");
+}
+
+/* The hub's identity word names the compute blade: rack 1, bay 1, slot 1. */
+static void test_rack_slot_word(void)
+{
+    QTestState *qts = altix4700_start();
+
+    g_assert_cmphex(qtest_readq(qts, SHUB2_LOCAL + 0x10038200), ==,
+                    1ULL << 35 | 1 << 26 | 1 << 20 | 0x6c);
+    qtest_quit(qts);
+}
+
+static void bte_start(QTestState *qts, unsigned engine, uint64_t src,
+                      uint64_t dst, uint64_t notify, uint64_t control)
+{
+    uint64_t base = SHUB2_LOCAL + 0x30040000 + 0x10000 * engine;
+
+    qtest_writeq(qts, base + 0x80, src);
+    qtest_writeq(qts, base + 0x100, dst);
+    qtest_writeq(qts, base + 0x180, notify);
+    qtest_writeq(qts, base, control);
+}
+
+/* Fill, copy and notify on each engine; a bad address sets the error bit. */
+static void test_block_transfer(void)
+{
+    QTestState *qts = altix4700_start();
+    const uint64_t busy = 1ULL << 20, fill = 1ULL << 24, note = 1ULL << 28;
+
+    for (unsigned n = 0; n < 4; n++) {
+        uint64_t csr = SHUB2_LOCAL + 0x30040000 + 0x10000 * n;
+        uint64_t at = 0x100000 * (n + 1);
+
+        qtest_memset(qts, NODE_RAM + at, 0xa5, 0x3000);
+        qtest_writeq(qts, NODE_RAM + at + 0x2f80, ~(1ULL << 21));
+        bte_start(qts, n, 0, at, at + 0x2f80, busy | fill | note | 2);
+        g_assert_cmphex(qtest_readq(qts, csr) & (busy | (1 << 16) | 0xffff),
+                        ==, 0);
+        g_assert_cmphex(qtest_readq(qts, NODE_RAM + at + 0xf8), ==, 0);
+        g_assert_cmphex(qtest_readq(qts, NODE_RAM + at + 0x100), ==,
+                        0xa5a5a5a5a5a5a5a5ULL);
+        g_assert_cmphex(qtest_readq(qts, NODE_RAM + at + 0x2f80), ==,
+                        fill | note);
+        /* 0x41 lines cross the model's 4 KiB chunk. */
+        bte_start(qts, n, at + 0x100, at + 0x100000 * 8, 0, busy | 0x41);
+        g_assert_cmphex(qtest_readq(qts, NODE_RAM + at + 0x800000 + 0x2078),
+                        ==, 0xa5a5a5a5a5a5a5a5ULL);
+        g_assert_cmphex(qtest_readq(qts, NODE_RAM + at + 0x800000 + 0x2080),
+                        ==, 0);
+        g_assert_cmphex(qtest_readq(qts, SHUB2_LOCAL + 0x30020100), ==, 0);
+    }
+    bte_start(qts, 2, 0, 1ULL << 38, 0, busy | fill | 1);
+    g_assert_cmphex(qtest_readq(qts, SHUB2_LOCAL + 0x30060000) &
+                    (busy | (1 << 16)), ==, 1 << 16);
+    g_assert_cmphex(qtest_readq(qts, SHUB2_LOCAL + 0x30020100), ==, 2 << 16);
+    assert_running(qts);
     qtest_quit(qts);
 }
 
@@ -307,14 +454,19 @@ static void test_refusals(void)
     expect_startup_error("altix4700,emu-id=4096", args,
                          "emu-id must be 0 to 4095");
     g_free(args);
+    args = g_strdup_printf("-bios %s -nic user,model=bcm570x,"
+                           "mac=52:54:00:12:34:56", stub_bios);
+    expect_startup_error("altix4700", args,
+                         "conflicts with the machine's address");
+    g_free(args);
     args = g_strdup_printf("-bios %s", big);
     expect_startup_error("altix4700", args, "-bios is at most a 12 MiB");
     g_unlink(big);
 }
 
 /*
- * A machine reset enters the L1, then the SHub 2, then the four routers, and
- * holds each processor once.
+ * A machine reset enters the L1 of each chip, then the SHub 2, then the four
+ * routers, and holds each processor once.
  */
 static void test_reset_order(void)
 {
@@ -323,7 +475,8 @@ static void test_reset_order(void)
     ResetWalk w;
 
     reset_walk_run(args, &w);
-    g_assert_cmpuint(reset_walk_count(w.enter, "sgi-l1-sn2"), ==, 1);
+    /* The hub's, the TIO's and each router's. */
+    g_assert_cmpuint(reset_walk_count(w.enter, "sgi-l1-sn2"), ==, 6);
     g_assert_cmpuint(reset_walk_at(w.enter, "sgi-l1-sn2", 0), ==, 0);
     g_assert_cmpuint(reset_walk_at(w.enter, "sgi-shub2", 0), >, 0);
     g_assert_cmpuint(reset_walk_count(w.enter, "sgi-nl4-router"), ==, 4);
@@ -334,6 +487,132 @@ static void test_reset_order(void)
     g_assert_cmpuint(w.cpu_held, ==, 2);
     g_assert_cmpuint(w.cpu_resets, ==, 2);
     g_ptr_array_free(w.enter, TRUE);
+}
+
+static QTestState *altix450_start(unsigned nodes)
+{
+    return qtest_initf("-machine altix450,nodes=%u -smp %u -m %uG -bios %s",
+                       nodes, 2 * nodes, 2 * nodes, stub_bios);
+}
+
+/*
+ * A vector write from node 0 to the blade in @slot. Its NI0 is on the left
+ * router's port 6 - @slot, which the route's first nibble names.
+ */
+static void vector_write(QTestState *qts, unsigned slot, uint64_t reg,
+                         uint64_t value)
+{
+    qtest_writeq(qts, SHUB2_LOCAL + 0x10067000, value);
+    qtest_writeq(qts, SHUB2_LOCAL + 0x10067100, 6 - slot);
+    qtest_writeq(qts, SHUB2_LOCAL + 0x10067080, 1ULL << 62 | reg | 1);
+    g_assert_cmphex(qtest_readq(qts, SHUB2_LOCAL + 0x10074100) >> 63, ==, 1);
+}
+
+/*
+ * Number the blades as the PROM does: the compute blades 0, 2, 4 and 6 and
+ * the base I/O blade 1. All reset to NASID 0, which then names none of them.
+ */
+static void altix450_set_nasids(QTestState *qts, unsigned nodes)
+{
+    vector_write(qts, 0, TIO_NODE_ID, 1ULL << 32 | TIO_REVISION << 28);
+    for (unsigned i = 1; i < nodes; i++) {
+        vector_write(qts, i + 1, NODE_WORD, 2ULL * i << 32);
+    }
+}
+
+/* Four compute blades in slots 1 to 4 on two routers that are not joined. */
+static void test_altix450_iru(void)
+{
+    QTestState *qts = altix450_start(4);
+    QDict *reply = qtest_qmp(qts, "{'execute': 'query-cpus-fast'}");
+    g_autofree char *tree = NULL;
+
+    g_assert_cmpint(qlist_size(qdict_get_qlist(reply, "return")), ==, 8);
+    qobject_unref(reply);
+    tree = qtest_hmp(qts, "info qom-tree");
+    g_assert_cmpuint(count(tree, "(sgi-nl4-router)"), ==, 2);
+    g_assert_cmpuint(count(tree, "(sgi-sn2-node)"), ==, 4);
+    g_assert_cmpuint(count(tree, "(sgi-tio)"), ==, 1);
+    g_assert_cmpuint(count(tree, "/router-link"), ==, 0);
+    altix450_set_nasids(qts, 4);
+    for (unsigned i = 0; i < 4; i++) {
+        /* The identity word: rack 1, bay 1, partition 0, the blade's slot. */
+        g_assert_cmphex(qtest_readq(qts, GLOBAL_MMR(2 * i) + 0x10038200), ==,
+                        (i + 1ULL) << 35 | 1 << 26 | 1 << 20 | 0x6c);
+    }
+    qtest_quit(qts);
+}
+
+/* Any node reads and writes another's registers and memory, NASID 0's too. */
+static void test_altix450_remote_access(void)
+{
+    QTestState *qts = altix450_start(4);
+
+    altix450_set_nasids(qts, 4);
+    for (unsigned i = 0; i < 4; i++) {
+        qtest_writeq(qts, GLOBAL_MMR(2 * i) + SCRATCH8, 0x1000 + i);
+        qtest_writeq(qts, NODE_MEM(2 * i) + 0x4000, 0x2000 + i);
+    }
+    for (unsigned i = 0; i < 4; i++) {
+        g_assert_cmphex(qtest_readq(qts, GLOBAL_MMR(2 * i) + SCRATCH8), ==,
+                        0x1000 + i);
+        g_assert_cmphex(qtest_readq(qts, NODE_MEM(2 * i) + 0x4000), ==,
+                        0x2000 + i);
+    }
+    /* Node 0 moves to NASID 8 and node 1 takes NASID 0 in its place. */
+    qtest_writeq(qts, SHUB2_LOCAL + NODE_WORD, 8ULL << 32);
+    qtest_writeq(qts, GLOBAL_MMR(2) + NODE_WORD, 0);
+    g_assert_cmphex(qtest_readq(qts, GLOBAL_MMR(0) + SCRATCH8), ==, 0x1001);
+    qtest_writeq(qts, GLOBAL_MMR(0) + SCRATCH8, 0x3000);
+    g_assert_cmphex(qtest_readq(qts, GLOBAL_MMR(0) + SCRATCH8), ==, 0x3000);
+    g_assert_cmphex(qtest_readq(qts, SHUB2_LOCAL + SCRATCH8), ==, 0x1000);
+    g_assert_cmphex(qtest_readq(qts, NODE_MEM(0) + 0x4000), ==, 0x2001);
+    qtest_quit(qts);
+}
+
+/*
+ * The PROM's clock start: slaves to source 0, one count in every counter,
+ * then the master's enable. Every counter then reads the master's.
+ */
+static void test_altix450_slave_clock(void)
+{
+    QTestState *qts = altix450_start(4);
+    const uint64_t start = 0x29b90546;
+
+    altix450_set_nasids(qts, 4);
+    for (unsigned i = 1; i < 4; i++) {
+        qtest_writeq(qts, GLOBAL_MMR(2 * i) + RTC_CTL, 0x100000040);
+        qtest_writeq(qts, GLOBAL_MMR(2 * i) + RTC_CTL, 0x40);
+    }
+    qtest_writeq(qts, GLOBAL_MMR(0) + RTC_CTL, 0x100000040);
+    for (unsigned i = 0; i < 4; i++) {
+        qtest_writeq(qts, GLOBAL_MMR(2 * i) + RTC, start);
+    }
+    qtest_clock_step(qts, 1000);
+    g_assert_cmphex(qtest_readq(qts, GLOBAL_MMR(6) + RTC), ==, start);
+    qtest_writeq(qts, GLOBAL_MMR(0) + RTC_CTL, 0x100000041);
+    qtest_clock_step(qts, 5000);
+    for (unsigned i = 0; i < 4; i++) {
+        g_assert_cmphex(qtest_readq(qts, GLOBAL_MMR(2 * i) + RTC), ==,
+                        start + 100);
+    }
+    qtest_quit(qts);
+}
+
+static void test_altix450_refusals(void)
+{
+    g_autofree char *args = g_strdup_printf("-bios %s", stub_bios);
+
+    expect_startup_error("altix450,nodes=5", args, "altix450: nodes=5 is not "
+                         "supported; the altix450-iru topology has 1 to 4 "
+                         "nodes");
+    expect_startup_error("altix450,nodes=0", args, "nodes=0 is not supported");
+    expect_startup_error("altix450,nodes=2", args,
+                         "altix450: 2 nodes take -smp 4, not 8");
+    g_free(args);
+    args = g_strdup_printf("-bios %s -smp 4", stub_bios);
+    expect_startup_error("altix450,nodes=2", args,
+                         "altix450: the machine requires exactly 4 GiB RAM");
 }
 
 static void put_bundle(uint8_t *at, unsigned template, uint64_t a, uint64_t b,
@@ -434,12 +713,21 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-altix4700/two-processors", test_two_processors);
     qtest_add_func("/sgi-altix4700/iru-children", test_iru_children);
     qtest_add_func("/sgi-altix4700/l1/word-link", test_l1_word_link);
+    qtest_add_func("/sgi-altix4700/disk-attaches", test_disk_attaches);
+    qtest_add_func("/sgi-altix4700/nic", test_nic);
+    qtest_add_func("/sgi-altix4700/nic-address", test_nic_address);
+    qtest_add_func("/sgi-altix4700/rack-slot-word", test_rack_slot_word);
+    qtest_add_func("/sgi-altix4700/block-transfer", test_block_transfer);
     qtest_add_func("/sgi-altix4700/l1/dimm-record", test_l1_dimm_record);
     qtest_add_func("/sgi-altix4700/identity-inputs", test_identity_inputs);
     qtest_add_func("/sgi-altix4700/refusals", test_refusals);
     qtest_add_func("/sgi-altix4700/reset-order", test_reset_order);
     qtest_add_func("/sgi-altix4700/processors-read-different-msr1559-agents",
                    test_processors_read_different_msr1559_agents);
+    qtest_add_func("/sgi-altix450/iru", test_altix450_iru);
+    qtest_add_func("/sgi-altix450/remote-access", test_altix450_remote_access);
+    qtest_add_func("/sgi-altix450/slave-clock", test_altix450_slave_clock);
+    qtest_add_func("/sgi-altix450/refusals", test_altix450_refusals);
     ret = g_test_run();
     g_unlink(stub_bios);
     g_free(stub_bios);

@@ -3106,7 +3106,10 @@ static void bcm570x_realize(PCIDevice *dev, Error **errp)
     pci_config_set_device_id(pci_conf, s->device_id);
     pci_set_word(pci_conf + PCI_SUBSYSTEM_VENDOR_ID, s->subsystem_vendor_id);
     pci_set_word(pci_conf + PCI_SUBSYSTEM_ID, s->subsystem_id);
-    pci_conf[PCI_INTERRUPT_PIN] = 0x01;     /* INTA */
+    /* INTA; the BCM5704's second function has INTB, as lspci shows. */
+    pci_conf[PCI_INTERRUPT_PIN] =
+        s->model && strcmp(s->model, "bcm5704") == 0 &&
+        PCI_FUNC(dev->devfn) == 1 ? 0x02 : 0x01;
 
     /*
      * MISC_CTL[31:16] is the chip id, which the driver reads its whole
@@ -3209,6 +3212,11 @@ static void bcm570x_realize(PCIDevice *dev, Error **errp)
         qdev_prop_set_uint16(&f1->qdev, "subsystem-vendor-id",
                              s->subsystem_vendor_id);
         qdev_prop_set_uint16(&f1->qdev, "subsystem-id", s->subsystem_id);
+        /* Both functions sit on one bus and face one driver. */
+        qdev_prop_set_bit(&f1->qdev, "pci-x", s->pcix);
+        qdev_prop_set_bit(&f1->qdev, "link-change-status",
+                          s->link_change_status);
+        qdev_prop_set_bit(&f1->qdev, "pm-cap", s->pm_cap);
         if (!pci_realize_and_unref(f1, bus, errp)) {
             bcm570x_cleanup_net(s);
             return;

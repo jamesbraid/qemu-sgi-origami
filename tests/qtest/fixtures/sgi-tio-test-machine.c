@@ -42,6 +42,7 @@ typedef struct TioTestState {
 
     uint32_t revision;
     uint32_t peer;
+    uint32_t tio_port;
     uint32_t tioca;
     uint32_t probe_result;
     uint64_t probe_data;
@@ -139,11 +140,11 @@ static void tio_test_init(MachineState *machine)
     object_property_set_link(OBJECT(shub), "dma-memory", OBJECT(memory),
                              &error_abort);
     sgi_net_cable_set_end(SGI_NET_CABLE(cable), 0, OBJECT(shub), 1);
-    sgi_net_cable_set_end(SGI_NET_CABLE(cable), 1, OBJECT(tio), 0);
+    sgi_net_cable_set_end(SGI_NET_CABLE(cable), 1, OBJECT(tio), !!st->tio_port);
     object_property_set_link(OBJECT(shub), "ni1-cable", OBJECT(cable),
                              &error_abort);
-    object_property_set_link(OBJECT(tio), "port0-cable", OBJECT(cable),
-                             &error_abort);
+    object_property_set_link(OBJECT(tio), st->tio_port ? "port1-cable" :
+                             "port0-cable", OBJECT(cable), &error_abort);
     qdev_realize_and_unref(cable, NULL, &error_fatal);
     qdev_prop_set_uint8(tio, "revision", st->revision);
     object_property_set_link(OBJECT(tio), "dma-memory", OBJECT(memory),
@@ -214,6 +215,9 @@ static void tio_test_instance_init(Object *obj)
     object_property_add_uint32_ptr(obj, "revision", &st->revision,
                                    OBJ_PROP_FLAG_READWRITE);
     object_property_add_uint32_ptr(obj, "peer", &st->peer,
+                                   OBJ_PROP_FLAG_READWRITE);
+    /* The TIO's port that joins the SHub: 1 leaves no room for a peer. */
+    object_property_add_uint32_ptr(obj, "tio-port", &st->tio_port,
                                    OBJ_PROP_FLAG_READWRITE);
     object_property_add_uint32_ptr(obj, "with-tioca", &st->tioca,
                                    OBJ_PROP_FLAG_READWRITE);

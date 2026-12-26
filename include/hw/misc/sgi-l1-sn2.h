@@ -4,6 +4,7 @@
 #define HW_MISC_SGI_L1_SN2_H
 
 #include "qom/object.h"
+#include "qemu/bitops.h"
 
 #define TYPE_SGI_L1_SN2 "sgi-l1-sn2"
 OBJECT_DECLARE_SIMPLE_TYPE(SGIL1SN2State, SGI_L1_SN2)
@@ -34,6 +35,18 @@ static inline uint64_t sgi_l1_sn2_identity_word_slab(unsigned rack,
            ((uint64_t)(bay & 0x3f) << 20) |
            ((uint64_t)(slab & 0x7) << 16) |
            ((uint64_t)(partition & 0xff) << 8) | 0x6c;
+}
+
+/* The same word for a blade: the SHub 2 PROM takes its slot from bits 38:35. */
+static inline uint64_t sgi_l1_sn2_identity_word_blade(unsigned rack,
+                                                      unsigned bay,
+                                                      unsigned slot,
+                                                      unsigned slab,
+                                                      unsigned partition)
+{
+    return (uint64_t)(slot & 0xf) << 35 |
+           (sgi_l1_sn2_identity_word_slab(rack, bay, slab, partition) &
+            MAKE_64BIT_MASK(0, 35));
 }
 
 static inline uint64_t sgi_l1_sn2_identity_word(unsigned rack, unsigned bay,

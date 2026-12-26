@@ -6245,7 +6245,7 @@ static void test_smp_alat_log_holds_1023_stores_and_then_laps(void)
 }
 
 /*
- * A lapped log drops only the entries in a 1 GiB RAM granule the writer
+ * A lapped log drops only the entries in a 16 MiB RAM granule the writer
  * touched: the same stores leave an entry 1 GiB away.
  */
 static void test_smp_lapped_alat_log_keeps_an_entry_in_another_granule(void)
@@ -6257,9 +6257,10 @@ static void test_smp_lapped_alat_log_keeps_an_entry_in_another_granule(void)
 
 /*
  * 3000 stores lap the log at once: the same granule drops the entry, another
- * keeps it. 63 chunks is 64512 stores with the flag store: one less keeps it.
+ * keeps it. That holds however far behind the reader is: PAL's ALAT test fails
+ * a processor whose entries other processors' unrelated stores drop.
  */
-static void test_smp_lapped_alat_log_by_granule_and_bound(void)
+static void test_smp_lapped_alat_log_by_granule_at_any_distance(void)
 {
     QTestState *s;
 
@@ -6267,12 +6268,8 @@ static void test_smp_lapped_alat_log_by_granule_and_bound(void)
     g_assert_cmphex(qtest_readq(s, 0x1010), ==, 0x11);   /* kept */
     s = smp_alat_program(0x1040, 3000, 0x1000);
     g_assert_cmphex(qtest_readq(s, 0x1010), ==, 0x77);   /* same granule */
-    /* The exact 63-chunk boundary needs a zero store sequence. */
-    s = smp_alat_run_opts(0x1040, 64510, 0x40001000, false, true);
-    g_assert_cmphex(qtest_readq(s, 0x1010), ==, 0x11);   /* 63 chunks - 1 */
-    qtest_quit(s);
-    s = smp_alat_program(0x1040, 64511, 0x40001000);
-    g_assert_cmphex(qtest_readq(s, 0x1010), ==, 0x77);   /* 63 chunks: all */
+    s = smp_alat_program(0x1040, 200000, 0x40001000);
+    g_assert_cmphex(qtest_readq(s, 0x1010), ==, 0x11);   /* far behind: kept */
 }
 
 /*
@@ -6789,8 +6786,8 @@ int main(int argc, char **argv)
                    test_smp_store_to_the_same_dword_invalidates_an_alat_entry);
     qtest_add_func("ia64/smp-lapped-alat-log-keeps-an-entry-in-another-granule",
                    test_smp_lapped_alat_log_keeps_an_entry_in_another_granule);
-    qtest_add_func("ia64/smp-lapped-alat-log-by-granule-and-bound",
-                   test_smp_lapped_alat_log_by_granule_and_bound);
+    qtest_add_func("ia64/smp-lapped-alat-log-by-granule-at-any-distance",
+                   test_smp_lapped_alat_log_by_granule_at_any_distance);
     qtest_add_func("ia64/smp-faulting-store-keeps-an-alat-entry",
                    test_smp_faulting_store_keeps_an_alat_entry);
     qtest_add_func("ia64/smp-rse-spill-invalidates-an-alat-entry",

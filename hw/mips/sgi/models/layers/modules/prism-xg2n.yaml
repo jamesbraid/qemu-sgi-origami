@@ -59,7 +59,7 @@ layer:
       datasheet_contracts: [qemu:docs/system/ia64/tio.rst#sgi-tio]
       provenance: derived
       sources: ["qemu:docs/system/ia64/prism.rst#prism-machine"]
-      notes: On the node's NI1 by an approximation; no cable is modelled as a fabric link, which joins nodes and routers.
+      notes: The first of two, on the node's NI1; no cable is modelled as a fabric link, which joins nodes and routers.
     - id: tioca
       name: TIOCA
       kind: io-controller
@@ -68,7 +68,25 @@ layer:
       datasheet_contracts: [qemu:docs/system/ia64/tioca.rst#sgi-tioca]
       provenance: derived
       sources: ["qemu:docs/system/ia64/prism.rst#prism-machine"]
-      notes: On corelet 2, with no card on its bus.
+      notes: On corelet 2, with a graphics slot on its bus.
+    - id: tio1
+      name: TIO
+      kind: io-controller
+      parent: xg2n-module
+      hardware_kind: tio
+      datasheet_contracts: [qemu:docs/system/ia64/tio.rst#sgi-tio]
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/prism.rst#prism-machine"]
+      notes: The second, joined to the first and to the base module's NI0.
+    - id: tioca1
+      name: TIOCA
+      kind: io-controller
+      parent: tio1
+      hardware_kind: tioca
+      datasheet_contracts: [qemu:docs/system/ia64/tioca.rst#sgi-tioca]
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/prism.rst#prism-machine"]
+      notes: On corelet 2, with a graphics slot on its bus.
     - id: numalink-0
       name: NUMAlink port 0
       kind: connector

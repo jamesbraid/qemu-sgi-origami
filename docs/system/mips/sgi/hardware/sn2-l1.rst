@@ -164,7 +164,8 @@ logged under ``LOG_UNIMP``; nothing stops the VM.
        Value (one node): *inferred*. Per link: see :ref:`Links
        <sgi-sn2-l1-links>`.
    * - ``0013`` slot
-     - Two integers: slot 0, then the brick type as in ``0003``. The reply
+     - Two integers: the ``slot`` property, 0 by default, then the brick type as
+       in ``0003``. The reply
        layout equals ``0003``'s. The PROM does not fold this letter by slab.
      - Layout: software expectation (:re:`chips software/firmware/snprom/l1-requests.md#5-0x0013-slot @54384fb55f09; software expectation; software`).
 
@@ -177,6 +178,28 @@ logged under ``LOG_UNIMP``; nothing stops the VM.
        ``0xffac0420``; chips ``devices/pic/README.md`` at ``ca8d2099``,
        unreviewed: *software expectation*). The letter a real XG2N reports
        is *unknown*.
+
+       With ``board-type`` set, a request to controller type 0 answers that
+       number in place of the letter. The SHub 2 PROM (SAL 1.54) goes on only
+       for ``0x7b``, ``0x200``, ``0xa00`` or ``0xe00`` (*software
+       expectation*); the Altix 4700 sets ``0x200``, SGI's code for an IP63
+       blade.
+   * - ``0005`` L1 firmware version
+     - Three integers, 1, 62 and 1: the revision of the L1 image this page is
+       read from.
+     - That the SHub 2 PROM halts a system whose L1 is older than 1.50.5 is a
+       *software expectation*; that the integers are major, minor and
+       revision follows from its comparison.
+   * - ``0016`` performance weight, ``0017`` performance limit
+     - ``0016``: one integer, 192 for each processor on the link. ``0017``: two
+       integers, 75000 and 0.
+     - The SHub 2 PROM adds up every node's weight and halts the system, with
+       "Export compliance verification failure", when the sum is above the
+       limit or a node gives none (*software expectation*). The second integer
+       of ``0017`` makes it print the sums. What the L1 answers and the unit
+       are *unknown*. The values are an *approximation* in units of 0.00001
+       weighted teraflops: 0.3 of a 1.6 GHz processor's 6.4 gigaflops, against
+       a limit of 0.75.
    * - ``0009`` partition
      - One integer, the ``partition`` property (default 0).
      - Layout software expectation (:re:`chips software/firmware/snprom/l1-requests.md#6-0x0009-partition @54384fb55f09; software expectation; software`), value *inferred* (blank settings).
@@ -203,7 +226,8 @@ logged under ``LOG_UNIMP``; nothing stops the VM.
      - One link: four integers, the node count 1, the processor count (the
        ``cpus`` property, 0 to 2), then the presence word and the enable word
        of the node: ``0x1``, ``0x5`` with two processors (slices 0 and 2), or
-       0 with none. More than one link: the same reply on every link, with
+       0 with none. With ``board-type`` set, as on a blade, two processors are
+       slices 0 and 1 and give ``0x3``. More than one link: the same reply on every link, with
        ``2 + 2 * links`` integers: the node count (``links``), the processor
        count summed over the links, then the presence and enable words of each
        link in slab order. The PROM tests the bit of its own processor in
@@ -260,11 +284,11 @@ logged under ``LOG_UNIMP``; nothing stops the VM.
        An offset of 256 or more, or a selector above 4, is -105. A selector
        other than 4 on a DIMM is -104. Fewer than four arguments is -100.
        A read of 64 bytes is the most the PROM sends and the most the model
-       serves. Device 1 (the node) selector 2, the board information area,
-       answers status 0, the bytes left and a 64-byte window of a 512-byte
-       IPMI FRU: a common header and an empty board area, each summing to
-       zero. Selector 1, the chassis area, is the same shape with an empty
-       chassis area. For both, an offset of 512 or more is -105. Device 98 (the Prism riser, which
+       serves. Device 1 (the node, or a router's own board) selector 2, the
+       board information area, answers status 0, the bytes left and a window of
+       a 24-byte IPMI board area; selector 1 is an 8-byte chassis area. Each
+       starts at the area's own first byte and sums to zero, with every text
+       field empty. For both, an offset past the area is -105. Device 98 (the Prism riser, which
        a 350 asks for only when its type is ``O``) answers -104.
      - Frame and statuses: software expectation (:re:`sysco software/firmware/l1/sn2-prom-link-1.62.1.md#request-0x0006-board-and-dimm-eeprom-read-l1reqirouter-0xc9658-to-0xc9dd8-read-in-full @7ffdccfcb15f; software expectation; software`).
 
@@ -287,9 +311,17 @@ logged under ``LOG_UNIMP``; nothing stops the VM.
        and an explicit property would be a knob with a second user that does
        not exist.
 
-       Node FRU contents: *approximation*. The format and the window reply
-       come from the ColdFire handler's trace, but no source holds the
-       contents, so every field is empty.
+       Node FRU contents: *approximation*. The window reply comes from the
+       ColdFire handler's trace, but no source holds the contents, so every
+       field is empty. That a reply starts at the area and not at the FRU's
+       common header is a *software expectation*: the PROM's readers
+       (``read_board_ia`` at ``0xffa84990`` and ``read_chassis_ia`` at
+       ``0xffa846c0`` of SAL 5.04) take byte 1 as the area's length, reject a
+       zero there, and sum that many 8-byte units. That the bytes left count
+       the area alone is *inferred*. The model once served the header first;
+       the PROM then read each router's record 11 times while it held that
+       router's lock, about 10 s in a 16-module boot, and the other modules'
+       10 s lock timeouts ended the boot (in a model run).
 
        Device 98 answering -104: *inferred*. It is faithful for a unit with
        the riser-absent strap, whose polarity is the inferred part.
@@ -382,7 +414,7 @@ L1): a *software expectation* from the Linux header (chips ``devices/l1/host-lin
 ``b14fd118``; :re:`chips devices/l1/host-link.md#target-address-word @54384fb55f09; software expectation; software`). That the C-brick L1 forwards such a request to the I/O brick's
 own L1 is *inferred*. The model does not forward: with ``io-brick-type``
 non-zero, ``0003`` and ``0013`` sent to type 4 answer that letter, while the
-module word and the ``0013`` slot integer (0) stay the brick's (*approximation*
+module word and the ``0013`` slot integer stay the brick's (*approximation*
 of the forwarding). The default 0 answers ``brick-type``, so the Altix 350 is
 unchanged. The letters the PIC attach accepts are ``#`` (PX-brick) and ``=``
 (IX-brick), among others (chips ``devices/pic/README.md`` at ``4165e5f0``,
@@ -524,7 +556,7 @@ Integration and state
 
 A platform selects ``CONFIG_SGI_L1``, creates a ``sgi-l1-sn2`` device with
 the ``rack``, ``bay``, ``partition``, ``cpus``, ``dimms``, ``links``,
-``brick-type``, ``io-brick-type`` and per-link ``link1-cpus`` to
+``brick-type``, ``io-brick-type``, ``board-type`` and per-link ``link1-cpus`` to
 ``link3-cpus`` and ``link1-dimms`` to ``link3-dimms`` properties and an
 optional ``chardev`` for the console, realizes it, and connects each node's
 16550 to the chardev the device creates for it (type ``chardev-sgi-l1-sn2``,

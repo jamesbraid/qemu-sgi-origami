@@ -76,10 +76,19 @@ DECLARE_INSTANCE_CHECKER(ATIR300State, ATI_R300, TYPE_ATI_R300)
 #define R300_SURFACES 8
 
 /* The AGP capability: 3.0, 8x and 4x, fast writes, SBA, 256 requests. */
+#define R300_AGP_CAP            0x58
 #define R300_AGP_CAP_SIZE       0x0c
 #define R300_AGP_VERSION_3_0    0x30
 #define R300_AGP_STATUS         0xff00021b
-#define R300_AGP_COMMAND_WMASK  0xff00ff37
+/* A Prism's card keeps 0x7d006302 of the 0x7d006322 the PROM writes. */
+#define R300_AGP_COMMAND_WMASK  0xff00ff17
+
+/* What both functions of a Prism's R420 have in common. */
+#define R420_PM_CAP             0x50
+#define R420_SUBSYSTEM          0x4a4d
+#define R420_SECONDARY_SUBSYSTEM 0x4a4c
+#define R420_SUBSYSTEM_COPY     0x4c    /* function 0 only */
+#define R420_MIN_GNT            8
 
 /* A trapped part of BAR 0 and the offset it starts at. */
 typedef struct R300Trap {
@@ -845,6 +854,28 @@ static void r300_gpu_release(void *opaque)
 
 static void r300_exit(PCIDevice *dev);
 
+/* The configuration words a Prism's R420 shows in both its functions. */
+static bool r420_config(PCIDevice *dev, uint16_t subsystem, Error **errp)
+{
+    int cap = pci_pm_init(dev, R420_PM_CAP, errp);
+
+    if (cap < 0) {
+        return false;
+    }
+    /* Version 2, D1 and D2, no PME. */
+    pci_set_word(dev->config + cap + PCI_PM_PMC,
+                 2 | PCI_PM_CAP_D1 | PCI_PM_CAP_D2);
+    pci_set_word(dev->wmask + cap + PCI_PM_CTRL, PCI_PM_CTRL_STATE_MASK);
+    pci_set_word(dev->config + PCI_SUBSYSTEM_VENDOR_ID, ATI_VENDOR_ID);
+    pci_set_word(dev->config + PCI_SUBSYSTEM_ID, subsystem);
+    pci_word_test_and_set_mask(dev->config + PCI_STATUS, PCI_STATUS_66MHZ |
+                               PCI_STATUS_FAST_BACK |
+                               PCI_STATUS_DEVSEL_MEDIUM);
+    dev->config[PCI_MIN_GNT] = R420_MIN_GNT;
+    dev->config[PCI_REVISION_ID] = ATI_R420_REVISION;
+    return true;
+}
+
 /* secondary-function=on: function 1 of this card, which must be function 0. */
 static bool r300_add_secondary(PCIDevice *dev, const char *product,
                                Error **errp)
@@ -903,9 +934,21 @@ static void r300_realize(PCIDevice *dev, Error **errp)
     if (!s->monitor) {
         monitor = 0;
     } else if (!strcmp(s->monitor, "vga")) {
+        if (s->device_id == ATI_DEVICE_R420) {
+            error_setg(errp, "ati-r300: product=x3 has only DVI-I connectors: "
+                       "use monitor=dvi");
+            return;
+        }
         monitor = ATI_R300_MONITOR_VGA;
     } else if (!strcmp(s->monitor, "dvi")) {
-        monitor = ATI_R300_MONITOR_DVI;
+        /*
+         * The X3's option ROM puts its first DVI-I on the primary DAC. With
+         * no ROM a driver guesses a VGA connector there and the DVI-I on the
+         * second DAC: match the guess, or the one monitor shows up twice.
+         */
+        monitor = s->device_id == ATI_DEVICE_R420 && dev->romfile &&
+                  *dev->romfile ? ATI_R300_MONITOR_DVI_DAC1
+                                : ATI_R300_MONITOR_DVI;
     } else {
         error_setg(errp, "ati-r300: monitor must be vga or dvi");
         return;
@@ -932,12 +975,16 @@ static void r300_realize(PCIDevice *dev, Error **errp)
     }
     pci_set_word(&dev->config[PCI_DEVICE_ID], s->device_id);
     if (s->device_id == ATI_DEVICE_R420) {
-        dev->config[PCI_REVISION_ID] = ATI_R420_REVISION;
+        if (!r420_config(dev, R420_SUBSYSTEM, errp)) {
+            return;
+        }
+        pci_set_long(dev->config + R420_SUBSYSTEM_COPY,
+                     R420_SUBSYSTEM << 16 | ATI_VENDOR_ID);
     }
     pci_config_set_class(dev->config, PCI_CLASS_DISPLAY_VGA);
     dev->config[PCI_INTERRUPT_PIN] = 1;
     if (s->agp) {
-        int cap = pci_add_capability(dev, PCI_CAP_ID_AGP, 0,
+        int cap = pci_add_capability(dev, PCI_CAP_ID_AGP, R300_AGP_CAP,
                                      R300_AGP_CAP_SIZE, errp);
 
         if (cap < 0) {
@@ -1279,7 +1326,9 @@ static void r300_secondary_realize(PCIDevice *dev, Error **errp)
         pci_set_word(dev->config + PCI_DEVICE_ID, ATI_DEVICE_R350_SECONDARY);
     } else if (!g_strcmp0(s->product, "x3")) {
         pci_set_word(dev->config + PCI_DEVICE_ID, ATI_DEVICE_R420_SECONDARY);
-        dev->config[PCI_REVISION_ID] = ATI_R420_REVISION;
+        if (!r420_config(dev, R420_SECONDARY_SUBSYSTEM, errp)) {
+            return;
+        }
         memory_region_init_io(&s->bar0, OBJECT(dev), &r300_secondary_bar_ops,
                               s, "ati-r300-secondary.bar0",
                               R420_SECONDARY_BAR0);
@@ -1293,7 +1342,8 @@ static void r300_secondary_realize(PCIDevice *dev, Error **errp)
         error_setg(errp, "ati-r300-secondary: product must be x1, x2 or x3");
         return;
     }
-    dev->config[PCI_INTERRUPT_PIN] = 1;
+    /* The R420's second function has no interrupt pin. */
+    dev->config[PCI_INTERRUPT_PIN] = !!g_strcmp0(s->product, "x3");
 }
 
 static const Property r300_secondary_properties[] = {

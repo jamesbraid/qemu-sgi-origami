@@ -16,20 +16,22 @@ use sgi_engine::{BoardEngine, Rect};
 
 use crate::backend::{Backend, Cpu};
 use crate::engine::R300Engine;
-use crate::monitor::{ON_DVI, ON_VGA};
+use crate::monitor::{ON_DVI, ON_DVI_DAC1, ON_VGA};
 use crate::scanout::Head;
 use crate::state::Chip;
 
-/// A monitor on the VGA connector's DDC pad, or on the DVI connector's.
+/// A monitor on the VGA connector's DDC pad (and the primary DAC), on the DVI connector's (and the
+/// second DAC), or on the first of a board's two DVI-I connectors (the DVI pad and the primary DAC).
 pub const ATI_R300_MONITOR_VGA: u64 = 1;
 pub const ATI_R300_MONITOR_DVI: u64 = 2;
+pub const ATI_R300_MONITOR_DVI_DAC1: u64 = 4;
 
 /// The R300 configuration: the shared part, then the board's.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct AtiR300Config {
     pub common: IrisEngineConfig,
-    /// A monitor the card shows: `ATI_R300_MONITOR_VGA` or `_DVI`, or 0 for none.
+    /// A monitor the card shows: `ATI_R300_MONITOR_VGA`, `_DVI` or `_DVI_DAC1`, or 0 for none.
     pub monitor: u64,
     /// The chip: `ATI_R300_CHIP_R3XX` (an R300 or R350) or `ATI_R300_CHIP_R420`.
     pub chip: u64,
@@ -115,7 +117,7 @@ unsafe fn new_with(
                 return None;
             }
         };
-        if c.monitor & !(ON_VGA | ON_DVI) != 0 {
+        if c.monitor & !(ON_VGA | ON_DVI | ON_DVI_DAC1) != 0 {
             log::error!("ati_r300_new: unknown monitor flags {:#x}", c.monitor);
             return None;
         }

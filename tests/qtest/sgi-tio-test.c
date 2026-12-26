@@ -53,6 +53,11 @@
 #define PCI_BAR1        0x200000
 #define REG_INTERRUPT   0x10
 #define CA_INTA_DEST    0x38
+#define CA_INT_MASK     0x78
+#define GC_SRC_CTRL     0x90060700ULL
+#define RTC             0x901c0000ULL
+#define SHUB_GC_SRC_CTRL 0x110060280ULL
+#define SHUB_RTC        0x1101c0000ULL
 #define CORETALK        (1ULL << 56)
 #define NODE_RAM        0x3000000000ULL
 #define CARD_CONFIG     0x1010000
@@ -170,13 +175,32 @@ static void vec_wr(QTestState *qts, uint64_t addr, uint64_t value)
 
 static uint64_t identity_word(unsigned revision)
 {
-    return 0x4422ULL << 12 | (uint64_t)revision << 28;
+    return 0x4422ULL << 12 | 0x24 << 1 | 1 | (uint64_t)revision << 28;
 }
 
 /* Number the TIO as the PROM does, over the route and not by NASID. */
 static void set_nasid(QTestState *qts, unsigned nasid)
 {
     vec_wr(qts, NODE_ID, REVISION << 28 | (uint64_t)nasid << 32);
+}
+
+/* What a real Prism's TIOs read after a reset, by the store's offset. */
+static uint64_t reset_value(uint32_t off)
+{
+    static const struct { uint32_t base, count, step; uint64_t value; } t[] = {
+        { 0x90060000, 4, 0x80, ~0ULL }, { 0xb0008880, 8, 8, ~0ULL },
+        { 0xd0000020, 2, 0x2000, 0x7fc6ffd00 },
+        { 0xd0000010, 2, 0x2000, 1 },
+    };
+
+    for (unsigned i = 0; i < ARRAY_SIZE(t); i++) {
+        for (unsigned n = 0; n < t[i].count; n++) {
+            if (off == t[i].base + n * t[i].step) {
+                return t[i].value;
+            }
+        }
+    }
+    return 0;
 }
 
 static void test_identity(void)
@@ -200,10 +224,13 @@ static void test_identity(void)
 static void test_node_id(void)
 {
     QTestState *qts = start(NULL, NULL);
-    const uint64_t keep = 3ULL << 46 | REVISION << 28 | 0x123;
+    const uint64_t keep = 3ULL << 46 | 5ULL << 28 | 0x123;
     uint64_t v;
 
-    g_assert_cmphex(vec_rd(qts, NODE_ID), ==, REVISION << 28);
+    /* NASID 1 and 0x20 nodes a bit, as a real one comes out of reset. */
+    g_assert_cmphex(vec_rd(qts, NODE_ID), ==,
+                    0x0020000100000000ULL | identity_word(REVISION));
+    set_nasid(qts, 0);
     vec_wr(qts, NODE_ID, keep);
     /* The PROM's one read-modify-write: the NASID, then a power of two. */
     v = vec_rd(qts, NODE_ID);
@@ -211,7 +238,8 @@ static void test_node_id(void)
     v = (v & ~(0x3fULL << 48)) | 2ULL << 48;
     vec_wr(qts, NODE_ID, v);
     v = vec_rd(qts, NODE_ID);
-    g_assert_cmphex(v & 0xffffffffULL, ==, (REVISION << 28) | 0x123);
+    /* The low half is fixed, whatever a write puts there. */
+    g_assert_cmphex(v & 0xffffffffULL, ==, identity_word(REVISION));
     g_assert_cmphex((v >> 32) & 0x3fff, ==, 7);
     g_assert_cmphex((v >> 46) & 3, ==, 3);
     g_assert_cmphex((v >> 48) & 0x3f, ==, 2);
@@ -260,6 +288,63 @@ static void test_vector_forward(void)
     qtest_quit(qts);
 }
 
+/*
+ * A vector read of either identity word carries the port it came in on, bit
+ * 56, and a write that puts the bit back does not make it stay.
+ */
+static void test_arrival_port(void)
+{
+    QTestState *qts = start(",tio-port=1", NULL);
+    uint64_t v;
+
+    g_assert_cmphex(vec_rd(qts, IDENTITY), ==,
+                    identity_word(REVISION) | 1ULL << 56);
+    v = vec_rd(qts, NODE_ID);
+    g_assert_cmphex(v >> 56, ==, 1);
+    vec_wr(qts, NODE_ID, v);
+    g_assert_cmphex(qtest_readq(qts, global(1, NODE_ID)), ==,
+                    v & ~(1ULL << 56));
+    qtest_quit(qts);
+
+    qts = start(NULL, NULL);
+    g_assert_cmphex(vec_rd(qts, NODE_ID) >> 56, ==, 0);
+    qtest_quit(qts);
+}
+
+/* The counter holds until the clock control has a count limit, then runs. */
+static void test_rtc(void)
+{
+    static const struct { uint64_t control; bool runs; } t[] = {
+        { 0, false }, { 2ULL << 32, false },
+        /* What the PROM leaves on a Prism's two TIOs. */
+        { 2ULL << 32 | 0x40, true }, { 0x40, true },
+        /* The internal clock is not modelled. */
+        { 1ULL << 32 | 0x40, false },
+    };
+    QTestState *qts = start(NULL, NULL);
+    uint64_t before, shub;
+
+    set_nasid(qts, 1);
+    /* The SHub's own, as the PROM starts it on the master. */
+    qtest_writeq(qts, LOCAL + SHUB_GC_SRC_CTRL, 1ULL << 32 | 0x41);
+    qtest_writeq(qts, global(1, RTC), 0x1234);
+    for (unsigned i = 0; i < ARRAY_SIZE(t); i++) {
+        qtest_writeq(qts, global(1, GC_SRC_CTRL), t[i].control);
+        before = qtest_readq(qts, global(1, RTC));
+        qtest_clock_step(qts, 1000 * 1000);
+        if (t[i].runs) {
+            /* In step with the SHub's, a tick apart at most. */
+            g_assert_cmphex(qtest_readq(qts, global(1, RTC)), >, before);
+            shub = qtest_readq(qts, LOCAL + SHUB_RTC);
+            g_assert_cmphex(qtest_readq(qts, global(1, RTC)) - shub, <=, 1);
+        } else {
+            g_assert_cmphex(before, ==, 0x1234);
+            g_assert_cmphex(qtest_readq(qts, global(1, RTC)), ==, 0x1234);
+        }
+    }
+    qtest_quit(qts);
+}
+
 static void cable_down(QTestState *qts, const char *name, bool down)
 {
     qtest_qmp_assert_success(qts, "{'execute': 'qom-set', 'arguments': "
@@ -272,12 +357,12 @@ static void test_link_status(void)
     QTestState *qts = start(NULL, NULL);
 
     g_assert_cmphex(vec_rd(qts, LINK) & 0xf, ==, 9);
-    g_assert_cmphex(vec_rd(qts, LINK + PORT_STRIDE), ==, 0);
+    g_assert_cmphex(vec_rd(qts, LINK + PORT_STRIDE), ==, 3);
     g_assert_false(vec_request(qts, 0, LINK, true, 0, NULL));
     g_assert_cmpuint(refusals(), ==, 1);
     g_assert_cmphex(vec_rd(qts, LINK) & 0xf, ==, 9);
-    g_assert_cmphex(vec_rd(qts, FLOW + 0x30), ==, 0x10000);
-    g_assert_cmphex(vec_rd(qts, FLOW + PORT_STRIDE), ==, 0);
+    g_assert_cmphex(vec_rd(qts, FLOW + 0x30), ==, 0x181800);
+    g_assert_cmphex(vec_rd(qts, FLOW + PORT_STRIDE), ==, 0x1800);
     g_assert_false(vec_request(qts, 0, FLOW, true, 0, NULL));
     qtest_quit(qts);
 
@@ -286,11 +371,11 @@ static void test_link_status(void)
     g_assert_cmphex(vec_rd(qts, LINK + PORT_STRIDE) & 0xf, ==, 9);
     for (unsigned k = 0; k < 4; k++) {
         g_assert_cmphex(vec_rd(qts, FLOW + PORT_STRIDE + 0x10 * k), ==,
-                        0x10000);
+                        0x181800);
     }
     cable_down(qts, "/machine/cable2", true);
-    g_assert_cmphex(vec_rd(qts, LINK + PORT_STRIDE), ==, 0);
-    g_assert_cmphex(vec_rd(qts, FLOW + PORT_STRIDE), ==, 0);
+    g_assert_cmphex(vec_rd(qts, LINK + PORT_STRIDE), ==, 3);
+    g_assert_cmphex(vec_rd(qts, FLOW + PORT_STRIDE), ==, 0x1800);
     g_assert_cmphex(vec_rd(qts, LINK) & 0xf, ==, 9);
     cable_down(qts, "/machine/cable2", false);
     g_assert_cmphex(vec_rd(qts, LINK + PORT_STRIDE) & 0xf, ==, 9);
@@ -326,7 +411,7 @@ static const struct Group {
 };
 
 static const uint32_t words[] = {
-    0x90060700, 0x90060f00, 0x901c0000, 0x901d0080, 0x901d0100,
+    0x90060700, 0x90060f00, 0x901d0080, 0x901d0100,
     0x90071a00, 0xb0006100, 0xb0008100, 0x90000300, 0x90000480, 0x90000500,
     0x90000980, 0x90000a00, 0x901d0000,
     /* The early set-up tables; 0xd0000048 and 0xd0002048 are port status. */
@@ -345,6 +430,12 @@ static const uint32_t words[] = {
     0xd0040528, 0xd0040538, 0xd0040540, 0xd0040550, 0xd0040560, 0xd0040570,
     0xd0040580, 0xd0040590, 0xd0040608, 0xd0040618, 0xd0040628, 0xd0040638,
     0xd0040640, 0xd0040650, 0xd0040660, 0xd0040670, 0xd0040680, 0xd0040690,
+};
+
+/* Next to a run, and a register of its own in SGI's description. */
+static const uint32_t named_edges[] = {
+    0x90060200, 0x90060480, 0xb0008840, 0xb0008878, 0xb00088c0,
+    0xd0000008, 0xd0000018, 0xd0000028, 0xd0000040,
 };
 
 static GHashTable *storage_offsets(void)
@@ -376,11 +467,13 @@ static void test_storage(void)
     gpointer key;
 
     set_nasid(qts, 1);
-    g_assert_cmpuint(g_hash_table_size(set), ==, 1705);
+    g_assert_cmpuint(g_hash_table_size(set), ==, 1704);
     g_hash_table_iter_init(&it, set);
     while (g_hash_table_iter_next(&it, &key, NULL)) {
         uint64_t off = GPOINTER_TO_UINT(key);
 
+        g_assert_cmphex(qtest_readq(qts, global(1, off)), ==,
+                        reset_value(off));
         qtest_writeq(qts, global(1, off), pattern(off));
     }
     g_hash_table_iter_init(&it, set);
@@ -396,7 +489,12 @@ static void test_storage(void)
                             g->base + 8 };
 
         for (unsigned e = 0; e < ARRAY_SIZE(edge); e++) {
-            if (e == 2 && g->step == 8) {
+            bool named = e == 2 && g->step == 8;
+
+            for (unsigned n = 0; n < ARRAY_SIZE(named_edges); n++) {
+                named |= edge[e] == named_edges[n];
+            }
+            if (named) {
                 continue;
             }
             if (!g_hash_table_contains(set, GUINT_TO_POINTER(edge[e]))) {
@@ -419,7 +517,10 @@ static void test_ni_reset_en(void)
     qtest_writeq(qts, r, 0);
     g_assert_cmphex(qtest_readq(qts, r), ==, 0);
     g_assert_cmpuint(probe(qts, true, r, 4, 1, NULL), ==, MEMTX_ERROR);
-    g_assert_cmpuint(read_at(qts, r - 8, 8, NULL), ==, MEMTX_DECODE_ERROR);
+    /* The word before it is a register of its own and does not follow it. */
+    g_assert_cmphex(qtest_readq(qts, r - 8), ==, 0);
+    qtest_writeq(qts, r - 8, 0x55);
+    g_assert_cmphex(qtest_readq(qts, r), ==, 0);
     qtest_system_reset(qts);
     g_assert_cmphex(vec_rd(qts, NI_RESET_EN), ==, 1);
     g_assert_cmphex(vec_rd(qts, NI_RESET_EN + PORT_STRIDE), ==, 1);
@@ -459,17 +560,16 @@ static void test_refusals(void)
     qtest_writeq(qts, global(1, LOCK_RELEASE), 0);
     g_assert_cmphex(qtest_readq(qts, global(1, LOCK_STATUS)), ==, 0);
     g_assert_cmpuint(log_count("a lock read takes the lock"), ==, 1);
-    /* These read 0 without a refusal, and the absent port says so once. */
+    /* These read 0 without a refusal. */
     for (uint64_t off = STATUS_WORD; off <= STATUS_WORD + 0x80; off += 0x80) {
         g_assert_cmpuint(read_at(qts, global(1, off), 8, &v), ==, MEMTX_OK);
         g_assert_cmphex(v, ==, 0);
     }
     g_assert_cmpuint(refusals(), ==, seen);
-    v = 1;
+    /* A real TIO with nothing on corelet 3 has 3 credits for it. */
     g_assert_cmpuint(read_at(qts, global(1, FPGA_CREDIT), 8, &v), ==,
                      MEMTX_OK);
-    g_assert_cmphex(v, ==, 0);
-    g_assert_cmpuint(log_count("no FPGA port (approximation)"), ==, 1);
+    g_assert_cmphex(v, ==, 3);
     g_assert_cmpuint(refusals(), ==, seen);
     g_assert_cmpuint(read_at(qts, global(1, L1_STATUS), 8, &v), ==, MEMTX_OK);
     g_assert_cmphex(v, ==, 0);
@@ -522,11 +622,11 @@ static void test_corelets(void)
     set_nasid(qts, 1);
     place_card(qts);
     g_assert_cmpuint(read_at(qts, card, 8, &v), ==, MEMTX_OK);
-    g_assert_cmphex(v, ==, 0xe020ULL << 12 | 0x24 << 1);
+    g_assert_cmphex(v, ==, 0xe020ULL << 12 | 0x24 << 1 | 1);
     /* The PROM loads the ID word at 4 bytes: the same low half. */
     v = 1;
     g_assert_cmpuint(read_at(qts, card, 4, &v), ==, MEMTX_OK);
-    g_assert_cmphex(v, ==, 0xe020ULL << 12 | 0x24 << 1);
+    g_assert_cmphex(v, ==, 0xe020ULL << 12 | 0x24 << 1 | 1);
     /* Corelets 0, 1 and 3 hold nothing: reads of 4 or 8 bytes give 0. */
     for (unsigned n = 0; n < 4; n++) {
         uint64_t base = widget((uint64_t)n << 28);
@@ -639,11 +739,16 @@ static void test_coretalk_memory(void)
     g_assert_cmpuint(read_at(qts, coretalk(2, 0, 0x100a), 2, &v), ==,
                      MEMTX_OK);
     g_assert_cmphex(v, ==, pattern(1) >> 16 & 0xffff);
-    /* Odd and high NASIDs, chiplets 1 and 2, and bits 37:36. */
+    /*
+     * Odd and high NASIDs, chiplets 1 and 2, and bits 37:36. Each is logged at
+     * least once: the memory core may translate an address more than once.
+     */
     for (unsigned i = 0; i < ARRAY_SIZE(bad); i++) {
+        unsigned seen = refusals();
+
         g_assert_cmpuint(read_at(qts, bad[i], 8, NULL), ==,
                          MEMTX_DECODE_ERROR);
-        g_assert_cmpuint(refusals(), ==, i + 1);
+        g_assert_cmpuint(refusals(), >, seen);
     }
     /* Even NASID 4 passes the checks, but no memory is behind it. */
     g_assert_cmpuint(read_at(qts, coretalk(4, 0, 0x1000), 8, NULL), !=,
@@ -692,6 +797,7 @@ static void test_slot_trigger(void)
     place_card(qts);
     qtest_writeq(qts, global(1, SLOT_TARGET + SLOT(5)), TARGET(0, 0x100));
     qtest_writeq(qts, global(1, ITTE), ENTRY(2, 1));
+    qtest_writeq(qts, widget(2ULL << 28) + CA_INT_MASK, 0);
     qtest_writeq(qts, widget(2ULL << 28) + CA_INTA_DEST,
                  0x45ULL << 56 | (TRIGGER(5) - CORETALK));
     qtest_writel(qts, widget(1ULL << 30 | (PCI_BAR0 + REG_INTERRUPT)), 1);
@@ -724,13 +830,15 @@ static void test_reset(void)
         g_usleep(10000);
     }
     g_assert_cmphex(vec_rd(qts, L1_LINK + 0x100), ==, 0x0807060504030201ULL);
+    set_nasid(qts, 3);
     before = qom_get_u64(qts, "nasid-generation");
     qtest_system_reset(qts);
     /* The SHub's reset tells the map once; the TIO's is the second. */
     g_assert_cmpuint(qom_get_u64(qts, "nasid-generation"), >=, before + 2);
-    g_assert_cmpuint(read_at(qts, global(1, IDENTITY), 8, &v), ==,
+    g_assert_cmpuint(read_at(qts, global(3, IDENTITY), 8, &v), ==,
                      MEMTX_DECODE_ERROR);
-    g_assert_cmphex(vec_rd(qts, NODE_ID), ==, REVISION << 28);
+    g_assert_cmphex(vec_rd(qts, NODE_ID), ==,
+                    0x0020000100000000ULL | identity_word(REVISION));
     g_assert_cmphex(vec_rd(qts, 0x90060700), ==, 0);
     g_assert_cmphex(vec_rd(qts, ITTE + 16), ==, 0);
     g_assert_cmphex(vec_rd(qts, PORT_STATUS), ==, 0);
@@ -822,6 +930,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-tio/identity", test_identity);
     qtest_add_func("/sgi-tio/node-id/rmw", test_node_id);
     qtest_add_func("/sgi-tio/vector/read-and-forward", test_vector_forward);
+    qtest_add_func("/sgi-tio/vector/arrival-port", test_arrival_port);
+    qtest_add_func("/sgi-tio/registers/rtc", test_rtc);
     qtest_add_func("/sgi-tio/ports/link-status", test_link_status);
     qtest_add_func("/sgi-tio/registers/storage", test_storage);
     qtest_add_func("/sgi-tio/registers/ni-reset-enable", test_ni_reset_en);

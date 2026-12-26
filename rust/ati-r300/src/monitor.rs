@@ -14,6 +14,8 @@ pub const PALETTE_30_DATA: u32 = 0xb8;
 /// Flags for `Monitor::new`: an EDID on the VGA connector's pad or the DVI connector's.
 pub const ON_VGA: u64 = crate::ffi::ATI_R300_MONITOR_VGA;
 pub const ON_DVI: u64 = crate::ffi::ATI_R300_MONITOR_DVI;
+/// The first DVI-I connector of a FireGL X3: the DVI pad, but the primary DAC (SGI's option ROM).
+pub const ON_DVI_DAC1: u64 = crate::ffi::ATI_R300_MONITOR_DVI_DAC1;
 
 /// Registers a card with a monitor takes that the definitions lack (`radeon_reg.h` and Mesa names); the
 /// first three act (see `Cp` and `State`), the rest only store.
@@ -239,7 +241,7 @@ impl Monitor {
             flags,
             pads: [
                 Slave::new(flags & ON_VGA != 0),
-                Slave::new(flags & ON_DVI != 0),
+                Slave::new(flags & (ON_DVI | ON_DVI_DAC1) != 0),
             ],
         }
     }
@@ -289,7 +291,11 @@ impl Monitor {
             stored & !out | if on && stored & en != 0 { out } else { 0 }
         };
         match off {
-            regs::DAC_CNTL => cmp(self.flags & ON_VGA != 0, DAC_CMP_EN, DAC_CMP_OUTPUT),
+            regs::DAC_CNTL => cmp(
+                self.flags & (ON_VGA | ON_DVI_DAC1) != 0,
+                DAC_CMP_EN,
+                DAC_CMP_OUTPUT,
+            ),
             regs::DAC_CNTL2 => cmp(self.flags & ON_DVI != 0, DAC2_CMP_EN, DAC2_CMP_OUT_B),
             _ => stored,
         }

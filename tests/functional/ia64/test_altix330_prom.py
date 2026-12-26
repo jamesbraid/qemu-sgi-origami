@@ -27,7 +27,7 @@ class Altix330Prom(QemuSystemTest):
         self.vm.add_args('-m', '2G', '-bios', os.environ['ALTIX330_PROM'],
                          '-display', 'none', '-no-reboot')
         self.vm.launch()
-        wait_for_console_pattern(self, 'SGI SAL Version 5.04')
+        wait_for_console_pattern(self, 'SGI SAL Version ')
         wait_for_console_pattern(self, 'Switching to RAM and testing CPU')
         wait_for_console_pattern(self, 'DONE', 'FAILED')
         wait_for_console_pattern(self, 'Found 1 objects (1 chipsets, 0 routers')

@@ -4,7 +4,7 @@
  * LSI SAS1064 as the Altix 330 carries it: the SAS1068 model under the
  * 1064's PCI identity, plus the two configuration pages the PROM's driver
  * needs and the parent lacks. The manual page lists where the model departs
- * from the 330.
+ * from the 330. A subtype with the same pages is the Altix 4700's SAS1068.
  */
 
 #include "qemu/osdep.h"
@@ -20,6 +20,7 @@
 #define SGI_MPTSAS1064_DEVICE_ID 0x0050
 /* Not known for the 330; any value is accepted, 4 prints the plain name. */
 #define SGI_MPTSAS1064_REVISION 0x04
+#define TYPE_SGI_MPTSAS1068 "sgi-mptsas1068"
 
 /* Approximations: a real part's values are unknown (see the manual page). */
 #define SGI_TOTAL_NV_STORE 0x1000
@@ -313,9 +314,27 @@ static const TypeInfo sgi_mptsas1064_info = {
     .class_init = sgi_mptsas1064_class_init,
 };
 
+/* The identity lspci printed on a real Altix 4700. */
+static void sgi_mptsas1068_class_init(ObjectClass *oc, const void *data)
+{
+    PCIDeviceClass *pc = PCI_DEVICE_CLASS(oc);
+
+    pc->device_id = PCI_DEVICE_ID_LSI_SAS1068;
+    pc->revision = 0x01;
+    pc->subsystem_id = 0x1000;
+    DEVICE_CLASS(oc)->desc = "LSI SAS 1068 of the SGI Altix 4700";
+}
+
+static const TypeInfo sgi_mptsas1068_info = {
+    .name = TYPE_SGI_MPTSAS1068,
+    .parent = TYPE_SGI_MPTSAS1064,
+    .class_init = sgi_mptsas1068_class_init,
+};
+
 static void sgi_mptsas1064_register_types(void)
 {
     type_register_static(&sgi_mptsas1064_info);
+    type_register_static(&sgi_mptsas1068_info);
 }
 
 type_init(sgi_mptsas1064_register_types)
