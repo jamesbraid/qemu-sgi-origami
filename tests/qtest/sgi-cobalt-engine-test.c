@@ -1055,9 +1055,8 @@ static void idle_stop(QTestState *qts)
 }
 
 /*
- * Under KVM the line ends equal to cause & enable whether the processor's
- * thread or the pump sets it: a disabled stop sends nothing, an enable
- * sends, and the fall in between lets that rise through.
+ * Under KVM the line ends equal to cause & enable, whether the engine's thread
+ * or the pump sets it; a disabled stop sends nothing.
  */
 static void kvm_line_follows_the_word(const void *data)
 {

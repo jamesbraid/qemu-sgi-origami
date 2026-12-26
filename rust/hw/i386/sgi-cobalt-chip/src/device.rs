@@ -968,9 +968,8 @@ impl SysBusDeviceImpl for CobaltState {}
 /// Sends one message, with the caller's `opaque`.
 type SendFn = unsafe extern "C" fn(opaque: *mut c_void, addr: u64, data: u32);
 
-/// Set entry `n`'s wire from a thread that does not hold the BQL, and send the message it owes
-/// with `send`. Nonzero: done. Zero: the caller sets the wire with `qemu_set_irq` under the BQL
-/// instead, for an entry this does not take and for a rise the spacing holds.
+/// Set entry `n`'s wire, with or without the BQL held, and send what it owes with `send`. Nonzero:
+/// done. Zero: the caller uses `qemu_set_irq` (not this entry, or the spacing holds a rise).
 ///
 /// # Safety
 /// `chip` is a realized sgi-cobalt device; `send` may be called with `opaque` and must not need

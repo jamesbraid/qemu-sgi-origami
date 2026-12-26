@@ -1077,12 +1077,12 @@ static const Property cobalt_properties[] = {
     /* The display back end whose plane x-gpu=gpu composes on the GPU. */
     DEFINE_PROP_LINK("display", SGICobaltEngineState, display,
                      TYPE_SGI_ARSENIC, SGIArsenicState *),
-    /* Threads that draw 3D triangles tile by tile; 0 draws on one thread. */
     /* The Cobalt chip, which lets the engine's thread send its interrupt. */
     DEFINE_PROP_LINK("cobalt", SGICobaltEngineState, cobalt,
                      TYPE_SGI_COBALT, SGICobaltState *),
     /* Under KVM with an in-kernel irqchip: off keeps the bottom half. */
     DEFINE_PROP_BOOL("x-direct-irq", SGICobaltEngineState, direct_irq, true),
+    /* Threads that draw 3D triangles tile by tile; 0 draws on one thread. */
     DEFINE_PROP_UINT32("x-render-threads", SGICobaltEngineState,
                        render_threads, 4),
     /* How many writes of each CPU window run the trace shows the value of. */

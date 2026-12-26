@@ -469,7 +469,9 @@ under one lock, which the controller's own update and the engine's thread
 (``sgi_cobalt_set_line_direct``, KVM with an in-kernel interrupt controller
 only) both take, so a rise sends exactly one message whichever of them sees it,
 and the mask, the controller enable and the 50 microsecond wait apply to both.
-The thread leaves a rise the wait holds to the controller's timer. The entry's
+The thread leaves a rise the wait holds to the controller's timer. Without
+KVM, with ``x-direct-irq=off`` or with the I/O trace on, the controller's own
+update alone sends, and still takes that lock. The entry's
 state is saved and loaded in the same fields as the others, so a restored
 machine neither loses nor repeats the message of a rise that was in flight.
 
