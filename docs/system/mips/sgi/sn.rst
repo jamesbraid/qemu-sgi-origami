@@ -84,7 +84,7 @@ Family summary
      - SN1, IP35 platform, C-bricks
      - NUMAlink 3 through R-bricks (*established*,
        :src:`007-4311-002 pp. 79-80`)
-     - ``origin3800``, 16 to 512 processors (:ref:`sgi-sn-origin3800`)
+     - ``origin3800``, 16 to 512 processors (:ref:`sizes <sgi-sn-origin3800>`)
    * - Onyx 3000
      - SN1, IP35 platform, C-bricks with G-brick or V-brick graphics
        (*established*, :src:`007-4264-002 pp. 8, 10`)

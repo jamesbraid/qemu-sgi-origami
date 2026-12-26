@@ -511,7 +511,7 @@ partition IDs 1 and 2 held by the two C-brick controllers::
      modules.3.type=i-brick,modules.3.at=001i18,\
      modules.4.type=r-brick,modules.4.at=001r20 -smp 8
 
- A C-brick's
+A C-brick's
 controller answers its ID to the stock PROM's partition request and prints
 it in the ``brick`` line; the R-brick prints ``N/A`` and refuses ``brick
 partition``.

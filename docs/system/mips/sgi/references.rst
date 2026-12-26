@@ -398,6 +398,11 @@ SGI manuals, service documents and papers, cited by document number.
 ``108-0151-001``
    *IRIS 4-Port Fast Ethernet Adapter with Asynchronous Serial XIO Board Installation Instructions*. Silicon Graphics. Service doc, cited by page. `<https://techpubs.jurassic.nl/manuals/hdwr/service/108-0151-001.pdf>`__ SHA-256 ``0ded1c77fcb75f6377b571d32675b263fad8a709511b85c2d27293ac342b518a``. Published; may be quoted.
 
+.. _sgi-ref-108-0155-003:
+
+``108-0155-003``
+   *Origin2000 and Onyx2 Deskside and Rackmount Installation Instructions*. Silicon Graphics. Service doc, cited by page. `<https://techpubs.jurassic.nl/manuals/hdwr/service/108-0155-003.pdf>`__ SHA-256 ``5c882274d0c0c66c81138d0fb7f03005e7590b582b6665713383d3418ff82359``. Published; may be quoted.
+
 .. _sgi-ref-108-0161-002:
 
 ``108-0161-002``
