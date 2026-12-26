@@ -15,7 +15,7 @@ use hwcore::{prelude::*, QDevProp};
 use migration::{self, prelude::*};
 use qom::prelude::*;
 use sgi_dev_common::{log_ln, AttrOps, AttrOpsBuilder, DeviceTimer};
-use sgi_lg1_engine::{Board, Config, Unimp, HEIGHT, STATE_BYTES, WIDTH, WINDOW};
+use sgi_lg1_engine::{Board, Config, Unimp, FB_BYTES, HEIGHT, STATE_BYTES, WIDTH, WINDOW};
 use system::{bindings::hwaddr, prelude::*};
 use util::{prelude::*, timer::CLOCK_VIRTUAL};
 
@@ -61,6 +61,8 @@ pub struct Lg1State {
     /// `Board::save`'s image, filled just before migration. A cell per
     /// byte, because a migrated array's elements are the cells.
     snapshot: [BqlCell<u8>; STATE_BYTES],
+    /// The overlay planes' image, for a section of its own.
+    overlay: [BqlCell<u8>; FB_BYTES],
     scanout: BqlCell<*mut c_void>,
     logged: BqlRefCell<HashSet<(bool, Unimp)>>,
     /// Sysbus interrupts: 0 is the FIFO (a level), 1 the retrace (a pulse).
@@ -187,6 +189,7 @@ impl Lg1State {
     unsafe fn init(mut this: ParentInit<Self>) {
         LG1_OPS.init_io(&mut uninit_field_mut!(*this, iomem), c"sgi-lg1", WINDOW);
         uninit_field_mut!(*this, snapshot).write([const { BqlCell::new(0) }; STATE_BYTES]);
+        uninit_field_mut!(*this, overlay).write([const { BqlCell::new(0) }; FB_BYTES]);
         let blank = Board::new(Self::config(0, 0, 0));
         uninit_field_mut!(*this, board).write(BqlRefCell::new(blank));
         uninit_field_mut!(*this, scanout).write(BqlCell::new(std::ptr::null_mut()));
@@ -263,18 +266,31 @@ impl Lg1State {
 
     fn pre_save(&self) -> Result<(), migration::Infallible> {
         let mut image = vec![0; STATE_BYTES];
-        self.board.borrow().save(&mut image);
-        self.snapshot
-            .iter()
-            .zip(&image)
-            .for_each(|(cell, &b)| cell.set(b));
+        let board = self.board.borrow();
+        board.save(&mut image);
+        let fill = |cells: &[BqlCell<u8>], bytes: &[u8]| {
+            cells.iter().zip(bytes).for_each(|(cell, &b)| cell.set(b));
+        };
+        fill(&self.snapshot, &image);
+        fill(&self.overlay, board.overlay());
         Ok(())
+    }
+
+    /// A saved state without the overlay section has nothing in those planes.
+    fn pre_load(&self) -> Result<(), migration::Infallible> {
+        self.overlay.iter().for_each(|cell| cell.set(0));
+        Ok(())
+    }
+
+    fn is_overlay_needed(&self) -> bool {
+        self.overlay.iter().any(|cell| cell.get() != 0)
     }
 
     fn post_load(&self, _version_id: u8) -> Result<(), migration::InvalidError> {
         let mut board = self.board.borrow_mut();
         let image: Vec<u8> = self.snapshot.iter().map(BqlCell::get).collect();
         let loaded = board.load(&image);
+        board.load_overlay(self.overlay.iter().map(BqlCell::get));
         self.flush(&mut board);
         drop(board);
         self.refresh();
@@ -337,15 +353,28 @@ impl ObjectImpl for Lg1State {
     const CLASS_INIT: fn(&mut Self::Class) = Self::class_init;
 }
 
+const VMSTATE_SGI_LG1_OVERLAY: VMStateDescription<Lg1State> =
+    VMStateDescriptionBuilder::<Lg1State>::new()
+        .name(c"sgi-lg1/overlay")
+        .version_id(1)
+        .minimum_version_id(1)
+        .needed(&Lg1State::is_overlay_needed)
+        .fields(vmstate_fields! {
+            vmstate_of!(Lg1State, overlay),
+        })
+        .build();
+
 const VMSTATE_SGI_LG1: VMStateDescription<Lg1State> = VMStateDescriptionBuilder::<Lg1State>::new()
     .name(c"sgi-lg1")
     .version_id(1)
     .minimum_version_id(1)
+    .pre_load(&Lg1State::pre_load)
     .pre_save(&Lg1State::pre_save)
     .post_load(&Lg1State::post_load)
     .fields(vmstate_fields! {
         vmstate_of!(Lg1State, snapshot),
     })
+    .subsections(vmstate_subsections!(VMSTATE_SGI_LG1_OVERLAY))
     .build();
 
 impl DeviceImpl for Lg1State {

@@ -411,15 +411,16 @@ fn a_tile_takes_its_operation_and_mask_from_xstate() {
 }
 
 #[test]
-fn only_the_pixel_plane_group_draws() {
+fn only_the_pixel_plane_group_changes_the_frame_buffer() {
     let mut t = T::new();
     t.w(0x38, 5);
     t.w(0x47a8, 0x4000_0000);
     t.fill(0, 0, 3, 0, 5);
-    assert_eq!(t.px(0, 0), 0, "the overlay planes are not kept");
+    assert_eq!(t.px(0, 0), 0, "the overlay planes are apart");
+    assert_eq!(t.0.overlay[..5], [1, 1, 1, 1, 0], "and keep two bits");
     t.w(0x47a8, 0x6000_0000);
     t.fill(0, 0, 3, 0, 5);
-    assert_eq!(t.px(3, 0), 0, "nor are the window-id planes");
+    assert_eq!(t.px(3, 0), 0, "so are the window-id planes");
     t.w(0x47a8, 0x2000_0000);
     t.fill(0, 0, 3, 0, 5);
     assert_eq!(t.px(3, 0), 5);
@@ -2576,12 +2577,12 @@ mod sweep {
 
     #[test]
     fn spans_are_as_the_pixel_routines_draw_them() {
-        assert_eq!(S::new().spans(), 0x1973de335bb688c9);
+        assert_eq!(S::new().spans(), 0xbbbf4bce707681f9);
     }
 
     #[test]
     fn pieces_are_as_the_pixel_routines_draw_them() {
-        assert_eq!(S::new().pieces(), 0x1eeaccbe6662a424);
+        assert_eq!(S::new().pieces(), 0xb4b1deb2089c4961);
     }
 }
 

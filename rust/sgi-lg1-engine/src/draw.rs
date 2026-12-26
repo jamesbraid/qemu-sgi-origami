@@ -30,8 +30,9 @@ const LSPATSAVE: u32 = 2;
 const STIPPLE_ROWS: u32 = 0x9a9;
 /// Its opaque form, where the zeros of the pattern paint the background.
 const LSOPAQUE: u32 = 0x40_0000;
-/// AUX2 bits 31:29 name the plane group; the pixel planes (1) and the CID planes (3) are kept.
+/// AUX2 bits 31:29 name the plane group.
 const PIXEL_PLANES: u32 = 1;
+const OVERLAY_PLANES: u32 = 2;
 const CID_PLANES: u32 = 3;
 /// The colour comes from the three colour registers, and the dither bit.
 const RGBMODE: u32 = 0x4000;
@@ -243,13 +244,18 @@ impl Board {
     }
 
     fn pixel(&self, x: usize, y: usize) -> u8 {
-        self.screen(x, y).map_or(0, |(x, y)| self.fb[y * WIDTH + x])
+        let plane = if self.group() == OVERLAY_PLANES {
+            &self.overlay
+        } else {
+            &self.fb
+        };
+        self.screen(x, y).map_or(0, |(x, y)| plane[y * WIDTH + x])
     }
 
     /// The plane group a draw writes, 0 for one the model does not keep.
     fn group(&self) -> u32 {
         match self.word(AUX2) >> 29 {
-            g @ (PIXEL_PLANES | CID_PLANES) => g,
+            g @ (PIXEL_PLANES | OVERLAY_PLANES | CID_PLANES) => g,
             _ => 0,
         }
     }
@@ -258,6 +264,7 @@ impl Board {
     fn plane(&self, x: usize, y: usize) -> u8 {
         match self.group() {
             PIXEL_PLANES => self.fb[y * WIDTH + x],
+            OVERLAY_PLANES => self.overlay[y * WIDTH + x],
             CID_PLANES => self.cid[y * WIDTH + x],
             _ => 0,
         }
@@ -269,12 +276,16 @@ impl Board {
         if group == 0 || !self.clip.passes(x, y, self.cid[y * WIDTH + x]) {
             return;
         }
+        if group == CID_PLANES {
+            self.cid[y * WIDTH + x] = c & 3;
+            return;
+        }
         if group == PIXEL_PLANES {
             self.fb[y * WIDTH + x] = c;
-            self.touch(y);
         } else {
-            self.cid[y * WIDTH + x] = c & 3;
+            self.overlay[y * WIDTH + x] = c & 3;
         }
+        self.touch(y);
     }
 
     /// Window columns `x0..=x1` of row `y` that are on the screen: the first such column, its

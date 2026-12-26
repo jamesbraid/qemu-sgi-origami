@@ -76,6 +76,19 @@ impl Board {
         o.bytes(&d.control);
     }
 
+    /// The overlay planes, which `save` leaves out: its image has no room for them.
+    pub fn overlay(&self) -> &[u8] {
+        &self.overlay
+    }
+
+    pub fn load_overlay(&mut self, src: impl Iterator<Item = u8>) {
+        self.overlay
+            .iter_mut()
+            .zip(src)
+            .for_each(|(o, p)| *o = p & 3);
+        self.dirty.all = true;
+    }
+
     /// Restore from `save`'s image and dirty the whole picture. A colour-map
     /// bank or phase out of range is refused and the colour map reset.
     pub fn load(&mut self, src: &[u8]) -> Result<(), &'static str> {

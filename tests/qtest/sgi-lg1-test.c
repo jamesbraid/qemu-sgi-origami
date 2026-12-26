@@ -575,12 +575,63 @@ static void test_x_image_commands(void)
     g_assert_cmphex(rd(q, RWAUX1 + GO), ==, 0x01020102);
     g_assert_cmphex(rd(q, RWAUX1 + GO), ==, 0x01000000);
     g_assert_cmphex(rd(q, RWAUX1 + GO), ==, 0x02010201);
-    /* Only plane group 0x20000000 is displayed; another draws nothing. */
+    qtest_quit(q);
+}
+
+/* Fill in the overlay planes, plane group 2, and go back to the pixel planes. */
+static void overlay_fill(QTestState *q, unsigned x0, unsigned y0, unsigned x1,
+                         unsigned y1, unsigned colour)
+{
     wr(q, AUX2, 0x40000000);
-    fill(q, 100, 100, 109, 109, 2);
+    fill(q, x0, y0, x1, y1, colour);
     wr(q, AUX2, 0x20000000);
+}
+
+/* A menu: overlay pixels show over the picture, and 0 shows the picture. */
+static void test_overlay_planes(void)
+{
+    QTestState *q = start("-device sgi-lg1", "");
+    Screen s;
+
+    paint(q, 7, 0x112233);
+    paint_bank(q, 3, 0x11, 0xaa0001);
+    paint_bank(q, 3, 0x12, 0xaa0002);
+    paint_bank(q, 3, 0x13, 0xaa0003);
+    video(q, true);
+    fill(q, 0, 0, 299, 299, 7);
     s = screendump(q);
-    g_assert_cmphex(pixel(&s, 100, 100), ==, 0);
+    g_assert_cmpuint(count_pixels(&s, 0x112233), ==, 300 * 300);
+    screen_free(&s);
+
+    overlay_fill(q, 100, 100, 109, 109, 1);
+    overlay_fill(q, 110, 100, 119, 109, 2);
+    overlay_fill(q, 120, 100, 129, 109, 3);
+    s = screendump(q);
+    g_assert_cmpuint(count_pixels(&s, 0xaa0001), ==, 100);
+    g_assert_cmphex(pixel(&s, 109, 109), ==, 0xaa0001);
+    g_assert_cmphex(pixel(&s, 110, 100), ==, 0xaa0002);
+    g_assert_cmphex(pixel(&s, 129, 109), ==, 0xaa0003);
+    g_assert_cmphex(pixel(&s, 130, 109), ==, 0x112233);
+    screen_free(&s);
+
+    /* GetImage in the overlay planes: the first read is thrown away. */
+    wr(q, AUX2, 0x40000000);
+    wr(q, YENDI, 100);
+    wr(q, YSTARTI, 100);
+    wr(q, XENDI, 111);
+    wr(q, XSTARTI, 108);
+    wr(q, COMMAND, 0x002000ab);
+    rd(q, RWAUX1 + GO);
+    g_assert_cmphex(rd(q, RWAUX1 + GO), ==, 0x01010202);
+    wr(q, AUX2, 0x20000000);
+
+    /* The picture can change under the menu. */
+    paint(q, 8, 0x445566);
+    fill(q, 100, 100, 104, 109, 8);
+    overlay_fill(q, 100, 100, 129, 109, 0);
+    s = screendump(q);
+    g_assert_cmpuint(count_pixels(&s, 0x445566), ==, 50);
+    g_assert_cmpuint(count_pixels(&s, 0x112233), ==, 300 * 300 - 50);
     screen_free(&s);
     qtest_quit(q);
 }
@@ -1067,7 +1118,7 @@ static void test_slots(void)
     assert_qtest_launch_rejected(twice, "already holds");
 }
 
-static void test_migration(void)
+static void migrate_board(bool menu)
 {
     g_autofree char *socket = g_build_filename(tmpdir, "lg1.sock", NULL);
     g_autofree char *uri = g_strdup_printf("unix:%s", socket);
@@ -1078,6 +1129,12 @@ static void test_migration(void)
     paint(from, 7, 0x112233);
     video(from, true);
     fill(from, 100, 200, 109, 209, 7);
+    paint_bank(from, 3, 0x11, 0xaa0001);
+    if (menu) {
+        overlay_fill(from, 100, 200, 104, 209, 1);
+    }
+    /* What the target held goes, whether or not the source had a menu. */
+    overlay_fill(to, 500, 500, 509, 509, 1);
     wr(from, CONFIGSEL, 6);
     qtest_qmp_assert_success(to,
         "{'execute': 'migrate-incoming', 'arguments': {'uri': %s}}", uri);
@@ -1085,14 +1142,21 @@ static void test_migration(void)
     sgi_wait_migration(to, "completed");
 
     s = screendump(to);
-    g_assert_cmpuint(count_pixels(&s, 0x112233), ==, 100);
-    g_assert_cmphex(pixel(&s, 100, 200), ==, 0x112233);
+    g_assert_cmpuint(count_pixels(&s, 0x112233), ==, menu ? 50 : 100);
+    g_assert_cmpuint(count_pixels(&s, 0xaa0001), ==, menu ? 50 : 0);
+    g_assert_cmphex(pixel(&s, 109, 200), ==, 0x112233);
     screen_free(&s);
     g_assert_cmphex(rd(to, CONFIGSEL), ==, 6);
     g_assert_cmphex(port_read(to, RWVC1, 6), ==, 0xfc);
     qtest_quit(to);
     qtest_quit(from);
     unlink(socket);
+}
+
+static void test_migration(void)
+{
+    migrate_board(false);
+    migrate_board(true);
 }
 
 int main(int argc, char **argv)
@@ -1118,6 +1182,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-lg1/scroll", test_scroll);
     qtest_add_func("/sgi-lg1/xstate", test_xstate);
     qtest_add_func("/sgi-lg1/x-image-commands", test_x_image_commands);
+    qtest_add_func("/sgi-lg1/overlay-planes", test_overlay_planes);
     qtest_add_func("/sgi-lg1/cursor", test_cursor);
 #ifndef _WIN32
     qtest_add_func("/sgi-lg1/cursor-is-reported", test_cursor_is_reported);
