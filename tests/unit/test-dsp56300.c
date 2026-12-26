@@ -979,6 +979,21 @@ static void test_do_loop(void)
     g_free(f);
 }
 
+static void test_do_call_last(void)
+{
+    Fixture *f = fx_new();
+
+    /* DO #3,LA=4 ; NOP ; JSR >$20 (ends the loop) ; WAIT ; $20: INC A ; RTS */
+    LOAD(f, 0, 0x060380, 4, NOP, 0x0bf080, 0x20, WAIT);
+    LOAD(f, 0x20, INC_A, RTS);
+    go(f);
+    ASSERT_ACC(f, 0, 3);
+    g_assert_cmphex(f->d.pc, ==, 6);
+    g_assert_cmphex(f->d.sp, ==, 0);
+    g_assert_cmpuint(f->d.sr & DSP56300_SR_LF, ==, 0);
+    g_free(f);
+}
+
 static void test_do_register_and_dor(void)
 {
     Fixture *f = fx_new();
@@ -2158,6 +2173,7 @@ int main(int argc, char **argv)
     g_test_add_func("/dsp56300/flow/jump-ea", test_jump_ea);
     g_test_add_func("/dsp56300/flow/branches", test_branches);
     g_test_add_func("/dsp56300/loop/do", test_do_loop);
+    g_test_add_func("/dsp56300/loop/call-last", test_do_call_last);
     g_test_add_func("/dsp56300/loop/do-reg-dor", test_do_register_and_dor);
     g_test_add_func("/dsp56300/loop/do-zero", test_do_zero_skips);
     g_test_add_func("/dsp56300/loop/nested", test_nested_do);

@@ -2939,6 +2939,26 @@ not modelled, so the board cannot yet move bulk data to a disk. Every choice the
      - :src:`motorola-dsp56000-dsp56001-users-manual-1990 printed p. 8-17`,
        Table 8-6; :src:`motorola-dsp56002-users-manual-1993 printed p. 3-15`,
        Table 3-5.
+   * - DSP 3's final program ends the outer loop of its start-up pass with a
+       two-word subroutine call as the loop's last instruction, and
+       needs the loop to run again when the subroutine returns: run once, it
+       leaves the loop's two stack entries behind and overflows the stack
+       within a few passes. The model ends a loop pass when RTS lands on the
+       word after the loop address, as it does when the last instruction is
+       not a call. The manual ends a pass when the word at the loop address
+       has been fetched. Its general rule bars instructions that change
+       program flow at the loop address and the two words before it (LA-2 to
+       LA), which would include DSP 3's call. Its list of barred
+       instructions names a call at LA but not one that starts at LA-1,
+       where DSP 3's call starts, and the program runs on the board.
+       Nothing says what a return to the word after the loop address does,
+       so that the chip ends the pass as the model does is *inferred* from
+       the program.
+     - *inferred*
+     - DSP 3's final program, the resource at
+       :src:`sonic-usp-library-smoke-4.0.3 0x45f60`;
+       :src:`motorola-dsp56000-dsp56001-users-manual-1990 printed p. A-64`
+       and :src:`motorola-dsp56000-dsp56001-users-manual-1990 printed p. A-65`
 
 .. _sgi-sonic-usp-limits:
 
