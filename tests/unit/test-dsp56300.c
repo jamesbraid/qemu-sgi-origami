@@ -1118,6 +1118,22 @@ static void test_bit_jumps(void)
     g_free(f);
 }
 
+static void test_bit_jump_postinc(void)
+{
+    Fixture *f = fx_new();
+
+    /* JSET #0,X:(R0)+,$20 taken, then JSET #1,X:(R0)+,$30 not taken. */
+    f->mem[DSP56300_SPACE_X][0x10] = 1;
+    f->mem[DSP56300_SPACE_X][0x11] = 1;
+    LOAD(f, 0, 0x0a58a0, 0x20);
+    LOAD(f, 0x20, 0x0a58a1, 0x30, WAIT);
+    f->d.r[0] = 0x10;
+    go(f);
+    g_assert_cmphex(f->d.pc, ==, 0x23);
+    g_assert_cmphex(f->d.r[0], ==, 0x12);
+    g_free(f);
+}
+
 static void test_jsclr(void)
 {
     Fixture *f = fx_new();
@@ -2151,6 +2167,7 @@ int main(int argc, char **argv)
     g_test_add_func("/dsp56300/bit/memory", test_bit_ops_memory);
     g_test_add_func("/dsp56300/bit/reg-io", test_bit_ops_reg_and_io);
     g_test_add_func("/dsp56300/bit/jumps", test_bit_jumps);
+    g_test_add_func("/dsp56300/bit/jump-postinc", test_bit_jump_postinc);
     g_test_add_func("/dsp56300/bit/jsclr", test_jsclr);
     g_test_add_func("/dsp56300/ctl/movec-movep-movem", test_movec_movep_movem);
     g_test_add_func("/dsp56300/ctl/stack-registers", test_stack_registers);
