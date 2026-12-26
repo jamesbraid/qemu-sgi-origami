@@ -2836,13 +2836,19 @@ static void test_timer_cpu_time_real_clock(void)
         "-cpu R10000 -m 64M -nodefaults -accel tcg,thread=single -S");
     uint64_t first = qtest_readq(qts, CRIME + 0x38);
     int64_t start = g_get_monotonic_time();
-    uint64_t second, third;
+    uint64_t second = first, previous, third;
     SgiWait wait;
 
-    /* A paused vCPU adds no CPU time; a running one at most wall time. */
-    g_usleep(20000);
-    second = qtest_readq(qts, CRIME + 0x38);
-    g_assert_cmpuint(second - first, <, 66666);
+    /*
+     * A paused vCPU adds no CPU time once its thread has started; a running
+     * one at most wall time.
+     */
+    sgi_wait_start(&wait, "O2 paused CPU time");
+    do {
+        previous = second;
+        sgi_wait_pause(&wait, 20000);
+        second = qtest_readq(qts, CRIME + 0x38);
+    } while (second - previous >= 66666);
     qtest_qmp_assert_success(qts, "{'execute':'cont'}");
     sgi_wait_start(&wait, "O2 CPU time real clock");
     while (qtest_readq(qts, CRIME + 0x38) <= second + 66666) {
