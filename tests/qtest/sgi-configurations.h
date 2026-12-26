@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * Every standard size with each processor that comes in it, and the tests'
+ * The standard sizes with the processors that come in them, and the tests'
  * compositions, as a launcher resolves them with check-sgi-machine.
  */
 #ifndef SGI_CONFIGURATIONS_H
@@ -99,16 +99,48 @@ static inline QDict *sgi_configuration(QTestState *qts, QDict *machine,
     return c;
 }
 
+/* How many of @sizes are smaller than @size. */
+static inline size_t sgi_size_rank(QList *sizes, QDict *size)
+{
+    int64_t nodes = qdict_get_int(size, "nodes");
+    int64_t smp = qdict_get_int(size, "smp");
+    const QListEntry *e;
+    size_t rank = 0;
+
+    QLIST_FOREACH_ENTRY(sizes, e) {
+        QDict *other = qobject_to(QDict, qlist_entry_obj(e));
+        int64_t boards = qdict_get_int(other, "nodes");
+
+        rank += boards < nodes ||
+                (boards == nodes && qdict_get_int(other, "smp") < smp);
+    }
+    return rank;
+}
+
+/*
+ * Without @every, only the smallest, default, middle and largest size, and
+ * each processor but the default in one of them.
+ */
 static inline void sgi_add_standard(QTestState *qts, QList *all,
-                                    QDict *machine)
+                                    QDict *machine, bool every)
 {
     const char *name = qdict_get_str(machine, "name");
+    QList *sizes = qdict_get_qlist(machine, "sizes");
+    QList *processors = qdict_get_qlist(machine, "processors");
+    g_autoptr(GHashTable) seen = g_hash_table_new(g_str_hash, g_str_equal);
+    size_t count = qlist_size(sizes);
     const QListEntry *s, *p;
 
-    QLIST_FOREACH_ENTRY(qdict_get_qlist(machine, "sizes"), s) {
+    QLIST_FOREACH_ENTRY(sizes, s) {
         QDict *size = qobject_to(QDict, qlist_entry_obj(s));
+        size_t rank = sgi_size_rank(sizes, size);
 
-        QLIST_FOREACH_ENTRY(qdict_get_qlist(machine, "processors"), p) {
+        /* The default size is the first listed. */
+        if (!every && s != qlist_first(sizes) &&
+            rank && rank != count / 2 && rank != count - 1) {
+            continue;
+        }
+        QLIST_FOREACH_ENTRY(processors, p) {
             QDict *processor = qobject_to(QDict, qlist_entry_obj(p));
             const char *id = qdict_get_str(processor, "id");
             int64_t nodes = qdict_get_int(size, "nodes");
@@ -117,6 +149,10 @@ static inline void sgi_add_standard(QTestState *qts, QList *all,
                 "%s,nodes=%" PRId64 ",processor=%s", name, nodes, id);
             QDict *c;
 
+            if (!every && !qdict_get_bool(processor, "default") &&
+                g_hash_table_contains(seen, id)) {
+                continue;
+            }
             qdict_put_str(arguments, "machine", name);
             qdict_put_int(arguments, "smp", qdict_get_int(size, "smp"));
             qdict_put_int(arguments, "nodes", nodes);
@@ -125,11 +161,13 @@ static inline void sgi_add_standard(QTestState *qts, QList *all,
                                   arguments);
             if (c) {
                 qlist_append(all, c);
+                g_hash_table_add(seen, (gpointer)id);
             } else {
                 g_assert_false(qdict_get_bool(processor, "default"));
             }
         }
     }
+    g_assert_cmpuint(g_hash_table_size(seen), ==, qlist_size(processors));
 }
 
 static inline void sgi_add_composition(QTestState *qts, QList *all,
@@ -161,8 +199,8 @@ static inline void sgi_add_composition(QTestState *qts, QList *all,
     }
 }
 
-/* Every configuration the emulator under test reports, and the others. */
-static inline QList *sgi_query_configurations(QTestState *qts)
+/* The configurations sgi_add_standard() picks, and the others. */
+static inline QList *sgi_select_configurations(QTestState *qts, bool every)
 {
     static const struct {
         const char *id, *options;
@@ -190,13 +228,20 @@ static inline QList *sgi_query_configurations(QTestState *qts)
     const QListEntry *m;
 
     QLIST_FOREACH_ENTRY(machines, m) {
-        sgi_add_standard(qts, all, qobject_to(QDict, qlist_entry_obj(m)));
+        sgi_add_standard(qts, all, qobject_to(QDict, qlist_entry_obj(m)),
+                         every);
     }
     for (size_t i = 0; i < G_N_ELEMENTS(compositions); i++) {
         sgi_add_composition(qts, all, machines, compositions[i].id,
                             compositions[i].options);
     }
     return all;
+}
+
+/* Every configuration the emulator under test reports, and the others. */
+static inline QList *sgi_query_configurations(QTestState *qts)
+{
+    return sgi_select_configurations(qts, true);
 }
 
 #endif /* SGI_CONFIGURATIONS_H */

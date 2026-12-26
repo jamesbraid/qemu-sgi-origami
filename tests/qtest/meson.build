@@ -57,9 +57,9 @@ slow_qtests = {
   # at a loaded host, 2026-11-08, 252 in 513 s at one, 2026-11-25, and 260 in
   # 833 s at one, 2026-11-27; twice that.
   'sgi-catalogue-launch-test': 1700,
-  # Its cases start most machines, and once more for each option board. 128 s
-  # at load 270, 2026-12-23; three times that.
-  'sgi-machine-describe-test': 390,
+  # A thorough run took 262 s at load 145, and is estimated at 643 s in CI,
+  # where libqtest reads replies slowly, 2026-12-26; about twice that.
+  'sgi-machine-describe-test': 1300,
   # Three times its slowest CI full-run duration.
   'sgi-crime-mte-test': 690,
   # Its 27 cases each start a Malta machine. Three times its slowest CI

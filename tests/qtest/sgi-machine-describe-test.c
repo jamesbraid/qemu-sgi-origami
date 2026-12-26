@@ -222,31 +222,47 @@ static void check_slot_modules(QDict *found)
     }
 }
 
+/* Each memory size @c lists passes the check. */
+static void check_memory_sizes(QDict *c)
+{
+    const QListEntry *e;
+
+    QLIST_FOREACH_ENTRY(qdict_get_qlist(qdict_get_qdict(c, "memory"),
+                                        "accepted-mib"), e) {
+        g_autoptr(QDict) sized =
+            qdict_clone_shallow(qdict_get_qdict(c, "arguments"));
+        g_autoptr(QDict) answer = NULL;
+
+        qdict_put_obj(sized, "memory-per-node-mib",
+                      qobject_ref(qlist_entry_obj(e)));
+        answer = sgi_check(none, sized);
+        g_assert_true(qlist_empty(qdict_get_qlist(answer, "problems")));
+    }
+}
+
 /*
- * Each configuration passes the check with each memory size. The modules and
+ * Each configuration passes the check, and each memory size. The modules and
  * cables an answer names give the same answer when asked for.
  */
 static void test_described_pass(void)
 {
-    g_autoptr(QList) configurations = sgi_query_configurations(none);
-    const QListEntry *e, *size;
+    g_autoptr(QList) configurations =
+        sgi_select_configurations(none, g_test_slow());
+    g_autoptr(GHashTable) sized = g_hash_table_new_full(
+        g_str_hash, g_str_equal, g_free, NULL);
+    const QListEntry *e;
 
     QLIST_FOREACH_ENTRY(configurations, e) {
         QDict *c = qobject_to(QDict, qlist_entry_obj(e));
-        QDict *arguments = qdict_get_qdict(c, "arguments");
         QDict *found = qdict_get_qdict(c, "configuration");
 
         g_test_message("%s", qdict_get_str(c, "id"));
         check_requirements(found);
-        QLIST_FOREACH_ENTRY(qdict_get_qlist(qdict_get_qdict(c, "memory"),
-                                            "accepted-mib"), size) {
-            g_autoptr(QDict) sized = qdict_clone_shallow(arguments);
-            g_autoptr(QDict) answer = NULL;
-
-            qdict_put_obj(sized, "memory-per-node-mib",
-                          qobject_ref(qlist_entry_obj(size)));
-            answer = sgi_check(none, sized);
-            g_assert_true(qlist_empty(qdict_get_qlist(answer, "problems")));
+        /* The processor alone decides which memory sizes a board takes. */
+        if (g_hash_table_add(sized, g_strdup_printf("%s %s",
+                qdict_get_str(c, "machine"),
+                qdict_get_str(found, "processor"))) || g_test_slow()) {
+            check_memory_sizes(c);
         }
         if (qdict_haskey(found, "modules")) {
             g_autoptr(QDict) written = qdict_new();
@@ -1129,12 +1145,13 @@ static bool start_boards(QDict *c, unsigned int nth)
 }
 
 /*
- * Every board described starts in every slot, on each number of nodes up to
- * two modules of a rack: a larger rack repeats their slots.
+ * Every board described starts in every slot of the sizes this run checks, up
+ * to two modules of a rack: a larger rack repeats their slots.
  */
 static void test_boards_start(void)
 {
-    g_autoptr(QList) configurations = sgi_query_configurations(none);
+    g_autoptr(QList) configurations =
+        sgi_select_configurations(none, g_test_slow());
     g_autoptr(GHashTable) seen = g_hash_table_new_full(g_str_hash, g_str_equal,
                                                        g_free, NULL);
     const QListEntry *e;
@@ -1882,8 +1899,9 @@ static void check_start_input(QDict *c)
 /* Every Altix and Prism, and Origins with one brick and with partitions. */
 static void test_start_input(void)
 {
-    g_autoptr(QList) configurations = sgi_query_configurations(none);
     bool sn2 = g_str_equal(qtest_get_arch(), "ia64");
+    g_autoptr(QList) configurations =
+        sgi_select_configurations(none, sn2 || g_test_slow());
     unsigned int partitioned = 0, started = 0;
     const QListEntry *e;
 
