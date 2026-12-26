@@ -3,6 +3,7 @@
  * The TIO registers the model gives no behaviour of their own: the offsets of
  * SGI's diagnostic register description, less the rows sgi-tio.c lists.
  * Generated; the reset value of each is not known.
+ * Interim: chips' generated TIO header replaces this table.
  */
 
     { 0x90000580, 8, 0x80, ROW_STORE },

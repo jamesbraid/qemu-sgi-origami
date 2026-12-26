@@ -3,6 +3,7 @@
  * The SHub 2 registers the model gives no behaviour of their own: the offsets
  * of SGI's diagnostic register description, less the rows sgi-shub2.c lists.
  * Generated; the offsets are SGI's, the reset value of each is not known.
+ * Interim: chips' generated SHub 2 header replaces this table.
  */
 
     ROWS(0x80, K_NAMED, 8, 0x8),

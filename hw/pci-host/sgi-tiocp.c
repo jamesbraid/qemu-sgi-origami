@@ -42,6 +42,7 @@
 #define TIOCP_MEM_BASE      0x40000000
 #define TIOCP_MEM_SIZE      0x40000000
 
+/* Interim: chips' generated TIOCP header replaces these offsets. */
 #define CP_ID               0x000
 #define CP_STATUS           0x008
 #define CP_CONTROL          0x020
