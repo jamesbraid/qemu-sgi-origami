@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 """The Altix products run on qemu-system-ia64, not qemu-system-mips64."""
 import copy
+import json
 import pathlib
 import sys
 import unittest
@@ -309,6 +310,25 @@ class PrismCatalogueTests(unittest.TestCase):
              for c in topology["cables"]], [[(0, 1), (1, 0)]])
         self.assertEqual([m["nodes"] for m in topology["modules"]],
                          [[0], [1]])
+
+    def test_the_shipped_prism_keeps_its_letter_slot_pipes_and_cable(self):
+        shipped = json.loads((MODELS.parent / "catalogue/prism-power.json")
+                             .read_text())
+        [letter] = shipped["parts"]["properties"]
+        self.assertEqual(
+            (letter["name"], letter["default"], letter["default-provenance"],
+             letter["values"], letter["slots"]["keys"]),
+            ("xg2n-type-code", "98", "inferred", ["94", "98", "108"], ["1"]))
+        graphics = shipped["build"]["graphics"]
+        self.assertEqual(graphics["max-pipes"], 2)
+        self.assertEqual(
+            [(s["name"], {p["name"]: p["value"] for p in s["placement"]},
+              "default" in s) for s in graphics["slots"]],
+            [("xg2n-pipe", {"bus": "tioca-pci", "addr": "0"}, True),
+             ("xg2n-pipe-1", {"bus": "tioca1-pci", "addr": "0"}, False)])
+        self.assertEqual(
+            [[(e["index"], e["port"]) for e in c["ends"]]
+             for c in shipped["build"]["cables"]], [[(0, 1), (1, 0)]])
 
     def test_the_xg2n_must_be_the_fixed_population(self):
         model = self.model()
