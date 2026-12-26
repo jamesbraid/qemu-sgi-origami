@@ -434,10 +434,13 @@ sgi_pic_qtests = \
     config_all_devices.has_key('CONFIG_PCI_BRIDGE')) or
    config_all_devices.has_key('CONFIG_ALTIX350') ? ['sgi-pic-test'] : [])
 
+# One registration for the three programs that describe SGI machines.
+sgi_machine_describe_qtests = ['sgi-machine-describe-test']
+
 qtests_ia64 = ['ia64-cpu-test', 'ia64-gdb-test'] + sgi_pic_qtests + \
   (config_all_devices.has_key('CONFIG_ALTIX350') and
    config_all_devices.has_key('CONFIG_ALTIX330') ?
-   ['sgi-machine-describe-test'] : []) + \
+   sgi_machine_describe_qtests : []) + \
   (config_all_devices.has_key('CONFIG_ALTIX350') ?
    ['sgi-altix350-test', 'sgi-altix350-multimodule-test', 'sgi-shub-test',
     'sgi-shub2-test', 'sgi-sn2-node-test', 'sgi-nl4-router-test',
@@ -812,7 +815,7 @@ sgi_qtests = \
   (config_all_devices.has_key('CONFIG_SGI_OCTANE') and
    config_all_devices.has_key('CONFIG_SGI_SN0') and
    config_all_devices.has_key('CONFIG_SGI_SN1') ?
-    ['sgi-catalogue-launch-test', 'sgi-machine-describe-test'] : []) + \
+    ['sgi-catalogue-launch-test'] + sgi_machine_describe_qtests : []) + \
   (config_all_devices.has_key('CONFIG_SGI_OCTANE') and
    config_all_devices.has_key('CONFIG_SGI_SN0') and
    config_all_devices.has_key('CONFIG_SGI_SN1') and
@@ -962,8 +965,7 @@ qtests_mips64 = qtests_mips + qtests_jazz + sgi_qtests + ['qtest-debug-test',
   sgi_register_reset_qtests
 
 qtests_mips64el = qtests_mips + qtests_jazz + \
-  (config_all_devices.has_key('CONFIG_JAZZ') ?
-   ['sgi-machine-describe-test'] : [])
+  (config_all_devices.has_key('CONFIG_JAZZ') ? sgi_machine_describe_qtests : [])
 
 qtests_ppc = \
   qtests_filter + \
