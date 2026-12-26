@@ -1452,7 +1452,7 @@ class FuelTests(unittest.TestCase):
         self.assertEqual(
             [item["default"] for item in _descriptions()["o2"]["properties"]
              if "default" in item],
-            ["0", "disabled", "unlocked", "unlocked", "off", "off", "off"])
+            ["0", "disabled", "unlocked", "unlocked", "off", "on", "off"])
 
     def test_every_default_has_a_provenance_and_a_basis(self):
         """A default is shown with how well it is known and where it is

@@ -521,7 +521,7 @@ Components and connections
      - :doc:`hardware/aic7880`
    * - VICE
      - Video and image compression engine
-     - ``vice=on`` only
+     - unless ``vice=off``
      - :doc:`hardware/vice`
 
 The processor reaches CRIME over its system interface, and CRIME owns
@@ -534,11 +534,11 @@ sixteen CRIME inputs. The CRIME page gives the bit
 assignment (:src:`sgi-crime-1.5-spec PDF p. 106-108`). MACE's Ethernet,
 peripheral and PCI DMA reach memory through CRIME's decoded banks.
 
-The machine always builds every part in the table except VICE, which it
-fits only with ``vice=on`` (:doc:`hardware/vice`). Without it the first
-1 MiB of the VICE aperture accepts and discards every write and fails
-every read,
-standing in for an absent chip behind CRIME's accept-every-write rule
+The machine always builds every part in the table except VICE, which
+``vice=off`` leaves out; it is fitted by default, as on every O2
+(:doc:`hardware/vice`, which gives the model's speed limits). Without it the
+first 1 MiB of the VICE aperture accepts and discards every write and fails
+every read, standing in for an absent chip behind CRIME's accept-every-write rule
 (:src:`sgi-crime-1.5-spec`, Table 5-1), an *approximation*: the draft
 covers CRIME 1.5 only, and what an R10000 or R5000 board does with a
 write nothing claims is *unknown*. IRIX stores to that window at start-up
@@ -610,7 +610,7 @@ model maps. Where the two differ, the modelled size is an
    * - ``0x17000000``
      - 16 MiB
      - 1 MiB
-     - VICE registers and RAM with ``vice=on``; otherwise writes are
+     - VICE registers and RAM; with ``vice=off`` writes are
        discarded and reads fail
    * - ``0x18000000``
      - 32 MiB
@@ -1127,7 +1127,7 @@ Model limits
   (``scripts/ci/sgi-boot-matrix.py``) is set up to boot the R10000 O2 at
   1 GiB; its results were not checked for this page. The IRIX boots in
   :ref:`sgi-ip32-model-boots` were run by hand.
-- VICE, USB, the camera and the analog video module are
+- USB, the camera and the analog video module are
   not fitted unless asked for (:ref:`sgi-mace-av`). The PCI option slot takes one
   card (:ref:`sgi-ip32-pci-slot`).
 - Memory is a count of equal banks, all 128 MiB or all 32 MiB; mixed

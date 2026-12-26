@@ -1602,6 +1602,7 @@ static void o2_instance_init(Object *obj)
     s->rom_pad_byte = UINT16_MAX;
     s->phy_address = UINT8_MAX;
     s->storage_event_fd = -1;
+    s->vice = true;
 }
 
 static void o2_add_test_properties(Object *obj);
@@ -2913,9 +2914,8 @@ static void o2_class_init(ObjectClass *oc, const void *data)
         "Needs a little-endian host.");
     object_class_property_add_bool(oc, "vice", o2_get_vice, o2_set_vice);
     object_class_property_set_description(oc, "vice",
-        "Fit the VICE imaging engine every O2 has.  Off by default: a job "
-        "can miss IRIX's one-second limit without instruction counting, "
-        "and the decoded pictures are not yet checked.");
+        "Fit the VICE imaging engine every O2 has.  On by default; off "
+        "models a board without it.");
     sgi_machine_class_add_idle_detect(oc,
         offsetof(O2MachineState, idle_detect));
     mc->init = o2_init;

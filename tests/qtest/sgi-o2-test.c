@@ -2864,6 +2864,16 @@ static void test_iris_renderer(void)
     }
 }
 
+/* A plain O2 has the chip. */
+static void test_vice_default(void)
+{
+    QTestState *qts = qtest_init("-M o2,register-test-profile=on "
+                                 "-cpu R10000 -m 64M -nodefaults -accel qtest");
+
+    g_assert_cmphex(qtest_readl(qts, 0x1700000c), ==, 0xe3);
+    qtest_quit(qts);
+}
+
 /* vice=on: the ID, IRIX's presence probe, and DMA through CRIME's window. */
 static void test_vice(void)
 {
@@ -3553,7 +3563,7 @@ static void test_gbe11_registers(void)
 
     g_assert_true(g_file_set_contents(path, image, sizeof(image), NULL));
     base = g_strdup_printf(
-        "o2,register-test-profile=on,bank-profile=8x128m-synthetic,"
+        "o2,vice=off,register-test-profile=on,bank-profile=8x128m-synthetic,"
         "reset-low-ram-approx=on,empty-renderer-status=on,"
         "prom-private-window=on,prom-sb64-reset=on,"
         "password-clear-input=0,rom-image=%s,rom-size=524288,rom-offset=0,rom-pad-byte=238",
@@ -10227,7 +10237,7 @@ static void run_vice_window(bool r5000, bool load)
 
     o2_product_prepare(&t);
     o2_vice_image(&t, load);
-    machine = g_strdup_printf("%s%s", t.machine,
+    machine = g_strdup_printf("%s,vice=off%s", t.machine,
                               r5000 ? ",processor=" O2_R5000_ID : "");
     qts = qtest_initf(MEMTX_TEST_DEVICE "-M %s -cpu %s -nodefaults "
                       "-accel tcg,thread=single -S", machine,
@@ -11141,6 +11151,7 @@ int main(int argc, char **argv)
         add_case("o2/iris-renderer", test_iris_renderer);
     }
     add_case("o2/interrupt-chain", test_interrupt_chain);
+    add_case("o2/vice-default", test_vice_default);
     add_case("o2/vice", test_vice);
     add_case("o2/vice-job", test_vice_job);
     add_case("o2/vice-busy", test_vice_busy);

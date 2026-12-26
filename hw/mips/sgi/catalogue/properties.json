@@ -200,7 +200,7 @@
   "name": "vice", "kind": "boolean",
   "target": {"kind": "machine", "property": "vice", "form": "plain"},
   "allow-empty": false, "identity": false,
-  "description": "Fit the VICE imaging engine, which every O2 has. Its processors run, and IRIX's JPEG conversion uses it."
+  "description": "Fit the VICE imaging engine, which every O2 has. IRIX's JPEG, MPEG-1 and DV converters use it."
  },
  {
   "name": "poll-sleep", "kind": "boolean",
