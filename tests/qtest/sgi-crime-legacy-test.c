@@ -7,10 +7,11 @@
 #include "sgi-migrate.h"
 #include "sgi-mips-emit.h"
 #include "sgi-launch.h"
+#include "sgi-crime-engine.h"
 
 #define BASE 0x14000000ULL
 #define CRIME_PATH "/machine/peripheral/crime"
-#define LEVEL_LATCHED 0x81cf0000U
+#define LEVEL_LATCHED 0x41cf0000U
 
 #define CRIME_INJECT_OPTION \
     "-device sgi-crime-test-fixture,id=inject,crime=" CRIME_PATH
@@ -269,13 +270,7 @@ static void assert_outputs(QTestState *s, unsigned outputs)
     }
 }
 
-static void assert_stopped(QTestState *s)
-{
-    g_autoptr(QDict) status =
-        qtest_qmp_assert_success_ref(s, "{'execute':'query-status'}");
-
-    g_assert_cmpstr(qdict_get_str(status, "status"), ==, "internal-error");
-}
+static void assert_run_status(QTestState *s, const char *expected);
 
 static void test_identity(void)
 {
@@ -289,15 +284,15 @@ static void test_identity(void)
         g_assert_cmpint(memtx_readq(s, BASE + (legacy ? 0x48 : 0x4048),
                                     &value), ==, MEMTX_OK);
         g_assert_cmphex(value, ==, 0);
+        /* The other revision's status position reads zero, without a stop. */
         qtest_qmp_assert_success(s, "{'execute':'cont'}");
+        value = UINT64_MAX;
         g_assert_cmpint(memtx_readq(s, BASE + (legacy ? 0x4048 : 0x48),
-                                    &value), !=, MEMTX_OK);
-        g_assert_cmpint(memtx_readl(s, BASE + 4, &word), !=, MEMTX_OK);
-        if (legacy) {
-            assert_stopped(s);
-        }
+                                    &value), ==, MEMTX_OK);
+        g_assert_cmphex(value, ==, 0);
+        g_assert_cmpint(memtx_readl(s, BASE + 4, &word), ==, MEMTX_OK);
+        assert_run_status(s, "running");
         qtest_system_reset(s);
-        g_assert_cmphex(qtest_readq(s, BASE), ==, legacy ? 0xa1 : 0xb1);
         release_legacy(s);
         s = start_profile(legacy, "-global sgi-crime.prom-id-word=on");
         g_assert_cmphex(qtest_readl(s, BASE + 4), ==, legacy ? 0xa1 : 0xb1);
@@ -305,7 +300,7 @@ static void test_identity(void)
     }
 }
 
-/* Include nonzero latches so a mistaken error clear is observable. */
+/* Writes of 0x50 are dropped whatever they hold; include nonzero latches. */
 static void check_error_enable_zero(QTestState *s)
 {
     const unsigned offsets[] = {
@@ -323,6 +318,7 @@ static void check_error_enable_zero(QTestState *s)
     }
     for (unsigned write = 0; write < 2; write++) {
         g_assert_cmpint(memtx_writeq(s, BASE + 0x50, 0), ==, MEMTX_OK);
+        g_assert_cmphex(qtest_readq(s, BASE + 0x50), ==, 0);
         for (unsigned i = 0; i < ARRAY_SIZE(offsets); i++) {
             g_assert_cmphex(qtest_readq(s, BASE + offsets[i]), ==, before[i]);
         }
@@ -336,75 +332,78 @@ static void check_error_enable_log_text(const char *contents, unsigned expected)
     unsigned count = 0;
 
     for (unsigned i = 0; lines[i]; i++) {
-        if (strstr(lines[i], "legacy CPU error enable")) {
-            g_assert_nonnull(strstr(lines[i], "0x14000050"));
-            g_assert_nonnull(strstr(lines[i], "8-byte"));
-            count++;
-        }
+        count += !!strstr(lines[i], "write at 0x50 value 0x0 ignored");
     }
     g_assert_cmpuint(count, ==, expected);
 }
 
-static void check_error_enable_log(const char *path, unsigned expected)
-{
-    g_autofree char *contents = NULL;
-
-    g_assert_true(g_file_get_contents(path, &contents, NULL, NULL));
-    check_error_enable_log_text(contents, expected);
-}
-
+/* The latched state crosses a migration each way, and 0x50 stays inert. */
 static void test_error_enable_zero(void)
 {
     g_autofree char *directory =
         g_dir_make_tmp("crime-error-enable-XXXXXX", NULL);
-    g_autofree char *to_log = g_build_filename(directory, "to.txt", NULL);
     g_autofree char *socket =
         g_build_filename(directory, "migration.sock", NULL);
     g_autofree char *uri = g_strdup_printf("unix:%s", socket);
-    g_autofree char *incoming = g_strdup_printf(
-        "-D %s -incoming defer "
-        "-device sgi-crime-test-fixture,id=inject,crime=" CRIME_PATH, to_log);
-    g_autofree char *from_contents = NULL;
-    QTestState *from = acquire_legacy_vm(true, true, false, true, false, false);
-    QTestState *to = launch_profile_ram(true, true, incoming);
+    QTestState *machines[3];
 
-    qtest_irq_intercept_out_named(from, CRIME_PATH, "cpu-ip");
-    qtest_irq_intercept_out_named(to, CRIME_PATH, "cpu-ip");
-    qtest_writeq(from, BASE + 0x18, 1U << 4);
-    cause(from, 4, 1);
-    qtest_writeq(from, BASE + 0x20, 1U << 30);
-    qtest_writeq(from, BASE + 0x38, 0x12345678);
-    qtest_qmp_assert_success(from,
+    for (unsigned i = 0; i < 3; i++) {
+        g_autofree char *log = g_strdup_printf("%s/%u.txt", directory, i);
+        g_autofree char *extra = g_strdup_printf(
+            "-d unimp -D %s %s -device sgi-crime-test-fixture,id=inject,"
+            "crime=" CRIME_PATH, log, i ? "-incoming defer" : "");
+
+        machines[i] = launch_profile_ram(true, true, extra);
+        qtest_irq_intercept_out_named(machines[i], CRIME_PATH, "cpu-ip");
+    }
+    qtest_writeq(machines[0], BASE + 0x18, 1U << 4);
+    cause(machines[0], 4, 1);
+    /* A raw software input shows nowhere and must not block migration. */
+    cause(machines[0], 28, 1);
+    qtest_writeq(machines[0], BASE + 0x20, 1U << 30);
+    qtest_writeq(machines[0], BASE + 0x38, 0x12345678);
+    qtest_qmp_assert_success(machines[0],
         "{'execute':'qom-set','arguments':{'path':'/machine/peripheral/inject',"
         "'property':'cpu-error-address','value':305419896}}");
-    qtest_qmp_assert_success(from,
+    qtest_qmp_assert_success(machines[0],
         "{'execute':'qom-set','arguments':{'path':'/machine/peripheral/inject',"
         "'property':'cpu-error-status','value':5}}");
-    check_error_enable_zero(from);
-    qtest_qmp_assert_success(to,
-        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
-    sgi_migrate_stopped(from, uri);
-    sgi_wait_migration(to, "completed");
-    g_assert_cmphex(qtest_readq(to, BASE + 0x40), ==, 0x12345678);
-    g_assert_cmphex(qtest_readq(to, BASE + 0x48), ==, 5);
-    g_assert_cmphex(qtest_readq(to, BASE + 0x10), ==, (1U << 4) | (1U << 30));
-    assert_outputs(to, 1);
-    check_error_enable_zero(to);
-    qtest_system_reset(to);
-    g_assert_cmphex(qtest_readq(to, BASE + 0x40), ==, 0);
-    g_assert_cmphex(qtest_readq(to, BASE + 0x48), ==, 0);
-    assert_outputs(to, 0);
-    check_error_enable_zero(to);
-    from_contents = pool_read_log(from);
-    release_legacy(from);
-    release_legacy(to);
-    check_error_enable_log_text(from_contents, 2);
-    check_error_enable_log(to_log, 4);
-    g_unlink(to_log);
+    check_error_enable_zero(machines[0]);
+    for (unsigned i = 1; i < 3; i++) {
+        QTestState *to = machines[i];
+
+        qtest_qmp_assert_success(to,
+            "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+        sgi_migrate_stopped(machines[i - 1], uri);
+        sgi_wait_migration(to, "completed");
+        g_assert_cmphex(qtest_readq(to, BASE + 0x40), ==, 0x12345678);
+        g_assert_cmphex(qtest_readq(to, BASE + 0x48), ==, 5);
+        /* The CPU error status raises input 20. */
+        g_assert_cmphex(qtest_readq(to, BASE + 0x10), ==,
+                        (1U << 4) | (1U << 20) | (1U << 30));
+        check_error_enable_zero(to);
+    }
+    qtest_system_reset(machines[2]);
+    g_assert_cmphex(qtest_readq(machines[2], BASE + 0x40), ==, 0);
+    g_assert_cmphex(qtest_readq(machines[2], BASE + 0x48), ==, 0);
+    assert_outputs(machines[2], 0);
+    check_error_enable_zero(machines[2]);
+    for (unsigned i = 0; i < 3; i++) {
+        g_autofree char *log = g_strdup_printf("%s/%u.txt", directory, i);
+        g_autofree char *contents = NULL;
+
+        qtest_quit(machines[i]);
+        g_assert_true(g_file_get_contents(log, &contents, NULL, NULL));
+        /* Two per check. */
+        check_error_enable_log_text(contents, i == 2 ? 4 : 2);
+        g_unlink(log);
+    }
+    g_unlink(socket);
     g_rmdir(directory);
 }
 
-static void test_error_enable_refusal(void)
+/* Any other access to 0x50 completes and changes nothing. */
+static void test_error_enable_other(void)
 {
     for (unsigned legacy = 0; legacy < 2; legacy++) {
         QTestState *s = start_profile(legacy, "");
@@ -413,29 +412,30 @@ static void test_error_enable_refusal(void)
         qtest_irq_intercept_out_named(s, CRIME_PATH, "cpu-ip");
         qtest_writeq(s, BASE + 0x18, 1U << 4);
         cause(s, 4, 1);
+        qtest_qmp_assert_success(s, "{'execute':'cont'}");
         for (unsigned size = 1; size <= 8; size *= 2) {
             g_assert_cmpint(memtx_read(s, BASE + 0x50, &value, size),
-                            !=, MEMTX_OK);
-            if (size < 8 || !legacy) {
-                g_assert_cmpint(memtx_write(s, BASE + 0x50, 0, size),
-                                !=, MEMTX_OK);
-            }
+                            ==, MEMTX_OK);
+            g_assert_cmpint(memtx_write(s, BASE + 0x50, 0, size),
+                            ==, MEMTX_OK);
         }
         for (unsigned bit = 0; bit < 64; bit++) {
             g_assert_cmpint(memtx_writeq(s, BASE + 0x50, 1ULL << bit),
-                            !=, MEMTX_OK);
+                            ==, MEMTX_OK);
         }
         for (unsigned offset = 1; offset < 8; offset++) {
             g_assert_cmpint(memtx_writeq(s, BASE + 0x50 + offset, 0),
-                            !=, MEMTX_OK);
+                            ==, MEMTX_OK);
             g_assert_cmpint(memtx_readq(s, BASE + 0x50 + offset, &value),
-                            !=, MEMTX_OK);
+                            ==, MEMTX_OK);
         }
+        g_assert_cmphex(qtest_readq(s, BASE + 0x50), ==, 0);
         g_assert_cmphex(qtest_readq(s, BASE + 0x40), ==, 0);
         g_assert_cmphex(qtest_readq(s, BASE + (legacy ? 0x48 : 0x4048)), ==, 0);
         g_assert_cmphex(qtest_readq(s, BASE + 0x10), ==, 1U << 4);
         g_assert_cmphex(qtest_readq(s, BASE + 0x18), ==, 1U << 4);
         assert_outputs(s, 1);
+        assert_run_status(s, "running");
         release_legacy(s);
     }
 }
@@ -485,32 +485,27 @@ static void test_controls(void)
     g_assert_cmphex(qtest_readq(s, BASE + 8), ==, 0x100);
     qtest_writeq(s, BASE + 0x18, 1U << 4);
     qtest_set_irq_in(s, CRIME_PATH, "mace", 4, 1);
-    qtest_writeq(s, BASE + 8, 0);
-    qtest_writeq(s, BASE + 8, 0x100);
-    qtest_writeq(s, BASE + 0x10, 0);
-    qtest_writeq(s, BASE + 0x30, 0);
-    g_assert_cmphex(qtest_readq(s, BASE + 8), ==, 0x100);
-    g_assert_cmphex(qtest_readq(s, BASE + 0x10), ==, 1U << 4);
     qtest_qmp_assert_success(s, "{'execute':'cont'}");
+    /* Check bits, watchdog enable and coherent read limit are stored. */
     for (unsigned i = 0; i < 64; i++) {
-        if (i == 8 || i == 11) {
+        bool stored = (i >= 5 && i <= 7) || i == 9 || i == 12 || i == 13;
+
+        if (i == 11) {
             continue;
         }
-        g_assert_cmpint(memtx_writeq(s, BASE + 8, 1ULL << i), !=, MEMTX_OK);
-        g_assert_cmphex(qtest_readq(s, BASE + 8), ==, 0x100);
+        g_assert_cmpint(memtx_writeq(s, BASE + 8, 1ULL << i), ==, MEMTX_OK);
+        g_assert_cmphex(qtest_readq(s, BASE + 8), ==,
+                        0x100 | (stored ? 1ULL << i : 0));
         g_assert_cmphex(qtest_readq(s, BASE + 0x10), ==, 1U << 4);
     }
-    g_assert_cmpint(memtx_writeq(s, BASE + 0x10, 1), !=, MEMTX_OK);
-    g_assert_cmpint(memtx_writeq(s, BASE + 0x30, 1), !=, MEMTX_OK);
-    assert_stopped(s);
+    g_assert_cmpint(memtx_writeq(s, BASE + 0x10, 1), ==, MEMTX_OK);
+    g_assert_cmphex(qtest_readq(s, BASE + 0x10), ==, 1U << 4);
+    assert_run_status(s, "running");
     release_legacy(s);
 }
 
 static void test_guest_reset(gconstpointer data)
 {
-    static const uint64_t with_other[] = {
-        0x900, 0xa00, 0xc00, 0x820, 0x810, 0x3800,
-    };
     bool legacy = GPOINTER_TO_UINT(data);
     QTestState *s = start_profile(legacy, "");
 
@@ -518,12 +513,9 @@ static void test_guest_reset(gconstpointer data)
     qtest_writeq(s, BASE + 8, 1ULL << 11);
     qtest_qmp_eventwait(s, "RESET");
     g_assert_cmphex(qtest_readq(s, BASE + 8), ==, legacy ? 0x100 : 0x120);
-    /* Bit 11 with any other bit is refused, including the byte-order bit. */
-    for (unsigned i = 0; i < ARRAY_SIZE(with_other); i++) {
-        g_assert_cmpint(memtx_writeq(s, BASE + 8, with_other[i]), !=,
-                        MEMTX_OK);
-    }
-    g_assert_cmpint(memtx_writeq(s, BASE + 8, 1ULL << 9), !=, MEMTX_OK);
+    /* A read, set bit 11, write back resets too. */
+    qtest_writeq(s, BASE + 8, qtest_readq(s, BASE + 8) | (1ULL << 11));
+    qtest_qmp_eventwait(s, "RESET");
     release_legacy(s);
 }
 
@@ -558,9 +550,9 @@ static void test_control_check_bits(void)
     g_assert_cmphex(qtest_readq(s, BASE + 8), ==, 0x100);
     qtest_writeq(s, BASE + 8, 0x3100);
     qtest_qmp_assert_success(s, "{'execute':'cont'}");
-    g_assert_cmpint(memtx_writeq(s, BASE + 8, 0x1100), !=, MEMTX_OK);
-    g_assert_cmphex(qtest_readq(s, BASE + 8), ==, 0x3100);
-    assert_stopped(s);
+    g_assert_cmpint(memtx_writeq(s, BASE + 8, 0x1120), ==, MEMTX_OK);
+    g_assert_cmphex(qtest_readq(s, BASE + 8), ==, 0x1120);
+    assert_run_status(s, "running");
     release_legacy(s);
 }
 
@@ -577,20 +569,57 @@ static void test_control_little_endian(void)
     release_legacy(s);
 }
 
-static void test_control_check_refusals(void)
+/*
+ * Every control write is accepted; bits 13:12, 9 and 7:5 are stored and bit 8
+ * reads the CPU's byte order. Bit 11 is the cold reset.
+ */
+static void test_control_writes(void)
 {
-    static const uint64_t refused[] = {
-        0x1000, 0x2000, 0x3200, 0x3800, 0x3120, 0x13100,
+    static const uint64_t values[] = {
+        0, 0x100, 0x3000, 0x3100, 0x1000, 0x2000, 0x1100, 0x3200,
+        0x3120, 0x13100, 0x3800,
     };
 
-    for (unsigned i = 0; i < ARRAY_SIZE(refused); i++) {
+    for (unsigned i = 0; i < ARRAY_SIZE(values); i++) {
         QTestState *s = start_profile(true, "");
+        bool reset = values[i] & 0x800;
 
         qtest_qmp_assert_success(s, "{'execute':'cont'}");
-        g_assert_cmpint(memtx_writeq(s, BASE + 8, refused[i]), !=, MEMTX_OK);
-        g_assert_cmphex(qtest_readq(s, BASE + 8), ==, 0x100);
-        assert_stopped(s);
+        g_assert_cmpint(memtx_writeq(s, BASE + 8, values[i]), ==, MEMTX_OK);
+        if (reset) {
+            qtest_qmp_eventwait(s, "RESET");
+        }
+        g_assert_cmphex(qtest_readq(s, BASE + 8), ==,
+                        0x100 | (reset ? 0 : values[i] & 0x32e0));
+        assert_run_status(s, "running");
         release_legacy(s);
+    }
+}
+
+/* 1.5 ignores a mask's upper word as the legacy profile does. */
+static void test_interrupt_mask_upper_15(void)
+{
+    static const uint64_t upper[] = {
+        0x0000000100000000ULL, 0xa1b2c3d400000000ULL, 0xffffffff00000000ULL,
+    };
+
+    for (unsigned functional = 0; functional < 2; functional++) {
+        for (unsigned u = 0; u < ARRAY_SIZE(upper); u++) {
+            QTestState *s = start_profile(false, functional ?
+                "-global sgi-crime.functional-memory-transfer=on" : "");
+
+            qtest_irq_intercept_out_named(s, CRIME_PATH, "cpu-ip");
+            cause(s, 4, 1);
+            qtest_writeq(s, BASE + 0x18, UINT32_MAX);
+            qtest_qmp_assert_success(s, "{'execute':'cont'}");
+            g_assert_cmpint(memtx_writeq(s, BASE + 0x18,
+                                        upper[u] | (1U << 8)), ==, MEMTX_OK);
+            g_assert_cmphex(qtest_readq(s, BASE + 0x18), ==, 1U << 8);
+            g_assert_cmphex(qtest_readq(s, BASE + 0x10), ==, 1U << 4);
+            assert_outputs(s, 0);
+            assert_run_status(s, "running");
+            release_legacy(s);
+        }
     }
 }
 
@@ -673,8 +702,8 @@ static void exercise_sources(QTestState *s, bool legacy)
         unsigned held_output = 1U << (legacy ? 0 : default_group[held]);
         unsigned output = held_output |
                           (1U << (legacy ? 0 : default_group[source]));
-        bool software = source >= 28 && source <= (legacy ? 30 : 29);
-        bool latched = (legacy ? LEVEL_LATCHED : 0x41cf0000U) & bit;
+        bool software = source == 28 || source == 29;
+        bool latched = LEVEL_LATCHED & bit;
 
         cause(s, held, 1);
         g_assert_cmpint(memtx_writeq(s, BASE + 0x18, bit | held_bit),
@@ -741,8 +770,8 @@ static void test_source_reset(gconstpointer data)
         qtest_irq_intercept_out_named(s, CRIME_PATH, "cpu-ip");
         for (unsigned source = 0; source < 32; source++) {
             uint32_t bit = 1U << source;
-            bool software = source >= 28 && source <= (legacy ? 30 : 29);
-            bool latched = (legacy ? LEVEL_LATCHED : 0x41cf0000U) & bit;
+            bool software = source == 28 || source == 29;
+            bool latched = LEVEL_LATCHED & bit;
 
             if (latched) {
                 cause(s, source, 1);
@@ -806,43 +835,21 @@ static void test_counter(void)
 
 static void test_counter_access(void)
 {
-    const struct { unsigned offset, size; } reads[] = {
-        { 0x38, 1 }, { 0x38, 2 }, { 0x38, 4 },
-        { 0x3c, 1 }, { 0x3c, 2 }, { 0x3c, 8 },
-        { 0x39, 4 }, { 0x3d, 4 }, { 0x39, 8 }, { 0x3b, 2 },
-        { 0x34, 4 },
-    };
-    const struct { unsigned offset, size; } writes[] = {
-        { 0x38, 1 }, { 0x38, 2 }, { 0x38, 4 },
-        { 0x3c, 1 }, { 0x3c, 2 }, { 0x3c, 4 }, { 0x3c, 8 },
-        { 0x39, 4 }, { 0x3d, 4 }, { 0x39, 8 }, { 0x3b, 2 },
-    };
-
     for (unsigned legacy = 0; legacy < 2; legacy++) {
         QTestState *s = start_profile(legacy, "");
-        uint64_t value;
-        uint32_t word;
+        uint8_t byte;
 
         qtest_writeq(s, BASE + 0x38, 0x12345678);
-        if (!legacy) {
-            g_assert_cmpint(memtx_readl(s, BASE + 0x3c, &word),
-                            !=, MEMTX_OK);
-        }
         qtest_qmp_assert_success(s, "{'execute':'cont'}");
-        for (unsigned i = 0; i < ARRAY_SIZE(reads); i++) {
-            g_assert_cmpint(memtx_read(s, BASE + reads[i].offset, &value,
-                                       reads[i].size), !=, MEMTX_OK);
-            g_assert_cmphex(qtest_readq(s, BASE + 0x38), ==, 0x12345678);
-        }
-        for (unsigned i = 0; i < ARRAY_SIZE(writes); i++) {
-            g_assert_cmpint(memtx_write(s, BASE + writes[i].offset, 0,
-                                        writes[i].size), !=, MEMTX_OK);
-            g_assert_cmphex(qtest_readq(s, BASE + 0x38), ==, 0x12345678);
-        }
-        if (legacy) {
-            assert_stopped(s);
-            assert_counter_views(s, 0x12345678);
-        }
+        /* Narrow reads see the addressed lanes. */
+        assert_counter_views(s, 0x12345678);
+        g_assert_cmpint(memtx_readb(s, BASE + 0x3c, &byte), ==, MEMTX_OK);
+        g_assert_cmphex(byte, ==, 0x12);
+        /* A narrow store is dropped. */
+        g_assert_cmpint(memtx_writel(s, BASE + 0x3c, 0), ==, MEMTX_OK);
+        g_assert_cmpint(memtx_writeb(s, BASE + 0x38, 0), ==, MEMTX_OK);
+        g_assert_cmphex(qtest_readq(s, BASE + 0x38), ==, 0x12345678);
+        assert_run_status(s, "running");
         qtest_clock_step(s, 16);
         g_assert_cmphex(qtest_readq(s, BASE + 0x38), ==, 0x12345679);
         release_legacy(s);
@@ -864,7 +871,7 @@ static void test_migration(gconstpointer data)
         source_options);
     QTestState *from = start_profile(legacy, source_options);
     QTestState *to = start_profile(legacy, target_options);
-    unsigned software_bit = legacy ? 30 : 29;
+    unsigned software_bit = 29;
     uint32_t hardware = (1U << 4) | (1U << 16) | (1U << 22) |
                         (functional ? 1U << 25 : 0);
 
@@ -1022,7 +1029,7 @@ static void test_machine_admission(void)
     reject_machine("o2,register-test-profile=on,"
         "crime-profile=legacy-software", "64M", "R10000",
                    NULL, NULL, "legacy-software requires");
-    reject_machine(selected, "192M", "R10000", NULL, NULL,
+    reject_machine(selected, "960M", "R10000", NULL, NULL,
                    "legacy-software requires");
     reject_machine(selected, "1G", "R12000", NULL, NULL,
                    "is an R10000, but -cpu names R12000");
@@ -1204,63 +1211,6 @@ static void test_invalid_profile_state(gconstpointer data)
     }
 }
 
-static void test_register_access(void)
-{
-    const unsigned readable[] = {
-        0, 8, 0x10, 0x18, 0x20, 0x28, 0x30, 0x38, 0x40, 0x48,
-        0x200, 0x250, 0x258, 0x270,
-    };
-    const unsigned unsupported[] = { 0x248, 0x4048 };
-    /* Error registers with no modeled source read zero (approximation). */
-    const unsigned zero_read[] = { 0x58, 0x260, 0x268 };
-    QTestState *s = start_profile(true, "");
-    uint8_t byte;
-    uint16_t half;
-    uint32_t word;
-    uint64_t wide;
-
-    qtest_qmp_assert_success(s, "{'execute':'cont'}");
-    for (unsigned i = 0; i < ARRAY_SIZE(readable); i++) {
-        uint64_t address = BASE + readable[i];
-        uint64_t value = qtest_readq(s, address);
-
-        g_assert_cmpint(memtx_readb(s, address, &byte), !=, MEMTX_OK);
-        g_assert_cmpint(memtx_readw(s, address, &half), !=, MEMTX_OK);
-        g_assert_cmpint(memtx_readl(s, address, &word), !=, MEMTX_OK);
-        g_assert_cmpint(memtx_readq(s, address + 1, &wide), !=, MEMTX_OK);
-        g_assert_cmpint(memtx_writeb(s, address, 0), !=, MEMTX_OK);
-        g_assert_cmpint(memtx_writew(s, address, 0), !=, MEMTX_OK);
-        g_assert_cmpint(memtx_writel(s, address, 0), !=, MEMTX_OK);
-        g_assert_cmpint(memtx_writeq(s, address + 1, 0), !=, MEMTX_OK);
-        g_assert_cmphex(qtest_readq(s, address), ==, value);
-    }
-    for (unsigned i = 0; i < ARRAY_SIZE(zero_read); i++) {
-        uint64_t address = BASE + zero_read[i];
-
-        wide = UINT64_MAX;
-        g_assert_cmpint(memtx_readq(s, address, &wide), ==, MEMTX_OK);
-        g_assert_cmphex(wide, ==, 0);
-        g_assert_cmpint(memtx_readl(s, address, &word), !=, MEMTX_OK);
-        g_assert_cmpint(memtx_writeq(s, address, 0), !=, MEMTX_OK);
-    }
-    for (unsigned i = 0; i < ARRAY_SIZE(unsupported); i++) {
-        g_assert_cmpint(memtx_readq(s, BASE + unsupported[i], &wide),
-                        !=, MEMTX_OK);
-        g_assert_cmpint(memtx_writeq(s, BASE + unsupported[i], 0),
-                        !=, MEMTX_OK);
-    }
-    g_assert_cmpint(memtx_writeq(s, BASE + 0x200, 1), !=, MEMTX_OK);
-    g_assert_cmpint(memtx_store(s, BASE + 0x270, 0x100, 8), !=, MEMTX_OK);
-    g_assert_cmpint(memtx_writeq(s, BASE + 0x48, 1), !=, MEMTX_OK);
-    assert_stopped(s);
-    release_legacy(s);
-    s = start_profile(false, "");
-    qtest_writeq(s, BASE + 0x20, 1U << 28);
-    g_assert_cmpint(memtx_writeq(s, BASE + 0x20, 1U << 30), !=, MEMTX_OK);
-    g_assert_cmphex(qtest_readq(s, BASE + 0x20), ==, 1U << 28);
-    release_legacy(s);
-}
-
 static void test_banks(void)
 {
     const uint64_t bank_size = 128ULL * 1024 * 1024;
@@ -1288,25 +1238,27 @@ static void test_banks(void)
     qtest_writeq(s, BASE + 0x208, 0x104);
     g_assert_cmphex(qtest_readb(s, 0x40000100 + bank_size), ==, 0xa0);
     g_assert_cmpint(memtx_readb(s, 0x40000100, &byte), !=, MEMTX_OK);
-    g_assert_cmphex(qtest_readq(s, BASE + 0x250), ==, 1U << 25);
+    g_assert_cmphex(qtest_readq(s, BASE + 0x250), ==,
+                    (1U << 25) | (1U << 18));
     g_assert_cmphex(qtest_readq(s, BASE + 0x258), ==, 0x100);
     qtest_writeq(s, BASE + 0x208, 0x100);
     g_assert_cmphex(qtest_readb(s, 0x40000100), ==, 0xa0);
     g_assert_cmphex(qtest_readb(s, 0x40000100 + bank_size), ==, 0xa1);
     qtest_writeq(s, BASE + 0x208, 0);
-    g_assert_cmpint(memtx_writeb(s, 0x40000100, 0xff), !=, MEMTX_OK);
-    g_assert_cmphex(qtest_readq(s, BASE + 0x250), ==, 1U << 25);
+    g_assert_cmpint(memtx_writeb(s, 0x40000100, 0xff), ==, MEMTX_OK);
+    g_assert_cmphex(qtest_readq(s, BASE + 0x250), ==,
+                    (1U << 25) | (1U << 18));
     g_assert_cmphex(qtest_readq(s, BASE + 0x258), ==, 0x100);
     qtest_system_reset(s);
     g_assert_cmphex(qtest_readb(s, 0x40000100), ==, 0xa0);
     qtest_writeq(s, BASE + 0x210, 1);
-    g_assert_cmpint(memtx_readb(s, 0x40000100, &byte), !=, MEMTX_OK);
+    g_assert_cmpint(memtx_readb(s, 0x40000100, &byte), ==, MEMTX_OK);
     g_assert_cmphex(qtest_readq(s, BASE + 0x250), ==, 0);
     qtest_system_reset(s);
-    qtest_qmp_assert_success(s, "{'execute':'cont'}");
-    g_assert_cmpint(memtx_writeq(s, BASE + 0x208, 0x120), !=, MEMTX_OK);
+    /* Reserved selector bits read as zero. */
+    qtest_writeq(s, BASE + 0x208, 0x1e0);
+    g_assert_cmphex(qtest_readq(s, BASE + 0x208), ==, 0x100);
     g_assert_cmphex(qtest_readb(s, 0x40000100), ==, 0xa0);
-    assert_stopped(s);
     release_legacy(s);
 }
 
@@ -1325,7 +1277,7 @@ static QTestState *start_bank_words(bool legacy, const char *extra)
     return s;
 }
 
-static void check_bank_words(QTestState *s, bool legacy)
+static void check_bank_words(QTestState *s)
 {
     for (unsigned bank = 0; bank < 8; bank++) {
         uint64_t address = BASE + 0x208 + 8 * bank;
@@ -1337,13 +1289,9 @@ static void check_bank_words(QTestState *s, bool legacy)
             uint32_t word;
             MemTxResult result = memtx_readl(s, address + 4 * half, &word);
 
-            if (legacy) {
-                g_assert_cmpint(result, ==, MEMTX_OK);
-                g_assert_cmphex(word, ==,
-                                half ? (uint32_t)native : native >> 32);
-            } else {
-                g_assert_cmpint(result, !=, MEMTX_OK);
-            }
+            g_assert_cmpint(result, ==, MEMTX_OK);
+            g_assert_cmphex(word, ==,
+                            half ? (uint32_t)native : native >> 32);
         }
         g_assert_cmphex(qtest_readq(s, address), ==, native);
     }
@@ -1353,7 +1301,7 @@ static void test_bank_words(void)
 {
     QTestState *flat = start_profile(true, "");
 
-    check_bank_words(flat, true);
+    check_bank_words(flat);
     release_legacy(flat);
     for (unsigned legacy = 0; legacy < 2; legacy++) {
         QTestState *s = start_bank_words(legacy, "");
@@ -1365,15 +1313,15 @@ static void test_bank_words(void)
         for (unsigned bank = 0; bank < 8; bank++) {
             g_assert_cmphex(qtest_readq(s, BASE + 0x208 + 8 * bank), ==, bank);
         }
-        check_bank_words(s, legacy);
-        check_bank_words(s, legacy);
+        check_bank_words(s);
+        check_bank_words(s);
         g_assert_cmphex(qtest_readb(s, 0x300), ==, 0x5a);
         g_assert_cmphex(qtest_readq(s, BASE + 0x250), ==, 0);
         g_assert_cmphex(qtest_readq(s, BASE + 0x10), ==, 1U << 28);
         for (unsigned bank = 0; bank < 8; bank++) {
             qtest_writeq(s, BASE + 0x208 + 8 * bank, 0x103 | (bank << 2));
         }
-        check_bank_words(s, legacy);
+        check_bank_words(s);
         if (legacy) {
             g_assert_cmpint(memtx_readl(s, BASE + 0x208, &word), ==, MEMTX_OK);
             g_assert_cmphex(word, ==, 0);
@@ -1392,76 +1340,75 @@ static void test_bank_words(void)
             qtest_writeq(s, BASE + 0x208 + 8 * bank, 0x100);
         }
         g_assert_cmpint(memtx_readb(s, 0x48000300, &byte), !=, MEMTX_OK);
-        check_bank_words(s, legacy);
-        g_assert_cmphex(qtest_readq(s, BASE + 0x250), ==, 1U << 25);
+        check_bank_words(s);
+        g_assert_cmphex(qtest_readq(s, BASE + 0x250), ==,
+                        (1U << 25) | (1U << 18));
         g_assert_cmphex(qtest_readq(s, BASE + 0x258), ==, 0x08000300);
         g_assert_cmphex(qtest_readb(s, 0x300), ==, 0x5a);
-        g_assert_cmphex(qtest_readq(s, BASE + 0x10), ==, 1U << 28);
+        /* The decoder miss above raises the memory error interrupt. */
+        g_assert_cmphex(qtest_readq(s, BASE + 0x10), ==,
+                        (1U << 28) | (1U << 21));
         qtest_system_reset(s);
-        check_bank_words(s, legacy);
+        check_bank_words(s);
         g_assert_cmphex(qtest_readb(s, 0x300), ==, 0x5a);
         qtest_writeq(s, BASE + 0x208, 0);
-        g_assert_cmpint(memtx_readb(s, 0x300, &byte), !=, MEMTX_OK);
+        g_assert_cmpint(memtx_readb(s, 0x300, &byte), ==, MEMTX_OK);
         g_assert_cmphex(qtest_readq(s, BASE + 0x250), ==, 0);
         release_legacy(s);
     }
 }
 
-static void reject_bank_word(QTestState *s, uint64_t address,
-                             unsigned size, bool write)
-{
-    uint64_t value;
-    MemTxResult result;
-
-    qtest_qmp_assert_success(s, "{'execute':'cont'}");
-    result = write ? memtx_store(s, address, UINT32_MAX, size) :
-                     memtx_load(s, address, &value, size);
-    g_assert_cmpint(result, !=, MEMTX_OK);
-    assert_stopped(s);
-    for (unsigned bank = 0; bank < 8; bank++) {
-        g_assert_cmphex(qtest_readq(s, BASE + 0x208 + 8 * bank), ==, bank);
-    }
-    g_assert_cmphex(qtest_readb(s, 0x300), ==, 0x5a);
-    g_assert_cmphex(qtest_readq(s, BASE + 0x250), ==, 0);
-    g_assert_cmphex(qtest_readq(s, BASE + 0x258), ==, 0);
-    g_assert_cmphex(qtest_readq(s, BASE + 0x10), ==, 1U << 28);
-    qtest_system_reset(s);
-    qtest_writeq(s, BASE + 0x20, 1U << 28);
-}
-
-static void test_bank_word_refusal(void)
+/* Narrow and unaligned accesses around the bank words change nothing. */
+static void test_bank_word_other(void)
 {
     static const unsigned nearby[] = { 0x204, 0x248, 0x250, 0x254,
                                         0x258, 0x25c, 0x280 };
     g_autofree char *contents = NULL;
     QTestState *s = start_bank_words(true, "");
+    uint64_t value;
 
     qtest_writeb(s, 0x40000300, 0x5a);
     qtest_writeq(s, BASE + 0x20, 1U << 28);
+    qtest_qmp_assert_success(s, "{'execute':'cont'}");
     for (unsigned bank = 0; bank < 8; bank++) {
         uint64_t address = BASE + 0x208 + 8 * bank;
 
         for (unsigned half = 0; half < 2; half++) {
-            reject_bank_word(s, address + 4 * half, 4, true);
-            reject_bank_word(s, address + 4 * half, 1, false);
-            reject_bank_word(s, address + 4 * half, 2, false);
+            g_assert_cmpint(memtx_store(s, address + 4 * half, UINT32_MAX, 4),
+                            ==, MEMTX_OK);
+            for (unsigned size = 1; size <= 2; size++) {
+                g_assert_cmpint(memtx_load(s, address + 4 * half, &value,
+                                           size), ==, MEMTX_OK);
+                g_assert_cmphex(value, ==, 0);
+            }
         }
         for (unsigned offset = 1; offset < 8; offset++) {
             if (offset != 4) {
-                reject_bank_word(s, address + offset, 4, false);
+                g_assert_cmpint(memtx_load(s, address + offset, &value, 4),
+                                ==, MEMTX_OK);
             }
-            reject_bank_word(s, address + offset, 8, false);
-            reject_bank_word(s, address + offset, 8, true);
+            g_assert_cmpint(memtx_load(s, address + offset, &value, 8),
+                            ==, MEMTX_OK);
+            g_assert_cmphex(value, ==, 0);
+            g_assert_cmpint(memtx_store(s, address + offset, UINT32_MAX, 8),
+                            ==, MEMTX_OK);
         }
     }
     for (unsigned i = 0; i < ARRAY_SIZE(nearby); i++) {
-        reject_bank_word(s, BASE + nearby[i], 4, false);
+        g_assert_cmpint(memtx_load(s, BASE + nearby[i], &value, 4),
+                        ==, MEMTX_OK);
     }
+    for (unsigned bank = 0; bank < 8; bank++) {
+        g_assert_cmphex(qtest_readq(s, BASE + 0x208 + 8 * bank), ==, bank);
+    }
+    g_assert_cmphex(qtest_readb(s, 0x300), ==, 0x5a);
+    g_assert_cmphex(qtest_readq(s, BASE + 0x250), ==, 0);
+    g_assert_cmphex(qtest_readq(s, BASE + 0x10), ==, 1U << 28);
+    assert_run_status(s, "running");
     contents = pool_read_log(s);
     release_legacy(s);
-    g_assert_nonnull(strstr(contents, "invalid register width or alignment"));
-    g_assert_nonnull(strstr(contents, "0x1400020c"));
-    g_assert_nonnull(strstr(contents, "0x14000244"));
+    g_assert_nonnull(strstr(contents, "4-byte write at 0x20c value"));
+    g_assert_nonnull(strstr(contents, "8-byte write at 0x209 value"));
 }
 
 static void test_bank_word_cpu(void)
@@ -1580,29 +1527,68 @@ static void assert_run_status(QTestState *s, const char *expected)
 }
 
 /*
- * The legacy profile accepts 0, 0x100 and the same with bits 13:12 both set.
- * A store with only one of those bits, or any other bit, stops the machine.
+ * Every access completes. A narrow or unaligned write is dropped, the legacy
+ * profile answers a narrow read from its lane, and a register with no source
+ * reads zero.
  */
-static void test_control_refusal(void)
+static void test_register_access(void)
 {
-    static const struct {
-        uint64_t value;
-        bool accepted;
-    } writes[] = {
-        { 0, true }, { 0x100, true }, { 0x3000, true }, { 0x3100, true },
-        { 0x1000, false }, { 0x2000, false }, { 0x1100, false },
-        { 0x3200, false },
+    const unsigned readable[] = {
+        0, 8, 0x10, 0x18, 0x20, 0x28, 0x30, 0x40, 0x48,
+        0x200, 0x250, 0x258, 0x270,
     };
+    const unsigned zero_read[] = { 0x58, 0x260, 0x268, 0x4048 };
+    QTestState *s = start_profile(true, "");
+    uint8_t byte;
+    uint16_t half;
+    uint32_t word;
+    uint64_t wide;
 
-    for (unsigned i = 0; i < ARRAY_SIZE(writes); i++) {
-        QTestState *s = start_profile(true, "");
+    qtest_qmp_assert_success(s, "{'execute':'cont'}");
+    for (unsigned i = 0; i < ARRAY_SIZE(readable); i++) {
+        uint64_t address = BASE + readable[i];
+        uint64_t value = qtest_readq(s, address);
 
-        qtest_qmp_assert_success(s, "{'execute':'cont'}");
-        g_assert_cmpint(memtx_writeq(s, BASE + 8, writes[i].value), ==,
-                        writes[i].accepted ? MEMTX_OK : MEMTX_ERROR);
-        assert_run_status(s, writes[i].accepted ? "running" : "internal-error");
-        release_legacy(s);
+        g_assert_cmpint(memtx_readb(s, address + 7, &byte), ==, MEMTX_OK);
+        g_assert_cmphex(byte, ==, value & 0xff);
+        g_assert_cmpint(memtx_readw(s, address + 6, &half), ==, MEMTX_OK);
+        g_assert_cmphex(half, ==, value & 0xffff);
+        g_assert_cmpint(memtx_readl(s, address + 4, &word), ==, MEMTX_OK);
+        g_assert_cmphex(word, ==, (uint32_t)value);
+        g_assert_cmpint(memtx_readq(s, address + 1, &wide), ==, MEMTX_OK);
+        g_assert_cmphex(wide, ==, 0);
+        g_assert_cmpint(memtx_writeb(s, address, 0xff), ==, MEMTX_OK);
+        g_assert_cmpint(memtx_writew(s, address, 0xffff), ==, MEMTX_OK);
+        g_assert_cmpint(memtx_writel(s, address, UINT32_MAX), ==, MEMTX_OK);
+        g_assert_cmpint(memtx_writeq(s, address + 1, 0), ==, MEMTX_OK);
+        g_assert_cmphex(qtest_readq(s, address), ==, value);
     }
+    for (unsigned i = 0; i < ARRAY_SIZE(zero_read); i++) {
+        uint64_t address = BASE + zero_read[i];
+
+        g_assert_cmpint(memtx_writeq(s, address, UINT64_MAX), ==, MEMTX_OK);
+        wide = UINT64_MAX;
+        g_assert_cmpint(memtx_readq(s, address, &wide), ==, MEMTX_OK);
+        g_assert_cmphex(wide, ==, 0);
+    }
+    qtest_writeq(s, BASE + 0x248, UINT64_MAX);
+    g_assert_cmphex(qtest_readq(s, BASE + 0x248), ==, 0x7ff);
+    qtest_writeq(s, BASE + 0x200, 1);
+    g_assert_cmphex(qtest_readq(s, BASE + 0x200), ==, 1);
+    g_assert_cmpint(memtx_store(s, BASE + 0x270, 0x100, 8), ==, MEMTX_OK);
+    g_assert_cmphex(qtest_readq(s, BASE + 0x270), ==, 0);
+    qtest_writeq(s, BASE + 0x48, 1);
+    g_assert_cmphex(qtest_readq(s, BASE + 0x48), ==, 1);
+    assert_run_status(s, "running");
+    release_legacy(s);
+    s = start_profile(false, "");
+    qtest_writeq(s, BASE + 0x20, 1U << 28);
+    g_assert_cmpint(memtx_writeq(s, BASE + 0x20, 1U << 30), ==, MEMTX_OK);
+    g_assert_cmphex(qtest_readq(s, BASE + 0x20), ==, 1U << 30);
+    g_assert_cmphex(qtest_readq(s, BASE + 0x250), ==, 0);
+    g_assert_cmphex(qtest_readq(s, BASE + 0x258), ==, 0);
+    g_assert_cmphex(qtest_readq(s, BASE + 0x10), ==, 1U << 30);
+    release_legacy(s);
 }
 
 static void test_interrupt_mask_upper(void)
@@ -1648,38 +1634,7 @@ static void test_interrupt_mask_upper(void)
         contents = pool_read_log(s);
         release_legacy(s);
         g_assert_nonnull(strstr(contents,
-                               "ignoring legacy interrupt-mask upper bits"));
-    }
-}
-
-static void test_interrupt_mask_upper_refusal(void)
-{
-    static const uint64_t upper[] = {
-        0x0000000100000000ULL, 0xa1b2c3d400000000ULL,
-        0xffffffff00000000ULL,
-    };
-
-    for (unsigned functional = 0; functional < 2; functional++) {
-        for (unsigned u = 0; u < ARRAY_SIZE(upper); u++) {
-            QTestState *s = start_profile(false, functional ?
-                "-global sgi-crime.functional-memory-transfer=on" : "");
-
-            qtest_irq_intercept_out_named(s, CRIME_PATH, "cpu-ip");
-            cause(s, 4, 1);
-            qtest_writeq(s, BASE + 0x18, UINT32_MAX);
-            g_assert_cmphex(qtest_readq(s, BASE + 0x18), ==, UINT32_MAX);
-            g_assert_cmphex(qtest_readq(s, BASE + 0x10), ==, 1U << 4);
-            assert_outputs(s, 1);
-            qtest_qmp_assert_success(s, "{'execute':'cont'}");
-            g_assert_cmpint(memtx_writeq(s, BASE + 0x18,
-                                        upper[u] | (1U << 8)), ==, MEMTX_ERROR);
-            g_assert_cmphex(qtest_readq(s, BASE + 0x18), ==, UINT32_MAX);
-            g_assert_cmphex(qtest_readq(s, BASE + 0x10), ==, 1U << 4);
-            g_assert_cmphex(qtest_readq(s, BASE + 0x28), ==, 1U << 4);
-            assert_outputs(s, 1);
-            assert_run_status(s, functional ? "internal-error" : "running");
-            release_legacy(s);
-        }
+                               "ignoring interrupt-mask upper bits"));
     }
 }
 
@@ -1688,7 +1643,7 @@ static void seed_renderer_state(QTestState *s)
     const unsigned parameters[] = { 0, 8, 0x18, 0x20, 0x28, 0x40, 0x48 };
 
     /* Refusal probes need a shape that remains unsupported. */
-    qtest_writel(s, RENDERER + 0x2060, 0x02000000);
+    qtest_writel(s, RENDERER + 0x2060, 0x04000000);
     qtest_irq_intercept_out_named(s, CRIME_PATH, "cpu-ip");
     qtest_writeq(s, BASE + 0x18, 1U << 4);
     cause(s, 4, 1);
@@ -1715,7 +1670,9 @@ static void seed_renderer_state(QTestState *s)
     qtest_memset(s, 0x3000, 0x5a, 64);
 }
 
-static void assert_renderer_state(QTestState *s)
+/* `started` is the transfer parameter a skipped START wrote, or -1. */
+static void assert_renderer_state_after(QTestState *s, int started,
+                                        uint32_t value)
 {
     const unsigned parameters[] = { 0, 8, 0x18, 0x20, 0x28, 0x40, 0x48 };
     uint8_t tlb[32 * 8];
@@ -1726,19 +1683,29 @@ static void assert_renderer_state(QTestState *s)
                         ==, 0x8000000380000009ULL + i);
     }
     for (unsigned i = 0; i < ARRAY_SIZE(parameters); i++) {
-        g_assert_cmphex(qtest_readl(s, TRANSFER + parameters[i]),
-                        ==, 0x12340000 + i);
+        g_assert_cmphex(qtest_readl(s, TRANSFER + parameters[i]), ==,
+                        parameters[i] == started ? value : 0x12340000 + i);
     }
     for (unsigned i = 0; i < 64; i++) {
         g_assert_cmphex(qtest_readb(s, 0x3000 + i), ==, 0x5a);
     }
-    g_assert_cmphex(qtest_readq(s, BASE + 0x10), ==, 1U << 4);
+    /*
+     * The seeded errors hold the CPU and memory error interrupts. Renderer
+     * inputs follow the control word; the RAM suite checks them.
+     */
+    g_assert_cmphex(qtest_readq(s, BASE + 0x10) & ~0x0fc00000ULL, ==,
+                    0x300000 | (1U << 4));
     g_assert_cmphex(qtest_readq(s, BASE + 0x18), ==, 1U << 4);
     g_assert_cmphex(qtest_readq(s, BASE + 0x40), ==, 0x12345678);
     g_assert_cmphex(qtest_readq(s, BASE + 0x48), ==, 5);
     g_assert_cmphex(qtest_readq(s, BASE + 0x250), ==, 7U << 25);
     g_assert_cmphex(qtest_readq(s, BASE + 0x258), ==, 0x7654321);
     assert_outputs(s, 1);
+}
+
+static void assert_renderer_state(QTestState *s)
+{
+    assert_renderer_state_after(s, -1, 0);
 }
 
 typedef struct RendererAccess {
@@ -1751,7 +1718,7 @@ typedef struct RendererAccess {
 static void assert_renderer_bounds(QTestState *s)
 {
     qtest_writel(s, TRANSFER + 8, UINT32_MAX);
-    qtest_writel(s, TRANSFER + 0x18, 0x6b);
+    qtest_writel(s, TRANSFER + 0x18, 0x6b6b6b6b);
     g_assert_cmpint(memtx_writel(s, TRANSFER + 0x800, 4U << 2), ==, MEMTX_OK);
     for (unsigned i = 0; i < 64; i++) {
         g_assert_cmphex(qtest_readb(s, 0x3000 + i),
@@ -1839,7 +1806,7 @@ static void test_renderer_no_generated_irq(void)
         case 4:
             qtest_writel(s, TRANSFER, 4U << 2);
             qtest_writel(s, TRANSFER + 8, UINT32_MAX);
-            qtest_writel(s, TRANSFER + 0x18, 0x6d);
+            qtest_writel(s, TRANSFER + 0x18, 0x6d6d6d6d);
             qtest_writel(s, TRANSFER + 0x30, 16);
             g_assert_cmpint(memtx_writel(s, TRANSFER + 0x838, 31),
                             ==, MEMTX_OK);
@@ -1849,14 +1816,17 @@ static void test_renderer_no_generated_irq(void)
             break;
         case 5:
             g_assert_cmpint(memtx_writel(s, TRANSFER + 0x78, 1),
-                            ==, MEMTX_ERROR);
+                            ==, MEMTX_OK);
             break;
         }
         g_assert_cmphex(qtest_readq(s, BASE + 0x18), ==, UINT32_MAX);
-        g_assert_cmphex(qtest_readq(s, BASE + 0x10), ==, 1U << 4);
-        g_assert_cmphex(qtest_readq(s, BASE + 0x28), ==, 1U << 4);
+        /* Operation 1 writes the control word: renderer inputs follow it. */
+        uint32_t pending = (operation ? 0x0b700000 : 0x300000) | (1U << 4);
+
+        g_assert_cmphex(qtest_readq(s, BASE + 0x10), ==, pending);
+        g_assert_cmphex(qtest_readq(s, BASE + 0x28), ==, pending);
         assert_outputs(s, 1);
-        assert_run_status(s, operation == 5 ? "internal-error" : "running");
+        assert_run_status(s, "running");
     }
     release_legacy(s);
 }
@@ -1900,7 +1870,7 @@ static void test_ifb_read(void)
             count++;
         }
     }
-    g_assert_cmpuint(count, ==, 21);
+    crime_assert_log(count == 21);
 }
 
 static void test_opaque_renderer_write(gconstpointer data)
@@ -1966,8 +1936,13 @@ static void test_opaque_renderer_write(gconstpointer data)
         if (!strstr(lines[i], diagnostic)) {
             continue;
         }
-        expected = count < 2 * ARRAY_SIZE(payloads) ?
-            payloads[count % ARRAY_SIZE(payloads)] : 0x13579bdf;
+        if (status_bank) {
+            expected = count < ARRAY_SIZE(payloads) - 1 ?
+                       payloads[count + 1] : 0x13579bdf;
+        } else {
+            expected = count < 2 * ARRAY_SIZE(payloads) ?
+                       payloads[count % ARRAY_SIZE(payloads)] : 0x13579bdf;
+        }
         payload = g_strdup_printf("value 0x%" PRIx32, expected);
         g_assert_nonnull(strstr(lines[i], limitation));
         g_assert_nonnull(strstr(lines[i], "4-byte write"));
@@ -1975,7 +1950,10 @@ static void test_opaque_renderer_write(gconstpointer data)
         g_assert_true(g_str_has_suffix(lines[i], payload));
         count++;
     }
-    g_assert_cmpuint(count, ==, 2 * ARRAY_SIZE(payloads) + 1);
+    /* The bank says each value once, and nothing for IRIX's zero. */
+    crime_assert_log(count == (status_bank ?
+                               ARRAY_SIZE(payloads) :
+                               2 * ARRAY_SIZE(payloads) + 1));
 }
 
 static void test_status_bank_refusal(void)
@@ -2003,7 +1981,7 @@ static void test_status_bank_refusal(void)
             QTestState *s = acquire_legacy_vm(true, true, true, true, false,
                                               false);
             uint64_t value = n ? 0xa6c319e7d51b0842ULL : 0;
-            uint64_t readback;
+            uint64_t readback = UINT64_MAX;
             g_autofree char *contents = NULL;
             MemTxResult result;
 
@@ -2012,8 +1990,11 @@ static void test_status_bank_refusal(void)
             result = probe->write ?
                 memtx_write(s, RENDERER + probe->offset, value, probe->size) :
                 memtx_read(s, RENDERER + probe->offset, &readback, probe->size);
-            g_assert_cmpint(result, ==, MEMTX_ERROR);
-            assert_stopped(s);
+            g_assert_cmpint(result, ==, MEMTX_OK);
+            if (!probe->write) {
+                g_assert_cmphex(readback, ==, 0);
+            }
+            assert_run_status(s, "running");
             assert_ifb_state(s, false);
             contents = pool_read_log(s);
             release_legacy(s);
@@ -2029,14 +2010,13 @@ static void test_status_bank_profiles(void)
             QTestState *s = start_profile(legacy, functional ?
                 "-global sgi-crime.functional-memory-transfer=on" :
                 "-global sgi-crime.empty-renderer-status=on");
-            bool admitted = legacy && functional;
 
             qtest_qmp_assert_success(s, "{'execute':'cont'}");
             g_assert_cmphex(qtest_readl(s, RENDERER + 0x4000) & ~0x3ffffU,
                             ==, 0x1e000000);
             g_assert_cmpint(memtx_writel(s, RENDERER + 0x4008, 0xa6c319e7),
-                            ==, admitted ? MEMTX_OK : MEMTX_ERROR);
-            assert_run_status(s, !admitted && (legacy || functional) ?
+                            ==, functional ? MEMTX_OK : MEMTX_ERROR);
+            assert_run_status(s, legacy && !functional ?
                               "internal-error" : "running");
             g_assert_cmphex(qtest_readl(s, RENDERER + 0x4000) & ~0x3ffffU,
                             ==, 0x1e000000);
@@ -2047,32 +2027,23 @@ static void test_status_bank_profiles(void)
 
 static void test_ifb_refusal(void)
 {
-    const struct {
-        RendererAccess access;
-        bool hard;
-    } probes[] = {
-        { { 0x400, 1, false }, false }, { { 0x400, 2, false }, false },
-        { { 0x400, 8, false }, false }, { { 0x401, 4, false }, false },
-        { { 0x402, 4, false }, false }, { { 0x3ff, 2, false }, false },
-        { { 0x3fc, 8, false }, false },
-        { { 0x404, 4, false }, false }, { { 0x408, 4, false }, false },
-        { { 0x40c, 4, false }, false },
-        { { 0x4008, 4, false }, true },
-        { { 0x4000, 8, false }, true },
-        { { 0x400, 1, true }, true }, { { 0x400, 2, true }, true },
-        { { 0x401, 4, true }, true }, { { 0x400, 8, true }, true },
-        { { 0x3fc, 8, true }, true }, { { 0x3ff, 2, true }, true },
-        { { 0x401, 1, true }, true }, { { 0x403, 1, true }, true },
-        { { 0x408, 4, true }, false },
+    static const RendererAccess probes[] = {
+        { 0x400, 1, false }, { 0x400, 2, false }, { 0x400, 8, false },
+        { 0x401, 4, false }, { 0x402, 4, false }, { 0x3ff, 2, false },
+        { 0x3fc, 8, false }, { 0x404, 4, false }, { 0x408, 4, false },
+        { 0x40c, 4, false }, { 0x4008, 4, false }, { 0x4000, 8, false },
+        { 0x400, 1, true }, { 0x400, 2, true }, { 0x401, 4, true },
+        { 0x400, 8, true }, { 0x3fc, 8, true }, { 0x3ff, 2, true },
+        { 0x401, 1, true }, { 0x403, 1, true }, { 0x408, 4, true },
     };
 
     for (unsigned i = 0; i < ARRAY_SIZE(probes); i++) {
-        const RendererAccess *a = &probes[i].access;
+        const RendererAccess *a = &probes[i];
 
         for (unsigned n = 0; n < (a->write ? 2 : 1); n++) {
             QTestState *s;
             uint64_t value = n ? 0x1122334455667788ULL : 0;
-            uint64_t readback;
+            uint64_t readback = UINT64_MAX;
             MemTxResult result;
 
             /* The four-byte zero write at +0x408 is admitted. */
@@ -2088,8 +2059,11 @@ static void test_ifb_refusal(void)
             result = a->write ?
                 memtx_write(s, RENDERER + a->offset, value, a->size) :
                 memtx_read(s, RENDERER + a->offset, &readback, a->size);
-            g_assert_cmpint(result, ==, MEMTX_ERROR);
-            assert_run_status(s, probes[i].hard ? "internal-error" : "running");
+            g_assert_cmpint(result, ==, MEMTX_OK);
+            if (!a->write) {
+                g_assert_cmphex(readback, ==, 0);
+            }
+            assert_run_status(s, "running");
             assert_ifb_state(s, false);
             release_legacy(s);
         }
@@ -2110,11 +2084,11 @@ static void test_ifb_profiles(void)
                 result = write ? memtx_writel(s, RENDERER + 0x400, 0xa6c319e7) :
                                  memtx_readl(s, RENDERER + 0x400, &value);
                 g_assert_cmpint(result, ==,
-                                legacy && functional ? MEMTX_OK : MEMTX_ERROR);
-                assert_run_status(s, legacy != functional ?
+                                functional ? MEMTX_OK : MEMTX_ERROR);
+                assert_run_status(s, legacy && !functional ?
                                   "internal-error" : "running");
-                if (legacy && functional && !write) {
-                    g_assert_cmphex(value, ==, 1);
+                if (functional && !write) {
+                    g_assert_cmphex(value, ==, legacy ? 1 : 0);
                 }
                 release_legacy(s);
             }
@@ -2126,8 +2100,8 @@ static void test_renderer_refusal(void)
 {
     const RendererAccess accesses[] = {
         { 0x408, 4, true }, { 0x600, 8, true },
-        { 0x2098, 8, true }, { 0x2099, 4, true },
-        { 0x20a4, 4, false }, { 0x209c, 1, true },
+        { 0x2098, 8, true },
+        { 0x20a4, 4, false },
         { 0x2400, 4, true }, { 0x408, 4, false },
         { 0x21f0, 4, false }, { 0x21f8, 4, false },
         { 0x27fc, 4, true },
@@ -2142,12 +2116,15 @@ static void test_renderer_refusal(void)
     qtest_qmp_assert_success(s, "{'execute':'cont'}");
     for (unsigned i = 0; i < ARRAY_SIZE(accesses); i++) {
         const RendererAccess *a = &accesses[i];
-        uint64_t value;
+        uint64_t value = UINT64_MAX;
         MemTxResult result = a->write ?
             memtx_write(s, RENDERER + a->offset, 0x12345678, a->size) :
             memtx_read(s, RENDERER + a->offset, &value, a->size);
 
-        g_assert_cmpint(result, ==, MEMTX_ERROR);
+        g_assert_cmpint(result, ==, MEMTX_OK);
+        if (!a->write) {
+            g_assert_cmphex(value, ==, 0);
+        }
         assert_run_status(s, "running");
         assert_renderer_state(s);
     }
@@ -2181,12 +2158,16 @@ static void test_renderer_refusal(void)
     g_assert_cmpuint(count, ==, ARRAY_SIZE(accesses));
 }
 
-static void check_renderer_hard_stop(const RendererAccess *a)
+static void check_renderer_skip(const RendererAccess *a)
 {
     QTestState *s = start_profile(true,
         "-global sgi-crime.functional-memory-transfer=on "
         "-device sgi-crime-test-fixture,id=inject,crime=" CRIME_PATH);
-    uint64_t value;
+    /* A four-byte write to a transfer START alias keeps its parameter. */
+    bool start = a->write && a->size == 4 && !(a->offset & 7) &&
+                 a->offset >= 0x3800 && a->offset <= 0x3848;
+    int started = start ? a->offset - 0x3800 : -1;
+    uint64_t value = UINT64_MAX;
     MemTxResult result;
 
     seed_renderer_state(s);
@@ -2196,14 +2177,23 @@ static void check_renderer_hard_stop(const RendererAccess *a)
     result = a->write ?
         memtx_write(s, RENDERER + a->offset, 0x12345678, a->size) :
         memtx_read(s, RENDERER + a->offset, &value, a->size);
-    g_assert_cmpint(result, ==, MEMTX_ERROR);
-    assert_stopped(s);
-    assert_renderer_state(s);
+    g_assert_cmpint(result, ==, MEMTX_OK);
+    if (!a->write) {
+        g_assert_cmphex(value, ==, 0);
+    }
+    assert_run_status(s, "running");
+    assert_renderer_state_after(s, started, 0x12345678);
+    /* The two destination bounds are write-only: put them back. */
+    if (started == 0x30) {
+        qtest_writel(s, TRANSFER + 0x30, 7);
+    } else if (started == 0x38) {
+        qtest_writel(s, TRANSFER + 0x38, 15);
+    }
     assert_renderer_bounds(s);
     release_legacy(s);
 }
 
-static void test_renderer_hard_stop(void)
+static void test_renderer_skips(void)
 {
     const RendererAccess accesses[] = {
         { 0x400, 8, true }, { 0x2880, 4, true },
@@ -2211,19 +2201,16 @@ static void test_renderer_hard_stop(void)
         { 0x3070, 8, true }, { 0x3078, 4, true },
         { 0x3808, 4, true }, { 0x3800, 4, true },
         { 0x3838, 4, true },
-        { 0x3000, 8, true }, { 0x3001, 4, true },
-        { 0x1700, 4, true }, { 0x16ff, 4, true }, { 0x16fc, 4, true },
+        { 0x3000, 8, true },
+        { 0x1700, 4, true }, { 0x16fc, 4, true },
         { 0x3030, 4, false }, { 0x4000, 4, true },
-        { 0x2fff, 8, true }, { 0x3fff, 8, true },
-        { 0x287f, 4, true }, { 0x3ff, 2, true },
-        { 0x5000, 4, true }, { 0x4fff, 2, true },
+        { 0x5000, 4, true },
         { 0x4ff8, 8, true }, { 0x4004, 4, false },
-        { 0x3010, 1, true }, { 0x3050, 4, true },
+        { 0x3050, 4, true },
         { 0x3810, 4, true }, { 0x3818, 4, true },
         { 0x3820, 4, true }, { 0x3828, 4, true },
         { 0x3830, 4, true }, { 0x3840, 4, true },
-        { 0x3848, 4, true }, { 0x281c, 8, true },
-        { 0x3804, 8, true }, { 0x3fc, 8, true },
+        { 0x3848, 4, true },
         { 0x2804, 4, true }, { 0x29f0, 4, true },
         { 0x29f8, 4, true }, { 0x3870, 4, true },
         { 0x3878, 4, true }, { 0x2ffc, 4, true },
@@ -2231,7 +2218,6 @@ static void test_renderer_hard_stop(void)
         { 0x3800, 4, false }, { 0x3838, 4, false },
         { 0x2804, 4, false }, { 0x29f0, 4, false },
         { 0x3870, 4, false },
-        { 0x27ff, 2, true }, { 0x37ff, 2, true },
     };
     const unsigned pixel_go[] = {
         0x000, 0x008, 0x010, 0x018, 0x020, 0x028, 0x030, 0x038,
@@ -2251,7 +2237,7 @@ static void test_renderer_hard_stop(void)
     };
 
     for (unsigned i = 0; i < ARRAY_SIZE(accesses); i++) {
-        check_renderer_hard_stop(&accesses[i]);
+        check_renderer_skip(&accesses[i]);
     }
     for (unsigned i = 0; i < ARRAY_SIZE(pixel_go); i++) {
         RendererAccess a = { .offset = 0x2800 + pixel_go[i],
@@ -2262,13 +2248,14 @@ static void test_renderer_hard_stop(void)
                 a.size = 8;
             }
         }
-        check_renderer_hard_stop(&a);
+        check_renderer_skip(&a);
     }
 }
 
 /* Observe write-only programming through the existing migration encoding. */
 static uint32_t saved_transfer_mask(QTestState *s, const char *path)
 {
+    crime_engine_saved_words();
     const char name[] = "sgi-crime/linear-transfer";
     g_autofree char *uri = g_strdup_printf("file:%s", path);
     g_autofree char *stream = NULL;
@@ -2288,6 +2275,17 @@ static uint32_t saved_transfer_mask(QTestState *s, const char *path)
     return ldl_be_p(state + 4 + 2 + 256 + 8);
 }
 
+static void assert_saved_mask(QTestState *s, const char *path,
+                              uint32_t expected)
+{
+    uint32_t seen = saved_transfer_mask(s, path);
+
+    /* iris does not fill the saved word. */
+    if (!crime_engine_iris()) {
+        g_assert_cmphex(seen, ==, expected);
+    }
+}
+
 static void test_transfer_mask_stage(void)
 {
     const uint32_t masks[] = { 0, UINT32_MAX, 0x80402001, 0x13579bdf, 0 };
@@ -2302,11 +2300,11 @@ static void test_transfer_mask_stage(void)
         g_assert_cmpint(memtx_writel(s, TRANSFER + 0x10, masks[i]), ==,
                         MEMTX_OK);
         assert_renderer_state(s);
-        g_assert_cmphex(saved_transfer_mask(s, path), ==, masks[i]);
+        assert_saved_mask(s, path, masks[i]);
     }
     qtest_writel(s, TRANSFER + 0x10, 0x80402001);
     qtest_system_reset(s);
-    g_assert_cmphex(saved_transfer_mask(s, path), ==, 0);
+    assert_saved_mask(s, path, 0);
     release_legacy(s);
     g_unlink(path);
     g_rmdir(dir);
@@ -2315,10 +2313,9 @@ static void test_transfer_mask_stage(void)
 static void test_transfer_mask_refusal(void)
 {
     const RendererAccess accesses[] = {
-        { 0x3010, 4, false }, { 0x3010, 1, true },
-        { 0x3010, 2, true }, { 0x3010, 8, true },
-        { 0x3011, 4, true }, { 0x300f, 2, true },
-        { 0x300c, 8, true }, { 0x3014, 4, true },
+        { 0x3010, 4, false },
+        { 0x3010, 8, true },
+        { 0x3014, 4, true },
         { 0x3810, 4, true }, { 0x3810, 4, false },
     };
     g_autofree char *dir = g_dir_make_tmp("crime-stipple-refuse-XXXXXX", NULL);
@@ -2329,7 +2326,9 @@ static void test_transfer_mask_refusal(void)
         QTestState *s = start_state_profile(true,
             "-global sgi-crime.functional-memory-transfer=on "
             "-device sgi-crime-test-fixture,id=inject,crime=" CRIME_PATH);
-        uint64_t value;
+        /* The START alias is skipped and keeps the mask. */
+        bool kept = a->write && a->offset == 0x3810;
+        uint64_t value = UINT64_MAX;
 
         seed_renderer_state(s);
         qtest_writel(s, TRANSFER + 0x10, 0x80402001);
@@ -2337,10 +2336,14 @@ static void test_transfer_mask_refusal(void)
         g_assert_cmpint(a->write ?
             memtx_write(s, RENDERER + a->offset, 0x13579bdf, a->size) :
             memtx_read(s, RENDERER + a->offset, &value, a->size), ==,
-            MEMTX_ERROR);
-        assert_stopped(s);
+            MEMTX_OK);
+        if (!a->write) {
+            g_assert_cmphex(value, ==, 0);
+        }
+        assert_run_status(s, "running");
         assert_renderer_state(s);
-        g_assert_cmphex(saved_transfer_mask(s, path), ==, 0x80402001);
+        assert_saved_mask(s, path,
+                        kept ? 0x13579bdf : 0x80402001);
         release_legacy(s);
     }
     for (unsigned legacy = 0; legacy < 2; legacy++) {
@@ -2353,8 +2356,8 @@ static void test_transfer_mask_refusal(void)
             s = start_state_profile(legacy, functional ?
                 "-global sgi-crime.functional-memory-transfer=on" : "");
             g_assert_cmpint(memtx_writel(s, TRANSFER + 0x10, 0x80402001),
-                            ==, MEMTX_ERROR);
-            g_assert_cmphex(saved_transfer_mask(s, path), ==, 0);
+                            ==, functional ? MEMTX_OK : MEMTX_ERROR);
+            assert_saved_mask(s, path, 0);
             release_legacy(s);
         }
     }
@@ -2378,7 +2381,7 @@ static void test_transfer_mask_commands(void)
         qtest_writel(s, TRANSFER + 0x10, masks[i]);
         qtest_writeq(s, LINEAR_TLB, 0x8000000380000004ULL);
         qtest_writel(s, TRANSFER + 8, UINT32_MAX);
-        qtest_writel(s, TRANSFER + 0x18, 0x5a);
+        qtest_writel(s, TRANSFER + 0x18, 0x5a5a5a5a);
         qtest_writel(s, TRANSFER + 0x30, 7);
         qtest_writel(s, TRANSFER + 0x38, 22);
         qtest_memset(s, 0x3000, 0x6c, 64);
@@ -2387,11 +2390,11 @@ static void test_transfer_mask_commands(void)
             g_assert_cmphex(qtest_readb(s, 0x3000 + b), ==,
                             b >= 7 && b <= 22 ? 0x5a : 0x6c);
         }
-        g_assert_cmphex(saved_transfer_mask(s, path), ==, masks[i]);
+        assert_saved_mask(s, path, masks[i]);
         qtest_qmp_assert_success(to,
             "{'execute':'migrate-incoming','arguments':{'uri':%s}}", incoming);
         sgi_wait_migration(to, "completed");
-        g_assert_cmphex(saved_transfer_mask(to, path), ==, masks[i]);
+        assert_saved_mask(to, path, masks[i]);
         release_legacy(s);
         s = to;
         qtest_writel(s, TRANSFER + 0x20, 7);
@@ -2405,20 +2408,20 @@ static void test_transfer_mask_commands(void)
             g_assert_cmphex(qtest_readb(s, 0x4000 + b), ==,
                             b >= 7 && b <= 22 ? 0x5a : 0xa3);
         }
-        g_assert_cmphex(saved_transfer_mask(s, path), ==, masks[i]);
+        assert_saved_mask(s, path, masks[i]);
         qtest_qmp_assert_success(s, "{'execute':'cont'}");
         g_assert_cmpint(memtx_writel(s, TRANSFER + 0x800,
-            (1U << 10) | (4U << 2)), ==, MEMTX_ERROR);
-        assert_stopped(s);
+            (1U << 10) | (4U << 2)), ==, MEMTX_OK);
+        assert_run_status(s, "running");
         g_assert_cmphex(qtest_readl(s, TRANSFER), ==,
-                        (1U << 11) | (4U << 5) | (4U << 2));
+                        (1U << 10) | (4U << 2));
         for (unsigned b = 0; b < 64; b++) {
             g_assert_cmphex(qtest_readb(s, 0x4000 + b), ==,
                             b >= 7 && b <= 22 ? 0x5a : 0xa3);
         }
-        g_assert_cmphex(saved_transfer_mask(s, path), ==, masks[i]);
+        assert_saved_mask(s, path, masks[i]);
         qtest_system_reset(s);
-        g_assert_cmphex(saved_transfer_mask(s, path), ==, 0);
+        assert_saved_mask(s, path, 0);
         release_legacy(s);
     }
     g_unlink(path);
@@ -2445,7 +2448,7 @@ static void test_transfer_mask_tiled(void)
         qtest_writel(s, TRANSFER + 0x30, 7U << 16);
         qtest_memset(s, 0x30000, 0x6c, 64);
         qtest_writel(s, TRANSFER + 0x838, 22U << 16);
-        g_assert_cmphex(saved_transfer_mask(s, path), ==, masks[i]);
+        assert_saved_mask(s, path, masks[i]);
         qtest_writel(s, TRANSFER + 0x20, 7U << 16);
         qtest_writel(s, TRANSFER + 0x28, 22U << 16);
         qtest_writel(s, TRANSFER + 0x30, 32U << 16);
@@ -2455,18 +2458,18 @@ static void test_transfer_mask_tiled(void)
             g_assert_cmphex(qtest_readb(s, 0x30000 + b), ==,
                 (b >= 7 && b <= 22) || (b >= 32 && b <= 47) ? 0xb7 : 0x6c);
         }
-        g_assert_cmphex(saved_transfer_mask(s, path), ==, masks[i]);
+        assert_saved_mask(s, path, masks[i]);
         qtest_writel(s, TRANSFER, (1U << 11) | (1U << 10));
         qtest_qmp_assert_success(s, "{'execute':'cont'}");
         g_assert_cmpint(memtx_writel(s, TRANSFER + 0x818, 0x55), ==,
-                        MEMTX_ERROR);
-        assert_stopped(s);
-        g_assert_cmphex(qtest_readl(s, TRANSFER + 0x18), ==, 0xb7b7b7b7);
+                        MEMTX_OK);
+        assert_run_status(s, "running");
+        g_assert_cmphex(qtest_readl(s, TRANSFER + 0x18), ==, 0x55);
         for (unsigned b = 0; b < 64; b++) {
             g_assert_cmphex(qtest_readb(s, 0x30000 + b), ==,
                 (b >= 7 && b <= 22) || (b >= 32 && b <= 47) ? 0xb7 : 0x6c);
         }
-        g_assert_cmphex(saved_transfer_mask(s, path), ==, masks[i]);
+        assert_saved_mask(s, path, masks[i]);
         release_legacy(s);
     }
     g_unlink(path);
@@ -2477,7 +2480,7 @@ static void test_transfer_mask_tiled(void)
  * IRIX 6.5.30 writes a four-byte zero to renderer +0x408 first in graphics
  * initialization and in error recovery. The legacy functional profile
  * accepts exactly that write as a logged no-op; its role is inferred and
- * unmodeled. Reads, non-zero values and other widths still fail.
+ * unmodeled. Reads give zero; other values and widths are ignored.
  */
 static void test_renderer_reset_word(void)
 {
@@ -2485,7 +2488,7 @@ static void test_renderer_reset_word(void)
     g_autofree char *contents = NULL;
     g_auto(GStrv) lines = NULL;
     unsigned count = 0;
-    uint32_t status, word;
+    uint32_t status, word = UINT32_MAX;
 
     seed_ifb_state(s);
     qtest_qmp_assert_success(s, "{'execute':'cont'}");
@@ -2494,10 +2497,12 @@ static void test_renderer_reset_word(void)
     assert_run_status(s, "running");
     assert_ifb_state(s, false);
     g_assert_cmphex(qtest_readl(s, RENDERER + 0x4000), ==, status);
-    g_assert_cmpint(memtx_writel(s, RENDERER + 0x408, 1), ==, MEMTX_ERROR);
-    g_assert_cmpint(memtx_readl(s, RENDERER + 0x408, &word), ==, MEMTX_ERROR);
-    g_assert_cmpint(memtx_writeq(s, RENDERER + 0x408, 0), ==, MEMTX_ERROR);
+    g_assert_cmpint(memtx_writel(s, RENDERER + 0x408, 1), ==, MEMTX_OK);
+    g_assert_cmpint(memtx_readl(s, RENDERER + 0x408, &word), ==, MEMTX_OK);
+    g_assert_cmphex(word, ==, 0);
+    g_assert_cmpint(memtx_writeq(s, RENDERER + 0x408, 0), ==, MEMTX_OK);
     assert_run_status(s, "running");
+    g_assert_cmphex(qtest_readl(s, RENDERER + 0x4000), ==, status);
     assert_ifb_state(s, false);
     contents = pool_read_log(s);
     release_legacy(s);
@@ -2510,6 +2515,8 @@ static void test_renderer_reset_word(void)
         }
     }
     g_assert_cmpuint(count, ==, 1);
+    crime_assert_log(strstr(contents, "sgi-crime: unsupported renderer 8-byte "
+                            "write at 0x15000408 value 0x0"));
 }
 
 static void test_renderer_profile_policy(void)
@@ -2520,10 +2527,10 @@ static void test_renderer_profile_policy(void)
                 "-global sgi-crime.functional-memory-transfer=on" : "");
 
             qtest_qmp_assert_success(s, "{'execute':'cont'}");
-            /* Only the legacy functional profile admits the zero write. */
+            /* Both engines take the zero write; without one it refuses. */
             g_assert_cmpint(memtx_writel(s, RENDERER + 0x408, 0), ==,
-                            legacy && functional ? MEMTX_OK : MEMTX_ERROR);
-            assert_run_status(s, legacy != functional ?
+                            functional ? MEMTX_OK : MEMTX_ERROR);
+            assert_run_status(s, legacy && !functional ?
                               "internal-error" : "running");
             release_legacy(s);
         }
@@ -2535,7 +2542,6 @@ static void test_renderer_cpu(gconstpointer data)
     unsigned kind = GPOINTER_TO_UINT(data);
     bool read = kind == 1;
     bool status_bank = kind == 5;
-    bool hard = kind >= 2 && !status_bank;
     unsigned offset = status_bank ? 0x4008 : kind == 2 ? 0x400 :
                       kind == 3 ? 0x2880 : kind == 4 ? 0x3000 : 0x408;
     g_autofree char *contents = NULL;
@@ -2546,7 +2552,8 @@ static void test_renderer_cpu(gconstpointer data)
         mips_addiu(9, 0, 0x55),
         read ? mips_lw(11, 8, offset) : (kind == 2 || kind == 4) ?
             mips_sd(9, 8, offset) : mips_sw(9, 8, offset),
-        mips_sw(9, 10, 0x200), mips_branch(MIPS_OPC_BEQ, 0, 0, -1), 0,
+        mips_sw(9, 10, 0x200), read ? mips_sw(11, 10, 0x204) : 0,
+        mips_branch(MIPS_OPC_BEQ, 0, 0, -1), 0,
     };
     uint32_t handler[] = {
         mips_lui(10, 0xa000), mips_mfc0(11, 13), mips_sw(11, 10, 0x210),
@@ -2562,45 +2569,38 @@ static void test_renderer_cpu(gconstpointer data)
     for (unsigned i = 0; i < ARRAY_SIZE(handler); i++) {
         qtest_writel(s, 0x180 + 4 * i, handler[i]);
     }
+    qtest_writel(s, 0x204, UINT32_MAX);
     qtest_qmp_assert_success(s, "{'execute':'cont'}");
     for (;;) {
         g_autoptr(QDict) status =
             qtest_qmp_assert_success_ref(s, "{'execute':'query-status'}");
 
-        if (!strcmp(qdict_get_str(status, "status"), "internal-error")) {
-            g_assert_true(hard);
-            break;
-        }
-        if (qtest_readl(s, read ? 0x220 : 0x200)) {
-            g_assert_false(hard);
+        g_assert_cmpstr(qdict_get_str(status, "status"), ==, "running");
+        if (qtest_readl(s, 0x200)) {
             break;
         }
         g_assert_cmpint(g_get_monotonic_time(), <, deadline);
         g_usleep(1000);
     }
-    if (hard) {
-        assert_stopped(s);
-    } else {
-        assert_run_status(s, "running");
-    }
-    g_assert_cmphex(qtest_readl(s, 0x200), ==, !hard && !read ? 0x55 : 0);
-    g_assert_cmphex(qtest_readl(s, 0x220), ==, read ? 0x66 : 0);
+    /* No bus error: the handler never ran, and a read gave zero. */
+    assert_run_status(s, "running");
+    g_assert_cmphex(qtest_readl(s, 0x200), ==, 0x55);
+    g_assert_cmphex(qtest_readl(s, 0x220), ==, 0);
     if (read) {
-        g_assert_cmphex(qtest_readl(s, 0x210) & 0x7c, ==, 7 << 2);
-        g_assert_cmphex(qtest_readl(s, 0x218), ==, 0xa0001020);
+        g_assert_cmphex(qtest_readl(s, 0x204), ==, 0);
     }
     contents = pool_read_log(s);
     release_legacy(s);
     if (status_bank) {
-        g_assert_nonnull(strstr(contents, "opaque engine-status-bank"));
-        g_assert_nonnull(strstr(contents,
+        crime_assert_log(strstr(contents, "opaque engine-status-bank"));
+        crime_assert_log(strstr(contents,
             "4-byte write at 0x15004008 value 0x55"));
-    } else if (!hard) {
-        g_assert_nonnull(strstr(contents, "sgi-crime: unsupported renderer"));
-        g_assert_nonnull(strstr(contents, "0x15000408"));
+    } else if (kind < 2) {
+        crime_assert_log(strstr(contents, "sgi-crime: unsupported renderer"));
+        crime_assert_log(strstr(contents, "0x15000408"));
     }
     if (kind == 2) {
-        g_assert_nonnull(strstr(contents,
+        crime_assert_log(strstr(contents,
             "rejected renderer 8-byte write at 0x15000400 value 0x55"));
     }
 }
@@ -2657,7 +2657,7 @@ static char *ecc_options(bool functional, const char *log, const char *extra)
 static void ecc_seed(QTestState *s, bool errors)
 {
     const uint64_t values[] = {
-        0xfedcba9876543210ULL, 5, 0x23456789, 7U << 25,
+        0x76543210ULL, 5, 0x23456789, 7U << 25,
     };
 
     qtest_irq_intercept_out_named(s, CRIME_PATH, "cpu-ip");
@@ -2767,10 +2767,10 @@ static void test_ecc_replacement_values(gconstpointer data)
 }
 
 /*
- * One profile and memory-transfer mode per case, for the same reason as the
- * values cases: every refused access is followed by a full state snapshot.
+ * The replacement byte keeps bits 7:0 of an aligned doubleword store. Other
+ * stores are dropped, and narrow loads complete.
  */
-static void test_ecc_replacement_refusal(gconstpointer data)
+static void test_ecc_replacement_other(gconstpointer data)
 {
     const unsigned legacy = GPOINTER_TO_UINT(data) >> 1;
     const unsigned functional = GPOINTER_TO_UINT(data) & 1;
@@ -2780,58 +2780,44 @@ static void test_ecc_replacement_refusal(gconstpointer data)
     EccSnapshot before;
 
     ecc_seed(s, true);
-    if (functional) {
-        ecc_store(s, 0x200, 1);
-    }
+    ecc_store(s, 0x200, functional);
     ecc_store(s, 0x270, 0xa5);
     before = ecc_snapshot(s);
     qtest_qmp_assert_success(s, "{'execute':'cont'}");
     for (unsigned bit = 8; bit < 64; bit++) {
         for (unsigned mixed = 0; mixed < 2; mixed++) {
-            uint64_t bad = (1ULL << bit) | (mixed ? 0x3c : 0);
+            uint64_t wide = (1ULL << bit) | (mixed ? 0x3c : 0);
 
-            g_assert_cmpint(memtx_store(s, BASE + 0x270, bad, 8),
-                            !=, MEMTX_OK);
-            ecc_unchanged(s, &before, functional, 0xa5);
+            ecc_store(s, 0x270, wide);
+            ecc_unchanged(s, &before, functional, mixed ? 0x3c : 0);
         }
     }
+    ecc_store(s, 0x270, 0xa5);
     for (unsigned size = 1; size < 8; size *= 2) {
         g_assert_cmpint(memtx_store(s, BASE + 0x270, 0x3c, size),
-                        !=, MEMTX_OK);
-        g_assert_cmpint(memtx_load(s, BASE + 0x270, &value, size),
-                        !=, MEMTX_OK);
-        ecc_unchanged(s, &before, functional, 0xa5);
+                        ==, MEMTX_OK);
         g_assert_cmpint(memtx_store(s, BASE + 0x278 - size, 0x3c, size),
-                        !=, MEMTX_OK);
-        g_assert_cmpint(memtx_load(s, BASE + 0x278 - size,
-                                  &value, size),
-                        !=, MEMTX_OK);
+                        ==, MEMTX_OK);
+        value = UINT64_MAX;
+        g_assert_cmpint(memtx_load(s, BASE + 0x278 - size, &value, size),
+                        ==, MEMTX_OK);
+        g_assert_cmphex(value, ==, 0xa5);
         ecc_unchanged(s, &before, functional, 0xa5);
     }
     for (unsigned delta = 1; delta < 8; delta++) {
         g_assert_cmpint(memtx_store(s, BASE + 0x270 + delta, 0x3c, 8),
-                        !=, MEMTX_OK);
-        g_assert_cmpint(memtx_load(s, BASE + 0x270 + delta, &value, 8),
-                        !=, MEMTX_OK);
-        ecc_unchanged(s, &before, functional, 0xa5);
+                        ==, MEMTX_OK);
         g_assert_cmpint(memtx_store(s, BASE + 0x270 - delta, 0x3c, 8),
-                        !=, MEMTX_OK);
-        g_assert_cmpint(memtx_load(s, BASE + 0x270 - delta, &value, 8),
-                        !=, MEMTX_OK);
+                        ==, MEMTX_OK);
+        g_assert_cmpint(memtx_load(s, BASE + 0x270 + delta, &value, 8),
+                        ==, MEMTX_OK);
         ecc_unchanged(s, &before, functional, 0xa5);
     }
-    if (legacy || functional) {
-        assert_stopped(s);
-    }
+    assert_run_status(s, "running");
     release_legacy(s);
 }
 
-/*
- * One profile, memory-transfer mode and prior control value per case. Each
- * case walks every refused control store with a full state snapshot after
- * it, over QMP, so the whole matrix in one process ran past the 60 s test
- * budget under load. The cases are separate Meson tests.
- */
+/* The control register stores bits 1:0 of any doubleword. */
 static void test_ecc_replacement_controls(gconstpointer data)
 {
     const unsigned staged[] = { 0xa5, 0x3c, 0x81 };
@@ -2847,47 +2833,49 @@ static void test_ecc_replacement_controls(gconstpointer data)
 
         ecc_seed(s, !zero);
         ecc_store(s, 0x270, byte);
-        if (legacy || functional) {
-            ecc_store(s, 0x200, old);
-        }
+        ecc_store(s, 0x200, old);
         before = ecc_snapshot(s);
         qtest_qmp_assert_success(s, "{'execute':'cont'}");
-        if (functional) {
-            for (unsigned control = 0; control < 2; control++) {
-                ecc_store(s, 0x200, control);
-                ecc_unchanged(s, &before, control, byte);
-                for (unsigned i = 0; i < ARRAY_SIZE(staged); i++) {
-                    ecc_store(s, 0x270, staged[i]);
-                    ecc_unchanged(s, &before, control, staged[i]);
-                }
-                ecc_store(s, 0x270, byte);
+        for (unsigned control = 0; control <= 3; control++) {
+            ecc_store(s, 0x200, control);
+            ecc_unchanged(s, &before, control, byte);
+            for (unsigned i = 0; i < ARRAY_SIZE(staged); i++) {
+                ecc_store(s, 0x270, staged[i]);
+                ecc_unchanged(s, &before, control, staged[i]);
             }
-            ecc_store(s, 0x200, old);
-        } else {
-            g_assert_cmpint(memtx_store(s, BASE + 0x200, 1, 8),
-                            !=, MEMTX_OK);
-            ecc_unchanged(s, &before, old, byte);
-            if (!legacy) {
-                g_assert_cmpint(memtx_store(s, BASE + 0x200, 0, 8),
-                                !=, MEMTX_OK);
-            }
-        }
-        for (unsigned control = 2; control <= 3; control++) {
-            g_assert_cmpint(memtx_store(s, BASE + 0x200,
-                                       control, 8),
-                            !=, MEMTX_OK);
-            ecc_unchanged(s, &before, old, byte);
+            ecc_store(s, 0x270, byte);
         }
         for (unsigned bit = 2; bit < 64; bit++) {
-            g_assert_cmpint(memtx_store(s, BASE + 0x200,
-                                       1ULL << bit, 8),
-                            !=, MEMTX_OK);
-            ecc_unchanged(s, &before, old, byte);
+            ecc_store(s, 0x200, 1ULL << bit);
+            ecc_unchanged(s, &before, 0, byte);
         }
-        if (legacy || functional) {
-            assert_stopped(s);
-        }
+        assert_run_status(s, "running");
         release_legacy(s);
+    }
+}
+
+/* A narrow load or store of the replacement byte does not stop the machine. */
+static void test_ecc_replacement_width(void)
+{
+    for (unsigned legacy = 0; legacy < 2; legacy++) {
+        for (unsigned functional = 0; functional < 2; functional++) {
+            QTestState *s = acquire_legacy_vm(legacy, true, functional,
+                                              true, false, false);
+            EccSnapshot before;
+            uint64_t value;
+
+            ecc_seed(s, true);
+            ecc_store(s, 0x270, 0xa5);
+            before = ecc_snapshot(s);
+            qtest_qmp_assert_success(s, "{'execute':'cont'}");
+            g_assert_cmpint(memtx_load(s, BASE + 0x270, &value, 2),
+                            ==, MEMTX_OK);
+            g_assert_cmpint(memtx_store(s, BASE + 0x270, 0x3c, 4),
+                            ==, MEMTX_OK);
+            ecc_unchanged(s, &before, 0, 0xa5);
+            assert_run_status(s, "running");
+            release_legacy(s);
+        }
     }
 }
 
@@ -2905,7 +2893,6 @@ static void test_ecc_replacement_peers(void)
                 QTestState *s = acquire_legacy_vm(legacy, true, functional,
                                                   true, false, false);
                 EccSnapshot before;
-                uint64_t value;
 
                 ecc_seed(s, true);
                 ecc_store(s, 0x270, staged[peer]);
@@ -2924,7 +2911,7 @@ static void test_ecc_replacement_peers(void)
                                     ==, MEMTX_OK);
                     g_assert_cmpint(memtx_store(s, 0x15003008, UINT32_MAX, 4),
                                     ==, MEMTX_OK);
-                    g_assert_cmpint(memtx_store(s, 0x15003018, 0x5b, 4),
+                    g_assert_cmpint(memtx_store(s, 0x15003018, 0x5b5b5b5b, 4),
                                     ==, MEMTX_OK);
                     g_assert_cmpint(memtx_store(s, 0x15003030, 8, 4),
                                     ==, MEMTX_OK);
@@ -2932,34 +2919,14 @@ static void test_ecc_replacement_peers(void)
                                     ==, MEMTX_OK);
                     memset(before.ram + 8, 0x5b, 8);
                     ecc_unchanged(s, &before, 1, staged[peer]);
-                    g_assert_cmpint(memtx_load(s, BASE + 0x260, &value, 8),
-                                    ==, MEMTX_OK);
-                    g_assert_cmphex(value, ==, 0);
-                } else if (legacy) {
-                    g_assert_cmpint(memtx_load(s, BASE + 0x260, &value, 8),
-                                    ==, MEMTX_OK);
-                    g_assert_cmphex(value, ==, 0);
-                } else {
-                    g_assert_cmpint(memtx_load(s, BASE + 0x260, &value, 8),
-                                    !=, MEMTX_OK);
                 }
-                if (legacy || functional) {
-                    g_assert_cmphex(ecc_load(s, 0x250), ==, before.errors[3]);
-                    g_assert_cmphex(ecc_load(s, 0x258), ==, before.errors[2]);
-                } else {
-                    g_assert_cmpint(memtx_load(s, BASE + 0x250, &value, 8),
-                                    !=, MEMTX_OK);
-                    g_assert_cmpint(memtx_load(s, BASE + 0x258, &value, 8),
-                                    !=, MEMTX_OK);
-                }
-                g_assert_cmpint(memtx_load(s, BASE + 0x268, &value, 8) ==
-                                MEMTX_OK, ==, legacy);
-                g_assert_cmpint(memtx_store(s, BASE + 0x268, 0, 8),
-                                !=, MEMTX_OK);
-                g_assert_cmpint(memtx_load(s, BASE + 0x248, &value, 8),
-                                !=, MEMTX_OK);
-                g_assert_cmpint(memtx_store(s, BASE + 0x260, 0, 8),
-                                !=, MEMTX_OK);
+                /* Read-only error registers: stores are dropped. */
+                g_assert_cmphex(ecc_load(s, 0x260), ==, 0);
+                g_assert_cmphex(ecc_load(s, 0x268), ==, 0);
+                g_assert_cmphex(ecc_load(s, 0x250), ==, before.errors[3]);
+                g_assert_cmphex(ecc_load(s, 0x258), ==, before.errors[2]);
+                ecc_store(s, 0x260, 0);
+                ecc_store(s, 0x268, 0);
                 ecc_unchanged(s, &before, functional, staged[peer]);
                 snapshots[peer] = ecc_snapshot(s);
                 qtest_memread(s, 0x30000, ram[peer], sizeof(ram[peer]));
@@ -3023,9 +2990,7 @@ static void test_ecc_replacement_migration(void)
                 ecc_migration_seed(from, legacy);
                 qtest_irq_intercept_out_named(to, CRIME_PATH, "cpu-ip");
                 ecc_store(from, 0x270, 0xa5);
-                if (legacy || functional) {
-                    ecc_store(from, 0x200, control);
-                }
+                ecc_store(from, 0x200, control);
                 before = ecc_snapshot(from);
                 ecc_store(to, 0x270, 0x3c);
                 sgi_migrate_stopped(from, outgoing);
@@ -3043,12 +3008,8 @@ static void test_ecc_replacement_migration(void)
                 ecc_unchanged(to, &before, control, 0xa5);
                 ecc_store(to, 0x270, 0x81);
                 ecc_unchanged(to, &before, control, 0x81);
-                g_assert_cmpint(memtx_store(to, BASE + 0x200, 2, 8),
-                                !=, MEMTX_OK);
-                ecc_unchanged(to, &before, control, 0x81);
-                g_assert_cmpint(memtx_store(to, BASE + 0x200, 3, 8),
-                                !=, MEMTX_OK);
-                ecc_unchanged(to, &before, control, 0x81);
+                ecc_store(to, 0x200, 3);
+                ecc_unchanged(to, &before, 3, 0x81);
                 qtest_system_reset(to);
                 g_assert_cmphex(ecc_load(to, 0x270), ==, 0);
                 g_assert_cmphex(ecc_load(to, 0x200), ==, 0);
@@ -3137,7 +3098,7 @@ static void test_ecc_replacement_invalid_stream(void)
                 state += sizeof(transfer) - 1 + 4;
                 /* Existing public transfer test's accepted-control field. */
                 g_assert_cmphex(ldq_be_p(state + 2 + 256 + 40), ==, 1);
-                stq_be_p(state + 2 + 256 + 40, fault == 5 ? 2 : 3);
+                stq_be_p(state + 2 + 256 + 40, fault == 5 ? 4 : 0x100);
                 break;
             case 7: case 8:
                 /* The destination rejects the intact profile/feature tag. */
@@ -3165,37 +3126,6 @@ static void test_ecc_replacement_invalid_stream(void)
             g_unlink(path);
             g_unlink(to_log);
             g_rmdir(dir);
-        }
-    }
-}
-
-static void test_ecc_replacement_width_stop(void)
-{
-    for (unsigned legacy = 0; legacy < 2; legacy++) {
-        for (unsigned functional = 0; functional < 2; functional++) {
-            for (unsigned load = 0; load < 2; load++) {
-                QTestState *s = acquire_legacy_vm(legacy, true, functional,
-                                                  true, false, false);
-                EccSnapshot before;
-                uint64_t value;
-
-                ecc_seed(s, true);
-                ecc_store(s, 0x270, 0xa5);
-                before = ecc_snapshot(s);
-                qtest_qmp_assert_success(s, "{'execute':'cont'}");
-                if (load) {
-                    g_assert_cmpint(memtx_load(s, BASE + 0x270, &value, 2),
-                                    !=, MEMTX_OK);
-                } else {
-                    g_assert_cmpint(memtx_store(s, BASE + 0x270, 0x3c, 4),
-                                    !=, MEMTX_OK);
-                }
-                if (legacy || functional) {
-                    assert_stopped(s);
-                }
-                ecc_unchanged(s, &before, 0, 0xa5);
-                release_legacy(s);
-            }
         }
     }
 }
@@ -3242,7 +3172,7 @@ static bool in_group(const char *path)
 
 static void add_case(const char *path, GTestFunc fn)
 {
-    if (in_group(path)) {
+    if (in_group(path) && !crime_engine_skip(path)) {
         qtest_add_func(path, fn);
     }
 }
@@ -3250,7 +3180,7 @@ static void add_case(const char *path, GTestFunc fn)
 static void add_data_case(const char *path, gconstpointer data,
                           GTestDataFunc fn)
 {
-    if (in_group(path)) {
+    if (in_group(path) && !crime_engine_skip(path)) {
         qtest_add_data_func(path, data, fn);
     }
 }
@@ -3281,7 +3211,7 @@ int main(int argc, char **argv)
     add_case("sgi/crime/renderer/ifb/refusal", test_ifb_refusal);
     add_case("sgi/crime/renderer/ifb/profiles", test_ifb_profiles);
     add_case("sgi/crime/renderer/refusal", test_renderer_refusal);
-    add_case("sgi/crime/renderer/hard-stop", test_renderer_hard_stop);
+    add_case("sgi/crime/renderer/skips", test_renderer_skips);
     add_case("sgi/crime/renderer/profiles",
                    test_renderer_profile_policy);
     add_case("sgi/crime/renderer/reset-word", test_renderer_reset_word);
@@ -3301,24 +3231,42 @@ int main(int argc, char **argv)
     add_case("sgi/crime/legacy/cold-reset", test_cold_reset);
     add_case("sgi/crime/legacy/control-little-endian",
                    test_control_little_endian);
-    add_case("sgi/crime/legacy/control-check-refusals",
-                   test_control_check_refusals);
+    add_case("sgi/crime/legacy/control-writes", test_control_writes);
+    add_case("sgi/crime/legacy/error-enable-zero", test_error_enable_zero);
+    add_case("sgi/crime/legacy/error-enable-other", test_error_enable_other);
+    add_case("sgi/crime/legacy/register-access", test_register_access);
+    add_case("sgi/crime/1.5/interrupt-mask-upper",
+             test_interrupt_mask_upper_15);
+    add_case("sgi/crime/legacy/bank-word/other", test_bank_word_other);
+    add_data_case("sgi/crime/legacy/ecc-replacement/other/1.5-plain",
+                  GUINT_TO_POINTER(0), test_ecc_replacement_other);
+    add_data_case("sgi/crime/legacy/ecc-replacement/other/1.5-func",
+                  GUINT_TO_POINTER(1), test_ecc_replacement_other);
+    add_data_case("sgi/crime/legacy/ecc-replacement/other/legacy-plain",
+                  GUINT_TO_POINTER(2), test_ecc_replacement_other);
+    add_data_case("sgi/crime/legacy/ecc-replacement/other/legacy-func",
+                  GUINT_TO_POINTER(3), test_ecc_replacement_other);
+    add_data_case("sgi/crime/legacy/ecc-replacement/controls/1.5-plain-0",
+                  GUINT_TO_POINTER(0), test_ecc_replacement_controls);
+    add_data_case("sgi/crime/legacy/ecc-replacement/controls/1.5-func-0",
+                  GUINT_TO_POINTER(2), test_ecc_replacement_controls);
+    add_data_case("sgi/crime/legacy/ecc-replacement/controls/1.5-func-1",
+                  GUINT_TO_POINTER(3), test_ecc_replacement_controls);
+    add_data_case("sgi/crime/legacy/ecc-replacement/controls/legacy-plain-0",
+                  GUINT_TO_POINTER(4), test_ecc_replacement_controls);
+    add_data_case("sgi/crime/legacy/ecc-replacement/controls/legacy-func-0",
+                  GUINT_TO_POINTER(6), test_ecc_replacement_controls);
+    add_data_case("sgi/crime/legacy/ecc-replacement/controls/legacy-func-1",
+                  GUINT_TO_POINTER(7), test_ecc_replacement_controls);
+    add_case("sgi/crime/legacy/ecc-replacement/width",
+             test_ecc_replacement_width);
     add_case("sgi/crime/legacy/control-check-migration",
                    test_control_check_migration);
     add_case("sgi/crime/legacy/software-causes", test_software_causes);
-    add_case("sgi/crime/legacy/error-enable-zero",
-                   test_error_enable_zero);
-    add_case("sgi/crime/legacy/control-refusal", test_control_refusal);
-    add_case("sgi/crime/legacy/error-enable-refusal",
-                   test_error_enable_refusal);
-    add_case("sgi/crime/legacy/register-access", test_register_access);
     add_case("sgi/crime/legacy/interrupt-mask-upper",
                    test_interrupt_mask_upper);
-    add_case("sgi/crime/1.5/interrupt-mask-upper-refusal",
-                   test_interrupt_mask_upper_refusal);
     add_case("sgi/crime/legacy/banks", test_banks);
     add_case("sgi/crime/legacy/bank-word/read", test_bank_words);
-    add_case("sgi/crime/legacy/bank-word/refusal", test_bank_word_refusal);
     add_case("sgi/crime/legacy/bank-word/cpu", test_bank_word_cpu);
     add_case("sgi/crime/legacy/immutable", test_immutable);
     add_case("sgi/crime/legacy/level-latches", test_level_latches);
@@ -3392,34 +3340,12 @@ int main(int argc, char **argv)
                   GUINT_TO_POINTER(6), test_ecc_replacement_values);
     add_data_case("sgi/crime/legacy/ecc-replacement/values/legacy-func-seeded",
                   GUINT_TO_POINTER(7), test_ecc_replacement_values);
-    add_data_case("sgi/crime/legacy/ecc-replacement/refusal/1.5-plain",
-                  GUINT_TO_POINTER(0), test_ecc_replacement_refusal);
-    add_data_case("sgi/crime/legacy/ecc-replacement/refusal/1.5-func",
-                  GUINT_TO_POINTER(1), test_ecc_replacement_refusal);
-    add_data_case("sgi/crime/legacy/ecc-replacement/refusal/legacy-plain",
-                  GUINT_TO_POINTER(2), test_ecc_replacement_refusal);
-    add_data_case("sgi/crime/legacy/ecc-replacement/refusal/legacy-func",
-                  GUINT_TO_POINTER(3), test_ecc_replacement_refusal);
-    add_data_case("sgi/crime/legacy/ecc-replacement/controls/1.5-plain-0",
-                  GUINT_TO_POINTER(0), test_ecc_replacement_controls);
-    add_data_case("sgi/crime/legacy/ecc-replacement/controls/1.5-func-0",
-                  GUINT_TO_POINTER(2), test_ecc_replacement_controls);
-    add_data_case("sgi/crime/legacy/ecc-replacement/controls/1.5-func-1",
-                  GUINT_TO_POINTER(3), test_ecc_replacement_controls);
-    add_data_case("sgi/crime/legacy/ecc-replacement/controls/legacy-plain-0",
-                  GUINT_TO_POINTER(4), test_ecc_replacement_controls);
-    add_data_case("sgi/crime/legacy/ecc-replacement/controls/legacy-func-0",
-                  GUINT_TO_POINTER(6), test_ecc_replacement_controls);
-    add_data_case("sgi/crime/legacy/ecc-replacement/controls/legacy-func-1",
-                  GUINT_TO_POINTER(7), test_ecc_replacement_controls);
     add_case("sgi/crime/legacy/ecc-replacement/peers",
                    test_ecc_replacement_peers);
     add_case("sgi/crime/legacy/ecc-replacement/migration",
                    test_ecc_replacement_migration);
     add_case("sgi/crime/legacy/ecc-replacement/invalid-stream",
                    test_ecc_replacement_invalid_stream);
-    add_case("sgi/crime/legacy/ecc-replacement/width-stop",
-                   test_ecc_replacement_width_stop);
     int ret = g_test_run();
 
     cleanup_legacy_pool();

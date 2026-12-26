@@ -451,9 +451,7 @@ pub fn cursor_position(scan: &GbeScan) -> Option<(i32, i32)> {
     if xp <= 54 || yp == 0 {
         return None;
     }
-    let cx = low12(scan.crs[0])
-        + distance(lo(scan.vt[15]) % xp, lo(scan.vt[18]), xp) as i32
-        - 54;
+    let cx = low12(scan.crs[0]) + distance(lo(scan.vt[15]) % xp, lo(scan.vt[18]), xp) as i32 - 54;
     let cy = low12(scan.crs[0] >> 16)
         + sext12(scan.vt[18])
         + distance(lo(scan.vt[16]) % yp, hi(scan.vt[4]), yp) as i32;

@@ -12,10 +12,10 @@ use crate::mte::{
     reserve, translate_byte, DirectRam, Note, NoteSink, Outcome, RamPort, READ_FAILED, WRITE_FAILED,
 };
 use crate::render::{
-    clip_word, Clip, AA_START, BUFMODE_DST, BUFMODE_SRC, COLORMASK, DRAW_BIT_MASK, DRAW_GL,
-    DRAW_LOGIC_OP, DRAW_PIXEL_XFER, DRAW_SCISSOR, LOGICOP, PRIMITIVE, SCISSOR, SCRMASK,
-    WINOFFSET_DST, WINOFFSET_SRC, XFER_DST_ADDR, XFER_DST_STRIDE, XFER_SRC_ADDR, XFER_SRC_XSTEP,
-    XFER_SRC_YSTEP,
+    clip_word, Clip, ClipPlane, Refused, AA_START, BUFMODE_DST, BUFMODE_SRC, COLORMASK,
+    DRAW_BIT_MASK, DRAW_GL, DRAW_LOGIC_OP, DRAW_PIXEL_XFER, DRAW_SCISSOR, LOGICOP, PRIMITIVE,
+    SCISSOR, SCRMASK, WINOFFSET_DST, WINOFFSET_SRC, XFER_DST_ADDR, XFER_DST_STRIDE, XFER_SRC_ADDR,
+    XFER_SRC_XSTEP, XFER_SRC_YSTEP,
 };
 use crate::texture::Texture;
 
@@ -25,6 +25,8 @@ const TILE_BYTES: u64 = 0x10000;
 const DST_START: [usize; 2] = [XFER_DST_ADDR, XFER_DST_STRIDE];
 
 pub(crate) const DRAW_BLEND: u32 = 1 << 10;
+/// `BufMode` pixel type of words holding A, B, G, R from the top byte.
+const ABGR_TYPE: u32 = 3;
 /// `DrawMode` bits a transfer admits: scissor, blend, logic op, dither, bit
 /// mask and byte masks, plus the GL, pixel-transfer and shade bits.
 const DRAW_ADMITTED: u32 = 0x7107f8;
@@ -59,7 +61,7 @@ const DESTINATION_ALIASES: &CStr = c"GL transfer destination aliases";
 const BAD_SOURCE_RAM: &CStr = c"invalid GL transfer source RAM";
 const OVERLAPS: &CStr = c"GL linear transfer overlaps";
 
-type Refusal = &'static CStr;
+type Refusal = Refused;
 
 /// The renderer's translation words, as `crime-engine.h` holds them.
 pub struct Tlbs<'a> {
@@ -69,6 +71,8 @@ pub struct Tlbs<'a> {
     pub linear: &'a [u64; 32],
     /// The texture's 28 words of packed page entries.
     pub texture: &'a [u64; 28],
+    /// The clip-ID plane's 16 tile numbers.
+    pub clip: &'a [u64; 4],
 }
 
 /// The part of the primitive a transfer uses: the first two GL vertices as
@@ -129,13 +133,19 @@ pub(crate) fn output(raw: u32) -> Option<Output> {
     })
 }
 
-/// A transfer endpoint: a linear bank holding RGBA32, or a tiled output.
-/// Only a destination may be RGB with preserved padding.
+/// A transfer endpoint: a linear bank holding RGBA32 (or, for a source,
+/// ABGR32), or a tiled output. Only a destination may be RGB.
 fn endpoint(raw: u32, source: bool) -> Option<Output> {
     let bank = (raw >> 10) & 7;
 
     if bank == 4 || bank == 5 {
-        if (raw >> 4) & 15 != 2 || (raw >> 8) & 3 != 2 || (raw >> 2) & 3 != 2 || raw & 2 != 0 {
+        let kind = (raw >> 4) & 15;
+
+        if !(kind == 2 || (source && kind == ABGR_TYPE))
+            || (raw >> 8) & 3 != 2
+            || (raw >> 2) & 3 != 2
+            || raw & 2 != 0
+        {
             return None;
         }
         return Some(Output {
@@ -353,6 +363,8 @@ impl Tiles {
 /// How a command finds the pixels and depth words of tiled memory.
 pub(crate) trait Mapper {
     fn tile(&mut self, tlb: &[u64; 192], bank: u32, at: (u64, u32), bytes: u32) -> Tile;
+    /// The byte at `bus`, for the clip plane.
+    fn byte(&mut self, plane: &ClipPlane, bus: u64) -> Option<u8>;
     /// The big-endian depth word at `bus`, RAM identity `identity`.
     fn word(&mut self, bus: u64, identity: u64) -> Option<u32>;
     /// Point a texture sampler at this view's RAM.
@@ -379,6 +391,10 @@ impl<'a, P: RamPort> Through<'a, P> {
 }
 
 impl<P: RamPort> Mapper for Through<'_, P> {
+    fn byte(&mut self, plane: &ClipPlane, bus: u64) -> Option<u8> {
+        plane.ram_byte(self.port, bus)
+    }
+
     fn tile(&mut self, tlb: &[u64; 192], bank: u32, at: (u64, u32), bytes: u32) -> Tile {
         match &mut self.tiles {
             Some(tiles) => tiles.tile(self.port, tlb, bank, at, bytes),
@@ -426,6 +442,11 @@ impl Frozen<'_> {
 }
 
 impl Mapper for Frozen<'_> {
+    /// A command with a clip plane is never shared out.
+    fn byte(&mut self, _plane: &ClipPlane, _bus: u64) -> Option<u8> {
+        None
+    }
+
     fn tile(&mut self, tlb: &[u64; 192], bank: u32, (byte_x, y): (u64, u32), _bytes: u32) -> Tile {
         let index = u64::from(y / 128) * 16 + byte_x / 512;
 
@@ -530,7 +551,12 @@ struct Plan {
     download: bool,
     inside: bool,
     operation: u32,
-    screen: Option<Clip>,
+    /// The enabled screen masks; several admit what is inside any of them.
+    screens: [Clip; 5],
+    screen_count: usize,
+    /// The source words are byte reversed.
+    abgr: bool,
+    clip_plane: Option<ClipPlane>,
     scissor: Clip,
     /// Destination window origin.
     origin: (i32, i32),
@@ -548,30 +574,28 @@ fn window_origin(word: u64) -> (i32, i32) {
 /// Everything a refusal can say about the registers alone, in the C's order.
 fn validate(p: &[u64; WORDS], start: Option<usize>) -> Result<Plan, Refusal> {
     let draw = p[DRAWMODE] as u32;
-    let Some(clip) = clip_word(p) else {
-        return Err(UNSUPPORTED);
-    };
+    let clip = clip_word(p);
     let screens = (clip >> 5) & 31;
     let (Some(src), Some(dst), Some(g)) = (
         endpoint(p[BUFMODE_SRC] as u32, true),
         endpoint(p[BUFMODE_DST] as u32, false),
         geometry(p),
     ) else {
-        return Err(UNSUPPORTED);
+        return Err(Refused::Skip(UNSUPPORTED));
     };
     if (src.bank >= 4 && dst.bank >= 4)
         || draw & !DRAW_ADMITTED != 0
         || clip & !0x3ff != 0
         || (clip & 31) & !screens != 0
-        || screens.count_ones() > 1
+        || (screens.count_ones() > 1 && clip & 31 != screens)
     {
-        return Err(UNSUPPORTED);
+        return Err(Refused::Skip(UNSUPPORTED));
     }
     let download = dst.bank >= 4;
     if start
         .is_some_and(|word| AA_START.contains(&word) || (DST_START.contains(&word) && !download))
     {
-        return Err(UNSUPPORTED_START);
+        return Err(Refused::Skip(UNSUPPORTED_START));
     }
     let operation = if draw & DRAW_LOGIC_OP != 0 {
         p[LOGICOP] as u32
@@ -580,17 +604,19 @@ fn validate(p: &[u64; WORDS], start: Option<usize>) -> Result<Plan, Refusal> {
     };
     let func = p[BLEND_FUNC];
     if operation > 15 || (draw & DRAW_BLEND != 0 && bad_blend_function(func)) {
-        return Err(UNSUPPORTED_COLOR);
+        return Err(Refused::Skip(UNSUPPORTED_COLOR));
     }
-    let mut screen = None;
-    for n in 0..5 {
-        if clip & (1 << (5 + n)) != 0 {
-            screen = Some(Clip::new(p[SCRMASK + 2 * n]));
-        }
+    let mut masks = [Clip::default(); 5];
+    let mut screen_count = 0;
+    for n in (0..5).filter(|n| clip & (1 << (5 + n)) != 0) {
+        masks[screen_count] = Clip::new(p[SCRMASK + 2 * n]);
+        screen_count += 1;
     }
     let scissor = Clip::new(p[SCISSOR]);
-    if screen.as_ref().is_some_and(Clip::empty) || (draw & DRAW_SCISSOR != 0 && scissor.empty()) {
-        return Err(BAD_CLIPPING);
+    if masks[..screen_count].iter().any(Clip::empty)
+        || (draw & DRAW_SCISSOR != 0 && scissor.empty())
+    {
+        return Err(Refused::Skip(BAD_CLIPPING));
     }
     let mut plan = Plan {
         height: g.samples / g.width,
@@ -598,7 +624,10 @@ fn validate(p: &[u64; WORDS], start: Option<usize>) -> Result<Plan, Refusal> {
         download,
         inside: clip & 31 != 0,
         operation,
-        screen,
+        screens: masks,
+        screen_count,
+        abgr: (p[BUFMODE_SRC] as u32 >> 4) & 15 == ABGR_TYPE,
+        clip_plane: None,
         scissor,
         origin: window_origin(p[WINOFFSET_DST]),
         repeat: (1, 1),
@@ -618,7 +647,7 @@ fn validate(p: &[u64; WORDS], start: Option<usize>) -> Result<Plan, Refusal> {
         let stride = p[XFER_DST_STRIDE];
 
         if !(4..=0x1ffff).contains(&stride) {
-            return Err(UNSUPPORTED_STRIDE);
+            return Err(Refused::Skip(UNSUPPORTED_STRIDE));
         }
         plan.pitch.1 = u64::from(plan.g.width - 1) * 4 + stride;
         if !envelope(
@@ -627,7 +656,7 @@ fn validate(p: &[u64; WORDS], start: Option<usize>) -> Result<Plan, Refusal> {
             (plan.g.width, plan.height),
             4,
         ) {
-            return Err(BAD_DOWNLOAD_ENVELOPE);
+            return Err(Refused::Skip(BAD_DOWNLOAD_ENVELOPE));
         }
     }
     Ok(plan)
@@ -643,7 +672,7 @@ impl Plan {
             || xstep & 0x1ffff != 4
             || advance < 4
         {
-            return Err(UNSUPPORTED_STEPS);
+            return Err(Refused::Skip(UNSUPPORTED_STEPS));
         }
         self.repeat = ((xstep >> 28) + 1, (ystep >> 28) + 1);
         let columns = self.g.width.div_ceil(self.repeat.0);
@@ -652,7 +681,7 @@ impl Plan {
         if envelope(p[XFER_SRC_ADDR], self.pitch.0, (columns, rows), 4) {
             Ok(())
         } else {
-            Err(BAD_UPLOAD_ENVELOPE)
+            Err(Refused::Skip(BAD_UPLOAD_ENVELOPE))
         }
     }
 
@@ -661,7 +690,7 @@ impl Plan {
         let unit = |step: u32| step == 1 || (!self.download && step == 0x7ff);
 
         if p[XFER_SRC_ADDR] & !0x07ff_07ff != 0 || !unit(xstep) || !unit(ystep) {
-            return Err(UNSUPPORTED_TILED_SOURCE);
+            return Err(Refused::Skip(UNSUPPORTED_TILED_SOURCE));
         }
         self.step = (
             if xstep == 1 { 1 } else { -1 },
@@ -682,7 +711,7 @@ impl Plan {
             || first.1.min(last.1) < 0
             || first.1.max(last.1) >= FB_LIMIT
         {
-            return Err(BAD_SOURCE_COORDINATES);
+            return Err(Refused::Skip(BAD_SOURCE_COORDINATES));
         }
         Ok(())
     }
@@ -698,8 +727,9 @@ fn map_pixels<P: RamPort>(
 ) -> Result<(Vec<Pixel>, Vec<u64>), Refusal> {
     let (g, src, dst) = (&plan.g, &plan.src, &plan.dst);
     let draw = p[DRAWMODE] as u32;
-    let mut pixels = reserve::<Pixel>(g.samples as usize).ok_or(PLAN_ALLOCATION)?;
-    let mut ids = reserve::<u64>(g.samples as usize * dst.bytes as usize).ok_or(PLAN_ALLOCATION)?;
+    let mut pixels = reserve::<Pixel>(g.samples as usize).ok_or(Refused::Fail(PLAN_ALLOCATION))?;
+    let mut ids = reserve::<u64>(g.samples as usize * dst.bytes as usize)
+        .ok_or(Refused::Fail(PLAN_ALLOCATION))?;
 
     for r in 0..plan.height {
         let y = g.y0 + g.dy * r as i32;
@@ -721,12 +751,16 @@ fn map_pixels<P: RamPort>(
 
             if !(0..FB_LIMIT).contains(&x)
                 || !(0..FB_LIMIT).contains(&y)
-                || plan
-                    .screen
-                    .as_ref()
-                    .is_some_and(|s| s.contains(x, y) != plan.inside)
+                || (plan.screen_count != 0
+                    && !plan.screens[..plan.screen_count]
+                        .iter()
+                        .any(|s| s.contains(x, y) == plan.inside))
                 || (draw & DRAW_SCISSOR != 0
                     && !plan.scissor.contains(x - plan.origin.0, y - plan.origin.1))
+                || plan
+                    .clip_plane
+                    .as_ref()
+                    .is_some_and(|c| !c.admits_from(port, x, y))
             {
                 continue;
             }
@@ -779,7 +813,7 @@ fn map_pixels<P: RamPort>(
                         )
                     };
                     let Some((physical, identity)) = found.filter(|f| f.1 <= u64::MAX / 2) else {
-                        return Err(BAD_MAPPING);
+                        return Err(Refused::Skip(BAD_MAPPING));
                     };
                     if into_destination {
                         let enabled = (mask >> (8 * (dst.bytes - 1 - b))) & 255 != 0;
@@ -810,16 +844,18 @@ fn check_aliases<P: RamPort>(
         .windows(2)
         .any(|pair| pair[0] / 2 == pair[1] / 2 && pair[0] & pair[1] & 1 != 0)
     {
-        return Err(DESTINATION_ALIASES);
+        return Err(Refused::Skip(DESTINATION_ALIASES));
     }
     if plan.upload || plan.download {
         for pixel in pixels {
             for &address in &pixel.source[..plan.src.bytes as usize] {
-                let identity = port.resolve(address, 1).ok_or(BAD_SOURCE_RAM)?;
+                let identity = port
+                    .resolve(address, 1)
+                    .ok_or(Refused::Skip(BAD_SOURCE_RAM))?;
                 let at = ids.partition_point(|&id| id / 2 < identity);
 
                 if ids.get(at).is_some_and(|&id| id / 2 == identity) {
-                    return Err(OVERLAPS);
+                    return Err(Refused::Skip(OVERLAPS));
                 }
             }
         }
@@ -842,15 +878,19 @@ fn draw<P: RamPort>(
 
         for b in 0..src.bytes as usize {
             if !port.read(pixel.source[b], &mut source_data[b..=b]) {
-                return Err(READ_FAILED);
+                return Err(Refused::Fail(READ_FAILED));
             }
         }
         for b in 0..dst.bytes as usize {
             if !port.read(pixel.destination[b], &mut destination_data[b..=b]) {
-                return Err(READ_FAILED);
+                return Err(Refused::Fail(READ_FAILED));
             }
         }
-        let source = load_pixel(&source_data[..src.bytes as usize]) >> src.shift;
+        let mut source = load_pixel(&source_data[..src.bytes as usize]) >> src.shift;
+
+        if plan.abgr {
+            source = source.swap_bytes();
+        }
         let old = load_pixel(&destination_data[..dst.bytes as usize]);
         let packed = color::pack(
             dst,
@@ -869,7 +909,7 @@ fn draw<P: RamPort>(
                     &destination_data[b as usize..=b as usize],
                 )
             {
-                return Err(WRITE_FAILED);
+                return Err(Refused::Fail(WRITE_FAILED));
             }
         }
     }
@@ -882,7 +922,8 @@ fn transfer<P: RamPort + NoteSink>(
     p: &[u64; WORDS],
     start: Option<usize>,
 ) -> Result<(), Refusal> {
-    let plan = validate(p, start)?;
+    let mut plan = validate(p, start)?;
+    plan.clip_plane = ClipPlane::new(p, tlbs.clip);
     let primitive = p[PRIMITIVE] as u32;
 
     if primitive & PRIM_IGNORED != 0 {
@@ -893,9 +934,12 @@ fn transfer<P: RamPort + NoteSink>(
     }
     let samples = u64::from(plan.g.samples);
     if samples * (PLAN_PIXEL_BYTES + u64::from(plan.dst.bytes) * 8) > PLAN_LIMIT {
-        return Err(PLAN_TOO_BIG);
+        return Err(Refused::Skip(PLAN_TOO_BIG));
     }
     let (pixels, mut ids) = map_pixels(port, tlbs, p, &plan)?;
+    if let Some(plane) = &plan.clip_plane {
+        plane.report(port);
+    }
     check_aliases(port, &plan, &pixels, &mut ids)?;
     draw(port, p, &plan, &pixels)
 }
@@ -915,7 +959,7 @@ pub fn commit<P: RamPort + NoteSink>(
     if !legacy || p[PRIMITIVE] >> 24 != PRIM_RECT || draw & gl_transfer != gl_transfer {
         return Outcome::Declined;
     }
-    transfer(port, tlbs, p, start).map_or_else(Outcome::Stop, |()| Outcome::Ok)
+    transfer(port, tlbs, p, start).map_or_else(Outcome::from, |()| Outcome::Ok)
 }
 
 #[cfg(test)]
@@ -1066,6 +1110,7 @@ mod tests {
                 render: &self.render,
                 linear: &self.linear,
                 texture: &[0; 28],
+                clip: &[0; 4],
             };
             commit(&mut self.board, &tlbs, true, &self.p, start)
         }
@@ -1075,7 +1120,12 @@ mod tests {
         }
 
         fn refused(&mut self, reason: &'static CStr) {
-            assert_eq!(self.run(None), Outcome::Stop(reason));
+            let why = if reason == READ_FAILED || reason == WRITE_FAILED {
+                Outcome::Fail(reason)
+            } else {
+                Outcome::Skip(reason)
+            };
+            assert_eq!(self.run(None), why);
         }
 
         /// RAM bytes of a tile: 512 bytes a row.
@@ -1104,6 +1154,23 @@ mod tests {
         assert_eq!(rig.tile_row(2, 1, 2), &src[8..]);
         assert_eq!(rig.board.writes.len(), 16);
         assert_eq!(rig.board.writes[5], (0x2_0005, vec![6]));
+    }
+
+    #[test]
+    fn an_abgr_upload_reverses_the_bytes_and_unites_screen_masks() {
+        let mut rig = Rig::new();
+        let src: Vec<u8> = (1..=16).collect();
+        upload(&mut rig, 0x100, &src);
+        rig.p[BUFMODE_SRC] ^= 0x10;
+        // Masks over pixels (0, 0) and (1, 1) only.
+        rig.p[CLIPMODE] = 0x63;
+        rig.p[SCRMASK] = 1 << 16 | 1;
+        rig.p[SCRMASK + 2] = 1 << 48 | 1 << 32 | 2 << 16 | 2;
+
+        rig.ok();
+        assert_eq!(rig.tile_row(2, 0, 1), [4, 3, 2, 1]);
+        assert_eq!(rig.tile_row(2, 1, 2)[4..], [16, 15, 14, 13]);
+        assert_eq!(rig.board.writes.len(), 8);
     }
 
     #[test]
@@ -1275,6 +1342,7 @@ mod tests {
             render: &rig.render,
             linear: &rig.linear,
             texture: &[0; 28],
+            clip: &[0; 4],
         };
 
         let mut p = rig.p;
@@ -1324,18 +1392,18 @@ mod tests {
         // An inverted mask is invalid, as it is without the plane bits.
         rig.p[SCRMASK] = 5 << 48 | 4 << 16;
         rig.refused(BAD_CLIPPING);
-        // A mask that holds pixels would test the plane.
+        // A mask that holds pixels tests the plane: an unloaded table clips.
         rig.p[SCRMASK] = 0xffff << 16 | 0xffff;
-        rig.refused(UNSUPPORTED);
+        rig.ok();
+        assert!(rig.board.writes.is_empty());
     }
 
     #[test]
     fn each_unsupported_state_refuses_with_its_own_reason() {
-        let cases: [Case; 15] = [
+        let cases: [Case; 14] = [
             (UNSUPPORTED, |r| r.p[BUFMODE_DST] = rgba(BANK_A)),
             (UNSUPPORTED, |r| r.p[DRAWMODE] |= 1 << 14),
             (UNSUPPORTED, |r| r.p[CLIPMODE] = 1 << 12),
-            (UNSUPPORTED, |r| r.p[CLIPMODE] = 1 << 11),
             (UNSUPPORTED, |r| r.p[VERTEX_GL] = 1),
             (UNSUPPORTED_COLOR, |r| {
                 r.p[DRAWMODE] |= u64::from(DRAW_LOGIC_OP);
@@ -1398,7 +1466,7 @@ mod tests {
             rig.page(0, 0, 3, 0);
             set(&mut rig);
             let outcome = rig.run(None);
-            assert_eq!(outcome, Outcome::Stop(reason), "case {n}");
+            assert_eq!(outcome, Outcome::Skip(reason), "case {n}");
         }
     }
 
@@ -1408,7 +1476,7 @@ mod tests {
         upload(&mut rig, 0x100, &[1; 16]);
 
         for word in [0x190 / 4, 0x194 / 4, XFER_DST_ADDR, XFER_DST_STRIDE] {
-            assert_eq!(rig.run(Some(word)), Outcome::Stop(UNSUPPORTED_START));
+            assert_eq!(rig.run(Some(word)), Outcome::Skip(UNSUPPORTED_START));
         }
         assert_eq!(rig.run(Some(XFER_SRC_ADDR)), Outcome::Ok);
         rig.p[BUFMODE_SRC] = rgba(0);
@@ -1494,7 +1562,7 @@ mod tests {
         let outcome = rig.run(None);
         FAIL_ALLOCATION.with(|f| f.set(false));
 
-        assert_eq!(outcome, Outcome::Stop(PLAN_ALLOCATION));
+        assert_eq!(outcome, Outcome::Fail(PLAN_ALLOCATION));
         assert!(rig.board.writes.is_empty());
     }
 }

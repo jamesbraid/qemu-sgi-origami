@@ -19,6 +19,8 @@ pub const ARGB1555: u32 = 1;
 pub const RGBA8888: u32 = 2;
 /// RGB with the alpha byte left alone.
 pub const RGB8888: u32 = 3;
+/// A colour index, carried in a source colour's low 12 bits.
+pub const INDEX: u32 = 4;
 
 /// Whether a blend function word names a factor the blender lacks.
 pub fn bad_blend_function(func: u64) -> bool {
@@ -29,8 +31,8 @@ pub fn bad_blend_function(func: u64) -> bool {
 pub const ONE: i64 = 7905;
 const DENOMINATOR: i64 = ONE * ONE;
 
-// An approximation: the chip's matrix is unknown (manual page, "Dither").
-const DITHER_RANK: [[i64; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
+// Measured on an O2 with flat colours; screen indexing is assumed (manual page, "Dither").
+const DITHER: [[i64; 4]; 4] = [[1, 9, 5, 13], [11, 3, 15, 7], [4, 12, 0, 8], [14, 6, 10, 2]];
 
 /// Mirror of `CrimeTriangleOutput` in `hw/mips/sgi/crime-engine-rust.h`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -83,6 +85,10 @@ fn pack_with(
     old: u32,
     (x, y): (u32, u32),
 ) -> u32 {
+    // An index is stored as it is: no blend or dither.
+    if format == INDEX {
+        return (((src[2] / 31) << 8 | src[3] / 31) as u32) << o.shift;
+    }
     let selected = old >> o.shift;
     let mut dst = [0i64; 4];
     let mut packed = 0u32;
@@ -125,11 +131,12 @@ fn pack_with(
             let scaled = 31 * n;
             let mut q = scaled / DENOMINATOR;
 
-            if draw & DRAW_DITHER != 0
-                && (scaled % DENOMINATOR) * 32
-                    > (2 * DITHER_RANK[(y & 3) as usize][(x & 3) as usize] + 1) * DENOMINATOR
-            {
-                q += 1;
+            // floor(31 (colour + 1/510) + matrix / 16), in units of 1 / (4080 DENOMINATOR).
+            if draw & DRAW_DITHER != 0 {
+                let entry = DITHER[(y & 3) as usize][(x & 3) as usize];
+
+                q += (scaled % DENOMINATOR * 4080 + DENOMINATOR * (248 + 255 * entry))
+                    / (DENOMINATOR * 4080);
             }
             packed |= (q.min(31) << (10 - 5 * k)) as u32;
         } else if format == ARGB1555 {
@@ -354,14 +361,16 @@ mod tests {
         let plain = words(0, 0, 0);
         let dither = words(DRAW_DITHER, 0, 0);
 
-        // 130/255 of 31 is 15.8: 15, or 16 where the position's rank is low enough.
+        // 130.5/255 of 31 is 15.86: 16 except on the matrix's 0, 1 and 2.
         assert_eq!(pack(&RGB5, &plain, &src, 0, (0, 0)) >> 10 & 31, 15);
-        let ups = (0..16)
-            .map(|n| pack(&RGB5, &dither, &src, 0, (n % 4, n / 4)) >> 10 & 31)
-            .inspect(|v| assert!(*v == 15 || *v == 16))
-            .filter(|v| *v == 16)
-            .count();
-        assert_eq!(ups, 13);
+        let low: Vec<_> = (0..16)
+            .map(|n| (n % 4, n / 4))
+            .filter(|&at| pack(&RGB5, &dither, &src, 0, at) >> 10 & 31 == 15)
+            .collect();
+        assert_eq!(low, [(0, 0), (2, 2), (3, 3)]);
+        // 82 is on the grid: the half step lifts it to 10 everywhere.
+        let grid = bytes([82, 0, 0, 255]);
+        assert!((0..16).all(|n| pack(&RGB5, &dither, &grid, 0, (n % 4, n / 4)) >> 10 & 31 == 10));
         assert_eq!(pack(&RGB5, &plain, &src, 0, (0, 0)) >> 15, 1);
     }
 

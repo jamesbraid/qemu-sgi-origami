@@ -9,8 +9,12 @@
 
 board /mips64/o2/empty-renderer-status
 board /mips64/o2/reset-registers
+board /mips64/o2/iris-renderer
 board /mips64/o2/interrupt-chain
 board /mips64/o2/banked-interrupt-chain
+board /mips64/o2/soft-reset-bit
+board /mips64/o2/soft-reset-bit-1.5
+board /mips64/o2/soft-reset-watchdog
 board /mips64/o2/rom-aliases
 board /mips64/o2/module-profile
 board /mips64/o2/prom-sb64-reset
@@ -55,7 +59,7 @@ memory /mips64/o2/banked-registers
 memory /mips64/o2/banked-approx-reset-ram
 memory /mips64/o2/banked-approx-cold-reset
 memory /mips64/o2/banked-approx-first-write
-memory /mips64/o2/banked-approx-bank-one-cpu-error
+memory /mips64/o2/banked-approx-bank-one-cpu-match
 memory /mips64/o2/banked-approx-uncached-ram
 memory /mips64/o2/banked-aliases
 memory /mips64/o2/banked-bank-count

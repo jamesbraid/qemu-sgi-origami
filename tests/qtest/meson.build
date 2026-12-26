@@ -1468,14 +1468,34 @@ foreach dir : target_dirs
          # sgi-vice-test: three times their slowest CI full-run duration.
          # sgi-mace-audio-test: three times the budget it exhausted.
          # sgi-mace-id-test: three times its 51.7 s slowest, rounded up.
+         # sgi-crime-ram-test: three times 72.7 s, mostly set engine delays.
          timeout: {'aic7880-test': 300, 'sgi-vice-msp-test': 330,
                    'sgi-mace-serial-dma-test': 140,
                    'sgi-mace-audio-test': 180, 'sgi-mace-id-test': 160,
+                   'sgi-crime-ram-test': 220,
                    'sgi-vice-test': 150}.get(
                     test, slow_qtests.get(test, 60)),
          priority: test == 'sgi-replay-test' ? 1100 :
                    slow_qtests.get(test, 60),
          suite: groups.keys().length() > 0 ? [] : test_suites)
+
+    # The CRIME cases again on the iris renderer (sgi-crime-engine.h), one
+    # run per program: most groups' cases are all on the known list.
+    if test in ['sgi-crime-render-test', 'sgi-crime-mte-test',
+                'sgi-crime-legacy-test', 'sgi-crime-invalid-clear-test',
+                'sgi-crime-error-test']
+      iris_env = qtest_env
+      iris_env.set('SGI_CRIME_ENGINE', 'iris')
+      test('qtest-@0@/@1@-iris'.format(target_base, test),
+           qtest_executables[test],
+           depends: [test_deps, qtest_emulator, emulator_modules],
+           env: iris_env,
+           args: test_args,
+           protocol: 'tap',
+           timeout: test == 'sgi-crime-render-test' ? 900 : 120,
+           priority: slow_qtests.get(test, 60),
+           suite: test_suites)
+    endif
 
     # The Sonic HDSP cases again on the JIT, under x-dsp-exact and with its
     # helper threads: the plain run takes the default interpreter. Slow, so

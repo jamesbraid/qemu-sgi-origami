@@ -8,6 +8,7 @@ use std::ffi::CStr;
 use crate::gl_transfer::{framebuffer, PLAN_LIMIT, PLAN_PIXEL_BYTES};
 use crate::mte::{healthy_memory_notice, reserve, NoteSink, RamPort, OUT_OF_MEMORY, PARAMETERS};
 use crate::plan::{self, Pixel};
+use crate::render::Refused;
 
 const MODE_COPY: u32 = 1 << 11;
 const MODE_STIPPLE: u32 = 1 << 10;
@@ -23,7 +24,7 @@ const BAD_MAPPING: &CStr = c"invalid tiled mapping";
 const ALIAS_OR_OVERLAP: &CStr = c"unsupported tiled alias or overlap";
 const PLAN_TOO_BIG: &CStr = c"tiled transfer plan exceeds limit";
 
-type Refusal = &'static CStr;
+type Refusal = Refused;
 
 /// RAM base of each tile a same-bank copy touched; `unique` is false once
 /// two tiles share RAM.
@@ -110,7 +111,7 @@ pub(crate) fn commit<P: RamPort + NoteSink>(
         || dst.x.1 < dst.x.0
         || (dst.y.1 - dst.y.0) * dy < 0
     {
-        return Err(UNSUPPORTED);
+        return Err(Refused::Skip(UNSUPPORTED));
     }
     let (width, height) = (dst.width(), dst.height());
     if copy
@@ -123,13 +124,13 @@ pub(crate) fn commit<P: RamPort + NoteSink>(
             || src.width() != width
             || src.height() != height)
     {
-        return Err(BAD_SOURCE_BOUNDS);
+        return Err(Refused::Skip(BAD_SOURCE_BOUNDS));
     }
     let count = u64::from(width) * u64::from(height);
     if count * PLAN_PIXEL_BYTES > PLAN_LIMIT {
-        return Err(PLAN_TOO_BIG);
+        return Err(Refused::Skip(PLAN_TOO_BIG));
     }
-    let mut pixels = reserve::<Pixel>(count as usize).ok_or(OUT_OF_MEMORY)?;
+    let mut pixels = reserve::<Pixel>(count as usize).ok_or(Refused::Fail(OUT_OF_MEMORY))?;
     let mut tiles = Tiles {
         bases: [0; TILES],
         seen: [false; TILES],
@@ -148,13 +149,13 @@ pub(crate) fn commit<P: RamPort + NoteSink>(
             };
             let Some((bus, identity)) = framebuffer(port, tlb, destination_bank, (x.into(), y))
             else {
-                return Err(BAD_MAPPING);
+                return Err(Refused::Skip(BAD_MAPPING));
             };
             (pixel.destination, pixel.destination_id) = (bus, identity);
             if copy {
                 let Some((from, source)) = framebuffer(port, tlb, source_bank, (sx.into(), sy))
                 else {
-                    return Err(BAD_MAPPING);
+                    return Err(Refused::Skip(BAD_MAPPING));
                 };
                 (pixel.source, pixel.source_id) = (from, source);
                 if source_bank == destination_bank {
@@ -165,9 +166,9 @@ pub(crate) fn commit<P: RamPort + NoteSink>(
             pixels.push(pixel);
         }
     }
-    let overlap = plan::validate(&pixels, 1, copy).ok_or(ALIAS_OR_OVERLAP)?;
+    let overlap = plan::validate(&pixels, 1, copy).ok_or(Refused::Skip(ALIAS_OR_OVERLAP))?;
     if overlap && (source_bank != destination_bank || src.x != dst.x || !tiles.unique) {
-        return Err(ALIAS_OR_OVERLAP);
+        return Err(Refused::Skip(ALIAS_OR_OVERLAP));
     }
     if mode & 1 != 0 || copy && mode & 2 != 0 {
         healthy_memory_notice(port, reported);
@@ -184,7 +185,7 @@ pub(crate) fn commit<P: RamPort + NoteSink>(
             enabled += 1;
         }
     }
-    plan::execute(port, &pixels[..enabled], 1, (copy, ROP_COPY, false))
+    plan::execute(port, &pixels[..enabled], 1, (copy, ROP_COPY, false)).map_err(Refused::Fail)
 }
 
 #[cfg(test)]
@@ -378,7 +379,7 @@ mod tests {
             let mut p = fill([4, 0, 7, 0]);
             rig.tile(0, (0, 0), 1);
             flaw(&mut p);
-            assert_eq!(rig.run(p), Err(UNSUPPORTED), "{what}");
+            assert_eq!(rig.run(p), Err(Refused::Skip(UNSUPPORTED)), "{what}");
             assert_eq!(rig.board.resolves, 0, "{what}");
             assert!(rig.board.writes.is_empty() && !rig.reported, "{what}");
         }
@@ -400,7 +401,7 @@ mod tests {
 
             assert_eq!(
                 rig.run(params(COPY, (u32::MAX, 0, 0), src, [0, 0, 3, 1])),
-                Err(BAD_SOURCE_BOUNDS),
+                Err(Refused::Skip(BAD_SOURCE_BOUNDS)),
                 "{what}"
             );
             assert_eq!(rig.board.resolves, 0, "{what}");
@@ -414,7 +415,7 @@ mod tests {
         // Columns 508 to 515 cross into tile 1, which is not mapped.
         let p = fill([508, 0, 515, 0]);
 
-        assert_eq!(rig.run(p), Err(BAD_MAPPING));
+        assert_eq!(rig.run(p), Err(Refused::Skip(BAD_MAPPING)));
         assert_eq!(rig.board.resolves, 4);
         assert!(rig.board.writes.is_empty());
     }
@@ -426,12 +427,12 @@ mod tests {
         // No source tile: the destination resolves, then the source fails to map.
         let copy = params(COPY, (u32::MAX, 0, 0), [0, 0, 3, 0], [0, 0, 3, 0]);
 
-        assert_eq!(rig.run(copy), Err(BAD_MAPPING));
+        assert_eq!(rig.run(copy), Err(Refused::Skip(BAD_MAPPING)));
         assert_eq!(rig.board.resolves, 1);
         rig.board.resolves = 0;
         rig.tile(0, (0, 0), 2);
         rig.board.fail_resolve_at = Some(1);
-        assert_eq!(rig.run(copy), Err(BAD_MAPPING));
+        assert_eq!(rig.run(copy), Err(Refused::Skip(BAD_MAPPING)));
         assert_eq!(rig.board.resolves, 2);
     }
 
@@ -442,7 +443,10 @@ mod tests {
         rig.tile(0, (0, 0), 1);
         rig.tile(0, (1, 0), 1);
 
-        assert_eq!(rig.run(fill([0, 0, 515, 0])), Err(ALIAS_OR_OVERLAP));
+        assert_eq!(
+            rig.run(fill([0, 0, 515, 0])),
+            Err(Refused::Skip(ALIAS_OR_OVERLAP))
+        );
         assert!(rig.board.writes.is_empty());
     }
 
@@ -454,7 +458,7 @@ mod tests {
         let shifted = params(COPY_IN_BANK, (u32::MAX, 0, 0), [0, 0, 7, 3], [4, 0, 11, 3]);
         let aligned = params(COPY_IN_BANK, (u32::MAX, 0, 0), [0, 0, 7, 0], [0, 1, 7, 1]);
 
-        assert_eq!(rig.run(shifted), Err(ALIAS_OR_OVERLAP));
+        assert_eq!(rig.run(shifted), Err(Refused::Skip(ALIAS_OR_OVERLAP)));
         assert!(rig.board.writes.is_empty());
         assert_eq!(rig.run(aligned), Ok(()));
         assert_eq!(
@@ -478,7 +482,7 @@ mod tests {
                 [0, 0, 3, 0],
                 [512, 0, 515, 0]
             )),
-            Err(ALIAS_OR_OVERLAP)
+            Err(Refused::Skip(ALIAS_OR_OVERLAP))
         );
     }
 
@@ -490,10 +494,16 @@ mod tests {
         rig.tile(1, (0, 0), 1);
 
         // The largest plan still plans: it is refused by the first unmapped tile.
-        assert_eq!(rig.run(fill([0, 0, 8191, rows - 1])), Err(BAD_MAPPING));
+        assert_eq!(
+            rig.run(fill([0, 0, 8191, rows - 1])),
+            Err(Refused::Skip(BAD_MAPPING))
+        );
         assert_eq!(rig.board.resolves, 0);
         // One row more is over the limit and makes no host call.
-        assert_eq!(rig.run(fill([0, 0, 8191, rows])), Err(PLAN_TOO_BIG));
+        assert_eq!(
+            rig.run(fill([0, 0, 8191, rows])),
+            Err(Refused::Skip(PLAN_TOO_BIG))
+        );
         assert_eq!(rig.board.resolves, 0);
     }
 
@@ -505,7 +515,7 @@ mod tests {
         let done = rig.run(fill([0, 0, 3, 0]));
         FAIL_ALLOCATION.with(|f| f.set(false));
 
-        assert_eq!(done, Err(OUT_OF_MEMORY));
+        assert_eq!(done, Err(Refused::Fail(OUT_OF_MEMORY)));
         assert_eq!(rig.board.resolves, 0);
         assert!(rig.board.writes.is_empty());
     }
@@ -518,7 +528,7 @@ mod tests {
 
         assert_eq!(
             rig.run(fill([0, 0, 3, 0])),
-            Err(c"validated RAM write failed")
+            Err(Refused::Fail(c"validated RAM write failed"))
         );
         assert_eq!(rig.board.writes.len(), 2);
     }
@@ -529,7 +539,7 @@ mod tests {
         rig.tile(0, (0, 0), 1);
         let mut p = fill([508, 0, 515, 0]);
         p[0] |= 1;
-        assert_eq!(rig.run(p), Err(BAD_MAPPING));
+        assert_eq!(rig.run(p), Err(Refused::Skip(BAD_MAPPING)));
         assert!(rig.board.notes.is_empty() && !rig.reported);
 
         (p[6], p[7]) = (0, 7 << 16);

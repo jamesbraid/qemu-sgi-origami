@@ -7,12 +7,12 @@ use std::ffi::CStr;
 
 use crate::color::{DRAWMODE, WORDS};
 use crate::gl_transfer::{envelope, load_pixel, rop, store_pixel, tile, Tile, Tlbs};
-use crate::mte::{reserve, translate_byte, try_push, RamPort, OUT_OF_MEMORY};
+use crate::mte::{reserve, translate_byte, try_push, NoteSink, RamPort, OUT_OF_MEMORY};
 use crate::plan::COLOR_WRITE_FAILED;
 use crate::render::{
-    clip_word, Clip, BUFMODE_DST, BUFMODE_SRC, COLORMASK, DRAW_BIT_MASK, DRAW_LOGIC_OP,
-    DRAW_SCISSOR, LOGICOP, SCISSOR, SCRMASK, XFER_DST_ADDR, XFER_DST_STRIDE, XFER_SRC_ADDR,
-    XFER_SRC_XSTEP, XFER_SRC_YSTEP,
+    clip_word, Clip, ClipPlane, Refused, BUFMODE_DST, BUFMODE_SRC, COLORMASK, DRAW_BIT_MASK,
+    DRAW_LOGIC_OP, DRAW_SCISSOR, LOGICOP, SCISSOR, SCRMASK, XFER_DST_ADDR, XFER_DST_STRIDE,
+    XFER_SRC_ADDR, XFER_SRC_XSTEP, XFER_SRC_YSTEP,
 };
 use crate::two_d::{Geometry, DESTINATION_START};
 
@@ -35,7 +35,7 @@ const SOURCE_OVERLAPS: &CStr = c"color source overlaps destination";
 const SOURCE_FAILED: &CStr = c"validated color source failed";
 const DESTINATION_FAILED: &CStr = c"validated color destination failed";
 
-type Refusal = &'static CStr;
+type Refusal = Refused;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Format {
@@ -148,8 +148,10 @@ struct Plan {
     dst: Endpoint,
     draw: u32,
     operation: u32,
-    /// The one screen mask, if any; it admits what is inside it, or outside.
-    screen: Option<Clip>,
+    /// The enabled screen masks; several admit what is inside any of them.
+    screens: [Clip; 5],
+    screen_count: usize,
+    clip_plane: Option<ClipPlane>,
     inside: bool,
     scissor: Clip,
     width: u32,
@@ -159,15 +161,13 @@ struct Plan {
 /// Check a command in the C engine's order; everything here is pure.
 fn admit(p: &[u64; WORDS], g: &Geometry) -> Result<Plan, Refusal> {
     let draw = p[DRAWMODE] as u32;
-    let Some(clip) = clip_word(p) else {
-        return Err(UNSUPPORTED);
-    };
+    let clip = clip_word(p);
     let (width, height) = (g.width, g.samples / g.width);
     let (Some(src), Some(dst)) = (
         Endpoint::new(p[BUFMODE_SRC] as u32),
         Endpoint::new(p[BUFMODE_DST] as u32),
     ) else {
-        return Err(UNSUPPORTED);
+        return Err(Refused::Skip(UNSUPPORTED));
     };
 
     if (src.bank < 4 && dst.bank < 4)
@@ -176,7 +176,7 @@ fn admit(p: &[u64; WORDS], g: &Geometry) -> Result<Plan, Refusal> {
         || clip & !0x3ff != 0
         || (clip & 31) & !((clip >> 5) & 31) != 0
     {
-        return Err(UNSUPPORTED);
+        return Err(Refused::Skip(UNSUPPORTED));
     }
     let operation = if draw & DRAW_LOGIC_OP != 0 {
         p[LOGICOP] as u32
@@ -184,23 +184,25 @@ fn admit(p: &[u64; WORDS], g: &Geometry) -> Result<Plan, Refusal> {
         3
     };
     if operation > 15 {
-        return Err(BAD_OPERATION);
+        return Err(Refused::Skip(BAD_OPERATION));
     }
-    let (mut screen, mut screens) = (None, 0);
+    let (mut screens, mut screen_count) = ([Clip::default(); 5], 0);
 
     for n in (0..5).filter(|n| clip & (1 << (5 + n)) != 0) {
         let box_ = Clip::new(p[SCRMASK + 2 * n]);
 
         if box_.empty() {
-            return Err(BAD_SCREEN);
+            return Err(Refused::Skip(BAD_SCREEN));
         }
-        screen = Some(box_);
-        screens += 1;
+        screens[screen_count] = box_;
+        screen_count += 1;
     }
     let scissor = Clip::new(p[SCISSOR]);
 
-    if screens > 1 || (draw & DRAW_SCISSOR != 0 && scissor.empty()) {
-        return Err(BAD_CLIPPING);
+    if (screen_count > 1 && (clip & 31) != (clip >> 5) & 31)
+        || (draw & DRAW_SCISSOR != 0 && scissor.empty())
+    {
+        return Err(Refused::Skip(BAD_CLIPPING));
     }
     let mut source_pitch = 0;
 
@@ -209,11 +211,11 @@ fn admit(p: &[u64; WORDS], g: &Geometry) -> Result<Plan, Refusal> {
         let bytes = u64::from(src.bytes);
 
         if xstep != bytes || ystep < bytes || ystep >= 0x1000_0000 {
-            return Err(BAD_SOURCE_STEP);
+            return Err(Refused::Skip(BAD_SOURCE_STEP));
         }
         source_pitch = u64::from(width - 1) * bytes + ystep;
         if !envelope(p[XFER_SRC_ADDR], source_pitch, (width, height), src.bytes) {
-            return Err(BAD_SOURCE_ENVELOPE);
+            return Err(Refused::Skip(BAD_SOURCE_ENVELOPE));
         }
     } else {
         let (sx, sy) = (
@@ -228,7 +230,7 @@ fn admit(p: &[u64; WORDS], g: &Geometry) -> Result<Plan, Refusal> {
             || p[XFER_SRC_XSTEP] != 1
             || p[XFER_SRC_YSTEP] != 1
         {
-            return Err(BAD_TILED_SOURCE);
+            return Err(Refused::Skip(BAD_TILED_SOURCE));
         }
     }
     if dst.bank >= 4
@@ -240,14 +242,16 @@ fn admit(p: &[u64; WORDS], g: &Geometry) -> Result<Plan, Refusal> {
                 dst.bytes,
             ))
     {
-        return Err(BAD_DESTINATION_ENVELOPE);
+        return Err(Refused::Skip(BAD_DESTINATION_ENVELOPE));
     }
     Ok(Plan {
         src,
         dst,
         draw,
         operation,
-        screen,
+        screens,
+        screen_count,
+        clip_plane: None,
         inside: clip & 31 != 0,
         scissor,
         width,
@@ -262,6 +266,8 @@ struct Pixel {
     destination: [u64; 4],
     mask: u32,
     result: u32,
+    /// The source lies on a tile with no entry.
+    unmapped: bool,
 }
 
 /// A destination byte's RAM identity. `order` is its place in the plan, so
@@ -288,7 +294,7 @@ fn byte_at<P: RamPort>(
     end: &Endpoint,
     (x, y): (u32, u32),
     (linear, b): (u64, u32),
-) -> Result<(u64, u64), Refusal> {
+) -> Result<Option<(u64, u64)>, Refusal> {
     let found = if end.bank >= 4 {
         translate_byte(
             port,
@@ -306,11 +312,12 @@ fn byte_at<P: RamPort>(
             1,
         ) {
             Tile::Mapped(bus, identity) => Some((bus, identity)),
+            Tile::Invalid => return Ok(None),
             _ => None,
         }
     };
 
-    found.ok_or(BAD_MAPPING)
+    found.map(Some).ok_or(Refused::Skip(BAD_MAPPING))
 }
 
 /// Translate every byte of every drawn pixel, in drawing order.
@@ -323,7 +330,7 @@ fn map_pixels<P: RamPort>(
 ) -> Result<Mapped, Refusal> {
     let (src, dst) = (&plan.src, &plan.dst);
     let mut mapped = Mapped {
-        pixels: reserve(g.samples as usize).ok_or(OUT_OF_MEMORY)?,
+        pixels: reserve(g.samples as usize).ok_or(Refused::Fail(OUT_OF_MEMORY))?,
         sources: Vec::new(),
         destinations: Vec::new(),
     };
@@ -346,8 +353,15 @@ fn map_pixels<P: RamPort>(
             };
         let (x, y) = g.sample(i);
 
-        if plan.screen.is_some_and(|s| s.contains(x, y) != plan.inside)
+        if (plan.screen_count != 0
+            && !plan.screens[..plan.screen_count]
+                .iter()
+                .any(|s| s.contains(x, y) == plan.inside))
             || (plan.draw & DRAW_SCISSOR != 0 && !plan.scissor.contains(x, y))
+            || plan
+                .clip_plane
+                .as_ref()
+                .is_some_and(|c| !c.admits_from(port, x, y))
         {
             continue;
         }
@@ -376,13 +390,22 @@ fn map_pixels<P: RamPort>(
         );
 
         for b in 0..src.bytes {
-            let (bus, identity) = byte_at(port, tlbs, src, from, (source, b))?;
+            let Some((bus, identity)) = byte_at(port, tlbs, src, from, (source, b))? else {
+                // The X server pads the rows it reads past the screen edge and
+                // discards those pixels; a download writes zero for them.
+                if dst.bank < 4 {
+                    return Err(Refused::Skip(BAD_MAPPING));
+                }
+                pixel.unmapped = true;
+                break;
+            };
 
             pixel.source[b as usize] = bus;
-            try_push(&mut mapped.sources, identity).ok_or(OUT_OF_MEMORY)?;
+            try_push(&mut mapped.sources, identity).ok_or(Refused::Fail(OUT_OF_MEMORY))?;
         }
         for b in 0..dst.bytes {
-            let (bus, identity) = byte_at(port, tlbs, dst, (x as u32, y as u32), (destination, b))?;
+            let (bus, identity) = byte_at(port, tlbs, dst, (x as u32, y as u32), (destination, b))?
+                .ok_or(Refused::Skip(BAD_MAPPING))?;
             let enabled = (mask >> (8 * (dst.bytes - 1 - b))) & 255 != 0;
             let order = mapped.destinations.len() as u32;
 
@@ -395,7 +418,7 @@ fn map_pixels<P: RamPort>(
                     enabled,
                 },
             )
-            .ok_or(OUT_OF_MEMORY)?;
+            .ok_or(Refused::Fail(OUT_OF_MEMORY))?;
         }
         mapped.pixels.push(pixel);
     }
@@ -411,12 +434,12 @@ fn check_aliases(mapped: &mut Mapped) -> Result<(), Refusal> {
         .windows(2)
         .any(|w| w[0].identity == w[1].identity && w[0].enabled && w[1].enabled)
     {
-        return Err(DESTINATION_ALIASES);
+        return Err(Refused::Skip(DESTINATION_ALIASES));
     }
     let written = |identity: &u64| bytes.binary_search_by_key(identity, |b| b.identity).is_ok();
 
     if mapped.sources.iter().any(written) {
-        return Err(SOURCE_OVERLAPS);
+        return Err(Refused::Skip(SOURCE_OVERLAPS));
     }
     Ok(())
 }
@@ -429,15 +452,20 @@ fn draw<P: RamPort>(port: &mut P, plan: &Plan, pixels: &mut [Pixel]) -> Result<(
     for pixel in pixels.iter_mut() {
         let mut source_data = [0u8; 4];
         let mut destination_data = [0u8; 4];
+        let read = if pixel.unmapped {
+            0
+        } else {
+            src.bytes as usize
+        };
 
-        for b in 0..src.bytes as usize {
+        for b in 0..read {
             if !port.read(pixel.source[b], &mut source_data[b..=b]) {
-                return Err(SOURCE_FAILED);
+                return Err(Refused::Fail(SOURCE_FAILED));
             }
         }
         for b in 0..dst.bytes as usize {
             if !port.read(pixel.destination[b], &mut destination_data[b..=b]) {
-                return Err(DESTINATION_FAILED);
+                return Err(Refused::Fail(DESTINATION_FAILED));
             }
         }
         let source = convert(
@@ -447,7 +475,12 @@ fn draw<P: RamPort>(port: &mut P, plan: &Plan, pixels: &mut [Pixel]) -> Result<(
         );
         let old = load_pixel(&destination_data[..dst.bytes as usize]);
 
-        pixel.result = (old & !pixel.mask) | (rop(plan.operation, source, old) & pixel.mask);
+        let result = if pixel.unmapped {
+            0
+        } else {
+            rop(plan.operation, source, old)
+        };
+        pixel.result = (old & !pixel.mask) | (result & pixel.mask);
     }
     for pixel in pixels.iter() {
         let mut data = [0u8; 4];
@@ -460,7 +493,7 @@ fn draw<P: RamPort>(port: &mut P, plan: &Plan, pixels: &mut [Pixel]) -> Result<(
                     &data[b as usize..=b as usize],
                 )
             {
-                return Err(COLOR_WRITE_FAILED);
+                return Err(Refused::Fail(COLOR_WRITE_FAILED));
             }
         }
     }
@@ -468,7 +501,7 @@ fn draw<P: RamPort>(port: &mut P, plan: &Plan, pixels: &mut [Pixel]) -> Result<(
 }
 
 /// Run the colour transfer `g` of `p`, started by the write of word `start`.
-pub(crate) fn run<P: RamPort>(
+pub(crate) fn run<P: RamPort + NoteSink>(
     port: &mut P,
     tlbs: &Tlbs,
     p: &[u64; WORDS],
@@ -478,10 +511,14 @@ pub(crate) fn run<P: RamPort>(
     if start.is_some_and(|word| word == XFER_DST_ADDR || word == XFER_DST_STRIDE)
         && (p[BUFMODE_DST] >> 10) & 7 < 4
     {
-        return Err(DESTINATION_START);
+        return Err(Refused::Skip(DESTINATION_START));
     }
-    let plan = admit(p, g)?;
+    let mut plan = admit(p, g)?;
+    plan.clip_plane = ClipPlane::new(p, tlbs.clip);
     let mut mapped = map_pixels(port, tlbs, p, &plan, g)?;
+    if let Some(plane) = &plan.clip_plane {
+        plane.report(port);
+    }
 
     check_aliases(&mut mapped)?;
     draw(port, &plan, &mut mapped.pixels)
@@ -494,7 +531,7 @@ mod tests {
     use crate::render::{ALPHATEST, CLIPMODE, PRIMITIVE, VERTEX_X};
     use crate::testing::Board;
     use crate::two_d;
-    use Outcome::Stop;
+    use Outcome::{Fail, Skip};
 
     const TILE_BYTES: usize = 0x10000;
     const FRAME: usize = 2;
@@ -602,6 +639,7 @@ mod tests {
                 render: &self.render,
                 linear: &self.linear,
                 texture: &[0; 28],
+                clip: &[0; 4],
             };
             two_d::commit(&mut self.board, &tlbs, &self.p, start)
         }
@@ -611,7 +649,12 @@ mod tests {
         }
 
         fn refused(&mut self, reason: &'static CStr) {
-            assert_eq!(self.run(), Stop(reason));
+            let why = if reason.to_bytes().starts_with(b"validated") {
+                Fail(reason)
+            } else {
+                Skip(reason)
+            };
+            assert_eq!(self.run(), why);
             assert!(self.board.writes.is_empty());
         }
 
@@ -856,6 +899,37 @@ mod tests {
     }
 
     #[test]
+    fn a_download_writes_zero_for_pixels_on_an_unmapped_tile() {
+        let mut rig = Rig::download();
+
+        // x = 127 is the last pixel of the only mapped tile.
+        rig.set(&[(XFER_SRC_ADDR, xy(127, 1))]);
+        rig.board.ram[FRAME * TILE_BYTES + 512 + 127 * 4..][..4].copy_from_slice(&[1, 2, 3, 4]);
+        rig.board.ram[LINEAR_FRAME * 0x1000 + 0x204..][..4].fill(0x55);
+        assert_eq!(rig.run(), Outcome::Ok);
+        assert_eq!(rig.linear_ram(0x200, 4), [1, 2, 3, 4]);
+        assert_eq!(rig.linear_ram(0x204, 4), [0; 4]);
+    }
+
+    #[test]
+    fn inside_screen_masks_unite_on_an_upload_and_a_download() {
+        let masks = [(CLIPMODE, 3 << 5 | 3), (SCRMASK, bounds(2, 0, 3, 2))];
+
+        let mut rig = Rig::new();
+        rig.set(&masks);
+        rig.set(&[(SCRMASK + 2, bounds(3, 0, 4, 2))]);
+        assert_eq!(rig.run(), Outcome::Ok);
+        assert_eq!(rig.board.writes.len(), 8);
+
+        rig = Rig::download();
+        rig.set(&masks);
+        rig.set(&[(SCRMASK + 2, bounds(9, 0, 10, 2))]);
+        assert_eq!(rig.run(), Outcome::Ok);
+        assert_eq!(rig.linear_ram(0x200, 4), [0xa1, 0xa2, 0xa3, 0xa4]);
+        assert_eq!(rig.board.writes.len(), 4);
+    }
+
+    #[test]
     fn an_empty_screen_mask_under_the_plane_bits_stores_nothing() {
         let mut rig = Rig::new();
 
@@ -863,15 +937,17 @@ mod tests {
         assert_eq!(rig.run(), Outcome::Ok);
         assert!(rig.board.writes.is_empty());
         rig.set(&[(SCRMASK, bounds(5, 0, 4, 2))]);
-        assert_eq!(rig.run(), Stop(BAD_SCREEN));
+        assert_eq!(rig.run(), Skip(BAD_SCREEN));
         rig.set(&[(SCRMASK, bounds(0, 0, 0xffff, 0xffff))]);
-        assert_eq!(rig.run(), Stop(UNSUPPORTED));
+        // The plane then decides: an unloaded table clips every pixel.
+        assert_eq!(rig.run(), Outcome::Ok);
+        assert!(rig.board.writes.is_empty());
     }
 
     #[test]
     fn refusals_in_the_c_engines_order_each_before_any_host_call() {
         type Case = (&'static CStr, Vec<(usize, u64)>);
-        let cases: [Case; 12] = [
+        let cases: [Case; 11] = [
             (
                 c"unsupported color transfer",
                 vec![(BUFMODE_DST, 4 << 10 | 0x220)],
@@ -882,7 +958,6 @@ mod tests {
                 vec![(DRAWMODE, DRAW | 0x2_0000)],
             ),
             (c"unsupported color transfer", vec![(CLIPMODE, 0x400)]),
-            (c"unsupported color transfer", vec![(CLIPMODE, 0x800)]),
             (c"unsupported color transfer", vec![(CLIPMODE, 1)]),
             (
                 c"unsupported color raster operation",
@@ -995,7 +1070,7 @@ mod tests {
         let mut rig = Rig::new();
 
         for word in [XFER_DST_ADDR, XFER_DST_STRIDE] {
-            assert_eq!(rig.run_from(Some(word)), Stop(DESTINATION_START));
+            assert_eq!(rig.run_from(Some(word)), Skip(DESTINATION_START));
         }
         assert_eq!(rig.run_from(Some(XFER_SRC_ADDR)), Outcome::Ok);
         rig = Rig::download();
@@ -1082,7 +1157,7 @@ mod tests {
 
         rig = Rig::new();
         rig.board.fail_write_at = Some(5);
-        assert_eq!(rig.run(), Stop(c"validated color write failed"));
+        assert_eq!(rig.run(), Fail(c"validated color write failed"));
         assert_eq!(rig.board.writes.len(), 5);
     }
 
@@ -1093,7 +1168,7 @@ mod tests {
         FAIL_ALLOCATION.with(|f| f.set(true));
         let outcome = rig.run();
         FAIL_ALLOCATION.with(|f| f.set(false));
-        assert_eq!(outcome, Stop(OUT_OF_MEMORY));
+        assert_eq!(outcome, Fail(OUT_OF_MEMORY));
         assert_eq!(rig.calls(), (0, 0, 0));
     }
 }

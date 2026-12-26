@@ -15,7 +15,6 @@ OBJECT_DECLARE_SIMPLE_TYPE(CrimeTestState, SGI_CRIME_TEST)
 struct CrimeTestState {
     DeviceState parent_obj;
     SGICrimeState *crime;
-    uint64_t line_sample;
 };
 
 static SGICrimeState *crime_test_target(Object *obj, Error **errp)
@@ -60,6 +59,12 @@ static void crime_test_set(Object *obj, Visitor *v, const char *name,
     if (!crime || !visit_type_uint64(v, name, &value, errp)) {
         return;
     }
+    if (!strcmp(name, "mace-dma-write-error")) {
+        /* MACE source ID in bits 38:32, address below. */
+        sgi_crime_memory_error(DEVICE(crime), value & UINT32_MAX, true,
+                               value >> 32);
+        return;
+    }
     if (!strcmp(name, "cpu-error-address")) {
         crime->cpu_error_address = value;
     } else if (!strcmp(name, "cpu-error-status")) {
@@ -78,49 +83,11 @@ static void crime_test_set(Object *obj, Visitor *v, const char *name,
         }
         crime->memory_error_status = value;
     }
+    /* A seeded status raises its interrupt, as a recorded one does. */
+    sgi_crime_update_mace_inputs(DEVICE(crime), 0, 0);
     return;
 invalid:
     error_setg(errp, "%s exceeds the admitted latch fields", name);
-}
-
-static void crime_test_line_get(Object *obj, Visitor *v, const char *name,
-                                 void *opaque, Error **errp)
-{
-    CrimeTestState *s = SGI_CRIME_TEST(obj);
-    SGICrimeState *crime = crime_test_target(obj, errp);
-    uint64_t value = s->line_sample;
-
-    if (!crime) {
-        return;
-    }
-    if (!strcmp(name, "line-area") &&
-        !sgi_crime_line_coverage(crime, (int32_t)(s->line_sample >> 32),
-                                (int32_t)s->line_sample, &value)) {
-        error_setg(errp, "invalid native AA line numerical sample");
-        return;
-    }
-    visit_type_uint64(v, name, &value, errp);
-}
-
-static void crime_test_line_set(Object *obj, Visitor *v, const char *name,
-                                 void *opaque, Error **errp)
-{
-    CrimeTestState *s = SGI_CRIME_TEST(obj);
-    uint64_t value;
-    int32_t x, y;
-
-    if (!crime_test_target(obj, errp) ||
-        !visit_type_uint64(v, name, &value, errp)) {
-        return;
-    }
-    x = value >> 32;
-    y = value;
-    if (x <= -(1 << 18) || x >= (1 << 18) ||
-        y <= -(1 << 18) || y >= (1 << 18)) {
-        error_setg(errp, "native AA line sample exceeds the numerical domain");
-        return;
-    }
-    s->line_sample = value;
 }
 
 static void crime_test_realize(DeviceState *dev, Error **errp)
@@ -162,17 +129,13 @@ static void crime_test_class_init(ObjectClass *oc, const void *data)
     dc->vmsd = &crime_test_vmstate;
     dc->desc = "Synthetic CRIME error latch fixture";
     device_class_set_props(dc, crime_test_properties);
-    object_class_property_add(oc, "line-sample", "uint64", NULL,
-                              crime_test_line_get,
-                               crime_test_line_set, NULL, NULL);
-    object_class_property_add(oc, "line-area", "uint64", NULL,
-                              crime_test_line_get,
-                               NULL, NULL, NULL);
     for (unsigned i = 0; i < ARRAY_SIZE(properties); i++) {
         object_class_property_add(oc, properties[i], "uint64", NULL,
                                   crime_test_get,
                                    crime_test_set, NULL, NULL);
     }
+    object_class_property_add(oc, "mace-dma-write-error", "uint64", NULL,
+                              NULL, crime_test_set, NULL, NULL);
 }
 
 static const TypeInfo crime_test_type = {

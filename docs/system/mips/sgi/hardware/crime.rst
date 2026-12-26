@@ -25,13 +25,13 @@ collects, has its own page (:doc:`vice`).
    Platform pages: :ref:`sgi-ip32`.
 
 The model follows the CRIME 1.5 specification. A second profile,
-``legacy-software``, presents the identity published O2 captures show
-and accepts a few more register writes. The ``o2`` machine uses the
-second. The 1.5 profile is the specification's chip, which no capture
+``legacy-software``, presents the identity published O2 captures show.
+The ``o2`` machine uses the second. The 1.5 profile is the specification's chip, which no capture
 shows in a shipped O2; the legacy profile reads the low ID byte that
 shipped O2s read but not their upper ID word (:ref:`sgi-crime-identity`).
 The rendering engine is a small functional subset. The ECC
-logic, the watchdog, VICE and the error detectors are not modelled.
+logic and VICE are not modelled, and the processor error detector only
+flags addresses no chip claims.
 
 Facts are rated as described in :ref:`sgi-ratings`.
 
@@ -151,6 +151,11 @@ the CPU address map (:src:`sgi-crime-1.5-spec PDF p. 47-48`),
      - 1 GB
      - Memory without ECC checking
      - RAM, up to its size
+   * - ``0xc0000000``
+     - 1 GB
+     - Reserved in the specification
+     - repeats the no-ECC window, RAM up to its size
+       (see :ref:`the no-ECC window <sgi-crime-no-ecc>`)
 
 The specification's table marks the responder of the high memory
 alias with a question mark. Its text says the high 512 MB of memory is aliased into the
@@ -168,8 +173,27 @@ Register map
 
 The CPU interface and memory controller registers take doubleword
 accesses only (:src:`sgi-crime-1.5-spec PDF p. 113, 149`),
-*established*. NetBSD's header says the same. The model rejects other
-widths, with the exceptions listed under :ref:`sgi-crime-limits`. The
+*established*. NetBSD's header says the same. Both profiles take an
+aligned doubleword. For other accesses the model's handling is an
+*approximation*, and it logs so that an unexpected access stays visible:
+
+- A narrower or unaligned write is dropped with ``LOG_UNIMP`` and
+  completes: CRIME accepts every processor write (see
+  :ref:`sgi-crime-cpu-interface`), and what a narrow one does to a
+  register is *unknown*. Dropping it is the *approximation*.
+- Both profiles answer a narrower read with its big-endian lane of
+  the doubleword, an *approximation*: shipped software reads bank controls
+  and the timer as words (:re:`crime devices/crime/cpu-interface.md#memory-controller-ecc-and-replacement-registers @a6208660ec77; software expectation; software`).
+- The :term:`PROM` loads the ID low word and the bank controls as words
+  (:re:`crime devices/crime/cpu-interface.md#memory-controller-ecc-and-replacement-registers @2bb494b3fd60; software expectation; software`; ``sgi-crime-test.c``, cases
+  ``prom-id-word`` and ``bank-control-words``). For any other narrower
+  read the 1.5 profile logs ``LOG_UNIMP``: the specification asks for
+  doublewords, and what a CRIME 1.5 answers is *unknown*. An unaligned
+  read that crosses a doubleword reads zero.
+
+A read the model does not implement returns zero, and a write to a
+read-only or unimplemented offset is ignored; both log ``LOG_UNIMP``. Zero
+and ignoring are *approximation*: no source says what CRIME does there. The
 model's registers are big-endian.
 
 .. list-table::
@@ -187,9 +211,8 @@ model's registers are big-endian.
      - CPU interface control
      - ``0x20`` + bit 8 (inferred)
      - Reads ``0x120`` (``0x100`` legacy), with bit 8 clear when
-       ``cpu-big-endian`` is off (:ref:`sgi-crime-byte-order`). Writes
-       rejected; legacy accepts 0, ``0x100``, ``0x3000`` and ``0x3100``
-       (see below).
+       ``cpu-big-endian`` is off (:ref:`sgi-crime-byte-order`). Stores bits
+       13:12, 9 and 7:5; bits 11 and 10 act and read back 0.
    * - ``0x010``
      - Interrupt status
      - 0
@@ -201,7 +224,7 @@ model's registers are big-endian.
    * - ``0x020``
      - Software interrupt
      - 0
-     - Bits 29:28 only (28 to 30 legacy).
+     - Bits 31:28 and 24:0, read/write.
    * - ``0x028``
      - Hardware interrupt
      - 0
@@ -209,7 +232,7 @@ model's registers are big-endian.
    * - ``0x030``
      - Watchdog
      - 0
-     - Reads 0. Not modelled.
+     - Bits 20:0, read/write (:ref:`sgi-crime-timer`).
    * - ``0x038``
      - Timer
      - 0
@@ -217,54 +240,52 @@ model's registers are big-endian.
    * - ``0x040``
      - CPU error address
      - 0
-     - Reads 0 (legacy: the seeded value).
+     - Read only. Address bits 33:2 of the last access to an address no
+       chip claims.
    * - ``0x048``
      - CPU error status, CRIME 1.1 position
      - n/a
-     - Legacy only. Reads the seeded value; writing 0 clears it.
+     - Legacy only. Bits 2:0, read/write.
    * - ``0x4048``
      - CPU error status, CRIME 1.5 position
      - Bits 2:0 0; bits 8:3 undefined
-     - Reads 0 in the 1.5 profile only.
+     - 1.5 profile only. Bits 2:0, read/write.
    * - ``0x058``
-     - Error register without a modelled source
+     - VICE error address
      - n/a
-     - Reads 0 in the legacy profile, with ``LOG_UNIMP``; otherwise
-       unsupported.
+     - Reads 0 and logs ``LOG_UNIMP``. No modelled source.
    * - ``0x200``
      - Memory control and status
      - 0
-     - Reads 0; see :ref:`sgi-crime-ecc`.
+     - Stores bits 1:0; see :ref:`sgi-crime-ecc`.
    * - ``0x208`` to ``0x240``
      - Bank 0 to 7 control
      - bank index
-     - Bank index, or the written value in the eight-bank profile.
+     - Bank index, or the written bits 8 and 4:0 in the eight-bank profile.
    * - ``0x248``
      - Refresh counter
      - n/a
-     - Unsupported.
+     - 11 bits, read/write, 0 at reset. Does not count.
    * - ``0x250``
      - Memory error status
      - 0
-     - Readable in the eight-bank, legacy and transfer profiles.
+     - Bits 27:20 and 18:0, read/write.
    * - ``0x258``
      - Memory error address
      - 0
-     - Same.
+     - Read only.
    * - ``0x260``
      - ECC syndrome
      - 0
-     - Reads 0 in the legacy and transfer profiles, and logs
-       ``LOG_UNIMP`` in the legacy one; otherwise unsupported.
+     - Reads 0 and logs ``LOG_UNIMP``.
    * - ``0x268``
      - ECC check bits
      - 0
-     - Reads 0 in the legacy profile, with ``LOG_UNIMP``; otherwise
-       unsupported.
+     - Reads 0 and logs ``LOG_UNIMP``.
    * - ``0x270``
      - ECC replacement
      - 0
-     - One byte, read/write.
+     - One byte, read/write. Upper bits are dropped.
 
 The offsets, widths and spec resets come from
 :src:`sgi-crime-1.5-spec PDF p. 113-120, 150-155`, *established*. The
@@ -312,8 +333,7 @@ The ``cpu-big-endian`` property (default on) is the processor's order. The
 (:ref:`sgi-ip32-byte-order`). The model reads control bit 8 from the
 property in both profiles, so the 1.5 profile reads ``0x20`` and the legacy
 profile reads ``0`` before a write of bits 13:12, *inferred* from the
-specification's status bit. Bit 8 stays read only and the write rules above
-do not change.
+specification's status bit. Bit 8 stays read only.
 
 The processor's part is *established* for a transfer of less than a
 doubleword: the byte positions on SysAD[63:0] come from the address and the
@@ -362,8 +382,8 @@ stream's ``MemEnd``; CRIME's ``cpu-big-endian`` copy of it only sets bit 8
 and the configuration word, and the model has no property for the pin and
 no conversion switch in the data path. In the model a little-endian ``ld``
 of the ID register at offset 0 reads ``0xb100000000000000``, and the legacy
-profile's ``prom-id-word`` read at offset 4 gives ``0xa1000000``. A word
-access to CRIME is refused as for a big-endian processor, and no model
+profile's 4-byte read at offset 4 gives ``0xa1000000``. A word
+access to CRIME behaves as for a big-endian processor, and no model
 region applies the ``8 - n`` address change; the PCI I/O window of MACE is
 the one place with its own rule (:ref:`sgi-mace-byte-order`). A store of a
 byte-reversed value sets the register to the unreversed value, so a
@@ -399,17 +419,18 @@ same names, sets ``eight-128m-banks`` from its
 ``crime-profile``
   ``1.5`` (default) or ``legacy-software``. Fixed after the device
   exists. The legacy profile reports ID ``0xa1`` with a zero upper
-  word, accepts a handful of otherwise rejected writes, answers some
-  4-byte reads, and ORs every interrupt cause into CPU line IP2. These
+  word and ORs every interrupt cause into CPU line IP2. These
   are *approximation* choices. No public source supports the single
   interrupt line, and the capture of an R12000 O2 shows a non-zero upper
   ID word, so the legacy ID does not match every captured unit.
 
 ``eight-128m-banks``
   Presents eight bank controls, writable, and the high alias at
-  ``0x20000000``. The RAM region sets how many banks are fitted: a
-  multiple of 128 MiB up to 1 GiB gives that many 128 MiB banks, and
-  32, 64 or 96 MiB gives that many 32 MiB banks. It is a synthetic
+  ``0x20000000``. The RAM region sets which banks are fitted: as many
+  128 MiB banks as fit, then 32 MiB banks for the rest, at most eight in
+  all (case ``populated-banks-mixed``). That order is the one the
+  :term:`PROM` gives the controls, a *software expectation*
+  (:re:`crime software/kernel/memory-banks.md#how-the-prom-programs-the-banks @a6208660ec77; software expectation; software`). The fit is a synthetic
   layout and an *approximation*. Without it the RAM region must be 64 or
   128 MiB.
 
@@ -419,8 +440,8 @@ same names, sets ``eight-128m-banks`` from its
   set up. An *approximation*. At reset every bank control selects the
   16 Mbit geometry, which the spec decodes as a 32 MB window at N x
   32 MB for bank N (:src:`sgi-crime-1.5-spec PDF p. 137, 152`). The
-  model does not implement 16 Mbit banks, so without this option no RAM
-  answers at address 0.
+  model does not implement 16 Mbit geometry on a 128 MiB bank, so
+  without this option a load at address 0 reads zero.
 
 ``functional-memory-transfer``
   Turns on the rendering engine subset described under
@@ -441,13 +462,12 @@ same names, sets ``eight-128m-banks`` from its
   ``functional-memory-transfer`` and a little-endian host: the kernels read
   guest words in host order, and the device refuses to realize otherwise. The
   option is not a hardware fact. ``legacy`` stays the default until a guest
-  shows the iris engine matches it.
+  shows the iris engine matches it. The O2 machine setting
+  ``iris-renderer=on`` selects ``iris``; it is a model option too.
 
-``x-engine-threads``, ``x-engine-irq``
+``x-engine-threads``
   With ``x-engine=iris``: how many threads draw in all (0 keeps the
-  engine's default), and whether the renderer's idle and empty edges are
-  raised as interrupt causes (on by default; the legacy engine never
-  raises them).
+  engine's default).
 
 ``x-engine-drawn``, ``x-engine-interp-draws``
   Read-only: primitives the iris engine has drawn, and how many of those
@@ -468,8 +488,9 @@ same names, sets ``eight-128m-banks`` from its
   queued while a migration saves them.
 
 ``prom-id-word``
-  Lets a 4-byte read at offset 4 return the low ID word. A model option
-  with no hardware basis; the specification says doubleword access only.
+  Selected a 4-byte read of the low ID word, which is now always
+  answered. It stays part of the machine's configuration, so a stream
+  with another value is refused.
 
 ``cpu-big-endian``
   The processor's byte order, on by default. Off clears control bit 8 and
@@ -511,6 +532,8 @@ describes the memory windows this way, each *established*
   2K by 2K, 32-bit frame buffer and depth buffer that the rendering
   engine currently maps.
 
+.. _sgi-crime-no-ecc:
+
 The no-ECC window at ``0x80000000`` lets the processor read any location
 without ECC checking or correction. The specification gives two uses: reading the
 raw contents of memory in an ECC error fixup routine without disabling
@@ -524,6 +547,21 @@ of the full-memory window, an *approximation*: a value written through
 any of the low, full or no-ECC views reads back through every other view
 that decodes the same bank (``sgi-crime-test.c``, cases
 ``ram-aliases-holes`` and ``populated-banks-views``).
+
+The specification reserves ``0xc0000000`` to 4 GiB
+(:src:`sgi-crime-1.5-spec PDF p. 48`, Table 3-1), *established*, but IRIX uses
+it as memory. To reach a graphics tile without ECC checking the kernel sets
+address bit 31 on its page number, whatever the page. Pages above the first
+256 MB are numbered in the full window, so a tile at ``0x50050000`` is cleared
+through ``0xd0050000`` when it is freed (:re:`crime
+devices/re/memory.md#the-kernel-writes-through-0xc0000000-and-up
+@7dd21c20bed7; software expectation; software`). An error there panics the kernel. The
+model therefore answers ``0xc0000000`` as it answers ``0x80000000``: the same
+RAM at the offset in address bits 29:0, for loads and stores, with the same
+errors where no bank decodes (case ``no-ecc-full-window``). That real CRIME
+does this is *inferred* (:re:`crime
+devices/re/memory.md#what-crime-does-there @7dd21c20bed7; inferred; software`).
+The rendering engine's and MACE's address spaces below keep the range reserved.
 
 .. _sgi-crime-dma-spaces:
 
@@ -904,8 +942,8 @@ of bits 7:5 and the endianness bit set (see :ref:`sgi-crime-registers`),
 an *approximation*. In both profiles a write of exactly bit 11 requests a
 system reset and returns success (see :ref:`the cold reset
 <sgi-crime-cold-reset>`); the bit never reads back, as the hardware
-clears it. A write that sets bit 11 together with any other bit is
-refused like any other unmodelled value, an *approximation*.
+clears it. A write that sets bit 11 together with other bits resets too
+and stores none of them.
 Linux's restart path for the O2 writes bit 11 alone to this register
 (``ip32-reset.c``), a *software expectation*. In the 1.5 profile the
 bit's behaviour is *established* by the specification table above. In
@@ -914,17 +952,24 @@ the legacy profile it is *inferred*: the specification describes CRIME
 expiry (:src:`sgi-crime-1.5-spec PDF p. 118-119`), and Linux uses the
 bit on shipped O2s.
 
-Otherwise the 1.5 profile refuses a write of bit 9. The legacy profile
-stores bits 13:12 and reads them
-back, *approximation*: the specification lists them read/write
-(:src:`sgi-crime-1.5-spec PDF p. 114-115`), *established*, and their
-effect is *unknown*. It accepts a write whose bits 13:12 are both clear
-or both set and whose other bits are clear except bit 8, which reads only,
-so ``0``, ``0x100``, ``0x3000`` and ``0x3100`` are accepted and read back
-as ``0x100`` or ``0x3100``. It refuses every other value
-(``sgi-crime-legacy-test.c``, cases ``controls``, ``control-check-bits``
-and ``control-check-refusals``; ``reset-access`` in ``sgi-crime-test.c``
-for the 1.5 profile). The values are the ones the IRIX 6.5.30
+Both profiles store bits 13:12 and 7:5 and read them back, an
+*approximation*: the specification lists them read/write
+(:src:`sgi-crime-1.5-spec PDF p. 114-115`), *established*, and the model
+gives none of them an effect. A coherent read is answered at any address.
+Bit 9 enables the watchdog (:ref:`sgi-crime-timer`). Bits 4:0 and 8 are not
+stored (``sgi-crime-legacy-test.c``, cases ``controls`` and
+``control-check-bits``; ``control-and-memory-registers`` in
+``sgi-crime-test.c``).
+
+Bit 10 pulses the ``cpu-soft-reset`` line in both profiles, and ``o2``
+takes the R10000's soft reset entry on it (``sgi-o2-test.c``, cases
+``soft-reset-bit`` and ``soft-reset-bit-1.5``). That CRIME 1.1 does this is
+*inferred* from its watchdog, which soft-reset the processor. The 1.5
+specification does not use the bit, and what a shipped O2 does on the write
+is *unknown*. The default profile resets anyway, an *approximation*: PROM
+4.18 stores the bit in a loop that only a reset ends (:re:`crime devices/crime/registers.md#register-control @2bb494b3fd60; software expectation; software`). A read of CONTROL after the store on a real O2
+would settle it.
+The values are the ones the IRIX 6.5.30
 IP32 kernel writes at start-up: the saved value with bit 9 clear and bits
 13:12 set for a CPU implementation number of ``0x23`` or higher, such as
 the R5000, and with bits 13:12 and 9 clear below that, *software
@@ -1001,16 +1046,20 @@ until software writes a zero to that bit of the hardware register: GBE
 bits 16 to 19, rendering-engine bits 22 to 24 and bit 30
 (:src:`sgi-crime-1.5-spec PDF p. 110-111, 117-118`), *established*.
 Linux acknowledges them that way. The model latches the same set
-(``0x41cf0000``). The legacy profile latches bit 31 in place of bit 30
-(``0x81cf0000``) and treats bit 30 as a software bit, so a hardware
-input on bit 30 is ignored. The legacy latch on bit 31 is an
-*approximation*; the spec lists bit 31 as read-only, a registered copy of
-the VICE interrupt pin (:src:`sgi-crime-1.5-spec PDF p. 109, 116`).
+(``0x41cf0000``) in both profiles.
+
+Bit 31 is read-only, a registered copy of the VICE interrupt pin
+(:src:`sgi-crime-1.5-spec PDF p. 109, 116`), *established*. The model's
+``vice`` input holds it as a level in both profiles (``sgi-crime-test.c``,
+case ``vice-interrupt``). Linux acknowledges it as it does an edge cause
+(``ip32-irq.c``), which a level input tolerates; whether a shipped CRIME
+latches it is *unknown*.
 
 The software register can emulate any hardware interrupt, with
 read/write bits 31:30, 29:28 and 24:0 (:src:`sgi-crime-1.5-spec PDF
-p. 117`). The model accepts only bits 29:28, or 30:28 in the legacy
-profile. This is narrower than the hardware.
+p. 117`), *established*. The model stores those bits, so a software bit
+raises its line like the hardware cause; bits 27:25 are not stored (case
+``software-emulation`` in ``sgi-crime-test.c``).
 
 The model drives the five processor lines as levels, high while any of
 its causes is enabled and set. The specification has CRIME write the
@@ -1018,10 +1067,17 @@ processor's interrupt register over the system bus on each change
 (:src:`sgi-crime-1.5-spec PDF p. 106`); the model's level wiring is an
 *approximation* with the same effect on a processor that reads the cause
 register. MACE drives bits 15:0 through ``sgi_crime_update_mace_inputs``
-and GBE drives bits 19:16. Nothing in the model sets bits 20 to 27, 30
-or 31, except an external input line, and the renderer produces no
-interrupt. The enable register rejects a write with any of bits 63:32
-set; the legacy profile ignores them and logs ``LOG_UNIMP``.
+and GBE drives bits 19:16. Bits 20 and 21 are levels from the error status
+registers (:ref:`sgi-crime-memory-errors`, case ``error-interrupts``), and
+bits 22 to 27 follow the rendering engine
+(see "Renderer interrupts" below). Bits 28 and 29 come only from the
+software register: IRIX raises them there, so an external input at those
+positions shows nowhere (``sgi-crime-legacy-test.c``, case
+``software-causes``). The enable register ignores bits 63:32 of a write and
+logs ``LOG_UNIMP`` once for each new upper word, and not at all for a
+sign-extended 32-bit mask. The IRIX 6.5.30 kernel routinely writes
+``0x0000002800000000``, *software expectation*; what bits 63:32 do is
+*unknown*.
 
 Delivery and acknowledgement
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1093,9 +1149,7 @@ In the hardware register the specification marks bits 30, 29:28, 24:22
 and 19:16 read/write and every other bit read-only. The status register
 is read-only, and the enable and software registers are read/write. All
 four reset to 0 (:src:`sgi-crime-1.5-spec PDF p. 116-118`),
-*established*. The model refuses a write to the hardware register with
-any of bits 63:32 set in the 1.5 profile (``sgi-crime-test.c``, case
-``reset-access``). The specification's prose says the rendering engine's
+*established*. The specification's prose says the rendering engine's
 bits 27:22 clear when software removes the cause, while its table lists
 bits 24:22 as writable. The two are consistent if only the edge bits are
 latched, *inferred* (:src:`sgi-crime-1.5-spec PDF p. 109, 117-118`).
@@ -1114,9 +1168,8 @@ The timer is a 32-bit read/write counter, reset 0, clocked at 66.7 MHz
 66,666,500 Hz (``CRIME_MASTER_FREQ``) and NetBSD 66,666,666 Hz. NetBSD
 masks the register to 48 bits, which disagrees with the spec. The model
 counts at 66,666,666 Hz of virtual time, wraps at 32 bits and starts
-from zero at reset. A write sets the count. The 1.5 profile rejects a
-write with bits 63:32 set. The legacy profile accepts one and keeps the
-low word, and answers a 4-byte read at ``0x03c``.
+from zero at reset. A write sets the count and drops bits 63:32. The
+legacy profile answers a 4-byte read at ``0x03c``.
 
 The counter keeps counting while the CPU idles, *inferred* from its free-running
 66.7 MHz clock. It follows virtual time, except inside a pulse on the MACE
@@ -1129,17 +1182,27 @@ clocks that never stall.
 The watchdog register has a 20-bit value and a timeout flag in bit 20,
 counts once per 64 timer ticks, and in CRIME 1.5 resets the machine at
 1.0 s with a flag set at 0.5 s (:src:`sgi-crime-1.5-spec PDF p. 118-119`),
-*established*. The widths differ in the drivers: Linux uses a 15-bit
-value and NetBSD says 33 bits are valid. The model does not implement
-the watchdog: reads give 0, the 1.5 profile rejects writes and the
-legacy profile accepts a zero write.
+*established* (:re:`crime devices/crime/registers.md#register-watchdog @a6208660ec77; established; spec page`). The widths differ in the
+drivers: Linux uses a 15-bit value and NetBSD says 33 bits are valid. The
+model keeps 20 count bits and the flag.
 
-Control register bit 9 enables the watchdog, which is not modelled.
+It counts in virtual time while control bit 9 is set. When the count reaches
+bit 19 the flag is set and the count restarts, and in the ``legacy-software``
+profile the processor is soft-reset. Reaching bit 19 again with the flag
+still set takes QEMU's watchdog action, a reset unless ``-action watchdog=``
+says otherwise (:src:`sgi-crime-1.5-spec PDF p. 118-119`), *established* for
+the sequence. A write sets the count and flag;
+writing zero services it (``sgi-crime-test.c``, case ``watchdog``;
+``sgi-o2-test.c``, case ``soft-reset-watchdog``). Two choices are
+*approximation*, because no source says: a disabled watchdog holds its
+count, and the machine reset clears the flag.
+
 Control bit 11 requests a power-on reset, is set by software or by the
 watchdog, and is cleared by hardware
 (:src:`sgi-crime-1.5-spec PDF p. 114-115`), *established*. The model
 resets the machine on a guest write of that bit (see
-:ref:`sgi-crime-cpu-interface`); the watchdog never sets it. In
+:ref:`sgi-crime-cpu-interface`); a watchdog expiry resets through QEMU's
+watchdog action instead. In
 CRIME 1.1 the first expiry, at 0.5 s, started a soft reset and the second,
 0.5 s later, a hard reset. CRIME 1.5 sets only the flag at the
 first expiry and always cold-resets at the second, as it has no warm
@@ -1147,7 +1210,7 @@ reset (:src:`sgi-crime-1.5-spec PDF p. 118-119`), *established*.
 
 .. _sgi-crime-cold-reset:
 
-A write of exactly bit 11 resets the machine in both profiles, as if
+A write with bit 11 set resets the machine in both profiles, as if
 ``system_reset`` had been requested. The specification lists the bit
 read/write with no "not used in CRIME 1.5" note, unlike bits 13, 12 and 10.
 It says a cold reset sequence can be started by software programming this
@@ -1170,23 +1233,17 @@ remove power leaves them. Whether DRAM keeps its contents is *unknown*.
 The reset is requested, not immediate, so the guest can run a few
 instructions after the store, and under ``-no-reboot`` QEMU shuts down
 instead (``SHUTDOWN`` with reason ``guest-reset``). The bit reads back as 0
-because hardware clears it. A store that sets bit 11 together with any
-other bit is refused and resets nothing, an *approximation*: only the lone
-write Linux and NetBSD make is modelled. Whether a store that reads the register,
-sets bit 11 and writes the value back resets is *unknown*: no source says,
-and the model refuses it. A capture of such a store from a real O2, or a
-datasheet line, would settle it; a guest that needs it would add it as its
-own setting.
+because hardware clears it. A store that reads the register, sets bit 11
+and writes the value back resets too (case ``cold-reset-narrow``).
 
 The CPU interface registers take doubleword accesses only
 (:src:`sgi-crime-1.5-spec PDF p. 113`), *established*, so a 32-bit store of
-``0x800`` to the register or its upper word is refused like any narrow
-access and resets nothing. A little-endian CPU that stores the
+``0x800`` to the register or its upper word is dropped like any narrow
+store and resets nothing. A little-endian CPU that stores the
 doubleword ``0x800`` byte-reversed reaches the register as a big-endian
 doubleword with bit 11 set. The model swaps a little-endian CPU's doublewords at this region, as
 at the rest of the board; the specification gives only the CPU's byte order
-in bit 8 (PDF p. 114) and no rule for the swap, so that is *inferred*. The watchdog that also sets the bit is
-not modelled. Cases: ``cold-reset``, ``cold-reset-no-reboot``,
+in bit 8 (PDF p. 114) and no rule for the swap, so that is *inferred*. Cases: ``cold-reset``, ``cold-reset-no-reboot``,
 ``cold-reset-narrow``, ``legacy/cold-reset``, ``o2/banked-approx-cold-reset``
 for the machine's reset window and ``o2/little-endian/cold-reset`` for the
 little-endian store.
@@ -1218,8 +1275,16 @@ software clears them, and each reads and writes with reset 0. The address
 register records the address of a processor data parity error or an
 invalid address (:src:`sgi-crime-1.5-spec PDF p. 120`), *established*.
 
-The model has no detector. The registers hold zero unless a test fixture
-seeds them. NetBSD also names ``0x050`` as a CPU error enable. The spec
+A processor access to an address no chip claims sets status bit 2 and
+records address bits 33:2 (``sgi-crime-test.c``, case
+``unclaimed-address``). The model takes the specification's reserved range
+from ``0x300000000`` up as that set, and, in the default profile, the part of
+``0xc0000000`` to 4 GiB past the fitted RAM. Which addresses
+a part refuses is *inferred* (:re:`crime devices/crime/errors.md#which-processor-access-sets-which-error @2bb494b3fd60; inferred; spec page`). Whether a write to such an address sets bit 2
+on a part is *unknown*; the model sets it for loads and stores. Unused addresses inside a chip's own range flag
+nothing, status bits 8:3 (address bits 39:34) stay zero, and no parity
+error is detected. A monitor or debugger read records no CPU or memory
+error (case ``monitor-read-no-error``). NetBSD also names ``0x050`` as a CPU error enable. The spec
 does not map it. The legacy profile accepts a zero write there as a
 no-op and logs ``LOG_UNIMP``.
 
@@ -1258,7 +1323,7 @@ bit 26 for 64 Mbit and bit 24 for 16 Mbit.
 In 64 Mbit mode selector bits 1:0 read and write but take no part in the
 match (:src:`sgi-crime-1.5-spec PDF p. 152`), *established*. The model
 stores them and places a bank by bits 4:2 alone (``sgi-crime-test.c``, case
-``populated-priority-and-remap``).
+``populated-priority-remap``).
 
 Drivers differ from the spec:
 
@@ -1273,15 +1338,20 @@ The model follows the spec.
 
 The model's behaviour depends on the profile:
 
-- Default: RAM of 64 or 128 MiB answers at ``0``, ``0x40000000`` and
-  ``0x80000000`` for its own size only. Bank controls read as the bank
-  number and writes are rejected. Memory error registers fault.
+- Default: RAM of 64 or 128 MiB answers at ``0``, ``0x40000000``,
+  ``0x80000000`` and ``0xc0000000`` for its own size only. Bank controls read as the bank
+  number and writes are ignored.
 - Eight-bank: the RAM region is split into equal banks with fixed
   backing; bank N is the Nth bank of the RAM region. A 128 MiB bank
-  appears at ``((control >> 2) & 7) * 128 MiB``. Writes with bits 7:5 or
-  above bit 8 set are rejected rather than ignored. A bank set to
-  16 Mbit is not implemented: accesses to it fail with
-  ``LOG_GUEST_ERROR`` and a bus error. An address that no bank decodes
+  appears at ``((control >> 2) & 7) * 128 MiB``. Writes keep bits 8 and 4:0 and
+  drop the rest. 16 Mbit geometry on a
+  128 MiB bank is not implemented: the bank matches, so the access
+  completes and nothing is flagged, reads return zero and writes are
+  dropped, with ``LOG_UNIMP``, an *approximation* (``sgi-crime-test.c``,
+  case ``populated-priority-remap``). Storing patterns through a 16 Mbit
+  selection on a 128 MiB bank of a real O2 and reading them back through
+  the 64 Mbit mapping would settle it. An address
+  that no bank decodes
   records the invalid-address bit and the address in the error registers
   and fails with a bus error. A control that selects an address for a
   bank with no backing, one of the eight beyond the fitted count, does
@@ -1292,13 +1362,11 @@ The model's behaviour depends on the profile:
   A 32 MiB bank sets bit 8 clear for its real geometry, 32 MiB at
   ``(control & 0x1f) * 32 MiB``. With bit 8 set it repeats every 32 MiB
   across the 128 MiB window, which is how the PROM recognises it; the
-  wrap is *inferred*, nothing observed it on hardware. It does not raise interrupt bit 21. With
-  ``functional-memory-transfer`` or the legacy profile, a write of zero
-  to ``0x250`` is accepted; otherwise it is rejected. See
-  :ref:`sgi-crime-memory-errors` for what the write does.
-  Bit 27 is never set.
+  wrap is *inferred*, nothing observed it on hardware. It does not raise
+  interrupt bit 21. See :ref:`sgi-crime-memory-errors` for the error
+  registers. Bit 27 is never set.
   The decoded view also appears at ``0x20000000`` (high 512 MiB), at
-  ``0x40000000`` and at ``0x80000000``.
+  ``0x40000000``, at ``0x80000000`` and at ``0xc0000000``.
 
 .. _sgi-crime-memory-layout:
 
@@ -1438,27 +1506,83 @@ so does an invalid address with no ECC error. An ECC error also captures
 its syndrome. The status identifies the client that made the request and,
 for the rendering engine and MACE, the message it sent.
 
-The model sets only bit 25 for a failed processor read and bit 26 for a
-failed write, and no other bit, and records the failed address (case
+The model sets bit 25 for an unmatched read and bit 26 for a write, with
+processor bit 18, and records the address (case
 ``memory-error-status-write`` in ``sgi-crime-test.c``, in the 1.5 and
-legacy profiles). It sets none of the client bits, the multiple-error bit
-or the ECC bits, an *approximation*.
-A write of zero to the status register depends on the profile, each an
-*approximation* of the specification's software clear:
+legacy profiles). Shipped software handles an error only with exactly one
+requester bit (:re:`crime devices/crime/errors.md#memory-error-status-and-ecc-handling @f8d0f2778a4f; software expectation; software`); the model charges every access
+to the processor unless a MACE block reports it. A later miss replaces the
+record, and the model sets no multiple-error or ECC bit, each an
+*approximation*.
 
-- The 1.5 profile without ``functional-memory-transfer`` refuses it.
-- The 1.5 profile with ``functional-memory-transfer`` accepts it and
-  changes nothing, so a set bit stays set.
-- The legacy profile, with or without ``functional-memory-transfer``,
-  accepts it and clears the status, and keeps the address.
+Bit 21 is raised while any of status bits 27:20 is set, and bit 20 while the
+CPU error status is nonzero, *inferred* from the level handling in Linux.
+An access that no bank decodes is recorded and fails. A load, and an
+R5000 store, take a bus error. An R10000 takes no error response for a write
+(:re:`crime devices/crime/cpu-interface.md#processor-requests-and-completion @a6208660ec77; established; spec page`), and its failed store raises
+nothing but the interrupt and status; DMA sees the failure.
 
-Case ``memory-error-status-write`` in ``sgi-crime-test.c`` asserts the
-first, second and third of these (the legacy profile without the
-engine), and ``sgi-crime-error-test.c`` case ``clear-isolation`` and
-``sgi-crime-mte-test.c`` case ``healthy-memory`` assert the legacy
-profile with the engine. A nonzero write to the status register and any
-write to the address register are refused in all three configurations of
-``memory-error-status-write``.
+.. _sgi-crime-mace-source-id:
+
+A MACE block's miss records MACE bit 7 and a source ID in bits 6:0, not the
+processor bit, with the type bit and address as above. The specification
+says the field names the block's message
+(:src:`sgi-crime-1.5-spec PDF p. 125-126, 148`), but no document gives the
+values. The values below take MACE's own message codes, which is only weakly
+*inferred*: the two fields differ in width and nothing joins them
+(:re:`crime devices/crime/errors.md#mace-source-id
+@2bb494b3fd60; inferred;
+spec page`). The model's use of them is an *approximation*. No shipped
+software decodes the ID; IRIX reads only the requester bit.
+
+.. list-table::
+   :header-rows: 1
+
+   * - ID
+     - What the model reports it for
+   * - ``0x01``, ``0x03``
+     - Video input 1 and 2: descriptor tables and image data
+   * - ``0x05``
+     - Video output: descriptor tables and image data
+   * - ``0x09``
+     - Ethernet transmit data
+   * - ``0x0a``
+     - Ethernet transmit and receive status
+   * - ``0x0d``
+     - Ethernet receive data
+   * - ``0x0e``, ``0x0f``
+     - Ethernet transmit ring, even and odd slot
+   * - ``0x12``, ``0x13``
+     - Audio output 1 and 2
+   * - ``0x14``, ``0x15``
+     - Serial output, port 1 and 2
+   * - ``0x16``
+     - Parallel port
+   * - ``0x17``
+     - Audio input
+   * - ``0x18``, ``0x19``
+     - Serial input, port 1 and 2
+   * - ``0x20``
+     - PCI bus masters
+
+The video table names the input codes memory reads, although input writes
+memory; the model uses them for both. The bridge has sixteen PCI buffers,
+``0x20`` to ``0x2f``, and no model of which one a transfer uses, so the
+model always reports the first. Each choice is an *approximation*. The
+address is that of the last failing part of the transfer. The rendering
+engine, GBE and VICE report no requester of their own.
+
+Nothing in the model sets the CPU error status: the specification does not
+define the invalid address that does, *unknown*. Software can write it.
+
+Software writes the status register in both profiles; the model stores
+bits 27:20 and 18:0 of the value written, so zero clears it and keeps the
+address. Whether the chip's zero write also clears the address is
+*unknown*; keeping it is an *approximation*. Writes to the address register
+are ignored (case
+``memory-error-status-write`` in ``sgi-crime-test.c``,
+``sgi-crime-error-test.c`` case ``clear-isolation`` and
+``sgi-crime-mte-test.c`` case ``healthy-memory``).
 
 .. _sgi-crime-ecc:
 
@@ -1469,13 +1593,13 @@ The status and control register has an ECC enable bit and a bit that
 substitutes the replacement register for the generated check bits; the
 replacement register is one byte replicated four times
 (:src:`sgi-crime-1.5-spec PDF p. 150, 155`), *established*. The model
-keeps no check bits and treats memory as healthy, an *approximation*.
-Register ``0x200`` reads 0, or the stored enable bit when
-``functional-memory-transfer`` is on, where a write of 0 or 1 is
-accepted and the first enable logs a ``LOG_UNIMP`` "healthy-memory"
-notice. A write with bit 1 set is rejected. The replacement byte is
-stored and read back, and a value above ``0xff`` is rejected. Nothing
-uses it.
+keeps no check bits and treats memory as healthy, an *approximation*: it
+reports no ECC error, and replacement check bits make none, because storing
+them would put a hook on every RAM access.
+Register ``0x200`` stores bits 1:0; setting the enable bit logs a
+``LOG_UNIMP`` "healthy-memory" notice once, and setting the replacement
+bit logs ``LOG_UNIMP``. Register ``0x270`` stores its low byte. Nothing
+uses either. The syndrome and check-bit registers read 0.
 
 The code is single-error-correcting and double-error-detecting. Eight
 check bits cover each 64 data bits, so a 256-bit memory word has four
@@ -1555,6 +1679,13 @@ interface buffer at ``+0x0``, TLB at ``+0x1000``, pixel pipeline at
      - Status
      - PDF p. 163
 
+IRIX stores a 32-bit zero to ``+0x4008`` after it loads tables, and nothing it
+does depends on an effect (:re:`crime
+devices/re/interface-buffer.md#the-register-at-0x4008
+@38e7274968d6; inferred; software`). The model takes that store silently and
+changes nothing. It logs any other write in the status bank once for each new
+value (``LOG_UNIMP``).
+
 The spec says the host starts a primitive by offsetting its last
 register write by a START_OFFSET it does not print. NetBSD ``crmfbreg.h``
 defines it as ``0x0800``, *software expectation*, and the model commits
@@ -1575,11 +1706,25 @@ the model's other tile tables mask ``0x7fff``, an *approximation*. The MTE
 mode word has the copy flag in bit 11, the stipple enable in bit 10, the pixel depth in bits 9:8, source
 type in 7:5, destination type in 4:2 and the ECC flags in bits 1:0 (:src:`sgi-crime-1.5-spec PDF p. 184-185`).
 
+A clear stores the clear value by byte lane: the byte at byte column X gets
+byte ``X & 3`` of the register, most significant first, wherever the clear
+starts. The specification does not say how the value is expanded. For a
+tiled destination and the clip ID plane the lane rule is *inferred*
+(:re:`crime devices/mte/mte.md#the-clear-value-which-byte-lands-where
+@8a8bf2bf3cad; inferred; software`). For a
+linear destination it is *unknown*
+(:re:`crime devices/mte/mte.md#the-clear-value-which-byte-lands-where
+@8a8bf2bf3cad; unknown; software`), and
+the model uses the same lanes, an *approximation*: every shipped caller
+found clears a linear buffer with 0.
+
 What the model implements depends on the options:
 
 - Default: none of the renderer. A read or write inside
   ``0x15000000`` fails with a bus error and logs ``LOG_UNIMP`` for a
-  doubleword access or ``LOG_GUEST_ERROR`` for any other width.
+  doubleword access or ``LOG_GUEST_ERROR`` for any other width. The
+  ``legacy-software`` profile ignores a narrow or unaligned access instead,
+  and stops the virtual machine on any other that fails.
   ``empty-renderer-status`` adds one 32-bit status read.
 - ``functional-memory-transfer``: the linear TLBs, the MTE parameter
   registers, a status register that reads idle and empty, and
@@ -1587,8 +1732,12 @@ What the model implements depends on the options:
   pages. The transfer is refused unless the byte mask is all ones, the
   destination is a linear TLB, and the source and destination do not
   overlap. In a fill, a destination page whose TLB entry is invalid is
-  skipped and logged (``LOG_UNIMP``). A copy that touches one is
-  refused.
+  skipped and logged (``LOG_UNIMP``), once for each new set of counts. A
+  copy that touches one is skipped whole. The O2 PROM's memory clear gives
+  the even entry of every pair as ``0xffffffff``
+  (:re:`chips software/firmware/ip32/prom-firmware-memory.md#memory-clear-with-the-transfer-engine-0x81007010-established-for-the-register-sequence
+  @f849116e89fa; inferred; software`); what CRIME does with that entry is
+  *unknown*, and the model skips those pages.
 - ``functional-memory-transfer`` with the ``legacy-software`` profile:
   also the interface buffer RAM, the frame buffer and clip ID TLBs,
   a stored copy of the pixel pipeline registers, tiled and clip ID
@@ -1598,6 +1747,60 @@ What the model implements depends on the options:
   (:ref:`sgi-crime-draw-states`), with the drawing state restricted to the
   combinations the code accepts. The status register echoes the interface buffer
   write position with the level always zero.
+
+Renderer interrupts
+~~~~~~~~~~~~~~~~~~~
+
+Inputs 22, 23 and 24 are the latched forms of buffer empty, buffer full
+and engine idle, and 25, 26 and 27 their levels. Both engines' inputs are
+derived in the register code from the buffer level and whether the engine
+has work (:re:`crime devices/re/memory.md#renderer-interrupts-when-inputs-22-to-27-assert-and-what-clears-them @8545a2e6090a; established; spec page`):
+
+- A level follows its condition. A latch is set while the condition holds
+  and clears only when 0 is written to its bit in ``+0x28``, so it sets
+  again at once if the condition still holds. No read clears it, and
+  INTMASK gates only the processor line, *established*.
+- Empty is a level at or below the control word's empty field (bits
+  20:14), *inferred*. Full is a level above its full field (bits 27:21),
+  *inferred*. The fields' positions are *established*.
+- Idle is no queued or running work, the transfer engine's included,
+  *inferred* (:re:`crime devices/re/interface-buffer.md#the-status-idle-word-and-the-level-field @828e80fc682a; inferred; software`).
+- All six read 0 at reset. The model keeps them 0 until software first
+  writes the control word, because the thresholds have no documented reset
+  value, an *approximation*.
+
+The level the status word and these inputs use is capped at 64. That is
+what shipped software expects, not a documented depth: the kernel waits on
+``64 - level`` and reports overflow at 65 or more, while the
+specification's Table 7-1 gives 128 entries (:re:`crime devices/re/interface-buffer.md#the-status-idle-word-and-the-level-field @8545a2e6090a; software expectation; software`).
+
+A running read of the status word, a read while the machine is stopped and
+the level inputs all use that capped count of queued writes. No capture or
+document shows what a part reports with more than 64 queued, so the cap is
+an *approximation*; a status read on a real O2 with more than 64 writes
+queued would settle it (``sgi-crime-ram-test.c``, cases
+``iris-full-queue-level`` and ``iris-running-queue-level``).
+
+A write waits up to 5 s for room in the iris engine's buffer, and a read
+up to 10 s for the engine. Past that the write is dropped and the read
+answers from the engine's registers, busy in the status word, with
+``LOG_UNIMP``; the machine keeps running (case ``iris-stuck-read``). This
+is an *approximation*: CRIME makes the processor retry.
+
+The control word takes no slot in the buffer. A 4-byte write of 0 to
+``+0x408`` returns it to unprogrammed, *inferred* from shipped software,
+which programs it again at once (:re:`crime devices/re/interface-buffer.md#the-reset-at-0x408 @2bb494b3fd60; inferred; software`). Whether a part also empties its queue is *unknown*, and the
+model leaves it (case ``iris-control-not-queued``).
+
+With an engine, or in the legacy profile, a 1-byte, 2-byte or unaligned
+access to the renderer window is ignored, reads zero and logs ``LOG_UNIMP``
+(``sgi-crime-test.c``, case ``renderer-narrow``).
+
+The default engine finishes each command at the write, so its level is
+always 0. The iris engine signals only busy and idle: a level that crosses
+a threshold while it works is seen at the next interrupt register access or
+idle, and at a renderer write while the interrupt mask enables one of inputs
+22 to 27, an *approximation* (case ``iris-full-latch-at-write``).
 
 The specification lists the interface buffer control word as write only,
 but shipped software reads it. Every captured O2 (56 of 56 ``gfxinfo``
@@ -1625,6 +1828,21 @@ as a 12-bit index when the pixel is 16 or 32 bits wide (PDF p. 200),
 - A 16-bit index stores the register's low 16 bits big-endian, as 16-bit
   RGBA does, an *approximation*: the spec does not say where a 12-bit index
   sits in the pixel or what the upper four bits hold.
+- A 16-bit index in a 32-bit word (``0x204`` to ``0x207``) sits in bits
+  15:0, or in bits 31:16 when the double-pixel and select bits are both set;
+  the other half is unchanged
+  (:re:`crime devices/re/refused-states.md#which-half @85144c6d232c; inferred; software`).
+- It is read back into a linear 16-bit buffer (``BufMode`` ``0x104``,
+  destination stride 2), all 16 bits, as the IRIX 6.5.30 X server does for
+  ``scrsave`` of a window on a 12-bit visual. An upload of 16-bit indexes is
+  skipped: nothing shows its linear stride.
+- A colour or indexed download whose source pixel lies on a tile with no
+  valid entry writes zero for that pixel, under the byte masks, and
+  finishes. The X server pads the rows it reads past the right edge of the
+  screen and discards those pixels
+  (:re:`crime devices/re/refused-states.md#pixels-read-past-the-screen @85144c6d232c; software expectation; software`). What the chip returns there is *unknown*, so zero
+  is an *approximation*. An unmapped linear destination still skips the
+  transfer.
 - An 8-bit index in a wider word goes in the word's last byte, as in a
   32-bit word, and the byte mask must enable that byte, an *inferred*
   layout. The spec does not say how the four byte-mask bits number the
@@ -1640,7 +1858,7 @@ as a 12-bit index when the pixel is 16 or 32 bits wide (PDF p. 200),
   The renderer's GL path makes the same choice.
 - A copy needs matching index or colour formats on both sides. A 32-bit
   colour index, a double pixel on any other layout and a select bit
-  without double pixel are refused, *unknown*.
+  without double pixel on any other layout are refused, *unknown*.
 - Bits 31:13 of a buffer mode are reserved (PDF p. 171-172, *established*)
   and ignored, with one logged note per role, so ``0x40000104`` and
   ``0x80000103`` draw as ``0x104`` and ``0x103`` (*approximation*).
@@ -1674,11 +1892,21 @@ RGB layout. No software above writes such a destination; the model stores
 one as it reads a source, *inferred*. In a tiled buffer, ``0x218``, the
 model keeps the unused byte last, an *approximation*.
 
-Anything outside the accepted combinations logs ``LOG_GUEST_ERROR``
-naming the reason and stops the virtual machine with an internal error.
-The renderer is not a model of the hardware pipeline. Drawing is
-instantaneous, the interface buffer never fills and the renderer sets no
-interrupt. The choice of which combinations to accept is an
+A command outside the accepted combinations is skipped: it draws
+nothing, the registers keep what was written, the engine goes on as
+after a draw, and ``LOG_UNIMP`` names the reason once for each state,
+with the parameter words (*approximation*). Guest addresses that do not
+map are guest state and are skipped too. Only a failure of the model's
+own memory access, allocation or render workers stops the virtual
+machine. The transfer engine's refusals are handled the same way, and
+keep the register that started the command. An access of the wrong
+width, or to a renderer or transfer register the model does not have, is
+ignored in either profile with no bus error, a read giving zero, and
+logged once for each register, direction and width (*approximation*).
+The log holds 64 distinct states; the next new one logs that no more are
+shown.
+The renderer is not a model of the hardware pipeline. With ``x-engine=legacy``
+drawing is instantaneous and the interface buffer never fills. The choice of which combinations to accept is an
 *approximation*; :ref:`sgi-crime-draw-states` lists the states it draws and
 refuses. How a real engine treats the rest is *unknown* in this page; the
 spec leaves parts of it blank or marked TBD.
@@ -1688,18 +1916,141 @@ spec leaves parts of it blank or marked TBD.
 Draw states
 ~~~~~~~~~~~
 
-A state the model refuses stops the machine with the reason logged. The
+Where this section says a state is refused, the command is skipped as above,
+and ``tests/qtest/sgi-crime-render-test.c`` checks refusals. The
 ratings below say how well the chip's behaviour is known. Where the chip is
 unknown and the model draws anyway, the model's rule is an *approximation*.
 The reverse-engineering notes behind them are
 :src:`crime devices/re/refused-states.md`, at commit ``bf1b67d6fb73``.
 
+A 2D triangle (primitive opcode 2 without the GL enable) takes its three
+vertices from the X vertex registers and is filled flat under the screen
+masks, scissor, window origin, logic operation and byte and bit masks of a 2D
+rectangle. The IRIX 6.5.30 X server draws a diamond radio button with one.
+The rules below are from
+:src:`crime devices/re/de-2d-drawing.md`, at commit ``cc55a035``:
+
+- A sample is the pixel's integer coordinate. One strictly inside is drawn;
+  one exactly on an edge is drawn when the interior is to its right, or below
+  it for a horizontal edge (*inferred*: the X protocol and the server's other
+  fill paths expect it, and nothing read observes the chip).
+- The order a stippled triangle steps its pattern in is *unknown*. The model
+  fills it unstippled and logs ``LOG_UNIMP``, an *approximation*. The server
+  writes no stipple register for a triangle.
+- Bits 17:16 only order the walk; which way they take an exact tie is
+  *unknown*.
+
+The X vertices of 2D points, lines, rectangles and triangles are read as
+signed 16-bit, as the server expects when a window hangs off the left or top
+edge (:src:`crime devices/re/de-2d-drawing.md`, at commit ``cc55a035``).
+Whether the chip reads ``0xfffb`` as -5 or 65531 is *unknown*, so this is an
+*approximation*. A shape that leaves the framebuffer, on either side, is cut
+there like by a screen mask; the stipple position and a transfer's linear
+address count the cut samples. A colour transfer with a corner outside the
+framebuffer is still refused.
+
+A GL triangle's sample exactly on an edge belongs to the triangle on its
+top or left side, so triangles sharing an edge draw it once (*approximation*;
+the chip's rule is *unknown*: :src:`crime devices/re/de-2d-drawing.md`,
+"Which edge pixels a GL triangle draws", at commit ``117cfbe``).
+
+An anti-aliased GL line draws at most two pixels at each step along the major
+axis, those whose minor coordinate less the ideal line's lies above -1 pixel
+and at or below 1, rounded up to sixteenths. Coverage comes from a table
+indexed by the top three bits of the slope and that signed distance; the two
+end samples are scaled by the coverage word, and coverage multiplies alpha
+alone, so the line shows as such only with blending
+(:src:`crime devices/re/pixel-arithmetic.md`, at commit ``95ff995``). That
+reading had blending on. Without it, every fragment with nonzero coverage is
+written and coverage scales alpha alone (*inferred*,
+:src:`crime devices/re/pixel-arithmetic.md`, at commit ``1e6f484055ef``).
+Whether a fragment whose coverage scales to zero is written is *unknown*; the
+model draws no pixel where the two end coverages truncate to zero.
+Wider anti-aliased lines are not implemented: the ``Primitive`` width field is
+not read, and a value above the library's fixed 64 is logged once and drawn as
+above. What the chip does with one is *unknown*. The table and distance are *established* from a real O2.
+The table column when the distance is a whole number of sixteenths and the
+order the end scaling truncates in follow iris and are an *approximation*; a
+line through pixel centres read back on an O2 would settle the first.
+A pixel between -1 and -15/16 of a pixel off the line takes the last column,
+as in iris; the measurement note gives it no coverage, and the captures are not
+saved, so the two disagree and no test pins it (*unknown*).
+
+A write to any register's START alias commits on the chip
+(:re:`crime devices/re/de-2d-drawing.md#rules-that-apply-to-every-sequence @69a4029e97a7; established; spec page`). The model starts a command only from the registers it
+knows as a command's last. For another register it stores the value as a
+plain write does and starts nothing, which is the model's choice and not
+chip behaviour.
+
+A line or rectangle's stipple starting index is a phase: after the maximum
+index the pattern goes on at index 0 (:src:`crime
+devices/re/de-2d-drawing.md`, *inferred* from how the X server tiles with it).
+A GL line goes back to its starting index instead. No source gives its
+rule, so that is an *approximation*; the two agree at starting index 0.
+
 The model draws GL points, lines, rectangles and triangles, flat or
 smooth-shaded, and textured triangles, with stipple, blending, the alpha test, depth
 and stencil, the logic operation, the colour and bit masks and
-anti-aliased lines, and it draws 2D points, lines, rectangles, copies and
-transfers. It draws a 5:5:5 pixel with dither. It refuses these and
-stops the machine:
+anti-aliased lines, and it draws 2D points, lines, triangles, rectangles,
+copies and transfers. It draws a 5:5:5 pixel with dither. It refuses these:
+
+A GL pixel upload may also read ABGR pixels from a linear buffer (``BufMode``
+pixel type 3 at 32 bits): each word holds alpha, blue, green and red from the
+top byte
+(:re:`crime devices/re/refused-states.md#r7-output-formats @ad25e03ee5e6; inferred; software`). The IRIX 6.5.30 ``videoin`` preview uploads its frames this way.
+When every enabled screen mask of a command, a transfer included, is
+inside-select, a pixel inside any of them is drawn
+(:re:`crime devices/re/refused-states.md#r8-screen-masks-and-clipmode-bit-11 @ad25e03ee5e6; inferred; software`); ``videoin`` uses two masks when another window covers
+part of its own. ABGR in a tiled buffer or as a destination, and other mixes
+of several masks, are skipped.
+
+GL drawing also takes colour-index buffers. The index sits in the low bits
+of its word: bits 7:0 for an 8-bit index in an 8, 16 or 32-bit word
+(``BufMode`` ``0x000``, ``0x100``, ``0x200``) and bits 11:0 for a 12-bit
+index in a 16 or 32-bit word (``0x104``, ``0x204`` to ``0x208``). A doubled
+16-bit word holds two 8-bit pixels, bits 7:0 (``0x102``) and 15:8
+(``0x103``). That is what the OpenGL library reads back (*software
+expectation*), and for tiled buffers *inferred*
+(:re:`crime devices/re/de-2d-drawing.md#solid-fill @69a4029e97a7; inferred; software`). The model
+leaves the other bytes of the word as they were and shifts the colour mask
+to the selected pixel; both are its choice, and what the chip does is
+*unknown*. The index is the foreground's low bits, or for a smooth primitive
+the alpha stepper's value, 8.12 or 12.8, with the fraction dropped and no
+clamp. The logic operation, masks, dither bit (no effect) and depth apply.
+Blending, the alpha test, fog, texture and anti-aliasing are refused.
+
+A double-buffered 12-bit window is mode ``0x207`` or ``0x206``: two 16-bit
+pixels in a 32-bit word, select 1 the upper half
+(:re:`crime devices/re/refused-states.md#which-half @85144c6d232c; inferred; software`).
+IRIS GL ``jello`` draws this way. A 16-bit index pixel takes the low 16 bits
+of the foreground, so bits 15:12 are stored under the colour mask with the
+index and returned by a read; scan-out shows bits 11:0
+(:re:`crime devices/re/refused-states.md#index-bits @85144c6d232c; inferred; software`).
+What a smooth primitive puts in bits 15:12 is *unknown*; the model stores
+zero.
+
+A GL point with depth takes its depth from the start value, shifted and
+clamped as for other depth, and ignores the two slopes. That the OpenGL
+library never writes the slopes for a point is *established*; that the chip
+ignores them is *inferred*
+(:re:`crime devices/re/pixel-arithmetic.md#depth-registers @ad25e03ee5e6; inferred; software`).
+
+A rectangle with depth applies both slopes as a triangle does, from its
+first vertex: pixel ``x`` of a span takes ``Zs + (x - x0) * dz/dx``. The
+OpenGL library draws depth-tested one-row spans this way and sets dz/dx on
+purpose (*established* for what it writes); that the chip applies it is
+*inferred*. The library stores zero dz/dy on every rectangle, so how the
+chip steps dz/dy on a rectangle is *unknown*; the model applies it as for
+dz/dx (:re:`crime devices/re/pixel-arithmetic.md#depth @2aa4ed2d4fd6; inferred; software`).
+
+The depth start and slopes are 64-bit registers. The model keeps the whole
+written word and steps its low 38 bits as a signed value, clamping only the
+24-bit result, so no value is refused. At least 38 bits is *inferred* from
+the library's drawn clear to depth 1.0, which writes a start of 2^36
+(:re:`crime devices/re/pixel-arithmetic.md#window-z-and-the-zs-dzdx-dzdy-words @69a4029e97a7; inferred; software`). What the
+chip does with a wider word, and whether it keeps more bits, is *unknown*.
+A slope word of exactly 2^37 therefore reads as negative.
+
 
 - fog on a point, line or rectangle except a factor of one, fog on a
   triangle with coverage or the anti-aliased bit, any fog on an
@@ -1709,24 +2060,46 @@ stops the machine:
   texture on an anti-aliased line;
 - stencil operation codes 6 to 15 and a stencil comparison with bit 15 set;
 - depth or stencil on a 2D command;
-- ``ClipMode`` bit 11 unless it is a plane bit over an empty screen mask 0,
-  and bit 10 on a 2D command or pixel transfer with bit 11 clear;
+- ``ClipMode`` bit 10 on a 2D command or pixel transfer with bit 11 clear;
 - dither on a 2D colour pixel;
 - a blend operation above 4, a destination factor 12 to 15 and a source
   factor above 12;
 - an alpha-test comparison above 7 and a logic operation above 15;
 - texture kinds 0, 3 and 9 to 15;
 - output formats other than 16-bit 1:5:5:5 RGBA, 32-bit RGB and RGBA, the
-  colour indexes listed above and the linear banks of a transfer, such as
-  3:3:2 RGB.
+  colour indexes listed above and GL's 8-bit one, and the linear banks of a
+  transfer, such as 3:3:2 RGB.
 
-The refusals of texture on a point or rectangle, and of depth, stencil or
-texture on an anti-aliased line, are the model's: the IRIX library issues
-these states, and what the chip does with them is *unknown*. The refusal of
-stipple on an anti-aliased line is also the model's and the reverse
-engineering lists no such state (:re:`crime
-devices/re/refused-states.md#drawmode-bits-by-primitive-against-the-models-masks
-@daca8752314c; unknown; software`).
+The IRIX 6.5.30 libraries issue several of these, so the refusals are the
+model's and not hardware findings: what the chip does with them is *unknown*
+(:re:`crime devices/re/refused-states.md#who-issues-the-refused-combinations
+@f2207373dff3; unknown; software`). The GL library issues:
+
+- texture on points, on lines that are not smoothed, stippled or not, and on
+  rectangles;
+- a real fog factor on points, lines, rectangles, pixel transfers, and
+  textured triangles that carry the anti-aliased bit;
+- depth, stencil and texture on anti-aliased lines;
+- colour ``glDrawPixels`` and ``glCopyPixels`` transfers that carry the
+  program's draw word, so fog, texture, the alpha test, blending, dither, the
+  logic operation, the masks, scissor, depth and stencil can all be on
+  (:re:`crime devices/re/refused-states.md#fog-texture-depth-and-stencil-on-pixel-transfers @3b6334b74a9a; software expectation; software`). That each transferred pixel then runs
+  through every enabled stage, with the source pixel as the fragment colour, is
+  *inferred* there; whether a shade or anti-aliased bit left in the word changes
+  it is *unknown*.
+
+The list above is what ``x-engine=legacy`` refuses; no new draw state is added
+to that engine. ``x-engine=iris`` raises no bus error and takes every write without stopping
+the machine; a write that finds its interface buffer still full after the
+wait is dropped. In ``tests/qtest/sgi-crime-ram-test.c`` it draws the texel on a
+textured unsmoothed line and the fogged texel on a textured triangle with the
+anti-aliased bit, and draws the plain colour, without the texture or
+fog, for texture on points and rectangles and fog on points, lines and
+rectangles. A pixel transfer carrying fog, texture, a depth test or a stencil
+test is copied without that stage. The other states in the list are not tested
+on it. The refusal of
+stipple on an anti-aliased line is also the model's; the library never issues
+it.
 
 Alpha test on a triangle
 ^^^^^^^^^^^^^^^^^^^^^^^^
@@ -1821,11 +2194,12 @@ The specification's table lists them the other way round
 for every raster operation and never sets bit 8 (*software expectation*),
 which a dither bit at position 9 would not allow, so the chip follows the
 software, *inferred*.
-The specification's dithering section is blank (``TBD``, PDF p. 210), so
-the matrix, its index rule, the rounding and any seed are *unknown* and no
-register holds them. The feature list names dithering for 8-bit and 16-bit
-RGB pixels (PDF p. 159), *established*; the model reads that as the RG3_B2
-and A1_RGB5 formats of the pixel-format figure (PDF p. 188), *inferred*.
+The specification's dithering section is blank (``TBD``, PDF p. 210). The
+matrix was measured on a real O2 with flat colours
+(:re:`crime devices/re/pixel-arithmetic.md#dither @24b36a3c1462; observed; measurement`). The
+feature list names dithering for 8-bit and 16-bit RGB pixels (PDF p. 159),
+*established*; the model reads that as the RG3_B2 and A1_RGB5 formats of the
+pixel-format figure (PDF p. 188), *inferred*.
 The logic operation takes the dithered colour (PDF p. 210),
 *established*, and blending comes before dithering, *inferred* from the
 section order.
@@ -1839,21 +2213,19 @@ section order.
   without it.
 - A 2D colour draw or an index transfer with the bit set is refused. The X
   server never sets it, *software expectation*.
-- A GL draw into 16-bit RGBA dithers with a fixed four by four matrix, and a
-  32-bit RGBA or RGB draw ignores the bit (nothing is dropped there,
-  *inferred*). The model draws no 8-bit RGB format. The matrix is a model
-  choice, an *approximation*. The only matrix any source holds is the OpenGL
-  library's software renderer, *software expectation*: rows ``0 8 2 10``,
-  ``12 4 14 6``, ``3 11 1 9`` and ``15 7 13 5``, indexed by
-  ``((y & 3) << 2) + (x & 3)``, which adds the entry to ``trunc(16 c + 0.5)``,
-  shifts right by four and clamps, on a channel already cut to five bits.
-  The model uses the same sixteen numbers the other way round: it rounds a
-  channel up when its fraction exceeds ``(2 t + 1) / 32`` and scales an
-  eight-bit channel by ``31 v / 255`` where the library truncates. Which
-  pixels round up therefore differ from the software rule and may differ
-  from the chip. A capture of a flat mid-grey fill in a 16-bit RGBA window
-  with dither on, read back from a real O2, would settle the matrix and the
-  rounding; none exists.
+- A GL draw into 16-bit RGBA dithers, and a 32-bit RGBA or RGB draw ignores
+  the bit (nothing is dropped there, *inferred*). The model draws no 8-bit
+  RGB format.
+- A five-bit channel is ``floor(31 * (c + 1/2) / 255 + M / 16)`` for an
+  eight-bit colour ``c``, so a colour already on a five-bit step dithers too.
+  ``M`` has the rows ``1 9 5 13``, ``11 3 15 7``, ``4 12 0 8`` and
+  ``14 6 10 2``. The matrix, the ``31/255`` scale and the half step for flat
+  colour are *established* from a real O2. The model indexes the matrix by the
+  pixel's ``y & 3`` and ``x & 3`` in the frame buffer; whether the chip uses
+  screen or window position is *unknown*, and a flat fill in a window moved by
+  one pixel would settle it. Applying the half step to shaded and textured
+  colour is an *approximation*: a ramp read back from a real O2 would settle
+  it.
 
 Fog
 ^^^
@@ -1892,18 +2264,13 @@ RGBA, and the 16-bit forms), with the stage in the position above:
 - The sum of start and slopes wraps at 21 bits as the colour steppers do,
   *approximation*: how the chip's stepper behaves out of range is *unknown*,
   and the driver's values, 0 to 255 at the vertices, never reach it.
-- The product ``f * (Cr - Fc)`` is floored: the channel is
-  ``(Fc * 256 + f * (Cr - Fc)) >> 8``. The chip's rounding of that product is
-  *unknown* and every plausible rounding is within one unit of this one, so
-  the model's is an *approximation*. The limitation is that a channel may
-  differ from the chip's by one for a factor strictly between 0 and 256. A
-  capture of a fogged triangle read back from a real O2 would settle it, with
-  flat colour ``0xffffff80``, ``DrawMode`` ``0x00404078`` (bit 14 set, blend,
-  dither and alpha test off), ``BufMode`` ``0x228``, ``Fog.color`` 0, ``Fs``
-  ``0x00080000`` and both slopes 0. That is a factor of 128, and a channel
-  reads 127 floored or 128 rounded to nearest. A second capture with ``Fs``
-  ``0x00081000``, a factor of 129 that the increment makes 130, checks the
-  increment too.
+- The channel is ``Fc + f * (Cr - Fc) / 256`` rounded to nearest. A white
+  ramp fogged to black on a real O2 reads back the stepper's integer part at
+  every column (:re:`crime devices/re/pixel-arithmetic.md#fog @149ead38a80d; observed; measurement`), which excludes a floored product. A truncated ``/255`` without
+  the increment also fits, so the rounding is an *approximation*. A capture of
+  flat colour ``0xffffff80`` with ``DrawMode`` ``0x00404078``, ``BufMode``
+  ``0x228``, ``Fog.color`` 0, ``Fs`` ``0x00081000`` and both slopes 0 would
+  separate them.
 - Alpha is not changed by fog, so the alpha test and blend see the
   fragment's own alpha (PDF p. 205-208, *established*).
 - The stage runs after the texture and before blend, the alpha test and
@@ -1915,7 +2282,7 @@ the model draws the command as if the bit were clear when the start is
 gets as the factor of 256 above, exactly. Any other value on those
 primitives, on a span or bitmap, on a pixel transfer, a 2D command, on a
 colour-index fragment, and on a triangle with coverage (bit 13) or the
-anti-aliased bit, stops the machine. What the chip does there is *unknown*:
+anti-aliased bit, is skipped. What the chip does there is *unknown*:
 the specification names no primitive that withholds fog, but nothing shows
 the stage's inputs for them, and the IRIX library pre-blends untextured
 triangles and lines itself and clears the bit. The reverse-engineering
@@ -1971,19 +2338,20 @@ Stencil, blend and the other states
   (*software expectation*). It appears to do the same for an antialiased
   point and an antialiased polygon (*inferred*). A stock program that draws
   antialiased lines with an alpha, intensity, luminance or luminance-alpha
-  texture reaches the chip with decal on those kinds. The model draws it
-  with OpenGL's RGBA decal rule on the texel expanded as OpenGL does
-  (alpha: colour zero, alpha A; intensity: I in all four; luminance: L and
-  alpha one; luminance-alpha: L and A), so colour is ``Cf * (1 - At) + Ct *
-  At`` and alpha stays ``Af``. That is an *approximation*. Its limitation is
-  that the chip's formula, and which channels a one or two channel texel
-  supplies, are unknown. A capture of an antialiased line through each of
-  those textures under replace, read back from a real O2, would settle it;
-  none exists.
+  texture reaches the chip with decal on those kinds. For an alpha texture
+  the model keeps the fragment colour and alpha
+  (:re:`crime devices/re/refused-states.md#r10-texture-state @69a4029e97a7; software expectation; software`). For the other three it applies OpenGL's RGBA decal
+  rule to the texel expanded as OpenGL does (intensity: I in all four;
+  luminance: L and alpha one; luminance-alpha: L and A), so colour is
+  ``Cf * (1 - At) + Ct * At`` and alpha stays ``Af``. Both are the model's
+  choice, an *approximation*: the chip's formula, and which channels a one or
+  two channel texel supplies, are unknown. A capture of an antialiased line
+  through each of those textures under replace, read back from a real O2,
+  would settle it; none exists.
 - The specification defines the level of detail as the log2 of rho, the
   largest of ``|du/dx|``, ``|dv/dx|``, ``|du/dy|`` and ``|dv/dy|`` (PDF p. 204),
   *established*. The model finds the four derivatives as finite differences
-  over a one-pixel step to the right and below, and stops the machine if Q is
+  over a one-pixel step to the right and below, and skips the draw if Q is
   zero at a neighbour: the finite difference is an *approximation*. Unknown:
   the precision of the level of detail, the mip selection, the MIPMAP_LINEAR
   weighting, the switch point between magnification and minification
@@ -1992,7 +2360,7 @@ Stencil, blend and the other states
   are *inferred*, and the driver adds no half-texel offset, *established* for
   the driver. When the minification
   and magnification filters are the same non-mipmap filter the model skips
-  the level of detail, so a zero Q at a neighbour cannot stop the draw. That
+  the level of detail, so a zero Q at a neighbour cannot skip the draw. That
   selection rule is the model's: *inferred* from OpenGL semantics, not from
   spec text. A model run of PrBoom wrote a textured sliver with Q of 1.0 at
   its samples and zero one pixel to the right: S start ``0x00000c0000000800``,
@@ -2112,30 +2480,42 @@ refused as an invalid screen mask, with the string each owner gives for it,
 as it is without them.
 
 The same description also gets bit 11 for a region of six or more
-rectangles on a CRIME whose ID revision field, plus a driver flag, is not 1.
-The mask is then the whole window and the plane test applies
-(*software expectation*). Which case a CRIME 1.5 is in is *unknown*: the
-specification gives the revision field a reset value of 1 and no source says
-what a 1.5 part reads. What the plane holds for such a window is *unknown*:
-the routines that draw it run only when an environment variable asks for
-them, and the only unconditional write clears map 1.
+rectangles on a CRIME whose ID revision field, plus bit 0 of the interface
+buffer control word, is not 1. The mask is then the whole window and the
+plane test applies (*software expectation*). A real O2 reads that sum as 2
+and clips a GL window under a grid of small windows
+(:re:`crime devices/re/clip-id.md#a-real-o2-with-a-complex-window @ad25e03ee5e6; observed; measurement`), as the
+model's ID and control word also make it.
 
-The model draws nothing for a command whose ClipMode is the plane enable
-(bit 11), with or without the map select (bit 10), over screen mask 0
-alone, inside-select and of zero size, an *approximation* of the rule above.
-Its limitation is that the chip's behaviour for an empty mask under the plane
-bits is inferred from the mask rule, not seen. A capture of a draw under
-``0x821`` or ``0xc21`` with an empty mask 0, read back from a real O2, would
-settle it; none exists.
-Any other command with bit 11 set tests a plane the model does not hold and
-stops the machine, for draws, GL pixel transfers and colour transfers alike,
-with "unsupported clip mode" for the 2D and GL draws, "unsupported GL pixel
-transfer" for the GL transfer and "unsupported color transfer" for the
-colour transfer. That covers the full-range mask of the wrapped corner. A GL
-draw takes bit 10 with bit 11 clear and ignores it, an *approximation*. A 2D
-command and the pixel transfers refuse bit 10 with bit 11 clear, with the
-same three strings. The plane itself is only ever cleared, through the
-transfer engine; no draw reads it.
+With bit 11 set the model draws a pixel only if its plane bit is set, for 2D
+and GL draws, GL pixel transfers and colour transfers, after the screen masks
+and scissor (:re:`crime devices/re/clip-id.md#reading-the-plane @ad25e03ee5e6; software expectation; software`):
+
+- The four clip-ID translation words at ``+0x16e0`` hold 16 tile numbers, the
+  first in bits 63:48; bit 15 is ignored.
+- Row ``y`` is in entry ``y / 128``, and the byte is at
+  ``(y % 128) * 512 + x / 8`` in that 64 KiB tile, 256 columns further on
+  with bit 10. The leftmost pixel is bit 7.
+- ``x`` and ``y`` are frame buffer positions, after the window offset.
+
+Entries carry bit 15, for example ``0x8106``, which is not part of the tile
+number (*software expectation*, :re:`crime devices/re/clip-id.md#the-translation-table @ad25e03ee5e6; software expectation; software`). An entry naming tile 0 is unused, not physical tile 0
+(*software expectation*, the same page).
+The table and the bit order are *established* from the software that writes
+them; that the engine reads them the same way, that a set bit passes and that
+the position is after the window offset are *inferred*. Whether a
+pixel of a row with such an entry passes is *unknown*; the model's choice is
+to clip it and log once, an *approximation*. The iris engine draws such
+a pixel; neither is known to be right. An entry naming a tile that is not
+RAM is clipped and logged the same way, and nothing is read there
+(``clip-plane/not-ram-rect``). Testing the pixel transfers is *inferred* from
+their screen mask clipping.
+
+Under ``0x821`` or ``0xc21`` with an empty mask 0 nothing is drawn, whatever
+the plane holds. A GL draw takes bit 10 with bit 11 clear and ignores it, an
+*approximation*. A 2D command and the pixel transfers refuse bit 10 with bit
+11 clear, with "unsupported clip mode", "unsupported GL pixel transfer" and
+"unsupported color transfer". The transfer engine clears the plane.
 
 .. _sgi-crime-drain-points:
 
@@ -2225,16 +2605,25 @@ engine either, so the writes still queued run through the new bank mapping
 when the machine resumes. A register write into a full interface buffer
 still waits, and fails after 5 s.
 
+Every stop of the machine but the last one of a migration first waits up to
+10 s for the engine, so ``xp``, ``pmemsave``, gdbstub reads and
+``dump-guest-memory`` of the stopped machine see the accepted drawing. Those
+reads reach RAM without reaching the device. The stop that ends a migration
+does not wait: the queued writes travel in the stream. Halting the engine
+then waits, with no time limit, for the write in hand and the primitives its
+threads already hold, which is work of the engine's own and nothing a guest
+can hold back.
+
 One drain reason has no caller: a CPU engine taking the renderer over from
 another engine, which this tree has no second engine to do. These are not
-drained, and a first real queue must add them or show they cannot see
-queued drawing before it can land:
+drained:
 
-- The GBE's per-row resolution for a viewer. Only the vertical blank
-  drains.
-- Memory dumps through QMP ``pmemsave`` and ``dump-guest-memory``, the
-  monitor's ``xp`` and gdbstub reads, which read RAM without reaching a
-  CRIME register.
+- QMP ``pmemsave`` and the monitor's ``xp`` while the machine runs. They can
+  see a partly drawn frame with ``x-engine=iris``; a hook for them would be
+  in shared monitor code.
+- The GBE's per-row resolution for a viewer, which reads RAM as it stands.
+  The vertical blank's drain does not wait for the iris engine either, as
+  the hardware's scan-out does not wait for its renderer.
 - MACE DMA and the video-out reads. Whether either reads memory the
   renderer writes is *unknown*.
 - VICE, which reads pixels after the shipped software has flushed the
@@ -2252,7 +2641,7 @@ Reset
 =====
 
 Reset clears the interrupt state, enables, software interrupts, timer,
-error registers and the ECC replacement byte, empties the renderer
+error registers, watchdog and the ECC replacement byte, empties the renderer
 state, and sets each bank control to its bank number. The interrupt
 input lines keep their level.
 
@@ -2262,7 +2651,8 @@ Migration
 =========
 
 The device migrates as ``sgi-crime`` version 2, with subsections for
-transfer, profile, renderer, ECC and, with ``eight-128m-banks``, the eight
+transfer, profile, renderer, ECC, system (control, refresh, watchdog and
+interface buffer control; saving never expires the watchdog) and, with ``eight-128m-banks``, the eight
 bank controls and the reset low-RAM window flag, from which the load
 rebuilds the RAM map. Version 1 streams are rejected.
 Migration works only between identical builds. The configuration byte that
@@ -2279,6 +2669,14 @@ runs again when the machine resumes. The load imports the state into the
 halted engine, and the writes still queued run after the bank mapping
 and the other state are back. A stream with an empty or oversized state is
 refused.
+
+Either engine loads the other's stream. The legacy engine's renderer,
+transfer and translation words become the iris engine's registers. From an
+iris stream the legacy engine takes the registers it holds under its
+profile, then carries out the queued writes; one it refuses is logged and
+dropped. State that only the other engine models does not cross: the legacy
+engine's interface buffer position restarts at zero, and iris registers the
+legacy engine does not keep are lost.
 
 .. _sgi-crime-measurements:
 
@@ -2299,23 +2697,20 @@ Model limits
   O2: both published captures give ``0xa1`` in the low byte. The legacy profile
   presents ``0xa1`` with a zero upper word, while the R12000 capture's
   upper word is ``0x1000``.
-- The software interrupt register accepts fewer bits than the hardware.
-  The watchdog, the processor and memory error detectors, ECC, refresh
-  and the VICE interrupt are not modelled. Memory error bit 27 is never
-  set.
-- The control register accepts only the cold reset bit written alone
-  and, in the legacy profile, a write of 0 or ``0x100`` with bits 13:12
-  both clear or both set, so the watchdog enable, the processor soft reset
-  bit and the coherent read limit field cannot be set. Bits 13:12 have no
-  effect.
-- Registers reject widths other than eight bytes, except in the legacy
-  profile, which answers 4-byte reads of the timer low word and the bank
-  controls, and with ``prom-id-word``, which answers a 4-byte ID read.
+- Processor parity errors, the DMA requester bits of the memory error
+  status other than MACE's, ECC and the refresh count
+  are not modelled. Memory error bit 27 is never set.
+- Control bits 13:12 and the coherent read limit have no effect.
+- Writes of other widths than eight bytes are dropped. Narrower reads are
+  answered from their lane, and an unaligned read that crosses a doubleword
+  reads zero.
   The renderer's 32-bit registers take 4-byte accesses.
-- A rejected access logs ``LOG_GUEST_ERROR`` or ``LOG_UNIMP`` and returns
-  a bus error. When ``functional-memory-transfer`` is on or the profile
-  is legacy, the same access also stops the virtual machine with an
-  internal error.
+- What a renderer or transfer engine cannot carry out is skipped
+  (:ref:`sgi-crime-renderer`), with no bus error. Only a failure of the
+  model's own memory access, allocation or render workers stops the virtual
+  machine. With ``functional-memory-transfer`` off there is no engine: an
+  aligned word or doubleword renderer access returns a bus error, and the
+  legacy profile then also stops the virtual machine.
 - The linear frame buffer and depth buffer windows are not modelled.
 - The renderer is limited as described under
   :ref:`sgi-crime-renderer`. The spec registers the model does not
@@ -2348,7 +2743,7 @@ Tests
   drawing, stipples, alpha, triangles, indexed transfers, the
   interface buffer and refusal of unsupported state.
 - ``tests/qtest/sgi-crime-legacy-test.c``: the legacy profile, the
-  cold reset write in both profiles, the ECC replacement register,
+  cold reset write in both profiles,
   interface buffer and status accesses, hard stops, migration and the
   refusal of a stream with a different processor byte order.
 - ``tests/qtest/sgi-crime-invalid-clear-test.c``: clears that touch

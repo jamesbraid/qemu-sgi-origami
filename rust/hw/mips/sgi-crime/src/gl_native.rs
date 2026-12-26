@@ -6,15 +6,15 @@
 use std::ffi::{c_uint, c_void, CStr};
 use std::sync::Mutex;
 
-use crate::color::{bad_blend_function, Output, BLEND_FUNC, DRAWMODE, WORDS};
+use crate::color::{bad_blend_function, Output, BLEND_FUNC, DRAWMODE, INDEX, WORDS};
 use crate::fork_join::{self, Wide};
-use crate::gl_depth::{Depth, NEED_DX, NEED_DY, NEED_START};
+use crate::gl_depth::Depth;
 use crate::gl_line::{Fragment, Line};
 use crate::gl_transfer::{gl_field, output, Mapper, Through, Tile, Tlbs, DRAW_BLEND, VERTEX_GL};
 use crate::mte::{reserve, try_push, Note, NoteSink, Outcome, RamPort, OUT_OF_MEMORY};
 use crate::plan::{self, Pixel, Proof};
 use crate::render::{
-    alpha_pass, Clip, Refused, AA_START, ALPHATEST, BUFMODE_DST, CLIPMODE, COLORMASK,
+    alpha_pass, Clip, ClipPlane, Refused, AA_START, ALPHATEST, BUFMODE_DST, CLIPMODE, COLORMASK,
     DRAW_ALPHA_TEST, DRAW_BIT_MASK, DRAW_GL, DRAW_LOGIC_OP, DRAW_SCISSOR, FG_COLOR, LOGICOP,
     PRIMITIVE, STIPPLE_MODE, STIPPLE_PATTERN, WINOFFSET_DST, XFER_DST_ADDR, XFER_DST_STRIDE,
 };
@@ -58,13 +58,9 @@ const CLIP_BITS: u32 = 0x7ff;
 const FB_LIMIT: i32 = 2048;
 
 const BAD_BLEND: &CStr = c"unsupported blend function";
-const BAD_COEFFICIENTS: &CStr = c"unsupported depth/stencil state: coefficients";
-const BAD_TRIANGLE_RANGE: &CStr = c"unsupported depth/stencil state: triangle sample range";
-const BAD_DEPTH: &CStr = c"depth arithmetic overflow";
 const BAD_SZ_MAPPING: &CStr = c"invalid SZ mapping";
 const BAD_SZ_PLAN: &CStr = c"SZ memory validation failed";
-const BAD_PRODUCER: &CStr = c"invalid GL line producer";
-const BAD_LINE_PHASE: &CStr = c"unsupported depth/stencil state: GL line phase";
+pub(crate) const BAD_PRODUCER: &CStr = c"invalid GL line producer";
 const BAD_COMPOSED_START: &CStr = c"unsupported composed GL line START";
 /// Texture plane registers, whose START a line with other state refuses.
 const TEXTURE_START: [usize; 9] = [
@@ -131,12 +127,8 @@ fn point(p: &[u64; WORDS]) -> Option<Shape> {
     for (axis, sample) in at.iter_mut().enumerate() {
         let coordinate = gl_field(p[VERTEX_GL + axis])? + 64 * i64::from(origin(p, axis));
 
-        // Ties on the framebuffer's Y axis choose the smaller sample index.
-        *sample = (if axis == 0 {
-            (coordinate + 32).div_euclid(64)
-        } else {
-            -(32 - coordinate).div_euclid(64)
-        }) as i32;
+        // An O2 floors Y; X, unmeasured, still rounds.
+        *sample = (coordinate + if axis == 0 { 32 } else { 0 }).div_euclid(64) as i32;
     }
     let on = at.iter().all(|c| (0..FB_LIMIT).contains(c));
 
@@ -181,6 +173,8 @@ fn rectangle(p: &[u64; WORDS], span: bool) -> Option<Shape> {
         opcode: OP_RECT,
         dx,
         dy,
+        // Depth slopes run from the first vertex, on screen or not.
+        anchor: (xy[0][0], xy[0][1]),
         ..Shape::default()
     };
 
@@ -213,6 +207,28 @@ fn edge(a: [i64; 2], b: [i64; 2], (x, y): (i64, i64)) -> i64 {
     (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0])
 }
 
+/// Whether the sample at `(x, y)` is inside `v`, in 1/64 pixels and wound by
+/// `wind`; a sample on an edge belongs to the triangle on its top or left side only.
+pub(crate) fn covers(v: &[[i64; 2]; 3], (x, y): (i32, i32)) -> bool {
+    (0..3).all(|i| {
+        let (a, b) = (v[i], v[(i + 1) % 3]);
+        let e = edge(a, b, (i64::from(x) * 64, i64::from(y) * 64));
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+
+        e > 0 || (e == 0 && (dy < 0 || (dy == 0 && dx > 0)))
+    })
+}
+
+/// Order `v` as `covers` wants it; false if it has no area.
+pub(crate) fn wind(v: &mut [[i64; 2]; 3]) -> bool {
+    let area = edge(v[0], v[1], (v[2][0], v[2][1]));
+
+    if area < 0 {
+        v.swap(1, 2);
+    }
+    area != 0
+}
+
 fn triangle(p: &[u64; WORDS]) -> Option<Shape> {
     let primitive = p[PRIMITIVE] as u32;
     let mut v = [[0i64; 2]; 3];
@@ -232,11 +248,7 @@ fn triangle(p: &[u64; WORDS]) -> Option<Shape> {
         first[0].div_euclid(64) as i32,
         first[1].div_euclid(64) as i32,
     );
-    let area = edge(v[0], v[1], (v[2][0], v[2][1]));
-
-    if area < 0 {
-        v.swap(1, 2);
-    }
+    let flat = !wind(&mut v);
     let low = |axis: usize| v.iter().map(|c| c[axis]).min().unwrap_or(0).max(0);
     let high = |axis: usize| {
         v.iter()
@@ -262,7 +274,7 @@ fn triangle(p: &[u64; WORDS]) -> Option<Shape> {
     let (xmin, ymin) = ((low(0) + 63) / 64, (low(1) + 63) / 64);
     let (xmax, ymax) = (high(0) / 64, high(1) / 64);
 
-    if area == 0 || low(0) > high(0) || low(1) > high(1) || xmin > xmax || ymin > ymax {
+    if flat || low(0) > high(0) || low(1) > high(1) || xmin > xmax || ymin > ymax {
         return Some(shape);
     }
     shape.x0 = (if dx > 0 { xmin } else { xmax }) as i32;
@@ -274,16 +286,9 @@ fn triangle(p: &[u64; WORDS]) -> Option<Shape> {
 }
 
 impl Shape {
-    /// Whether the sample at `(x, y)` is inside the triangle; a sample on an
-    /// edge belongs to the triangle on its top or left side only.
+    /// Whether the sample at `(x, y)` is inside the triangle.
     fn covers(&self, x: i32, y: i32) -> bool {
-        (0..3).all(|i| {
-            let (a, b) = (self.vertex[i], self.vertex[(i + 1) % 3]);
-            let e = edge(a, b, (i64::from(x) * 64, i64::from(y) * 64));
-            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-
-            e > 0 || (e == 0 && (dy < 0 || (dy == 0 && dx > 0)))
-        })
+        covers(&self.vertex, (x, y))
     }
 }
 
@@ -419,6 +424,46 @@ fn shade(p: &[u64; WORDS], (ax, ay): (i32, i32), (x, y): (i32, i32)) -> u32 {
     color
 }
 
+/// A tiled colour-index destination: the index in the low bits of its pixel,
+/// which keeps all 16 bits of a 16-bit one. A doubled word holds two pixels.
+pub(crate) fn index_output(raw: u32) -> Option<Output> {
+    let bank = (raw >> 10) & 7;
+    let (bytes, shift, mask) = match raw & 0x3ff {
+        0x000 => (1, 0, 0xff),
+        0x100 | 0x102 => (2, 0, 0xff),
+        0x103 => (2, 8, 0xff00),
+        0x200 => (4, 0, 0xff),
+        0x104 => (2, 0, 0xffff),
+        0x204..=0x206 => (4, 0, 0xffff),
+        0x207 => (4, 16, 0xffff_0000),
+        0x208 => (4, 0, 0xfff),
+        _ => return None,
+    };
+
+    (bank < 3).then_some(Output {
+        bank,
+        bytes,
+        format: INDEX,
+        shift,
+        mask,
+    })
+}
+
+/// The stepper's integer part as an index: 8.12, or 12.8 for a 12-bit one,
+/// the fraction dropped and no clamp. Bits 15:12 are unknown; zero here.
+pub(crate) fn stepped_index(value: i64, o: &Output) -> u32 {
+    let wide = o.mask >> o.shift > 0xff;
+
+    (value >> if wide { 8 } else { 12 }) as u32 & if wide { 0xfff } else { 0xff }
+}
+
+/// The index of sample `(x, y)` of a smooth triangle: the alpha accumulator.
+fn shade_index(p: &[u64; WORDS], (ax, ay): (i32, i32), at: (i32, i32), o: &Output) -> u32 {
+    let value = step(p, (0xec / 4, 0x104 / 4, 0x10c / 4), (at.0 - ax, at.1 - ay));
+
+    stepped_index(value, o)
+}
+
 /// The fog factor, 0 to 256 over 256, at distance `at` from the anchor: the
 /// stepper's fraction dropped, clamped to 0..255, and one added above 128.
 fn fog_factor(p: &[u64; WORDS], at: (i32, i32)) -> i64 {
@@ -430,7 +475,7 @@ fn fog_factor(p: &[u64; WORDS], at: (i32, i32)) -> i64 {
 }
 
 /// `color` mixed towards `fog` by `f` over 256, red, green and blue only:
-/// `Fc + f * (Cr - Fc)` with the product floored.
+/// `Fc + f * (Cr - Fc)` rounded to nearest, which a ramp measured on an O2 needs.
 fn fog_mix(color: u32, fog: u32, f: i64) -> u32 {
     let mut out = color & 255;
 
@@ -440,7 +485,7 @@ fn fog_mix(color: u32, fog: u32, f: i64) -> u32 {
             i64::from(fog >> shift & 255),
         );
 
-        out |= ((((fc << 8) + f * (c - fc)) >> 8) as u32) << shift;
+        out |= ((((fc << 8) + f * (c - fc) + 128) >> 8) as u32) << shift;
     }
     out
 }
@@ -479,60 +524,21 @@ unsafe extern "C" fn read_ram<P: RamPort>(
     true
 }
 
-/// Load a triangle's depth plane from what its samples need; if wide, check every
-/// sample's depth now so the draw cannot fail halfway.
-fn triangle_plane(p: &[u64; WORDS], shape: &Shape, depth: &mut Depth) -> Result<(), Refused> {
-    let (ax, ay) = shape.anchor;
-    let mut required = 0;
-    let covered = |i: u32| shape.sample(i);
-
-    for (x, y) in shape.walk().map(covered) {
-        required |=
-            NEED_START | if x != ax { NEED_DX } else { 0 } | if y != ay { NEED_DY } else { 0 };
-        // Nothing more can be needed, and only the union is used.
-        if required == NEED_START | NEED_DX | NEED_DY {
-            break;
-        }
-    }
-    // An affine plane is never refused; one past the limit goes wide.
-    depth.plane(p, required, true);
-    if depth.extended
-        && shape
-            .walk()
-            .map(covered)
-            .any(|at| depth.at(Some(shape.anchor), at).is_none())
-    {
-        return Err(Refused::Dump(BAD_TRIANGLE_RANGE));
-    }
-    Ok(())
-}
-
-/// Walk a line into fragments, loading its depth plane from what they need; the
+/// Walk a line into fragments; the
 /// stipple runs in the walk, so the planner sees only the pixels that are on.
-fn line_fragments(p: &[u64; WORDS], shape: &mut Shape, depth: &mut Depth) -> Result<(), Refused> {
-    let line = Line::new(p).ok_or(Refused::Stop(BAD_PRODUCER))?;
+fn line_fragments(p: &[u64; WORDS], shape: &mut Shape, depth: &Depth) -> Result<(), Refused> {
+    let line = Line::new(p).ok_or(Refused::Skip(BAD_PRODUCER))?;
 
     if p[DRAWMODE] as u32 & DRAW_AA != 0 {
-        let fragments = line
-            .aa(p)
-            .and_then(|aa| line.aa_fragments(p, &aa))
-            .ok_or(Refused::Stop(BAD_PRODUCER))?;
+        let aa = line.aa(p).ok_or(Refused::Skip(BAD_PRODUCER))?;
+        let fragments = line.aa_fragments(p, &aa)?;
 
         shape.samples = fragments.len() as u32;
         shape.capacity = shape.samples;
         shape.fragments = fragments;
         return Ok(());
     }
-    if depth.depth {
-        // An affine plane is never refused; one past the limit goes wide.
-        depth.plane(p, line.needs(p), true);
-    }
-    if depth.extended && !depth.phase_ok(line.vertex[0]) {
-        return Err(Refused::Dump(BAD_LINE_PHASE));
-    }
-    shape.fragments = line
-        .fragments(p, depth)
-        .ok_or(Refused::Stop(BAD_PRODUCER))?;
+    shape.fragments = line.fragments(p, depth)?;
     shape.samples = shape.fragments.len() as u32;
     shape.capacity = shape.samples;
     Ok(())
@@ -558,6 +564,7 @@ struct Admitted {
     /// The fog colour, when the triangle's fog is not the identity.
     fog: Option<u32>,
     texture: Option<Box<Texture>>,
+    clip_plane: Option<ClipPlane>,
 }
 
 /// Check a command and gather what drawing needs; refuse in the order the
@@ -578,20 +585,14 @@ fn admit<P: RamPort>(
     {
         draw &= !DRAW_FOG;
     }
-    // The 2D owner has the commands without the GL bit, except that a
-    // triangle always lands here.
-    if !matches!(opcode, OP_POINT | OP_LINE | OP_TRIANGLE | OP_RECT)
-        || (draw & DRAW_GL == 0 && opcode != OP_TRIANGLE)
-    {
+    // The 2D owner has the commands without the GL bit.
+    if !matches!(opcode, OP_POINT | OP_LINE | OP_TRIANGLE | OP_RECT) || draw & DRAW_GL == 0 {
         return Err(Refused::Declined);
     }
     let alpha = draw & DRAW_ALPHA_TEST != 0;
 
     if alpha && (p[ALPHATEST] >> 8) & 15 > 7 {
-        return Err(Refused::Stop(BAD_ALPHA_FUNCTION));
-    }
-    if draw & DRAW_GL == 0 {
-        return Err(Refused::Dump(UNSUPPORTED_PRIMITIVE));
+        return Err(Refused::Skip(BAD_ALPHA_FUNCTION));
     }
     let active = draw & DRAW_DEPTH_STENCIL != 0;
     let span = opcode == OP_RECT && draw & DRAW_SPAN != 0;
@@ -619,11 +620,15 @@ fn admit<P: RamPort>(
         ),
         _ => (DRAW_POINT, point(p)),
     };
-    let (Some(output), Some(shape)) = (output(destination as u32), shape) else {
-        return Err(Refused::Dump(UNSUPPORTED_PRIMITIVE));
+    let index = index_output(destination as u32);
+    let (Some(output), Some(shape)) = (index.or_else(|| output(destination as u32)), shape) else {
+        return Err(Refused::Skip(UNSUPPORTED_PRIMITIVE));
     };
-    if draw & !allowed != 0 {
-        return Err(Refused::Dump(UNSUPPORTED_PRIMITIVE));
+    // An index has no blend or alpha test, and IRIX never fogs or textures one.
+    let colour_only = DRAW_BLEND | DRAW_ALPHA_TEST | DRAW_FOG | DRAW_TEXTURE | DRAW_AA;
+
+    if draw & !allowed != 0 || (index.is_some() && draw & colour_only != 0) {
+        return Err(Refused::Skip(UNSUPPORTED_PRIMITIVE));
     }
     let texture = if opcode == OP_TRIANGLE && draw & DRAW_TEXTURE != 0 {
         let anchor = [shape.anchor.0, shape.anchor.1];
@@ -637,7 +642,7 @@ fn admit<P: RamPort>(
             read_ram::<P>,
             std::ptr::null_mut(),
         )
-        .ok_or(Refused::Dump(BAD_TEXTURE))?;
+        .ok_or(Refused::Skip(BAD_TEXTURE))?;
         Some(Box::new(texture))
     } else {
         None
@@ -651,55 +656,57 @@ fn admit<P: RamPort>(
         && composed
         && start.is_some_and(|word| AA_START.contains(&word) || TEXTURE_START.contains(&word))
     {
-        return Err(Refused::Stop(BAD_COMPOSED_START));
+        return Err(Refused::Skip(BAD_COMPOSED_START));
     }
     if !line && start.is_some_and(|word| AA_START.contains(&word)) {
-        return Err(Refused::Stop(AA_START_REFUSED));
+        return Err(Refused::Skip(AA_START_REFUSED));
     }
-    let mut depth = Depth::new(p, opcode).ok_or(Refused::Dump(UNSUPPORTED_CONTROLS))?;
+    let mut depth = Depth::new(p, opcode).ok_or(Refused::Skip(UNSUPPORTED_CONTROLS))?;
 
-    if opcode != OP_TRIANGLE && !line && !depth.flat(p) {
-        return Err(Refused::Dump(BAD_COEFFICIENTS));
-    }
+    // A point is one sample at the start depth; slopes left over are not used.
+    depth.plane(p);
     if draw & DRAW_BLEND != 0 && bad_blend_function(p[BLEND_FUNC]) {
-        return Err(Refused::Stop(BAD_BLEND));
+        return Err(Refused::Skip(BAD_BLEND));
     }
     if alpha && opcode == OP_TRIANGLE && !rgba {
-        return Err(Refused::Stop(BAD_ALPHA_PRIMITIVE));
+        return Err(Refused::Skip(BAD_ALPHA_PRIMITIVE));
     }
     // A line's stipple runs in its walk; the planner steps a span's.
     let stipple = if span || (line && draw & DRAW_STIPPLE != 0) {
-        Some(Stipple::new(p[STIPPLE_MODE] as u32).ok_or(Refused::Stop(BAD_STIPPLE))?)
+        Some(Stipple::new(p[STIPPLE_MODE] as u32).ok_or(Refused::Skip(BAD_STIPPLE))?)
     } else {
         None
     }
     .filter(|_| span);
     if start.is_some_and(|word| word == XFER_DST_ADDR || word == XFER_DST_STRIDE) {
-        return Err(Refused::Stop(DESTINATION_START));
+        return Err(Refused::Skip(DESTINATION_START));
     }
     let operation = if draw & DRAW_LOGIC_OP != 0 {
         if p[LOGICOP] > 15 {
-            return Err(Refused::Stop(BAD_OPERATION));
+            return Err(Refused::Skip(BAD_OPERATION));
         }
         p[LOGICOP] as u32
     } else {
         3
     };
-    let (screens, screen_count, scissor) = windows(p, draw, (false, CLIP_BITS))?;
+    let (screens, screen_count, scissor) = windows(p, draw, CLIP_BITS)?;
     let clip = p[CLIPMODE] as u32;
     let plane = if draw & DRAW_BIT_MASK != 0 {
         p[COLORMASK] as u32
     } else {
         u32::MAX
     };
+    // The library writes an index mask unshifted, whichever pixel is selected.
+    let plane = if index.is_some() {
+        plane << output.shift
+    } else {
+        plane
+    };
 
     let mut shape = shape;
 
-    if opcode == OP_TRIANGLE && depth.depth {
-        triangle_plane(p, &shape, &mut depth)?;
-    }
     if line {
-        line_fragments(p, &mut shape, &mut depth)?;
+        line_fragments(p, &mut shape, &depth)?;
     }
 
     Ok(Admitted {
@@ -710,6 +717,7 @@ fn admit<P: RamPort>(
         inside: clip & 31 != 0,
         screens,
         screen_count,
+        clip_plane: None,
         scissor,
         origin: (i32::from(origin(p, 0)), i32::from(origin(p, 1))),
         plane: plane & output.mask,
@@ -768,12 +776,16 @@ fn plan_fragment<M: Mapper>(
     if a.shape.opcode == OP_TRIANGLE {
         debug_assert!(a.shape.covers(x, y));
         if a.draw & DRAW_SHADE != 0 {
-            color = shade(p, a.shape.anchor, (x, y));
+            color = if a.output.format == INDEX {
+                shade_index(p, a.shape.anchor, (x, y), &a.output)
+            } else {
+                shade(p, a.shape.anchor, (x, y))
+            };
         }
         if let Some(texture) = texture {
             m.bind(texture);
             if !texture.sample(x, y, &mut color) {
-                return Err(Refused::Dump(BAD_TEXTURE_SAMPLE));
+                return Err(Refused::Skip(BAD_TEXTURE_SAMPLE));
             }
         }
         // Fog follows the texture and leaves alpha alone, so the test sees its own.
@@ -788,15 +800,18 @@ fn plan_fragment<M: Mapper>(
     let mut sample_depth = fragment.map_or(0, |f| f.depth);
 
     if a.depth.active() && fragment.is_none() {
-        let anchor = (a.shape.opcode == OP_TRIANGLE).then_some(a.shape.anchor);
+        let anchor = matches!(a.shape.opcode, OP_TRIANGLE | OP_RECT).then_some(a.shape.anchor);
 
-        sample_depth = a.depth.at(anchor, (x, y)).ok_or(Refused::Stop(BAD_DEPTH))?;
+        sample_depth = a.depth.at(anchor, (x, y));
     }
 
     if !(0..FB_LIMIT).contains(&x)
         || !(0..FB_LIMIT).contains(&y)
         || (a.draw & DRAW_SCISSOR != 0 && !a.scissor.contains(x - a.origin.0, y - a.origin.1))
         || !a.screen_pass(x, y)
+        || a.clip_plane
+            .as_ref()
+            .is_some_and(|c| !c.admits(x, y, |at| m.byte(c, at)))
     {
         return Ok(SKIPPED);
     }
@@ -819,7 +834,7 @@ fn plan_fragment<M: Mapper>(
     // may still update the depth bank.
     if active {
         match a.depth.sample(m, tlbs, (x, y), sample_depth, &mut pixel) {
-            None => return Err(Refused::Stop(BAD_SZ_MAPPING)),
+            None => return Err(Refused::Skip(BAD_SZ_MAPPING)),
             Some(false) => mask = 0,
             Some(true) => {}
         }
@@ -841,7 +856,7 @@ fn plan_fragment<M: Mapper>(
                 }
                 mask = 0;
             }
-            Tile::Bad => return Err(Refused::Stop(BAD_MAPPING)),
+            Tile::Bad => return Err(Refused::Skip(BAD_MAPPING)),
         }
     }
     (pixel.mask, pixel.color, pixel.x, pixel.y) = (mask, color, x as u32, y as u32);
@@ -950,7 +965,7 @@ fn plan_wide<P: RamPort>(
             let mut texture = lane.as_mut().map(|f| &mut f.0);
 
             if textured && texture.is_none() {
-                return Err(Refused::Stop(fork_join::WORKER_FAILED));
+                return Err(Refused::Fail(fork_join::WORKER_FAILED));
             }
             for i in shared.get().shape.walk_rows(first / width..end / width) {
                 let planned = plan_fragment(
@@ -963,7 +978,7 @@ fn plan_wide<P: RamPort>(
 
                 suppressed += u32::from(planned.suppressed);
                 if let Some(pixel) = planned.pixel {
-                    try_push(&mut out, pixel).ok_or(Refused::Stop(OUT_OF_MEMORY))?;
+                    try_push(&mut out, pixel).ok_or(Refused::Fail(OUT_OF_MEMORY))?;
                 }
             }
             let proof = Proof::new(&out, bytes, sz, view.ram_size());
@@ -1021,11 +1036,12 @@ fn plan_pixels<P: RamPort>(
     wide: Wide,
 ) -> Result<(Plan, u32), Refused> {
     let mut pixels =
-        reserve::<Pixel>(a.shape.capacity as usize).ok_or(Refused::Stop(PLAN_ALLOCATION))?;
+        reserve::<Pixel>(a.shape.capacity as usize).ok_or(Refused::Fail(PLAN_ALLOCATION))?;
     let (mut suppressed, mut stipple) = (0, a.stipple);
     let mut m = Through::new(port);
 
-    if wide.applies(a.shape.samples as usize) && a.stipple.is_none() {
+    // Workers hold tiles, not a port to read the clip plane with.
+    if wide.applies(a.shape.samples as usize) && a.stipple.is_none() && a.clip_plane.is_none() {
         if let Some(plan) = plan_wide(&mut m, tlbs, a, p, (wide.workers, &mut pixels)) {
             return Ok(plan);
         }
@@ -1046,7 +1062,7 @@ fn plan_pixels<P: RamPort>(
 
         suppressed += u32::from(planned.suppressed);
         if let Some(pixel) = planned.pixel {
-            try_push(&mut pixels, pixel).ok_or(Refused::Stop(OUT_OF_MEMORY))?;
+            try_push(&mut pixels, pixel).ok_or(Refused::Fail(OUT_OF_MEMORY))?;
         }
     }
     Ok((Plan::One(pixels), suppressed))
@@ -1060,28 +1076,32 @@ fn run<P: RamPort + NoteSink>(
     wide: Result<Wide, &'static CStr>,
 ) -> Result<(), Refused> {
     let mut a = admit::<P>(p, tlbs.texture, start)?;
-    let wide = wide.map_err(Refused::Stop)?;
+    let wide = wide.map_err(Refused::Fail)?;
+    a.clip_plane = ClipPlane::new(p, tlbs.clip);
     let (plan, suppressed) = plan_pixels(port, tlbs, &mut a, p, wide)?;
+    if let Some(plane) = &a.clip_plane {
+        plane.report(port);
+    }
     let active = a.depth.active();
     let (bytes, packer) = (a.output.bytes, (&a.output, p));
 
     let done = match plan {
         Plan::One(mut pixels) => {
-            plan::validate(&pixels, bytes, false).ok_or(Refused::Stop(BAD_PLAN))?;
+            plan::validate(&pixels, bytes, false).ok_or(Refused::Skip(BAD_PLAN))?;
             if active && !plan::sz_unaliased(&pixels, bytes) {
-                return Err(Refused::Stop(BAD_SZ_PLAN));
+                return Err(Refused::Skip(BAD_SZ_PLAN));
             }
             plan::execute_planned(port, &mut pixels, bytes, packer, (a.operation, active))
         }
         Plan::Ranges(mut parts) => {
-            let ram = port.ram().ok_or(Refused::Stop(fork_join::WORKER_FAILED))?;
+            let ram = port.ram().ok_or(Refused::Fail(fork_join::WORKER_FAILED))?;
             let flags = (a.operation, active, wide.workers);
 
             plan::execute_parts(port, ram, &mut parts, bytes, packer, flags)
         }
     };
 
-    done.map_err(Refused::Stop)?;
+    done.map_err(Refused::Fail)?;
     if suppressed != 0 {
         let kind = match a.shape.opcode {
             OP_POINT => 0,
@@ -1091,6 +1111,10 @@ fn run<P: RamPort + NoteSink>(
         };
 
         port.note(Note::FragmentsSuppressed, [kind, u64::from(suppressed), 0]);
+    }
+    // The coverage rule is for the library's two-pixel line, width field 64.
+    if a.shape.opcode == OP_LINE && a.draw & DRAW_AA != 0 && p[PRIMITIVE] & 0xffff > 64 {
+        port.note(Note::AaLineWidth, [0; 3]);
     }
     Ok(())
 }
@@ -1123,7 +1147,7 @@ mod tests {
     use crate::mte::FAIL_ALLOCATION;
     use crate::render::{CLIPMODE, SCISSOR, SCRMASK};
     use crate::testing::{merged_marks, Board};
-    use Outcome::{Stop, StopDump};
+    use Outcome::{Fail, Skip};
 
     const FRAME: usize = 2;
     const TILE: usize = 0x10000;
@@ -1194,6 +1218,7 @@ mod tests {
                 render: &self.render,
                 linear: &self.linear,
                 texture: &self.texture,
+                clip: &[0; 4],
             };
             commit(&mut self.board, &tlbs, &self.p, start)
         }
@@ -1293,16 +1318,16 @@ mod tests {
     }
 
     #[test]
-    fn a_point_rounds_x_up_at_the_half_and_y_down() {
-        // Fields in 64ths: x is floor((f + 32) / 64), y is ceil((f - 32) / 64).
+    fn a_point_rounds_x_at_the_half_and_floors_y() {
+        // Fields in 64ths: x is floor((f + 32) / 64), y is floor(f / 64).
         // Each is moved one pixel in by 64 so none is negative.
         for (field, x, y) in [
             (0, 0, 0),
             (31, 0, 0),
             (32, 1, 0),
-            (33, 1, 1),
+            (33, 1, 0),
             (96, 2, 1),
-            (97, 2, 2),
+            (127, 2, 1),
         ] {
             let mut rig = Rig::point(field + 64, field + 64);
 
@@ -1320,7 +1345,7 @@ mod tests {
             assert_eq!(rig.stored(), [(3, 2)]);
         }
         let mut rig = Rig::point(0x0008_0000, 0);
-        assert_eq!(rig.run(), StopDump(UNSUPPORTED_PRIMITIVE));
+        assert_eq!(rig.run(), Skip(UNSUPPORTED_PRIMITIVE));
     }
 
     #[test]
@@ -1341,7 +1366,7 @@ mod tests {
         assert_eq!(rig.pixel(0, 5), RECT_PIXELS);
         // The opaque stipple bit is not a rectangle's.
         rig.set(&[(DRAWMODE, DRAW | 1 << 18 | 1 << 17)]);
-        assert_eq!(rig.run(), StopDump(UNSUPPORTED_PRIMITIVE));
+        assert_eq!(rig.run(), Skip(UNSUPPORTED_PRIMITIVE));
     }
 
     #[test]
@@ -1377,6 +1402,60 @@ mod tests {
     }
 
     #[test]
+    fn a_colour_index_buffer_takes_the_low_byte_under_the_screen_mask() {
+        let mut rig = Rig::new();
+
+        rig.set(&[
+            (BUFMODE_DST, 0),
+            (FG_COLOR, 0x1234_5607),
+            (CLIPMODE, 1 << 5),
+            (SCRMASK, bounds(0, 0, 2, 9)),
+        ]);
+        let mut expected = rig.board.ram.clone();
+        for y in [1, 2] {
+            expected[FRAME * TILE + y * 512 + 2] = 0x07;
+        }
+        rig.ok();
+        assert!(rig.board.ram == expected);
+    }
+
+    #[test]
+    fn a_wider_colour_index_word_takes_the_index_in_its_low_bits() {
+        // Mode, bytes a pixel, the bits the index lands in and their value.
+        for (mode, bytes, mask, want) in [
+            (0x100, 2, 0xff, 0x07),
+            (0x102, 2, 0xff, 0x07),
+            (0x103, 2, 0xff00, 0x0700),
+            (0x200, 4, 0xff, 0x07),
+            (0x104, 2, 0xffff_u32, 0x5607),
+            (0x204, 4, 0xffff, 0x5607),
+            (0x205, 4, 0xffff, 0x5607),
+            (0x206, 4, 0xffff, 0x5607),
+            (0x207, 4, 0xffff_0000, 0x5607_0000),
+            (0x1003_c207, 4, 0xffff_0000, 0x5607_0000),
+        ] {
+            let mut rig = Rig::new();
+
+            rig.set(&[(BUFMODE_DST, mode), (FG_COLOR, 0x1234_5607)]);
+            // Pixel (2, 1).
+            let at = FRAME * TILE + 512 + 2 * bytes;
+            let before = rig.board.ram[at..at + bytes].to_vec();
+            rig.ok();
+            // A 16-bit pixel leaves the other half of its word alone.
+            if bytes == 4 && mask.count_ones() == 16 {
+                let kept = if mask == 0xffff { 0..2 } else { 2..4 };
+
+                assert_eq!(rig.board.ram[at..at + 4][kept.clone()], before[kept]);
+            }
+            let got = rig.board.ram[at..at + bytes]
+                .iter()
+                .fold(0u32, |v, &b| v << 8 | u32::from(b));
+
+            assert_eq!(got & mask, want, "mode {mode:#x}");
+        }
+    }
+
+    #[test]
     fn reserved_upper_bits_of_the_buffer_mode_are_ignored() {
         let mut plain = Rig::new();
 
@@ -1390,31 +1469,6 @@ mod tests {
                 (rig.stored(), &rig.board.ram),
                 (plain.stored(), &plain.board.ram)
             );
-        }
-    }
-
-    #[test]
-    fn a_clip_plane_test_is_refused_unless_an_empty_mask_stops_every_pixel() {
-        let draw = |point: bool, clip: u64| {
-            let mut rig = if point {
-                Rig::point(64, 64)
-            } else {
-                Rig::new()
-            };
-
-            rig.set(&[(CLIPMODE, clip), (SCRMASK, bounds(0, 0, 2, 9))]);
-            (rig.run(), rig.stored(), rig.board.ram)
-        };
-
-        for point in [false, true] {
-            // Bit 10 with the enable clear, with and without a screen mask.
-            for clip in [0, 1 << 5 | 1] {
-                assert_eq!(draw(point, clip | 1 << 10), draw(point, clip), "{clip:#x}");
-            }
-            // The enable, alone or with the map select, on any clip word.
-            for clip in [1 << 11, 3 << 10, 1 << 11 | 1 << 5 | 1] {
-                assert_eq!(draw(point, clip).0, StopDump(c"unsupported clip mode"));
-            }
         }
     }
 
@@ -1440,17 +1494,8 @@ mod tests {
             }
             assert_eq!(
                 draw(point, 0x821, bounds(5, 0, 4, 9)).0,
-                Stop(c"invalid screen mask")
+                Skip(c"invalid screen mask")
             );
-            // A mask of the whole 16-bit range, which a wrapped size loads,
-            // would test the plane, and so does another enabled mask.
-            for (clip, mask) in [(0x821, bounds(0, 0, 0xffff, 0xffff)), (0x863, 0)] {
-                assert_eq!(
-                    draw(point, clip, mask).0,
-                    StopDump(c"unsupported clip mode"),
-                    "{clip:#x}"
-                );
-            }
         }
     }
 
@@ -1468,7 +1513,7 @@ mod tests {
             (rig.run(), rig.stored(), rig.board.ram)
         };
         let identity = [(FOG_START, FOG_IDENTITY)];
-        let refused = StopDump(UNSUPPORTED_PRIMITIVE);
+        let refused = Skip(UNSUPPORTED_PRIMITIVE);
 
         for point in [false, true] {
             let mut plain = if point {
@@ -1545,72 +1590,67 @@ mod tests {
             (
                 "alpha comparison",
                 vec![(DRAWMODE, DRAW | 1 << 11), (ALPHATEST, 8 << 8)],
-                Stop(BAD_ALPHA_FUNCTION),
+                Skip(BAD_ALPHA_FUNCTION),
             ),
             (
                 "draw bit",
                 vec![(DRAWMODE, DRAW | 1 << 13 | 1 << 14)],
-                StopDump(UNSUPPORTED_PRIMITIVE),
+                Skip(UNSUPPORTED_PRIMITIVE),
             ),
             (
                 "copy bit",
                 vec![(DRAWMODE, DRAW | 1 << 21)],
-                StopDump(UNSUPPORTED_PRIMITIVE),
+                Skip(UNSUPPORTED_PRIMITIVE),
             ),
             (
                 "output bank",
                 vec![(BUFMODE_DST, 3 << 10 | RGBA)],
-                StopDump(UNSUPPORTED_PRIMITIVE),
+                Skip(UNSUPPORTED_PRIMITIVE),
             ),
             (
                 "output format",
                 vec![(BUFMODE_DST, 0x20)],
-                StopDump(UNSUPPORTED_PRIMITIVE),
+                Skip(UNSUPPORTED_PRIMITIVE),
             ),
             (
                 "primitive bits",
                 vec![(PRIMITIVE, 3 << 24 | 1 << 20)],
-                StopDump(UNSUPPORTED_PRIMITIVE),
+                Skip(UNSUPPORTED_PRIMITIVE),
             ),
             (
                 "vertex field",
                 vec![(VERTEX_GL, 0x0090_0000)],
-                StopDump(UNSUPPORTED_PRIMITIVE),
+                Skip(UNSUPPORTED_PRIMITIVE),
             ),
             (
                 "vertex fraction",
                 vec![(VERTEX_GL, 0x21)],
-                StopDump(UNSUPPORTED_PRIMITIVE),
+                Skip(UNSUPPORTED_PRIMITIVE),
             ),
             (
                 "direction",
                 vec![(PRIMITIVE, 3 << 24 | 1 << 16)],
-                StopDump(UNSUPPORTED_PRIMITIVE),
+                Skip(UNSUPPORTED_PRIMITIVE),
             ),
             (
                 "blend",
                 vec![(DRAWMODE, DRAW | 1 << 10), (BLEND_FUNC, 5 << 8)],
-                Stop(BAD_BLEND),
+                Skip(BAD_BLEND),
             ),
             (
                 "blend high bits",
                 vec![(DRAWMODE, DRAW | 1 << 10), (BLEND_FUNC, 0x1000)],
-                Stop(BAD_BLEND),
+                Skip(BAD_BLEND),
             ),
             (
                 "raster operation",
                 vec![(DRAWMODE, DRAW | 1 << 9), (LOGICOP, 16)],
-                Stop(BAD_OPERATION),
-            ),
-            (
-                "clip bit",
-                vec![(CLIPMODE, 1 << 11)],
-                StopDump(c"unsupported clip mode"),
+                Skip(BAD_OPERATION),
             ),
             (
                 "screen mask",
                 vec![(CLIPMODE, 1 << 5), (SCRMASK, bounds(5, 0, 4, 0))],
-                Stop(c"invalid screen mask"),
+                Skip(c"invalid screen mask"),
             ),
             (
                 "scissor",
@@ -1618,7 +1658,7 @@ mod tests {
                     (DRAWMODE, DRAW | u64::from(DRAW_SCISSOR)),
                     (SCISSOR, bounds(5, 0, 4, 0)),
                 ],
-                Stop(c"invalid scissor"),
+                Skip(c"invalid scissor"),
             ),
         ];
 
@@ -1636,10 +1676,10 @@ mod tests {
         let mut rig = Rig::new();
 
         for word in AA_START {
-            assert_eq!(rig.run_from(Some(word)), Stop(AA_START_REFUSED));
+            assert_eq!(rig.run_from(Some(word)), Skip(AA_START_REFUSED));
         }
         for word in [XFER_DST_ADDR, XFER_DST_STRIDE] {
-            assert_eq!(rig.run_from(Some(word)), Stop(DESTINATION_START));
+            assert_eq!(rig.run_from(Some(word)), Skip(DESTINATION_START));
         }
         assert_eq!(rig.run_from(Some(VERTEX_GL)), Outcome::Ok);
     }
@@ -1654,10 +1694,10 @@ mod tests {
             (STIPPLE_MODE, 0x0100_0000),
         ]);
         rig.rect((0, 0), (3, 0));
-        assert_eq!(rig.run(), Stop(BAD_STIPPLE));
+        assert_eq!(rig.run(), Skip(BAD_STIPPLE));
         rig.set(&[(STIPPLE_MODE, 0)]);
         rig.rect((0, 0), (3, 1));
-        assert_eq!(rig.run(), StopDump(UNSUPPORTED_PRIMITIVE));
+        assert_eq!(rig.run(), Skip(UNSUPPORTED_PRIMITIVE));
         assert_eq!(rig.calls(), (0, 0, 0));
     }
 
@@ -1681,24 +1721,24 @@ mod tests {
         let mut rig = Rig::new();
 
         rig.board.fail_resolve_at = Some(2);
-        assert_eq!(rig.run(), Stop(BAD_MAPPING));
+        assert_eq!(rig.run(), Skip(BAD_MAPPING));
         assert_eq!(rig.calls(), (3, 0, 0));
 
         // Tiles 0 and 1 are one frame, so x = 0 and x = 128 are one pixel.
         rig = Rig::new();
         rig.render[0] |= (0x8000 | FRAME as u64) << 32;
         rig.rect((0, 1), (128, 1));
-        assert_eq!(rig.run(), Stop(BAD_PLAN));
+        assert_eq!(rig.run(), Skip(BAD_PLAN));
         assert!(rig.board.writes.is_empty());
 
         rig = Rig::new();
         rig.board.fail_read_at = Some(1);
-        assert_eq!(rig.run(), Stop(c"validated triangle read failed"));
+        assert_eq!(rig.run(), Fail(c"validated triangle read failed"));
         assert!(rig.board.writes.is_empty());
 
         rig = Rig::new();
         rig.board.fail_write_at = Some(2);
-        assert_eq!(rig.run(), Stop(c"validated color write failed"));
+        assert_eq!(rig.run(), Fail(c"validated color write failed"));
         assert!(rig.board.notes.is_empty());
     }
 
@@ -1709,7 +1749,7 @@ mod tests {
         FAIL_ALLOCATION.with(|f| f.set(true));
         let outcome = rig.run();
         FAIL_ALLOCATION.with(|f| f.set(false));
-        assert_eq!(outcome, Stop(PLAN_ALLOCATION));
+        assert_eq!(outcome, Fail(PLAN_ALLOCATION));
         assert_eq!(rig.calls(), (0, 0, 0));
     }
 
@@ -2007,15 +2047,15 @@ mod tests {
         let alpha = [(DRAWMODE, DRAW | 1 << 11), (ALPHATEST, 7 << 8)];
         let cases: [(&[(usize, u64)], Outcome); 5] = [
             // The non-split 16-bit buffer and RGB with a padding byte.
-            (&[(BUFMODE_DST, 0x124)], StopDump(UNSUPPORTED_PRIMITIVE)),
-            (&[(BUFMODE_DST, 0x218)], StopDump(UNSUPPORTED_PRIMITIVE)),
+            (&[(BUFMODE_DST, 0x124)], Skip(UNSUPPORTED_PRIMITIVE)),
+            (&[(BUFMODE_DST, 0x218)], Skip(UNSUPPORTED_PRIMITIVE)),
             // Functions above 7 have no entry in the specification's table.
-            (&[(ALPHATEST, 8 << 8)], Stop(BAD_ALPHA_FUNCTION)),
-            (&[(ALPHATEST, 0xdead_ff00)], Stop(BAD_ALPHA_FUNCTION)),
+            (&[(ALPHATEST, 8 << 8)], Skip(BAD_ALPHA_FUNCTION)),
+            (&[(ALPHATEST, 0xdead_ff00)], Skip(BAD_ALPHA_FUNCTION)),
             // Coverage with the alpha test is not a triangle state.
             (
                 &[(DRAWMODE, DRAW | 1 << 11 | 1 << 13)],
-                StopDump(UNSUPPORTED_PRIMITIVE),
+                Skip(UNSUPPORTED_PRIMITIVE),
             ),
         ];
 
@@ -2114,11 +2154,7 @@ mod tests {
                 let mut rig = deep(0);
 
                 rig.set(&[(DRAWMODE, DRAW | 1), (STENCIL, code << field)]);
-                assert_eq!(
-                    rig.run(),
-                    StopDump(UNSUPPORTED_CONTROLS),
-                    "{code} at {field}"
-                );
+                assert_eq!(rig.run(), Skip(UNSUPPORTED_CONTROLS), "{code} at {field}");
                 assert_eq!(rig.calls(), (0, 0, 0));
             }
         }
@@ -2126,17 +2162,15 @@ mod tests {
 
     #[test]
     fn depth_state_outside_the_model_is_refused_before_any_call() {
-        let cases: [(&[(usize, u64)], Outcome); 5] = [
-            (&[(CONTROL, 0x1000_0000)], StopDump(UNSUPPORTED_CONTROLS)),
+        let cases: [(&[(usize, u64)], Outcome); 3] = [
+            (&[(CONTROL, 0x1000_0000)], Skip(UNSUPPORTED_CONTROLS)),
             (
                 &[(STENCIL, 6 << 8), (DRAWMODE, DRAW | 1)],
-                StopDump(UNSUPPORTED_CONTROLS),
+                Skip(UNSUPPORTED_CONTROLS),
             ),
-            (&[(PLANE_DX, 4096)], StopDump(BAD_COEFFICIENTS)),
-            (&[(PLANE_START, (1 << 36) + 1)], StopDump(BAD_COEFFICIENTS)),
             (
                 &[(DRAWMODE, DRAW | 4 | 1 << 21)],
-                StopDump(UNSUPPORTED_PRIMITIVE),
+                Skip(UNSUPPORTED_PRIMITIVE),
             ),
         ];
 
@@ -2171,7 +2205,7 @@ mod tests {
         assert_eq!(plain.0, Outcome::Ok);
         assert!(run(0xf000_0000 | 3 << 25) == plain);
         for top in [1, 7, 8, 0xe] {
-            assert_eq!(run(top << 28 | 3 << 25).0, StopDump(UNSUPPORTED_CONTROLS));
+            assert_eq!(run(top << 28 | 3 << 25).0, Skip(UNSUPPORTED_CONTROLS));
         }
     }
 
@@ -2181,15 +2215,46 @@ mod tests {
 
         rig.set(&[(DRAWMODE, DRAW | 4)]);
         rig.render[128] = 0;
-        assert_eq!(rig.run(), Stop(BAD_SZ_MAPPING));
+        assert_eq!(rig.run(), Skip(BAD_SZ_MAPPING));
         assert!(rig.board.writes.is_empty());
 
         // Depth words over the colour bytes would be stored twice.
         rig = deep(0);
         rig.set(&[(DRAWMODE, DRAW | 4 | 2), (CONTROL, 7 << 25)]);
         rig.render[128] = (0x8000 | FRAME as u64) << 48;
-        assert_eq!(rig.run(), Stop(BAD_SZ_PLAN));
+        assert_eq!(rig.run(), Skip(BAD_SZ_PLAN));
         assert!(rig.board.writes.is_empty());
+    }
+
+    #[test]
+    fn a_depth_span_steps_its_slope_from_the_first_vertex() {
+        // Stored depth 17; LESS. Depth 10 rises by 3 a pixel from the first
+        // column, so the third pixel on fails.
+        for (from, to, want) in [(1, 4, [10, 13, 16, 17]), (4, 1, [17, 16, 13, 10])] {
+            let mut rig = deep(17);
+
+            rig.rect((from, 1), (to, 1));
+            rig.set(&[
+                (PRIMITIVE, if from < to { RECT } else { RECT | 1 << 16 }),
+                (DRAWMODE, DRAW | 4 | 2),
+                (CONTROL, 1 << 25),
+                (PLANE_START, 10 * 4096),
+                (
+                    PLANE_DX,
+                    if from < to {
+                        3 * 4096
+                    } else {
+                        (-3 * 4096_i64) as u64
+                    },
+                ),
+            ]);
+            rig.ok();
+            assert_eq!([1, 2, 3, 4].map(|x| stored(&rig, x, 1)), want);
+            assert_eq!(
+                [1, 2, 3, 4].map(|x| rig.pixel(x, 1) == RECT_PIXELS),
+                want.map(|z| z != 17)
+            );
+        }
     }
 
     #[test]
@@ -2210,16 +2275,15 @@ mod tests {
         rig.ok();
         assert_eq!(stored(&rig, 1, 1), 100);
         assert_eq!(stored(&rig, 3, 2), 100 + 6 + 5);
-        // A slope past the limit is refused only if a sample goes out of range.
-        rig.set(&[(PLANE_DX, 1 << 40)]);
-        assert_eq!(rig.run(), StopDump(BAD_TRIANGLE_RANGE));
+        // A slope of 2^37 is the most negative one: the depth runs down to 0.
+        rig.set(&[(PLANE_DX, 1 << 37)]);
+        rig.ok();
+        assert_eq!((stored(&rig, 1, 1), stored(&rig, 3, 2)), (100, 0));
     }
 
     #[test]
-    fn a_slope_on_an_axis_the_samples_never_leave_is_not_loaded() {
-        // A sliver on the anchor's row: only dx can matter, so a dy past the
-        // limit is ignored, and a start of exactly the limit stays narrow.
-        let mut rig = triangle_rig([(64, 64), (320, 64), (64, 65)]);
+    fn a_depth_triangle_past_the_old_range_draws_and_clamps() {
+        let mut rig = triangle_rig(SMALL);
         let z = deep(0);
 
         rig.board.ram = z.board.ram;
@@ -2228,27 +2292,11 @@ mod tests {
             (DRAWMODE, DRAW | 4 | 2),
             (CONTROL, 7 << 25),
             (PLANE_START, 1 << 36),
-            (PLANE_DY, (1 << 36) + 1),
+            (PLANE_DX, 1 << 35),
         ]);
         rig.ok();
-        assert_eq!(
-            (rig.pixel(1, 1), rig.pixel(4, 1)),
-            (RECT_PIXELS, RECT_PIXELS)
-        );
         assert_eq!(stored(&rig, 1, 1), 0xff_ffff);
-    }
-
-    #[test]
-    fn a_depth_triangle_that_leaves_the_range_refuses_before_drawing() {
-        let mut rig = triangle_rig(SMALL);
-        let z = deep(0);
-
-        rig.board.ram = z.board.ram;
-        rig.render[128] = z.render[128];
-        // Within the limit at the anchor, past it a few samples away.
-        rig.set(&[(DRAWMODE, DRAW | 4), (PLANE_DX, (1 << 35) + 1)]);
-        assert_eq!(rig.run(), Stop(BAD_DEPTH));
-        assert!(rig.board.writes.is_empty());
+        assert_eq!(stored(&rig, 3, 2), 0xff_ffff);
     }
 
     /// A line of `width` 32nds of a pixel from `from` to `to` (pixels).
@@ -2349,6 +2397,34 @@ mod tests {
     }
 
     #[test]
+    fn a_colour_index_line_takes_fg_when_flat_and_alpha_when_smooth() {
+        let mut plain = line_rig((1, 3), (5, 3), 32);
+
+        plain.ok();
+        let pixels = plain.stored();
+        for smooth in [false, true] {
+            let mut rig = line_rig((1, 3), (5, 3), 32);
+            let shade = if smooth { 1 << 16 } else { 0 };
+
+            rig.set(&[
+                (BUFMODE_DST, 0),
+                (DRAWMODE, DRAW | shade),
+                (FG_COLOR, 0x1234_5607),
+                (0xec / 4, 9 * 4096),
+                (0x104 / 4, 4096),
+            ]);
+            let mut expected = rig.board.ram.clone();
+            for &(x, y) in &pixels {
+                let index = if smooth { 8 + x as u8 } else { 7 };
+
+                expected[FRAME * TILE + y * 512 + x] = index;
+            }
+            rig.ok();
+            assert!(rig.board.ram == expected, "smooth {smooth}");
+        }
+    }
+
+    #[test]
     fn depth_on_a_line_is_the_plane_at_each_pixels_corner() {
         let mut rig = deep(0);
         let z = Rig::new();
@@ -2365,15 +2441,11 @@ mod tests {
         rig.ok();
         assert_eq!(stored(&rig, 1, 3), 100);
         assert_eq!(stored(&rig, 4, 3), 103);
-        // A wide plane must agree with the start's fraction: whole pixels do.
-        rig.rect((1, 3), (2, 3));
-        rig.set(&[
-            (PLANE_START, (-(1i64 << 36)) as u64),
-            (PLANE_DX, (1 << 36) + 1),
-        ]);
-        assert_eq!(rig.run(), Outcome::Ok);
-        rig.set(&[(VERTEX_GL, 64 + 5)]);
-        assert_eq!(rig.run(), StopDump(BAD_LINE_PHASE));
+        // A negative start and a slope word of 2^37: drawn, at depth 0.
+        rig.rect((1, 3), (3, 3));
+        rig.set(&[(PLANE_START, (-(1i64 << 36)) as u64), (PLANE_DX, 1 << 37)]);
+        rig.ok();
+        assert_eq!(stored(&rig, 1, 3), 0);
     }
 
     #[test]
@@ -2382,7 +2454,7 @@ mod tests {
 
         rig.set(&[(DRAWMODE, DRAW | 1 << 19)]);
         for word in [AA_START[0], AA_START[1], 0x120 / 4, 0x15c / 4] {
-            assert_eq!(rig.run_from(Some(word)), Stop(BAD_COMPOSED_START));
+            assert_eq!(rig.run_from(Some(word)), Skip(BAD_COMPOSED_START));
         }
         assert_eq!(rig.calls(), (0, 0, 0));
         // Without stipple or depth the same START draws.
@@ -2392,12 +2464,12 @@ mod tests {
         let mut bad = line_rig((1, 3), (9, 3), 32);
 
         bad.set(&[(VERTEX_GL, 0x0090_0000)]);
-        bad.refused_with(Stop(BAD_PRODUCER));
+        bad.refused_with(Skip(BAD_PRODUCER));
         // The primitive's unused bits are a state refusal, as for any shape.
         let mut state = line_rig((1, 3), (9, 3), 32);
 
         state.set(&[(PRIMITIVE, 1 << 24 | 1 << 20)]);
-        state.refused_with(StopDump(UNSUPPORTED_PRIMITIVE));
+        state.refused_with(Skip(UNSUPPORTED_PRIMITIVE));
     }
 
     /// An anti-aliased horizontal line from x = 1 to 9 in row 4, one pixel
@@ -2418,15 +2490,14 @@ mod tests {
     }
 
     #[test]
-    fn an_anti_aliased_line_scales_the_alpha_byte_by_the_area() {
+    fn an_anti_aliased_line_scales_the_alpha_byte_by_its_coverage() {
         let mut rig = aa_rig();
 
         rig.ok();
-        // Half, all and half the pixel: 0xc0 * 128 / 256 and 0xc0 * 255 / 256.
-        assert_eq!(rig.pixel(5, 3), 0x80ff_8060);
-        assert_eq!(rig.pixel(5, 4), 0x80ff_80bf);
-        assert_eq!(rig.pixel(5, 5), 0x80ff_8060);
-        assert_ne!(rig.pixel(5, 6), 0x80ff_8060);
+        // On the line and a pixel below it: 0xc0 * 198 / 255 and * 37 / 255.
+        assert_eq!(rig.pixel(5, 4), 0x80ff_8095);
+        assert_eq!(rig.pixel(5, 5), 0x80ff_801b);
+        assert!(!rig.stored().contains(&(5, 3)));
     }
 
     #[test]
@@ -2446,7 +2517,7 @@ mod tests {
             let mut rig = aa_rig();
 
             rig.set(&words);
-            rig.refused_with(Stop(BAD_PRODUCER));
+            rig.refused_with(Skip(BAD_PRODUCER));
         }
         let mut rig = aa_rig();
 
@@ -2454,30 +2525,6 @@ mod tests {
         rig.set(&[(VERTEX_GL + 1, 4 * 64), (VERTEX_GL + 3, 4 * 64)]);
         rig.ok();
         assert_eq!(rig.calls(), (0, 0, 0));
-    }
-
-    #[test]
-    fn the_coverage_export_returns_the_area_bits_or_refuses() {
-        let rig = aa_rig();
-        let mut bits = 0u64;
-        let at = |x: i32, y: i32, out: &mut u64| {
-            // SAFETY: the words are 128 and `out` is a local.
-            unsafe { crate::gl_aa_line::sgi_crime_aa_line_area(rig.p.as_ptr(), x, y, out) }
-        };
-
-        assert!(at(5, 3, &mut bits));
-        assert_eq!(f64::from_bits(bits), 0.5);
-        assert!(at(5, 4, &mut bits));
-        assert_eq!(f64::from_bits(bits), 1.0);
-        assert!(at(5, 7, &mut bits));
-        assert_eq!(f64::from_bits(bits), 0.0);
-        assert!(!at(1 << 18, 3, &mut bits));
-        // Not an anti-aliased line: nothing to report.
-        let plain = line_rig((1, 3), (9, 3), 32);
-
-        assert!(!unsafe {
-            crate::gl_aa_line::sgi_crime_aa_line_area(plain.p.as_ptr(), 5, 3, &mut bits)
-        });
     }
 
     #[test]
@@ -2590,7 +2637,7 @@ mod tests {
             (BUFMODE_DST, 0x124),
             (ALPHATEST, 7 << 8),
         ]);
-        assert_eq!(rig.run(), StopDump(UNSUPPORTED_PRIMITIVE));
+        assert_eq!(rig.run(), Skip(UNSUPPORTED_PRIMITIVE));
     }
 
     /// The bytes a list of (start, length) ranges covers.
@@ -2675,7 +2722,7 @@ mod tests {
             } else {
                 assert_eq!(
                     rig.run(),
-                    StopDump(BAD_TEXTURE_SAMPLE),
+                    Skip(BAD_TEXTURE_SAMPLE),
                     "{minimum}{magnification}"
                 );
             }
@@ -2709,7 +2756,7 @@ mod tests {
                 rig.ok();
                 assert!(!rig.stored().is_empty());
             } else {
-                assert_eq!(rig.run(), StopDump(BAD_TEXTURE_SAMPLE));
+                assert_eq!(rig.run(), Skip(BAD_TEXTURE_SAMPLE));
             }
         }
     }
@@ -2719,14 +2766,14 @@ mod tests {
         let mut rig = textured(0x2371_b9d5);
 
         rig.set(&[(TEXTURE_MODE, 0)]);
-        rig.refused_with(StopDump(BAD_TEXTURE));
+        rig.refused_with(Skip(BAD_TEXTURE));
         // The checks before it still come first, and those after it do not.
         rig.set(&[(PRIMITIVE, 2 << 24 | 1 << 20)]);
-        rig.refused_with(StopDump(UNSUPPORTED_PRIMITIVE));
+        rig.refused_with(Skip(UNSUPPORTED_PRIMITIVE));
         rig = textured(0x2371_b9d5);
 
         rig.set(&[(TEXTURE_MODE, 0)]);
-        assert_eq!(rig.run_from(Some(AA_START[0])), StopDump(BAD_TEXTURE));
+        assert_eq!(rig.run_from(Some(AA_START[0])), Skip(BAD_TEXTURE));
     }
 
     #[test]
@@ -2734,18 +2781,18 @@ mod tests {
         let mut rig = textured(0x2371_b9d5);
 
         rig.board.fail_read_at = Some(0);
-        assert_eq!(rig.run(), StopDump(BAD_TEXTURE_SAMPLE));
+        assert_eq!(rig.run(), Skip(BAD_TEXTURE_SAMPLE));
         assert!(rig.board.writes.is_empty());
 
         // An unmapped texture page fails the same way without a read.
         rig = textured(0x2371_b9d5);
         rig.texture[93 / 4] = 0;
-        assert_eq!(rig.run(), StopDump(BAD_TEXTURE_SAMPLE));
+        assert_eq!(rig.run(), Skip(BAD_TEXTURE_SAMPLE));
         assert_eq!(rig.board.reads, 0);
 
         rig = textured(0x2371_b9d5);
         rig.board.fail_resolve_at = Some(0);
-        assert_eq!(rig.run(), StopDump(BAD_TEXTURE_SAMPLE));
+        assert_eq!(rig.run(), Skip(BAD_TEXTURE_SAMPLE));
     }
 
     #[test]
@@ -2753,17 +2800,17 @@ mod tests {
         let cases: [(&[(usize, u64)], Outcome); 5] = [
             (
                 &[(PRIMITIVE, 2 << 24 | 1 << 20)],
-                StopDump(UNSUPPORTED_PRIMITIVE),
+                Skip(UNSUPPORTED_PRIMITIVE),
             ),
-            (&[(VERTEX_GL, 0x0090_0000)], StopDump(UNSUPPORTED_PRIMITIVE)),
-            (&[(BUFMODE_DST, 0x20)], StopDump(UNSUPPORTED_PRIMITIVE)),
+            (&[(VERTEX_GL, 0x0090_0000)], Skip(UNSUPPORTED_PRIMITIVE)),
+            (&[(BUFMODE_DST, 0x20)], Skip(UNSUPPORTED_PRIMITIVE)),
             (
                 &[(DRAWMODE, DRAW | 1 << 14 | 1 << 13)],
-                StopDump(UNSUPPORTED_PRIMITIVE),
+                Skip(UNSUPPORTED_PRIMITIVE),
             ),
             (
                 &[(DRAWMODE, DRAW | 1 << 9), (LOGICOP, 16)],
-                Stop(BAD_OPERATION),
+                Skip(BAD_OPERATION),
             ),
         ];
 
@@ -2830,15 +2877,25 @@ mod tests {
     }
 
     #[test]
-    fn fog_mixes_red_green_and_blue_towards_the_fog_colour_and_floors() {
+    fn an_incoming_255_fogged_to_black_reads_the_stepper_back() {
+        // Measured on an O2 across a ramp.
+        for f8 in 0..=255 {
+            let f = f8 + i64::from(f8 > 128);
+
+            assert_eq!(fog_mix(0xff00_0000, 0, f) >> 24, f8 as u32, "{f8}");
+        }
+    }
+
+    #[test]
+    fn fog_mixes_red_green_and_blue_towards_the_fog_colour_and_rounds() {
         let mix = |c: u32, fog: u32, f| fog_mix(c, fog, f);
 
         // 0 gives the fog colour and 256 the fragment, whatever the colours.
         assert_eq!(mix(0x1122_3344, 0xaabb_cc99, 0), 0xaabb_cc44);
         assert_eq!(mix(0x1122_3344, 0xaabb_cc99, 256), 0x1122_3344);
-        // Half-way floors: 127.5 gives 127, 191.25 gives 191, 63.75 gives 63.
-        assert_eq!(mix(0x00_00_00_80, 0xff_ff_ff_00, 128), 0x7f_7f_7f_80);
-        assert_eq!(mix(0xff_ff_ff_80, 0x00_00_00_00, 128), 0x7f_7f_7f_80);
+        // Halves round up: 127.5 gives 128; 191.25 gives 191.
+        assert_eq!(mix(0x00_00_00_80, 0xff_ff_ff_00, 128), 0x80_80_80_80);
+        assert_eq!(mix(0xff_ff_ff_80, 0x00_00_00_00, 128), 0x80_80_80_80);
         assert_eq!(mix(0x00_00_00_00, 0xff_ff_ff_00, 64), 0xbf_bf_bf_00);
         // Each channel uses its own fog byte.
         assert_eq!(mix(0x00_00_00_ff, 0x10_20_30_00, 0), 0x10_20_30_ff);
@@ -2855,7 +2912,7 @@ mod tests {
             let value = 100 - 3 * (x as i64 - 1) + 20 * (y as i64 - 1);
             let f = value.clamp(0, 255);
             let f = if f > 128 { f + 1 } else { f };
-            let mix = |c: i64, fc: i64| (fc + (f * (c - fc)).div_euclid(256)) as u32;
+            let mix = |c: i64, fc: i64| (fc + (f * (c - fc) + 128).div_euclid(256)) as u32;
             let expected =
                 mix(0xff, 0x10) << 24 | mix(0x80, 0x30) << 16 | mix(0x20, 0xc0) << 8 | 0xff;
 
@@ -2965,18 +3022,18 @@ mod tests {
             // Coverage and the anti-aliased bit compose with fog in ways nothing shows.
             (
                 &[(DRAWMODE, DRAW | bit | 1 << 13)],
-                StopDump(UNSUPPORTED_PRIMITIVE),
+                Skip(UNSUPPORTED_PRIMITIVE),
             ),
             (
                 &[(DRAWMODE, DRAW | bit | 1 << 12)],
-                StopDump(UNSUPPORTED_PRIMITIVE),
+                Skip(UNSUPPORTED_PRIMITIVE),
             ),
             // A colour-index buffer.
-            (&[(BUFMODE_DST, 0x104)], StopDump(UNSUPPORTED_PRIMITIVE)),
+            (&[(BUFMODE_DST, 0x104)], Skip(UNSUPPORTED_PRIMITIVE)),
             // Fog and the alpha test with an unsupported function.
             (
                 &[(DRAWMODE, DRAW | bit | 1 << 11), (ALPHATEST, 9 << 8)],
-                Stop(BAD_ALPHA_FUNCTION),
+                Skip(BAD_ALPHA_FUNCTION),
             ),
             // Fog with a non-RGBA alpha test.
             (
@@ -2985,7 +3042,7 @@ mod tests {
                     (BUFMODE_DST, 0x124),
                     (ALPHATEST, 7 << 8),
                 ],
-                StopDump(UNSUPPORTED_PRIMITIVE),
+                Skip(UNSUPPORTED_PRIMITIVE),
             ),
         ];
 
@@ -3004,7 +3061,7 @@ mod tests {
         for mut rig in [line, Rig::point(64, 64), Rig::new()] {
             rig.set(&[(DRAWMODE, DRAW | bit)]);
             rig.set(&fog);
-            rig.refused_with(StopDump(UNSUPPORTED_PRIMITIVE));
+            rig.refused_with(Skip(UNSUPPORTED_PRIMITIVE));
         }
     }
 
@@ -3099,6 +3156,7 @@ mod tests {
             render: &rig.render,
             linear: &rig.linear,
             texture: &rig.texture,
+            clip: &[0; 4],
         };
         let outcome = commit_wide(&mut rig.board, &tlbs, &rig.p, None, wide);
 

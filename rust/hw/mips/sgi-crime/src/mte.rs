@@ -5,6 +5,7 @@
 
 use std::ffi::{c_char, c_uint, c_void, CStr};
 
+use crate::render::Refused;
 use crate::tiled;
 
 pub const PARAMETERS: usize = 10;
@@ -67,6 +68,12 @@ pub enum Note {
     GlTransferReserved = 2,
     /// Kind (0 point, 1 line, 3 rectangle), fragments dropped. 3 is the shell's.
     FragmentsSuppressed = 4,
+    /// Draw word.
+    TriangleUnstippled = 12,
+    /// A clip plane row with no tile.
+    ClipPlaneUnmapped = 13,
+    /// An anti-aliased line with a width field above the library's 64.
+    AaLineWidth = 14,
 }
 
 /// RAM the host lets the engine reach in place: the host address of RAM
@@ -303,15 +310,15 @@ pub trait NoteSink {
 pub enum Outcome {
     Ok,
     /// Refused; the shell logs the reason and stops the VM.
-    Stop(&'static CStr),
-    /// As `Stop`, and the log carries the parameter words, the written value
-    /// and its size.
-    StopDump(&'static CStr),
+    /// Guest state the model does not draw: the command is skipped.
+    Skip(&'static CStr),
+    /// Our own memory access, allocation or workers failed: the machine stops.
+    Fail(&'static CStr),
     /// Not this engine's command, so the C path takes it. Changes nothing.
     Declined,
 }
 
-type Refusal = &'static CStr;
+type Refusal = Refused;
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Span {
@@ -504,11 +511,11 @@ fn clip_clear<P: RamPort + NoteSink>(
         || x1 >= 512
         || y1 >= 2048
     {
-        return Err(UNSUPPORTED_CLIP);
+        return Err(Refused::Skip(UNSUPPORTED_CLIP));
     }
     let width = x1 - x0 + 1;
     let height = (y1 - y0 + 1) as usize;
-    let mut spans = reserve::<Span>(height).ok_or(OUT_OF_MEMORY)?;
+    let mut spans = reserve::<Span>(height).ok_or(Refused::Fail(OUT_OF_MEMORY))?;
     for row in 0..height {
         let y = y0 + row as u32;
         let index = (y / TILE_ROWS) as usize;
@@ -526,23 +533,31 @@ fn clip_clear<P: RamPort + NoteSink>(
             None
         };
         let Some(span) = span else {
-            return Err(BAD_CLIP_DESTINATION);
+            return Err(Refused::Skip(BAD_CLIP_DESTINATION));
         };
         if spans.iter().any(|earlier| span.overlaps(earlier)) {
-            return Err(CLIP_ALIASES);
+            return Err(Refused::Skip(CLIP_ALIASES));
         }
         spans.push(span);
     }
     if p[0] & 1 != 0 {
         healthy_memory_notice(port, reported);
     }
-    let fill = [(p[3] & 0xff) as u8; TILE_ROW_BYTES as usize];
+    let fill = fill_lanes::<{ TILE_ROW_BYTES as usize + 3 }>(p[3]);
     for span in &spans {
-        if !port.write(span.physical, &fill[..width as usize]) {
-            return Err(CLIP_WRITE_FAILED);
+        if !port.write(
+            span.physical,
+            &fill[span.physical as usize & 3..][..width as usize],
+        ) {
+            return Err(Refused::Fail(CLIP_WRITE_FAILED));
         }
     }
     Ok(())
+}
+
+/// The clear value by byte lane: byte column X takes byte X & 3, most significant first.
+fn fill_lanes<const N: usize>(value: u32) -> [u8; N] {
+    std::array::from_fn(|x| value.to_be_bytes()[x & 3])
 }
 
 /// A linear fill or copy between the two linear translation banks.
@@ -563,7 +578,7 @@ fn linear<P: RamPort + NoteSink>(
         || copy && !is_linear(src)
         || p[1] != u32::MAX
     {
-        return Err(UNSUPPORTED_MODE);
+        return Err(Refused::Skip(UNSUPPORTED_MODE));
     }
     let mut suppressed = Suppressed::default();
     let destination = translate(
@@ -573,13 +588,13 @@ fn linear<P: RamPort + NoteSink>(
         (p[6], p[7]),
         if copy { None } else { Some(&mut suppressed) },
     )
-    .ok_or(BAD_DESTINATION)?;
+    .ok_or(Refused::Skip(BAD_DESTINATION))?;
     let source = if copy {
         let spans = translate(port, &words.tlb, src - BUF_LIN_A, (p[4], p[5]), None);
         Some(
             spans
                 .filter(|s| s.length == destination.length)
-                .ok_or(BAD_SOURCE)?,
+                .ok_or(Refused::Skip(BAD_SOURCE))?,
         )
     } else {
         None
@@ -590,10 +605,10 @@ fn linear<P: RamPort + NoteSink>(
             .iter()
             .any(|earlier| span.overlaps(earlier))
         {
-            return Err(DESTINATION_ALIASES);
+            return Err(Refused::Skip(DESTINATION_ALIASES));
         }
         if sources.iter().any(|from| span.overlaps(from)) {
-            return Err(SOURCE_OVERLAPS);
+            return Err(Refused::Skip(SOURCE_OVERLAPS));
         }
     }
     if mode & 1 != 0 || copy && mode & 2 != 0 {
@@ -603,13 +618,13 @@ fn linear<P: RamPort + NoteSink>(
     let mut data = Vec::new();
     if copy {
         let len = destination.length as usize;
-        data = reserve(len).ok_or(OUT_OF_MEMORY)?;
+        data = reserve(len).ok_or(Refused::Fail(OUT_OF_MEMORY))?;
         data.resize(len, 0);
         let mut position = 0;
         for span in sources {
             let end = position + span.length as usize;
             if !port.read(span.physical, &mut data[position..end]) {
-                return Err(READ_FAILED);
+                return Err(Refused::Fail(READ_FAILED));
             }
             position = end;
         }
@@ -617,16 +632,16 @@ fn linear<P: RamPort + NoteSink>(
         // A clear publishes its start before its stores, a copy after.
         publish(words, index, value);
     }
-    let fill = (!copy).then(|| [(p[3] & 0xff) as u8; PAGE_BYTES as usize]);
+    let fill = (!copy).then(|| fill_lanes::<{ PAGE_BYTES as usize + 3 }>(p[3]));
     let mut position = 0;
     for span in destination.valid() {
         let end = position + span.length as usize;
         let bytes = match &fill {
-            Some(fill) => &fill[..span.length as usize],
+            Some(fill) => &fill[span.physical as usize & 3..][..span.length as usize],
             None => &data[position..end],
         };
         if !port.write(span.physical, bytes) {
-            return Err(WRITE_FAILED);
+            return Err(Refused::Fail(WRITE_FAILED));
         }
         position = end;
     }
@@ -647,7 +662,7 @@ fn linear<P: RamPort + NoteSink>(
 
 /// Start a transfer: parameter `index` becomes `value` (none changes if past the
 /// last) and the command runs; `render_tlb` holds the tiled translation words.
-pub fn commit<P: RamPort + NoteSink>(
+pub(crate) fn commit<P: RamPort + NoteSink>(
     port: &mut P,
     (words, render_tlb): (&mut TransferState, &[u64; 192]),
     reported: &mut bool,
@@ -659,17 +674,18 @@ pub fn commit<P: RamPort + NoteSink>(
         *slot = value;
     }
     let dst = (p[0] >> 2) & 7;
-    if legacy && dst < BUF_TEX {
-        tiled::commit(port, render_tlb, reported, &p)?;
-        publish(words, index, value);
-        Ok(())
+    let done = if legacy && dst < BUF_TEX {
+        tiled::commit(port, render_tlb, reported, &p)
     } else if legacy && dst == BUF_CID {
-        clip_clear(port, words, reported, &p)?;
-        publish(words, index, value);
-        Ok(())
+        clip_clear(port, words, reported, &p)
     } else {
         linear(port, words, reported, &p, (index, value))
+    };
+    // A skipped command still keeps the register it was started with.
+    if matches!(done, Ok(()) | Err(Refused::Skip(_))) {
+        publish(words, index, value);
     }
+    done
 }
 
 /// Mirror of `CrimeEngineHost` in `include/hw/mips/sgi/crime-engine.h`.
@@ -780,10 +796,10 @@ pub enum CrimeOutcome {
     Ok = 0,
     Stop = 1,
     Declined = 2,
-    StopDump = 3,
+    Skip = 3,
 }
 
-/// Run one transfer command. On `Stop`, `*reason` is a static string.
+/// Run one transfer command. On `Skip` and `Stop`, `*reason` is a static string.
 ///
 /// # Safety
 /// `words` must point to a `CrimeTransferState`, `render_tlb` to 192 words,
@@ -812,12 +828,17 @@ pub unsafe extern "C" fn sgi_crime_mte_commit(
         (index, value),
     ) {
         Ok(()) => CrimeOutcome::Ok,
-        Err(why) => {
+        Err(refused) => {
+            let (outcome, why) = match refused {
+                Refused::Skip(why) => (CrimeOutcome::Skip, why),
+                Refused::Fail(why) => (CrimeOutcome::Stop, why),
+                Refused::Declined => return CrimeOutcome::Declined,
+            };
             // SAFETY: as above.
             unsafe {
                 *reason = why.as_ptr();
             }
-            CrimeOutcome::Stop
+            outcome
         }
     }
 }
@@ -901,7 +922,7 @@ mod tests {
     /// Start a command with a write of `value` to parameter `index`.
     fn start(b: &mut Board, w: &mut TransferState, legacy: bool, at: (u32, u32)) -> Outcome {
         commit(b, (w, &[0; 192]), &mut false, legacy, at)
-            .map_or_else(Outcome::Stop, |()| Outcome::Ok)
+            .map_or_else(Outcome::from, |()| Outcome::Ok)
     }
 
     /// Load `p`, then start with a write of its parameter 7.
@@ -911,7 +932,11 @@ mod tests {
     }
 
     fn stop(reason: &'static CStr) -> Outcome {
-        Outcome::Stop(reason)
+        Outcome::Fail(reason)
+    }
+
+    fn skip(reason: &'static CStr) -> Outcome {
+        Outcome::Skip(reason)
     }
 
     #[test]
@@ -921,10 +946,16 @@ mod tests {
         let before = b.ram.clone();
 
         assert_eq!(
-            go(&mut b, &mut w, false, params(A, 0xa7, (0, 0), (0x10, 0x2f))),
+            go(
+                &mut b,
+                &mut w,
+                false,
+                params(A, 0x11223344, (0, 0), (0x11, 0x2f))
+            ),
             Outcome::Ok
         );
-        assert_eq!(b.writes, [(0x4000_3010, vec![0xa7; 0x20])]);
+        let lanes = (0x11..0x30).map(|x| [0x11, 0x22, 0x33, 0x44][x % 4]);
+        assert_eq!(b.writes, [(0x4000_3011, lanes.collect::<Vec<u8>>())]);
         assert_eq!(b.ram[0x300f], before[0x300f]);
         assert_eq!(b.ram[0x3030], before[0x3030]);
     }
@@ -954,7 +985,7 @@ mod tests {
             (0x800, 0x800 + 0x1ffff),
         ] {
             let p = params(A, 1, (0, 0), (first, last));
-            assert_eq!(go(&mut b, &mut w, false, p), stop(BAD_DESTINATION));
+            assert_eq!(go(&mut b, &mut w, false, p), skip(BAD_DESTINATION));
         }
         assert!(b.writes.is_empty());
     }
@@ -995,12 +1026,12 @@ mod tests {
         map(&mut w, 0, 30, 2, 0);
         map(&mut w, 0, 31, 3, 0);
 
-        let straddle = params(A, 0x99, (0, 0), (0xffff_effe, 0xffff_f001));
+        let straddle = params(A, 0x9999_9999, (0, 0), (0xffff_effe, 0xffff_f001));
         assert_eq!(go(&mut b, &mut w, false, straddle), Outcome::Ok);
         assert_eq!(b.writes, [(0x2ffe, vec![0x99; 2]), (0x3000, vec![0x99; 2])]);
 
         b.writes.clear();
-        let last_byte = params(A, 0x11, (0, 0), (0xffff_ffff, 0xffff_ffff));
+        let last_byte = params(A, 0x1111_1111, (0, 0), (0xffff_ffff, 0xffff_ffff));
         assert_eq!(go(&mut b, &mut w, false, last_byte), Outcome::Ok);
         assert_eq!(b.writes, [(0x3fff, vec![0x11])]);
     }
@@ -1034,7 +1065,7 @@ mod tests {
         let together = params(A, 1, (0, 0), (0xf00, 0x1fff));
         assert_eq!(
             go(&mut b, &mut w, false, together),
-            stop(DESTINATION_ALIASES)
+            skip(DESTINATION_ALIASES)
         );
     }
 
@@ -1045,7 +1076,7 @@ mod tests {
         map(&mut w, 1, 0, 6, 1);
 
         let p = params(COPY_A_TO_B, 0, (0x10, 0x4f), (0x30, 0x6f));
-        assert_eq!(go(&mut b, &mut w, false, p), stop(SOURCE_OVERLAPS));
+        assert_eq!(go(&mut b, &mut w, false, p), skip(SOURCE_OVERLAPS));
     }
 
     #[test]
@@ -1062,7 +1093,7 @@ mod tests {
                     false,
                     params(COPY_A_TO_B, 0, src, (0, 0x3f))
                 ),
-                stop(BAD_SOURCE)
+                skip(BAD_SOURCE)
             );
         }
         assert!(b.writes.is_empty());
@@ -1080,7 +1111,7 @@ mod tests {
         ] {
             let mut p = params(mode, 0, (0, 0), (0, 0));
             p[1] = mask;
-            assert_eq!(go(&mut b, &mut w, false, p), stop(UNSUPPORTED_MODE));
+            assert_eq!(go(&mut b, &mut w, false, p), skip(UNSUPPORTED_MODE));
         }
     }
 
@@ -1095,7 +1126,7 @@ mod tests {
                 &mut b,
                 &mut w,
                 false,
-                params(A, 0x42, (0, 0), (0xff0, 0x200f))
+                params(A, 0x4242_4242, (0, 0), (0xff0, 0x200f))
             ),
             Outcome::Ok
         );
@@ -1114,7 +1145,7 @@ mod tests {
             (0x1000, 0x1fff),
             (0xff0, 0x200f),
         );
-        assert_eq!(go(&mut b, &mut w, false, p), stop(BAD_DESTINATION));
+        assert_eq!(go(&mut b, &mut w, false, p), skip(BAD_DESTINATION));
     }
 
     #[test]
@@ -1200,14 +1231,14 @@ mod tests {
     fn a_clip_clear_writes_one_run_per_row() {
         let (mut b, mut w) = rig();
         set_clip(&mut w, [0x8001, 0x8002, 0, 0]);
-        let p = clip_params((4, 7), (127, 128), 0xe5);
+        let p = clip_params((5, 8), (127, 128), 0x11223344);
 
         assert_eq!(go(&mut b, &mut w, true, p), Outcome::Ok);
         assert_eq!(
             b.lengths(),
-            [(0x1_0000 + 127 * 512 + 4, 4), (0x2_0000 + 4, 4)]
+            [(0x1_0000 + 127 * 512 + 5, 4), (0x2_0000 + 5, 4)]
         );
-        assert!(b.writes.iter().all(|(_, d)| d.iter().all(|x| *x == 0xe5)));
+        assert!(b.writes.iter().all(|(_, d)| d == &[0x22, 0x33, 0x44, 0x11]));
         assert_eq!(w.parameter[7], p[7]);
     }
 
@@ -1246,7 +1277,7 @@ mod tests {
             (clip_params((0, 7), (384, 385), 0), BAD_CLIP_DESTINATION),
             (clip_params((0, 7), (0, 128), 0), CLIP_ALIASES),
         ] {
-            assert_eq!(go(&mut b, &mut w, true, p), stop(why));
+            assert_eq!(go(&mut b, &mut w, true, p), skip(why));
         }
         assert!(b.writes.is_empty());
     }
@@ -1274,18 +1305,18 @@ mod tests {
             // The command is the tiled engine's: it refuses what the linear one would not.
             assert_eq!(
                 commit(&mut b, (&mut w, &[0; 192]), &mut reported, true, (7, 3)),
-                Err(c"unsupported tiled transfer")
+                Err(Refused::Skip(c"unsupported tiled transfer"))
             );
             assert!(w.parameter == p && !reported && b.notes.is_empty() && b.writes.is_empty());
         }
         assert_eq!(
             go(&mut b, &mut w, false, params(0, 0, (0, 0), (0, 3))),
-            stop(UNSUPPORTED_MODE)
+            skip(UNSUPPORTED_MODE)
         );
     }
 
     #[test]
-    fn a_tiled_fill_publishes_its_start_only_when_it_runs() {
+    fn a_skipped_tiled_fill_keeps_its_start_word() {
         let (mut b, mut w) = rig();
         let mut tlb = [0u64; 192];
         // Mode: 32-bit pixels into tiled bank 0. Bytes 0 to 3 of row 0.
@@ -1293,9 +1324,11 @@ mod tests {
 
         assert_eq!(
             commit(&mut b, (&mut w, &tlb), &mut false, true, (7, 3 << 16)),
-            Err(c"invalid tiled mapping")
+            Err(Refused::Skip(c"invalid tiled mapping"))
         );
-        assert_eq!(w.parameter[7], 0);
+        assert_eq!(w.parameter[7], 3 << 16);
+        assert!(b.writes.is_empty());
+        w.parameter[7] = 0;
         tlb[0] = 0x8002 << 48;
         assert_eq!(
             commit(&mut b, (&mut w, &tlb), &mut false, true, (7, 3 << 16)),

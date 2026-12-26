@@ -15,6 +15,7 @@ mips_ss.add(when: 'CONFIG_SGI_INDIGO', if_true: files('sgi/indigo.c', 'sgi/indig
 mips_ss.add(when: 'CONFIG_SGI_OCTANE', if_true: files('sgi/octane.c'))
 mips_ss.add(when: 'CONFIG_SGI_CRIME',
             if_true: [files('sgi/crime.c', 'sgi/crime-engine.c',
+                            'sgi/crime-state.c',
                             'sgi/sgi-clock.c'), sgi_gpu_dep])
 mips_ss.add(when: ['CONFIG_SGI_CRIME', 'CONFIG_SGI_TEST_FIXTURES'],
             if_true: files('sgi/crime-test.c'))

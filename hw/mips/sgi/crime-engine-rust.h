@@ -10,7 +10,7 @@ typedef enum CrimeOutcome {
     CRIME_OUTCOME_OK,
     CRIME_OUTCOME_STOP,         /* refused; *reason is a static string */
     CRIME_OUTCOME_DECLINED,
-    CRIME_OUTCOME_STOP_DUMP,    /* as STOP, and the shell logs the words */
+    CRIME_OUTCOME_SKIP,         /* guest state not drawn; *reason says why */
 } CrimeOutcome;
 
 /* A tiled output buffer's format; the Rust mirror is color::Output. */
@@ -53,17 +53,12 @@ CrimeOutcome sgi_crime_mte_commit(CrimeTransferState *transfer,
 CrimeOutcome sgi_crime_render_commit(const uint64_t *render_tlb,
                                      const uint64_t *linear_tlb,
                                      const uint64_t *texture_tlb,
+                                     const uint64_t *clip_tlb,
                                      bool legacy_software,
                                      const uint64_t *p, unsigned index,
                                      unsigned words,
                                      const CrimeEngineHost *host,
                                      const char **reason);
-
-/*
- * The float64 bits of the area an anti-aliased line covers of pixel (x, y);
- * false if p describes no such line or the area is out of range.
- */
-bool sgi_crime_aa_line_area(const uint64_t *p, int x, int y, uint64_t *bits);
 
 /*
  * Whole-plan checks and commits (plan.rs): a false check refuses the plan; a

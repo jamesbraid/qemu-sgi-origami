@@ -277,6 +277,7 @@ hw/mips/sgi/board-mac.c
 hw/mips/sgi/board-pci-expansion.c
 hw/mips/sgi/board-pci-shoehorn.c
 hw/mips/sgi/crime-engine.c
+hw/mips/sgi/crime-state.c
 hw/mips/sgi/board-tod.c
 hw/mips/sgi/crime.c
 hw/mips/sgi/initial-flash.c
@@ -627,6 +628,7 @@ include/hw/mips/sgi/baseio-flash.h
 include/hw/mips/sgi/baseio.h
 include/hw/mips/sgi/crime-engine.h
 include/hw/mips/sgi/crime-iris.h
+include/hw/mips/sgi/crime-state.h
 include/hw/mips/sgi/crime.h
 include/hw/mips/sgi/initial-flash.h
 include/hw/mips/sgi/net-cable.h
@@ -1690,7 +1692,10 @@ tests/qtest/octane-restart-le-test.c
 tests/qtest/octane-timer-test.c
 tests/qtest/sgi-catalogue-launch-test.c
 tests/qtest/sgi-crime-drain-test.c
+tests/qtest/sgi-crime-engine.h
 tests/qtest/sgi-crime-error-test.c
+tests/qtest/sgi-crime-iris-known.h
+tests/qtest/sgi-crime-iris-check.py
 tests/qtest/sgi-crime-invalid-clear-test.c
 tests/qtest/sgi-crime-legacy-test.c
 tests/qtest/sgi-crime-mte-test.c

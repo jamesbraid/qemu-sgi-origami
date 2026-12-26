@@ -4,11 +4,12 @@
 //! what is not its own before any host call so the C path can take it.
 
 use std::ffi::{c_char, c_uint, CStr};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
 use crate::color::{DRAWMODE, WORDS};
 use crate::gl_native;
 use crate::gl_transfer::{self, Tlbs};
-use crate::mte::{CHost, CrimeOutcome, Host, NoteSink, Outcome, RamPort};
+use crate::mte::{CHost, CrimeOutcome, Host, Note, NoteSink, Outcome, RamPort};
 use crate::two_d;
 
 pub(crate) const BUFMODE_SRC: usize = 0;
@@ -43,32 +44,101 @@ pub(crate) const DRAW_PIXEL_XFER: u32 = 1 << 21;
 pub(crate) const DRAW_GL: u32 = 1 << 22;
 
 const CLIP_PLANE_ENABLE: u32 = 1 << 11;
+const CLIP_PLANE_MAP1: u32 = 1 << 10;
 
-/// `ClipMode` without the plane bits when they change nothing, or `None` for a
-/// plane test: only an empty screen mask 0 passes nothing whatever the plane holds.
-pub(crate) fn clip_word(p: &[u64; WORDS]) -> Option<u32> {
+/// `ClipMode` less the plane bits, which `ClipPlane` applies.
+pub(crate) fn clip_word(p: &[u64; WORDS]) -> u32 {
     let clip = p[CLIPMODE] as u32;
-    let mask = Clip::new(p[SCRMASK]);
 
-    if clip & CLIP_PLANE_ENABLE == 0 {
-        return Some(clip);
+    if clip & CLIP_PLANE_ENABLE != 0 {
+        clip & !(CLIP_PLANE_ENABLE | CLIP_PLANE_MAP1)
+    } else {
+        clip
     }
-    (clip & !0xc00 == 0x21 && (mask.xmin >= mask.xmax || mask.ymin >= mask.ymax)).then_some(0x21)
 }
 
-/// How a command is refused: the reason, with the parameter words in the
-/// log for `Dump`, or left to the C path for `Declined`.
+/// The clip-ID plane of a command with `ClipMode` bit 11: a bit a screen pixel, in 64 KiB
+/// tiles of 512 byte columns by 128 rows, map 1 from column 256.
+pub(crate) struct ClipPlane {
+    tiles: [u64; 4],
+    column: u64,
+    /// The last 4 KiB page found to be RAM.
+    ram_page: AtomicU64,
+    unmapped: AtomicBool,
+}
+
+impl ClipPlane {
+    pub(crate) fn new(p: &[u64; WORDS], tiles: &[u64; 4]) -> Option<Self> {
+        let clip = p[CLIPMODE] as u32;
+
+        (clip & CLIP_PLANE_ENABLE != 0).then(|| Self {
+            tiles: *tiles,
+            column: if clip & CLIP_PLANE_MAP1 != 0 { 256 } else { 0 },
+            ram_page: AtomicU64::new(u64::MAX),
+            unmapped: AtomicBool::new(false),
+        })
+    }
+
+    /// Whether screen pixel `(x, y)`'s bit, read with `byte`, is set. A row
+    /// no tile holds clips; what the chip does there is unknown.
+    pub(crate) fn admits(&self, x: i32, y: i32, byte: impl FnOnce(u64) -> Option<u8>) -> bool {
+        if !(0..2048).contains(&x) || !(0..2048).contains(&y) {
+            return false;
+        }
+        let row = y as u32;
+        let index = row / 128;
+        let entry = (self.tiles[(index / 4) as usize] >> (48 - 16 * (index % 4))) & 0x7fff;
+        let at = (entry << 16) + u64::from(row % 128) * 512 + self.column + u64::from(x as u32 / 8);
+        let Some(bits) = (entry != 0).then(|| byte(at)).flatten() else {
+            self.unmapped.store(true, Relaxed);
+            return false;
+        };
+
+        bits & (0x80 >> (x & 7)) != 0
+    }
+
+    /// `admits` reading through `port`.
+    pub(crate) fn admits_from<P: RamPort>(&self, port: &mut P, x: i32, y: i32) -> bool {
+        self.admits(x, y, |at| self.ram_byte(port, at))
+    }
+
+    /// The byte at `bus` if it is RAM: a read elsewhere can pop a device or raise an error.
+    pub(crate) fn ram_byte<P: RamPort>(&self, port: &mut P, bus: u64) -> Option<u8> {
+        let (page, mut data) = (bus >> 12, [0]);
+
+        // A resolve can walk the memory map, which holds still within a command.
+        if self.ram_page.load(Relaxed) != page {
+            port.resolve(page << 12, 0x1000)?;
+            self.ram_page.store(page, Relaxed);
+        }
+        port.read(bus, &mut data).then_some(data[0])
+    }
+
+    /// Note a command that met a row without a tile.
+    pub(crate) fn report(&self, port: &mut impl NoteSink) {
+        if self.unmapped.load(Relaxed) {
+            port.note(Note::ClipPlaneUnmapped, [0; 3]);
+        }
+    }
+}
+
+/// Why a command did not draw. Every refusal chooses one.
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Refused {
-    Stop(&'static CStr),
-    Dump(&'static CStr),
+    /// Guest state the model does not draw, including guest addresses that do
+    /// not map: skipped, and the machine runs on.
+    Skip(&'static CStr),
+    /// Our own memory access, allocation or workers failed: the machine stops.
+    Fail(&'static CStr),
+    /// Left to the next command family.
     Declined,
 }
 
 impl From<Refused> for Outcome {
     fn from(refused: Refused) -> Self {
         match refused {
-            Refused::Stop(why) => Self::Stop(why),
-            Refused::Dump(why) => Self::StopDump(why),
+            Refused::Skip(why) => Self::Skip(why),
+            Refused::Fail(why) => Self::Fail(why),
             Refused::Declined => Self::Declined,
         }
     }
@@ -78,7 +148,7 @@ impl From<Refused> for Outcome {
 pub(crate) struct Kind {
     pub(crate) draw: u32,
     pub(crate) copy: bool,
-    /// One of the GL kinds: a GL point, line or rectangle, or a triangle.
+    /// One of the GL kinds: a GL point, line, triangle or rectangle.
     pub(crate) native: bool,
 }
 
@@ -91,7 +161,7 @@ impl Kind {
         Self {
             draw,
             copy: draw & DRAW_PIXEL_XFER != 0,
-            native: opcode == 2 || (opcode <= 3 && gl),
+            native: opcode <= 3 && gl,
         }
     }
 }
@@ -146,19 +216,22 @@ impl Mode {
         let pixel_depth = (raw >> 2) & 3;
         let bank = (raw >> 10) & 7;
         let split = raw & 2 != 0;
+        let index = pixel_type == 0;
+        // A 16-bit index in a 32-bit word: select counts only with double.
+        let wide = index && pixel_depth == 1 && storage_depth == 2;
 
-        if (bank >= 3 && bank != 4 && bank != 5) || (raw & 1 != 0 && !split) {
+        if (bank >= 3 && bank != 4 && bank != 5) || (raw & 1 != 0 && !split && !wide) {
             return None;
         }
-        let index = pixel_type == 0;
         let ok = if bank >= 4 {
             index && pixel_depth == 0 && storage_depth == 0 && !split
         } else if split {
-            // Only an 8-bit index in a 16-bit word has two halves to choose from.
-            index && pixel_depth == 0 && storage_depth == 1
+            // An 8-bit index in a 16-bit word, or a 16-bit one in a 32-bit word.
+            wide || (index && pixel_depth == 0 && storage_depth == 1)
         } else {
             (index && pixel_depth == 0 && storage_depth <= 2)
                 || (index && pixel_depth == 1 && storage_depth == 1)
+                || wide
                 || (pixel_type == 2
                     && storage_depth == pixel_depth
                     && (pixel_depth == 1 || pixel_depth == 2))
@@ -217,12 +290,12 @@ pub fn commit<P: RamPort + NoteSink>(
     outcome
 }
 
-/// Run a render command. On `Stop` and `StopDump`, `*reason` is a static
-/// string; the C caller logs it, with `p` for a dump, and stops the VM.
+/// Run a render command. On `Skip` and `Stop`, `*reason` is a static
+/// string; the C caller logs it and, for `Stop`, stops the VM.
 ///
 /// # Safety
 /// `render_tlb` points to 192 words, `linear_tlb` to 32, `texture_tlb` to
-/// 28, `p` to 128, `host` to a valid `CrimeEngineHost` and `reason` to
+/// 28, `clip_tlb` to 4, `p` to 128, `host` to a valid `CrimeEngineHost` and `reason` to
 /// writable storage. The host
 /// callbacks must not touch the words.
 #[no_mangle]
@@ -230,6 +303,7 @@ pub unsafe extern "C" fn sgi_crime_render_commit(
     render_tlb: *const u64,
     linear_tlb: *const u64,
     texture_tlb: *const u64,
+    clip_tlb: *const u64,
     legacy: bool,
     p: *const u64,
     index: c_uint,
@@ -244,6 +318,7 @@ pub unsafe extern "C" fn sgi_crime_render_commit(
                 render: &*render_tlb.cast(),
                 linear: &*linear_tlb.cast(),
                 texture: &*texture_tlb.cast(),
+                clip: &*clip_tlb.cast(),
             },
             &*p.cast::<[u64; WORDS]>(),
             &*host,
@@ -253,8 +328,8 @@ pub unsafe extern "C" fn sgi_crime_render_commit(
     let (outcome, why) = match commit(&mut CHost(host), &tlbs, legacy, p, start) {
         Outcome::Ok => return CrimeOutcome::Ok,
         Outcome::Declined => return CrimeOutcome::Declined,
-        Outcome::Stop(why) => (CrimeOutcome::Stop, why),
-        Outcome::StopDump(why) => (CrimeOutcome::StopDump, why),
+        Outcome::Fail(why) => (CrimeOutcome::Stop, why),
+        Outcome::Skip(why) => (CrimeOutcome::Skip, why),
     };
     // SAFETY: as above.
     unsafe {

@@ -6,6 +6,7 @@
 #include "memtx.h"
 #include "sgi-migrate.h"
 #include "sgi-launch.h"
+#include "sgi-crime-engine.h"
 
 #define BASE 0x14000000ULL
 #define MTE 0x15003000ULL
@@ -42,10 +43,10 @@ static void seed_errors(QTestState *s)
         "memory-error-status",
     };
     const uint64_t values[] = {
-        0xfedcba9876543210ULL, 5, 0x23456789, 7U << 25
+        0x76543210ULL, 5, 0x23456789, 7U << 25
     };
 
-    seed(s, "cpu-error-address", 0xfedcba9876543210ULL);
+    seed(s, "cpu-error-address", 0x76543210ULL);
     seed(s, "cpu-error-status", 5);
     seed(s, "memory-error-address", 0x23456789);
     seed(s, "memory-error-status", 7U << 25);
@@ -61,7 +62,7 @@ static void seed_errors(QTestState *s)
 static void assert_errors(QTestState *s, uint32_t cpu_status,
                           uint32_t memory_status)
 {
-    g_assert_cmphex(qtest_readq(s, BASE + 0x40), ==, 0xfedcba9876543210ULL);
+    g_assert_cmphex(qtest_readq(s, BASE + 0x40), ==, 0x76543210ULL);
     g_assert_cmphex(qtest_readq(s, BASE + 0x48), ==, cpu_status);
     g_assert_cmphex(qtest_readq(s, BASE + 0x250), ==, memory_status);
     g_assert_cmphex(qtest_readq(s, BASE + 0x258), ==, 0x23456789);
@@ -74,12 +75,12 @@ static void assert_outputs(QTestState *s, bool pending)
     }
 }
 
-static void assert_stopped(QTestState *s)
+static void assert_running(QTestState *s)
 {
     g_autoptr(QDict) status =
         qtest_qmp_assert_success_ref(s, "{'execute':'query-status'}");
 
-    g_assert_cmpstr(qdict_get_str(status, "status"), ==, "internal-error");
+    g_assert_cmpstr(qdict_get_str(status, "status"), ==, "running");
 }
 
 static void test_clear_isolation(void)
@@ -89,7 +90,8 @@ static void test_clear_isolation(void)
 
     seed_errors(s);
     qtest_writeq(s, BASE + 0x18, pending);
-    assert_outputs(s, false);
+    /* The seeded errors already hold bits 20 and 21. */
+    assert_outputs(s, true);
     qtest_set_irq_in(s, CRIME_PATH, "mace", 4, 1);
     qtest_set_irq_in(s, CRIME_PATH, "external", 4, 1);
     qtest_set_irq_in(s, CRIME_PATH, "external", 5, 1);
@@ -108,13 +110,26 @@ static void test_clear_isolation(void)
     qtest_writeq(s, BASE + 0x250, 0);
     g_assert_cmphex(qtest_readq(s, BASE + 0x10), ==, pending);
     assert_outputs(s, true);
-    qtest_qmp_assert_success(s, "{'execute':'cont'}");
-    g_assert_cmpint(memtx_writeq(s, BASE + 0x48, 3), !=, MEMTX_OK);
-    g_assert_cmpint(memtx_writeq(s, BASE + 0x40, 0), !=, MEMTX_OK);
-    g_assert_cmpint(memtx_writeq(s, BASE + 0x250, 1), !=, MEMTX_OK);
-    g_assert_cmpint(memtx_writeq(s, BASE + 0x258, 0), !=, MEMTX_OK);
+    /* Stores to the address registers are dropped. */
+    qtest_writeq(s, BASE + 0x40, 0);
+    qtest_writeq(s, BASE + 0x258, 0);
     assert_errors(s, 0, 0);
-    assert_stopped(s);
+    qtest_quit(s);
+}
+
+static void test_mace_dma_error(void)
+{
+    QTestState *s = start("");
+
+    seed(s, "memory-error-status", 1U << 25);
+    /* The report replaces the record: one requester, one type. */
+    seed(s, "mace-dma-write-error", (uint64_t)0x2a << 32 | 0x1234560);
+    g_assert_cmphex(qtest_readq(s, BASE + 0x250), ==,
+                    (1U << 26) | (1U << 7) | 0x2a);
+    g_assert_cmphex(qtest_readq(s, BASE + 0x258), ==, 0x1234560);
+    g_assert_cmphex(qtest_readq(s, BASE + 0x28), ==, 1U << 21);
+    qtest_writeq(s, BASE + 0x250, 0);
+    g_assert_cmphex(qtest_readq(s, BASE + 0x28), ==, 0);
     qtest_quit(s);
 }
 
@@ -131,13 +146,13 @@ static void test_transfer_failure_retention(void)
     qtest_writel(s, MTE, (1U << 11) | (4U << 5) | (5U << 2));
     qtest_writel(s, MTE + 0x28, 63);
     qtest_writel(s, MTE + 8, UINT32_MAX);
-    qtest_writel(s, MTE + 0x18, 0xa5);
+    qtest_writel(s, MTE + 0x18, 0xa5a5a5a5);
     qtest_qmp_assert_success(s, "{'execute':'cont'}");
-    g_assert_cmpint(memtx_writel(s, MTE + 0x838, 63), !=, MEMTX_OK);
+    g_assert_cmpint(memtx_writel(s, MTE + 0x838, 63), ==, MEMTX_OK);
     assert_errors(s, 5, 7U << 25);
-    assert_stopped(s);
+    assert_running(s);
     g_assert_cmphex(qtest_readq(s, BASE + 0x18), ==, 1U << 4);
-    g_assert_cmphex(qtest_readq(s, BASE + 0x10), ==, 1U << 4);
+    g_assert_cmphex(qtest_readq(s, BASE + 0x10), ==, 0x300000 | (1U << 4));
     g_assert_cmphex(qtest_readq(s, BASE + 0x200), ==, 1);
     assert_outputs(s, true);
     qtest_memread(s, 0, bytes, sizeof(bytes));
@@ -210,10 +225,11 @@ static void test_migration(void)
     qtest_writeq(to, BASE + 0x48, 0);
     assert_errors(to, 0, 7U << 25);
     qtest_qmp_assert_success(to, "{'execute':'cont'}");
-    g_assert_cmpint(memtx_writel(to, MTE + 0x800, UINT32_MAX), !=, MEMTX_OK);
-    assert_stopped(to);
+    /* An unmodelled mode is skipped, and the mode register keeps it. */
+    g_assert_cmpint(memtx_writel(to, MTE + 0x800, UINT32_MAX), ==, MEMTX_OK);
+    assert_running(to);
     assert_errors(to, 0, 7U << 25);
-    g_assert_cmphex(qtest_readl(to, MTE), ==, 0xdeadbeef);
+    g_assert_cmphex(qtest_readl(to, MTE), ==, UINT32_MAX);
     for (unsigned i = 0; i < 128; i++) {
         g_assert_cmphex(qtest_readb(to, 0x3000 + i), ==, 0x5d);
     }
@@ -244,15 +260,23 @@ static void test_requires_qtest_server(void)
     assert_qtest_launch_rejected(args, "requires a qtest server");
 }
 
+static void add_case(const char *path, GTestFunc fn)
+{
+    if (!crime_engine_skip(path)) {
+        qtest_add_func(path, fn);
+    }
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
-    qtest_add_func("/sgi/crime/errors/clear-isolation", test_clear_isolation);
-    qtest_add_func("/sgi/crime/errors/transfer-failure-retention",
-                   test_transfer_failure_retention);
-    qtest_add_func("/sgi/crime/errors/seed-validation", test_seed_validation);
-    qtest_add_func("/sgi/crime/errors/migration", test_migration);
-    qtest_add_func("/sgi/crime/errors/requires-qtest-server",
+    add_case("/sgi/crime/errors/clear-isolation", test_clear_isolation);
+    add_case("/sgi/crime/errors/mace-dma", test_mace_dma_error);
+    add_case("/sgi/crime/errors/transfer-failure-retention",
+             test_transfer_failure_retention);
+    add_case("/sgi/crime/errors/seed-validation", test_seed_validation);
+    add_case("/sgi/crime/errors/migration", test_migration);
+    add_case("/sgi/crime/errors/requires-qtest-server",
                    test_requires_qtest_server);
     return g_test_run();
 }

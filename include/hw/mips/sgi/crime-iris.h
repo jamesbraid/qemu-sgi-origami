@@ -38,6 +38,7 @@ bool sgi_crime_iris_write(CrimeIris *it, uint32_t off, uint64_t val,
 bool sgi_crime_iris_read(CrimeIris *it, uint32_t off, uint32_t *val);
 /* The same while the engine is halted: registers as it left them, no wait. */
 void sgi_crime_iris_read_halted(CrimeIris *it, uint32_t off, uint32_t *val);
+uint32_t sgi_crime_iris_level(CrimeIris *it);
 bool sgi_crime_iris_idle(CrimeIris *it);
 bool sgi_crime_iris_drain(CrimeIris *it, uint64_t ns);
 /* Calls mark for the RAM drawn since the last call. */

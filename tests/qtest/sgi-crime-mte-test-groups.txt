@@ -5,6 +5,7 @@
 base /mips64/sgi/crime/mte
 base /mips64/sgi/crime/mte/legacy
 base /mips64/sgi/crime/mte/rgba32
+base /mips64/sgi/crime/mte/clear/byte-lanes
 base /mips64/sgi/crime/mte/stipple/rotations
 base /mips64/sgi/crime/mte/stipple/masks
 base /mips64/sgi/crime/mte/stipple/phases

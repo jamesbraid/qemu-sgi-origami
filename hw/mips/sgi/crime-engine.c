@@ -39,7 +39,6 @@ static MemTxResult crime_transfer_fail(CrimeEngine *s, hwaddr offset,
                                        const char *reason)
 {
     s->refusal->reason = reason;
-    s->refusal->dump = false;
     s->refusal->offset = offset;
     return MEMTX_ERROR;
 }
@@ -48,6 +47,42 @@ static void crime_note(CrimeEngine *s, CrimeNote note, uint64_t a, uint64_t b,
                        uint64_t c)
 {
     s->host->note(s->host->opaque, note, a, b, c);
+}
+
+/* Each distinct state is handed to the shell's log once. */
+static void crime_render_skip(CrimeEngine *s, hwaddr offset,
+                              const char *reason, const uint64_t *p,
+                              uint64_t value, unsigned size, uint64_t where)
+{
+    uint64_t key = (uintptr_t)reason * 1000003 ^ where;
+
+    key = key * 1000003 ^ p[RE_PARAM(DRAWMODE)];
+    key = key * 1000003 ^ p[RE_PARAM(PRIMITIVE)] >>
+                          R_CRIME_RE_PRIMITIVE_OP_SHIFT;
+    key = key * 1000003 ^ p[RE_PARAM(CLIPMODE)];
+    key = key * 1000003 ^ p[RE_PARAM(BUFMODE_DST)];
+    for (unsigned i = 0; i < MIN(s->skip_count, ARRAY_SIZE(s->skip_seen));
+         i++) {
+        if (s->skip_seen[i] == key) {
+            return;
+        }
+    }
+    if (s->skip_count > ARRAY_SIZE(s->skip_seen)) {
+        return;
+    }
+    if (s->skip_count == ARRAY_SIZE(s->skip_seen)) {
+        /* Say once that the log is now incomplete. */
+        reason = "skip log full, further states are not shown";
+    } else {
+        s->skip_seen[s->skip_count] = key;
+    }
+    s->skip_count++;
+    s->refusal->reason = reason;
+    s->refusal->skipped = true;
+    s->refusal->offset = offset;
+    s->refusal->value = value;
+    s->refusal->size = size;
+    memcpy(s->refusal->params, p, sizeof(s->refusal->params));
 }
 
 static bool crime_transfer_parameter(unsigned offset, unsigned *index)
@@ -82,15 +117,35 @@ static MemTxResult crime_transfer_commit(CrimeEngine *s, hwaddr offset,
     QEMU_BUILD_BUG_ON(CRIME_NOTE_HEALTHY_MEMORY != 0 ||
                       CRIME_NOTE_LINEAR_CLEAR_SUPPRESSED != 1 ||
                       CRIME_NOTE_GL_TRANSFER_RESERVED != 2 ||
-                      CRIME_NOTE_FRAGMENTS_SUPPRESSED != 4);
+                      CRIME_NOTE_FRAGMENTS_SUPPRESSED != 4 ||
+                      CRIME_NOTE_TRIANGLE_UNSTIPPLED != 12 ||
+                      CRIME_NOTE_CLIP_PLANE_UNMAPPED != 13 ||
+                      CRIME_NOTE_AA_LINE_WIDTH != 14);
 
-    if (sgi_crime_mte_commit(&s->transfer, s->render.tlb,
-                             &s->healthy_memory_reported, s->legacy_software,
-                             index, value, s->host, &reason) ==
-        CRIME_OUTCOME_OK) {
+    switch (sgi_crime_mte_commit(&s->transfer, s->render.tlb,
+                                 &s->healthy_memory_reported,
+                                 s->legacy_software, index, value, s->host,
+                                 &reason)) {
+    case CRIME_OUTCOME_SKIP:
+        crime_render_skip(s, offset, reason, s->render.parameter, value, 4, 0);
+        /* fall through */
+    case CRIME_OUTCOME_OK:
         return MEMTX_OK;
+    case CRIME_OUTCOME_STOP:
+        return crime_transfer_fail(s, offset, reason);
+    case CRIME_OUTCOME_DECLINED:
+        break;
     }
-    return crime_transfer_fail(s, offset, reason);
+    g_assert_not_reached();
+}
+
+/* One log line per register, direction and width. */
+static void crime_access_skip(CrimeEngine *s, hwaddr offset,
+                              const char *reason, uint64_t value,
+                              unsigned size)
+{
+    crime_render_skip(s, offset, reason, s->render.parameter, value, size,
+                      offset * 16 + size);
 }
 
 static bool crime_renderer_touches(hwaddr offset, unsigned size,
@@ -222,26 +277,6 @@ static bool crime_render_state_access(hwaddr offset, unsigned size)
     return false;
 }
 
-static MemTxResult crime_render_fail(CrimeEngine *s, hwaddr offset,
-                                     const char *reason, const uint64_t *p,
-                                     uint64_t value, unsigned access_size)
-{
-    s->refusal->reason = reason;
-    s->refusal->dump = true;
-    s->refusal->offset = offset;
-    s->refusal->value = value;
-    s->refusal->size = access_size;
-    memcpy(s->refusal->params, p, sizeof(s->refusal->params));
-    return MEMTX_ERROR;
-}
-
-bool crime_engine_line_coverage(const CrimeEngine *s, int x, int y,
-                                uint64_t *bits)
-{
-    return s->legacy_software && s->functional &&
-           sgi_crime_aa_line_area(s->render.parameter, x, y, bits);
-}
-
 static MemTxResult crime_render_de_commit(CrimeEngine *s, hwaddr offset,
                                            unsigned index, uint64_t value,
                                            unsigned words,
@@ -273,8 +308,12 @@ static MemTxResult crime_render_de_commit(CrimeEngine *s, hwaddr offset,
         }
     }
     switch (sgi_crime_render_commit(s->render.tlb, s->transfer.tlb,
-                                    s->render.texture, s->legacy_software,
-                                    p, index, words, s->host, &reason)) {
+                                    s->render.texture, s->transfer.clip,
+                                    s->legacy_software, p, index, words,
+                                    s->host, &reason)) {
+    case CRIME_OUTCOME_SKIP:
+        crime_render_skip(s, offset, reason, p, value, access_size, 0);
+        /* fall through */
     case CRIME_OUTCOME_OK:
         for (unsigned i = 0; i < words; i++) {
             s->render.parameter[index + i] = p[index + i];
@@ -282,8 +321,6 @@ static MemTxResult crime_render_de_commit(CrimeEngine *s, hwaddr offset,
         return MEMTX_OK;
     case CRIME_OUTCOME_STOP:
         return crime_transfer_fail(s, offset, reason);
-    case CRIME_OUTCOME_STOP_DUMP:
-        return crime_render_fail(s, offset, reason, p, value, access_size);
     case CRIME_OUTCOME_DECLINED:
         break;
     }
@@ -324,7 +361,9 @@ static MemTxResult crime_render_state_read(CrimeEngine *s, hwaddr offset,
         *value = s->render.parameter[reg->offset / 4];
         return MEMTX_OK;
     }
-    return crime_transfer_fail(s, offset, "invalid renderer state read");
+    crime_access_skip(s, offset, "invalid renderer state read", 0, size);
+    *value = 0;
+    return MEMTX_OK;
 }
 
 static MemTxResult crime_render_state_write(CrimeEngine *s, hwaddr offset,
@@ -373,7 +412,9 @@ static MemTxResult crime_render_state_write(CrimeEngine *s, hwaddr offset,
             break;
         }
     }
-    return crime_transfer_fail(s, offset, "invalid renderer state write");
+    crime_access_skip(s, offset, "invalid renderer state write", value,
+                      size);
+    return MEMTX_OK;
 }
 
 static bool crime_renderer_must_stop(hwaddr offset, unsigned size, bool write)
@@ -410,15 +451,14 @@ static MemTxResult crime_renderer_unsupported(CrimeEngine *s, hwaddr offset,
             crime_note(s, CRIME_NOTE_RENDERER_READ_UNSUPPORTED, offset, size,
                        0);
         }
-        return MEMTX_ERROR;
-    }
-    if (write) {
+    } else if (write) {
         crime_note(s, CRIME_NOTE_RENDERER_WRITE_REJECTED, offset, size,
                    value);
     }
-    return crime_transfer_fail(s, offset, write ?
-                               "unsupported transfer register write" :
-                               "unsupported transfer register read");
+    crime_access_skip(s, offset, write ?
+                      "unsupported transfer register write" :
+                      "unsupported transfer register read", value, size);
+    return MEMTX_OK;
 }
 
 static MemTxResult crime_ifb_access(CrimeEngine *s, hwaddr offset,
@@ -429,6 +469,9 @@ static MemTxResult crime_ifb_access(CrimeEngine *s, hwaddr offset,
 
     if ((size != 4 && size != 8) || (offset & (size - 1)) ||
         offset < CRIME_RE_BASE || offset + size > 0x1000400) {
+        if (!write) {
+            *value = 0;
+        }
         return crime_renderer_unsupported(s, offset, size, write,
                                            write ? *value : 0);
     }
@@ -503,6 +546,7 @@ static MemTxResult crime_transfer_read(CrimeEngine *s, hwaddr offset,
         *value = s->transfer.parameter[index];
         return MEMTX_OK;
     }
+    *value = 0;
     return crime_renderer_unsupported(s, offset, size, false, 0);
 }
 
@@ -518,6 +562,11 @@ static MemTxResult crime_transfer_write(CrimeEngine *s, hwaddr offset,
     if (s->legacy_software) {
         const CrimeRenderRegister *reg =
             crime_render_register(offset - 0x1002800);
+        bool starts = reg && (!reg->native_only ||
+            (reg->offset >= 0xe0 && reg->offset <= 0x10c) ||
+            (reg->offset >= 0x1c0 && reg->offset <= 0x1e8) ||
+            reg->offset == 0x190 || reg->offset == 0x194 ||
+            crime_render_texture_start(reg->offset));
 
         if (offset == RE_ABS(IB_CTL) && size == 4) {
             crime_note(s, CRIME_NOTE_IFB_CONTROL_WRITE, offset, size, value);
@@ -549,24 +598,23 @@ static MemTxResult crime_transfer_write(CrimeEngine *s, hwaddr offset,
                                 R_CRIME_RE_PRIMITIVE_OP_SHIFT;
             unsigned source_bank = FIELD_EX64(p[RE_PARAM(BUFMODE_SRC)],
                                               CRIME_RE_BUFMODE, BUF_TYPE);
-            bool point = !opcode && (p[RE_PARAM(DRAWMODE)] &
-                                     R_CRIME_RE_DRAWMODE_GL_MASK);
+            /* Drivers start any GL primitive from a vertex register. */
+            bool gl = (p[RE_PARAM(DRAWMODE)] &
+                       (R_CRIME_RE_DRAWMODE_GL_MASK |
+                        R_CRIME_RE_DRAWMODE_PIXEL_XFER_MASK)) ==
+                      R_CRIME_RE_DRAWMODE_GL_MASK;
             bool upload = opcode == CRIME_RE_PRIMITIVE_OP_RECT &&
                 (p[RE_PARAM(DRAWMODE)] & CRIME_DRAW_UPLOAD) ==
                 CRIME_DRAW_UPLOAD &&
                 (source_bank == CRIME_RE_BUFMODE_BUF_TYPE_LIN_A ||
                  source_bank == CRIME_RE_BUFMODE_BUF_TYPE_LIN_B);
 
-            if (point || upload) {
+            if (gl || upload) {
                 return crime_render_de_commit(s, offset, reg->offset / 4,
                                                value, size / 4, size);
             }
         }
-        if (reg && (!reg->native_only ||
-                    (reg->offset >= 0xe0 && reg->offset <= 0x10c) ||
-                    (reg->offset >= 0x1c0 && reg->offset <= 0x1e8) ||
-                    reg->offset == 0x190 || reg->offset == 0x194 ||
-                    crime_render_texture_start(reg->offset))) {
+        if (starts) {
             bool paired = size == 8 &&
                 (reg->offset == 0x070 || reg->offset == 0x0a8 ||
                  reg->offset == 0x0c0 || reg->offset == 0x190);
@@ -575,6 +623,12 @@ static MemTxResult crime_transfer_write(CrimeEngine *s, hwaddr offset,
                 return crime_render_de_commit(s, offset, reg->offset / 4,
                                                value, paired ? 2 : 1, size);
             }
+        }
+        if (reg && !starts) {
+            /* Our choice: store it like a plain write and start nothing. */
+            crime_access_skip(s, offset, "unsupported transfer register write",
+                              value, size);
+            return crime_render_state_write(s, offset - 0x800, value, size);
         }
         if (size == 4) {
             if (offset == RE_ABS(PIXPIPE_NULL) ||
@@ -594,8 +648,11 @@ static MemTxResult crime_transfer_write(CrimeEngine *s, hwaddr offset,
                 uint32_t mode = s->transfer.parameter[0];
 
                 if ((mode & 0x800) || ((mode >> 2) & 7) >= 3) {
-                    return crime_transfer_fail(s, offset,
-                                               "stipple START requires tiled clear");
+                    crime_render_skip(s, offset,
+                                      "stipple START requires tiled clear",
+                                      s->render.parameter, value, size, 0);
+                    s->transfer.parameter[2] = value;
+                    return MEMTX_OK;
                 }
                 return crime_transfer_commit(s, offset, 2, value);
             }
@@ -630,7 +687,7 @@ static void crime_engine_enter(CrimeEngine *s, const CrimeEngineHost *host,
                                CrimeRefusal *refusal)
 {
     refusal->reason = NULL;
-    refusal->dump = false;
+    refusal->skipped = false;
     s->host = host;
     s->refusal = refusal;
 }
@@ -662,6 +719,7 @@ MemTxResult crime_engine_write(CrimeEngine *s, const CrimeEngineHost *host,
     crime_engine_enter(s, host, refusal);
     result = crime_transfer_write(s, offset, value, size);
     if (result == MEMTX_OK && s->legacy_software &&
+        (size == 4 || size == 8) && !(offset & (size - 1)) &&
         offset >= CRIME_RENDER_TLB &&
         offset < CRIME_RENDER_STATUS) {
         crime_ifb_record(s, offset - 0x1000000, value, size);
@@ -675,7 +733,10 @@ void crime_engine_reset(CrimeEngine *s)
     memset(&s->transfer, 0, sizeof(s->transfer));
     memset(&s->render, 0, sizeof(s->render));
     s->healthy_memory_reported = false;
+    s->clip_unmapped_reported = false;
+    s->skip_count = 0;
     s->render_mode_reported = 0;
+    s->note_count = 0;
 }
 
 void crime_engine_drain(CrimeEngine *s, const CrimeEngineHost *host,

@@ -14,12 +14,9 @@ const DY: usize = 0x1d8 / 4;
 const MODE: usize = 0x1e0 / 4;
 const MASK: usize = 0x1e8 / 4;
 
-/// The planes may reach this far either way before a command is refused.
-const LIMIT: i64 = 1 << 36;
-/// Plane coefficients a sample needs, as the bits of `required`.
-pub(crate) const NEED_START: u32 = 1;
-pub(crate) const NEED_DX: u32 = 2;
-pub(crate) const NEED_DY: u32 = 4;
+/// The stepper's width, signed: the narrowest that holds the clear to 1.0.
+/// What a wider word does on the chip is unknown.
+const STEPPER_BITS: u32 = 38;
 
 /// Depth and stencil state of one command.
 #[derive(Default)]
@@ -28,7 +25,6 @@ pub(crate) struct Depth {
     pub(crate) stencil: bool,
     write_depth: bool,
     tag: bool,
-    pub(crate) extended: bool,
     control: u32,
     mode: u32,
     mask: u32,
@@ -48,6 +44,11 @@ fn compare(function: u32, a: u32, b: u32) -> bool {
         6 => a >= b,
         _ => true,
     }
+}
+
+/// The 24-bit depth of a stepper value: 12 fraction bits dropped, clamped.
+fn clamp(z: i64) -> u32 {
+    z.div_euclid(4096).clamp(0, 0xff_ffff) as u32
 }
 
 fn stencil_operation(operation: u32, old: u32, reference: u32) -> u32 {
@@ -123,105 +124,33 @@ impl Depth {
         self.depth || self.stencil
     }
 
-    /// Load the plane coefficients `required` names; a value past the limit refuses
-    /// the command unless the plane is affine, which switches to wide arithmetic.
-    pub(crate) fn plane(&mut self, p: &[u64; WORDS], required: u32, affine: bool) -> bool {
-        self.extended = false;
-        if !self.depth {
-            return true;
-        }
-        for (i, (word, slot)) in [START, DX, DY]
-            .into_iter()
-            .zip([&mut self.start, &mut self.dx, &mut self.dy])
-            .enumerate()
-        {
-            let mut value = 0;
+    /// Load the plane coefficients, each sign-extended from the stepper's width.
+    pub(crate) fn plane(&mut self, p: &[u64; WORDS]) {
+        let narrow = |word: u64| (word << (64 - STEPPER_BITS)) as i64 >> (64 - STEPPER_BITS);
 
-            if required & (1 << i) != 0 {
-                value = p[word] as i64;
-                if !(-LIMIT..=LIMIT).contains(&value) {
-                    if !affine {
-                        return false;
-                    }
-                    self.extended = true;
-                }
-            }
-            *slot = value;
-        }
-        true
+        (self.start, self.dx, self.dy) = (narrow(p[START]), narrow(p[DX]), narrow(p[DY]));
     }
 
-    /// The plane of a point or a rectangle: flat.
-    pub(crate) fn flat(&mut self, p: &[u64; WORDS]) -> bool {
-        self.plane(p, NEED_START | NEED_DX | NEED_DY, false) && self.dx == 0 && self.dy == 0
-    }
-
-    /// The depth of the sample at `(x, y)`, or `None` if it leaves the
-    /// range. `anchor` is a triangle's plane origin; other shapes are flat.
-    pub(crate) fn at(&self, anchor: Option<(i32, i32)>, (x, y): (i32, i32)) -> Option<u32> {
+    /// The depth of the sample at `(x, y)`. `anchor` is a triangle's or a
+    /// rectangle's plane origin; other shapes take the start.
+    pub(crate) fn at(&self, anchor: Option<(i32, i32)>, (x, y): (i32, i32)) -> u32 {
         if !self.depth {
-            return Some(0);
+            return 0;
         }
         let (nx, ny) = anchor.map_or((0, 0), |(ax, ay)| (i64::from(x - ax), i64::from(y - ay)));
 
-        if self.extended {
-            let wide = i128::from(self.start)
-                + i128::from(self.dx) * i128::from(nx)
-                + i128::from(self.dy) * i128::from(ny);
-
-            if wide < -i128::from(LIMIT) || wide >= i128::from(LIMIT) {
-                return None;
-            }
-            return Some(wide.div_euclid(4096).clamp(0, 0xff_ffff) as u32);
-        }
-        let z = self.start + self.dx * nx + self.dy * ny;
-
-        (-LIMIT..=LIMIT)
-            .contains(&z)
-            .then(|| z.div_euclid(4096).clamp(0, 0xff_ffff) as u32)
+        clamp(self.start + self.dx * nx + self.dy * ny)
     }
 
-    /// The depth at pixel `(x, y)` of a line from `origin` (in 64ths of a pixel), or
-    /// `None` if it leaves the range; the plane is sampled at the corner and floored.
-    pub(crate) fn at_line(&self, origin: [i64; 2], (x, y): (i32, i32)) -> Option<u32> {
+    /// The depth at pixel `(x, y)` of a line from `origin` (in 64ths of a
+    /// pixel); the plane is sampled at the corner and floored.
+    pub(crate) fn at_line(&self, origin: [i64; 2], (x, y): (i32, i32)) -> u32 {
         if !self.depth {
-            return Some(0);
+            return 0;
         }
         let (nx, ny) = (64 * i64::from(x) - origin[0], 64 * i64::from(y) - origin[1]);
 
-        if self.extended {
-            let wide = 64 * i128::from(self.start)
-                + i128::from(self.dx) * i128::from(nx)
-                + i128::from(self.dy) * i128::from(ny);
-            let z = wide.div_euclid(64);
-
-            if z < -i128::from(LIMIT) || z >= i128::from(LIMIT) {
-                return None;
-            }
-            return Some(z.div_euclid(4096).clamp(0, 0xff_ffff) as u32);
-        }
-        let z = (64 * self.start + self.dx * nx + self.dy * ny).div_euclid(64);
-
-        (-LIMIT..=LIMIT)
-            .contains(&z)
-            .then(|| z.div_euclid(4096).clamp(0, 0xff_ffff) as u32)
-    }
-
-    /// Whether a wide plane's slopes agree with the line's start to the precision the
-    /// engine keeps, for every width from 37 to 63 bits.
-    pub(crate) fn phase_ok(&self, origin: [i64; 2]) -> bool {
-        (37..64u32).all(|width| {
-            let wrap = |v: i64| {
-                let low = (v << (64 - width)) >> (64 - width);
-
-                (i128::from(v) - i128::from(low)) >> width
-            };
-            let phase = (wrap(self.dx) as u64)
-                .wrapping_mul(origin[0] as u64 & 63)
-                .wrapping_add((wrap(self.dy) as u64).wrapping_mul(origin[1] as u64 & 63));
-
-            phase & 63 == 0
-        })
+        clamp((64 * self.start + self.dx * nx + self.dy * ny).div_euclid(64))
     }
 
     /// Decide from the stored word at `(x, y)` whether the colour is drawn and record
@@ -314,18 +243,30 @@ mod tests {
     }
 
     #[test]
-    fn the_wide_plane_refuses_the_limit_itself_and_the_narrow_one_allows_it() {
-        // A slope past the limit makes the plane wide: 2^36 is then out.
-        let p = words(4, -1, LIMIT + 1);
-        let mut d = Depth::new(&p, 2).unwrap();
+    fn a_clear_to_one_is_the_maximum_depth() {
+        let p = words(4, 1 << 36, 0);
+        let mut d = Depth::new(&p, 0).unwrap();
 
-        assert!(d.plane(&p, NEED_START | NEED_DX, true) && d.extended);
-        assert_eq!(d.at(Some((0, 0)), (0, 0)), Some(0));
-        assert_eq!(d.at(Some((0, 0)), (1, 0)), None);
-        // Inside the limit, 2^36 itself is allowed and clamps to the top.
-        assert!(d.plane(&words(4, LIMIT, 0), NEED_START, true) && !d.extended);
-        assert_eq!(d.at(Some((0, 0)), (0, 0)), Some(0xff_ffff));
-        assert!(!d.plane(&words(4, LIMIT + 1, 0), NEED_START, false));
+        d.plane(&p);
+        assert_eq!(d.at(None, (0, 0)), 0xff_ffff);
+    }
+
+    #[test]
+    fn a_word_is_read_as_38_bits_signed() {
+        // A full negative word, the same masked to 38 bits, and bit 37 alone.
+        for start in [-(1i64 << 30), (1 << 38) - (1 << 30), 1 << 37] {
+            let p = words(4, start, 0);
+            let mut d = Depth::new(&p, 0).unwrap();
+
+            d.plane(&p);
+            assert_eq!(d.at(None, (0, 0)), 0, "{start:#x}");
+        }
+        // Bits above the stepper are not seen.
+        let p = words(4, (1 << 38) + 5 * 4096, 0);
+        let mut d = Depth::new(&p, 0).unwrap();
+
+        d.plane(&p);
+        assert_eq!(d.at(None, (0, 0)), 5);
     }
 
     #[test]
@@ -341,8 +282,8 @@ mod tests {
         ] {
             let p = words(4, start, 0);
 
-            assert!(d.plane(&p, NEED_START, false));
-            assert_eq!(d.at(None, (0, 0)), Some(depth), "{start}");
+            d.plane(&p);
+            assert_eq!(d.at(None, (0, 0)), depth, "{start}");
         }
     }
 
@@ -382,19 +323,19 @@ mod tests {
     }
 
     #[test]
-    fn a_line_samples_the_plane_at_the_pixel_corner_and_checks_its_phase() {
-        let mut d = Depth::new(&words(4, 0, 0), 1).unwrap();
+    fn a_line_samples_the_plane_at_the_pixel_corner() {
+        let p = words(4, 100 * 4096, 4096);
+        let mut d = Depth::new(&p, 1).unwrap();
 
-        // The limit itself is allowed on a narrow plane, one past it is not.
-        assert!(d.plane(&words(4, LIMIT, 0), NEED_START, true));
-        assert_eq!(d.at_line([0, 0], (0, 0)), Some(0xff_ffff));
-        assert!(d.plane(&words(4, LIMIT + 1, 0), NEED_START, true) && d.extended);
-        assert_eq!(d.at_line([0, 0], (0, 0)), None);
-        // A slope that wraps at 37 bits needs the start on a whole pixel: any
-        // of the six fraction bits, bit 5 included, refuses it.
-        assert!(d.plane(&words(4, 0, LIMIT + 1), NEED_START | NEED_DX, true) && d.extended);
-        assert!(d.phase_ok([128, 0]));
-        assert!(!d.phase_ok([128 + 1, 0]));
-        assert!(!d.phase_ok([128 + 32, 0]));
+        d.plane(&p);
+        assert_eq!(d.at_line([0, 0], (3, 0)), 103);
+        // Half a pixel in, the corner is before the start.
+        assert_eq!(d.at_line([32, 0], (3, 0)), 102);
+        // A negative start with a slope word of 2^37, which 38 bits read as
+        // negative: the line stays at depth 0 and nothing is refused.
+        let p = words(4, -4096, 1 << 37);
+        d.plane(&p);
+        assert_eq!(d.at_line([0, 0], (0, 0)), 0);
+        assert_eq!(d.at_line([0, 0], (5, 0)), 0);
     }
 }

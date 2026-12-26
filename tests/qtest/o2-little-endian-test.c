@@ -57,12 +57,12 @@ typedef struct Probe {
 #define ST(n, a, s, b, l) { n, a, s, true, b, l }
 
 static const Probe probes[] = {
-    /* CRIME takes doublewords only; a word read is refused as before. */
+    /* CRIME takes doublewords; it answers a word read from its lane. */
     LD("crime id ld", CRIME, 8,
        UINT64_C(0xb1), UINT64_C(0xb100000000000000)),
     LD("crime control ld", CRIME + 8, 8,
        UINT64_C(0x120), UINT64_C(0x2000000000000000)),
-    LD("crime id lwu", CRIME, 4, FAULT, FAULT),
+    LD("crime id low lwu", CRIME + 4, 4, 0xb1, 0xb1000000),
     /* MACE: 64-bit identity block and 32-bit PCI host bridge. */
     LD("mace id ld", MACE + 0x310008, 8,
        UINT64_C(0x20), UINT64_C(0x2000000000000000)),

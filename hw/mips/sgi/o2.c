@@ -58,6 +58,7 @@
 #include "system/qtest.h"
 #include "system/runstate.h"
 #include "system/tcg.h"
+#include "accel/tcg/cpu-ops.h"
 #include "target/mips/cpu.h"
 #include "trace.h"
 
@@ -65,7 +66,7 @@
 #define O2_RAM_OPTIONAL_SIZE (128 * MiB)
 #define O2_RAM_BANKED_SIZE (1 * GiB)
 #define O2_BANKED_RAM_MESSAGE \
-    "RAM must be 32, 64 or 96 MiB, or a multiple of 128 MiB up to 1 GiB"
+    "RAM must fill at most eight banks of 128 or 32 MiB"
 #define O2_CRIME_BASE 0x14000000ULL
 #define O2_GBE_BASE 0x16000000ULL
 #define O2_VICE_BASE 0x17000000ULL
@@ -160,6 +161,7 @@ typedef struct O2MachineState {
     bool mace_misc_word_pio;
     bool mace_eth_low_dma_compat;
     bool prom_id_word;
+    bool iris_renderer;
     bool phy_ics1890;
     uint8_t phy_address;
     bool private_armed;
@@ -741,6 +743,23 @@ static void o2_set_prom_id_word(Object *obj, bool value, Error **errp)
         return;
     }
     s->prom_id_word = value;
+}
+
+static bool o2_get_iris_renderer(Object *obj, Error **errp)
+{
+    return ((O2MachineState *)obj)->iris_renderer;
+}
+
+static void o2_set_iris_renderer(Object *obj, bool value, Error **errp)
+{
+    O2MachineState *s = (O2MachineState *)obj;
+
+    if (phase_check(PHASE_MACHINE_INITIALIZED)) {
+        error_setg(errp, "iris-renderer cannot change once the "
+                         "machine is built");
+        return;
+    }
+    s->iris_renderer = value;
 }
 
 enum {
@@ -1538,9 +1557,9 @@ static void o2_product_instance_init(Object *obj)
 /* The PROM sizes 32 MiB or 128 MiB banks; CRIME takes the count from this. */
 static bool o2_banked_ram_valid(uint64_t size)
 {
-    uint64_t step = size < 128 * MiB ? 32 * MiB : 128 * MiB;
+    uint64_t banks = size / (128 * MiB) + size % (128 * MiB) / (32 * MiB);
 
-    return size && size <= O2_RAM_BANKED_SIZE && !(size % step);
+    return size && !(size % (32 * MiB)) && banks <= 8;
 }
 
 static void o2_apply_product_defaults(O2MachineState *s)
@@ -1856,6 +1875,22 @@ static bool o2_apply_rom_defaults(O2MachineState *s, MachineState *machine,
         s->password_clear_input = g_strdup("0");
     }
     return true;
+}
+
+/* The R10000's soft reset entry, taken on the processor's own thread. */
+static void o2_cpu_soft_reset_work(CPUState *cs, run_on_cpu_data data)
+{
+    cs->exception_index = EXCP_SRESET;
+    CPU_GET_CLASS(cs)->tcg_ops->do_interrupt(cs);
+    cs->halted = 0;
+}
+
+static void o2_cpu_soft_reset(void *opaque, int n, int level)
+{
+    if (level) {
+        async_run_on_cpu(CPU(opaque), o2_cpu_soft_reset_work,
+                         RUN_ON_CPU_NULL);
+    }
 }
 
 static void o2_init(MachineState *machine)
@@ -2336,6 +2371,9 @@ static void o2_init(MachineState *machine)
                       s->empty_renderer_status);
     qdev_prop_set_bit(crime, "prom-id-word", s->prom_id_word);
     qdev_prop_set_bit(crime, "cpu-big-endian", cpu_big_endian);
+    if (s->iris_renderer) {
+        qdev_prop_set_string(crime, "x-engine", "iris");
+    }
     object_property_set_link(OBJECT(crime), "ram", OBJECT(machine->ram),
                              &error_fatal);
     if (!sysbus_realize_and_unref(SYS_BUS_DEVICE(crime), &err)) {
@@ -2347,6 +2385,8 @@ static void o2_init(MachineState *machine)
         qdev_connect_gpio_out_named(crime, "cpu-ip", ip,
                                     cpu->env.irq[ip + 2]);
     }
+    qdev_connect_gpio_out_named(crime, "cpu-soft-reset", 0,
+                                qemu_allocate_irq(o2_cpu_soft_reset, cpu, 0));
 
     memory_region_init_io(&s->vice_window, OBJECT(machine), &o2_vice_ops, s,
                           "o2.vice-window", O2_VICE_SIZE);
@@ -2740,6 +2780,12 @@ static void o2_class_init(ObjectClass *oc, const void *data)
     object_class_property_add(oc, "rom-pad-byte", "uint16", NULL,
                               o2_get_rom_pad_byte, o2_set_rom_pad_byte,
                               NULL, NULL);
+    object_class_property_add_bool(oc, "iris-renderer",
+                                   o2_get_iris_renderer,
+                                   o2_set_iris_renderer);
+    object_class_property_set_description(oc, "iris-renderer",
+        "Not hardware: draw with the CRIME renderer that iris shares. "
+        "Needs a little-endian host.");
     sgi_machine_class_add_idle_detect(oc,
         offsetof(O2MachineState, idle_detect));
     mc->init = o2_init;

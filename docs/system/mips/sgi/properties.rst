@@ -145,6 +145,10 @@ lists them for the machine it is asked about.
      - boolean
      - -M ``idle-detect``
      - Not hardware: halt a processor that waits in a loop for memory or an interrupt and wake it when either changes, so an idle guest does not spin a host core per processor. Only the guest's timing changes; refused with -icount.
+   * - ``iris-renderer``
+     - boolean
+     - -M ``iris-renderer``
+     - Not hardware: draw with the CRIME renderer that iris shares, in place of the model's own. Needs a little-endian host.
    * - ``poll-sleep``
      - boolean
      - -M ``poll-sleep``
@@ -193,6 +197,8 @@ Where the defaults come from
      - The machine property's own default, off. An approximation: a woken processor resumes up to one poll period after the store that ends its wait (hardware/r10000.rst).
    * - ``io9-ethernet-first``
      - The machine property's own default, off: SCSI at device 3 and Ethernet at 4, as one Usenet console capture of a 3300 shows. altix3000.rst rates that observed; this table has no observed value, so it shows the nearest one below established.
+   * - ``iris-renderer``
+     - The machine property's own default, off: the model's own renderer stays the default until a guest shows the iris one matches it (hardware/crime.rst).
    * - ``l1-controller``
      - A launch choice, so an approximation: the default is today's behaviour, the model's L1, while a real C-brick runs the firmware, which a launch opts into (hardware/l1.rst).
    * - ``l2-controller``
