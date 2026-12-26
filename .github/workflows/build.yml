@@ -408,7 +408,11 @@ jobs:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           echo "windows-scope: check scope" > "$CI_STEP"
-          if [ "${{ github.event_name }}" != "pull_request" ]; then
+          if [[ "${{ github.event_name }}:${{ github.head_ref }}" == pull_request:merge-queue/batch-* ]]; then
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            echo "windows_tests=false" >> "$GITHUB_OUTPUT"
+            echo "merge-queue batch PR: its members build for Windows themselves"
+          elif [ "${{ github.event_name }}" != "pull_request" ]; then
             echo "build=true" >> "$GITHUB_OUTPUT"
             echo "windows_tests=false" >> "$GITHUB_OUTPUT"
           else
