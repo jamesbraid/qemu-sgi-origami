@@ -113,6 +113,11 @@ SGI manuals, service documents and papers, cited by document number.
 ``007-0911-180``
    *IRIX Device Driver Programmer's Guide*. Silicon Graphics. Manual, cited by page. `<https://techpubs.jurassic.nl/library/manuals/0000/007-0911-180/pdf/007-0911-180.pdf>`__ SHA-256 ``25a6ed2d5223595ace87b9d9140605be7ab361de65c183b92fae3e28d00ea45e``. Published; may be quoted.
 
+.. _sgi-ref-007-1799-060:
+
+``007-1799-060``
+   *Digital Media Programming Guide*. Silicon Graphics. Manual, cited by page. `<https://techpubs.jurassic.nl/library/manuals/1000/007-1799-060/pdf/007-1799-060.pdf>`__ SHA-256 ``8a01b6d6b2b69e107ce16f6ddd08a2bce57ae032503d44a3f1fe04366eaf88d5``. Published; may be quoted.
+
 .. _sgi-ref-007-2392-003:
 
 ``007-2392-003``

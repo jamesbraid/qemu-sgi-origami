@@ -3228,6 +3228,8 @@ static void test_gbe11_registers(void)
     g_assert_nonnull(qdict_get_qdict(change, "error"));
     g_assert_cmpint(memtx_readl(qts, GBE, &word), ==, MEMTX_OK);
     g_assert_cmphex(word & 0xf, ==, 1);
+    /* IO_3 to IO_6, data bits 12 to 18, are the board straps and read 2. */
+    g_assert_cmphex(word & 0x55000, ==, 0x4000);
     g_assert_cmpint(memtx_readl(qts, GBE + 0x14, &word), ==, MEMTX_OK);
     g_assert_cmphex(word, ==, 0x666);
     g_assert_cmpint(memtx_readl(qts, GBE + GBE_APERTURE_SIZE - 4, &word),

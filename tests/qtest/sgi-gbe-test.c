@@ -211,7 +211,7 @@ static void test_capture_control(void)
     qtest_sysbus_mmio_map(q, PATH, 0, BASE);
     capture_control_reset(q);
 
-    /* VC_2 keeps bits 4:0; the DMA enable (bit 0) is kept but does nothing. */
+    /* VC_2 keeps bits 4:0. */
     wr(q, VC(2), 0xffffffe0 | 0x1a);
     g_assert_cmphex(rd(q, VC(2)), ==, 0x1a);
     wr(q, VC(2), 0);
@@ -245,54 +245,552 @@ static void test_capture_control(void)
 
     g_assert_true(g_file_get_contents(log, &text, NULL, NULL));
     g_assert_nonnull(strstr(text, "read of write-only VC_8"));
-    g_assert_nonnull(strstr(text, "unsupported video capture DMA"));
     g_assert_nonnull(strstr(text,
                             "unsupported video capture descriptor list DMA"));
     g_unlink(log);
     g_rmdir(dir);
 }
 
+/* Only the modes the capture model leaves out are logged. */
 static void test_capture_dma_enable_log(void)
 {
+    static const struct {
+        unsigned word;
+        uint32_t value;
+        const char *logged;
+    } cases[] = {
+        { 2, 0x1d, NULL },          /* the 2:1 reduction */
+        { 2, 0x13, NULL },          /* the flicker filter */
+        { 2, 0x05, NULL },          /* the converted format */
+        { 3, 0x02, "descriptor list DMA" },
+        { 2, 0x1e, NULL },          /* capture DMA off */
+        { 2, 0x15, NULL },          /* a modelled capture */
+        { 3, 0xfffffe0d, NULL },
+    };
     g_autofree char *dir = g_dir_make_tmp("gbe-capture-unimp-XXXXXX", NULL);
+    g_autofree char *log = g_build_filename(dir, "qemu.log", NULL);
+
+    for (unsigned i = 0; i < ARRAY_SIZE(cases); i++) {
+        g_autofree char *text = NULL;
+        QTestState *q = qtest_initf("-M none -cpu R10000 -display none "
+                                    "-device sgi-o2-gbe,id=gbe -d unimp -D %s",
+                                    log);
+
+        qtest_sysbus_mmio_map(q, PATH, 0, BASE);
+        wr(q, VC(cases[i].word), cases[i].value);
+        qtest_quit(q);
+        g_assert_true(g_file_get_contents(log, &text, NULL, NULL));
+        if (cases[i].logged) {
+            g_assert_nonnull(strstr(text, cases[i].logged));
+        } else {
+            g_assert_null(strstr(text, "video capture"));
+        }
+        g_unlink(log);
+    }
+    g_rmdir(dir);
+}
+
+#define CAPTURE 0x00100000u             /* RAM offset of the first tile */
+#define CAPTURE_ENTRY(n) (0x4010u + (n))    /* its CRIME address, >> 16 */
+
+/* Screen pixel (x, y) of setup()'s mode, whose lines are 31 dots long. */
+static void dot(QTestState *q, unsigned x, unsigned y, uint32_t rgb)
+{
+    pixel(q, (y * 31 + x) * 4, rgb << 8);
+}
+
+/* Run the beam until it next enters a raster line. */
+static void seek_line(QTestState *q, unsigned line)
+{
+    while ((rd(q, VT(0)) >> 12 & 0xfff) == line) {
+        qtest_clock_step(q, 4000);
+    }
+    while ((rd(q, VT(0)) >> 12 & 0xfff) != line) {
+        qtest_clock_step(q, 4000);
+    }
+}
+
+/* 4x4 at (2, 0) captured as two 4x2 fields, edges as IRIX programs them. */
+static void capture_setup(QTestState *q)
+{
+    static const uint32_t rows[4][2] = {
+        { 0xff0000, 0xffffff }, { 0x0000ff, 0x0000ff },
+        { 0x000000, 0x0000ff }, { 0xffffff, 0xff0000 },
+    };
+    g_autofree uint8_t *fill = g_malloc(0x20000);
+
+    setup(q);
+    for (unsigned y = 0; y < 4; y++) {
+        for (unsigned x = 0; x < 4; x++) {
+            dot(q, 2 + x, y, rows[y][x & 1]);
+        }
+    }
+    memset(fill, 0x69, 0x20000);
+    qtest_memwrite(q, CAPTURE, fill, 0x20000);
+    wr(q, VC(0), 2 | (2 + 4 + 1) << 12);
+    wr(q, VC(1), 0 | (0 + 2 * 2) << 12);
+    wr(q, VC(4), CAPTURE_ENTRY(0) << 16 | CAPTURE_ENTRY(1));
+    /* A frame at a time from here keeps every write inside blanking. */
+    seek_line(q, 9);
+}
+
+static void capture_expect(QTestState *q, const uint8_t *want, size_t len)
+{
+    g_autofree uint8_t *got = g_malloc(len + 1);
+
+    qtest_memread(q, CAPTURE, got, len + 1);
+    g_assert_cmpmem(got, len, want, len);
+    g_assert_cmphex(got[len], ==, 0x69);
+}
+
+/* The two lines of a field, packed, as 1:5:5:5. */
+static const uint8_t even_field[] = {
+    0x7c, 0x00, 0x7f, 0xff, 0x7c, 0x00, 0x7f, 0xff,
+    0x00, 0x00, 0x00, 0x1f, 0x00, 0x00, 0x00, 0x1f,
+};
+static const uint8_t odd_field[] = {
+    0x00, 0x1f, 0x00, 0x1f, 0x00, 0x1f, 0x00, 0x1f,
+    0x7f, 0xff, 0x7c, 0x00, 0x7f, 0xff, 0x7c, 0x00,
+};
+
+static void test_capture_field(void)
+{
+    QTestState *q = start("");
+
+    capture_setup(q);
+    frame(q);
+    capture_expect(q, even_field, 0);
+    wr(q, VC(3), 0);
+    wr(q, VC(2), 0x11);
+    frame(q);
+    capture_expect(q, even_field, sizeof(even_field));
+    g_assert_cmphex(rd(q, VC(3)), ==, 0x8);
+    /* Software clears end of field; the next one sets it again. */
+    wr(q, VC(3), 0);
+    g_assert_cmphex(rd(q, VC(3)), ==, 0);
+    frame(q);
+    g_assert_cmphex(rd(q, VC(3)), ==, 0x8);
+    wr(q, VC(3), 1);
+    frame(q);
+    capture_expect(q, odd_field, sizeof(odd_field));
+    g_assert_cmphex(rd(q, VC(3)), ==, 0x19);
+    qtest_quit(q);
+}
+
+/* Without the bypass a pixel is full-range Rec 601 V, Y, U, A. */
+static void test_capture_converted(void)
+{
+    static const uint8_t want[] = {
+        /* green, white, red, white */
+        0x15, 0x96, 0x2b, 0x00, 0x80, 0xff, 0x80, 0x00,
+        0xff, 0x4c, 0x54, 0x00, 0x80, 0xff, 0x80, 0x00,
+        /* black, blue, black, blue */
+        0x80, 0x00, 0x80, 0x00, 0x6b, 0x1d, 0xff, 0x00,
+        0x80, 0x00, 0x80, 0x00, 0x6b, 0x1d, 0xff, 0x00,
+    };
+    QTestState *q = start("");
+
+    capture_setup(q);
+    dot(q, 2, 0, 0x00ff00);
+    wr(q, VC(3), 0);
+    wr(q, VC(2), 0x1);
+    frame(q);
+    capture_expect(q, want, sizeof(want));
+    g_assert_cmphex(rd(q, VC(3)), ==, 0x8);
+    qtest_quit(q);
+}
+
+/* Each VC_3 write picks the next field; automatic advance does the rest. */
+static void test_capture_sequence(void)
+{
+    QTestState *q = start("");
+
+    capture_setup(q);
+    wr(q, VC(3), 1);
+    wr(q, VC(2), 0x15);
+    for (unsigned i = 0; i < 4; i++) {
+        frame(q);
+        g_assert_cmphex(rd(q, VC(3)), ==, i & 1 ? 0x9 : 0x19);
+    }
+    capture_expect(q, even_field, sizeof(even_field));
+    wr(q, VC(3), 0);
+    frame(q);
+    g_assert_cmphex(rd(q, VC(3)), ==, 0x8);
+    qtest_quit(q);
+}
+
+/* As IRIX does it: no automatic advance, VC_3 written with the field alone. */
+static void test_capture_irix_fields(void)
+{
+    QTestState *q = start("");
+
+    capture_setup(q);
+    wr(q, VC(3), 0);
+    wr(q, VC(2), 0x11);
+    for (unsigned i = 0; i < 4; i++) {
+        unsigned field = i & 1;
+
+        wr(q, VC(3), field);
+        frame(q);
+        g_assert_cmphex(rd(q, VC(3)), ==, field << 4 | 0x8 | field);
+        capture_expect(q, field ? odd_field : even_field,
+                       sizeof(even_field));
+    }
+    /* Status bits are replaced by a write, not cleared by writing 1. */
+    wr(q, VC(3), 0xc);
+    g_assert_cmphex(rd(q, VC(3)) & 0xc, ==, 0xc);
+    wr(q, VC(3), 0);
+    g_assert_cmphex(rd(q, VC(3)) & 0xc, ==, 0);
+    qtest_quit(q);
+}
+
+/* Tile words written once a field has started apply from the next one. */
+static void test_capture_latch(void)
+{
+    QTestState *q = start("");
+
+    capture_setup(q);
+    wr(q, VC(3), 0);
+    wr(q, VC(2), 0x11);
+    /* Line 5 is the blank; line 0 is the first captured one. */
+    seek_line(q, 9);
+    seek_line(q, 1);
+    wr(q, VC(4), CAPTURE_ENTRY(1) << 16);
+    seek_line(q, 9);
+    capture_expect(q, even_field, sizeof(even_field));
+    g_assert_cmphex(qtest_readl(q, CAPTURE + 0x10000), ==, 0x69696969);
+    seek_line(q, 9);
+    g_assert_cmphex(qtest_readl(q, CAPTURE + 0x10000), ==, 0x7c007fff);
+    /* A write after the blank and ahead of the first line is in time. */
+    qtest_memset(q, CAPTURE, 0x69, sizeof(even_field) + 1);
+    wr(q, VC(4), CAPTURE_ENTRY(0) << 16);
+    seek_line(q, 9);
+    capture_expect(q, even_field, sizeof(even_field));
+    qtest_quit(q);
+}
+
+static void capture_one_field(QTestState *q, uint32_t mode, unsigned field,
+                              const uint8_t *want, size_t len)
+{
+    wr(q, VC(3), field);
+    wr(q, VC(2), mode);
+    frame(q);
+    capture_expect(q, want, len);
+}
+
+/* The same edges, W doubled by their reading: 2x2 screen pixels a pixel. */
+static void test_capture_full_screen(void)
+{
+    static const uint8_t want[2][4] = {
+        { 0x18, 0x50, 0x20, 0x97 }, { 0x45, 0x8e, 0x5d, 0x90 },
+    };
+    QTestState *q = start("");
+
+    capture_setup(q);
+    wr(q, VC(1), 2 << 12);
+    for (unsigned f = 0; f < 2; f++) {
+        capture_one_field(q, 0x19, f, want[f], sizeof(want[f]));
+    }
+    qtest_quit(q);
+}
+
+/* The specification's line weights, without and with the reduction. */
+static void test_capture_flicker(void)
+{
+    static const uint8_t want[2][16] = {
+        { 0x5c, 0x08, 0x5e, 0xff, 0x5c, 0x08, 0x5e, 0xff,
+          0x21, 0x10, 0x20, 0x17, 0x21, 0x10, 0x20, 0x17 },
+        { 0x20, 0x10, 0x21, 0x1f, 0x20, 0x10, 0x21, 0x1f,
+          0x5e, 0xf7, 0x5c, 0x08, 0x5e, 0xf7, 0x5c, 0x08 },
+    };
+    static const uint8_t full[2][4] = {
+        { 0x30, 0xad, 0x41, 0x13 }, { 0x3d, 0x4f, 0x4d, 0x51 },
+    };
+    QTestState *q = start("");
+
+    capture_setup(q);
+    for (unsigned f = 0; f < 2; f++) {
+        capture_one_field(q, 0x13, f, want[f], sizeof(want[f]));
+    }
+    qtest_memset(q, CAPTURE, 0x69, sizeof(want[0]) + 1);
+    wr(q, VC(1), 2 << 12);
+    for (unsigned f = 0; f < 2; f++) {
+        capture_one_field(q, 0x1b, f, full[f], sizeof(full[f]));
+    }
+    qtest_quit(q);
+}
+
+/* A zero first tile is the driver's "no buffer"; a bad one corrupts. */
+static void test_capture_tiles(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("gbe-capture-tiles-XXXXXX", NULL);
+    g_autofree char *log = g_build_filename(dir, "qemu.log", NULL);
+    g_autofree char *extra = g_strdup_printf("-d guest_errors -D %s", log);
+    g_autofree char *text = NULL;
+    QTestState *q = start(extra);
+    uint32_t low;
+
+    capture_setup(q);
+    low = qtest_readl(q, 0);
+    wr(q, VC(4), 0);
+    wr(q, VC(3), 0);
+    wr(q, VC(2), 0x11);
+    frame(q);
+    g_assert_cmphex(rd(q, VC(3)), ==, 0);
+    g_assert_cmphex(qtest_readl(q, 0), ==, low);
+    capture_expect(q, even_field, 0);
+    wr(q, VC(4), 0x5000u << 16);
+    frame(q);
+    g_assert_cmphex(rd(q, VC(3)), ==, 0x4);
+    wr(q, VC(3), 0);
+    g_assert_cmphex(rd(q, VC(3)), ==, 0);
+    qtest_quit(q);
+    g_assert_true(g_file_get_contents(log, &text, NULL, NULL));
+    g_assert_nonnull(strstr(text, "capture tile 1 outside linked RAM"));
+    g_unlink(log);
+    g_rmdir(dir);
+}
+
+/* A 640x480 region's field fills five tiles, named in VC_4 to VC_6. */
+static void test_capture_tile_order(void)
+{
+    static const unsigned at[] = { 0x00100000, 0x00180000, 0x00120000,
+                                   0x00160000, 0x00140000 };
+    QTestState *q = start("");
+    g_autofree uint8_t *fill = g_malloc(0x10000);
+
+    memset(fill, 0x69, 0x10000);
+    for (unsigned i = 0; i < ARRAY_SIZE(at); i++) {
+        qtest_memwrite(q, at[i], fill, 0x10000);
+    }
+    wr(q, VT(1), 800 | 525 << 12);
+    wr(q, VT(4), 500 | 481 << 12);
+    wr(q, VT(15), 640 << 12);
+    wr(q, VT(16), 480 << 12);
+    wr(q, 0, 3u << 28);
+    wr(q, 4, 3 | 3u << 14 | 1u << 20);
+    wr(q, VC(0), 641 << 12);
+    wr(q, VC(1), 480 << 12);
+    for (unsigned i = 0; i < 3; i++) {
+        uint32_t first = 0x4000 + (at[2 * i] >> 16);
+        uint32_t second = 2 * i + 1 < 5 ? 0x4000 + (at[2 * i + 1] >> 16) : 0;
+
+        wr(q, VC(4 + i), first << 16 | second);
+    }
+    wr(q, VC(2), 0x11);
+    wr(q, VT(0), 0);
+    qtest_clock_step(q, 50 * 1000 * 1000);
+    g_assert_cmphex(rd(q, VC(3)) & 0xc, ==, 0x8);
+    for (unsigned i = 0; i < ARRAY_SIZE(at); i++) {
+        /* 240 lines of 1280 bytes: the last tile is partly filled. */
+        unsigned end = i < 4 ? 0x10000 : 240 * 1280 - 4 * 0x10000;
+
+        g_assert_cmphex(qtest_readl(q, at[i]), ==, 0);
+        g_assert_cmphex(qtest_readl(q, at[i] + end - 4), ==, 0);
+        if (i == 4) {
+            g_assert_cmphex(qtest_readl(q, at[i] + end), ==, 0x69696969);
+        }
+    }
+    qtest_quit(q);
+}
+
+/* A region with no pixel, or one off the screen, writes nothing. */
+static void test_capture_refused_region(void)
+{
+    static const struct {
+        uint32_t horizontal, vertical;
+    } cases[] = {
+        { 2 | 3 << 12, 4 << 12 },           /* no column */
+        { 2 | 7 << 12, 1 << 12 },           /* no line */
+        { 28 | 33 << 12, 4 << 12 },         /* past the right edge */
+        { 2 | 7 << 12, 6 << 12 },           /* past the bottom */
+    };
+    g_autofree char *dir = g_dir_make_tmp("gbe-capture-region-XXXXXX", NULL);
     g_autofree char *log = g_build_filename(dir, "qemu.log", NULL);
     g_autofree char *extra = g_strdup_printf("-d unimp -D %s", log);
     g_autofree char *text = NULL;
-    QTestState *q = qtest_initf("-M none -cpu R10000 -display none "
-                                "-device sgi-o2-gbe,id=gbe %s", extra);
+    QTestState *q = start(extra);
+    unsigned refused = 0;
 
-    qtest_sysbus_mmio_map(q, PATH, 0, BASE);
-    /* Every other control bit is silent. */
-    wr(q, VC(2), 0x1e);
-    wr(q, VC(3), 0xfffffe0d);
+    capture_setup(q);
+    wr(q, VC(3), 0);
+    wr(q, VC(2), 0x11);
+    for (unsigned i = 0; i < ARRAY_SIZE(cases); i++) {
+        qtest_memset(q, CAPTURE, 0x69, 64);
+        wr(q, VC(0), cases[i].horizontal);
+        wr(q, VC(1), cases[i].vertical);
+        wr(q, VC(3), 0);
+        frame(q);
+        capture_expect(q, even_field, 0);
+        g_assert_cmphex(rd(q, VC(3)) & 0xc, ==, 0);
+    }
     qtest_quit(q);
     g_assert_true(g_file_get_contents(log, &text, NULL, NULL));
-    g_assert_null(strstr(text, "video capture"));
-    g_unlink(log);
-
-    q = qtest_initf("-M none -cpu R10000 -display none "
-                    "-device sgi-o2-gbe,id=gbe %s", extra);
-    qtest_sysbus_mmio_map(q, PATH, 0, BASE);
-    wr(q, VC(2), 0x1);
-    qtest_quit(q);
-    g_free(text);
-    g_assert_true(g_file_get_contents(log, &text, NULL, NULL));
-    g_assert_nonnull(strstr(text, "unsupported video capture DMA\n"));
-    g_assert_null(strstr(text, "descriptor list"));
-    g_unlink(log);
-
-    q = qtest_initf("-M none -cpu R10000 -display none "
-                    "-device sgi-o2-gbe,id=gbe %s", extra);
-    qtest_sysbus_mmio_map(q, PATH, 0, BASE);
-    wr(q, VC(3), 0x2);
-    qtest_quit(q);
-    g_free(text);
-    g_assert_true(g_file_get_contents(log, &text, NULL, NULL));
-    g_assert_nonnull(strstr(text,
-                            "unsupported video capture descriptor list DMA"));
-    g_assert_null(strstr(text, "capture DMA\n"));
+    for (char *p = text; (p = strstr(p, "video capture region")); p++) {
+        refused++;
+    }
+    g_assert_cmpuint(refused, >=, ARRAY_SIZE(cases));
     g_unlink(log);
     g_rmdir(dir);
+}
+
+/* Latch the first tile by rewriting it once the field has started. */
+static void capture_latched(QTestState *q)
+{
+    capture_setup(q);
+    wr(q, VC(3), 0);
+    wr(q, VC(2), 0x11);
+    seek_line(q, 1);
+    wr(q, VC(4), CAPTURE_ENTRY(1) << 16);
+}
+
+#define SECOND (CAPTURE + 0x10000)
+
+/* A stopped capture forgets the words the field began with. */
+static void test_capture_stop_restart(void)
+{
+    QTestState *q = start("");
+
+    capture_latched(q);
+    wr(q, VC(2), 0);
+    wr(q, VC(4), CAPTURE_ENTRY(1) << 16);
+    wr(q, VC(2), 0x11);
+    seek_line(q, 9);
+    capture_expect(q, even_field, 0);
+    g_assert_cmphex(qtest_readl(q, SECOND), ==, 0x7c007fff);
+    qtest_quit(q);
+}
+
+/* A field bit written late goes with the tiles written late: next field. */
+static void test_capture_late_field(void)
+{
+    QTestState *q = start("");
+
+    capture_setup(q);
+    wr(q, VC(3), 0);
+    wr(q, VC(2), 0x11);
+    seek_line(q, 1);
+    wr(q, VC(3), 1);
+    seek_line(q, 9);
+    capture_expect(q, even_field, sizeof(even_field));
+    g_assert_cmphex(rd(q, VC(3)), ==, 0x9);
+    seek_line(q, 9);
+    capture_expect(q, odd_field, sizeof(odd_field));
+    g_assert_cmphex(rd(q, VC(3)), ==, 0x19);
+    qtest_quit(q);
+}
+
+static void test_capture_reset_latched(void)
+{
+    QTestState *q = start("");
+
+    capture_latched(q);
+    qtest_system_reset(q);
+    capture_setup(q);
+    wr(q, VC(4), CAPTURE_ENTRY(1) << 16);
+    wr(q, VC(3), 0);
+    wr(q, VC(2), 0x11);
+    seek_line(q, 9);
+    capture_expect(q, even_field, 0);
+    g_assert_cmphex(qtest_readl(q, SECOND), ==, 0x7c007fff);
+    qtest_quit(q);
+}
+
+static void test_capture_migration_latched(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("gbe-capture-latched-XXXXXX", NULL);
+    g_autofree char *sock = g_build_filename(dir, "migration.sock", NULL);
+    g_autofree char *uri = g_strdup_printf("unix:%s", sock);
+    QTestState *from = start("");
+    QTestState *to = start("-incoming defer");
+
+    capture_latched(from);
+    qtest_qmp_assert_success(to,
+        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    sgi_migrate_stopped(from, uri);
+    sgi_wait_migration(to, "completed");
+    rd(to, VC(3));
+    seek_line(to, 9);
+    capture_expect(to, even_field, sizeof(even_field));
+    g_assert_cmphex(qtest_readl(to, SECOND), ==, 0x69696969);
+    qtest_quit(from);
+    qtest_quit(to);
+    g_unlink(sock);
+    g_rmdir(dir);
+}
+
+/* A W by H field of a 1024x768 screen with every tile listed. */
+static void capture_sized(QTestState *q, unsigned w, unsigned h,
+                          uint32_t control)
+{
+    qtest_memset(q, CAPTURE, 0x69, 11 * 0x10000);
+    wr(q, VT(1), 1200 | 800 << 12);
+    wr(q, VT(4), 780 | 781 << 12);
+    wr(q, VT(15), 1024 << 12);
+    wr(q, VT(16), 768 << 12);
+    wr(q, 0, 3u << 28);
+    wr(q, 4, 3 | 3u << 14 | 1u << 20);
+    wr(q, VC(0), (w + 1) << 12);
+    wr(q, VC(1), 2 * h << 12);
+    for (unsigned i = 0; i < 5; i++) {
+        wr(q, VC(4 + i), CAPTURE_ENTRY(2 * i) << 16 |
+           CAPTURE_ENTRY(2 * i + 1));
+    }
+    wr(q, VC(2), control);
+    wr(q, VT(0), 0);
+    qtest_clock_step(q, 150 * 1000 * 1000);
+}
+
+/* Ten tiles are all the registers name; the rest of a field is dropped. */
+static void test_capture_tile_overflow(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("gbe-capture-over-XXXXXX", NULL);
+    g_autofree char *log = g_build_filename(dir, "qemu.log", NULL);
+    g_autofree char *extra = g_strdup_printf("-d guest_errors,unimp -D %s",
+                                             log);
+    g_autofree char *text = NULL;
+    QTestState *q = start(extra);
+    const char *said;
+
+    /* 1024 by 384 at 16 bits is 786,432 bytes. */
+    capture_sized(q, 1024, 384, 0x11);
+    g_assert_cmphex(rd(q, VC(3)) & 0xc, ==, 0x8);
+    g_assert_cmphex(qtest_readl(q, CAPTURE + 10 * 0x10000 - 4), ==, 0);
+    g_assert_cmphex(qtest_readl(q, CAPTURE + 10 * 0x10000), ==, 0x69696969);
+    qtest_clock_step(q, 150 * 1000 * 1000);
+    g_assert_cmphex(rd(q, VC(3)) & 0xc, ==, 0x8);
+    qtest_quit(q);
+    g_assert_true(g_file_get_contents(log, &text, NULL, NULL));
+    said = strstr(text, "capture field cut at ten tiles");
+    g_assert_nonnull(said);
+    g_assert_null(strstr(said + 1, "capture field cut at ten tiles"));
+    g_unlink(log);
+    g_rmdir(dir);
+}
+
+/* 32-bit fields IRIX asks for: 14 tiles of PAL square, 10 of NTSC. */
+static void test_capture_field_pal(void)
+{
+    QTestState *q = start("");
+
+    capture_sized(q, 768, 288, 0x1);
+    g_assert_cmphex(rd(q, VC(3)) & 0xc, ==, 0x8);
+    g_assert_cmphex(qtest_readl(q, CAPTURE + 10 * 0x10000 - 4), ==,
+                    0x80008000);
+    g_assert_cmphex(qtest_readl(q, CAPTURE + 10 * 0x10000), ==, 0x69696969);
+    qtest_quit(q);
+}
+
+static void test_capture_field_ntsc(void)
+{
+    const unsigned bytes = 640 * 4 * 240;
+    QTestState *q = start("");
+
+    capture_sized(q, 640, 240, 0x1);
+    g_assert_cmphex(rd(q, VC(3)) & 0xc, ==, 0x8);
+    g_assert_cmphex(qtest_readl(q, CAPTURE + bytes - 4), ==, 0x80008000);
+    g_assert_cmphex(qtest_readl(q, CAPTURE + bytes), ==, 0x69696969);
+    qtest_quit(q);
 }
 
 static void test_capture_access(void)
@@ -413,7 +911,6 @@ static void test_capture_no_effects(void)
     }
     qtest_quit(q);
     g_assert_true(g_file_get_contents(log, &text, NULL, NULL));
-    g_assert_nonnull(strstr(text, "unsupported video capture DMA"));
     g_assert_nonnull(strstr(text,
                             "unsupported video capture descriptor list DMA"));
     g_assert_nonnull(strstr(text, "unsupported access write at 0x080024"));
@@ -2483,17 +2980,18 @@ static void test_dma_address_fields(void)
         QTestState *q = start_view(legacy, "64M", args);
         unsigned faults = 0;
         uint32_t base = legacy ? 0 : 0x40000000u;
-        /* A base no window of this view accepts. */
+        /* Past the RAM in the legacy view, no window in the other. */
         uint32_t refused = legacy ? 0x20000000u : 0;
+        uint32_t reserved = legacy ? 0x90000000u : 0x80000000u;
         uint32_t first = base + 0xd50020, second = base + 0xd50080;
         uint16_t entry = (base + 0xd60000) >> 16;
         uint8_t table[514] = { 0 };
         const uint32_t invalid_lists[] = {
-            refused + 0xd50020, 0x80000020, 0xffffffe0,
+            refused + 0xd50020, reserved + 0x20, 0xffffffe0,
             legacy ? 0x10000020 : 0x80000020,
         };
         const uint16_t invalid_tiles[] = {
-            bswap16(entry), (refused + 0xd60000) >> 16, 0x8000, 0xffff,
+            bswap16(entry), (refused + 0xd60000) >> 16, reserved >> 16, 0xffff,
             legacy ? 0x1000 : 0x8000,
         };
 
@@ -2563,7 +3061,7 @@ static void test_dma_address_fields(void)
         g_assert_cmphex(screen(q, 31, 4, 0, 0), ==, 0x246813);
         const uint32_t invalid_did[] = {
             (refused + 0xd90000) >> 16,
-            0x8000, 0xffff, legacy ? 0x1000 : 0x8000,
+            reserved >> 16, 0xffff, legacy ? 0x1000 : 0x8000,
         };
         for (unsigned i = 0; i < ARRAY_SIZE(invalid_did); i++) {
             wr(q, 0x40004, invalid_did[i] | 1 << 16);
@@ -2595,7 +3093,7 @@ static void test_dma_address_legacy_crime_window(void)
     g_autofree char *args = g_strdup_printf("-d guest_errors -D %s", log);
     QTestState *q = start_view(true, "64M", args);
     const uint32_t base = 0x40000000u;
-    const uint32_t refused[] = { 0x20000020, 0x80000020, 0xffffffe0 };
+    const uint32_t refused[] = { 0x20000020, 0x90000020, 0xffffffe0 };
     uint8_t table[514] = { 0 };
     unsigned faults = 0;
 
@@ -2646,12 +3144,16 @@ static void test_dma_address_legacy_crime_window(void)
 
 static void test_dma_address_boundaries(void)
 {
-    /* Form 0 is the legacy view's low window, 2 its CRIME window. */
+    /*
+     * Form 0 is the legacy view's low window, 2 its CRIME window. Past the end
+     * of either, that view reads the same RAM again from its start.
+     */
     for (unsigned form = 0; form < 3; form++) {
         bool legacy = form != 1;
         QTestState *q = start_view(legacy, "1G", "");
         uint32_t base = form ? 0x40000000u : 0;
-        uint32_t end = form ? 0x80000000u : 0x10000000u;
+        uint32_t end = form ? 0x80000000u : 0x40000000u;
+        uint32_t past = legacy ? 0x123456 : 0;
 
         mode(q);
         palette(q);
@@ -2665,15 +3167,11 @@ static void test_dma_address_boundaries(void)
         wr(q, VT(14), 128);
         qtest_writew(q, 0x10020, (end - 65536) >> 16);
         qtest_writeb(q, end - base - 1, 0xa7);
-        /* Invalid domains must differ from widened or wrapped RAM reads. */
+        /* A refused address must differ from a wrapped RAM read. */
         qtest_writeb(q, 0xffff, 0xa7);
         qtest_writeb(q, 0xd6ffff, 0xa7);
         qtest_writew(q, 0x20, (base + 0xd60000) >> 16);
         qtest_writew(q, end - base - 32, (base + 0xd60000) >> 16);
-        if (!form) {
-            qtest_writeb(q, 0x1000ffff, 0xa7);
-            qtest_writew(q, 0x10000020, 0xd6);
-        }
         wr(q, 0x30000, 1 << 5);
         wr(q, 0x30004, 128 << 16);
         wr(q, 0x3000c, (base + 0x10020) | 1);
@@ -2682,16 +3180,16 @@ static void test_dma_address_boundaries(void)
         g_assert_cmphex(screen(q, 1, 1, 0, 0), ==, 0x123456);
         qtest_writew(q, 0x10020, end >> 16);
         qtest_clock_step(q, 20500000);
-        g_assert_cmphex(screen(q, 1, 1, 0, 0), ==, 0);
+        g_assert_cmphex(screen(q, 1, 1, 0, 0), ==, past);
         wr(q, 0x3000c, (end + 32) | 1);
         qtest_clock_step(q, 20500000);
-        g_assert_cmphex(screen(q, 1, 1, 0, 0), ==, 0);
+        g_assert_cmphex(screen(q, 1, 1, 0, 0), ==, past);
         wr(q, 0x3000c, 0x80000021);
         qtest_clock_step(q, 20500000);
-        g_assert_cmphex(screen(q, 1, 1, 0, 0), ==, 0);
+        g_assert_cmphex(screen(q, 1, 1, 0, 0), ==, past);
         wr(q, 0x3000c, 0xffffffe1);
         qtest_clock_step(q, 20500000);
-        g_assert_cmphex(screen(q, 1, 1, 0, 0), ==, 0);
+        g_assert_cmphex(screen(q, 1, 1, 0, 0), ==, past);
         /* Crossing spans also fail the independent 8 KiB list-page bound. */
         wr(q, 0x30000, 17 << 5);
         wr(q, 0x3000c, (end - 32) | 1);
@@ -2703,6 +3201,25 @@ static void test_dma_address_boundaries(void)
         g_assert_cmphex(qtest_readb(q, end - base - 1), ==, 0xa7);
         qtest_quit(q);
     }
+}
+
+/* IRIX's three entries for the tile at 0x50050000, and 0x9005. */
+static void test_dma_address_high_tile(void)
+{
+    const uint16_t entries[] = { 0x5005, 0x1005, 0xd005, 0x9005 };
+    QTestState *q = start_view(true, "1G", "");
+
+    dma_address_setup(q, true);
+    qtest_writel(q, 0x10050000, 0x13579ba7);
+    for (unsigned i = 0; i < ARRAY_SIZE(entries); i++) {
+        qtest_writew(q, 0xd50020, 0);
+        frame(q);
+        g_assert_cmphex(screen(q, 31, 4, 0, 0), ==, 0);
+        qtest_writew(q, 0xd50020, entries[i]);
+        frame(q);
+        g_assert_cmphex(screen(q, 31, 4, 0, 0), ==, 0x13579b);
+    }
+    qtest_quit(q);
 }
 
 static void test_dma_address_migration(void)
@@ -3421,6 +3938,146 @@ static uint64_t gbe_prop(QTestState *q, const char *name)
     return qdict_get_int(r, "return");
 }
 
+/* Frames a late pass drops still advance the field sequence. */
+static void test_capture_late_pass(void)
+{
+    QTestState *q = start("");
+
+    capture_setup(q);
+    wr(q, VC(2), 0x15);
+    for (unsigned lag = 2; lag < 6; lag++) {
+        uint64_t before, ran;
+        unsigned field;
+
+        frame(q);
+        field = rd(q, VC(3)) >> 4 & 1;
+        before = gbe_prop(q, "x-test-frame-count");
+        qtest_qmp_assert_success(q,
+            "{'execute':'qom-set','arguments':{'path':%s,"
+            "'property':'x-test-last-ns','value':%" PRId64 "}}", gbe_node,
+            qtest_clock_step(q, 1) - lag * 649900);
+        ran = rd(q, VC(3)) >> 4 & 1;
+        ran ^= field;
+        g_assert_cmpuint(gbe_prop(q, "x-test-frame-count") - before, >=, lag);
+        g_assert_cmpuint(ran, ==,
+                         (gbe_prop(q, "x-test-frame-count") - before) & 1);
+    }
+    qtest_quit(q);
+}
+
+/* A blank that is due when the state is saved is the destination's. */
+static void test_capture_migration_pending(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("gbe-capture-pending-XXXXXX", NULL);
+    g_autofree char *sock = g_build_filename(dir, "migration.sock", NULL);
+    g_autofree char *uri = g_strdup_printf("unix:%s", sock);
+    QTestState *from = start("");
+    QTestState *to = start("-incoming defer");
+    int64_t now;
+
+    capture_setup(from);
+    wr(from, VC(3), 0);
+    wr(from, VC(2), 0x11);
+    frame(from);
+    qtest_memset(from, CAPTURE, 0x69, sizeof(even_field) + 1);
+    now = qtest_clock_step(from, 1);
+    qtest_qmp_assert_success(from,
+        "{'execute':'qom-set','arguments':{'path':%s,"
+        "'property':'x-test-last-ns','value':%" PRId64 "}}", gbe_node,
+        now - 650000);
+    qtest_qmp_assert_success(to,
+        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    sgi_migrate_stopped(from, uri);
+    sgi_wait_migration(to, "completed");
+    /* RAM has been sent by now, so nothing may be written after it. */
+    capture_expect(from, even_field, 0);
+    qtest_clock_set(to, now);
+    rd(to, VC(3));
+    capture_expect(to, even_field, sizeof(even_field));
+    qtest_quit(from);
+    qtest_quit(to);
+    g_unlink(sock);
+    g_rmdir(dir);
+}
+
+/* A source resumed after saving its state takes the due field, once. */
+static void test_capture_migration_resume(void)
+{
+    QTestState *q = start("");
+
+    capture_setup(q);
+    wr(q, VC(3), 0);
+    wr(q, VC(2), 0x11);
+    frame(q);
+    qtest_memset(q, CAPTURE, 0x69, sizeof(even_field) + 1);
+    qtest_qmp_assert_success(q,
+        "{'execute':'qom-set','arguments':{'path':%s,"
+        "'property':'x-test-last-ns','value':%" PRId64 "}}", gbe_node,
+        qtest_clock_step(q, 1) - 650000);
+    sgi_migrate_stopped(q, "exec:cat > /dev/null");
+    capture_expect(q, even_field, 0);
+    qtest_qmp_assert_success(q, "{'execute':'cont'}");
+    rd(q, VC(3));
+    capture_expect(q, even_field, sizeof(even_field));
+    qtest_memset(q, CAPTURE, 0x69, sizeof(even_field) + 1);
+    qtest_clock_step(q, 1000);
+    g_assert_cmphex(rd(q, VC(3)), ==, 0x8);
+    capture_expect(q, even_field, 0);
+    qtest_quit(q);
+}
+
+/* A load replaces a field load the destination had pending. */
+static void test_capture_migration_stale(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("gbe-capture-stale-XXXXXX", NULL);
+    g_autofree char *sock = g_build_filename(dir, "migration.sock", NULL);
+    g_autofree char *uri = g_strdup_printf("unix:%s", sock);
+    QTestState *from = start("");
+    QTestState *to = start("-incoming defer");
+    int64_t now;
+
+    capture_setup(from);
+    wr(from, VC(3), 0);
+    wr(from, VC(2), 0x15);
+    frame(from);
+    g_assert_cmphex(rd(from, VC(3)), ==, 0x8);
+    now = qtest_clock_step(from, 1);
+    wr(to, VC(3), 0);
+    qtest_qmp_assert_success(to,
+        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    sgi_migrate_stopped(from, uri);
+    sgi_wait_migration(to, "completed");
+    qtest_clock_set(to, now);
+    frame(to);
+    g_assert_cmphex(rd(to, VC(3)), ==, 0x18);
+    capture_expect(to, odd_field, sizeof(odd_field));
+    qtest_quit(from);
+    qtest_quit(to);
+    g_unlink(sock);
+    g_rmdir(dir);
+}
+
+/* A reset drops a field that is due but not yet written. */
+static void test_capture_reset_pending(void)
+{
+    QTestState *q = start("");
+
+    capture_setup(q);
+    wr(q, VC(3), 0);
+    wr(q, VC(2), 0x11);
+    frame(q);
+    qtest_memset(q, CAPTURE, 0x69, sizeof(even_field) + 1);
+    qtest_qmp_assert_success(q,
+        "{'execute':'qom-set','arguments':{'path':%s,"
+        "'property':'x-test-last-ns','value':%" PRId64 "}}", gbe_node,
+        qtest_clock_step(q, 1) - 650000);
+    qtest_system_reset(q);
+    frame(q);
+    rd(q, VC(3));
+    capture_expect(q, even_field, 0);
+    qtest_quit(q);
+}
+
 /* Frozen, programmed and with every compare event pointed past the frame. */
 static void program_line_mode(QTestState *q, const LineMode *m)
 {
@@ -3979,6 +4636,67 @@ static void test_damage_timing_zeroed_in_pass(void)
     qtest_quit(q);
 }
 
+/* The same from a late timer. Its start leaves whole lines after the blank. */
+static void test_damage_timing_zeroed_in_late_pass(void)
+{
+    QTestState *q = start("");
+
+    damage_setup(q);
+    pixel(q, 3 * 512, 0x11223300);
+    damage_settle(q);
+    pass_intervene(q, 3);
+    qtest_qmp_assert_success(q,
+        "{'execute':'qom-set','arguments':{'path':%s,"
+        "'property':'x-test-last-ns','value':1000000}}", gbe_node);
+    qtest_clock_step(q, DAMAGE_FRAME_NS);
+    g_assert_cmpuint(gbe_prop(q, "x-test-frame-count"), >, 0);
+    qtest_quit(q);
+}
+
+/* One pass over tiles far apart in a region takes one snapshot of it. */
+static void test_damage_one_snapshot(void)
+{
+    QTestState *q = start("");
+    uint64_t snapshots, blanks;
+
+    damage_setup(q);
+    descriptor(q, 1, (TILE >> 16) + 0x20);
+    damage_settle(q);
+    snapshots = gbe_prop(q, "x-test-snapshots");
+    blanks = gbe_prop(q, "x-test-frame-count");
+    g_assert_cmpuint(repaint(q), ==, 0);
+    g_assert_cmpuint(gbe_prop(q, "x-test-snapshots") - snapshots, ==,
+                     gbe_prop(q, "x-test-frame-count") - blanks);
+    pixel(q, 3 * 512, 0x11223300);
+    pixel(q, 0x20 * 65536 + 10 * 512, 0x44556600);
+    g_assert_cmpuint(repaint(q), ==, 16);
+    g_assert_cmphex(screen(q, 256, 16, 0, 3), ==, 0x112233);
+    g_assert_cmphex(screen(q, 256, 16, 128, 10), ==, 0x445566);
+    qtest_quit(q);
+}
+
+/* A pass many frames late counts them all but reads memory for the last. */
+static void test_damage_late_pass_skips_frames(void)
+{
+    QTestState *q = start("");
+    uint64_t snapshots, blanks;
+
+    damage_setup(q);
+    damage_settle(q);
+    qtest_clock_step(q, 100 * DAMAGE_FRAME_NS);
+    pixel(q, 3 * 512, 0x11223300);
+    snapshots = gbe_prop(q, "x-test-snapshots");
+    blanks = gbe_prop(q, "x-test-frame-count");
+    qtest_qmp_assert_success(q,
+        "{'execute':'qom-set','arguments':{'path':%s,"
+        "'property':'x-test-last-ns','value':0}}", gbe_node);
+    qtest_clock_step(q, DAMAGE_FRAME_NS);
+    g_assert_cmpuint(gbe_prop(q, "x-test-frame-count") - blanks, >=, 100);
+    g_assert_cmpuint(gbe_prop(q, "x-test-snapshots") - snapshots, <=, 4);
+    g_assert_cmphex(screen(q, 256, 16, 0, 3), ==, 0x112233);
+    qtest_quit(q);
+}
+
 /* A list refetched longer mid-pass must not outrun the pass's buffers. */
 static void test_damage_list_grows_in_pass(void)
 {
@@ -4171,9 +4889,40 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-gbe/capture/control", test_capture_control);
     qtest_add_func("/sgi-gbe/capture/dma-enable-log",
                    test_capture_dma_enable_log);
+    qtest_add_func("/sgi-gbe/capture/refused-region",
+                   test_capture_refused_region);
+    qtest_add_func("/sgi-gbe/capture/tile-overflow",
+                   test_capture_tile_overflow);
     qtest_add_func("/sgi-gbe/capture/access", test_capture_access);
     qtest_add_func("/sgi-gbe/capture/no-effects", test_capture_no_effects);
     qtest_add_func("/sgi-gbe/capture/migration", test_capture_migration);
+    qtest_add_func("/sgi-gbe/capture/field", test_capture_field);
+    qtest_add_func("/sgi-gbe/capture/converted", test_capture_converted);
+    qtest_add_func("/sgi-gbe/capture/sequence", test_capture_sequence);
+    qtest_add_func("/sgi-gbe/capture/irix-fields", test_capture_irix_fields);
+    qtest_add_func("/sgi-gbe/capture/latch", test_capture_latch);
+    qtest_add_func("/sgi-gbe/capture/stop-restart",
+                   test_capture_stop_restart);
+    qtest_add_func("/sgi-gbe/capture/late-field", test_capture_late_field);
+    qtest_add_func("/sgi-gbe/capture/reset-latched",
+                   test_capture_reset_latched);
+    qtest_add_func("/sgi-gbe/capture/migration-latched",
+                   test_capture_migration_latched);
+    qtest_add_func("/sgi-gbe/capture/full-screen", test_capture_full_screen);
+    qtest_add_func("/sgi-gbe/capture/flicker", test_capture_flicker);
+    qtest_add_func("/sgi-gbe/capture/late-pass", test_capture_late_pass);
+    qtest_add_func("/sgi-gbe/capture/reset-pending",
+                   test_capture_reset_pending);
+    qtest_add_func("/sgi-gbe/capture/migration-pending",
+                   test_capture_migration_pending);
+    qtest_add_func("/sgi-gbe/capture/migration-resume",
+                   test_capture_migration_resume);
+    qtest_add_func("/sgi-gbe/capture/migration-stale",
+                   test_capture_migration_stale);
+    qtest_add_func("/sgi-gbe/capture/field-pal", test_capture_field_pal);
+    qtest_add_func("/sgi-gbe/capture/field-ntsc", test_capture_field_ntsc);
+    qtest_add_func("/sgi-gbe/capture/tiles", test_capture_tiles);
+    qtest_add_func("/sgi-gbe/capture/tile-order", test_capture_tile_order);
     qtest_add_func("/sgi-gbe/reset", test_reset);
     qtest_add_func("/sgi-gbe/dma-reset/registers", test_dma_reset_registers);
     qtest_add_func("/sgi-gbe/dma-reset/planes", test_dma_reset_planes);
@@ -4244,6 +4993,8 @@ int main(int argc, char **argv)
                    test_dma_address_legacy_crime_window);
     qtest_add_func("/sgi-gbe/dma-address/boundaries",
                    test_dma_address_boundaries);
+    qtest_add_func("/sgi-gbe/dma-address/high-tile",
+                   test_dma_address_high_tile);
     qtest_add_func("/sgi-gbe/dma-address/migration",
                    test_dma_address_migration);
     qtest_add_func("/sgi-gbe/dma-address/mte-banks",
@@ -4278,6 +5029,11 @@ int main(int argc, char **argv)
                    test_damage_list_grows_in_pass);
     qtest_add_func("/sgi-gbe/damage/timing-zeroed-in-pass",
                    test_damage_timing_zeroed_in_pass);
+    qtest_add_func("/sgi-gbe/damage/timing-zeroed-in-late-pass",
+                   test_damage_timing_zeroed_in_late_pass);
+    qtest_add_func("/sgi-gbe/damage/one-snapshot", test_damage_one_snapshot);
+    qtest_add_func("/sgi-gbe/damage/late-pass-skips-frames",
+                   test_damage_late_pass_skips_frames);
     qtest_add_func("/sgi-gbe/damage/bank-swap", test_damage_bank_swap);
     qtest_add_func("/sgi-gbe/damage/bank-swap-back",
                    test_damage_bank_swap_back);

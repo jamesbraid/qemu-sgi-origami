@@ -2369,6 +2369,10 @@ static void o2_init(MachineState *machine)
             exit(1);
         }
         sysbus_mmio_map(SYS_BUS_DEVICE(gbe), 0, O2_GBE_BASE);
+        /* The board straps IO_3 to IO_6 to read 2, as real O2s report. */
+        qemu_set_irq(qdev_get_gpio_in(gbe, 3), 0);
+        qemu_set_irq(qdev_get_gpio_in(gbe, 5), 0);
+        qemu_set_irq(qdev_get_gpio_in(gbe, 6), 0);
         for (unsigned i = 0; i < 4; i++) {
             sysbus_connect_irq(SYS_BUS_DEVICE(gbe), i,
                                 qdev_get_gpio_in_named(crime, "external", i));
