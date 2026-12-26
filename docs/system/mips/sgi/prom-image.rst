@@ -630,7 +630,8 @@ not rewrite the store file. It skips a bound store on an IP53 profile
 (Origin 350, Onyx 350, Tezro and Onyx4, including their IP59 variants),
 whose block is authored with the store. The Origin 3900's Cx-brick node
 boards are a different board kind and are overwritten. It also skips a node
-with no processors, whose image stays as supplied.
+with no processors, whose image stays as supplied, and a flash without the
+``ip27conf`` magic at offset ``0x68``, as on the IP27.
 The mode word the machine leaves in a block is the one the processors load
 at a cold reset (:ref:`sgi-ip27-mode-word-replay`).
 ``qemu-sgi-machine-init`` writes the same fields into a new store.

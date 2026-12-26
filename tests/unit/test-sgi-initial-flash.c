@@ -330,6 +330,22 @@ static void test_ip35_configure(void)
     }
 }
 
+/* An image without the block's magic has code there, which must stay. */
+static void test_ip35_unsigned_block(void)
+{
+    g_autofree uint8_t *payload = make_payload(0x200);
+    g_autofree uint8_t *flash = NULL;
+
+    stq_be_p(payload + CONFIG + 0x08, 0);
+    flash = g_memdup2(payload, 0x200);
+    sgi_ip35_flash_configure(flash, &(SGIIP35FlashValues) {
+        .machine_type = 1,
+        .cpu_mode_word = 0x549aa985,
+        .cpu_clock_hz = 500000000,
+    });
+    g_assert_cmpmem(flash, 0x200, payload, 0x200);
+}
+
 /* The I/O PROM part holds the file as given, then erased bytes. */
 static void test_io6(void)
 {
@@ -779,6 +795,8 @@ int main(int argc, char **argv)
     g_test_add_func("/sgi-initial-flash/ip35-disable-four-cpus",
                     test_ip35_disable_four_cpus);
     g_test_add_func("/sgi-initial-flash/ip35-configure", test_ip35_configure);
+    g_test_add_func("/sgi-initial-flash/ip35-unsigned-block",
+                    test_ip35_unsigned_block);
     g_test_add_func("/sgi-initial-flash/io6", test_io6);
     g_test_add_func("/sgi-initial-flash/altix350", test_altix350);
     g_test_add_func("/sgi-initial-flash/altix350-no-variables",

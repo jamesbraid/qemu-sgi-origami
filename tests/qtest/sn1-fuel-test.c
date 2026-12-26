@@ -140,6 +140,7 @@ static char *fuel_test_prom(void)
     char *path = NULL;
     int fd = g_file_open_tmp("sn1-fuel-prom-XXXXXX.bin", &path, &error);
 
+    stq_be_p(image + 0x68, 0x69703237636f6e66ULL); /* "ip27conf" */
     g_assert_no_error(error);
     g_assert_cmpint(fd, >=, 0);
     g_assert_cmpint(write(fd, image, PROM_SIZE), ==, (ssize_t)PROM_SIZE);
