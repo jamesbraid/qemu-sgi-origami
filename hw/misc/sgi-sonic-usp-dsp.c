@@ -284,6 +284,16 @@ static bool hc_vec_clashes(const SonicUspDsp *d)
 }
 
 /*
+ * Priority within an IPL: IRQA, IRQB, host commands, host, then the SSI. The
+ * host commands reach 0x3e; 0x3c is the timer's vector and ranks with it.
+ */
+static const uint8_t irq_order[] = {
+    0x08, 0x0a, 0x24, 0x26, 0x28, 0x2a, 0x2c, 0x2e, 0x30, 0x32, 0x34, 0x36,
+    0x38, 0x3a, 0x3e, VEC_HOST_RX, VEC_HOST_TX, 0x0e, VEC_SSI_RX, 0x12,
+    VEC_SSI_TX,
+};
+
+/*
  * TFS is set in a frame's first slot, and in every slot in normal mode. A
  * read arms the next slot, which wakes a DSP parked on a flag loop.
  */
@@ -1035,6 +1045,7 @@ void sonic_usp_dsp_init(SonicUspDsp *d, unsigned int index,
     d->edge_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, edge_tick, d);
     d->tmr_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, tmr_tick, d);
     dsp56300_init(&d->core, &dsp_ops, d);
+    dsp56300_irq_set_order(&d->core, irq_order, sizeof(irq_order));
     /* The DSP56001's address registers are 16 bits; the programs rely on it. */
     dsp56300_set_address_mask(&d->core, 0xffff);
     dsp56300_set_memory(&d->core, DSP56300_SPACE_P, d->pram, USP_PRAM_WORDS);

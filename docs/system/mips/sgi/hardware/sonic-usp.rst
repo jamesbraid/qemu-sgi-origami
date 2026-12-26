@@ -2931,6 +2931,14 @@ not modelled, so the board cannot yet move bulk data to a disk. Every choice the
        start-up, so the host interface stays on and nothing is reset.
      - *established* for the chip
      - The manual pages cited
+   * - Within one interrupt priority level the order is IRQA, IRQB, host
+       command, host receive, host transmit, then the SSI and the timer.
+       A host command and a received word pending together run the
+       command first.
+     - *established* for the chip
+     - :src:`motorola-dsp56000-dsp56001-users-manual-1990 printed p. 8-17`,
+       Table 8-6; :src:`motorola-dsp56002-users-manual-1993 printed p. 3-15`,
+       Table 3-5.
 
 .. _sgi-sonic-usp-limits:
 
@@ -3093,8 +3101,9 @@ test head and checks that:
   are logged, HRIE and HTIE take the host receive and transmit interrupts
   at ``P:0x20`` and ``P:0x22`` and only when set, the RESET instruction
   returns the host registers to their reset values, a host command on the
-  receive or transmit vector is logged and not taken, and the bus control
-  register resets to ``0xffff``;
+  receive or transmit vector is logged and not taken, a host command
+  pending with a received word runs first, and the bus control register
+  resets to ``0xffff``;
 - a DSP's port C pin 2 drives the board interrupt line while the board
   interrupt enable is set;
 - a DSP that writes port B control 2 after the host has set HF0 keeps the
