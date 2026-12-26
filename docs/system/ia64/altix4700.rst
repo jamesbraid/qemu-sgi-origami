@@ -76,11 +76,12 @@ The base I/O blade
 ------------------
 
 A TIO (:ref:`sgi-tio`) carries a TIOCP PCI-X bridge (:ref:`sgi-tiocp`) on
-corelets 0 and 1. The wiring of corelet 0 is *established* by the interconnect
-lists of SGI's scan test for the blade it calls BASEIO, -2043-: a SAS controller
+corelets 0 and 1. The wiring of corelet 0 is a *software expectation*, from the
+interconnect lists of SGI's diagnostic scan test for the blade it calls BASEIO, -2043-: a SAS controller
 selected by AD17, a BCM5704 Ethernet controller by AD18 and a PCI-X bridge by
-AD19, which are devices 1 to 3. An ``lspci -vv`` listing of a real 4700 has the
-same three (*observed*): a SAS1068 of revision 1, a BCM5704 whose subsystem id
+AD19, which are devices 1 to 3. An ``lspci -vv`` listing of a real 4700, its
+owner's unpublished read (chips ``platforms/sn2/altix-4700.md`` at
+``87bcf9ec7``), has the same three (*inferred*): a SAS1068 of revision 1, a BCM5704 whose subsystem id
 is SGI's IA-blade, with INTA for the first port and INTB for the second, and an
 IBM PCI-X bridge with a NEC USB controller and a SiI0680 IDE controller behind
 it. The lists give blade -2043- a SAS controller of four ports, which would be a
