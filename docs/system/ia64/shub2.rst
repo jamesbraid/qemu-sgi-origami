@@ -34,6 +34,8 @@ Sources
   ``stand/sysco/lib/sscope/shub2_01_mmrs.pm`` in the ``sscope`` RPM of the
   tarball): names, one-line
   notes and fields, with no access types and no reset values.
+- The SHub 1 behaviour it is compared with, rated *inferred*, rests on the
+  unpublished Altix 350 reads cited on :doc:`shub`.
 - The SHub 2 model rows page (chips ``devices/shub/shub2-model-rows.md`` at
   ``2ae41273``, review pending), for the rows the first-stage firmware reads
   before its first console message.
@@ -171,7 +173,7 @@ Identity rows
      - Slice presence (M2b)
      - Bit k reads 1 for each linked ``slice<k>-cpu``, k = 0 and 1, and bit 2
        with either; it does not change. Writes are refused. Bit 2 is the
-       CPUs-ready bit, which a SHub 1's word has there (*observed* on an Altix
+       CPUs-ready bit, which a SHub 1's word has there (*inferred* on an Altix
        350).
      - *approximation*; the meaning is *inferred* from the firmware's use
 
@@ -407,7 +409,7 @@ also logs that the 0 is not a known value.
        ``SH2_BT_ERROR_OVERFLOW``, whose aliases are ``0x80`` below
      - The alias reads its register and clears the bits written as 1.
      - offsets SGI's; write 1 to clear is stated for the ``BT`` pair and
-       *inferred* for the rest, where the SHub 1's do so (*observed*)
+       *inferred* for the rest, where the SHub 1's do so (*inferred*)
    * - ``SH2_SCRATCH`` aliases other than those above
      - 8 above each scratch register
      - Read the register. A write is refused: what it does is *unknown*.

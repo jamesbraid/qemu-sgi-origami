@@ -53,7 +53,7 @@ The module
    * - Madison 1600 MHz processor
      - *approximation*: no source names the 330's clock.
    * - The SHub's revision field reads 3
-     - *observed* for a SHub 1.2: the nodes of a real Prism, which Linux lists
+     - *inferred* for a SHub 1.2: the nodes of a real Prism, which Linux lists
        as ``SHub_1.2``, read revision 3. That a 330 has a SHub 1.2 is
        *inferred*.
    * - Memory, processors and flash are the node's

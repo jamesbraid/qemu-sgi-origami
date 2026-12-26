@@ -33,8 +33,10 @@ captures of Prisms are held: a public ``lspci`` listing of a six-pipe Prism
 (Linux 2.4 with a vendor driver), the public 2019 serial boot logs of a Prism,
 which print the base addresses of one pipe, and the 2026-11-01 capture of a
 two-pipe Prism (:ref:`prism`), whose ``lspci -vvv -xxx`` gives the whole
-configuration space of both cards. They are what is *observed* here, of
-those systems only. What the PROM and Linux need is a *software expectation*.
+configuration space of both cards. The two public ones are what is *observed*
+here, of those systems only. The 2026-11-01 capture is unpublished, so what
+rests on it alone is *inferred*. What the PROM and Linux need is a *software
+expectation*.
 
 A real Prism carries the FireGL X3-256, an ATI R420: six pipes of the listing
 read ``R420 JM [FireGL X3]`` at ``1002:4a4d``, and the vendor driver's renderer
@@ -74,7 +76,7 @@ to 7 only when function 0's header type has bit 7 set (*software
 expectation*), so function 0 is a multifunction device. Two functions is
 *observed*: all three captures show a second
 function. The real Prism's TIOCAs are on corelet 2 of their TIOs, as the model's
-are (*observed*, :ref:`sgi-tio`).
+are (*inferred*, :ref:`sgi-tio`).
 
 Identity
 --------
@@ -111,27 +113,28 @@ Identity
    * - Status
      - ``0x02b0``: capabilities, 66 MHz, fast back-to-back, medium decode
      - same
-     - *observed*
+     - *inferred*
    * - Interrupt pin, minimum grant
      - INTA, 8
      - none, 8
-     - *observed* (the bytes at ``0x3d``; ``lspci`` prints this kernel's pin
+     - *inferred* (the bytes at ``0x3d``; ``lspci`` prints this kernel's pin
        letters one too high)
    * - Capability list
      - AGP at ``0x58``, then power management at ``0x50``
      - power management at ``0x50``
-     - *observed*. Function 1 also has the AGP capability's bytes at ``0x58``,
+     - *inferred*. Function 1 also has the AGP capability's bytes at ``0x58``,
        outside its list, which the model leaves out
    * - BAR 0
      - 128 MiB prefetchable memory
      - 128 MiB prefetchable memory
-     - *observed* (at ``0x08000000`` for one function and at ``0x10000000`` for
+     - The size is *observed* (a public 2019 boot log); the addresses are
+       *inferred* (``0x08000000`` for one function and ``0x10000000`` for
        the other); the board's real memory is 256 MiB (``CONFIG_MEMSIZE`` reads
-       ``0x1000_0000``, *observed*) and why the BAR is half of it is *unknown*
+       ``0x1000_0000``, *inferred*) and why the BAR is half of it is *unknown*
    * - BAR 1
      - I/O
      - 64 KiB memory
-     - *observed* (function 0's is 256 bytes of I/O)
+     - *inferred* (function 0's is 256 bytes of I/O)
    * - BAR 2
      - 64 KiB memory, the register window
      - none
@@ -139,7 +142,7 @@ Identity
    * - Expansion ROM
      - none, or the image ``romfile`` names
      - none
-     - *observed* (function 0 has a 128 KiB ROM; QEMU ships no image of it)
+     - *inferred* (function 0 has a 128 KiB ROM; QEMU ships no image of it)
 
 The R350 alternative (``x2``) keeps QEMU's default subsystem ``1af4:1100`` and
 has no power management capability: no capture shows one.
@@ -183,7 +186,7 @@ pipe that leaves it unset and refuses another value, so the default pipe and a
        (below), a *software expectation*
    * - ``secondary-function``
      - on
-     - real cards have two functions (*observed*, above)
+     - real cards have two functions (*inferred*, above)
    * - ``monitor``
      - dvi (vga on the R350)
      - a CRT on the first DVI-I connector, so Linux finds ``DVI-I-1`` connected
@@ -191,8 +194,8 @@ pipe that leaves it unset and refuses another value, so the default pipe and a
        Fitting a CRT is the model's choice, whether a Prism has one is *unknown*
 
 The real card has 256 MiB of memory behind a 128 MiB BAR: ``CONFIG_MEMSIZE``
-reads ``0x1000_0000`` on both cards of the captured Prism, and every capture shows
-the 128 MiB BAR (*observed*). The Prism guide's text gives the X3-256 the same
+reads ``0x1000_0000`` on both cards of the captured Prism (*inferred*), and a
+public 2019 boot log shows the 128 MiB BAR (*observed*). The Prism guide's text gives the X3-256 the same
 256 MB (*established* as text), and the Onyx 4 user's guide gives 256 MB a pipe on
 the FireGL X2 (:src:`007-4634-002`; *established* for that board). ``ati-r300``
 ties BAR 0 to the memory it models, so it cannot show both. The slot therefore
@@ -211,7 +214,7 @@ and the expansion ROM from what the function reports, places them from
 first-fit pools and writes ``7`` to the command register when they all fit
 (*software expectation*). A function with no expansion ROM reads 0 from the
 ROM BAR, which the PROM and the EFI take as "no ROM" (*software expectation*).
-The real board has a 128 KiB ROM (*observed*), which SAL_B would run through its
+The real board has a 128 KiB ROM (*inferred*), which SAL_B would run through its
 x86 emulator for a VGA function (*software expectation*).
 
 .. _prism-graphics-agp:
@@ -220,7 +223,7 @@ The AGP capability
 ------------------
 
 Function 0 carries a capability with ID 2 at ``0x58``, the first the capability
-pointer at ``0x34`` reaches (*observed*). The PROM tests for ID 2 and then reads the status dword
+pointer at ``0x34`` reaches (*inferred*). The PROM tests for ID 2 and then reads the status dword
 at capability offset 4 (*software expectation*: image address ``0xffb7ae16``
 for the test, ``0xffb7b250`` for the routine). It requires status bit 3 (AGP
 3.0 mode) and bit 1 (8x transfers) both set: ``status & 0xa == 0xa`` at
@@ -243,19 +246,19 @@ expectation*). The model reports:
      - ``0x30``
      - version 3.0 (major in bits 7:4, minor in 3:0; the PROM prints it but
        tests nothing on it)
-     - *observed*
+     - *inferred*
    * - ``+4``
      - ``0xff00021b``
      - status: 4x and 8x (bits 0 and 1), AGP 3.0 mode (bit 3), fast writes
        (bit 4), sideband addressing (bit 9), 256 requests (bits 31:24); the
        64-bit bit (5) is clear
-     - *observed* on both cards
+     - *inferred* on both cards
    * - ``+8``
      - ``0x00000000``
      - command, writable in the rate, fast-write, enable, sideband,
        calibration, request-size and queue-depth fields; the 64-bit bit (5)
        reads 0
-     - *observed* (a card reads ``0x7d00_6302`` after the PROM's write);
+     - *inferred* (a card reads ``0x7d00_6302`` after the PROM's write);
        *approximation* (the reset value, and that the other fields are kept)
 
 The PROM writes ``0x7d006322`` to the command register (*software expectation*:
@@ -454,7 +457,7 @@ entry the EFI variable ``VGACons`` marks primary (*software expectation*). The
 run below prints that the PROM selected the pipe by default, with no variable
 set, so no guest needs to set it (in that model run, which shows what the model
 does). The captured Prism has ``0017:00:00.0`` as its boot display too: it owns
-the VGA ports in ``/proc/ioports`` (*observed*).
+the VGA ports in ``/proc/ioports`` (*inferred*).
 
 .. _prism-graphics-rom:
 
@@ -490,7 +493,7 @@ and, only with a pipe fitted, the line::
 
     Default Kernel VGA console device selected: [0017:00:00.00]
 
-The segments are the real Prism's (*observed*). The PROM computes them from the
+The segments are the real Prism's (*inferred*). The PROM computes them from the
 module, the slab and the L1's letter: with ``l`` in place of ``b`` the first bus
 is ``0x0015`` and a ``DORADO`` (chips
 ``platforms/sn2/prism-pipe-enumeration.md``, *software expectation*). A trace of the TIOCA's configuration cycles shows the

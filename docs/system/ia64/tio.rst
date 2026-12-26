@@ -39,7 +39,8 @@ Sources
   tarball): register names,
   one-line notes and every field.
 - Four register dumps of a Prism (SAL 5.02, three SHub 1.2 nodes, two TIOs)
-  taken with SGI's ``errdmp`` on 2026-11-01, and the ``sn_topology`` file in the
+  taken with SGI's ``errdmp`` on 2026-11-01, which their owner has not
+  published, and the ``sn_topology`` file in the
   Linux console capture of the same machine. Dump ``15_44`` holds the reset
   values: the machine had restarted after a machine check, and both TIOs still
   have the NASID of a reset.
@@ -75,7 +76,7 @@ The identity word is the Crosstalk widget layout: revision in bits 31:28, part
 number in 27:12, manufacturer in 11:1 and a fixed 1 in bit 0 (*established*).
 The part is ``0x4422`` and the manufacturer ``0x24``. A Prism's two TIOs read
 ``0x2442_2049`` in the low half of ``node_id``, so theirs are revision 2
-(*observed*); the topology file calls the chip ``TIO_1.x``. The revision is the
+(*inferred*); the topology file calls the chip ``TIO_1.x``. The revision is the
 ``revision`` property and reads back in both the identity word and ``node_id``.
 The property is required and has no default: a device without it, or with a
 value above 15, does not realize.
@@ -85,7 +86,7 @@ A vector request that reads either word gets the port it arrived on in bit 56,
 by vector requests, takes the far end of each cable from this bit, and with two
 TIOs in a ring and the bit always 0 it follows a table it never filled
 (*software expectation*). A Prism's dumps read the bit as 1 in the TIO whose
-port 1 joins the node they were taken from and as 0 in the other (*observed*).
+port 1 joins the node they were taken from and as 0 in the other (*inferred*).
 A read by NASID returns 0 there in the model (*approximation*).
 
 Connections
@@ -122,8 +123,8 @@ NASIDs of TIOs are odd and those of SHubs even is *observed* for the SHubs
 and *inferred* for the TIOs, on the SAL 4.33 capture: its four processors sit
 at NASIDs 0, 2, 4 and 6, and its six TIOCA I/O addresses, decoded by hand,
 give NASIDs 7, 1, 3, 5, 9 and 11. The dumped Prism has its nodes at 0, 2 and 4
-and its TIOs at 1 and 3 (*observed*). A TIO comes out of reset as NASID 1
-(*observed*), so one TIO answers by NASID before the PROM numbers it. Two hold
+and its TIOs at 1 and 3 (*inferred*). A TIO comes out of reset as NASID 1
+(*inferred*), so one TIO answers by NASID before the PROM numbers it. Two hold
 the same number, and the model then reaches neither (*approximation*); the PROM
 numbers them over the network.
 
@@ -172,7 +173,7 @@ and ``itte`` are those of the chips README.
        a bit. The PROM's one read-modify-write sets those two fields; the model
        keeps bits 63:32 as written but for the arrival port in 56. A change of
        bits 45:32 moves every SHub's NASID map
-     - *observed* (the reset value, and ``0x0001_0001_2442_2049`` with Linux
+     - *inferred* (the reset value, and ``0x0001_0001_2442_2049`` with Linux
        up); *software expectation* (the PROM's use); *inferred* (that the low
        half is fixed)
    * - ``0x901d_0188``
@@ -196,7 +197,7 @@ and ``itte`` are those of the chips README.
      - ``TIO_NI0_LLP_STAT`` and ``TIO_NI1_LLP_STAT``, read-only: 9 when the port
        has a neighbour over an up cable, else 3; a write is refused. The PROM
        tests the low nibble of port 0
-     - *observed* (9 on both linked ports of both TIOs); *approximation* (3,
+     - *inferred* (9 on both linked ports of both TIOs); *approximation* (3,
        which is what an unlinked SHub 1 port reads most often)
    * - ``0xd000_1040`` + 0x10 k and ``0xd000_3040`` + 0x10 k, k < 4
      - link credit words of port 0 and port 1
@@ -204,7 +205,7 @@ and ``itte`` are those of the chips README.
        cable, else ``0x1800``; a write is refused. A model run of the PROM made eight refused reads of the first
        word of port 0; the SHub's port probe reads all four, so the other
        words are the same layout, unseen
-     - *observed* (the linked value, of port 1; port 0 also has ``0x18`` in
+     - *inferred* (the linked value, of port 1; port 0 also has ``0x18`` in
        bits 31:24, a captured credit count that depends on traffic);
        *approximation* (the unlinked value, a SHub 1's)
    * - ``0x9003_8000``
@@ -291,7 +292,7 @@ and ``itte`` are those of the chips README.
      - reads the count of the system's clock, as a SHub's ``SH_RTC`` does, once
        ``MAX_COUNT`` is not 0 and the source is not the internal one; before
        that it is storage
-     - *established* (a counter); *observed* (in each dump both of a Prism's
+     - *established* (a counter); *inferred* (in each dump both of a Prism's
        TIOs are a few seconds past the SHub read before them, though the PROM
        gives them different sources; in the dump after the reset they hold one
        value); *inferred* (that ``MAX_COUNT`` starts it); the internal source
@@ -300,7 +301,7 @@ and ``itte`` are those of the chips README.
      - ``itte``, ``TIO_ICE_FRZ_PIO_BIG_WINDOW_1`` to ``_7`` and one more
      - storage of all 64 bits, reset 0; entry i = 0 to 6 translates big window
        i + 1, see Corelet windows
-     - *established* (the fields and which window an entry serves); *observed*
+     - *established* (the fields and which window an entry serves); *inferred*
        (the reset value, and ``0x1_2003``, ``0x1_2002`` and ``0x1_2001`` in
        entries 4 to 6 of a Prism with Linux up); *approximation* (the storage of
        the other bits)
@@ -308,7 +309,7 @@ and ``itte`` are those of the chips README.
      - ``TIO_ICE_PMI_TX_DYN_CREDIT_STAT_CB3``: conveyor belt 3's state in bits
        33:32 and the credits from its corelet, the FPGA port, in 3:0
      - reads 3; a write is refused with a bus error
-     - *observed* (3 in both of a Prism's TIOs). The PROMs test the whole word against ``0xf``
+     - *inferred* (3 in both of a Prism's TIOs). The PROMs test the whole word against ``0xf``
        (corelet set-up) or its low nibble (widget scan), so 3 skips the CX
        port (*software expectation*); that ``0xf`` means a port exists is
        *inferred*
@@ -378,7 +379,7 @@ An entry is valid when bit 16 is set; bits 13:12 name the corelet and bits 7:0
 are bits 37:30 of the target address (*established*, SGI's list), so the access
 goes to corelet space at ``entry bits 7:0 << 30`` plus the offset within the
 window (*inferred* from the PROM's use of it). All eight read 0, every entry
-invalid, after a reset (*observed*). It stores each entry as ``0x1_0000 | corelet << 12 |
+invalid, after a reset (*inferred*). It stores each entry as ``0x1_0000 | corelet << 12 |
 target >> 30`` at ``0x8000_0008_0000_0000 | NASID << 38 | 0xb000_8800 + 8 i``;
 the model takes bit 35 as the global window and ignores bit 63, and what the
 two mean to the chip is *unknown*.
@@ -393,7 +394,7 @@ expectation*: the five windows Linux's firmware tables list for NASID 1 follow
 from it). Which arm of the PROM's address conversion each of its requests takes
 is *inferred*, and the field it adds in one arm was not read; the five windows
 come out the same either way. A Prism with Linux up holds these three entries in
-both its TIOs (*observed*).
+both its TIOs (*inferred*).
 
 A processor load of a TIOCA's PCI memory therefore needs the entry the PROM
 wrote and goes through the corelet's own decode (see :doc:`tioca`): the model
@@ -488,7 +489,7 @@ Reset and migration
 
 Reset gives every row its reset value, drops the word held and the reply bytes
 behind it, and sets ``node_id`` back to NASID 1, then moves the SHubs' NASID
-maps. A real reset keeps the count in ``TIO_RTC`` (*observed*); the model's
+maps. A real reset keeps the count in ``TIO_RTC`` (*inferred*); the model's
 clears it. A
 state load keeps ``node_id``, every storage word, ``itte``, the slot words
 and the reply queue, and moves the maps too. The cable links and the
@@ -522,7 +523,7 @@ change nothing, since the in-use run decodes ``0x9000_1800`` first, so no test
 can tell it apart.
 
 A Prism's TIOCAs are both on corelet 2, one a TIO and two TIOs a graphics module
-(*observed*: the topology file's widget number and the corelet number in the
+(*inferred*: the topology file's widget number and the corelet number in the
 bridges' own status words). The SAL 4.33 capture's six TIOCA I/O addresses over
 three graphics modules agree: all decode to the same offset, ``0x2300_0000``,
 corelet 2 and the I/O window at ``+0x300_0000``. How the PROM finds a TIO and

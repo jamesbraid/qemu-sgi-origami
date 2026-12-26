@@ -26,8 +26,9 @@ the guest.
 Facts are rated *established*, *observed*, *software expectation*,
 *inferred*, *approximation* or *unknown*, as on the other SGI pages. What comes
 from the PROM or from Linux's source is a *software expectation*, not a fact
-about the hardware. The *observed* facts are from one real Prism, below. No
-Prism specification is held.
+about the hardware. Facts read from one real Prism, below, are *inferred*: its
+owner has not published the capture or the dumps. No Prism specification is
+held.
 
 Sources
 -------
@@ -63,7 +64,7 @@ The machine
   L1 with type letter ``O``, and a PIC on the node's XIO port with the IO9
   card, as the Altix 350's riser (:ref:`altix350`). The IO9 is the optional
   card of the guide (007-4701-003 printed p. 31, *established*). The standard
-  IO10, which the real Prism carries (*observed*: ``10a9:100a``, ``10a9:100f``,
+  IO10, which the real Prism carries (*inferred*: ``10a9:100a``, ``10a9:100f``,
   a VSC7174 SATA controller and a BCM5701), has no model;
 - the XG2N graphics module: node 1 (a SHub 1 and two processors, 2 GiB), its
   L1, and two TIOs, ``tio`` and ``tio1``, each with a TIOCA on corelet 2 and a
@@ -82,19 +83,19 @@ Four NUMAlink cables join them in a ring:
    * - ``numalink0``
      - XG2N node NI0
      - base node NI1
-     - *observed*, with the third module between the two
+     - *inferred*, with the third module between the two
    * - ``tio-link``
      - XG2N node NI1
      - ``tio`` port 1
-     - *observed*: ``001c02`` NI1 to ``001b02#1`` port 1
+     - *inferred*: ``001c02`` NI1 to ``001b02#1`` port 1
    * - ``tio-peer``
      - ``tio`` port 0
      - ``tio1`` port 0
-     - *observed*: ``001b02#1`` to ``001b02#2``
+     - *inferred*: ``001b02#1`` to ``001b02#2``
    * - ``tio1-link``
      - ``tio1`` port 1
      - base node NI0
-     - *observed*: ``001b02#2`` port 1 to ``001c01`` NI0
+     - *inferred*: ``001b02#2`` port 1 to ``001c01`` NI0
 
 The third module, ``001c03``, sits in the first cable: its NI0 joins ``001c01``
 NI1 and its NI1 joins ``001c02`` NI0. The model leaves it out because the
@@ -114,7 +115,7 @@ Links 1 and 2 are the controller word links of ``tio`` and ``tio1`` at
 ``0x9003_8000``: the machine sets each TIO's ``chardev`` to its link, so a word
 the PROM writes there reaches this L1 and the L1's reply comes back through the
 TIO (:ref:`sgi-tio`). The link number is the slab the PROM then gives the TIO,
-and the real TIOs are slabs 1 and 2 of ``001b02`` (*observed*) next to the
+and the real TIOs are slabs 1 and 2 of ``001b02`` (*inferred*) next to the
 module's node ``001c02``; that they share the node's L1 is *inferred* from the
 shared rack and slot. The TIOs' links report no processor and no memory. A
 multi-link L1 starts outside console mode (the L1 model's rule for several
@@ -129,7 +130,7 @@ The first pipe, the two functions of an ATI R420 card (FireGL X3-256), is fitted
 by default on ``tio``'s bus, ``tioca-pci``. The catalogue has two graphics
 slots, as the Onyx 4's pipes are slots of its G2 (:ref:`sgi-sn-graphics-pipes`):
 ``xg2n-pipe`` at ``bus=tioca-pci,addr=0`` and ``xg2n-pipe-1`` at
-``bus=tioca1-pci,addr=0``. A real Prism's brick has a card on each (*observed*).
+``bus=tioca1-pci,addr=0``. A real Prism's brick has a card on each (*inferred*).
 The second slot is empty by default, since each pipe costs the host a rendering
 engine. ``-vga none`` leaves the default pipe out, and any graphics ``-device``
 replaces it, so a two-head Prism names both::
@@ -167,7 +168,7 @@ topology, with 4 to 8 processors, so the 4-processor minimum is the Power
 System's: Team Systems are Table 3-2. The pages were read directly in the PDF,
 and the printed content is *established*. That the XG2N of the smallest build
 holds two is *inferred* from those. The captured Prism's graphics brick has two
-on its node ``001c02`` (*observed*). With none, the PROM took a bus error while
+on its node ``001c02`` (*inferred*). With none, the PROM took a bus error while
 it initialized the headless node (`Model runs`_).
 
 The machine builds its wiring itself and reads the catalogue only for its
@@ -191,7 +192,7 @@ nothing (*software expectation*: the stock PROM, firmware registry entry
 request routine is at ``0xffac0420`` as :ref:`sgi-sn2-l1` cites it; chips
 ``devices/tio/prom-access-shub1.md`` at ``66230170``). A real Prism's TIOs are
 ``001b02#1`` and ``001b02#2`` in Linux's topology file, whose brick letter comes
-from the L1's answer by way of the PROM, so the letter is ``b`` (*observed*),
+from the L1's answer by way of the PROM, so the letter is ``b`` (*inferred*),
 the machine's default. The other two stay as settings because the PROM accepts
 them. The L1 and L2 guide's brick-type table has no XG2N (007-3938-004 printed
 p. 47, *established*), and the performance guide's ``gfxtopology`` sample
@@ -216,7 +217,7 @@ node's L1; on the Prism it is a list, one entry a module, because only the
 XG2N's L1 takes it. ``query-sgi-machines`` therefore has a definition for each:
 ``l1-type-code`` and, for the list, ``xg2n-type-code``.
 
-The TIOs' revision is 2, as the real ones' (*observed*, :ref:`sgi-tio`); it is
+The TIOs' revision is 2, as the real ones' (*inferred*, :ref:`sgi-tio`); it is
 also the lowest the PROM attaches a TIOCA for (*software expectation*: below it
 the PROM prints "Ignoring probe of rev 1 CA bus").
 

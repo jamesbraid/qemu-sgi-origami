@@ -49,6 +49,10 @@ Sources
   register encodings the drivers write, as software expectations, and Mesa
   7.11's classic r300 driver
   (:src:`mesa de8f22af2825 src/mesa/drivers/dri/r300/r300_state.c`).
+- The facts rated *inferred* for a Prism's R420s and their ROM come from the
+  unpublished 2026-11-01 capture of a Prism (chips ``platforms/sn2/prism.md``
+  at ``87bcf9ec7``, "Read on a real Prism"). The public lspci listing and the
+  2019 boot log keep *observed* where cited.
 - voyager, the reverse-engineering notes on the R300 in the Onyx4
   (https://github.com/jamesbraid/voyager). The pages cited here read shipped
   IRIX binaries (the option ROM images, the :term:`PROM` images and the user-space
@@ -132,22 +136,22 @@ The model presents:
      - ``0x00``, ``0000:0000``
      - same
      - ``0x80``, ``1002:4a4d``
-     - *approximation*; *observed* (the X3-256's, on a Prism)
+     - *approximation*; *inferred* (the X3-256's, on a Prism)
    * - Status, minimum grant
      - ``0x0000``, 0
      - same
      - ``0x02b0``, 8
-     - *approximation*; *observed* (the X3-256's, on a Prism)
+     - *approximation*; *inferred* (the X3-256's, on a Prism)
    * - Power management
      - none
      - none
      - version 2 at ``0x50``: D1 and D2, no PME
-     - *unknown* (X1 and X2); *observed* (the X3-256's, on a Prism)
+     - *unknown* (X1 and X2); *inferred* (the X3-256's, on a Prism)
    * - Interrupt pin
      - INTA
      - INTA
      - INTA
-     - *approximation*; *observed* (X3-256)
+     - *approximation*; *inferred* (X3-256)
    * - BAR 0
      - 128 MiB prefetchable memory, the frame buffer
      - 256 MiB
@@ -159,7 +163,7 @@ The model presents:
      - 256 bytes of I/O space
      - same
      - same
-     - *approximation*; *observed* (X3-256)
+     - *approximation*; *inferred* (X3-256)
    * - BAR 2
      - 64 KiB memory, the register window
      - same
@@ -216,7 +220,7 @@ and queue-depth fields and not the 64-bit one. The capability does nothing: no
 bridge consults it and no AGP transfer is modelled. The Prism's PROM enables its
 AGP path only when the status has bits 3 and 1 set
 (:ref:`prism-graphics-agp`), a *software expectation*. The offset, the status
-and the command bit that does not stay are *observed* on a Prism's two R420s;
+and the command bit that does not stay are *inferred* on a Prism's two R420s;
 the other products report the same, an *approximation*. It is off by default, which is the
 Onyx4's card.
 
@@ -417,7 +421,7 @@ R350 a DVI-I connector (``DVI-I-1``, a TMDS encoder and the TV DAC, DDC on
 ``GPIO_VGA_DDC``) and an S-video connector (``SVIDEO-1``, the TV DAC, no DDC).
 A ROM replaces that table. SGI's for the FireGL X3 lists two DVI-I connectors,
 the first on ``GPIO_DVI_DDC`` and the primary DAC, the second on ``GPIO_MONID``
-(``0x68``) and the second DAC, and an S-video one (*observed* in Linux's list from
+(``0x68``) and the second DAC, and an S-video one (*inferred* in Linux's list from
 a dump of the ROM; the board itself has no S-video connector). So on an X3
 ``monitor=dvi`` is the first DVI-I connector, and with a ROM fitted the comparator
 that reads set is the primary DAC's. With none it stays the second DAC's, where the
@@ -1860,7 +1864,7 @@ Model limits
 - The X1's memory size and the X1's and X2's revision and subsystem identity are
   *unknown*. The X3's option ROM is not held. ``CONFIG_MEMSIZE`` reports the
   memory the model has: on a Prism, whose slot fits 128 MiB, a real X3 reads
-  ``0x1000_0000``, 256 MiB, behind its 128 MiB BAR (*observed*).
+  ``0x1000_0000``, 256 MiB, behind its 128 MiB BAR (*inferred*).
 - The X3's secondary function has the two BARs a Prism shows and nothing behind
   them. Whether the second function is a second head, a window onto the same
   memory or something else is *unknown*.

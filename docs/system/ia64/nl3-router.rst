@@ -33,11 +33,14 @@ Sources
   R-brick port roles and the C-brick link rate of SGI 007-4579-001, and the
   driver guide's conflicting SC-brick rate.
 - chips ``platforms/sn2/README.md`` at ``2c040fcb``: the Altix 350's rate.
+- chips ``devices/router_nl3/README.md`` at ``a46c19dc8``, "A real router's
+  identification code": the JTAG scan of four R-bricks is its owner's own
+  unpublished read, with no output retained, so it is *inferred*.
 
 Which router an Altix 3700 has
 ------------------------------
 
-The R-bricks of a real Altix 3000 rack have this router (*observed*): a JTAG scan
+The R-bricks of a real Altix 3000 rack have this router (*inferred*): a JTAG scan
 of four of them read the identification code ``0x1301_7049`` from each, which is
 part ``0x3017``, revision 1, manufacturer ``0x24``. No register of one has been
 read. The published rates agree only in part. The
