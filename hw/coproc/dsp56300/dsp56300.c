@@ -883,22 +883,36 @@ static unsigned int irq_take(DSP56300State *s)
 
 /* ---- run loop ---------------------------------------------------------- */
 
+/* The pass through a DO loop is over: go round again, or pop the loop. */
+static void loop_end(DSP56300State *s)
+{
+    uint32_t hi, lo, la, lc;
+
+    if ((s->sr & DSP56300_SR_FV) || s->lc != 1) {
+        s->lc = (s->lc - 1) & M24;
+        s->npc = s->ss[s->sp & 0xf][0];
+    } else {
+        dsp_pull(s, &hi, &lo);
+        s->sr = (s->sr & ~(DSP56300_SR_LF | DSP56300_SR_FV)) |
+                (lo & (DSP56300_SR_LF | DSP56300_SR_FV));
+        dsp_pull(s, &la, &lc);
+        s->la = la;
+        s->lc = lc;
+    }
+}
+
+/*
+ * A pass also ends when RTS lands just past the last instruction, which is
+ * how a call as the last instruction comes back to the loop.
+ */
 static void finish_insn(DSP56300State *s, unsigned int len)
 {
-    if ((s->sr & DSP56300_SR_LF) && !(s->flow & FLOW_JUMP) &&
-        ((s->ipc + len - 1) & M24) == s->la) {
-        uint32_t hi, lo, la, lc;
-
-        if ((s->sr & DSP56300_SR_FV) || s->lc != 1) {
-            s->lc = (s->lc - 1) & M24;
-            s->npc = s->ss[s->sp & 0xf][0];
-        } else {
-            dsp_pull(s, &hi, &lo);
-            s->sr = (s->sr & ~(DSP56300_SR_LF | DSP56300_SR_FV)) |
-                    (lo & (DSP56300_SR_LF | DSP56300_SR_FV));
-            dsp_pull(s, &la, &lc);
-            s->la = la;
-            s->lc = lc;
+    if (s->sr & DSP56300_SR_LF) {
+        if (!(s->flow & FLOW_JUMP) &&
+            ((s->ipc + len - 1) & M24) == s->la) {
+            loop_end(s);
+        } else if ((s->flow & FLOW_RET) && s->npc == ((s->la + 1) & M24)) {
+            loop_end(s);
         }
     }
     s->pc = s->npc;

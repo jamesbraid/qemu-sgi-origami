@@ -19,6 +19,7 @@
 /* Flow flags a handler leaves in s->flow. */
 #define FLOW_JUMP 1u                    /* s->npc is a new target */
 #define FLOW_CALL 2u                    /* a subroutine call: long interrupt */
+#define FLOW_RET  4u                    /* RTS: s->npc is the return address */
 
 #define SP_SE 0x10u
 #define SP_UF 0x20u

@@ -465,7 +465,7 @@ static void op_rts(DSP56300State *s, uint32_t op)
     dsp_pull(s, &pc, &sr);
     s->icycles = 3;
     s->npc = pc;
-    s->flow |= FLOW_JUMP;
+    s->flow |= FLOW_JUMP | FLOW_RET;
 }
 
 static void op_reset(DSP56300State *s, uint32_t op)
