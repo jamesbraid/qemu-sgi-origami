@@ -2064,9 +2064,26 @@ board.
        ``0xbecb`` are required. Limitation: RAM answers at ``P:0x0200`` to
        ``0x303f``, ``0x3372`` to ``0x3fff`` and ``0xbecc`` to ``0xffff``
        although nothing shows it does, and a program that relied on P sharing
-       cells with X and Y at ``0x4000`` to ``0xbfff`` would see them apart.
+       cells with X and Y at ``0x4000`` to ``0xbfff`` would see them apart,
+       except in the update ranges of the next row.
      - *approximation*
      - The rows above.
+   * - The host queues update nodes for a DSP: it writes each node into Y
+       memory and links it from the queue head at ``Y:0x5f``, and the DSP's
+       update routine (``P:0x9ca8``, calling the node at ``P:0x9cbf`` on the
+       third DSP) runs the node's code as program words. That needs P to
+       show those Y cells. The model makes ``P:0xb000`` to ``0xb7ff`` on the
+       first DSP, ``P:0x7a00`` to ``0x7eff`` on the second and ``P:0x9800``
+       to ``0x9bff`` on the third and fourth the same words as the data RAM
+       at those addresses. The ranges are the library's update memory
+       (``Y:0x50`` holds the end of the third DSP's), and the fourth DSP's is
+       taken to match the third. How the board wires P to the data RAM
+       there is *unknown*. Limitation: P and data stay apart everywhere
+       else, and a node outside these ranges would not run.
+     - *approximation*
+     - The library's update-node routines and the update routine in the
+       third DSP's final program, the resource at
+       :src:`sonic-usp-library-smoke-4.0.3 0x45f60`
 
 DSP 2's serial port in the command path
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
