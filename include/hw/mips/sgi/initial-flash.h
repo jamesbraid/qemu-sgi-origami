@@ -90,7 +90,7 @@ typedef struct SGIIP35FlashValues {
  * Write @values into the IP35 configuration block of the PROM image at
  * @flash, with a flash program count of one, and set the block's
  * check_sum_adj so its byte sum is what it was: the PROM checks that sum,
- * as IP27 firmware does. The image need not carry the block's magic.
+ * as IP27 firmware does. An image without the block's magic is left alone.
  */
 void sgi_ip35_flash_configure(uint8_t *flash,
                               const SGIIP35FlashValues *values);

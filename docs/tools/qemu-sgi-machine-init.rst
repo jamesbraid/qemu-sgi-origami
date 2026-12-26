@@ -120,7 +120,8 @@ Each store starts from one of these:
   product's machine type and flash read and write cycle counts written into
   the image's configuration block. IP35 node flash holds the image in its
   first PROM position and the blank-media label in its second, with the mode
-  word and clock of the processor the selection fits. Octane boot flash
+  word and clock of the processor the selection fits. Both kinds of flash
+  leave alone a configuration block without the ``ip27conf`` magic. Octane boot flash
   holds the image followed by erased bytes. The O2's flash array is the
   image, with its PROM environment record rewritten when
   ``--prom-variable`` is given (the O2 machine page's *PROM environment*

@@ -261,6 +261,19 @@ static char *make_image(const char *name, size_t size, uint8_t seed)
     return path;
 }
 
+/* An IP35 image with a signed configuration block, as the stock one has. */
+static char *make_ip35_prom(void)
+{
+    char *path = make_image("ip35-prom", IP35_PROM_SIZE, 0x27);
+    g_autofree char *bytes = NULL;
+    gsize size;
+
+    g_assert_true(g_file_get_contents(path, &bytes, &size, NULL));
+    stq_be_p(bytes + IP27_CONFIG + 0x08, 0x69703237636f6e66ULL);
+    g_assert_true(g_file_set_contents(path, bytes, size, NULL));
+    return path;
+}
+
 static uint8_t *read_store(const char *dir, const char *name, gsize *size)
 {
     g_autofree char *path = g_strdup_printf("%s/%s.raw", dir, name);
@@ -1421,7 +1434,7 @@ int main(int argc, char **argv)
     g_test_add_func("/sgi-machine-init/bad-image-cleanup",
                     test_bad_image_cleanup);
     boot_prom = make_image("boot-prom", PAYLOAD_SIZE, 0x27);
-    ip35_prom = make_image("ip35-prom", IP35_PROM_SIZE, 0x27);
+    ip35_prom = make_ip35_prom();
     o2_prom = make_image("o2-prom", O2_PROM_SIZE, 0x31);
     altix_prom = make_image("altix-prom", ALTIX_PROM_SIZE, 0x45);
     io_prom = make_image("io-prom", IO_PROM_SIZE, 0x06);

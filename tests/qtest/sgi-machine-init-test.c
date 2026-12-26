@@ -18,7 +18,7 @@
 #define BOOT_WINDOW UINT64_C(0x1fc00000)
 
 #define IP27_FLASH_SIZE (1024 * 1024)
-/* A stock-shaped IP27 configuration block, so the product values apply. */
+/* A stock-shaped configuration block, so the product values apply. */
 #define IP27_CONFIG 0x60
 #define IP27_CONFIG_MAGIC 0x69703237636f6e66ULL
 #define IP27_PROM_SIZE 0x20000
@@ -36,7 +36,7 @@
 
 static char *scratch;
 
-/* A synthetic image: a pattern, with an IP27 configuration block if asked. */
+/* A synthetic image: a pattern, with a configuration block if asked. */
 static char *make_prom(const char *name, size_t size, bool ip27_config)
 {
     g_autofree uint8_t *bytes = g_malloc(size);
@@ -283,7 +283,7 @@ static void test_origin300(void)
 {
     static const unsigned int cpus[] = { 0 };
     const char *machine = "origin300,nodes=1";
-    g_autofree char *prom = make_prom("o300-prom", IP35_PROM_SIZE, false);
+    g_autofree char *prom = make_prom("o300-prom", IP35_PROM_SIZE, true);
     char *dir = create_state("o300", machine, prom, NULL);
     g_autofree char *attached = attach_state(machine, dir);
     QTestState *qts;
@@ -310,7 +310,7 @@ static void test_fuel(void)
 {
     static const unsigned int cpus[] = { 0 };
     const char *machine = "fuel,nodes=1";
-    g_autofree char *prom = make_prom("fuel-prom", IP35_PROM_SIZE, false);
+    g_autofree char *prom = make_prom("fuel-prom", IP35_PROM_SIZE, true);
     char *dir = create_state("fuel", machine, prom, NULL);
     g_autofree char *attached = attach_state(machine, dir);
     QTestState *qts;

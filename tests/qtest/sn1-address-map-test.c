@@ -127,6 +127,7 @@ static void io8_board_default_vector(uint8_t out[80])
 
 #define PROM_RESET UINT64_C(0x1fc00000)
 #define PROM_CONFIG_OFFSET UINT64_C(0x60)
+#define PROM_CONFIG_MAGIC UINT64_C(0x69703237636f6e66) /* "ip27conf" */
 #define FLASH_OBSERVED_OFFSET UINT64_C(0x1e0000)
 #define FLASH_INTERIOR_OFFSET UINT64_C(0x400000)
 /* Distinct from the -bios payload, so these reads identify their source. */
@@ -341,6 +342,7 @@ static char *create_prom(uint8_t first, uint8_t config, uint8_t last)
 
     image[0] = first;
     image[PROM_CONFIG_OFFSET] = config;
+    stq_be_p(image + PROM_CONFIG_OFFSET + 8, PROM_CONFIG_MAGIC);
     image[PROM_SIZE - 1] = last;
 
     fd = g_file_open_tmp("sn1-address-map-prom-XXXXXX.bin", &path, &error);
@@ -3977,6 +3979,7 @@ static char *create_flash_image(void)
     memset(image, 0, PROM_SIZE);
     image[0] = FLASH_LOWER_FIRST;
     image[PROM_CONFIG_OFFSET] = FLASH_LOWER_CONFIG;
+    stq_be_p(image + PROM_CONFIG_OFFSET + 8, PROM_CONFIG_MAGIC);
     image[PROM_SIZE - 1] = FLASH_LOWER_LAST;
     image[FLASH_PAYLOAD_TARGET] = 0xff;
     image[FLASH_PAYLOAD_TARGET + 1] = 0xff;

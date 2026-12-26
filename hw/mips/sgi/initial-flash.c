@@ -127,9 +127,15 @@ void sgi_ip35_flash_configure(uint8_t *flash,
                               const SGIIP35FlashValues *values)
 {
     uint8_t *config = flash + SGI_IP27_CONFIG_OFFSET;
-    uint8_t old_sum = sgi_ip27_config_byte_sum(config);
+    uint8_t old_sum;
     uint8_t new_sum;
 
+    if (ldq_be_p(config + SGI_IP27_CONFIG_MAGIC_OFFSET) !=
+        SGI_IP27_CONFIG_MAGIC) {
+        return;
+    }
+
+    old_sum = sgi_ip27_config_byte_sum(config);
     stl_be_p(config + SGI_IP27_CONFIG_CHECKSUM_OFFSET, 0);
     stl_be_p(config + SGI_IP27_CONFIG_MODE_WORD_OFFSET, values->cpu_mode_word);
     /* The low word of the 64-bit processor frequency. */
