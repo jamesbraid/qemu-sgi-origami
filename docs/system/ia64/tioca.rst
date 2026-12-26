@@ -22,9 +22,10 @@ Linux's register header and its provider are *software expectation* here, even
 where the chips repository grades a definition *established*: they say what
 software computes, not what the chip does. SGI's register list gives every
 register's name and fields (*established*) but no access types and no reset
-values. The *observed* values are from register dumps of a real Prism with a
-FireGL X3 on each of its two TIOCAs, one of which was taken as the machine
-restarted, before the PROM had set the bridges up.
+values. Values read from register dumps of a real Prism with a FireGL X3 on
+each of its two TIOCAs are *inferred*, because their owner has not published
+the dumps. One of them was taken as the machine restarted, before the PROM had
+set the bridges up, so it shows a warm restart and not a reset.
 
 Register names are the members of Linux's ``struct tioca`` and its ``CA_``
 masks; field names in capitals are SGI's. Every register the model keeps has a Linux name. Where the page says
@@ -157,10 +158,15 @@ expectation*). A register access of another width or alignment is refused with
 a bus error and logged under ``-d unimp`` (*approximation*). After a reset
 ``ca_control1`` reads ``0x05f0_0000_0a7f``, ``ca_control2``
 ``0x611f_ff0c_0000_0000``, ``ca_int_mask`` ``0x3e_dff1``, the ID and the status
-words what they read below, and every other named word 0 (*observed*, on both
-bridges of a Prism, but for one bit: the bridge whose card had been drawing kept
-bit 17 of ``ca_int_status``, so a real reset leaves that register alone. The
-model clears it, an *approximation*). So every interrupt is masked and the byte-swap, fast-write
+words what they read below, and every other named word 0. These are the words
+both bridges of a Prism held in a dump taken at a warm restart, which is not a
+reset value, so the whole choice is *inferred* (the owner's unpublished read).
+One bit differed: the bridge whose card had been drawing kept bit 17 of
+``ca_int_status``, so a real restart leaves that register alone. The model
+clears it, an *approximation* limited to that one register; the
+``/sgi-tioca/registers/storage-and-reset`` qtest reads it back as 0 after a
+reset, so a change of the choice fails it.
+So every interrupt is masked and the byte-swap, fast-write
 and prefetch enables are all set until the PROM writes them. Unnamed words
 reset to 0 (*approximation*). Access directions are *inferred* from the list's
 notes: the model keeps every register as storage except the rows marked below.
