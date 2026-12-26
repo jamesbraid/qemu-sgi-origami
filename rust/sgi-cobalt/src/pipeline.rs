@@ -6,7 +6,7 @@
 
 use std::fs::File;
 use std::sync::atomic::{fence, AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering::*};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -199,6 +199,10 @@ pub struct Front {
     call: Mutex<Option<Call>>,
     calling: AtomicBool,
     pub outbox: Arc<Outbox>,
+    /// Sets the interrupt line from the thread that moved it; false: not set, post it instead.
+    direct: OnceLock<Box<dyn Fn(bool) -> bool + Send + Sync>>,
+    /// Held across reading the word and setting the line, so the last set is the last read.
+    gate: Mutex<()>,
     pub stats: Stats,
     /// The guest's read-only page of the register window, which every read is served from
     /// (null: none). The writers below keep it equal to what `read` returns.
@@ -245,6 +249,8 @@ impl Front {
             call: Mutex::new(None),
             calling: AtomicBool::new(false),
             outbox,
+            direct: OnceLock::new(),
+            gate: Mutex::new(()),
             stats: Stats::default(),
             page: AtomicPtr::new(std::ptr::null_mut()),
             poll: AtomicBool::new(false),
@@ -403,18 +409,46 @@ impl Front {
         self.wake();
     }
 
-    /// Tell the shell that an update moved the line; it reads the line from the word.
+    /// An update moved the line. Set it from here if the shell lets us, else post it for the pump.
     fn post_moved(&self, moved: Moved) {
-        if let Some(up) = moved {
-            if up {
-                prof::irq_rose();
-            }
+        let Some(up) = moved else { return };
+        if up {
+            prof::irq_rose();
+        }
+        if !self.set_directly() {
             self.outbox.post(Event::Irq);
         }
     }
 
+    /// The line as the word and the fault flag give it.
+    fn line(&self) -> bool {
+        self.irq.line() && !self.faulted.load(Acquire)
+    }
+
+    /// Read the word and set the line from it in one step. Updaters each do this after their
+    /// update, so whichever goes last read the final word.
+    fn set_directly(&self) -> bool {
+        let Some(set) = self.direct.get() else {
+            return false;
+        };
+        let _g = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+        set(self.line())
+    }
+
+    /// The shell sets the line from the processor's thread through `set`, which must not need the
+    /// big lock. Once, before the first write.
+    pub fn set_direct(&self, set: Box<dyn Fn(bool) -> bool + Send + Sync>) {
+        let _ = self.direct.set(set);
+    }
+
+    /// The shell's pump: set the line from the word, in order with `set_directly`.
+    pub fn sync_line(&self, set: impl FnOnce(bool)) {
+        let _g = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+        set(self.irq_level());
+    }
+
     pub fn irq_level(&self) -> bool {
-        let up = self.irq.line() && !self.faulted.load(Acquire);
+        let up = self.line();
         if up {
             prof::irq_pumped();
         }

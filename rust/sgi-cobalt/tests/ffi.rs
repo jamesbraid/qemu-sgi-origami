@@ -51,6 +51,7 @@ fn config(trace: *const std::ffi::c_char) -> IrisCobaltConfig {
         thread_leave: None,
         render_threads: 0,
         lazy_writeback: 0,
+        irq_deliver: None,
     }
 }
 

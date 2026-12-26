@@ -1076,20 +1076,21 @@ static void mc_migration(void)
     unlink(uri + 5);
 }
 
-static void ic_migration(void)
+static void ic_migration(const void *data)
 {
+    unsigned n = GPOINTER_TO_UINT(data);
     g_autofree char *uri = g_strdup_printf("unix:%s/migrate", tmp_dir);
     QTestState *from = start("");
     QTestState *to = start("-incoming defer");
 
     qtest_writel(from, IC_ID, 0x04000000 | ID_ENABLE);
-    start_line(from, 12, 0x30);
-    qtest_writel(from, HI(12), 0x00123456);
-    line(from, 12, 1);
+    start_line(from, n, 0x30);
+    qtest_writel(from, HI(n), 0x00123456);
+    line(from, n, 1);
     /* A second rise is held at the save. */
-    qtest_writel(from, LO(12), LEVEL | 0x31);
-    line(from, 12, 0);
-    line(from, 12, 1);
+    qtest_writel(from, LO(n), LEVEL | 0x31);
+    line(from, n, 0);
+    line(from, n, 1);
     qtest_clock_set(to, qtest_clock_step(from, 10000));
     qtest_qmp_assert_success(to,
         "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
@@ -1097,15 +1098,15 @@ static void ic_migration(void)
     sgi_migrate_resume(to);
 
     g_assert_cmphex(qtest_readl(to, IC_ID), ==, 0x04000100);
-    g_assert_cmphex(qtest_readl(to, LO(12)), ==, LEVEL | 0x31);
-    g_assert_cmphex(qtest_readl(to, HI(12)), ==, 0x00123456);
+    g_assert_cmphex(qtest_readl(to, LO(n)), ==, LEVEL | 0x31);
+    g_assert_cmphex(qtest_readl(to, HI(n)), ==, 0x00123456);
     /* The held rise leaves from the saved timer, with no register write. */
     assert_irr(to, 0, "48(level)");
     qtest_clock_step(to, RISE_SPACING_NS - 10000);
     assert_irr(to, 0, "48(level) 49(level)");
-    qtest_writel(to, LO(12), LEVEL | 0x32);
-    line(to, 12, 0);
-    line(to, 12, 1);
+    qtest_writel(to, LO(n), LEVEL | 0x32);
+    line(to, n, 0);
+    line(to, n, 1);
     assert_irr(to, 0, "48(level) 49(level)");
     qtest_clock_step(to, RISE_SPACING_NS);
     assert_irr(to, 0, "48(level) 49(level) 50(level)");
@@ -1115,15 +1116,16 @@ static void ic_migration(void)
 }
 
 /* A line on and delivered at the save is not delivered again by a rewrite. */
-static void ic_migration_delivered(void)
+static void ic_migration_delivered(const void *data)
 {
+    unsigned n = GPOINTER_TO_UINT(data);
     g_autofree char *uri = g_strdup_printf("unix:%s/migrate", tmp_dir);
     QTestState *from = start("");
     QTestState *to = start("-incoming defer");
 
     enable(from);
-    start_line(from, 12, 0x30);
-    line(from, 12, 1);
+    start_line(from, n, 0x30);
+    line(from, n, 1);
     qtest_clock_set(to, qtest_clock_step(from, 10 * RISE_SPACING_NS));
     qtest_qmp_assert_success(to,
         "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
@@ -1131,11 +1133,11 @@ static void ic_migration_delivered(void)
     sgi_migrate_resume(to);
 
     assert_irr(to, 0, "48(level)");
-    qtest_writel(to, LO(12), LEVEL | 0x31);
+    qtest_writel(to, LO(n), LEVEL | 0x31);
     qtest_clock_step(to, 10 * RISE_SPACING_NS);
     assert_irr(to, 0, "48(level)");
-    line(to, 12, 0);
-    line(to, 12, 1);
+    line(to, n, 0);
+    line(to, n, 1);
     assert_irr(to, 0, "48(level) 49(level)");
     qtest_quit(from);
     qtest_quit(to);
@@ -1169,9 +1171,15 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-cobalt/ic/destination", ic_destination);
     qtest_add_func("/sgi-cobalt/ic/reset", ic_reset);
     qtest_add_func("/sgi-cobalt/ic/unmodelled", ic_unmodelled);
-    qtest_add_func("/sgi-cobalt/ic/migration", ic_migration);
-    qtest_add_func("/sgi-cobalt/ic/migration-delivered",
-                   ic_migration_delivered);
+    qtest_add_data_func("/sgi-cobalt/ic/migration", GUINT_TO_POINTER(12),
+                        ic_migration);
+    qtest_add_data_func("/sgi-cobalt/ic/migration-delivered",
+                        GUINT_TO_POINTER(12), ic_migration_delivered);
+    /* The engine's entry has its own state, saved in the same fields. */
+    qtest_add_data_func("/sgi-cobalt/ic/migration-engine-line",
+                        GUINT_TO_POINTER(25), ic_migration);
+    qtest_add_data_func("/sgi-cobalt/ic/migration-delivered-engine-line",
+                        GUINT_TO_POINTER(25), ic_migration_delivered);
     qtest_add_func("/sgi-cobalt/mc/registers", mc_registers);
     qtest_add_func("/sgi-cobalt/mc/counter", mc_counter);
     qtest_add_func("/sgi-cobalt/mc/banks", mc_banks);

@@ -12,6 +12,8 @@
 #include "gpu-prereq.h"
 #include "qobject/qdict.h"
 #include "sgi-migrate.h"
+#include "hw/core/registerfields.h"
+#include "../../hw/i386/sgi/cobalt.h"
 
 #define ENGINE 0xc8000000ULL
 #define COBALT "/machine/cobalt"
@@ -37,6 +39,10 @@
 #define LINK_SYNC 4
 #define APERTURE(id) (0x80000000ULL + ((uint64_t)(id) << 24))
 #define POOL_FLUSH 0xc0000000ULL
+#define IC_ID ((uint64_t)COBALT_APIC_PHYS + A_COBALT_APIC_ID)
+#define IC_LO(n) ((uint64_t)COBALT_APIC_PHYS + A_COBALT_APIC_LO + \
+                  COBALT_APIC_LO_STRIDE * (n))
+#define IC_LEVEL R_COBALT_APIC_LO_LEVEL_MASK
 
 static char *tmp_dir;
 static char *log_path;
@@ -958,13 +964,22 @@ static const uint8_t spin_boot[] = {
 #define FLASH_SIZE (512 * 1024)
 #define SPIN_BOOT_AT 0x7c000
 
+static void write_spin_image(const char *path)
+{
+    g_autofree uint8_t *image = g_malloc(FLASH_SIZE);
+
+    memset(image, 0xff, FLASH_SIZE);
+    memcpy(image + SPIN_BOOT_AT, spin_boot, sizeof(spin_boot));
+    memcpy(image + FLASH_SIZE - 16, (uint8_t[]){ 0xe9, 0x0d, 0xc0 }, 3);
+    g_assert_true(g_file_set_contents(path, (char *)image, FLASH_SIZE, NULL));
+}
+
 /*
  * A vCPU reading a register while the main loop's timed look of a parked
  * engine runs gets the register, not the re-entrancy guard's dropped access.
  */
 static void vcpu_reads_while_parked(void)
 {
-    g_autofree uint8_t *image = g_malloc(FLASH_SIZE);
     g_autofree char *path = g_strdup_printf("%s/spin.bin", tmp_dir);
     g_autofree char *args = g_strdup_printf("-accel tcg -bios %s", path);
     QTestState *qts;
@@ -973,10 +988,7 @@ static void vcpu_reads_while_parked(void)
         g_test_skip("no TCG");
         return;
     }
-    memset(image, 0xff, FLASH_SIZE);
-    memcpy(image + SPIN_BOOT_AT, spin_boot, sizeof(spin_boot));
-    memcpy(image + FLASH_SIZE - 16, (uint8_t[]){ 0xe9, 0x0d, 0xc0 }, 3);
-    g_assert_true(g_file_set_contents(path, (char *)image, FLASH_SIZE, NULL));
+    write_spin_image(path);
     qts = start(args);
     buffers(qts);
     go(qts, 0);
@@ -991,13 +1003,88 @@ static void vcpu_reads_while_parked(void)
     unlink(path);
 }
 
+/* The local APIC's interrupt request bytes, as `info lapic` prints them. */
+static char *irr(QTestState *qts)
+{
+    g_autofree char *out = qtest_hmp(qts, "info lapic 0");
+    char *line = strstr(out, "IRR\t");
+    char *end;
+
+    g_assert_nonnull(line);
+    end = strchr(line, '\n');
+    g_assert_nonnull(end);
+    return g_strstrip(g_strndup(line + 4, end - line - 4));
+}
+
+static void assert_irr(QTestState *qts, const char *expect)
+{
+    g_autofree char *got = NULL;
+
+    /* The pump's delivery follows the stop by a bottom half. */
+    for (unsigned i = 0; i < 100; i++) {
+        g_free(got);
+        got = irr(qts);
+        if (!g_strcmp0(got, expect)) {
+            return;
+        }
+        g_usleep(10000);
+    }
+    g_assert_cmpstr(got, ==, expect);
+}
+
+/* An idle stop: start at a node nobody closes, then ring the doorbell. */
+static void idle_stop(QTestState *qts)
+{
+    go(qts, 0);
+    wr(qts, DOORBELL, 0x400);
+}
+
+/*
+ * Under KVM the line ends equal to cause & enable whether the processor's
+ * thread or the pump sets it: a disabled stop sends nothing, an enable
+ * sends, and the fall in between lets that rise through.
+ */
+static void kvm_line_follows_the_word(const void *data)
+{
+    g_autofree char *path = g_strdup_printf("%s/spin-kvm.bin", tmp_dir);
+    g_autofree char *args = g_strdup_printf(
+        "-accel kvm -global sgi-cobalt-engine.x-direct-irq=%s -bios %s",
+        data ? "on" : "off", path);
+    QTestState *qts;
+
+    if (!qtest_has_accel("kvm") || access("/dev/kvm", R_OK | W_OK)) {
+        qtest_prereq_missing("KVM", "no usable /dev/kvm");
+        return;
+    }
+    write_spin_image(path);
+    qts = start(args);
+    qtest_writel(qts, IC_ID, R_COBALT_APIC_ID_ENABLE_MASK);
+    qtest_writel(qts, IC_LO(LINE), IC_LEVEL | 0x30);
+    buffers(qts);
+    idle_stop(qts);
+    g_assert_cmphex(rd(qts, CAUSE), ==, CAUSE_IDLE);
+    assert_irr(qts, "48(level)");
+    /* The word falls with the cause; a rise after the wait is a new message. */
+    wr(qts, CAUSE, ~CAUSE_IDLE);
+    qtest_writel(qts, IC_LO(LINE), IC_LEVEL | 0x31);
+    wr(qts, ENABLE, 0);
+    g_usleep(5000);
+    idle_stop(qts);
+    g_assert_cmphex(rd(qts, CAUSE), ==, CAUSE_IDLE);
+    g_usleep(50000);
+    assert_irr(qts, "48(level)");
+    wr(qts, ENABLE, CAUSE_IDLE);
+    assert_irr(qts, "48(level) 49(level)");
+    qtest_quit(qts);
+    unlink(path);
+}
+
 /*
  * Another thread (a second vCPU's stand-in) kicks the doorbell while a vCPU
  * polls ENABLE: no poll is refused as re-entrant.
  */
 static void smp_polls(const char *machine, const char *smp)
 {
-    g_autofree uint8_t *image = g_malloc(FLASH_SIZE);
     g_autofree char *path = g_strdup_printf("%s/spin-smp.bin", tmp_dir);
     g_autofree char *args = g_strdup_printf("-accel tcg -smp %s -bios %s", smp,
                                             path);
@@ -1007,10 +1094,7 @@ static void smp_polls(const char *machine, const char *smp)
         g_test_skip("no TCG");
         return;
     }
-    memset(image, 0xff, FLASH_SIZE);
-    memcpy(image + SPIN_BOOT_AT, spin_boot, sizeof(spin_boot));
-    memcpy(image + FLASH_SIZE - 16, (uint8_t[]){ 0xe9, 0x0d, 0xc0 }, 3);
-    g_assert_true(g_file_set_contents(path, (char *)image, FLASH_SIZE, NULL));
+    write_spin_image(path);
     machine_name = machine;
     qts = start(args);
     machine_name = "visws320";
@@ -2399,6 +2483,10 @@ int main(int argc, char **argv)
     add_both("gpu-property", gpu_property);
     qtest_add_func("/sgi-cobalt-engine/vcpu-reads-while-parked",
                    vcpu_reads_while_parked);
+    qtest_add_data_func("/sgi-cobalt-engine/kvm/line-follows-the-word-direct",
+                        GINT_TO_POINTER(1), kvm_line_follows_the_word);
+    qtest_add_data_func("/sgi-cobalt-engine/kvm/line-follows-the-word-pump",
+                        NULL, kvm_line_follows_the_word);
     qtest_add_func("/sgi-cobalt-engine/smp2-polls", smp2_polls);
     qtest_add_func("/sgi-cobalt-engine/smp4-polls", smp4_polls);
     qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/smp2-polls", smp2_polls,

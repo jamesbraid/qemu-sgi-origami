@@ -18,6 +18,8 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/core/resettable.h"
 #include "migration/vmstate.h"
+#include "hw/pci/msi.h"
+#include "system/kvm.h"
 #include "system/memory.h"
 #include "system/qtest.h"
 #include "system/runstate.h"
@@ -25,6 +27,7 @@
 #include "hw/display/sgi-gpu-engine.h"
 #include "sgi_cobalt.h"
 #include "sgi-arsenic.h"
+#include "sgi-cobalt.h"
 #include "sgi-cobalt-engine.h"
 #include "trace.h"
 
@@ -67,6 +70,10 @@ struct SGICobaltEngineState {
     /* Arsenic's scan-out, and the lend of the frames this engine composes for it. */
     SGIArsenicState *display;
     SgiGpuEngineLend *lend;
+    /* The chip the line goes to, for setting it from the engine's thread. */
+    SGICobaltState *cobalt;
+    /* x-direct-irq: under KVM, let the engine's thread send the message. */
+    bool direct_irq;
     qemu_irq irq;
     /* Pulses on every register write, for the board's task-priority patcher. */
     qemu_irq regs_written;
@@ -176,10 +183,41 @@ static void cobalt_pool_sync(SGICobaltEngineState *s)
     }
 }
 
+static void cobalt_set_line(void *opaque, int level)
+{
+    SGICobaltEngineState *s = opaque;
+
+    qemu_set_irq(s->irq, level);
+}
+
+/* In order with the engine thread's own sets: the last set is the last read. */
 static void cobalt_update_irq(SGICobaltEngineState *s)
 {
-    qemu_set_irq(s->irq, iris_engine_irq_levels(s->engine) & 1);
+    sgi_cobalt_irq_sync(s->engine, cobalt_set_line, s);
 }
+
+#ifdef CONFIG_KVM_IS_POSSIBLE
+static void cobalt_send_msi(void *opaque, uint64_t addr, uint32_t data)
+{
+    MSIMessage msg = { .address = addr, .data = data };
+    int ret = kvm_irqchip_send_msi(kvm_state, msg);
+
+    if (ret < 0) {
+        error_report_once("sgi-cobalt-engine: KVM injection failed, "
+                          "MSI lost (%s)", strerror(-ret));
+    }
+}
+
+/* No BQL here, and none may be taken: its holder may be waiting for us. */
+static int cobalt_irq_deliver(void *user, int level)
+{
+    SGIEngineHostCtx *c = user;
+    SGICobaltEngineState *s = c->opaque;
+
+    return sgi_cobalt_set_line_direct(s->cobalt, SGI_COBALT_ENGINE_LINE,
+                                      level, cobalt_send_msi, NULL);
+}
+#endif
 
 static void cobalt_stop_machine(void)
 {
@@ -830,6 +868,12 @@ static void cobalt_realize(DeviceState *dev, Error **errp)
         /* x-gpu=gpu completes markers on submission and writes back lazily. */
         .lazy_writeback = s->gpu == COBALT_GPU_GPU,
     };
+#ifdef CONFIG_KVM_IS_POSSIBLE
+    if (kvm_enabled() && kvm_irqchip_in_kernel() && s->cobalt &&
+        s->direct_irq) {
+        cfg.irq_deliver = cobalt_irq_deliver;
+    }
+#endif
     /* The threads have no BQL, so their DMA is the RAM-only path. */
     s->host = (SGIEngineHostCtx) {
         .as = &s->dma_as,
@@ -1032,6 +1076,11 @@ static const Property cobalt_properties[] = {
     DEFINE_PROP_LINK("display", SGICobaltEngineState, display,
                      TYPE_SGI_ARSENIC, SGIArsenicState *),
     /* Threads that draw 3D triangles tile by tile; 0 draws on one thread. */
+    /* The Cobalt chip, which lets the engine's thread send its interrupt. */
+    DEFINE_PROP_LINK("cobalt", SGICobaltEngineState, cobalt,
+                     TYPE_SGI_COBALT, SGICobaltState *),
+    /* Under KVM with an in-kernel irqchip: off keeps the bottom half. */
+    DEFINE_PROP_BOOL("x-direct-irq", SGICobaltEngineState, direct_irq, true),
     DEFINE_PROP_UINT32("x-render-threads", SGICobaltEngineState,
                        render_threads, 4),
     /* How many writes of each CPU window run the trace shows the value of. */

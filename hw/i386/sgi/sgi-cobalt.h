@@ -18,4 +18,14 @@ OBJECT_DECLARE_SIMPLE_TYPE(SGICobaltState, SGI_COBALT)
 /* Interrupt controller entries, and so GPIO inputs, numbered 0 to 29. */
 #define SGI_COBALT_LINES 30
 
+/*
+ * Set entry n's wire from a thread that does not hold the BQL, calling
+ * send(opaque, address, data) for the message a rise owes. Nonzero: done. Zero:
+ * the caller sets the wire with qemu_set_irq under the BQL instead.
+ */
+int sgi_cobalt_set_line_direct(SGICobaltState *s, int n, int level,
+                               void (*send)(void *opaque, uint64_t addr,
+                                            uint32_t data),
+                               void *opaque);
+
 #endif
