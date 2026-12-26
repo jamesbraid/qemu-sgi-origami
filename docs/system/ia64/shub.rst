@@ -289,7 +289,8 @@ core as a bus error. Access is little endian.
      - ``0x1_0003_2000``, ``0x1_0003_2800``, ``0x1_0005_2000``,
        ``0x1_0005_2800``
      - ``SH_MD_DQLP_MMR_XPIORD_XDIR_ENTRY`` and ``YPIORD_YDIR_ENTRY``, and the
-       same of ``DQRP``: "directory pio read data". Read 0. Writes are refused.
+       same of ``DQRP``: the data a directory read through programmed I/O
+       returns. Read 0. Writes are refused.
    * - ``SH_JTAG_CONFIG``
      - ``0x1_1006_0500``
      - Reads 0 (200 MHz). Writes are refused.
@@ -512,8 +513,9 @@ core as a bus error. Access is little endian.
        rising edge of the junk-bus 16550's interrupt line. The alias clears it even while the line is high and the bit is not set again (an *approximation*): a Linux 2.6.x interrupt entry re-reads the register after the handlers and sends itself a message if bit 20 is set, so a re-latch would loop until something clears the UART source (*inferred*, from public source; the machine page's estimates table has the evidence). A message is sent only when the bit goes from clear to set, as
        its first rule says. When the line rises with the bit clear and ``SH_LOCAL_INT5_ENABLE``
        has bit 13 set, the message in ``SH_LOCAL_INT5_CONFIG`` is delivered, which
-       is vector ``0xe9`` for the PROM's value. SGI's register list calls the
-       bit ``UART_INT``, "Enable Junk Bus UART Interrupt" (*established*).
+       is vector ``0xe9`` for the PROM's value. SGI's register list names the
+       bit ``UART_INT`` and makes it the enable of that interrupt
+       (*established*, :src:`cd-ist-3.24 shub_01_mmrs`).
    * - ``SH_PTC_0`` / ``SH_PTC_1`` (2, stride 0x80)
      - ``0x1_101a_0000``, ``0x1_101a_0080``
      - Write-only, 8 bytes. A write to the first stores the parameter word:
@@ -863,7 +865,7 @@ Ratings
   the coherence and speculation enables and the message colour (4:0), five
   attribute-mismatch checks (9:5), a bogus-write suppression bit (10), the
   invalidate-acknowledge consolidation (11), a snoop error enable (12), a
-  revision (15:13), eight "fun scratch bits" (23:16), the system flush interval
+  revision (15:13), eight scratch bits (23:16), the system flush interval
   (47:32) and its duration (63:48). The 2.4 header names the last two
   differently and lists 21:16 as reserved. The boot OR ``0x3b03f7`` sets some of
   the scratch bits, so the model stores the whole word and applies no write

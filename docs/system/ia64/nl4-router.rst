@@ -129,8 +129,8 @@ These registers do not store what is written:
 - The error clears, ``R4_LB_ERROR_CLEAR`` at ``0x2018`` and
   ``R4_PORTn_ERROR_CLEAR`` at ``+0x2208`` of a port, are aliases of the error
   summaries at ``0x2010`` and ``+0x2200``. A one written to a clear clears that
-  bit of the summary (*established* for the local block, whose note says
-  "Write-One-Clear"; *inferred* for the ports). A read returns the summary
+  bit of the summary (*established* for the local block, whose note makes a
+  write of one clear the bit; *inferred* for the ports). A read returns the summary
   (*inferred*).
 
 Board connections
