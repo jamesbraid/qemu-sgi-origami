@@ -144,6 +144,8 @@ typedef struct MIPSCPUConfig {
     bool fp_single_result_clears_upper;
     /* Floating-point L format requires MIPS III 64-bit operation mode. */
     bool fp_l_format_requires_64bit_mode;
+    /* With FR=0 an L format operand is an even/odd register pair, as D is. */
+    bool fp_l_format_uses_fr0_pair;
     /* Floating-point ABS and NEG are arithmetic and validate operands. */
     bool fp_abs_chs_are_arithmetic;
     /* Undefined floating-point formats take Unimplemented Operation. */

@@ -65,6 +65,7 @@ typedef struct DisasContext {
     bool xx_mips4_fp_unimplemented;
     bool fp_single_result_clears_upper;
     bool fp_l_format_requires_64bit_mode;
+    bool fp_l_format_uses_fr0_pair;
     bool fp_abs_chs_are_arithmetic;
     bool fp_undefined_format_unimplemented;
     bool cop2_absent_cu2_selects_exception;
