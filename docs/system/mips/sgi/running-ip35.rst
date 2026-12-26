@@ -13,10 +13,10 @@ The ``origin300`` and ``fuel`` machines and the Origin 3000 family
 the machine refuses an empty image and one over 8 MiB; :doc:`prom-image` says
 what it accepts. The machines refuse ``-kernel``.
 
-Given only ``-bios``, the PROM's writes to its boot flash do not persist
-and it cannot get past its first reset (:ref:`sgi-ip35-firmware`). Start
-these machines on stores that :doc:`/tools/qemu-sgi-machine-init`
-creates, as the commands below do. The IP53 products are on
+Given only ``-bios``, what the PROM writes to its boot flash is lost when
+QEMU exits (:ref:`sgi-ip35-firmware`). To keep it, start these machines on
+stores that :doc:`/tools/qemu-sgi-machine-init` creates, as the commands
+below do. The IP53 products are on
 :doc:`running-ip53`.
 
 On the Origin 300, :test:`origin300_prom` runs the stock PROM and

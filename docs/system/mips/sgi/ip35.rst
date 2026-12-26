@@ -1265,7 +1265,9 @@ Given only ``-bios``, each node has a new boot flash in memory. The PROM can
 program it and finds its changes after a reset, but they are lost when QEMU
 exits. ``qemu-sgi-machine-init`` (:doc:`/tools/qemu-sgi-machine-init`)
 writes the same flash to a file, with the timekeeper stores, from the same
-PROM image. With every store bound, ``-bios`` may be left out.
+PROM image. Only a node with no processors differs: in memory its
+configuration block stays as the image has it. With every store bound,
+``-bios`` may be left out.
 
 .. list-table::
    :header-rows: 1
