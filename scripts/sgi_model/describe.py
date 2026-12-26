@@ -239,6 +239,7 @@ def _ip32_parts(_topology: dict) -> dict:
             _use("rom-at29c040a-lower-lock", "unlocked"),
             _use("rom-at29c040a-upper-lock", "unlocked"),
             _use("identity-eprom-file"), _use("iris-renderer", "off"),
+            _use("vice", "off"),
             _use("idle-detect", "off")]}
 
 

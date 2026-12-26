@@ -33,6 +33,7 @@
 #include "hw/mips/sgi/crime.h"
 #include "hw/mips/sgi/mace.h"
 #include "hw/mips/sgi/o2-rom.h"
+#include "hw/mips/sgi/regs/crime.h"
 #include "hw/mips/sgi/sgi-board-cdrom.h"
 #include "hw/mips/sgi/sgi-board-mac.h"
 #include "hw/mips/sgi/sgi-cpu.h"
@@ -71,6 +72,9 @@
 #define O2_GBE_BASE 0x16000000ULL
 #define O2_VICE_BASE 0x17000000ULL
 #define O2_VICE_SIZE (1 * MiB)
+/* The specification's Vice-C, "TRE", and the chip's one 15 ns clock. */
+#define O2_VICE_PART_ID 0xe3
+#define O2_VICE_CLOCK_HZ 66666666
 #define O2_PCI_LOW_IO 0x18000000ULL
 #define O2_AIC_PCI_VIEW 0x1a000000ULL
 #define O2_PCI_HIGH_VIEW 0x280000000ULL
@@ -123,6 +127,9 @@ typedef struct O2MachineState {
     MemoryListener private_memory_listener;
     MemoryRegion cpu_uncached_physical;
     MemoryRegion vice_window;
+    MemoryRegion vice_dma;
+    MemoryRegion vice_dma_ram[3];
+    bool vice;
     Clock *cpuclk;
     PCIBus *pci_bus;
     PCIDevice *aic[2];
@@ -763,6 +770,22 @@ static void o2_set_iris_renderer(Object *obj, bool value, Error **errp)
     s->iris_renderer = value;
 }
 
+static bool o2_get_vice(Object *obj, Error **errp)
+{
+    return ((O2MachineState *)obj)->vice;
+}
+
+static void o2_set_vice(Object *obj, bool value, Error **errp)
+{
+    O2MachineState *s = (O2MachineState *)obj;
+
+    if (phase_check(PHASE_MACHINE_INITIALIZED)) {
+        error_setg(errp, "vice cannot change once the machine is built");
+        return;
+    }
+    s->vice = value;
+}
+
 enum {
     O2_PRIVATE_DECODED,
     O2_PRIVATE_RAM,
@@ -1151,6 +1174,43 @@ static const MemoryRegionOps o2_vice_ops = {
     .impl.max_access_size = 8,
     .impl.unaligned = true,
 };
+
+static void o2_add_vice(O2MachineState *s, DeviceState *crime)
+{
+    static const uint64_t windows[] = {
+        CRIME_PHYS_FULL_MEM_BASE, CRIME_PHYS_NOECC_MEM_BASE,
+        CRIME_PHYS_LOW_ALIAS_BASE,
+    };
+    static const uint64_t sizes[] = { 1 * GiB, 1 * GiB,
+                                      CRIME_PHYS_LOW_ALIAS_BYTES };
+    static const char *const names[] = {
+        "o2.vice-ram", "o2.vice-ram-no-ecc", "o2.vice-ram-low",
+    };
+    DeviceState *vice = qdev_new("sgi-vice");
+
+    object_property_add_child(OBJECT(s), "vice-chip", OBJECT(vice));
+    /*
+     * The specification reserves low memory, but IRIX writes the CPU's low
+     * page numbers into VICE's translation entries.
+     */
+    memory_region_init(&s->vice_dma, OBJECT(s), "o2.vice-dma", 4 * GiB);
+    for (unsigned i = 0; i < ARRAY_SIZE(windows); i++) {
+        memory_region_init_alias(&s->vice_dma_ram[i], OBJECT(s), names[i],
+                                 get_system_memory(), windows[i], sizes[i]);
+        memory_region_add_subregion(&s->vice_dma, windows[i],
+                                    &s->vice_dma_ram[i]);
+    }
+    qdev_prop_set_uint8(vice, "part-id", O2_VICE_PART_ID);
+    qdev_prop_set_uint32(vice, "device-clock-hz", O2_VICE_CLOCK_HZ);
+    qdev_prop_set_uint32(vice, "msp-clock-hz", O2_VICE_CLOCK_HZ);
+    qdev_prop_set_bit(vice, "stable-reference", true);
+    object_property_set_link(OBJECT(vice), "dma-memory", OBJECT(&s->vice_dma),
+                             &error_abort);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(vice), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(vice), 0, O2_VICE_BASE);
+    sysbus_connect_irq(SYS_BUS_DEVICE(vice), 0,
+                       qdev_get_gpio_in_named(crime, "vice", 0));
+}
 
 static void o2_get_cpu_clock_hz(Object *obj, Visitor *v, const char *name,
                                 void *opaque, Error **errp)
@@ -2389,10 +2449,14 @@ static void o2_init(MachineState *machine)
     qdev_connect_gpio_out_named(crime, "cpu-soft-reset", 0,
                                 qemu_allocate_irq(o2_cpu_soft_reset, cpu, 0));
 
-    memory_region_init_io(&s->vice_window, OBJECT(machine), &o2_vice_ops, s,
-                          "o2.vice-window", O2_VICE_SIZE);
-    memory_region_add_subregion(get_system_memory(), O2_VICE_BASE,
-                                &s->vice_window);
+    if (s->vice) {
+        o2_add_vice(s, crime);
+    } else {
+        memory_region_init_io(&s->vice_window, OBJECT(machine), &o2_vice_ops,
+                              s, "o2.vice-window", O2_VICE_SIZE);
+        memory_region_add_subregion(get_system_memory(), O2_VICE_BASE,
+                                    &s->vice_window);
+    }
 
     if (s->gbe11_registers) {
         gbe = qdev_new("sgi-o2-gbe");
@@ -2847,6 +2911,11 @@ static void o2_class_init(ObjectClass *oc, const void *data)
     object_class_property_set_description(oc, "iris-renderer",
         "Not hardware: draw with the CRIME renderer that iris shares. "
         "Needs a little-endian host.");
+    object_class_property_add_bool(oc, "vice", o2_get_vice, o2_set_vice);
+    object_class_property_set_description(oc, "vice",
+        "Fit the VICE imaging engine every O2 has.  Off by default: a job "
+        "can miss IRIX's one-second limit without instruction counting, "
+        "and the decoded pictures are not yet checked.");
     sgi_machine_class_add_idle_detect(oc,
         offsetof(O2MachineState, idle_detect));
     mc->init = o2_init;

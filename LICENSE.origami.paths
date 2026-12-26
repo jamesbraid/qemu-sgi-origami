@@ -1406,6 +1406,7 @@ tests/unit/test-sgi-router.c
 tests/unit/test-sgi-scanout.c
 tests/unit/test-sgi-scanout-stubs.c
 tests/unit/test-sgi-synthetic-serial.c
+tests/unit/test-sgi-vice-msp.c
 tests/unit/test-sgi-video-port.c
 tests/unit/test-sgi-video-source.c
 tests/unit/test-sgi-x-gc.c
@@ -1655,6 +1656,7 @@ hw/misc/sgi-sn1-router-test.c
 hw/misc/sgi-sn1-router.c
 hw/misc/sgi-vice-msp.c
 hw/misc/sgi-vice.c
+hw/misc/sgi-vice-bsp.c
 hw/nvram/sgi-elsc-nvram-image.c
 hw/nvram/sgi-elsc-nvram.c
 hw/nvram/sgi-l1-settings-image.c
@@ -1672,6 +1674,7 @@ include/hw/misc/sgi-sn0-module-management.h
 include/hw/misc/sgi-sn1-router-sn2.h
 include/hw/misc/sgi-sn1-router.h
 include/hw/misc/sgi-vice-msp.h
+include/hw/misc/sgi-vice-bsp.h
 include/hw/nvram/sgi-elsc-nvram.h
 include/hw/nvram/sgi-l1-settings-image.h
 scripts/sgi-machines-embed.py

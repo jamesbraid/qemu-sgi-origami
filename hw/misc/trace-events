@@ -686,6 +686,11 @@ sgi_int2_access(bool write, uint64_t offset, uint8_t value) "write=%d offset 0x%
 sgi_int2_output(unsigned line, bool level) "cpu line %u level %d"
 sgi_int2_timer_edge(unsigned counter) "counter %u output rose, interrupt latched"
 
+# sgi-vice-msp.c
+sgi_vice_msp_job(uint64_t cycles, int64_t host_us, int64_t pass_us, int64_t guest_us, uint32_t late, int end, uint32_t flags) "cycles %" PRIu64 " host_us %" PRId64 " pass_us %" PRId64 " guest_us %" PRId64 " late %u end %d flags 0x%x"
+# sgi-vice.c
+sgi_vice_pass(int64_t hold_us, uint32_t steps, bool behind) "hold_us %" PRId64 " steps %u behind %d"
+
 # sgi-pic1 (rust/hw/misc/sgi-pic1)
 sgi_pic1_access(bool write, uint64_t offset, uint32_t value) "write=%d offset 0x%" PRIx64 " value 0x%08x"
 sgi_pic1_output(unsigned line, bool level) "output %u level %d"

@@ -994,6 +994,7 @@
     },
     {"name": "identity-eprom-file", "required": false},
     {"default": "off", "default-provenance": "approximated", "name": "iris-renderer", "required": false},
+    {"default": "off", "default-provenance": "approximated", "name": "vice", "required": false},
     {"default": "off", "default-provenance": "approximated", "name": "idle-detect", "required": false},
     {"name": "big-endian", "required": false}
    ],
@@ -1069,6 +1070,7 @@
     },
     {"name": "identity-eprom-file", "required": false},
     {"default": "off", "default-provenance": "approximated", "name": "iris-renderer", "required": false},
+    {"default": "off", "default-provenance": "approximated", "name": "vice", "required": false},
     {"default": "off", "default-provenance": "approximated", "name": "idle-detect", "required": false}
    ],
    "property-groups": [],

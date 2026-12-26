@@ -197,6 +197,12 @@
   "description": "Not hardware: draw with the CRIME renderer that iris shares, in place of the model's own. Needs a little-endian host."
  },
  {
+  "name": "vice", "kind": "boolean",
+  "target": {"kind": "machine", "property": "vice", "form": "plain"},
+  "allow-empty": false, "identity": false,
+  "description": "Fit the VICE imaging engine, which every O2 has. Its processors run, and IRIX's JPEG conversion uses it."
+ },
+ {
   "name": "poll-sleep", "kind": "boolean",
   "target": {"kind": "machine", "property": "poll-sleep", "form": "plain"},
   "allow-empty": false, "identity": false,

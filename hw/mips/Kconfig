@@ -87,6 +87,7 @@ config SGI_O2
     select SGI_MACE
     select SGI_O2_GBE
     select SGI_O2_ROM
+    select SGI_VICE
 
 config SGI_INDIGO
     bool

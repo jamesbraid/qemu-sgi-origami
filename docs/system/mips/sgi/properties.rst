@@ -149,6 +149,10 @@ lists them for the machine it is asked about.
      - boolean
      - -M ``iris-renderer``
      - Not hardware: draw with the CRIME renderer that iris shares, in place of the model's own. Needs a little-endian host.
+   * - ``vice``
+     - boolean
+     - -M ``vice``
+     - Fit the VICE imaging engine, which every O2 has. Its processors run, and IRIX's JPEG conversion uses it.
    * - ``poll-sleep``
      - boolean
      - -M ``poll-sleep``
@@ -219,3 +223,5 @@ Where the defaults come from
      - The shipped Atmel part has protection off (hardware/at29c040a.rst), but the board's own power-up state is unknown, so an approximation. Approximated, approved by the owner 2026-11-29.
    * - ``rom-at29c040a-upper-lock``
      - The state every working O2 boot has used, so an approximation; the board's lock states are unknown (hardware/at29c040a.rst). Approximated, approved by the owner 2026-11-29.
+   * - ``vice``
+     - The machine property's own default, off, until the engine finishes a job within IRIX's one-second limit without instruction counting and its decoded pictures are checked (hardware/vice.rst).

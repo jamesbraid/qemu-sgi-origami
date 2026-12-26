@@ -1380,7 +1380,7 @@ class FuelTests(unittest.TestCase):
             "octane2": ["flash-select", "flash-strap"],
             "o2": ["password-clear-input", "rom-at29c040a-protection",
                    "rom-at29c040a-lower-lock", "rom-at29c040a-upper-lock",
-                   "identity-eprom-file", "iris-renderer"],
+                   "identity-eprom-file", "iris-renderer", "vice"],
             "altix330": [],
             "altix350": [],
             "magnum": [],
@@ -1452,7 +1452,7 @@ class FuelTests(unittest.TestCase):
         self.assertEqual(
             [item["default"] for item in _descriptions()["o2"]["properties"]
              if "default" in item],
-            ["0", "disabled", "unlocked", "unlocked", "off", "off"])
+            ["0", "disabled", "unlocked", "unlocked", "off", "off", "off"])
 
     def test_every_default_has_a_provenance_and_a_basis(self):
         """A default is shown with how well it is known and where it is

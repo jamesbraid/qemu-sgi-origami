@@ -11,6 +11,10 @@ board /mips64/o2/empty-renderer-status
 board /mips64/o2/reset-registers
 board /mips64/o2/iris-renderer
 board /mips64/o2/interrupt-chain
+board /mips64/o2/vice
+board /mips64/o2/vice-job
+board /mips64/o2/vice-busy
+board /mips64/o2/vice-code
 board /mips64/o2/banked-interrupt-chain
 board /mips64/o2/soft-reset-bit
 board /mips64/o2/soft-reset-bit-1.5

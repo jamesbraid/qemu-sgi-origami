@@ -104,29 +104,6 @@ static void tick(QTestState *s, int64_t epoch, unsigned cycle)
     qtest_clock_set(s, epoch + (cycle * 50 + 2) / 3);
 }
 
-static void test_groups(void)
-{
-    static const struct {
-        SGIViceMspIssue a, b;
-        bool delay;
-        unsigned count;
-    } cases[] = {
-        { VICE_MSP_SCALAR, VICE_MSP_SCALAR, false, 1 },
-        { VICE_MSP_SCALAR, VICE_MSP_VECTOR_COMPUTE, false, 2 },
-        { VICE_MSP_VECTOR_COMPUTE, VICE_MSP_SCALAR, false, 2 },
-        { VICE_MSP_VECTOR_COMPUTE, VICE_MSP_BRANCH, false, 2 },
-        { VICE_MSP_BRANCH, VICE_MSP_VECTOR_COMPUTE, false, 1 },
-        { VICE_MSP_VECTOR_COMPUTE, VICE_MSP_VECTOR_COMPUTE, false, 1 },
-        { VICE_MSP_VECTOR_SCALAR, VICE_MSP_SCALAR, false, 1 },
-        { VICE_MSP_SCALAR, VICE_MSP_VECTOR_COMPUTE, true, 1 },
-    };
-
-    for (unsigned i = 0; i < G_N_ELEMENTS(cases); i++) {
-        g_assert_cmpuint(sgi_vice_msp_group(cases[i].a, cases[i].b,
-                                          cases[i].delay), ==, cases[i].count);
-    }
-}
-
 static void test_alu_forms(void)
 {
     static const struct {
@@ -419,6 +396,463 @@ static void test_local_memory(void)
     qtest_quit(s);
 }
 
+#define VT(op, base, vt, type, element, offset) \
+    I(op, base, vt, (type) << 11 | (element) << 7 | ((offset) & 127))
+#define MTC2(rt, vs, element) (C(0x12, 4, rt, vs) | (element) << 7)
+
+static void test_vector_transfers(void)
+{
+    QTestState *s = start("");
+    const uint32_t words[] = {
+        I(13, 0, 1, 0x8010), I(13, 0, 2, 0xbeef), I(13, 0, 3, 0x8400),
+        I(13, 0, 4, 0x8000),
+        VT(0x32, 4, 4, 4, 0, 0),    /* lqv v4[0], 0x8000 */
+        VT(0x3a, 3, 4, 4, 0, 0),    /* sqv v4[0], 0x8400 */
+        MTC2(2, 4, 6),
+        VT(0x3a, 3, 4, 4, 0, 1),    /* sqv v4[0], 0x8410 */
+        VT(0x32, 4, 5, 3, 8, 0),    /* ldv v5[8], 0x8000 */
+        VT(0x32, 1, 5, 2, 0, 0),    /* llv v5[0], 0x8010 */
+        VT(0x32, 1, 5, 1, 4, 3),    /* lsv v5[4], 0x8016 */
+        VT(0x32, 1, 5, 0, 7, 1),    /* lbv v5[7], 0x8011 */
+        VT(0x3a, 3, 5, 4, 0, 2),    /* sqv v5[0], 0x8420 */
+        VT(0x3a, 3, 4, 1, 6, 24),   /* ssv v4[6], 0x8430 */
+        BREAK, 0, 0
+    };
+
+    reg(s, 0x8000, 0x0001020304050607ULL);
+    reg(s, 0x8008, 0x08090a0b0c0d0e0fULL);
+    reg(s, 0x8010, 0x1011121314151617ULL);
+    program(s, 0x2000, words, G_N_ELEMENTS(words));
+    launch(s, 0x2000);
+    finish(s);
+    g_assert_cmphex(rd(s, 0x48), ==, 4);
+    g_assert_cmphex(rd(s, 0x8400), ==, 0x0001020304050607ULL);
+    g_assert_cmphex(rd(s, 0x8408), ==, 0x08090a0b0c0d0e0fULL);
+    g_assert_cmphex(rd(s, 0x8410), ==, 0x000102030405beefULL);
+    g_assert_cmphex(rd(s, 0x8420), ==, 0x1011121316170011ULL);
+    g_assert_cmphex(rd(s, 0x8428), ==, 0x0001020304050607ULL);
+    g_assert_cmphex(qtest_readw(s, BASE + 0x8430), ==, 0xbeef);
+    qtest_quit(s);
+}
+
+/* The vector offset field is unsigned, 0 to 127 times the access size. */
+static void test_vector_offset(void)
+{
+    QTestState *s = start("");
+    const uint32_t words[] = {
+        I(13, 0, 1, 0x8000), I(13, 0, 2, 0x9000), I(13, 0, 3, 0x8800),
+        VT(0x32, 1, 4, 3, 0, 64),   /* ldv v4[0], 0x8200 */
+        VT(0x3a, 3, 4, 3, 0, 0),    /* sdv v4[0], 0x8800 */
+        VT(0x32, 1, 5, 3, 0, 63),   /* ldv v5[0], 0x81f8 */
+        VT(0x3a, 3, 5, 3, 0, 1),    /* sdv v5[0], 0x8808 */
+        VT(0x32, 2, 6, 4, 0, 112),  /* lqv v6[0], 0x9700 */
+        VT(0x3a, 1, 6, 4, 0, 112),  /* sqv v6[0], 0x8700 */
+        BREAK, 0, 0
+    };
+
+    reg(s, 0x81f8, 0x1111222233334444ULL);
+    reg(s, 0x8200, 0x5555666677778888ULL);
+    reg(s, 0x9700, 0x0001020304050607ULL);
+    program(s, 0x2000, words, G_N_ELEMENTS(words));
+    launch(s, 0x2000);
+    finish(s);
+    g_assert_cmphex(rd(s, 0x48), ==, 4);
+    g_assert_cmphex(rd(s, 0x8800), ==, 0x5555666677778888ULL);
+    g_assert_cmphex(rd(s, 0x8808), ==, 0x1111222233334444ULL);
+    g_assert_cmphex(rd(s, 0x8700), ==, 0x0001020304050607ULL);
+    qtest_quit(s);
+}
+
+/*
+ * LQV/LRV load an unaligned quadword; eight LTV and eight SWV transpose a
+ * block of halfwords whose row r, column c holds 16r + c.
+ */
+static void test_vector_blocks(void)
+{
+    QTestState *s = start("");
+    uint32_t words[32];
+    unsigned n = 0;
+
+    words[n++] = I(13, 0, 1, 0x8000);
+    words[n++] = I(13, 0, 2, 0x8400);
+    words[n++] = I(13, 0, 3, 0x8805);
+    words[n++] = VT(0x32, 3, 1, 4, 0, 0);    /* lqv v1, 0x8805 */
+    words[n++] = VT(0x32, 3, 1, 5, 0, 1);    /* lrv v1, 0x8815 */
+    words[n++] = VT(0x3a, 2, 1, 4, 0, 8);    /* sqv v1, 0x8480 */
+    for (unsigned r = 0; r < 8; r++) {
+        words[n++] = VT(0x32, 1, 24, 13, (16 - 2 * r) & 15, r);
+    }
+    for (unsigned c = 0; c < 8; c++) {
+        words[n++] = VT(0x3a, 2, 24 + c, 14, 2 * c, c);
+    }
+    words[n++] = BREAK;
+
+    for (unsigned r = 0; r < 8; r++) {
+        for (unsigned c = 0; c < 8; c++) {
+            qtest_writew(s, BASE + 0x8000 + r * 16 + c * 2, r * 16 + c);
+        }
+    }
+    reg(s, 0x8800, 0x0001020304050607ULL);
+    reg(s, 0x8808, 0x08090a0b0c0d0e0fULL);
+    reg(s, 0x8810, 0x1011121314151617ULL);
+    program(s, 0x2000, words, n);
+    launch(s, 0x2000);
+    finish(s);
+    g_assert_cmphex(rd(s, 0x48), ==, 4);
+    g_assert_cmphex(rd(s, 0x8480), ==, 0x05060708090a0b0cULL);
+    g_assert_cmphex(rd(s, 0x8488), ==, 0x0d0e0f1011121314ULL);
+    for (unsigned r = 0; r < 8; r++) {
+        for (unsigned c = 0; c < 8; c++) {
+            g_assert_cmphex(qtest_readw(s, BASE + 0x8400 + r * 16 + c * 2),
+                            ==, c * 16 + r);
+        }
+    }
+    qtest_quit(s);
+}
+
+/*
+ * cjpeg.mex transposes with eight STV and eight LTV.  Row r, column c holds
+ * 16r + c; STV line j takes its halfword i from row (i + j) mod 8.
+ */
+static void test_vector_transpose(void)
+{
+    QTestState *s = start("");
+    uint32_t words[72];
+    unsigned n = 0;
+
+    words[n++] = I(13, 0, 1, 0x8000);
+    words[n++] = I(13, 0, 2, 0x8400);
+    words[n++] = I(13, 0, 3, 0x8600);
+    words[n++] = I(13, 0, 4, 0x8800);
+    words[n++] = I(13, 0, 5, 0x8a00);
+    words[n++] = I(13, 0, 6, 0x8c04);
+    for (unsigned r = 0; r < 8; r++) {
+        words[n++] = VT(0x32, 1, 8 + r, 4, 0, r);          /* lqv */
+    }
+    for (unsigned j = 0; j < 8; j++) {
+        words[n++] = VT(0x3a, 2, 8, 13, 2 * j, j);         /* stv */
+    }
+    for (unsigned j = 0; j < 8; j++) {
+        words[n++] = VT(0x32, 2, 0, 13, (16 - 2 * j) & 15, j);  /* ltv */
+    }
+    for (unsigned r = 0; r < 8; r++) {
+        words[n++] = VT(0x3a, 3, r, 4, 0, r);              /* sqv */
+    }
+    /* The DV programs' form: vt names a lane, and the group is v0. */
+    for (unsigned r = 0; r < 8; r++) {
+        words[n++] = VT(0x3a, 4, r, 13, 2 * r, r);         /* stv */
+    }
+    for (unsigned j = 0; j < 8; j++) {
+        words[n++] = VT(0x32, 4, 0, 13, (16 - 2 * j) & 15, j);  /* ltv */
+    }
+    for (unsigned r = 0; r < 8; r++) {
+        words[n++] = VT(0x3a, 5, r, 4, 0, r);              /* sqv */
+    }
+    /* An unaligned address is taken as its line's start. */
+    words[n++] = VT(0x3a, 6, 8, 13, 0, 0);
+    words[n++] = BREAK;
+
+    for (unsigned r = 0; r < 8; r++) {
+        for (unsigned c = 0; c < 8; c++) {
+            qtest_writew(s, BASE + 0x8000 + r * 16 + c * 2, r * 16 + c);
+        }
+    }
+    program(s, 0x2000, words, n);
+    launch(s, 0x2000);
+    finish(s);
+    g_assert_cmphex(rd(s, 0x48), ==, 4);
+    for (unsigned r = 0; r < 8; r++) {
+        for (unsigned c = 0; c < 8; c++) {
+            g_assert_cmphex(qtest_readw(s, BASE + 0x8400 + r * 16 + c * 2),
+                            ==, (r + c) % 8 * 16 + c);
+            g_assert_cmphex(qtest_readw(s, BASE + 0x8600 + r * 16 + c * 2),
+                            ==, c * 16 + r);
+            g_assert_cmphex(qtest_readw(s, BASE + 0x8a00 + r * 16 + c * 2),
+                            ==, r * 16 + c);
+        }
+        g_assert_cmphex(qtest_readw(s, BASE + 0x8c00 + r * 2), ==, r * 17);
+    }
+    qtest_quit(s);
+}
+
+#define VOP(fn, e, vd, vs, vt) \
+    (0x4a000000u | (e) << 21 | (vt) << 16 | (vs) << 11 | (vd) << 6 | (fn))
+#define CFC2(rt, rd) C(0x12, 2, rt, rd)
+#define CTC2(rt, rd) C(0x12, 6, rt, rd)
+
+/*
+ * One vector case: v1 and v2 in, v3 out, then VCC and VCO.  Lane i has
+ * flag bit 7 - i.
+ */
+typedef struct VectorCase {
+    const char *name;
+    uint32_t ops[3];
+    uint16_t a[8], b[8], want[8];
+    uint32_t vcc, vco;
+} VectorCase;
+
+#define OP(fn) VOP(fn, 0, 3, 1, 2)
+#define ALL(x) { x, x, x, x, x, x, x, x }
+#define TEN { 10, 11, 12, 13, 14, 15, 16, 17 }
+
+static const VectorCase vector_cases[] = {
+    { "vmulf rounds half up", { OP(0) },
+      { 1, 0xffff, 0x8000, 3 }, { 0x4000, 0x4000, 0x8000, 0x4000 },
+      { 1, 0, 0x7fff, 2 } },
+    { "vmulu clamps to 0..65535", { OP(1) },
+      { 0x8000, 0xffff }, { 0x8000, 0x7fff }, { 0x8000, 0 } },
+    { "vmacf adds no rounding of its own",
+      { OP(0), VOP(8, 0, 3, 0, 0), VOP(8, 0, 3, 0, 0) },
+      { 1 }, { 0x4000 }, { 1 } },
+    { "vmacu does not round", { OP(0), VOP(9, 0, 3, 0, 0) },
+      { 1 }, { 0x4000 }, { 1 } },
+    { "vmulq biases and clamps to 12 bits", { OP(3) },
+      { 0xffff, 0x7fff, 0x8000 }, { 33, 0x7fff, 0x7fff },
+      { 0xfff0, 0x7ff0, 0x8000 } },
+    { "vmacq oddifies", { OP(3), VOP(11, 0, 3, 0, 0) },
+      { 8 }, { 8 }, { 0x10 } },
+    { "vmacq reads vmulq's rounded value", { OP(3), VOP(11, 0, 3, 0, 0) },
+      { 0xfff8, 0xffff }, { 8, 1 }, { 0xfff0, 0 } },
+    { "vmudn and vmadh make a 16.16 product", { OP(6), OP(15) },
+      { 0xffff }, { 0x7fff }, { 0xffff } },
+    { "vmudn takes vt as unsigned", { OP(6), VOP(15, 0, 3, 0, 0) },
+      { 1 }, { 0xffff }, { 0 } },
+    { "vmadn clamps a low result as signed", { OP(7), VOP(14, 0, 3, 0, 0) },
+      { 0x7fff, 0x8000 }, { 0x7fff, 0x7fff }, { 0x7fff, 0x8000 } },
+    { "vrndn adds a shifted vt to a negative accumulator", { OP(7), OP(10) },
+      { 0xffff, 1 }, { 5, 5 }, { 0, 5 } },
+    { "vrndp adds it to a positive one", { OP(7), OP(2) },
+      { 0xffff, 1 }, { 5, 5 }, { 0xfffb, 10 } },
+    { "vadd clamps", { OP(16) },
+      { 0x7fff, 0x8000, 1, 0xffff }, { 1, 0xffff, 2, 1 },
+      { 0x7fff, 0x8000, 3, 0 } },
+    { "vsut is vt - vs", { OP(18) }, { 1 }, { 5 }, { 4 } },
+    { "vabs takes vs's sign", { OP(19) },
+      { 0xffff, 0, 1, 0xffff }, { 5, 5, 5, 0x8000 },
+      { 0xfffb, 0, 5, 0x7fff } },
+    { "vaddc wraps and sets carries", { OP(20) },
+      { 0xffff, 1, 1, 0xffff }, { 1, 1, 1, 2 }, { 0, 2, 2, 1 },
+      0, 0x90 },
+    { "vadd takes the carry and clears it",
+      { OP(20), VOP(16, 0, 3, 0, 0) },
+      { 0xffff, 0, 0, 0xffff }, { 1, 0, 0, 2 }, { 1, 0, 0, 1 } },
+    { "vsubc sets borrow and not equal", { OP(21) },
+      { 1, 3, 2 }, { 2, 2, 2 }, { 0xffff, 1, 0 }, 0, 0xc080 },
+    { "vsub takes the borrow", { OP(21), VOP(17, 0, 3, 0, 0) },
+      { 1 }, { 2 }, { 0xffff } },
+    { "vlt", { OP(32) }, { 1, 5, 3, 0x8000 }, { 3, 3, 3, 0 },
+      { 1, 3, 3, 0x8000 }, 0x90 },
+    { "vge", { OP(35) }, { 1, 5, 3, 0x8000 }, { 3, 3, 3, 0 },
+      { 3, 5, 3, 0 }, 0x6f },
+    { "vmrg selects on vcc", { OP(32), VOP(38, 0, 3, 2, 1) },
+      { 1, 5 }, { 3, 3 }, { 3, 5 }, 0x80 },
+    { "vcr clips to -vt - 1", { OP(37) },
+      { 0x7fff, 0x8001, 0xc07f, 0xc07e, 100 }, ALL(0x3f80),
+      { 0x3f80, 0xc07f, 0xc07f, 0xc07f, 100 }, 0xd070 },
+    { "vcl clips to -vt", { OP(36) },
+      { 0x7fff, 0x8001, 0xc07f, 0xc080, 100 }, ALL(0x3f80),
+      { 0x3f80, 0xc080, 0xc080, 0xc080, 100 }, 0xe070 },
+    { "vnor", { OP(43) }, { 0x00ff }, { 0x0f00 },
+      { 0xf000, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff } },
+    { "selector 2", { VOP(16, 2, 3, 1, 2) }, { 0 }, TEN,
+      { 10, 10, 12, 12, 14, 14, 16, 16 } },
+    { "selector 3", { VOP(16, 3, 3, 1, 2) }, { 0 }, TEN,
+      { 11, 11, 13, 13, 15, 15, 17, 17 } },
+    { "selector 6", { VOP(16, 6, 3, 1, 2) }, { 0 }, TEN,
+      { 12, 12, 12, 12, 16, 16, 16, 16 } },
+    { "selector 13", { VOP(16, 13, 3, 1, 2) }, { 0 }, TEN, ALL(15) },
+    { "vsum totals in lane 7", { OP(16), VOP(28, 1, 3, 0, 0) },
+      { 1, 2, 3, 4, 5, 6, 7, 8 }, { 0 }, { 0, 0, 0, 0, 0, 0, 0, 36 } },
+    { "vsaw reads the middle third", { OP(0), VOP(29, 1, 3, 0, 0) },
+      { 0x1234 }, { 0x4000 }, { 0x091a, 0, 0, 0, 0, 0, 0, 0 } },
+    { "vaddb rounds, shifts and clamps each byte", { VOP(22, 1, 3, 1, 2) },
+      { 0x0103, 0xffff }, { 0x0101, 0xffff }, { 0x0102, 0xffff } },
+    { "vaddb with no shift clamps", { OP(22) },
+      { 0xff01 }, { 0x0201 }, { 0xff02 } },
+    { "vsubb clamps at zero", { OP(23) },
+      { 0x0109 }, { 0x0204 }, { 0x0005 } },
+    { "vaddb and vaccb average four bytes",
+      { VOP(22, 2, 3, 1, 2), VOP(24, 2, 3, 1, 2) },
+      { 0x0304 }, { 0x0405 }, { 0x0405 } },
+    { "vsad keeps vs", { OP(26) }, { 0x0510 }, { 0x0a00 }, { 0x0510 } },
+    { "vsad totals byte differences", { OP(26), VOP(28, 2, 3, 0, 0) },
+      { 0x0510, 0x0100 }, { 0x0a00, 0x0001 },
+      { 0, 0, 0, 0, 0, 0, 0, 23 } },
+    { "vsad ignores the element", { VOP(26, 8, 3, 1, 2), VOP(28, 2, 3, 0, 0) },
+      { 0x0510, 0x0100 }, { 0x0a00, 0x0001 },
+      { 0, 0, 0, 0, 0, 0, 0, 23 } },
+    { "vmulb and vmacb return bits 15:8", { OP(50), OP(52) },
+      { 0x8001 }, { 0x0202 }, { 0x0200 } },
+    { "vmulbn clamps a negative product", { OP(51) },
+      { 0x8080 }, { 0x0202 }, { 0 } },
+    { "vmudl is unsigned", { OP(4) }, { 0xffff }, { 0xffff }, { 0xfffe } },
+    { "vmudm takes vs signed and vt unsigned", { OP(5) },
+      { 0xffff }, { 0xffff }, { 0xffff } },
+    { "vmadl accumulates", { OP(4), VOP(12, 0, 3, 1, 2) },
+      { 0xffff }, { 0xffff }, { 0xfffc } },
+    { "vmadm accumulates", { OP(5), VOP(13, 0, 3, 1, 2) },
+      { 0xffff }, { 0xffff }, { 0xfffe } },
+    { "vsucb accumulates byte differences", { OP(23), OP(25) },
+      { 0x0908 }, { 0x0203 }, { 0x0e0a } },
+    { "vsac accumulates", { OP(26), OP(27), VOP(28, 2, 3, 0, 0) },
+      { 0x0510 }, { 0x0a00 }, { 0, 0, 0, 0, 0, 0, 0, 42 } },
+    { "vacc adds to the accumulator", { OP(16), OP(30) },
+      { 3 }, { 4 }, { 14 } },
+    { "vsuc adds vs - vt to it", { OP(16), OP(31) },
+      { 9 }, { 2 }, { 18 } },
+    { "veq", { OP(33) }, { 1, 5, 3 }, { 1, 3, 9 }, { 1, 3, 9 }, 0x9f },
+    { "vne", { OP(34) }, { 1, 5, 3 }, { 1, 3, 9 }, { 1, 5, 3 }, 0x60 },
+    { "vand", { OP(40) }, { 0x0ff0 }, { 0x00ff }, { 0x00f0 } },
+    { "vnand", { OP(41) }, { 0x0ff0 }, { 0x00ff },
+      { 0xff0f, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff } },
+    { "vor", { OP(42) }, { 0x0ff0 }, { 0x00ff }, { 0x0fff } },
+    { "vxor", { OP(44) }, { 0x0ff0 }, { 0x00ff }, { 0x0f0f } },
+    { "vxnor", { OP(45) }, { 0x0ff0 }, { 0x00ff },
+      { 0xf0f0, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff } },
+    { "vmsucb subtracts", { OP(50), OP(52), OP(53) },
+      { 0x8080 }, { 0x0202 }, { 0x0101 } },
+};
+
+/*
+ * Our choice: the codes no program places raise the vector reserved
+ * instruction.
+ */
+static void test_vector_reserved(void)
+{
+    QTestState *s = start("");
+    const uint32_t words[] = { 0x4a000000 | 46, BREAK, 0, 0 };
+
+    program(s, 0x2000, words, G_N_ELEMENTS(words));
+    launch(s, 0x2000);
+    finish(s);
+    g_assert_cmphex(rd(s, 0x48), ==, 1 << 5);
+    g_assert_cmphex(rd(s, 0x68), ==, 0x2000);
+    qtest_quit(s);
+}
+
+static void test_vector_compute(const void *data)
+{
+    const VectorCase *t = data;
+    QTestState *s = start("");
+    uint32_t words[32] = { 0 };
+    unsigned n = 0;
+
+    words[n++] = I(13, 0, 1, 0x8000);
+    words[n++] = VT(0x32, 1, 1, 4, 0, 0);
+    words[n++] = VT(0x32, 1, 2, 4, 0, 1);
+    words[n++] = 0;                 /* not paired with the load */
+    for (unsigned i = 0; i < 3 && t->ops[i]; i++) {
+        words[n++] = t->ops[i];
+    }
+    words[n++] = VT(0x3a, 1, 3, 4, 0, 2);
+    words[n++] = CFC2(4, 0);
+    words[n++] = CFC2(5, 1);
+    words[n++] = I(43, 1, 4, 0x30);
+    words[n++] = I(43, 1, 5, 0x34);
+    words[n++] = BREAK;
+
+    for (unsigned i = 0; i < 8; i++) {
+        qtest_writew(s, BASE + 0x8000 + i * 2, t->a[i]);
+        qtest_writew(s, BASE + 0x8010 + i * 2, t->b[i]);
+    }
+    program(s, 0x2000, words, n + 2);
+    launch(s, 0x2000);
+    finish(s);
+    g_assert_cmphex(rd(s, 0x48), ==, 4);
+    for (unsigned i = 0; i < 8; i++) {
+        g_assert_cmphex(qtest_readw(s, BASE + 0x8020 + i * 2), ==, t->want[i]);
+    }
+    g_assert_cmphex(qtest_readl(s, BASE + 0x8030), ==, t->vcc);
+    g_assert_cmphex(qtest_readl(s, BASE + 0x8034), ==, t->vco);
+    qtest_quit(s);
+}
+
+/* Every result is there for the next instruction, delay slots included. */
+static void test_early_reads(void)
+{
+    const uint32_t words[] = {
+        I(13, 0, 1, 0x8000),
+        /* ALU, then a scalar load, each read at once. */
+        I(9, 0, 2, 5), R(2, 2, 3, 0, 33), I(43, 1, 3, 0),
+        I(35, 1, 4, 0x100), R(4, 4, 5, 0, 33), I(43, 1, 5, 4),
+        /* MFC2, and MFC2 of a vector sum just computed. */
+        MTC2(2, 1, 0), C(0x12, 0, 6, 1), R(6, 6, 7, 0, 33), I(43, 1, 7, 8),
+        VOP(16, 0, 3, 1, 1), VOP(16, 0, 4, 3, 3), C(0x12, 0, 8, 4),
+        I(43, 1, 8, 12),
+        /* A delay slot reads what was written two back, as dfjpeg does. */
+        I(13, 0, 9, 0x1234), I(12, 9, 10, 0xf), I(4, 10, 0, 1),
+        R(9, 10, 9, 0, 38), I(43, 1, 9, 16), BREAK,
+    };
+    static const uint32_t want[] = { 10, 14, 10, 20, 0x1230 };
+    QTestState *s = start("");
+
+    qtest_writel(s, BASE + 0x8100, 7);
+    program(s, 0x2000, words, G_N_ELEMENTS(words));
+    launch(s, 0x2000);
+    finish(s);
+    g_assert_cmphex(rd(s, 0x48), ==, 4);    /* BREAK */
+    for (unsigned i = 0; i < G_N_ELEMENTS(want); i++) {
+        g_assert_cmphex(qtest_readl(s, BASE + 0x8000 + 4 * i), ==, want[i]);
+    }
+    qtest_quit(s);
+}
+
+/* The byte and halfword types that move one lane at a time. */
+static void test_vector_lanes(void)
+{
+    QTestState *s = start("");
+    const uint32_t words[] = {
+        I(13, 0, 1, 0x8000), I(13, 0, 2, 0x8100), I(13, 0, 3, 0x8010),
+        VT(0x32, 1, 1, 7, 0, 0),    /* luv v1 */
+        VT(0x3a, 2, 1, 4, 0, 0),
+        VT(0x32, 1, 2, 9, 0, 0),    /* lzv v2 */
+        VT(0x3a, 2, 2, 4, 0, 1),
+        VT(0x32, 1, 2, 6, 0, 0),    /* lpv v2 */
+        VT(0x3a, 2, 2, 4, 0, 2),
+        VT(0x32, 1, 2, 8, 0, 0),    /* lxv v2 */
+        VT(0x3a, 2, 2, 4, 0, 3),
+        VT(0x32, 1, 4, 10, 0, 0),   /* lhv v4 */
+        VT(0x3a, 2, 4, 4, 0, 4),
+        VT(0x32, 1, 5, 11, 8, 0),   /* lfv v5[8] */
+        VT(0x32, 1, 5, 12, 0, 0),   /* lav v5[0] */
+        VT(0x3a, 2, 5, 4, 0, 5),
+        VT(0x32, 3, 8, 4, 0, 0),    /* lqv v8, the store pattern */
+        VT(0x3a, 2, 8, 7, 0, 12),   /* suv 0x8160 */
+        VT(0x3a, 2, 8, 9, 0, 13),   /* szv 0x8168 */
+        VT(0x3a, 2, 8, 6, 0, 14),   /* spv 0x8170 */
+        VT(0x3a, 2, 8, 8, 0, 15),   /* sxv 0x8178 */
+        VT(0x3a, 2, 8, 15, 0, 8),   /* type 15 0x8180 */
+        C(0x12, 0, 6, 8),           /* mfc2 r6, v8[0] */
+        I(43, 2, 6, 0x90),
+        BREAK, 0, 0
+    };
+
+    reg(s, 0x8000, 0x80017fff10203040ULL);
+    reg(s, 0x8008, 0x5060708090a0b0c0ULL);
+    reg(s, 0x8010, 0xc0001234ffff7f80ULL);
+    reg(s, 0x8018, 0x800000ff40400180ULL);
+    program(s, 0x2000, words, G_N_ELEMENTS(words));
+    launch(s, 0x2000);
+    finish(s);
+    g_assert_cmphex(rd(s, 0x48), ==, 4);
+    g_assert_cmphex(rd(s, 0x8100), ==, 0x400000803f807f80ULL);
+    g_assert_cmphex(rd(s, 0x8108), ==, 0x0800100018002000ULL);
+    g_assert_cmphex(rd(s, 0x8110), ==, 0x00800001007f00ffULL);
+    g_assert_cmphex(rd(s, 0x8120), ==, 0x800001007f00ff00ULL);
+    g_assert_cmphex(rd(s, 0x8130), ==, 0xff800001007fffffULL);
+    g_assert_cmphex(rd(s, 0x8140), ==, 0x40003f8008001800ULL);
+    g_assert_cmphex(rd(s, 0x8148), ==, 0x2800380048005800ULL);
+    g_assert_cmphex(rd(s, 0x8150), ==, 0x80011020506090a0ULL);
+    g_assert_cmphex(rd(s, 0x8158), ==, 0x4000080028004800ULL);
+    g_assert_cmphex(rd(s, 0x8160), ==, 0x8024ffff00018003ULL);
+    g_assert_cmphex(rd(s, 0x8168), ==, 0x0034ff8000ff4080ULL);
+    g_assert_cmphex(rd(s, 0x8170), ==, 0xc012ff7f80004001ULL);
+    g_assert_cmphex(rd(s, 0x8178), ==, 0x0034ff8000ff4080ULL);
+    g_assert_cmphex(rd(s, 0x8180), ==, 0x00c03412ffff807fULL);
+    g_assert_cmphex(qtest_readl(s, BASE + 0x8190), ==, 0xffffc000);
+    qtest_quit(s);
+}
+
 static void test_address_faults(void)
 {
     static const uint32_t addresses[] = {
@@ -457,6 +891,24 @@ static void test_address_faults(void)
             }
         }
     }
+    qtest_quit(s);
+}
+
+/*
+ * The load faults in the tick whose fetch reaches the refused last word
+ * pair.  The exception must still be taken and the MSP stop.
+ */
+static void test_fault_at_last_word(void)
+{
+    const uint32_t words[] = { I(35, 0, 1, 0), 0, 0 };
+    QTestState *s = start("");
+
+    program(s, 0x2ff0, words, G_N_ELEMENTS(words));
+    launch(s, 0x2ff0);
+    finish(s);
+    g_assert_cmphex(rd(s, 0x48), ==, 1);
+    g_assert_cmphex(rd(s, 0x68), ==, 0x2ff0);
+    g_assert_cmphex(rd(s, 0x160), ==, 8);
     qtest_quit(s);
 }
 
@@ -589,12 +1041,33 @@ static void test_delay_fault(void)
     qtest_quit(s);
 }
 
+/* The MSP hangs on what the model lacks; the machine keeps running. */
 static void assert_held(QTestState *s)
 {
     g_autoptr(QDict) response = qtest_qmp_assert_success_ref(s,
         "{'execute':'query-status'}");
 
-    g_assert_cmpstr(qdict_get_str(response, "status"), ==, "internal-error");
+    g_assert_cmpstr(qdict_get_str(response, "status"), !=, "internal-error");
+}
+
+/* LH, LHU and SH need only halfword alignment, as cjpeg.mex uses them. */
+static void test_halfwords(void)
+{
+    const uint32_t words[] = {
+        I(13, 0, 1, 0x8000), I(33, 1, 2, 2), I(37, 1, 3, 6), 0,
+        I(41, 1, 2, 10), I(41, 1, 3, 14), BREAK,
+    };
+    QTestState *s = start("");
+
+    qtest_writel(s, BASE + 0x8000, 0x11228899);
+    qtest_writel(s, BASE + 0x8004, 0x3344aabb);
+    program(s, 0x2000, words, G_N_ELEMENTS(words));
+    launch(s, 0x2000);
+    finish(s);
+    g_assert_cmphex(rd(s, 0x48), ==, 4);    /* BREAK */
+    g_assert_cmphex(qtest_readw(s, BASE + 0x800a), ==, 0x8899);
+    g_assert_cmphex(qtest_readw(s, BASE + 0x800e), ==, 0xaabb);
+    qtest_quit(s);
 }
 
 static void test_held_words(void)
@@ -604,13 +1077,14 @@ static void test_held_words(void)
         { I(1, 1, 2, 0), 0 },
         { C(0x11, 0, 2, 0), 0 },
         { C(0x13, 0, 2, 0) | 1, 0 },
-        { I(0x32, 1, 2, 0), 0 },
-        { I(0x3a, 1, 2, 0), 0 },
-        { I(43, 0, 0, 0), 0x4a000000 },
-        { 0x4a000000, I(43, 0, 0, 0) },
+        { I(0x32, 0, 2, 4 << 11 | 1 << 7), 0 },
         { I(5, 0, 0, -0x801), 0 },
         { I(2, 0, 0, 0x2080 >> 2), BREAK },
         { R(2, 0, 2, 0, 9), 0 },
+        /* A byte add has no meaning for an element of 8 or more. */
+        { VOP(22, 8, 3, 1, 2), 0 },
+        /* Refused at the memory stage: an unaligned LQV with an element. */
+        { I(13, 0, 1, 0x8004), VT(0x32, 1, 1, 4, 2, 0) },
     };
     for (unsigned i = 0; i < G_N_ELEMENTS(cases); i++) {
         QTestState *s = start("");
@@ -621,41 +1095,85 @@ static void test_held_words(void)
         launch(s, 0x2000);
         qtest_clock_step(s, 20000);
         assert_held(s);
+        g_assert_cmphex(rd(s, 0x40), ==, 3);
         g_assert_cmphex(rd(s, 0x48), ==, 0);
         g_assert_cmphex(rd(s, 0x8000), ==, 0);
+        /* A halt does not clear it; a reset does. */
+        reg(s, 0x40, 2);
+        qtest_clock_step(s, 20000);
+        g_assert_cmphex(rd(s, 0x40), ==, 3);
+        reg(s, 0x40, 0);
+        g_assert_cmphex(rd(s, 0x40), ==, 0);
         qtest_quit(s);
     }
 }
 
-static void test_held_data_cases(void)
+/* dfjpeg.mex adds across the counter's sign: ADD, ADDI and SUB wrap. */
+static void test_overflow_wraps(void)
 {
-    static const uint32_t cases[][5] = {
-        { I(15, 0, 1, 0x7fff), I(13, 1, 1, 0xffff), I(9, 0, 2, 1),
-          R(1, 2, 3, 0, 32), 0 },
-        { I(13, 0, 1, 0x8000), I(33, 1, 2, 2), 0, 0, 0 },
-        { I(13, 0, 1, 0x8000), I(13, 0, 2, 0x1234),
-          I(4, 0, 0, 4), I(43, 1, 2, 0), 0 },
+    const uint32_t words[] = {
+        I(15, 0, 1, 0x7fff), I(13, 1, 1, 0xffff), I(15, 0, 4, 0x8000),
+        R(1, 1, 2, 0, 32), I(8, 1, 3, 1), R(4, 1, 5, 0, 34),
+        I(13, 0, 6, 0x8000), I(43, 6, 2, 0), I(43, 6, 3, 4),
+        I(43, 6, 5, 8), BREAK,
     };
-    for (unsigned i = 0; i < G_N_ELEMENTS(cases); i++) {
-        QTestState *s = start("");
-        uint32_t words[16] = { 0 };
-
-        memcpy(words, cases[i], sizeof(cases[i]));
-        words[12] = BREAK;
-        program(s, 0x2000, words, G_N_ELEMENTS(words));
-        launch(s, 0x2000);
-        qtest_clock_step(s, 20000);
-        assert_held(s);
-        g_assert_cmphex(rd(s, 0x48), ==, 0);
-        g_assert_cmphex(rd(s, 0x8000), ==, 0);
-        qtest_quit(s);
-    }
     QTestState *s = start("");
-    g_assert_cmpint(memtx_store(s, BASE + 0x2ffc, BREAK, 4), ==, MEMTX_OK);
-    launch(s, 0x2ffc);
+
+    program(s, 0x2000, words, G_N_ELEMENTS(words));
+    launch(s, 0x2000);
+    finish(s);
+    g_assert_cmphex(rd(s, 0x48), ==, 4);    /* BREAK */
+    g_assert_cmphex(qtest_readl(s, BASE + 0x8000), ==, 0xfffffffe);
+    g_assert_cmphex(qtest_readl(s, BASE + 0x8004), ==, 0x80000000);
+    g_assert_cmphex(qtest_readl(s, BASE + 0x8008), ==, 1);
+    qtest_quit(s);
+}
+
+/* The accesses IRIX's driver makes around one job, in its widths. */
+static void test_driver_job(void)
+{
+    QTestState *s = start("");
+    const uint32_t job[] = {
+        I(13, 0, 1, 0x8000), I(35, 1, 2, 0), 0, 0,
+        I(43, 1, 2, 4), BREAK, 0, 0
+    };
+
+    qtest_irq_intercept_out_named(s, VICE_PATH, "sysbus-irq");
+    qtest_writeq(s, BASE + 0x8000, 0xfeedface00000000ULL);
+    qtest_writel(s, BASE + 0x44, 0);
+    program(s, 0x2000, job, G_N_ELEMENTS(job));
     qtest_clock_step(s, 1000);
+    qtest_writel(s, BASE + 0x44, 2);
+    qtest_writel(s, BASE + 0x104, 7);
+    qtest_writel(s, BASE + 0x54, 0x2000);
+    qtest_writel(s, BASE + 0x154, 3);
+    qtest_writel(s, BASE + 0x154, 2);
+    qtest_writew(s, BASE + 0x4000, 0);
+    qtest_writew(s, BASE + 0x116, 0xf4);
+    qtest_writew(s, BASE + 0x116, 0xc0);
+    qtest_writew(s, BASE + 0x15e, 0);
+    qtest_writew(s, BASE + 0x146, 0);
+    qtest_writel(s, BASE + 0x5000, 0);
+    qtest_writel(s, BASE + 0x164, 0);
+    qtest_writel(s, BASE + 0xe014, 0x7c);
+    qtest_readl(s, BASE + 0x1fc);
+    qtest_readl(s, BASE + 0x1f4);
+    qtest_writel(s, BASE + 0x44, 3);
+    qtest_writel(s, BASE + 0x154, 0);
+    qtest_clock_step(s, 20000);
+
+    g_assert_true(qtest_get_irq(s, 0));
+    g_assert_cmphex(qtest_readl(s, BASE + 0x4c), ==, 4);
+    qtest_writel(s, BASE + 0xe00c, qtest_readl(s, BASE + 0x164));
+    g_assert_false(qtest_get_irq(s, 0));
+    qtest_writel(s, BASE + 0xe014, 0);
+    for (unsigned i = 0; i < 128; i++) {
+        qtest_writeq(s, BASE + 0xf000 + i * 8, 0);
+    }
+    qtest_writel(s, BASE + 0x44, 2);
+    qtest_writel(s, BASE + 0x154, 2);
+    g_assert_cmphex(rd(s, 0x8000), ==, 0xfeedfacefeedfaceULL);
     assert_held(s);
-    g_assert_cmphex(rd(s, 0x48), ==, 0);
     qtest_quit(s);
 }
 
@@ -832,7 +1350,7 @@ static void test_host_reset_halt(void)
         g_assert_cmphex(qtest_readl(s, BASE + 0x8008), ==, 0xcccccccc);
         g_assert_cmphex(rd(s, 0x48), ==, 0);
         g_assert_cmphex(rd(s, 0x160), ==, 0);
-        g_assert_cmpint(memtx_store(s, BASE + 0x40, 3, 8), !=, MEMTX_OK);
+        g_assert_cmpint(memtx_store(s, BASE + 0x40, 3, 8), ==, MEMTX_OK);
         assert_held(s);
         qtest_quit(s);
     }
@@ -851,11 +1369,11 @@ static void test_msp_reset_duration(void)
         program(s, 0x2000, words, G_N_ELEMENTS(words));
         reg(s, 0x50, 0x2000);
         qtest_clock_step(s, first[i]);
-        g_assert_cmpint(memtx_store(s, BASE + 0x40, 3, 8), !=, MEMTX_OK);
+        g_assert_cmpint(memtx_store(s, BASE + 0x40, 3, 8), ==, MEMTX_OK);
         g_assert_cmphex(rd(s, 0x40), ==, 0);
         reg(s, 0x40, 0);
         qtest_clock_step(s, minimum[i] - first[i] - 1);
-        g_assert_cmpint(memtx_store(s, BASE + 0x40, 3, 8), !=, MEMTX_OK);
+        g_assert_cmpint(memtx_store(s, BASE + 0x40, 3, 8), ==, MEMTX_OK);
         qtest_clock_step(s, 1);
         reg(s, 0x40, 3);
         qtest_clock_timers(s, true);
@@ -919,19 +1437,19 @@ static void test_active_ports(void)
         launch(s, 0x2000);
         if (operation == 0) {
             g_assert_cmpint(memtx_load(s, BASE + 0x2000, &value, 4),
-                           !=, MEMTX_OK);
+                           ==, MEMTX_OK);
         } else if (operation == 1) {
-            g_assert_cmpint(memtx_store(s, BASE + 0x2000, 0, 4), !=, MEMTX_OK);
+            g_assert_cmpint(memtx_store(s, BASE + 0x2000, 0, 4), ==, MEMTX_OK);
         } else if (operation == 2) {
             g_assert_cmpint(memtx_store(s, BASE + 0x50, 0x2080, 8),
-                           !=, MEMTX_OK);
+                           ==, MEMTX_OK);
         } else {
-            g_assert_cmpint(memtx_store(s, BASE + 0x40, 3, 8), !=, MEMTX_OK);
+            g_assert_cmpint(memtx_store(s, BASE + 0x40, 3, 8), ==, MEMTX_OK);
         }
-        assert_held(s);
-        reg(s, 0x40, 0);
+        /* The program runs to its BREAK as if nothing had happened. */
+        finish(s);
         g_assert_cmphex(qtest_readl(s, BASE + 0x2000), ==, words[0]);
-        g_assert_cmphex(rd(s, 0x48), ==, 0);
+        g_assert_cmphex(rd(s, 0x48), ==, 4);
         qtest_quit(s);
     }
 }
@@ -957,6 +1475,156 @@ static void check_local(QTestState *s, unsigned address,
 {
     for (unsigned i = 0; i < length; i++) {
         g_assert_cmphex(qtest_readb(s, BASE + address + i), ==, expected[i]);
+    }
+}
+
+/*
+ * OpenGL's copy programs turn the 4 KiB position of each user page inside
+ * its 64 KiB translation entry into an offset: a byte, times 16, type 15.
+ */
+/* A compute issued with a load reads the old register; VSAW pairs with none. */
+static void test_vector_load_pairs(void)
+{
+    const uint32_t words[] = {
+        I(13, 0, 1, 0x8000),
+        VT(0x32, 1, 1, 4, 0, 0),    /* lqv v1, A */
+        0, 0,
+        VT(0x32, 1, 1, 4, 0, 1),    /* lqv v1, B */
+        0x4a0108aa,                 /* vor v2, v1, v1: A */
+        VT(0x32, 1, 7, 4, 0, 2),    /* lqv v7, C */
+        VT(0x3a, 1, 7, 4, 0, 4),    /* stores C at once */
+        0,
+        0x4a05296c,                 /* vxor v5, v5, v5 */
+        0x4a05296c,
+        VT(0x32, 1, 1, 4, 0, 2),    /* lqv v1, C, paired with the vxor */
+        0x4a0108ea,                 /* vor v3, v1, v1: C */
+        0,
+        0x4a26319d,                 /* vsaw v6, v6, v6[1] */
+        VT(0x32, 1, 1, 4, 0, 3),    /* lqv v1, D */
+        0x4a01092a,                 /* vor v4, v1, v1: C */
+        VT(0x3a, 1, 2, 4, 0, 5),
+        VT(0x3a, 1, 3, 4, 0, 6),
+        VT(0x3a, 1, 4, 4, 0, 7),
+        BREAK, 0, 0
+    };
+    /* v7 stored, then v2, v3 and v4: rows C, A, C, C. */
+    static const unsigned row[] = { 2, 0, 2, 2 };
+    QTestState *s = start("");
+
+    for (unsigned i = 0; i < 8; i++) {
+        reg(s, 0x8000 + 8 * i, 0x0101010101010101ULL * (0x11 + i / 2));
+    }
+    program(s, 0x2000, words, G_N_ELEMENTS(words));
+    launch(s, 0x2000);
+    finish(s);
+    for (unsigned i = 0; i < G_N_ELEMENTS(row); i++) {
+        g_assert_cmphex(qtest_readb(s, BASE + 0x8040 + 16 * i), ==,
+                        0x11 + row[i]);
+    }
+    qtest_quit(s);
+}
+
+static void test_vector_page_offsets(void)
+{
+    static const uint8_t colour[] = { 9, 2, 14, 5 };
+    const uint32_t words[] = {
+        I(13, 0, 1, 0x8100), I(13, 0, 2, 0x10), I(13, 0, 3, 0x8000),
+        0x48821800,                 /* mtc2 $2, v3[0] */
+        VT(0x32, 1, 15, 9, 0, 0),   /* lzv v15 */
+        0,
+        0x4b037bc7,                 /* vmudh v15, v15, v3[0] */
+        VT(0x3a, 3, 15, 15, 0, 0),
+        BREAK, 0, 0
+    };
+    QTestState *s = start("");
+
+    reg(s, 0x8100, 0x09020e0500000000ULL);
+    program(s, 0x2000, words, G_N_ELEMENTS(words));
+    launch(s, 0x2000);
+    finish(s);
+    for (unsigned i = 0; i < G_N_ELEMENTS(colour); i++) {
+        uint32_t block = 0x100000 + i * 0x10000;
+        uint16_t offset = qtest_readw(s, BASE + 0x8000 + 2 * i);
+        uint8_t data[8];
+
+        memset(data, 0x31 + i, sizeof(data));
+        qtest_memwrite(s, block + colour[i] * 0x1000, data, sizeof(data));
+        reg(s, 0xf000 + i * 8, block | 3);
+        dma_descriptor(s, 0, 0xa000, 0x800000 + (i << 16) + offset, 8,
+                       0x9000);
+        dma_go(s, 0);
+        qtest_clock_step(s, 20000);
+        check_local(s, 0x9000, data, sizeof(data));
+    }
+    qtest_quit(s);
+}
+
+/*
+ * A store of a quadword stops at its boundary; smaller transfers start at
+ * any address and cross one.
+ */
+static void test_vector_unaligned(void)
+{
+    const uint32_t words[] = {
+        I(13, 0, 1, 0x8000), I(13, 0, 2, 0x8105), I(13, 0, 3, 0x8021),
+        I(13, 0, 4, 0x8041), I(13, 0, 5, 0x800e), I(13, 0, 6, 0x8206),
+        VT(0x32, 1, 1, 4, 0, 0),    /* lqv v1, 0x8000 */
+        VT(0x3a, 2, 1, 4, 0, 0),    /* sqv v1, 0x8105 */
+        VT(0x32, 3, 2, 1, 0, 0),    /* lsv v2[0], 0x8021 */
+        VT(0x3a, 4, 2, 1, 0, 0),    /* ssv v2[0], 0x8041 */
+        VT(0x32, 5, 3, 2, 0, 0),    /* llv v3[0], 0x800e */
+        VT(0x3a, 6, 3, 2, 0, 0),    /* slv v3[0], 0x8206 */
+        BREAK,
+    };
+    uint8_t line[0x40];
+    QTestState *s = start("");
+
+    for (unsigned i = 0; i < sizeof(line); i++) {
+        line[i] = i + 1;
+        qtest_writeb(s, BASE + 0x8000 + i, line[i]);
+    }
+    program(s, 0x2000, words, G_N_ELEMENTS(words));
+    launch(s, 0x2000);
+    finish(s);
+    g_assert_cmphex(rd(s, 0x48), ==, 4);    /* BREAK */
+    check_local(s, 0x8105, line, 11);
+    g_assert_cmphex(qtest_readb(s, BASE + 0x8110), ==, 0);
+    check_local(s, 0x8041, line + 0x21, 2);
+    check_local(s, 0x8206, line + 0x0e, 4);
+    qtest_quit(s);
+}
+
+/*
+ * LRV checks its address with nothing to load, and a later word cannot
+ * swallow an earlier access's exception.
+ */
+static void test_vector_faults(void)
+{
+    static const struct {
+        uint32_t words[5];
+        unsigned flag;
+    } cases[] = {
+        { { I(43, 1, 0, 0), 0x49000000, BREAK }, 1 << 1 },
+        { { I(43, 1, 0, 0), 0, 0x49000000, BREAK }, 1 << 1 },
+        { { VT(0x32, 1, 1, 5, 0, 0), 0, 0, 0, BREAK }, 1 << 0 },
+        /* A delay slot, refused words and a halfword load. */
+        { { I(43, 1, 0, 0), I(4, 0, 0, 2), 0x49000000, BREAK }, 1 << 1 },
+        { { I(43, 1, 0, 0), C(0x12, 2, 2, 0), BREAK }, 1 << 1 },
+        { { I(43, 1, 0, 0), VT(0x32, 1, 1, 4, 1, 0), BREAK }, 1 << 1 },
+        { { I(43, 1, 0, 0), I(33, 1, 2, 0x1002), BREAK }, 1 << 1 },
+    };
+
+    for (unsigned i = 0; i < G_N_ELEMENTS(cases); i++) {
+        QTestState *s = start("");
+        const uint32_t prefix = I(13, 0, 1, 0x7000);
+
+        program(s, 0x2000, &prefix, 1);
+        program(s, 0x2004, cases[i].words, G_N_ELEMENTS(cases[i].words));
+        launch(s, 0x2000);
+        g_test_message("case %u", i);
+        finish(s);
+        g_assert_cmphex(rd(s, 0x48) & ~4, ==, cases[i].flag);
+        qtest_quit(s);
     }
 }
 
@@ -1045,7 +1713,7 @@ static void test_stop_without_local_phase(void)
     g_assert_cmphex(rd(s, 0x1a8), ==, 8);
     reg(s, 0x180, 0x117);
     tick(s, dma_epoch, 3);
-    g_assert_cmphex(rd(s, 0x188), ==, 0x110);
+    g_assert_cmphex(rd(s, 0x188), ==, 0x111);
     g_assert_cmphex(rd(s, 0x1a8), ==, 8);
     g_assert_cmphex(qtest_readq(s, 0x10000), ==, 0x91ab37cd2876f042ULL);
     g_assert_cmphex(qtest_readq(s, 0x10008), ==, 0);
@@ -1111,6 +1779,45 @@ static void test_msp_first_contention(void)
     }
 }
 
+/* A store across two banks holds DMA off the second one too. */
+static void test_straddle_contention(void)
+{
+    QTestState *s = start("");
+    uint32_t words[22] = {
+        I(13, 0, 1, 0x87fc), I(13, 0, 2, 0x8000),
+        I(13, 0, 3, 0x5aa5), 0,
+        VT(0x3a, 1, 1, 3, 0, 0), I(43, 2, 3, 0), VT(0x3a, 1, 1, 3, 0, 0),
+        I(43, 2, 3, 4), VT(0x3a, 1, 1, 3, 0, 0)
+    };
+    uint8_t a[16], b[16];
+    int64_t epoch, dma_epoch;
+
+    words[18] = BREAK;
+    for (unsigned i = 0; i < 16; i++) {
+        a[i] = 7 + i * 23;
+        b[i] = 0x91 + i * 13;
+    }
+    qtest_memwrite(s, 0x10000, a, sizeof(a));
+    qtest_memwrite(s, 0x11000, b, sizeof(b));
+    program(s, 0x2000, words, G_N_ELEMENTS(words));
+    reg(s, 0xe000, 2);
+    dma_descriptor(s, 0, 0xa000, 0x10000, 16, 0x8810);
+    dma_descriptor(s, 1, 0xa000, 0x11000, 16, 0x9000);
+    epoch = launch(s, 0x2000);
+    tick(s, epoch, 7);
+    dma_epoch = qtest_clock_step(s, 5);
+    dma_go(s, 0);
+    dma_go(s, 1);
+    tick(s, dma_epoch, 5);
+    g_assert_cmphex(rd(s, 0x1a8), ==, 16);
+    tick(s, dma_epoch, 7);
+    g_assert_cmphex(rd(s, 0x1a8), ==, 8);
+    finish(s);
+    check_local(s, 0x8810, a, 16);
+    check_local(s, 0x9000, b, 16);
+    qtest_quit(s);
+}
+
 static void test_dma_first_contention(void)
 {
     for (unsigned protected = 0; protected < 2; protected++) {
@@ -1160,6 +1867,61 @@ static void test_dma_first_contention(void)
         g_assert_cmphex(rd(s, bank), ==, 0x00005aa500005aa5ULL);
         finish(s);
         check_local(s, other, b, 32);
+        qtest_quit(s);
+    }
+}
+
+/* Compare the channel status, naming the case if it differs. */
+static void split_state(QTestState *s, unsigned n, unsigned want)
+{
+    g_autofree char *got = g_strdup_printf("case %u status 0x%" PRIx64, n,
+                                           rd(s, 0x188));
+    g_autofree char *expected = g_strdup_printf("case %u status 0x%x", n,
+                                                want);
+
+    g_assert_cmpstr(got, ==, expected);
+}
+
+/* A split unit waits for the bank of either of its blocks. */
+static void test_split_contention(void)
+{
+    static const struct {
+        unsigned luma, chroma;
+        bool waits;
+    } cases[] = {
+        { 0x8010, 0x8800, true }, { 0x8800, 0x8010, true },
+        { 0x8800, 0x9000, false },
+    };
+
+    for (unsigned n = 0; n < G_N_ELEMENTS(cases) * 2; n++) {
+        unsigned i = n / 2;
+        unsigned done = n & 1 ? 0x219 : 0x211;
+        bool waits = cases[i].waits;
+        QTestState *s = start("");
+        uint32_t words[108] = {
+            I(13, 0, 1, 0x8000), I(13, 0, 3, 0x5aa5)
+        };
+        int64_t epoch, dma_epoch;
+
+        for (unsigned j = 2; j < 102; j++) {
+            words[j] = I(43, 1, 3, 0);
+        }
+        words[102] = BREAK;
+        program(s, 0x2000, words, G_N_ELEMENTS(words));
+        reg(s, 0xe000, 2);
+        dma_descriptor(s, 0, n & 1 ? 0xa800 : 0x8800, 0x10000, 64,
+                       cases[i].luma);
+        reg(s, 0x1000 + 7 * 8, cases[i].chroma);
+        epoch = launch(s, 0x2000);
+        tick(s, epoch, 10);
+        dma_epoch = qtest_clock_step(s, 5);
+        dma_go(s, 0);
+        tick(s, dma_epoch, 8);
+        /* A held unit has not loaded its set; a free one is done. */
+        split_state(s, n, waits ? 0x314 : done);
+        finish(s);
+        split_state(s, n, done);
+        g_assert_cmphex(rd(s, 0x1a8), ==, 0);
         qtest_quit(s);
     }
 }
@@ -1384,8 +2146,8 @@ static void test_yielded_migration(void)
         qtest_clock_step(to, 20000);
         if (action == 3) {
             g_assert_cmphex(rd(to, 0x40), ==, 0);
-            g_assert_cmphex(rd(to, 0x188), ==, 0x10);
-            g_assert_cmphex(rd(to, 0x1c8), ==, 0x10);
+            g_assert_cmphex(rd(to, 0x188), ==, 0x11);
+            g_assert_cmphex(rd(to, 0x1c8), ==, 0x11);
             g_assert_cmphex(rd(to, 0x8000), ==, 0);
             g_assert_cmphex(rd(to, 0x9000), ==, 0);
             g_assert_cmphex(rd(to, 0x160), ==, 0);
@@ -1396,7 +2158,7 @@ static void test_yielded_migration(void)
                 g_assert_cmphex(rd(to, 0x1a8), ==, 8);
             }
             check_local(to, 0x9000, b, 16);
-            g_assert_cmphex(rd(to, 0x188), ==, action == 4 ? 0x118 : 0x219);
+            g_assert_cmphex(rd(to, 0x188), ==, action == 4 ? 0x119 : 0x219);
             g_assert_cmphex(rd(to, 0x1c8), ==, 0x219);
             g_assert_cmphex(rd(to, 0x160), ==,
                             action == 4 ? 0x88 : action ? 0x81 : 0x89);
@@ -1500,7 +2262,7 @@ static void test_reset_migration(void)
     qtest_clock_step(from, 125);
     transfer_state(from, to, uri);
     qtest_clock_step(to, 141);
-    g_assert_cmpint(memtx_store(to, BASE + 0x40, 2, 8), !=, MEMTX_OK);
+    g_assert_cmpint(memtx_store(to, BASE + 0x40, 2, 8), ==, MEMTX_OK);
     qtest_clock_step(to, 1);
     reg(to, 0x40, 2);
     g_assert_cmphex(rd(to, 0x40), ==, 2);
@@ -1512,11 +2274,30 @@ static void test_reset_migration(void)
 }
 
 
+/* The MSP reaches the mailboxes through CTC1 and CFC1 selectors 30 and 31. */
+static void test_mailboxes(void)
+{
+    const uint32_t words[] = {
+        I(13, 0, 1, 0x8000), I(13, 0, 2, 0x0123), C(0x11, 6, 2, 30),
+        C(0x11, 2, 3, 31), 0, 0, I(43, 1, 3, 0), BREAK, 0, 0
+    };
+    QTestState *s = start("");
+
+    reg(s, 0x1f8, 0x4567);
+    program(s, 0x2000, words, G_N_ELEMENTS(words));
+    launch(s, 0x2000);
+    finish(s);
+    g_assert_cmphex(qtest_readl(s, BASE + 0x8000), ==, 0xc567);
+    g_assert_cmphex(rd(s, 0x28), ==, 0x8123);
+    g_assert_cmphex(rd(s, 0x1f8), ==, 0x4567);
+    qtest_quit(s);
+}
+
 static void test_common_directions(void)
 {
     static const uint32_t words[] = {
         C(0x11, 2, 2, 6), C(0x11, 2, 2, 7), C(0x11, 2, 2, 22),
-        C(0x11, 2, 2, 2), C(0x11, 2, 2, 13), C(0x11, 2, 2, 23),
+        C(0x11, 2, 2, 23),
         C(0x11, 6, 2, 1)
     };
     for (unsigned i = 0; i < G_N_ELEMENTS(words); i++) {
@@ -1778,9 +2559,9 @@ static void test_control_padding_running(void)
     reg(s, 0x40, 2);
     finish(s);
     control_padding_writes(s);
-    g_assert_cmpint(memtx_store(s, BASE + 0x40, 3, 8), !=, MEMTX_OK);
-    assert_held(s);
-    g_assert_cmphex(rd(s, 0x40), ==, 2);
+    g_assert_cmpint(memtx_store(s, BASE + 0x40, 3, 8), ==, MEMTX_OK);
+    /* A start without a new PC runs on from the old one. */
+    g_assert_cmphex(rd(s, 0x40), ==, 3);
     qtest_quit(s);
 }
 
@@ -1832,11 +2613,9 @@ static void test_pc_padding_no_fresh(void)
                                    padding[i].size), ==, MEMTX_OK);
         g_assert_cmphex(rd(s, 0x50), ==, decode);
         g_assert_cmphex(rd(s, 0x40), ==, 2);
-        g_assert_cmpint(memtx_store(s, BASE + 0x40, 3, 8), !=, MEMTX_OK);
-        assert_held(s);
-        g_assert_cmphex(rd(s, 0x40), ==, 2);
-        g_assert_cmphex(rd(s, 0x48), ==, 0);
-        g_assert_cmphex(rd(s, 0x160), ==, 0);
+        /* A start with no new PC still starts, from where it fetched. */
+        g_assert_cmpint(memtx_store(s, BASE + 0x40, 3, 8), ==, MEMTX_OK);
+        g_assert_cmphex(rd(s, 0x40), ==, 3);
         qtest_quit(s);
     }
 }
@@ -1868,7 +2647,7 @@ static void test_partial_control_events(void)
     QTestState *s = start("");
     program(s, 0x2000, loop, G_N_ELEMENTS(loop));
     launch(s, 0x2000);
-    g_assert_cmpint(memtx_store(s, BASE + 0x44, 1, 1), !=, MEMTX_OK);
+    g_assert_cmpint(memtx_store(s, BASE + 0x44, 1, 1), ==, MEMTX_OK);
     assert_held(s);
     g_assert_cmphex(rd(s, 0x40), ==, 3);
     qtest_quit(s);
@@ -1900,7 +2679,7 @@ static void test_partial_scalar_registers(void)
     g_assert_cmphex(rd(s, 0x60), ==, 0xffeeddc8);
     for (unsigned i = 0; i < G_N_ELEMENTS(readonly); i++) {
         g_assert_cmpint(memtx_store(s, BASE + readonly[i] + 7, 0xa5, 1),
-                       !=, MEMTX_OK);
+                       ==, MEMTX_OK);
         g_assert_cmpint(memtx_load(s, BASE + readonly[i], &value, 8),
                        ==, MEMTX_OK);
         g_assert_cmphex(value, ==, 0);
@@ -1931,7 +2710,7 @@ static void test_active_pc_write_masks(void)
         g_assert_cmphex(rd(s, 0x50), ==, decode);
         g_assert_cmphex(rd(s, 0x108), ==, counter);
     }
-    g_assert_cmpint(memtx_store(s, BASE + 0x57, 0, 1), !=, MEMTX_OK);
+    g_assert_cmpint(memtx_store(s, BASE + 0x57, 0, 1), ==, MEMTX_OK);
     assert_held(s);
     g_assert_cmphex(rd(s, 0x50), ==, decode);
     g_assert_cmphex(rd(s, 0x40), ==, 3);
@@ -1984,9 +2763,30 @@ int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
     qtest_add_func("/sgi-vice-msp/arithmetic", test_arithmetic);
-    qtest_add_func("/sgi-vice-msp/groups", test_groups);
     qtest_add_func("/sgi-vice-msp/alu-forms", test_alu_forms);
     qtest_add_func("/sgi-vice-msp/gprs", test_gprs);
+    qtest_add_func("/sgi-vice-msp/vector-unaligned",
+                   test_vector_unaligned);
+    qtest_add_func("/sgi-vice-msp/vector-transfers", test_vector_transfers);
+    qtest_add_func("/sgi-vice-msp/vector-offset", test_vector_offset);
+    qtest_add_func("/sgi-vice-msp/vector-transpose", test_vector_transpose);
+    qtest_add_func("/sgi-vice-msp/vector-blocks", test_vector_blocks);
+    for (unsigned i = 0; i < G_N_ELEMENTS(vector_cases); i++) {
+        g_autofree char *path =
+            g_strdup_printf("/sgi-vice-msp/vector-compute/%s",
+                            vector_cases[i].name);
+
+        qtest_add_data_func(path, &vector_cases[i], test_vector_compute);
+    }
+    qtest_add_func("/sgi-vice-msp/vector-lanes", test_vector_lanes);
+    qtest_add_func("/sgi-vice-msp/vector-load-pairs",
+                   test_vector_load_pairs);
+    qtest_add_func("/sgi-vice-msp/vector-page-offsets",
+                   test_vector_page_offsets);
+    qtest_add_func("/sgi-vice-msp/vector-reserved", test_vector_reserved);
+    qtest_add_func("/sgi-vice-msp/vector-faults", test_vector_faults);
+    qtest_add_func("/sgi-vice-msp/overflow-wraps", test_overflow_wraps);
+    qtest_add_func("/sgi-vice-msp/driver-job", test_driver_job);
     qtest_add_func("/sgi-vice-msp/branches", test_branches);
     qtest_add_func("/sgi-vice-msp/register-jumps", test_register_jumps);
     qtest_add_func("/sgi-vice-msp/load-interlocks", test_load_interlocks);
@@ -1997,12 +2797,16 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-vice-msp/imprecise-drain", test_imprecise_drain);
     qtest_add_func("/sgi-vice-msp/local-memory", test_local_memory);
     qtest_add_func("/sgi-vice-msp/address-faults", test_address_faults);
+    qtest_add_func("/sgi-vice-msp/fault-at-last-word",
+                   test_fault_at_last_word);
     qtest_add_func("/sgi-vice-msp/contention-watch", test_contention_watch);
     qtest_add_func("/sgi-vice-msp/fetch-pc", test_fetch_pc);
     qtest_add_func("/sgi-vice-msp/jump-fetch-fault", test_jump_fetch_fault);
     qtest_add_func("/sgi-vice-msp/delay-fault", test_delay_fault);
+    qtest_add_func("/sgi-vice-msp/early-reads", test_early_reads);
+    qtest_add_func("/sgi-vice-msp/mailboxes", test_mailboxes);
+    qtest_add_func("/sgi-vice-msp/halfwords", test_halfwords);
     qtest_add_func("/sgi-vice-msp/held-words", test_held_words);
-    qtest_add_func("/sgi-vice-msp/held-data-cases", test_held_data_cases);
     qtest_add_func("/sgi-vice-msp/common-dma", test_common_dma);
     qtest_add_func("/sgi-vice-msp/load-jump-targets", test_load_jump_targets);
     qtest_add_func("/sgi-vice-msp/raw-interlocks", test_raw_interlocks);
@@ -2018,6 +2822,9 @@ int main(int argc, char **argv)
                    test_stop_without_local_phase);
     qtest_add_func("/sgi-vice-msp/msp-first-contention",
                    test_msp_first_contention);
+    qtest_add_func("/sgi-vice-msp/straddle-contention",
+                   test_straddle_contention);
+    qtest_add_func("/sgi-vice-msp/split-contention", test_split_contention);
     qtest_add_func("/sgi-vice-msp/dma-first-contention",
                    test_dma_first_contention);
     qtest_add_func("/sgi-vice-msp/reservation-boundary",

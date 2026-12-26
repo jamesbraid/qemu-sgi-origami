@@ -148,6 +148,7 @@
    {"name": "rom-at29c040a-upper-lock", "required": false, "default": "unlocked", "default-provenance": "approximated"},
    {"name": "identity-eprom-file", "required": false},
    {"name": "iris-renderer", "required": false, "default": "off", "default-provenance": "approximated"},
+   {"name": "vice", "required": false, "default": "off", "default-provenance": "approximated"},
    {"name": "idle-detect", "required": false, "default": "off", "default-provenance": "approximated"}
   ],
   "firmware": [{"name": "boot-prom", "kind": "ip32-prom", "required": true, "size": 524288, "property": "rom-image"}],
