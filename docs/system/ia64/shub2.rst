@@ -76,8 +76,9 @@ offset. The offsets below are offsets in a window.
 
 The device derives the shift from ``address-mode`` as ``40 - address-mode``
 (*software expectation*, the firmware's reading); the board sets the one
-property. SGI's register list says the word "monitors the contents of the
-ADDRESS_MODE JTAG" data register (*established*), so the system controller sets
+property. SGI's register list describes the word as following the
+``ADDRESS_MODE`` JTAG data register (*established*,
+:src:`cd-ist-3.24 shub2_01_mmrs`), so the system controller sets
 it and it depends on the configuration, not on the chip. Which value a system
 gets is *unknown*, so the default of 0 (shift 40, ten NASID bits) is an
 *approximation*.
@@ -298,7 +299,7 @@ also logs that the 0 is not a known value.
        shadows its image (``devices/shub/shub2-to-shell.md`` section 3)
      - Named; no remap happens.
      - the write a *software expectation*; the meaning
-       *established* (SGI's list: a "redirection" of requests to the node's 16 MB
+       *established* (SGI's list: it redirects requests to the node's 16 MB
        firmware region); stored only, an *approximation*
    * - ``0x3_1000``, ``0x5_1000``
      - ``SH2_MD_DQLP_MMR_PIOWD_DIR_ENTRY`` and its ``DQRP`` twin, the directory
