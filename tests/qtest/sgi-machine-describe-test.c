@@ -578,6 +578,8 @@ static void test_composition_problems(void)
 
     check_problems(cases, G_N_ELEMENTS(cases));
 }
+#undef C
+#undef I14
 
 /* An L1 can number 256 modules' boards apart, and no more. */
 static void test_most_modules(void)
