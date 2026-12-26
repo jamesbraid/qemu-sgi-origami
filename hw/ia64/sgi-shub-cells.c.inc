@@ -1,7 +1,8 @@
-/* SPDX-License-Identifier: BSD-3-Clause */
+/* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * The SHub 1 registers the model gives no behaviour of their own: offset, reset
- * value and implemented bits, generated from SGI's Linux 2.4.21 shub_mmr.h.
+ * value and implemented bits, generated from SGI's Linux 2.4.21 shub_mmr.h
+ * (Copyright (c) 2001-2002 Silicon Graphics, Inc., GPL v2, hence this licence).
  * A register whose write starts something (a reset, a clock stop, a message,
  * an injected error) has no bits here, so that such a write is refused.
  */
