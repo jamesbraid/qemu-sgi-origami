@@ -16,6 +16,8 @@
 #include "libqos/pci.h"
 #include "libqos/pci-sgi-bridge.h"
 #include "libqtest.h"
+#include "qobject/qdict.h"
+#include "qobject/qnum.h"
 #include "hw/pci/pci_regs.h"
 #include "sgi-migrate.h"
 
@@ -2071,6 +2073,83 @@ static void test_dsp_ssi_tfs(void)
 }
 
 /*
+ * DSP 2's serial port in network mode with ten slots and transmit enabled
+ * runs a frame clock of 48 kHz: ten slots a frame, one word taken per slot,
+ * and one frame handed to the audio output each 1/48000 s. A DSP that stores
+ * one sample in every slot gives frames of that sample; without transmit
+ * enabled no frame is played.
+ */
+#define CLK_SAMPLE      0x123456
+#define CLK_STEP_NS     (10 * 1000 * 1000)
+#define CLK_FRAMES      480             /* in CLK_STEP_NS */
+
+static void image_clock(Image *i, unsigned crb)
+{
+    unsigned loop;
+
+    put(i, MOVEP_I(X_CRA));
+    put(i, 0x0900);                     /* ten slots a frame */
+    put(i, MOVEP_I(X_CRB));
+    put(i, crb);
+    loop = i->pc;
+    put(i, JCLR(6, X_SSISR));           /* wait for TDE */
+    put(i, i->pc - 1);
+    put(i, MOVEP_I(X_SSITX));
+    put(i, CLK_SAMPLE);
+    put(i, JMP(loop));
+}
+
+static uint64_t usp_prop(Board *b, const char *name)
+{
+    QDict *reply = qtest_qmp(b->qts, "{'execute': 'qom-get', 'arguments': "
+                             "{'path': '/machine/peripheral/usp', "
+                             "'property': %s}}", name);
+    QObject *value = qdict_get(reply, "return");
+    uint64_t n;
+
+    g_assert_nonnull(value);
+    g_assert_true(qnum_get_try_uint(qobject_to(QNum, value), &n));
+    qobject_unref(reply);
+    return n;
+}
+
+static uint64_t frames_out(Board *b)
+{
+    return usp_prop(b, "frames-out");
+}
+
+/* The frames played in exactly CLK_STEP_NS of virtual time, and the last. */
+static uint64_t clock_run(unsigned crb, uint32_t *last)
+{
+    Board b = board_start("", false);
+    Image img = { 0 };
+    uint64_t before, played;
+
+    board_enable(&b);
+    reset_dsps(&b);
+    image_clock(&img, crb);
+    dsp_load(&b, 2, &img);
+    settle(&b);
+    before = frames_out(&b);
+    qtest_clock_step(b.qts, CLK_STEP_NS);
+    played = frames_out(&b) - before;
+    *last = usp_prop(&b, "last-left");
+    board_quit(&b);
+    return played;
+}
+
+static void test_dsp_frame_clock(void)
+{
+    uint32_t last;
+
+    /* A frame is 125 / 6 us, so 10 ms holds 480 of them, to a frame. */
+    g_assert_cmpint(llabs((long long)clock_run(0x1800, &last) - CLK_FRAMES),
+                    <=, 1);
+    g_assert_cmphex(last, ==, CLK_SAMPLE);
+    g_assert_cmpuint(clock_run(0x0800, &last), ==, 0);
+}
+
+/*
  * No clock reaches DSPs 2 and 3. One waits for TFS to drop and then to rise,
  * with no counter, so the core parks it; only the slot timer wakes it.
  */
@@ -2907,6 +2986,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-sonic-usp/dsp/external-ram", test_dsp_external_ram);
     qtest_add_func("/sgi-sonic-usp/dsp/external-pram", test_dsp_external_pram);
     qtest_add_func("/sgi-sonic-usp/dsp/update-code", test_dsp_update_code);
+    qtest_add_func("/sgi-sonic-usp/dsp/frame-clock", test_dsp_frame_clock);
     qtest_add_func("/sgi-sonic-usp/dsp/pctl", test_dsp_pctl);
     qtest_add_func("/sgi-sonic-usp/dsp/sci", test_dsp_sci);
     qtest_add_func("/sgi-sonic-usp/dsp/address-bus", test_dsp_address_bus);

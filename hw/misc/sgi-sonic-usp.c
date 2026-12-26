@@ -16,12 +16,15 @@
 #include "qapi/error.h"
 #include "qemu/units.h"
 #include "hw/core/qdev-properties.h"
+#include "hw/core/qdev-properties-system.h"
 #include "hw/core/resettable.h"
 #include "hw/misc/sgi-sonic-usp.h"
 #include "hw/core/irq.h"
 #include "hw/pci/pci_device.h"
 #include "hw/scsi/esp.h"
 #include "migration/vmstate.h"
+#include "qemu/audio.h"
+#include "qemu/error-report.h"
 #include "qemu/target-info.h"
 #include "qom/object.h"
 
@@ -30,6 +33,9 @@ OBJECT_DECLARE_TYPE(SonicUSPState, SonicUSPClass, SGI_SONIC_USP)
 
 #define SONIC_VENDOR_ID     0x1263
 #define SONIC_USP_DEVICE_ID 0x00c9
+
+#define OUT_FRAMES          4096
+#define OUT_HZ              48000
 
 #define WINDOW_BAR          1
 #define WINDOW_SIZE         (1 * MiB)
@@ -95,6 +101,14 @@ struct SonicUSPState {
     uint16_t ee_addr;
     bool ee_dout;
     uint32_t eeprom_serial;
+
+    AudioBackend *audio_be;
+    SWVoiceOut *voice;
+    int32_t out[OUT_FRAMES * 2];
+    uint32_t out_head, out_count;
+    /* What DSP 2 has played, readable as properties for the tests. */
+    uint64_t frames_out;
+    uint32_t last_left;
 };
 
 static bool csr_stored(hwaddr off)
@@ -310,6 +324,43 @@ static void usp_scsi_dram(void *opaque, uint32_t *cell)
     }
 }
 
+static void usp_out_flush(SonicUSPState *s)
+{
+    while (s->voice && s->out_count) {
+        uint32_t n = MIN(s->out_count, OUT_FRAMES - s->out_head);
+        size_t took = audio_be_write(s->audio_be, s->voice,
+                                     &s->out[2 * s->out_head], n * 8) / 8;
+
+        s->out_head = (s->out_head + took) % OUT_FRAMES;
+        s->out_count -= took;
+        if (!took) {
+            break;
+        }
+    }
+}
+
+static void usp_out_callback(void *opaque, int avail)
+{
+    usp_out_flush(opaque);
+}
+
+/* Output channels 1 and 2 are the host's left and right; a full queue drops. */
+static void usp_audio_out(void *opaque, const int32_t *slots)
+{
+    SonicUSPState *s = opaque;
+    uint32_t at = (s->out_head + s->out_count) % OUT_FRAMES;
+
+    s->frames_out++;
+    s->last_left = slots[0] & 0xffffff;
+    if (!s->voice || s->out_count == OUT_FRAMES) {
+        return;
+    }
+    s->out[2 * at] = slots[0] * 256;
+    s->out[2 * at + 1] = slots[1] * 256;
+    s->out_count++;
+    usp_out_flush(s);
+}
+
 /* The test register and the two reserved ones are not described. */
 static bool scsi_reg_known(unsigned int reg)
 {
@@ -461,6 +512,7 @@ static const MemoryRegionOps usp_window_ops = {
 static void usp_realize(PCIDevice *dev, Error **errp)
 {
     SonicUSPState *s = SGI_SONIC_USP(dev);
+    Error *audio_err = NULL;
     uint64_t dim;
 
     /* K words of 24 bits: 512 x 512, 1024 x 1024, 2048 x 2048, 4096 x 4096. */
@@ -503,6 +555,8 @@ static void usp_realize(PCIDevice *dev, Error **errp)
     s->shared.scsi_write = usp_scsi_pdma_write;
     s->shared.scsi_dram = usp_scsi_dram;
     s->shared.scsi_opaque = s;
+    s->shared.audio_out = usp_audio_out;
+    s->shared.audio_opaque = s;
     qemu_irq_raise(qdev_get_gpio_in(DEVICE(&s->esp), 1));
 
     memory_region_init_io(&s->window, OBJECT(dev), &usp_window_ops, s,
@@ -516,6 +570,24 @@ static void usp_realize(PCIDevice *dev, Error **errp)
     for (unsigned int i = 0; i < DSP_PORTS; i++) {
         sonic_usp_dsp_init(&s->dsp[i], i, &s->shared, usp_pin_changed, s);
     }
+    if (!audio_be_check(&s->audio_be, &audio_err)) {
+        warn_report_err(audio_err);
+        s->audio_be = NULL;
+    } else {
+        struct audsettings as = {
+            .freq = OUT_HZ,
+            .nchannels = 2,
+            .fmt = AUDIO_FORMAT_S32,
+            .big_endian = HOST_BIG_ENDIAN,
+        };
+
+        s->voice = audio_be_open_out(s->audio_be, s->voice,
+                                     "Sonic USP audio output", s,
+                                     usp_out_callback, &as);
+        if (s->voice) {
+            audio_be_set_active_out(s->audio_be, s->voice, true);
+        }
+    }
 }
 
 static void usp_exit(PCIDevice *dev)
@@ -526,6 +598,10 @@ static void usp_exit(PCIDevice *dev)
         sonic_usp_dsp_finalize(&s->dsp[i]);
     }
     qdev_unrealize(DEVICE(&s->esp));
+    if (s->voice) {
+        audio_be_close_out(s->audio_be, s->voice);
+        s->voice = NULL;
+    }
 }
 
 static void usp_init(Object *obj)
@@ -533,6 +609,10 @@ static void usp_init(Object *obj)
     SonicUSPState *s = SGI_SONIC_USP(obj);
 
     object_initialize_child(obj, "esp", &s->esp, TYPE_SYSBUS_ESP);
+    object_property_add_uint64_ptr(obj, "frames-out", &s->frames_out,
+                                   OBJ_PROP_FLAG_READ);
+    object_property_add_uint32_ptr(obj, "last-left", &s->last_left,
+                                   OBJ_PROP_FLAG_READ);
 }
 
 static void usp_reset_hold(Object *obj, ResetType type)
@@ -584,6 +664,7 @@ static const VMStateDescription vmstate_sonic_usp = {
 static const Property usp_properties[] = {
     DEFINE_PROP_UINT32("dram-kwords", SonicUSPState, dram_kwords, 256),
     DEFINE_PROP_UINT32("eeprom-serial", SonicUSPState, eeprom_serial, 2000),
+    DEFINE_AUDIO_PROPERTIES(SonicUSPState, audio_be),
 };
 
 static void usp_class_init(ObjectClass *klass, const void *data)

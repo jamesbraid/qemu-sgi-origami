@@ -113,6 +113,7 @@
 /* Approximation: the library's DSP clock, which the timer counts by two. */
 #define DSP_CLOCK_KHZ   66000
 #define CRB_MOD         0x0800          /* network mode */
+#define CRB_TE          0x1000
 #define CRB_RE          0x2000
 #define CRB_TIE         0x4000
 #define CRB_RIE         0x8000
@@ -133,6 +134,10 @@
 #define IRQB_DSPS       2
 /* Approximation: one audio box answers on DSP 2's port, an 8-channel ADA8. */
 #define BOX_DSP         2
+/* Samples go out in frames of ten slots at 48 kHz: 6250 / 3 ns a slot. */
+#define CLK_SLOTS       10
+#define CLK_SLOT_NUM    6250
+#define CLK_SLOT_DEN    3
 #define BOX_ADDR        1
 #define BOX_TYPE        144
 #define BOX_ID_CMD      1
@@ -306,6 +311,9 @@ static bool ssi_tfs(SonicUspDsp *d)
                  DSP_CYCLE_NS;
     int64_t slot = at / slot_ns;
 
+    if (timer_pending(d->clk_timer)) {
+        return d->clk_slot == 0;
+    }
     if (!(d->crb & CRB_MOD) || slots == 1) {
         return true;
     }
@@ -361,9 +369,12 @@ static bool ssi_reply(SonicUspDsp *d, uint32_t word, uint32_t *reply)
     }
 }
 
+static void ssi_clock_update(SonicUspDsp *d);
+
 void sonic_usp_dsp_set_command_mode(SonicUspDsp *d, bool on)
 {
     d->box_cmd = on;
+    ssi_clock_update(d);
 }
 
 static void ssi_receive(SonicUspDsp *d, uint32_t word)
@@ -379,6 +390,56 @@ static void ssi_receive(SonicUspDsp *d, uint32_t word)
 static void ssi_slot(void *opaque)
 {
     dsp_kick(opaque);
+}
+
+static int32_t sext24(uint32_t v)
+{
+    return (int32_t)(v << 8) >> 8;
+}
+
+/*
+ * DSP 2's port sends and receives one slot per tick while it is in network
+ * mode with ten slots and not in command mode. A word the DSP has not
+ * written in time goes out as silence, and the received word is zero.
+ */
+static void ssi_clock_tick(void *opaque)
+{
+    SonicUspDsp *d = opaque;
+    unsigned int slot = d->clk_slot;
+
+    if (slot < 8) {
+        d->clk_out[slot] = d->tde ? 0 : sext24(d->ssi_tx);
+    }
+    d->tde = true;
+    if (d->crb & CRB_RE) {
+        ssi_receive(d, 0);
+    }
+    if (slot == 7 && d->shared->audio_out) {
+        d->shared->audio_out(d->shared->audio_opaque, d->clk_out);
+    }
+    d->clk_slot = (slot + 1) % CLK_SLOTS;
+    d->clk_n++;
+    timer_mod(d->clk_timer,
+              d->clk_base + d->clk_n * CLK_SLOT_NUM / CLK_SLOT_DEN);
+    ssi_interrupts(d);
+    dsp_kick(d);
+}
+
+static void ssi_clock_update(SonicUspDsp *d)
+{
+    bool want = d->index == BOX_DSP && d->running && !d->box_cmd &&
+                (d->crb & CRB_MOD) && (d->crb & (CRB_TE | CRB_RE)) &&
+                ((d->cra >> 8) & 0x1f) + 1 == CLK_SLOTS;
+
+    if (!want) {
+        timer_del(d->clk_timer);
+    } else if (!timer_pending(d->clk_timer)) {
+        d->clk_base = now_ns();
+        d->clk_n = 1;
+        d->clk_slot = 0;
+        timer_mod(d->clk_timer,
+                  d->clk_base + CLK_SLOT_NUM / CLK_SLOT_DEN);
+    }
 }
 
 static void ssi_word_sent(void *opaque)
@@ -397,6 +458,7 @@ static void ssi_word_sent(void *opaque)
 static void ssi_crb_write(SonicUspDsp *d, uint32_t val)
 {
     d->crb = val & 0xffff;
+    ssi_clock_update(d);
     ssi_interrupts(d);
     dsp_kick(d);
 }
@@ -405,7 +467,9 @@ static void ssi_tx_write(SonicUspDsp *d, uint32_t val)
 {
     d->ssi_tx = val & 0xffffff;
     d->tde = false;
-    timer_mod(d->ssi_timer, now_ns() + SSI_WORD_NS);
+    if (!timer_pending(d->clk_timer)) {
+        timer_mod(d->ssi_timer, now_ns() + SSI_WORD_NS);
+    }
     ssi_interrupts(d);
 }
 
@@ -424,6 +488,7 @@ static void ssi_reset(SonicUspDsp *d)
     d->rdf = d->roe = false;
     timer_del(d->ssi_timer);
     timer_del(d->slot_timer);
+    timer_del(d->clk_timer);
 }
 
 /* ---- the on-chip timer -------------------------------------------------- */
@@ -833,6 +898,7 @@ static void periph_write(SonicUspDsp *d, uint32_t addr, uint32_t val)
         break;
     case X_CRA:
         d->cra = val & 0xffff;
+        ssi_clock_update(d);
         break;
     case X_CRB:
         ssi_crb_write(d, val);
@@ -1094,6 +1160,7 @@ void sonic_usp_dsp_init(SonicUspDsp *d, unsigned int index,
     d->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, dsp_timer, d);
     d->ssi_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, ssi_word_sent, d);
     d->slot_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, ssi_slot, d);
+    d->clk_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, ssi_clock_tick, d);
     d->edge_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, edge_tick, d);
     d->tmr_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, tmr_tick, d);
     dsp56300_init(&d->core, &dsp_ops, d);
@@ -1112,6 +1179,7 @@ void sonic_usp_dsp_finalize(SonicUspDsp *d)
     timer_free(d->timer);
     timer_free(d->ssi_timer);
     timer_free(d->slot_timer);
+    timer_free(d->clk_timer);
     timer_free(d->edge_timer);
     timer_free(d->tmr_timer);
 }
@@ -1130,8 +1198,9 @@ static int dsp_post_load(void *opaque, int version_id)
         timer_mod(d->edge_timer, now_ns());
     }
     irqa_update(d);
+    ssi_clock_update(d);
     dsp_arm(d);
-    if (!d->tde) {
+    if (!d->tde && !timer_pending(d->clk_timer)) {
         timer_mod(d->ssi_timer, now_ns() + SSI_WORD_NS);
     }
     if ((d->tcsr & (TCSR_TE | TCSR_TC)) == TCSR_TE) {
