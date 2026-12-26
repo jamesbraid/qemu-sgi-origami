@@ -2353,6 +2353,8 @@ static bool promdata_filter_on(QTestState *qts, unsigned int node,
 #define HANDOFF_IN_PHASE(slot) (HANDOFF_FLAGS + 0x58 + 8 * (slot))
 /* With @own_hold, slot 2 waits on HANDOFF_HOLD + 0x10 instead. */
 #define HANDOFF_SLOT_HOLD(slot) (HANDOFF_HOLD + 8 * (slot))
+/* Node 0's processors copy this word to HANDOFF_HOLD. */
+#define HANDOFF_RELEASE (HANDOFF_FLAGS + 0x70)
 
 /* The handoff PROM, each processor held in the phase until released. */
 static char *create_held_handoff_prom(bool own_hold)
@@ -2375,6 +2377,14 @@ static char *create_held_handoff_prom(bool own_hold)
         0x01000008, /* jr t0 */
         0x00000000, /* nop */
     };
+    static const uint32_t release[] = {
+        0x8d090070, /* lw t1, 0x70(t0) -- the release */
+        0x1120fffe, /* beq t1, zero, -2 */
+        0x00000000, /* nop */
+        0xad090050, /* sw t1, 0x50(t0) -- the hold */
+        0x1000ffff, /* beq zero, zero, self */
+        0x00000000, /* nop */
+    };
     uint8_t word[4];
     int fd = open(path, O_WRONLY);
 
@@ -2387,6 +2397,11 @@ static char *create_held_handoff_prom(bool own_hold)
             stl_be_p(word, 0x00000000); /* keep t0 at this slot's flags */
         }
         g_assert_cmpint(pwrite(fd, word, sizeof(word), 0x500 + 4 * i), ==,
+                        sizeof(word));
+    }
+    for (unsigned int i = 0; i < ARRAY_SIZE(release); i++) {
+        stl_be_p(word, release[i]);
+        g_assert_cmpint(pwrite(fd, word, sizeof(word), 0x47c + 4 * i), ==,
                         sizeof(word));
     }
     g_assert_cmpint(close(fd), ==, 0);
@@ -2417,7 +2432,10 @@ static void test_handoffs_leave_in_one_rebuild(void)
     fd = g_file_open_tmp("sn1-cross-node-rebuild-XXXXXX", &log_path, NULL);
     g_assert_cmpint(fd, >=, 0);
     close(fd);
-    /* Guest time: host scheduling must not split one release into two. */
+    /*
+     * One thread runs processors 0 to 3 in turn, then the poll. Node 0 passes
+     * the release on, so processors 2 and 3 both see it before the poll.
+     */
     qts = qtest_initf(MACHINE_ARGS " -bios %s -accel tcg,thread=single "
                       "-icount shift=0,align=off,sleep=off "
                       "-no-shutdown -S -D %s", quoted, log_path);
@@ -2428,6 +2446,7 @@ static void test_handoffs_leave_in_one_rebuild(void)
     qtest_writeq(qts, HANDOFF_NODE_TAG, 0);
     qtest_writeq(qts, HANDOFF_GO, 0);
     qtest_writeq(qts, HANDOFF_HOLD, 0);
+    qtest_writeq(qts, HANDOFF_RELEASE, 0);
     set_node_number(qts, 1, 1);
     qtest_writeq(qts, NODE(1) + HANDOFF_NODE_TAG, UINT64_C(1) << 32);
     qtest_writeq(qts, NODE(1) + HANDOFF_HOLD, 0);
@@ -2443,7 +2462,7 @@ static void test_handoffs_leave_in_one_rebuild(void)
     }
     set_node_number(qts, 1, 1);
     qtest_hmp(qts, "trace-event flatview_new on");
-    qtest_writeq(qts, HANDOFF_HOLD, UINT64_C(1) << 32);
+    qtest_writeq(qts, HANDOFF_RELEASE, UINT64_C(1) << 32);
     sgi_wait_start(&w, "both processors left the phase");
     while (promdata_filter_on(qts, 1, 0) || promdata_filter_on(qts, 1, 1)) {
         sgi_wait_pause(&w, 10000);
