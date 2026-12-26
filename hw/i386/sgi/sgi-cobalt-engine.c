@@ -200,8 +200,10 @@ static void cobalt_update_irq(SGICobaltEngineState *s)
 static void cobalt_send_msi(void *opaque, uint64_t addr, uint32_t data)
 {
     MSIMessage msg = { .address = addr, .data = data };
-    int ret = kvm_irqchip_send_msi(kvm_state, msg);
+    int ret;
 
+    trace_sgi_cobalt_direct_send(addr, data, bql_locked());
+    ret = kvm_irqchip_send_msi(kvm_state, msg);
     if (ret < 0) {
         error_report_once("sgi-cobalt-engine: KVM injection failed, "
                           "MSI lost (%s)", strerror(-ret));

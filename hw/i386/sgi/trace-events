@@ -12,6 +12,7 @@ sgi_visws_flash_abort(uint32_t sectors) "erase aborted in its window, sector mas
 
 # sgi-cobalt-engine.c
 sgi_cobalt_doorbell(uint64_t offset, uint32_t link, bool woke) "flush view 0x%" PRIx64 " link 0x%08x woke %d"
+sgi_cobalt_direct_send(uint64_t addr, uint32_t data, bool bql) "message to 0x%" PRIx64 " data 0x%x, big lock held %d"
 
 # visws-tpr.c
 visws_tpr_unused(unsigned cpus, bool kvm) "task-priority patcher does not apply: %u processors, kvm %d"
