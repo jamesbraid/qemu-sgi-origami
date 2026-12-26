@@ -108,11 +108,11 @@ int chd_shim_create_from_raw(const char *out, const char *raw,
 
 /*
  * Rebuild base with diff folded into it, as base.chd would have been made
- * with the same codecs, hunk size and metadata, and write it to out. Paths are
- * UTF-8. cancel is polled between steps; nonzero stops with an error and
- * leaves out for the caller to delete.
+ * with the same codecs, hunk size and metadata. The caller owns the output
+ * and must sync and close it. cancel is polled between steps.
  */
-int chd_shim_flatten(const char *base, const char *diff, const char *out,
+int chd_shim_flatten(const char *base, const char *diff,
+                     const ChdShimIO *out, void *out_opaque,
                      ChdShimProgress progress, int (*cancel)(void *opaque),
                      void *opaque);
 

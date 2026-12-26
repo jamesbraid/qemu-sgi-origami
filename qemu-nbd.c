@@ -27,6 +27,7 @@
 #include "system/block-backend.h"
 #include "system/runstate.h" /* for qemu_system_killed() prototype */
 #include "block/block_int.h"
+#include "block/chd.h"
 #include "block/nbd.h"
 #include "block/dirty-bitmap.h"
 #include "qemu/main-loop.h"
@@ -528,6 +529,13 @@ static const char *socket_activation_validate_opts(const char *device,
 
 static void qemu_nbd_shutdown(void)
 {
+    static bool done;
+
+    /* Also registered with atexit for early errors. */
+    if (done) {
+        return;
+    }
+    done = true;
     job_cancel_sync_all();
     blk_exp_close_all();
     bdrv_close_all();
@@ -1316,8 +1324,9 @@ int main(int argc, char **argv)
         void *result;
         pthread_join(client_thread, &result);
         ret = (intptr_t)result;
-        exit(ret);
     } else {
-        exit(EXIT_SUCCESS);
+        ret = EXIT_SUCCESS;
     }
+    qemu_nbd_shutdown();
+    return chd_finish_folds(ret);
 }

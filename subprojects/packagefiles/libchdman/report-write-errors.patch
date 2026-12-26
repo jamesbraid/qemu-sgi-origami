@@ -1,0 +1,24 @@
+--- a/mame-chd-src/src/lib/util/chd.h
++++ b/mame-chd-src/src/lib/util/chd.h
+@@ -449,6 +449,21 @@
+ 	// compression management
+ 	void compress_begin();
+ 	std::error_condition compress_continue(double &progress, double &ratio);
++
++	void compress_wait() noexcept
++	{
++		// Reads can queue more compression work.
++		osd_work_queue_wait(m_read_queue, ~osd_ticks_t(0));
++		osd_work_queue_wait(m_work_queue, ~osd_ticks_t(0));
++		for (auto &item : m_work_item)
++		{
++			if (item.m_osd)
++			{
++				osd_work_item_release(item.m_osd);
++				item.m_osd = nullptr;
++			}
++		}
++	}
+ 
+ protected:
+ 	// required override: read more data

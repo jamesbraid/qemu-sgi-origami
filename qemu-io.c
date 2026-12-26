@@ -32,6 +32,7 @@
 #include "qom/object_interfaces.h"
 #include "system/block-backend.h"
 #include "block/block_int.h"
+#include "block/chd.h"
 #include "trace/control.h"
 #include "crypto/init.h"
 #include "qemu-version.h"
@@ -688,9 +689,5 @@ int main(int argc, char **argv)
     blk_unref(qemuio_blk);
     g_free(readline_state);
 
-    if (ret < 0) {
-        return 1;
-    } else {
-        return 0;
-    }
+    return chd_finish_folds(ret < 0 ? EXIT_FAILURE : EXIT_SUCCESS);
 }

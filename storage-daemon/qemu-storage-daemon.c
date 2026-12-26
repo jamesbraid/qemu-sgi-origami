@@ -28,6 +28,7 @@
 #include <getopt.h>
 
 #include "block/block.h"
+#include "block/chd.h"
 #include "block/nbd.h"
 #include "chardev/char.h"
 #include "crypto/init.h"
@@ -443,5 +444,5 @@ int main(int argc, char *argv[])
     qemu_chr_cleanup();
     user_creatable_cleanup();
 
-    return EXIT_SUCCESS;
+    return chd_finish_folds(EXIT_SUCCESS);
 }

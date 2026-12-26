@@ -2,7 +2,7 @@
 #
 # Build file for the MAME CHD core as vendored by the libchdman-rs crate (see
 # subprojects/libchdman.wrap). The crate has no meson file; this one lists the
-# sources its build.rs compiles. MAME itself is untouched.
+# sources its build.rs compiles.
 project('libchdman', ['c', 'cpp'],
         default_options: ['warning_level=0', 'werror=false', 'c_std=gnu11',
                           'cpp_std=c++20', 'default_library=static'])

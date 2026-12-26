@@ -25,6 +25,7 @@
 #include "qemu/osdep.h"
 #include "qemu-main.h"
 #include "qemu/main-loop.h"
+#include "block/chd.h"
 #include "system/replay.h"
 #include "system/system.h"
 
@@ -52,7 +53,7 @@ static void *qemu_default_main(void *opaque)
     bql_unlock();
     replay_mutex_unlock();
 
-    exit(status);
+    exit(chd_finish_folds(status));
 }
 
 int (*qemu_main)(void);
