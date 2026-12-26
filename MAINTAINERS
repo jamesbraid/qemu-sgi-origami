@@ -2400,6 +2400,7 @@ F: tests/functional/i386/test_visws_prom_floppy.py
 F: tests/functional/i386/test_visws_prom_setenv.py
 F: tests/qtest/pc87307-test.c
 F: tests/qtest/sgi-arsenic-test.c
+F: tests/qtest/sgi-cobalt-engine-test-groups.txt
 F: tests/qtest/sgi-cobalt-engine-test.c
 F: tests/qtest/sgi-cobalt-test.c
 F: tests/qtest/sgi-da1100-test.c

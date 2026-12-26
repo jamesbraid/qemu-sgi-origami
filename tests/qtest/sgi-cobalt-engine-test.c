@@ -2454,39 +2454,95 @@ static void run_gpu_scenario(const void *fn)
     }
 }
 
+/* Meson runs one group of the -groups.txt file per process, by --group-path. */
+static GPtrArray *group_paths;
+
+static void take_group_paths(int *argc, char **argv)
+{
+    int kept = 1;
+
+    for (int i = 1; i < *argc; i++) {
+        if (g_str_equal(argv[i], "--group-path") && i + 1 < *argc) {
+            if (!group_paths) {
+                group_paths = g_ptr_array_new();
+            }
+            g_ptr_array_add(group_paths, argv[++i]);
+        } else {
+            argv[kept++] = argv[i];
+        }
+    }
+    argv[kept] = NULL;
+    *argc = kept;
+}
+
+static bool in_group(const char *path)
+{
+    g_autofree char *full = g_strdup_printf("/%s/%s", qtest_get_arch(),
+                                            path);
+    g_autofree char *suite = g_path_get_dirname(full);
+
+    if (!group_paths) {
+        return true;
+    }
+    for (guint i = 0; i < group_paths->len; i++) {
+        const char *taken = g_ptr_array_index(group_paths, i);
+
+        if (g_str_equal(taken, full) || g_str_equal(taken, suite)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void add_case(const char *path, void (*fn)(void))
+{
+    if (in_group(path)) {
+        qtest_add_func(path, fn);
+    }
+}
+
+static void add_data_case(const char *path, const void *data,
+                          void (*fn)(const void *))
+{
+    if (in_group(path)) {
+        qtest_add_data_func(path, data, fn);
+    }
+}
+
 /*
  * A test of the default engine, with two vCPUs, and with the GPU back end
  * (which skips where no adapter opens).
  */
 static void add_both(const char *name, void (*fn)(void))
 {
-    g_autofree char *path = g_strdup_printf("/sgi-cobalt-engine/%s", name);
-    g_autofree char *smp_path = g_strdup_printf("/sgi-cobalt-engine/smp2/%s",
+    g_autofree char *path = g_strdup_printf("sgi-cobalt-engine/%s", name);
+    g_autofree char *smp_path = g_strdup_printf("sgi-cobalt-engine/smp2/%s",
                                                 name);
     g_autofree char *back_path =
-        g_strdup_printf("/sgi-cobalt-engine/x-gpu-gpu/scenario/%s", name);
+        g_strdup_printf("sgi-cobalt-engine/x-gpu-gpu/scenario/%s", name);
 
-    qtest_add_func(path, fn);
-    qtest_add_data_func(smp_path, fn, run_smp2);
-    qtest_add_data_func(back_path, fn, run_gpu_scenario);
+    add_case(path, fn);
+    add_data_case(smp_path, fn, run_smp2);
+    add_data_case(back_path, fn, run_gpu_scenario);
 }
 
 /* A pool-window test on one vCPU and on two. */
 static void add_ram(const char *name, void (*fn)(void))
 {
-    g_autofree char *path = g_strdup_printf("/sgi-cobalt-engine/ram-window/%s",
+    g_autofree char *path = g_strdup_printf("sgi-cobalt-engine/ram-window/%s",
                                             name);
     g_autofree char *smp_path =
-        g_strdup_printf("/sgi-cobalt-engine/smp2/ram-window/%s", name);
+        g_strdup_printf("sgi-cobalt-engine/smp2/ram-window/%s", name);
 
-    qtest_add_func(path, fn);
-    qtest_add_data_func(smp_path, fn, run_smp2);
+    add_case(path, fn);
+    add_data_case(smp_path, fn, run_smp2);
 }
 
 int main(int argc, char **argv)
 {
     int ret;
 
+    take_group_paths(&argc, argv);
     g_test_init(&argc, &argv, NULL);
     qtest_gpu_software_default();
     tmp_dir = g_dir_make_tmp("sgi-cobalt-engine-test-XXXXXX", NULL);
@@ -2510,67 +2566,67 @@ int main(int argc, char **argv)
     add_both("migration", migration);
     add_both("migration-parked", migration_parked);
     add_both("gpu-property", gpu_property);
-    qtest_add_func("/sgi-cobalt-engine/vcpu-reads-while-parked",
-                   vcpu_reads_while_parked);
-    qtest_add_data_func("/sgi-cobalt-engine/kvm/line-follows-the-word-direct",
-                        GINT_TO_POINTER(1), kvm_line_follows_the_word);
-    qtest_add_data_func("/sgi-cobalt-engine/kvm/line-follows-the-word-pump",
-                        NULL, kvm_line_follows_the_word);
-    qtest_add_func("/sgi-cobalt-engine/smp2-polls", smp2_polls);
-    qtest_add_func("/sgi-cobalt-engine/smp4-polls", smp4_polls);
-    qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/smp2-polls", smp2_polls,
-                        run_gpu_scenario);
-    qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/smp4-polls", smp4_polls,
-                        run_gpu_scenario);
-    qtest_add_func("/sgi-cobalt-engine/worker-stop", worker_stop);
-    qtest_add_func("/sgi-cobalt-engine/worker-migration", worker_migration);
-    qtest_add_func("/sgi-cobalt-engine/worker-reset", worker_reset);
-    qtest_add_func("/sgi-cobalt-engine/x-gpu-gpu/software-is-refused",
-                   gpu_software_is_refused);
-    qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/refusals",
-                        gpu_refusals, run_gpu_back);
-    qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/draws-like-the-cpu",
-                        gpu_draws_like_the_cpu, run_gpu_back);
-    qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/sees-cpu-stores",
-                        gpu_sees_cpu_stores, run_gpu_back);
-    qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/lazy-writeback",
-                        gpu_lazy_writeback, run_gpu_back);
-    qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/reset",
-                        gpu_reset, run_gpu_back);
-    qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/stop",
-                        gpu_stop, run_gpu_back);
-    qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/no-warm-thread",
-                        gpu_has_no_warm_thread, run_gpu_back);
-    qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/fault-stops-the-machine",
-                        gpu_fault_stops_the_machine, run_gpu_back);
-    qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/loss-without-a-batch",
-                        gpu_loss_without_a_batch, run_gpu_back);
-    qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/declined-stops-machine",
-                        gpu_declined_stops_the_machine, run_gpu_back);
-    qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/migration",
-                        gpu_migration, run_gpu_back);
+    add_case("sgi-cobalt-engine/vcpu-reads-while-parked",
+             vcpu_reads_while_parked);
+    add_data_case("sgi-cobalt-engine/kvm/line-follows-the-word-direct",
+                  GINT_TO_POINTER(1), kvm_line_follows_the_word);
+    add_data_case("sgi-cobalt-engine/kvm/line-follows-the-word-pump",
+                  NULL, kvm_line_follows_the_word);
+    add_case("sgi-cobalt-engine/smp2-polls", smp2_polls);
+    add_case("sgi-cobalt-engine/smp4-polls", smp4_polls);
+    add_data_case("sgi-cobalt-engine/x-gpu-gpu/smp2-polls", smp2_polls,
+                  run_gpu_scenario);
+    add_data_case("sgi-cobalt-engine/x-gpu-gpu/smp4-polls", smp4_polls,
+                  run_gpu_scenario);
+    add_case("sgi-cobalt-engine/worker-stop", worker_stop);
+    add_case("sgi-cobalt-engine/worker-migration", worker_migration);
+    add_case("sgi-cobalt-engine/worker-reset", worker_reset);
+    add_case("sgi-cobalt-engine/x-gpu-gpu/software-is-refused",
+             gpu_software_is_refused);
+    add_data_case("sgi-cobalt-engine/x-gpu-gpu/refusals",
+                  gpu_refusals, run_gpu_back);
+    add_data_case("sgi-cobalt-engine/x-gpu-gpu/draws-like-the-cpu",
+                  gpu_draws_like_the_cpu, run_gpu_back);
+    add_data_case("sgi-cobalt-engine/x-gpu-gpu/sees-cpu-stores",
+                  gpu_sees_cpu_stores, run_gpu_back);
+    add_data_case("sgi-cobalt-engine/x-gpu-gpu/lazy-writeback",
+                  gpu_lazy_writeback, run_gpu_back);
+    add_data_case("sgi-cobalt-engine/x-gpu-gpu/reset",
+                  gpu_reset, run_gpu_back);
+    add_data_case("sgi-cobalt-engine/x-gpu-gpu/stop",
+                  gpu_stop, run_gpu_back);
+    add_data_case("sgi-cobalt-engine/x-gpu-gpu/no-warm-thread",
+                  gpu_has_no_warm_thread, run_gpu_back);
+    add_data_case("sgi-cobalt-engine/x-gpu-gpu/fault-stops-the-machine",
+                  gpu_fault_stops_the_machine, run_gpu_back);
+    add_data_case("sgi-cobalt-engine/x-gpu-gpu/loss-without-a-batch",
+                  gpu_loss_without_a_batch, run_gpu_back);
+    add_data_case("sgi-cobalt-engine/x-gpu-gpu/declined-stops-machine",
+                  gpu_declined_stops_the_machine, run_gpu_back);
+    add_data_case("sgi-cobalt-engine/x-gpu-gpu/migration",
+                  gpu_migration, run_gpu_back);
     add_ram("register-page", register_page);
     add_ram("no-coalescing", no_coalescing);
     add_ram("tail-first", ram_tail_first);
     add_ram("doorbell-is-a-plain-store", ram_doorbell_is_a_plain_store);
     add_ram("stopped-engine", ram_stopped_engine);
     add_ram("tiles", ram_tiles);
-    qtest_add_func("/sgi-cobalt-engine/ram-window/trace", ram_trace);
+    add_case("sgi-cobalt-engine/ram-window/trace", ram_trace);
     add_ram("finish-and-sync", ram_finish_and_sync);
     add_ram("reuse-after-clear", ram_reuse_after_clear);
     add_ram("reset", ram_reset);
-    qtest_add_func("/sgi-cobalt-engine/x-gpu-gpu/ram-window/fault",
-                   ram_gpu_fault);
-    qtest_add_data_func("/sgi-cobalt-engine/smp2/x-gpu-gpu/ram-window/fault",
-                        ram_gpu_fault, run_smp2);
-    qtest_add_func("/sgi-cobalt-engine/ram-window/any-cpu-count",
-                   ram_with_any_cpu_count);
-    qtest_add_func("/sgi-cobalt-engine/ram-window/two-cpus-ring",
-                   ram_rings_from_two_cpus);
-    qtest_add_func("/sgi-cobalt-engine/render-threads",
-                   render_threads_property);
-    qtest_add_func("/sgi-cobalt-engine/removed-properties",
-                   removed_properties_are_refused);
+    add_case("sgi-cobalt-engine/x-gpu-gpu/ram-window/fault",
+             ram_gpu_fault);
+    add_data_case("sgi-cobalt-engine/smp2/x-gpu-gpu/ram-window/fault",
+                  ram_gpu_fault, run_smp2);
+    add_case("sgi-cobalt-engine/ram-window/any-cpu-count",
+             ram_with_any_cpu_count);
+    add_case("sgi-cobalt-engine/ram-window/two-cpus-ring",
+             ram_rings_from_two_cpus);
+    add_case("sgi-cobalt-engine/render-threads",
+             render_threads_property);
+    add_case("sgi-cobalt-engine/removed-properties",
+             removed_properties_are_refused);
     ret = g_test_run();
     for (unsigned i = 0; i < serial; i++) {
         g_autofree char *log = g_strdup_printf("%s/log-%u", tmp_dir, i);

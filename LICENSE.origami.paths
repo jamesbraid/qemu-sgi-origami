@@ -1108,6 +1108,7 @@ tests/qtest/sgi-visws-io-trace-test.c
 tests/qtest/visws-test.c
 tests/qtest/bcm570x-test.c
 tests/qtest/sgi-cobalt-engine-test.c
+tests/qtest/sgi-cobalt-engine-test-groups.txt
 tests/qtest/bic-board-interface-fixture.c
 tests/qtest/board-test-fixture.c
 tests/qtest/ds1742-test.c

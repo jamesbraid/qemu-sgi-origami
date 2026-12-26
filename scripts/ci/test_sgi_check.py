@@ -340,7 +340,18 @@ class VisWSQtests(unittest.TestCase):
         found = {f'qtest-i386/{name}'
                  for name in re.findall(r"'([^']+-test)'", code)
                  if name.startswith(('sgi-', 'visws-', 'pc87307-'))}
-        self.assertEqual(found, set(sgi_check.VISWS_QTESTS))
+        self.assertEqual(
+            found, {f'qtest-i386/{stem}' for stem in sgi_check.VISWS_STEMS})
+
+    def test_a_grouped_visws_qtest_runs_as_its_groups(self):
+        groups = {f'qtest-i386/sgi-cobalt-engine-test-{name}'
+                  for name in sgi_check.groups_of('sgi-cobalt-engine-test')}
+        self.assertTrue(groups)
+        self.assertNotIn('qtest-i386/sgi-cobalt-engine-test',
+                         sgi_check.VISWS_QTESTS)
+        self.assertLessEqual(groups, set(sgi_check.VISWS_SLOW_QTESTS))
+        self.assertEqual(
+            sgi_check.qtest_targets('sgi-cobalt-engine-test'), groups)
 
     def test_the_slow_ones_are_in_the_slow_table(self):
         table = re.search(r'(?ms)^slow_qtests = \{(.*?)^\}', self.MESON).group(1)

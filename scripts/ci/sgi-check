@@ -60,16 +60,40 @@ IA64_TARGET = 'ia64-softmmu'
 # (path_needs_visws); any other pull request does not build it.
 VISWS_TARGET = 'i386-softmmu'
 
+# A qtest source with this file beside it runs as one Meson test per group
+# the file names (tests/qtest/meson.build), not under its own name.
+QTEST_GROUPS = '-groups.txt'
+
+
+def groups_of(stem):
+    """Return the group names a qtest source's groups file lists."""
+    groups = SOURCE / 'tests/qtest' / f'{stem}{QTEST_GROUPS}'
+    if not groups.is_file():
+        return []
+    return list(dict.fromkeys(
+        line.split()[0]
+        for line in groups.read_text(encoding='utf-8').splitlines()
+        if line.split() and not line.lstrip().startswith('#')))
+
+
 # The Visual Workstation qtests. A build with the target runs these but the
-# last two, which are in meson.build's slow suite and run only in the nightly
-# thorough run.
-VISWS_QTESTS = [f'qtest-i386/{name}' for name in (
+# slow ones, which run only in the nightly thorough run. A grouped source
+# registers one test per group, not its own name.
+VISWS_STEMS = (
     'pc87307-test', 'sgi-arsenic-test', 'sgi-cobalt-engine-test',
     'sgi-cobalt-test', 'sgi-da1100-test', 'sgi-lithium-test',
     'sgi-piix4-test', 'sgi-visws-io-test', 'sgi-visws-io-trace-test',
-    'sgi-visws-lend-test', 'visws-test')]
-VISWS_SLOW_QTESTS = {'qtest-i386/sgi-cobalt-engine-test',
-                     'qtest-i386/sgi-visws-lend-test'}
+    'sgi-visws-lend-test', 'visws-test')
+VISWS_SLOW_STEMS = ('sgi-cobalt-engine-test', 'sgi-visws-lend-test')
+
+
+def visws_tests(stems):
+    return [f'qtest-i386/{stem}-{group}' if group else f'qtest-i386/{stem}'
+            for stem in stems for group in groups_of(stem) or ['']]
+
+
+VISWS_QTESTS = visws_tests(VISWS_STEMS)
+VISWS_SLOW_QTESTS = set(visws_tests(VISWS_SLOW_STEMS))
 VISWS_QUICK_QTESTS = [name for name in VISWS_QTESTS
                       if name not in VISWS_SLOW_QTESTS]
 
@@ -875,21 +899,14 @@ def changed_table_tests(old_text, new_text):
     return changed
 
 
-# A qtest source with this file beside it runs as one Meson test per group
-# the file names (tests/qtest/meson.build), not under its own name.
-QTEST_GROUPS = '-groups.txt'
-
-
 def qtest_targets(stem):
     """Name the Meson tests that run one qtest source's cases."""
-    if f'qtest-i386/{stem}' in VISWS_QTESTS:
-        return {f'qtest-i386/{stem}'}
-    groups = SOURCE / 'tests/qtest' / f'{stem}{QTEST_GROUPS}'
-    if not groups.is_file():
+    if stem in VISWS_STEMS:
+        return set(visws_tests([stem]))
+    groups = groups_of(stem)
+    if not groups:
         return {f'qtest-mips64/{stem}'}
-    return {f'qtest-mips64/{stem}-{line.split()[0]}'
-            for line in groups.read_text(encoding='utf-8').splitlines()
-            if line.split() and not line.lstrip().startswith('#')}
+    return {f'qtest-mips64/{stem}-{group}' for group in groups}
 
 
 # Sources linked into qos-test have no binary of their own, so editing one
@@ -1105,12 +1122,11 @@ def path_needs_visws(path):
     """Return True if editing path should build and test the Visual
     Workstation: its sources and what they share, its qtests, or the CI
     that runs them."""
-    stems = {name.split('/', 1)[1] for name in VISWS_QTESTS}
     return (path.startswith(VISWS_PREFIXES) or path in VISWS_FILES or
             (path.startswith(QTEST_DIR) and
              any(path in (f'{QTEST_DIR}{stem}.c',
                           f'{QTEST_DIR}{stem}{QTEST_GROUPS}')
-                 for stem in stems)))
+                 for stem in VISWS_STEMS)))
 
 
 def diff_needs_visws(base):
@@ -1691,7 +1707,8 @@ def full_qtest(build, index, count, thorough=False):
     ia64_tests = [test for test in all_tests
                   if test.startswith('qtest-ia64/')]
     i386_tests = [test for test in all_tests
-                  if test.startswith('qtest-i386/')]
+                  if test.startswith('qtest-i386/') and
+                  (thorough or test not in VISWS_SLOW_QTESTS)]
     mips_tests = [test for test in all_tests
                   if not test.startswith(('qtest-ia64/', 'qtest-i386/'))]
     if last and not ia64_tests:
