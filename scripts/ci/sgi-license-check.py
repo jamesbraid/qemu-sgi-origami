@@ -78,6 +78,8 @@ UPSTREAM_FILES = {
     'tests/functional/mips64/meson.build',
     'tests/functional/mips64/test_malta.py',
     'tests/functional/mips64/test_tuxrun.py',
+    # Numbers from a GPL Linux header; goes with chips' SHub header.
+    'hw/ia64/sgi-shub-cells.c.inc',
 }
 
 # Formats that take no comment, so carry no SPDX line. Generated and
