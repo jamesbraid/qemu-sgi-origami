@@ -763,7 +763,7 @@ nothing on the serial port had the L1 outside console mode and were not stalls. 
 the shipped catalogue still makes no PROM-boot claim for the Bx2.
 
 A later build, with the SHub and router values read from a real Altix 350
-(:ref:`sgi-shub`, :ref:`sgi-nl4-router`) and the offering set implemented, booted
+(:ref:`sgi-shub`, :ref:`sgi-nl4-router`) and the topology set implemented, booted
 the stock PROM twice to ``Shell>``, in 36 and 40 s. All four nodes printed ``Found 5
 objects (4 chipsets, 1 routers, 0 iochipsets)`` and the PROM ``8 CPUs on 4 nodes
 found.`` The second run went on to boot T2 Linux 26-svn (kernel 7.3.6) from a disk
