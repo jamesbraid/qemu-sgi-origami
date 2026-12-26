@@ -948,6 +948,8 @@ static bool sgi_machine_set_l1_defaults(SGIMachineState *s, DeviceState *l1,
         qdev_prop_set_string(l1, "node-board-name", board->name);
         qdev_prop_set_string(l1, "node-board-part", board->part);
         qdev_prop_set_string(l1, "node-board-revision", board->revision);
+        /* Each module's own serial: the PROM tells hubs apart by it. */
+        qdev_prop_set_uint8(l1, "identity-index", node_index);
         return true;
     }
     if (!sgi_machine_node_io_preset(s->view, node_index, &preset)) {

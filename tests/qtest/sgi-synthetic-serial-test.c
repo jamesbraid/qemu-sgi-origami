@@ -885,8 +885,8 @@ static const char * const quick_ids[] = {
     "fuel.1", "o2.1.r10000-195mhz-1mb", "octane.1",
     "origin200.2-2.r10000-180mhz-1mb", "origin2000-deskside.2-2-2-2",
     "origin300.2-2", "origin3200.4-4.r12000-400mhz-8mb",
-    "origin3900.4-4-4-4.r16000-700mhz-8mb", "tezro.4.r16000-700mhz-4mb",
-    NULL
+    "origin350.4-4.r16000-700mhz-4mb", "origin3900.4-4-4-4.r16000-700mhz-8mb",
+    "tezro.4.r16000-700mhz-4mb", NULL
 };
 
 static gboolean is_value(gpointer key, gpointer value, gpointer wanted)
