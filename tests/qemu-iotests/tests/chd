@@ -543,6 +543,41 @@ class TestFoldOutOfSpace(ChdTestCase):
         self.assertFalse(os.path.exists(pidfile))
 
 
+class TestFoldUnreadable(ChdTestCase):
+    def check_unreadable(self, path, damage):
+        fixture('create', chd_img, raw_img, 'lzma')
+        write_overlay(chd_img, 'write -P 0x5a 1M 64k')
+        with open(path, 'rb') as f:
+            good = f.read()
+        damage(path)
+        before = (digest(chd_img), digest(diff_img))
+
+        # the session reads nothing, so only the fold meets the damage
+        res = qemu_io('-f', 'chd', '-c', 'length', chd_img, check=False)
+        self.assertEqual(res.returncode, 1, res.stdout)
+        self.assertIn('could not fold', res.stdout)
+        self.assertEqual((digest(chd_img), digest(diff_img)), before)
+        self.assertFalse(os.path.exists(chd_img + '.synctmp.chd'))
+        self.assertFalse(os.path.exists(diff_img + '.folding'))
+
+        with open(path, 'wb') as f:
+            f.write(good)
+        shutil.copyfile(raw_img, expected_img)
+        write('raw', expected_img, 'write -P 0x5a 1M 64k')
+        self.assertTrue(compare(expected_img))
+        self.assertTrue(os.path.exists(diff_img))
+        qemu_io('-f', 'chd', '-c', 'length', chd_img)
+        self.assertFalse(os.path.exists(diff_img))
+        self.assertTrue(compare(expected_img))
+
+    def test_corrupt_image_keeps_the_diff(self):
+        self.check_unreadable(chd_img, corrupt_first_hunks)
+
+    def test_truncated_diff_is_kept(self):
+        self.check_unreadable(
+            diff_img, lambda p: os.truncate(p, os.path.getsize(p) - HUNK))
+
+
 class TestBackingParent(ChdTestCase):
     # A CHD under a qcow2 overlay is opened read-only, so it never gets a
     # diff and an uncompressed one is not written in place.
