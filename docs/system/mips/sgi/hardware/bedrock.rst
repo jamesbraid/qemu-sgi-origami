@@ -2172,12 +2172,13 @@ stores and are refreshed after every accepted flash cycle.
 The machine takes a 16 MiB raw image through the ``node<N>-flash``
 property, or boots the stock payload from ``-bios`` when none is given
 (:ref:`sgi-sn-firmware-supply`). A fresh image written by
-``qemu-sgi-machine-init`` carries the payload, a position-1 outer label
-the PROM's own blank-media formatter would write. The tool
-writes no CPU-disable environment records. The stock PROM writes them
-itself after failed starts of an empty processor position, and a
-two-processor machine's flash starts without them. That is a model
-limit: no factory flash dump is available to seed them from.
+``qemu-sgi-machine-init``, or made in memory for ``-bios``, carries the
+payload and the position-1 outer label the PROM's own blank-media formatter
+would write. On an Origin 300 it also carries an active ``Disable``
+environment record for each empty processor position. The stock PROM writes
+the same records itself after failed starts of such a position. No factory
+flash dump is available to check them against, so they are an
+*approximation*.
 
 .. _sgi-bedrock-interrupts:
 

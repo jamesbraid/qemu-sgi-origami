@@ -136,8 +136,8 @@ Each store starts from one of these:
   and ``DisableD`` for two processors in slots A and C, none for four. The
   PROM writes the same records itself, but only after power-cycling the
   module three times for each empty slot. The records are an
-  initialization approximation rather than a factory image, and an
-  unbacked machine, whose flash cannot be written, does not have them.
+  initialization approximation rather than a factory image. A machine
+  started with only ``-bios`` has them too.
 
 ``io-prom``
   The I/O PROM file as supplied, followed by erased bytes.
