@@ -68,6 +68,7 @@
 #define HSR_HF1         0x10
 #define HSR_DMA         0x80
 
+#define VEC_IRQA        0x08
 #define VEC_IRQB        0x0a
 #define VEC_SSI_RX      0x0c
 #define VEC_SSI_TX      0x10
@@ -480,6 +481,18 @@ static void tmr_reset(SonicUspDsp *d)
     tmr_interrupts(d);
 }
 
+/* The controller's DMA request is IRQA on DSP 0, held while it is asserted. */
+static void irqa_update(SonicUspDsp *d)
+{
+    int ipl = (int)(d->ipr & 3) - 1;
+
+    if (d->index == 0 && d->shared->drq && ipl >= 0) {
+        dsp56300_irq_raise_level(&d->core, VEC_IRQA, ipl);
+    } else {
+        dsp56300_irq_lower(&d->core, VEC_IRQA);
+    }
+}
+
 /* A fall of the line is an IRQB edge, taken once the DSP has run up to it. */
 static void edge_tick(void *opaque)
 {
@@ -853,6 +866,7 @@ static void periph_write(SonicUspDsp *d, uint32_t addr, uint32_t val)
         ssi_interrupts(d);
         tmr_interrupts(d);
         hi_interrupts(d);
+        irqa_update(d);
         break;
     default:
         log_unimp(d, DSP56300_SPACE_X, addr, true);
@@ -929,6 +943,13 @@ static uint32_t *ext_word(SonicUspDsp *d, DSP56300Space sp, uint32_t addr)
     return NULL;
 }
 
+/* Only DSP 0's final program uses the controller's data port. */
+static bool scsi_port(SonicUspDsp *d, DSP56300Space sp, uint32_t addr)
+{
+    return d->index == 0 && sp == DSP56300_SPACE_X && addr == USP_SCSI_DATA &&
+           d->shared->scsi_read;
+}
+
 static uint32_t dsp_read(void *opaque, DSP56300Space sp, uint32_t addr)
 {
     SonicUspDsp *d = opaque;
@@ -936,6 +957,10 @@ static uint32_t dsp_read(void *opaque, DSP56300Space sp, uint32_t addr)
 
     if (sp == DSP56300_SPACE_X && addr >= X_TCSR) {
         return periph_read(d, addr);
+    }
+    if (scsi_port(d, sp, addr)) {
+        /* The first byte is in bits 23:16 and the third byte is not moved. */
+        return d->shared->scsi_read(d->shared->scsi_opaque) << 8;
     }
     word = board_word(d, sp, addr, false);
     if (!word) {
@@ -959,6 +984,10 @@ static void dsp_write(void *opaque, DSP56300Space sp, uint32_t addr,
 
     if (sp == DSP56300_SPACE_X && addr >= X_TCSR) {
         periph_write(d, addr, val);
+        return;
+    }
+    if (scsi_port(d, sp, addr)) {
+        d->shared->scsi_write(d->shared->scsi_opaque, (val >> 8) & 0xffff);
         return;
     }
     if (sp != DSP56300_SPACE_P && addr >= USP_DRAM_ROW_BASE &&
@@ -1010,6 +1039,12 @@ static const DSP56300Ops dsp_ops = {
 bool sonic_usp_dsp_irq(const SonicUspDsp *d)
 {
     return d->running && dsp_pin(d);
+}
+
+void sonic_usp_dsp_irqa(SonicUspDsp *d)
+{
+    irqa_update(d);
+    dsp_kick(d);
 }
 
 void sonic_usp_dsp_set_reset(SonicUspDsp *d, bool held)
@@ -1087,6 +1122,7 @@ static int dsp_post_load(void *opaque, int version_id)
     if (d->edge_pending) {
         timer_mod(d->edge_timer, now_ns());
     }
+    irqa_update(d);
     dsp_arm(d);
     if (!d->tde) {
         timer_mod(d->ssi_timer, now_ns() + SSI_WORD_NS);
