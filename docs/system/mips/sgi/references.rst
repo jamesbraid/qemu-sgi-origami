@@ -508,6 +508,11 @@ Published inventories, posts, photographs and messages, cited as ``web:<id>``.
 ``analog-ds1744-rev-6-13``
    *DS1744/DS1744P Y2K-Compliant, Nonvolatile Timekeeping RAMs, document 19-5502, revision 6/13*. Analog Devices (Maxim Integrated). Part datasheet, cited by page. `<https://www.analog.com/media/en/technical-documentation/data-sheets/DS1744-DS1744P.pdf>`__ Archived copy: `<https://web.archive.org/web/2024id_/https://www.analog.com/media/en/technical-documentation/data-sheets/DS1744-DS1744P.pdf>`__ SHA-256 ``885e2325c7bb3c7c0e5760af73a216739ef0cf951abae9374b407137e98482a1``. Published; may be quoted.
 
+.. _sgi-ref-ansi-scsi-2-x3t9-2-10l:
+
+``ansi-scsi-2-x3t9-2-10l``
+   *Small Computer System Interface - 2, working draft X3T9.2 project 375D revision 10L, 7 September 1993 (HTML copy)*. ANSI X3T9.2. Manual, cited by section. `<https://www.staff.uni-mainz.de/tacke/scsi/SCSI2.html>`__ Public, without a redistribution grant: cited and linked, never copied into this tree.
+
 .. _sgi-ref-atmel-at29c040a-0333i:
 
 ``atmel-at29c040a-0333i``

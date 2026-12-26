@@ -4795,7 +4795,8 @@ static void test_sequencer_interrupt_code(void)
         emit_or(program, &n, 0xa1, 0x91);
         emit_or(program, &n, 0x11, 0x40);
         emit_or(program, &n, 5, 0x9d);
-        emit_or(program, &n, 0x32, 0x91);
+        /* As the IRIX sequencer reports a finished command. */
+        emit_or(program, &n, 2, 0x91);
         emit_or(program, &n, 0x22, 0x41);
         emit(program, &n, branch_word(8, 0, 0x65, 5));
         emit_or(program, &n, 0xb1, 0x91);
@@ -4810,7 +4811,7 @@ static void test_sequencer_interrupt_code(void)
         qtest_writeb(qts, REG_BASE + 0x92, 1);
         resume_program(qts, 2);
         wait_register(qts, 0x91, 3, 2);
-        g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x91), ==, 0xa2);
+        g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x91), ==, 2);
         g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x87) & 4, ==, 0);
         g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x40), ==, 0x11);
         g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x41), ==, 0x22);
@@ -4996,47 +4997,67 @@ static void test_pio_request_phase_qualification(void)
     }
 }
 
-static void test_message_negotiation_reject(void)
+static void read_message_in(QTestState *qts, const uint8_t *msg,
+                            size_t len);
+
+/* The target accepts SDTR and WDTR, within the chip's period and offset. */
+static void test_message_negotiation(void)
 {
     static const uint8_t messages[][5] = {
         { 1, 3, 1, 25, 8 },
-        { 1, 2, 3, 1, 0 },
+        { 1, 3, 1, 10, 40 },
+        { 1, 2, 3, 1 },
+    };
+    static const uint8_t replies[][5] = {
+        { 1, 3, 1, 25, 8 },
+        { 1, 3, 1, 12, 15 },
+        { 1, 2, 3, 1 },
     };
 
     for (unsigned kind = 0; kind < ARRAY_SIZE(messages); kind++) {
         QTestState *qts = start_disk();
         unsigned length = messages[kind][1] + 2;
 
-        qtest_writeb(qts, REG_BASE + 0x04, 0x84);
-        g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x04), ==, 0x84);
         attention_select(qts, 0x48);
         qtest_writeb(qts, REG_BASE + 0x06, 0xc0);
         for (unsigned i = 0; i < length; i++) {
             qtest_writeb(qts, REG_BASE + 0x06, messages[kind][i]);
-            g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x03) & 0xe0,
-                            ==, 0xa0);
-            g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x9e), ==, 0);
         }
         qtest_writeb(qts, REG_BASE + 0x0c, 0x40);
-        g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x03) & 0xe0, ==, 0xe0);
-        for (unsigned i = 0; i < 3; i++) {
-            g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x12), ==, 7);
-            g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x0c) & 1, ==, 1);
-        }
-        qtest_writeb(qts, REG_BASE + 0x03, 0xc0);
-        g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x0c) & 0x11, ==, 0x11);
-        g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x06), ==, 7);
-        g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x03) & 0xe0, ==, 0xe0);
-        qtest_writeb(qts, REG_BASE + 0x0c, 1);
-        qtest_writeb(qts, REG_BASE + 0x0b, 2);
-        g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x06), ==, 7);
+        read_message_in(qts, replies[kind], length);
         g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x03) & 0xe0, ==, 0x80);
-        g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x04), ==, 0x84);
         qtest_writeb(qts, REG_BASE + 0x03, 0x80);
-        qtest_writeb(qts, REG_BASE + 0x04, 0);
         attention_complete_test_unit_ready(qts);
         qtest_quit(qts);
     }
+}
+
+/* ATN held over a reply sends a second negotiation before COMMAND. */
+static void test_message_negotiation_twice(void)
+{
+    static const uint8_t wdtr[] = { 1, 2, 3, 1 };
+    static const uint8_t sdtr[] = { 1, 3, 1, 12, 8 };
+    QTestState *qts = start_disk();
+
+    attention_select(qts, 0x48);
+    qtest_writeb(qts, REG_BASE + 0x06, 0xc0);
+    for (unsigned i = 0; i < sizeof(wdtr); i++) {
+        qtest_writeb(qts, REG_BASE + 0x06, wdtr[i]);
+    }
+    qtest_writeb(qts, REG_BASE + 0x0c, 0x40);
+    /* The initiator raises ATN while the reply is coming in. */
+    attention_write_raw(qts, 0x03, 0xf0);
+    read_message_in(qts, wdtr, sizeof(wdtr));
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x03) & 0xe0, ==, 0xa0);
+    qtest_writeb(qts, REG_BASE + 0x03, 0xa0);
+    for (unsigned i = 0; i < sizeof(sdtr); i++) {
+        qtest_writeb(qts, REG_BASE + 0x06, sdtr[i]);
+    }
+    qtest_writeb(qts, REG_BASE + 0x0c, 0x40);
+    read_message_in(qts, sdtr, sizeof(sdtr));
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x03) & 0xe0, ==, 0x80);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x92), ==, 0);
+    qtest_quit(qts);
 }
 
 static void test_software_attention_precommand(void)
@@ -5059,8 +5080,7 @@ static void test_software_attention_precommand(void)
             qtest_writeb(qts, REG_BASE + 0x06, wdtr[i]);
         }
         qtest_writeb(qts, REG_BASE + 0x0c, 0x40);
-        qtest_writeb(qts, REG_BASE + 0x03, 0xe0);
-        g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x06), ==, 7);
+        read_message_in(qts, wdtr, sizeof(wdtr));
         qtest_writeb(qts, REG_BASE + 0x03, 0x80);
         attention_complete_test_unit_ready(qts);
         qtest_quit(qts);
@@ -5070,10 +5090,8 @@ static void test_software_attention_precommand(void)
     attention_select(qts, 0x40);
     attention_write(qts, 0x06, 0);
     qtest_writeb(qts, REG_BASE + 0x03, 0xb0);
-    /* Attention is unsupported after delivery of the first CDB byte. */
-    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x03) & 0xf0, ==, 0x80);
-    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x9e), ==, 0);
-    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x91) & 2, ==, 0);
+    /* After the first CDB byte the target takes the message as well. */
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x03) & 0xf0, ==, 0xb0);
     qtest_quit(qts);
 }
 
@@ -5164,11 +5182,18 @@ static void manual_command(QTestState *qts, const uint8_t *cdb, size_t len)
 
 static void manual_wait_phase(QTestState *qts, uint8_t phase)
 {
+    int64_t end = g_get_monotonic_time() + 30 * G_TIME_SPAN_SECOND;
+
     for (unsigned i = 0; i < 1000; i++) {
         if ((qtest_readb(qts, REG_BASE + 3) & 0xe0) == phase) {
             break;
         }
         qtest_clock_step(qts, 1000);
+    }
+    /* A file write ends in host time; stepping more would hide a slow model. */
+    while ((qtest_readb(qts, REG_BASE + 3) & 0xe0) != phase &&
+           g_get_monotonic_time() < end) {
+        g_usleep(1000);
     }
     g_assert_cmphex(qtest_readb(qts, REG_BASE + 3) & 0xe0, ==, phase);
     qtest_writeb(qts, REG_BASE + 3, phase);
@@ -5205,7 +5230,7 @@ static void test_manual_status_ack(void)
     qtest_quit(qts);
 }
 
-static void test_pending_reject_migrates(void)
+static void test_pending_reply_migrates(void)
 {
     for (unsigned cleared = 0; cleared < 2; cleared++) {
         g_autofree char *dir = g_dir_make_tmp("aic7880-message-XXXXXX", NULL);
@@ -5231,9 +5256,7 @@ static void test_pending_reject_migrates(void)
                         ==, cleared ? 0x11 : 0);
         g_assert_cmphex(qtest_readb(to, REG_BASE + 0x0b) & 2,
                         ==, cleared ? 0 : 2);
-        g_assert_cmphex(qtest_readb(to, REG_BASE + 0x12), ==, 7);
-        qtest_writeb(to, REG_BASE + 0x03, 0xe0);
-        g_assert_cmphex(qtest_readb(to, REG_BASE + 0x06), ==, 7);
+        read_message_in(to, message + 1, sizeof(message) - 1);
         g_assert_cmphex(qtest_readb(to, REG_BASE + 0x03) & 0xe0, ==, 0x80);
         qtest_writeb(to, REG_BASE + 0x87, 1);
         g_assert_cmphex(qtest_readb(to, REG_BASE + 0x0c) & 0x11, ==, 0);
@@ -5461,7 +5484,7 @@ static void test_pio_wrong_direction(void)
         uint8_t phase = message ? 0xa0 : 0x80;
 
         attention_select(qts, message ? 0x48 : 0x40);
-        g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x06), ==, 0xff);
+        qtest_readb(qts, REG_BASE + 0x06);
         g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x03) & 0xe0, ==, phase);
         g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x0c) & 1, ==, 1);
         g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x9e), ==, 0);
@@ -5469,58 +5492,32 @@ static void test_pio_wrong_direction(void)
     }
 }
 
-static void test_nonzero_rate_refuses_data(void)
+/* A negotiated rate or width in SCSIRATE does not stop DATA. */
+static void test_negotiated_rate_moves_data(void)
 {
-    QTestState *qts = start_disk();
+    static const uint8_t rates[] = { 1, 0x80, 0x8f };
     static const uint8_t inquiry[] = { 0x12, 0, 0, 0, 36, 0 };
-    uint8_t program[128], guard[52], got[52];
-
-    memset(guard, 0xa5, sizeof(guard));
-    qtest_memwrite(qts, 0x10000, guard, sizeof(guard));
-    host_dma_program(qts, 0x10008, 36);
-    qtest_writeb(qts, REG_BASE + 0x08, 36);
-    qtest_writeb(qts, REG_BASE + 0x04, 1);
-    start_program(qts, program,
-                  build_command_program(program, inquiry, sizeof(inquiry),
-                                        false));
-    qtest_memread(qts, 0x10000, got, sizeof(got));
-    g_assert_cmpmem(got, sizeof(got), guard, sizeof(guard));
-    g_assert_cmphex(host_dma_read_bytes(qts, 0x14, 4), ==, 0x10008);
-    g_assert_cmphex(host_dma_read_bytes(qts, 0x08, 3), ==, 36);
-    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x9e), ==, 0);
-    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x91) & 2, ==, 0);
-    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x92), ==, 0);
-    qtest_quit(qts);
-}
-
-static void test_rate_change_refuses_pending_data(void)
-{
-    static const uint8_t rates[] = { 1, 0x80, 0x81 };
 
     for (unsigned rate = 0; rate < ARRAY_SIZE(rates); rate++) {
-        QTestState *qts = start_selected_disk(NULL);
-        uint8_t program[128], guard[35], got[35];
+        QTestState *qts = start_disk();
+        uint8_t program[128], got[36];
 
-        host_dma_program(qts, 0x10008, 17);
-        qtest_writeb(qts, REG_BASE + 0x08, 17);
-        start_program(qts, program, build_selected_inquiry_program(program));
-        qtest_writeb(qts, REG_BASE + 0x93, 0x38);
-        g_assert_cmphex(host_dma_read_bytes(qts, 0x14, 4), ==, 0x10019);
-        qtest_writeb(qts, REG_BASE + 0x93, 0x30);
-        memset(guard, 0xa5, sizeof(guard));
-        qtest_memwrite(qts, 0x10200, guard, sizeof(guard));
-        host_dma_program(qts, 0x10208, 19);
-        qtest_writeb(qts, REG_BASE + 0x08, 19);
+        memset(got, 0xa5, sizeof(got));
+        qtest_memwrite(qts, 0x10008, got, sizeof(got));
+        host_dma_program(qts, 0x10008, 36);
+        qtest_writeb(qts, REG_BASE + 0x08, 36);
         qtest_writeb(qts, REG_BASE + 0x04, rates[rate]);
-        qtest_writeb(qts, REG_BASE + 0x93, 0x38);
-        qtest_memread(qts, 0x10200, got, sizeof(got));
-        g_assert_cmpmem(got, sizeof(got), guard, sizeof(guard));
-        g_assert_cmphex(host_dma_read_bytes(qts, 0x14, 4), ==, 0x10208);
-        g_assert_cmphex(host_dma_read_bytes(qts, 0x08, 3), ==, 19);
-        g_assert_cmphex(host_dma_read_bytes(qts, 0x8c, 3), ==, 19);
-        g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x9e), ==, 0);
-        g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x91) & 2, ==, 0);
-        g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x92), ==, 0);
+        start_program(qts, program,
+                      build_command_program(program, inquiry, sizeof(inquiry),
+                                            false));
+        for (unsigned i = 0; i < 1000 &&
+             !qtest_readb(qts, REG_BASE + 0x9e); i++) {
+            qtest_clock_step(qts, 1000);
+        }
+        g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x9e), ==, 1);
+        qtest_memread(qts, 0x10008, got, sizeof(got));
+        g_assert_cmphex(got[4], ==, 31);
+        g_assert_cmphex(got[7] & 0x02, ==, 0x02); /* tagged queueing */
         qtest_quit(qts);
     }
 }
@@ -5912,7 +5909,7 @@ static void test_peer_reselection_mask_and_busy(void)
     peer_event(qts, "reselect:0:7");
     g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x0b) & 0xe0, ==, 0x20);
     g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x91) & 4, ==, 0);
-    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x19), ==, 0xff);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x19), ==, 0);
     peer_event_rejected(qts, "reselect:0:7");
     qtest_writeb(qts, REG_BASE + 0x06, 0x12);
     g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x92) & 0x40, ==, 0);
@@ -6035,7 +6032,8 @@ static void test_peer_status_fault_stops_completion(void)
     qtest_writeb(qts, REG_BASE + 0x03, 0xc0);
     start_program(qts, finish, n);
     g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x92) & 0x40, ==, 0);
-    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x9e), ==, 0);
+    /* The read returns the latch and takes nothing. */
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x03) & 0xe0, ==, 0xc0);
     qtest_quit(qts);
 }
 
@@ -6088,7 +6086,8 @@ static void test_peer_message_in_parity(void)
     qtest_writeb(qts, REG_BASE + 0x03, 0xe0);
     start_program(qts, read_message, n);
     g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x92) & 0x40, ==, 0);
-    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x9e), ==, 0);
+    /* The read returns the latch and takes nothing. */
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x03) & 0xe0, ==, 0xe0);
     qtest_quit(qts);
 }
 
@@ -6412,9 +6411,20 @@ static void test_dfon_latch_and_reset(void)
     qtest_quit(qts);
 }
 
+/* IRIX's sequencer sets FAST20 for a target that negotiated that rate. */
+static void test_fast20_control(void)
+{
+    QTestState *qts = start_aic();
+
+    qtest_writeb(qts, REG_BASE + 0x01, 0xa0);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x01), ==, 0xa0);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x91), ==, 0);
+    qtest_quit(qts);
+}
+
 static void test_dfon_rejects_other_controls(void)
 {
-    static const uint8_t unsupported[] = { 0x40, 0x20, 0x04, 0x01 };
+    static const uint8_t unsupported[] = { 0x40, 0x04, 0x01 };
 
     for (size_t i = 0; i < ARRAY_SIZE(unsupported); i++) {
         QTestState *qts = start_aic();
@@ -9231,6 +9241,454 @@ static void test_lun_nexus_migrates_before_cdb(void)
     g_rmdir(dir);
 }
 
+static uint8_t phase_of(QTestState *qts)
+{
+    return qtest_readb(qts, REG_BASE + 0x03) & 0xe0;
+}
+
+/* Select a target with ATN, send the messages and then the CDB. */
+static void select_send_to(QTestState *qts, unsigned target,
+                           const uint8_t *msg, size_t msg_len,
+                           const uint8_t *cdb, size_t cdb_len)
+{
+    uint8_t program[256];
+    size_t n = 0;
+
+    emit_or(program, &n, 0x08, 0x01);
+    emit_or(program, &n, target << 4 | 7, 0x05);
+    emit_or(program, &n, 0xa0, 0x03);
+    emit_or(program, &n, 0x48, 0x00);
+    for (size_t i = 0; i < msg_len; i++) {
+        /* An aborting message goes with ATN still up. */
+        if (i == msg_len - 1 && msg[i] != 0x06 && msg[i] != 0x0c) {
+            emit_or(program, &n, 0x40, 0x0c);
+        }
+        emit_or(program, &n, msg[i], 0x06);
+    }
+    if (cdb_len) {
+        emit_or(program, &n, 0x80, 0x03);
+        for (size_t i = 0; i < cdb_len; i++) {
+            if (cdb[i]) {
+                emit_or(program, &n, cdb[i], 0x06);
+            } else {
+                emit(program, &n, alu_word(1, 0xff, 0x6a, 0x06, false));
+            }
+        }
+    }
+    emit_or(program, &n, 1, 0x91);
+    qtest_writeb(qts, REG_BASE + 0x87, 4);
+    qtest_writeb(qts, REG_BASE + 0x92, 0x0f);
+    qtest_writeb(qts, REG_BASE + 0x00, 0);
+    start_program(qts, program, n);
+    wait_paused(qts);
+}
+
+static void select_send(QTestState *qts, const uint8_t *msg, size_t msg_len,
+                        const uint8_t *cdb, size_t cdb_len)
+{
+    select_send_to(qts, 1, msg, msg_len, cdb, cdb_len);
+}
+
+static void wait_bus_free(QTestState *qts)
+{
+    qtest_clock_step(qts, 400);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x0c) & 0x08, ==, 0x08);
+}
+
+/* Read the status and COMMAND COMPLETE of the connected command. */
+static void finish_command(QTestState *qts, uint8_t status)
+{
+    static const uint8_t complete;
+
+    g_assert_cmphex(phase_of(qts), ==, 0xc0);
+    qtest_writeb(qts, REG_BASE + 0x03, 0xc0);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x06), ==, status);
+    read_message_in(qts, &complete, 1);
+    wait_bus_free(qts);
+}
+
+static QTestState *start_queue_disk_on(const char *drive)
+{
+    static const uint8_t identify = 0x80, tur[6];
+    QTestState *qts = qtest_initf(
+        "-M pc -m 128M -nodefaults -drive if=none,id=disk0,%s,format=raw "
+        "-device aic7880,id=hba,bus=pci.0,addr=04.0 "
+        "-device scsi-hd,id=unit0,drive=disk0,bus=hba.0,scsi-id=1,lun=0",
+        drive);
+
+    config_writel(qts, 0x14, REG_BASE);
+    config_writew(qts, 0x04, 0x0006);
+    qtest_writeb(qts, REG_BASE + 0x01, 8);
+    /* Consume the power-on unit attention. */
+    select_send(qts, &identify, 1, tur, sizeof(tur));
+    finish_command(qts, 2);
+    return qts;
+}
+
+static QTestState *start_queue_disk(void)
+{
+    return start_queue_disk_on("file.driver=null-co,file.read-zeroes=on");
+}
+
+/* A read that the target answers later: it sends DISCONNECT and leaves. */
+static void issue_read(QTestState *qts, int tag)
+{
+    static const uint8_t cdb[] = { 0x28, 0, 0, 0, 0, 0, 0, 0, 1, 0 };
+    static const uint8_t disconnect = 0x04;
+    uint8_t msg[3] = { 0xc0, 0x20, tag };
+
+    select_send(qts, msg, tag < 0 ? 1 : 3, cdb, sizeof(cdb));
+    read_message_in(qts, &disconnect, 1);
+    wait_bus_free(qts);
+}
+
+/* Enable reselection and return the tag of the command that comes back. */
+static int reselected(QTestState *qts, bool tagged)
+{
+    static const uint8_t identify = 0x80, simple = 0x20;
+    int tag = -1;
+
+    qtest_writeb(qts, REG_BASE + 0x0b, 0x20);
+    qtest_writeb(qts, REG_BASE + 0x00, 0x10);
+    for (unsigned i = 0;
+         i < 100000 && !(qtest_readb(qts, REG_BASE + 0x0b) & 0x20); i++) {
+        qtest_clock_step(qts, 1000);
+    }
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x0b) & 0x20, ==, 0x20);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x19) & 0xf0, ==, 0x10);
+    read_message_in(qts, &identify, 1);
+    if (tagged) {
+        read_message_in(qts, &simple, 1);
+        qtest_writeb(qts, REG_BASE + 0x03, 0xe0);
+        tag = qtest_readb(qts, REG_BASE + 0x06);
+    }
+    qtest_writeb(qts, REG_BASE + 0x00, 0);
+    return tag;
+}
+
+/* Take the reselected read's block with DMA. */
+static void read_block_data(QTestState *qts)
+{
+    uint8_t program[16], got[512], zero[512] = { 0 };
+    size_t n = 0;
+
+    g_assert_cmphex(phase_of(qts), ==, 0x40);
+    memset(got, 0xa5, sizeof(got));
+    qtest_memwrite(qts, 0x20000, got, sizeof(got));
+    host_dma_program(qts, 0x20000, 512);
+    qtest_writeb(qts, REG_BASE + 0x08, 0);
+    qtest_writeb(qts, REG_BASE + 0x09, 2);
+    qtest_writeb(qts, REG_BASE + 0x0a, 0);
+    emit_or(program, &n, 0x40, 0x03);
+    emit_or(program, &n, 0x3a, 0x93);
+    emit_or(program, &n, 1, 0x91);
+    qtest_writeb(qts, REG_BASE + 0x92, 0x0f);
+    start_program(qts, program, n);
+    wait_paused(qts);
+    for (unsigned i = 0; i < 1000 && phase_of(qts) != 0xc0; i++) {
+        qtest_clock_step(qts, 1000);
+    }
+    qtest_writeb(qts, REG_BASE + 0x93, 0);
+    qtest_memread(qts, 0x20000, got, sizeof(got));
+    g_assert_cmpmem(got, sizeof(got), zero, sizeof(zero));
+}
+
+static void finish_read(QTestState *qts)
+{
+    read_block_data(qts);
+    finish_command(qts, 0);
+}
+
+static void test_disconnect_reselect(void)
+{
+    QTestState *qts = start_queue_disk();
+
+    issue_read(qts, -1);
+    /* Nothing comes back while the initiator has reselection off. */
+    qtest_clock_step(qts, 1000000);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x0b) & 0x20, ==, 0);
+    reselected(qts, false);
+    /* The data phase raises REQINIT before any DMA is set up. */
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x0c) & 0x01, ==, 0x01);
+    /* BUSFREE stays latched for a sequencer that has yet to poll it. */
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x0c) & 0x08, ==, 0x08);
+    qtest_writeb(qts, REG_BASE + 0x0c, 0x08);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x0c) & 0x08, ==, 0);
+    finish_read(qts);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x92), ==, 0);
+    qtest_quit(qts);
+}
+
+static void test_tagged_queue(void)
+{
+    QTestState *qts = start_queue_disk();
+    unsigned seen = 0;
+
+    issue_read(qts, 3);
+    issue_read(qts, 9);
+    for (unsigned i = 0; i < 2; i++) {
+        int tag = reselected(qts, true);
+
+        g_assert(tag == 3 || tag == 9);
+        seen |= 1u << tag;
+        finish_read(qts);
+    }
+    g_assert_cmphex(seen, ==, (1u << 3) | (1u << 9));
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x92), ==, 0);
+    qtest_quit(qts);
+}
+
+/* ENSELO written over a reselection waits for the bus to free. */
+static void test_selection_waits_for_reselection(void)
+{
+    static const uint8_t complete;
+    QTestState *qts = start_queue_disk();
+    uint8_t program[16];
+    size_t n = 0;
+
+    issue_read(qts, -1);
+    reselected(qts, false);
+    emit_or(program, &n, 0x58, 0x00);
+    emit_or(program, &n, 1, 0x91);
+    qtest_writeb(qts, REG_BASE + 0x92, 0x0f);
+    start_program(qts, program, n);
+    wait_paused(qts);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x0b) & 0x40, ==, 0);
+    g_assert_cmphex(phase_of(qts), ==, 0x40);
+    read_block_data(qts);
+    g_assert_cmphex(phase_of(qts), ==, 0xc0);
+    qtest_writeb(qts, REG_BASE + 0x03, 0xc0);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x06), ==, 0);
+    read_message_in(qts, &complete, 1);
+    qtest_clock_step(qts, 400);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x0b) & 0x40, ==, 0x40);
+    g_assert_cmphex(phase_of(qts), ==, 0xa0);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x0c) & 0x08, ==, 0x08);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x92), ==, 0);
+    qtest_quit(qts);
+}
+
+/* ABORT, BUS DEVICE RESET and a bus reset each drop a disconnected read. */
+static void test_disconnected_command_is_dropped(void)
+{
+    static const uint8_t messages[][2] = { { 0x80, 0x06 }, { 0x80, 0x0c } };
+
+    for (unsigned kind = 0; kind < 3; kind++) {
+        QTestState *qts = start_queue_disk();
+
+        issue_read(qts, -1);
+        if (kind < 2) {
+            select_send(qts, messages[kind], 2, NULL, 0);
+            wait_bus_free(qts);
+        } else {
+            qtest_writeb(qts, REG_BASE + 0x00, 1);
+            qtest_writeb(qts, REG_BASE + 0x00, 0);
+        }
+        qtest_writeb(qts, REG_BASE + 0x0b, 0x20);
+        qtest_writeb(qts, REG_BASE + 0x00, 0x10);
+        qtest_clock_step(qts, 1000000);
+        g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x0b) & 0x20, ==, 0);
+        g_assert_cmphex(phase_of(qts), ==, 0);
+        g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x92), ==, 0);
+        qtest_quit(qts);
+    }
+}
+
+/* A read finishes in host time: poll until the target gets to @phase. */
+static void wait_phase_in_host_time(QTestState *qts, uint8_t phase)
+{
+    int64_t end = g_get_monotonic_time() + 30 * G_TIME_SPAN_SECOND;
+
+    while (phase_of(qts) != phase && g_get_monotonic_time() < end) {
+        g_usleep(1000);
+        qtest_clock_step(qts, 1000);
+    }
+    g_assert_cmphex(phase_of(qts), ==, phase);
+}
+
+/* A disk whose reads a test can hold back. */
+static QTestState *start_held_disk(void)
+{
+    return start_queue_disk_on("file.driver=blkdebug,"
+                               "file.image.driver=null-co,"
+                               "file.image.read-zeroes=on");
+}
+
+/* Hold the next read; the breakpoint goes once it has fired. */
+static void hold_reads(QTestState *qts)
+{
+    qtest_qemu_io(qts, "disk0", "break read_aio held");
+}
+
+/* Fails unless a read is held. */
+static void release_reads(QTestState *qts)
+{
+    qtest_qemu_io(qts, "disk0", "resume held");
+}
+
+/* A disk whose reads take half a second of host time. */
+static QTestState *start_slow_disk(void)
+{
+    static const uint8_t identify = 0x80, tur[6];
+    QTestState *qts = qtest_init(
+        "-M pc -m 128M -nodefaults "
+        "-drive if=none,id=disk0,file.driver=null-co,file.read-zeroes=on,"
+        "file.latency-ns=500000000,format=raw "
+        "-device aic7880,id=hba,bus=pci.0,addr=04.0 "
+        "-device scsi-hd,drive=disk0,bus=hba.0,scsi-id=1,lun=0");
+
+    config_writel(qts, 0x14, REG_BASE);
+    config_writew(qts, 0x04, 0x0006);
+    qtest_writeb(qts, REG_BASE + 0x01, 8);
+    select_send(qts, &identify, 1, tur, sizeof(tur));
+    finish_command(qts, 2);
+    return qts;
+}
+
+/* The bit bucket drops REQ while the target fetches the next buffer. */
+static void test_bit_bucket_between_buffers(void)
+{
+    /* 512 blocks: two of the disk's 128 KiB buffers. */
+    static const uint8_t cdb[] = { 0x28, 0, 0, 0, 0, 0, 0, 2, 0, 0 };
+    static const uint8_t identify = 0x80;
+    QTestState *qts = start_held_disk();
+
+    select_send(qts, &identify, 1, cdb, sizeof(cdb));
+    wait_phase_in_host_time(qts, 0x40);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x0c) & 0x01, ==, 0x01);
+    hold_reads(qts);
+    qtest_writeb(qts, REG_BASE + 0x02, 0x80);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x0c) & 0x01, ==, 0);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x03) & 0x02, ==, 0);
+    release_reads(qts);
+    wait_phase_in_host_time(qts, 0xc0);
+    qtest_writeb(qts, REG_BASE + 0x02, 0);
+    finish_command(qts, 0);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x92), ==, 0);
+    qtest_quit(qts);
+}
+
+/* A manual ACK's fall after the bit bucket took the buffer continues once. */
+static void test_bit_bucket_manual_ack(void)
+{
+    static const uint8_t cdb[] = { 0x28, 0, 0, 0, 0, 0, 0, 2, 0, 0 };
+    static const uint8_t identify = 0x80;
+    QTestState *qts = start_held_disk();
+
+    select_send(qts, &identify, 1, cdb, sizeof(cdb));
+    wait_phase_in_host_time(qts, 0x40);
+    qtest_writeb(qts, REG_BASE + 0x01, 0);
+    qtest_writeb(qts, REG_BASE + 0x03, 0x41);
+    hold_reads(qts);
+    qtest_writeb(qts, REG_BASE + 0x02, 0x80);
+    qtest_writeb(qts, REG_BASE + 0x03, 0x40);
+    release_reads(qts);
+    wait_phase_in_host_time(qts, 0xc0);
+    qtest_writeb(qts, REG_BASE + 0x02, 0);
+    qtest_writeb(qts, REG_BASE + 0x01, 8);
+    finish_command(qts, 0);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x92), ==, 0);
+    qtest_quit(qts);
+}
+
+/*
+ * A SCSI bus reset or a chip reset with a read outstanding, before or after
+ * the block layer finishes it, leaves a controller that runs the next one.
+ */
+static void test_reset_with_read_outstanding(void)
+{
+    static const uint8_t cdb[] = { 0x28, 0, 0, 0, 0, 0, 0, 0, 1, 0 };
+    static const uint8_t identify = 0x80, tur[6];
+
+    for (unsigned kind = 0; kind < 8; kind++) {
+        bool chip = kind & 1, disconnect = kind & 2, late = kind & 4;
+        QTestState *qts = start_slow_disk();
+
+        g_test_message("chip %d disconnect %d late %d", chip, disconnect,
+                       late);
+        if (disconnect) {
+            issue_read(qts, -1);
+        } else {
+            select_send(qts, &identify, 1, cdb, sizeof(cdb));
+        }
+        if (late) {
+            g_usleep(700000);
+            qtest_clock_step(qts, 1000);
+        }
+        if (chip) {
+            qtest_writeb(qts, REG_BASE + 0x87, 1);
+        } else {
+            qtest_writeb(qts, REG_BASE + 0x87, 4);
+            qtest_writeb(qts, REG_BASE + 0x00, 1);
+            qtest_writeb(qts, REG_BASE + 0x00, 0);
+            qtest_writeb(qts, REG_BASE + 0x0c, 0x20);
+        }
+        qtest_clock_step(qts, 1000);
+
+        /* At once, then again after the cancelled read has ended. */
+        select_send(qts, &identify, 1, tur, sizeof(tur));
+        finish_command(qts, chip ? 0 : 2);
+        g_usleep(700000);
+        qtest_clock_step(qts, 1000);
+        select_send(qts, &identify, 1, cdb, sizeof(cdb));
+        wait_phase_in_host_time(qts, 0x40);
+        finish_read(qts);
+        g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x92), ==, 0);
+        qtest_quit(qts);
+    }
+}
+
+/*
+ * A reset with two reads disconnected, where the second one finishes while
+ * the first is being cancelled, leaves the bus free.
+ */
+static void test_reset_with_two_reads_outstanding(void)
+{
+    static const uint8_t disconnect = 0x04;
+    static const uint8_t cdb[] = { 0x28, 0, 0, 0, 0, 0, 0, 0, 1, 0 };
+    static const uint8_t tur[6];
+
+    for (unsigned chip = 0; chip < 2; chip++) {
+        QTestState *qts = qtest_init(
+            "-M pc -m 128M -nodefaults "
+            "-drive if=none,id=disk0,file.driver=null-co,file.read-zeroes=on,"
+            "file.latency-ns=1000000000,format=raw "
+            "-drive if=none,id=disk1,file.driver=null-co,file.read-zeroes=on,"
+            "file.latency-ns=200000000,format=raw "
+            "-device aic7880,id=hba,bus=pci.0,addr=04.0 "
+            "-device scsi-hd,drive=disk0,bus=hba.0,scsi-id=1,lun=0 "
+            "-device scsi-hd,drive=disk1,bus=hba.0,scsi-id=1,lun=1");
+
+        config_writel(qts, 0x14, REG_BASE);
+        config_writew(qts, 0x04, 0x0006);
+        qtest_writeb(qts, REG_BASE + 0x01, 8);
+        for (unsigned lun = 0; lun < 2; lun++) {
+            uint8_t identify = 0x80 | lun;
+
+            select_send(qts, &identify, 1, tur, sizeof(tur));
+            finish_command(qts, 2);
+        }
+        for (unsigned lun = 0; lun < 2; lun++) {
+            uint8_t identify = 0xc0 | lun;
+
+            select_send(qts, &identify, 1, cdb, sizeof(cdb));
+            read_message_in(qts, &disconnect, 1);
+            wait_bus_free(qts);
+        }
+        if (chip) {
+            qtest_writeb(qts, REG_BASE + 0x87, 1);
+        } else {
+            qtest_writeb(qts, REG_BASE + 0x00, 1);
+            qtest_writeb(qts, REG_BASE + 0x00, 0);
+            qtest_writeb(qts, REG_BASE + 0x0c, 0x20);
+        }
+        qtest_clock_step(qts, 1000);
+        g_assert_cmphex(phase_of(qts), ==, 0);
+        g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x92), ==, 0);
+        qtest_quit(qts);
+    }
+}
+
 static void test_inquiry_via_sequencer(void)
 {
     uint8_t program[128] = { 0 };
@@ -9340,7 +9798,7 @@ static void test_selected_inquiry_buffer_migration_refused(void)
 static void test_selected_inquiry_second_segment_fault(void)
 {
     static const uint8_t first_answer[17] = {
-        0, 0, 5, 0x12, 31, 0, 0, 0x10,
+        0, 0, 5, 0x12, 31, 0, 0, 0x12,
         'L', 'A', 'B', 'T', 'E', 'S', 'T', ' ', 'S'
     };
     uint8_t program[64] = { 0 };
@@ -9382,7 +9840,7 @@ static void test_selected_inquiry_second_segment_fault(void)
 static void test_selected_inquiry_two_segments(void)
 {
     static const uint8_t inquiry[36] = {
-        0, 0, 5, 0x12, 31, 0, 0, 0x10,
+        0, 0, 5, 0x12, 31, 0, 0, 0x12,
         'L', 'A', 'B', 'T', 'E', 'S', 'T', ' ',
         'S', 'E', 'G', 'M', 'E', 'N', 'T', 'E',
         'D', '-', 'D', 'I', 'S', 'K', ' ', ' ',
@@ -9559,6 +10017,1620 @@ static void test_short_inquiry_phase_mismatch_flush(void)
         g_assert_cmphex(second[i], ==, 0x5a);
     }
     qtest_quit(qts);
+}
+
+static void start_tagged_read(QTestState *qts, int first, int second)
+{
+    issue_read(qts, first);
+    issue_read(qts, second);
+}
+
+static void assert_nothing_reselects(QTestState *qts)
+{
+    qtest_writeb(qts, REG_BASE + 0x0b, 0x20);
+    qtest_writeb(qts, REG_BASE + 0x00, 0x10);
+    qtest_clock_step(qts, 1000000);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x0b) & 0x20, ==, 0);
+    qtest_writeb(qts, REG_BASE + 0x00, 0);
+}
+
+static void test_abort_tag_and_clear_queue(void)
+{
+    static const uint8_t abort_tag[] = { 0xc0, 0x20, 3, 0x0d };
+    static const uint8_t clear_queue[] = { 0xc0, 0x0e };
+    QTestState *qts = start_queue_disk();
+
+    start_tagged_read(qts, 3, 9);
+    select_send(qts, abort_tag, sizeof(abort_tag), NULL, 0);
+    wait_bus_free(qts);
+    g_assert_cmpint(reselected(qts, true), ==, 9);
+    finish_read(qts);
+    assert_nothing_reselects(qts);
+
+    start_tagged_read(qts, 4, 5);
+    select_send(qts, clear_queue, sizeof(clear_queue), NULL, 0);
+    wait_bus_free(qts);
+    assert_nothing_reselects(qts);
+    qtest_quit(qts);
+}
+
+/* ABORT needs no IDENTIFY, and then names no command. */
+static void test_abort_without_identify(void)
+{
+    static const uint8_t abort_msg = 0x06;
+    QTestState *qts = start_queue_disk();
+
+    issue_read(qts, -1);
+    select_send(qts, &abort_msg, 1, NULL, 0);
+    wait_bus_free(qts);
+    reselected(qts, false);
+    finish_read(qts);
+    qtest_quit(qts);
+}
+
+/* ATN over the reconnect IDENTIFY gets a Message Out. */
+static void test_attention_on_reselection(void)
+{
+    static const uint8_t identify = 0x80;
+    static const uint8_t answers[] = { 0x08 /* NOP */, 0x06 /* ABORT */ };
+
+    for (unsigned i = 0; i < ARRAY_SIZE(answers); i++) {
+        QTestState *qts = start_queue_disk();
+
+        issue_read(qts, -1);
+        qtest_writeb(qts, REG_BASE + 0x0b, 0x20);
+        qtest_writeb(qts, REG_BASE + 0x00, 0x10);
+        for (unsigned n = 0;
+             n < 100000 && !(qtest_readb(qts, REG_BASE + 0x0b) & 0x20); n++) {
+            qtest_clock_step(qts, 1000);
+        }
+        qtest_writeb(qts, REG_BASE + 0x00, 0);
+        qtest_writeb(qts, REG_BASE + 0x03, 0xf0);
+        read_message_in(qts, &identify, 1);
+        g_assert_cmphex(phase_of(qts), ==, 0xa0);
+        qtest_writeb(qts, REG_BASE + 0x03, 0xa0);
+        qtest_writeb(qts, REG_BASE + 0x0c, 0x40);
+        qtest_writeb(qts, REG_BASE + 0x06, answers[i]);
+        if (answers[i] == 0x08) {
+            finish_read(qts);
+        } else {
+            wait_bus_free(qts);
+            assert_nothing_reselects(qts);
+        }
+        g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x92), ==, 0);
+        qtest_quit(qts);
+    }
+}
+
+/* REQUEST SENSE, leaving the command at its status phase. */
+static void read_sense(QTestState *qts, uint8_t *got)
+{
+    static const uint8_t sense[] = { 0x03, 0, 0, 0, 18, 0 };
+    static const uint8_t identify = 0x80;
+    uint8_t program[16];
+    size_t n = 0;
+
+    select_send(qts, &identify, 1, sense, sizeof(sense));
+    g_assert_cmphex(phase_of(qts), ==, 0x40);
+    host_dma_program(qts, 0x20000, 18);
+    qtest_writeb(qts, REG_BASE + 0x08, 18);
+    qtest_writeb(qts, REG_BASE + 0x09, 0);
+    qtest_writeb(qts, REG_BASE + 0x0a, 0);
+    emit_or(program, &n, 0x40, 0x03);
+    emit_or(program, &n, 0x3a, 0x93);
+    emit_or(program, &n, 1, 0x91);
+    qtest_writeb(qts, REG_BASE + 0x92, 0x0f);
+    start_program(qts, program, n);
+    wait_paused(qts);
+    for (unsigned i = 0; i < 1000 && phase_of(qts) != 0xc0; i++) {
+        qtest_clock_step(qts, 1000);
+    }
+    qtest_writeb(qts, REG_BASE + 0x93, 0);
+    qtest_memread(qts, 0x20000, got, 18);
+}
+
+/* A queued command that ends well must not erase another's sense data. */
+static void test_sense_with_queue_outstanding(void)
+{
+    static const uint8_t bad[] = { 0x28, 0, 0xff, 0xff, 0xff, 0xff, 0, 0, 1,
+                                   0 };
+    static const uint8_t tagged[] = { 0xc0, 0x20, 7 };
+    QTestState *qts = start_queue_disk();
+    uint8_t got[18] = { 0 };
+
+    start_tagged_read(qts, 3, 9);
+    select_send(qts, tagged, sizeof(tagged), bad, sizeof(bad));
+    finish_command(qts, 2);
+    reselected(qts, true);
+    finish_read(qts);
+
+    read_sense(qts, got);
+    g_assert_cmphex(got[2] & 0x0f, ==, 0x05); /* ILLEGAL REQUEST */
+    finish_command(qts, 0);
+    reselected(qts, true);
+    finish_read(qts);
+    qtest_quit(qts);
+}
+
+/* A held sense length past the buffer must not load. */
+static void test_held_sense_length_is_checked(void)
+{
+    static const uint8_t bad[] = { 0x28, 0, 0xff, 0xff, 0xff, 0xff, 0, 0, 1,
+                                   0 };
+    static const uint8_t tagged[] = { 0xc0, 0x20, 7 };
+    static const char name[] = "aic7880/held-sense";
+    g_autofree char *dir = g_dir_make_tmp("aic7880-sense-XXXXXX", NULL);
+    g_autofree char *path = g_build_filename(dir, "state", NULL);
+    g_autofree char *uri = g_strdup_printf("file:%s", path);
+    g_autofree char *stream = NULL;
+    QTestState *from = start_queue_disk();
+    QTestState *to = qtest_init(
+        "-M pc -m 128M -nodefaults -S -incoming defer "
+        "-drive if=none,id=disk0,file.driver=null-co,file.read-zeroes=on,"
+        "format=raw -device aic7880,id=hba,bus=pci.0,addr=04.0 "
+        "-device scsi-hd,drive=disk0,bus=hba.0,scsi-id=1,lun=0");
+    gsize len, at;
+
+    start_tagged_read(from, 3, 9);
+    select_send(from, tagged, sizeof(tagged), bad, sizeof(bad));
+    finish_command(from, 2);
+    /* The queued reads must end before the controller can be saved. */
+    for (unsigned i = 0; i < 2; i++) {
+        reselected(from, true);
+        finish_read(from);
+    }
+    sgi_migrate_stopped(from, uri);
+
+    g_assert_true(g_file_get_contents(path, &stream, &len, NULL));
+    for (at = 0; at + sizeof(name) - 1 <= len; at++) {
+        if (!memcmp(stream + at, name, sizeof(name) - 1)) {
+            break;
+        }
+    }
+    /* Name, version, 16x8 senses, then their lengths: target 1, LUN 0. */
+    at += sizeof(name) - 1 + 4 + 16 * 8 * 18 + 8;
+    g_assert_cmpuint(at, <, len);
+    g_assert_cmpuint((uint8_t)stream[at], ==, 18);
+    stream[at] = 19;
+    g_assert_true(g_file_set_contents(path, stream, len, NULL));
+
+    qtest_qmp_assert_success(to,
+        "{'execute':'migrate-incoming',"
+        "'arguments':{'uri':%s,'exit-on-error':false}}", uri);
+    sgi_wait_migration(to, "failed");
+    qtest_quit(to);
+    qtest_quit(from);
+    unlink(path);
+    rmdir(dir);
+}
+
+/* Wait, with the chip paused, for the target to reach STATUS. */
+static void wait_status_phase(QTestState *qts)
+{
+    for (unsigned i = 0; i < 100000 && phase_of(qts) != 0xc0; i++) {
+        qtest_clock_step(qts, 1000);
+    }
+    g_assert_cmphex(phase_of(qts), ==, 0xc0);
+}
+
+/* BUSFREE stays latched over a selection, until CLRBUSFREE. */
+static void test_busfree_latched_over_selection(void)
+{
+    static const uint8_t identify = 0x80, tur[6], complete;
+
+    for (unsigned early = 0; early < 2; early++) {
+        QTestState *qts = start_queue_disk();
+
+        if (early) {
+            /* Select again before BSY and SEL have been off for 400 ns. */
+            qtest_writeb(qts, REG_BASE + 0x0c, 0x08);
+            select_send(qts, &identify, 1, tur, sizeof(tur));
+            g_assert_cmphex(phase_of(qts), ==, 0xc0);
+            qtest_writeb(qts, REG_BASE + 0x0c, 0x08);
+            qtest_writeb(qts, REG_BASE + 0x03, 0xc0);
+            qtest_readb(qts, REG_BASE + 0x06);
+            read_message_in(qts, &complete, 1);
+        }
+        select_send(qts, &identify, 1, tur, sizeof(tur));
+        g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x0c) & 0x08, ==, 0x08);
+        finish_command(qts, 0);
+        qtest_quit(qts);
+    }
+}
+
+/* A command sent before the failed one reports leaves its sense alone. */
+static void test_sense_of_a_command_not_yet_reported(void)
+{
+    static const uint8_t tur[6], tagged[] = { 0xc0, 0x20, 7 };
+    QTestState *qts = start_queue_disk_on(
+        "file.driver=blkdebug,file.image.driver=null-co,"
+        "file.inject-error.0.event=read_aio");
+    uint8_t got[18] = { 0 };
+
+    issue_read(qts, 3);
+    select_send(qts, tagged, sizeof(tagged), tur, sizeof(tur));
+    finish_command(qts, 0);
+    g_assert_cmpint(reselected(qts, true), ==, 3);
+    wait_status_phase(qts);
+    finish_command(qts, 2);
+    read_sense(qts, got);
+    g_assert_cmphex(got[2] & 0x0f, !=, 0);
+    finish_command(qts, 0);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x92), ==, 0);
+    qtest_quit(qts);
+}
+
+/* A host read of the data or bus registers never stops the chip. */
+static void test_data_reads_never_stop(void)
+{
+    static const uint8_t identify = 0x80, tur[6];
+    static const uint8_t inquiry[] = { 0x12, 0, 0, 0, 36, 0 };
+    QTestState *qts = start_queue_disk();
+
+    /* A free bus. */
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x12), ==, 0);
+    qtest_readb(qts, REG_BASE + 0x06);
+    select_send(qts, &identify, 1, tur, sizeof(tur));
+    finish_command(qts, 0);
+
+    /* Connected, with no request for the initiator to take. */
+    select_send(qts, &identify, 1, NULL, 0);
+    qtest_readb(qts, REG_BASE + 0x12);
+    qtest_readb(qts, REG_BASE + 0x06);
+    qtest_writeb(qts, REG_BASE + 0x00, 1);
+    qtest_writeb(qts, REG_BASE + 0x00, 0);
+    qtest_clock_step(qts, 1000);
+    select_send(qts, &identify, 1, tur, sizeof(tur));
+    finish_command(qts, 2);
+
+    /* Automatic PIO in a data phase takes nothing. */
+    select_send(qts, &identify, 1, inquiry, sizeof(inquiry));
+    g_assert_cmphex(phase_of(qts), ==, 0x40);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x06), ==, 0);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x0c) & 0x01, ==, 0x01);
+    qtest_writeb(qts, REG_BASE + 0x02, 0x80);
+    wait_status_phase(qts);
+    qtest_writeb(qts, REG_BASE + 0x02, 0);
+    finish_command(qts, 0);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x92), ==, 0);
+    qtest_quit(qts);
+}
+
+/* The data-overrun path: drain the rest of the data phase, then restore. */
+static void test_bit_bucket(void)
+{
+    static const uint8_t identify = 0x80;
+    static const uint8_t inquiry[] = { 0x12, 0, 0, 0, 36, 0 };
+    static const uint8_t write10[] = { 0x2a, 0, 0, 0, 0, 0, 0, 0, 1, 0 };
+    g_autofree char *dir = g_dir_make_tmp("aic7880-bucket-XXXXXX", NULL);
+    g_autofree char *path = g_build_filename(dir, "disk", NULL);
+    g_autofree char *drive = g_strdup_printf("file=%s", path);
+    g_autofree char *got = NULL;
+    char data[4096];
+    gsize len;
+    QTestState *qts;
+
+    memset(data, 0xaa, sizeof(data));
+    g_assert_true(g_file_set_contents(path, data, sizeof(data), NULL));
+    qts = start_queue_disk_on(drive);
+
+    select_send(qts, &identify, 1, inquiry, sizeof(inquiry));
+    g_assert_cmphex(phase_of(qts), ==, 0x40);
+    qtest_writeb(qts, REG_BASE + 0x02, 0x80);
+    wait_status_phase(qts);
+    qtest_writeb(qts, REG_BASE + 0x02, 0);
+    finish_command(qts, 0);
+
+    /* Data out: the chip supplies zeros. */
+    select_send(qts, &identify, 1, write10, sizeof(write10));
+    g_assert_cmphex(phase_of(qts), ==, 0x00);
+    qtest_writeb(qts, REG_BASE + 0x02, 0x80);
+    wait_status_phase(qts);
+    qtest_writeb(qts, REG_BASE + 0x02, 0);
+    finish_command(qts, 0);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x92), ==, 0);
+    qtest_quit(qts);
+
+    g_assert_true(g_file_get_contents(path, &got, &len, NULL));
+    g_assert_cmpuint(len, ==, sizeof(data));
+    for (unsigned i = 0; i < len; i++) {
+        g_assert_cmphex((uint8_t)got[i], ==, i < 512 ? 0 : 0xaa);
+    }
+    unlink(path);
+    rmdir(dir);
+}
+
+/* A disk and a CD, both past their power-on unit attention. */
+static QTestState *start_overrun(void)
+{
+    static const uint8_t identify = 0x80, tur[6];
+    QTestState *qts = qtest_init(
+        "-M pc -m 128M -nodefaults "
+        "-drive if=none,id=disk0,file.driver=null-co,file.read-zeroes=on,"
+        "format=raw -device aic7880,id=hba,bus=pci.0,addr=04.0 "
+        "-device scsi-hd,drive=disk0,bus=hba.0,scsi-id=1,lun=0 "
+        "-device scsi-hd,drive=disk1,bus=hba.0,scsi-id=2,lun=0 "
+        "-drive if=none,id=disk1,file.driver=null-co,file.read-zeroes=on,"
+        "format=raw");
+
+    config_writel(qts, 0x14, REG_BASE);
+    config_writew(qts, 0x04, 0x0006);
+    qtest_writeb(qts, REG_BASE + 0x01, 8);
+    for (unsigned target = 2; target; target--) {
+        select_send_to(qts, target, &identify, 1, tur, sizeof(tur));
+        finish_command(qts, 2);
+    }
+    return qts;
+}
+
+/* Move @count bytes of the data phase by DMA and leave the enables set. */
+static void dma_data(QTestState *qts, uint8_t phase, uint32_t count)
+{
+    uint8_t program[16];
+    size_t n = 0;
+
+    qtest_memset(qts, 0x20000, 0xa5, 1024);
+    host_dma_program(qts, 0x20000, count);
+    for (unsigned i = 0; i < 3; i++) {
+        qtest_writeb(qts, REG_BASE + 0x08 + i, count >> (8 * i));
+    }
+    emit_or(program, &n, phase, 0x03);
+    emit_or(program, &n, phase ? 0x38 : 0x3c, 0x93);
+    emit_or(program, &n, 1, 0x91);
+    qtest_writeb(qts, REG_BASE + 0x92, 0x0f);
+    start_program(qts, program, n);
+    wait_paused(qts);
+    for (unsigned i = 0; i < 1000; i++) {
+        qtest_clock_step(qts, 1000);
+    }
+}
+
+/*
+ * The target offers more than the count: REQINIT shows it, with the DMA
+ * enabled or off, and the bit bucket drains it.
+ */
+static void test_data_overrun(const void *opaque)
+{
+    static const uint8_t identify = 0x80, tur[6];
+    static const uint8_t read10[] = { 0x28, 0, 0, 0, 0, 0, 0, 0, 1, 0 };
+    static const uint8_t write10[] = { 0x2a, 0, 0, 0, 0, 0, 0, 0, 1, 0 };
+    bool out = GPOINTER_TO_INT(opaque);
+    uint8_t phase = out ? 0 : 0x40;
+    QTestState *qts = start_overrun();
+
+    select_send(qts, &identify, 1, out ? write10 : read10, sizeof(read10));
+    wait_phase_in_host_time(qts, phase);
+    dma_data(qts, phase, 256);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x08), ==, 0);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x09), ==, 0);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x0c) & 0x01, ==, 0x01);
+    qtest_writeb(qts, REG_BASE + 0x93, 0);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x0c) & 0x01, ==, 0x01);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x03) & 0xe2, ==, phase | 2);
+    /* The same REQ does not come back once CLRREQINIT has cleared it. */
+    qtest_writeb(qts, REG_BASE + 0x0c, 0x01);
+    /* An enable bit that starts no SCSI DMA. */
+    qtest_writeb(qts, REG_BASE + 0x93, 0x08);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x0c) & 0x01, ==, 0);
+    qtest_writeb(qts, REG_BASE + 0x93, 0);
+
+    qtest_writeb(qts, REG_BASE + 0x02, 0x80);
+    wait_status_phase(qts);
+    qtest_writeb(qts, REG_BASE + 0x02, 0);
+    finish_command(qts, 0);
+    select_send_to(qts, 2, &identify, 1, tur, sizeof(tur));
+    finish_command(qts, 0);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x92), ==, 0);
+    qtest_quit(qts);
+}
+
+/* DMA turned off with count left, as when the FIFO stalls it. */
+static void test_data_dma_off(const void *opaque)
+{
+    static const uint8_t identify = 0x80;
+    static const uint8_t read10[] = { 0x28, 0, 0, 0, 0, 0, 0, 0, 1, 0 };
+    static const uint8_t write10[] = { 0x2a, 0, 0, 0, 0, 0, 0, 0, 1, 0 };
+    bool out = GPOINTER_TO_INT(opaque);
+    uint8_t phase = out ? 0 : 0x40;
+    QTestState *qts = start_overrun();
+    uint8_t program[16];
+    size_t n = 0;
+
+    select_send(qts, &identify, 1, out ? write10 : read10, sizeof(read10));
+    wait_phase_in_host_time(qts, phase);
+    qtest_writeb(qts, REG_BASE + 0x09, 2);
+    emit_or(program, &n, phase, 0x03);
+    emit_or(program, &n, out ? 0x34 : 0x30, 0x93); /* no HDMAEN */
+    emit_or(program, &n, 1, 0x91);
+    qtest_writeb(qts, REG_BASE + 0x92, 0x0f);
+    start_program(qts, program, n);
+    wait_paused(qts);
+    qtest_writeb(qts, REG_BASE + 0x93, 0);
+    g_assert_cmphex(phase_of(qts), ==, phase);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x0c) & 0x01, ==, 0x01);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x03) & 0x02, ==, 0x02);
+    qtest_quit(qts);
+}
+
+/* A target that sends less than the count leaves the rest in both counts. */
+static void test_data_underrun(void)
+{
+    static const uint8_t identify = 0x80;
+    static const uint8_t read10[] = { 0x28, 0, 0, 0, 0, 0, 0, 0, 1, 0 };
+    uint8_t got[1024];
+    QTestState *qts = start_overrun();
+
+    select_send(qts, &identify, 1, read10, sizeof(read10));
+    wait_phase_in_host_time(qts, 0x40);
+    dma_data(qts, 0x40, sizeof(got));
+    g_assert_cmphex(phase_of(qts), ==, 0xc0);
+    qtest_writeb(qts, REG_BASE + 0x93, 0);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x08), ==, 0);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x09), ==, 2);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x8c), ==, 0);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x8d), ==, 2);
+    qtest_memread(qts, 0x20000, got, sizeof(got));
+    g_assert_cmphex(got[511], ==, 0);
+    g_assert_cmphex(got[512], ==, 0xa5);
+    finish_command(qts, 0);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x92), ==, 0);
+    qtest_quit(qts);
+}
+
+/* A count that ends inside a buffer interrupts when the data arrives. */
+static void test_data_overrun_interrupt(void)
+{
+    static const uint8_t identify = 0x80;
+    static const uint8_t read10[] = { 0x28, 0, 0, 0, 0, 0, 0, 0, 1, 0 };
+    QTestState *qts = start_held_disk();
+
+    hold_reads(qts);
+    select_send(qts, &identify, 1, read10, sizeof(read10));
+    dma_data(qts, 0x40, 256);
+    qtest_writeb(qts, REG_BASE + 0x11, 0x01); /* ENREQINIT */
+    qtest_writeb(qts, REG_BASE + 0x92, 0x0f);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x91) & 0x04, ==, 0);
+    release_reads(qts);
+    wait_phase_in_host_time(qts, 0x40);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x08 + 1), ==, 0);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x91) & 0x04, ==, 0x04);
+    qtest_quit(qts);
+}
+
+/* Save a stopped controller and load it into @to. */
+static void migrate_stopped_to(QTestState *from, QTestState *to)
+{
+    g_autofree char *dir = g_dir_make_tmp("aic7880-nexus-XXXXXX", NULL);
+    g_autofree char *path = g_build_filename(dir, "migrate.sock", NULL);
+    g_autofree char *uri = g_strdup_printf("unix:%s", path);
+
+    qtest_qmp_assert_success(to,
+        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    sgi_migrate_stopped(from, uri);
+    sgi_wait_migration(to, "completed");
+    unlink(path);
+    g_rmdir(dir);
+}
+
+#define QUEUE_DEST \
+    "-M pc -m 128M -nodefaults -S -incoming defer " \
+    "-drive if=none,id=disk0,file.driver=null-co,file.read-zeroes=on," \
+    "format=raw -device aic7880,id=hba,bus=pci.0,addr=04.0"
+#define QUEUE_DISK " -device scsi-hd,drive=disk0,bus=hba.0,scsi-id=1,lun=0"
+
+/* A DISCONNECT still on the bus when its disk is unplugged can be saved. */
+static void test_migrate_unplugged_disconnect(void)
+{
+    static const uint8_t cdb[] = { 0x28, 0, 0, 0, 0, 0, 0, 0, 1, 0 };
+    static const uint8_t identify = 0xc0, disconnect = 0x04;
+    QTestState *from = start_queue_disk();
+    QTestState *to = qtest_init(QUEUE_DEST);
+
+    select_send(from, &identify, 1, cdb, sizeof(cdb));
+    g_assert_cmphex(phase_of(from), ==, 0xe0);
+    qtest_qmp_device_del_send(from, "unit0");
+    qtest_qmp_eventwait(from, "DEVICE_DELETED");
+
+    migrate_stopped_to(from, to);
+    read_message_in(to, &disconnect, 1);
+    wait_bus_free(to);
+    qtest_quit(to);
+    qtest_quit(from);
+}
+
+/* COMMAND COMPLETE still on the bus frees it after migration. */
+static void test_migrate_complete_pending(void)
+{
+    static const uint8_t identify = 0x80, tur[6], complete;
+    QTestState *from = start_queue_disk();
+    QTestState *to = qtest_init(QUEUE_DEST QUEUE_DISK);
+
+    select_send(from, &identify, 1, tur, sizeof(tur));
+    g_assert_cmphex(phase_of(from), ==, 0xc0);
+    qtest_writeb(from, REG_BASE + 0x03, 0xc0);
+    qtest_readb(from, REG_BASE + 0x06);
+    g_assert_cmphex(phase_of(from), ==, 0xe0);
+
+    migrate_stopped_to(from, to);
+    read_message_in(to, &complete, 1);
+    wait_bus_free(to);
+    g_assert_cmphex(phase_of(to), ==, 0);
+    qtest_quit(to);
+    qtest_quit(from);
+}
+
+/* Sense held over another LUN's command survives migration. */
+static void test_migrate_held_sense(void)
+{
+    static const uint8_t bad[] = { 0x28, 0, 0xff, 0xff, 0xff, 0xff, 0, 0, 1,
+                                   0 };
+    static const uint8_t identify = 0x80, lun1 = 0x81, tur[6];
+    QTestState *from = start_queue_disk();
+    QTestState *to = qtest_init(QUEUE_DEST QUEUE_DISK);
+    uint8_t got[18] = { 0 };
+
+    select_send(from, &identify, 1, bad, sizeof(bad));
+    finish_command(from, 2);
+    select_send(from, &lun1, 1, tur, sizeof(tur));
+    finish_command(from, 2);
+
+    migrate_stopped_to(from, to);
+    read_sense(to, got);
+    finish_command(to, 0);
+    g_assert_cmphex(got[2] & 0x0f, ==, 0x05); /* ILLEGAL REQUEST */
+    g_assert_cmphex(got[12], ==, 0x21);       /* LBA out of range */
+    qtest_quit(to);
+    qtest_quit(from);
+}
+
+/* Reselect up to the IDENTIFY, raising ATN over it. */
+static void reselect_with_attention(QTestState *qts)
+{
+    static const uint8_t identify = 0x80;
+
+    qtest_writeb(qts, REG_BASE + 0x0b, 0x20);
+    qtest_writeb(qts, REG_BASE + 0x00, 0x10);
+    for (unsigned i = 0;
+         i < 100000 && !(qtest_readb(qts, REG_BASE + 0x0b) & 0x20); i++) {
+        qtest_clock_step(qts, 1000);
+    }
+    qtest_writeb(qts, REG_BASE + 0x00, 0);
+    qtest_writeb(qts, REG_BASE + 0x03, 0xf0);
+    read_message_in(qts, &identify, 1);
+    g_assert_cmphex(phase_of(qts), ==, 0xa0);
+}
+
+/* Drop ATN and send the one byte that answers it. */
+static void send_last_message(QTestState *qts, uint8_t message)
+{
+    qtest_writeb(qts, REG_BASE + 0x03, 0xa0);
+    qtest_writeb(qts, REG_BASE + 0x0c, 0x40);
+    qtest_writeb(qts, REG_BASE + 0x06, message);
+}
+
+/* MESSAGE PARITY ERROR has the target send its message again. */
+static void test_message_parity_error(void)
+{
+    static const uint8_t identify = 0x80;
+    static const uint8_t sdtr[] = { 1, 3, 1, 12, 8 };
+    QTestState *qts = start_disk();
+
+    attention_select(qts, 0x48);
+    qtest_writeb(qts, REG_BASE + 0x06, 0xc0);
+    for (unsigned i = 0; i < sizeof(sdtr); i++) {
+        qtest_writeb(qts, REG_BASE + 0x06, sdtr[i]);
+    }
+    qtest_writeb(qts, REG_BASE + 0x0c, 0x40);
+    attention_write_raw(qts, 0x03, 0xf0);
+    read_message_in(qts, sdtr, sizeof(sdtr));
+    g_assert_cmphex(phase_of(qts), ==, 0xa0);
+    send_last_message(qts, 0x09);
+    read_message_in(qts, sdtr, sizeof(sdtr));
+    g_assert_cmphex(phase_of(qts), ==, 0x80);
+    qtest_writeb(qts, REG_BASE + 0x03, 0x80);
+    attention_complete_test_unit_ready(qts);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x92), ==, 0);
+    qtest_quit(qts);
+
+    qts = start_queue_disk();
+    issue_read(qts, -1);
+    reselect_with_attention(qts);
+    send_last_message(qts, 0x09);
+    read_message_in(qts, &identify, 1);
+    finish_read(qts);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x92), ==, 0);
+    qtest_quit(qts);
+}
+
+/* With nothing to resend, the error only frees the bus. */
+static void test_parity_error_with_nothing_sent(void)
+{
+    static const uint8_t msg[] = { 0x80, 0x09 };
+    QTestState *qts = start_queue_disk();
+
+    issue_read(qts, -1);
+    select_send(qts, msg, sizeof(msg), NULL, 0);
+    wait_bus_free(qts);
+    reselected(qts, false);
+    finish_read(qts);
+    qtest_quit(qts);
+}
+
+/* INITIATOR DETECTED ERROR ends the command so the driver can retry it. */
+static void test_initiator_detected_error(void)
+{
+    uint8_t got[18] = { 0 };
+    QTestState *qts = start_queue_disk();
+
+    issue_read(qts, -1);
+    reselect_with_attention(qts);
+    send_last_message(qts, 0x05);
+    finish_command(qts, 2);
+    assert_nothing_reselects(qts);
+    read_sense(qts, got);
+    g_assert_cmphex(got[2] & 0x0f, ==, 0x0b); /* ABORTED COMMAND */
+    g_assert_cmphex(got[12], ==, 0x48);
+    finish_command(qts, 0);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x92), ==, 0);
+    qtest_quit(qts);
+}
+
+/* Raise ATN with the chip paused, naming the phase it is in. */
+static void raise_attention(QTestState *qts, uint8_t phase)
+{
+    qtest_writeb(qts, REG_BASE + 0x03, phase | 0x10);
+}
+
+/* Messages that let the command run on, and those that end it. */
+enum { ATN_NOP = 0x08, ATN_REJECT = 0x07, ATN_ABORT = 0x06,
+       ATN_DEVICE_RESET = 0x0c, ATN_PARITY = 0x09, ATN_DETECTED = 0x05 };
+
+/* The bus is free and the controller runs a fresh command. */
+static void assert_recovered(QTestState *qts, uint8_t message)
+{
+    static const uint8_t identify = 0x80, tur[6];
+
+    g_assert_cmphex(phase_of(qts), ==, 0);
+    select_send(qts, &identify, 1, tur, sizeof(tur));
+    finish_command(qts, message == ATN_DEVICE_RESET ? 2 : 0);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x92), ==, 0);
+}
+
+/* Answer the Message Out; for 0x05 also collect the failed status. */
+static void answer_attention(QTestState *qts, uint8_t message)
+{
+    g_assert_cmphex(phase_of(qts), ==, 0xa0);
+    send_last_message(qts, message);
+    if (message == ATN_DETECTED) {
+        finish_command(qts, 2);
+    }
+}
+
+/* Move @count bytes of the programmed DMA over the SCSI bus. */
+static void run_data(QTestState *qts, bool write, unsigned count)
+{
+    uint8_t program[16];
+    size_t n = 0;
+
+    qtest_writeb(qts, REG_BASE + 0x08, count);
+    qtest_writeb(qts, REG_BASE + 0x09, count >> 8);
+    qtest_writeb(qts, REG_BASE + 0x0a, 0);
+    emit_or(program, &n, write ? 0x00 : 0x40, 0x03);
+    if (!write) {
+        emit_or(program, &n, 0x3a, 0x93);
+    } else {
+        emit_or(program, &n, 0x3c, 0x93);
+    }
+    emit_or(program, &n, 1, 0x91);
+    if (!write) {
+        qtest_writeb(qts, REG_BASE + 0x03, 0x40);
+    }
+    qtest_writeb(qts, REG_BASE + 0x92, 0x0f);
+    start_program(qts, program, n);
+    wait_paused(qts);
+    for (unsigned i = 0; i < 1000; i++) {
+        qtest_clock_step(qts, 1000);
+    }
+}
+
+/*
+ * ATN at the first, a middle and the last byte of a data phase: the target
+ * takes a message and either goes on with every byte once, or gives up.
+ */
+static void test_attention_in_data(const void *opaque)
+{
+    bool write = GPOINTER_TO_INT(opaque);
+    static const unsigned at[] = { 0, 500, 1023 };
+    static const uint8_t messages[] = { ATN_NOP, ATN_REJECT, ATN_ABORT,
+                                        ATN_DEVICE_RESET, ATN_DETECTED,
+                                        ATN_PARITY };
+    static const uint8_t identify = 0x80;
+    uint8_t cdb[] = { 0x28, 0, 0, 0, 0, 0, 0, 0, 2, 0 };
+    uint8_t disk[4096], data[1024], got[1024];
+    g_autofree char *dir = g_dir_make_tmp("aic7880-atn-XXXXXX", NULL);
+    g_autofree char *path = g_build_filename(dir, "disk", NULL);
+    g_autofree char *drive = g_strdup_printf("file=%s", path);
+
+    cdb[0] = write ? 0x2a : 0x28;
+    for (unsigned i = 0; i < sizeof(disk); i++) {
+        disk[i] = i * 7 + (i >> 8);
+    }
+    for (unsigned i = 0; i < sizeof(data); i++) {
+        data[i] = i * 61 + (i >> 4) + 1;
+    }
+    for (unsigned m = 0; m < ARRAY_SIZE(messages); m++) {
+        for (unsigned p = 0; p < ARRAY_SIZE(at); p++) {
+            uint8_t message = messages[m];
+            bool resumes = message == ATN_NOP || message == ATN_REJECT;
+            g_autofree char *after = NULL;
+            QTestState *qts;
+            gsize len;
+
+            g_test_message("message 0x%02x at byte %u", message, at[p]);
+            g_assert_true(g_file_set_contents(path, (char *)disk,
+                                              sizeof(disk), NULL));
+            qts = start_queue_disk_on(drive);
+            select_send(qts, &identify, 1, cdb, sizeof(cdb));
+            wait_phase_in_host_time(qts, write ? 0x00 : 0x40);
+
+            memset(got, 0xa5, sizeof(got));
+            qtest_memwrite(qts, 0x20000, write ? data : got, sizeof(got));
+            host_dma_program(qts, 0x20000, sizeof(data));
+            if (at[p]) {
+                run_data(qts, write, at[p]);
+            }
+            raise_attention(qts, write ? 0x00 : 0x40);
+            /* Message Out at once, seen by the sequencer as a mismatch. */
+            g_assert_cmphex(phase_of(qts), ==, 0xa0);
+            g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x0c) & 0x10, ==,
+                            0x10);
+            answer_attention(qts, message);
+
+            if (resumes) {
+                g_assert_cmphex(phase_of(qts), ==, write ? 0x00 : 0x40);
+                run_data(qts, write, sizeof(data) - at[p]);
+                wait_phase_in_host_time(qts, 0xc0);
+                qtest_writeb(qts, REG_BASE + 0x93, 0);
+                finish_command(qts, 0);
+                if (!write) {
+                    qtest_memread(qts, 0x20000, got, sizeof(got));
+                    g_assert_cmpmem(got, sizeof(got), disk, sizeof(got));
+                }
+            } else {
+                qtest_writeb(qts, REG_BASE + 0x93, 0);
+                if (message != ATN_DETECTED) {
+                    wait_bus_free(qts);
+                }
+            }
+            /* A reset chip side: empty the FIFO before the next command. */
+            qtest_writeb(qts, REG_BASE + 0x93, 1);
+            qtest_writeb(qts, REG_BASE + 0x93, 0);
+            if (!resumes && message != ATN_DETECTED) {
+                assert_recovered(qts, message);
+            }
+            g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x92), ==, 0);
+            qtest_quit(qts);
+
+            g_assert_true(g_file_get_contents(path, &after, &len, NULL));
+            g_assert_cmpuint(len, ==, sizeof(disk));
+            if (write && resumes) {
+                g_assert_cmpmem(after, sizeof(data), data, sizeof(data));
+            } else {
+                g_assert_cmpmem(after, sizeof(data), disk, sizeof(data));
+            }
+        }
+    }
+    unlink(path);
+    rmdir(dir);
+}
+
+/* ATN after part of the CDB: the rest follows the message. */
+static void test_attention_in_cdb(void)
+{
+    static const uint8_t identify = 0x80, tur[6];
+    static const unsigned sent[] = { 1, 3, 5 };
+    static const uint8_t messages[] = { ATN_NOP, ATN_ABORT, ATN_PARITY };
+
+    for (unsigned m = 0; m < ARRAY_SIZE(messages); m++) {
+        for (unsigned p = 0; p < ARRAY_SIZE(sent); p++) {
+            QTestState *qts = start_queue_disk();
+
+            select_send(qts, &identify, 1, tur, sent[p]);
+            raise_attention(qts, 0x80);
+            answer_attention(qts, messages[m]);
+            if (messages[m] == ATN_NOP) {
+                g_assert_cmphex(phase_of(qts), ==, 0x80);
+                qtest_writeb(qts, REG_BASE + 0x03, 0x80);
+                for (unsigned i = sent[p]; i < sizeof(tur); i++) {
+                    attention_write(qts, 0x06, 0);
+                }
+                finish_command(qts, 0);
+            } else {
+                wait_bus_free(qts);
+                assert_recovered(qts, messages[m]);
+            }
+            qtest_quit(qts);
+        }
+    }
+}
+
+/* ATN after the whole CDB, while the target's device is still busy. */
+static void test_attention_before_data(void)
+{
+    static const uint8_t cdb[] = { 0x28, 0, 0, 0, 0, 0, 0, 0, 1, 0 };
+    static const uint8_t identify = 0x80;
+    static const uint8_t messages[] = { ATN_NOP, ATN_ABORT, ATN_DETECTED };
+
+    for (unsigned late = 0; late < 2; late++) {
+        for (unsigned m = 0; m < ARRAY_SIZE(messages); m++) {
+            /* Ending a command waits for its read, so that one only lags. */
+            bool held = late || messages[m] == ATN_NOP;
+            QTestState *qts = held ? start_held_disk() : start_slow_disk();
+
+            if (held) {
+                hold_reads(qts);
+            }
+            select_send(qts, &identify, 1, cdb, sizeof(cdb));
+            raise_attention(qts, 0x80);
+            g_assert_cmphex(phase_of(qts), ==, 0xa0);
+            if (late) {
+                /* The data is ready before the message arrives. */
+                release_reads(qts);
+                qtest_clock_step(qts, 1000);
+                g_assert_cmphex(phase_of(qts), ==, 0xa0);
+            }
+            answer_attention(qts, messages[m]);
+            if (held && !late) {
+                release_reads(qts);
+            }
+            if (messages[m] == ATN_NOP) {
+                wait_phase_in_host_time(qts, 0x40);
+                finish_read(qts);
+            } else {
+                if (messages[m] == ATN_ABORT) {
+                    wait_bus_free(qts);
+                }
+                assert_recovered(qts, messages[m]);
+            }
+            qtest_quit(qts);
+        }
+    }
+}
+
+/* ATN in STATUS waits for the status byte, then comes COMMAND COMPLETE. */
+static void test_attention_in_status(void)
+{
+    static const uint8_t identify = 0x80, tur[6], complete;
+    static const uint8_t messages[] = { ATN_NOP, ATN_ABORT, ATN_PARITY,
+                                        ATN_DETECTED };
+
+    for (unsigned m = 0; m < ARRAY_SIZE(messages); m++) {
+        QTestState *qts = start_queue_disk();
+
+        select_send(qts, &identify, 1, tur, sizeof(tur));
+        g_assert_cmphex(phase_of(qts), ==, 0xc0);
+        raise_attention(qts, 0xc0);
+        g_assert_cmphex(phase_of(qts), ==, 0xc0);
+        g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x06), ==, 0);
+        answer_attention(qts, messages[m]);
+        if (messages[m] == ATN_NOP) {
+            read_message_in(qts, &complete, 1);
+            wait_bus_free(qts);
+        } else if (messages[m] != ATN_DETECTED) {
+            wait_bus_free(qts);
+        }
+        assert_recovered(qts, messages[m]);
+        qtest_quit(qts);
+    }
+}
+
+/* ATN over COMMAND COMPLETE: a message is taken before bus free. */
+static void test_attention_on_command_complete(void)
+{
+    static const uint8_t identify = 0x80, tur[6], complete;
+    static const uint8_t messages[] = { ATN_NOP, ATN_ABORT, ATN_PARITY,
+                                        ATN_DETECTED };
+
+    for (unsigned m = 0; m < ARRAY_SIZE(messages); m++) {
+        QTestState *qts = start_queue_disk();
+
+        select_send(qts, &identify, 1, tur, sizeof(tur));
+        qtest_writeb(qts, REG_BASE + 0x03, 0xc0);
+        g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x06), ==, 0);
+        raise_attention(qts, 0xe0);
+        read_message_in(qts, &complete, 1);
+        answer_attention(qts, messages[m]);
+        if (messages[m] == ATN_PARITY) {
+            /* Sent again, and saved in the middle of it. */
+            g_autofree char *dir = g_dir_make_tmp("aic7880-atn-XXXXXX", NULL);
+            g_autofree char *socket = g_build_filename(dir, "sock", NULL);
+            g_autofree char *uri = g_strdup_printf("unix:%s", socket);
+            QTestState *to = qtest_init(
+                "-M pc -m 128M -nodefaults -S -incoming defer "
+                "-drive if=none,id=disk0,file.driver=null-co,"
+                "file.read-zeroes=on,format=raw "
+                "-device aic7880,id=hba,bus=pci.0,addr=04.0 "
+                "-device scsi-hd,drive=disk0,bus=hba.0,scsi-id=1,lun=0");
+
+            g_assert_cmphex(phase_of(qts), ==, 0xe0);
+            qtest_qmp_assert_success(to,
+                "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+            sgi_migrate_stopped(qts, uri);
+            sgi_wait_migration(to, "completed");
+            sgi_migrate_resume(to);
+            qtest_clock_timers(to, true);
+            read_message_in(to, &complete, 1);
+            wait_bus_free(to);
+            qtest_quit(to);
+            unlink(socket);
+            rmdir(dir);
+        } else {
+            if (messages[m] == ATN_NOP || messages[m] == ATN_ABORT) {
+                wait_bus_free(qts);
+            }
+            assert_recovered(qts, messages[m]);
+        }
+        qtest_quit(qts);
+    }
+}
+
+/* ATN over DISCONNECT: it is sent again, unless rejected or aborted. */
+static void test_attention_on_disconnect(void)
+{
+    static const uint8_t identify = 0xc0, disconnect = 0x04;
+    static const uint8_t cdb[] = { 0x28, 0, 0, 0, 0, 0, 0, 0, 1, 0 };
+    static const uint8_t messages[] = { ATN_NOP, ATN_REJECT, ATN_ABORT };
+
+    for (unsigned m = 0; m < ARRAY_SIZE(messages); m++) {
+        QTestState *qts = start_queue_disk();
+
+        select_send(qts, &identify, 1, cdb, sizeof(cdb));
+        raise_attention(qts, 0xe0);
+        read_message_in(qts, &disconnect, 1);
+        answer_attention(qts, messages[m]);
+        if (messages[m] == ATN_NOP) {
+            read_message_in(qts, &disconnect, 1);
+            wait_bus_free(qts);
+            reselected(qts, false);
+            finish_read(qts);
+        } else if (messages[m] == ATN_REJECT) {
+            /* The target stays on the bus. */
+            wait_phase_in_host_time(qts, 0x40);
+            finish_read(qts);
+        } else {
+            wait_bus_free(qts);
+            assert_nothing_reselects(qts);
+        }
+        g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x92), ==, 0);
+        qtest_quit(qts);
+    }
+}
+
+/* A read that reselected takes a message in its data phase too. */
+static void test_attention_in_reselected_data(void)
+{
+    QTestState *qts = start_queue_disk();
+
+    issue_read(qts, 3);
+    reselected(qts, true);
+    raise_attention(qts, 0x40);
+    g_assert_cmphex(phase_of(qts), ==, 0xa0);
+    send_last_message(qts, ATN_NOP);
+    finish_read(qts);
+    /* With no target there is nothing to tell. */
+    raise_attention(qts, 0);
+    assert_recovered(qts, ATN_NOP);
+    qtest_quit(qts);
+}
+
+/* The state cannot be saved while a message holds a command up. */
+static void test_attention_migration_refused(void)
+{
+    static const uint8_t identify = 0x80;
+    static const uint8_t cdb[] = { 0x28, 0, 0, 0, 0, 0, 0, 0, 1, 0 };
+    g_autofree char *dir = g_dir_make_tmp("aic7880-atn-XXXXXX", NULL);
+    g_autofree char *uri = g_strdup_printf("unix:%s/sock", dir);
+    QTestState *qts = start_queue_disk();
+
+    select_send(qts, &identify, 1, cdb, sizeof(cdb));
+    wait_phase_in_host_time(qts, 0x40);
+    raise_attention(qts, 0x40);
+    qtest_qmp_assert_success(qts,
+        "{'execute':'migrate','arguments':{'uri':%s}}", uri);
+    sgi_wait_migration(qts, "failed");
+    send_last_message(qts, ATN_NOP);
+    finish_read(qts);
+    qtest_quit(qts);
+    rmdir(dir);
+}
+
+/*
+ * The IRIX and PROM drivers' host writes that need no connected target.
+ * SCSISIGO's ATN and ACK values depend on the bus phase.
+ */
+static void test_host_driver_writes(void)
+{
+    static const uint8_t writes[][2] = {
+        { 0x00, 0x00 }, { 0x00, 0x01 }, { 0x00, 0x00 },
+        { 0x01, 0x80 }, { 0x01, 0x12 }, { 0x01, 0x02 }, { 0x01, 0x08 },
+        { 0x01, 0x1a }, { 0x01, 0x20 }, { 0x01, 0x00 },
+        { 0x02, 0x06 }, { 0x02, 0x07 }, { 0x02, 0x26 }, { 0x02, 0x27 },
+        { 0x02, 0xa7 }, { 0x02, 0x27 },
+        { 0x03, 0x00 },
+        { 0x04, 0x80 }, { 0x04, 0x00 },
+        { 0x0b, 0xff },
+        { 0x0c, 0x04 }, { 0x0c, 0x08 }, { 0x0c, 0x20 }, { 0x0c, 0x40 },
+        { 0x0c, 0x44 }, { 0x0c, 0x88 }, { 0x0c, 0xff },
+        { 0x10, 0x00 }, { 0x11, 0xa4 }, { 0x11, 0x00 },
+        { 0x1f, 0x02 },
+        { 0x60, 0x32 }, { 0x60, 0x81 }, { 0x60, 0x80 },
+        { 0x68, 0x80 }, { 0x86, 0x80 }, { 0x93, 0x01 },
+        { 0x92, 0x01 }, { 0x92, 0x02 }, { 0x92, 0x04 }, { 0x92, 0x07 },
+        { 0x92, 0x08 }, { 0x92, 0x0f }, { 0x92, 0x10 }, { 0x92, 0x1f },
+    };
+    g_autofree char *path = NULL;
+    int fd = g_file_open_tmp("aic7880-writes-XXXXXX", &path, NULL);
+    QTestState *qts;
+
+    g_assert_cmpint(fd, >=, 0);
+    close(fd);
+    qts = start_aic_logged(path);
+    for (unsigned i = 0; i < ARRAY_SIZE(writes); i++) {
+        qtest_writeb(qts, REG_BASE + writes[i][0], writes[i][1]);
+    }
+    qtest_quit(qts);
+    /* A refused access stops the chip and logs why, leaving ERROR clear. */
+    assert_no_aic_log(path);
+    g_unlink(path);
+}
+
+static void test_bus_device_reset_every_lun(void)
+{
+    static const uint8_t reset[] = { 0x80, 0x0c }, lun1 = 0x81, tur[6];
+    QTestState *qts = qtest_init(
+        "-M pc -m 128M -nodefaults "
+        "-drive if=none,id=disk0,file.driver=null-co,format=raw "
+        "-drive if=none,id=disk1,file.driver=null-co,format=raw "
+        "-device aic7880,id=hba,bus=pci.0,addr=04.0 "
+        "-device scsi-hd,drive=disk0,bus=hba.0,scsi-id=1,lun=0 "
+        "-device scsi-hd,drive=disk1,bus=hba.0,scsi-id=1,lun=1");
+
+    config_writel(qts, 0x14, REG_BASE);
+    config_writew(qts, 0x04, 0x0006);
+    qtest_writeb(qts, REG_BASE + 0x01, 8);
+    select_send(qts, &lun1, 1, tur, sizeof(tur));
+    finish_command(qts, 2);
+    select_send(qts, reset, sizeof(reset), NULL, 0);
+    wait_bus_free(qts);
+    select_send(qts, &lun1, 1, tur, sizeof(tur));
+    finish_command(qts, 2);
+    qtest_quit(qts);
+}
+
+/*
+ * A cancelled request leaves the chip in its data phase: ATN then finds no
+ * command, and neither a message nor a reset may trip over it.
+ */
+static void test_attention_after_refused_dma(void)
+{
+    static const uint8_t identify = 0x80;
+    static const uint8_t cdb[] = { 0x28, 0, 0, 0, 0, 0, 0, 0, 1, 0 };
+
+    for (unsigned end = 0; end < 3; end++) {
+        QTestState *qts = start_queue_disk();
+
+        select_send(qts, &identify, 1, cdb, sizeof(cdb));
+        wait_phase_in_host_time(qts, 0x40);
+        /* DMA towards SCSI on a read cancels the request. */
+        qtest_writeb(qts, REG_BASE + 0x93, 0x3c);
+        g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x03) & 0x02, ==, 0);
+        qtest_writeb(qts, REG_BASE + 0x93, 0);
+        raise_attention(qts, 0x40);
+        g_assert_cmphex(phase_of(qts), ==, 0xa0);
+        if (end == 0) {
+            send_last_message(qts, ATN_ABORT);
+        } else if (end == 1) {
+            qtest_writeb(qts, REG_BASE + 0x00, 1);
+            qtest_writeb(qts, REG_BASE + 0x00, 0);
+        } else {
+            qtest_writeb(qts, REG_BASE + 0x87, 5);
+        }
+        qtest_clock_step(qts, 1000);
+        g_assert_cmphex(phase_of(qts), ==, 0);
+        qtest_quit(qts);
+    }
+}
+
+/* Disconnect a command and let it finish with reselection still off. */
+static QTestState *start_waiting_status(void)
+{
+    static const uint8_t flush[10] = { 0x35 };
+    static const uint8_t identify = 0xc0, disconnect = 0x04;
+    QTestState *qts = start_queue_disk();
+
+    select_send(qts, &identify, 1, flush, sizeof(flush));
+    read_message_in(qts, &disconnect, 1);
+    wait_bus_free(qts);
+    for (unsigned i = 0; i < 20; i++) {
+        g_usleep(10000);
+        qtest_clock_step(qts, 1000);
+    }
+    return qts;
+}
+
+/* Its disk may go before the status is delivered, or a reset drops it. */
+static void test_unplug_with_status_waiting(void)
+{
+    enum { RESELECT, BUS_RESET, CHIP_RESET };
+
+    for (unsigned kind = RESELECT; kind <= CHIP_RESET; kind++) {
+        QTestState *qts = start_waiting_status();
+
+        g_test_message("kind %u", kind);
+        qtest_qmp_assert_success(qts,
+            "{'execute':'device_del','arguments':{'id':'unit0'}}");
+        qtest_qmp_eventwait(qts, "DEVICE_DELETED");
+        if (kind == RESELECT) {
+            reselected(qts, false);
+            finish_command(qts, 0);
+        } else {
+            if (kind == BUS_RESET) {
+                qtest_writeb(qts, REG_BASE + 0x00, 1);
+                qtest_writeb(qts, REG_BASE + 0x00, 0);
+            } else {
+                qtest_writeb(qts, REG_BASE + 0x87, 1);
+            }
+            qtest_writeb(qts, REG_BASE + 0x0c, 0x20);
+            qtest_writeb(qts, REG_BASE + 0x00, 0x10);
+            qtest_clock_step(qts, 1000000);
+            g_assert_cmphex(phase_of(qts), ==, 0);
+        }
+        g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x92), ==, 0);
+        qtest_quit(qts);
+    }
+}
+
+/* Unplugging the controller frees a finished command; LeakSanitizer sees. */
+static void test_unplug_controller_with_status_waiting(void)
+{
+    QTestState *qts = start_waiting_status();
+
+    qtest_qmp_device_del_send(qts, "hba");
+    qtest_outl(qts, 0xae08, 1 << 4);
+    qtest_qmp_eventwait(qts, "DEVICE_DELETED");
+    qtest_quit(qts);
+}
+
+/* Ejecting and closing a CD reports NO MEDIUM, then MEDIUM CHANGED. */
+static void test_media_change_after_request_sense(const void *opaque)
+{
+    bool other_lun = GPOINTER_TO_INT(opaque);
+    static const uint8_t identify = 0x80, lun1 = 0x81, tur[6];
+    static const uint8_t expected[] = { 0x3a, 0x28 };
+    uint8_t got[18] = { 0 };
+    QTestState *qts = qtest_init(
+        "-M pc -m 128M -nodefaults "
+        "-drive if=none,id=disk0,file.driver=null-co,file.read-zeroes=on,"
+        "format=raw -device aic7880,id=hba,bus=pci.0,addr=04.0 "
+        "-device scsi-cd,id=unit0,drive=disk0,bus=hba.0,scsi-id=1,lun=0");
+
+    config_writel(qts, 0x14, REG_BASE);
+    config_writew(qts, 0x04, 0x0006);
+    qtest_writeb(qts, REG_BASE + 0x01, 8);
+    select_send(qts, &identify, 1, tur, sizeof(tur));
+    finish_command(qts, 2);
+
+    qtest_qmp_assert_success(qts,
+        "{'execute':'blockdev-open-tray','arguments':{'id':'unit0'}}");
+    qtest_qmp_assert_success(qts,
+        "{'execute':'blockdev-close-tray','arguments':{'id':'unit0'}}");
+    for (unsigned i = 0; i < ARRAY_SIZE(expected); i++) {
+        select_send(qts, &identify, 1, tur, sizeof(tur));
+        finish_command(qts, 2);
+        if (other_lun) {
+            /* Its status overwrites the disk's sense, not the held copy. */
+            select_send(qts, &lun1, 1, tur, sizeof(tur));
+            finish_command(qts, 2);
+        }
+        read_sense(qts, got);
+        finish_command(qts, 0);
+        g_assert_cmphex(got[2] & 0x0f, ==, 0x06); /* UNIT ATTENTION */
+        g_assert_cmphex(got[12], ==, expected[i]);
+    }
+    qtest_quit(qts);
+}
+
+/* CLRATNO between two messages does not end Message Out. */
+static void test_attention_two_messages(void)
+{
+    static const uint8_t messages[] = { ATN_NOP, ATN_REJECT };
+
+    for (unsigned m = 0; m < ARRAY_SIZE(messages); m++) {
+        QTestState *qts = start_queue_disk();
+
+        issue_read(qts, -1);
+        reselect_with_attention(qts);
+        qtest_writeb(qts, REG_BASE + 0x03, 0xa0);
+        qtest_writeb(qts, REG_BASE + 0x06, messages[m]);
+        qtest_writeb(qts, REG_BASE + 0x0c, 0x40);
+        g_assert_cmphex(phase_of(qts), ==, 0xa0);
+        qtest_writeb(qts, REG_BASE + 0x06, ATN_NOP);
+        finish_read(qts);
+        g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x92), ==, 0);
+        qtest_quit(qts);
+    }
+}
+
+/* A second IDENTIFY for the same LUN changes the disconnect privilege. */
+static void test_attention_second_identify(void)
+{
+    static const uint8_t cdb[] = { 0x28, 0, 0, 0, 0, 0, 0, 0, 1, 0 };
+    static const uint8_t disconnect = 0x04;
+
+    for (unsigned grant = 0; grant < 2; grant++) {
+        uint8_t first = grant ? 0x80 : 0xc0;
+        QTestState *qts = start_queue_disk();
+
+        select_send(qts, &first, 1, cdb, 3);
+        raise_attention(qts, 0x80);
+        answer_attention(qts, first ^ 0x40);
+        g_assert_cmphex(phase_of(qts), ==, 0x80);
+        qtest_writeb(qts, REG_BASE + 0x03, 0x80);
+        for (unsigned i = 3; i < sizeof(cdb); i++) {
+            attention_write(qts, 0x06, cdb[i]);
+        }
+        if (grant) {
+            read_message_in(qts, &disconnect, 1);
+            wait_bus_free(qts);
+            reselected(qts, false);
+        }
+        finish_read(qts);
+        g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x92), ==, 0);
+        qtest_quit(qts);
+    }
+}
+
+/*
+ * IDENTIFY and the queue tag are two messages on a reselection: ATN comes
+ * between them, and a parity error repeats only the one it was raised on.
+ */
+static void test_message_parity_error_tagged(void)
+{
+    static const uint8_t identify = 0x80;
+    static const uint8_t tag[] = { 0x20, 3 };
+
+    for (unsigned over_tag = 0; over_tag < 2; over_tag++) {
+        QTestState *qts = start_queue_disk();
+
+        issue_read(qts, 3);
+        qtest_writeb(qts, REG_BASE + 0x0b, 0x20);
+        qtest_writeb(qts, REG_BASE + 0x00, 0x10);
+        for (unsigned i = 0;
+             i < 100000 && !(qtest_readb(qts, REG_BASE + 0x0b) & 0x20); i++) {
+            qtest_clock_step(qts, 1000);
+        }
+        qtest_writeb(qts, REG_BASE + 0x00, 0);
+        if (over_tag) {
+            read_message_in(qts, &identify, 1);
+            qtest_writeb(qts, REG_BASE + 0x03, 0xf0);
+            read_message_in(qts, tag, 2);
+        } else {
+            qtest_writeb(qts, REG_BASE + 0x03, 0xf0);
+            read_message_in(qts, &identify, 1);
+        }
+        g_assert_cmphex(phase_of(qts), ==, 0xa0);
+        send_last_message(qts, 0x09);
+        if (!over_tag) {
+            read_message_in(qts, &identify, 1);
+        }
+        read_message_in(qts, tag, 2);
+        finish_read(qts);
+        g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x92), ==, 0);
+        qtest_quit(qts);
+    }
+}
+
+/* A device unplugged under a message exchange leaves the bus free. */
+static void test_attention_device_unplugged(void)
+{
+    QTestState *qts = start_queue_disk();
+
+    issue_read(qts, -1);
+    reselect_with_attention(qts);
+    qtest_qmp_assert_success(qts,
+        "{'execute':'device_del','arguments':{'id':'unit0'}}");
+    qtest_qmp_eventwait(qts, "DEVICE_DELETED");
+    send_last_message(qts, ATN_NOP);
+    wait_bus_free(qts);
+    g_assert_cmphex(phase_of(qts), ==, 0);
+    qtest_quit(qts);
+}
+
+/* ATN while the target fetches its next data buffer. */
+static void test_attention_between_buffers(void)
+{
+    /* 512 blocks: two of the disk's 128 KiB buffers. */
+    static const uint8_t cdb[] = { 0x28, 0, 0, 0, 0, 0, 0, 2, 0, 0 };
+    static const uint8_t identify = 0x80;
+    static const uint8_t messages[] = { ATN_NOP, ATN_ABORT };
+
+    for (unsigned m = 0; m < ARRAY_SIZE(messages); m++) {
+        QTestState *qts = start_held_disk();
+
+        select_send(qts, &identify, 1, cdb, sizeof(cdb));
+        wait_phase_in_host_time(qts, 0x40);
+        hold_reads(qts);
+        qtest_writeb(qts, REG_BASE + 0x02, 0x80);
+        qtest_writeb(qts, REG_BASE + 0x02, 0);
+        raise_attention(qts, 0x40);
+        g_assert_cmphex(phase_of(qts), ==, 0xa0);
+        /* The buffer arrives meanwhile and must not take the phase. */
+        release_reads(qts);
+        qtest_clock_step(qts, 1000);
+        g_assert_cmphex(phase_of(qts), ==, 0xa0);
+        send_last_message(qts, messages[m]);
+        if (messages[m] == ATN_NOP) {
+            g_assert_cmphex(phase_of(qts), ==, 0x40);
+            qtest_writeb(qts, REG_BASE + 0x02, 0x80);
+            wait_phase_in_host_time(qts, 0xc0);
+            qtest_writeb(qts, REG_BASE + 0x02, 0);
+            finish_command(qts, 0);
+        } else {
+            wait_bus_free(qts);
+            assert_recovered(qts, messages[m]);
+        }
+        g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x92), ==, 0);
+        qtest_quit(qts);
+    }
+}
+
+/* An ABORT asked for with ATN takes the LUN's queued commands as well. */
+static void test_attention_abort_with_queue(void)
+{
+    static const uint8_t tagged[] = { 0xc0, 0x20, 7 }, tur[6];
+    QTestState *qts = start_queue_disk();
+
+    start_tagged_read(qts, 3, 9);
+    select_send(qts, tagged, sizeof(tagged), tur, 3);
+    raise_attention(qts, 0x80);
+    answer_attention(qts, ATN_ABORT);
+    wait_bus_free(qts);
+    assert_nothing_reselects(qts);
+    assert_recovered(qts, ATN_ABORT);
+    qtest_quit(qts);
+}
+
+/* A selection held over a reselection survives migration. */
+static void test_armed_selection_migrates(void)
+{
+    static const uint8_t complete;
+    g_autofree char *dir = g_dir_make_tmp("aic7880-arm-XXXXXX", NULL);
+    g_autofree char *path = g_build_filename(dir, "migrate.sock", NULL);
+    g_autofree char *uri = g_strdup_printf("unix:%s", path);
+    static const char args[] =
+        "-M pc -m 128M -nodefaults "
+        "-drive if=none,id=disk0,file.driver=null-co,file.read-zeroes=on,"
+        "format=raw "
+        "-device aic7880,id=hba,bus=pci.0,addr=04.0 "
+        "-device scsi-hd,drive=disk0,bus=hba.0,scsi-id=1,lun=0 %s";
+    static const uint8_t identify = 0x80, tur[6];
+    QTestState *from = qtest_initf(args, "");
+    QTestState *to = qtest_initf(args, "-S -incoming defer");
+    uint8_t program[16];
+    size_t n = 0;
+    int64_t now;
+
+    config_writel(from, 0x14, REG_BASE);
+    config_writew(from, 0x04, 0x0006);
+    qtest_writeb(from, REG_BASE + 0x01, 8);
+    select_send(from, &identify, 1, tur, sizeof(tur));
+    finish_command(from, 2);
+    issue_read(from, -1);
+    reselected(from, false);
+    emit_or(program, &n, 0x58, 0x00);
+    emit_or(program, &n, 1, 0x91);
+    qtest_writeb(from, REG_BASE + 0x92, 0x0f);
+    start_program(from, program, n);
+    wait_paused(from);
+    read_block_data(from);
+    qtest_writeb(from, REG_BASE + 0x03, 0xc0);
+    qtest_readb(from, REG_BASE + 0x06);
+    read_message_in(from, &complete, 1);
+    now = qtest_clock_step(from, 1);
+
+    qtest_qmp_assert_success(to,
+        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    sgi_migrate_stopped(from, uri);
+    sgi_wait_migration(to, "completed");
+    qtest_clock_timers(to, true);
+    /* qtest's clock does not migrate: bring it to the saved bus-free timer. */
+    qtest_clock_set(to, now + 400);
+    g_assert_cmphex(qtest_readb(to, REG_BASE + 0x0b) & 0x40, ==, 0x40);
+    qtest_quit(to);
+    qtest_quit(from);
+    unlink(path);
+    g_rmdir(dir);
+}
+
+/* The sequencer's own DMA may be in the FIFO when a held selection starts. */
+static void test_held_selection_with_fifo_data(void)
+{
+    static const uint8_t complete;
+    QTestState *qts = start_queue_disk();
+    uint8_t program[16], scb[8] = { 0 };
+    size_t n = 0;
+
+    issue_read(qts, -1);
+    reselected(qts, false);
+    emit_or(program, &n, 0x58, 0x00);
+    emit_or(program, &n, 1, 0x91);
+    qtest_writeb(qts, REG_BASE + 0x92, 0x0f);
+    start_program(qts, program, n);
+    wait_paused(qts);
+    read_block_data(qts);
+    qtest_writeb(qts, REG_BASE + 0x03, 0xc0);
+    qtest_readb(qts, REG_BASE + 0x06);
+    read_message_in(qts, &complete, 1);
+
+    qtest_memwrite(qts, 0x30000, scb, sizeof(scb));
+    host_dma_program(qts, 0x30000, sizeof(scb));
+    qtest_writeb(qts, REG_BASE + 0x93, 0x0d);
+    qtest_clock_step(qts, 400);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x0b) & 0x40, ==, 0x40);
+    qtest_quit(qts);
+}
+
+/* A bus reset and a sequencer restart recover a chip the model stopped. */
+static void test_reset_recovers_a_stopped_chip(void)
+{
+    QTestState *qts = start_queue_disk();
+    static const uint8_t identify = 0x80, tur[6];
+
+    qtest_writeb(qts, REG_BASE + 0x00, 0x20); /* target mode: not modelled */
+    qtest_writeb(qts, REG_BASE + 0x00, 1);
+    qtest_writeb(qts, REG_BASE + 0x00, 0);
+    select_send(qts, &identify, 1, tur, sizeof(tur));
+    finish_command(qts, 2);
+    qtest_quit(qts);
+}
+
+/* Only CHIPRST clears an illegal opcode; a bus reset does not. */
+static void test_illegal_opcode_survives_bus_reset(void)
+{
+    static const uint8_t identify = 0x80, tur[6];
+    QTestState *qts = start_queue_disk();
+    uint8_t program[16] = { 0, 0, 0, 0x0c }; /* opcode 6 */
+    size_t n = 4;
+
+    /* What follows runs only if the sequencer restarts. */
+    emit_or(program, &n, 0x55, 0x20);
+    emit_or(program, &n, 1, 0x91);
+    load_program(qts, program, n);
+    qtest_writeb(qts, REG_BASE + 0x87, 2);
+    qtest_clock_step(qts, 1000);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x92), ==, 0x04);
+    qtest_writeb(qts, REG_BASE + 0x00, 1);
+    qtest_writeb(qts, REG_BASE + 0x00, 0);
+    qtest_writeb(qts, REG_BASE + 0x87, 2);
+    qtest_clock_step(qts, 1000);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x87) & 0x04, ==, 0x04);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x20), ==, 0);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x92), ==, 0x04);
+    qtest_writeb(qts, REG_BASE + 0x87, 1);
+    qtest_writeb(qts, REG_BASE + 0x01, 8);
+    select_send(qts, &identify, 1, tur, sizeof(tur));
+    finish_command(qts, 2); /* the bus reset */
+    qtest_quit(qts);
+}
+
+/*
+ * IRIX's reset after a command timeout, which never pauses the sequencer,
+ * with the sequencer spinning in each state the bus can be in.
+ */
+static void test_timeout_reset_of_running_sequencer(void)
+{
+    enum { SELECTING, CONNECTED, DISCONNECTED, RESELECTING };
+    static const uint8_t cdb[] = { 0x28, 0, 0, 0, 0, 0, 0, 0, 1, 0 };
+    static const uint8_t identify = 0x80, tur[6];
+
+    for (unsigned state = SELECTING; state <= RESELECTING; state++) {
+        QTestState *qts = start_slow_disk();
+        uint8_t program[32], saved[4];
+        size_t n = 0;
+
+        g_test_message("state %u", state);
+        if (state == CONNECTED) {
+            select_send(qts, &identify, 1, cdb, sizeof(cdb));
+        } else if (state != SELECTING) {
+            issue_read(qts, -1);
+        }
+        if (state == RESELECTING) {
+            qtest_writeb(qts, REG_BASE + 0x0b, 0x20);
+            qtest_writeb(qts, REG_BASE + 0x00, 0x10);
+            g_usleep(700000);
+            qtest_clock_step(qts, 1000000);
+            g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x0b) & 0x20, ==,
+                            0x20);
+        }
+        /* Word 0 marks the idle loop; the old work spins from word 2. */
+        emit_or(program, &n, 1, 0x30);
+        emit(program, &n, 8u << 25 | 1u << 16 | 0x6a << 8);
+        if (state == SELECTING) {
+            emit_or(program, &n, 0x57, 0x05);
+            emit_or(program, &n, 0x48, 0x00);
+            emit(program, &n, 8u << 25 | 4u << 16 | 0x6a << 8);
+        } else {
+            emit(program, &n, 8u << 25 | 2u << 16 | 0x6a << 8);
+        }
+        qtest_writeb(qts, REG_BASE + 0x92, 0x0f);
+        qtest_writeb(qts, REG_BASE + 0x30, 0);
+        load_program(qts, program, n);
+        qtest_writeb(qts, REG_BASE + 0x62, 2);
+        qtest_writeb(qts, REG_BASE + 0x63, 0);
+        resume_program(qts, 0);
+        qtest_clock_step(qts, 10000);
+        g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x87) & 4, ==, 0);
+
+        qtest_writeb(qts, REG_BASE + 0x9b, 5);
+        for (unsigned i = qtest_readb(qts, REG_BASE + 0x9c); i; i--) {
+            g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x9b), ==, 5);
+        }
+        g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x9c), ==, 0);
+        saved[0] = qtest_readb(qts, REG_BASE + 0xb0);
+        saved[1] = qtest_readb(qts, REG_BASE + 0xb1);
+        saved[2] = qtest_readb(qts, REG_BASE + 0x10);
+        saved[3] = qtest_readb(qts, REG_BASE + 0x11);
+        qtest_writeb(qts, REG_BASE + 0x10, 0);
+        qtest_writeb(qts, REG_BASE + 0x11, 0);
+        qtest_writeb(qts, REG_BASE + 0x92, 0x0f);
+        qtest_writeb(qts, REG_BASE + 0x00, 0x01);
+        qtest_clock_step(qts, 70000000);
+        qtest_writeb(qts, REG_BASE + 0x00, 0);
+        qtest_writeb(qts, REG_BASE + 0x0c, 0x20);
+        qtest_writeb(qts, REG_BASE + 0x92, 0x0f);
+        qtest_writeb(qts, REG_BASE + 0x10, saved[2]);
+        qtest_writeb(qts, REG_BASE + 0x11, saved[3]);
+        qtest_writeb(qts, REG_BASE + 0xb0, saved[0]);
+        qtest_writeb(qts, REG_BASE + 0xb1, saved[1]);
+
+        qtest_writeb(qts, REG_BASE + 0x00, 0);
+        qtest_writeb(qts, REG_BASE + 0x0b, 0xff);
+        qtest_writeb(qts, REG_BASE + 0x0c, 0xff);
+        qtest_writeb(qts, REG_BASE + 0x01, 0x12);
+        qtest_writeb(qts, REG_BASE + 0x02, 0x26);
+        qtest_writeb(qts, REG_BASE + 0x93, 0x01);
+        qtest_writeb(qts, REG_BASE + 0x11, 0xa4);
+        for (unsigned id = 0; id < 16; id++) {
+            qtest_writeb(qts, REG_BASE + 0x20 + id, 0x8f);
+        }
+        for (unsigned page = 0; page < 16; page++) {
+            qtest_writeb(qts, REG_BASE + 0x90, page);
+            qtest_writeb(qts, REG_BASE + 0xbf, 0xff);
+        }
+        qtest_writeb(qts, REG_BASE + 0x90, 0);
+        qtest_writeb(qts, REG_BASE + 0x41, 0);
+        qtest_writeb(qts, REG_BASE + 0x3a, 0xff);
+        qtest_writeb(qts, REG_BASE + 0x3b, 0xff);
+        qtest_writeb(qts, REG_BASE + 0x30, 0);
+        qtest_writeb(qts, REG_BASE + 0x62, 0);
+        qtest_writeb(qts, REG_BASE + 0x63, 0);
+        if (qtest_readb(qts, REG_BASE + 0x87) & 4) {
+            qtest_writeb(qts, REG_BASE + 0x87, 0);
+        }
+        qtest_clock_step(qts, 1000000000);
+        g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x30), ==, 1);
+        g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x0c) & 0x20, ==, 0);
+
+        qtest_writeb(qts, REG_BASE + 0x87, 4);
+        qtest_writeb(qts, REG_BASE + 0x01, 8);
+        select_send(qts, &identify, 1, tur, sizeof(tur));
+        finish_command(qts, 2);
+        g_usleep(700000);
+        select_send(qts, &identify, 1, cdb, sizeof(cdb));
+        wait_phase_in_host_time(qts, 0x40);
+        finish_read(qts);
+        qtest_quit(qts);
+    }
 }
 
 static void test_short_inquiry_reset_reuses_target(void)
@@ -11599,13 +13671,12 @@ static void test_o2_sibling_policy_requires_qtest(void)
     g_autofree char *out = NULL;
     g_autofree char *err = NULL;
 
-    proc = g_subprocess_newv(argv, G_SUBPROCESS_FLAGS_STDIN_PIPE |
-                            G_SUBPROCESS_FLAGS_STDOUT_PIPE |
+    /* QEMU exits at realize: writing to it can break the pipe. */
+    proc = g_subprocess_newv(argv, G_SUBPROCESS_FLAGS_STDOUT_PIPE |
                             G_SUBPROCESS_FLAGS_STDERR_PIPE, &error);
     g_assert_no_error(error);
-    g_assert_true(g_subprocess_communicate_utf8(proc,
-        "{\"execute\":\"qmp_capabilities\"}\n"
-        "{\"execute\":\"quit\"}\n", NULL, &out, &err, &error));
+    g_assert_true(g_subprocess_communicate_utf8(proc, NULL, NULL,
+                                                &out, &err, &error));
     g_assert_no_error(error);
     g_assert_false(g_subprocess_get_successful(proc));
     g_assert_nonnull(strstr(err, "AIC PCI diagnostic requires QTest"));
@@ -11841,7 +13912,7 @@ static QTestState *manual_status(void)
 }
 
 static const uint8_t manual_fifo_payload[36] = {
-    0, 0, 5, 0x12, 31, 0, 0, 0x10,
+    0, 0, 5, 0x12, 31, 0, 0, 0x12,
     'L', 'A', 'B', 'T', 'E', 'S', 'T', ' ',
     'S', 'E', 'G', 'M', 'E', 'N', 'T', 'E',
     'D', '-', 'D', 'I', 'S', 'K', ' ', ' ',
@@ -12753,33 +14824,6 @@ static void test_manual_refusals(void)
     qtest_quit(qts);
 }
 
-static void test_manual_rate_refusals(void)
-{
-    static const uint8_t inquiry[] = { 0x12, 0, 0, 0, 36, 0 };
-    static const uint8_t rates[] = { 1, 0x80 };
-
-    for (unsigned r = 0; r < ARRAY_SIZE(rates); r++) {
-        QTestState *qts = start_selected_disk(NULL);
-        ManualGuard before;
-
-        manual_command(qts, inquiry, sizeof(inquiry));
-        manual_wait_phase(qts, 0x40);
-        qtest_writeb(qts, REG_BASE + 4, rates[r]);
-        manual_counters(qts);
-        manual_capture(qts, &before);
-        qtest_readb(qts, REG_BASE + 6);
-        qtest_writeb(qts, REG_BASE + 3, 0x41);
-        manual_unchanged(qts, &before);
-        qtest_writeb(qts, REG_BASE + 4, 0);
-        for (unsigned i = 0; i < 36; i++) {
-            manual_incoming(qts, 0x40, false);
-        }
-        manual_finish(qts, 0);
-        manual_check_counters(qts);
-        qtest_quit(qts);
-    }
-}
-
 static void test_manual_unpaused_host(void)
 {
     for (unsigned operation = 0; operation < 3; operation++) {
@@ -12798,15 +14842,18 @@ static void test_manual_unpaused_host(void)
         g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x0b) & 2, ==, 0);
         g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x87) & 4, ==, 0);
         manual_capture(qts, &before);
+        /* A read is harmless; a write stops the chip. */
         if (operation == 0) {
-            g_assert_cmphex(qtest_readb(qts, REG_BASE + 6), ==, 0xff);
+            g_assert_cmphex(qtest_readb(qts, REG_BASE + 6), ==, 2);
         } else if (operation == 1) {
-            g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x12), ==, 0xff);
+            g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x12), ==, 2);
         } else {
             qtest_writeb(qts, REG_BASE + 3, 0xc8);
         }
         manual_unchanged(qts, &before);
-        g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x87) & 4, ==, 4);
+        g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x87) & 4, ==,
+                        operation == 2 ? 4 : 0);
+        qtest_writeb(qts, REG_BASE + 0x87, 4);
         manual_finish(qts, 2);
         manual_check_counters(qts);
         qtest_quit(qts);
@@ -12996,14 +15043,13 @@ static void test_manual_dma_owned_refused(void)
     qtest_quit(qts);
 }
 
-static void test_manual_rate_before_callback(void)
+static void test_manual_negotiated_rate(void)
 {
     static const uint8_t inquiry[] = { 0x12, 0, 0, 0, 36, 0 };
     static const uint8_t rates[] = { 1, 0x80 };
 
     for (unsigned r = 0; r < ARRAY_SIZE(rates); r++) {
         QTestState *qts = start_selected_disk(NULL);
-        ManualGuard before;
         uint8_t got[36];
 
         qtest_writeb(qts, REG_BASE + 4, rates[r]);
@@ -13012,11 +15058,6 @@ static void test_manual_rate_before_callback(void)
         manual_counters(qts);
         g_assert_cmphex(qtest_readb(qts, REG_BASE + 4), ==, rates[r]);
         g_assert_cmphex(qtest_readb(qts, REG_BASE + 3) & 0xe3, ==, 0x42);
-        manual_capture(qts, &before);
-        qtest_readb(qts, REG_BASE + 6);
-        qtest_writeb(qts, REG_BASE + 3, 0x41);
-        manual_unchanged(qts, &before);
-        qtest_writeb(qts, REG_BASE + 4, 0);
         for (unsigned i = 0; i < sizeof(got); i++) {
             got[i] = manual_incoming(qts, 0x40, false);
         }
@@ -13114,20 +15155,29 @@ static void test_manual_selection_bus_free(void)
     qtest_quit(qts);
 }
 
+/* Answer the target's Message Out with NO OPERATION under manual PIO. */
+static void manual_attention_nop(QTestState *qts)
+{
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 3) & 0xe0, ==, 0xa0);
+    qtest_writeb(qts, REG_BASE + 3, 0xa0);
+    qtest_writeb(qts, REG_BASE + 1, 8);
+    qtest_writeb(qts, REG_BASE + 0x0c, 0x40);
+    qtest_writeb(qts, REG_BASE + 6, 0x08);
+    qtest_writeb(qts, REG_BASE + 1, 0);
+}
+
 static void test_manual_attention_atomic(void)
 {
     QTestState *qts = manual_status();
-    ManualGuard before;
 
     manual_counters(qts);
     g_assert_cmphex(qtest_readb(qts, REG_BASE + 6), ==, 2);
-    qtest_writeb(qts, REG_BASE + 0x11, 0x11);
-    manual_capture(qts, &before);
-    /* Forbidden attention cannot commit an otherwise legal STATUS ACK. */
+    /* ATN with the STATUS ACK: the byte still moves, then Message Out. */
     qtest_writeb(qts, REG_BASE + 3, 0xdd);
-    manual_unchanged(qts, &before);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 3) & 0xe0, ==, 0xc0);
     g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x12), ==, 2);
-    manual_ack(qts, 0xc0, 2, true, false);
+    qtest_writeb(qts, REG_BASE + 3, 0xc0);
+    manual_attention_nop(qts);
     g_assert_cmphex(manual_incoming(qts, 0xe0, false), ==, 0);
     manual_check_counters(qts);
     g_assert_cmphex(qtest_readb(qts, REG_BASE + 3), ==, 0);
@@ -13143,6 +15193,45 @@ static void manual_attention_irq(QTestState *qts)
     qtest_writeb(qts, REG_BASE + 0x11, 0x11);
 }
 
+/*
+ * ATN raised with a manual ACK moves the byte once before Message Out.  A
+ * mismatched phase holds the ACK back and the target asks at once.
+ */
+static void manual_attention_byte(QTestState *qts, uint8_t phase, uint8_t byte,
+                                 unsigned variant, bool sequencer)
+{
+    uint8_t expected = variant == 1 ? 0x80 : phase;
+    bool data = !(phase & 0x80);
+
+    if (variant == 2) {
+        qtest_writeb(qts, REG_BASE + 0x0c, 1);
+    }
+    qtest_writeb(qts, REG_BASE + 0x92, 1);
+    manual_signal_write(qts, expected | 0x11, sequencer);
+    if (variant != 1) {
+        /* ACK is up: nothing changes phase under it. */
+        g_assert_cmphex(qtest_readb(qts, REG_BASE + 3) & 0xe0, ==, phase);
+        if (phase) {
+            g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x12), ==, byte);
+        }
+        manual_signal_write(qts, phase, sequencer);
+    } else if (!data) {
+        /* STATUS and MESSAGE IN finish their byte first. */
+        qtest_writeb(qts, REG_BASE + 3, phase);
+        manual_ack(qts, phase, byte, true, false);
+    }
+    manual_attention_nop(qts);
+    if (variant == 1 && data) {
+        manual_wait_phase(qts, phase);
+        if (phase) {
+            g_assert_cmphex(qtest_readb(qts, REG_BASE + 6), ==, byte);
+        } else {
+            qtest_writeb(qts, REG_BASE + 6, byte);
+        }
+        manual_ack(qts, phase, byte, false, false);
+    }
+}
+
 static void manual_attention_signal(QTestState *qts, uint8_t value,
                                     bool sequencer)
 {
@@ -13154,52 +15243,10 @@ static void manual_attention_signal(QTestState *qts, uint8_t value,
     }
 }
 
-static void manual_attention_byte(QTestState *qts, uint8_t phase, uint8_t byte,
-                                 unsigned variant, bool sequencer)
-{
-    uint8_t expected = variant ? 0x80 : phase;
-    uint8_t word = expected | 0x1d;
-    ManualGuard before;
-    bool irq;
-
-    if (variant == 2) {
-        qtest_writeb(qts, REG_BASE + 0x0c, 1);
-    }
-    manual_attention_irq(qts);
-    manual_capture(qts, &before);
-    irq = qtest_get_irq(qts, 11);
-    manual_attention_signal(qts, word, sequencer);
-    manual_unchanged(qts, &before);
-    g_assert_cmpint(qtest_get_irq(qts, 11), ==, irq);
-    if (phase) {
-        g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x12), ==, byte);
-    }
-
-    /* A refused sequencer instruction stops it; the paused host can recover. */
-    qtest_writeb(qts, REG_BASE + 3, word & ~0x10);
-    if (variant == 1) {
-        g_assert_cmphex(qtest_readb(qts, REG_BASE + 3) & 0xf3, ==, phase | 2);
-        g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x0c) & 0x11, ==, 0x11);
-        if (phase) {
-            g_assert_cmphex(qtest_readb(qts, REG_BASE + 6), ==, byte);
-        }
-        qtest_writeb(qts, REG_BASE + 3, phase | 0x0d);
-    }
-    g_assert_cmphex(qtest_readb(qts, REG_BASE + 3), ==, phase | 0x0d);
-    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x0c) & 0x11, ==, 0);
-    if (phase) {
-        g_assert_cmphex(qtest_readb(qts, REG_BASE + 6), ==, byte);
-    }
-    qtest_writeb(qts, REG_BASE + 3, phase | 0x0d);
-    g_assert_cmphex(qtest_readb(qts, REG_BASE + 3) & 0xe3, ==, phase | 1);
-    qtest_writeb(qts, REG_BASE + 3, phase);
-    qtest_writeb(qts, REG_BASE + 0x11, 0);
-    qtest_writeb(qts, REG_BASE + 0x92, 4);
-    manual_check_counters(qts);
-}
-
 static void test_manual_attention_precommand(void)
 {
+    static const uint8_t negotiation[] = { 1, 2, 3, 1 };
+
     for (unsigned message = 0; message < 2; message++) {
         for (unsigned sequencer = 0; sequencer < 2; sequencer++) {
             QTestState *qts = start_disk();
@@ -13223,8 +15270,6 @@ static void test_manual_attention_precommand(void)
             if (message) {
                 qtest_writeb(qts, REG_BASE + 6, 0x80);
             } else {
-                static const uint8_t negotiation[] = { 1, 2, 3, 1 };
-
                 for (unsigned i = 0; i < sizeof(negotiation); i++) {
                     qtest_writeb(qts, REG_BASE + 6, negotiation[i]);
                 }
@@ -13238,11 +15283,7 @@ static void test_manual_attention_precommand(void)
             manual_unchanged(qts, &before);
             qtest_writeb(qts, REG_BASE + 0x0c, 0x40);
             if (!message) {
-                g_assert_cmphex(qtest_readb(qts, REG_BASE + 3) & 0xf0,
-                                ==, 0xe0);
-                qtest_writeb(qts, REG_BASE + 3, 0xe0);
-                g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x12), ==, 7);
-                g_assert_cmphex(qtest_readb(qts, REG_BASE + 6), ==, 7);
+                read_message_in(qts, negotiation, sizeof(negotiation));
             }
             g_assert_cmphex(qtest_readb(qts, REG_BASE + 3) & 0xf0, ==, 0x80);
             for (unsigned i = 0; i < 6; i++) {
@@ -13353,21 +15394,23 @@ static void test_manual_attention_late_cdb(void)
 {
     for (unsigned sequencer = 0; sequencer < 2; sequencer++) {
         QTestState *qts = start_disk();
-        ManualGuard before;
-        bool irq;
 
         attention_select(qts, 0x40);
         attention_write(qts, 6, 0);
         qtest_writeb(qts, REG_BASE + 0x92, 1);
-        manual_counters(qts);
-        manual_attention_irq(qts);
-        manual_capture(qts, &before);
-        irq = qtest_get_irq(qts, 11);
-        /* Message Out phase bits cannot admit attention after CDB byte 0. */
-        manual_attention_signal(qts, 0xbc, sequencer);
-        manual_unchanged(qts, &before);
-        g_assert_cmpint(qtest_get_irq(qts, 11), ==, irq);
-        manual_check_counters(qts);
+        /* The rest of the CDB follows the message. */
+        manual_signal_write(qts, 0xb0, sequencer);
+        g_assert_cmphex(qtest_readb(qts, REG_BASE + 3) & 0xf0, ==, 0xb0);
+        qtest_writeb(qts, REG_BASE + 3, 0xa0);
+        qtest_writeb(qts, REG_BASE + 0x0c, 0x40);
+        qtest_writeb(qts, REG_BASE + 6, 0x08);
+        g_assert_cmphex(qtest_readb(qts, REG_BASE + 3) & 0xf0, ==, 0x80);
+        qtest_writeb(qts, REG_BASE + 3, 0x80);
+        for (unsigned i = 1; i < 6; i++) {
+            attention_write(qts, 6, 0);
+        }
+        qtest_writeb(qts, REG_BASE + 1, 0);
+        manual_finish(qts, 2);
         qtest_quit(qts);
     }
 }
@@ -13541,7 +15584,8 @@ static uint8_t wide_command(QTestState *qts, unsigned target, unsigned own,
     wide_select(qts, target, own, identify);
     g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x0b) & 0x50, ==, 0x40);
     if (identify) {
-        attention_write(qts, 6, 0xc0 | lun);
+        /* Stay connected: no disconnect permission. */
+        attention_write(qts, 6, 0x80 | lun);
         attention_write(qts, 0x0c, 0x40);
     }
     check_selection_identity(qts, identity);
@@ -14116,6 +16160,16 @@ static void test_wide_file_data(void)
     }
 }
 
+static void read_message_in(QTestState *qts, const uint8_t *msg, size_t len)
+{
+    for (size_t i = 0; i < len; i++) {
+        g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x03) & 0xe0, ==, 0xe0);
+        qtest_writeb(qts, REG_BASE + 0x03, 0xe0);
+        g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x12), ==, msg[i]);
+        g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x06), ==, msg[i]);
+    }
+}
+
 static void test_wide_negotiation(void)
 {
     static const uint8_t wdtr[] = { 1, 2, 3, 1 };
@@ -14136,9 +16190,7 @@ static void test_wide_negotiation(void)
             attention_write(qts, 6, wdtr[byte]);
         }
         attention_write(qts, 0x0c, 0x40);
-        g_assert_cmphex(qtest_readb(qts, REG_BASE + 3) & 0xe0, ==, 0xe0);
-        qtest_writeb(qts, REG_BASE + 3, 0xe0);
-        g_assert_cmphex(qtest_readb(qts, REG_BASE + 6), ==, 7);
+        read_message_in(qts, wdtr, sizeof(wdtr));
         check_selection_identity(qts, identity);
         g_assert_cmphex(qtest_readb(qts, REG_BASE + 4), ==, 0);
         emit_cdb_completion(program, &n, inquiry, sizeof(inquiry), false, true);
@@ -14153,7 +16205,7 @@ static void test_wide_negotiation(void)
     }
 }
 
-static void test_wide_data_refusal(void)
+static void test_wide_data_rates(void)
 {
     static const uint8_t inquiry[] = { 0x12, 0, 0, 0, 36, 0 };
     static const unsigned ids[] = { 8, 15 };
@@ -14179,13 +16231,12 @@ static void test_wide_data_refusal(void)
             emit_or(program, &n, 0xa5, 0x41);
             start_program(qts, program, n);
             qtest_clock_step(qts, 1000000);
-            g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x41), ==, 0);
-            g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x87) & 4, ==, 4);
-            g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x9e), ==, 0);
-            g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x91) & 2, ==, 0);
-            g_assert_cmphex(host_dma_read_bytes(qts, 0x8c, 3), ==, 36);
+            /* The wide or synchronous rate moves the same 36 bytes. */
+            g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x41), ==, 0xa5);
+            g_assert_cmphex(host_dma_read_bytes(qts, 0x8c, 3), ==, 0);
             qtest_memread(qts, 0x20000, got, sizeof(got));
-            g_assert_cmpmem(got, sizeof(got), guard, sizeof(guard));
+            g_assert_cmpmem(got, 8, guard, 8);
+            g_assert_cmphex(got[8 + 4], ==, 31);
             check_selection_identity(qts, identity);
             qtest_quit(qts);
         }
@@ -16271,7 +18322,7 @@ int main(int argc, char **argv)
     qtest_add_func("aic7880/wide/lun-routing", test_wide_lun_routing);
     qtest_add_func("aic7880/wide/file-data", test_wide_file_data);
     qtest_add_func("aic7880/wide/negotiation", test_wide_negotiation);
-    qtest_add_func("aic7880/wide/data-refusal", test_wide_data_refusal);
+    qtest_add_func("aic7880/wide/data-rates", test_wide_data_rates);
     qtest_add_func("aic7880/wide/status-migration", test_wide_status_migration);
     qtest_add_func("aic7880/wide/invalid-migration",
                    test_wide_invalid_migration);
@@ -16568,27 +18619,27 @@ int main(int argc, char **argv)
                    test_status_message_phases);
     qtest_add_func("aic7880/checkpoint-expires-at-backend-buffer",
                    test_checkpoint_expires_at_backend_buffer);
-    qtest_add_func("aic7880/rate-change-refuses-pending-data",
-                   test_rate_change_refuses_pending_data);
     qtest_add_func("aic7880/expected-phase-reset-and-bus-free",
                    test_expected_phase_clears_on_reset_and_bus_free);
     qtest_add_func("aic7880/pio-wrong-direction", test_pio_wrong_direction);
-    qtest_add_func("aic7880/nonzero-rate-refuses-data",
-                   test_nonzero_rate_refuses_data);
+    qtest_add_func("aic7880/negotiated-rate-moves-data",
+                   test_negotiated_rate_moves_data);
     qtest_add_func("aic7880/peer-disconnect-boundaries",
                    test_peer_disconnect_boundaries);
     qtest_add_func("aic7880/message-refused-lengths",
                    test_message_refused_lengths);
     qtest_add_func("aic7880/peer-disconnected-nexus",
                    test_peer_disconnected_nexus);
-    qtest_add_func("aic7880/pending-reject-migrates",
-                   test_pending_reject_migrates);
+    qtest_add_func("aic7880/pending-reply-migrates",
+                   test_pending_reply_migrates);
     qtest_add_func("aic7880/pio-incoming-phase-qualification",
                    test_pio_incoming_phase_qualification);
     qtest_add_func("aic7880/software-attention-precommand",
                    test_software_attention_precommand);
-    qtest_add_func("aic7880/message-negotiation-reject",
-                   test_message_negotiation_reject);
+    qtest_add_func("aic7880/message-negotiation",
+                   test_message_negotiation);
+    qtest_add_func("aic7880/message-negotiation-twice",
+                   test_message_negotiation_twice);
     qtest_add_func("aic7880/pio-request-phase-qualification",
                    test_pio_request_phase_qualification);
     qtest_add_func("aic7880/attention-selection-phase",
@@ -16635,6 +18686,7 @@ int main(int argc, char **argv)
                    test_spioen_gates_input_phases);
     qtest_add_func("aic7880/dfon-latch-and-reset",
                    test_dfon_latch_and_reset);
+    qtest_add_func("aic7880/fast20-control", test_fast20_control);
     qtest_add_func("aic7880/dfon-rejects-other-controls",
                    test_dfon_rejects_other_controls);
     qtest_add_func("aic7880/direction-latch",
@@ -16710,6 +18762,114 @@ int main(int argc, char **argv)
     qtest_add_func("aic7880/dma-requires-bus-master",
                    test_dma_requires_bus_master);
     qtest_add_func("aic7880/identify-lun-routing", test_identify_lun_routing);
+    qtest_add_func("aic7880/disconnect/reselect", test_disconnect_reselect);
+    qtest_add_func("aic7880/disconnect/tagged-queue", test_tagged_queue);
+    qtest_add_func("aic7880/disconnect/selection-waits",
+                   test_selection_waits_for_reselection);
+    qtest_add_func("aic7880/reset/read-outstanding",
+                   test_reset_with_read_outstanding);
+    qtest_add_func("aic7880/reset/two-reads-outstanding",
+                   test_reset_with_two_reads_outstanding);
+    qtest_add_func("aic7880/disconnect/abort-tag-clear-queue",
+                   test_abort_tag_and_clear_queue);
+    qtest_add_func("aic7880/disconnect/abort-without-identify",
+                   test_abort_without_identify);
+    qtest_add_func("aic7880/disconnect/attention-on-reselection",
+                   test_attention_on_reselection);
+    qtest_add_func("aic7880/disconnect/sense-with-queue",
+                   test_sense_with_queue_outstanding);
+    qtest_add_func("aic7880/disconnect/bus-device-reset-luns",
+                   test_bus_device_reset_every_lun);
+    qtest_add_func("aic7880/bit-bucket", test_bit_bucket);
+    qtest_add_func("aic7880/data-overrun/interrupt",
+                   test_data_overrun_interrupt);
+    qtest_add_data_func("aic7880/data-overrun/in", GINT_TO_POINTER(0),
+                        test_data_overrun);
+    qtest_add_data_func("aic7880/data-overrun/out", GINT_TO_POINTER(1),
+                        test_data_overrun);
+    qtest_add_func("aic7880/data-underrun", test_data_underrun);
+    qtest_add_data_func("aic7880/data-dma-off/in", GINT_TO_POINTER(0),
+                        test_data_dma_off);
+    qtest_add_data_func("aic7880/data-dma-off/out", GINT_TO_POINTER(1),
+                        test_data_dma_off);
+    qtest_add_func("aic7880/message-parity-error", test_message_parity_error);
+    qtest_add_func("aic7880/message-initiator-error",
+                   test_initiator_detected_error);
+    qtest_add_func("aic7880/host-driver-writes", test_host_driver_writes);
+    qtest_add_func("aic7880/disconnect/armed-selection-migrates",
+                   test_armed_selection_migrates);
+    qtest_add_func("aic7880/disconnect/held-sense-length",
+                   test_held_sense_length_is_checked);
+    qtest_add_func("aic7880/message/parity-error-nothing-sent",
+                   test_parity_error_with_nothing_sent);
+    qtest_add_func("aic7880/bit-bucket/manual-ack",
+                   test_bit_bucket_manual_ack);
+    qtest_add_func("aic7880/bit-bucket/between-buffers",
+                   test_bit_bucket_between_buffers);
+    qtest_add_func("aic7880/disconnect/sense-before-report",
+                   test_sense_of_a_command_not_yet_reported);
+    qtest_add_func("aic7880/disconnect/busfree-over-selection",
+                   test_busfree_latched_over_selection);
+    qtest_add_func("aic7880/disconnect/data-reads",
+                   test_data_reads_never_stop);
+    qtest_add_func("aic7880/attention/phase/cdb",
+                   test_attention_in_cdb);
+    qtest_add_func("aic7880/attention/phase/before-data",
+                   test_attention_before_data);
+    qtest_add_func("aic7880/attention/phase/status",
+                   test_attention_in_status);
+    qtest_add_func("aic7880/attention/phase/command-complete",
+                   test_attention_on_command_complete);
+    qtest_add_func("aic7880/attention/phase/disconnect",
+                   test_attention_on_disconnect);
+    qtest_add_func("aic7880/attention/phase/reselected-data",
+                   test_attention_in_reselected_data);
+    qtest_add_func("aic7880/attention/phase/migration-refused",
+                   test_attention_migration_refused);
+    qtest_add_data_func("aic7880/attention/phase/data-in",
+                        GINT_TO_POINTER(0), test_attention_in_data);
+    qtest_add_data_func("aic7880/attention/phase/data-out",
+                        GINT_TO_POINTER(1), test_attention_in_data);
+    qtest_add_func("aic7880/attention/refused-dma",
+                   test_attention_after_refused_dma);
+    qtest_add_func("aic7880/disconnect/unplug-status-waiting",
+                   test_unplug_with_status_waiting);
+    qtest_add_func("aic7880/disconnect/unplug-controller",
+                   test_unplug_controller_with_status_waiting);
+    qtest_add_data_func("aic7880/disconnect/media-change",
+                        GINT_TO_POINTER(0),
+                        test_media_change_after_request_sense);
+    qtest_add_data_func("aic7880/disconnect/media-change-held",
+                        GINT_TO_POINTER(1),
+                        test_media_change_after_request_sense);
+    qtest_add_func("aic7880/attention/two-messages",
+                   test_attention_two_messages);
+    qtest_add_func("aic7880/attention/second-identify",
+                   test_attention_second_identify);
+    qtest_add_func("aic7880/message-parity-error-tagged",
+                   test_message_parity_error_tagged);
+    qtest_add_func("aic7880/attention/device-unplugged",
+                   test_attention_device_unplugged);
+    qtest_add_func("aic7880/attention/between-buffers",
+                   test_attention_between_buffers);
+    qtest_add_func("aic7880/attention/abort-with-queue",
+                   test_attention_abort_with_queue);
+    qtest_add_func("aic7880/disconnect/migrate-unplugged",
+                   test_migrate_unplugged_disconnect);
+    qtest_add_func("aic7880/disconnect/migrate-complete-pending",
+                   test_migrate_complete_pending);
+    qtest_add_func("aic7880/disconnect/migrate-held-sense",
+                   test_migrate_held_sense);
+    qtest_add_func("aic7880/disconnect/held-selection-fifo-data",
+                   test_held_selection_with_fifo_data);
+    qtest_add_func("aic7880/reset/recovers-stopped-chip",
+                   test_reset_recovers_a_stopped_chip);
+    qtest_add_func("aic7880/bus-reset/illegal-opcode",
+                   test_illegal_opcode_survives_bus_reset);
+    qtest_add_func("aic7880/reset/timeout-running-sequencer",
+                   test_timeout_reset_of_running_sequencer);
+    qtest_add_func("aic7880/disconnect/dropped",
+                   test_disconnected_command_is_dropped);
     qtest_add_func("aic7880/narrow-connection-id-eight-times-out",
                    test_narrow_connection_id_eight_times_out);
     qtest_add_func("aic7880/lun-nexus-migrates-before-cdb",
@@ -16794,7 +18954,6 @@ int main(int argc, char **argv)
     qtest_add_func("aic7880/manual/automatic-channel-mode-change",
                    test_automatic_channel_mode_change);
     qtest_add_func("aic7880/manual/refusals", test_manual_refusals);
-    qtest_add_func("aic7880/manual/rate-refusals", test_manual_rate_refusals);
     qtest_add_func("aic7880/manual/unpaused-host", test_manual_unpaused_host);
     qtest_add_func("aic7880/manual/target-delay", test_manual_target_delay);
     qtest_add_func("aic7880/manual/resets", test_manual_resets);
@@ -16806,8 +18965,8 @@ int main(int argc, char **argv)
                    test_manual_host_command_refused);
     qtest_add_func("aic7880/manual/dma-owned-refused",
                    test_manual_dma_owned_refused);
-    qtest_add_func("aic7880/manual/rate-before-callback",
-                   test_manual_rate_before_callback);
+    qtest_add_func("aic7880/manual/negotiated-rate",
+                   test_manual_negotiated_rate);
     qtest_add_func("aic7880/manual/unrelated-interrupt",
                    test_manual_unrelated_interrupt);
     qtest_add_func("aic7880/manual/disconnected-refused",
