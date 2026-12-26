@@ -327,7 +327,8 @@ static bool ssi_tfs(SonicUspDsp *d)
 static uint8_t ssi_sr(SonicUspDsp *d)
 {
     return (d->tde ? SSISR_TDE : 0) | (ssi_tfs(d) ? SSISR_TFS : 0) |
-           (d->rdf ? SSISR_RDF | SSISR_RFS : 0) | (d->roe ? SSISR_ROE : 0);
+           (d->rdf ? SSISR_RDF : 0) | (d->rfs ? SSISR_RFS : 0) |
+           (d->roe ? SSISR_ROE : 0);
 }
 
 /* The serial port's two interrupts, which IPR bits 13:12 enable. */
@@ -380,13 +381,15 @@ void sonic_usp_dsp_set_command_mode(SonicUspDsp *d, bool on)
     ssi_clock_update(d);
 }
 
-static void ssi_receive(SonicUspDsp *d, uint32_t word)
+/* RFS goes with the word in RX and stays until the next word replaces it. */
+static void ssi_receive(SonicUspDsp *d, uint32_t word, bool first)
 {
     if (d->rdf) {
         d->roe = true;          /* the new word is dropped */
         return;
     }
     d->ssi_rx = word;
+    d->rfs = first;
     d->rdf = true;
 }
 
@@ -415,7 +418,7 @@ static void ssi_clock_tick(void *opaque)
     }
     d->tde = true;
     if (d->crb & CRB_RE) {
-        ssi_receive(d, 0);
+        ssi_receive(d, 0, slot == 0);
     }
     if (slot == 7 && d->shared->audio_out) {
         d->shared->audio_out(d->shared->audio_opaque, d->clk_out);
@@ -452,7 +455,7 @@ static void ssi_word_sent(void *opaque)
 
     d->tde = true;
     if (ssi_reply(d, d->ssi_tx, &reply) && (d->crb & CRB_RE)) {
-        ssi_receive(d, reply);
+        ssi_receive(d, reply, true);
     }
     ssi_interrupts(d);
     dsp_kick(d);
@@ -488,7 +491,7 @@ static void ssi_reset(SonicUspDsp *d)
     d->cra = d->crb = d->ssi_tx = d->ssi_rx = 0;
     d->sci_scr = d->sci_sccr = 0;
     d->tde = true;              /* a reset sets TDE */
-    d->rdf = d->roe = false;
+    d->rdf = d->roe = d->rfs = false;
     timer_del(d->ssi_timer);
     timer_del(d->slot_timer);
     timer_del(d->clk_timer);
@@ -1255,6 +1258,7 @@ const VMStateDescription vmstate_sonic_usp_dsp = {
         VMSTATE_BOOL(tde, SonicUspDsp),
         VMSTATE_BOOL(rdf, SonicUspDsp),
         VMSTATE_BOOL(roe, SonicUspDsp),
+        VMSTATE_BOOL(rfs, SonicUspDsp),
         VMSTATE_BOOL(box_cmd, SonicUspDsp),
         VMSTATE_UINT32(tcsr, SonicUspDsp),
         VMSTATE_UINT32(tcr, SonicUspDsp),

@@ -2151,7 +2151,8 @@ static void test_dsp_frame_clock(void)
 
 /*
  * A DSP that reads each word of DSP 2's receive port and its status keeps up
- * with a word a slot: ten in a row arrive with RDF set and ROE clear.
+ * with a word a slot: ten in a row arrive with RDF set and ROE clear. Read
+ * after RX, the status shows RFS for the word just read, once in the ten.
  */
 #define SSI_WORDS       10
 
@@ -2207,6 +2208,18 @@ static void test_dsp_ssi_words(void)
     for (unsigned int n = 0; n < SSI_WORDS; n++) {
         g_assert_cmphex(status[n] & 0xa0, ==, 0x80);
     }
+}
+
+static void test_dsp_ssi_rfs(void)
+{
+    uint32_t status[SSI_WORDS];
+    unsigned int set = 0;
+
+    ssi_words(false, status);
+    for (unsigned int n = 0; n < SSI_WORDS; n++) {
+        set += (status[n] >> 3) & 1;
+    }
+    g_assert_cmpuint(set, ==, 1);
 }
 
 /*
@@ -3048,6 +3061,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-sonic-usp/dsp/update-code", test_dsp_update_code);
     qtest_add_func("/sgi-sonic-usp/dsp/frame-clock", test_dsp_frame_clock);
     qtest_add_func("/sgi-sonic-usp/dsp/ssi-words", test_dsp_ssi_words);
+    qtest_add_func("/sgi-sonic-usp/dsp/ssi-rfs", test_dsp_ssi_rfs);
     qtest_add_func("/sgi-sonic-usp/dsp/pctl", test_dsp_pctl);
     qtest_add_func("/sgi-sonic-usp/dsp/sci", test_dsp_sci);
     qtest_add_func("/sgi-sonic-usp/dsp/address-bus", test_dsp_address_bus);
