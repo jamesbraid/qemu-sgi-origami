@@ -1771,14 +1771,15 @@ static void test_ibrick_card_slots(void)
 #define SN2_UART_LSR 0x28
 #define SN2_LOCAL 0x8000000000ULL
 
-/* Number the node at the far end of node 0's NI0, as the PROM does. */
-static void number_sn2_node1(QTestState *qts)
+/* Number the node at the far end of node 0's NI @port, as the PROM does. */
+static void number_sn2_node1(QTestState *qts, unsigned port)
 {
     qtest_writeq(qts, SN2_LOCAL + 0x110066000ULL,
                  0x30000000ULL | 2ULL << 32);
     qtest_writeq(qts, SN2_LOCAL + 0x110066100ULL, 0xf00000000ULL);
     qtest_writeq(qts, SN2_LOCAL + 0x110066080ULL,
-                 3ULL << 62 | 0x1c8ULL << 35 | 0x110060580ULL | 1);
+                 3ULL << 62 | 0x1c8ULL << 35 | 0x110060580ULL |
+                 (uint64_t)port << 1 | 1);
 }
 
 /*
@@ -1786,7 +1787,8 @@ static void number_sn2_node1(QTestState *qts)
  * to receive "a" only on a line described as starting at the console. Then a
  * Ctrl-D, which the console passes on.
  */
-static void type_at_sn2_line(QTestState *qts, QDict *line, int fd)
+static void type_at_sn2_line(QTestState *qts, QDict *line, int fd,
+                             unsigned port)
 {
     uint64_t uart = SN2_NASID(qdict_get_int(line, "node") * 2) + SN2_UART;
     QList *start = qdict_get_qlist(line, "start-input");
@@ -1796,7 +1798,7 @@ static void type_at_sn2_line(QTestState *qts, QDict *line, int fd)
     const QListEntry *e;
 
     if (qdict_get_int(line, "node")) {
-        number_sn2_node1(qts);
+        number_sn2_node1(qts, port);
     }
     g_byte_array_append(sent, (const uint8_t *)"a", 1);
     if (start) {
@@ -1851,6 +1853,8 @@ static void check_start_input(QDict *c)
     g_autofree char *prom = sn2 ? NULL : blank_prom(found, machine, devices);
     g_autoptr(GPtrArray) lines = g_ptr_array_new();
     unsigned int positions = 0;
+    /* A Prism's node 0 reaches node 1 by NI1; its NI0 leads to a TIO. */
+    unsigned int port = g_str_equal(qdict_get_str(c, "machine"), "prism");
     const QListEntry *e;
     QTestState *qts;
     int sv[32][2];
@@ -1892,7 +1896,7 @@ static void check_start_input(QDict *c)
             QDict *line = g_ptr_array_index(lines, i);
 
             if (sn2) {
-                type_at_sn2_line(qts, line, sv[i][0]);
+                type_at_sn2_line(qts, line, sv[i][0], port);
             } else {
                 g_assert_false(qdict_haskey(line, "start-input"));
                 type_at_sn1_line(sv[i][0]);

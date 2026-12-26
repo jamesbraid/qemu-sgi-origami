@@ -318,7 +318,7 @@ static void test_tio_on_the_cable(void)
     uint64_t v = 0;
 
     number_xg2n(qts);
-    /* Node 0's NI0 reaches the XG2N node, whose NI1 carries the TIO. */
+    /* Node 0's NI1 reaches the XG2N node, whose NI1 carries the TIO. */
     g_assert_true(vec(qts, TIO_ROUTE, TIO_IDENTITY, false, 0, &v));
     g_assert_cmphex(v, ==, TIO_IDENTITY_WORD | ARRIVED_AT_PORT1);
     /* The other way round the ring: TIO 1, then its port 0 to TIO 0's. */
