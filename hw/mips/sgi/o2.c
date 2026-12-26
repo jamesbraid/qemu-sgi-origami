@@ -1230,7 +1230,7 @@ static int o2_note_storage_target(DeviceState *dev, void *opaque)
     targets->count++;
     targets->devices = g_slist_prepend(targets->devices, dev);
     if (targets->refused_bus < 0 &&
-        (scsi->channel != 0 || scsi->lun != 0 ||
+        (scsi->channel != 0 || (targets->diagnostic && scsi->lun != 0) ||
          scsi->id < first || scsi->id > last ||
          (!object_dynamic_cast(OBJECT(dev), "scsi-cd") &&
           !object_dynamic_cast(OBJECT(dev), "scsi-hd")))) {
@@ -1320,8 +1320,8 @@ static void o2_machine_init_done(Notifier *notifier, void *data)
         if (storage_targets.refused_bus >= 0) {
             unsigned bus = storage_targets.refused_bus;
 
-            error_report("o2 aic%u.0 accepts SCSI CDs and disks at LUN 0 "
-                         "and targets %d to %d", bus,
+            error_report("o2 aic%u.0 accepts SCSI CDs and disks at "
+                         "targets %d to %d", bus,
                          O2_SCSI_FIRST_TARGET, o2_scsi_last_target[bus]);
             exit(1);
         }

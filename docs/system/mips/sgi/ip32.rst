@@ -716,7 +716,8 @@ and an external disk and CD-ROM under controller 1, at units 15 and 3
 controller 0 to be the controller at PCI device 1 is *inferred*, from the
 order both lists follow.
 
-The machine accepts SCSI disks and CD-ROMs at LUN 0 and no other device kind.
+The machine accepts SCSI disks and CD-ROMs, at any logical unit, and no other
+device kind.
 ``aic0.0`` takes targets 1 to 6 and ``aic1.0`` targets 1 to 15, any number of
 devices on each up to those ranges. Target 0 is refused because the
 controllers report their own SCSI ID as 0 (:src:`dmesgd-5290 ahc0`),
@@ -725,8 +726,8 @@ controllers report their own SCSI ID as 0 (:src:`dmesgd-5290 ahc0`),
 controllers report (:src:`dmesgd-5290 ahc0`) and the unit 15 above, *inferred*
 for the units between those seen. The upper end of ``aic0.0`` is the model's
 earlier limit, kept for want of a source that sets it, an *approximation*.
-A second device at one target is refused, as is any LUN but 0, unplugging, and
-PCI and SCSI hotplug. Other PCI devices are refused except the one option card
+A second device at one target and logical unit is refused, as are unplugging
+and PCI and SCSI hotplug. Other PCI devices are refused except the one option card
 (:ref:`sgi-ip32-pci-slot`).
 
 The CD-ROM's block length and INQUIRY text follow

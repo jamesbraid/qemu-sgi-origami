@@ -28,6 +28,7 @@
 #include "hw/scsi/sgi-scsi-cd.h"
 #include "hw/mips/sgi/regs/aic7880.h"
 #include "hw/mips/sgi/regs/aic7880_limits.h"
+#include "scsi/constants.h"
 #include "scsi/utils.h"
 #include "migration/vmstate.h"
 #include "qapi/error.h"
@@ -46,6 +47,65 @@ OBJECT_DECLARE_SIMPLE_TYPE(AIC7880State, AIC7880)
 #define AIC_SCB_PAGES AIC7880_LIMITS_SCB_PAGES_INTERNAL
 #define AIC_SCB_EXTERNAL_PAGES AIC7880_LIMITS_SCB_PAGES_EXTERNAL_MAX
 #define AIC_SCB_PAGE_BYTES AIC7880_LIMITS_SCB_PAGE_BYTES
+
+/* SCSI-2 message codes. */
+enum {
+    MSG_COMMAND_COMPLETE = 0x00,
+    MSG_EXTENDED = 0x01,
+    MSG_SAVE_DATA_POINTER = 0x02,
+    MSG_DISCONNECT = 0x04,
+    MSG_INITIATOR_ERROR = 0x05,
+    MSG_ABORT = 0x06,
+    MSG_REJECT = 0x07,
+    MSG_NOP = 0x08,
+    MSG_PARITY_ERROR = 0x09,
+    MSG_BUS_DEVICE_RESET = 0x0c,
+    MSG_ABORT_TAG = 0x0d,
+    MSG_CLEAR_QUEUE = 0x0e,
+    MSG_SIMPLE_TAG = 0x20,
+    MSG_HEAD_TAG = 0x21,
+    MSG_ORDERED_TAG = 0x22,
+    MSG_IDENTIFY = 0x80,
+};
+
+enum {
+    EXT_SDTR = 0x01,
+    EXT_WDTR = 0x03,
+};
+
+/* Ultra period factor (50 ns) and the sibling's largest offset. */
+#define AIC_SYNC_PERIOD_MIN 0x0c
+#define AIC_SYNC_OFFSET_MAX 0x0f
+
+#define AIC_SENSE_LEN 18
+
+/* What the target does once the current message exchange ends. */
+enum {
+    AIC_NEXT_COMMAND,
+    AIC_NEXT_RECONNECT,         /* carry on with s->reconnect */
+    AIC_NEXT_DATA,              /* carry on with s->req */
+    AIC_NEXT_STATUS_DONE,       /* send COMMAND COMPLETE */
+    AIC_NEXT_BUS_FREE,          /* COMMAND COMPLETE is out */
+    AIC_NEXT_DISCONNECT,        /* send, or end, DISCONNECT */
+};
+
+/* A command whose target has left the bus, or is busy with messages. */
+typedef struct AICNexus {
+    SCSIRequest *req;           /* NULL once complete */
+    uint8_t status;
+    uint8_t sense_len;
+    uint8_t sense[AIC_SENSE_LEN];
+    uint8_t target;
+    uint8_t lun;
+    bool tagged;
+    uint8_t tag;
+    uint32_t data_len;          /* target data waiting for a reconnection */
+    bool data_ready;
+    bool in_data;               /* attention took it out of a data phase */
+    bool complete;
+    bool aborted;
+    QTAILQ_ENTRY(AICNexus) next;
+} AICNexus;
 
 /* SCSISIGI values of the bus phases the model drives. */
 #define SCSI_SIG_COMMAND (R_AIC7880_SCSISIGI_CDI_MASK | \
@@ -147,7 +207,8 @@ struct AIC7880State {
     bool identify_seen;
     uint8_t message_out[5];
     uint8_t message_out_len;
-    bool message_resume_command;
+    bool message_out_taken;     /* a byte has arrived in this Message Out */
+    uint8_t next;               /* what follows the messages, AIC_NEXT_* */
     bool disconnect_allowed;
     bool peer_reselection;
     bool peer_nexus_disconnected;
@@ -175,6 +236,18 @@ struct AIC7880State {
     AIC7880DMAReporter dma_reporter;
     void *dma_reporter_opaque;
     SCSIRequest *req;
+    QTAILQ_HEAD(, AICNexus) nexus;
+    AICNexus *reconnect;        /* reselected, IDENTIFY not yet consumed */
+    bool reselected;
+    bool selection_armed;       /* ENSELO waiting for bus free */
+    /* Sense that a later completion of a queued command would erase. */
+    uint8_t held_sense[16][8][AIC_SENSE_LEN];
+    uint8_t held_sense_len[16][8];
+    bool tagged;
+    uint8_t tag;
+    uint8_t msg_in[5];
+    uint8_t msg_in_len;
+    uint8_t msg_in_pos;
 };
 
 void aic7880_set_storage_diagnostic_reporter(PCIDevice *pci,
@@ -195,6 +268,11 @@ static void aic7880_write(void *opaque, hwaddr addr, uint64_t value,
 static void aic7880_host_dma(AIC7880State *s);
 static void aic7880_process_scsi_data(AIC7880State *s);
 static void aic7880_process_command(AIC7880State *s);
+static void aic7880_bus_arbitrate(AIC7880State *s);
+static void aic7880_select(AIC7880State *s);
+static void aic7880_transfer_data_impl(SCSIRequest *req, uint32_t len);
+static void aic7880_complete_impl(AIC7880State *s, uint8_t status,
+                                  const uint8_t *sense, unsigned sense_len);
 
 static int64_t aic7880_seq_period_ns(AIC7880State *s)
 {
@@ -267,6 +345,7 @@ static bool aic7880_seq_local_read(uint8_t reg)
     case A_AIC7880_ALLZEROS:
     case A_AIC7880_FUNCTION1:
     case A_AIC7880_QINCNT:
+    case A_AIC7880_SELID:
     case A_AIC7880_DFCNTRL:
         return true;
     case A_AIC7880_DFSTATUS:
@@ -423,6 +502,13 @@ static void aic7880_pio_phase(AIC7880State *s)
     }
 }
 
+static uint32_t aic7880_count(AIC7880State *s, unsigned offset);
+
+static bool aic7880_dma_answers(AIC7880State *s, uint8_t dfcntrl)
+{
+    return (dfcntrl & 0x30) == 0x30 && aic7880_count(s, A_AIC7880_STCNT);
+}
+
 static void aic7880_pio_present(AIC7880State *s)
 {
     aic7880_pio_retire(s);
@@ -439,7 +525,9 @@ static void aic7880_pio_present(AIC7880State *s)
                s->req && s->scsi_data_pos < s->scsi_data_len) {
         /* DATA requests are observable even when DMA owns their handshake. */
         s->regs[A_AIC7880_SCSISIGI] |= 2;
-        if (s->command_dma_wait) {
+        /* With no SCSI DMA, or its count spent, nothing answers REQ. */
+        if (s->command_dma_wait ||
+            !aic7880_dma_answers(s, s->regs[A_AIC7880_DFCNTRL])) {
             s->regs[A_AIC7880_SSTAT1] |= 1;
             aic7880_pio_phase(s);
         }
@@ -697,6 +785,11 @@ static void aic7880_host_dma(AIC7880State *s)
     uint32_t count = aic7880_count(s, 0x8c);
     uint8_t control = s->regs[A_AIC7880_DFCNTRL];
     bool from_memory = control & 0x04;
+    /* A STATUS or message phase leaves received bytes to flush. */
+    bool draining = !from_memory &&
+                    (s->phase == AIC_PHASE_STATUS ||
+                     s->phase == AIC_PHASE_MSG_IN ||
+                     s->phase == AIC_PHASE_MSG_OUT);
     uint32_t len;
     bool success;
 
@@ -708,7 +801,7 @@ static void aic7880_host_dma(AIC7880State *s)
     }
     if ((s->phase == AIC_PHASE_DATA && s->command_dma_wait &&
          (control & 0x30)) ||
-        (s->req && s->phase != AIC_PHASE_DATA &&
+        (s->req && s->phase != AIC_PHASE_DATA && !draining &&
          !aic7880_host_fifo_accessible(s)) ||
         s->peer_nexus_disconnected || !s->host_request_pending ||
         (pci_get_word(pci->config + PCI_STATUS) &
@@ -721,12 +814,11 @@ static void aic7880_host_dma(AIC7880State *s)
     /* A short response can leave receive bytes for a STATUS flush. */
     if ((control & 0x30) && !s->req &&
         !(s->selected && s->phase == AIC_PHASE_COMMAND && from_memory) &&
-        (from_memory || s->phase != AIC_PHASE_STATUS)) {
+        !draining) {
         return;
     }
     if ((s->selected && !s->req && !aic7880_host_fifo_accessible(s) &&
-         s->phase != AIC_PHASE_COMMAND &&
-         (from_memory || s->phase != AIC_PHASE_STATUS)) ||
+         s->phase != AIC_PHASE_COMMAND && !draining) ||
         count > UINT32_MAX - addr) {
         aic7880_error(s, "unsupported host-only DMA transfer");
         return;
@@ -810,26 +902,128 @@ static void aic7880_advance_scsi(AIC7880State *s, uint32_t count)
     aic7880_update_scsi_irq(s);
 }
 
-static void aic7880_complete_impl(SCSIRequest *req, size_t residual)
+static AICNexus *aic7880_nexus_find(AIC7880State *s, SCSIRequest *req)
 {
-    AIC7880State *s = req->hba_private;
+    AICNexus *n;
+
+    QTAILQ_FOREACH(n, &s->nexus, next) {
+        if (n->req == req) {
+            return n;
+        }
+    }
+    return NULL;
+}
+
+static void aic7880_nexus_drop(AIC7880State *s, AICNexus *n)
+{
+    QTAILQ_REMOVE(&s->nexus, n, next);
+    if (s->reconnect == n) {
+        s->reconnect = NULL;
+    }
+    scsi_req_unref(n->req);
+    g_free(n);
+}
+
+/* Abort the disconnected commands of a target; -1 matches any LUN or tag. */
+static void aic7880_nexus_abort(AIC7880State *s, int target, int lun, int tag)
+{
+    AICNexus *n;
+
+    QTAILQ_FOREACH(n, &s->nexus, next) {
+        n->aborted |= (target < 0 || n->target == target) &&
+                      (lun < 0 || n->lun == lun) &&
+                      (tag < 0 || (n->tagged && n->tag == tag));
+    }
+    /* A cancel can finish other commands, so each stays listed until then. */
+    for (;;) {
+        QTAILQ_FOREACH(n, &s->nexus, next) {
+            if (n->aborted) {
+                break;
+            }
+        }
+        if (!n) {
+            break;
+        }
+        QTAILQ_REMOVE(&s->nexus, n, next);
+        if (s->reconnect == n) {
+            s->reconnect = NULL;
+        }
+        if (n->req) {
+            scsi_req_cancel(n->req);
+            scsi_req_unref(n->req);
+        }
+        g_free(n);
+    }
+}
+
+static void aic7880_msg_in_from(AIC7880State *s, unsigned pos)
+{
+    s->msg_in_pos = pos;
+    s->phase = AIC_PHASE_MSG_IN;
+    s->regs[A_AIC7880_SCSIDATL] = s->msg_in[pos];
+    s->regs[A_AIC7880_SCSISIGI] = SCSI_SIG_MSG_IN;
+    aic7880_pio_present(s);
+    aic7880_update_scsi_irq(s);
+}
+
+/* Present the first byte of a target message. */
+static void aic7880_msg_in(AIC7880State *s, const uint8_t *msg, unsigned len)
+{
+    memcpy(s->msg_in, msg, len);
+    s->msg_in_len = len;
+    aic7880_msg_in_from(s, 0);
+}
+
+/*
+ * A tagged reselection, the only 3-byte message-in, is IDENTIFY then a queue
+ * tag message: true while IDENTIFY is out and the tag is still owed.
+ */
+static bool aic7880_tag_owed(AIC7880State *s)
+{
+    return s->msg_in_len == 3 && !s->msg_in_pos;
+}
+
+/* Held from delivery until the next command: queued ones erase dev->sense. */
+static void aic7880_hold_sense(AIC7880State *s, const uint8_t *sense,
+                               unsigned len)
+{
+    unsigned id = s->target, lun = s->lun;
+
+    s->held_sense_len[id][lun] = MIN(len, AIC_SENSE_LEN);
+    memcpy(s->held_sense[id][lun], sense, s->held_sense_len[id][lun]);
+}
+
+/* Leaving a data phase pushes received bytes on to memory. */
+static void aic7880_auto_flush(AIC7880State *s)
+{
+    if (s->host_fifo_len &&
+        !(s->regs[A_AIC7880_SBLKCTL] & R_AIC7880_SBLKCTL_AUTOFLUSHDIS_MASK)) {
+        s->regs[A_AIC7880_DFCNTRL] |= R_AIC7880_DFCNTRL_FIFOFLUSH_MASK;
+    }
+}
+
+static void aic7880_complete_impl(AIC7880State *s, uint8_t status,
+                                  const uint8_t *sense, unsigned sense_len)
+{
+    SCSIRequest *req = s->req;
     bool from_data = s->phase == AIC_PHASE_DATA;
 
-    s->regs[A_AIC7880_SCSIDATL] = req->status;
+    s->regs[A_AIC7880_SCSIDATL] = status;
     s->regs[A_AIC7880_SCSISIGI] = SCSI_SIG_STATUS;
     s->phase = AIC_PHASE_STATUS;
     aic7880_pio_present(s);
     if (s->regs[A_AIC7880_SSTAT1] & 0x10) {
-        if (from_data && s->host_fifo_len &&
-            !(s->regs[A_AIC7880_SBLKCTL] &
-              R_AIC7880_SBLKCTL_AUTOFLUSHDIS_MASK)) {
-            s->regs[A_AIC7880_DFCNTRL] |= R_AIC7880_DFCNTRL_FIFOFLUSH_MASK;
+        if (from_data) {
+            aic7880_auto_flush(s);
         }
     } else if (from_data && s->host_fifo_len &&
                aic7880_count(s, A_AIC7880_STCNT) &&
                !(s->regs[A_AIC7880_SBLKCTL] &
                  R_AIC7880_SBLKCTL_AUTOFLUSHDIS_MASK)) {
         aic7880_error(s, "phase change without mismatch is unsupported");
+    }
+    if (status == CHECK_CONDITION && sense_len) {
+        aic7880_hold_sense(s, sense, sense_len);
     }
     s->command_dma_wait = false;
     s->phase = AIC_PHASE_STATUS;
@@ -839,7 +1033,9 @@ static void aic7880_complete_impl(SCSIRequest *req, size_t residual)
     aic7880_update_scsi_irq(s);
     s->req = NULL;
     s->scsi_data_len = s->scsi_data_pos = 0;
-    scsi_req_unref(req);
+    if (req) {
+        scsi_req_unref(req);
+    }
     if (s->host_fifo_len && (s->regs[A_AIC7880_DFCNTRL] & 0x0a) == 0x0a) {
         aic7880_host_dma(s);
     } else if (!s->running) {
@@ -851,17 +1047,33 @@ static void aic7880_complete(SCSIRequest *req, size_t residual)
 {
     AIC7880State *s = req->hba_private;
 
+    AICNexus *n = aic7880_nexus_find(s, req);
+
     sgi_scsi_cd_command_done(req);
     aic7880_seq_invalidate(s);
-    aic7880_complete_impl(req, residual);
+    if (n) {
+        /* Nothing cancels a finished request, so keep nothing of its disk. */
+        n->complete = true;
+        n->status = req->status;
+        n->sense_len = MIN(req->sense_len, AIC_SENSE_LEN);
+        memcpy(n->sense, req->sense, n->sense_len);
+        n->req = NULL;
+        scsi_req_unref(req);
+        aic7880_bus_arbitrate(s);
+    } else {
+        aic7880_complete_impl(s, req->status, req->sense, req->sense_len);
+    }
     aic7880_run(s);
 }
 
 static void aic7880_cancel_impl(SCSIRequest *req)
 {
     AIC7880State *s = req->hba_private;
+    AICNexus *n = aic7880_nexus_find(s, req);
 
-    if (s->req == req) {
+    if (n) {
+        aic7880_nexus_drop(s, n);
+    } else if (s->req == req) {
         s->peer_nexus_disconnected = false;
         s->peer_nexus_saved = false;
         s->peer_nexus_message = 0;
@@ -888,6 +1100,23 @@ static void aic7880_cancel(SCSIRequest *req)
     aic7880_run(s);
 }
 
+/* SXFRCTL1 BITBUCKET: drop incoming data or supply zeros, past STCNT. */
+static void aic7880_bit_bucket(AIC7880State *s)
+{
+    SCSIRequest *req = s->req;
+
+    if (req->cmd.mode != SCSI_XFER_FROM_DEV) {
+        memset(scsi_req_get_buf(req) + s->scsi_data_pos, 0,
+               s->scsi_data_len - s->scsi_data_pos);
+    }
+    s->scsi_data_len = s->scsi_data_pos = 0;
+    s->command_dma_wait = false;
+    /* No request stands while the target fetches its next buffer. */
+    aic7880_pio_present(s);
+    aic7880_update_scsi_irq(s);
+    scsi_req_continue(req);
+}
+
 static void aic7880_process_scsi_data(AIC7880State *s)
 {
     SCSIRequest *req;
@@ -898,6 +1127,10 @@ static void aic7880_process_scsi_data(AIC7880State *s)
 
     if (!req || !s->scsi_data_len || s->phase != AIC_PHASE_DATA ||
         s->peer_nexus_disconnected) {
+        return;
+    }
+    if (s->regs[A_AIC7880_SXFRCTL1] & 0x80) {
+        aic7880_bit_bucket(s);
         return;
     }
     if ((s->regs[A_AIC7880_DFCNTRL] & 0x30) != 0x30) {
@@ -912,11 +1145,6 @@ static void aic7880_process_scsi_data(AIC7880State *s)
             return;
         }
         s->command_dma_wait = false;
-    }
-    if (s->regs[A_AIC7880_SCSIRATE] & 0x8f) {
-        aic7880_error(s, "synchronous or wide DATA is unsupported");
-        scsi_req_cancel(req);
-        return;
     }
     from_target = req->cmd.mode == SCSI_XFER_FROM_DEV;
     if (!!(s->regs[A_AIC7880_DFCNTRL] & 0x04) == from_target) {
@@ -966,10 +1194,11 @@ static void aic7880_process_scsi_data(AIC7880State *s)
             s->host_fifo_len -= len;
         }
         s->scsi_data_pos += len;
+        aic7880_advance_scsi(s, len);
         if (len) {
             aic7880_pio_present(s);
+            aic7880_update_scsi_irq(s);
         }
-        aic7880_advance_scsi(s, len);
         aic7880_fifo_status(s);
         aic7880_host_dma(s);
         if (s->error_pending) {
@@ -995,7 +1224,14 @@ static void aic7880_transfer_data_impl(SCSIRequest *req, uint32_t len)
 {
     AIC7880State *s = req->hba_private;
     bool from_target = req->cmd.mode == SCSI_XFER_FROM_DEV;
+    AICNexus *n = aic7880_nexus_find(s, req);
 
+    if (n) {
+        n->data_len = len;
+        n->data_ready = true;
+        aic7880_bus_arbitrate(s);
+        return;
+    }
     s->phase = AIC_PHASE_DATA;
     s->regs[A_AIC7880_SCSISIGI] = from_target ? SCSI_SIG_DATA_IN :
                              SCSI_SIG_DATA_OUT;
@@ -1039,16 +1275,155 @@ static void aic7880_start_request(AIC7880State *s)
 {
     SCSIDevice *target = scsi_device_find(&s->bus, 0, s->target, s->lun);
     int32_t length;
+    AICNexus *n;
+    uint8_t *held;
+    bool sense;
 
     if (!target) {
         s->regs[A_AIC7880_SSTAT1] |= 0x80;
         aic7880_update_scsi_irq(s);
         return;
     }
-    s->req = scsi_req_new(target, 0, s->lun, s->cdb, s->cdb_need, s);
+    sense = s->cdb[0] == REQUEST_SENSE && !s->tagged;
+    QTAILQ_FOREACH(n, &s->nexus, next) {
+        if (n->target == s->target && n->lun == s->lun &&
+            (!s->tagged || !n->tagged || n->tag == s->tag) &&
+            !(sense && n->tagged)) {
+            aic7880_error(s, "overlapped SCSI command");
+            return;
+        }
+    }
+    held = &s->held_sense_len[s->target][s->lun];
+    if (sense && *held) {
+        memcpy(target->sense, s->held_sense[s->target][s->lun], *held);
+        target->sense_len = *held;
+        /* Reporting a unit attention is what raises MEDIUM CHANGED next. */
+        target->sense_is_ua =
+            scsi_parse_sense_buf(target->sense, *held).key == UNIT_ATTENTION;
+    }
+    /* Any command from the initiator ends the contingent allegiance. */
+    *held = 0;
+    s->req = scsi_req_new(target, s->tagged ? s->tag : 0, s->lun,
+                          s->cdb, s->cdb_need, s);
     length = scsi_req_enqueue(s->req);
     if (length && s->req) {
         scsi_req_continue(s->req);
+    }
+    /* The target leaves the bus only when it has nothing to say yet. */
+    if (s->req && s->phase == AIC_PHASE_COMMAND && s->disconnect_allowed &&
+        !s->test_peer && !s->error_pending) {
+        static const uint8_t disconnect = MSG_DISCONNECT;
+
+        n = g_new0(AICNexus, 1);
+        n->req = s->req;
+        n->target = s->target;
+        n->lun = s->lun;
+        n->tagged = s->tagged;
+        n->tag = s->tag;
+        QTAILQ_INSERT_TAIL(&s->nexus, n, next);
+        s->req = NULL;
+        s->command_dma_wait = false;
+        s->command_fifo_stale = false;
+        s->reconnect = n;
+        s->next = AIC_NEXT_DISCONNECT;
+        aic7880_msg_in(s, &disconnect, 1);
+    }
+}
+
+/* SCSI arbitration order: 7 down to 0, then 15 down to 8. */
+static unsigned aic7880_id_priority(unsigned id)
+{
+    return id < 8 ? id + 8 : id - 8;
+}
+
+static void aic7880_reselect(AIC7880State *s, AICNexus *n)
+{
+    uint8_t msg[3] = { MSG_IDENTIFY | n->lun, MSG_SIMPLE_TAG, n->tag };
+
+    timer_del(s->selection_timer);
+    s->reconnect = n;
+    s->reselected = true;
+    s->selected = true;
+    s->identity_valid = true;
+    s->target = n->target;
+    s->initiator = s->regs[A_AIC7880_SCSIID] & 0x0f;
+    s->selection_wide = s->regs[A_AIC7880_SBLKCTL] &
+                        R_AIC7880_SBLKCTL_SELWIDE_MASK;
+    s->lun = n->lun;
+    s->tagged = n->tagged;
+    s->tag = n->tag;
+    s->cdb_len = s->cdb_need = 0;
+    s->initiator_atn = false;
+    s->identify_seen = true;
+    s->message_out_len = 0;
+    s->next = AIC_NEXT_RECONNECT;
+    s->regs[A_AIC7880_SELID] = n->target << 4;
+    s->regs[A_AIC7880_SSTAT0] |= 0x20;
+    aic7880_msg_in(s, msg, n->tagged ? 3 : 1);
+}
+
+/* The bus is free: a waiting selection or reselection takes it. */
+static void aic7880_bus_arbitrate(AIC7880State *s)
+{
+    AICNexus *n = NULL, *i;
+
+    if (s->selected || s->selection_pending || s->req || s->peer_reselection ||
+        s->error_pending || timer_pending(s->bus_free_timer)) {
+        return;
+    }
+    if (s->regs[A_AIC7880_SCSISEQ] & 0x10) {
+        QTAILQ_FOREACH(i, &s->nexus, next) {
+            if (!i->aborted && (i->data_ready || i->complete) &&
+                (!n || aic7880_id_priority(i->target) >
+                       aic7880_id_priority(n->target))) {
+                n = i;
+            }
+        }
+    }
+    if (s->selection_armed && (s->regs[A_AIC7880_SCSISEQ] & 0x40) &&
+        (!n || aic7880_id_priority(s->regs[A_AIC7880_SCSIID] & 0x0f) >
+               aic7880_id_priority(n->target))) {
+        s->selection_armed = false;
+        aic7880_select(s);
+    } else if (n) {
+        aic7880_reselect(s, n);
+    }
+}
+
+/* The reselected target's messages are in; continue its command. */
+static void aic7880_resume(AIC7880State *s)
+{
+    AICNexus *n = s->reconnect;
+    SCSIRequest *req = n->req;
+    uint32_t len = n->data_len;
+    uint8_t status = n->status, sense_len = n->sense_len;
+    uint8_t sense[AIC_SENSE_LEN];
+    bool complete = n->complete;
+    bool in_data = n->in_data;
+    bool ready = n->data_ready;
+
+    s->reconnect = NULL;
+    QTAILQ_REMOVE(&s->nexus, n, next);
+    memcpy(sense, n->sense, sizeof(sense));
+    g_free(n);
+    s->req = req;
+    s->next = AIC_NEXT_COMMAND;
+    if (in_data) {
+        s->phase = AIC_PHASE_DATA;
+    }
+    if (complete) {
+        aic7880_complete_impl(s, status, sense, sense_len);
+    } else if (ready) {
+        aic7880_transfer_data_impl(req, len);
+    } else {
+        /* The target takes the phase back and waits for its device. */
+        s->phase = in_data ? AIC_PHASE_DATA : AIC_PHASE_COMMAND;
+        s->regs[A_AIC7880_SCSISIGI] =
+            !in_data ? SCSI_SIG_COMMAND :
+            req->cmd.mode == SCSI_XFER_FROM_DEV ? SCSI_SIG_DATA_IN :
+            SCSI_SIG_DATA_OUT;
+        aic7880_pio_present(s);
+        aic7880_update_scsi_irq(s);
     }
 }
 
@@ -1124,6 +1499,8 @@ static void aic7880_process_command(AIC7880State *s)
 
 static void aic7880_release_identity(AIC7880State *s)
 {
+    s->reselected = false;
+    s->tagged = false;
     s->identity_valid = false;
     s->target = s->initiator = 0;
     s->selection_wide = false;
@@ -1160,6 +1537,7 @@ static void aic7880_bus_free_timer_cb_impl(void *opaque)
                               s->regs[A_AIC7880_SSTAT1],
                               s->regs[A_AIC7880_SIMODE1]);
         aic7880_update_scsi_irq(s);
+        aic7880_bus_arbitrate(s);
     }
 }
 
@@ -1229,12 +1607,13 @@ static void aic7880_select(AIC7880State *s)
     uint8_t initiator = s->regs[A_AIC7880_SCSIID] & 0x0f;
     bool wide = s->regs[A_AIC7880_SBLKCTL] & R_AIC7880_SBLKCTL_SELWIDE_MASK;
 
-    if (target == initiator || (!wide && initiator > 7)) {
-        aic7880_error(s, "unsupported initiator selection address");
+    if (s->reselected) {
+        s->selection_armed = true;
         return;
     }
-    if (s->host_fifo_len) {
-        aic7880_error(s, "SCSI selection with host-only FIFO data");
+    s->selection_armed = false;
+    if (target == initiator || (!wide && initiator > 7)) {
+        aic7880_error(s, "unsupported initiator selection address");
         return;
     }
     if (s->selected || s->selection_pending || s->req || s->peer_reselection) {
@@ -1242,7 +1621,11 @@ static void aic7880_select(AIC7880State *s)
         return;
     }
     timer_del(s->selection_timer);
-    timer_del(s->bus_free_timer);
+    if (timer_pending(s->bus_free_timer)) {
+        /* Approximation: selected within 400 ns, the free bus still counts. */
+        timer_del(s->bus_free_timer);
+        s->regs[A_AIC7880_SSTAT1] |= 0x08;
+    }
     s->target = target;
     s->initiator = initiator;
     s->selection_wide = wide;
@@ -1258,7 +1641,10 @@ static void aic7880_select(AIC7880State *s)
     s->initiator_atn = false;
     s->identify_seen = false;
     s->message_out_len = 0;
-    s->message_resume_command = false;
+    s->message_out_taken = false;
+    s->next = AIC_NEXT_COMMAND;
+    s->tagged = false;
+    s->msg_in_len = s->msg_in_pos = 0;
     s->selected = (wide || target < 8) &&
                   scsi_device_find(&s->bus, 0, target, 0) != NULL;
     if (s->selected) {
@@ -1267,7 +1653,6 @@ static void aic7880_select(AIC7880State *s)
         s->regs[A_AIC7880_SCSISIGI] = s->initiator_atn ? SCSI_SIG_MSG_OUT :
                                  SCSI_SIG_COMMAND;
         s->regs[A_AIC7880_SSTAT0] = (s->regs[A_AIC7880_SSTAT0] & ~0x10) | 0x42;
-        s->regs[A_AIC7880_SSTAT1] &= ~0x08;
         aic7880_pio_present(s);
         aic7880_update_scsi_irq(s);
     } else {
@@ -1285,6 +1670,24 @@ static bool aic7880_message_complete(AIC7880State *s)
            s->message_out_len == s->message_out[1] + 2;
 }
 
+/* Answer a transfer negotiation with the initiator's values, within ours. */
+static unsigned aic7880_negotiate(AIC7880State *s, uint8_t *reply)
+{
+    const uint8_t *m = s->message_out;
+
+    memcpy(reply, m, s->message_out_len);
+    /* message_out takes only these two. */
+    if (m[2] == EXT_SDTR) {
+        reply[3] = MAX(m[3], AIC_SYNC_PERIOD_MIN);
+        reply[4] = MIN(m[4], AIC_SYNC_OFFSET_MAX);
+    } else {
+        reply[3] = s->selection_wide ? MIN(m[3], 1) : 0;
+    }
+    return s->message_out_len;
+}
+
+static void aic7880_next(AIC7880State *s);
+
 static void aic7880_finish_message_out(AIC7880State *s)
 {
     if (s->phase != AIC_PHASE_MSG_OUT || !s->identify_seen ||
@@ -1293,34 +1696,172 @@ static void aic7880_finish_message_out(AIC7880State *s)
         return;
     }
     if (aic7880_message_complete(s)) {
-        s->phase = AIC_PHASE_MSG_IN;
-        s->message_resume_command = true;
-        s->regs[A_AIC7880_SCSIDATL] = 7; /* MESSAGE REJECT. */
-        s->regs[A_AIC7880_SCSISIGI] = SCSI_SIG_MSG_IN;
-    } else {
-        s->phase = AIC_PHASE_COMMAND;
-        s->regs[A_AIC7880_SCSISIGI] = SCSI_SIG_COMMAND;
+        uint8_t reply[sizeof(s->msg_in)];
+        unsigned len = aic7880_negotiate(s, reply);
+
+        s->message_out_len = 0;
+        aic7880_msg_in(s, reply, len);
+        return;
     }
+    aic7880_next(s);
+}
+
+/* An aborting message ends the connection with no status. */
+static void aic7880_leave_bus(AIC7880State *s)
+{
+    s->selected = false;
+    s->initiator_atn = false;
+    s->identify_seen = false;
+    s->message_out_len = 0;
+    s->msg_in_len = 0;
+    s->next = AIC_NEXT_COMMAND;
+    s->lun = 0;
+    s->disconnect_allowed = false;
+    s->phase = AIC_PHASE_BUS_FREE;
+    s->signal_outputs = 0;
+    aic7880_manual_clear(s);
+    s->expected_phase = 0;
+    s->regs[A_AIC7880_SCSISIGI] = 0;
+    s->regs[A_AIC7880_SSTAT0] &= ~0x62;
+    aic7880_release_identity(s);
+    aic7880_bus_free_qualify(s);
     aic7880_pio_present(s);
     aic7880_update_scsi_irq(s);
+}
+
+/* A connection given up without status takes its command with it. */
+static void aic7880_drop_connected(AIC7880State *s)
+{
+    AICNexus *n = s->reconnect;
+
+    if (s->req) {
+        scsi_req_cancel(s->req);
+    }
+    if (n) {
+        s->reconnect = NULL;
+        QTAILQ_REMOVE(&s->nexus, n, next);
+        if (n->req) {
+            scsi_req_cancel(n->req);
+            scsi_req_unref(n->req);
+        }
+        g_free(n);
+    }
+}
+
+static void aic7880_abort_connection(AIC7880State *s, uint8_t message)
+{
+    BusChild *kid;
+
+    if (message == MSG_BUS_DEVICE_RESET) {
+        aic7880_nexus_abort(s, s->target, -1, -1);
+        QTAILQ_FOREACH(kid, &BUS(&s->bus)->children, sibling) {
+            SCSIDevice *dev = SCSI_DEVICE(kid->child);
+
+            if (dev->id == s->target) {
+                device_cold_reset(DEVICE(dev));
+                sgi_scsi_cd_device_reset(dev);
+            }
+        }
+        memset(s->held_sense_len[s->target], 0,
+               sizeof(s->held_sense_len[s->target]));
+    } else if (!s->identify_seen) {
+        /* No logical unit is named yet, so no command is affected. */
+    } else if (message == MSG_ABORT_TAG) {
+        if (s->tagged) {
+            aic7880_nexus_abort(s, s->target, s->lun, s->tag);
+        }
+    } else {
+        aic7880_nexus_abort(s, s->target, s->lun, -1);
+        s->held_sense_len[s->target][s->lun] = 0;
+    }
+    aic7880_drop_connected(s);
+    aic7880_leave_bus(s);
+}
+
+/* The target gives the command up so that the initiator can retry it. */
+static void aic7880_initiator_error(AIC7880State *s)
+{
+    static const SCSISense sense = { .key = ABORTED_COMMAND, .asc = 0x48 };
+
+    aic7880_drop_connected(s);
+    s->next = AIC_NEXT_COMMAND;
+    s->held_sense_len[s->target][s->lun] =
+        scsi_build_sense_buf(s->held_sense[s->target][s->lun], AIC_SENSE_LEN,
+                             sense, true);
+    s->msg_in_len = s->msg_in_pos = 0;
+    s->message_out_len = 0;
+    s->phase = AIC_PHASE_STATUS;
+    s->regs[A_AIC7880_SCSIDATL] = CHECK_CONDITION;
+    s->regs[A_AIC7880_SCSISIGI] = SCSI_SIG_STATUS;
+    aic7880_pio_present(s);
+    aic7880_update_scsi_irq(s);
+}
+
+/* MESSAGE PARITY ERROR asks for the whole last message again. */
+static void aic7880_resend_message(AIC7880State *s)
+{
+    if (!s->msg_in_len) {
+        /* Nothing was sent: the target goes to bus free. */
+        aic7880_drop_connected(s);
+        aic7880_leave_bus(s);
+        return;
+    }
+    s->message_out_len = 0;
+    aic7880_msg_in_from(s, s->msg_in_len == 3 && s->msg_in_pos ? 1 : 0);
 }
 
 static void aic7880_message_out(AIC7880State *s, uint8_t val)
 {
     unsigned n = s->message_out_len;
 
+    s->message_out_taken = true;
     if (!s->identify_seen) {
-        if ((val & 0xb8) != 0x80) {
+        if (val == MSG_ABORT || val == MSG_ABORT_TAG ||
+            val == MSG_CLEAR_QUEUE || val == MSG_BUS_DEVICE_RESET) {
+            aic7880_abort_connection(s, val);
+            return;
+        }
+        if ((val & 0xb8) != MSG_IDENTIFY) {
             aic7880_error(s, "unsupported Message Out byte");
             return;
         }
         s->lun = val & 7;
         s->disconnect_allowed = val & 0x40;
         s->identify_seen = true;
+    } else if (!n && (val & 0xb8) == MSG_IDENTIFY && (val & 7) == s->lun) {
+        /* SCSI-2 6.6.7: a second one may change only the privilege. */
+        s->disconnect_allowed = val & 0x40;
+    } else if (!n && (val == MSG_ABORT || val == MSG_ABORT_TAG ||
+                      val == MSG_CLEAR_QUEUE || val == MSG_BUS_DEVICE_RESET)) {
+        aic7880_abort_connection(s, val);
+        return;
+    } else if (!n && val == MSG_INITIATOR_ERROR) {
+        aic7880_initiator_error(s);
+        return;
+    } else if (!n && val == MSG_PARITY_ERROR) {
+        aic7880_resend_message(s);
+        return;
+    } else if (!n && (val == MSG_NOP || val == MSG_REJECT)) {
+        /* A rejected DISCONNECT keeps the target on the bus. */
+        if (val == MSG_REJECT && s->next == AIC_NEXT_DISCONNECT &&
+            s->msg_in[0] == MSG_DISCONNECT) {
+            s->next = AIC_NEXT_RECONNECT;
+        }
+        /* With ATN up the target wants another byte before CLRATNO ends. */
+        s->message_out_taken = false;
+    } else if (!n && ((val == MSG_EXTENDED && !aic7880_tag_owed(s)) ||
+                      (val >= MSG_SIMPLE_TAG && val <= MSG_ORDERED_TAG))) {
+        s->message_out[s->message_out_len++] = val;
+    } else if (n == 1 && s->message_out[0] >= MSG_SIMPLE_TAG) {
+        s->tagged = true;
+        s->tag = val;
+        s->message_out_len = 0;
+        s->message_out_taken = false;
     } else {
-        if (aic7880_message_complete(s) || n == sizeof(s->message_out) ||
-            (!n && val != 1) || (n == 1 && val != 2 && val != 3) ||
-            (n == 2 && val != (s->message_out[1] == 3 ? 1 : 3))) {
+        if (!n || aic7880_message_complete(s) || n == sizeof(s->message_out) ||
+            (n == 1 && val != 2 && val != 3) ||
+            (n == 2 && val != (s->message_out[1] == 3 ? EXT_SDTR
+                                                      : EXT_WDTR))) {
             aic7880_error(s, "unsupported extended Message Out");
             return;
         }
@@ -1335,10 +1876,17 @@ static void aic7880_scsi_reset(AIC7880State *s)
     timer_del(s->selection_timer);
     timer_del(s->bus_free_timer);
     s->selection_pending = false;
+    /* Before the cancels, which arbitrate for the bus. */
+    s->selection_armed = false;
     aic7880_release_identity(s);
     if (s->req) {
         scsi_req_cancel(s->req);
     }
+    aic7880_nexus_abort(s, -1, -1, -1);
+    memset(s->held_sense_len, 0, sizeof(s->held_sense_len));
+    /* A bus reset restarts a stopped chip; only CHIPRST clears ILLOPCODE. */
+    s->error_pending = s->error & 0x04;
+    s->msg_in_len = s->msg_in_pos = 0;
     bus_cold_reset(BUS(&s->bus));
     sgi_scsi_cd_bus_reset(&s->bus);
     s->selected = false;
@@ -1347,7 +1895,8 @@ static void aic7880_scsi_reset(AIC7880State *s)
     s->initiator_atn = false;
     s->identify_seen = false;
     s->message_out_len = 0;
-    s->message_resume_command = false;
+    s->message_out_taken = false;
+    s->next = AIC_NEXT_COMMAND;
     s->peer_reselection = false;
     s->peer_nexus_disconnected = false;
     s->peer_nexus_saved = false;
@@ -1379,10 +1928,15 @@ static void aic7880_chip_reset(AIC7880State *s)
     timer_del(s->selection_timer);
     timer_del(s->bus_free_timer);
     s->selection_pending = false;
+    s->selection_armed = false;
     aic7880_release_identity(s);
     if (s->req) {
         scsi_req_cancel(s->req);
     }
+    s->tagged = false;
+    memset(s->held_sense_len, 0, sizeof(s->held_sense_len));
+    s->tag = 0;
+    s->msg_in_len = s->msg_in_pos = 0;
     memset(s->regs, 0, sizeof(s->regs));
     memset(s->cdb, 0, sizeof(s->cdb));
     s->error = 0;
@@ -1413,7 +1967,8 @@ static void aic7880_chip_reset(AIC7880State *s)
     s->initiator_atn = false;
     s->identify_seen = false;
     s->message_out_len = 0;
-    s->message_resume_command = false;
+    s->message_out_taken = false;
+    s->next = AIC_NEXT_COMMAND;
     s->peer_reselection = false;
     s->peer_nexus_disconnected = false;
     s->peer_nexus_saved = false;
@@ -1438,6 +1993,8 @@ static void aic7880_chip_reset(AIC7880State *s)
                                 R_AIC7880_HCNTRL_CHIPRST_MASK;
     s->seqaddr = 0;
     s->seqbyte = 0;
+    /* After the pause is set, so a cancel cannot restart the sequencer. */
+    aic7880_nexus_abort(s, -1, -1, -1);
     pci_set_irq(PCI_DEVICE(s), 0);
 }
 
@@ -1567,10 +2124,139 @@ static void aic7880_check_scb_parity(AIC7880State *s, unsigned index)
     aic7880_update_irq(s);
 }
 
+static void aic7880_message_out_phase(AIC7880State *s)
+{
+    s->phase = AIC_PHASE_MSG_OUT;
+    s->regs[A_AIC7880_SCSISIGI] = SCSI_SIG_MSG_OUT;
+    s->identify_seen = true;
+    s->message_out_len = 0;
+    s->message_out_taken = false;
+    /* A byte sampled or staged but not yet acknowledged is offered again. */
+    aic7880_manual_clear(s);
+    aic7880_pio_present(s);
+    aic7880_update_scsi_irq(s);
+}
+
+/* The request waits as a disconnected one does, with the target still here. */
+static void aic7880_park(AIC7880State *s, bool in_data)
+{
+    AICNexus *n = g_new0(AICNexus, 1);
+
+    n->req = s->req;
+    n->target = s->target;
+    n->lun = s->lun;
+    n->tagged = s->tagged;
+    n->tag = s->tag;
+    n->in_data = in_data;
+    QTAILQ_INSERT_TAIL(&s->nexus, n, next);
+    s->req = NULL;
+    s->reconnect = n;
+    s->command_dma_wait = false;
+    s->command_fifo_stale = false;
+    s->next = AIC_NEXT_RECONNECT;
+}
+
+/*
+ * Go to Message Out from COMMAND or a data phase.  STATUS and Message In
+ * finish their byte or message first (aic7880_pio_advance).
+ */
+static void aic7880_attention(AIC7880State *s)
+{
+    if (!s->initiator_atn || !s->selected || (s->signal_outputs & 1)) {
+        return;
+    }
+    if (s->phase == AIC_PHASE_COMMAND) {
+        s->msg_in_len = 0;
+        if (s->req) {
+            aic7880_park(s, false);
+        }
+        aic7880_message_out_phase(s);
+    } else if (s->phase == AIC_PHASE_DATA) {
+        s->msg_in_len = 0;
+        if (s->req && s->req->cmd.mode == SCSI_XFER_FROM_DEV) {
+            aic7880_auto_flush(s);
+        }
+        if (s->scsi_data_len || !s->req) {
+            /* A cancelled request leaves nothing to park: next() frees. */
+            s->next = AIC_NEXT_DATA;
+        } else {
+            aic7880_park(s, true);
+        }
+        aic7880_message_out_phase(s);
+        if ((s->regs[A_AIC7880_DFCNTRL] & 0x0a) == 0x0a) {
+            aic7880_host_dma(s);
+        }
+    }
+}
+
+/* The messages are over and ATN is clear. */
+static void aic7880_next(AIC7880State *s)
+{
+    if (aic7880_tag_owed(s)) {
+        aic7880_msg_in_from(s, 1);
+        return;
+    }
+    if (s->next == AIC_NEXT_STATUS_DONE) {
+        static const uint8_t complete = MSG_COMMAND_COMPLETE;
+
+        s->next = AIC_NEXT_BUS_FREE;
+        aic7880_msg_in(s, &complete, 1);
+        return;
+    }
+    if (s->next == AIC_NEXT_DISCONNECT) {
+        static const uint8_t disconnect = MSG_DISCONNECT;
+
+        /* Sent with ATN clear, it frees the bus; otherwise say it again. */
+        if (s->phase != AIC_PHASE_MSG_IN || s->msg_in[0] != disconnect) {
+            aic7880_msg_in(s, &disconnect, 1);
+            return;
+        }
+        s->reconnect = NULL;
+        s->next = AIC_NEXT_BUS_FREE;
+    }
+    s->msg_in_len = 0;
+    if (s->next == AIC_NEXT_BUS_FREE) {
+        aic7880_leave_bus(s);
+    } else if (s->next == AIC_NEXT_RECONNECT && s->reconnect) {
+        aic7880_resume(s);
+    } else if (s->next == AIC_NEXT_DATA && s->req) {
+        s->next = AIC_NEXT_COMMAND;
+        s->phase = AIC_PHASE_DATA;
+        s->regs[A_AIC7880_SCSISIGI] =
+            s->req->cmd.mode == SCSI_XFER_FROM_DEV ? SCSI_SIG_DATA_IN :
+            SCSI_SIG_DATA_OUT;
+        aic7880_pio_present(s);
+        aic7880_update_scsi_irq(s);
+        if (s->scsi_data_len && s->scsi_data_pos == s->scsi_data_len &&
+            !s->host_fifo_len) {
+            SCSIRequest *req = s->req;
+
+            s->scsi_data_len = s->scsi_data_pos = 0;
+            aic7880_pio_present(s);
+            scsi_req_continue(req);
+        } else {
+            aic7880_process_scsi_data(s);
+        }
+    } else if (!s->req && (s->next != AIC_NEXT_COMMAND ||
+                           (s->cdb_need && s->cdb_len == s->cdb_need))) {
+        /* The command is gone: cancelled, or its device unplugged. */
+        aic7880_leave_bus(s);
+    } else {
+        s->next = AIC_NEXT_COMMAND;
+        s->phase = AIC_PHASE_COMMAND;
+        s->regs[A_AIC7880_SCSISIGI] = SCSI_SIG_COMMAND;
+        aic7880_pio_present(s);
+        aic7880_update_scsi_irq(s);
+    }
+}
+
 static void aic7880_pio_advance(AIC7880State *s)
 {
     if (s->phase == AIC_PHASE_DATA) {
-        if (s->req && s->scsi_data_pos == s->scsi_data_len) {
+        if (s->initiator_atn) {
+            aic7880_attention(s);
+        } else if (s->req && s->scsi_data_len &&
+                   s->scsi_data_pos == s->scsi_data_len) {
             SCSIRequest *req = s->req;
 
             s->scsi_data_len = s->scsi_data_pos = 0;
@@ -1605,40 +2291,30 @@ static void aic7880_pio_advance(AIC7880State *s)
     if (s->phase == AIC_PHASE_MSG_IN && s->peer_nexus_message) {
         aic7880_nexus_message_done(s);
     } else if (s->phase == AIC_PHASE_STATUS) {
-        s->phase = AIC_PHASE_MSG_IN;
-        s->regs[A_AIC7880_SCSISIGI] = SCSI_SIG_MSG_IN;
-        s->regs[A_AIC7880_SCSIDATL] = 0; /* Command Complete. */
-        aic7880_pio_present(s);
-        aic7880_update_scsi_irq(s);
-    } else if (s->phase == AIC_PHASE_MSG_IN && s->message_resume_command) {
-        s->message_resume_command = false;
-        s->message_out_len = 0;
-        s->phase = AIC_PHASE_COMMAND;
-        s->regs[A_AIC7880_SCSISIGI] = SCSI_SIG_COMMAND;
+        s->next = AIC_NEXT_STATUS_DONE;
+        s->msg_in_len = 0;
+        if (s->initiator_atn) {
+            aic7880_message_out_phase(s);
+        } else {
+            aic7880_next(s);
+        }
+    } else if (s->phase == AIC_PHASE_MSG_IN &&
+               s->msg_in_pos + 1 < s->msg_in_len &&
+               !(s->initiator_atn && aic7880_tag_owed(s))) {
+        s->regs[A_AIC7880_SCSIDATL] = s->msg_in[++s->msg_in_pos];
         aic7880_pio_present(s);
         aic7880_update_scsi_irq(s);
     } else if (s->phase == AIC_PHASE_MSG_IN) {
-        s->phase = AIC_PHASE_BUS_FREE;
-        s->signal_outputs = 0;
-        aic7880_manual_clear(s);
-        s->expected_phase = 0;
-        s->initiator_atn = false;
-        s->identify_seen = false;
-        s->message_out_len = 0;
-        s->message_resume_command = false;
-        s->regs[A_AIC7880_SCSISIGI] = 0;
-        s->regs[A_AIC7880_SSTAT0] &= ~0x62;
-        s->selected = false;
-        aic7880_release_identity(s);
-        s->lun = 0;
-        s->disconnect_allowed = false;
-        aic7880_bus_free_qualify(s);
-        aic7880_pio_present(s);
-        aic7880_update_scsi_irq(s);
+        if (s->initiator_atn) {
+            /* msg_in stays for a MESSAGE PARITY ERROR. */
+            aic7880_message_out_phase(s);
+        } else {
+            aic7880_next(s);
+        }
     }
 }
 
-static bool aic7880_manual_admitted(AIC7880State *s)
+static const char *aic7880_manual_refusal(AIC7880State *s)
 {
     if (!s->selected ||
         ((s->regs[A_AIC7880_SXFRCTL0] & 8) &&
@@ -1648,16 +2324,23 @@ static bool aic7880_manual_admitted(AIC7880State *s)
         s->peer_faulted_command ||
         (s->phase != AIC_PHASE_DATA && s->phase != AIC_PHASE_STATUS &&
          s->phase != AIC_PHASE_MSG_IN)) {
-        aic7880_error(s, "manual PIO without an admitted selected phase");
-        return false;
+        return "manual PIO without an admitted selected phase";
     }
     if (s->phase == AIC_PHASE_DATA &&
-        (s->host_fifo_len || s->host_dma_active || s->host_request_pending ||
-         (s->regs[A_AIC7880_SCSIRATE] & 0x8f))) {
-        aic7880_error(s, "manual DATA conflicts with FIFO, DMA or mode");
-        return false;
+        (s->host_fifo_len || s->host_dma_active || s->host_request_pending)) {
+        return "manual DATA conflicts with FIFO or DMA";
     }
-    return true;
+    return NULL;
+}
+
+static bool aic7880_manual_admitted(AIC7880State *s)
+{
+    const char *refusal = aic7880_manual_refusal(s);
+
+    if (refusal) {
+        aic7880_error(s, refusal);
+    }
+    return !refusal;
 }
 
 static bool aic7880_incoming(AIC7880State *s)
@@ -1684,12 +2367,13 @@ static void aic7880_signal_write(AIC7880State *s, uint8_t val)
     bool falling = !(val & 1) && (s->signal_outputs & 1);
     bool new_atn = (val & R_AIC7880_SCSISIGI_ATNI_MASK) && !s->initiator_atn;
 
-    if (new_atn && (!s->selected || s->peer_nexus_disconnected ||
-                    s->req || s->cdb_len ||
-                    (s->phase != AIC_PHASE_MSG_OUT &&
-                     s->phase != AIC_PHASE_COMMAND))) {
+    if (new_atn && s->peer_nexus_disconnected) {
         aic7880_error(s, "unsupported SCSISIGO attention request");
         return;
+    }
+    if (new_atn && !s->selected) {
+        /* No target to hear it. */
+        new_atn = false;
     }
     if (rising && (!aic7880_manual_admitted(s) ||
                    !(s->regs[A_AIC7880_SCSISIGI] & 2) ||
@@ -1701,18 +2385,15 @@ static void aic7880_signal_write(AIC7880State *s, uint8_t val)
     aic7880_pio_phase(s);
     if (new_atn) {
         s->initiator_atn = true;
-        if (s->phase == AIC_PHASE_COMMAND && !s->req && !s->cdb_len) {
-            s->phase = AIC_PHASE_MSG_OUT;
-            s->identify_seen = true;
-            s->message_out_len = 0;
-            s->message_resume_command = false;
-            s->regs[A_AIC7880_SCSISIGI] = SCSI_SIG_MSG_OUT;
-            aic7880_pio_present(s);
+        /* With ACK going up too, the byte moves first. */
+        if (!rising) {
+            aic7880_attention(s);
         }
     }
     /* A new expected phase qualifies this ACK before it can consume data. */
     if (rising && (s->regs[A_AIC7880_SSTAT1] & 0x10)) {
         s->signal_outputs = val & 0x0c;
+        aic7880_attention(s);
         aic7880_update_scsi_irq(s);
         return;
     }
@@ -1760,11 +2441,38 @@ static uint8_t aic7880_seectl(AIC7880State *s)
     return ctl | 0x10 | ((ctl & 0x20) ? 0x01 : 0x40);
 }
 
+static uint8_t aic7880_qinfifo_pop(AIC7880State *s)
+{
+    unsigned int count_before = s->qin_count;
+    uint8_t id = 0xff;
+
+    if (s->qin_count) {
+        id = s->qin[s->qin_head];
+        s->qin_head = (s->qin_head + 1) % aic7880_queue_slots(s);
+        s->qin_count--;
+    }
+    trace_aic7880_qinfifo(PCI_DEVICE(s)->devfn, false, id, count_before,
+                          s->qin_count, s->regs[A_AIC7880_HCNTRL] &
+                          R_AIC7880_HCNTRL_PAUSE_MASK, s->running,
+                          count_before != 0);
+    return id;
+}
+
+static uint8_t aic7880_odd_read(const char *reason, uint8_t value)
+{
+    qemu_log_mask(LOG_GUEST_ERROR, "aic7880: %s\n", reason);
+    return value;
+}
+
 static uint64_t aic7880_read_impl(void *opaque, hwaddr addr, unsigned size)
 {
     AIC7880State *s = opaque;
 
     addr &= AIC_REG_SPACE - 1;
+    if (addr == A_AIC7880_QINFIFO) {
+        /* IRIX drains the queue before it resets the bus. */
+        return aic7880_qinfifo_pop(s);
+    }
     if (addr == A_AIC7880_HCNTRL || addr == A_AIC7880_INTSTAT ||
         addr == A_AIC7880_ERROR || addr == A_AIC7880_QOUTCNT) {
         uint8_t value = addr == A_AIC7880_QOUTCNT ? s->qout_count :
@@ -1779,17 +2487,17 @@ static uint64_t aic7880_read_impl(void *opaque, hwaddr addr, unsigned size)
     }
 
     if (addr == A_AIC7880_SCSIDATL) {
-        uint8_t data;
+        uint8_t data = s->regs[A_AIC7880_SCSIDATL];
 
+        /* A read with nothing to take returns the latch: it never stops. */
         if (!s->running &&
             !(s->regs[A_AIC7880_HCNTRL] & R_AIC7880_HCNTRL_PAUSE_MASK)) {
-            aic7880_error(s, "unpaused host SCSIDATL read");
-            return 0xff;
+            return aic7880_odd_read("unpaused host SCSIDATL read", data);
         }
         if (!aic7880_incoming(s) || s->peer_reselection ||
             s->peer_data_in_pending || s->peer_faulted_command) {
-            aic7880_error(s, "SCSIDATL read outside incoming PIO phase");
-            return 0xff;
+            return aic7880_odd_read(
+                "SCSIDATL read outside incoming PIO phase", data);
         }
         if ((s->signal_outputs & 1) && s->manual_valid) {
             if (s->regs[A_AIC7880_SXFRCTL0] & 8) {
@@ -1798,15 +2506,14 @@ static uint64_t aic7880_read_impl(void *opaque, hwaddr addr, unsigned size)
             return s->manual_data;
         }
         if (!s->selected || !(s->regs[A_AIC7880_SCSISIGI] & 2)) {
-            aic7880_error(s, "input data latch without target REQ");
-            return 0xff;
+            return aic7880_odd_read("input data latch without target REQ",
+                                    data);
         }
         if (!(s->regs[A_AIC7880_SXFRCTL0] & 8)) {
-            if (!aic7880_manual_admitted(s) ||
-                (!(s->signal_outputs & 1) &&
-                 !(s->regs[A_AIC7880_SCSISIGI] & 2))) {
-                aic7880_error(s, "manual input without target REQ");
-                return 0xff;
+            const char *refusal = aic7880_manual_refusal(s);
+
+            if (refusal) {
+                return aic7880_odd_read(refusal, data);
             }
             data = aic7880_bus_data(s);
             if (!(s->signal_outputs & 1)) {
@@ -1815,10 +2522,10 @@ static uint64_t aic7880_read_impl(void *opaque, hwaddr addr, unsigned size)
             }
             return data;
         }
-        data = s->regs[A_AIC7880_SCSIDATL];
         if (s->phase == AIC_PHASE_DATA) {
-            aic7880_error(s, "automatic DATA PIO is unsupported");
-            return 0xff;
+            /* Automatic DATA PIO is unsupported: show the byte, no ACK. */
+            return aic7880_odd_read("automatic DATA PIO is unsupported",
+                                    aic7880_bus_data(s));
         }
         if (aic7880_pio_enabled(s)) {
             if (s->test_peer && s->peer_messages_active) {
@@ -1884,6 +2591,8 @@ static uint64_t aic7880_read_impl(void *opaque, hwaddr addr, unsigned size)
         return 0;
     case A_AIC7880_FUNCTION1:
         return 1u << ((s->regs[addr] >> 4) & 7);
+    case A_AIC7880_SELID:
+        return s->regs[addr];
     case A_AIC7880_SCSISIGI:
         return s->regs[addr] | s->signal_outputs |
                (s->initiator_atn ? R_AIC7880_SCSISIGI_ATNI_MASK : 0);
@@ -1917,11 +2626,11 @@ static uint64_t aic7880_read_impl(void *opaque, hwaddr addr, unsigned size)
     case A_AIC7880_SCSIBUSL:
         if (!s->running &&
             !(s->regs[A_AIC7880_HCNTRL] & R_AIC7880_HCNTRL_PAUSE_MASK)) {
-            aic7880_error(s, "unpaused host SCSIBUSL read");
-            return 0xff;
+            qemu_log_mask(LOG_GUEST_ERROR,
+                          "aic7880: unpaused host SCSIBUSL read\n");
         }
         if (s->phase == AIC_PHASE_DATA && aic7880_incoming(s) &&
-            aic7880_manual_admitted(s) &&
+            !aic7880_manual_refusal(s) &&
             ((s->signal_outputs & 1) || (s->regs[A_AIC7880_SCSISIGI] & 2))) {
             return aic7880_bus_data(s);
         }
@@ -1934,8 +2643,9 @@ static uint64_t aic7880_read_impl(void *opaque, hwaddr addr, unsigned size)
                 return s->regs[A_AIC7880_SCSIDATL];
             }
         }
-        aic7880_error(s, "unqualified SCSIBUSL data");
-        return 0xff;
+        /* Nothing drives a free bus; otherwise show the last byte latched. */
+        return aic7880_odd_read("unqualified SCSIBUSL data",
+                                s->selected ? s->regs[A_AIC7880_SCSIDATL] : 0);
     case A_AIC7880_DSPCISTATUS:
         return (s->regs[addr] & 0xc0) | aic7880_pci_status(s);
     case A_AIC7880_SEQRAM:
@@ -2120,7 +2830,10 @@ static void aic7880_write_impl(void *opaque, hwaddr addr, uint64_t value,
         }
         if (val & 0x40) {
             s->initiator_atn = false;
-            aic7880_finish_message_out(s);
+            /* A Message Out with no byte yet still owes one. */
+            if (s->message_out_taken) {
+                aic7880_finish_message_out(s);
+            }
         }
         aic7880_update_scsi_irq(s);
         break;
@@ -2143,7 +2856,8 @@ static void aic7880_write_impl(void *opaque, hwaddr addr, uint64_t value,
     case A_AIC7880_SXFRCTL0: {
         bool pio_was_enabled = s->regs[addr] & 8;
 
-        if (val & ~0x9a) {
+        /* FAST20 (0x20) only clocks the bus faster, which is not modelled. */
+        if (val & ~0xba) {
             aic7880_error(s, "unsupported SXFRCTL0 control");
             break;
         }
@@ -2166,7 +2880,7 @@ static void aic7880_write_impl(void *opaque, hwaddr addr, uint64_t value,
             aic7880_manual_clear(s);
         }
         /* DFON is a latch; REQ#/ACK# filter timing is not modeled. */
-        s->regs[addr] = val & 0x88;
+        s->regs[addr] = val & 0xa8;
         if (!(val & 0x08)) {
             s->regs[A_AIC7880_SSTAT0] &= ~0x02;
             if (pio_was_enabled && s->phase == AIC_PHASE_DATA) {
@@ -2184,7 +2898,8 @@ static void aic7880_write_impl(void *opaque, hwaddr addr, uint64_t value,
     case A_AIC7880_SXFRCTL1: {
         uint8_t old = s->regs[addr];
 
-        if (val & ~0x3f) {
+        /* Neither O2 driver sets SWRAPEN. */
+        if (val & 0x40) {
             aic7880_error(s, "unsupported SXFRCTL1 control");
             break;
         }
@@ -2194,6 +2909,9 @@ static void aic7880_write_impl(void *opaque, hwaddr addr, uint64_t value,
          */
         s->regs[addr] = val;
         aic7880_selection_timer_update(s, old);
+        if (val & 0x80) {
+            aic7880_process_scsi_data(s);
+        }
         break;
     }
     case A_AIC7880_SCSISIGO:
@@ -2219,6 +2937,7 @@ static void aic7880_write_impl(void *opaque, hwaddr addr, uint64_t value,
         s->regs[addr] = val & ~0x08; /* SELBUSB is inert on one channel. */
         break;
     case A_AIC7880_DFCNTRL: {
+        uint8_t old = s->regs[addr];
         bool command_was_owned = aic7880_command_dma_owned(s);
 
         if ((val & 0x38) && aic7880_manual_busy(s)) {
@@ -2266,7 +2985,9 @@ static void aic7880_write_impl(void *opaque, hwaddr addr, uint64_t value,
             (!s->host_fifo_len || (s->regs[addr] & 0x04))) {
             s->regs[addr] &= ~R_AIC7880_DFCNTRL_FIFOFLUSH_MASK;
         }
-        if (s->phase == AIC_PHASE_DATA && (val & 0x38)) {
+        /* REQINIT returns with a new REQ, not after CLRREQINIT. */
+        if (s->phase == AIC_PHASE_DATA &&
+            aic7880_dma_answers(s, old) != aic7880_dma_answers(s, val)) {
             aic7880_pio_present(s);
         }
         aic7880_host_dma(s);
@@ -2383,11 +3104,15 @@ static void aic7880_write_impl(void *opaque, hwaddr addr, uint64_t value,
             aic7880_scsi_reset(s);
         }
         s->regs[addr] = val;
-        if (select) {
+        if (select && s->host_fifo_len && !s->reselected) {
+            aic7880_error(s, "SCSI selection with host-only FIFO data");
+        } else if (select) {
             aic7880_select(s);
         } else if (!(val & 0x40)) {
+            s->selection_armed = false;
             aic7880_cancel_selection(s);
         }
+        aic7880_bus_arbitrate(s);
         break;
     }
     case A_AIC7880_SCSIDATL:
@@ -2418,6 +3143,13 @@ static void aic7880_write_impl(void *opaque, hwaddr addr, uint64_t value,
         if (s->phase == AIC_PHASE_STATUS || s->phase == AIC_PHASE_MSG_IN) {
             aic7880_error(s, "SCSIDATL write in incoming PIO phase");
             break;
+        }
+        /* ATN drops before the last message byte, still a Message Out. */
+        if (s->phase == AIC_PHASE_COMMAND && !s->req && !s->cdb_len &&
+            s->identify_seen && s->expected_phase == 0xa0) {
+            s->phase = AIC_PHASE_MSG_OUT;
+            s->regs[A_AIC7880_SCSISIGI] = SCSI_SIG_MSG_OUT;
+            aic7880_pio_present(s);
         }
         if (aic7880_pio_pending(s) && !aic7880_pio_enabled(s)) {
             break;
@@ -2619,28 +3351,12 @@ static uint8_t aic7880_seq_read(AIC7880State *s, uint8_t reg)
         break;
     }
     if (reg == A_AIC7880_QINFIFO) {
-        uint8_t id;
-        unsigned int count_before = s->qin_count;
+        bool empty = !s->qin_count;
+        uint8_t id = aic7880_qinfifo_pop(s);
 
-        if (!s->qin_count) {
-            trace_aic7880_qinfifo(PCI_DEVICE(s)->devfn, false, 0xff,
-                                  count_before, count_before,
-                                  s->regs[A_AIC7880_HCNTRL] &
-                                          R_AIC7880_HCNTRL_PAUSE_MASK,
-                                  s->running, false);
-            if (!s->external_scb_ram) {
-                aic7880_error(s, "sequencer read of empty queue-in FIFO");
-            }
-            return 0xff;
+        if (empty && !s->external_scb_ram) {
+            aic7880_error(s, "sequencer read of empty queue-in FIFO");
         }
-        id = s->qin[s->qin_head];
-        s->qin_head = (s->qin_head + 1) % aic7880_queue_slots(s);
-        s->qin_count--;
-        trace_aic7880_qinfifo(PCI_DEVICE(s)->devfn, false, id,
-                              count_before, s->qin_count,
-                              s->regs[A_AIC7880_HCNTRL] &
-                                  R_AIC7880_HCNTRL_PAUSE_MASK,
-                              s->running, true);
         return id;
     }
     if (reg == A_AIC7880_ALLZEROS) {
@@ -2990,11 +3706,9 @@ static void aic7880_execute_one(AIC7880State *s)
     }
     error_before = s->error_serial;
     if (dst == A_AIC7880_INTSTAT) {
-        if (result & 1) {
-            s->regs[A_AIC7880_INTSTAT] = (s->regs[A_AIC7880_INTSTAT] & 0x0f) |
-                                   (result & 0xf0);
-        }
-        s->regs[A_AIC7880_INTSTAT] |= result & 0x0f;
+        /* The code goes with each write: IRIX polls for a clear INTSTAT. */
+        s->regs[A_AIC7880_INTSTAT] = (s->regs[A_AIC7880_INTSTAT] & 0x0f) |
+                                     result;
         if (result & 0x0d) {
             s->regs[A_AIC7880_HCNTRL] |= R_AIC7880_HCNTRL_PAUSE_MASK;
         }
@@ -3220,6 +3934,7 @@ static int aic7880_pre_save(void *opaque)
             ((s->regs[A_AIC7880_DFCNTRL] & 8) && aic7880_count(s, 0x8c)) ||
             s->peer_reselection || s->peer_data_in_pending ||
             s->peer_faulted_command || s->peer_hold_data_in ||
+            !QTAILQ_EMPTY(&s->nexus) || s->reselected || s->tagged ||
             s->peer_scsi_irq_latched || s->initiator_atn ||
             (s->regs[A_AIC7880_SSTAT1] & 0x04) ||
             s->phase == AIC_PHASE_MSG_OUT) ? -EBUSY : 0;
@@ -3334,6 +4049,7 @@ static void aic7880_peer_event_set_impl(Object *obj, const char *value,
             return;
         }
         timer_del(s->bus_free_timer);
+        s->regs[A_AIC7880_SELID] = target_id << 4;
         s->peer_reselection = true;
         s->initiator_atn = false;
         s->regs[A_AIC7880_SCSISIGI] = 0;
@@ -3453,9 +4169,11 @@ static int aic7880_post_load(void *opaque, int version_id)
          timer_expire_time_ns(s->seq_timer) != (uint64_t)s->seq_deadline_ns)) {
         return -EINVAL;
     }
-    if (s->message_out_len > sizeof(s->message_out) ||
-        (s->message_resume_command &&
-         (s->phase != AIC_PHASE_MSG_IN || !aic7880_message_complete(s)))) {
+    if (s->msg_in_len > sizeof(s->msg_in) ||
+        (s->msg_in_len && s->msg_in_pos >= s->msg_in_len) ||
+        s->message_out_len > sizeof(s->message_out) ||
+        s->next > AIC_NEXT_DISCONNECT ||
+        (s->next == AIC_NEXT_BUS_FREE && s->phase != AIC_PHASE_MSG_IN)) {
         return -EINVAL;
     }
     if ((s->cdb_len && (!s->cdb_need || s->cdb_len > s->cdb_need ||
@@ -3520,6 +4238,13 @@ static int aic7880_post_load(void *opaque, int version_id)
             return -EINVAL;
         }
     }
+    for (unsigned id = 0; id < ARRAY_SIZE(s->held_sense_len); id++) {
+        for (unsigned lun = 0; lun < 8; lun++) {
+            if (s->held_sense_len[id][lun] > AIC_SENSE_LEN) {
+                return -EINVAL;
+            }
+        }
+    }
     s->req = NULL;
     s->scsi_data_len = s->scsi_data_pos = 0;
     s->running = false;
@@ -3529,6 +4254,83 @@ static int aic7880_post_load(void *opaque, int version_id)
     aic7880_update_scsi_irq(s);
     return 0;
 }
+
+static bool aic7880_msg_in_needed(void *opaque)
+{
+    AIC7880State *s = opaque;
+
+    return s->msg_in_len > 1 ||
+           (s->msg_in_len && s->phase == AIC_PHASE_MSG_IN);
+}
+
+static const VMStateDescription vmstate_aic7880_msg_in = {
+    .name = "aic7880/msg-in",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = aic7880_msg_in_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT8_ARRAY(msg_in, AIC7880State, 5),
+        VMSTATE_UINT8(msg_in_len, AIC7880State),
+        VMSTATE_UINT8(msg_in_pos, AIC7880State),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
+static bool aic7880_next_needed(void *opaque)
+{
+    AIC7880State *s = opaque;
+
+    return s->next != AIC_NEXT_COMMAND;
+}
+
+static const VMStateDescription vmstate_aic7880_next = {
+    .name = "aic7880/next",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = aic7880_next_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT8(next, AIC7880State),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
+static bool aic7880_selection_armed_needed(void *opaque)
+{
+    AIC7880State *s = opaque;
+
+    return s->selection_armed;
+}
+
+static const VMStateDescription vmstate_aic7880_selection_armed = {
+    .name = "aic7880/selection-armed",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = aic7880_selection_armed_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_BOOL(selection_armed, AIC7880State),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
+static bool aic7880_held_sense_needed(void *opaque)
+{
+    AIC7880State *s = opaque;
+
+    return !buffer_is_zero(s->held_sense_len, sizeof(s->held_sense_len));
+}
+
+static const VMStateDescription vmstate_aic7880_held_sense = {
+    .name = "aic7880/held-sense",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = aic7880_held_sense_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_BUFFER_UNSAFE(held_sense, AIC7880State, 1,
+                              16 * 8 * AIC_SENSE_LEN),
+        VMSTATE_BUFFER_UNSAFE(held_sense_len, AIC7880State, 1, 16 * 8),
+        VMSTATE_END_OF_LIST()
+    }
+};
 
 static const VMStateDescription vmstate_aic7880 = {
     .name = "aic7880",
@@ -3570,7 +4372,7 @@ static const VMStateDescription vmstate_aic7880 = {
         VMSTATE_BOOL(identify_seen, AIC7880State),
         VMSTATE_UINT8_ARRAY(message_out, AIC7880State, 5),
         VMSTATE_UINT8(message_out_len, AIC7880State),
-        VMSTATE_BOOL(message_resume_command, AIC7880State),
+        VMSTATE_UNUSED(1),
         VMSTATE_UINT8(phase, AIC7880State),
         VMSTATE_UINT8(expected_phase, AIC7880State),
         VMSTATE_UINT8(signal_outputs, AIC7880State),
@@ -3597,11 +4399,18 @@ static const VMStateDescription vmstate_aic7880 = {
         VMSTATE_BOOL(maskable_break_pending, AIC7880State),
         VMSTATE_BOOL(error_pending, AIC7880State),
         VMSTATE_END_OF_LIST()
+    },
+    .subsections = (const VMStateDescription * const []) {
+        &vmstate_aic7880_msg_in,
+        &vmstate_aic7880_selection_armed,
+        &vmstate_aic7880_held_sense,
+        &vmstate_aic7880_next,
+        NULL
     }
 };
 
 static const SCSIBusInfo aic7880_scsi_info = {
-    .tcq = false,
+    .tcq = true,
     .max_target = 15,
     .max_lun = 7,
     .transfer_data = aic7880_transfer_data,
@@ -3784,13 +4593,20 @@ static void aic7880_realize(PCIDevice *pci, Error **errp)
     }
     pci_register_bar(pci, 0, PCI_BASE_ADDRESS_SPACE_IO, &s->io);
     pci_register_bar(pci, 1, PCI_BASE_ADDRESS_SPACE_MEMORY, &s->mem);
+    QTAILQ_INIT(&s->nexus);
     scsi_bus_init(&s->bus, sizeof(s->bus), DEVICE(s), &aic7880_scsi_info);
 }
 
 static void aic7880_exit(PCIDevice *pci)
 {
     AIC7880State *s = AIC7880(pci);
+    AICNexus *n, *next;
 
+    /* Unplugging the disks left only finished commands. */
+    QTAILQ_FOREACH_SAFE(n, &s->nexus, next, next) {
+        QTAILQ_REMOVE(&s->nexus, n, next);
+        g_free(n);
+    }
     timer_free(s->seq_timer);
     timer_free(s->selection_timer);
     timer_free(s->bus_free_timer);

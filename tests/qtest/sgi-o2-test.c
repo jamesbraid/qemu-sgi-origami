@@ -8811,13 +8811,11 @@ static void test_product_scsi_refusals(void)
     o2_product_prepare(&t);
     /* Target 0 is the controllers' own ID. */
     o2_scsi_rejected_one(&t, "scsi-hd", "aic0.0", 0, 0,
-                         "o2 aic0.0 accepts SCSI CDs and disks at LUN 0 "
-                         "and targets 1 to 6");
+                         "o2 aic0.0 accepts SCSI CDs and disks at "
+                         "targets 1 to 6");
     o2_scsi_rejected_one(&t, "scsi-cd", "aic1.0", 0, 0, "o2 aic1.0 accepts");
     /* Past the last target of the bus. */
     o2_scsi_rejected_one(&t, "scsi-hd", "aic0.0", 7, 0, "targets 1 to 6");
-    /* Only LUN 0. */
-    o2_scsi_rejected_one(&t, "scsi-hd", "aic1.0", 4, 1, "targets 1 to 15");
     /* The same target twice on one bus. */
     o2_scsi_rejected(&t, both, "lun already used");
     o2_product_cleanup(&t);
@@ -8826,7 +8824,8 @@ static void test_product_scsi_refusals(void)
 static void test_product_scsi_unplug(void)
 {
     g_autofree char *disk = o2_scsi_device("scsi-hd", "d0", "aic0.0", 1, 0);
-    g_autofree char *cd = o2_scsi_device("scsi-cd", "d1", "aic1.0", 3, 0);
+    /* A logical unit above 0 is taken too. */
+    g_autofree char *cd = o2_scsi_device("scsi-cd", "d1", "aic1.0", 3, 5);
     O2ProductTest t = { 0 };
     QTestState *qts;
 

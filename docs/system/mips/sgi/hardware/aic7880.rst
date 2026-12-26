@@ -434,14 +434,160 @@ AIC-7870.
 SCSI behaviour
 ==============
 
-The model is an initiator. It runs one SCSI command at a time over a
-QEMU SCSI bus with up to 16 targets and 8 logical units per target and no
-tagged queueing. Selection addresses targets 0-15 when SBLKCTL selects the
-wide connection, and 0-7 otherwise. Data moves by DMA through the data FIFO
-and by byte-wise host access to DFDAT. Both read and write phases run as
-asynchronous narrow transfers. A data phase with a nonzero synchronous
-offset or wide transfer programmed in SCSIRATE sets the error state, an
-*approximation* rather than a statement about the chip.
+The model is an initiator on a QEMU SCSI bus with up to 16 targets and 8
+logical units per target. Selection addresses targets 0-15 when SBLKCTL
+selects the wide connection, and 0-7 otherwise. Data moves by DMA through
+the data FIFO and by byte-wise host access to DFDAT. The program the guest
+downloads does the protocol: the model supplies the bus phases, the target's
+messages and the selection and reselection status, and reads nothing of the
+program's private structures.
+
+QEMU's SCSI targets have no message layer, so the model speaks for them.
+The message codes are SCSI-2's
+(:src:`ansi-scsi-2-x3t9-2-10l section 6.6`, *established*). Which
+messages a particular disk or CD-ROM sends, and when, is that drive's choice,
+so the target behaviour below is an
+*approximation*.
+
+.. _sgi-aic7880-messages:
+
+Messages
+--------
+
+After selection with ATN the target takes IDENTIFY (``0x80``-``0x87`` or
+``0xc0``-``0xc7``, the LUN in bits 2:0 and disconnect permission in bit 6),
+then any of these, and goes to COMMAND once ATN is clear:
+
+- SIMPLE, HEAD OF QUEUE or ORDERED queue tag (``0x20``-``0x22``) with its
+  tag byte. INQUIRY reports tagged queueing. Commands are passed to QEMU's
+  disk as they arrive, so head-of-queue and ordered tags order nothing.
+- SYNCHRONOUS DATA TRANSFER REQUEST. The target answers with the same
+  message, the period factor raised to at least ``0x0c`` and the offset
+  capped at 15.
+- WIDE DATA TRANSFER REQUEST. The answer is the width asked for, capped at
+  16 bits on a wide connection and 8 bits otherwise.
+- NO OPERATION and MESSAGE REJECT, which change nothing.
+- INITIATOR DETECTED ERROR. The target gives up the connection's command and
+  returns CHECK CONDITION with ABORTED COMMAND, additional sense ``0x48``. A
+  real target may instead retry after RESTORE POINTERS.
+- MESSAGE PARITY ERROR. The target sends its last message again
+  (:src:`ansi-scsi-2-x3t9-2-10l section 6.6.13`, *established*). A
+  tagged reselection is two messages, IDENTIFY and the queue
+  tag, and only the one in error is repeated. If it has
+  sent none it frees the bus, which ends the connected command and no
+  queued one.
+- ABORT, ABORT TAG, CLEAR QUEUE and BUS DEVICE RESET, which drop the
+  disconnected commands they name and free the bus without status. BUS
+  DEVICE RESET also resets every LUN of the target. These are also accepted
+  before IDENTIFY, where ABORT, ABORT TAG and CLEAR QUEUE name no command.
+- A second IDENTIFY for the same LUN, which changes the disconnect permission
+  (:src:`ansi-scsi-2-x3t9-2-10l section 6.6.7`, *established*).
+
+.. _sgi-aic7880-attention:
+
+The initiator may raise ATN at any time while the target is connected, and
+the target then takes a message. SCSI-2
+(:src:`ansi-scsi-2-x3t9-2-10l section 6.2.1`, *established*)
+says where: in COMMAND after part or all of the CDB; in a data phase at the
+target's earliest convenience; in STATUS once the status byte is
+acknowledged; in MESSAGE IN before the next message. The model goes to
+Message Out at once from COMMAND and the data phases, or on the fall of a
+manual ACK that was up, and after the status byte or the whole message
+otherwise. Which byte a real drive stops at is its own choice, so this is an
+*approximation*. ATN with no target connected is ignored.
+
+When ATN is clear and the message has been taken, the interrupted phase goes
+on: every data byte moves once, COMMAND takes the rest of the CDB, STATUS is
+followed by COMMAND COMPLETE, and COMMAND COMPLETE by bus free. In a data-in
+phase the bytes already in the FIFO still go to memory. A target that was
+sending DISCONNECT sends it again and only then leaves
+(:src:`ansi-scsi-2-x3t9-2-10l section 6.6.6`, *established*);
+after MESSAGE REJECT it stays connected. ABORT, ABORT TAG, CLEAR QUEUE and BUS
+DEVICE RESET also end the connected command. The negotiated period,
+offset and width change nothing else: SCSIRATE (``0x04``) is stored, and a
+data phase moves the same bytes whatever it holds. No IGNORE WIDE RESIDUE is
+sent after an odd wide transfer.
+
+IRIX's sequencer sets SXFRCTL0 FAST20 (bit 5) for a target that negotiated
+the Ultra rate (:re:`chips
+devices/aic7880/README.md#reselection-in-the-irix-sequencer-image @812b295aca6f;
+inferred; spec page`). The bit is stored and changes no transfer timing,
+which is not modelled.
+
+An initiator drops ATN before the last byte of a message, and that byte is
+still taken as Message Out.
+CLRATNO ends Message Out at once only when a byte has arrived in it, and not
+straight after NO OPERATION, MESSAGE REJECT or a queue tag taken with ATN up,
+where the target still wants a byte. This is our reading of the handshake, an
+*approximation*: SCSI-2 ends the phase on a byte taken with ATN false
+(:src:`ansi-scsi-2-x3t9-2-10l section 6.2.1`, *established*).
+
+If the connected command is gone, because its DMA was refused or its device
+unplugged, the target frees the bus after the messages.
+
+IRIX's and the IP32 :term:`PROM`'s drivers send both error messages
+(:re:`chips devices/aic7880/register-use.md#accesses-asked-about @5b4f3b85792e;
+software expectation; software`).
+
+With SXFRCTL1 BITBUCKET (bit 7) set, a data phase takes and discards the
+target's data, or supplies zeros, without DMA, the FIFO or STCNT
+:src:`adaptec-aic-7870-data-book p. 76`, *established* for the AIC-7870. Both
+drivers set it from the host to get out of a data overrun
+(:re:`chips devices/aic7880/register-use.md#accesses-asked-about @5b4f3b85792e;
+software expectation; software`). The model finishes each of the target's buffers at
+once, an *approximation*: no bus time passes. While the target fetches its
+next buffer, REQ and REQINIT are clear.
+
+REQINIT is set by a REQ and cleared by its ACK
+:src:`adaptec-aic-7870-data-book p. 87`, *established* for the AIC-7870. So a
+data phase shows it while SCSIEN or SDMAEN is clear, or STCNT is zero: a
+target offering more than the count is how a driver finds a data overrun. It
+is not shown while an enabled DMA is only waiting on the FIFO, an
+*approximation*.
+
+IRIX's bus reset drains QINFIFO (``0x9b``) from the host side, where each
+read removes the oldest entry (:re:`chips
+devices/aic7880/README.md#irix-bus-reset @812b295aca6f; inferred; spec page`).
+
+.. _sgi-aic7880-disconnect:
+
+Disconnection and reselection
+-----------------------------
+
+A target whose IDENTIFY permitted disconnection sends DISCONNECT and frees
+the bus if, when the CDB is complete, it has neither data nor status ready:
+a read from the host's disk image, or a cache flush. It stays connected
+through every data transfer, so a write holds the bus until its status.
+No SAVE DATA POINTER is sent, because nothing has moved.
+
+With SCSISEQ ENRSELI set, a disconnected command that has data or status
+reselects once the bus is free: SSTAT0 SELDI is set, SELID (``0x19``) holds
+the target ID in bits 7:4 with bits 3:0 zero, and the target sends IDENTIFY
+and, for a tagged command, SIMPLE QUEUE TAG and the tag. IRIX's sequencer
+reads exactly these (:re:`chips
+devices/aic7880/README.md#reselection-in-the-irix-sequencer-image @812b295aca6f;
+inferred; spec page`). The queue-tag message is always SIMPLE. SSTAT1 BUSFREE
+stays set, latched until CLRBUSFREE
+:src:`adaptec-aic-7870-data-book p. 87`, *established* for the AIC-7870 and
+*inferred* for the AIC-7880, so a sequencer sees the
+disconnection even if the target is back at once: the IP32 PROM's waits for
+it (:re:`chips
+devices/aic7880/README.md#how-the-ip32-prom-issues-a-read @812b295aca6f; inferred;
+spec page`). Among waiting targets and a waiting selection the higher SCSI
+arbitration priority goes first: 7 down to 0
+(:src:`ansi-scsi-2-x3t9-2-10l section 6.1.2`, *established*),
+then 15 down to 8, the wide-bus order of the later parallel interface
+standard, which is not held (*inferred*). A selection the sequencer asks for (ENSELO)
+while the chip is reselected is held until the bus is free again.
+
+An untagged REQUEST SENSE is accepted while tagged commands are queued on the
+same LUN. A CHECK CONDITION's sense data is kept from the delivery of that
+status until the next command to the LUN, so a queued command that ends GOOD
+does not erase it, even one sent before the status arrived. Unlike a
+SCSI-2 target
+(:src:`ansi-scsi-2-x3t9-2-10l section 7.6`, *established*),
+the model goes on completing queued commands meanwhile, an
+*approximation*.
 
 SCSIID (``0x05``) holds the target ID in bits 7:4 and the controller's own
 ID in bits 3:0 :src:`adaptec-aic-7870-data-book p. 80`, *established* for the
@@ -463,7 +609,11 @@ expires: the controller releases SEL and sets SSTAT1 SELTO (bit 7). With
 ENSTIMER clear, SEL stays on the bus until the sequencer clears it
 :src:`adaptec-aic-7870-data-book p. 76, 87`, *established* for the AIC-7870.
 SSTAT1 BUSFREE (bit 3) is set once BSY and SEL have been negated for 400 ns
-:src:`adaptec-aic-7870-data-book p. 87`, *established* for the AIC-7870. The
+:src:`adaptec-aic-7870-data-book p. 87`, *established* for the AIC-7870. It
+stays set until CLRBUSFREE, over later selections too. A selection made within
+those 400 ns, which the model answers at once, sets it, an *approximation*. A
+bus free clears SSTAT0 SELDO and SELDI
+:src:`adaptec-aic-7870-data-book p. 84`, *established* for the AIC-7870. The
 SXFRCTL1 STIMESEL field (bits 4:3) selects the timeout. The book's table prints
 ``256 s`` for value 0 and ``128 ms``, ``64 ms`` and ``32 ms`` for values 1 to 3
 :src:`adaptec-aic-7870-data-book p. 76`: the unit conflicts with the other
@@ -489,6 +639,21 @@ sequencer, SCSI, break and error causes. The machine wires the two
 controllers to MACE PCI interrupt inputs 0 and 1, which reach CRIME
 slots 8 and 9 (:doc:`mace`).
 
+INTSTAT bits 7:4, INTCODE, hold the code the sequencer writes together with
+SEQINT (bit 0), and count only while SEQINT is set
+(:src:`adaptec-aic-7870-data-book p. 141`), *established* for the AIC-7870.
+The book does not say what they read after a write without SEQINT, or once the
+host clears SEQINT. The model replaces the code on every sequencer write, so
+reporting a finished command by writing CMDCMPLT alone leaves a code of zero.
+The host's CLRINT leaves the code as it was. Both rules are *inferred*. IRIX
+writes ``0x02`` for each finished command after an earlier ``0x71``. When it
+polls, as it does to write a crash dump, it re-reads INTSTAT after clearing
+CMDCMPLT and loses the completion unless the rest is zero, *software
+expectation*. A chip that dropped the code when the host clears SEQINT would
+satisfy IRIX as well. Linux writes CMDCMPLT alone too, but tests the code only
+while SEQINT is set (``aic7xxx.seq``, ``aic7xxx_core.c``), so it does not tell
+the two apart (``aic7880-test.c``, case ``sequencer-interrupt-code``).
+
 Measurements
 ============
 
@@ -502,26 +667,56 @@ Model limits
 
 - The reset values, the BAR sizes and the sequencer clock come from the
   AIC-7870 and are provisional for the AIC-7880.
-- One command at a time. Initiator mode only.
-- Asynchronous, narrow data transfers only, though the real controllers
-  negotiate wide and synchronous transfers (Identity).
-- No tagged queueing, target mode, SEEPROM, option ROM, SCAM, or
-  synchronous or wide negotiation.
+- Initiator mode only. No target mode, SEEPROM, option ROM or SCAM.
+- Targets disconnect only between the CDB and the first data or status.
+- A second IDENTIFY for a different LUN, and an extended message between a
+  reselection's IDENTIFY and its queue tag, stop the chip. SCSI-2 has a target
+  free the bus for the first
+  (:src:`ansi-scsi-2-x3t9-2-10l section 6.6.7`, *established*).
+- An overlapped SCSI command stops the chip: a second command to a LUN that
+  has a disconnected one, unless both carry different tags, or it is an
+  untagged REQUEST SENSE beside tagged commands.
+- Not supported, and each stops the chip: SXFRCTL0 DFPEXP and SCAMEN,
+  SXFRCTL1 SWRAPEN, SIMODE0 ENSELINGO, ENSWRAP and ENDMADONE, SIMODE1
+  ENATNTARG and ENPHASECHG, DFCNTRL bit 7 and a host write of DSLATTIME
+  (``0x85``), none of which the IRIX or PROM sequencer or driver uses
+  (:re:`chips devices/aic7880/register-use.md#accesses-asked-about @5b4f3b85792e;
+  software expectation; software`); also unassigned offsets, and an unpaused host
+  write to SCSIDATL or SCSISIGO (there is no automatic access pause).
+- A read of SCSIDATL or SCSIBUSL never stops the chip. With no byte to take,
+  SCSIDATL returns its latch and SCSIBUSL returns the latch, or zero with no
+  target connected. An automatic PIO read in a data phase returns the byte on
+  the bus without ACK. An unpaused host read of SCSIDATL returns the latch.
+  Each is logged as a guest error and is an *approximation*: the book gives
+  the latch no value until the first REQ/ACK and describes none of these
+  reads :src:`adaptec-aic-7870-data-book p. 81`.
+- The bus carries no parity errors, and a bus reset the chip drives does not
+  set SSTAT1 SCSIRSTI.
 - The ``external-scb-ram``, ``external-scb-size`` and
   ``external-scb-width`` properties model external SCB memory of 1, 2, 4
   or 8 KiB with 8 or 9 data bits. The ``o2`` machine does not set them.
 - Configuration register ``0x40`` reads zero on the ``o2`` machine, and
   ``0x600`` after reset with ``external-scb-ram`` set. The model has no
   counterpart of the Ultra bit Linux ORs in on the O2.
-- The ``o2`` machine accepts SCSI disks and CD-ROMs at logical unit 0, at
+- REQUEST SENSE to a disk at a LUN above 0 that has sense data returns
+  LOGICAL UNIT NOT SUPPORTED, from QEMU's shared SCSI bus code, so IRIX
+  logs "Invalid LUN" once per boot and an error on such a LUN is reported
+  with the wrong sense.
+- The same shared code fails REPORT LUNS to a LUN above 0, and can report
+  another LUN's unit attention to a missing LUN.
+- The ``o2`` machine accepts SCSI disks and CD-ROMs at
   targets 1 to 6 on the first controller and 1 to 15 on the second, and
   refuses hotplug (:ref:`sgi-ip32-storage`).
 - ``o2-pci-diagnostic`` (QTest only) and ``o2-storage-diagnostic`` (reports
   every DMA to the machine) are test hooks, not hardware features.
 - Revision and subsystem IDs are a model choice. An unsupported register
-  access pauses the chip as described above.
+  access pauses the chip as described above. A SCSI bus reset or CHIPRST
+  lets the sequencer run again, so a driver's error recovery works. After an
+  illegal opcode only CHIPRST does
+  (:src:`adaptec-aic-7870-data-book p. 142`, *established* for the
+  AIC-7870).
 - Migration works only between identical builds. A save while a command is
-  in flight or a DMA is active is refused.
+  in flight, disconnected or tagged, or a DMA is active, is refused.
 
 Tests
 =====
@@ -548,7 +743,18 @@ data path is pinned by ``dfcntrl-wideodd``, ``internal-refusal-pci-status-clear`
 ``internal-scb-pointer/reset`` and ``internal-scb-alias/host``. Selection is
 pinned by ``wide/registers``, ``wide/own-id``, ``wide/target-routing``,
 ``selection-timer-intervals``, ``selection-timer-late-enable`` and
-``unmasked-selection-timeout``.
+``unmasked-selection-timeout``. The target messages are pinned by
+``message-negotiation``, ``message-negotiation-twice`` and
+``negotiated-rate-moves-data``, disconnection by the ``disconnect/`` cases and
+resets with a command outstanding, and IRIX's reset of a running sequencer,
+by the ``reset/`` cases.
+ATN in each phase is pinned by ``attention/phase/`` and the ``manual/attention-``
+cases.
+The error messages are pinned by ``message-parity-error`` and
+``message-initiator-error``, the bit bucket by ``bit-bucket``, overrun and
+underrun by ``data-overrun``, ``data-dma-off`` and ``data-underrun``, and the IRIX
+and PROM drivers' host register writes that need no connected target by
+``host-driver-writes``.
 ``tests/qtest/sgi-o2-test.c`` covers the O2 view of the controllers:
 ``o2/mace-pci-functional/unused-aic-config`` (configuration registers and
 BARs), ``o2/aic-pci-diagnostic``, ``o2/storage-pio-aic-hcntrl`` and the
