@@ -13,6 +13,9 @@
 #include "qobject/qlist.h"
 #include "qobject/qnum.h"
 #include "qemu/units.h"
+#ifndef _WIN32
+#include "display-shm-viewer.h"
+#endif
 
 #define SHUB_LOCAL_MMR 0x8000000000ULL
 #define SHUB_SCRATCH2 0x1101d0100ULL
@@ -55,6 +58,11 @@
 /* The node's 16550, one register per 8 bytes. */
 #define UART 0x7fed40000ULL
 #define UART_LSR 0x28
+
+/* The base module's PIC: widget 15, the USB card on head 1, device 2. */
+#define PIC_WIDGET (0x800000000ULL + (15ULL << 24))
+#define USB_CFG(reg) (PIC_WIDGET + 0x800000 + 0x20000 + 2 * 0x1000 + (reg))
+#define USB_HEAD_INT_STATUS (PIC_WIDGET + 0x800000 + 0x100)
 
 static char *tmp_dir;
 static char *stub_bios;
@@ -1047,6 +1055,120 @@ static void test_flip_flag_after_a_gap(void)
                      ((uint64_t)(w) << 30) + (off))
 #define R_MC_LOCATION 0x148
 
+#ifndef _WIN32
+/* The default pipe, its registers mapped, with a display-shm socket. */
+static QTestState *start_viewed_pipe(const char *sock)
+{
+    g_autofree char *args = g_strdup_printf("-device display-shm,path=%s",
+                                            sock);
+
+    return prism_start_pipe('l', args, false);
+}
+
+static void map_pipe(QTestState *qts)
+{
+    number_xg2n(qts);
+    number_tio(qts);
+    qtest_writel(qts, PIPE_CFG(0, 0x10), 0x10000000);
+    qtest_writel(qts, PIPE_CFG(0, 0x18), PIPE_BAR2);
+    qtest_writew(qts, PIPE_CFG(0, 4), 6);
+}
+
+/* 1024 by 768 at 32 bits on CRTC1 (head 0) or CRTC2. */
+static void set_mode(QTestState *qts, unsigned crtc)
+{
+    unsigned bank = crtc * 0x100;
+
+    pipe_wr(qts, 0x23c + bank, 0);                  /* DISPLAY_BASE_ADDR */
+    pipe_wr(qts, 0x224 + bank, 0);                  /* CRTC_OFFSET */
+    pipe_wr(qts, 0x22c + bank, 0x80 << 16 | 0x80);  /* CRTC_PITCH */
+    pipe_wr(qts, 0x200 + bank, (1344 / 8 - 1) | (1024 / 8 - 1) << 16);
+    pipe_wr(qts, 0x208 + bank, (806 - 1) | (768 - 1) << 16);
+    pipe_wr(qts, crtc ? 0x3f8 : 0x50, 1 << 25 | 1 << 24 | 6 << 8);
+}
+
+static unsigned heads_present(Viewer *v)
+{
+    unsigned n = 0;
+
+    v_drain(v, V_QUIET_MS);
+    for (unsigned h = 0; h < V_HEADS; h++) {
+        n += v->head[h].present;
+    }
+    return n;
+}
+
+static void wait_for_mode(Viewer *v, unsigned head)
+{
+    gint64 end = g_get_monotonic_time() + V_WAIT_MS * 1000;
+
+    while (!v->head[head].present || v->head[head].width != 1024) {
+        g_assert_cmpint(g_get_monotonic_time(), <, end);
+        v_pump(v, 10);
+    }
+    g_assert_cmpuint(v->head[head].height, ==, 768);
+}
+
+/* A frame for an earlier request; the guest's retraces need virtual time. */
+static bool take_frame(QTestState *qts, Viewer *v, unsigned head, int tries)
+{
+    VFrame f;
+
+    while (tries--) {
+        qtest_clock_step(qts, FRAME_NS);
+        if (v_frame(v, &f, 100)) {
+            g_assert_cmpuint(f.head, ==, head);
+            v_release(v, &f);
+            return true;
+        }
+    }
+    return false;
+}
+
+/* A viewer lists the second head only once the guest uses CRTC2. */
+static void test_heads_appear_with_use(void)
+{
+    static const unsigned crtc_regs[] = {
+        0x50, 0x200, 0x208, 0x3f8, 0x300, 0x308,
+    };
+    g_autofree char *sock = g_build_filename(tmp_dir, "d.sock", NULL);
+    QTestState *qts;
+    Viewer *v;
+
+    if (!qtest_has_device("ati-r300")) {
+        g_test_skip("ati-r300 is not in this build (it needs HAVE_SGI_GPU)");
+        return;
+    }
+    qts = start_viewed_pipe(sock);
+    map_pipe(qts);
+    for (unsigned i = 0; i < ARRAY_SIZE(crtc_regs); i++) {
+        g_assert_cmphex(pipe_rd(qts, crtc_regs[i]), ==, 0);
+    }
+    v = v_open(sock, (VOpts) { .credit = 1 });
+    g_assert_cmpuint(heads_present(v), ==, 1);
+    g_assert_true(v->head[0].present);
+    g_assert_cmpuint(v->head[0].width, ==, 0);
+    g_assert_cmpuint(v->head[0].height, ==, 0);
+    v_request(v, 0, 1, 0, 0, 0);
+    g_assert_false(take_frame(qts, v, 0, 3));
+
+    set_mode(qts, 0);
+    wait_for_mode(v, 0);
+    g_assert_cmpuint(v->head[0].source_index, ==, 0);
+    g_assert_true(take_frame(qts, v, 0, 50));
+    g_assert_cmpuint(heads_present(v), ==, 1);
+
+    set_mode(qts, 1);
+    wait_for_mode(v, 1);
+    g_assert_cmpuint(heads_present(v), ==, 2);
+    v_request(v, 1, 1, 0, 0, 0);
+    g_assert_true(take_frame(qts, v, 1, 50));
+    v_close(v);
+    qtest_quit(qts);
+    unlink(sock);
+}
+#endif
+
 static unsigned refusals(void)
 {
     g_autofree char *contents = NULL;
@@ -1354,6 +1476,52 @@ static void test_tio_l1_link(void)
     }
 }
 
+static void test_usb_controller(void)
+{
+    QTestState *qts = prism_start(108, NULL);
+    /* Big window 6 mapped to head 1's PCI memory space. */
+    const uint64_t big = 0x800000000ULL + (6ULL << 29);
+    g_autofree char *mice = NULL;
+    g_autofree char *usb = NULL;
+
+    qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+    g_assert_cmphex(qtest_readl(qts, USB_CFG(0)), ==, 0x00351033);
+    g_assert_cmphex(qtest_readl(qts, USB_CFG(8)), ==, 0x0c031041);
+    g_assert_cmphex((qtest_readl(qts, USB_CFG(0x3c)) >> 8) & 0xff, ==, 1);
+    qtest_writel(qts, USB_CFG(0x10), 0xffffffff);
+    g_assert_cmphex(qtest_readl(qts, USB_CFG(0x10)), ==, 0xffffff00);
+    qtest_writel(qts, USB_CFG(0x10), 0x800000);
+    qtest_writel(qts, USB_CFG(4), 2);
+    qtest_writeq(qts, SHUB_LOCAL_MMR + 0x1c00188, 0xf06);
+    /* HcRevision: OpenHCI 1.0. */
+    g_assert_cmphex(qtest_readl(qts, big + 0x800000), ==, 0x10);
+    /* HcRhDescriptorA's port count. */
+    g_assert_cmpuint(qtest_readl(qts, big + 0x800048) & 0xff, ==, 4);
+    /* A root hub status interrupt reaches input 1 of the second head. */
+    g_assert_cmphex(qtest_readq(qts, USB_HEAD_INT_STATUS) & 0xff, ==, 0);
+    qtest_writel(qts, big + 0x800010, 0x80000040);
+    /* Resetting the first port raises it. */
+    qtest_writel(qts, big + 0x800054, 0x10);
+    g_assert_cmphex(qtest_readq(qts, USB_HEAD_INT_STATUS) & 0xff, ==, 2);
+    mice = qtest_hmp(qts, "info mice");
+    g_assert_nonnull(strstr(mice, "QEMU HID Tablet"));
+    usb = qtest_hmp(qts, "info usb");
+    g_assert_nonnull(strstr(usb, "QEMU USB Keyboard"));
+    g_assert_null(strstr(usb, "QEMU USB Hub"));
+    qtest_quit(qts);
+}
+
+static void test_usb_nodefaults(void)
+{
+    QTestState *qts = prism_start(108, "-nodefaults");
+    g_autofree char *mice = qtest_hmp(qts, "info mice");
+    g_autofree char *usb = qtest_hmp(qts, "info usb");
+
+    g_assert_null(strstr(mice, "QEMU HID Tablet"));
+    g_assert_null(strstr(usb, "QEMU USB"));
+    qtest_quit(qts);
+}
+
 static char *make_flash(const char *name, uint8_t seed)
 {
     g_autofree uint8_t *data = g_malloc(FLASH_SIZE);
@@ -1515,6 +1683,8 @@ int main(int argc, char **argv)
                    test_l1_type_code_default);
     qtest_add_func("/sgi-prism/tio/on-the-cable", test_tio_on_the_cable);
     qtest_add_func("/sgi-prism/tio/l1-link", test_tio_l1_link);
+    qtest_add_func("/sgi-prism/usb/controller", test_usb_controller);
+    qtest_add_func("/sgi-prism/usb/nodefaults", test_usb_nodefaults);
     qtest_add_func("/sgi-prism/graphics/pipe", test_graphics_pipe);
     qtest_add_func("/sgi-prism/graphics/monitor-connector",
                    test_monitor_connector);
@@ -1528,6 +1698,10 @@ int main(int argc, char **argv)
                    test_vblank_enable_after_a_gap);
     qtest_add_func("/sgi-prism/graphics/flip-flag-after-a-gap",
                    test_flip_flag_after_a_gap);
+#ifndef _WIN32
+    qtest_add_func("/sgi-prism/graphics/heads-appear-with-use",
+                   test_heads_appear_with_use);
+#endif
     qtest_add_func("/sgi-prism/graphics/big-windows",
                    test_big_windows_reach_the_pipe);
     qtest_add_func("/sgi-prism/graphics/two-pipes", test_two_pipes);

@@ -14,6 +14,7 @@
 #include "hw/core/boards.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/pci/pci.h"
+#include "hw/usb/usb.h"
 #include "net/net.h"
 #include "net/util.h"
 #include "system/address-spaces.h"
@@ -170,6 +171,51 @@ static void prism_add_io9(PrismState *s, SGIPICState *pic)
                              drive_get(IF_IDE, 0, 1));
 }
 
+/* One OHCI function stands for the USB card, with its keyboard and pointer. */
+static void prism_add_usb(PrismState *s, SGIPICState *pic)
+{
+    const SGIModelTopology *t = s->build->record;
+    const SGIModelIoBoardList *board;
+    const SGIModelPciFunction *fn;
+    PCIDevice *ohci;
+    USBBus *usb;
+    unsigned head;
+
+    /* The card's place is the catalogue's, so the two cannot differ. */
+    for (board = t->io_boards; board; board = board->next) {
+        if (board->value->preset == SGI_MODEL_IO_BOARD_PRESET_PCI_CARD) {
+            break;
+        }
+    }
+    g_assert(board);
+    fn = board->value->pci_functions ?
+         board->value->pci_functions->value : NULL;
+    /* The INTx wiring is the PROM's rule, so the record must agree with it. */
+    if (!board->value->has_pci_head || !fn || !fn->has_pci_device ||
+        !fn->has_pic_input || fn->pic_input != fn->pci_device - 1) {
+        error_setg(&error_fatal, "prism: the catalogue's USB card needs "
+                   "pci-head, pci-functions, pci-device and a pic-input of "
+                   "pci-device - 1");
+    }
+    head = board->value->pci_head;
+    g_assert(fn->kind == SGI_MODEL_PCI_FUNCTION_KIND_NEC_OHCI);
+    ohci = pci_new(PCI_DEVFN(fn->pci_device, 0), "nec-ohci");
+
+    /* The card's four ports, so no hub is added for the second device. */
+    qdev_prop_set_uint32(DEVICE(ohci), "num-ports", 4);
+    pci_realize_and_unref(ohci, sgi_pic_pci_bus(pic, head), &error_fatal);
+    /* The revision a real Prism reports; nec-ohci itself says 0x43. */
+    pci_set_byte(ohci->config + PCI_REVISION_ID, fn->revision);
+    sgi_pic_wire_prom_intx(pic, head, OBJECT(pic), "usb");
+    if (defaults_enabled()) {
+        usb = USB_BUS(object_resolve_type_unambiguous(TYPE_USB_BUS,
+                                                      &error_abort));
+        usb_create_simple(usb, "usb-kbd");
+        /* Absolute, so a viewer's pointer needs no grab. */
+        usb_create_simple(usb, "usb-tablet");
+    }
+}
+
 /*
  * TIO @index with its cables, and its TIOCA on corelet 2, realized first: it
  * takes the TIO's coretalk space as its DMA target.
@@ -310,6 +356,7 @@ static void prism_init_graphics(PrismState *s)
 static void prism_init(MachineState *machine)
 {
     PrismState *s = PRISM_MACHINE(machine);
+    SGIPICState *pic;
     MemoryRegion *memory = get_system_memory();
     const char *flash[PRISM_NODES];
     DeviceState *node[PRISM_NODES], *l1[PRISM_NODES];
@@ -388,7 +435,9 @@ static void prism_init(MachineState *machine)
         qdev_realize_and_unref(dev, NULL, &error_fatal);
         sgi_sn2_fabric_add_node(fabric, SGI_SN2_NODE(dev));
     }
-    prism_add_io9(s, prism_add_pic(s, SGI_SN2_NODE(node[MODULE_BASE])));
+    pic = prism_add_pic(s, SGI_SN2_NODE(node[MODULE_BASE]));
+    prism_add_io9(s, pic);
+    prism_add_usb(s, pic);
 }
 
 static void prism_get_l1_type_code(Object *obj, Visitor *v, const char *name,
