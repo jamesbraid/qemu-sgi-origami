@@ -48,9 +48,8 @@ int guard(const F &fn) noexcept
 }
 
 /*
- * Hands every byte MAME moves to the caller's callbacks. The callbacks run in
- * the thread that called the entry point: the compressor's worker threads
- * only work on plain files (create_from_raw, flatten), never on this class.
+ * Hands every byte MAME moves to the caller's callbacks, flatten's output
+ * too. Only the calling thread uses it, never the compressor's workers.
  */
 class CallbackIO : public util::random_read_write {
 public:
@@ -160,8 +159,13 @@ protected:
         uint64_t total = m_src.logical_bytes();
         uint32_t n = offset >= total ? 0
                      : (uint32_t)std::min<uint64_t>(length, total - offset);
-        if (n && m_src.read_bytes(offset, dest, n)) {
-            return 0;
+        std::error_condition err;
+        if (n) {
+            err = m_src.read_bytes(offset, dest, n);
+        }
+        if (err) {
+            /* async_read() ignores the return value but catches this. */
+            throw err;
         }
         /*
          * MAME hands out whole hunks; the tail past the logical size is zeroes.
