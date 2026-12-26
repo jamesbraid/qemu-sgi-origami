@@ -46,7 +46,14 @@ slow_qtests = {
   # CI container, 2026-11-10; three times that, rounded up.
   'sgi-graphics-pipes-test': 420,
   'sgi-odyssey-lend-test': 180,
-  'sgi-cobalt-engine-test': 300,
+  # By name the whole binary took 355 s on llvmpipe at load 270, 2026-12-26.
+  # Group budgets: three times a parallel run's 134 s and 154 s; 120 for the rest.
+  'sgi-cobalt-engine-test': 1100,
+  'sgi-cobalt-engine-test-engine': 120,
+  'sgi-cobalt-engine-test-smp2': 120,
+  'sgi-cobalt-engine-test-kvm': 120,
+  'sgi-cobalt-engine-test-gpu': 420,
+  'sgi-cobalt-engine-test-gpu-scenario': 480,
   'sgi-visws-lend-test': 180,
   'sgi-kona-lend-test': 400,
   # On a software Vulkan device with a cold shader cache the first compose

@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Groups for sgi-cobalt-engine-test (see tests/qtest/meson.build): each line
+# is a group and a GLib path, one case or a suite. Every case registered must
+# be in exactly one group (scripts/check-qtest-registered.py). The x-gpu
+# groups need a Vulkan device and take most of the time.
+
+engine /i386/sgi-cobalt-engine
+engine /i386/sgi-cobalt-engine/ram-window
+smp2 /i386/sgi-cobalt-engine/smp2
+smp2 /i386/sgi-cobalt-engine/smp2/ram-window
+smp2 /i386/sgi-cobalt-engine/smp2/x-gpu-gpu/ram-window/fault
+kvm /i386/sgi-cobalt-engine/kvm
+gpu /i386/sgi-cobalt-engine/x-gpu-gpu
+gpu /i386/sgi-cobalt-engine/x-gpu-gpu/ram-window/fault
+gpu-scenario /i386/sgi-cobalt-engine/x-gpu-gpu/scenario
