@@ -25,7 +25,7 @@ a description of this part, and several values the guest can read differ from
 the real controller (see :ref:`sgi-mptsas1064-departures`). A subtype, ``sgi-mptsas1068``, is the Altix
 4700's controller: the same model with device id ``0x0054``, revision 1 and
 subsystem ``1000:1000``, as a real 4700's ``lspci`` listing prints them
-(*observed*). No LSI data
+(*inferred*). No LSI data
 sheet or MPI specification for the part is held. Facts are rated as
 described in :ref:`sgi-ratings`.
 

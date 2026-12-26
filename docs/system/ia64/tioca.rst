@@ -197,13 +197,13 @@ every accepted register store, in order, with the offset and the value
        ``0x40``, ``CRM_CREDIT_AVAIL`` 6, the pins' inverted levels in bits 3
        (INTB) and 2 (INTA) and the corelet number, 2. ``GART_TLB_VAL`` (23:16)
        is 0 until the first aperture translation and then ``0xff``
-     - *observed* (the words ``0x406e`` and ``0xff_406e``, before and after
+     - *inferred* (the words ``0x406e`` and ``0xff_406e``, before and after
        radeon ran); *approximation* (the credits never move, and all eight TLB
        bits come at once)
    * - ``0x20``
      - ``ca_status2``
      - read-only: ``0x0388_c080_8080_8000``, every buffer and queue free
-     - *observed*, in every dump; *approximation* (it never moves)
+     - *inferred*, in every dump; *approximation* (it never moves)
    * - ``0x28``
      - ``ca_gart_aperature``
      - storage, decoded by DMA as under GART
@@ -222,7 +222,7 @@ every accepted register store, in order, with the offset and the value
        ``ca_mult_error`` when it is latched already; a pin going high sets bit
        17 (INTA) or 18 (INTB) of ``ca_int_status``. The unmasked error bits of
        ``ca_int_status`` are the error interrupt line (see Interrupts)
-     - *observed* (``0x2_0000`` in ``ca_int_status``, with the pin idle);
+     - *inferred* (``0x2_0000`` in ``ca_int_status``, with the pin idle);
        *approximation* for the error latches
    * - ``0x70``
      - ``ca_first_error``
@@ -239,7 +239,7 @@ every accepted register store, in order, with the offset and the value
        sends the interrupt of a pin that is high and newly unmasked. Only the
        bits SGI's list defines exist: 0, 4 to 12, 14, 15 and 17 to 21, together
        ``0x3e_dff1``. The rest read 0
-     - *established* (the sense and the bits); *observed* (the reset value is
+     - *established* (the sense and the bits); *inferred* (the reset value is
        exactly those bits, and ``0x14_c000`` with Linux up)
    * - ``0xf0``, ``0xf8``
      - ``ca_force_inta``, ``ca_force_intb``
@@ -278,7 +278,7 @@ clear 35:34, write ``0x10`` to both aliases, clear bit 4 of ``ca_int_mask``
 the interrupt set-up clears mask bits 17 and 19 (``0x14_c000``). A Prism with
 Linux up reads ``0x05f0_0000_0800`` in ``ca_control1``,
 ``0x6101_ff02_0000_0000`` in ``ca_control2`` and ``0x14_c000`` in
-``ca_int_mask`` (*observed*), and the model ends at the same three values when
+``ca_int_mask`` (*inferred*), and the model ends at the same three values when
 the stock PROM and Linux run on it.
 
 What Linux's AGP backend reads
@@ -451,7 +451,7 @@ expectation* from the image listing in the chips repository
 A pin's rise sets its bit of ``ca_int_status``, 17 or 18, whether or not
 ``ca_int_mask`` masks it, and only a store to the alias or a reset clears it
 (*inferred*). A Prism's first bridge read ``0x2_0000`` there with the pin idle in
-three dumps, and its interrupts kept coming (*observed*), so the latch outlives
+three dumps, and its interrupts kept coming (*inferred*), so the latch outlives
 the pin and does not hold back a later interrupt. Its second bridge read 0 in
 all of them, so a pin's rise may not be all that the bit needs. A masked pin stores no vector; if it is still high when its mask bit
 is cleared, the vector goes then (*inferred*). Bits 19 and 20, a second
@@ -505,7 +505,7 @@ The model takes a card's write of any length. The real bridge does not: a
 Prism whose radeon wrote its fence and read-pointer words back to memory, a few
 bytes of a cache line at a time, took a bad byte-enable error in the TIO
 (``WRC_CT_WR_REQ_BAD_BE``), which its ICE reports as fatal and which ended in a
-machine check (*observed*). The same copies ran to the end with the write-back
+machine check (*inferred*). The same copies ran to the end with the write-back
 off, as radeon has it in AGP mode. So a
 driver set-up that works here can stop a real Prism.
 

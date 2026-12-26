@@ -30,7 +30,9 @@ flash placement and the early RAM accesses. It covers the firmware's
 accesses, not undocumented SHub reset values or read/write semantics. The
 chips repository's SN2 address map (``platforms/sn2/address-map.md``) and
 SHub description (``devices/shub/README.md``) distinguish public Linux
-definitions from unknown hardware behavior.
+definitions from unknown hardware behavior. The reads of a real Altix 350
+quoted on these pages are inferred: their owner has not published them and chips
+holds none of the output (``platforms/sn2/altix-350.md`` at ``87bcf9ec7``).
 
 Machine and firmware
 --------------------
@@ -52,7 +54,7 @@ adapter at device 3. The Altix 350 whose registers these pages quote has the
 IO10: its PROM prints ``IO10 card
 detected`` and Linux lists an IOC4 (``10a9:100a``) at device 1, a VIA USB
 controller (``1106:3038`` and ``1106:3104``) at 2, a Vitesse VSC7174 SATA
-controller (``1725:7174``) at 3 and a BCM5701 (``14e4:1645``) at 4 (*observed*).
+controller (``1725:7174``) at 3 and a BCM5701 (``14e4:1645``) at 4 (*inferred*).
 A Prism's base module has one too. Linux's IOC4 driver tells the cards apart by
 the device in slot 3 (*software expectation*, ``ioc4_variant()``). The IO10 is
 not modelled.
@@ -1192,7 +1194,7 @@ rating, the evidence for and against and what would settle it.
      - The registers' definitions with their write semantics.
    * - The error, mask and alias words the PROM writes at set-up (blind cells) reset to the header's values and read back what was written, except that a one written to an alias or a first-error word clears its bit, an alias reads as its register, and pulse, arm and undefined bits read 0
      - ``sgi-shub.c``
-     - Observed for the exceptions, on an Altix 350 at the EFI shell (:doc:`shub`); inferred for the rest. For: the PROM sets bits in them by read-modify-write. Against: no error sets a bit here, and the header's reset values are the only source.
+     - Inferred: the exceptions rest on an unpublished read of an Altix 350 at the EFI shell (:doc:`shub`), the rest on the header. For: the PROM sets bits in them by read-modify-write. Against: no error sets a bit here, and the header's reset values are the only source.
      - A trace of the registers' behaviour, or their definitions.
    * - The I/O interface registers the PROM sets up (``iio_*``) are stored 64-bit cells that read back what was written, except the undefined bits of the big window entries and the overflow count of the PIO request blocks
      - ``sgi-shub.c``

@@ -23,10 +23,10 @@ is in the chips repository, ``devices/router_nl4/registers.md`` and
 ``devices/router_nl4/README.md``. Facts are rated *established*,
 *observed*, *software expectation*, *inferred*, *approximation* or *unknown*, as
 in the SGI pages of the manual. A reading of the stock PROM is a *software
-expectation* here: it says what the PROM needs, not what the chip does. The
-*observed* values are from one router brick on an Altix 350, read with SGI's
-``errdmp`` at the EFI shell and over the L2. No register has a known reset
-value.
+expectation* here: it says what the PROM needs, not what the chip does. Values
+read from one router brick on an Altix 350, with SGI's ``errdmp`` at the EFI
+shell and over the L2, are *inferred*: their owner has not published the reads.
+No register has a known reset value.
 
 Sources
 -------
@@ -72,41 +72,41 @@ are, by position (*software expectation*, from the PROM's register table):
    * - 0
      - one bit
      - reads 1
-     - *observed*
+     - *inferred*
    * - 11:1
      - manufacturer
      - ``0x24``
-     - *observed*
+     - *inferred*
    * - 27:12
      - chip part
      - ``0x239``
-     - *observed*
+     - *inferred*
    * - 31:28
      - revision
      - 1
-     - *observed*
+     - *inferred*
    * - 39:32
      - one bit per port, port n at bit 31 + n
      - set for a port whose cable is up and whose far end is enabled
-     - *observed*
+     - *inferred*
    * - 43:40
      - port the request arrived on
      - the router port, 1 to 8
-     - *observed* for port 1
+     - *inferred* for port 1
    * - 47:44
      - position pins
      - ``0xf``, an ordinary router
-     - *observed*
+     - *inferred*
    * - 56:48
      - an error bit per port, A to H, and one for the local block
      - read 0; the model raises no error
-     - *observed*
+     - *inferred*
    * - 57
      - local power good
      - reads 0
-     - *observed*
+     - *inferred*
 
-The *observed* values are those of one router brick on an Altix 350, whose
+Those values are those of one router brick on an Altix 350, whose
 register 0 read ``0xf101_1023_9049`` over the L2 with the SHub on port A. The
 bit names are from SGI's register list for the chip. The PROM tests none of
 bit 0, bits 11:1, the revision, bits 56:48 or bit 57. The pin values of an
@@ -124,7 +124,7 @@ Register 0 takes no write.
 These registers do not store what is written:
 
 - The link state of a port, at ``+0x1898`` in its block, reads ``0x514e`` while
-  the port has a neighbour and ``0x7f3`` when it has none (*observed*; an empty
+  the port has a neighbour and ``0x7f3`` when it has none (*inferred*; an empty
   port was also read as ``0xbf3``). A write is accepted and has no effect.
 - The error clears, ``R4_LB_ERROR_CLEAR`` at ``0x2018`` and
   ``R4_PORTn_ERROR_CLEAR`` at ``+0x2208`` of a port, are aliases of the error
@@ -200,7 +200,7 @@ set).
      - ``R4_GLOBAL_PARM0`` and ``1``
      - storage; bits 23:16 of the first read 0 first
      - *software expectation*; real ones read ``0xf009`` and ``0x1f`` at the EFI
-       shell (*observed*)
+       shell (*inferred*)
    * - ``0x30``
      - ``R4_ASIC_TO_L1_STATUS``, mailbox transmit status
      - reads 0, always idle
@@ -261,12 +261,12 @@ set).
      - ``R4_PORTn_LLP_STATE``: send state in 15:10, receive state in 9:4, reset
        state in 3:0
      - above
-     - *observed*
+     - *inferred*
    * - port ``+0x2200``, ``+0x2208``, ``+0x2210``
      - ``R4_PORTn_ERROR_SUMMARY``, ``ERROR_CLEAR`` and ``FIRST_ERROR``
      - storage, its write-one-to-clear alias and storage. While the port has no
        neighbour bit 0, ``POWER_NOT_OK``, reads 1 in the first and the last
-     - *observed* (the bit, on all seven open ports of a router the PROM had
+     - *inferred* (the bit, on all seven open ports of a router the PROM had
        cleared); the clear is as above
    * - port ``+0x2218``
      - ``R4_PORTn_ERROR_REPORT_MASK``

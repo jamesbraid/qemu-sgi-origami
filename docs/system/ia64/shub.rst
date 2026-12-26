@@ -35,6 +35,8 @@ Sources
   tarball): names, one-line
   notes and fields, with no access types and no reset values.
 - ``errdmp`` register dumps of an Altix 350, one of them at the EFI shell.
+  Their owner has not published them, so a fact that rests only on them is
+  *inferred*.
 - The PROM's I/O interface setup (chips ``devices/shub_ii/README.md``,
   independently reviewed).
 - The interrupt delivery page (chips ``devices/shub/interrupts.md``,
@@ -188,7 +190,7 @@ core as a bus error. Access is little endian.
      - ``0x1_1006_0580``
      - Reads and writes the stored word. Reset is the ``shub-id`` property,
        default NASID 0, revision 3. Bits 27:0 always read ``0x4363049``: part
-       number ``0x4363``, manufacturer ``0x24`` and a fixed 1 (*observed*,
+       number ``0x4363``, manufacturer ``0x24`` and a fixed 1 (*inferred*,
        see `Hardware comparison`_). A write may change only bits 42:32
        (NASID), 45:44 and 52:48. Bits 27:0 of a write are ignored; a write
        that changes any other bit is refused.
@@ -223,13 +225,13 @@ core as a bus error. Access is little endian.
    * - ``SH_SCRATCH1`` / ``SH_SCRATCH1_ALIAS``
      - ``0x1_101d_0080`` / ``0x1_101d_0088``
      - One stored word, reset 0. A write to ``SH_SCRATCH1`` sets it. A write to
-       the alias sets it only while it reads 0. Both read the word (*observed*).
+       the alias sets it only while it reads 0. Both read the word (*inferred*).
    * - ``SH_SCRATCH2_ALIAS``
      - ``0x1_101d_0108``
-     - Reads ``SH_SCRATCH2`` (*observed*). A write is refused.
+     - Reads ``SH_SCRATCH2`` (*inferred*). A write is refused.
    * - ``SH_VEC_STATUS_ALIAS``
      - ``0x1_1007_4108``
-     - Reads the vector status (*observed*). A write is refused.
+     - Reads the vector status (*inferred*). A write is refused.
    * - ``lb_lock_status`` / ``lb_lock``
      - ``0x1_101d_0208`` / ``0x1_101d_0200``
      - ``SH_SCRATCH4_ALIAS`` and ``SH_SCRATCH4``, one bit. A read of the
@@ -299,7 +301,7 @@ core as a bus error. Access is little endian.
        read entries, CRB words, performance counters)
      - ``0x180_0000`` plus the II offset ``0x40_0000`` and up (global form)
      - Stored cells, reset 0, read back what was written, except the next two
-       and these (*observed*). The widget identity resets to
+       and these (*inferred*). The widget identity resets to
        ``0x3c12_0049``. The big window entries (``ITTE``) keep only bits 12:8
        and 4:0, their defined fields. The PIO request blocks (``IPRB``)
        drop bits 47:43, the overflow count (seen for bit 43, *inferred* for
@@ -450,7 +452,7 @@ core as a bus error. Access is little endian.
        is never delivered, so the word acts on nothing.
    * - PI-to-memory credit adjust
      - ``0x1_2005_0d80``, ``0x1_2006_0980``
-     - The first is stored, reset ``0x88c`` (the header's INIT, and *observed*),
+     - The first is stored, reset ``0x88c`` (the header's INIT, and *inferred*),
        which is what the PROM writes. The second reads 8 and takes no writes. The PROM tops up
        credits with a block transfer only when bits 5:0 read below 8.
    * - ``pio_write_status`` (2, stride 0x80)
@@ -491,7 +493,7 @@ core as a bus error. Access is little endian.
      - Theirs
      - Stored words. Offset, reset value and implemented bits are those of the
        2.4 header. 174 of them were read on an Altix 350: no bit outside a mask
-       was ever set, and 85 words held the reset value (*observed*); the
+       was ever set, and 85 words held the reset value (*inferred*); the
        others are credits, counters and status words the hardware or the PROM
        changes. Nothing counts or changes here, an *approximation*. Fourteen
        start something (a reset, a clock stop, a message, an injected error):
@@ -561,16 +563,16 @@ Ratings
   Model limits).
 - The election pair is stored as one word. A write to ``SH_SCRATCH1_ALIAS`` is
   visible at ``SH_SCRATCH1`` only if that reads 0, so the first writer wins.
-  Both read the same value on hardware (*observed*). What a write to the
+  Both read the same value on hardware (*inferred*). What a write to the
   alias does there is *unknown*; the first-writer
   latch is an *approximation* that lets exactly one processor win the PROM's
   election. It would be settled by a read of the register after two
   processors have written the alias.
 - The slice-present word (``SH_FSB_SYMMETRIC_AGENT_STATUS``) has an active bit
   for each front-side bus with a processor, in bits 1:0, and a ready bit 2.
-  An Altix 350 with both buses in use reads 7 (*observed*). Ready with one
+  An Altix 350 with both buses in use reads 7 (*inferred*). Ready with one
   active bit, and all bits 0 without a processor, are *inferred*.
-- The part number ``0x4363`` is *observed*. The locks are a *software
+- The part number ``0x4363`` is *inferred*. The locks are a *software
   expectation*: the PROM requires both to proceed. A part number outside the four its method tables know leaves a null
   method table, and the PROM calls through low memory with translation off.
   The model has no other part number to offer. Whether the hardware locks behave this way is *unknown*.
@@ -590,7 +592,7 @@ Ratings
   block).
 - The credit count of 8 at ``0x1_2006_0980``,
   ``SH_PI_PI2MD_REQUEST_VC_STATUS`` (``OUTPUT_CRD_STAT`` in bits 5:0), is what an
-  Altix 350 reads at the EFI shell (*observed*), and the PROM needs 8 to skip its
+  Altix 350 reads at the EFI shell (*inferred*), and the PROM needs 8 to skip its
   top-up. Its reset value and how the ``0x88c`` write to
   ``SH_PI_MD2PI_REQUEST_VC_CONFIG`` (``0x1_2005_0d80``) changes it are
   *unknown* (*approximation*).
@@ -634,7 +636,7 @@ Ratings
   times, never testing the value), the request and reply credit counts at
   ``0x1_1004_0100`` and ``0x1_1004_0180``, and ``0x1_1004_0300``. Each is a
   stored cell, in the same table as the words below. Bit 18 of ``lb_liq_ctl``,
-  the credit force the PROM sets, is a pulse and reads 0 (*observed*). The two credit counts
+  the credit force the PROM sets, is a pulse and reads 0 (*inferred*). The two credit counts
   reset to ``0x1f`` and the others to 0 (*approximation*: the reset values
   are *inferred* from the 2.4 header, and the page that lists them is not
   yet reviewed). The PROM then writes the CPU and I/O permission words
@@ -661,10 +663,10 @@ Ratings
   ``0x1_2006_0080`` and ``0x1_2006_0480``, which have no alias, clear the same
   way. The model raises no error in any of them, so all read 0. On hardware
   every alias whose register held still read the same as it, and all of these
-  words read 0 where the PROM had written ones (*observed*); that a one clears,
+  words read 0 where the PROM had written ones (*inferred*); that a one clears,
   and not any write, is *inferred*. A write to one of the registers
   themselves is refused, its effect being *unknown*.
-- Some words keep only part of a write (*observed*, with the field layout of
+- Some words keep only part of a write (*inferred*, with the field layout of
   SGI's register list): the arm bit of the directory and data error captures
   (bit 38 at ``0x1_0003_3000``, ``3020``, ``3800`` and ``3820``, bit 62 at
   ``3040`` and ``3840``, the same in ``0x1_0005_xxxx``, and bit 32 at
@@ -673,9 +675,9 @@ Ratings
 - The PROM reads the two network interface port status words at ``0x1_5000_0000``
   and ``0x1_5000_2000`` and counts a port as down unless the low nibble is 9
   (*software expectation*, ``devices/shub/memory-init.md`` in the chips repository).
-  A linked port reads exactly 9 (*observed*). A port with no cable reads 3, so
+  A linked port reads exactly 9 (*inferred*). A port with no cable reads 3, so
   the PROM skips neighbour discovery on it. On hardware such a port moves
-  among 1 to 6 and was read as 3 most often (*observed*); holding it at 3 is
+  among 1 to 6 and was read as 3 most often (*inferred*); holding it at 3 is
   an *approximation*.
 - The PROM's neighbour probe reads each port's error word at ``+0x48`` and
   wants bit 27 clear and the two counters constant, and reads the four flow
@@ -683,7 +685,7 @@ Ratings
   (*software expectation*, ``software/firmware/snprom/numalink-neighbours.md``
   in the chips repository, revision 792d8f5). The error word of a linked port
   reads 0, and that of a port with no cable ``0x0a00_0000``: ``POWER_NOT_OK`` in
-  bit 27 and ``RCV_LINK_RESET`` in 25 (*observed*, on every open port of an
+  bit 27 and ``RCV_LINK_RESET`` in 25 (*inferred*, on every open port of an
   Altix 350, some with ``0xff00`` in the check-byte error count below them). The
   PROM writes the word back without ``POWER_NOT_OK``, waits, and takes the port
   as unpowered if the bit has returned (*software expectation*). A write of any
@@ -691,7 +693,7 @@ Ratings
   counts errors here, and a write probably sets the counts).
   The flow words hold credit counts for one virtual channel each: a cap in
   bits 30:24, a dynamic count in 22:16 and a test count in 14:8. A linked port
-  reads ``0x1817_1800`` and a port with no cable ``0x1800`` (*observed*). On
+  reads ``0x1817_1800`` and a port with no cable ``0x1800`` (*inferred*). On
   hardware a linked port's counts move with traffic (``0x1717_1800`` and
   ``0x1818_1800`` were also read) and here they do not (*approximation*).
   The flow words refuse writes.
@@ -701,9 +703,9 @@ Ratings
   (``0x1_5003_03c0``, ``03d0`` and ``03f0``, ``0x200`` apart per port), reads
   the channel mode (``0x18``), and writes the link reset (``0x08``) and test
   control (``0x28``) while the port reads down. All are stored cells except the
-  link reset, whose two bits are pulses and read 0 (*observed*). The channel
+  link reset, whose two bits are pulses and read 0 (*inferred*). The channel
   mode resets to 5 and the test control to ``0xa0_0000_0a5f_ffff``, which
-  hardware reads on every port, up or down (*observed*); there the test
+  hardware reads on every port, up or down (*inferred*); there the test
   control's bit 61, a captured packet, is also set at times. With the channel
   mode at 5 the PROM does not write the test control (in a model run). The reset pulse does not change the status
   word, so the port stays down. The
@@ -726,7 +728,7 @@ Ratings
   read-modify-writes two flow words per port (``0x1_5003_03a0`` and
   ``0400``, ``0x200`` apart). All 729 words are stored 64-bit cells. The
   I/O interface's local and global tables keep only the valid bit and bits
-  5:0, so the ``0xf0f`` the PROM writes reads back as ``0xf`` (*observed*). The
+  5:0, so the ``0xf0f`` the PROM writes reads back as ``0xf`` (*inferred*). The
   others keep every bit, including the direction bits above the header's 6-bit
   mask. They reset to 0, except the five override words, which reset to the
   header's values (``0x8000_0000_0000_0000``, and ``0x8000_0000_0000_2000``
@@ -750,7 +752,7 @@ Ratings
   accepts any. Registers it never reads before writing are refused on a read before
   the first write instead.
 - ``shub_id`` resetting to NASID 0 is an *approximation*. Revision 3 is what an
-  Altix 350 reads (*observed*). The
+  Altix 350 reads (*inferred*). The
   PROM accepts any NASID and either revision constant, and 0 is the default
   a single node gets. Revision 3 selects the PROM's newer constants.
 - That a read of a lock status takes the lock is *inferred*: the header only
@@ -1090,7 +1092,8 @@ Model limits
 Hardware comparison
 -------------------
 
-The values rated *observed* above come from reads of an Altix 350 (one
+The values rated *inferred* above on the strength of a read come from reads of
+an Altix 350 that its owner has not published (one
 C-brick, two processors, a NUMAlink 4 router on NI0 and nothing on NI1) over
 its L2 with SGI's own diagnostic tools. It sat at the EFI shell on PROM 4.56
 with no operating system started. The model was run to the same point on the

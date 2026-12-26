@@ -34,7 +34,11 @@ reviewed. A reading of a shipped image is a *software expectation*. The
 qualified PROM is the Altix 350's, ``shub1snprom.bin`` from snprom 10.54 build
 70399 (SAL 5.04), SHA256
 ``51ccf9ad830b85ee6c88d6d73d2512322a86454e63db51c57454679283a34617``. No
-firmware bytes are distributed with QEMU.
+firmware bytes are distributed with QEMU. The facts rated *inferred* for a real
+C-brick's topology listing and its cabling to an IX-brick and an Altix 350 node
+are their owner's unpublished reads; no output is retained (chips
+``platforms/sn2/altix-3000.md``, "Reported from real machines", at
+``87bcf9ec7``).
 
 Machine
 -------
@@ -129,7 +133,7 @@ Network
 Each SHub has two NUMAlink ports. The C-brick's internal link joins NI0 of node
 0 to NI0 of node 1 (the cable ``cbrick-internal-link``, a midplane cable).
 Linux's topology listing of a real C-brick shows that link, NI0 to NI0, and the
-brick's cable to another machine on NI1 (*observed*). The guide gives each node
+brick's cable to another machine on NI1 (*inferred*). The guide gives each node
 one external NUMAlink connector (printed page 105, *established*). The model leaves NI1 and the
 external connectors uncabled. How a routerless C-brick keeps the two clocks
 in step is *unknown*: the slave node reads the master node's counter
@@ -155,7 +159,7 @@ links 12 and 13 is *inferred* from the crossbar.
 Which nodes have an I/O brick attached depends on the cabling, and no capture of
 a two-C-brick system settles it. On a real C-brick cabled to an IX-brick and an
 Altix 350 node, Linux placed the IX-brick's buses on the C-brick's node 1 only
-(*observed*): one XIO peer, on slab 1. The Altix
+(*inferred*): one XIO peer, on slab 1. The Altix
 3300 console capture records one line, ``Found I/O brick attached to
 module/001c04/slab/0/node``, on a system with two C-bricks, and reads it as the
 IX-brick hanging from the first C-brick's node 0 (chips
@@ -236,7 +240,7 @@ card, with its IOC4, ISP12160 and BCM5701, behind a PIC crossbar.
   PROM image's board name, ``IP41``, names the 3300's own board, which is why
   the catalogue's assembly is ``ip41``.
 - The two nodes are joined by an internal NUMAlink 4 link on NI0 of both. That
-  NI0 is the in-brick port is *observed* (above). The external connectors are
+  NI0 is the in-brick port is *inferred* (above). The external connectors are
   not cabled.
 - The IX-brick is dual-ported: XIO 10 joins node 0's XIO to the middle PIC's
   port A and XIO 11 joins node 1's to port B, and the catalogue records both
@@ -294,7 +298,7 @@ CR-brick
   evidence of a boot. The image reached ``Shell>`` on the model in one launcher run
   of a build that listed the topology as implemented (in a model run, below).
   Every node reports revision 3, as the SHub 1.2 nodes of a real Prism do
-  (*observed* there), so all SHub 1 machines take the same side of the PROM's
+  (*inferred* there), so all SHub 1 machines take the same side of the PROM's
   revision tests (the tests are *software expectation* in chips
   ``software/firmware/snprom/boot-sequence.md@83694df1``, unreviewed). That the
   IP57 node card is the Altix 350's board is *inferred*.
@@ -546,7 +550,7 @@ Behaviours and their ratings
      - *software expectation*
      - the L1's board record
    * - Internal link on NI0 of both nodes
-     - *observed*
+     - *inferred*
      - none
    * - One flash per node, the same PROM in both
      - *inferred*
@@ -629,7 +633,7 @@ Behaviours and their ratings
      - *inferred*
      - an IX-brick cabling drawing
    * - Bx2: every node reports SHub revision 3
-     - *observed* on a Prism's SHub 1.2
+     - *inferred* on a Prism's SHub 1.2
      - none
    * - Bx2: no L2
      - *approximation*
