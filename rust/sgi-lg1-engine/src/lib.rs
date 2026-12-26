@@ -27,6 +27,9 @@ const GO: u64 = 0x800;
 /// The first configuration register; the drawing registers end below 0x90.
 const CONFIG: u64 = 0x4790;
 const WORDS: usize = 0x40;
+/// The X server stores its pop-up colours in this colour-map bank, at the overlay pixel plus 0x10.
+const POPUP_BANK: usize = 3;
+const POPUP_COLOURS: u8 = 0x10;
 /// All planes writable, so a program that never stores XSTATE (the PROM) draws.
 const XSTATE_RESET: u32 = 0x00ff_0000;
 /// The displayed plane group selected, the value both initialisations store.
@@ -187,6 +190,8 @@ pub struct Board {
     /// The working stipple a draw uses, loaded by a no-op GO or by a draw without LSCONTINUE.
     ls: Stipple,
     fb: Vec<u8>,
+    /// The overlay planes, plane group 2: two bits a pixel, shown over the picture where not 0.
+    overlay: Vec<u8>,
     /// The window-id (CID) plane, plane group 3: two bits a pixel, never displayed.
     cid: Vec<u8>,
     /// The screen masks as the running draw sees them, taken from AUX2 when it starts.
@@ -238,6 +243,7 @@ impl Board {
             pos: Pos::default(),
             ls: Stipple::default(),
             fb: vec![0; FB_BYTES],
+            overlay: vec![0; FB_BYTES],
             cid: vec![0; FB_BYTES],
             clip: Clip::default(),
             dac: Dac::default(),
@@ -443,6 +449,10 @@ impl Board {
             let (bank, offset, nibble) = modes[usize::from(did)];
             let p = nibble.map_or(p, |shift| p >> shift & 0xf);
             *o = self.dac.rgb(bank, p.wrapping_add(offset));
+        }
+        let overlay = &self.overlay[line * WIDTH..(line + 1) * WIDTH];
+        for (o, &p) in out.iter_mut().zip(overlay).filter(|&(_, &p)| p != 0) {
+            *o = self.dac.entry(POPUP_BANK, POPUP_COLOURS + p);
         }
         let cursor = self.vc1.cursor();
         if let Some((c, codes)) = cursor.and_then(|c| Some((c, self.vc1.cursor_row(&c, line)?))) {

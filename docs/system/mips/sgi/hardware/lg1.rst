@@ -256,14 +256,13 @@ three off-chip ports the GO alias is the transfer strobe instead
      - ``AUX2``
      - 31 bits stored. Bits 31:29 are one plane-group code (0 none, 1 pixel
        planes, 2 overlay planes, 3 window-id planes); code 1 changes the
-       frame buffer, code 3 the CID plane, and a draw to any other group is
-       dropped. Resets to ``0x20000000``, which both initialisations store.
+       frame buffer, code 2 the overlay planes (:ref:`sgi-lg1-overlay`),
+       code 3 the CID plane, and a draw to any other group is dropped.
+       Resets to ``0x20000000``, which both initialisations store.
        Bits 3:0 enable the four screen masks, 7:4 are their polarity and
        23:8 their CID match nibbles (:ref:`sgi-lg1-gl-clip`).
-     - *software expectation* for the group code; *inferred* that a second
-       group needs no storage (a screen that shows one is the same); *unknown*
-       for the other low bits and for how a group other than the pixel
-       planes is seen
+     - *software expectation* for the group code; *unknown* for the
+       other low bits
    * - ``0x47d8``, ``0x47f4``
      - ``DIAGVRAM``, ``TOGGLECTXT``
      - 32 bits stored.
@@ -467,9 +466,11 @@ issued, *approximation* for the arithmetic: no source gives the chip's).
        latched start on; a row takes ``ceil(width / 4)`` words, the pixels
        past ``XENDI`` in the last read zero, and the next row starts on a
        fresh word with y stepping toward ``YENDI``, as for a PutImage with the
-       block bit. The read does not look at the plane group (the other groups
-       are not kept).
+       block bit. It reads the overlay planes with plane group 2 in ``AUX2``
+       and the pixel planes with any other.
      - *software expectation* for the word and the sequence; *inferred* that
+       plane group 2 reads the overlay planes, and an *approximation* that any
+       other group reads the pixel planes; *inferred* that
        the board pads rows to a word and for the pixels past ``XENDI``,
        which the server drops; *unknown* whether a real chip pads or runs on
    * - ``0x200121``
@@ -1193,8 +1194,36 @@ The board owns a console of 1024 by 768. A display line is the frame buffer
 row of that number; each pixel is looked up in the colour-map bank its
 display ID picks (:ref:`sgi-lg1-banks`) through the pixel mask, and the
 whole picture is black while ``SYS_CTL`` bit 2 is clear. The cursor
-(:ref:`sgi-lg1-cursor`) is drawn over the line. Lines are resolved when the
+(:ref:`sgi-lg1-cursor`) is drawn over the line, and the overlay planes
+(:ref:`sgi-lg1-overlay`) between the two (*approximation*: no source gives the
+order of the cursor and the overlay planes). Lines are resolved when the
 console updates, so drawing and colour-map changes show on the next update.
+
+.. _sgi-lg1-overlay:
+
+Overlay planes
+--------------
+
+Two more bits a pixel hold what goes over the picture, so that a pop-up menu
+can come and go without the windows below it being drawn again. IRIX 5.3's X
+server draws its menus in windows of a 2-plane overlay visual:
+
+- **Select.** A draw reaches the planes with plane group 2 in ``AUX2`` bits
+  31:29 (*software expectation*: ``OVERLAYPLANES`` in the shipped header
+  ``sys/lg1hw.h``, and the server stores ``0x40000000`` before it draws a menu).
+- **Depth.** Two bits are kept (*inferred* from the visual's depth and the plane
+  mask of 3 the server draws with).
+- **Transparency.** Value 0 shows the picture (*software expectation*: the
+  server's ``SERVER_OVERLAY_VISUALS`` property declares pixel 0 transparent).
+- **Colours.** Value ``v`` is entry ``0x10 + v`` of colour-map bank 3: the X
+  server stores a menu's light grey, black and near white in entries 0x11 to
+  0x13 there, then draws the menu's face with pixel 1 and its text with pixel 2.
+  While it did so it never used the Bt479's own overlay registers, which
+  ``sys/lg1hw.h`` names
+  (*software expectation* for the stores; *inferred* that the board shows the
+  overlay planes from those entries). The model fixes bank 3 and base 0x10
+  whatever the display ID, and does not apply the pixel mask, an
+  *approximation*.
 
 .. _sgi-lg1-interrupts:
 
@@ -1279,8 +1308,9 @@ or the PIC1's on the R3000 Indigo (:ref:`sgi-pic1-graphics-reset`),
 does the same when it is asserted, and nothing when it is released
 (*inferred*: the PROM clears the bit and sets it again before it probes for a
 board, and what a real board keeps through it is *unknown*). Migration carries the frame buffer and the rest of the board's state in
-version 1; the configuration properties come from the command line on both
-sides, and the console is repainted on load.
+version 1, and the overlay planes in a section of their own that is sent only
+when they hold something; the configuration properties come from the command
+line on both sides, and the console is repainted on load.
 
 .. _sgi-lg1-model-limits:
 
@@ -1319,7 +1349,8 @@ shifted read-backs, the configuration byte and the VC1 revision and counter,
 every command through the console's screendump so that the frame buffer,
 the colour map and the scan-out agree, glyph rows in both step directions,
 a scroll each way, the board-info probe and that it logs nothing, the pixel mask and the banks of both
-colour-map variants, two display IDs on two banks, the cursor and its clipping,
+colour-map variants, two display IDs on two banks, the overlay planes over the
+picture, the cursor and its clipping,
 the stippled fill, GetImage's discarded first read, the FIFO count and its
 interrupt, the retrace and FIFO interrupts reaching INT2 through the GIO line
 gates, the pixel DMA in both directions, through the MC's engine and through a
