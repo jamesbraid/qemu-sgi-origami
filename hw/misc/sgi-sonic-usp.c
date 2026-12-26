@@ -55,6 +55,7 @@ OBJECT_DECLARE_TYPE(SonicUSPState, SonicUSPClass, SGI_SONIC_USP)
 #define CSR_RESET           0x7c
 
 #define MISC_IRQ_ENABLE     (1u << 0)
+#define MISC_SCSI_DRAM      (1u << 1)
 #define MISC_COMMAND_MODE   (1u << 3)
 #define INT_SCSI            (1u << 4)
 
@@ -289,6 +290,26 @@ static void usp_scsi_pdma_write(void *opaque, uint32_t val)
                                  MEMTXATTRS_UNSPECIFIED);
 }
 
+/*
+ * With miscellaneous control bit 1 set, a column read of the dynamic RAM
+ * moves a word between the controller and that cell (inferred); the phase
+ * says which way.
+ */
+static void usp_scsi_dram(void *opaque, uint32_t *cell)
+{
+    SonicUSPState *s = opaque;
+    uint8_t phase = s->esp.esp.rregs[ESP_RSTAT] & 7;
+
+    if (!(s->csr[CSR_MISC / 4] & MISC_SCSI_DRAM) || !s->shared.drq) {
+        return;
+    }
+    if (phase == STAT_DI) {
+        *cell = usp_scsi_pdma_read(s) << 8;
+    } else if (phase == STAT_DO) {
+        usp_scsi_pdma_write(s, *cell >> 8);
+    }
+}
+
 /* The test register and the two reserved ones are not described. */
 static bool scsi_reg_known(unsigned int reg)
 {
@@ -480,6 +501,7 @@ static void usp_realize(PCIDevice *dev, Error **errp)
                        qemu_allocate_irq(usp_scsi_drq, s, 0));
     s->shared.scsi_read = usp_scsi_pdma_read;
     s->shared.scsi_write = usp_scsi_pdma_write;
+    s->shared.scsi_dram = usp_scsi_dram;
     s->shared.scsi_opaque = s;
     qemu_irq_raise(qdev_get_gpio_in(DEVICE(&s->esp), 1));
 
@@ -543,6 +565,7 @@ static const VMStateDescription vmstate_sonic_usp = {
         VMSTATE_BOOL(shared.pb14, SonicUSPState),
         VMSTATE_BOOL_V(scsi_irq, SonicUSPState, 2),
         VMSTATE_BOOL(shared.drq, SonicUSPState),
+        VMSTATE_UINT32_ARRAY(shared.ssram, SonicUSPState, USP_SSRAM_WORDS),
         VMSTATE_UINT8_ARRAY(ee_mem, SonicUSPState, EE_SIZE),
         VMSTATE_UINT8(ee_pins, SonicUSPState),
         VMSTATE_UINT8(ee_phase, SonicUSPState),
