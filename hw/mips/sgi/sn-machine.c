@@ -3717,11 +3717,11 @@ static DeviceState *sgi_machine_create_pic_crossbar(
 
 /*
  * The DS1744 timekeeper an IO9 board's policy selects, backed by its nvram<N>
- * stores; a missing pair leaves it unbacked unless @require_stores refuses.
+ * stores or, without them, blank with a running clock.
  */
 static DeviceState *sgi_machine_build_io9_ds1744(
     SGIMachineState *s, const SGIModelTopology *t, const SGIModelIoBoard *board,
-    bool require_stores, Error **errp)
+    Error **errp)
 {
     SGIModelSystemTimekeeper *policy = board->system_timekeeper;
     const char *data_name, *clock_name;
@@ -3739,11 +3739,6 @@ static DeviceState *sgi_machine_build_io9_ds1744(
     }
     if (!sgi_machine_nvram_backing(s, t, board, NULL,
                                    &data_name, &clock_name, errp)) {
-        return NULL;
-    }
-    if (require_stores && (!data_name || !clock_name)) {
-        error_setg(errp, "IO9 board '%s' requires its standard "
-                   "Timekeeper NVRAM and clock stores", board->id);
         return NULL;
     }
     rtc = qdev_new("ds1744");
@@ -3813,7 +3808,7 @@ static bool sgi_machine_instantiate_enclosure_pic(
         }
         if (record->system_timekeeper) {
             DeviceState *rtc = sgi_machine_build_io9_ds1744(s, t, record,
-                                                           false, errp);
+                                                           errp);
 
             if (!rtc) {
                 return false;
@@ -4671,7 +4666,7 @@ static bool sgi_machine_build_pic_io9(SGIMachineState *s,
             continue;
         }
         if (board->system_timekeeper) {
-            rtc = sgi_machine_build_io9_ds1744(s, t, board, true, errp);
+            rtc = sgi_machine_build_io9_ds1744(s, t, board, errp);
             if (!rtc) {
                 return false;
             }

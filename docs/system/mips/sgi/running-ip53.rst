@@ -9,8 +9,8 @@ The ``origin350``, ``onyx350``, ``tezro``, ``tezro-rack``, ``onyx4`` and
 ``onyx4-g2`` machines are serial software profiles on IP53 and IP59 node
 boards, each fixing a
 processor, memory, :term:`PIC` and IO9 population (:doc:`ip53`). They boot
-the same stock IP35 :term:`PROM` as the Origin 300 and start the same way:
-on stores that :doc:`/tools/qemu-sgi-machine-init` creates
+the same stock IP35 :term:`PROM` as the Origin 300 and start the same way,
+from ``-bios`` or on stores that :doc:`/tools/qemu-sgi-machine-init` creates
 (:doc:`running-ip35`). The machines refuse ``-kernel``.
 
 ``processor=`` picks the processor module, and with it the node board: the

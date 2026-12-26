@@ -6,6 +6,7 @@
  * backing is refused, and that the legacy -drive forms still work.
  */
 #include "qemu/osdep.h"
+#include "qemu/cutils.h"
 #include "libqtest.h"
 #include "sgi-compositions.h"
 #include "sgi-configurations.h"
@@ -1062,6 +1063,10 @@ static void test_module_nvram_refusals(void)
 /* Onyx 350 selects a DS1744-compatible IO9 timekeeper through nvram0. */
 #define ONYX350 "onyx350"
 #define DS1744_SIZE 32768
+/* The registers follow the SRAM; the test maps the part at a free address. */
+#define DS1744_CLOCK 0x7ff8
+#define DS1744_SECONDS 0x7ff9
+#define DS1744_TEST_BASE UINT64_C(0x50000000000)
 
 static void test_ds1744_bound(void)
 {
@@ -1081,6 +1086,39 @@ static void test_ds1744_bound(void)
     qtest_quit(qts);
     g_assert_cmpint(g_unlink(data), ==, 0);
     g_assert_cmpint(g_unlink(clock), ==, 0);
+    g_assert_cmpint(g_unlink(prom), ==, 0);
+}
+
+/* With no stores the IO9 boards still get a blank SRAM and a running clock. */
+static void test_ds1744_unbacked(void)
+{
+    static const char *const machines[] = {
+        "origin350 -smp 4 " SGI_UNRESERVED_RAM("2048M"),
+        ONYX350 " -smp 4 " SGI_UNRESERVED_RAM("8192M"),
+        "onyx4 -smp 4 " SGI_UNRESERVED_RAM("8192M"),
+        "tezro -smp 4 " SGI_UNRESERVED_RAM("4096M"),
+    };
+    g_autofree char *prom = make_sn1_prom();
+    g_autofree uint8_t *sram = g_malloc(DS1744_CLOCK);
+
+    for (size_t i = 0; i < ARRAY_SIZE(machines); i++) {
+        QTestState *qts = qtest_initf("-M %s -cpu R16000 -bios %s -S "
+                                      "-rtc base=2024-01-01T00:00:00,clock=vm "
+                                      "-display none", machines[i], prom);
+        uint8_t second;
+
+        qtest_sysbus_mmio_map(qts, "/machine/ds1744-io9", 0, DS1744_TEST_BASE);
+        /* The century register shows the part answers here. */
+        g_assert_cmphex(qtest_readb(qts, DS1744_TEST_BASE + DS1744_CLOCK),
+                        ==, 0x20);
+        qtest_memread(qts, DS1744_TEST_BASE, sram, DS1744_CLOCK);
+        g_assert_true(buffer_is_zero(sram, DS1744_CLOCK));
+        second = qtest_readb(qts, DS1744_TEST_BASE + DS1744_SECONDS);
+        qtest_clock_step(qts, 2000000000);
+        g_assert_cmphex(qtest_readb(qts, DS1744_TEST_BASE + DS1744_SECONDS),
+                        !=, second);
+        qtest_quit(qts);
+    }
     g_assert_cmpint(g_unlink(prom), ==, 0);
 }
 
@@ -1238,6 +1276,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-machine-storage/nvram/short-of-a-sector-refused",
                    test_nvram_short_of_a_sector_refused);
     qtest_add_func("/sgi-machine-storage/ds1744/bound", test_ds1744_bound);
+    qtest_add_func("/sgi-machine-storage/ds1744/unbacked",
+                   test_ds1744_unbacked);
     qtest_add_func("/sgi-machine-storage/expansion-flash/bound",
                    test_expansion_flash_bound);
     qtest_add_func("/sgi-machine-storage/expansion-flash/two-modules",

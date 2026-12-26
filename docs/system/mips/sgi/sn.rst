@@ -619,8 +619,8 @@ and a backing whose size is not the item's size.
        its NVRAM bound too. An NVRAM bound alone restores its calendar
        with no time added. The part is M48T35-compatible on IP27 and on
        the Origin 300 and Fuel, and DS1744-compatible on the IO9 of the
-       IP53 machines (:doc:`hardware/timekeepers`). The IP53 machines
-       require both stores and accept neither deprecated form below.
+       IP53 machines (:doc:`hardware/timekeepers`), which accept neither
+       deprecated form below.
    * - ``module<N>-nvram``
      - IP27
      - The 2048-byte configuration NVRAM of a module's system controller
