@@ -1824,6 +1824,225 @@ static void test_r10k_tlb_replaced_half(void)
     qtest_quit(qts);
 }
 
+/*
+ * tlb-replaced-*: a replaced entry stops translating at once (R10000 silicon
+ * errata, erratum 4). Wired at the last index pins every TLBWR to it.
+ */
+#define GONE_VA             0x00020000u
+#define GONE_ASID           5
+#define GONE_LO0            ((0x200 << 6) | 0x16)     /* not global */
+#define GONE_LO1            ((0x201 << 6) | 0x16)
+#define GONE_PHYS           0x00200000u
+#define GONE_OTHER_VA       0x00040000u
+#define GONE_WIRED_VA       0x00060000u
+#define GONE_GENERAL        0x600
+#define GONE_REFILL         0x900
+#define GONE_REFILLS_OFF    0x40
+#define GONE_READ_OFF       0x48
+#define OPC_JALR_RA         (0x09u | OPC_SPECIAL | (31 << 11))
+#define OPC_LW              (0x23u << 26)
+#define CP0_CAUSE               13
+
+typedef enum { GONE_LOAD, GONE_FETCH, GONE_EPC_READ } GoneCase;
+
+static void emit_li32(GuestImage *img, int rt, uint32_t value)
+{
+    emit_lui(img, rt, value >> 16);
+    emit_ori(img, rt, rt, value & 0xffff);
+}
+
+static void emit_gone_done(GuestImage *img)
+{
+    emit_lui(img, R_T0, STATE_KSEG1_HI);
+    emit_li32(img, R_T2, TLB_DONE_MAGIC);
+    emit_sd(img, R_T2, R_T0, TLB_DONE_OFF);
+    emit(img, OPC_SYNC);
+    unsigned int spin = img->pos;
+    emit_branch(img, OPC_BEQ, R_ZERO, R_ZERO, spin);
+    emit_nop(img);
+}
+
+static void emit_gone_replace(GuestImage *img)
+{
+    emit_tlb_write_random(img, GONE_OTHER_VA | GONE_ASID,
+                          (0x202 << 6) | 0x16, (0x203 << 6) | 0x16);
+}
+
+static void tlb_replaced_write_guest_image(int fd, GoneCase which)
+{
+    uint8_t *image = g_malloc0(TLB_IMAGE_SIZE);
+    GuestImage img = { .code = image, .pos = 0, .size = TLB_IMAGE_SIZE };
+    ssize_t written;
+
+    img.pos = VEC_XTLB_REFILL;
+    emit_fault_handler(&img, 2);
+    img.pos = VEC_CACHE_ERROR;
+    emit_fault_handler(&img, 3);
+
+    img.pos = VEC_TLB_REFILL;
+    if (which == GONE_EPC_READ) {
+        emit_branch(&img, OPC_BEQ, R_ZERO, R_ZERO, GONE_REFILL);
+        emit_nop(&img);
+    } else {
+        emit_fault_handler(&img, 1);
+    }
+
+    img.pos = VEC_GENERAL;
+    if (which == GONE_EPC_READ) {
+        emit_branch(&img, OPC_BEQ, R_ZERO, R_ZERO, GONE_GENERAL);
+        emit_nop(&img);
+
+        /* Count the refill, put the entry back and retry. */
+        img.pos = GONE_REFILL;
+        emit_lui(&img, R_T2, STATE_KSEG1_HI);
+        emit_ld(&img, R_T3, R_T2, GONE_REFILLS_OFF);
+        emit_addiu(&img, R_T3, R_T3, 1);
+        emit_sd(&img, R_T3, R_T2, GONE_REFILLS_OFF);
+        emit_tlb_write_random(&img, GONE_VA | GONE_ASID, GONE_LO0, GONE_LO1);
+        emit(&img, OPC_ERET);
+
+        /* A syscall is expected twice; anything else is reported. */
+        img.pos = GONE_GENERAL;
+        emit_mfc0(&img, R_T0, CP0_CAUSE);
+        emit(&img, mips_andi(R_T0, R_T0, 0x7c));
+        emit_addiu(&img, R_T1, R_ZERO, 8 << 2);
+        emit_branch(&img, OPC_BEQ, R_T0, R_T1, GONE_GENERAL + 0x80);
+        emit_nop(&img);
+        emit_fault_handler(&img, 4);
+
+        img.pos = GONE_GENERAL + 0x80;
+        emit_branch(&img, OPC_BNE, R_S0, R_ZERO, GONE_GENERAL + 0x100);
+        emit_nop(&img);
+        /* First syscall: replace the entry the caller is running from. */
+        emit_addiu(&img, R_S0, R_ZERO, 1);
+        emit_gone_replace(&img);
+        emit_mfc0(&img, R_T0, CP0_EPC);
+        emit_addiu(&img, R_T0, R_T0, 4);
+        emit_mtc0(&img, R_T0, CP0_EPC);
+        emit_ehb(&img);
+        emit(&img, OPC_ERET);
+
+        /*
+         * Second: as an emulating kernel, write a wired entry under ASID 0,
+         * then read the instruction at EPC with EXL set.
+         */
+        img.pos = GONE_GENERAL + 0x100;
+        emit_addiu(&img, R_T0, R_ZERO, 0);
+        emit_mtc0(&img, R_T0, CP0_INDEX);
+        emit_li32(&img, R_T0, GONE_WIRED_VA);
+        emit_mtc0(&img, R_T0, CP0_ENTRYHI);
+        emit_ehb(&img);
+        emit(&img, OPC_TLBWI);
+        emit_li32(&img, R_T0, GONE_VA | GONE_ASID);
+        emit_mtc0(&img, R_T0, CP0_ENTRYHI);
+        emit_ehb(&img);
+        emit_mfc0(&img, R_T1, CP0_EPC);
+        emit(&img, OPC_LW | (R_T1 << 21) | (R_T3 << 16));
+        emit_lui(&img, R_T2, STATE_KSEG1_HI);
+        emit_sd(&img, R_T3, R_T2, GONE_READ_OFF);
+        emit_gone_done(&img);
+    }
+
+    img.pos = 0;
+    emit_mfc0(&img, R_T0, CP0_STATUS);
+    emit_addiu(&img, R_T1, R_ZERO, STATUS_ERL_CLEAR);
+    emit_and(&img, R_T0, R_T0, R_T1);
+    emit_mtc0(&img, R_T0, CP0_STATUS);
+    emit_mtc0(&img, R_ZERO, CP0_PAGEMASK);
+    emit_addiu(&img, R_T0, R_ZERO, 63);
+    emit_mtc0(&img, R_T0, CP0_WIRED);
+    emit_addiu(&img, R_S0, R_ZERO, 0);
+    emit_ehb(&img);
+    emit_tlb_write_random(&img, GONE_VA | GONE_ASID, GONE_LO0, GONE_LO1);
+    emit_li32(&img, R_T1, GONE_VA);
+
+    switch (which) {
+    case GONE_LOAD:
+        emit_ld(&img, R_T3, R_T1, 0);
+        emit_gone_replace(&img);
+        emit_li32(&img, R_T1, GONE_VA);
+        emit_ld(&img, R_T3, R_T1, 0);
+        emit_gone_done(&img);
+        break;
+    case GONE_FETCH:
+        emit(&img, OPC_JALR_RA | (R_T1 << 21));
+        emit_nop(&img);
+        emit_gone_replace(&img);
+        emit(&img, OPC_JALR_RA | (R_T1 << 21));
+        emit_nop(&img);
+        emit_gone_done(&img);
+        break;
+    case GONE_EPC_READ:
+        emit_jr(&img, R_T1);
+        emit_nop(&img);
+        break;
+    }
+    g_assert_cmpuint(img.pos, <=, TLB_IMAGE_SIZE);
+
+    written = write(fd, image, TLB_IMAGE_SIZE);
+    g_assert_cmpint(written, ==, TLB_IMAGE_SIZE);
+    g_free(image);
+}
+
+static void test_r10k_tlb_replaced(gconstpointer opaque)
+{
+    GoneCase which = GPOINTER_TO_INT(opaque);
+    g_autofree char *image = NULL;
+    uint8_t page[8];
+    QTestState *qts;
+    int fd;
+    SgiWait w;
+
+    fd = g_file_open_tmp("mips64-r10k-tlb-gone-XXXXXX", &image, NULL);
+    g_assert_cmpint(fd, >=, 0);
+    tlb_replaced_write_guest_image(fd, which);
+    close(fd);
+
+    qts = qtest_initf("-M origin200 -m 64M "
+                      "-cpu R10000 -bios %s -accel tcg "
+                      "-no-reboot -no-shutdown -S", image);
+    unlink(image);
+    if (which == GONE_FETCH) {
+        stl_be_p(page, 0x03e00008);                    /* jr ra */
+        stl_be_p(page + 4, mips_nop());
+    } else {
+        stl_be_p(page, 0x0000000c);                    /* syscall */
+        stl_be_p(page + 4, 0x0000000c);
+    }
+    qtest_memwrite(qts, GONE_PHYS, page, sizeof(page));
+    qtest_qmp_assert_success(qts, "{'execute':'cont'}");
+
+    sgi_wait_start(&w, "guest fault or done");
+    for (;;) {
+        uint64_t done = qtest_readq(qts, STATE_PHYS + TLB_DONE_OFF);
+        uint64_t epc = qtest_readq(qts, STATE_PHYS + TLB_FAULT_OFF + 24);
+
+        if (done || epc) {
+            break;
+        }
+        sgi_wait_pause(&w, POLL_INTERVAL_US);
+    }
+
+    if (which == GONE_EPC_READ) {
+        /* One refill on return to the page, and the read then succeeds. */
+        g_assert_cmphex(qtest_readq(qts, STATE_PHYS + TLB_FAULT_OFF), ==, 0);
+        g_assert_cmpuint(qtest_readq(qts, STATE_PHYS + GONE_REFILLS_OFF),
+                         ==, 1);
+        g_assert_cmphex((uint32_t)qtest_readq(qts,
+                                              STATE_PHYS + GONE_READ_OFF),
+                        ==, 0x0000000c);
+    } else {
+        /* The 32-bit refill vector, TLBL, at the replaced page. */
+        g_assert_cmphex(qtest_readq(qts, STATE_PHYS + TLB_FAULT_OFF), ==, 1);
+        g_assert_cmphex(qtest_readq(qts, STATE_PHYS + TLB_FAULT_OFF + 8) &
+                        0x7c, ==, 2 << 2);
+        g_assert_cmphex(qtest_readq(qts, STATE_PHYS + TLB_FAULT_OFF + 16), ==,
+                        GONE_VA);
+    }
+
+    qtest_quit(qts);
+}
+
 #define COUNT_IMAGE_SIZE    0x1000
 #define COUNT_DONE_OFF      0x60
 #define COUNT_FAULT_OFF     0x68
@@ -2290,12 +2509,6 @@ static void test_r10k_fpu_fast_path(void)
 static void emit_cache(GuestImage *img, int op, int base)
 {
     emit(img, OPC_CACHE | (base << 21) | (op << 16));
-}
-
-static void emit_li32(GuestImage *img, int rt, uint32_t value)
-{
-    emit_lui(img, rt, value >> 16);
-    emit_ori(img, rt, rt, value & 0xffff);
 }
 
 #define SOFT_READY_OFF          0x40
@@ -4704,6 +4917,13 @@ int main(int argc, char **argv)
                    test_r10k_tlb_interleaved);
     qtest_add_func("/sn0/tcg/tlb-replaced-half",
                    test_r10k_tlb_replaced_half);
+    qtest_add_data_func("/sn0/tcg/tlb-replaced-load",
+                        GINT_TO_POINTER(GONE_LOAD), test_r10k_tlb_replaced);
+    qtest_add_data_func("/sn0/tcg/tlb-replaced-fetch",
+                        GINT_TO_POINTER(GONE_FETCH), test_r10k_tlb_replaced);
+    qtest_add_data_func("/sn0/tcg/tlb-replaced-epc-read",
+                        GINT_TO_POINTER(GONE_EPC_READ),
+                        test_r10k_tlb_replaced);
     for (unsigned int i = 0; i < ARRAY_SIZE(asid_cases); i++) {
         qtest_add_data_func(asid_cases[i].path, &asid_cases[i],
                             test_r10k_tlb_asid);

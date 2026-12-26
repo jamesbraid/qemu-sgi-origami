@@ -323,14 +323,16 @@ static void test_kernel_address_in_user_mode(void)
 
 /*
  * x-query-mips-tlb reads TLB and CP0 state on the selected CPU thread.
- * With Wired = 63, two tlbwr writes replace entry 63 and retain the first
- * as a shadow; report the live entry, optional shadow and selected CPU ASID
- * on a two-node machine.
+ * With Wired = 63, two tlbwr writes replace entry 63; the R10000 keeps no
+ * trace of the first.  Report the live entries and the selected CPU's ASID on
+ * a two-node machine.
  */
 
 #define NB_TLB          64
 #define WIRED           (NB_TLB - 1)
 #define TLB_INDEX_VALUE 9
+/* tlbwi below Wired: an entry with an uncached, clean odd half that stays. */
+#define KEPT_INDEX      1
 #define BASE_ASID       5
 #define MB_STRIDE       32
 
@@ -340,6 +342,7 @@ static void test_kernel_address_in_user_mode(void)
 #define SECOND_VPN2     0x00600000u
 #define SECOND_PFN0     0x00300000u
 #define SECOND_PFN1     0x00301000u
+#define KEPT_VPN2       0x00800000u
 
 /* EntryLo: PFN from bit 6, C in 5:3, D bit 2, V bit 1, G bit 0. */
 #define FIRST_LO0       ((FIRST_PFN0 >> 6) | (3 << 3) | 0x6)
@@ -354,7 +357,7 @@ static uint32_t mailbox_of(unsigned int cpu)
 }
 
 /*
- * Each CPU uses ASID 5 plus its index; its first pair is non-global
+ * Each CPU uses ASID 5 plus its index; its first and kept pairs are non-global
  * with an uncached odd half, its second is global, then it flags a mailbox.
  */
 static void tlb_query_build_image(SN0Image *p)
@@ -392,6 +395,12 @@ static void tlb_query_build_image(SN0Image *p)
     sn0_emit_li64(p, SN0_R_T0, ((uint64_t)FIRST_UC1 << 62) | FIRST_LO1);
     sn0_emit_dmtc0(p, SN0_R_T0, SN0_CP0_ENTRYLO1);
     sn0_emit_tlbwr(p);
+    sn0_emit_i(p, SN0_OPC_ADDIU, 0, SN0_R_T0, KEPT_INDEX);
+    sn0_emit_mtc0(p, SN0_R_T0, SN0_CP0_INDEX);
+    sn0_emit_li(p, SN0_R_T0, KEPT_VPN2);
+    sn0_emit_or(p, SN0_R_T0, SN0_R_T0, SN0_R_S1);
+    sn0_emit_mtc0(p, SN0_R_T0, SN0_CP0_ENTRYHI);
+    sn0_emit_tlbwi(p);
     sn0_emit_li(p, SN0_R_T0, SECOND_VPN2);
     sn0_emit_or(p, SN0_R_T0, SN0_R_T0, SN0_R_S1);
     sn0_emit_mtc0(p, SN0_R_T0, SN0_CP0_ENTRYHI);
@@ -485,19 +494,23 @@ static void check_tlb(QTestState *qts, unsigned int cpu)
     g_assert_cmpint(qdict_get_int(state, "index"), ==, TLB_INDEX_VALUE);
     g_assert_cmpint(qdict_get_int(state, "wired"), ==, WIRED);
     g_assert_cmpint(qdict_get_int(state, "nb-tlb"), ==, NB_TLB);
-    g_assert_cmpint(qdict_get_int(state, "tlb-in-use"), ==, NB_TLB + 1);
+    g_assert_cmpint(qdict_get_int(state, "tlb-in-use"), ==, NB_TLB);
     entries = qdict_get_qlist(state, "entries");
     g_assert_cmpuint(qlist_size(entries), ==, NB_TLB);
     g_assert_false(qdict_get_bool(entry_at(entries, 0), "valid0"));
+    assert_entry(entry_at(entries, KEPT_INDEX), KEPT_INDEX, KEPT_VPN2, asid,
+                 false, FIRST_PFN0, true, 3, FIRST_PFN1, false, 2, FIRST_UC1);
     assert_entry(entry_at(entries, WIRED), WIRED, SECOND_VPN2, asid, true,
                  SECOND_PFN0, true, 3, SECOND_PFN1, true, 3, 0);
     qobject_unref(response);
 
     response = query_tlb(qts, cpu, true, &state);
     entries = qdict_get_qlist(state, "entries");
-    g_assert_cmpuint(qlist_size(entries), ==, NB_TLB + 1);
-    assert_entry(entry_at(entries, NB_TLB), NB_TLB, FIRST_VPN2, asid, false,
-                 FIRST_PFN0, true, 3, FIRST_PFN1, false, 2, FIRST_UC1);
+    g_assert_cmpuint(qlist_size(entries), ==, NB_TLB);
+    for (unsigned int i = 0; i < NB_TLB; i++) {
+        g_assert_cmphex(qdict_get_uint(entry_at(entries, i), "vpn2"), !=,
+                        FIRST_VPN2);
+    }
     qobject_unref(response);
 }
 
@@ -889,8 +902,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sn0/syscall-trace/one-syscall", test_syscall_trace);
     qtest_add_func("/sn0/debug-translate/kernel-address-in-user-mode",
                    test_kernel_address_in_user_mode);
-    qtest_add_func("/sn0/tlb-query/live-and-shadow", test_query);
-    qtest_add_func("/sn0/tlb-query/live-and-shadow-on-cpu2", test_query_cpu2);
+    qtest_add_func("/sn0/tlb-query/replaced-entry", test_query);
+    qtest_add_func("/sn0/tlb-query/replaced-entry-on-cpu2", test_query_cpu2);
     qtest_add_func("/sn0/debug-breakpoint/filtered-stop", test_filtered_stop);
     qtest_add_func("/sn0/debug-breakpoint/filtered-stop-on-cpu2",
                    test_filtered_stop_on_cpu2);
