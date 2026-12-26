@@ -775,11 +775,28 @@ static unsigned int exec_insn(DSP56300State *s, uint32_t addr, bool in_int)
     return 1 + s->ext;
 }
 
+void dsp56300_irq_set_order(DSP56300State *s, const uint8_t *vectors,
+                            unsigned int n)
+{
+    memset(s->irq_order, 0, sizeof(s->irq_order));
+    for (unsigned int i = 0; i < n; i++) {
+        s->irq_order[(vectors[i] >> 1) & 0x7f] = i + 1;
+    }
+    s->irq_best_valid = false;
+}
+
+/* Tie-break key within an IPL: the device's order, then the vector. */
+static unsigned int irq_key(const DSP56300State *s, unsigned int idx)
+{
+    return s->irq_order[idx] ? s->irq_order[idx] : 256 + idx;
+}
+
 /*
- * Highest priority acceptable interrupt, or -1; the lowest vector wins a
- * tie. The result is cached: it only changes when something is raised,
- * lowered or taken, or when SR.I changes, so a masked request that stays
- * pending costs a compare per instruction, not a scan.
+ * Highest priority acceptable interrupt, or -1; within an IPL the device's
+ * order wins, else the lowest vector. The result is cached: it only changes
+ * when something is raised, lowered or taken, or when SR.I changes, so a
+ * masked request that stays pending costs a compare per instruction, not a
+ * scan.
  */
 static int irq_arbitrate(DSP56300State *s)
 {
@@ -799,7 +816,9 @@ static int irq_arbitrate(DSP56300State *s)
         if (s->irq_ipl[i] != 3 && s->irq_ipl[i] < mask) {
             continue;
         }
-        if (best < 0 || s->irq_ipl[i] > s->irq_ipl[best]) {
+        if (best < 0 || s->irq_ipl[i] > s->irq_ipl[best] ||
+            (s->irq_ipl[i] == s->irq_ipl[best] &&
+             irq_key(s, i) < irq_key(s, best))) {
             best = i;
         }
     }

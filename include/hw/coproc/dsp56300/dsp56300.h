@@ -186,6 +186,7 @@ struct DSP56300State {
     uint8_t irq_pending[128];
     uint8_t irq_ipl[128];
     uint8_t irq_level[128];
+    uint8_t irq_order[128];     /* 1 + rank in the device's order, or 0 */
     unsigned int irq_count;
     int irq_best;               /* cached arbitration result */
     unsigned int irq_best_mask; /* SR.I it was computed for */
@@ -254,6 +255,14 @@ void dsp56300_irq_raise(DSP56300State *s, uint32_t vector, unsigned int ipl);
 void dsp56300_irq_raise_level(DSP56300State *s, uint32_t vector,
                               unsigned int ipl);
 void dsp56300_irq_lower(DSP56300State *s, uint32_t vector);
+
+/*
+ * Priority within one IPL, highest first, for a part whose order differs
+ * from the vector order (the DSP56001 family ranks the host above the SSI).
+ * Vectors not listed rank below the listed ones, by vector.
+ */
+void dsp56300_irq_set_order(DSP56300State *s, const uint8_t *vectors,
+                            unsigned int n);
 
 /* Register access for devices, tests and the monitor; no side effects. */
 uint32_t dsp56300_get_reg(const DSP56300State *s, unsigned int reg);

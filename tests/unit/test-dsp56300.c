@@ -1403,6 +1403,37 @@ static void test_interrupt_priority(void)
     g_free(f);
 }
 
+static void test_interrupt_order(void)
+{
+    static const uint8_t order[] = { 0x30, 0x0c };
+    Fixture *f = fx_new();
+
+    /* Same IPL: the lower vector (0x0c) wins unless a device ranks it. */
+    LOAD(f, 0x0c, 0x0d0300, NOP);
+    LOAD(f, 0x30, 0x0d0310, NOP);
+    LOAD(f, 0x100, NOP, NOP, WAIT, WAIT);
+    f->d.pc = 0x100;
+    f->d.sr &= ~SR_I_MASK;
+    dsp56300_irq_raise(&f->d, 0x30, 1);
+    dsp56300_irq_raise(&f->d, 0x0c, 1);
+    dsp56300_step(&f->d);
+    g_assert_cmphex(f->d.pc, ==, 0x300);
+    g_free(f);
+
+    f = fx_new();
+    LOAD(f, 0x0c, 0x0d0300, NOP);
+    LOAD(f, 0x30, 0x0d0310, NOP);
+    LOAD(f, 0x100, NOP, NOP, WAIT, WAIT);
+    f->d.pc = 0x100;
+    f->d.sr &= ~SR_I_MASK;
+    dsp56300_irq_set_order(&f->d, order, sizeof(order));
+    dsp56300_irq_raise(&f->d, 0x30, 1);
+    dsp56300_irq_raise(&f->d, 0x0c, 1);
+    dsp56300_step(&f->d);
+    g_assert_cmphex(f->d.pc, ==, 0x310);
+    g_free(f);
+}
+
 static void test_interrupt_mask(void)
 {
     Fixture *f = fx_new();
@@ -2137,6 +2168,7 @@ int main(int argc, char **argv)
     g_test_add_func("/dsp56300/irq/fast", test_fast_interrupt);
     g_test_add_func("/dsp56300/irq/long-rti", test_long_interrupt_and_rti);
     g_test_add_func("/dsp56300/irq/priority", test_interrupt_priority);
+    g_test_add_func("/dsp56300/irq/order", test_interrupt_order);
     g_test_add_func("/dsp56300/irq/mask", test_interrupt_mask);
     g_test_add_func("/dsp56300/irq/level", test_level_interrupt);
     g_test_add_func("/dsp56300/irq/trap", test_trap_is_not_maskable);
