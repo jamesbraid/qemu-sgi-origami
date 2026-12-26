@@ -59,25 +59,22 @@
 #define STORAGE_BINDING ",expansion-storage.0=expansion-enclosure=cfg"
 #define BOOT_FLASH_IP35 (16 * 1024 * 1024)
 
-#define IO9_TIMEKEEPER ",nvram0=sgi-ds1742-data-io9," \
-    "nvram0-clock=sgi-ds1742-clock-io9"
-
 /* Launch inputs a machine needs that its description leaves out. */
 typedef struct LaunchExtra {
     const char *name;
     const char *machine_options;   /* appended to -M */
     bool storage;                  /* binds the expansion configuration */
-    bool io9;                      /* needs IO9 timekeeper backends */
+    bool io9;                      /* binds the IO9 timekeeper stores */
 } LaunchExtra;
 
 static const LaunchExtra launch_extras[] = {
     { "fuel", FUEL_IDENTITY },
-    { "origin350", IO9_TIMEKEEPER, .io9 = true },
-    { "onyx350", IO9_TIMEKEEPER, .io9 = true },
-    { "onyx4", IO9_TIMEKEEPER, .io9 = true },
-    { "onyx4-g2", IO9_TIMEKEEPER, .io9 = true },
-    { "tezro", IO9_TIMEKEEPER, .io9 = true },
-    { "tezro-rack", IO9_TIMEKEEPER, .io9 = true },
+    { "origin350", .io9 = true },
+    { "onyx350", .io9 = true },
+    { "onyx4", .io9 = true },
+    { "onyx4-g2", .io9 = true },
+    { "tezro", .io9 = true },
+    { "tezro-rack", .io9 = true },
     { "origin300-numalink-pci-expansion", STORAGE_BINDING, true },
     { "origin300-pci-expansion", STORAGE_BINDING, true },
 };
@@ -97,7 +94,7 @@ typedef struct MachineCase {
     bool ip35;             /* takes the IP35 PROM size */
     bool ip32;             /* has an explicit caller-owned ROM */
     bool storage;          /* binds the expansion configuration storage */
-    bool io9;              /* needs IO9 timekeeper backends */
+    bool io9;              /* has IO9 timekeepers */
     bool unmarked;         /* exposes no synthetic identity */
     bool checks_serial;    /* its host id is compared for serial 42 */
     unsigned int nodes;    /* the catalogue's node count, 0 if not listed */
@@ -548,9 +545,6 @@ static void test_machine_serials(const void *data)
     O2ProductTest product = { 0 };
     g_autofree char *storage = NULL;
     g_autofree char *drive = NULL;
-    g_autofree char *io9_data = NULL;
-    g_autofree char *io9_clock = NULL;
-    g_autofree char *io9_drives = NULL;
     Inventory inv = {
         .roms = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
                                       g_free),
@@ -581,24 +575,14 @@ static void test_machine_serials(const void *data)
         drive = g_strdup_printf("-drive if=none,id=cfg,file=%s,format=raw",
                                 storage);
     }
-    if (c->io9) {
-        io9_data = blank_image(0x8000);
-        io9_clock = blank_image(16);
-        io9_drives = g_strdup_printf(
-            "-drive if=none,id=sgi-ds1742-data-io9,file=%s,format=raw "
-            "-drive if=none,id=sgi-ds1742-clock-io9,file=%s,format=raw",
-            io9_data, io9_clock);
-    }
     if (!c->ip32 && c->networks) {
         const char *rest = c->args + strlen(machine);
 
-        qts = qtest_initf("-M %s,emu-id=42%s %s %s %s -display none -S",
-                          machine, rest, prom_option,
-                          drive ? drive : "", io9_drives ? io9_drives : "");
+        qts = qtest_initf("-M %s,emu-id=42%s %s %s -display none -S",
+                          machine, rest, prom_option, drive ? drive : "");
     } else {
-        qts = qtest_initf("-M %s %s %s %s -display none -S", c->args,
-                          prom_option, drive ? drive : "",
-                          io9_drives ? io9_drives : "");
+        qts = qtest_initf("-M %s %s %s -display none -S", c->args,
+                          prom_option, drive ? drive : "");
     }
     walk(qts, &inv, "/machine");
     if (c->checks_serial) {
@@ -648,10 +632,6 @@ static void test_machine_serials(const void *data)
     } else {
         g_unlink(prom);
     }
-    if (io9_data) {
-        g_unlink(io9_data);
-        g_unlink(io9_clock);
-    }
     if (storage) {
         g_unlink(storage);
     }
@@ -670,8 +650,6 @@ static char *serial_for_number(const MachineCase *c, unsigned int number,
     const char *rest = c->args + strlen(machine);
     g_autofree char *prom = blank_image(c->ip35 ? IP35_PROM_SIZE :
                                         IP27_FLASH_SIZE);
-    g_autofree char *io9_data = NULL;
-    g_autofree char *io9_clock = NULL;
     g_autofree char *storage = NULL;
     g_autoptr(GString) extra = g_string_new("");
     Inventory inv = {
@@ -687,18 +665,8 @@ static char *serial_for_number(const MachineCase *c, unsigned int number,
     char *serial;
 
     inv.l1_macs = macs;
-    if (c->io9) {
-        io9_data = blank_image(0x8000);
-        io9_clock = blank_image(16);
-    }
     if (c->storage) {
         storage = blank_image(EXPANSION_STORAGE);
-    }
-    if (io9_data) {
-        g_string_append_printf(extra,
-            " -drive if=none,id=sgi-ds1742-data-io9,file=%s,format=raw"
-            " -drive if=none,id=sgi-ds1742-clock-io9,file=%s,format=raw",
-            io9_data, io9_clock);
     }
     if (storage) {
         g_string_append_printf(extra,
@@ -732,10 +700,6 @@ static char *serial_for_number(const MachineCase *c, unsigned int number,
     g_hash_table_destroy(inv.barcodes);
     g_hash_table_destroy(inv.l1_instances);
     g_unlink(prom);
-    if (io9_data) {
-        g_unlink(io9_data);
-        g_unlink(io9_clock);
-    }
     if (storage) {
         g_unlink(storage);
     }
@@ -882,6 +846,26 @@ static const LaunchExtra *launch_extra(const char *name)
     return NULL;
 }
 
+/* Bind blank media to the timekeepers, which an IO9 does not start without. */
+static void append_timekeepers(GString *machine, GString *blockdevs,
+                               QDict *configuration)
+{
+    const QListEntry *entry;
+
+    QLIST_FOREACH_ENTRY(qdict_get_qlist(configuration, "stores"), entry) {
+        QDict *item = qobject_to(QDict, qlist_entry_obj(entry));
+        const char *name = qdict_get_str(item, "name");
+
+        if (g_str_has_prefix(name, "nvram")) {
+            g_string_append_printf(machine, ",%s=%s", name, name);
+            g_string_append_printf(blockdevs, " -blockdev driver=null-co,"
+                                   "node-name=%s,size=%" PRId64
+                                   ",read-zeroes=on", name,
+                                   qdict_get_int(item, "size"));
+        }
+    }
+}
+
 static bool boot_flash_is_ip35(QDict *configuration)
 {
     const QListEntry *entry;
@@ -953,6 +937,9 @@ static GPtrArray *described_cases(void)
         const char *id = qdict_get_str(configuration, "id");
         const LaunchExtra *extra = launch_extra(name);
         QDict *memory = qdict_get_qdict(configuration, "memory");
+        g_autoptr(GString) machine = g_string_new(
+            qdict_get_str(configuration, "options"));
+        g_autoptr(GString) blockdevs = g_string_new("");
         MachineCase *c;
         const QListEntry *net;
 
@@ -968,6 +955,9 @@ static GPtrArray *described_cases(void)
         c->ip32 = g_str_has_prefix(qdict_get_str(configuration, "machine"), "o2");
         c->storage = extra && extra->storage;
         c->io9 = extra && extra->io9;
+        if (c->io9) {
+            append_timekeepers(machine, blockdevs, configuration);
+        }
         c->unmarked = g_strv_contains(unmarked_machines, qdict_get_str(
             configuration, "machine"));
         c->checks_serial = case_checks_serial(name);
@@ -991,13 +981,14 @@ static GPtrArray *described_cases(void)
          * this test never touches the pages.
          */
         c->args = g_strdup_printf(
-            "%s%s -cpu %s -smp %" PRId64 " %s%" PRId64 "M",
-            qdict_get_str(configuration, "options"),
-            extra ? extra->machine_options : "",
+            "%s%s -cpu %s -smp %" PRId64 " %s%" PRId64 "M%s",
+            machine->str,
+            extra && extra->machine_options ? extra->machine_options : "",
             qdict_get_str(configuration, "cpu"),
             qdict_get_int(configuration, "smp"),
             mib >= 16384 ? "-machine memory-backend=ram -object "
-            "memory-backend-ram,reserve=off,id=ram,size=" : "-m ", mib);
+            "memory-backend-ram,reserve=off,id=ram,size=" : "-m ", mib,
+            blockdevs->str);
         g_ptr_array_add(cases, c);
     }
     qtest_quit(qts);
