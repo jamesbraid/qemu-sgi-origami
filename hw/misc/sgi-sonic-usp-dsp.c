@@ -893,6 +893,13 @@ static uint32_t *board_word(SonicUspDsp *d, DSP56300Space sp, uint32_t addr,
     return NULL;
 }
 
+/* Data cells the host fills with update code that the DSP then runs from P. */
+static const struct {
+    uint32_t base, words;
+} upd_range[] = {
+    { 0xb000, 0x800 }, { 0x7a00, 0x500 }, { 0x9800, 0x400 }, { 0x9800, 0x400 },
+};
+
 /*
  * One 32K word RAM seen at 0x4000-0xbfff in X and Y; below it X folds up
  * by 0x8000 and Y by 0x4000, keeping the spaces apart at 0x3000.
@@ -901,6 +908,9 @@ static uint32_t *ext_word(SonicUspDsp *d, DSP56300Space sp, uint32_t addr)
 {
     switch (sp) {
     case DSP56300_SPACE_P:
+        if (addr - upd_range[d->index].base < upd_range[d->index].words) {
+            return &d->sram[addr - USP_SRAM_BASE];
+        }
         if (addr >= USP_PEXT_BASE) {
             return &d->pext[addr - USP_PEXT_BASE];
         }

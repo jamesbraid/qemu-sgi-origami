@@ -1104,6 +1104,46 @@ static void test_dsp_external_pram(void)
     board_quit(&b);
 }
 
+/*
+ * Each DSP runs update code the host writes into data RAM, so a stretch of P
+ * shows the Y cells there. Outside it P stays apart from the data RAM.
+ */
+static void test_dsp_update_code(void)
+{
+    static const struct {
+        uint32_t base, words;
+    } upd[4] = {
+        { 0xb000, 0x800 }, { 0x7a00, 0x500 }, { 0x9800, 0x400 },
+        { 0x9800, 0x400 },
+    };
+    Board b = board_start("", true);
+
+    board_enable(&b);
+    reset_dsps(&b);
+    for (unsigned int n = 0; n < 4; n++) {
+        dsp_load_monitor(&b, n);
+    }
+    settle(&b);
+    for (unsigned int n = 0; n < 4; n++) {
+        uint32_t lo = upd[n].base, hi = upd[n].base + upd[n].words - 1;
+
+        mon_write(&b, n, true, lo, 0x123456);
+        mon_write(&b, n, true, hi, 0x654321);
+        g_assert_cmphex(mon_read_p(&b, n, lo), ==, 0x123456);
+        g_assert_cmphex(mon_read_p(&b, n, hi), ==, 0x654321);
+        mon_write_p(&b, n, lo + 1, 0x0a0b0c);
+        g_assert_cmphex(mon_read(&b, n, true, lo + 1), ==, 0x0a0b0c);
+        mon_write(&b, n, true, lo - 1, 0x111111);
+        mon_write(&b, n, true, hi + 1, 0x222222);
+        g_assert_cmphex(mon_read_p(&b, n, lo - 1), ==, 0);
+        g_assert_cmphex(mon_read_p(&b, n, hi + 1), ==, 0);
+    }
+    /* The ranges differ: DSP 0's is not DSP 2's. */
+    mon_write(&b, 2, true, 0xb000, 0x333333);
+    g_assert_cmphex(mon_read_p(&b, 2, 0xb000), ==, 0);
+    board_quit(&b);
+}
+
 /* X:0xfffd keeps what is written and is logged once per DSP. */
 static void test_dsp_pctl(void)
 {
@@ -2718,6 +2758,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-sonic-usp/dsp/bcr-reset", test_dsp_bcr_reset);
     qtest_add_func("/sgi-sonic-usp/dsp/external-ram", test_dsp_external_ram);
     qtest_add_func("/sgi-sonic-usp/dsp/external-pram", test_dsp_external_pram);
+    qtest_add_func("/sgi-sonic-usp/dsp/update-code", test_dsp_update_code);
     qtest_add_func("/sgi-sonic-usp/dsp/pctl", test_dsp_pctl);
     qtest_add_func("/sgi-sonic-usp/dsp/sci", test_dsp_sci);
     qtest_add_func("/sgi-sonic-usp/dsp/address-bus", test_dsp_address_bus);
