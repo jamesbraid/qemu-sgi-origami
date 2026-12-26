@@ -24,9 +24,10 @@ Linux's headers and the PROM's accesses are *software expectation* here, even
 where the chips repository grades a definition *established*: they say what
 software computes, not what the chip does. SGI's register list gives every
 register's name and fields (*established*) but no access types and no reset
-values. The *observed* values are from register dumps of a real Prism's two
-TIOs, one of them taken as the machine restarted, before the PROM had set the
-TIOs up. Where the page
+values. Values read from register dumps of a real Prism's two TIOs are
+*inferred*, because their owner has not published the dumps. One of them was
+taken as the machine restarted, before the PROM had set the TIOs up, so it
+shows a warm restart and not a reset. Where the page
 says the PROM, it means the SHub 1 PROM, SAL 5.04, as read in the chips
 repository (``devices/tio/prom-access-shub1.md``, below).
 
@@ -144,9 +145,11 @@ refused. The TIO's answer carries its NASID as the source.
 Registers
 ---------
 
-Every access is 8 bytes and 8-byte aligned. A word whose reset value both of a
-Prism's TIOs show, and that holds configuration or credits, resets to it
-(*observed*; ``tio_resets`` in the source lists them). Among them are the
+Every access is 8 bytes and 8-byte aligned. A word that both of a Prism's TIOs
+held in the dump taken at a warm restart, and that holds configuration or
+credits, resets to that value. A warm restart's value is not a reset value, so
+the choice is *inferred* (the owner's unpublished read; ``tio_resets`` in the
+source lists the words). Among them are the
 processor permission words ``0x9006_0000`` to ``0x9006_0180`` and
 ``0xb000_8880`` to ``0xb000_88b8``, all ones, the ICE's credit and time-out
 words and the ports' channel words. The other storage words read 0 in those
