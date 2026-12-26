@@ -114,6 +114,7 @@
 #define BCM_PCI_MISC_CTL        0x68
 #define BCM_CHIPID_BCM5701      0x0105u
 #define BCM_ASICREV_BCM5701     0x0u            /* chip id >> 12 */
+#define BCM_CHIPID_BCM5704      0x2003u
 
 /* The MII management registers and the PHY-access command bits. */
 #define BCM_MI_COMM             0x044cu
@@ -234,6 +235,23 @@
 /* Interrupts. */
 #define BCM_MBX_IRQ0_LO         0x0204u
 #define BCM_PCI_PCISTATE        0x70
+#define BCM_PCI_DUAL_MAC_CTRL   0xb8
+
+/* The BCM5704 NVRAM interface. */
+#define BCM_NVRAM_CMD           0x7000u
+#define BCM_NVRAM_WRDATA        0x7008u
+#define BCM_NVRAM_ADDR          0x700cu
+#define BCM_NVRAM_RDDATA        0x7010u
+#define BCM_NVRAM_SWARB         0x7020u
+#define BCM_NVRAM_CMD_DONE      0x08u
+#define BCM_NVRAM_CMD_DOIT      0x10u
+#define BCM_NVRAM_CMD_WR        0x20u
+#define BCM_NVRAM_CMD_SEQ       0x180u  /* first and last */
+#define BCM_NVRAM_MAGIC         0x669955aau
+#define BCM_SWARB_SET(n)        (1u << (n))
+#define BCM_SWARB_CLR(n)        (0x10u << (n))
+#define BCM_SWARB_WON(n)        (0x100u << (n))
+#define BCM_SWARB_REQ(n)        (0x1000u << (n))
 #define BCM_PCISTATE_INTR_NA    0x00000002u   /* INTR_NOT_ACTIVE */
 #define BCM_MISCCTL_MASK_INTR   0x00000002u   /* MISC_CTL.MASK_PCI_INTR */
 #define BCM_MISCCTL_WORDSWAP    0x00000008u   /* MISC_CTL.ENDIAN_WORDSWAP */
@@ -2158,6 +2176,38 @@ static void test_misc_ctl_asic_revision(const void *data)
     g_assert_cmphex((misc_ctl >> 16) >> 12, ==, BCM_ASICREV_BCM5701);
 
     bcm_close(&b);
+}
+
+/* A dword write to 0x68 must leave the chip id in the upper half alone. */
+static void test_misc_ctl_chip_id_read_only(const void *data)
+{
+    const unsigned fn = GPOINTER_TO_UINT(data);
+    QTestState *qts = qtest_initf(BCM_MACHINE
+                                  " -netdev user,id=n0"
+                                  " -device bcm570x,model=%s,addr=%02x.0,"
+                                  "netdev=n0", fn ? "bcm5704" : "bcm5701",
+                                  BCM_SLOT);
+    QPCIBus *bus = qpci_init_sgi_bridge(qts, NULL);
+    QPCIDevice *dev = qpci_device_find(bus, QPCI_DEVFN(BCM_SLOT, 0));
+    uint32_t id = fn ? BCM_CHIPID_BCM5704 : BCM_CHIPID_BCM5701;
+
+    g_assert_nonnull(dev);
+    qpci_config_writel(dev, BCM_PCI_MISC_CTL, 0);
+    g_assert_cmphex(qpci_config_readl(dev, BCM_PCI_MISC_CTL), ==, id << 16);
+    qpci_config_writel(dev, BCM_PCI_MISC_CTL, 0xffff0000);
+    g_assert_cmphex(qpci_config_readl(dev, BCM_PCI_MISC_CTL) >> 16, ==, id);
+
+    if (fn) {
+        g_free(dev);
+        dev = qpci_device_find(bus, QPCI_DEVFN(BCM_SLOT, 1));
+        g_assert_nonnull(dev);
+        qpci_config_writel(dev, BCM_PCI_MISC_CTL, 0);
+        g_assert_cmphex(qpci_config_readl(dev, BCM_PCI_MISC_CTL), ==,
+                        id << 16);
+    }
+    g_free(dev);
+    qpci_free_sgi_bridge(bus);
+    qtest_quit(qts);
 }
 
 /*
@@ -7459,6 +7509,230 @@ static void test_dual_port_present_and_independent(const void *data)
     qtest_quit(qts);
 }
 
+/* Per-function identity: interrupt pin, dual-MAC control, PCI-X capability. */
+static void test_dual_port_function_identity(const void *data)
+{
+    const bool pcix = GPOINTER_TO_UINT(data);
+    QTestState *qts = qtest_initf(BCM_MACHINE
+                                  " -netdev user,id=n0"
+                                  " -device bcm570x,model=bcm5704,addr=%02x.0,"
+                                  "netdev=n0%s", BCM_SLOT,
+                                  pcix ? ",pci-x=on,pm-cap=on" : "");
+    QPCIBus *bus = qpci_init_sgi_bridge(qts, NULL);
+    QPCIBar bar;
+    unsigned fn;
+
+    for (fn = 0; fn < 2; fn++) {
+        QPCIDevice *dev = qpci_device_find(bus, QPCI_DEVFN(BCM_SLOT, fn));
+        uint8_t cap;
+
+        g_assert_nonnull(dev);
+        qpci_device_enable(dev);
+        bar = qpci_iomap(dev, 0, NULL);
+        /* INTA on function 0, INTB on function 1. */
+        g_assert_cmphex(qpci_config_readb(dev, PCI_INTERRUPT_PIN), ==, 1 + fn);
+        /* The MAC id is hardwired and the channel mask reads zero. */
+        g_assert_cmphex(qpci_config_readl(dev, BCM_PCI_DUAL_MAC_CTRL), ==,
+                        fn << 2);
+        qpci_config_writel(dev, BCM_PCI_DUAL_MAC_CTRL, 0xffffffff);
+        g_assert_cmphex(qpci_config_readl(dev, BCM_PCI_DUAL_MAC_CTRL), ==,
+                        fn << 2);
+        g_assert_cmphex(qpci_io_readl(dev, bar, BCM_PCI_DUAL_MAC_CTRL), ==,
+                        fn << 2);
+        /* tg3 needs the capability on a conventional bus too. */
+        cap = bcm_find_cap(dev, PCI_CAP_ID_PCIX);
+        g_assert_cmpuint(cap, !=, 0);
+        g_assert_cmphex(qpci_config_readl(dev, BCM_PCI_PCISTATE) & 0x4, ==,
+                        pcix ? 0 : 0x4);
+        g_assert_cmpuint(bcm_find_cap(dev, PCI_CAP_ID_PM) != 0, ==, pcix);
+        qpci_iounmap(dev, bar);
+        g_free(dev);
+    }
+    qpci_free_sgi_bridge(bus);
+    qtest_quit(qts);
+}
+
+/* Function 1 takes the next -nic; with none its address is fn 0's plus one. */
+static void test_dual_port_second_backend(const void *data)
+{
+    const bool nic = GPOINTER_TO_UINT(data);
+    QTestState *qts = qtest_initf(BCM_MACHINE
+                                  " -netdev user,id=n0"
+                                  " -device bcm570x,model=bcm5704,addr=%02x.0,"
+                                  "netdev=n0,mac=52:54:00:ab:cd:ef%s",
+                                  BCM_SLOT,
+                                  nic ? " -nic user,model=bcm570x,"
+                                        "mac=52:54:00:11:22:33" : "");
+    QPCIBus *bus = qpci_init_sgi_bridge(qts, NULL);
+    QPCIDevice *fn0 = qpci_device_find(bus, QPCI_DEVFN(BCM_SLOT, 0));
+    QPCIDevice *fn1 = qpci_device_find(bus, QPCI_DEVFN(BCM_SLOT, 1));
+    g_autofree char *net = qtest_hmp(qts, "info network");
+    const char *second;
+
+    g_assert_cmphex(ind_mem_readl_dev(fn0, 0x0c14), ==, 0x484b5254);
+    g_assert_cmphex(ind_mem_readl_dev(fn0, 0x0c18), ==, 0x00abcdef);
+    g_assert_cmphex(ind_mem_readl_dev(fn1, 0x0c14), ==, 0x484b5254);
+    g_assert_cmphex(ind_mem_readl_dev(fn1, 0x0c18), ==,
+                    nic ? 0x00112233 : 0x00abcdf0);
+    /* With a -nic, a second NIC hangs off a backend of its own. */
+    second = strstr(net, "macaddr=52:54:00:11:22:33");
+    g_assert_cmpint(second && strstr(second, "\\ "), ==, nic);
+    g_free(fn0);
+    g_free(fn1);
+    qpci_free_sgi_bridge(bus);
+    qtest_quit(qts);
+}
+
+static uint32_t nvram_read_dev(QPCIDevice *dev, uint32_t addr)
+{
+    ind_reg_writel_dev(dev, BCM_NVRAM_ADDR, addr);
+    ind_reg_writel_dev(dev, BCM_NVRAM_CMD, BCM_NVRAM_CMD_DONE |
+                       BCM_NVRAM_CMD_DOIT | BCM_NVRAM_CMD_SEQ);
+    g_assert_cmphex(ind_reg_readl_dev(dev, BCM_NVRAM_CMD) &
+                    (BCM_NVRAM_CMD_DONE | BCM_NVRAM_CMD_DOIT), ==,
+                    BCM_NVRAM_CMD_DONE);
+    return ind_reg_readl_dev(dev, BCM_NVRAM_RDDATA);
+}
+
+static void nvram_write_dev(QPCIDevice *dev, uint32_t addr, uint32_t val)
+{
+    ind_reg_writel_dev(dev, BCM_NVRAM_WRDATA, val);
+    ind_reg_writel_dev(dev, BCM_NVRAM_ADDR, addr);
+    ind_reg_writel_dev(dev, BCM_NVRAM_CMD, BCM_NVRAM_CMD_DONE |
+                       BCM_NVRAM_CMD_DOIT | BCM_NVRAM_CMD_WR |
+                       BCM_NVRAM_CMD_SEQ);
+    g_assert_cmphex(ind_reg_readl_dev(dev, BCM_NVRAM_CMD) &
+                    (BCM_NVRAM_CMD_DONE | BCM_NVRAM_CMD_DOIT), ==,
+                    BCM_NVRAM_CMD_DONE);
+}
+
+typedef struct DualPort {
+    QTestState *qts;
+    QPCIBus *bus;
+    QPCIDevice *fn[2];
+} DualPort;
+
+static void dual_open(DualPort *d)
+{
+    d->qts = qtest_initf(BCM_MACHINE
+                         " -netdev user,id=n0"
+                         " -device bcm570x,model=bcm5704,addr=%02x.0,"
+                         "netdev=n0,mac=52:54:00:ab:cd:ef", BCM_SLOT);
+    d->bus = qpci_init_sgi_bridge(d->qts, NULL);
+    d->fn[0] = qpci_device_find(d->bus, QPCI_DEVFN(BCM_SLOT, 0));
+    d->fn[1] = qpci_device_find(d->bus, QPCI_DEVFN(BCM_SLOT, 1));
+    g_assert_nonnull(d->fn[0]);
+    g_assert_nonnull(d->fn[1]);
+}
+
+static void dual_close(DualPort *d)
+{
+    g_free(d->fn[0]);
+    g_free(d->fn[1]);
+    qpci_free_sgi_bridge(d->bus);
+    qtest_quit(d->qts);
+}
+
+/* The part holds the magic and one address copy per function, seen by both. */
+static void test_nvram_image(void)
+{
+    DualPort d;
+
+    dual_open(&d);
+    for (unsigned fn = 0; fn < 2; fn++) {
+        g_assert_cmphex(nvram_read_dev(d.fn[fn], 0), ==, BCM_NVRAM_MAGIC);
+        g_assert_cmphex(nvram_read_dev(d.fn[fn], 0x7c), ==, 0x484b5254);
+        g_assert_cmphex(nvram_read_dev(d.fn[fn], 0x80), ==, 0x00abcdef);
+        g_assert_cmphex(nvram_read_dev(d.fn[fn], 0xcc), ==, 0x484b5254);
+        g_assert_cmphex(nvram_read_dev(d.fn[fn], 0xd0), ==, 0x00abcdf0);
+    }
+    dual_close(&d);
+}
+
+/* The PROM sizes the part by reading until the contents repeat. */
+static void test_nvram_address_wraps(void)
+{
+    DualPort d;
+
+    dual_open(&d);
+    g_assert_cmphex(nvram_read_dev(d.fn[0], 0x100), ==, BCM_NVRAM_MAGIC);
+    g_assert_cmphex(nvram_read_dev(d.fn[0], 0x2000), ==, BCM_NVRAM_MAGIC);
+    g_assert_cmphex(nvram_read_dev(d.fn[0], 0xffff7c), ==, 0x484b5254);
+    dual_close(&d);
+}
+
+/* A written word is seen by both functions; a reset loads the own MAC copy. */
+static void test_nvram_mac_registers_load_from_it(void)
+{
+    DualPort d;
+
+    dual_open(&d);
+    g_assert_cmphex(ind_reg_readl_dev(d.fn[1], BCM_MAC_ADDR_0_LOW), ==,
+                    0xabcdf0);
+    nvram_write_dev(d.fn[0], 0xd0, 0x00112233);
+    g_assert_cmphex(nvram_read_dev(d.fn[1], 0xd0), ==, 0x00112233);
+    /* The registers change at power-up, not when the part does. */
+    g_assert_cmphex(ind_reg_readl_dev(d.fn[1], BCM_MAC_ADDR_0_LOW), ==,
+                    0xabcdf0);
+    ind_reg_writel_dev(d.fn[1], BCM_MISC_CFG, BCM_MISCCFG_RESET);
+    g_assert_cmphex(ind_reg_readl_dev(d.fn[1], BCM_MAC_ADDR_0_LOW), ==,
+                    0x00112233);
+    g_assert_cmphex(ind_reg_readl_dev(d.fn[0], BCM_MAC_ADDR_0_LOW), ==,
+                    0xabcdef);
+    dual_close(&d);
+}
+
+/* Software requests: the lowest set one wins and keeps the part. */
+static void test_nvram_arbitration(void)
+{
+    DualPort d;
+    QPCIDevice *dev;
+
+    dual_open(&d);
+    dev = d.fn[0];
+    g_assert_cmphex(ind_reg_readl_dev(dev, BCM_NVRAM_SWARB), ==, 0);
+    ind_reg_writel_dev(dev, BCM_NVRAM_SWARB, BCM_SWARB_SET(1));
+    g_assert_cmphex(ind_reg_readl_dev(dev, BCM_NVRAM_SWARB), ==,
+                    BCM_SWARB_REQ(1) | BCM_SWARB_WON(1));
+    ind_reg_writel_dev(dev, BCM_NVRAM_SWARB, BCM_SWARB_SET(0));
+    g_assert_cmphex(ind_reg_readl_dev(dev, BCM_NVRAM_SWARB), ==,
+                    BCM_SWARB_REQ(0) | BCM_SWARB_REQ(1) | BCM_SWARB_WON(1));
+    ind_reg_writel_dev(dev, BCM_NVRAM_SWARB, BCM_SWARB_CLR(1));
+    g_assert_cmphex(ind_reg_readl_dev(dev, BCM_NVRAM_SWARB), ==,
+                    BCM_SWARB_REQ(0) | BCM_SWARB_WON(0));
+    ind_reg_writel_dev(dev, BCM_NVRAM_SWARB, BCM_SWARB_CLR(0));
+    g_assert_cmphex(ind_reg_readl_dev(dev, BCM_NVRAM_SWARB), ==, 0);
+    dual_close(&d);
+}
+
+/* The functions do not contend: an approximation of the chained arbiters. */
+static void test_nvram_arbitration_per_function(void)
+{
+    DualPort d;
+
+    dual_open(&d);
+    ind_reg_writel_dev(d.fn[0], BCM_NVRAM_SWARB, BCM_SWARB_SET(1));
+    ind_reg_writel_dev(d.fn[1], BCM_NVRAM_SWARB, BCM_SWARB_SET(1));
+    g_assert_cmphex(ind_reg_readl_dev(d.fn[1], BCM_NVRAM_SWARB), ==,
+                    BCM_SWARB_REQ(1) | BCM_SWARB_WON(1));
+    dual_close(&d);
+}
+
+/* A function's core reset drops its own lock only. */
+static void test_nvram_lock_dropped_by_core_reset(void)
+{
+    DualPort d;
+
+    dual_open(&d);
+    ind_reg_writel_dev(d.fn[0], BCM_NVRAM_SWARB, BCM_SWARB_SET(1));
+    ind_reg_writel_dev(d.fn[1], BCM_NVRAM_SWARB, BCM_SWARB_SET(1));
+    ind_reg_writel_dev(d.fn[0], BCM_MISC_CFG, BCM_MISCCFG_RESET);
+    g_assert_cmphex(ind_reg_readl_dev(d.fn[0], BCM_NVRAM_SWARB), ==, 0);
+    g_assert_cmphex(ind_reg_readl_dev(d.fn[1], BCM_NVRAM_SWARB), ==,
+                    BCM_SWARB_REQ(1) | BCM_SWARB_WON(1));
+    dual_close(&d);
+}
+
 /*
  * Both functions' per-function state migrates independently. Each function is
  * a full PCI device with its own VMStateDescription at its own devfn, so no
@@ -7503,6 +7777,8 @@ static void test_dual_port_survives_migration(const void *data)
                     BCM_BUFMGR_ENABLE | BCM_BUFMGR_ATTN);
     ind_mem_writel_dev(from0, 0x0c1c, 0xaaaa0000);
     ind_mem_writel_dev(from1, 0x0c1c, 0xbbbb1111);
+    nvram_write_dev(from0, 0x40, 0xc0ffee00);
+    ind_reg_writel_dev(from1, BCM_NVRAM_SWARB, BCM_SWARB_SET(1));
     ind_reg_writel_dev(from0, BCM_MAC_ADDR_0_HIGH, 0x0000a1a2);
     ind_reg_writel_dev(from0, BCM_MAC_ADDR_0_LOW, 0xa3a4a5a6);
     ind_reg_writel_dev(from1, BCM_MAC_ADDR_0_HIGH, 0x0000b1b2);
@@ -7531,6 +7807,10 @@ static void test_dual_port_survives_migration(const void *data)
     to_bar0 = qpci_iomap(to0, 0, NULL);
     to_bar1 = qpci_iomap(to1, 0, NULL);
 
+    g_assert_cmphex(nvram_read_dev(to1, 0x40), ==, 0xc0ffee00);
+    g_assert_cmphex(ind_reg_readl_dev(to1, BCM_NVRAM_SWARB), ==,
+                    BCM_SWARB_REQ(1) | BCM_SWARB_WON(1));
+    g_assert_cmphex(ind_reg_readl_dev(to0, BCM_NVRAM_SWARB), ==, 0);
     g_assert_cmphex(ind_mem_readl_dev(to0, 0x0c1c), ==, 0xaaaa0000);
     g_assert_cmphex(ind_mem_readl_dev(to1, 0x0c1c), ==, 0xbbbb1111);
     g_assert_cmphex(ind_reg_readl_dev(to0, BCM_BUFMGR_MODE), ==,
@@ -7666,6 +7946,10 @@ int main(int argc, char **argv)
                         test_mi_busy_clears);
     qtest_add_data_func("/bcm570x/misc-ctl-asic-revision", NULL,
                         test_misc_ctl_asic_revision);
+    qtest_add_data_func("/bcm570x/misc-ctl-chip-id-read-only-bcm5701",
+                        GUINT_TO_POINTER(0), test_misc_ctl_chip_id_read_only);
+    qtest_add_data_func("/bcm570x/misc-ctl-chip-id-read-only-bcm5704",
+                        GUINT_TO_POINTER(1), test_misc_ctl_chip_id_read_only);
     qtest_add_data_func("/bcm570x/mac-address-mailbox", NULL,
                         test_mac_address_mailbox);
     qtest_add_data_func("/bcm570x/mac-address-registers", NULL,
@@ -7882,6 +8166,23 @@ int main(int argc, char **argv)
                         test_transmit_zero_length_descriptor);
     qtest_add_data_func("/bcm570x/dual-port-present-and-independent", NULL,
                         test_dual_port_present_and_independent);
+    qtest_add_data_func("/bcm570x/dual-port-function-identity/conventional",
+                        GUINT_TO_POINTER(0), test_dual_port_function_identity);
+    qtest_add_data_func("/bcm570x/dual-port-function-identity/pci-x",
+                        GUINT_TO_POINTER(1), test_dual_port_function_identity);
+    qtest_add_data_func("/bcm570x/dual-port-second-backend/none",
+                        GUINT_TO_POINTER(0), test_dual_port_second_backend);
+    qtest_add_data_func("/bcm570x/dual-port-second-backend/nic",
+                        GUINT_TO_POINTER(1), test_dual_port_second_backend);
+    qtest_add_func("/bcm570x/nvram/image", test_nvram_image);
+    qtest_add_func("/bcm570x/nvram/address-wraps", test_nvram_address_wraps);
+    qtest_add_func("/bcm570x/nvram/mac-registers-load-from-it",
+                   test_nvram_mac_registers_load_from_it);
+    qtest_add_func("/bcm570x/nvram/arbitration", test_nvram_arbitration);
+    qtest_add_func("/bcm570x/nvram/arbitration-per-function",
+                   test_nvram_arbitration_per_function);
+    qtest_add_func("/bcm570x/nvram/lock-dropped-by-core-reset",
+                   test_nvram_lock_dropped_by_core_reset);
     qtest_add_data_func("/bcm570x/dual-port-survives-migration", NULL,
                         test_dual_port_survives_migration);
 
