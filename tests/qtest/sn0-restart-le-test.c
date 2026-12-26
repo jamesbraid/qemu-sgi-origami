@@ -65,7 +65,8 @@ static void build_image(uint8_t *img, bool le_in_flash)
     }
 }
 
-static QTestState *start(unsigned int smp, bool le_in_flash, const char *extra)
+static QTestState *start_word(unsigned int smp, bool le_in_flash,
+                              uint32_t word, const char *extra)
 {
     g_autofree uint8_t *img = g_malloc(IMAGE_SIZE);
     g_autofree char *bios = NULL;
@@ -74,6 +75,10 @@ static QTestState *start(unsigned int smp, bool le_in_flash, const char *extra)
 
     g_assert_cmpint(fd, >=, 0);
     build_image(img, le_in_flash);
+    if (word) {
+        stl_be_p(img + CONFIG_MODE, word);
+        stq_be_p(img + CONFIG_MAGIC, 0x69703237636f6e66ULL);
+    }
     g_assert_cmpint(write(fd, img, IMAGE_SIZE), ==, IMAGE_SIZE);
     close(fd);
     qts = qtest_initf("-M origin200 -m 128M -smp %u -bios %s -accel tcg %s",
@@ -82,7 +87,12 @@ static QTestState *start(unsigned int smp, bool le_in_flash, const char *extra)
     return qts;
 }
 
-/* A bound flash is left as written; a -bios image's mode word is replaced. */
+static QTestState *start(unsigned int smp, bool le_in_flash, const char *extra)
+{
+    return start_word(smp, le_in_flash, 0, extra);
+}
+
+/* A bound flash is left as written; a -bios image keeps only its bit 15. */
 static void flash_image(uint8_t *img, uint32_t word, bool signed_block)
 {
     memset(img, 0, FLASH_SIZE);
@@ -238,10 +248,8 @@ static void test_snapshot_load(void)
  * Bit 15 clear in the flash word comes up little-endian with no harness
  * restart, and both cold resets load it again.
  */
-static void test_flash_word_little(void)
+static void check_flash_word_little(QTestState *qts)
 {
-    QTestState *qts = start_flash(MODE_WORD_LE, true, "");
-
     check_little_endian(qts, 1);
     g_assert_true(order_is(qts, "little"));
     for (int hub = 1; hub >= 0; hub--) {
@@ -255,6 +263,16 @@ static void test_flash_word_little(void)
         g_assert_true(order_is(qts, "little"));
     }
     qtest_quit(qts);
+}
+
+static void test_flash_word_little(void)
+{
+    check_flash_word_little(start_flash(MODE_WORD_LE, true, ""));
+}
+
+static void test_bios_word_little(void)
+{
+    check_flash_word_little(start_word(1, true, MODE_WORD_LE, ""));
 }
 
 /* The stock word stays big-endian, as does a clear bit in an unsigned block. */
@@ -505,6 +523,8 @@ int main(int argc, char **argv)
     qtest_add_func("/mips64/sn0/restart-le/snapshot-load", test_snapshot_load);
     qtest_add_func("/mips64/sn0/restart-le/flash-word-little",
                    test_flash_word_little);
+    qtest_add_func("/mips64/sn0/restart-le/bios-word-little",
+                   test_bios_word_little);
     qtest_add_func("/mips64/sn0/restart-le/flash-word-default-big",
                    test_flash_word_default_big);
     qtest_add_func("/mips64/sn0/restart-le/flash-word-only-bit15",

@@ -346,6 +346,35 @@ static void test_ip35_unsigned_block(void)
     g_assert_cmpmem(flash, 0x200, payload, 0x200);
 }
 
+/* A signed little-endian image keeps bit 15 clear in the product's word. */
+static void test_image_byte_order(void)
+{
+    const size_t size = 0x400;
+    const SGIIP35FlashValues ip35 = {
+        .machine_type = 1,
+        .cpu_mode_word = 0x549aa985,
+        .cpu_clock_hz = 500000000,
+    };
+    g_autofree uint8_t *payload = make_payload(size);
+    g_autofree uint8_t *flash = g_malloc(IP27_FLASH_SIZE);
+    uint8_t sum;
+
+    stl_be_p(payload + CONFIG + CONFIG_MODE, 0x12112785);
+    sum = byte_sum(payload + CONFIG, CONFIG_SIZE);
+
+    sgi_ip27_initial_flash(flash, IP27_FLASH_SIZE,
+                           &(SGIIP27FlashValues) {
+                               .cpu_mode_bits = 0x1213ab85,
+                           }, payload, size);
+    g_assert_cmphex(ldl_be_p(flash + CONFIG + CONFIG_MODE), ==, 0x12132b85);
+    g_assert_cmphex(byte_sum(flash + CONFIG, CONFIG_SIZE), ==, sum);
+
+    memcpy(flash, payload, size);
+    sgi_ip35_flash_configure(flash, &ip35);
+    g_assert_cmphex(ldl_be_p(flash + CONFIG + CONFIG_MODE), ==, 0x549a2985);
+    g_assert_cmphex(byte_sum(flash + CONFIG, CONFIG_SIZE), ==, sum);
+}
+
 /* The I/O PROM part holds the file as given, then erased bytes. */
 static void test_io6(void)
 {
@@ -797,6 +826,8 @@ int main(int argc, char **argv)
     g_test_add_func("/sgi-initial-flash/ip35-configure", test_ip35_configure);
     g_test_add_func("/sgi-initial-flash/ip35-unsigned-block",
                     test_ip35_unsigned_block);
+    g_test_add_func("/sgi-initial-flash/image-byte-order",
+                    test_image_byte_order);
     g_test_add_func("/sgi-initial-flash/io6", test_io6);
     g_test_add_func("/sgi-initial-flash/altix350", test_altix350);
     g_test_add_func("/sgi-initial-flash/altix350-no-variables",

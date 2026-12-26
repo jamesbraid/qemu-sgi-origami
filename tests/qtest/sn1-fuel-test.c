@@ -140,6 +140,8 @@ static char *fuel_test_prom(void)
     char *path = NULL;
     int fd = g_file_open_tmp("sn1-fuel-prom-XXXXXX.bin", &path, &error);
 
+    /* Bit 15 of the mode word: a big-endian image, as the stock one is. */
+    stl_be_p(image + 0x64, 0x8000);
     stq_be_p(image + 0x68, 0x69703237636f6e66ULL); /* "ip27conf" */
     g_assert_no_error(error);
     g_assert_cmpint(fd, >=, 0);

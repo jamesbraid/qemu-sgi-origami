@@ -866,7 +866,8 @@ is an *approximation*, as are these limits:
   and the processor comes up big-endian. What an unformatted part would
   load is *unknown*.
 - A node's flash that the machine builds from ``-bios`` carries the
-  processor module's word, bit 15 set. A bound ``node<N>-flash`` keeps the
+  processor module's word with the image's own bit 15
+  (:ref:`sgi-prom-image-ip27-values`). A bound ``node<N>-flash`` keeps the
   block it was written with.
 
 No word with bit 15 clear has been run on hardware. If the word is

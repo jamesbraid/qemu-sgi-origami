@@ -19,6 +19,8 @@
 /* The configuration block's signature and mode word, in flash. */
 #define CONFIG_MODE     0x64
 #define CONFIG_MAGIC    0x68
+#define BOUND_FLASH_SIZE (16 * 1024 * 1024)
+#define HIGH_BOOT       (SPACE_HUB + UINT64_C(0x1fc00000))
 #define MODE_WORD_LE    0x549a2985u
 
 #define BEDROCK_LOCAL   (SPACE_IO + UINT64_C(0x01000000))
@@ -65,6 +67,7 @@ typedef struct Machine {
     unsigned int cpus;
     uint64_t md_config;
     bool ip53;          /* the PROM is a pflash and the IO9 needs stores */
+    bool bound;         /* the PROM is a bound boot-flash store */
 } Machine;
 
 static const Machine origin300 = {
@@ -73,6 +76,9 @@ static const Machine origin300 = {
 static const Machine origin300_two_nodes = {
     "origin300,nodes=2 -cpu R14000 -smp 4", PROM_SIZE,
     4, MD_ORIGIN300, false
+};
+static const Machine origin300_bound = {
+    "origin300 -cpu R14000 -smp 2", PROM_SIZE, 2, MD_ORIGIN300, false, true
 };
 static const Machine origin350 = {
     "origin350,nvram0=sgi-ds1742-data-io9,"
@@ -130,7 +136,15 @@ static QTestState *start_word(const Machine *m, bool le_in_flash,
 
     build_image(img, m, le_in_flash, mode_word);
     bios = temp_file(img, m->prom_size);
-    if (m->ip53) {
+    if (m->bound) {
+        int fd = g_open(bios, O_WRONLY, 0);
+
+        g_assert_cmpint(fd, >=, 0);
+        g_assert_cmpint(ftruncate(fd, BOUND_FLASH_SIZE), ==, 0);
+        close(fd);
+        drives = g_strdup_printf("-drive if=pflash,index=0,file=%s,format=raw",
+                                 bios);
+    } else if (m->ip53) {
         stores = temp_file(NULL, 0x8000);
         clock = temp_file(NULL, 16);
         drives = g_strdup_printf(
@@ -355,39 +369,45 @@ static void test_nmi_and_soft_reset(void)
     qtest_quit(qts);
 }
 
-/* An IP53 flash keeps its block: bit 15 clear runs every CPU little-endian. */
-static void test_flash_word_ip53(void)
+/* Bit 15 clear in a bound IP53 flash or a -bios image runs every CPU little. */
+static void test_flash_word_little(const void *data)
 {
-    QTestState *qts = start_word(&origin350, true, MODE_WORD_LE);
+    const Machine *m = data;
+    QTestState *qts = start_word(m, true, MODE_WORD_LE);
 
     cont(qts);
     check_order(qts, false, 0);
     g_assert_true(order_is(qts, "little"));
-    for (unsigned int cpu = 0; cpu < origin350.cpus; cpu++) {
+    for (unsigned int cpu = 0; cpu < m->cpus; cpu++) {
         g_assert_false(cpu_is_big(qts, cpu));
     }
 
     /* A little-endian CPU cannot set the banks, and a reset clears them. */
     qtest_qmp_assert_success(qts, "{'execute': 'stop'}");
     qtest_qmp_assert_success(qts, "{'execute': 'system_reset'}");
-    qtest_writeq(qts, BEDROCK_LOCAL + MD_MEMORY_CONFIG, origin350.md_config);
+    qtest_writeq(qts, BEDROCK_LOCAL + MD_MEMORY_CONFIG, m->md_config);
     qtest_memset(qts, MAILBOX_PHYS, 0, 0x40);
     cont(qts);
     check_order(qts, false, 0);
-    for (unsigned int cpu = 0; cpu < origin350.cpus; cpu++) {
+    for (unsigned int cpu = 0; cpu < m->cpus; cpu++) {
         g_assert_false(cpu_is_big(qts, cpu));
     }
     qtest_quit(qts);
 }
 
-/* Other IP35 boards get the machine's mode word over the image's at start. */
-static void test_flash_word_overwritten(void)
+/* A bound store gets the fitted processor's word, its bit 15 kept. */
+static void test_bound_word_little(void)
 {
-    QTestState *qts = start_word(&origin300, true, MODE_WORD_LE);
+    QTestState *qts = start_word(&origin300_bound, true, MODE_WORD_LE ^ 1);
 
+    g_assert_cmphex(qtest_readl(qts, HIGH_BOOT + CONFIG_MODE), ==,
+                    MODE_WORD_LE);
     cont(qts);
-    check_big_endian(qts);
-    g_assert_true(order_is(qts, "big"));
+    check_order(qts, false, 0);
+    g_assert_true(order_is(qts, "little"));
+    for (unsigned int cpu = 0; cpu < origin300_bound.cpus; cpu++) {
+        g_assert_false(cpu_is_big(qts, cpu));
+    }
     qtest_quit(qts);
 }
 
@@ -425,10 +445,12 @@ int main(int argc, char **argv)
     qtest_add_func("/mips64/sn1/restart-le/node-restart", test_node_restart);
     qtest_add_func("/mips64/sn1/restart-le/nmi-and-soft-reset",
                    test_nmi_and_soft_reset);
-    qtest_add_func("/mips64/sn1/restart-le/flash-word-ip53",
-                   test_flash_word_ip53);
-    qtest_add_func("/mips64/sn1/restart-le/flash-word-overwritten",
-                   test_flash_word_overwritten);
+    qtest_add_data_func("/mips64/sn1/restart-le/flash-word-ip53", &origin350,
+                        test_flash_word_little);
+    qtest_add_data_func("/mips64/sn1/restart-le/bios-word", &origin300,
+                        test_flash_word_little);
+    qtest_add_func("/mips64/sn1/restart-le/bound-word",
+                   test_bound_word_little);
     qtest_add_func("/mips64/sn1/restart-le/refusals", test_refusals);
     return g_test_run();
 }

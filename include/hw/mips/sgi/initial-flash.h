@@ -70,7 +70,7 @@ typedef struct SGIIP27FlashValues {
  * Fill @flash_size bytes at @flash: the default template, then the first
  * @payload_size bytes of @payload over it (none when @payload is NULL),
  * then the product's and processor's configuration-block values patched
- * into whichever configuration block is present.
+ * into whichever configuration block is present, its byte order kept.
  */
 void sgi_ip27_initial_flash(uint8_t *flash, size_t flash_size,
                             const SGIIP27FlashValues *values,
