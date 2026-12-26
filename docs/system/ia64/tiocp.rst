@@ -100,7 +100,8 @@ Interrupts
 
 INTA and INTC of device *d* reach pin *d* - 1, INTB and INTD pin *d* + 3. That
 is the PROM's rule for the PIC, and the wiring of the two chips on the base I/O
-blade in SGI's scan netlist agrees with it (*established* for those two).
+blade in SGI's scan netlist agrees with it (*software expectation* for those
+two: a diagnostic's link list, not a statement about the chip).
 
 A pin that rises while it is enabled stores the vector, bits 63:56 of its host
 address register, in bits 63:56 of an 8-byte word at the coretalk address in bits
@@ -112,7 +113,10 @@ to a force-always register always.
 Reset and migration
 -------------------
 
-Reset clears every register and the internal RAMs. The registers, the RAMs and
+Reset clears every register and the internal RAMs (*approximation*: no source
+gives the chip's reset values, so a register that resets to something else
+reads 0 here; ``/sgi-tiocp/registers`` checks that the control and a device
+register read 0 after a reset). The registers, the RAMs and
 the pin levels migrate.
 
 Model limits
