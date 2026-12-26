@@ -40,7 +40,7 @@ Sources
   ``lspci -vvv -xxx``. With it go four register dumps made by SGI's ``errdmp``
   on the same day, which cover the SHubs, the TIOs and the TIOCAs.
 - SGI's package statement for snprom 10.54 build 70399 (SAL 5.04) assigns
-  ``shub1snprom.bin`` to the "Prism Rackmount" and "Prism Deskside"
+  the SHub 1 image to the "Prism Rackmount" and "Prism Deskside"
   (*established* as the image assignment; that the Power and Team racks are
   what it calls "Rackmount" is *inferred*). That makes the node chip the
   SHub 1 of :ref:`sgi-shub`, and the image the one the Altix 350 runs.
@@ -186,8 +186,7 @@ The XG2N's L1 type
 The PROM attaches a TIOCA only when its L1 answers request ``0x0013`` for the
 TIO's NASID with ``l`` (108), ``^`` (94) or ``b`` (98) and the TIO's revision
 is 2 or more; any other letter prints "ignoring board type" and attaches
-nothing (*software expectation*: the stock PROM, firmware registry entry
-``firmware/snprom-10.54/shub1snprom.bin``, SAL 5.04, SHA-256
+nothing (*software expectation*: the stock PROM, :src:`snprom-10.54-shub1`, SAL 5.04, SHA-256
 ``51ccf9ad830b85ee6c88d6d73d2512322a86454e63db51c57454679283a34617``, whose
 request routine is at ``0xffac0420`` as :ref:`sgi-sn2-l1` cites it; chips
 ``devices/tio/prom-access-shub1.md`` at ``66230170``). A real Prism's TIOs are
@@ -244,6 +243,70 @@ XG2N's L1 takes it. ``query-sgi-machines`` therefore has a definition for each:
 The TIOs' revision is 2, as the real ones' (*inferred*, :ref:`sgi-tio`); it is
 also the lowest the PROM attaches a TIOCA for (*software expectation*: below it
 the PROM prints "Ignoring probe of rev 1 CA bus").
+
+.. _prism-usb:
+
+The USB card
+------------
+
+Keyboard and mouse are USB, on a card in the base module separate from the
+IO10. The machine fits one of its functions, ``nec-ohci``
+(:ref:`sgi-nec-usb-hcd`), and, unless ``-nodefaults`` is given, a ``usb-kbd``
+and a ``usb-tablet`` on it. The tablet is a model choice: its absolute
+position needs no pointer grab in a viewer.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 14 46
+
+   * - Fact
+     - Rating
+     - Basis
+   * - A four-port USB card, preferably in PCI bus 2 slot 2, the base module's
+       top slot
+     - *established*
+     - 007-4701-002 printed p. 16; 007-4701-003 printed p. 31 (the card is
+       factory-installed in the top slot). Some configurations use another slot.
+   * - Three functions at device 2 of bus 02: ``1033:0035`` twice (revision
+       ``0x41``) and ``1033:00e0`` (revision ``0x02``), with a keyboard on the
+       first OHCI function and a mouse on the second
+     - *observed*
+     - A six-pipe Prism's owner published its Linux 2.4 boot messages and
+       ``lspci`` output as `prism-linux.txt
+       <https://www.okqubit.net/machines/hinv/prism-linux.txt>`__ (SHA-256
+       ``66988923935b2b4acda443baae541e922ad9ec91981574aba302bdf9e4c7ff30``),
+       linked from the Prism entry of https://www.okqubit.net/machines/sgi.html.
+       The server dates the file 2016-11-25; the capture's own date is not
+       stated. At :src:`okqubit-prism-linux lines 137-139` it lists
+       ``02:02.0`` and ``.1`` as ``1033:0035`` (rev 41) and ``02:02.2`` as
+       ``1033:00e0`` (rev 02). At
+       :src:`okqubit-prism-linux lines 383-404` the keyboard is on
+       ``02:02.0``'s bus and the mouse on ``02:02.1``'s. Linux's bus 02 is
+       taken to be the guide's bus 2, *inferred*.
+   * - Bus 2 is the PIC's second head
+     - *inferred*
+     - The IO10 is on bus 1 in the same listing, and the model's first head.
+   * - The chip is a NEC uPD720101
+     - *inferred*
+     - The IDs fit that chip and others of NEC's; no source prints the part.
+   * - One OHCI function with all four ports, no second OHCI or EHCI
+     - *approximation*
+     - Enough for a keyboard and pointer. A guest sees one controller where
+       the card has three functions. It reports the observed revision
+       ``0x41``.
+   * - Subsystem IDs and SGI part number
+     - *unknown*
+     - No source held.
+
+In one model run each, on the stock SHub 1 PROM image, the PROM placed BAR 0
+and wrote interrupt line 63, and its EFI shell loaded its OHCI, USB bus and
+USB keyboard drivers and ran a command typed with ``sendkey``. Its USB mouse
+driver bound nothing. The T2 Linux live ISO, started with ``init=/bin/bash``
+with ``ohci-pci`` and ``usbhid`` loaded, listed both devices and read a key,
+an absolute position and a button from their event devices. These show what
+the model and this software do, not what the card does. The IOC4 model also
+has PS/2 devices, and its mouse stays QEMU's current pointer until the guest
+polls the tablet (in a model run).
 
 Out of scope
 ------------
@@ -311,8 +374,8 @@ guest carries on and keeps its jiffies. Prism needs at least 4 CPUs, so
 Functional test
 ---------------
 
-``test_prism_prom.py`` (thorough) takes the image from
-``$QEMU_TEST_SGI_ASSET_DIR/firmware/snprom-10.54/shub1snprom.bin``, or from the
+``test_prism_prom.py`` (thorough) takes the SHub 1 image from the
+``firmware/snprom-10.54`` directory of ``$QEMU_TEST_SGI_ASSET_DIR``, or from the
 file ``PRISM_PROM`` names, and skips, naming the path it looked at, when
 neither exists. It runs the PROM from reset on the machine and logs how it stopped
 (the last console and log lines) before it asserts anything. With no pipe it
