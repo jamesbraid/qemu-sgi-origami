@@ -74,8 +74,8 @@ functions are ``00.0`` and ``00.1`` (*software expectation*: PROM image
 address ``0xffb7b520``). The PROM probes function 0 and goes on to functions 1
 to 7 only when function 0's header type has bit 7 set (*software
 expectation*), so function 0 is a multifunction device. Two functions is
-*observed*: all three captures show a second
-function. The real Prism's TIOCAs are on corelet 2 of their TIOs, as the model's
+*observed*: both public captures show a second
+function, and the third agrees. The real Prism's TIOCAs are on corelet 2 of their TIOs, as the model's
 are (*inferred*, :ref:`sgi-tio`).
 
 Identity
@@ -109,7 +109,8 @@ Identity
    * - Subsystem
      - ``1002:4a4d``, repeated at ``0x4c``
      - ``1002:4a4c``, and 0 at ``0x4c``
-     - *observed*
+     - *inferred*: no public capture prints it, so it rests on the unpublished
+       2026-11-01 capture
    * - Status
      - ``0x02b0``: capabilities, 66 MHz, fast back-to-back, medium decode
      - same
