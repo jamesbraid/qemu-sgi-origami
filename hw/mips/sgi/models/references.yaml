@@ -340,6 +340,15 @@ documents:
     obtain:
       url: https://techpubs.jurassic.nl/manuals/hdwr/service/108-0151-001.pdf
       sha256: 0ded1c77fcb75f6377b571d32675b263fad8a709511b85c2d27293ac342b518a
+  108-0155-003:
+    title: "Origin2000 and Onyx2 Deskside and Rackmount Installation Instructions"
+    publisher: Silicon Graphics
+    kind: service-doc
+    locator: page
+    rights: published
+    obtain:
+      url: https://techpubs.jurassic.nl/manuals/hdwr/service/108-0155-003.pdf
+      sha256: 5c882274d0c0c66c81138d0fb7f03005e7590b582b6665713383d3418ff82359
   108-0161-002:
     title: "Origin2000 Power-On Diagnostics"
     publisher: Silicon Graphics
