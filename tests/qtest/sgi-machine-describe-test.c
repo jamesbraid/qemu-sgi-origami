@@ -1089,11 +1089,15 @@ static char *blank_prom(QDict *found, GString *machine, GString *devices)
 /* The least memory @c takes: a builder cannot reserve some defaults. */
 static void append_least_memory(GString *options, QDict *c)
 {
-    QList *accepted = qdict_get_qlist(qdict_get_qdict(c, "memory"),
-                                      "accepted-mib");
+    int64_t least = INT64_MAX;
+    const QListEntry *e;
 
-    g_string_append_printf(options, " -m %" PRId64, qdict_get_int(c, "nodes") *
-        qnum_get_int(qobject_to(QNum, qlist_peek(accepted))));
+    QLIST_FOREACH_ENTRY(qdict_get_qlist(qdict_get_qdict(c, "memory"),
+                                        "accepted-mib"), e) {
+        least = MIN(least, qnum_get_int(qobject_to(QNum, qlist_entry_obj(e))));
+    }
+    g_string_append_printf(options, " -m %" PRId64,
+                           qdict_get_int(c, "nodes") * least);
 }
 
 /*
