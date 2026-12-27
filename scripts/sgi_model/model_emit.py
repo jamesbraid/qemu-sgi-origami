@@ -99,7 +99,8 @@ def _flash(raw: dict) -> dict:
 
 
 def _node(raw: dict) -> dict:
-    if raw["asic_kind"] in ("CRIME", "SHUB", "SHUB2", "RC4030", "MC", "PIC1"):
+    if raw["asic_kind"] in ("CRIME", "SHUB", "SHUB2", "RC4030", "MC", "PIC1",
+                            "COBALT"):
         return {
             "id": raw["id"], "asic-kind": _enum(raw["asic_kind"]),
             # A SHub in a multi-node machine sits in a module.

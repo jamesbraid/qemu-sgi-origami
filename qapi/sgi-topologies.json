@@ -44,10 +44,13 @@
 #
 # @pic1: the IP12 processor interface controller
 #
+# @cobalt: the Visual Workstations' Cobalt system controller
+#
 # Since: 11.2
 ##
 { 'enum': 'SGIModelAsicKind',
-  'data': ['hub', 'bedrock', 'heart', 'crime', 'shub', 'shub2', 'rc4030', 'mc', 'pic1'] }
+  'data': ['hub', 'bedrock', 'heart', 'crime', 'shub', 'shub2', 'rc4030', 'mc', 'pic1',
+           'cobalt'] }
 
 ##
 # @SGIModelProcessor:
@@ -1660,10 +1663,14 @@
 #
 # @ip12: the Indigo R3000 board
 #
+# @visws: the Visual Workstation 320 and 540 board
+#     (``qemu-system-i386``)
+#
 # Since: 11.2
 ##
 { 'enum': 'SGIModelGeneration',
-  'data': ['sn0', 'sn1', 'ip30', 'ip32', 'ia64', 'jazz', 'ip20', 'ip12'] }
+  'data': ['sn0', 'sn1', 'ip30', 'ip32', 'ia64', 'jazz', 'ip20', 'ip12',
+           'visws'] }
 
 ##
 # @SGIModelIp27FirmwareConfig:

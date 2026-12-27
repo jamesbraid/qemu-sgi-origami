@@ -335,7 +335,8 @@ class VisWSQtests(unittest.TestCase):
                                   'hw/i386/sgi/sgi-cobalt.c']), 'true')
 
     def test_every_visws_qtest_in_meson_build_is_listed(self):
-        block = re.search(r'(?ms)^qtests_i386 =(.*?)\n\n', self.MESON).group(1)
+        block = '\n'.join(re.findall(r'(?ms)^qtests_i386 \+?=(.*?)\n\n',
+                                     self.MESON))
         code = '\n'.join(line.split('#', 1)[0] for line in block.splitlines())
         found = {f'qtest-i386/{name}'
                  for name in re.findall(r"'([^']+-test)'", code)

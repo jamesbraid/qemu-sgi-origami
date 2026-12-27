@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: BSD-3-Clause
+layer_version: 1
+layer:
+  kind: product
+  id: visws320
+  requires: {assembly: visws, module: visws320-module}
+  topology:
+    min_nodes: 1
+    max_nodes: 1
+    supported_cpu_populations: [[1], [2]]
+    provenance: derived
+    sources: ["qemu:docs/system/i386/sgi/visual-workstation.rst#sgi-visws-board"]
+  population:
+    nodes: 1
+    cpus_per_node: [1]
+    provenance: derived
+    sources: ["qemu:docs/system/i386/sgi/visual-workstation.rst#sgi-visws-ram"]
+  cpu_selection:
+    default: {clock_mhz: 450, cache_mib: 0}
+    slots: [cpu0]
+  memory_kits_per_node: [selected-128m]
+  data:
+    machine:
+      model_role: emulation-target
+      emulation:
+        machine_name: visws320
+        display_description: SGI Visual Workstation 320
+        lifecycle: implemented
+        profile: serial
+        emulator_constraints: {accepted_bank_sizes_mib: [128, 256, 384, 512, 640, 768, 896, 1024]}
+        firmware_payload:
+          size: '0x80000'
+          read_only: true
+          views:
+          - {name: reset-window, address: '0xfff80000', payload_offset: '0x0', size: '0x80000'}
+          provenance: derived
+          sources: ["qemu:docs/system/i386/sgi/visual-workstation.rst#sgi-visws-board"]
+          notes: The unmodified 512 KiB flash image of SGI PROM 1.1005, which a launcher downloads; QEMU does not carry it.

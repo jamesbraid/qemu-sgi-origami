@@ -21,6 +21,9 @@ sgi_description = [files('sgi-machines.c', 'sgi-machines-qmp.c',
                          'sn-model-runtime.c', 'machine-selection.c'),
                    sgi_machines_embed_c]
 mips_ss.add(when: 'CONFIG_SGI_DESCRIPTION', if_true: sgi_description)
+# hw/i386 is set up before this directory, so the Visual Workstations' build
+# of the same sources is added from here.
+i386_ss.add(when: 'CONFIG_SGI_VISWS', if_true: sgi_description)
 mips_ss.add(when: 'CONFIG_SGI_BOARD_CDROM', if_true: files('board-cdrom.c'))
 mips_ss.add(when: 'CONFIG_SGI_SCSI_HD_INQUIRY',
             if_true: files('scsi-hd-inquiry.c'))

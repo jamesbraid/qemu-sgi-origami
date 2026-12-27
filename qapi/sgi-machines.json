@@ -755,6 +755,7 @@
 # @snprom: the Altix SHub PROM
 # @snprom-shub2: the SHub 2 PROM of the Altix 4700 and 450
 # @arc-prom: the Magnum's ARC firmware
+# @visws-prom: the Visual Workstations' 512 KiB flash image
 # @io6-prom: the PROM of a BaseIO or GIGAchannel I/O board
 #
 # Since: 11.2
@@ -762,7 +763,7 @@
 { 'enum': 'SGIFirmwareKind',
   'data': ['ip12-prom', 'ip20-prom', 'ip27-prom', 'ip30-prom',
            'ip32-prom', 'ip35-prom', 'snprom', 'snprom-shub2', 'arc-prom',
-           'io6-prom'] }
+           'visws-prom', 'io6-prom'] }
 
 ##
 # @SGIFirmware:

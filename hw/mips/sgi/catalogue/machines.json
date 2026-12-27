@@ -1060,5 +1060,48 @@
   },
   "target": "mips64el",
   "builds": ["magnum"]
+ },
+ {
+  "name": "visws320", "description": "SGI Visual Workstation 320",
+  "sizes": [{"smp": 1, "nodes": 1}, {"smp": 2, "nodes": 1}],
+  "processors": [
+   {
+    "id": "pentium2", "default": true, "cpu-type": "pentium2", "clock-hz": 450000000, "cache-mib": 0,
+    "cpus-per-node": [2, 1],
+    "memory": {"accepted-mib": [128, 256, 384, 512, 640, 768, 896, 1024], "default-mib": 128}
+   }
+  ],
+  "usb-input": true, "hostid-source": "none",
+  "clock": {
+   "icount-shifts": [],
+   "icount-off": true, "default-rtc": "host",
+   "rtc": ["host", "vm"],
+   "vm-needs-icount": false
+  },
+  "target": "i386",
+  "builds": ["visws320"]
+ },
+ {
+  "name": "visws540", "description": "SGI Visual Workstation 540",
+  "sizes": [{"smp": 1, "nodes": 1}, {"smp": 2, "nodes": 1}, {"smp": 3, "nodes": 1}, {"smp": 4, "nodes": 1}],
+  "processors": [
+   {
+    "id": "pentium3", "default": true, "cpu-type": "pentium3", "clock-hz": 600000000, "cache-mib": 0,
+    "cpus-per-node": [4, 3, 2, 1],
+    "memory": {
+     "accepted-mib": [128, 256, 384, 512, 640, 768, 896, 1024, 1152, 1280, 1408, 1536, 1664, 1792, 1920, 2048],
+     "default-mib": 128
+    }
+   }
+  ],
+  "usb-input": true, "hostid-source": "none",
+  "clock": {
+   "icount-shifts": [],
+   "icount-off": true, "default-rtc": "host",
+   "rtc": ["host", "vm"],
+   "vm-needs-icount": false
+  },
+  "target": "i386",
+  "builds": ["visws540"]
  }
 ]

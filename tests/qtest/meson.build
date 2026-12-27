@@ -442,6 +442,11 @@ sgi_pic_qtests = \
     config_all_devices.has_key('CONFIG_PCI_BRIDGE')) or
    config_all_devices.has_key('CONFIG_ALTIX350') ? ['sgi-pic-test'] : [])
 
+# qemu-system-x86_64 does not describe the Visual Workstations, so their
+# test is added after qtests_x86_64 has copied the list.
+qtests_i386 += (config_all_devices.has_key('CONFIG_SGI_VISWS') ?
+  ['sgi-visws-describe-test'] : [])
+
 # One registration for the three programs that describe SGI machines.
 sgi_machine_describe_qtests = ['sgi-machine-describe-test']
 

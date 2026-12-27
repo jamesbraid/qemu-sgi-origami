@@ -89,6 +89,7 @@ config SGI_VISWS
     select SGI_ARSENIC
     select SGI_COBALT
     select SGI_COBALT_ENGINE
+    select SGI_DESCRIPTION
     select SGI_LITHIUM
     select SGI_PIIX4
     select SGI_RAD1_AUDIO
