@@ -124,19 +124,6 @@ MACHINES = {
                "builds": ["magnum"]},
 }
 
-# The compositions that declare variants, by file name, each compiling to
-# several topologies; every other composition compiles to the topology of
-# its own name.
-VARIANT_COMPOSITIONS = {
-    "onyx4": ("onyx4", "onyx4-g2"),
-    "origin350": ("origin350-ip53", "origin350-ip59"),
-    "onyx350": ("onyx350-ip53", "onyx350-ip59"),
-    "origin3900": ("origin3900-ip53", "origin3900-ip59"),
-    "tezro": ("tezro-one-processor", "tezro-ip53", "tezro-ip59"),
-    "tezro-rack": ("tezro-rack-ip53", "tezro-rack-ip59"),
-    "indigo": ("indigo-ip20", "indigo-ip12"),
-}
-
 # Authored reference compositions are useful for comparing product topology,
 # but their unresolved hardware inputs keep them out of the runtime catalogue.
 REFERENCE_TOPOLOGIES = (
