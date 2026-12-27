@@ -1429,18 +1429,41 @@ mod tests {
     unsafe extern "C" fn dirty(_: *mut c_void, _: *mut c_void, _: usize, _: usize) {}
     unsafe extern "C" fn unmap(_: *mut c_void, _: *mut c_void) {}
 
+    /// Frees an engine when it drops, so a failed assert cannot unwind the RAM from under its
+    /// thread. Bind it after the memory the engine is lent.
+    struct Freed(*mut IrisEngine, usize);
+
+    impl Drop for Freed {
+        fn drop(&mut self) {
+            // A gate still closed on this RAM would hang the free's join.
+            let mut held = lock(&HELD.0);
+            if held.0 == self.1 {
+                held.0 = 0;
+            }
+            drop(held);
+            HELD.1.notify_all();
+            let mut gate = lock(&GATE.0);
+            if gate.0 == self.1 {
+                gate.0 = 0;
+            }
+            drop(gate);
+            GATE.1.notify_all();
+            unsafe { iris_engine_free(self.0) }
+        }
+    }
+
     /// The engine over `ram`, inline or on its thread. The threaded host has no bus callbacks.
-    fn engine(ram: &mut Ram, threaded: bool) -> *mut IrisEngine {
-        let h = engine_with(ram, threaded, |_| {});
+    fn engine(ram: &mut Ram, threaded: bool) -> (*mut IrisEngine, Freed) {
+        let (h, free) = engine_with(ram, threaded, |_| {});
         assert!(!h.is_null());
-        h
+        (h, free)
     }
 
     fn engine_with(
         ram: &mut Ram,
         threaded: bool,
         tweak: impl FnOnce(&mut IrisCobaltConfig),
-    ) -> *mut IrisEngine {
+    ) -> (*mut IrisEngine, Freed) {
         let host = IrisEngineHost {
             abi_version: IRIS_ENGINE_ABI_VERSION,
             struct_size: std::mem::size_of::<IrisEngineHost>() as u32,
@@ -1475,7 +1498,8 @@ mod tests {
             irq_deliver: None,
         };
         tweak(&mut cfg);
-        unsafe { sgi_cobalt_new(&cfg, &host) }
+        let h = unsafe { sgi_cobalt_new(&cfg, &host) };
+        (h, Freed(h, host.user as usize))
     }
 
     fn put(h: *mut IrisEngine, off: u32, val: u32) {
@@ -1593,7 +1617,7 @@ mod tests {
     #[test]
     fn a_ram_window_engine_runs_on_the_command_processor() {
         let mut ram = Ram(vec![0; RAM]);
-        let h = engine(&mut ram, true);
+        let (h, _free) = engine(&mut ram, true);
         scene(h, &mut ram);
         put(h, 0x10000, 0x800);
         settle(h);
@@ -1606,7 +1630,6 @@ mod tests {
         unsafe { sgi_cobalt_fifo_stats(h, stats.as_mut_ptr()) };
         let released =
             (0..NODES).all(|k| ram.0[(POOL + 128 * 32 * u64::from(k)) as usize] & 1 == 0);
-        unsafe { iris_engine_free(h) };
         assert_eq!(cause & 0x4000_0000, 0x4000_0000);
         assert_eq!((r, px[0]), (IRIS_ENGINE_OK, NODES as u8));
         assert!(released);
@@ -1616,7 +1639,7 @@ mod tests {
     #[test]
     fn the_cpu_reaches_the_pool_while_the_worker_is_in_a_walk() {
         let mut ram = Ram(vec![0; RAM]);
-        let h = engine(&mut ram, true);
+        let (h, _free) = engine(&mut ram, true);
         scene(h, &mut ram);
         let (early, (r, w, word)) = access_during_a_walk(&mut ram, h, LONG, |h| {
             let mut word = [0u8; 4];
@@ -1626,7 +1649,6 @@ mod tests {
         });
         let walked = ram.0[POOL as usize] & 1 == 0;
         let stored = ram.0[POOL as usize + 0x40000..][..4] == [7; 4];
-        unsafe { iris_engine_free(h) };
         assert!(early, "the pool access waited for the walk");
         assert_eq!((r, w), (IRIS_ENGINE_OK, IRIS_ENGINE_OK));
         assert_eq!(
@@ -1643,7 +1665,7 @@ mod tests {
     #[test]
     fn a_framebuffer_window_access_does_not_wait_for_the_walk_and_lands_in_the_tile() {
         let mut ram = Ram(vec![0; RAM]);
-        let h = engine(&mut ram, true);
+        let (h, _free) = engine(&mut ram, true);
         scene(h, &mut ram);
         // Byte 3 of row 130 of the screen, the second tile row.
         let at = 130 * 0x2000 + 3;
@@ -1654,7 +1676,6 @@ mod tests {
             (w, r, b[0])
         });
         let landed = ram.0[SCREEN as usize + 3 * 0x10000 + 2 * 512 + 3];
-        unsafe { iris_engine_free(h) };
         assert!(early, "a framebuffer window access waited for the walk");
         assert_eq!((w, r, byte), (IRIS_ENGINE_OK, IRIS_ENGINE_OK, 0x5a));
         assert_eq!(landed, 0x5a);
@@ -1667,7 +1688,7 @@ mod tests {
             .unwrap()
             .with_file_name(format!("pool-trace-{}", std::process::id()));
         let cpath = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
-        let h = engine_with(&mut ram, true, |c| c.trace_path = cpath.as_ptr());
+        let (h, free) = engine_with(&mut ram, true, |c| c.trace_path = cpath.as_ptr());
         assert!(!h.is_null());
         scene(h, &mut ram);
         let (early, w) = access_during_a_walk(&mut ram, h, SHORT, |h| {
@@ -1675,7 +1696,7 @@ mod tests {
         });
         // A reset writes out the access run the trace still holds.
         unsafe { iris_engine_reset(h) };
-        unsafe { iris_engine_free(h) };
+        drop(free);
         let trace = std::fs::read_to_string(&path).unwrap_or_default();
         let _ = std::fs::remove_file(&path);
         assert!(!early, "the traced engine's pool access did not wait");
@@ -1687,7 +1708,7 @@ mod tests {
     fn the_pump_a_finished_start_brings_arms_the_look_at_the_node_it_waits_at() {
         let mut ram = Ram(vec![0; RAM]);
         *lock(&HELD.0) = (&ram as *const Ram as usize, 0);
-        let h = engine(&mut ram, true);
+        let (h, _free) = engine(&mut ram, true);
         // The processor notifies on its first idle; unanswered, only the start notifies again.
         drop(HELD.1.wait_while(lock(&HELD.0), |st| st.1 < 1).unwrap());
         scene(h, &mut ram);
@@ -1699,15 +1720,14 @@ mod tests {
         *lock(&HELD.0) = (0, 0);
         HELD.1.notify_all();
         assert_eq!(pump.has_deadline, 1, "the parked engine has a look to come");
-        unsafe { iris_engine_free(h) };
     }
 
     /// A page serves the register reads: what it holds is what a read returns, before and after a stop.
     #[test]
     fn a_page_serves_the_register_reads() {
         let mut ram = Ram(vec![0; RAM]);
-        let h = engine(&mut ram, true);
         let mut page = vec![0u32; (crate::regs::WINDOW_SIZE / 4) as usize];
+        let (h, _free) = engine(&mut ram, true);
         assert_eq!(unsafe { sgi_cobalt_page(h, page.as_mut_ptr(), 0) }, IRIS_ENGINE_OK);
         scene(h, &mut ram);
         put(h, 0x10000, 0x800);
@@ -1715,7 +1735,6 @@ mod tests {
         let words = [0x10000, CAUSE, ENABLE, 0x8000, 0xc010];
         let same = words.map(|o| u64::from(page[o as usize / 4]) == get(h, o));
         let cause = page[CAUSE as usize / 4];
-        unsafe { iris_engine_free(h) };
         assert_eq!(same, [true; 5]);
         assert_eq!(cause, 0x4000_0000, "the stop's cause");
     }
@@ -1727,8 +1746,8 @@ mod tests {
         use std::sync::atomic::AtomicU8;
         for poll in [true, false] {
             let mut ram = Ram(vec![0; RAM]);
-            let h = engine(&mut ram, true);
             let mut page = vec![0u32; (crate::regs::WINDOW_SIZE / 4) as usize];
+            let (h, _free) = engine(&mut ram, true);
             let set = unsafe { sgi_cobalt_page(h, page.as_mut_ptr(), poll as c_int) };
             assert_eq!(set, IRIS_ENGINE_OK);
             scene(h, &mut ram);
@@ -1741,7 +1760,6 @@ mod tests {
             settle(h);
             let ran = owner.load(std::sync::atomic::Ordering::Acquire) & 1 == 0;
             let cause = get(h, CAUSE) as u32;
-            unsafe { iris_engine_free(h) };
             assert_eq!(ran, poll);
             assert_eq!(cause, if poll { 0x4000_0000 } else { 0 });
         }
@@ -1763,7 +1781,7 @@ mod tests {
         let mut ram = [Ram(vec![0; RAM]), Ram(vec![0; RAM])];
         let mut seen = Vec::new();
         for (i, r) in ram.iter_mut().enumerate() {
-            let h = engine(r, i == 1);
+            let (h, _free) = engine(r, i == 1);
             scene(h, r);
             put(h, 0x10000, 0x800);
             // A read returns what the processor published: settle first.
@@ -1772,7 +1790,6 @@ mod tests {
             if i == 1 {
                 assert_eq!(unsafe { iris_engine_irq_levels(h) }, 1);
             }
-            unsafe { iris_engine_free(h) };
         }
         assert_eq!(seen[0], seen[1]);
         assert_eq!(
@@ -1806,7 +1823,7 @@ mod tests {
             DIRECT_SEEN.store(-1, SeqCst);
             DIRECT_TAKES.store(takes, SeqCst);
             let mut ram = Ram(vec![0; RAM]);
-            let h = engine_with(&mut ram, true, |c| c.irq_deliver = Some(direct));
+            let (h, _free) = engine_with(&mut ram, true, |c| c.irq_deliver = Some(direct));
             scene(h, &mut ram);
             put(h, 0x10000, 0x800);
             settle(h);
@@ -1816,7 +1833,6 @@ mod tests {
             let mut line: c_int = -1;
             let user = &mut line as *mut c_int as *mut c_void;
             let ok = unsafe { sgi_cobalt_irq_sync(h, shown, user) };
-            unsafe { iris_engine_free(h) };
             assert_eq!((ok, line), (IRIS_ENGINE_OK, 1));
             assert_eq!(DIRECT_SEEN.load(SeqCst), 1, "the hook saw the line rise");
             assert_eq!(irqs, usize::from(!takes), "an event only when the hook declined");
@@ -1826,7 +1842,7 @@ mod tests {
     #[test]
     fn a_start_runs_on_the_callers_thread_between_quiesce_and_resume() {
         let mut ram = Ram(vec![0; RAM]);
-        let h = engine(&mut ram, true);
+        let (h, _free) = engine(&mut ram, true);
         scene(h, &mut ram);
         // The table writes are queued: a quiesce with no budget would refuse.
         settle(h);
@@ -1840,7 +1856,6 @@ mod tests {
         );
         assert_eq!(unsafe { iris_engine_irq_levels(h) }, 1);
         assert_eq!(unsafe { iris_engine_resume(h) }, IRIS_ENGINE_OK);
-        unsafe { iris_engine_free(h) };
     }
 
     fn ask_for_gpu(cfg: &mut IrisCobaltConfig) {
@@ -1852,17 +1867,16 @@ mod tests {
         let mut ram = Ram(vec![0; RAM]);
         // No library with the back end, or no thread: refused, never run on the CPU.
         if !cfg!(feature = "gpu") {
-            assert!(engine_with(&mut ram, true, ask_for_gpu).is_null());
+            assert!(engine_with(&mut ram, true, ask_for_gpu).0.is_null());
         }
-        assert!(engine_with(&mut ram, false, ask_for_gpu).is_null());
+        assert!(engine_with(&mut ram, false, ask_for_gpu).0.is_null());
         // No GPU asked: no stats.
-        let h = engine(&mut ram, true);
+        let (h, _free) = engine(&mut ram, true);
         let mut s = IrisCobaltGpuStats::default();
         assert_eq!(
             unsafe { sgi_cobalt_gpu_stats(h, &mut s) },
             IRIS_ENGINE_ERROR
         );
-        unsafe { iris_engine_free(h) };
     }
 
     #[cfg(feature = "gpu")]
@@ -1872,7 +1886,7 @@ mod tests {
         #[test]
         fn a_software_adapter_starts_the_back_end_with_no_work_done() {
             let mut ram = Ram(vec![0; RAM]);
-            let h = engine_with(&mut ram, true, ask_for_gpu);
+            let (h, _free) = engine_with(&mut ram, true, ask_for_gpu);
             if h.is_null() {
                 assert!(
                     std::env::var("COBALT_REQUIRE_GPU").as_deref() != Ok("1"),
@@ -1887,7 +1901,6 @@ mod tests {
             };
             assert_eq!(unsafe { sgi_cobalt_gpu_stats(h, &mut s) }, IRIS_ENGINE_OK);
             assert_eq!(s, IrisCobaltGpuStats::default());
-            unsafe { iris_engine_free(h) };
         }
 
         /// With the lazy write-back, the CPU's table writes that re-point the pool while the GPU
@@ -1912,7 +1925,7 @@ mod tests {
             ];
             for (what, off, val, flushes) in writes {
                 let mut ram = Ram(vec![0; RAM]);
-                let h = engine_with(&mut ram, true, |c| {
+                let (h, _free) = engine_with(&mut ram, true, |c| {
                     c.common.gpu = IRIS_ENGINE_GPU_SOFTWARE;
                     c.lazy_writeback = 1;
                 });
@@ -1941,7 +1954,6 @@ mod tests {
                 );
                 put(h, off, val);
                 assert_eq!(screen(&ram), flushes, "{what}");
-                unsafe { iris_engine_free(h) };
             }
         }
     }
@@ -1968,7 +1980,7 @@ mod tests {
     /// then owner word, or the reverse. Final memory, cause and execution registers.
     fn drive(threaded: bool, jitter: u32, owner_first: bool) -> (Vec<u8>, u64, u64) {
         let mut ram = Ram(vec![0; RAM]);
-        let h = engine(&mut ram, threaded);
+        let (h, free) = engine(&mut ram, threaded);
         scene(h, &mut ram);
         for k in 1..NODES {
             let base = (POOL + 4096 * u64::from(k)) as usize;
@@ -2016,7 +2028,7 @@ mod tests {
         }
         settle(h);
         let (cause, exec) = (get(h, CAUSE), get(h, 0x10000));
-        unsafe { iris_engine_free(h) };
+        drop(free);
         (ram.0, cause, exec)
     }
 
@@ -2060,7 +2072,7 @@ mod tests {
             t.elapsed().as_nanos() as f64 / f64::from(N)
         };
         let mut ram = Ram(vec![0; RAM]);
-        let h = engine(&mut ram, true);
+        let (h, _free) = engine(&mut ram, true);
         scene(h, &mut ram);
         for (id, write) in [(2, true), (2, false), (0, true), (0, false)] {
             println!(
@@ -2072,6 +2084,5 @@ mod tests {
             [(2, true), (2, false), (0, true), (0, false)].map(|(id, w)| run(h, id, w))
         });
         println!("walking: screen write/read, pool write/read ns {walking:.1?}");
-        unsafe { iris_engine_free(h) };
     }
 }
