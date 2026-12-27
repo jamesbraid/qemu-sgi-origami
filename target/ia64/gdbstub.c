@@ -130,7 +130,11 @@ int ia64_cpu_gdb_read_register(CPUState *cs, GByteArray *buf, int reg)
     } else if (reg == IA64_GDB_CFM_REGNUM) {
         val = ia64_gdb_read_cfm(env);
     } else if (reg >= IA64_GDB_AR0_REGNUM && reg < IA64_GDB_NUM_CORE_REGS) {
-        val = ia64_system_read_ar(env, reg - IA64_GDB_AR0_REGNUM);
+        unsigned ar = reg - IA64_GDB_AR0_REGNUM;
+
+        /* GDB inspection must not advance ar.itc or fire CR.ITM. */
+        val = (ar == IA64_AR_ITC) ? ia64_itc_peek(env)
+                                  : ia64_system_read_ar(env, ar);
     } else {
         return 0;
     }
