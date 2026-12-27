@@ -1290,7 +1290,8 @@ endif
 
 # The test viewer reads AHardwareBuffer slots.
 if android_ahb
-  qtests += {'display-shm-test': [libandroid]}
+  qtests += {'display-shm-test': [libandroid],
+             'sgi-gr2-test': [libandroid]}
 endif
 
 # The lend tests read the lent D3D12 buffers on a device of their own.
