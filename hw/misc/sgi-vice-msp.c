@@ -856,7 +856,8 @@ static unsigned vector_span(unsigned type)
 
 /* Loads and stores that move one lane at a time; stores do not clamp. */
 static bool vector_lanes(SGIViceMsp *m, SGIViceMspStage *s, unsigned type,
-                         unsigned vt, unsigned element, bool write)
+                         unsigned vt, unsigned element, bool write,
+                         uint8_t *bytes)
 {
     unsigned count = type == VT_FOURTH || type == VT_ALTERNATE ? 4 : 8;
     unsigned stride = type == VT_HALF ? 2 :
@@ -881,8 +882,14 @@ static bool vector_lanes(SGIViceMsp *m, SGIViceMspStage *s, unsigned type,
                 value = (half >> 7) & 0xff;
             }
         }
-        if (!m->ops->local(m->opaque, s->address + i * stride, &value,
-                           width, write)) {
+        if (bytes) {
+            if (write) {
+                stn_be_p(bytes + i * stride, width, value);
+            } else {
+                value = ldn_be_p(bytes + i * stride, width);
+            }
+        } else if (!m->ops->local(m->opaque, s->address + i * stride, &value,
+                                  width, write)) {
             return false;
         }
         if (write) {
@@ -916,6 +923,7 @@ static bool vector_stage(SGIViceMsp *m, SGIViceMspStage *s)
     unsigned align, chunk;
     uint8_t line[16] = { 0 };
     bool swapped = type == VT_STORE_15;
+    uint8_t *bytes;
 
     /*
      * Store type 15 is a quadword store with each halfword's bytes swapped:
@@ -970,8 +978,10 @@ static bool vector_stage(SGIViceMsp *m, SGIViceMspStage *s)
         return true;
     }
     reserve(m, address, length);
+    bytes = m->ops->span ?
+            m->ops->span(m->opaque, address, length, write) : NULL;
     if (type >= VT_PACKED && type <= VT_ALTERNATE) {
-        if (!vector_lanes(m, s, type, vt, element, write)) {
+        if (!vector_lanes(m, s, type, vt, element, write, bytes)) {
             return held(m, "MSP local memory transport", s->pc);
         }
         return true;
@@ -990,7 +1000,14 @@ static bool vector_stage(SGIViceMsp *m, SGIViceMspStage *s)
         }
     }
     chunk = (address | length) & 3 ? 1 : 4;
-    for (unsigned i = 0; i < length; i += chunk) {
+    if (bytes) {
+        if (write) {
+            memcpy(bytes, line, length);
+        } else {
+            memcpy(line, bytes, length);
+        }
+    }
+    for (unsigned i = 0; !bytes && i < length; i += chunk) {
         uint32_t value = write ? ldn_be_p(line + i, chunk) : 0;
 
         if (!m->ops->local(m->opaque, address + i, &value, chunk, write)) {
