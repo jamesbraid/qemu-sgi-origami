@@ -2316,12 +2316,16 @@ Realize
   256 MiB.
 
 Realize waits for the kernels it builds, which depend on no guest program. Two
-kinds are built later, inside the first draw that needs one, which stalls for
-the compile. The fragment kernels that sample textures, with and without
-mipmaps, take seconds each; one that does not build is a device fault in a
-running guest. Each guest vertex program is translated to a kernel of its own,
-an open limit that blocks ``x-gpu=on``: the stall grows with the program. The
-model keeps the last 64 translations. The kernel refusal is checked by
+kinds are built later. The fragment kernels that sample textures, with and
+without mipmaps, take seconds each and are compiled on a thread started at
+realize (``a_resident_back_end_compiles_the_textured_kernels_unasked``). A draw
+that needs one the thread has not built compiles its own, without waiting for it,
+and the thread then starts no more; one that does not build is a device fault
+in a running guest. Closing the device waits for the kernel in hand
+(``a_dropped_back_end_leaves_no_one_holding_the_device``). Each guest vertex
+program is translated to a kernel of its own inside the first draw that needs
+it, an open limit that blocks ``x-gpu=on``: the stall grows with the program.
+The model keeps the last 64 translations. The kernel refusal is checked by
 ``a_kernel_that_does_not_build_refuses_the_back_end_by_name``
 (``gpu-parity/tests/refusal.rs``) and by the qtest
 ``ati-r300/gpu-kernel-refused``, and a binding size too small for the board by
