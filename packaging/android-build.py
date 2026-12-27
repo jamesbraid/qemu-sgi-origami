@@ -23,7 +23,8 @@ HERE = Path(__file__).resolve().parent
 SOURCE = HERE.parent
 TRIPLETS = {'arm64': 'arm64-android', 'x86_64': 'x64-android'}
 COMPILERS = {'arm64': 'aarch64-linux-android', 'x86_64': 'x86_64-linux-android'}
-PROGRAMS = ('qemu-system-mips64', 'qemu-system-ia64', 'qemu-system-i386',
+PROGRAMS = ('qemu-system-mips64', 'qemu-system-mips64el',
+            'qemu-system-ia64', 'qemu-system-i386',
             'qemu-img', 'tools/sgi/qemu-sgi-machine-init')
 # Compiled on the build host, so the programs only cross-build the unit tests.
 UNIT_TESTS = ('test-shm-alloc', 'test-scsi-status', 'test-aaudio',
@@ -31,6 +32,7 @@ UNIT_TESTS = ('test-shm-alloc', 'test-scsi-status', 'test-aaudio',
               'test-aio-multithread', 'test-block-iothread')
 # Symbols a stripped program must keep; the build checks they survive.
 KEEP_SYMBOLS = {'qemu-system-mips64': ('coroutine_asm_switch',),
+                'qemu-system-mips64el': ('coroutine_asm_switch',),
                 'qemu-system-ia64': ('coroutine_asm_switch',),
                 'qemu-system-i386': ('coroutine_asm_switch',)}
 # Published with the unstripped emulator for running on a device.
@@ -56,8 +58,9 @@ def configure_args(ndk, arch='arm64'):
     compiler = tools / (COMPILERS[arch] + '30-clang')
     return [str(SOURCE / 'configure'), '--cross-prefix=',
             # ia64's default device set has no CAN controller, so it needs no android set.
-            '--target-list=mips64-softmmu,ia64-softmmu,i386-softmmu',
-            '--with-devices-mips64=android', '--with-devices-i386=android',
+            '--target-list=mips64-softmmu,mips64el-softmmu,ia64-softmmu,i386-softmmu',
+            '--with-devices-mips64=android', '--with-devices-mips64el=android',
+            '--with-devices-i386=android',
             f'--cc={compiler}', f'--cxx={compiler}++', '--host-cc=cc',
             '--extra-ldflags=-Wl,-z,max-page-size=16384',
             '--with-coroutine=asm', '--enable-rust',

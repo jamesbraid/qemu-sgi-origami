@@ -511,12 +511,12 @@ jobs:
           set -eu
           mkdir unpacked
           tar -xzf build-package/dist/*android-arm64.tar.gz -C unpacked
-          for p in qemu-system-mips64 qemu-system-ia64 qemu-system-i386 qemu-img qemu-sgi-machine-init; do
+          for p in qemu-system-mips64 qemu-system-mips64el qemu-system-ia64 qemu-system-i386 qemu-img qemu-sgi-machine-init; do
             file unpacked/bin/$p | tee /dev/stderr | grep -q 'ARM aarch64'
           done
           ls unpacked/licenses unpacked/lib
           # The binary cannot run here; its --version text is a string in it.
-          for p in qemu-system-mips64 qemu-system-ia64 qemu-system-i386; do
+          for p in qemu-system-mips64 qemu-system-mips64el qemu-system-ia64 qemu-system-i386; do
             if [ -n "$RELEASE_TAG" ]; then
               grep -aFo "(sgi-origami ${RELEASE_TAG#sgi-origami-})" unpacked/bin/$p
             else
@@ -529,8 +529,9 @@ jobs:
           tar -xzf build-package/dist/*android-arm64-tests.tar.gz -C unpacked-tests
           (cd unpacked-tests && sha256sum -c SHA256SUMS)
           nm=$RUNNER_TEMP/android-ndk-r28c/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm
-          for p in unpacked/bin/qemu-system-mips64 unpacked/bin/qemu-system-ia64 \
-                   unpacked/bin/qemu-system-i386 unpacked-tests/qemu-system-mips64-unstripped; do
+          for p in unpacked/bin/qemu-system-mips64 unpacked/bin/qemu-system-mips64el \
+                   unpacked/bin/qemu-system-ia64 unpacked/bin/qemu-system-i386 \
+                   unpacked-tests/qemu-system-mips64-unstripped; do
             "$nm" --defined-only "$p" | grep ' coroutine_asm_switch$'
           done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
