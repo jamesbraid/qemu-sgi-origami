@@ -383,6 +383,8 @@ fn a_reset_drops_what_is_queued() {
     let n = r.node(&fill(7, 1, 1), 0);
     r.hold(true);
     r.start(n);
+    // The reset engine would take the start and draw nothing; this write it would keep.
+    r.write(SCISSOR_MAX, 5);
     let f = r.p.front.clone();
     let p = std::thread::scope(|s| {
         let t = s.spawn(|| r.p.reset());
@@ -397,6 +399,9 @@ fn a_reset_drops_what_is_queued() {
     r.settle();
     assert!(r.owned(n), "the start queued before the reset ran");
     assert_eq!(r.get(1, 1), 0);
+    // A call is answered only after the step that ran the reset has published.
+    r.colour();
+    assert_ne!(r.reg(SCISSOR_MAX), 5, "a write queued before the reset ran");
 }
 
 /// A caller that makes its next call the moment one answers is never left waiting for it.
