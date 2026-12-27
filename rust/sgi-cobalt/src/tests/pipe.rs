@@ -80,6 +80,10 @@ impl From<Rig> for PipeRig {
 
 impl PipeRig {
     fn gated(r: Rig, closed: bool) -> PipeRig {
+        PipeRig::notified(r, closed, None)
+    }
+
+    fn notified(r: Rig, closed: bool, notify: Option<Box<dyn Fn() + Send + Sync>>) -> PipeRig {
         let tile = r.ram.tile.clone();
         let ram = Arc::new(Mutex::new(SendRam(r.ram)));
         let gate = Arc::new((Mutex::new(closed), Condvar::new()));
@@ -89,7 +93,7 @@ impl PipeRig {
             gate: gate.clone(),
             boom: boom.clone(),
         };
-        let outbox = Arc::new(sgi_engine::Outbox::new(None));
+        let outbox = Arc::new(sgi_engine::Outbox::new(notify));
         PipeRig {
             tile,
             p: Pipeline::new(r.e, host, outbox, None),
@@ -342,6 +346,33 @@ fn a_panic_on_the_processor_faults_and_hands_back_nothing() {
         rx.recv_timeout(Duration::from_secs(5)).is_ok(),
         "a call after the panic hangs"
     );
+}
+
+/// A call made while the processor is still faulting from a panic is answered.
+#[test]
+fn a_call_made_during_a_panic_fault_is_answered() {
+    let front = Arc::new(std::sync::OnceLock::<Arc<crate::pipeline::Front>>::new());
+    let (f, once) = (front.clone(), std::sync::atomic::AtomicBool::new(true));
+    // The fault's notify holds the processor until the call waits.
+    let notify = Box::new(move || {
+        if let Some(f) = f
+            .get()
+            .filter(|f| f.fault().is_some() && once.swap(false, Relaxed))
+        {
+            assert!(wait_until(|| f.call_waiting()));
+        }
+    });
+    let mut r = PipeRig::notified(Rig::new(), true, Some(notify));
+    let _ = front.set(r.p.front.clone());
+    let a = r.node(&fill(1, 1, 1), LINK_INTERRUPT);
+    r.boom.store(true, Relaxed);
+    r.start(a);
+    r.hold(false);
+    assert!(wait_until(|| r.p.front.fault().is_some()));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let f = r.p.front.clone();
+    std::thread::spawn(move || tx.send(f.call(|_, _| ())));
+    assert_eq!(rx.recv_timeout(WAIT), Ok(Some(())), "the call was lost");
 }
 
 #[test]
