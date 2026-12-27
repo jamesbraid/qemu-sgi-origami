@@ -2589,12 +2589,17 @@ multi-threaded TCG, round-robin TCG and ``-icount`` alike.
   before its liveness post on that counter
   (:src:`ip35-prom-6.210 0x1fc029a4`), a *software expectation*. On the
   model a partner that zeroes the counter later rewinds a delay already
-  running by however far the counter had got. The first processor of an
-  interface to zero the counter is held until its partner has zeroed it
-  too. That on hardware both zero it before either starts the delay,
-  because they leave reset together, is a *software expectation*: the
-  PROM relies on it, and no manual or capture read for this model says
-  so.
+  running by however far the counter had got. Each processor's first
+  write to its own counter since reset counts once. It waits for its
+  partner's first write, or for every running processor's first write
+  if the reset release has landed. A write before release still counts.
+  In the cold PROM each non-master sees the release at
+  :src:`ip35-prom-6.210 0x1fc01238` before it zeroes the counter.
+  Otherwise one pair can finish its delay and clear the release at
+  :src:`ip35-prom-6.210 0x1fc69a00` before the other pair reads it.
+  That all processors leave reset together and zero their
+  counters before any starts its delay is a *software expectation*.
+  No manual or capture read for this model gives a reset skew limit.
 - Pair liveness. Each processor of a pair writes a status value to its
   own real-time compare register and polls its partner's. The first of
   a pair to write is held until its partner writes.
@@ -2606,7 +2611,9 @@ multi-threaded TCG, round-robin TCG and ``-icount`` alike.
   real-time counter read until its publisher has released the lock.
 
 A local reset wakes a held processor. A migration carries any held
-scratch 1 values and releases every held processor on load.
+scratch 1 values and releases every held processor on load. It does not
+restore the waits. If a wait expires or the machine migrates during
+reset, one pair can still clear the release before the other reads it.
 
 .. _sgi-bedrock-poll-sleep:
 

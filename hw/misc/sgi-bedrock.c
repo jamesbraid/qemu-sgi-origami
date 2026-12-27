@@ -70,7 +70,8 @@ bool sgi_bedrock_hub_registers_permitted(SGIBedrockState *s)
  *   withheld value lands when the park ends, before the writer runs again.
  *
  * - The counter zero (SGI_BEDROCK_HOLD_COUNTER): the first of a pair to zero
- *   their counter (0x1fc6b648) waits for the other, so no delay rewinds.
+ *   their counter (0x1fc6b648) waits for the other so no delay rewinds,
+ *   and after the release for both pairs to have seen it.
  *
  * - The pair liveness handshake (SGI_BEDROCK_HOLD_LIVENESS), described
  *   with the presence publication below: the first of a pair to post its
@@ -337,6 +338,21 @@ static bool bedrock_hold_scratch1_ready(SGIBedrockState *s)
     return true;
 }
 
+/* After reset both pairs must see the release before either clears it. */
+static unsigned int bedrock_counter_pending(SGIBedrockState *s,
+                                            unsigned int slot)
+{
+    unsigned int mask = 0;
+
+    for (unsigned int p = 0; p < SGI_BEDROCK_PROCESSORS; p++) {
+        if ((s->hold_scratch1_released || p == (slot ^ 1)) &&
+            !s->hold_counter_seen[p] && bedrock_hold_slot_running(s, p)) {
+            mask |= 1U << p;
+        }
+    }
+    return mask;
+}
+
 static bool bedrock_hold_ready(SGIBedrockState *s, unsigned int slot,
                                SGIBedrockHoldKind kind)
 {
@@ -353,9 +369,7 @@ static bool bedrock_hold_ready(SGIBedrockState *s, unsigned int slot,
         return s->presence_posted[slot ^ 1] ||
                !bedrock_hold_slot_running(s, slot ^ 1);
     case SGI_BEDROCK_HOLD_COUNTER:
-        /* A zeroer, parked until its partner has zeroed the counter too. */
-        return s->hold_counter_seen[slot ^ 1] ||
-               !bedrock_hold_slot_running(s, slot ^ 1);
+        return !bedrock_counter_pending(s, slot);
     case SGI_BEDROCK_HOLD_SCRATCH1:
     default:
         return bedrock_hold_scratch1_ready(s);
@@ -390,8 +404,10 @@ static unsigned int bedrock_hold_awaited(SGIBedrockState *s, unsigned int slot,
             mask |= 1U << bedrock_publisher_slot(s, own);
         }
         break;
-    case SGI_BEDROCK_HOLD_LIVENESS:
     case SGI_BEDROCK_HOLD_COUNTER:
+        mask = bedrock_counter_pending(s, slot);
+        break;
+    case SGI_BEDROCK_HOLD_LIVENESS:
         if (bedrock_hold_slot_running(s, slot ^ 1)) {
             mask |= 1U << (slot ^ 1);
         }
