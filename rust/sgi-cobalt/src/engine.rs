@@ -1522,6 +1522,13 @@ impl Engine {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn help_again(&mut self) {
+        if let Some(t) = self.tiles.as_mut() {
+            t.no_help = false;
+        }
+    }
+
     /// Run a tile if one is ready, or give the workers the processor.
     pub fn help(&self) {
         if let Some(t) = &self.tiles {
