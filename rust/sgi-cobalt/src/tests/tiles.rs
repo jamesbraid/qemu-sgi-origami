@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Drawing triangles on the tile pool gives the one-thread engine's pixels.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use super::bench::frame_digests_on;
@@ -25,6 +25,8 @@ pub(super) struct TestRam {
     pub(super) gate: AtomicBool,
     /// While set, a pool worker's first use of a span waits; other threads' do not.
     pub(super) pool_gate: AtomicBool,
+    /// Pool workers that have reached `pool_gate` while it was set.
+    pub(super) pool_held: AtomicUsize,
     /// The most bytes one `map` lends.
     pub(super) cap: std::sync::atomic::AtomicUsize,
 }
@@ -39,6 +41,7 @@ impl TestRam {
             delay_ms: AtomicU64::new(0),
             gate: AtomicBool::new(false),
             pool_gate: AtomicBool::new(false),
+            pool_held: AtomicUsize::new(0),
             cap: std::sync::atomic::AtomicUsize::new(usize::MAX),
         }
     }
@@ -54,11 +57,13 @@ impl TileRam for TestRam {
         if ms > 0 {
             std::thread::sleep(std::time::Duration::from_millis(ms));
         }
-        while self.gate.load(Ordering::Relaxed)
-            || (self.pool_gate.load(Ordering::Relaxed)
-                && std::thread::current()
-                    .name()
-                    .is_some_and(|n| n.starts_with("cobalt-tile")))
+        let pool = std::thread::current()
+            .name()
+            .is_some_and(|n| n.starts_with("cobalt-tile"));
+        if pool && self.pool_gate.load(Ordering::Relaxed) {
+            self.pool_held.fetch_add(1, Ordering::Relaxed);
+        }
+        while self.gate.load(Ordering::Relaxed) || (pool && self.pool_gate.load(Ordering::Relaxed))
         {
             std::thread::yield_now();
         }

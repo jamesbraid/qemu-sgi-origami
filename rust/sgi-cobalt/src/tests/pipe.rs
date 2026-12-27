@@ -61,6 +61,7 @@ impl Drop for PipeRig {
     fn drop(&mut self) {
         if let Some(t) = &self.tile {
             t.gate.store(false, Relaxed);
+            t.pool_gate.store(false, Relaxed);
         }
     }
 }
@@ -695,6 +696,7 @@ fn a_finish_marker_completes_when_the_jobs_before_it_retire() {
 fn the_processor_runs_a_ready_tile_while_the_workers_are_held() {
     let mut rig = Rig::new();
     rig.draw_on_pool(2);
+    rig.e.no_help();
     let tile = rig.ram.tile.clone().unwrap();
     tile.pool_gate.store(true, Relaxed);
     let mut r = PipeRig::from(rig);
@@ -704,6 +706,12 @@ fn the_processor_runs_a_ready_tile_while_the_workers_are_held() {
     let end = r.node(&fill(4, 210, 1), 0);
     r.close(end);
     r.start(a);
+    // Both workers hold a tile before the processor may take one, so the third is left to it.
+    assert!(
+        wait_until(|| tile.pool_held.load(Relaxed) == 2),
+        "a worker took no tile"
+    );
+    r.p.front.call(|e, _| e.help_again()).unwrap();
     let mut drawn = false;
     for _ in 0..20_000 {
         drawn = r.get(140, 1) == 3;
