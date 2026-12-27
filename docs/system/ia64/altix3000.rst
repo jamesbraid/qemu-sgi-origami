@@ -408,18 +408,23 @@ Altix 3700 Bx2 catalogue entry
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 ``altix3700bx2`` has one configuration, two processors on each of four nodes.
-It cannot boot a guest yet, so ``query-sgi-machines`` leaves it out and the
-catalogue file is not generated. The model's module is
-``altix-cr-brick`` (four nodes, two routers, the eight cables and one L1) and
-the IX-brick module is the 3300's; the assembly is ``ip57``, a bare IP57 node
+``query-sgi-machines`` lists it, and like the 3300 it takes the selection
+properties ``nodes=`` (4) and ``processor=`` (``madison-1600-3m``) that a
+launcher puts on every ``-M``; a different value is refused. The model's
+module is ``altix-cr-brick`` (four nodes, two routers, the eight cables and
+one L1) and the IX-brick module is the 3300's; the assembly is ``ip57``, a bare IP57 node
 card. The rear connectors are catalogued and recorded empty. The catalogue lists
 the same eight cables as the machine, and one population, as the brick is taken to hold all eight processors or none.
 
-The topology is ``lifecycle: planned``, so the shipped catalogue omits it, and
-with it the launcher and the storage check: the machine refuses a bound
-``node<n>-flash`` for the topology and starts bare under qtest only. The stock
-PROM was run on it once and stopped (below), so the topology stays out until a
-PROM reaches ``Shell>`` on the model.
+The catalogue's SCSI boot target is 1, as for the 3300 and the Altix 350: the
+EFI shell maps a disk bound at id 1 as ``Scsi(Pun1,Lun0)`` on both machines (in
+a model run, a blank disk, so no filesystem was booted). The Linux boots below
+bound their disk at id 3, which works as well; the choice is the launcher
+command's, not the machine's.
+
+The topology is ``lifecycle: implemented``: the stock PROM reaches ``Shell>`` and
+an installed RHEL 5.11 disk boots to a login (below). It is the machine
+``altix3700bx2``, and the 3300 is ``altix3000``.
 
 - That the Bx2 node chip is a SHub 1 and the PROM the Altix 350's is
   not shown to boot (above).
