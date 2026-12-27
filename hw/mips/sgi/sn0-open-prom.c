@@ -34,6 +34,7 @@
 #include "elf.h"
 #include "cpu.h"
 #include "target/mips/internal.h"
+#include "sn-open-disk.h"
 #include "sn0-open-prom.h"
 
 #define SN0_ARCS_MMIO_BASE      0x1fb00000ULL
@@ -71,6 +72,7 @@
 #define SN0_IO_LINK_ENABLED     (1ULL << 10)
 
 static uint64_t sn0_kernel_entry;
+static char sn0_default_root[32] = "dks0d1s1";
 static SN0NodeState **sn0_nodes;
 static unsigned int sn0_num_nodes;
 static SGIRouterState **sn0_routers;
@@ -154,7 +156,7 @@ static uint64_t sn0_arcs_getenv(const char *key)
         { "dbaud",       "9600",     0x020 },
         { "OSLoadPartition", "scsi(0)disk(1)rdisk(0)partition(1)", 0x080 },
         { "OSLoadFilename",  "/unix", 0x0c0 },
-        { "root",        "dks0d1s1", 0x100 },
+        { "root",        NULL,       0x100 },
         { "AutoLoad",    "Yes",      0x140 },
         { "gfx",         "alive",    0x160 },
     };
@@ -168,7 +170,12 @@ static uint64_t sn0_arcs_getenv(const char *key)
                 return 0;
             }
             hwaddr dst = SN0_ARCS_DATA_PHYS + env[i].off;
-            const char *val = (i == 0 && sn0_has_kona) ? "g" : env[i].v;
+            const char *val = env[i].v;
+            if (i == 0 && sn0_has_kona) {
+                val = "g";
+            } else if (i == 4) {
+                val = sn0_default_root;
+            }
             memcpy(ram0 + dst, val, strlen(val) + 1);
             return SN0_CAC_BASE | dst;
         }
@@ -324,47 +331,6 @@ void sgi_sn0_open_prom_install(uint8_t *flash, size_t size)
         emit_u32(flash, &toff, 0x03e00008U);
         emit_u32(flash, &toff, 0x00000000U);
     }
-}
-
-static uint64_t load_elf64_into_ram(uint8_t *ram0, uint64_t ram0_size,
-                                    const char *filename)
-{
-    gsize len = 0;
-    g_autofree char *data = NULL;
-    if (!g_file_get_contents(filename, &data, &len, NULL) || len < 64) {
-        error_report("sn0-open-prom: failed to read kernel %s", filename);
-        exit(1);
-    }
-    const Elf64_Ehdr *eh = (const Elf64_Ehdr *)data;
-    uint64_t entry = be64_to_cpu(eh->e_entry);
-    uint64_t phoff = be64_to_cpu(eh->e_phoff);
-    uint16_t phentsize = be16_to_cpu(eh->e_phentsize);
-    uint16_t phnum = be16_to_cpu(eh->e_phnum);
-
-    for (uint16_t i = 0; i < phnum; i++) {
-        const Elf64_Phdr *ph =
-            (const Elf64_Phdr *)(data + phoff + i * phentsize);
-        if (be32_to_cpu(ph->p_type) != PT_LOAD) {
-            continue;
-        }
-        uint64_t offset = be64_to_cpu(ph->p_offset);
-        uint64_t vaddr = be64_to_cpu(ph->p_vaddr);
-        uint64_t filesz = be64_to_cpu(ph->p_filesz);
-        uint64_t memsz = be64_to_cpu(ph->p_memsz);
-        uint64_t paddr = vaddr & 0x00ffffffULL;
-        if (paddr + memsz > ram0_size) {
-            error_report("sn0-open-prom: segment 0x%" PRIx64
-                         " exceeds Node 0 RAM", paddr);
-            exit(1);
-        }
-        if (filesz > 0 && offset + filesz <= len) {
-            memcpy(ram0 + paddr, data + offset, filesz);
-        }
-        if (memsz > filesz) {
-            memset(ram0 + paddr + filesz, 0, memsz - filesz);
-        }
-    }
-    return entry;
 }
 
 static void write_kldir_ent(uint8_t *ram, int idx, uint64_t offset,
@@ -964,14 +930,16 @@ void sgi_sn0_open_prom_init(MachineState *machine,
         qemu_chr_fe_init(&sn0_open_chr, serial_hd(0), NULL);
     }
 
-    uint64_t ram0_size = 0;
-    uint8_t *ram0 = node_ram_ptr(0, &ram0_size);
-    if (!ram0) {
-        error_report("sn0-open-prom: Node 0 RAM not initialized");
-        exit(1);
+    if (machine->kernel_filename) {
+        uint64_t ram0_size = 0;
+        uint8_t *ram0 = node_ram_ptr(0, &ram0_size);
+        if (!ram0) {
+            error_report("sn0-open-prom: Node 0 RAM not initialized");
+            exit(1);
+        }
+        sn0_kernel_entry = sgi_sn_open_load_elf64_file(
+            ram0, ram0_size, machine->kernel_filename);
     }
-    sn0_kernel_entry = load_elf64_into_ram(ram0, ram0_size,
-                                           machine->kernel_filename);
 }
 
 typedef struct SN0IOC3Search {
@@ -1123,8 +1091,10 @@ void sgi_sn0_open_prom_reset(MachineState *machine)
     /* Populate ARCS argv[] and envp[], honoring -append if supplied */
     const char *console_arg = has_kona ? "console=g" : "console=d";
     const char *gfx_arg = has_kona ? "gfx=alive" : "gfx=dead";
-    const char *root_arg = "root=dks0d1s1";
+    const char *root_arg = NULL;
+    const char *explicit_kernel = NULL;
     g_auto(GStrv) extra_args = NULL;
+    g_autofree char *default_root_opt = NULL;
     const char *argv_list[32];
     size_t argc = 0;
 
@@ -1140,8 +1110,26 @@ void sgi_sn0_open_prom_reset(MachineState *machine)
                 gfx_arg = extra_args[i];
             } else if (g_str_has_prefix(extra_args[i], "root=")) {
                 root_arg = extra_args[i];
+            } else if (g_str_has_prefix(extra_args[i], "OSLoadFilename=")) {
+                explicit_kernel = extra_args[i] + strlen("OSLoadFilename=");
             }
         }
+    }
+
+    if (!machine->kernel_filename) {
+        SNOpenDiskResult res;
+        if (!sgi_sn_open_boot_disk(machine, ram0, ram0_size, "unix.IP27",
+                                   explicit_kernel, &res)) {
+            exit(1);
+        }
+        sn0_kernel_entry = res.entry;
+        if (res.root_dev[0]) {
+            g_strlcpy(sn0_default_root, res.root_dev, sizeof(sn0_default_root));
+        }
+    }
+    if (!root_arg) {
+        default_root_opt = g_strdup_printf("root=%s", sn0_default_root);
+        root_arg = default_root_opt;
     }
 
     argv_list[argc++] = "unix.IP27";

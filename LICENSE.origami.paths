@@ -1972,6 +1972,8 @@ rust/hw/i386/sgi-visws-io/src/video.rs
 tests/qtest/sgi-visws-lend-test.c
 hw/i386/sgi/sgi-visws-flash.c
 hw/i386/sgi/sgi-visws-flash.h
+hw/mips/sgi/sn-open-disk.c
+hw/mips/sgi/sn-open-disk.h
 hw/mips/sgi/sn0-open-prom.c
 hw/mips/sgi/sn0-open-prom.h
 hw/mips/sgi/sn1-open-prom.c
