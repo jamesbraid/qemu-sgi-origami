@@ -67,6 +67,8 @@ impl Drop for PipeRig {
             t.gate.store(false, Relaxed);
             t.pool_gate.store(false, Relaxed);
         }
+        // Fields drop after this, and joining a held processor never returns.
+        self.hold(false);
     }
 }
 
