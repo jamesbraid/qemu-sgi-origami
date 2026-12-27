@@ -30,6 +30,9 @@ typedef struct SGIViceMspOps {
     bool (*fetch)(void *opaque, uint16_t pc, uint32_t words[2]);
     bool (*local)(void *opaque, uint32_t address, uint32_t *value,
                   unsigned size, bool write);
+    /* Optional: a whole transfer's bytes, or NULL if local must move it. */
+    uint8_t *(*span)(void *opaque, uint32_t address, unsigned length,
+                     bool write);
     bool (*common)(void *opaque, unsigned slot, uint32_t *value, bool write);
     uint32_t (*grants)(void *opaque);
     bool (*admitted)(void *opaque);

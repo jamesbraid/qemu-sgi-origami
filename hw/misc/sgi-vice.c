@@ -1273,6 +1273,19 @@ static bool vice_msp_local(void *opaque, uint32_t address, uint32_t *value,
     return true;
 }
 
+static uint8_t *vice_msp_span(void *opaque, uint32_t address,
+                               unsigned length, bool write)
+{
+    SGIViceState *s = opaque;
+    int memory;
+    uint8_t *bytes = vice_bytes(s, address, length, &memory);
+
+    if (bytes && write) {
+        s->dirty |= BIT(memory);
+    }
+    return bytes;
+}
+
 static bool vice_msp_common(void *opaque, unsigned slot, uint32_t *value,
                              bool write)
 {
@@ -1389,6 +1402,7 @@ static const SGIViceBspOps vice_bsp_ops = {
 static const SGIViceMspOps vice_msp_ops = {
     .fetch = vice_msp_fetch,
     .local = vice_msp_local,
+    .span = vice_msp_span,
     .common = vice_msp_common,
     .grants = vice_msp_grants,
     .admitted = vice_msp_admitted,

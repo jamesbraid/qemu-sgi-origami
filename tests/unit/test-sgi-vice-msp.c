@@ -33,6 +33,8 @@ typedef struct Run {
     unsigned held;
     /* Unaligned vector addresses and reserved functions; see test_wild. */
     bool wild;
+    /* Leave the accesses out of the digest; see test_span. */
+    bool quiet;
     uint32_t unaligned;     /* transfer types that moved from such */
     unsigned reserved;
 } Run;
@@ -70,9 +72,25 @@ static bool test_local(void *opaque, uint32_t address, uint32_t *value,
     } else {
         *value = ldn_be_p(r->data + address - 0x8000, size);
     }
-    mix(r, (uint64_t)address << 40 | (uint64_t)write << 36 |
-           (uint64_t)size << 32 | (*value & MAKE_64BIT_MASK(0, size * 8)));
+    if (!r->quiet) {
+        mix(r, (uint64_t)address << 40 | (uint64_t)write << 36 |
+               (uint64_t)size << 32 |
+               (*value & MAKE_64BIT_MASK(0, size * 8)));
+    }
     return true;
+}
+
+/* As on the device: one 2 KiB bank, or nothing. */
+static uint8_t *test_bank(void *opaque, uint32_t address, unsigned length,
+                          bool write)
+{
+    Run *r = opaque;
+
+    g_assert(address >= 0x8000 && address + length <= 0x9800);
+    if ((address ^ (address + length - 1)) & ~0x7ffu) {
+        return NULL;
+    }
+    return r->data + address - 0x8000;
 }
 
 static bool test_common(void *opaque, unsigned slot, uint32_t *value,
@@ -113,6 +131,17 @@ static void test_exception(void *opaque)
 static const SGIViceMspOps test_ops = {
     .fetch = test_fetch,
     .local = test_local,
+    .common = test_common,
+    .grants = test_grants,
+    .admitted = test_admitted,
+    .held = test_held,
+    .exception = test_exception,
+};
+
+static const SGIViceMspOps span_ops = {
+    .fetch = test_fetch,
+    .local = test_local,
+    .span = test_bank,
     .common = test_common,
     .grants = test_grants,
     .admitted = test_admitted,
@@ -384,7 +413,7 @@ static void state(Run *r, int64_t start)
     }
 }
 
-static unsigned run(Run *r, uint64_t seed)
+static unsigned run(Run *r, uint64_t seed, const SGIViceMspOps *ops)
 {
     SGIViceMsp *m = &r->msp;
     unsigned ticks = 0;
@@ -396,7 +425,7 @@ static unsigned run(Run *r, uint64_t seed)
     for (unsigned i = 0; i < sizeof(r->data); i++) {
         r->data[i] = pick(r, 256);
     }
-    sgi_vice_msp_init(m, &test_ops, r, &r->clock);
+    sgi_vice_msp_init(m, ops, r, &r->clock);
     m->reset_held = false;
     for (unsigned i = 4; i < 32; i++) {
         m->gpr[i] = pick(r, 2) ? pick(r, 16) : r->random;
@@ -437,19 +466,22 @@ static unsigned run(Run *r, uint64_t seed)
             }
         }
     }
+    for (unsigned i = 0; r->quiet && i < sizeof(r->data); i++) {
+        mix(r, r->data[i]);
+    }
     /* Cause 5, reserved instruction. */
     r->reserved += r->wild && (m->flags & BIT(5));
     return ticks;
 }
 
-static void run_block(Run *r, unsigned seed)
+static void run_block(Run *r, unsigned seed, const SGIViceMspOps *ops)
 {
     uint64_t ticks = 0;
 
     r->clock.period = CLOCK_PERIOD_FROM_HZ(66666666);
     r->digest = 0xcbf29ce484222325ULL;
     for (unsigned i = 0; i < PROGRAMS; i++) {
-        ticks += run(r, seed * PROGRAMS + i);
+        ticks += run(r, seed * PROGRAMS + i, ops);
     }
     g_test_message("block %u: %" PRIu64 " cycles, digest 0x%016" PRIx64,
                    seed, ticks, r->digest);
@@ -463,7 +495,7 @@ static void test_block(const void *data)
     unsigned block = GPOINTER_TO_UINT(data);
     g_autofree Run *r = g_new0(Run, 1);
 
-    run_block(r, block);
+    run_block(r, block, &test_ops);
     g_assert_cmphex(r->digest, ==, golden[block]);
 }
 
@@ -483,11 +515,25 @@ static void test_wild(const void *data)
     g_autofree Run *r = g_new0(Run, 1);
 
     r->wild = true;
-    run_block(r, BLOCKS + block);
+    run_block(r, BLOCKS + block, &test_ops);
     /* Every type but LAV and SWV, which want aligned addresses. */
     g_assert_cmphex(r->unaligned, ==, 0xffff & ~(BIT(12) | BIT(14)));
     g_assert_cmpuint(r->reserved, >, 0);
     g_assert_cmphex(r->digest, ==, golden_wild[block]);
+}
+
+/* Moving a transfer in one piece leaves the machine as moving it in parts. */
+static void test_span(const void *data)
+{
+    unsigned block = GPOINTER_TO_UINT(data);
+    g_autofree Run *parts = g_new0(Run, 1);
+    g_autofree Run *whole = g_new0(Run, 1);
+
+    parts->quiet = whole->quiet = true;
+    parts->wild = whole->wild = block >= BLOCKS;
+    run_block(parts, block, &test_ops);
+    run_block(whole, block, &span_ops);
+    g_assert_cmphex(whole->digest, ==, parts->digest);
 }
 
 int main(int argc, char **argv)
@@ -502,6 +548,11 @@ int main(int argc, char **argv)
         g_autofree char *path = g_strdup_printf("/sgi-vice-msp/wild/%u", i);
 
         g_test_add_data_func(path, GUINT_TO_POINTER(i), test_wild);
+    }
+    for (unsigned i = 0; i < BLOCKS + WILD_BLOCKS; i++) {
+        g_autofree char *path = g_strdup_printf("/sgi-vice-msp/span/%u", i);
+
+        g_test_add_data_func(path, GUINT_TO_POINTER(i), test_span);
     }
     return g_test_run();
 }
