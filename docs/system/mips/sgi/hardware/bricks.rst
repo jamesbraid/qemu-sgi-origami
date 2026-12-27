@@ -903,12 +903,16 @@ nodes, 64, 96 and 128 processors), passed its diagnostics and reached the
 System Maintenance Menu, and so did a run of ten (40 nodes, 160 processors).
 These are model runs, not hardware observations: the cable choices above are
 what they exercise. The runs of four to eight peaked between about 37 and
-51 GiB resident. A run of sixteen found its 64 nodes and elected a master,
-then printed ``metaid(13)==-1`` and made no further progress in a quarter of
-an hour. Twelve, fourteen and 18 to 32 Cx-bricks have not been run, and the
-catalogue marks them, and sixteen, as not booted. IRIX has not booted on any
-Origin 3900 above one Cx-brick. Sizes from 256 processors are built only at
-the thorough speed.
+51 GiB resident. IRIX 6.5.30 reached a shell on twelve Cx-bricks
+(192 processors, 96 GiB) and sixteen (256 processors, 128 GiB). On QEMU
+``6c9dc22010b3`` three of five comparable twelve-brick runs panicked with
+a kernel fault. On the sixteen-brick run with 96 host CPUs, the PROM
+printed ``metaid(12)==-1`` and ``metaid(13)==-1`` but enabled all 256
+processors. IRIX reported gaps
+of 54 and 17 seconds between scheduler clock interrupts. It took about
+2 h 15 min to reach a root shell. These are individual model runs, not
+boot-time estimates. Fourteen and 18 to 32 Cx-bricks are unverified.
+The cable qtests above four Cx-bricks run only in thorough mode.
 
 A numbered rack claims a Cx-brick's own bay only, and the router window
 behind its fifth port answers the same rack and bay; see :ref:`the bay rules
@@ -1486,7 +1490,8 @@ trace. Ports 6 and 8 printed ``UNUSED`` in the master router's port-type
 table, although the fabric graph listed every link. The run also named the
 second rack 001, because racks were not yet numbered, so it says nothing
 about how the PROM treats rack 002. No check boots the stock PROM on this
-size; a boot is a manual run.
+size; a boot is a manual run. A later model run reached an IRIX 6.5.30
+shell with 64 processors and 16384 Mbytes.
 
 .. _sgi-sn-origin3800-128p:
 
@@ -1501,8 +1506,8 @@ shipped drawing (*established*, :src:`007-4311-002 pp. 56-58`); the port
 numbers are the draft's (*inferred*). The draft's other 128-processor table,
 which uses MetaRouters, is not built: the stock PROM's route calculation
 rejects its wiring (*software expectation*, a replay, not a boot). Memory is
-the 1024 MB fit, 32 GiB in all. A build of the machine is checked and no
-guest has run on it, so the PROM's behaviour on this graph is *unknown*.
+the 1024 MB fit, 32 GiB in all. On the model, IRIX 6.5.30 reached a shell
+and reported 128 processors and 32768 Mbytes.
 
 .. _sgi-sn-origin3800-256p:
 
@@ -1531,9 +1536,11 @@ rack-router uplinks. In a replay of the number walk over this wiring the
 stock PROM accepts the graph only with exactly this role and refuses it
 with the four ordinary or as repeat routers (*software expectation*). The
 rules the replay shows the PROM enforcing, that a MetaRouter has no hub on
-any port, hold here. Memory is the 1024 MB fit, 64 GiB in all. Only the build is
-checked: the PROM's route calculation, table distribution and global
-barrier on this graph have not run, so whether it boots is *unknown*.
+any port, hold here. Memory is the 1024 MB fit, 64 GiB in all. IRIX 6.5.30
+has reached a shell on the model and reported 256 processors and 65536
+Mbytes. Boot is not reliable. In one run all 64 nodes found all 84 objects,
+but eight timed out waiting for the base I/O node and elected a different
+master. The PROM stalled at the first global barrier.
 Construction took about 9 s and 6.8 GiB peak resident in three runs on an
 optimised build with the qtest accelerator, on a host with a load average
 near 60; the 128-processor size took about 2.9 s and 3.0 GiB under the
