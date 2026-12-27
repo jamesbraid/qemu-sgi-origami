@@ -418,6 +418,7 @@ hw/mips/sgi/catalogue/altix330.json
 hw/mips/sgi/catalogue/altix3300.json
 hw/mips/sgi/catalogue/altix450-iru.json
 hw/mips/sgi/catalogue/altix4700-iru.json
+hw/mips/sgi/catalogue/altix3700bx2.json
 hw/mips/sgi/catalogue/fuel.json
 hw/mips/sgi/catalogue/indigo-ip12.json
 hw/mips/sgi/catalogue/indigo-ip20.json
