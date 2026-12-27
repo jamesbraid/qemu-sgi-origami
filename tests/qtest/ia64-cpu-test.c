@@ -6696,6 +6696,53 @@ static void test_interval_timer_fires_on_virtual_time_while_running(void)
     qtest_quit(s);
 }
 
+/* Successive ar.itc reads must advance even when virtual time has not ticked. */
+static void test_itc_strictly_advances_without_clock_tick(void)
+{
+    QTestState *s = qtest_init("-machine none -cpu montecito-9050 -m 16M "
+                               "-accel tcg -S -icount shift=0,align=off,sleep=off "
+                               "-device loader,addr=0x2000,cpu-num=0");
+    uint64_t at = 0x2000;
+    uint64_t t0, t1, t2, t3, t4;
+
+    step(s, &at, m_from_ar(10, 44));
+    step(s, &at, m_from_ar(11, 44));
+    step(s, &at, m_from_ar(12, 44));
+    step(s, &at, adds(14, 0x1000, 0));
+    step(s, &at, st8(14, 10));
+    step(s, &at, adds(14, 0x1008, 0));
+    step(s, &at, st8(14, 11));
+    step(s, &at, adds(14, 0x1010, 0));
+    step(s, &at, st8(14, 12));
+
+    load_const(s, &at, 13, 0x1800, (uint64_t)INT64_MAX);
+    step(s, &at, m_to_ar(44, 13));
+    step(s, &at, m_from_ar(15, 44));
+    step(s, &at, m_from_ar(16, 44));
+    step(s, &at, adds(14, 0x1018, 0));
+    step(s, &at, st8(14, 15));
+    step(s, &at, adds(14, 0x1020, 0));
+    step(s, &at, st8(14, 16));
+
+    step(s, &at, adds(14, 0x1028, 0));
+    step(s, &at, adds(15, 0x42, 0));
+    step(s, &at, st8(14, 15));
+    bundle(s, at, 0x11, NOP, NOP, branch(0));
+
+    run_to_marker_at(s, 0x1028);
+    t0 = qtest_readq(s, 0x1000);
+    t1 = qtest_readq(s, 0x1008);
+    t2 = qtest_readq(s, 0x1010);
+    t3 = qtest_readq(s, 0x1018);
+    t4 = qtest_readq(s, 0x1020);
+    qtest_quit(s);
+
+    g_assert_cmpuint(t1, >, t0);
+    g_assert_cmpuint(t2, >, t1);
+    g_assert_cmphex(t3, >=, (uint64_t)INT64_MAX + 1);
+    g_assert_cmphex(t4, >, t3);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -6827,6 +6874,8 @@ int main(int argc, char **argv)
                    test_itc_counts_virtual_time_in_either_mode);
     qtest_add_func("ia64/interval-timer-fires-on-virtual-time-while-running",
                    test_interval_timer_fires_on_virtual_time_while_running);
+    qtest_add_func("ia64/itc-strictly-advances-without-clock-tick",
+                   test_itc_strictly_advances_without_clock_tick);
     qtest_add_func("ia64/alat-io-store-under-icount",
                    test_alat_io_store_under_icount);
     qtest_add_func("ia64/alat-store-fault-does-not-wedge",

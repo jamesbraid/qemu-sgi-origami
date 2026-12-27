@@ -440,7 +440,11 @@ static uint64_t ia64_itc_ticks_now(CPUIA64State *env)
 
 uint64_t ia64_itc_peek(CPUIA64State *env)
 {
-    return ia64_itc_ticks_now(env);
+    uint64_t raw = ia64_itc_ticks_now(env);
+
+    return (int64_t)(raw - env->interrupt.itc_last) < 0
+               ? env->interrupt.itc_last
+               : raw;
 }
 
 static void ia64_itm_fire(CPUIA64State *env)
@@ -451,7 +455,7 @@ static void ia64_itm_fire(CPUIA64State *env)
     env->interrupt.itm_armed = false;
     timer_del(cpu->itm_timer);
     if (vector >= 0 && !ia64_itv_masked(env)) {
-        trace_ia64_itm(CPU(cpu)->cpu_index, "fire", ia64_itc_ticks_now(env),
+        trace_ia64_itm(CPU(cpu)->cpu_index, "fire", ia64_itc_peek(env),
                        env->cr_itm, vector);
         ia64_sapic_set_irq(CPU(cpu), vector);
     }
@@ -489,13 +493,14 @@ static void ia64_itm_arm(CPUIA64State *env, uint64_t itc)
 
 void ia64_itm_update(CPUIA64State *env)
 {
-    ia64_itm_arm(env, ia64_itc_ticks_now(env));
+    ia64_itm_arm(env, ia64_itc_peek(env));
 }
 
 static void ia64_itc_set(CPUIA64State *env, uint64_t value)
 {
     env->interrupt.itc_offset = 0;
     env->interrupt.itc_offset = value - ia64_itc_ticks_now(env);
+    env->interrupt.itc_last = value;
 }
 
 void ia64_itc_reset(CPUIA64State *env)
@@ -511,13 +516,17 @@ void ia64_itc_write(CPUIA64State *env, uint64_t value)
 }
 
 /*
- * Approximation: a read that returns a value at or past an armed ITM raises the
- * interrupt before it returns, so a guest spinning on ar.itc sees it pending.
+ * Guarantee strict forward progress across coarse host clocks without shifting
+ * itc_offset, and raise an armed ITM interrupt before returning.
  */
 uint64_t ia64_itc_read(CPUIA64State *env)
 {
-    uint64_t itc = ia64_itc_ticks_now(env);
+    uint64_t raw = ia64_itc_ticks_now(env);
+    uint64_t itc = (int64_t)(raw - env->interrupt.itc_last) <= 0
+                       ? env->interrupt.itc_last + 1
+                       : raw;
 
+    env->interrupt.itc_last = itc;
     if (env->interrupt.itm_armed && (int64_t)(itc - env->cr_itm) >= 0) {
         ia64_itm_fire(env);
     }
@@ -528,7 +537,7 @@ static void ia64_itm_timer_work(CPUState *cs, run_on_cpu_data data)
 {
     CPUIA64State *env = cpu_env(cs);
 
-    if (env->interrupt.itm_armed && (int64_t)(ia64_itc_ticks_now(env) -
+    if (env->interrupt.itm_armed && (int64_t)(ia64_itc_peek(env) -
                                               env->cr_itm) >= 0) {
         ia64_itm_fire(env);
     } else {
