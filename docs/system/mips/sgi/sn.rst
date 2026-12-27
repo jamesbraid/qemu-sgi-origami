@@ -360,7 +360,7 @@ further settings, ``geometry``, ``rm-type``, ``rm-count``,
     -M origin200 -device psitech-rad4,bus=pci,addr=5,product=rad4
     -M onyx4-g2 -device ati-r300,bus=pic-g2-head-0.0,addr=1,product=x1
 
-``query-sgi-machines`` lists, under each topology's ``graphics`` record,
+``check-sgi-machine`` lists, under the configuration's ``graphics`` record,
 every slot QEMU can put a pipe in, with a plain description, the
 ``-device`` properties that reach it, the families it takes, each
 family's products with every setting's values and default, the pipe the

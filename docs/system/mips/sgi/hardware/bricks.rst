@@ -18,9 +18,10 @@ The Origin 3000 and Onyx 3000 generation builds a system from separate
 rack-mounted enclosures called bricks, joined by NUMAlink 3 and Crosstown2
 cables. This page covers the C-, CX-, D-, G-, I-, IX-, N-, P-, PX-, R-,
 V- and X-bricks and the Origin 300 NUMAlink module: what each is, what it
-holds, how it connects, and how much of it the model catalogue builds. The
-catalogue is the set of YAML layers under ``hw/mips/sgi/models/layers/``
-and the compiler in ``scripts/sgi_model/``. Every brick has a module layer
+holds, how it connects, and how much of it the emulator builds. The
+models are the YAML layers under ``hw/mips/sgi/models/layers/``, which
+``scripts/sgi_model/`` compiles into the :ref:`catalogue
+<sgi-sn-catalogue>`. Every brick has a module layer
 there: the C-brick (``modules/c-brick.yaml``), CX-brick, D-brick, G-brick
 with its pipe, I-brick, IX-brick, N-brick, P-brick, PX-brick, R-brick,
 V-brick and X-brick, and so does the NUMAlink module
