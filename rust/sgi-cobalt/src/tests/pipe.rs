@@ -23,7 +23,11 @@ unsafe impl Send for SendRam {}
 impl Host for RamHost {
     fn step(&mut self, eng: &mut Engine, f: &mut dyn FnMut(&mut Engine, &mut Dyn<'_>)) {
         let (g, cv) = &*self.gate;
-        drop(cv.wait_while(g.lock().unwrap(), |closed| *closed).unwrap());
+        // Held through the step, so `hold(true)` returns only between steps.
+        let g = g.lock().unwrap_or_else(|e| e.into_inner());
+        let _step = cv
+            .wait_while(g, |closed| *closed)
+            .unwrap_or_else(|e| e.into_inner());
         let mut ram = self.ram.lock().unwrap_or_else(|e| e.into_inner());
         if self.boom.load(Relaxed) {
             f(eng, &mut Dyn(&mut Boom(&mut ram.0)));
@@ -172,7 +176,7 @@ impl PipeRig {
     }
 
     pub(super) fn hold(&self, closed: bool) {
-        *self.gate.0.lock().unwrap() = closed;
+        *self.gate.0.lock().unwrap_or_else(|e| e.into_inner()) = closed;
         self.gate.1.notify_all();
     }
 }
