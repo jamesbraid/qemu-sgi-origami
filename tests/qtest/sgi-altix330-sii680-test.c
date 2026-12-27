@@ -730,6 +730,7 @@ static void dma_read_sector(QTestState *qts, unsigned ch, unsigned lba)
     uint32_t prd[2] = { cpu_to_le32(BUF_PCI),
                         cpu_to_le32(0x80000000 | SECTOR_SIZE) };
     unsigned bar = 2 * ch, bm = 8 * ch;
+    int64_t deadline;
 
     stl_be_p(cdb + 2, lba);
     stw_be_p(cdb + 7, 1);
@@ -751,22 +752,28 @@ static void dma_read_sector(QTestState *qts, unsigned ch, unsigned lba)
         qtest_writew(qts, bar_reg(bar, TF_DATA), lduw_le_p(cdb + i));
     }
     bm_w(qts, bm, 0x09);
-    for (unsigned i = 0; i < 2000 && !(bm_r(qts, bm + 2) & 4); i++) {
-        qtest_clock_step(qts, 1000000);
+    /* Stepping virtual time does not complete the host's asynchronous read. */
+    deadline = g_get_monotonic_time() + 10 * G_TIME_SPAN_SECOND;
+    while ((bm_r(qts, bm + 2) & 7) == 1 && g_get_monotonic_time() < deadline) {
+        g_usleep(1000);
     }
+    g_assert_cmphex(bm_r(qts, bm + 2) & 7, ==, 4);
 }
 
 /* The sector lands where the PRD says; status shows done, no error. */
 static void check_dma_read(unsigned ch)
 {
+    /* Delay the second channel's read on the host, not the guest clock. */
     g_autofree char *args = g_strdup_printf(
-        "-drive if=none,id=cd1,format=raw,media=cdrom,readonly=on,file=%s "
+        "-blockdev file,node-name=src,filename=%s,read-only=on "
+        "-blockdev blkdebug,node-name=cd1,image=src,read-only=on,"
+        "inject-error.0.event=none,inject-error.0.iotype=read,"
+        "inject-error.0.errno=0,inject-error.0.delay-ns=1000000000 "
         "-device ide-cd,bus=ide.1,unit=0,drive=cd1", iso_path);
     uint8_t buf[SECTOR_SIZE];
     QTestState *qts = ide_start(ch ? args : "");
 
     dma_read_sector(qts, ch, 7 + ch);
-    g_assert_cmphex(bm_r(qts, 8 * ch + 2) & 7, ==, 4);
     g_assert_cmphex(bm_r(qts, 8 * (1 - ch) + 2) & 7, ==, 0);
     qtest_memread(qts, BUF_NODE, buf, sizeof(buf));
     g_assert_cmphex(buf[0], ==, 7 + ch);
