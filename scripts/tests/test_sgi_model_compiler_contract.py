@@ -3552,13 +3552,6 @@ class RefusalTests(unittest.TestCase):
 
 
 class ReferenceModelTests(unittest.TestCase):
-    def test_origin350_reference_keeps_unknown_ioc4_clock_absent(self):
-        model = load_checked_system_model(
-            MACHINES / "origin350-reference.yaml", model_schema=schema(MACHINES))
-        ioc4 = next(component for component in model["components"]
-                    if component.get("hardware_kind") == "ioc4")
-        self.assertNotIn("ioc4", ioc4)
-
     def test_ioc4_clock_block_is_typed_and_ioc4_only(self):
         from jsonschema import Draft202012Validator
 

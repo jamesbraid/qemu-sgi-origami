@@ -124,17 +124,6 @@ MACHINES = {
                "builds": ["magnum"]},
 }
 
-# Authored reference compositions are useful for comparing product topology,
-# but their unresolved hardware inputs keep them out of the runtime catalogue.
-REFERENCE_TOPOLOGIES = (
-    "origin350-reference",
-    "onyx350-base",
-    "onyx350-observed-module",
-    "tezro-reference",
-    "tezro-rack-two-enclosure",
-    "onyx4-g2n",
-)
-
 # The IP53-family runtime profiles: topology name to the QEMU machine name
 # and the emulation profile it must carry. The ip59 entries are the same
 # products with the 1 GHz node board and processors.
