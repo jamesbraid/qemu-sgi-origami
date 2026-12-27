@@ -320,8 +320,6 @@ hw/mips/sgi/models/layers/modules/kona-pipe.yaml
 hw/mips/sgi/models/layers/modules/logic-carrier.yaml
 hw/mips/sgi/models/layers/modules/mediaio-g.yaml
 hw/mips/sgi/models/layers/modules/menet.yaml
-hw/mips/sgi/models/layers/modules/mgras.yaml
-hw/mips/sgi/models/layers/modules/mscsi.yaml
 hw/mips/sgi/models/layers/modules/numalink-module.yaml
 hw/mips/sgi/models/layers/modules/octane.yaml
 hw/mips/sgi/models/layers/modules/octane2.yaml
@@ -332,8 +330,6 @@ hw/mips/sgi/models/layers/modules/origin300-pci-expansion-experiment.yaml
 hw/mips/sgi/models/layers/modules/origin300-pci-expansion-module.yaml
 hw/mips/sgi/models/layers/modules/origin350-module.yaml
 hw/mips/sgi/models/layers/modules/p-brick.yaml
-hw/mips/sgi/models/layers/modules/pci-carrier.yaml
-hw/mips/sgi/models/layers/modules/pci-shoehorn.yaml
 hw/mips/sgi/models/layers/modules/r-brick.yaml
 hw/mips/sgi/models/layers/modules/r-brick-six-port.yaml
 hw/mips/sgi/models/layers/modules/ip53-tezro-module.yaml
