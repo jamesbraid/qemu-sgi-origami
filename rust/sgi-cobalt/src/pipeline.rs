@@ -777,7 +777,6 @@ impl Front {
                     .or_else(|| p.downcast_ref::<String>().cloned())
                     .unwrap_or_else(|| "unknown panic".into());
                 self.fail(&format!("panic in the command processor: {why}"));
-                self.calling.store(false, Release);
             }
             if let Some(why) = eng.gpu_fault() {
                 self.fail(&why);
