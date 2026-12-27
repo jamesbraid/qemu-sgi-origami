@@ -4,8 +4,8 @@
 //! (`layout`); repeat, mirror, clamp, border. Rows align to 32 bytes unless
 //! `TXPITCH_EN` (R5xx guide 4.1, a software expectation here); a mipmap chain is contiguous from
 //! the largest level, each level aligned like a planar image (R5xx guide 4.5). Anything else is
-//! refused with a reason (see `capture`). Lookups run on the host between indirection levels, so
-//! CPU and GPU agree.
+//! refused with a reason (see `capture`). Lookups run on the host between indirection levels;
+//! a resident back end repeats them in `gpu/texture.wgsl`.
 //! A tiled chain is placed as Mesa places it (`chain`).
 //! *Approximation*: coordinates scale in fp24 and convert with 8 fractional bits; 8-bit bilinear
 //! weights round to nearest; texels widen to fp24 by truncating division; a channel the format
@@ -22,7 +22,7 @@ use crate::mc::{Mc, Surfaces, SYSTEM};
 use crate::mem::HostMem;
 use crate::shader::float::FP24;
 use crate::shader::fragment::{TexOp, TextureUnit};
-use crate::state::State;
+use crate::state::{Chip, State};
 use crate::tiling::{Layout, Micro};
 
 pub const UNITS: usize = 16;
@@ -45,31 +45,32 @@ pub enum Wrap {
 
 #[derive(Clone, Debug)]
 pub struct Texture {
-    enabled: bool,
-    width: u32,
-    height: u32,
+    pub(crate) enabled: bool,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
     /// Where each level starts, in bytes from `offset`, and how its texels are laid out.
-    chain: Vec<(u64, Layout)>,
+    pub(crate) chain: Vec<(u64, Layout)>,
     /// Bytes per texel and the bits of each of up to four components, component 0 first.
-    bytes: usize,
-    bits: [u32; 4],
+    pub(crate) bytes: usize,
+    pub(crate) bits: [u32; 4],
     shifts: [u32; 4],
-    sel: [u32; 4],
-    wrap: [Wrap; 2],
-    linear: bool,
-    border: u32,
-    offset: u64,
+    pub(crate) sel: [u32; 4],
+    pub(crate) wrap: [Wrap; 2],
+    pub(crate) linear: bool,
+    pub(crate) border: u32,
+    pub(crate) offset: u64,
     /// Mipmap levels in the chain (1 when there are none), the finest level to use, the filter
     /// between levels (0 none, 1 point, 2 linear) and the bias in 1/32 level.
-    levels: u32,
-    max_mip: u32,
-    mip: u32,
-    bias: i32,
+    pub(crate) levels: u32,
+    pub(crate) max_mip: u32,
+    pub(crate) mip: u32,
+    pub(crate) bias: i32,
 }
 
-/// The place and layout of each level, as Mesa places them. A level is macro tiled only if it is at
-/// least a macro tile wide and high (an R350 rule from Mesa; the height is *inferred*).
-fn chain(
+/// The place and layout of each level, as Mesa places them. A level is macro tiled only if it is
+/// wider and higher than a macro tile (R300) or at least as wide and high (R350, R420).
+pub(crate) fn chain(
+    chip: Chip,
     bytes: u32,
     (w0, h0): (u32, u32),
     levels: u32,
@@ -82,7 +83,8 @@ fn chain(
     let (mut at, mut chain) = (0u64, Vec::new());
     for l in 0..levels {
         let (w, h) = ((w0 >> l).max(1), (h0 >> l).max(1));
-        let mac = macro_tiled && w >= tile.0 && h >= tile.1;
+        let past = |size, tile| size > tile || (size == tile && chip != Chip::R300);
+        let mac = macro_tiled && past(w, tile.0) && past(h, tile.1);
         let (uw, uh) = Layout::unit_of(bytes, mac, micro).unwrap_or_default();
         let stride = if l == 0 && explicit {
             pitch
@@ -225,6 +227,7 @@ impl Texture {
             .ok_or(format!("texture {i}: the reserved micro tile field"))?;
         let tiles = (off >> 2 & 1 != 0, micro);
         let chain = chain(
+            st.chip(),
             bytes as u32,
             (width, height),
             levels,

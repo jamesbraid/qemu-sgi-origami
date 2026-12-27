@@ -22,12 +22,14 @@ const REF_DIV_PLLS: [usize; 2] = [3, 0x2b];
 const PLL_ATOMIC_UPDATE: u32 = 1 << 15;
 const MC_IND_WR_EN: u32 = 1 << 8;
 
-/// The chip on the board. The R300 and R350 share one register file; the R420 adds registers
-/// and widens the fragment code store (the manual page's R420 section).
+/// The chip on the board; `R3xx`, the default, is the R350. The R420 adds registers and widens
+/// the fragment code store (the manual page's R420 section).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Chip {
     #[default]
     R3xx,
+    /// The plain R300, apart for the sampler's macro switch alone.
+    R300,
     R420,
 }
 
@@ -78,6 +80,7 @@ pub struct State {
     defined: Box<[bool]>,
     pvs: Box<[u32]>,
     pvs_pos: u32,
+    vs_code_gen: u64,
     palette: Box<[u32]>,
     pal_pos: u32,
     pll: Box<[u32]>,
@@ -120,6 +123,9 @@ impl State {
         ] {
             defined[(o / 4) as usize] = true;
         }
+        for &o in crate::twod::REGISTERS {
+            defined[(o / 4) as usize] = true;
+        }
         if chip == Chip::R420 {
             for &o in R420_REGS {
                 defined[(o / 4) as usize] = true;
@@ -148,6 +154,7 @@ impl State {
             defined,
             pvs: vec![0; PVS_DWORDS as usize].into_boxed_slice(),
             pvs_pos: 0,
+            vs_code_gen: 0,
             palette: vec![0; 256].into_boxed_slice(),
             pal_pos: 0,
             pll: vec![0; PORT_REGS].into_boxed_slice(),
@@ -155,6 +162,11 @@ impl State {
             gen: 0,
             memory: 0,
         }
+    }
+
+    /// PLL register `index`, behind `CLOCK_CNTL_INDEX` and `CLOCK_CNTL_DATA`.
+    pub fn pll(&self, index: usize) -> u32 {
+        self.pll[index]
     }
 
     pub fn chip(&self) -> Chip {
@@ -235,6 +247,7 @@ impl State {
             regs::VAP_PVS_VECTOR_INDX => self.pvs_pos = (val & 0x7ff) * 4,
             regs::VAP_PVS_VECTOR_DATA | regs::VAP_PVS_VECTOR_DATA_128 => {
                 self.pvs[self.pvs_pos as usize] = val;
+                self.vs_code_gen += 1;
                 self.pvs_pos = (self.pvs_pos + 1) % PVS_DWORDS;
             }
             // A data write without the write-enable bit in its index reaches no register.
@@ -355,6 +368,7 @@ impl State {
         }
         self.pvs.fill(0);
         self.pvs_pos = 0;
+        self.vs_code_gen += 1;
         self.gen += 1;
     }
 
@@ -387,6 +401,12 @@ impl State {
     pub fn generation(&self) -> u64 {
         self.gen
     }
+
+    /// Moves whenever the vertex program store may have changed, so an expanded program can be
+    /// kept until it does.
+    pub fn vs_code_generation(&self) -> u64 {
+        self.vs_code_gen
+    }
 }
 
 impl State {
@@ -416,6 +436,7 @@ impl State {
             *b = f != 0;
         }
         g.words(&mut self.pvs)?;
+        self.vs_code_gen += 1;
         g.words(&mut self.palette)?;
         g.words(&mut self.pll)?;
         g.words(&mut self.mc)?;

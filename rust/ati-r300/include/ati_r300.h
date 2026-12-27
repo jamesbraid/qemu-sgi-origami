@@ -27,9 +27,10 @@ extern "C" {
 #define ATI_R300_MONITOR_DVI 2
 #define ATI_R300_MONITOR_DVI_DAC1 4
 
-/* The chip: an R300 or R350, or an R420. */
+/* The chip: an R350 (R3XX), an R420 or a plain R300. */
 #define ATI_R300_CHIP_R3XX 0
 #define ATI_R300_CHIP_R420 1
+#define ATI_R300_CHIP_R300 2
 
 /* The R300 configuration: the shared part, then the board's. */
 typedef struct AtiR300Config {
@@ -46,6 +47,15 @@ typedef struct AtiR300Config {
  * CPU. NULL on bad arguments or that error (the reason goes to the log).
  */
 IrisEngine *ati_r300_new(const AtiR300Config *cfg, const IrisEngineHost *host);
+
+/* Make the next GPU engine fail to build a kernel. For qtests only. */
+void ati_r300_test_break_kernels(void);
+
+/*
+ * Why the last GPU engine was refused a kernel; clears it. 1 if @buf was
+ * filled, else 0.
+ */
+int ati_r300_take_kernel_error(char *buf, size_t len);
 
 /* Bring the pixels of a box (corners included) current for a CPU reader. */
 int ati_r300_observe(IrisEngine *h, int32_t x0, int32_t y0, int32_t x1,
@@ -78,6 +88,10 @@ int ati_r300_aperture_spans(IrisEngine *h, uint64_t *out);
 int ati_r300_scanout(IrisEngine *h, uint32_t head, uint32_t *buf, size_t cap,
                      uint32_t *w, uint32_t *hgt);
 
+/* Head 0 or 1's pixel clock and clocks a frame; both 0 when unknown. */
+int ati_r300_timing(IrisEngine *h, uint32_t head, uint32_t *clock_hz,
+                    uint64_t *frame_clocks);
+
 /*
  * Where head 0 or 1's hardware cursor image has its top-left corner, in
  * screen pixels from the top left (signed), in *x and *y, and in *on whether
@@ -91,6 +105,16 @@ int ati_r300_set_collect_gate(IrisEngine *h, int on);
 
 /* 1 if a doorbell has rung since the last call, else 0; clears the answer. */
 int ati_r300_collect_wanted(IrisEngine *h);
+
+/* The guest stored into board memory here; call before ati_r300_release. */
+int ati_r300_guest_stores(IrisEngine *h, uint64_t off, uint64_t len);
+
+/*
+ * The range of BAR 0 draws may have made stale, out[0] to out[1] (exclusive),
+ * both 0 when none. Trap it and serve it with ati_r300_aperture, which brings
+ * it current. out holds 2 values.
+ */
+int ati_r300_owned_span(IrisEngine *h, uint64_t *out);
 
 /* The shell has collected: end the hold, so the next pump parses the stream. */
 int ati_r300_release(IrisEngine *h);

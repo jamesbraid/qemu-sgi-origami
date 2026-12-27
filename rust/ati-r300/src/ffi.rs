@@ -5,7 +5,7 @@
 
 #![allow(unsafe_code)]
 
-use std::ffi::c_int;
+use std::ffi::{c_char, c_int};
 
 use sgi_engine::ffi::{
     build, call, host_parts, read_config, CMem, IrisEngine, IrisEngineConfig, IrisEngineHost,
@@ -33,12 +33,13 @@ pub struct AtiR300Config {
     pub common: IrisEngineConfig,
     /// A monitor the card shows: `ATI_R300_MONITOR_VGA`, `_DVI` or `_DVI_DAC1`, or 0 for none.
     pub monitor: u64,
-    /// The chip: `ATI_R300_CHIP_R3XX` (an R300 or R350) or `ATI_R300_CHIP_R420`.
+    /// The chip: `ATI_R300_CHIP_R3XX` (an R350), `_R420` or `_R300`.
     pub chip: u64,
 }
 
 pub const ATI_R300_CHIP_R3XX: u64 = 0;
 pub const ATI_R300_CHIP_R420: u64 = 1;
+pub const ATI_R300_CHIP_R300: u64 = 2;
 
 type Engine = R300Engine<CMem>;
 
@@ -53,13 +54,46 @@ fn backend(c: &IrisEngineConfig) -> Result<Box<dyn Backend>, String> {
     {
         let ctx =
             crate::gpu::GpuContext::open(&name, software).map_err(|e| format!("no GPU ({e})"))?;
-        Ok(Box::new(crate::gpu::WgpuBackend::new(ctx)))
+        Ok(Box::new(crate::gpu::WgpuBackend::resident(
+            ctx, c.lent_len,
+        )?))
     }
     #[cfg(not(feature = "wgpu"))]
     {
         let _ = (name, software);
         Err("this build has no GPU back end".into())
     }
+}
+
+/// Make the next GPU back end fail to build a kernel. For qtests only.
+#[no_mangle]
+pub extern "C" fn ati_r300_test_break_kernels() {
+    #[cfg(feature = "wgpu")]
+    crate::gpu::break_kernels_for_test();
+}
+
+/// Copy why the last GPU back end was refused a kernel into `buf`, NUL-terminated, and forget
+/// it. 1 if there was such a reason, else 0.
+///
+/// # Safety
+/// `buf` points to `len` writable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn ati_r300_take_kernel_error(buf: *mut c_char, len: usize) -> c_int {
+    #[cfg(feature = "wgpu")]
+    if let Some(why) = crate::gpu::KERNEL_ERROR.lock().take() {
+        if len > 0 {
+            let n = why.len().min(len - 1);
+            // SAFETY: the caller's buffer holds `len` bytes and `n < len`.
+            unsafe {
+                std::ptr::copy_nonoverlapping(why.as_ptr(), buf.cast(), n);
+                *buf.add(n) = 0;
+            }
+            return 1;
+        }
+    }
+    #[cfg(not(feature = "wgpu"))]
+    let _ = (buf, len);
+    0
 }
 
 /// As `ati_r300_new` for a Rust shell that already owns the process's GPU device: the engine runs
@@ -76,9 +110,12 @@ pub unsafe fn new_on(
     loss: std::sync::Arc<sgi_engine::GpuLoss>,
 ) -> *mut IrisEngine {
     unsafe {
-        new_with(cfg, host, |_| {
+        new_with(cfg, host, |c| {
             let ctx = crate::gpu::GpuContext::on(gpu, &loss);
-            Ok(Box::new(crate::gpu::WgpuBackend::new(ctx)))
+            Ok(Box::new(crate::gpu::WgpuBackend::resident(
+                ctx,
+                c.common.lent_len,
+            )?))
         })
     }
 }
@@ -124,6 +161,7 @@ unsafe fn new_with(
         let chip = match c.chip {
             ATI_R300_CHIP_R3XX => Chip::R3xx,
             ATI_R300_CHIP_R420 => Chip::R420,
+            ATI_R300_CHIP_R300 => Chip::R300,
             other => {
                 log::error!("ati_r300_new: unknown chip {other}");
                 return None;
@@ -205,6 +243,29 @@ pub unsafe extern "C" fn ati_r300_aperture_spans(h: *mut IrisEngine, out: *mut u
                 *out.add(2 * n) = lo;
                 *out.add(2 * n + 1) = hi;
             }
+            IRIS_ENGINE_OK
+        })
+    }
+}
+
+/// Head `head`'s pixel clock and clocks a frame; both 0 when the registers give no rate.
+///
+/// # Safety
+/// `h` is a live R300 handle, `clock_hz` and `frame_clocks` point to their types.
+#[no_mangle]
+pub unsafe extern "C" fn ati_r300_timing(
+    h: *mut IrisEngine,
+    head: u32,
+    clock_hz: *mut u32,
+    frame_clocks: *mut u64,
+) -> c_int {
+    unsafe {
+        call::<Engine, _>(h, Point::Pixel, IRIS_ENGINE_FAULT, |e| {
+            if clock_hz.is_null() || frame_clocks.is_null() || head > 1 {
+                return IRIS_ENGINE_ERROR;
+            }
+            let head = if head == 0 { Head::One } else { Head::Two };
+            (*clock_hz, *frame_clocks) = e.timing(head).unwrap_or((0, 0));
             IRIS_ENGINE_OK
         })
     }
@@ -303,6 +364,41 @@ pub unsafe extern "C" fn ati_r300_collect_wanted(h: *mut IrisEngine) -> c_int {
     unsafe {
         call::<Engine, _>(h, Point::Flags, IRIS_ENGINE_FAULT, |e| {
             e.collect_wanted() as c_int
+        })
+    }
+}
+
+/// The guest stored into `len` bytes of board memory at `off`, as the shell's collect found;
+/// called before the `ati_r300_release` that ends the collect.
+///
+/// # Safety
+/// `h` is a live R300 handle.
+#[no_mangle]
+pub unsafe extern "C" fn ati_r300_guest_stores(h: *mut IrisEngine, off: u64, len: u64) -> c_int {
+    unsafe {
+        call::<Engine, _>(h, Point::Flags, IRIS_ENGINE_FAULT, |e| {
+            e.guest_stores(off, len);
+            IRIS_ENGINE_OK
+        })
+    }
+}
+
+/// The range of BAR 0 draws may have made stale, `out[0]` to `out[1]` (exclusive), both 0 when
+/// none. Trap it and serve it with `ati_r300_aperture`, which brings it current.
+///
+/// # Safety
+/// `h` is a live R300 handle and `out` holds two values.
+#[no_mangle]
+pub unsafe extern "C" fn ati_r300_owned_span(h: *mut IrisEngine, out: *mut u64) -> c_int {
+    unsafe {
+        call::<Engine, _>(h, Point::Flags, IRIS_ENGINE_FAULT, |e| {
+            if out.is_null() {
+                return IRIS_ENGINE_ERROR;
+            }
+            let (lo, hi) = e.owned_span().unwrap_or((0, 0));
+            out.write(lo);
+            out.add(1).write(hi);
+            IRIS_ENGINE_OK
         })
     }
 }

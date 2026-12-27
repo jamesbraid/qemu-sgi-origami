@@ -12,7 +12,7 @@ use crate::convert::from_i64;
 use crate::shader::float::{Format, FP32};
 
 pub const F: Format = FP32;
-const SUB: i64 = 16;
+pub const SUB: i64 = 16;
 /// Fixed-point coordinates beyond this need clipping, which is not modelled.
 pub const LIMIT: i64 = 1 << 24;
 
@@ -241,6 +241,11 @@ impl PointRect {
             front: true,
             deriv: false,
         })
+    }
+
+    /// The inclusive pixel box still to scan: left, top, right, bottom.
+    pub fn bounds(&self) -> (i32, i32, i32, i32) {
+        (self.x0, self.y, self.x1, self.y1)
     }
 
     /// The vertex's packet with the stuffed words for the sample point (cx, cy), in 28.4 units.

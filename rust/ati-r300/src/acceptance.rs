@@ -290,6 +290,10 @@ impl Bench {
         }
     }
 
+    pub fn fault(&self) -> Option<String> {
+        self.eng.fault()
+    }
+
     /// Run everything to completion, or until the engine faults.
     pub fn settle(&mut self) {
         let idle = self.eng.wait_idle(0, u64::MAX);

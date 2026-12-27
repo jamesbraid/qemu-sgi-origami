@@ -101,7 +101,7 @@ pub(super) fn linux_card_chip(len: usize, chip: Chip) -> Bench {
     b.wr(0x148, FB_LOCATION);
     let mut p = Pm4::default();
     match chip {
-        Chip::R3xx => ring_start(&mut p),
+        Chip::R3xx | Chip::R300 => ring_start(&mut p),
         Chip::R420 => ring_start_with(&mut p, 0x1f, 3),
     }
     b.submit(&p.0);

@@ -63,6 +63,13 @@ impl Mc {
             .ok_or("below the frame-buffer window")
     }
 
+    /// The board-memory offset of the card address `a`, when it is in board memory.
+    pub fn in_board(&self, a: u32) -> Option<u64> {
+        u64::from(a)
+            .checked_sub(self.fb_base)
+            .filter(|&o| o < self.board)
+    }
+
     /// Bytes from the surface address `at` to the end of its memory: of the board, or of the window.
     pub fn room(&self, at: u64) -> u64 {
         match (at & SYSTEM != 0, self.agp) {

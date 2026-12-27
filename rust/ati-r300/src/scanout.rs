@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Scan-out: CRTC registers to a picture, from the public radeon layout (Linux `radeon_reg.h`, a
 //! software expectation; the R3xx guide has no display unit): 8-pixel width fields, a pitch in 8s,
-//! `CRTC_OFFSET` a byte address in the frame-buffer window, `CRTC_PIX_WIDTH` 8 (palette) to 32 bits.
+//! `CRTC_OFFSET` a byte offset from `DISPLAY_BASE_ADDR`, `CRTC_PIX_WIDTH` 8 (palette) to 32 bits.
 //! Output is 0xFFRRGGBB. No gamma path; 5- and 6-bit components widen by bit replication (*approximation*).
 //! Macro-tiled surfaces (with or without micro tiling) are addressed by `tiled_addr`; see the manual page.
 
 use std::borrow::Cow;
 
+use crate::mc::Mc;
 use crate::state::State;
 use crate::tiling::{Layout, Micro};
 
@@ -65,11 +66,36 @@ pub fn bytes_per_pixel(pix: u32) -> Option<u32> {
     }
 }
 
+/// The board's PLL reference, from the FireGL option ROMs' tables (*inferred*).
+const REFERENCE_HZ: u64 = 27_000_000;
+
+/// The head's pixel clock in Hz and its clocks a frame, blanking included, from the CRTC totals
+/// and the pixel PLL; `None` while the CRTC is off or the PLL has no divider.
+pub fn timing(st: &State, head: Head) -> Option<(u32, u64)> {
+    let (gen, hv, vv, ref_div, div, htotal) = match head {
+        // CRTC1 takes the divider set CLOCK_CNTL_INDEX bits 9:8 select.
+        Head::One => (0x50, 0x200, 0x208, 0x03, 4 + (st.reg(0x8) >> 8 & 3), 0x09),
+        Head::Two => (0x3f8, 0x300, 0x308, 0x2b, 0x2c, 0x2e),
+    };
+    let (reference, div) = (st.pll(ref_div as usize), st.pll(div as usize));
+    // Linux puts CRTC1's divider in bits 27:18 and CRTC2's in bits 9:0.
+    let reference = match reference >> 18 & 0x3ff {
+        n if n != 0 && head == Head::One => n,
+        _ => reference & 0x3ff,
+    };
+    let post = [1, 2, 4, 8, 3, 16, 6, 12][(div >> 16 & 7) as usize];
+    let hz = (REFERENCE_HZ * u64::from(div & 0x7ff)).checked_div(u64::from(reference) * post)?;
+    let h = u64::from((st.reg(hv) & 0x3ff) + 1) * 8 + u64::from(st.pll(htotal) & 7);
+    let v = u64::from((st.reg(vv) & 0xfff) + 1);
+    let hz = u32::try_from(hz).ok().filter(|&hz| hz != 0)?;
+    (st.reg(gen) >> 25 & 1 != 0).then_some((hz, h * v))
+}
+
 /// The mode the head is programmed to; Ok(None) when its CRTC is off.
 pub fn mode(st: &State, head: Head) -> Result<Option<Mode>, String> {
-    let (gen, hv, vv, off, pitch, cntl, tile) = match head {
-        Head::One => (0x50, 0x200, 0x208, 0x224, 0x22c, 0x228, 0x350),
-        Head::Two => (0x3f8, 0x300, 0x308, 0x324, 0x32c, 0x328, 0x358),
+    let (gen, hv, vv, off, pitch, cntl, tile, base) = match head {
+        Head::One => (0x50, 0x200, 0x208, 0x224, 0x22c, 0x228, 0x350, 0x23c),
+        Head::Two => (0x3f8, 0x300, 0x308, 0x324, 0x32c, 0x328, 0x358, 0x33c),
     };
     let g = st.reg(gen);
     if g >> 25 & 1 == 0 {
@@ -131,8 +157,11 @@ pub fn mode(st: &State, head: Head) -> Result<Option<Mode>, String> {
             ));
         }
     }
-    let fb_base = ((st.reg(0x148) & 0xffff) as u64) << 16;
-    let offset = (st.reg(off) as u64 & 0x7ff_ffff).wrapping_sub(fb_base & 0x7ff_ffff) & 0x7ff_ffff;
+    // The CRTC counts from DISPLAY_BASE_ADDR; bits 31:27 of the offset are ignored (approximation).
+    let card = st.reg(base).wrapping_add(st.reg(off) & 0x7ff_ffff);
+    let offset = Mc::capture(st).in_board(card).ok_or_else(|| {
+        format!("a display surface outside board memory (card address {card:#x})")
+    })?;
     if tiled.is_some() && offset & 0x7ff != 0 {
         return Err(format!(
             "a tiled surface base of {offset:#x}, not 2 KB aligned"
