@@ -16,7 +16,7 @@ merging upstream QEMU never touches it.
 
 ```
 bin/qemu-system-mips64[.exe]
-bin/qemu-system-mips64el[.exe]   not in the Android archive
+bin/qemu-system-mips64el[.exe]
 bin/qemu-system-ia64[.exe]
 bin/qemu-system-i386[.exe]
 bin/qemu-img[.exe]
@@ -164,7 +164,8 @@ workflow saves the cache even when the build fails.
 Android, in the same image with Android NDK r28c (Linux x86-64) and a work
 directory outside the source tree mounted. `android-build.py` fetches vcpkg at
 `vcpkg-commit`, builds GLib and pixman with vcpkg's static Android triplet,
-and cross-builds `qemu-system-mips64`, `qemu-system-ia64`, `qemu-system-i386`,
+and cross-builds `qemu-system-mips64`, `qemu-system-mips64el`,
+`qemu-system-ia64`, `qemu-system-i386`,
 `qemu-img` and `qemu-sgi-machine-init` against API 30 with the `android` MIPS
 and x86 device sets (no CAN FD controller; the Itanium default set has none),
 AAudio output and the assembly coroutine backend, which Bionic's signed
