@@ -68,11 +68,11 @@ functional tests.
 
 ### The machine catalogue
 
-Machines, boards and their populations are described as data in
-[`hw/mips/sgi/models/`](hw/mips/sgi/models/). `scripts/sgi-model.py`
-validates those files and regenerates the checked-in
-files in `hw/mips/sgi/catalogue/`. After
-configuring a build, install the generator's Python dependencies, then
+[`hw/mips/sgi/models/`](hw/mips/sgi/models/) describes as data the machines
+that are one fixed unit and the bricks and chassis larger ones are
+assembled from; QEMU joins those at launch. `scripts/sgi-model.py`
+validates the files and regenerates the checked-in ones in
+`hw/mips/sgi/catalogue/`. After configuring a build, install the generator's Python dependencies, then
 regenerate and test:
 
 ```sh

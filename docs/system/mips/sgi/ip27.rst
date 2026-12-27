@@ -238,8 +238,8 @@ composition, a 180 MHz R10000 with 1 MiB of secondary cache and a 90 MHz
 Hub (:ref:`sgi-origin2000-reset-mode`). ``origin200`` accepts the R10000
 and the R12000, and ``processor=`` selects the processor module (PIMM)
 every node fits, by catalogue id. ``-cpu`` defaults to the module's part
-and must name it when given; ``query-sgi-machines`` lists each topology's
-choices as ``processor-options``.
+and must name it when given; ``query-sgi-machines`` lists each machine's
+choices as ``processors``.
 
 .. list-table::
    :header-rows: 1
