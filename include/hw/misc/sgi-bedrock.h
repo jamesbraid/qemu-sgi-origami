@@ -40,7 +40,7 @@ typedef enum SGIBedrockHoldKind {
     SGI_BEDROCK_HOLD_PRESENCE = 2,  /* a publisher awaits the other's */
     SGI_BEDROCK_HOLD_PARTNER = 3,   /* a partner awaits its publisher */
     SGI_BEDROCK_HOLD_LIVENESS = 4,  /* a poster awaits its partner's post */
-    SGI_BEDROCK_HOLD_COUNTER = 5,   /* a counter zeroer awaits its partner's */
+    SGI_BEDROCK_HOLD_COUNTER = 5,   /* first counter writes */
 } SGIBedrockHoldKind;
 
 /*

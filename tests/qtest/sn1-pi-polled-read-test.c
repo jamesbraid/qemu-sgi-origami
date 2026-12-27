@@ -18,6 +18,7 @@
 #include "qemu/bswap.h"
 #include "qobject/qdict.h"
 #include "libqtest.h"
+#include "sgi-migrate.h"
 #include "sgi-mips-emit.h"
 #include "sgi-test.h"
 #include "sgi-wait.h"
@@ -1576,6 +1577,146 @@ static void test_status_takes_are_exclusive(void)
 #define LIVENESS_MARK 0x5d
 #define PI_RT_COMPARE_B UINT64_C(0x110)
 
+/* halted-cpus uses population order: PI0/A, PI1/A, PI0/B, PI1/B. */
+#define PI0_CPUS ((1U << 0) | (1U << 2))
+
+static void wait_halted_mask(QTestState *s, unsigned int mask)
+{
+    SgiWait w;
+
+    sgi_wait_start(&w, "halted processor mask 0x%x", mask);
+    for (;;) {
+        QDict *reply = qtest_qmp(s, "{'execute':'qom-get','arguments':"
+                                 "{'path':'/machine/node0',"
+                                 "'property':'halted-cpus'}}");
+        unsigned int halted = qdict_get_int(reply, "return");
+
+        qobject_unref(reply);
+        if (halted == mask) {
+            return;
+        }
+        sgi_wait_pause(&w, POLL_INTERVAL_US);
+    }
+}
+
+/* The second pair can be descheduled just before it reads the release. */
+static char *reset_release_prom(void)
+{
+    g_autofree uint8_t *image = g_malloc0(PROM_SIZE);
+    Program p = { .image = image };
+    unsigned int late, peer, poll, idle, second, arrived;
+
+    emit_prologue(&p);
+    emit_li(&p, R_T3, BEDROCK_LB + LB_SCRATCH);
+    emit(&p, mips_daddu(R_T1, R_T0, R_T3));
+    emit(&p, mips_lui(R_T3, PI_RT_COUNTER_BLOCK >> 16));
+    emit(&p, mips_daddu(R_T2, R_T0, R_T3));
+    emit(&p, mips_sd(R_ZERO, R_T1, LB_SCRATCH1));
+    emit(&p, mips_ld(R_T4, R_T0, PI_CPU_NUMBER));
+    emit_li(&p, R_T5, SCRATCH1_RELEASE);
+    emit(&p, mips_andi(R_T3, R_T4, 2));
+    late = emit_branch_fwd(&p, OPC_BNE, R_T3, R_ZERO);
+    peer = emit_branch_fwd(&p, OPC_BNE, R_T4, R_ZERO);
+    emit(&p, mips_sd(R_T5, R_T1, LB_SCRATCH1));
+    patch_branch(&p, peer);
+    poll = p.pc;
+    emit(&p, mips_ld(R_T6, R_T1, LB_SCRATCH1));
+    emit_branch(&p, OPC_BNE, R_T6, R_T5, poll);
+    emit(&p, mips_sd(R_T5, R_T0, PI_RT_COMPARE_A));
+    emit(&p, mips_sd(R_ZERO, R_T2, 0x100));
+    idle = emit_branch_fwd(&p, OPC_BNE, R_T4, R_ZERO);
+    emit(&p, mips_sd(R_ZERO, R_T1, LB_SCRATCH1));
+    patch_branch(&p, idle);
+    emit_branch(&p, OPC_BEQ, R_ZERO, R_ZERO, p.pc);
+
+    patch_branch(&p, late);
+    poll = p.pc;
+    emit(&p, mips_ld(R_T6, R_T1, LB_SCRATCH2 - LB_SCRATCH));
+    emit_branch(&p, OPC_BNE, R_T6, R_T5, poll);
+    emit(&p, mips_ld(R_T6, R_T1, LB_SCRATCH1));
+    emit(&p, mips_andi(R_T3, R_T4, 1));
+    second = emit_branch_fwd(&p, OPC_BNE, R_T3, R_ZERO);
+    emit(&p, mips_sd(R_T6, R_T1, 0));
+    arrived = emit_branch_fwd(&p, OPC_BEQ, R_ZERO, R_ZERO);
+    patch_branch(&p, second);
+    emit(&p, mips_sd(R_T6, R_T0, PI_RT_COMPARE_B));
+    patch_branch(&p, arrived);
+    emit(&p, mips_sd(R_ZERO, R_T2, 0x100));
+    emit_finish(&p, CROSS_MARK);
+    return write_prom(image);
+}
+
+static QTestState *start_reset_release(const char *prom)
+{
+    QTestState *s = start(prom, 4);
+
+    qtest_qmp_assert_success(s, "{'execute':'cont'}");
+    wait_mark(s, BEDROCK_LOCAL + PI_RT_COMPARE_A, SCRATCH1_RELEASE);
+    wait_halted_mask(s, PI0_CPUS);
+    return s;
+}
+
+static void test_reset_release_reaches_both_interfaces(void)
+{
+    g_autofree char *prom = NULL;
+    QTestState *s;
+
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+    prom = reset_release_prom();
+    s = start_reset_release(prom);
+    qtest_writeq(s, BEDROCK_LOCAL + BEDROCK_LB + LB_SCRATCH2,
+                 SCRATCH1_RELEASE);
+    wait_mark(s, BEDROCK_LOCAL + BEDROCK_PI1 + PI_RT_COMPARE_A, CROSS_MARK);
+    g_assert_cmphex(qtest_readq(s, BEDROCK_LOCAL + BEDROCK_LB + LB_SCRATCH),
+                    ==, SCRATCH1_RELEASE);
+    g_assert_cmphex(qtest_readq(s, BEDROCK_LOCAL + BEDROCK_PI1 +
+                                PI_RT_COMPARE_B), ==, SCRATCH1_RELEASE);
+    qtest_quit(s);
+    g_assert_cmpint(unlink(prom), ==, 0);
+}
+
+static void test_migration_releases_counter_wait(void)
+{
+    const uint64_t scratch = BEDROCK_LOCAL + BEDROCK_LB + LB_SCRATCH;
+    g_autofree char *prom = NULL;
+    g_autofree char *quoted = NULL;
+    g_autofree char *uri = NULL;
+    g_autofree char *dir = NULL;
+    g_autoptr(GError) error = NULL;
+    QTestState *from, *to;
+
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+    dir = g_dir_make_tmp("sn1-counter-XXXXXX", &error);
+    g_assert_no_error(error);
+    uri = g_strdup_printf("unix:%s/migrate.sock", dir);
+    prom = reset_release_prom();
+    quoted = g_shell_quote(prom);
+    from = start_reset_release(prom);
+    qtest_qmp_assert_success(from, "{'execute':'stop'}");
+    wait_halted_mask(from, PI0_CPUS);
+    to = qtest_initf("-M origin300 -cpu R14000 -smp 4 -m 512M -bios %s "
+                     "-accel tcg,thread=multi -no-shutdown -S -incoming %s",
+                     quoted, uri);
+    sgi_migrate_stopped(from, uri);
+    sgi_wait_migration(to, "completed");
+    g_assert_cmphex(qtest_readq(to, scratch + LB_SCRATCH1), ==,
+                    SCRATCH1_RELEASE);
+    /* The load wakes the first pair even with the second still gated. */
+    sgi_migrate_resume(to);
+    wait_halted_mask(to, 0);
+    wait_mark(to, scratch + LB_SCRATCH1, 0);
+    qtest_quit(to);
+    qtest_quit(from);
+    g_assert_cmpint(unlink(prom), ==, 0);
+    g_assert_cmpint(rmdir(dir), ==, 0);
+}
+
 /* A posts and polls B; B joins, then delays 3 s and posts, or never stops. */
 static char *liveness_prom(bool partner_posts)
 {
@@ -1870,6 +2011,10 @@ int main(int argc, char **argv)
                    test_poll_sleep_property);
     qtest_add_func("sn1/pi-polled-read/poll-sleep/counter-wait",
                    test_poll_sleep_counter_wait);
+    qtest_add_func("sn1/pi-polled-read/reset-release-reaches-both-interfaces",
+                   test_reset_release_reaches_both_interfaces);
+    qtest_add_func("sn1/pi-polled-read/migration-releases-counter-wait",
+                   test_migration_releases_counter_wait);
     qtest_add_func("sn1/pi-polled-read/liveness-park-outlasts-counter-delay",
                    test_liveness_park_outlasts_counter_delay);
     qtest_add_func("sn1/pi-polled-read/counter-zero-rendezvous",
