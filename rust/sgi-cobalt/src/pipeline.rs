@@ -752,13 +752,7 @@ impl Front {
         did
     }
 
-    fn run<H: Host>(&self, mut eng: Engine, mut host: H) {
-        let mut last = Published {
-            status: [u32::MAX; S_WORDS],
-            tables: u64::MAX,
-            tlb: vec![0; TLB_ENTRIES],
-            desc: vec![0; DESC_ENTRIES],
-        };
+    fn run<H: Host>(&self, mut eng: Engine, mut host: H, mut last: Published) {
         let mut moved = false;
         let mut mark = Instant::now();
         let mut lap = |c: prof::C| {
@@ -847,12 +841,20 @@ impl Pipeline {
         for (i, v) in eng.st.file.iter().enumerate() {
             front.words[TABLE_WORDS + i].store(*v, Relaxed);
         }
+        // Reads and the page must have the tables and status before the thread first runs.
+        let mut last = Published {
+            status: [u32::MAX; S_WORDS],
+            tables: u64::MAX,
+            tlb: vec![0; TLB_ENTRIES],
+            desc: vec![0; DESC_ENTRIES],
+        };
+        front.publish(&mut eng, &mut last);
         let f = front.clone();
         let thread = std::thread::Builder::new()
             .name("sgi-cobalt-engine".into())
             .spawn(move || {
                 let _guard = enter.map(|e| e());
-                f.run(eng, host)
+                f.run(eng, host, last)
             })
             .expect("spawn the command processor");
         Pipeline {
