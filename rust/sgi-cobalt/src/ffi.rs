@@ -1709,16 +1709,23 @@ mod tests {
         let mut ram = Ram(vec![0; RAM]);
         *lock(&HELD.0) = (&ram as *const Ram as usize, 0);
         let (h, _free) = engine(&mut ram, true);
+        let notified = |n| {
+            let waited = HELD
+                .1
+                .wait_timeout_while(lock(&HELD.0), LONG, |st| st.1 < n);
+            !waited.unwrap().1.timed_out()
+        };
         // The processor notifies on its first idle; unanswered, only the start notifies again.
-        drop(HELD.1.wait_while(lock(&HELD.0), |st| st.1 < 1).unwrap());
+        let idled = notified(1);
         scene(h, &mut ram);
         ram.0[POOL as usize] &= !1;
         put(h, 0x10000, 0x800);
-        drop(HELD.1.wait_while(lock(&HELD.0), |st| st.1 < 2).unwrap());
+        let started = notified(2);
         let mut pump = IrisEnginePump::default();
         unsafe { iris_engine_advance(h, 0, &mut pump) };
         *lock(&HELD.0) = (0, 0);
         HELD.1.notify_all();
+        assert!(idled && started, "the engine did not notify");
         assert_eq!(pump.has_deadline, 1, "the parked engine has a look to come");
     }
 
