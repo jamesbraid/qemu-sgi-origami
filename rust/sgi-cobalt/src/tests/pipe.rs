@@ -69,9 +69,15 @@ const WAIT: Duration = Duration::from_secs(30);
 
 impl From<Rig> for PipeRig {
     fn from(r: Rig) -> PipeRig {
+        PipeRig::gated(r, false)
+    }
+}
+
+impl PipeRig {
+    fn gated(r: Rig, closed: bool) -> PipeRig {
         let tile = r.ram.tile.clone();
         let ram = Arc::new(Mutex::new(SendRam(r.ram)));
-        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let gate = Arc::new((Mutex::new(closed), Condvar::new()));
         let boom = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let host = RamHost {
             ram: ram.clone(),
@@ -1158,6 +1164,15 @@ fn wait_until(f: impl Fn() -> bool) -> bool {
         std::thread::sleep(Duration::from_millis(1));
     }
     true
+}
+
+#[test]
+fn a_new_pipeline_reads_back_the_engine_before_its_processor_runs() {
+    let r = PipeRig::gated(Rig::new(), true);
+    let page = Page::on(&r, false);
+    let got = [TLB_BASE + 30 * 8, SCISSOR_MIN].map(|o| (page.word(o), r.p.front.read(o)));
+    r.hold(false);
+    assert_eq!(got, [(1248, 1248), (0xf000_f000, 0xf000_f000)]);
 }
 
 #[test]
