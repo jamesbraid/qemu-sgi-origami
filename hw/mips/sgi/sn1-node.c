@@ -75,6 +75,7 @@
 #include "sn1-topology.h"
 #include "hw/mips/sgi/initial-flash.h"
 #include "hw/mips/sgi/sgi-cpu.h"
+#include "trace.h"
 
 /* The Origin 300 IO-8 board, which carries the two-slot option riser. */
 #define SN1_IO8_BOARD_PART "030-1673-003"
@@ -1040,22 +1041,26 @@ static const MemoryRegionOps sn1_prom_view_ops = {
     .impl = { .min_access_size = 1, .max_access_size = 8 },
 };
 
-static void sn1_prom_view_apply(SN1PromView *view, DirtyBitmapSnapshot *dirty,
-                                uint64_t size)
+static void sn1_prom_view_copy(SN1PromView *view, uint64_t offset,
+                               uint64_t length)
 {
     uint8_t *dst = memory_region_get_ram_ptr(&view->rom);
     const uint8_t *src = memory_region_get_ram_ptr(view->backing);
-    uint64_t offset;
 
-    for (offset = 0; offset < size; offset += 4 * KiB) {
-        uint64_t length = MIN(4 * KiB, size - offset);
+    trace_sn1_prom_view_copy(memory_region_name(&view->rom), offset, length);
+    memcpy(dst + offset, src + offset, length);
+    memory_region_flush_rom_device(&view->rom, offset, length);
+}
 
-        if (dirty && !memory_region_snapshot_get_dirty(view->backing, dirty,
-                                                        offset, length)) {
-            continue;
-        }
-        memcpy(dst + offset, src + offset, length);
-        memory_region_flush_rom_device(&view->rom, offset, length);
+static void sn1_prom_view_update(SN1PromView *view, uint64_t offset,
+                                 uint64_t length)
+{
+    const uint8_t *dst = memory_region_get_ram_ptr(&view->rom);
+    const uint8_t *src = memory_region_get_ram_ptr(view->backing);
+
+    trace_sn1_prom_view_update(memory_region_name(&view->rom), offset, length);
+    if (memcmp(dst + offset, src + offset, length)) {
+        sn1_prom_view_copy(view, offset, length);
     }
 }
 
@@ -1069,29 +1074,30 @@ static bool sn1_init_prom_view(SN1PromView *view, Object *owner,
                                        view, name, size, errp)) {
         return false;
     }
-    sn1_prom_view_apply(view, NULL, size);
+    sn1_prom_view_copy(view, 0, size);
     return true;
 }
 
-static void sn1_refresh_prom_views(SN1NodeState *node, bool everything)
+static void sn1_refresh_prom_views(SN1NodeState *node)
 {
     uint64_t size = memory_region_size(&node->prom_view_reset.rom);
-    MemoryRegion *backing = node->prom_view_reset.backing;
-    g_autofree DirtyBitmapSnapshot *snapshot =
-        memory_region_snapshot_and_clear_dirty(backing, 0, size,
-                                               DIRTY_MEMORY_VGA);
 
-    sn1_prom_view_apply(&node->prom_view_reset, everything ? NULL : snapshot,
-                       size);
-    sn1_prom_view_apply(&node->prom_view_local_high,
-                       everything ? NULL : snapshot, size);
+    sn1_prom_view_copy(&node->prom_view_reset, 0, size);
+    sn1_prom_view_copy(&node->prom_view_local_high, 0, size);
 }
 
-static void sn1_prom_flash_programmed(void *opaque, unsigned position)
+static void sn1_prom_flash_programmed(void *opaque, unsigned position,
+                                      hwaddr offset, hwaddr length)
 {
-    if (position == 0) {
-        sn1_refresh_prom_views(opaque, false);
+    SN1NodeState *node = opaque;
+    uint64_t size = memory_region_size(&node->prom_view_reset.rom);
+
+    if (position != 0 || offset >= size) {
+        return;
     }
+    length = MIN(length, size - offset);
+    sn1_prom_view_update(&node->prom_view_reset, offset, length);
+    sn1_prom_view_update(&node->prom_view_local_high, offset, length);
 }
 
 bool sn1_node_powered(SN1NodeState *node)
@@ -1164,7 +1170,7 @@ void sn1_node_resync_cpus(SN1NodeState *node)
 static void sn1_node_prepare_start(SN1NodeState *node)
 {
     if (node->boot_flash) {
-        sn1_refresh_prom_views(node, true);
+        sn1_refresh_prom_views(node);
     }
     sn1_node_update_claims(node);
 }
@@ -1894,7 +1900,6 @@ bool sn1_node_attach_prom(SN1NodeState *node, unsigned int node_index,
     if (initial || !node->ip53_assembly_validated) {
         sn1_apply_cpu_config(node, memory_region_get_ram_ptr(stored));
     }
-    memory_region_set_log(stored, true, DIRTY_MEMORY_VGA);
     /* Node 0 keeps the RAM names its snapshots carry. */
     node->prom_view_names[0] = node->nasid ?
         g_strdup_printf("sn1.node%u.prom.reset", node->nasid) :

@@ -69,14 +69,11 @@ struct SGIBedrockFlashState {
     SGIBedrockFlashWindow window[SGI_BEDROCK_FLASH_WINDOWS];
 
     /*
-     * Set by the machine once it has attached a cacheable execution view over
-     * a position's storage, so every store this adapter forwards to that
-     * position (a command byte or a program) can refresh the view's copy
-     * and invalidate any translation cached from the bytes it had before.
-     * NULL when nothing reads a position outside this adapter's own MMIO
-     * dispatch.
-    */
-    void (*programmed)(void *opaque, unsigned position);
+     * Set by a machine that keeps execution copies: called after each cycle
+     * with the bytes of the position it can have changed. NULL otherwise.
+     */
+    void (*programmed)(void *opaque, unsigned position, hwaddr offset,
+                       hwaddr length);
     void *programmed_opaque;
     /*
      * Which node's flash this is: node 0's positions keep the RAM names their
