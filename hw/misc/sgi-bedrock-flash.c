@@ -160,6 +160,22 @@ static MemTxResult flash_read(void *opaque, hwaddr offset, uint64_t *value,
     return result;
 }
 
+/* A cycle changes at most its program word, its erase sector or the part. */
+static void flash_notify(SGIBedrockFlashState *s, unsigned position,
+                         hwaddr part, uint8_t command)
+{
+    hwaddr length = 2;
+
+    if (command == 0x30) {
+        part = QEMU_ALIGN_DOWN(part, SGI_BEDROCK_FLASH_SECTOR_SIZE);
+        length = SGI_BEDROCK_FLASH_SECTOR_SIZE;
+    } else if (command == 0x10 && ((part >> 1) & 0x7ff) == FLASH_UNLOCK_ADDR0) {
+        part = 0;
+        length = SGI_BEDROCK_FLASH_PART_SIZE;
+    }
+    s->programmed(s->programmed_opaque, position, part, length);
+}
+
 static MemTxResult flash_write(void *opaque, hwaddr offset, uint64_t value,
                                unsigned size, MemTxAttrs attrs)
 {
@@ -221,17 +237,8 @@ static MemTxResult flash_write(void *opaque, hwaddr offset, uint64_t value,
     /* The store at 4n above a position carries that part's word at byte n. */
     result = memory_region_dispatch_write(s->flash_mmio[position], within >> 2,
                                           value, MO_16 | MO_BE, attrs);
-    /*
-     * Every accepted cycle, not only ones that end up changing a stored byte:
-     * telling an unlock or a command cycle from
-     * the one that actually writes or erases would mean shadowing the CFI
-     * device's own AMD command state machine here.
-     * The notified side tells them apart itself, from the part's own dirty
-     * record, so an unlock or a command cycle that
-     * changed nothing costs it an empty check rather than a copy.
-    */
     if (result == MEMTX_OK && s->programmed) {
-        s->programmed(s->programmed_opaque, position);
+        flash_notify(s, position, within >> 2, value);
     }
     return result;
 }

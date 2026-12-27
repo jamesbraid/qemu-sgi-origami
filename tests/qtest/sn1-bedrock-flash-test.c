@@ -233,6 +233,16 @@ static void flash_enter_query(QTestState *s, uint64_t base)
     qtest_writeq(s, base + QUERY, 0x98);
 }
 
+static void flash_erase_chip(QTestState *s, uint64_t base)
+{
+    qtest_writeq(s, base + UNLOCK0, 0xaa);
+    qtest_writeq(s, base + UNLOCK1, 0x55);
+    qtest_writeq(s, base + UNLOCK0, 0x80);
+    qtest_writeq(s, base + UNLOCK0, 0xaa);
+    qtest_writeq(s, base + UNLOCK1, 0x55);
+    qtest_writeq(s, base + UNLOCK0, 0x10);
+}
+
 static void flash_erase_sector(QTestState *s, uint64_t base, uint64_t offset)
 {
     qtest_writeq(s, base + UNLOCK0, 0xaa);
@@ -1525,6 +1535,67 @@ static void test_ip53_execution_view_migration(void)
     g_assert_cmpint(rmdir(directory), ==, 0);
 }
 
+/* Each flash cycle costs the execution views only the bytes it can change. */
+static void test_ip53_view_update_is_bounded(void)
+{
+    g_autofree char *image = flash_image("view-update");
+    g_autofree char *data = sized_image("view-update-rtc-data", 0x800);
+    g_autofree char *clock = sized_image("view-update-rtc-clock", 16);
+    g_autofree char *log = log_file("view-update");
+    g_autofree char *extra = g_strdup_printf("-d trace:sn1_prom_view_* "
+                                             "-D %s", log);
+    g_autofree char *startup = NULL;
+    g_autofree char *found = NULL;
+    const uint64_t sector = 2 * SECTOR_SIZE;
+    const char *cycles;
+    QTestState *s;
+
+    image_erase_sector(image, sector);
+    s = ip53_flash_start(image, data, clock, extra);
+    /* The erase timer needs a running virtual clock. */
+    qtest_qmp_assert_success(s, "{'execute':'cont'}");
+    /* Start and reset copy whole views; only what follows is per cycle. */
+    g_assert_true(g_file_get_contents(log, &startup, NULL, NULL));
+
+    flash_program(s, LOCAL, sector, 0x1234);
+    flash_program(s, LOCAL, sector + SECTOR_SIZE - 2, 0x5678);
+    g_assert_cmphex(qtest_readw(s, IP53_RESET + sector), ==, 0x1234);
+    g_assert_cmphex(qtest_readw(s, IP53_LOCAL_HIGH + sector), ==, 0x1234);
+    /* Any address in a sector erases it from its first byte to its last. */
+    flash_erase_sector(s, LOCAL, sector + 0x8246);
+    g_assert_cmphex(qtest_readw(s, IP53_RESET + sector), ==, 0xffff);
+    g_assert_cmphex(qtest_readw(s, IP53_LOCAL_HIGH + sector), ==, 0xffff);
+    g_assert_cmphex(qtest_readw(s, IP53_RESET + sector + SECTOR_SIZE - 2),
+                    ==, 0xffff);
+    g_assert_cmphex(qtest_readw(s, IP53_LOCAL_HIGH + sector + SECTOR_SIZE - 2),
+                    ==, 0xffff);
+    qtest_quit(s);
+
+    g_assert_true(g_file_get_contents(log, &found, NULL, NULL));
+    cycles = found + strlen(startup);
+    g_assert_cmpuint(count_lines(cycles, "length 0x400000\n"), ==, 0);
+    /* Two views: 13 cycles of one word each, then the erased sector. */
+    g_assert_cmpuint(count_lines(cycles, "view_update"), ==, 28);
+    g_assert_cmpuint(count_lines(cycles, "length 0x2\n"), ==, 26 + 4);
+    g_assert_cmpuint(count_lines(cycles, "offset 0x20000 length 0x10000\n"),
+                     ==, 2 + 2);
+    /* Copies only where bytes differ: two programs and the erase. */
+    g_assert_cmpuint(count_lines(cycles, "view_copy"), ==, 6);
+
+    s = ip53_flash_start(image, data, clock, "");
+    qtest_qmp_assert_success(s, "{'execute':'cont'}");
+    flash_program(s, LOCAL, SECTOR_SIZE, 0x1234);
+    flash_erase_chip(s, LOCAL);
+    g_assert_cmphex(qtest_readw(s, IP53_RESET + SECTOR_SIZE), ==, 0xffff);
+    g_assert_cmphex(qtest_readw(s, IP53_LOCAL_HIGH + SECTOR_SIZE), ==, 0xffff);
+    qtest_quit(s);
+
+    g_assert_cmpint(unlink(log), ==, 0);
+    g_assert_cmpint(unlink(image), ==, 0);
+    g_assert_cmpint(unlink(data), ==, 0);
+    g_assert_cmpint(unlink(clock), ==, 0);
+}
+
 /*
  * Programming reaches the start, the middle and the last word of a sector,
  * puts the two bytes of each word down in that order, and survives the run
@@ -2749,6 +2820,8 @@ int main(int argc, char **argv)
                    test_ip53_backed_config_preserved);
     qtest_add_func("sn1/bedrock-flash/ip53-execution-view-migration",
                    test_ip53_execution_view_migration);
+    qtest_add_func("sn1/bedrock-flash/ip53-view-update-is-bounded",
+                   test_ip53_view_update_is_bounded);
     qtest_add_func("sn1/bedrock-flash/program", test_program);
     qtest_add_func("sn1/bedrock-flash/commands-keep-the-memory-map",
                    test_commands_keep_the_memory_map);
