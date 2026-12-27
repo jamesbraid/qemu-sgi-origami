@@ -86,8 +86,26 @@ pub enum Work {
 /// A vertex-written size (fp32 pixels) as a half size in subsamples, truncated like Mesa's clamp
 /// values (*approximation*), raised to the smallest, then held to the largest (unknown order).
 pub fn vertex_half(size: u32, subpixel: i64, minmax: u32) -> u32 {
-    let half = (f32::from_bits(size) as f64 * (subpixel / 2) as f64) as i64;
+    let half = scaled(size, (subpixel / 2) as u32);
     (half.max((minmax & 0xffff) as i64)).min((minmax >> 16) as i64) as u32
+}
+
+/// fp32 `bits` times `k` (under 256), truncated toward zero, in integers so the GPU kernels can
+/// repeat it. NaN and negatives give 0, anything past `u32::MAX` gives that.
+fn scaled(bits: u32, k: u32) -> i64 {
+    let (exp, frac) = (bits >> 23 & 0xff, bits & 0x7f_ffff);
+    if bits >> 31 != 0 || exp == 0xff && frac != 0 {
+        return 0;
+    }
+    let product = u64::from(if exp == 0 { frac } else { frac | 0x80_0000 }) * u64::from(k);
+    // The value is product * 2^(exp - 150); a subnormal's exponent counts as 1.
+    let shift = exp.max(1) as i32 - 150;
+    let value = match shift {
+        32.. => u64::from(u32::MAX),
+        0.. => product << shift,
+        _ => product >> (-shift).min(63),
+    };
+    value.min(u64::from(u32::MAX)) as i64
 }
 
 /// A line of half width `h` as the parallelogram between its ends: offset across the major axis
@@ -131,6 +149,56 @@ mod tests {
             inv_w: 0,
             packet: vec![(x + y) as u32],
         }
+    }
+
+    /// The old `f64` definition, kept to compare against.
+    fn old_half(size: u32, k: u32) -> i64 {
+        ((f32::from_bits(size) as f64 * f64::from(k)) as i64).clamp(0, i64::from(u32::MAX))
+    }
+
+    #[test]
+    fn the_integer_point_size_matches_the_f64_one() {
+        let edges = [
+            0u32,
+            1,
+            0x7f_ffff,
+            0x80_0000,
+            0x3f80_0000,
+            0x4f80_0000,
+            0x7f7f_ffff,
+            0x7f80_0000,
+            0x7fc0_0000,
+        ];
+        let spread = (0..=u32::MAX).step_by(4099);
+        for size in spread.chain(
+            edges
+                .into_iter()
+                .flat_map(|e| [e.wrapping_sub(1), e, e + 1, e | 1 << 31]),
+        ) {
+            for k in [6, 8, 255] {
+                assert_eq!(
+                    scaled(size, k),
+                    old_half(size, k),
+                    "size {size:#010x} times {k}"
+                );
+            }
+        }
+    }
+
+    /// Every fp32 pattern, for the two sub-pixel grids in use.
+    #[test]
+    #[ignore]
+    fn the_integer_point_size_matches_the_f64_one_on_every_pattern() {
+        for size in 0..=u32::MAX {
+            for k in [6, 8] {
+                assert_eq!(
+                    scaled(size, k),
+                    old_half(size, k),
+                    "size {size:#010x} times {k}"
+                );
+            }
+        }
+        println!("POINTSIZE compared {} patterns times 2 grids", 1u64 << 32);
     }
 
     #[test]

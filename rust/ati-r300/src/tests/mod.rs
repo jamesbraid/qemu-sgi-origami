@@ -4,6 +4,7 @@
 
 mod aperture;
 mod conformance;
+mod cost;
 mod draw;
 mod engine;
 mod faults;

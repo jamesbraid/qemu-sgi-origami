@@ -28,6 +28,15 @@ fn scratch(b: &Bench) -> u32 {
     b.ram.get(SCRATCH_WB + 4)
 }
 
+/// A held stream shows busy wherever a driver looks for idle.
+fn assert_busy(b: &mut Bench) {
+    let (rbbm, cp) = (b.rd(RBBM_STATUS), b.rd(CP_STAT));
+    let want = 1 << 31 | 1 << 16;
+    assert_eq!(rbbm & want, want, "RBBM_STATUS {rbbm:#x}");
+    let want = 1 << 31 | 1 << 30 | 1 << 9;
+    assert_eq!(cp & want, want, "CP_STAT {cp:#x}");
+}
+
 #[test]
 fn a_held_engine_parses_nothing_until_it_is_released() {
     let mut b = gated();
@@ -38,7 +47,7 @@ fn a_held_engine_parses_nothing_until_it_is_released() {
     assert!(!b.eng.collect_wanted(), "and asking clears it");
     // The write is applied: the pointer reads back and the ring shows as not drained.
     assert_eq!((b.rd(CP_RB_WPTR), b.rd(CP_RB_RPTR)), (wptr, 0));
-    assert_ne!(b.rd(RBBM_STATUS) & 1 << 16, 0, "busy while the ring waits");
+    assert_busy(&mut b);
 
     assert_eq!(b.eng.run(16), 0);
     assert!(!b.eng.wait_idle(0, u64::MAX).eq(&Idle::Yes));
@@ -68,6 +77,7 @@ fn work_consumed_before_a_doorbell_still_writes_back_while_the_next_is_held() {
     b.eng.advance(0);
     assert_eq!(scratch(&b), 1, "the first stream's write-back lands");
     assert_eq!(b.rd(CP_RB_RPTR), first, "the second is not parsed");
+    assert_busy(&mut b);
 }
 
 #[test]
@@ -82,6 +92,7 @@ fn a_doorbell_through_mm_data_holds_too() {
     assert!(b.eng.collect_wanted());
     b.eng.advance(0);
     assert_eq!((b.rd(CP_RB_RPTR), scratch(&b)), (0, 0));
+    assert_busy(&mut b);
 }
 
 #[test]
@@ -163,7 +174,12 @@ fn a_draw_part_way_through_waits_for_the_release_before_its_next_slice() {
     let before = b.eng.stats();
     b.eng.run(16);
     b.eng.wait_idle(0, u64::MAX);
-    assert_eq!(b.eng.stats(), before, "no slice ran while held");
+    assert_busy(&mut b);
+    assert_eq!(
+        b.eng.stats(),
+        before,
+        "no slice ran while held, nor for a status read"
+    );
     assert!(b.eng.held().2);
     b.eng.release();
     b.settle();
@@ -187,4 +203,39 @@ fn a_ring_packet_that_writes_the_write_pointer_is_not_a_doorbell() {
     assert_eq!(scratch(&b), 6, "the stream ran past the packet's own write");
     assert!(!b.eng.collect_wanted());
     assert_eq!(b.eng.quiesce(u64::MAX), Ok(()));
+}
+
+/// Nothing is held back for a later batch: the pump alone retires a draw and lands the fence after it.
+#[test]
+fn the_pump_alone_lands_a_fence_after_the_last_draw() {
+    let mut b = gated();
+    let tri = [-8.0, -8.0, 0.0, 8.0, -8.0, 0.0, -8.0, 8.0, 0.0];
+    b.ram.put(VERTS, &floats(&tri));
+    b.ram
+        .put(VERTS + 0x1_0000, &floats(&[FLAT, FLAT, FLAT].concat()));
+    let mut p = Scene::new().program();
+    p.0.extend(load_two_arrays(VERTS, VERTS + 0x1_0000));
+    p.0.extend(draw_list(4, 3));
+    b.ram.put(IB1, &p.0);
+    let mut ib = Pm4::default();
+    ib.reg(CP_IB_BASE, &[IB1, p.0.len() as u32]);
+    for w in ib.0 {
+        b.ram.put(RING + 4 * b.wptr, &[w]);
+        b.wptr += 1;
+    }
+    let wptr = queue(&mut b, 4);
+    b.wr(CP_RB_WPTR, wptr);
+    b.eng.release();
+    let mut pumps = 0;
+    loop {
+        b.eng.run(16);
+        let idle = b.eng.advance(0).idle;
+        if idle == Idle::Yes {
+            break;
+        }
+        assert_eq!(idle, Idle::Working);
+        pumps += 1;
+        assert!(pumps < 10_000, "the pump never drained");
+    }
+    assert_eq!(scratch(&b), 4);
 }

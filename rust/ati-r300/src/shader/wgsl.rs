@@ -812,16 +812,23 @@ pub fn vertex_kernel(prog: &VertexProgram) -> Kernel {
 
 // ------------------------------------------------------------------- cache
 
+/// The program's words, its kernel and when it was last asked for.
+type Cached = (Vec<u32>, Arc<Kernel>, u64);
+
 /// Translations keyed by program hash. A hit needs the words to match too, so
 /// two programs that collide are both kept correct (the later one retranslates).
 #[derive(Default)]
 pub struct KernelCache {
-    map: HashMap<(bool, u64), (Vec<u32>, Arc<Kernel>)>,
+    map: HashMap<(bool, u64), Cached>,
+    asked: u64,
     pub hits: u64,
     pub misses: u64,
 }
 
 impl KernelCache {
+    /// Kernels held at once.
+    pub const CAPACITY: usize = 64;
+
     fn get(
         &mut self,
         vertex: bool,
@@ -829,16 +836,23 @@ impl KernelCache {
         key: &[u32],
         build: impl FnOnce() -> Kernel,
     ) -> Arc<Kernel> {
-        if let Some((k, kernel)) = self.map.get(&(vertex, hash)) {
+        self.asked += 1;
+        if let Some((k, kernel, used)) = self.map.get_mut(&(vertex, hash)) {
             if k == key {
                 self.hits += 1;
+                *used = self.asked;
                 return kernel.clone();
             }
         }
         self.misses += 1;
+        // Guest programs make the keys: drop the one unused longest.
+        if self.map.len() >= Self::CAPACITY && !self.map.contains_key(&(vertex, hash)) {
+            let oldest = self.map.iter().min_by_key(|(_, e)| e.2).map(|(&k, _)| k);
+            oldest.and_then(|k| self.map.remove(&k));
+        }
         let kernel = Arc::new(build());
-        self.map
-            .insert((vertex, hash), (key.to_vec(), kernel.clone()));
+        let entry = (key.to_vec(), kernel.clone(), self.asked);
+        self.map.insert((vertex, hash), entry);
         kernel
     }
 
@@ -881,6 +895,25 @@ mod tests {
         v.a0 = [-3, 4, -256, 255];
         v.out[31] = [9, 10, 11, 12];
         assert_eq!(vertex_state(&vertex_frame(&v)), v);
+    }
+
+    #[test]
+    fn a_full_cache_drops_the_kernel_unused_longest() {
+        let mut cache = KernelCache::default();
+        let programs: Vec<_> = (0..=KernelCache::CAPACITY as u32)
+            .map(|i| VertexProgram::decode(&[[0, i, 0, 0]]).unwrap())
+            .collect();
+        let (last, held) = programs.split_last().unwrap();
+        for p in held {
+            cache.vertex(p);
+        }
+        let first = cache.vertex(&held[0]);
+        cache.vertex(last);
+        assert_eq!(cache.len(), KernelCache::CAPACITY);
+        assert!(Arc::ptr_eq(&first, &cache.vertex(&held[0])), "used lately");
+        let misses = cache.misses;
+        cache.vertex(&held[1]);
+        assert_eq!(cache.misses, misses + 1, "the oldest was not dropped");
     }
 
     #[test]

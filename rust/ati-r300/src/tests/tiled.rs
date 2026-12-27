@@ -254,3 +254,71 @@ fn the_aperture_stays_linear_outside_a_surface_with_translation_off_and_for_micr
     assert_eq!(word(&mut b, 256), 0x3333_3333);
     assert!(b.notes().iter().any(|n| n.contains("surface 0")));
 }
+
+#[test]
+fn each_head_scans_from_its_own_display_base_plus_the_masked_crtc_offset() {
+    let mut b = Bench::new(Box::new(Cpu));
+    b.wr(0x148, 0x10); // MC_FB_LOCATION: board memory starts at card address 0x100000.
+    b.poke(0x1100, &0x11_2233u32.to_le_bytes());
+    b.poke(0x3200, &0x44_5566u32.to_le_bytes());
+    for ((head, regs), (base, at, off)) in HEADS
+        .into_iter()
+        .zip([(0x23c, 0x10_1000, 0x100), (0x33c, 0x10_3000, 0x200)])
+    {
+        program(&mut b, regs, 6, (8, 1), 8, 0, 0);
+        b.wr(base, at);
+        b.wr(regs[3], 1 << 31 | off); // bit 31 is OFFSET_LOCK, not address
+        let seen = picture(&mut b, head)[0] & 0xff_ffff;
+        assert_eq!(
+            seen,
+            if head == Head::One {
+                0x11_2233
+            } else {
+                0x44_5566
+            }
+        );
+        // Bit 26 of the offset is address and bits 31:27 are not.
+        b.wr(base, at.wrapping_sub(1 << 26));
+        b.wr(regs[3], 0xf800_0000 | 1 << 26 | off);
+        assert_eq!(picture(&mut b, head)[0] & 0xff_ffff, seen);
+        // A base under the frame-buffer window is not read as a board offset.
+        b.wr(base, at - 0x10_0000);
+        let mut v = Vec::new();
+        assert_eq!(b.eng.picture(head, &mut v).unwrap(), None);
+    }
+    assert!(b.notes().join("\n").contains("outside board memory"));
+}
+
+#[test]
+fn a_mode_set_gives_the_refresh_its_crtc_totals_and_pll_imply() {
+    let mut b = Bench::new(Box::new(Cpu));
+    // 1024 by 768 at 65 MHz: 27 MHz * 260 / 27 / 4, over 1344 by 806 clocks.
+    let pll = |b: &mut Bench, index: u32, v: u32| {
+        b.wr(0x8, 3 << 8 | 0x80 | index);
+        b.wr(0xc, v);
+    };
+    program(&mut b, HEADS[0].1, 6, (1024, 768), 1024, 0, 0);
+    b.wr(0x200, (1024 / 8 - 1) << 16 | (1344 / 8 - 1));
+    b.wr(0x208, 767 << 16 | 805);
+    assert_eq!(b.eng.timing(Head::One), None, "no divider yet");
+    pll(&mut b, 3, 27 << 18);
+    pll(&mut b, 7, 2 << 16 | 260);
+    assert_eq!(b.eng.timing(Head::One), Some((65_000_000, 1344 * 806)));
+    // HTOTAL_CNTL's low bits lengthen the line; bits 18:16 select the post divider.
+    pll(&mut b, 0x9, 5);
+    for (sel, post) in [1, 2, 4, 8, 3, 16, 6, 12].into_iter().enumerate() {
+        pll(&mut b, 7, (sel as u32) << 16 | 260);
+        assert_eq!(
+            b.eng.timing(Head::One),
+            Some((260_000_000 / post, 1349 * 806))
+        );
+    }
+    // Head 2 has its own CRTC and PLL registers.
+    program(&mut b, HEADS[1].1, 6, (640, 480), 640, 0, 0);
+    b.wr(0x300, (640 / 8 - 1) << 16 | (800 / 8 - 1));
+    b.wr(0x308, 479 << 16 | 524);
+    pll(&mut b, 0x2b, 12);
+    pll(&mut b, 0x2c, 3 << 16 | 89);
+    pll(&mut b, 0x2e, 3);
+    assert_eq!(b.eng.timing(Head::Two), Some((25_031_250, 803 * 525)));
+}

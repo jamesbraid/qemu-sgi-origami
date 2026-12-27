@@ -126,7 +126,11 @@ fn an_r420_reports_its_pipes_and_an_unknown_chip_is_refused() {
     let mut lent = vec![0u64; 1 << 17];
     let mut c = config(&mut lent, 0);
     let mut v = 0u64;
-    for (chip, want) in [(ATI_R300_CHIP_R3XX, 0), (ATI_R300_CHIP_R420, 0x3fe4)] {
+    for (chip, want) in [
+        (ATI_R300_CHIP_R3XX, 0),
+        (ATI_R300_CHIP_R420, 0x3fe4),
+        (ATI_R300_CHIP_R300, 0),
+    ] {
         c.chip = chip;
         let h = unsafe { ati_r300_new(&c, &host()) };
         assert!(!h.is_null());
@@ -137,7 +141,7 @@ fn an_r420_reports_its_pipes_and_an_unknown_chip_is_refused() {
         assert_eq!(v, want, "chip {chip}");
         unsafe { iris_engine_free(h) };
     }
-    c.chip = 2;
+    c.chip = 3;
     assert!(unsafe { ati_r300_new(&c, &host()) }.is_null());
 }
 

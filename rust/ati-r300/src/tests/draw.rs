@@ -803,11 +803,12 @@ fn buffer_addresses_are_relative_to_the_frame_buffer_window_in_mc_fb_location() 
         0,
         "nothing at board offset 0"
     );
-    // Scan-out reads the same window-relative offset.
+    // Scan-out reads DISPLAY_BASE_ADDR plus CRTC_OFFSET through the same window.
     b.wr(0x50, 1 << 25 | 6 << 8);
     b.wr(0x200, (W / 8 - 1) << 16);
     b.wr(0x208, (H - 1) << 16);
-    b.wr(0x224, 0x10_4000);
+    b.wr(0x23c, 0x10_3000);
+    b.wr(0x224, 0x1000);
     b.wr(0x22c, W / 8);
     let mut v = Vec::new();
     b.eng.picture(crate::scanout::Head::One, &mut v).unwrap();

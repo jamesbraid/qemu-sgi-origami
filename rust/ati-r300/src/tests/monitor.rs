@@ -3,7 +3,8 @@
 //! `i2c-algo-bit.c` drive them: one register store a line change, the lines read back from Y.
 use super::*;
 use crate::monitor::{
-    EDID, GPIO_DVI_DDC, GPIO_VGA_DDC, MM_DATA, MM_INDEX, ON_DVI, ON_DVI_DAC1, ON_VGA, PALETTE_30_DATA,
+    EDID, GPIO_DVI_DDC, GPIO_VGA_DDC, MM_DATA, MM_INDEX, ON_DVI, ON_DVI_DAC1, ON_VGA,
+    PALETTE_30_DATA,
 };
 
 const SDA_Y: u32 = 1 << 8;
@@ -358,19 +359,10 @@ fn the_registers_of_a_mode_set_store_and_a_byte_access_to_the_vga_misc_alias_is_
     assert!(r.notes().is_empty());
     // On a card with no monitor all of them are undefined, as on the Onyx4.
     let mut r = Rig::new();
-    for off in [
-        0x130,
-        0x15c,
-        0x170c,
-        0x278,
-        0x33c,
-        0xf5c,
-        0x3c0,
-        PALETTE_30_DATA,
-    ] {
+    for off in [0x130, 0x15c, 0x170c, 0x278, 0xf5c, 0x3c0, PALETTE_30_DATA] {
         r.wr(off, 1);
         assert_eq!(r.rd(off), 0, "{off:#x}");
     }
     assert_eq!(r.cp.write(0x3c2, 8, 1), Write::Fault);
-    assert_eq!(r.notes().len(), 9);
+    assert_eq!(r.notes().len(), 8);
 }

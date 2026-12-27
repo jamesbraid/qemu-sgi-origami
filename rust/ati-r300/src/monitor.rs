@@ -27,7 +27,6 @@ pub const REGS: &[(u32, &str)] = &[
     (0x15c, "AGP_BASE_2"),
     (0x170c, "R300_DST_PIPE_CONFIG"),
     (0x278, "FP_HORZ_VERT_ACTIVE"),
-    (0x33c, "CRTC2_DISPLAY_BASE_ADDR"),
     (0x3c0, "GENS0_GENMO"),
     (0xf5c, "AGP_STATUS"),
     (0x2184, "VAP_VSM_VTX_ASSM"),

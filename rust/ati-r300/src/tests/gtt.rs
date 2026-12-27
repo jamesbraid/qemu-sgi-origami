@@ -10,6 +10,7 @@ use crate::backend::Cpu;
 use crate::mem::{HostMem, Swap};
 use crate::monitor::ON_VGA;
 use crate::regs::*;
+use crate::scanout::Head;
 use crate::tiling::{Layout, Micro};
 use sgi_engine::{BoardEngine, Event};
 
@@ -388,4 +389,22 @@ fn a_window_inside_the_frame_buffer_range_loses_to_the_board_memory() {
         b.wr(AGP_BASE, 0x8_0000);
     });
     assert!(board && !bus, "{notes:?}");
+}
+
+#[test]
+fn a_head_pointed_into_the_agp_window_shows_nothing_and_says_why() {
+    let mut b = card();
+    for (reg, v) in [
+        (0x50, 1 << 25 | 6 << 8),
+        (0x200, 7 << 16),
+        (0x208, 7 << 16),
+        (0x22c, 8),
+    ] {
+        b.wr(reg, v);
+    }
+    let mut v = Vec::new();
+    assert!(b.eng.picture(Head::One, &mut v).unwrap().is_some());
+    b.wr(0x23c, APERTURE); // DISPLAY_BASE_ADDR
+    assert_eq!(b.eng.picture(Head::One, &mut v).unwrap(), None);
+    assert!(b.notes().join("\n").contains("outside board memory"));
 }

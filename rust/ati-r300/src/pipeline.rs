@@ -25,6 +25,7 @@ const VAP_CLIP_CNTL: u32 = 0x221c;
 const VAP_VPORT: u32 = 0x2098;
 const VAP_OUT_VTX_FMT_0: u32 = 0x2090;
 const VAP_OUT_VTX_FMT_1: u32 = 0x2094;
+const VAP_PSC_SGN_NORM_CNTL: u32 = 0x21dc;
 const VAP_PROG_STREAM_CNTL: u32 = 0x2150;
 const VAP_PROG_STREAM_CNTL_EXT: u32 = 0x21e0;
 const VAP_PVS_CODE_CNTL_0: u32 = 0x22d0;
@@ -50,6 +51,7 @@ const US_ALU_RGB_INST: u32 = 0x48c0;
 const US_ALU_ALPHA_INST: u32 = 0x49c0;
 const US_ALU_CONST: u32 = 0x4c00;
 const RB3D_CCTL: u32 = 0x4e00;
+const RB3D_AARESOLVE_CTL: u32 = 0x4e88;
 const GB_AA_CONFIG: u32 = 0x4020;
 const RB3D_DITHER_CTL: u32 = 0x4e50;
 const FG_ALPHA_FUNC: u32 = 0x4bd4;
@@ -90,6 +92,9 @@ struct Elem {
     dst: usize,
     last: bool,
     norm: bool,
+    signed: bool,
+    /// How a signed normalised value maps to float (`VAP_PSC_SGN_NORM_CNTL`).
+    sgn: u32,
     swz: [u32; 4],
     wena: u32,
 }
@@ -337,6 +342,10 @@ impl Config {
         need(
             r(GB_AA_CONFIG) & 1 == 0,
             "multisample anti-aliasing (GB_AA_CONFIG.AA_ENABLE)",
+        )?;
+        need(
+            r(RB3D_AARESOLVE_CTL) & 1 == 0,
+            "a multisample resolve (RB3D_AARESOLVE_CTL.AARESOLVE_MODE)",
         )?;
         need(
             r(FG_ALPHA_FUNC) >> 20 & 1 == 0,
@@ -587,14 +596,16 @@ impl Config {
                     dst: (c >> 8 & 31) as usize,
                     last: c >> 13 & 1 != 0,
                     norm: c >> 15 & 1 != 0,
+                    signed: c >> 14 & 1 != 0,
+                    sgn: r(VAP_PSC_SGN_NORM_CNTL) >> (2 * (2 * k + h)) & 3,
                     swz: [0, 3, 6, 9].map(|s| e >> s & 7),
                     wena: e >> 12 & 15,
                 };
+                need(el.ty <= 7, "a packed or reserved vertex component type")?;
                 need(
-                    el.ty <= 5,
-                    "a vertex component type other than float or unsigned byte",
+                    el.ty < 4 || !(el.signed && el.norm) || el.sgn < 3,
+                    "a reserved signed normalise method",
                 )?;
-                need(c >> 14 & 1 == 0, "a signed vertex component")?;
                 need(
                     el.swz.iter().all(|&s| s <= 5),
                     "a reserved vertex swizzle select",
@@ -684,6 +695,25 @@ impl Config {
         })
     }
 
+    /// The stream elements as the device's vertex fetch takes them.
+    #[cfg(feature = "wgpu")]
+    pub fn stream_elements(&self) -> Vec<crate::gpu::vertex::Element> {
+        self.elems
+            .iter()
+            .map(|e| crate::gpu::vertex::Element {
+                ty: e.ty,
+                skip: e.skip,
+                dst: e.dst,
+                last: e.last,
+                norm: e.norm,
+                signed: e.signed,
+                sgn: e.sgn,
+                swz: e.swz,
+                wena: e.wena,
+            })
+            .collect()
+    }
+
     /// Dwords a vertex takes from one array: the elements up to the next end of vertex.
     fn elems_of(&self, array: usize) -> &[Elem] {
         let mut n = 0;
@@ -718,11 +748,35 @@ fn cut_by_size(elems: &[Elem], sizes: &[u32]) -> Option<Vec<Elem>> {
 }
 
 fn dwords_of(ty: u32) -> usize {
-    [1, 2, 3, 4, 1, 1][ty as usize]
+    [1, 2, 3, 4, 1, 1, 1, 2][ty as usize]
+}
+
+/// A fixed-point component of `bits` bits as fp32 (the R3xx guide's `NORMALIZE` table).
+fn fixed(e: &Elem, raw: u32, bits: u32) -> u32 {
+    let max = (1u32 << bits) - 1;
+    if !e.signed {
+        return if e.norm {
+            unorm_to_float(F, raw, max)
+        } else {
+            from_i64(F, i64::from(raw))
+        };
+    }
+    let v = (raw << (32 - bits)) as i32 >> (32 - bits);
+    if !e.norm {
+        return from_i64(F, i64::from(v));
+    }
+    // Method 2 has no zero; 1 holds the lowest value at -1.
+    let (num, den) = match e.sgn {
+        2 => (2 * v + 1, max),
+        1 => (v.max(-((max >> 1) as i32)), max >> 1),
+        _ => (v, max >> 1),
+    };
+    let magnitude = unorm_to_float(F, num.unsigned_abs(), den);
+    magnitude | u32::from(num < 0) << 31
 }
 
 /// Unpack one element to four fp32 words; missing components are 0, 0, 0, 1
-/// (*inferred* from the SHORT_2 row, which is the only one that says).
+/// (the guide says so for `SHORT_2`, *inferred* for the floats).
 fn unpack(e: &Elem, w: &[u32]) -> [u32; 4] {
     let one = F.one();
     let mut v = [0, 0, 0, one];
@@ -733,18 +787,16 @@ fn unpack(e: &Elem, w: &[u32]) -> [u32; 4] {
             .enumerate()
             .for_each(|(i, &x)| v[i] = F.from_f32_bits(x)),
         _ => {
-            let byte = |i: u32| w[0] >> (8 * i) & 0xff;
-            let order = if e.ty == 4 {
-                [0, 1, 2, 3]
-            } else {
-                [2, 1, 0, 3]
+            let (bits, n) = match e.ty {
+                6 => (16, 2),
+                7 => (16, 4),
+                _ => (8, 4),
             };
-            for (i, c) in v.iter_mut().enumerate() {
-                *c = if e.norm {
-                    unorm_to_float(F, byte(order[i]), 255)
-                } else {
-                    from_i64(F, byte(order[i]) as i64)
-                };
+            for (i, c) in v.iter_mut().enumerate().take(n) {
+                // D3DCOLOR swaps X and Z.
+                let k = if e.ty == 5 && i != 3 { 2 - i } else { i } as u32;
+                let word = w[(k * bits / 32) as usize] >> (k * bits % 32);
+                *c = fixed(e, word & ((1 << bits) - 1), bits);
             }
         }
     }
@@ -922,6 +974,38 @@ impl Config {
         (v as i64 * 16 + self.subpixel / 2) / self.subpixel
     }
 
+    /// The words of a vertex's rasterizer input packet, without point stuffing.
+    #[cfg(feature = "wgpu")]
+    pub(crate) fn packet_words(&self) -> u32 {
+        let texels: u32 = (0..8).map(|t| (self.fmt1 >> (3 * t) & 7).min(4)).sum();
+        4 * colors(self) as u32 + texels
+    }
+
+    #[cfg(feature = "wgpu")]
+    pub(crate) fn vte(&self) -> u32 {
+        self.vte
+    }
+
+    #[cfg(feature = "wgpu")]
+    pub(crate) fn vport(&self) -> [u32; 6] {
+        self.vport
+    }
+
+    #[cfg(feature = "wgpu")]
+    /// The header of `point_setup.wgsl`, all but the count, the clip box and the row limit.
+    pub(crate) fn point_setup(&self) -> [u32; 48] {
+        let mut w = [0u32; 48];
+        w[2] = u32::from(self.clip) | u32::from(self.dx_clip) << 1 | u32::from(self.front_cw) << 2;
+        (w[3], w[4], w[5]) = (self.vte, self.fmt0, self.fmt1);
+        w[10..16].copy_from_slice(&self.vport);
+        (w[16], w[17]) = self.disc;
+        (w[20], w[21]) = (self.subpixel as u32, self.point_minmax);
+        w[23] = self.rs_inst.len() as u32;
+        w[24..24 + self.rs_inst.len()].copy_from_slice(&self.rs_inst);
+        w[40..48].copy_from_slice(&self.rs_ip);
+        w
+    }
+
     /// Whether the vertices carry a point size of their own (the output format's point size bit).
     pub fn per_vertex_point_size(&self) -> bool {
         self.fmt0 >> 16 & 1 != 0
@@ -1013,6 +1097,8 @@ mod tests {
             dst: 0,
             last: true,
             norm,
+            signed: false,
+            sgn: 0,
             swz: [0, 1, 2, 3],
             wena: 15,
         };
@@ -1033,6 +1119,8 @@ mod tests {
             dst: 0,
             last: true,
             norm: false,
+            signed: false,
+            sgn: 0,
             swz: [1, 0, 4, 5],
             wena: 15,
         };
@@ -1087,5 +1175,42 @@ mod stencil_tests {
         let s = st(0xff, 0xff, 0x0f);
         assert_eq!(s.apply(2, 0xa0), 0xaf);
         assert_eq!(s.apply(1, 0xff), 0xf0);
+    }
+
+    #[test]
+    fn fixed_point_vertex_components_follow_the_guides_normalize_table() {
+        let elem = |ty, signed, norm, sgn| Elem {
+            ty,
+            skip: 0,
+            dst: 0,
+            last: true,
+            norm,
+            signed,
+            sgn,
+            swz: [0, 1, 2, 3],
+            wena: 15,
+        };
+        let got = |e: Elem, w: &[u32]| unpack(&e, w).map(f32::from_bits);
+        // SHORT_2 holds -2 and 3; the other components are 0 and 1.
+        let pair = [0x0003_fffe];
+        assert_eq!(got(elem(6, true, false, 0), &pair), [-2.0, 3.0, 0.0, 1.0]);
+        assert_eq!(
+            got(elem(6, false, false, 0), &pair),
+            [65534.0, 3.0, 0.0, 1.0]
+        );
+        let four = [0x7fff_8000, 0x0000_ffff];
+        assert_eq!(
+            got(elem(7, true, false, 0), &four),
+            [-32768.0, 32767.0, -1.0, 0.0]
+        );
+        assert_eq!(got(elem(7, false, true, 0), &four)[2], 1.0);
+        // The three signed normalise methods on -128, 127 and 0 bytes.
+        let bytes = [0x0000_7f80];
+        assert_eq!(got(elem(4, true, true, 0), &bytes)[1..], [1.0, 0.0, 0.0]);
+        assert!(got(elem(4, true, true, 0), &bytes)[0] < -1.0);
+        assert_eq!(got(elem(4, true, true, 1), &bytes), [-1.0, 1.0, 0.0, 0.0]);
+        let third = got(elem(4, true, true, 2), &bytes);
+        assert_eq!(third[..2], [-1.0, 1.0]);
+        assert_eq!(third[2], f32::from_bits(unorm_to_float(F, 1, 255)));
     }
 }

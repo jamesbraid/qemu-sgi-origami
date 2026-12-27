@@ -72,6 +72,7 @@ pub mod op {
     pub const DRAW_INDX_2: u8 = 0x36;
     pub const CLEAR_HIZ: u8 = 0x37;
     pub const CLEAR_CMASK: u8 = 0x38;
+    pub const BITBLT_MULTI: u8 = 0x9b;
     pub const UNNAMED_1B: u8 = 0x1b;
     pub const UNNAMED_2B: u8 = 0x2b;
     pub const UNNAMED_2D: u8 = 0x2d;
@@ -85,6 +86,7 @@ pub mod op {
             DRAW_VBUF | DRAW_IMMD | DRAW_INDX => 2,
             DRAW_VBUF_2 | DRAW_IMMD_2 | DRAW_INDX_2 | LOAD_VBPNTR => 1,
             INDX_BUFFER | CLEAR_ZMASK | CLEAR_HIZ | CLEAR_CMASK => 3,
+            BITBLT_MULTI => 4,
             _ => 0,
         }
     }

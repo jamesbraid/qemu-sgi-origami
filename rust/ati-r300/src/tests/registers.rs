@@ -279,12 +279,24 @@ fn the_registers_radeons_probe_reads_first_answer_as_it_needs() {
         assert_eq!(cp.write(off, 32, 0x7ff0_0000 | off as u64), Write::Done);
         assert_eq!(rd(&mut cp, off, 32), 0x7ff0_0000 | off);
     }
-    // The AGP status mirror at 0xf5c and the second AGP base are not modelled: they read zero
-    // and take a store, so neither stops the probe.
+    // The engine models neither the AGP status mirror at 0xf5c (the C shell answers it) nor the
+    // second AGP base: they read zero and take a store.
     assert_eq!(rd(&mut cp, 0xf5c, 32), 0);
     assert_eq!(cp.write(0x15c, 32, 0), Write::Done);
     // The VGA misc byte: a read answers 0, the store is refused, and neither is a device fault.
     assert_eq!(rd(&mut cp, 0x3c2, 8), 0);
     assert_eq!(cp.write(0x3c2, 8, 0), Write::Fault);
     assert!(cp.fault().is_none());
+}
+
+#[test]
+fn the_vertex_code_generation_moves_with_the_program_store_only() {
+    let mut r = Rig::new();
+    let seen = |r: &Rig| r.cp.state().vs_code_generation();
+    let g = seen(&r);
+    r.wr(VAP_PVS_VECTOR_INDX, 0);
+    r.wr(0x324, 0x2000);
+    assert_eq!(seen(&r), g);
+    r.wr(VAP_PVS_VECTOR_DATA, 1);
+    assert!(seen(&r) > g);
 }

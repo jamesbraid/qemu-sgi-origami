@@ -2,11 +2,15 @@
 //! What only the R300 engine does: the draw path's ordering, memory reporting,
 //! refusals, saved state and reset.
 
-use sgi_engine::{BoardEngine, Chunk, DirtyRun, Event, Idle, Read, VecSource};
+use sgi_engine::{BoardEngine, Chunk, DirtyRun, Event, Idle, Read, VecSource, DIRTY_BLOCK};
 
 use crate::acceptance::*;
-use crate::backend::Cpu;
+use crate::backend::{Backend, Cpu, DrawCounts, Failure, Prims};
+use crate::pipeline::Config;
 use crate::regs::*;
+use crate::scanout::Mode;
+use crate::shader::fragment::{self, FragmentProgram, FragmentState};
+use crate::shader::vertex::{self, VertexProgram, VertexState};
 
 fn bench() -> Bench {
     Bench::new(Box::new(Cpu))
@@ -181,14 +185,15 @@ fn state_outside_the_modelled_subset_is_refused_with_its_name_and_draws_nothing(
         (vec![(0x4f1c, 1 << 4)], "Hyper-Z"),
         (vec![(0x4020, 1)], "multisample anti-aliasing"),
         (vec![(0x4020, 1 | 2 << 1)], "multisample anti-aliasing"),
+        (vec![(0x4e88, 1)], "multisample resolve"),
         (vec![(0x148, 1)], "below the frame-buffer window"),
         (
-            vec![(0x2150, 3 | 1 << 13 | 1 << 14)],
-            "signed vertex component",
+            vec![(0x2150, 8 | 1 << 13)],
+            "packed or reserved vertex component",
         ),
         (
-            vec![(0x2150, 6 | 1 << 13)],
-            "vertex component type other than",
+            vec![(0x21dc, 3), (0x2150, 4 | 1 << 13 | 3 << 14)],
+            "reserved signed normalise method",
         ),
         (vec![(0x4600, 4)], "indirection level count"),
     ];
@@ -1311,4 +1316,287 @@ fn the_scissor_registers_carry_the_1440_bias_of_the_clip_rectangles() {
     assert_eq!(draw(1440), (16, 0xff33_66cc, 0));
     // The same words with 1088 name a box 352 pixels up and to the left, off the target.
     assert_eq!(draw(1088).0, 0);
+}
+
+/// The CPU stages with a board copy, which records what is uploaded to it.
+#[derive(Clone, Default)]
+struct Mirrored(std::sync::Arc<std::sync::Mutex<Vec<(u64, usize)>>>);
+
+impl Backend for Mirrored {
+    fn name(&self) -> String {
+        "mirrored".into()
+    }
+    fn resident(&self) -> bool {
+        true
+    }
+    fn upload(&mut self, off: u64, bytes: &[u8]) -> Result<(), Failure> {
+        self.0.lock().unwrap().push((off, bytes.len()));
+        Ok(())
+    }
+    fn vertices(
+        &mut self,
+        _: &VertexProgram,
+        _: &[[u32; 4]; vertex::CONSTS],
+        _: &mut [VertexState],
+    ) -> Result<(), Failure> {
+        unreachable!("a resident triangle draw faults first")
+    }
+    fn fragments(
+        &mut self,
+        _: &FragmentProgram,
+        _: usize,
+        _: &[[u32; 4]; fragment::CONSTS],
+        _: &mut [FragmentState],
+    ) -> Result<(), Failure> {
+        unreachable!("a resident triangle draw faults first")
+    }
+    fn scanout(&mut self, mode: &Mode, src: &[u8], out: &mut [u32]) -> Result<(), Failure> {
+        crate::scanout::convert(mode, src, out);
+        Ok(())
+    }
+}
+
+#[test]
+fn a_release_uploads_the_whole_board_once_then_only_what_changed() {
+    let uploads = Mirrored::default();
+    let mut b = Bench::new(Box::new(uploads.clone()));
+    let take = || std::mem::take(&mut *uploads.0.lock().unwrap());
+    b.eng.release();
+    assert_eq!(take().iter().map(|u| u.1).sum::<usize>(), VRAM_BYTES);
+    b.eng.release();
+    assert_eq!(take(), []);
+    b.eng.guest_stores(3 * DIRTY_BLOCK + 4096, 4096);
+    assert!(b.eng.aperture(0, &mut [1; 4], true));
+    b.eng.release();
+    let block = DIRTY_BLOCK as usize;
+    assert_eq!(take(), [(0, block), (3 * DIRTY_BLOCK, block)]);
+}
+
+#[test]
+fn a_draw_on_a_resident_back_end_faults() {
+    let mut b = Bench::new(Box::new(Mirrored::default()));
+    let mut s = Scene::new();
+    // A line the CPU engine draws.
+    s.extra = vec![(0x4234, vec![6 | 2 << 16])];
+    draw_with(&mut b, &s, &LOWER_LEFT, &[FLAT, FLAT, FLAT].concat(), 2);
+    assert!(b.eng.fault().unwrap().contains("primitive type 2 yet"));
+}
+
+#[test]
+fn a_2d_operation_on_a_resident_back_end_faults_and_stores_nothing() {
+    use crate::twod::*;
+    let mut b = Bench::new(Box::new(Mirrored::default()));
+    let dst = 3 * DIRTY_BLOCK as u32;
+    let mut p = Pm4::default();
+    p.reg(DEFAULT_SC_BOTTOM_RIGHT, &[0x1fff_1fff]);
+    p.reg(WRITE_MASK, &[!0]);
+    p.reg(GUI_MASTER_CNTL, &[0x10f0_36d2]);
+    p.reg(BRUSH_FRGD_CLR, &[0xaabb_ccdd]);
+    p.reg(DST_PITCH_OFFSET, &[(256 / 64) << 22 | dst >> 10]);
+    p.reg(DST_HEIGHT_WIDTH, &[1 << 16 | 1]);
+    b.submit(&p.0);
+    b.settle();
+    assert!(b.eng.fault().unwrap().contains("no 2D engine"));
+    assert_eq!(b.board.dword(dst), 0);
+}
+
+#[test]
+fn a_guest_store_moves_the_generation_only_on_a_scan_out_page() {
+    let mut b = bench();
+    b.wr(0x3f8, 1 << 25 | 6 << 8);
+    b.wr(0x300, 0);
+    b.wr(0x324, 0x2000);
+    b.wr(0x32c, 1);
+    let g = b.eng.frame_generation(1);
+    b.eng.guest_stores(0, 0x2000);
+    b.eng.guest_stores(0x3000, 0x1000);
+    assert_eq!(b.eng.frame_generation(1), g);
+    b.eng.guest_stores(0x2000, 0x1000);
+    assert!(b.eng.frame_generation(1) > g);
+}
+
+/// What `Drawn` holds: its board, the pixels stored since the last resolve, the draws not yet
+/// synced and the value the fence dword had at each sync that found some.
+#[derive(Default)]
+struct Device {
+    board: Vec<u8>,
+    written: Vec<usize>,
+    pending: u32,
+    fence_at_sync: Vec<u32>,
+    ram: Option<Ram>,
+    /// Fail the wait for the draws.
+    lose: bool,
+}
+
+/// A device that draws each point as the white 3 by 3 pixels about (4, 4) of a 64 wide buffer.
+#[derive(Clone, Default)]
+struct Drawn(std::sync::Arc<std::sync::Mutex<Device>>);
+
+impl Backend for Drawn {
+    fn name(&self) -> String {
+        "drawn".into()
+    }
+    fn resident(&self) -> bool {
+        true
+    }
+    fn upload(&mut self, off: u64, bytes: &[u8]) -> Result<(), Failure> {
+        self.0.lock().unwrap().board[off as usize..][..bytes.len()].copy_from_slice(bytes);
+        Ok(())
+    }
+    fn vertices(
+        &mut self,
+        _: &VertexProgram,
+        _: &[[u32; 4]; vertex::CONSTS],
+        _: &mut [VertexState],
+    ) -> Result<(), Failure> {
+        unreachable!("a resident back end runs vertices with its points")
+    }
+    fn fragments(
+        &mut self,
+        _: &FragmentProgram,
+        _: usize,
+        _: &[[u32; 4]; fragment::CONSTS],
+        _: &mut [FragmentState],
+    ) -> Result<(), Failure> {
+        unreachable!("a resident back end shades in points")
+    }
+    fn draw(
+        &mut self,
+        _: &Config,
+        _: &[VertexState],
+        _: Prims,
+        _: (i32, i32, i32, i32),
+    ) -> Result<(), Failure> {
+        let mut d = self.0.lock().unwrap();
+        for (x, y) in (3..6).flat_map(|y| (3..6).map(move |x| (x, y))) {
+            let at = 4 * (y * 64 + x);
+            d.board[at..][..4].fill(0xff);
+            d.written.push(at);
+        }
+        d.pending += 1;
+        Ok(())
+    }
+    fn sync(&mut self) -> Result<Vec<DrawCounts>, Failure> {
+        let mut d = self.0.lock().unwrap();
+        let n = std::mem::take(&mut d.pending);
+        if d.lose && n > 0 {
+            return Err(Failure::Device("planted".into()));
+        }
+        if let Some(fence) = d.ram.as_ref().filter(|_| n > 0).map(|r| r.get(SCRATCH_WB)) {
+            d.fence_at_sync.push(fence);
+        }
+        Ok(vec![DrawCounts::default(); n as usize])
+    }
+    fn resolve(
+        &mut self,
+        off: u64,
+        end: u64,
+        sink: &mut dyn FnMut(u64, &[u8]),
+    ) -> Result<(), Failure> {
+        let mut d = self.0.lock().unwrap();
+        for at in std::mem::take(&mut d.written) {
+            assert!((off..end).contains(&(at as u64)));
+            sink(at as u64, &d.board[at..][..4]);
+        }
+        Ok(())
+    }
+    fn scanout(&mut self, mode: &Mode, src: &[u8], out: &mut [u32]) -> Result<(), Failure> {
+        crate::scanout::convert(mode, src, out);
+        Ok(())
+    }
+}
+
+/// A bench on `dev` with one point drawn at pixel (4, 4).
+fn drawn_on(dev: Drawn) -> Bench {
+    dev.0.lock().unwrap().board = vec![0; VRAM_BYTES];
+    let mut b = Bench::new(Box::new(dev));
+    let mut sc = Scene::new();
+    sc.extra = vec![(0x421c, vec![point_size(3, 3)])];
+    draw_with(&mut b, &sc, &window(&[(4.5, 4.5)]), &FLAT, 1);
+    assert_eq!(b.eng.fault(), None);
+    b
+}
+
+fn drawn() -> (Bench, Drawn) {
+    let dev = Drawn::default();
+    (drawn_on(dev.clone()), dev)
+}
+
+const AT: u32 = 4 * (4 * 64 + 4);
+
+#[test]
+fn a_cpu_read_brings_home_what_the_device_drew() {
+    let (mut b, _) = drawn();
+    // No scissor, so the draw may reach every row the board holds.
+    assert_eq!(b.eng.owned_span(), Some((0, VRAM_BYTES as u64)));
+    assert_eq!(b.pixel(4, 4), 0);
+    let mut px = [0; 4];
+    assert!(b.eng.aperture(u64::from(AT), &mut px, false));
+    assert_eq!((px, b.pixel(4, 4)), ([0xff; 4], !0));
+    assert_eq!(b.eng.owned_span(), None);
+}
+
+#[test]
+fn a_guest_store_beside_drawn_pixels_merges_with_them() {
+    let (mut b, dev) = drawn();
+    // A store the guest made before the trap was on, so only the dirty log saw it.
+    b.poke(0x800, &[0x5a; 4]);
+    b.eng.guest_stores(0x800, 4);
+    b.eng.release();
+    for mem in [b.board.bytes(), dev.0.lock().unwrap().board.clone()] {
+        assert_eq!(mem[0x800..0x804], [0x5a; 4]);
+        assert_eq!(mem[AT as usize..][..4], [0xff; 4]);
+    }
+}
+
+#[test]
+fn a_fence_between_two_draws_goes_out_after_the_draws_before_it() {
+    let dev = Drawn::default();
+    dev.0.lock().unwrap().board = vec![0; VRAM_BYTES];
+    let mut b = Bench::new(Box::new(dev.clone()));
+    dev.0.lock().unwrap().ram = Some(b.ram.clone());
+    let mut sc = Scene::new();
+    sc.extra = vec![(0x421c, vec![point_size(3, 3)])];
+    b.ram.put(VERTS, &floats(&window(&[(4.5, 4.5)])));
+    b.ram.put(VERTS + 0x1_0000, &floats(&FLAT));
+    let mut p = sc.program();
+    p.0.extend(load_two_arrays(VERTS, VERTS + 0x1_0000));
+    p.0.extend(draw_list(1, 1));
+    p.reg(SCRATCH_REG0, &[7]);
+    p.0.extend(draw_list(1, 1));
+    b.submit_ib(&p.0);
+    assert_eq!(b.eng.fault(), None);
+    assert_eq!(b.ram.get(SCRATCH_WB), 7);
+    assert_eq!(dev.0.lock().unwrap().fence_at_sync, [0]);
+}
+
+#[test]
+fn a_failed_batch_posts_no_fence() {
+    let dev = Drawn::default();
+    {
+        let mut d = dev.0.lock().unwrap();
+        (d.board, d.lose) = (vec![0; VRAM_BYTES], true);
+    }
+    let mut b = Bench::new(Box::new(dev));
+    let mut sc = Scene::new();
+    sc.extra = vec![(0x421c, vec![point_size(3, 3)])];
+    b.ram.put(VERTS, &floats(&window(&[(4.5, 4.5)])));
+    b.ram.put(VERTS + 0x1_0000, &floats(&FLAT));
+    b.wr(GEN_INT_CNTL, INT_SW);
+    let mut p = sc.program();
+    p.0.extend(load_two_arrays(VERTS, VERTS + 0x1_0000));
+    p.0.extend(draw_list(1, 1));
+    p.reg(SCRATCH_REG0, &[7]);
+    p.reg(GEN_INT_STATUS, &[INT_SW_FIRE]);
+    b.submit_ib(&p.0);
+    assert!(b.eng.fault().unwrap().contains("planted"));
+    assert_eq!(b.ram.get(SCRATCH_WB), 0);
+    assert_eq!(b.eng.advance(0).irq_levels, 0, "a software interrupt");
+}
+
+#[test]
+fn a_quiesce_leaves_board_memory_whole() {
+    let (mut b, _) = drawn();
+    b.eng.quiesce(u64::MAX).unwrap();
+    assert_eq!((b.pixel(4, 4), b.eng.owned_span()), (!0, None));
 }

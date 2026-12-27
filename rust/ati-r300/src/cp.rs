@@ -21,6 +21,7 @@ use crate::regs::{self, rb_cntl};
 use crate::scanout::Head;
 use crate::snap::{Get, Put};
 use crate::state::{Chip, State, WINDOW};
+use crate::twod;
 use sgi_engine::{Event, Idle, Pump, Read, Write};
 
 /// Packets and dwords one call pulls before the rest waits for `run` or
@@ -775,7 +776,9 @@ impl<M: HostMem> Cp<M> {
         }
         self.pull(PULL_PACKETS);
         self.write_back();
-        self.int_status |= std::mem::take(&mut self.fire);
+        if !self.faulted() {
+            self.int_status |= std::mem::take(&mut self.fire);
+        }
         self.vblank_sync();
         Pump {
             idle: self.idle(),
@@ -843,6 +846,15 @@ impl<M: HostMem> Cp<M> {
             return;
         }
         self.mon.write(off, val);
+        // Queued with the draws, so the two engines' stores keep the stream's order.
+        if let Some(blit) = twod::write(&mut self.st, off, val) {
+            self.emit(0, twod::OP, &blit, Vec::new());
+        }
+        if off == twod::UNNAMED_1700 {
+            self.note(N_UNMODELLED, off, || {
+                format!("R300: write of {val:#x} to {off:#x}, whose role is unknown, is kept")
+            });
+        }
         if regs::is_unnamed_rom_reg(off) {
             self.note(N_UNMODELLED, off, || {
                 format!(
@@ -1074,6 +1086,10 @@ impl<M: HostMem> Cp<M> {
     // SCRATCH_ADDR + 4n (Linux; the guide says "plus the number"). A pending
     // value is the latest; no host sees the ones between.
     fn write_back(&mut self) {
+        // A fault may mean the draws behind a fence were never drawn.
+        if self.faulted() {
+            return;
+        }
         let cntl = self.st.reg(regs::CP_RB_CNTL);
         if let Some(v) = self.rptr_wb.take() {
             if cntl & rb_cntl::RB_NO_UPDATE == 0 {
@@ -1296,6 +1312,16 @@ impl<M: HostMem> Cp<M> {
             op::NOP => {}
             op::WAIT_FOR_IDLE => self.wait = true,
             op::INDX_BUFFER => self.indx_buffer(h, body),
+            op::BITBLT_MULTI => match twod::packet(&self.st, body) {
+                Ok(blits) => {
+                    for blit in blits {
+                        self.emit(h, twod::OP, &blit, Vec::new());
+                    }
+                }
+                Err(why) => self.refuse(N_OPCODE, opcode as u32, || {
+                    format!("R300: refused BITBLT_MULTI: {why}")
+                }),
+            },
             op::SET_SCISSORS
             | op::DRAW_VBUF
             | op::DRAW_IMMD

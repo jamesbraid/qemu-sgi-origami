@@ -2,6 +2,8 @@
 //! The tiled-surface address function against the reference model (`tools/tiling-model.py`).
 
 use super::tiling_vectors::{FORMAT_VECTORS, VECTORS};
+use crate::state::Chip;
+use crate::texture::chain;
 use crate::tiling::{Layout, Micro};
 
 fn micro(m: u32) -> Micro {
@@ -182,4 +184,25 @@ fn the_block_order_depends_on_the_coordinates_not_on_the_tile_count() {
             }
         }
     }
+}
+
+/// Which of `chip`'s levels of a `w` by `h` 32-bit texture are macro tiled.
+fn macro_at(chip: Chip, (w, h): (u32, u32)) -> bool {
+    let chain = chain(chip, 4, (w, h), 1, false, 0, (true, Micro::Linear)).unwrap();
+    chain[0].1.macro_tiled()
+}
+
+#[test]
+fn an_r300_macro_tiles_only_a_level_past_the_macro_tile() {
+    let (w, h) = Layout::unit_of(4, true, Micro::Linear).unwrap();
+    assert!(!macro_at(Chip::R300, (w, h + 1)));
+    assert!(!macro_at(Chip::R300, (w + 1, h)));
+    assert!(macro_at(Chip::R300, (w + 1, h + 1)));
+}
+
+#[test]
+fn an_r350_and_an_r420_macro_tile_a_level_of_the_macro_tile_size() {
+    let size = Layout::unit_of(4, true, Micro::Linear).unwrap();
+    assert!(macro_at(Chip::R3xx, size));
+    assert!(macro_at(Chip::R420, size));
 }

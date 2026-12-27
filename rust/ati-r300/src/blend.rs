@@ -38,6 +38,21 @@ fn valid_factor(code: u32, src_side: bool) -> bool {
 }
 
 impl Blend {
+    /// The words rop.wgsl reads.
+    #[cfg(feature = "wgpu")]
+    pub(crate) fn words(&self) -> [u32; 5] {
+        let f = |f: Fn3| f.comb | f.src << 3 | f.dst << 9;
+        let (lo, hi) = self.thresholds.unwrap_or(([0; 4], [255; 4]));
+        let [lo, hi, konst] = [lo, hi, self.konst].map(u32::from_le_bytes);
+        [
+            f(self.color) | f(self.alpha) << 16,
+            self.discard,
+            lo,
+            hi,
+            konst,
+        ]
+    }
+
     /// The blender's state, None when blending is off.
     pub fn capture(st: &State) -> Result<Option<Blend>, String> {
         let c = st.reg(RB3D_BLENDCNTL);
