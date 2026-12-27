@@ -16,7 +16,6 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from sgi_model.model_compile import CompileError, compile_model
 from sgi_model.model_validation import discover_model_paths, load_checked_system_models
 from sgi_model.model_qemu import catalogue_sources
-from sgi_model.registry import REFERENCE_TOPOLOGIES
 
 
 @functools.cache
@@ -40,16 +39,11 @@ class ResolutionTests(unittest.TestCase):
             self.assertTrue(model["components"])
 
     def test_reference_compositions_resolve_but_do_not_export(self):
-        checked = _checked()
-        references = {
-            path.stem: model for path, model in checked
-            if path.stem in REFERENCE_TOPOLOGIES
-        }
-        self.assertEqual(set(references), set(REFERENCE_TOPOLOGIES))
-        self.assertFalse(set(REFERENCE_TOPOLOGIES) & catalogue_sources())
-        for name, model in references.items():
-            with self.subTest(topology=name):
-                self.assertEqual(model["machine"]["model_role"], "reference")
+        references = [(path, model) for path, model in _checked()
+                      if model["machine"]["model_role"] == "reference"]
+        self.assertTrue(references)
+        for path, model in references:
+            with self.subTest(topology=path.stem):
                 with self.assertRaisesRegex(CompileError, "model_role 'reference'"):
                     compile_model(model)
 

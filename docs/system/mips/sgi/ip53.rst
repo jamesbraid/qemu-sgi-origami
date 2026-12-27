@@ -291,8 +291,8 @@ Supported devices
 - TI PCI2050 bridge and the ICE1724 audio card behind it, on the Tezro
   tower's IO9 head: :doc:`hardware/ti-pci2050`, :doc:`hardware/sgi-dm8`
 - DS1744 timekeeper: :doc:`hardware/timekeepers`
-- Origin 3000 :term:`bricks <brick>`, including the Origin 3900's Cx-brick,
-  and the IP53 module layers (reference compositions): :doc:`hardware/bricks`
+- Origin 3000 :term:`bricks <brick>`, including the Origin 3900's Cx-brick:
+  :doc:`hardware/bricks`
 - R16000 processor: :doc:`hardware/r10000`
 - VPro graphics: :doc:`hardware/odyssey` and :doc:`hardware/graphics`
 
@@ -565,7 +565,8 @@ in the lowermost PCI slot (:src:`007-4566-001 p. 68-75, 114, 116`),
 *established*. One published inventory reports the board
 ``030-1868-001`` revision C, a PIC carrier at widget 15 and IO9
 ``030-1771-005`` revision A (:src:`nekonomicon-16724207`), and another
-reports Bedrock revision 2 (:src:`nekonomicon-16729141`), *observed*.
+reports Bedrock revision 2 and ``ASIC XBOW`` revision 3
+(:src:`nekonomicon-16729141`), *observed*.
 
 The profile's four 700 MHz R16000 with 4 MiB of secondary cache each
 are the tuple of the ``030-1868-001`` board it cites, the catalogue's
@@ -642,7 +643,7 @@ Onyx 350 modules are not modelled.
 Onyx 350
 ~~~~~~~~
 
-The profile builds one module, ``001c01``, of a published multi-module
+The profile builds one module, ``001c01``, of a published six-module
 Onyx 350 (:src:`graphica-onyx350-hinv`), without its graphics or the
 other modules. The capture reports board ``IP53_4CPU`` ``030-2013-001``
 revision D, four 800 MHz R16000 revision 3.0 with 8 MiB caches, Bedrock
@@ -658,8 +659,17 @@ The IP59 topology applies the same value to the IP59 board, *inferred* from
 the IP53 observation. The capture does not show the module booting alone, and it reports PROM 6.211 where the model runs
 6.210. The guide describes the base module's factory disk, four-port USB
 card, IO9 and serial daughtercard (:src:`007-4632-001 p. 47, 50, 53`),
-*established*. The capture does not tie them to this module. The IO9 is
-built, with its ISP12160 at device 3 as above. A published Onyx 350
+*established*. It also gives the module four PCI/PCI-X slots on two
+buses, and puts serial ports 2, 3 and 4 and two PS/2 ports on the
+daughtercard (:src:`007-4632-001 p. 49, 58, 63`), *established*. The
+guide's block diagram puts the PIC on the PCI riser card
+(:src:`007-4632-001 Figure 3-2, p. 53`), and its text lists the PIC among
+the IP53 motherboard's parts (:src:`007-4632-001 p. 64`). The module
+takes 1 to 8 GB in two to eight DIMMs
+(:src:`007-4632-001 p. 48, 55-56`), *established*. Its L2 cache is 4 MB
+(:src:`007-4632-001 p. 55`), *established*, where this module reports
+8 MiB. The capture does not tie the guide's parts to this module. The IO9
+is built, with its ISP12160 at device 3 as above. A published Onyx 350
 inventory shows a disk at ID 1 behind that adapter
 (:src:`graphica-onyx350-hinv`), *observed*, so that adapter is the factory
 disk's attachment, *inferred*. The profile fits no disk of its own: any disk
@@ -679,9 +689,17 @@ Tezro tower and rack
 The tower guide allows one, two or four processors with 4 MB of cache
 and places IO9 at bus 1, slot 1. The two- and four-processor board has a
 second :term:`XIO` connector for an optional board; the one-processor board has
-one (:src:`007-4564-001 p. 26-30, 38`). The rack guide gives the same
+one (:src:`007-4564-001 p. 26-30, 38`). The tower's minimum memory is
+512 MB with one processor and 1 GB with two or four
+(:src:`007-4564-001 p. 28`). The rack guide gives the same
 processor choices and 8 or 16 GiB in one or two enclosures
 (:src:`007-4643-003 p. 21-32`). All *established*.
+
+The tower guide puts the two- and four-processor board's eight PCI-X slots
+on three buses in one place and on four in another
+(:src:`007-4564-001 p. 29, 38-39`). The rack's second enclosure adds four
+PCI/PCI-X slots on two buses, joined to the first by a cable at 1.6 GB/s
+each way (:src:`007-4643-003 p. 24-25`), *established*.
 
 The profiles take their processors, memory and IO9 from a published
 four-processor Tezro captioned as a deskside (:src:`graphica-tezro-hinv`):
@@ -728,7 +746,9 @@ Onyx 4 host
 An Onyx 4 host carries the system's PCI cards, including the boot IO9 at
 bus 1, slot 1, and connects to G2N bricks over NUMAlink. A serial
 terminal attaches to the host's L1 (:src:`007-4634-002 p. 1-2, 15,
-20-23, 30-32`). All *established*. The profile takes module ``001c01`` of
+20-23, 30-32`). All *established*. A G2N brick adds two or four
+processors and two, four, six or eight DIMMs, has no boot I/O and cannot
+run alone (:src:`007-4634-002 p. 1, 97`), *established*. The profile takes module ``001c01`` of
 a published two-module inventory: board ``IP59_4CPU`` ``030-1989-003``
 revision ``-C``, four 1 GHz R16000 revision 3.0 with 16 MiB caches, 8 GiB,
 and IO9 ``030-1771-006`` revision ``-A`` below the ``2U_INT_53`` interface
@@ -750,8 +770,7 @@ gives the Onyx 4 host an IP53 processor tuple, so no IP53 topology is
 offered there. The ``onyx4`` topology is the host alone. The
 ``onyx4-g2`` topology adds one G2 graphics brick, a second PIC with two
 optional pipes (:ref:`sgi-ip53-graphics`). Neither builds a G2N or a
-NUMAlink peer. The ``onyx4-g2n`` composition is a reference model that no
-machine builds.
+NUMAlink peer.
 
 .. _sgi-ip35-ip53-io9:
 

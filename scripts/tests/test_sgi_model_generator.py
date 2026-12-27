@@ -37,7 +37,7 @@ from sgi_model.model_emit import render_build
 from sgi_model.model_qemu import compile_topologies
 from sgi_model.modules import MODULE_TYPES
 from sgi_model.registry import (
-    MACHINES, REFERENCE_TOPOLOGIES, check_clock_record, clock_record,
+    MACHINES, check_clock_record, clock_record,
 )
 
 
@@ -121,9 +121,6 @@ class GeneratorTests(unittest.TestCase):
         self.assertEqual(topology["routers"], [])
         self.assertEqual(topology["crossbars"], [])
 
-    def test_reference_models_are_not_in_the_catalogue(self):
-        self.assertFalse(set(REFERENCE_TOPOLOGIES) & set(_builds()))
-
     def test_ip27_chassis_default_to_the_shipped_256_mib_node_board(self):
         # SGI sold no Origin 2000 or Onyx2 node board under 256 MB
         # (remanufactured Origin 2000 guide 1068 printed page 7, Onyx2
@@ -160,9 +157,9 @@ class GeneratorTests(unittest.TestCase):
 
     def test_every_authored_model_layer_has_supported_structure(self):
         layers = sorted((INPUTS / "layers").rglob("*.yaml"))
-        self.assertEqual(len(list(INPUTS.rglob("*.yaml"))), 187)
-        self.assertEqual(len(discover_model_paths(INPUTS)), 49)
-        self.assertEqual(len(layers), 136)
+        self.assertEqual(len(list(INPUTS.rglob("*.yaml"))), 174)
+        self.assertEqual(len(discover_model_paths(INPUTS)), 43)
+        self.assertEqual(len(layers), 129)
 
         for path in layers:
             with self.subTest(path=path.relative_to(INPUTS)):

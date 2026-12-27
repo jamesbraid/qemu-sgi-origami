@@ -42,7 +42,7 @@ class IP53RuntimeExportTests(unittest.TestCase):
         model["machine"]["emulation"]["pic_profiles"] = {
             "pic": "pic-rev3-bedrock-compat"}
         validate_initialization_policy(model)
-        for field, value in (("product", "onyx350-base"),
+        for field, value in (("product", "fuel"),
                              ("machine_name", "origin300")):
             changed = self.experiment_model()
             changed["components"] = model["components"]
@@ -230,7 +230,7 @@ class IP53RuntimeExportTests(unittest.TestCase):
         for selector, mutate in (
                 ("missing product", lambda model: model["composition"].pop("product")),
                 ("wrong product", lambda model: model["composition"].update(
-                    product="onyx350-base")),
+                    product="fuel")),
                 ("missing generation", lambda model: model["machine"].pop("generation")),
                 ("wrong generation", lambda model: model["machine"].update(
                     generation="SN0")),
