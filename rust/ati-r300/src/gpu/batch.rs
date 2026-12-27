@@ -6,7 +6,8 @@ use std::sync::{Arc, OnceLock};
 
 use super::setup::{kernel, pass_primitives, OnDevice, Setup, TriDraw, SLOTS as RECORDS};
 use super::{
-    fragment, setup_source, texture, tri_source, GpuContext, Pipe, Resident, RopState, Sampling,
+    built, fragment, setup_source, texture, tri_source, GpuContext, Pipe, Resident, RopState,
+    Sampling,
 };
 use crate::backend::{DrawCounts, Failure, Prims};
 use crate::pipeline::Config;
@@ -129,14 +130,20 @@ impl GpuContext {
         built.as_ref().map_err(Clone::clone)
     }
 
+    #[cfg(any(test, feature = "acceptance"))]
+    pub(super) fn textured_kernel_built(&self, i: usize) -> bool {
+        let shade = self.draw_pipes.get().and_then(|p| p.as_ref().ok());
+        let built = |c: &OnceLock<Result<Pipe, String>>| c.get().is_some_and(Result::is_ok);
+        built(&self.points[i]) && shade.is_some_and(|p| built(&p.shade[i]))
+    }
+
     /// A triangle fragment kernel, built on first use.
     pub(super) fn shade_pipe(&self, sampling: Sampling) -> Result<&Pipe, String> {
         let cell = &self.draw_pipes()?.shade[sampling as usize];
-        let built = cell.get_or_init(|| {
+        built(cell, || {
             let pipe = kernel(&self.gpu.device, &tri_source(sampling), "main")?;
             Ok((pipe.get_bind_group_layout(0), pipe))
-        });
-        built.as_ref().map_err(Clone::clone)
+        })
     }
 
     fn words(&self, label: &str, words: &[u32], usage: wgpu::BufferUsages) -> wgpu::Buffer {
@@ -307,6 +314,15 @@ impl Batch {
         ctx.gpu.write(counters, u64::from(slot) * 4, &[0; 32]);
 
         if self.run.is_none() {
+            let i = shared.sampling as usize;
+            let ready = match prims {
+                Prims::Points(_) => ctx.points[i].get(),
+                Prims::Triangles(_) => ctx.draw_pipes().map_err(Failure::Device)?.shade[i].get(),
+            };
+            // This draw builds its own, and the warm thread takes no more off its queue.
+            if ready.is_none() {
+                ctx.warming.cancel();
+            }
             let shade = match prims {
                 Prims::Points(_) => &ctx.point_pipe(shared.sampling).map_err(Failure::Device)?.1,
                 Prims::Triangles(_) => &ctx.shade_pipe(shared.sampling).map_err(Failure::Device)?.1,

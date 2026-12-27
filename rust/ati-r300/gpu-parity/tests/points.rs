@@ -316,6 +316,29 @@ fn a_resident_engine_draws_points_as_the_cpu_engine_does() {
     }
 }
 
+/// The device closes right after the back end goes, so nothing may still be compiling on it.
+#[test]
+fn a_dropped_back_end_leaves_no_one_holding_the_device() {
+    for ctx in contexts() {
+        let name = ctx.adapter();
+        drop(WgpuBackend::resident(ctx.clone(), VRAM_BYTES as u64).unwrap());
+        assert_eq!(std::sync::Arc::strong_count(&ctx), 1, "{name}");
+    }
+}
+
+#[test]
+fn a_resident_back_end_compiles_the_textured_kernels_unasked() {
+    for ctx in contexts() {
+        let name = ctx.adapter();
+        let gpu = WgpuBackend::resident(ctx, VRAM_BYTES as u64).unwrap();
+        let t = std::time::Instant::now();
+        while !gpu.textured_kernels_built() {
+            assert!(t.elapsed().as_secs() < 120, "{name}: still not built");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+}
+
 /// Draws of one indirect buffer share a run, whatever size each gives its point.
 #[test]
 fn a_run_keeps_each_draws_point_size() {

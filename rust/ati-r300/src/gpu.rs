@@ -39,6 +39,7 @@ mod setup;
 mod texture;
 #[allow(dead_code)]
 pub mod vertex;
+mod warm;
 pub use clear::Fill;
 #[cfg(any(test, feature = "acceptance"))]
 pub use points_host::PointQuad;
@@ -184,6 +185,22 @@ fn fnv(s: &str) -> u64 {
     })
 }
 
+/// The kernel in `cell`, built by the caller if it is not there: no `get_or_init` around the
+/// build, so a draw never waits on the warm thread. The first one done is kept.
+fn built(
+    cell: &OnceLock<Result<Pipe, String>>,
+    build: impl FnOnce() -> Result<Pipe, String>,
+) -> Result<&Pipe, String> {
+    let done = match cell.get() {
+        Some(done) => done,
+        None => {
+            let made = build();
+            cell.get_or_init(|| made)
+        }
+    };
+    done.as_ref().map_err(Clone::clone)
+}
+
 /// A device, shared by the backends that use it, with the kernels compiled
 /// for it. The first device error (or loss) is remembered and fails every
 /// later dispatch.
@@ -193,6 +210,7 @@ pub struct GpuContext {
     pipes: Mutex<HashMap<(u64, String), Pipe>>,
     stages: OnceLock<Result<Stages, String>>,
     points: [OnceLock<Result<Pipe, String>>; 3],
+    warming: warm::Warming,
     draw_pipes: OnceLock<Result<batch::DrawPipes, String>>,
     /// Batches waited for.
     #[cfg(any(test, feature = "acceptance"))]
@@ -228,6 +246,7 @@ impl GpuContext {
             pipes: Mutex::default(),
             stages: OnceLock::new(),
             points: Default::default(),
+            warming: Default::default(),
             draw_pipes: OnceLock::new(),
             #[cfg(any(test, feature = "acceptance"))]
             waits: Default::default(),
@@ -248,6 +267,7 @@ impl GpuContext {
             pipes: Mutex::default(),
             stages: OnceLock::new(),
             points: Default::default(),
+            warming: Default::default(),
             draw_pipes: OnceLock::new(),
             #[cfg(any(test, feature = "acceptance"))]
             waits: Default::default(),
@@ -356,7 +376,7 @@ impl GpuContext {
         self.pipe(SCANOUT_WGSL, "main")
             .map_err(|e| named("scan-out", e))?;
         self.fixed(compose::WGSL).map_err(|e| named("compose", e))?;
-        // The textured kernels take seconds each to compile, so a draw that wants one builds it.
+        // The textured kernels take seconds each to compile; `warm` builds them.
         self.point_pipe(Sampling::None)
             .map_err(|e| named("point draw", e))?;
         self.draw_pipes().map_err(|e| named("draw", e))?;
@@ -368,8 +388,30 @@ impl GpuContext {
     /// A point kernel: every draw asks, so neither its source nor a hash of it is made twice.
     fn point_pipe(&self, sampling: Sampling) -> Result<&Pipe, String> {
         let cell = &self.points[sampling as usize];
-        let built = cell.get_or_init(|| self.fixed(&points::source(sampling)));
-        built.as_ref().map_err(Clone::clone)
+        // Not through `fixed`: it compiles under the lock every other kernel is looked up in.
+        built(cell, || {
+            let source = points::source(sampling);
+            let pipe = setup::kernel(&self.gpu.device, &source, "main")?;
+            Ok((pipe.get_bind_group_layout(0), pipe))
+        })
+    }
+
+    /// Compile the textured kernels in the background, until a draw has to build one itself.
+    fn warm(self: &Arc<Self>) {
+        self.warming.start(|| {
+            let mut jobs: Vec<Box<dyn FnOnce() + Send>> = Vec::new();
+            for sampling in [Sampling::Level, Sampling::Mip] {
+                let (points, shade) = (self.clone(), self.clone());
+                // A failure stays in the cell, for the draw that asks.
+                jobs.push(Box::new(move || {
+                    let _ = points.point_pipe(sampling);
+                }));
+                jobs.push(Box::new(move || {
+                    let _ = shade.shade_pipe(sampling);
+                }));
+            }
+            jobs
+        });
     }
 
     /// A kernel with its layout taken from the source, built once.
@@ -519,10 +561,10 @@ impl WgpuBackend {
         ctx.kernels()
             .inspect_err(|e| *KERNEL_ERROR.lock() = Some(e.clone()))?;
         let board = Some(Resident::new(&ctx, size)?);
-        Ok(WgpuBackend {
-            board,
-            ..WgpuBackend::new(ctx)
-        })
+        ctx.warm();
+        let mut be = WgpuBackend::new(ctx);
+        be.board = board;
+        Ok(be)
     }
 
     pub fn new(ctx: Arc<GpuContext>) -> WgpuBackend {
@@ -538,6 +580,12 @@ impl WgpuBackend {
 
 #[cfg(any(test, feature = "acceptance"))]
 impl WgpuBackend {
+    /// Whether every textured kernel has been compiled.
+    pub fn textured_kernels_built(&self) -> bool {
+        let built = |i: usize| self.ctx.textured_kernel_built(i);
+        built(Sampling::Level as usize) && built(Sampling::Mip as usize)
+    }
+
     /// Vertex pipelines held, and pipelines the context holds.
     pub fn vertex_pipelines(&self) -> (usize, usize) {
         (self.vertex_pipes.len(), self.ctx.pipes.lock().len())
@@ -565,6 +613,12 @@ impl WgpuBackend {
                 &e.insert((kernel, pipe)).1
             }
         })
+    }
+}
+
+impl Drop for WgpuBackend {
+    fn drop(&mut self) {
+        self.ctx.warming.finish();
     }
 }
 
