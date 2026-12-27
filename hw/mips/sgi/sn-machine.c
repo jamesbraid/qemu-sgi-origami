@@ -101,6 +101,7 @@
 #include "hw/mips/sgi/initial-flash.h"
 #include "hw/mips/sgi/prom-image.h"
 #include "hw/mips/sgi/sn-machine.h"
+#include "hw/mips/sgi/sn0-open-prom.h"
 #include "hw/mips/sgi/sn1-open-prom.h"
 #include "hw/mips/sgi/sgi-synthetic-serial.h"
 #include "hw/mips/sgi/sn1-node.h"
@@ -7855,6 +7856,9 @@ static bool sgi_machine_load_flash(MachineState *machine,
     };
     flash = g_malloc(flash_size);
     sgi_ip27_initial_flash(flash, flash_size, &values, payload, length);
+    if (!machine->firmware && machine->kernel_filename) {
+        sgi_sn0_open_prom_install(flash, flash_size);
+    }
     for (node_index = 0; node_index < s->num_nodes; node_index++) {
         SN0NodeState *node = s->nodes[node_index];
         MemoryRegion *chip;
@@ -8376,9 +8380,7 @@ static bool sgi_machine_realize(MachineState *machine, Error **errp)
             exit(EXIT_FAILURE);
         }
     }
-    if (machine->kernel_filename &&
-        (!t ||
-         sgi_machine_topology_node0(t)->asic_kind == SGI_MODEL_ASIC_KIND_HUB)) {
+    if (machine->kernel_filename && !t) {
         error_setg(errp, "%s: stock-PROM boot only; boot a kernel through "
                   "the PROM's own TFTP netboot or a disk image, not -kernel",
                   mc->name);
@@ -10513,6 +10515,16 @@ void sgi_machine_init(MachineState *machine)
     qemu_add_machine_init_done_notifier(&s->machine_done);
     if (machine->kernel_filename && s->bedrock_nodes) {
         sgi_sn1_open_prom_init(machine, s->bedrock_nodes, s->num_nodes);
+    } else if (machine->kernel_filename && s->nodes) {
+        const SGIModelTopology *t = sgi_machine_topology(machine);
+        bool is_sn00 = t && t->ip27_firmware &&
+                       t->ip27_firmware->machine_type == 1;
+
+        sgi_sn0_open_prom_init(machine, s->nodes, s->num_nodes,
+                               s->routers, s->router_count, s->node_links,
+                               s->io_boards,
+                               sgi_machine_topology_io_board_count(t),
+                               is_sn00);
     }
 }
 
@@ -10639,6 +10651,9 @@ static void sgi_machine_reset(MachineState *machine, ResetType type)
         for (slice = 0; slice < node_state->nr_cpus; slice++) {
             sgi_hub_set_cpu_enable(&node_state->hub, slice, powered, true);
         }
+    }
+    if (machine->kernel_filename && s->nodes) {
+        sgi_sn0_open_prom_reset(machine);
     }
 }
 
