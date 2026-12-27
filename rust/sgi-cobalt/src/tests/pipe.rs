@@ -59,6 +59,8 @@ pub(super) struct PipeRig {
     next_node: u32,
     /// Opened when the rig drops, so a failed assertion does not leave the pool held.
     tile: Option<Arc<super::tiles::TestRam>>,
+    /// A lent register page; after `p`, so the processor stops before it is freed.
+    page: std::sync::OnceLock<Arc<[AtomicU32]>>,
 }
 
 impl Drop for PipeRig {
@@ -103,6 +105,7 @@ impl PipeRig {
             gate,
             boom,
             next_node: r.next_node,
+            page: Default::default(),
         }
     }
 }
@@ -1184,11 +1187,12 @@ fn a_table_load_over_a_pending_page_drains_the_pool_first() {
 }
 
 /// A page for the register window, as the shell lends one.
-struct Page(Box<[AtomicU32]>);
+struct Page(Arc<[AtomicU32]>);
 
 impl Page {
     fn on(r: &PipeRig, poll: bool) -> Page {
         let page = Page((0..WINDOW_SIZE / 4).map(|_| AtomicU32::new(0)).collect());
+        assert!(r.page.set(page.0.clone()).is_ok(), "one page per rig");
         r.p.front.set_page(page.0.as_ptr() as *mut u32, poll);
         page
     }
