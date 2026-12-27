@@ -21520,7 +21520,7 @@ static void test_clip_plane(gconstpointer data)
     qtest_quit(s);
 }
 
-/* A clip tile outside RAM clips and is not read: no bank answers, no error. */
+/* A clip tile outside RAM clips: the device there, all ones, is not read. */
 static void test_clip_plane_not_ram(gconstpointer data)
 {
     const bool triangle = GPOINTER_TO_UINT(data);
@@ -21530,12 +21530,13 @@ static void test_clip_plane_not_ram(gconstpointer data)
 #ifdef TESTS_CRIME_QTEST_SHIM_H
     shim_unsupported("the frozen reference has no clip plane");
 #endif
-    s = start_profile("legacy-software", true, true, "");
+    s = start_options("-global memory-transaction-test.fault-memory=on -global "
+                      "memory-transaction-test.fault-memory-base=0x60000000");
+    qtest_memset(s, 0x60000000, 0xff, 8);
     tile(s, 0, 0, 3);
     qtest_memset(s, 0x30000, 0x5c, 64);
     setup(s, 0x228, false);
     qtest_writel(s, DE + 0xd0, 0x1234abcd);
-    /* Entry 0x6000 is 0x60000000: 512 MiB into the full view, in no bank. */
     qtest_writeq(s, CLIP_TLB, 0x6000ULL << 48);
     qtest_writel(s, DE + 0x10, 0x800);
     if (triangle) {
