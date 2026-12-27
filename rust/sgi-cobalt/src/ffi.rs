@@ -1535,8 +1535,8 @@ mod tests {
         }
     }
 
-    /// The RAM whose engine's notify `held_notify` holds (0 for none), and whether it is held.
-    static HELD: (Mutex<(usize, bool)>, Condvar) = (Mutex::new((0, false)), Condvar::new());
+    /// The RAM whose engine's notifies are counted (0 for none), and the count; the second is held.
+    static HELD: (Mutex<(usize, u32)>, Condvar) = (Mutex::new((0, 0)), Condvar::new());
 
     /// The shell's bottom half at its earliest: the notify waits while the test pumps.
     unsafe extern "C" fn held_notify(u: *mut c_void) {
@@ -1544,9 +1544,13 @@ mod tests {
         if st.0 != u as usize {
             return;
         }
-        st.1 = true;
+        st.1 += 1;
         HELD.1.notify_all();
-        drop(HELD.1.wait_while(st, |st| st.0 == u as usize).unwrap());
+        drop(
+            HELD.1
+                .wait_while(st, |st| st.0 == u as usize && st.1 > 1)
+                .unwrap(),
+        );
     }
 
     /// Hold the engine thread inside a walk and run `f` against the engine on another thread.
@@ -1682,15 +1686,17 @@ mod tests {
     #[test]
     fn the_pump_a_finished_start_brings_arms_the_look_at_the_node_it_waits_at() {
         let mut ram = Ram(vec![0; RAM]);
+        *lock(&HELD.0) = (&ram as *const Ram as usize, 0);
         let h = engine(&mut ram, true);
+        // The processor notifies on its first idle; unanswered, only the start notifies again.
+        drop(HELD.1.wait_while(lock(&HELD.0), |st| st.1 < 1).unwrap());
         scene(h, &mut ram);
         ram.0[POOL as usize] &= !1;
-        *lock(&HELD.0) = (&ram as *const Ram as usize, false);
         put(h, 0x10000, 0x800);
-        drop(HELD.1.wait_while(lock(&HELD.0), |st| !st.1).unwrap());
+        drop(HELD.1.wait_while(lock(&HELD.0), |st| st.1 < 2).unwrap());
         let mut pump = IrisEnginePump::default();
         unsafe { iris_engine_advance(h, 0, &mut pump) };
-        *lock(&HELD.0) = (0, false);
+        *lock(&HELD.0) = (0, 0);
         HELD.1.notify_all();
         assert_eq!(pump.has_deadline, 1, "the parked engine has a look to come");
         unsafe { iris_engine_free(h) };
