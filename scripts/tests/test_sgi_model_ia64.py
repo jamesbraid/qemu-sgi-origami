@@ -60,7 +60,7 @@ class IA64CatalogueTests(unittest.TestCase):
         self.assertEqual(sorted(n for n in catalogue_sources()
                                 if n.startswith("altix")),
                          ["altix330", "altix3300", "altix350-single-plane",
-                          "altix450-iru", "altix4700-iru"])
+                          "altix3700bx2", "altix450-iru", "altix4700-iru"])
 
     def test_altix450_iru(self):
         topology = _build("altix450-iru")
@@ -226,12 +226,12 @@ class IA64CatalogueTests(unittest.TestCase):
             [[("node", 1, None), ("crossbar", 0, 0xa)],
              [("node", 3, None), ("crossbar", 0, 0xb)]])
 
-    def test_altix3700bx2_is_planned_until_a_prom_reaches_the_shell(self):
+    def test_altix3700bx2_is_in_the_catalogue(self):
         model = load_checked_system_model(MODELS / "altix3700bx2.yaml",
                                           model_schema=schema(MODELS))
         self.assertEqual(model["machine"]["emulation"]["lifecycle"],
-                         "planned")
-        self.assertNotIn("altix3700bx2", catalogue_sources())
+                         "implemented")
+        self.assertIn("altix3700bx2", catalogue_sources())
 
     def test_a_cr_brick_node_card_must_be_the_fixed_population(self):
         model = load_checked_system_model(MODELS / "altix3700bx2.yaml",
@@ -273,7 +273,7 @@ class IA64CatalogueTests(unittest.TestCase):
                 ("altix330", "altix330", "implemented"),
                 ("altix3300", "altix3000", "implemented"),
                 ("altix350-single-plane", "altix350", "implemented"),
-                ("altix3700bx2", "altix3000", "planned"),
+                ("altix3700bx2", "altix3000", "implemented"),
                 ("altix4700-iru", "altix4700", "implemented"),
                 ("altix450-iru", "altix450", "implemented")):
             model = load_checked_system_model(MODELS / f"{file}.yaml",

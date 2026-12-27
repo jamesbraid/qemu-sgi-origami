@@ -997,6 +997,21 @@
   "builds": ["altix3300"]
  },
  {
+  "name": "altix3700bx2", "description": "SGI Altix 3700 Bx2 (IP57), one CR-brick and one IX-brick",
+  "sizes": [{"smp": 8, "nodes": 4}],
+  "processors": [
+   {
+    "id": "madison-1600-3m", "default": true, "cpu-type": "madison-1600-3m", "clock-hz": 1600000000, "cache-mib": 3,
+    "cpus-per-node": [2],
+    "memory": {"accepted-mib": [2048], "default-mib": 2048}
+   }
+  ],
+  "usb-input": false, "hostid-source": "address",
+  "clock": {"icount-shifts": [], "icount-off": true, "default-rtc": "host", "rtc": ["host"], "vm-needs-icount": false},
+  "target": "ia64",
+  "builds": ["altix3700bx2"]
+ },
+ {
   "name": "altix4700", "description": "SGI Altix 4700 (IP65), one compute blade",
   "sizes": [{"smp": 2, "nodes": 1}],
   "processors": [

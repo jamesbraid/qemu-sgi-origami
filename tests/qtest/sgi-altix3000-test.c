@@ -1004,15 +1004,17 @@ static void test_refusals(void)
     expect_startup_error("altix3000,node3-flash=node3-flash", args,
                          "has no node3-flash");
     g_clear_pointer(&args, g_free);
-    /* The Bx2 is planned, so the catalogue cannot check a store for it. */
-    args = g_strdup_printf("-smp 8 " SGI_UNRESERVED_RAM("8192M")
-                           " -blockdev driver=raw,"
-                           "node-name=node0-flash,file.driver=file,"
-                           "file.filename=%s", flash_path[0]);
-    expect_startup_error("altix3700bx2,"
-                         "node0-flash=node0-flash", args,
-                         "altix3700bx2 is not in the catalogue");
-    g_clear_pointer(&args, g_free);
+}
+
+/* The Bx2 is in the catalogue, so a store bound to its nodes is checked. */
+static void test_bx2_bound_store(void)
+{
+    QTestState *qts = qtest_initf(
+        "-machine " BX2_MACHINE ",node0-flash=node0-flash " BX2_SIZES
+        " -blockdev driver=raw,node-name=node0-flash,file.driver=file,"
+        "file.filename=%s", flash_path[0]);
+
+    qtest_quit(qts);
 }
 
 /*
@@ -1120,6 +1122,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-altix3000/bx2/error-interrupt-host",
                    test_bx2_pic_error_interrupt_host);
     qtest_add_func("/sgi-altix3000/bx2/memory-split", test_bx2_memory_split);
+    qtest_add_func("/sgi-altix3000/bx2/bound-store", test_bx2_bound_store);
     qtest_add_func("/sgi-altix3000/refusals", test_refusals);
     qtest_add_func("/sgi-altix3000/reset-order", test_reset_order);
     qtest_add_func("/sgi-altix3000/reset-state", test_reset_state);
