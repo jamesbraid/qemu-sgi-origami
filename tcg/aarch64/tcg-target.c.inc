@@ -661,6 +661,9 @@ typedef enum {
     Iqrr_e_ABS        = 0x0e20b800,
     Iqrr_e_NEG        = 0x2e20b800,
 
+    /* Conversion between floating-point and integer.  */
+    Ifloat_FMOV_dx    = 0x9e670000,
+
     /* System instructions.  */
     NOP               = 0xd503201f,
     DMB_ISH           = 0xd50338bf,
@@ -850,6 +853,12 @@ static void tcg_out_insn_rrrr(TCGContext *s, AArch64Insn insn, TCGType ext,
                               TCGReg rd, TCGReg rn, TCGReg rm, TCGReg ra)
 {
     tcg_out32(s, insn | ext << 31 | rm << 16 | ra << 10 | rn << 5 | rd);
+}
+
+static void tcg_out_insn_float(TCGContext *s, AArch64Insn insn,
+                               TCGReg rd, TCGReg rn)
+{
+    tcg_out32(s, insn | (rn & 0x1f) << 5 | (rd & 0x1f));
 }
 
 static void tcg_out_insn_simd_copy(TCGContext *s, AArch64Insn insn, bool q,
@@ -1072,7 +1081,8 @@ static void tcg_out_dupi_vec(TCGContext *s, TCGType type, unsigned vece,
                          extract32(n32, i * 4, 8));
             return;
         }
-    } else if (is_fimm64(v64, &cmode, &imm8)) {
+    } else if (q && is_fimm64(v64, &cmode, &imm8)) {
+        /* q=0, op=1, cmode=15 is unallocated on ARMv8; V64 uses pool load. */
         tcg_out_insn(s, simd_imm, MOVI, q, rd, 1, cmode, imm8);
         return;
     }
@@ -1094,6 +1104,14 @@ static bool tcg_out_dup_vec(TCGContext *s, TCGType type, unsigned vece,
                             TCGReg rd, TCGReg rs)
 {
     int is_q = type - TCG_TYPE_V64;
+    if (!is_q && vece == MO_64) {
+        /* DUP Vd.1D is unallocated; FMOV Dd, Xn also zeros bits 127:64. */
+        if (rs < 32) {
+            tcg_out_insn(s, float, FMOV_dx, rd, rs);
+            return true;
+        }
+        return tcg_out_mov(s, type, rd, rs);
+    }
     tcg_out_insn(s, simd_copy, DUP, is_q, rd, rs, 1 << vece, 0);
     return true;
 }
