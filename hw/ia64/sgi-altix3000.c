@@ -409,11 +409,6 @@ static void altix3000_init(MachineState *machine)
     altix3000_add_io9(s, altix3000_add_ix_brick(s, node));
 }
 
-static const char *const altix3000_valid_cpu_types[] = {
-    "madison-1600-3m-ia64-cpu",
-    NULL
-};
-
 static bool altix3000_get_io9_ethernet_first(Object *obj, Error **errp)
 {
     return ALTIX3000_MACHINE(obj)->io9_ethernet_first;
@@ -475,16 +470,12 @@ static void altix3300_class_init(ObjectClass *oc, const void *data)
     MACHINE_CLASS(oc)->default_ram_size = 2 * ALTIX3000_NODE_RAM;
 }
 
-/* One configuration, and not in the catalogue: it cannot boot yet. */
 static void altix3700bx2_class_init(ObjectClass *oc, const void *data)
 {
-    MachineClass *mc = MACHINE_CLASS(oc);
-
-    mc->desc = "SGI Altix 3700 Bx2 CR-brick and IX-brick";
-    mc->default_cpu_type = "madison-1600-3m-ia64-cpu";
-    mc->valid_cpu_types = altix3000_valid_cpu_types;
-    mc->default_cpus = mc->min_cpus = mc->max_cpus = 2 * ALTIX3000_MAX_NODES;
-    mc->default_ram_size = ALTIX3000_MAX_NODES * ALTIX3000_NODE_RAM;
+    sgi_selection_class_init(oc, offsetof(Altix3000State, selection),
+                             "-ia64-cpu");
+    MACHINE_CLASS(oc)->default_ram_size =
+        ALTIX3000_MAX_NODES * ALTIX3000_NODE_RAM;
 }
 
 static const TypeInfo altix3000_types[] = {

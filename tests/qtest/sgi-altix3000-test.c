@@ -975,7 +975,11 @@ static void test_refusals(void)
     expect_startup_error("altix3700bx2", "-m 4G",
                          "the machine requires exactly 8 GiB RAM");
     expect_startup_error("altix3700bx2", "-smp 4",
-                         "Invalid SMP CPUs 4");
+                         "altix3700bx2 takes 8 processors, not 4");
+    expect_startup_error("altix3700bx2,nodes=3", "",
+                         "altix3700bx2 takes 4 node boards, not 3");
+    expect_startup_error("altix3700bx2,processor=nope", "",
+                         "altix3700bx2 takes no processor 'nope'");
     expect_startup_error("altix3000", "-smp 8",
                          "The max CPUs supported by machine 'altix3000' is 4");
     /* Outside qtest a bare machine is refused: it has no PROM. */
@@ -1004,6 +1008,18 @@ static void test_refusals(void)
     expect_startup_error("altix3000,node3-flash=node3-flash", args,
                          "has no node3-flash");
     g_clear_pointer(&args, g_free);
+}
+
+/* The selection a launcher puts on every -M: nodes, processor, population. */
+static void test_bx2_selection(void)
+{
+    QTestState *qts = qtest_initf("-machine " BX2_MACHINE
+                                  ",nodes=4,processor=madison-1600-3m,"
+                                  "population=2:2:2:2");
+
+    g_assert_cmpuint(qom_uint(qts, "/machine/node3", "nr-cpus"), ==, 2);
+    g_assert_cmpuint(qom_uint(qts, "/machine", "nodes"), ==, 4);
+    qtest_quit(qts);
 }
 
 /* The Bx2 is in the catalogue, so a store bound to its nodes is checked. */
@@ -1123,6 +1139,7 @@ int main(int argc, char **argv)
                    test_bx2_pic_error_interrupt_host);
     qtest_add_func("/sgi-altix3000/bx2/memory-split", test_bx2_memory_split);
     qtest_add_func("/sgi-altix3000/bx2/bound-store", test_bx2_bound_store);
+    qtest_add_func("/sgi-altix3000/bx2/selection", test_bx2_selection);
     qtest_add_func("/sgi-altix3000/refusals", test_refusals);
     qtest_add_func("/sgi-altix3000/reset-order", test_reset_order);
     qtest_add_func("/sgi-altix3000/reset-state", test_reset_state);
