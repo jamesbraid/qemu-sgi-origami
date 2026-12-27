@@ -1,0 +1,170 @@
+{
+ "build": {
+  "name": "altix3700bx2", "product": "altix3000", "generation": "ia64",
+  "description": "SGI Altix 3700 Bx2 (IP57), one CR-brick and one IX-brick",
+  "nodes": [
+   {
+    "id": "cbrick-node0-shub", "asic-kind": "shub", "module-index": 0, "slot": 0,
+    "cpu-slots": [
+     {
+      "interface": 0, "slot": 0,
+      "assembly": {"id": "madison-1600-3m", "kind": "MADISON", "clock-hz": 1600000000, "cache-mib": 3}
+     },
+     {
+      "interface": 0, "slot": 1,
+      "assembly": {"id": "madison-1600-3m", "kind": "MADISON", "clock-hz": 1600000000, "cache-mib": 3}
+     }
+    ],
+    "bank-mib": [2048],
+    "accepted-memory-mib": [2048],
+    "flash": {"kind": "operator-prom", "size": 6291456},
+    "slave-role": false
+   },
+   {
+    "id": "cbrick-node1-shub", "asic-kind": "shub", "module-index": 0, "slot": 1,
+    "cpu-slots": [
+     {
+      "interface": 0, "slot": 0,
+      "assembly": {"id": "madison-1600-3m", "kind": "MADISON", "clock-hz": 1600000000, "cache-mib": 3}
+     },
+     {
+      "interface": 0, "slot": 1,
+      "assembly": {"id": "madison-1600-3m", "kind": "MADISON", "clock-hz": 1600000000, "cache-mib": 3}
+     }
+    ],
+    "bank-mib": [2048],
+    "accepted-memory-mib": [2048],
+    "flash": {"kind": "operator-prom", "size": 6291456},
+    "slave-role": false
+   },
+   {
+    "id": "cbrick-node2-shub", "asic-kind": "shub", "module-index": 0, "slot": 2,
+    "cpu-slots": [
+     {
+      "interface": 0, "slot": 0,
+      "assembly": {"id": "madison-1600-3m", "kind": "MADISON", "clock-hz": 1600000000, "cache-mib": 3}
+     },
+     {
+      "interface": 0, "slot": 1,
+      "assembly": {"id": "madison-1600-3m", "kind": "MADISON", "clock-hz": 1600000000, "cache-mib": 3}
+     }
+    ],
+    "bank-mib": [2048],
+    "accepted-memory-mib": [2048],
+    "flash": {"kind": "operator-prom", "size": 6291456},
+    "slave-role": false
+   },
+   {
+    "id": "cbrick-node3-shub", "asic-kind": "shub", "module-index": 0, "slot": 3,
+    "cpu-slots": [
+     {
+      "interface": 0, "slot": 0,
+      "assembly": {"id": "madison-1600-3m", "kind": "MADISON", "clock-hz": 1600000000, "cache-mib": 3}
+     },
+     {
+      "interface": 0, "slot": 1,
+      "assembly": {"id": "madison-1600-3m", "kind": "MADISON", "clock-hz": 1600000000, "cache-mib": 3}
+     }
+    ],
+    "bank-mib": [2048],
+    "accepted-memory-mib": [2048],
+    "flash": {"kind": "operator-prom", "size": 6291456},
+    "slave-role": false
+   }
+  ],
+  "modules": [
+   {"id": "cbrick-chassis", "serial": "", "initial-module-number": 1, "controller-index": -1, "nodes": [0, 1, 2, 3]},
+   {"id": "ixbrick-brick", "serial": "", "initial-module-number": 2, "controller-index": -1, "nodes": []}
+  ],
+  "routers": [
+   {
+    "id": "cbrick-router-a", "module-index": 0, "slot": 0, "part": 569, "revision": 1, "chip-inputs": 0,
+    "serial": 89358092030464
+   },
+   {
+    "id": "cbrick-router-b", "module-index": 0, "slot": 1, "part": 569, "revision": 1, "chip-inputs": 0,
+    "serial": 89358092030465
+   }
+  ],
+  "cables": [
+   {
+    "name": "cbrick-node0-ni0-link", "kind": "midplane",
+    "ends": [{"kind": "node", "index": 0, "port": 0}, {"kind": "router", "index": 0, "port": 4}]
+   },
+   {
+    "name": "cbrick-node0-ni1-link", "kind": "midplane",
+    "ends": [{"kind": "node", "index": 0, "port": 1}, {"kind": "router", "index": 1, "port": 2}]
+   },
+   {
+    "name": "cbrick-node1-ni0-link", "kind": "midplane",
+    "ends": [{"kind": "node", "index": 1, "port": 0}, {"kind": "router", "index": 0, "port": 3}]
+   },
+   {
+    "name": "cbrick-node1-ni1-link", "kind": "midplane",
+    "ends": [{"kind": "node", "index": 1, "port": 1}, {"kind": "router", "index": 1, "port": 5}]
+   },
+   {
+    "name": "cbrick-node2-ni0-link", "kind": "midplane",
+    "ends": [{"kind": "node", "index": 2, "port": 0}, {"kind": "router", "index": 1, "port": 4}]
+   },
+   {
+    "name": "cbrick-node2-ni1-link", "kind": "midplane",
+    "ends": [{"kind": "node", "index": 2, "port": 1}, {"kind": "router", "index": 0, "port": 2}]
+   },
+   {
+    "name": "cbrick-node3-ni0-link", "kind": "midplane",
+    "ends": [{"kind": "node", "index": 3, "port": 0}, {"kind": "router", "index": 1, "port": 3}]
+   },
+   {
+    "name": "cbrick-node3-ni1-link", "kind": "midplane",
+    "ends": [{"kind": "node", "index": 3, "port": 1}, {"kind": "router", "index": 0, "port": 5}]
+   }
+  ],
+  "crossbars": [{"id": "ixbrick-pic-crossbar", "module-index": 1, "kind": "pic", "widget-revision": 3}],
+  "xio-attachments": [],
+  "xio-slots": [],
+  "io-boards": [],
+  "controllers": [],
+  "console": 0, "junk-uart": -1,
+  "node-populations": [
+   {
+    "nodes": [0, 1, 2, 3],
+    "routers": [0, 1],
+    "cables": [0, 2, 5, 7, 4, 6, 1, 3],
+    "xio-slots": [],
+    "supported-cpu-populations": [{"cpus-per-node": [2, 2, 2, 2]}],
+    "grade": "inferred"
+   }
+  ],
+  "xio-cables": [
+   {"name": "node1-xio", "ends": [{"kind": "node", "index": 1}, {"kind": "crossbar", "index": 0, "port": 10}]},
+   {"name": "node3-xio", "ends": [{"kind": "node", "index": 3}, {"kind": "crossbar", "index": 0, "port": 11}]}
+  ]
+ },
+ "parts": {
+  "stores": [
+   {"name": "node0-flash", "size": 8388608, "read-only": false, "initial": "boot-prom", "local-name": "node0-flash"},
+   {"name": "node1-flash", "size": 8388608, "read-only": false, "initial": "boot-prom", "local-name": "node1-flash"},
+   {"name": "node2-flash", "size": 8388608, "read-only": false, "initial": "boot-prom", "local-name": "node2-flash"},
+   {"name": "node3-flash", "size": 8388608, "read-only": false, "initial": "boot-prom", "local-name": "node3-flash"}
+  ],
+  "scsi-buses": [
+   {"type": "scsi", "bus": "scsi.0", "targets": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], "boot-target": 1},
+   {"type": "scsi", "bus": "scsi.1", "targets": []}
+  ],
+  "networks": [
+   {
+    "kind": "bcm5701-ethernet", "nic-model": "bcm570x", "nic-mac-option": "macaddr", "index": 0, "interface": "eth0",
+    "default": true, "required": false,
+    "mac": {
+     "derived": true, "machine-property": "mac", "offset": 0, "default-address": "08:00:69:e1:00:00",
+     "default-provenance": "approximated"
+    }
+   }
+  ],
+  "serial-lines": [{"name": "l1", "chardev": "l1", "kind": "console", "node": 0, "serial": 0, "local-name": "l1"}],
+  "properties": [],
+  "firmware": [{"name": "boot-prom", "kind": "snprom", "required": true, "size": 6291456}],
+  "property-groups": []
+ }
+}

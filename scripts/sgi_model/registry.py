@@ -115,6 +115,11 @@ MACHINES = {
         "family": "altix3000",
         "description": "SGI Altix 3300 (IP41), one C-brick and one IX-brick",
         "builds": ["altix3300"]},
+    "altix3700bx2": {
+        "family": "altix3000",
+        "description": "SGI Altix 3700 Bx2 (IP57), one CR-brick and one "
+                       "IX-brick",
+        "builds": ["altix3700bx2"]},
     "altix4700": {
         "family": "altix4700",
         "description": "SGI Altix 4700 (IP65), one compute blade",

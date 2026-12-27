@@ -177,6 +177,7 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(targets.pop("altix330"), "ia64")
         self.assertEqual(targets.pop("altix350"), "ia64")
         self.assertEqual(targets.pop("altix3000"), "ia64")
+        self.assertEqual(targets.pop("altix3700bx2"), "ia64")
         self.assertEqual(targets.pop("altix4700"), "ia64")
         self.assertEqual(targets.pop("altix450"), "ia64")
         self.assertEqual(targets.pop("magnum"), "mips64el")
