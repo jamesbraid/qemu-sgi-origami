@@ -130,6 +130,12 @@ MACHINES = {
     "magnum": {"family": "magnum",
                "description": "MIPS Magnum R4000 (Jazz)",
                "builds": ["magnum"]},
+    "visws320": {"family": "visws",
+                 "description": "SGI Visual Workstation 320",
+                 "builds": ["visws320"]},
+    "visws540": {"family": "visws",
+                 "description": "SGI Visual Workstation 540",
+                 "builds": ["visws540"]},
 }
 
 # The IP53-family runtime profiles: topology name to the QEMU machine name
@@ -172,13 +178,13 @@ HOSTID_SOURCES = {
     "o2": "o2", "o2plus": "o2",
     "altix330": "address", "altix350": "address", "altix3000": "address",
     "altix4700": "address", "prism": "address",
-    "magnum": "none",
+    "magnum": "none", "visws": "none",
     "indigo": "address",
 }
 
 # The machines with an OHCI controller to put a keyboard and mouse on, read
 # off each machine's device tree.
-USB_INPUT = frozenset({"fuel", "origin300", "origin3000", "onyx350"})
+USB_INPUT = frozenset({"fuel", "origin300", "origin3000", "onyx350", "visws"})
 
 _OCTANE_AUDIO = {"device": "sgi-rad1-octane", "output": True, "input": True}
 _O2_AUDIO = {"device": "sgi-mace", "output": True, "input": True}
@@ -194,7 +200,7 @@ AUDIO = {
 
 # The qemu-system-<target> that runs each generation, where not mips64. The
 # Jazz PROM is little-endian and faults on mips64.
-EMULATOR_TARGETS = {"IA64": "ia64", "JAZZ": "mips64el"}
+EMULATOR_TARGETS = {"IA64": "ia64", "JAZZ": "mips64el", "VISWS": "i386"}
 
 _ICOUNT_SHIFTS = list(range(11))
 
@@ -218,8 +224,8 @@ def clock_record(machine_name: str) -> dict:
     clock on the host's time unless asked. Every other machine's counted
     time runs on the virtual clock. The Altix 350 runs without counting
     only, so it lists no shift, and so do the
-    Altix 330, 3300, 4700 and the Prism. The Magnum and both Indigos list
-    none either but boot on either clock
+    Altix 330, 3300, 4700 and the Prism. The Magnum, both Indigos and the
+    Visual Workstations list none either but boot on either clock
     (docs/system/mips/sgi/ip20.rst, sgi-ip20-clock; ip12.rst,
     sgi-ip12-clock)."""
     record = _clock_fields(machine_name)
@@ -233,7 +239,7 @@ def _clock_fields(machine_name: str) -> dict:
         return {"icount-shifts": [], "icount-off": True,
                 "default-rtc": "host", "rtc": ["host"],
                 "vm-needs-icount": False}
-    if machine_name in ("magnum", "indigo"):
+    if machine_name in ("magnum", "indigo", "visws"):
         return {"icount-shifts": [], "icount-off": True,
                 "default-rtc": "host", "rtc": ["host", "vm"],
                 "vm-needs-icount": False}

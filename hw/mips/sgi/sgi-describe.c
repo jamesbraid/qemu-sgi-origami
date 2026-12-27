@@ -418,6 +418,10 @@ static void describe_ports(Describe *d)
 
 bool sgi_describe_usb_input(const SGIModelTopology *t)
 {
+    /* The Visual Workstations' PIIX4 carries a UHCI controller. */
+    if (t->generation == SGI_MODEL_GENERATION_VISWS) {
+        return true;
+    }
     for (const SGIModelIoBoardList *e = t->io_boards; e; e = e->next) {
         const SGIModelIoBoard *board = e->value;
 

@@ -193,7 +193,8 @@ static void check_modules_partition_nodes(const SGIModelTopology *t)
 }
 
 /*
- * IP20, IP12, IP32, IA64 and Jazz records are standalone boards, not Scalable
+ * IP20, IP12, IP32, IA64, Jazz and Visual Workstation records are standalone
+ * boards, not Scalable
  * Nodes, except an Altix of several modules, which lists them as modules and
  * cables.
  */
@@ -204,6 +205,7 @@ static void check_topology_ownership(const SGIModelTopology *t)
     if (t->generation != SGI_MODEL_GENERATION_IP32 &&
         (t->generation != SGI_MODEL_GENERATION_IA64 || t->modules) &&
         t->generation != SGI_MODEL_GENERATION_JAZZ &&
+        t->generation != SGI_MODEL_GENERATION_VISWS &&
         t->generation != SGI_MODEL_GENERATION_IP20 &&
         t->generation != SGI_MODEL_GENERATION_IP12) {
         check_modules_partition_nodes(t);
@@ -234,6 +236,9 @@ static void check_topology_ownership(const SGIModelTopology *t)
         break;
     case SGI_MODEL_GENERATION_IP12:
         g_assert_cmpint(node->asic_kind, ==, SGI_MODEL_ASIC_KIND_PIC1);
+        break;
+    case SGI_MODEL_GENERATION_VISWS:
+        g_assert_cmpint(node->asic_kind, ==, SGI_MODEL_ASIC_KIND_COBALT);
         break;
     default:
         g_assert_cmpint(node->asic_kind, ==, SGI_MODEL_ASIC_KIND_RC4030);
@@ -288,6 +293,17 @@ static void check_rc4030_node_shape(const SGIModelNode *node)
     g_assert_cmpuint(QAPI_LIST_LENGTH(node->cpu_slots), ==, 1);
     g_assert_cmpuint(QAPI_LIST_LENGTH(node->accepted_memory_mib), ==, 3);
     g_assert_cmpuint(node->accepted_memory_mib->next->value, ==, 128);
+}
+
+/* A Visual Workstation fits one Cobalt, 128 MiB steps and a 512 KiB PROM. */
+static void check_cobalt_node_shape(const SGIModelNode *node)
+{
+    g_assert_null(node->identity);
+    g_assert_cmpuint(QAPI_LIST_LENGTH(node->cpu_slots), ==, 1);
+    g_assert_cmpuint(node->bank_mib->value, ==, 128);
+    g_assert_cmpuint(node->accepted_memory_mib->value, ==, 128);
+    g_assert_nonnull(node->flash);
+    g_assert_cmpuint(node->flash->size, ==, 524288);
 }
 
 /* The R3000 Indigo fits one R3000A, one 32 MiB bank and a 256 KiB PROM. */
@@ -407,6 +423,12 @@ static void check_node_shapes(const SGIModelTopology *t)
             node->asic_kind == SGI_MODEL_ASIC_KIND_SHUB2) {
             g_assert_cmpint(t->generation, ==, SGI_MODEL_GENERATION_IA64);
             check_shub_node_shape(node);
+            continue;
+        }
+
+        if (node->asic_kind == SGI_MODEL_ASIC_KIND_COBALT) {
+            g_assert_cmpint(t->generation, ==, SGI_MODEL_GENERATION_VISWS);
+            check_cobalt_node_shape(node);
             continue;
         }
 

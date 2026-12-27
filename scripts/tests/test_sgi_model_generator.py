@@ -157,9 +157,9 @@ class GeneratorTests(unittest.TestCase):
 
     def test_every_authored_model_layer_has_supported_structure(self):
         layers = sorted((INPUTS / "layers").rglob("*.yaml"))
-        self.assertEqual(len(list(INPUTS.rglob("*.yaml"))), 177)
-        self.assertEqual(len(discover_model_paths(INPUTS)), 44)
-        self.assertEqual(len(layers), 131)
+        self.assertEqual(len(list(INPUTS.rglob("*.yaml"))), 185)
+        self.assertEqual(len(discover_model_paths(INPUTS)), 46)
+        self.assertEqual(len(layers), 137)
 
         for path in layers:
             with self.subTest(path=path.relative_to(INPUTS)):
@@ -993,7 +993,7 @@ class StorageTests(unittest.TestCase):
                   "mace": ("mace-ethernet", "sgi-mace-eth", "ec")}
         for name, topology in _descriptions().items():
             if _record(name)["generation"] in ("ia64", "jazz", "ip20",
-                                                 "ip12"):
+                                                 "ip12", "visws"):
                 continue  # its record lists no I/O board
             listed = [function["kind"]
                       for board in _record(name)["io-boards"]
@@ -1385,6 +1385,7 @@ class FuelTests(unittest.TestCase):
             "altix3000": ["io9-ethernet-first"],
             "prism": ["xg2n-type-code"],
             "indigo": [],
+            "visws": [],
         }
         expected["o2plus"] = expected["o2"]
         for name, topology in _descriptions().items():
@@ -1405,7 +1406,8 @@ class FuelTests(unittest.TestCase):
                 want += ["controller-brick-serial",
                          "controller-board-eeprom"]
             if machine not in ("altix330", "altix350", "altix3000",
-                               "altix4700", "magnum", "prism", "indigo"):
+                               "altix4700", "magnum", "prism", "indigo",
+                               "visws"):
                 want.append("idle-detect")
             if "board-id-word" in _record(name)["nodes"][0].get(
                     "bedrock", {}):

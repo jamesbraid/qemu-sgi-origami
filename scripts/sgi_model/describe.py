@@ -277,6 +277,23 @@ def _jazz_parts(_topology: dict) -> dict:
         "properties": []}
 
 
+def _visws_parts(topology: dict) -> dict:
+    # The 540 has the primary IDE channel only (docs/system/i386/sgi/
+    # visual-workstation.rst, "Products"). Each takes a disk and a CD.
+    channels = 2 if topology["name"] == "visws320" else 1
+    return {
+        # The flash image comes in by -bios and the machine keeps no store.
+        "stores": [],
+        "scsi-buses": [{"type": "ide", "bus": f"ide.{channel}",
+                        "targets": [0, 1]} for channel in range(channels)],
+        "networks": [_nic("i82557-ethernet", "i82557b", None,
+                          {"emu-id-prefix": _JAZZ_EMU_ID_MAC_PREFIX})],
+        # With -bios the PROM's console is the first serial port.
+        "serial-lines": [_line("serial-1", "console", 0),
+                         _line("serial-2", "second-port", 1)],
+        "properties": []}
+
+
 def _ia64_parts(topology: dict) -> dict:
     """An Altix 330, Altix 3300 or Prism."""
     name = topology["name"]
@@ -322,6 +339,7 @@ _FIXED_PARTS = {
     "IP30": (_ip30_parts, "ip30-prom"), "IP32": (_ip32_parts, "ip32-prom"),
     "IP20": (_indigo_parts, "ip20-prom"), "IP12": (_indigo_parts, "ip12-prom"),
     "JAZZ": (_jazz_parts, "arc-prom"), "IA64": (_ia64_parts, "snprom"),
+    "VISWS": (_visws_parts, "visws-prom"),
 }
 
 

@@ -3854,6 +3854,9 @@ def compile_model(model: dict) -> dict:
     if generation == "JAZZ":
         from .model_jazz import compile_jazz
         return compile_jazz(model)
+    if generation == "VISWS":
+        from .model_visws import compile_visws
+        return compile_visws(model)
     if generation == "IP20":
         from .model_ip20 import compile_ip20
         return compile_ip20(model)

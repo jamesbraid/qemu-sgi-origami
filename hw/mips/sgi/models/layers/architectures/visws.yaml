@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: BSD-3-Clause
+layer_version: 1
+layer:
+  kind: architecture
+  id: visws
+  contract: {generation: VISWS, architecture_ip: VISWS, kernel_ip: VISWS}
+  data:
+    model_version: 1
+    evidence_policy: strict
+    space_selection:
+      mechanism: not-traced
+      notes: The product uses the existing Cobalt and Lithium address-space implementation.
+    processors:
+    - part: pentium2
+      variants: [{clock_mhz: 450, cache_mib: 0}]
+      provenance: derived
+      sources: ["qemu:docs/system/i386/sgi/visual-workstation.rst#sgi-visws-board"]
+    - part: pentium3
+      variants: [{clock_mhz: 600, cache_mib: 0}]
+      provenance: derived
+      sources: ["qemu:docs/system/i386/sgi/visual-workstation.rst#sgi-visws-board"]
+    address_spaces:
+    - id: physical
+      name: Visual Workstation physical address space
+      provenance: derived
+      sources: ["qemu:docs/system/i386/sgi/visual-workstation.rst#sgi-visws-board"]

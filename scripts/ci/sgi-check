@@ -82,8 +82,8 @@ def groups_of(stem):
 VISWS_STEMS = (
     'pc87307-test', 'sgi-arsenic-test', 'sgi-cobalt-engine-test',
     'sgi-cobalt-test', 'sgi-da1100-test', 'sgi-lithium-test',
-    'sgi-piix4-test', 'sgi-visws-io-test', 'sgi-visws-io-trace-test',
-    'sgi-visws-lend-test', 'visws-test')
+    'sgi-piix4-test', 'sgi-visws-describe-test', 'sgi-visws-io-test',
+    'sgi-visws-io-trace-test', 'sgi-visws-lend-test', 'visws-test')
 VISWS_SLOW_STEMS = ('sgi-cobalt-engine-test', 'sgi-visws-lend-test')
 
 
@@ -203,6 +203,7 @@ SCRIPT_SUITES = MODEL_SUITES + [
     'scripts/tests/test_sgi_machines_embed.py',
     'scripts/tests/test_sgi_model_ia64.py',
     'scripts/tests/test_sgi_model_jazz.py',
+    'scripts/tests/test_sgi_model_visws.py',
     'scripts/tests/test_sgi_model_ip20.py',
     'scripts/tests/test_sgi_model_ip12.py',
     'scripts/tests/test_check_sgi_test_results.py',

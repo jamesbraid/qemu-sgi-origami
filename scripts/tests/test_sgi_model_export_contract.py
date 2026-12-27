@@ -181,6 +181,8 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(targets.pop("altix450"), "ia64")
         self.assertEqual(targets.pop("magnum"), "mips64el")
         self.assertEqual(targets.pop("prism"), "ia64")
+        self.assertEqual(targets.pop("visws320"), "i386")
+        self.assertEqual(targets.pop("visws540"), "i386")
         self.assertEqual(set(targets.values()), {"mips64"})
 
     def test_planned_target_stays_out_of_the_export(self):

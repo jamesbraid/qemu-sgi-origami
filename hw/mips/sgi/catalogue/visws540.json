@@ -1,0 +1,62 @@
+{
+ "build": {
+  "name": "visws540", "product": "visws", "generation": "visws", "description": "SGI Visual Workstation 540",
+  "nodes": [
+   {
+    "id": "cobalt", "asic-kind": "cobalt",
+    "cpu-slots": [
+     {
+      "interface": 0, "slot": 0,
+      "assembly": {"id": "pentium3", "kind": "pentium3", "clock-hz": 600000000, "cache-mib": 0}
+     }
+    ],
+    "bank-mib": [128],
+    "accepted-memory-mib": [128, 256, 384, 512, 640, 768, 896, 1024, 1152, 1280, 1408, 1536, 1664, 1792, 1920, 2048],
+    "flash": {"kind": "operator-prom", "size": 524288},
+    "slave-role": false
+   }
+  ],
+  "modules": [],
+  "routers": [],
+  "cables": [],
+  "crossbars": [],
+  "xio-attachments": [],
+  "xio-slots": [],
+  "io-boards": [],
+  "controllers": [],
+  "console": 0, "junk-uart": -1,
+  "node-populations": [
+   {
+    "nodes": [0],
+    "routers": [],
+    "cables": [],
+    "xio-slots": [],
+    "supported-cpu-populations": [
+     {"cpus-per-node": [1]},
+     {"cpus-per-node": [2]},
+     {"cpus-per-node": [3]},
+     {"cpus-per-node": [4]}
+    ],
+    "grade": "inferred"
+   }
+  ]
+ },
+ "parts": {
+  "stores": [],
+  "scsi-buses": [{"type": "ide", "bus": "ide.0", "targets": [0, 1]}],
+  "networks": [
+   {
+    "kind": "i82557-ethernet", "nic-model": "i82557b", "nic-mac-option": "macaddr", "index": 0, "default": true,
+    "required": false,
+    "mac": {"derived": true, "emu-id-prefix": "52:54:00"}
+   }
+  ],
+  "serial-lines": [
+   {"name": "serial-1", "chardev": "serial_1", "kind": "console", "node": 0, "serial": 0, "local-name": "serial-1"},
+   {"name": "serial-2", "chardev": "serial_2", "kind": "second-port", "node": 0, "serial": 1, "local-name": "serial-2"}
+  ],
+  "properties": [],
+  "firmware": [{"name": "boot-prom", "kind": "visws-prom", "required": true, "size": 524288}],
+  "property-groups": []
+ }
+}

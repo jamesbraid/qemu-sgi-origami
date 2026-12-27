@@ -1,0 +1,87 @@
+# SPDX-License-Identifier: BSD-3-Clause
+layer_version: 1
+layer:
+  kind: module
+  id: visws540-module
+  requires: {architecture: visws, assembly: visws}
+  data:
+    components:
+    - id: visws-board
+      name: Visual Workstation 540 system board
+      kind: board
+      hardware_kind: visws540
+      provenance: derived
+      sources: ["qemu:docs/system/i386/sgi/visual-workstation.rst#sgi-visws-board"]
+    - id: cpu0
+      name: Pentium III processor
+      kind: cpu
+      parent: visws-board
+      hardware_kind: pentium3
+      provenance: derived
+      sources: ["qemu:docs/system/i386/sgi/visual-workstation.rst#sgi-visws-board"]
+    - id: cobalt
+      name: Cobalt system controller
+      kind: node-asic
+      parent: visws-board
+      hardware_kind: cobalt
+      node_asic: {processor_interfaces: 1, cpus_per_interface: 4}
+      provenance: derived
+      datasheet_contracts: ["qemu:docs/system/i386/sgi/cobalt.rst#sgi-visws-cobalt"]
+      sources: ["qemu:docs/system/i386/sgi/cobalt.rst#sgi-visws-cobalt"]
+    - id: lithium
+      name: Lithium PCI bridges and audio engine
+      kind: bus-controller
+      parent: visws-board
+      hardware_kind: lithium
+      provenance: derived
+      datasheet_contracts: ["qemu:docs/system/i386/sgi/lithium.rst#sgi-visws-lithium"]
+      sources: ["qemu:docs/system/i386/sgi/lithium.rst#sgi-visws-lithium"]
+    - id: piix4
+      name: PIIX4 southbridge
+      kind: io-controller
+      parent: lithium
+      hardware_kind: piix4
+      provenance: derived
+      datasheet_contracts: ["qemu:docs/system/i386/sgi/piix4.rst#sgi-visws-piix4"]
+      sources: ["qemu:docs/system/i386/sgi/piix4.rst#sgi-visws-piix4"]
+    - id: ide
+      name: PIIX4 IDE controller
+      kind: storage-hba
+      parent: piix4
+      hardware_kind: piix4-ide
+      datasheet_contracts: ["qemu:docs/system/i386/sgi/piix4.rst#sgi-visws-piix4"]
+      provenance: derived
+      sources: ["qemu:docs/system/i386/sgi/piix4.rst#sgi-visws-piix4"]
+    - id: flash
+      name: System firmware flash
+      kind: flash
+      parent: visws-board
+      hardware_kind: visws-flash
+      datasheet_contracts: ["qemu:docs/system/i386/sgi/visual-workstation.rst#sgi-visws-board"]
+      provenance: derived
+      sources: ["qemu:docs/system/i386/sgi/visual-workstation.rst#sgi-visws-board"]
+    - id: ethernet
+      name: Intel 82557 Ethernet
+      kind: subfunction
+      parent: lithium
+      hardware_kind: i82557b
+      provenance: derived
+      sources: ["qemu:docs/system/i386/sgi/visual-workstation.rst#sgi-visws-board"]
+    buses:
+    - id: front-side
+      name: Processor front-side bus
+      kind: sysad
+      master: cpu0
+      provenance: derived
+      sources: ["qemu:docs/system/i386/sgi/visual-workstation.rst#sgi-visws-board"]
+    connections:
+    - component: cpu0
+      bus: front-side
+      role: master
+      provenance: derived
+      sources: ["qemu:docs/system/i386/sgi/visual-workstation.rst#sgi-visws-board"]
+    - component: cobalt
+      bus: front-side
+      role: endpoint
+      provenance: derived
+      sources: ["qemu:docs/system/i386/sgi/visual-workstation.rst#sgi-visws-board"]
