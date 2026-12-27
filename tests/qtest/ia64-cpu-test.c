@@ -4570,6 +4570,19 @@ static void test_mux_pcmp_addp4(void)
     run_alu_rows(rows, G_N_ELEMENTS(rows));
 }
 
+/* Constant 0x3ff0000000000000 hits dupi fimm64; ld8 hits dup GPR on V64. */
+static void test_pcmp_const_fimm64(void)
+{
+    Prog *p = prog_new();
+
+    emit(p, 'M', adds(8, 0x3ff, 0));
+    emit(p, 'I', dep_z(8, 8, 52, 12));
+    movi(p, 9, 0x3ff00000000000ffULL);
+    emit(p, 'M', pcmp(1, false, 11, 8, 9));
+    store_gr(p, 11, 0xffffffffffffff00ULL, "pcmp1.eq const fimm64");
+    g_assert_cmpuint(prog_check(p), ==, 0);
+}
+
 /* clz, mpy4, mpyshl4 need CPUID[4] bits 32/33 or fault (Vol. 3 p. 3:38). */
 static void test_clz_and_mpy4_are_not_implemented(void)
 {
@@ -6901,6 +6914,7 @@ int main(int argc, char **argv)
     qtest_add_func("ia64/shift-immediate-and-variable",
                    test_shift_immediate_and_variable);
     qtest_add_func("ia64/mux-pcmp-addp4", test_mux_pcmp_addp4);
+    qtest_add_func("ia64/pcmp-const-fimm64", test_pcmp_const_fimm64);
     qtest_add_func("ia64/clz-and-mpy4-are-not-implemented",
                    test_clz_and_mpy4_are_not_implemented);
     qtest_add_func("ia64/fp-parallel-arithmetic",
