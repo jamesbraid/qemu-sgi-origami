@@ -502,6 +502,10 @@ impl Backend for WgpuBackend {
         self.batch.discard();
     }
 
+    fn abandon_cut(&mut self) {
+        self.batch.abandon_cut();
+    }
+
     fn set_wake(&mut self, wake: Wake) {
         self.batch.set_wake(wake);
     }

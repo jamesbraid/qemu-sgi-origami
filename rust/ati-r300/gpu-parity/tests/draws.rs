@@ -336,6 +336,79 @@ fn r390_program(r: &mut Rng, len: usize, levels: u32) -> Vec<(u32, Vec<u32>)> {
     w
 }
 
+/// A long program takes longer a pixel, so its draw is cut into more submissions.
+#[test]
+fn a_long_fragment_program_cuts_a_draw_sooner() {
+    // Triangles with no area: the work bound counts their clip box, and nothing is shaded.
+    let flat = vec![[0.0, 0.0, 0.0, 1.0]; 3 * 400];
+    // Contexts of its own, so no other test counts into these batches.
+    for ctx in own_contexts() {
+        let batches = |program: Option<usize>| {
+            let gpu = WgpuBackend::resident(ctx.clone(), VRAM_BYTES as u64).unwrap();
+            let mut b = Bench::with_chip(Box::new(gpu), VRAM_BYTES, Chip::R420);
+            let mut s = scene();
+            if let Some(len) = program {
+                s.extra = r390_program(&mut Rng(7), len, 1);
+            }
+            // A 512 by 512 target, viewport and scissor.
+            s.extra.push((0x4e38, vec![512 | 6 << 21]));
+            s.extra.push((0x1d98, vec![256.0f32.to_bits(); 4]));
+            s.extra
+                .push((0x43e0, scissor(0, 0, 511, 511)[1..].to_vec()));
+            let before = ctx.batch_count();
+            draw(&mut b, &s, 4, &flat, &flat);
+            b.settle();
+            assert_eq!(b.fault(), None, "{:?}", b.notes());
+            ctx.batch_count() - before
+        };
+        let name = ctx.adapter();
+        assert_eq!(batches(None), 1, "{name}");
+        assert_eq!(batches(Some(512)), 2, "{name}");
+    }
+}
+
+/// A filtered lookup takes longer than an ALU instruction, so it cuts a draw sooner.
+#[test]
+fn filtered_lookups_cut_a_draw_sooner_than_alu_instructions() {
+    // Triangles with no area, as above.
+    let flat = vec![[0.0, 0.0, 0.0, 1.0]; 3 * 1500];
+    for ctx in own_contexts() {
+        // 31 lookups and the scene's one ALU instruction, or 32 ALU instructions.
+        let batches = |filter: Option<u32>| {
+            let gpu = WgpuBackend::resident(ctx.clone(), VRAM_BYTES as u64).unwrap();
+            let mut b = Bench::with_chip(Box::new(gpu), VRAM_BYTES, Chip::R420);
+            let mut s = scene();
+            match filter {
+                Some(filter) => s.extra.extend([
+                    (0x4104, vec![1]),
+                    (0x4400, vec![filter << 9 | filter << 11]),
+                    (0x4480, vec![63 | 63 << 11]),
+                    (0x44c0, vec![FORMAT_8888]),
+                    (0x4540, vec![TEXTURE]),
+                    (0x4600, vec![8, 8, 0]),
+                    (0x4610, vec![0, 0, 0, 30 << 17]),
+                    (0x4620, vec![1 | 2 << 6 | 1 << 15; 31]),
+                ]),
+                None => s.extra = r390_program(&mut Rng(7), 32, 1),
+            }
+            s.extra.push((0x4e38, vec![512 | 6 << 21]));
+            s.extra.push((0x1d98, vec![256.0f32.to_bits(); 4]));
+            s.extra
+                .push((0x43e0, scissor(0, 0, 511, 511)[1..].to_vec()));
+            let before = ctx.batch_count();
+            draw(&mut b, &s, 4, &flat, &flat);
+            b.settle();
+            assert_eq!(b.fault(), None, "{:?}", b.notes());
+            ctx.batch_count() - before
+        };
+        let name = ctx.adapter();
+        assert_eq!(batches(None), 1, "{name}");
+        // Point sampled, a lookup counts once; linear, four times.
+        assert_eq!(batches(Some(1)), 1, "{name}");
+        assert_eq!(batches(Some(2)), 2, "{name}");
+    }
+}
+
 /// `both` on an R420.
 fn both_r420(
     ctx: &Arc<GpuContext>,
@@ -905,6 +978,8 @@ fn the_largest_triangle_draw_allocates_no_more_than_the_batch_counts_for_it() {
             continue;
         };
         let mut p = scene().program();
+        // Small, so the draw is not cut to the work bound.
+        p.0.extend(scissor(0, 0, 63, 31));
         p.0.extend(load_arrays(&[(VERTS, 4), (COLORS, 4)]));
         // Stride 0 for both arrays: 65535 vertices out of one.
         let at = p.0.len() - 3;
@@ -1044,6 +1119,37 @@ fn surfaces_in_system_memory_are_drawn_as_the_cpu_engine_draws_them() {
         }
         assert!(fragments > 10_000, "the scenes stored {fragments} pixels");
         println!("PARITY system surfaces on {name}: 40 scenes, {fragments} fragments");
+    }
+}
+
+/// More parts than batches in flight, each dry run and run of them alone.
+#[test]
+fn a_cut_draw_into_system_memory_matches_the_cpu() {
+    const POINTS: u32 = 65_535;
+    for ctx in contexts() {
+        let name = ctx.adapter();
+        let before = ctx.batch_count();
+        let both = both_system(&ctx, &[], |b| {
+            b.ram.put(VERTS, &floats(&window(&[(2.5, 2.5)])));
+            b.ram.put(COLORS, &floats(&[0.25; 4]));
+            let mut s = Scene::new();
+            s.extra = vec![
+                (0x421c, vec![point_size(1, 1)]),
+                (0x4e28, vec![GART_COLOUR]),
+            ];
+            let mut p = s.program();
+            p.0.extend(load_arrays(&[(VERTS, 3), (COLORS, 4)]));
+            // Stride 0 for both arrays: every point out of one vertex.
+            let strides = p.0.len() - 3;
+            p.0[strides] = 3 | 4 << 16;
+            p.0.extend(draw_list(1, POINTS));
+            b.submit_ib(&p.0);
+            b.settle();
+        });
+        assert_same(&both, &name);
+        assert!(both[0].counts[2] >= u64::from(POINTS), "{name}");
+        let batches = ctx.batch_count() - before;
+        assert!(batches > 8, "{name}: {batches} batches");
     }
 }
 

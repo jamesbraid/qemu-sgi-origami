@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! Batches on a real device: fences and timeouts while one runs.
+//! Batches on a real device: fences and timeouts while one runs, and a draw past the work bound.
 
 use std::time::{Duration, Instant};
 
@@ -332,6 +332,67 @@ fn a_panic_on_the_waiter_thread_faults_the_device() {
             "{}: {fault:?}",
             ctx.adapter()
         );
+    }
+}
+
+/// More points over a whole 1 MiB target than the work bound lets into one submission.
+#[test]
+fn a_draw_cut_to_the_work_bound_matches_the_cpu() {
+    const POINTS: u32 = 20_000;
+    // 20,000 points over 262,144 pixels: more parts than batches in flight.
+    let run = |backend: Box<dyn Backend>| {
+        let mut b = Bench::new(backend);
+        let ib = stream(&mut b, POINTS);
+        b.submit_ib(&ib);
+        assert_eq!(b.fault(), None);
+        if let Some((from, end)) = b.eng.owned_span() {
+            let mut all = vec![0; (end - from) as usize];
+            b.eng.aperture(from, &mut all, false);
+        }
+        let s = b.eng.stats();
+        (b.board.bytes(), s.fragments, b.ram.get(SCRATCH_WB))
+    };
+    let cpu = run(Box::new(Cpu));
+    assert!(cpu.1 >= u64::from(POINTS), "{}", cpu.1);
+    for ctx in contexts() {
+        let before = ctx.batch_count();
+        let be = WgpuBackend::resident(ctx.clone(), VRAM_BYTES as u64).unwrap();
+        let gpu = run(Box::new(be));
+        assert!(
+            ctx.batch_count() - before > 4,
+            "the draw did not wait for room"
+        );
+        assert!(gpu == cpu, "{}: {} {}", ctx.adapter(), gpu.1, cpu.1);
+        println!("PARITY cut draw on {}: {POINTS} points", ctx.adapter());
+    }
+}
+
+#[test]
+fn a_cp_soft_reset_drops_the_parts_of_a_cut_draw_still_waiting() {
+    for ctx in contexts() {
+        let mut b = resident(&ctx);
+        ctx.hold_batches(true);
+        let ib = stream(&mut b, 20_000);
+        b.start_ib(&ib);
+        assert!(busy(&mut b));
+        // The reset waits for the recorded parts.
+        ctx.hold_batches(false);
+        b.wr(RBBM_SOFT_RESET, SOFT_RESET_CP);
+        b.wr(RBBM_SOFT_RESET, 0);
+        // The fence behind the cut draw goes with the parts not recorded.
+        assert_eq!(b.ram.get(SCRATCH_WB), 0, "{}", ctx.adapter());
+        b.program_cp();
+        // Reading what they drew retires the recorded parts.
+        let (from, end) = b.eng.owned_span().expect("parts were recorded");
+        b.eng
+            .aperture(from, &mut vec![0; (end - from) as usize], false);
+        // The next draw starts at its own first part.
+        let cut = b.eng.stats().fragments;
+        let ib = stream(&mut b, 4);
+        b.submit_ib(&ib);
+        assert_eq!(b.eng.stats().fragments - cut, 4, "{}", ctx.adapter());
+        assert_eq!((b.fault(), b.ram.get(SCRATCH_WB)), (None, FENCE));
+        assert!(!busy(&mut b), "{}", ctx.adapter());
     }
 }
 

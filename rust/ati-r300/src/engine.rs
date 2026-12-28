@@ -392,6 +392,7 @@ impl<M: HostMem> R300Engine<M> {
     /// Drop the draw, or the rest of one, that the device had no room for.
     fn drop_held_draw(&mut self) {
         self.held_draw = None;
+        self.backend.abandon_cut();
     }
 
     /// Drop what is not submitted; what was to be in it is now whatever batch came before.
@@ -975,6 +976,10 @@ impl<M: HostMem> R300Engine<M> {
         if serial != before {
             self.batch_from = self.cp.stats().dwords;
         }
+        if done.is_ok() {
+            // Parts of a draw still waiting for room are on the device already.
+            self.own_targets(&d.cfg, u32::try_from(d.clip.3 + 1).unwrap_or(0), serial);
+        }
         if matches!(done, Ok(false)) {
             // Nothing past the draw may be parsed until it is in a batch.
             self.cp.set_draw_waiting(true);
@@ -983,7 +988,6 @@ impl<M: HostMem> R300Engine<M> {
         }
         self.cp.set_draw_waiting(false);
         if self.check(done.map(|_| ()), "a draw") {
-            self.own_targets(&d.cfg, u32::try_from(d.clip.3 + 1).unwrap_or(0), serial);
             self.cp.draws_behind(serial);
             self.epoch += 1;
         }

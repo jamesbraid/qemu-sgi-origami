@@ -134,6 +134,8 @@ pub trait Backend: Send {
     }
     /// Drop the draws not yet submitted.
     fn discard(&mut self) {}
+    /// Give up what is left of a draw that `draw` has asked to be called with again.
+    fn abandon_cut(&mut self) {}
     fn set_wake(&mut self, _wake: Wake) {}
     /// Give `sink` the words draws have stored in `off..end`, and forget them.
     fn resolve(

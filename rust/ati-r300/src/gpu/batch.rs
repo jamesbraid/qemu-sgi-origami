@@ -15,12 +15,16 @@ use super::{
 };
 use crate::backend::{DrawCounts, Failure, Prims, Retired, Wake};
 use crate::pipeline::{Config, SETUP_WORDS};
+use crate::shader::fragment::{FragmentProgram, TexInst, TexOp};
 use crate::shader::vertex::{VertexState, CONSTS, INPUTS};
+use crate::texture::Texture;
 
 /// Draws whose counters one batch holds.
 const SLOTS: u32 = 256;
 /// Bytes of buffers one batch may hold until the device has run it.
 const BYTES: u64 = 256 << 20;
+/// Primitives times pixels of their clip box in one submission, which bounds its device time.
+const WORK: u64 = 1 << 30;
 /// Batches in flight before a draw waits for one to retire; uploads submit beside the first.
 const FLIGHTS: usize = 4;
 /// Points of one dispatch, so a tile does not walk the whole draw.
@@ -86,6 +90,8 @@ struct Flight {
     serial: u64,
     /// The draws' counters, mapped once it has run.
     staging: wgpu::Buffer,
+    /// For each slot, whether the next one holds more of the same draw.
+    more: Vec<bool>,
     done: Arc<AtomicU8>,
 }
 
@@ -98,13 +104,19 @@ pub(super) struct Batch {
     run: Option<Run>,
     counters: Option<wgpu::Buffer>,
     used: u32,
-    /// Bytes of buffers the open batch holds.
+    more: Vec<bool>,
+    /// Bytes of buffers and primitive pixels the open batch holds.
     bytes: u64,
+    work: u64,
     /// Batches submitted.
     serial: u64,
     flights: VecDeque<Flight>,
     /// When the oldest flight became the oldest.
     since: Option<Instant>,
+    /// The counts of a draw whose later parts have not retired.
+    carry: Option<DrawCounts>,
+    /// The next part of a cut draw that is waiting for room.
+    next: usize,
     waiter: wait::Waiter,
 }
 
@@ -217,9 +229,10 @@ impl Batch {
         self.flights.push_back(Flight {
             serial: self.serial,
             staging,
+            more: std::mem::take(&mut self.more),
             done,
         });
-        (self.used, self.bytes) = (0, 0);
+        (self.used, self.bytes, self.work) = (0, 0, 0);
         recorded
     }
 
@@ -234,7 +247,20 @@ impl Batch {
     /// Drop the draws not yet submitted.
     pub fn discard(&mut self) {
         (self.pass, self.open, self.run, self.counters) = (None, None, None, None);
-        (self.used, self.bytes) = (0, 0);
+        (self.used, self.bytes, self.work) = (0, 0, 0);
+        self.more.clear();
+        self.abandon_cut();
+    }
+
+    /// Give up the parts of a cut draw not recorded yet; those recorded end its counts.
+    pub fn abandon_cut(&mut self) {
+        if std::mem::take(&mut self.next) > 0 {
+            let open = self.more.last_mut();
+            match open.or_else(|| self.flights.back_mut().and_then(|f| f.more.last_mut())) {
+                Some(last) => *last = false,
+                None => self.carry = None,
+            }
+        }
     }
 
     /// The batches that have run; with `upto`, submit and wait for those up to that serial.
@@ -269,9 +295,9 @@ impl Batch {
         let view = flight.staging.slice(..).get_mapped_range();
         let view = view.map_err(|e| Failure::Device(format!("counter range: {e}")))?;
         let mut draws = Vec::new();
-        for c in view.chunks(32) {
+        for (c, more) in view.chunks(32).zip(flight.more) {
             let w = |i: usize| u32::from_le_bytes(std::array::from_fn(|k| c[4 * i + k]));
-            draws.push(DrawCounts {
+            let part = DrawCounts {
                 stored: w(0),
                 outside: w(1),
                 seen: w(2),
@@ -281,7 +307,16 @@ impl Batch {
                 dropped: w(7) & 1 != 0,
                 overlapped: w(7) & 2 != 0,
                 clip_overflow: w(7) & 4 != 0,
-            });
+            };
+            let whole = match self.carry.take() {
+                Some(c) => joined(c, part),
+                None => part,
+            };
+            if more {
+                self.carry = Some(whole);
+            } else {
+                draws.push(whole);
+            }
         }
         Ok(Retired {
             serial: flight.serial,
@@ -291,7 +326,7 @@ impl Batch {
 
     /// Take a draw of `states`, assembled as `prims` names them, inside the pixel box `clip`.
     /// `program` is `cfg`'s vertex program, expanded. False if a batch has to retire first: call
-    /// again with the same draw.
+    /// again with the same draw. A draw past the work bound is cut into submissions of its own.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
@@ -372,29 +407,54 @@ impl Batch {
 
         let consts = 4 * (cfg.vconsts.len() + cfg.fconsts.len());
         let words = consts + shared.code.len() + program.words();
-        let cost = match prims {
-            Prims::Points(ids) => draw_bytes(states.len(), ids.len(), words),
-            Prims::Triangles(ids) | Prims::Lines(ids) => {
-                let tiles =
-                    ((clip.2 >> 4) - (clip.0 >> 4) + 1) * ((clip.3 >> 4) - (clip.1 >> 4) + 1);
-                let primitives = ids.len() / corners(prims);
-                let packet = cfg.packet_words() as usize;
-                triangle_bytes(states.len(), primitives, packet, tiles.max(0) as u64, words)
-            }
-        };
-        let close = self.used > 0 && full(self.used, self.bytes, cost);
-        if (close && !self.flights.is_empty()) || self.flights.len() >= FLIGHTS {
+        let corners = corners(prims);
+        let primitives = ids.len() / corners;
+        let pixels = area(clip) * weight(prog, &cfg.tex);
+        let each = part(primitives, pixels);
+        let cut = primitives > each;
+        // A part carries only the vertices it names, so cutting does not repeat the draw's.
+        let vertices = if cut { each * corners } else { states.len() };
+        let packet = cfg.packet_words() as usize;
+        let cost = cost(prims, vertices, each, packet, clip, words);
+        let work = each as u64 * pixels;
+        let close = self.used > 0 && (cut || full(self.used, self.bytes, self.work, cost, work));
+        if (close && !cut && !self.flights.is_empty()) || self.flights.len() >= FLIGHTS {
             return Ok(false);
         }
         if close {
             self.submit(ctx)?;
         }
-        self.bytes += cost;
-        self.take(ctx, board, cfg, &shared, states, prims)?;
+        if !cut {
+            self.bytes += cost;
+            self.work += work;
+            self.take(ctx, board, cfg, &shared, states, prims, false)?;
+            return Ok(true);
+        }
+        // A cut draw is submitted a part at a time, as batches retire.
+        let parts = ids.chunks(each * corners);
+        let count = parts.len();
+        for ids in parts.skip(self.next) {
+            if self.flights.len() >= FLIGHTS {
+                return Ok(false);
+            }
+            let own: Vec<VertexState> = ids.iter().map(|&i| states[i as usize].clone()).collect();
+            let local: Vec<u32> = (0..ids.len() as u32).collect();
+            let prims = match prims {
+                Prims::Points(_) => Prims::Points(&local),
+                Prims::Triangles(_) => Prims::Triangles(&local),
+                Prims::Lines(_) => Prims::Lines(&local),
+            };
+            self.next += 1;
+            self.bytes += cost;
+            self.work += (local.len() / corners) as u64 * pixels;
+            self.take(ctx, board, cfg, &shared, &own, prims, self.next < count)?;
+            self.submit(ctx)?;
+        }
+        self.next = 0;
         Ok(true)
     }
 
-    /// Add a draw to the open batch.
+    /// Add one draw, or one part of it, to the open batch.
     #[allow(clippy::too_many_arguments)]
     fn take(
         &mut self,
@@ -404,6 +464,7 @@ impl Batch {
         shared: &Shared,
         states: &[VertexState],
         prims: Prims,
+        more: bool,
     ) -> Result<(), Failure> {
         use wgpu::BufferUsages as U;
         let (Prims::Points(ids) | Prims::Triangles(ids) | Prims::Lines(ids)) = prims;
@@ -414,6 +475,7 @@ impl Batch {
         }
         let slot = self.used * 8;
         self.used += 1;
+        self.more.push(more);
         let counters = self.counters.get_or_insert_with(|| {
             let usage = U::STORAGE | U::COPY_SRC | U::COPY_DST;
             ctx.gpu
@@ -740,9 +802,70 @@ fn triangle_bytes(
     4 * (words + held * vertices) as u64 + each * primitives as u64 + 2 * tiles * masked
 }
 
-/// Whether a draw must go in a new batch: the counter slots are gone, or it passes the byte cap.
-fn full(used: u32, bytes: u64, cost: u64) -> bool {
-    used == SLOTS || (used > 0 && bytes + cost > BYTES)
+/// The bytes one submission of a draw holds. A line is set up as a triangle is.
+fn cost(
+    prims: Prims,
+    vertices: usize,
+    primitives: usize,
+    packet: usize,
+    clip: (i32, i32, i32, i32),
+    words: usize,
+) -> u64 {
+    match prims {
+        Prims::Points(_) => draw_bytes(vertices, primitives, words),
+        Prims::Triangles(_) | Prims::Lines(_) => {
+            let tiles = ((clip.2 >> 4) - (clip.0 >> 4) + 1) * ((clip.3 >> 4) - (clip.1 >> 4) + 1);
+            triangle_bytes(vertices, primitives, packet, tiles.max(0) as u64, words)
+        }
+    }
+}
+
+/// A long fragment program takes longer a pixel, so each counts once for every 32 instructions.
+/// A filtered or mipmapped lookup counts as four.
+fn weight(prog: &FragmentProgram, tex: &[Option<Texture>]) -> u64 {
+    let filtered = |unit: u8| {
+        let unit = tex.get(usize::from(unit)).and_then(Option::as_ref);
+        unit.is_some_and(|t| t.linear || t.mipmapped())
+    };
+    let cost = |i: &TexInst| match i.op {
+        TexOp::Ld | TexOp::Proj | TexOp::LodBias if filtered(i.tex_id) => 4,
+        _ => 1,
+    };
+    let levels = prog.levels.iter();
+    let instructions: usize = levels
+        .map(|l| l.tex.iter().map(cost).sum::<usize>() + l.alu.len())
+        .sum();
+    instructions.div_ceil(32).max(1) as u64
+}
+
+/// The pixels of an inclusive box.
+fn area((x0, y0, x1, y1): (i32, i32, i32, i32)) -> u64 {
+    (x1 - x0 + 1).max(0) as u64 * (y1 - y0 + 1).max(0) as u64
+}
+
+/// How many of a draw's primitives, each over `pixels`, one submission takes.
+fn part(primitives: usize, pixels: u64) -> usize {
+    (WORK / pixels.max(1)).clamp(1, primitives.max(1) as u64) as usize
+}
+
+/// Whether a draw must go in a new batch: the counter slots are gone, or it passes a cap.
+fn full(used: u32, bytes: u64, work: u64, cost: u64, more: u64) -> bool {
+    used == SLOTS || (used > 0 && (bytes + cost > BYTES || work + more > WORK))
+}
+
+/// The counts of two parts of one draw.
+fn joined(a: DrawCounts, b: DrawCounts) -> DrawCounts {
+    DrawCounts {
+        stored: a.stored + b.stored,
+        outside: a.outside + b.outside,
+        seen: a.seen + b.seen,
+        hidden: a.hidden + b.hidden,
+        depth_output: a.depth_output || b.depth_output,
+        triangles: a.triangles + b.triangles,
+        dropped: a.dropped || b.dropped,
+        overlapped: a.overlapped || b.overlapped,
+        clip_overflow: a.clip_overflow || b.clip_overflow,
+    }
 }
 
 #[cfg(test)]
@@ -750,13 +873,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_batch_ends_at_the_draw_limit_and_at_the_byte_limit() {
-        assert!(!full(SLOTS - 1, 0, 1));
-        assert!(full(SLOTS, 0, 1));
-        assert!(!full(1, BYTES - 8, 8));
-        assert!(full(1, BYTES - 8, 9));
-        assert!(!full(0, 0, BYTES + 1), "one draw alone must run");
+    fn a_batch_ends_at_the_draw_byte_and_work_limits() {
+        assert!(!full(SLOTS - 1, 0, 0, 1, 1));
+        assert!(full(SLOTS, 0, 0, 1, 1));
+        assert!(!full(1, BYTES - 8, 0, 8, 0));
+        assert!(full(1, BYTES - 8, 0, 9, 0));
+        assert!(!full(1, 0, WORK - 8, 0, 8));
+        assert!(full(1, 0, WORK - 8, 0, 9));
+        // 65535 vertices: three such draws never share a batch.
+        for big in [
+            draw_bytes(65535, 65535, 0),
+            triangle_bytes(65535, 21845, 4, 1, 0),
+        ] {
+            assert!(full(2, 2 * big, 0, big, 0), "{big}");
+        }
         // Its passes share one mask; a mask for each primitive would not fit the cap.
         assert!(triangle_bytes(65535, 21845, 4, 65536, 0) <= BYTES);
+    }
+
+    #[test]
+    fn a_line_is_costed_as_a_triangle() {
+        // The box is 4 by 2 tiles.
+        let lines = cost(Prims::Lines(&[]), 4096, 2048, 4, (0, 0, 63, 31), 0);
+        assert_eq!(lines, triangle_bytes(4096, 2048, 4, 8, 0));
+    }
+
+    /// No cut leaves more than one primitive past the work bound.
+    #[test]
+    fn an_oversize_draw_is_cut_to_the_work_bound() {
+        let pixels = area((0, 0, 8191, 8191));
+        for primitives in [1, 21845, 65535] {
+            let each = part(primitives, pixels);
+            assert!(each as u64 * pixels <= WORK, "{primitives}");
+        }
+        assert_eq!(part(65535, pixels), 16);
+        assert_eq!(part(3, 64 * 32), 3);
     }
 }

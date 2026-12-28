@@ -3,8 +3,8 @@
 //! board and the counters.
 
 use ati_r300::acceptance::{
-    draw_list, draw_with, f, floats, load_two_arrays, point_size, t3, vinst, vsrc, window, Bench,
-    Board, Pm4, Ram, Scene as Draw, FLAT, POINT_SET, VERTS, VRAM_BYTES, V_ADD, XYZW,
+    draw_list, draw_with, f, floats, load_two_arrays, point_size, scissor, t3, vinst, vsrc, window,
+    Bench, Board, Pm4, Ram, Scene as Draw, FLAT, POINT_SET, VERTS, VRAM_BYTES, V_ADD, XYZW,
 };
 use ati_r300::backend::{Backend, Cpu, RopCounters};
 use ati_r300::blend::Blend;
@@ -480,6 +480,8 @@ fn a_batch_waits_at_the_byte_cap() {
             b.ram.put(VERTS, &floats(&window(&[(4.5, 4.5)])));
             b.ram.put(VERTS + 0x1_0000, &floats(&FLAT));
             let mut p = Draw::new().program();
+            // Small, so that the byte cap ends the batch and not the work bound.
+            p.0.extend(scissor(0, 0, 63, 31));
             // Stride zero: every vertex of the largest draw reads the one element.
             let arrays = [2, 3 | 4 << 16, VERTS, VERTS + 0x1_0000];
             p.0.push(t3(LOAD_VBPNTR, 4));

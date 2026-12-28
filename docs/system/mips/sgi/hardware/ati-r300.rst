@@ -2289,12 +2289,19 @@ drivers/gpu/drm/radeon/radeon_drv.c`) and then resets it.
 
 A read of a status, scratch or CRTC timing register never waits for the GPU. The DAC
 signature registers, which sign the finished picture, do. A batch gathers draws
-while the one before it runs and is submitted when that one retires, or earlier at 256 draws or at
-256 MiB of its buffers. With four batches submitted the command processor holds
-the next draw and reads busy until one retires
-(``a_device_with_no_room_holds_the_draw_and_the_stream``). Nothing bounds the
-GPU time of one large draw, an open limit that blocks ``x-gpu=on``. The bounds
-are the model's own.
+while the one before it runs and is submitted when that one retires, or earlier
+at 256 draws, at 256 MiB of its buffers or at 2\ :sup:`30` primitive-pixels, a
+primitive counted as the draw's whole clip box. Each pixel counts once for every
+32 fragment instructions, a filtered or mipmapped texture lookup counting as
+four. A single draw past that last bound is cut into submissions of its own, its
+primitives in order, made as earlier ones retire; a part holds at least one
+primitive. The pixel bound is an *approximation* sized from an RTX 4090: there 31
+trilinear lookups and an ALU instruction took 5.4 s for 2\ :sup:`27` fragments,
+about 11 s for a full submission of them. A much slower GPU has less margin
+against the 30 s wait. With four batches submitted the command processor holds the
+next draw and reads busy until one retires
+(``a_device_with_no_room_holds_the_draw_and_the_stream``). The bounds are the
+model's own.
 
 The claim is that between draws the two modes leave the same board memory and
 system memory, the same notes and the same draw and fragment counts, apart from
@@ -2364,8 +2371,10 @@ on the sets that the comparisons with the CPU engine run, all in
 - ``batching.rs``, batches on the device:
   ``a_batch_that_runs_delays_its_fence_and_no_register_read``,
   ``a_batch_that_never_ends_faults_after_the_timeout``,
-  ``a_panic_on_the_waiter_thread_faults_the_device`` and
-  ``a_read_of_memory_a_batch_holds_gives_up_at_the_timeout``.
+  ``a_panic_on_the_waiter_thread_faults_the_device``,
+  ``a_read_of_memory_a_batch_holds_gives_up_at_the_timeout``,
+  ``a_draw_cut_to_the_work_bound_matches_the_cpu`` and
+  ``a_cp_soft_reset_drops_the_parts_of_a_cut_draw_still_waiting``.
 - ``compose.rs``, scan-out:
   ``compose_matches_the_cpu_on_every_format_and_tiling``.
 - ``resident.rs``, board memory:
@@ -2584,7 +2593,8 @@ the ``SCRATCH_REG`` values and write-backs behind those draws and raises their
 software interrupt, in order, including what a wait for idle held back. Then
 the reset takes effect (``a_reset_writes_the_fences_of_the_draws_it_leaves``).
 A device reset clears the interrupt with the registers. A draw the device has
-no room for yet and every fence behind it are dropped, as is a draw the stream only reaches as the reset
+no room for yet, the parts of a cut draw not yet recorded, and every fence
+behind them are dropped, as is a draw the stream only reaches as the reset
 passes a wait for idle. The CPU engine drops the rest of a part-drawn draw
 and writes the same fences, so the two differ in that draw's pixels
 (``a_cp_soft_reset_over_a_part_drawn_draw_writes_the_fence_behind_its_wait``).
