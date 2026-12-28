@@ -1681,12 +1681,19 @@ mod tests {
         assert_eq!(landed, 0x5a);
     }
 
+    /// A new empty file in the temporary directory. Process ids repeat across containers that
+    /// share a directory, so the name is claimed with `create_new`.
+    fn claim_temp_file(stem: &str) -> std::path::PathBuf {
+        (0..1000)
+            .map(|i| std::env::temp_dir().join(format!("{stem}-{}-{i}", std::process::id())))
+            .find(|p| std::fs::File::create_new(p).is_ok())
+            .expect("a temporary file")
+    }
+
     #[test]
     fn a_traced_engine_makes_the_pool_access_wait_for_the_walk() {
         let mut ram = Ram(vec![0; RAM]);
-        let path = std::env::current_exe()
-            .unwrap()
-            .with_file_name(format!("pool-trace-{}", std::process::id()));
+        let path = claim_temp_file("sgi-cobalt-pool-trace");
         let cpath = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
         let (h, free) = engine_with(&mut ram, true, |c| c.trace_path = cpath.as_ptr());
         assert!(!h.is_null());
