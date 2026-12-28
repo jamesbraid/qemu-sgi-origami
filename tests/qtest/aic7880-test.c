@@ -10364,12 +10364,11 @@ static QTestState *start_overrun(void)
 }
 
 /* Move @count bytes of the data phase by DMA and leave the enables set. */
-static void dma_data(QTestState *qts, uint8_t phase, uint32_t count)
+static void start_data_dma(QTestState *qts, uint8_t phase, uint32_t count)
 {
     uint8_t program[16];
     size_t n = 0;
 
-    qtest_memset(qts, 0x20000, 0xa5, 1024);
     host_dma_program(qts, 0x20000, count);
     for (unsigned i = 0; i < 3; i++) {
         qtest_writeb(qts, REG_BASE + 0x08 + i, count >> (8 * i));
@@ -10383,6 +10382,12 @@ static void dma_data(QTestState *qts, uint8_t phase, uint32_t count)
     for (unsigned i = 0; i < 1000; i++) {
         qtest_clock_step(qts, 1000);
     }
+}
+
+static void dma_data(QTestState *qts, uint8_t phase, uint32_t count)
+{
+    qtest_memset(qts, 0x20000, 0xa5, 1024);
+    start_data_dma(qts, phase, count);
 }
 
 /*
@@ -11860,6 +11865,81 @@ static QTestState *start_file_target(const char *path, const char *trace_path,
     config_writel(qts, 0x14, REG_BASE);
     config_writew(qts, 0x04, 0x0006);
     return qts;
+}
+
+static void select_block_size(QTestState *qts, unsigned size)
+{
+    static const uint8_t identify = 0x80, cdb[6] = { 0x15, 0x10, 0, 0, 12 };
+    uint8_t data[12] = { [3] = 8, [10] = size >> 8 };
+
+    qtest_memwrite(qts, 0x20000, data, sizeof(data));
+    select_send_to(qts, 0, &identify, 1, cdb, sizeof(cdb));
+    wait_phase_in_host_time(qts, 0x00);
+    start_data_dma(qts, 0x00, sizeof(data));
+    wait_status_phase(qts);
+    qtest_writeb(qts, REG_BASE + 0x93, 0);
+    finish_command(qts, 0);
+}
+
+/*
+ * A driver that built its READ before a CD changed block size gets the
+ * drive's bytes from the drive's offset: short, or an overrun it can drain.
+ */
+static void test_cd_block_size_change(void)
+{
+    static const uint8_t identify = 0x80, tur[6];
+    static const uint8_t stale_2048[10] = { 0x28, 0, 0, 0, 0, 1, 0, 0, 1, 0 };
+    static const uint8_t stale_512[10] = { 0x28, 0, 0, 0, 0, 4, 0, 0, 4, 0 };
+    g_autofree char *path = NULL;
+    uint8_t disc[32768], got[2064];
+    QTestState *qts;
+    int fd = g_file_open_tmp("aic7880-cd-XXXXXX", &path, NULL);
+
+    g_assert_cmpint(fd, >=, 0);
+    for (unsigned i = 0; i < sizeof(disc); i++) {
+        disc[i] = (i * 37 + 11) ^ (i >> 9);
+    }
+    g_assert_cmpint(write(fd, disc, sizeof(disc)), ==, sizeof(disc));
+    close(fd);
+    qts = start_file_target(path, NULL,
+                            "scsi-cd,quirk_mode_page_set_block_size=on", "");
+    qtest_writeb(qts, REG_BASE + 0x01, 8);
+    select_send_to(qts, 0, &identify, 1, tur, sizeof(tur));
+    finish_command(qts, 2);
+
+    /* 2048-byte READ, 512-byte drive: a quarter of the data, from 512. */
+    select_block_size(qts, 512);
+    select_send_to(qts, 0, &identify, 1, stale_2048, sizeof(stale_2048));
+    wait_phase_in_host_time(qts, 0x40);
+    qtest_memset(qts, 0x20000, 0xa5, sizeof(got));
+    start_data_dma(qts, 0x40, 2048);
+    wait_status_phase(qts);
+    qtest_writeb(qts, REG_BASE + 0x93, 0);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x09), ==, 6);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x8d), ==, 6);
+    qtest_memread(qts, 0x20000, got, sizeof(got));
+    g_assert_cmpmem(got, 512, disc + 512, 512);
+    g_assert_cmphex(got[512], ==, 0xa5);
+    finish_command(qts, 0);
+
+    /* 512-byte READ, 2048-byte drive: four times the data, from 8192. */
+    select_block_size(qts, 2048);
+    select_send_to(qts, 0, &identify, 1, stale_512, sizeof(stale_512));
+    wait_phase_in_host_time(qts, 0x40);
+    qtest_memset(qts, 0x20000, 0xa5, sizeof(got));
+    start_data_dma(qts, 0x40, 2048);
+    qtest_writeb(qts, REG_BASE + 0x93, 0);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x0c) & 0x01, ==, 0x01);
+    qtest_writeb(qts, REG_BASE + 0x02, 0x80);
+    wait_status_phase(qts);
+    qtest_writeb(qts, REG_BASE + 0x02, 0);
+    qtest_memread(qts, 0x20000, got, sizeof(got));
+    g_assert_cmpmem(got, 2048, disc + 8192, 2048);
+    g_assert_cmphex(got[2048], ==, 0xa5);
+    finish_command(qts, 0);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x92), ==, 0);
+    qtest_quit(qts);
+    unlink(path);
 }
 
 static QTestState *start_file_disk(const char *path, const char *trace_path)
@@ -18781,6 +18861,7 @@ int main(int argc, char **argv)
     qtest_add_func("aic7880/disconnect/bus-device-reset-luns",
                    test_bus_device_reset_every_lun);
     qtest_add_func("aic7880/bit-bucket", test_bit_bucket);
+    qtest_add_func("aic7880/cd-block-size-change", test_cd_block_size_change);
     qtest_add_func("aic7880/data-overrun/interrupt",
                    test_data_overrun_interrupt);
     qtest_add_data_func("aic7880/data-overrun/in", GINT_TO_POINTER(0),
