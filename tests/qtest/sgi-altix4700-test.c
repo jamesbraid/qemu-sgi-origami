@@ -447,8 +447,8 @@ static void test_refusals(void)
     expect_startup_error("altix4700", args, "Invalid SMP CPUs 1");
     g_free(args);
     args = g_strdup_printf("-bios %s", stub_bios);
-    expect_startup_error("altix4700,nodes=2", args, "altix4700: nodes=2 is "
-                         "not supported");
+    expect_startup_error("altix4700,nodes=2", args,
+                         "altix4700 takes 1 node board, not 2");
     expect_startup_error("altix4700,topology=altix4700-bx", args,
                          "topology 'altix4700-bx' is not supported");
     expect_startup_error("altix4700,emu-id=4096", args,
@@ -599,16 +599,37 @@ static void test_altix450_slave_clock(void)
     qtest_quit(qts);
 }
 
+/* Each size starts from its nodes, its processors or the topology's name. */
+static void test_altix450_sizes(void)
+{
+    for (unsigned n = 1; n <= 4; n++) {
+        g_autofree char *options = g_strdup_printf(
+            "altix450,nodes=%u|altix450,nodes=%u -smp %u|altix450 -smp %u|"
+            "altix450,topology=altix450-iru,nodes=%u", n, n, 2 * n, 2 * n, n);
+        g_auto(GStrv) selections = g_strsplit(options, "|", 0);
+
+        for (char **s = selections; *s; s++) {
+            QTestState *qts = qtest_initf("-machine %s -m %uG", *s, 2 * n);
+            g_autofree char *tree = qtest_hmp(qts, "info qom-tree");
+
+            g_assert_cmpuint(count(tree, "(sgi-sn2-node)"), ==, n);
+            qtest_quit(qts);
+        }
+    }
+}
+
 static void test_altix450_refusals(void)
 {
     g_autofree char *args = g_strdup_printf("-bios %s", stub_bios);
 
-    expect_startup_error("altix450,nodes=5", args, "altix450: nodes=5 is not "
-                         "supported; the altix450-iru topology has 1 to 4 "
-                         "nodes");
-    expect_startup_error("altix450,nodes=0", args, "nodes=0 is not supported");
+    expect_startup_error("altix450,nodes=5", args,
+                         "altix450 takes 1, 2, 3 or 4 node boards, not 5");
+    expect_startup_error("altix450,nodes=0", args,
+                         "nodes must be at least 1");
+    g_free(args);
+    args = g_strdup_printf("-bios %s -smp 8", stub_bios);
     expect_startup_error("altix450,nodes=2", args,
-                         "altix450: 2 nodes take -smp 4, not 8");
+                         "altix450 takes 4 processors, not 8");
     g_free(args);
     args = g_strdup_printf("-bios %s -smp 4", stub_bios);
     expect_startup_error("altix450,nodes=2", args,
@@ -727,6 +748,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-altix450/iru", test_altix450_iru);
     qtest_add_func("/sgi-altix450/remote-access", test_altix450_remote_access);
     qtest_add_func("/sgi-altix450/slave-clock", test_altix450_slave_clock);
+    qtest_add_func("/sgi-altix450/sizes", test_altix450_sizes);
     qtest_add_func("/sgi-altix450/refusals", test_altix450_refusals);
     ret = g_test_run();
     g_unlink(stub_bios);

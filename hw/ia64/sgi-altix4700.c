@@ -10,7 +10,6 @@
 #include "qemu/datadir.h"
 #include "qemu/units.h"
 #include "qapi/error.h"
-#include "qapi/visitor.h"
 #include "hw/core/boards.h"
 #include "hw/core/qdev-properties.h"
 #include "system/address-spaces.h"
@@ -30,6 +29,7 @@
 #include "hw/scsi/scsi.h"
 #include "hw/mips/sgi/net-cable.h"
 #include "hw/mips/sgi/sgi-board-mac.h"
+#include "hw/mips/sgi/sgi-selection.h"
 
 /* The two machines differ in their enclosure only: see Altix4700Enclosure. */
 #define TYPE_ALTIX4700_BASE_MACHINE MACHINE_TYPE_NAME("altix4700-base")
@@ -63,7 +63,7 @@ OBJECT_DECLARE_TYPE(Altix4700State, Altix4700Class, ALTIX4700_BASE_MACHINE)
 
 struct Altix4700State {
     MachineState parent_obj;
-    uint32_t nodes;
+    SGISelection selection;
     /* mac= and emu-id=: checked, then unused, as the machine has no NIC. */
     char *mac;
     SGIBoardIdentityInputs identity;
@@ -255,25 +255,19 @@ static void altix4700_add_nic(Altix4700State *s, DeviceState *cp)
 }
 
 /* What the machine cannot build; each call exits through error_fatal. */
-static void altix4700_check(Altix4700State *s, const Altix4700Enclosure *e)
+static void altix4700_check(Altix4700State *s)
 {
     MachineState *machine = MACHINE(s);
     const char *name = MACHINE_GET_CLASS(s)->name;
+    uint64_t ram;
 
-    if (!s->nodes || s->nodes > e->max_nodes) {
-        error_setg(&error_fatal, "%s: nodes=%u is not supported; the "
-                   "%s topology has %s%u node%s", name, s->nodes, e->topology,
-                   e->max_nodes == 1 ? "" : "1 to ", e->max_nodes,
-                   e->max_nodes == 1 ? "" : "s");
-    }
-    if (machine->smp.cpus != s->nodes * ALTIX4700_NODE_CPUS) {
-        error_setg(&error_fatal, "%s: %u node%s take -smp %u, not %u", name,
-                   s->nodes, s->nodes == 1 ? "" : "s",
-                   s->nodes * ALTIX4700_NODE_CPUS, machine->smp.cpus);
-    }
-    if (machine->ram_size != s->nodes * ALTIX4700_NODE_RAM) {
+    /* This also fills in the node count, which -smp may have chosen. */
+    sgi_machine_build_free(sgi_selection_build(&s->selection, machine,
+                                               &error_fatal));
+    ram = s->selection.nodes * ALTIX4700_NODE_RAM;
+    if (machine->ram_size != ram) {
         error_setg(&error_fatal, "%s: the machine requires exactly %" PRIu64
-                   " GiB RAM", name, s->nodes * ALTIX4700_NODE_RAM / GiB);
+                   " GiB RAM", name, ram / GiB);
     }
     if (machine->kernel_filename || machine->initrd_filename ||
         (machine->kernel_cmdline && machine->kernel_cmdline[0])) {
@@ -283,10 +277,6 @@ static void altix4700_check(Altix4700State *s, const Altix4700Enclosure *e)
     /* There is no flash store to bind yet; only a qtest may run bare. */
     if (!machine->firmware && !qtest_enabled()) {
         error_setg(&error_fatal, "%s: no boot PROM: pass -bios", name);
-    }
-    if (!machine->cpu_type) {
-        error_setg(&error_fatal, "%s: an Itanium 2 CPU model is required",
-                   name);
     }
 }
 
@@ -391,13 +381,13 @@ static void altix4700_init(MachineState *machine)
     DeviceState *router[ALTIX4700_MAX_ROUTERS];
     SGISN2Fabric *fabric;
 
-    altix4700_check(s, e);
+    altix4700_check(s);
     image = altix4700_load_prom(machine, &image_len);
     sgi_board_identity_resolve(&s->identity, SGI_BOARD_FAMILY_TEXT, s->mac,
                                &error_fatal);
 
     /* One node's L1 keeps the plain name; each takes the next -serial. */
-    for (unsigned i = 0; i < s->nodes; i++) {
+    for (unsigned i = 0; i < s->selection.nodes; i++) {
         g_autofree char *name = i ? g_strdup_printf("node%u-l1", i) :
                                     g_strdup("l1");
 
@@ -407,7 +397,7 @@ static void altix4700_init(MachineState *machine)
     }
     /* The routers are realized once their cables are on. */
     altix4700_add_routers(s, e, router);
-    for (unsigned i = 0; i < s->nodes; i++) {
+    for (unsigned i = 0; i < s->selection.nodes; i++) {
         g_autofree char *name = g_strdup_printf("node%u", i);
 
         node[i] = qdev_new(TYPE_SGI_SN2_NODE);
@@ -427,7 +417,7 @@ static void altix4700_init(MachineState *machine)
     }
     altix4700_add_baseio(s, tio);
     fabric = sgi_sn2_fabric_new(get_system_memory());
-    for (unsigned i = 0; i < s->nodes; i++) {
+    for (unsigned i = 0; i < s->selection.nodes; i++) {
         altix4700_setup_node(s, i, node[i], l1[i]);
         if (image) {
             sgi_sn2_node_set_prom_image(SGI_SN2_NODE(node[i]), image,
@@ -437,11 +427,6 @@ static void altix4700_init(MachineState *machine)
         sgi_sn2_fabric_add_node(fabric, SGI_SN2_NODE(node[i]));
     }
 }
-
-static const char *const altix4700_valid_cpu_types[] = {
-    "madison-1600-3m-ia64-cpu",
-    NULL
-};
 
 static char *altix4700_get_topology(Object *obj, Error **errp)
 {
@@ -460,18 +445,14 @@ static void altix4700_set_topology(Object *obj, const char *value,
     }
 }
 
-/* init refuses a count the topology lacks. */
-static void altix4700_visit_nodes(Object *obj, Visitor *v, const char *name,
-                                  void *opaque, Error **errp)
-{
-    visit_type_uint32(v, name, &ALTIX4700_BASE_MACHINE(obj)->nodes, errp);
-}
-
 static void altix4700_instance_init(Object *obj)
 {
-    Altix4700State *s = ALTIX4700_BASE_MACHINE(obj);
+    sgi_selection_init(MACHINE(obj));
+}
 
-    s->nodes = altix4700_enclosure(s)->max_nodes;
+static void altix4700_finalize(Object *obj)
+{
+    sgi_selection_cleanup(&ALTIX4700_BASE_MACHINE(obj)->selection);
 }
 
 static void altix4700_base_class_init(ObjectClass *oc, const void *data)
@@ -479,8 +460,6 @@ static void altix4700_base_class_init(ObjectClass *oc, const void *data)
     MachineClass *mc = MACHINE_CLASS(oc);
 
     mc->init = altix4700_init;
-    mc->default_cpu_type = "madison-1600-3m-ia64-cpu";
-    mc->valid_cpu_types = altix4700_valid_cpu_types;
     mc->default_ram_id = "altix4700.ram";
     mc->no_floppy = true;
     mc->no_cdrom = true;
@@ -490,12 +469,6 @@ static void altix4700_base_class_init(ObjectClass *oc, const void *data)
                                   altix4700_set_topology);
     object_class_property_set_description(oc, "topology",
         "Topology to build: altix4700-iru or altix450-iru, the machine's own");
-    object_class_property_add(oc, "nodes", "uint32", NULL,
-                              altix4700_visit_nodes, altix4700_visit_nodes,
-                              NULL, NULL);
-    object_class_property_set_description(oc, "nodes",
-        "Compute blades, one SHub 2 node each: 1 on the Altix 4700, 1 to 4 on "
-        "the Altix 450 (default 4)");
     sgi_board_mac_class_add_property(oc, offsetof(Altix4700State, mac),
         "The station address of the base I/O blade's first Ethernet port "
         "(default derived from emu-id)");
@@ -509,21 +482,19 @@ static void altix4700_set_enclosure(ObjectClass *oc,
     MachineClass *mc = MACHINE_CLASS(oc);
 
     ALTIX4700_BASE_MACHINE_CLASS(oc)->enclosure = e;
+    sgi_selection_class_init(oc, offsetof(Altix4700State, selection),
+                             "-ia64-cpu");
     mc->min_cpus = ALTIX4700_NODE_CPUS;
-    mc->max_cpus = e->max_nodes * ALTIX4700_NODE_CPUS;
-    mc->default_cpus = mc->max_cpus;
     mc->default_ram_size = e->max_nodes * ALTIX4700_NODE_RAM;
 }
 
 static void altix4700_class_init(ObjectClass *oc, const void *data)
 {
-    MACHINE_CLASS(oc)->desc = "SGI Altix 4700";
     altix4700_set_enclosure(oc, &altix4700_iru);
 }
 
 static void altix450_class_init(ObjectClass *oc, const void *data)
 {
-    MACHINE_CLASS(oc)->desc = "SGI Altix 450";
     altix4700_set_enclosure(oc, &altix450_iru);
 }
 
@@ -535,6 +506,7 @@ static const TypeInfo altix4700_types[] = {
         .instance_size = sizeof(Altix4700State),
         .class_size = sizeof(Altix4700Class),
         .instance_init = altix4700_instance_init,
+        .instance_finalize = altix4700_finalize,
         .class_init = altix4700_base_class_init,
     },
     {
