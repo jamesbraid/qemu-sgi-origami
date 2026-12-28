@@ -370,6 +370,9 @@ static void test_problems(void)
 
     static const Problem ia64[] = {
         { "{'machine':'altix330','smp':3}", "population", "3" },
+        { "{'machine':'altix4700','nodes':2}", "population", "2" },
+        { "{'machine':'altix450','nodes':3}", NULL },
+        { "{'machine':'altix450','nodes':2,'smp':8}", "population", "8" },
         /* A ring closes over two to eight modules; more need a router. */
         { "{'machine':'altix350','modules':["
           "{'type':'altix350-module','at':'1'},"
@@ -1916,7 +1919,42 @@ static void check_start_input(QDict *c)
     }
 }
 
-/* Every Altix and Prism, and Origins with one brick and with partitions. */
+/* A SHub 2 blade's line is its own console, whatever else the IRU holds. */
+static void test_shub2_parts(void)
+{
+    for (unsigned int nodes = 0; nodes <= 4; nodes++) {
+        g_autoptr(QDict) asked = qdict_new();
+        g_autoptr(QDict) answer = NULL;
+        QDict *found, *prom;
+        const QListEntry *e;
+        unsigned int line = 0;
+
+        qdict_put_str(asked, "machine", nodes ? "altix450" : "altix4700");
+        qdict_put_int(asked, "nodes", MAX(nodes, 1));
+        answer = sgi_check(none, asked);
+        found = qdict_get_qdict(answer, "configuration");
+        QLIST_FOREACH_ENTRY(qdict_get_qlist(found, "serial-lines"), e) {
+            QDict *l1 = qobject_to(QDict, qlist_entry_obj(e));
+
+            g_assert_cmpint(qdict_get_int(l1, "node"), ==, line);
+            g_assert_cmpint(qdict_get_int(l1, "serial"), ==, line);
+            g_assert_cmpstr(qdict_get_str(l1, "kind"), ==,
+                            line ? "system-controller" : "console");
+            g_assert_false(qdict_haskey(l1, "start-input"));
+            line++;
+        }
+        g_assert_cmpuint(line, ==, MAX(nodes, 1));
+        /* Nothing keeps the flash, so the PROM comes from -bios alone. */
+        g_assert_true(qlist_empty(qdict_get_qlist(found, "stores")));
+        prom = qobject_to(QDict, qlist_peek(qdict_get_qlist(found,
+                                                            "firmware")));
+        g_assert_cmpstr(qdict_get_str(prom, "kind"), ==, "snprom-shub2");
+        g_assert_cmpint(qdict_get_int(prom, "size"), ==, 12 * MiB);
+        g_assert_false(qdict_haskey(prom, "property"));
+    }
+}
+
+/* Every SHub 1 machine, and Origins with one brick and with partitions. */
 static void test_start_input(void)
 {
     bool sn2 = g_str_equal(qtest_get_arch(), "ia64");
@@ -1930,7 +1968,9 @@ static void test_start_input(void)
         const char *name = qdict_get_str(c, "name");
         bool parts = strstr(qdict_get_str(c, "options"), ".partition=");
 
-        if (!qdict_get_bool(qdict_get_qdict(c, "processor"), "default") ||
+        /* A SHub 2 has no UART to read; test_shub2_parts() checks its lines. */
+        if (g_str_equal(name, "altix4700") || g_str_equal(name, "altix450") ||
+            !qdict_get_bool(qdict_get_qdict(c, "processor"), "default") ||
             (sn2 ? qdict_get_int(c, "nodes") > 2 :
              !parts && (qdict_get_int(c, "nodes") > 1 ||
                         (!g_str_equal(name, "origin300") &&
@@ -1986,6 +2026,9 @@ int main(int argc, char **argv)
 #ifndef _WIN32
         qtest_add_func("/sgi-machine-describe/start-input", test_start_input);
 #endif
+    }
+    if (g_str_equal(qtest_get_arch(), "ia64")) {
+        qtest_add_func("/sgi-machine-describe/shub2-parts", test_shub2_parts);
     }
     if (g_str_equal(qtest_get_arch(), "mips64")) {
         qtest_add_func("/sgi-machine-describe/default-clocks",

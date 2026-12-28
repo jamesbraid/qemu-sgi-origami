@@ -6,11 +6,11 @@ import pathlib
 import sys
 import unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+from sgi_model.describe import fixed_parts
 from sgi_model.model_compile import CompileError, compile_model
 from sgi_model.model_emit import render_build
 from sgi_model.model_qemu import catalogue_sources
 from sgi_model.model_validation import load_checked_system_model, schema
-from sgi_model.registry import MACHINES
 MODELS = pathlib.Path(__file__).resolve().parents[2] / "hw/mips/sgi/models"
 
 
@@ -59,9 +59,38 @@ class IA64CatalogueTests(unittest.TestCase):
     def test_planned_targets_are_not_in_the_catalogue(self):
         self.assertEqual(sorted(n for n in catalogue_sources()
                                 if n.startswith("altix")),
-                         ["altix330", "altix3300", "altix350-single-plane"])
-        # The 4700 is planned and the 450 has no model input at all.
-        self.assertFalse({"altix4700", "altix450"} & set(MACHINES))
+                         ["altix330", "altix3300", "altix350-single-plane",
+                          "altix450-iru", "altix4700-iru"])
+
+    def test_altix450_iru(self):
+        topology = _build("altix450-iru")
+        self.assertEqual([n["asic-kind"] for n in topology["nodes"]],
+                         ["shub2"] * 4)
+        # NI0 goes to the left router and NI1 to the right one, from slot 1.
+        self.assertEqual(
+            [[(e["kind"], e["index"], e["port"]) for e in c["ends"]]
+             for c in topology["cables"]],
+            [ends for node in range(4) for ends in (
+                [("node", node, 0), ("router", 0, 5 - node)],
+                [("node", node, 1), ("router", 1, 3 + node)])])
+        # The full IRU is the default; the rest follow in fill order.
+        self.assertEqual(
+            [(r["nodes"], r["cables"]) for r in topology["node-populations"]],
+            [(list(range(n)), list(range(2 * n))) for n in (4, 1, 2, 3)])
+
+    def test_several_node_counts_need_parts_that_follow_the_nodes(self):
+        model = load_checked_system_model(MODELS / "altix450-iru.yaml",
+                                          model_schema=schema(MODELS))
+        topology = compile_model(model)
+        self.assertEqual(
+            [(line["node"], line["serial"])
+             for line in fixed_parts(topology)["serial-lines"]],
+            [(n, n) for n in range(4)])
+        # A SHub 1 machine has a flash store on each node.
+        for node in topology["nodes"]:
+            node["asic_kind"] = "SHUB"
+        with self.assertRaisesRegex(CompileError, "several node counts"):
+            fixed_parts(topology)
 
     def test_altix330(self):
         topology = _build("altix330")
@@ -245,7 +274,8 @@ class IA64CatalogueTests(unittest.TestCase):
                 ("altix3300", "altix3000", "implemented"),
                 ("altix350-single-plane", "altix350", "implemented"),
                 ("altix3700bx2", "altix3000", "planned"),
-                ("altix4700-iru", "altix4700", "planned")):
+                ("altix4700-iru", "altix4700", "implemented"),
+                ("altix450-iru", "altix450", "implemented")):
             model = load_checked_system_model(MODELS / f"{file}.yaml",
                                               model_schema=schema(MODELS))
             emulation = model["machine"]["emulation"]

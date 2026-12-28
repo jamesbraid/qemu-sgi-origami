@@ -1,0 +1,70 @@
+{
+ "build": {
+  "name": "altix4700-iru", "product": "altix4700", "generation": "ia64",
+  "description": "SGI Altix 4700 (IP65), one IRU and one compute blade",
+  "nodes": [
+   {
+    "id": "blade-shub2", "asic-kind": "shub2", "module-index": 0, "slot": 0,
+    "cpu-slots": [
+     {
+      "interface": 0, "slot": 0,
+      "assembly": {"id": "madison-1600-3m", "kind": "MADISON", "clock-hz": 1600000000, "cache-mib": 3}
+     },
+     {
+      "interface": 0, "slot": 1,
+      "assembly": {"id": "madison-1600-3m", "kind": "MADISON", "clock-hz": 1600000000, "cache-mib": 3}
+     }
+    ],
+    "bank-mib": [2048],
+    "accepted-memory-mib": [2048],
+    "flash": {"kind": "operator-prom", "size": 12582912},
+    "slave-role": false
+   }
+  ],
+  "modules": [{"id": "iru-chassis", "serial": "", "initial-module-number": 1, "controller-index": -1, "nodes": [0]}],
+  "routers": [
+   {
+    "id": "iru-router-0", "module-index": 0, "slot": 0, "part": 569, "revision": 1, "chip-inputs": 0,
+    "serial": 89358092030464
+   },
+   {
+    "id": "iru-router-1", "module-index": 0, "slot": 1, "part": 569, "revision": 1, "chip-inputs": 0,
+    "serial": 89358092030465
+   },
+   {
+    "id": "iru-router-2", "module-index": 0, "slot": 2, "part": 569, "revision": 1, "chip-inputs": 0,
+    "serial": 89358092030466
+   },
+   {
+    "id": "iru-router-3", "module-index": 0, "slot": 3, "part": 569, "revision": 1, "chip-inputs": 0,
+    "serial": 89358092030467
+   }
+  ],
+  "cables": [],
+  "crossbars": [],
+  "xio-attachments": [],
+  "xio-slots": [],
+  "io-boards": [],
+  "controllers": [],
+  "console": 0, "junk-uart": -1,
+  "node-populations": [
+   {
+    "nodes": [0],
+    "routers": [0, 1, 2, 3],
+    "cables": [],
+    "xio-slots": [],
+    "supported-cpu-populations": [{"cpus-per-node": [2]}],
+    "grade": "inferred"
+   }
+  ]
+ },
+ "parts": {
+  "stores": [],
+  "scsi-buses": [{"type": "sas", "bus": "scsi.0", "targets": [0, 1, 2, 3, 4, 5, 6, 7], "boot-target": 1}],
+  "networks": [],
+  "serial-lines": [{"name": "l1", "chardev": "l1", "kind": "console", "node": 0, "serial": 0, "local-name": "l1"}],
+  "properties": [],
+  "firmware": [{"name": "boot-prom", "kind": "snprom-shub2", "required": true, "size": 12582912}],
+  "property-groups": []
+ }
+}

@@ -8,8 +8,8 @@ Altix 450
 The Altix 450 is the small SHub 2 Altix: the Altix 4700's blades (:ref:`altix4700`)
 in a 5U individual rack unit (IRU) of five slots. The ``altix450`` machine builds
 one full IRU: a base I/O blade and up to four compute blades. The stock SHub 2
-PROM (SAL 1.54) runs on it from reset to the EFI shell with one, two and four
-compute blades (in model runs). The catalogue has no entry for it.
+PROM (SAL 1.54) runs on it from reset to the EFI shell with one to four compute
+blades (in model runs).
 
 The machine
 -----------
@@ -50,6 +50,27 @@ The enclosure
 
 Each compute blade's console is its own serial port: ``-serial`` options go to
 the blades in slot order. The PROM's first blade, in slot 1, has the EFI console.
+
+.. _altix450-catalogue:
+
+Altix 450 catalogue entry
+-------------------------
+
+The machine ``altix450`` is built from one topology, ``altix450-iru``: the IRU
+with 4, 1, 2 or 3 compute blades. Four come first because the machine has four
+when nothing is asked for.
+
+- The entry gives each compute blade a SHub 2 node, two processors and 2 GiB, and
+  cables its NI0 and NI1 to the two routers as `The enclosure`_ says. The wiring
+  is a *software expectation*, so every size is rated *inferred*.
+- The build record leaves out the base I/O blade in slot 0, as the
+  :ref:`altix4700` entry does.
+- The board name, the router's part and revision, the processor, the memory, the
+  PROM and the disk bus are the 4700 entry's, with its ratings
+  (:ref:`altix4700-catalogue`).
+- The record has one L1 for the IRU. The machine gives each compute blade an L1
+  with a console of its own, so a size lists one serial line for each blade: the
+  first is the PROM's console, the rest are the other blades'.
 
 Several SHub 2 nodes
 --------------------

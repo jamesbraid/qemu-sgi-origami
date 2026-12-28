@@ -1,0 +1,185 @@
+{
+ "build": {
+  "name": "altix450-iru", "product": "altix4700", "generation": "ia64", "description": "SGI Altix 450 (IP65), one IRU",
+  "nodes": [
+   {
+    "id": "iru-node0-shub2", "asic-kind": "shub2", "module-index": 0, "slot": 0,
+    "cpu-slots": [
+     {
+      "interface": 0, "slot": 0,
+      "assembly": {"id": "madison-1600-3m", "kind": "MADISON", "clock-hz": 1600000000, "cache-mib": 3}
+     },
+     {
+      "interface": 0, "slot": 1,
+      "assembly": {"id": "madison-1600-3m", "kind": "MADISON", "clock-hz": 1600000000, "cache-mib": 3}
+     }
+    ],
+    "bank-mib": [2048],
+    "accepted-memory-mib": [2048],
+    "flash": {"kind": "operator-prom", "size": 12582912},
+    "slave-role": false
+   },
+   {
+    "id": "iru-node1-shub2", "asic-kind": "shub2", "module-index": 0, "slot": 1,
+    "cpu-slots": [
+     {
+      "interface": 0, "slot": 0,
+      "assembly": {"id": "madison-1600-3m", "kind": "MADISON", "clock-hz": 1600000000, "cache-mib": 3}
+     },
+     {
+      "interface": 0, "slot": 1,
+      "assembly": {"id": "madison-1600-3m", "kind": "MADISON", "clock-hz": 1600000000, "cache-mib": 3}
+     }
+    ],
+    "bank-mib": [2048],
+    "accepted-memory-mib": [2048],
+    "flash": {"kind": "operator-prom", "size": 12582912},
+    "slave-role": false
+   },
+   {
+    "id": "iru-node2-shub2", "asic-kind": "shub2", "module-index": 0, "slot": 2,
+    "cpu-slots": [
+     {
+      "interface": 0, "slot": 0,
+      "assembly": {"id": "madison-1600-3m", "kind": "MADISON", "clock-hz": 1600000000, "cache-mib": 3}
+     },
+     {
+      "interface": 0, "slot": 1,
+      "assembly": {"id": "madison-1600-3m", "kind": "MADISON", "clock-hz": 1600000000, "cache-mib": 3}
+     }
+    ],
+    "bank-mib": [2048],
+    "accepted-memory-mib": [2048],
+    "flash": {"kind": "operator-prom", "size": 12582912},
+    "slave-role": false
+   },
+   {
+    "id": "iru-node3-shub2", "asic-kind": "shub2", "module-index": 0, "slot": 3,
+    "cpu-slots": [
+     {
+      "interface": 0, "slot": 0,
+      "assembly": {"id": "madison-1600-3m", "kind": "MADISON", "clock-hz": 1600000000, "cache-mib": 3}
+     },
+     {
+      "interface": 0, "slot": 1,
+      "assembly": {"id": "madison-1600-3m", "kind": "MADISON", "clock-hz": 1600000000, "cache-mib": 3}
+     }
+    ],
+    "bank-mib": [2048],
+    "accepted-memory-mib": [2048],
+    "flash": {"kind": "operator-prom", "size": 12582912},
+    "slave-role": false
+   }
+  ],
+  "modules": [
+   {"id": "iru-chassis", "serial": "", "initial-module-number": 1, "controller-index": -1, "nodes": [0, 1, 2, 3]}
+  ],
+  "routers": [
+   {
+    "id": "iru-router-0", "module-index": 0, "slot": 0, "part": 569, "revision": 1, "chip-inputs": 0,
+    "serial": 89358092030464
+   },
+   {
+    "id": "iru-router-1", "module-index": 0, "slot": 1, "part": 569, "revision": 1, "chip-inputs": 0,
+    "serial": 89358092030465
+   }
+  ],
+  "cables": [
+   {
+    "name": "iru-node0-ni0-link", "kind": "midplane",
+    "ends": [{"kind": "node", "index": 0, "port": 0}, {"kind": "router", "index": 0, "port": 5}]
+   },
+   {
+    "name": "iru-node0-ni1-link", "kind": "midplane",
+    "ends": [{"kind": "node", "index": 0, "port": 1}, {"kind": "router", "index": 1, "port": 3}]
+   },
+   {
+    "name": "iru-node1-ni0-link", "kind": "midplane",
+    "ends": [{"kind": "node", "index": 1, "port": 0}, {"kind": "router", "index": 0, "port": 4}]
+   },
+   {
+    "name": "iru-node1-ni1-link", "kind": "midplane",
+    "ends": [{"kind": "node", "index": 1, "port": 1}, {"kind": "router", "index": 1, "port": 4}]
+   },
+   {
+    "name": "iru-node2-ni0-link", "kind": "midplane",
+    "ends": [{"kind": "node", "index": 2, "port": 0}, {"kind": "router", "index": 0, "port": 3}]
+   },
+   {
+    "name": "iru-node2-ni1-link", "kind": "midplane",
+    "ends": [{"kind": "node", "index": 2, "port": 1}, {"kind": "router", "index": 1, "port": 5}]
+   },
+   {
+    "name": "iru-node3-ni0-link", "kind": "midplane",
+    "ends": [{"kind": "node", "index": 3, "port": 0}, {"kind": "router", "index": 0, "port": 2}]
+   },
+   {
+    "name": "iru-node3-ni1-link", "kind": "midplane",
+    "ends": [{"kind": "node", "index": 3, "port": 1}, {"kind": "router", "index": 1, "port": 6}]
+   }
+  ],
+  "crossbars": [],
+  "xio-attachments": [],
+  "xio-slots": [],
+  "io-boards": [],
+  "controllers": [],
+  "console": 0, "junk-uart": -1,
+  "node-populations": [
+   {
+    "nodes": [0, 1, 2, 3],
+    "routers": [0, 1],
+    "cables": [0, 1, 2, 3, 4, 5, 6, 7],
+    "xio-slots": [],
+    "supported-cpu-populations": [{"cpus-per-node": [2, 2, 2, 2]}],
+    "grade": "inferred"
+   },
+   {
+    "nodes": [0],
+    "routers": [0, 1],
+    "cables": [0, 1],
+    "xio-slots": [],
+    "supported-cpu-populations": [{"cpus-per-node": [2]}],
+    "grade": "inferred"
+   },
+   {
+    "nodes": [0, 1],
+    "routers": [0, 1],
+    "cables": [0, 1, 2, 3],
+    "xio-slots": [],
+    "supported-cpu-populations": [{"cpus-per-node": [2, 2]}],
+    "grade": "inferred"
+   },
+   {
+    "nodes": [0, 1, 2],
+    "routers": [0, 1],
+    "cables": [0, 1, 2, 3, 4, 5],
+    "xio-slots": [],
+    "supported-cpu-populations": [{"cpus-per-node": [2, 2, 2]}],
+    "grade": "inferred"
+   }
+  ]
+ },
+ "parts": {
+  "stores": [],
+  "scsi-buses": [{"type": "sas", "bus": "scsi.0", "targets": [0, 1, 2, 3, 4, 5, 6, 7], "boot-target": 1}],
+  "networks": [],
+  "serial-lines": [
+   {"name": "l1", "chardev": "l1", "kind": "console", "node": 0, "serial": 0, "local-name": "l1"},
+   {
+    "name": "l1-node1", "chardev": "l1_node1", "kind": "system-controller", "node": 1, "serial": 1,
+    "local-name": "l1-node1"
+   },
+   {
+    "name": "l1-node2", "chardev": "l1_node2", "kind": "system-controller", "node": 2, "serial": 2,
+    "local-name": "l1-node2"
+   },
+   {
+    "name": "l1-node3", "chardev": "l1_node3", "kind": "system-controller", "node": 3, "serial": 3,
+    "local-name": "l1-node3"
+   }
+  ],
+  "properties": [],
+  "firmware": [{"name": "boot-prom", "kind": "snprom-shub2", "required": true, "size": 12582912}],
+  "property-groups": []
+ }
+}

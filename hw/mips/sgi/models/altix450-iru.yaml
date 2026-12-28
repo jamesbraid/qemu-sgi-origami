@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: BSD-3-Clause
+configuration_version: 1
+layers:
+- layers/architectures/ia64.yaml
+- layers/assemblies/ip65.yaml
+- layers/products/altix450-iru.yaml
+module_instances:
+- model: layers/modules/altix450-iru.yaml
+  prefix: iru-
+  parent: system

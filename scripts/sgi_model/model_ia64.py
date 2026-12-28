@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: BSD-3-Clause
 """Compile the Altix products without Scalable Node topology: SHub 1 modules,
-their rings and routed layouts, the Altix 3300 brick and the Altix 4700 IRU."""
+their rings and routed layouts, the Altix 3300 brick and the SHub 2 IRUs."""
 import copy
 from collections import Counter
 
@@ -9,7 +9,7 @@ from .model_compile import CompileError
 from .model_shared import num
 
 _PRODUCTS = {"altix330", "altix350-single-plane", "altix3300",
-             "altix3700bx2", "altix4700-iru", "prism-power"}
+             "altix3700bx2", "altix4700-iru", "altix450-iru", "prism-power"}
 # What each fixed board carries below it, by the board's hardware kind.
 _BOARDS = {
     "ip57": Counter({"ip57": 1, "madison": 2, "shub": 1, "pic": 1, "ioc4": 1,
@@ -153,6 +153,8 @@ def _populations(model: dict, router_ids: list, links: list, count: int,
     orphans = [link["name"] for i, link in enumerate(links) if i not in listed]
     if orphans:
         raise CompileError(f"fabric link '{orphans[0]}' is in no row")
+    # The first row is what the machine fits by default: every node board.
+    rows.sort(key=lambda row: len(row["nodes"]) != count)
     return rows
 
 

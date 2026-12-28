@@ -416,6 +416,8 @@ hw/mips/sgi/sgi-machines-qmp.c
 hw/mips/sgi/sgi-machines.c
 hw/mips/sgi/catalogue/altix330.json
 hw/mips/sgi/catalogue/altix3300.json
+hw/mips/sgi/catalogue/altix450-iru.json
+hw/mips/sgi/catalogue/altix4700-iru.json
 hw/mips/sgi/catalogue/fuel.json
 hw/mips/sgi/catalogue/indigo-ip12.json
 hw/mips/sgi/catalogue/indigo-ip20.json
@@ -1459,6 +1461,7 @@ hw/mips/sgi/models/altix3300.yaml
 hw/mips/sgi/models/altix350-single-plane.yaml
 hw/mips/sgi/models/altix3700bx2.yaml
 hw/mips/sgi/models/altix4700-iru.yaml
+hw/mips/sgi/models/altix450-iru.yaml
 hw/mips/sgi/models/layers/architectures/ia64.yaml
 hw/mips/sgi/models/layers/assemblies/ip57.yaml
 hw/mips/sgi/models/layers/assemblies/ip67.yaml
@@ -1472,11 +1475,13 @@ hw/mips/sgi/models/layers/modules/altix-router.yaml
 hw/mips/sgi/models/layers/modules/altix-cr-brick.yaml
 hw/mips/sgi/models/layers/modules/altix4700-c2-blade.yaml
 hw/mips/sgi/models/layers/modules/altix4700-iru.yaml
+hw/mips/sgi/models/layers/modules/altix450-iru.yaml
 hw/mips/sgi/models/layers/products/altix330.yaml
 hw/mips/sgi/models/layers/products/altix3300.yaml
 hw/mips/sgi/models/layers/products/altix350-single-plane.yaml
 hw/mips/sgi/models/layers/products/altix3700bx2.yaml
 hw/mips/sgi/models/layers/products/altix4700-iru.yaml
+hw/mips/sgi/models/layers/products/altix450-iru.yaml
 hw/mips/sgi/models/layers/products/prism-power.yaml
 hw/mips/sgi/models/layers/modules/prism-xg2n.yaml
 hw/mips/sgi/models/prism-power.yaml
