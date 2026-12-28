@@ -345,6 +345,7 @@ fn lanes(mask: u8) -> [bool; 4] {
 
 /// A program expanded for the kernel. It depends on the program alone, so a caller keeps it
 /// until the guest writes the vertex program store.
+#[derive(PartialEq, Eq)]
 pub struct Program {
     insts: Vec<u32>,
     uops: Vec<u32>,
@@ -365,6 +366,11 @@ impl Program {
 
     pub fn micro_ops(&self) -> usize {
         self.uops.len()
+    }
+
+    /// Words the parameter buffer of a run holds for this program.
+    pub(super) fn words(&self) -> usize {
+        self.insts.len() + self.uops.len()
     }
 }
 
@@ -532,6 +538,16 @@ pub enum Ids {
     List(u32),
 }
 
+/// Where a vertex's registers come from.
+#[derive(Clone, Copy, Debug)]
+pub enum Load {
+    Fetch,
+    /// Whole register files (`Record::Registers` layout) at this host word: for parity tests.
+    Registers(u32),
+    /// The 32 input registers, fetched by the caller, at this host word.
+    Inputs(u32),
+}
+
 /// What each vertex leaves in the output buffer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Record {
@@ -555,9 +571,7 @@ pub struct Draw<'a> {
     pub ids: Ids,
     pub count: u32,
     pub record: Record,
-    /// Start from whole register files (`Record::Registers` layout) at this host word instead
-    /// of fetching: for parity tests.
-    pub preload: Option<u32>,
+    pub load: Load,
 }
 
 impl Draw<'_> {
@@ -573,6 +587,11 @@ impl Draw<'_> {
             Ids::Sequential(first) => (0, first),
             Ids::List(word) => (1, word),
         };
+        let (load, load_at) = match self.load {
+            Load::Fetch => (0, 0),
+            Load::Registers(word) => (1, word),
+            Load::Inputs(word) => (2, word),
+        };
         let mut out = vec![
             self.count,
             u32::from(self.record == Record::Registers),
@@ -580,8 +599,8 @@ impl Draw<'_> {
             self.fetch.elements.len() as u32,
             list,
             id,
-            u32::from(self.preload.is_some()),
-            self.preload.unwrap_or(0),
+            load,
+            load_at,
             slice_words,
             consts_at as u32,
             inst_at as u32,
@@ -641,11 +660,11 @@ impl VertexStage {
         }
     }
 
-    /// Record the draw's dispatch in `encoder`.
-    pub fn encode(
+    /// Record the draw's dispatch in `pass`.
+    pub fn record(
         &self,
         device: &wgpu::Device,
-        encoder: &mut wgpu::CommandEncoder,
+        pass: &mut wgpu::ComputePass,
         draw: &Draw,
         buffers: &Buffers,
     ) {
@@ -683,7 +702,6 @@ impl VertexStage {
             layout: &self.pipeline.get_bind_group_layout(0),
             entries: &entries,
         });
-        let mut pass = encoder.begin_compute_pass(&Default::default());
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &group, &[]);
         pass.dispatch_workgroups(draw.count.div_ceil(64), 1, 1);

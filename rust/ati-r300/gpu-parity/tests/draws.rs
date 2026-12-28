@@ -3,8 +3,8 @@
 //! counts and notes.
 
 use ati_r300::acceptance::{
-    draw_list, f, floats, load_arrays, point_size, textured_draw_with, window, Bench, Scene,
-    TexDraw, VERTS, VRAM_BYTES,
+    draw_list, draw_with, f, floats, load_arrays, point_size, textured_draw_with, vinst,
+    vs_transform, vsrc, window, Bench, Scene, TexDraw, VERTS, VRAM_BYTES, V_MAD, XYZW,
 };
 use ati_r300::backend::{Backend, Cpu};
 use ati_r300::gpu::{GpuContext, WgpuBackend};
@@ -738,5 +738,27 @@ fn the_largest_triangle_draw_allocates_no_more_than_the_batch_counts_for_it() {
         println!("MEMORY on {name}: estimated {estimate}, allocated {real}");
         assert!(real > 1 << 20, "{name}: the report saw {real} bytes");
         assert!(real <= estimate, "{name}: {real} bytes against {estimate}");
+    }
+}
+
+/// Each run keeps its program expanded in a buffer, so the estimate has to grow with it.
+#[test]
+fn a_longer_vertex_program_raises_the_batch_estimate() {
+    let tri = window(&[(1.0, 1.0), (30.0, 2.0), (3.0, 30.0)]);
+    for ctx in ati_r300_gpu_parity::contexts() {
+        let gpu = WgpuBackend::resident(ctx.clone(), VRAM_BYTES as u64).unwrap();
+        let mut b = Bench::new(Box::new(gpu));
+        let [short, long] = [0, 60].map(|extra| {
+            let mut s = Scene::new();
+            s.vs = vs_transform();
+            let input = vsrc(1, 0, XYZW);
+            s.vs.extend((0..extra).map(|_| vinst(V_MAD, false, 0, 2, 15, [input; 3])));
+            draw_with(&mut b, &s, &tri, &[1.0; 12], 4);
+            b.settle();
+            assert_eq!(b.fault(), None, "{:?}", b.notes());
+            ctx.batch_memory().0
+        });
+        // Eight words an instruction, before its micro-ops.
+        assert!(long >= short + 60 * 32, "{short} then {long} bytes");
     }
 }

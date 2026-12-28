@@ -5,14 +5,14 @@
 use std::sync::{Arc, OnceLock};
 
 use super::setup::{kernel, pass_primitives, OnDevice, Setup, TriDraw, SLOTS as RECORDS};
+use super::vertex;
 use super::{
     built, fragment, setup_source, texture, tri_source, GpuContext, Pipe, Resident, RopState,
     Sampling,
 };
 use crate::backend::{DrawCounts, Failure, Prims};
 use crate::pipeline::Config;
-use crate::shader::vertex::VertexState;
-use crate::shader::wgsl;
+use crate::shader::vertex::{VertexState, CONSTS, INPUTS};
 
 /// Draws whose counters one batch holds.
 const SLOTS: u32 = 256;
@@ -25,11 +25,14 @@ const RECORD: u64 = 135;
 /// Vertices of one run, which bounds its buffers; a larger draw is a run of its own.
 const RUN: u32 = 4096;
 
+/// Words a vertex holds: its inputs and the vertex unit's outputs.
+const VERTEX_WORDS: usize = 4 * INPUTS + vertex::OUTPUT_WORDS;
+
 /// Everything the kernels are given; draws that agree on all of it are recorded as one.
 #[derive(PartialEq)]
 struct Shared {
-    vertex: Pipe,
-    constants: Vec<u32>,
+    program: Arc<vertex::Program>,
+    constants: Box<[[u32; 4]; CONSTS]>,
     /// `Config::point_setup`, its count word zero.
     head: [u32; 48],
     fconsts: Vec<u32>,
@@ -106,6 +109,7 @@ pub(super) struct DrawPipes {
     points: Pipe,
     args: Pipe,
     gather: Pipe,
+    vertex: vertex::VertexStage,
     triangles: Setup,
     /// The fragment kernels, one for each `Sampling`.
     shade: [OnceLock<Result<Pipe, String>>; 3],
@@ -123,6 +127,7 @@ impl GpuContext {
                 points: auto(&source, "setup")?,
                 args: auto(&source, "args")?,
                 gather: auto(&source, "gather")?,
+                vertex: vertex::VertexStage::new(&self.gpu.device, None)?,
                 triangles: Setup::counting(&self.gpu.device, NOTES)?,
                 shade: Default::default(),
             })
@@ -209,13 +214,13 @@ impl Batch {
     }
 
     /// Take a draw of `states`, assembled as `prims` names them, inside the pixel box `clip`.
-    /// `vertex` is the program's kernel.
+    /// `program` is `cfg`'s vertex program, expanded.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
         ctx: &Arc<GpuContext>,
         board: &Resident,
-        vertex: &Pipe,
+        program: &Arc<vertex::Program>,
         cfg: &Config,
         states: &[VertexState],
         prims: Prims,
@@ -267,8 +272,8 @@ impl Batch {
         head[6..10].copy_from_slice(&[clip.0, clip.1, clip.2, clip.3].map(|v| v as u32));
         head[22] = limit;
         let shared = Shared {
-            vertex: vertex.clone(),
-            constants: cfg.vconsts.iter().flatten().copied().collect(),
+            program: program.clone(),
+            constants: cfg.vconsts.clone(),
             head,
             fconsts: cfg.fconsts.iter().flatten().copied().collect(),
             code,
@@ -290,7 +295,8 @@ impl Batch {
             }),
         };
 
-        let words = 4 * (cfg.vconsts.len() + cfg.fconsts.len()) + shared.code.len();
+        let consts = 4 * (cfg.vconsts.len() + cfg.fconsts.len());
+        let words = consts + shared.code.len() + program.words();
         let cost = match prims {
             Prims::Points(ids) => draw_bytes(states.len(), ids.len(), words),
             Prims::Triangles(ids) => {
@@ -357,7 +363,7 @@ impl Batch {
                 .extend(std::iter::repeat_n(half, primitives).flatten());
         }
         run.frames
-            .extend(states.iter().flat_map(wgsl::vertex_frame));
+            .extend(states.iter().flat_map(|s| s.input.as_flattened()));
         run.vertices += count;
         Ok(())
     }
@@ -369,12 +375,10 @@ impl Batch {
             return Ok(());
         };
         let shared = &run.shared;
-        let vertex = &shared.vertex;
-        let constants = ctx.words("r300 vertex constants", &shared.constants, U::STORAGE);
-        let frames = ctx.words("r300 vertex frames", &run.frames, U::STORAGE);
+        let inputs = ctx.words("r300 vertex inputs", &run.frames, U::STORAGE);
         let count = run.vertices;
-        let params = ctx.words("r300 vertex params", &[count, 0, 0, 0], U::UNIFORM);
-        let vgroup = ctx.group(&vertex.0, &[&constants, &frames, &params]);
+        let len = u64::from(count) * vertex::OUTPUT_WORDS as u64 * 4;
+        let frames = ctx.gpu.buffer("r300 vertex outputs", len, U::STORAGE);
         let fconsts = ctx.words("r300 fragment constants", &shared.fconsts, U::STORAGE);
         let code = ctx.words("r300 fragment program", &shared.code, U::STORAGE);
         let pipes = ctx.draw_pipes().map_err(Failure::Device)?;
@@ -393,9 +397,24 @@ impl Batch {
             .get_or_insert_with(|| ctx.gpu.encoder("r300 draws"));
         let slot = &mut self.pass;
         let pass = slot.get_or_insert_with(|| compute(enc));
-        pass.set_pipeline(&vertex.1);
-        pass.set_bind_group(0, &vgroup, &[]);
-        pass.dispatch_workgroups(count.div_ceil(64), 1, 1);
+        let fetch = vertex::Fetch::default();
+        let shade = vertex::Draw {
+            program: &shared.program,
+            consts: &shared.constants,
+            fetch: &fetch,
+            ids: vertex::Ids::Sequential(0),
+            count,
+            record: vertex::Record::Outputs,
+            load: vertex::Load::Inputs(0),
+        };
+        // Nothing is fetched, so the board bindings only need a buffer.
+        let buffers = vertex::Buffers {
+            board: [&inputs, &inputs],
+            slice_words: 0,
+            mem: &inputs,
+            out: &frames,
+        };
+        pipes.vertex.record(&ctx.gpu.device, pass, &shade, &buffers);
         match &shared.triangles {
             None => {
                 let shade = ctx.point_pipe(shared.sampling).map_err(Failure::Device)?;
@@ -591,7 +610,7 @@ impl Recording<'_> {
 
 /// The buffers a point draw holds, near enough; `words` of constants and code.
 fn draw_bytes(vertices: usize, points: usize, words: usize) -> u64 {
-    let frames = wgsl::VERTEX_FRAME_WORDS * vertices;
+    let frames = VERTEX_WORDS * vertices;
     4 * (words + frames) as u64 + (4 * RECORD + 16) * points as u64
 }
 
@@ -604,7 +623,7 @@ fn triangle_bytes(
     tiles: u64,
     words: usize,
 ) -> u64 {
-    let held = wgsl::VERTEX_FRAME_WORDS + 4 + packet;
+    let held = VERTEX_WORDS + 4 + packet;
     let each = u64::from(RECORDS) * (19 + 3 * packet as u64) * 4;
     let masked = primitives.min(pass_primitives(tiles) as usize) as u64;
     4 * (words + held * vertices) as u64 + each * primitives as u64 + 2 * tiles * masked
@@ -627,12 +646,12 @@ mod tests {
         assert!(!full(1, BYTES - 8, 8));
         assert!(full(1, BYTES - 8, 9));
         assert!(!full(0, 0, BYTES + 1), "one draw alone must run");
-        // 65535 vertices: two such draws never share a batch.
+        // 65535 vertices: three such draws never share a batch.
         for big in [
             draw_bytes(65535, 65535, 0),
             triangle_bytes(65535, 21845, 4, 1, 0),
         ] {
-            assert!(full(1, big, big), "{big}");
+            assert!(full(2, 2 * big, big), "{big}");
         }
         // Its passes share one mask; a mask for each primitive would not fit the cap.
         assert!(triangle_bytes(65535, 21845, 4, 65536, 0) <= BYTES);
