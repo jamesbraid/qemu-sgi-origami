@@ -253,10 +253,11 @@ IRU has one L1 and four NUMAlink 4 routers.
   DDR2-style DIMM record so the PROM's bank arithmetic gives 2 GiB (an
   *approximation*; the L1 page has the bytes and the evidence).
 - The parts a launcher adds are listed beside the record. The disk bus is the
-  base I/O blade's SAS controller, ``scsi.0``, with targets 0 to 7: the model's
-  bus takes no others. Every disk needs a ``wwn``, because Linux skips a SAS disk
-  without an address. Boot target 1 is the family's convention for a disk the
-  PROM boots, an *approximation*.
+  base I/O blade's SAS controller, ``scsi.0``, with targets 0 to 7, one for
+  each of the model's eight ports. QEMU also accepts ``scsi-id=8``, but no port
+  leads to a disk there. Every disk needs a ``wwn``, because Linux skips a SAS
+  disk without an address. Boot target 1 is the family's convention for a disk
+  the PROM boots, an *approximation*.
 - The network card is listed as the BCM570x card of the other Altixes. It is a
   dual-port BCM5704, and only its first port can be connected.
 
