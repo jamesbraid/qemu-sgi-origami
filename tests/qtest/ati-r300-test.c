@@ -413,6 +413,37 @@ static void test_gpu_kernel_refused(void)
     g_unsetenv("ATI_R300_TEST_BAD_KERNEL");
 }
 
+/* A GPU that cannot be had refuses realize, with the cause named. */
+static void test_gpu_realize_refused(void)
+{
+    static const struct {
+        const char *env, *message;
+    } cases[] = {
+        { "off", "x-gpu: the GPU back end is disabled (SGI_GPU=off)" },
+        { "bogus", "ati-r300: the engine could not be built: SGI_GPU=bogus: " },
+    };
+    const char *args[] = {
+        qtest_qemu_binary(NULL), "-M", "none", "-cpu", "R10000", "-S",
+        "-display", "none", "-qmp", "stdio",
+        "-device", "sgi-xio-test-target,id=fabric,size=65536",
+        "-device", "sgi-pic,id=pic,test-fixture=on,"
+        "target-0=/machine/peripheral/fabric/fabric.ram[0]",
+        "-device", "ati-r300,bus=pic-head-0.0,addr=1,x-gpu=on,x-test-gpu=on",
+        NULL
+    };
+    g_autofree char *env = g_strdup(g_getenv("SGI_GPU"));
+
+    for (unsigned i = 0; i < ARRAY_SIZE(cases); i++) {
+        g_setenv("SGI_GPU", cases[i].env, true);
+        assert_qtest_launch_rejected(args, cases[i].message);
+    }
+    if (env) {
+        g_setenv("SGI_GPU", env, true);
+    } else {
+        g_unsetenv("SGI_GPU");
+    }
+}
+
 /* GPU mode has no 2D engine: a launch stops the machine, never a CPU blit. */
 static void test_gpu_2d_faults(void)
 {
@@ -1911,6 +1942,7 @@ int main(int argc, char **argv)
     qtest_add_func("ati-r300/gpu-start", test_gpu_start);
     qtest_add_func("ati-r300/gpu-2d-faults", test_gpu_2d_faults);
     qtest_add_func("ati-r300/gpu-kernel-refused", test_gpu_kernel_refused);
+    qtest_add_func("ati-r300/gpu-realize-refused", test_gpu_realize_refused);
     qtest_add_func("ati-r300/gpu-drawn-reads", test_gpu_drawn_reads);
     qtest_add_func("ati-r300/2d-dp-cntl-tiling", test_2d_dp_cntl_tiles_source);
     qtest_add_func("ati-r300/2d-default-at-gmc-write",
