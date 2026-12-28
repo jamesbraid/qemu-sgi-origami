@@ -144,16 +144,24 @@ endif
 # rust/sgi-gpu is a standalone cargo staticlib: wgpu's dependency tree does not
 # fit the wraps of the root workspace. It needs a newer rustc than QEMU does.
 have_sgi_gpu = false
-if have_rust and not get_option('sgi_gpu').disabled()
+# Why a build lacks it, for the warning and the configure summary.
+sgi_gpu_missing = ''
+if get_option('sgi_gpu').disabled()
+  sgi_gpu_missing = 'disabled'
+elif not have_rust
+  sgi_gpu_missing = 'needs Rust (--enable-rust)'
+else
   sgi_gpu_cargo = find_program('cargo', required: get_option('sgi_gpu'))
-  if sgi_gpu_cargo.found() and rustc.version().version_compare('<1.95.0')
-    if get_option('sgi_gpu').enabled()
-      error('sgi_gpu needs rustc 1.95 or newer, found ' + rustc.version())
-    endif
-    message('rustc ' + rustc.version() + ' is older than 1.95, not building the SGI GPU back end')
+  if not sgi_gpu_cargo.found()
+    sgi_gpu_missing = 'cargo not found'
+  elif rustc.version().version_compare('<1.95.0')
+    sgi_gpu_missing = 'needs rustc 1.95 or newer, found ' + rustc.version()
   else
-    have_sgi_gpu = sgi_gpu_cargo.found()
+    have_sgi_gpu = true
   endif
+endif
+if get_option('sgi_gpu').enabled() and not have_sgi_gpu
+  error('sgi_gpu: ' + sgi_gpu_missing)
 endif
 
 dtrace = not_found
@@ -1381,15 +1389,17 @@ if have_sgi_gpu
       endif
     endforeach
   endif
-  sgi_engines_proj = subproject('sgi-engines', required: false)
+  # With -Dsgi_gpu=enabled, Meson stops here and names the subproject's error.
+  sgi_engines_proj = subproject('sgi-engines', required: get_option('sgi_gpu'))
   if sgi_engines_proj.found()
     sgi_engines = sgi_engines_proj.get_variable('engines_inc')
-  elif get_option('sgi_gpu').enabled() or 'mips64-softmmu' in target_dirs
+  elif 'mips64-softmmu' in target_dirs
     error('could not fetch the SGI engine crates (subprojects/sgi-engines.wrap): ' +
           'check network access to github.com. If subprojects/sgi-engines is ' +
           'empty or holds only a .git, remove it and configure again.')
   else
     have_sgi_gpu = false
+    sgi_gpu_missing = 'subproject sgi-engines is unavailable, see meson-log.txt'
   endif
 endif
 
@@ -1411,16 +1421,21 @@ if have_sgi_gpu
       endif
     endforeach
   endif
-  origami_display_proj = subproject('origami-display', required: false)
+  origami_display_proj = subproject('origami-display', required: get_option('sgi_gpu'))
   if origami_display_proj.found()
     origami_display = origami_display_proj.get_variable('producer_inc')
-  elif get_option('sgi_gpu').enabled() or 'mips64-softmmu' in target_dirs
+  elif 'mips64-softmmu' in target_dirs
     error('could not fetch the display producer crate (subprojects/origami-display.wrap): ' +
           'check network access. If subprojects/origami-display is empty or ' +
           'holds only a .git, remove it and configure again.')
   else
     have_sgi_gpu = false
+    sgi_gpu_missing = 'subproject origami-display is unavailable, see meson-log.txt'
   endif
+endif
+if have_system and not have_sgi_gpu and not get_option('sgi_gpu').disabled()
+  warning('building without the SGI GPU back end and its graphics devices: ' +
+          sgi_gpu_missing)
 endif
 
 # The Sonic HDSP's optional DSP JIT (subprojects/dsp56300.wrap), built by cargo.
@@ -5143,6 +5158,7 @@ else
   summary_info += {'Objective-C compiler': false}
 endif
 summary_info += {'Rust support':      have_rust}
+summary_info += {'SGI GPU back end':  have_sgi_gpu ? true : 'NO, ' + sgi_gpu_missing}
 if have_rust
   summary_info += {'Rust target':     rust.compiler_target(native: false)}
   summary_info += {'rustc':           ' '.join(rustc.cmd_array())}
