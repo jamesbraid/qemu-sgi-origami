@@ -992,9 +992,10 @@ impl Config {
     }
 
     #[cfg(feature = "wgpu")]
-    /// The header of `point_setup.wgsl`, all but the count, the clip box and the row limit.
-    pub(crate) fn point_setup(&self) -> [u32; 48] {
-        let mut w = [0u32; 48];
+    /// The header of `point_setup.wgsl`, all but the count, the clip box and the row limit; `points`
+    /// says whether the draw's texture coordinates may be stuffed.
+    pub(crate) fn point_setup(&self, points: bool) -> [u32; SETUP_WORDS] {
+        let mut w = [0u32; SETUP_WORDS];
         w[2] = u32::from(self.clip) | u32::from(self.dx_clip) << 1 | u32::from(self.front_cw) << 2;
         (w[3], w[4], w[5]) = (self.vte, self.fmt0, self.fmt1);
         w[10..16].copy_from_slice(&self.vport);
@@ -1003,6 +1004,11 @@ impl Config {
         w[23] = self.rs_inst.len() as u32;
         w[24..24 + self.rs_inst.len()].copy_from_slice(&self.rs_inst);
         w[40..48].copy_from_slice(&self.rs_ip);
+        if points && self.stuff & 1 != 0 {
+            // The textures to stuff: `stuff_slots` leaves out those the vertex supplies.
+            w[48] = (0..8).fold(0, |m, t| m | u32::from(self.stuff_src[t] != 0) << t);
+        }
+        w[49..53].copy_from_slice(&self.point_st);
         w
     }
 
@@ -1029,6 +1035,10 @@ impl Config {
         (c, r)
     }
 }
+
+/// Words of `Config::point_setup`.
+#[cfg(feature = "wgpu")]
+pub(crate) const SETUP_WORDS: usize = 53;
 
 /// Number of colour vectors at the front of the packet.
 pub fn colors(cfg: &Config) -> usize {

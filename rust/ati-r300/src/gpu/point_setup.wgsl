@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
-// Point setup over the vertex unit's outputs: `pipeline::clip_vertex`, `clip::point_kept`,
-// `pipeline::project`, `raster::PointRect` and `pipeline::fragment_regs`, one invocation a point.
+// Point setup over the vertex unit's outputs: `pipeline::clip_vertex`, `project` and `fragment_regs`,
+// `clip::point_kept`, `raster::PointRect`; a stuffed point keeps its packet, to load by the pixel.
 
 // The header below, then each point's vertex slot, then its draw's counter words.
 @group(0) @binding(0) var<storage, read> P: array<u32>;
@@ -19,7 +19,9 @@ const P_DISC = 16u;
 const P_SUBPIXEL = 20u;
 const P_MINMAX = 21u;
 const P_LIMIT_ROWS = 22u;
-const P_IDS = 48u;
+// The textures to stuff, a bit each, then `S0, T0, S1, T1` (read by `points.wgsl`).
+const P_STUFF = 48u;
+const P_IDS = 53u;
 
 const F_CLIP = 1u;
 const F_DX = 2u;
@@ -28,6 +30,11 @@ const F_FRONT_CW = 4u;
 const FRAME = 128u;
 const OUT = 0u;
 const RECORD = 135u;
+// A stuffed point's words, in place of the live mask and the registers.
+const R_LEN = 6u;
+const R_PACKET_AT = 7u;
+const R_EDGES = 55u;
+const R_STUFFED = 59u;
 const LIMIT = 16777216u;
 const W_MIN = 0x37800000u;
 
@@ -87,7 +94,11 @@ fn kept(pos: vec4<u32>) -> bool {
         && within(pos.x, P[P_DISC], pos.w) && within(pos.y, P[P_DISC + 1u], pos.w);
 }
 
+// The packet words that hold a stuffed S.
+var<private> stuffed_at: vec2<u32>;
+
 fn build_packet(v: u32) {
+    stuffed_at = vec2<u32>(0u);
     let fmt0 = P[P_FMT0];
     var at = 1u + ((fmt0 >> 16u) & 1u);
     var n = 0u;
@@ -104,6 +115,11 @@ fn build_packet(v: u32) {
             for (var k = 0u; k < size; k = k + 1u) { packet[n + k] = out_word(v, at, k); }
             n = n + size;
             at = at + 1u;
+        } else if (((P[P_STUFF] >> t) & 1u) != 0u) {
+            stuffed_at[n >> 5u] = stuffed_at[n >> 5u] | (1u << (n & 31u));
+            packet[n] = 0u;
+            packet[n + 1u] = 0u;
+            n = n + 2u;
         }
     }
     packet_len = n;
@@ -179,7 +195,19 @@ fn setup(@builtin(global_invocation_id) gid: vec3<u32>) {
     records[at + 3u] = bitcast<u32>(y1);
     records[at + 4u] = s[2];
     records[at + 5u] = u32((flags & F_FRONT_CW) == 0u) | (slot << 1u);
-    record_regs(v, at);
+    if (P[P_STUFF] == 0u) {
+        record_regs(v, at);
+    } else {
+        build_packet(v);
+        records[at + R_LEN] = packet_len;
+        for (var k = 0u; k < packet_len; k = k + 1u) { records[at + R_PACKET_AT + k] = packet[k]; }
+        records[at + R_EDGES] = bitcast<u32>(x.y - half.x);
+        records[at + R_EDGES + 1u] = bitcast<u32>(x.y + half.x);
+        records[at + R_EDGES + 2u] = bitcast<u32>(y.y - half.y);
+        records[at + R_EDGES + 3u] = bitcast<u32>(y.y + half.y);
+        records[at + R_STUFFED] = stuffed_at.x;
+        records[at + R_STUFFED + 1u] = stuffed_at.y;
+    }
     atomicMin(&box_[0], u32(x0) / 16u);
     atomicMin(&box_[1], u32(y0) / 16u);
     atomicMax(&box_[2], u32(x1) / 16u + 1u);

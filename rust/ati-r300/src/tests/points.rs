@@ -2,6 +2,8 @@
 //! Points: which pixels one covers, where it is kept, where its size and texture coordinates come
 //! from. Expectations are the reference model's vectors and the numbers in the guest's dumps.
 
+#[cfg(feature = "wgpu")]
+use super::linux::linux_card_on;
 use super::linux::{linux_card, pixels, submit_cs, SENTINEL};
 use crate::acceptance::*;
 use crate::backend::Cpu;
@@ -419,4 +421,51 @@ fn a_point_sprite_in_a_framebuffer_object_gets_the_point_coordinate_from_its_cor
         "the first pixel is the lower-left corner's"
     );
     assert_eq!(px[20 * 64 + 20], SENTINEL, "nothing outside the sprite");
+}
+
+/// The blit stream on a resident back end: the whole board and the counts of the CPU engine.
+#[cfg(feature = "wgpu")]
+#[test]
+fn the_readback_blit_on_the_device_leaves_the_cpu_engines_board() {
+    use crate::backend::Backend;
+    use crate::gpu::{GpuContext, WgpuBackend};
+    use crate::state::Chip;
+
+    let ctx = match GpuContext::open("vulkan", false).or_else(|_| GpuContext::open("vulkan", true))
+    {
+        Ok(c) => c,
+        Err(e) if std::env::var("ATI_R300_REQUIRE_GPU").is_ok_and(|v| v == "1") => {
+            panic!("no adapter: {e}")
+        }
+        Err(e) => return eprintln!("skipping: {e}"),
+    };
+    // Mesa's whole copy, both flips, and a region and a sprite of sizes that are no power of two.
+    for (size, corners) in [
+        ((64, 64), [0.0, 1.0, 1.0, 0.0]),
+        ((64, 64), [0.0, 0.0, 1.0, 1.0]),
+        ((64, 64), [1.0, 1.0, 0.0, 0.0]),
+        ((22, 14), [0.0, 0.7, 1.0 / 3.0, 0.1]),
+        ((6, 58), [0.0, 0.0, 1.0, 1.0]),
+    ] {
+        let ib = blit(size, (64, 64), (32.0, 32.0), corners);
+        let gpu = WgpuBackend::resident(ctx.clone(), VRAM_BYTES as u64).unwrap();
+        let [want, got] = [Box::new(Cpu) as Box<dyn Backend>, Box::new(gpu)].map(|be| {
+            let mut b = linux_card_on(be, VRAM_BYTES, Chip::R3xx);
+            let layout = tiled();
+            for y in 0..64 {
+                for x in 0..64 {
+                    b.poke(TEXTURE + layout.addr(x, y) as u32, &d(x, y).to_le_bytes());
+                }
+            }
+            submit_cs(&mut b, &ib, 1);
+            if let Some((from, end)) = b.eng.owned_span() {
+                b.eng
+                    .aperture(from, &mut vec![0; (end - from) as usize], false);
+            }
+            assert_eq!(b.fault(), None);
+            (pixels(&b), b.eng.stats(), b.notes())
+        });
+        assert_eq!(got.1.fragments, u64::from(size.0 * size.1), "{size:?}");
+        assert!(got == want, "{size:?} {corners:?}: {:?}", got.2);
+    }
 }

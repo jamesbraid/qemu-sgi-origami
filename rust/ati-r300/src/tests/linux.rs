@@ -5,7 +5,7 @@
 use super::linux_ib::{CLEAR, FLAT, GOURAUD};
 use super::Rig;
 use crate::acceptance::*;
-use crate::backend::Cpu;
+use crate::backend::{Backend, Cpu};
 use crate::monitor::ON_VGA;
 use crate::packet::op;
 use crate::regs::*;
@@ -96,7 +96,12 @@ pub(super) fn linux_card_with(len: usize) -> Bench {
 
 /// The same card with `chip`, started as that chip's kernel starts it.
 pub(super) fn linux_card_chip(len: usize, chip: Chip) -> Bench {
-    let mut b = Bench::with_chip(Box::new(Cpu), len, chip);
+    linux_card_on(Box::new(Cpu), len, chip)
+}
+
+/// `linux_card_chip` on `back_end`.
+pub(super) fn linux_card_on(back_end: Box<dyn Backend>, len: usize, chip: Chip) -> Bench {
+    let mut b = Bench::with_chip(back_end, len, chip);
     b.eng.attach_monitor(ON_VGA);
     b.wr(0x148, FB_LOCATION);
     let mut p = Pm4::default();

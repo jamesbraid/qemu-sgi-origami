@@ -611,12 +611,6 @@ impl<M: HostMem> R300Engine<M> {
         }
         if self.backend.resident() {
             // After the refusals, so a draw no engine takes is refused rather than faulted.
-            if prim == prim::POINTS && cfg.stuff & 1 != 0 {
-                self.fail(
-                    "R300: the GPU pipeline does not draw point sprites yet; restart with x-gpu=off",
-                );
-                return None;
-            }
             let of = |i: usize| slot[&ids[i]] as u32;
             if prim == prim::POINTS {
                 let order: Vec<u32> = (0..ids.len()).map(of).collect();

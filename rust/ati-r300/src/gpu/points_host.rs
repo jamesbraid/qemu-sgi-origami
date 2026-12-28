@@ -4,6 +4,7 @@
 
 use super::{fragment, GpuContext, Resident, RopCounters, RopState, Sampling};
 use crate::backend::Failure;
+use crate::pipeline::SETUP_WORDS;
 use crate::shader::fragment::{self as unit, FragmentProgram};
 
 /// A point's rectangle, clipped, and its pixel stack frame, for the kernel alone.
@@ -60,6 +61,8 @@ impl GpuContext {
         let consts: Vec<u32> = consts.iter().flatten().copied().collect();
         let consts = storage("r300 fragment constants", &consts);
         let code = storage("r300 fragment program", &code);
+        // Nothing is stuffed, so the kernel reads no more of the header.
+        let head = storage("r300 point setup", &[0; SETUP_WORDS]);
         for pass in points.chunks(PASS) {
             let mut words = Vec::with_capacity(pass.len() * RECORD);
             pass.iter().for_each(|p| record(p, &mut words));
@@ -80,7 +83,7 @@ impl GpuContext {
                 "r300 point box",
                 &[x as u32, y as u32, 0, 0, pass.len() as u32],
             );
-            let own = self.group(layout, &[&consts, &code, &list, &params]);
+            let own = self.group(layout, &[&consts, &code, &list, &params, &head]);
             let mut enc = self.gpu.encoder("r300 points");
             {
                 let mut compute = enc.begin_compute_pass(&Default::default());

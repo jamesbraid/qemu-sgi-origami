@@ -961,10 +961,29 @@ inverts it for a framebuffer object: ``UPPER_LEFT`` writes ``T0`` 1.0 and ``T1``
 from this section's rules and the GL ``gl_PointCoord`` definition; no dump has
 a sprite).
 
+The engine evaluates each coordinate as ``S0 + (S1 - S0) * n / d``, where
+``n / d`` is the fraction across the rectangle, with an fp32 subtract, multiply,
+divide and add, each truncated, which both back ends compute alike. This is an
+*approximation*: no source gives the chip's arithmetic. The result is within
+2^-21 of the exact value, relative to ``|S0| + |S1 - S0| n / d``, and exact where
+every step is, as for corners 0 and 1 on a texel boundary of a power-of-two
+texture and for a readback of a power-of-two region of a power-of-two texture.
+Elsewhere it can differ from the exact value and from the ``f64`` evaluation the
+model used before. Against
+the latter, the share of fp32 words (fp24 words) that differ is 61.7 % (0.88 %)
+for identity readbacks of any size, 49.4 % (1.52 %) for corners 0 and 1 at sizes
+1 to 1024, 68.4 % (2.34 %) for random corners in [-4, 4), 84.4 % (3.83 %) for
+random words and 46.4 % (0.69 %) for power-of-two spans with ``x1/w`` corners;
+none of those sets changes ``floor(s * width)`` of the fp32 word. The
+engine's fp24 lookup with 8 fraction bits does: across 269 texture widths,
+817 of 282 million texel centres take another texel than the ``f64`` rule,
+against 20,809 with the reciprocal form this replaced. A chip's readback of a
+sprite of a size that is no power of two would settle it. The tests are
+``stuffing_stays_within_four_ulp_of_the_scale_of_the_f64_one`` and
+``stuffed_texel_boundaries_take_the_texel_the_f64_form_took``.
+
 Not modelled: the user clip plane expansion of a point (``PS_UCP_MODE``),
 point sprite state vectors 1030 and 1031 and anti-aliased points.
-The rectangle, the texture lookup and the colour and depth stores run on the
-host.
 
 .. _sgi-ati-r300-tiled-3d:
 
@@ -2203,12 +2222,11 @@ unless the qtest-only ``x-test-gpu=on`` is also set. This section is the contrac
 for it.
 
 Only part of the mode is built. Under ``x-test-gpu=on`` these draws run on the
-GPU: points without sprite coordinate stuffing, lines, triangles, quads and
-polygons. A draw the model cannot take from the register state, such as one
+GPU: points, point sprites, lines, triangles, quads and polygons. A draw the model cannot take from the register state, such as one
 with a LODBIAS lookup of a mipmapped texture, is refused on both engines: it is
 logged as "R300: draw refused: <why>" and nothing is drawn. A draw the CPU
-engine does and the GPU pipeline does not, such as a point sprite, is a device
-fault.
+engine does and the GPU pipeline does not, such as an R390-mode
+fragment program, is a device fault.
 Neither is drawn on the CPU instead. Texture lookups, mipmaps included, run
 from board or system memory; a texture past the end of board memory or of the
 AGP window, and one the draw writes over, are device faults. The vertex program,
@@ -2307,7 +2325,10 @@ on the sets that the comparisons with the CPU engine run, all in
   ``a_resident_engine_draws_points_as_the_cpu_engine_does``,
   ``a_resident_engine_sets_points_up_as_the_cpu_engine_does``,
   ``a_resident_back_end_bounds_the_expanded_vertex_programs`` and
-  ``a_run_keeps_each_draws_point_size``.
+  ``a_run_keeps_each_draws_point_size``. Stuffed points are compared by
+  ``a_resident_engine_textures_as_the_cpu_engine_does`` and, over Mesa's
+  readback stream, by the engine crate's
+  ``the_readback_blit_on_the_device_leaves_the_cpu_engines_board``.
 - ``draws.rs``, triangle and line draws and runs of draws:
   ``a_resident_engine_draws_triangles_as_the_cpu_engine_does``,
   ``a_resident_engine_draws_lines_as_the_cpu_engine_does``,

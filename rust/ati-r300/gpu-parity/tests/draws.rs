@@ -621,10 +621,19 @@ fn textured_from(b: &mut Bench, r: &mut Rng, base: u32) {
     let colour = VERTS + 0x1_0000;
     let mut p = load_arrays(&[(VERTS, 3), (colour, 4), (COORDS, 4)]);
     b.ram.put(colour, &floats(&vec![1.0; 4 * n as usize]));
-    // Triangles, or points of the same state.
+    // Triangles, or points of the same state, half of them sprites: texture 0's coordinates are then
+    // stuffed from corner words, its vertex ones off.
     let prim = [4, 4, 4, 1][r.below(4) as usize];
     if prim == 1 {
-        b.wr(0x421c, point_size(9, 7));
+        b.wr(0x421c, point_size(1 + r.below(40), 1 + r.below(24)));
+        if r.bit() {
+            b.wr(0x2094, 0);
+            b.wr(0x4008, 1 | (1 + r.below(2)) << 16);
+            for corner in 0..4 {
+                let v = (r.below(161) as f32 - 64.0) / [32.0, 37.0, 48.0][r.below(3) as usize];
+                b.wr(0x4200 + 4 * corner, f(v));
+            }
+        }
     }
     p.extend(draw_list(prim, n));
     b.submit_ib(&p);

@@ -1392,6 +1392,40 @@ fn mipmaps(b: &mut Bench) {
     }
 }
 
+fn point_sprites(b: &mut Bench) {
+    // The mipmapped texture on sprites: texture 0's coordinates stuffed from corner words of both
+    // orientations, over sizes that are and are not powers of two, so the levels differ.
+    b.poke(TEX_AT, &mip_bytes());
+    textured_draw_with(
+        b,
+        TexDraw::new(false, 0, (0, 31)),
+        (16, 16),
+        None,
+        &mip_state(2, 0, 0),
+    );
+    b.wr(0x2094, 0);
+    for (i, (size, source, corners)) in [
+        ((8, 8), 1, [0.0, 1.0, 1.0, 0.0]),
+        ((11, 13), 2, [0.0, 0.0, 1.0, 1.0]),
+        ((16, 6), 1, [2.0, 3.0, -1.0, 0.0]),
+        ((5, 30), 2, [0.25, 0.75, 4.0, -2.0]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        b.wr(0x4008, 1 | source << 16);
+        for (k, v) in corners.into_iter().enumerate() {
+            b.wr(0x4200 + 4 * k as u32, f(v));
+        }
+        b.wr(0x421c, point_size(size.0, size.1));
+        let x = 8.0 + 16.0 * i as f32;
+        b.ram.put(VERTS, &floats(&window(&[(x, 16.25)])));
+        let mut p = load_arrays(&[(VERTS, 3), (COL_AT, 4), (TEX_COORDS_AT, 4)]);
+        p.extend(draw_list(1, 1));
+        b.submit_ib(&p);
+    }
+}
+
 fn texture_formats(b: &mut Bench) {
     // One 8x2 texel row per format at its own offset, drawn in its own band with point sampling.
     let words: [(u32, u32, u32, Vec<u8>); 5] = [
@@ -1799,6 +1833,7 @@ scenes!(
     native_quads,
     points,
     lines,
+    point_sprites,
     indexed_immediate,
     perspective,
     programs,

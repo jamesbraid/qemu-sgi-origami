@@ -11,7 +11,7 @@ use super::{
     Sampling,
 };
 use crate::backend::{DrawCounts, Failure, Prims};
-use crate::pipeline::Config;
+use crate::pipeline::{Config, SETUP_WORDS};
 use crate::shader::vertex::{VertexState, CONSTS, INPUTS};
 
 /// Draws whose counters one batch holds.
@@ -34,7 +34,7 @@ struct Shared {
     program: Arc<vertex::Program>,
     constants: Box<[[u32; 4]; CONSTS]>,
     /// `Config::point_setup`, its count word zero.
-    head: [u32; 48],
+    head: [u32; SETUP_WORDS],
     fconsts: Vec<u32>,
     code: Vec<u32>,
     sampling: Sampling,
@@ -269,7 +269,7 @@ impl Batch {
             return Err(Failure::Unsupported("too many vertices in a draw".into()));
         }
         let limit = if limit < rows { limit } else { u32::MAX };
-        let mut head = cfg.point_setup();
+        let mut head = cfg.point_setup(matches!(prims, Prims::Points(_)));
         head[0] = 0;
         head[6..10].copy_from_slice(&[clip.0, clip.1, clip.2, clip.3].map(|v| v as u32));
         head[22] = limit;
@@ -511,7 +511,10 @@ impl Recording<'_> {
                 &pipes.points.0,
                 &[&head, self.frames, &records, &boxed, self.counters],
             );
-            let own = ctx.group(&shade.0, &[self.fconsts, self.code, &records, &boxed]);
+            let own = ctx.group(
+                &shade.0,
+                &[self.fconsts, self.code, &records, &boxed, &head],
+            );
             pass.set_pipeline(&pipes.points.1);
             pass.set_bind_group(0, &set, &[]);
             pass.dispatch_workgroups(n.div_ceil(64), 1, 1);
