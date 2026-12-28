@@ -1526,7 +1526,12 @@ microphone and camera-microphone pins (:ref:`sgi-ad1843-input-select`).
 ``sgi-mace`` has the standard ``audiodev`` property and otherwise uses the
 default backend that ``-audio`` sets; without either, or with a default
 ``none`` driver, the codec runs against virtual time and produces no host
-sound, so ``wavcapture`` on a default ``none`` backend records nothing. The
+sound, so ``wavcapture`` on a default ``none`` backend records nothing.
+Output waits for the backend in a queue of 2048 sample pairs, 42.7 ms. When
+the queue fills, as after a late host main loop, the model first hands the
+backend what it has room for, then drops pairs until the queue has room, an
+*approximation*. When it skips repeated idle output, it drops what does not
+fit in the queue without that step. The
 GPIOs ``volume`` (two inputs), ``audio-pwrdwn`` and ``audio-pdmnft`` (inputs)
 and ``audio-ttl`` (two outputs) carry the codec's pins to fixtures and the
 machine. ``volume``
