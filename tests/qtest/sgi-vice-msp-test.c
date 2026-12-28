@@ -290,6 +290,41 @@ static void test_load_interlocks(void)
     qtest_quit(s);
 }
 
+/* A pair costs one cycle, and a load is still two cycles late. */
+static void test_pair_cycles(void)
+{
+    const uint32_t load = I(0x32, 1, 1, 0) | 4 << 11 | 4;
+    const uint32_t add = I(0x12, 16, 2, 0) | 3 << 11 | 4 << 6 | 16;
+    const uint32_t pairs[] = {
+        I(13, 0, 1, 0x8000), load, add, load, add, load, add,
+        I(43, 1, 1, 0), BREAK, 0, 0
+    };
+    /* A dependent store behind two pairs waits for the loaded value. */
+    const uint32_t late[] = {
+        I(13, 0, 1, 0x8000), I(35, 1, 2, 32), add, I(9, 0, 3, 1), add,
+        I(43, 1, 2, 0), BREAK, 0, 0
+    };
+    static const uint32_t stored[] = { 0x8000, 0x12345678 };
+    QTestState *s = start("");
+
+    for (unsigned i = 0; i < 2; i++) {
+        int64_t epoch;
+
+        reg(s, 0x40, 0);
+        qtest_writel(s, BASE + 0x8000, 0);
+        qtest_writel(s, BASE + 0x8020, 0x12345678);
+        program(s, 0x2000, i ? late : pairs,
+                i ? G_N_ELEMENTS(late) : G_N_ELEMENTS(pairs));
+        epoch = launch(s, 0x2000);
+        tick(s, epoch, 7);
+        g_assert_cmphex(qtest_readl(s, BASE + 0x8000), ==, 0);
+        tick(s, epoch, 8);
+        g_assert_cmphex(qtest_readl(s, BASE + 0x8000), ==, stored[i]);
+        finish(s);
+    }
+    qtest_quit(s);
+}
+
 static void test_immediate_false_dependency(void)
 {
     QTestState *s = start("");
@@ -2790,6 +2825,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-vice-msp/branches", test_branches);
     qtest_add_func("/sgi-vice-msp/register-jumps", test_register_jumps);
     qtest_add_func("/sgi-vice-msp/load-interlocks", test_load_interlocks);
+    qtest_add_func("/sgi-vice-msp/pair-cycles", test_pair_cycles);
     qtest_add_func("/sgi-vice-msp/immediate-false-dependency",
                    test_immediate_false_dependency);
     qtest_add_func("/sgi-vice-msp/simultaneous-faults",

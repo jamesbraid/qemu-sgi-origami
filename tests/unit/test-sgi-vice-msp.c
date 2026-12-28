@@ -16,10 +16,10 @@
 #define TICKS     4000
 
 static const uint64_t golden[BLOCKS] = {
-    0xf2948e4aead2066e, 0xa64a51e30c227bf5,
-    0x6c4f986bdeb310aa, 0xa0cb202bf97b3008,
-    0xc326ebbae789fdc2, 0x116e02a08c662217,
-    0x1342f01ae9185b3b, 0x02090d4f273b0b26,
+    0xb79675707a037207, 0x9550ccd4049ce129,
+    0xba1a954bdc6d5345, 0x15c9308b38890134,
+    0xc8e70da73779ae11, 0x79d518ccefe2240a,
+    0x96d4ca9958a93b24, 0xf74852f3711b990e,
 };
 
 typedef struct Run {
@@ -505,8 +505,8 @@ static void test_block(const void *data)
  * vector functions.  Separate, so that the digests above stay as they are.
  */
 static const uint64_t golden_wild[WILD_BLOCKS] = {
-    0x555fd4b2a384de9e, 0x32d448fb28c2e018,
-    0x7377466dbdb8d8f0, 0xf93547fda12cca3b,
+    0x7bd2cfa65a624a1c, 0x00e5935f09dafdd4,
+    0xb54d36482f7f900b, 0x9007184fa8d8e929,
 };
 
 static void test_wild(const void *data)

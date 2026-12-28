@@ -299,6 +299,7 @@ bool sgi_vice_msp_host_write(SGIViceMsp *m, unsigned slot, uint32_t value,
             m->delay_pending = false;
             m->penalty = 0;
             m->issue_group = GROUP_CLOSED;
+            memset(m->loads, 0, sizeof(m->loads));
             m->job_open = true;
             m->job_cycles = m->cycles;
             m->job_pass_ns = 0;
@@ -641,12 +642,20 @@ noncanonical:
  * A vector compute issued as a pair with a vector load reads the unloaded
  * register.  VSAW issuing alone is what makes the shipped programs agree.
  */
+static bool pairs(const SGIViceMsp *m, const SGIViceMspStage *s)
+{
+    bool compute = s->kind == MSP_VECTOR_COMPUTE;
+    bool alone = compute && (s->word & 63) == VICE_VSAW;
+
+    return !alone && !s->delay && m->issue_group != GROUP_CLOSED &&
+           (m->issue_group == GROUP_COMPUTE) != compute;
+}
+
 static void issue_pair(SGIViceMsp *m, SGIViceMspStage *s)
 {
     bool compute = s->kind == MSP_VECTOR_COMPUTE;
     bool alone = compute && (s->word & 63) == VICE_VSAW;
-    bool paired = !alone && !s->delay && m->issue_group != GROUP_CLOSED &&
-                  (m->issue_group == GROUP_COMPUTE) != compute;
+    bool paired = pairs(m, s);
 
     s->after_load = paired && m->issue_group == GROUP_LOAD;
     if (paired || alone || s->delay || s->kind == MSP_BRANCH) {
@@ -674,19 +683,13 @@ static void paired_compute_stage(SGIViceMsp *m, uint32_t w)
     }
 }
 
-static bool interlocked(SGIViceMsp *m, uint32_t w)
+/* A loaded register is two issue cycles late; a partner shares the last. */
+static bool interlocked(SGIViceMsp *m, const SGIViceMspStage *s)
 {
-    SGIViceMspStage *producer[] = { &m->ex, &m->ls };
+    uint32_t late = pairs(m, s) ? m->loads[1] | m->loads[2]
+                                : m->loads[0] | m->loads[1];
 
-    for (unsigned i = 0; i < 2; i++) {
-        SGIViceMspStage *s = producer[i];
-
-        if (s->valid && s->loadlike &&
-            sgi_vice_msp_interlock_match(w, s->dest)) {
-            return true;
-        }
-    }
-    return false;
+    return late & sgi_vice_msp_interlock_reads(s->word);
 }
 
 static bool operand(SGIViceMsp *m, unsigned reg, uint32_t *value)
@@ -1498,7 +1501,8 @@ void sgi_vice_msp_tick(SGIViceMsp *m)
 {
     SGIViceMspStage next = { 0 };
     MspEvent wb_event = { 0 }, rd_event = { 0 };
-    bool admitted = false, blocked = false;
+    bool admitted = false, blocked = false, shared = false;
+    uint32_t loaded = 0;
 
     m->pending = false;
     if (!m->running || m->model_blocked) {
@@ -1551,7 +1555,7 @@ void sgi_vice_msp_tick(SGIViceMsp *m)
             blocked = true;
         } else if (next.kind == MSP_RI) {
             rd_event = (MspEvent) { BIT(4), pc, 0, delay };
-        } else if (!interlocked(m, next.word)) {
+        } else if (!interlocked(m, &next)) {
             unsigned rs = (next.word >> 21) & 31;
             unsigned rt = (next.word >> 16) & 31;
             unsigned op = next.word >> 26;
@@ -1597,6 +1601,9 @@ void sgi_vice_msp_tick(SGIViceMsp *m)
     m->ls = m->ex;
     memset(&m->ex, 0, sizeof(m->ex));
     if (admitted && !m->draining && !blocked) {
+        /* The second of a pair issues in its partner's cycle. */
+        shared = pairs(m, &next);
+        loaded = next.loadlike ? BIT(next.dest) : 0;
         issue_pair(m, &next);
         m->ex = next;
         if (next.kind == MSP_BRANCH) {
@@ -1633,6 +1640,16 @@ void sgi_vice_msp_tick(SGIViceMsp *m)
         /* A refusal that yields to an older fault still needs the next tick. */
         fetch(m);
     }
+    if (shared) {
+        /* No time passes before the next tick. */
+        m->loads[0] |= loaded;
+        m->cycles--;
+        m->pending = m->running && !m->model_blocked;
+        return;
+    }
+    m->loads[2] = m->loads[1];
+    m->loads[1] = m->loads[0];
+    m->loads[0] = loaded;
     next_tick(m, false);
 }
 
@@ -1747,8 +1764,8 @@ static const VMStateDescription vmstate_msp_vector = {
 
 const VMStateDescription vmstate_sgi_vice_msp = {
     .name = "sgi-vice-msp",
-    .version_id = 5,
-    .minimum_version_id = 5,
+    .version_id = 6,
+    .minimum_version_id = 6,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT32_ARRAY(gpr, SGIViceMsp, 32),
         VMSTATE_UINT32_ARRAY(words, SGIViceMsp, 2),
@@ -1784,6 +1801,7 @@ const VMStateDescription vmstate_sgi_vice_msp = {
         VMSTATE_UINT8(issue_group, SGIViceMsp),
         VMSTATE_UINT8(shadow_reg, SGIViceMsp),
         VMSTATE_UINT8_ARRAY(shadow, SGIViceMsp, 16),
+        VMSTATE_UINT32_ARRAY(loads, SGIViceMsp, 3),
         VMSTATE_UINT8(penalty, SGIViceMsp),
         VMSTATE_UINT8(reserved_banks, SGIViceMsp),
         VMSTATE_INT64(reservation_start_ns, SGIViceMsp),
