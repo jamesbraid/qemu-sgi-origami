@@ -556,11 +556,16 @@ static IOMMUTLBEntry tioca_translate(IOMMUMemoryRegion *iommu, hwaddr addr,
                                     table + ((addr - base) >> shift) * 8,
                                     MEMTXATTRS_UNSPECIFIED, &res);
         if (res != MEMTX_OK || !(gart & CA_GART_ENTRY_VALID)) {
-            tioca_gart_error(s, addr);
+            /* IOMMU_NONE asks about a mapping: no DMA, so nothing latches. */
+            if (flag != IOMMU_NONE) {
+                tioca_gart_error(s, addr);
+            }
             return entry;
         }
         /* No TLB is modelled: say it is full, as a used bridge's reads. */
-        REG(s, CA_STATUS1) = CA_STATUS1_TLB_VALID;
+        if (flag != IOMMU_NONE) {
+            REG(s, CA_STATUS1) = CA_STATUS1_TLB_VALID;
+        }
         entry.addr_mask = (1ULL << shift) - 1;
         entry.iova = addr & ~entry.addr_mask;
         entry.translated_addr = ((gart & ~CA_GART_ENTRY_VALID) << 12) &
