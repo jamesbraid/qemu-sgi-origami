@@ -262,6 +262,7 @@ static void sgi_mace_eth_rx_cancel(SGIMACEEthState *s)
     s->rx_gather_open = false;
     s->rx_gather_address = 0;
     s->rx_gather_cursor = 0;
+    s->rx_wire_ns = 0;
 }
 
 static uint32_t sgi_mace_eth_fifo_info(SGIMACEEthState *s)
@@ -453,12 +454,13 @@ static ssize_t sgi_mace_eth_deliver(SGIMACEEthState *s,
     if (s->rx_host_flow_control && !sgi_mace_eth_rx_available(s)) {
         /*
          * The frame waits. Drivers need the flag to leave their loop, but the
-         * host bursts faster than a wire, so give them a frame time to post.
+         * host bursts faster than a wire, so raise it when a wire would.
          */
         if (!s->rx_count && !(s->int_status & MACE_ETH_RX_UNDERFLOW_INT) &&
             !timer_pending(s->rx_underflow_timer)) {
             timer_mod(s->rx_underflow_timer,
-                      qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                      MAX(s->rx_wire_ns,
+                          qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)) +
                       sgi_mace_eth_wire_ns(s, size));
         }
         return 0;
@@ -499,6 +501,16 @@ static ssize_t sgi_mace_eth_deliver(SGIMACEEthState *s,
     if (result != MEMTX_OK) {
         sgi_crime_mace_dma_result(result, SGI_CRIME_MACE_ETH_STATUS);
         goto memory_error;
+    }
+    if (s->rx_host_flow_control &&
+        !(s->mac_control & MACE_ETH_MAC_LOOPBACK)) {
+        int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+        /* A lead of one full ring at most, however long the host runs ahead. */
+        s->rx_wire_ns = MIN(MAX(s->rx_wire_ns, now) +
+                            sgi_mace_eth_wire_ns(s, size),
+                            now + ARRAY_SIZE(s->rx_fifo) *
+                            sgi_mace_eth_wire_ns(s, 1514));
     }
     s->rx_sequence = (s->rx_sequence + 1) & 31;
     deferred = s->rx_delay || s->rx_pending;
@@ -1232,7 +1244,7 @@ static const VMStateDescription vmstate_sgi_mace_eth_tx_done = {
 
 static const VMStateDescription vmstate_sgi_mace_eth = {
     .name = TYPE_SGI_MACE_ETH,
-    .version_id = 1,
+    .version_id = 2,
     .minimum_version_id = 1,
     .post_load = sgi_mace_eth_post_load,
     .fields = (const VMStateField[]) {
@@ -1270,6 +1282,7 @@ static const VMStateDescription vmstate_sgi_mace_eth = {
         VMSTATE_BOOL(mdio_busy, SGIMACEEthState),
         VMSTATE_BOOL(mdio_pending_read, SGIMACEEthState),
         VMSTATE_TIMER_PTR(mdio_timer, SGIMACEEthState),
+        VMSTATE_INT64_V(rx_wire_ns, SGIMACEEthState, 2),
         VMSTATE_END_OF_LIST()
     },
     .subsections = (const VMStateDescription * const []) {

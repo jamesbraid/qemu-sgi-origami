@@ -5789,7 +5789,8 @@ static void test_rx_underflow_deadline(void)
     sgi_wait_socket_read(sv[0]);
     qtest_clock_step(qts, wire - 1);
     g_assert_cmphex(qtest_readq(qts, ETH_BASE + INT_STATUS) & 0x40, ==, 0);
-    qtest_clock_step(qts, 1);
+    /* The 16 short frames' 84 wire bytes each, then the waiting one. */
+    qtest_clock_step(qts, 1 + 16 * 84 * 80);
     g_assert_cmphex(qtest_readq(qts, ETH_BASE + INT_STATUS) & 0x40, ==, 0x40);
 
     take_frame(qts, 0, 0);
@@ -5806,6 +5807,36 @@ static void test_rx_underflow_deadline(void)
     wait_rx_status(qts, METH_CLUSTER(1));
     qtest_clock_step(qts, wire);
     g_assert_cmphex(qtest_readq(qts, ETH_BASE + INT_STATUS) & 0x40, ==, 0);
+    qtest_quit(qts);
+    close(sv[0]);
+    close(sv[1]);
+}
+
+/* A burst fills the ring at once; a wire would have taken 16 frame times. */
+static void test_rx_underflow_burst(void)
+{
+    const int64_t wire = 1538 * 80;
+    uint8_t frame[1514] = {};
+    int sv[2];
+    QTestState *qts = meth_start(sv);
+
+    rx_sequence_frame(frame, 0);
+    for (unsigned burst = 0; burst < 4; burst++) {
+        for (unsigned i = 0; burst && i < 16; i++) {
+            qtest_writeq(qts, ETH_BASE + RX_FIFO_PORT, METH_CLUSTER(i));
+        }
+        for (unsigned i = 0; i < 16; i++) {
+            socket_send_frame(sv[0], frame, sizeof(frame));
+        }
+        wait_fifo_count(qts, 0);
+    }
+    socket_send_frame(sv[0], frame, sizeof(frame));
+    sgi_wait_socket_read(sv[0]);
+    qtest_clock_step(qts, 15 * wire);
+    g_assert_cmphex(qtest_readq(qts, ETH_BASE + INT_STATUS) & 0x40, ==, 0);
+    /* The host running ahead for longer must not push it further out. */
+    qtest_clock_step(qts, 2 * wire);
+    g_assert_cmphex(qtest_readq(qts, ETH_BASE + INT_STATUS) & 0x40, ==, 0x40);
     qtest_quit(qts);
     close(sv[0]);
     close(sv[1]);
@@ -6351,6 +6382,8 @@ int main(int argc, char **argv)
                    test_tx_done_migration);
     qtest_add_func("/sgi/mace/ethernet/rx-underflow-deadline",
                    test_rx_underflow_deadline);
+    qtest_add_func("/sgi/mace/ethernet/rx-underflow-burst",
+                   test_rx_underflow_burst);
     qtest_add_func("/sgi/mace/ethernet/rx-underflow-irix",
                    test_rx_underflow_irix);
     qtest_add_func("/sgi/mace/ethernet/rx-waiting-reset-release",

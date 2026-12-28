@@ -282,7 +282,7 @@ Bits 7:0 are event flags, cleared by writing one
      - Receive cluster FIFO underflow
      - Set when a frame arrives with no buffer queued. The ``o2`` machine's
        variant keeps a network frame waiting until a buffer is posted and
-       sets the bit a frame time later (`Receive`_).
+       sets the bit when a wire would have delivered it (`Receive`_).
    * - 7
      - Receive DMA FIFO overflow
      - Never set: model DMA completes at once, so no internal FIFO fills.
@@ -509,13 +509,15 @@ devices/mace_ethernet/driver-questions.md#receive-cluster-underflow
 
 The ``o2`` machine's variant keeps the network frame in QEMU's queue until
 software posts a buffer, so that a burst from the network backend arrives
-whole. With the FIFO empty it sets bit 6 only after the waiting frame's time on
-the wire at the negotiated speed, counting preamble, FCS and gap (123 us for
-1514 bytes at 100 Mb/s), and only if no buffer has been posted by then. This is
-our *approximation* of link pacing: the backend delivers a burst far faster
-than a wire, and IRIX counts an input error for each underflow it sees. The
-chips repository gives no other bound, since whether a short frame can wait in
-the chip's own receive buffers is *unknown*.
+whole. With the FIFO empty it sets bit 6 only when the waiting frame would have
+arrived over the wire at the negotiated speed, behind the frames already
+delivered, counting preamble, FCS and gap (123 us for 1514 bytes at 100 Mb/s),
+and only if no buffer has been posted by then. It counts at most 16 full frames
+of delivered wire time ahead of the clock. This is our *approximation* of link
+pacing: the backend delivers a burst far faster than a wire, and IRIX counts an
+input error for each underflow it sees. The chips repository gives no other
+bound, since whether a short frame can wait in the chip's own receive buffers
+is *unknown*.
 
 This host flow control is also an *approximation* in losing no frame where
 hardware would drop some. After an acknowledge with the FIFO still empty and a
