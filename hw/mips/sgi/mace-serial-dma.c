@@ -16,6 +16,9 @@
                       R_MACE_SERIAL_DMA_CHANNEL_CONTROL_THRESHOLD_MASK)
 #define RING_BASE_MASK (~(MACE_SERIAL_DMA_RING_BASE_ALIGN - 1))
 #define RING_CAPACITY 0xfe0
+#define UART_MCR_LOOP 0x10
+/* Above the slowest character: prescaler 31.5, divisor 65535, 12 bits. */
+#define RX_CHAR_MAX_NS (20 * NANOSECONDS_PER_SECOND)
 #define THRESHOLD(name) MACE_SERIAL_DMA_CHANNEL_CONTROL_THRESHOLD_##name
 
 static unsigned channel_depth(MACESerialChannel *c)
@@ -372,6 +375,10 @@ static void rx_service(MACESerialChannel *c)
     SerialState *uart = c->dma->uart[c->port];
     bool overrun;
 
+    delay_update(c);
+    if (!c->delay_remaining) {
+        c->delaying = false;
+    }
     if (!channel_eligible(c)) {
         return;
     }
@@ -382,7 +389,8 @@ static void rx_service(MACESerialChannel *c)
         }
     }
     if (channel_depth(c) != RING_CAPACITY) {
-        for (unsigned work = 0; work < 16 && c->count < 16; work++) {
+        for (unsigned work = 0;
+             work < 16 && c->count < 16 && !c->delaying; work++) {
             uint8_t byte, status;
 
             if (serial_modem_irq_pending(uart)) {
@@ -394,6 +402,16 @@ static void rx_service(MACESerialChannel *c)
             }
             overrun |= !!(status & 2);
             rx_append(c, byte, status);
+            /* One per character time; the model's loopback TX is unpaced. */
+            if (!(uart->mcr & UART_MCR_LOOP)) {
+                c->delaying = true;
+                /* Prescaler values below 1 divide by 1. */
+                c->delay_remaining =
+                    muldiv64(uart->char_transmit_time,
+                             MAX(c->dma->prescale[c->port], 2),
+                             MACE_SERIAL_PRESCALE_DEFAULT);
+                delay_update(c);
+            }
             if (overrun) {
                 break;
             }
@@ -407,7 +425,7 @@ static void rx_service(MACESerialChannel *c)
         c->event = true;
     }
     if (channel_eligible(c) && channel_depth(c) != RING_CAPACITY &&
-        (serial_dma_line_status(uart) & 1)) {
+        !c->delaying && (serial_dma_line_status(uart) & 1)) {
         qemu_bh_schedule(c->dma->bh);
     }
 }
@@ -473,6 +491,7 @@ void mace_serial_dma_reset(MACESerialDMA *s)
         channel_reset(&s->channel[i]);
     }
     s->modem_pause[0] = s->modem_pause[1] = false;
+    s->prescale[0] = s->prescale[1] = MACE_SERIAL_PRESCALE_DEFAULT;
     serial_update_irq(s);
 }
 
@@ -502,12 +521,15 @@ int mace_serial_dma_post_load(MACESerialDMA *s)
 
         if ((c->read & ~POINTER_MASK) || (c->write & ~POINTER_MASK) ||
             (c->control & ~CONTROL_MASK) || c->count > 16 || c->pair >= 16 ||
-            c->delay_remaining < 0 || c->delay_remaining > 255 * SCALE_MS ||
-            (c->receive && (c->delaying || c->pair ||
-                            (c->staged && !c->count))) ||
+            c->delay_remaining < 0 ||
+            c->delay_remaining > (c->receive ? RX_CHAR_MAX_NS :
+                                  255 * SCALE_MS) ||
+            (c->receive && (c->pair || (c->staged && !c->count))) ||
             (!c->receive && c->count) ||
-            (!c->staged && (c->count || c->pair || c->delaying)) ||
-            (c->delaying && c->data[c->pair / 4 * 8 + c->pair % 4] >> 6 != 3)) {
+            (!c->staged && (c->count || c->pair)) ||
+            (!c->receive && c->delaying &&
+             (!c->staged ||
+              c->data[c->pair / 4 * 8 + c->pair % 4] >> 6 != 3))) {
             return -EINVAL;
         }
         timer_del(c->timer);
@@ -542,13 +564,46 @@ static const VMStateDescription vmstate_mace_serial_channel = {
     },
 };
 
+static bool serial_prescale_needed(void *opaque)
+{
+    MACESerialDMA *s = opaque;
+
+    return s->prescale[0] != MACE_SERIAL_PRESCALE_DEFAULT ||
+           s->prescale[1] != MACE_SERIAL_PRESCALE_DEFAULT;
+}
+
+static const VMStateDescription vmstate_mace_serial_prescale = {
+    .name = "sgi-mace/serial-dma/prescale",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = serial_prescale_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT8_ARRAY(prescale, MACESerialDMA, 2),
+        VMSTATE_END_OF_LIST()
+    },
+};
+
+/* A stream without the subsection has the default. */
+static int serial_dma_pre_load(void *opaque)
+{
+    MACESerialDMA *s = opaque;
+
+    s->prescale[0] = s->prescale[1] = MACE_SERIAL_PRESCALE_DEFAULT;
+    return 0;
+}
+
 const VMStateDescription vmstate_mace_serial_dma = {
     .name = "sgi-mace/serial-dma",
     .version_id = 1,
+    .pre_load = serial_dma_pre_load,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT8_EQUAL(ring_offsets, MACESerialDMA),
         VMSTATE_STRUCT_ARRAY(channel, MACESerialDMA, 4, 0,
                              vmstate_mace_serial_channel, MACESerialChannel),
         VMSTATE_END_OF_LIST()
+    },
+    .subsections = (const VMStateDescription * const []) {
+        &vmstate_mace_serial_prescale,
+        NULL
     },
 };

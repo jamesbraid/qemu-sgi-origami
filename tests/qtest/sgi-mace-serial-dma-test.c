@@ -193,6 +193,13 @@ static void peer_set(SerialFixture *t, unsigned port,
         path, property, value);
 }
 
+/* Let the previous character's time pass before the next arrives. */
+static void peer_receive(SerialFixture *t, unsigned port, uint8_t byte)
+{
+    qtest_clock_step(t->qts, 1000000);
+    peer_set(t, port, "receive", byte);
+}
+
 static void test_registers(void)
 {
     QTestState *s = qtest_init("-M none -cpu R10000 -device sgi-mace,id=mace");
@@ -396,8 +403,11 @@ static void test_rx_packet(void)
             qtest_writeq(t.qts, base + 0x20, 0x400);
             qtest_writeq(t.qts, base + 0x20, 0);
             qtest_writeb(t.qts, uart_address(p) + 0x200, count == 1 ? 0 : 0xc7);
-            g_assert_cmpint(write(t.uart[p], data, count), ==, count);
-            sgi_wait_socket_read(t.uart[p]);
+            /* Loopback is unpaced, so one block can carry every pair. */
+            qtest_writeb(t.qts, uart_address(p) + 0x400, 0x10);
+            for (unsigned i = 0; i < count; i++) {
+                qtest_writeb(t.qts, uart_address(p), data[i]);
+            }
             /* RX ignores the PIO bank selector and interrupt enable. */
             qtest_writeb(t.qts, uart_address(p) + 0x300, 0x83);
             qtest_writeq(t.qts, base + 0x20, 0x200);
@@ -409,6 +419,7 @@ static void test_rx_packet(void)
             qtest_writeb(t.qts, uart_address(p) + 0x300, 3);
             qtest_writeq(t.qts, base + 0x28, 32);
             g_assert_cmphex(qtest_readq(t.qts, base + 0x38), ==, 0);
+            qtest_writeb(t.qts, uart_address(p) + 0x400, 0);
         }
     }
     fixture_stop(&t);
@@ -448,7 +459,7 @@ static void test_rx_errors(void)
 
             qtest_writeq(t.qts, base + 0x20, 0x400);
             qtest_writeq(t.qts, base + 0x20, 0);
-            peer_set(&t, p, "receive", 0xa7);
+            peer_receive(&t, p, 0xa7);
             peer_set(&t, p, "line-errors", error);
             qtest_writeq(t.qts, base + 0x20, 0x200);
             pointer_wait(&t, base + 0x30, 32);
@@ -459,7 +470,7 @@ static void test_rx_errors(void)
             if (error == 2) {
                 g_assert_true(qtest_readq(t.qts, RING + 0x10) &
                               (1U << (25 + p * 6)));
-                peer_set(&t, p, "receive", 0x35);
+                peer_receive(&t, p, 0x35);
                 qtest_writeq(t.qts, base + 0x28, 32);
                 qtest_writeq(t.qts, base + 0x20, 0);
                 qtest_writeq(t.qts, base + 0x20, 0x200);
@@ -531,11 +542,11 @@ static void test_rx_full_wrap(void)
         qtest_writeb(t.qts, uart_address(p) + 0x100, 1);
         qtest_writeq(t.qts, base + 0x20, 0x200);
         for (unsigned i = 0; i < 127; i++) {
-            peer_set(&t, p, "receive", i);
+            peer_receive(&t, p, i);
             pointer_wait(&t, base + 0x30, (i + 1) * 32);
         }
         g_assert_cmphex(qtest_readq(t.qts, base + 0x38), ==, 0xfe0);
-        peer_set(&t, p, "receive", 0xe3);
+        peer_receive(&t, p, 0xe3);
         g_assert_false(qtest_readq(t.qts, RING + 0x10) & (1U << (20 + 6 * p)));
         qtest_writeq(t.qts, base + 0x20, 0);
         g_assert_true(qtest_readq(t.qts, RING + 0x10) & (1U << (20 + 6 * p)));
@@ -548,7 +559,7 @@ static void test_rx_full_wrap(void)
         g_assert_cmpint(pread(t.fd, block, 32, 0x5fe0 + p * 0x2000), ==, 32);
         g_assert_cmphex(block[0], ==, 0x80);
         g_assert_cmphex(block[4], ==, 0xe3);
-        peer_set(&t, p, "receive", 0x72);
+        peer_receive(&t, p, 0x72);
         qtest_writeq(t.qts, base + 0x28, 64);
         pointer_wait(&t, base + 0x30, 32);
         g_assert_cmpint(pread(t.fd, block, 32, 0x5000 + p * 0x2000), ==, 32);
@@ -632,7 +643,7 @@ static void test_no_ecc_view(void)
     pointer_wait(&t, BASE + 0x4008, 32);
     uart_expect(&t, 1, (const uint8_t *)"N", 1);
     qtest_writeq(t.qts, BASE + 0x20, 0x200);
-    peer_set(&t, 0, "receive", 'E');
+    peer_receive(&t, 0, 'E');
     pointer_wait(&t, BASE + 0x30, 32);
     g_assert_cmpint(pread(t.fd, actual, 32, 0x5000), ==, 32);
     g_assert_cmphex(actual[4], ==, 'E');
@@ -737,10 +748,10 @@ static void test_migrate_rx_full(void)
 
     qtest_writeq(from.qts, BASE + 0x20, 0x200);
     for (unsigned i = 0; i < 127; i++) {
-        peer_set(&from, 0, "receive", i);
+        peer_receive(&from, 0, i);
         pointer_wait(&from, BASE + 0x30, (i + 1) * 32);
     }
-    peer_set(&from, 0, "receive", 0xe7);
+    peer_receive(&from, 0, 0xe7);
     qtest_qmp_assert_success(to.qts,
         "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
     sgi_migrate_stopped(from.qts, uri);
@@ -783,7 +794,7 @@ static void test_rx_thresholds(void)
     qtest_writeq(t.qts, BASE + 0x20, 0x200);
     for (unsigned depth = 0; depth <= 127; depth++) {
         if (depth) {
-            peer_set(&t, 0, "receive", depth);
+            peer_receive(&t, 0, depth);
             pointer_wait(&t, BASE + 0x30, depth * 32);
         }
         for (unsigned sel = 0; sel < 8; sel++) {
@@ -842,17 +853,17 @@ static void test_rx_overrun_stops(void)
         qtest_writeq(t.qts, BASE + 0x20, 0x200);
         if (full) {
             for (unsigned i = 0; i < 127; i++) {
-                peer_set(&t, 0, "receive", i);
+                peer_receive(&t, 0, i);
                 pointer_wait(&t, BASE + 0x30, (i + 1) * 32);
             }
         }
         if (full) {
-            peer_set(&t, 0, "receive", 0x57);
+            peer_receive(&t, 0, 0x57);
         }
         peer_set(&t, 0, "line-errors", 2);
         g_assert_true(qtest_readq(t.qts, RING + 0x10) & (1U << 25));
         g_assert_cmphex(qtest_readq(t.qts, BASE + 0x30), ==, full ? 0xfe0 : 0);
-        peer_set(&t, 0, "receive", 0x37);
+        peer_receive(&t, 0, 0x37);
         if (full) {
             qtest_writeq(t.qts, BASE + 0x28, 32);
         }
@@ -876,7 +887,7 @@ static void test_migrate_faults(void)
     qtest_writeq(from.qts, BASE + 0x10, 32);
     qtest_writeq(from.qts, BASE, 0x200);
     qtest_writeq(from.qts, BASE + 0x20, 0x200);
-    peer_set(&from, 0, "receive", 0x47);
+    peer_receive(&from, 0, 0x47);
     g_assert_cmphex(qtest_readq(from.qts, BASE + 0x30), ==, 0);
     g_assert_false(qtest_readq(from.qts, RING + 0x10) & (1U << 25));
     qtest_writeq(from.qts, BASE + 0x4020, 0x200);
@@ -891,7 +902,7 @@ static void test_migrate_faults(void)
         qtest_writeq(to.qts, BASE + offset, 0);
         qtest_writeq(to.qts, BASE + offset, 0x200);
     }
-    peer_set(&to, 0, "receive", 0x63);
+    peer_receive(&to, 0, 0x63);
     g_assert_cmphex(qtest_readq(to.qts, BASE + 8), ==, 0);
     g_assert_cmphex(qtest_readq(to.qts, BASE + 0x30), ==, 0);
     uart_empty(&to, 0);
@@ -975,6 +986,7 @@ static void test_rx_long_input(void)
         uint8_t block[32];
 
         if (qtest_readq(t.qts, BASE + 0x30) == position) {
+            qtest_clock_step(t.qts, 100000);
             sgi_wait_pause(&wait, 1000);
             continue;
         }
@@ -1159,7 +1171,7 @@ static void test_ring_address_classes(void)
                     qtest_writeq(t.qts, base + 0x10, 32);
                     qtest_writeq(t.qts, base, 0x200);
                     qtest_writeq(t.qts, base + 0x20, 0x2a0);
-                    peer_set(&t, p, "receive", 0x91 - p * 0x56);
+                    peer_receive(&t, p, 0x91 - p * 0x56);
                     if (succeeds) {
                         uint8_t *rx = expected + 0x5000 + p * 0x2000;
 
@@ -1245,7 +1257,7 @@ static void test_ring_address_faults(void)
                                     ==, miss);
                 }
                 qtest_writeq(t.qts, base + 0x20, 0x200);
-                peer_set(&t, p, "receive", 0x37 + p * 0x41);
+                peer_receive(&t, p, 0x37 + p * 0x41);
                 g_assert_cmphex(qtest_readq(t.qts, base + 8), ==, 0);
                 g_assert_cmphex(qtest_readq(t.qts, base + 0x30), ==, 0);
                 g_assert_true(qtest_readq(t.qts, RING + 0x10) &
@@ -1318,11 +1330,11 @@ static void test_low_ring_wrap(void)
             uart_empty(&t, p);
             qtest_writeq(t.qts, base + 0x20, 0x200);
             for (unsigned i = 0; i < 127; i++) {
-                peer_set(&t, p, "receive", i ^ (p ? 0xb3 : 0x59));
+                peer_receive(&t, p, i ^ (p ? 0xb3 : 0x59));
                 pointer_wait(&t, base + 0x30, (i + 1) * 32);
             }
             qtest_writeq(t.qts, base + 0x28, 32);
-            peer_set(&t, p, "receive", 0xe7 - p);
+            peer_receive(&t, p, 0xe7 - p);
             pointer_wait(&t, base + 0x30, 0);
             g_assert_cmpint(pread(t.fd, actual, 32,
                                    backing + 0x5fe0 + p * 0x2000), ==, 32);
@@ -1366,7 +1378,7 @@ static void test_migrate_low_ring(void)
         uart_expect(&from, p, (const uint8_t[]){ 0x39 + p }, 1);
         qtest_writeq(from.qts, base, 0);
         qtest_writeq(from.qts, base + 0x20, 0x200);
-        peer_set(&from, p, "receive", 0x72 + p);
+        peer_receive(&from, p, 0x72 + p);
         pointer_wait(&from, base + 0x30, 32);
     }
     qtest_qmp_assert_success(to.qts,
@@ -1442,6 +1454,163 @@ static void test_migrate_ring_policy_mismatch(void)
     fixture_stop(&from);
 }
 
+/* Start, eight data bits and stop at 115200 / 12 = 9600 baud. */
+#define CHAR_9600_NS 1041666
+#define CHAR_1200_NS 8333333
+
+static void uart_divisor(SerialFixture *t, uint8_t divisor)
+{
+    qtest_writeb(t->qts, uart_address(0) + 0x300, 0x83);
+    qtest_writeb(t->qts, uart_address(0), divisor);
+    qtest_writeb(t->qts, uart_address(0) + 0x300, 3);
+}
+
+/* Each paced character takes one 32-byte block of its own. */
+static void rx_block_expect(SerialFixture *t, unsigned index, uint8_t byte)
+{
+    uint8_t block[32];
+
+    pointer_wait(t, BASE + 0x30, (index + 1) * 32);
+    g_assert_cmpint(pread(t->fd, block, 32, 0x5000 + index * 32), ==, 32);
+    g_assert_cmphex(block[0], ==, 0x80);
+    g_assert_cmphex(block[4], ==, byte);
+    g_assert_cmphex(block[1], ==, 0);
+}
+
+/* The character after @count arrives @ns from now and not before. */
+static void rx_after(SerialFixture *t, unsigned count, int64_t ns,
+                     uint8_t byte)
+{
+    qtest_clock_step(t->qts, ns - 1000);
+    g_assert_cmphex(qtest_readq(t->qts, BASE + 0x30), ==, count * 32);
+    qtest_clock_step(t->qts, 1000);
+    rx_block_expect(t, count, byte);
+}
+
+static void rx_burst(SerialFixture *t, unsigned count)
+{
+    uint8_t bytes[64];
+
+    g_assert_cmpuint(count, <=, sizeof(bytes));
+    for (unsigned i = 0; i < count; i++) {
+        bytes[i] = 0x23 + 5 * i;
+    }
+    uart_divisor(t, 12);
+    qtest_writeb(t->qts, uart_address(0) + 0x200, 0xc7);
+    qtest_writeq(t->qts, BASE + 0x20, 0x200);
+    g_assert_cmpint(write(t->uart[0], bytes, count), ==, count);
+}
+
+static void test_rx_paced(void)
+{
+    /* Else the clock's once-a-second update can land among the timers. */
+    SerialFixture t =
+        fixture_start_extra("-rtc base=2026-01-01T00:00:00,clock=vm");
+    uint8_t block[32] = { 0 };
+    int64_t idle;
+
+    rx_burst(&t, 64);
+    rx_block_expect(&t, 0, 0x23);
+    for (unsigned i = 1; i < 64; i++) {
+        rx_after(&t, i, CHAR_9600_NS, 0x23 + 5 * i);
+    }
+    /* Once idle, a 100 ms transmit delay is the only timer left. */
+    idle = qtest_clock_step(t.qts, 10 * CHAR_9600_NS);
+    packet_pair(block, 0, 0xc0, 100);
+    ring_write(&t, 0, 0, block, 32);
+    qtest_writeq(t.qts, BASE, 0);
+    qtest_writeq(t.qts, BASE + 0x10, 32);
+    qtest_writeq(t.qts, BASE, 0x200);
+    g_assert_cmpint(qtest_clock_step_next(t.qts) - idle, ==, 100 * 1000000);
+    fixture_stop(&t);
+}
+
+static void test_rx_baud_change(void)
+{
+    SerialFixture t = fixture_start();
+
+    rx_burst(&t, 4);
+    rx_block_expect(&t, 0, 0x23);
+    /* The character in flight keeps its time; the next one takes the new. */
+    uart_divisor(&t, 96);
+    rx_after(&t, 1, CHAR_9600_NS, 0x28);
+    rx_after(&t, 2, CHAR_1200_NS, 0x2d);
+    uart_divisor(&t, 12);
+    rx_after(&t, 3, CHAR_1200_NS, 0x32);
+    fixture_stop(&t);
+}
+
+static void test_migrate_rx_paced(void)
+{
+    SerialFixture from = fixture_start();
+    SerialFixture to = fixture_start_extra("-incoming defer");
+    g_autofree char *path = g_build_filename(from.dir, "migration", NULL);
+    g_autofree char *uri = g_strdup_printf("unix:%s", path);
+
+    rx_burst(&from, 8);
+    sgi_wait_socket_read(from.uart[0]);
+    rx_block_expect(&from, 0, 0x23);
+    qtest_clock_step(from.qts, CHAR_9600_NS / 2);
+    qtest_qmp_assert_success(to.qts,
+        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    sgi_migrate_stopped(from.qts, uri);
+    sgi_wait_migration(to.qts, "completed");
+    rx_after(&to, 1, CHAR_9600_NS - CHAR_9600_NS / 2, 0x28);
+    for (unsigned i = 2; i < 8; i++) {
+        rx_after(&to, i, CHAR_9600_NS, 0x23 + 5 * i);
+    }
+    fixture_stop(&to);
+    g_unlink(path);
+    fixture_stop(&from);
+}
+
+/*
+ * As IRIX sets 9600 baud: the TI prescaler at 5.5 (11 half steps) on a
+ * 22.1184 MHz input, then divisor 26.
+ */
+static void test_rx_prescaler(void)
+{
+    const int64_t ns = 10 * 26 * 16 * 11 * 1000000000LL / (2 * 22118400);
+    SerialFixture from = fixture_start();
+    SerialFixture to = fixture_start_extra("-incoming defer");
+    g_autofree char *path = g_build_filename(from.dir, "migration", NULL);
+    g_autofree char *uri = g_strdup_printf("unix:%s", path);
+
+    qtest_writeb(from.qts, uart_address(0) + 0x300, 0x80);
+    qtest_writeb(from.qts, uart_address(0) + 0x700, 11);
+    qtest_writeb(from.qts, uart_address(0), 26);
+    qtest_writeb(from.qts, uart_address(0) + 0x300, 3);
+    qtest_writeb(from.qts, uart_address(0) + 0x200, 0xc7);
+    qtest_writeq(from.qts, BASE + 0x20, 0x200);
+    g_assert_cmpint(write(from.uart[0], "abc", 3), ==, 3);
+    sgi_wait_socket_read(from.uart[0]);
+    rx_block_expect(&from, 0, 'a');
+    rx_after(&from, 1, ns, 'b');
+    qtest_qmp_assert_success(to.qts,
+        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    sgi_migrate_stopped(from.qts, uri);
+    sgi_wait_migration(to.qts, "completed");
+    rx_after(&to, 2, ns, 'c');
+    fixture_stop(&to);
+    g_unlink(path);
+    fixture_stop(&from);
+}
+
+/* The model's transmitter is unpaced, so loopback receive must keep up. */
+static void test_rx_loopback_unpaced(void)
+{
+    SerialFixture t = fixture_start();
+
+    uart_divisor(&t, 12);
+    qtest_writeb(t.qts, uart_address(0) + 0x400, 0x10);
+    qtest_writeq(t.qts, BASE + 0x20, 0x200);
+    qtest_writeb(t.qts, uart_address(0), 'a');
+    rx_block_expect(&t, 0, 'a');
+    qtest_writeb(t.qts, uart_address(0), 'b');
+    rx_block_expect(&t, 1, 'b');
+    fixture_stop(&t);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -1490,5 +1659,13 @@ int main(int argc, char **argv)
                    test_modem_event_time);
     qtest_add_func("/sgi/mace-serial-dma/uart-gpio-levels",
                    test_uart_gpio_levels);
+    qtest_add_func("/sgi/mace-serial-dma/rx-paced", test_rx_paced);
+    qtest_add_func("/sgi/mace-serial-dma/rx-baud-change",
+                   test_rx_baud_change);
+    qtest_add_func("/sgi/mace-serial-dma/migrate-rx-paced",
+                   test_migrate_rx_paced);
+    qtest_add_func("/sgi/mace-serial-dma/rx-prescaler", test_rx_prescaler);
+    qtest_add_func("/sgi/mace-serial-dma/rx-loopback-unpaced",
+                   test_rx_loopback_unpaced);
     return g_test_run();
 }

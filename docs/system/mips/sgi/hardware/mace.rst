@@ -945,9 +945,14 @@ The model uses QEMU's 16550A with a 16-byte FIFO and a base clock of
 connects to the machine's first ``-serial`` backend through the
 ``chardev-a`` property, and port 2 to the second through ``chardev-b``.
 The register test profile accepts one host serial backend only. Interrupts set status bits 20 and
-26. The specification's extra register at the scratch address when
-DLAB is set (the IR encoder select and clock prescaler) is absent: access
-logs ``LOG_UNIMP``, reads 0 and drops writes.
+26. At the scratch address with DLAB set, a write keeps bits 5:0 as the
+TI part's clock prescaler, in half steps of a 22.1184 MHz input
+(:src:`ti-tl16pir552-slls222a p. 33`); IRIX programs 5.5 for 9600 baud and 3
+for 38400 and 115200, then a divisor for that clock, *observed*. The model
+starts at 12, which gives the 1.8432 MHz that Linux and OpenBSD assume, an
+*approximation*. Only DMA receive pacing uses it; the UART's receive timeout
+and the rate reported to the host backend do not. The IR select bits log
+``LOG_UNIMP`` and a read logs ``LOG_UNIMP`` and returns 0.
 
 Serial DMA
 ----------
@@ -1020,6 +1025,12 @@ with these particulars:
   memory-error status bit. A receive channel has no memory-error status
   bit in the specification and gets none in the model.
 - A receive overrun stops DMA and raises the overrun bit.
+- The receive channel takes one character from the UART per character
+  time (start, data, parity and stop bits at the programmed prescaler
+  and divisor), the first at once, and publishes each in a block of its
+  own; the full FIFO holds the host backend back. A baud change applies
+  from the next character. The transmit channel and DMA-off receive are
+  not paced, nor is receive in loopback, each an *approximation*.
 - Software writes to a hardware-owned pointer or to a depth register log
   ``LOG_GUEST_ERROR`` and are ignored. A pointer write that advances the
   software-owned pointer past the ring's capacity is ignored.
@@ -2151,8 +2162,8 @@ Model limits
   specification puts on the low view.
 - Peripheral registers are 64-bit only, except where noted.
 - The PS/2 ports have no serial timing and no frame errors.
-- The TI Super I/O IR and prescaler register is unsupported. The
-  clock-tree of the UARTs is a software view.
+- The TI Super I/O IR select is unsupported and the prescaler paces only
+  DMA receive. The clock-tree of the UARTs is a software view.
 - The codec is a functional model; see :doc:`ad1843`.
 - Migration works only between identical builds.
 
@@ -2176,7 +2187,7 @@ Tests
 - ``tests/qtest/sgi-mace-serial-dma-test.c`` covers the ring address
   classes and faults, registers, base validation, transmit and receive
   thresholds, packet counts, delay, modem pause, errors, backpressure,
-  access widths and migration.
+  access widths, receive pacing and migration.
 - ``tests/qtest/sgi-mace-audio-test.c`` covers the controller registers,
   the codec model, power timing, thresholds, DMA formats, faults and wrap,
   timestamps, mixing and migration.
