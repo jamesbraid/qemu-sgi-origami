@@ -62,21 +62,26 @@ pub trait Backend: Send {
     fn upload(&mut self, _off: u64, _bytes: &[u8]) -> Result<(), Failure> {
         Ok(())
     }
+    /// The vertex program over `states`; a back end without a board copy.
     fn vertices(
         &mut self,
-        prog: &VertexProgram,
-        consts: &[[u32; 4]; vertex::CONSTS],
-        states: &mut [VertexState],
-    ) -> Result<(), Failure>;
+        _prog: &VertexProgram,
+        _consts: &[[u32; 4]; vertex::CONSTS],
+        _states: &mut [VertexState],
+    ) -> Result<(), Failure> {
+        Err(Failure::Device("the back end draws whole".into()))
+    }
     /// Run the ALU instructions of indirection level `level` (the texture
     /// phase before it is the engine's).
     fn fragments(
         &mut self,
-        prog: &FragmentProgram,
-        level: usize,
-        consts: &[[u32; 4]; fragment::CONSTS],
-        states: &mut [FragmentState],
-    ) -> Result<(), Failure>;
+        _prog: &FragmentProgram,
+        _level: usize,
+        _consts: &[[u32; 4]; fragment::CONSTS],
+        _states: &mut [FragmentState],
+    ) -> Result<(), Failure> {
+        Err(Failure::Device("the back end draws whole".into()))
+    }
     /// Run the vertex program, set up and shade `prims` into the board copy inside `clip`. It may
     /// run later, but before anything queued after it; resident back ends only.
     fn draw(
@@ -106,7 +111,9 @@ pub trait Backend: Send {
         Err(Failure::Device("no board copy".into()))
     }
     /// `src` is `mode.source_len()` bytes, `out` is `width * height` words.
-    fn scanout(&mut self, mode: &Mode, src: &[u8], out: &mut [u32]) -> Result<(), Failure>;
+    fn scanout(&mut self, _mode: &Mode, _src: &[u8], _out: &mut [u32]) -> Result<(), Failure> {
+        Err(Failure::Device("the back end draws whole".into()))
+    }
 }
 
 pub struct Cpu;

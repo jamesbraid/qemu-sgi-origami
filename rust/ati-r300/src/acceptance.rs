@@ -177,6 +177,8 @@ pub struct Bench {
     /// Where the next ring packet goes: a bench that takes over a saved CP state sets it.
     pub wptr: u32,
     notified: Arc<std::sync::atomic::AtomicU32>,
+    /// `poke`s not yet reported to the engine.
+    stored: std::sync::Mutex<Vec<(u64, u64)>>,
 }
 
 pub fn f(v: f32) -> u32 {
@@ -261,6 +263,7 @@ impl Bench {
             board,
             wptr: 0,
             notified,
+            stored: Default::default(),
         };
         b.program_cp();
         b
@@ -280,12 +283,18 @@ impl Bench {
     }
 
     pub fn wr(&mut self, off: u32, val: u32) {
-        assert_eq!(self.eng.write(off, 32, val as u64), sgi_engine::Write::Done);
+        let done = self.eng.write(off, 32, val as u64);
+        // A faulted engine takes no more writes.
+        assert!(
+            done == sgi_engine::Write::Done || self.fault().is_some(),
+            "{done:?}"
+        );
     }
 
     pub fn rd(&mut self, off: u32) -> u32 {
         match self.eng.read(off, 32) {
             sgi_engine::Read::Value(v) => v as u32,
+            _ if self.fault().is_some() => 0,
             other => panic!("read {off:#x}: {other:?}"),
         }
     }
@@ -307,6 +316,10 @@ impl Bench {
             for &w in piece {
                 self.ram.put(RING + 4 * self.wptr, &[w]);
                 self.wptr = (self.wptr + 1) % RING_DWORDS;
+            }
+            // What the shell's collect reports at a doorbell.
+            for (off, len) in std::mem::take(&mut *self.stored.lock().unwrap()) {
+                self.eng.guest_stores(off, len);
             }
             self.wr(CP_RB_WPTR, self.wptr);
         }
@@ -360,6 +373,8 @@ impl Bench {
             w[a % 8] = v;
             self.cpu.store(a / 8, u64::from_ne_bytes(w));
         }
+        let stored = (u64::from(off), bytes.len() as u64);
+        self.stored.lock().unwrap().push(stored);
     }
 
     pub fn pixel(&self, x: u32, y: u32) -> u32 {
@@ -744,9 +759,15 @@ pub struct Outcome {
     pub scan: Vec<u32>,
     pub notes: Vec<String>,
     pub stats: DrawStats,
+    pub fault: Option<String>,
 }
 
 fn outcome(mut b: Bench, scan: Vec<u32>) -> Outcome {
+    // A resident back end's draws reach board memory only when read.
+    if let Some((from, end)) = b.eng.owned_span() {
+        b.eng
+            .aperture(from, &mut vec![0; (end - from) as usize], false);
+    }
     let notes = b.notes();
     let host = b.ram.0.lock().unwrap()[..0x1000].to_vec();
     let regs = [b.rd(CP_RB_RPTR), b.rd(CP_RB_WPTR)];
@@ -759,6 +780,7 @@ fn outcome(mut b: Bench, scan: Vec<u32>) -> Outcome {
         scan,
         notes,
         stats: b.eng.stats(),
+        fault: b.fault(),
     }
 }
 

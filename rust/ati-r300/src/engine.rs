@@ -381,8 +381,8 @@ impl<M: HostMem> R300Engine<M> {
         }
     }
 
-    /// Run `f` on the back end. A call it does not support is refused and logged; a back end that
-    /// failed faults the engine, which stops the machine. Nothing re-runs on the CPU. True if `f` ran.
+    /// Run `f` on the back end. One that fails or cannot do the call faults the engine, which
+    /// stops the machine; nothing re-runs on the CPU. True if `f` ran.
     fn offload(
         &mut self,
         what: &str,
@@ -396,12 +396,6 @@ impl<M: HostMem> R300Engine<M> {
         match done {
             Ok(()) => true,
             // GPU mode faults on what it cannot do; nothing is left undrawn in silence.
-            Err(Failure::Unsupported(why)) if !self.backend.resident() => {
-                let name = self.backend.name();
-                self.cp
-                    .note_text(format!("R300: the {name} back end refused {what}: {why}"));
-                false
-            }
             Err(Failure::Unsupported(why) | Failure::Device(why)) => {
                 let name = self.backend.name();
                 self.fail(&format!(

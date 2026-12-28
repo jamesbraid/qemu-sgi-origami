@@ -109,33 +109,6 @@ fn compose_on(ctx: &GpuContext) {
     );
 }
 
-/// First scan-out after device open, printed rather than checked.
-#[test]
-#[ignore]
-fn first_picture_time() {
-    use ati_r300::backend::Backend;
-    for software in [false, true] {
-        let start = std::time::Instant::now();
-        let ctx = GpuContext::open("vulkan", software).expect("an adapter");
-        let opened = start.elapsed();
-        // A guest takes far longer than this from device open to its first picture.
-        std::thread::sleep(std::time::Duration::from_secs(2));
-        let m = mode(&mut Rng(1), 6, None, 1 << 22, 0);
-        let src = vec![0u8; m.source_len()];
-        let mut out = vec![0u32; (m.width * m.height) as usize];
-        let at = std::time::Instant::now();
-        ati_r300::gpu::WgpuBackend::new(ctx.clone())
-            .scanout(&m, &src, &mut out)
-            .unwrap();
-        println!(
-            "FIRSTDRAW scan-out on {}: open {:.1} ms, first picture {:.1} ms",
-            ctx.adapter(),
-            opened.as_secs_f64() * 1e3,
-            at.elapsed().as_secs_f64() * 1e3
-        );
-    }
-}
-
 /// The engine's picture and DAC CRC with board memory on the device, after stores of both kinds.
 #[test]
 fn a_resident_engines_picture_and_crc_match_the_cpu_engines() {

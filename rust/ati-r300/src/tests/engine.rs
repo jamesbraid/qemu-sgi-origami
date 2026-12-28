@@ -859,31 +859,16 @@ impl crate::backend::Backend for CallLimited {
 }
 
 #[test]
-fn a_call_the_back_end_does_not_support_is_refused_and_logged_not_run_on_the_cpu() {
+fn a_call_the_back_end_does_not_support_faults_and_is_not_run_on_the_cpu() {
     let untouched = bench().board.bytes();
     let calls = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
     let mut b = Bench::new(Box::new(CallLimited(calls.clone())));
-    for _ in 0..2 {
-        draw_with(
-            &mut b,
-            &Scene::new(),
-            &LOWER_LEFT,
-            &[FLAT, FLAT, FLAT].concat(),
-            4,
-        );
-    }
-    assert_eq!(
-        calls.load(std::sync::atomic::Ordering::Relaxed),
-        2,
-        "the back end is asked again for the second draw"
-    );
-    assert!(b.eng.fault().is_none(), "a refused call is not a fault");
-    assert_eq!(b.eng.stats().refused, 2);
+    let colors = [FLAT, FLAT, FLAT].concat();
+    draw_with(&mut b, &Scene::new(), &LOWER_LEFT, &colors, 4);
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+    let fault = b.fault().unwrap_or_default();
+    assert!(fault.contains("too many invocations"), "{fault:?}");
     assert!(b.board.bytes() == untouched, "nothing was drawn");
-    assert!(b
-        .notes()
-        .iter()
-        .any(|n| n.contains("limited back end refused the vertex program: too many invocations")));
 }
 
 #[test]

@@ -16,7 +16,7 @@ use ati_r300::raster::{PointRect, Vertex, SUB};
 use ati_r300::rop;
 use ati_r300::scanout::Head;
 use ati_r300::shader::fragment::{FragmentProgram, FragmentState, CONSTS, TEMPS};
-use ati_r300::shader::vertex::{self, VertexProgram, VertexState};
+use ati_r300::shader::vertex::VertexProgram;
 use ati_r300::shader::wgsl::KernelCache;
 use ati_r300::state::{Chip, State};
 use ati_r300::tiling::{Layout, Micro};
@@ -123,12 +123,17 @@ fn config(r: &mut Rng) -> Config {
     cfg
 }
 
-/// `n` points of up to `size` pixels a side, some past the edges.
+/// `n` points of up to `size` pixels a side, some past the edges, under a short program.
 fn scene(seed: u64, n: usize, size: u32) -> Scene {
     let r = &mut Rng(seed);
-    let cfg = config(r);
     let (len, levels) = (1 + r.below(6) as usize, 1 + r.below(2));
-    let prog = program(r, len.max(levels as usize), levels, false);
+    scene_with(r, n, size, (len.max(levels as usize), levels))
+}
+
+/// `scene` under a program of `len` instructions in `levels` indirection levels.
+fn scene_with(r: &mut Rng, n: usize, size: u32, (len, levels): (usize, u32)) -> Scene {
+    let cfg = config(r);
+    let prog = program(r, len, levels, false);
     let consts = constants(r);
     let points = (0..n)
         .map(|_| {
@@ -220,6 +225,19 @@ fn point_draws_leave_the_board_and_counters_the_cpu_leaves() {
     let scenes: Vec<Scene> = (0..24)
         .map(|i| scene(100 + i, 64, 48))
         .chain([scene(7, 4, 600), scene(8, 1300, 12)])
+        // Every code bank and node count.
+        .chain(
+            [
+                (16, 1),
+                (16, 4),
+                (64, 2),
+                (64, 3),
+                (275, 4),
+                (512, 1),
+                (512, 4),
+            ]
+            .map(|p| scene_with(&mut Rng(0x300 + p.0 as u64), 32, 48, p)),
+        )
         .collect();
     for ctx in contexts() {
         let board = Resident::new(&ctx, BOARD).unwrap();
@@ -441,14 +459,12 @@ fn a_resident_back_end_drops_the_pipelines_of_dropped_kernels() {
     for ctx in contexts() {
         let mut be = WgpuBackend::resident(ctx, 1 << 20).unwrap();
         let held = be.vertex_pipelines().1;
-        let consts = [[0; 4]; vertex::CONSTS];
         for i in 0..KernelCache::CAPACITY as u32 + 8 {
             // A distinct output register and write mask, so each kernel's source differs.
             let zero = vsrc(2, 0, [4, 4, 4, 4]);
             let inst = vinst(V_ADD, false, 2, i % 8, 1 + i / 8, [zero; 3]);
             let program = VertexProgram::decode(&[inst]).unwrap();
-            be.vertices(&program, &consts, &mut [VertexState::default()])
-                .unwrap();
+            be.compile_vertex(&program).unwrap();
         }
         assert_eq!(be.vertex_pipelines(), (KernelCache::CAPACITY, held));
     }

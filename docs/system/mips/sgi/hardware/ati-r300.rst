@@ -256,10 +256,8 @@ and ``monitor=vga`` on an X2 (:ref:`prism-graphics-slot`).
 ``x-gpu=on`` is refused at realize, with "the GPU pipeline is not complete; use
 x-gpu=off". The GPU mode lands once, complete and exact, with no hybrid in
 between, so there is no partial GPU path to ask for. ``x-gpu=off`` (the default)
-runs every draw on the CPU. The shader-offload back end of the Rust engine
-(``rust/ati-r300/src/gpu.rs`` and its parity tests) stays in the tree and is
-not reachable from QEMU: the pipeline design reuses its soft-float shader code.
-:ref:`sgi-ati-r300-gpu` states the contract of the mode.
+runs every draw on the CPU. :ref:`sgi-ati-r300-gpu` states the contract of the
+mode.
 
 The device exists only in a QEMU built with ``--enable-rust`` and the Rust GPU
 library, whose build needs ``bindgen`` and links every graphics engine
@@ -756,8 +754,8 @@ Draw path
 =========
 
 The engine runs the vertex and fragment programs in integer soft-float
-(fp32 vertex, fp24 fragment), so a CPU run and a run of the shader-offload
-back end (kept in the tree, unreachable from QEMU) give the same words;
+(fp32 vertex, fp24 fragment), which the GPU pipeline's kernels reproduce word
+for word;
 each draw is rasterised in slices of 32,768 fragments so a large one does not
 hold the machine. The rasteriser, texture unit, blender, stencil and depth
 tests, clipping and the colour and depth buffers are the engine's own
@@ -1735,9 +1733,7 @@ of 255 over 20 steps; the 8-bit pixel is the host's. What the chip rounds to is
 *unknown*.
 
 The texture unit's instruction words and the fragment arithmetic are the same
-on every chip, and the R390 mode changes none of it. The shader-offload back end,
-kept in the tree and unreachable from QEMU, refuses a program that names a temporary above 31 and
-runs everything else.
+on every chip, and the R390 mode changes none of it.
 
 **Limits.** Mesa's R420 limits are 512 ALU, 512 texture instructions, 64
 temporaries, four nodes and 4021 pixels for a render target, a point and a line
@@ -2055,8 +2051,8 @@ order is a *software expectation*: it is what the shipped IRIX GL driver's
 software address routine computes (run in an emulator, both builds agreeing), and
 that the display controller fetches in the same order is *inferred*. No capture
 or silicon check exists. The micro-tile line buffer field (bits 11:10) has no
-effect. The shader-offload back end gets the picture after the CPU has read it
-through the formula into linear rows, so both back ends show the same words.
+effect. The GPU pipeline composes the picture from its own copy of board memory
+through the same formula, so both back ends show the same words.
 
 These cases are refused by name, because no source says what the chip does: a
 tile bit without macro tiling or without X/Y start mode, X/Y mode on a linear
@@ -2222,30 +2218,21 @@ the differences under `Resets`_ and :ref:`sgi-ati-r300-gtt-gpu`. It holds only
 on the sets that the comparisons with the CPU engine run, all in
 ``rust/ati-r300/gpu-parity/tests/``. A software adapter runs a sample of some.
 
-- ``triangles.rs``, setup and raster:
-  ``every_triangle_on_the_sub_pixel_grid_covers_and_interpolates_as_the_engine``,
-  ``random_triangles_slivers_and_edges_on_centres_match_the_engine``,
-  ``clipped_lists_fans_and_strips_match_the_engine``,
-  ``an_empty_box_still_counts_triangles``,
-  ``a_draw_of_several_passes_keeps_primitive_order``,
-  ``the_engines_triangle_scenes_hand_their_fragment_unit_the_same_registers``
-  and ``a_mutated_rule_is_caught``.
 - ``vertex.rs``, vertex fetch and the vertex program:
   ``random_programs_match_the_cpu``, ``full_length_programs_match_the_cpu``,
   ``math_and_compare_edges_match_the_cpu``,
   ``the_unit_test_programs_match_the_cpu``,
   ``every_vertex_call_of_the_acceptance_scenes_matches_the_cpu``,
   ``the_mesa_and_linux_stream_programs_match_the_cpu``,
-  ``fetch_matches_the_cpu_from_arrays_and_immediate_data`` and
-  ``sequential_ids_and_output_records_match_the_cpu``.
-- ``fragment.rs`` and ``fp24.rs``, the fragment program:
-  ``the_interpreter_matches_the_cpu_on_every_output_word``,
-  ``interpreter_mutants_are_caught``, ``a_texture_instruction_is_refused``,
-  ``the_pipeline_cache_is_written_and_reused``,
+  ``fetch_matches_the_cpu_from_arrays_and_immediate_data``,
+  ``sequential_ids_and_output_records_match_the_cpu`` and
+  ``the_pipeline_cache_is_written_and_reused``. The vertex interpreter they
+  check is not yet the one a draw runs.
+- ``fragment.rs`` and ``fp24.rs``, the fp24 library:
   ``fp24_loop_ops_match_the_cpu_on_every_word``,
   ``fp24_unary_ops_match_the_cpu_on_every_word``,
   ``fp24_binary_ops_match_the_cpu_on_sampled_pairs`` and
-  ``fp24_mutants_are_caught``.
+  ``fp24_mutants_are_caught``. ``points.rs`` runs whole fragment programs.
 - ``rop.rs``, the depth, stencil and alpha tests, blending, stores and fills:
   ``every_depth_function_at_both_widths``,
   ``depth_rounds_as_the_cpu_does``,
@@ -2273,23 +2260,22 @@ on the sets that the comparisons with the CPU engine run, all in
   ``depth_interpolates_to_the_bit_of_the_engine``,
   ``a_resident_engine_textures_as_the_cpu_engine_does``,
   ``merged_draws_keep_their_order_and_their_counts``,
+  ``every_triangle_on_the_sub_pixel_grid_is_drawn_as_the_cpu_engine_draws_it``,
+  ``far_flung_screen_triangles_and_a_long_strip_match_the_cpu_engine``,
   ``a_resident_engine_faults_on_what_it_does_not_draw`` and
   ``a_line_draw_the_engine_refuses_is_refused_not_faulted``.
 - ``compose.rs``, scan-out:
   ``compose_matches_the_cpu_on_every_format_and_tiling``.
 - ``resident.rs``, board memory:
   ``a_whole_board_is_written_and_read_across_its_slices``.
-- ``stages.rs``: ``the_stage_kernels_build_on_each_adapter``.
 - ``refusal.rs``:
   ``a_kernel_that_does_not_build_refuses_the_back_end_by_name``.
 - ``textured_refusal.rs``:
   ``a_textured_kernel_that_does_not_build_faults_the_draw``.
-- ``acceptance.rs`` and ``gpu_parity.rs``, the CPU engine with its shader units
-  and scan-out run on the GPU, which is not the pipeline:
-  ``every_scene_gives_the_same_words_on_cpu_and_gpu``,
-  ``every_scan_out_format_gives_the_same_words_on_cpu_and_gpu``,
-  ``a_kernel_that_does_not_compile_is_an_error_and_the_gpu_stays_usable``,
-  ``a_call_over_the_device_limits_is_refused_before_the_device_and_leaves_it_usable``,
+- ``acceptance.rs``, the acceptance scenes, each drawn as the CPU engine draws
+  it or faulting:
+  ``every_scene_is_drawn_as_the_cpu_engine_draws_it_or_faults``.
+- ``gpu_parity.rs``, the soft-float and translated shader code:
   ``soft_float_ops_match_on_gpu``,
   ``fp32_floor_of_a_small_positive_is_plus_zero``,
   ``fragment_programs_match_on_gpu`` and ``vertex_programs_match_on_gpu``.
@@ -2558,7 +2544,7 @@ the ring in little-endian dwords and through the ring's byte swap field, the
 pump running a ring longer than one pull, both consoles, the legacy VGA decode
 beside a second VGA card, the second function and migration round trips. It
 needs an ``x86_64-softmmu`` build with the card enabled (see
-:ref:`sgi-ati-r300-properties`). It does not run a draw or the shader-offload back end. The
+:ref:`sgi-ati-r300-properties`). It does not run a draw. The
 engine's own tests (``cargo test`` in ``rust/ati-r300``) cover the command
 processor, the registers Linux's ``radeon`` probe reads first, each refusal and
 the draw scenes, which the GPU parity package (run by ``cargo``, not by QEMU)
