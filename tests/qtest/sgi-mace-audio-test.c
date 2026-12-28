@@ -3402,7 +3402,7 @@ static void playback_start(AudioFixture *t, unsigned blocks, uint64_t control,
 
 /*
  * A playing DAC shows a guest only ring fetches: wake a few times per fetch,
- * raise the interrupt on the same nanosecond; a mask or capture wakes at all.
+ * raise the interrupt on the same nanosecond; a mask wakes at all.
  */
 static void lazy_playback_wakes(void)
 {
@@ -3447,11 +3447,60 @@ static void lazy_playback_wakes(void)
         g_assert_true(raised);
         wakes[0] = observe(&lazy, 0x3c0) - wakes[0];
         wakes[1] = observe(&ticked, 0x3c0) - wakes[1];
-        if (cases[n].mask || cases[n].capture) {
+        if (cases[n].mask) {
             g_assert_cmpuint(wakes[0], ==, wakes[1]);
         } else {
             g_assert_cmpuint(wakes[0] * 3, <, wakes[1]);
         }
+        fixture_stop(&lazy);
+        fixture_stop(&ticked);
+    }
+}
+
+/* Capture blocks reach RAM on the ticked nanosecond, on far fewer wakes. */
+static void lazy_capture_wakes(void)
+{
+    for (unsigned n = 0; n < 2; n++) {
+        AudioFixture lazy = fixture_start("");
+        AudioFixture ticked = fixture_start("-global sgi-mace-audio-test."
+                                             "x-codec-lazy=off");
+        uint8_t ring[2][0x1000];
+        uint64_t wakes[2];
+
+        for (unsigned i = 0; i < 2; i++) {
+            AudioFixture *t = i ? &ticked : &lazy;
+
+            codec_power(t);
+            if (n) {
+                codec_set(t, 28, 0x4c00);
+                codec_set(t, 17, 44100);
+                codec_set(t, 15, 0x0505);
+                step(t, 2000000);
+            }
+            codec_set(t, 26, 0x55);
+            codec_set(t, 27, 3);
+            qtest_writeq(t->qts, FIXTURE, 1234);
+            qtest_writeq(t->qts, FIXTURE + 8, -2345);
+            qtest_writeq(t->qts, AUDIO + 0x20, 0);
+            qtest_writeq(t->qts, AUDIO + 0x20, 0x200 | (5 << 5));
+            wakes[i] = observe(t, 0x3c0);
+        }
+        for (unsigned step_no = 0; step_no < 2000; step_no++) {
+            step(&lazy, 1000);
+            step(&ticked, 1000);
+            g_assert_cmpint(pread(lazy.fd, ring[0], 0x1000, 0), ==, 0x1000);
+            g_assert_cmpint(pread(ticked.fd, ring[1], 0x1000, 0), ==, 0x1000);
+            g_assert_cmpmem(ring[0], 0x1000, ring[1], 0x1000);
+            g_assert_cmpint(qtest_get_irq(lazy.qts, 0), ==,
+                            qtest_get_irq(ticked.qts, 0));
+        }
+        wakes[0] = observe(&lazy, 0x3c0) - wakes[0];
+        wakes[1] = observe(&ticked, 0x3c0) - wakes[1];
+        same_state(&lazy, &ticked, n, 0, "capture");
+        g_assert_cmphex(qtest_readq(lazy.qts, AUDIO + 0x30), >, 0x200);
+        g_test_message("wakes lazy %" PRIu64 " ticked %" PRIu64,
+                       wakes[0], wakes[1]);
+        g_assert_cmpuint(wakes[0] * 3, <, wakes[1]);
         fixture_stop(&lazy);
         fixture_stop(&ticked);
     }
@@ -3775,6 +3824,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mace-audio/lazy-transients", lazy_transients);
     qtest_add_func("/mace-audio/lazy-skips-idle-laps", lazy_skips_idle_laps);
     qtest_add_func("/mace-audio/lazy-playback-wakes", lazy_playback_wakes);
+    qtest_add_func("/mace-audio/lazy-capture-wakes", lazy_capture_wakes);
     qtest_add_func("/mace-audio/backend-idle-wakes", backend_idle_wakes);
     qtest_add_func("/mace-audio/stuck-playback-wakes", stuck_playback_wakes);
     qtest_add_func("/mace-audio/migration-gains-backend",
