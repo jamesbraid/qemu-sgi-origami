@@ -45,7 +45,7 @@ layer:
       emulation:
         machine_name: altix4700
         display_description: SGI Altix 4700 (IP65), one IRU and one compute blade
-        lifecycle: planned
+        lifecycle: implemented
         profile: serial
         emulator_constraints: {accepted_bank_sizes_mib: [2048]}
         firmware_payload:

@@ -10,8 +10,7 @@ The Altix 4700 is the SHub 2 generation of the Altix line: compute blades in a
 backplane. The ``altix4700`` machine builds one compute blade and one base I/O
 blade with a SAS controller and an optional network card. The stock SHub 2
 PROM (SAL 1.54) runs on it from reset to the EFI shell, and Linux boots from a
-disk on the SAS controller (both in a model run). The shipped catalogue does not
-list the topology: the model input still marks the target ``planned``.
+disk on the SAS controller (both in a model run).
 
 .. _altix4700-machine:
 
@@ -207,9 +206,9 @@ the machine default, with one population of two processors on one node:
 ``altix4700,topology=altix4700-iru,nodes=1,population=2``. The assembly is
 ``ip65``.
 
-The entry has not been updated for the base I/O blade the machine builds, and
-it describes the routers as uncabled. The topology it gives is one IRU holding
-one two-processor compute blade and no base I/O blade. The blade has one SHub 2
+The build record leaves out the base I/O blade the machine builds, and it
+describes the routers as uncabled. The topology it gives is one IRU holding
+one two-processor compute blade. The blade has one SHub 2
 node, two processors and 2 GiB, and two network interfaces, NI0 and NI1. The
 IRU has one L1 and four NUMAlink 4 routers.
 
@@ -253,9 +252,11 @@ IRU has one L1 and four NUMAlink 4 routers.
   both an *approximation*: SHub 2 memory discovery is not read. The L1 serves a
   DDR2-style DIMM record so the PROM's bank arithmetic gives 2 GiB (an
   *approximation*; the L1 page has the bytes and the evidence).
-- No guest can be installed, since the topology has no disk path without a base
-  I/O blade.
+- The parts a launcher adds are listed beside the record. The disk bus is the
+  base I/O blade's SAS controller, ``scsi.0``, with targets 0 to 7: the model's
+  bus takes no others. Every disk needs a ``wwn``, because Linux skips a SAS disk
+  without an address. Boot target 1 is the family's convention for a disk the
+  PROM boots, an *approximation*.
 
-The Altix 450 has no entry; :ref:`altix450` describes the machine. Neither the
-machine nor the entry has a 4700 layout of more than one compute blade or of
-more than one IRU.
+Neither the machine nor the entry has a 4700 layout of more than one compute
+blade or of more than one IRU. The :ref:`altix450` has an entry of its own.

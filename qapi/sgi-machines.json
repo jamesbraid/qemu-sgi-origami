@@ -753,6 +753,7 @@
 # @ip32-prom: the O2's PROM
 # @ip35-prom: the PROM of every Bedrock node board
 # @snprom: the Altix SHub PROM
+# @snprom-shub2: the SHub 2 PROM of the Altix 4700 and 450
 # @arc-prom: the Magnum's ARC firmware
 # @io6-prom: the PROM of a BaseIO or GIGAchannel I/O board
 #
@@ -760,7 +761,8 @@
 ##
 { 'enum': 'SGIFirmwareKind',
   'data': ['ip12-prom', 'ip20-prom', 'ip27-prom', 'ip30-prom',
-           'ip32-prom', 'ip35-prom', 'snprom', 'arc-prom', 'io6-prom'] }
+           'ip32-prom', 'ip35-prom', 'snprom', 'snprom-shub2', 'arc-prom',
+           'io6-prom'] }
 
 ##
 # @SGIFirmware:

@@ -108,6 +108,10 @@ _ALTIX330_BUSES = [
     {"type": "sas", "bus": "scsi.0", "targets": [0, 1, 2, 3],
      "boot-target": 1},
     {"type": "ide", "bus": "ide.0", "targets": [0]}]
+# The base I/O blade's SAS controller has eight ports.
+_SHUB2_BUSES = [
+    {"type": "sas", "bus": "scsi.0", "targets": list(range(8)),
+     "boot-target": 1}]
 # The IO9's ISP12160: the PROM boots the first of its two channels.
 _IO9_BUSES = [
     {"type": "scsi", "bus": "scsi.0", "targets": list(range(1, 16)),
@@ -299,6 +303,19 @@ def _ia64_parts(topology: dict) -> dict:
             if name == "altix3300" else [])}
 
 
+def _shub2_parts(topology: dict) -> dict:
+    """An Altix 4700 or 450, whose flash is kept in no store. Each compute
+    blade has a console of its own; the first one's runs the EFI shell."""
+    return {
+        "stores": [],
+        "scsi-buses": _SHUB2_BUSES,
+        "networks": [],
+        "serial-lines": [_line("l1", "console", 0)] + [
+            _line(f"l1-node{node}", "system-controller", node, node)
+            for node in range(1, len(topology["nodes"]))],
+        "properties": []}
+
+
 _FIXED_PARTS = {
     "IP30": (_ip30_parts, "ip30-prom"), "IP32": (_ip32_parts, "ip32-prom"),
     "IP20": (_indigo_parts, "ip20-prom"), "IP12": (_indigo_parts, "ip12-prom"),
@@ -312,10 +329,13 @@ def fixed_parts(topology: dict) -> dict | None:
     generation = topology["generation"]
     if generation not in _FIXED_PARTS:
         return None
-    if len(topology["node_populations"]) != 1:
-        raise CompileError(f"'{topology['name']}' has several node counts")
     describe, firmware = _FIXED_PARTS[generation]
+    if topology["nodes"][0]["asic_kind"] == "SHUB2":
+        describe, firmware = _shub2_parts, "snprom-shub2"
     parts = describe(topology)
+    # QEMU leaves out the serial lines of absent nodes, but no other part.
+    if len(topology["node_populations"]) != 1 and parts["stores"]:
+        raise CompileError(f"'{topology['name']}' has several node counts")
     # Not made of modules: a part's own name is the machine's.
     for key in ("stores", "serial-lines", "board-slots"):
         if key in parts:

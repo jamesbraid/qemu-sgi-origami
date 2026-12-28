@@ -157,9 +157,9 @@ class GeneratorTests(unittest.TestCase):
 
     def test_every_authored_model_layer_has_supported_structure(self):
         layers = sorted((INPUTS / "layers").rglob("*.yaml"))
-        self.assertEqual(len(list(INPUTS.rglob("*.yaml"))), 174)
-        self.assertEqual(len(discover_model_paths(INPUTS)), 43)
-        self.assertEqual(len(layers), 129)
+        self.assertEqual(len(list(INPUTS.rglob("*.yaml"))), 177)
+        self.assertEqual(len(discover_model_paths(INPUTS)), 44)
+        self.assertEqual(len(layers), 131)
 
         for path in layers:
             with self.subTest(path=path.relative_to(INPUTS)):
@@ -1380,6 +1380,7 @@ class FuelTests(unittest.TestCase):
                    "identity-eprom-file", "iris-renderer", "vice"],
             "altix330": [],
             "altix350": [],
+            "altix4700": [],
             "magnum": [],
             "altix3000": ["io9-ethernet-first"],
             "prism": ["xg2n-type-code"],
@@ -1404,7 +1405,7 @@ class FuelTests(unittest.TestCase):
                 want += ["controller-brick-serial",
                          "controller-board-eeprom"]
             if machine not in ("altix330", "altix350", "altix3000",
-                               "magnum", "prism", "indigo"):
+                               "altix4700", "magnum", "prism", "indigo"):
                 want.append("idle-detect")
             if "board-id-word" in _record(name)["nodes"][0].get(
                     "bedrock", {}):

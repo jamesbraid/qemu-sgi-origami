@@ -1,0 +1,268 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Altix 450 IRU: its L1, two NUMAlink 4 routers and four compute blades, each
+# cabled to both routers. The base I/O blade in slot 0 is not described.
+layer_version: 1
+layer:
+  kind: module
+  id: altix450-iru
+  requires: {architecture: ia64, assembly: ip65}
+  data:
+    components:
+    - id: chassis
+      name: Altix 450 individual rack unit
+      kind: module
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]
+      notes: Five blade slots and two built-in routers. Compute blade N is in slot N + 1.
+    - id: l1
+      name: L1 system controller
+      kind: system-controller
+      hardware_kind: l1
+      system_controller: {kind: l1}
+      parent: chassis
+      datasheet_contracts: [qemu:docs/system/mips/sgi/hardware/sn2-l1.rst#sgi-sn2-l1]
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]
+      notes: The machine gives each chip an L1 of its own, an approximation.
+    - id: router-0
+      name: NUMAlink 4 router 0, the left one
+      kind: router-asic
+      hardware_kind: router
+      router_asic: {port_count: 8, role: router}
+      identity: {part: "0x239", hardware_revision: 1, chip_inputs: 0}
+      parent: chassis
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]
+      notes: The part number is the router chip's. Its revision is the model's own choice, an approximation.
+    - id: router-1
+      name: NUMAlink 4 router 1, the right one
+      kind: router-asic
+      hardware_kind: router
+      router_asic: {port_count: 8, role: router}
+      identity: {part: "0x239", hardware_revision: 1, chip_inputs: 0}
+      parent: chassis
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]
+    - id: node0-board
+      name: Altix 450 compute blade 0
+      kind: board
+      parent: chassis
+      hardware_kind: ip65
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]
+      notes: That the SHub 2 PROM's board name, IP65, names this blade is inferred.
+    - id: node0-cpu0
+      name: Itanium 2 processor
+      kind: cpu
+      parent: node0-board
+      hardware_kind: madison
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]
+    - id: node0-cpu1
+      name: Itanium 2 processor
+      kind: cpu
+      parent: node0-board
+      hardware_kind: madison
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]
+    - id: node0-shub2
+      name: SHub 2 node controller 0
+      kind: node-asic
+      parent: node0-board
+      hardware_kind: shub2
+      node_asic: {processor_interfaces: 1, cpus_per_interface: 2}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]
+    - id: node1-board
+      name: Altix 450 compute blade 1
+      kind: board
+      parent: chassis
+      hardware_kind: ip65
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]
+    - id: node1-cpu0
+      name: Itanium 2 processor
+      kind: cpu
+      parent: node1-board
+      hardware_kind: madison
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]
+    - id: node1-cpu1
+      name: Itanium 2 processor
+      kind: cpu
+      parent: node1-board
+      hardware_kind: madison
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]
+    - id: node1-shub2
+      name: SHub 2 node controller 1
+      kind: node-asic
+      parent: node1-board
+      hardware_kind: shub2
+      node_asic: {processor_interfaces: 1, cpus_per_interface: 2}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]
+    - id: node2-board
+      name: Altix 450 compute blade 2
+      kind: board
+      parent: chassis
+      hardware_kind: ip65
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]
+    - id: node2-cpu0
+      name: Itanium 2 processor
+      kind: cpu
+      parent: node2-board
+      hardware_kind: madison
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]
+    - id: node2-cpu1
+      name: Itanium 2 processor
+      kind: cpu
+      parent: node2-board
+      hardware_kind: madison
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]
+    - id: node2-shub2
+      name: SHub 2 node controller 2
+      kind: node-asic
+      parent: node2-board
+      hardware_kind: shub2
+      node_asic: {processor_interfaces: 1, cpus_per_interface: 2}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]
+    - id: node3-board
+      name: Altix 450 compute blade 3
+      kind: board
+      parent: chassis
+      hardware_kind: ip65
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]
+    - id: node3-cpu0
+      name: Itanium 2 processor
+      kind: cpu
+      parent: node3-board
+      hardware_kind: madison
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]
+    - id: node3-cpu1
+      name: Itanium 2 processor
+      kind: cpu
+      parent: node3-board
+      hardware_kind: madison
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]
+    - id: node3-shub2
+      name: SHub 2 node controller 3
+      kind: node-asic
+      parent: node3-board
+      hardware_kind: shub2
+      node_asic: {processor_interfaces: 1, cpus_per_interface: 2}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]
+    buses:
+    - id: node0-sysbus
+      name: Node 0 processor system interface
+      kind: sysad
+      master: node0-cpu0
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]
+    - id: node0-ni0-link
+      name: Node 0 NI0 to router 0 port 5
+      kind: fabric
+      master: node0-shub2
+      link: {kind: midplane}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]
+    - id: node0-ni1-link
+      name: Node 0 NI1 to router 1 port 3
+      kind: fabric
+      master: node0-shub2
+      link: {kind: midplane}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]
+    - id: node1-sysbus
+      name: Node 1 processor system interface
+      kind: sysad
+      master: node1-cpu0
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]
+    - id: node1-ni0-link
+      name: Node 1 NI0 to router 0 port 4
+      kind: fabric
+      master: node1-shub2
+      link: {kind: midplane}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]
+    - id: node1-ni1-link
+      name: Node 1 NI1 to router 1 port 4
+      kind: fabric
+      master: node1-shub2
+      link: {kind: midplane}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]
+    - id: node2-sysbus
+      name: Node 2 processor system interface
+      kind: sysad
+      master: node2-cpu0
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]
+    - id: node2-ni0-link
+      name: Node 2 NI0 to router 0 port 3
+      kind: fabric
+      master: node2-shub2
+      link: {kind: midplane}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]
+    - id: node2-ni1-link
+      name: Node 2 NI1 to router 1 port 5
+      kind: fabric
+      master: node2-shub2
+      link: {kind: midplane}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]
+    - id: node3-sysbus
+      name: Node 3 processor system interface
+      kind: sysad
+      master: node3-cpu0
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]
+    - id: node3-ni0-link
+      name: Node 3 NI0 to router 0 port 2
+      kind: fabric
+      master: node3-shub2
+      link: {kind: midplane}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]
+    - id: node3-ni1-link
+      name: Node 3 NI1 to router 1 port 6
+      kind: fabric
+      master: node3-shub2
+      link: {kind: midplane}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]
+    connections:
+    - {component: node0-cpu0, bus: node0-sysbus, role: master, provenance: derived, sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]}
+    - {component: node0-shub2, bus: node0-sysbus, role: endpoint, provenance: derived, sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]}
+    - {component: node0-shub2, bus: node0-ni0-link, role: master, fabric_port: 0, provenance: derived, sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]}
+    - {component: router-0, bus: node0-ni0-link, role: endpoint, fabric_port: 5, provenance: derived, sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]}
+    - {component: node0-shub2, bus: node0-ni1-link, role: master, fabric_port: 1, provenance: derived, sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]}
+    - {component: router-1, bus: node0-ni1-link, role: endpoint, fabric_port: 3, provenance: derived, sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]}
+    - {component: node1-cpu0, bus: node1-sysbus, role: master, provenance: derived, sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]}
+    - {component: node1-shub2, bus: node1-sysbus, role: endpoint, provenance: derived, sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]}
+    - {component: node1-shub2, bus: node1-ni0-link, role: master, fabric_port: 0, provenance: derived, sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]}
+    - {component: router-0, bus: node1-ni0-link, role: endpoint, fabric_port: 4, provenance: derived, sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]}
+    - {component: node1-shub2, bus: node1-ni1-link, role: master, fabric_port: 1, provenance: derived, sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]}
+    - {component: router-1, bus: node1-ni1-link, role: endpoint, fabric_port: 4, provenance: derived, sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]}
+    - {component: node2-cpu0, bus: node2-sysbus, role: master, provenance: derived, sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]}
+    - {component: node2-shub2, bus: node2-sysbus, role: endpoint, provenance: derived, sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]}
+    - {component: node2-shub2, bus: node2-ni0-link, role: master, fabric_port: 0, provenance: derived, sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]}
+    - {component: router-0, bus: node2-ni0-link, role: endpoint, fabric_port: 3, provenance: derived, sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]}
+    - {component: node2-shub2, bus: node2-ni1-link, role: master, fabric_port: 1, provenance: derived, sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]}
+    - {component: router-1, bus: node2-ni1-link, role: endpoint, fabric_port: 5, provenance: derived, sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]}
+    - {component: node3-cpu0, bus: node3-sysbus, role: master, provenance: derived, sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]}
+    - {component: node3-shub2, bus: node3-sysbus, role: endpoint, provenance: derived, sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]}
+    - {component: node3-shub2, bus: node3-ni0-link, role: master, fabric_port: 0, provenance: derived, sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]}
+    - {component: router-0, bus: node3-ni0-link, role: endpoint, fabric_port: 2, provenance: derived, sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]}
+    - {component: node3-shub2, bus: node3-ni1-link, role: master, fabric_port: 1, provenance: derived, sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]}
+    - {component: router-1, bus: node3-ni1-link, role: endpoint, fabric_port: 6, provenance: derived, sources: ["qemu:docs/system/ia64/altix450.rst#altix450-catalogue"]}

@@ -115,6 +115,14 @@ MACHINES = {
         "family": "altix3000",
         "description": "SGI Altix 3300 (IP41), one C-brick and one IX-brick",
         "builds": ["altix3300"]},
+    "altix4700": {
+        "family": "altix4700",
+        "description": "SGI Altix 4700 (IP65), one compute blade",
+        "builds": ["altix4700-iru"]},
+    "altix450": {
+        "family": "altix4700",
+        "description": "SGI Altix 450 (IP65), one to four compute blades",
+        "builds": ["altix450-iru"]},
     "prism": {
         "family": "prism", "description": "SGI Prism, a base module and an "
                                           "XG2N graphics module",

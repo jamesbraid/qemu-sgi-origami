@@ -403,7 +403,8 @@ static void check_node_shapes(const SGIModelTopology *t)
             continue;
         }
 
-        if (node->asic_kind == SGI_MODEL_ASIC_KIND_SHUB) {
+        if (node->asic_kind == SGI_MODEL_ASIC_KIND_SHUB ||
+            node->asic_kind == SGI_MODEL_ASIC_KIND_SHUB2) {
             g_assert_cmpint(t->generation, ==, SGI_MODEL_GENERATION_IA64);
             check_shub_node_shape(node);
             continue;

@@ -997,6 +997,36 @@
   "builds": ["altix3300"]
  },
  {
+  "name": "altix4700", "description": "SGI Altix 4700 (IP65), one compute blade",
+  "sizes": [{"smp": 2, "nodes": 1}],
+  "processors": [
+   {
+    "id": "madison-1600-3m", "default": true, "cpu-type": "madison-1600-3m", "clock-hz": 1600000000, "cache-mib": 3,
+    "cpus-per-node": [2],
+    "memory": {"accepted-mib": [2048], "default-mib": 2048}
+   }
+  ],
+  "usb-input": false, "hostid-source": "address",
+  "clock": {"icount-shifts": [], "icount-off": true, "default-rtc": "host", "rtc": ["host"], "vm-needs-icount": false},
+  "target": "ia64",
+  "builds": ["altix4700-iru"]
+ },
+ {
+  "name": "altix450", "description": "SGI Altix 450 (IP65), one to four compute blades",
+  "sizes": [{"smp": 8, "nodes": 4}, {"smp": 2, "nodes": 1}, {"smp": 4, "nodes": 2}, {"smp": 6, "nodes": 3}],
+  "processors": [
+   {
+    "id": "madison-1600-3m", "default": true, "cpu-type": "madison-1600-3m", "clock-hz": 1600000000, "cache-mib": 3,
+    "cpus-per-node": [2],
+    "memory": {"accepted-mib": [2048], "default-mib": 2048}
+   }
+  ],
+  "usb-input": false, "hostid-source": "address",
+  "clock": {"icount-shifts": [], "icount-off": true, "default-rtc": "host", "rtc": ["host"], "vm-needs-icount": false},
+  "target": "ia64",
+  "builds": ["altix450-iru"]
+ },
+ {
   "name": "prism", "description": "SGI Prism, a base module and an XG2N graphics module",
   "sizes": [{"smp": 4, "nodes": 2}],
   "processors": [
