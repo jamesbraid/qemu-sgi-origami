@@ -186,11 +186,7 @@ impl GpuContext {
 
     fn read_bytes(&self, b: &wgpu::Buffer, from: usize, len: usize) -> Result<Vec<u8>, Failure> {
         let mut got = vec![0; len];
-        let range = [(from as u64, len as u64)];
-        self.gpu
-            .read(b, &range, &mut got)
-            .map_err(Failure::Device)?;
-        self.failed()?;
+        self.read_bounded(b, from as u64, &mut got)?;
         Ok(got)
     }
 }
@@ -225,6 +221,24 @@ impl WgpuBackend {
         done
     }
 
+    /// Take all of a draw with nothing else in flight, waiting for room as often as it asks.
+    fn record_alone(
+        &mut self,
+        cfg: &Config,
+        program: &Arc<vertex::Program>,
+        states: &[VertexState],
+        prims: Prims,
+        clip: (i32, i32, i32, i32),
+    ) -> Result<(), Failure> {
+        while !self
+            .batch
+            .draw(&self.ctx, &self.board, program, cfg, states, prims, clip)?
+        {
+            self.batch.retire(&self.ctx, Some(self.batch.newest()))?;
+        }
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn run_system(
         &mut self,
@@ -242,10 +256,9 @@ impl WgpuBackend {
         loop {
             let bound = self.ctx.bind_pages(range, &loaded, true)?;
             self.board.set_system(Some(bound));
-            self.batch
-                .draw(&self.ctx, &self.board, program, cfg, states, prims, clip)?;
+            self.record_alone(cfg, program, states, prims, clip)?;
             // The dry run's counts are not the draw's.
-            self.batch.sync(&self.ctx)?;
+            self.batch.retire(&self.ctx, Some(self.batch.newest()))?;
             let bound = self.board.system().expect("set above");
             let parts = Parts::new(range.pages, loaded.len().max(1));
             let head = self.ctx.read_table(bound, 1, 1)?;
@@ -279,8 +292,7 @@ impl WgpuBackend {
 
         let bound = self.ctx.bind_pages(range, &loaded, false)?;
         self.board.set_system(Some(bound));
-        self.batch
-            .draw(&self.ctx, &self.board, program, cfg, states, prims, clip)?;
+        self.record_alone(cfg, program, states, prims, clip)?;
         self.batch.submit(&self.ctx)?;
         let bound = self.board.system().expect("set above");
         let parts = Parts::new(range.pages, loaded.len().max(1));

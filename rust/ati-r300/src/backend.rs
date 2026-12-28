@@ -38,6 +38,17 @@ pub enum Prims<'a> {
     Lines(&'a [u32]),
 }
 
+/// A batch that has run.
+#[derive(Clone, Debug)]
+pub struct Retired {
+    pub serial: u64,
+    /// What each draw that ended in it did, in order.
+    pub draws: Vec<DrawCounts>,
+}
+
+/// Called from any thread once a batch has something to retire.
+pub type Wake = std::sync::Arc<dyn Fn() + Send + Sync>;
+
 /// What one draw did on the device.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DrawCounts {
@@ -85,15 +96,15 @@ pub trait Backend: Send {
     ) -> Result<(), Failure> {
         Err(Failure::Device("the back end draws whole".into()))
     }
-    /// Run the vertex program, set up and shade `prims` into the board copy inside `clip`. It may
-    /// run later, but before anything queued after it; resident back ends only.
+    /// Record a draw: vertex program, setup and shading of `prims` into the board copy inside
+    /// `clip`. False if the device has no room until a batch retires; resident back ends only.
     fn draw(
         &mut self,
         _cfg: &Config,
         _states: &[VertexState],
         _prims: Prims,
         _clip: (i32, i32, i32, i32),
-    ) -> Result<(), Failure> {
+    ) -> Result<bool, Failure> {
         Err(Failure::Device("no board copy".into()))
     }
     /// `draw` for a draw that touches system memory: it runs alone, and its stores are on the bus
@@ -108,10 +119,22 @@ pub trait Backend: Send {
     ) -> Result<SystemReport, Failure> {
         Err(Failure::Unsupported("a surface in system memory".into()))
     }
-    /// What each draw since the last call did, in order, once they have all run.
-    fn sync(&mut self) -> Result<Vec<DrawCounts>, Failure> {
+    /// Submit the draws recorded so far, unless an earlier batch is still in flight.
+    fn submit(&mut self) -> Result<(), Failure> {
+        Ok(())
+    }
+    /// The batches that have run, oldest first. With `upto`, submit and wait for every batch up to
+    /// that serial; without, never wait.
+    fn retire(&mut self, _upto: Option<u64>) -> Result<Vec<Retired>, Failure> {
         Ok(Vec::new())
     }
+    /// The serial of the newest batch holding a draw.
+    fn newest(&self) -> u64 {
+        0
+    }
+    /// Drop the draws not yet submitted.
+    fn discard(&mut self) {}
+    fn set_wake(&mut self, _wake: Wake) {}
     /// Give `sink` the words draws have stored in `off..end`, and forget them.
     fn resolve(
         &mut self,

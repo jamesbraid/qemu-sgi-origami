@@ -103,6 +103,12 @@ int ati_r300_cursor(IrisEngine *h, uint32_t head, int32_t *x, int32_t *y,
 /* Hold the stream at each doorbell until ati_r300_release; 0 turns it off. */
 int ati_r300_set_collect_gate(IrisEngine *h, int on);
 
+/* Move device time for a read of a head timing register; runs nothing. */
+int ati_r300_set_time(IrisEngine *h, uint64_t now_ns);
+
+/* 1 if only the GPU is left to wait for; the notify hook announces it. */
+int ati_r300_gpu_waiting(IrisEngine *h);
+
 /* 1 if a doorbell has rung since the last call, else 0; clears the answer. */
 int ati_r300_collect_wanted(IrisEngine *h);
 

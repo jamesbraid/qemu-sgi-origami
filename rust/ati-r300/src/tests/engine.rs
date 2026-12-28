@@ -2,10 +2,11 @@
 //! What only the R300 engine does: the draw path's ordering, memory reporting,
 //! refusals, saved state and reset.
 
+use crate::mc::{SystemBus, SystemReport, SYSTEM};
 use sgi_engine::{BoardEngine, Chunk, DirtyRun, Event, Idle, Read, VecSource, DIRTY_BLOCK};
 
 use crate::acceptance::*;
-use crate::backend::{Backend, Cpu, DrawCounts, Failure, Prims};
+use crate::backend::{Backend, Cpu, DrawCounts, Failure, Prims, Retired};
 use crate::pipeline::Config;
 use crate::regs::*;
 use crate::scanout::Mode;
@@ -1390,19 +1391,39 @@ fn a_guest_store_moves_the_generation_only_on_a_scan_out_page() {
     assert!(b.eng.frame_generation(1) > g);
 }
 
-/// What `Drawn` holds: its board, the pixels stored since the last resolve, the draws not yet
-/// synced and the value the fence dword had at each sync that found some.
+/// What `Drawn` holds: its board, the pixels stored since the last resolve, its batches and the
+/// value the fence dword had when each one retired.
 #[derive(Default)]
 struct Device {
     board: Vec<u8>,
     written: Vec<usize>,
-    pending: u32,
-    fence_at_sync: Vec<u32>,
+    serial: u64,
+    /// Draws not yet submitted, then the batches the device has.
+    open: u32,
+    flights: Vec<(u64, u32)>,
+    /// Submitted batches do not finish until something waits for them.
+    hold: bool,
+    /// No room for another draw.
+    full: bool,
+    /// The serials waited for.
+    waits: Vec<u64>,
+    fence_at_retire: Vec<u32>,
+    /// At each draw: whether it reaches system memory, the fence dword and the batches not retired.
+    at_draw: Vec<(bool, u32, usize)>,
     ram: Option<Ram>,
     /// Fail the wait for the draws.
     lose: bool,
     /// Fail the resolve.
     torn: bool,
+}
+
+impl Device {
+    fn saw(&mut self, system: bool) {
+        if let Some(fence) = self.ram.as_ref().map(|r| r.get(SCRATCH_WB)) {
+            let held = self.flights.len() + usize::from(self.open > 0);
+            self.at_draw.push((system, fence, held));
+        }
+    }
 }
 
 /// A device that draws each point as the white 3 by 3 pixels about (4, 4) of a 64 wide buffer.
@@ -1439,30 +1460,83 @@ impl Backend for Drawn {
     }
     fn draw(
         &mut self,
-        _: &Config,
+        cfg: &Config,
         _: &[VertexState],
         _: Prims,
         _: (i32, i32, i32, i32),
-    ) -> Result<(), Failure> {
+    ) -> Result<bool, Failure> {
         let mut d = self.0.lock().unwrap();
+        if d.full {
+            return Ok(false);
+        }
+        d.saw(false);
+        let target = cfg.color.offset as usize;
         for (x, y) in (3..6).flat_map(|y| (3..6).map(move |x| (x, y))) {
-            let at = 4 * (y * 64 + x);
+            let at = target + 4 * (y * 64 + x);
             d.board[at..][..4].fill(0xff);
             d.written.push(at);
         }
-        d.pending += 1;
+        d.serial += u64::from(d.open == 0);
+        d.open += 1;
+        Ok(true)
+    }
+    fn draw_system(
+        &mut self,
+        cfg: &Config,
+        _: &[VertexState],
+        _: Prims,
+        _: (i32, i32, i32, i32),
+        bus: &dyn SystemBus,
+    ) -> Result<SystemReport, Failure> {
+        let mut d = self.0.lock().unwrap();
+        d.saw(true);
+        bus.write(cfg.color.offset & !SYSTEM, &[0xab; 4]);
+        d.serial += 1;
+        let batch = (d.serial, 1);
+        d.flights.push(batch);
+        Ok(SystemReport::default())
+    }
+    fn submit(&mut self) -> Result<(), Failure> {
+        let mut d = self.0.lock().unwrap();
+        if d.open > 0 && d.flights.is_empty() {
+            let batch = (d.serial, std::mem::take(&mut d.open));
+            d.flights.push(batch);
+        }
         Ok(())
     }
-    fn sync(&mut self) -> Result<Vec<DrawCounts>, Failure> {
+    fn retire(&mut self, upto: Option<u64>) -> Result<Vec<Retired>, Failure> {
         let mut d = self.0.lock().unwrap();
-        let n = std::mem::take(&mut d.pending);
-        if d.lose && n > 0 {
+        if let Some(upto) = upto {
+            d.waits.push(upto);
+            if d.open > 0 && d.serial <= upto {
+                let batch = (d.serial, std::mem::take(&mut d.open));
+                d.flights.push(batch);
+            }
+        }
+        let n = match upto {
+            Some(upto) => d.flights.iter().filter(|f| f.0 <= upto).count(),
+            None if d.hold => 0,
+            None => d.flights.len(),
+        };
+        let ran: Vec<_> = d.flights.drain(..n).collect();
+        if d.lose && !ran.is_empty() {
             return Err(Failure::Device("planted".into()));
         }
-        if let Some(fence) = d.ram.as_ref().filter(|_| n > 0).map(|r| r.get(SCRATCH_WB)) {
-            d.fence_at_sync.push(fence);
+        let mut out = Vec::new();
+        for (serial, draws) in ran {
+            if let Some(fence) = d.ram.as_ref().map(|r| r.get(SCRATCH_WB)) {
+                d.fence_at_retire.push(fence);
+            }
+            let draws = vec![DrawCounts::default(); draws as usize];
+            out.push(Retired { serial, draws });
         }
-        Ok(vec![DrawCounts::default(); n as usize])
+        Ok(out)
+    }
+    fn newest(&self) -> u64 {
+        self.0.lock().unwrap().serial
+    }
+    fn discard(&mut self) {
+        self.0.lock().unwrap().open = 0;
     }
     fn resolve(
         &mut self,
@@ -1547,7 +1621,49 @@ fn a_fence_between_two_draws_goes_out_after_the_draws_before_it() {
     b.submit_ib(&p.0);
     assert_eq!(b.eng.fault(), None);
     assert_eq!(b.ram.get(SCRATCH_WB), 7);
-    assert_eq!(dev.0.lock().unwrap().fence_at_sync, [0]);
+    assert_eq!(dev.0.lock().unwrap().fence_at_retire, [0]);
+}
+
+#[test]
+fn a_system_memory_draw_between_batched_draws_keeps_dma_fences_and_interrupts_in_order() {
+    const APERTURE: u32 = 0x8000_0000;
+    const BACKING: u64 = 0x2_0000;
+    let (mut b, dev) = held_with_fence();
+    dev.0.lock().unwrap().ram = Some(b.ram.clone());
+    b.wr(0x148, 0x000f_0000);
+    b.wr(0x14c, 0x8007_8000);
+    b.wr(0x170, APERTURE);
+    b.ram
+        .map_aperture(u64::from(APERTURE), 0x4000, vec![Some(BACKING)]);
+    let mut sc = Scene::new();
+    sc.extra = vec![(0x421c, vec![point_size(3, 3)])];
+    b.ram.put(VERTS, &floats(&window(&[(4.5, 4.5)])));
+    b.ram.put(VERTS + 0x1_0000, &floats(&FLAT));
+    let mut p = sc.program();
+    p.0.extend(load_two_arrays(VERTS, VERTS + 0x1_0000));
+    for (target, fence) in [(0, 1), (APERTURE, 2), (0, 3)] {
+        p.reg(0x4e28, &[target]);
+        p.0.extend(draw_list(1, 1));
+        p.reg(SCRATCH_REG0, &[fence]);
+        p.reg(GEN_INT_STATUS, &[INT_SW_FIRE]);
+    }
+    b.start_ib(&p.0);
+    b.pump();
+    assert_eq!(b.eng.fault(), None);
+    // Both later draws were taken with nothing outstanding: the system draw waited for the draw
+    // ahead of it, held as it was, and retired before the stream went on.
+    assert_eq!(
+        dev.0.lock().unwrap().at_draw,
+        [(false, 0, 0), (true, 1, 0), (false, 1, 0)]
+    );
+    assert_eq!(dev.0.lock().unwrap().waits, [1, 2]);
+    assert_eq!(b.ram.get(BACKING as u32), 0xabab_abab);
+    assert_eq!(b.ram.get(SCRATCH_WB), 2);
+    assert_ne!(b.eng.irq_levels(), 0);
+    dev.0.lock().unwrap().hold = false;
+    b.pump();
+    let fences: Vec<Vec<u8>> = b.ram.writes().into_iter().map(|w| w.1).collect();
+    assert_eq!(fences, [1u32, 2, 3].map(|v| v.to_le_bytes().to_vec()));
 }
 
 #[test]
@@ -1593,4 +1709,196 @@ fn a_quiesce_leaves_board_memory_whole() {
     let (mut b, _) = drawn();
     b.eng.quiesce(u64::MAX).unwrap();
     assert_eq!((b.pixel(4, 4), b.eng.owned_span()), (!0, None));
+}
+
+const FENCE: u32 = 7;
+
+/// A held device and a stream of one point, a fence and a software interrupt.
+fn held_with_fence() -> (Bench, Drawn) {
+    let dev = Drawn::default();
+    {
+        let mut d = dev.0.lock().unwrap();
+        (d.board, d.hold) = (vec![0; VRAM_BYTES], true);
+    }
+    let mut b = Bench::new(Box::new(dev.clone()));
+    b.wr(GEN_INT_CNTL, INT_SW);
+    (b, dev)
+}
+
+/// One white point into the colour buffer at `target`, then the fence and interrupt.
+fn point_then_fence(b: &mut Bench, target: u32, fence: u32) {
+    let mut sc = Scene::new();
+    sc.extra = vec![(0x421c, vec![point_size(3, 3)]), (0x4e28, vec![target])];
+    b.ram.put(VERTS, &floats(&window(&[(4.5, 4.5)])));
+    b.ram.put(VERTS + 0x1_0000, &floats(&FLAT));
+    let mut p = sc.program();
+    p.0.extend(load_two_arrays(VERTS, VERTS + 0x1_0000));
+    p.0.extend(draw_list(1, 1));
+    p.reg(SCRATCH_REG0, &[fence]);
+    p.reg(GEN_INT_STATUS, &[INT_SW_FIRE]);
+    b.start_ib(&p.0);
+    assert_eq!(b.eng.fault(), None);
+}
+
+fn busy(b: &mut Bench) -> bool {
+    b.rd(RBBM_STATUS) & 1 << 31 != 0
+}
+
+#[test]
+fn a_register_read_never_waits_and_a_fence_lands_when_its_batch_retires() {
+    let (mut b, dev) = held_with_fence();
+    point_then_fence(&mut b, 0, FENCE);
+    assert_eq!((b.rd(SCRATCH_REG0), b.ram.get(SCRATCH_WB)), (0, 0));
+    assert!(busy(&mut b));
+    assert_eq!(b.pump(), 0);
+    assert_eq!(dev.0.lock().unwrap().waits, []);
+    dev.0.lock().unwrap().hold = false;
+    assert_ne!(b.pump(), 0);
+    assert_eq!((b.rd(SCRATCH_REG0), b.ram.get(SCRATCH_WB)), (FENCE, FENCE));
+    assert!(!busy(&mut b));
+    assert_eq!(dev.0.lock().unwrap().waits, []);
+}
+
+#[test]
+fn a_read_of_drawn_memory_waits_only_for_the_batch_that_wrote_it() {
+    let (mut b, dev) = held_with_fence();
+    point_then_fence(&mut b, 0, FENCE);
+    point_then_fence(&mut b, 0x8_0000, FENCE + 1);
+    let mut px = [0; 4];
+    assert!(b.eng.aperture(u64::from(AT), &mut px, false));
+    assert_eq!(px, [0xff; 4]);
+    assert_eq!(dev.0.lock().unwrap().waits, [1]);
+    // The first batch's fence is in, the second's is not.
+    assert_eq!(b.ram.get(SCRATCH_WB), FENCE);
+}
+
+#[test]
+fn a_device_with_no_room_holds_the_draw_and_the_stream() {
+    let (mut b, dev) = held_with_fence();
+    dev.0.lock().unwrap().full = true;
+    point_then_fence(&mut b, 0, FENCE);
+    assert!(dev.0.lock().unwrap().written.is_empty());
+    assert!(busy(&mut b));
+    {
+        let mut d = dev.0.lock().unwrap();
+        (d.full, d.hold) = (false, false);
+    }
+    for _ in 0..3 {
+        b.pump();
+    }
+    assert_eq!(b.ram.get(SCRATCH_WB), FENCE);
+    assert!(!busy(&mut b));
+}
+
+#[test]
+fn a_cp_soft_reset_lands_the_fences_and_interrupt_of_the_batch_in_flight() {
+    let (mut b, _dev) = held_with_fence();
+    point_then_fence(&mut b, 0, FENCE);
+    assert_eq!(b.ram.get(SCRATCH_WB), 0);
+    b.wr(RBBM_SOFT_RESET, SOFT_RESET_CP);
+    b.wr(RBBM_SOFT_RESET, 0);
+    assert_eq!((b.ram.get(SCRATCH_WB), b.rd(SCRATCH_REG0)), (FENCE, FENCE));
+    assert_eq!((b.pump(), b.eng.fault()), (1, None));
+}
+
+#[test]
+fn a_reset_after_a_device_failure_keeps_the_fault() {
+    let (mut b, dev) = held_with_fence();
+    point_then_fence(&mut b, 0, FENCE);
+    {
+        let mut d = dev.0.lock().unwrap();
+        (d.hold, d.lose) = (false, true);
+    }
+    b.settle();
+    assert!(b.fault().is_some());
+    for _ in 0..2 {
+        b.eng.reset().unwrap();
+        assert!(b.fault().unwrap_or_default().contains("planted"));
+    }
+}
+
+#[test]
+fn a_cp_soft_reset_from_the_stream_keeps_the_fence_it_overtakes() {
+    let (mut b, dev) = held_with_fence();
+    point_then_fence(&mut b, 0, FENCE);
+    let mut p = Pm4::default();
+    p.reg(RBBM_SOFT_RESET, &[SOFT_RESET_CP]);
+    b.start_ib(&p.0);
+    // The stream has not waited: the fence follows its draw.
+    assert_eq!((b.rd(SCRATCH_REG0), b.ram.get(SCRATCH_WB)), (0, 0));
+    dev.0.lock().unwrap().hold = false;
+    b.settle();
+    assert_eq!((b.rd(SCRATCH_REG0), b.ram.get(SCRATCH_WB)), (FENCE, FENCE));
+    assert_eq!((b.pump(), b.eng.fault()), (1, None));
+}
+
+#[test]
+fn a_cp_soft_reset_over_a_part_drawn_draw_writes_the_fence_behind_its_wait() {
+    let mut b = bench();
+    let tris = 120usize;
+    b.ram.put(VERTS, &floats(&LOWER_LEFT.repeat(tris)));
+    let col = [FLAT, FLAT, FLAT].concat().repeat(tris);
+    b.ram.put(VERTS + 0x1_0000, &floats(&col));
+    let mut p = Scene::new().program();
+    p.0.extend(load_two_arrays(VERTS, VERTS + 0x1_0000));
+    p.0.extend(draw_list(4, 3 * tris as u32));
+    p.t3(crate::packet::op::WAIT_FOR_IDLE, &[0]);
+    p.reg(SCRATCH_REG0, &[FENCE]);
+    b.ram.put(IB1, &p.0);
+    let mut ring = Pm4::default();
+    ring.reg(CP_IB_BASE, &[IB1, p.0.len() as u32]);
+    b.ram.put(RING, &ring.0);
+    b.wr(CP_RB_WPTR, ring.0.len() as u32);
+    while b.eng.stats().fragments == 0 {
+        b.eng.wait_idle(0, 0);
+    }
+    assert_eq!((b.eng.cp().pending(), b.ram.get(SCRATCH_WB)), (1, 0));
+    b.wr(RBBM_SOFT_RESET, SOFT_RESET_CP);
+    b.wr(RBBM_SOFT_RESET, 0);
+    assert_eq!(b.ram.get(SCRATCH_WB), FENCE);
+}
+
+#[test]
+fn a_cp_soft_reset_through_the_indexed_port_keeps_the_fences() {
+    use crate::monitor::{MM_DATA, MM_INDEX, ON_VGA};
+    let (mut b, dev) = held_with_fence();
+    b.eng.attach_monitor(ON_VGA);
+    point_then_fence(&mut b, 0, FENCE);
+    b.wr(MM_INDEX, RBBM_SOFT_RESET);
+    b.wr(MM_DATA, SOFT_RESET_CP);
+    b.wr(MM_DATA, 0);
+    dev.0.lock().unwrap().hold = false;
+    b.settle();
+    assert_eq!((b.ram.get(SCRATCH_WB), b.rd(SCRATCH_REG0)), (FENCE, FENCE));
+    assert_eq!((b.pump(), b.eng.fault()), (1, None));
+}
+
+#[test]
+fn a_fence_is_written_where_scratch_pointed_when_it_was_parsed() {
+    const NEW: u32 = 0x3_0000;
+    // Moved from the host once the fence waits, then by the stream that wrote it.
+    let (mut b, dev) = held_with_fence();
+    point_then_fence(&mut b, 0, FENCE);
+    b.wr(crate::regs::SCRATCH_UMSK, 0);
+    b.wr(crate::regs::SCRATCH_ADDR, NEW);
+    dev.0.lock().unwrap().hold = false;
+    b.settle();
+    assert_eq!((b.ram.get(SCRATCH_WB), b.ram.get(NEW)), (FENCE, 0));
+
+    for held in [false, true] {
+        let (mut b, dev) = held_with_fence();
+        dev.0.lock().unwrap().hold = held;
+        let mut p = Pm4::default();
+        p.reg(SCRATCH_REG0, &[FENCE]);
+        p.reg(crate::regs::SCRATCH_ADDR, &[NEW]);
+        p.reg(SCRATCH_REG0, &[FENCE + 1]);
+        if held {
+            point_then_fence(&mut b, 0, FENCE);
+        }
+        b.start_ib(&p.0);
+        dev.0.lock().unwrap().hold = false;
+        b.settle();
+        let got = (b.ram.get(SCRATCH_WB), b.ram.get(NEW));
+        assert_eq!(got, (FENCE, FENCE + 1), "{held}");
+    }
 }

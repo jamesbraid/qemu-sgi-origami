@@ -96,9 +96,7 @@ impl GpuContext {
         }
         gpu.submit(enc);
         let mut got = vec![0u8; size as usize];
-        gpu.read(&frame, &[(0, size)], &mut got)
-            .map_err(Failure::Device)?;
-        self.failed()?;
+        self.read_bounded(&frame, 0, &mut got)?;
         for (d, c) in out.iter_mut().zip(got.chunks_exact(4)) {
             *d = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
         }

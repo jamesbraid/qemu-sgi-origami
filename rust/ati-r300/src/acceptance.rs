@@ -61,6 +61,10 @@ impl Ram {
         )
     }
 
+    pub fn writes(&self) -> Writes {
+        self.3.lock().unwrap().clone()
+    }
+
     pub fn put(&self, addr: u32, words: &[u32]) {
         let mut b = self.0.lock().unwrap();
         for (i, w) in words.iter().enumerate() {
@@ -395,12 +399,47 @@ impl Bench {
         self.settle();
     }
 
+    pub fn irq(&self) -> u64 {
+        self.eng.irq_levels()
+    }
+
+    pub fn device_reset(&mut self) {
+        self.eng.reset().unwrap();
+    }
+
     /// Run `words` from indirect buffer 1.
     pub fn submit_ib(&mut self, words: &[u32]) {
         self.ram.put(IB1, words);
         let mut p = Pm4::default();
         p.reg(CP_IB_BASE, &[IB1, words.len() as u32]);
         self.submit(&p.0);
+    }
+
+    /// Ring indirect buffer 1 with `words` and `pump` once; nothing waits for the device.
+    pub fn start_ib(&mut self, words: &[u32]) {
+        self.ring_ib(words);
+        self.pump();
+    }
+
+    /// Ring indirect buffer 1 with `words` and run none of it.
+    pub fn ring_ib(&mut self, words: &[u32]) {
+        self.ram.put(IB1, words);
+        for w in [t0(CP_IB_BASE, 2), IB1, words.len() as u32] {
+            self.ram.put(RING + 4 * self.wptr, &[w]);
+            self.wptr = (self.wptr + 1) % RING_DWORDS;
+        }
+        self.wr(CP_RB_WPTR, self.wptr);
+    }
+
+    /// Run one slice of the stream.
+    pub fn slice(&mut self) {
+        self.eng.wait_idle(0, 0);
+    }
+
+    /// One pass of the shell's bottom half; returns the interrupt lines.
+    pub fn pump(&mut self) -> u64 {
+        self.eng.wait_idle(0, 1_000_000_000);
+        self.eng.advance(0).irq_levels
     }
 
     /// Program `scene`, apply `(register, value)` overrides, draw one triangle and settle.

@@ -211,3 +211,10 @@ fn a_flip_on_a_stopped_head_is_not_pending() {
     r.wr(HEADS[0].0, 0);
     assert_eq!(r.rd(0x224) >> 30, 2, "only the lock reads back");
 }
+
+#[test]
+fn setting_the_time_moves_the_counter_and_the_blank_bit_without_a_pump() {
+    let mut r = running(0, VBLANK[0]);
+    r.cp.set_time(3 * FRAME + BLANK);
+    assert_eq!((r.rd(HEADS[0].2), r.rd(GEN_INT_STATUS)), (3, VBLANK[0]));
+}

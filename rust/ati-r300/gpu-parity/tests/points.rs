@@ -485,10 +485,10 @@ fn a_batch_waits_at_the_byte_cap() {
             p.0.push(t3(LOAD_VBPNTR, 4));
             p.0.extend(arrays);
             (0..draws).for_each(|_| p.0.extend(draw_list(1, COUNT)));
-            let before = ctx.batch_waits();
+            let before = ctx.batch_count();
             b.submit_ib(&p.0);
             assert_eq!(b.eng.stats().draws, u64::from(draws), "{:?}", b.notes());
-            ctx.batch_waits() - before
+            ctx.batch_count() - before
         };
         assert_eq!(waits(3), waits(2) + 1, "{name}");
     }

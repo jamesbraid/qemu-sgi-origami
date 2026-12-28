@@ -371,6 +371,19 @@ pub unsafe extern "C" fn ati_r300_set_collect_gate(h: *mut IrisEngine, on: c_int
     }
 }
 
+/// 1 if only the GPU is left to wait for, which the notify hook will announce.
+///
+/// # Safety
+/// `h` is a live R300 handle.
+#[no_mangle]
+pub unsafe extern "C" fn ati_r300_gpu_waiting(h: *mut IrisEngine) -> c_int {
+    unsafe {
+        call::<Engine, _>(h, Point::Flags, IRIS_ENGINE_FAULT, |e| {
+            e.gpu_waiting() as c_int
+        })
+    }
+}
+
 /// 1 if a doorbell has rung since the last call, else 0; clears the answer.
 ///
 /// # Safety
@@ -408,6 +421,20 @@ pub unsafe extern "C" fn ati_r300_owned_span(h: *mut IrisEngine, out: *mut u64) 
             let (lo, hi) = e.owned_span().unwrap_or((0, 0));
             out.write(lo);
             out.add(1).write(hi);
+            IRIS_ENGINE_OK
+        })
+    }
+}
+
+/// Move device time, for a read of a head timing register.
+///
+/// # Safety
+/// `h` is a live R300 handle.
+#[no_mangle]
+pub unsafe extern "C" fn ati_r300_set_time(h: *mut IrisEngine, now_ns: u64) -> c_int {
+    unsafe {
+        call::<Engine, _>(h, Point::Flags, IRIS_ENGINE_FAULT, |e| {
+            e.set_time(now_ns);
             IRIS_ENGINE_OK
         })
     }

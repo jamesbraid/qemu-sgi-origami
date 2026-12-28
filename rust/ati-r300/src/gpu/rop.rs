@@ -258,10 +258,7 @@ impl GpuContext {
     /// Wait for the draw's submissions and read its counters.
     pub(super) fn rop_counters(&self, b: &RopBuffers) -> Result<RopCounters, Failure> {
         let mut got = [0u8; COUNTER_BYTES as usize];
-        self.gpu
-            .read(&b.counters, &[(0, COUNTER_BYTES)], &mut got)
-            .map_err(Failure::Device)?;
-        self.failed()?;
+        self.read_bounded(&b.counters, 0, &mut got)?;
         let w = |i: usize| {
             u32::from_le_bytes([got[4 * i], got[4 * i + 1], got[4 * i + 2], got[4 * i + 3]])
         };

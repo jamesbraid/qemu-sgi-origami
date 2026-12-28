@@ -419,8 +419,10 @@ static void r300_pump(ATIR300State *s)
     if (idle.state == IRIS_ENGINE_FAULTED ||
         pump.idle.state == IRIS_ENGINE_FAULTED) {
         r300_check_fault(s);
-    } else if (idle.state == IRIS_ENGINE_WORKING ||
-               pump.idle.state == IRIS_ENGINE_WORKING) {
+    } else if ((idle.state == IRIS_ENGINE_WORKING ||
+                pump.idle.state == IRIS_ENGINE_WORKING) &&
+               ati_r300_gpu_waiting(s->engine) != 1) {
+        /* The engine's notify schedules the pump when a batch ends. */
         qemu_bh_schedule(s->bh);
     }
     s->in_pump = false;
@@ -517,8 +519,8 @@ static uint64_t r300_regs_read(void *opaque, hwaddr addr, unsigned size)
         return extract32(R300_AGP_STATUS, (addr & 3) * 8, size * 8);
     }
     if (R300_TIMING_REG(addr & ~3)) {
-        /* These read device time; a pump hands it to the engine. */
-        r300_pump(s);
+        /* These read device time. Not a pump, which can wait on the GPU. */
+        ati_r300_set_time(s->engine, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
     }
     if (!s->fault_reported && r300_access(s, false, addr, size * 8, &val)) {
         r300_update_irq(s);

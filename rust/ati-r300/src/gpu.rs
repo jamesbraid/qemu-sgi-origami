@@ -11,7 +11,7 @@ use std::sync::{Arc, OnceLock};
 use parking_lot::Mutex;
 use sgi_gpu_core::{Gpu, GpuOptions};
 
-use crate::backend::{Backend, DrawCounts, Failure, Prims};
+use crate::backend::{Backend, Failure, Prims, Retired, Wake};
 use crate::mc::{SystemBus, SystemReport};
 use crate::pipeline::Config;
 use crate::scanout::Mode;
@@ -31,6 +31,7 @@ mod setup;
 mod sysmem;
 mod texture;
 pub mod vertex;
+mod wait;
 mod warm;
 pub use clear::Fill;
 #[cfg(any(test, feature = "acceptance"))]
@@ -199,19 +200,20 @@ pub struct GpuContext {
     points: [OnceLock<Result<Pipe, String>>; 3],
     warming: warm::Warming,
     draw_pipes: OnceLock<Result<batch::DrawPipes, String>>,
-    /// Batches waited for.
+    limits: wait::Limits,
+    /// Batches submitted.
     #[cfg(any(test, feature = "acceptance"))]
-    waits: std::sync::atomic::AtomicU32,
+    batches: std::sync::atomic::AtomicU32,
     /// The last batch's estimated bytes, and the device's allocation as it was submitted.
     #[cfg(any(test, feature = "acceptance"))]
     memory: Mutex<(u64, u64)>,
 }
 
 impl GpuContext {
-    /// Batches of draws this context has waited for.
+    /// Batches of draws this context has submitted.
     #[cfg(any(test, feature = "acceptance"))]
-    pub fn batch_waits(&self) -> u32 {
-        self.waits.load(std::sync::atomic::Ordering::Relaxed)
+    pub fn batch_count(&self) -> u32 {
+        self.batches.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     #[cfg(any(test, feature = "acceptance"))]
@@ -249,8 +251,9 @@ impl GpuContext {
             points: Default::default(),
             warming: Default::default(),
             draw_pipes: OnceLock::new(),
+            limits: Default::default(),
             #[cfg(any(test, feature = "acceptance"))]
-            waits: Default::default(),
+            batches: Default::default(),
             #[cfg(any(test, feature = "acceptance"))]
             memory: Default::default(),
         }))
@@ -271,8 +274,9 @@ impl GpuContext {
             points: Default::default(),
             warming: Default::default(),
             draw_pipes: OnceLock::new(),
+            limits: Default::default(),
             #[cfg(any(test, feature = "acceptance"))]
-            waits: Default::default(),
+            batches: Default::default(),
             #[cfg(any(test, feature = "acceptance"))]
             memory: Default::default(),
         })
@@ -464,7 +468,7 @@ impl Backend for WgpuBackend {
         states: &[VertexState],
         prims: Prims,
         clip: (i32, i32, i32, i32),
-    ) -> Result<(), Failure> {
+    ) -> Result<bool, Failure> {
         self.ctx.failed()?;
         let program = Self::program(&mut self.programs, &cfg.vprog);
         self.batch
@@ -482,8 +486,24 @@ impl Backend for WgpuBackend {
         self.system_draw(cfg, states, prims, clip, bus)
     }
 
-    fn sync(&mut self) -> Result<Vec<DrawCounts>, Failure> {
-        self.batch.sync(&self.ctx)
+    fn submit(&mut self) -> Result<(), Failure> {
+        self.batch.submit_idle(&self.ctx)
+    }
+
+    fn retire(&mut self, upto: Option<u64>) -> Result<Vec<Retired>, Failure> {
+        self.batch.retire(&self.ctx, upto)
+    }
+
+    fn newest(&self) -> u64 {
+        self.batch.newest()
+    }
+
+    fn discard(&mut self) {
+        self.batch.discard();
+    }
+
+    fn set_wake(&mut self, wake: Wake) {
+        self.batch.set_wake(wake);
     }
 
     fn resolve(
@@ -492,10 +512,8 @@ impl Backend for WgpuBackend {
         end: u64,
         sink: &mut dyn FnMut(u64, &[u8]),
     ) -> Result<(), Failure> {
-        self.batch.submit(&self.ctx)?;
-        self.board
-            .take_written(&self.ctx, off, end, sink)
-            .map_err(Failure::Device)?;
+        // The caller has retired the draws it wants; later ones keep gathering.
+        self.board.take_written(&self.ctx, off, end, sink)?;
         self.ctx.failed()
     }
 

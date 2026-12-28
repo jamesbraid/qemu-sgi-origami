@@ -1405,12 +1405,17 @@ With x-gpu=on
 -------------
 
 These rules are part of :ref:`sgi-ati-r300-gpu`. A draw that stores to or
-samples from system memory runs alone. The host waits for the draws before it,
-runs it once without storing to find the 4 KiB pages it reaches, reads those
-pages, runs it, and writes back the 32-bit words it stored, before it parses any
-further. Of a surface it reads the pages that covered fragments can reach, and
-of a texture the pages the lookups sample; a lookup whose coordinates come from
-an earlier one takes another run without storing. Other words of a page are
+samples from system memory runs alone. The host waits for the draws before it
+and writes the fences and interrupts that waited for them, runs it once
+without storing to find the 4 KiB pages it reaches, reads those pages, runs
+it, and writes back the 32-bit words it stored, before it parses any further.
+A fence with no unretired draw ahead of it is not held, and may be written
+after this draw's stores. Vertex arrays, index buffers, the ring and indirect
+buffers in system memory are read by the CPU as the stream is parsed, while
+batches run; they do not make a draw run alone.
+Of a surface it reads the pages that covered fragments can reach, and of a
+texture the pages the lookups sample; a lookup whose coordinates come from an
+earlier one takes another run without storing. Other words of a page are
 left alone. A page with no valid GART entry reads as zero and drops stores,
 with the fragment counts of the CPU engine.
 
@@ -2068,8 +2073,8 @@ The frame period the guest sees in the line and frame counters and the
 vertical-blank interrupt is fixed at 60 Hz and the phase is device time, not the
 moment the head was enabled, an *approximation*: they do not read the pixel clock
 from the PLL, and no source says the counter restarts at the enable. A stopped
-head reads zero. The registers are read at the last pump, which a read of any
-of them runs first, as does a read of the frame counter. The bit
+head reads zero. A read of one of these registers, the frame counters
+included, takes the device time at that read and runs nothing else. The bit
 ``CRTC_VBLANK_SAVE`` (bit 1) is not modelled.
 
 A page flip in Linux's driver stores the new ``CRTC_OFFSET`` or ``CRTC2_OFFSET``
@@ -2230,13 +2235,13 @@ Neither is drawn on the CPU instead. Texture lookups, mipmaps included, run
 from board or system memory; a texture past the end of board memory or of the
 AGP window, and one the draw writes over, are device faults. The vertex program,
 setup, rasterization, the fragment program and the ROP run on the GPU, and draws
-are batched: the host waits for them before a fence or interrupt goes out, a
-register is read, the CPU reaches drawn memory, the stream goes idle, a draw
-reaches system memory (:ref:`sgi-ati-r300-gtt-gpu`), or a save, VM stop or
-reset. Draw
-counts and notes arrive then, as does the fault for buffers or textures that
-share pages with what the draw stores, whose pixels past the shared row are not
-drawn.
+are batched: a fence or interrupt goes out when the batch before it has run, and
+the host waits for a batch only when the CPU reaches drawn memory, for a
+picture, around a draw that reaches system memory
+(:ref:`sgi-ati-r300-gtt-gpu`), and at a save, VM stop or reset. Draw counts and
+notes arrive when the batch retires, as does the fault for buffers or textures
+that share pages with what the draw stores, whose pixels past the shared row are
+not drawn.
 
 What a draw stores stays in the GPU's copy of board memory until the guest's
 copy is needed. A CPU access anywhere a draw's scissor and surfaces let it
@@ -2282,11 +2287,14 @@ flight it returns at once with ``GUI_ACTIVE`` set (*software expectation*:
 busy chip 10 s (:src:`linux eb5ca12536d3
 drivers/gpu/drm/radeon/radeon_drv.c`) and then resets it.
 
-The model does not do this yet, an open limit that blocks ``x-gpu=on``. Every
-register read, ``RBBM_STATUS`` included, waits for the batch in flight while
-holding QEMU's big lock. No bound on the work of a batch exists: it closes at
-such a wait, at an upload, after 256 draws or at 256 MiB of its buffers, and how
-long the GPU then takes is *unknown*.
+A read of a status, scratch or CRTC timing register never waits for the GPU. The DAC
+signature registers, which sign the finished picture, do. A batch gathers draws
+while the one before it runs and is submitted when that one retires, or earlier at 256 draws or at
+256 MiB of its buffers. With four batches submitted the command processor holds
+the next draw and reads busy until one retires
+(``a_device_with_no_room_holds_the_draw_and_the_stream``). Nothing bounds the
+GPU time of one large draw, an open limit that blocks ``x-gpu=on``. The bounds
+are the model's own.
 
 The claim is that between draws the two modes leave the same board memory and
 system memory, the same notes and the same draw and fragment counts, apart from
@@ -2353,6 +2361,11 @@ on the sets that the comparisons with the CPU engine run, all in
   ``pages_a_draw_does_not_reach_are_not_read``,
   ``a_depth_hidden_fragment_over_an_invalid_page_latches_nothing`` and
   ``the_bridge_hears_one_refused_pixel_as_once_and_two_as_twice``.
+- ``batching.rs``, batches on the device:
+  ``a_batch_that_runs_delays_its_fence_and_no_register_read``,
+  ``a_batch_that_never_ends_faults_after_the_timeout``,
+  ``a_panic_on_the_waiter_thread_faults_the_device`` and
+  ``a_read_of_memory_a_batch_holds_gives_up_at_the_timeout``.
 - ``compose.rs``, scan-out:
   ``compose_matches_the_cpu_on_every_format_and_tiling``.
 - ``resident.rs``, board memory:
@@ -2444,8 +2457,14 @@ restart with ``x-gpu=off``. The causes include:
   (128 MiB on lavapipe), and a page the bus lets the host read but not write.
   Both are untested;
 - any 2D engine launch;
-- a lost device, a failed dispatch, or a wait that takes more than 30 seconds
-  of host time. The 30 s bound is untested.
+- a lost device, a failed dispatch, or a batch or readback that takes more than
+  30 seconds of host time
+  (``a_batch_that_never_ends_faults_after_the_timeout`` and
+  ``a_read_of_memory_a_batch_holds_gives_up_at_the_timeout``, with a shortened
+  bound). The staging ring for uploads is the shared GPU crate's and waits up
+  to 10 minutes.
+- a panic on the thread that waits for batches
+  (``a_panic_on_the_waiter_thread_faults_the_device``).
 
 Two further limits are defensive checks that no guest can reach: a clipped
 polygon of more than 16 corners (the seven clip planes leave at most 10) and a
@@ -2484,8 +2503,13 @@ Surfaces in system memory follow :ref:`sgi-ati-r300-gtt-gpu`.
   command processor parses it. A CP soft reset, a device reset and a write of
   ``CP_RB_BASE`` end the wait for the collect.
 - **Surfaces a draw writes** are owned by the GPU from the time the draw is
-  queued. A guest read or write of one retires the batch, copies the surface
-  back to BAR 0 and then completes the access.
+  queued. A guest read or write of one waits for the newest batch that writes
+  it and those before, copies the surface back to BAR 0 and then completes the
+  access (``a_read_of_drawn_memory_waits_only_for_the_batch_that_wrote_it``,
+  against a test back end). The device has one queue, so the copy also runs
+  behind every batch already submitted and the access lasts as long as those
+  do: reading an earlier surface with a large draw in flight on another took
+  19 to 46 ms against 3 ms with nothing behind it, on an RTX 4090.
 - **Pictures.** The display, a screendump and the DAC signature registers
   (``0xd18`` and ``0xd1c``) show every finished draw. The display, a
   screendump and those registers show guest stores as of the last collect, so a store to a scan-out surface can reach
@@ -2494,25 +2518,33 @@ Surfaces in system memory follow :ref:`sgi-ati-r300-gtt-gpu`.
 
 A guest fence in the stream does not end a batch: the command processor goes on
 parsing, and several draws can share one batch. The guest fence's effects are
-applied when that batch retires, in stream order. Once the command processor
-has parsed to the write pointer or stopped at a wait packet, the host submits
-the batch whatever its size, so a guest fence arrives without a further guest
-access. The following make the host wait for the batch, where they need its
-result:
-
-- a read of ``SCRATCH_REG`` or ``GEN_INT_STATUS`` once the collect has run,
-  which retires the batch before it answers;
-- ``WAIT_FOR_IDLE`` and the wait-until packets, which stop the command
-  processor until the batch retires;
-- an access to a surface the GPU owns, or a picture or signature request;
-- a CP or device reset, a save and a VM stop.
+applied when that batch retires, in stream order; until then ``SCRATCH_REG``
+and ``GEN_INT_STATUS`` read the values of the last retired batch. Once the
+command processor has parsed to the write pointer or stopped at a wait packet,
+the host submits the batch as soon as none is in flight, so a guest fence
+arrives without a further guest access
+(``a_register_read_never_waits_and_a_fence_lands_when_its_batch_retires``).
+A write of ``SCRATCH_ADDR`` or ``SCRATCH_UMSK`` starts a new group of deferred
+effects. At 1024 groups the command processor stops parsing and the host submits
+the open batch, until a batch retires, an *approximation*
+(``scratch_moves_behind_a_draw_stop_parsing_at_a_bound_and_submit_it``). The host
+also submits a batch once 262,144 dwords of stream have been parsed since its
+first draw, so a stream that never goes dry still gets its fences, an
+*approximation*
+(``a_stream_that_never_goes_dry_still_gets_its_fences_out``).
+``WAIT_FOR_IDLE`` and the wait-until packets stop the command processor, not
+the host, until the batch retires. The host waits for a batch for an access to
+a surface the GPU owns, a picture or signature request, a reset, a save
+and a VM stop.
 
 The write-back of a scratch register is a word in system memory, so a guest
-load of it never waits: it changes when the batch retires. A device fault stops
+load of it never waits: it changes when the batch retires. It goes where
+``SCRATCH_ADDR`` and ``SCRATCH_UMSK`` pointed when the command processor parsed
+the write, *inferred*: no source says when the chip reads them
+(``a_fence_is_written_where_scratch_pointed_when_it_was_parsed``). A device fault stops
 the write-backs and the software interrupt, since the draws behind a fence may
-not have run. ``CP_RB_RPTR`` is specified not to wait, so it can be ahead of
-completion by up to a batch (the model's read waits, as every register read
-does). Linux's
+not have run. ``CP_RB_RPTR`` moves as the stream is parsed, so it can be ahead
+of completion by the batches not yet retired. Linux's
 ``radeon`` reads it to size the free ring space and to detect a lockup
 (*software expectation*,
 :src:`linux eb5ca12536d3 drivers/gpu/drm/radeon/radeon_ring.c`); whether the
@@ -2545,12 +2577,22 @@ middle of a draw leaves in memory is *unknown*.
 ``a_ga_soft_reset_drops_the_draw_in_flight_the_arrays_and_the_pipeline_state``
 checks the CPU engine's half. The pipeline's half is untested.
 
-A CP soft reset or a device reset drops the batch in flight and the open batch:
-no ``SCRATCH_REG`` write, write-back or software interrupt of either lands
-after the reset. Submitted GPU work cannot be cancelled (wgpu has no call for
-it), so it runs to its end and what it stores in board memory stays; draws not
-yet submitted are never run. This is an *approximation*: no source says what a
-reset does to work the chip has accepted. This is untested. A device reset also
+A CP soft reset, written directly or through ``MM_DATA``, or a device reset
+first finishes what the stream has taken:
+it waits for every draw the host has recorded, submitted or not, then writes
+the ``SCRATCH_REG`` values and write-backs behind those draws and raises their
+software interrupt, in order, including what a wait for idle held back. Then
+the reset takes effect (``a_reset_writes_the_fences_of_the_draws_it_leaves``).
+A device reset clears the interrupt with the registers. A draw the device has
+no room for yet and every fence behind it are dropped, as is a draw the stream only reaches as the reset
+passes a wait for idle. The CPU engine drops the rest of a part-drawn draw
+and writes the same fences, so the two differ in that draw's pixels
+(``a_cp_soft_reset_over_a_part_drawn_draw_writes_the_fence_behind_its_wait``).
+A CP soft reset that the stream itself writes drops no fence and does not wait:
+the draws ahead of it still run, and their write-backs and interrupts follow,
+in order, when those draws retire
+(``a_soft_reset_in_the_stream_keeps_the_fences_ahead_of_it``). All of this is an
+*approximation*: no source says what a reset does to work the chip has accepted. A device reset also
 copies every surface the GPU owns back to BAR 0, which waits for the submitted
 work. A reset clears a device fault, a refused draw's among them, although that
 draw is missing from board memory. The fault stays, and the machine stops, if
@@ -2626,8 +2668,8 @@ Model limits
   batch's GPU time and one wake-up of the main loop, later than on the CPU
   engine.
 - With ``x-gpu=on`` a guest read or write of a surface the GPU owns waits for
-  the batch and a copy of the surface, with the other vCPUs' device accesses
-  queued behind it.
+  every batch already submitted and a copy of the surface, with the other
+  vCPUs' device accesses queued behind it.
 - With ``x-gpu=on`` collecting guest stores waits for every vCPU, so a stall of
   one vCPU stalls the machine.
 

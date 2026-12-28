@@ -28,6 +28,8 @@ use sgi_engine::{Event, Idle, Pump, Read, Write};
 /// `advance`, so a guest's long buffers cannot hold a vCPU.
 const PULL_PACKETS: usize = 4096;
 const PULL_DWORDS: u64 = 1 << 18;
+/// Deferred groups held before parsing stops: a stream can add one every four dwords.
+const DEFERRED_CAP: usize = 1024;
 /// Draws held for the back end before the CP stops pulling, counted in ops and dwords.
 const OPS_CAP: usize = 4096;
 const QUEUED_CAP: u64 = 1 << 24;
@@ -81,6 +83,17 @@ enum Step {
     Blocked,
 }
 
+/// What the stream asked for behind draws the device has not finished.
+struct Deferred {
+    /// The newest batch that has to retire first.
+    after: u64,
+    /// Scratch register, value and where it is written back, as the fence was parsed.
+    scratch: Vec<(usize, u32, Option<u64>)>,
+    fire: u32,
+    /// Where write-backs go has changed since: a later write is a group of its own.
+    sealed: bool,
+}
+
 struct Ib {
     base: u64,
     len: u32,
@@ -107,6 +120,12 @@ const UNMODELLED: &[(u32, &str)] = &[
     (0x4f4c, "the Hi-Z RAM data port"),
     (0x4f5c, "the Z-pass counter write-back"),
 ];
+
+fn scratch_index(off: u32) -> Option<usize> {
+    (regs::SCRATCH_REG0..regs::SCRATCH_REG0 + 4 * regs::SCRATCH_COUNT)
+        .contains(&off)
+        .then(|| ((off - regs::SCRATCH_REG0) / 4) as usize)
+}
 
 pub struct Cp<M: HostMem> {
     mem: M,
@@ -138,6 +157,14 @@ pub struct Cp<M: HostMem> {
     rptr_wb: Option<u32>,
     scratch_wb: [Option<u32>; 8],
     fire: u32,
+    deferred: VecDeque<Deferred>,
+    /// The newest batch holding a draw the stream has passed, and the newest one retired.
+    behind: u64,
+    done: u64,
+    /// What a scratch register reads while a write of it is deferred.
+    shown: [u32; 8],
+    /// A draw waits for room on the device: nothing past it is parsed.
+    draw_waiting: bool,
     levels: Arc<AtomicU64>,
     events: VecDeque<Event>,
     noted: HashSet<(u8, u32)>,
@@ -196,6 +223,11 @@ impl<M: HostMem> Cp<M> {
             rptr_wb: None,
             scratch_wb: [None; 8],
             fire: 0,
+            deferred: VecDeque::new(),
+            behind: 0,
+            done: 0,
+            shown: [0; 8],
+            draw_waiting: false,
             levels: Arc::new(AtomicU64::new(0)),
             events: VecDeque::new(),
             noted: HashSet::new(),
@@ -250,6 +282,11 @@ impl<M: HostMem> Cp<M> {
             rptr_wb,
             scratch_wb,
             fire,
+            deferred,
+            behind,
+            done,
+            shown,
+            draw_waiting,
             levels: _,
             events,
             noted,
@@ -280,6 +317,9 @@ impl<M: HostMem> Cp<M> {
         ops.clear();
         (*queued, *issued, *retired) = (0, 0, 0);
         (*rptr_wb, *scratch_wb, *fire) = (None, [None; 8], 0);
+        deferred.clear();
+        // The batches still in flight carry nothing of the new stream.
+        (*behind, *shown, *draw_waiting) = (*done, [0; 8], false);
         events.clear();
         noted.clear();
         *fault.get_mut().unwrap() = None;
@@ -411,15 +451,92 @@ impl<M: HostMem> Cp<M> {
 
     /// Let a stream that waited for the back end go on once it has retired everything.
     pub fn resume_if_idle(&mut self) {
-        if self.stalled && self.pending() == 0 {
+        if self.stalled && self.pending() == 0 && !self.behind_device() {
             self.stalled = false;
         }
+    }
+
+    /// A draw the stream has passed is in batch `serial`: what follows waits for it.
+    pub fn draws_behind(&mut self, serial: u64) {
+        self.behind = self.behind.max(serial);
+    }
+
+    /// Whether a draw the stream has passed has yet to retire.
+    pub fn behind_device(&self) -> bool {
+        self.behind > self.done
+    }
+
+    pub fn set_draw_waiting(&mut self, waiting: bool) {
+        self.draw_waiting = waiting;
+    }
+
+    /// Batch `serial` retired: give the host what waited for it, in stream order.
+    pub fn complete(&mut self, serial: u64) {
+        self.done = self.done.max(serial);
+        while !self.faulted() && self.deferred.front().is_some_and(|d| d.after <= self.done) {
+            let d = self.deferred.pop_front().unwrap();
+            // What was asked for before the draws goes first, so it cannot land on top.
+            self.write_back();
+            let mut scratch = d.scratch;
+            // Register order within a group, as `write_back` stores.
+            scratch.sort_by_key(|w| w.0);
+            for (i, v, at) in scratch {
+                self.shown[i] = v;
+                if let Some(at) = at {
+                    self.store(at, v, BufSwap::None);
+                }
+            }
+            self.int_status |= d.fire;
+            self.update_levels();
+        }
+    }
+
+    /// Parse what a wait for work now finished held back, and write back what it asks for.
+    pub fn pass_wait(&mut self) {
+        if !self.stalled {
+            return;
+        }
+        self.resume_if_idle();
+        self.pull(PULL_PACKETS);
+        self.write_back();
+        if !self.faulted() {
+            self.int_status |= std::mem::take(&mut self.fire);
+        }
+        self.update_levels();
+    }
+
+    /// Drop what waits for the batches in flight: a reset or a load took the stream away.
+    pub fn forget_deferred(&mut self) {
+        // A register whose write is dropped reads as it did before the write.
+        for i in 0..self.shown.len() {
+            if self.scratch_deferred(i) {
+                self.st
+                    .set(regs::SCRATCH_REG0 + 4 * i as u32, self.shown[i]);
+            }
+        }
+        self.deferred.clear();
+        self.behind = self.done;
+        self.draw_waiting = false;
+    }
+
+    /// The group that waits for the newest batch the stream has passed.
+    fn group(&mut self) -> &mut Deferred {
+        let ends = |d: &Deferred| d.sealed || d.after != self.behind;
+        if self.deferred.back().is_none_or(ends) {
+            self.deferred.push_back(Deferred {
+                after: self.behind,
+                scratch: Vec::new(),
+                fire: 0,
+                sealed: false,
+            });
+        }
+        self.deferred.back_mut().expect("pushed above")
     }
 
     /// The CP's state for a snapshot. Only with no op pending: the back end
     /// has retired everything, so no packet is half done.
     pub fn save(&self) -> Result<Vec<u8>, String> {
-        if self.pending() > 0 || !self.ops.is_empty() {
+        if self.pending() > 0 || !self.ops.is_empty() || self.behind_device() {
             return Err("the command processor still holds ops".into());
         }
         let mut p = Put::default();
@@ -489,6 +606,7 @@ impl<M: HostMem> Cp<M> {
         (self.exec, self.ib_start, self.wait) = (Level::Ring, None, false);
         self.ops.clear();
         (self.queued, self.issued, self.retired) = (0, 0, 0);
+        self.forget_deferred();
         // The next pump finds the frame the restored clock is in, without raising an event for it.
         (self.vb_seen, self.flip) = ([None; 2], [None; 2]);
         self.release();
@@ -525,16 +643,40 @@ impl<M: HostMem> Cp<M> {
     }
 
     pub fn write(&mut self, off: u32, bits: u32, val: u64) -> Write {
+        match self.decode_write(off, bits, val) {
+            Ok(to) => self.write_decoded(to),
+            Err(refused) => refused,
+        }
+    }
+
+    /// The register and whole value a host write reaches, through a narrow access or `MM_DATA`;
+    /// `None` if it reaches none.
+    pub fn decode_write(
+        &mut self,
+        off: u32,
+        bits: u32,
+        val: u64,
+    ) -> Result<Option<(u32, u32)>, Write> {
         if self.faulted() {
-            return Write::Fault;
+            return Err(Write::Fault);
         }
         let (off, val) = match self.merge_part(off, bits, val) {
             Some(whole) => whole,
-            None if bits < 32 => return Write::Fault,
-            None if !self.access_ok(off, bits) => return Write::Fault,
+            None if bits < 32 => return Err(Write::Fault),
+            None if !self.access_ok(off, bits) => return Err(Write::Fault),
             None => (off, val),
         };
-        self.write_reg(off, val as u32, false, false);
+        Ok(self.reach(off).map(|off| (off, val as u32)))
+    }
+
+    /// The host write `decode_write` gave.
+    pub fn write_decoded(&mut self, to: Option<(u32, u32)>) -> Write {
+        if self.faulted() {
+            return Write::Fault;
+        }
+        if let Some((off, val)) = to {
+            self.write_reg(off, val, false, false);
+        }
         self.pull(PULL_PACKETS);
         Write::Done
     }
@@ -574,6 +716,15 @@ impl<M: HostMem> Cp<M> {
         Some(t)
     }
 
+    /// The register a write at `off` lands in: `MM_DATA` stands for the one `MM_INDEX` names.
+    fn reach(&mut self, off: u32) -> Option<u32> {
+        if off == monitor::MM_DATA && self.mon.attached() {
+            self.mm_target()
+        } else {
+            Some(off)
+        }
+    }
+
     /// A register as a read gives it.
     fn reg_value(&mut self, off: u32) -> u32 {
         match off {
@@ -599,8 +750,17 @@ impl<M: HostMem> Cp<M> {
                 },
                 None => 0,
             },
+            o if scratch_index(o).is_some_and(|i| self.scratch_deferred(i)) => {
+                self.shown[scratch_index(o).expect("checked above")]
+            }
             _ => self.mon.read(off, self.st.readback(off)),
         }
+    }
+
+    fn scratch_deferred(&self, i: usize) -> bool {
+        self.deferred
+            .iter()
+            .any(|d| d.scratch.iter().any(|w| w.0 == i))
     }
 
     /// A running head's lines a frame and shown lines.
@@ -771,9 +931,7 @@ impl<M: HostMem> Cp<M> {
     pub fn advance(&mut self, now_ns: u64) -> Pump {
         self.now_ns = now_ns;
         self.post_fault();
-        if self.stalled && self.pending() == 0 {
-            self.stalled = false;
-        }
+        self.resume_if_idle();
         self.pull(PULL_PACKETS);
         self.write_back();
         if !self.faulted() {
@@ -786,6 +944,12 @@ impl<M: HostMem> Cp<M> {
             next_deadline: self.next_blank(),
             irq_levels: self.irq_levels(),
         }
+    }
+
+    /// Move device time for a register that reads it, without running anything.
+    pub fn set_time(&mut self, now_ns: u64) {
+        self.now_ns = now_ns;
+        self.vblank_sync();
     }
 
     pub fn wait_idle(&mut self, now_ns: u64, _budget_ns: u64) -> Idle {
@@ -803,6 +967,7 @@ impl<M: HostMem> Cp<M> {
         if self.faulted() {
             Idle::Faulted
         } else if self.pending() > 0
+            || self.behind_device()
             || !self.ops.is_empty()
             || self.rptr_wb.is_some()
             || self.scratch_wb.iter().any(Option::is_some)
@@ -833,12 +998,17 @@ impl<M: HostMem> Cp<M> {
     /// `ring` is true for a write a packet makes; `last` that it is the final
     /// register write of its packet.
     fn write_reg(&mut self, off: u32, val: u32, ring: bool, last: bool) {
-        if off == monitor::MM_DATA && self.mon.attached() {
-            if let Some(t) = self.mm_target() {
-                self.write_reg(t, val, ring, last);
-            }
+        let Some(off) = self.reach(off) else {
             return;
+        };
+        // A fence already parsed goes where these pointed then.
+        if matches!(off, regs::SCRATCH_ADDR | regs::SCRATCH_UMSK) {
+            self.write_back();
+            if let Some(d) = self.deferred.back_mut() {
+                d.sealed = true;
+            }
         }
+        let before = self.st.readback(off);
         if !self.st.write(off, val) {
             self.note(N_UNDEFINED, off, || {
                 format!("R300: write of {val:#x} to undefined register {off:#x}")
@@ -917,7 +1087,11 @@ impl<M: HostMem> Cp<M> {
                 // Write one to clear; bit 26 fires the software interrupt, shown as bit 25 (Linux r100).
                 self.int_status &= !(val & !regs::INT_SW_FIRE);
                 if val & regs::INT_SW_FIRE != 0 {
-                    self.fire |= regs::INT_SW;
+                    if ring && self.behind_device() {
+                        self.group().fire |= regs::INT_SW;
+                    } else {
+                        self.fire |= regs::INT_SW;
+                    }
                 }
                 self.update_levels();
             }
@@ -941,6 +1115,11 @@ impl<M: HostMem> Cp<M> {
                 (self.rptr, self.wptr, self.since_wb, self.last_wb) = (0, 0, 0, None);
                 (self.ib, self.stalled, self.hung) = ([None, None], false, false);
                 self.hang_why = None;
+                // Draws the stream passed still run, so their fences stay queued. A register
+                // write has had its wait, and what is left is behind a dropped draw.
+                if !ring {
+                    self.forget_deferred();
+                }
                 self.release();
             }
             regs::CP_ME_RAM_ADDR => self.me_addr = val & 0xff,
@@ -949,15 +1128,29 @@ impl<M: HostMem> Cp<M> {
                 self.me_ram[self.me_addr as usize] = (self.me_hi as u64) << 32 | val as u64;
                 self.me_addr = (self.me_addr + 1) & 0xff;
             }
-            o if (regs::SCRATCH_REG0..regs::SCRATCH_REG0 + 4 * regs::SCRATCH_COUNT)
-                .contains(&o) =>
-            {
-                let i = ((o - regs::SCRATCH_REG0) / 4) as usize;
-                if self.st.reg(regs::SCRATCH_UMSK) >> i & 1 != 0 {
-                    self.scratch_wb[i] = Some(val);
+            o => {
+                if let Some(i) = scratch_index(o) {
+                    if ring && self.behind_device() {
+                        if !self.scratch_deferred(i) {
+                            self.shown[i] = before;
+                        }
+                        let on = self.st.reg(regs::SCRATCH_UMSK) >> i & 1 != 0;
+                        let at = on.then(|| self.scratch_at(i));
+                        let group = &mut self.group().scratch;
+                        match group.iter_mut().find(|w| w.0 == i) {
+                            Some(w) => w.1 = val,
+                            None => group.push((i, val, at)),
+                        }
+                    } else {
+                        self.deferred
+                            .iter_mut()
+                            .for_each(|d| d.scratch.retain(|w| w.0 != i));
+                        if self.st.reg(regs::SCRATCH_UMSK) >> i & 1 != 0 {
+                            self.scratch_wb[i] = Some(val);
+                        }
+                    }
                 }
             }
-            _ => {}
         }
     }
 
@@ -1038,7 +1231,7 @@ impl<M: HostMem> Cp<M> {
         if self.cp_active() {
             s |= 1 << 31 | 1 << 16;
         }
-        if self.pending() > 0 {
+        if self.pending() > 0 || self.behind_device() {
             s |= 1 << 31;
         }
         s
@@ -1100,10 +1293,13 @@ impl<M: HostMem> Cp<M> {
         }
         for i in 0..self.scratch_wb.len() {
             if let Some(v) = self.scratch_wb[i].take() {
-                let at = (self.st.reg(regs::SCRATCH_ADDR) & !3) as u64 + 4 * i as u64;
-                self.store(at, v, BufSwap::None);
+                self.store(self.scratch_at(i), v, BufSwap::None);
             }
         }
+    }
+
+    fn scratch_at(&self, i: usize) -> u64 {
+        (self.st.reg(regs::SCRATCH_ADDR) & !3) as u64 + 4 * i as u64
     }
 
     fn store(&mut self, addr: u64, val: u32, swap: BufSwap) {
@@ -1147,6 +1343,8 @@ impl<M: HostMem> Cp<M> {
                 || self.held
                 || self.hung
                 || self.stalled
+                || self.draw_waiting
+                || self.deferred.len() >= DEFERRED_CAP
                 || !self.me_running()
                 || !room
             {
@@ -1292,7 +1490,7 @@ impl<M: HostMem> Cp<M> {
         if let Some(l) = self.ib_start.take() {
             self.start_ib(l);
         }
-        if std::mem::take(&mut self.wait) && self.pending() > 0 {
+        if std::mem::take(&mut self.wait) && (self.pending() > 0 || self.behind_device()) {
             self.stalled = true;
         }
     }

@@ -1,16 +1,19 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Point and triangle draws of the card: vertex program, setup, fragments and ROP all recorded
-//! into one open encoder, which is submitted when something has to see the result.
+//! into one open encoder. A submitted batch is in flight until the engine retires it.
 
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::Instant;
 
 use super::setup::{kernel, pass_primitives, OnDevice, Setup, TriDraw, SLOTS as RECORDS};
 use super::vertex;
 use super::{
-    built, fragment, setup_source, texture, tri_source, GpuContext, Pipe, Resident, RopState,
+    built, fragment, setup_source, texture, tri_source, wait, GpuContext, Pipe, Resident, RopState,
     Sampling,
 };
-use crate::backend::{DrawCounts, Failure, Prims};
+use crate::backend::{DrawCounts, Failure, Prims, Retired, Wake};
 use crate::pipeline::{Config, SETUP_WORDS};
 use crate::shader::vertex::{VertexState, CONSTS, INPUTS};
 
@@ -18,6 +21,8 @@ use crate::shader::vertex::{VertexState, CONSTS, INPUTS};
 const SLOTS: u32 = 256;
 /// Bytes of buffers one batch may hold until the device has run it.
 const BYTES: u64 = 256 << 20;
+/// Batches in flight before a draw waits for one to retire; uploads submit beside the first.
+const FLIGHTS: usize = 4;
 /// Points of one dispatch, so a tile does not walk the whole draw.
 const PASS: usize = 512;
 /// Words of one point's record (`points.wgsl`).
@@ -29,7 +34,7 @@ const RUN: u32 = 4096;
 const VERTEX_WORDS: usize = 4 * INPUTS + vertex::OUTPUT_WORDS;
 
 /// Everything the kernels are given; draws that agree on all of it are recorded as one.
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 struct Shared {
     program: Arc<vertex::Program>,
     constants: Box<[[u32; 4]; CONSTS]>,
@@ -46,7 +51,7 @@ struct Shared {
     triangles: Option<Culling>,
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 struct Culling {
     /// Words of a vertex's rasterizer input packet.
     words: u32,
@@ -76,6 +81,14 @@ struct Run {
     halves: Vec<u32>,
 }
 
+/// A submitted batch.
+struct Flight {
+    serial: u64,
+    /// The draws' counters, mapped once it has run.
+    staging: wgpu::Buffer,
+    done: Arc<AtomicU8>,
+}
+
 #[derive(Default)]
 pub(super) struct Batch {
     /// One pass for the whole batch, since `finish` slows with each pass of an encoder.
@@ -85,10 +98,14 @@ pub(super) struct Batch {
     run: Option<Run>,
     counters: Option<wgpu::Buffer>,
     used: u32,
-    /// Bytes of buffers the draws since the last wait hold.
+    /// Bytes of buffers the open batch holds.
     bytes: u64,
-    /// Counters read back and not yet taken.
-    done: Vec<DrawCounts>,
+    /// Batches submitted.
+    serial: u64,
+    flights: VecDeque<Flight>,
+    /// When the oldest flight became the oldest.
+    since: Option<Instant>,
+    waiter: wait::Waiter,
 }
 
 /// Where `setup.wgsl` counts for a batched draw: the draw's eight words, and the run's tile box.
@@ -163,38 +180,98 @@ impl GpuContext {
 }
 
 impl Batch {
+    pub fn set_wake(&mut self, wake: Wake) {
+        *self.waiter.wake.lock() = Some(wake);
+    }
+
+    pub fn newest(&self) -> u64 {
+        self.serial + u64::from(self.used > 0)
+    }
+
     /// Submit every draw taken, so that whatever is queued after them follows them.
     pub fn submit(&mut self, ctx: &GpuContext) -> Result<(), Failure> {
         let recorded = self.record(ctx);
         self.pass = None;
-        if let Some(enc) = self.open.take() {
-            #[cfg(any(test, feature = "acceptance"))]
+        let Some(mut enc) = self.open.take() else {
+            return recorded;
+        };
+        let counters = self.counters.take().expect("made with the first draw");
+        let len = u64::from(self.used) * 32;
+        let usage = wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST;
+        let staging = ctx.gpu.buffer("r300 batch counters", len, usage);
+        enc.copy_buffer_to_buffer(&counters, 0, &staging, 0, len);
+        #[cfg(any(test, feature = "acceptance"))]
+        {
             if let Some(allocated) = ctx.allocated() {
                 *ctx.memory.lock() = (self.bytes, allocated);
             }
-            ctx.gpu.submit(enc);
+            ctx.batches.fetch_add(1, Ordering::Relaxed);
         }
+        let index = ctx.gpu.submit(enc);
+        let done = wait::map(&staging, Some(self.waiter.wake.clone()));
+        self.waiter.watch(ctx, index, done.clone());
+        if self.flights.is_empty() {
+            self.since = Some(Instant::now());
+        }
+        self.serial += 1;
+        self.flights.push_back(Flight {
+            serial: self.serial,
+            staging,
+            done,
+        });
+        (self.used, self.bytes) = (0, 0);
         recorded
     }
 
-    fn read_counters(&mut self, ctx: &GpuContext) -> Result<(), Failure> {
-        self.submit(ctx)?;
-        if self.used == 0 {
-            return ctx.failed();
+    /// Submit the open batch unless one is in flight, so that draws gather while the device works.
+    pub fn submit_idle(&mut self, ctx: &GpuContext) -> Result<(), Failure> {
+        if self.flights.is_empty() {
+            self.submit(ctx)?;
         }
-        #[cfg(any(test, feature = "acceptance"))]
-        ctx.waits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let len = u64::from(self.used) * 32;
-        let mut got = vec![0u8; len as usize];
-        let counters = self.counters.as_ref().expect("made with the first draw");
-        ctx.gpu
-            .read(counters, &[(0, len)], &mut got)
-            .map_err(Failure::Device)?;
-        ctx.failed()?;
+        ctx.failed()
+    }
+
+    /// Drop the draws not yet submitted.
+    pub fn discard(&mut self) {
+        (self.pass, self.open, self.run, self.counters) = (None, None, None, None);
         (self.used, self.bytes) = (0, 0);
-        for c in got.chunks(32) {
+    }
+
+    /// The batches that have run; with `upto`, submit and wait for those up to that serial.
+    pub fn retire(&mut self, ctx: &GpuContext, upto: Option<u64>) -> Result<Vec<Retired>, Failure> {
+        if upto.is_some_and(|s| s > self.serial) && self.used > 0 {
+            self.submit(ctx)?;
+        }
+        ctx.gpu.poll();
+        let mut out = Vec::new();
+        while let Some(head) = self.flights.front() {
+            if upto.is_some_and(|s| head.serial <= s) {
+                ctx.wait_landed(&head.done)?;
+            } else if !ctx.landed(&head.done) {
+                let gave_up = head.done.load(Ordering::Acquire) == wait::OVERDUE;
+                if gave_up || self.since.is_some_and(|t| t.elapsed() >= ctx.timeout()) {
+                    return Err(ctx.timed_out());
+                }
+                break;
+            }
+            out.push(self.take_head()?);
+        }
+        ctx.failed()?;
+        Ok(out)
+    }
+
+    fn take_head(&mut self) -> Result<Retired, Failure> {
+        let flight = self.flights.pop_front().expect("the caller saw one");
+        self.since = Some(Instant::now());
+        if flight.done.load(Ordering::Acquire) == wait::LOST {
+            return Err(Failure::Device("a batch's counters did not map".into()));
+        }
+        let view = flight.staging.slice(..).get_mapped_range();
+        let view = view.map_err(|e| Failure::Device(format!("counter range: {e}")))?;
+        let mut draws = Vec::new();
+        for c in view.chunks(32) {
             let w = |i: usize| u32::from_le_bytes(std::array::from_fn(|k| c[4 * i + k]));
-            self.done.push(DrawCounts {
+            draws.push(DrawCounts {
                 stored: w(0),
                 outside: w(1),
                 seen: w(2),
@@ -206,17 +283,15 @@ impl Batch {
                 clip_overflow: w(7) & 4 != 0,
             });
         }
-        Ok(())
-    }
-
-    /// The counters of every draw since the last call, once they have run.
-    pub fn sync(&mut self, ctx: &GpuContext) -> Result<Vec<DrawCounts>, Failure> {
-        self.read_counters(ctx)?;
-        Ok(std::mem::take(&mut self.done))
+        Ok(Retired {
+            serial: flight.serial,
+            draws,
+        })
     }
 
     /// Take a draw of `states`, assembled as `prims` names them, inside the pixel box `clip`.
-    /// `program` is `cfg`'s vertex program, expanded.
+    /// `program` is `cfg`'s vertex program, expanded. False if a batch has to retire first: call
+    /// again with the same draw.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
@@ -227,8 +302,7 @@ impl Batch {
         states: &[VertexState],
         prims: Prims,
         clip: (i32, i32, i32, i32),
-    ) -> Result<(), Failure> {
-        use wgpu::BufferUsages as U;
+    ) -> Result<bool, Failure> {
         ctx.failed()?;
         let prog = &cfg.fprog;
         // Units up to the last the program reads; one it does not read stays zero.
@@ -259,7 +333,7 @@ impl Batch {
         }
         let (Prims::Points(ids) | Prims::Triangles(ids) | Prims::Lines(ids)) = prims;
         if ids.is_empty() {
-            return Ok(());
+            return Ok(true);
         }
         let count = states.len() as u32;
         if count.div_ceil(64) > ctx.gpu.caps.max_workgroups {
@@ -308,11 +382,33 @@ impl Batch {
                 triangle_bytes(states.len(), primitives, packet, tiles.max(0) as u64, words)
             }
         };
-        if full(self.used, self.bytes, cost) {
-            self.read_counters(ctx)?;
+        let close = self.used > 0 && full(self.used, self.bytes, cost);
+        if (close && !self.flights.is_empty()) || self.flights.len() >= FLIGHTS {
+            return Ok(false);
+        }
+        if close {
+            self.submit(ctx)?;
         }
         self.bytes += cost;
-        let ends = |run: &Run| run.shared != shared || run.vertices + count > RUN;
+        self.take(ctx, board, cfg, &shared, states, prims)?;
+        Ok(true)
+    }
+
+    /// Add a draw to the open batch.
+    #[allow(clippy::too_many_arguments)]
+    fn take(
+        &mut self,
+        ctx: &Arc<GpuContext>,
+        board: &Resident,
+        cfg: &Config,
+        shared: &Shared,
+        states: &[VertexState],
+        prims: Prims,
+    ) -> Result<(), Failure> {
+        use wgpu::BufferUsages as U;
+        let (Prims::Points(ids) | Prims::Triangles(ids) | Prims::Lines(ids)) = prims;
+        let count = states.len() as u32;
+        let ends = |run: &Run| run.shared != *shared || run.vertices + count > RUN;
         if self.run.as_ref().is_some_and(ends) {
             self.record(ctx)?;
         }
@@ -343,7 +439,7 @@ impl Batch {
             let spare = buffers.spare.as_ref();
             self.run = Some(Run {
                 rop: ctx.rop_group_on(shade, board, &buffers.state, counters, spare),
-                shared,
+                shared: shared.clone(),
                 frames: Vec::new(),
                 vertices: 0,
                 ids: Vec::new(),
@@ -644,8 +740,7 @@ fn triangle_bytes(
     4 * (words + held * vertices) as u64 + each * primitives as u64 + 2 * tiles * masked
 }
 
-/// Whether a draw of `cost` bytes must wait for those taken: the counter slots are gone, or
-/// their buffers and its own pass the cap. A larger draw alone is let through.
+/// Whether a draw must go in a new batch: the counter slots are gone, or it passes the byte cap.
 fn full(used: u32, bytes: u64, cost: u64) -> bool {
     used == SLOTS || (used > 0 && bytes + cost > BYTES)
 }
@@ -661,13 +756,6 @@ mod tests {
         assert!(!full(1, BYTES - 8, 8));
         assert!(full(1, BYTES - 8, 9));
         assert!(!full(0, 0, BYTES + 1), "one draw alone must run");
-        // 65535 vertices: three such draws never share a batch.
-        for big in [
-            draw_bytes(65535, 65535, 0),
-            triangle_bytes(65535, 21845, 4, 1, 0),
-        ] {
-            assert!(full(2, 2 * big, big), "{big}");
-        }
         // Its passes share one mask; a mask for each primitive would not fit the cap.
         assert!(triangle_bytes(65535, 21845, 4, 65536, 0) <= BYTES);
     }

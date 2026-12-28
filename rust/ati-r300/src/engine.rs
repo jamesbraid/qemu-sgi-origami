@@ -4,6 +4,7 @@
 //! stream and queue one draw, and `run`, `wait_idle` and `quiesce` execute it.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Instant;
 
 use sgi_engine::{
@@ -12,7 +13,7 @@ use sgi_engine::{
 };
 
 use crate::aperture::{self, Map};
-use crate::backend::{Backend, Failure, Prims};
+use crate::backend::{Backend, DrawCounts, Failure, Prims, Wake};
 use crate::clip::{self, ClipVertex, Clipped};
 use crate::cp::{Cp, Op};
 use crate::mc::{touches_system, Mc, Surfaces, SystemBus, SYSTEM};
@@ -42,6 +43,8 @@ const SLICE: usize = 1 << 15;
 /// Host time a refresh or an observe spends on queued draws; the pump runs the rest.
 const REFRESH_BUDGET_NS: u64 = 2_000_000;
 const FULL: (i32, i32, i32, i32) = (0, 0, 8191, 8191);
+/// Stream parsed past a batch's first draw before it is submitted anyway: a fence may wait on it.
+const BATCH_DWORDS: u64 = 1 << 18;
 
 const DROPPED: &str = "R300: a triangle with a vertex at w <= 0 or far off screen was dropped: clipping is off or the clipped vertex is still out of setup's range";
 
@@ -84,7 +87,7 @@ pub struct R300Engine<M: HostMem> {
     cp: Cp<M>,
     vram: Vram,
     backend: Box<dyn Backend>,
-    notify: Option<Box<dyn Fn() + Send + Sync>>,
+    notify: Option<Wake>,
     bus_probe: Option<BusProbe>,
     arrays: Vec<(u64, u32, u32)>,
     /// The VF_CNTL of an indexed draw whose indices come in INDX_BUFFER.
@@ -94,8 +97,16 @@ pub struct R300Engine<M: HostMem> {
     stats: DrawStats,
     /// The draw being rasterised a slice at a time, so no single draw holds the caller.
     job: Option<Job>,
-    /// The range a resident back end has drawn into and board memory may not hold yet.
-    owned: Option<(u64, u64)>,
+    /// What a resident back end has drawn into and board memory may not hold yet.
+    owned: Vec<Owned>,
+    /// The device timed out or was lost: nothing more is waited for.
+    dead: bool,
+    /// A draw the device had no room for.
+    held_draw: Option<HeldDraw>,
+    /// The last run stopped for want of work, not of time.
+    ran_dry: bool,
+    /// The stream position when the open batch got its first draw.
+    batch_from: u64,
     /// Stop a run when `owned` grows, so the shell can trap it before the stream goes on.
     yield_owned: bool,
     owned_grew: bool,
@@ -105,6 +116,23 @@ pub struct R300Engine<M: HostMem> {
     epoch: u64,
     /// The info word of each surface whose unmodelled parts have been noted.
     noted: [u32; regs::SURFACES as usize],
+}
+
+/// Board memory `lo..hi`, last drawn into by batch `serial`.
+#[derive(Clone, Copy)]
+struct Owned {
+    lo: u64,
+    hi: u64,
+    serial: u64,
+}
+
+/// A resident draw as captured, until the device takes it.
+struct HeldDraw {
+    cfg: Config,
+    states: Vec<VertexState>,
+    ids: Vec<u32>,
+    prim: u32,
+    clip: (i32, i32, i32, i32),
 }
 
 /// One draw's triangles and points and where rasterising them has got to.
@@ -148,6 +176,11 @@ impl<M: HostMem> R300Engine<M> {
         cp.set_ops_cap(1);
         cp.set_memory(lent.len());
         let vram = Vram::new(lent, backend.resident());
+        let notify: Option<Wake> = notify.map(Arc::from);
+        let mut backend = backend;
+        if let Some(wake) = &notify {
+            backend.set_wake(wake.clone());
+        }
         R300Engine {
             cp,
             vram,
@@ -159,7 +192,11 @@ impl<M: HostMem> R300Engine<M> {
             clip_2d: [0, 0x1fff_1fff],
             stats: DrawStats::default(),
             job: None,
-            owned: None,
+            owned: Vec::new(),
+            dead: false,
+            held_draw: None,
+            ran_dry: false,
+            batch_from: 0,
             yield_owned: false,
             owned_grew: false,
             torn: false,
@@ -182,6 +219,12 @@ impl<M: HostMem> R300Engine<M> {
     /// Without one every address counts as translating.
     pub fn set_bus_probe(&mut self, probe: BusProbe) {
         self.bus_probe = Some(probe);
+    }
+
+    /// Whether only the device is left to wait for; `notify` is called when it gets there.
+    pub fn gpu_waiting(&self) -> bool {
+        let waits = self.cp.behind_device() || self.held_draw.is_some();
+        self.ran_dry && waits && self.cp.fault().is_none()
     }
 
     /// Attach a monitor to the card's DDC pads (`monitor::ON_VGA`, `ON_DVI`); before any access.
@@ -229,10 +272,7 @@ impl<M: HostMem> R300Engine<M> {
         let mut runs = Vec::new();
         self.vram.drain_stale(&mut runs);
         // A guest store beside drawn pixels: merge first, then upload the merged page.
-        let owned = |r: &sgi_engine::DirtyRun| {
-            self.owned
-                .is_some_and(|(lo, hi)| r.offset < hi && lo < r.offset + r.len)
-        };
+        let owned = |r: &sgi_engine::DirtyRun| self.writer(r.offset, r.offset + r.len).is_some();
         if runs.iter().any(owned) && !self.resolve() {
             return;
         }
@@ -251,13 +291,26 @@ impl<M: HostMem> R300Engine<M> {
 
     /// Bring everything drawn into board memory; false if the back end failed.
     fn resolve(&mut self) -> bool {
-        if !self.sync() {
+        self.resolve_upto(self.backend.newest())
+    }
+
+    /// Bring home what batches up to `serial` drew, waiting for those and no later one.
+    fn resolve_upto(&mut self, serial: u64) -> bool {
+        if !self.collect(Some(serial)) {
             self.torn = true;
             return false;
         }
-        let Some((lo, hi)) = self.owned.take() else {
+        let (mut lo, mut hi) = (u64::MAX, 0);
+        self.owned.retain(|o| {
+            let take = o.serial <= serial;
+            if take {
+                (lo, hi) = (lo.min(o.lo), hi.max(o.hi));
+            }
+            !take
+        });
+        if lo >= hi {
             return true;
-        };
+        }
         let vram = &self.vram;
         let done = self
             .backend
@@ -267,44 +320,107 @@ impl<M: HostMem> R300Engine<M> {
         done
     }
 
-    /// Wait for the draws the back end holds and take their counts, before anything that could
-    /// show they ran is seen.
-    fn sync(&mut self) -> bool {
-        let counts = match self.backend.sync() {
-            Ok(c) => c,
+    /// The newest batch that drew into any of `lo..hi`, if the board does not hold it yet.
+    fn writer(&self, lo: u64, hi: u64) -> Option<u64> {
+        let hit = self.owned.iter().filter(|o| lo < o.hi && o.lo < hi);
+        hit.map(|o| o.serial).max()
+    }
+
+    /// Take what has retired, waiting for batches up to `upto` if given: the draws' counts, then
+    /// the fences and interrupts that were behind them. False if the back end failed.
+    fn collect(&mut self, upto: Option<u64>) -> bool {
+        if self.dead {
+            return false;
+        }
+        let batches = match self.backend.retire(upto) {
+            Ok(b) => b,
             Err(e) => return self.check(Err(e), "a draw"),
         };
-        for n in counts {
-            self.stats.triangles += u64::from(n.triangles);
-            self.stats.fragments += u64::from(n.stored);
-            if n.outside > 0 {
-                self.cp
-                    .note_text("R300: a pixel fell outside the lent memory and was dropped".into());
+        for batch in batches {
+            for n in batch.draws {
+                if !self.counted(n) {
+                    return false;
+                }
             }
-            if n.depth_output {
-                self.cp.note_text(
-                    "R300: a shader depth output is ignored; the interpolated depth is used".into(),
-                );
-            }
-            if n.dropped {
-                self.cp.note_text(DROPPED.into());
-            }
-            self.note_hidden(n.seen.into(), n.hidden.into());
-            if n.clip_overflow {
-                let why = Failure::Unsupported("a clipped polygon past 16 corners".into());
-                return self.check(Err(why), "a draw");
-            }
-            if n.overlapped {
-                let why = Failure::Unsupported("buffers or textures that share pages".into());
-                return self.check(Err(why), "a draw");
-            }
+            self.cp.complete(batch.serial);
         }
         true
     }
 
+    fn counted(&mut self, n: DrawCounts) -> bool {
+        self.stats.triangles += u64::from(n.triangles);
+        self.stats.fragments += u64::from(n.stored);
+        if n.outside > 0 {
+            self.cp
+                .note_text("R300: a pixel fell outside the lent memory and was dropped".into());
+        }
+        if n.depth_output {
+            self.cp.note_text(
+                "R300: a shader depth output is ignored; the interpolated depth is used".into(),
+            );
+        }
+        if n.dropped {
+            self.cp.note_text(DROPPED.into());
+        }
+        self.note_hidden(n.seen.into(), n.hidden.into());
+        if n.clip_overflow {
+            let why = Failure::Unsupported("a clipped polygon past 16 corners".into());
+            return self.check(Err(why), "a draw");
+        }
+        if n.overlapped {
+            let why = Failure::Unsupported("buffers or textures that share pages".into());
+            return self.check(Err(why), "a draw");
+        }
+        true
+    }
+
+    /// Before a reset takes the stream, land the fences and interrupts of what it has taken. A
+    /// draw with no room is dropped, and the CPU engine's draw keeps only what it has drawn.
+    fn finish_taken(&mut self) {
+        let held = self.held_draw.is_some();
+        self.drop_held_draw();
+        if self.job.take().is_some() {
+            self.cp.retire(1);
+        }
+        // Nothing behind a dropped draw may be parsed.
+        if self.collect(Some(self.backend.newest())) && !held {
+            self.cp.pass_wait();
+            self.after_3d_reset();
+        }
+    }
+
+    /// Drop the draw, or the rest of one, that the device had no room for.
+    fn drop_held_draw(&mut self) {
+        self.held_draw = None;
+    }
+
+    /// Drop what is not submitted; what was to be in it is now whatever batch came before.
+    fn discard_batch(&mut self) {
+        self.backend.discard();
+        self.held_draw = None;
+        let newest = self.backend.newest();
+        self.owned
+            .iter_mut()
+            .for_each(|o| o.serial = o.serial.min(newest));
+    }
+
+    /// Submit what has been recorded, unless a batch is still in flight.
+    fn submit_batch(&mut self) {
+        if self.backend.resident() && self.cp.fault().is_none() {
+            self.offload("a submission", &mut |b| b.submit());
+        }
+    }
+
     /// The range of board memory the CPU must not read without `aperture`.
     pub fn owned_span(&self) -> Option<(u64, u64)> {
-        self.owned
+        let lo = self.owned.iter().map(|o| o.lo).min()?;
+        let hi = self.owned.iter().map(|o| o.hi).max()?;
+        Some((lo, hi))
+    }
+
+    /// As `Cp::set_time`: it must never wait on the device.
+    pub fn set_time(&mut self, now_ns: u64) {
+        self.cp.set_time(now_ns);
     }
 
     pub fn cp(&self) -> &Cp<M> {
@@ -323,11 +439,9 @@ impl<M: HostMem> R300Engine<M> {
     /// A CPU read or write of board memory through BAR 0, as the surface registers lay it out.
     /// False if any of it is outside the memory (a read gives zeros there).
     pub fn aperture(&mut self, off: u64, buf: &mut [u8], write: bool) -> bool {
-        if !self.resolve() {
-            buf.fill(0);
-            return false;
-        }
-        let (mut at, mut ok) = (0, true);
+        // The access as the surface registers lay it out: offset in `buf`, address, length.
+        let mut pieces = Vec::new();
+        let mut at = 0;
         while at < buf.len() {
             let a = off + at as u64;
             let left = (buf.len() - at) as u64;
@@ -335,14 +449,26 @@ impl<M: HostMem> R300Engine<M> {
                 Map::Straight { len } => (a, len),
                 Map::Tiled { at, len } => (at, len),
             };
-            let chunk = &mut buf[at..at + n as usize];
+            pieces.push((at, phys, n as usize));
+            at += n as usize;
+        }
+        let writer = pieces
+            .iter()
+            .filter_map(|&(_, p, n)| self.writer(p, p.saturating_add(n as u64)))
+            .max();
+        if writer.is_some_and(|serial| !self.resolve_upto(serial)) {
+            buf.fill(0);
+            return false;
+        }
+        let mut ok = true;
+        for (at, phys, n) in pieces {
+            let chunk = &mut buf[at..at + n];
             if write {
                 ok &= self.vram.write(phys, chunk);
             } else if !self.vram.read(phys, chunk) {
                 chunk.fill(0);
                 ok = false;
             }
-            at += n as usize;
         }
         ok
     }
@@ -425,11 +551,16 @@ impl<M: HostMem> R300Engine<M> {
         match done {
             Ok(()) => true,
             // GPU mode faults on what it cannot do; nothing is left undrawn in silence.
-            Err(Failure::Unsupported(why) | Failure::Device(why)) => {
+            Err(e) => {
+                self.dead |= matches!(e, Failure::Device(_));
+                let (Failure::Unsupported(why) | Failure::Device(why)) = e;
                 let name = self.backend.name();
-                self.fail(&format!(
-                    "R300: the {name} back end failed in {what}: {why}; restart with x-gpu=off"
-                ));
+                // The first fault stays, and the shell is told of it once.
+                if self.cp.fault().is_none() {
+                    self.fail(&format!(
+                        "R300: the {name} back end failed in {what}: {why}; restart with x-gpu=off"
+                    ));
+                }
                 false
             }
         }
@@ -612,24 +743,21 @@ impl<M: HostMem> R300Engine<M> {
         if self.backend.resident() {
             // After the refusals, so a draw no engine takes is refused rather than faulted.
             let of = |i: usize| slot[&ids[i]] as u32;
-            if prim == prim::POINTS {
-                let order: Vec<u32> = (0..ids.len()).map(of).collect();
-                self.draw_on_device(&cfg, &states, Prims::Points(&order), clip);
-                return None;
-            }
-            let corners: Vec<u32> = match prim::segments(prim, n) {
-                Some(lines) => lines.iter().flatten().map(|&i| of(i)).collect(),
-                None => {
-                    let tris = prim::triangles(prim, n).unwrap_or_default();
-                    tris.iter().flatten().map(|&i| of(i)).collect()
-                }
-            };
-            let prims = if prim::is_line(prim) {
-                Prims::Lines(&corners)
+            let order: Vec<u32> = if prim == prim::POINTS {
+                (0..ids.len()).map(of).collect()
+            } else if let Some(lines) = prim::segments(prim, n) {
+                lines.iter().flatten().map(|&i| of(i)).collect()
             } else {
-                Prims::Triangles(&corners)
+                let tris = prim::triangles(prim, n).unwrap_or_default();
+                tris.iter().flatten().map(|&i| of(i)).collect()
             };
-            self.draw_on_device(&cfg, &states, prims, clip);
+            self.held_draw = Some(HeldDraw {
+                cfg,
+                states,
+                ids: order,
+                prim,
+                clip,
+            });
             return None;
         }
         for chunk in states.chunks_mut(4096) {
@@ -822,25 +950,49 @@ impl<M: HostMem> R300Engine<M> {
         }
     }
 
-    /// `draw` for a resident back end: record the whole draw.
-    fn draw_on_device(
-        &mut self,
-        cfg: &Config,
-        states: &[VertexState],
-        prims: Prims,
-        clip: (i32, i32, i32, i32),
-    ) {
+    /// Hand the held draw to the device; it stays held while there is no room.
+    fn record_held(&mut self) -> Step {
+        let Some(d) = self.held_draw.take() else {
+            return Step::Idle;
+        };
         // The draw reads and writes the device's copy, so it has to hold every store so far.
         self.upload_stale();
-        self.own_targets(cfg, u32::try_from(clip.3 + 1).unwrap_or(0));
-        if touches_system(cfg) {
-            self.draw_system(cfg, states, prims, clip);
-        } else if self.offload("a draw", &mut |b| b.draw(cfg, states, prims, clip)) {
+        let prims = if d.prim == prim::POINTS {
+            Prims::Points(&d.ids)
+        } else if prim::is_line(d.prim) {
+            Prims::Lines(&d.ids)
+        } else {
+            Prims::Triangles(&d.ids)
+        };
+        if touches_system(&d.cfg) {
+            self.draw_system(&d.cfg, &d.states, prims, d.clip);
+            self.cp.retire(1);
+            return Step::Completed;
+        }
+        let before = self.backend.newest();
+        let done = self.backend.draw(&d.cfg, &d.states, prims, d.clip);
+        let serial = self.backend.newest();
+        if serial != before {
+            self.batch_from = self.cp.stats().dwords;
+        }
+        if matches!(done, Ok(false)) {
+            // Nothing past the draw may be parsed until it is in a batch.
+            self.cp.set_draw_waiting(true);
+            self.held_draw = Some(d);
+            return Step::Idle;
+        }
+        self.cp.set_draw_waiting(false);
+        if self.check(done.map(|_| ()), "a draw") {
+            self.own_targets(&d.cfg, u32::try_from(d.clip.3 + 1).unwrap_or(0), serial);
+            self.cp.draws_behind(serial);
             self.epoch += 1;
         }
+        self.cp.retire(1);
+        Step::Completed
     }
 
-    /// A draw that reaches system memory runs alone, so its pages are read and written in order.
+    /// A draw that reaches system memory is a batch boundary: all before it retires first, and it
+    /// retires before the stream goes on, so guest memory, fences and interrupts keep their order.
     fn draw_system(
         &mut self,
         cfg: &Config,
@@ -848,11 +1000,13 @@ impl<M: HostMem> R300Engine<M> {
         prims: Prims,
         clip: (i32, i32, i32, i32),
     ) {
-        if !self.sync() {
+        if !self.collect(Some(self.backend.newest())) || self.cp.fault().is_some() {
             return;
         }
         let bus = Bus(self.cp.mem(), self.bus_probe.as_ref());
         let done = self.backend.draw_system(cfg, states, prims, clip, &bus);
+        let serial = self.backend.newest();
+        self.own_targets(cfg, u32::try_from(clip.3 + 1).unwrap_or(0), serial);
         let report = match done {
             Ok(r) => r,
             Err(e) => {
@@ -868,7 +1022,7 @@ impl<M: HostMem> R300Engine<M> {
             self.cp.note_text(TEXTURE_MISS.into());
         }
         self.epoch += 1;
-        self.sync();
+        self.collect(Some(serial));
     }
 
     fn refused_pixel(&mut self, addr: u64, write: bool) {
@@ -878,8 +1032,8 @@ impl<M: HostMem> R300Engine<M> {
         );
     }
 
-    /// Own the pages of the surfaces a draw of `rows` rows may write.
-    fn own_targets(&mut self, cfg: &Config, rows: u32) {
+    /// Own the pages of the surfaces a draw of `rows` rows in batch `serial` may write.
+    fn own_targets(&mut self, cfg: &Config, rows: u32, serial: u64) {
         let targets = [
             Some((cfg.color.offset, cfg.color.layout)),
             cfg.depth.as_ref().map(|d| (d.offset, d.layout)),
@@ -889,16 +1043,18 @@ impl<M: HostMem> R300Engine<M> {
             let rows = u64::from(rows.next_multiple_of(l.unit().1));
             let len = rows * u64::from(l.pitch()) * u64::from(l.bytes());
             // A target off the board is refused or dropped by the ROP.
-            let start = offset.min(self.vram.len()) & !4095;
+            let lo = offset.min(self.vram.len()) & !4095;
             let end = offset.saturating_add(len).min(self.vram.len());
-            if offset & SYSTEM != 0 || start >= end {
+            if offset & SYSTEM != 0 || lo >= end {
                 continue;
             }
-            let end = end.next_multiple_of(4096);
-            let (lo, hi) = self.owned.unwrap_or((start, end));
-            let span = (lo.min(start), hi.max(end));
-            self.owned_grew |= self.owned != Some(span);
-            self.owned = Some(span);
+            let hi = end.next_multiple_of(4096);
+            let before = self.owned_span();
+            match self.owned.iter_mut().find(|o| (o.lo, o.hi) == (lo, hi)) {
+                Some(o) => o.serial = serial,
+                None => self.owned.push(Owned { lo, hi, serial }),
+            }
+            self.owned_grew |= before != self.owned_span();
         }
     }
 
@@ -1039,6 +1195,9 @@ impl<M: HostMem> R300Engine<M> {
         let done = if self.backend.resident() {
             // The copy must hold every store seen so far.
             self.upload_stale();
+            if !self.collect(Some(self.backend.newest())) {
+                return self.cp.fault().map_or(Ok(None), |f| Err(Fault(f)));
+            }
             self.offload("scan-out", &mut |b| b.compose(&mode, out))
         } else {
             let mut src = vec![0u8; len as usize];
@@ -1080,6 +1239,9 @@ impl<M: HostMem> R300Engine<M> {
         if self.cp.held() {
             return Step::Idle;
         }
+        if self.held_draw.is_some() {
+            return self.record_held();
+        }
         if let Some(job) = self.job.take() {
             return match self.run_job(job) {
                 Some(j) => {
@@ -1094,6 +1256,11 @@ impl<M: HostMem> R300Engine<M> {
         }
         let pulled = self.cp.run(1 << 12);
         self.after_3d_reset();
+        // A stream that never goes dry would otherwise keep its open batch, and its fences.
+        let parsed = self.cp.stats().dwords.saturating_sub(self.batch_from);
+        if self.cp.behind_device() && parsed >= BATCH_DWORDS {
+            self.submit_batch();
+        }
         let mut ops = Vec::new();
         self.cp.drain_ops(&mut ops, 1);
         match ops.pop() {
@@ -1102,6 +1269,7 @@ impl<M: HostMem> R300Engine<M> {
                     self.job = Some(job);
                     Step::Progress
                 }
+                None if self.held_draw.is_some() => self.record_held(),
                 None => {
                     self.cp.retire(1);
                     Step::Completed
@@ -1115,11 +1283,18 @@ impl<M: HostMem> R300Engine<M> {
     /// Run until `max_ops` ops have completed or the stream has nothing more.
     fn execute_all(&mut self, max_ops: usize) -> usize {
         let mut ran = 0;
+        self.collect(None);
+        self.cp.resume_if_idle();
+        self.ran_dry = false;
         while ran < max_ops && self.cp.fault().is_none() {
             match self.step() {
                 Step::Completed => ran += 1,
                 Step::Progress => {}
-                Step::Idle => break,
+                Step::Idle => {
+                    self.ran_dry = true;
+                    self.submit_batch();
+                    break;
+                }
             }
         }
         self.cp.resume_if_idle();
@@ -1127,12 +1302,18 @@ impl<M: HostMem> R300Engine<M> {
         ran
     }
 
-    /// Run slices until the stream is done or `budget_ns` is spent; true if work remains. At
-    /// least one slice runs before the budget is looked at.
+    /// Run slices until the stream is done or waits for the device, or `budget_ns` is spent;
+    /// true if work remains for another call. At least one slice runs before the budget is read.
     fn run_within(&mut self, budget_ns: u64) -> bool {
         let start = Instant::now();
+        self.collect(None);
+        self.cp.resume_if_idle();
+        self.ran_dry = false;
         while self.cp.fault().is_none() {
             if matches!(self.step(), Step::Idle) {
+                self.ran_dry = true;
+                // The stream is at its end or a wait: what it drew goes to the device.
+                self.submit_batch();
                 break;
             }
             if self.yield_owned && self.owned_grew {
@@ -1148,18 +1329,36 @@ impl<M: HostMem> R300Engine<M> {
         self.note_stop();
         false
     }
+
+    /// `run_within` until the device owes nothing, for a caller that needs the stream done.
+    fn drain(&mut self, budget_ns: u64) -> bool {
+        loop {
+            let more = self.run_within(budget_ns);
+            let owes = self.held_draw.is_some() || self.cp.behind_device();
+            if !owes || self.cp.fault().is_some() || (self.yield_owned && self.owned_grew) {
+                return more;
+            }
+            if !self.collect(Some(self.backend.newest())) {
+                return false;
+            }
+        }
+    }
 }
 
 impl<M: HostMem> BoardEngine for R300Engine<M> {
     type Region = Rect;
 
     fn write(&mut self, off: u32, bits: u32, val: u64) -> Write {
-        let cp_reset =
-            off == crate::regs::RBBM_SOFT_RESET && val & crate::regs::SOFT_RESET_CP as u64 != 0;
-        let r = self.cp.write(off, bits, val);
-        if cp_reset && self.cp.fault().is_none() {
-            self.job = None;
-        }
+        let r = match self.cp.decode_write(off, bits, val) {
+            Ok(to) => {
+                // However it arrives, a CP soft reset lands what the stream has taken first.
+                if matches!(to, Some((regs::RBBM_SOFT_RESET, v)) if v & regs::SOFT_RESET_CP != 0) {
+                    self.finish_taken();
+                }
+                self.cp.write_decoded(to)
+            }
+            Err(refused) => refused,
+        };
         self.after_3d_reset();
         self.note_stop();
         self.wake();
@@ -1180,8 +1379,8 @@ impl<M: HostMem> BoardEngine for R300Engine<M> {
         if crc && self.cp.fault().is_none() {
             return Read::Value(u64::from(self.dac_crc(off)));
         }
-        // A scratch register or interrupt status reads as done only once the draws are.
-        self.sync();
+        // Takes what has retired and never waits.
+        self.collect(None);
         self.cp.read(off, bits)
     }
 
@@ -1194,10 +1393,13 @@ impl<M: HostMem> BoardEngine for R300Engine<M> {
     }
 
     fn advance(&mut self, now_ns: u64) -> Pump {
-        // Fences and interrupts go out here.
-        self.sync();
+        // Fences and interrupts go out here, as their batches retire.
+        self.collect(None);
         let p = self.cp.advance(now_ns);
         self.note_stop();
+        if self.ran_dry && self.held_draw.is_none() {
+            self.submit_batch();
+        }
         if self.cp.fault().is_some() {
             return Pump {
                 idle: Idle::Faulted,
@@ -1209,7 +1411,12 @@ impl<M: HostMem> BoardEngine for R300Engine<M> {
     }
 
     fn wait_idle(&mut self, now_ns: u64, budget_ns: u64) -> Idle {
-        let more = self.run_within(budget_ns);
+        // Without a limit the caller wants it done; with one it never waits on the device.
+        let more = if budget_ns == u64::MAX {
+            self.drain(budget_ns)
+        } else {
+            self.run_within(budget_ns)
+        };
         // No packet past the draw is parsed, and no fence written, until the shell has trapped it.
         if std::mem::take(&mut self.owned_grew) && self.yield_owned {
             return Idle::Working;
@@ -1242,7 +1449,7 @@ impl<M: HostMem> BoardEngine for R300Engine<M> {
     fn observe_all(&mut self) -> Result<(), Refused> {
         match self.cp.fault() {
             Some(f) => Err(Refused::Faulted(f)),
-            None if self.cp.pending() > 0 => Err(Refused::NotQuiesced),
+            None if self.cp.pending() > 0 || self.cp.behind_device() => Err(Refused::NotQuiesced),
             None => Ok(()),
         }
     }
@@ -1257,7 +1464,7 @@ impl<M: HostMem> BoardEngine for R300Engine<M> {
         }
         // A VM stop saves board memory, so the whole stream runs and everything comes home.
         let yields = std::mem::replace(&mut self.yield_owned, false);
-        let more = self.run_within(budget_ns);
+        let more = self.drain(budget_ns);
         self.advance(0);
         self.yield_owned = yields;
         self.owned_grew = false;
@@ -1274,7 +1481,7 @@ impl<M: HostMem> BoardEngine for R300Engine<M> {
     fn resume(&mut self) {}
 
     fn save(&mut self, sink: &mut dyn StateSink) -> Result<(), Refused> {
-        self.sync();
+        self.collect(Some(self.backend.newest()));
         self.observe_all()?;
         let mut meta = Put::default();
         meta.u32(0x3033_5231);
@@ -1346,10 +1553,12 @@ impl<M: HostMem> BoardEngine for R300Engine<M> {
         }
         (self.arrays, self.indexed, self.clip_2d) = (arrays, indexed, clip_2d);
         // The loaded mirror is the truth; drop what the device still holds.
-        let _ = self.backend.sync();
-        if let Some((lo, hi)) = self.owned.take() {
+        self.discard_batch();
+        let _ = self.backend.retire(Some(self.backend.newest()));
+        if let Some((lo, hi)) = self.owned_span() {
             let _ = self.backend.resolve(lo, hi, &mut |_, _| {});
         }
+        self.owned.clear();
         self.vram.changed(0, self.vram.len());
         self.epoch += 1;
         self.cp.post_event(Event::Irq);
@@ -1366,10 +1575,16 @@ impl<M: HostMem> BoardEngine for R300Engine<M> {
             return Err(Refused::NotQuiesced);
         }
         if self.cp.fault().is_none() {
+            self.finish_taken();
+        }
+        self.cp.forget_deferred();
+        if self.cp.fault().is_none() {
             self.resolve();
+        } else {
+            self.discard_batch();
         }
         // A reset clears a fault, but not the loss of drawn pixels.
-        let lost = std::mem::take(&mut self.torn)
+        let lost = (std::mem::take(&mut self.torn) || self.dead)
             .then(|| self.cp.fault())
             .flatten();
         self.cp.reset();

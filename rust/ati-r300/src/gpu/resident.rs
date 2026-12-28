@@ -4,6 +4,7 @@
 use sgi_gpu_core::GpuMemory;
 
 use super::{sysmem, GpuContext};
+use crate::backend::Failure;
 
 /// The kernels bind this many slices: a 256 MiB board on lavapipe's 128 MiB bindings.
 const SLICES: u64 = 2;
@@ -90,13 +91,14 @@ impl Resident {
         off: u64,
         end: u64,
         sink: &mut dyn FnMut(u64, &[u8]),
-    ) -> Result<(), String> {
+    ) -> Result<(), Failure> {
         // A page is 1024 words: 128 bytes of bits.
         let (first, last) = (off / 4096, end.min(self.size).div_ceil(4096));
         if first >= last {
             return Ok(());
         }
-        let bits = self.written.read(first * 128, (last - first) * 128)?;
+        let mut bits = vec![0; ((last - first) * 128) as usize];
+        ctx.read_bounded(self.written(), first * 128, &mut bits)?;
         let marked = |p: u64| bits[((p - first) * 128) as usize..][..128] != [0; 128];
         let mut at = first;
         while at < last {
@@ -105,7 +107,12 @@ impl Resident {
                 continue;
             }
             let to = (at..last).find(|&p| !marked(p)).unwrap_or(last);
-            let data = self.read(at * 4096, (to - at) * 4096)?;
+            let mut data = vec![0; ((to - at) * 4096) as usize];
+            let mut done = 0;
+            for (m, o, n) in self.parts(at * 4096, data.len() as u64) {
+                ctx.read_bounded(&m.buffer, o, &mut data[done..done + n as usize])?;
+                done += n as usize;
+            }
             let base = ((at - first) * 128) as usize;
             let set = |w: usize| bits[base + w / 8] >> (w % 8) & 1 != 0;
             let words = data.len() / 4;
