@@ -32,7 +32,7 @@ pub(super) struct TestRam {
 }
 
 impl TestRam {
-    pub(super) fn over(bytes: &mut [u8]) -> TestRam {
+    pub(super) fn over(bytes: &mut Vec<u8>) -> TestRam {
         TestRam {
             ptr: bytes.as_mut_ptr() as usize,
             len: bytes.len(),

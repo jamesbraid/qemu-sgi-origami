@@ -53,7 +53,8 @@ unsafe impl Send for HostRam {}
 unsafe impl Sync for HostRam {}
 
 impl HostRam {
-    pub(super) fn over(bytes: &mut [u8], lend: &Lend, seen: &Arc<Mutex<Seen>>) -> HostRam {
+    /// Takes the `Vec`, not a slice: a slice borrow would invalidate the spans already lent.
+    pub(super) fn over(bytes: &mut Vec<u8>, lend: &Lend, seen: &Arc<Mutex<Seen>>) -> HostRam {
         HostRam {
             ptr: bytes.as_mut_ptr(),
             len: bytes.len(),
