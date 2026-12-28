@@ -376,4 +376,24 @@ mod tests {
         dev.lose("third");
         assert_eq!(kept.load(Ordering::SeqCst), 2);
     }
+
+    /// Without wgpu's `std` every thread shares one error-scope stack and pops another's,
+    /// as ati-r300's compile thread and draws did.
+    #[test]
+    fn error_scopes_are_per_thread() {
+        let Some(gpu) = crate::test_util::open_gpu("error scope") else { return };
+        let outer = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let (pushed, held) = std::sync::mpsc::channel();
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let device = gpu.device.clone();
+        let other = std::thread::spawn(move || {
+            let _inner = device.push_error_scope(wgpu::ErrorFilter::Validation);
+            pushed.send(()).unwrap();
+            let _ = wait.recv();
+        });
+        held.recv().unwrap();
+        drop(outer);
+        release.send(()).unwrap();
+        other.join().unwrap();
+    }
 }
