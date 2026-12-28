@@ -76,7 +76,9 @@ Identity
      - ``0x43`` (``nec-ohci``), ``0x04`` (``nec-ehci``)
      - the chip's value :src:`nec-upd720101-um-4 pp. 34, 43, 49`,
        *established* for the chip. The card's silicon revision is unknown,
-       so for the card it is an *approximation*.
+       so for the card it is an *approximation*. The ``prism`` machine
+       reports ``0x41`` for its OHCI function, *observed* on one Prism
+       (:ref:`prism-usb`).
    * - Subsystem vendor and device
      - ``0x1033:0x0035`` (``nec-ohci``), ``0x1033:0x00e0`` (``nec-ehci``)
      - the chip's value :src:`nec-upd720101-um-4 pp. 34, 43, 49`,

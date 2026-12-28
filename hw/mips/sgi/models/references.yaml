@@ -918,6 +918,15 @@ web:
     obtain:
       url: https://nekonomicon.irixnet.org/forum/14/16724207/1.html
       sha256: 88e26ec45b8e49249abe2c2269dfcda19d90d14cbdfac834faeb2f5528e2fdd4
+  okqubit-prism-linux:
+    title: "Six-pipe Prism Linux boot messages and lspci output"
+    publisher: "okqubit.net"
+    kind: capture
+    locator: line
+    rights: obtain-only
+    obtain:
+      url: https://www.okqubit.net/machines/hinv/prism-linux.txt
+      sha256: 66988923935b2b4acda443baae541e922ad9ec91981574aba302bdf9e4c7ff30
   graphica-onyx350-hinv:
     title: "John Hartley's Onyx 350 module inventory"
     publisher: "John Hartley"
@@ -3093,6 +3102,30 @@ firmware:
       image: payload
       sha256: 554924380189a03a512156af2faa38344902f251b49fd5c80c253c23ecaff27b
       container_sha256: d74b4b7ef9c11c66692019db9af698104595be7a0573a86feae8a83441921318
+  snprom-10.54-shub1:
+    title: "SHub 1 PROM image of snprom 10.54, build 70399, SAL 5.04"
+    publisher: Silicon Graphics
+    kind: firmware
+    product: "Altix 330, Altix 350, Altix 3000 and Prism SHub 1 nodes"
+    version: "10.54"
+    locator: address
+    rights: obtain-only
+    obtain:
+      distribution: "the SGI snprom 10.54 build 70399 firmware package (redistribution rights not cleared)"
+      image: payload
+      sha256: 51ccf9ad830b85ee6c88d6d73d2512322a86454e63db51c57454679283a34617
+  snprom-10.54-shub2:
+    title: "SHub 2 PROM image of snprom 10.54, build 70399, SAL 1.54"
+    publisher: Silicon Graphics
+    kind: firmware
+    product: "Altix 4700 SHub 2 nodes"
+    version: "10.54"
+    locator: address
+    rights: obtain-only
+    obtain:
+      distribution: "the SGI snprom 10.54 build 70399 firmware package (redistribution rights not cleared)"
+      image: payload
+      sha256: 3ea833181fda8968a5297043f2260d2fc255983ecca1d418292ee008b5e2c793
   io6-prom-6.156:
     title: "IO6 base I/O PROM"
     publisher: Silicon Graphics

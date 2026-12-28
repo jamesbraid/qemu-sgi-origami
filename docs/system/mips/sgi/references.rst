@@ -1058,6 +1058,11 @@ Published inventories, posts, photographs and messages, cited as ``web:<id>``.
 ``octane-technical-report``
    *OCTANE Technical Report*. Silicon Graphics. Paper, cited by page. `<http://www.sgidepot.co.uk/octane/octane-technical-report.pdf>`__ SHA-256 ``248e73ee94f53c7e49e548503180b4f361d3ed19c4183cfcaa42edddc812aff0``. Public, without a redistribution grant: cited and linked, never copied into this tree.
 
+.. _sgi-ref-okqubit-prism-linux:
+
+``okqubit-prism-linux``
+   *Six-pipe Prism Linux boot messages and lspci output*. okqubit.net. Capture, cited by line. `<https://www.okqubit.net/machines/hinv/prism-linux.txt>`__ SHA-256 ``66988923935b2b4acda443baae541e922ad9ec91981574aba302bdf9e4c7ff30``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
 .. _sgi-ref-onyx2-ir2-technical-report-1998:
 
 ``onyx2-ir2-technical-report-1998``
@@ -1872,6 +1877,16 @@ Stock firmware, cited as ``firmware:<id>`` and identified by version and SHA-256
 
 ``smoke-5.0-ip30``
    *Discreet Smoke 5.0 application for IP30*. Discreet Logic. Firmware, cited by address. For Discreet Smoke 5.0 for IRIX 6.5 on IP30, application binary. Version 5.0. Found on the Smoke 5.0 installation, /usr/discreet/smoke\_5.0/bin/smoke\_IRIX\_6.5\_ip30 (34,050,584 bytes); addresses are virtual addresses in the executable. Hashed as the container image. SHA-256 ``ea2326969aae373f409be6bcc4a3625399f720524c18a0154815b806f6268160``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
+.. _sgi-ref-snprom-10-54-shub1:
+
+``snprom-10.54-shub1``
+   *SHub 1 PROM image of snprom 10.54, build 70399, SAL 5.04*. Silicon Graphics. Firmware, cited by address. For Altix 330, Altix 350, Altix 3000 and Prism SHub 1 nodes. Version 10.54. Found on the SGI snprom 10.54 build 70399 firmware package (redistribution rights not cleared). Hashed as the payload image. SHA-256 ``51ccf9ad830b85ee6c88d6d73d2512322a86454e63db51c57454679283a34617``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
+.. _sgi-ref-snprom-10-54-shub2:
+
+``snprom-10.54-shub2``
+   *SHub 2 PROM image of snprom 10.54, build 70399, SAL 1.54*. Silicon Graphics. Firmware, cited by address. For Altix 4700 SHub 2 nodes. Version 10.54. Found on the SGI snprom 10.54 build 70399 firmware package (redistribution rights not cleared). Hashed as the payload image. SHA-256 ``3ea833181fda8968a5297043f2260d2fc255983ecca1d418292ee008b5e2c793``. Public, without a redistribution grant: cited and linked, never copied into this tree.
 
 .. _sgi-ref-sonic-dsp-programs-5-0:
 

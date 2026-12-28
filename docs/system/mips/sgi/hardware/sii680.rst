@@ -37,8 +37,7 @@ Sources
   9.7.33, 9.7.47.
 - A read of the PROM's SiI680 SCSI pass-through driver, FIT entry 11 ELF, at the
   ELF virtual address range (vma) ``0x949e0``-``0x97fc0``, 2026-11-27, of the
-  stock PROM (firmware registry
-  entry ``firmware/snprom-10.54/shub1snprom.bin``, SAL 5.04, SHA-256
+  stock PROM (:src:`snprom-10.54-shub1`, SAL 5.04, SHA-256
   ``51ccf9ad830b85ee6c88d6d73d2512322a86454e63db51c57454679283a34617``,
   :ref:`altix330`). Static, nothing was run. Cited as "the PROM read", a
   *software expectation* throughout, with the generic SCSI, disk and El Torito
