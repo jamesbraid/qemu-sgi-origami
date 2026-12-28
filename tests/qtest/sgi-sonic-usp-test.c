@@ -529,6 +529,7 @@ static void test_narrow_access(void)
 #define MOVEM_P(w, d)   (0x074080u | ((w) << 15) | (0x20 << 8) | (d))
 #define EA_ABS          0x30
 #define EA_R0           0x20
+#define EA_R0_POSTINC   0x18
 #define REG_R0          0x10
 #define REG_A1          0x0c
 
@@ -2149,6 +2150,67 @@ static void test_dsp_frame_clock(void)
     g_assert_cmpuint(clock_run(0x0800, &last), ==, 0);
 }
 
+static void image_ssi_tx_slots(Image *i)
+{
+    i->pc = 0;
+    put(i, JMP(0x40));
+    i->pc = 0x10;
+    put(i, JSR(0x60));
+    i->pc = 0x40;
+    put(i, MOVEP_I(X_CRA));
+    put(i, 0x0900);
+    put(i, MOVEP_I(X_IPR));
+    put(i, 0x1000);
+    put(i, ANDI_MR(0xfc));
+    put(i, MOVEP_I(X_CRB));
+    put(i, 0x5800);                     /* TE, TIE, network mode */
+    put_wait(i, 3);                     /* HF0: stop and report the count */
+    put(i, MOVEP_I(X_CRB));
+    put(i, 0);
+    put(i, MOVE_X(0, REG_R0, EA_ABS));
+    put(i, 0x20);
+    put(i, MOVEP_WR(X_HTX));
+    put(i, 0x20);
+    put(i, JMP(i->pc));
+    i->pc = 0x60;
+    put(i, MOVE_X(1, REG_A1, EA_R0_POSTINC));
+    put(i, MOVEP_I(X_SSITX));
+    put(i, CLK_SAMPLE);
+    put(i, RTI);
+}
+
+static void test_dsp_ssi_tx_slots(void)
+{
+    Board b = board_start("", false);
+    Image img = { 0 };
+    uint64_t frames;
+    uint32_t writes;
+
+    board_enable(&b);
+    reset_dsps(&b);
+    image_ssi_tx_slots(&img);
+    dsp_load(&b, 2, &img);
+    /*
+     * A late timer dispatch must not collapse several transmit requests.
+     * One hold loses fewer writes than the bounds below allow, so repeat it.
+     */
+    for (unsigned int n = 0; n < 8; n++) {
+        qtest_clock_timers(b.qts, false);
+        qtest_clock_step(b.qts, 16000);
+        qtest_clock_timers(b.qts, true);
+        settle(&b);
+    }
+    wr(&b, DSP_PORT(2) + DSP_ICR, ICR_HF0);
+    g_assert_true(wait_isr(&b, 2, ISR_RXDF, ISR_RXDF));
+    writes = get_word(&b, 2);
+    frames = frames_out(&b);
+    g_assert_cmpuint(frames, >, 1);
+    /* Slot 7 produces the frame; TX must already have fed slots 0 to 7. */
+    g_assert_cmpuint(writes, >=, frames * 10 - 2);
+    g_assert_cmpuint(writes, <=, frames * 10 + 8);
+    board_quit(&b);
+}
+
 /*
  * A DSP that reads each word of DSP 2's receive port and its status keeps up
  * with a word a slot: ten in a row arrive with RDF set and ROE clear. Read
@@ -3060,6 +3122,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-sonic-usp/dsp/external-pram", test_dsp_external_pram);
     qtest_add_func("/sgi-sonic-usp/dsp/update-code", test_dsp_update_code);
     qtest_add_func("/sgi-sonic-usp/dsp/frame-clock", test_dsp_frame_clock);
+    qtest_add_func("/sgi-sonic-usp/dsp/ssi-tx-slots", test_dsp_ssi_tx_slots);
     qtest_add_func("/sgi-sonic-usp/dsp/ssi-words", test_dsp_ssi_words);
     qtest_add_func("/sgi-sonic-usp/dsp/ssi-rfs", test_dsp_ssi_rfs);
     qtest_add_func("/sgi-sonic-usp/dsp/pctl", test_dsp_pctl);
