@@ -24,7 +24,10 @@ fn contexts() -> &'static [Arc<GpuContext>] {
             }
         }
         if out.is_empty() && std::env::var("ATI_R300_REQUIRE_GPU").is_ok_and(|v| v == "1") {
-            panic!("no adapter");
+            panic!(
+                "no adapter: install mesa-vulkan-drivers (lavapipe), \
+                 or configure with -Dsgi_gpu=disabled"
+            );
         }
         out
     })

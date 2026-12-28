@@ -16,6 +16,8 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
+use ati_r300::shader::fragment::{FragmentProgram, FragmentRegs, CONSTS};
+
 static DISPATCH: Mutex<()> = Mutex::new(());
 
 type Pipelines = HashMap<(u64, String), (wgpu::BindGroupLayout, wgpu::ComputePipeline)>;
@@ -272,4 +274,85 @@ impl Gpu {
         }
         (layout, pipe)
     }
+}
+
+/// Mostly near 1.0, sometimes any exponent, zero, or junk that must canonicalise.
+pub fn word(r: &mut Rng) -> u32 {
+    let sign = r.next() & 1;
+    let exp = match r.below(12) {
+        0 => 0,
+        1 | 2 => 1 + r.below(127),
+        3 => 63 + r.below(8),
+        _ => 53 + r.below(20),
+    };
+    let man = match r.below(16) {
+        0 => 0,
+        1 => r.next() & 3,
+        _ => r.next() & 0xffff,
+    };
+    let junk = if r.below(32) == 0 {
+        r.next() & 0xff00_0000
+    } else {
+        0
+    };
+    junk | sign << 23 | exp << 16 | man
+}
+
+pub const RGB_OPS: [u32; 10] = [0, 1, 2, 3, 4, 5, 7, 8, 9, 10];
+pub const ALPHA_OPS: [u32; 11] = [0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11];
+
+/// The four words and the R390 extension word of a random instruction.
+pub fn instruction(r: &mut Rng, high: bool) -> [u32; 5] {
+    let srcs = |r: &mut Rng| r.below(64) | r.below(64) << 6 | r.below(64) << 12 | r.below(32) << 18;
+    let rgb_addr = srcs(r) | r.below(8) << 23 | r.below(8) << 26 | r.below(4) << 29;
+    let alpha_addr =
+        srcs(r) | r.below(2) << 23 | r.below(2) << 24 | r.below(4) << 25 | r.below(2) << 27;
+    let mods = |r: &mut Rng| r.below(4) << 21 | r.below(7) << 27 | r.below(2) << 30;
+    let mut rgb = RGB_OPS[r.below(10) as usize] << 23 | mods(r);
+    let mut alpha = ALPHA_OPS[r.below(11) as usize] << 23 | mods(r);
+    for i in 0..3 {
+        rgb |= (r.below(32) | r.below(4) << 5) << (7 * i);
+        alpha |= (r.below(19) | r.below(4) << 5) << (7 * i);
+    }
+    let ext = if high && r.bit() { r.next() & 0xff } else { 0 };
+    [rgb_addr, alpha_addr, rgb, alpha, ext]
+}
+
+/// `len` random instructions in `levels` indirection levels, with no-op texture segments.
+/// `high` lets them name temporaries 32 to 63.
+pub fn program(r: &mut Rng, len: usize, levels: u32, high: bool) -> FragmentProgram {
+    let mut regs = FragmentRegs::banked();
+    regs.r390 = high;
+    for i in 0..len {
+        let [a, b, c, d, x] = instruction(r, high);
+        regs.alu_rgb_addr[i] = a;
+        regs.alu_alpha_addr[i] = b;
+        regs.alu_rgb_inst[i] = c;
+        regs.alu_alpha_inst[i] = d;
+        regs.alu_ext_addr[i] = x;
+    }
+    let nlevel = levels - 1;
+    regs.config = nlevel | r.below(2) << 3;
+    let mut start = 0;
+    for k in 0..levels {
+        let l = 3 - nlevel + k;
+        let n = len / levels as usize + if k < len as u32 % levels { 1 } else { 0 };
+        let (s, size) = (start as u32, n as u32 - 1);
+        regs.code_addr[l as usize] = (s & 63) | (size & 63) << 6;
+        // The extension group of this node, as `shader/fragment.rs` pairs them.
+        let g = 6 - l - nlevel;
+        regs.code_ext |= (s >> 6) << (6 + 6 * g) | (size >> 6) << (9 + 6 * g);
+        start += n;
+    }
+    let p = FragmentProgram::decode(&regs).expect("a valid program");
+    assert_eq!(p.levels.iter().map(|l| l.alu.len()).sum::<usize>(), len);
+    p
+}
+
+pub fn constants(r: &mut Rng) -> [[u32; 4]; CONSTS] {
+    let mut k = [[0; 4]; CONSTS];
+    for c in k.iter_mut().flatten() {
+        *c = word(r);
+    }
+    k
 }

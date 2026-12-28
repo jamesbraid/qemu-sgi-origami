@@ -1,0 +1,558 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Triangles through the command stream: the resident engine against the CPU engine, board,
+//! counts and notes.
+
+use ati_r300::acceptance::{
+    draw_list, f, floats, load_arrays, point_size, textured_draw_with, window, Bench, Scene,
+    TexDraw, VERTS, VRAM_BYTES,
+};
+use ati_r300::backend::{Backend, Cpu};
+use ati_r300::gpu::{GpuContext, WgpuBackend};
+use ati_r300_gpu_parity::common::Rng;
+use ati_r300_gpu_parity::contexts;
+use std::sync::Arc;
+
+const COLORS: u32 = VERTS + 0x1_0000;
+/// Source plus destination, so a pixel drawn twice shows.
+const ADD: u32 = 1 | 4 | 33 << 16 | 33 << 24;
+/// Source over destination by source alpha, which does not commute.
+const OVER: u32 = 1 | 4 | 38 << 16 | 39 << 24;
+
+/// Vertices of four position and four colour words, after `scene`.
+fn draw(b: &mut Bench, scene: &Scene, prim: u32, pos: &[[f32; 4]], col: &[[f32; 4]]) {
+    b.ram.put(VERTS, &floats(pos.as_flattened()));
+    b.ram.put(COLORS, &floats(col.as_flattened()));
+    let mut p = scene.program();
+    p.0.extend(load_arrays(&[(VERTS, 4), (COLORS, 4)]));
+    p.0.extend(draw_list(prim, pos.len() as u32));
+    b.submit_ib(&p.0);
+}
+
+fn scene() -> Scene {
+    let mut s = Scene::new();
+    s.stream = vec![(3, 0, true, false), (3, 1, true, false)];
+    s
+}
+
+/// The board, the counts and the notes `stream` leaves on the CPU and on `ctx`.
+fn both(
+    ctx: &Arc<GpuContext>,
+    stream: impl Fn(&mut Bench),
+) -> [(Vec<u8>, [u64; 3], Vec<String>); 2] {
+    let gpu = WgpuBackend::resident(ctx.clone(), VRAM_BYTES as u64).unwrap();
+    [Box::new(Cpu) as Box<dyn Backend>, Box::new(gpu)].map(|be| {
+        let mut b = Bench::new(be);
+        stream(&mut b);
+        // The colour buffer and the depth buffer.
+        let mut board = vec![0; 16384];
+        let (color, depth) = board.split_at_mut(8192);
+        assert!(b.eng.aperture(0, color, false), "{:?}", b.notes());
+        assert!(b.eng.aperture(0x4_0000, depth, false), "{:?}", b.notes());
+        let s = b.eng.stats();
+        (board, [s.draws, s.triangles, s.fragments], b.notes())
+    })
+}
+
+/// A clip-space vertex on a quarter-pixel grid, so edges run through pixel centres.
+fn vertex(r: &mut Rng, reach: u32) -> [f32; 4] {
+    let mut at = |side: u32| {
+        (r.below(4 * side * (2 * reach + 1)) as f32 / 4.0 - (side * reach) as f32) / side as f32
+    };
+    let (x, y) = (at(64) * 2.0 - 1.0, 1.0 - at(32) * 2.0);
+    let w = match r.below(8) {
+        0 => r.below(4096) as f32 / 1024.0 - 0.5,
+        1..=3 => 0.25 + r.below(4096) as f32 / 1024.0,
+        _ => 1.0,
+    };
+    let z = r.below(2560) as f32 / 1024.0 - 1.25;
+    [x * w, y * w, z * w, w]
+}
+
+/// One random draw: lists, fans, strips and quads, with slivers, shared edges, culling,
+/// scissors, clip rectangles, clipping on or off and additive blending.
+fn random(b: &mut Bench, r: &mut Rng) {
+    let prim = [4, 5, 6, 13, 14][r.below(5) as usize];
+    let n = 3 + r.below(22) as usize;
+    let reach = r.below(3);
+    let mut pos: Vec<[f32; 4]> = (0..n).map(|_| vertex(r, reach)).collect();
+    // A sliver: a corner a hair off the middle of the other two.
+    for i in (2..n).step_by(3) {
+        if r.below(4) == 0 {
+            let [a, c] = [pos[i - 2], pos[i - 1]];
+            pos[i] = [0, 1, 2, 3].map(|k| (a[k] + c[k]) / 2.0);
+            pos[i][0] += r.below(9) as f32 / 512.0 - 4.0 / 512.0;
+        }
+    }
+    let flat = r.bit();
+    let one = [0.0; 4].map(|_| r.below(256) as f32 / 255.0);
+    let col: Vec<[f32; 4]> = (0..n)
+        .map(|_| match flat {
+            true => one,
+            false => [0.0; 4].map(|_| r.below(256) as f32 / 255.0),
+        })
+        .collect();
+    let mut s = scene();
+    s.cull = [0, 0, 1, 2, 4, 5, 6][r.below(7) as usize];
+    let corner = |x: u32, y: u32| (x + 1440) | (y + 1440) << 13;
+    if r.bit() {
+        s.extra.push((0x4e04, vec![ADD]));
+    }
+    if r.below(4) == 0 {
+        s.extra.push((0x221c, vec![1 << 16]));
+    }
+    if r.below(4) == 0 {
+        let (x, y) = (r.below(40), r.below(20));
+        s.extra
+            .push((0x43e0, vec![corner(x, y), corner(x + 23, y + 11)]));
+    }
+    if r.below(4) == 0 {
+        let (x, y) = (r.below(40), r.below(20));
+        s.extra
+            .push((0x43b0, vec![corner(x, y), corner(x + 23, y + 11)]));
+        s.extra
+            .push((0x43d0, vec![[0xaaaa, 0x5555][r.below(2) as usize]]));
+    }
+    draw(b, &s, prim, &pos, &col);
+}
+
+#[test]
+fn a_resident_engine_draws_triangles_as_the_cpu_engine_does() {
+    for ctx in contexts() {
+        let name = ctx.adapter();
+        let (mut triangles, mut fragments) = (0, 0);
+        for seed in 0..60 {
+            let [want, got] = both(&ctx, |b| {
+                let mut r = Rng(0x7f4a_7c15 + seed);
+                (0..6).for_each(|_| random(b, &mut r));
+            });
+            assert_eq!(got, want, "{name}: seed {seed}");
+            triangles += want.1[1];
+            fragments += want.1[2];
+        }
+        // Far larger than the target, unclipped and clipped, and many in one draw.
+        let [want, got] = both(&ctx, |b| {
+            let huge = [
+                [-90.0, -90.0, 0.0, 1.0],
+                [90.0, -80.0, 0.0, 1.0],
+                [-80.0, 95.0, 0.0, 1.0],
+            ];
+            let col = [
+                [1.0, 0.0, 0.0, 1.0],
+                [0.0, 1.0, 0.0, 1.0],
+                [0.0, 0.0, 1.0, 1.0],
+            ];
+            let mut s = scene();
+            s.extra.push((0x4e04, vec![ADD]));
+            draw(b, &s, 4, &huge, &col);
+            s.extra.push((0x221c, vec![1 << 16]));
+            draw(b, &s, 4, &huge, &col);
+            let mut r = Rng(5);
+            let pos: Vec<[f32; 4]> = (0..3 * 700).map(|_| vertex(&mut r, 0)).collect();
+            let col: Vec<[f32; 4]> = (0..pos.len()).map(|i| col[i % 3]).collect();
+            draw(b, &s, 4, &pos, &col);
+        });
+        assert_eq!(got, want, "{name}: large");
+        assert!(fragments > 100_000, "the scenes stored {fragments} pixels");
+        println!(
+            "PARITY triangles on {name}: 61 scenes, {} triangles, {} fragments",
+            triangles + want.1[1],
+            fragments + want.1[2]
+        );
+    }
+}
+
+/// The fill rule: a mesh whose edges run through pixel centres colours every pixel once.
+#[test]
+fn shared_edges_through_pixel_centres_are_drawn_once() {
+    // A fan and its diagonals around (16.5, 8.5), corners on pixel centres.
+    let ring = [
+        (16.5, 8.5),
+        (0.5, 0.5),
+        (16.5, 0.5),
+        (32.5, 0.5),
+        (32.5, 8.5),
+        (32.5, 16.5),
+        (16.5, 16.5),
+        (0.5, 16.5),
+        (0.5, 8.5),
+        (0.5, 0.5),
+    ];
+    let flat = window(&ring);
+    let pos: Vec<[f32; 4]> = flat.chunks(3).map(|p| [p[0], p[1], p[2], 1.0]).collect();
+    let col = vec![[f32::from_bits(f(0.25)); 4]; pos.len()];
+    for ctx in contexts() {
+        let name = ctx.adapter();
+        let [want, got] = both(&ctx, |b| {
+            let mut s = scene();
+            s.extra.push((0x4e04, vec![ADD]));
+            draw(b, &s, 5, &pos, &col);
+        });
+        assert_eq!(got, want, "{name}");
+        assert_eq!(want.1[2], 32 * 16, "every pixel once");
+    }
+}
+
+#[test]
+fn a_resident_engine_faults_on_what_it_does_not_draw() {
+    let pos = [
+        [-1.0, -1.0, 0.0, 1.0],
+        [1.0, -1.0, 0.0, 1.0],
+        [-1.0, 1.0, 0.0, 1.0],
+    ];
+    for ctx in contexts() {
+        let gpu = WgpuBackend::resident(ctx.clone(), VRAM_BYTES as u64).unwrap();
+        let mut b = Bench::new(Box::new(gpu));
+        let mut lines = scene();
+        lines.extra.push((0x4234, vec![6 | 2 << 16]));
+        draw(&mut b, &lines, 2, &pos, &pos);
+        assert!(b.fault().is_some(), "a line list");
+
+        // Textures the sampler does not read: written by the draw, past board memory, and
+        // in system memory through the AGP window.
+        let agp: &[(u32, u32)] = &[(0x14c, 0x13ff_1000), (0x170, 0x1000_0000)];
+        for (size, at, registers, why) in [
+            ((64, 32), 0, &[][..], "share pages"),
+            ((4, 4), VRAM_BYTES as u32 - 64, &[][..], "past board memory"),
+            ((4, 4), 0x1000_0000, agp, "in system memory"),
+        ] {
+            let gpu = WgpuBackend::resident(ctx.clone(), VRAM_BYTES as u64).unwrap();
+            let mut b = Bench::new(Box::new(gpu));
+            registers.iter().for_each(|&(r, v)| b.wr(r, v));
+            let over = [
+                (0x4480, vec![(size.0 - 1) | (size.1 - 1) << 11]),
+                (0x4540, vec![at]),
+            ];
+            let d = TexDraw::new(false, 2, (0, 31));
+            textured_draw_with(&mut b, d, size, None, &over);
+            let fault = b.fault().unwrap_or_default();
+            assert!(fault.contains(why), "{why}: {fault:?}");
+        }
+    }
+}
+
+#[test]
+fn a_line_draw_the_engine_refuses_is_refused_not_faulted() {
+    let pos = [[-1.0, -1.0, 0.0, 1.0], [1.0, 1.0, 0.0, 1.0]];
+    for ctx in contexts() {
+        let gpu = WgpuBackend::resident(ctx, VRAM_BYTES as u64).unwrap();
+        let mut b = Bench::new(Box::new(gpu));
+        let mut s = scene();
+        // A signed render target output.
+        s.extra.push((0x46a4, vec![0x1b00 | 1 << 16]));
+        draw(&mut b, &s, 2, &pos, &pos);
+        assert_eq!(b.fault(), None);
+        let notes = b.notes();
+        assert!(notes.iter().any(|n| n.contains("signed")), "{notes:?}");
+    }
+}
+
+/// Draws of one state in one command buffer run as one on the device: their overlaps blend in
+/// draw order, and a draw the clip rectangle hides is still noted on its own.
+#[test]
+fn merged_draws_keep_their_order_and_their_counts() {
+    let corner = |x: u32, y: u32| (x + 1440) | (y + 1440) << 13;
+    for ctx in contexts() {
+        let name = ctx.adapter();
+        let [want, got] = both(&ctx, |b| {
+            let mut r = Rng(11);
+            let mut s = scene();
+            s.extra.push((0x4e04, vec![OVER]));
+            s.extra.push((0x43b0, vec![corner(0, 0), corner(39, 31)]));
+            s.extra.push((0x43d0, vec![0xaaaa]));
+            let mut p = s.program();
+            let mut used = 0;
+            for i in 0..120 {
+                // Triangles, then points. Each spans many tiles; every eighth draw lies right
+                // of the clip rectangle.
+                let (prim, n) = match i {
+                    0..80 => (4, if i % 5 == 0 { 30 } else { 1 }),
+                    _ => (1, 4),
+                };
+                if i == 80 {
+                    p.reg(0x421c, &[point_size(12, 12)]);
+                }
+                let left = if i % 8 == 7 { 50.0 } else { 0.0 };
+                let mut at = || {
+                    let x = left + r.below(if left > 0.0 { 14 } else { 56 }) as f32;
+                    (x + 0.25, r.below(28) as f32 + 0.25)
+                };
+                let ring: Vec<_> = (0..3 * n).map(|_| at()).collect();
+                let pos: Vec<[f32; 4]> = window(&ring)
+                    .chunks(3)
+                    .map(|p| [p[0], p[1], 0.0, 1.0])
+                    .collect();
+                let col: Vec<[f32; 4]> = (0..n)
+                    .flat_map(|_| [[0.0; 4].map(|_| r.below(256) as f32 / 255.0); 3])
+                    .collect();
+                b.ram.put(VERTS + used, &floats(pos.as_flattened()));
+                b.ram.put(COLORS + used, &floats(col.as_flattened()));
+                p.0.extend(load_arrays(&[(VERTS + used, 4), (COLORS + used, 4)]));
+                p.0.extend(draw_list(prim, 3 * n));
+                used += 16 * 3 * n;
+            }
+            b.submit_ib(&p.0);
+        });
+        assert!(
+            want.2.iter().any(|n| n.contains("hid every")),
+            "no draw was hidden"
+        );
+        assert_eq!(got, want, "{name}");
+    }
+}
+
+/// Perspective interpolation, bit for bit: each channel sits just past a byte's rounding point in
+/// fp24, so a result one fp32 ulp low stores the byte below.
+#[test]
+fn colours_round_as_the_engines_interpolation_does() {
+    // The first fp24 value (16 bits of mantissa) above (k + 1/2) / 255.
+    let above = |k: u32| f32::from_bits((((k as f32 + 0.5) / 255.0).to_bits() | 0x7f) + 1);
+    let edge = [above(50), above(101), above(152), above(203)];
+    let w = [1.0, 3.7, 0.45];
+    let pos: Vec<[f32; 4]> = [[-1.0, -1.0], [3.0, -1.0], [-1.0, 3.0]]
+        .iter()
+        .zip(w)
+        .map(|(p, w)| [p[0] * w, p[1] * w, 0.0, w])
+        .collect();
+    for ctx in contexts() {
+        let name = ctx.adapter();
+        let [want, got] = both(&ctx, |b| draw(b, &scene(), 4, &pos, &[edge; 3]));
+        let reds = want.0.chunks(4).map(|p| p[2]);
+        assert!(
+            reds.clone().any(|v| v == 50) && reds.clone().any(|v| v == 51),
+            "the scene does not sit on the rounding point"
+        );
+        assert!(got == want, "{name}");
+    }
+}
+
+/// Gradients over strips with shared edges, clipped, unclipped and blended.
+#[test]
+fn a_resident_engine_shades_gradients_as_the_cpu_engine_does() {
+    for ctx in contexts() {
+        let name = ctx.adapter();
+        let mut fragments = 0;
+        for seed in 0..40 {
+            let [want, got] = both(&ctx, |b| {
+                let mut r = Rng(0x51ed_270b + seed);
+                for _ in 0..4 {
+                    let n = 4 + r.below(40) as usize;
+                    let reach = r.below(2);
+                    let pos: Vec<[f32; 4]> = (0..n).map(|_| vertex(&mut r, reach)).collect();
+                    let col: Vec<[f32; 4]> = (0..n)
+                        .map(|_| [0.0; 4].map(|_| r.below(65536) as f32 / 65535.0))
+                        .collect();
+                    let mut s = scene();
+                    if r.bit() {
+                        s.extra.push((0x4e04, vec![ADD]));
+                    }
+                    if r.below(4) == 0 {
+                        s.extra.push((0x221c, vec![1 << 16]));
+                    }
+                    draw(b, &s, 6, &pos, &col);
+                }
+            });
+            assert_eq!(got, want, "{name}: seed {seed}");
+            fragments += want.1[2];
+        }
+        assert!(fragments > 100_000, "the scenes stored {fragments} pixels");
+        println!("PARITY gradients on {name}: 40 scenes, {fragments} fragments");
+    }
+}
+
+/// `scene` with a random depth format, function and write, and on 24 bits a random stencil.
+fn tested(r: &mut Rng) -> Scene {
+    let mut s = scene();
+    let wide = r.bit();
+    s.depth = Some((r.below(8), r.bit()));
+    let stencil = wide && r.bit();
+    let cntl = u32::from(stencil) | 2 | u32::from(r.bit()) << 2 | u32::from(r.bit()) << 4;
+    s.extra.push((0x4f00, vec![cntl]));
+    s.extra.push((0x4f04, vec![r.next() & 0x07ff_ffff]));
+    s.extra.push((0x4f08, vec![r.next() & 0x00ff_ffff]));
+    s.extra.push((0x4f10, vec![if wide { 2 } else { 0 }]));
+    s
+}
+
+/// Random triangles over a buffer the first draws fill, under every function and operation.
+#[test]
+fn a_resident_engine_tests_depth_and_stencil_as_the_cpu_engine_does() {
+    for ctx in contexts() {
+        let name = ctx.adapter();
+        let mut fragments = 0;
+        for seed in 0..60 {
+            let [want, got] = both(&ctx, |b| {
+                let mut r = Rng(0x9e37_79b9 + seed);
+                for i in 0..10 {
+                    let mut s = tested(&mut r);
+                    if i < 3 {
+                        s = scene();
+                        s.depth = Some((7, true));
+                    }
+                    if r.below(4) == 0 {
+                        s.extra.push((0x4e04, vec![ADD]));
+                    }
+                    if r.below(4) == 0 {
+                        s.extra.push((0x221c, vec![1 << 16]));
+                    }
+                    let n = 3 * (1 + r.below(8)) as usize;
+                    let pos: Vec<[f32; 4]> = (0..n).map(|_| vertex(&mut r, 0)).collect();
+                    let col: Vec<[f32; 4]> = (0..n)
+                        .map(|_| [0.0; 4].map(|_| r.below(256) as f32 / 255.0))
+                        .collect();
+                    draw(b, &s, 4, &pos, &col);
+                }
+            });
+            assert!(got == want, "{name}: seed {seed}: {:?}", got.2);
+            fragments += want.1[2];
+        }
+        assert!(fragments > 100_000, "the scenes stored {fragments} pixels");
+        println!("PARITY depth on {name}: 60 scenes, {fragments} fragments");
+    }
+}
+
+/// A sloped triangle written and then drawn again, corners rotated, under Equal: only a depth
+/// that matches the engine's to the bit at both places passes the same pixels.
+#[test]
+fn depth_interpolates_to_the_bit_of_the_engine() {
+    let pos = [
+        [-1.0, -1.0, 0.11, 1.0],
+        [1.0, -0.7, 0.93, 1.0],
+        [-0.6, 1.0, 0.47, 1.0],
+    ];
+    let turned = [pos[1], pos[2], pos[0]];
+    let col = [[0.5; 4]; 3];
+    for ctx in contexts() {
+        let name = ctx.adapter();
+        let [want, got] = both(&ctx, |b| {
+            let mut s = scene();
+            s.depth = Some((7, true));
+            draw(b, &s, 4, &pos, &col);
+            s.depth = Some((3, false));
+            s.extra.push((0x4e04, vec![ADD]));
+            draw(b, &s, 4, &turned, &col);
+        });
+        assert!((500..4096).contains(&want.1[2]), "{} fragments", want.1[2]);
+        assert!(got == want, "{name}: {} and {}", got.1[2], want.1[2]);
+    }
+}
+
+/// The texture and its coordinates, where `textured_draw_with` puts them.
+const TEXTURE: u32 = 0x8_0000;
+const COORDS: u32 = VERTS + 0x2_0000;
+
+/// Set up a random texture unit, then draw random triangles or points with it: every format,
+/// filter, wrap, tiling, channel select and mip chain, projected, killing and dependent lookups.
+fn textured(b: &mut Bench, r: &mut Rng) {
+    let format = r.below(15);
+    let bytes: u32 = [1, 2, 1, 2, 4, 1, 2, 2, 4, 4, 2, 2, 4, 4, 8][format as usize];
+    let selects = (0..4).fold(0, |a, k| a | r.below(6) << [12, 15, 18, 9][k]);
+    let mut wrap = || [0, 1, 2, 6][r.below(if bytes > 4 { 3 } else { 4 }) as usize];
+    let (ws, wt) = (wrap(), wrap());
+    // A third of the scenes: a chain of power-of-two levels, with a mip filter and a bias.
+    let mips = r.below(3) == 0;
+    let (mut width, mut height) = (1 + r.below(48), 1 + r.below(48));
+    if mips {
+        (width, height) = (1 << r.below(6), 1 << r.below(6));
+    }
+    let levels = if mips {
+        1 + r.below(width.max(height).ilog2() + 1)
+    } else {
+        1
+    };
+    // A border clamp needs a square chain.
+    let square = |w: u32| w == 6 && levels > 1 && width != height;
+    let (ws, wt) = (
+        if square(ws) { 2 } else { ws },
+        if square(wt) { 2 } else { wt },
+    );
+    let macro_tiled = r.below(3) == 0;
+    let micro = match bytes {
+        2 => r.below(3),
+        _ => r.below(2),
+    };
+    let tiled = macro_tiled || micro != 0;
+    let pitch = (!tiled && levels == 1 && r.bit()).then(|| width + r.below(9));
+    let linear = r.bit();
+    let inst = 1 + r.below(3);
+    let texels: Vec<u8> = (0..0x8000).map(|_| r.below(256) as u8).collect();
+    b.poke(TEXTURE, &texels);
+    let mut d = TexDraw::new(linear, ws, (0, 31));
+    d.format1 = format | selects;
+    d.inst = inst;
+    let filter = 1 + linear as u32;
+    let mut over = vec![
+        (0x4400, vec![ws | wt << 3 | filter << 9 | filter << 11]),
+        (
+            0x4540,
+            vec![TEXTURE | (macro_tiled as u32) << 2 | micro << 3],
+        ),
+        (0x45c0, vec![r.next()]),
+    ];
+    if r.below(16) == 0 {
+        over.push((0x4104, vec![0]));
+    }
+    if levels > 1 {
+        let (filter_mip, finest) = (r.below(3), r.below(levels));
+        over[0].1[0] |= filter_mip << 13 | finest << 17;
+        over.push((
+            0x4480,
+            vec![(width - 1) | (height - 1) << 11 | (levels - 1) << 26],
+        ));
+        over.push((0x4440, vec![(r.below(1024)) << 3]));
+    }
+    if inst != 2 && levels > 1 && r.below(4) == 0 {
+        // Two lookups of one level: the second's neighbours keep the registers as they arrived.
+        over.push((0x4600, vec![8, 8, 0]));
+        over.push((0x4610, vec![0, 0, 0, 1 << 17]));
+        over.push((
+            0x4620,
+            vec![1 | 2 << 6 | inst << 15, 2 | 2 << 6 | inst << 15],
+        ));
+    } else if inst != 2 && levels == 1 && r.below(4) == 0 {
+        // Two levels: the second looks up where the first's texel points.
+        let lookup = |src: u32| src | 2 << 6 | inst << 15;
+        over.push((0x4600, vec![1 | 8, 8, 0]));
+        over.push((0x4610, vec![0, 0, 0, 1 << 12]));
+        over.push((0x4620, vec![lookup(1), lookup(2)]));
+    }
+    textured_draw_with(b, d, (width, height), pitch, &over);
+    let n = 3 * (1 + r.below(8));
+    let mut at = |scale: f32| (r.below(321) as f32 - 160.0) / 128.0 * scale;
+    let pos: Vec<f32> = (0..n).flat_map(|_| [at(1.0), at(1.0), 0.0]).collect();
+    let coords: Vec<f32> = (0..n)
+        .flat_map(|i| {
+            let big = [1.0, 1.0, 1.0, 1.0, 1.0, 1e7, 3e9][i as usize % 7];
+            let q = [1.0, 0.5, 3.0, 1.0, 0.0][r.below(5) as usize];
+            let mut c = || (r.below(161) as f32 - 64.0) / 32.0 * big;
+            [c(), c(), 0.0, if inst == 3 { q } else { 1.0 }]
+        })
+        .collect();
+    b.ram.put(VERTS, &floats(&pos));
+    b.ram.put(COORDS, &floats(&coords));
+    let colour = VERTS + 0x1_0000;
+    let mut p = load_arrays(&[(VERTS, 3), (colour, 4), (COORDS, 4)]);
+    b.ram.put(colour, &floats(&vec![1.0; 4 * n as usize]));
+    // Triangles, or points of the same state.
+    let prim = [4, 4, 4, 1][r.below(4) as usize];
+    if prim == 1 {
+        b.wr(0x421c, point_size(9, 7));
+    }
+    p.extend(draw_list(prim, n));
+    b.submit_ib(&p);
+}
+
+#[test]
+fn a_resident_engine_textures_as_the_cpu_engine_does() {
+    for ctx in contexts() {
+        let name = ctx.adapter();
+        let mut fragments = 0;
+        for seed in 0..300 {
+            let [want, got] = both(&ctx, |b| textured(b, &mut Rng(0x2545_f491 + seed)));
+            assert!(want.2.is_empty(), "seed {seed}: {:?}", want.2);
+            assert_eq!(got, want, "{name}: seed {seed}");
+            fragments += want.1[2];
+        }
+        assert!(fragments > 100_000, "the scenes stored {fragments} pixels");
+        println!("PARITY textures on {name}: 300 scenes, {fragments} fragments");
+    }
+}
