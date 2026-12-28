@@ -2622,6 +2622,137 @@ static void test_ata_migration(void)
     g_assert_cmpint(rmdir(dir), ==, 0);
 }
 
+/* The ATA DMA engine's words, as Linux's sgiioc4 driver lays them out. */
+#define ATA_DMA_TIMING 0x140
+#define ATA_DMA_PTR_LO 0x144
+#define ATA_DMA_PTR_HI 0x148
+#define ATA_DMA_CTRL 0x15c
+#define ATA_DMA_END 0x160
+#define ATA_DMA_START 1
+#define ATA_DMA_STOP 2
+#define ATA_DMA_TO_MEM 4
+#define ATA_DMA_ERROR 0x10
+#define OTHER_ATA_MEMERR 2
+
+static void ioc4_ata_dma_program(QTestState *qts)
+{
+    reg_write(qts, ATA_DMA_TIMING, 0x1234);
+    reg_write(qts, ATA_DMA_PTR_LO, 0x11223344);
+    reg_write(qts, ATA_DMA_PTR_HI, 0x55);
+    reg_write(qts, ATA_DMA_END, 0x66778899);
+    reg_write(qts, ATA_DMA_CTRL, ATA_DMA_TO_MEM);
+}
+
+static void ioc4_ata_dma_check(QTestState *qts, bool programmed)
+{
+    g_assert_cmphex(reg_read(qts, ATA_DMA_TIMING), ==,
+                    programmed ? 0x1234 : 0);
+    g_assert_cmphex(reg_read(qts, ATA_DMA_PTR_LO), ==,
+                    programmed ? 0x11223344 : 0);
+    g_assert_cmphex(reg_read(qts, ATA_DMA_PTR_HI), ==, programmed ? 0x55 : 0);
+    g_assert_cmphex(reg_read(qts, ATA_DMA_END), ==,
+                    programmed ? 0x66778899 : 0);
+    g_assert_cmphex(reg_read(qts, ATA_DMA_CTRL), ==,
+                    programmed ? ATA_DMA_TO_MEM : 0);
+}
+
+/* A reset clears every ATA DMA register. */
+static void test_ata_dma_reset(void)
+{
+    QTestState *qts = ioc4_start_ata(false, true);
+
+    ioc4_ata_dma_program(qts);
+    ioc4_ata_dma_check(qts, true);
+    qtest_system_reset(qts);
+    ioc4_map(qts);
+    ioc4_ata_dma_check(qts, false);
+    qtest_quit(qts);
+}
+
+/* The ATA DMA registers follow a migration. */
+static void test_ata_dma_migration(void)
+{
+    GError *error = NULL;
+    g_autofree char *dir = g_dir_make_tmp("sgi-ioc4-ata-dma-XXXXXX", &error);
+    g_autofree char *socket = NULL, *uri = NULL;
+    QTestState *from, *to;
+
+    g_assert_no_error(error);
+    socket = g_build_filename(dir, "migration.sock", NULL);
+    uri = g_strdup_printf("unix:%s", socket);
+    from = ioc4_start_ata(false, true);
+    to = ioc4_start_ata(true, true);
+    ioc4_ata_dma_program(from);
+    qtest_qmp_assert_success(to,
+        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    qtest_qmp_assert_success(from,
+        "{'execute':'migrate','arguments':{'uri':%s}}", uri);
+    sgi_wait_migration(to, "completed");
+    ioc4_ata_dma_check(to, true);
+    qtest_quit(from);
+    qtest_quit(to);
+    g_assert_cmpint(rmdir(dir), ==, 0);
+}
+
+/* A table fetch the bridge refuses raises the interrupt until acknowledged. */
+static void test_ata_dma_error_interrupt(void)
+{
+    QTestState *qts = ioc4_start_ata(false, true);
+
+    qtest_irq_intercept_out_named(qts, CHIP, "head-e-pci-intx");
+    qtest_writel(qts, CFG + 0x04, 0x00000006);
+    reg_write(qts, 0x14, OTHER_ATA_MEMERR);
+    reg_write(qts, ATA_DMA_PTR_LO, 0x80300000);
+    reg_write(qts, ATA_DMA_END, 0x80500000);
+    reg_write(qts, ATA_DMA_CTRL, ATA_DMA_TO_MEM);
+    qtest_writeb(qts, ATA_REG(2) + 3, 1);
+    qtest_writeb(qts, ATA_REG(6) + 3, 0xe0);
+    qtest_writeb(qts, ATA_REG(ATA_STATUS) + 3, 0xc8);
+    g_assert_false(qtest_get_irq(qts, 0));
+    reg_write(qts, ATA_DMA_CTRL, ATA_DMA_TO_MEM | ATA_DMA_START);
+    qtest_clock_step(qts, 10000000);
+    g_assert_cmphex(reg_read(qts, ATA_DMA_CTRL) & ATA_DMA_ERROR, ==,
+                    ATA_DMA_ERROR);
+    g_assert_cmphex(reg_read(qts, 0x0c) & OTHER_ATA_MEMERR, ==,
+                    OTHER_ATA_MEMERR);
+    g_assert_true(qtest_get_irq(qts, 0));
+    reg_write(qts, ATA_DMA_CTRL, ATA_DMA_STOP);
+    reg_write(qts, 0x0c, OTHER_ATA_MEMERR);
+    g_assert_cmphex(reg_read(qts, 0x0c) & OTHER_ATA_MEMERR, ==, 0);
+    g_assert_false(qtest_get_irq(qts, 0));
+    qtest_quit(qts);
+}
+
+/* The DMA block logs what it ignores and refuses a byte access to a word. */
+static void test_ata_dma_register_misuse_is_logged(void)
+{
+    g_autofree char *log = ioc4_log_file_new();
+    g_autofree char *contents = NULL;
+    QTestState *qts = qtest_initf(
+        "-M none -cpu R10000 -d unimp,guest_errors,invalid_mem -D %s "
+        "-device sgi-xio-test-target,id=fabric "
+        "-device sgi-xbridge,id=xbridge,host-port=0xb,xio-port=0xc,"
+        "fabric=/machine/peripheral/fabric/fabric.ram[0] "
+        "-device sgi-ioc4,bus=head-e.0,addr=0,attach-compat=on", log);
+
+    qtest_sysbus_mmio_map(qts, CHIP, 0, UINT64_C(0x100000000000));
+    ioc4_map(qts);
+    reg_write(qts, 0x144, 0x11223344);
+    qtest_writeb(qts, BAR + 0x147, 0xff);
+    g_assert_cmphex(reg_read(qts, 0x144), ==, 0x11223344);
+    reg_write(qts, 0x14c, 1);
+    reg_write(qts, 0x140, 1);
+    reg_write(qts, 0x15c, 0x20);
+    qtest_quit(qts);
+
+    contents = ioc4_log_file_take(log);
+    g_assert_nonnull(strstr(contents, "unsupported BAR write width 1 at "
+                            "0x147"));
+    g_assert_nonnull(strstr(contents, "write to read-only ATA DMA word 3"));
+    g_assert_nonnull(strstr(contents, "ATA DMA timing is only stored"));
+    g_assert_nonnull(strstr(contents, "ATA DMA control bits 0x20"));
+}
+
 static void test_serial_idle_status_dma_callbacks(void)
 {
     g_autofree char *log = ioc4_log_file_new();
@@ -3911,6 +4042,12 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-ioc4/ata-empty-channel-floats",
                    test_ata_empty_channel_floats);
     qtest_add_func("/sgi-ioc4/ata-migration", test_ata_migration);
+    qtest_add_func("/sgi-ioc4/ata-dma-reset", test_ata_dma_reset);
+    qtest_add_func("/sgi-ioc4/ata-dma-migration", test_ata_dma_migration);
+    qtest_add_func("/sgi-ioc4/ata-dma-error-interrupt",
+                   test_ata_dma_error_interrupt);
+    qtest_add_func("/sgi-ioc4/ata-dma-register-misuse-is-logged",
+                   test_ata_dma_register_misuse_is_logged);
     qtest_add_func("/sgi-ioc4/ata-readback-default-unsupported",
                    test_ata_readback_default_unsupported);
     qtest_add_func("/sgi-ioc4/ata-readback-rejects-width",
