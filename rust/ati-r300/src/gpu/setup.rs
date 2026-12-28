@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! The triangle front of the GPU pipeline: assembly, clip, setup and binning (`setup.wgsl`).
 
+use super::{mutated, Mutant};
 use crate::shader::float::FP32;
 use crate::shader::wgsl_lib::soft_float_lib;
 
@@ -165,7 +166,9 @@ pub(crate) fn bind(
 impl Setup {
     /// Counting as `notes` says.
     pub fn counting(device: &wgpu::Device, notes: &str) -> Result<Setup, String> {
-        Setup::build(device, &source(&[notes, WGSL].concat()))
+        let right = "(d.y == 0 && d.x > 0) || d.y < 0";
+        let src = source(&[notes, WGSL].concat());
+        Setup::build(device, &mutated(Mutant::SetupEdge, src, right, "d.y < 0"))
     }
 
     fn build(device: &wgpu::Device, src: &str) -> Result<Setup, String> {

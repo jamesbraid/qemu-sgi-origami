@@ -6,7 +6,7 @@
 
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use parking_lot::Mutex;
@@ -48,6 +48,31 @@ static BREAK_KERNELS: AtomicBool = AtomicBool::new(false);
 #[doc(hidden)]
 pub fn break_kernels_for_test() {
     BREAK_KERNELS.store(true, Ordering::Relaxed);
+}
+
+static MUTANT: AtomicU8 = AtomicU8::new(0);
+
+/// A rule a test gets wrong on purpose.
+#[derive(Clone, Copy)]
+pub enum Mutant {
+    /// Every fragment ALU colour result is halved.
+    FragmentResult = 1,
+    /// Triangles lose their horizontal top edges.
+    SetupEdge,
+}
+
+/// Build kernels with `mutant` from now on. For tests.
+#[doc(hidden)]
+pub fn mutate_kernels_for_test(mutant: Option<Mutant>) {
+    MUTANT.store(mutant.map_or(0, |m| m as u8), Ordering::Relaxed);
+}
+
+fn mutated(mutant: Mutant, source: String, from: &str, to: &str) -> String {
+    if MUTANT.load(Ordering::Relaxed) != mutant as u8 {
+        return source;
+    }
+    assert!(source.contains(from), "the mutant's text is gone: {from}");
+    source.replacen(from, to, 1)
 }
 
 static BREAK_TEXTURED: AtomicBool = AtomicBool::new(false);

@@ -2,6 +2,7 @@
 //! The fragment program as one interpreter over the compact fp24 library, which gives
 //! `FragmentProgram::run`'s words.
 
+use super::{mutated, Mutant};
 use crate::shader::{
     float::FP24,
     fragment::{FragmentProgram, TexOp},
@@ -14,7 +15,10 @@ pub(super) const UNIT_WORDS: usize = 44;
 /// The f24 library and the interpreter, without bindings: the including kernel defines
 /// `fs_code`, `fs_const` and `fs_sample`, sets `fs_r`, and calls `fs_reset` and `fs_exec`.
 pub fn alu_wgsl() -> String {
-    soft_float_lib("f24", FP24) + include_str!("fragment.wgsl")
+    let source = soft_float_lib("f24", FP24) + include_str!("fragment.wgsl");
+    let right = "x = f24_scale(x, select(3 - omod, omod, omod < 4));";
+    let wrong = format!("{right} x = f24_scale(x, -1);");
+    mutated(Mutant::FragmentResult, source, right, &wrong)
 }
 
 /// Level count, offset of `units`, each level's counted texture words and counted five-word ALU
