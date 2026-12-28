@@ -27,6 +27,9 @@ pub const VRAM_BYTES: usize = 1 << 20;
 const COLOR_AT: u32 = 0;
 const DEPTH_AT: u32 = 0x4_0000;
 
+/// Guest writes in order: address and bytes.
+pub type Writes = Vec<(u64, Vec<u8>)>;
+
 /// 1 MB of host memory at bus address 0; anything else is a fault, except an aperture a test maps
 /// (`map_aperture`), which stands for a bridge's GART on the card's DMA.
 #[derive(Clone)]
@@ -34,6 +37,8 @@ pub struct Ram(
     Arc<Mutex<Vec<u8>>>,
     Arc<Mutex<Option<Aperture>>>,
     Arc<std::sync::atomic::AtomicU32>,
+    /// Every write of the scratch write-back area, in order.
+    Arc<Mutex<Writes>>,
 );
 
 #[derive(Clone)]
@@ -51,6 +56,7 @@ impl Ram {
         Ram(
             Arc::new(Mutex::new(vec![0; 1 << 20])),
             Arc::new(Mutex::new(None)),
+            Arc::default(),
             Arc::default(),
         )
     }
@@ -169,6 +175,9 @@ impl HostMem for Ram {
         b.get_mut(addr as usize..addr as usize + data.len())
             .ok_or(MemFault)?
             .copy_from_slice(data);
+        if (SCRATCH_WB..SCRATCH_WB + 32).contains(&(addr as u32)) {
+            self.3.lock().unwrap().push((addr, data.to_vec()));
+        }
         Ok(())
     }
 
@@ -816,6 +825,8 @@ pub struct Outcome {
     pub dwords: u64,
     pub vram: Vec<u8>,
     pub host: Vec<u8>,
+    /// The scratch write-backs, in the order they reached the host.
+    pub fences: Writes,
     pub scan: Vec<u32>,
     pub notes: Vec<String>,
     pub stats: DrawStats,
@@ -830,6 +841,7 @@ fn outcome(mut b: Bench, scan: Vec<u32>) -> Outcome {
     }
     let notes = b.notes();
     let host = b.ram.0.lock().unwrap()[..0x1000].to_vec();
+    let fences = b.ram.3.lock().unwrap().clone();
     let regs = [b.rd(CP_RB_RPTR), b.rd(CP_RB_WPTR)];
     Outcome {
         irq: b.eng.irq_levels(),
@@ -837,6 +849,7 @@ fn outcome(mut b: Bench, scan: Vec<u32>) -> Outcome {
         dwords: b.eng.cp().stats().dwords,
         vram: b.board.bytes(),
         host,
+        fences,
         scan,
         notes,
         stats: b.eng.stats(),

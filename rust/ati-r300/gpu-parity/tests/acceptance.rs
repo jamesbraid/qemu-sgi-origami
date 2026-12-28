@@ -46,6 +46,10 @@ fn first_difference(a: &[u8], b: &[u8]) -> String {
 fn every_scene_is_drawn_as_the_cpu_engine_draws_it_or_faults() {
     for (name, _) in SCENES {
         let want = run(name, Box::new(Cpu));
+        assert!(
+            *name != "stream" || !want.fences.is_empty(),
+            "no fence order"
+        );
         for ctx in contexts() {
             let gpu = WgpuBackend::resident(ctx.clone(), VRAM_BYTES as u64).unwrap();
             let got = run(name, Box::new(gpu) as Box<dyn Backend>);
