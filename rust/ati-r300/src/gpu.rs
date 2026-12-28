@@ -4,7 +4,6 @@
 
 #![allow(clippy::chunks_exact_to_as_chunks)]
 
-use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -17,7 +16,7 @@ use crate::pipeline::Config;
 use crate::scanout::Mode;
 use crate::shader::fragment::{FragmentProgram, TexOp};
 use crate::shader::vertex::{VertexProgram, VertexState};
-use crate::shader::wgsl::{Kernel, KernelCache};
+use crate::shader::wgsl::KernelCache;
 
 mod batch;
 mod clear;
@@ -32,7 +31,6 @@ mod resident;
 mod rop;
 mod setup;
 mod texture;
-#[allow(dead_code)]
 pub mod vertex;
 mod warm;
 pub use clear::Fill;
@@ -298,62 +296,6 @@ impl GpuContext {
         }
     }
 
-    fn build(&self, source: &str, entry: &str) -> Result<Pipe, String> {
-        let dv = &self.gpu.device;
-        let scope = dv.push_error_scope(wgpu::ErrorFilter::Validation);
-        let module = dv.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("r300"),
-            source: wgpu::ShaderSource::Wgsl(source.into()),
-        });
-        if let Some(e) = pollster::block_on(scope.pop()) {
-            return Err(format!("shader module: {e}"));
-        }
-        let entry_of = |binding, ty| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: wgpu::ShaderStages::COMPUTE,
-            ty,
-            count: None,
-        };
-        let storage = |read_only| wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Storage { read_only },
-            has_dynamic_offset: false,
-            min_binding_size: None,
-        };
-        let layout = dv.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: None,
-            entries: &[
-                entry_of(0, storage(true)),
-                entry_of(1, storage(false)),
-                entry_of(
-                    2,
-                    wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                ),
-            ],
-        });
-        let pl = dv.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: None,
-            bind_group_layouts: &[Some(&layout)],
-            immediate_size: 0,
-        });
-        let scope = dv.push_error_scope(wgpu::ErrorFilter::Validation);
-        let pipe = dv.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: None,
-            layout: Some(&pl),
-            module: &module,
-            entry_point: Some(entry),
-            compilation_options: Default::default(),
-            cache: None,
-        });
-        if let Some(e) = pollster::block_on(scope.pop()) {
-            return Err(format!("pipeline {entry}: {e}"));
-        }
-        Ok((layout, pipe))
-    }
-
     /// Build every fixed kernel now. The error names the kernel, the adapter and the
     /// compiler's message.
     fn kernels(&self) -> Result<(), String> {
@@ -433,10 +375,9 @@ pub(crate) static KERNEL_ERROR: Mutex<Option<String>> = Mutex::new(None);
 
 pub struct WgpuBackend {
     ctx: Arc<GpuContext>,
-    cache: KernelCache,
     batch: batch::Batch,
-    /// Each cached vertex kernel's pipeline, by the kernel's address; the entry keeps it alive.
-    vertex_pipes: HashMap<usize, (Arc<Kernel>, Pipe)>,
+    /// Expanded vertex programs by their words; no more than `KernelCache::CAPACITY`.
+    programs: HashMap<Vec<u32>, Arc<vertex::Program>>,
     board: Resident,
 }
 
@@ -449,9 +390,8 @@ impl WgpuBackend {
         ctx.warm();
         Ok(WgpuBackend {
             ctx,
-            cache: KernelCache::default(),
             batch: Default::default(),
-            vertex_pipes: HashMap::new(),
+            programs: HashMap::new(),
             board,
         })
     }
@@ -465,35 +405,32 @@ impl WgpuBackend {
         built(Sampling::Level as usize) && built(Sampling::Mip as usize)
     }
 
-    /// The pipeline a draw under `prog` would use.
-    pub fn compile_vertex(&mut self, prog: &VertexProgram) -> Result<(), Failure> {
-        let kernel = self.cache.vertex(prog);
-        Self::vertex_pipe(&mut self.vertex_pipes, &self.ctx, kernel).map(|_| ())
+    /// Vertex programs held expanded.
+    pub fn programs_held(&self) -> usize {
+        self.programs.len()
     }
 
-    /// Vertex pipelines held, and pipelines the context holds.
-    pub fn vertex_pipelines(&self) -> (usize, usize) {
-        (self.vertex_pipes.len(), self.ctx.pipes.lock().len())
+    /// Expand `prog` as a draw under it would.
+    pub fn expand_vertex(&mut self, prog: &VertexProgram) {
+        Self::program(&mut self.programs, prog);
     }
 }
 
 impl WgpuBackend {
-    fn vertex_pipe<'a>(
-        pipes: &'a mut HashMap<usize, (Arc<Kernel>, Pipe)>,
-        ctx: &GpuContext,
-        kernel: Arc<Kernel>,
-    ) -> Result<&'a Pipe, Failure> {
-        // The cache has dropped a kernel only this map still holds.
-        pipes.retain(|_, (held, _)| Arc::strong_count(held) > 1);
-        Ok(match pipes.entry(Arc::as_ptr(&kernel) as usize) {
-            Entry::Occupied(e) => &e.into_mut().1,
-            Entry::Vacant(e) => {
-                // Uncached: the guest writes these programs, so this map alone owns them.
-                ctx.failed()?;
-                let pipe = ctx.build(&kernel.source, "main").map_err(Failure::Device)?;
-                &e.insert((kernel, pipe)).1
-            }
-        })
+    fn program(
+        programs: &mut HashMap<Vec<u32>, Arc<vertex::Program>>,
+        prog: &VertexProgram,
+    ) -> Arc<vertex::Program> {
+        if let Some(p) = programs.get(&prog.key) {
+            return p.clone();
+        }
+        // The guest writes these, so the map is bounded.
+        if programs.len() >= KernelCache::CAPACITY {
+            programs.clear();
+        }
+        let made = Arc::new(vertex::Program::expand(prog));
+        programs.insert(prog.key.clone(), made.clone());
+        made
     }
 }
 
@@ -527,10 +464,9 @@ impl Backend for WgpuBackend {
         clip: (i32, i32, i32, i32),
     ) -> Result<(), Failure> {
         self.ctx.failed()?;
-        let kernel = self.cache.vertex(&cfg.vprog);
-        let pipe = Self::vertex_pipe(&mut self.vertex_pipes, &self.ctx, kernel)?;
+        let program = Self::program(&mut self.programs, &cfg.vprog);
         self.batch
-            .draw(&self.ctx, &self.board, pipe, cfg, states, prims, clip)
+            .draw(&self.ctx, &self.board, &program, cfg, states, prims, clip)
     }
 
     fn sync(&mut self) -> Result<Vec<DrawCounts>, Failure> {

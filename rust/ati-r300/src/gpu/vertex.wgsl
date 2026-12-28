@@ -218,8 +218,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let v = gid.x;
     if (v >= p[0]) { return; }
     for (var i = 0u; i < 32u; i++) { inp[i] = vec4<u32>(0u, 0u, 0u, ONE); }
-    if (p[6] != 0u) {
+    if (p[6] == 1u) {
         load_registers(p[7] + 468u * v);
+    } else if (p[6] == 2u) {
+        for (var i = 0u; i < 128u; i++) { inp[i / 4u][i % 4u] = mem[p[7] + 128u * v + i]; }
     } else {
         var id = p[5] + v;
         if (p[4] != 0u) { id = mem[id]; }

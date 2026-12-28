@@ -2226,8 +2226,7 @@ on the sets that the comparisons with the CPU engine run, all in
   ``the_mesa_and_linux_stream_programs_match_the_cpu``,
   ``fetch_matches_the_cpu_from_arrays_and_immediate_data``,
   ``sequential_ids_and_output_records_match_the_cpu`` and
-  ``the_pipeline_cache_is_written_and_reused``. The vertex interpreter they
-  check is not yet the one a draw runs.
+  ``the_pipeline_cache_is_written_and_reused``.
 - ``fragment.rs`` and ``fp24.rs``, the fp24 library:
   ``fp24_loop_ops_match_the_cpu_on_every_word``,
   ``fp24_unary_ops_match_the_cpu_on_every_word``,
@@ -2249,7 +2248,7 @@ on the sets that the comparisons with the CPU engine run, all in
   ``point_draws_leave_the_board_and_counters_the_cpu_leaves``,
   ``a_resident_engine_draws_points_as_the_cpu_engine_does``,
   ``a_resident_engine_sets_points_up_as_the_cpu_engine_does``,
-  ``a_resident_back_end_drops_the_pipelines_of_dropped_kernels`` and
+  ``a_resident_back_end_bounds_the_expanded_vertex_programs`` and
   ``a_run_keeps_each_draws_point_size``.
 - ``draws.rs``, triangle draws and runs of draws:
   ``a_resident_engine_draws_triangles_as_the_cpu_engine_does``,
@@ -2321,10 +2320,9 @@ in a running guest
 thread fails the device, and the next draw faults
 (``a_panic_on_the_compile_thread_fails_the_device``). Closing the device
 waits for the kernel in hand
-(``a_dropped_back_end_leaves_no_one_holding_the_device``). Each guest vertex
-program is translated to a kernel of its own inside the first draw that needs
-it, an open limit that blocks ``x-gpu=on``: the stall grows with the program.
-The model keeps the last 64 translations. The kernel refusal is checked by
+(``a_dropped_back_end_leaves_no_one_holding_the_device``). Vertex programs
+compile no kernel: one interpreter, built at realize, runs each as data, and
+the model keeps up to 64 expanded programs. The kernel refusal is checked by
 ``a_kernel_that_does_not_build_refuses_the_back_end_by_name``
 (``gpu-parity/tests/refusal.rs``) and by the qtest
 ``ati-r300/gpu-kernel-refused``, and a binding size too small for the board by

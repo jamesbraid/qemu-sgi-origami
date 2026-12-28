@@ -20,7 +20,7 @@ use ati_r300_gpu_parity::common::Rng;
 // Included by path until `gpu` declares it; its `crate::` paths are the imports above.
 use ati_r300::gpu::vertex as stage;
 use stage::{
-    Array, Buffers, Draw, Element, Fetch, Ids, Program, Record, VertexStage, REGISTER_WORDS,
+    Array, Buffers, Draw, Element, Fetch, Ids, Load, Program, Record, VertexStage, REGISTER_WORDS,
 };
 
 #[path = "../../src/gpu/pipeline_cache.rs"]
@@ -136,7 +136,12 @@ impl Rig {
             mem: &mem,
             out: &out,
         };
-        self.stage.encode(&self.device, &mut enc, draw, &buffers);
+        self.stage.record(
+            &self.device,
+            &mut enc.begin_compute_pass(&Default::default()),
+            draw,
+            &buffers,
+        );
         enc.copy_buffer_to_buffer(&out, 0, &read, 0, (size * 4) as u64);
         self.queue.submit([enc.finish()]);
         read.slice(..)
@@ -204,7 +209,7 @@ fn check(prog: &VertexProgram, consts: &Consts, states: &[VertexState], what: &s
         ids: Ids::Sequential(0),
         count: states.len() as u32,
         record: Record::Registers,
-        preload: Some(0),
+        load: Load::Registers(0),
     };
     for rig in rigs().iter() {
         let got = rig.run(&draw, &[0], 1, &host);
@@ -787,7 +792,7 @@ fn fetch_matches_the_cpu_from_arrays_and_immediate_data() {
             ids: Ids::List(list),
             count,
             record: Record::Registers,
-            preload: None,
+            load: Load::Fetch,
         };
         let want: Vec<u32> = cpu.iter().flat_map(record).collect();
         let cut = 1 + r.below(WORDS as u32 - 1) as usize;
@@ -851,7 +856,7 @@ fn sequential_ids_and_output_records_match_the_cpu() {
         ids: Ids::Sequential(first),
         count,
         record: Record::Outputs,
-        preload: None,
+        load: Load::Fetch,
     };
     for rig in rigs().iter() {
         let got = rig.run(&draw, &memory, 8001, &[]);
@@ -901,7 +906,7 @@ fn vertex_cost() {
             ids: Ids::Sequential(0),
             count,
             record: Record::Outputs,
-            preload: None,
+            load: Load::Fetch,
         };
         let buffers = Buffers {
             board: [&board, &board],
@@ -913,7 +918,12 @@ fn vertex_cost() {
             .map(|_| {
                 let started = std::time::Instant::now();
                 let mut enc = rig.device.create_command_encoder(&Default::default());
-                rig.stage.encode(&rig.device, &mut enc, &draw, &buffers);
+                rig.stage.record(
+                    &rig.device,
+                    &mut enc.begin_compute_pass(&Default::default()),
+                    &draw,
+                    &buffers,
+                );
                 rig.queue.submit([enc.finish()]);
                 rig.device
                     .poll(wgpu::PollType::wait_indefinitely())

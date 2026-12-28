@@ -453,24 +453,22 @@ fn a_resident_engine_sets_points_up_as_the_cpu_engine_does() {
     }
 }
 
-/// Each guest vertex program compiles a pipeline: no more are held than the kernel cache holds.
+/// The guest writes vertex programs, so the back end holds a bounded number of expansions.
 #[test]
-fn a_resident_back_end_drops_the_pipelines_of_dropped_kernels() {
+fn a_resident_back_end_bounds_the_expanded_vertex_programs() {
     for ctx in contexts() {
         let mut be = WgpuBackend::resident(ctx, 1 << 20).unwrap();
-        let held = be.vertex_pipelines().1;
         for i in 0..KernelCache::CAPACITY as u32 + 8 {
-            // A distinct output register and write mask, so each kernel's source differs.
+            // A distinct output register and write mask, so each program differs.
             let zero = vsrc(2, 0, [4, 4, 4, 4]);
             let inst = vinst(V_ADD, false, 2, i % 8, 1 + i / 8, [zero; 3]);
-            let program = VertexProgram::decode(&[inst]).unwrap();
-            be.compile_vertex(&program).unwrap();
+            be.expand_vertex(&VertexProgram::decode(&[inst]).unwrap());
+            assert!(be.programs_held() <= KernelCache::CAPACITY);
         }
-        assert_eq!(be.vertex_pipelines(), (KernelCache::CAPACITY, held));
+        assert_eq!(be.programs_held(), 8);
     }
 }
 
-/// Two draws whose buffers together pass the batch's byte cap run apart.
 #[test]
 fn a_batch_waits_at_the_byte_cap() {
     const COUNT: u32 = 0xffff;
@@ -492,6 +490,6 @@ fn a_batch_waits_at_the_byte_cap() {
             assert_eq!(b.eng.stats().draws, u64::from(draws), "{:?}", b.notes());
             ctx.batch_waits() - before
         };
-        assert_eq!(waits(2), waits(1) + 1, "{name}");
+        assert_eq!(waits(3), waits(2) + 1, "{name}");
     }
 }

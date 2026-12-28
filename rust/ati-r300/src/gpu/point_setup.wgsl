@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-// Point setup over the vertex kernel's frames: `pipeline::clip_vertex`, `clip::point_kept`,
+// Point setup over the vertex unit's outputs: `pipeline::clip_vertex`, `clip::point_kept`,
 // `pipeline::project`, `raster::PointRect` and `pipeline::fragment_regs`, one invocation a point.
 
 // The header below, then each point's vertex slot, then its draw's counter words.
@@ -25,8 +25,8 @@ const F_CLIP = 1u;
 const F_DX = 2u;
 const F_FRONT_CW = 4u;
 
-const FRAME = 468u;
-const OUT = 340u;
+const FRAME = 128u;
+const OUT = 0u;
 const RECORD = 135u;
 const LIMIT = 16777216u;
 const W_MIN = 0x37800000u;
