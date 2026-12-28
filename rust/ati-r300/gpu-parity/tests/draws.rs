@@ -293,6 +293,8 @@ fn a_resident_engine_faults_on_what_it_does_not_draw() {
             textured_draw_with(&mut b, d, size, None, &over);
             let fault = b.fault().unwrap_or_default();
             assert!(fault.contains(why), "{why}: {fault:?}");
+            b.device_reset();
+            assert_eq!(b.fault(), None, "{why}");
         }
     }
 }

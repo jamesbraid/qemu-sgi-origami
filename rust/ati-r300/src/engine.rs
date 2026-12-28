@@ -112,6 +112,8 @@ pub struct R300Engine<M: HostMem> {
     owned_grew: bool,
     /// The back end failed to bring home what it drew, so board memory is short of it.
     torn: bool,
+    /// The shell failed the engine from outside, a panic in a call included.
+    failed: std::sync::atomic::AtomicBool,
     /// Bumped by a load, a reset or a CPU write of lent memory: the picture may have changed.
     epoch: u64,
     /// The info word of each surface whose unmodelled parts have been noted.
@@ -200,6 +202,7 @@ impl<M: HostMem> R300Engine<M> {
             yield_owned: false,
             owned_grew: false,
             torn: false,
+            failed: Default::default(),
             epoch: 0,
             noted: [0; regs::SURFACES as usize],
         }
@@ -338,16 +341,15 @@ impl<M: HostMem> R300Engine<M> {
         };
         for batch in batches {
             for n in batch.draws {
-                if !self.counted(n) {
-                    return false;
-                }
+                self.counted(n);
             }
             self.cp.complete(batch.serial);
         }
         true
     }
 
-    fn counted(&mut self, n: DrawCounts) -> bool {
+    /// Take one draw's counts; a draw the device found unfit faults here.
+    fn counted(&mut self, n: DrawCounts) {
         self.stats.triangles += u64::from(n.triangles);
         self.stats.fragments += u64::from(n.stored);
         if n.outside > 0 {
@@ -365,13 +367,12 @@ impl<M: HostMem> R300Engine<M> {
         self.note_hidden(n.seen.into(), n.hidden.into());
         if n.clip_overflow {
             let why = Failure::Unsupported("a clipped polygon past 16 corners".into());
-            return self.check(Err(why), "a draw");
+            self.check(Err(why), "a draw");
         }
         if n.overlapped {
             let why = Failure::Unsupported("buffers or textures that share pages".into());
-            return self.check(Err(why), "a draw");
+            self.check(Err(why), "a draw");
         }
-        true
     }
 
     /// Before a reset takes the stream, land the fences and interrupts of what it has taken. A
@@ -553,18 +554,27 @@ impl<M: HostMem> R300Engine<M> {
             Ok(()) => true,
             // GPU mode faults on what it cannot do; nothing is left undrawn in silence.
             Err(e) => {
-                self.dead |= matches!(e, Failure::Device(_));
+                // A refused draw loses nothing; a failed device may have lost what it drew.
+                if matches!(e, Failure::Device(_)) {
+                    (self.dead, self.torn) = (true, true);
+                }
                 let (Failure::Unsupported(why) | Failure::Device(why)) = e;
                 let name = self.backend.name();
                 // The first fault stays, and the shell is told of it once.
                 if self.cp.fault().is_none() {
-                    self.fail(&format!(
+                    self.stop(&format!(
                         "R300: the {name} back end failed in {what}: {why}; restart with x-gpu=off"
                     ));
                 }
                 false
             }
         }
+    }
+
+    /// Fault on something the engine itself refuses; its state is still sound.
+    fn stop(&self, why: &str) {
+        self.cp.fail(why);
+        self.notify_shell();
     }
 
     fn refuse(&mut self, why: String) {
@@ -576,7 +586,7 @@ impl<M: HostMem> R300Engine<M> {
         match o.opcode {
             // Its stores would be the host's, and nothing falls back.
             twod::OP if self.backend.resident() => {
-                self.fail("R300: the GPU pipeline has no 2D engine yet; restart with x-gpu=off")
+                self.stop("R300: the GPU pipeline has no 2D engine yet; restart with x-gpu=off")
             }
             twod::OP => self.blit(&o.body),
             op::LOAD_VBPNTR => self.load_arrays(&o.body),
@@ -1580,20 +1590,21 @@ impl<M: HostMem> BoardEngine for R300Engine<M> {
         }
         if self.cp.fault().is_none() {
             self.finish_taken();
+        } else {
+            self.drop_held_draw();
         }
         self.cp.forget_deferred();
-        if self.cp.fault().is_none() {
-            self.resolve();
-        } else {
+        // Faulted or not, what the device drew is copied home; `torn` if that fails.
+        if !self.resolve() {
             self.discard_batch();
         }
-        // A reset clears a fault, but not the loss of drawn pixels.
-        let lost = (std::mem::take(&mut self.torn) || self.dead)
-            .then(|| self.cp.fault())
-            .flatten();
+        // A panic may have left the device's copy in any state.
+        self.torn |= *self.failed.get_mut() && self.backend.resident();
+        // A reset clears a fault, but not the loss of drawn pixels, and no later one does.
+        let lost = self.torn.then(|| self.cp.fault()).flatten();
         self.cp.reset();
         if let Some(why) = lost {
-            self.fail(&why);
+            self.stop(&why);
         }
         self.cp.set_ops_cap(1);
         self.job = None;
@@ -1649,7 +1660,8 @@ impl<M: HostMem> BoardEngine for R300Engine<M> {
     }
 
     fn fail(&self, why: &str) {
-        self.cp.fail(why);
-        self.notify_shell();
+        self.failed
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        self.stop(why);
     }
 }

@@ -2602,17 +2602,27 @@ A CP soft reset that the stream itself writes drops no fence and does not wait:
 the draws ahead of it still run, and their write-backs and interrupts follow,
 in order, when those draws retire
 (``a_soft_reset_in_the_stream_keeps_the_fences_ahead_of_it``). All of this is an
-*approximation*: no source says what a reset does to work the chip has accepted. A device reset also
-copies every surface the GPU owns back to BAR 0, which waits for the submitted
-work. A reset clears a device fault, a refused draw's among them, although that
-draw is missing from board memory. The fault stays, and the machine stops, if
-the wait for the draws or their copy back fails
+*approximation*: no source says what a reset does to work the chip has accepted.
+A device reset also copies every surface the GPU owns back to BAR 0, which waits
+for the submitted work.
+
+A device reset clears a device fault unless board memory has been lost. A draw
+the pipeline refuses loses none, whether it is refused as it is taken or found
+unfit as its batch retires: the reset copies home what the GPU drew, that draw's
+other pixels included, and clears the fault
+(``a_reset_clears_the_fault_of_a_refused_draw_and_brings_home_what_was_drawn``).
+Memory is lost when the device fails, is lost, or does not finish in time, and
+when the copy home fails, the one a reset makes after a fault included. Such a
+fault stays through every later reset, so the machine stops again and cannot be
+migrated
 (``a_reset_keeps_the_fault_of_a_failed_resolve``, which checks the engine; no
-qtest drives the shell). After a lost device or a panic of the compile thread,
-the next use of the GPU faults again. The model does not clear board memory on a reset. That
-it survives a soft reset on the chip is *inferred* from the reset sequences,
-which reload no surface (:src:`amd-r5xx-acceleration-1.5 10.2.1`); what a
-card's memory keeps across a bus reset is *unknown*.
+qtest drives the shell). A panic of the compile thread fails the device. A panic
+in an engine call leaves the pipeline in an unknown state, so it loses memory
+too (``a_reset_keeps_the_fault_of_a_panic_but_not_of_a_refusal``). The
+model does not clear board memory on a reset. That it survives a soft reset on
+the chip is *inferred* from the reset sequences, which reload no surface
+(:src:`amd-r5xx-acceleration-1.5 10.2.1`); what a card's memory keeps across a
+bus reset is *unknown*.
 
 Device faults, hot unplug and migration
 ---------------------------------------

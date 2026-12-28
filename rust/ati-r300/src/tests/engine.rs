@@ -1415,6 +1415,9 @@ struct Device {
     lose: bool,
     /// Fail the resolve.
     torn: bool,
+    /// Refuse a draw as it is taken, or find it unfit as its batch retires.
+    refuse: bool,
+    overflow: bool,
 }
 
 impl Device {
@@ -1468,6 +1471,9 @@ impl Backend for Drawn {
         let mut d = self.0.lock().unwrap();
         if d.full {
             return Ok(false);
+        }
+        if d.refuse {
+            return Err(Failure::Unsupported("planted".into()));
         }
         d.saw(false);
         let target = cfg.color.offset as usize;
@@ -1527,7 +1533,12 @@ impl Backend for Drawn {
             if let Some(fence) = d.ram.as_ref().map(|r| r.get(SCRATCH_WB)) {
                 d.fence_at_retire.push(fence);
             }
-            let draws = vec![DrawCounts::default(); draws as usize];
+            let clip_overflow = d.overflow;
+            let counts = DrawCounts {
+                clip_overflow,
+                ..DrawCounts::default()
+            };
+            let draws = vec![counts; draws as usize];
             out.push(Retired { serial, draws });
         }
         Ok(out)
@@ -1667,6 +1678,32 @@ fn a_system_memory_draw_between_batched_draws_keeps_dma_fences_and_interrupts_in
 }
 
 #[test]
+fn a_fault_met_retiring_earlier_draws_keeps_a_system_memory_draw_off_the_bus() {
+    const APERTURE: u32 = 0x8000_0000;
+    const BACKING: u64 = 0x3_0000;
+    let (mut b, dev) = held_with_fence();
+    dev.0.lock().unwrap().overflow = true;
+    b.wr(0x148, 0x000f_0000);
+    b.wr(0x14c, 0x8007_8000);
+    b.wr(0x170, APERTURE);
+    b.ram
+        .map_aperture(u64::from(APERTURE), 0x4000, vec![Some(BACKING)]);
+    let mut sc = Scene::new();
+    sc.extra = vec![(0x421c, vec![point_size(3, 3)])];
+    b.ram.put(VERTS, &floats(&window(&[(4.5, 4.5)])));
+    b.ram.put(VERTS + 0x1_0000, &floats(&FLAT));
+    let mut p = sc.program();
+    p.0.extend(load_two_arrays(VERTS, VERTS + 0x1_0000));
+    p.0.extend(draw_list(1, 1));
+    p.reg(0x4e28, &[APERTURE]);
+    p.0.extend(draw_list(1, 1));
+    b.start_ib(&p.0);
+    b.pump();
+    assert!(b.eng.fault().is_some());
+    assert_eq!(b.ram.get(BACKING as u32), 0);
+}
+
+#[test]
 fn a_failed_batch_posts_no_fence() {
     let dev = Drawn::default();
     {
@@ -1698,9 +1735,11 @@ fn a_reset_keeps_the_fault_of_a_failed_resolve() {
         if quiesce_first {
             assert!(b.eng.quiesce(u64::MAX).is_err());
         }
-        b.eng.reset().unwrap();
-        let fault = b.eng.fault().unwrap_or_default();
-        assert!(fault.contains("torn"), "{quiesce_first}: {fault:?}");
+        for _ in 0..2 {
+            b.eng.reset().unwrap();
+            let fault = b.eng.fault().unwrap_or_default();
+            assert!(fault.contains("torn"), "{quiesce_first}: {fault:?}");
+        }
     }
 }
 
@@ -1727,6 +1766,11 @@ fn held_with_fence() -> (Bench, Drawn) {
 
 /// One white point into the colour buffer at `target`, then the fence and interrupt.
 fn point_then_fence(b: &mut Bench, target: u32, fence: u32) {
+    point(b, target, fence);
+    assert_eq!(b.eng.fault(), None);
+}
+
+fn point(b: &mut Bench, target: u32, fence: u32) {
     let mut sc = Scene::new();
     sc.extra = vec![(0x421c, vec![point_size(3, 3)]), (0x4e28, vec![target])];
     b.ram.put(VERTS, &floats(&window(&[(4.5, 4.5)])));
@@ -1737,7 +1781,6 @@ fn point_then_fence(b: &mut Bench, target: u32, fence: u32) {
     p.reg(SCRATCH_REG0, &[fence]);
     p.reg(GEN_INT_STATUS, &[INT_SW_FIRE]);
     b.start_ib(&p.0);
-    assert_eq!(b.eng.fault(), None);
 }
 
 fn busy(b: &mut Bench) -> bool {
@@ -1833,6 +1876,23 @@ fn a_cp_soft_reset_from_the_stream_keeps_the_fence_it_overtakes() {
 }
 
 #[test]
+fn a_reset_clears_the_fault_of_a_refused_draw_and_brings_home_what_was_drawn() {
+    for late in [false, true] {
+        let (mut b, dev) = drawn();
+        {
+            let mut d = dev.0.lock().unwrap();
+            (d.refuse, d.overflow) = (!late, late);
+        }
+        point(&mut b, 0x2_0000, FENCE);
+        b.settle();
+        assert!(b.fault().is_some(), "{late}");
+        b.eng.reset().unwrap();
+        assert_eq!(b.fault(), None, "{late}");
+        assert_eq!((b.pixel(4, 4), b.eng.owned_span()), (!0, None), "{late}");
+    }
+}
+
+#[test]
 fn a_cp_soft_reset_over_a_part_drawn_draw_writes_the_fence_behind_its_wait() {
     let mut b = bench();
     let tris = 120usize;
@@ -1900,5 +1960,32 @@ fn a_fence_is_written_where_scratch_pointed_when_it_was_parsed() {
         b.settle();
         let got = (b.ram.get(SCRATCH_WB), b.ram.get(NEW));
         assert_eq!(got, (FENCE, FENCE + 1), "{held}");
+    }
+}
+
+#[test]
+fn a_reset_keeps_the_fault_of_a_panic_but_not_of_a_refusal() {
+    let (mut b, _) = drawn();
+    b.eng.fail("panic in Write: planted");
+    b.eng.reset().unwrap();
+    assert!(b.fault().unwrap_or_default().contains("planted"));
+
+    let (mut b, dev) = drawn();
+    dev.0.lock().unwrap().refuse = true;
+    point(&mut b, 0x2_0000, FENCE);
+    b.settle();
+    assert!(b.fault().is_some());
+    b.eng.reset().unwrap();
+    assert_eq!(b.fault(), None);
+}
+
+#[test]
+fn a_fault_over_drawn_pixels_not_brought_home_outlasts_every_reset() {
+    let (mut b, dev) = drawn();
+    dev.0.lock().unwrap().torn = true;
+    b.eng.fail("probe");
+    for _ in 0..2 {
+        b.eng.reset().unwrap();
+        assert!(b.fault().unwrap_or_default().contains("probe"));
     }
 }
