@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::pixel::{blend, modulate, over};
+use crate::span::{load_guest, store_guest};
 use crate::texture::Lanes;
 
 /// The state this path draws: 32-bit colour in a tiled buffer, with 24-bit depth in a tiled one or
@@ -378,6 +379,24 @@ fn chunk(
     })
 }
 
+/// The little-endian word at `p` in lent guest RAM.
+///
+/// # Safety
+/// As `load_guest`, for 4 bytes.
+#[inline(always)]
+unsafe fn word_at(p: *const u32) -> u32 {
+    let mut b = [0; 4];
+    unsafe { load_guest(p.cast(), b.as_mut_ptr(), 4) };
+    u32::from_le_bytes(b)
+}
+
+/// # Safety
+/// As `store_guest`, for 4 bytes.
+#[inline(always)]
+unsafe fn put_word(p: *mut u32, v: u32) {
+    unsafe { store_guest(v.to_le_bytes().as_ptr(), p.cast(), 4) }
+}
+
 /// One step of a quotient and remainder pair: `(q, r)` plus the step `(dq, dr)`, `r` below `d`.
 #[inline(always)]
 fn carry((q, r): (i64, i64), (dq, dr): (i64, i64), d: i64) -> (i64, i64) {
@@ -425,7 +444,7 @@ fn pixels<const SMOOTH: bool, const TEX: bool>(
         // SAFETY: `lend` gave `n` pixels of each row it lent, and `i < n`.
         let (pdw, word) = if has_depth {
             let pdw = unsafe { c.depth.add(i * 4) }.cast::<u32>();
-            (pdw, u32::from_le(unsafe { pdw.read_unaligned() }))
+            (pdw, unsafe { word_at(pdw) })
         } else {
             (std::ptr::null_mut(), 0)
         };
@@ -452,17 +471,17 @@ fn pixels<const SMOOTH: bool, const TEX: bool>(
             let out = word & 0xff00_0000 | frag;
             if out != word {
                 // SAFETY: as the read.
-                unsafe { pdw.write_unaligned(out.to_le()) };
+                unsafe { put_word(pdw, out) };
                 dw = (dw.0.min(i), i);
             }
         }
         let pcw = unsafe { c.colour.add(i * 4) }.cast::<u32>();
         let pixel = match plan.blend {
             Mix::Replace => rgba,
-            mix => mix.apply(rgba, u32::from_le(unsafe { pcw.read_unaligned() })),
+            mix => mix.apply(rgba, unsafe { word_at(pcw) }),
         };
         // SAFETY: as the read.
-        unsafe { pcw.write_unaligned(pixel.to_le()) };
+        unsafe { put_word(pcw, pixel) };
         cw = (cw.0.min(i), i);
     }
     let some = |r: (usize, usize)| (r.0 != usize::MAX).then_some(r);

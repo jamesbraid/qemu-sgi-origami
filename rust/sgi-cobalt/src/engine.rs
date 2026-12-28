@@ -1240,7 +1240,7 @@ impl Engine {
         let base = unit_offset(self.st.exec_pos) + NODE_LINK_OFFSET;
         let ready = self.st.parked != 0 && (!self.pool_read(mem, base, &mut w) || w[0] & 1 != 0);
         if ready {
-            // The pool read is a plain copy: order the node's body after the link word.
+            // The pool read is a relaxed load: order the node's body after the link word.
             fence(Ordering::Acquire);
         }
         ready

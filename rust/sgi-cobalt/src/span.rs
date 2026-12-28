@@ -2,7 +2,7 @@
 //! Spans of guest RAM the engine borrows from the shell for the length of one
 //! call, so a texel or a pixel is a copy from host memory, not a bus access.
 
-use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering};
 
 use sgi_engine::{HostMem, Mapped, Swap};
 
@@ -74,7 +74,7 @@ impl Span {
             if self.ordered {
                 load_ordered(src, out.as_mut_ptr(), out.len())
             } else {
-                copy(src, out.as_mut_ptr(), out.len())
+                load_guest(src, out.as_mut_ptr(), out.len())
             }
         }
     }
@@ -88,7 +88,7 @@ impl Span {
             if self.ordered {
                 store_ordered(data.as_ptr(), dst, data.len())
             } else {
-                copy(data.as_ptr(), dst, data.len())
+                store_guest(data.as_ptr(), dst, data.len())
             }
         }
     }
@@ -141,18 +141,88 @@ impl Span {
     }
 }
 
-/// Copy `n` bytes; the sizes of a texel and a pixel are fixed moves, not a call.
+/// The width of the next access to `n` bytes of guest RAM at `at`: the widest aligned one.
+#[inline(always)]
+fn unit(at: *const u8, n: usize) -> usize {
+    let at = at as usize;
+    if n >= 8 && at.is_multiple_of(8) {
+        8
+    } else if n >= 4 && at.is_multiple_of(4) {
+        4
+    } else if n >= 2 && at.is_multiple_of(2) {
+        2
+    } else {
+        1
+    }
+}
+
+/// Copy `n` bytes out of guest RAM. vCPUs and other engine threads store to it meanwhile, so
+/// each access is a relaxed atomic load.
 ///
 /// # Safety
-/// `src` and `dst` are valid for `n` bytes and do not overlap.
+/// `src` is guest RAM valid for `n` bytes, `dst` is valid for `n` bytes, and they do not overlap.
 #[inline(always)]
-unsafe fn copy(src: *const u8, dst: *mut u8, n: usize) {
+pub(crate) unsafe fn load_guest(mut src: *const u8, mut dst: *mut u8, mut n: usize) {
     unsafe {
-        match n {
-            1 => *dst = *src,
-            2 => std::ptr::copy_nonoverlapping(src.cast::<[u8; 2]>(), dst.cast(), 1),
-            4 => std::ptr::copy_nonoverlapping(src.cast::<[u8; 4]>(), dst.cast(), 1),
-            _ => std::ptr::copy_nonoverlapping(src, dst, n),
+        while n > 0 {
+            let k = unit(src, n);
+            let at = src.cast_mut();
+            match k {
+                // The whole run of words at once: a copy of rows is mostly this loop.
+                8 => {
+                    for i in 0..n / 8 {
+                        let w = AtomicU64::from_ptr(at.cast::<u64>().add(i));
+                        dst.cast::<[u8; 8]>()
+                            .add(i)
+                            .write(w.load(Ordering::Relaxed).to_ne_bytes());
+                    }
+                }
+                4 => dst.cast::<[u8; 4]>().write(
+                    AtomicU32::from_ptr(at.cast())
+                        .load(Ordering::Relaxed)
+                        .to_ne_bytes(),
+                ),
+                2 => dst.cast::<[u8; 2]>().write(
+                    AtomicU16::from_ptr(at.cast())
+                        .load(Ordering::Relaxed)
+                        .to_ne_bytes(),
+                ),
+                _ => *dst = AtomicU8::from_ptr(at).load(Ordering::Relaxed),
+            }
+            let done = if k == 8 { n & !7 } else { k };
+            (src, dst, n) = (src.add(done), dst.add(done), n - done);
+        }
+    }
+}
+
+/// Copy `n` bytes into guest RAM, as `load_guest` does out of it.
+///
+/// # Safety
+/// `dst` is guest RAM valid for `n` bytes, `src` is valid for `n` bytes, and they do not overlap.
+#[inline(always)]
+pub(crate) unsafe fn store_guest(mut src: *const u8, mut dst: *mut u8, mut n: usize) {
+    unsafe {
+        while n > 0 {
+            let k = unit(dst, n);
+            match k {
+                8 => {
+                    for i in 0..n / 8 {
+                        let v = u64::from_ne_bytes(src.cast::<[u8; 8]>().add(i).read());
+                        AtomicU64::from_ptr(dst.cast::<u64>().add(i)).store(v, Ordering::Relaxed);
+                    }
+                }
+                4 => AtomicU32::from_ptr(dst.cast()).store(
+                    u32::from_ne_bytes(src.cast::<[u8; 4]>().read()),
+                    Ordering::Relaxed,
+                ),
+                2 => AtomicU16::from_ptr(dst.cast()).store(
+                    u16::from_ne_bytes(src.cast::<[u8; 2]>().read()),
+                    Ordering::Relaxed,
+                ),
+                _ => AtomicU8::from_ptr(dst).store(*src, Ordering::Relaxed),
+            }
+            let done = if k == 8 { n & !7 } else { k };
+            (src, dst, n) = (src.add(done), dst.add(done), n - done);
         }
     }
 }
@@ -160,7 +230,7 @@ unsafe fn copy(src: *const u8, dst: *mut u8, n: usize) {
 /// A load of `n` bytes; a 2 or 4 byte one at its own alignment is one acquire load.
 ///
 /// # Safety
-/// As `copy`.
+/// As `load_guest` for a load, `store_guest` for a store.
 #[inline(always)]
 unsafe fn load_ordered(src: *const u8, dst: *mut u8, n: usize) {
     unsafe {
@@ -173,7 +243,7 @@ unsafe fn load_ordered(src: *const u8, dst: *mut u8, n: usize) {
                 let v = (*src.cast::<AtomicU16>()).load(Ordering::Acquire);
                 dst.cast::<[u8; 2]>().write(v.to_ne_bytes());
             }
-            _ => copy(src, dst, n),
+            _ => load_guest(src, dst, n),
         }
     }
 }
@@ -181,7 +251,7 @@ unsafe fn load_ordered(src: *const u8, dst: *mut u8, n: usize) {
 /// A store of `n` bytes; a 2 or 4 byte one at its own alignment is one release store.
 ///
 /// # Safety
-/// As `copy`.
+/// As `load_guest` for a load, `store_guest` for a store.
 #[inline(always)]
 unsafe fn store_ordered(src: *const u8, dst: *mut u8, n: usize) {
     unsafe {
@@ -194,7 +264,7 @@ unsafe fn store_ordered(src: *const u8, dst: *mut u8, n: usize) {
                 let v = u16::from_ne_bytes(src.cast::<[u8; 2]>().read());
                 (*dst.cast::<AtomicU16>()).store(v, Ordering::Release);
             }
-            _ => copy(src, dst, n),
+            _ => store_guest(src, dst, n),
         }
     }
 }
@@ -579,5 +649,25 @@ mod tests {
             }
         }
         assert_eq!(mem[8..12], [0x80, 0x81, 0x82, 0x83]);
+    }
+
+    #[test]
+    fn a_guest_copy_moves_exactly_its_bytes_at_any_alignment() {
+        let data: [u8; 32] = std::array::from_fn(|i| i as u8 + 1);
+        for (off, n) in (0..8).flat_map(|off| (0..=24).map(move |n| (off, n))) {
+            let (mut guest, mut back) = ([0u64; 5], [0u8; 32]);
+            let at = guest.as_mut_ptr().cast::<u8>().wrapping_add(off);
+            // SAFETY: `off + n` is within `guest`, `n` within `data` and `back`.
+            unsafe {
+                store_guest(data.as_ptr(), at, n);
+                load_guest(at, back.as_mut_ptr(), n);
+            }
+            let held: Vec<u8> = guest.iter().flat_map(|w| w.to_ne_bytes()).collect();
+            let mut want = [0u8; 40];
+            want[off..off + n].copy_from_slice(&data[..n]);
+            assert_eq!(held, want, "{n} bytes stored at {off}");
+            assert_eq!(back[..n], data[..n], "{n} bytes loaded from {off}");
+            assert_eq!(back[n..], [0; 32][n..], "a load past {n} bytes at {off}");
+        }
     }
 }
