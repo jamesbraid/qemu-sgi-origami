@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! The contract's rules through the command processor: the test thread is the vCPU.
 
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{
+    AtomicU32,
+    Ordering::{Relaxed, Release},
+};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -66,8 +69,8 @@ pub(super) struct PipeRig {
 impl Drop for PipeRig {
     fn drop(&mut self) {
         if let Some(t) = &self.tile {
-            t.gate.store(false, Relaxed);
-            t.pool_gate.store(false, Relaxed);
+            t.gate.store(false, Release);
+            t.pool_gate.store(false, Release);
         }
         // Fields drop after this, and joining a held processor never returns.
         self.hold(false);
@@ -719,14 +722,14 @@ fn a_finish_marker_completes_when_the_jobs_before_it_retire() {
     let a = r.node(&fill(1, 1, 1), 0);
     let b = r.node(&fill(2, 5, 5), LINK_INTERRUPT);
     let c = r.node(&fill(3, 9, 9), 0);
-    tile.gate.store(true, Relaxed);
+    tile.gate.store(true, Release);
     r.start(a);
     walked_to(&r, c);
     assert!(r.owned(b), "handed back before the draws before it retired");
     assert_eq!(r.p.front.read(CAUSE), 0);
     assert_ne!(r.p.front.read(EXEC) >> 12, c, "status published ahead of it");
     assert!(!r.p.front.settle(Duration::from_millis(50)), "settled with jobs held");
-    tile.gate.store(false, Relaxed);
+    tile.gate.store(false, Release);
     r.settle();
     assert_eq!(r.p.front.read(CAUSE), CAUSE_PACKET);
     assert!(r.p.front.irq_level());
@@ -743,7 +746,7 @@ fn the_processor_runs_a_ready_tile_while_the_workers_are_held() {
     rig.draw_on_pool(2);
     rig.e.no_help();
     let tile = rig.ram.tile.clone().unwrap();
-    tile.pool_gate.store(true, Relaxed);
+    tile.pool_gate.store(true, Release);
     let mut r = PipeRig::from(rig);
     let a = r.node(&fill(1, 1, 1), 0);
     let b = r.node(&fill(2, 70, 1), 0);
@@ -765,7 +768,7 @@ fn the_processor_runs_a_ready_tile_while_the_workers_are_held() {
         }
         std::thread::sleep(Duration::from_millis(1));
     }
-    tile.pool_gate.store(false, Relaxed);
+    tile.pool_gate.store(false, Release);
     assert!(drawn, "the third tile waited for the held workers");
     r.settle();
     assert_eq!((r.get(1, 1), r.get(70, 1)), (1, 2));
@@ -780,14 +783,14 @@ fn a_sync_marker_waits_for_the_jobs_before_it_and_a_plain_node_after_it_waits_fo
     let a = r.node(&fill(1, 1, 1), 0);
     let s = r.node(&fill(2, 5, 5), LINK_SYNC);
     let p = r.node(&fill(3, 9, 9), 0);
-    tile.gate.store(true, Relaxed);
+    tile.gate.store(true, Release);
     r.start(a);
     walked_to(&r, p + 128);
     assert!(!r.owned(a), "a plain node waited with no marker ahead of it");
     assert!(r.owned(s), "a sync node handed back with its draws pending");
     assert!(r.owned(p), "a plain node handed back ahead of the sync node before it");
     assert_eq!(r.get(1, 1), 0);
-    tile.gate.store(false, Relaxed);
+    tile.gate.store(false, Release);
     r.settle();
     assert!(!r.owned(s));
     assert_eq!((r.get(1, 1), r.get(5, 5), r.get(9, 9)), (1, 2, 3));
@@ -800,7 +803,7 @@ fn the_idle_stop_and_the_context_dump_wait_for_the_jobs_before_them() {
     let a = r.node(&fill(0xab, 1, 1), 0);
     let b = r.node(&fill(2, 5, 5), 0);
     r.close(b);
-    tile.gate.store(true, Relaxed);
+    tile.gate.store(true, Release);
     r.start(a);
     walked_to(&r, b);
     r.write(DOORBELL, DOORBELL_KICK);
@@ -810,7 +813,7 @@ fn the_idle_stop_and_the_context_dump_wait_for_the_jobs_before_them() {
     assert_eq!(r.p.front.read(CAUSE), 0, "a cause bit ahead of the jobs");
     let at = (POOL + 601 * 32) as usize;
     assert_eq!(r.bytes(|m| m[at..at + 16].iter().all(|&x| x == 0)), true);
-    tile.gate.store(false, Relaxed);
+    tile.gate.store(false, Release);
     r.settle();
     assert_eq!(r.p.front.read(CAUSE), CAUSE_IDLE | CAUSE_DUMP_DONE);
     assert!(r.bytes(|m| m[at..at + 26 * 32]
@@ -829,11 +832,11 @@ fn a_ring_that_comes_round_to_a_waiting_node_runs_it_once() {
         let link = u32::from_le_bytes(m[at..at + 4].try_into().unwrap());
         m[at..at + 4].copy_from_slice(&((link & 0xfff) | (a << 12)).to_le_bytes());
     });
-    tile.gate.store(true, Relaxed);
+    tile.gate.store(true, Release);
     let f = r.p.front.clone();
     let open = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(100));
-        tile.gate.store(false, Relaxed);
+        tile.gate.store(false, Release);
         drop(f);
     });
     r.start(a);
@@ -850,12 +853,12 @@ fn a_reset_with_jobs_in_flight_completes_nothing() {
     let (mut r, tile) = pooled(2);
     let a = r.node(&fill(1, 1, 1), 0);
     let b = r.node(&fill(2, 5, 5), LINK_INTERRUPT);
-    tile.gate.store(true, Relaxed);
+    tile.gate.store(true, Release);
     r.start(a);
     walked_to(&r, b + 128);
     let open = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(100));
-        tile.gate.store(false, Relaxed);
+        tile.gate.store(false, Release);
     });
     r.p.reset();
     open.join().unwrap();
@@ -953,7 +956,7 @@ fn a_finish_marker_completes_at_submission_and_the_windows_see_the_pages_pending
     let mut r = PipeRig::from(rig);
     let a = r.node(&fill(1, 1, 1), 0);
     let b = r.node(&fill(2, 5, 5), LINK_INTERRUPT);
-    tile.gate.store(true, Relaxed);
+    tile.gate.store(true, Release);
     r.start(a);
     walked_to(&r, b + 128);
     for _ in 0..30_000 {
@@ -971,7 +974,7 @@ fn a_finish_marker_completes_at_submission_and_the_windows_see_the_pages_pending
         !map.stale_hit(2, APERTURE_PITCH * 300, 1),
         "an untouched page read as stale"
     );
-    tile.gate.store(false, Relaxed);
+    tile.gate.store(false, Release);
     r.settle();
     assert_eq!((r.get(1, 1), r.get(5, 5)), (1, 2));
     assert!(!map.stale_hit(2, at, 1), "a drawn page still stale");
@@ -990,14 +993,14 @@ fn a_completion_waits_for_a_draw_reading_the_guests_texels() {
     let mut r = PipeRig::from(rig);
     let a = r.node(&super::tiles::sample(FMT32, 0.0), 0);
     let b = r.node(&[0, 0], LINK_INTERRUPT);
-    tile.gate.store(true, Relaxed);
+    tile.gate.store(true, Release);
     r.start(a);
     walked_to(&r, b + 128);
     assert!(
         r.owned(b),
         "handed back while a draw reads the guest's texels"
     );
-    tile.gate.store(false, Relaxed);
+    tile.gate.store(false, Release);
     r.settle();
     assert!(!r.owned(b));
 }
@@ -1055,7 +1058,7 @@ fn a_scan_out_settle_waits_for_the_pixels_a_completed_marker_left_queued() {
     let mut r = PipeRig::from(rig);
     let a = r.node(&fill(1, 1, 1), 0);
     let b = r.node(&fill(2, 5, 5), LINK_INTERRUPT);
-    tile.gate.store(true, Relaxed);
+    tile.gate.store(true, Release);
     r.start(a);
     for _ in 0..30_000 {
         if !r.owned(b) {
@@ -1074,7 +1077,7 @@ fn a_scan_out_settle_waits_for_the_pixels_a_completed_marker_left_queued() {
         !compose.is_finished(),
         "the settle returned with pixels queued"
     );
-    tile.gate.store(false, Relaxed);
+    tile.gate.store(false, Release);
     assert!(compose.join().unwrap());
     assert_eq!((r.get(1, 1), r.get(5, 5)), (1, 2));
 }
