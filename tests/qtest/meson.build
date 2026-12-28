@@ -55,6 +55,13 @@ slow_qtests = {
   'sgi-cobalt-engine-test-gpu': 420,
   'sgi-cobalt-engine-test-gpu-scenario': 480,
   'sgi-visws-lend-test': 180,
+  # Three times a parallel run at load 200 to 300 on 224 threads. Group keys
+  # only, so aic7880-test stays in the quick suite.
+  'aic7880-test-core1': 390,
+  'aic7880-test-core2': 480,
+  'aic7880-test-manual': 300,
+  'aic7880-test-bus': 400,
+  'aic7880-test-data': 360,
   'sgi-kona-lend-test': 400,
   # On a software Vulkan device with a cold shader cache the first compose
   # compiles for 60-90 s; CI ran the file to 180 s at load, 2026-11-26.
@@ -1475,14 +1482,13 @@ foreach dir : target_dirs
          is_parallel: not test.startswith('sgi-mgras-') and
                       test != 'sgi-replay-test',
          protocol: 'tap',
-         # The expanded 246-case AIC suite took 83-85s in completed runs.
-         # Not in slow_qtests, which would move it to the slow suite. Three
-         # times its 105.8 s at load 80 to 110. sgi-mace-serial-dma-test and
-         # sgi-vice-test: three times their slowest CI full-run duration.
+         # aic7880-test, a named run only: its 435 cases took up to 685 s at
+         # load 260 to 320 on 224 threads; twice that. sgi-mace-serial-dma-test
+         # and sgi-vice-test: three times their slowest CI full-run duration.
          # sgi-mace-audio-test: three times the budget it exhausted.
          # sgi-mace-id-test: three times its 51.7 s slowest, rounded up.
          # sgi-crime-ram-test: three times 72.7 s, mostly set engine delays.
-         timeout: {'aic7880-test': 300, 'sgi-vice-msp-test': 330,
+         timeout: {'aic7880-test': 1400, 'sgi-vice-msp-test': 330,
                    'sgi-mace-serial-dma-test': 140,
                    'sgi-mace-audio-test': 180, 'sgi-mace-id-test': 160,
                    'sgi-crime-ram-test': 220,

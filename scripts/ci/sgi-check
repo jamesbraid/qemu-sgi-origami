@@ -99,6 +99,11 @@ VISWS_SLOW_QTESTS = set(visws_tests(VISWS_SLOW_STEMS))
 VISWS_QUICK_QTESTS = [name for name in VISWS_QTESTS
                       if name not in VISWS_SLOW_QTESTS]
 
+# The AIC-7880 test needs a PC machine, so it runs on the i386 build too.
+I386_STEMS = VISWS_STEMS + ('aic7880-test',)
+I386_QTESTS = visws_tests(I386_STEMS)
+AIC7880_QTESTS = visws_tests(['aic7880-test'])
+
 # Generic qtests with no ia64 board or per-target table entry: they skip or
 # run no cases there, which the skip check fails.
 IA64_QTESTS_EXCLUDED = {
@@ -904,7 +909,7 @@ def changed_table_tests(old_text, new_text):
 
 def qtest_targets(stem):
     """Name the Meson tests that run one qtest source's cases."""
-    if stem in VISWS_STEMS:
+    if stem in I386_STEMS:
         return set(visws_tests([stem]))
     groups = groups_of(stem)
     if not groups:
@@ -1129,7 +1134,7 @@ def path_needs_visws(path):
             (path.startswith(QTEST_DIR) and
              any(path in (f'{QTEST_DIR}{stem}.c',
                           f'{QTEST_DIR}{stem}{QTEST_GROUPS}')
-                 for stem in VISWS_STEMS)))
+                 for stem in I386_STEMS)))
 
 
 def diff_needs_visws(base):
@@ -1702,11 +1707,11 @@ def full_qtest(build, index, count, thorough=False):
         for suite in QUICK_EXCLUDED_SUITES:
             suites.extend(['--exclude-suite', f'qemu:{suite}'])
     build.list_meson_tests(every, *suites)
-    # Only the Visual Workstation's i386 qtests run, not the generic ones.
+    # Only the listed i386 qtests run, not the generic ones.
     all_tests = [test for test in every.read_text(encoding='utf-8').split()
                  if test not in IA64_QTESTS_EXCLUDED and
                  (not test.startswith('qtest-i386/') or
-                  test in VISWS_QTESTS)]
+                  test in I386_QTESTS)]
     ia64_tests = [test for test in all_tests
                   if test.startswith('qtest-ia64/')]
     i386_tests = [test for test in all_tests
@@ -1717,11 +1722,11 @@ def full_qtest(build, index, count, thorough=False):
     if last and not ia64_tests:
         sys.exit(f'no ia64 qtests registered; configure with the '
                  f'{IA64_TARGET} target (sgi-check build --ia64)')
-    missing = [test for test in (VISWS_QTESTS if thorough
-                                 else VISWS_QUICK_QTESTS)
+    wanted = VISWS_QTESTS if thorough else VISWS_QUICK_QTESTS
+    missing = [test for test in wanted + AIC7880_QTESTS
                if test not in i386_tests]
     if last and missing:
-        sys.exit('Visual Workstation qtests not registered, so the run '
+        sys.exit('i386 qtests not registered, so the run '
                  'would skip them: ' + ' '.join(missing))
     shards, finishes = qtest_shards(
         mips_tests, read_durations(QTEST_DURATIONS), count,

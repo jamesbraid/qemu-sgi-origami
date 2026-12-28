@@ -54,8 +54,9 @@ endforeach
 # What the last full shard lists of the Visual Workstation's i386 qtests: all
 # but the slow ones, plus a generic i386 test it must leave out.
 QUICK_VISWS = sgi_check.VISWS_QUICK_QTESTS
+FULL_I386 = [*QUICK_VISWS, *sgi_check.AIC7880_QTESTS]
 VISWS_LISTING = ''.join(f'{name}\n' for name in (
-    *QUICK_VISWS, 'qtest-i386/pxe-test'))
+    *FULL_I386, 'qtest-i386/pxe-test'))
 SLOW_VISWS_LISTING = ''.join(
     f'{name}\n' for name in sorted(sgi_check.VISWS_SLOW_QTESTS))
 
@@ -242,7 +243,7 @@ class Ia64Target(unittest.TestCase):
         self.assertIn('qemu:qtest-mips64', build.selection)
         self.assertEqual(sorted(build.ran), sorted([
             'qtest-ia64/ia64-cpu-test', 'qtest-ia64/qom-test',
-            'qtest-mips64/a-test', *QUICK_VISWS]))
+            'qtest-mips64/a-test', *FULL_I386]))
 
     def test_full_qtest_non_final_shard_skips_ia64(self):
         class Listing(FakeBuild):
@@ -382,7 +383,18 @@ class VisWSQtests(unittest.TestCase):
         ran = self.run_last_shard('qtest-mips64/a-test\nqtest-ia64/q-test\n' +
                                   VISWS_LISTING)
         self.assertLessEqual(set(QUICK_VISWS), set(ran))
+        self.assertLessEqual(set(sgi_check.AIC7880_QTESTS), set(ran))
         self.assertNotIn('qtest-i386/pxe-test', ran)
+
+    def test_editing_the_aic7880_qtest_selects_and_builds_it(self):
+        groups = {f'qtest-i386/aic7880-test-{name}'
+                  for name in sgi_check.groups_of('aic7880-test')}
+        self.assertTrue(groups)
+        self.assertEqual(set(sgi_check.AIC7880_QTESTS), groups)
+        self.assertEqual(sgi_check.qtest_targets('aic7880-test'), groups)
+        for path in ('tests/qtest/aic7880-test.c',
+                     'tests/qtest/aic7880-test-groups.txt'):
+            self.assertTrue(sgi_check.path_needs_visws(path), path)
 
     def test_the_full_run_fails_when_one_is_not_registered(self):
         listing = 'qtest-mips64/a-test\nqtest-ia64/q-test\n' + ''.join(
@@ -390,6 +402,14 @@ class VisWSQtests(unittest.TestCase):
         with self.assertRaises(SystemExit) as caught:
             self.run_last_shard(listing)
         self.assertIn(QUICK_VISWS[0], str(caught.exception))
+
+    def test_the_full_run_wants_every_aic7880_group(self):
+        missing = sgi_check.AIC7880_QTESTS[-1]
+        listing = 'qtest-mips64/a-test\nqtest-ia64/q-test\n' + ''.join(
+            f'{name}\n' for name in FULL_I386 if name != missing)
+        with self.assertRaises(SystemExit) as caught:
+            self.run_last_shard(listing)
+        self.assertIn(missing, str(caught.exception))
 
     def test_the_thorough_run_wants_the_slow_ones_too(self):
         listing = 'qtest-mips64/a-test\nqtest-ia64/q-test\n' + VISWS_LISTING
@@ -1584,7 +1604,7 @@ class FullQtestSetup(unittest.TestCase):
                         json.dumps({'name': 'qtest-ia64/ia64-cpu-test',
                                     'result': 'OK'}) + '\n' +
                         ''.join(json.dumps({'name': name, 'result': 'OK'}) +
-                                '\n' for name in QUICK_VISWS +
+                                '\n' for name in FULL_I386 +
                                 sorted(sgi_check.VISWS_SLOW_QTESTS)),
                         encoding='utf-8')
                     raise subprocess.CalledProcessError(1, ['meson'])
@@ -1638,7 +1658,7 @@ class FullQtestSetup(unittest.TestCase):
                         json.dumps({'name': 'qtest-ia64/ia64-cpu-test',
                                     'result': 'OK'}) + '\n' +
                         ''.join(json.dumps({'name': name, 'result': 'OK'}) +
-                                '\n' for name in QUICK_VISWS +
+                                '\n' for name in FULL_I386 +
                                 sorted(sgi_check.VISWS_SLOW_QTESTS)),
                         encoding='utf-8')
                     raise subprocess.CalledProcessError(1, ['meson'])
@@ -1648,7 +1668,7 @@ class FullQtestSetup(unittest.TestCase):
             build = NoRebuildBuild(Path(tmp))
             sgi_check.full_qtest(build, 1, 1)
         self.assertEqual(prereq_names, [sorted([
-            'qtest-ia64/ia64-cpu-test', 'qtest-mips64/a-test', *QUICK_VISWS])])
+            'qtest-ia64/ia64-cpu-test', 'qtest-mips64/a-test', *FULL_I386])])
         self.assertEqual(build.built, [('display-conformance',)])
 
 
@@ -2269,7 +2289,7 @@ class FullQtestRetry(unittest.TestCase):
     """A full qtest shard retries 1-2 failed tests once."""
 
     TESTS = ['qtest-mips64/a-test', 'qtest-mips64/b-test',
-             'qtest-mips64/c-test', 'qtest-ia64/ia64-cpu-test', *QUICK_VISWS]
+             'qtest-mips64/c-test', 'qtest-ia64/ia64-cpu-test', *FULL_I386]
 
     def run_shard(self, initial_entries, retry_rc=0):
         calls = []

@@ -2690,6 +2690,7 @@ F: tests/qtest/virtio-scsi-test.c
 F: tests/qtest/fuzz-virtio-scsi-test.c
 F: tests/qtest/am53c974-test.c
 F: tests/qtest/fixtures/aic7880-short-inquiry-target.c
+F: tests/qtest/aic7880-test-groups.txt
 F: tests/qtest/aic7880-test.c
 F: tests/qtest/fuzz-lsi53c895a-test.c
 F: tests/functional/x86_64/test_hotplug_scsi.py
