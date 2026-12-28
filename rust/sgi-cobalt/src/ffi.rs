@@ -1379,21 +1379,32 @@ mod tests {
     /// Guest RAM in a vector: what the C shell's callbacks do over QEMU's.
     struct Ram(Vec<u8>);
 
+    /// The callbacks' way into a `Ram`: the test goes on using it, so they never borrow it.
+    struct Lent {
+        ptr: *mut u8,
+        len: usize,
+    }
+
+    /// The host's `user` is a `Lent`; the address of its bytes names the RAM.
+    unsafe fn lent<'a>(u: *mut c_void) -> &'a Lent {
+        unsafe { &*(u as *const Lent) }
+    }
+
     unsafe extern "C" fn read(u: *mut c_void, a: u64, b: *mut u8, n: usize, _: u32) -> c_int {
-        let r = unsafe { &*(u as *const Ram) };
-        let Some(src) = r.0.get(a as usize..a as usize + n) else {
+        let r = unsafe { lent(u) };
+        if a as usize + n > r.len {
             return 1;
-        };
-        unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), b, n) };
+        }
+        unsafe { std::ptr::copy_nonoverlapping(r.ptr.add(a as usize), b, n) };
         0
     }
 
     unsafe extern "C" fn write(u: *mut c_void, a: u64, b: *const u8, n: usize, _: u32) -> c_int {
-        let r = unsafe { &mut *(u as *mut Ram) };
-        let Some(dst) = r.0.get_mut(a as usize..a as usize + n) else {
+        let r = unsafe { lent(u) };
+        if a as usize + n > r.len {
             return 1;
-        };
-        unsafe { std::ptr::copy_nonoverlapping(b, dst.as_mut_ptr(), n) };
+        }
+        unsafe { std::ptr::copy_nonoverlapping(b, r.ptr.add(a as usize), n) };
         0
     }
 
@@ -1407,23 +1418,27 @@ mod tests {
         n: *mut usize,
         t: *mut *mut c_void,
     ) -> *mut u8 {
+        let r = unsafe { lent(u) };
         if std::thread::current().name() == Some("sgi-cobalt-engine") {
             let mut g = lock(&GATE.0);
-            if g.0 == u as usize {
+            if g.0 == r.ptr as usize {
                 g.2 = true;
                 GATE.1.notify_all();
-                drop(GATE.1.wait_while(g, |g| g.0 == u as usize && g.1).unwrap());
+                drop(
+                    GATE.1
+                        .wait_while(g, |g| g.0 == r.ptr as usize && g.1)
+                        .unwrap(),
+                );
             }
         }
-        let r = unsafe { &mut *(u as *mut Ram) };
-        if a as usize >= r.0.len() {
+        if a as usize >= r.len {
             return null_mut();
         }
         unsafe {
-            *n = (*n).min(r.0.len() - a as usize);
+            *n = (*n).min(r.len - a as usize);
             *t = 1 as *mut c_void;
         }
-        unsafe { r.0.as_mut_ptr().add(a as usize) }
+        unsafe { r.ptr.add(a as usize) }
     }
 
     unsafe extern "C" fn dirty(_: *mut c_void, _: *mut c_void, _: usize, _: usize) {}
@@ -1431,24 +1446,28 @@ mod tests {
 
     /// Frees an engine when it drops, so a failed assert cannot unwind the RAM from under its
     /// thread. Bind it after the memory the engine is lent.
-    struct Freed(*mut IrisEngine, usize);
+    struct Freed(*mut IrisEngine, *mut Lent);
 
     impl Drop for Freed {
         fn drop(&mut self) {
+            // SAFETY: `engine_with` made it, and it lives until the free below.
+            let ram = unsafe { (*self.1).ptr } as usize;
             // A gate still closed on this RAM would hang the free's join.
             let mut held = lock(&HELD.0);
-            if held.0 == self.1 {
+            if held.0 == ram {
                 held.0 = 0;
             }
             drop(held);
             HELD.1.notify_all();
             let mut gate = lock(&GATE.0);
-            if gate.0 == self.1 {
+            if gate.0 == ram {
                 gate.0 = 0;
             }
             drop(gate);
             GATE.1.notify_all();
             unsafe { iris_engine_free(self.0) }
+            // SAFETY: from `Box::into_raw`, and the engine that read it is gone.
+            drop(unsafe { Box::from_raw(self.1) });
         }
     }
 
@@ -1464,10 +1483,14 @@ mod tests {
         threaded: bool,
         tweak: impl FnOnce(&mut IrisCobaltConfig),
     ) -> (*mut IrisEngine, Freed) {
+        let user = Box::into_raw(Box::new(Lent {
+            ptr: ram.0.as_mut_ptr(),
+            len: ram.0.len(),
+        }));
         let host = IrisEngineHost {
             abi_version: IRIS_ENGINE_ABI_VERSION,
             struct_size: std::mem::size_of::<IrisEngineHost>() as u32,
-            user: ram as *mut Ram as *mut c_void,
+            user: user as *mut c_void,
             ram_read: Some(read),
             ram_write: Some(write),
             bus_read: (!threaded).then_some(read as _),
@@ -1499,7 +1522,7 @@ mod tests {
         };
         tweak(&mut cfg);
         let h = unsafe { sgi_cobalt_new(&cfg, &host) };
-        (h, Freed(h, host.user as usize))
+        (h, Freed(h, user))
     }
 
     fn put(h: *mut IrisEngine, off: u32, val: u32) {
@@ -1565,16 +1588,13 @@ mod tests {
     /// The shell's bottom half at its earliest: the notify waits while the test pumps.
     unsafe extern "C" fn held_notify(u: *mut c_void) {
         let mut st = lock(&HELD.0);
-        if st.0 != u as usize {
+        let ram = unsafe { lent(u) }.ptr as usize;
+        if st.0 != ram {
             return;
         }
         st.1 += 1;
         HELD.1.notify_all();
-        drop(
-            HELD.1
-                .wait_while(st, |st| st.0 == u as usize && st.1 > 1)
-                .unwrap(),
-        );
+        drop(HELD.1.wait_while(st, |st| st.0 == ram && st.1 > 1).unwrap());
     }
 
     /// Hold the engine thread inside a walk and run `f` against the engine on another thread.
@@ -1588,7 +1608,7 @@ mod tests {
         // The gate is one per process.
         static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
         let _one = lock(&ONE_AT_A_TIME);
-        *lock(&GATE.0) = (ram as *const Ram as usize, true, false);
+        *lock(&GATE.0) = (ram.0.as_ptr() as usize, true, false);
         put(h, 0x10000, 0x800);
         drop(GATE.1.wait_while(lock(&GATE.0), |g| !g.2).unwrap());
         let (tx, rx) = std::sync::mpsc::channel();
@@ -1714,7 +1734,7 @@ mod tests {
     #[test]
     fn the_pump_a_finished_start_brings_arms_the_look_at_the_node_it_waits_at() {
         let mut ram = Ram(vec![0; RAM]);
-        *lock(&HELD.0) = (&ram as *const Ram as usize, 0);
+        *lock(&HELD.0) = (ram.0.as_ptr() as usize, 0);
         let (h, _free) = engine(&mut ram, true);
         let notified = |n| {
             let waited = HELD
