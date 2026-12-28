@@ -10,8 +10,14 @@ use ati_r300::backend::{Backend, Cpu};
 use ati_r300::gpu::{GpuContext, WgpuBackend};
 use ati_r300::state::Chip;
 use ati_r300_gpu_parity::common::Rng;
-use ati_r300_gpu_parity::contexts;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+
+/// One device an adapter for the binary: NVIDIA's driver can spin forever when
+/// threads open and drop many devices at once.
+fn contexts() -> Vec<Arc<GpuContext>> {
+    static SHARED: OnceLock<Vec<Arc<GpuContext>>> = OnceLock::new();
+    SHARED.get_or_init(ati_r300_gpu_parity::contexts).clone()
+}
 
 const COLORS: u32 = VERTS + 0x1_0000;
 /// Source plus destination, so a pixel drawn twice shows.
@@ -707,7 +713,7 @@ fn far_flung_screen_triangles_and_a_long_strip_match_the_cpu_engine() {
 /// The batch cap counts an estimate, so a draw's real buffers must not pass it.
 #[test]
 fn the_largest_triangle_draw_allocates_no_more_than_the_batch_counts_for_it() {
-    for ctx in contexts() {
+    for ctx in ati_r300_gpu_parity::contexts() {
         let name = ctx.adapter();
         let gpu = WgpuBackend::resident(ctx.clone(), VRAM_BYTES as u64).unwrap();
         let mut b = Bench::new(Box::new(gpu));
