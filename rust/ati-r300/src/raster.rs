@@ -194,6 +194,37 @@ pub struct Stuff {
     pub corners: [u32; 4],
 }
 
+/// `from + (to - from) * at / span` in fp32 soft-float, which the GPU kernels repeat; `span` > 0.
+fn stuffed(from: u32, to: u32, at: i64, span: i64) -> u32 {
+    let across = F.mul(F.sub(to, from), F.from_i32(at as i32));
+    F.add(from, over(across, span as u32))
+}
+
+/// `a / d` truncated, for a flushed fp32 `a` and `0 < d < 2^24`; a reciprocal would round twice.
+fn over(a: u32, d: u32) -> u32 {
+    let (sign, exp) = (a & 0x8000_0000, (a >> 23 & 0xff) as i32);
+    let k = d.leading_zeros() - 8;
+    let d = d << k;
+    let mut r = a & 0x007f_ffff | 0x0080_0000;
+    let mut exp = exp - 23 + k as i32;
+    if r < d {
+        (r, exp) = (r << 1, exp - 1);
+    }
+    let mut q = 0;
+    for _ in 0..24 {
+        q <<= 1;
+        if r >= d {
+            r -= d;
+            q |= 1;
+        }
+        r <<= 1;
+    }
+    if exp <= 0 || a & 0x7f80_0000 == 0 {
+        return sign;
+    }
+    sign | (exp as u32) << 23 | q & 0x007f_ffff
+}
+
 /// A point: the rectangle `half` (28.4 units) either side of its vertex. A centre on the left or
 /// bottom edge is out, on the right or top edge in (`SC_EDGERULE.ER_POINT` 9; "top" is the smaller y).
 pub struct PointRect {
@@ -252,17 +283,14 @@ impl PointRect {
     fn packet_at(&self, cx: i64, cy: i64) -> Vec<u32> {
         let mut p = self.v.packet.clone();
         if let Some(s) = &self.stuff {
-            let f = |w: u32| f32::from_bits(w) as f64;
             let (l, r, t, b) = self.edge;
-            let across = (cx - l) as f64 / (r - l) as f64;
-            let down = (cy - t) as f64 / (b - t) as f64;
+            let c = s.corners;
             let st = [
-                f(s.corners[0]) + across * (f(s.corners[2]) - f(s.corners[0])),
-                f(s.corners[3]) + down * (f(s.corners[1]) - f(s.corners[3])),
+                stuffed(c[0], c[2], cx - l, r - l),
+                stuffed(c[3], c[1], cy - t, b - t),
             ];
             for &at in &s.slots {
-                p[at] = (st[0] as f32).to_bits();
-                p[at + 1] = (st[1] as f32).to_bits();
+                [p[at], p[at + 1]] = st;
             }
         }
         p
@@ -483,6 +511,76 @@ mod tests {
             (at(&s, 0, 0), at(&s, 3, 3)),
             ((0.125, 0.875), (0.875, 0.125))
         );
+    }
+
+    /// The old `f64` form of one stuffed coordinate.
+    fn old_stuffed(from: u32, to: u32, at: i64, span: i64) -> f64 {
+        let (x, y) = (f32::from_bits(from) as f64, f32::from_bits(to) as f64);
+        x + at as f64 / span as f64 * (y - x)
+    }
+
+    #[test]
+    fn stuffing_stays_within_four_ulp_of_the_scale_of_the_f64_one() {
+        // Corner words as guests write them, then seeded random ones of exponents 2^-27 to 2^27.
+        let words = [
+            0.0f32,
+            1.0,
+            -1.0,
+            0.5,
+            1.0 / 3.0,
+            0.999,
+            63.0 / 64.0,
+            1024.0,
+        ];
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut random = move |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        let mut cases = Vec::new();
+        for (&a, &b) in words.iter().flat_map(|a| words.iter().map(move |b| (a, b))) {
+            for span in [1i64, 16, 24, 176, 1024, 1600, 174_760] {
+                for at in [-16, 0, 1, 8, span / 3, span - 8, span, span + 16] {
+                    cases.push((a.to_bits(), b.to_bits(), at, span));
+                }
+            }
+        }
+        for _ in 0..400_000 {
+            let mut word = || (random(2) << 31 | (100 + random(55)) << 23 | random(1 << 23)) as u32;
+            let (a, b) = (word(), word());
+            let span = 1 + random(174_760) as i64;
+            let at = random(span as u64 + 32) as i64 - 16;
+            cases.push((a, b, at, span));
+        }
+        for (a, b, at, span) in cases {
+            let got = f32::from_bits(stuffed(a, b, at, span)) as f64;
+            let want = old_stuffed(a, b, at, span);
+            let (x, y) = (f32::from_bits(a) as f64, f32::from_bits(b) as f64);
+            let scale = x.abs() + ((y - x) * at as f64 / span as f64).abs();
+            assert!(
+                (got - want).abs() <= scale * 2.0f64.powi(-21),
+                "{a:08x} to {b:08x} at {at}/{span}: {got} against {want}"
+            );
+        }
+    }
+
+    #[test]
+    fn stuffed_texel_boundaries_take_the_texel_the_f64_form_took() {
+        // Point coordinate sprites of every whole size, both ways round, over a 64 texel texture.
+        let texel = |s: f64| (s * 64.0).floor() as i64;
+        for size in 1..=1024i64 {
+            for k in 0..size {
+                let (at, span) = (16 * k + 8, 16 * size);
+                for (a, b) in [(0.0f32, 1.0f32), (1.0, 0.0)] {
+                    let (a, b) = (a.to_bits(), b.to_bits());
+                    let got = f32::from_bits(stuffed(a, b, at, span)) as f64;
+                    let want = old_stuffed(a, b, at, span) as f32 as f64;
+                    assert_eq!(texel(got), texel(want), "size {size} pixel {k}");
+                }
+            }
+        }
     }
 
     #[test]
