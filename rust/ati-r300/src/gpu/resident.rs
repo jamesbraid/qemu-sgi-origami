@@ -3,7 +3,7 @@
 
 use sgi_gpu_core::GpuMemory;
 
-use super::GpuContext;
+use super::{sysmem, GpuContext};
 
 /// The kernels bind this many slices: a 256 MiB board on lavapipe's 128 MiB bindings.
 const SLICES: u64 = 2;
@@ -12,6 +12,9 @@ pub struct Resident {
     slices: Vec<GpuMemory>,
     /// A bit for each word the draws have stored since `take_written` (`rop.wgsl`).
     written: GpuMemory,
+    /// The current draw's view of system memory, and buffers that stand in without one.
+    system: Option<sysmem::Bound>,
+    no_system: [wgpu::Buffer; 2],
     slice: u64,
     size: u64,
 }
@@ -38,12 +41,34 @@ impl Resident {
             })
             .collect::<Result<_, _>>()?;
         let written = GpuMemory::new(&ctx.gpu, "r300 board written", size / 32)?;
+        let no_system = [0, 1].map(|_| {
+            ctx.gpu
+                .buffer("r300 no system memory", 16, wgpu::BufferUsages::STORAGE)
+        });
         Ok(Resident {
             written,
+            system: None,
+            no_system,
             slices,
             slice,
             size,
         })
+    }
+
+    pub(super) fn system(&self) -> Option<&sysmem::Bound> {
+        self.system.as_ref()
+    }
+
+    pub(super) fn set_system(&mut self, system: Option<sysmem::Bound>) {
+        self.system = system;
+    }
+
+    /// The system-page words and their table, as `rop.wgsl` binds them.
+    pub(super) fn system_buffers(&self) -> [&wgpu::Buffer; 2] {
+        match &self.system {
+            Some(s) => s.buffers(),
+            None => self.no_system.each_ref(),
+        }
     }
 
     pub fn size(&self) -> u64 {

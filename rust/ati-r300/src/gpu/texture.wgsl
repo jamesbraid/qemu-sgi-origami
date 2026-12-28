@@ -64,7 +64,7 @@ fn tex_texel(u: u32, l: u32, x: i32, y: i32) -> vec4<u32> {
         let s = u + 8u + 3u * l;
         let at = surface_addr(fs_code(s), fs_code(s + 1u), fs_code(s + 2u), u32(x), u32(y), bytes);
         raw = vec2<u32>(0u);
-        if (at != ROP_OUT) { raw = rop_load(at, bytes); }
+        if (at != ROP_OUT && !rop_refused(at, ROP_TEXEL, bytes)) { raw = rop_load(at, bytes); }
     }
     var out = vec4<u32>(0u);
     var shift = 0u;
@@ -129,6 +129,7 @@ fn fs_sample(id: u32, coord: vec4<u32>, proj: bool, src: u32) -> vec4<u32> {
     let flags = fs_code(u);
     // A disabled map returns (A, R, G, B) = (1, 0, 0, 0).
     if ((flags & 1u) == 0u) { return vec4<u32>(0u, 0u, 0u, f24_ONE); }
+    rop_lookup();
     var s = coord.x;
     var t = coord.y;
     if (proj) {

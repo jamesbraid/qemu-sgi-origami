@@ -15,8 +15,8 @@ use crate::aperture::{self, Map};
 use crate::backend::{Backend, Failure, Prims};
 use crate::clip::{self, ClipVertex, Clipped};
 use crate::cp::{Cp, Op};
-use crate::mc::{Mc, Surfaces, SYSTEM};
-use crate::mem::{read_dwords, BufSwap, HostMem};
+use crate::mc::{touches_system, Mc, Surfaces, SystemBus, SYSTEM};
+use crate::mem::{read_dwords, BufSwap, HostMem, Swap};
 use crate::packet::op;
 use crate::pipeline::{self, Config, Source};
 use crate::prim;
@@ -45,6 +45,28 @@ const FULL: (i32, i32, i32, i32) = (0, 0, 8191, 8191);
 
 const DROPPED: &str = "R300: a triangle with a vertex at w <= 0 or far off screen was dropped: clipping is off or the clipped vertex is still out of setup's range";
 
+const TEXTURE_MISS: &str = "R300: a texture read reached no memory (past the board memory, or a system address the bus refused) and returned zero";
+
+/// Asks the bridge about an address without an access, so nothing latches.
+pub type BusProbe = Box<dyn Fn(u64) -> bool + Send + Sync>;
+
+/// The card's DMA lent to a back end for one draw.
+struct Bus<'a, M: HostMem>(&'a M, Option<&'a BusProbe>);
+
+impl<M: HostMem> SystemBus for Bus<'_, M> {
+    fn valid(&self, addr: u64) -> bool {
+        self.1.is_none_or(|probe| probe(addr))
+    }
+
+    fn read(&self, addr: u64, out: &mut [u8]) -> bool {
+        self.0.bus_read(addr, out, Swap::None).is_ok()
+    }
+
+    fn write(&self, addr: u64, data: &[u8]) -> bool {
+        self.0.bus_write(addr, data, Swap::None).is_ok()
+    }
+}
+
 /// Whether `budget_ns` of host time has passed since `start` (`u64::MAX` is no limit).
 fn out_of_time(start: Instant, budget_ns: u64) -> bool {
     budget_ns != u64::MAX && start.elapsed().as_nanos() as u64 >= budget_ns
@@ -63,6 +85,7 @@ pub struct R300Engine<M: HostMem> {
     vram: Vram,
     backend: Box<dyn Backend>,
     notify: Option<Box<dyn Fn() + Send + Sync>>,
+    bus_probe: Option<BusProbe>,
     arrays: Vec<(u64, u32, u32)>,
     /// The VF_CNTL of an indexed draw whose indices come in INDX_BUFFER.
     indexed: Option<u32>,
@@ -130,6 +153,7 @@ impl<M: HostMem> R300Engine<M> {
             vram,
             backend,
             notify,
+            bus_probe: None,
             arrays: Vec::new(),
             indexed: None,
             clip_2d: [0, 0x1fff_1fff],
@@ -153,6 +177,11 @@ impl<M: HostMem> R300Engine<M> {
             self.indexed.is_some(),
             self.job.is_some(),
         )
+    }
+
+    /// Without one every address counts as translating.
+    pub fn set_bus_probe(&mut self, probe: BusProbe) {
+        self.bus_probe = Some(probe);
     }
 
     /// Attach a monitor to the card's DDC pads (`monitor::ON_VGA`, `ON_DVI`); before any access.
@@ -806,9 +835,49 @@ impl<M: HostMem> R300Engine<M> {
         // The draw reads and writes the device's copy, so it has to hold every store so far.
         self.upload_stale();
         self.own_targets(cfg, u32::try_from(clip.3 + 1).unwrap_or(0));
-        if self.offload("a draw", &mut |b| b.draw(cfg, states, prims, clip)) {
+        if touches_system(cfg) {
+            self.draw_system(cfg, states, prims, clip);
+        } else if self.offload("a draw", &mut |b| b.draw(cfg, states, prims, clip)) {
             self.epoch += 1;
         }
+    }
+
+    /// A draw that reaches system memory runs alone, so its pages are read and written in order.
+    fn draw_system(
+        &mut self,
+        cfg: &Config,
+        states: &[VertexState],
+        prims: Prims,
+        clip: (i32, i32, i32, i32),
+    ) {
+        if !self.sync() {
+            return;
+        }
+        let bus = Bus(self.cp.mem(), self.bus_probe.as_ref());
+        let done = self.backend.draw_system(cfg, states, prims, clip, &bus);
+        let report = match done {
+            Ok(r) => r,
+            Err(e) => {
+                self.check(Err(e), "a draw");
+                return;
+            }
+        };
+        for (addr, write) in report.pixels {
+            self.refused_pixel(addr, write);
+        }
+        for addr in report.texels {
+            self.cp.post_event(Event::BusFault { addr, write: false });
+            self.cp.note_text(TEXTURE_MISS.into());
+        }
+        self.epoch += 1;
+        self.sync();
+    }
+
+    fn refused_pixel(&mut self, addr: u64, write: bool) {
+        self.cp.post_event(Event::BusFault { addr, write });
+        self.cp.note_text(
+            "R300: a pixel's system memory access was refused by the bus and dropped".into(),
+        );
     }
 
     /// Own the pages of the surfaces a draw of `rows` rows may write.
@@ -890,10 +959,7 @@ impl<M: HostMem> R300Engine<M> {
                     self.cp.post_event(Event::BusFault { addr, write: false });
                 }
                 if missed {
-                    self.cp.note_text(
-                        "R300: a texture read reached no memory (past the board memory, or a system address the bus refused) and returned zero"
-                            .into(),
-                    );
+                    self.cp.note_text(TEXTURE_MISS.into());
                 }
             }
             if !self.offload("the fragment program", &mut |b| {
@@ -920,14 +986,7 @@ impl<M: HostMem> R300Engine<M> {
                 Ok(true) => self.stats.fragments += 1,
                 Ok(false) => {}
                 Err(rop::Outside { at, write }) if at & SYSTEM != 0 => {
-                    self.cp.post_event(Event::BusFault {
-                        addr: at & !SYSTEM,
-                        write,
-                    });
-                    self.cp.note_text(
-                        "R300: a pixel's system memory access was refused by the bus and dropped"
-                            .into(),
-                    );
+                    self.refused_pixel(at & !SYSTEM, write);
                 }
                 Err(_) => {
                     self.cp.note_text(

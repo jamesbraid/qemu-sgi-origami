@@ -5,7 +5,7 @@
 use super::{texture, GpuContext, Resident};
 use crate::backend::Failure;
 pub use crate::backend::RopCounters;
-use crate::mc::SYSTEM;
+use crate::mc::{touches_system, SYSTEM};
 use crate::pipeline::Config;
 use crate::rop::ColorFormat;
 use crate::tiling::Layout;
@@ -52,17 +52,15 @@ pub(super) fn pages(offset: u64, l: &Layout, rows: u32) -> (u64, u64) {
     (offset / 4096, end.div_ceil(4096))
 }
 
-pub(super) fn surface(offset: u64, l: &Layout, what: &str) -> Result<[u32; 3], Failure> {
-    if offset & SYSTEM != 0 {
-        return Err(Failure::Unsupported(format!("{what} in system memory")));
-    }
+pub(super) fn surface(offset: u64, l: &Layout) -> Result<[u32; 3], Failure> {
     let (w, h) = l.unit();
     let macro_bits = 3 * u32::from(l.macro_tiled());
     let tiles = (w.ilog2() - macro_bits)
         | (h.ilog2() - macro_bits) << 8
         | u32::from(l.macro_tiled()) << 16
-        | u32::from(l.tiled()) << 17;
-    // A board offset fits 32 bits.
+        | u32::from(l.tiled()) << 17
+        | u32::from(offset & SYSTEM != 0) << 18;
+    // A board offset and a bus address in the AGP window fit 32 bits.
     Ok([offset as u32, l.pitch(), tiles])
 }
 
@@ -80,7 +78,14 @@ impl RopState {
             c.mask | u32::from(c.format.out_fmt() != 0) << 4 | c.format.bytes() << 8 | used << 12;
         w[4] = u32::from_le_bytes(bits);
         w[5] = c.sel.iter().rev().fold(0, |a, &s| a << 2 | s);
-        w[6..9].copy_from_slice(&surface(c.offset, &c.layout, "a render target")?);
+        let system = board.system();
+        if touches_system(cfg) {
+            let s =
+                system.ok_or_else(|| Failure::Unsupported("a surface in system memory".into()))?;
+            w[41..44].copy_from_slice(&s.words());
+            w[2] |= u32::from(s.probe()) << 10;
+        }
+        w[6..9].copy_from_slice(&surface(c.offset, &c.layout)?);
         let colour = pages(c.offset, &c.layout, rows);
         let overlaps = |(a, b): (u64, u64)| a < colour.1 && colour.0 < b;
         if let Some(d) = &cfg.depth {
@@ -93,7 +98,7 @@ impl RopState {
                 | u32::from(d.z_test) << 1
                 | u32::from(d.write) << 2
                 | u32::from(d.bits == 16) << 3;
-            w[9..12].copy_from_slice(&surface(d.offset, &d.layout, "a render target")?);
+            w[9..12].copy_from_slice(&surface(d.offset, &d.layout)?);
             w[15] = d.func as u32;
             if let Some(s) = d.stencil {
                 w[2] |= 16 | u32::from(s.two_sided) << 5;
@@ -117,7 +122,7 @@ impl RopState {
                 ));
             }
             w[2] |= 128 | u32::from(z.layout.bytes() == 4) << 9;
-            w[12..15].copy_from_slice(&surface(z.offset, &z.layout, "a render target")?);
+            w[12..15].copy_from_slice(&surface(z.offset, &z.layout)?);
             w[23] = z.value;
         }
         if let Some((func, reference)) = cfg.alpha_test {
@@ -213,9 +218,18 @@ impl GpuContext {
         spare: Option<&wgpu::Buffer>,
     ) -> wgpu::BindGroup {
         let high = spare.unwrap_or_else(|| board.buffer(1));
+        let [words, table] = board.system_buffers();
         self.group(
             &pipe.get_bind_group_layout(1),
-            &[board.buffer(0), high, state, counters, board.written()],
+            &[
+                board.buffer(0),
+                high,
+                state,
+                counters,
+                board.written(),
+                words,
+                table,
+            ],
         )
     }
 

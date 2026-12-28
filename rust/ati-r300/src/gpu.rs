@@ -12,6 +12,7 @@ use parking_lot::Mutex;
 use sgi_gpu_core::{Gpu, GpuOptions};
 
 use crate::backend::{Backend, DrawCounts, Failure, Prims};
+use crate::mc::{SystemBus, SystemReport};
 use crate::pipeline::Config;
 use crate::scanout::Mode;
 use crate::shader::fragment::{FragmentProgram, TexOp};
@@ -27,6 +28,7 @@ mod points_host;
 mod resident;
 mod rop;
 mod setup;
+mod sysmem;
 mod texture;
 pub mod vertex;
 mod warm;
@@ -467,6 +469,17 @@ impl Backend for WgpuBackend {
         let program = Self::program(&mut self.programs, &cfg.vprog);
         self.batch
             .draw(&self.ctx, &self.board, &program, cfg, states, prims, clip)
+    }
+
+    fn draw_system(
+        &mut self,
+        cfg: &Config,
+        states: &[VertexState],
+        prims: Prims,
+        clip: (i32, i32, i32, i32),
+        bus: &dyn SystemBus,
+    ) -> Result<SystemReport, Failure> {
+        self.system_draw(cfg, states, prims, clip, bus)
     }
 
     fn sync(&mut self) -> Result<Vec<DrawCounts>, Failure> {

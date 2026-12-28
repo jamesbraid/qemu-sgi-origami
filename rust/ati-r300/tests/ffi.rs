@@ -45,6 +45,8 @@ fn config(lent: &mut [u64], gpu: u32) -> AtiR300Config {
         },
         monitor: 0,
         chip: 0,
+        bus_probe: None,
+        probe_user: std::ptr::null_mut(),
     }
 }
 

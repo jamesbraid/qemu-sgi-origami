@@ -6,6 +6,8 @@
 
 #include "qemu/osdep.h"
 #include "libqtest.h"
+#include "gpu-prereq.h"
+#include "prereq.h"
 #include "sgi-shub-test-util.h"
 #include "qapi/error.h"
 #include "qemu/bswap.h"
@@ -1318,6 +1320,7 @@ static const uint32_t gtt_clear[] = {
 
 #define R_MC_AGP_LOCATION 0x14c
 #define R_AGP_BASE 0x170
+#define R_ZB_DEPTHPITCH 0x4f24
 #define SURFACE_SIDE 64
 #define SURFACE_BYTES (SURFACE_SIDE * SURFACE_SIDE * 4)
 #define CLEAR_COLOUR 0xff336699u
@@ -1348,10 +1351,12 @@ static size_t count_words(QTestState *qts, uint64_t addr, uint32_t v, size_t n)
 
 /*
  * A draw into a colour buffer in the AGP aperture, as Mesa's readback staging
- * buffer is: the stores go through the bridge's table, onto two nodes.
+ * buffer is: the stores go through the bridge's table, onto two nodes. @data
+ * is the card's extra options.
  */
-static void test_agp_surface_through_the_gart(void)
+static void test_agp_surface_through_the_gart(const void *data)
 {
+    const char *card = data;
     /* The buffer starts 8 KiB into table page 5, so it spans pages 5 and 6. */
     const uint64_t surface = APERTURE + 5 * APERTURE_PAGE + 0x2000;
     const uint64_t page5 = RAM(0, 0xa00000), page6 = RAM(XG2N_NASID, 0xb00000);
@@ -1363,7 +1368,13 @@ static void test_agp_surface_through_the_gart(void)
         g_test_skip("ati-r300 is not in this build (it needs HAVE_SGI_GPU)");
         return;
     }
-    start_with_pipe(&qts);
+    if (card && !qtest_gpu_opens(NULL)) {
+        qtest_prereq_missing("GPU", "no adapter opens for x-gpu");
+        return;
+    }
+    qts = prism_start_pipe('l', card, false);
+    number_xg2n(qts);
+    number_tio(qts);
     qtest_writel(qts, PIPE_CFG(0, 0x10), 0x10000000);
     qtest_writel(qts, PIPE_CFG(0, 0x18), PIPE_BAR2);
     qtest_writew(qts, PIPE_CFG(0, 4), 6);
@@ -1430,6 +1441,32 @@ static void test_agp_surface_through_the_gart(void)
                      ==, APERTURE_PAGE / 4);
     g_assert_cmphex(qtest_readq(qts, TIOCA_BASE + CA_INT_STATUS), ==,
                     FETCH_ERR);
+    /* A page of refused pixels is a repeated error too. */
+    g_assert_cmphex(qtest_readq(qts, TIOCA_BASE + CA_MULT_ERROR_ALIAS), ==,
+                    FETCH_ERR);
+
+    /* The Z test hides every pixel: the invalid page is never accessed. */
+    qtest_writeq(qts, TIOCA_BASE + CA_INT_STATUS_ALIAS, FETCH_ERR);
+    qtest_writeq(qts, TIOCA_BASE + CA_MULT_ERROR_ALIAS, FETCH_ERR);
+    fill_words(qts, page5, SENTINEL_WORD, APERTURE_PAGE / 4);
+    for (unsigned i = 0; i + 2 < ARRAY_SIZE(ib); i++) {
+        /* ZB_CNTL and ZB_ZSTENCILCNTL: Z on, never passes. */
+        if (le32_to_cpu(ib[i]) == 0x000213c0) {
+            ib[i + 1] = cpu_to_le32(2);
+            ib[i + 2] = cpu_to_le32(0);
+        }
+    }
+    qtest_memwrite(qts, RAM(0, 0x800000), ib, sizeof(ib));
+    pipe_wr(qts, R_ZB_DEPTHPITCH, SURFACE_SIDE);
+    pipe_wr(qts, R_CP_RB_RPTR_WR, 0);
+    qtest_memwrite(qts, RAM(0, 0x600000 + 16), (uint32_t[]){
+                       cpu_to_le32(0xfeed0003)}, 4);
+    pipe_wr(qts, R_CP_RB_WPTR, 5);
+    qtest_clock_step(qts, 100 * 1000 * 1000);
+    g_assert_cmphex(pipe_rd(qts, R_SCRATCH_REG0), ==, 0xfeed0003);
+    g_assert_cmpuint(count_words(qts, page5, SENTINEL_WORD, APERTURE_PAGE / 4),
+                     ==, APERTURE_PAGE / 4);
+    g_assert_cmphex(qtest_readq(qts, TIOCA_BASE + CA_INT_STATUS), ==, 0);
     assert_running(qts);
     qtest_quit(qts);
 }
@@ -1667,6 +1704,7 @@ int main(int argc, char **argv)
     int ret;
 
     g_test_init(&argc, &argv, NULL);
+    qtest_gpu_software_default();
     directory = g_dir_make_tmp("sgi-prism-test-XXXXXX", NULL);
     g_assert_nonnull(directory);
     tmp_dir = directory;
@@ -1690,8 +1728,12 @@ int main(int argc, char **argv)
                    test_monitor_connector);
     qtest_add_func("/sgi-prism/graphics/agp-dma-through-the-gart",
                    test_agp_dma_through_the_gart);
-    qtest_add_func("/sgi-prism/graphics/agp-surface-through-the-gart",
-                   test_agp_surface_through_the_gart);
+    qtest_add_data_func("/sgi-prism/graphics/agp-surface-through-the-gart",
+                        NULL, test_agp_surface_through_the_gart);
+    qtest_add_data_func("/sgi-prism/graphics/agp-surface-through-the-gart-gpu",
+                        "-global ati-r300.x-gpu=on -global "
+                        "ati-r300.x-test-gpu=on",
+                        test_agp_surface_through_the_gart);
     qtest_add_func("/sgi-prism/graphics/vblank-interrupt",
                    test_vblank_interrupt);
     qtest_add_func("/sgi-prism/graphics/vblank-enable-after-a-gap",

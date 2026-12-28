@@ -5,7 +5,7 @@
 
 #![allow(unsafe_code)]
 
-use std::ffi::{c_char, c_int};
+use std::ffi::{c_char, c_int, c_void};
 
 use sgi_engine::ffi::{
     build, call, host_parts, read_config, CMem, IrisEngine, IrisEngineConfig, IrisEngineHost,
@@ -35,6 +35,23 @@ pub struct AtiR300Config {
     pub monitor: u64,
     /// The chip: `ATI_R300_CHIP_R3XX` (an R350), `_R420` or `_R300`.
     pub chip: u64,
+    /// Whether the bus translates `addr`, without an access; NULL if it cannot say.
+    pub bus_probe: Option<unsafe extern "C" fn(user: *mut c_void, addr: u64) -> c_int>,
+    pub probe_user: *mut c_void,
+}
+
+/// The shell's probe and its argument.
+struct Probe(unsafe extern "C" fn(*mut c_void, u64) -> c_int, *mut c_void);
+
+// SAFETY: the shell's callbacks are called inside an engine call, under its lock.
+unsafe impl Send for Probe {}
+unsafe impl Sync for Probe {}
+
+impl Probe {
+    fn translates(&self, addr: u64) -> bool {
+        // SAFETY: `ati_r300_new`'s contract keeps the callback and its argument valid.
+        unsafe { (self.0)(self.1, addr) != 0 }
+    }
 }
 
 pub const ATI_R300_CHIP_R3XX: u64 = 0;
@@ -122,8 +139,8 @@ pub unsafe fn new_on(
 /// logged, if the arguments are wrong or the GPU is not had.
 ///
 /// # Safety
-/// `cfg` and `host` point to valid structures; the callbacks, `host->user` and the lent memory
-/// stay valid until `iris_engine_free`.
+/// `cfg` and `host` point to valid structures; the callbacks, `host->user`, `probe_user` and the
+/// lent memory stay valid until `iris_engine_free`.
 #[no_mangle]
 pub unsafe extern "C" fn ati_r300_new(
     cfg: *const AtiR300Config,
@@ -166,6 +183,10 @@ unsafe fn new_with(
         };
         let mut e = Engine::with_chip(mem, lent, be, notify, chip);
         e.attach_monitor(c.monitor);
+        if let Some(f) = c.bus_probe {
+            let probe = Probe(f, c.probe_user);
+            e.set_bus_probe(Box::new(move |addr| probe.translates(addr)));
+        }
         Some(e)
     })
 }

@@ -446,6 +446,20 @@ static int r300_bus_write(void *opaque, uint64_t addr, const uint8_t *buf,
     return pci_dma_write(&s->parent_obj, addr, buf, len) != MEMTX_OK;
 }
 
+/* Ask the bridge with IOMMU_NONE, which is no access, so nothing latches. */
+static int r300_bus_probe(void *opaque, uint64_t addr)
+{
+    ATIR300State *s = opaque;
+    AddressSpace *as = pci_device_iommu_address_space(&s->parent_obj);
+    IOMMUMemoryRegion *iommu = memory_region_get_iommu(as->root);
+
+    if (!iommu) {
+        return 1;
+    }
+    return memory_region_get_iommu_class_nocheck(iommu)->translate(
+        iommu, addr, IOMMU_NONE, 0).perm != IOMMU_NONE;
+}
+
 static void r300_notify(void *opaque)
 {
     ATIR300State *s = opaque;
@@ -1261,6 +1275,8 @@ static void r300_realize(PCIDevice *dev, Error **errp)
             .lent_len = bytes,
         },
         .monitor = monitor,
+        .bus_probe = r300_bus_probe,
+        .probe_user = s,
         .chip = s->device_id == ATI_DEVICE_R420 ? ATI_R300_CHIP_R420
                 : s->device_id == ATI_DEVICE_R300 ? ATI_R300_CHIP_R300
                 : ATI_R300_CHIP_R3XX,

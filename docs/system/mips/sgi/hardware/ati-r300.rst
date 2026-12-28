@@ -1367,30 +1367,68 @@ system memory on the host, as it does board memory.
 With x-gpu=on
 -------------
 
-These rules are part of :ref:`sgi-ati-r300-gpu`. A draw's surfaces in system
-memory are copied to the GPU a page at a time when the draw is read, and of a
-texture only the pages its lookups sample. When the batch retires, the 32-bit
-words the draw wrote are written back, before any later guest fence is
-visible; other words of the page are left alone. A page with no valid GART
-entry reads as zero and drops stores, with the notes of the CPU engine, counted
-only for bytes a draw touches. Vertex and index arrays in system memory are
-read again for every draw that uses them.
+These rules are part of :ref:`sgi-ati-r300-gpu`. A draw that stores to or
+samples from system memory runs alone. The host waits for the draws before it,
+runs it once without storing to find the 4 KiB pages it reaches, reads those
+pages, runs it, and writes back the 32-bit words it stored, before it parses any
+further. Of a surface it reads the pages that covered fragments can reach, and
+of a texture the pages the lookups sample; a lookup whose coordinates come from
+an earlier one takes another run without storing. Other words of a page are
+left alone. A page with no valid GART entry reads as zero and drops stores,
+with the fragment counts of the CPU engine.
+
+The bridge latches what the CPU engine would have it latch. The pipeline asks
+whether a page translates without accessing it, so a page read ahead that no
+fragment reaches, hidden by the depth or stencil test for one, latches nothing
+(``a_depth_hidden_fragment_over_an_invalid_page_latches_nothing``). After the
+draw has written its words back, it repeats as a read one access the fragments
+had refused, with that access's address and width, once if they made one and
+twice if they made more. The bus splits it into aligned pieces of up to four
+bytes as it splits the CPU engine's, and each piece sets the TIOCA's first
+error or, after that, its repeated error
+(``the_bridge_hears_one_refused_pixel_as_once_and_two_as_twice``). The CPU
+engine raises the error interrupt at its first refused access, part way through
+the draw. A valid page read ahead does mark the TIOCA's translation buffer
+used, an *approximation*; no test covers it. The notes and the addresses that
+``-d guest_errors`` lists are a host log only, which no register carries: the
+pipeline notes one refused access of each kind in a 4 KiB page and one refused
+lookup a draw, where the CPU engine notes many, an *approximation*; no test
+covers the draws where the two logs differ.
+
+Known limitations:
+
+- A system memory draw is a flush point, and on the host it can cost more than
+  on the CPU engine. Median per 64 by 32 draw, RTX 4090 and llvmpipe, release
+  build, host load above 300:
+
+  ============== ======== =============== ===================
+  target         board    system memory   CPU engine, system
+  ============== ======== =============== ===================
+  4090 colour    1.8 ms   3.5 ms          2.9 ms
+  4090 texture   1.2 ms   6.2 ms          3.4 ms
+  llvmpipe col.  1.6 ms   4.1 ms          4.0 ms
+  llvmpipe tex.  1.7 ms   5.6 ms          3.5 ms
+  ============== ======== =============== ===================
+
+- The draw waits on the GPU several times to read back its page records, which
+  one read could do.
+- Behind a :term:`Bridge`, a read that a target drops latches a read timeout and a
+  dropped write latches nothing, so reading a page ahead, or repeating a refused
+  store as a read, would report an error for a draw that only stores there; no
+  catalogued machine puts the card behind a Bridge.
 
 The pipeline writes back a whole word where the CPU engine writes only the
 1 or 2 bytes of an 8- or 16-bit pixel, an *approximation*. The two agree only
-if the guest writes no part of such a word between the time the draw is read
-and its guest fence: the write-back replaces what the guest wrote there. This
-is untested: the pipeline writes nothing to system memory yet.
+if the guest writes no part of such a word while the draw runs: the write-back
+replaces what the guest wrote there. This is untested.
 
-The pipeline reads a draw's pages through the GART as it is when the draw is
-read, and writes its words back through the GART as it is when the batch
-retires. The CPU engine has the bridge translate at every access, and it draws
+The pipeline reads and writes a draw's pages through the GART as it is while the
+draw runs. The CPU engine has the bridge translate at every access, and it draws
 in slices, between which the guest can rewrite the table. So the two differ
-when the guest rewrites an entry that a queued draw uses, an *approximation*.
-They agree only if the guest leaves such entries alone until the draw's guest
-fence. This is untested. How the real bridge orders a table write against DMA
-already in flight is *unknown*; a bridge specification or a measurement on a
-Prism would settle it.
+when the guest rewrites an entry under a draw that is part-drawn, an
+*approximation*; this is untested. How the real bridge orders a table write
+against DMA already in flight is *unknown*; a bridge specification or a
+measurement on a Prism would settle it.
 
 .. _sgi-ati-r300-linux-3d:
 
@@ -2153,11 +2191,13 @@ with a LODBIAS lookup of a mipmapped texture, is refused on both engines: it is
 logged as "R300: draw refused: <why>" and nothing is drawn. A draw the CPU
 engine does and the GPU pipeline does not, such as a line, is a device fault.
 Neither is drawn on the CPU instead. Texture lookups, mipmaps included, run
-from board memory; a texture in system memory, one past board memory and one the
-draw writes over are device faults. The vertex program, setup, rasterization,
-the fragment program and the ROP run on the GPU, and draws are batched: the host
-waits for them before a fence or interrupt goes out, a register is read, the CPU
-reaches drawn memory, the stream goes idle, or a save, VM stop or reset. Draw
+from board or system memory; a texture past the end of board memory or of the
+AGP window, and one the draw writes over, are device faults. The vertex program,
+setup, rasterization, the fragment program and the ROP run on the GPU, and draws
+are batched: the host waits for them before a fence or interrupt goes out, a
+register is read, the CPU reaches drawn memory, the stream goes idle, a draw
+reaches system memory (:ref:`sgi-ati-r300-gtt-gpu`), or a save, VM stop or
+reset. Draw
 counts and notes arrive then, as does the fault for buffers or textures that
 share pages with what the draw stores, whose pixels past the shared row are not
 drawn.
@@ -2261,8 +2301,16 @@ on the sets that the comparisons with the CPU engine run, all in
   ``the_largest_triangle_draw_allocates_no_more_than_the_batch_counts_for_it``,
   ``every_triangle_on_the_sub_pixel_grid_is_drawn_as_the_cpu_engine_draws_it``,
   ``far_flung_screen_triangles_and_a_long_strip_match_the_cpu_engine``,
-  ``a_resident_engine_faults_on_what_it_does_not_draw`` and
-  ``a_line_draw_the_engine_refuses_is_refused_not_faulted``.
+  ``a_resident_engine_faults_on_what_it_does_not_draw``,
+  ``a_line_draw_the_engine_refuses_is_refused_not_faulted`` and, for system
+  memory, ``surfaces_in_system_memory_are_drawn_as_the_cpu_engine_draws_them``,
+  ``textures_in_system_memory_are_sampled_as_the_cpu_engine_samples_them``,
+  ``a_z_unit_clear_fills_a_buffer_in_system_memory``,
+  ``a_draw_samples_what_an_earlier_one_stored_in_system_memory``,
+  ``an_invalid_entry_drops_the_accesses_it_covers_as_the_cpu_engine_does``,
+  ``pages_a_draw_does_not_reach_are_not_read``,
+  ``a_depth_hidden_fragment_over_an_invalid_page_latches_nothing`` and
+  ``the_bridge_hears_one_refused_pixel_as_once_and_two_as_twice``.
 - ``compose.rs``, scan-out:
   ``compose_matches_the_cpu_on_every_format_and_tiling``.
 - ``resident.rs``, board memory:
@@ -2281,7 +2329,10 @@ on the sets that the comparisons with the CPU engine run, all in
   ``fp32_floor_of_a_small_positive_is_plus_zero``.
 
 Most compare one stage. ``points.rs`` and ``draws.rs`` run whole draws through
-the engine, and the qtest ``ati-r300/gpu-drawn-reads`` runs a point draw.
+the engine, and the qtest ``ati-r300/gpu-drawn-reads`` runs a point draw. The
+qtest ``sgi-prism/graphics/agp-surface-through-the-gart-gpu`` clears a buffer
+through the TIOCA's GART, with every entry valid, with one not, and with the Z
+test hiding the pixels of the invalid one.
 
 Realize
 -------
@@ -2347,6 +2398,9 @@ restart with ``x-gpu=off``. The causes include:
 - a draw whose texture memory overlaps a colour or depth buffer it writes, since
   the order of those reads and writes within a tile is not fixed;
 - colour and depth surfaces whose pages overlap;
+- a draw that reaches more system memory than one storage binding holds
+  (128 MiB on lavapipe), and a page the bus lets the host read but not write.
+  Both are untested;
 - any 2D engine launch;
 - a fragment program that names a temporary above 31, which the R420's R390
   mode allows and the CPU engine runs; the kernels hold 32
@@ -2361,7 +2415,8 @@ choice of the model; the seven planes are those of the CPU engine's clipper
 (``rust/ati-r300/src/clip.rs``). Whether a guest can exceed the kernels' limit
 of fragments for one pixel is *unknown*.
 ``draws_a_tile_walk_cannot_order_are_refused`` covers a depth buffer in the
-colour buffer's rows and a surface in system memory; the faults with no test
+colour buffer's rows, and ``a_resident_engine_faults_on_what_it_does_not_draw``
+a texture the draw writes over or past board memory; the faults with no test
 named here are untested.
 
 A draw the CPU engine refuses with a note, such as one that needs a feature

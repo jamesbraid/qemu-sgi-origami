@@ -4,6 +4,7 @@
 use super::fragment::UNIT_WORDS;
 use super::rop::{pages, surface};
 use crate::backend::Failure;
+use crate::mc::SYSTEM;
 use crate::texture::{Texture, Wrap};
 
 /// The words of one unit, on a board of `board` bytes: eight of state, then a surface a level.
@@ -14,9 +15,10 @@ pub(super) fn unit(t: &Texture, board: u64) -> Result<[u32; UNIT_WORDS], Failure
     }
     let no = |what: &str| Err(Failure::Unsupported(what.into()));
     for (l, (start, layout)) in t.chain.iter().enumerate() {
-        out[8 + 3 * l..][..3].copy_from_slice(&surface(t.offset + start, layout, "a texture")?);
+        out[8 + 3 * l..][..3].copy_from_slice(&surface(t.offset + start, layout)?);
     }
-    if extent(t).1 * 4096 > board {
+    // A texture in system memory is bounded by the AGP window (`sysmem.rs`).
+    if t.offset & SYSTEM == 0 && extent(t).1 * 4096 > board {
         return no("a texture past board memory");
     }
     let wrap = |w: Wrap| match w {

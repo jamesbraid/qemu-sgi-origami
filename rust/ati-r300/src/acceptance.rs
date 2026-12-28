@@ -30,7 +30,11 @@ const DEPTH_AT: u32 = 0x4_0000;
 /// 1 MB of host memory at bus address 0; anything else is a fault, except an aperture a test maps
 /// (`map_aperture`), which stands for a bridge's GART on the card's DMA.
 #[derive(Clone)]
-pub struct Ram(Arc<Mutex<Vec<u8>>>, Arc<Mutex<Option<Aperture>>>);
+pub struct Ram(
+    Arc<Mutex<Vec<u8>>>,
+    Arc<Mutex<Option<Aperture>>>,
+    Arc<std::sync::atomic::AtomicU32>,
+);
 
 #[derive(Clone)]
 struct Aperture {
@@ -38,6 +42,8 @@ struct Aperture {
     page: u64,
     /// The RAM address each page maps; `None` is an entry that is not valid.
     pages: Vec<Option<u64>>,
+    /// A page that translates for reads and refuses writes.
+    read_only: Option<usize>,
 }
 
 impl Ram {
@@ -45,6 +51,7 @@ impl Ram {
         Ram(
             Arc::new(Mutex::new(vec![0; 1 << 20])),
             Arc::new(Mutex::new(None)),
+            Arc::default(),
         )
     }
 
@@ -66,7 +73,50 @@ impl Ram {
     /// The card's DMA from `base` on goes through `pages`, a `page` at a time, as a bridge's table
     /// does; the rest of the bus is RAM at its own address.
     pub fn map_aperture(&self, base: u64, page: u64, pages: Vec<Option<u64>>) {
-        *self.1.lock().unwrap() = Some(Aperture { base, page, pages });
+        *self.1.lock().unwrap() = Some(Aperture {
+            base,
+            page,
+            pages,
+            read_only: None,
+        });
+    }
+
+    /// Refuse writes to one page of the aperture, which reads still reach.
+    pub fn write_protect(&self, page: usize) {
+        self.1.lock().unwrap().as_mut().expect("mapped").read_only = Some(page);
+    }
+
+    /// The bus accesses refused so far, which a bridge latches.
+    pub fn refused(&self) -> u32 {
+        self.2.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Whether the aperture translates `addr`: not an access.
+    pub fn translates(&self, addr: u64) -> bool {
+        self.through(addr, 1, false, |_, _| Ok(())).is_ok()
+    }
+
+    /// The bus splits a failing access into naturally aligned pieces of up to four bytes, and the
+    /// bridge latches each it cannot translate.
+    fn latch(
+        &self,
+        addr: u64,
+        len: usize,
+        write: bool,
+        r: Result<(), MemFault>,
+    ) -> Result<(), MemFault> {
+        if r.is_err() {
+            let mut at = addr;
+            while at < addr + len as u64 {
+                let align = 1u64 << at.trailing_zeros().min(2);
+                let n = align.min(addr + len as u64 - at);
+                if self.through(at, 1, write, |_, _| Ok(())).is_err() {
+                    self.2.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+                at += n;
+            }
+        }
+        r
     }
 
     /// Split a bus access at the aperture's page boundaries: `f` gets each piece's RAM address and
@@ -75,6 +125,7 @@ impl Ram {
         &self,
         addr: u64,
         len: usize,
+        write: bool,
         mut f: impl FnMut(u64, std::ops::Range<usize>) -> Result<(), MemFault>,
     ) -> Result<(), MemFault> {
         let map = self.1.lock().unwrap().clone();
@@ -86,7 +137,9 @@ impl Ram {
         let mut done = 0;
         while done < len {
             let a = addr + done as u64 - m.base;
-            let phys = m.pages.get((a / m.page) as usize).copied().flatten();
+            let index = (a / m.page) as usize;
+            let phys = m.pages.get(index).copied().flatten();
+            let phys = phys.filter(|_| !(write && m.read_only == Some(index)));
             let n = (m.page - a % m.page).min((len - done) as u64) as usize;
             f(phys.ok_or(MemFault)? + a % m.page, done..done + n)?;
             done += n;
@@ -120,11 +173,16 @@ impl HostMem for Ram {
     }
 
     fn bus_read(&self, addr: u64, out: &mut [u8], swap: Swap) -> Result<(), MemFault> {
-        self.through(addr, out.len(), |a, r| self.ram_read(a, &mut out[r], swap))
+        let len = out.len();
+        let r = self.through(addr, len, false, |a, r| self.ram_read(a, &mut out[r], swap));
+        self.latch(addr, len, false, r)
     }
 
     fn bus_write(&self, addr: u64, data: &[u8], swap: Swap) -> Result<(), MemFault> {
-        self.through(addr, data.len(), |a, r| self.ram_write(a, &data[r], swap))
+        let r = self.through(addr, data.len(), true, |a, r| {
+            self.ram_write(a, &data[r], swap)
+        });
+        self.latch(addr, data.len(), true, r)
     }
 }
 
@@ -246,7 +304,7 @@ impl Bench {
         let mut board = Board::with_len(len);
         let notified = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let n = notified.clone();
-        let eng = R300Engine::with_chip(
+        let mut eng = R300Engine::with_chip(
             ram.clone(),
             board.lend(),
             backend,
@@ -255,6 +313,8 @@ impl Bench {
             })),
             chip,
         );
+        let probe = ram.clone();
+        eng.set_bus_probe(Box::new(move |addr| probe.translates(addr)));
         let cpu = board.lend();
         let mut b = Bench {
             eng,

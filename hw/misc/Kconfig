@@ -553,7 +553,7 @@ config SGI_VICE
 
 config SGI_GPU_TEST
     bool
-    default y if SGI_DEVICES && HAVE_SGI_GPU
+    default y if (SGI_DEVICES || ATI_R300) && HAVE_SGI_GPU
     depends on TEST_DEVICES
 
 config SGI_MC

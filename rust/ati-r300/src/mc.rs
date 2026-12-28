@@ -3,6 +3,7 @@
 //! card's DMA. The decode is *inferred* (the manual page's "Surfaces in system memory").
 
 use crate::mem::{HostMem, Swap};
+use crate::pipeline::Config;
 use crate::state::State;
 use crate::vram::Vram;
 
@@ -70,6 +71,11 @@ impl Mc {
             .filter(|&o| o < self.board)
     }
 
+    /// The AGP window's first and last byte, when the driver programmed one.
+    pub fn window(&self) -> Option<(u64, u64)> {
+        self.agp
+    }
+
     /// Bytes from the surface address `at` to the end of its memory: of the board, or of the window.
     pub fn room(&self, at: u64) -> u64 {
         match (at & SYSTEM != 0, self.agp) {
@@ -78,6 +84,38 @@ impl Mc {
             (false, _) => self.board.saturating_sub(at),
         }
     }
+}
+
+/// Whether a draw stores to or samples from system memory.
+pub fn touches_system(cfg: &Config) -> bool {
+    let sampled = cfg.tex.iter().flatten().filter(|t| t.enabled);
+    let targets = [
+        Some(cfg.color.offset),
+        cfg.depth.as_ref().map(|d| d.offset),
+        cfg.cb_clear.as_ref().map(|z| z.offset),
+    ];
+    let mut all = targets
+        .into_iter()
+        .flatten()
+        .chain(sampled.map(|t| t.offset));
+    all.any(|at| at & SYSTEM != 0)
+}
+
+/// The card's DMA as a resident back end drives it, for one draw.
+pub trait SystemBus {
+    /// Whether the bus translates `addr`, asked without making an access.
+    fn valid(&self, addr: u64) -> bool;
+    /// False when the bridge refused; `out` is then undefined.
+    fn read(&self, addr: u64, out: &mut [u8]) -> bool;
+    fn write(&self, addr: u64, data: &[u8]) -> bool;
+}
+
+/// The accesses of a draw that reached no memory: the first byte of each kind in each page.
+#[derive(Default)]
+pub struct SystemReport {
+    /// Bus address and whether it was a store.
+    pub pixels: Vec<(u64, bool)>,
+    pub texels: Vec<u64>,
 }
 
 /// The memory a draw's stores and lookups reach: board memory by offset, system memory through

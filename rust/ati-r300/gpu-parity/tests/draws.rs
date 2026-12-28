@@ -3,15 +3,17 @@
 //! counts and notes.
 
 use ati_r300::acceptance::{
-    draw_list, draw_with, f, floats, load_arrays, point_size, textured_draw_with, vinst,
-    vs_transform, vsrc, window, Bench, Scene, TexDraw, VERTS, VRAM_BYTES, V_MAD, XYZW,
+    draw_list, draw_with, f, floats, load_arrays, point_size, scissor, textured_draw_with, vinst,
+    vs_transform, vsrc, window, Bench, Scene, TexDraw, FORMAT_8888, VERTS, VRAM_BYTES, V_MAD, XYZW,
 };
 use ati_r300::backend::{Backend, Cpu};
 use ati_r300::gpu::{GpuContext, WgpuBackend};
+use ati_r300::mem::{HostMem, Swap};
 use ati_r300::state::Chip;
 use ati_r300_gpu_parity::common::Rng;
-use sgi_engine::GpuLoss;
+use sgi_engine::{BoardEngine, Event, GpuLoss};
 use sgi_gpu_core::{Gpu, GpuOptions};
+use std::collections::BTreeSet;
 use std::sync::{Arc, Barrier, OnceLock};
 
 /// One device an adapter for the binary: NVIDIA's driver can spin forever when
@@ -80,6 +82,11 @@ fn vertex(r: &mut Rng, reach: u32) -> [f32; 4] {
 /// One random draw: lists, fans, strips and quads, with slivers, shared edges, culling,
 /// scissors, clip rectangles, clipping on or off and additive blending.
 fn random(b: &mut Bench, r: &mut Rng) {
+    random_over(b, r, &[]);
+}
+
+/// `random` with `over` written after the draw's own state.
+fn random_over(b: &mut Bench, r: &mut Rng, over: &[(u32, Vec<u32>)]) {
     let prim = [4, 5, 6, 13, 14][r.below(5) as usize];
     let n = 3 + r.below(22) as usize;
     let reach = r.below(3);
@@ -124,6 +131,7 @@ fn random(b: &mut Bench, r: &mut Rng) {
         s.extra
             .push((0x43d0, vec![[0xaaaa, 0x5555][r.below(2) as usize]]));
     }
+    s.extra.extend_from_slice(over);
     draw(b, &s, prim, &pos, &col);
 }
 
@@ -219,17 +227,13 @@ fn a_resident_engine_faults_on_what_it_does_not_draw() {
         draw(&mut b, &lines, 2, &pos, &pos);
         assert!(b.fault().is_some(), "a line list");
 
-        // Textures the sampler does not read: written by the draw, past board memory, and
-        // in system memory through the AGP window.
-        let agp: &[(u32, u32)] = &[(0x14c, 0x13ff_1000), (0x170, 0x1000_0000)];
-        for (size, at, registers, why) in [
-            ((64, 32), 0, &[][..], "share pages"),
-            ((4, 4), VRAM_BYTES as u32 - 64, &[][..], "past board memory"),
-            ((4, 4), 0x1000_0000, agp, "in system memory"),
+        // Textures the sampler does not read: written by the draw and past board memory.
+        for (size, at, why) in [
+            ((64, 32), 0, "share pages"),
+            ((4, 4), VRAM_BYTES as u32 - 64, "past board memory"),
         ] {
             let gpu = WgpuBackend::resident(ctx.clone(), VRAM_BYTES as u64).unwrap();
             let mut b = Bench::new(Box::new(gpu));
-            registers.iter().for_each(|&(r, v)| b.wr(r, v));
             let over = [
                 (0x4480, vec![(size.0 - 1) | (size.1 - 1) << 11]),
                 (0x4540, vec![at]),
@@ -477,6 +481,11 @@ const COORDS: u32 = VERTS + 0x2_0000;
 /// Set up a random texture unit, then draw random triangles or points with it: every format,
 /// filter, wrap, tiling, channel select and mip chain, projected, killing and dependent lookups.
 fn textured(b: &mut Bench, r: &mut Rng) {
+    textured_from(b, r, TEXTURE);
+}
+
+/// `textured` with the texture at card address `base`, in board memory or the AGP window.
+fn textured_from(b: &mut Bench, r: &mut Rng, base: u32) {
     let format = r.below(15);
     let bytes: u32 = [1, 2, 1, 2, 4, 1, 2, 2, 4, 4, 2, 2, 4, 4, 8][format as usize];
     let selects = (0..4).fold(0, |a, k| a | r.below(6) << [12, 15, 18, 9][k]);
@@ -509,17 +518,21 @@ fn textured(b: &mut Bench, r: &mut Rng) {
     let linear = r.bit();
     let inst = 1 + r.below(3);
     let texels: Vec<u8> = (0..0x8000).map(|_| r.below(256) as u8).collect();
-    b.poke(TEXTURE, &texels);
+    match base {
+        TEXTURE => b.poke(TEXTURE, &texels),
+        // Two table pages, so the chain straddles them.
+        _ => b
+            .ram
+            .bus_write(u64::from(base), &texels, Swap::None)
+            .unwrap(),
+    }
     let mut d = TexDraw::new(linear, ws, (0, 31));
     d.format1 = format | selects;
     d.inst = inst;
     let filter = 1 + linear as u32;
     let mut over = vec![
         (0x4400, vec![ws | wt << 3 | filter << 9 | filter << 11]),
-        (
-            0x4540,
-            vec![TEXTURE | (macro_tiled as u32) << 2 | micro << 3],
-        ),
+        (0x4540, vec![base | (macro_tiled as u32) << 2 | micro << 3]),
         (0x45c0, vec![r.next()]),
     ];
     if r.below(16) == 0 {
@@ -743,6 +756,363 @@ fn the_largest_triangle_draw_allocates_no_more_than_the_batch_counts_for_it() {
         println!("MEMORY on {name}: estimated {estimate}, allocated {real}");
         assert!(real > 1 << 20, "{name}: the report saw {real} bytes");
         assert!(real <= estimate, "{name}: {real} bytes against {estimate}");
+    }
+}
+
+// ------------------------------------------------------------- system memory
+
+/// The AGP window Linux programs for a 512 KiB aperture.
+const APERTURE: u32 = 0x8000_0000;
+/// The table's pages, and the RAM behind them: a permutation, so neighbours are apart.
+const GART_PAGE: u32 = 0x4000;
+const BACKING: u32 = 0x8_0000;
+
+/// A card with the window programmed and a table with the entries in `invalid` not valid.
+fn gart(b: &mut Bench, invalid: &[u32]) {
+    b.wr(0x148, 0x000f_0000);
+    b.wr(0x14c, 0x8007_8000);
+    b.wr(0x170, APERTURE);
+    let pages = (0..32)
+        .map(|k| (!invalid.contains(&k)).then(|| u64::from(BACKING + (k * 7 + 3) % 32 * GART_PAGE)))
+        .collect();
+    b.ram
+        .map_aperture(u64::from(APERTURE), u64::from(GART_PAGE), pages);
+}
+
+/// Everything a stream over system memory leaves: board, all of RAM, counts, notes and the pages
+/// the bus refused.
+#[derive(Debug, PartialEq)]
+struct Left {
+    board: Vec<u8>,
+    ram: Vec<u32>,
+    counts: [u64; 3],
+    notes: Vec<String>,
+    faults: BTreeSet<(u64, bool)>,
+    /// Refused bus accesses, to 2: the bridge latches a first and a repeated error.
+    latched: u32,
+}
+
+fn left(b: &mut Bench) -> Left {
+    let mut board = vec![0; 0x8_0000];
+    assert!(b.eng.aperture(0, &mut board, false), "{:?}", b.notes());
+    let mut events = Vec::new();
+    b.eng.drain_events(&mut events, usize::MAX);
+    let (mut notes, mut faults) = (Vec::new(), BTreeSet::new());
+    for e in events {
+        match e {
+            Event::Note(n) => notes.push(n),
+            // The engines note different addresses of a refused run, within the same table page.
+            Event::BusFault { addr, write } => {
+                faults.insert((addr & !u64::from(GART_PAGE - 1), write));
+            }
+            _ => {}
+        }
+    }
+    notes.sort();
+    let s = b.eng.stats();
+    Left {
+        board,
+        ram: (0..1 << 18).map(|i| b.ram.get(4 * i)).collect(),
+        counts: [s.draws, s.triangles, s.fragments],
+        notes,
+        faults,
+        latched: b.ram.refused().min(2),
+    }
+}
+
+/// `stream` over a card with a window, on the CPU and on `ctx`.
+fn both_system(ctx: &Arc<GpuContext>, invalid: &[u32], stream: impl Fn(&mut Bench)) -> [Left; 2] {
+    let gpu = WgpuBackend::resident(ctx.clone(), VRAM_BYTES as u64).unwrap();
+    [Box::new(Cpu) as Box<dyn Backend>, Box::new(gpu)].map(|be| {
+        let mut b = Bench::new(be);
+        gart(&mut b, invalid);
+        stream(&mut b);
+        assert_eq!(b.fault(), None);
+        left(&mut b)
+    })
+}
+
+#[track_caller]
+fn assert_same([want, got]: &[Left; 2], what: &str) {
+    assert_eq!(got.counts, want.counts, "{what}");
+    assert_eq!(got.notes, want.notes, "{what}");
+    assert_eq!(got.faults, want.faults, "{what}");
+    assert_eq!(got.latched, want.latched, "{what}: bridge errors");
+    assert!(got.board == want.board, "{what}: board memory");
+    let differ = (0..want.ram.len()).find(|&i| got.ram[i] != want.ram[i]);
+    assert_eq!(differ.map(|i| 4 * i), None, "{what}: system memory");
+}
+
+/// The colour and depth surfaces of a case in system memory, each across a table page.
+const GART_COLOUR: u32 = APERTURE + 0x3000;
+const GART_DEPTH: u32 = APERTURE + 0x1_1000;
+
+#[test]
+fn surfaces_in_system_memory_are_drawn_as_the_cpu_engine_draws_them() {
+    for ctx in contexts() {
+        let name = ctx.adapter();
+        let mut fragments = 0;
+        for seed in 0..40 {
+            let both = both_system(&ctx, &[], |b| {
+                let mut r = Rng(0x1234_5678 + seed);
+                // Linear or micro tiled, 32 or 16 bits, colour and depth in either memory.
+                let format =
+                    [6 << 21, 6 << 21 | 1 << 17, 4 << 21, 4 << 21 | 1 << 17][r.below(4) as usize];
+                let place = r.below(3);
+                let colour = if place == 2 { 0 } else { GART_COLOUR };
+                let depth = if place == 1 { 0x4_0000 } else { GART_DEPTH };
+                let mut over = vec![(0x4e28, vec![colour]), (0x4e38, vec![64 | format])];
+                for _ in 0..4 {
+                    over.truncate(2);
+                    if r.bit() {
+                        over.extend([
+                            (0x4f00, vec![2 | 1 << 2 | r.below(2)]),
+                            (0x4f04, vec![r.below(8) | 7 << 3 | r.below(8) << 9]),
+                            (0x4f08, vec![0x00ff_ff55]),
+                            (0x4f10, vec![2]),
+                            (0x4f20, vec![depth]),
+                            (0x4f24, vec![64]),
+                        ]);
+                    }
+                    random_over(b, &mut r, &over);
+                }
+            });
+            assert_same(&both, &format!("{name}: seed {seed}"));
+            fragments += both[0].counts[2];
+        }
+        assert!(fragments > 10_000, "the scenes stored {fragments} pixels");
+        println!("PARITY system surfaces on {name}: 40 scenes, {fragments} fragments");
+    }
+}
+
+/// Every format, filter, wrap, tiling, mip chain and dependent lookup, from a texture in the window.
+#[test]
+fn textures_in_system_memory_are_sampled_as_the_cpu_engine_samples_them() {
+    for ctx in contexts() {
+        let name = ctx.adapter();
+        let mut fragments = 0;
+        for seed in 0..80 {
+            let both = both_system(&ctx, &[], |b| {
+                textured_from(b, &mut Rng(0x2545_f491 + seed), APERTURE + 0x2000);
+            });
+            assert_same(&both, &format!("{name}: seed {seed}"));
+            fragments += both[0].counts[2];
+        }
+        assert!(fragments > 20_000, "the scenes stored {fragments} pixels");
+        println!("PARITY system textures on {name}: 80 scenes, {fragments} fragments");
+    }
+}
+
+/// A clip-space quad over the whole target, at depth `z`.
+fn screen(b: &mut Bench, over: &[(u32, Vec<u32>)], z: f32) {
+    let pos = [
+        [-1.0, -1.0],
+        [1.0, -1.0],
+        [1.0, 1.0],
+        [-1.0, -1.0],
+        [1.0, 1.0],
+        [-1.0, 1.0],
+    ]
+    .map(|[x, y]| [x, y, z, 1.0]);
+    let mut s = scene();
+    s.extra.extend_from_slice(over);
+    draw(b, &s, 4, &pos, &[[0.25, 0.5, 0.75, 0.5]; 6]);
+}
+
+fn in_window(colour: u32) -> Vec<(u32, Vec<u32>)> {
+    vec![(0x4e28, vec![colour])]
+}
+
+/// The Z unit's copy of a clear into a colour buffer in the window.
+#[test]
+fn a_z_unit_clear_fills_a_buffer_in_system_memory() {
+    for ctx in contexts() {
+        let name = ctx.adapter();
+        let both = both_system(&ctx, &[], |b| {
+            let mut over = in_window(GART_COLOUR);
+            over.extend([
+                (0x4e0c, vec![0]),
+                (0x4f1c, vec![1 << 5]),
+                (0x4f10, vec![2]),
+                (0x4f20, vec![GART_COLOUR]),
+                (0x4f24, vec![64]),
+                (0x4f28, vec![0x1122_3344]),
+            ]);
+            screen(b, &over, 0.0);
+        });
+        assert_same(&both, &name);
+        assert!(both[0].ram.contains(&0x1122_3344), "the clear wrote");
+    }
+}
+
+/// A buffer drawn into, then sampled by the next draw, which also reaches board memory: the second
+/// draw must find the first's pixels on the bus.
+#[test]
+fn a_draw_samples_what_an_earlier_one_stored_in_system_memory() {
+    for ctx in contexts() {
+        let name = ctx.adapter();
+        let both = both_system(&ctx, &[], |b| {
+            screen(b, &in_window(GART_COLOUR), 0.0);
+            let over = [(0x4540, vec![GART_COLOUR])];
+            textured_draw_with(b, TexDraw::new(true, 2, (0, 31)), (64, 32), None, &over);
+            screen(b, &in_window(GART_COLOUR), 0.5);
+        });
+        assert_same(&both, &name);
+    }
+}
+
+#[test]
+fn an_invalid_entry_drops_the_accesses_it_covers_as_the_cpu_engine_does() {
+    // The colour buffer starts 4 KiB short of the second table page.
+    let blend = |colour| {
+        let mut v = in_window(colour);
+        v.push((0x4e04, vec![ADD]));
+        v
+    };
+    let depth = |at: u32| {
+        vec![
+            (0x4f00, vec![2 | 1 << 2]),
+            (0x4f04, vec![7]),
+            (0x4f10, vec![2]),
+            (0x4f20, vec![at]),
+            (0x4f24, vec![64]),
+        ]
+    };
+    for ctx in contexts() {
+        let name = ctx.adapter();
+        for (what, invalid, over) in [
+            ("stores", 1, in_window(GART_COLOUR)),
+            ("blend reads", 1, blend(GART_COLOUR)),
+            ("depth reads", 5, depth(GART_DEPTH + 0x2000)),
+        ] {
+            let both = both_system(&ctx, &[invalid], |b| screen(b, &over, 0.0));
+            assert!(!both[0].faults.is_empty(), "{what}: the CPU engine faulted");
+            assert_same(&both, &format!("{name}: {what}"));
+        }
+        let both = both_system(&ctx, &[1], |b| {
+            let over = [(0x4540, vec![APERTURE + 0x3000])];
+            textured_draw_with(b, TexDraw::new(false, 2, (0, 31)), (64, 64), None, &over);
+        });
+        assert!(both[0].notes.iter().any(|n| n.contains("texture read")));
+        assert_same(&both, &format!("{name}: texture reads"));
+    }
+}
+
+/// Only the pages a draw reaches are read: an invalid entry under the part of a buffer or a texture
+/// it does not reach is not an access.
+#[test]
+fn pages_a_draw_does_not_reach_are_not_read() {
+    for ctx in contexts() {
+        let name = ctx.adapter();
+        // Coordinates up to 0.5 both ways: the first 64 of 128 rows, in the first table page.
+        let both = both_system(&ctx, &[1], |b| {
+            let over = [(0x4540, vec![APERTURE])];
+            let mut d = TexDraw::new(false, 2, (0, 31));
+            d.q = 0.25;
+            textured_draw_with(b, d, (64, 128), None, &over);
+        });
+        assert_eq!(both[0].faults, BTreeSet::new(), "the CPU engine");
+        assert_same(&both, &format!("{name}: texture"));
+        // A triangle in the top rows of a buffer whose lower rows are not mapped.
+        let both = both_system(&ctx, &[1], |b| {
+            let pos = [
+                [-1.0, 1.0, 0.0, 1.0],
+                [-1.0, 0.6, 0.0, 1.0],
+                [1.0, 1.0, 0.0, 1.0],
+            ];
+            let mut s = scene();
+            s.extra.extend(in_window(GART_COLOUR));
+            draw(b, &s, 4, &pos, &[[0.5; 4]; 3]);
+        });
+        assert!(both[0].counts[2] > 0);
+        assert_eq!(both[0].faults, BTreeSet::new());
+        assert_same(&both, &format!("{name}: buffer"));
+    }
+}
+
+/// The dry run reads ahead a page that the depth test then hides: the bridge hears nothing of it.
+#[test]
+fn a_depth_hidden_fragment_over_an_invalid_page_latches_nothing() {
+    for ctx in contexts() {
+        let name = ctx.adapter();
+        let both = both_system(&ctx, &[1], |b| {
+            let mut over = in_window(GART_COLOUR);
+            over.extend([
+                (0x4f00, vec![2]),
+                (0x4f04, vec![0]),
+                (0x4f10, vec![2]),
+                (0x4f20, vec![0x4_0000]),
+                (0x4f24, vec![64]),
+            ]);
+            screen(b, &over, 0.0);
+        });
+        assert_eq!(both[0].latched, 0, "the CPU engine");
+        assert_same(&both, &name);
+    }
+}
+
+/// One refused access latches the bridge's first error alone; the second one the repeated error.
+#[test]
+fn the_bridge_hears_one_refused_pixel_as_once_and_two_as_twice() {
+    // A buffer, or a texture, at the start of the invalid table page.
+    const REFUSED: u32 = APERTURE + 0x4000;
+    let one = |x: u32, y: u32| (0x43e0, scissor(x, y, x, y)[1..].to_vec());
+    for ctx in contexts() {
+        let name = ctx.adapter();
+        for pixels in [1, 2] {
+            // Row 20 of the buffer is in the invalid table page.
+            let both = both_system(&ctx, &[1], |b| {
+                let mut over = in_window(GART_COLOUR);
+                over.push((0x43e0, scissor(0, 20, pixels - 1, 20)[1..].to_vec()));
+                screen(b, &over, 0.0);
+            });
+            assert_eq!(both[0].latched, pixels, "the CPU engine");
+            assert_same(&both, &format!("{name}: {pixels}"));
+        }
+        // The bus splits an access into aligned pieces of up to four bytes, one latch each.
+        for (what, latches, code, x) in [("16-bit", 1, 4u32, 1), ("64-bit", 2, 10, 0)] {
+            let both = both_system(&ctx, &[1], |b| {
+                let mut over = in_window(REFUSED);
+                over.push((0x4e38, vec![64 | code << 21]));
+                if code == 10 {
+                    over.push((0x46a4, vec![0x1b05]));
+                }
+                over.push(one(x, 0));
+                screen(b, &over, 0.0);
+            });
+            assert_eq!(both[0].latched, latches, "the CPU engine, {what}");
+            assert_same(&both, &format!("{name}: {what}"));
+        }
+        // The whole 16 KiB texture is in the invalid page.
+        let both = both_system(&ctx, &[1], |b| {
+            let mut d = TexDraw::new(false, 2, (0, 31));
+            d.format1 = 14 | (FORMAT_8888 & !31);
+            textured_draw_with(b, d, (64, 32), None, &[(0x4540, vec![REFUSED]), one(8, 8)]);
+        });
+        assert_eq!(both[0].latched, 2, "the CPU engine, 64-bit texel");
+        assert_same(&both, &format!("{name}: 64-bit texel"));
+    }
+}
+
+#[test]
+fn a_refused_write_back_latches_the_refused_pixels_too() {
+    for ctx in contexts() {
+        let name = ctx.adapter();
+        let gpu = WgpuBackend::resident(ctx.clone(), VRAM_BYTES as u64).unwrap();
+        let [cpu, gpu] = [Box::new(Cpu) as Box<dyn Backend>, Box::new(gpu)].map(|be| {
+            let mut b = Bench::new(be);
+            // Row 15 of the buffer is in table page 0, row 16 in the invalid page 1.
+            gart(&mut b, &[1]);
+            b.ram.write_protect(0);
+            let mut over = in_window(GART_COLOUR);
+            over.push((0x43e0, scissor(0, 15, 0, 16)[1..].to_vec()));
+            screen(&mut b, &over, 0.0);
+            b.settle();
+            (b.ram.refused(), b.fault())
+        });
+        assert_eq!(cpu, (2, None), "{name}: the CPU engine");
+        assert_eq!(gpu.0, 2, "{name}");
+        assert!(gpu.1.is_some(), "{name}: the device faults");
     }
 }
 

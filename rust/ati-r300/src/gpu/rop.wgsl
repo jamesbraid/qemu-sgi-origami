@@ -8,26 +8,61 @@
 @group(1) @binding(3) var<storage, read_write> rc: array<atomic<u32>>;
 // A bit for each board word stored, so a resolve copies home those words alone.
 @group(1) @binding(4) var<storage, read_write> rop_written: array<atomic<u32>>;
+// The system pages this draw has, and `gpu/sysmem.rs`'s table of them.
+@group(1) @binding(5) var<storage, read_write> rop_sys: array<atomic<u32>>;
+@group(1) @binding(6) var<storage, read_write> rop_meta: array<atomic<u32>>;
 
 var<private> rop_slot: u32;
+// In a dry run: a lookup found a page not read yet, so what depends on its value is unknown.
+var<private> rop_missed: bool;
+var<private> rop_poisoned: bool;
+var<private> rop_sampling: bool;
+
+// A byte address with this bit is in `rop_sys`; its word index has the bit two places down.
+const ROP_SYS = 0x80000000u;
+const ROP_SYS_WORD = 0x20000000u;
+const ROP_PROBE = 1024u;
+// The columns of a page's record that a refused access is noted in.
+const ROP_READ = 0u;
+const ROP_WRITE = 1u;
+const ROP_TEXEL = 2u;
 
 const ROP_OUT: u32 = 0xffffffffu;
 
+// Where the table's dry-run bits, page records and written bits start.
+fn rop_wanted() -> u32 { return 2u + atomicLoad(&rop_meta[0]); }
+fn rop_records() -> u32 { return rop_wanted() + ((atomicLoad(&rop_meta[0]) + 31u) >> 5u); }
+fn rop_marks() -> u32 { return rop_records() + 4u * rs[43]; }
+
 fn rop_word(i: u32) -> u32 {
+    if ((i & ROP_SYS_WORD) != 0u) { return atomicLoad(&rop_sys[i ^ ROP_SYS_WORD]); }
     if (i < rs[0]) { return atomicLoad(&rop_low[i]); }
     return atomicLoad(&rop_high[i - rs[0]]);
 }
 
-fn rop_mark(i: u32) { atomicOr(&rop_written[i >> 5u], 1u << (i & 31u)); }
+fn rop_mark(i: u32) {
+    if ((i & ROP_SYS_WORD) != 0u) {
+        let j = i ^ ROP_SYS_WORD;
+        atomicOr(&rop_meta[rop_marks() + (j >> 5u)], 1u << (j & 31u));
+        return;
+    }
+    atomicOr(&rop_written[i >> 5u], 1u << (i & 31u));
+}
 
 fn rop_set_word(i: u32, v: u32) {
     rop_mark(i);
+    if ((i & ROP_SYS_WORD) != 0u) { atomicStore(&rop_sys[i ^ ROP_SYS_WORD], v); return; }
     if (i < rs[0]) { atomicStore(&rop_low[i], v); } else { atomicStore(&rop_high[i - rs[0]], v); }
 }
 
 // A sub-word store: the word's other pixels belong to other threads.
 fn rop_merge(i: u32, keep: u32, v: u32) {
     rop_mark(i);
+    if ((i & ROP_SYS_WORD) != 0u) {
+        atomicAnd(&rop_sys[i ^ ROP_SYS_WORD], keep);
+        atomicOr(&rop_sys[i ^ ROP_SYS_WORD], v);
+        return;
+    }
     if (i < rs[0]) {
         atomicAnd(&rop_low[i], keep);
         atomicOr(&rop_low[i], v);
@@ -57,14 +92,52 @@ fn rop_store(at: u32, bytes: u32, v: vec2<u32>) {
     rop_merge(i, ~(m << sh), (v.x & m) << sh);
 }
 
+// The table's entry for the page of bus address `bus`, noting it wanted in a dry run.
+fn rop_sys_at(bus: u32) -> u32 {
+    if ((bus >> 12u) < rs[41]) { return ROP_OUT; }
+    let p = (bus >> 12u) - rs[41];
+    if (p >= atomicLoad(&rop_meta[0])) { return ROP_OUT; }
+    let probe = (rs[2] & ROP_PROBE) != 0u;
+    if (probe && !rop_poisoned) { atomicOr(&rop_meta[rop_wanted() + (p >> 5u)], 1u << (p & 31u)); }
+    let slot = atomicLoad(&rop_meta[2u + p]);
+    if (slot == 0u) {
+        // 1: run the dry run again. 2: the draw reached a page the dry run did not.
+        if (!probe) { atomicOr(&rop_meta[1], 2u); }
+        if (probe && rop_sampling) {
+            atomicOr(&rop_meta[1], 1u);
+            rop_missed = true;
+        }
+        return ROP_OUT;
+    }
+    return ROP_SYS | ((slot - 1u) << 12u) | (bus & 4095u);
+}
+
+// Whether `at` is on a page no memory answers, noting the access for the host.
+fn rop_refused(at: u32, kind: u32, bytes: u32) -> bool {
+    if (at == ROP_OUT || (at & ROP_SYS) == 0u) { return false; }
+    let r = rop_records() + 4u * ((at ^ ROP_SYS) >> 12u);
+    if (atomicLoad(&rop_meta[r]) == 0u) { return false; }
+    atomicAdd(&rop_meta[r], 1u);
+    atomicMin(&rop_meta[r + 1u + kind], ((at & 4095u) << 4u) | bytes);
+    return true;
+}
+
+fn rop_lookup() {
+    rop_poisoned = rop_missed;
+    rop_sampling = true;
+}
+
 // `tiling::Layout::addr` past the surface's base, or ROP_OUT when the pixel is not on the board.
-// A surface is three words: base, pitch, then block shifts and tile bits.
+// A surface is three words: base, pitch, then block shifts, tile bits and the system bit.
 fn rop_addr(s: u32, x: u32, y: u32, bytes: u32) -> u32 {
     return surface_addr(rs[s], rs[s + 1u], rs[s + 2u], x, y, bytes);
 }
 
 fn surface_addr(base: u32, pitch: u32, t: u32, x: u32, y: u32, bytes: u32) -> u32 {
-    let size = rs[1];
+    let system = (t & 0x40000u) != 0u;
+    // One past the last byte: of the board, or of the AGP window.
+    var size = rs[1];
+    if (system) { size = rs[42]; }
     var rel: u32;
     if ((t & 0x20000u) == 0u) {
         let p = y * pitch + x;
@@ -94,6 +167,7 @@ fn surface_addr(base: u32, pitch: u32, t: u32, x: u32, y: u32, bytes: u32) -> u3
         }
     }
     if (base > size || rel > size - base || bytes > size - base - rel) { return ROP_OUT; }
+    if (system) { return rop_sys_at(base + rel); }
     return base + rel;
 }
 
@@ -285,6 +359,8 @@ fn rop_stored(old: vec2<u32>, lanes: vec4<u32>, mask: u32) -> vec2<u32> {
 
 // Whether the clip rectangles and `SC_CLIP_RULE` leave the pixel; ask before shading it.
 fn rop_visible(x: i32, y: i32) -> bool {
+    rop_missed = false;
+    rop_sampling = false;
     var flags = 0u;
     for (var i = 0u; i < 4u; i++) {
         let r = 24u + 4u * i;
@@ -297,6 +373,19 @@ fn rop_visible(x: i32, y: i32) -> bool {
     if (((rs[40] >> flags) & 1u) != 0u) { return true; }
     atomicAdd(&rc[rop_slot + 3u], 1u);
     return false;
+}
+
+// A dry run: note the pages the fragment's tests and stores can reach, and store nothing.
+fn rop_probe(x: u32, y: u32) {
+    if (rop_missed) { return; }
+    rop_poisoned = false;
+    rop_sampling = false;
+    let flags = rs[2];
+    var bpp = 4u;
+    if ((flags & 8u) != 0u) { bpp = 2u; }
+    if ((flags & 1u) != 0u) { _ = rop_addr(9u, x, y, bpp); }
+    _ = rop_addr(6u, x, y, (rs[3] >> 8u) & 15u);
+    if ((flags & 128u) != 0u) { _ = rop_addr(12u, x, y, 2u << ((flags >> 9u) & 1u)); }
 }
 
 fn rop_note_texture_miss() { atomicStore(&rc[rop_slot + 4u], 1u); }
@@ -325,6 +414,10 @@ fn rop_fragment(x: u32, y: u32, z: u32, front: bool, out: vec4<u32>) {
         if (!rop_alpha((rs[15] >> 3u) & 7u, a, (rs[15] >> 8u) & 255u)) { return; }
     }
     if ((flags & 64u) != 0u && rop_discards(src)) { return; }
+    if ((flags & ROP_PROBE) != 0u) {
+        rop_probe(x, y);
+        return;
+    }
 
     if ((flags & 1u) != 0u) {
         let short = (flags & 8u) != 0u;
@@ -340,6 +433,7 @@ fn rop_fragment(x: u32, y: u32, z: u32, front: bool, out: vec4<u32>) {
             atomicAdd(&rc[rop_slot + 1u], 1u);
             return;
         }
+        if (rop_refused(at, ROP_READ, bpp)) { return; }
         let w = rop_load(at, bpp).x;
         var old = w;
         var old_s = 0u;
@@ -388,6 +482,9 @@ fn rop_fragment(x: u32, y: u32, z: u32, front: bool, out: vec4<u32>) {
     }
     let mask = cm & 15u;
     let used = (cm >> 12u) & 15u;
+    var kind = ROP_WRITE;
+    if ((mask & used) != used || (flags & 64u) != 0u) { kind = ROP_READ; }
+    if (rop_refused(at, kind, bytes)) { return; }
     // With no stored lane enabled the word would be written back as it is, which would only race.
     if ((mask & used) != 0u) {
         var old = vec2<u32>(0u);
@@ -402,6 +499,7 @@ fn rop_fragment(x: u32, y: u32, z: u32, front: bool, out: vec4<u32>) {
             atomicAdd(&rc[rop_slot + 1u], 1u);
             return;
         }
+        if (rop_refused(c, ROP_WRITE, zb)) { return; }
         rop_store(c, zb, vec2<u32>(rs[23], 0u));
     }
     atomicAdd(&rc[rop_slot + 0u], 1u);

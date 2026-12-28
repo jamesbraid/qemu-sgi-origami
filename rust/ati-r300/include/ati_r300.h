@@ -37,6 +37,9 @@ typedef struct AtiR300Config {
     IrisEngineConfig common;
     uint64_t monitor;
     uint64_t chip;
+    /* Whether the bus translates addr, without an access; NULL if unknown. */
+    int (*bus_probe)(void *user, uint64_t addr);
+    void *probe_user;
 } AtiR300Config;
 
 /*

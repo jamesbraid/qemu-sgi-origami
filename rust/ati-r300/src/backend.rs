@@ -2,6 +2,7 @@
 //! Where the shader units and scan-out run. `Cpu` is the reference; the GPU
 //! back end (feature `wgpu`) must return the same words.
 
+use crate::mc::{SystemBus, SystemReport};
 use crate::pipeline::Config;
 use crate::scanout::{self, Mode};
 use crate::shader::fragment::{self, FragmentProgram, FragmentState};
@@ -92,6 +93,18 @@ pub trait Backend: Send {
         _clip: (i32, i32, i32, i32),
     ) -> Result<(), Failure> {
         Err(Failure::Device("no board copy".into()))
+    }
+    /// `draw` for a draw that touches system memory: it runs alone, and its stores are on the bus
+    /// when this returns.
+    fn draw_system(
+        &mut self,
+        _cfg: &Config,
+        _states: &[VertexState],
+        _prims: Prims,
+        _clip: (i32, i32, i32, i32),
+        _bus: &dyn SystemBus,
+    ) -> Result<SystemReport, Failure> {
+        Err(Failure::Unsupported("a surface in system memory".into()))
     }
     /// What each draw since the last call did, in order, once they have all run.
     fn sync(&mut self) -> Result<Vec<DrawCounts>, Failure> {
