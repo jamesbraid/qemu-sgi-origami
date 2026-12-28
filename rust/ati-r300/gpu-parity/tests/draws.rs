@@ -110,6 +110,9 @@ fn random(b: &mut Bench, r: &mut Rng) {
         s.extra.push((0x221c, vec![1 << 16]));
     }
     if r.below(4) == 0 {
+        s.extra.push((0x2080, vec![1 << 22]));
+    }
+    if r.below(4) == 0 {
         let (x, y) = (r.below(40), r.below(20));
         s.extra
             .push((0x43e0, vec![corner(x, y), corner(x + 23, y + 11)]));
