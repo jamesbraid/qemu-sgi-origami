@@ -2554,6 +2554,43 @@ static void test_unfitted_crime_bank(void)
     close(sv[1]);
 }
 
+/* CRIME names the ring slot's parity for a transmit ring it cannot read. */
+static void test_tx_ring_unmatched(void)
+{
+    const uint64_t stray = RAM_FULL + 0x08000000;
+
+    for (unsigned slot = 0; slot < 2; slot++) {
+        QTestState *qts = qtest_initf("-M o2,register-test-profile=on,"
+            "bank-profile=8x128m-synthetic,"
+            "phy-ics1890=on,phy-address=8 -m 1G -nic user,model=sgi-mace-eth");
+        uint8_t descriptor[128] = { 0 };
+
+        qtest_writeq(qts, UINT64_C(0x14000208), 0x100);
+        unfit_high_banks(qts);
+        mdio_write(qts, 8, 0, 0x2100);
+        qtest_writeq(qts, ETH_BASE + MAC_CONTROL, 0);
+        if (slot) {
+            store_be64(descriptor, (68U << 16) | 59);
+            qtest_memwrite(qts, RAM_FULL + 0x2000, descriptor,
+                           sizeof(descriptor));
+            qtest_writeq(qts, ETH_BASE + TX_BASE, RAM_FULL + 0x2000);
+            qtest_writeq(qts, ETH_BASE + DMA_CONTROL, 3);
+            qtest_writeq(qts, ETH_BASE + TX_POINTER, 1);
+            qtest_writeq(qts, ETH_BASE + DMA_CONTROL, 0);
+        }
+        qtest_writeq(qts, ETH_BASE + TX_BASE, stray);
+        qtest_writeq(qts, ETH_BASE + DMA_CONTROL, 3);
+        qtest_writeq(qts, ETH_BASE + TX_POINTER, slot + 1);
+        g_assert_false(qtest_readq(qts, ETH_BASE + DMA_CONTROL) & 2);
+        g_assert_true(qtest_readq(qts, ETH_BASE + INT_STATUS) & 8);
+        g_assert_cmphex(qtest_readq(qts, CRIME_MEM_ERROR), ==,
+                        0x0200008e + slot);
+        g_assert_cmphex(qtest_readq(qts, CRIME_MEM_ERROR_ADDR) & ~0xffULL,
+                        ==, 0x08000000);
+        qtest_quit(qts);
+    }
+}
+
 /* An HMP "cont" delivers the queued frame and records no CRIME error. */
 static void test_unrecorded_miss_keeps_cpu_error(void)
 {
@@ -6540,6 +6577,8 @@ int main(int argc, char **argv)
                    test_rx_reinit_active_16k_then_zero);
     qtest_add_func("/sgi/mace/ethernet/unfitted-crime-bank",
                    test_unfitted_crime_bank);
+    qtest_add_func("/sgi/mace/ethernet/tx-ring-unmatched",
+                   test_tx_ring_unmatched);
     qtest_add_func("/sgi/mace/ethernet/unrecorded-miss-keeps-cpu-error",
                    test_unrecorded_miss_keeps_cpu_error);
     qtest_add_func("/sgi/mace/ethernet/no-ecc-dma-alias",

@@ -1304,6 +1304,28 @@ static void test_parallel_dma_unmatched(void)
     g_assert_cmphex(qtest_readq(s, 0x14000250), ==, 0x02000096);
     g_assert_cmphex(qtest_readq(s, 0x14000258) & ~0x7ULL, ==, 0x08001000);
     g_assert_true(qtest_readq(s, 0x14000010) & (1ULL << 21));
+
+    /* Input writes memory: the same port reports a write. */
+    qtest_writeq(s, PAR_CONTROL, 0x4);
+    qtest_writeq(s, 0x14000250, 0);
+    qtest_writeb(s, PAR_DCR, 0x24);
+    qtest_writeq(s, PAR_CONTROL, 0x1);
+    qtest_writeb(s, PAR_ECR, 0x74);
+    qtest_writeq(s, PAR_CONTEXT_A,
+                 PAR_LAST | 3ULL << 32 | (RAM_FULL + 0x08002000));
+    qtest_writeq(s, PAR_CONTROL, 0x3);
+    qtest_writeb(s, PAR_ECR, 0x68);
+    g_assert_cmpint(write(fd, "abcd", 4), ==, 4);
+    for (unsigned i = 0; i < 5000; i++) {
+        if (qtest_readq(s, 0x14000250)) {
+            break;
+        }
+        qtest_clock_step(s, 1000 * 1000);
+        g_usleep(1000);
+    }
+    g_assert_cmphex(qtest_readq(s, 0x14000250), ==, 0x04000096);
+    g_assert_cmphex(qtest_readq(s, 0x14000258) & ~0x7ULL, ==, 0x08002000);
+    g_assert_cmphex(qtest_readq(s, ISA_ISTAT) & (1ULL << 19), ==, 1 << 19);
     close(fd);
     qtest_quit(s);
 }

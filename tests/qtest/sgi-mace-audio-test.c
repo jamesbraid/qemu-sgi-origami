@@ -2744,28 +2744,37 @@ static void crime_dma_holes(void)
         for (unsigned i = 0; i < 3; i++) {
             qtest_writeq(t.qts, AUDIO + 0x20 + i * 0x20, 0x400);
         }
-        qtest_writeq(t.qts, 0x1f310000, base);
-        for (unsigned pair = 0; pair < 4; pair++) {
-            memory_pair(&t, 0x1000 + pair * 8, 0x001234ff, 0xffedccff);
+        for (unsigned out = 0; out < 2; out++) {
+            uint64_t ch = AUDIO + 0x40 + out * 0x20;
+            uint32_t error = 0x20 << (2 * out);
+
+            codec_set(&t, 27, out ? 0x283 : 0x183);
+            qtest_writeq(t.qts, 0x1f310000, base);
+            for (unsigned pair = 0; pair < 4; pair++) {
+                memory_pair(&t, 0x1000 * (out + 1) + pair * 8,
+                            0x001234ff, 0xffedccff);
+            }
+            qtest_writeq(t.qts, ch, 0);
+            qtest_writeq(t.qts, ch + 0x10, 32);
+            qtest_writeq(t.qts, ch, 0x200);
+            step(&t, 300000);
+            g_assert_cmphex(qtest_readq(t.qts, ch + 8), ==, 32);
+            qtest_writeq(t.qts, ch, 0x400);
+            qtest_writeq(t.qts, 0x1f310000, base + 0x08000000);
+            qtest_writeq(t.qts, 0x14000250, 0);
+            qtest_writeq(t.qts, ch, 0);
+            qtest_writeq(t.qts, ch + 0x10, 32);
+            qtest_writeq(t.qts, ch, 0x200);
+            step(&t, 300000);
+            g_assert_cmphex(qtest_readq(t.qts, ch + 8), ==, 0);
+            g_assert_cmphex(qtest_readq(t.qts, 0x1f310010) & error, ==, error);
+            /* A MACE read, by audio output 1 or 2. */
+            g_assert_cmphex(qtest_readq(t.qts, 0x14000250), ==,
+                            0x02000092 + out);
+            g_assert_cmphex(qtest_readq(t.qts, 0x14000258), ==,
+                            0x08001000 + 0x1000 * out);
+            qtest_writeq(t.qts, ch, 0x400);
         }
-        qtest_writeq(t.qts, AUDIO + 0x40, 0);
-        qtest_writeq(t.qts, AUDIO + 0x50, 32);
-        qtest_writeq(t.qts, AUDIO + 0x40, 0x200);
-        step(&t, 300000);
-        g_assert_cmphex(qtest_readq(t.qts, AUDIO + 0x48), ==, 32);
-        qtest_writeq(t.qts, AUDIO + 0x40, 0x400);
-        qtest_writeq(t.qts, 0x1f310000, base + 0x08000000);
-        qtest_writeq(t.qts, 0x14000250, 0);
-        qtest_writeq(t.qts, AUDIO + 0x40, 0);
-        qtest_writeq(t.qts, AUDIO + 0x50, 32);
-        qtest_writeq(t.qts, AUDIO + 0x40, 0x200);
-        step(&t, 300000);
-        g_assert_cmphex(qtest_readq(t.qts, AUDIO + 0x48), ==, 0);
-        g_assert_cmphex(qtest_readq(t.qts, 0x1f310010) & 0x20, ==, 0x20);
-        /* A MACE read, by audio output 1. */
-        g_assert_cmphex(qtest_readq(t.qts, 0x14000250), ==, 0x02000092);
-        g_assert_cmphex(qtest_readq(t.qts, 0x14000258), ==, 0x08001000);
-        qtest_writeq(t.qts, AUDIO + 0x40, 0x400);
         qtest_writeq(t.qts, 0x14000250, 0);
         g_assert_cmpint(pwrite(t.fd, guard, sizeof(guard), 0), ==,
                         sizeof(guard));

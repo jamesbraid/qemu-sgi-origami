@@ -1256,8 +1256,16 @@ static void test_ring_address_faults(void)
                     g_assert_cmphex(qtest_readq(t.qts, 0x14000258) & ~0x1fULL,
                                     ==, miss);
                 }
+                qtest_writeq(t.qts, 0x14000250, 0);
                 qtest_writeq(t.qts, base + 0x20, 0x200);
                 peer_receive(&t, p, 0x37 + p * 0x41);
+                /* A MACE write, by this serial input. */
+                status = qtest_readq(t.qts, 0x14000250);
+                g_assert_cmphex(status, ==, a < 3 ? 0x04000098 + p : 0);
+                if (a < 3) {
+                    g_assert_cmphex(qtest_readq(t.qts, 0x14000258) & ~0x1fULL,
+                                    ==, miss + 0x1000);
+                }
                 g_assert_cmphex(qtest_readq(t.qts, base + 8), ==, 0);
                 g_assert_cmphex(qtest_readq(t.qts, base + 0x30), ==, 0);
                 g_assert_true(qtest_readq(t.qts, RING + 0x10) &
