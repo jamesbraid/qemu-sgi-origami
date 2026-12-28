@@ -6743,6 +6743,61 @@ static void test_itc_strictly_advances_without_clock_tick(void)
     g_assert_cmphex(t4, >, t3);
 }
 
+/* Writing ar.itc and cr.itm to the same tick must not fire before rewind. */
+static void test_itc_equal_to_itm_on_write_does_not_fire(void)
+{
+    QTestState *s = qtest_init("-machine none -cpu madison-1600-3m "
+                               "-m 16M -accel tcg -S "
+                               "-icount shift=0,align=off,sleep=off "
+                               "-device loader,addr=0x2000,cpu-num=0");
+    uint64_t at = 0x2000;
+    uint64_t loop;
+
+    qtest_writeq(s, 0x1800, 0x6018);    /* psr.i, psr.ic and the usual bits */
+    qtest_writeq(s, 0x1808, 0x2100);
+    step(s, &at, adds(9, 0xff, 0));
+    step(s, &at, to_cr(72, 9));                 /* cr.itv = 0xff */
+    step(s, &at, to_cr(2, 0));                  /* cr.iva = 0 */
+    step(s, &at, adds(5, 0x1800, 0));
+    step(s, &at, ld8(11, 5));
+    step(s, &at, to_cr(16, 11));                /* cr.ipsr */
+    step(s, &at, adds(5, 0x1808, 0));
+    step(s, &at, ld8(12, 5));
+    step(s, &at, to_cr(19, 12));                /* cr.iip */
+    bundle(s, at, 0x11, NOP, NOP, RFI);
+
+    bundle(s, 0x3000, 1, from_cr(20, 65), adds(16, 1, 16), NOP);
+    bundle(s, 0x3010, 1, to_cr(67, 0), NOP, NOP);
+    bundle(s, 0x3020, 1, from_cr(21, 65), NOP, NOP);
+    bundle(s, 0x3030, 0x11, NOP, NOP, RFI);
+
+    at = 0x2100;
+    step(s, &at, adds(16, 0, 0));
+    step(s, &at, m_from_ar(38, 44));            /* r38 = ar.itc */
+    step(s, &at, adds(39, 100, 38));
+    bundle(s, at, 0x09, m_to_ar(44, 39), to_cr(1, 39), NOP);
+    at += 16;
+    step(s, &at, adds(14, 0x1000, 0));
+    step(s, &at, st8(14, 16));                  /* count before rewind */
+    step(s, &at, m_to_ar(44, 38));              /* rewind ar.itc = T0 */
+    loop = at;
+    bundle(s, at, 0x01, m_from_ar(21, 44), NOP, NOP);
+    bundle(s, at + 16, 0x01, from_cr(20, 1),
+           cmp_insn('r', false, R_LTU, CT_NONE, 6, 7, 21, 20, 0), NOP);
+    bundle(s, at + 32, 0x11, NOP, NOP, branch(loop - (at + 32)) | 6);
+    at += 48;
+    step(s, &at, adds(14, 0x1008, 0));
+    step(s, &at, st8(14, 16));                  /* count after loop */
+    step(s, &at, adds(14, 0x1010, 0));
+    step(s, &at, adds(15, 0x42, 0));
+    step(s, &at, st8(14, 15));
+    bundle(s, at, 0x11, NOP, NOP, branch(0));
+    run_to_marker_at(s, 0x1010);
+    g_assert_cmpuint(qtest_readq(s, 0x1000), ==, 0);
+    g_assert_cmpuint(qtest_readq(s, 0x1008), ==, 1);
+    qtest_quit(s);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -6876,6 +6931,8 @@ int main(int argc, char **argv)
                    test_interval_timer_fires_on_virtual_time_while_running);
     qtest_add_func("ia64/itc-strictly-advances-without-clock-tick",
                    test_itc_strictly_advances_without_clock_tick);
+    qtest_add_func("ia64/itc-equal-to-itm-on-write-does-not-fire",
+                   test_itc_equal_to_itm_on_write_does_not_fire);
     qtest_add_func("ia64/alat-io-store-under-icount",
                    test_alat_io_store_under_icount);
     qtest_add_func("ia64/alat-store-fault-does-not-wedge",
