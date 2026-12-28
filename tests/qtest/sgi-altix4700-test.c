@@ -599,13 +599,17 @@ static void test_altix450_slave_clock(void)
     qtest_quit(qts);
 }
 
-/* Each size starts from its nodes, its processors or the topology's name. */
+/* Each size starts from its nodes, processors, population or topology. */
 static void test_altix450_sizes(void)
 {
     for (unsigned n = 1; n <= 4; n++) {
+        /* "2" for one blade to "2:2:2:2" for four. */
+        g_autofree char *population = g_strndup("2:2:2:2", 2 * n - 1);
         g_autofree char *options = g_strdup_printf(
             "altix450,nodes=%u|altix450,nodes=%u -smp %u|altix450 -smp %u|"
-            "altix450,topology=altix450-iru,nodes=%u", n, n, 2 * n, 2 * n, n);
+            "altix450,topology=altix450-iru,nodes=%u|altix450,population=%s|"
+            "altix450,processor=madison-1600-3m,nodes=%u",
+            n, n, 2 * n, 2 * n, n, population, n);
         g_auto(GStrv) selections = g_strsplit(options, "|", 0);
 
         for (char **s = selections; *s; s++) {
@@ -626,6 +630,10 @@ static void test_altix450_refusals(void)
                          "altix450 takes 1, 2, 3 or 4 node boards, not 5");
     expect_startup_error("altix450,nodes=0", args,
                          "nodes must be at least 1");
+    expect_startup_error("altix450,population=1:1", args,
+                         "altix450 takes no population '1:1'");
+    expect_startup_error("altix450,processor=madison-1500-4m", args,
+                         "altix450 takes no processor 'madison-1500-4m'");
     g_free(args);
     args = g_strdup_printf("-bios %s -smp 8", stub_bios);
     expect_startup_error("altix450,nodes=2", args,
