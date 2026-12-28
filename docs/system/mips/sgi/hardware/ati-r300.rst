@@ -2260,6 +2260,7 @@ on the sets that the comparisons with the CPU engine run, all in
   ``depth_interpolates_to_the_bit_of_the_engine``,
   ``a_resident_engine_textures_as_the_cpu_engine_does``,
   ``merged_draws_keep_their_order_and_their_counts``,
+  ``the_largest_triangle_draw_allocates_no_more_than_the_batch_counts_for_it``,
   ``every_triangle_on_the_sub_pixel_grid_is_drawn_as_the_cpu_engine_draws_it``,
   ``far_flung_screen_triangles_and_a_long_strip_match_the_cpu_engine``,
   ``a_resident_engine_faults_on_what_it_does_not_draw`` and

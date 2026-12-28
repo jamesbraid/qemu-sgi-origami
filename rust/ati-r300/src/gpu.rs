@@ -202,6 +202,9 @@ pub struct GpuContext {
     /// Batches waited for.
     #[cfg(any(test, feature = "acceptance"))]
     waits: std::sync::atomic::AtomicU32,
+    /// The last batch's estimated bytes, and the device's allocation as it was submitted.
+    #[cfg(any(test, feature = "acceptance"))]
+    memory: Mutex<(u64, u64)>,
 }
 
 impl GpuContext {
@@ -209,6 +212,18 @@ impl GpuContext {
     #[cfg(any(test, feature = "acceptance"))]
     pub fn batch_waits(&self) -> u32 {
         self.waits.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    #[cfg(any(test, feature = "acceptance"))]
+    pub fn batch_memory(&self) -> (u64, u64) {
+        *self.memory.lock()
+    }
+
+    /// Bytes the device's allocator has out; None where wgpu cannot say.
+    #[cfg(any(test, feature = "acceptance"))]
+    pub fn allocated(&self) -> Option<u64> {
+        let report = self.gpu.device.generate_allocator_report()?;
+        Some(report.total_allocated_bytes)
     }
 
     /// Open the device `backend` ("auto", "vulkan", "metal", "dx12", "gl") names;
@@ -236,6 +251,8 @@ impl GpuContext {
             draw_pipes: OnceLock::new(),
             #[cfg(any(test, feature = "acceptance"))]
             waits: Default::default(),
+            #[cfg(any(test, feature = "acceptance"))]
+            memory: Default::default(),
         }))
     }
 
@@ -256,6 +273,8 @@ impl GpuContext {
             draw_pipes: OnceLock::new(),
             #[cfg(any(test, feature = "acceptance"))]
             waits: Default::default(),
+            #[cfg(any(test, feature = "acceptance"))]
+            memory: Default::default(),
         })
     }
 

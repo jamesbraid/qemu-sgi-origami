@@ -703,3 +703,34 @@ fn far_flung_screen_triangles_and_a_long_strip_match_the_cpu_engine() {
         assert!(stored > 10_000, "{name}: {stored} pixels");
     }
 }
+
+/// The batch cap counts an estimate, so a draw's real buffers must not pass it.
+#[test]
+fn the_largest_triangle_draw_allocates_no_more_than_the_batch_counts_for_it() {
+    for ctx in contexts() {
+        let name = ctx.adapter();
+        let gpu = WgpuBackend::resident(ctx.clone(), VRAM_BYTES as u64).unwrap();
+        let mut b = Bench::new(Box::new(gpu));
+        // A small draw first, so the kernels' and counters' buffers are in the baseline.
+        let pos = [[0.0, 0.0, 0.0, 1.0]; 3];
+        draw(&mut b, &scene(), 4, &pos, &pos);
+        let Some(before) = ctx.allocated() else {
+            eprintln!("no allocator report on {name}");
+            continue;
+        };
+        let mut p = scene().program();
+        p.0.extend(load_arrays(&[(VERTS, 4), (COLORS, 4)]));
+        // Stride 0 for both arrays: 65535 vertices out of one.
+        let at = p.0.len() - 3;
+        p.0[at] = 4 | 4 << 16;
+        p.0.extend(draw_list(4, 65535));
+        b.submit_ib(&p.0);
+        assert_eq!(b.fault(), None);
+        assert_eq!(b.eng.stats().triangles, 1 + 21845, "{:?}", b.notes());
+        let (estimate, during) = ctx.batch_memory();
+        let real = during - before;
+        println!("MEMORY on {name}: estimated {estimate}, allocated {real}");
+        assert!(real > 1 << 20, "{name}: the report saw {real} bytes");
+        assert!(real <= estimate, "{name}: {real} bytes against {estimate}");
+    }
+}
