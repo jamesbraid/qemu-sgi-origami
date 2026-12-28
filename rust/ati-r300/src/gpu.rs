@@ -66,6 +66,14 @@ pub fn break_kernels_for_test() {
     BREAK_KERNELS.store(true, Ordering::Relaxed);
 }
 
+static BREAK_TEXTURED: AtomicBool = AtomicBool::new(false);
+
+/// Make textured kernels built from now on fail. For tests.
+#[doc(hidden)]
+pub fn break_textured_kernels_for_test() {
+    BREAK_TEXTURED.store(true, Ordering::Relaxed);
+}
+
 const REGS_WGSL: &str = include_str!("gpu/regs.wgsl");
 
 fn f32_lib() -> String {
@@ -107,6 +115,9 @@ impl Sampling {
     /// neighbours a level of detail is taken from: `mip` holds it and them, `stub` drops it.
     fn source(self, mip: &str, stub: &str) -> String {
         let texture = include_str!("gpu/texture.wgsl");
+        if self != Sampling::None && BREAK_TEXTURED.load(Ordering::Relaxed) {
+            return "?".into();
+        }
         match self {
             Sampling::None => [
                 "fn fs_sample(id: u32, c: vec4<u32>, proj: bool, src: u32) -> vec4<u32> \
