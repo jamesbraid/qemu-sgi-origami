@@ -2588,7 +2588,11 @@ pipeline, an *approximation*. A CP soft reset, which also drops the CPU engine's
 part-drawn draw, differs in the same way. What a reset reaching the chip in the
 middle of a draw leaves in memory is *unknown*.
 ``a_ga_soft_reset_drops_the_draw_in_flight_the_arrays_and_the_pipeline_state``
-checks the CPU engine's half. The pipeline's half is untested.
+checks the CPU engine's half. The engine test
+``a_reset_over_a_taken_draw_leaves_the_whole_draw`` checks the pipeline's: it
+resets the resident engine between taking a draw of 120 triangles and waiting
+for it, by each of the three resets, and compares board memory and the fragment
+count with the draw run without one.
 
 A CP soft reset, written directly or through ``MM_DATA``, or a device reset
 first finishes what the stream has taken:

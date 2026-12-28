@@ -22,6 +22,8 @@ mod points;
 mod points_ib;
 mod r420;
 mod registers;
+#[cfg(all(feature = "wgpu", feature = "acceptance"))]
+mod reset;
 mod stream;
 mod surfaces;
 mod texformats;
