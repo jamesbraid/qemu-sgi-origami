@@ -589,6 +589,154 @@ static void test_console_full_frames(void)
     object_unparent(OBJECT(chr));
 }
 
+/* A console reader that stops reading: every write is refused with EAGAIN. */
+#define TYPE_STALL_CHR "chardev-sn2-stall"
+OBJECT_DECLARE_SIMPLE_TYPE(StallChr, STALL_CHR)
+struct StallChr {
+    Chardev parent_obj;
+};
+static bool stall_refuses;
+static GString *stall_got;
+
+static int stall_chr_write(Chardev *chr, const uint8_t *buf, int len)
+{
+    if (stall_refuses) {
+        errno = EAGAIN;
+        return -1;
+    }
+    g_string_append_len(stall_got, (const char *)buf, len);
+    return len;
+}
+
+static gboolean stall_src_prepare(GSource *src, gint *timeout)
+{
+    *timeout = -1;
+    return !stall_refuses;
+}
+
+static gboolean stall_src_dispatch(GSource *src, GSourceFunc cb, gpointer data)
+{
+    return ((FEWatchFunc)cb)(NULL, G_IO_OUT, data);
+}
+
+static GSource *stall_chr_add_watch(Chardev *chr, GIOCondition cond)
+{
+    static GSourceFuncs funcs = {
+        .prepare = stall_src_prepare,
+        .dispatch = stall_src_dispatch,
+    };
+
+    return g_source_new(&funcs, sizeof(GSource));
+}
+
+static void stall_chr_class_init(ObjectClass *klass, const void *data)
+{
+    CHARDEV_CLASS(klass)->chr_write = stall_chr_write;
+    CHARDEV_CLASS(klass)->chr_add_watch = stall_chr_add_watch;
+}
+
+static const TypeInfo stall_chr_info = {
+    .name = TYPE_STALL_CHR,
+    .parent = TYPE_CHARDEV,
+    .instance_size = sizeof(StallChr),
+    .class_init = stall_chr_class_init,
+};
+
+static unsigned stall_log_lines(const char *path)
+{
+    g_autofree char *log = NULL;
+    const char *p;
+    unsigned lines = 0;
+
+    g_assert_true(g_file_get_contents(path, &log, NULL, NULL));
+    for (p = log; (p = strstr(p, "console reader is not draining")); p++) {
+        lines++;
+    }
+    return lines;
+}
+
+/*
+ * A console client that stops reading must not freeze the machine: queued text
+ * arrives in order after it reads again, and each stall logs its drop once.
+ */
+static void test_console_reader_stalls(void)
+{
+    Chardev *chr = qemu_chardev_new("sn2-stall", TYPE_STALL_CHR, NULL, NULL,
+                                    &error_abort);
+    Fixture f = { .room = 4096 };
+    g_autofree char *dir = g_dir_make_tmp("sn2-stall-XXXXXX", NULL);
+    g_autofree char *log_path = g_build_filename(dir, "log", NULL);
+    sigset_t alarm_set;
+
+    g_assert_nonnull(dir);
+    qemu_set_log_filename(log_path, &error_abort);
+    qemu_set_log(LOG_GUEST_ERROR, &error_abort);
+    stall_got = g_string_new(NULL);
+    f.rx = g_byte_array_new();
+    f.dev = qdev_new(TYPE_SGI_L1_SN2);
+    qdev_prop_set_chr(f.dev, "chardev", chr);
+    qdev_realize(f.dev, NULL, &error_abort);
+    device_cold_reset(f.dev);
+    qemu_chr_fe_init(&f.uart, sgi_l1_sn2_link(SGI_L1_SN2(f.dev)),
+                     &error_abort);
+    qemu_chr_fe_set_handlers(&f.uart, can_read, receive, NULL, NULL,
+                             &f, NULL, true);
+
+    /* The old code waited here for ever; fail instead of hanging. */
+    sigemptyset(&alarm_set);
+    sigaddset(&alarm_set, SIGALRM);
+    pthread_sigmask(SIG_UNBLOCK, &alarm_set, NULL);
+    alarm(30);
+    for (unsigned stall = 1; stall <= 2; stall++) {
+        GString *sent = g_string_new(NULL);
+        unsigned base = stall_got->len;
+        unsigned queued;
+
+        stall_refuses = true;
+        for (unsigned n = 0; n < 4000; n++) {
+            uint8_t frame[128] = { 0x44 };
+
+            for (unsigned i = 0; i < 127; i++) {
+                frame[1 + i] = 'a' + (n + i) % 26;
+                g_string_append_c(sent, frame[1 + i]);
+            }
+            send_packet(&f, frame, sizeof(frame));
+        }
+        g_assert_cmpuint(stall_got->len, ==, base);
+
+        /* The reader wakes: the bounded queue (overflowed) drains in order. */
+        stall_refuses = false;
+        while (g_main_context_iteration(NULL, false)) {
+        }
+        queued = stall_got->len - base;
+        g_assert_cmpuint(queued, >, 0);
+        g_assert_cmpuint(queued, <, sent->len);
+        g_assert_cmpmem(stall_got->str + base, queued, sent->str, queued);
+        g_assert_cmpuint(stall_log_lines(log_path), ==, stall);
+
+        /* Output after a drain goes straight through again. */
+        {
+            uint8_t frame[] = { 0x44, 'o', 'k' };
+
+            send_packet(&f, frame, sizeof(frame));
+        }
+        g_assert_cmpuint(stall_got->len, ==, base + queued + 2);
+        g_assert_cmpmem(stall_got->str + base + queued, 2, "ok", 2);
+        g_string_free(sent, true);
+    }
+    alarm(0);
+
+    qemu_set_log(0, &error_abort);
+    g_unlink(log_path);
+    g_rmdir(dir);
+    g_string_free(stall_got, true);
+    g_byte_array_free(f.rx, true);
+    qdev_unrealize(f.dev);
+    qemu_chr_fe_deinit(&f.uart, false);
+    object_unparent(OBJECT(f.dev));
+    object_unparent(OBJECT(chr));
+}
+
 /* Ctrl-T enters the operator's L1 mode, where "pwr d" shuts the machine down. */
 static void test_operator_mode(void)
 {
@@ -1986,6 +2134,7 @@ int main(int argc, char **argv)
     g_test_init(&argc, &argv, NULL);
     qemu_init_main_loop(&error_abort);
     module_call_init(MODULE_INIT_QOM);
+    type_register_static(&stall_chr_info);
     machine = object_property_add_new_container(object_get_root(), "machine");
     object_property_add_new_container(machine, "unattached");
 #define ADD(name, fn) \
@@ -2009,6 +2158,8 @@ int main(int argc, char **argv)
                     test_migration_in_operator_mode);
     g_test_add_func("/sgi-sn2-l1/console-full-frames",
                     test_console_full_frames);
+    g_test_add_func("/sgi-sn2-l1/console-reader-stalls",
+                    test_console_reader_stalls);
     ADD("reset", test_reset);
     ADD("one-link-stream", test_one_link_stream);
     ADD("display", test_display);
