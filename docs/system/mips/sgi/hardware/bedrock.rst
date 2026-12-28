@@ -1081,6 +1081,14 @@ zero through the bank, *inferred* from the field names (pattern zero,
 write control). Other patterns leave memory unchanged. Control reads
 zero. Reset and stop cancel a pending completion.
 
+A bank fill holds QEMU's global lock and can delay another node's
+system controller access past the PROM deadline. On a Linux host the
+first fills were shorter with transparent huge pages disabled. On
+multi-node Bedrock machines QEMU asks the host not to use transparent
+huge pages for the default anonymous guest RAM. This hint lasts for the
+life of the mapping. It does not apply to a supplied memory backend or
+file-backed RAM.
+
 .. _sgi-bedrock-md-directory:
 
 Directory, page counters and protection entries

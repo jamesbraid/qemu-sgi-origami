@@ -149,6 +149,63 @@ static QTestState *machine_start(void)
     return qts;
 }
 
+#ifdef CONFIG_LINUX
+static char *ram_flags(const char *args, const char *name)
+{
+    g_autofree char *quoted = g_shell_quote(prom_path);
+    QTestState *s = qtest_initf("%s -bios %s", args, quoted);
+    g_autofree char *blocks = qtest_hmp(s, "info ramblock");
+    g_autofree char *path = g_strdup_printf("/proc/%d/smaps",
+                                            (int)qtest_pid(s));
+    g_autofree char *maps = NULL;
+    g_auto(GStrv) lines = NULL;
+    uintptr_t address, low, high;
+    bool found = false;
+    const char *row = strstr(blocks, name);
+    const char *offset;
+
+    g_assert_nonnull(row);
+    offset = strstr(row, "0x");
+    g_assert_nonnull(offset);
+    g_assert_cmpint(sscanf(offset, "%*s %*s %*s %" SCNxPTR, &address), ==, 1);
+    g_file_get_contents(path, &maps, NULL, NULL);
+    qtest_quit(s);
+    if (!maps) {
+        return NULL;
+    }
+    lines = g_strsplit(maps, "\n", -1);
+    for (int i = 0; lines[i]; i++) {
+        if (sscanf(lines[i], "%" SCNxPTR "-%" SCNxPTR, &low, &high) == 2) {
+            found = low <= address && address < high;
+        } else if (found && g_str_has_prefix(lines[i], "VmFlags:")) {
+            return g_strdup_printf("%s ", lines[i] + 8);
+        }
+    }
+    g_assert_not_reached();
+}
+
+static void test_multi_node_ram_page_policy(void)
+{
+    g_autofree char *single = ram_flags("-M origin300 -cpu R14000 "
+                                       "-smp 2 -m 512", "sn1.ram ");
+    g_autofree char *backend = NULL;
+    g_autofree char *multi = NULL;
+
+    if (!single || (!strstr(single, " hg ") && !strstr(single, " nh "))) {
+        g_test_skip("smaps or transparent huge page advice unavailable");
+        return;
+    }
+    g_assert_nonnull(strstr(single, " hg "));
+    backend = ram_flags(MACHINE_ARGS " -object memory-backend-ram,id=dram,"
+                        "size=1024M -machine memory-backend=dram", "dram ");
+    g_assert_nonnull(backend);
+    g_assert_nonnull(strstr(backend, " hg "));
+    multi = ram_flags(MACHINE_ARGS, "sn1.ram ");
+    g_assert_nonnull(multi);
+    g_assert_nonnull(strstr(multi, " nh "));
+}
+#endif
+
 static QTestState *shared_chassis_qts;
 
 static QTestState *machine_pool_get(void)
@@ -6177,6 +6234,10 @@ int main(int argc, char **argv)
                    test_numbered_nodes_reach_each_other);
     qtest_add_func("sn1/cross-node/renumbering-moves-the-claim",
                    test_renumbering_moves_the_claim);
+#ifdef CONFIG_LINUX
+    qtest_add_func("sn1/cross-node/multi-node-ram-page-policy",
+                   test_multi_node_ram_page_policy);
+#endif
     qtest_add_func("sn1/cross-node/local-forms-are-the-readers",
                    test_local_forms_are_the_readers);
     qtest_add_func("sn1/cross-node/remote-probe-faults-and-machine-runs-on",

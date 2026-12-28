@@ -26,6 +26,7 @@
 
 #include "qemu/osdep.h"
 #include "qemu/main-loop.h"
+#include "qemu/madvise.h"
 #include "qemu/cutils.h"
 #include "qemu/units.h"
 #include "qemu/host-utils.h"
@@ -80,6 +81,7 @@
 #include "net/util.h"
 #include "system/block-backend.h"
 #include "system/blockdev.h"
+#include "system/hostmem.h"
 #include "system/qtest.h"
 #include "system/reset.h"
 #include "system/replay.h"
@@ -1941,8 +1943,19 @@ static bool sgi_machine_create_default_memdev(MachineState *machine,
     const SGIModelTopology *t = sgi_machine_topology(machine);
 
     /* sgi_machine_realize() refuses a machine with no record. */
-    return sgi_selection_create_memdev(machine, path,
-                                       t ? sgi_model_ram(t) : 64 * MiB, errp);
+    if (!sgi_selection_create_memdev(machine, path,
+                                     t ? sgi_model_ram(t) : 64 * MiB, errp)) {
+        return false;
+    }
+    if (!path && t && t->nodes && t->nodes->next &&
+        t->nodes->value->asic_kind == SGI_MODEL_ASIC_KIND_BEDROCK) {
+        MemoryRegion *ram = host_memory_backend_get_memory(machine->memdev);
+
+        /* A slow bank fill can block another node's L1 past its deadline. */
+        qemu_madvise(memory_region_get_ram_ptr(ram), memory_region_size(ram),
+                     QEMU_MADV_NOHUGEPAGE);
+    }
+    return true;
 }
 
 /*
