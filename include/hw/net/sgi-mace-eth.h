@@ -64,6 +64,8 @@ struct SGIMACEEthState {
     QEMUTimer *rx_timer;
     QEMUTimer *rx_underflow_timer;
     QEMUTimer *tx_done_timer;
+    /* When a wire would have finished the frames delivered so far. */
+    int64_t rx_wire_ns;
     bool rx_pending;
     bool rx_gather_open;
     uint32_t rx_gather_address;
