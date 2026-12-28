@@ -637,10 +637,7 @@ pub struct VertexStage {
 
 impl VertexStage {
     /// Compile the kernel: once, at device open.
-    pub fn new(
-        device: &wgpu::Device,
-        cache: Option<&wgpu::PipelineCache>,
-    ) -> Result<VertexStage, String> {
+    pub fn new(device: &wgpu::Device) -> Result<VertexStage, String> {
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("r300 vertex"),
@@ -652,7 +649,7 @@ impl VertexStage {
             module: &module,
             entry_point: Some("main"),
             compilation_options: Default::default(),
-            cache,
+            cache: None,
         });
         match pollster::block_on(scope.pop()) {
             Some(e) => Err(format!("vertex kernel: {e}")),

@@ -23,10 +23,6 @@ use stage::{
     Array, Buffers, Draw, Element, Fetch, Ids, Load, Program, Record, VertexStage, REGISTER_WORDS,
 };
 
-#[path = "../../src/gpu/pipeline_cache.rs"]
-mod pipeline_cache;
-use pipeline_cache::PipelineStore;
-
 #[allow(dead_code)]
 #[path = "../../src/tests/linux_ib.rs"]
 mod linux_ib;
@@ -38,7 +34,6 @@ type Consts = [[u32; 4]; CONSTS];
 
 struct Rig {
     name: String,
-    info: wgpu::AdapterInfo,
     device: wgpu::Device,
     queue: wgpu::Queue,
     stage: VertexStage,
@@ -70,12 +65,11 @@ fn open_rigs() -> Vec<Rig> {
         }
         let (device, queue) = pollster::block_on(a.request_device(&wgpu::DeviceDescriptor {
             required_limits: a.limits(),
-            required_features: a.features() & wgpu::Features::PIPELINE_CACHE,
             ..Default::default()
         }))
         .expect("device");
         let started = std::time::Instant::now();
-        let stage = VertexStage::new(&device, None).unwrap();
+        let stage = VertexStage::new(&device).unwrap();
         eprintln!(
             "adapter: {} [{:?}] driver {} {}; kernel built in {:.0} ms",
             info.name,
@@ -86,7 +80,6 @@ fn open_rigs() -> Vec<Rig> {
         );
         out.push(Rig {
             name: info.name.clone(),
-            info,
             device,
             queue,
             stage,
@@ -936,38 +929,5 @@ fn vertex_cost() {
             "COST vertex unit on {}: {count} vertices x 64 MAD, median {:.2} ms of 11",
             rig.name, times[5]
         );
-    }
-}
-
-#[test]
-fn the_pipeline_cache_is_written_and_reused() {
-    let user = pipeline_cache::user_dir();
-    assert!(user.is_none_or(|d| d.ends_with("qemu/ati-r300")));
-    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("r300-pipeline-cache");
-    for gpu in rigs().iter() {
-        let _ = std::fs::remove_dir_all(&dir);
-        for round in ["empty", "stored", "junk", "another source"] {
-            if round == "junk" {
-                let store = PipelineStore::open(&gpu.device, &gpu.info, &dir, "source");
-                std::fs::write(store.path(), b"not a cache").unwrap();
-            }
-            let text = if round == "another source" {
-                "source\n"
-            } else {
-                "source"
-            };
-            let store = PipelineStore::open(&gpu.device, &gpu.info, &dir, text);
-            let at = std::time::Instant::now();
-            VertexStage::new(&gpu.device, store.cache()).unwrap();
-            let built = at.elapsed().as_secs_f64() * 1e3;
-            let written = store.save().unwrap();
-            assert_eq!(written > 0, store.cache().is_some(), "{round} cache");
-            let files = std::fs::read_dir(&dir).map_or(0, |d| d.count());
-            assert_eq!(files, usize::from(written > 0), "{round} cache");
-            eprintln!(
-                "{}: {round} cache: built in {built:.1} ms, {written} bytes saved",
-                gpu.name
-            );
-        }
     }
 }

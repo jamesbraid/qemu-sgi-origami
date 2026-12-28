@@ -22,8 +22,6 @@ mod batch;
 mod clear;
 mod compose;
 mod fragment;
-#[allow(dead_code)]
-mod pipeline_cache;
 mod points;
 #[cfg(any(test, feature = "acceptance"))]
 mod points_host;

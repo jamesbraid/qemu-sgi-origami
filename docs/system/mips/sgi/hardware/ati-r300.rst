@@ -2224,9 +2224,8 @@ on the sets that the comparisons with the CPU engine run, all in
   ``the_unit_test_programs_match_the_cpu``,
   ``every_vertex_call_of_the_acceptance_scenes_matches_the_cpu``,
   ``the_mesa_and_linux_stream_programs_match_the_cpu``,
-  ``fetch_matches_the_cpu_from_arrays_and_immediate_data``,
-  ``sequential_ids_and_output_records_match_the_cpu`` and
-  ``the_pipeline_cache_is_written_and_reused``.
+  ``fetch_matches_the_cpu_from_arrays_and_immediate_data`` and
+  ``sequential_ids_and_output_records_match_the_cpu``.
 - ``fragment.rs`` and ``fp24.rs``, the fp24 library:
   ``fp24_loop_ops_match_the_cpu_on_every_word``,
   ``fp24_unary_ops_match_the_cpu_on_every_word``,
@@ -2322,7 +2321,9 @@ thread fails the device, and the next draw faults
 waits for the kernel in hand
 (``a_dropped_back_end_leaves_no_one_holding_the_device``). Vertex programs
 compile no kernel: one interpreter, built at realize, runs each as data, and
-the model keeps up to 64 expanded programs. The kernel refusal is checked by
+the model keeps up to 64 expanded programs. No wgpu pipeline cache is kept: the
+kernel set is fixed, and the shared device does not ask for
+``PIPELINE_CACHE``. The kernel refusal is checked by
 ``a_kernel_that_does_not_build_refuses_the_back_end_by_name``
 (``gpu-parity/tests/refusal.rs``) and by the qtest
 ``ati-r300/gpu-kernel-refused``, and a binding size too small for the board by
