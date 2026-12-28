@@ -461,10 +461,7 @@ static void ia64_itm_fire(CPUIA64State *env)
     }
 }
 
-/*
- * Arm the match for a future ITM, given the ITC value to count from. A value
- * the ITC has passed arms nothing, as the SDM says.
- */
+/* Arm only strictly future ITM matches; equal ticks on write must not fire. */
 static void ia64_itm_arm(CPUIA64State *env, uint64_t itc)
 {
     IA64CPU *cpu = env_archcpu(env);
@@ -475,11 +472,7 @@ static void ia64_itm_arm(CPUIA64State *env, uint64_t itc)
 
     env->interrupt.itm_armed = false;
     timer_del(cpu->itm_timer);
-    if (ia64_itv_vector(env) < 0 || ia64_itv_masked(env) || delta < 0) {
-        return;
-    }
-    if (delta == 0) {
-        ia64_itm_fire(env);
+    if (ia64_itv_vector(env) < 0 || ia64_itv_masked(env) || delta <= 0) {
         return;
     }
     now_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
@@ -537,8 +530,10 @@ static void ia64_itm_timer_work(CPUState *cs, run_on_cpu_data data)
 {
     CPUIA64State *env = cpu_env(cs);
 
-    if (env->interrupt.itm_armed && (int64_t)(ia64_itc_peek(env) -
-                                              env->cr_itm) >= 0) {
+    if (!env->interrupt.itm_armed) {
+        return;
+    }
+    if ((int64_t)(ia64_itc_peek(env) - env->cr_itm) >= 0) {
         ia64_itm_fire(env);
     } else {
         ia64_itm_update(env);
