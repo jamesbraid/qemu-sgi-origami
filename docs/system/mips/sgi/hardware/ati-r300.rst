@@ -2317,6 +2317,10 @@ Realize
   cannot be allocated. With lavapipe's 128 MiB bindings the largest board is
   256 MiB.
 
+Every cause of the adapter not opening reads "ati-r300: the engine could not be
+built: <reason>". The qtest ``ati-r300/gpu-realize-refused`` checks that message
+and the ``SGI_GPU=off`` one.
+
 Realize waits for the kernels it builds, which depend on no guest program. Two
 kinds are built later. The fragment kernels that sample textures, with and
 without mipmaps, take seconds each and are compiled on a thread started at
@@ -2334,7 +2338,7 @@ The model keeps the last 64 translations. The kernel refusal is checked by
 (``gpu-parity/tests/refusal.rs``) and by the qtest
 ``ati-r300/gpu-kernel-refused``, and a binding size too small for the board by
 ``a_whole_board_is_written_and_read_across_its_slices``. No test of this device
-covers the other refusals.
+covers a software-only adapter or a board that does not fit.
 
 Faults
 ------
