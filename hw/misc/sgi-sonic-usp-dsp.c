@@ -205,17 +205,35 @@ static void dsp_arm(SonicUspDsp *d)
     }
 }
 
-/* Something the DSP may be waiting on has changed. */
-static void dsp_kick(SonicUspDsp *d)
+static int64_t clk_due_ns(const SonicUspDsp *d)
+{
+    return d->clk_base + d->clk_n * CLK_SLOT_NUM / CLK_SLOT_DEN;
+}
+
+/* A DSP may not run past a slot that is due but not yet sent. */
+static int64_t dsp_limit_ns(const SonicUspDsp *d)
+{
+    int64_t now = now_ns();
+
+    return timer_pending(d->clk_timer) ? MIN(now, clk_due_ns(d)) : now;
+}
+
+static void dsp_wake(SonicUspDsp *d, int64_t at)
 {
     if (!d->running) {
         return;
     }
     if (d->core.idle) {
         d->core.idle = false;
-        d->last_ns = now_ns();
+        d->last_ns = at;
     }
     dsp_arm(d);
+}
+
+/* Something the DSP may be waiting on has changed. */
+static void dsp_kick(SonicUspDsp *d)
+{
+    dsp_wake(d, dsp_limit_ns(d));
 }
 
 /* A DSP that waits on a cell wakes when another DSP changes it. */
@@ -235,10 +253,9 @@ static void dsp_wake_others(SonicUspDsp *d)
     }
 }
 
-static void dsp_run(SonicUspDsp *d)
+static void dsp_run_to(SonicUspDsp *d, int64_t until)
 {
-    int64_t now = now_ns();
-    int64_t span = MIN(now - d->last_ns, DSP_SPAN_MAX_NS);
+    int64_t span = MIN(until - d->last_ns, DSP_SPAN_MAX_NS);
     uint64_t cycles = MAX(span / DSP_CYCLE_NS, 1);
     uint64_t used;
 
@@ -248,12 +265,17 @@ static void dsp_run(SonicUspDsp *d)
     d->run_cycles0 = d->core.cycles;
     used = dsp56300_run(&d->core, cycles);
     if (d->core.idle) {
-        d->last_ns = now;
+        d->last_ns = until;
         return;
     }
-    d->last_ns = MAX(d->last_ns + (int64_t)used * DSP_CYCLE_NS, now);
-    timer_mod(d->timer, now + (timer_pending(d->clk_timer) ? CLK_SLICE_NS :
-                               DSP_SLICE_NS));
+    d->last_ns = MAX(d->last_ns + (int64_t)used * DSP_CYCLE_NS, until);
+    timer_mod(d->timer, now_ns() + (timer_pending(d->clk_timer) ?
+                                    CLK_SLICE_NS : DSP_SLICE_NS));
+}
+
+static void dsp_run(SonicUspDsp *d)
+{
+    dsp_run_to(d, dsp_limit_ns(d));
 }
 
 static void dsp_timer(void *opaque)
@@ -412,7 +434,17 @@ static void ssi_clock_tick(void *opaque)
 {
     SonicUspDsp *d = opaque;
     unsigned int slot = d->clk_slot;
+    int64_t due = clk_due_ns(d);
 
+    d->clk_n++;
+    timer_mod(d->clk_timer, clk_due_ns(d));
+    /* When ticks are late, the DSP still gets the time between two slots. */
+    if (due > d->last_ns) {
+        dsp_run_to(d, due);
+        if (!timer_pending(d->clk_timer) || d->clk_n == 1) {
+            return;             /* the program stopped or restarted the port */
+        }
+    }
     if (slot < 8) {
         d->clk_out[slot] = d->tde ? 0 : sext24(d->ssi_tx);
     }
@@ -424,11 +456,8 @@ static void ssi_clock_tick(void *opaque)
         d->shared->audio_out(d->shared->audio_opaque, d->clk_out);
     }
     d->clk_slot = (slot + 1) % CLK_SLOTS;
-    d->clk_n++;
-    timer_mod(d->clk_timer,
-              d->clk_base + d->clk_n * CLK_SLOT_NUM / CLK_SLOT_DEN);
     ssi_interrupts(d);
-    dsp_kick(d);
+    dsp_wake(d, due);
 }
 
 static void ssi_clock_update(SonicUspDsp *d)
@@ -443,8 +472,7 @@ static void ssi_clock_update(SonicUspDsp *d)
         d->clk_base = now_ns();
         d->clk_n = 1;
         d->clk_slot = 0;
-        timer_mod(d->clk_timer,
-                  d->clk_base + CLK_SLOT_NUM / CLK_SLOT_DEN);
+        timer_mod(d->clk_timer, clk_due_ns(d));
     }
 }
 
