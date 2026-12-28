@@ -1465,7 +1465,7 @@ static void uart_divisor(SerialFixture *t, uint8_t divisor)
     qtest_writeb(t->qts, uart_address(0) + 0x300, 3);
 }
 
-/* Each paced character takes one 32-byte block of its own. */
+/* Without the FIFO each character takes one 32-byte block of its own. */
 static void rx_block_expect(SerialFixture *t, unsigned index, uint8_t byte)
 {
     uint8_t block[32];
@@ -1487,7 +1487,34 @@ static void rx_after(SerialFixture *t, unsigned count, int64_t ns,
     rx_block_expect(t, count, byte);
 }
 
-static void rx_burst(SerialFixture *t, unsigned count)
+/* Block @index holds rx_burst() characters @first to @first + @count - 1. */
+static void rx_group_expect(SerialFixture *t, unsigned index, unsigned first,
+                            unsigned count)
+{
+    uint8_t block[32];
+
+    pointer_wait(t, BASE + 0x30, (index + 1) * 32);
+    g_assert_cmpint(pread(t->fd, block, 32, 0x5000 + index * 32), ==, 32);
+    for (unsigned i = 0; i < 16; i++) {
+        unsigned pair = i / 4 * 8 + i % 4;
+
+        g_assert_cmphex(block[pair], ==, i < count ? 0x80 : 0);
+        g_assert_cmphex(block[pair + 4], ==,
+                        i < count ? (uint8_t)(0x23 + 5 * (first + i)) : 0xff);
+    }
+}
+
+/* Block @index is published @ns from now and not before. */
+static void rx_group_after(SerialFixture *t, unsigned index, int64_t ns,
+                           unsigned first, unsigned count)
+{
+    qtest_clock_step(t->qts, ns - 1000);
+    g_assert_cmphex(qtest_readq(t->qts, BASE + 0x30), ==, index * 32);
+    qtest_clock_step(t->qts, 1000);
+    rx_group_expect(t, index, first, count);
+}
+
+static void rx_burst(SerialFixture *t, unsigned count, uint8_t fcr)
 {
     uint8_t bytes[64];
 
@@ -1496,7 +1523,7 @@ static void rx_burst(SerialFixture *t, unsigned count)
         bytes[i] = 0x23 + 5 * i;
     }
     uart_divisor(t, 12);
-    qtest_writeb(t->qts, uart_address(0) + 0x200, 0xc7);
+    qtest_writeb(t->qts, uart_address(0) + 0x200, fcr);
     qtest_writeq(t->qts, BASE + 0x20, 0x200);
     g_assert_cmpint(write(t->uart[0], bytes, count), ==, count);
 }
@@ -1509,7 +1536,7 @@ static void test_rx_paced(void)
     uint8_t block[32] = { 0 };
     int64_t idle;
 
-    rx_burst(&t, 64);
+    rx_burst(&t, 64, 0);
     rx_block_expect(&t, 0, 0x23);
     for (unsigned i = 1; i < 64; i++) {
         rx_after(&t, i, CHAR_9600_NS, 0x23 + 5 * i);
@@ -1529,7 +1556,7 @@ static void test_rx_baud_change(void)
 {
     SerialFixture t = fixture_start();
 
-    rx_burst(&t, 4);
+    rx_burst(&t, 4, 0);
     rx_block_expect(&t, 0, 0x23);
     /* The character in flight keeps its time; the next one takes the new. */
     uart_divisor(&t, 96);
@@ -1540,6 +1567,75 @@ static void test_rx_baud_change(void)
     fixture_stop(&t);
 }
 
+/* One socket read fills the FIFO, so data ready means all that fits is in. */
+static void rx_wait_data(SerialFixture *t)
+{
+    SgiWait wait;
+
+    sgi_wait_start(&wait, "serial receive data");
+    while (!(qtest_readb(t->qts, uart_address(0) + 0x500) & 1)) {
+        sgi_wait_pause(&wait, 1000);
+    }
+}
+
+/* The FIFO asks at 14 characters, when the wire has delivered them. */
+static void test_rx_triggered(void)
+{
+    SerialFixture t = fixture_start();
+
+    rx_burst(&t, 42, 0xc7);
+    rx_wait_data(&t);
+    /* The first arrived one character time before the model saw it. */
+    rx_group_after(&t, 0, 13 * CHAR_9600_NS, 0, 14);
+    /* The backend refills the FIFO when it gets to it: wait for that. */
+    rx_wait_data(&t);
+    rx_group_after(&t, 1, 14 * CHAR_9600_NS, 14, 14);
+    rx_wait_data(&t);
+    rx_group_after(&t, 2, 14 * CHAR_9600_NS, 28, 14);
+    fixture_stop(&t);
+}
+
+/* Below the trigger, four character times after the last arrival. */
+static void test_rx_timeout(void)
+{
+    SerialFixture t = fixture_start();
+    uint8_t byte = 0x23;
+
+    rx_burst(&t, 1, 0xc7);
+    sgi_wait_socket_read(t.uart[0]);
+    rx_group_after(&t, 0, 4 * CHAR_9600_NS, 0, 1);
+    qtest_clock_step(t.qts, 10 * CHAR_9600_NS);
+    /* Eight at line rate, then silence. */
+    for (unsigned i = 1; i < 9; i++) {
+        byte = 0x23 + 5 * i;
+        g_assert_cmpint(write(t.uart[0], &byte, 1), ==, 1);
+        sgi_wait_socket_read(t.uart[0]);
+        qtest_clock_step(t.qts, CHAR_9600_NS);
+    }
+    /* The last came one character time ago. */
+    rx_group_after(&t, 1, 3 * CHAR_9600_NS, 1, 8);
+    fixture_stop(&t);
+}
+
+/* Characters sent after a FIFO reset take their own time on the wire. */
+static void test_rx_flush(void)
+{
+    SerialFixture t = fixture_start();
+    uint8_t bytes[13];
+
+    rx_burst(&t, 13, 0xc7);
+    rx_wait_data(&t);
+    qtest_clock_step(t.qts, 16 * CHAR_9600_NS - 1000);
+    qtest_writeb(t.qts, uart_address(0) + 0x200, 0xc7);
+    for (unsigned i = 0; i < sizeof(bytes); i++) {
+        bytes[i] = 0x23 + 5 * (13 + i);
+    }
+    g_assert_cmpint(write(t.uart[0], bytes, sizeof(bytes)), ==, sizeof(bytes));
+    rx_wait_data(&t);
+    rx_group_after(&t, 0, 17 * CHAR_9600_NS, 13, 13);
+    fixture_stop(&t);
+}
+
 static void test_migrate_rx_paced(void)
 {
     SerialFixture from = fixture_start();
@@ -1547,18 +1643,16 @@ static void test_migrate_rx_paced(void)
     g_autofree char *path = g_build_filename(from.dir, "migration", NULL);
     g_autofree char *uri = g_strdup_printf("unix:%s", path);
 
-    rx_burst(&from, 8);
-    sgi_wait_socket_read(from.uart[0]);
-    rx_block_expect(&from, 0, 0x23);
-    qtest_clock_step(from.qts, CHAR_9600_NS / 2);
+    rx_burst(&from, 28, 0xc7);
+    rx_wait_data(&from);
+    rx_group_after(&from, 0, 13 * CHAR_9600_NS, 0, 14);
+    rx_wait_data(&from);
+    qtest_clock_step(from.qts, 5 * CHAR_9600_NS);
     qtest_qmp_assert_success(to.qts,
         "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
     sgi_migrate_stopped(from.qts, uri);
     sgi_wait_migration(to.qts, "completed");
-    rx_after(&to, 1, CHAR_9600_NS - CHAR_9600_NS / 2, 0x28);
-    for (unsigned i = 2; i < 8; i++) {
-        rx_after(&to, i, CHAR_9600_NS, 0x23 + 5 * i);
-    }
+    rx_group_after(&to, 1, 9 * CHAR_9600_NS, 14, 14);
     fixture_stop(&to);
     g_unlink(path);
     fixture_stop(&from);
@@ -1580,12 +1674,11 @@ static void test_rx_prescaler(void)
     qtest_writeb(from.qts, uart_address(0) + 0x700, 11);
     qtest_writeb(from.qts, uart_address(0), 26);
     qtest_writeb(from.qts, uart_address(0) + 0x300, 3);
-    qtest_writeb(from.qts, uart_address(0) + 0x200, 0xc7);
     qtest_writeq(from.qts, BASE + 0x20, 0x200);
     g_assert_cmpint(write(from.uart[0], "abc", 3), ==, 3);
-    sgi_wait_socket_read(from.uart[0]);
     rx_block_expect(&from, 0, 'a');
     rx_after(&from, 1, ns, 'b');
+    rx_wait_data(&from);
     qtest_qmp_assert_success(to.qts,
         "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
     sgi_migrate_stopped(from.qts, uri);
@@ -1662,6 +1755,9 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi/mace-serial-dma/rx-paced", test_rx_paced);
     qtest_add_func("/sgi/mace-serial-dma/rx-baud-change",
                    test_rx_baud_change);
+    qtest_add_func("/sgi/mace-serial-dma/rx-triggered", test_rx_triggered);
+    qtest_add_func("/sgi/mace-serial-dma/rx-timeout", test_rx_timeout);
+    qtest_add_func("/sgi/mace-serial-dma/rx-flush", test_rx_flush);
     qtest_add_func("/sgi/mace-serial-dma/migrate-rx-paced",
                    test_migrate_rx_paced);
     qtest_add_func("/sgi/mace-serial-dma/rx-prescaler", test_rx_prescaler);

@@ -17,8 +17,12 @@
 #define RING_BASE_MASK (~(MACE_SERIAL_DMA_RING_BASE_ALIGN - 1))
 #define RING_CAPACITY 0xfe0
 #define UART_MCR_LOOP 0x10
-/* Above the slowest character: prescaler 31.5, divisor 65535, 12 bits. */
-#define RX_CHAR_MAX_NS (20 * NANOSECONDS_PER_SECOND)
+#define UART_FCR_FIFO_ENABLE 0x01
+/*
+ * Above any gather: 16 arrivals, each restarting the time-out, of characters
+ * at prescaler 31.5 and divisor 65535.
+ */
+#define RX_GATHER_MAX_NS (80 * 20 * NANOSECONDS_PER_SECOND)
 #define THRESHOLD(name) MACE_SERIAL_DMA_CHANNEL_CONTROL_THRESHOLD_##name
 
 static unsigned channel_depth(MACESerialChannel *c)
@@ -96,6 +100,8 @@ static void channel_reset(MACESerialChannel *c)
     c->count = c->pair = 0;
     c->staged = c->fault = c->event = c->delaying = false;
     c->delay_remaining = c->delay_deadline = 0;
+    c->rx_window = 0;
+    c->rx_counted = 0;
 }
 
 uint64_t mace_serial_dma_read(MACESerialDMA *s, unsigned port, unsigned reg)
@@ -251,6 +257,9 @@ static void delay_update(MACESerialChannel *c)
     }
 }
 
+static void rx_restart(MACESerialChannel *c);
+static unsigned rx_fifo_used(SerialState *uart);
+
 static void serial_notify(void *opaque)
 {
     MACESerialDMA *s = opaque;
@@ -258,11 +267,17 @@ static void serial_notify(void *opaque)
     if (!s->loading) {
         for (unsigned p = 0; p < 2; p++) {
             bool paused = serial_modem_irq_pending(s->uart[p]);
+            MACESerialChannel *rx = &s->channel[2 * p + 1];
 
             if (paused != s->modem_pause[p]) {
                 s->modem_pause[p] = paused;
                 /* Preserve event time even when service is deferred. */
                 delay_update(&s->channel[2 * p]);
+            }
+            /* A FIFO reset or PIO read: what comes next is timed afresh. */
+            if (!s->servicing && rx->delaying &&
+                rx_fifo_used(s->uart[p]) < rx->rx_counted) {
+                rx_restart(rx);
             }
         }
     }
@@ -370,15 +385,76 @@ static void rx_append(MACESerialChannel *c, uint8_t byte, uint8_t status)
     c->count++;
 }
 
+static unsigned rx_fifo_used(SerialState *uart)
+{
+    return uart->fcr & UART_FCR_FIFO_ENABLE ?
+           fifo8_num_used(&uart->recv_fifo) :
+           serial_dma_line_status(uart) & 1;
+}
+
+static int64_t rx_char_ns(MACESerialChannel *c)
+{
+    /* Prescaler values below 1 divide by 1. */
+    return muldiv64(c->dma->uart[c->port]->char_transmit_time,
+                    MAX(c->dma->prescale[c->port], 2),
+                    MACE_SERIAL_PRESCALE_DEFAULT);
+}
+
+/*
+ * True once the UART would ask for service: the wire has delivered its FIFO
+ * trigger level, or the line has been quiet for four character times.
+ */
+static bool rx_due(MACESerialChannel *c)
+{
+    SerialState *uart = c->dma->uart[c->port];
+    bool fifo = uart->fcr & UART_FCR_FIFO_ENABLE;
+    unsigned used = rx_fifo_used(uart);
+    unsigned trigger = fifo ? uart->recv_fifo_itl : 1;
+    int64_t ns = rx_char_ns(c);
+
+    if (!used) {
+        c->delaying = c->delaying && c->delay_remaining;
+        return false;
+    }
+    if (!c->delaying) {
+        /* The first character spent its time on the wire before we saw it. */
+        c->delaying = true;
+        c->delay_remaining = 0;
+        c->rx_window = ns;
+        c->rx_counted = 0;
+    }
+    if (used > c->rx_counted) {
+        int64_t elapsed = c->rx_window - c->delay_remaining;
+
+        c->rx_window = used >= trigger ? trigger * ns :
+                       MAX(elapsed, used * ns) + 4 * ns;
+        c->delay_remaining = MAX(c->rx_window - elapsed, 0);
+        c->rx_counted = used;
+        c->delay_deadline = 0;
+        delay_update(c);
+    }
+    return !c->delay_remaining;
+}
+
+/* Time the next block from this one, at least one character time away. */
+static void rx_restart(MACESerialChannel *c)
+{
+    c->delaying = true;
+    c->rx_window = c->delay_remaining = rx_char_ns(c);
+    c->rx_counted = 0;
+    c->delay_deadline = 0;
+    delay_update(c);
+    rx_due(c);
+}
+
 static void rx_service(MACESerialChannel *c)
 {
     SerialState *uart = c->dma->uart[c->port];
+    /* The model's loopback TX is unpaced, so receive must be too. */
+    bool wire = !(uart->mcr & UART_MCR_LOOP);
     bool overrun;
 
     delay_update(c);
-    if (!c->delay_remaining) {
-        c->delaying = false;
-    }
     if (!channel_eligible(c)) {
         return;
     }
@@ -388,9 +464,12 @@ static void rx_service(MACESerialChannel *c)
             return;
         }
     }
-    if (channel_depth(c) != RING_CAPACITY) {
-        for (unsigned work = 0;
-             work < 16 && c->count < 16 && !c->delaying; work++) {
+    if (channel_depth(c) != RING_CAPACITY &&
+        (!wire || overrun || rx_due(c))) {
+        unsigned group = wire && (uart->fcr & UART_FCR_FIFO_ENABLE) ?
+                         uart->recv_fifo_itl : 16;
+
+        while (c->count < group) {
             uint8_t byte, status;
 
             if (serial_modem_irq_pending(uart)) {
@@ -402,22 +481,16 @@ static void rx_service(MACESerialChannel *c)
             }
             overrun |= !!(status & 2);
             rx_append(c, byte, status);
-            /* One per character time; the model's loopback TX is unpaced. */
-            if (!(uart->mcr & UART_MCR_LOOP)) {
-                c->delaying = true;
-                /* Prescaler values below 1 divide by 1. */
-                c->delay_remaining =
-                    muldiv64(uart->char_transmit_time,
-                             MAX(c->dma->prescale[c->port], 2),
-                             MACE_SERIAL_PRESCALE_DEFAULT);
-                delay_update(c);
-            }
-            if (overrun) {
+            /* Without the FIFO each read frees the register for one more. */
+            if (overrun || (wire && !(uart->fcr & UART_FCR_FIFO_ENABLE))) {
                 break;
             }
         }
         if (c->count && !c->dma->modem_pause[c->port]) {
             rx_publish(c);
+            if (wire) {
+                rx_restart(c);
+            }
         }
     }
     if (overrun) {
@@ -522,8 +595,12 @@ int mace_serial_dma_post_load(MACESerialDMA *s)
         if ((c->read & ~POINTER_MASK) || (c->write & ~POINTER_MASK) ||
             (c->control & ~CONTROL_MASK) || c->count > 16 || c->pair >= 16 ||
             c->delay_remaining < 0 ||
-            c->delay_remaining > (c->receive ? RX_CHAR_MAX_NS :
+            c->delay_remaining > (c->receive ? RX_GATHER_MAX_NS :
                                   255 * SCALE_MS) ||
+            c->rx_window < 0 || c->rx_window > RX_GATHER_MAX_NS ||
+            c->rx_counted > 16 ||
+            (c->receive && c->delaying &&
+             c->rx_window < c->delay_remaining) ||
             (c->receive && (c->pair || (c->staged && !c->count))) ||
             (!c->receive && c->count) ||
             (!c->staged && (c->count || c->pair)) ||
@@ -560,6 +637,8 @@ static const VMStateDescription vmstate_mace_serial_channel = {
         VMSTATE_BOOL(event, MACESerialChannel),
         VMSTATE_INT64(delay_remaining, MACESerialChannel),
         VMSTATE_BOOL(delaying, MACESerialChannel),
+        VMSTATE_INT64(rx_window, MACESerialChannel),
+        VMSTATE_UINT8(rx_counted, MACESerialChannel),
         VMSTATE_END_OF_LIST()
     },
 };

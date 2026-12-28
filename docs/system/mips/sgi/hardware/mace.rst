@@ -1025,12 +1025,27 @@ with these particulars:
   memory-error status bit. A receive channel has no memory-error status
   bit in the specification and gets none in the model.
 - A receive overrun stops DMA and raises the overrun bit.
-- The receive channel takes one character from the UART per character
-  time (start, data, parity and stop bits at the programmed prescaler
-  and divisor), the first at once, and publishes each in a block of its
-  own; the full FIFO holds the host backend back. A baud change applies
-  from the next character. The transmit channel and DMA-off receive are
-  not paced, nor is receive in loopback, each an *approximation*.
+- The receive channel takes characters from the UART when the UART would
+  ask for service: once the wire has had time to deliver its FIFO trigger
+  level, or four character times after the last arrival
+  (:src:`ti-tl16pir552-slls222a p. 28`), and after one character time with
+  the FIFO off. What it takes, at most the trigger count, goes in one
+  block. The specification asks software to set the trigger level to delay
+  FIFO ready requests (:src:`sgi-mace-2.0-spec p. 129`), so the UART's
+  RXRDY output is the likely signal, *inferred*. On the TI part FIFO
+  control bit 3 picks its mode: mode 0 asserts it for any character, mode 1
+  at the trigger level or time-out (:src:`ti-tl16pir552-slls222a p. 6`,
+  p. 29). Which output MACE watches, how it behaves in mode 0 and when it
+  closes a block are *unknown*; the model behaves as mode 1 whatever bit 3
+  says, an *approximation*. A character time is start, data, parity and
+  stop bits at the programmed prescaler and divisor, and no character
+  reaches memory sooner than the wire could deliver it. A change of either
+  during a gather applies at the next arrival, which retimes the whole
+  block, or else from the next block. The model stops reading the host
+  backend once the FIFO holds the trigger count. A FIFO reset or a
+  programmed read restarts the gather. The transmit channel and DMA-off
+  receive are not paced, nor is receive in loopback, each an
+  *approximation*.
 - Software writes to a hardware-owned pointer or to a depth register log
   ``LOG_GUEST_ERROR`` and are ignored. A pointer write that advances the
   software-owned pointer past the ring's capacity is ignored.
