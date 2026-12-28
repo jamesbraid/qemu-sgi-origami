@@ -2225,8 +2225,7 @@ Only part of the mode is built. Under ``x-test-gpu=on`` these draws run on the
 GPU: points, point sprites, lines, triangles, quads and polygons. A draw the model cannot take from the register state, such as one
 with a LODBIAS lookup of a mipmapped texture, is refused on both engines: it is
 logged as "R300: draw refused: <why>" and nothing is drawn. A draw the CPU
-engine does and the GPU pipeline does not, such as an R390-mode
-fragment program, is a device fault.
+engine does and the GPU pipeline does not is a device fault.
 Neither is drawn on the CPU instead. Texture lookups, mipmaps included, run
 from board or system memory; a texture past the end of board memory or of the
 AGP window, and one the draw writes over, are device faults. The vertex program,
@@ -2332,6 +2331,8 @@ on the sets that the comparisons with the CPU engine run, all in
 - ``draws.rs``, triangle and line draws and runs of draws:
   ``a_resident_engine_draws_triangles_as_the_cpu_engine_does``,
   ``a_resident_engine_draws_lines_as_the_cpu_engine_does``,
+  ``a_resident_engine_runs_r390_mode_programs_as_the_cpu_engine_does``,
+  ``a_resident_engine_samples_into_a_temporary_above_31``,
   ``shared_edges_through_pixel_centres_are_drawn_once``,
   ``colours_round_as_the_engines_interpolation_does``,
   ``a_resident_engine_shades_gradients_as_the_cpu_engine_does``,
@@ -2443,9 +2444,6 @@ restart with ``x-gpu=off``. The causes include:
   (128 MiB on lavapipe), and a page the bus lets the host read but not write.
   Both are untested;
 - any 2D engine launch;
-- a fragment program that names a temporary above 31, which the R420's R390
-  mode allows and the CPU engine runs; the kernels hold 32
-  (``a_resident_engine_faults_on_an_r390_mode_program``);
 - a lost device, a failed dispatch, or a wait that takes more than 30 seconds
   of host time. The 30 s bound is untested.
 

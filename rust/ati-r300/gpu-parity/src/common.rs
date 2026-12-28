@@ -321,6 +321,14 @@ pub fn instruction(r: &mut Rng, high: bool) -> [u32; 5] {
 /// `len` random instructions in `levels` indirection levels, with no-op texture segments.
 /// `high` lets them name temporaries 32 to 63.
 pub fn program(r: &mut Rng, len: usize, levels: u32, high: bool) -> FragmentProgram {
+    let regs = program_regs(r, len, levels, high);
+    let p = FragmentProgram::decode(&regs).expect("a valid program");
+    assert_eq!(p.levels.iter().map(|l| l.alu.len()).sum::<usize>(), len);
+    p
+}
+
+/// The R420's registers that hold `program`'s instructions.
+pub fn program_regs(r: &mut Rng, len: usize, levels: u32, high: bool) -> FragmentRegs {
     let mut regs = FragmentRegs::banked();
     regs.r390 = high;
     for i in 0..len {
@@ -344,9 +352,7 @@ pub fn program(r: &mut Rng, len: usize, levels: u32, high: bool) -> FragmentProg
         regs.code_ext |= (s >> 6) << (6 + 6 * g) | (size >> 6) << (9 + 6 * g);
         start += n;
     }
-    let p = FragmentProgram::decode(&regs).expect("a valid program");
-    assert_eq!(p.levels.iter().map(|l| l.alu.len()).sum::<usize>(), len);
-    p
+    regs
 }
 
 pub fn constants(r: &mut Rng) -> [[u32; 4]; CONSTS] {

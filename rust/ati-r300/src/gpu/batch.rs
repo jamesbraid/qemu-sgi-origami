@@ -231,9 +231,6 @@ impl Batch {
         use wgpu::BufferUsages as U;
         ctx.failed()?;
         let prog = &cfg.fprog;
-        if prog.high_temps {
-            return Err(Failure::Unsupported("a temporary above 31".into()));
-        }
         // Units up to the last the program reads; one it does not read stays zero.
         let used = cfg
             .tex

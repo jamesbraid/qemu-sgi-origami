@@ -3,14 +3,15 @@
 //! counts and notes.
 
 use ati_r300::acceptance::{
-    draw_list, draw_with, f, floats, load_arrays, point_size, scissor, textured_draw_with, vinst,
-    vs_transform, vsrc, window, Bench, Scene, TexDraw, FORMAT_8888, VERTS, VRAM_BYTES, V_MAD, XYZW,
+    draw_list, draw_with, f, floats, load_arrays, point_size, scissor, slot, textured_draw_with,
+    vinst, vs_transform, vsrc, window, Bench, Scene, TexDraw, FORMAT_8888, VERTS, VRAM_BYTES,
+    V_MAD, XYZW,
 };
 use ati_r300::backend::{Backend, Cpu};
 use ati_r300::gpu::{GpuContext, WgpuBackend};
 use ati_r300::mem::{HostMem, Swap};
 use ati_r300::state::Chip;
-use ati_r300_gpu_parity::common::Rng;
+use ati_r300_gpu_parity::common::{program_regs, Rng};
 use sgi_engine::{BoardEngine, Event, GpuLoss};
 use sgi_gpu_core::{Gpu, GpuOptions};
 use std::collections::BTreeSet;
@@ -288,25 +289,127 @@ fn a_resident_engine_faults_on_what_it_does_not_draw() {
     }
 }
 
-/// The R390 mode's extension words reach a 33rd temporary; the kernels hold 32.
-#[test]
-fn a_resident_engine_faults_on_an_r390_mode_program() {
-    let pos = [
-        [-1.0, -1.0, 0.0, 1.0],
-        [1.0, -1.0, 0.0, 1.0],
-        [-1.0, 1.0, 0.0, 1.0],
+/// The writes that load an R420's banks with a random R390 mode program of `len` instructions,
+/// the last of which adds a high temporary the body wrote, if any, to the colour and outputs it.
+fn r390_program(r: &mut Rng, len: usize, levels: u32) -> Vec<(u32, Vec<u32>)> {
+    let mut p = program_regs(r, len, levels, true);
+    let last = len - 1;
+    let written = (0..last)
+        .rev()
+        .find(|&i| p.alu_ext_addr[i] & 8 != 0 && p.alu_rgb_addr[i] >> 23 & 7 == 7);
+    let k = written.map_or(32, |i| 32 | (p.alu_rgb_addr[i] >> 18 & 31));
+    // out = temporary k * 1 + temporary 0, in both halves.
+    p.alu_rgb_addr[last] = (k & 31) | 7 << 26;
+    p.alu_alpha_addr[last] = (k & 31) | 1 << 24;
+    p.alu_rgb_inst[last] = 21 << 7 | 4 << 14;
+    p.alu_alpha_inst[last] = 9 | 17 << 7 | 10 << 14;
+    p.alu_ext_addr[last] = 1 | 1 << 4;
+    let mut w = vec![
+        (0x4600, vec![p.config, 0, p.code_offset]),
+        (0x4610, p.code_addr.to_vec()),
+        (0x46bc, vec![p.code_ext]),
     ];
+    for bank in 0..len.div_ceil(64) {
+        w.push((0x46b8, vec![0x10 | bank as u32]));
+        let at = 64 * bank..(64 * bank + 64).min(len);
+        for (reg, words) in [
+            (0x46c0, &p.alu_rgb_addr),
+            (0x47c0, &p.alu_alpha_addr),
+            (0x48c0, &p.alu_rgb_inst),
+            (0x49c0, &p.alu_alpha_inst),
+            (0x4ac0, &p.alu_ext_addr),
+        ] {
+            w.push((reg, words[at.clone()].to_vec()));
+        }
+    }
+    // A texture segment reads bank 0: the no-op of a node with none.
+    w.push((0x46b8, vec![0x10]));
+    w.push((0x4620, vec![0]));
+    w
+}
+
+/// `both` on an R420.
+fn both_r420(
+    ctx: &Arc<GpuContext>,
+    stream: impl Fn(&mut Bench),
+) -> [(Vec<u8>, [u64; 3], Vec<String>); 2] {
+    let gpu = WgpuBackend::resident(ctx.clone(), VRAM_BYTES as u64).unwrap();
+    [Box::new(Cpu) as Box<dyn Backend>, Box::new(gpu)].map(|be| {
+        let mut b = Bench::with_chip(be, VRAM_BYTES, Chip::R420);
+        stream(&mut b);
+        let mut board = vec![0; 8192];
+        assert!(b.eng.aperture(0, &mut board, false), "{:?}", b.notes());
+        assert_eq!(b.fault(), None);
+        let s = b.eng.stats();
+        (board, [s.draws, s.triangles, s.fragments], b.notes())
+    })
+}
+
+/// Random programs of up to 512 instructions that name 64 temporaries, through the code banks,
+/// on triangles and on points.
+#[test]
+fn a_resident_engine_runs_r390_mode_programs_as_the_cpu_engine_does() {
     for ctx in contexts() {
-        let gpu = WgpuBackend::resident(ctx, VRAM_BYTES as u64).unwrap();
-        let mut b = Bench::with_chip(Box::new(gpu), VRAM_BYTES, Chip::R420);
-        let mut s = scene();
-        // US_CODE_BANK with the R390 mode on, then a high destination bit.
-        s.extra.push((0x46b8, vec![0x10]));
-        s.extra.push((0x4ac0, vec![1 << 3 | 1 << 7]));
-        draw(&mut b, &s, 4, &pos, &pos);
-        let fault = b.fault().unwrap_or_default();
-        let why = "a temporary above 31; restart with x-gpu=off";
-        assert!(fault.ends_with(why), "{fault:?}");
+        let name = ctx.adapter();
+        let (mut fragments, mut shades) = (0, std::collections::HashSet::new());
+        for seed in 0..24u32 {
+            let len = [1, 63, 64, 65, 275, 511, 512, 200][seed as usize % 8];
+            let levels = 1 + seed / 8 % 4;
+            let [want, got] = both_r420(&ctx, |b| {
+                let mut r = Rng(0x6c07_8965 + u64::from(seed));
+                let mut s = scene();
+                s.extra = r390_program(&mut r, len.max(levels as usize), levels);
+                let pos = [
+                    [-1.0, -1.0, 0.0, 1.0],
+                    [1.0, -1.0, 0.0, 1.0],
+                    [-1.0, 1.0, 0.0, 1.0],
+                    [1.0, 1.0, 0.0, 1.0],
+                ];
+                let col: Vec<[f32; 4]> = (0..4)
+                    .map(|_| [0.0; 4].map(|_| r.below(256) as f32 / 255.0))
+                    .collect();
+                draw(b, &s, 6, &pos, &col);
+                b.wr(0x421c, point_size(20, 12));
+                draw(b, &s, 1, &pos[..1], &col[..1]);
+            });
+            assert!(got == want, "{name}: seed {seed}, {len} instructions");
+            fragments += want.1[2];
+            shades.extend(want.0.chunks(4).map(|p| p.to_vec()));
+        }
+        assert!(shades.len() > 100, "the programs wrote {}", shades.len());
+        println!("PARITY R390 programs on {name}: 24 programs, {fragments} fragments");
+    }
+}
+
+/// A texel read into temporary 40 and multiplied from there.
+#[test]
+fn a_resident_engine_samples_into_a_temporary_above_31() {
+    for ctx in contexts() {
+        let name = ctx.adapter();
+        let [want, got] = both_r420(&ctx, |b| {
+            let texels: Vec<u8> = (0..128u32).map(|i| (i * 41 + 7) as u8).collect();
+            b.poke(TEXTURE, &texels);
+            // Temporary 8 takes a half after the lookup, so a dropped sixth bit cannot alias 40.
+            let half = slot(0, [22, 21, 20], 0, [18, 17, 16], [0, 0, 0], 8, false);
+            let out = slot(0, [0, 4, 20], 0, [9, 10, 16], [0, 8, 0], 0, true);
+            let over = [
+                // The mode on; the lookup's destination is 8 with the sixth bit, bit 20.
+                (0x46b8, vec![0x10]),
+                (0x4620, vec![1 | 8 << 6 | 1 << 15 | 1 << 20]),
+                // Two instructions; source 1 of the second is temporary 40: 8 and the extension bit.
+                (0x461c, vec![1 << 6]),
+                (0x46c0, vec![half.rgb_addr, out.rgb_addr]),
+                (0x47c0, vec![half.alpha_addr, out.alpha_addr]),
+                (0x48c0, vec![half.rgb_inst, out.rgb_inst]),
+                (0x49c0, vec![half.alpha_inst, out.alpha_inst]),
+                (0x4ac0, vec![0, 1 << 1 | 1 << 5]),
+            ];
+            let d = TexDraw::new(false, 0, (0, 31));
+            textured_draw_with(b, d, (4, 4), None, &over);
+        });
+        assert!(got == want, "{name}");
+        let shades: std::collections::HashSet<_> = want.0.chunks(4).collect();
+        assert!(shades.len() > 4, "the texture did not reach the output");
     }
 }
 

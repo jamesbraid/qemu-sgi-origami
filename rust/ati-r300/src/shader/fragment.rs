@@ -193,8 +193,6 @@ pub struct Level {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FragmentProgram {
     pub levels: Vec<Level>,
-    /// Whether an instruction names a temporary above 31, which the GPU kernels do not hold.
-    pub high_temps: bool,
 }
 
 fn decode_rgb(addr: u32, inst: u32, index: usize, x: u32) -> Result<RgbInst, DecodeError> {
@@ -348,7 +346,6 @@ impl FragmentProgram {
         let alu_off = (r.code_offset & 63) as usize | ((ext & 7) as usize) << 6;
         let tex_off = ((r.code_offset >> 13) & 31) as usize | tex_hi(r.code_offset, 24) << 5;
         let mut levels = Vec::new();
-        let mut high_temps = false;
         for (n, l) in ((3 - nlevel as usize)..4).enumerate() {
             let ca = r.code_addr[l];
             let g = ext_group(l, nlevel as usize);
@@ -365,9 +362,7 @@ impl FragmentProgram {
                     return err("texture segment past the code store", l, ca);
                 }
                 for (i, &w) in r.tex_inst.iter().enumerate().skip(tex_start).take(tex_n) {
-                    let t = decode_tex(w, i, r.extended)?;
-                    high_temps |= t.src > 31 || t.dst > 31;
-                    level.tex.push(t);
+                    level.tex.push(decode_tex(w, i, r.extended)?);
                 }
             }
             for i in alu_start..alu_start + alu_n {
@@ -388,9 +383,6 @@ impl FragmentProgram {
                     decode_rgb(words[0], words[2], i, x & 15)?,
                     decode_alpha(words[1], words[3], i, x >> 4 & 15)?,
                 );
-                high_temps |= rgb.high.iter().chain(&alpha.high).any(|&h| h)
-                    || rgb.dest_high
-                    || alpha.dest_high;
                 level.alu.push(AluInst {
                     rgb,
                     alpha,
@@ -399,7 +391,7 @@ impl FragmentProgram {
             }
             levels.push(level);
         }
-        Ok(FragmentProgram { levels, high_temps })
+        Ok(FragmentProgram { levels })
     }
 }
 

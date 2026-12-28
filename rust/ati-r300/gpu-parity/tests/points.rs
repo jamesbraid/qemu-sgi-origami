@@ -132,7 +132,8 @@ fn scene(seed: u64, n: usize, size: u32) -> Scene {
 /// `scene` under a program of `len` instructions in `levels` indirection levels.
 fn scene_with(r: &mut Rng, n: usize, size: u32, (len, levels): (usize, u32)) -> Scene {
     let cfg = config(r);
-    let prog = program(r, len, levels, false);
+    // The long programs in the R390 mode, which reaches temporaries 32 to 63.
+    let prog = program(r, len, levels, len > 64);
     let consts = constants(r);
     let points = (0..n)
         .map(|_| {

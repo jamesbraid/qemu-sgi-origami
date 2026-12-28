@@ -14,7 +14,7 @@ pub struct PointQuad {
     /// fp32 depth.
     pub z: u32,
     pub front: bool,
-    /// The pixel stack frame's temporaries 0 to 31.
+    /// The pixel stack frame's temporaries 0 to 31; the higher ones start at zero.
     pub regs: [[u32; 4]; unit::TEMPS],
 }
 
@@ -44,9 +44,6 @@ impl GpuContext {
         points: &[PointQuad],
     ) -> Result<RopCounters, Failure> {
         self.failed()?;
-        if prog.high_temps {
-            return Err(Failure::Unsupported("a temporary above 31".into()));
-        }
         let code = fragment::encode(prog, &[]).map_err(|e| Failure::Unsupported(e.into()))?;
         let (layout, pipe) = self.point_pipe(Sampling::None).map_err(Failure::Device)?;
         let buffers = self.rop_buffers(board, state);
