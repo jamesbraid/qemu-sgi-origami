@@ -289,6 +289,15 @@ impl GpuContext {
         }
     }
 
+    /// A panic leaves the device in no known state, so it fails like a lost one.
+    fn warm_failed(&self) -> impl FnOnce(&str) + Send + 'static {
+        let lost = self.lost.clone();
+        move |why| {
+            lost.lock()
+                .get_or_insert_with(|| format!("a background kernel compile panicked: {why}"));
+        }
+    }
+
     fn build(&self, source: &str, entry: &str) -> Result<Pipe, String> {
         let dv = &self.gpu.device;
         let scope = dv.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -373,7 +382,7 @@ impl GpuContext {
 
     /// Compile the textured kernels in the background, until a draw has to build one itself.
     fn warm(self: &Arc<Self>) {
-        self.warming.start(|| {
+        self.warming.start(self.warm_failed(), || {
             let mut jobs: Vec<Box<dyn FnOnce() + Send>> = Vec::new();
             for sampling in [Sampling::Level, Sampling::Mip] {
                 let (points, shade) = (self.clone(), self.clone());
@@ -517,6 +526,7 @@ impl Backend for WgpuBackend {
         prims: Prims,
         clip: (i32, i32, i32, i32),
     ) -> Result<(), Failure> {
+        self.ctx.failed()?;
         let kernel = self.cache.vertex(&cfg.vprog);
         let pipe = Self::vertex_pipe(&mut self.vertex_pipes, &self.ctx, kernel)?;
         self.batch
@@ -543,5 +553,28 @@ impl Backend for WgpuBackend {
     fn compose(&mut self, mode: &Mode, out: &mut [u32]) -> Result<(), Failure> {
         self.batch.submit(&self.ctx)?;
         self.ctx.compose(&self.board, mode, out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_panic_on_the_compile_thread_fails_the_device() {
+        let open = GpuContext::open("vulkan", false).or_else(|_| GpuContext::open("vulkan", true));
+        let Ok(ctx) = open else { return };
+        let (entered, held) = std::sync::mpsc::channel();
+        ctx.warming.start(ctx.warm_failed(), || {
+            vec![Box::new(move || {
+                entered.send(()).unwrap();
+                panic!("boom")
+            })]
+        });
+        // `finish` drops a job not yet taken up.
+        held.recv().unwrap();
+        ctx.warming.finish();
+        let why = ctx.failed();
+        assert!(matches!(why, Err(Failure::Device(w)) if w.ends_with("panicked: boom")));
     }
 }

@@ -2317,7 +2317,9 @@ realize (``a_resident_back_end_compiles_the_textured_kernels_unasked``). A draw
 that needs one the thread has not built compiles its own, without waiting for it,
 and the thread then starts no more; one that does not build is a device fault
 in a running guest
-(``a_textured_kernel_that_does_not_build_faults_the_draw``). Closing the device
+(``a_textured_kernel_that_does_not_build_faults_the_draw``). A panic on the
+thread fails the device, and the next draw faults
+(``a_panic_on_the_compile_thread_fails_the_device``). Closing the device
 waits for the kernel in hand
 (``a_dropped_back_end_leaves_no_one_holding_the_device``). Each guest vertex
 program is translated to a kernel of its own inside the first draw that needs
@@ -2458,10 +2460,12 @@ it), so it runs to its end and what it stores in board memory stays; draws not
 yet submitted are never run. This is an *approximation*: no source says what a
 reset does to work the chip has accepted. This is untested. A device reset also
 copies every surface the GPU owns back to BAR 0, which waits for the submitted
-work. A reset clears a device fault, except one that left a draw out of board
-memory: if the wait or the copy fails, the fault stays and the machine stops
+work. A reset clears a device fault, a refused draw's among them, although that
+draw is missing from board memory. The fault stays, and the machine stops, if
+the wait for the draws or their copy back fails
 (``a_reset_keeps_the_fault_of_a_failed_resolve``, which checks the engine; no
-qtest drives the shell). The model does not clear board memory on a reset. That
+qtest drives the shell). After a lost device or a panic of the compile thread,
+the next use of the GPU faults again. The model does not clear board memory on a reset. That
 it survives a soft reset on the chip is *inferred* from the reset sequences,
 which reload no surface (:src:`amd-r5xx-acceleration-1.5 10.2.1`); what a
 card's memory keeps across a bus reset is *unknown*.
