@@ -2,7 +2,7 @@
 //! The contract's rules through the command processor: the test thread is the vCPU.
 
 use std::sync::atomic::{
-    AtomicU32,
+    AtomicU32, AtomicU8,
     Ordering::{Relaxed, Release},
 };
 use std::sync::{Arc, Condvar, Mutex};
@@ -760,9 +760,12 @@ fn the_processor_runs_a_ready_tile_while_the_workers_are_held() {
         "a worker took no tile"
     );
     r.p.front.call(|e, _| e.help_again()).unwrap();
+    let a = Rig::screen_at(140, 1);
     let mut drawn = false;
     for _ in 0..20_000 {
-        drawn = r.get(140, 1) == 3;
+        // Atomic: the pool may be storing the byte this polls.
+        // SAFETY: a byte of the rig's RAM, held by the lock `bytes` takes.
+        drawn = r.bytes(|b| unsafe { AtomicU8::from_ptr(&mut b[a]) }.load(Relaxed) == 3);
         if drawn {
             break;
         }
