@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
-// `shader/fragment.rs`'s ALU over the f24 library, with no bindings so any kernel can include it:
-// that kernel defines `fs_code(i: u32) -> u32`, `fs_const(i: u32) -> vec4<u32>` and
-// `fs_sample(id: u32, coord: vec4<u32>, proj: bool, src: u32) -> vec4<u32>`.
+// `shader/fragment.rs`'s ALU over the f24 library, without bindings. The including kernel
+// defines `fs_code`, `fs_const` and `fs_sample`.
 
 var<private> fs_r: array<vec4<u32>, 64>;
 var<private> fs_o: array<vec4<u32>, 4>;

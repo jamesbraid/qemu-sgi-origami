@@ -72,9 +72,6 @@ pub extern "C" fn ati_r300_test_break_kernels() {
     crate::gpu::break_kernels_for_test();
 }
 
-/// Copy why the last GPU back end was refused a kernel into `buf`, NUL-terminated, and forget
-/// it. 1 if there was such a reason, else 0.
-///
 /// # Safety
 /// `buf` points to `len` writable bytes.
 #[no_mangle]
@@ -248,8 +245,6 @@ pub unsafe extern "C" fn ati_r300_aperture_spans(h: *mut IrisEngine, out: *mut u
     }
 }
 
-/// Head `head`'s pixel clock and clocks a frame; both 0 when the registers give no rate.
-///
 /// # Safety
 /// `h` is a live R300 handle, `clock_hz` and `frame_clocks` point to their types.
 #[no_mangle]
@@ -368,9 +363,6 @@ pub unsafe extern "C" fn ati_r300_collect_wanted(h: *mut IrisEngine) -> c_int {
     }
 }
 
-/// The guest stored into `len` bytes of board memory at `off`, as the shell's collect found;
-/// called before the `ati_r300_release` that ends the collect.
-///
 /// # Safety
 /// `h` is a live R300 handle.
 #[no_mangle]
@@ -383,9 +375,6 @@ pub unsafe extern "C" fn ati_r300_guest_stores(h: *mut IrisEngine, off: u64, len
     }
 }
 
-/// The range of BAR 0 draws may have made stale, `out[0]` to `out[1]` (exclusive), both 0 when
-/// none. Trap it and serve it with `ati_r300_aperture`, which brings it current.
-///
 /// # Safety
 /// `h` is a live R300 handle and `out` holds two values.
 #[no_mangle]
