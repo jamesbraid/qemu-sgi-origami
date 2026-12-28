@@ -6556,6 +6556,100 @@ static void test_interval_timer_round_delivers_exactly_once(void)
     qtest_quit(s);
 }
 
+/* How the program rewrites the interval timer once its match is due. */
+enum { REWRITE_ITM, REWRITE_ITV, REWRITE_ITC };
+
+#define ITM_ROUNDS 64
+
+/*
+ * Each round arms a match 100 ns ahead, spins past it without reading ar.itc,
+ * rewrites itm, itv or itc and expects one interrupt; the spins sweep the race.
+ */
+static void test_due_interval_timer_match_survives_a_rewrite(gconstpointer data)
+{
+    const unsigned how = GPOINTER_TO_UINT(data);
+    QTestState *s = qtest_init("-machine none -cpu madison-1600-3m "
+                              "-m 16M -accel tcg -S "
+                              "-device loader,addr=0x2000,cpu-num=0");
+    uint64_t at = 0x2000;
+    uint64_t round, spin, wait;
+
+    qtest_writeq(s, 0x1800, 0x6018);    /* psr.i, psr.ic and the usual bits */
+    qtest_writeq(s, 0x1808, 0x2100);
+    step(s, &at, adds(9, 0xff, 0));
+    step(s, &at, to_cr(72, 9));                 /* cr.itv = 0xff */
+    step(s, &at, to_cr(2, 0));                  /* cr.iva = 0 */
+    step(s, &at, adds(5, 0x1800, 0));
+    step(s, &at, ld8(11, 5));
+    step(s, &at, to_cr(16, 11));                /* cr.ipsr */
+    step(s, &at, adds(5, 0x1808, 0));
+    step(s, &at, ld8(12, 5));
+    step(s, &at, to_cr(19, 12));                /* cr.iip */
+    bundle(s, at, 0x11, NOP, NOP, RFI);
+
+    /* The handler (IVA + 0x3000): count, then end the interrupt. */
+    bundle(s, 0x3000, 1, from_cr(20, 65), adds(16, 1, 16), NOP);
+    bundle(s, 0x3010, 1, to_cr(67, 0), NOP, NOP);
+    bundle(s, 0x3020, 1, from_cr(21, 65), NOP, NOP);
+    bundle(s, 0x3030, 0x11, NOP, NOP, RFI);
+
+    at = 0x2100;
+    step(s, &at, adds(16, 0, 0));
+    step(s, &at, adds(24, ITM_ROUNDS, 0));
+    load_const(s, &at, 30, 0x1c40, 0x100000000000ULL);          /* itm */
+    load_const(s, &at, 31, 0x1c48, 0x100000000000ULL - 160);    /* itc */
+    load_const(s, &at, 32, 0x1c50, 0x100000000000ULL + 10);     /* past itm */
+    load_const(s, &at, 12, 0x1c58, ITM_MARGIN / 20);            /* 50 us */
+    round = at;
+    step(s, &at, to_cr(1, 30));                 /* cr.itm, far from the ITC */
+    step(s, &at, m_to_ar(44, 31));              /* ar.itc: 100 ns before it */
+    step(s, &at, add(10, 24, 24));              /* spin 32 * round + 256 */
+    step(s, &at, add(10, 10, 10));
+    step(s, &at, add(10, 10, 10));
+    step(s, &at, add(10, 10, 10));
+    step(s, &at, add(10, 10, 10));
+    step(s, &at, adds(10, 256, 10));
+    spin = at;
+    bundle(s, at, 0x01, adds(10, -1, 10), NOP, NOP);
+    bundle(s, at + 16, 0x01, NOP,
+           cmp_insn('r', false, R_LTU, CT_NONE, 6, 7, 0, 10, 0), NOP);
+    bundle(s, at + 32, 0x11, NOP, NOP, branch(spin - (at + 32)) | 6);
+    at += 48;
+    switch (how) {
+    case REWRITE_ITM:
+        step(s, &at, to_cr(1, 30));
+        break;
+    case REWRITE_ITV:
+        step(s, &at, to_cr(72, 9));
+        break;
+    case REWRITE_ITC:
+        step(s, &at, m_to_ar(44, 32));
+        break;
+    }
+    step(s, &at, m_from_ar(10, 44));
+    step(s, &at, add(10, 10, 12));
+    wait = at;                                  /* 50 us of ITC, then again */
+    bundle(s, at, 0x01, m_from_ar(25, 44), NOP, NOP);
+    bundle(s, at + 16, 0x01, NOP,
+           cmp_insn('r', false, R_LTU, CT_NONE, 6, 7, 25, 10, 0), NOP);
+    bundle(s, at + 32, 0x11, NOP, NOP, branch(wait - (at + 32)) | 6);
+    at += 48;
+    step(s, &at, adds(24, -1, 24));
+    bundle(s, at, 0x01, NOP,
+           cmp_insn('r', false, R_LTU, CT_NONE, 6, 7, 0, 24, 0), NOP);
+    bundle(s, at + 16, 0x11, NOP, NOP, branch(round - (at + 16)) | 6);
+    at += 32;
+    step(s, &at, adds(14, 0x1000, 0));
+    step(s, &at, st8(14, 16));
+    step(s, &at, adds(14, 0x1010, 0));
+    step(s, &at, adds(15, 0x42, 0));
+    step(s, &at, st8(14, 15));
+    bundle(s, at, 0x11, NOP, NOP, branch(0));
+    run_to_marker_at(s, 0x1010);
+    g_assert_cmpuint(qtest_readq(s, 0x1000), ==, ITM_ROUNDS);
+    qtest_quit(s);
+}
+
 /* A checkstopped CPU stays halted when its interval timer fires. */
 static void test_checkstopped_cpu_ignores_the_interval_timer(void)
 {
@@ -6925,6 +7019,15 @@ int main(int argc, char **argv)
                    test_l3_way_is_private_to_each_cpu);
     qtest_add_func("ia64/interval-timer-round-delivers-exactly-once",
                    test_interval_timer_round_delivers_exactly_once);
+    qtest_add_data_func("ia64/due-interval-timer-match-survives-itm-write",
+                        GUINT_TO_POINTER(REWRITE_ITM),
+                        test_due_interval_timer_match_survives_a_rewrite);
+    qtest_add_data_func("ia64/due-interval-timer-match-survives-itv-write",
+                        GUINT_TO_POINTER(REWRITE_ITV),
+                        test_due_interval_timer_match_survives_a_rewrite);
+    qtest_add_data_func("ia64/due-interval-timer-match-survives-itc-write",
+                        GUINT_TO_POINTER(REWRITE_ITC),
+                        test_due_interval_timer_match_survives_a_rewrite);
     qtest_add_func("ia64/itc-counts-virtual-time-in-either-mode",
                    test_itc_counts_virtual_time_in_either_mode);
     qtest_add_func("ia64/interval-timer-fires-on-virtual-time-while-running",

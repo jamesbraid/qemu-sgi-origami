@@ -962,6 +962,7 @@ void ia64_write_cr(CPUIA64State *env, uint32_t cr_num, uint64_t value)
     }
     switch (cr_num) {
     case 1:
+        ia64_itm_settle(env);
         env->cr[IA64_CR_ITM] = value;
         ia64_itm_update(env);
         break;
@@ -996,6 +997,7 @@ void ia64_write_cr(CPUIA64State *env, uint32_t cr_num, uint64_t value)
     case IA64_CR_SAPIC_IRR3:
         break;
     case IA64_CR_ITV:
+        ia64_itm_settle(env);
         env->cr[cr_num] = value;
         ia64_itm_update(env);
         break;
