@@ -397,7 +397,7 @@ fn a_sync_verdict_counts_only_the_jobs_before_the_marker() {
     after.drain(at..at + 2);
     let z = p.node(&after, 0);
     let before = p.word0(s);
-    tile.gate.store(true, std::sync::atomic::Ordering::Relaxed);
+    tile.gate.store(true, std::sync::atomic::Ordering::Release);
     p.start(a);
     for _ in 0..30_000 {
         if p.p.front.call(|e, _| e.st.exec_pos) == Some(z + 128) {
@@ -409,7 +409,7 @@ fn a_sync_verdict_counts_only_the_jobs_before_the_marker() {
     // and the job after it together.
     p.hold(true);
     std::thread::sleep(std::time::Duration::from_millis(50));
-    tile.gate.store(false, std::sync::atomic::Ordering::Relaxed);
+    tile.gate.store(false, std::sync::atomic::Ordering::Release);
     std::thread::sleep(std::time::Duration::from_millis(500));
     p.hold(false);
     p.settle();
@@ -434,11 +434,11 @@ fn a_clearing_depth_word_leaves_the_verdict_of_the_sync_node_before_it() {
     p.start(a);
     p.settle();
     let before = p.word0(s);
-    tile.gate.store(true, std::sync::atomic::Ordering::Relaxed);
+    tile.gate.store(true, std::sync::atomic::Ordering::Release);
     // The depth word makes the walk wait for the pool, which opens later.
     let open = std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(200));
-        tile.gate.store(false, std::sync::atomic::Ordering::Relaxed);
+        tile.gate.store(false, std::sync::atomic::Ordering::Release);
     });
     p.start(f);
     p.settle();

@@ -63,7 +63,7 @@ impl TileRam for TestRam {
         if pool && self.pool_gate.load(Ordering::Relaxed) {
             self.pool_held.fetch_add(1, Ordering::Relaxed);
         }
-        while self.gate.load(Ordering::Relaxed) || (pool && self.pool_gate.load(Ordering::Relaxed))
+        while self.gate.load(Ordering::Acquire) || (pool && self.pool_gate.load(Ordering::Acquire))
         {
             std::thread::yield_now();
         }
