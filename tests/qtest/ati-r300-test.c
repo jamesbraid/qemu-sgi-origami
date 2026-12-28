@@ -1773,6 +1773,31 @@ static void test_draw_adds_no_pages_to_the_next_collect(void)
     store_doorbell_draw_order(false, true);
 }
 
+/* Dump head 0, check its first pixel and let the refresh's collect run. */
+/* A screendump collects first: it shows every store made before it. */
+static void test_gpu_screendump_collects(void)
+{
+    static const uint32_t pixels[] = { 0x00112233, 0x00445566, 0x00778899 };
+    QTestState *qts;
+
+    if (!qtest_gpu_opens(NULL)) {
+        qtest_prereq_missing("GPU", "no adapter opens for x-gpu");
+        return;
+    }
+    qts = start("id=card,monitor=vga,x-gpu=on,x-test-gpu=on", NULL);
+    enable(qts);
+    reg_write(qts, 0x22c, 0x80 << 16 | 0x80);       /* CRTC_PITCH */
+    reg_write(qts, 0x200, (1344 / 8 - 1) | (1024 / 8 - 1) << 16);
+    reg_write(qts, 0x208, (806 - 1) | (768 - 1) << 16);
+    reg_write(qts, R_CRTC_GEN_CNTL, 1 << 25 | 1 << 24 | 6 << 8);
+    for (unsigned i = 0; i < ARRAY_SIZE(pixels); i++) {
+        qtest_writel(qts, PCI_MEMORY(BAR0_PCI), pixels[i]);
+        g_assert_cmphex(mode_pixel(qts, "card", 0, 1024, 768), ==, pixels[i]);
+        g_assert_cmpuint(card_prop(qts, "x-test-collects"), ==, i + 1);
+    }
+    qtest_quit(qts);
+}
+
 #ifndef _WIN32
 static char *migrate_error(QTestState *qts, const char *uri)
 {
@@ -2103,6 +2128,8 @@ int main(int argc, char **argv)
     qtest_add_func("ati-r300/gpu-kernel-refused", test_gpu_kernel_refused);
     qtest_add_func("ati-r300/gpu-realize-refused", test_gpu_realize_refused);
     qtest_add_func("ati-r300/gpu-drawn-reads", test_gpu_drawn_reads);
+    qtest_add_func("ati-r300/gpu-screendump-collects",
+                   test_gpu_screendump_collects);
     qtest_add_func("ati-r300/2d-dp-cntl-tiling", test_2d_dp_cntl_tiles_source);
     qtest_add_func("ati-r300/2d-default-at-gmc-write",
                    test_2d_default_at_gmc_write);

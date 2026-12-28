@@ -110,6 +110,8 @@ typedef struct R300Head {
     uint32_t w, h;
     uint32_t clock_hz;
     uint64_t frame_clocks;
+    void (*done)(void *done_opaque);    /* a console update awaits a collect */
+    void *done_opaque;
 } R300Head;
 
 struct ATIR300State {
@@ -173,6 +175,7 @@ struct ATIR300State {
 
 static void r300_fb_remap(ATIR300State *s);
 static void r300_own_remap(ATIR300State *s);
+static void r300_compose(R300Head *h);
 
 /* A faulted GPU leaves board memory incomplete, so nothing may save it. */
 static void r300_block_migration(ATIR300State *s)
@@ -269,13 +272,38 @@ static void r300_collect(ATIR300State *s)
     s->collects++;
 }
 
+static bool r300_update_waits(ATIR300State *s)
+{
+    for (unsigned i = 0; i < R300_HEADS; i++) {
+        if (s->head[i].done) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Every store made before these updates is in: compose and finish them. */
+static void r300_updates_done(ATIR300State *s)
+{
+    for (unsigned i = 0; i < R300_HEADS; i++) {
+        R300Head *h = &s->head[i];
+        void (*done)(void *) = h->done;
+
+        if (done) {
+            h->done = NULL;
+            r300_compose(h);
+            done(h->done_opaque);
+        }
+    }
+}
+
 /* The collect bottom half: collect, release the engine, then let it run. */
 static void r300_collect_bh(void *opaque)
 {
     ATIR300State *s = opaque;
     uint64_t gen = s->collect_gen;
 
-    if (!s->engine || !s->collect_pending) {
+    if (!s->engine || (!s->collect_pending && !r300_update_waits(s))) {
         return;
     }
     r300_collect(s);
@@ -286,6 +314,7 @@ static void r300_collect_bh(void *opaque)
     s->collect_pending = false;
     ati_r300_release(s->engine);
     qemu_bh_schedule(s->bh);
+    r300_updates_done(s);
 }
 
 static void r300_collect_timer(void *opaque)
@@ -318,6 +347,10 @@ static void r300_collect_cancel(ATIR300State *s)
     }
     if (s->engine && s->collect_gate) {
         ati_r300_release(s->engine);
+    }
+    /* A console update still waits: finish it from the bottom half. */
+    if (s->collect_bh && r300_update_waits(s)) {
+        qemu_bh_schedule(s->collect_bh);
     }
 }
 
@@ -842,9 +875,8 @@ static void r300_set_mode(R300Head *h, uint32_t w, uint32_t hgt,
  * lines that differ from what it shows. A new size is a new mode. A head
  * the guest has not set up keeps its last picture.
  */
-static void r300_pre_update(void *opaque)
+static void r300_compose(R300Head *h)
 {
-    R300Head *h = opaque;
     ATIR300State *s = h->owner;
     uint32_t w = 0, hgt = 0, clock_hz = 0;
     uint64_t frame_clocks = 0;
@@ -870,10 +902,6 @@ static void r300_pre_update(void *opaque)
     if (r != IRIS_ENGINE_OK || !w || !hgt) {
         return;
     }
-    if (s->collect_gate && !s->collect_pending) {
-        /* Stores to the displayed surface show one refresh later. */
-        r300_collect_schedule(s);
-    }
     ati_r300_timing(s->engine, h->index, &clock_hz, &frame_clocks);
     if (w != h->w || hgt != h->h || clock_hz != h->clock_hz ||
         frame_clocks != h->frame_clocks) {
@@ -889,6 +917,35 @@ static void r300_pre_update(void *opaque)
             sgi_scanout_invalidate(&h->sc, y, 1);
         }
     }
+}
+
+/* A tap's frame is not deferred: stores show in the one after it. */
+static void r300_pre_update(void *opaque)
+{
+    R300Head *h = opaque;
+    ATIR300State *s = h->owner;
+
+    r300_compose(h);
+    if (s->engine && s->collect_gate && !s->fault_reported &&
+        !s->collect_pending) {
+        r300_collect_schedule(s);
+    }
+}
+
+/* A console update shows every store made before it: collect, then compose. */
+static bool r300_pre_update_async(void *opaque, void (*done)(void *),
+                                  void *done_opaque)
+{
+    R300Head *h = opaque;
+    ATIR300State *s = h->owner;
+
+    if (!s->engine || !s->collect_gate || s->fault_reported) {
+        return false;
+    }
+    h->done = done;
+    h->done_opaque = done_opaque;
+    r300_collect_schedule(s);
+    return true;
 }
 
 static void r300_resolve_row(void *opaque, unsigned y, uint32_t *dst)
@@ -925,6 +982,8 @@ static const SGIHeadOps r300_head_ops = {
     .resolve_row = r300_resolve_row,
     .pre_update = r300_pre_update,
     .vga_update = r300_vga_update,
+    .pre_update_async = r300_pre_update_async,
+    .async_console = true,
 };
 
 static void r300_add_head(R300Head *h)

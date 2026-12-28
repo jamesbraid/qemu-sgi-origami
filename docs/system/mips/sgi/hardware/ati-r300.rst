@@ -2521,10 +2521,13 @@ Surfaces in system memory follow :ref:`sgi-ati-r300-gtt-gpu`.
   do: reading an earlier surface with a large draw in flight on another took
   19 to 46 ms against 3 ms with nothing behind it, on an RTX 4090.
 - **Pictures.** The display, a screendump and the DAC signature registers
-  (``0xd18`` and ``0xd1c``) show every finished draw. The display, a
-  screendump and those registers show guest stores as of the last collect, so a store to a scan-out surface can reach
-  them one refresh (1/60 s) after it would on the CPU engine, an
-  *approximation*. The delay is untested.
+  (``0xd18`` and ``0xd1c``) show every finished draw. A guest store reaches the
+  GPU's copy only at a collect. A console update, a screendump among them, runs
+  a collect before it composes, so it shows every store made before it (the
+  qtest ``ati-r300/gpu-screendump-collects``). The signature registers ask for
+  no collect and show stores as of the last doorbell or console update, and a
+  frame tap's picture is composed before the collect it asks for, so it shows
+  them one retrace later. Each is an *approximation*.
 
 A guest fence in the stream does not end a batch: the command processor goes on
 parsing, and several draws can share one batch. The guest fence's effects are
