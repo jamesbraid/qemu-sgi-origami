@@ -18300,777 +18300,833 @@ static void test_sleepctl_register_0x1c(void)
     g_rmdir(dir);
 }
 
+/* Meson runs one group of aic7880-test-groups.txt per process. */
+static GPtrArray *group_paths;
+
+static void take_group_paths(int *argc, char **argv)
+{
+    int kept = 1;
+
+    for (int i = 1; i < *argc; i++) {
+        if (g_str_equal(argv[i], "--group-path") && i + 1 < *argc) {
+            if (!group_paths) {
+                group_paths = g_ptr_array_new();
+            }
+            g_ptr_array_add(group_paths, argv[++i]);
+        } else {
+            argv[kept++] = argv[i];
+        }
+    }
+    argv[kept] = NULL;
+    *argc = kept;
+}
+
+static bool in_group(const char *path)
+{
+    g_autofree char *suite = g_path_get_dirname(path);
+
+    if (!group_paths) {
+        return true;
+    }
+    for (guint i = 0; i < group_paths->len; i++) {
+        /* Skip "/TARGET/": i386 and x86_64 run the same groups. */
+        const char *taken = strchr((char *)g_ptr_array_index(group_paths, i)
+                                   + 1, '/') + 1;
+
+        if (g_str_equal(taken, path) || g_str_equal(taken, suite)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void add_case(const char *path, void (*fn)(void))
+{
+    if (in_group(path)) {
+        qtest_add_func(path, fn);
+    }
+}
+
+static void add_data_case(const char *path, const void *data,
+                          void (*fn)(const void *))
+{
+    if (in_group(path)) {
+        qtest_add_data_func(path, data, fn);
+    }
+}
+
 int main(int argc, char **argv)
 {
+    take_group_paths(&argc, argv);
     g_test_init(&argc, &argv, NULL);
-    qtest_add_func("aic7880/command-dma/inquiry", test_command_dma_inquiry);
-    qtest_add_func("aic7880/command-dma/preserves-pio-clears",
-                   test_command_dma_preserves_pio_clears);
-    qtest_add_func("aic7880/command-dma/done", test_command_dma_done);
-    qtest_add_func("aic7880/command-dma/zero-done-irq",
-                   test_command_dma_zero_done_irq);
-    qtest_add_func("aic7880/command-dma/offsets", test_command_dma_offsets);
-    qtest_add_func("aic7880/command-dma/short-counts",
-                   test_command_dma_short_counts);
-    qtest_add_func("aic7880/command-dma/lengths", test_command_dma_lengths);
-    qtest_add_func("aic7880/command-dma/migration",
-                   test_command_dma_migration);
-    qtest_add_func("aic7880/command-dma/reset",
-                   test_command_dma_reset);
-    qtest_add_func("aic7880/command-dma/admission",
-                   test_command_dma_admission);
-    qtest_add_func("aic7880/command-dma/zero-and-invalid",
-                   test_command_dma_zero_and_invalid);
-    qtest_add_func("aic7880/command-dma/phase-and-rate",
-                   test_command_dma_phase_and_rate);
-    qtest_add_func("aic7880/command-dma/pio-ownership",
-                   test_command_dma_pio_ownership);
-    qtest_add_func("aic7880/command-dma/full-and-empty",
-                   test_command_dma_full_and_empty);
-    qtest_add_func("aic7880/command-dma/excess-counts",
-                   test_command_dma_excess_counts);
-    qtest_add_func("aic7880/function-registers/constants",
-                   test_function_constants);
-    qtest_add_func("aic7880/function-registers/selectors",
-                   test_function1_selectors);
-    qtest_add_func("aic7880/function-registers/alu", test_function1_alu);
-    qtest_add_func("aic7880/function-registers/none-return",
-                   test_function_none_return);
-    qtest_add_func("aic7880/function-registers/access", test_function_access);
-    qtest_add_func("aic7880/function-registers/refusals",
-                   test_function_refusals);
-    qtest_add_func("aic7880/function-registers/state", test_function1_state);
-    qtest_add_func("aic7880/internal-scb-pointer/migrates",
-                   test_internal_scb_pointer_migrates);
-    qtest_add_func("aic7880/internal-scb-pointer/reset",
-                   test_internal_scb_pointer_reset);
-    qtest_add_func("aic7880/internal-scb-alias/host",
-                   test_internal_scb_alias_host);
-    qtest_add_func("aic7880/internal-scb-alias/sequencer",
-                   test_internal_scb_alias_sequencer);
-    qtest_add_func("aic7880/internal-scb-alias/auto",
-                   test_internal_scb_alias_auto);
-    qtest_add_func("aic7880/internal-scb-alias/bounds",
-                   test_internal_scb_alias_bounds);
-    qtest_add_func("aic7880/internal-scb-alias/queue-limits",
-                   test_internal_scb_alias_queue_limits);
-    qtest_add_func("aic7880/device-space/id-alias", test_device_space_id_alias);
-    qtest_add_func("aic7880/device-space/dscommand-mirror",
-                   test_dscommand_mirrors_pci_command);
-    qtest_add_func("aic7880/device-space/dscommand-controls",
-                   test_dscommand_stores_controls);
-    qtest_add_func("aic7880/memory-port/seectl", test_seectl_without_seeprom);
-    qtest_add_func("aic7880/memory-port/brdctl",
-                   test_brdctl_without_board_logic);
-    qtest_add_func("aic7880/memory-port/sleepctl-0x1c",
-                   test_sleepctl_register_0x1c);
-    qtest_add_func("aic7880/external-scb-capacity", test_external_scb_capacity);
-    qtest_add_func("aic7880/external-scb-queues", test_external_scb_queues);
-    qtest_add_func("aic7880/external-scb-auto", test_external_scb_auto);
-    qtest_add_func("aic7880/external-scb-parity", test_external_scb_parity);
-    qtest_add_func("aic7880/external-scb-parity-rmw",
-                   test_external_scb_parity_rmw);
-    qtest_add_func("aic7880/external-scb-parity-holds-pause",
-                   test_external_scb_parity_holds_pause);
-    qtest_add_func("aic7880/external-scb-parity-other-errors",
-                   test_external_scb_parity_other_errors);
-    qtest_add_func("aic7880/external-scb-widths", test_external_scb_widths);
-    qtest_add_func("aic7880/external-scb-reset", test_external_scb_reset);
-    qtest_add_data_func("aic7880/external-scb-migrates/1k",
-                        GUINT_TO_POINTER(1024), test_external_scb_migrates);
-    qtest_add_data_func("aic7880/external-scb-migrates/8k",
-                        GUINT_TO_POINTER(8192), test_external_scb_migrates);
-    qtest_add_func("aic7880/external-scb-configuration",
-                   test_external_scb_configuration);
-    qtest_add_func("aic7880/external-scb-migration-mismatch",
-                   test_external_scb_migration_mismatch);
-    qtest_add_func("aic7880/pci-identity", test_identity);
-    qtest_add_func("aic7880/wide/registers", test_wide_registers);
-    qtest_add_func("aic7880/wide/width-atomicity", test_wide_width_atomicity);
-    qtest_add_func("aic7880/wide/target-routing", test_wide_target_routing);
-    qtest_add_func("aic7880/wide/own-id", test_wide_own_id);
-    qtest_add_func("aic7880/wide/selection-intervals",
-                   test_wide_selection_intervals);
-    qtest_add_func("aic7880/wide/timer-controls", test_wide_timer_controls);
-    qtest_add_func("aic7880/wide/connection", test_wide_connection);
-    qtest_add_func("aic7880/wide/resets", test_wide_resets);
-    qtest_add_func("aic7880/wide/pending-migration",
-                   test_wide_pending_migration);
-    qtest_add_func("aic7880/wide/topology-limits", test_wide_topology_limits);
-    qtest_add_func("aic7880/wide/selected-reprogramming",
-                   test_wide_selected_reprogramming);
-    qtest_add_func("aic7880/wide/lun-routing", test_wide_lun_routing);
-    qtest_add_func("aic7880/wide/file-data", test_wide_file_data);
-    qtest_add_func("aic7880/wide/negotiation", test_wide_negotiation);
-    qtest_add_func("aic7880/wide/data-rates", test_wide_data_rates);
-    qtest_add_func("aic7880/wide/status-migration", test_wide_status_migration);
-    qtest_add_func("aic7880/wide/invalid-migration",
-                   test_wide_invalid_migration);
-    qtest_add_func("aic7880/wide/unselected-and-incoming",
-                   test_wide_unselected_and_incoming);
-    qtest_add_func("aic7880/wide/controller-isolation",
-                   test_wide_controller_isolation);
-    qtest_add_func("aic7880/dspcistatus-selector",
-                   test_dspcistatus_selector);
-    qtest_add_func("aic7880/dspcistatus-resets", test_dspcistatus_resets);
-    qtest_add_func("aic7880/dspcistatus-migrates", test_dspcistatus_migrates);
-    qtest_add_func("aic7880/dspcistatus-sequencer-rejected",
-                   test_dspcistatus_rejects_sequencer_access);
-    qtest_add_func("aic7880/dspcistatus-host-words-rejected",
-                   test_dspcistatus_rejects_host_words);
-    qtest_add_func("aic7880/host-dfdat-byte-port", test_host_dfdat_byte_port);
-    qtest_add_func("aic7880/host-address-loads-scsi-address",
-                   test_host_address_loads_scsi_address);
-    qtest_add_func("aic7880/reserved-host-count-byte",
-                   test_reserved_host_count_byte);
-    qtest_add_func("aic7880/reserved-host-count-sequencer-reads",
-                   test_reserved_host_count_sequencer_reads);
-    qtest_add_func("aic7880/reserved-host-count-sequencer-writes",
-                   test_reserved_host_count_sequencer_writes);
-    qtest_add_func("aic7880/host-dma-memory-to-fifo",
-                   test_host_dma_memory_to_fifo);
-    qtest_add_func("aic7880/host-dma-four-byte-offset",
-                   test_host_dma_four_byte_offset);
-    qtest_add_func("aic7880/host-dma-offset-four-28",
-                   test_host_dma_offset_four_28);
-    qtest_add_func("aic7880/host-fifo-partial-words",
-                   test_host_fifo_partial_words);
-    qtest_add_func("aic7880/fifo-start-thresholds", test_fifo_start_thresholds);
-    qtest_add_func("aic7880/fifo-threshold-pending-admission",
-                   test_fifo_threshold_pending_admission);
-    qtest_add_func("aic7880/fifo-threshold-migrates",
-                   test_fifo_threshold_migrates);
-    qtest_add_func("aic7880/fifo-threshold-selector-change",
-                   test_fifo_threshold_selector_change);
-    qtest_add_func("aic7880/host-dma-fifo-to-memory",
-                   test_host_dma_fifo_to_memory);
-    qtest_add_func("aic7880/host-dma-short-word-flush",
-                   test_host_dma_short_word_flush);
-    qtest_add_func("aic7880/host-dma-short-word-fault",
-                   test_host_dma_short_word_fault);
-    qtest_add_func("aic7880/host-dma-short-word-master-enable",
-                   test_host_dma_short_word_master_enable);
-    qtest_add_func("aic7880/host-dma-write-offsets",
-                   test_host_dma_write_offsets);
-    qtest_add_func("aic7880/host-dma-write-capacity",
-                   test_host_dma_write_capacity);
-    qtest_add_func("aic7880/host-dma-write-failed-prefix",
-                   test_host_dma_write_failed_prefix);
-    qtest_add_func("aic7880/host-dma-short-reads", test_host_dma_short_reads);
-    qtest_add_func("aic7880/host-dma-address-endpoint",
-                   test_host_dma_address_endpoint);
-    qtest_add_func("aic7880/host-dma-zero-count", test_host_dma_zero_count);
-    qtest_add_func("aic7880/host-dma-pci-command-inhibits",
-                   test_host_dma_pci_command_inhibits);
-    qtest_add_func("aic7880/host-dma-fault", test_host_dma_fault);
-    qtest_add_func("aic7880/host-dma-reset-pending",
-                   test_host_dma_reset_pending);
-    qtest_add_func("aic7880/host-dma-pci-reset-pending",
-                   test_host_dma_pci_reset_pending);
-    qtest_add_func("aic7880/host-dma-read-offsets", test_host_dma_read_offsets);
-    qtest_add_func("aic7880/host-dma-read-capacity",
-                   test_host_dma_read_capacity);
-    qtest_add_func("aic7880/host-dfdat-rejects-mixed-scsi",
-                   test_host_dfdat_rejects_mixed_scsi);
-    qtest_add_func("aic7880/dfdat-cdb-scsi-first", test_dfdat_cdb_scsi_first);
-    qtest_add_func("aic7880/dfdat-cdb-fifo-first", test_dfdat_cdb_fifo_first);
-    qtest_add_func("aic7880/dfdat-cdb-guards", test_dfdat_cdb_guards);
-    qtest_add_func("aic7880/host-fifo-scsi-in-stream",
-                   test_host_fifo_scsi_in_stream);
-    qtest_add_func("aic7880/host-dfdat-rejects-underrun",
-                   test_host_dfdat_rejects_underrun);
-    qtest_add_func("aic7880/host-dfdat-rejects-overrun",
-                   test_host_dfdat_rejects_overrun);
-    qtest_add_func("aic7880/host-dma-done-clears", test_host_dma_done_clears);
-    qtest_add_func("aic7880/host-dslattime-read", test_host_dslattime_read);
-    qtest_add_func("aic7880/host-dma-rejects-high-address-selection",
-                   test_host_dma_rejects_high_address_selection);
-    qtest_add_func("aic7880/host-dfdat-rejects-sfunct",
-                   test_host_dfdat_rejects_sfunct);
-    qtest_add_func("aic7880/host-dfdat-migrates", test_host_dfdat_migrates);
-    qtest_add_func("aic7880/host-dma-read-migrates",
-                   test_host_dma_read_migrates);
-    qtest_add_func("aic7880/host-dma-active-migration-refused",
-                   test_host_dma_active_migration_refused);
-    qtest_add_func("aic7880/host-dfdat-sequencer-port",
-                   test_host_dfdat_sequencer_port);
-    qtest_add_func("aic7880/host-fifo-rejects-scsi-selection",
-                   test_host_fifo_rejects_scsi_selection);
-    qtest_add_func("aic7880/o2-sibling-policy-default",
-                   test_o2_sibling_policy_default);
-    qtest_add_func("aic7880/o2-sibling-bar-repeats-last-slice",
-                   test_o2_sibling_bar_repeats_last_slice);
-    qtest_add_func("aic7880/o2-sibling-command-parity-readback",
-                   test_o2_sibling_command_parity_readback);
-    qtest_add_func("aic7880/o2-sibling-policy-requires-qtest",
-                   test_o2_sibling_policy_requires_qtest);
-    qtest_add_func("aic7880/o2-storage-requires-machine",
-                   test_o2_storage_diagnostic_requires_machine);
-    qtest_add_func("aic7880/o2-diagnostics-exclusive",
-                   test_o2_diagnostics_are_exclusive);
-    qtest_add_func("aic7880/sequencer-upload", test_sequencer_upload);
-    qtest_add_func("aic7880/workload-upload-1696",
-                   test_workload_upload_1696);
-    qtest_add_func("aic7880/workload-upload-1708",
-                   test_workload_upload_1708);
-    qtest_add_func("aic7880/workload-dma-scb-branch-clear",
-                   test_workload_dma_scb_branch_clear);
-    qtest_add_func("aic7880/workload-dma-scb-branch-set",
-                   test_workload_dma_scb_branch_set);
-    qtest_add_func("aic7880/dfcntrl-wideodd", test_dfcntrl_wideodd);
-    qtest_add_func("aic7880/internal-refusal-pci-status-clear",
-                   test_internal_refusal_keeps_pci_status_clear);
-    qtest_add_func("aic7880/pci-error-status-survives-chip-reset",
-                   test_pci_error_status_survives_chip_reset);
-    qtest_add_func("aic7880/host-faildis-readback", test_host_faildis_readback);
-    qtest_add_func("aic7880/pci-error-faildis", test_pci_error_faildis);
-    qtest_add_func("aic7880/host-pausedis-refusal", test_host_pausedis_refusal);
-    qtest_add_func("aic7880/internal-completion-ids",
-                   test_internal_completion_ids);
-    qtest_add_func("aic7880/deferred-dma-preserves-registers",
-                   test_deferred_dma_preserves_registers);
-    qtest_add_func("aic7880/diagnostic-unpause-cannot-complete",
-                   test_diagnostic_unpause_cannot_complete);
-    qtest_add_func("aic7880/sequencer-host-completion-memory",
-                   test_sequencer_host_completion_memory);
-    qtest_add_func("aic7880/workload-host-only-negative",
-                   test_workload_host_only_negative);
-    qtest_add_func("aic7880/sequencer-exec", test_sequencer_exec);
-    qtest_add_func("aic7880/old-sequencer-format",
-                   test_old_sequencer_format);
-    qtest_add_func("aic7880/old-shift-one", test_old_shift_one);
-    qtest_add_func("aic7880/old-rol-two", test_old_rol_two);
-    qtest_add_func("aic7880/old-shift-eight", test_old_shift_eight);
-    qtest_add_func("aic7880/old-shift-return", test_old_shift_return);
-    qtest_add_func("aic7880/old-shift-unsupported-control",
-                   test_old_shift_unsupported_control);
-    qtest_add_func("aic7880/old-shift-rejected-source",
-                   test_old_shift_rejected_source);
-    qtest_add_func("aic7880/old-alu-bytes", test_old_alu_bytes);
-    qtest_add_func("aic7880/old-alu-accumulator",
-                   test_old_alu_accumulator);
-    qtest_add_func("aic7880/old-xor-return", test_old_xor_return);
-    qtest_add_func("aic7880/old-alu-flags", test_old_alu_flags);
-    qtest_add_func("aic7880/old-adc-carry", test_old_adc_carry);
-    qtest_add_func("aic7880/old-flags-reset-host-write",
-                   test_old_flags_reset_and_host_write);
-    qtest_add_func("aic7880/old-flags-sequencer-write",
-                   test_old_flags_sequencer_write);
-    qtest_add_func("aic7880/old-flags-migrate", test_old_flags_migrate);
-    qtest_add_func("aic7880/old-alu-none-flags",
-                   test_old_alu_none_flags);
-    qtest_add_func("aic7880/old-alu-host-only-source",
-                   test_old_alu_host_only_source);
-    qtest_add_func("aic7880/old-alu-readonly-destination",
-                   test_old_alu_readonly_destination);
-    qtest_add_func("aic7880/public-sequencer-format",
-                   test_public_sequencer_format);
-    qtest_add_func("aic7880/sequencer-clocked-resume",
-                   test_sequencer_clocked_resume);
-    qtest_add_func("aic7880/sequencer-self-branch-resumes",
-                   test_sequencer_self_branch_resumes);
-    qtest_add_func("aic7880/sequencer-self-branch-cancel",
-                   test_sequencer_self_branch_cancel);
-    qtest_add_func("aic7880/sequencer-queue-wakes",
-                   test_sequencer_queue_wakes);
-    qtest_add_func("aic7880/sequencer-clocked-cancel",
-                   test_sequencer_clocked_cancel);
-    qtest_add_func("aic7880/sequencer-reset-restarts-after-pause",
-                   test_sequencer_reset_restarts_after_pause);
-    qtest_add_func("aic7880/sequencer-clocked-keeps-pc",
-                   test_sequencer_clocked_keeps_pc);
-    qtest_add_func("aic7880/sequencer-clocked-migrates",
-                   test_sequencer_clocked_migrates);
-    qtest_add_func("aic7880/dfstatus-park-engages",
-                   test_dfstatus_park_engages);
-    qtest_add_func("aic7880/dfstatus-park-unparkable-reference",
-                   test_dfstatus_park_unparkable_reference);
-    qtest_add_func("aic7880/dfstatus-park-wakes-on-bus-master",
-                   test_dfstatus_park_wakes_on_bus_master);
-    qtest_add_func("aic7880/dfstatus-park-two-instruction-loop",
-                   test_dfstatus_park_two_instruction_loop);
-    qtest_add_func("aic7880/dfstatus-park-wakes-on-backend-transfer",
-                   test_dfstatus_park_wakes_on_backend_transfer);
-    qtest_add_func("aic7880/dfstatus-park-negative-controls",
-                   test_dfstatus_park_negative_controls);
-    qtest_add_func("aic7880/dfstatus-park-stale-status-recomputes",
-                   test_dfstatus_park_stale_status_recomputes);
-    qtest_add_func("aic7880/dfstatus-park-matches-clocked-reference",
-                   test_dfstatus_park_matches_clocked_reference);
-    qtest_add_func("aic7880/dfstatus-park-clocked-reference-never-waits",
-                   test_dfstatus_park_clocked_reference_never_waits);
-    qtest_add_func("aic7880/dfstatus-park-indirect-source",
-                   test_dfstatus_park_indirect_source);
-    qtest_add_func("aic7880/dfstatus-park-lifecycle",
-                   test_dfstatus_park_lifecycle);
-    qtest_add_func("aic7880/dfstatus-park-migrates",
-                   test_dfstatus_park_migrates);
-    qtest_add_func("aic7880/dfstatus-park-refused-save",
-                   test_dfstatus_park_refused_save);
-    qtest_add_func("aic7880/old-branch-high-address",
-                   test_old_branch_high_address);
-    qtest_add_func("aic7880/sequencer-interrupt-code",
-                   test_sequencer_interrupt_code);
-    qtest_add_func("aic7880/or-return", test_or_return);
-    qtest_add_func("aic7880/or-return-pauses", test_or_return_pauses_at_caller);
-    qtest_add_func("aic7880/or-return-without-call",
-                   test_or_return_without_call);
-    qtest_add_func("aic7880/scb-pages", test_scb_pages_and_sequencer_access);
-    qtest_add_func("aic7880/scb-auto", test_scb_auto_addressing);
-    qtest_add_func("aic7880/queue-in-trace", test_queue_in_trace);
-    qtest_add_func("aic7880/queue-in", test_queue_in_requires_sequencer);
-    qtest_add_func("aic7880/indirect-source",
-                   test_indirect_source_advances_index);
-    qtest_add_func("aic7880/indirect-sequencer-sources",
-                   test_indirect_sequencer_sources);
-    qtest_add_func("aic7880/sequencer-fault-trace",
-                   test_sequencer_fault_trace);
-    qtest_add_func("aic7880/dindex-latch", test_dindex_latch);
-    qtest_add_func("aic7880/dindir-scratch-writes",
-                   test_dindir_scratch_writes);
-    qtest_add_func("aic7880/dindir-independent-pointers",
-                   test_dindir_independent_pointers);
-    qtest_add_func("aic7880/dindir-equal-scratch-indexes",
-                   test_dindir_equal_scratch_indexes);
-    qtest_add_func("aic7880/dindir-equal-haddr-indexes",
-                   test_dindir_equal_haddr_indexes);
-    qtest_add_func("aic7880/dindir-equal-sblkctl-unsupported",
-                   test_dindir_equal_sblkctl_unsupported);
-    qtest_add_func("aic7880/dindir-equal-hcnt-unsupported",
-                   test_dindir_equal_hcnt_unsupported);
-    qtest_add_func("aic7880/dindir-special-destinations",
-                   test_dindir_special_destinations);
-    qtest_add_func("aic7880/dindir-access-restrictions",
-                   test_dindir_access_restrictions);
-    qtest_add_func("aic7880/dindir-rejects-sindex-target",
-                   test_dindir_rejects_sindex_target);
-    qtest_add_func("aic7880/dindir-rejects-dindex-target",
-                   test_dindir_rejects_dindex_target);
-    qtest_add_func("aic7880/dindir-unmodeled-target",
-                   test_dindir_unmodeled_target);
-    qtest_add_func("aic7880/dindex-resets", test_dindex_resets);
-    qtest_add_func("aic7880/dindir-migrates", test_dindir_migrates);
-    qtest_add_func("aic7880/queue-reset", test_queue_reset_and_reuse);
-    qtest_add_func("aic7880/conditional-branches",
-                   test_conditional_branches);
-    qtest_add_func("aic7880/jc-branch-transfer",
-                   test_jc_branch_transfer);
-    qtest_add_func("aic7880/jnc-branch-transfer",
-                   test_jnc_branch_transfer);
-    qtest_add_func("aic7880/accumulator-immediate",
-                   test_accumulator_immediate_source);
-    qtest_add_func("aic7880/rejected-branch-source",
-                   test_rejected_branch_does_not_read_source);
-    qtest_add_func("aic7880/return-write-pauses",
-                   test_return_write_pauses_at_caller);
-    qtest_add_func("aic7880/failed-return-stays",
-                   test_failed_return_keeps_subroutine_pc);
-    qtest_add_func("aic7880/return-cannot-reset-host-control",
-                   test_return_cannot_reset_host_control);
-    qtest_add_func("aic7880/host-completion-ownership",
-                   test_sequencer_cannot_pop_host_completion);
-    qtest_add_func("aic7880/other-host-only-sources",
-                   test_other_host_only_sequencer_sources);
-    qtest_add_func("aic7880/host-interrupt-ownership",
-                   test_sequencer_cannot_clear_host_interrupt);
-    qtest_add_func("aic7880/assembler-return-none",
-                   test_assembler_return_to_none);
-    qtest_add_func("aic7880/jmp-transfer", test_jmp_transfer);
-    qtest_add_func("aic7880/call-transfer", test_call_transfer);
-    qtest_add_func("aic7880/branch-host-only-source",
-                   test_branch_host_only_source);
-    qtest_add_func("aic7880/call-pointer-arithmetic",
-                   test_call_pointer_arithmetic);
-    qtest_add_func("aic7880/four-nested-calls", test_four_nested_calls);
-    qtest_add_func("aic7880/circular-call-stack", test_circular_call_stack);
-    qtest_add_func("aic7880/paused-call-migrates",
-                   test_paused_call_migrates);
-    qtest_add_func("aic7880/breakpoint",
-                   test_breakpoint_pause_and_interrupt);
-    qtest_add_func("aic7880/breakpoint-mask-after-error",
-                   test_breakpoint_mask_after_error);
-    qtest_add_func("aic7880/breakpoint-address-bits",
-                   test_breakpoint_address_bits);
-    qtest_add_func("aic7880/breakpoint-mask-migrates",
-                   test_breakpoint_mask_migrates);
-    qtest_add_func("aic7880/pci-error-mask-migrates",
-                   test_pci_error_mask_migrates);
-    qtest_add_func("aic7880/status-message-phases",
-                   test_status_message_phases);
-    qtest_add_func("aic7880/checkpoint-expires-at-backend-buffer",
-                   test_checkpoint_expires_at_backend_buffer);
-    qtest_add_func("aic7880/expected-phase-reset-and-bus-free",
-                   test_expected_phase_clears_on_reset_and_bus_free);
-    qtest_add_func("aic7880/pio-wrong-direction", test_pio_wrong_direction);
-    qtest_add_func("aic7880/negotiated-rate-moves-data",
-                   test_negotiated_rate_moves_data);
-    qtest_add_func("aic7880/peer-disconnect-boundaries",
-                   test_peer_disconnect_boundaries);
-    qtest_add_func("aic7880/message-refused-lengths",
-                   test_message_refused_lengths);
-    qtest_add_func("aic7880/peer-disconnected-nexus",
-                   test_peer_disconnected_nexus);
-    qtest_add_func("aic7880/pending-reply-migrates",
-                   test_pending_reply_migrates);
-    qtest_add_func("aic7880/pio-incoming-phase-qualification",
-                   test_pio_incoming_phase_qualification);
-    qtest_add_func("aic7880/software-attention-precommand",
-                   test_software_attention_precommand);
-    qtest_add_func("aic7880/message-negotiation",
-                   test_message_negotiation);
-    qtest_add_func("aic7880/message-negotiation-twice",
-                   test_message_negotiation_twice);
-    qtest_add_func("aic7880/pio-request-phase-qualification",
-                   test_pio_request_phase_qualification);
-    qtest_add_func("aic7880/attention-selection-phase",
-                   test_attention_selection_phase);
-    qtest_add_func("aic7880/attention-identify-clear-order",
-                   test_attention_identify_clear_order);
-    qtest_add_func("aic7880/attention-identify-notifies-pio-ready",
-                   test_attention_identify_notifies_pio_ready);
-    qtest_add_func("aic7880/attention-rearm-after-bus-free",
-                   test_attention_rearm_after_bus_free);
-    qtest_add_func("aic7880/attention-full-template-without-peer",
-                   test_attention_full_template_without_peer);
-    qtest_add_func("aic7880/peer-reselection-status-and-irq",
-                   test_peer_reselection_status_and_irq);
-    qtest_add_func("aic7880/peer-data-in-parity",
-                   test_peer_data_in_parity);
-    qtest_add_func("aic7880/peer-parity-latches-across-bus-free",
-                   test_peer_parity_latches_across_bus_free);
-    qtest_add_func("aic7880/peer-channel-clear-preserves-held-data",
-                   test_peer_channel_clear_preserves_held_data);
-    qtest_add_func("aic7880/peer-bad-sample-survives-bus-free",
-                   test_peer_bad_sample_survives_bus_free);
-    qtest_add_func("aic7880/peer-reselection-rejects-selection-and-wide-id",
-                   test_peer_reselection_rejects_selection_and_wide_id);
-    qtest_add_func("aic7880/peer-reselection-mask-and-busy",
-                   test_peer_reselection_mask_and_busy);
-    qtest_add_func("aic7880/peer-parity-irq-and-resets",
-                   test_peer_parity_irq_and_resets);
-    qtest_add_func("aic7880/peer-status-fault-stops-completion",
-                   test_peer_status_fault_stops_completion);
-    qtest_add_func("aic7880/peer-message-in-parity",
-                   test_peer_message_in_parity);
-    qtest_add_func("aic7880/peer-migration-boundary",
-                   test_peer_migration_boundary);
-    qtest_add_func("aic7880/attention-rejects-messages",
-                   test_attention_rejects_messages);
-    qtest_add_func("aic7880/attention-rejects-controls",
-                   test_attention_rejects_controls);
-    qtest_add_func("aic7880/attention-no-target-and-resets",
-                   test_attention_no_target_and_resets);
-    qtest_add_func("aic7880/attention-pending-migration-refused",
-                   test_attention_pending_migration_refused);
-    qtest_add_func("aic7880/spioen-gates-input",
-                   test_spioen_gates_input_phases);
-    qtest_add_func("aic7880/dfon-latch-and-reset",
-                   test_dfon_latch_and_reset);
-    qtest_add_func("aic7880/fast20-control", test_fast20_control);
-    qtest_add_func("aic7880/dfon-rejects-other-controls",
-                   test_dfon_rejects_other_controls);
-    qtest_add_func("aic7880/direction-latch",
-                   test_direction_latches_while_dma_enabled);
-    qtest_add_func("aic7880/transfer-control-resets",
-                   test_transfer_control_resets);
-    qtest_add_func("aic7880/partial-fifo-flush", test_partial_fifo_flush);
-    qtest_add_func("aic7880/auto-fifo-flush",
-                   test_auto_fifo_flush_after_host_dma_resumes);
-    qtest_add_func("aic7880/auto-flush-disabled",
-                   test_auto_flush_disable_keeps_manual_flush);
-    qtest_add_func("aic7880/auto-flush-pci-error",
-                   test_auto_flush_failed_pci_write);
-    qtest_add_func("aic7880/auto-flush-phase-mismatch",
-                   test_phase_mismatch_requests_fifo_flush);
-    qtest_add_func("aic7880/auto-flush-phase-disabled",
-                   test_phase_mismatch_disable_requires_manual_flush);
-    qtest_add_func("aic7880/auto-flush-phase-host-active",
-                   test_phase_mismatch_flushes_with_host_dma_active);
-    qtest_add_func("aic7880/auto-flush-reset",
-                   test_auto_flush_disable_reset);
-    qtest_add_func("aic7880/phase-change-without-mismatch",
-                   test_phase_change_without_mismatch_is_unsupported);
-    qtest_add_func("aic7880/partial-fifo-unaligned-host-address",
-                   test_partial_fifo_unaligned_host_address);
-    qtest_add_func("aic7880/partial-fifo-flush-while-dma-disabled",
-                   test_partial_fifo_flush_while_dma_disabled);
-    qtest_add_func("aic7880/partial-fifo-flush-after-direction-change",
-                   test_partial_fifo_flush_after_direction_change);
-    qtest_add_func("aic7880/partial-fifo-flush-without-bus-master",
-                   test_partial_fifo_flush_without_bus_master);
-    qtest_add_func("aic7880/partial-fifo-reset", test_partial_fifo_reset);
-    qtest_add_func("aic7880/pending-fifo-chip-reset",
-                   test_pending_fifo_chip_reset);
-    qtest_add_func("aic7880/partial-fifo-clear-channel",
-                   test_partial_fifo_clear_channel);
-    qtest_add_func("aic7880/setup-control-readback-and-reset",
-                   test_setup_control_readback_and_reset);
-    qtest_add_func("aic7880/setup-selection-timeout-mask",
-                   test_setup_selection_timeout_mask);
-    qtest_add_func("aic7880/selection-timeout-scsiint-latch",
-                   test_selection_timeout_scsiint_latch);
-    qtest_add_func("aic7880/bus-free-scsiint-latch",
-                   test_bus_free_scsiint_latch);
-    qtest_add_func("aic7880/selection-timeout-scsiint-latch-migrates",
-                   test_selection_timeout_scsiint_latch_migrates);
-    qtest_add_func("aic7880/selection-timer-intervals",
-                   test_selection_timer_intervals);
-    qtest_add_func("aic7880/selection-timer-late-enable",
-                   test_selection_timer_late_enable);
-    qtest_add_func("aic7880/selection-timer-reconfigure",
-                   test_selection_timer_reconfigure);
-    qtest_add_func("aic7880/selection-timer-migrates",
-                   test_selection_timer_migrates);
-    qtest_add_func("aic7880/selection-timer-cancel",
-                   test_selection_timer_cancel);
-    qtest_add_func("aic7880/unmasked-selection-timeout",
-                   test_unmasked_selection_timeout);
-    qtest_add_func("aic7880/unsupported-scsi-controls",
-                   test_unsupported_scsi_controls);
-    qtest_add_func("aic7880/manual-command-unsupported",
-                   test_manual_command_path_is_unsupported);
-    qtest_add_func("aic7880/reset-and-interrupt",
-                   test_reset_and_interrupt_level);
-    qtest_add_func("aic7880/reset-posted-completion",
-                   test_reset_discards_posted_completion);
-    qtest_add_func("aic7880/missing-target", test_missing_target);
-    qtest_add_func("aic7880/bad-opcode", test_bad_sequencer_opcode);
-    qtest_add_func("aic7880/pci-admission-keeps-abort-pending",
-                   test_pci_admission_keeps_abort_pending);
-    qtest_add_func("aic7880/coupled-pci-admission",
-                   test_coupled_pci_admission);
-    qtest_add_func("aic7880/dma-requires-bus-master",
-                   test_dma_requires_bus_master);
-    qtest_add_func("aic7880/identify-lun-routing", test_identify_lun_routing);
-    qtest_add_func("aic7880/disconnect/reselect", test_disconnect_reselect);
-    qtest_add_func("aic7880/disconnect/tagged-queue", test_tagged_queue);
-    qtest_add_func("aic7880/disconnect/selection-waits",
-                   test_selection_waits_for_reselection);
-    qtest_add_func("aic7880/reset/read-outstanding",
-                   test_reset_with_read_outstanding);
-    qtest_add_func("aic7880/reset/two-reads-outstanding",
-                   test_reset_with_two_reads_outstanding);
-    qtest_add_func("aic7880/disconnect/abort-tag-clear-queue",
-                   test_abort_tag_and_clear_queue);
-    qtest_add_func("aic7880/disconnect/abort-without-identify",
-                   test_abort_without_identify);
-    qtest_add_func("aic7880/disconnect/attention-on-reselection",
-                   test_attention_on_reselection);
-    qtest_add_func("aic7880/disconnect/sense-with-queue",
-                   test_sense_with_queue_outstanding);
-    qtest_add_func("aic7880/disconnect/bus-device-reset-luns",
-                   test_bus_device_reset_every_lun);
-    qtest_add_func("aic7880/bit-bucket", test_bit_bucket);
-    qtest_add_func("aic7880/cd-block-size-change", test_cd_block_size_change);
-    qtest_add_func("aic7880/data-overrun/interrupt",
-                   test_data_overrun_interrupt);
-    qtest_add_data_func("aic7880/data-overrun/in", GINT_TO_POINTER(0),
-                        test_data_overrun);
-    qtest_add_data_func("aic7880/data-overrun/out", GINT_TO_POINTER(1),
-                        test_data_overrun);
-    qtest_add_func("aic7880/data-underrun", test_data_underrun);
-    qtest_add_data_func("aic7880/data-dma-off/in", GINT_TO_POINTER(0),
-                        test_data_dma_off);
-    qtest_add_data_func("aic7880/data-dma-off/out", GINT_TO_POINTER(1),
-                        test_data_dma_off);
-    qtest_add_func("aic7880/message-parity-error", test_message_parity_error);
-    qtest_add_func("aic7880/message-initiator-error",
-                   test_initiator_detected_error);
-    qtest_add_func("aic7880/host-driver-writes", test_host_driver_writes);
-    qtest_add_func("aic7880/disconnect/armed-selection-migrates",
-                   test_armed_selection_migrates);
-    qtest_add_func("aic7880/disconnect/held-sense-length",
-                   test_held_sense_length_is_checked);
-    qtest_add_func("aic7880/message/parity-error-nothing-sent",
-                   test_parity_error_with_nothing_sent);
-    qtest_add_func("aic7880/bit-bucket/manual-ack",
-                   test_bit_bucket_manual_ack);
-    qtest_add_func("aic7880/bit-bucket/between-buffers",
-                   test_bit_bucket_between_buffers);
-    qtest_add_func("aic7880/disconnect/sense-before-report",
-                   test_sense_of_a_command_not_yet_reported);
-    qtest_add_func("aic7880/disconnect/busfree-over-selection",
-                   test_busfree_latched_over_selection);
-    qtest_add_func("aic7880/disconnect/data-reads",
-                   test_data_reads_never_stop);
-    qtest_add_func("aic7880/attention/phase/cdb",
-                   test_attention_in_cdb);
-    qtest_add_func("aic7880/attention/phase/before-data",
-                   test_attention_before_data);
-    qtest_add_func("aic7880/attention/phase/status",
-                   test_attention_in_status);
-    qtest_add_func("aic7880/attention/phase/command-complete",
-                   test_attention_on_command_complete);
-    qtest_add_func("aic7880/attention/phase/disconnect",
-                   test_attention_on_disconnect);
-    qtest_add_func("aic7880/attention/phase/reselected-data",
-                   test_attention_in_reselected_data);
-    qtest_add_func("aic7880/attention/phase/migration-refused",
-                   test_attention_migration_refused);
-    qtest_add_data_func("aic7880/attention/phase/data-in",
-                        GINT_TO_POINTER(0), test_attention_in_data);
-    qtest_add_data_func("aic7880/attention/phase/data-out",
-                        GINT_TO_POINTER(1), test_attention_in_data);
-    qtest_add_func("aic7880/attention/refused-dma",
-                   test_attention_after_refused_dma);
-    qtest_add_func("aic7880/disconnect/unplug-status-waiting",
-                   test_unplug_with_status_waiting);
-    qtest_add_func("aic7880/disconnect/unplug-controller",
-                   test_unplug_controller_with_status_waiting);
-    qtest_add_data_func("aic7880/disconnect/media-change",
-                        GINT_TO_POINTER(0),
-                        test_media_change_after_request_sense);
-    qtest_add_data_func("aic7880/disconnect/media-change-held",
-                        GINT_TO_POINTER(1),
-                        test_media_change_after_request_sense);
-    qtest_add_func("aic7880/attention/two-messages",
-                   test_attention_two_messages);
-    qtest_add_func("aic7880/attention/second-identify",
-                   test_attention_second_identify);
-    qtest_add_func("aic7880/message-parity-error-tagged",
-                   test_message_parity_error_tagged);
-    qtest_add_func("aic7880/attention/device-unplugged",
-                   test_attention_device_unplugged);
-    qtest_add_func("aic7880/attention/between-buffers",
-                   test_attention_between_buffers);
-    qtest_add_func("aic7880/attention/abort-with-queue",
-                   test_attention_abort_with_queue);
-    qtest_add_func("aic7880/disconnect/migrate-unplugged",
-                   test_migrate_unplugged_disconnect);
-    qtest_add_func("aic7880/disconnect/migrate-complete-pending",
-                   test_migrate_complete_pending);
-    qtest_add_func("aic7880/disconnect/migrate-held-sense",
-                   test_migrate_held_sense);
-    qtest_add_func("aic7880/disconnect/held-selection-fifo-data",
-                   test_held_selection_with_fifo_data);
-    qtest_add_func("aic7880/reset/recovers-stopped-chip",
-                   test_reset_recovers_a_stopped_chip);
-    qtest_add_func("aic7880/bus-reset/illegal-opcode",
-                   test_illegal_opcode_survives_bus_reset);
-    qtest_add_func("aic7880/reset/timeout-running-sequencer",
-                   test_timeout_reset_of_running_sequencer);
-    qtest_add_func("aic7880/disconnect/dropped",
-                   test_disconnected_command_is_dropped);
-    qtest_add_func("aic7880/narrow-connection-id-eight-times-out",
-                   test_narrow_connection_id_eight_times_out);
-    qtest_add_func("aic7880/lun-nexus-migrates-before-cdb",
-                   test_lun_nexus_migrates_before_cdb);
-    qtest_add_func("aic7880/inquiry-via-sequencer", test_inquiry_via_sequencer);
-    qtest_add_func("aic7880/selected-inquiry-first-segment",
-                   test_selected_inquiry_first_segment);
-    qtest_add_func("aic7880/selected-inquiry-buffer-migration-refused",
-                   test_selected_inquiry_buffer_migration_refused);
-    qtest_add_func("aic7880/selected-inquiry-second-segment-fault",
-                   test_selected_inquiry_second_segment_fault);
-    qtest_add_func("aic7880/selected-inquiry-two-segments",
-                   test_selected_inquiry_two_segments);
-    qtest_add_func("aic7880/short-inquiry-phase-mismatch-flush",
-                   test_short_inquiry_phase_mismatch_flush);
-    qtest_add_func("aic7880/short-inquiry-reset-reuses-target",
-                   test_short_inquiry_reset_reuses_target);
-    qtest_add_func("aic7880/short-inquiry-target-requires-qtest",
-                   test_short_inquiry_target_requires_qtest);
-    qtest_add_func("aic7880/read-write-via-sequencer",
-                   test_read_write_via_sequencer);
-    qtest_add_func("aic7880/read-callback-buffers-stream",
-                   test_read_callback_buffers_stream);
-    qtest_add_func("aic7880/read-write-two-segments",
-                   test_read_write_two_segments);
-    qtest_add_func("aic7880/sg-two-elements", test_sg_two_elements);
-    qtest_add_func("aic7880/sg-eight-elements", test_sg_eight_elements);
-    qtest_add_func("aic7880/fifo-reset-cancels-pending-write-data",
-                   test_fifo_reset_cancels_pending_write_data);
-    qtest_add_func("aic7880/empty-fifo-flush-during-request",
-                   test_empty_fifo_flush_during_request);
-    qtest_add_func("aic7880/coupled-read-host-stall",
-                   test_coupled_read_host_stall);
-    qtest_add_func("aic7880/coupled-cd-host-stall",
-                   test_coupled_cd_host_stall);
-    qtest_add_func("aic7880/coupled-fifo-reset-pending",
-                   test_coupled_fifo_reset_pending);
-    qtest_add_func("aic7880/coupled-write-prefetch",
-                   test_coupled_write_prefetch);
-    qtest_add_func("aic7880/coupled-read-failed-prefix",
-                   test_coupled_read_failed_prefix);
-    qtest_add_func("aic7880/coupled-write-failed-read",
-                   test_coupled_write_failed_read);
-    qtest_add_func("aic7880/coupled-zero-data-keeps-host-count",
-                   test_coupled_zero_data_keeps_host_count);
-    qtest_add_func("aic7880/scsi-reset-out", test_scsi_reset_out);
-    qtest_add_func("aic7880/independent-functions", test_independent_functions);
-    qtest_add_func("aic7880/reset-cancels-busy",
-                   test_reset_cancels_busy_request);
-    qtest_add_func("aic7880/pci-reset-cancels-busy",
-                   test_pci_reset_cancels_busy_request);
-    qtest_add_func("aic7880/paused-state-migrates", test_paused_state_migrates);
-    qtest_add_func("aic7880/manual/status-ack", test_manual_status_ack);
-    qtest_add_func("aic7880/manual/signals", test_manual_signals);
-    qtest_add_func("aic7880/manual/inquiry", test_manual_inquiry);
-    qtest_add_func("aic7880/manual/modes", test_manual_modes);
-    qtest_add_func("aic7880/manual/explicit-incoming-ack",
-                   test_explicit_incoming_ack);
-    qtest_add_func("aic7880/manual/explicit-after-automatic-read",
-                   test_explicit_ack_after_automatic_read);
-    qtest_add_func("aic7880/manual/explicit-consecutive-messages",
-                   test_explicit_ack_consecutive_messages);
-    qtest_add_func("aic7880/manual/explicit-delayed-message",
-                   test_explicit_ack_delayed_message);
-    qtest_add_func("aic7880/manual/explicit-readiness-clears",
-                   test_explicit_ack_readiness_clears);
-    qtest_add_func("aic7880/manual/explicit-ownership",
-                   test_explicit_ack_ownership);
-    qtest_add_func("aic7880/manual/explicit-interrupts",
-                   test_explicit_ack_interrupts);
-    qtest_add_func("aic7880/manual/mode-exclusion", test_manual_mode_exclusion);
-    qtest_add_func("aic7880/manual/sample-channel-clear",
-                   test_manual_sample_channel_clear);
-    qtest_add_func("aic7880/manual/file-data", test_manual_file_data);
-    qtest_add_func("aic7880/manual/phase-ack-order",
-                   test_manual_phase_ack_order);
-    qtest_add_func("aic7880/manual/interrupts", test_manual_interrupts);
-    qtest_add_func("aic7880/manual/channel-counters",
-                   test_manual_channel_counters);
-    qtest_add_func("aic7880/manual/automatic-channel-clear",
-                   test_automatic_channel_clear);
-    qtest_add_func("aic7880/manual/automatic-channel-mode-change",
-                   test_automatic_channel_mode_change);
-    qtest_add_func("aic7880/manual/refusals", test_manual_refusals);
-    qtest_add_func("aic7880/manual/unpaused-host", test_manual_unpaused_host);
-    qtest_add_func("aic7880/manual/target-delay", test_manual_target_delay);
-    qtest_add_func("aic7880/manual/resets", test_manual_resets);
-    qtest_add_func("aic7880/manual/pending-migration",
-                   test_manual_pending_migration);
-    qtest_add_func("aic7880/manual/bus-free-pending-migration",
-                   test_manual_bus_free_pending_migration);
-    qtest_add_func("aic7880/manual/host-command-refused",
-                   test_manual_host_command_refused);
-    qtest_add_func("aic7880/manual/dma-owned-refused",
-                   test_manual_dma_owned_refused);
-    qtest_add_func("aic7880/manual/negotiated-rate",
-                   test_manual_negotiated_rate);
-    qtest_add_func("aic7880/manual/unrelated-interrupt",
-                   test_manual_unrelated_interrupt);
-    qtest_add_func("aic7880/manual/disconnected-refused",
-                   test_manual_disconnected_refused);
-    qtest_add_func("aic7880/manual/nonempty-fifo-refused",
-                   test_manual_nonempty_fifo_refused);
-    qtest_add_func("aic7880/manual/selection-bus-free",
-                   test_manual_selection_bus_free);
-    qtest_add_func("aic7880/manual/attention-atomic",
-                   test_manual_attention_atomic);
-    qtest_add_func("aic7880/manual/attention-precommand",
-                   test_manual_attention_precommand);
-    qtest_add_func("aic7880/manual/attention-incoming",
-                   test_manual_attention_incoming);
-    qtest_add_func("aic7880/manual/attention-outgoing",
-                   test_manual_attention_outgoing);
-    qtest_add_func("aic7880/manual/attention-late-cdb",
-                   test_manual_attention_late_cdb);
-    qtest_add_func("aic7880/manual/attention-disconnected",
-                   test_manual_attention_disconnected);
-    qtest_add_func("aic7880/manual/attention-ack-refused",
-                   test_manual_attention_ack_refused);
-    qtest_add_func("aic7880/manual/attention-resets",
-                   test_manual_attention_resets);
+    add_case("aic7880/command-dma/inquiry", test_command_dma_inquiry);
+    add_case("aic7880/command-dma/preserves-pio-clears",
+             test_command_dma_preserves_pio_clears);
+    add_case("aic7880/command-dma/done", test_command_dma_done);
+    add_case("aic7880/command-dma/zero-done-irq",
+             test_command_dma_zero_done_irq);
+    add_case("aic7880/command-dma/offsets", test_command_dma_offsets);
+    add_case("aic7880/command-dma/short-counts",
+             test_command_dma_short_counts);
+    add_case("aic7880/command-dma/lengths", test_command_dma_lengths);
+    add_case("aic7880/command-dma/migration",
+             test_command_dma_migration);
+    add_case("aic7880/command-dma/reset",
+             test_command_dma_reset);
+    add_case("aic7880/command-dma/admission",
+             test_command_dma_admission);
+    add_case("aic7880/command-dma/zero-and-invalid",
+             test_command_dma_zero_and_invalid);
+    add_case("aic7880/command-dma/phase-and-rate",
+             test_command_dma_phase_and_rate);
+    add_case("aic7880/command-dma/pio-ownership",
+             test_command_dma_pio_ownership);
+    add_case("aic7880/command-dma/full-and-empty",
+             test_command_dma_full_and_empty);
+    add_case("aic7880/command-dma/excess-counts",
+             test_command_dma_excess_counts);
+    add_case("aic7880/function-registers/constants",
+             test_function_constants);
+    add_case("aic7880/function-registers/selectors",
+             test_function1_selectors);
+    add_case("aic7880/function-registers/alu", test_function1_alu);
+    add_case("aic7880/function-registers/none-return",
+             test_function_none_return);
+    add_case("aic7880/function-registers/access", test_function_access);
+    add_case("aic7880/function-registers/refusals",
+             test_function_refusals);
+    add_case("aic7880/function-registers/state", test_function1_state);
+    add_case("aic7880/internal-scb-pointer/migrates",
+             test_internal_scb_pointer_migrates);
+    add_case("aic7880/internal-scb-pointer/reset",
+             test_internal_scb_pointer_reset);
+    add_case("aic7880/internal-scb-alias/host",
+             test_internal_scb_alias_host);
+    add_case("aic7880/internal-scb-alias/sequencer",
+             test_internal_scb_alias_sequencer);
+    add_case("aic7880/internal-scb-alias/auto",
+             test_internal_scb_alias_auto);
+    add_case("aic7880/internal-scb-alias/bounds",
+             test_internal_scb_alias_bounds);
+    add_case("aic7880/internal-scb-alias/queue-limits",
+             test_internal_scb_alias_queue_limits);
+    add_case("aic7880/device-space/id-alias", test_device_space_id_alias);
+    add_case("aic7880/device-space/dscommand-mirror",
+             test_dscommand_mirrors_pci_command);
+    add_case("aic7880/device-space/dscommand-controls",
+             test_dscommand_stores_controls);
+    add_case("aic7880/memory-port/seectl", test_seectl_without_seeprom);
+    add_case("aic7880/memory-port/brdctl",
+             test_brdctl_without_board_logic);
+    add_case("aic7880/memory-port/sleepctl-0x1c",
+             test_sleepctl_register_0x1c);
+    add_case("aic7880/external-scb-capacity", test_external_scb_capacity);
+    add_case("aic7880/external-scb-queues", test_external_scb_queues);
+    add_case("aic7880/external-scb-auto", test_external_scb_auto);
+    add_case("aic7880/external-scb-parity", test_external_scb_parity);
+    add_case("aic7880/external-scb-parity-rmw",
+             test_external_scb_parity_rmw);
+    add_case("aic7880/external-scb-parity-holds-pause",
+             test_external_scb_parity_holds_pause);
+    add_case("aic7880/external-scb-parity-other-errors",
+             test_external_scb_parity_other_errors);
+    add_case("aic7880/external-scb-widths", test_external_scb_widths);
+    add_case("aic7880/external-scb-reset", test_external_scb_reset);
+    add_data_case("aic7880/external-scb-migrates/1k",
+                  GUINT_TO_POINTER(1024), test_external_scb_migrates);
+    add_data_case("aic7880/external-scb-migrates/8k",
+                  GUINT_TO_POINTER(8192), test_external_scb_migrates);
+    add_case("aic7880/external-scb-configuration",
+             test_external_scb_configuration);
+    add_case("aic7880/external-scb-migration-mismatch",
+             test_external_scb_migration_mismatch);
+    add_case("aic7880/pci-identity", test_identity);
+    add_case("aic7880/wide/registers", test_wide_registers);
+    add_case("aic7880/wide/width-atomicity", test_wide_width_atomicity);
+    add_case("aic7880/wide/target-routing", test_wide_target_routing);
+    add_case("aic7880/wide/own-id", test_wide_own_id);
+    add_case("aic7880/wide/selection-intervals",
+             test_wide_selection_intervals);
+    add_case("aic7880/wide/timer-controls", test_wide_timer_controls);
+    add_case("aic7880/wide/connection", test_wide_connection);
+    add_case("aic7880/wide/resets", test_wide_resets);
+    add_case("aic7880/wide/pending-migration",
+             test_wide_pending_migration);
+    add_case("aic7880/wide/topology-limits", test_wide_topology_limits);
+    add_case("aic7880/wide/selected-reprogramming",
+             test_wide_selected_reprogramming);
+    add_case("aic7880/wide/lun-routing", test_wide_lun_routing);
+    add_case("aic7880/wide/file-data", test_wide_file_data);
+    add_case("aic7880/wide/negotiation", test_wide_negotiation);
+    add_case("aic7880/wide/data-rates", test_wide_data_rates);
+    add_case("aic7880/wide/status-migration", test_wide_status_migration);
+    add_case("aic7880/wide/invalid-migration",
+             test_wide_invalid_migration);
+    add_case("aic7880/wide/unselected-and-incoming",
+             test_wide_unselected_and_incoming);
+    add_case("aic7880/wide/controller-isolation",
+             test_wide_controller_isolation);
+    add_case("aic7880/dspcistatus-selector",
+             test_dspcistatus_selector);
+    add_case("aic7880/dspcistatus-resets", test_dspcistatus_resets);
+    add_case("aic7880/dspcistatus-migrates", test_dspcistatus_migrates);
+    add_case("aic7880/dspcistatus-sequencer-rejected",
+             test_dspcistatus_rejects_sequencer_access);
+    add_case("aic7880/dspcistatus-host-words-rejected",
+             test_dspcistatus_rejects_host_words);
+    add_case("aic7880/host-dfdat-byte-port", test_host_dfdat_byte_port);
+    add_case("aic7880/host-address-loads-scsi-address",
+             test_host_address_loads_scsi_address);
+    add_case("aic7880/reserved-host-count-byte",
+             test_reserved_host_count_byte);
+    add_case("aic7880/reserved-host-count-sequencer-reads",
+             test_reserved_host_count_sequencer_reads);
+    add_case("aic7880/reserved-host-count-sequencer-writes",
+             test_reserved_host_count_sequencer_writes);
+    add_case("aic7880/host-dma-memory-to-fifo",
+             test_host_dma_memory_to_fifo);
+    add_case("aic7880/host-dma-four-byte-offset",
+             test_host_dma_four_byte_offset);
+    add_case("aic7880/host-dma-offset-four-28",
+             test_host_dma_offset_four_28);
+    add_case("aic7880/host-fifo-partial-words",
+             test_host_fifo_partial_words);
+    add_case("aic7880/fifo-start-thresholds", test_fifo_start_thresholds);
+    add_case("aic7880/fifo-threshold-pending-admission",
+             test_fifo_threshold_pending_admission);
+    add_case("aic7880/fifo-threshold-migrates",
+             test_fifo_threshold_migrates);
+    add_case("aic7880/fifo-threshold-selector-change",
+             test_fifo_threshold_selector_change);
+    add_case("aic7880/host-dma-fifo-to-memory",
+             test_host_dma_fifo_to_memory);
+    add_case("aic7880/host-dma-short-word-flush",
+             test_host_dma_short_word_flush);
+    add_case("aic7880/host-dma-short-word-fault",
+             test_host_dma_short_word_fault);
+    add_case("aic7880/host-dma-short-word-master-enable",
+             test_host_dma_short_word_master_enable);
+    add_case("aic7880/host-dma-write-offsets",
+             test_host_dma_write_offsets);
+    add_case("aic7880/host-dma-write-capacity",
+             test_host_dma_write_capacity);
+    add_case("aic7880/host-dma-write-failed-prefix",
+             test_host_dma_write_failed_prefix);
+    add_case("aic7880/host-dma-short-reads", test_host_dma_short_reads);
+    add_case("aic7880/host-dma-address-endpoint",
+             test_host_dma_address_endpoint);
+    add_case("aic7880/host-dma-zero-count", test_host_dma_zero_count);
+    add_case("aic7880/host-dma-pci-command-inhibits",
+             test_host_dma_pci_command_inhibits);
+    add_case("aic7880/host-dma-fault", test_host_dma_fault);
+    add_case("aic7880/host-dma-reset-pending",
+             test_host_dma_reset_pending);
+    add_case("aic7880/host-dma-pci-reset-pending",
+             test_host_dma_pci_reset_pending);
+    add_case("aic7880/host-dma-read-offsets", test_host_dma_read_offsets);
+    add_case("aic7880/host-dma-read-capacity",
+             test_host_dma_read_capacity);
+    add_case("aic7880/host-dfdat-rejects-mixed-scsi",
+             test_host_dfdat_rejects_mixed_scsi);
+    add_case("aic7880/dfdat-cdb-scsi-first", test_dfdat_cdb_scsi_first);
+    add_case("aic7880/dfdat-cdb-fifo-first", test_dfdat_cdb_fifo_first);
+    add_case("aic7880/dfdat-cdb-guards", test_dfdat_cdb_guards);
+    add_case("aic7880/host-fifo-scsi-in-stream",
+             test_host_fifo_scsi_in_stream);
+    add_case("aic7880/host-dfdat-rejects-underrun",
+             test_host_dfdat_rejects_underrun);
+    add_case("aic7880/host-dfdat-rejects-overrun",
+             test_host_dfdat_rejects_overrun);
+    add_case("aic7880/host-dma-done-clears", test_host_dma_done_clears);
+    add_case("aic7880/host-dslattime-read", test_host_dslattime_read);
+    add_case("aic7880/host-dma-rejects-high-address-selection",
+             test_host_dma_rejects_high_address_selection);
+    add_case("aic7880/host-dfdat-rejects-sfunct",
+             test_host_dfdat_rejects_sfunct);
+    add_case("aic7880/host-dfdat-migrates", test_host_dfdat_migrates);
+    add_case("aic7880/host-dma-read-migrates",
+             test_host_dma_read_migrates);
+    add_case("aic7880/host-dma-active-migration-refused",
+             test_host_dma_active_migration_refused);
+    add_case("aic7880/host-dfdat-sequencer-port",
+             test_host_dfdat_sequencer_port);
+    add_case("aic7880/host-fifo-rejects-scsi-selection",
+             test_host_fifo_rejects_scsi_selection);
+    add_case("aic7880/o2-sibling-policy-default",
+             test_o2_sibling_policy_default);
+    add_case("aic7880/o2-sibling-bar-repeats-last-slice",
+             test_o2_sibling_bar_repeats_last_slice);
+    add_case("aic7880/o2-sibling-command-parity-readback",
+             test_o2_sibling_command_parity_readback);
+    add_case("aic7880/o2-sibling-policy-requires-qtest",
+             test_o2_sibling_policy_requires_qtest);
+    add_case("aic7880/o2-storage-requires-machine",
+             test_o2_storage_diagnostic_requires_machine);
+    add_case("aic7880/o2-diagnostics-exclusive",
+             test_o2_diagnostics_are_exclusive);
+    add_case("aic7880/sequencer-upload", test_sequencer_upload);
+    add_case("aic7880/workload-upload-1696",
+             test_workload_upload_1696);
+    add_case("aic7880/workload-upload-1708",
+             test_workload_upload_1708);
+    add_case("aic7880/workload-dma-scb-branch-clear",
+             test_workload_dma_scb_branch_clear);
+    add_case("aic7880/workload-dma-scb-branch-set",
+             test_workload_dma_scb_branch_set);
+    add_case("aic7880/dfcntrl-wideodd", test_dfcntrl_wideodd);
+    add_case("aic7880/internal-refusal-pci-status-clear",
+             test_internal_refusal_keeps_pci_status_clear);
+    add_case("aic7880/pci-error-status-survives-chip-reset",
+             test_pci_error_status_survives_chip_reset);
+    add_case("aic7880/host-faildis-readback", test_host_faildis_readback);
+    add_case("aic7880/pci-error-faildis", test_pci_error_faildis);
+    add_case("aic7880/host-pausedis-refusal", test_host_pausedis_refusal);
+    add_case("aic7880/internal-completion-ids",
+             test_internal_completion_ids);
+    add_case("aic7880/deferred-dma-preserves-registers",
+             test_deferred_dma_preserves_registers);
+    add_case("aic7880/diagnostic-unpause-cannot-complete",
+             test_diagnostic_unpause_cannot_complete);
+    add_case("aic7880/sequencer-host-completion-memory",
+             test_sequencer_host_completion_memory);
+    add_case("aic7880/workload-host-only-negative",
+             test_workload_host_only_negative);
+    add_case("aic7880/sequencer-exec", test_sequencer_exec);
+    add_case("aic7880/old-sequencer-format",
+             test_old_sequencer_format);
+    add_case("aic7880/old-shift-one", test_old_shift_one);
+    add_case("aic7880/old-rol-two", test_old_rol_two);
+    add_case("aic7880/old-shift-eight", test_old_shift_eight);
+    add_case("aic7880/old-shift-return", test_old_shift_return);
+    add_case("aic7880/old-shift-unsupported-control",
+             test_old_shift_unsupported_control);
+    add_case("aic7880/old-shift-rejected-source",
+             test_old_shift_rejected_source);
+    add_case("aic7880/old-alu-bytes", test_old_alu_bytes);
+    add_case("aic7880/old-alu-accumulator",
+             test_old_alu_accumulator);
+    add_case("aic7880/old-xor-return", test_old_xor_return);
+    add_case("aic7880/old-alu-flags", test_old_alu_flags);
+    add_case("aic7880/old-adc-carry", test_old_adc_carry);
+    add_case("aic7880/old-flags-reset-host-write",
+             test_old_flags_reset_and_host_write);
+    add_case("aic7880/old-flags-sequencer-write",
+             test_old_flags_sequencer_write);
+    add_case("aic7880/old-flags-migrate", test_old_flags_migrate);
+    add_case("aic7880/old-alu-none-flags",
+             test_old_alu_none_flags);
+    add_case("aic7880/old-alu-host-only-source",
+             test_old_alu_host_only_source);
+    add_case("aic7880/old-alu-readonly-destination",
+             test_old_alu_readonly_destination);
+    add_case("aic7880/public-sequencer-format",
+             test_public_sequencer_format);
+    add_case("aic7880/sequencer-clocked-resume",
+             test_sequencer_clocked_resume);
+    add_case("aic7880/sequencer-self-branch-resumes",
+             test_sequencer_self_branch_resumes);
+    add_case("aic7880/sequencer-self-branch-cancel",
+             test_sequencer_self_branch_cancel);
+    add_case("aic7880/sequencer-queue-wakes",
+             test_sequencer_queue_wakes);
+    add_case("aic7880/sequencer-clocked-cancel",
+             test_sequencer_clocked_cancel);
+    add_case("aic7880/sequencer-reset-restarts-after-pause",
+             test_sequencer_reset_restarts_after_pause);
+    add_case("aic7880/sequencer-clocked-keeps-pc",
+             test_sequencer_clocked_keeps_pc);
+    add_case("aic7880/sequencer-clocked-migrates",
+             test_sequencer_clocked_migrates);
+    add_case("aic7880/dfstatus-park-engages",
+             test_dfstatus_park_engages);
+    add_case("aic7880/dfstatus-park-unparkable-reference",
+             test_dfstatus_park_unparkable_reference);
+    add_case("aic7880/dfstatus-park-wakes-on-bus-master",
+             test_dfstatus_park_wakes_on_bus_master);
+    add_case("aic7880/dfstatus-park-two-instruction-loop",
+             test_dfstatus_park_two_instruction_loop);
+    add_case("aic7880/dfstatus-park-wakes-on-backend-transfer",
+             test_dfstatus_park_wakes_on_backend_transfer);
+    add_case("aic7880/dfstatus-park-negative-controls",
+             test_dfstatus_park_negative_controls);
+    add_case("aic7880/dfstatus-park-stale-status-recomputes",
+             test_dfstatus_park_stale_status_recomputes);
+    add_case("aic7880/dfstatus-park-matches-clocked-reference",
+             test_dfstatus_park_matches_clocked_reference);
+    add_case("aic7880/dfstatus-park-clocked-reference-never-waits",
+             test_dfstatus_park_clocked_reference_never_waits);
+    add_case("aic7880/dfstatus-park-indirect-source",
+             test_dfstatus_park_indirect_source);
+    add_case("aic7880/dfstatus-park-lifecycle",
+             test_dfstatus_park_lifecycle);
+    add_case("aic7880/dfstatus-park-migrates",
+             test_dfstatus_park_migrates);
+    add_case("aic7880/dfstatus-park-refused-save",
+             test_dfstatus_park_refused_save);
+    add_case("aic7880/old-branch-high-address",
+             test_old_branch_high_address);
+    add_case("aic7880/sequencer-interrupt-code",
+             test_sequencer_interrupt_code);
+    add_case("aic7880/or-return", test_or_return);
+    add_case("aic7880/or-return-pauses", test_or_return_pauses_at_caller);
+    add_case("aic7880/or-return-without-call",
+             test_or_return_without_call);
+    add_case("aic7880/scb-pages", test_scb_pages_and_sequencer_access);
+    add_case("aic7880/scb-auto", test_scb_auto_addressing);
+    add_case("aic7880/queue-in-trace", test_queue_in_trace);
+    add_case("aic7880/queue-in", test_queue_in_requires_sequencer);
+    add_case("aic7880/indirect-source",
+             test_indirect_source_advances_index);
+    add_case("aic7880/indirect-sequencer-sources",
+             test_indirect_sequencer_sources);
+    add_case("aic7880/sequencer-fault-trace",
+             test_sequencer_fault_trace);
+    add_case("aic7880/dindex-latch", test_dindex_latch);
+    add_case("aic7880/dindir-scratch-writes",
+             test_dindir_scratch_writes);
+    add_case("aic7880/dindir-independent-pointers",
+             test_dindir_independent_pointers);
+    add_case("aic7880/dindir-equal-scratch-indexes",
+             test_dindir_equal_scratch_indexes);
+    add_case("aic7880/dindir-equal-haddr-indexes",
+             test_dindir_equal_haddr_indexes);
+    add_case("aic7880/dindir-equal-sblkctl-unsupported",
+             test_dindir_equal_sblkctl_unsupported);
+    add_case("aic7880/dindir-equal-hcnt-unsupported",
+             test_dindir_equal_hcnt_unsupported);
+    add_case("aic7880/dindir-special-destinations",
+             test_dindir_special_destinations);
+    add_case("aic7880/dindir-access-restrictions",
+             test_dindir_access_restrictions);
+    add_case("aic7880/dindir-rejects-sindex-target",
+             test_dindir_rejects_sindex_target);
+    add_case("aic7880/dindir-rejects-dindex-target",
+             test_dindir_rejects_dindex_target);
+    add_case("aic7880/dindir-unmodeled-target",
+             test_dindir_unmodeled_target);
+    add_case("aic7880/dindex-resets", test_dindex_resets);
+    add_case("aic7880/dindir-migrates", test_dindir_migrates);
+    add_case("aic7880/queue-reset", test_queue_reset_and_reuse);
+    add_case("aic7880/conditional-branches",
+             test_conditional_branches);
+    add_case("aic7880/jc-branch-transfer",
+             test_jc_branch_transfer);
+    add_case("aic7880/jnc-branch-transfer",
+             test_jnc_branch_transfer);
+    add_case("aic7880/accumulator-immediate",
+             test_accumulator_immediate_source);
+    add_case("aic7880/rejected-branch-source",
+             test_rejected_branch_does_not_read_source);
+    add_case("aic7880/return-write-pauses",
+             test_return_write_pauses_at_caller);
+    add_case("aic7880/failed-return-stays",
+             test_failed_return_keeps_subroutine_pc);
+    add_case("aic7880/return-cannot-reset-host-control",
+             test_return_cannot_reset_host_control);
+    add_case("aic7880/host-completion-ownership",
+             test_sequencer_cannot_pop_host_completion);
+    add_case("aic7880/other-host-only-sources",
+             test_other_host_only_sequencer_sources);
+    add_case("aic7880/host-interrupt-ownership",
+             test_sequencer_cannot_clear_host_interrupt);
+    add_case("aic7880/assembler-return-none",
+             test_assembler_return_to_none);
+    add_case("aic7880/jmp-transfer", test_jmp_transfer);
+    add_case("aic7880/call-transfer", test_call_transfer);
+    add_case("aic7880/branch-host-only-source",
+             test_branch_host_only_source);
+    add_case("aic7880/call-pointer-arithmetic",
+             test_call_pointer_arithmetic);
+    add_case("aic7880/four-nested-calls", test_four_nested_calls);
+    add_case("aic7880/circular-call-stack", test_circular_call_stack);
+    add_case("aic7880/paused-call-migrates",
+             test_paused_call_migrates);
+    add_case("aic7880/breakpoint",
+             test_breakpoint_pause_and_interrupt);
+    add_case("aic7880/breakpoint-mask-after-error",
+             test_breakpoint_mask_after_error);
+    add_case("aic7880/breakpoint-address-bits",
+             test_breakpoint_address_bits);
+    add_case("aic7880/breakpoint-mask-migrates",
+             test_breakpoint_mask_migrates);
+    add_case("aic7880/pci-error-mask-migrates",
+             test_pci_error_mask_migrates);
+    add_case("aic7880/status-message-phases",
+             test_status_message_phases);
+    add_case("aic7880/checkpoint-expires-at-backend-buffer",
+             test_checkpoint_expires_at_backend_buffer);
+    add_case("aic7880/expected-phase-reset-and-bus-free",
+             test_expected_phase_clears_on_reset_and_bus_free);
+    add_case("aic7880/pio-wrong-direction", test_pio_wrong_direction);
+    add_case("aic7880/negotiated-rate-moves-data",
+             test_negotiated_rate_moves_data);
+    add_case("aic7880/peer-disconnect-boundaries",
+             test_peer_disconnect_boundaries);
+    add_case("aic7880/message-refused-lengths",
+             test_message_refused_lengths);
+    add_case("aic7880/peer-disconnected-nexus",
+             test_peer_disconnected_nexus);
+    add_case("aic7880/pending-reply-migrates",
+             test_pending_reply_migrates);
+    add_case("aic7880/pio-incoming-phase-qualification",
+             test_pio_incoming_phase_qualification);
+    add_case("aic7880/software-attention-precommand",
+             test_software_attention_precommand);
+    add_case("aic7880/message-negotiation",
+             test_message_negotiation);
+    add_case("aic7880/message-negotiation-twice",
+             test_message_negotiation_twice);
+    add_case("aic7880/pio-request-phase-qualification",
+             test_pio_request_phase_qualification);
+    add_case("aic7880/attention-selection-phase",
+             test_attention_selection_phase);
+    add_case("aic7880/attention-identify-clear-order",
+             test_attention_identify_clear_order);
+    add_case("aic7880/attention-identify-notifies-pio-ready",
+             test_attention_identify_notifies_pio_ready);
+    add_case("aic7880/attention-rearm-after-bus-free",
+             test_attention_rearm_after_bus_free);
+    add_case("aic7880/attention-full-template-without-peer",
+             test_attention_full_template_without_peer);
+    add_case("aic7880/peer-reselection-status-and-irq",
+             test_peer_reselection_status_and_irq);
+    add_case("aic7880/peer-data-in-parity",
+             test_peer_data_in_parity);
+    add_case("aic7880/peer-parity-latches-across-bus-free",
+             test_peer_parity_latches_across_bus_free);
+    add_case("aic7880/peer-channel-clear-preserves-held-data",
+             test_peer_channel_clear_preserves_held_data);
+    add_case("aic7880/peer-bad-sample-survives-bus-free",
+             test_peer_bad_sample_survives_bus_free);
+    add_case("aic7880/peer-reselection-rejects-selection-and-wide-id",
+             test_peer_reselection_rejects_selection_and_wide_id);
+    add_case("aic7880/peer-reselection-mask-and-busy",
+             test_peer_reselection_mask_and_busy);
+    add_case("aic7880/peer-parity-irq-and-resets",
+             test_peer_parity_irq_and_resets);
+    add_case("aic7880/peer-status-fault-stops-completion",
+             test_peer_status_fault_stops_completion);
+    add_case("aic7880/peer-message-in-parity",
+             test_peer_message_in_parity);
+    add_case("aic7880/peer-migration-boundary",
+             test_peer_migration_boundary);
+    add_case("aic7880/attention-rejects-messages",
+             test_attention_rejects_messages);
+    add_case("aic7880/attention-rejects-controls",
+             test_attention_rejects_controls);
+    add_case("aic7880/attention-no-target-and-resets",
+             test_attention_no_target_and_resets);
+    add_case("aic7880/attention-pending-migration-refused",
+             test_attention_pending_migration_refused);
+    add_case("aic7880/spioen-gates-input",
+             test_spioen_gates_input_phases);
+    add_case("aic7880/dfon-latch-and-reset",
+             test_dfon_latch_and_reset);
+    add_case("aic7880/fast20-control", test_fast20_control);
+    add_case("aic7880/dfon-rejects-other-controls",
+             test_dfon_rejects_other_controls);
+    add_case("aic7880/direction-latch",
+             test_direction_latches_while_dma_enabled);
+    add_case("aic7880/transfer-control-resets",
+             test_transfer_control_resets);
+    add_case("aic7880/partial-fifo-flush", test_partial_fifo_flush);
+    add_case("aic7880/auto-fifo-flush",
+             test_auto_fifo_flush_after_host_dma_resumes);
+    add_case("aic7880/auto-flush-disabled",
+             test_auto_flush_disable_keeps_manual_flush);
+    add_case("aic7880/auto-flush-pci-error",
+             test_auto_flush_failed_pci_write);
+    add_case("aic7880/auto-flush-phase-mismatch",
+             test_phase_mismatch_requests_fifo_flush);
+    add_case("aic7880/auto-flush-phase-disabled",
+             test_phase_mismatch_disable_requires_manual_flush);
+    add_case("aic7880/auto-flush-phase-host-active",
+             test_phase_mismatch_flushes_with_host_dma_active);
+    add_case("aic7880/auto-flush-reset",
+             test_auto_flush_disable_reset);
+    add_case("aic7880/phase-change-without-mismatch",
+             test_phase_change_without_mismatch_is_unsupported);
+    add_case("aic7880/partial-fifo-unaligned-host-address",
+             test_partial_fifo_unaligned_host_address);
+    add_case("aic7880/partial-fifo-flush-while-dma-disabled",
+             test_partial_fifo_flush_while_dma_disabled);
+    add_case("aic7880/partial-fifo-flush-after-direction-change",
+             test_partial_fifo_flush_after_direction_change);
+    add_case("aic7880/partial-fifo-flush-without-bus-master",
+             test_partial_fifo_flush_without_bus_master);
+    add_case("aic7880/partial-fifo-reset", test_partial_fifo_reset);
+    add_case("aic7880/pending-fifo-chip-reset",
+             test_pending_fifo_chip_reset);
+    add_case("aic7880/partial-fifo-clear-channel",
+             test_partial_fifo_clear_channel);
+    add_case("aic7880/setup-control-readback-and-reset",
+             test_setup_control_readback_and_reset);
+    add_case("aic7880/setup-selection-timeout-mask",
+             test_setup_selection_timeout_mask);
+    add_case("aic7880/selection-timeout-scsiint-latch",
+             test_selection_timeout_scsiint_latch);
+    add_case("aic7880/bus-free-scsiint-latch",
+             test_bus_free_scsiint_latch);
+    add_case("aic7880/selection-timeout-scsiint-latch-migrates",
+             test_selection_timeout_scsiint_latch_migrates);
+    add_case("aic7880/selection-timer-intervals",
+             test_selection_timer_intervals);
+    add_case("aic7880/selection-timer-late-enable",
+             test_selection_timer_late_enable);
+    add_case("aic7880/selection-timer-reconfigure",
+             test_selection_timer_reconfigure);
+    add_case("aic7880/selection-timer-migrates",
+             test_selection_timer_migrates);
+    add_case("aic7880/selection-timer-cancel",
+             test_selection_timer_cancel);
+    add_case("aic7880/unmasked-selection-timeout",
+             test_unmasked_selection_timeout);
+    add_case("aic7880/unsupported-scsi-controls",
+             test_unsupported_scsi_controls);
+    add_case("aic7880/manual-command-unsupported",
+             test_manual_command_path_is_unsupported);
+    add_case("aic7880/reset-and-interrupt",
+             test_reset_and_interrupt_level);
+    add_case("aic7880/reset-posted-completion",
+             test_reset_discards_posted_completion);
+    add_case("aic7880/missing-target", test_missing_target);
+    add_case("aic7880/bad-opcode", test_bad_sequencer_opcode);
+    add_case("aic7880/pci-admission-keeps-abort-pending",
+             test_pci_admission_keeps_abort_pending);
+    add_case("aic7880/coupled-pci-admission",
+             test_coupled_pci_admission);
+    add_case("aic7880/dma-requires-bus-master",
+             test_dma_requires_bus_master);
+    add_case("aic7880/identify-lun-routing", test_identify_lun_routing);
+    add_case("aic7880/disconnect/reselect", test_disconnect_reselect);
+    add_case("aic7880/disconnect/tagged-queue", test_tagged_queue);
+    add_case("aic7880/disconnect/selection-waits",
+             test_selection_waits_for_reselection);
+    add_case("aic7880/reset/read-outstanding",
+             test_reset_with_read_outstanding);
+    add_case("aic7880/reset/two-reads-outstanding",
+             test_reset_with_two_reads_outstanding);
+    add_case("aic7880/disconnect/abort-tag-clear-queue",
+             test_abort_tag_and_clear_queue);
+    add_case("aic7880/disconnect/abort-without-identify",
+             test_abort_without_identify);
+    add_case("aic7880/disconnect/attention-on-reselection",
+             test_attention_on_reselection);
+    add_case("aic7880/disconnect/sense-with-queue",
+             test_sense_with_queue_outstanding);
+    add_case("aic7880/disconnect/bus-device-reset-luns",
+             test_bus_device_reset_every_lun);
+    add_case("aic7880/bit-bucket", test_bit_bucket);
+    add_case("aic7880/cd-block-size-change", test_cd_block_size_change);
+    add_case("aic7880/data-overrun/interrupt",
+             test_data_overrun_interrupt);
+    add_data_case("aic7880/data-overrun/in", GINT_TO_POINTER(0),
+                  test_data_overrun);
+    add_data_case("aic7880/data-overrun/out", GINT_TO_POINTER(1),
+                  test_data_overrun);
+    add_case("aic7880/data-underrun", test_data_underrun);
+    add_data_case("aic7880/data-dma-off/in", GINT_TO_POINTER(0),
+                  test_data_dma_off);
+    add_data_case("aic7880/data-dma-off/out", GINT_TO_POINTER(1),
+                  test_data_dma_off);
+    add_case("aic7880/message-parity-error", test_message_parity_error);
+    add_case("aic7880/message-initiator-error",
+             test_initiator_detected_error);
+    add_case("aic7880/host-driver-writes", test_host_driver_writes);
+    add_case("aic7880/disconnect/armed-selection-migrates",
+             test_armed_selection_migrates);
+    add_case("aic7880/disconnect/held-sense-length",
+             test_held_sense_length_is_checked);
+    add_case("aic7880/message/parity-error-nothing-sent",
+             test_parity_error_with_nothing_sent);
+    add_case("aic7880/bit-bucket/manual-ack",
+             test_bit_bucket_manual_ack);
+    add_case("aic7880/bit-bucket/between-buffers",
+             test_bit_bucket_between_buffers);
+    add_case("aic7880/disconnect/sense-before-report",
+             test_sense_of_a_command_not_yet_reported);
+    add_case("aic7880/disconnect/busfree-over-selection",
+             test_busfree_latched_over_selection);
+    add_case("aic7880/disconnect/data-reads",
+             test_data_reads_never_stop);
+    add_case("aic7880/attention/phase/cdb",
+             test_attention_in_cdb);
+    add_case("aic7880/attention/phase/before-data",
+             test_attention_before_data);
+    add_case("aic7880/attention/phase/status",
+             test_attention_in_status);
+    add_case("aic7880/attention/phase/command-complete",
+             test_attention_on_command_complete);
+    add_case("aic7880/attention/phase/disconnect",
+             test_attention_on_disconnect);
+    add_case("aic7880/attention/phase/reselected-data",
+             test_attention_in_reselected_data);
+    add_case("aic7880/attention/phase/migration-refused",
+             test_attention_migration_refused);
+    add_data_case("aic7880/attention/phase/data-in",
+                  GINT_TO_POINTER(0), test_attention_in_data);
+    add_data_case("aic7880/attention/phase/data-out",
+                  GINT_TO_POINTER(1), test_attention_in_data);
+    add_case("aic7880/attention/refused-dma",
+             test_attention_after_refused_dma);
+    add_case("aic7880/disconnect/unplug-status-waiting",
+             test_unplug_with_status_waiting);
+    add_case("aic7880/disconnect/unplug-controller",
+             test_unplug_controller_with_status_waiting);
+    add_data_case("aic7880/disconnect/media-change",
+                  GINT_TO_POINTER(0),
+                  test_media_change_after_request_sense);
+    add_data_case("aic7880/disconnect/media-change-held",
+                  GINT_TO_POINTER(1),
+                  test_media_change_after_request_sense);
+    add_case("aic7880/attention/two-messages",
+             test_attention_two_messages);
+    add_case("aic7880/attention/second-identify",
+             test_attention_second_identify);
+    add_case("aic7880/message-parity-error-tagged",
+             test_message_parity_error_tagged);
+    add_case("aic7880/attention/device-unplugged",
+             test_attention_device_unplugged);
+    add_case("aic7880/attention/between-buffers",
+             test_attention_between_buffers);
+    add_case("aic7880/attention/abort-with-queue",
+             test_attention_abort_with_queue);
+    add_case("aic7880/disconnect/migrate-unplugged",
+             test_migrate_unplugged_disconnect);
+    add_case("aic7880/disconnect/migrate-complete-pending",
+             test_migrate_complete_pending);
+    add_case("aic7880/disconnect/migrate-held-sense",
+             test_migrate_held_sense);
+    add_case("aic7880/disconnect/held-selection-fifo-data",
+             test_held_selection_with_fifo_data);
+    add_case("aic7880/reset/recovers-stopped-chip",
+             test_reset_recovers_a_stopped_chip);
+    add_case("aic7880/bus-reset/illegal-opcode",
+             test_illegal_opcode_survives_bus_reset);
+    add_case("aic7880/reset/timeout-running-sequencer",
+             test_timeout_reset_of_running_sequencer);
+    add_case("aic7880/disconnect/dropped",
+             test_disconnected_command_is_dropped);
+    add_case("aic7880/narrow-connection-id-eight-times-out",
+             test_narrow_connection_id_eight_times_out);
+    add_case("aic7880/lun-nexus-migrates-before-cdb",
+             test_lun_nexus_migrates_before_cdb);
+    add_case("aic7880/inquiry-via-sequencer", test_inquiry_via_sequencer);
+    add_case("aic7880/selected-inquiry-first-segment",
+             test_selected_inquiry_first_segment);
+    add_case("aic7880/selected-inquiry-buffer-migration-refused",
+             test_selected_inquiry_buffer_migration_refused);
+    add_case("aic7880/selected-inquiry-second-segment-fault",
+             test_selected_inquiry_second_segment_fault);
+    add_case("aic7880/selected-inquiry-two-segments",
+             test_selected_inquiry_two_segments);
+    add_case("aic7880/short-inquiry-phase-mismatch-flush",
+             test_short_inquiry_phase_mismatch_flush);
+    add_case("aic7880/short-inquiry-reset-reuses-target",
+             test_short_inquiry_reset_reuses_target);
+    add_case("aic7880/short-inquiry-target-requires-qtest",
+             test_short_inquiry_target_requires_qtest);
+    add_case("aic7880/read-write-via-sequencer",
+             test_read_write_via_sequencer);
+    add_case("aic7880/read-callback-buffers-stream",
+             test_read_callback_buffers_stream);
+    add_case("aic7880/read-write-two-segments",
+             test_read_write_two_segments);
+    add_case("aic7880/sg-two-elements", test_sg_two_elements);
+    add_case("aic7880/sg-eight-elements", test_sg_eight_elements);
+    add_case("aic7880/fifo-reset-cancels-pending-write-data",
+             test_fifo_reset_cancels_pending_write_data);
+    add_case("aic7880/empty-fifo-flush-during-request",
+             test_empty_fifo_flush_during_request);
+    add_case("aic7880/coupled-read-host-stall",
+             test_coupled_read_host_stall);
+    add_case("aic7880/coupled-cd-host-stall",
+             test_coupled_cd_host_stall);
+    add_case("aic7880/coupled-fifo-reset-pending",
+             test_coupled_fifo_reset_pending);
+    add_case("aic7880/coupled-write-prefetch",
+             test_coupled_write_prefetch);
+    add_case("aic7880/coupled-read-failed-prefix",
+             test_coupled_read_failed_prefix);
+    add_case("aic7880/coupled-write-failed-read",
+             test_coupled_write_failed_read);
+    add_case("aic7880/coupled-zero-data-keeps-host-count",
+             test_coupled_zero_data_keeps_host_count);
+    add_case("aic7880/scsi-reset-out", test_scsi_reset_out);
+    add_case("aic7880/independent-functions", test_independent_functions);
+    add_case("aic7880/reset-cancels-busy",
+             test_reset_cancels_busy_request);
+    add_case("aic7880/pci-reset-cancels-busy",
+             test_pci_reset_cancels_busy_request);
+    add_case("aic7880/paused-state-migrates", test_paused_state_migrates);
+    add_case("aic7880/manual/status-ack", test_manual_status_ack);
+    add_case("aic7880/manual/signals", test_manual_signals);
+    add_case("aic7880/manual/inquiry", test_manual_inquiry);
+    add_case("aic7880/manual/modes", test_manual_modes);
+    add_case("aic7880/manual/explicit-incoming-ack",
+             test_explicit_incoming_ack);
+    add_case("aic7880/manual/explicit-after-automatic-read",
+             test_explicit_ack_after_automatic_read);
+    add_case("aic7880/manual/explicit-consecutive-messages",
+             test_explicit_ack_consecutive_messages);
+    add_case("aic7880/manual/explicit-delayed-message",
+             test_explicit_ack_delayed_message);
+    add_case("aic7880/manual/explicit-readiness-clears",
+             test_explicit_ack_readiness_clears);
+    add_case("aic7880/manual/explicit-ownership",
+             test_explicit_ack_ownership);
+    add_case("aic7880/manual/explicit-interrupts",
+             test_explicit_ack_interrupts);
+    add_case("aic7880/manual/mode-exclusion", test_manual_mode_exclusion);
+    add_case("aic7880/manual/sample-channel-clear",
+             test_manual_sample_channel_clear);
+    add_case("aic7880/manual/file-data", test_manual_file_data);
+    add_case("aic7880/manual/phase-ack-order",
+             test_manual_phase_ack_order);
+    add_case("aic7880/manual/interrupts", test_manual_interrupts);
+    add_case("aic7880/manual/channel-counters",
+             test_manual_channel_counters);
+    add_case("aic7880/manual/automatic-channel-clear",
+             test_automatic_channel_clear);
+    add_case("aic7880/manual/automatic-channel-mode-change",
+             test_automatic_channel_mode_change);
+    add_case("aic7880/manual/refusals", test_manual_refusals);
+    add_case("aic7880/manual/unpaused-host", test_manual_unpaused_host);
+    add_case("aic7880/manual/target-delay", test_manual_target_delay);
+    add_case("aic7880/manual/resets", test_manual_resets);
+    add_case("aic7880/manual/pending-migration",
+             test_manual_pending_migration);
+    add_case("aic7880/manual/bus-free-pending-migration",
+             test_manual_bus_free_pending_migration);
+    add_case("aic7880/manual/host-command-refused",
+             test_manual_host_command_refused);
+    add_case("aic7880/manual/dma-owned-refused",
+             test_manual_dma_owned_refused);
+    add_case("aic7880/manual/negotiated-rate",
+             test_manual_negotiated_rate);
+    add_case("aic7880/manual/unrelated-interrupt",
+             test_manual_unrelated_interrupt);
+    add_case("aic7880/manual/disconnected-refused",
+             test_manual_disconnected_refused);
+    add_case("aic7880/manual/nonempty-fifo-refused",
+             test_manual_nonempty_fifo_refused);
+    add_case("aic7880/manual/selection-bus-free",
+             test_manual_selection_bus_free);
+    add_case("aic7880/manual/attention-atomic",
+             test_manual_attention_atomic);
+    add_case("aic7880/manual/attention-precommand",
+             test_manual_attention_precommand);
+    add_case("aic7880/manual/attention-incoming",
+             test_manual_attention_incoming);
+    add_case("aic7880/manual/attention-outgoing",
+             test_manual_attention_outgoing);
+    add_case("aic7880/manual/attention-late-cdb",
+             test_manual_attention_late_cdb);
+    add_case("aic7880/manual/attention-disconnected",
+             test_manual_attention_disconnected);
+    add_case("aic7880/manual/attention-ack-refused",
+             test_manual_attention_ack_refused);
+    add_case("aic7880/manual/attention-resets",
+             test_manual_attention_resets);
     return g_test_run();
 }

@@ -1407,6 +1407,7 @@ hw/scsi/aic7880.c
 include/hw/mips/sgi/mace-id.h
 include/hw/net/sgi-mace-eth.h
 include/hw/scsi/aic7880.h
+tests/qtest/aic7880-test-groups.txt
 tests/qtest/aic7880-test.c
 tests/qtest/fixtures/aic7880-short-inquiry-target.c
 tests/qtest/o2-little-endian-test.c
