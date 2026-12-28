@@ -108,6 +108,12 @@ fn scaled(bits: u32, k: u32) -> i64 {
     value.min(u64::from(u32::MAX)) as i64
 }
 
+/// `h * |d| / sqrt(n)` rounded to the nearest, halves up, in integers so the GPU kernels can repeat it.
+fn along(h: i64, d: i64, n: u128) -> i64 {
+    let twice = 2 * h as u128 * u128::from(d.unsigned_abs());
+    ((twice * twice / n).isqrt() as i64 + 1) / 2
+}
+
 /// A line of half width `h` as the parallelogram between its ends: offset across the major axis
 /// when `square`, else perpendicular to the line. None when the ends coincide.
 pub fn line(a: &Vertex, b: &Vertex, h: i64, square: bool) -> Option<[[Vertex; 3]; 2]> {
@@ -122,11 +128,10 @@ pub fn line(a: &Vertex, b: &Vertex, h: i64, square: bool) -> Option<[[Vertex; 3]
             (h, 0)
         }
     } else {
-        // Exact in f64 for the 28.4 range, so the CPU and GPU runs agree.
-        let len = ((dx * dx + dy * dy) as f64).sqrt();
+        let n = (dx * dx + dy * dy) as u128;
         (
-            (-dy as f64 / len * h as f64).round() as i64,
-            (dx as f64 / len * h as f64).round() as i64,
+            -dy.signum() * along(h, dy, n),
+            dx.signum() * along(h, dx, n),
         )
     };
     Some(quad([
@@ -257,6 +262,41 @@ mod tests {
         let steep = line(&v(0, 0), &v(10, 90), 6, true).unwrap();
         assert!(steep.iter().flatten().any(|c| (c.x, c.y) == (6, 0)));
         assert!(line(&v(5, 5), &v(5, 5), 6, true).is_none());
+    }
+
+    /// The old `f64` offset of one end along `d` of a line (`dx`, `dy`).
+    fn old_along(h: i64, d: i64, (dx, dy): (i64, i64)) -> i64 {
+        let len = ((dx * dx + dy * dy) as f64).sqrt();
+        (d as f64 / len * h as f64).round() as i64
+    }
+
+    #[test]
+    fn the_integer_line_offset_matches_the_f64_one() {
+        // A grid of sub-pixel directions, the coordinate limit and a seeded spread of both.
+        let edge = 2 * crate::raster::LIMIT;
+        let grid: Vec<i64> = (-24..=24)
+            .chain([-edge, 1 - edge, edge - 1, edge])
+            .collect();
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut random = |side: i64| {
+            seed = seed.wrapping_mul(0x2545_f491_4f6c_dd1d).wrapping_add(1);
+            (seed >> 17) as i64 % side
+        };
+        let spread: Vec<(i64, i64)> = (0..200_000)
+            .map(|i| {
+                let side = [64, 4096, edge][i % 3];
+                (random(2 * side + 1), random(2 * side + 1))
+            })
+            .collect();
+        let grid = grid.iter().flat_map(|&x| grid.iter().map(move |&y| (x, y)));
+        for (dx, dy) in grid.chain(spread).filter(|&d| d != (0, 0)) {
+            let n = (dx * dx + dy * dy) as u128;
+            for h in [1, 5, 8, 13, 87_380] {
+                let got = (dx.signum() * along(h, dx, n), dy.signum() * along(h, dy, n));
+                let want = (old_along(h, dx, (dx, dy)), old_along(h, dy, (dx, dy)));
+                assert_eq!(got, want, "({dx}, {dy}) at half width {h}");
+            }
+        }
     }
 
     #[test]
