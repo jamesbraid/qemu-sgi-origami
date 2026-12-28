@@ -1344,6 +1344,7 @@ bool ia64_sapic_accept_init(CPUIA64State *env);
 int ia64_sapic_accept(CPUIA64State *env);
 void ia64_sapic_eoi(CPUIA64State *env);
 int ia64_sapic_get_ivr(CPUIA64State *env);
+void ia64_itm_settle(CPUIA64State *env);
 void ia64_itm_update(CPUIA64State *env);
 void ia64_itm_timer_cb(void *opaque);
 void ia64_cpu_halt(CPUIA64State *env);

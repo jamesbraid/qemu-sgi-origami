@@ -484,6 +484,18 @@ static void ia64_itm_arm(CPUIA64State *env, uint64_t itc)
                    ia64_itv_vector(env));
 }
 
+/*
+ * Raise a match already due before cr.itm, cr.itv or ar.itc change. Premise:
+ * ITC >= ITM at write time means it happened; the SDM is silent on this.
+ */
+void ia64_itm_settle(CPUIA64State *env)
+{
+    if (env->interrupt.itm_armed &&
+        (int64_t)(ia64_itc_peek(env) - env->cr_itm) >= 0) {
+        ia64_itm_fire(env);
+    }
+}
+
 void ia64_itm_update(CPUIA64State *env)
 {
     ia64_itm_arm(env, ia64_itc_peek(env));
@@ -504,6 +516,7 @@ void ia64_itc_reset(CPUIA64State *env)
 /* The new ITC is the written value; the time this write took does not count. */
 void ia64_itc_write(CPUIA64State *env, uint64_t value)
 {
+    ia64_itm_settle(env);
     ia64_itc_set(env, value);
     ia64_itm_arm(env, value);
 }
