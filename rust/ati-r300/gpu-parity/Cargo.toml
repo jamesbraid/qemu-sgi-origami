@@ -16,3 +16,7 @@ publish = false
 ati-r300 = { path = "..", features = ["acceptance", "wgpu"] }
 wgpu = { version = "30", default-features = false, features = ["std", "wgsl", "vulkan", "parking_lot"] }
 pollster = "0.4"
+
+[dev-dependencies]
+sgi-engine = { path = "../../../subprojects/sgi-engines/crates/sgi-engine" }
+sgi-gpu-core = { path = "../../../subprojects/sgi-engines/crates/sgi-gpu-core", default-features = false }

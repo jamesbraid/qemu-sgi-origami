@@ -10,7 +10,9 @@ use ati_r300::backend::{Backend, Cpu};
 use ati_r300::gpu::{GpuContext, WgpuBackend};
 use ati_r300::state::Chip;
 use ati_r300_gpu_parity::common::Rng;
-use std::sync::{Arc, OnceLock};
+use sgi_engine::GpuLoss;
+use sgi_gpu_core::{Gpu, GpuOptions};
+use std::sync::{Arc, Barrier, OnceLock};
 
 /// One device an adapter for the binary: NVIDIA's driver can spin forever when
 /// threads open and drop many devices at once.
@@ -761,4 +763,107 @@ fn a_longer_vertex_program_raises_the_batch_estimate() {
         // Eight words an instruction, before its micro-ops.
         assert!(long >= short + 60 * 32, "{short} then {long} bytes");
     }
+}
+
+/// Draws a stream of a two-engine run makes, textured and untextured by turns.
+const STREAM: u32 = 24;
+
+fn mixed(b: &mut Bench, r: &mut Rng, i: u32) {
+    if i.is_multiple_of(2) {
+        textured(b, r);
+    } else {
+        random(b, r);
+    }
+}
+
+/// All of board memory, the counts and the notes.
+fn whole(b: &mut Bench) -> (Vec<u8>, [u64; 3], Vec<String>) {
+    let mut board = vec![0; VRAM_BYTES];
+    assert!(b.eng.aperture(0, &mut board, false), "{:?}", b.notes());
+    assert_eq!(b.fault(), None);
+    let s = b.eng.stats();
+    (board, [s.draws, s.triangles, s.fragments], b.notes())
+}
+
+/// An engine on a context of its own on `gpu`, its warm thread just started.
+fn card(gpu: &Arc<Gpu>) -> Bench {
+    let ctx = GpuContext::on(gpu.clone(), &GpuLoss::new());
+    let back = WgpuBackend::resident(ctx, VRAM_BYTES as u64).unwrap();
+    assert!(!back.textured_kernels_built(), "the warm thread is done");
+    Bench::new(Box::new(back))
+}
+
+/// Two cards: two engines on one device, their streams from two threads at once and then
+/// draw by draw from one.
+#[test]
+fn two_engines_on_one_device_each_draw_as_the_cpu_engine_does() {
+    let mut seen = Vec::new();
+    for software in [false, true] {
+        let opts = GpuOptions {
+            backend: "vulkan".into(),
+            software,
+            ..Default::default()
+        };
+        let gpu = match Gpu::new(&opts, GpuLoss::new().callback()) {
+            Ok(gpu) => gpu,
+            Err(e) => {
+                eprintln!("no GPU (software={software}): {e}");
+                continue;
+            }
+        };
+        let name = gpu.caps.adapter.clone();
+        if seen.contains(&name) {
+            continue;
+        }
+        seen.push(name.clone());
+        let mut fragments = 0;
+        for round in 0..2 {
+            let seeds = [0x1111 + round, 0x9999 + round];
+            // `first` offsets the two streams, so textured meets untextured.
+            let want = [0, 1].map(|card| {
+                let mut b = Bench::new(Box::new(Cpu));
+                let mut r = Rng(seeds[card]);
+                (0..STREAM).for_each(|i| mixed(&mut b, &mut r, i + card as u32));
+                whole(&mut b)
+            });
+            let benches = [(); 2].map(|_| self::card(&gpu));
+            let got = if round == 0 {
+                let start = Barrier::new(2);
+                std::thread::scope(|s| {
+                    let mut n = 0;
+                    let threads = benches.map(|mut b| {
+                        let (card, start) = (n, &start);
+                        n += 1;
+                        s.spawn(move || {
+                            let mut r = Rng(seeds[card]);
+                            start.wait();
+                            (0..STREAM).for_each(|i| mixed(&mut b, &mut r, i + card as u32));
+                            whole(&mut b)
+                        })
+                    });
+                    threads.map(|t| t.join().unwrap())
+                })
+            } else {
+                let mut benches = benches;
+                let mut r = seeds.map(Rng);
+                for i in 0..STREAM {
+                    for (card, b) in benches.iter_mut().enumerate() {
+                        mixed(b, &mut r[card], i + card as u32);
+                    }
+                }
+                benches.map(|mut b| whole(&mut b))
+            };
+            for (card, (got, want)) in got.iter().zip(&want).enumerate() {
+                let words = got.0.chunks(4).zip(want.0.chunks(4));
+                let differ = words.enumerate().find(|(_, (g, w))| g != w);
+                let at = format!("{name}: round {round}, card {card}");
+                assert!(differ.is_none(), "{at}: word, got, want: {differ:?}");
+                assert_eq!((got.1, &got.2), (want.1, &want.2), "{at}");
+                fragments += want.1[2];
+            }
+        }
+        assert!(fragments > 10_000, "the scenes stored {fragments} pixels");
+        println!("PARITY two engines on {name}: 2 rounds, {fragments} fragments");
+    }
+    assert!(!seen.is_empty(), "no Vulkan adapter");
 }
