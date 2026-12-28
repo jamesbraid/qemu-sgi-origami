@@ -1796,6 +1796,46 @@ static char *migrate_error(QTestState *qts, const char *uri)
     return desc;
 }
 
+static bool set_capability(QTestState *qts, const char *name)
+{
+    QDict *rsp = qtest_qmp(qts, "{'execute': 'migrate-set-capabilities',"
+                           " 'arguments': {'capabilities': [{'capability': %s,"
+                           " 'state': true}]}}", name);
+    bool ok = !qdict_haskey(rsp, "error");
+
+    if (!ok) {
+        g_test_message("%s: %s", name,
+                       qdict_get_str(qdict_get_qdict(rsp, "error"), "desc"));
+    }
+    qobject_unref(rsp);
+    return ok;
+}
+
+/*
+ * GPU mode refuses postcopy and background snapshot. A host without
+ * userfaultfd write protection refuses the latter's capability itself.
+ */
+static void test_gpu_migration_refused(void)
+{
+    static const char *const caps[] = { "postcopy-ram", "background-snapshot" };
+
+    if (!qtest_gpu_opens(NULL)) {
+        qtest_prereq_missing("GPU", "no adapter opens for x-gpu");
+        return;
+    }
+    for (unsigned i = 0; i < ARRAY_SIZE(caps); i++) {
+        QTestState *qts = start("x-gpu=on,x-test-gpu=on", NULL);
+
+        if (set_capability(qts, caps[i])) {
+            g_autofree char *desc = migrate_error(qts, "exec:cat > /dev/null");
+
+            g_assert_nonnull(strstr(desc, "x-gpu=on refuses postcopy and "
+                                    "background snapshot"));
+        }
+        qtest_quit(qts);
+    }
+}
+
 /*
  * A depth buffer over its colour buffer faults when the batch retires: the
  * VM stops, nothing may save board memory, and a reset lifts both.
@@ -2057,6 +2097,8 @@ int main(int argc, char **argv)
     qtest_add_func("ati-r300/gpu-2d-faults", test_gpu_2d_faults);
 #ifndef _WIN32
     qtest_add_func("ati-r300/gpu-draw-faults", test_gpu_draw_faults);
+    qtest_add_func("ati-r300/gpu-migration-refused",
+                   test_gpu_migration_refused);
 #endif
     qtest_add_func("ati-r300/gpu-kernel-refused", test_gpu_kernel_refused);
     qtest_add_func("ati-r300/gpu-realize-refused", test_gpu_realize_refused);

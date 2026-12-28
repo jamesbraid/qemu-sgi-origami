@@ -22,6 +22,8 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/core/resettable.h"
 #include "migration/blocker.h"
+#include "migration/client-options.h"
+#include "migration/misc.h"
 #include "migration/vmstate.h"
 #include "system/physmem.h"
 #include "system/qtest.h"
@@ -155,6 +157,7 @@ struct ATIR300State {
     bool test_gpu;
     bool fault_reported;
     Error *fault_blocker;   /* set while a fault leaves board memory torn */
+    NotifierWithReturn migration;
     uint32_t io_index;
     uint32_t device_id;
     R300Head head[R300_HEADS];
@@ -1162,6 +1165,19 @@ static void r300_engine_error(ATIR300State *s, Error **errp)
     }
 }
 
+/* GPU mode refuses both: they track guest writes by page protection. */
+static int r300_migration_notify(NotifierWithReturn *n, MigrationEvent *e,
+                                 Error **errp)
+{
+    if (e->type == MIG_EVENT_SETUP &&
+        (migrate_postcopy_ram() || migrate_background_snapshot())) {
+        error_setg(errp, "ati-r300: x-gpu=on refuses postcopy and "
+                   "background snapshot");
+        return -EINVAL;
+    }
+    return 0;
+}
+
 static void r300_realize(PCIDevice *dev, Error **errp)
 {
     ATIR300State *s = ATI_R300(dev);
@@ -1375,6 +1391,7 @@ static void r300_realize(PCIDevice *dev, Error **errp)
     r300_realize_vga(dev);
     s->vm_state = qemu_add_vm_change_state_handler(r300_vm_state, s);
     if (s->gpu_enabled) {
+        migration_add_notifier(&s->migration, r300_migration_notify);
         sgi_gpu_add_release(&s->release, r300_gpu_release, s);
     }
     r300_pump(s);
@@ -1391,6 +1408,7 @@ static void r300_exit(PCIDevice *dev)
     pci_unregister_vga(dev);
     sgi_gpu_remove_release(&s->release);
     qemu_del_vm_change_state_handler(s->vm_state);
+    migration_remove_notifier(&s->migration);
     migrate_del_blocker(&s->fault_blocker);
     for (unsigned i = 0; i < R300_HEADS; i++) {
         if (s->head[i].sc.con) {

@@ -2638,9 +2638,11 @@ of the other vCPUs' TLBs is only queued, so a vCPU still inside a translation
 block could read stale memory after it has seen the fence. No test covers it.
 
 The saved stream is the CPU engine's, so a stream saved with the option on
-loads with it off and the reverse. The contract refuses postcopy and background
-snapshot; the model has no such refusal. None of this is tested with the option
-on.
+loads with it off and the reverse; loading one saved with it on is untested.
+With ``x-gpu=on`` a migration that has the ``postcopy-ram`` or
+``background-snapshot`` capability fails at its start, since both follow guest
+writes by page protection (the qtest ``ati-r300/gpu-migration-refused``, whose
+second half needs a host kernel with userfaultfd write protection).
 
 After a device fault BAR 0 can hold an incomplete copy of board memory: it can
 lack the unfinished batch and what was drawn into surfaces not yet copied back.
