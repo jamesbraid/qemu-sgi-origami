@@ -11,6 +11,7 @@
 #include "hw/core/irq.h"
 #include "hw/core/qdev.h"
 #include "hw/ide/ide-bus.h"
+#include "hw/ide/sgi-ioc4-ata.h"
 #include "hw/input/sgi-ioc3-kbc.h"
 #include "hw/pci/pci_device.h"
 #include "qom/object.h"
@@ -79,6 +80,7 @@ struct SGIIOC4State {
     int64_t int_out_start;
     /* A programmed-I/O ATA/ATAPI channel on the IOC4 (see sgi-ioc4.c). */
     IDEBus ata_bus;
+    SGIIOC4ATADMA ata_dma;
     bool ata_irq;
     /* Answer the way Linux's IOC4 attach expects: see sgi-ioc4.c. */
     bool attach_compat;

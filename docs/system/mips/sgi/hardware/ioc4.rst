@@ -593,7 +593,14 @@ drive's interrupt shows in bit 0 of the other status word at ``0x0c``. A reset
 drops a pending drive interrupt. With no drive the task file reads as a
 floating bus, a byte ``0x7f`` and the data register ``0xff7f``, and writes go
 nowhere; no source states what the board returns, an *approximation*. The DMA
-block at ``0x140`` is not modelled.
+block at ``0x140`` walks a table of big-endian 16-byte descriptors on the IDE
+core's DMA hooks, with start and stop control bits, byte counts and an end
+block written back when the transfer ends. Its register map, descriptor layout
+and control bits are a *software expectation*, from what the public Linux
+``sgiioc4`` driver writes, polls and reads back. What the chip writes into the
+end block, what the byte counts mean after an abort and what a table fault does
+are *unknown*, so the model's choices are an *approximation*. The Altix 350
+page has the details (:ref:`altix350`).
 
 The one exception is ``0x148`` with the ``ata-readback-compat``
 property, which every IO9 sets. The IP35 PROM writes each one-bit

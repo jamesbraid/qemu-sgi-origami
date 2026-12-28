@@ -40,6 +40,10 @@
 #define SGI_IOC4_LEGACY_NVRAM_SIZE 0x800
 #define SGI_IOC4_ATA_TASK 0x100
 #define SGI_IOC4_ATA_TASK_END 0x124
+#define SGI_IOC4_ATA_DMA 0x140
+#define SGI_IOC4_ATA_DMA_END (SGI_IOC4_ATA_DMA + 4 * SGI_IOC4_ATA_DMA_REGS)
+/* Bit 1 of the other-interrupt words: a PCI error during ATA DMA. */
+#define SGI_IOC4_OTHER_ATA_MEMERR 2
 /*
  * An empty ATA channel floats: a byte reads 0x7f, the data register 0xff7f
  * (an approximation).
@@ -102,6 +106,8 @@ typedef struct SGIIOC4Class {
     ResettablePhases parent_phases;
 } SGIIOC4Class;
 
+static uint32_t sgi_ioc4_other_pending(SGIIOC4State *s);
+
 static void sgi_ioc4_update_irq(SGIIOC4State *s)
 {
     /*
@@ -120,8 +126,7 @@ static void sgi_ioc4_update_irq(SGIIOC4State *s)
                    (s->threshold_level & s->serial_enable) |
                    (s->tx_empty_level & s->serial_enable) |
                    (s->rx_full_level & s->serial_enable) |
-                   ((s->other_pending | (s->ata_irq ? 1 : 0)) &
-                    s->other_enable)));
+                   (sgi_ioc4_other_pending(s) & s->other_enable)));
 }
 
 static void sgi_ioc4_kbc_irq(void *opaque, int n, int level)
@@ -442,6 +447,25 @@ static bool sgi_ioc4_ata_task_file(hwaddr addr)
     return addr >= SGI_IOC4_ATA_TASK && addr < SGI_IOC4_ATA_TASK_END;
 }
 
+/* The DMA block is word registers; the MIPS profile's readback owns 0x148. */
+static bool sgi_ioc4_ata_dma_reg(SGIIOC4State *s, hwaddr addr)
+{
+    return s->attach_compat && addr >= SGI_IOC4_ATA_DMA &&
+           addr < SGI_IOC4_ATA_DMA_END &&
+           !(addr == SGI_IOC4_ATA_READBACK && s->ata_readback_compat);
+}
+
+static uint32_t sgi_ioc4_other_pending(SGIIOC4State *s)
+{
+    return s->other_pending | (s->ata_irq ? 1 : 0) |
+           (s->ata_dma.mem_error ? SGI_IOC4_OTHER_ATA_MEMERR : 0);
+}
+
+static void sgi_ioc4_ata_dma_changed(void *opaque)
+{
+    sgi_ioc4_update_irq(opaque);
+}
+
 /*
  * The ATA channel is QEMU's IDE core, one register per word: a byte at lane 3
  * and the 16-bit data register at lane 2 (the BAR is big-endian).
@@ -545,6 +569,10 @@ static uint64_t sgi_ioc4_read(void *opaque, hwaddr addr, unsigned size)
     if (addr == SGI_IOC4_ATA_READBACK && s->ata_readback_compat) {
         return s->ata_readback;
     }
+    if (sgi_ioc4_ata_dma_reg(s, addr)) {
+        return sgi_ioc4_ata_dma_read(&s->ata_dma,
+                                     (addr - SGI_IOC4_ATA_DMA) >> 2);
+    }
     if (s->attach_compat && sgi_ioc4_ata_task_file(addr) &&
         sgi_ioc4_ata_access(s, addr, size, false, &attach_value)) {
         return attach_value;
@@ -557,7 +585,7 @@ static uint64_t sgi_ioc4_read(void *opaque, hwaddr addr, unsigned size)
         return s->serial_pending | s->uart_level | s->threshold_level |
                s->tx_empty_level | s->rx_full_level;
     case 0x0c:
-        return s->other_pending | (s->ata_irq ? 1 : 0);
+        return sgi_ioc4_other_pending(s);
     case 0x10:
         return s->serial_enable;
     case 0x14:
@@ -606,6 +634,12 @@ static void sgi_ioc4_write(void *opaque, hwaddr addr, uint64_t val,
         s->ata_readback = val;
         return;
     }
+    if (sgi_ioc4_ata_dma_reg(s, addr)) {
+        sgi_ioc4_ata_dma_write(&s->ata_dma, (addr - SGI_IOC4_ATA_DMA) >> 2,
+                               val);
+        sgi_ioc4_update_irq(s);
+        return;
+    }
     if (s->attach_compat && sgi_ioc4_ata_task_file(addr)) {
         sgi_ioc4_ata_access(s, addr, size, true, &val);
         return;
@@ -619,6 +653,9 @@ static void sgi_ioc4_write(void *opaque, hwaddr addr, uint64_t val,
         break;
     case 0x0c:
         s->other_pending &= ~(uint32_t)val;
+        if (val & SGI_IOC4_OTHER_ATA_MEMERR) {
+            s->ata_dma.mem_error = false;
+        }
         break;
     case 0x10:
         s->serial_enable |= (uint32_t)val;
@@ -826,6 +863,7 @@ static void sgi_ioc4_reset_hold(Object *obj, ResetType type)
     s->ata_irq = false;
     if (s->attach_compat) {
         sgi_ioc4_ata_reset(&s->ata_bus);
+        sgi_ioc4_ata_dma_reset(&s->ata_dma);
     }
     if (s->pci_status_compat) {
         pci_set_word(s->parent_obj.config + PCI_STATUS,
@@ -898,10 +936,31 @@ static const VMStateDescription vmstate_ioc4_sio_cr = {
     }
 };
 
+static bool sgi_ioc4_ata_dma_needed(void *opaque)
+{
+    SGIIOC4ATADMA *d = &((SGIIOC4State *)opaque)->ata_dma;
+
+    return d->ptr || d->end_addr || d->timing || d->dir || d->active ||
+           d->error || d->mem_error || d->bytes;
+}
+
 static bool sgi_ioc4_ata_needed(void *opaque)
 {
     return ((SGIIOC4State *)opaque)->attach_compat;
 }
+
+/* The DMA registers sit in SGIIOC4State; the engine's own state is nested. */
+static const VMStateDescription vmstate_sgi_ioc4_ata_dma_sub = {
+    .name = "sgi-ioc4/ata/dma",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = sgi_ioc4_ata_dma_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_STRUCT(ata_dma, SGIIOC4State, 1, vmstate_sgi_ioc4_ata_dma,
+                       SGIIOC4ATADMA),
+        VMSTATE_END_OF_LIST()
+    }
+};
 
 /* The IDE core does not save its interrupt line, so the level is here. */
 static const VMStateDescription vmstate_ioc4_ata = {
@@ -913,6 +972,10 @@ static const VMStateDescription vmstate_ioc4_ata = {
         VMSTATE_BOOL(ata_irq, SGIIOC4State),
         VMSTATE_STRUCT(ata_bus, SGIIOC4State, 1, vmstate_sgi_ioc4_ata, IDEBus),
         VMSTATE_END_OF_LIST()
+    },
+    .subsections = (const VMStateDescription * const []) {
+        &vmstate_sgi_ioc4_ata_dma_sub,
+        NULL
     }
 };
 
@@ -986,6 +1049,8 @@ static void sgi_ioc4_realize(PCIDevice *dev, Error **errp)
     if (s->attach_compat) {
         sgi_ioc4_ata_init(&s->ata_bus, DEVICE(dev),
                           qdev_get_gpio_in_named(DEVICE(dev), "ata-irq", 0));
+        sgi_ioc4_ata_dma_init(&s->ata_dma, &s->ata_bus, dev,
+                              sgi_ioc4_ata_dma_changed, s);
     }
     if (s->clock) {
         uint64_t region_size = memory_region_size(s->clock);
