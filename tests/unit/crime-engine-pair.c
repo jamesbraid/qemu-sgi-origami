@@ -563,11 +563,8 @@ void pair_write(Pair *p, hwaddr offset, uint64_t value, unsigned size)
     }
     if (live_admits_old_refusal(p, &before, offset, value, size)) {
         /* Nothing was compared; the reference takes the live state. */
-        CrimeTestRamImage *image = crime_test_host_save_ram(&p->live.host);
-
         p->frozen.e = p->live.e;
-        crime_test_host_load_ram(&p->frozen.host, image);
-        crime_test_ram_image_free(image);
+        crime_test_host_copy_ram(&p->frozen.host, &p->live.host);
         p->live_admitted++;
         if (p->frozen.ref.reason) {
             g_hash_table_add(p->reasons, (gpointer)p->frozen.ref.reason);
