@@ -12,7 +12,7 @@ use crate::draw::{self, dest_quiet};
 use crate::draw3d::{self, depth_buffer, Notes, Win};
 use crate::engine::State;
 use crate::mem::{Level, LevelSpec, LogKind, Memory, TileRam};
-use crate::span::Span;
+use crate::span::{load_guest, store_guest, Span};
 use crate::stale::Stale;
 use crate::texcache::key_of;
 use crate::texture::Sampler;
@@ -304,8 +304,8 @@ struct Lent {
     bits: Vec<AtomicU64>,
 }
 
-// SAFETY: a span's bytes are reached through plain copies; the pool gives each pixel one owner at
-// a time, and what it cannot order it drains around.
+// SAFETY: a span's bytes are reached only by relaxed atomic copies; the pool gives each pixel one
+// owner at a time, and what it cannot order it drains around.
 unsafe impl Send for Lent {}
 unsafe impl Sync for Lent {}
 
@@ -616,10 +616,9 @@ impl Memory for TileMem<'_> {
                 return false;
             };
             let n = (buf.len() - done).min((c.end - addr) as usize);
-            // SAFETY: `addr..addr + n` is inside the span `at` found; copies are of host memory
-            // that no other thread writes while this job holds the pixel.
+            // SAFETY: `addr..addr + n` is inside the span `at` found.
             unsafe {
-                copy(
+                load_guest(
                     c.ptr.add((addr - c.base) as usize),
                     buf[done..].as_mut_ptr(),
                     n,
@@ -642,7 +641,7 @@ impl Memory for TileMem<'_> {
             self.mark(&c, addr, n as u64);
             // SAFETY: as `read`.
             unsafe {
-                copy(
+                store_guest(
                     data[done..].as_ptr(),
                     c.ptr.add((addr - c.base) as usize),
                     n,
@@ -681,19 +680,6 @@ impl Memory for TileMem<'_> {
         // A level the state did not hold is read from the guest's bytes, as the cache would say.
         let id = key_of(spec)?;
         self.levels.iter().find(|l| l.id == id).cloned()
-    }
-}
-
-/// # Safety
-/// `src` and `dst` are valid for `n` bytes and do not overlap.
-#[inline(always)]
-unsafe fn copy(src: *const u8, dst: *mut u8, n: usize) {
-    unsafe {
-        match n {
-            4 => std::ptr::copy_nonoverlapping(src.cast::<[u8; 4]>(), dst.cast(), 1),
-            2 => std::ptr::copy_nonoverlapping(src.cast::<[u8; 2]>(), dst.cast(), 1),
-            _ => std::ptr::copy_nonoverlapping(src, dst, n),
-        }
     }
 }
 
