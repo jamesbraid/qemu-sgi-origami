@@ -115,6 +115,8 @@ version = "0.1.0"
 dependencies = [
  "ati-r300",
  "pollster",
+ "sgi-engine",
+ "sgi-gpu-core",
  "wgpu",
 ]
 
