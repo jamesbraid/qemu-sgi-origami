@@ -23,10 +23,13 @@ typedef struct MACESerialChannel {
     bool staged;
     bool fault;
     bool event;
-    /* TX: a delay command. RX: the current character's time on the wire. */
+    /* TX: a delay command. RX: the time until the next block is due. */
     int64_t delay_remaining;
     int64_t delay_deadline;
     bool delaying;
+    /* RX: the wire time of the block being gathered, and its characters. */
+    int64_t rx_window;
+    uint8_t rx_counted;
     QEMUTimer *timer;
 } MACESerialChannel;
 
