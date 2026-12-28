@@ -39,7 +39,8 @@
     "--enable-vmnet"
   ],
   "rust": [
-    "--enable-rust"
+    "--enable-rust",
+    "--enable-sgi-gpu"
   ],
   "windows": [
     "--prefix=c:/qemu",

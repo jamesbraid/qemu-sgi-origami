@@ -161,6 +161,7 @@ class ChdIotestSelection(unittest.TestCase):
 class RustDevices(unittest.TestCase):
     def test_the_ci_build_enables_rust(self):
         self.assertIn('--enable-rust', sgi_check.CONFIGURE_ARGS)
+        self.assertIn('--enable-sgi-gpu', sgi_check.CONFIGURE_ARGS)
 
     def test_the_build_must_select_the_rust_devices(self):
         with tempfile.TemporaryDirectory() as tmp:
