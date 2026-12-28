@@ -2455,17 +2455,20 @@ middle of a draw leaves in memory is *unknown*.
 ``a_ga_soft_reset_drops_the_draw_in_flight_the_arrays_and_the_pipeline_state``
 checks the CPU engine's half. The pipeline's half is untested.
 
-A CP soft reset or a device reset drops the batch in flight and the open
-batch: no ``SCRATCH_REG`` write, write-back or software interrupt of either
-lands after the reset. Submitted GPU work cannot be cancelled (wgpu has no call
-for it), so it runs to its end and what it stores in board memory stays; draws
-not yet submitted are never run. This is an *approximation*: no source says
-what a reset does to work the chip has accepted. This is untested. A device reset also copies every surface the GPU owns back to
-BAR 0, which waits for the submitted work. The model does not clear board
-memory on a reset. That it survives a soft reset on the chip is *inferred* from
-the reset sequences, which reload no surface
-(:src:`amd-r5xx-acceleration-1.5 10.2.1`); what a card's memory keeps across a
-bus reset is *unknown*.
+A CP soft reset or a device reset drops the batch in flight and the open batch:
+no ``SCRATCH_REG`` write, write-back or software interrupt of either lands
+after the reset. Submitted GPU work cannot be cancelled (wgpu has no call for
+it), so it runs to its end and what it stores in board memory stays; draws not
+yet submitted are never run. This is an *approximation*: no source says what a
+reset does to work the chip has accepted. This is untested. A device reset also
+copies every surface the GPU owns back to BAR 0, which waits for the submitted
+work. A reset clears a device fault, except one that left a draw out of board
+memory: if the wait or the copy fails, the fault stays and the machine stops
+(``a_reset_keeps_the_fault_of_a_failed_resolve``, which checks the engine; no
+qtest drives the shell). The model does not clear board memory on a reset. That
+it survives a soft reset on the chip is *inferred* from the reset sequences,
+which reload no surface (:src:`amd-r5xx-acceleration-1.5 10.2.1`); what a
+card's memory keeps across a bus reset is *unknown*.
 
 Device faults, hot unplug and migration
 ---------------------------------------
