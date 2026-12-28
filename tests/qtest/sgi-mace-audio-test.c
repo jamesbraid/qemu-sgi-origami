@@ -2809,6 +2809,22 @@ static void backend_progress(void)
     fixture_stop(&t);
 }
 
+/* A late main loop offers the backend what the queue cannot hold. */
+static void host_queue_backlog(void)
+{
+    AudioFixture t = fixture_start(
+        "-audiodev none,id=host,timer-period=10000000 "
+        "-global sgi-mace-audio-test.audiodev=host "
+        "-global sgi-mace-audio-test.x-codec-lazy=off");
+
+    codec_init(&t);
+    /* 2400 frames fall due before the backend's first callback. */
+    step(&t, 50000000);
+    /* The backend's 1114-frame default buffer took what overflowed. */
+    g_assert_cmpuint(observe(&t, 0x358), ==, 2400 - 1114);
+    fixture_stop(&t);
+}
+
 /* The host callbacks catch an idle codec up, so its own timer stays slow. */
 static void backend_idle_wakes(void)
 {
@@ -3825,6 +3841,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mace-audio/mace-connection", mace_connection);
     qtest_add_func("/mace-audio/backend-progress", backend_progress);
     qtest_add_func("/mace-audio/crime-dma-holes", crime_dma_holes);
+    qtest_add_func("/mace-audio/host-queue-backlog", host_queue_backlog);
     qtest_add_func("/mace-audio/capture-partial-ram", capture_partial_ram);
     qtest_add_func("/mace-audio/controller-registers", controller_registers);
     qtest_add_func("/mace-audio/idle-events-deferred", idle_events_deferred);

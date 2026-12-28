@@ -795,6 +795,28 @@ static int16_t audio_heard(MACEAudio *s, unsigned side)
     return audio_quantize((muted ? 0 : s->line[0][side]) + s->line[1][side]);
 }
 
+/* Give the backend queued frames, up to what it asks for and takes. */
+static void audio_write_host(MACEAudio *s, int available)
+{
+    while (available >= 4 && s->host_count) {
+        size_t pairs = MIN(s->host_count,
+                            ARRAY_SIZE(s->host_output) / 2 - s->host_head);
+        size_t accepted;
+
+        pairs = MIN(pairs, available / 4);
+        accepted = audio_be_write(s->backend, s->voice_out,
+                                  &s->host_output[2 * s->host_head],
+                                  pairs * 4) / 4;
+        s->host_head = (s->host_head + accepted) %
+                       (ARRAY_SIZE(s->host_output) / 2);
+        s->host_count -= accepted;
+        available -= accepted * 4;
+        if (!accepted) {
+            break;
+        }
+    }
+}
+
 static void audio_host_sample(MACEAudio *s, int64_t now)
 {
     uint64_t period = 1000000000ULL + s->host_fraction;
@@ -802,6 +824,10 @@ static void audio_host_sample(MACEAudio *s, int64_t now)
     audio_host_input(s, now);
     codec_analog(s, now);
     if (s->voice_out) {
+        /* A late catch-up can outrun the queue before the backend asks. */
+        if (s->host_count == ARRAY_SIZE(s->host_output) / 2 && !s->in_lap) {
+            audio_write_host(s, sizeof(s->host_output));
+        }
         if (s->host_count < ARRAY_SIZE(s->host_output) / 2) {
             unsigned tail = (s->host_head + s->host_count) %
                             (ARRAY_SIZE(s->host_output) / 2);
@@ -1597,13 +1623,14 @@ static void audio_repeat_output(MACEAudio *s, unsigned made, int64_t frames)
 static bool audio_lap_repeats(MACEAudio *s, int64_t begin, int64_t lap,
                               int64_t limit)
 {
-    MACEAudio *old = g_memdup2(s, sizeof(*s));
-    MACEAudio *norm;
+    MACEAudio *old, *norm;
     int64_t *was[AUDIO_TIMES], *is[AUDIO_TIMES], *rest[AUDIO_TIMES];
     int64_t laps;
     unsigned made, taken;
     bool same = true;
 
+    s->in_lap = true;
+    old = g_memdup2(s, sizeof(*s));
     audio_replay(s, begin + lap - 1);
     made = s->host_count - old->host_count;
     taken = old->host_in_count - s->host_in_count;
@@ -1672,6 +1699,7 @@ static bool audio_lap_repeats(MACEAudio *s, int64_t begin, int64_t lap,
             }
         }
     }
+    s->in_lap = false;
     g_free(old);
     g_free(norm);
     return same;
@@ -2046,23 +2074,7 @@ static void audio_output(void *opaque, int available)
     MACEAudio *s = opaque;
 
     mace_audio_sync(s);
-    while (available >= 4 && s->host_count) {
-        size_t pairs = MIN(s->host_count,
-                            ARRAY_SIZE(s->host_output) / 2 - s->host_head);
-        size_t accepted;
-
-        pairs = MIN(pairs, available / 4);
-        accepted = audio_be_write(s->backend, s->voice_out,
-                                  &s->host_output[2 * s->host_head],
-                                  pairs * 4) / 4;
-        s->host_head = (s->host_head + accepted) %
-                       (ARRAY_SIZE(s->host_output) / 2);
-        s->host_count -= accepted;
-        available -= accepted * 4;
-        if (!accepted) {
-            break;
-        }
-    }
+    audio_write_host(s, available);
 }
 
 static void audio_input(void *opaque, int available)

@@ -121,6 +121,7 @@ typedef struct MACEAudio {
     int64_t stamp_ns[3];
     bool tick_all;
     bool saving; /* transient: inside pre_save */
+    bool in_lap; /* transient: comparing a lap, so the queue must not move */
     uint64_t skipped;
     uint64_t wakes;
     QEMUTimer *timer;
