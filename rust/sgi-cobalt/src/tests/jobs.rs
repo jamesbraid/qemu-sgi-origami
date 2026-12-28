@@ -2,6 +2,8 @@
 //! The pool's state table, its budget and the jobs it holds: what a queued job draws under does
 //! not change while it waits, whatever the number of workers.
 
+use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
+
 use super::texture::{packet, put32, rig4, tex4, tex_words, tri, REPLACE};
 use super::tiles::{pixels, sample};
 use super::*;
@@ -229,7 +231,18 @@ impl Memory for AtRelease<'_> {
         self.ram.write(addr, data)
     }
     fn and32(&mut self, addr: u64, mask: [u8; 4]) -> bool {
-        let at = |x, y| self.ram.bytes[Rig::screen_at(x, y)];
+        // A plain node is handed back with its draw queued, so the first look may meet the store.
+        let early = self.seen.is_empty();
+        let mut at = |x, y| {
+            let a = Rig::screen_at(x, y);
+            assert!(a < self.ram.bytes.len());
+            if early {
+                // SAFETY: a byte of the rig's RAM, in range.
+                unsafe { AtomicU8::from_ptr(self.ram.bytes.as_mut_ptr().add(a)) }.load(Relaxed)
+            } else {
+                self.ram.bytes[a]
+            }
+        };
         self.seen.push([at(1, 1), at(5, 5)]);
         self.ram.and32(addr, mask)
     }
