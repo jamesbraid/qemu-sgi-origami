@@ -21,6 +21,7 @@
 #include "qemu/timer.h"
 #include "system/address-spaces.h"
 #include "system/dma.h"
+#include "system/qtest.h"
 #include "system/ram-discard-manager.h"
 #include "trace.h"
 
@@ -1199,7 +1200,9 @@ static void vice_dispatch(void *opaque)
         if (vice_deadline(s) > now) {
             break;
         }
+        /* qtest moves the clock itself: a host stall must not drop steps. */
         held = icount_enabled() ? steps >= VICE_ICOUNT_STEPS :
+               !qtest_enabled() &&
                qemu_clock_get_ns(QEMU_CLOCK_REALTIME) - start >= VICE_HOLD_NS;
         if (s->signalled || held) {
             /* Steps that just came due are no backlog: keep their times. */
