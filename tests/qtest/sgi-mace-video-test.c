@@ -2351,24 +2351,33 @@ static void test_o2_unmatched_dma(void)
     static const struct {
         bool output, stray_table;
         uint32_t status;
+        bool input2;
     } cases[] = {
         { false, true, 0x02000081 },    /* input 1 reads its table */
         { false, false, 0x04000081 },   /* input 1 writes a line */
         { true, true, 0x02000085 },     /* output reads its table */
+        { true, false, 0x02000085 },    /* output reads a line */
+        { false, true, 0x02000083, true },  /* input 2 reads its table */
+        { false, false, 0x04000083, true }, /* input 2 writes a line */
     };
     const uint64_t good = 0x40000000 + TABLE_IN;
     const uint64_t stray = 0x48001000;
 
     for (unsigned i = 0; i < ARRAY_SIZE(cases); i++) {
+        uint64_t vin = VIN1;
         QTestState *s = qtest_init("-m 1G -M o2,register-test-profile=on,"
             "bank-profile=8x128m-synthetic "
-            "-global sgi-mace.video-in-primary=pattern");
+            "-global sgi-mace.video-in-primary=pattern "
+            "-global sgi-mace.video-in-secondary=pattern");
         bool stray_table = cases[i].stray_table;
         uint64_t table = stray_table ? stray : good;
         uint64_t hclip = (IMAGE_X - 2) | (uint64_t)(IMAGE_X + 5) << 10;
         uint64_t vclip = IMAGE_Y | (uint64_t)IMAGE_Y << 20;
         uint8_t words[64] = { 0x48, 0x00 };     /* its first page is stray */
 
+        if (cases[i].input2) {
+            vin = VIN2;
+        }
         for (unsigned bank = 0; bank < 8; bank++) {
             qtest_writeq(s, 0x14000208 + 8 * bank, 0x100);
         }
@@ -2384,14 +2393,14 @@ static void test_o2_unmatched_dma(void)
             qtest_writeq(s, VOUT + CONTROL, 1);
         } else {
             qtest_writeq(s, VOUT + ALPHA_EVEN, 1);  /* release the AB port */
-            qtest_writeq(s, VIN1 + LINE_WIDTH, 16);
-            qtest_writeq(s, VIN1 + HCLIP_ODD, hclip);
-            qtest_writeq(s, VIN1 + HCLIP_EVEN, hclip);
-            qtest_writeq(s, VIN1 + VCLIP_ODD, vclip);
-            qtest_writeq(s, VIN1 + VCLIP_EVEN, vclip);
-            qtest_writeq(s, VIN1 + CONFIG, IN_PRIMARY);
-            qtest_writeq(s, VIN1 + CONTROL, 1);
-            qtest_writeq(s, VIN1 + NEXT_DESC, table | 4 | 3);
+            qtest_writeq(s, vin + LINE_WIDTH, 16);
+            qtest_writeq(s, vin + HCLIP_ODD, hclip);
+            qtest_writeq(s, vin + HCLIP_EVEN, hclip);
+            qtest_writeq(s, vin + VCLIP_ODD, vclip);
+            qtest_writeq(s, vin + VCLIP_EVEN, vclip);
+            qtest_writeq(s, vin + CONFIG, IN_PRIMARY);
+            qtest_writeq(s, vin + CONTROL, 1);
+            qtest_writeq(s, vin + NEXT_DESC, table | 4 | 3);
         }
         qtest_clock_step(s, lines_ns(2 * 525));
         g_assert_cmphex(qtest_readq(s, 0x14000250), ==, cases[i].status);
