@@ -1640,6 +1640,7 @@ static MemTxResult video_read(void *opaque, hwaddr addr, uint64_t *data,
     MACEVideoPort *p = opaque;
     MACEVideo *s = p->video;
     MACEVideoChannel *c = &s->channel[p->channel];
+    bool guest = sgi_crime_guest_access(attrs);
     uint64_t value;
 
     *data = 0;
@@ -1647,7 +1648,7 @@ static MemTxResult video_read(void *opaque, hwaddr addr, uint64_t *data,
         return MEMTX_OK;
     }
     /* A debugger sees the stored state: no field runs and nothing clears. */
-    if (!attrs.debug) {
+    if (guest) {
         mace_video_sync(s);
     }
     value = c->reg[addr / 8];
@@ -1659,7 +1660,7 @@ static MemTxResult video_read(void *opaque, hwaddr addr, uint64_t *data,
         value |= c->dma.active ? R_MACE_VIDEO_IN_STATUS_DMA_ACTIVE_MASK : 0;
         value |= p->channel < 2 && c->clock.on ?
                  R_MACE_VIDEO_IN_STATUS_SYNC_PRESENT_MASK : 0;
-        if (!attrs.debug) {
+        if (guest) {
             c->reg[R_STATUS] = 0;
             mace_video_irq(s);
             video_schedule(s);

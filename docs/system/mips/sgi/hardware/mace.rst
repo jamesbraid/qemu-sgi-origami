@@ -954,6 +954,9 @@ starts at 12, which gives the 1.8432 MHz that Linux and OpenBSD assume, an
 and the rate reported to the host backend do not. The IR select bits log
 ``LOG_UNIMP`` and a read logs ``LOG_UNIMP`` and returns 0.
 
+A monitor or debugger read of a UART register returns it as it stands: it
+takes no received byte and clears no status or pending interrupt.
+
 Serial DMA
 ----------
 
@@ -1514,7 +1517,8 @@ the paired-read note there; one 64-bit read of a running pair on an O2
 would settle it. A 32-bit access takes a half in big-endian order, MSC at
 the pair's offset and UST four bytes above, an *approximation*: no source
 gives 32-bit accesses. A write to either half sets that half, so both the
-counter and the stamp can be set.
+counter and the stamp can be set. A monitor or debugger read of these or
+any other audio register returns what is stored and does not run the codec.
 
 Host audio
 ----------

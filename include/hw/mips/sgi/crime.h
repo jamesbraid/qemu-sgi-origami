@@ -34,6 +34,8 @@ void sgi_crime_memory_address_error(SGICrimeState *s, hwaddr address,
  */
 void sgi_crime_memory_error(DeviceState *dev, hwaddr address, bool write,
                             uint8_t mace_id);
+/* False for a monitor or debugger access, which must change no guest state. */
+bool sgi_crime_guest_access(MemTxAttrs attrs);
 /* For a MACE block whose DMA returned @result and left CRIME naming the CPU. */
 void sgi_crime_mace_dma_result(MemTxResult result, uint8_t mace_id);
 

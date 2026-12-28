@@ -505,19 +505,20 @@ static MemTxResult port_read(void *opaque, hwaddr offset, uint64_t *data,
 {
     MACEParallel *p = opaque;
     unsigned reg = offset >> 8;
+    bool guest = sgi_crime_guest_access(attrs);
 
     *data = 0;
     if (held_in_reset(p)) {
         return MEMTX_OK;
     }
     /* A debugger must not take a byte from the FIFO or run the port. */
-    if (attrs.debug &&
+    if (!guest &&
         ((reg >= REG_EPP_ADDR && reg <= REG_EPP_LAST) ||
          (reg == REG_FIFO && ECR_MODE(p->ecr) != MODE_CONFIG))) {
         return MEMTX_OK;
     }
     *data = register_read(p, reg);
-    if (!attrs.debug) {
+    if (guest) {
         run(p);
     }
     return MEMTX_OK;

@@ -148,11 +148,12 @@ void mace_audio_init(MACEAudio *s, AddressSpace *as, uint32_t *ring_base,
 bool mace_audio_realize(MACEAudio *s, Error **errp);
 void mace_audio_reset(MACEAudio *s);
 void mace_audio_cleanup(MACEAudio *s);
-uint64_t mace_audio_read(MACEAudio *s, hwaddr offset, unsigned size);
+uint64_t mace_audio_read(MACEAudio *s, hwaddr offset, unsigned size,
+                         bool debug);
 void mace_audio_write(MACEAudio *s, hwaddr offset, uint64_t value,
                       unsigned size);
 uint64_t mace_audio_timestamp_read(MACEAudio *s, unsigned channel,
-                                   unsigned half, unsigned size);
+                                   unsigned half, unsigned size, bool debug);
 void mace_audio_timestamp_write(MACEAudio *s, unsigned channel,
                                 unsigned half, unsigned size, uint64_t value);
 void mace_audio_volume(MACEAudio *s, unsigned button, bool level);
