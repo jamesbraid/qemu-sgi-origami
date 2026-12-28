@@ -1106,6 +1106,45 @@ ROM's start-up does itself.
   here installed long before (*inferred*, the install point was not
   traced).
 
+Guest limitations
+=================
+
+- NT 4.0 Setup under KVM at the default 128 MiB stops at video initialisation
+  with ``0xc000000d`` (*observed*). KVM gives the guest the host's CPU vendor,
+  ``AuthenticAMD`` on the AMD host used (*observed*). NT 4.0's kernel enables
+  write-combining only for an Intel vendor (*software expectation*, from the
+  shipped kernel), and its memory-type state was all zero under KVM
+  (*observed*). The display driver's request for the 16 MB frame-buffer window
+  then fails for lack of system page-table entries, with 4070 free and 4096
+  needed at the failing call (*observed*). Why the driver asks twice is a
+  *software expectation*, from the shipped driver.
+- Under TCG the same guest reads ``GenuineIntel`` and Setup reaches the
+  partition screen (*observed*). Under KVM on a copy of the build with its
+  vendor strings changed to ``AuthenticAMD``, 256, 384, 512 and 1024 MiB also
+  reached the partition screen (*observed*, one run each, not continued past
+  it). On the unpatched build (source revision not recorded) under KVM at
+  256 MiB, with the same ``AuthenticAMD`` vendor, NT 4.0 Setup ran to the end: both Setup stages,
+  the logon dialog and the desktop, and a clean shutdown, with no video
+  error (*observed*, one run, 24 minutes to the desktop at host load 242 to
+  426). The page-table count at 256 MiB was not measured, so that extra
+  RAM is enough is *inferred*. Repeatability and a restart of the installed
+  system were not tried.
+  With ``GenuineIntel`` under KVM on this host the PROM stopped at its
+  first write to a model-specific register that KVM rejects (*observed*).
+  The behaviour on an Intel host is *unknown*.
+- Windows 2000 Server Setup completed under KVM on ``visws540`` twice from a
+  PROM started with ``-bios`` (*observed*, RAM size not recorded). Windows
+  2000 Professional reached the Product Key page, where it needs a key
+  (*observed*).
+- On NT 4.0 under TCG on ``visws320`` the first Ctrl+Alt+Del at the logon
+  dialog was ignored once and a second chord worked (*observed*, one recorded
+  instance). The guest's USB keyboard driver keeps one report in a buffer
+  that its interrupt and deferred routines share (*software expectation*,
+  from the shipped driver), so a deferred routine that runs late loses the
+  report that completes the chord. A host that stalls the guest's processor
+  is the likely trigger (*inferred*). Code reading found no defect in the
+  USB, HID, Lithium or Cobalt models for this event (not tested).
+
 Board identification
 ====================
 
