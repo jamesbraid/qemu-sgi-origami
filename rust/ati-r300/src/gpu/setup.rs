@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! The triangle front of the GPU pipeline: assembly, clip, setup and binning (`setup.wgsl`).
-//! It depends only on wgpu and public engine items, so the parity test can build it alone.
 
 use crate::shader::float::FP32;
 use crate::shader::wgsl_lib::soft_float_lib;
@@ -8,14 +7,6 @@ use crate::shader::wgsl_lib::soft_float_lib;
 pub(crate) const COMMON: &str = include_str!("tri_common.wgsl");
 const WGSL: &str = include_str!("setup.wgsl");
 pub(crate) const WALK: &str = include_str!("tri_walk.wgsl");
-/// Where `setup.wgsl` counts for the standalone draw: five words of its own.
-const NOTES: &str = "
-fn note_triangle() { atomicAdd(&counters[0], 1u); }
-fn note_dropped() { atomicAdd(&counters[1], 1u); }
-fn note_overflow() { atomicAdd(&counters[4], 1u); }
-fn note_box(first: vec2<i32>, last: vec2<i32>) {}
-";
-
 /// Record slots a primitive takes: the triangles of a polygon of 16 corners.
 pub const SLOTS: u32 = 14;
 /// The widest rasterizer input packet: four colours and eight texture coordinates.
@@ -29,7 +20,6 @@ pub(crate) fn pass_primitives(tiles: u64) -> u32 {
 }
 
 pub(crate) const PARAMS: usize = 41;
-pub(crate) const COUNTERS: u64 = 5 * 4;
 
 /// A triangle draw as the clipper takes it.
 #[derive(Clone, Debug)]
@@ -38,8 +28,6 @@ pub struct TriDraw<'a> {
     pub prim: u32,
     /// The vertex of each of the draw's corners, in draw order.
     pub indices: &'a [u32],
-    /// Per vertex: the clip-space position (w as w), then `words` of packet.
-    pub verts: &'a [u32],
     pub words: u32,
     pub vte: u32,
     pub vport: [u32; 6],
@@ -101,10 +89,7 @@ pub(crate) struct Chunk {
 pub(crate) struct Frame {
     pub records: wgpu::Buffer,
     pub order: wgpu::Buffer,
-    pub counters: wgpu::Buffer,
     pub chunks: Vec<Chunk>,
-    /// Tiles across and down.
-    pub tiles: (u32, u32),
 }
 
 pub(crate) struct Setup {
@@ -178,13 +163,7 @@ pub(crate) fn bind(
 }
 
 impl Setup {
-    /// `edit` changes the kernel's source, for the tests' mutants.
-    pub fn new(device: &wgpu::Device, edit: &dyn Fn(String) -> String) -> Result<Setup, String> {
-        let src = edit(source(&[NOTES, WGSL].concat()));
-        Setup::build(device, &src)
-    }
-
-    /// As `new`, counting as `notes` says.
+    /// Counting as `notes` says.
     pub fn counting(device: &wgpu::Device, notes: &str) -> Result<Setup, String> {
         Setup::build(device, &source(&[notes, WGSL].concat()))
     }
@@ -199,38 +178,18 @@ impl Setup {
         })
     }
 
-    /// Upload a draw and cut it into passes; `layers` goes to the raster kernel's parameters.
-    pub fn prepare(
-        &self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        d: &TriDraw,
-        layers: u32,
-    ) -> Result<Frame, String> {
-        self.prepare_at(device, queue, d, layers, None)
-    }
-
     pub(crate) fn prepare_at(
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         d: &TriDraw,
-        layers: u32,
-        on: Option<&OnDevice>,
+        on: &OnDevice,
     ) -> Result<Frame, String> {
         if !matches!(d.prim, crate::prim::TRI_LIST..=crate::prim::TRI_STRIP) {
             return Err(format!("primitive type {} is not a triangle one", d.prim));
         }
         if d.words > MAX_WORDS {
             return Err(format!("a packet of {} words", d.words));
-        }
-        let stride = (4 + d.words) as usize;
-        if on.is_none()
-            && d.indices
-                .iter()
-                .any(|&i| i as usize >= d.verts.len() / stride)
-        {
-            return Err("an index past the vertices".into());
         }
         let (x0, y0, x1, y1) = d.bounds;
         let [tx, ty, across, down] = if x0 > x1 || y0 > y1 {
@@ -249,7 +208,6 @@ impl Setup {
             .max_storage_buffer_binding_size
             .min(limits.max_buffer_size);
         for (what, words) in [
-            ("vertices", d.verts.len() as u64),
             ("indices", d.indices.len() as u64),
             ("triangle records", slots * record),
             ("tile masks", tiles * u64::from(mask_words)),
@@ -260,22 +218,13 @@ impl Setup {
         }
         // A batched draw's counter words follow the indices.
         let slots_at = d.indices.len() as u32;
-        let index = [d.indices, on.map_or(&[], |o| o.slots)].concat();
+        let index = [d.indices, on.slots].concat();
         let indices = buffer(device, index.len() as u64);
         upload(queue, &indices, &index);
-        let verts = on.map_or_else(
-            || {
-                let verts = buffer(device, d.verts.len() as u64);
-                upload(queue, &verts, d.verts);
-                verts
-            },
-            |on| on.verts.clone(),
-        );
         let records = buffer(device, slots * record);
         let counts = buffer(device, chunk.into());
         let order = buffer(device, slots + 1);
         let mask = buffer(device, tiles * u64::from(mask_words));
-        let counters = on.map_or_else(|| buffer(device, COUNTERS / 4), |on| on.counters.clone());
         // An empty box still runs setup: the engine counts its triangles.
         let total = d.primitives();
         let chunks = (0..total.div_ceil(chunk))
@@ -295,8 +244,7 @@ impl Setup {
                 for r in d.clip_rects {
                     p.extend([r.0, r.1, r.2, r.3].map(|v| v as u32));
                 }
-                p.push(layers);
-                p.extend([on.map_or(0, |_| slots_at), on.map_or(0, |o| o.rows)]);
+                p.extend([0, slots_at, on.rows]);
                 debug_assert_eq!(p.len(), PARAMS);
                 let params = buffer(device, PARAMS as u64);
                 upload(queue, &params, &p);
@@ -304,15 +252,15 @@ impl Setup {
                 let [setup, scan, bin] = &self.pipes;
                 let groups = [
                     {
-                        let mut bound = vec![
+                        let bound = [
                             (0, &params),
                             (1, &indices),
-                            (2, &verts),
+                            (2, on.verts),
                             (3, &records),
                             (4, &counts),
-                            (7, &counters),
+                            (7, on.counters),
+                            (8, on.boxed),
                         ];
-                        bound.extend(on.map(|o| (8, o.boxed)));
                         bind(device, setup, 0, &bound)
                     },
                     bind(device, scan, 0, &[(0, &params), (4, &counts), (5, &order)]),
@@ -334,19 +282,11 @@ impl Setup {
         Ok(Frame {
             records,
             order,
-            counters,
             chunks,
-            tiles: (across, down),
         })
     }
 
-    /// Record pass `c`: after it `order` and `mask` list the pass's triangles for the raster kernel.
-    pub fn encode(&self, enc: &mut wgpu::CommandEncoder, c: &Chunk) {
-        enc.clear_buffer(&c.mask, 0, None);
-        let mut pass = enc.begin_compute_pass(&Default::default());
-        self.record(&mut pass, c);
-    }
-
+    /// Record pass `c`: after it `order` and `mask` list the pass's triangles.
     pub(crate) fn record(&self, pass: &mut wgpu::ComputePass, c: &Chunk) {
         let threads = [c.count, 1, c.count * SLOTS];
         let sizes = [64, 1, 64];

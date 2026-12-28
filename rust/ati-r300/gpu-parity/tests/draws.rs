@@ -579,3 +579,127 @@ fn a_resident_engine_textures_as_the_cpu_engine_does() {
         println!("PARITY textures on {name}: 300 scenes, {fragments} fragments");
     }
 }
+
+/// Both engines over screen-space triangles, a draw at a time, board and counts compared.
+struct Screen([Bench; 2], Scene);
+
+/// Screen triangles a draw, three vertices each of a position and a colour.
+const PER_DRAW: u32 = 1024;
+
+impl Screen {
+    fn new(ctx: &Arc<GpuContext>) -> Screen {
+        let gpu = WgpuBackend::resident(ctx.clone(), VRAM_BYTES as u64).unwrap();
+        let benches = [Bench::new(Box::new(Cpu)), Bench::new(Box::new(gpu))];
+        let mut s = scene();
+        // Positions are screen coordinates: no divide, viewport or clipping.
+        s.extra.push((0x20b0, vec![0x300]));
+        s.extra.push((0x221c, vec![1 << 16]));
+        s.extra.push((0x4e04, vec![ADD]));
+        Screen(benches, s)
+    }
+
+    /// Draws `pos`, in sixteenths of a pixel, on a clear board; the pixels stored.
+    fn check(&mut self, prim: u32, pos: &[(i64, i64)], r: &mut Rng, what: &str) -> usize {
+        let pos: Vec<[f32; 4]> = pos
+            .iter()
+            .map(|p| {
+                let z = r.below(65536) as f32 / 65536.0;
+                let w = 0.25 + r.below(4096) as f32 / 1024.0;
+                [p.0 as f32 / 16.0, p.1 as f32 / 16.0, z, w]
+            })
+            .collect();
+        let col: Vec<[f32; 4]> = (0..pos.len())
+            .map(|_| [0.0; 4].map(|_| r.below(64) as f32 / 255.0))
+            .collect();
+        let [want, got] = self.0.each_mut().map(|b| {
+            let mut board = vec![0; 8192];
+            assert!(b.eng.aperture(0, &mut board, true), "{:?}", b.notes());
+            draw(b, &self.1, prim, &pos, &col);
+            assert!(b.eng.aperture(0, &mut board, false), "{:?}", b.notes());
+            let s = b.eng.stats();
+            (board, [s.draws, s.triangles, s.fragments])
+        });
+        assert!(got == want, "{what}: {:?} {:?}", got.1, want.1);
+        want.0.chunks(4).filter(|p| p != &[0; 4]).count()
+    }
+}
+
+/// Every triangle with corners on an 8 by 8 grid `pitch` sixteenths apart, each in its own
+/// cell of the target: in place, off the pixel centres, and several pixels wide.
+#[test]
+fn every_triangle_on_the_sub_pixel_grid_is_drawn_as_the_cpu_engine_draws_it() {
+    for ctx in contexts() {
+        let name = ctx.adapter();
+        // The whole set on a hardware adapter; a sample of it on a software one.
+        let step = if name.contains("llvmpipe") { 13 } else { 1 };
+        let mut screen = Screen::new(&ctx);
+        for (shift, pitch, space) in [((0, 0), 1, 1), ((-2, 2), 1, 2), ((5, 11), 7, 5)] {
+            let mut r = Rng(1);
+            let (cols, rows) = (64 / space, 32 / space);
+            let (mut stored, mut first) = (0, 0);
+            while first < 1 << 18 {
+                let n = PER_DRAW.min(cols as u32 * rows as u32);
+                let pos: Vec<(i64, i64)> = (first..(first + n).min(1 << 18))
+                    .flat_map(|t| {
+                        let cell = i64::from(t - first);
+                        let at = (cell % cols * space * 16, cell / cols * space * 16);
+                        (0..3).map(move |c| {
+                            let p = i64::from(t >> (6 * c) & 63);
+                            let x = at.0 + shift.0 + 4 + p % 8 * pitch;
+                            (x, at.1 + shift.1 + 4 + p / 8 * pitch)
+                        })
+                    })
+                    .collect();
+                stored += screen.check(4, &pos, &mut r, &format!("{name}: {shift:?} at {first}"));
+                first += n * step;
+            }
+            assert!(stored > 1000, "{name}: {shift:?} stored {stored} pixels");
+            println!("PARITY grid {shift:?} pitch {pitch} on {name}: {stored} pixels");
+        }
+    }
+}
+
+/// Corners across the whole coordinate range, slivers and edges on pixel centres; then a strip
+/// long enough for several setup passes, where order shows in the sums.
+#[test]
+fn far_flung_screen_triangles_and_a_long_strip_match_the_cpu_engine() {
+    for ctx in contexts() {
+        let name = ctx.adapter();
+        let mut screen = Screen::new(&ctx);
+        let mut r = Rng(2);
+        let near = |r: &mut Rng| {
+            let x = i64::from(r.below(96 * 16)) - 16 * 16;
+            (x, i64::from(r.below(64 * 16)) - 16 * 16)
+        };
+        let far = |r: &mut Rng| {
+            let x = i64::from(r.below((2 << 24) + 1)) - (1 << 24);
+            (x, i64::from(r.below((2 << 24) + 1)) - (1 << 24))
+        };
+        let mut stored = 0;
+        for i in 0..16 {
+            let mut pos = Vec::new();
+            for t in 0..160 {
+                let mut p = [(); 3].map(|_| {
+                    if t % 4 == 0 {
+                        far(&mut r)
+                    } else {
+                        near(&mut r)
+                    }
+                });
+                if t % 4 == 2 {
+                    let k = i64::from(r.below(17)) - 8;
+                    let mid = ((p[0].0 + p[1].0) / 2, (p[0].1 + p[1].1) / 2);
+                    p[2] = (mid.0 + k % 3, mid.1 + k / 3);
+                }
+                if t % 4 == 3 {
+                    p = p.map(|v| (v.0 & !7, v.1 & !7));
+                }
+                pos.extend(p);
+            }
+            stored += screen.check(4, &pos, &mut r, &format!("{name}: random {i}"));
+        }
+        let strip: Vec<(i64, i64)> = (0..1502).map(|_| near(&mut r)).collect();
+        stored += screen.check(6, &strip, &mut r, &format!("{name}: strip"));
+        assert!(stored > 10_000, "{name}: {stored} pixels");
+    }
+}

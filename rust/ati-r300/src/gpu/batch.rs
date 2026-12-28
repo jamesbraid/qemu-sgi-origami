@@ -534,7 +534,6 @@ impl Recording<'_> {
         let tri = TriDraw {
             prim: crate::prim::TRI_LIST,
             indices: &self.run.ids,
-            verts: &[],
             words,
             vte: culling.vte,
             vport: culling.vport,
@@ -557,7 +556,7 @@ impl Recording<'_> {
         };
         let frame = pipes
             .triangles
-            .prepare_at(&ctx.gpu.device, &ctx.gpu.queue, &tri, 0, Some(&on))
+            .prepare_at(&ctx.gpu.device, &ctx.gpu.queue, &tri, &on)
             .map_err(Failure::Device)?;
         for (i, c) in frame.chunks.iter().enumerate() {
             // The passes share one mask, and only the encoder can clear it.

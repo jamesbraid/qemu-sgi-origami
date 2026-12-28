@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-// Fragments of binned triangles: `raster.wgsl`'s walk, one invocation a pixel over its tile's
+// Fragments of binned triangles: `tri_walk.wgsl`'s walk, one invocation a pixel over its tile's
 // triangles in primitive order, then the fragment program and the ROP.
 
 const P_WORDS = 3u;
