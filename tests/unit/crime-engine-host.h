@@ -59,6 +59,8 @@ typedef struct CrimeTestRamImage {
 
 CrimeTestRamImage *crime_test_host_save_ram(CrimeTestHost *h);
 void crime_test_host_load_ram(CrimeTestHost *h, const CrimeTestRamImage *img);
+/* Make one host's RAM match another's, without mapping an image between. */
+void crime_test_host_copy_ram(CrimeTestHost *to, const CrimeTestHost *from);
 void crime_test_ram_image_free(CrimeTestRamImage *img);
 /* Mark RAM pages that code outside the host calls writes through ram. */
 void crime_test_host_touch(CrimeTestHost *h, uint64_t offset, uint64_t length);

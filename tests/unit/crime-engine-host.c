@@ -2,10 +2,18 @@
 /* Copyright (c) 2026 James Braid */
 #include "qemu/osdep.h"
 #include "qemu/bitmap.h"
+#include "qemu/units.h"
 #include "crime-engine-host.h"
 
 /* Dirty tracking granularity; untouched pages stay zero and are never read. */
 #define RAM_PAGE_SHIFT 12
+
+/* Small RAMs kept for the next case: mapping them afresh dominated the run. */
+#define SPARE_MAX (4 * MiB)
+static struct {
+    uint8_t *ram;
+    uint64_t size;
+} spare[2];
 
 /*
  * Anonymous mappings: pages cost nothing until written, and unlike calloc
@@ -14,14 +22,27 @@
 static uint8_t *ram_alloc(uint64_t size)
 {
     uint64_t align;
-    void *p = qemu_anon_ram_alloc(size, &align, false, false);
+    void *p;
 
+    for (unsigned i = 0; i < ARRAY_SIZE(spare); i++) {
+        if (spare[i].ram && spare[i].size == size) {
+            return memset(g_steal_pointer(&spare[i].ram), 0, size);
+        }
+    }
+    p = qemu_anon_ram_alloc(size, &align, false, false);
     g_assert(p);
     return p;
 }
 
 static void ram_free(uint8_t *ram, uint64_t size)
 {
+    for (unsigned i = 0; size <= SPARE_MAX && i < ARRAY_SIZE(spare); i++) {
+        if (!spare[i].ram) {
+            spare[i].ram = ram;
+            spare[i].size = size;
+            return;
+        }
+    }
     qemu_anon_ram_free(ram, size);
 }
 
@@ -218,6 +239,21 @@ void crime_test_host_load_ram(CrimeTestHost *h, const CrimeTestRamImage *img)
                MIN(1ULL << RAM_PAGE_SHIFT, h->size - at));
     }
     bitmap_copy(h->dirty, both, pages);
+}
+
+void crime_test_host_copy_ram(CrimeTestHost *to, const CrimeTestHost *from)
+{
+    unsigned long pages = DIV_ROUND_UP(to->size, 1UL << RAM_PAGE_SHIFT);
+
+    g_assert_cmpuint(from->size, ==, to->size);
+    bitmap_or(to->dirty, to->dirty, from->dirty, pages);
+    for (unsigned long p = find_first_bit(to->dirty, pages); p < pages;
+         p = find_next_bit(to->dirty, pages, p + 1)) {
+        uint64_t at = (uint64_t)p << RAM_PAGE_SHIFT;
+
+        memcpy(to->ram + at, from->ram + at,
+               MIN(1ULL << RAM_PAGE_SHIFT, to->size - at));
+    }
 }
 
 void crime_test_ram_image_free(CrimeTestRamImage *img)
